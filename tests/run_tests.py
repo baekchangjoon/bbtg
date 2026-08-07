@@ -33,25 +33,25 @@ FIXTURES = {
         "src_root": "src/main/java",
         "endpoint": "/order/create",
         "base_package": "com.example.order",
-        # 기대값: detect-dev-stack
+        # 기대값: inspect-stack
         "expected_java_version": "17",
         "expected_boot_version": "3.2.5",
         "expected_rdbms": "mysql",
-        # 기대값: dependency-tree
+        # 기대값: dependency-map
         "expected_di_services": ["OrderService", "PartnerService"],
         "expected_tables": ["ORDERS", "PARTNER", "API_CREDENTIAL", "ADMIN_ACCOUNT"],
         "expected_interceptor_class": "AuthInterceptor",
-        # 기대값: detect-external-calls
+        # 기대값: find-external-calls
         "expected_external_calls": [
             {"type": "SmsAdapter", "pattern": "new_instance"},
         ],
         "expected_di_externals": ["PaymentClient"],
-        # 기대값: analyze-auth-flow
+        # 기대값: inspect-auth
         "expected_headers": ["Api-Id", "Access-Key", "Service-Id"],
         "expected_interceptor_count": 1,
         "expected_throw_count_min": 4,
         "expected_state_checks_min": 3,
-        # 기대값: generate-test-plan
+        # 기대값: plan-tests
         "expected_test_prefixes": ["ATC"],
         "expected_test_count_min": 3,
     },
@@ -66,23 +66,23 @@ FIXTURES = {
         "src_root": "src/main/java",
         "endpoint": "/product/register",
         "base_package": "com.example.product",
-        # 기대값: detect-dev-stack
+        # 기대값: inspect-stack
         "expected_java_version": "17",
         "expected_boot_version": "3.2.5",
         "expected_rdbms": "postgresql",
-        # 기대값: dependency-tree
+        # 기대값: dependency-map
         "expected_di_services": ["ProductService"],
         "expected_tables": [],
         "expected_interceptor_class": "AuthInterceptor",
-        # 기대값: detect-external-calls
+        # 기대값: find-external-calls
         "expected_external_calls": [],
         "expected_di_externals": ["InventoryClient"],
-        # 기대값: analyze-auth-flow
+        # 기대값: inspect-auth
         "expected_headers": ["X-Api-Key"],
         "expected_interceptor_count": 1,
         "expected_throw_count_min": 2,
         "expected_state_checks_min": 1,
-        # 기대값: generate-test-plan
+        # 기대값: plan-tests
         "expected_test_prefixes": ["ATC"],
         "expected_test_count_min": 2,
     },
@@ -97,25 +97,25 @@ FIXTURES = {
         "src_root": "src/main/java",
         "endpoint": "/user/register",
         "base_package": "com.example.legacy",
-        # 기대값: detect-dev-stack
+        # 기대값: inspect-stack
         "expected_java_version": "11",
         "expected_boot_version": None,
         "expected_rdbms": "mysql",
-        # 기대값: dependency-tree
+        # 기대값: dependency-map
         "expected_di_services": ["UserService"],
         "expected_tables": ["USERS", "SESSIONS"],
         "expected_interceptor_class": "AuthInterceptor",
-        # 기대값: detect-external-calls
+        # 기대값: find-external-calls
         "expected_external_calls": [
             {"type": "LegacyApiClient", "pattern": "static_call"},
         ],
         "expected_di_externals": [],
-        # 기대값: analyze-auth-flow
+        # 기대값: inspect-auth
         "expected_headers": ["Authorization"],
         "expected_interceptor_count": 1,
         "expected_throw_count_min": 2,
         "expected_state_checks_min": 1,
-        # 기대값: generate-test-plan
+        # 기대값: plan-tests
         "expected_test_prefixes": ["ATC"],
         "expected_test_count_min": 2,
     },
@@ -152,11 +152,11 @@ def _extract_json(output):
 # ─────────────────────────────────────────────
 
 def build_detect_dev_stack_cmd(skills_dir, project_dir, fixture):
-    return [sys.executable, str(skills_dir / "detect-dev-stack" / "main.py"), "--path", str(project_dir)]
+    return [sys.executable, str(skills_dir / "inspect-stack" / "cli.py"), "--path", str(project_dir)]
 
 
 def check_detect_dev_stack(output, fixture):
-    """detect-dev-stack JSON 출력에서 구체적 필드값 검증"""
+    """inspect-stack JSON 출력에서 구체적 필드값 검증"""
     errors = []
     data = _extract_json(output)
     if not data:
@@ -194,14 +194,14 @@ def check_detect_dev_stack(output, fixture):
 
 def build_dependency_tree_cmd(skills_dir, project_dir, fixture):
     return [
-        sys.executable, str(skills_dir / "dependency-tree" / "main.py"),
+        sys.executable, str(skills_dir / "dependency-map" / "cli.py"),
         "--file", str(project_dir / fixture["controller"]),
         "--method", fixture["controller_method"],
     ]
 
 
 def check_dependency_tree(output, fixture):
-    """dependency-tree Markdown 출력에서 DI 서비스, 테이블, 인터셉터 검증"""
+    """dependency-map Markdown 출력에서 DI 서비스, 테이블, 인터셉터 검증"""
     errors = []
 
     # 메서드명
@@ -228,14 +228,14 @@ def check_dependency_tree(output, fixture):
 
 def build_generate_test_plan_cmd(skills_dir, project_dir, fixture):
     return [
-        sys.executable, str(skills_dir / "generate-test-plan" / "main.py"),
+        sys.executable, str(skills_dir / "plan-tests" / "cli.py"),
         "--file", str(project_dir / fixture["service"]),
         "--method", fixture["service_method"],
     ]
 
 
 def check_generate_test_plan(output, fixture):
-    """generate-test-plan JSON 출력에서 테스트 케이스 수와 접두사 검증"""
+    """plan-tests JSON 출력에서 테스트 케이스 수와 접두사 검증"""
     errors = []
     data = _extract_json(output)
     if not data:
@@ -257,7 +257,7 @@ def check_generate_test_plan(output, fixture):
 
 def build_detect_external_calls_cmd(skills_dir, project_dir, fixture):
     return [
-        sys.executable, str(skills_dir / "detect-external-calls" / "main.py"),
+        sys.executable, str(skills_dir / "find-external-calls" / "cli.py"),
         "--file", str(project_dir / fixture["controller"]),
         "--method", fixture["controller_method"],
         "--include-di-analysis",
@@ -265,7 +265,7 @@ def build_detect_external_calls_cmd(skills_dir, project_dir, fixture):
 
 
 def check_detect_external_calls(output, fixture):
-    """detect-external-calls JSON 출력에서 외부 연동 타입/패턴 검증"""
+    """find-external-calls JSON 출력에서 외부 연동 타입/패턴 검증"""
     errors = []
     data = _extract_json(output)
     if not data:
@@ -294,14 +294,14 @@ def check_detect_external_calls(output, fixture):
 
 def build_analyze_auth_flow_cmd(skills_dir, project_dir, fixture):
     return [
-        sys.executable, str(skills_dir / "analyze-auth-flow" / "main.py"),
+        sys.executable, str(skills_dir / "inspect-auth" / "cli.py"),
         "--src-root", str(project_dir / fixture["src_root"]),
         "--endpoint", fixture["endpoint"],
     ]
 
 
 def check_analyze_auth_flow(output, fixture):
-    """analyze-auth-flow JSON 출력에서 헤더, 인터셉터, throw 분기, state checks 검증"""
+    """inspect-auth JSON 출력에서 헤더, 인터셉터, throw 분기, state checks 검증"""
     errors = []
     data = _extract_json(output)
     if not data:
@@ -334,14 +334,14 @@ def check_analyze_auth_flow(output, fixture):
     return errors
 
 
-# ─── setup-test-env ───
+# ─── prepare-test-env ───
 
 def build_setup_test_env_cmd(skills_dir, project_dir, fixture):
-    return [sys.executable, str(skills_dir / "setup-test-env" / "main.py"), "--path", str(project_dir)]
+    return [sys.executable, str(skills_dir / "prepare-test-env" / "cli.py"), "--path", str(project_dir)]
 
 
 def check_setup_test_env(output, fixture):
-    """setup-test-env JSON 출력에서 서버 타입, DB, 빌드 시스템 검증"""
+    """prepare-test-env JSON 출력에서 서버 타입, DB, 빌드 시스템 검증"""
     errors = []
     data = _extract_json(output)
     if not data:
@@ -378,12 +378,12 @@ def check_setup_test_env(output, fixture):
     return errors
 
 
-# ─── analyze-test-data ───
+# ─── derive-test-data ───
 
 def build_analyze_test_data_cmd(skills_dir, project_dir, fixture):
-    # --controller 모드: dependency-tree 산출물을 참조하여 Mapper XML 자동 탐색
+    # --controller 모드: dependency-map 산출물을 참조하여 Mapper XML 자동 탐색
     return [
-        sys.executable, str(skills_dir / "analyze-test-data" / "main.py"),
+        sys.executable, str(skills_dir / "derive-test-data" / "cli.py"),
         "--controller", str(project_dir / fixture["controller"]),
         "--method", fixture["controller_method"],
         "--project-root", str(project_dir),
@@ -391,7 +391,7 @@ def build_analyze_test_data_cmd(skills_dir, project_dir, fixture):
 
 
 def check_analyze_test_data(output, fixture):
-    """analyze-test-data JSON 출력에서 테이블/컬럼 정보가 추출되었는지 검증"""
+    """derive-test-data JSON 출력에서 테이블/컬럼 정보가 추출되었는지 검증"""
     errors = []
     data = _extract_json(output)
 
@@ -409,13 +409,13 @@ def check_analyze_test_data(output, fixture):
 
 
 SKILL_TESTS = [
-    ("detect-dev-stack", build_detect_dev_stack_cmd, check_detect_dev_stack),
-    ("dependency-tree", build_dependency_tree_cmd, check_dependency_tree),
-    ("generate-test-plan", build_generate_test_plan_cmd, check_generate_test_plan),
-    ("detect-external-calls", build_detect_external_calls_cmd, check_detect_external_calls),
-    ("analyze-auth-flow", build_analyze_auth_flow_cmd, check_analyze_auth_flow),
-    ("setup-test-env", build_setup_test_env_cmd, check_setup_test_env),
-    ("analyze-test-data", build_analyze_test_data_cmd, check_analyze_test_data),
+    ("inspect-stack", build_detect_dev_stack_cmd, check_detect_dev_stack),
+    ("dependency-map", build_dependency_tree_cmd, check_dependency_tree),
+    ("plan-tests", build_generate_test_plan_cmd, check_generate_test_plan),
+    ("find-external-calls", build_detect_external_calls_cmd, check_detect_external_calls),
+    ("inspect-auth", build_analyze_auth_flow_cmd, check_analyze_auth_flow),
+    ("prepare-test-env", build_setup_test_env_cmd, check_setup_test_env),
+    ("derive-test-data", build_analyze_test_data_cmd, check_analyze_test_data),
 ]
 
 
@@ -463,7 +463,7 @@ def main():
     parser.add_argument("--fixture", default=None,
                         help="특정 fixture만 실행 (예: springboot-mybatis)")
     parser.add_argument("--skill", default=None,
-                        help="특정 스킬만 실행 (예: detect-dev-stack)")
+                        help="특정 스킬만 실행 (예: inspect-stack)")
     parser.add_argument("--output-md", default=None,
                         help="마크다운 결과 파일 경로 (GitHub Actions Job Summary용)")
     args = parser.parse_args()
@@ -541,12 +541,12 @@ def main():
                 "errors": errors,
             })
 
-    # ─── validate-test-code 별도 테스트 ───
-    if not args.skill or args.skill == "validate-test-code":
-        print(f"\n📁 validate-test-code (fixture 독립)")
+    # ─── check-test-code 별도 테스트 ───
+    if not args.skill or args.skill == "check-test-code":
+        print(f"\n📁 check-test-code (fixture 독립)")
         print("-" * 60)
 
-        validate_skill = skills_dir / "validate-test-code" / "main.py"
+        validate_skill = skills_dir / "check-test-code" / "cli.py"
 
         # 올바른 테스트 파일 → 통과해야 함
         total += 1
@@ -560,15 +560,15 @@ def main():
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
             if r.returncode == 0:
                 passed += 1
-                print(f"  ✅ validate-test-code (valid → PASS)")
+                print(f"  ✅ check-test-code (valid → PASS)")
             else:
                 failed += 1
-                print(f"  ❌ validate-test-code (valid → expected PASS, got FAIL)")
+                print(f"  ❌ check-test-code (valid → expected PASS, got FAIL)")
                 print(f"     {r.stdout[:200]}")
         except Exception as e:
             failed += 1
-            print(f"  ❌ validate-test-code (valid): {e}")
-        results.append({"fixture": "validate-fixtures", "skill": "validate-test-code (valid)", "passed": r.returncode == 0, "errors": []})
+            print(f"  ❌ check-test-code (valid): {e}")
+        results.append({"fixture": "validate-fixtures", "skill": "check-test-code (valid)", "passed": r.returncode == 0, "errors": []})
 
         # 위반 테스트 파일 → 실패해야 함 + 구체적 위반 항목 검증
         total += 1
@@ -584,21 +584,21 @@ def main():
                 missing = [v for v in expected_violations if v not in r.stdout]
                 if missing:
                     failed += 1
-                    print(f"  ❌ validate-test-code (invalid → FAIL but missing violations: {missing})")
+                    print(f"  ❌ check-test-code (invalid → FAIL but missing violations: {missing})")
                     ok = False
                 else:
                     passed += 1
-                    print(f"  ✅ validate-test-code (invalid → FAIL as expected, 5 violations)")
+                    print(f"  ✅ check-test-code (invalid → FAIL as expected, 5 violations)")
                     ok = True
             else:
                 failed += 1
-                print(f"  ❌ validate-test-code (invalid → expected FAIL, got PASS)")
+                print(f"  ❌ check-test-code (invalid → expected FAIL, got PASS)")
                 ok = False
         except Exception as e:
             failed += 1
-            print(f"  ❌ validate-test-code (invalid): {e}")
+            print(f"  ❌ check-test-code (invalid): {e}")
             ok = False
-        results.append({"fixture": "validate-fixtures", "skill": "validate-test-code (invalid)", "passed": ok, "errors": []})
+        results.append({"fixture": "validate-fixtures", "skill": "check-test-code (invalid)", "passed": ok, "errors": []})
 
     # 요약
     print("\n" + "=" * 70)

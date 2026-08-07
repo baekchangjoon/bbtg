@@ -1,0 +1,879 @@
+#!/usr/bin/env python3
+"""
+plan-tests: collect-key-params + collect-test-scenarios 출력을 합쳐서
+필수 테스트 케이스 매핑 산출물을 자동 생성한다.
+
+Usage:
+    python3 cli.py --file <SERVICE_FILE> --method <METHOD_NAME> [--output <OUTPUT_DIR>]
+
+산출물: .bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from datetime import datetime
+
+
+def run_skill(skill_name: str, args: list) -> dict:
+    """Run a sub-skill and return parsed JSON output.
+
+    Looks for the skill in two locations:
+    1. lib/ subdirectory (for bundled sub-skills: collect-key-params, collect-test-scenarios)
+    2. Sibling directory (for other skills in skills/)
+    """
+    # Try lib/ first (bundled sub-skills)
+    lib_dir = Path(__file__).parent / "lib" / skill_name
+    lib_main = lib_dir / "cli.py"
+    if lib_main.exists():
+        main_py = lib_main
+    else:
+        # Check for scripts/ pattern (collect-test-scenarios)
+        lib_script = lib_dir / "scripts" / "collect_scenarios.py"
+        if lib_script.exists():
+            main_py = lib_script
+        else:
+            # Fallback: sibling directory
+            skill_dir = Path(__file__).parent.parent / skill_name
+            main_py = skill_dir / "cli.py"
+
+    if not main_py.exists():
+        print(f"[WARN] Skill not found: {main_py}", file=sys.stderr)
+        return {}
+
+    env = os.environ.copy()
+    # Ensure common_lib is importable
+    env["PYTHONPATH"] = str(Path(__file__).parent.parent) + ":" + env.get("PYTHONPATH", "")
+
+    cmd = [sys.executable, str(main_py)] + args
+    result = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
+    if result.returncode != 0:
+        print(f"[WARN] {skill_name} failed: {result.stderr[:500]}", file=sys.stderr)
+        return {}
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError:
+        # Some skills output multiple JSON blocks or extra text.
+        # Try to extract the first valid JSON object.
+        import re
+        for m in re.finditer(r'\{[\s\S]*?\n\}', result.stdout):
+            try:
+                return json.loads(m.group())
+            except json.JSONDecodeError:
+                continue
+        print(f"[WARN] {skill_name} returned non-JSON output", file=sys.stderr)
+        return {}
+
+
+def extract_branch_values(detail: str) -> list:
+    """Parse a BRANCH_CONDITION or EQUALITY_CHECK detail string to extract
+    the comparison values that define distinct code paths.
+
+    Examples:
+        'MblEncnStusCd.C.getCode().equals(mblEncnStusCd)' → ['C']
+        'MblSvcCd.MOBILE.getCode().equals(svcCd) || MblSvcCd.M2M.getCode().equals(svcCd)' → ['MOBILE', 'M2M']
+        'BLANK.equals(svcCd)' → ['BLANK']
+        'CstYn.CST_Y.getCode().equals(rsvSrchMode)' → ['CST_Y']
+        'ProdKdCd.P.getCode().equals(rsvSrchType)' → ['P']
+        'NullUtil.isNone(entrId)' → ['null/empty']
+        'StringUtil.isEmpty(x)' → ['null/empty']
+    """
+    import re
+    values = []
+
+    # Pattern: EnumClass.VALUE.getCode().equals(param)
+    for m in re.finditer(r'(\w+)\.(\w+)\.getCode\(\)\.equals\(', detail):
+        values.append(m.group(2))
+
+    # Pattern: CONSTANT.equals(param)
+    for m in re.finditer(r'(\b[A-Z_]+)\b\.equals\(', detail):
+        val = m.group(1)
+        if val not in ('NullUtil', 'StringUtil', 'ObjectUtils'):
+            values.append(val)
+
+    # Pattern: param.equals(EnumClass.VALUE.getCode())
+    for m in re.finditer(r'\.equals\(\s*(\w+)\.(\w+)\.getCode\(\)', detail):
+        values.append(m.group(2))
+
+    # Null check patterns
+    if re.search(r'(NullUtil\.isNone|StringUtil\.isEmpty|ObjectUtils\.isEmpty)\(', detail):
+        values.append('null/empty')
+
+    # Pattern: "literal".equals(param)
+    for m in re.finditer(r'"([^"]+)"\.equals\(', detail):
+        values.append(m.group(1))
+
+    return list(dict.fromkeys(values))  # dedupe preserving order
+
+
+def build_required_test_cases(params: list, scenarios: dict) -> list:
+    """From collect-key-params output, generate required test case entries.
+
+    Each RED parameter with BRANCH_CONDITION/EQUALITY_CHECK generates
+    one test case per distinct branch value.
+    """
+    test_cases = []
+    seen_keys = set()
+
+    for param in params:
+        if param.get("impact") != "RED":
+            continue
+        if param.get("via_internal_transform"):
+            continue
+
+        name = param["name"]
+        reasons = param.get("reasons", [])
+
+        # --- VTC: null/empty checks with ERROR_TRIGGER ---
+        has_null_check = any(
+            r["type"] == "BRANCH_CONDITION" and "null/empty" in extract_branch_values(r.get("detail", ""))
+            for r in reasons
+        )
+        has_error_trigger = any(r["type"] == "ERROR_TRIGGER" for r in reasons)
+
+        if has_null_check and has_error_trigger:
+            key = f"VTC_{name}_null"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                # Find the error message from scenarios if available
+                error_msg = _find_error_message(name, scenarios)
+                test_cases.append({
+                    "id": f"VTC_missing_{name}",
+                    "prefix": "VTC",
+                    "param": name,
+                    "condition": f"{name} = null/empty",
+                    "branch_value": "null/empty",
+                    "expected": error_msg or f"BizException for missing {name}",
+                    "source": "collect-key-params (BRANCH_CONDITION + ERROR_TRIGGER)",
+                })
+
+        # --- NTC/ATC: distinct branch values ---
+        branch_reasons = [r for r in reasons if r["type"] in ("BRANCH_CONDITION", "EQUALITY_CHECK")]
+        all_values = []
+        for r in branch_reasons:
+            vals = extract_branch_values(r.get("detail", ""))
+            all_values.extend(vals)
+
+        # Dedupe and remove null/empty (already handled as VTC)
+        distinct_values = list(dict.fromkeys(v for v in all_values if v != "null/empty"))
+
+        for val in distinct_values:
+            key = f"NTC_{name}_{val}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                test_cases.append({
+                    "id": f"NTC_{name}_{val}",
+                    "prefix": "NTC",
+                    "param": name,
+                    "condition": f"{name} = {val}",
+                    "branch_value": val,
+                    "expected": f"분기 진입: {name}={val} 경로",
+                    "source": "collect-key-params (BRANCH_CONDITION/EQUALITY_CHECK)",
+                })
+
+        # --- Also check for "else" / complement branch ---
+        # If there are specific values, the "else" branch (none of those values) is also a path
+        if len(distinct_values) >= 2:
+            key = f"NTC_{name}_else"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                test_cases.append({
+                    "id": f"NTC_{name}_other",
+                    "prefix": "NTC",
+                    "param": name,
+                    "condition": f"{name} ≠ {', '.join(distinct_values)}",
+                    "branch_value": "other",
+                    "expected": f"else 분기 경로 ({name}이 {', '.join(distinct_values)} 어디에도 해당하지 않을 때)",
+                    "source": "collect-key-params (complement branch)",
+                })
+
+        # --- DB_WHERE: existence/non-existence ---
+        db_reasons = [r for r in reasons if r["type"] == "DB_WHERE"]
+        if db_reasons and not has_null_check:
+            # Pure DB param without null check → need data existence test
+            key = f"ATC_{name}_no_data"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                test_cases.append({
+                    "id": f"ATC_{name}_noData",
+                    "prefix": "ATC",
+                    "param": name,
+                    "condition": f"DB에 {name} 조건에 맞는 데이터 없음",
+                    "branch_value": "no_data",
+                    "expected": "데이터 미존재 시 예외 또는 빈 응답",
+                    "source": "collect-key-params (DB_WHERE)",
+                })
+
+        # --- STREAM_FILTER ---
+        filter_reasons = [r for r in reasons if r["type"] == "STREAM_FILTER"]
+        if filter_reasons:
+            key = f"ATC_{name}_filter_miss"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                test_cases.append({
+                    "id": f"ATC_{name}_filterMiss",
+                    "prefix": "ATC",
+                    "param": name,
+                    "condition": f"stream filter에서 {name} 조건 미통과",
+                    "branch_value": "filter_miss",
+                    "expected": "필터 미통과 시 빈 결과 또는 예외",
+                    "source": "collect-key-params (STREAM_FILTER)",
+                })
+
+    return test_cases
+
+
+def _find_error_message(param_name: str, scenarios: dict) -> str:
+    """Try to find the error message for a missing param from collect-test-scenarios output."""
+    if not scenarios:
+        return ""
+    exception_paths = scenarios.get("test_scenarios", {}).get("exception_paths", [])
+    for ep in exception_paths:
+        cond = ep.get("condition", "")
+        if param_name in cond and ("isNone" in cond or "isEmpty" in cond):
+            exc = ep.get("exception", "")
+            return f"BizException: {exc}" if exc else "BizException"
+    return ""
+
+
+def _normalize_condition(cond: str) -> set:
+    """Extract normalized parameter names from a condition string for dedup matching.
+
+    Maps patterns like:
+      'NullUtil.isNone(entrId)' → {'entrId_null'}
+      'StringUtil.isEmpty(svcCd)' → {'svcCd_null'}
+      'MblSvcCd.MOBILE.getCode().equals(svcCd)' → {'svcCd_MOBILE'}
+      'BLANK.equals(svcCd)' → {'svcCd_BLANK'}
+      'MblEncnStusCd.C.getCode().equals(mblEncnStusCd)' → {'mblEncnStusCd_C'}
+    """
+    import re
+    tokens = set()
+
+    # Null check: NullUtil.isNone(X), StringUtil.isEmpty(X), ObjectUtils.isEmpty(X)
+    for m in re.finditer(r'(?:NullUtil\.isNone|StringUtil\.isEmpty|ObjectUtils\.isEmpty)\((\w+)\)', cond):
+        tokens.add(f"{m.group(1)}_null")
+
+    # Enum.VALUE.getCode().equals(param)
+    for m in re.finditer(r'(\w+)\.(\w+)\.getCode\(\)\.equals\((\w+)\)', cond):
+        tokens.add(f"{m.group(3)}_{m.group(2)}")
+
+    # CONSTANT.equals(param)
+    for m in re.finditer(r'(\b[A-Z_]+)\b\.equals\((\w+)\)', cond):
+        val = m.group(1)
+        if val not in ('NullUtil', 'StringUtil', 'ObjectUtils'):
+            tokens.add(f"{m.group(2)}_{val}")
+
+    return tokens
+
+
+def _is_covered_by_existing(cond: str, existing_cases: list) -> bool:
+    """Check if a scenario condition is already covered by existing test cases.
+
+    Uses normalized token matching: if ALL tokens from the new condition
+    are already present in some existing case, it's a duplicate.
+    """
+    new_tokens = _normalize_condition(cond)
+    if not new_tokens:
+        # Can't normalize → fall back to substring matching
+        for tc in existing_cases:
+            existing_cond = tc.get("condition", "")
+            # Check if the param name appears in existing condition
+            for part in cond.split(" && "):
+                part = part.strip()
+                if len(part) > 5 and part in existing_cond:
+                    return True
+        return False
+
+    # Check if every token is covered by some existing case
+    existing_tokens = set()
+    for tc in existing_cases:
+        existing_tokens.update(_normalize_condition(tc.get("condition", "")))
+        # Also add tokens from the structured fields
+        param = tc.get("param", "")
+        bval = tc.get("branch_value", "")
+        if param and bval:
+            if bval == "null/empty":
+                existing_tokens.add(f"{param}_null")
+            elif bval != "other" and bval != "no_data" and bval != "filter_miss" and bval != "business_branch":
+                existing_tokens.add(f"{param}_{bval}")
+
+    return new_tokens.issubset(existing_tokens)
+
+
+def _is_api_param_controllable(cond: str, api_params: set) -> bool:
+    """Check if a business branch condition involves an API-controllable parameter.
+
+    Only branches that depend on input parameters (directly or via taint) should
+    be included. Internal data-dependent branches (e.g., prodCd.equals(prodRatDTO.getProdCd()))
+    are not controllable from the API request.
+    """
+    import re
+    # Extract all variable names used in the condition
+    vars_in_cond = set(re.findall(r'\b([a-z][a-zA-Z0-9]*)\b', cond))
+
+    # Check if any API param (or its derivative) appears
+    for param in api_params:
+        if param.lower() in {v.lower() for v in vars_in_cond}:
+            return True
+
+    # Common patterns that reference API params indirectly
+    api_param_patterns = [
+        r'(?:NullUtil\.isNone|StringUtil\.isEmpty)\((\w+)\)',
+        r'\.equals\((\w+)\)',
+    ]
+    for pattern in api_param_patterns:
+        for m in re.finditer(pattern, cond):
+            if m.group(1).lower() in {p.lower() for p in api_params}:
+                return True
+
+    return False
+
+
+def enrich_from_scenarios(test_cases: list, scenarios: dict, api_params: set = None) -> list:
+    """Add test cases from collect-test-scenarios that aren't already covered
+    by collect-key-params analysis.
+
+    Dedup strategy:
+    1. Normalize conditions to tokens (param_value pairs)
+    2. If all tokens of a new condition exist in existing cases → skip (duplicate)
+    3. For business_branches: only include if the condition involves an API-controllable param
+    4. Filter out deep internal method branches (call_path depth > 0)
+    """
+    if not scenarios:
+        return test_cases
+
+    if api_params is None:
+        api_params = set()
+
+    exception_paths = scenarios.get("test_scenarios", {}).get("exception_paths", [])
+
+    for ep in exception_paths:
+        cond = ep.get("condition", "")
+        description = ep.get("description", cond)
+        error_code = ep.get("error_code", "")
+        prefix = ep.get("test_prefix", "VTC")
+        source_method = ep.get("source_method", "")
+        call_path = ep.get("call_path", "")
+
+        # Skip if already covered by collect-key-params cases
+        if _is_covered_by_existing(cond, test_cases):
+            continue
+
+        # Build a meaningful ID from the condition or error code
+        scenario_idx = len(test_cases)
+        exc_type = ep.get("exception", "Exception")
+        id_suffix = f"code{error_code}" if error_code else f"scenario_{scenario_idx}"
+        test_id = f"{prefix}_{id_suffix}"
+
+        source_info = "collect-test-scenarios (exception_paths)"
+        if call_path:
+            source_info += f" [{call_path}]"
+
+        test_cases.append({
+            "id": test_id,
+            "prefix": prefix,
+            "param": "(from scenarios)",
+            "condition": cond,
+            "description": description,
+            "branch_value": error_code or "exception",
+            "expected": f"{exc_type}" + (f" code={error_code}" if error_code else ""),
+            "source": source_info,
+        })
+
+    # Add business branch NTC cases not covered
+    business_branches = scenarios.get("test_scenarios", {}).get("business_branches", [])
+    for bb in business_branches:
+        cond = bb.get("condition", "")
+        source_method = bb.get("source_method", "")
+        call_path = bb.get("call_path", "")
+
+        # Skip if already covered
+        if _is_covered_by_existing(cond, test_cases):
+            continue
+
+        # Only include branches from the focal method itself (depth 0)
+        # Branches in sub-methods (retrieveUseProdInfo, retrieveRsvProdInfo etc.)
+        # are internal data-dependent and not controllable via API params
+        if call_path.count("→") > 0:
+            # For sub-method branches, only include if condition involves an API param
+            if api_params and not _is_api_param_controllable(cond, api_params):
+                continue
+
+        test_cases.append({
+            "id": f"NTC_branch_{source_method}_{len(test_cases)}",
+            "prefix": "NTC",
+            "param": "(from scenarios)",
+            "condition": cond,
+            "branch_value": "business_branch",
+            "expected": f"분기 진입: {bb.get('description', cond)}",
+            "source": f"collect-test-scenarios (business_branch in {source_method})",
+        })
+
+    return test_cases
+
+
+def _load_or_run_skill(artifact_path: Path, skill_name: str, skill_args: list) -> dict:
+    """Load cached artifact if it exists, otherwise run the skill.
+
+    This avoids duplicate execution when skills have already been run
+    (e.g., in a prior pipeline step) and saved their artifacts.
+    """
+    if artifact_path.exists():
+        try:
+            result = json.loads(artifact_path.read_text(encoding="utf-8"))
+            print(f"  [CACHE] Loaded {artifact_path}", file=sys.stderr)
+            return result
+        except (json.JSONDecodeError, OSError):
+            pass  # Parse failure → fall through to re-run
+    result = run_skill(skill_name, skill_args)
+    return result
+
+
+def collect_cross_check_warnings(file_path: str, method_name: str, class_name: str) -> list:
+    """Collect cross-check warnings from sibling skill artifacts and outputs.
+
+    Reads outputs from:
+    - dependency-map artifact → interceptor DB dependencies
+    - inspect-auth (cached or run inline) → required headers, state_value_checks
+    - find-external-calls (cached or run inline) → bypass patterns, wiremock targets
+    - extract-api-specs (cached or run inline) → encryption, path variables
+
+    Returns a list of warning dicts: {category, message, source_skill}
+    """
+    warnings = []
+    project_root = Path(file_path)
+    while project_root != project_root.parent:
+        if (project_root / "pom.xml").exists() or (project_root / "build.gradle").exists():
+            break
+        project_root = project_root.parent
+
+    # --- 1. Dependency-tree artifact: interceptor info ---
+    dep_tree_dir = project_root / ".bbtg/artifacts" / "dependency-map"
+    dep_tree_file = dep_tree_dir / f"{class_name}.md"
+    if dep_tree_file.exists():
+        dep_content = dep_tree_file.read_text(encoding="utf-8")
+        if "인터셉터 적용: **Y**" in dep_content:
+            warnings.append({
+                "category": "인증 데이터 필수 조건",
+                "message": "인터셉터가 적용된 API입니다. API_CREDENTIAL + PARTNER 데이터가 setup SQL에 필요합니다.",
+                "source_skill": "dependency-map",
+            })
+
+    # --- 2. inspect-auth (run inline) ---
+    src_root = project_root / "src" / "main" / "java"
+    ddl_path = project_root / "db" / "00-init-schema.sql"
+
+    # Detect endpoint from source file
+    endpoint = _detect_endpoint(file_path, method_name)
+
+    if src_root.exists() and endpoint:
+        auth_args = [
+            "--src-root", str(src_root),
+            "--endpoint", endpoint,
+        ]
+        if ddl_path.exists():
+            auth_args += ["--ddl-path", str(ddl_path)]
+
+        # Build artifact cache path: endpoint slug matching inspect-auth's save logic
+        endpoint_slug = endpoint.strip("/").replace("/", "_").replace("*", "").replace("{", "").replace("}", "")
+        if not endpoint_slug:
+            endpoint_slug = "default"
+        auth_artifact = project_root / ".bbtg/artifacts" / "inspect-auth" / f"{endpoint_slug}.json"
+
+        auth_result = _load_or_run_skill(auth_artifact, "inspect-auth", auth_args)
+        if auth_result:
+            # Required headers
+            required_headers = auth_result.get("required_headers", [])
+            if required_headers:
+                header_names = [h["name"] for h in required_headers if h.get("required")]
+                if header_names:
+                    warnings.append({
+                        "category": "인증 헤더",
+                        "message": f"필수 인증 헤더: {', '.join(header_names)}. RestAssured 요청에 반드시 포함해야 합니다.",
+                        "source_skill": "inspect-auth",
+                    })
+
+            # State value checks → setup SQL 조건
+            state_checks = auth_result.get("state_value_checks", [])
+            sql_conditions = []
+            for sc in state_checks:
+                var = sc.get("variable", "")
+                expected = sc.get("expected_value", "")
+                obj = sc.get("object_name", "")
+                comparison = sc.get("comparison_method", "")
+                if expected and comparison == "equals":
+                    # These are FAILURE conditions in interceptor (throw if equals)
+                    # So setup data must NOT have these values
+                    sql_conditions.append(f"{obj}.{var} != '{expected}'")
+            if sql_conditions:
+                warnings.append({
+                    "category": "인증 데이터 필수 조건",
+                    "message": "인터셉터 통과 조건 (이 값이면 에러 발생): " + "; ".join(sql_conditions),
+                    "source_skill": "inspect-auth",
+                })
+
+            # Auth DB dependencies → tables needed
+            auth_db = auth_result.get("auth_db_dependencies", [])
+            for dep in auth_db:
+                tables = dep.get("tables", [])
+                columns = dep.get("table_columns", {})
+                if tables:
+                    col_info = []
+                    for t in tables:
+                        cols = columns.get(t, [])
+                        if cols:
+                            col_info.append(f"{t}({', '.join(cols)})")
+                    if col_info:
+                        warnings.append({
+                            "category": "인증 데이터 필수 조건",
+                            "message": f"인터셉터 DB 의존 테이블: {', '.join(col_info)}. setup SQL에 INSERT 필수.",
+                            "source_skill": "inspect-auth",
+                        })
+
+    # --- 3. find-external-calls (cached or run inline) ---
+    ext_artifact = project_root / ".bbtg/artifacts" / "find-external-calls" / f"{class_name}.json"
+    ext_result = _load_or_run_skill(ext_artifact, "find-external-calls", [
+        "--file", file_path, "--include-di-analysis"
+    ])
+    if ext_result:
+        external_calls = ext_result.get("external_calls", [])
+        for ec in external_calls:
+            call_type = ec.get("type", "")
+            methods = ec.get("methods_called", [])
+            bypass = ec.get("deep_inspection", {}).get("bypass_patterns", [])
+            wiremock = ec.get("wiremock_applicable", False)
+            url_props = ec.get("deep_inspection", {}).get("url_properties", [])
+
+            msg_parts = [f"{call_type}.{', '.join(methods)}: 외부 HTTP 연동"]
+            if bypass:
+                msg_parts.append(f"bypass 가능: {'; '.join(bypass)}")
+            if wiremock and url_props:
+                msg_parts.append(f"WireMock 대상 URL 프로퍼티: {', '.join(url_props)}")
+            warnings.append({
+                "category": "외부 연동 전략",
+                "message": " → ".join(msg_parts),
+                "source_skill": "find-external-calls",
+            })
+
+    # --- 4. extract-api-specs (cached or run inline) ---
+    specs_class_name = Path(file_path).stem
+    specs_artifact = project_root / ".bbtg/artifacts" / "extract-api-specs" / f"{specs_class_name}_{method_name}.json"
+    specs_result = _load_or_run_skill(specs_artifact, "extract-api-specs", [
+        "--file", file_path, "--method", method_name, "--include-validations"
+    ])
+    if specs_result:
+        # Check for encryption in path variables
+        path_vars = specs_result.get("request", {}).get("path_variables", [])
+        for pv in path_vars:
+            enc = pv.get("encryption", "")
+            if enc:
+                warnings.append({
+                    "category": "암호화 처리 필요",
+                    "message": f"path variable '{pv['name']}': {enc}. 테스트 코드에 encryptAndEncode() 유틸 구현 필요. "
+                               f"복호화 순서를 역추적하여 암호화 순서를 구현해야 합니다.",
+                    "source_skill": "extract-api-specs",
+                })
+
+        # Check for attributes (set by interceptor)
+        attrs = specs_result.get("request", {}).get("attributes", [])
+        if attrs:
+            attr_names = [a.get("name", "") for a in attrs]
+            warnings.append({
+                "category": "인증 데이터 필수 조건",
+                "message": f"인터셉터가 설정하는 request attributes: {', '.join(attr_names)}. "
+                           f"이 값들은 인증 통과 시 자동 설정되므로 별도 전달 불필요.",
+                "source_skill": "extract-api-specs",
+            })
+
+    return warnings
+
+
+def _detect_endpoint(file_path: str, method_name: str) -> str:
+    """Extract the @RequestMapping endpoint path from a Controller source file."""
+    import re
+    try:
+        source = Path(file_path).read_text(encoding="utf-8")
+    except Exception:
+        return ""
+
+    lines = source.split("\n")
+    for i, line in enumerate(lines):
+        if method_name in line and ("public" in line or "Object" in line or "void" in line):
+            # Look backward for @RequestMapping
+            for j in range(max(0, i - 5), i + 1):
+                m = re.search(r'value\s*=\s*"([^"]+)"', lines[j])
+                if m:
+                    return m.group(1)
+                m = re.search(r'@(?:Get|Post|Put|Delete|Patch|Request)Mapping\(\s*"([^"]+)"', lines[j])
+                if m:
+                    return m.group(1)
+    return ""
+
+
+def generate_markdown(class_name: str, method_name: str, params_output: dict,
+                      scenarios_output: dict, test_cases: list,
+                      cross_check_warnings: list = None) -> str:
+    """Generate the test plan markdown artifact."""
+    lines = []
+    lines.append(f"# {class_name}.{method_name} 필수 테스트 케이스 매핑\n")
+    lines.append(f"> 생성 시각: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    lines.append(f"> 생성 스킬: plan-tests (collect-key-params + collect-test-scenarios 통합)\n")
+
+    # --- Parameter Summary ---
+    lines.append("## 파라미터 영향도 요약\n")
+    params = params_output.get("parameters", [])
+    direct = [p for p in params if not p.get("via_internal_transform")]
+    internal = [p for p in params if p.get("via_internal_transform")]
+
+    lines.append("| 파라미터 | 영향도 | 분기값 | 테스트 제안 |")
+    lines.append("|---------|--------|-------|-----------|")
+    for p in direct:
+        branch_vals = []
+        for r in p.get("reasons", []):
+            if r["type"] in ("BRANCH_CONDITION", "EQUALITY_CHECK"):
+                branch_vals.extend(extract_branch_values(r.get("detail", "")))
+        branch_vals = list(dict.fromkeys(branch_vals))
+        impact_icon = {"RED": "🔴", "YELLOW": "🟡", "WHITE": "⚪"}.get(p["impact"], "")
+        lines.append(f"| `{p['name']}` | {impact_icon} {p['impact']} | {', '.join(branch_vals) or '-'} | {p.get('test_suggestion', '')} |")
+
+    if internal:
+        lines.append("\n### 내부 변환 파라미터 (via_internal_transform)\n")
+        lines.append("| 파라미터 | 영향도 | 비고 |")
+        lines.append("|---------|--------|------|")
+        for p in internal:
+            impact_icon = {"RED": "🔴", "YELLOW": "🟡", "WHITE": "⚪"}.get(p["impact"], "")
+            lines.append(f"| `{p['name']}` | {impact_icon} {p['impact']} | setup SQL에서 맞춰야 함 |")
+
+    # --- Required Test Cases ---
+    lines.append("\n## 필수 테스트 케이스 목록\n")
+    lines.append("아래 목록의 모든 케이스가 테스트 코드에 존재해야 합니다.\n")
+
+    # Group by prefix
+    for prefix, label in [("NTC", "NTC (Happy Path)"), ("VTC", "VTC (Validation)"), ("ATC", "ATC (Exception)")]:
+        group = [tc for tc in test_cases if tc["prefix"] == prefix]
+        if not group:
+            continue
+        lines.append(f"### {label} — {len(group)}건\n")
+        if prefix == "VTC":
+            lines.append("| # | ID | 파라미터 | VTC Rule | 조건 | 기대 결과 | 출처 |")
+            lines.append("|---|-----|---------|----------|------|----------|------|")
+            for i, tc in enumerate(group, 1):
+                vtc_rule = tc.get("vtc_rule", "-")
+                lines.append(f"| {i} | `{tc['id']}` | `{tc['param']}` | {vtc_rule} | {tc['condition']} | {tc['expected']} | {tc['source']} |")
+        else:
+            lines.append("| # | ID | 파라미터 | 조건 | 기대 결과 | 출처 |")
+            lines.append("|---|-----|---------|------|----------|------|")
+            for i, tc in enumerate(group, 1):
+                lines.append(f"| {i} | `{tc['id']}` | `{tc['param']}` | {tc['condition']} | {tc['expected']} | {tc['source']} |")
+        lines.append("")
+
+    # --- Summary ---
+    ntc = len([tc for tc in test_cases if tc["prefix"] == "NTC"])
+    vtc = len([tc for tc in test_cases if tc["prefix"] == "VTC"])
+    atc = len([tc for tc in test_cases if tc["prefix"] == "ATC"])
+    lines.append(f"## 요약\n")
+    lines.append(f"- NTC: {ntc}건")
+    lines.append(f"- VTC: {vtc}건")
+    lines.append(f"- ATC: {atc}건")
+    lines.append(f"- **총 {ntc + vtc + atc}건 필수**\n")
+
+    # --- Cross-Check Warnings ---
+    if cross_check_warnings:
+        lines.append("## ⚠️ Cross-Check Warnings\n")
+        lines.append("다른 스킬 분석 결과에서 도출된 주의사항입니다. 테스트 코드 생성 시 반드시 확인하세요.\n")
+
+        # Group by category
+        categories = {}
+        for w in cross_check_warnings:
+            cat = w["category"]
+            if cat not in categories:
+                categories[cat] = []
+            categories[cat].append(w)
+
+        for cat, items in categories.items():
+            lines.append(f"### {cat}\n")
+            for item in items:
+                lines.append(f"- {item['message']} _(source: {item['source_skill']})_")
+            lines.append("")
+
+    # --- Checklist ---
+    lines.append("## 테스트 코드 생성 시 체크리스트\n")
+    for tc in test_cases:
+        lines.append(f"- [ ] `{tc['id']}`: {tc['condition']} → {tc['expected']}")
+
+    return "\n".join(lines)
+
+
+def _detect_http_method(file_path: str, method_name: str) -> str:
+    """Try to auto-detect HTTP method from Controller source by scanning
+    @RequestMapping annotations near the target method.
+
+    Falls back to scanning Service callers if the file itself is a Service.
+    Returns 'POST' as default if detection fails.
+    """
+    import re
+    try:
+        source = Path(file_path).read_text(encoding="utf-8")
+    except Exception:
+        return "POST"
+
+    # Look for @RequestMapping with method= near the target method
+    # Pattern: @RequestMapping(...method = RequestMethod.XXX...)
+    # followed by a method definition containing method_name
+    lines = source.split("\n")
+    for i, line in enumerate(lines):
+        # Check if this line or nearby lines contain the method definition
+        window = "\n".join(lines[max(0, i-5):i+5])
+        if method_name in window:
+            mapping_window = "\n".join(lines[max(0, i-10):i+2])
+            # @RequestMapping(... method = RequestMethod.PUT ...)
+            m = re.search(r'RequestMethod\.(\w+)', mapping_window)
+            if m:
+                return m.group(1).upper()
+            # @GetMapping, @PostMapping, @PutMapping, @DeleteMapping
+            m = re.search(r'@(Get|Post|Put|Delete|Patch)Mapping', mapping_window)
+            if m:
+                return m.group(1).upper()
+
+    # If this is a Service file, try to find the Controller that calls it
+    project_root = Path(file_path).parent
+    while project_root != project_root.parent:
+        if (project_root / "pom.xml").exists() or (project_root / "build.gradle").exists():
+            break
+        project_root = project_root.parent
+
+    controller_dir = project_root / "src" / "main" / "java"
+    if controller_dir.exists():
+        for ctrl_file in controller_dir.rglob("*Controller.java"):
+            try:
+                ctrl_src = ctrl_file.read_text(encoding="utf-8")
+                if method_name in ctrl_src:
+                    m = re.search(r'RequestMethod\.(\w+)', ctrl_src)
+                    if m:
+                        return m.group(1).upper()
+                    m = re.search(r'@(Get|Post|Put|Delete|Patch)Mapping', ctrl_src)
+                    if m:
+                        return m.group(1).upper()
+            except Exception:
+                continue
+
+    return "POST"
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Generate required test case mapping from param analysis + test scenarios")
+    parser.add_argument("--file", required=True, help="Service Java file path")
+    parser.add_argument("--method", required=True, help="Method name to analyze")
+    parser.add_argument("--http-method", default=None, help="HTTP method (GET, POST, PUT, DELETE). Auto-detected from Controller if omitted.")
+    parser.add_argument("--output", default=".bbtg/artifacts/test-plan", help="Output directory")
+    args = parser.parse_args()
+
+    file_path = args.file
+    method_name = args.method
+
+    # --- Step 1: Run collect-key-params ---
+    print(f"[1/4] Running collect-key-params on {file_path}::{method_name}...", file=sys.stderr)
+    params_output = run_skill("collect-key-params", ["--file", file_path, "--method", method_name])
+    if not params_output:
+        print("[ERROR] collect-key-params returned no output", file=sys.stderr)
+        sys.exit(1)
+
+    class_name = params_output.get("class", "Unknown")
+
+    # --- Step 2: Run collect-test-scenarios ---
+    http_method = args.http_method or _detect_http_method(file_path, method_name)
+    # Auto-detect if this is a Controller file → use depth=2 to trace into Services
+    is_controller = "Controller" in Path(file_path).stem
+    depth = "2" if is_controller else "1"
+    print(f"[2/4] Running collect-test-scenarios on {file_path}::{method_name} (HTTP {http_method}, depth={depth})...", file=sys.stderr)
+    scenarios_output = run_skill("collect-test-scenarios", [
+        "--file", file_path, "--method", method_name, "--http-method", http_method,
+        "--depth", depth
+    ])
+    # Normalize: collect-test-scenarios outputs {"scenarios": [...]}
+    # but enrich_from_scenarios expects {"test_scenarios": {"exception_paths": [], "business_branches": []}}
+    if scenarios_output and "scenarios" in scenarios_output and "test_scenarios" not in scenarios_output:
+        raw_scenarios = scenarios_output["scenarios"]
+        exception_paths = []
+        business_branches = []
+        for s in raw_scenarios:
+            s_type = s.get("type", "")
+            # Use the actual if-condition text if available, fallback to description
+            condition_text = s.get("condition", s.get("description", ""))
+            description = s.get("description", "")
+            if s_type in ("VTC", "ATC"):
+                exception_paths.append({
+                    "condition": condition_text,
+                    "description": description,
+                    "exception": s.get("exception_type", ""),
+                    "error_code": s.get("error_code", str(s.get("expected_status", ""))),
+                    "test_prefix": s_type,
+                    "source": s.get("source", ""),
+                    "source_method": s.get("source_method", ""),
+                    "call_path": s.get("call_path", ""),
+                    "validation_hints": s.get("validation_hints", []),
+                })
+            elif s_type == "NTC":
+                business_branches.append({
+                    "condition": condition_text,
+                    "description": description,
+                    "source_method": s.get("source_method", method_name),
+                    "call_path": s.get("call_path", ""),
+                })
+        scenarios_output["test_scenarios"] = {
+            "exception_paths": exception_paths,
+            "business_branches": business_branches,
+        }
+
+    # --- Step 3: Build required test cases ---
+    print("[3/4] Building required test case mapping...", file=sys.stderr)
+    params = params_output.get("parameters", [])
+    test_cases = build_required_test_cases(params, scenarios_output)
+
+    # Collect API-controllable param names for filtering business branches
+    api_params = set()
+    for p in params:
+        if not p.get("via_internal_transform"):
+            api_params.add(p["name"])
+    test_cases = enrich_from_scenarios(test_cases, scenarios_output, api_params)
+
+    # --- Step 4: Cross-check warnings ---
+    print("[4/4] Collecting cross-check warnings from sibling skills...", file=sys.stderr)
+    cross_check_warnings = collect_cross_check_warnings(file_path, method_name, class_name)
+    if cross_check_warnings:
+        print(f"  Found {len(cross_check_warnings)} warnings", file=sys.stderr)
+
+    # --- Generate markdown ---
+    md_content = generate_markdown(class_name, method_name, params_output, scenarios_output,
+                                   test_cases, cross_check_warnings)
+
+    # --- Save artifact ---
+    output_dir = Path(args.output)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output_file = output_dir / f"{class_name}_{method_name}.md"
+    output_file.write_text(md_content, encoding="utf-8")
+    print(f"[OK] Artifact saved: {output_file}", file=sys.stderr)
+
+    # --- Also output JSON to stdout for pipeline use ---
+    json_output = {
+        "class": class_name,
+        "method": method_name,
+        "artifact_path": str(output_file),
+        "test_cases": test_cases,
+        "summary": {
+            "NTC": len([tc for tc in test_cases if tc["prefix"] == "NTC"]),
+            "VTC": len([tc for tc in test_cases if tc["prefix"] == "VTC"]),
+            "ATC": len([tc for tc in test_cases if tc["prefix"] == "ATC"]),
+            "total": len(test_cases),
+        },
+        "cross_check_warnings": cross_check_warnings,
+    }
+    print(json.dumps(json_output, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

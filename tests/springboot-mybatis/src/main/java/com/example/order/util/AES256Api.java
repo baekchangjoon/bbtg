@@ -7,7 +7,7 @@ import java.util.Base64;
 
 /**
  * AES256 암복호화 유틸리티.
- * dependency-tree에서 crypto_calls로 탐지됨.
+ * dependency-map에서 crypto_calls로 탐지됨.
  */
 public class AES256Api {
 

@@ -10,7 +10,7 @@
     "api-test",
     "integration-test",
     "black-box",
-    "test-generation",
+    "generate-tests",
     "restassured",
     "wiremock",
     "jacoco",

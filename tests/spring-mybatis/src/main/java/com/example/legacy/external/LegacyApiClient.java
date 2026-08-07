@@ -7,7 +7,7 @@ import java.io.InputStreamReader;
 
 /**
  * 레거시 외부 API 클라이언트 — static 메서드로 호출하는 패턴.
- * detect-external-calls에서 static_call로 탐지됨.
+ * find-external-calls에서 static_call로 탐지됨.
  */
 public class LegacyApiClient {
 

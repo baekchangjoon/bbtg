@@ -92,7 +92,7 @@ services:
       DEMO_APIM_CLIENT_SECRET: "DUMMYCLIENTSECRET"
       # JaCoCo agent
       JAVA_TOOL_OPTIONS: >-
-        -javaagent:/jacoco/jacocoagent.jar=output=file,destfile=/jacoco-output/jacoco-server.exec,includes=com.example.demo.*,append=true
+        -javaagent:/jacoco/jacocoagent.jar=output=file,destfile=/jacoco-output/server-coverage.exec,includes=com.example.demo.*,append=true
     volumes:
       - ./jacoco-agent:/jacoco
       - ./jacoco-output:/jacoco-output

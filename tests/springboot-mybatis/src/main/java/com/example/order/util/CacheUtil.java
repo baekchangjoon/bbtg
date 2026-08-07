@@ -4,7 +4,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 캐시 유틸리티 — static 메서드로 호출하는 외부 연동 패턴.
- * detect-external-calls에서 static_call로 탐지됨.
+ * find-external-calls에서 static_call로 탐지됨.
  */
 public class CacheUtil {
 

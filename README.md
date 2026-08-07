@@ -23,27 +23,25 @@ bbtg/
 │   └── marketplace.json     # 로컬 마켓플레이스 (설치용)
 ├── README.md
 ├── commands/                # 슬래시 커맨드
-│   ├── generate.md          # /bbtg:generate — 테스트 생성
-│   ├── execute.md           # /bbtg:execute — 테스트 실행 + 커버리지
-│   └── migrate.md           # /bbtg:migrate — 테스트 마이그레이션
+│   ├── create.md            # /bbtg:create — 테스트 생성
+│   └── run.md               # /bbtg:run — 테스트 실행 + 커버리지
 └── skills/                  # Claude Code가 자동 발견하는 스킬
-    ├── test-generation/          # 테스트 생성 파이프라인 (Step 0~6)
-    ├── test-execution/           # 테스트 실행 + 커버리지 보강 루프
-    ├── test-migration/           # 블랙박스 테스트 마이그레이션 (수동 호출)
-    ├── shared_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거 등)
-    ├── detect-dev-stack/         # 프로젝트 기술 스택 탐지
-    ├── dependency-tree/          # Controller 의존성 트리 분석
-    ├── generate-test-plan/       # 필수 테스트 케이스 산출물 생성
-    ├── generate-vtc-from-red-params/ # RED 파라미터 기반 VTC 변조 테스트 생성
-    ├── analyze-auth-flow/        # 인증 흐름 분석
-    ├── detect-external-calls/    # 외부 연동 탐지
-    ├── analyze-test-data/        # DB 테이블/컬럼 분석 + 픽스처 SQL 생성
-    ├── validate-test-code/       # 테스트 코드 정적 검증
-    ├── setup-test-env/           # 테스트 환경 구성
-    ├── jacoco-server/            # JaCoCo 커버리지 측정
-    ├── analyze-coverage/         # 커버리지 판정 + 미커버 분석
-    ├── diagnose-and-fix/         # 테스트 실패 진단 (13개 에러 패턴)
-    └── test-failure-analyzer/    # CI 테스트 실패 분석 (Jira + GitHub 연동)
+    ├── generate-tests/          # 테스트 생성 파이프라인 (Step 0~6)
+    ├── run-tests/           # 테스트 실행 + 커버리지 보강 루프
+    ├── common_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거 등)
+    ├── inspect-stack/         # 프로젝트 기술 스택 탐지
+    ├── dependency-map/          # Controller 의존성 트리 분석
+    ├── plan-tests/       # 필수 테스트 케이스 산출물 생성
+    ├── mutate-red-params/ # RED 파라미터 기반 VTC 변조 테스트 생성
+    ├── inspect-auth/        # 인증 흐름 분석
+    ├── find-external-calls/    # 외부 연동 탐지
+    ├── derive-test-data/        # DB 테이블/컬럼 분석 + 픽스처 SQL 생성
+    ├── check-test-code/       # 테스트 코드 정적 검증
+    ├── prepare-test-env/           # 테스트 환경 구성
+    ├── server-coverage/            # JaCoCo 커버리지 측정
+    ├── assess-coverage/         # 커버리지 판정 + 미커버 분석
+    ├── troubleshoot-failures/         # 테스트 실패 진단 (13개 에러 패턴)
+    └── triage-ci-failures/    # CI 테스트 실패 분석 (Jira + GitHub 연동)
 ```
 
 ---
@@ -78,8 +76,8 @@ Claude Code 세션에서 clone한 디렉토리를 로컬 마켓플레이스로 �
 /plugin install bbtg@bbtg
 ```
 
-설치하면 스킬(`test-generation`, `test-execution`, `test-migration` + 분석 스킬 14종)과
-슬래시 커맨드(`/bbtg:generate`, `/bbtg:execute`, `/bbtg:migrate`)가 자동 등록됩니다.
+설치하면 스킬(`generate-tests`, `run-tests` + 분석 스킬 14종)과
+슬래시 커맨드(`/bbtg:create`, `/bbtg:run`)가 자동 등록됩니다.
 대상 프로젝트로 파일을 복사할 필요가 없습니다 — 스킬 안의 스크립트는 플러그인 경로(`${CLAUDE_PLUGIN_ROOT}`)에서 직접 실행됩니다.
 
 ### 3. Python 의존성
@@ -109,7 +107,7 @@ mkdir -p .bbtg/references .bbtg/artifacts
 
 ### 테스트 생성: 첫 프롬프트 예시
 
-플러그인 설치와 Python 의존성 설치가 완료되면, Claude Code에서 아래와 같이 요청합니다 (또는 `/bbtg:generate` 커맨드 사용):
+플러그인 설치와 Python 의존성 설치가 완료되면, Claude Code에서 아래와 같이 요청합니다 (또는 `/bbtg:create` 커맨드 사용):
 
 ```
 src/main/java/com/example/controller/OrderController.java 파일에 대해 
@@ -124,7 +122,7 @@ BBTG가 자동으로 파이프라인(Step 0 → 5)을 실행하며, 다음 산�
 
 ### 테스트 실행: 두 번째 프롬프트 예시
 
-테스트 코드가 생성되었다면, 이제 실제로 테스트를 실행하고 커버리지를 측정할 차례입니다. Claude Code에서 아래와 같이 요청하세요 (또는 `/bbtg:execute` 커맨드 사용):
+테스트 코드가 생성되었다면, 이제 실제로 테스트를 실행하고 커버리지를 측정할 차례입니다. Claude Code에서 아래와 같이 요청하세요 (또는 `/bbtg:run` 커맨드 사용):
 
 ```
 생성된 OrderControllerBlackBoxTest를 실행하고 커버리지를 측정해줘.
@@ -152,15 +150,6 @@ docker/
 4. 대상 클래스별 구문 커버리지 70% 이상인지 판정
 5. 미달 시 미커버 분기를 분석하여 테스트를 자동 추가하고 1번부터 재실행 (최대 3회 반복)
 
-### 테스트 마이그레이션: 브랜치 간 테스트 이관
-
-기존 브랜치의 블랙박스 테스트를 새 브랜치의 변경사항에 맞게 마이그레이션할 때는 `/bbtg:migrate` 커맨드를 사용합니다:
-
-```
-/bbtg:migrate 기존 테스트를 feature/jdk21-springboot 브랜치에 맞게 마이그레이션해줘.
-```
-
-Git diff 기반으로 변경점을 5개 카테고리(컨트롤러, 외부 연동, 설정, 서비스/매퍼, 빌드/인프라)로 분류하여 체계적으로 처리합니다.
 
 ---
 
@@ -170,38 +159,38 @@ Git diff 기반으로 변경점을 5개 카테고리(컨트롤러, 외부 연동
 
 | 스킬 | 설명 |
 |------|------|
-| `detect-dev-stack` | 프로젝트 빌드 파일(pom.xml, build.gradle)과 설정 파일을 분석하여 기술 스택 탐지 |
-| `dependency-tree` | Controller → Service → Mapper → SQL → DB 테이블 의존성 트리를 정적 분석하여 마크다운 산출물 생성 |
-| `generate-test-plan` | RED 파라미터의 분기 조건에서 필수 NTC/VTC/ATC 테스트 케이스를 자동 도출 |
-| `generate-vtc-from-red-params` | RED 파라미터에 변조 룰(NULL, EMPTY, SPECIAL_CHAR 등)을 적용하여 VTC 테스트 계획 + Java 코드 스니펫 생성 |
-| `analyze-auth-flow` | 인터셉터/필터 체인을 분석하여 인증 통과에 필요한 헤더, throw 분기, DB 의존성 추출 |
-| `detect-external-calls` | Controller DI 체인을 재귀 탐색하여 non-DI 외부 연동(new, static, HTTP) 수집 + WireMock 전략 판단 |
-| `analyze-test-data` | JPA Entity/MyBatis Mapper를 분석하여 테스트용 DB 셋업/티어다운 SQL 자동 생성 |
-| `validate-test-code` | 생성된 테스트 코드의 금지 키워드(@MockBean 등), 내부 import, WireMock JSON 유효성 정적 검증 |
-| `setup-test-env` | 프로젝트 분석 기반 테스트 환경(서버 타입, DB, 빌드 시스템) 구성 정보 생성 |
+| `inspect-stack` | 프로젝트 빌드 파일(pom.xml, build.gradle)과 설정 파일을 분석하여 기술 스택 탐지 |
+| `dependency-map` | Controller → Service → Mapper → SQL → DB 테이블 의존성 트리를 정적 분석하여 마크다운 산출물 생성 |
+| `plan-tests` | RED 파라미터의 분기 조건에서 필수 NTC/VTC/ATC 테스트 케이스를 자동 도출 |
+| `mutate-red-params` | RED 파라미터에 변조 룰(NULL, EMPTY, SPECIAL_CHAR 등)을 적용하여 VTC 테스트 계획 + Java 코드 스니펫 생성 |
+| `inspect-auth` | 인터셉터/필터 체인을 분석하여 인증 통과에 필요한 헤더, throw 분기, DB 의존성 추출 |
+| `find-external-calls` | Controller DI 체인을 재귀 탐색하여 non-DI 외부 연동(new, static, HTTP) 수집 + WireMock 전략 판단 |
+| `derive-test-data` | JPA Entity/MyBatis Mapper를 분석하여 테스트용 DB 셋업/티어다운 SQL 자동 생성 |
+| `check-test-code` | 생성된 테스트 코드의 금지 키워드(@MockBean 등), 내부 import, WireMock JSON 유효성 정적 검증 |
+| `prepare-test-env` | 프로젝트 분석 기반 테스트 환경(서버 타입, DB, 빌드 시스템) 구성 정보 생성 |
 
 ### 테스트 실행 및 커버리지 스킬
 
 | 스킬 | 설명 |
 |------|------|
-| `jacoco-server` | Docker Compose로 앱 서버에 JaCoCo agent를 붙여 서버 사이드 커버리지 측정 |
-| `analyze-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석 |
-| `diagnose-and-fix` | 테스트 실패 시 Maven 로그를 분석하여 13개 에러 패턴(AUTH, DB, WireMock, FK 등) 자동 매칭 + 수정 방향 제시 |
+| `server-coverage` | Docker Compose로 앱 서버에 JaCoCo agent를 붙여 서버 사이드 커버리지 측정 |
+| `assess-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석 |
+| `troubleshoot-failures` | 테스트 실패 시 Maven 로그를 분석하여 13개 에러 패턴(AUTH, DB, WireMock, FK 등) 자동 매칭 + 수정 방향 제시 |
 
 ### CI/운영 스킬
 
 | 스킬 | 설명 |
 |------|------|
-| `test-failure-analyzer` | Jira 미분석 티켓 조회 → GitHub 아티팩트 다운로드 → 실패 데이터 수집 → 근본 원인 분석 → Jira 댓글 추가 파이프라인 |
+| `triage-ci-failures` | Jira 미분석 티켓 조회 → GitHub 아티팩트 다운로드 → 실패 데이터 수집 → 근본 원인 분석 → Jira 댓글 추가 파이프라인 |
 
 ### 공통 라이브러리
 
 | 모듈 | 설명 |
 |------|------|
-| `shared_lib/java_parser.py` | tree-sitter 기반 Java 소스 파서 |
-| `shared_lib/analyzer.py` | 공통 분석 유틸리티 |
-| `shared_lib/er_graph.py` | ER 관계 그래프 |
-| `shared_lib/logger.py` | 스킬 공통 로거 |
+| `common_lib/source_parser.py` | tree-sitter 기반 Java 소스 파서 |
+| `common_lib/inspector.py` | 공통 분석 유틸리티 |
+| `common_lib/entity_graph.py` | ER 관계 그래프 |
+| `common_lib/log_util.py` | 스킬 공통 로거 |
 
 ---
 
@@ -216,7 +205,7 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 │   └── artifacts/                           # 스킬 산출물 (자동 생성)
 │       ├── test-env/{ProjectName}.json      #   테스트 환경 정보
 │       ├── dev-stack/{ProjectName}.md       #   기술 스택 분석 결과
-│       ├── dependency-tree/{Controller}_{method}.md  #   의존성 트리
+│       ├── dependency-map/{Controller}_{method}.md  #   의존성 트리
 │       ├── test-plan/{Class}_{Method}.md    #   테스트 플랜
 │       └── vtc-plan/{Class}_{Method}.md     #   VTC 변조 테스트 플랜
 ├── docker/
@@ -237,7 +226,7 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 
 ## 스킬 검증 테스트
 
-`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 3개 fixture 프로젝트에 대해 7개 스킬을 검증하고, validate-test-code는 별도 fixture로 검증합니다.
+`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 3개 fixture 프로젝트에 대해 7개 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
 
 ```bash
 # 전체 테스트 실행
@@ -247,7 +236,7 @@ python3 tests/run_tests.py
 python3 tests/run_tests.py --fixture springboot-mybatis
 
 # 특정 스킬만 실행
-python3 tests/run_tests.py --skill detect-dev-stack
+python3 tests/run_tests.py --skill inspect-stack
 ```
 
 ### Fixture 프로젝트
@@ -263,14 +252,14 @@ python3 tests/run_tests.py --skill detect-dev-stack
 
 | 스킬 | 검증 방식 |
 |------|----------|
-| detect-dev-stack | JSON 출력에서 framework, build_system, java_version, ORM, RDBMS 검증 |
-| dependency-tree | Markdown 출력에서 DI 서비스, 테이블, 인터셉터 존재 검증 |
-| generate-test-plan | JSON 출력에서 테스트 케이스 수, 접두사(NTC/VTC/ATC) 검증 |
-| detect-external-calls | JSON 출력에서 외부 연동 타입/패턴, DI 외부 서비스 검증 |
-| analyze-auth-flow | JSON 출력에서 필수 헤더, 인터셉터 수, throw 분기, state checks 검증 |
-| setup-test-env | JSON 출력에서 서버 타입, DB, 빌드 시스템 검증 |
-| analyze-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
-| validate-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
+| inspect-stack | JSON 출력에서 framework, build_system, java_version, ORM, RDBMS 검증 |
+| dependency-map | Markdown 출력에서 DI 서비스, 테이블, 인터셉터 존재 검증 |
+| plan-tests | JSON 출력에서 테스트 케이스 수, 접두사(NTC/VTC/ATC) 검증 |
+| find-external-calls | JSON 출력에서 외부 연동 타입/패턴, DI 외부 서비스 검증 |
+| inspect-auth | JSON 출력에서 필수 헤더, 인터셉터 수, throw 분기, state checks 검증 |
+| prepare-test-env | JSON 출력에서 서버 타입, DB, 빌드 시스템 검증 |
+| derive-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
+| check-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
 
 `skills/` 또는 `tests/` 변경 시 GitHub Actions에서 자동 실행됩니다.
 
@@ -291,7 +280,7 @@ examples/
         └── wiremock/user-phone-check-*.json
 ```
 
-JaCoCo 커버리지 리포트(`build/reports/jacoco-server/`)는 파이프라인 실행 시 대상 프로젝트에서 생성됩니다.
+JaCoCo 커버리지 리포트(`build/reports/server-coverage/`)는 파이프라인 실행 시 대상 프로젝트에서 생성됩니다.
 
 `tests/` 폴더의 각 픽스처 프로젝트(`tests/<fixture>/.bbtg/artifacts/`)에도 분석 스킬 산출물 예시가 있습니다.
 

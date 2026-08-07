@@ -1,0 +1,1713 @@
+#!/usr/bin/env python3
+"""
+dependency-map: Controller의 전체 의존성 트리를 정적 분석하여 마크다운 산출물로 저장.
+Controller → Service → DataAccess(Mapper/Repository) → SQL/Query → DB 테이블 경로를 추적.
+MyBatis(XML Mapper)와 JPA(Repository @Query / derived query) 모두 지원.
+"""
+from __future__ import annotations
+
+
+import argparse
+import re
+import sys
+from pathlib import Path
+from dataclasses import dataclass, field
+
+# Add common_lib to path
+_plugin_root = Path(__file__).resolve().parent.parent.parent  # bbtg plugin root
+sys.path.append(str(_plugin_root / "skills"))
+
+from common_lib.source_parser import JavaParser, JavaClass, JavaMethod
+
+
+# ---------------------------------------------------------------------------
+# Data classes
+# ---------------------------------------------------------------------------
+
+@dataclass
+class TableInfo:
+    name: str
+    columns: list[str] = field(default_factory=list)
+    operation: str = "SELECT"  # SELECT, INSERT, UPDATE, DELETE
+    used_by: str = ""
+
+
+@dataclass
+class MapperSqlInfo:
+    mapper_id: str
+    sql_type: str  # select, insert, update, delete
+    tables: list[TableInfo] = field(default_factory=list)
+    raw_sql: str = ""
+
+
+@dataclass
+class DataAccessCallInfo:
+    """Unified data access call info for both MyBatis Mapper and JPA Repository."""
+    dao_class: str          # class name (e.g. UserMapper, UserRepository)
+    method_name: str
+    dao_fqn: str = ""
+    dao_type: str = ""      # "mybatis" or "jpa"
+    sql_info: MapperSqlInfo | None = None
+
+
+# Keep backward-compatible alias
+MapperCallInfo = DataAccessCallInfo
+
+
+@dataclass
+class ServiceCallInfo:
+    service_class: str
+    method_name: str
+    service_fqn: str = ""
+    data_access_calls: list[DataAccessCallInfo] = field(default_factory=list)
+    sub_service_calls: list = field(default_factory=list)  # list[ServiceCallInfo] (recursive)
+
+    @property
+    def mapper_calls(self) -> list[DataAccessCallInfo]:
+        """Backward-compatible alias."""
+        return self.data_access_calls
+
+    @mapper_calls.setter
+    def mapper_calls(self, value):
+        self.data_access_calls = value
+
+    def all_data_access_calls_flat(self) -> list[DataAccessCallInfo]:
+        """Recursively collect all data access calls from this and sub-calls."""
+        result = list(self.data_access_calls)
+        for sub in self.sub_service_calls:
+            result.extend(sub.all_data_access_calls_flat())
+        return result
+
+
+@dataclass
+class StaticCallInfo:
+    class_name: str
+    method_name: str
+    fqn: str = ""
+    has_external_http: bool = False
+    note: str = ""
+
+
+@dataclass
+class CryptoCallInfo:
+    """암복호화 패턴 정보."""
+    location: str = ""          # 발견 위치: "ClassName.methodName"
+    algorithm: str = ""         # AES256, AES128, RSA, etc.
+    operation: str = ""         # encrypt, decrypt, encode, decode
+    encoding: str = ""          # Base64, Hex, etc.
+    key_source: str = ""        # 키 출처: "partnerModel.getEnc_key() → PARTNER.ENC_KEY"
+    affected_params: list[str] = field(default_factory=list)  # 영향받는 파라미터
+    direction: str = ""         # client→server (decrypt), server→client (encrypt)
+    raw_pattern: str = ""       # 원본 코드 패턴 (매칭된 라인)
+    depth: str = ""             # controller, service, util
+
+
+@dataclass
+class EndpointInfo:
+    http_method: str
+    path: str
+    handler_method: str
+    service_calls: list[ServiceCallInfo] = field(default_factory=list)
+    static_calls: list[StaticCallInfo] = field(default_factory=list)
+    external_calls: list[dict] = field(default_factory=list)
+    crypto_calls: list[CryptoCallInfo] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Parser helpers
+# ---------------------------------------------------------------------------
+
+def find_src_root(file_path: Path) -> Path:
+    """Auto-detect src/main/java root."""
+    for parent in file_path.parents:
+        if parent.name == "java" and parent.parent.name == "main":
+            return parent
+    return file_path.parent
+
+
+def find_mapper_root(src_root: Path) -> Path:
+    """Auto-detect MyBatis mapper XML root."""
+    # Try src/main/resources/mapper
+    resources = src_root.parent / "resources" / "mapper"
+    if resources.exists():
+        return resources
+    return src_root.parent / "resources"
+
+
+def detect_orm_type(src_root: Path) -> str:
+    """Auto-detect ORM type by scanning for MyBatis XML or JPA Repository patterns.
+    Returns: 'mybatis', 'jpa', or 'both'."""
+    has_mybatis = False
+    has_jpa = False
+
+    # Check for MyBatis XML mapper files
+    mapper_root = find_mapper_root(src_root)
+    if mapper_root.exists():
+        for xml_file in mapper_root.rglob("*.xml"):
+            try:
+                content = xml_file.read_text(encoding="utf-8")
+                if 'namespace' in content and ('<select' in content or '<insert' in content):
+                    has_mybatis = True
+                    break
+            except Exception:
+                continue
+
+    # Check for JPA Repository interfaces
+    for java_file in src_root.rglob("*.java"):
+        try:
+            content = java_file.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        if re.search(r'extends\s+(?:JpaRepository|CrudRepository|PagingAndSortingRepository)', content):
+            has_jpa = True
+            break
+
+    if has_mybatis and has_jpa:
+        return "both"
+    elif has_jpa:
+        return "jpa"
+    return "mybatis"
+
+
+def fqn_to_file(fqn: str, src_root: Path) -> Path | None:
+    if not fqn:
+        return None
+    rel = fqn.replace(".", "/") + ".java"
+    p = src_root / rel
+    return p if p.exists() else None
+
+
+# ---------------------------------------------------------------------------
+# Endpoint extraction
+# ---------------------------------------------------------------------------
+
+def extract_endpoints(java_class: JavaClass) -> list[EndpointInfo]:
+    """Extract REST endpoints from controller class."""
+    # Class-level @RequestMapping prefix
+    class_prefix = ""
+    for ann in java_class.annotations:
+        m = re.search(r'@RequestMapping\s*\(\s*(?:value\s*=\s*)?["\']([^"\']+)["\']', ann)
+        if m:
+            class_prefix = m.group(1)
+
+    endpoints = []
+    for method in java_class.methods:
+        for ann in method.annotations:
+            http_method = None
+            path = ""
+
+            if "@RequestMapping" in ann:
+                # Extract method
+                mm = re.search(r'method\s*=\s*RequestMethod\.(\w+)', ann)
+                if mm:
+                    http_method = mm.group(1)
+                else:
+                    http_method = "GET"
+                # Extract path
+                pm = re.search(r'value\s*=\s*["\']([^"\']+)["\']', ann)
+                if pm:
+                    path = pm.group(1)
+            elif "@GetMapping" in ann:
+                http_method = "GET"
+                pm = re.search(r'["\']([^"\']+)["\']', ann)
+                if pm:
+                    path = pm.group(1)
+            elif "@PostMapping" in ann:
+                http_method = "POST"
+                pm = re.search(r'["\']([^"\']+)["\']', ann)
+                if pm:
+                    path = pm.group(1)
+            elif "@PutMapping" in ann:
+                http_method = "PUT"
+                pm = re.search(r'["\']([^"\']+)["\']', ann)
+                if pm:
+                    path = pm.group(1)
+            elif "@DeleteMapping" in ann:
+                http_method = "DELETE"
+                pm = re.search(r'["\']([^"\']+)["\']', ann)
+                if pm:
+                    path = pm.group(1)
+
+            if http_method:
+                full_path = class_prefix + path
+                endpoints.append(EndpointInfo(
+                    http_method=http_method,
+                    path=full_path,
+                    handler_method=method.name,
+                ))
+    return endpoints
+
+
+# ---------------------------------------------------------------------------
+# Service call extraction
+# ---------------------------------------------------------------------------
+
+def extract_service_calls(method: JavaMethod, java_class: JavaClass) -> list[ServiceCallInfo]:
+    """Extract service method calls from a controller method body."""
+    if not method.body:
+        return []
+
+    # Get @Autowired fields
+    service_fields = {}
+    for fname, ftype in java_class.fields:
+        if any(kw in ftype for kw in ("Service", "Mapper", "Repository", "Dao", "DAO")):
+            service_fields[fname] = ftype
+
+    calls = []
+    # Pattern: fieldName.methodName(...)
+    for fname, ftype in service_fields.items():
+        pattern = rf'{re.escape(fname)}\.(\w+)\s*\('
+        for m in re.finditer(pattern, method.body):
+            calls.append(ServiceCallInfo(
+                service_class=ftype,
+                method_name=m.group(1),
+            ))
+
+    return calls
+
+
+def extract_static_calls(method: JavaMethod, java_class: JavaClass = None) -> list[StaticCallInfo]:
+    """Extract static method calls from method body."""
+    if not method.body:
+        return []
+
+    # Build set of known field names (instance variables) to exclude
+    field_names = set()
+    if java_class:
+        for fname, ftype in java_class.fields:
+            field_names.add(fname)
+            # Also add UPPER_CASE constant names
+            field_names.add(fname.upper())
+
+    calls = []
+    # Pattern: ClassName.methodName(...)
+    pattern = r'([A-Z]\w+)\.(\w+)\s*\('
+    seen = set()
+    for m in re.finditer(pattern, method.body):
+        cls_name = m.group(1)
+        meth_name = m.group(2)
+        key = f"{cls_name}.{meth_name}"
+        if key in seen:
+            continue
+        seen.add(key)
+
+        # Skip if cls_name is a known field name (instance method call, not static)
+        if cls_name in field_names:
+            continue
+
+        # Skip common JDK / framework types (not real static calls)
+        if cls_name in ("String", "Integer", "Long", "Double", "Boolean",
+                        "Map", "List", "Set", "Arrays", "Collections",
+                        "HashMap", "ArrayList", "Date", "Calendar",
+                        "System", "Math", "Objects", "Optional",
+                        "ContentType", "RestAssured", "Exception",
+                        "Log", "Reader", "Builder", "Param", "Maker",
+                        "ObjectMapper", "TypeReference"):
+            continue
+        # Skip field access patterns (lowercase first letter = instance)
+        if cls_name[0].islower():
+            continue
+        # Skip patterns that are clearly instance method calls on fields
+        skip_instance_patterns = (
+            "Model", "Service", "Config", "Map", "Param",
+            "Maker", "Reader", "Builder", "Stream",
+        )
+        if cls_name.endswith(skip_instance_patterns) and cls_name not in (
+            "StringUtil", "AES128Util", "OnmUtil", "TLOMaker", "TLOUtils",
+            "PropMng",
+        ):
+            continue
+
+        calls.append(StaticCallInfo(
+            class_name=cls_name,
+            method_name=meth_name,
+        ))
+
+    return calls
+
+
+# ---------------------------------------------------------------------------
+# Crypto pattern detection
+# ---------------------------------------------------------------------------
+
+# Regex patterns for crypto class instantiation and method calls
+_CRYPTO_CLASS_PATTERNS = re.compile(
+    r'new\s+(AES256Api|AES128Api|AES256Util|AES128Util|AESUtil|RSAUtil|'
+    r'CryptoUtil|EncryptUtil|DecryptUtil|CipherUtil|SEED128|ARIA128|'
+    r'SHA256Util|HmacUtil)\s*\(',
+    re.IGNORECASE,
+)
+
+_CRYPTO_CIPHER_PATTERN = re.compile(
+    r'Cipher\.getInstance\s*\(\s*["\']([^"\']+)["\']',
+)
+
+_CRYPTO_METHOD_PATTERNS = re.compile(
+    r'(\w+)\.(encrypt|decrypt|doFinal|encryptAES|decryptAES|'
+    r'aesEncrypt|aesDecrypt|rsaEncrypt|rsaDecrypt|encode|decode)\s*\(',
+    re.IGNORECASE,
+)
+
+_BASE64_PATTERNS = re.compile(
+    r'(Base64)\.(decodeBase64|encodeBase64|getEncoder|getDecoder|'
+    r'encode|decode|encodeToString)\s*\(',
+)
+
+_KEY_SOURCE_PATTERNS = re.compile(
+    r'(\w+)\.(getEnc_key|getEncKey|getSecretKey|getApiKey|'
+    r'getPrivateKey|getPublicKey|get_enc_key|getKey)\s*\(\s*\)',
+)
+
+_PARAM_DECRYPT_PATTERN = re.compile(
+    r'(\w+)\s*=\s*(?:new\s+\w+\(\)\s*\.\s*)?(?:decrypt|decryptAES|aesDecrypt)\s*\(\s*(\w+)',
+)
+
+_PARAM_ENCRYPT_PATTERN = re.compile(
+    r'(\w+)\s*=\s*(?:new\s+\w+\(\)\s*\.\s*)?(?:encrypt|encryptAES|aesEncrypt)\s*\(\s*(\w+)',
+)
+
+# Also match: var = obj.decrypt(param, key) where obj is a local variable
+_PARAM_DECRYPT_VIA_VAR_PATTERN = re.compile(
+    r'(\w+)\s*=\s*(\w+)\s*\.\s*(?:decrypt|decryptAES|aesDecrypt)\s*\(\s*(\w+)',
+)
+
+_PARAM_ENCRYPT_VIA_VAR_PATTERN = re.compile(
+    r'(\w+)\s*=\s*(\w+)\s*\.\s*(?:encrypt|encryptAES|aesEncrypt)\s*\(\s*(\w+)',
+)
+
+
+def extract_crypto_calls(method: JavaMethod, class_name: str,
+                         depth: str = "controller") -> list[CryptoCallInfo]:
+    """Extract encryption/decryption patterns from a method body.
+
+    Detects:
+    - new AES256Api() / Cipher.getInstance("AES") instantiation
+    - .encrypt() / .decrypt() / .doFinal() calls
+    - Base64 encode/decode calls
+    - Key source (e.g., partnerModel.getEnc_key())
+    - Affected parameter names (variable being encrypted/decrypted)
+    """
+    if not method.body:
+        return []
+
+    body = method.body
+    location = f"{class_name}.{method.name}"
+    calls: list[CryptoCallInfo] = []
+
+    # --- 1. Detect crypto class instantiation ---
+    algorithms_found: list[str] = []
+    for m in _CRYPTO_CLASS_PATTERNS.finditer(body):
+        crypto_class = m.group(1)
+        algo = "AES256" if "256" in crypto_class else \
+               "AES128" if "128" in crypto_class else \
+               "RSA" if "RSA" in crypto_class.upper() else \
+               "SEED128" if "SEED" in crypto_class.upper() else \
+               "ARIA128" if "ARIA" in crypto_class.upper() else \
+               "SHA256" if "SHA" in crypto_class.upper() else \
+               "HMAC" if "HMAC" in crypto_class.upper() else \
+               crypto_class
+        algorithms_found.append(algo)
+
+    # Cipher.getInstance("AES") pattern
+    for m in _CRYPTO_CIPHER_PATTERN.finditer(body):
+        cipher_algo = m.group(1)  # e.g., "AES", "AES/ECB/PKCS5Padding"
+        algo = cipher_algo.split("/")[0].upper()
+        algorithms_found.append(algo)
+
+    # --- 2. Detect encrypt/decrypt method calls ---
+    operations_found: list[tuple[str, str]] = []  # (variable, operation)
+    for m in _CRYPTO_METHOD_PATTERNS.finditer(body):
+        obj_name = m.group(1)
+        op = m.group(2).lower()
+        if op in ("encode", "decode"):
+            continue  # handled separately as encoding
+        if op == "dofinal":
+            op = "encrypt/decrypt"
+        operations_found.append((obj_name, op))
+
+    # --- 3. Detect Base64 encoding ---
+    encodings_found: list[str] = []
+    for m in _BASE64_PATTERNS.finditer(body):
+        encodings_found.append("Base64")
+
+    # --- 4. Detect key source ---
+    key_sources: list[str] = []
+    for m in _KEY_SOURCE_PATTERNS.finditer(body):
+        obj = m.group(1)
+        getter = m.group(2)
+        key_sources.append(f"{obj}.{getter}()")
+
+    # --- 5. Detect affected parameters (decrypt direction) ---
+    decrypt_params: list[str] = []
+    # Pattern 1: var = new AES256Api().decrypt(var, key)
+    for m in _PARAM_DECRYPT_PATTERN.finditer(body):
+        param_name = m.group(1)
+        decrypt_params.append(param_name)
+    # Pattern 2: var = obj.decrypt(var, key) where obj is a local variable
+    for m in _PARAM_DECRYPT_VIA_VAR_PATTERN.finditer(body):
+        param_name = m.group(1)
+        if param_name not in decrypt_params:
+            decrypt_params.append(param_name)
+
+    # Also detect params from request.getParameter() that are later decrypted
+    request_params = set()
+    for m in re.finditer(r'(\w+)\s*=\s*request\.getParameter\s*\(\s*["\'](\w+)["\']\s*\)', body):
+        request_params.add(m.group(1))  # variable name
+    # Cross-reference: if a request param variable appears in decrypt_params, keep it
+    # If decrypt_params is empty but we found crypto operations, check if request params
+    # are used as arguments to decrypt calls
+    if not decrypt_params and request_params:
+        for rp in request_params:
+            # Check if this request param is passed to a decrypt-like call
+            if re.search(rf'\.(?:decrypt|decryptAES|aesDecrypt)\s*\(\s*{re.escape(rp)}\b', body):
+                decrypt_params.append(rp)
+
+    encrypt_params: list[str] = []
+    # Pattern 1: var = new AES256Api().encrypt(param, key)
+    for m in _PARAM_ENCRYPT_PATTERN.finditer(body):
+        param_name = m.group(2)  # source param being encrypted
+        encrypt_params.append(param_name)
+    # Pattern 2: var = obj.encrypt(param, key)
+    for m in _PARAM_ENCRYPT_VIA_VAR_PATTERN.finditer(body):
+        param_name = m.group(3)  # source param being encrypted
+        if param_name not in encrypt_params:
+            encrypt_params.append(param_name)
+
+    # --- 6. Build CryptoCallInfo entries ---
+    if not algorithms_found and not operations_found and not encodings_found:
+        return []
+
+    # Group decrypt operations
+    if any(op in ("decrypt", "decryptaes", "aesdecrypt", "encrypt/decrypt")
+           for _, op in operations_found):
+        algo = algorithms_found[0] if algorithms_found else "UNKNOWN"
+        encoding = encodings_found[0] if encodings_found else ""
+        key_src = key_sources[0] if key_sources else ""
+        calls.append(CryptoCallInfo(
+            location=location,
+            algorithm=algo,
+            operation="decrypt",
+            encoding=encoding,
+            key_source=key_src,
+            affected_params=decrypt_params if decrypt_params else [],
+            direction="client→server",
+            raw_pattern=f"new {algo}Api().decrypt(...)",
+            depth=depth,
+        ))
+
+    # Group encrypt operations
+    if any(op in ("encrypt", "encryptaes", "aesencrypt", "encrypt/decrypt")
+           for _, op in operations_found):
+        algo = algorithms_found[0] if algorithms_found else "UNKNOWN"
+        encoding = encodings_found[0] if encodings_found else ""
+        key_src = key_sources[0] if key_sources else ""
+        calls.append(CryptoCallInfo(
+            location=location,
+            algorithm=algo,
+            operation="encrypt",
+            encoding=encoding,
+            key_source=key_src,
+            affected_params=encrypt_params if encrypt_params else [],
+            direction="server→client",
+            raw_pattern=f"new {algo}Api().encrypt(...)",
+            depth=depth,
+        ))
+
+    # If only Base64 encoding found (no encrypt/decrypt), still record it
+    if encodings_found and not operations_found:
+        calls.append(CryptoCallInfo(
+            location=location,
+            algorithm="",
+            operation="encode/decode",
+            encoding="Base64",
+            key_source="",
+            affected_params=[],
+            direction="bidirectional",
+            raw_pattern="Base64.encode/decode",
+            depth=depth,
+        ))
+
+    return calls
+
+
+def extract_crypto_from_service(service_fqn: str, service_method: str,
+                                 src_root: Path, parser: JavaParser,
+                                 _visited: set = None) -> list[CryptoCallInfo]:
+    """Recursively extract crypto patterns from Service call chain.
+
+    Traces: Service method → internal methods → sub-service methods.
+    """
+    if _visited is None:
+        _visited = set()
+
+    visit_key = f"{service_fqn}.{service_method}"
+    if visit_key in _visited:
+        return []
+    _visited.add(visit_key)
+
+    service_file = fqn_to_file(service_fqn, src_root)
+    if not service_file:
+        return []
+
+    try:
+        service_class = parser.parse_file(service_file)
+    except Exception:
+        return []
+
+    target_method = None
+    for m in service_class.methods:
+        if m.name == service_method:
+            target_method = m
+            break
+
+    if not target_method or not target_method.body:
+        return []
+
+    class_name = service_fqn.split(".")[-1] if service_fqn else ""
+    calls = extract_crypto_calls(target_method, class_name, depth="service")
+
+    # Recurse into internal method calls
+    field_names = {fname for fname, _ in service_class.fields}
+    all_method_names = {m.name for m in service_class.methods}
+    skip_names = {"if", "for", "while", "switch", "catch", "return",
+                  "new", "throw", "super", "log", "logger"}
+
+    for m in re.finditer(r'(?:this\.)?(\w+)\s*\(', target_method.body):
+        called_name = m.group(1)
+        if called_name == service_method or called_name in field_names:
+            continue
+        if called_name not in all_method_names or called_name in skip_names:
+            continue
+        sub_calls = extract_crypto_from_service(
+            service_fqn, called_name, src_root, parser, _visited
+        )
+        calls.extend(sub_calls)
+
+    # Recurse into cross-service DI calls
+    svc_fields = {}
+    for fname, ftype in service_class.fields:
+        if any(kw in ftype for kw in ("Service",)) and not _is_data_access_field(ftype):
+            svc_fields[fname] = ftype
+
+    for fname, ftype in svc_fields.items():
+        pattern = rf'{re.escape(fname)}\.(\w+)\s*\('
+        for m in re.finditer(pattern, target_method.body):
+            svc_method_name = m.group(1)
+            svc_fqn = ""
+            for imp in service_class.imports:
+                if imp.endswith(f".{ftype}"):
+                    svc_fqn = imp
+                    break
+            if svc_fqn:
+                sub_calls = extract_crypto_from_service(
+                    svc_fqn, svc_method_name, src_root, parser, _visited
+                )
+                calls.extend(sub_calls)
+
+    return calls
+
+
+# ---------------------------------------------------------------------------
+# Data access resolution (MyBatis + JPA)
+# ---------------------------------------------------------------------------
+
+def _is_data_access_field(ftype: str) -> str:
+    """Determine if a field type is a data access layer component.
+    Returns: 'mybatis', 'jpa', or '' (not a data access field)."""
+    if "Mapper" in ftype:
+        return "mybatis"
+    if "Repository" in ftype or "Dao" in ftype or "DAO" in ftype:
+        return "jpa"
+    return ""
+
+
+def resolve_data_access_calls(service_fqn: str, service_method: str,
+                               src_root: Path, mapper_root: Path,
+                               parser: JavaParser, orm_type: str = "auto",
+                               _visited: set = None) -> list[DataAccessCallInfo]:
+    """Trace Service method → Mapper/Repository → SQL/Query → Tables.
+    Supports both MyBatis XML and JPA Repository patterns.
+    Recursively traces internal method calls within the same class."""
+    if _visited is None:
+        _visited = set()
+
+    # Prevent infinite recursion
+    visit_key = f"{service_fqn}.{service_method}"
+    if visit_key in _visited:
+        return []
+    _visited.add(visit_key)
+
+    service_file = fqn_to_file(service_fqn, src_root)
+    if not service_file:
+        return []
+
+    try:
+        service_class = parser.parse_file(service_file)
+    except Exception:
+        return []
+
+    # Find the target method
+    target_method = None
+    for m in service_class.methods:
+        if m.name == service_method:
+            target_method = m
+            break
+
+    if not target_method or not target_method.body:
+        return []
+
+    # Find data access fields in service (Mapper, Repository, Dao)
+    da_fields = {}
+    for fname, ftype in service_class.fields:
+        da_type = _is_data_access_field(ftype)
+        if da_type:
+            da_fields[fname] = (ftype, da_type)
+
+    # Find DI service fields (for cross-service calls)
+    svc_fields = {}
+    for fname, ftype in service_class.fields:
+        if any(kw in ftype for kw in ("Service",)) and not _is_data_access_field(ftype):
+            svc_fields[fname] = ftype
+
+    calls = []
+
+    # 1. Direct data access field calls (Mapper/Repository)
+    for fname, (ftype, da_type) in da_fields.items():
+        pattern = rf'{re.escape(fname)}\.(\w+)\s*\('
+        for m in re.finditer(pattern, target_method.body):
+            da_method = m.group(1)
+
+            # Resolve FQN
+            da_fqn = ""
+            for imp in service_class.imports:
+                if imp.endswith(f".{ftype}"):
+                    da_fqn = imp
+                    break
+
+            # Determine actual ORM type for this field
+            effective_type = da_type
+            if orm_type != "auto" and orm_type != "both":
+                effective_type = orm_type
+
+            sql_info = None
+            if effective_type == "mybatis":
+                sql_info = find_mybatis_sql(da_fqn, da_method, mapper_root)
+            elif effective_type == "jpa":
+                sql_info = find_jpa_query(da_fqn, da_method, src_root, parser)
+
+            # If auto/both and first attempt failed, try the other
+            if sql_info is None and (orm_type == "auto" or orm_type == "both"):
+                if effective_type == "mybatis":
+                    sql_info = find_jpa_query(da_fqn, da_method, src_root, parser)
+                    if sql_info:
+                        effective_type = "jpa"
+                elif effective_type == "jpa":
+                    sql_info = find_mybatis_sql(da_fqn, da_method, mapper_root)
+                    if sql_info:
+                        effective_type = "mybatis"
+
+            calls.append(DataAccessCallInfo(
+                dao_class=ftype,
+                method_name=da_method,
+                dao_fqn=da_fqn,
+                dao_type=effective_type,
+                sql_info=sql_info,
+            ))
+
+    # 2. Internal method calls within the same class (recursive)
+    # Build set of known field names to exclude from internal method detection
+    field_names = {fname for fname, _ in service_class.fields}
+    all_method_names = {m.name for m in service_class.methods}
+
+    for m in re.finditer(r'(?:this\.)?(\w+)\s*\(', target_method.body):
+        called_name = m.group(1)
+        # Skip if it's a field method call, constructor, or the same method
+        if called_name == service_method:
+            continue
+        if called_name in field_names:
+            continue
+        if called_name not in all_method_names:
+            continue
+        # Skip common non-method patterns
+        if called_name in ("if", "for", "while", "switch", "catch", "return",
+                           "new", "throw", "super", "log", "logger"):
+            continue
+
+        # Recurse into this internal method
+        sub_calls = resolve_data_access_calls(
+            service_fqn, called_name, src_root, mapper_root, parser, orm_type, _visited
+        )
+        calls.extend(sub_calls)
+
+    # 3. Cross-service DI field calls (e.g. otherService.someMethod())
+    for fname, ftype in svc_fields.items():
+        pattern = rf'{re.escape(fname)}\.(\w+)\s*\('
+        for m in re.finditer(pattern, target_method.body):
+            svc_method_name = m.group(1)
+            # Resolve FQN of the other service
+            svc_fqn = ""
+            for imp in service_class.imports:
+                if imp.endswith(f".{ftype}"):
+                    svc_fqn = imp
+                    break
+            if svc_fqn:
+                sub_calls = resolve_data_access_calls(
+                    svc_fqn, svc_method_name, src_root, mapper_root, parser, orm_type, _visited
+                )
+                calls.extend(sub_calls)
+
+    return calls
+
+
+# Backward-compatible alias
+resolve_mapper_calls = resolve_data_access_calls
+
+
+def resolve_service_tree(service_fqn: str, service_method: str,
+                         src_root: Path, mapper_root: Path,
+                         parser: JavaParser, orm_type: str = "auto",
+                         _visited: set = None) -> ServiceCallInfo:
+    """Build a tree of ServiceCallInfo showing internal method call hierarchy.
+    Returns a single ServiceCallInfo with sub_service_calls populated recursively."""
+    if _visited is None:
+        _visited = set()
+
+    service_class_name = service_fqn.split(".")[-1] if service_fqn else ""
+    result = ServiceCallInfo(
+        service_class=service_class_name,
+        method_name=service_method,
+        service_fqn=service_fqn,
+    )
+
+    visit_key = f"{service_fqn}.{service_method}"
+    if visit_key in _visited:
+        return result
+    _visited.add(visit_key)
+
+    service_file = fqn_to_file(service_fqn, src_root)
+    if not service_file:
+        return result
+
+    try:
+        service_class = parser.parse_file(service_file)
+    except Exception:
+        return result
+
+    target_method = None
+    for m in service_class.methods:
+        if m.name == service_method:
+            target_method = m
+            break
+
+    if not target_method or not target_method.body:
+        return result
+
+    # Data access fields
+    da_fields = {}
+    for fname, ftype in service_class.fields:
+        da_type = _is_data_access_field(ftype)
+        if da_type:
+            da_fields[fname] = (ftype, da_type)
+
+    # DI service fields
+    svc_fields = {}
+    for fname, ftype in service_class.fields:
+        if any(kw in ftype for kw in ("Service",)) and not _is_data_access_field(ftype):
+            svc_fields[fname] = ftype
+
+    # 1. Direct data access calls
+    for fname, (ftype, da_type) in da_fields.items():
+        pattern = rf'{re.escape(fname)}\.(\w+)\s*\('
+        for m in re.finditer(pattern, target_method.body):
+            da_method = m.group(1)
+            da_fqn = ""
+            for imp in service_class.imports:
+                if imp.endswith(f".{ftype}"):
+                    da_fqn = imp
+                    break
+
+            effective_type = da_type
+            if orm_type not in ("auto", "both"):
+                effective_type = orm_type
+
+            sql_info = None
+            if effective_type == "mybatis":
+                sql_info = find_mybatis_sql(da_fqn, da_method, mapper_root)
+            elif effective_type == "jpa":
+                sql_info = find_jpa_query(da_fqn, da_method, src_root, parser)
+
+            if sql_info is None and orm_type in ("auto", "both"):
+                if effective_type == "mybatis":
+                    sql_info = find_jpa_query(da_fqn, da_method, src_root, parser)
+                    if sql_info:
+                        effective_type = "jpa"
+                elif effective_type == "jpa":
+                    sql_info = find_mybatis_sql(da_fqn, da_method, mapper_root)
+                    if sql_info:
+                        effective_type = "mybatis"
+
+            result.data_access_calls.append(DataAccessCallInfo(
+                dao_class=ftype, method_name=da_method,
+                dao_fqn=da_fqn, dao_type=effective_type, sql_info=sql_info,
+            ))
+
+    # 2. Internal method calls (same class) → recurse as sub_service_calls
+    field_names = {fname for fname, _ in service_class.fields}
+    all_method_names = {m.name for m in service_class.methods}
+    skip_names = {"if", "for", "while", "switch", "catch", "return",
+                  "new", "throw", "super", "log", "logger"}
+
+    for m in re.finditer(r'(?:this\.)?(\w+)\s*\(', target_method.body):
+        called_name = m.group(1)
+        if called_name == service_method or called_name in field_names:
+            continue
+        if called_name not in all_method_names or called_name in skip_names:
+            continue
+        sub_tree = resolve_service_tree(
+            service_fqn, called_name, src_root, mapper_root, parser, orm_type, _visited
+        )
+        if sub_tree.data_access_calls or sub_tree.sub_service_calls:
+            result.sub_service_calls.append(sub_tree)
+
+    # 3. Cross-service DI calls → recurse as sub_service_calls
+    for fname, ftype in svc_fields.items():
+        pattern = rf'{re.escape(fname)}\.(\w+)\s*\('
+        for m in re.finditer(pattern, target_method.body):
+            svc_method_name = m.group(1)
+            svc_fqn = ""
+            for imp in service_class.imports:
+                if imp.endswith(f".{ftype}"):
+                    svc_fqn = imp
+                    break
+            if svc_fqn:
+                sub_tree = resolve_service_tree(
+                    svc_fqn, svc_method_name, src_root, mapper_root, parser, orm_type, _visited
+                )
+                if sub_tree.data_access_calls or sub_tree.sub_service_calls:
+                    result.sub_service_calls.append(sub_tree)
+
+    return result
+
+
+def find_jpa_query(repo_fqn: str, method_name: str,
+                   src_root: Path, parser: JavaParser) -> MapperSqlInfo | None:
+    """Find SQL/JPQL from JPA Repository: @Query annotation or derived query method."""
+    repo_file = fqn_to_file(repo_fqn, src_root)
+    if not repo_file:
+        return None
+
+    try:
+        repo_class = parser.parse_file(repo_file)
+    except Exception:
+        return None
+
+    if not repo_class:
+        return None
+
+    # 1. Try @Query annotation
+    for method in repo_class.methods:
+        if method.name != method_name:
+            continue
+        for ann in method.annotations:
+            query_match = re.search(
+                r'@Query\s*\(\s*(?:value\s*=\s*)?["\'](.+?)["\']',
+                ann, re.DOTALL
+            )
+            if query_match:
+                raw_query = query_match.group(1).strip()
+                is_native = "nativeQuery" in ann and "true" in ann
+
+                if is_native:
+                    # Native SQL — parse directly
+                    tables = extract_tables_from_sql(raw_query, _detect_query_type(raw_query))
+                else:
+                    # JPQL — extract entity names, resolve to table names
+                    tables = _extract_tables_from_jpql(raw_query, src_root, parser)
+
+                return MapperSqlInfo(
+                    mapper_id=method_name,
+                    sql_type=_detect_query_type(raw_query),
+                    tables=tables,
+                    raw_sql=raw_query,
+                )
+
+    # 2. Try derived query method name (e.g. findByUserIdAndStatus)
+    entity_class_name = _resolve_entity_from_repo(repo_class)
+    if entity_class_name:
+        sql_info = _parse_derived_query(method_name, entity_class_name, src_root, parser)
+        if sql_info:
+            return sql_info
+
+    return None
+
+
+def _detect_query_type(query: str) -> str:
+    """Detect SQL/JPQL query type."""
+    q = query.strip().upper()
+    if q.startswith("SELECT") or q.startswith("FROM"):
+        return "SELECT"
+    elif q.startswith("INSERT"):
+        return "INSERT"
+    elif q.startswith("UPDATE"):
+        return "UPDATE"
+    elif q.startswith("DELETE"):
+        return "DELETE"
+    return "SELECT"
+
+
+def _extract_tables_from_jpql(jpql: str, src_root: Path, parser: JavaParser) -> list[TableInfo]:
+    """Extract table info from JPQL by resolving entity names to @Table annotations."""
+    tables = []
+    # JPQL uses entity class names: FROM User u, JOIN u.orders o
+    entity_pattern = re.compile(r'\bFROM\s+(\w+)', re.IGNORECASE)
+    for m in entity_pattern.finditer(jpql):
+        entity_name = m.group(1)
+        table_name = _resolve_entity_table_name(entity_name, src_root, parser)
+        if table_name:
+            tables.append(TableInfo(name=table_name, operation=_detect_query_type(jpql)))
+
+    # JOIN entity references
+    join_pattern = re.compile(r'\bJOIN\s+(?:\w+\.)?(\w+)', re.IGNORECASE)
+    seen = {t.name for t in tables}
+    for m in join_pattern.finditer(jpql):
+        entity_name = m.group(1)
+        # Skip if it looks like a field path (lowercase first letter)
+        if entity_name[0].islower():
+            continue
+        table_name = _resolve_entity_table_name(entity_name, src_root, parser)
+        if table_name and table_name not in seen:
+            seen.add(table_name)
+            tables.append(TableInfo(name=table_name, operation=_detect_query_type(jpql)))
+
+    return tables
+
+
+def _resolve_entity_table_name(entity_name: str, src_root: Path, parser: JavaParser) -> str | None:
+    """Resolve JPA entity class name to actual DB table name via @Table annotation."""
+    # Search for entity class file
+    for java_file in src_root.rglob(f"{entity_name}.java"):
+        try:
+            content = java_file.read_text(encoding="utf-8")
+        except Exception:
+            continue
+
+        # Check if it's an @Entity class
+        if "@Entity" not in content:
+            continue
+
+        # Extract @Table(name = "...")
+        table_match = re.search(r'@Table\s*\(\s*(?:name\s*=\s*)?["\'](\w+)["\']', content)
+        if table_match:
+            return table_match.group(1).upper()
+
+        # No @Table → default to entity class name (uppercase)
+        return entity_name.upper()
+
+    return entity_name.upper()  # Fallback: use entity name as table name
+
+
+def _resolve_entity_from_repo(repo_class: JavaClass) -> str | None:
+    """Extract entity class name from Repository<Entity, ID> generic type."""
+    # Check class declaration for extends JpaRepository<Entity, ID>
+    for ann_or_ext in (repo_class.annotations or []):
+        pass  # annotations don't help here
+
+    # Look at imports and class source for generic type
+    # Pattern: extends JpaRepository<UserEntity, Long>
+    # We need to check the raw source or class body
+    # Since JavaParser may not capture generics, scan imports for entity candidates
+    entity_candidates = []
+    for imp in repo_class.imports:
+        # Skip framework imports
+        if imp.startswith("org.") or imp.startswith("java.") or imp.startswith("javax."):
+            continue
+        class_name = imp.split(".")[-1]
+        if class_name.endswith(("Entity", "VO", "Dto", "DTO")):
+            entity_candidates.append(class_name)
+
+    # Return first entity candidate
+    return entity_candidates[0] if entity_candidates else None
+
+
+def _parse_derived_query(method_name: str, entity_class_name: str,
+                         src_root: Path, parser: JavaParser) -> MapperSqlInfo | None:
+    """Parse Spring Data derived query method name to extract table/column info.
+    e.g. findByUserIdAndStatusOrderByCreatedAt → table, columns: [USER_ID, STATUS, CREATED_AT]"""
+
+    # Determine query type
+    if method_name.startswith("find") or method_name.startswith("get") or method_name.startswith("read"):
+        sql_type = "SELECT"
+    elif method_name.startswith("count"):
+        sql_type = "SELECT"
+    elif method_name.startswith("delete") or method_name.startswith("remove"):
+        sql_type = "DELETE"
+    elif method_name.startswith("exists"):
+        sql_type = "SELECT"
+    else:
+        return None  # Not a recognized derived query pattern
+
+    # Extract the "By" clause
+    by_match = re.search(r'(?:find|get|read|count|delete|remove|exists)(?:All|First|Top\d*)?By(.+)', method_name)
+    if not by_match:
+        # Simple methods like findAll() — just return table info
+        table_name = _resolve_entity_table_name(entity_class_name, src_root, parser)
+        if table_name:
+            return MapperSqlInfo(
+                mapper_id=method_name,
+                sql_type=sql_type,
+                tables=[TableInfo(name=table_name, operation=sql_type)],
+                raw_sql=f"-- derived query: {method_name}",
+            )
+        return None
+
+    by_clause = by_match.group(1)
+
+    # Remove OrderBy suffix
+    order_match = re.search(r'OrderBy(.+)$', by_clause)
+    if order_match:
+        by_clause = by_clause[:order_match.start()]
+
+    # Split by And/Or to get field names
+    parts = re.split(r'(?:And|Or)', by_clause)
+    columns = []
+    for part in parts:
+        # Remove comparison suffixes
+        part = re.sub(r'(GreaterThan|LessThan|Between|Like|NotLike|In|NotIn|'
+                      r'IsNull|IsNotNull|Not|True|False|Before|After|'
+                      r'StartingWith|EndingWith|Containing|IgnoreCase)$', '', part)
+        if part:
+            # Convert camelCase to UPPER_SNAKE_CASE
+            col = re.sub(r'([a-z])([A-Z])', r'\1_\2', part).upper()
+            columns.append(col)
+
+    table_name = _resolve_entity_table_name(entity_class_name, src_root, parser)
+    if not table_name:
+        return None
+
+    return MapperSqlInfo(
+        mapper_id=method_name,
+        sql_type=sql_type,
+        tables=[TableInfo(name=table_name, columns=columns, operation=sql_type)],
+        raw_sql=f"-- derived query: {method_name}",
+    )
+
+
+def find_mybatis_sql(mapper_fqn: str, method_id: str, mapper_root: Path) -> MapperSqlInfo | None:
+    """Find SQL statement in MyBatis XML mapper files."""
+    if not mapper_root.exists():
+        return None
+
+    for xml_file in mapper_root.rglob("*.xml"):
+        try:
+            content = xml_file.read_text(encoding="utf-8")
+        except Exception:
+            continue
+
+        # Check namespace matches
+        ns_match = re.search(r'namespace\s*=\s*["\']([^"\']+)["\']', content)
+        if not ns_match:
+            continue
+
+        if mapper_fqn and ns_match.group(1) != mapper_fqn:
+            continue
+
+        # Find the SQL statement by id
+        pattern = rf'<(select|insert|update|delete)\s+[^>]*id\s*=\s*["\']({re.escape(method_id)})["\'][^>]*>(.*?)</\1>'
+        sql_match = re.search(pattern, content, re.DOTALL)
+        if not sql_match:
+            continue
+
+        sql_type = sql_match.group(1)
+        raw_sql = sql_match.group(3).strip()
+
+        # Extract tables
+        tables = extract_tables_from_sql(raw_sql, sql_type)
+
+        return MapperSqlInfo(
+            mapper_id=method_id,
+            sql_type=sql_type.upper(),
+            tables=tables,
+            raw_sql=raw_sql,
+        )
+
+    return None
+
+
+def extract_tables_from_sql(sql: str, sql_type: str) -> list[TableInfo]:
+    """Extract table names and columns from SQL."""
+    # Clean MyBatis dynamic SQL tags
+    clean = re.sub(r'<[^>]+>', ' ', sql)
+    clean = re.sub(r'#\{[^}]+\}', '?', clean)
+    clean = re.sub(r'\$\{[^}]+\}', '?', clean)
+    clean = re.sub(r'\s+', ' ', clean).strip()
+
+    tables = []
+    seen = set()
+
+    op = sql_type.upper()
+
+    # FROM / JOIN patterns — match table names
+    # Handle comma-separated tables: FROM TABLE_A a, TABLE_B b, TABLE_C c
+    from_match = re.search(r'FROM\s+(.*?)(?:WHERE|ORDER|GROUP|HAVING|LIMIT|$)', clean, re.IGNORECASE | re.DOTALL)
+    if from_match:
+        from_clause = from_match.group(1)
+        # Split by JOIN keywords first, then by commas
+        parts = re.split(r'\b(?:INNER|LEFT|RIGHT|CROSS|OUTER)?\s*JOIN\b', from_clause, flags=re.IGNORECASE)
+        for part in parts:
+            # Split by commas for old-style joins
+            for segment in part.split(","):
+                segment = segment.strip()
+                # Extract first word (table name)
+                tm = re.match(r'(\w+)', segment)
+                if tm:
+                    tname = tm.group(1).upper()
+                    if tname in ("SELECT", "WHERE", "AND", "OR", "ON", "AS", "SET",
+                                  "INTO", "VALUES", "UPDATE", "DELETE", "INSERT",
+                                  "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "DUAL"):
+                        continue
+                    if tname not in seen:
+                        seen.add(tname)
+                        cols = extract_columns_for_table(clean, tname)
+                        tables.append(TableInfo(name=tname, columns=cols, operation=op))
+
+    # Also catch explicit JOIN ... ON patterns not in FROM clause
+    for m in re.finditer(r'\bJOIN\s+(\w+)', clean, re.IGNORECASE):
+        tname = m.group(1).upper()
+        if tname in ("SELECT", "WHERE", "AND", "OR", "ON", "AS", "SET",
+                      "INTO", "VALUES", "UPDATE", "DELETE", "INSERT",
+                      "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "DUAL"):
+            continue
+        if tname not in seen:
+            seen.add(tname)
+            cols = extract_columns_for_table(clean, tname)
+            tables.append(TableInfo(name=tname, columns=cols, operation=op))
+
+    # INSERT INTO pattern
+    for m in re.finditer(r'INSERT\s+(?:IGNORE\s+)?INTO\s+(\w+)', clean, re.IGNORECASE):
+        tname = m.group(1).upper()
+        if tname not in seen:
+            seen.add(tname)
+            cols = extract_insert_columns(clean, tname)
+            tables.append(TableInfo(name=tname, columns=cols, operation="INSERT"))
+
+    # UPDATE pattern
+    for m in re.finditer(r'UPDATE\s+(\w+)\s+SET', clean, re.IGNORECASE):
+        tname = m.group(1).upper()
+        if tname not in seen:
+            seen.add(tname)
+            cols = extract_update_columns(clean)
+            tables.append(TableInfo(name=tname, columns=cols, operation="UPDATE"))
+
+    return tables
+
+
+def extract_columns_for_table(sql: str, table_name: str) -> list[str]:
+    """Extract column names referenced for a specific table."""
+    cols = set()
+    # Alias detection: SOME_TABLE alias or SOME_TABLE AS alias
+    alias = ""
+    alias_match = re.search(
+        rf'{re.escape(table_name)}\s+(?:AS\s+)?(\w+)',
+        sql, re.IGNORECASE
+    )
+    if alias_match:
+        alias = alias_match.group(1)
+
+    # Find columns with alias prefix
+    if alias:
+        for m in re.finditer(rf'{re.escape(alias)}\.(\w+)', sql):
+            cols.add(m.group(1).upper())
+
+    # Find columns in SELECT list (without alias)
+    select_match = re.search(r'SELECT\s+(.*?)\s+FROM', sql, re.IGNORECASE | re.DOTALL)
+    if select_match and not cols:
+        select_part = select_match.group(1)
+        for m in re.finditer(r'(\w+)\s+(?:AS\s+)?(\w+)', select_part):
+            cols.add(m.group(1).upper())
+
+    return sorted(cols)
+
+
+def extract_insert_columns(sql: str, table_name: str) -> list[str]:
+    """Extract column names from INSERT statement."""
+    m = re.search(
+        rf'INSERT\s+(?:IGNORE\s+)?INTO\s+{re.escape(table_name)}\s*\(([^)]+)\)',
+        sql, re.IGNORECASE
+    )
+    if m:
+        return [c.strip().upper() for c in m.group(1).split(",") if c.strip()]
+    return []
+
+
+def extract_update_columns(sql: str) -> list[str]:
+    """Extract column names from UPDATE SET clause."""
+    cols = set()
+    set_match = re.search(r'SET\s+(.*?)(?:WHERE|$)', sql, re.IGNORECASE | re.DOTALL)
+    if set_match:
+        for m in re.finditer(r'(\w+)\s*=', set_match.group(1)):
+            cols.add(m.group(1).upper())
+    return sorted(cols)
+
+
+# ---------------------------------------------------------------------------
+# Interceptor detection
+# ---------------------------------------------------------------------------
+
+def detect_interceptor_coverage(src_root: Path, controller_path: str) -> dict:
+    """Check if the controller path is covered by interceptors."""
+    # Find ServletContext or WebMvcConfigurer
+    result = {"applies": False, "patterns": [], "note": "", "interceptor_classes": []}
+
+    for config_file in src_root.rglob("*.java"):
+        try:
+            content = config_file.read_text(encoding="utf-8")
+        except Exception:
+            continue
+
+        if "addInterceptors" not in content:
+            continue
+
+        # Extract mapping paths
+        paths = re.findall(r'["\']([^"\']+/\*\*)["\']', content)
+        result["patterns"] = paths
+
+        # Check if controller path matches any pattern
+        for pattern in paths:
+            prefix = pattern.replace("/**", "")
+            if controller_path.startswith(prefix):
+                result["applies"] = True
+                break
+
+        if not result["applies"]:
+            result["note"] = f"컨트롤러 경로 '{controller_path}'는 인터셉터 매핑 범위({paths}) 밖"
+
+    # Find interceptor implementation classes
+    interceptor_keywords = [
+        "implements HandlerInterceptor",
+        "implements Filter",
+        "extends OncePerRequestFilter",
+    ]
+    for java_file in src_root.rglob("*.java"):
+        try:
+            content = java_file.read_text(encoding="utf-8")
+        except Exception:
+            continue
+        for kw in interceptor_keywords:
+            if kw in content:
+                class_match = re.search(r'class\s+(\w+)', content)
+                if class_match:
+                    result["interceptor_classes"].append({
+                        "class_name": class_match.group(1),
+                        "file": str(java_file),
+                    })
+                break
+
+    return result
+
+
+def trace_interceptor_db_dependencies(interceptor_info: dict, src_root: Path,
+                                       mapper_root: Path, parser: JavaParser,
+                                       orm_type: str = "auto") -> tuple[list, dict]:
+    """인터셉터/필터가 DI로 주입받은 Service/DAO를 통해 호출하는 DB 쿼리의 테이블/컬럼을 추적.
+    Returns: (interceptor_service_calls, interceptor_tables)"""
+    interceptor_svc_calls = []
+    interceptor_tables: dict[str, TableInfo] = {}
+
+    if not interceptor_info.get("applies") or not interceptor_info.get("interceptor_classes"):
+        return interceptor_svc_calls, interceptor_tables
+
+    for ic in interceptor_info["interceptor_classes"]:
+        ic_file = Path(ic["file"])
+        try:
+            ic_class = parser.parse_file(ic_file)
+        except Exception:
+            continue
+        if not ic_class:
+            continue
+
+        # DI 주입 필드 식별
+        di_fields = {}
+        for fname, ftype in ic_class.fields:
+            if any(kw in ftype for kw in ("Service", "Dao", "DAO", "Repository", "Mapper")):
+                di_fields[fname] = ftype
+
+        if not di_fields:
+            continue
+
+        # 인터셉터 메서드에서 DI 필드 호출 추출
+        for method in ic_class.methods:
+            if not method.body:
+                continue
+            for fname, ftype in di_fields.items():
+                for m in re.finditer(rf'{re.escape(fname)}\.(\w+)\s*\(', method.body):
+                    svc_method = m.group(1)
+
+                    # FQN 해석
+                    svc_fqn = ""
+                    for imp in ic_class.imports:
+                        if imp.endswith(f".{ftype}"):
+                            svc_fqn = imp
+                            break
+
+                    # Data access 호출 추적 (MyBatis/JPA)
+                    da_calls = resolve_data_access_calls(
+                        svc_fqn, svc_method, src_root, mapper_root, parser, orm_type
+                    )
+
+                    svc_call = ServiceCallInfo(
+                        service_class=ftype,
+                        method_name=svc_method,
+                        service_fqn=svc_fqn,
+                        data_access_calls=da_calls,
+                    )
+                    interceptor_svc_calls.append(svc_call)
+
+                    # 테이블 정보 수집
+                    for mc in da_calls:
+                        if mc.sql_info:
+                            for t in mc.sql_info.tables:
+                                t.used_by = f"[Interceptor] {ic_class.name} → {ftype}.{svc_method}"
+                                if t.name in interceptor_tables:
+                                    existing = interceptor_tables[t.name]
+                                    existing.columns = sorted(set(existing.columns + t.columns))
+                                    if existing.operation != t.operation:
+                                        existing.operation = f"{existing.operation}, {t.operation}"
+                                    existing.used_by = f"{existing.used_by}, {t.used_by}"
+                                else:
+                                    interceptor_tables[t.name] = TableInfo(
+                                        name=t.name,
+                                        columns=t.columns,
+                                        operation=t.operation,
+                                        used_by=t.used_by,
+                                    )
+
+    return interceptor_svc_calls, interceptor_tables
+
+
+def _render_service_call_tree(lines: list, sc: ServiceCallInfo, indent: str = "│   "):
+    """Recursively render a ServiceCallInfo tree into markdown lines."""
+    # Direct data access calls at this level
+    for mc in sc.data_access_calls:
+        dao_label = "Repository" if getattr(mc, 'dao_type', '') == "jpa" else "Mapper"
+        lines.append(f"{indent}└── [{dao_label}] {mc.dao_class}.{mc.method_name}")
+        if mc.sql_info:
+            table_names = ", ".join(t.name for t in mc.sql_info.tables)
+            lines.append(f"{indent}    └── [{mc.sql_info.sql_type}] {table_names}")
+            for t in mc.sql_info.tables:
+                col_str = ", ".join(t.columns[:8])
+                if len(t.columns) > 8:
+                    col_str += ", ..."
+                lines.append(f"{indent}        └── [Table] {t.name} ({col_str})")
+
+    # Sub-service calls (internal methods or cross-service)
+    for sub in sc.sub_service_calls:
+        lines.append(f"{indent}├── [Call] {sub.service_class}.{sub.method_name}")
+        _render_service_call_tree(lines, sub, indent=indent + "│   ")
+
+
+# ---------------------------------------------------------------------------
+# Markdown generation
+# ---------------------------------------------------------------------------
+
+def generate_markdown(class_name: str, package: str, fqn: str,
+                      endpoints: list[EndpointInfo],
+                      interceptor_info: dict,
+                      all_tables: dict[str, TableInfo],
+                      interceptor_svc_calls: list = None,
+                      interceptor_tables: dict = None) -> str:
+    lines = []
+    lines.append(f"# {class_name} Dependency Tree\n")
+    lines.append(f"Generated by `dependency-map` skill\n")
+
+    # Basic info
+    lines.append("## 기본 정보\n")
+    lines.append(f"- 클래스: `{fqn}`")
+    lines.append(f"- 패키지: `{package}`")
+    if interceptor_info["applies"]:
+        lines.append(f"- 인터셉터 적용: **Y** (패턴: {interceptor_info['patterns']})")
+        if interceptor_info.get("interceptor_classes"):
+            ic_names = ", ".join(ic["class_name"] for ic in interceptor_info["interceptor_classes"])
+            lines.append(f"- 인터셉터 클래스: {ic_names}")
+    else:
+        lines.append(f"- 인터셉터 적용: **N** ({interceptor_info.get('note', '미적용')})")
+    lines.append("")
+
+    # Interceptor DB dependencies section
+    if interceptor_svc_calls:
+        lines.append("## 인터셉터/필터 DB 의존성\n")
+        lines.append("인터셉터/필터가 요청 처리 전에 호출하는 Service/DAO의 DB 의존성입니다.")
+        lines.append("이 테이블/컬럼이 DDL에 누락되면 인증 단계에서 모든 API 호출이 실패합니다.\n")
+        lines.append("```")
+        for sc in interceptor_svc_calls:
+            lines.append(f"[Interceptor] → {sc.service_class}.{sc.method_name}")
+            for mc in sc.mapper_calls:
+                dao_label = "Repository" if getattr(mc, 'dao_type', '') == "jpa" else "Mapper"
+                lines.append(f"  └── [{dao_label}] {mc.dao_class}.{mc.method_name}")
+                if mc.sql_info:
+                    for t in mc.sql_info.tables:
+                        col_str = ", ".join(t.columns[:10])
+                        if len(t.columns) > 10:
+                            col_str += ", ..."
+                        lines.append(f"      └── [Table] {t.name} ({col_str})")
+        lines.append("```\n")
+
+    # Endpoint list
+    lines.append("## 엔드포인트 목록\n")
+    lines.append("| Method | Path | Handler Method |")
+    lines.append("|--------|------|----------------|")
+    for ep in endpoints:
+        lines.append(f"| {ep.http_method} | {ep.path} | {ep.handler_method} |")
+    lines.append("")
+
+    # Dependency tree per endpoint
+    lines.append("## 의존성 트리\n")
+    for ep in endpoints:
+        lines.append(f"### {ep.handler_method} ({ep.http_method} {ep.path})\n")
+        lines.append("```")
+        lines.append(ep.handler_method)
+
+        for sc in ep.service_calls:
+            lines.append(f"├── [DI] {sc.service_class}.{sc.method_name}")
+            _render_service_call_tree(lines, sc, indent="│   ")
+
+        for stc in ep.static_calls:
+            lines.append(f"├── [Static] {stc.class_name}.{stc.method_name}")
+
+        if ep.crypto_calls:
+            for cc in ep.crypto_calls:
+                op_label = cc.operation
+                algo_label = cc.algorithm if cc.algorithm else cc.encoding
+                lines.append(f"├── [Crypto] {cc.location} → {op_label} ({algo_label})")
+                if cc.affected_params:
+                    lines.append(f"│   ├── affected_params: {cc.affected_params}")
+                if cc.encoding:
+                    lines.append(f"│   ├── encoding: {cc.encoding}")
+                if cc.key_source:
+                    lines.append(f"│   ├── key_source: {cc.key_source}")
+                lines.append(f"│   └── direction: {cc.direction}")
+
+        if ep.external_calls:
+            for ext in ep.external_calls:
+                lines.append(f"├── [External] {ext.get('type', 'unknown')}: {ext.get('target', '')}")
+
+        lines.append("```\n")
+
+    # Crypto pattern summary
+    all_crypto = []
+    for ep in endpoints:
+        all_crypto.extend(ep.crypto_calls)
+    if all_crypto:
+        lines.append("## 암복호화 패턴 요약\n")
+        lines.append("테스트 코드에서 API 파라미터를 암호화하여 전송하거나, 응답을 복호화해야 할 수 있습니다.\n")
+        lines.append("| 위치 | 알고리즘 | 연산 | 인코딩 | 키 출처 | 영향 파라미터 | 방향 |")
+        lines.append("|------|---------|------|--------|---------|-------------|------|")
+        for cc in all_crypto:
+            params = ", ".join(cc.affected_params) if cc.affected_params else "-"
+            lines.append(
+                f"| {cc.location} | {cc.algorithm or '-'} | {cc.operation} "
+                f"| {cc.encoding or '-'} | {cc.key_source or '-'} "
+                f"| {params} | {cc.direction} |"
+            )
+        lines.append("")
+        lines.append("> **테스트 작성 시 주의**: `direction: client→server`인 항목은 테스트에서 해당 파라미터를")
+        lines.append("> 동일한 알고리즘/인코딩으로 암호화하여 전송해야 합니다.")
+        lines.append("> `key_source`가 DB 테이블을 가리키면 setup SQL에 해당 키 값을 포함해야 합니다.\n")
+
+    # DB table summary
+    lines.append("## DB 테이블 요약\n")
+    lines.append("| 테이블명 | 사용 컬럼 | 연산 | 사용 메서드 |")
+    lines.append("|----------|----------|------|------------|")
+    for tname, tinfo in sorted(all_tables.items()):
+        cols = ", ".join(tinfo.columns[:6])
+        if len(tinfo.columns) > 6:
+            cols += ", ..."
+        lines.append(f"| {tname} | {cols} | {tinfo.operation} | {tinfo.used_by} |")
+    lines.append("")
+
+    # External integration note
+    lines.append("## 외부 연동 분석\n")
+    lines.append("> ⚠️ 외부 HTTP 연동 여부는 이 산출물로 판단할 수 없습니다.")
+    lines.append("> `find-external-calls` 스킬을 별도 실행하여 정확한 외부 연동 목록을 확인하세요.")
+    lines.append("> ```bash")
+    lines.append("> python3 skills/find-external-calls/cli.py \\")
+    lines.append(">   --file <CONTROLLER_FILE> --method <HANDLER_METHOD> --include-di-analysis")
+    lines.append("> ```\n")
+
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main():
+    arg_parser = argparse.ArgumentParser(description="Generate dependency tree for a Java Controller")
+    arg_parser.add_argument("--file", required=True, help="Path to Controller Java file")
+    arg_parser.add_argument("--method", help="Filter to a single handler method (API endpoint)")
+    arg_parser.add_argument("--src-root", help="Java source root (auto-detected if omitted)")
+    arg_parser.add_argument("--mapper-root", help="MyBatis XML mapper root")
+    arg_parser.add_argument("--orm-type", choices=["auto", "mybatis", "jpa"], default="auto",
+                            help="ORM type: auto (detect), mybatis, or jpa (default: auto)")
+    arg_parser.add_argument("--output", help="Output directory", default=".bbtg/artifacts/dependency-map")
+    args = arg_parser.parse_args()
+
+    file_path = Path(args.file)
+    if not file_path.exists():
+        print(f"ERROR: File not found: {file_path}", file=sys.stderr)
+        sys.exit(1)
+
+    parser = JavaParser()
+    java_class = parser.parse_file(file_path)
+
+    src_root = Path(args.src_root) if args.src_root else find_src_root(file_path)
+    mapper_root = Path(args.mapper_root) if args.mapper_root else find_mapper_root(src_root)
+
+    # Detect ORM type
+    orm_type = args.orm_type
+    if orm_type == "auto":
+        orm_type = detect_orm_type(src_root)
+        print(f"[dependency-map] Detected ORM type: {orm_type}", file=sys.stderr)
+
+    # 1. Extract endpoints
+    endpoints = extract_endpoints(java_class)
+    if args.method:
+        endpoints = [ep for ep in endpoints if ep.handler_method == args.method]
+        if not endpoints:
+            print(f"ERROR: Method '{args.method}' not found in {java_class.name}", file=sys.stderr)
+            sys.exit(1)
+    if not endpoints:
+        print(f"WARNING: No endpoints found in {java_class.name}", file=sys.stderr)
+
+    # 2. For each endpoint, trace dependencies
+    all_tables: dict[str, TableInfo] = {}
+
+    for ep in endpoints:
+        # Find the handler method
+        handler = None
+        for m in java_class.methods:
+            if m.name == ep.handler_method:
+                handler = m
+                break
+        if not handler:
+            continue
+
+        # Also check methods called from handler (e.g., pinStatus called from posaCallback)
+        internal_methods = {}
+        for m in java_class.methods:
+            if m.name != ep.handler_method:
+                internal_methods[m.name] = m
+
+        # Collect all method bodies to analyze (handler + internal calls)
+        methods_to_analyze = [handler]
+        if handler.body:
+            for im_name, im_method in internal_methods.items():
+                # Check if handler calls this internal method
+                if re.search(rf'\b{re.escape(im_name)}\s*\(', handler.body):
+                    methods_to_analyze.append(im_method)
+
+        # Extract service calls from all relevant methods
+        for method in methods_to_analyze:
+            svc_calls = extract_service_calls(method, java_class)
+            for sc in svc_calls:
+                # Resolve service FQN
+                for imp in java_class.imports:
+                    if imp.endswith(f".{sc.service_class}"):
+                        sc.service_fqn = imp
+                        break
+
+                # Build service call tree (recursive: internal methods + cross-service)
+                svc_tree = resolve_service_tree(
+                    sc.service_fqn, sc.method_name,
+                    src_root, mapper_root, parser, orm_type
+                )
+                # Copy tree results into the ServiceCallInfo
+                sc.data_access_calls = svc_tree.data_access_calls
+                sc.sub_service_calls = svc_tree.sub_service_calls
+
+                # Collect table info (recursively from tree)
+                for mc in sc.all_data_access_calls_flat():
+                    if mc.sql_info:
+                        for t in mc.sql_info.tables:
+                            t.used_by = f"{sc.service_class}.{sc.method_name}"
+                            if t.name in all_tables:
+                                # Merge columns and operations
+                                existing = all_tables[t.name]
+                                existing.columns = sorted(set(existing.columns + t.columns))
+                                if existing.operation != t.operation:
+                                    existing.operation = f"{existing.operation}, {t.operation}"
+                                existing.used_by = f"{existing.used_by}, {t.used_by}"
+                            else:
+                                all_tables[t.name] = TableInfo(
+                                    name=t.name,
+                                    columns=t.columns,
+                                    operation=t.operation,
+                                    used_by=t.used_by,
+                                )
+
+                ep.service_calls.append(sc)
+
+            # Extract static calls
+            static_calls = extract_static_calls(method, java_class)
+            for stc in static_calls:
+                # Resolve FQN
+                for imp in java_class.imports:
+                    if imp.endswith(f".{stc.class_name}"):
+                        stc.fqn = imp
+                        break
+
+                ep.static_calls.append(stc)
+
+            # Extract crypto patterns from controller method
+            crypto_calls = extract_crypto_calls(method, java_class.name, depth="controller")
+            ep.crypto_calls.extend(crypto_calls)
+
+        # Extract crypto patterns from service call chain
+        for sc in ep.service_calls:
+            if sc.service_fqn:
+                svc_crypto = extract_crypto_from_service(
+                    sc.service_fqn, sc.method_name, src_root, parser
+                )
+                ep.crypto_calls.extend(svc_crypto)
+
+    # 3. Detect interceptor coverage
+    first_path = endpoints[0].path if endpoints else ""
+    interceptor_info = detect_interceptor_coverage(src_root, first_path)
+
+    # 3.5. Trace interceptor DB dependencies
+    interceptor_svc_calls, interceptor_tables = trace_interceptor_db_dependencies(
+        interceptor_info, src_root, mapper_root, parser, orm_type
+    )
+
+    # Merge interceptor tables into all_tables
+    for tname, tinfo in interceptor_tables.items():
+        if tname in all_tables:
+            existing = all_tables[tname]
+            existing.columns = sorted(set(existing.columns + tinfo.columns))
+            if tinfo.operation not in existing.operation:
+                existing.operation = f"{existing.operation}, {tinfo.operation}"
+            existing.used_by = f"{existing.used_by}, {tinfo.used_by}"
+        else:
+            all_tables[tname] = tinfo
+
+    # 4. Generate markdown
+    fqn = f"{java_class.package}.{java_class.name}" if java_class.package else java_class.name
+    md = generate_markdown(
+        java_class.name, java_class.package or "", fqn,
+        endpoints, interceptor_info, all_tables,
+        interceptor_svc_calls=interceptor_svc_calls,
+        interceptor_tables=interceptor_tables,
+    )
+
+    # 5. Save output
+    output_dir = Path(args.output)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    suffix = f"_{args.method}" if args.method else ""
+    output_file = output_dir / f"{java_class.name}{suffix}.md"
+    output_file.write_text(md, encoding="utf-8")
+
+    print(f"✅ Dependency tree saved: {output_file}")
+    print(md)
+
+
+if __name__ == "__main__":
+    main()
