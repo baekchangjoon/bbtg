@@ -20,8 +20,8 @@ Controller 파일을 입력하면 DI 의존성 체인을 재귀적으로 따라�
 ## Usage
 
 ```bash
-python3 main.py --file <Java 파일 경로> [--src-root <소스 루트>]
-python3 main.py --file <Java 파일 경로> --include-di-analysis
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/detect-external-calls/main.py --file <Java 파일 경로> [--src-root <소스 루트>]
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/detect-external-calls/main.py --file <Java 파일 경로> --include-di-analysis
 ```
 
 ## Arguments

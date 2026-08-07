@@ -14,8 +14,8 @@ from pathlib import Path
 from dataclasses import dataclass, field
 
 # Add shared_lib to path
-_kiro_dir = Path(__file__).resolve().parent.parent.parent  # powers/bbtg/
-sys.path.append(str(_kiro_dir / "skills"))
+_plugin_root = Path(__file__).resolve().parent.parent.parent  # bbtg plugin root
+sys.path.append(str(_plugin_root / "skills"))
 
 from shared_lib.java_parser import JavaParser, JavaClass, JavaMethod
 

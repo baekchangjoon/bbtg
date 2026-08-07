@@ -698,7 +698,7 @@ def cmd_update(args):
     issue = issues[0]
     issue_key = issue["key"]
     rca_nodes.append(adf_rule())
-    rca_nodes.append(adf_paragraph("ℹ️ 이 분석은 Kiro에 의해 자동으로 수행되었습니다. 내용을 검토 후 활용해 주세요."))
+    rca_nodes.append(adf_paragraph("ℹ️ 이 분석은 BBTG에 의해 자동으로 수행되었습니다. 내용을 검토 후 활용해 주세요."))
     jira_request("POST", f"/issue/{issue_key}/comment",
                  {"body": {"type": "doc", "version": 1, "content": rca_nodes}})
 

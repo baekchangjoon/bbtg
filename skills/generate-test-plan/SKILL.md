@@ -23,7 +23,7 @@ description: >
 ## Usage
 
 ```bash
-python3 skills/generate-test-plan/main.py --file <SERVICE_FILE> --method <METHOD_NAME>
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/generate-test-plan/main.py --file <SERVICE_FILE> --method <METHOD_NAME>
 ```
 
 ## Arguments

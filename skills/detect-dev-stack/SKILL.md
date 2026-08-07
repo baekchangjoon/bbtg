@@ -21,10 +21,10 @@ Analyzes a Java/Spring project's build files (`pom.xml`, `build.gradle`) and con
 
 ```bash
 # 기본: stdout JSON 출력만
-python3 main.py --path [PROJECT_DIR]
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/detect-dev-stack/main.py --path [PROJECT_DIR]
 
 # 산출물 파일 저장 (`.bbtg/artifacts/dev-stack/{ProjectName}.md`)
-python3 main.py --path [PROJECT_DIR] --save-artifact
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/detect-dev-stack/main.py --path [PROJECT_DIR] --save-artifact
 ```
 
 ## Arguments

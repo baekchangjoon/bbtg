@@ -17,7 +17,7 @@ API 요청 파라미터의 비즈니스 로직 영향도를 Taint Analysis 기�
 ## Usage
 
 ```bash
-python3 skills/generate-test-plan/lib/extract-key-params/main.py --file [SERVICE_JAVA_FILE] --method [METHOD_NAME]
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/generate-test-plan/lib/extract-key-params/main.py --file [SERVICE_JAVA_FILE] --method [METHOD_NAME]
 ```
 
 ## Arguments
@@ -81,7 +81,7 @@ python3 skills/generate-test-plan/lib/extract-key-params/main.py --file [SERVICE
 | 필드 | 타입 | 설명 |
 |------|------|------|
 | `java_type` | `string \| null` | Java 타입 (String, int, Date 등). DTO getter 리턴 타입 또는 메서드 시그니처에서 추출. 추출 불가 시 null |
-| `ddl_max_length` | `int \| null` | DDL의 VARCHAR(N)/CHAR(N) 길이. `.kiro/references/*.sql`, `.bbtg/references/*.sql`, `docker/init-db/*.sql`, `db/*.sql`에서 탐색. 매칭 불가 시 null |
+| `ddl_max_length` | `int \| null` | DDL의 VARCHAR(N)/CHAR(N) 길이. `.bbtg/references/*.sql`, `docker/init-db/*.sql`, `db/*.sql`에서 탐색. 매칭 불가 시 null |
 | `has_format_constraint` | `bool` | 코드에서 날짜 파싱(SimpleDateFormat, LocalDate.parse) 또는 숫자 파싱(Integer.parseInt 등)이 감지되었는지 여부 |
 
 이 메타데이터는 `generate-vtc-from-red-params` 스킬에서 VTC 표준 rule의 조건부 적용 판단에 사용된다.

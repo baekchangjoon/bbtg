@@ -989,13 +989,9 @@ def _enrich_param_type_metadata(classified: list, focal_method, java_class, pars
     # --- 2. Try to load DDL for column length info ---
     ddl_col_lengths = {}
     ddl_paths = []
-    refs_dir = project_root / ".kiro" / "references"
+    refs_dir = project_root / ".bbtg" / "references"
     if refs_dir.exists():
         ddl_paths.extend(refs_dir.glob("*.sql"))
-    # Also check .bbtg/references
-    bbtg_refs = project_root / ".bbtg" / "references"
-    if bbtg_refs.exists():
-        ddl_paths.extend(bbtg_refs.glob("*.sql"))
     init_db = project_root / "docker" / "init-db"
     if init_db.exists():
         ddl_paths.extend(init_db.glob("*.sql"))

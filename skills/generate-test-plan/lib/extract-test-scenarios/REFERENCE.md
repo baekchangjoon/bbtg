@@ -30,7 +30,7 @@ description: 컨트롤러 메서드의 내부 분기문(if) 및 예외 던짐(th
 ## 사용법
 
 ```bash
-python3 skills/generate-test-plan/lib/extract-test-scenarios/scripts/extract_scenarios.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/generate-test-plan/lib/extract-test-scenarios/scripts/extract_scenarios.py \
   --file <Controller파일경로> \
   --method <메서드명> \
   --http-method <GET|POST|PUT|DELETE> \

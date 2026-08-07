@@ -19,11 +19,11 @@ description: 생성된 블랙박스 테스트 코드(.java)와 관련 리소스(
 
 ```bash
 # Java 파일만 검증
-python3 skills/validate-test-code/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/validate-test-code/main.py \
   --java-file src/test/java/.../ControllerBlackBoxTest.java
 
 # 전체 리소스 검증
-python3 skills/validate-test-code/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/validate-test-code/main.py \
   --java-file src/test/java/.../ControllerBlackBoxTest.java \
   --wiremock-dir src/test/resources/wiremock \
   --sql-dir src/test/resources/sql

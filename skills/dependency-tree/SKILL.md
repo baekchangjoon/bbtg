@@ -23,7 +23,7 @@ Java Spring Controller의 전체 의존성 트리를 정적 분석하여 중간�
 Controller 파일을 지정하여 실행합니다:
 
 ```bash
-python3 main.py --file [CONTROLLER_FILE] --src-root [SOURCE_ROOT] --mapper-root [MAPPER_XML_ROOT] --output [OUTPUT_DIR]
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/dependency-tree/main.py --file [CONTROLLER_FILE] --src-root [SOURCE_ROOT] --mapper-root [MAPPER_XML_ROOT] --output [OUTPUT_DIR]
 ```
 
 ## Arguments

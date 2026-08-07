@@ -1,11 +1,12 @@
 ---
-inclusion: auto
+name: test-execution
+description: Use when the user asks to run generated black-box tests and measure coverage — e.g. "생성된 테스트를 실행하고 커버리지를 측정해줘", "run the black-box tests". Starts the Docker test environment (app + DB + WireMock + JaCoCo agent), executes tests, and drives the coverage-augmentation loop until statement coverage reaches 70%+.
 ---
 
 # Test Execution & Coverage-Driven Augmentation
 
-이 지침은 `test-generation.md`의 Step 5(정적 검증) 이후, 테스트 실행과 커버리지 기반 테스트 보강 루프를 정의합니다.
-`test-generation.md`의 Step 6에 해당하며, JaCoCo 서버 사이드 커버리지 측정을 통해 구문 커버리지 70% 이상을 보장합니다.
+이 스킬은 `test-generation` 스킬의 Step 5(정적 검증) 이후, 테스트 실행과 커버리지 기반 테스트 보강 루프를 정의합니다.
+`test-generation` 스킬의 Step 6에 해당하며, JaCoCo 서버 사이드 커버리지 측정을 통해 구문 커버리지 70% 이상을 보장합니다.
 
 ---
 
@@ -20,7 +21,7 @@ inclusion: auto
 
 ## 📋 전제 조건
 
-- `test-generation.md` Step 0~5가 완료되어 테스트 코드, SQL 파일, WireMock JSON이 생성된 상태
+- `test-generation` 스킬 Step 0~5가 완료되어 테스트 코드, SQL 파일, WireMock JSON이 생성된 상태
 - `jacoco-server` 스킬과 `analyze-coverage` 스킬이 사용 가능한 상태
 - Java 서버가 기동 가능한 상태 (기동 커맨드를 알고 있어야 함)
 
@@ -33,7 +34,7 @@ inclusion: auto
 `jacoco-server` 스킬의 `--docker-compose` 모드를 사용하여 Docker 앱 서버 기동(JaCoCo agent 포함) → 테스트 실행 → 앱 컨테이너 종료 → 리포트 생성을 한 번에 수행합니다.
 
 ```bash
-python3 skills/jacoco-server/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/jacoco-server/main.py \
   --project-dir . \
   --docker-compose docker/docker-compose.yml \
   --test-classes "<TestClassName>" \
@@ -74,7 +75,7 @@ python3 skills/jacoco-server/main.py \
 **`--dependency-tree` 옵션 (권장)**: dependency-tree 산출물을 지정하면, 해당 엔드포인트가 실제로 호출하는 메서드만으로 커버리지를 측정합니다. 공유 Service 클래스(여러 엔드포인트가 사용하는 클래스)에서 다른 엔드포인트 전용 메서드가 커버리지를 끌어내리는 문제를 해결합니다.
 
 ```bash
-python3 skills/analyze-coverage/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-coverage/main.py \
   --classes "ControllerName,ServiceName1,ServiceName2" \
   --dependency-tree ".bbtg/artifacts/dependency-tree/{ControllerName}.md"
 ```
@@ -118,7 +119,7 @@ python3 skills/analyze-coverage/main.py \
 
 1. **미커버 라인 분석**: `analyze-coverage` 스킬의 `--uncovered` 옵션으로 미커버 라인 추출
    ```bash
-   python3 skills/analyze-coverage/main.py \
+   python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-coverage/main.py \
      --classes "ControllerName,ServiceName1,ServiceName2" \
      --dependency-tree ".bbtg/artifacts/dependency-tree/{ControllerName}.md" \
      --uncovered
@@ -128,9 +129,9 @@ python3 skills/analyze-coverage/main.py \
    - 조건문 분기 (if/else, switch)
    - 유효성 검증 분기
 3. **시나리오 매핑**: 미커버 분기를 `generate-test-plan` 산출물(`.bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md`)의 VTC/ATC 시나리오와 매핑
-4. **테스트 추가**: `test-generation.md`의 규칙에 따라 테스트 메서드 추가
+4. **테스트 추가**: `test-generation` 스킬의 규칙에 따라 테스트 메서드 추가
    - 네이밍: `VTC_` 또는 `ATC_` 접두사 사용
-   - 외부 연동: WireMock stub만 사용 (`test-generation.md` Step 3-C의 패턴 준수). `@MockBean`, `mockStatic`, `MockedConstruction` 등 내부 모킹 금지
+   - 외부 연동: WireMock stub만 사용 (`test-generation` 스킬 Step 3-C의 패턴 준수). `@MockBean`, `mockStatic`, `MockedConstruction` 등 내부 모킹 금지
    - WireMock stub은 JSON 파일로 외부화 (`src/test/resources/wiremock/{xxx}-test.json`)
    - SQL: 필요 시 setup/teardown SQL 추가
    - 기존 테스트 파일에 메서드를 추가 (새 파일 생성 X)
@@ -179,7 +180,7 @@ python3 skills/analyze-coverage/main.py \
 1. **서버 재기동 필수**: 테스트를 추가한 후 커버리지를 다시 측정하려면 `--docker-compose` 모드로 전체 워크플로우를 다시 실행해야 합니다 (JaCoCo exec 파일이 app 컨테이너 종료 시 생성되므로)
 2. **기존 테스트 보존**: 커버리지 보강 시 기존 테스트를 수정하지 말고, 새 테스트 메서드만 추가하세요
 3. **SQL 충돌 방지**: 새 테스트용 SQL 데이터는 기존 테스트 데이터와 ID가 겹치지 않도록 주의
-4. **test-generation.md 준수**: 테스트 추가 시 반드시 `test-generation.md`의 모든 규칙(모킹 전략, 네이밍, Pre-Delivery Checklist)을 따르세요
+4. **test-generation 스킬 준수**: 테스트 추가 시 반드시 `test-generation` 스킬의 모든 규칙(모킹 전략, 네이밍, Pre-Delivery Checklist)을 따르세요
 5. **병렬 실행 안전성**: 모든 테스트 메서드는 `@Execution(CONCURRENT)` 병렬 실행에서 안정적으로 통과해야 합니다. 각 메서드는 `testId(TestInfo)`로 고유 데이터를 생성하고, try-finally에서 자기 데이터만 정리합니다. `@BeforeAll`에서 테스트 데이터를 공유하는 패턴은 사용하지 않습니다.
 
 ---

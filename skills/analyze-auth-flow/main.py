@@ -27,8 +27,8 @@ import sys
 from pathlib import Path
 
 # shared_lib import
-_kiro_dir = Path(__file__).resolve().parent.parent.parent  # powers/bbtg/
-sys.path.append(str(_kiro_dir / "skills"))
+_plugin_root = Path(__file__).resolve().parent.parent.parent  # bbtg plugin root
+sys.path.append(str(_plugin_root / "skills"))
 from shared_lib.java_parser import JavaParser
 
 _parser = JavaParser()

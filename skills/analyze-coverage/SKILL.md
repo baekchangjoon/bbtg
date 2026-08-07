@@ -26,19 +26,19 @@ JaCoCo 리포트를 파싱하여 타겟 클래스의 커버리지를 분석합�
 
 ```bash
 # 1. 타겟 클래스 커버리지 판정 (PASS/FAIL)
-python3 skills/analyze-coverage/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-coverage/main.py \
   --classes "SampleChgDataPgController,PartnerService,DchgOpenApiService"
 
 # 2. 미커버 라인 분석 (커버리지 부족 시)
-python3 skills/analyze-coverage/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-coverage/main.py \
   --classes "SampleChgDataPgController" --uncovered
 
 # 3. 커스텀 임계값 (기본 70%)
-python3 skills/analyze-coverage/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-coverage/main.py \
   --classes "SampleChgDataPgController" --threshold 60
 
 # 4. 커스텀 리포트 경로
-python3 skills/analyze-coverage/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-coverage/main.py \
   --classes "SampleChgDataPgController" \
   --report-dir build/reports/jacoco-server
 ```

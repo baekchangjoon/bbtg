@@ -1,6 +1,6 @@
 # BBTG — Black-Box Test Generator
 
-BBTG(Black-Box Test Generator)는 Java/Spring API의 Black-Box Integration Test를 정적 분석 기반으로 자동 생성하는 [Kiro Power](https://kiro.dev/docs/powers/)입니다.
+BBTG(Black-Box Test Generator)는 Java/Spring API의 Black-Box Integration Test를 정적 분석 기반으로 자동 생성하는 [Claude Code 플러그인](https://docs.claude.com/en/docs/claude-code/plugins)입니다.
 
 내부 모킹 없이 실제 서버를 검증하며, 소스코드 분석부터 테스트 코드 생성, 커버리지 측정까지 전 과정을 파이프라인으로 수행합니다.
 
@@ -18,13 +18,18 @@ BBTG(Black-Box Test Generator)는 Java/Spring API의 Black-Box Integration Test�
 
 ```
 bbtg/
-├── POWER.md                 # Power 메타데이터 + 온보딩
+├── .claude-plugin/
+│   ├── plugin.json          # 플러그인 매니페스트
+│   └── marketplace.json     # 로컬 마켓플레이스 (설치용)
 ├── README.md
-├── steering/
-│   ├── test-generation.md   # 테스트 생성 파이프라인 (Step 0~6)
-│   ├── test-execution.md    # 테스트 실행 + 커버리지 보강 루프
-│   └── test-migration.md    # 블랙박스 테스트 마이그레이션 가이드 (수동 활성화)
-└── skills/                  # 대상 프로젝트의 .kiro/skills/로 복사하여 사용
+├── commands/                # 슬래시 커맨드
+│   ├── generate.md          # /bbtg:generate — 테스트 생성
+│   ├── execute.md           # /bbtg:execute — 테스트 실행 + 커버리지
+│   └── migrate.md           # /bbtg:migrate — 테스트 마이그레이션
+└── skills/                  # Claude Code가 자동 발견하는 스킬
+    ├── test-generation/          # 테스트 생성 파이프라인 (Step 0~6)
+    ├── test-execution/           # 테스트 실행 + 커버리지 보강 루프
+    ├── test-migration/           # 블랙박스 테스트 마이그레이션 (수동 호출)
     ├── shared_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거 등)
     ├── detect-dev-stack/         # 프로젝트 기술 스택 탐지
     ├── dependency-tree/          # Controller 의존성 트리 분석
@@ -64,42 +69,28 @@ BBTG가 실행되는 환경에 아래 프로그램이 필수적으로 설치되�
 git clone git@github.com:your-org/bbtg.git
 ```
 
-### 2. Kiro에 등록
+### 2. Claude Code에 플러그인 설치
 
-Kiro IDE → Powers 패널 → "Add Custom Power" → "Local Directory" → clone한 디렉토리의 절대 경로 입력
+Claude Code 세션에서 clone한 디렉토리를 로컬 마켓플레이스로 등록하고 플러그인을 설치합니다:
 
-### 3. BBTG 설정
+```
+/plugin marketplace add /path/to/bbtg
+/plugin install bbtg@bbtg
+```
 
-Powers 패널에서 "Try Power" 버튼을 누르면 POWER.md 가이드에 따라 스킬 적용, 참조 데이터 준비 등 초기 설정이 자동으로 진행됩니다.
+설치하면 스킬(`test-generation`, `test-execution`, `test-migration` + 분석 스킬 14종)과
+슬래시 커맨드(`/bbtg:generate`, `/bbtg:execute`, `/bbtg:migrate`)가 자동 등록됩니다.
+대상 프로젝트로 파일을 복사할 필요가 없습니다 — 스킬 안의 스크립트는 플러그인 경로(`${CLAUDE_PLUGIN_ROOT}`)에서 직접 실행됩니다.
 
-### (옵션) BBTG 수동 설정
+### 3. Python 의존성
 
-#### Python 의존성
+정적 분석 스킬이 사용하는 패키지를 설치합니다:
 
 ```bash
 pip install tree-sitter tree-sitter-java
 ```
 
-#### 스킬 적용
-
-bbtg의 `skills/` 하위 스킬들을 대상 프로젝트의 `.kiro/skills/`로 복사합니다:
-
-```bash
-# 대상 프로젝트 루트에서 실행
-mkdir -p .kiro/skills
-cp -r /path/to/bbtg/skills/* .kiro/skills/
-```
-
-#### steering 적용
-
-bbtg의 `steering/` 파일들을 대상 프로젝트의 `.kiro/steering/`으로 복사합니다:
-
-```bash
-mkdir -p .kiro/steering
-cp -r /path/to/bbtg/steering/* .kiro/steering/
-```
-
-#### 참조 데이터 준비
+### (옵션) 참조 데이터 준비
 
 프로젝트 루트에 `.bbtg/` 디렉토리를 생성하고, 참조 데이터를 넣어두면 테스트 정확도가 높아집니다:
 
@@ -118,7 +109,7 @@ mkdir -p .bbtg/references .bbtg/artifacts
 
 ### 테스트 생성: 첫 프롬프트 예시
 
-스킬 적용과 Python 의존성 설치가 완료되면, Kiro 채팅에서 아래와 같이 요청합니다:
+플러그인 설치와 Python 의존성 설치가 완료되면, Claude Code에서 아래와 같이 요청합니다 (또는 `/bbtg:generate` 커맨드 사용):
 
 ```
 src/main/java/com/example/controller/OrderController.java 파일에 대해 
@@ -133,7 +124,7 @@ BBTG가 자동으로 파이프라인(Step 0 → 5)을 실행하며, 다음 산�
 
 ### 테스트 실행: 두 번째 프롬프트 예시
 
-테스트 코드가 생성되었다면, 이제 실제로 테스트를 실행하고 커버리지를 측정할 차례입니다. Kiro 채팅에서 아래와 같이 요청하세요:
+테스트 코드가 생성되었다면, 이제 실제로 테스트를 실행하고 커버리지를 측정할 차례입니다. Claude Code에서 아래와 같이 요청하세요 (또는 `/bbtg:execute` 커맨드 사용):
 
 ```
 생성된 OrderControllerBlackBoxTest를 실행하고 커버리지를 측정해줘.
@@ -163,10 +154,10 @@ docker/
 
 ### 테스트 마이그레이션: 브랜치 간 테스트 이관
 
-기존 브랜치의 블랙박스 테스트를 새 브랜치의 변경사항에 맞게 마이그레이션할 때는 Kiro 채팅에서 `#test-migration`으로 steering을 수동 활성화한 뒤 요청합니다:
+기존 브랜치의 블랙박스 테스트를 새 브랜치의 변경사항에 맞게 마이그레이션할 때는 `/bbtg:migrate` 커맨드를 사용합니다:
 
 ```
-#test-migration 기존 테스트를 feature/jdk21-springboot 브랜치에 맞게 마이그레이션해줘.
+/bbtg:migrate 기존 테스트를 feature/jdk21-springboot 브랜치에 맞게 마이그레이션해줘.
 ```
 
 Git diff 기반으로 변경점을 5개 카테고리(컨트롤러, 외부 연동, 설정, 서비스/매퍼, 빌드/인프라)로 분류하여 체계적으로 처리합니다.

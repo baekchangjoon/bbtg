@@ -32,18 +32,18 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 
 ```bash
 # Maven 로그 파일 지정
-python3 skills/diagnose-and-fix/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/diagnose-and-fix/main.py \
   --maven-log target/surefire-reports/test-output.log \
   --java-file src/test/java/.../Test.java \
   --sql-file src/test/resources/sql/setup.sql \
   --wiremock-dir src/test/resources/wiremock
 
 # stdin으로 Maven 출력 전달
-mvn test -Dtest="XxxTest" 2>&1 | python3 skills/diagnose-and-fix/main.py \
+mvn test -Dtest="XxxTest" 2>&1 | python3 "$CLAUDE_PLUGIN_ROOT"/skills/diagnose-and-fix/main.py \
   --java-file src/test/java/.../Test.java
 
 # 산출물 저장
-python3 skills/diagnose-and-fix/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/diagnose-and-fix/main.py \
   --maven-log test-output.log \
   --save-artifact .bbtg/artifacts/diagnosis/result.json
 ```

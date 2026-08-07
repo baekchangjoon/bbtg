@@ -197,7 +197,7 @@ Service 메서드 본문 분석
 | `QueryDSL` | Q클래스 기반 쿼리 분석 |
 | `EntityManager` 직접 사용 | `createQuery`, `createNativeQuery` 분석 |
 
-**[Agent Rule] 반드시 파일 읽기 도구(view_file 등)를 사용하여 `skills/analyze-test-data/spring-jpa-patterns.md` 파일을 읽고 분석에 적용하세요.**
+**[Agent Rule] 반드시 파일 읽기 도구(view_file 등)를 사용하여 `${CLAUDE_PLUGIN_ROOT}/skills/analyze-test-data/spring-jpa-patterns.md` 파일을 읽고 분석에 적용하세요.**
 
 #### MyBatis 모드
 
@@ -214,7 +214,7 @@ Service 메서드 본문 분석
 | `<sql>` / `<include>` | 재사용 SQL 조각 치환 후 분석 |
 | JOIN ON 절 | `ON a.col = b.col` → FK 관계 추론 |
 
-**[Agent Rule] 반드시 파일 읽기 도구(view_file 등)를 사용하여 `skills/analyze-test-data/mybatis-patterns.md` 파일을 읽고 분석에 적용하세요.**
+**[Agent Rule] 반드시 파일 읽기 도구(view_file 등)를 사용하여 `${CLAUDE_PLUGIN_ROOT}/skills/analyze-test-data/mybatis-patterns.md` 파일을 읽고 분석에 적용하세요.**
 
 ### Step 3.4: Entity/ResultMap → DB 테이블 매핑
 
@@ -292,7 +292,7 @@ KafkaTemplate.send() → 토픽명, 메시지 페이로드 식별
 ## Phase 5: 셋업 SQL 생성
 
 분석 결과를 기반으로 테스트 데이터 삽입 SQL을 생성합니다.
-**[Agent Rule] 반드시 파일 읽기 도구(view_file 등)를 사용하여 `skills/analyze-test-data/sql-generation-rules.md` 파일을 읽고 적용하세요.**
+**[Agent Rule] 반드시 파일 읽기 도구(view_file 등)를 사용하여 `${CLAUDE_PLUGIN_ROOT}/skills/analyze-test-data/sql-generation-rules.md` 파일을 읽고 적용하세요.**
 
 ### 5.1: 데이터 의존성 그래프 구성
 
@@ -460,7 +460,7 @@ INSERT IGNORE INTO SEQUENCES (SEQ_ID, SEQ_VAL) VALUES ('SEQ_ORDER', 0);
 
 ## 출력 형식
 
-최종 출력은 다음 구조를 따릅니다. **[Agent Rule] 반드시 파일 읽기 도구(view_file 등)를 사용하여 `skills/analyze-test-data/output-format.md` 파일을 읽고 동일한 양식으로 출력하세요.**
+최종 출력은 다음 구조를 따릅니다. **[Agent Rule] 반드시 파일 읽기 도구(view_file 등)를 사용하여 `${CLAUDE_PLUGIN_ROOT}/skills/analyze-test-data/output-format.md` 파일을 읽고 동일한 양식으로 출력하세요.**
 
 ```
 1. 분석 요약 (API → DB 경로 다이어그램)
@@ -498,19 +498,19 @@ JPA Entity, MyBatis Mapper XML, Service/Controller 파일에서 DB 테스트 픽
 
 ```bash
 # Mode 1: Analyze JPA Entity
-python3 generate_db_fixtures.py --entity <ENTITY_FILE>
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-test-data/generate_db_fixtures.py --entity <ENTITY_FILE>
 
 # Mode 2: Analyze MyBatis XML Mapper
-python3 generate_db_fixtures.py --mapper <MAPPER_XML_FILE>
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-test-data/generate_db_fixtures.py --mapper <MAPPER_XML_FILE>
 
 # Mode 3: Trace from Service/Controller (auto-detect dependencies)
-python3 generate_db_fixtures.py --file <SERVICE_FILE> --method <METHOD_NAME>
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-test-data/generate_db_fixtures.py --file <SERVICE_FILE> --method <METHOD_NAME>
 
 # Format options (default: json)
-python3 generate_db_fixtures.py --entity <ENTITY_FILE> --format [json|sql|spock]
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-test-data/generate_db_fixtures.py --entity <ENTITY_FILE> --format [json|sql|spock]
 
 # Database type (default: mysql)
-python3 generate_db_fixtures.py --entity <ENTITY_FILE> --db [mysql|postgresql|oracle|altibase]
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-test-data/generate_db_fixtures.py --entity <ENTITY_FILE> --db [mysql|postgresql|oracle|altibase]
 ```
 
 ### Arguments

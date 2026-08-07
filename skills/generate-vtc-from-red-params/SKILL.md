@@ -63,16 +63,16 @@ DB 데이터나 외부 API 응답에서 파생되는 파라미터를 accessor �
 
 ```bash
 # Mode 1: extract-key-params JSON 직접 사용
-python3 skills/generate-vtc-from-red-params/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/generate-vtc-from-red-params/main.py \
   --params-json .bbtg/artifacts/key-params/MyService_myMethod.json
 
 # Mode 2: Service 파일에서 직접 추출
-python3 skills/generate-vtc-from-red-params/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/generate-vtc-from-red-params/main.py \
   --file src/main/java/.../MyService.java \
   --method myMethod
 
 # 전체 옵션 (DDL + API 레벨 변조 포함)
-python3 skills/generate-vtc-from-red-params/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/generate-vtc-from-red-params/main.py \
   --params-json params.json \
   --ddl-path docker/init-db/00-schema.sql \
   --api-path /api/chgDataPgpay \

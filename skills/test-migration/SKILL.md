@@ -1,11 +1,12 @@
 ---
-inclusion: manual
+name: test-migration
+description: Use ONLY when the user explicitly asks to migrate existing black-box tests to another branch's changes (typically via the /bbtg:migrate command). Classifies git diff changes into 5 categories (controller, external integration, config, service/mapper, build/infra) and systematically updates affected tests.
 ---
 
 # BBTG-MIGRATE — 블랙박스 테스트 마이그레이션 가이드
 
 > 기존 브랜치(`test/make-integration-tc`)의 블랙박스 테스트를 `feature/jdk21-springboot` 브랜치의 변경사항에 맞게 마이그레이션한다.
-> 이 steering은 `#test-migration` 으로 수동 활성화한다.
+> 이 스킬은 `/bbtg:migrate` 커맨드로 실행한다.
 
 ## 🎯 목적
 

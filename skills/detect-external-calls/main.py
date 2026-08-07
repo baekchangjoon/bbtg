@@ -19,8 +19,8 @@ from dataclasses import dataclass, field, asdict
 from typing import Optional
 
 # Add shared_lib to path: skills/shared_lib
-_kiro_dir = Path(__file__).resolve().parent.parent.parent
-sys.path.append(str(_kiro_dir / "skills"))
+_plugin_root = Path(__file__).resolve().parent.parent.parent
+sys.path.append(str(_plugin_root / "skills"))
 
 try:
     from shared_lib.java_parser import JavaParser, JavaClass, JavaMethod

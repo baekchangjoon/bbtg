@@ -18,13 +18,13 @@ CI 파이프라인이 자동 생성한 Jira 티켓을 조회하고, GitHub Actio
 
 ```bash
 # 미분석 티켓 전체 처리
-python3 skills/test-failure-analyzer/test_failure_analyzer.py analyze-all
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py analyze-all
 
 # 특정 이슈만 처리
-python3 skills/test-failure-analyzer/test_failure_analyzer.py analyze-all --issue-key CMIGTF-2015
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py analyze-all --issue-key CMIGTF-2015
 
 # 최대 조회 수 지정
-python3 skills/test-failure-analyzer/test_failure_analyzer.py analyze-all --max-results 5
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py analyze-all --max-results 5
 ```
 
 ### 개별 커맨드
@@ -33,20 +33,20 @@ python3 skills/test-failure-analyzer/test_failure_analyzer.py analyze-all --max-
 
 ```bash
 # 1. 미분석 티켓 조회
-python3 skills/test-failure-analyzer/test_failure_analyzer.py list-todo
-python3 skills/test-failure-analyzer/test_failure_analyzer.py list-todo --max-results 10
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py list-todo
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py list-todo --max-results 10
 
 # 2. 아티팩트 다운로드
-python3 skills/test-failure-analyzer/test_failure_analyzer.py download --repo your-org/your-api-project --run-id 24874109760
-python3 skills/test-failure-analyzer/test_failure_analyzer.py download --repo your-org/your-api-project  # 최신 실패 run
-python3 skills/test-failure-analyzer/test_failure_analyzer.py download --repo your-org/your-api-project --pr 36
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py download --repo your-org/your-api-project --run-id 24874109760
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py download --repo your-org/your-api-project  # 최신 실패 run
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py download --repo your-org/your-api-project --pr 36
 
 # 3. 실패 데이터 수집 (JUnit XML + 앱 로그 + git diff)
-python3 skills/test-failure-analyzer/test_failure_analyzer.py analyze .github/workflows/test-report-24874109760
-python3 skills/test-failure-analyzer/test_failure_analyzer.py analyze .github/workflows/test-report-24874109760 --git-log-count 20
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py analyze .github/workflows/test-report-24874109760
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py analyze .github/workflows/test-report-24874109760 --git-log-count 20
 
 # 4. Jira 티켓에 분석 결과 댓글 추가
-python3 skills/test-failure-analyzer/test_failure_analyzer.py update --issue-key CMIGTF-2015 --analysis-json /tmp/analysis-enriched.json
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py update --issue-key CMIGTF-2015 --analysis-json /tmp/analysis-enriched.json
 ```
 
 ## 워크플로우
@@ -171,7 +171,7 @@ diff에서 비즈니스 로직 변경이 없거나 원인 커밋을 특정할 �
 에이전트가 분석 결과 JSON을 `/tmp/analysis-enriched.json`에 저장한 뒤 `update` 커맨드를 실행합니다.
 
 ```bash
-python3 skills/test-failure-analyzer/test_failure_analyzer.py update \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/test-failure-analyzer/test_failure_analyzer.py update \
   --issue-key CMIGTF-2015 \
   --analysis-json /tmp/analysis-enriched.json
 ```

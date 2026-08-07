@@ -60,7 +60,7 @@ JaCoCo agent를 자동 설정합니다.
 
 ```bash
 # 전체 워크플로우 — Maven 프로젝트
-python3 skills/jacoco-server/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/jacoco-server/main.py \
   --project-dir . \
   --start-cmd "./mvnw spring-boot:run" \
   --test-classes "CouponEnablerBlackBoxTest" \
@@ -70,7 +70,7 @@ python3 skills/jacoco-server/main.py \
   --db-user test --db-password test
 
 # 전체 워크플로우 — Gradle 프로젝트
-python3 skills/jacoco-server/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/jacoco-server/main.py \
   --project-dir . \
   --start-cmd "./gradlew bootRun" \
   --test-classes "OrderControllerBlackBoxTest" \
@@ -80,7 +80,7 @@ python3 skills/jacoco-server/main.py \
   --db-user test --db-password test
 
 # Docker Compose 모드 (권장)
-python3 skills/jacoco-server/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/jacoco-server/main.py \
   --project-dir . \
   --docker-compose docker/docker-compose.yml \
   --test-classes "MyBlackBoxTest" \
@@ -91,7 +91,7 @@ python3 skills/jacoco-server/main.py \
   --wiremock-url http://localhost:9090
 
 # Tomcat 기반 프로젝트 예시
-python3 skills/jacoco-server/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/jacoco-server/main.py \
   --project-dir . \
   --start-cmd "bash target/tomcat-local/start.sh" \
   --server-dir target/tomcat-local \
@@ -100,20 +100,20 @@ python3 skills/jacoco-server/main.py \
   --server-url http://localhost:8080
 
 # 리포트만 생성 (서버가 이미 종료된 경우)
-python3 skills/jacoco-server/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/jacoco-server/main.py \
   --project-dir . \
   --base-package com.example.app \
   --report-only
 
 # 서버 기동만 (테스트는 별도 실행)
-python3 skills/jacoco-server/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/jacoco-server/main.py \
   --project-dir . \
   --start-cmd "./gradlew bootRun" \
   --base-package com.example.app \
   --start-only
 
 # 서버 종료 + 리포트 생성
-python3 skills/jacoco-server/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/jacoco-server/main.py \
   --project-dir . \
   --base-package com.example.app \
   --stop-and-report
@@ -165,10 +165,10 @@ python3 skills/jacoco-server/main.py \
 
 ```bash
 # 타겟 클래스 커버리지 판정
-python3 skills/analyze-coverage/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-coverage/main.py \
   --classes "SampleChgDataPgController,PartnerService"
 
 # 미커버 라인 분석
-python3 skills/analyze-coverage/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-coverage/main.py \
   --classes "SampleChgDataPgController" --uncovered
 ```

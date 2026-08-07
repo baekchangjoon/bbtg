@@ -28,17 +28,17 @@ description: 대상 API의 인증/인가 흐름(HandlerInterceptor, Filter, Secu
 
 ```bash
 # stdout JSON 출력 (기본)
-python3 skills/analyze-auth-flow/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-auth-flow/main.py \
   --src-root src/main/java \
   --endpoint "/api/issue/{issue_no}/{phone}/**"
 
 # DDL 교차 검증 포함
-python3 skills/analyze-auth-flow/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-auth-flow/main.py \
   --src-root src/main/java \
   --ddl-path db/00-init-schema.sql
 
 # 산출물 파일 저장 (선택)
-python3 skills/analyze-auth-flow/main.py \
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-auth-flow/main.py \
   --src-root src/main/java \
   --save-artifact .bbtg/artifacts/auth-flow/result.json
 ```

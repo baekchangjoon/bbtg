@@ -5,7 +5,7 @@ compatibility: Requires Python 3.8+. Install dependencies with pip install -r re
 metadata:
   version: "1.0.0"
   author: agent-skills
-allowed-tools: Bash Read Write
+allowed-tools: Bash, Read, Write
 ---
 
 ## Overview
@@ -178,13 +178,13 @@ testuser2,pass456,PROD002
 
 ```bash
 # 대화형 모드
-python k6-load-test/generate_k6.py
+python "$CLAUDE_PLUGIN_ROOT"/skills/k6-load-test/generate_k6.py
 
 # 설정 파일 재사용
-python k6-load-test/generate_k6.py --config output/<test_name>_config.json
+python "$CLAUDE_PLUGIN_ROOT"/skills/k6-load-test/generate_k6.py --config output/<test_name>_config.json
 
 # 출력 디렉토리 지정
-python k6-load-test/generate_k6.py --output ./my-tests
+python "$CLAUDE_PLUGIN_ROOT"/skills/k6-load-test/generate_k6.py --output ./my-tests
 ```
 
 ---

@@ -19,6 +19,3 @@ skills/.env
 # BBTG 스킬 산출물 (테스트 실행 시 자동 생성)
 .bbtg/
 /npm-cache/
-
-# Kiro 에디터 개인 설정 (글로벌 메모리)
-.kiro/steering/global-memories/

@@ -21,7 +21,7 @@ LLM이 이 산출물을 읽고 Dockerfile, docker-compose.yml을 프로젝트에
 ## 사용법
 
 ```bash
-python3 skills/setup-test-env/main.py --path .
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/setup-test-env/main.py --path .
 ```
 
 ## 산출물

@@ -1,6 +1,19 @@
 ---
-inclusion: always
+name: test-generation
+description: Use when the user asks to generate black-box / out-of-process integration tests for a Java/Spring API endpoint or controller — e.g. "OrderController에 대해 Black-Box API Integration Test를 생성해줘", "generate API integration tests for this controller". Orchestrates BBTG static-analysis skills through a strict Step 0→6 pipeline and produces test code, setup/teardown SQL, and WireMock stubs together.
 ---
+
+## 사전 확인 (파이프라인 시작 전 필수)
+
+1. **Python 의존성**: `tree-sitter`, `tree-sitter-java` 패키지가 설치되어 있어야 한다. 없으면 사용자에게 안내한다.
+   ```bash
+   pip install tree-sitter tree-sitter-java
+   ```
+2. **작업 디렉토리**: 대상 프로젝트 루트에 산출물 디렉토리를 생성한다.
+   ```bash
+   mkdir -p .bbtg/references .bbtg/artifacts
+   ```
+3. **참조 데이터(선택)**: `.bbtg/references/`에 DDL(`*.sql`)과 API 스펙(`*api*.yml`)을 넣어두면 테스트 정확도가 높아진다는 것을 사용자에게 안내한다.
 
 # BBTG — API Integration Test Automation
 
@@ -67,7 +80,7 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
 
 * **Execute**: `setup-test-env` — 프로젝트 분석 및 테스트 환경 정보 산출물 생성
   ```bash
-  python3 .kiro/skills/setup-test-env/main.py --path .
+  python3 "$CLAUDE_PLUGIN_ROOT"/skills/setup-test-env/main.py --path .
   ```
 
 * **산출물 확인**: `.bbtg/artifacts/test-env/{ProjectName}.json`
@@ -122,7 +135,7 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
     ```
   * **agent jar provisioning**: `target/otel-agent/opentelemetry-javaagent.jar`가 빌드 전에 존재해야 한다. CI에서는 워크플로의 JaCoCo agent 다운로드 step과 나란히 `Prepare OTEL Agent` step에서 OTEL release(v2.12.0)를 내려받는다.
 
-* **검증**: `docker compose -f docker/docker-compose.yml up -d`로 전체 환경(app + DB + WireMock)이 정상 기동되는지 확인. app 서비스의 health check가 healthy가 되면 성공. 이 기동 방식은 `test-execution.md` Phase 1에서 `jacoco-server` 스킬이 `--docker-compose` 모드로 app을 기동/종료하는 방식과 동일하다.
+* **검증**: `docker compose -f docker/docker-compose.yml up -d`로 전체 환경(app + DB + WireMock)이 정상 기동되는지 확인. app 서비스의 health check가 healthy가 되면 성공. 이 기동 방식은 `test-execution` 스킬 Phase 1에서 `jacoco-server` 스킬이 `--docker-compose` 모드로 app을 기동/종료하는 방식과 동일하다.
 
 ### Step 0: Dependency Tree 산출물 확인 (Fast Path)
 
@@ -139,7 +152,7 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
 * **존재하지 않으면**: 기존 Step 1~3를 순서대로 실행한다.
 * **산출물 생성**: `dependency-tree` 스킬을 실행하여 산출물을 미리 생성할 수 있다.
   ```bash
-  python3 skills/dependency-tree/main.py --file <CONTROLLER_FILE> --method <HANDLER_METHOD>
+  python3 "$CLAUDE_PLUGIN_ROOT"/skills/dependency-tree/main.py --file <CONTROLLER_FILE> --method <HANDLER_METHOD>
   ```
 
 ### Step 1: Project Environment Discovery (Foundation)
@@ -151,7 +164,7 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
 * **Execute**:
   `skills/detect-dev-stack` — 프로젝트 기술 스택 탐지
   ```bash
-  python3 .kiro/skills/detect-dev-stack/main.py --path .
+  python3 "$CLAUDE_PLUGIN_ROOT"/skills/detect-dev-stack/main.py --path .
   ```
 
 * **Action**:
@@ -166,7 +179,7 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
 
 * **Execute**: `skills/generate-test-plan` — 내부에서 `extract-key-params` + `extract-test-scenarios`를 자동 호출하여 파라미터 영향도 분석과 분기 시나리오 추출을 통합 수행
   ```bash
-  python3 skills/generate-test-plan/main.py --file <SERVICE_FILE> --method <METHOD_NAME>
+  python3 "$CLAUDE_PLUGIN_ROOT"/skills/generate-test-plan/main.py --file <SERVICE_FILE> --method <METHOD_NAME>
   ```
   * 산출물: `.bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md`
   * 이 산출물이 이후 Step 4, Step 6의 기준 체크리스트가 된다.
@@ -220,7 +233,7 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
 
 * **Execute**: `skills/generate-vtc-from-red-params` — RED 파라미터에 VTC 표준 rule 적용 + Java 코드 스니펫 생성
   ```bash
-  python3 skills/generate-vtc-from-red-params/main.py \
+  python3 "$CLAUDE_PLUGIN_ROOT"/skills/generate-vtc-from-red-params/main.py \
     --params-json .bbtg/artifacts/key-params/{ClassName}_{MethodName}.json \
     --ddl-path docker/init-db/00-init-schema.sql \
     --api-path <API_ENDPOINT_PATH> \
@@ -260,7 +273,7 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
 
 * **Execute**: `skills/analyze-auth-flow` — 인터셉터/필터 체인의 인증 흐름을 정적 분석
   ```bash
-  python3 skills/analyze-auth-flow/main.py \
+  python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-auth-flow/main.py \
     --src-root src/main/java \
     --endpoint "<대상 API 경로>" \
     --ddl-path db/00-init-schema.sql
@@ -300,7 +313,7 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
 * **Execute**:
   `skills/detect-external-calls --include-di-analysis` — DI 기반 외부 의존성 + non-DI 외부 연동을 한 번에 탐지
   ```bash
-  python3 skills/detect-external-calls/main.py --file <CONTROLLER_FILE> --method <HANDLER_METHOD> --include-di-analysis
+  python3 "$CLAUDE_PLUGIN_ROOT"/skills/detect-external-calls/main.py --file <CONTROLLER_FILE> --method <HANDLER_METHOD> --include-di-analysis
   ```
   * DI 기반: 생성자 주입, `@Autowired` 등으로 주입된 외부 의존성
   * non-DI: `new` 인스턴스, static 호출, 직접 HTTP 클라이언트
@@ -518,7 +531,7 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
 * **Execute**:
   1. `skills/analyze-test-data --controller` — dependency-tree 산출물을 읽어 관련 Mapper XML을 자동 탐색 후 분석
      ```bash
-     python3 .kiro/skills/analyze-test-data/main.py \
+     python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-test-data/main.py \
        --controller <CONTROLLER_FILE> --method <HANDLER_METHOD> --project-root .
      ```
      * 전제: Step 0에서 `dependency-tree` 산출물(`.bbtg/artifacts/dependency-tree/{ControllerName}_{method}.md`)이 생성되어 있어야 함
@@ -526,7 +539,7 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
      * `methods_traced` 필드에 컨트롤러가 실제 호출하는 Mapper 메서드 목록이 있으므로, `mapper_analyses`에서 해당 메서드가 사용하는 테이블만 setup SQL 대상으로 선정
   2. DB fixture가 필요하면 `analyze-test-data/generate_db_fixtures.py`를 사용 (같은 스킬 내 포함)
      ```bash
-     python3 .kiro/skills/analyze-test-data/generate_db_fixtures.py --file <ENTITY_OR_MAPPER_FILE>
+     python3 "$CLAUDE_PLUGIN_ROOT"/skills/analyze-test-data/generate_db_fixtures.py --file <ENTITY_OR_MAPPER_FILE>
      ```
 
 * **⚠️ 인터셉터/필터 DB 의존성 반영 (CRITICAL)**:
@@ -876,7 +889,7 @@ DELETE FROM CUSTOMER WHERE CUST_ID = '${CUST_ID}';
 
 * **Execute**: `skills/validate-test-code` — 생성된 테스트 코드와 리소스를 빌드 전에 정적 검증
   ```bash
-  python3 skills/validate-test-code/main.py \
+  python3 "$CLAUDE_PLUGIN_ROOT"/skills/validate-test-code/main.py \
     --java-file src/test/java/.../ControllerBlackBoxTest.java \
     --wiremock-dir src/test/resources/wiremock \
     --sql-dir src/test/resources/sql
@@ -895,8 +908,8 @@ DELETE FROM CUSTOMER WHERE CUST_ID = '${CUST_ID}';
 
 ### Step 6: Test Execution, Self-Correction & Coverage Augmentation
 
-> **상세 실행 절차, JaCoCo 커버리지 측정 루프, 보강 기준은 `test-execution.md`를 참조한다.**
-> 이 문서에서는 테스트 코드 생성까지(Step 5)의 규칙을 정의하고, 실행/보강 루프는 `test-execution.md`에 위임한다.
+> **상세 실행 절차, JaCoCo 커버리지 측정 루프, 보강 기준은 `test-execution` 스킬를 참조한다.**
+> 이 문서에서는 테스트 코드 생성까지(Step 5)의 규칙을 정의하고, 실행/보강 루프는 `test-execution` 스킬에 위임한다.
 
 테스트 코드 생성 완료 후 반드시 다음을 확인:
 
@@ -933,7 +946,7 @@ All test methods MUST use the naming convention `PREFIX_{api}_{scenario}`:
 
 2. **외부 API URL 오버라이드**: `docker-compose.yml`의 app 서비스 `environment` 섹션에서 외부 연동 URL이 Docker 네트워크 내 WireMock 서비스(`wiremock:8080`)를 가리키도록 설정. Step 3-C에서 새로운 외부 연동이 발견될 때마다 누적 반영한다.
 
-3. **테스트 실행**: Docker 환경이 기동된 상태에서 `jacoco-server` 스킬의 `--docker-compose` 모드를 사용한다. app 컨테이너 기동 → 테스트 실행 → app 종료 → JaCoCo 리포트 생성을 한 번에 수행한다. 상세 절차는 `test-execution.md`를 참조.
+3. **테스트 실행**: Docker 환경이 기동된 상태에서 `jacoco-server` 스킬의 `--docker-compose` 모드를 사용한다. app 컨테이너 기동 → 테스트 실행 → app 종료 → JaCoCo 리포트 생성을 한 번에 수행한다. 상세 절차는 `test-execution` 스킬를 참조.
 
    > **NOTE**: 시스템 프로퍼티의 URL/포트는 `docker-compose.yml`의 포트 매핑과 일치해야 한다.
    > app: `8080:8080`, DB: `13306:3306`, WireMock: `9090:8080` 등.

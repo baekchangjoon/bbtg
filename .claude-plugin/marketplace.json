@@ -1,0 +1,13 @@
+{
+  "name": "bbtg",
+  "owner": {
+    "name": "BBTG"
+  },
+  "plugins": [
+    {
+      "name": "bbtg",
+      "source": "./",
+      "description": "BBTG (Black-Box Test Generator) — Java/Spring API의 Black-Box Integration Test를 정적 분석 기반으로 자동 생성"
+    }
+  ]
+}

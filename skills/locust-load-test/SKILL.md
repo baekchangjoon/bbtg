@@ -5,7 +5,7 @@ compatibility: Requires Python 3.8+. Install dependencies with pip install -r re
 metadata:
   version: "1.0.0"
   author: agent-skills
-allowed-tools: Bash Read Write
+allowed-tools: Bash, Read, Write
 ---
 
 ## Overview
@@ -129,13 +129,13 @@ Locust의 @events.test_stop 리스너로 구현됩니다.
 
 ```bash
 # 대화형 모드
-python locust-load-test/generate_locust.py
+python "$CLAUDE_PLUGIN_ROOT"/skills/locust-load-test/generate_locust.py
 
 # 설정 파일 재사용
-python locust-load-test/generate_locust.py --config output/<test_name>_config.json
+python "$CLAUDE_PLUGIN_ROOT"/skills/locust-load-test/generate_locust.py --config output/<test_name>_config.json
 
 # 출력 디렉토리 지정
-python locust-load-test/generate_locust.py --output ./my-tests
+python "$CLAUDE_PLUGIN_ROOT"/skills/locust-load-test/generate_locust.py --output ./my-tests
 ```
 
 ---
