@@ -1,0 +1,103 @@
+---
+name: dependency-tree
+description: >
+  Java Controller의 전체 의존성 트리를 정적 분석하여 마크다운 산출물로 저장합니다.
+  Controller → Service → Mapper → MyBatis XML(SQL) → DB 테이블 경로를 추적하고,
+  static 유틸 호출, 외부 어댑터, 인터셉터 적용 여부까지 포함합니다.
+  산출물은 .bbtg/artifacts/dependency-tree/{ControllerName}.md에 저장되며,
+  이후 테스트 생성 시 하위 파일 탐색 없이 이 산출물만 참조하면 됩니다.
+---
+
+# Dependency Tree
+
+Java Spring Controller의 전체 의존성 트리를 정적 분석하여 중간산출물(마크다운)로 저장하는 스킬입니다.
+
+## 목적
+
+- API 테스트 생성 시 매번 Controller → Service → Mapper → SQL을 탐색하는 비용을 제거
+- 1회 분석 후 산출물을 재사용하여 토큰/시간 절약
+- test-generation.md 파이프라인의 Step 2~4를 산출물 참조로 대체
+
+## Usage
+
+Controller 파일을 지정하여 실행합니다:
+
+```bash
+python3 main.py --file [CONTROLLER_FILE] --src-root [SOURCE_ROOT] --mapper-root [MAPPER_XML_ROOT] --output [OUTPUT_DIR]
+```
+
+## Arguments
+
+- `file` (필수): 분석할 Controller Java 파일 경로
+- `src-root` (선택): Java 소스 루트 (기본: 자동 탐지)
+- `mapper-root` (선택): MyBatis XML 매퍼 디렉토리 (기본: `src/main/resources/mapper`)
+- `output` (선택): 산출물 저장 디렉토리 (기본: `.bbtg/artifacts/dependency-tree`)
+
+## Output
+
+`.bbtg/artifacts/dependency-tree/{ControllerName}.md` 파일이 생성됩니다.
+
+산출물 구조:
+
+```markdown
+# {ControllerName} Dependency Tree
+
+## 기본 정보
+- 클래스: {FQN}
+- 인터셉터 적용: Y/N (적용 경로 패턴)
+- 인터셉터 클래스: InterceptorDemo (적용 시)
+
+## 인터셉터/필터 DB 의존성
+
+인터셉터/필터가 요청 처리 전에 호출하는 Service/DAO의 DB 의존성입니다.
+이 테이블/컬럼이 DDL에 누락되면 인증 단계에서 모든 API 호출이 실패합니다.
+
+```
+[Interceptor] → OpenApiService.getOpenApiAuth
+  └── [Mapper] OpenApiMapper.getOpenApiAuth
+      └── [Table] API_CREDENTIAL (API_ID, ACCESS_KEY, SERVICE_LIFE, KEY_TYPE, ...)
+```
+
+## 엔드포인트 목록
+| Method | Path | Handler Method |
+|--------|------|----------------|
+| POST   | /enabler/posa/callback | posaCallback |
+
+## 의존성 트리
+
+### posaCallback (POST /enabler/posa/callback)
+```
+posaCallback
+├── [DI] B2CService.getCheckCoupon(gift_no)
+│   └── [Mapper] B2CMapper.getCheckCoupon
+│       └── [SQL] SELECT COUPON_LEDGER TIL, COUPON_ISSUE TI, GIFT_NO_INFO TGNI
+│           ├── [Table] COUPON_LEDGER (ISSUE_NO, ISSUE_DATE, GIFT_NO, CODE, ENABLED_YN, REG_EXP_DAY)
+│           ├── [Table] COUPON_ISSUE (ISSUE_NO, GIFT_CODE, ISSUE_TYPE, ISSUE_REG_KUB)
+│           └── [Table] GIFT_NO_INFO (GIFT_NO, ISSUE_DATE)
+├── [DI] SampleService.getDetailSample(paramMap)
+│   └── [Mapper] SampleMapper.getDetailSample
+│       └── [SQL] SELECT MAIN_INFO WHERE GIFT_CODE=?
+│           └── [Table] MAIN_INFO (GIFT_CODE, GIFT_NAME, ...)
+├── [Static] AES128Util.decrypt(key, text) — 외부 호출 없음
+└── [External] 없음
+```
+
+## DB 테이블 요약
+| 테이블명 | 사용 컬럼 | 연산 | 사용 메서드 |
+|----------|----------|------|------------|
+| COUPON_LEDGER | GIFT_NO, ENABLED_YN, ... | SELECT, UPDATE | getCheckCoupon, updateIssueLedgerEnableYn |
+
+## 외부 연동 요약
+| 타입 | 대상 | WireMock 필요 | 비고 |
+|------|------|--------------|------|
+| (없음) | | | |
+```
+
+## 산출물 활용
+
+test-generation.md 파이프라인에서 다음과 같이 참조합니다:
+
+1. 테스트 대상 Controller의 산출물이 `.bbtg/artifacts/dependency-tree/`에 존재하는지 확인
+2. 존재하면 → 산출물의 의존성 트리, DB 테이블 요약, 외부 연동 요약을 참조
+3. Step 2 (API Spec), Step 3 (External Dependency), Step 4 (DB State)의 하위 파일 탐색을 스킵
+4. 존재하지 않으면 → 기존 방식대로 스킬 파이프라인 실행

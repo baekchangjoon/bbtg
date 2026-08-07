@@ -1,0 +1,309 @@
+# BBTG — Black-Box Test Generator
+
+BBTG(Black-Box Test Generator)는 Java/Spring API의 Black-Box Integration Test를 정적 분석 기반으로 자동 생성하는 [Kiro Power](https://kiro.dev/docs/powers/)입니다.
+
+내부 모킹 없이 실제 서버를 검증하며, 소스코드 분석부터 테스트 코드 생성, 커버리지 측정까지 전 과정을 파이프라인으로 수행합니다.
+
+## 주요 특징
+
+- RestAssured로 순수 HTTP 요청/응답 검증
+- WireMock으로 외부 연동 스텁
+- 직접 JDBC로 DB 상태 검증
+- Python 정적 분석 스킬 14개로 소스코드 자동 분석
+- JaCoCo 서버 사이드 커버리지 측정
+
+---
+
+## BBTG 구조
+
+```
+bbtg/
+├── POWER.md                 # Power 메타데이터 + 온보딩
+├── README.md
+├── steering/
+│   ├── test-generation.md   # 테스트 생성 파이프라인 (Step 0~6)
+│   ├── test-execution.md    # 테스트 실행 + 커버리지 보강 루프
+│   └── test-migration.md    # 블랙박스 테스트 마이그레이션 가이드 (수동 활성화)
+└── skills/                  # 대상 프로젝트의 .kiro/skills/로 복사하여 사용
+    ├── shared_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거 등)
+    ├── detect-dev-stack/         # 프로젝트 기술 스택 탐지
+    ├── dependency-tree/          # Controller 의존성 트리 분석
+    ├── generate-test-plan/       # 필수 테스트 케이스 산출물 생성
+    ├── generate-vtc-from-red-params/ # RED 파라미터 기반 VTC 변조 테스트 생성
+    ├── analyze-auth-flow/        # 인증 흐름 분석
+    ├── detect-external-calls/    # 외부 연동 탐지
+    ├── analyze-test-data/        # DB 테이블/컬럼 분석 + 픽스처 SQL 생성
+    ├── validate-test-code/       # 테스트 코드 정적 검증
+    ├── setup-test-env/           # 테스트 환경 구성
+    ├── jacoco-server/            # JaCoCo 커버리지 측정
+    ├── analyze-coverage/         # 커버리지 판정 + 미커버 분석
+    ├── diagnose-and-fix/         # 테스트 실패 진단 (13개 에러 패턴)
+    └── test-failure-analyzer/    # CI 테스트 실패 분석 (Jira + GitHub 연동)
+```
+
+---
+
+## 사전 요구사항
+
+BBTG가 실행되는 환경에 아래 프로그램이 필수적으로 설치되어 있어야 합니다.
+
+| 프로그램 | 용도 | 설치 가이드 |
+|---------|------|------------|
+| Python 3.12+ | 정적 분석 스킬 실행 | [python.org](https://www.python.org/downloads/) |
+| Docker Desktop 또는 Docker Engine + Compose | 테스트 서버/DB/WireMock 환경 구성 | [docker.com](https://www.docker.com/products/docker-desktop/) |
+| Java (JDK) | 테스트 빌드 및 실행. 대상 프로젝트의 Java 버전에 맞춰 설치 | [adoptium.net](https://adoptium.net/) |
+| Gradle 또는 Maven | 프로젝트 빌드 시스템 | 대상 프로젝트에 포함 |
+
+---
+
+## 설치
+
+### 1. Clone
+
+```bash
+git clone git@github.com:your-org/bbtg.git
+```
+
+### 2. Kiro에 등록
+
+Kiro IDE → Powers 패널 → "Add Custom Power" → "Local Directory" → clone한 디렉토리의 절대 경로 입력
+
+### 3. BBTG 설정
+
+Powers 패널에서 "Try Power" 버튼을 누르면 POWER.md 가이드에 따라 스킬 적용, 참조 데이터 준비 등 초기 설정이 자동으로 진행됩니다.
+
+### (옵션) BBTG 수동 설정
+
+#### Python 의존성
+
+```bash
+pip install tree-sitter tree-sitter-java
+```
+
+#### 스킬 적용
+
+bbtg의 `skills/` 하위 스킬들을 대상 프로젝트의 `.kiro/skills/`로 복사합니다:
+
+```bash
+# 대상 프로젝트 루트에서 실행
+mkdir -p .kiro/skills
+cp -r /path/to/bbtg/skills/* .kiro/skills/
+```
+
+#### steering 적용
+
+bbtg의 `steering/` 파일들을 대상 프로젝트의 `.kiro/steering/`으로 복사합니다:
+
+```bash
+mkdir -p .kiro/steering
+cp -r /path/to/bbtg/steering/* .kiro/steering/
+```
+
+#### 참조 데이터 준비
+
+프로젝트 루트에 `.bbtg/` 디렉토리를 생성하고, 참조 데이터를 넣어두면 테스트 정확도가 높아집니다:
+
+```bash
+mkdir -p .bbtg/references .bbtg/artifacts
+```
+
+| 유형 | 파일 패턴 | 위치 | 용도 |
+|------|----------|------|------|
+| DDL | `*.sql` | `.bbtg/references/` | 테이블 구조, FK, 트리거 등 DB 스키마 참조 |
+| API 스펙 | `*api*.yml`, `*api*.yaml` | `.bbtg/references/` | 엔드포인트 요청/응답 스펙 교차 검증 |
+
+---
+
+## 빠른 시작
+
+### 테스트 생성: 첫 프롬프트 예시
+
+스킬 적용과 Python 의존성 설치가 완료되면, Kiro 채팅에서 아래와 같이 요청합니다:
+
+```
+src/main/java/com/example/controller/OrderController.java 파일에 대해 
+Black-Box API Integration Test를 생성해줘.
+```
+
+BBTG가 자동으로 파이프라인(Step 0 → 5)을 실행하며, 다음 산출물을 생성합니다:
+
+- 테스트 코드: `src/test/java/.../CreateOrderBlackBoxTest.java`
+- Setup/Teardown SQL: `src/test/resources/sql/create-order-setup.sql`, `create-order-teardown.sql`
+- WireMock 스텁: `src/test/resources/wiremock/create-order-*.json` (외부 연동이 있는 경우)
+
+### 테스트 실행: 두 번째 프롬프트 예시
+
+테스트 코드가 생성되었다면, 이제 실제로 테스트를 실행하고 커버리지를 측정할 차례입니다. Kiro 채팅에서 아래와 같이 요청하세요:
+
+```
+생성된 OrderControllerBlackBoxTest를 실행하고 커버리지를 측정해줘.
+```
+
+접속 정보(서버 URL, DB, WireMock 등)는 테스트 생성 단계의 Pre-Step에서 생성된 `.bbtg/artifacts/test-env/{ProjectName}.json` 산출물을 BBTG가 자동으로 참조합니다.
+
+테스트 생성 파이프라인의 Pre-Step에서 BBTG가 Docker 환경 파일을 자동 생성합니다:
+
+```
+docker/
+├── Dockerfile              # 대상 서비스 빌드 (WAR/JAR → 이미지)
+├── docker-compose.yml      # 전체 테스트 환경 (app + DB + WireMock, JaCoCo agent 포함)
+├── init-db/                # DDL 초기화 스크립트
+├── jacoco-agent/           # JaCoCo agent JAR
+├── jacoco-output/          # 커버리지 exec 파일 출력
+└── conf-override/          # 외부 라이브러리 설정 오버라이드 (필요 시)
+```
+
+테스트 실행 시 BBTG가 다음 루프를 수행합니다:
+
+1. `docker compose up`으로 app 서버(JaCoCo agent 포함) + DB + WireMock 기동
+2. 로컬에서 Gradle/Maven으로 테스트 실행 (RestAssured → app 서버 → DB/WireMock)
+3. app 컨테이너 종료 → JaCoCo exec 파일 수집 → 커버리지 리포트 생성
+4. 대상 클래스별 구문 커버리지 70% 이상인지 판정
+5. 미달 시 미커버 분기를 분석하여 테스트를 자동 추가하고 1번부터 재실행 (최대 3회 반복)
+
+### 테스트 마이그레이션: 브랜치 간 테스트 이관
+
+기존 브랜치의 블랙박스 테스트를 새 브랜치의 변경사항에 맞게 마이그레이션할 때는 Kiro 채팅에서 `#test-migration`으로 steering을 수동 활성화한 뒤 요청합니다:
+
+```
+#test-migration 기존 테스트를 feature/jdk21-springboot 브랜치에 맞게 마이그레이션해줘.
+```
+
+Git diff 기반으로 변경점을 5개 카테고리(컨트롤러, 외부 연동, 설정, 서비스/매퍼, 빌드/인프라)로 분류하여 체계적으로 처리합니다.
+
+---
+
+## 스킬 상세
+
+### 테스트 생성 파이프라인 스킬
+
+| 스킬 | 설명 |
+|------|------|
+| `detect-dev-stack` | 프로젝트 빌드 파일(pom.xml, build.gradle)과 설정 파일을 분석하여 기술 스택 탐지 |
+| `dependency-tree` | Controller → Service → Mapper → SQL → DB 테이블 의존성 트리를 정적 분석하여 마크다운 산출물 생성 |
+| `generate-test-plan` | RED 파라미터의 분기 조건에서 필수 NTC/VTC/ATC 테스트 케이스를 자동 도출 |
+| `generate-vtc-from-red-params` | RED 파라미터에 변조 룰(NULL, EMPTY, SPECIAL_CHAR 등)을 적용하여 VTC 테스트 계획 + Java 코드 스니펫 생성 |
+| `analyze-auth-flow` | 인터셉터/필터 체인을 분석하여 인증 통과에 필요한 헤더, throw 분기, DB 의존성 추출 |
+| `detect-external-calls` | Controller DI 체인을 재귀 탐색하여 non-DI 외부 연동(new, static, HTTP) 수집 + WireMock 전략 판단 |
+| `analyze-test-data` | JPA Entity/MyBatis Mapper를 분석하여 테스트용 DB 셋업/티어다운 SQL 자동 생성 |
+| `validate-test-code` | 생성된 테스트 코드의 금지 키워드(@MockBean 등), 내부 import, WireMock JSON 유효성 정적 검증 |
+| `setup-test-env` | 프로젝트 분석 기반 테스트 환경(서버 타입, DB, 빌드 시스템) 구성 정보 생성 |
+
+### 테스트 실행 및 커버리지 스킬
+
+| 스킬 | 설명 |
+|------|------|
+| `jacoco-server` | Docker Compose로 앱 서버에 JaCoCo agent를 붙여 서버 사이드 커버리지 측정 |
+| `analyze-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석 |
+| `diagnose-and-fix` | 테스트 실패 시 Maven 로그를 분석하여 13개 에러 패턴(AUTH, DB, WireMock, FK 등) 자동 매칭 + 수정 방향 제시 |
+
+### CI/운영 스킬
+
+| 스킬 | 설명 |
+|------|------|
+| `test-failure-analyzer` | Jira 미분석 티켓 조회 → GitHub 아티팩트 다운로드 → 실패 데이터 수집 → 근본 원인 분석 → Jira 댓글 추가 파이프라인 |
+
+### 공통 라이브러리
+
+| 모듈 | 설명 |
+|------|------|
+| `shared_lib/java_parser.py` | tree-sitter 기반 Java 소스 파서 |
+| `shared_lib/analyzer.py` | 공통 분석 유틸리티 |
+| `shared_lib/er_graph.py` | ER 관계 그래프 |
+| `shared_lib/logger.py` | 스킬 공통 로거 |
+
+---
+
+## 프로젝트 폴더 구조
+
+BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합니다:
+
+```
+대상 프로젝트/
+├── .bbtg/
+│   ├── references/                          # DDL, API 스펙 등 참조 문서 (사용자가 배치)
+│   └── artifacts/                           # 스킬 산출물 (자동 생성)
+│       ├── test-env/{ProjectName}.json      #   테스트 환경 정보
+│       ├── dev-stack/{ProjectName}.md       #   기술 스택 분석 결과
+│       ├── dependency-tree/{Controller}_{method}.md  #   의존성 트리
+│       ├── test-plan/{Class}_{Method}.md    #   테스트 플랜
+│       └── vtc-plan/{Class}_{Method}.md     #   VTC 변조 테스트 플랜
+├── docker/
+│   ├── Dockerfile                           # 서비스 빌드
+│   ├── docker-compose.yml                   # 테스트 환경 (app + DB + WireMock)
+│   ├── init-db/                             # DDL 초기화 스크립트
+│   ├── jacoco-agent/                        # JaCoCo agent JAR
+│   └── jacoco-output/                       # 커버리지 exec 파일
+└── src/test/
+    ├── java/.../{PascalCase}BlackBoxTest.java       # 테스트 코드
+    └── resources/
+        ├── sql/{api-kebab}-setup.sql        # 테스트 데이터 삽입
+        ├── sql/{api-kebab}-teardown.sql     # 테스트 데이터 정리
+        └── wiremock/{api-kebab}-*.json      # WireMock 스텁 매핑
+```
+
+---
+
+## 스킬 검증 테스트
+
+`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 3개 fixture 프로젝트에 대해 7개 스킬을 검증하고, validate-test-code는 별도 fixture로 검증합니다.
+
+```bash
+# 전체 테스트 실행
+python3 tests/run_tests.py
+
+# 특정 fixture만 실행
+python3 tests/run_tests.py --fixture springboot-mybatis
+
+# 특정 스킬만 실행
+python3 tests/run_tests.py --skill detect-dev-stack
+```
+
+### Fixture 프로젝트
+
+| Fixture | 프레임워크 | ORM | 빌드 |
+|---------|-----------|-----|------|
+| springboot-mybatis | Spring Boot | MyBatis | Maven |
+| springboot-jpa | Spring Boot | JPA | Gradle |
+| spring-mybatis | Spring Framework | MyBatis | Maven |
+| validate-fixtures | — | — | — |
+
+### 검증 대상 스킬
+
+| 스킬 | 검증 방식 |
+|------|----------|
+| detect-dev-stack | JSON 출력에서 framework, build_system, java_version, ORM, RDBMS 검증 |
+| dependency-tree | Markdown 출력에서 DI 서비스, 테이블, 인터셉터 존재 검증 |
+| generate-test-plan | JSON 출력에서 테스트 케이스 수, 접두사(NTC/VTC/ATC) 검증 |
+| detect-external-calls | JSON 출력에서 외부 연동 타입/패턴, DI 외부 서비스 검증 |
+| analyze-auth-flow | JSON 출력에서 필수 헤더, 인터셉터 수, throw 분기, state checks 검증 |
+| setup-test-env | JSON 출력에서 서버 타입, DB, 빌드 시스템 검증 |
+| analyze-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
+| validate-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
+
+`skills/` 또는 `tests/` 변경 시 GitHub Actions에서 자동 실행됩니다.
+
+---
+
+## 샘플 산출물
+
+`examples/` 폴더에 BBTG가 실제 프로젝트에서 생성한 산출물 예시가 포함되어 있습니다. 전화번호 유효성 검증 API(`POST /user/phone/check`)를 대상으로 파이프라인 전체를 실행한 결과물입니다. (식별자·패키지·호스트명은 범용 명칭으로 치환되어 있습니다.)
+
+```
+examples/
+├── .bbtg/artifacts/          # 스킬 산출물 (의존성 트리, 테스트 플랜, 인증 분석 등)
+├── docker/                      # Docker 환경 (Dockerfile, docker-compose.yml, DDL)
+└── src/test/
+    ├── java/.../SamplePhoneCheckControllerBlackBoxTest.java
+    └── resources/
+        ├── sql/user-phone-check-setup.sql, user-phone-check-teardown.sql
+        └── wiremock/user-phone-check-*.json
+```
+
+JaCoCo 커버리지 리포트(`build/reports/jacoco-server/`)는 파이프라인 실행 시 대상 프로젝트에서 생성됩니다.
+
+`tests/` 폴더의 각 픽스처 프로젝트(`tests/<fixture>/.bbtg/artifacts/`)에도 분석 스킬 산출물 예시가 있습니다.
+
+---
+
+<sub>License: Apache-2.0</sub>

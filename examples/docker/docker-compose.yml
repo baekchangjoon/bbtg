@@ -1,0 +1,111 @@
+version: '3.8'
+
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: test1234
+      MYSQL_DATABASE: DEMO
+      MYSQL_USER: demo
+      MYSQL_PASSWORD: test1234
+    ports:
+      - "13306:3306"
+    volumes:
+      - ./init-db:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-ptest1234"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  localstack:
+    image: localstack/localstack:3.4
+    environment:
+      SERVICES: secretsmanager
+      DEFAULT_REGION: ap-northeast-2
+    ports:
+      - "4566:4566"
+    volumes:
+      - ./localstack-init:/etc/localstack/init/ready.d
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  wiremock:
+    image: wiremock/wiremock:3.5.4
+    ports:
+      - "9090:8080"
+    command: ["--verbose"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/__admin/mappings"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    restart: on-failure:3
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      # DB
+      SPRING_DATASOURCE_DEMO_JDBC_URL: jdbc:mysql://mysql:3306/DEMO?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=Asia/Seoul&autoReconnect=true&characterEncoding=UTF-8
+      SPRING_DATASOURCE_DEMO_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
+      SPRING_DATASOURCE_DEMO_USERNAME: demo
+      SPRING_DATASOURCE_DEMO_PASSWORD: test1234
+      # AWS Secrets Manager → LocalStack
+      SPRING_CONFIG_IMPORT: "aws-secretsmanager:/secrets/sample_app"
+      SPRING_CLOUD_AWS_SECRETSMANAGER_ENDPOINT: http://localstack:4566
+      SPRING_CLOUD_AWS_CREDENTIALS_ACCESS_KEY: test
+      SPRING_CLOUD_AWS_CREDENTIALS_SECRET_KEY: test
+      SPRING_CLOUD_AWS_REGION_STATIC: ap-northeast-2
+      # ExtAuth 외부 연동 → WireMock (PhoneCheck 테스트 대상)
+      DEMO_EXTAUTH_SERVER_URL: http://wiremock:8080
+      DEMO_EXTAUTH_CPID: "DUMMYCPID"
+      DEMO_EXTAUTH_CPTOKEN: "DUMMYCPTOKEN"
+      # SSL 비활성화
+      DEMO_DEFAULT_OPEN_API_SSL_USE_YN: "N"
+      # @Validated 필수 필드 더미값 (서버 기동용)
+      DEMO_DEFAULT_APP_SECRET_KEY: "DUMMYSECRETKEY0123456789ABCDEF01"
+      DEMO_DEFAULT_APP_SECRET_IV: "DUMMYSECRETIV012"
+      DEMO_UNION_PARTNERA_SECRET_KEY: "DUMMYKTSECRETKEY"
+      DEMO_UNION_PARTNERA_SECRET_IV: "DUMMYKTSECRETIV0"
+      DEMO_UNION_PARTNERA_CUST_NO: "DUMMYKTCUST"
+      DEMO_UNION_PARTNERA_AUTH_KEY: "DUMMYKTAUTHKEY"
+      DEMO_UNION_PARTNERA_CP_ID: "DUMMYKTCPID"
+      DEMO_UNION_PARTNERB_CUST_NO: "DUMMYSKTCUST"
+      DEMO_UNION_PARTNERB_AUTH_KEY: "DUMMYSKTAUTHKEY"
+      DEMO_UNION_PARTNERB_CP_ID: "DUMMYSKTCPID"
+      DEMO_PAYGW_CST_MID: "DUMMYMID"
+      DEMO_PAYGW_PG_MERTKEY: "DUMMYMERTKEY0123456789ABCDEF0123"
+      DEMO_PAYGW_PG_CONF: /app/conf
+      DEMO_POSA_SERVER_URL: http://wiremock:8080/ucoupon_gateway/ucoupon
+      DEMO_POSA_PLATFORM: test
+      DEMO_POSA_SECRETKEY: "DUMMYSECRETKEY01"
+      DEMO_POSA_SERVICE_AUTH_KEY: "DUMMYAUTHKEY00001"
+      DEMO_APIM_CLIENT_ID: "DUMMYCLIENTID"
+      DEMO_APIM_CLIENT_SECRET: "DUMMYCLIENTSECRET"
+      # JaCoCo agent
+      JAVA_TOOL_OPTIONS: >-
+        -javaagent:/jacoco/jacocoagent.jar=output=file,destfile=/jacoco-output/jacoco-server.exec,includes=com.example.demo.*,append=true
+    volumes:
+      - ./jacoco-agent:/jacoco
+      - ./jacoco-output:/jacoco-output
+    depends_on:
+      mysql:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+      wiremock:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/DemoOpenApi/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s

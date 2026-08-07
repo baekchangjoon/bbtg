@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.legacy.mapper.UserMapper">
+
+    <select id="findById" resultType="map">
+        SELECT USER_ID, USER_NAME, EMAIL, PHONE, STATUS, REG_DATE
+        FROM USERS
+        WHERE USER_ID = #{userId}
+    </select>
+
+    <select id="findByEmail" resultType="map">
+        SELECT USER_ID, USER_NAME, EMAIL
+        FROM USERS
+        WHERE EMAIL = #{email}
+          AND STATUS = 'ACTIVE'
+    </select>
+
+    <insert id="insertUser">
+        INSERT INTO USERS (USER_NAME, EMAIL, PHONE, STATUS, REG_DATE)
+        VALUES (#{userName}, #{email}, #{phone}, 'ACTIVE', NOW())
+    </insert>
+
+</mapper>

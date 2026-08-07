@@ -1,0 +1,25 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPath": "/auth/verify"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "X-Result-Code": "0000",
+      "X-Result-Message": "Success"
+    },
+    "jsonBody": {
+      "RESPCODE": "00000000",
+      "FEE_TYPE": "LPZ0000002",
+      "PHONE_STUS_CODE": "A",
+      "VAS_AUTH_LIST": "0",
+      "PHONE": "010098765432",
+      "BAN": "1234567891",
+      "SUB_NO": "9876543211",
+      "ACENO": "ACE002",
+      "NPDB_AUTH": "77"
+    }
+  }
+}

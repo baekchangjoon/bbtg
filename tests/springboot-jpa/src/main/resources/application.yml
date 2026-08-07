@@ -1,0 +1,19 @@
+server:
+  port: 8080
+  servlet:
+    context-path: /ProductApi
+
+spring:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/productdb
+    username: product_user
+    password: product_pass
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: none
+    show-sql: true
+
+inventory:
+  api:
+    url: https://inventory.example.com/api/v1

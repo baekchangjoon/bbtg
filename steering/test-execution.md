@@ -1,0 +1,251 @@
+---
+inclusion: auto
+---
+
+# Test Execution & Coverage-Driven Augmentation
+
+이 지침은 `test-generation.md`의 Step 5(정적 검증) 이후, 테스트 실행과 커버리지 기반 테스트 보강 루프를 정의합니다.
+`test-generation.md`의 Step 6에 해당하며, JaCoCo 서버 사이드 커버리지 측정을 통해 구문 커버리지 70% 이상을 보장합니다.
+
+---
+
+## 🎯 목표
+
+- 생성된 테스트가 실제로 GREEN인지 확인
+- 대상 API의 Controller → Service 경로에 대해 구문(instruction) 커버리지 70% 이상 달성
+- 부족 시 커버리지 리포트를 분석하여 누락된 분기를 식별하고 테스트를 추가
+- 테스트는 `@Execution(CONCURRENT)` 병렬 실행에서도 안정적으로 GREEN이어야 함
+
+---
+
+## 📋 전제 조건
+
+- `test-generation.md` Step 0~5가 완료되어 테스트 코드, SQL 파일, WireMock JSON이 생성된 상태
+- `jacoco-server` 스킬과 `analyze-coverage` 스킬이 사용 가능한 상태
+- Java 서버가 기동 가능한 상태 (기동 커맨드를 알고 있어야 함)
+
+---
+
+## 🔄 실행 루프 (Step 6 대체)
+
+### Phase 1: 테스트 실행 + 커버리지 측정
+
+`jacoco-server` 스킬의 `--docker-compose` 모드를 사용하여 Docker 앱 서버 기동(JaCoCo agent 포함) → 테스트 실행 → 앱 컨테이너 종료 → 리포트 생성을 한 번에 수행합니다.
+
+```bash
+python3 skills/jacoco-server/main.py \
+  --project-dir . \
+  --docker-compose docker/docker-compose.yml \
+  --test-classes "<TestClassName>" \
+  --base-package <BASE_PACKAGE> \
+  --server-url http://localhost:8080 \
+  --db-url "jdbc:mysql://localhost:13306/DEMO" \
+  --db-user demo \
+  --db-password demo1234 \
+  --wiremock-url http://localhost:9090
+```
+
+**Docker Compose 모드 동작 방식**:
+
+1. `docker compose -f docker/docker-compose.yml up -d --build app` — app 서비스를 빌드 후 기동 (인프라 서비스는 이미 실행 중이면 유지)
+2. `docker-compose.yml`의 app 서비스에 `JAVA_TOOL_OPTIONS` 환경변수로 JaCoCo agent가 자동 설정됨
+3. health check로 서버 준비 대기
+4. 로컬에서 테스트 실행 (빌드 시스템 자동 감지: Gradle → `./gradlew test --tests`, Maven → `mvn test -Dtest=`). 시스템 프로퍼티로 서버/DB/WireMock URL 전달
+5. `docker compose stop app` — app 컨테이너 종료 (SIGTERM → JVM shutdown hook → exec 파일 생성)
+6. `docker/jacoco-output/jacoco-server.exec` → `target/server/`로 복사
+7. JaCoCo CLI로 리포트 생성: `build/reports/jacoco-server/jacoco-server.xml` (XML), `build/reports/jacoco-server/index.html` (HTML)
+
+**전제 조건**:
+- `docker/docker-compose.yml`에 app, DB, wiremock 등 서비스가 정의되어 있어야 함
+- app 서비스에 JaCoCo agent JAR 볼륨 마운트 (`docker/jacoco-agent/jacocoagent.jar` → `/jacoco/`)
+- app 서비스에 exec 파일 출력 볼륨 마운트 (`docker/jacoco-output/` → `/jacoco-output/`)
+- 외부 라이브러리 설정 파일이 필요한 경우 해당 경로에 볼륨 마운트 (`docker/conf-override/` → 서버가 참조하는 경로)
+- HTTPS 전용 외부 연동이 있으면 WireMock HTTPS 포트 활성화 + 설정 파일 URL 변경 + TLS 검증 비활성화 확인
+- 인프라 서비스(DB, wiremock 등)가 먼저 healthy 상태여야 함
+
+결과 확인:
+- **GREEN** → Phase 2로 진행
+- **RED** → 에러 로그 분석 → 테스트 코드 또는 SQL 수정 → 재실행 (**최대 3회 반복**. 3회 후에도 RED인 경우 에러 로그와 시도한 수정 내역을 사용자에게 보고)
+
+### Phase 2: 커버리지 판정
+
+`analyze-coverage` 스킬로 타겟 클래스의 INSTRUCTION 커버리지를 판정합니다.
+
+**`--dependency-tree` 옵션 (권장)**: dependency-tree 산출물을 지정하면, 해당 엔드포인트가 실제로 호출하는 메서드만으로 커버리지를 측정합니다. 공유 Service 클래스(여러 엔드포인트가 사용하는 클래스)에서 다른 엔드포인트 전용 메서드가 커버리지를 끌어내리는 문제를 해결합니다.
+
+```bash
+python3 skills/analyze-coverage/main.py \
+  --classes "ControllerName,ServiceName1,ServiceName2" \
+  --dependency-tree ".bbtg/artifacts/dependency-tree/{ControllerName}.md"
+```
+
+`--dependency-tree`를 지정하면:
+- 산출물에서 `[DI] ClassName.methodName`, `[Interceptor] → ClassName.methodName` 패턴을 자동 파싱
+- 각 클래스별로 해당 엔드포인트가 호출하는 메서드만의 INSTRUCTION 커버리지를 합산
+- 산출물에 등록되지 않은 클래스는 기존처럼 클래스 전체 커버리지로 측정
+
+**판정 대상 클래스**:
+- 대상 Controller 클래스
+- 해당 Controller가 호출하는 Service 클래스
+
+**판정 기준**:
+- 각 대상 클래스의 INSTRUCTION 커버리지 ≥ 70% → **PASS**
+- 하나라도 70% 미만 → **FAIL** → Phase 3로 진행
+
+**출력 예시** (`--dependency-tree` 사용 시):
+```
+  📋 dependency-tree 메서드 필터:
+     SampleListController: sampleList
+     OpenApiService: getCampaignList
+     PartnerService: getPartnerSeq
+
+============================================================
+  Coverage Analysis
+============================================================
+  Class Coverage (threshold: 70%)
+  ──────────────────────────────────────────────────────
+  SampleListController         997/1540  64.7%  ❌ FAIL
+  OpenApiService                  12/12   100.0%  ✅ PASS  (methods: getCampaignList)
+  PartnerService                  12/12   100.0%  ✅ PASS  (methods: getPartnerSeq)
+
+  Overall: 2/3 PASS, 1/3 FAIL
+============================================================
+```
+
+### Phase 3: 커버리지 부족 시 테스트 보강
+
+커버리지가 70% 미만인 클래스에 대해 다음을 수행합니다:
+
+1. **미커버 라인 분석**: `analyze-coverage` 스킬의 `--uncovered` 옵션으로 미커버 라인 추출
+   ```bash
+   python3 skills/analyze-coverage/main.py \
+     --classes "ControllerName,ServiceName1,ServiceName2" \
+     --dependency-tree ".bbtg/artifacts/dependency-tree/{ControllerName}.md" \
+     --uncovered
+   ```
+2. **미커버 분기 식별**: 출력된 NC(not covered)/PC(partially covered) 라인에서 조건 분기 파악
+   - 예외 처리 분기 (catch, throw)
+   - 조건문 분기 (if/else, switch)
+   - 유효성 검증 분기
+3. **시나리오 매핑**: 미커버 분기를 `generate-test-plan` 산출물(`.bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md`)의 VTC/ATC 시나리오와 매핑
+4. **테스트 추가**: `test-generation.md`의 규칙에 따라 테스트 메서드 추가
+   - 네이밍: `VTC_` 또는 `ATC_` 접두사 사용
+   - 외부 연동: WireMock stub만 사용 (`test-generation.md` Step 3-C의 패턴 준수). `@MockBean`, `mockStatic`, `MockedConstruction` 등 내부 모킹 금지
+   - WireMock stub은 JSON 파일로 외부화 (`src/test/resources/wiremock/{xxx}-test.json`)
+   - SQL: 필요 시 setup/teardown SQL 추가
+   - 기존 테스트 파일에 메서드를 추가 (새 파일 생성 X)
+5. **재실행**: Phase 1로 돌아가 전체 루프 반복 (`--docker-compose` 모드로 Docker app 기동 → 테스트 → 리포트 한 번에 수행)
+
+---
+
+## 🔁 루프 제한
+
+- 최대 반복 횟수: **3회**
+- 3회 반복 후에도 70% 미달 시:
+  - 현재 커버리지 수치를 보고
+  - 미커버 영역이 테스트 불가능한 이유를 설명 (예: 외부 시스템 의존, 인프라 코드, 예외적 에러 핸들링 등)
+  - 사용자에게 판단을 위임
+
+---
+
+## 📊 최종 보고 형식
+
+루프 완료 후 다음 형식으로 결과를 보고합니다:
+
+```
+## 커버리지 결과
+
+| 클래스 | 커버리지 | 상태 |
+|--------|----------|------|
+| XxxController | 85.2% | ✅ PASS |
+| XxxService | 72.1% | ✅ PASS |
+
+- 테스트 메서드 수: N개 (NTC: X, VTC: Y, ATC: Z)
+- 루프 횟수: N회
+- 미커버 사유: (있는 경우만)
+```
+
+---
+
+## 🚫 절대 규칙
+
+1. **소스코드 수정 금지**: `src/main/java` 하위의 프로덕션 소스코드는 절대 수정하지 않는다. 설정 파일(properties, xml 등 `src/main/resources*` 하위)은 테스트 환경 구성을 위해 수정할 수 있으나, Java 소스코드(.java)는 어떤 이유로든 수정 불가.
+2. **NTC(정상 케이스) 최소 3개**: 각 API 엔드포인트당 `NTC_` 접두사 테스트를 최소 3개 이상 생성해야 한다. 서로 다른 입력 조합, 경계값, 또는 다른 정상 시나리오(예: 다른 캠페인, 다른 PHONE, 다른 파라미터 조합)로 구성하여 Happy Path의 다양한 경로를 검증한다.
+
+---
+
+## ⚠️ 주의사항
+
+1. **서버 재기동 필수**: 테스트를 추가한 후 커버리지를 다시 측정하려면 `--docker-compose` 모드로 전체 워크플로우를 다시 실행해야 합니다 (JaCoCo exec 파일이 app 컨테이너 종료 시 생성되므로)
+2. **기존 테스트 보존**: 커버리지 보강 시 기존 테스트를 수정하지 말고, 새 테스트 메서드만 추가하세요
+3. **SQL 충돌 방지**: 새 테스트용 SQL 데이터는 기존 테스트 데이터와 ID가 겹치지 않도록 주의
+4. **test-generation.md 준수**: 테스트 추가 시 반드시 `test-generation.md`의 모든 규칙(모킹 전략, 네이밍, Pre-Delivery Checklist)을 따르세요
+5. **병렬 실행 안전성**: 모든 테스트 메서드는 `@Execution(CONCURRENT)` 병렬 실행에서 안정적으로 통과해야 합니다. 각 메서드는 `testId(TestInfo)`로 고유 데이터를 생성하고, try-finally에서 자기 데이터만 정리합니다. `@BeforeAll`에서 테스트 데이터를 공유하는 패턴은 사용하지 않습니다.
+
+---
+
+## 🔧 병렬 안전성 검증 규칙
+
+### 병렬 실제 활성화 검증
+
+`@Execution(CONCURRENT)`를 테스트 클래스에 선언하면 반드시 `src/test/resources/junit-platform.properties`에 아래 설정이 존재해야 합니다.
+
+```properties
+junit.jupiter.execution.parallel.enabled=true
+junit.jupiter.execution.parallel.mode.default=concurrent
+```
+
+> **경고**: 두 설정 중 하나만 존재하면 "조용한 순차 실행(silent sequential)"이 되어 병렬 안전성 검증이 실제로 이루어지지 않습니다.
+
+### 전역 단일행/시퀀스 자원 사전 시드 규칙
+
+병렬 테스트에서 경쟁 조건(race condition)을 예방하기 위해 다음 자원은 반드시 init-db 스크립트에서 **사전 시드(pre-seed)** 해야 합니다:
+
+- **커스텀 시퀀스 채번** (`FUN_NEXT_SEQ_VAL`, `SEQUENCES` 테이블, `getNext*Seq` 등): 사용되는 모든 `SEQ_*` 행을 사전 시드. 테스트 실행 중 lazy INSERT로 충돌 시 `Duplicate entry` 오류 발생.
+- **전역 단일행 자원** (`TOKEN_ID=1` 등 고정 PK 단일 행): 사전 시드하여 테스트 간 delete/insert 경쟁 회피.
+
+### Pre-Delivery Checklist (병렬 안전성)
+
+- [ ] `@Execution(CONCURRENT)` 사용 시 `junit-platform.properties`에 `parallel.enabled=true` 존재
+- [ ] 채번 함수/시퀀스 테이블이 사용하는 모든 `SEQ_*` 행이 init-db에 사전 시드됨
+- [ ] 전역 단일행 자원이 init-db에 사전 시드됨
+- [ ] 병렬 실행을 최소 2~3회 반복하여 간헐적 경쟁 실패가 없음
+
+---
+
+## 🐋 테스트 환경 DB 초기화 신뢰성
+
+`down`(볼륨 삭제) 후 첫 실행(fresh DB)에서도 항상 GREEN이어야 합니다.
+
+### 초기화 스크립트 마운트 방식
+
+모든 DDL/시드 스크립트는 `init-db` 디렉토리에 두고 **디렉토리째 마운트**합니다. `up` 이후 `docker exec`로 시드를 주입하는 방식은 DB가 healthy로 보고되었지만 대용량 스키마 로딩이 끝나지 않은 시점에 `Table doesn't exist`로 조용히 실패할 수 있습니다. init 스크립트는 외부 접속 허용 전에 순서대로 실행되므로 타이밍과 무관하게 안전합니다.
+
+```yaml
+# docker-compose.yml 예시
+volumes:
+  - ./init-db:/docker-entrypoint-initdb.d:ro
+```
+
+### DB Healthcheck: TCP 기반으로 설정
+
+MySQL은 init 스크립트를 소켓 전용 임시 서버에서 실행하므로, 소켓 기반 `mysqladmin ping -h localhost`는 init 도중에도 healthy로 오탐할 수 있습니다. **TCP(`-h 127.0.0.1`)** 로 점검하면 실서버(네트워킹 활성) 기동 이후에만 healthy가 됩니다.
+
+```yaml
+healthcheck:
+  test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", "-p$$MYSQL_ROOT_PASSWORD"]
+  interval: 5s
+  timeout: 5s
+  retries: 10
+  start_period: 30s
+```
+
+### 시드 검증 Assert
+
+시드 적용 후 핵심 행(시퀀스/토큰 등)의 존재를 쿼리로 확인하고, 없으면 즉시 실패시켜 "조용히 삼켜진 시드 실패"를 사전 발견합니다.
+
+### Pre-Delivery Checklist (DB 초기화)
+
+- [ ] 모든 시드가 `init-db` 디렉토리째 마운트되어 init 시 자동 실행됨 (post-up `docker exec` 의존 금지)
+- [ ] DB healthcheck가 TCP 기반(`-h 127.0.0.1`)으로 초기화 완료를 반영함
+- [ ] `down`(볼륨 삭제) 직후 첫 실행에서도 그린임을 확인 (fresh DB 시나리오)

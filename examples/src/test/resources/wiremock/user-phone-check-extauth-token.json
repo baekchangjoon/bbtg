@@ -1,0 +1,18 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPath": "/oauth/token"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "jsonBody": {
+      "RESPCODE": "22200000",
+      "ACCESS_TOKEN": "test-access-token-001",
+      "REFRESH_TOKEN": "test-refresh-token-001",
+      "EXPIRE_TIMER": 86400
+    }
+  }
+}

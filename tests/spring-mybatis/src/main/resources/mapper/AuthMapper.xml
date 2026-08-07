@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.legacy.mapper.AuthMapper">
+
+    <select id="findByToken" resultType="map">
+        SELECT S.SESSION_ID, S.USER_ID, S.STATUS, S.EXPIRE_DATE
+        FROM SESSIONS S
+        WHERE S.TOKEN = #{token}
+          AND S.EXPIRE_DATE > NOW()
+    </select>
+
+</mapper>
