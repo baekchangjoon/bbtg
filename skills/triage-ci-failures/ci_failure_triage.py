@@ -17,6 +17,8 @@ Jira 댓글 추가까지 테스트 실패 분석 전체 파이프라인을 수�
   python3 ci_failure_triage.py analyze .github/workflows/test-report-12345
   python3 ci_failure_triage.py update --issue-key CMIGTF-2015 --analysis-json /tmp/analysis.json
 """
+from __future__ import annotations
+
 
 import sys
 import os

@@ -8,6 +8,8 @@ server-coverage 스킬이 생성한 XML/HTML 리포트를 파싱하여:
 3. 미커버 라인 추출 (HTML 파싱, nc/pc span)
 4. dependency-map 산출물 기반 메서드 단위 자동 필터링
 """
+from __future__ import annotations
+
 
 import argparse
 import html.parser
@@ -335,8 +337,8 @@ def main():
 
     # dependency-map 산출물에서 메서드 필터 자동 추출
     method_filter = None
-    if args.dependency_tree:
-        dt_path = Path(args.dependency_tree)
+    if args.dependency_map:
+        dt_path = Path(args.dependency_map)
         if not dt_path.exists():
             print(f"⚠️  dependency-map 산출물 없음: {dt_path}")
             sys.exit(1)
