@@ -1,6 +1,7 @@
 package com.example.order.service;
 
 import com.example.order.mapper.OrderMapper;
+import com.example.order.model.OrderModel;
 import com.example.order.model.OrderRequest;
 import org.springframework.stereotype.Service;
 
@@ -15,7 +16,7 @@ public class OrderService {
         this.orderMapper = orderMapper;
     }
 
-    public Map<String, Object> createOrder(String phone, OrderRequest request) {
+    public OrderModel createOrder(String phone, OrderRequest request) {
         if (phone == null || phone.isEmpty()) {
             throw new IllegalArgumentException("3010");
         }
@@ -32,10 +33,10 @@ public class OrderService {
         }
 
         var created = orderMapper.findByGiftNo(request.getGiftNo());
-        return created;
+        return OrderModel.fromRow(created);
     }
 
-    public Map<String, Object> getOrderDetail(String orderId) {
+    public OrderModel getOrderDetail(String orderId) {
         if (orderId == null) {
             throw new IllegalArgumentException("2010");
         }
@@ -46,6 +47,6 @@ public class OrderService {
             return null;
         }
 
-        return order;
+        return OrderModel.fromRow(order);
     }
 }
