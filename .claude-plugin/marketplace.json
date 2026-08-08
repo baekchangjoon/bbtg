@@ -1,5 +1,6 @@
 {
   "name": "bbtg",
+  "description": "BBTG (Black-Box Test Generator) 플러그인 로컬 마켓플레이스",
   "owner": {
     "name": "BBTG"
   },
