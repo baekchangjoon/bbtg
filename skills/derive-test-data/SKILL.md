@@ -490,6 +490,38 @@ INSERT IGNORE INTO SEQUENCES (SEQ_ID, SEQ_VAL) VALUES ('SEQ_ORDER', 0);
 
 ---
 
+## CLI 사용법 (cli.py)
+
+파일 타입에 따라 적절한 분석기(entity_inspector / mapper_inspector)로 위임하는 진입점입니다.
+
+```bash
+# Mode 1: 단일 파일 분석 (.java → JPA Entity, .xml → MyBatis Mapper 자동 판별)
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/derive-test-data/cli.py --file <FILE>
+
+# Mode 2: 디렉토리 스캔
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/derive-test-data/cli.py --file <DIRECTORY> --scan
+
+# Mode 3: Controller 기반 자동 탐색 (dependency-map 산출물 필요)
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/derive-test-data/cli.py \
+  --controller <CONTROLLER.java> --method <METHOD> --project-root <PROJECT_DIR>
+
+# 산출물 파일 저장: {project-root}/.bbtg/artifacts/test-data/ 하위에 저장
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/derive-test-data/cli.py \
+  --controller <CONTROLLER.java> --method <METHOD> --project-root <PROJECT_DIR> --save-artifact
+```
+
+### Arguments (cli.py)
+
+- `--file`: .java/.xml 단일 파일 또는 디렉토리 경로
+- `--scan`: 디렉토리 스캔 모드 (경로를 함께 줄 수도 있음)
+- `--controller`: Controller .java 경로 — dependency-map 산출물에서 Mapper XML/Entity 자동 탐색
+- `--method`: `--controller` 모드에서 단일 핸들러 메서드로 필터
+- `--project-root`: 프로젝트 루트 (기본: 현재 디렉토리)
+- `--format`: `json` | `sql` | `markdown` (기본: markdown, `--controller` 모드는 항상 JSON)
+- `--save-artifact`: 분석 결과를 `{project-root}/.bbtg/artifacts/test-data/`에 파일로 저장
+  - `--controller` 모드: `{Controller}_{method}.json`
+  - 단일 파일 모드: `{파일명}.{json|sql|md}` (format에 따름)
+
 ## DB Fixture Generation (generate-db-fixtures 통합)
 
 JPA Entity, MyBatis Mapper XML, Service/Controller 파일에서 DB 테스트 픽스처 정보를 자동 추출하는 기능이 통합되었습니다.

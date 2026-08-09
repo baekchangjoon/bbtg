@@ -11,6 +11,67 @@ from pathlib import Path
 logging.basicConfig(level=logging.ERROR, format='%(message)s')
 logger = logging.getLogger("inspect-stack")
 
+
+def _parse_flat_properties(text: str) -> dict:
+    """application.properties → flat key-value dict."""
+    flat = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "!")):
+            continue
+        m = re.match(r"([^=:\s]+)\s*[=:]\s*(.*)$", line)
+        if m:
+            flat.setdefault(m.group(1).strip(), m.group(2).strip())
+    return flat
+
+
+def _parse_nested_yaml(text: str) -> dict:
+    """들여쓰기 기반 단순 YAML 파서 (표준 라이브러리만 사용).
+
+    중첩된 스칼라 항목을 'server.servlet.context-path' 형태의 flat key로 변환한다.
+    리스트/멀티라인 등 복잡한 YAML 구문은 무시한다 (탐지 목적으로 충분).
+    """
+    flat = {}
+    stack = []  # (indent, key)
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped == "---":
+            stack = []
+            continue
+        if not stripped or stripped.startswith("#") or stripped.startswith("- "):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if stripped.endswith(":") and ": " not in stripped:
+            key, value = stripped[:-1].strip(), ""
+        else:
+            idx = stripped.find(": ")
+            if idx == -1:
+                continue
+            key, value = stripped[:idx].strip(), stripped[idx + 2:].strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        else:
+            value = re.sub(r"\s+#.*$", "", value).strip()
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        full_key = ".".join([k for _, k in stack] + [key])
+        if value:
+            flat.setdefault(full_key, value)
+        else:
+            stack.append((indent, key))
+    return flat
+
+
+def _parse_spring_config_file(path: Path) -> dict:
+    """application.yml/.yaml/.properties 파일을 flat key-value dict로 파싱."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return {}
+    if path.suffix == ".properties":
+        return _parse_flat_properties(text)
+    return _parse_nested_yaml(text)
+
 # ── 호환성 매트릭스 (from girihan, testcontainers 제외) ──────
 COMPAT_MATRIX = {
     "17+": {
@@ -79,6 +140,7 @@ class StackDetector:
         self.build_system = "unknown"
         self.build_content = ""
         self.props_content = ""
+        self.props_flat = {}  # application.yml/.properties → flat keys (중첩 YAML 지원)
         self.variables = {}
 
     def _remove_comments(self, text: str, is_xml: bool) -> str:
@@ -121,15 +183,23 @@ class StackDetector:
                 except Exception:
                     pass
 
+        app_files = []
         for prop_file in self.project_root.rglob("application*.*"):
             if prop_file.suffix in ['.yml', '.yaml', '.properties']:
-                if any(x in str(prop_file) for x in ['.gradle', 'build', 'target', 'node_modules', '.git']):
+                rel = str(prop_file.relative_to(self.project_root))
+                if any(x in rel for x in ['.gradle', 'build', 'target', 'node_modules', '.git']):
                     continue
-                try:
-                    self.props_content += prop_file.read_text(encoding='utf-8', errors='ignore') + "\n"
-                    self.scanned_files_count += 1
-                except Exception:
-                    pass
+                app_files.append(prop_file)
+        # 기본 프로파일(application.yml 등)을 프로파일별 파일보다 우선 병합
+        app_files.sort(key=lambda p: (0 if p.stem == "application" else 1, str(p)))
+        for prop_file in app_files:
+            try:
+                self.props_content += prop_file.read_text(encoding='utf-8', errors='ignore') + "\n"
+                self.scanned_files_count += 1
+            except Exception:
+                continue
+            for k, v in _parse_spring_config_file(prop_file).items():
+                self.props_flat.setdefault(k, v)
 
         self._extract_variables()
         self.project_name = self._detect_project_name()
@@ -329,7 +399,7 @@ class StackDetector:
         test_env = {
             "server": {"start_cmd": None, "type": None, "url": None},
             "infrastructure": {"docker_compose": None, "services": []},
-            "database": {"url": None, "username": None, "password": None},
+            "database": {"url": None, "username": None, "password": None, "driver_class_name": None},
             "wiremock_ports": [],
             "context_path": None,
         }
@@ -358,11 +428,15 @@ class StackDetector:
             test_env["server"]["type"] = "custom-script"
         elif self.build_system == "maven" and (
                 self.has_dependency("spring-boot-maven-plugin") or re.search(r'boot-starter', self.build_content)):
-            test_env["server"]["start_cmd"] = "./mvnw spring-boot:run"
+            # mvnw 래퍼가 있으면 래퍼, 없으면 mvn
+            mvn_cmd = "./mvnw" if (self.project_root / "mvnw").is_file() else "mvn"
+            test_env["server"]["start_cmd"] = f"{mvn_cmd} spring-boot:run"
             test_env["server"]["type"] = "spring-boot"
         elif self.build_system == "gradle" and (
                 self.has_dependency("org.springframework.boot") or self.has_dependency("spring-boot-gradle-plugin")):
-            test_env["server"]["start_cmd"] = "./gradlew bootRun"
+            # gradlew 래퍼가 있으면 래퍼, 없으면 gradle
+            gradle_cmd = "./gradlew" if (self.project_root / "gradlew").is_file() else "gradle"
+            test_env["server"]["start_cmd"] = f"{gradle_cmd} bootRun"
             test_env["server"]["type"] = "spring-boot"
         else:
             # WAR packaging without script
@@ -374,10 +448,10 @@ class StackDetector:
                 test_env["server"]["type"] = "unknown"
 
         # ── 2. Context path ──
-        # 2-1. From properties
-        ctx_match = re.search(r"server\.servlet\.context-path\s*[:=]\s*(\S+)", self.props_content)
-        if ctx_match:
-            test_env["context_path"] = ctx_match.group(1).strip()
+        # 2-1. From application.yml(중첩 YAML)/.properties (flat 형식 모두 지원)
+        ctx_val = self.props_flat.get("server.servlet.context-path") or self.props_flat.get("server.context-path")
+        if ctx_val:
+            test_env["context_path"] = ctx_val.strip()
         else:
             # 2-2. WAR project: finalName becomes context path on Tomcat
             packaging_match = re.search(r"<packaging>\s*war\s*</packaging>", self.build_content)
@@ -392,12 +466,15 @@ class StackDetector:
                         if "project.artifactId" in resolved:
                             resolved = self.project_name
                     test_env["context_path"] = f"/{resolved}"
+                else:
+                    # finalName이 없으면 프로젝트명(artifactId)이 WAR 이름 = context path
+                    test_env["context_path"] = f"/{self.project_name}"
 
         # ── 3. Server URL ──
         port = "8080"
-        port_match = re.search(r"server\.port\s*[:=]\s*(\d+)", self.props_content)
-        if port_match:
-            port = port_match.group(1)
+        port_val = (self.props_flat.get("server.port") or "").strip()
+        if re.fullmatch(r"\d+", port_val):
+            port = port_val
         ctx = test_env["context_path"] or ""
         test_env["server"]["url"] = f"http://localhost:{port}{ctx}"
 
@@ -479,6 +556,20 @@ class StackDetector:
                             test_env["database"]["password"] = pwd_match.group(1).strip()
                     except Exception:
                         pass
+
+        # 5-4. From application.yml(중첩 YAML)/.properties — spring.datasource.*
+        for keys, field in [
+            (("spring.datasource.url", "spring.datasource.jdbc-url", "db.url"), "url"),
+            (("spring.datasource.username", "db.username"), "username"),
+            (("spring.datasource.password", "db.password"), "password"),
+            (("spring.datasource.driver-class-name", "db.driver"), "driver_class_name"),
+        ]:
+            if not test_env["database"].get(field):
+                for k in keys:
+                    val = (self.props_flat.get(k) or "").strip()
+                    if val:
+                        test_env["database"][field] = val
+                        break
 
         # ── 6. WireMock ports ──
         # 6-1. From pom.xml property
@@ -727,6 +818,7 @@ def save_artifact(result: dict, project_root: Path):
         lines.append(f"- DB URL: {db['url'] or 'N/A'}")
         lines.append(f"- DB Username: {db['username'] or 'N/A'}")
         lines.append(f"- DB Password: {db['password'] or 'N/A'}")
+        lines.append(f"- DB Driver Class: {db.get('driver_class_name') or 'N/A'}")
         lines.append(f"- WireMock Ports: {te['wiremock_ports'] if te['wiremock_ports'] else 'N/A'}")
         lines.append("")
 
@@ -743,6 +835,9 @@ def generate_test_infra(result: dict, project_root: Path):
     project_name = result["project_info"]["name"]
     build_system = result["project_info"]["build_system"]
     framework_core = result["framework"]["core"]
+    # mvnw/gradlew 래퍼가 있으면 래퍼, 없으면 mvn/gradle
+    mvn_cmd = "./mvnw" if (project_root / "mvnw").is_file() else "mvn"
+    gradle_cmd = "./gradlew" if (project_root / "gradlew").is_file() else "gradle"
 
     generated = []
 
@@ -840,10 +935,10 @@ def generate_test_infra(result: dict, project_root: Path):
         if framework_core == "spring-boot":
             if build_system == "maven":
                 sl += ['echo "=== Starting Spring Boot (Maven) ==="', 'cd "$PROJECT_DIR"',
-                       'exec ./mvnw spring-boot:run -Dspring-boot.run.profiles="$PROFILE" -Dserver.port="$PORT"']
+                       f'exec {mvn_cmd} spring-boot:run -Dspring-boot.run.profiles="$PROFILE" -Dserver.port="$PORT"']
             else:
                 sl += ['echo "=== Starting Spring Boot (Gradle) ==="', 'cd "$PROJECT_DIR"',
-                       'exec ./gradlew bootRun --args="--spring.profiles.active=$PROFILE --server.port=$PORT"']
+                       f'exec {gradle_cmd} bootRun --args="--spring.profiles.active=$PROFILE --server.port=$PORT"']
         elif packaging == "war":
             sl += [
                 'TOMCAT_VERSION="10.1.19"', 'TOMCAT_DIR="$PROJECT_DIR/target/tomcat-local"',
@@ -852,7 +947,7 @@ def generate_test_infra(result: dict, project_root: Path):
                 f'CONTEXT_NAME="{project_name}"', "",
                 'echo "=== Embedded Tomcat Launcher ==="', 'echo "  Port: $PORT, Profile: $PROFILE"', "",
                 "# Build WAR", 'cd "$PROJECT_DIR"',
-                f'mvn package -P"$PROFILE" -DskipTests -q' if build_system == "maven" else './gradlew war -P"$PROFILE" -x test -q',
+                f'{mvn_cmd} package -P"$PROFILE" -DskipTests -q' if build_system == "maven" else f'{gradle_cmd} war -P"$PROFILE" -x test -q',
                 "", "# Download Tomcat if needed", 'if [ ! -d "$TOMCAT_DIR/bin" ]; then',
                 '    mkdir -p "$TOMCAT_DIR"',
                 '    curl -sL "$TOMCAT_URL" -o "$TOMCAT_DIR/$TOMCAT_ARCHIVE"',
@@ -870,10 +965,10 @@ def generate_test_infra(result: dict, project_root: Path):
         else:
             sl += ['echo "=== Starting JAR ==="', 'cd "$PROJECT_DIR"']
             if build_system == "maven":
-                sl += ['mvn package -DskipTests -q',
+                sl += [f'{mvn_cmd} package -DskipTests -q',
                        f'exec java -jar "target/{project_name}.jar" --server.port="$PORT" --spring.profiles.active="$PROFILE"']
             else:
-                sl += ['./gradlew build -x test -q',
+                sl += [f'{gradle_cmd} build -x test -q',
                        f'exec java -jar "build/libs/{project_name}.jar" --server.port="$PORT" --spring.profiles.active="$PROFILE"']
 
         script_path = script_dir / "start-server.sh"
@@ -890,7 +985,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Detect Spring Boot/Framework tech stack (merged v2)")
     parser.add_argument("--path", required=True, help="Path to project root")
     parser.add_argument("--save-artifact", action="store_true",
-                        help="Save result as markdown to .bbtg/artifacts/dev-stack/")
+                        help="(기본 동작) Save result as markdown to .bbtg/artifacts/dev-stack/ "
+                             "(하위 호환용 플래그 — 지정하지 않아도 저장됨)")
+    parser.add_argument("--no-save-artifact", action="store_true",
+                        help="산출물 파일 저장을 생략하고 stdout JSON만 출력")
     parser.add_argument("--generate-test-infra", action="store_true",
                         help="Generate docker-compose.yml and start-server.sh if not present")
     args = parser.parse_args()
@@ -907,7 +1005,8 @@ if __name__ == "__main__":
 
     print(json.dumps(result, indent=2))
 
-    if args.save_artifact:
+    # 기본 저장 (README의 .bbtg/artifacts/dev-stack/{ProjectName}.md 구조와 일치)
+    if not args.no_save_artifact:
         save_artifact(result, project_path)
 
     if args.generate_test_infra:

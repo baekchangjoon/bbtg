@@ -164,33 +164,23 @@ def extract_throw_branches(file_path):
 
     branches = []
     if java_class:
+        # 동일한 throw 문이 여러 번 나올 때 순서대로 다음 위치를 찾기 위한 상태
+        line_search_state = {}
         for method in java_class.methods:
             if not method.body:
                 continue
             throws = _parser.extract_throw_statements(method.body)
             for t in throws:
                 exc_type = t.get("exception_type", "")
-                args_text = t.get("arguments_text", "")
-                line = t.get("line", 0)
+                arguments = t.get("arguments", [])
+                line = _locate_throw_line(content, t.get("full_text", ""), line_search_state)
 
-                http_status = None
-                nums = re.findall(r'\b(\d{3})\b', args_text)
-                for n in nums:
-                    val = int(n)
-                    if 100 <= val <= 599:
-                        http_status = val
-                        break
+                http_status, error_code, error_category = _parse_throw_arguments(arguments)
 
-                strings = re.findall(r'"([^"]+)"', args_text)
-                error_category = strings[0] if strings else None
-                error_code = None
-                for s in strings:
-                    if re.match(r'^\d{4}$', s):
-                        error_code = s
-                        break
-
-                if not error_code:
+                if not error_code and line is not None:
                     error_code = _backtrack_code_assignment(source_lines, line - 1)
+                if http_status is None and line is not None:
+                    http_status = _backtrack_status_call(source_lines, line - 1)
 
                 branches.append({
                     "exception_type": exc_type,
@@ -206,6 +196,98 @@ def extract_throw_branches(file_path):
     return branches
 
 
+def _locate_throw_line(content, full_text, search_state):
+    """throw 문 원문(full_text)을 파일 내용에서 찾아 1-based 라인 번호를 반환.
+    동일한 원문이 여러 번 등장하면 순서대로 다음 위치를 매칭. 못 찾으면 None."""
+    if not full_text:
+        return None
+    start_from = search_state.get(full_text, 0)
+    idx = content.find(full_text, start_from)
+    if idx == -1:
+        idx = content.find(full_text)
+    if idx == -1:
+        return None
+    search_state[full_text] = idx + 1
+    return content[:idx].count('\n') + 1
+
+
+def _parse_throw_arguments(arguments):
+    """예외 생성자 인자 리스트에서 리터럴만 추출 (추측 금지):
+    - http_status: 정수 리터럴(100~599)
+    - error_code: 4자리 숫자 문자열 리터럴
+    - error_category: 첫 번째 문자열 리터럴
+    리터럴이 아닌 인자(변수, enum, 메서드 호출 등)는 무시하고 None을 유지한다."""
+    http_status = None
+    string_literals = []
+    for raw_arg in arguments:
+        arg = raw_arg.strip()
+        if http_status is None and re.fullmatch(r'\d+', arg):
+            val = int(arg)
+            if 100 <= val <= 599:
+                http_status = val
+                continue
+        m = re.fullmatch(r'"((?:[^"\\]|\\.)*)"', arg, re.DOTALL)
+        if m:
+            string_literals.append(m.group(1))
+    error_category = string_literals[0] if string_literals else None
+    error_code = None
+    for s in string_literals:
+        if re.fullmatch(r'\d{4}', s):
+            error_code = s
+            break
+    return http_status, error_code, error_category
+
+
+def _split_top_level_args(args_text):
+    """생성자 인자 텍스트를 최상위 콤마 기준으로 분리 (문자열/괄호 내부 콤마는 무시)"""
+    parts = []
+    current = ''
+    depth = 0
+    in_string = False
+    prev_char = ''
+    for ch in args_text:
+        if in_string:
+            current += ch
+            if ch == '"' and prev_char != '\\':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+            current += ch
+        elif ch in '([':
+            depth += 1
+            current += ch
+        elif ch in ')]':
+            depth -= 1
+            current += ch
+        elif ch == ',' and depth == 0:
+            parts.append(current.strip())
+            current = ''
+        else:
+            current += ch
+        prev_char = ch
+    if current.strip():
+        parts.append(current.strip())
+    return parts
+
+
+def _backtrack_status_call(source_lines, throw_line_idx, max_lookback=5):
+    """throw 문 위쪽에서 response.setStatus(<정수 리터럴>) 호출을 역추적.
+    블록 경계(})나 다른 throw 문을 만나면 중단 — 다른 분기의 상태코드를 가져오지 않는다."""
+    for offset in range(1, max_lookback + 1):
+        line_idx = throw_line_idx - offset
+        if line_idx < 0:
+            break
+        line = source_lines[line_idx].strip()
+        if line.startswith('}') or 'throw ' in line:
+            break
+        m = re.search(r'\.setStatus\s*\(\s*(\d{3})\s*\)', line)
+        if m:
+            val = int(m.group(1))
+            if 100 <= val <= 599:
+                return val
+    return None
+
+
 def _extract_throws_regex(content, source_lines):
     """Fallback: regex로 throw 추출"""
     branches = []
@@ -214,24 +296,13 @@ def _extract_throws_regex(content, source_lines):
         args_text = m.group(2)
         line = content[:m.start()].count('\n') + 1
 
-        http_status = None
-        nums = re.findall(r'\b(\d{3})\b', args_text)
-        for n in nums:
-            val = int(n)
-            if 100 <= val <= 599:
-                http_status = val
-                break
-
-        strings = re.findall(r'"([^"]+)"', args_text)
-        error_category = strings[0] if strings else None
-        error_code = None
-        for s in strings:
-            if re.match(r'^\d{4}$', s):
-                error_code = s
-                break
+        arguments = _split_top_level_args(args_text)
+        http_status, error_code, error_category = _parse_throw_arguments(arguments)
 
         if not error_code:
             error_code = _backtrack_code_assignment(source_lines, line - 1)
+        if http_status is None:
+            http_status = _backtrack_status_call(source_lines, line - 1)
 
         branches.append({
             "exception_type": exc_type,
@@ -689,38 +760,69 @@ def extract_auth_db_dependencies(interceptor_file, src_root):
     return dependencies
 
 
-def validate_auth_db_against_ddl(auth_db_deps, ddl_path):
+def _discover_ddl_paths(src_root):
+    """--ddl-path 미지정 시 표준 경로에서 DDL(*.sql)을 자동 탐색.
+    src_root의 상위 디렉터리를 거슬러 올라가 프로젝트 루트를 찾고,
+    .bbtg/references/*.sql, docker/init-db/*.sql, db/*.sql 순으로 수집한다."""
+    try:
+        start = Path(src_root).resolve()
+    except Exception:
+        return []
+    for ancestor in [start] + list(start.parents):
+        found = []
+        for rel in (".bbtg/references", "docker/init-db", "db"):
+            candidate_dir = ancestor / rel
+            if candidate_dir.is_dir():
+                found.extend(sorted(str(p) for p in candidate_dir.glob("*.sql")))
+        if found:
+            return found
+        # 프로젝트 루트 표식이 있는데 DDL이 없으면 더 올라가지 않음
+        if (ancestor / "pom.xml").exists() or (ancestor / "build.gradle").exists() \
+                or (ancestor / "build.gradle.kts").exists() or (ancestor / ".git").exists():
+            return []
+    return []
+
+
+def validate_auth_db_against_ddl(auth_db_deps, ddl_paths):
     """인터셉터 DB 의존성의 테이블/컬럼이 DDL에 실제 존재하는지 교차 검증.
-    누락된 테이블이나 컬럼을 경고로 반환."""
-    if not ddl_path or not os.path.exists(ddl_path):
+    누락된 테이블이나 컬럼을 경고로 반환. ddl_paths는 단일 경로 또는 경로 리스트."""
+    if isinstance(ddl_paths, (str, Path)):
+        ddl_paths = [ddl_paths]
+    ddl_paths = [p for p in (ddl_paths or []) if p and os.path.exists(p)]
+    if not ddl_paths:
         return [], []
 
-    with open(ddl_path, 'r', encoding='utf-8') as f:
-        ddl_content = f.read().upper()
-
-    # DDL에서 테이블별 컬럼 파싱
+    # DDL(복수 파일 병합)에서 테이블별 컬럼 파싱
     ddl_tables = {}
-    current_table = None
     table_pattern = re.compile(
-        r'CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\w+\s*\.\s*)?(\w+)',
+        r'CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?'
+        r'(?:[`"\[]?\w+[`"\]]?\s*\.\s*)?[`"\[]?(\w+)[`"\]]?',
         re.IGNORECASE
     )
-    for line in ddl_content.split('\n'):
-        tm = table_pattern.search(line)
-        if tm:
-            current_table = tm.group(1).upper()
-            ddl_tables[current_table] = set()
+    for ddl_path in ddl_paths:
+        try:
+            with open(ddl_path, 'r', encoding='utf-8') as f:
+                ddl_content = f.read().upper()
+        except Exception:
             continue
-        if current_table and line.strip().startswith(')'):
-            current_table = None
-            continue
-        if current_table:
-            # 컬럼 정의: 컬럼명 타입 ...
-            col_match = re.match(r'\s*[`"\[]?(\w+)[`"\]]?\s+\w+', line.strip())
-            if col_match:
-                col_name = col_match.group(1).upper()
-                if col_name not in ("PRIMARY", "KEY", "INDEX", "UNIQUE", "CONSTRAINT", "ENGINE", "DEFAULT", "FOREIGN"):
-                    ddl_tables[current_table].add(col_name)
+
+        current_table = None
+        for line in ddl_content.split('\n'):
+            tm = table_pattern.search(line)
+            if tm:
+                current_table = tm.group(1).upper()
+                ddl_tables.setdefault(current_table, set())
+                continue
+            if current_table and line.strip().startswith(')'):
+                current_table = None
+                continue
+            if current_table:
+                # 컬럼 정의: 컬럼명 타입 ...
+                col_match = re.match(r'\s*[`"\[]?(\w+)[`"\]]?\s+\w+', line.strip())
+                if col_match:
+                    col_name = col_match.group(1).upper()
+                    if col_name not in ("PRIMARY", "KEY", "INDEX", "UNIQUE", "CONSTRAINT", "ENGINE", "DEFAULT", "FOREIGN"):
+                        ddl_tables[current_table].add(col_name)
 
     missing_tables = []
     missing_columns = []
@@ -827,8 +929,13 @@ def analyze_auth_flow(src_root, target_endpoint=None, ddl_path=None):
         if '.getShort' in source or 'Service.' in source:
             llm_analysis_hints.append("AUTH_SERVICE_CALL")
 
+    # DDL 경로: 명시된 --ddl-path 우선, 없으면 표준 경로 자동 탐색
+    ddl_paths = [ddl_path] if ddl_path else _discover_ddl_paths(src_root)
+
     # 상태값 교차 검증
-    ddl_comments = parse_ddl_column_comments(ddl_path) if ddl_path else {}
+    ddl_comments = {}
+    for p in ddl_paths:
+        ddl_comments.update(parse_ddl_column_comments(p))
     enriched_checks, state_warnings = cross_validate_state_values(all_state_checks, ddl_comments)
 
     # 인터셉터/필터의 DB 의존성 추출 + DDL 교차 검증
@@ -839,9 +946,9 @@ def analyze_auth_flow(src_root, target_endpoint=None, ddl_path=None):
         deps = extract_auth_db_dependencies(ic["file"], src_root)
         all_auth_db_deps.extend(deps)
 
-    if all_auth_db_deps and ddl_path:
+    if all_auth_db_deps and ddl_paths:
         ddl_missing_tables, ddl_missing_columns = validate_auth_db_against_ddl(
-            all_auth_db_deps, ddl_path
+            all_auth_db_deps, ddl_paths
         )
 
     return {

@@ -12,22 +12,27 @@ description: >
 Controller 파일을 입력하면 DI 의존성 체인을 재귀적으로 따라가면서
 각 파일의 non-DI 외부 연동 호출을 전부 수집합니다.
 
-- depth 0: Controller 자체의 static/new 외부 호출
+- depth 0: Controller 자체의 static/new 외부 호출 + DI 주입 외부 컴포넌트(`di_component`)
 - depth 1+: Service → SubService → ... 재귀 탐색 (MAX_DEPTH=10)
-- Deep Inspection: 각 외부 타입의 소스를 추적하여 HTTP 사용 여부, URL 프로퍼티, bypass 패턴 확인
+- DI 컴포넌트 탐지: `@Component` + RestTemplate/WebClient/HttpClient를 감싼 DI 주입
+  클라이언트(예: PaymentClient)도 외부 연동으로 수집 (`pattern: "di_component"`)
+- Deep Inspection: 각 외부 타입의 소스를 추적하여 HTTP 사용 여부, URL 출처(`url_source`:
+  `@Value` 프로퍼티 키 또는 하드코딩 URL 리터럴), bypass 패턴 확인
 - DI Analysis: `--include-di-analysis`로 DI 기반 의존성 분류 (MOCK/REAL 추천) 포함
 
 ## Usage
 
 ```bash
-python3 "$CLAUDE_PLUGIN_ROOT"/skills/find-external-calls/cli.py --file <Java 파일 경로> [--src-root <소스 루트>]
-python3 "$CLAUDE_PLUGIN_ROOT"/skills/find-external-calls/cli.py --file <Java 파일 경로> --include-di-analysis
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/find-external-calls/cli.py --file <Java 파일 경로> [--src-root <소스 루트>] [--method <핸들러 메서드>]
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/find-external-calls/cli.py --file <Java 파일 경로> --method createOrder --include-di-analysis
 ```
 
 ## Arguments
 
-- `file`: 분석할 Java 파일 경로 (필수)
-- `src-root`: 소스 루트 디렉토리 (선택, 미지정 시 자동 탐지)
+- `--file`: 분석할 Java 파일 경로 (필수)
+- `--method`: 특정 핸들러 메서드(API 엔드포인트) 하나로 외부 호출을 필터링 (선택, 미지정 시 전체 메서드).
+  지정 시 산출물 파일명에 `_{method}` 접미사가 붙습니다 (예: `OrderController_createOrder.json`)
+- `--src-root`: 소스 루트 디렉토리 (선택, 미지정 시 자동 탐지)
 - `--include-di-analysis`: DI 기반 의존성 분석 포함 (absorbed from analyze-mock-targets)
 
 ## Output
@@ -53,17 +58,50 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/find-external-calls/cli.py --file <Java 파
       "type": "CASAdapter",
       "pattern": "static_call",
       "location": {"method": "regCouponConfirmationProcess", "discovered_in": "B2CService", "discovered_depth": 1},
+      "url_source": "property",
       "wiremock_applicable": true,
-      "wiremock_strategy": "CONFIRMED HTTP via call chain: CASAdapter. Override URL properties [CASURL] to point to WireMock server."
+      "wiremock_strategy": "CONFIRMED HTTP via call chain: CASAdapter. url_source: property — override URL properties [CASURL] to point to WireMock server."
+    },
+    {
+      "type": "PaymentClient",
+      "pattern": "di_component",
+      "variable_name": "paymentClient",
+      "methods_called": ["requestPayment"],
+      "location": {"method": "createOrder", "discovered_in": "OrderController", "discovered_depth": 0},
+      "url_source": "property",
+      "mockable_with_di": true,
+      "wiremock_applicable": true,
+      "wiremock_strategy": "CONFIRMED HTTP via call chain: PaymentClient. url_source: property — override URL properties [payment.api.url] to point to WireMock server."
     }
   ]
 }
 ```
 
+### 탐지 패턴 (`pattern`)
+
+- `new_instance`: 메서드 본문에서 `new SomeAdapter()`로 직접 생성하는 외부 어댑터
+- `static_call`: `SomeClient.method(...)` 형태의 static 외부 호출
+- `http_client`: HTTP 클라이언트 클래스 직접 생성 (`HttpURLConnection`, `OkHttpClient` 등)
+- `di_component`: DI로 주입받은 외부 컴포넌트 (`*Client`/`*Adapter`/`RestTemplate` 등) —
+  내부에서 RestTemplate/WebClient/HttpClient 호출 여부를 deep inspection으로 확인
+
+### URL 출처 판정 (`url_source`)
+
+- `property`: URL이 `@Value("${...}")` 또는 `getProperty(...)` 프로퍼티에서 옴 →
+  `deep_inspection.url_properties`의 키를 WireMock URL로 재정의
+- `hardcoded`: URL이 소스에 하드코딩된 리터럴 (`deep_inspection.hardcoded_urls`) →
+  **프로퍼티 재정의 불가**. 스텁 전략: ① 호출부가 예외를 무시하는지
+  (`deep_inspection.swallows_exceptions`) 확인 — 무시하면 스텁 없이도 테스트 가능,
+  ② DNS/hosts 또는 HTTP 프록시로 WireMock 리다이렉트, ③ `@Value` 프로퍼티로 리팩터링
+- `property+hardcoded`: 둘 다 발견됨 (프로퍼티 키 우선 재정의, 하드코딩 부분은 별도 처리)
+- `unknown`: HTTP 사용은 확인됐으나 URL 출처를 찾지 못함 → 구현을 수동 추적
+
 ### WireMock 전략 판단 기준
 
 - `wiremock_applicable: true` + `deep_inspection.uses_http: true` → HTTP 호출 확인됨, WireMock으로 대체 가능
 - `deep_inspection.url_properties` → WireMock으로 리다이렉트할 URL 프로퍼티 키 목록
+- `deep_inspection.hardcoded_urls` → 하드코딩 URL 리터럴 목록 (프로퍼티 재정의 불가)
+- `deep_inspection.swallows_exceptions` → 외부 호출 실패를 삼키는 catch 블록 존재 여부
 - `deep_inspection.bypass_patterns` → 서버 측 bypass 메커니즘 (ROAD_RUNNER 등)
 - `deep_inspection.call_chain` → 외부 호출까지의 클래스 체인 (예: ErpAdaptor → ApimService → Apim)
 

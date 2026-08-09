@@ -32,6 +32,17 @@ MYBATIS_SCRIPT = SKILL_DIR / "mapper_inspector.py"
 # Default locations (can be overridden)
 DEFAULT_ARTIFACT_DIR = ".bbtg/artifacts/dependency-map"
 DEFAULT_MAPPER_DIR = "src/main/resources/mapper"
+OUTPUT_ARTIFACT_DIR = ".bbtg/artifacts/test-data"
+
+
+def _save_output_artifact(content: str, project_root: str, name: str, fmt: str = None):
+    """분석 결과를 .bbtg/artifacts/test-data/ 하위에 저장한다."""
+    ext = {"json": "json", "sql": "sql"}.get(fmt or "", "md")
+    artifact_dir = Path(project_root) / OUTPUT_ARTIFACT_DIR
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    path = artifact_dir / f"{name}.{ext}"
+    path.write_text(content, encoding="utf-8")
+    print(f"\n[Artifact saved] {path}", file=sys.stderr)
 
 
 def _build_cmd(script: Path, target: str, extra_args: list) -> list:
@@ -200,7 +211,8 @@ def _find_entity_from_repository(repo_class: str, src_root: str) -> str:
     return ""
 
 
-def run_controller_mode(controller_file: str, project_root: str, extra_args: list, method_filter: str = None):
+def run_controller_mode(controller_file: str, project_root: str, extra_args: list, method_filter: str = None,
+                        save_artifact: bool = False):
     """Auto-discover Mapper XMLs from dependency-map artifact and analyze them.
 
     Steps:
@@ -374,13 +386,19 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
         },
     }
 
-    print(json.dumps(output, indent=2, ensure_ascii=False))
+    output_json = json.dumps(output, indent=2, ensure_ascii=False)
+    print(output_json)
+
+    if save_artifact:
+        name = f"{controller_name}_{method_filter}" if method_filter else controller_name
+        _save_output_artifact(output_json, project_root, name, "json")
 
     if has_error:
         sys.exit(1)
 
 
-def run_single_file(filepath: str, extra_args: list):
+def run_single_file(filepath: str, extra_args: list, save_artifact: bool = False,
+                    project_root: str = ".", fmt: str = None):
     """Delegate a single file to the appropriate analyzer."""
     ftype = _detect_file_type(filepath)
     if ftype == "java":
@@ -399,10 +417,13 @@ def run_single_file(filepath: str, extra_args: list):
         print(result.stdout, end="")
     if result.stderr:
         print(result.stderr, end="", file=sys.stderr)
+    if save_artifact and result.returncode == 0 and result.stdout.strip():
+        _save_output_artifact(result.stdout, project_root, Path(filepath).stem, fmt)
     sys.exit(result.returncode)
 
 
-def run_scan(directory: str, extra_args: list):
+def run_scan(directory: str, extra_args: list, save_artifact: bool = False,
+             project_root: str = ".", fmt: str = None):
     """Scan a directory — delegate to both analyzers with --scan flag."""
     cmd = _build_cmd(ENTITY_SCRIPT, directory, ["--scan"] + extra_args)
     result = _run(cmd)
@@ -419,8 +440,12 @@ def run_scan(directory: str, extra_args: list):
             print(result2.stdout, end="")
         if result2.stderr:
             print(result2.stderr, end="", file=sys.stderr)
+        if save_artifact and result2.returncode == 0 and result2.stdout.strip():
+            _save_output_artifact(result2.stdout, project_root, f"{Path(directory).name}_scan", fmt)
         sys.exit(result2.returncode)
 
+    if save_artifact:
+        _save_output_artifact(result.stdout, project_root, f"{Path(directory).name}_scan", fmt)
     sys.exit(result.returncode)
 
 
@@ -468,6 +493,11 @@ def main():
         default=None,
         help="Output format (default: markdown).",
     )
+    parser.add_argument(
+        "--save-artifact",
+        action="store_true",
+        help="분석 결과를 {project-root}/.bbtg/artifacts/test-data/ 하위에 파일로 저장.",
+    )
 
     args, remaining = parser.parse_known_args()
 
@@ -484,7 +514,8 @@ def main():
                   file=sys.stderr)
             sys.exit(1)
         project_root = os.path.abspath(args.project_root)
-        run_controller_mode(controller_path, project_root, extra_args, method_filter=args.method)
+        run_controller_mode(controller_path, project_root, extra_args, method_filter=args.method,
+                            save_artifact=args.save_artifact)
         return
 
     # Determine the target path and mode
@@ -514,12 +545,15 @@ def main():
         sys.exit(1)
 
     # Directory or scan mode
+    project_root = os.path.abspath(args.project_root)
     if os.path.isdir(target) or scan_mode:
         if os.path.isfile(target) and scan_mode:
             target = os.path.dirname(target)
-        run_scan(target, extra_args)
+        run_scan(target, extra_args, save_artifact=args.save_artifact,
+                 project_root=project_root, fmt=args.format)
     else:
-        run_single_file(target, extra_args)
+        run_single_file(target, extra_args, save_artifact=args.save_artifact,
+                        project_root=project_root, fmt=args.format)
 
 
 if __name__ == "__main__":

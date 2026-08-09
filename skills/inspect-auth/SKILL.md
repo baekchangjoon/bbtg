@@ -86,7 +86,10 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-auth/cli.py \
 
 ### ddl_missing_tables / ddl_missing_columns (DDL 교차 검증)
 
-`--ddl-path` 옵션이 제공된 경우, `auth_db_dependencies`에서 추출한 테이블/컬럼이 DDL에 실제 존재하는지 교차 검증합니다.
+`auth_db_dependencies`에서 추출한 테이블/컬럼이 DDL에 실제 존재하는지 교차 검증합니다.
+DDL은 `--ddl-path` 옵션이 우선하며, 옵션이 없으면 프로젝트 루트 기준 표준 경로
+(`.bbtg/references/*.sql`, `docker/init-db/*.sql`, `db/*.sql`)에서 자동 탐색합니다.
+`CREATE TABLE \`NAME\``처럼 백틱/따옴표로 감싼 테이블명도 인식합니다.
 누락된 항목이 있으면 DDL 보강이 필요하다는 경고를 출력합니다.
 
 이 검증이 없으면 인터셉터가 호출하는 인증 쿼리가 런타임에 실패하여 모든 테스트가 인증 단계에서 차단될 수 있습니다.

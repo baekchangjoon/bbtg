@@ -1,0 +1,58 @@
+{
+  "project": {
+    "name": "demoopenapi",
+    "build_system": "gradle",
+    "java_version": "JavaVersion.VERSION_21",
+    "packaging": "jar",
+    "final_name": "demoopenapi"
+  },
+  "framework": {
+    "core": "spring-boot"
+  },
+  "server": {
+    "start_cmd": "./gradlew bootRun",
+    "type": "spring-boot",
+    "url": "http://localhost:8080/DemoOpenApi"
+  },
+  "context_path": "/DemoOpenApi",
+  "database": {
+    "type": "mysql",
+    "url": null,
+    "username": null,
+    "password": null,
+    "ddl_files": [
+      ".bbtg/references/schema.sql"
+    ]
+  },
+  "wiremock_ports": [],
+  "existing_infra": {
+    "docker_compose": null,
+    "dockerfile": null,
+    "init_db_dir": null
+  },
+  "jacoco": {
+    "base_package": "com.example.demo",
+    "includes": "com.example.demo.*",
+    "exec_path": "jacoco-output/jacoco.exec",
+    "agent_mount": "/jacoco/jacocoagent.jar",
+    "output_mount": "/jacoco-output",
+    "env_var": "JAVA_TOOL_OPTIONS",
+    "note": "docker-compose에서 app 서비스에 JAVA_TOOL_OPTIONS로 agent 주입, volume으로 exec 파일 추출"
+  },
+  "docker_compose": {
+    "files_to_generate": [
+      "docker/Dockerfile",
+      "docker/docker-compose.yml",
+      "docker/init-db/"
+    ],
+    "services": [
+      "app",
+      "mysql",
+      "wiremock"
+    ],
+    "note": "모든 서비스를 docker-compose로 관리. app은 Dockerfile로 빌드."
+  },
+  "analysis_meta": {
+    "timestamp": "2026-04-03T06:24:40Z"
+  }
+}

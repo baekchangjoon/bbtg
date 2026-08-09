@@ -19,9 +19,12 @@ Usage:
     --http-method POST \
     --content-type URLENC
 """
+from __future__ import annotations
+
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -64,6 +67,85 @@ def run_extract_key_params(file_path: str, method: str) -> dict:
         return json.loads(result.stdout)
     except json.JSONDecodeError:
         return {"error": f"Invalid JSON from collect-key-params: {result.stdout[:200]}"}
+
+
+# 파라미터 추출 오염 방어: 소스의 메서드 호출이 파라미터로 오인된 경우 제외
+# (예: phone.isEmpty() → 'isEmpty'). 실제 요청 파라미터만 변조 대상으로 한다.
+NON_REQUEST_PARAM_NAMES = {
+    "isEmpty", "isBlank", "isPresent", "isNull", "isNone",
+    "length", "size", "trim", "strip", "toString", "toUpperCase", "toLowerCase",
+    "intValue", "longValue", "doubleValue", "floatValue", "booleanValue",
+    "hashCode", "getClass", "getBytes", "equals", "values", "keySet", "entrySet",
+}
+
+
+def is_request_param(param: dict) -> bool:
+    """실제 요청 파라미터인지 판별 (메서드 호출 오염 방어)."""
+    name = param.get("name", "")
+    accessor = param.get("accessor", "")
+    if name in NON_REQUEST_PARAM_NAMES:
+        return False
+    # accessor가 비-접근자 메서드 호출로 끝나는 경우 (예: phone.isEmpty())
+    m = re.search(r'\.(\w+)\(\)$', accessor)
+    if m and m.group(1) in NON_REQUEST_PARAM_NAMES:
+        return False
+    return True
+
+
+def detect_content_type(file_path: str, method_name: str) -> str | None:
+    """소스에서 요청 방식(Content-Type)을 감지.
+
+    우선순위:
+      1. 대상 파일에서 method 시그니처 주변의 @RequestBody / consumes=JSON → JSON
+      2. 대상 파일에서 @RequestParam / request.getParameter → URLENC
+      3. (Service 파일인 경우) 프로젝트의 *Controller.java 중 method_name을
+         호출하는 컨트롤러에서 1·2 재시도
+    감지 실패 시 None.
+    """
+    def _scan_source(source: str) -> str | None:
+        if method_name not in source:
+            return None
+        lines = source.split("\n")
+        for i, line in enumerate(lines):
+            if method_name in line and "(" in line:
+                window = "\n".join(lines[max(0, i - 6):i + 8])
+                if "@RequestBody" in window or "APPLICATION_JSON" in window \
+                        or 'consumes = "application/json"' in window:
+                    return "JSON"
+                if "@RequestParam" in window or ".getParameter(" in window \
+                        or "@ModelAttribute" in window:
+                    return "URLENC"
+        # 메서드 단위로 못 찾으면 파일 전체 힌트
+        if "@RequestBody" in source:
+            return "JSON"
+        return None
+
+    try:
+        source = Path(file_path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+    detected = _scan_source(source)
+    if detected:
+        return detected
+
+    # Service 파일이면 컨트롤러에서 재탐색
+    project_root = Path(file_path).resolve().parent
+    while project_root != project_root.parent:
+        if (project_root / "pom.xml").exists() or (project_root / "build.gradle").exists():
+            break
+        project_root = project_root.parent
+    src_root = project_root / "src" / "main" / "java"
+    if src_root.exists():
+        for ctrl_file in src_root.rglob("*Controller.java"):
+            try:
+                ctrl_src = ctrl_file.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            detected = _scan_source(ctrl_src)
+            if detected:
+                return detected
+    return None
 
 
 def extract_error_code(param: dict) -> str:
@@ -157,8 +239,9 @@ def main():
     ap.add_argument("--test-plan", help="기존 test-plan artifact 경로 (중복 방지)")
     ap.add_argument("--api-path", help="API 엔드포인트 경로")
     ap.add_argument("--http-method", default="POST", help="HTTP 메서드 (기본: POST)")
-    ap.add_argument("--content-type", default="URLENC", choices=["URLENC", "JSON", "MULTIPART"],
-                     help="Content-Type (기본: URLENC)")
+    ap.add_argument("--content-type", default=None, choices=["URLENC", "JSON", "MULTIPART"],
+                     help="Content-Type (기본: 소스에서 자동 감지 — @RequestBody→JSON, "
+                          "@RequestParam/getParameter→URLENC. 감지 실패 시 URLENC)")
     ap.add_argument("--output", default=".bbtg/artifacts/vtc-plan",
                      help="Markdown artifact 출력 디렉토리")
     args = ap.parse_args()
@@ -184,13 +267,37 @@ def main():
     method_name = params_data.get("method", "unknown")
     all_parameters = params_data.get("parameters", [])
 
-    # RED 파라미터만 필터링
-    red_params = [p for p in all_parameters if p.get("impact") == "RED"]
+    # Content-Type 해석: 명시 인자 > 소스 자동 감지 > URLENC 기본
+    if args.content_type:
+        content_type = args.content_type
+        content_type_source = "explicit"
+    else:
+        detected = detect_content_type(args.file, args.method) if args.file else None
+        if detected:
+            content_type = detected
+            content_type_source = "detected"
+        else:
+            content_type = "URLENC"
+            content_type_source = "default"
+
+    # RED 파라미터만 필터링 + 메서드 호출 오염(isEmpty 등) 제외 —
+    # 실제 요청 파라미터만 변조 대상으로 한다
+    red_params = [p for p in all_parameters
+                  if p.get("impact") == "RED" and is_request_param(p)]
+
+    # 파라미터명 → Java 타입 매핑 (타입 인지 스니펫 생성용)
+    param_types = {}
+    for p in all_parameters:
+        simple = _simplify_param_name(p.get("accessor", p.get("name", "")))
+        if p.get("java_type"):
+            param_types[simple] = p["java_type"]
 
     if not red_params:
         result = {
             "class": class_name,
             "method": method_name,
+            "content_type": content_type,
+            "content_type_source": content_type_source,
             "vtc_cases": [],
             "api_level_vtcs": [],
             "summary": {"param_vtcs": 0, "api_level_vtcs": 0, "total": 0},
@@ -229,7 +336,8 @@ def main():
                 "source_reasons": [r["type"] for r in param.get("reasons", [])],
             }
             vtc_case["java_snippet"] = generate_param_vtc_snippet(
-                vtc_case, all_param_names, args.content_type, order_counter,
+                vtc_case, all_param_names, content_type, order_counter,
+                param_types=param_types,
             )
             vtc_cases.append(vtc_case)
             by_mutation[mut["mutation"]] = by_mutation.get(mut["mutation"], 0) + 1
@@ -239,10 +347,13 @@ def main():
     api_vtcs = []
     if args.api_path:
         api_mutations = generate_api_level_mutations(
-            args.api_path, args.http_method, args.content_type,
+            args.api_path, args.http_method, content_type,
         )
         first_param = all_param_names[0] if all_param_names else "param"
-        api_snippets = generate_api_level_snippets(first_param, start_order=order_counter)
+        api_snippets = generate_api_level_snippets(
+            first_param, start_order=order_counter,
+            content_type=content_type, http_method=args.http_method,
+        )
         for mut, snippet in zip(api_mutations, api_snippets):
             mut["java_snippet"] = snippet["java_snippet"]
         api_vtcs = api_mutations
@@ -266,6 +377,8 @@ def main():
     result = {
         "class": class_name,
         "method": method_name,
+        "content_type": content_type,
+        "content_type_source": content_type_source,
         "vtc_cases": vtc_cases,
         "api_level_vtcs": api_vtcs,
         "summary": summary,

@@ -46,6 +46,26 @@ FORMAT_PARSE_PATTERNS = re.compile(
 CAMEL_TO_SNAKE_RE1 = re.compile(r'(.)([A-Z][a-z]+)')
 CAMEL_TO_SNAKE_RE2 = re.compile(r'([a-z0-9])([A-Z])')
 
+# 숫자형 Java 타입 — 문자열 변조(EMPTY/WHITE_SPACE/SPECIAL_CHAR/LENGTH_*) 대신
+# 숫자형 변조(NEGATIVE/ZERO/OVERFLOW/INVALID_FORMAT)를 적용한다
+NUMERIC_JAVA_TYPES = {
+    "int", "Integer", "long", "Long", "short", "Short", "byte", "Byte",
+    "double", "Double", "float", "Float", "BigDecimal", "BigInteger", "Number",
+}
+
+# 타입별 오버플로 값 (해당 타입의 최대값 + 1)
+NUMERIC_OVERFLOW_VALUES = {
+    "int": 2147483648, "Integer": 2147483648,
+    "long": 9223372036854775808, "Long": 9223372036854775808,
+    "short": 32768, "Short": 32768,
+    "byte": 128, "Byte": 128,
+}
+
+
+def is_numeric_param(param: dict) -> bool:
+    """collect-key-params가 부여한 java_type 기준으로 숫자형 파라미터인지 판별."""
+    return param.get("java_type") in NUMERIC_JAVA_TYPES
+
 # 외부 호출 흔적을 reason detail에서 감지하는 패턴 (범용)
 EXTERNAL_CALL_DETAIL_PATTERNS = re.compile(
     r'(RestTemplate|WebClient|FeignClient|HttpClient|OkHttp'
@@ -245,7 +265,37 @@ def determine_mutations(param: dict, ddl_columns: dict | None = None) -> list[di
         "control_type": "direct",
     })
 
-    # Rule 2: EMPTY — 모든 RED
+    # === 숫자형 파라미터: 문자열 변조 대신 숫자형 변조 적용 ===
+    if is_numeric_param(param):
+        java_type = param.get("java_type", "")
+        mutations.append({
+            "mutation": "NEGATIVE",
+            "mutated_value": -1,
+            "reason": f"숫자형({java_type}): 음수 경계값",
+            "control_type": "direct",
+        })
+        mutations.append({
+            "mutation": "ZERO",
+            "mutated_value": 0,
+            "reason": f"숫자형({java_type}): 0 경계값",
+            "control_type": "direct",
+        })
+        mutations.append({
+            "mutation": "OVERFLOW",
+            "mutated_value": NUMERIC_OVERFLOW_VALUES.get(java_type, 2147483648),
+            "reason": f"숫자형({java_type}): 타입 최대값 초과(오버플로)",
+            "control_type": "direct",
+        })
+        mutations.append({
+            "mutation": "INVALID_FORMAT",
+            "mutated_value": "NOT_A_NUMBER",
+            "reason": f"숫자형({java_type}): 숫자가 아닌 값(타입 불일치)",
+            "control_type": "direct",
+        })
+        # EMPTY/WHITE_SPACE/SPECIAL_CHAR/LENGTH_* 는 문자열 전용이므로 제외
+        return mutations
+
+    # Rule 2: EMPTY — 모든 RED (문자열형)
     mutations.append({
         "mutation": "EMPTY",
         "mutated_value": "",

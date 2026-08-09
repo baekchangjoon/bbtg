@@ -27,6 +27,19 @@ description: Use when the user asks to run generated black-box tests and measure
 
 ---
 
+## ⚠️ 재실행 루프 시 WireMock request journal 정리
+
+수정-재실행 루프에서는 app 컨테이너만 재시작되고 **WireMock 컨테이너는 유지**되므로, request journal이 누적되어 `verify(count, ...)` 검증이 이전 실행의 요청까지 세어 실패할 수 있다. 재실행 전(또는 테스트 `@BeforeAll`/`@AfterAll`에서) journal을 정리하라:
+
+```bash
+# 전체 journal 초기화 (단일 클래스 재실행 시 간단)
+curl -s -X DELETE http://localhost:9090/__admin/requests
+
+# 또는 tid(격리 식별자) 범위만 제거 (병렬/다중 클래스 환경)
+curl -s -X POST http://localhost:9090/__admin/requests/remove \
+  -d '{"headers": {"baggage": {"contains": "tid=<TID_PREFIX>"}}}'
+```
+
 ## 🔄 실행 루프 (Step 6 대체)
 
 ### Phase 1: 테스트 실행 + 커버리지 측정
@@ -37,6 +50,7 @@ description: Use when the user asks to run generated black-box tests and measure
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
   --project-dir . \
   --docker-compose docker/docker-compose.yml \
+  --project-name <compose-project-name> \
   --test-classes "<TestClassName>" \
   --base-package <BASE_PACKAGE> \
   --server-url http://localhost:8080 \
@@ -54,7 +68,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
 4. 로컬에서 테스트 실행 (빌드 시스템 자동 감지: Gradle → `./gradlew test --tests`, Maven → `mvn test -Dtest=`). 시스템 프로퍼티로 서버/DB/WireMock URL 전달
 5. `docker compose stop app` — app 컨테이너 종료 (SIGTERM → JVM shutdown hook → exec 파일 생성)
 6. `docker/jacoco-output/server-coverage.exec` → `target/server/`로 복사
-7. JaCoCo CLI로 리포트 생성: `build/reports/server-coverage/server-coverage.xml` (XML), `build/reports/server-coverage/index.html` (HTML)
+7. JaCoCo CLI로 리포트 생성 — 경로는 빌드 시스템에 따라 다르다:
+   - Gradle: `build/reports/server-coverage/server-coverage.xml`, `build/reports/server-coverage/index.html`
+   - Maven: `target/site/server-coverage/server-coverage.xml`, `target/site/server-coverage/index.html`
 
 **전제 조건**:
 - `docker/docker-compose.yml`에 app, DB, wiremock 등 서비스가 정의되어 있어야 함

@@ -1,3 +1,7 @@
+# Java build
+target/
+build/
+
 # Python
 __pycache__/
 *.pyc
@@ -18,4 +22,7 @@ skills/.env
 
 # BBTG 스킬 산출물 (테스트 실행 시 자동 생성)
 .bbtg/
+# 단, examples의 샘플 산출물은 추적 (README가 참조)
+!examples/.bbtg/
+!examples/.bbtg/**
 /npm-cache/

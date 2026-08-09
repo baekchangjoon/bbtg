@@ -27,6 +27,67 @@ import time
 from pathlib import Path
 
 
+def _parse_flat_properties(text: str) -> dict:
+    """application.properties → flat key-value dict."""
+    flat = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "!")):
+            continue
+        m = re.match(r"([^=:\s]+)\s*[=:]\s*(.*)$", line)
+        if m:
+            flat.setdefault(m.group(1).strip(), m.group(2).strip())
+    return flat
+
+
+def _parse_nested_yaml(text: str) -> dict:
+    """들여쓰기 기반 단순 YAML 파서 (표준 라이브러리만 사용).
+
+    중첩된 스칼라 항목을 'server.servlet.context-path' 형태의 flat key로 변환한다.
+    리스트/멀티라인 등 복잡한 YAML 구문은 무시한다 (탐지 목적으로 충분).
+    """
+    flat = {}
+    stack = []  # (indent, key)
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if stripped == "---":
+            stack = []
+            continue
+        if not stripped or stripped.startswith("#") or stripped.startswith("- "):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if stripped.endswith(":") and ": " not in stripped:
+            key, value = stripped[:-1].strip(), ""
+        else:
+            idx = stripped.find(": ")
+            if idx == -1:
+                continue
+            key, value = stripped[:idx].strip(), stripped[idx + 2:].strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        else:
+            value = re.sub(r"\s+#.*$", "", value).strip()
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        full_key = ".".join([k for _, k in stack] + [key])
+        if value:
+            flat.setdefault(full_key, value)
+        else:
+            stack.append((indent, key))
+    return flat
+
+
+def _parse_spring_config_file(path: Path) -> dict:
+    """application.yml/.yaml/.properties 파일을 flat key-value dict로 파싱."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return {}
+    if path.suffix == ".properties":
+        return _parse_flat_properties(text)
+    return _parse_nested_yaml(text)
+
+
 class TestEnvDetector:
     def __init__(self, project_root: Path):
         self.root = project_root
@@ -34,6 +95,7 @@ class TestEnvDetector:
         self.build_content = ""
         self.pom_content = ""  # root pom only (no parent)
         self.variables = {}
+        self.props_flat = {}  # application.yml/.properties → flat keys
 
     def _read_safe(self, path: Path) -> str:
         try:
@@ -63,6 +125,33 @@ class TestEnvDetector:
             if props_block:
                 for m in re.finditer(r"<([^>]+)>([^<]+)</\1>", props_block.group(1)):
                     self.variables[m.group(1)] = m.group(2)
+
+        # Load application.yml/.properties into flat key-value dict (중첩 YAML 지원)
+        app_files = []
+        for pf in self.root.rglob("application*.*"):
+            if pf.suffix not in (".yml", ".yaml", ".properties"):
+                continue
+            rel = str(pf.relative_to(self.root))
+            if any(x in rel for x in ["target", "build", ".git", "node_modules"]):
+                continue
+            app_files.append(pf)
+        # 기본 프로파일(application.yml 등)을 프로파일별 파일보다 우선 병합
+        app_files.sort(key=lambda p: (0 if p.stem == "application" else 1, str(p)))
+        for pf in app_files:
+            for k, v in _parse_spring_config_file(pf).items():
+                self.props_flat.setdefault(k, v)
+
+    def _config_get(self, *keys) -> str:
+        for k in keys:
+            if k in self.props_flat and self.props_flat[k]:
+                return self.props_flat[k].strip()
+        return None
+
+    def _maven_cmd(self) -> str:
+        return "./mvnw" if (self.root / "mvnw").is_file() else "mvn"
+
+    def _gradle_cmd(self) -> str:
+        return "./gradlew" if (self.root / "gradlew").is_file() else "gradle"
 
     def _resolve(self, val: str) -> str:
         if not val:
@@ -148,13 +237,13 @@ class TestEnvDetector:
                         result["start_cmd"] = f"bash {f.relative_to(self.root)}"
                         result["type"] = "custom-script"
                         return result
-        # 2. Spring Boot
+        # 2. Spring Boot (mvnw/gradlew 래퍼가 있으면 래퍼, 없으면 mvn/gradle)
         fw = self.detect_framework()["core"]
         if fw == "spring-boot":
             if self.build_system == "maven":
-                result["start_cmd"] = "./mvnw spring-boot:run"
+                result["start_cmd"] = f"{self._maven_cmd()} spring-boot:run"
             else:
-                result["start_cmd"] = "./gradlew bootRun"
+                result["start_cmd"] = f"{self._gradle_cmd()} bootRun"
             result["type"] = "spring-boot"
             return result
         # 3. WAR without script
@@ -163,16 +252,10 @@ class TestEnvDetector:
         return result
 
     def detect_context_path(self) -> str:
-        """Context path 탐지."""
-        # From properties
-        for pf in self.root.rglob("application*.*"):
-            if pf.suffix in [".yml", ".yaml", ".properties"]:
-                if any(x in str(pf) for x in ["target", "build", ".git"]):
-                    continue
-                content = self._read_safe(pf)
-                m = re.search(r"server\.servlet\.context-path\s*[:=]\s*(\S+)", content)
-                if m:
-                    return m.group(1).strip()
+        """Context path 탐지 (application.yml 중첩 YAML / .properties flat 형식 모두 지원)."""
+        ctx = self._config_get("server.servlet.context-path", "server.context-path")
+        if ctx:
+            return ctx
         # WAR: finalName = context path
         if self.detect_packaging() == "war":
             fn = self.detect_final_name()
@@ -182,7 +265,8 @@ class TestEnvDetector:
 
     def detect_database(self) -> dict:
         """DB 종류, 접속 정보, DDL 위치 탐지."""
-        result = {"type": None, "url": None, "username": None, "password": None, "ddl_files": []}
+        result = {"type": None, "url": None, "username": None, "password": None,
+                  "driver_class_name": None, "ddl_files": []}
         # DB type from dependencies
         for kw, db in [("mariadb", "mariadb"), ("mysql", "mysql"), ("postgresql", "postgresql"), ("oracle", "oracle"), ("h2", "h2")]:
             if self._has(kw):
@@ -211,6 +295,22 @@ class TestEnvDetector:
                         m = re.search(r"(?:password|passwd)\s*[:=]\s*(\S+)", content)
                         if m:
                             result["password"] = m.group(1).strip()
+        # Credentials from application.yml/.properties (spring.datasource.*, 중첩 YAML 지원)
+        for keys, field in [
+            (("spring.datasource.url", "spring.datasource.jdbc-url", "db.url"), "url"),
+            (("spring.datasource.username", "db.username"), "username"),
+            (("spring.datasource.password", "db.password"), "password"),
+            (("spring.datasource.driver-class-name", "db.driver"), "driver_class_name"),
+        ]:
+            if not result[field]:
+                val = self._config_get(*keys)
+                if val:
+                    result[field] = val
+        # DB type fallback: JDBC URL에서 추론
+        if not result["type"] and result["url"]:
+            m = re.match(r"jdbc:(\w+):", result["url"])
+            if m and m.group(1).lower() in ("mariadb", "mysql", "postgresql", "oracle", "h2"):
+                result["type"] = m.group(1).lower()
         # DDL files
         for loc in [self.root / ".bbtg/references", self.root / "docker/init-db", self.root / "db"]:
             if loc.is_dir():
@@ -262,7 +362,10 @@ class TestEnvDetector:
         name = self.detect_project_name()
         ctx = self.detect_context_path()
         server = self.detect_server()
-        port = "8080"
+        port = self._config_get("server.port") or "8080"
+        if not re.fullmatch(r"\d+", port):
+            port = "8080"
+        server["port"] = int(port)
         server["url"] = f"http://localhost:{port}{ctx or ''}"
         db = self.detect_database()
 

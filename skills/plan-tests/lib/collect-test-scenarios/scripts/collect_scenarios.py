@@ -370,8 +370,9 @@ def extract_ntc_scenarios(method_body, http_method):
         if not any(s["source"] == "ResponseEntity" for s in ntc_scenarios):
             ntc_scenarios.append({
                 "type": "NTC",
-                "description": "Happy Path (ResponseEntity.ok)",
+                "description": "Happy Path (ResponseEntity.ok → 200 확정)",
                 "expected_status": 200,
+                "status_confirmed": True,
                 "source": "ResponseEntity"
             })
     for m in re.finditer(r'ResponseEntity\.status\((\d{3})\)', method_body):
@@ -431,16 +432,16 @@ def extract_ntc_scenarios(method_body, http_method):
             })
 
     # 전략 3: Fallback
+    # 주의: POST=201, DELETE=204 같은 REST 관례 추정을 하지 않는다.
+    # 코드에서 상태코드를 확정할 수 없으면 200으로 두고 "실측 필요"를 표기한다.
+    # (ResponseEntity.ok(...)가 소스에 보이면 전략 1에서 이미 200으로 확정됨)
     if not ntc_scenarios:
-        default_status = 200
-        if http_method == "POST":
-            default_status = 201
-        elif http_method == "DELETE":
-            default_status = 204
         ntc_scenarios.append({
             "type": "NTC",
-            "description": f"Happy Path ({http_method} returns {default_status})",
-            "expected_status": default_status, "source": "fallback"
+            "description": f"Happy Path ({http_method} — 상태코드 실측 필요, 코드에서 확정 불가)",
+            "expected_status": 200,
+            "status_confirmed": False,
+            "source": "fallback"
         })
 
     return ntc_scenarios
@@ -713,15 +714,14 @@ def collect_scenarios(target_file, method_name, http_method,
 
 
 def _fallback_scenarios(http_method):
-    """파싱 실패 시 최소 Fallback 시나리오"""
-    default_status = 200
-    if http_method == "POST":
-        default_status = 201
-    elif http_method == "DELETE":
-        default_status = 204
+    """파싱 실패 시 최소 Fallback 시나리오.
+
+    POST=201 같은 REST 관례 추정 금지 — 확정 불가 시 200 + '실측 필요' 표기.
+    """
     return [
-        {"type": "NTC", "description": f"Happy Path ({http_method} returns {default_status})",
-         "expected_status": default_status, "source": "fallback"},
+        {"type": "NTC",
+         "description": f"Happy Path ({http_method} — 상태코드 실측 필요, 코드에서 확정 불가)",
+         "expected_status": 200, "status_confirmed": False, "source": "fallback"},
         {"type": "ATC", "description": "General Bad Request (400)",
          "expected_status": 400, "source": "fallback"}
     ]

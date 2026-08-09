@@ -105,6 +105,9 @@ class DeepInspectionResult:
     uses_http: bool = False
     http_evidence: list[str] = field(default_factory=list)  # e.g. ["CloseableHttpClient", "HttpURLConnection"]
     url_properties: list[str] = field(default_factory=list)  # e.g. ["APIM.PUBLIC.HOST", "CASURL"]
+    hardcoded_urls: list[str] = field(default_factory=list)  # e.g. ["https://sms.example.com/send"]
+    url_source: str = ""  # "property" | "hardcoded" | "property+hardcoded" | "unknown"
+    swallows_exceptions: bool = False  # catch block that silently ignores failures
     bypass_patterns: list[str] = field(default_factory=list)  # e.g. ["ROAD_RUNNER=Y → returns mock data"]
     call_chain: list[str] = field(default_factory=list)  # e.g. ["ErpAdaptor → ApimService_025838 → Apim"]
 
@@ -113,10 +116,11 @@ class DeepInspectionResult:
 class ExternalCall:
     type: str
     fqn: Optional[str]
-    pattern: str  # "new_instance", "static_call", "http_client"
+    pattern: str  # "new_instance", "static_call", "http_client", "di_component"
     variable_name: Optional[str]
     methods_called: list[str] = field(default_factory=list)
     location: dict = field(default_factory=dict)
+    url_source: str = ""  # "property" | "hardcoded" | "property+hardcoded" | "unknown"
     mockable_with_di: bool = False
     recommendation: str = ""
     wiremock_applicable: bool = False
@@ -177,6 +181,15 @@ def _build_recommendation(pattern: str, type_name: str) -> str:
             f"to point to WireMock server (e.g., https://wiremock:8443). "
             f"Add WireMock mapping JSON files under docker/wiremock/mappings/."
         )
+    elif pattern == "di_component":
+        return (
+            f"{type_name} is a DI-injected component. "
+            f"[MockMvc] Use @MockBean {type_name} to replace the bean. "
+            f"[REST Assured] Do NOT mock the bean — if {type_name} makes HTTP calls internally "
+            f"(RestTemplate/WebClient/HttpClient), stub the external endpoint with WireMock: "
+            f"override its URL property (@Value key) to point to WireMock and add mapping JSON "
+            f"files under docker/wiremock/mappings/. If the URL is hardcoded, see wiremock_strategy."
+        )
     return ""
 
 
@@ -213,7 +226,17 @@ HTTP_CODE_PATTERNS = [
     r'\bHttpUriRequestBase\b',
     r'\bHttpPost\b',
     r'\bHttpGet\b',
+    # RestTemplate / WebClient call-site methods (DI-injected HTTP clients)
+    r'\.postForEntity\s*\(',
+    r'\.postForObject\s*\(',
+    r'\.getForEntity\s*\(',
+    r'\.getForObject\s*\(',
+    r'\.exchange\s*\(',
+    r'\.retrieve\s*\(',
 ]
+
+# Hardcoded URL literals in source (cannot be overridden via properties)
+HARDCODED_URL_PATTERN = re.compile(r'"(https?://[^"\s]+)"')
 
 # Patterns to find URL/host property keys in source
 PROPERTY_KEY_PATTERNS = [
@@ -311,6 +334,21 @@ def _deep_inspect_class(fqn: Optional[str], class_name: str, src_root: Optional[
             if prop_key not in result.url_properties:
                 result.url_properties.append(prop_key)
 
+    # 3.5. Extract hardcoded URL literals (not overridable via properties)
+    for match in HARDCODED_URL_PATTERN.finditer(source):
+        url = match.group(1)
+        if url not in result.hardcoded_urls:
+            result.hardcoded_urls.append(url)
+
+    # 3.6. Detect exception-swallowing catch blocks (silent failure —
+    # the external call's failure does not propagate to the API response)
+    for m in re.finditer(r'catch\s*\([^)]*\)\s*\{([^{}]*)\}', source):
+        catch_body = re.sub(r'//[^\n]*', '', m.group(1))
+        catch_body = re.sub(r'/\*.*?\*/', '', catch_body, flags=re.DOTALL)
+        if not catch_body.strip():
+            result.swallows_exceptions = True
+            break
+
     # 4. Detect bypass patterns
     for pattern, description in BYPASS_PATTERNS:
         if re.search(pattern, source):
@@ -342,6 +380,8 @@ def _deep_inspect_class(fqn: Optional[str], class_name: str, src_root: Optional[
                     [f"via {called_class}: {e}" for e in sub_result.http_evidence]
                 )
                 result.url_properties.extend(sub_result.url_properties)
+                result.hardcoded_urls.extend(sub_result.hardcoded_urls)
+                result.swallows_exceptions = result.swallows_exceptions or sub_result.swallows_exceptions
                 result.bypass_patterns.extend(sub_result.bypass_patterns)
                 result.call_chain.append(called_class)
                 result.call_chain.extend(sub_result.call_chain)
@@ -369,6 +409,8 @@ def _deep_inspect_class(fqn: Optional[str], class_name: str, src_root: Optional[
                     [f"via {called_class}: {e}" for e in sub_result.http_evidence]
                 )
                 result.url_properties.extend(sub_result.url_properties)
+                result.hardcoded_urls.extend(sub_result.hardcoded_urls)
+                result.swallows_exceptions = result.swallows_exceptions or sub_result.swallows_exceptions
                 result.bypass_patterns.extend(sub_result.bypass_patterns)
                 result.call_chain.append(called_class)
                 result.call_chain.extend(sub_result.call_chain)
@@ -376,10 +418,21 @@ def _deep_inspect_class(fqn: Optional[str], class_name: str, src_root: Optional[
     # Deduplicate
     result.http_evidence = list(dict.fromkeys(result.http_evidence))
     result.url_properties = list(dict.fromkeys(result.url_properties))
+    result.hardcoded_urls = list(dict.fromkeys(result.hardcoded_urls))
     result.bypass_patterns = list(dict.fromkeys(result.bypass_patterns))
     result.call_chain = list(dict.fromkeys(result.call_chain))
 
     result.uses_http = len(result.http_evidence) > 0
+
+    # Classify where the target URL comes from
+    if result.url_properties and result.hardcoded_urls:
+        result.url_source = "property+hardcoded"
+    elif result.url_properties:
+        result.url_source = "property"
+    elif result.hardcoded_urls:
+        result.url_source = "hardcoded"
+    elif result.uses_http:
+        result.url_source = "unknown"
 
     return result
 
@@ -541,6 +594,62 @@ def _find_static_call_externals(source: str, imports: list[str], methods: list[J
                 wiremock_applicable=wiremock_applicable,
                 wiremock_strategy=wiremock_strategy,
             ))
+
+    return results
+
+
+def _find_di_external_calls(java_class) -> list[ExternalCall]:
+    """Find DI-injected external components (e.g. @Component clients wrapping RestTemplate/WebClient).
+
+    These are missed by the new/static scans because they are injected fields, yet they still
+    represent external HTTP integrations that need WireMock stubbing in black-box tests.
+    Deep inspection (step 3 of analyze_external_calls) later confirms actual HTTP usage and
+    locates the URL source (@Value property key or hardcoded literal).
+    """
+    results: list[ExternalCall] = []
+    fields = getattr(java_class, "fields", None) or []
+    imports = getattr(java_class, "imports", None) or []
+
+    for field_name, field_type in fields:
+        base_type = field_type.split("<")[0].strip()
+        if not base_type or not _is_di_external_type(base_type):
+            continue
+        if _is_safe_type(base_type):
+            continue
+
+        fqn = _resolve_fqn(base_type, imports)
+
+        # Collect methods called on the injected field across all method bodies
+        methods_called: list[str] = []
+        location: dict = {}
+        for method in java_class.methods:
+            if not method.body:
+                continue
+            called = _find_methods_called_on_var(method.body, field_name)
+            if called and not location:
+                location = {"method": method.name, "line": method.start_line}
+            for c in called:
+                if c not in methods_called:
+                    methods_called.append(c)
+
+        if not methods_called:
+            continue  # injected but never used
+
+        results.append(ExternalCall(
+            type=base_type,
+            fqn=fqn,
+            pattern="di_component",
+            variable_name=field_name,
+            methods_called=methods_called,
+            location=location,
+            mockable_with_di=True,
+            recommendation=_build_recommendation("di_component", base_type),
+            wiremock_applicable=True,
+            wiremock_strategy=(
+                f"DI component {base_type} — deep inspection follows to confirm HTTP usage "
+                f"and locate the target URL source (@Value property or hardcoded literal)."
+            ),
+        ))
 
     return results
 
@@ -742,7 +851,8 @@ def _analyze_single_file(file_path: Path, src_root: Optional[Path]):
 
     new_calls = _find_new_instance_externals(java_class.source_code, java_class.imports, java_class.methods)
     static_calls = _find_static_call_externals(java_class.source_code, java_class.imports, java_class.methods)
-    return java_class, _deduplicate(new_calls + static_calls)
+    di_calls = _find_di_external_calls(java_class)
+    return java_class, _deduplicate(new_calls + static_calls + di_calls)
 
 
 def analyze_external_calls(file_path: Path, src_root: Optional[Path] = None, method_filter: str = None):
@@ -796,18 +906,50 @@ def analyze_external_calls(file_path: Path, src_root: Optional[Path] = None, met
 
             if inspection.inspected and inspection.uses_http:
                 call.wiremock_applicable = True
-                props = ", ".join(inspection.url_properties) if inspection.url_properties else "unknown"
+                call.url_source = inspection.url_source or "unknown"
                 chain = " → ".join([call.type] + inspection.call_chain) if inspection.call_chain else call.type
-                call.wiremock_strategy = (
-                    f"CONFIRMED HTTP via call chain: {chain}. "
-                    f"Override URL properties [{props}] to point to WireMock server."
-                )
+                strategy = f"CONFIRMED HTTP via call chain: {chain}. "
+
+                if inspection.url_properties:
+                    props = ", ".join(inspection.url_properties)
+                    strategy += (
+                        f"url_source: {call.url_source} — override URL properties [{props}] "
+                        f"to point to WireMock server."
+                    )
+                    if inspection.hardcoded_urls:
+                        strategy += (
+                            f" Additionally, hardcoded URL literal(s) found "
+                            f"[{', '.join(inspection.hardcoded_urls)}] — these CANNOT be "
+                            f"overridden via properties."
+                        )
+                elif inspection.hardcoded_urls:
+                    urls = ", ".join(inspection.hardcoded_urls)
+                    strategy += (
+                        f"url_source: hardcoded — the target URL is a hardcoded literal [{urls}]; "
+                        f"no property key exists, so it CANNOT be overridden via properties. "
+                        f"Stub options: (1) verify whether the caller swallows exceptions "
+                        f"(silent-failure catch block) — if so, the external call may be left "
+                        f"unstubbed in tests; (2) redirect the host to WireMock via DNS/hosts "
+                        f"or an HTTP proxy; (3) refactor the URL into a @Value property."
+                    )
+                    if inspection.swallows_exceptions:
+                        strategy += (
+                            " NOTE: exception-swallowing catch block detected — the external "
+                            "failure does NOT propagate to the API response, so stubbing may be optional."
+                        )
+                else:
+                    strategy += (
+                        "url_source: unknown — no URL property key or hardcoded literal found; "
+                        "trace the implementation manually to locate the target URL."
+                    )
+
                 if inspection.bypass_patterns:
-                    call.wiremock_strategy += (
+                    strategy += (
                         f" NOTE: Server has bypass mechanism(s): "
                         f"{'; '.join(inspection.bypass_patterns)}. "
                         f"If bypass is active, WireMock may not be needed."
                     )
+                call.wiremock_strategy = strategy
 
     # Filter by method if specified
     if method_filter:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -103,11 +104,48 @@ def extract_branch_values(detail: str) -> list:
     if re.search(r'(NullUtil\.isNone|StringUtil\.isEmpty|ObjectUtils\.isEmpty)\(', detail):
         values.append('null/empty')
 
+    # Plain null/empty checks: 'x == null', 'x.isEmpty()', 'x.isBlank()'
+    if re.search(r'==\s*null|\.isEmpty\(\)|\.isBlank\(\)', detail):
+        values.append('null/empty')
+
     # Pattern: "literal".equals(param)
     for m in re.finditer(r'"([^"]+)"\.equals\(', detail):
         values.append(m.group(1))
 
     return list(dict.fromkeys(values))  # dedupe preserving order
+
+
+DB_READ_VERBS = ("find", "select", "get", "retrieve", "search", "query",
+                 "count", "list", "exists", "load", "fetch", "read", "check")
+DB_WRITE_VERBS = ("insert", "create", "save", "add", "register", "update",
+                  "modify", "merge", "upsert", "delete", "remove", "write",
+                  "send", "put")
+
+
+def _extract_db_call_name(detail: str) -> str:
+    """DB_WHERE reason detail에서 호출 표기를 추출. 'orderMapper.insertOrder(...)' → 'orderMapper.insertOrder'"""
+    m = re.search(r'(\w+)\.(\w+)\s*\(', detail)
+    if m:
+        return f"{m.group(1)}.{m.group(2)}"
+    return detail.strip() or "unknown"
+
+
+def _classify_db_call(detail: str) -> str:
+    """DB_WHERE reason detail의 호출 메서드명으로 read(SELECT형)/write(INSERT형)를 판별.
+
+    예: 'orderMapper.findByGiftNo(...)' → read
+        'orderMapper.insertOrder(...)' / 'orderService.createOrder(...)' → write
+    판별 불가하면 read로 간주(기존 동작 유지).
+    """
+    m = re.search(r'\w+\.(\w+)\s*\(', detail)
+    method_name = (m.group(1) if m else detail).lower()
+    for verb in DB_WRITE_VERBS:
+        if method_name.startswith(verb):
+            return "write"
+    for verb in DB_READ_VERBS:
+        if method_name.startswith(verb):
+            return "read"
+    return "read"
 
 
 def build_required_test_cases(params: list, scenarios: dict) -> list:
@@ -192,17 +230,25 @@ def build_required_test_cases(params: list, scenarios: dict) -> list:
                 })
 
         # --- DB_WHERE: existence/non-existence ---
+        # noData 케이스는 조회형(SELECT) DB 사용에만 유효하다.
+        # INSERT/생성형 호출(insertOrder, createXxx, save 등)만 있는 파라미터에
+        # "데이터 없음" 케이스를 만드는 것은 부적합하므로 제외한다.
         db_reasons = [r for r in reasons if r["type"] == "DB_WHERE"]
-        if db_reasons and not has_null_check:
+        read_db_reasons = [r for r in db_reasons
+                           if _classify_db_call(r.get("detail", "")) == "read"]
+        if read_db_reasons and not has_null_check:
             # Pure DB param without null check → need data existence test
             key = f"ATC_{name}_no_data"
             if key not in seen_keys:
                 seen_keys.add(key)
+                read_calls = ", ".join(sorted({
+                    _extract_db_call_name(r.get("detail", "")) for r in read_db_reasons
+                }))
                 test_cases.append({
                     "id": f"ATC_{name}_noData",
                     "prefix": "ATC",
                     "param": name,
-                    "condition": f"DB에 {name} 조건에 맞는 데이터 없음",
+                    "condition": f"DB에 {name} 조건에 맞는 데이터 없음 ({read_calls})",
                     "branch_value": "no_data",
                     "expected": "데이터 미존재 시 예외 또는 빈 응답",
                     "source": "collect-key-params (DB_WHERE)",
@@ -234,9 +280,14 @@ def _find_error_message(param_name: str, scenarios: dict) -> str:
     exception_paths = scenarios.get("test_scenarios", {}).get("exception_paths", [])
     for ep in exception_paths:
         cond = ep.get("condition", "")
-        if param_name in cond and ("isNone" in cond or "isEmpty" in cond):
+        if param_name.lower() in cond.lower() and (
+                "isNone" in cond or "isEmpty" in cond
+                or "isBlank" in cond or "== null" in cond):
             exc = ep.get("exception", "")
-            return f"BizException: {exc}" if exc else "BizException"
+            code = ep.get("error_code", "")
+            if exc:
+                return f"{exc} code={code}" if code else exc
+            return f"BizException code={code}" if code else "BizException"
     return ""
 
 
@@ -256,6 +307,21 @@ def _normalize_condition(cond: str) -> set:
     # Null check: NullUtil.isNone(X), StringUtil.isEmpty(X), ObjectUtils.isEmpty(X)
     for m in re.finditer(r'(?:NullUtil\.isNone|StringUtil\.isEmpty|ObjectUtils\.isEmpty)\((\w+)\)', cond):
         tokens.add(f"{m.group(1)}_null")
+
+    # Plain null/empty checks: 'x == null', 'x.isEmpty()', 'x.isBlank()'
+    for m in re.finditer(r'(\w+)\s*==\s*null', cond):
+        tokens.add(f"{m.group(1)}_null")
+    for m in re.finditer(r'(\w+)\.(?:isEmpty|isBlank)\(\)', cond):
+        tokens.add(f"{m.group(1)}_null")
+
+    # Getter-chain null/empty checks:
+    # 'dto.getFieldX() == null', 'dto.getFieldX().isEmpty()' → fieldX_null
+    for m in re.finditer(r'get(\w+)\(\)\s*==\s*null', cond):
+        field = m.group(1)
+        tokens.add(f"{field[0].lower()}{field[1:]}_null")
+    for m in re.finditer(r'get(\w+)\(\)\.(?:isEmpty|isBlank)\(\)', cond):
+        field = m.group(1)
+        tokens.add(f"{field[0].lower()}{field[1:]}_null")
 
     # Enum.VALUE.getCode().equals(param)
     for m in re.finditer(r'(\w+)\.(\w+)\.getCode\(\)\.equals\((\w+)\)', cond):

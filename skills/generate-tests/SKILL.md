@@ -87,12 +87,17 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
   * 서버 기동 방식, DB 종류/접속 정보, WireMock 포트, context path, JaCoCo 설정, DDL 위치
 
 * **Action**: 산출물을 참조하여 다음 파일을 생성한다 (없는 경우에만):
-  * `docker/Dockerfile` — 서비스 빌드 (WAR/JAR → 이미지). OTEL Java Agent 사용 시 `COPY target/otel-agent/opentelemetry-javaagent.jar /app/opentelemetry-javaagent.jar` 포함.
+  * `docker/Dockerfile` — 서비스 빌드 (WAR/JAR → 이미지). **Maven 프로젝트는 실행 가능한 fat JAR가 전제**다: `pom.xml`에 `spring-boot-maven-plugin`이 없으면 `mvn package` 결과가 plain JAR라 컨테이너 기동에 실패하므로, `mvn -DskipTests package spring-boot:repackage`로 빌드하거나 Dockerfile 빌드 스테이지에 repackage를 포함한다 (Gradle은 `bootJar`). OTEL Java Agent 사용 시 `COPY target/otel-agent/opentelemetry-javaagent.jar /app/opentelemetry-javaagent.jar` 포함.
   * `docker/docker-compose.yml` — 전체 테스트 환경 (app + DB + WireMock + LocalStack, JaCoCo agent 포함). app 서비스에 OTEL Java Agent(`-javaagent`) + `OTEL_*` env 포함 (아래 체크리스트 7번).
   * `docker/docker-compose.coverage.yml` — JaCoCo 커버리지 측정용 override. app 서비스 `JAVA_TOOL_OPTIONS`에 OTEL + JaCoCo 이중 `-javaagent`를 주입한다 (아래 체크리스트 7번).
   * `docker/init-db/` — DDL 초기화 (`.bbtg/references/schema.sql` 참조). DDL 작성 시 mapper XML의 모든 테이블/컬럼을 빠짐없이 포함해야 한다. 이력 테이블(`*_HIST`), 관리자 테이블 등 teardown SQL에서 참조하는 테이블도 반드시 포함.
   * `docker/jacoco-agent/jacocoagent.jar` — Maven Central에서 다운로드 또는 Maven 로컬 저장소에서 복사
-  * `target/otel-agent/opentelemetry-javaagent.jar` — OpenTelemetry Java Agent(v2.12.0)를 [OTEL releases](https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases)에서 다운로드. CI에서는 워크플로의 `Prepare OTEL Agent` step이 수행한다. Dockerfile이 이 경로를 `COPY`하므로 이미지 빌드 전에 존재해야 한다.
+  * `target/otel-agent/opentelemetry-javaagent.jar` — OpenTelemetry Java Agent(v2.12.0)를 다운로드:
+    ```bash
+    mkdir -p target/otel-agent
+    curl -fsSL -o target/otel-agent/opentelemetry-javaagent.jar \
+      https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.12.0/opentelemetry-javaagent.jar
+    ``` CI에서는 워크플로의 `Prepare OTEL Agent` step이 수행한다. Dockerfile이 이 경로를 `COPY`하므로 이미지 빌드 전에 존재해야 한다.
   * `docker/conf-override/` — 외부 라이브러리(PayGw 등)가 참조하는 설정 파일의 Docker용 오버라이드. `src/test/resources/wiremock/` 하위에 WireMock용 설정 파일이 이미 존재하면 이를 기반으로 Docker용(`localhost` → Docker 서비스명)으로 수정하여 생성.
 
 * **Docker 환경 구성 시 필수 체크리스트**:
@@ -123,11 +128,19 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
     OTEL_LOGS_EXPORTER: none
     OTEL_PROPAGATORS: tracecontext,baggage
     ```
-  * **docker-compose.coverage.yml** (app 서비스) — OTEL agent를 JaCoCo agent보다 **먼저** 부착하여 이중 `-javaagent`로 주입:
+  * **커버리지 주입 방식 (run-tests의 `server-coverage` cli와 정합 필수)**: `server-coverage` cli는 커버리지 실행 시 **호스트 환경변수 `JAVA_TOOL_OPTIONS`**로 `-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/server-coverage.exec,...`를 주입하고, `./jacoco-agent:/jacoco`, `./jacoco-output:/jacoco-output` volume(compose 파일 위치 기준)을 전제로 한다. 따라서 **docker-compose.yml의 app 서비스는 반드시 env 치환을 열어둬야 한다**:
+    ```yaml
+    environment:
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--javaagent:/app/opentelemetry-javaagent.jar}
+    volumes:
+      - ./jacoco-agent:/jacoco
+      - ./jacoco-output:/jacoco-output
+    ```
+    기본값(치환 미주입 시)은 OTEL agent만 부착하고, 커버리지 실행 시 cli가 주입한 값이 우선한다. 커버리지 실행에서도 OTEL 격리가 필요하면 `docker-compose.coverage.yml` override에 OTEL을 **먼저** 둔 이중 agent를 정의한다 (JaCoCo는 cli와 동일한 destfile 모드):
     ```yaml
     JAVA_TOOL_OPTIONS: >-
       -javaagent:/app/opentelemetry-javaagent.jar
-      -javaagent:/app/jacocoagent.jar=output=tcpserver,address=*,port=6300,append=false
+      -javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/server-coverage.exec,append=false
     OTEL_TRACES_EXPORTER: none
     OTEL_METRICS_EXPORTER: none
     OTEL_LOGS_EXPORTER: none
@@ -349,7 +362,7 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
   1. 테스트 서버를 테스트 전용 프로파일로 기동하여 해당 외부 연동을 비활성화하거나 dummy 응답을 반환하도록 설정
   2. 해당 외부 연동이 테스트 시나리오에 영향을 주지 않는 경우, 테스트에서 무시하고 주석으로 "사전 조건: 서버 측 설정 필요" 표기
   3. 테스트 코드에서는 절대 `mockStatic()`, `MockedConstruction<T>`, `@MockBean` 등 내부 모킹을 사용하지 않는다
-  4. **하드코딩 URL HTTP 호출** (프로퍼티로 URL 변경 불가): 서버 코드에서 외부 호스트명이 소스코드에 하드코딩된 HTTP 호출이 테스트 실행 경로에 포함되는 경우, WireMock은 localhost만 가로챌 수 있으므로 mock 처리가 불가능하다. 이 경우 해당 경로를 거치는 테스트 케이스는 생성하지 않고, 테스트 플랜 산출물의 '테스트 불가 케이스'에 사유를 기재한다. 서버 측에서 해당 URL을 프로퍼티로 외부화한 후 테스트를 추가할 수 있다.
+  4. **하드코딩 URL HTTP 호출** (프로퍼티로 URL 변경 불가): 서버 코드에서 외부 호스트명이 소스코드에 하드코딩된 HTTP 호출이 테스트 실행 경로에 포함되는 경우, WireMock은 localhost만 가로챌 수 있으므로 mock 처리가 불가능하다. 처리 규칙: **(a)** 호출부가 예외를 삼키는 best-effort 방식(try-catch로 무시, 반환값 미사용 — 예: fire-and-forget SMS 발송)이면 mock 없이 테스트를 진행해도 된다 — 호출은 실패하지만 응답/DB 검증에 영향이 없고, 해당 연동은 검증 대상에서 제외한다고 테스트 플랜에 기재한다. **(b)** 예외가 전파되어 응답에 영향을 주면 해당 경로의 테스트 케이스는 생성하지 않고 '테스트 불가 케이스'에 사유를 기재한다. 서버 측에서 URL을 프로퍼티로 외부화한 후 테스트를 추가할 수 있다.
 
   **전제 조건**: 대상 서버의 외부 API URL 설정을 WireMock 주소로 변경할 수 있어야 한다 (환경 변수, 프로퍼티 파일 등).
 
@@ -729,10 +742,12 @@ class PascalCaseBlackBoxTest {
             for (var entry : params.entrySet()) {
                 sql = sql.replace("${" + entry.getKey() + "}", entry.getValue());
             }
-            for (String line : sql.split("\n")) {
-                String trimmed = line.trim();
-                if (trimmed.startsWith("--") || trimmed.isEmpty()) continue;
-                if (trimmed.endsWith(";")) trimmed = trimmed.substring(0, trimmed.length() - 1);
+            // 주석 라인 제거 후 세미콜론 기준으로 문장 분할 (다중 행 SQL 안전)
+            String withoutComments = java.util.Arrays.stream(sql.split("\n"))
+                .filter(line -> !line.trim().startsWith("--"))
+                .collect(java.util.stream.Collectors.joining("\n"));
+            for (String statement : withoutComments.split(";")) {
+                String trimmed = statement.trim();
                 if (!trimmed.isEmpty()) stmt.execute(trimmed);
             }
         } catch (Exception e) {

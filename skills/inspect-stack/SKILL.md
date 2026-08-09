@@ -20,17 +20,30 @@ Analyzes a Java/Spring project's build files (`pom.xml`, `build.gradle`) and con
 ## Usage
 
 ```bash
-# 기본: stdout JSON 출력만
+# 기본: stdout JSON 출력 + 산출물 저장 (`.bbtg/artifacts/dev-stack/{ProjectName}.md`)
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-stack/cli.py --path [PROJECT_DIR]
 
-# 산출물 파일 저장 (`.bbtg/artifacts/dev-stack/{ProjectName}.md`)
-python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-stack/cli.py --path [PROJECT_DIR] --save-artifact
+# 산출물 파일 저장 없이 stdout JSON만 출력
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-stack/cli.py --path [PROJECT_DIR] --no-save-artifact
+
+# docker-compose.yml / start-server.sh 스캐폴딩 생성 (없을 때만)
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-stack/cli.py --path [PROJECT_DIR] --generate-test-infra
 ```
 
 ## Arguments
 
 - `--path`: (필수) The root directory of the project to analyze.
-- `--save-artifact`: (선택) 산출물을 `.bbtg/artifacts/dev-stack/{ProjectName}.md`에 저장.
+- `--no-save-artifact`: (선택) 산출물 파일 저장을 생략하고 stdout JSON만 출력.
+- `--save-artifact`: (선택, 하위 호환) 기본 동작과 동일 — 지정하지 않아도 산출물은 저장됩니다.
+- `--generate-test-infra`: (선택) `docker/docker-compose.yml`, `scripts/start-server.sh`가 없으면 생성.
+
+## Detection notes
+
+- `application.yml`/`application.yaml`의 **중첩 YAML**과 `application.properties`의 flat 형식을
+  모두 파싱하여 `server.port`, `server.servlet.context-path`,
+  `spring.datasource.{url,username,password,driver-class-name}`를 읽습니다 (표준 라이브러리만 사용).
+- 서버 기동 명령은 `mvnw`/`gradlew` 래퍼가 프로젝트에 존재하면 래퍼(`./mvnw`, `./gradlew`)를,
+  없으면 시스템 명령(`mvn`, `gradle`)을 제시합니다.
 
 ## Output
 

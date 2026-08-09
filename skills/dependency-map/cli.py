@@ -1148,7 +1148,11 @@ def extract_tables_from_sql(sql: str, sql_type: str) -> list[TableInfo]:
 
     # FROM / JOIN patterns — match table names
     # Handle comma-separated tables: FROM TABLE_A a, TABLE_B b, TABLE_C c
-    from_match = re.search(r'FROM\s+(.*?)(?:WHERE|ORDER|GROUP|HAVING|LIMIT|$)', clean, re.IGNORECASE | re.DOTALL)
+    # NOTE: terminators need word boundaries — otherwise a table named ORDERS
+    # matches the ORDER terminator and the whole FROM clause is lost.
+    from_match = re.search(
+        r'\bFROM\s+(.*?)(?=\bWHERE\b|\bORDER\s+BY\b|\bGROUP\s+BY\b|\bHAVING\b|\bLIMIT\b|$)',
+        clean, re.IGNORECASE | re.DOTALL)
     if from_match:
         from_clause = from_match.group(1)
         # Split by JOIN keywords first, then by commas
@@ -1201,6 +1205,14 @@ def extract_tables_from_sql(sql: str, sql_type: str) -> list[TableInfo]:
     return tables
 
 
+_NON_ALIAS_KEYWORDS = {
+    "WHERE", "ORDER", "GROUP", "HAVING", "LIMIT", "ON", "SET",
+    "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "JOIN",
+    "AND", "OR", "AS", "VALUES", "UNION", "SELECT",
+    "IN", "NOT", "IS", "NULL", "BY",
+}
+
+
 def extract_columns_for_table(sql: str, table_name: str) -> list[str]:
     """Extract column names referenced for a specific table."""
     cols = set()
@@ -1210,7 +1222,7 @@ def extract_columns_for_table(sql: str, table_name: str) -> list[str]:
         rf'{re.escape(table_name)}\s+(?:AS\s+)?(\w+)',
         sql, re.IGNORECASE
     )
-    if alias_match:
+    if alias_match and alias_match.group(1).upper() not in _NON_ALIAS_KEYWORDS:
         alias = alias_match.group(1)
 
     # Find columns with alias prefix

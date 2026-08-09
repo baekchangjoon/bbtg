@@ -23,15 +23,19 @@ Java Spring Controller의 전체 의존성 트리를 정적 분석하여 중간�
 Controller 파일을 지정하여 실행합니다:
 
 ```bash
-python3 "$CLAUDE_PLUGIN_ROOT"/skills/dependency-map/cli.py --file [CONTROLLER_FILE] --src-root [SOURCE_ROOT] --mapper-root [MAPPER_XML_ROOT] --output [OUTPUT_DIR]
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/dependency-map/cli.py --file [CONTROLLER_FILE] [--method <핸들러 메서드>] [--src-root [SOURCE_ROOT]] [--mapper-root [MAPPER_XML_ROOT]] [--orm-type auto|mybatis|jpa] [--output [OUTPUT_DIR]]
 ```
 
 ## Arguments
 
-- `file` (필수): 분석할 Controller Java 파일 경로
-- `src-root` (선택): Java 소스 루트 (기본: 자동 탐지)
-- `mapper-root` (선택): MyBatis XML 매퍼 디렉토리 (기본: `src/main/resources/mapper`)
-- `output` (선택): 산출물 저장 디렉토리 (기본: `.bbtg/artifacts/dependency-map`)
+- `--file` (필수): 분석할 Controller Java 파일 경로
+- `--method` (선택): 특정 핸들러 메서드(API 엔드포인트) 하나만 분석. 미지정 시 Controller의
+  전체 엔드포인트를 분석. 지정 시 산출물 파일명에 `_{method}` 접미사가 붙습니다
+  (예: `OrderController_createOrder.md`)
+- `--src-root` (선택): Java 소스 루트 (기본: 자동 탐지)
+- `--mapper-root` (선택): MyBatis XML 매퍼 디렉토리 (기본: `src/main/resources/mapper`)
+- `--orm-type` (선택): `auto`(기본, 자동 감지) | `mybatis` | `jpa`
+- `--output` (선택): 산출물 저장 디렉토리 (기본: `.bbtg/artifacts/dependency-map`)
 
 ## Output
 

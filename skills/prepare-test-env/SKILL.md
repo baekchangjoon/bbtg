@@ -12,11 +12,17 @@ LLM이 이 산출물을 읽고 Dockerfile, docker-compose.yml을 프로젝트에
 
 - 빌드 시스템 (Maven / Gradle)
 - Java 버전
-- DB 종류/접속 정보
+- DB 종류/접속 정보 (`spring.datasource.{url,username,password,driver-class-name}`)
 - 서버 기동 방식 (Spring Boot / WAR+Tomcat / custom script)
+- 서버 포트 (`server.port`)
 - WireMock 포트
-- Context path
+- Context path (`server.servlet.context-path`)
 - DDL 파일 위치
+
+설정 파일은 `application.yml`/`application.yaml`의 **중첩 YAML**과 `application.properties`의
+flat 형식을 모두 파싱합니다 (표준 라이브러리만 사용, 외부 yaml 패키지 불필요).
+서버 기동 명령은 `mvnw`/`gradlew` 래퍼가 프로젝트에 존재하면 래퍼(`./mvnw`, `./gradlew`)를,
+없으면 시스템 명령(`mvn`, `gradle`)을 제시합니다.
 
 ## 사용법
 

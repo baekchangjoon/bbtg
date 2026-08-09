@@ -36,6 +36,11 @@ app:
     - ./jacoco-output:/jacoco-output
 ```
 
+`jacoco-agent/`(agent JAR 자동 복사)와 `jacoco-output/`(exec 출력) 디렉토리는 **docker-compose 파일 위치 기준**으로 생성·사용된다 (예: `docker/docker-compose.yml`이면 `docker/jacoco-agent/`, `docker/jacoco-output/`). volume 경로도 compose 파일 기준 상대경로로 작성한다.
+
+```yaml
+```
+
 ### 로컬 프로세스 모드 (fallback)
 
 `--start-cmd`로 서버 기동 커맨드를 지정합니다. 스킬이 `JAVA_OPTS`와 `JAVA_TOOL_OPTIONS` 환경변수에
@@ -126,6 +131,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
 | `--project-dir` | ✅ | 프로젝트 루트 디렉토리 |
 | `--docker-compose` | ✅* | Docker Compose 파일 경로 (권장, *start-cmd와 택1) |
 | `--start-cmd` | ✅* | 서버 기동 커맨드 (fallback, *docker-compose와 택1) |
+| `--project-name` | ❌ | docker compose 프로젝트 이름(`-p`). 병렬 실행·스코프 격리용 |
 | `--app-service` | ❌ | Docker Compose에서 앱 서비스 이름 (기본: app) |
 | `--test-classes` | ❌ | 실행할 테스트 클래스 (쉼표 구분) |
 | `--server-url` | ❌ | 테스트 대상 서버 URL (기본: http://localhost:8080) |

@@ -306,8 +306,26 @@ def stop_server(server_dir: Path, proc: subprocess.Popen = None, max_wait: int =
     return False
 
 
+def _compose_cmd(compose_file: str, project_name: str = "") -> list:
+    """docker compose 기본 커맨드 구성 (-p 프로젝트 이름 지원)."""
+    cmd = ["docker", "compose"]
+    if project_name:
+        cmd += ["-p", project_name]
+    cmd += ["-f", compose_file]
+    return cmd
+
+
+def _compose_dir(compose_file: str, project_dir: Path) -> Path:
+    """docker-compose.yml 위치 기준 디렉토리 (volume 경로 기준)."""
+    compose_dir = Path(compose_file).parent
+    if not compose_dir.is_absolute():
+        compose_dir = project_dir / compose_dir
+    return compose_dir
+
+
 def docker_compose_start(compose_file: str, project_dir: Path, server_dir: Path,
-                         jacoco_agent: Path, includes: str, app_service: str = "app"):
+                         jacoco_agent: Path, includes: str, app_service: str = "app",
+                         project_name: str = ""):
     """Docker Compose로 전체 환경 기동 (JaCoCo agent 포함)."""
     exec_file = server_dir / "server-coverage.exec"
     if exec_file.exists():
@@ -324,12 +342,13 @@ def docker_compose_start(compose_file: str, project_dir: Path, server_dir: Path,
     env = os.environ.copy()
     env["JAVA_TOOL_OPTIONS"] = jacoco_jvm_arg
 
-    # jacoco-output 디렉토리 생성 (volume mount 대상)
-    jacoco_output_dir = project_dir / "jacoco-output"
+    # volume 경로는 compose 파일 위치 기준 (docker/jacoco-output, docker/jacoco-agent)
+    compose_dir = _compose_dir(compose_file, project_dir)
+    jacoco_output_dir = compose_dir / "jacoco-output"
     jacoco_output_dir.mkdir(parents=True, exist_ok=True)
 
     # jacoco-agent 디렉토리에 agent JAR 복사
-    jacoco_agent_dir = project_dir / "jacoco-agent"
+    jacoco_agent_dir = compose_dir / "jacoco-agent"
     jacoco_agent_dir.mkdir(parents=True, exist_ok=True)
     agent_dst = jacoco_agent_dir / "jacocoagent.jar"
     if not agent_dst.exists():
@@ -339,30 +358,30 @@ def docker_compose_start(compose_file: str, project_dir: Path, server_dir: Path,
     print(f"  Docker Compose: {compose_file}")
     print(f"  JaCoCo agent: {jacoco_jvm_arg}")
 
+    base = _compose_cmd(compose_file, project_name)
     # docker compose up (rebuild app)
     subprocess.run(
-        ["docker", "compose", "-f", compose_file, "up", "-d", "--build", app_service],
+        base + ["up", "-d", "--build", app_service],
         cwd=str(project_dir), env=env, check=True,
     )
     # DB/WireMock도 기동 (이미 떠있으면 무시)
     subprocess.run(
-        ["docker", "compose", "-f", compose_file, "up", "-d"],
+        base + ["up", "-d"],
         cwd=str(project_dir), env=env, check=True,
     )
 
 
 def docker_compose_stop_app(compose_file: str, project_dir: Path, server_dir: Path,
-                            app_service: str = "app", max_wait: int = 15):
+                            app_service: str = "app", max_wait: int = 15,
+                            project_name: str = ""):
     """Docker Compose에서 app 서비스만 종료 (SIGTERM → exec 파일 생성)."""
     # docker-compose.yml의 위치 기준으로 volume 경로 결정
-    compose_dir = Path(compose_file).parent
-    if not compose_dir.is_absolute():
-        compose_dir = project_dir / compose_dir
+    compose_dir = _compose_dir(compose_file, project_dir)
     exec_file = compose_dir / "jacoco-output" / "server-coverage.exec"
 
     print(f"  app 서비스 종료: docker compose stop {app_service}")
     subprocess.run(
-        ["docker", "compose", "-f", compose_file, "stop", "-t", "10", app_service],
+        _compose_cmd(compose_file, project_name) + ["stop", "-t", "10", app_service],
         cwd=str(project_dir), check=True,
     )
 
@@ -383,10 +402,12 @@ def docker_compose_stop_app(compose_file: str, project_dir: Path, server_dir: Pa
 
 
 def docker_compose_restart_app(compose_file: str, project_dir: Path, server_dir: Path,
-                               jacoco_agent: Path, includes: str, app_service: str = "app"):
+                               jacoco_agent: Path, includes: str, app_service: str = "app",
+                               project_name: str = ""):
     """app 서비스만 재시작 (DB/WireMock 유지)."""
     # 먼저 종료
-    docker_compose_stop_app(compose_file, project_dir, server_dir, app_service)
+    docker_compose_stop_app(compose_file, project_dir, server_dir, app_service,
+                            project_name=project_name)
     # 재빌드 + 기동
     jacoco_jvm_arg = (
         f"-javaagent:/jacoco/jacocoagent.jar"
@@ -397,7 +418,7 @@ def docker_compose_restart_app(compose_file: str, project_dir: Path, server_dir:
     env = os.environ.copy()
     env["JAVA_TOOL_OPTIONS"] = jacoco_jvm_arg
     subprocess.run(
-        ["docker", "compose", "-f", compose_file, "up", "-d", "--build", app_service],
+        _compose_cmd(compose_file, project_name) + ["up", "-d", "--build", app_service],
         cwd=str(project_dir), env=env, check=True,
     )
 
@@ -623,6 +644,7 @@ def main():
     parser.add_argument("--start-cmd", default="", help="서버 기동 커맨드 (예: './mvnw spring-boot:run', './gradlew bootRun')")
     parser.add_argument("--docker-compose", default="", help="Docker Compose 파일 경로 (예: 'docker/docker-compose.yml'). 지정 시 docker compose로 서버 제어")
     parser.add_argument("--app-service", default="app", help="Docker Compose에서 앱 서비스 이름 (기본: app)")
+    parser.add_argument("--project-name", default="", help="docker compose 프로젝트 이름 (-p). 병렬 실행/스코프 격리용")
     parser.add_argument("--includes", default="", help="JaCoCo includes 패턴 (미지정 시 base-package 기반 자동 생성)")
     parser.add_argument("--wiremock-url", default="", help="WireMock URL (테스트 시스템 프로퍼티로 전달)")
     parser.add_argument("--start-only", action="store_true", help="서버 기동만")
@@ -746,9 +768,9 @@ def main():
             compose_file = args.docker_compose
             if check_server(health_url):
                 print("  ⚠️  서버가 이미 실행 중입니다. app 서비스를 재시작합니다.")
-                docker_compose_stop_app(compose_file, project_dir, server_dir, args.app_service)
+                docker_compose_stop_app(compose_file, project_dir, server_dir, args.app_service, project_name=args.project_name)
                 time.sleep(3)
-            docker_compose_start(compose_file, project_dir, server_dir, jacoco_agent, includes_pattern, args.app_service)
+            docker_compose_start(compose_file, project_dir, server_dir, jacoco_agent, includes_pattern, args.app_service, project_name=args.project_name)
         else:
             # 기존 프로세스 모드
             if check_server(health_url):
@@ -774,7 +796,7 @@ def main():
         # Step 3: 서버 종료
         print("\n[3/4] 서버 종료 (exec 파일 생성)")
         if args.docker_compose:
-            docker_compose_stop_app(args.docker_compose, project_dir, server_dir, args.app_service)
+            docker_compose_stop_app(args.docker_compose, project_dir, server_dir, args.app_service, project_name=args.project_name)
         else:
             stop_server(server_dir, server_proc)
             server_proc = None

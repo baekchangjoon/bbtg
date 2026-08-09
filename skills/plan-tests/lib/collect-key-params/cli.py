@@ -657,6 +657,48 @@ def _trace_tainted_usages(
                     })
 
 
+# 프로퍼티 접근자(getter)가 아닌 일반 메서드 호출들.
+# 이런 호출이 accessor 체인에 끼면 요청 파라미터가 아니라 메서드 호출 결과이므로
+# 파라미터로 오인하지 않도록 체인에서 제거한다. (예: phone.isEmpty() → phone)
+NON_ACCESSOR_METHODS = {
+    "isEmpty", "isBlank", "isPresent", "isNull", "isNone",
+    "length", "size", "trim", "strip", "toString", "toUpperCase", "toLowerCase",
+    "intValue", "longValue", "doubleValue", "floatValue", "booleanValue",
+    "charValue", "stream", "iterator", "hashCode", "getClass", "getBytes",
+    "values", "keySet", "entrySet", "split", "chars", "equals", "matches",
+    "contains", "startsWith", "endsWith",
+}
+
+
+def _is_property_accessor(method_name: str) -> bool:
+    """getXxx()/isXxx() 형태의 진짜 프로퍼티 접근자인지 판별.
+
+    String.isEmpty(), Object.toString() 같은 일반 메서드는 제외.
+    """
+    if method_name in NON_ACCESSOR_METHODS:
+        return False
+    if method_name.startswith("get") and len(method_name) > 3 and method_name[3].isupper():
+        return True
+    if method_name.startswith("is") and len(method_name) > 2 and method_name[2].isupper():
+        return True
+    return False
+
+
+def _normalize_accessor_chain(getter_chain: str) -> str | None:
+    """accessor 체인에서 끝쪽의 비-접근자 메서드 호출을 제거.
+
+    '.getPhone().isEmpty()' → '.getPhone()'
+    '.isEmpty()' → '' (남는 접근자 없음 → None 대신 빈 문자열)
+    비-접근자가 중간에 끼어 있으면(체인 재구성 불가) None을 반환한다.
+    """
+    calls = re.findall(r'\.(\w+)\(\)', getter_chain)
+    while calls and not _is_property_accessor(calls[-1]):
+        calls.pop()
+    if any(not _is_property_accessor(c) for c in calls):
+        return None
+    return "".join(f".{c}()" for c in calls)
+
+
 def _extract_tainted_accessors(text: str, tainted_vars: set, taint_map: dict) -> list:
     """Extract full accessor paths for tainted variables from a text fragment.
 
@@ -672,10 +714,18 @@ def _extract_tainted_accessors(text: str, tainted_vars: set, taint_map: dict) ->
         getter_chain = m.group(2)
         if var_name in tainted_vars:
             root = taint_map.get(var_name, var_name)
-            full_accessor = f"{root}{getter_chain}"
-            # Skip if it's just the root with no additional getter
-            if getter_chain and not _is_constant_pattern(var_name, getter_chain):
-                results.append(full_accessor)
+            if _is_constant_pattern(var_name, getter_chain):
+                continue
+            # 비-접근자 메서드 호출(isEmpty 등)을 체인에서 제거 —
+            # 실제 요청 파라미터 accessor만 남긴다
+            normalized_chain = _normalize_accessor_chain(getter_chain)
+            if normalized_chain is None:
+                continue
+            if normalized_chain:
+                results.append(f"{root}{normalized_chain}")
+            else:
+                # phone.isEmpty() 같은 순수 메서드 호출 → 변수 자체를 참조로 기록
+                results.append(root)
 
     # Match: taintedMap.get("key") — Map-style keyed access with optional chaining
     # e.g. paramMap.get("gift_no").toString(), checkMap.get("ISSUE_DATE")
@@ -725,7 +775,12 @@ def _resolve_tainted_accessor(text: str, tainted_vars: set, taint_map: dict) -> 
         getter_chain = m.group(2)
         if var_name in tainted_vars and not _is_constant_pattern(var_name, getter_chain):
             root = taint_map.get(var_name, var_name)
-            return f"{root}{getter_chain}"
+            normalized_chain = _normalize_accessor_chain(getter_chain)
+            if normalized_chain is None:
+                return ""
+            if normalized_chain:
+                return f"{root}{normalized_chain}"
+            return root
     return ""
 
 
@@ -939,11 +994,24 @@ def _enrich_param_type_metadata(classified: list, focal_method, java_class, pars
     getter_type_map = {}
     src_root = project_root / "src" / "main" / "java"
     if src_root.exists():
+        JDK_TYPES = {
+            "String", "Integer", "Long", "Short", "Byte", "Double", "Float",
+            "Boolean", "Character", "Object", "BigDecimal", "BigInteger",
+            "Date", "LocalDate", "LocalDateTime", "Timestamp",
+            "Map", "List", "Set", "HttpServletRequest", "HttpServletResponse",
+        }
         dto_names = set()
         for p in classified:
             dto = p.get("dto", "")
             if dto and dto[0].isupper():
                 dto_names.add(dto)
+            # accessor 루트 변수(예: request.getAmount()의 'request')를
+            # 메서드 시그니처의 선언 타입(예: OrderRequest)으로 해석해
+            # 해당 DTO 클래스도 getter 타입 스캔 대상에 포함한다
+            accessor_root = p.get("accessor", "").split(".")[0]
+            root_type = param_type_map.get(accessor_root, "")
+            if root_type and root_type[0].isupper() and root_type not in JDK_TYPES:
+                dto_names.add(re.sub(r'<.*>', '', root_type))
 
         for dto_name in dto_names:
             for java_file in src_root.rglob(f"{dto_name}.java"):
@@ -1073,7 +1141,13 @@ def _enrich_param_type_metadata(classified: list, focal_method, java_class, pars
 
 def _extract_error_code_from_text(text: str) -> str:
     match = re.search(r'"(nucm\.err\.\d+)"', text)
-    return match.group(1) if match else ""
+    if match:
+        return match.group(1)
+    # throw new XxxException("3010") 같이 예외 생성자에 문자열 코드가 직접 오는 경우
+    match = re.search(r'(?:Exception|Error)\s*\(\s*"([\w.\-]{1,30})"', text)
+    if match:
+        return match.group(1)
+    return ""
 
 
 if __name__ == "__main__":
