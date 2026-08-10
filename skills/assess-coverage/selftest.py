@@ -57,6 +57,30 @@ JACOCO_XML = """<?xml version="1.0" encoding="UTF-8"?>
 </report>
 """
 
+# 0/0 카운터 회귀 픽스처:
+# JaCoCo는 빈 마커 클래스·인터페이스에도 INSTRUCTION 0/0 카운터를 낸다.
+# 이런 항목을 판정 집합에서 빼면 FAIL이 PASS로 뒤집힌다(기존 게이트 파괴).
+ZERO_COUNTER_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<report name="Server Coverage">
+  <package name="com/example/app">
+    <class name="com/example/app/GoodService" sourcefilename="GoodService.java">
+      <method name="work" desc="()V" line="10">
+        <counter type="INSTRUCTION" missed="10" covered="90"/>
+        <counter type="BRANCH" missed="1" covered="9"/>
+      </method>
+      <counter type="INSTRUCTION" missed="10" covered="90"/>
+      <counter type="BRANCH" missed="1" covered="9"/>
+    </class>
+    <class name="com/example/app/MarkerService" sourcefilename="MarkerService.java">
+      <method name="noop" desc="()V" line="5">
+        <counter type="INSTRUCTION" missed="0" covered="0"/>
+      </method>
+      <counter type="INSTRUCTION" missed="0" covered="0"/>
+    </class>
+  </package>
+</report>
+"""
+
 
 def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="bbtg-coverage-selftest-"))
@@ -102,6 +126,26 @@ def main() -> int:
         check("tautology 경고에도 PASS면 exit 0", r2.returncode == 0,
               "exit={}".format(r2.returncode))
         check("PASS 상태에서도 TAUTOLOGY 경고는 출력", "TAUTOLOGY" in r2.stdout)
+
+        # ── 회귀 방지: INSTRUCTION 0/0 항목이 판정 집합에서 빠지면 안 된다
+        zero_dir = root / "zero" / "target" / "site" / "server-coverage"
+        zero_dir.mkdir(parents=True, exist_ok=True)
+        (zero_dir / "server-coverage.xml").write_text(ZERO_COUNTER_XML, encoding="utf-8")
+        r3 = subprocess.run(
+            [sys.executable, str(CLI), "--classes", "GoodService,MarkerService",
+             "--report-dir", str(zero_dir)],
+            capture_output=True, text=True, cwd=str(root), timeout=120)
+        check("0/0 클래스가 판정 집합에 포함됨", "MarkerService" in r3.stdout,
+              "0/0 항목이 조용히 제외되면 FAIL이 PASS로 뒤집힌다")
+        check("0/0 클래스가 있으면 FAIL → exit 1 (기존 게이트 동작 보존)",
+              r3.returncode == 1, "exit={}".format(r3.returncode))
+        check("0/0 클래스는 tautology로 오분류되지 않음",
+              "MarkerService.noop" not in r3.stdout.split("TAUTOLOGY")[-1]
+              if "TAUTOLOGY" in r3.stdout else True)
+
+        if failed:
+            print("\n--- 0/0 회귀 출력 ---")
+            print(r3.stdout)
 
         if failed:
             print("\n--- 출력 ---")

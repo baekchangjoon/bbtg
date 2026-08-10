@@ -126,9 +126,11 @@ def parse_class_coverage(
                 })
             else:
                 # 클래스 레벨 INSTRUCTION + BRANCH
-                missed, covered = _counter(cls, "INSTRUCTION")
-                if missed == 0 and covered == 0:
+                # INSTRUCTION 카운터가 있으면 값이 0/0 이어도 판정 집합에 포함한다
+                # (기존 게이트 동작 보존 — 0/0은 0%로 계산되어 FAIL이 된다)
+                if not _has_counter(cls, "INSTRUCTION"):
                     continue
+                missed, covered = _counter(cls, "INSTRUCTION")
                 br_missed, br_covered = _counter(cls, "BRANCH")
                 methods_with_missed = [m for m in all_methods if m["missed"] > 0]
                 results.append({
@@ -148,6 +150,11 @@ def parse_class_coverage(
     return results
 
 
+def _has_counter(element, counter_type: str) -> bool:
+    """해당 타입의 카운터 요소가 존재하는지 (값이 0/0 이어도 존재는 존재다)."""
+    return any(c.get("type") == counter_type for c in element.findall("counter"))
+
+
 def _counter(element, counter_type: str) -> tuple[int, int]:
     """(missed, covered) 반환. 카운터가 없으면 (0, 0).
 
@@ -165,9 +172,11 @@ def _parse_all_methods(cls_element) -> list[dict]:
     methods = []
     for method in cls_element.findall("method"):
         name = method.get("name")
-        missed, covered = _counter(method, "INSTRUCTION")
-        if missed == 0 and covered == 0:
+        if not _has_counter(method, "INSTRUCTION"):
             continue
+        missed, covered = _counter(method, "INSTRUCTION")
+        # 0/0(코드 없는 마커/인터페이스 메서드)도 그대로 포함한다.
+        # 제외하면 기존 게이트의 판정 집합이 바뀌어 FAIL이 PASS로 뒤집힌다.
         br_missed, br_covered = _counter(method, "BRANCH")
         methods.append({
             "name": name,

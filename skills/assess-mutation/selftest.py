@@ -316,30 +316,178 @@ echo "SUT health check failed"; cat "{log}"; exit 1
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
         return r
 
-    def teardown(self):
-        """모든 종료 경로에서 호출된다. 이 하네스가 띄운 PID만 종료한다."""
-        if self.pidfile.exists():
-            try:
-                pid = int(self.pidfile.read_text().strip())
-                os.kill(pid, signal.SIGTERM)
-                for _ in range(20):
-                    try:
-                        os.kill(pid, 0)
-                    except OSError:
-                        break
-                    time.sleep(0.2)
-            except (OSError, ValueError):
-                pass
-            self.pidfile.unlink(missing_ok=True)
+    def teardown(self) -> bool:
+        """이 하네스가 띄운 PID만 종료한다. **아직 살아 있으면 True** 를 반환한다.
 
-    def sut_alive(self) -> bool:
-        if not self.pidfile.exists():
+        주의: pidfile 을 지운 뒤 생존 여부를 판정하면 안 된다. pidfile 부재를
+        '죽었다'로 해석하게 되어, SIGTERM을 무시하고 살아 있는 프로세스가 있어도
+        누수 검증이 항상 통과해 버린다(검증이 무의미해짐).
+        """
+        pid = self.read_pid()
+        if pid is None:
             return False
         try:
-            os.kill(int(self.pidfile.read_text().strip()), 0)
-            return True
-        except (OSError, ValueError):
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            self.pidfile.unlink(missing_ok=True)
             return False
+        for _ in range(25):
+            if not _pid_alive(pid):
+                break
+            time.sleep(0.2)
+        if _pid_alive(pid):
+            # SIGTERM 무시 — 강제 종료하고 누수로 보고한다
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            self.pidfile.unlink(missing_ok=True)
+            return True
+        self.pidfile.unlink(missing_ok=True)
+        return False
+
+    def read_pid(self):
+        if not self.pidfile.exists():
+            return None
+        try:
+            return int(self.pidfile.read_text().strip())
+        except (OSError, ValueError):
+            return None
+
+
+# ─────────────────────────────────────────────
+# Docker 레시피 A 검증 (exploded classpath + docker cp + compose restart)
+# ─────────────────────────────────────────────
+
+DOCKER_PROJECT = "bbtg-q2-selftest"
+
+DOCKERFILE = """FROM eclipse-temurin:17-jre
+WORKDIR /app
+COPY classes /app/classes
+ENV SUT_PORT=18080
+ENV SUT_AUDIT=/app/audit/audit.log
+CMD ["java", "-cp", "/app/classes", "OrderApi"]
+"""
+
+COMPOSE_YML = """services:
+  app:
+    build: .
+    ports:
+      - "{port}:18080"
+    volumes:
+      - ./audit:/app/audit
+"""
+
+DOCKER_RESTART_SH = """#!/bin/bash
+# 레시피 A: 클래스 디렉토리를 통째로 복사(내부/익명 클래스 포함) + app 컨테이너만 재시작
+set -euo pipefail
+cd "$(dirname "$0")"
+CID=$(docker compose -p {project} ps -q app)
+docker cp ./classes/. "$CID":/app/classes
+docker compose -p {project} restart app > /dev/null
+for i in $(seq 1 60); do
+  if curl -sf http://127.0.0.1:{port}/health > /dev/null; then exit 0; fi
+  sleep 0.5
+done
+echo "health check failed"
+docker compose -p {project} logs --tail 30 app
+exit 1
+"""
+
+
+def _docker_available() -> bool:
+    if not shutil.which("docker"):
+        return False
+    try:
+        r = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"],
+                           capture_output=True, text=True, timeout=30)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _docker_compose_down(work_dir: Path):
+    """이 셀프테스트가 만든 compose 프로젝트만 정리한다 (무차별 정리 금지)."""
+    subprocess.run(
+        ["docker", "compose", "-p", DOCKER_PROJECT, "down", "-v", "--remove-orphans"],
+        cwd=str(work_dir), capture_output=True, timeout=180)
+
+
+def run_docker_case(root: Path, python: str, check):
+    """AC-16: Docker 컨테이너 SUT에 뮤턴트가 실제로 반영되는지 검증."""
+    d = root / "docker"
+    (d / "classes").mkdir(parents=True, exist_ok=True)
+    (d / "audit").mkdir(parents=True, exist_ok=True)
+    port = _free_port()
+    (d / "OrderApi.java").write_text(SUT_JAVA, encoding="utf-8")
+    (d / "strong_suite.py").write_text(STRONG_SUITE, encoding="utf-8")
+    (d / "Dockerfile").write_text(DOCKERFILE, encoding="utf-8")
+    (d / "docker-compose.yml").write_text(COMPOSE_YML.format(port=port), encoding="utf-8")
+    restart = d / "restart.sh"
+    restart.write_text(DOCKER_RESTART_SH.format(project=DOCKER_PROJECT, port=port),
+                       encoding="utf-8")
+    restart.chmod(0o755)
+
+    build_cmd = 'javac -d "{}" "{}"'.format(d / "classes", d / "OrderApi.java")
+    try:
+        r = subprocess.run(build_cmd, shell=True, cwd=str(d), capture_output=True, text=True,
+                           timeout=300)
+        if r.returncode != 0:
+            check("AC-16 Docker 픽스처 컴파일", False, r.stderr[-300:])
+            return
+        up = subprocess.run(
+            ["docker", "compose", "-p", DOCKER_PROJECT, "up", "-d", "--build"],
+            cwd=str(d), capture_output=True, text=True, timeout=600)
+        if up.returncode != 0:
+            check("AC-16 Docker SUT 기동", False, (up.stdout + up.stderr)[-300:])
+            return
+
+        test_cmd = 'SUT_PORT={} SUT_AUDIT="{}" "{}" "{}"'.format(
+            port, d / "audit" / "audit.log", python, d / "strong_suite.py")
+        gate = subprocess.run(
+            [python, str(CLI), "run",
+             "--file", str(d / "OrderApi.java"), "--method", "handleCreate",
+             "--max-mutants", "3",
+             "--operators", "REMOVE_CALL,CONDITION_FALSE",
+             "--build-cmd", build_cmd,
+             "--restart-cmd", str(restart),
+             "--reset-state-cmd", 'rm -f "{}"'.format(d / "audit" / "audit.log"),
+             "--test-cmd", test_cmd,
+             "--work-dir", str(d),
+             "--artifact-dir", str(d / "artifacts"),
+             "--allow-dirty"],
+            capture_output=True, text=True, timeout=900)
+        result_path = d / "artifacts" / "OrderApi_handleCreate.result.json"
+        if not result_path.exists():
+            check("AC-16 Docker 게이트 실행", False, (gate.stdout + gate.stderr)[-600:])
+            return
+        report = json.loads(result_path.read_text(encoding="utf-8"))
+        statuses = {x["status"] for x in report["results"]}
+        # 뮤턴트가 컨테이너에 실제로 반영되지 않으면 전부 SURVIVED 가 된다.
+        # 강한 스위트에서 KILLED 가 나온다는 것이 곧 '반영되었다'는 증거다.
+        check("AC-16 Docker SUT에 뮤턴트가 실제로 반영됨 (KILLED 발생)",
+              "KILLED" in statuses,
+              "상태: {} — docker cp/restart 로 뮤턴트가 반영되지 않았을 수 있다".format(
+                  sorted(statuses)))
+        check("AC-16 Docker 경로에서 소스가 복원됨",
+              _sha(d / "OrderApi.java") == hashlib.sha256(
+                  SUT_JAVA.encode("utf-8")).hexdigest())
+    finally:
+        _docker_compose_down(d)
+        left = subprocess.run(
+            ["docker", "ps", "-a", "--filter", "name={}".format(DOCKER_PROJECT),
+             "--format", "{{.Names}}"],
+            capture_output=True, text=True, timeout=60)
+        check("AC-16 컨테이너 잔존 0 (down -v --remove-orphans)",
+              not left.stdout.strip(), "잔존: {}".format(left.stdout.strip()))
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 def _free_port() -> int:
@@ -373,6 +521,8 @@ def _load_report(path: Path, proc):
 def main():
     ap = argparse.ArgumentParser(description="assess-mutation E2E 자체 검증")
     ap.add_argument("--keep", action="store_true", help="작업 디렉토리를 지우지 않음")
+    ap.add_argument("--no-docker", action="store_true",
+                    help="Docker 레시피 검증(AC-16)을 건너뜀")
     args = ap.parse_args()
 
     if not shutil.which("javac"):
@@ -408,9 +558,19 @@ def main():
             capture_output=True, text=True, timeout=120)
         plan = json.loads(r.stdout)
         ops = {m["operator"] for m in plan["mutants"]}
-        for required in ("REMOVE_CALL", "SWITCH_COLLAPSE", "CONDITION_FALSE", "NEGATE_CONDITIONAL"):
+        engine = plan["engine"]
+        full_engine = engine == "tree-sitter"
+        if not full_engine:
+            print("  ⚠️  엔진이 '{}' 입니다 (tree-sitter 미설치).".format(engine))
+            print("     AST가 없으면 SWITCH_COLLAPSE·CONDITION_FALSE 등은 생성할 수 없어")
+            print("     축소된 연산자 집합만 검증합니다. 실제 게이트도 같은 제약을 받습니다.")
+
+        # tree-sitter 가 있으면 감사 사례 4종 전부, 폴백이면 폴백이 지원하는 것만 요구한다.
+        required_ops = (("REMOVE_CALL", "SWITCH_COLLAPSE", "CONDITION_FALSE", "NEGATE_CONDITIONAL")
+                        if full_engine else ("REMOVE_CALL", "NEGATE_CONDITIONAL"))
+        for required in required_ops:
             check("AC-1 {} 뮤턴트 생성".format(required), required in ops,
-                  "생성된 연산자: {}".format(sorted(ops)) if required not in ops else "")
+                  "생성된 연산자: {}".format(sorted(ops)))
         has_loc = all(m["line"] > 0 and m["column"] > 0 for m in plan["mutants"])
         check("AC-1 모든 뮤턴트가 line/column 위치를 가짐", has_loc)
 
@@ -431,8 +591,14 @@ def main():
         survived_ops = {x["operator"] for x in weak_report["results"] if x["status"] == "SURVIVED"}
         check("AC-3 REMOVE_CALL 뮤턴트가 SURVIVED", "REMOVE_CALL" in survived_ops,
               "생존 연산자: {}".format(sorted(survived_ops)))
-        check("AC-5 약한 스위트에서 게이트 FAIL (exit 1)", weak.returncode == 1,
-              "exit={} verdict={}".format(weak.returncode, weak_report["verdict"]))
+        if full_engine:
+            check("AC-5 약한 스위트에서 게이트 FAIL (exit 1)", weak.returncode == 1,
+                  "exit={} verdict={}".format(weak.returncode, weak_report["verdict"]))
+        else:
+            # 폴백은 뮤턴트 수가 적어 UNDETERMINED(2)로 퇴화할 수 있다.
+            # 어느 쪽이든 PASS(0)여서는 안 된다.
+            check("AC-5 약한 스위트에서 PASS를 반환하지 않음", weak.returncode != 0,
+                  "exit={} verdict={}".format(weak.returncode, weak_report["verdict"]))
         print("       약한 스위트 스코어: {}% ({})".format(
             weak_report["sample_mutation_score"], weak_report["counts"]))
 
@@ -444,8 +610,17 @@ def main():
         killed_ops = {x["operator"] for x in strong_report["results"] if x["status"] == "KILLED"}
         check("AC-4 REMOVE_CALL 뮤턴트가 KILLED", "REMOVE_CALL" in killed_ops,
               "KILLED 연산자: {}".format(sorted(killed_ops)))
-        check("AC-5 강한 스위트에서 게이트 PASS (exit 0)", strong.returncode == 0,
-              "exit={} verdict={}".format(strong.returncode, strong_report["verdict"]))
+        if full_engine:
+            check("AC-5 강한 스위트에서 게이트 PASS (exit 0)", strong.returncode == 0,
+                  "exit={} verdict={}".format(strong.returncode, strong_report["verdict"]))
+        else:
+            check("AC-5 강한 스위트에서 FAIL(1)을 반환하지 않음", strong.returncode != 1,
+                  "exit={} verdict={}".format(strong.returncode, strong_report["verdict"]))
+        # 엔진과 무관한 핵심 성질: 약한 스위트의 검출률이 강한 스위트보다 낮아야 한다
+        check("AC-5 약한 스위트 스코어 < 강한 스위트 스코어",
+              weak_report["sample_mutation_score"] < strong_report["sample_mutation_score"],
+              "weak={} strong={}".format(weak_report["sample_mutation_score"],
+                                         strong_report["sample_mutation_score"]))
         print("       강한 스위트 스코어: {}% ({})".format(
             strong_report["sample_mutation_score"], strong_report["counts"]))
         print("       뮤턴트당 평균 소요: {}초".format(strong_report["elapsed_per_mutant_sec"]))
@@ -464,8 +639,14 @@ def main():
         crash_dir = root / "crash"
         crash_dir.mkdir(exist_ok=True)
         crash_src = crash_dir / "Sample.java"
+        # 여러 줄로 둔다 — 정규식 폴백은 줄 시작에 오는 호출문만 매칭한다
         crash_src.write_text(
-            "class Sample { void a() { b(); } void b() {} }\n", encoding="utf-8")
+            "class Sample {\n"
+            "    void a() {\n"
+            "        b();\n"
+            "    }\n"
+            "    void b() {}\n"
+            "}\n", encoding="utf-8")
         crash_sha = _sha(crash_src)
         crash_script = (
             "import sys, pathlib, os\n"
@@ -490,6 +671,124 @@ def main():
               "restore 출력: {}".format(rr.stdout.strip()[:200]))
         check("AC-11 restore 가 .class/SUT 재빌드 필요를 경고", "재빌드" in rr.stdout)
 
+        # ── AC-12: 루프 중간 SIGTERM — 소스 복원 + SUT 원복 재기동
+        # 최종 원복이 정상 경로에만 있으면 중단 시 변형된 바이트코드가 SUT에 남는다.
+        print("\n[AC-12] 루프 중간 SIGTERM 시 원본 소스·SUT 원복")
+        subprocess.run(harness.build_cmd, shell=True, cwd=str(root), capture_output=True)
+        class_sha_before = _sha(harness.classes / "OrderApi.class")
+        slow_test = root / "slow_suite.py"
+        slow_test.write_text(
+            "import time, sys\ntime.sleep(4)\nsys.exit(0)\n", encoding="utf-8")
+        proc = subprocess.Popen(
+            [sys.executable, str(CLI), "run",
+             "--file", str(harness.src), "--method", "handleCreate",
+             "--max-mutants", "8",
+             "--build-cmd", harness.build_cmd,
+             "--restart-cmd", harness.restart_cmd,
+             "--test-cmd", harness.test_cmd("slow_suite.py"),
+             "--work-dir", str(root),
+             "--artifact-dir", str(root / "artifacts-sig"),
+             "--skip-baseline", "--allow-dirty"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        # 뮤턴트가 실제로 주입될 때까지 기다렸다가 시그널을 보낸다
+        mutated_seen = False
+        for _ in range(200):
+            if _sha(harness.src) != original_sha:
+                mutated_seen = True
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.05)
+        check("AC-12 루프 중간에 소스가 변형된 상태를 포착(전제)", mutated_seen)
+        proc.send_signal(signal.SIGTERM)
+        try:
+            sig_out, _ = proc.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            sig_out = proc.communicate()[0] or ""
+        check("AC-12 SIGTERM 후 소스가 바이트 단위로 복원됨",
+              _sha(harness.src) == original_sha)
+        check("AC-12 SIGTERM 후 SUT가 원본 클래스로 재빌드됨",
+              _sha(harness.classes / "OrderApi.class") == class_sha_before,
+              "클래스 해시 불일치 — 변형된 바이트코드가 남았다")
+        check("AC-12 중단 시 PASS(0)를 반환하지 않음", proc.returncode != 0,
+              "exit={}".format(proc.returncode))
+        sig_backups = list((root / "artifacts-sig" / ".backup").glob("*.bak"))
+        sig_locks = list((root / "artifacts-sig" / ".backup").glob("*.lock"))
+        check("AC-12 중단 후 백업·잠금 잔존 없음", not sig_backups and not sig_locks,
+              "잔존: {}".format([p.name for p in sig_backups + sig_locks]))
+
+        # ── AC-13: restore 실패는 비영 종료 + 잠금 유지
+        print("\n[AC-13] 복원 불가 항목에 대한 restore 실패 신호")
+        bad_dir = root / "artifacts-bad" / ".backup"
+        bad_dir.mkdir(parents=True, exist_ok=True)
+        bad_target = root / "Ghost.java"
+        bad_target.write_text("class Ghost {}\n", encoding="utf-8")
+        bad_lock = bad_dir / "Ghost.java__deadbeef1234.lock"
+        bad_lock.write_text("1", encoding="utf-8")
+        (bad_dir / "manifest.json").write_text(json.dumps({
+            str(bad_target): {
+                "backup": str(bad_dir / "missing.bak"),
+                "lock": str(bad_lock),
+                "sha256": "0" * 64, "pid": 1, "ts": 0,
+            }
+        }), encoding="utf-8")
+        rb = subprocess.run(
+            [sys.executable, str(CLI), "restore", "--artifact-dir", str(root / "artifacts-bad")],
+            capture_output=True, text=True, cwd=str(root), timeout=120)
+        check("AC-13 복원 실패 시 비영 종료", rb.returncode != 0,
+              "exit={}".format(rb.returncode))
+        check("AC-13 미복원 대상의 잠금 파일 유지", bad_lock.exists())
+
+        # ── AC-14: 오래된 plan 거부 (바이트 오프셋 어긋남)
+        print("\n[AC-14] stale plan 거부")
+        stale_dir = root / "artifacts-stale"
+        subprocess.run(
+            [sys.executable, str(CLI), "plan", "--file", str(harness.src),
+             "--method", "handleCreate", "--max-mutants", "3",
+             "--artifact-dir", str(stale_dir)],
+            capture_output=True, text=True, timeout=120)
+        plan_path = stale_dir / "OrderApi_handleCreate.plan.json"
+        # 소스 앞에 주석 한 줄을 넣어 모든 바이트 오프셋을 민다
+        harness.src.write_text("// shifted\n" + SUT_JAVA, encoding="utf-8")
+        try:
+            sp = subprocess.run(
+                [sys.executable, str(CLI), "run", "--plan", str(plan_path),
+                 "--build-cmd", harness.build_cmd,
+                 "--restart-cmd", harness.restart_cmd,
+                 "--test-cmd", harness.test_cmd("weak_suite.py"),
+                 "--work-dir", str(root),
+                 "--artifact-dir", str(stale_dir),
+                 "--skip-baseline", "--allow-dirty"],
+                capture_output=True, text=True, timeout=300)
+            check("AC-14 소스가 바뀐 plan 재사용을 거부 (exit 2)", sp.returncode == 2,
+                  "exit={}".format(sp.returncode))
+            check("AC-14 거부 사유를 명시", "소스가 변경되었습니다" in sp.stdout)
+        finally:
+            harness.src.write_text(SUT_JAVA, encoding="utf-8")
+            subprocess.run(harness.build_cmd, shell=True, cwd=str(root), capture_output=True)
+
+        # ── AC-15: 존재하지 않는 메서드는 명시적 실패
+        print("\n[AC-15] 대상 메서드 미존재 시 명시적 실패")
+        nm = subprocess.run(
+            [sys.executable, str(CLI), "plan", "--file", str(harness.src),
+             "--method", "noSuchMethodHere",
+             "--artifact-dir", str(root / "artifacts-nm")],
+            capture_output=True, text=True, timeout=120)
+        check("AC-15 미존재 메서드는 비영 종료", nm.returncode != 0,
+              "exit={}".format(nm.returncode))
+        check("AC-15 파일 전체로 조용히 폴백하지 않음",
+              "메서드를 찾지 못했습니다" in nm.stdout)
+
+        # ── AC-16: Docker 레시피 A (Docker 없으면 skip)
+        print("\n[AC-16] Docker 컨테이너 SUT 뮤턴트 반영 (레시피 A)")
+        if args.no_docker:
+            print("  ⏭️  --no-docker 지정 — 건너뜁니다.")
+        elif not _docker_available():
+            print("  ⏭️  Docker 데몬을 사용할 수 없어 건너뜁니다.")
+        else:
+            run_docker_case(root, sys.executable, check)
+
         # ── AC-2 / AC-7: 원본 복원
         print("\n[AC-2/AC-7] 원본 복원 및 자원 정리")
         check("AC-2 소스가 바이트 단위로 복원됨", _sha(harness.src) == original_sha)
@@ -498,10 +797,11 @@ def main():
               "잔존: {}".format([p.name for p in backup_left]))
 
     finally:
-        harness.teardown()
-        alive = harness.sut_alive()
-        print("  {} AC-7 SUT 프로세스 잔존 0".format("✅" if not alive else "❌"))
-        if alive:
+        # teardown() 은 pidfile 이 아니라 **PID 로** 생존을 판정한다.
+        # (pidfile 삭제 후 판정하면 SIGTERM 을 무시한 프로세스도 '정리됨'이 된다)
+        leaked = harness.teardown()
+        print("  {} AC-7 SUT 프로세스 잔존 0".format("✅" if not leaked else "❌"))
+        if leaked:
             failed.append("AC-7 SUT 프로세스 잔존 0")
         else:
             passed.append("AC-7 SUT 프로세스 잔존 0")

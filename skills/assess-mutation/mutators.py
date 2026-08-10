@@ -93,6 +93,10 @@ _PRIMITIVE_TYPES = frozenset({
 # 데이터 모델
 # ─────────────────────────────────────────────
 
+class MutationTargetNotFound(Exception):
+    """지정한 메서드를 소스에서 찾지 못했다. 조용히 파일 전체를 대상으로 삼지 않는다."""
+
+
 @dataclass
 class Mutant:
     """단일 뮤턴트. 바이트 범위 [start_byte, end_byte)를 replacement로 치환한다."""
@@ -218,7 +222,11 @@ def _gen_ast(source: bytes, file_path: str, method_name: Optional[str],
     if method_name:
         scopes = [m for m in methods if m[1] == method_name]
         if not scopes:
-            return []
+            available = sorted({m[1] for m in methods if m[1]})
+            raise MutationTargetNotFound(
+                "메서드를 찾지 못했습니다: {} (파일: {})\n"
+                "   이 파일의 메서드: {}".format(
+                    method_name, file_path, ", ".join(available) or "(없음)"))
     else:
         scopes = methods
 
@@ -376,9 +384,12 @@ def _first_label(source: bytes, node) -> str:
 # 뮤턴트 생성 (정규식 폴백)
 # ─────────────────────────────────────────────
 
+# 점(.)을 0개 이상 허용한다 — `writeAudit(phone, x);` 같은 지역 메서드 직접 호출도
+# REMOVE_CALL 대상이다. (`+` 를 쓰면 수신자가 있는 호출만 잡혀 적용 범위가 좁아진다)
 _RE_CALL_STMT = re.compile(
-    r"^[ \t]*(?!return\b|throw\b|new\b|if\b|for\b|while\b|switch\b)"
-    r"([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)+\s*\([^;{}]*\))\s*;",
+    r"^[ \t]*(?!return\b|throw\b|new\b|if\b|for\b|while\b|switch\b|catch\b|do\b|else\b"
+    r"|assert\b|synchronized\b|case\b|default\b)"
+    r"([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*\s*\([^;{}]*\))\s*;",
     re.MULTILINE,
 )
 _RE_RETURN = re.compile(r"^[ \t]*return\s+([^;]+);", re.MULTILINE)
@@ -389,7 +400,16 @@ def _gen_regex(source: bytes, file_path: str, method_name: Optional[str],
                operators: Tuple[str, ...]) -> List[Mutant]:
     """tree-sitter 미설치 환경용 축소 폴백. 메서드 범위는 중괄호 균형으로 근사한다."""
     text = source.decode("utf-8", errors="replace")
-    lo, hi = _approx_method_range(text, method_name)
+    span = _approx_method_range(text, method_name)
+    if span is None:
+        # 파일 전체로 폴백하면 무관한 메서드가 변형되고 그 결과가 대상 메서드의
+        # 점수로 보고된다. 조용한 오답보다 명시적 실패가 낫다.
+        raise MutationTargetNotFound(
+            "메서드를 찾지 못했습니다: {} (파일: {})\n"
+            "   정규식 폴백은 일부 선언 형식(제네릭·애노테이션 다중 라인 등)을 인식하지 못합니다.\n"
+            "   tree-sitter-java 를 설치하면 정확한 AST 분석을 사용합니다.".format(
+                method_name, file_path))
+    lo, hi = span
     mutants: List[Mutant] = []
 
     def line_col(pos: int) -> Tuple[int, int]:
@@ -449,12 +469,13 @@ def _regex_returns_boolean(text: str, method_name: str) -> bool:
     return m is not None
 
 
-def _approx_method_range(text: str, method_name: Optional[str]) -> Tuple[int, int]:
+def _approx_method_range(text: str, method_name: Optional[str]):
+    """메서드 본문의 (시작, 끝) 오프셋. 찾지 못하면 None (파일 전체로 폴백하지 않는다)."""
     if not method_name:
         return 0, len(text)
     m = re.search(r"\b" + re.escape(method_name) + r"\s*\([^)]*\)\s*(?:throws[^{]*)?\{", text)
     if not m:
-        return 0, len(text)
+        return None
     start = m.end() - 1
     depth = 0
     for i in range(start, len(text)):

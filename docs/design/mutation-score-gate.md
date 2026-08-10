@@ -309,6 +309,13 @@ E2E 하네스는 bbtg의 실제 구조를 축소 재현한다 — **JDK 내장 `
 | **AC-9** | 변경 후에도 기존 `tests/run_tests.py` 가 회귀하지 않는다 | 아래 7.2 참조 | ✅ |
 | **AC-10** | Docker 컨테이너 SUT에 대해 `docker cp` + `compose restart` 레시피(3.3 레시피 A)로 뮤턴트가 **실제로 반영**되고 KILLED/SURVIVED가 갈린다 | 별도 Docker 픽스처 실행(8절 실측) | ✅ |
 | **AC-11** | 복원 핸들러를 우회하는 강제 종료(크래시) 후 `restore` 로 **다른 cwd에서도** 바이트 단위 복원이 되고, `.class`/SUT 재빌드 필요를 경고한다 | `selftest.py` — `os._exit` 로 크래시 시뮬레이션 | ✅ |
+| **AC-12** | 뮤턴트 루프 **중간에 SIGTERM** 을 받아도 소스가 바이트 단위로 복원되고 SUT가 원본 클래스로 재빌드되며, PASS(0)를 반환하지 않는다 | `selftest.py` — 실행 중 시그널 주입 + 클래스 해시 대조 | ✅ |
+| **AC-13** | 복원 불가 항목이 있으면 `restore` 가 **비영 종료**하고 미복원 대상의 잠금을 유지한다 | `selftest.py` | ✅ |
+| **AC-14** | plan 생성 이후 소스가 바뀌면 `--plan` 재사용을 거부한다 (exit 2) | `selftest.py` — 주석 삽입으로 오프셋 이동 | ✅ |
+| **AC-15** | 존재하지 않는 메서드를 지정하면 파일 전체로 폴백하지 않고 명시적으로 실패한다 | `selftest.py` | ✅ |
+| **AC-16** | Docker 레시피 A가 selftest에서 자동 검증되고, compose 프로젝트·컨테이너 잔존이 0이다 | `selftest.py` — Docker 없으면 자동 skip | ✅ |
+
+**AC-1·AC-5의 엔진 의존성**: `tree_sitter_java` 가 없으면 정규식 폴백으로 내려가 생성 가능한 연산자가 9종 → 4종으로 줄고, `SWITCH_COLLAPSE`·`CONDITION_FALSE` 를 아예 만들 수 없다. 유효 뮤턴트가 3개 미만이 되기 쉬워 **게이트가 UNDETERMINED(exit 2)로 퇴화**한다. selftest는 엔진을 감지해 축소 기준으로 검증하고(폴백 28/28, tree-sitter 33/33) 그 사실을 배너로 알린다. 이 제약은 `SKILL.md`·`README.md`에 7.2와 같은 수준으로 명시했다.
 
 **AC-1의 픽스처 선택 근거**: 저장소의 `tests/springboot-mybatis` 픽스처만으로는 AC-1을 검증할 수 없다. 실제로 `OrderService.createOrder` 에 `plan` 을 돌리면 `REMOVE_CALL` / `CONDITION_FALSE` / `NEGATE_CONDITIONAL` / `RETURN_NULL` 4종만 나온다 — 픽스처 전체에 `switch` 문이 없고, `boolean` 반환 메서드도 비자명한 반환식을 갖지 않기 때문이다. 따라서 AC-1은 4개 연산자를 모두 포함하도록 설계한 **selftest 전용 픽스처**로 검증하고, 실제 픽스처에서는 "생성되는 연산자 집합이 소스 내용과 일치한다"만 확인한다.
 
@@ -427,3 +434,23 @@ Claude Sonnet / Gemini / GPT 세 리뷰어가 각각 `needs_revision` 판정을 
 | 문서 상태가 "구현됨"인데 코드가 없다 (3인 모두) | **반영.** 리뷰 시점에는 사실. 구현 완료 후 11절 추적표를 붙여 검증 가능하게 함 |
 | `common_lib/source_parser.py` 를 재사용하라 (Gemini) | **기각.** 해당 모듈은 `JavaClass`/`JavaMethod` 도메인 모델만 노출하고 뮤테이션에 필요한 **AST 노드 바이트 범위**를 제공하지 않는다. 이를 위해 공용 파서를 확장하면 그 모듈에 의존하는 7개 스킬(회귀 테스트 23건)이 영향권에 들어간다. 신규 모듈에서 `tree_sitter_java` 를 직접 쓰되 폴백 전략은 공용 파서와 동일하게 맞췄다 |
 | `run_tests.py` 기준선이 15/23이다 (Claude) | **부분 반영.** 원인은 tree-sitter 미설치 인터프리터였다. 설치된 인터프리터에서는 23/23. 7.2에 기준선과 판정 방식을 명시 |
+
+### 12.1 코드 리뷰 2라운드 (구현 후 3-벤더 코드 리뷰)
+
+구현 커밋에 대해 다시 3-벤더 리뷰를 돌렸다(외부 2벤더 `needs_revision`, Claude `approved_with_conditions`). 지적이 **가역성·판정 정확성** 축에 집중되었고, 전건 반영했다.
+
+| 지적 | 처리 |
+|---|---|
+| 최종 SUT 재빌드·재기동이 정상 경로에만 있어 예외·시그널 시 **변형된 바이트코드가 SUT에 남는다** | **수정.** `finally` 로 이동. 실패 시 PASS를 반환하지 않는다 (AC-12) |
+| `restore` 가 복원 실패에도 exit 0이고, 미복원 대상의 잠금까지 지운다 | **수정.** `(restored, failed)` 반환 → 실패 시 exit 2, 미복원 대상 잠금 유지 (AC-13) |
+| `release()` 의 백업 삭제가 `if entries:` 의 else 분기에 있어 백업이 영구 잔존 | **수정.** manifest 잔여 여부와 무관하게 삭제 |
+| `--plan` 재사용 시 소스 변경을 검증하지 않아 **엉뚱한 위치를 변형**(주석 한가운데에 `;` 삽입 재현됨) | **수정.** plan에 `source_sha256` 기록 + 불일치 거부(AC-14), 추가로 적용 직전 바이트 범위 원문 대조 → 불일치 뮤턴트만 ERROR |
+| 정규식 폴백이 메서드를 못 찾으면 **파일 전체를 대상으로 삼는다** | **수정.** `MutationTargetNotFound` 로 명시적 실패 (AC-15) |
+| selftest teardown이 pidfile 삭제 후 생존을 판정해 **AC-7이 항상 통과** | **수정.** PID로 직접 판정하고 SIGTERM 무시 시 누수로 보고 |
+| `_RE_CALL_STMT` 가 점(.)을 1개 이상 요구해 **비수식 호출을 놓친다** (최고 위험 연산자 REMOVE_CALL의 대표 사례) | **수정.** `*` 로 확장. 폴백 selftest 10/18 → 28/28. 남는 제약은 SKILL.md·README에 명시 |
+| git 미설치 환경에서 `_git_is_dirty` 가 `FileNotFoundError` 로 크래시 | **수정.** 예외 처리 후 "판단 불가"로 진행 |
+| 단일 `manifest.json` 의 read-modify-write 경합으로 엔트리 유실 | **수정.** 전역 `ManifestLock` + 임시파일·rename 원자적 쓰기 |
+| `--kill-pattern` 정규식 오류가 루프 중간에 터져 **수 분치 결과가 산출물 없이 소실** | **수정.** 인자 파싱 시점에 `re.compile` 로 빠른 실패 + 뮤턴트 루프 본문을 `except Exception` 으로 격리(해당 뮤턴트만 ERROR) |
+| TOCTOU 중단 경로가 오히려 외부 변경을 **조용히 되돌린다** | **수정.** `abandon()` 도입 — 외부 변경 감지 시 복원·원복 재기동을 건너뛰고 파일을 그대로 둔다. 백업 시점 복원을 원하면 `restore` 를 쓰라고 안내 |
+| `assess-coverage` 의 `0/0` 카운터 제외가 **FAIL을 PASS로 뒤집는 회귀** | **수정.** 가장 심각한 회귀였다. INSTRUCTION 카운터가 존재하면 값이 0/0이어도 판정 집합에 포함하도록 되돌리고, 전용 회귀 픽스처를 추가 |
+| Docker 레시피 A에 자동 테스트가 없다 | **수정.** selftest에 AC-16 추가(Docker 없으면 skip, `bbtg-q2-selftest` 격리 + `down -v --remove-orphans` + 잔존 0 검증) |

@@ -34,8 +34,27 @@ metadata:
 > 때리는 out-of-process 구조라, PIT를 그대로 돌리면 변형된 클래스를 아무도 사용하지 않아
 > 모든 뮤턴트가 무정보(NO_COVERAGE/SURVIVED)로 나온다. 자세한 대안 비교는 설계 문서 3절 참조.
 
+## ⚠️ tree-sitter 의존성 — 없으면 게이트가 퇴화한다
+
+이 스킬은 `tree_sitter_java` 로 AST를 파싱한다. **설치되어 있지 않으면 정규식 폴백으로 내려가며,
+게이트의 검출력이 실질적으로 무너진다.** `pip install -r requirements.txt` 로 반드시 설치하라.
+
+| | tree-sitter 있음 | 정규식 폴백 |
+|---|---|---|
+| 생성 가능한 연산자 | 9종 전부 | `REMOVE_CALL`, `RETURN_TRUE`, `RETURN_FALSE`, `NEGATE_CONDITIONAL` 4종 |
+| 감사 사례 대응 | 4종 모두 | `SWITCH_COLLAPSE`(switch 삭제), `CONDITION_FALSE`(가드 무력화) **생성 불가** |
+| `selftest.py` 결과 | 33/33 (Docker 포함) | 28/28 — 단, 축소된 기준으로만 검증 |
+| 실제 게이트 판정 | PASS/FAIL 판정 | 유효 뮤턴트가 3개 미만이 되기 쉬워 **UNDETERMINED(exit 2)로 퇴화** |
+
+폴백 사용 시 `plan`/`run` 출력과 산출물의 `engine` 필드에 `regex-fallback` 이 표시된다.
+그 상태의 결과는 "게이트를 통과했다"가 아니라 "게이트를 제대로 돌리지 못했다"로 읽어야 한다.
+
+정규식 폴백은 **줄 시작에 오는 호출문만** 매칭한다(수식·비수식 호출 모두 지원). 한 줄에 여러
+문장이 있거나 여러 줄에 걸친 호출은 놓친다.
+
 ## 전제 조건
 
+- `tree_sitter_java` 설치 (위 표 참조)
 - `run-tests` 스킬의 커버리지 게이트가 **먼저** 통과한 상태 (실행조차 안 된 코드의 뮤턴트는 당연히 살아남는다)
 - 블랙박스 스위트가 **GREEN** 상태 (RED면 모든 뮤턴트가 KILLED로 오분류된다 — 게이트가 자동으로 막는다)
 - SUT를 재빌드·재기동하는 커맨드를 알고 있을 것
@@ -228,11 +247,18 @@ N번째 뮤턴트의 판정이 뮤턴트가 아니라 잔여 상태 때문에 �
 
 ```bash
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-mutation/selftest.py
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생략
 ```
 
 JDK 내장 HTTP 서버로 **실제 별도 프로세스 SUT**를 띄우고 out-of-process 테스트로 게이트를
-검증한다(Docker·Maven·DB 불필요). 약한 스위트에서 `REMOVE_CALL`이 SURVIVED, 강한 스위트에서
-KILLED가 되는지, 원본이 바이트 단위로 복원되는지, SUT 프로세스가 잔존하지 않는지 확인한다.
+검증한다(Maven·DB 불필요). 검증 항목:
+
+- 약한 스위트에서 `REMOVE_CALL` SURVIVED ↔ 강한 스위트에서 KILLED
+- 루프 중간 **SIGTERM** 에도 소스가 바이트 단위 복원되고 SUT가 원본 클래스로 재빌드됨
+- 크래시 후 `restore` 복원, 복원 실패 시 비영 종료 + 잠금 유지
+- stale `--plan` 거부, 미존재 메서드에 대한 명시적 실패
+- **Docker 레시피 A** 로 컨테이너 SUT에 뮤턴트가 실제 반영되는지 (Docker 없으면 자동 skip,
+  compose project `bbtg-q2-selftest`, 종료 시 `down -v --remove-orphans` + 잔존 0 확인)
 
 ## 연계 스킬
 

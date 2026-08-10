@@ -25,7 +25,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -34,6 +34,7 @@ from mutators import (  # noqa: E402
     HIGH_RISK_WEIGHT,
     OPERATOR_WEIGHTS,
     Mutant,
+    MutationTargetNotFound,
     apply_mutant,
     generate_mutants,
     select_mutants,
@@ -54,8 +55,83 @@ EXIT_UNDETERMINED = 2
 
 
 # ─────────────────────────────────────────────
+# manifest 원자적 갱신
+# ─────────────────────────────────────────────
+
+class ManifestLock:
+    """manifest.json read-modify-write 구간을 감싸는 전역 잠금.
+
+    대상별 잠금만으로는 부족하다 — 서로 다른 파일을 대상으로 하는 두 run이
+    같은 manifest.json을 동시에 갱신하면 한쪽 엔트리가 유실되고, 크래시 후
+    그 대상은 자동 복원이 불가능해진다.
+    """
+
+    def __init__(self, backup_dir: Path, timeout: float = 30.0):
+        self.path = backup_dir / ".manifest.lock"
+        self.timeout = timeout
+        self._fd = None
+
+    def __enter__(self):
+        deadline = time.time() + self.timeout
+        while True:
+            try:
+                self._fd = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                return self
+            except FileExistsError:
+                if time.time() > deadline:
+                    # 크래시로 남은 잠금으로 보고 회수한다(경고 후 진행)
+                    print("⚠️  manifest 잠금 대기 시간 초과 — 잔존 잠금으로 보고 회수합니다.")
+                    try:
+                        self.path.unlink()
+                    except OSError:
+                        pass
+                    deadline = time.time() + self.timeout
+                time.sleep(0.05)
+
+    def __exit__(self, *exc):
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+        try:
+            self.path.unlink()
+        except OSError:
+            pass
+        return False
+
+
+def _read_manifest(manifest_path: Path) -> Dict:
+    if not manifest_path.exists():
+        return {}
+    try:
+        return json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+
+
+def _write_manifest_atomic(manifest_path: Path, entries: Dict):
+    """임시파일 + rename 으로 원자적으로 쓴다. 중간에 죽어도 부분 파일이 남지 않는다."""
+    if not entries:
+        try:
+            manifest_path.unlink()
+        except OSError:
+            pass
+        return
+    tmp = manifest_path.with_suffix(".json.tmp{}".format(os.getpid()))
+    tmp.write_text(json.dumps(entries, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(str(tmp), str(manifest_path))
+
+
+# ─────────────────────────────────────────────
 # 백업 / 복원 (안전 계약)
 # ─────────────────────────────────────────────
+
+class ExternalChangeDetected(Exception):
+    """run 도중 대상 파일이 외부에서 변경됨 — 복원하면 그 변경을 지우게 된다."""
+
+
+class StaleMutantError(Exception):
+    """뮤턴트의 바이트 범위가 현재 소스와 맞지 않음 (오래된 plan)."""
+
 
 class SourceGuard:
     """대상 소스 파일의 원본을 디스크에 백업하고, 모든 종료 경로에서 복원한다.
@@ -104,20 +180,16 @@ class SourceGuard:
                 pass
 
     def _write_manifest(self):
-        entries = {}
-        if self.manifest_path.exists():
-            try:
-                entries = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-            except (ValueError, OSError):
-                entries = {}
-        entries[str(self.target)] = {
-            "backup": str(self.backup_path),
-            "sha256": self.sha,
-            "pid": os.getpid(),
-            "ts": time.time(),
-        }
-        self.manifest_path.write_text(json.dumps(entries, indent=2, ensure_ascii=False),
-                                      encoding="utf-8")
+        with ManifestLock(self.backup_dir):
+            entries = _read_manifest(self.manifest_path)
+            entries[str(self.target)] = {
+                "backup": str(self.backup_path),
+                "lock": str(self.lock_path),
+                "sha256": self.sha,
+                "pid": os.getpid(),
+                "ts": time.time(),
+            }
+            _write_manifest_atomic(self.manifest_path, entries)
 
     def _on_signal(self, signum, frame):
         print("\n⚠️  시그널 {} 수신 — 소스를 복원하고 종료합니다.".format(signum))
@@ -129,10 +201,34 @@ class SourceGuard:
         # 백업과 현재 내용이 달라 복원이 사용자 변경을 덮어쓴다.
         current = hashlib.sha256(self.target.read_bytes()).hexdigest()
         if current != self.sha:
-            raise RuntimeError(
+            raise ExternalChangeDetected(
                 "대상 파일이 run 도중 외부에서 변경되었습니다: {}\n"
                 "   안전을 위해 중단합니다. 백업: {}".format(self.target, self.backup_path))
+
+        # 뮤턴트의 바이트 범위가 실제로 기대한 원문을 가리키는지 확인한다.
+        # plan 을 재사용하는 경로에서 오프셋이 밀리면 주석 한가운데를 변형하고도
+        # 조용히 KILLED/SURVIVED 를 보고하게 된다.
+        actual = self.original[mutant.start_byte:mutant.end_byte].decode("utf-8", errors="replace")
+        if mutant.original and actual != mutant.original:
+            raise StaleMutantError(
+                "뮤턴트 {} 의 바이트 범위가 현재 소스와 일치하지 않습니다 (plan stale).\n"
+                "   기대: {!r}\n   실제: {!r}".format(
+                    mutant.id, mutant.original[:60], actual[:60]))
+
         self.target.write_bytes(apply_mutant(self.original, mutant))
+
+    def abandon(self):
+        """복원하지 않고 손을 뗀다 (외부 변경 감지 시).
+
+        이 경우 restore() 는 __init__ 시점 스냅샷으로 덮어쓰므로, 오히려 사용자가
+        방금 만든 외부 변경을 지운다. 파일은 현재 상태 그대로 두고, 백업과 manifest는
+        수동 복구를 위해 남긴다.
+        """
+        self._armed = False
+        try:
+            self.lock_path.unlink()
+        except OSError:
+            pass
 
     def restore(self) -> bool:
         """원본 복원 + sha256 재검증. 불일치 시 False."""
@@ -157,17 +253,20 @@ class SourceGuard:
         ok = self.restore()
         self._armed = False
         if ok:
-            try:
-                entries = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+            with ManifestLock(self.backup_dir):
+                entries = _read_manifest(self.manifest_path)
                 entries.pop(str(self.target), None)
-                if entries:
-                    self.manifest_path.write_text(
-                        json.dumps(entries, indent=2, ensure_ascii=False), encoding="utf-8")
-                else:
-                    self.manifest_path.unlink()
-                    self.backup_path.unlink()
-            except (OSError, ValueError):
+                _write_manifest_atomic(self.manifest_path, entries)
+            # 백업 삭제는 manifest에 다른 항목이 남았는지와 무관하다.
+            # (다른 대상의 엔트리 때문에 이 백업이 디스크에 영구 잔존하면 안 된다)
+            try:
+                self.backup_path.unlink()
+            except OSError:
                 pass
+        else:
+            # 복원 실패 — 백업과 잠금을 모두 남겨 수동/자동 복구가 가능하게 한다
+            print("   백업을 보존합니다: {}".format(self.backup_path))
+            return False
         try:
             self.lock_path.unlink()
         except OSError:
@@ -175,50 +274,79 @@ class SourceGuard:
         return ok
 
 
-def restore_from_backup(backup_dir: Path) -> int:
-    """crash 후 강제 복원. 복원한 파일 수 반환."""
+def _entry_lock_path(backup_dir: Path, target: str, info: Dict) -> Path:
+    """엔트리에 대응하는 잠금 파일 경로. 구버전 매니페스트는 경로에서 재계산한다."""
+    if info.get("lock"):
+        return Path(info["lock"])
+    path_key = hashlib.sha256(target.encode("utf-8")).hexdigest()[:12]
+    return backup_dir / "{}__{}.lock".format(Path(target).name, path_key)
+
+
+def restore_from_backup(backup_dir: Path) -> Tuple[int, int]:
+    """crash 후 강제 복원.
+
+    Returns:
+        (복원 성공 수, 복원 실패 수). 실패가 있으면 호출자는 **비영 종료**해야 한다 —
+        복원되지 않은 대상은 변형된 소스가 그대로 남아 있다는 뜻이다.
+    """
     manifest = backup_dir / "manifest.json"
     if not manifest.exists():
         print("복원할 항목이 없습니다: {}".format(manifest))
-        return 0
-    entries = json.loads(manifest.read_text(encoding="utf-8"))
-    count = 0
-    for target, info in list(entries.items()):
-        backup = Path(info["backup"])
-        if not backup.exists():
-            # 구버전 매니페스트가 상대 경로를 기록했을 수 있다 — 파일명으로 재탐색
-            fallback = backup_dir / backup.name
-            if fallback.exists():
-                backup = fallback
-            else:
-                print("⚠️  백업 파일 없음: {}".format(backup))
-                continue
-        data = backup.read_bytes()
-        if hashlib.sha256(data).hexdigest() != info["sha256"]:
-            print("⚠️  백업 무결성 실패, 건너뜀: {}".format(backup))
-            continue
-        Path(target).write_bytes(data)
-        print("✅ 복원: {}".format(target))
-        backup.unlink()
-        entries.pop(target)
-        count += 1
-    if entries:
-        manifest.write_text(json.dumps(entries, indent=2, ensure_ascii=False), encoding="utf-8")
-    else:
-        manifest.unlink()
+        return 0, 0
 
-    # 크래시로 남은 잠금 파일 정리
-    for lock in backup_dir.glob("*.lock"):
+    with ManifestLock(backup_dir):
+        entries = _read_manifest(manifest)
+        restored, failed = 0, 0
+        restored_locks = []
+
+        for target, info in list(entries.items()):
+            lock_path = _entry_lock_path(backup_dir, target, info)
+            backup = Path(info["backup"])
+            if not backup.exists():
+                # 구버전 매니페스트가 상대 경로를 기록했을 수 있다 — 파일명으로 재탐색
+                fallback = backup_dir / backup.name
+                if fallback.exists():
+                    backup = fallback
+                else:
+                    print("❌ 백업 파일 없음 — 복원 불가: {}".format(target))
+                    print("   백업 경로: {}".format(info["backup"]))
+                    failed += 1
+                    continue
+            data = backup.read_bytes()
+            if hashlib.sha256(data).hexdigest() != info["sha256"]:
+                print("❌ 백업 무결성 실패 — 복원 불가: {}".format(target))
+                failed += 1
+                continue
+            try:
+                Path(target).write_bytes(data)
+            except OSError as e:
+                print("❌ 복원 쓰기 실패: {} ({})".format(target, e))
+                failed += 1
+                continue
+            print("✅ 복원: {}".format(target))
+            backup.unlink()
+            entries.pop(target)
+            restored_locks.append(lock_path)
+            restored += 1
+
+        _write_manifest_atomic(manifest, entries)
+
+    # 잠금은 **복원에 성공한 대상만** 해제한다. 복원하지 못한 대상의 잠금을 지우면
+    # 변형된 소스를 가진 파일에 다른 run이 진입해 백업을 덮어쓸 수 있다.
+    for lock in restored_locks:
         try:
             lock.unlink()
         except OSError:
             pass
 
-    if count:
+    if restored:
         print("⚠️  소스는 복원되었지만 빌드 산출물(.class)과 실행 중인 SUT에는 "
               "뮤턴트 바이트코드가 남아 있을 수 있습니다.")
         print("   원본 소스로 재빌드·재기동한 뒤 사용하세요.")
-    return count
+    if failed:
+        print("\n❌ 복원하지 못한 대상 {}건 — 해당 소스는 변형된 상태로 남아 있습니다.".format(failed))
+        print("   잠금 파일을 유지했습니다. 수동 확인이 필요합니다.")
+    return restored, failed
 
 
 # ─────────────────────────────────────────────
@@ -226,7 +354,14 @@ def restore_from_backup(backup_dir: Path) -> int:
 # ─────────────────────────────────────────────
 
 def run_cmd(cmd: str, cwd: Path, timeout: int, env_extra: Optional[Dict] = None):
-    """(returncode, output) 반환. 타임아웃은 returncode 124."""
+    """(returncode, output) 반환. 타임아웃은 returncode 124.
+
+    신뢰 경계: cmd 는 **운영자가 CLI 인자로 직접 준 커맨드 문자열**이다
+    (`--build-cmd` / `--restart-cmd` / `--test-cmd` / `--reset-state-cmd`).
+    파이프·리다이렉션·`&&` 조합이 필수라 shell 실행이 요구사항이며, 이는 기존
+    `server-coverage` 스킬의 `--start-cmd`(bash -c)와 동일한 계약이다.
+    외부 입력(소스 파일 내용, 뮤턴트)이 이 문자열에 들어가는 경로는 없다.
+    """
     env = os.environ.copy()
     if env_extra:
         env.update({k: str(v) for k, v in env_extra.items()})
@@ -259,9 +394,13 @@ def _reset_failed(args, work_dir: Path, env_extra: Dict) -> bool:
 
 
 def _git_is_dirty(target: Path, work_dir: Path) -> Optional[bool]:
-    """None = git 판단 불가."""
-    r = subprocess.run(["git", "status", "--porcelain", "--", str(target)],
-                       cwd=str(work_dir), capture_output=True, text=True)
+    """None = git 판단 불가 (git 미설치, 저장소 아님 등)."""
+    try:
+        r = subprocess.run(["git", "status", "--porcelain", "--", str(target)],
+                           cwd=str(work_dir), capture_output=True, text=True)
+    except (FileNotFoundError, OSError):
+        # git이 설치되지 않은 환경 — 여기서 크래시하면 게이트를 아예 못 쓴다
+        return None
     if r.returncode != 0:
         return None
     return bool(r.stdout.strip())
@@ -286,7 +425,11 @@ def build_plan(args) -> Dict:
             print("   사용 가능: {}".format(", ".join(ALL_OPERATORS)))
             sys.exit(EXIT_UNDETERMINED)
 
-    candidates, engine = generate_mutants(target, args.method, operators)
+    try:
+        candidates, engine = generate_mutants(target, args.method, operators)
+    except MutationTargetNotFound as e:
+        print("❌ {}".format(e))
+        sys.exit(EXIT_UNDETERMINED)
     exclude = [e.strip() for e in (args.exclude or "").split(",") if e.strip()]
     selected = select_mutants(candidates, args.max_mutants, exclude)
 
@@ -296,6 +439,8 @@ def build_plan(args) -> Dict:
         "class": class_name,
         "method": args.method or "(전체)",
         "engine": engine,
+        # 바이트 오프셋은 이 내용에 대해서만 유효하다. run 이 재사용할 때 대조한다.
+        "source_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
         "candidates_total": len(candidates),
         "selected_total": len(selected),
         "max_mutants": args.max_mutants,
@@ -339,6 +484,26 @@ def cmd_run(args) -> int:
 
     if args.plan:
         plan = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+        # 뮤턴트는 바이트 오프셋으로 주입된다. plan 생성 이후 소스가 한 글자라도
+        # 바뀌면 오프셋이 밀려 **엉뚱한 위치**를 변형하고, 그 결과가 대상 메서드의
+        # KILLED/SURVIVED 로 보고된다. 조용한 오답을 막기 위해 거부한다.
+        plan_target = Path(plan["target_file"])
+        if not plan_target.exists():
+            print("❌ plan 의 대상 파일이 없습니다: {}".format(plan_target))
+            return EXIT_UNDETERMINED
+        current_sha = hashlib.sha256(plan_target.read_bytes()).hexdigest()
+        plan_sha = plan.get("source_sha256")
+        if not plan_sha:
+            print("❌ plan 에 source_sha256 이 없습니다(구버전 산출물).")
+            print("   오래된 바이트 오프셋이 엉뚱한 위치를 변형할 수 있으므로 거부합니다.")
+            print("   plan 을 다시 생성하세요.")
+            return EXIT_UNDETERMINED
+        if plan_sha != current_sha:
+            print("❌ plan 생성 이후 소스가 변경되었습니다: {}".format(plan_target))
+            print("   plan sha256:    {}".format(plan_sha))
+            print("   현재 sha256:    {}".format(current_sha))
+            print("   바이트 오프셋이 어긋나 잘못된 위치를 변형하게 됩니다. plan 을 다시 생성하세요.")
+            return EXIT_UNDETERMINED
         if args.max_mutants and args.max_mutants < len(plan["mutants"]):
             plan["mutants"] = plan["mutants"][:args.max_mutants]
             plan["selected_total"] = len(plan["mutants"])
@@ -388,6 +553,23 @@ def cmd_run(args) -> int:
     started = time.time()
     consecutive_errors = 0
     exit_code = EXIT_PASS
+    mutation_applied = False   # 뮤턴트를 한 번이라도 주입했는가 (원복 재기동 필요 여부)
+    interrupted = False
+    restored_ok = True
+    recovery_ok = True
+    abandoned = False          # 외부 변경 감지로 복원을 포기했는가
+
+    # --kill-pattern 은 여기서 컴파일해 **빠르게 실패**시킨다. 루프 중간에
+    # re.error 가 터지면 이미 수 분을 들인 뮤턴트 결과가 산출물 없이 사라진다.
+    kill_re = None
+    if args.kill_pattern:
+        try:
+            kill_re = re.compile(args.kill_pattern)
+        except re.error as e:
+            print("\n❌ --kill-pattern 정규식이 올바르지 않습니다: {}".format(e))
+            print("   패턴: {}".format(args.kill_pattern))
+            guard.release()
+            return EXIT_UNDETERMINED
 
     try:
         # ── 베이스라인: 뮤턴트 없이 스위트가 GREEN인지 확인
@@ -426,12 +608,32 @@ def cmd_run(args) -> int:
             print("\n[{}/{}] {} {} (L{})".format(idx, len(mutants), m.id, m.operator, m.line))
             print("       {}".format(m.description))
 
+            out = ""
             try:
                 guard.apply(m)
-            except RuntimeError as e:
+                mutation_applied = True
+            except ExternalChangeDetected as e:
+                # 외부 변경을 감지했다. 여기서 restore 하면 사용자가 방금 만든 변경을
+                # 덮어쓴다 — 파일을 현재 상태 그대로 두고 중단한다.
                 print("\n❌ {}".format(e))
+                print("   ⚠️  외부 변경을 보존하기 위해 복원하지 않고, 원복 재기동도 건너뜁니다.")
+                print("   백업은 남겨 둡니다. 필요하면 'cli.py restore' 로 백업 시점으로 되돌리세요")
+                print("   (그 경우 외부 변경 사항은 삭제됩니다).")
+                guard.abandon()
+                abandoned = True
                 exit_code = EXIT_UNDETERMINED
                 break
+            except StaleMutantError as e:
+                # 이 뮤턴트만 신뢰할 수 없다. 나머지는 계속 진행한다.
+                print("       ⚠️  {}".format(e))
+                results.append({
+                    "id": m.id, "operator": m.operator, "line": m.line, "weight": m.weight,
+                    "description": m.description, "status": STATUS_ERROR,
+                    "detail": "plan stale — 바이트 범위 불일치, 분모에서 제외",
+                    "elapsed_sec": 0.0, "hint": "",
+                })
+                continue
+
             env_extra = {
                 "BBTG_MUTANT_ID": m.id,
                 "BBTG_MUTANT_OPERATOR": m.operator,
@@ -441,36 +643,43 @@ def cmd_run(args) -> int:
             status = None
             detail = ""
 
-            rc, out = run_cmd(args.build_cmd, work_dir, args.timeout, env_extra)
-            if rc != 0:
-                status = STATUS_INVALID
-                detail = "빌드 실패 (rc={}) — 컴파일 불가 뮤턴트, 분모에서 제외".format(rc)
-            else:
-                rc, out = run_cmd(args.restart_cmd, work_dir, args.timeout, env_extra)
+            # 뮤턴트 1개의 처리 실패가 전체 run(수 분치 결과)을 날려서는 안 된다.
+            # 예외는 이 뮤턴트만 ERROR로 기록하고 루프를 계속한다.
+            try:
+                rc, out = run_cmd(args.build_cmd, work_dir, args.timeout, env_extra)
                 if rc != 0:
-                    status = STATUS_ERROR
-                    detail = "SUT 기동 실패 (rc={}) — 분모에서 제외".format(rc)
-                elif args.reset_state_cmd and _reset_failed(args, work_dir, env_extra):
-                    status = STATUS_ERROR
-                    detail = "상태 초기화 실패 — 분모에서 제외"
+                    status = STATUS_INVALID
+                    detail = "빌드 실패 (rc={}) — 컴파일 불가 뮤턴트, 분모에서 제외".format(rc)
                 else:
-                    rc, out = run_cmd(args.test_cmd, work_dir, args.timeout, env_extra)
-                    if rc == 124:
-                        # 타임아웃은 결함 검출의 증거가 아니다(무한루프 뮤턴트/인프라 지연 구분 불가)
+                    rc, out = run_cmd(args.restart_cmd, work_dir, args.timeout, env_extra)
+                    if rc != 0:
                         status = STATUS_ERROR
-                        detail = "스위트 타임아웃({}초) — KILLED로 세지 않고 분모에서 제외".format(
-                            args.timeout)
-                    elif rc != 0:
-                        if args.kill_pattern and not re.search(args.kill_pattern, out):
-                            status = STATUS_ERROR
-                            detail = ("스위트 RED(rc={})이지만 --kill-pattern 미일치 — "
-                                      "단언 실패가 아닌 인프라 실패로 보고 분모에서 제외".format(rc))
-                        else:
-                            status = STATUS_KILLED
-                            detail = "스위트 RED (rc={}) — 결함이 검출됨".format(rc)
+                        detail = "SUT 기동 실패 (rc={}) — 분모에서 제외".format(rc)
+                    elif args.reset_state_cmd and _reset_failed(args, work_dir, env_extra):
+                        status = STATUS_ERROR
+                        detail = "상태 초기화 실패 — 분모에서 제외"
                     else:
-                        status = STATUS_SURVIVED
-                        detail = "스위트 GREEN — 결함이 검출되지 않음"
+                        rc, out = run_cmd(args.test_cmd, work_dir, args.timeout, env_extra)
+                        if rc == 124:
+                            # 타임아웃은 결함 검출의 증거가 아니다
+                            # (무한루프 뮤턴트/인프라 지연 구분 불가)
+                            status = STATUS_ERROR
+                            detail = "스위트 타임아웃({}초) — KILLED로 세지 않고 분모에서 제외".format(
+                                args.timeout)
+                        elif rc != 0:
+                            if kill_re is not None and not kill_re.search(out):
+                                status = STATUS_ERROR
+                                detail = ("스위트 RED(rc={})이지만 --kill-pattern 미일치 — "
+                                          "단언 실패가 아닌 인프라 실패로 보고 분모에서 제외".format(rc))
+                            else:
+                                status = STATUS_KILLED
+                                detail = "스위트 RED (rc={}) — 결함이 검출됨".format(rc)
+                        else:
+                            status = STATUS_SURVIVED
+                            detail = "스위트 GREEN — 결함이 검출되지 않음"
+            except Exception as e:  # noqa: BLE001 - 뮤턴트 단위로 격리한다
+                status = STATUS_ERROR
+                detail = "뮤턴트 처리 중 오류: {} — 분모에서 제외".format(e)
 
             guard.restore()
             elapsed = time.time() - t0
@@ -498,20 +707,60 @@ def cmd_run(args) -> int:
                 exit_code = EXIT_UNDETERMINED
                 break
 
-        # ── 최종 원복 재기동: SUT를 원본 코드 상태로 되돌린다
-        print("\n[최종 원복] 원본 소스로 재빌드·재기동")
-        rc, out = run_cmd(args.build_cmd, work_dir, args.timeout)
-        if rc == 0:
-            rc, out = run_cmd(args.restart_cmd, work_dir, args.timeout)
-        if rc != 0:
-            print("  ⚠️  원복 재기동 실패 (rc={}) — SUT 상태를 수동 확인하세요.".format(rc))
-        else:
-            print("  ✅ SUT가 원본 코드로 복귀했습니다.")
-
+    except KeyboardInterrupt:
+        print("\n⚠️  중단 요청 — 원본을 복원하고 종료합니다.")
+        interrupted = True
+    except SystemExit:
+        # SourceGuard 의 시그널 핸들러가 발생시키는 경로. 여기서 잡아야
+        # 아래 finally 의 원복 재기동이 실제로 수행된다.
+        print("\n⚠️  종료 시그널 — 원본을 복원하고 SUT를 되돌립니다.")
+        interrupted = True
+    except Exception as e:  # noqa: BLE001 - 어떤 예외든 원복은 반드시 수행해야 한다
+        print("\n❌ 실행 중 오류: {}".format(e))
+        exit_code = EXIT_UNDETERMINED
     finally:
-        if not guard.release():
-            print("❌ 소스 복원에 실패했습니다. 즉시 확인이 필요합니다.")
-            return EXIT_UNDETERMINED
+        # 원본 소스 복원 + SUT 원복 재기동은 **모든 종료 경로**(정상/예외/타임아웃/
+        # SIGINT/SIGTERM)에서 수행되어야 한다. 정상 경로에만 두면 중단 시 변형된
+        # 바이트코드가 SUT에 그대로 남는다.
+        if abandoned:
+            # 외부 변경 보존 경로 — 복원도, 원복 재기동도 하지 않는다.
+            # (현재 파일 내용은 사용자의 것이지 뮤턴트가 아니다)
+            restored_ok = True
+            recovery_ok = True
+        else:
+            restored_ok = guard.release()
+            if not restored_ok:
+                print("❌ 소스 복원에 실패했습니다. 즉시 확인이 필요합니다.")
+
+        if mutation_applied and restored_ok and not abandoned:
+            print("\n[최종 원복] 원본 소스로 재빌드·재기동")
+            rc, out = run_cmd(args.build_cmd, work_dir, args.timeout)
+            if rc == 0:
+                rc, out = run_cmd(args.restart_cmd, work_dir, args.timeout)
+            if rc != 0:
+                recovery_ok = False
+                print("  ❌ 원복 재기동 실패 (rc={}) — SUT에 뮤턴트 바이트코드가 "
+                      "남아 있을 수 있습니다.".format(rc))
+                print(_tail(out, 8))
+            else:
+                print("  ✅ SUT가 원본 코드로 복귀했습니다.")
+
+    # 복원·원복에 실패했다면 게이트 결과와 무관하게 PASS를 반환하지 않는다.
+    # 작업 환경이 오염된 상태를 "통과"로 보고하는 것이 가장 위험한 실패다.
+    if not restored_ok:
+        print("\n❌ 원본 소스 복원 실패 — 게이트 결과를 신뢰할 수 없습니다.")
+        print("   'cli.py restore' 로 복원한 뒤 재실행하세요.")
+        return EXIT_UNDETERMINED
+    if not recovery_ok:
+        print("\n❌ 원본 재빌드·재기동 실패 — 작업 환경이 오염된 상태입니다.")
+        print("   원본 소스로 직접 재빌드·재기동한 뒤 재실행하세요.")
+        return EXIT_UNDETERMINED
+    if abandoned:
+        print("\n❌ 외부 변경 감지로 중단했습니다. 게이트 판정을 완료하지 못했습니다.")
+        return EXIT_UNDETERMINED
+    if interrupted:
+        print("\n⚠️  중단되어 게이트 판정을 완료하지 못했습니다 (원본은 복원됨).")
+        return EXIT_UNDETERMINED
 
     total_elapsed = time.time() - started
     report = summarize(plan, results, args.threshold, total_elapsed,
@@ -731,8 +980,8 @@ def main():
         sys.exit(EXIT_PASS if plan["mutants"] else EXIT_UNDETERMINED)
 
     if args.command == "restore":
-        n = restore_from_backup(Path(args.artifact_dir) / BACKUP_DIRNAME)
-        sys.exit(EXIT_PASS if n >= 0 else EXIT_UNDETERMINED)
+        _restored, failed = restore_from_backup(Path(args.artifact_dir) / BACKUP_DIRNAME)
+        sys.exit(EXIT_UNDETERMINED if failed else EXIT_PASS)
 
     sys.exit(cmd_run(args))
 

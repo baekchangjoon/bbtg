@@ -241,17 +241,21 @@ python3 tests/run_tests.py --fixture springboot-mybatis
 python3 tests/run_tests.py --skill inspect-stack
 ```
 
-> `tests/run_tests.py`는 tree-sitter 기반 정적 분석 스킬을 검증하므로,
-> `requirements`가 설치된 인터프리터로 실행해야 합니다. tree-sitter가 없는
-> 인터프리터로 돌리면 정규식 폴백으로 동작해 일부 검증이 실패합니다.
+> **tree-sitter는 선택이 아니라 필수입니다.** `tests/run_tests.py`를 비롯한 정적 분석 스킬은
+> tree-sitter 기반이므로, `requirements`가 설치된 인터프리터로 실행해야 합니다.
+> 미설치 인터프리터에서는 정규식 폴백으로 동작해 `run_tests.py` 일부가 실패하고,
+> `assess-mutation`은 생성 가능한 뮤테이션 연산자가 9종 → 4종으로 줄어
+> **게이트가 UNDETERMINED로 퇴화**합니다 (`skills/assess-mutation/SKILL.md` 참조).
 
 ### 스킬 자체 검증 (fixture 독립)
 
 `run_tests.py`와 별개로, 실행 환경이 필요한 두 스킬은 자체 검증 스크립트를 제공합니다.
 
 ```bash
-# 뮤테이션 게이트 E2E — 별도 프로세스 HTTP SUT를 실제로 띄워 검증 (JDK 필요, Docker 불필요)
+# 뮤테이션 게이트 E2E — 별도 프로세스 HTTP SUT를 실제로 띄워 검증 (JDK 필요)
+# Docker가 있으면 컨테이너 반영 경로까지 검증하고, 없으면 자동 skip한다
 python3 skills/assess-mutation/selftest.py
+python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생략
 
 # 커버리지 TAUTOLOGY 경고 — 합성 JaCoCo XML로 검증
 python3 skills/assess-coverage/selftest.py
