@@ -116,7 +116,7 @@ class DeepInspectionResult:
 class ExternalCall:
     type: str
     fqn: Optional[str]
-    pattern: str  # "new_instance", "static_call", "http_client", "di_component"
+    pattern: str  # "new_instance", "static_call", "http_client", "di_component", "event_publish"
     variable_name: Optional[str]
     methods_called: list[str] = field(default_factory=list)
     location: dict = field(default_factory=dict)
@@ -126,6 +126,12 @@ class ExternalCall:
     wiremock_applicable: bool = False
     wiremock_strategy: str = ""
     deep_inspection: Optional[DeepInspectionResult] = None
+    # --- event_publish 전용 (Kafka / Spring ApplicationEvent / MQ) ---
+    integration_kind: str = "http"     # "http" | "event" | "unknown"
+    event_channel: str = ""            # 토픽/목적지/이벤트 클래스 (예: "diary.created")
+    event_channel_source: str = ""     # "literal" | "constant" | "property" | "event_class" | "unknown"
+    event_payload_type: str = ""       # 발행 페이로드 타입 (제네릭/인자에서 추출)
+    event_verification: str = ""       # 블랙박스 테스트에서 검증하는 방법
 
 
 def _resolve_fqn(type_name: str, imports: list[str]) -> Optional[str]:
@@ -189,6 +195,15 @@ def _build_recommendation(pattern: str, type_name: str) -> str:
             f"(RestTemplate/WebClient/HttpClient), stub the external endpoint with WireMock: "
             f"override its URL property (@Value key) to point to WireMock and add mapping JSON "
             f"files under docker/wiremock/mappings/. If the URL is hardcoded, see wiremock_strategy."
+        )
+    elif pattern == "event_publish":
+        return (
+            f"{type_name} publishes events/messages — this is usually the API's biggest side effect. "
+            f"Do NOT mock it in a black-box test. [REST Assured] Subscribe to the target topic/destination "
+            f"with a test-only consumer (embedded broker or Testcontainers) and assert the PAYLOAD fields "
+            f"after calling the API. For in-process ApplicationEvents, assert the observable outcome the "
+            f"listener produces (DB row, outbound call, downstream message). "
+            f"Coverage alone does not prove the event was correct."
         )
     return ""
 
@@ -654,6 +669,224 @@ def _find_di_external_calls(java_class) -> list[ExternalCall]:
     return results
 
 
+# ---------------------------------------------------------------------------
+# 이벤트/메시지 발행 탐지 (S11)
+#
+# Kafka·RabbitMQ·JMS 발행과 Spring ApplicationEventPublisher는 HTTP가 아니지만
+# **API의 가장 큰 부수효과**인 경우가 많다. 탐지되지 않으면 "커버는 됐는데 검증은
+# 0건"인 테스트가 만들어지므로, pattern="event_publish"로 별도 수집한다.
+# ---------------------------------------------------------------------------
+
+# 발행 클라이언트 타입 (정확 일치)
+EVENT_PUBLISHER_TYPES = {
+    "KafkaTemplate", "ReplyingKafkaTemplate", "KafkaProducer",
+    "ApplicationEventPublisher", "ApplicationEventMulticaster",
+    "RabbitTemplate", "AmqpTemplate", "JmsTemplate",
+    "StreamBridge", "SqsTemplate", "SnsTemplate", "SnsAsyncClient",
+    "EventBus", "OutboxRepository",
+}
+
+# 발행 래퍼 클래스 이름 접미사 (예: DiaryEventPublisher, OrderEventProducer)
+EVENT_PUBLISHER_SUFFIXES = ("EventPublisher", "EventProducer", "EventEmitter",
+                            "MessagePublisher", "MessageProducer",
+                            "Publisher", "Producer", "Emitter", "Dispatcher")
+
+# 발행 메서드명
+EVENT_PUBLISH_METHODS = {
+    "send", "sendDefault", "sendAndReceive", "publish", "publishEvent",
+    "convertAndSend", "convertAndSendToDestination", "emit", "dispatch",
+    "sendMessage", "produce", "post",
+}
+
+# 리스너(컨슈머) 어노테이션 — 페이로드 단언 지점을 알려주기 위해 수집
+EVENT_LISTENER_ANNOTATIONS = (
+    "KafkaListener", "TransactionalEventListener", "EventListener",
+    "RabbitListener", "JmsListener", "SqsListener", "StreamListener",
+)
+
+
+def _is_event_publisher_type(type_name: str) -> bool:
+    if type_name in EVENT_PUBLISHER_TYPES:
+        return True
+    return type_name.endswith(EVENT_PUBLISHER_SUFFIXES)
+
+
+def _value_property_of_field(source: str, field_name: str) -> str:
+    """필드에 붙은 @Value("${key}")의 프로퍼티 키를 반환 (없으면 "")."""
+    m = re.search(
+        rf'@Value\s*\(\s*"\$\{{([^}}:]+)(?::[^}}]*)?}}"\s*\)[^;]{{0,200}}?\b{re.escape(field_name)}\b',
+        source, re.DOTALL,
+    )
+    return m.group(1) if m else ""
+
+
+def _extract_publish_args(body: str, var_name: str, method_name: str) -> list:
+    """`var.method(...)` 호출의 인자 문자열 목록(최상위 콤마 기준)을 반환."""
+    results = []
+    for m in re.finditer(rf'\b{re.escape(var_name)}\.{re.escape(method_name)}\s*\(', body):
+        start = m.end()
+        depth = 1
+        i = start
+        while i < len(body) and depth > 0:
+            ch = body[i]
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            i += 1
+        inner = body[start:i - 1]
+        args, depth, current = [], 0, ""
+        for ch in inner:
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            if ch == "," and depth == 0:
+                args.append(current.strip())
+                current = ""
+            else:
+                current += ch
+        if current.strip():
+            args.append(current.strip())
+        results.append(args)
+    return results
+
+
+def _classify_channel(arg: str, source: str) -> tuple:
+    """발행 대상(토픽/목적지/이벤트 클래스)과 그 출처를 판별."""
+    arg = (arg or "").strip()
+    if not arg:
+        return "", "unknown"
+    lit = re.fullmatch(r'"([^"]*)"', arg)
+    if lit:
+        return lit.group(1), "literal"
+    new_evt = re.match(r'new\s+(\w+)\s*\(', arg)
+    if new_evt:
+        return new_evt.group(1), "event_class"
+    ident = re.fullmatch(r'[\w.]+', arg)
+    if ident:
+        name = arg.split(".")[-1]
+        prop = _value_property_of_field(source, name)
+        if prop:
+            return prop, "property"
+        const = re.search(rf'\b{re.escape(name)}\s*=\s*"([^"]+)"', source)
+        if const:
+            return const.group(1), "constant"
+        return arg, "constant"
+    return arg, "unknown"
+
+
+def _find_event_listeners(source: str) -> list:
+    """@KafkaListener/@TransactionalEventListener 등 컨슈머 지점 수집."""
+    listeners = []
+    for ann in EVENT_LISTENER_ANNOTATIONS:
+        for m in re.finditer(rf'@{ann}\b(\s*\(([^)]*)\))?', source):
+            attrs = (m.group(2) or "").strip()
+            topics = re.findall(r'"([^"]+)"', attrs)
+            listeners.append({
+                "annotation": ann,
+                "topics": topics,
+                "attributes": attrs,
+            })
+    return listeners
+
+
+def _event_verification_hint(type_name: str, channel: str, payload: str) -> str:
+    """블랙박스 테스트에서 이벤트 발행을 검증하는 방법 안내."""
+    target = channel or "(대상 미확인 — 실측 필요)"
+    payload_hint = payload or "(페이로드 타입 미확인)"
+    if type_name in ("ApplicationEventPublisher", "ApplicationEventMulticaster"):
+        return (
+            f"in-process ApplicationEvent 발행({target}). 블랙박스(out-of-process)에서는 직접 관측할 수 "
+            f"없으므로, 이 이벤트를 받는 @TransactionalEventListener/@EventListener가 만들어내는 "
+            f"**관측 가능한 결과**(DB row, 외부 호출, 메시지 발행)를 단언하라. "
+            f"리스너가 다시 Kafka/MQ로 중계하면 그 토픽을 컨슈머로 단언한다. payload={payload_hint}"
+        )
+    return (
+        f"메시지 발행({target}) 검증: 테스트에서 해당 토픽/목적지를 구독하는 **테스트 전용 컨슈머**를 "
+        f"띄우고(예: Testcontainers Kafka + KafkaConsumer, 또는 임베디드 브로커), API 호출 후 "
+        f"타임아웃 내 수신한 메시지의 페이로드 필드를 단언하라(payload={payload_hint}). "
+        f"'발행됐다'만 확인하고 페이로드를 단언하지 않으면 회귀를 잡지 못한다."
+    )
+
+
+def _find_event_publish_calls(java_class) -> list:
+    """Kafka/AMQP/JMS/ApplicationEvent 발행을 event_publish 유형으로 수집."""
+    results = []
+    fields = getattr(java_class, "fields", None) or []
+    imports = getattr(java_class, "imports", None) or []
+    source = getattr(java_class, "source_code", "") or ""
+
+    for field_name, field_type in fields:
+        base_type = field_type.split("<")[0].strip()
+        if not base_type or not _is_event_publisher_type(base_type):
+            continue
+
+        # 제네릭 인자에서 페이로드 타입 추출: KafkaTemplate<String, DiaryCreatedEvent>
+        payload_type = ""
+        generic = re.search(r'<(.+)>', field_type)
+        if generic:
+            parts = [p.strip() for p in generic.group(1).split(",")]
+            payload_type = parts[-1] if parts else ""
+
+        methods_called = []
+        location = {}
+        channels = []
+        channel_source = ""
+        for method in java_class.methods:
+            if not method.body:
+                continue
+            called = _find_methods_called_on_var(method.body, field_name)
+            publish_calls = [c for c in called if c in EVENT_PUBLISH_METHODS]
+            if not publish_calls:
+                continue
+            if not location:
+                location = {"method": method.name, "line": method.start_line}
+            for c in publish_calls:
+                if c not in methods_called:
+                    methods_called.append(c)
+                for args in _extract_publish_args(method.body, field_name, c):
+                    if not args:
+                        continue
+                    ch, src = _classify_channel(args[0], source)
+                    if ch and ch not in channels:
+                        channels.append(ch)
+                        channel_source = channel_source or src
+                    if src == "event_class" and not payload_type:
+                        payload_type = ch
+                    elif len(args) > 1 and not payload_type:
+                        new_p = re.match(r'new\s+(\w+)\s*\(', args[-1])
+                        if new_p:
+                            payload_type = new_p.group(1)
+
+        if not methods_called:
+            continue  # 주입만 되고 실제 발행은 없음
+
+        channel = ", ".join(channels)
+        results.append(ExternalCall(
+            type=base_type,
+            fqn=_resolve_fqn(base_type, imports),
+            pattern="event_publish",
+            variable_name=field_name,
+            methods_called=methods_called,
+            location=location,
+            mockable_with_di=True,
+            recommendation=_build_recommendation("event_publish", base_type),
+            wiremock_applicable=False,
+            wiremock_strategy=(
+                "WireMock 비대상 — HTTP가 아닌 이벤트/메시지 발행입니다. "
+                "브로커(또는 리스너의 관측 가능한 결과)로 검증하세요."
+            ),
+            integration_kind="event",
+            event_channel=channel,
+            event_channel_source=channel_source or "unknown",
+            event_payload_type=payload_type,
+            event_verification=_event_verification_hint(base_type, channel, payload_type),
+        ))
+
+    return results
+
+
 def _find_methods_called_on_var(body: str, var_name: str) -> list[str]:
     """Find all methods called on a given variable in a method body."""
     pattern = re.compile(rf'\b{re.escape(var_name)}\.(\w+)\s*\(')
@@ -852,7 +1085,11 @@ def _analyze_single_file(file_path: Path, src_root: Optional[Path]):
     new_calls = _find_new_instance_externals(java_class.source_code, java_class.imports, java_class.methods)
     static_calls = _find_static_call_externals(java_class.source_code, java_class.imports, java_class.methods)
     di_calls = _find_di_external_calls(java_class)
-    return java_class, _deduplicate(new_calls + static_calls + di_calls)
+    event_calls = _find_event_publish_calls(java_class)
+    # 이벤트 발행 클라이언트가 di_component로도 잡혔다면 event_publish 쪽을 우선한다
+    event_types = {c.type for c in event_calls}
+    di_calls = [c for c in di_calls if c.type not in event_types]
+    return java_class, _deduplicate(new_calls + static_calls + di_calls + event_calls)
 
 
 def analyze_external_calls(file_path: Path, src_root: Optional[Path] = None, method_filter: str = None):
@@ -876,11 +1113,17 @@ def analyze_external_calls(file_path: Path, src_root: Optional[Path] = None, met
     seen_call_keys: set[tuple] = set()
     files_analyzed = []
     entry_class = None
+    event_listeners: list = []
 
     for dep_file, dep_class, dep_depth in chain_files:
         java_class, calls = _analyze_single_file(dep_file, src_root)
         if dep_depth == 0 and entry_class is None:
             entry_class = java_class
+
+        for lst in _find_event_listeners(java_class.source_code or ""):
+            lst["class"] = java_class.name
+            lst["file"] = str(dep_file)
+            event_listeners.append(lst)
 
         files_analyzed.append({
             "class": java_class.name,
@@ -901,6 +1144,8 @@ def analyze_external_calls(file_path: Path, src_root: Optional[Path] = None, met
     # 3. Deep inspection: trace each external call to verify HTTP usage
     if src_root:
         for call in all_calls:
+            if call.pattern == "event_publish":
+                continue  # HTTP가 아니므로 URL 추적 대상이 아니다
             inspection = _deep_inspect_class(call.fqn, call.type, src_root)
             call.deep_inspection = inspection
 
@@ -955,13 +1200,47 @@ def analyze_external_calls(file_path: Path, src_root: Optional[Path] = None, met
     if method_filter:
         all_calls = [c for c in all_calls if c.location.get("method") == method_filter]
 
+    # 3.5. 이벤트 발행이 있으면 프로젝트 전역에서 컨슈머(리스너)를 찾아 검증 지점을 알려준다.
+    #      리스너는 보통 DI 체인 밖의 별도 @Component이므로 체인 스캔만으로는 놓친다.
+    event_calls = [c for c in all_calls if c.pattern == "event_publish"]
+    if event_calls and src_root:
+        for jf in Path(src_root).rglob("*.java"):
+            try:
+                src_text = jf.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "Listener" not in src_text:
+                continue
+            for lst in _find_event_listeners(src_text):
+                lst["class"] = jf.stem
+                lst["file"] = str(jf)
+                event_listeners.append(lst)
+
+    seen_listeners = set()
+    unique_listeners = []
+    for lst in event_listeners:
+        key = (lst.get("class"), lst.get("annotation"), tuple(lst.get("topics", [])))
+        if key in seen_listeners:
+            continue
+        seen_listeners.add(key)
+        unique_listeners.append(lst)
+
     result = {
         "class": entry_class.name if entry_class else file_path.stem,
         "package": entry_class.package if entry_class else "",
         "files_analyzed": files_analyzed,
         "max_depth_traversed": max((f["depth"] for f in files_analyzed), default=0),
         "external_calls": [asdict(c) for c in all_calls],
+        "event_publishes": [asdict(c) for c in event_calls],
+        "event_listeners": unique_listeners,
     }
+    if event_calls:
+        result["event_verification_required"] = True
+        result["event_note"] = (
+            "이벤트/메시지 발행이 탐지되었습니다. 이는 API의 관측 가능한 부수효과이므로 "
+            "generate-tests의 '이벤트 발행 검증' 규칙에 따라 컨슈머로 페이로드를 단언하는 "
+            "케이스를 반드시 생성하세요. 커버리지가 100%여도 페이로드 단언이 없으면 회귀를 잡지 못합니다."
+        )
     if method_filter:
         result["method_filter"] = method_filter
 

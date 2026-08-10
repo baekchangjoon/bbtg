@@ -2,7 +2,8 @@
 name: find-external-calls
 description: >
   Java Controller 파일과 그 DI 의존성 체인(Service → SubService → ...)을 재귀 탐색하여
-  non-DI 외부 연동 호출(new 인스턴스, static 호출, 직접 HTTP 클라이언트)을 전부 수집합니다.
+  non-DI 외부 연동 호출(new 인스턴스, static 호출, 직접 HTTP 클라이언트)과
+  이벤트/메시지 발행(Kafka, ApplicationEventPublisher, RabbitMQ, JMS)을 전부 수집합니다.
   각 외부 호출에 대해 deep inspection으로 HTTP 사용 여부, URL 프로퍼티, bypass 패턴까지 추적합니다.
   --include-di-analysis 옵션으로 DI 기반 의존성 분석(analyze-mock-targets 기능)도 통합 수행합니다.
 ---
@@ -84,6 +85,40 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/find-external-calls/cli.py --file <Java 파
 - `http_client`: HTTP 클라이언트 클래스 직접 생성 (`HttpURLConnection`, `OkHttpClient` 등)
 - `di_component`: DI로 주입받은 외부 컴포넌트 (`*Client`/`*Adapter`/`RestTemplate` 등) —
   내부에서 RestTemplate/WebClient/HttpClient 호출 여부를 deep inspection으로 확인
+- `event_publish`: 이벤트/메시지 **발행** (Kafka·AMQP·JMS·Spring ApplicationEvent) — HTTP가
+  아니므로 WireMock 대상이 아니다. 아래 "이벤트 발행" 절 참조
+
+### 이벤트 발행 (`event_publish`) — HTTP가 아닌 최대 부수효과
+
+`KafkaTemplate`, `ApplicationEventPublisher`, `RabbitTemplate`, `JmsTemplate`, `StreamBridge`,
+`SqsTemplate`, 그리고 `*EventPublisher`/`*Producer`/`*Emitter` 계열 래퍼에 대한 발행 호출
+(`send`, `publish`, `publishEvent`, `convertAndSend`, `emit` …)을 수집한다.
+
+POST 요청의 **가장 큰 관측 가능한 부수효과**가 이벤트 발행인 API가 흔하다. 이 연동을 놓치면
+"이벤트 패키지 LINE 커버리지 100% / 단언 0건"인 무의미한 테스트가 만들어진다.
+
+출력 필드:
+
+| 필드 | 의미 |
+|------|------|
+| `integration_kind` | `event` (HTTP 연동은 `http`) |
+| `event_channel` | 토픽/목적지 또는 이벤트 클래스명 (예: `diary.created`, `DiaryIndexedEvent`) |
+| `event_channel_source` | `literal` \| `constant` \| `property`(=`@Value` 키) \| `event_class` \| `unknown` |
+| `event_payload_type` | 발행 페이로드 타입 (제네릭 인자 또는 `new Xxx(...)`에서 추출) |
+| `event_verification` | 블랙박스 테스트에서 검증하는 방법 |
+| `wiremock_applicable` | 항상 `false` (HTTP 아님) |
+
+최상위 출력에 함께 나오는 항목:
+
+- `event_publishes`: `event_publish` 호출만 모은 목록
+- `event_listeners`: 프로젝트 전역에서 찾은 컨슈머(`@KafkaListener`, `@TransactionalEventListener`,
+  `@EventListener`, `@RabbitListener`, `@JmsListener` …) — **페이로드를 단언할 지점**
+- `event_verification_required: true` + `event_note` — 발행이 하나라도 있으면 설정됨
+
+**검증 규칙 (generate-tests와 동일)**: 브로커 발행은 테스트 전용 컨슈머로 구독하여 **페이로드
+필드를 단언**한다. in-process `ApplicationEvent`는 out-of-process에서 직접 관측할 수 없으므로,
+리스너가 만들어내는 관측 가능한 결과(DB row, 외부 호출, 하위 메시지)를 단언한다.
+"발행됐다"만 확인하고 페이로드를 단언하지 않으면 회귀를 잡지 못한다.
 
 ### URL 출처 판정 (`url_source`)
 

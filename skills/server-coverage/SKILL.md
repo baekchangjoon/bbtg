@@ -43,8 +43,40 @@ app:
 
 ### 로컬 프로세스 모드 (fallback)
 
-`--start-cmd`로 서버 기동 커맨드를 지정합니다. 스킬이 `JAVA_OPTS`와 `JAVA_TOOL_OPTIONS` 환경변수에
+`--start-cmd`로 서버 기동 커맨드를 지정합니다. 스킬이 `JAVA_TOOL_OPTIONS` 환경변수에
 JaCoCo agent를 자동 설정합니다.
+
+### JAVA_TOOL_OPTIONS는 덮어쓰지 않고 append한다
+
+스킬은 호스트/compose에 이미 설정된 `JAVA_TOOL_OPTIONS`를 **보존한 채** JaCoCo agent를 뒤에
+덧붙인다. 통째로 치환하면 compose가 심어둔 다른 javaagent(예: OpenTelemetry)가 사라져
+trace/baggage 전파가 끊기고, 그 결과 WireMock 라우팅이 404가 되는 식으로 **원인 파악이 어려운
+실패**가 난다. 이미 jacoco `-javaagent`가 들어 있으면 그 항목만 제거해 중복 로드를 막는다.
+
+### 전제 조건: JaCoCo agent/CLI JAR 준비
+
+스킬은 JAR을 **네트워크에서 내려받지 않는다**. Maven 로컬 저장소(`~/.m2/repository`) 또는
+Gradle 캐시(`~/.gradle/caches/modules-2/files-2.1`)에 이미 있는
+`org.jacoco.agent`(`-runtime.jar`)와 `org.jacoco.cli`(`-nodeps.jar`)를 찾아 쓰고,
+**둘 다 존재하는 가장 높은 공통 버전**을 사용한다(버전 불일치 방지). 없으면 실행 전에 아래로
+캐시에 내려받아 둔다.
+
+```bash
+# 1) 원하는 버전 확인 후 (예: 0.8.12) Maven으로 두 JAR을 로컬 저장소에 받는다
+mvn -q org.apache.maven.plugins:maven-dependency-plugin:3.6.1:get \
+    -Dartifact=org.jacoco:org.jacoco.agent:0.8.12:jar:runtime
+mvn -q org.apache.maven.plugins:maven-dependency-plugin:3.6.1:get \
+    -Dartifact=org.jacoco:org.jacoco.cli:0.8.12:jar:nodeps
+
+# 2) 확인 — 두 JAR이 같은 버전으로 존재해야 한다
+ls ~/.m2/repository/org/jacoco/org.jacoco.agent/0.8.12/
+ls ~/.m2/repository/org/jacoco/org.jacoco.cli/0.8.12/
+```
+
+Gradle만 쓰는 프로젝트라면 `build.gradle`에 `id 'jacoco'` 플러그인을 추가하고 `./gradlew test`를
+한 번 실행하면 agent JAR이 캐시에 생기지만, **리포트 생성용 `org.jacoco.cli`는 그 경로로 받아지지
+않는다.** CLI JAR은 위 `mvn dependency:get`으로 별도 확보해야 한다 (미확보 시 리포트 단계에서
+"JaCoCo CLI JAR을 찾을 수 없음"으로 중단된다).
 
 ### 서버 종료 방식
 
@@ -54,8 +86,13 @@ JaCoCo agent를 자동 설정합니다.
 ### 빌드 시스템 자동 감지
 
 테스트 실행 시 Maven/Gradle을 자동 감지합니다:
-- `build.gradle` 존재 → `./gradlew test --tests <TestClass>`
+- `build.gradle` 존재 → `./gradlew test <재실행 플래그> --tests <TestClass>`
 - 그 외 → `mvn test -Dtest=<TestClass>`
+
+**Gradle 재실행 플래그는 버전에 따라 분기한다.** `--rerun`은 Gradle 7.6~8.x의 태스크 옵션이며,
+Gradle 9.x에서는 제거되어 `Unknown command-line option '--rerun'`으로 즉시 실패한다. 스킬은
+`gradle/wrapper/gradle-wrapper.properties`(없으면 `gradlew --version`)에서 버전을 읽어
+7.6~8.x면 `--rerun`, 그 외(9.x·7.5 이하·버전 불명)면 `--rerun-tasks`를 사용한다.
 
 리포트 생성 시 클래스 경로도 자동 감지:
 - Gradle → `build/classes/java/main`, 리포트 → `build/reports/server-coverage/`

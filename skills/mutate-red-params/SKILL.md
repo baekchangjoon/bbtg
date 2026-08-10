@@ -15,6 +15,22 @@ metadata:
 
 RED로 분류된 API 파라미터에 대해 체계적인 Invalid Input(Validation Test Case) 변조 테스트를 생성합니다.
 
+## ⚠️ 프로젝트 계약은 하드코딩하지 않는다 (필독)
+
+인증 헤더와 응답 엔벨로프(성공/실패 필드, 에러코드 필드, 실패 상태코드)는 **프로젝트마다 다르다**.
+이 스킬은 그 값을 절대 추측하지 않으며, **실측으로 주입된 값만** 코드로 생성한다.
+
+| 항목 | 주입 경로 | 미주입 시 동작 |
+|------|-----------|---------------|
+| 인증 헤더 | `inspect-auth` 산출물의 `required_headers` (`--auth-artifact`, 또는 `.bbtg/artifacts/inspect-auth`에서 자동 탐색) | `.header(...)`를 **생성하지 않고** "실측 후 확정" TODO 주석 |
+| 실패 상태코드 | `--error-status` | `.statusCode(...)` 생략 + TODO |
+| 실패 엔벨로프 | `--envelope-field` + `--failure-value` | `.body(...)` 생략 + TODO |
+| 에러코드 필드 | `--code-field` | 에러코드 단언 생략 (정적 분석 추정값은 주석으로만) |
+| `resetWireMock();` | `--wiremock-reset` | 삽입하지 않음 |
+
+필수 헤더가 **없는 것이 확인된** API는 `--no-auth-headers`를 명시하라 (TODO 주석까지 생략된다).
+생성된 artifact 상단의 `## 적용된 실측 계약` 섹션에서 무엇이 확인되고 무엇이 미확인인지 확인할 수 있다.
+
 ## 변조 룰
 
 ### 파라미터 레벨
@@ -93,6 +109,15 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/mutate-red-params/cli.py \
 | `--http-method` | ❌ | HTTP 메서드 (기본: POST) |
 | `--content-type` | ❌ | URLENC \| JSON \| MULTIPART (기본: URLENC) |
 | `--output` | ❌ | artifact 출력 디렉토리 (기본: .bbtg/artifacts/invalid-input-plan) |
+| `--auth-artifact` | ❌ | inspect-auth 산출물 JSON (required_headers 주입). 생략 시 자동 탐색 |
+| `--no-auth-headers` | ❌ | 필수 헤더가 없음을 명시 (헤더·TODO 모두 생략) |
+| `--response-contract` | ❌ | 실측 응답 계약 JSON `{error_status, envelope_field, failure_value, code_field}` |
+| `--error-status` | ❌ | 검증 실패 시 실측 HTTP 상태코드 |
+| `--envelope-field` / `--failure-value` | ❌ | 실패 판정 응답 필드명 / 그 실패 값 |
+| `--code-field` | ❌ | 에러코드 응답 필드명 |
+| `--wiremock-reset` | ❌ | 스니펫 서두에 `resetWireMock();` 삽입 |
+
+> `--api-path`는 RED 파라미터가 0건이어도 API 레벨 변조 6건과 Markdown artifact를 생성한다.
 
 ## Output
 

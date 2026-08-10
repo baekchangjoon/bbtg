@@ -86,7 +86,100 @@ def validate_java_file(java_path, internal_pattern=None):
             if pattern.match(line):
                 violations.append(f"내부 클래스 import 금지: {line}")
 
+    # 3. 항상 참인 단언 검사 (S13)
+    violations.extend(_find_always_true_assertions(java_code))
+
     return len(violations) == 0, violations
+
+
+# ---------------------------------------------------------------------------
+# 테스트 유의미성 정적 검증 (S12/S13)
+# ---------------------------------------------------------------------------
+
+# 구조적으로 절대 실패할 수 없는 단언 패턴
+_ALWAYS_TRUE_ASSERTIONS = [
+    (re.compile(r'assertFalse\s*\(\s*\w*\.?next\s*\(\s*\)\s*\)'),
+     "항상 참인 단언: PK/단건 조회 후 assertFalse(rs.next())는 구조적으로 항상 성립합니다. "
+     "assertTrue(rs.next()) 후 각 컬럼 값을 assertEquals로 검증하세요"),
+    (re.compile(r'assert(?:True|That)\s*\([^;]*\.size\s*\(\s*\)\s*>=\s*0'),
+     "항상 참인 단언: size() >= 0 은 언제나 참입니다. 정확한 건수를 assertEquals로 검증하세요"),
+    (re.compile(r'assertTrue\s*\(\s*true\s*\)|assertNotNull\s*\(\s*"[^"]*"\s*\)'),
+     "항상 참인 단언: 리터럴에 대한 단언은 아무것도 검증하지 않습니다"),
+]
+
+
+def _find_always_true_assertions(java_code: str) -> list:
+    found = []
+    for pattern, message in _ALWAYS_TRUE_ASSERTIONS:
+        if pattern.search(java_code):
+            found.append(message)
+    return found
+
+
+def _strip_sql_comments(sql: str) -> str:
+    sql = re.sub(r'--[^\n]*', '', sql)
+    return re.sub(r'/\*.*?\*/', '', sql, flags=re.DOTALL)
+
+
+def validate_sql_scope(sql_dir):
+    """teardown/setup SQL의 스코프·내용을 검증한다 (S12/S13).
+
+    - teardown: 이 테스트가 만든 키(`${PLACEHOLDER}`)로만 한정되어야 한다.
+      WHERE 없는 DELETE/UPDATE, TRUNCATE, 플레이스홀더 없는 OR 조건은 위반.
+    - setup: 최소 1건의 INSERT가 있어야 한다 (DELETE만 있으면 시드 0건).
+    """
+    issues = []
+    if not sql_dir or not os.path.isdir(sql_dir):
+        return issues
+
+    for fname in sorted(os.listdir(sql_dir)):
+        if not fname.endswith(".sql"):
+            continue
+        fpath = os.path.join(sql_dir, fname)
+        try:
+            with open(fpath, "r", encoding="utf-8") as f:
+                raw = f.read()
+        except OSError as e:
+            issues.append(f"{fname}: 읽기 실패 — {e}")
+            continue
+
+        body = _strip_sql_comments(raw)
+        lower = body.lower()
+        is_teardown = "teardown" in fname.lower()
+        is_setup = "setup" in fname.lower()
+
+        if is_teardown or is_setup:
+            if re.search(r'\btruncate\s+table\b|\btruncate\b', lower):
+                issues.append(f"{fname}: TRUNCATE 금지 — 이 테스트가 만든 키만 삭제하세요 (스코프 격리)")
+
+            for stmt in body.split(";"):
+                s = stmt.strip()
+                if not s:
+                    continue
+                sl = s.lower()
+                if sl.startswith("delete") or sl.startswith("update"):
+                    if " where " not in sl.replace("\n", " "):
+                        issues.append(
+                            f"{fname}: WHERE 없는 {sl.split()[0].upper()} 금지 — "
+                            f"테이블 전체가 삭제/변경됩니다: {' '.join(s.split())[:80]}")
+                        continue
+                    where_clause = re.split(r'\bwhere\b', s, flags=re.IGNORECASE)[-1]
+                    if re.search(r'\bor\b', where_clause, re.IGNORECASE):
+                        # OR로 묶인 각 항이 이 테스트의 플레이스홀더를 쓰는지 확인
+                        terms = re.split(r'\bor\b', where_clause, flags=re.IGNORECASE)
+                        unscoped = [t.strip() for t in terms if "${" not in t]
+                        if unscoped:
+                            issues.append(
+                                f"{fname}: 과대범위 삭제 조건 — OR 항 `{unscoped[0][:60]}`이(가) "
+                                f"이 테스트의 ${{PLACEHOLDER}} 키로 한정되지 않았습니다. "
+                                f"도메인 값 전역 삭제는 병렬/공유 DB에서 다른 테스트 데이터를 파괴합니다")
+
+        if is_setup and "insert" not in lower:
+            issues.append(
+                f"{fname}: setup SQL에 INSERT가 없습니다 — 시드 데이터가 0건이면 "
+                f"조회 단언이 공허해집니다 (대조군 데이터를 실제로 심으세요)")
+
+    return issues
 
 
 def validate_wiremock_files(wiremock_dir):
@@ -192,9 +285,10 @@ def main():
             all_issues.extend(wm_issues)
             exit_code = 1
 
-    # SQL 검증
+    # SQL 검증 (존재 여부 + 스코프/내용)
     if args.sql_dir:
         sql_issues = validate_sql_files(args.sql_dir)
+        sql_issues.extend(validate_sql_scope(args.sql_dir))
         if sql_issues:
             all_issues.extend(sql_issues)
             exit_code = 1

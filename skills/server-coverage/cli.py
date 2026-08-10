@@ -233,15 +233,14 @@ def start_server(start_cmd: str, server_dir: Path, jacoco_agent: Path,
     # agent가 중복 로드되어 "duplicate class definition" 에러가 발생할 수 있음).
     env = os.environ.copy()
 
-    # 기존 환경변수에서 jacoco agent 옵션 제거 (중복 방지)
-    for var in ("JAVA_OPTS", "JAVA_TOOL_OPTIONS", "CATALINA_OPTS"):
+    # 기존 환경변수에서 jacoco agent 옵션만 제거 (중복 방지) — 나머지 옵션은 보존
+    for var in ("JAVA_OPTS", "CATALINA_OPTS"):
         val = env.get(var, "")
         if "javaagent" in val and "jacoco" in val.lower():
-            env[var] = re.sub(r'-javaagent:\S*jacoco\S*', '', val).strip()
+            env[var] = _strip_jacoco_agent(val)
 
-    # JAVA_TOOL_OPTIONS에만 JaCoCo agent 설정
-    existing_tool_opts = env.get("JAVA_TOOL_OPTIONS", "")
-    env["JAVA_TOOL_OPTIONS"] = f"{existing_tool_opts} {jacoco_jvm_arg}".strip()
+    # JAVA_TOOL_OPTIONS에만 JaCoCo agent 설정 (기존 값 보존 + append)
+    env["JAVA_TOOL_OPTIONS"] = merge_java_tool_options(env, jacoco_jvm_arg)
 
     print(f"  서버 기동: {start_cmd}")
     print(f"  JaCoCo agent: {jacoco_jvm_arg}")
@@ -306,6 +305,76 @@ def stop_server(server_dir: Path, proc: subprocess.Popen = None, max_wait: int =
     return False
 
 
+def _strip_jacoco_agent(opts: str) -> str:
+    """기존 JVM 옵션 문자열에서 jacoco -javaagent 항목만 제거 (중복 로드 방지)."""
+    if not opts:
+        return ""
+    cleaned = re.sub(r'-javaagent:\S*jacoco\S*', '', opts)
+    return re.sub(r'\s+', ' ', cleaned).strip()
+
+
+def merge_java_tool_options(env: dict, jacoco_jvm_arg: str) -> str:
+    """호스트/compose의 기존 JAVA_TOOL_OPTIONS를 **보존한 채** JaCoCo agent를 덧붙인다.
+
+    S2: 이 값을 통째로 덮어쓰면 compose가 심어둔 OTEL javaagent 등이 소실되어
+    baggage 전파가 끊기고(→ WireMock 404) 원인 파악이 어려운 실패가 난다.
+    기존 jacoco agent 지정이 이미 있으면 그것만 제거해 중복 -javaagent를 막는다.
+    """
+    existing = _strip_jacoco_agent(env.get("JAVA_TOOL_OPTIONS", ""))
+    if not jacoco_jvm_arg:
+        return existing
+    if existing:
+        return f"{existing} {jacoco_jvm_arg}"
+    return jacoco_jvm_arg
+
+
+def _gradle_version(project_dir: Path) -> str:
+    """gradle-wrapper.properties에서 Gradle 버전을 읽는다 (없으면 "")."""
+    props = project_dir / "gradle" / "wrapper" / "gradle-wrapper.properties"
+    if props.exists():
+        try:
+            m = re.search(r'gradle-([0-9]+(?:\.[0-9]+)*)-(?:bin|all)\.zip',
+                          props.read_text(encoding="utf-8", errors="ignore"))
+            if m:
+                return m.group(1)
+        except OSError:
+            pass
+    wrapper = "./gradlew" if (project_dir / "gradlew").exists() else "gradle"
+    try:
+        result = subprocess.run([wrapper, "--version"], cwd=str(project_dir),
+                                capture_output=True, text=True, timeout=120)
+        m = re.search(r'Gradle\s+([0-9]+(?:\.[0-9]+)*)', result.stdout)
+        if m:
+            return m.group(1)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def gradle_rerun_flag(project_dir: Path) -> str:
+    """Gradle 버전에 맞는 '테스트 강제 재실행' 플래그를 반환.
+
+    S3: `--rerun`은 Gradle 7.6~8.x의 태스크 옵션이다. Gradle 9.x에서는 제거되어
+    `Unknown command-line option '--rerun'`으로 실패하고, 7.6 미만에도 없다.
+    두 경우 모두 태스크 전체를 다시 돌리는 `--rerun-tasks`로 대체한다.
+    """
+    version = _gradle_version(project_dir)
+    if not version:
+        # 버전을 알 수 없으면 모든 버전에서 유효한 --rerun-tasks 사용 (보수적 선택)
+        return "--rerun-tasks"
+    try:
+        parts = [int(x) for x in version.split(".")[:2]]
+    except ValueError:
+        return "--rerun-tasks"
+    major = parts[0]
+    minor = parts[1] if len(parts) > 1 else 0
+    if major == 7 and minor >= 6:
+        return "--rerun"
+    if major == 8:
+        return "--rerun"
+    return "--rerun-tasks"
+
+
 def _compose_cmd(compose_file: str, project_name: str = "") -> list:
     """docker compose 기본 커맨드 구성 (-p 프로젝트 이름 지원)."""
     cmd = ["docker", "compose"]
@@ -340,7 +409,8 @@ def docker_compose_start(compose_file: str, project_dir: Path, server_dir: Path,
     )
 
     env = os.environ.copy()
-    env["JAVA_TOOL_OPTIONS"] = jacoco_jvm_arg
+    # S2: compose가 심어둔 기존 JAVA_TOOL_OPTIONS(예: OTEL javaagent)를 보존한 채 append
+    env["JAVA_TOOL_OPTIONS"] = merge_java_tool_options(env, jacoco_jvm_arg)
 
     # volume 경로는 compose 파일 위치 기준 (docker/jacoco-output, docker/jacoco-agent)
     compose_dir = _compose_dir(compose_file, project_dir)
@@ -416,7 +486,8 @@ def docker_compose_restart_app(compose_file: str, project_dir: Path, server_dir:
         f",includes={includes}"
     )
     env = os.environ.copy()
-    env["JAVA_TOOL_OPTIONS"] = jacoco_jvm_arg
+    # S2: compose가 심어둔 기존 JAVA_TOOL_OPTIONS(예: OTEL javaagent)를 보존한 채 append
+    env["JAVA_TOOL_OPTIONS"] = merge_java_tool_options(env, jacoco_jvm_arg)
     subprocess.run(
         _compose_cmd(compose_file, project_name) + ["up", "-d", "--build", app_service],
         cwd=str(project_dir), env=env, check=True,
@@ -442,7 +513,9 @@ def run_tests(project_dir: Path, test_classes: str, server_url: str,
 
     if build == "gradle":
         wrapper = "./gradlew" if (project_dir / "gradlew").exists() else "gradle"
-        cmd = [wrapper, "test", "--rerun"]
+        # S3: --rerun은 Gradle 7.6~8.x 전용. 9.x/7.5 이하에서는 --rerun-tasks를 쓴다.
+        rerun_flag = gradle_rerun_flag(project_dir)
+        cmd = [wrapper, "test", rerun_flag]
         for cls in test_classes.split(","):
             cmd.extend(["--tests", cls.strip()])
         cmd.extend(sys_props)

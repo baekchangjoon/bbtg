@@ -97,12 +97,35 @@ def _parse_dependency_tree(artifact_path: str) -> dict:
     interceptor_repositories = []
     tables = set()
 
+    # dependency-map은 DAO를 [Mapper]/[Repository]/[Dao] 라벨로 표기한다. 다만 DAO가
+    # 컨트롤러/서비스에 **직접 주입**된 경우 트리에는 [DI]/[Call] 라벨로 찍힐 수 있다.
+    # 두 스킬의 계약을 맞추기 위해(S1) 라벨과 클래스명 접미사를 모두 인식한다.
+    # (인식 실패 시 JPA 프로젝트에서 DAO 0건 → exit 1로 파이프라인이 중단됐음)
+    #
     # Extract [Mapper] lines: └── [Mapper] B2CMapper.getCheckCoupon
-    mapper_pattern = re.compile(r'\[Mapper\]\s+(\w+)\.(\w+)')
+    mapper_patterns = [
+        re.compile(r'\[Mapper\]\s+(\w+)\.(\w+)'),
+        re.compile(r'\[(?:DI|Call)\]\s+(\w*Mapper)\.(\w+)'),
+    ]
     # Extract [Repository] lines: └── [Repository] UserRepository.findByUserId
-    repo_pattern = re.compile(r'\[Repository\]\s+(\w+)\.(\w+)')
+    repo_patterns = [
+        re.compile(r'\[(?:Repository|Dao|DAO)\]\s+(\w+)\.(\w+)'),
+        re.compile(r'\[(?:DI|Call)\]\s+(\w*(?:Repository|Dao|DAO))\.(\w+)'),
+    ]
     # Extract [Table] lines: └── [Table] COUPON_LEDGER (col1, col2, ...)
     table_pattern = re.compile(r'\[Table\]\s+([A-Z][A-Z0-9_]*)')
+
+    def _collect(patterns, section):
+        found = []
+        seen = set()
+        for pat in patterns:
+            for m in pat.finditer(section):
+                key = (m.group(1), m.group(2))
+                if key in seen:
+                    continue
+                seen.add(key)
+                found.append({"class": m.group(1), "method": m.group(2)})
+        return found
 
     # Split into sections
     interceptor_section = ""
@@ -119,20 +142,29 @@ def _parse_dependency_tree(artifact_path: str) -> dict:
         dependency_section = dep_match.group(0)
 
     # Parse dependency tree section
-    for m in mapper_pattern.finditer(dependency_section):
-        mappers.append({"class": m.group(1), "method": m.group(2)})
-    for m in repo_pattern.finditer(dependency_section):
-        repositories.append({"class": m.group(1), "method": m.group(2)})
+    mappers = _collect(mapper_patterns, dependency_section)
+    repositories = _collect(repo_patterns, dependency_section)
     for m in table_pattern.finditer(dependency_section):
         tables.add(m.group(1))
 
     # Parse interceptor section
-    for m in mapper_pattern.finditer(interceptor_section):
-        interceptor_mappers.append({"class": m.group(1), "method": m.group(2)})
-    for m in repo_pattern.finditer(interceptor_section):
-        interceptor_repositories.append({"class": m.group(1), "method": m.group(2)})
+    interceptor_mappers = _collect(mapper_patterns, interceptor_section)
+    interceptor_repositories = _collect(repo_patterns, interceptor_section)
     for m in table_pattern.finditer(interceptor_section):
         tables.add(m.group(1))
+
+    # 라벨 오분류 보정: [Mapper] 라벨이지만 클래스명이 Repository/Dao인 경우 (반대도 동일)
+    def _rebalance(mapper_list, repo_list):
+        moved_to_repo = [x for x in mapper_list
+                         if x["class"].endswith(("Repository", "Dao", "DAO"))]
+        moved_to_mapper = [x for x in repo_list if x["class"].endswith("Mapper")]
+        mapper_list = [x for x in mapper_list if x not in moved_to_repo] + moved_to_mapper
+        repo_list = [x for x in repo_list if x not in moved_to_mapper] + moved_to_repo
+        return mapper_list, repo_list
+
+    mappers, repositories = _rebalance(mappers, repositories)
+    interceptor_mappers, interceptor_repositories = _rebalance(
+        interceptor_mappers, interceptor_repositories)
 
     return {
         "mappers": mappers,
@@ -367,14 +399,23 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
         else:
             print(f"  [WARN] Entity not found for Repository: {cls}", file=sys.stderr)
 
+    # DAO가 0건이라고 해서 exit 1로 파이프라인을 끊지 않는다 (S1).
+    # 라벨 계약 불일치·DAO 미사용 API 모두 정상적인 "분석 결과 없음"이므로,
+    # 경고와 함께 유효한 JSON을 반환하고 종료 코드는 실제 실행 오류일 때만 1로 둔다.
+    warnings = []
     if not unique_xmls and not entity_analyses:
-        print("[derive-test-data] No Mapper XMLs or JPA Entities found", file=sys.stderr)
-        sys.exit(1)
+        msg = ("No Mapper XMLs or JPA Entities resolved from the dependency-map artifact. "
+               "DAO를 쓰지 않는 API이거나, dependency-map 산출물에 DAO 라인이 없습니다 "
+               f"(parsed mappers={len(dep_info['mappers'])}, "
+               f"repositories={len(dep_info['repositories'])}).")
+        print(f"[derive-test-data] WARNING: {msg}", file=sys.stderr)
+        warnings.append(msg)
 
     # Combined output
     output = {
         "controller": controller_name,
         "dependency_tree_artifact": artifact_path,
+        "warnings": warnings,
         "tables_involved": dep_info["tables"],
         "mapper_analyses": all_outputs,
         "entity_analyses": entity_analyses,

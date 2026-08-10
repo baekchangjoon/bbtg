@@ -273,6 +273,317 @@ def build_required_test_cases(params: list, scenarios: dict) -> list:
     return test_cases
 
 
+# ---------------------------------------------------------------------------
+# S5: DTO Bean Validation 제약 → Invalid Input 케이스
+#
+# @NotNull/@NotBlank/@Size/@Min 등은 컨트롤러 진입 시점에 거부되는 **관측 가능한 계약**이다.
+# 정적 taint 분석(collect-key-params)은 이 제약을 보지 못하므로 별도로 수집한다.
+# ---------------------------------------------------------------------------
+
+_JDK_TYPES = {
+    "String", "Integer", "Long", "Short", "Byte", "Double", "Float", "Boolean",
+    "Character", "Object", "BigDecimal", "BigInteger", "Number",
+    "int", "long", "short", "byte", "double", "float", "boolean", "char", "void",
+    "List", "Map", "Set", "Collection", "Optional", "Date", "LocalDate",
+    "LocalDateTime", "Instant", "UUID", "MultipartFile", "HttpServletRequest",
+    "HttpServletResponse", "Model", "ModelMap", "BindingResult", "Principal",
+}
+
+# 어노테이션 → (변조 설명, 변조값 표현, 접미사)
+_CONSTRAINT_RULES = {
+    "NotNull": [("필드 자체를 생략(null)", "null", "null")],
+    "NotEmpty": [("빈 값 전송", '""', "empty")],
+    "NotBlank": [("공백만 전송", '"   "', "blank")],
+    "Email": [("이메일 형식 위반", '"not-an-email"', "badEmail")],
+    "Positive": [("0 또는 음수 전송", "0", "nonPositive")],
+    "PositiveOrZero": [("음수 전송", "-1", "negative")],
+    "Negative": [("0 또는 양수 전송", "0", "nonNegative")],
+    "NegativeOrZero": [("양수 전송", "1", "positive")],
+    "AssertTrue": [("false 전송", "false", "false")],
+    "AssertFalse": [("true 전송", "true", "true")],
+    "Past": [("미래 날짜 전송", "(오늘+1일)", "future")],
+    "PastOrPresent": [("미래 날짜 전송", "(오늘+1일)", "future")],
+    "Future": [("과거 날짜 전송", "(오늘-1일)", "past")],
+    "FutureOrPresent": [("과거 날짜 전송", "(오늘-1일)", "past")],
+}
+
+_CONSTRAINT_ANNOTATIONS = set(_CONSTRAINT_RULES) | {
+    "Size", "Min", "Max", "DecimalMin", "DecimalMax", "Pattern", "Digits", "Length",
+}
+
+
+def _annotation_attr(args: str, key: str) -> str:
+    """어노테이션 인자 문자열에서 key=value 추출. key가 없고 값이 하나면 그 값."""
+    if not args:
+        return ""
+    m = re.search(rf'\b{key}\s*=\s*"([^"]*)"', args)
+    if m:
+        return m.group(1)
+    m = re.search(rf'\b{key}\s*=\s*([^,)\s]+)', args)
+    if m:
+        return m.group(1).strip()
+    if "=" not in args:
+        return args.strip().strip('"')
+    return ""
+
+
+def _find_project_root(start_path: str) -> Path:
+    p = Path(start_path).resolve()
+    if p.is_file():
+        p = p.parent
+    while p != p.parent:
+        if (p / "pom.xml").exists() or (p / "build.gradle").exists() \
+                or (p / "build.gradle.kts").exists():
+            return p
+        p = p.parent
+    return Path(start_path).resolve().parent
+
+
+def _find_class_file(class_name: str, src_root: Path) -> Path:
+    if not src_root.exists():
+        return None
+    for f in src_root.rglob(f"{class_name}.java"):
+        return f
+    return None
+
+
+def _parse_validation_constraints(java_file: Path) -> list:
+    """DTO 소스에서 필드별 Bean Validation 제약을 추출.
+
+    Returns: [{"field","type","annotation","args","nested_type"}]
+    """
+    try:
+        source = java_file.read_text(encoding="utf-8")
+    except OSError:
+        return []
+
+    constraints = []
+    pending = []  # [(annotation, args)]
+    nested_marked = False
+    for raw in source.split("\n"):
+        line = raw.strip()
+        if not line or line.startswith("//") or line.startswith("*"):
+            continue
+
+        for m in re.finditer(r'@(\w+)\s*(\(([^)]*)\))?', line):
+            ann, args = m.group(1), (m.group(3) or "")
+            if ann == "Valid":
+                nested_marked = True
+            elif ann in _CONSTRAINT_ANNOTATIONS:
+                pending.append((ann, args))
+
+        # 필드 선언: private String phone; / private List<Item> items;
+        fm = re.search(r'\b(?:private|protected|public)\s+((?:\w+\.)*\w+(?:<[^>]*>)?(?:\[\])?)\s+(\w+)\s*[;=]',
+                       line)
+        if fm:
+            field_type, field_name = fm.group(1), fm.group(2)
+            base_type = field_type.split("<")[0].replace("[]", "")
+            inner = re.search(r'<\s*([\w.]+)\s*>', field_type)
+            nested_type = ""
+            if nested_marked:
+                nested_type = (inner.group(1).split(".")[-1] if inner
+                               else base_type.split(".")[-1])
+            for ann, args in pending:
+                constraints.append({
+                    "field": field_name,
+                    "type": field_type,
+                    "annotation": ann,
+                    "args": args,
+                })
+            if nested_type and nested_type not in _JDK_TYPES:
+                constraints.append({
+                    "field": field_name,
+                    "type": field_type,
+                    "annotation": "Valid",
+                    "args": "",
+                    "nested_type": nested_type,
+                })
+            pending = []
+            nested_marked = False
+        elif re.match(r'.*\b\w+\s+\w+\s*\(', line) and pending:
+            # getter/메서드 선언을 만나면 보류 중인 어노테이션은 버린다
+            pending = []
+            nested_marked = False
+
+    return constraints
+
+
+def _constraint_cases(c: dict) -> list:
+    """제약 1건 → (rule 표기, 변조 설명, 변조값, id 접미사) 목록.
+
+    한 케이스에는 위반을 정확히 하나만 주입한다 (단축평가로 첫 조건만 검증되는 문제 방지).
+    """
+    ann, args = c["annotation"], c["args"]
+    rule = f"@{ann}" + (f"({args})" if args else "")
+    out = []
+
+    if ann in _CONSTRAINT_RULES:
+        for desc, value, suffix in _CONSTRAINT_RULES[ann]:
+            out.append((rule, desc, value, suffix))
+        return out
+
+    if ann in ("Size", "Length"):
+        min_v, max_v = _annotation_attr(args, "min"), _annotation_attr(args, "max")
+        if max_v and max_v.isdigit():
+            out.append((rule, f"최대 길이 초과({int(max_v) + 1}자)",
+                        f'"A" x {int(max_v) + 1}', "tooLong"))
+        if min_v and min_v.isdigit() and int(min_v) > 0:
+            out.append((rule, f"최소 길이 미만({int(min_v) - 1}자)",
+                        f'"A" x {int(min_v) - 1}', "tooShort"))
+        return out
+
+    if ann in ("Min", "DecimalMin"):
+        v = _annotation_attr(args, "value")
+        if v:
+            out.append((rule, f"최소값 미만 전송", f"{v} 미만", "belowMin"))
+        return out
+
+    if ann in ("Max", "DecimalMax"):
+        v = _annotation_attr(args, "value")
+        if v:
+            out.append((rule, f"최대값 초과 전송", f"{v} 초과", "aboveMax"))
+        return out
+
+    if ann == "Pattern":
+        regexp = _annotation_attr(args, "regexp")
+        out.append((rule, f"정규식 위반 (regexp={regexp or '?'})",
+                    '"___INVALID___"', "badPattern"))
+        return out
+
+    if ann == "Digits":
+        integer = _annotation_attr(args, "integer")
+        out.append((rule, f"정수부 자릿수 초과(integer={integer or '?'})",
+                    "자릿수 초과 값", "tooManyDigits"))
+        return out
+
+    return out
+
+
+def _method_parameter_types(file_path: str, method_name: str) -> dict:
+    """대상 메서드 시그니처에서 {변수명: 타입} 추출."""
+    try:
+        source = Path(file_path).read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    result = {}
+    for m in re.finditer(rf'\b{re.escape(method_name)}\s*\(([^)]*)\)', source):
+        for part in m.group(1).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            part = re.sub(r'@\w+(\([^)]*\))?\s*', '', part).strip()
+            tokens = part.split()
+            if len(tokens) >= 2:
+                result[tokens[-1]] = tokens[-2]
+    return result
+
+
+def _validation_enforced(src_root: Path, dto_types: set) -> bool:
+    """컨트롤러에서 해당 DTO에 @Valid/@Validated가 붙어 실제로 강제되는지 확인."""
+    if not src_root.exists():
+        return False
+    for ctrl in src_root.rglob("*Controller.java"):
+        try:
+            src = ctrl.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for dto in dto_types:
+            if re.search(rf'@(?:Valid|Validated)[^,)]*\b{re.escape(dto)}\b', src):
+                return True
+    return False
+
+
+def collect_bean_validation_cases(file_path: str, method_name: str,
+                                  params: list) -> tuple:
+    """DTO Bean Validation 제약에서 Invalid Input 케이스를 생성한다 (S5).
+
+    Returns: (test_cases, warnings)
+    """
+    project_root = _find_project_root(file_path)
+    src_root = project_root / "src" / "main" / "java"
+
+    # 1. 후보 DTO 타입 수집 — 메서드 시그니처 + collect-key-params의 dto 변수명
+    sig_types = _method_parameter_types(file_path, method_name)
+    dto_vars = {p.get("dto") for p in params if p.get("dto")}
+    candidates = set()
+    for var, typ in sig_types.items():
+        base = typ.split("<")[0].replace("[]", "").split(".")[-1]
+        if base in _JDK_TYPES or not base[:1].isupper():
+            continue
+        if not dto_vars or var in dto_vars or True:
+            candidates.add(base)
+
+    # 2. 각 DTO의 제약 수집 (중첩 @Valid는 1단계 더 추적)
+    all_constraints = []
+    visited = set()
+    queue = [(c, "") for c in sorted(candidates)]
+    while queue:
+        cls, prefix = queue.pop(0)
+        if cls in visited or cls in _JDK_TYPES:
+            continue
+        visited.add(cls)
+        f = _find_class_file(cls, src_root)
+        if not f:
+            continue
+        for c in _parse_validation_constraints(f):
+            if c["annotation"] == "Valid":
+                nested = c.get("nested_type")
+                if nested and nested not in visited:
+                    queue.append((nested, f"{prefix}{c['field']}."))
+                continue
+            c = dict(c)
+            c["owner"] = cls
+            c["path"] = f"{prefix}{c['field']}"
+            all_constraints.append(c)
+
+    if not all_constraints:
+        return [], []
+
+    # 3. 제약 → 테스트 케이스 (위반 1건당 1케이스)
+    test_cases = []
+    seen = set()
+    for c in all_constraints:
+        for rule, desc, value, suffix in _constraint_cases(c):
+            case_id = f"invalidInput_{c['path'].replace('.', '_')}_{suffix}"
+            if case_id in seen:
+                continue
+            seen.add(case_id)
+            test_cases.append({
+                "id": case_id,
+                "prefix": "invalidInput",
+                "param": c["path"],
+                "condition": f"{c['path']} = {value} ({desc})",
+                "branch_value": suffix,
+                "case_rule": rule,
+                "expected": "Bean Validation 거부 — 실제 상태코드/에러 본문은 실측 후 확정",
+                "source": f"bean-validation ({c['owner']}.{c['field']} {rule})",
+            })
+
+    warnings = []
+    if not _validation_enforced(src_root, visited):
+        warnings.append({
+            "category": "Bean Validation",
+            "message": (
+                f"DTO에 제약 {len(all_constraints)}건이 선언되어 있으나, 컨트롤러 파라미터에 "
+                f"@Valid/@Validated를 찾지 못했습니다. 제약이 **강제되지 않을 수 있으므로** "
+                f"각 케이스의 기대 응답을 반드시 실측하고, 통과해 버린다면 SUT 결함으로 보고하세요."
+            ),
+            "source_skill": "plan-tests (bean-validation)",
+        })
+    else:
+        warnings.append({
+            "category": "Bean Validation",
+            "message": (
+                f"DTO 제약 {len(all_constraints)}건이 @Valid로 강제됩니다. 실패 응답 본문이 "
+                f"프레임워크 기본 ProblemDetail이면 SUT의 커스텀 예외 핸들러가 동작하지 않는 "
+                f"것일 수 있으니, 기본값을 계약으로 고정하기 전에 확인하세요."
+            ),
+            "source_skill": "plan-tests (bean-validation)",
+        })
+
+    return test_cases, warnings
+
+
 def _find_error_message(param_name: str, scenarios: dict) -> str:
     """Try to find the error message for a missing param from collect-test-scenarios output."""
     if not scenarios:
@@ -907,9 +1218,18 @@ def main():
             api_params.add(p["name"])
     test_cases = enrich_from_scenarios(test_cases, scenarios_output, api_params)
 
+    # --- Step 3.5: DTO Bean Validation 제약 반영 (S5) ---
+    bv_cases, bv_warnings = collect_bean_validation_cases(file_path, method_name, params)
+    if bv_cases:
+        existing_ids = {tc["id"] for tc in test_cases}
+        added = [tc for tc in bv_cases if tc["id"] not in existing_ids]
+        test_cases.extend(added)
+        print(f"  Bean Validation 제약 기반 Invalid Input {len(added)}건 추가", file=sys.stderr)
+
     # --- Step 4: Cross-check warnings ---
     print("[4/4] Collecting cross-check warnings from sibling skills...", file=sys.stderr)
     cross_check_warnings = collect_cross_check_warnings(file_path, method_name, class_name)
+    cross_check_warnings.extend(bv_warnings)
     if cross_check_warnings:
         print(f"  Found {len(cross_check_warnings)} warnings", file=sys.stderr)
 

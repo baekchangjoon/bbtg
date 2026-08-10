@@ -44,7 +44,37 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
    - DB_WHERE만 있는 파라미터 → Error Path (데이터 미존재)
    - STREAM_FILTER → Error Path (필터 미통과)
 5. collect-test-scenarios의 미커버 시나리오 보충
-6. 마크다운 산출물 저장 + JSON stdout 출력
+6. **DTO Bean Validation 제약 반영** (아래 참조)
+7. 마크다운 산출물 저장 + JSON stdout 출력
+
+## DTO Bean Validation 제약 반영
+
+정적 taint 분석은 `@NotNull`/`@Size` 같은 선언적 제약을 보지 못한다. 그래서 제약만 있고
+서비스 코드에 if 분기가 없는 API는 Invalid Input이 0건으로 나왔다. 이 스킬은 메서드 시그니처의
+DTO 타입(및 `@Valid`로 연결된 중첩 DTO)을 찾아 필드 제약을 읽고 케이스를 생성한다.
+
+| 어노테이션 | 생성되는 케이스 |
+|-----------|----------------|
+| `@NotNull` | 필드 생략(null) |
+| `@NotEmpty` / `@NotBlank` | 빈 값 / 공백만 |
+| `@Size(min,max)` / `@Length` | max+1 길이, min-1 길이 (각 1건) |
+| `@Min` / `@Max` / `@DecimalMin` / `@DecimalMax` | 경계 밖 값 |
+| `@Pattern(regexp)` | 정규식 위반 값 |
+| `@Email` | 이메일 형식 위반 |
+| `@Positive` / `@Negative` / `@PositiveOrZero` / `@NegativeOrZero` | 부호 위반 |
+| `@AssertTrue` / `@AssertFalse` | 반대 boolean |
+| `@Past` / `@Future` (+`OrPresent`) | 반대 방향 날짜 |
+| `@Digits(integer,…)` | 자릿수 초과 |
+
+규칙:
+
+- **한 케이스에는 위반을 정확히 1건만 주입한다.** 한 요청에 여러 위반을 몰아넣으면 단축평가로
+  첫 조건만 검증되고 나머지는 검증되지 않은 채 통과한다.
+- 각 케이스의 `case_rule` 컬럼에 근거 어노테이션이 그대로 기록된다.
+- 컨트롤러 파라미터에 `@Valid`/`@Validated`가 없으면 **제약이 강제되지 않을 수 있다**는 경고가
+  cross-check warnings에 추가된다. 이 경우 케이스가 통과해버리면 SUT 결함으로 보고한다.
+- 기대 응답 본문은 채우지 않는다("실측 후 확정"). 프레임워크 기본 ProblemDetail 문구를 그대로
+  계약으로 고정하면, SUT의 커스텀 예외 핸들러가 죽어 있는 결함을 "정상"으로 굳히게 된다.
 
 ## Output
 

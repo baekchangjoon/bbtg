@@ -27,6 +27,38 @@ import time
 from pathlib import Path
 
 
+def _detect_gradle_java_version(build_content: str) -> str:
+    """Gradle 빌드 스크립트에서 Java 버전을 탐지한다 (Groovy DSL + Kotlin DSL).
+
+    S6: Groovy의 `sourceCompatibility = '17'`만 보던 탓에 최근 Spring 프로젝트의 표준인
+    toolchain 선언(`JavaLanguageVersion.of(21)`)이 unknown으로 나왔다.
+    탐지 순서는 toolchain > release > sourceCompatibility/targetCompatibility.
+    """
+    if not build_content:
+        return "unknown"
+
+    patterns = [
+        # java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }  (Groovy/Kotlin 공통)
+        r"JavaLanguageVersion\.of\s*\(\s*['\"]?(\d+)['\"]?\s*\)",
+        # kotlin DSL: jvmToolchain(21)
+        r"jvmToolchain\s*\(\s*['\"]?(\d+)['\"]?\s*\)",
+        # options.release.set(21) / release = 21
+        r"release\s*(?:\.set\s*\(|=)\s*['\"]?(\d+)['\"]?",
+        # Kotlin DSL: sourceCompatibility = JavaVersion.VERSION_17
+        r"(?:source|target)Compatibility\s*=\s*JavaVersion\.VERSION_(\d+(?:_\d+)?)",
+        # Groovy DSL: sourceCompatibility = '17' / sourceCompatibility = 17
+        r"(?:source|target)Compatibility\s*=\s*['\"]?([0-9.]+)['\"]?",
+        # Kotlin DSL: sourceCompatibility = JavaVersion.toVersion(17)
+        r"JavaVersion\.toVersion\s*\(\s*['\"]?([0-9.]+)['\"]?\s*\)",
+    ]
+    for pat in patterns:
+        m = re.search(pat, build_content)
+        if m:
+            # VERSION_1_8 → 1.8
+            return m.group(1).replace("_", ".")
+    return "unknown"
+
+
 def _parse_flat_properties(text: str) -> dict:
     """application.properties → flat key-value dict."""
     flat = {}
@@ -187,14 +219,13 @@ class TestEnvDetector:
 
     def detect_java_version(self) -> str:
         if self.build_system == "maven":
-            for pat in [r"<java\.version>\s*([^<]+)", r"<maven\.compiler\.target>\s*([^<]+)"]:
+            for pat in [r"<java\.version>\s*([^<]+)", r"<maven\.compiler\.target>\s*([^<]+)",
+                        r"<maven\.compiler\.release>\s*([^<]+)"]:
                 m = re.search(pat, self.build_content)
                 if m:
                     return self._resolve(m.group(1).strip())
         elif self.build_system == "gradle":
-            m = re.search(r"sourceCompatibility\s*=\s*['\"]?([^'\"\s]+)", self.build_content)
-            if m:
-                return m.group(1)
+            return _detect_gradle_java_version(self.build_content)
         return "unknown"
 
     def detect_packaging(self) -> str:

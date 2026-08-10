@@ -40,10 +40,91 @@ from param_mutations import (
     parse_ddl_column_lengths,
 )
 from snippet_builder import (
+    SnippetContract,
     generate_param_case_snippet,
     generate_api_level_snippets,
     _simplify_param_name,
 )
+
+
+# ---------------------------------------------------------------------------
+# S0: 프로젝트별 계약(인증 헤더 / 응답 엔벨로프) 주입
+#     — 하드코딩 금지. 실측 산출물이 없으면 "미확인"으로 두고 TODO 주석 처리한다.
+# ---------------------------------------------------------------------------
+
+def _endpoint_slug(api_path: str) -> str:
+    """inspect-auth의 artifact 파일명 규칙과 동일한 슬러그 생성."""
+    slug = (api_path or "").strip("/").replace("/", "_")
+    for ch in ("*", "{", "}"):
+        slug = slug.replace(ch, "")
+    return slug or "default"
+
+
+def _find_project_root(start: str) -> Path:
+    p = Path(start).resolve()
+    if p.is_file():
+        p = p.parent
+    while p != p.parent:
+        if (p / "pom.xml").exists() or (p / "build.gradle").exists() \
+                or (p / "build.gradle.kts").exists() or (p / ".bbtg").exists():
+            return p
+        p = p.parent
+    return Path(".").resolve()
+
+
+def load_auth_headers(auth_artifact: str = None, api_path: str = None,
+                      source_file: str = None):
+    """inspect-auth 산출물에서 required_headers를 로드.
+
+    Returns:
+        (headers, source) — headers가 None이면 '미확인'(TODO 주석 대상),
+        빈 리스트면 '확인 결과 필수 헤더 없음'.
+    """
+    candidates = []
+    if auth_artifact:
+        candidates.append(Path(auth_artifact))
+    else:
+        root = _find_project_root(source_file or ".")
+        auth_dir = root / ".bbtg" / "artifacts" / "inspect-auth"
+        if api_path:
+            candidates.append(auth_dir / f"{_endpoint_slug(api_path)}.json")
+        # 엔드포인트 슬러그가 안 맞을 수 있으므로, 디렉토리에 산출물이 하나뿐이면 그것을 사용
+        if auth_dir.is_dir():
+            found = sorted(auth_dir.glob("*.json"))
+            if len(found) == 1:
+                candidates.append(found[0])
+
+    for cand in candidates:
+        try:
+            if not cand.is_file():
+                continue
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        headers = [h.get("name") for h in data.get("required_headers", [])
+                   if h.get("name") and h.get("required", True)]
+        return headers, str(cand)
+    return None, None
+
+
+def load_response_contract(path: str = None) -> dict:
+    """실측 응답 계약 JSON 로드.
+
+    형식 예:
+        {"error_status": 200, "envelope_field": "Result",
+         "failure_value": "fail", "code_field": "ResultCode"}
+    """
+    if not path:
+        return {}
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        print(f"[WARN] --response-contract 로드 실패: {e}", file=sys.stderr)
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    allowed = {"error_status", "envelope_field", "failure_value", "code_field"}
+    return {k: v for k, v in data.items() if k in allowed}
 
 
 def run_extract_key_params(file_path: str, method: str) -> dict:
@@ -170,8 +251,47 @@ def extract_error_code(param: dict) -> str:
     return "UNKNOWN"
 
 
+def _contract_section(contract_info: dict) -> list:
+    """실측 계약(인증 헤더/응답 엔벨로프) 요약 섹션.
+
+    미확인 항목은 스니펫에 코드로 생성되지 않았음을 명시한다 (S0).
+    """
+    if not contract_info:
+        return []
+    lines = ["## 적용된 실측 계약 (Contract)", ""]
+    headers = contract_info.get("auth_headers")
+    if headers is None:
+        lines.append("- 인증 헤더: ❓ **미확인** — 스니펫에 헤더를 생성하지 않고 TODO 주석으로 남겼습니다. "
+                     "`inspect-auth` 실행 후 `--auth-artifact`로 주입하세요.")
+    elif not headers:
+        lines.append("- 인증 헤더: 없음 (확인됨)")
+    else:
+        src = contract_info.get("auth_headers_source") or "unknown"
+        lines.append(f"- 인증 헤더: {', '.join(headers)} _(source: {src})_")
+
+    if contract_info.get("envelope_field") and contract_info.get("failure_value") is not None:
+        lines.append(f"- 실패 응답 엔벨로프: `{contract_info['envelope_field']}` "
+                     f"== `{contract_info['failure_value']}`")
+    else:
+        lines.append("- 실패 응답 엔벨로프: ❓ **미확인** — 응답 body 단언을 생성하지 않았습니다. "
+                     "실측 후 `--envelope-field`/`--failure-value`로 주입하세요.")
+
+    if contract_info.get("code_field"):
+        lines.append(f"- 에러코드 필드: `{contract_info['code_field']}`")
+    else:
+        lines.append("- 에러코드 필드: ❓ 미확인 (단언 생략)")
+
+    if contract_info.get("error_status") is not None:
+        lines.append(f"- 실패 상태코드: `{contract_info['error_status']}`")
+    else:
+        lines.append("- 실패 상태코드: ❓ 미확인 (`.statusCode(...)` 생략)")
+    lines.append("")
+    return lines
+
+
 def generate_markdown(class_name: str, method_name: str,
-                       param_cases: list, api_cases: list, summary: dict) -> str:
+                       param_cases: list, api_cases: list, summary: dict,
+                       contract_info: dict = None) -> str:
     """Markdown artifact 생성."""
     lines = [
         f"# {class_name}.{method_name} Invalid Input Mutation Test Plan",
@@ -179,11 +299,14 @@ def generate_markdown(class_name: str, method_name: str,
         f"> Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         "> Source: mutate-red-params",
         "",
+    ]
+    lines.extend(_contract_section(contract_info or {}))
+    lines.extend([
         "## RED Parameter Mutations",
         "",
         "| # | Param | Mutation | Mutated Value | Expected Error | Reason |",
         "|---|-------|----------|---------------|----------------|--------|",
-    ]
+    ])
 
     for i, case in enumerate(param_cases, 1):
         val = case.get("mutated_value")
@@ -244,6 +367,25 @@ def main():
                           "@RequestParam/getParameter→URLENC. 감지 실패 시 URLENC)")
     ap.add_argument("--output", default=".bbtg/artifacts/invalid-input-plan",
                      help="Markdown artifact 출력 디렉토리")
+    # S0: 프로젝트별 계약 주입 (미지정 시 '미확인' → 헤더/단언 생략 + TODO 주석)
+    ap.add_argument("--auth-artifact",
+                     help="inspect-auth 산출물 JSON 경로 (required_headers 주입). "
+                          "미지정 시 .bbtg/artifacts/inspect-auth 에서 자동 탐색")
+    ap.add_argument("--no-auth-headers", action="store_true",
+                     help="이 API에 필수 헤더가 없음을 명시 (헤더·TODO 모두 생략)")
+    ap.add_argument("--response-contract",
+                     help="실측 응답 계약 JSON 경로 "
+                          "{error_status, envelope_field, failure_value, code_field}")
+    ap.add_argument("--error-status", type=int, default=None,
+                     help="검증 실패 시 실측 HTTP 상태코드 (예: 400)")
+    ap.add_argument("--envelope-field", default=None,
+                     help="성공/실패 판정 응답 필드명 (예: Result)")
+    ap.add_argument("--failure-value", default=None,
+                     help="envelope-field의 실패 값 (예: fail)")
+    ap.add_argument("--code-field", default=None,
+                     help="에러코드 응답 필드명 (예: ResultCode)")
+    ap.add_argument("--wiremock-reset", action="store_true",
+                     help="스니펫 서두에 resetWireMock(); 삽입 (WireMock 사용 프로젝트만)")
     args = ap.parse_args()
 
     # 1. RED 파라미터 획득
@@ -292,18 +434,41 @@ def main():
         if p.get("java_type"):
             param_types[simple] = p["java_type"]
 
-    if not red_params:
-        result = {
-            "class": class_name,
-            "method": method_name,
-            "content_type": content_type,
-            "content_type_source": content_type_source,
-            "case_cases": [],
-            "api_level_cases": [],
-            "summary": {"param_cases": 0, "api_level_cases": 0, "total": 0},
-        }
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return
+    # 1.5. S0: 실측 계약(인증 헤더 / 응답 엔벨로프) 구성
+    if args.no_auth_headers:
+        auth_headers, auth_source = [], "explicit(--no-auth-headers)"
+    else:
+        auth_headers, auth_source = load_auth_headers(
+            args.auth_artifact, args.api_path, args.file or args.params_json,
+        )
+    resp = load_response_contract(args.response_contract)
+    if args.error_status is not None:
+        resp["error_status"] = args.error_status
+    if args.envelope_field is not None:
+        resp["envelope_field"] = args.envelope_field
+    if args.failure_value is not None:
+        resp["failure_value"] = args.failure_value
+    if args.code_field is not None:
+        resp["code_field"] = args.code_field
+
+    contract = SnippetContract(
+        auth_headers=auth_headers,
+        error_status=resp.get("error_status"),
+        envelope_field=resp.get("envelope_field"),
+        failure_value=resp.get("failure_value"),
+        code_field=resp.get("code_field"),
+        wiremock_reset=args.wiremock_reset,
+    )
+    if auth_headers is None:
+        print("[WARN] 인증 헤더 미확인 — 스니펫에 헤더를 생성하지 않고 TODO 주석으로 남깁니다. "
+              "inspect-auth 실행 후 --auth-artifact 로 주입하세요.", file=sys.stderr)
+    if not contract.envelope_known:
+        print("[WARN] 응답 엔벨로프 미확인 — 응답 body 단언을 생성하지 않고 TODO 주석으로 남깁니다. "
+              "실측 후 --envelope-field/--failure-value(또는 --response-contract)로 주입하세요.",
+              file=sys.stderr)
+
+    contract_info = contract.to_dict()
+    contract_info["auth_headers_source"] = auth_source
 
     # 2. DDL 컬럼 길이 로드 (옵션)
     ddl_columns = None
@@ -337,7 +502,7 @@ def main():
             }
             case_case["java_snippet"] = generate_param_case_snippet(
                 case_case, all_param_names, content_type, order_counter,
-                param_types=param_types,
+                param_types=param_types, contract=contract,
             )
             case_cases.append(case_case)
             by_mutation[mut["mutation"]] = by_mutation.get(mut["mutation"], 0) + 1
@@ -353,6 +518,7 @@ def main():
         api_snippets = generate_api_level_snippets(
             first_param, start_order=order_counter,
             content_type=content_type, http_method=args.http_method,
+            contract=contract,
         )
         for mut, snippet in zip(api_mutations, api_snippets):
             mut["java_snippet"] = snippet["java_snippet"]
@@ -370,7 +536,8 @@ def main():
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
     artifact_path = output_dir / f"{class_name}_{method_name}.md"
-    md_content = generate_markdown(class_name, method_name, case_cases, api_cases, summary)
+    md_content = generate_markdown(class_name, method_name, case_cases, api_cases, summary,
+                                   contract_info)
     artifact_path.write_text(md_content, encoding='utf-8')
 
     # 8. JSON 출력
@@ -379,6 +546,7 @@ def main():
         "method": method_name,
         "content_type": content_type,
         "content_type_source": content_type_source,
+        "contract": contract_info,
         "case_cases": case_cases,
         "api_level_cases": api_cases,
         "summary": summary,

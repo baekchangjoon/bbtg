@@ -161,12 +161,12 @@ docker/
 |------|------|
 | `inspect-stack` | 프로젝트 빌드 파일(pom.xml, build.gradle)과 설정 파일을 분석하여 기술 스택 탐지 |
 | `dependency-map` | Controller → Service → Mapper → SQL → DB 테이블 의존성 트리를 정적 분석하여 마크다운 산출물 생성 |
-| `plan-tests` | RED 파라미터의 분기 조건에서 필수 Happy Path/Invalid Input/Error Path 테스트 케이스를 자동 도출 |
-| `mutate-red-params` | RED 파라미터에 변조 룰(NULL, EMPTY, SPECIAL_CHAR 등)을 적용하여 Invalid Input 테스트 계획 + Java 코드 스니펫 생성 |
+| `plan-tests` | RED 파라미터의 분기 조건과 DTO Bean Validation 제약(@NotNull/@Size/@Min 등)에서 필수 Happy Path/Invalid Input/Error Path 테스트 케이스를 자동 도출 |
+| `mutate-red-params` | RED 파라미터에 변조 룰(NULL, EMPTY, SPECIAL_CHAR 등)을 적용하여 Invalid Input 테스트 계획 + Java 코드 스니펫 생성 (인증 헤더·응답 계약은 inspect-auth 산출물/실측값만 주입, 미확인 시 TODO 주석) |
 | `inspect-auth` | 인터셉터/필터 체인을 분석하여 인증 통과에 필요한 헤더, throw 분기, DB 의존성 추출 |
-| `find-external-calls` | Controller DI 체인을 재귀 탐색하여 non-DI 외부 연동(new, static, HTTP) 수집 + WireMock 전략 판단 |
+| `find-external-calls` | Controller DI 체인을 재귀 탐색하여 non-DI 외부 연동(new, static, HTTP)과 이벤트/메시지 발행(Kafka, ApplicationEventPublisher 등)을 수집 + WireMock/컨슈머 검증 전략 판단 |
 | `derive-test-data` | JPA Entity/MyBatis Mapper를 분석하여 테스트용 DB 셋업/티어다운 SQL 자동 생성 |
-| `check-test-code` | 생성된 테스트 코드의 금지 키워드(@MockBean 등), 내부 import, WireMock JSON 유효성 정적 검증 |
+| `check-test-code` | 생성된 테스트 코드의 금지 키워드(@MockBean 등), 내부 import, WireMock JSON 유효성, 항상 참인 단언·teardown SQL 과대범위 삭제 정적 검증 |
 | `prepare-test-env` | 프로젝트 분석 기반 테스트 환경(서버 타입, DB, 빌드 시스템) 구성 정보 생성 |
 
 ### 테스트 실행 및 커버리지 스킬
@@ -174,7 +174,7 @@ docker/
 | 스킬 | 설명 |
 |------|------|
 | `server-coverage` | Docker Compose로 앱 서버에 JaCoCo agent를 붙여 서버 사이드 커버리지 측정 |
-| `assess-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석 |
+| `assess-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석. 산출 범위(메서드 필터 여부)를 명시하고 BRANCH 커버리지를 병기 |
 | `troubleshoot-failures` | 테스트 실패 시 Maven 로그를 분석하여 13개 에러 패턴(AUTH, DB, WireMock, FK 등) 자동 매칭 + 수정 방향 제시 |
 
 ### CI/운영 스킬

@@ -12,6 +12,31 @@ logging.basicConfig(level=logging.ERROR, format='%(message)s')
 logger = logging.getLogger("inspect-stack")
 
 
+def _detect_gradle_java_version(build_content: str) -> str:
+    """Gradle 빌드 스크립트에서 Java 버전을 탐지한다 (Groovy DSL + Kotlin DSL).
+
+    S6: `sourceCompatibility`만 보던 탓에 toolchain 선언
+    (`java { toolchain { languageVersion = JavaLanguageVersion.of(23) } }`)이 unknown이었다.
+    탐지 순서는 toolchain > release > sourceCompatibility/targetCompatibility.
+    """
+    if not build_content:
+        return "unknown"
+
+    patterns = [
+        r"JavaLanguageVersion\.of\s*\(\s*['\"]?(\d+)['\"]?\s*\)",
+        r"jvmToolchain\s*\(\s*['\"]?(\d+)['\"]?\s*\)",
+        r"release\s*(?:\.set\s*\(|=)\s*['\"]?(\d+)['\"]?",
+        r"(?:source|target)Compatibility\s*=\s*JavaVersion\.VERSION_(\d+(?:_\d+)?)",
+        r"(?:source|target)Compatibility\s*=\s*['\"]?([0-9.]+)['\"]?",
+        r"JavaVersion\.toVersion\s*\(\s*['\"]?([0-9.]+)['\"]?\s*\)",
+    ]
+    for pat in patterns:
+        m = re.search(pat, build_content)
+        if m:
+            return m.group(1).replace("_", ".")
+    return "unknown"
+
+
 def _parse_flat_properties(text: str) -> dict:
     """application.properties → flat key-value dict."""
     flat = {}
@@ -274,9 +299,8 @@ class StackDetector:
     def detect_java_version(self) -> str:
         version = "unknown"
         if self.build_system == "gradle":
-            match = re.search(r"sourceCompatibility\s*=\s*['\"]?([^'\"]+)['\"]?", self.build_content)
-            if match:
-                version = match.group(1)
+            # S6: toolchain(JavaLanguageVersion.of(N)) / Kotlin DSL도 인식해야 한다.
+            version = _detect_gradle_java_version(self.build_content)
         elif self.build_system == "maven":
             match = re.search(r"<java[.\-]version>\s*([^<]+)\s*</java[.\-]version>", self.build_content)
             if match:

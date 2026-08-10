@@ -1396,6 +1396,23 @@ def trace_interceptor_db_dependencies(interceptor_info: dict, src_root: Path,
     return interceptor_svc_calls, interceptor_tables
 
 
+def _di_call_label(type_name: str) -> str:
+    """DI로 주입된 호출 대상의 라벨을 결정한다.
+
+    컨트롤러/서비스가 DAO를 직접 주입받아 호출하면 그 라인도 `[Repository]`/`[Mapper]`로
+    표기해야 derive-test-data가 동일한 계약으로 파싱할 수 있다 (S1: JPA 프로젝트에서
+    `[DI] XxxRepository.findBy...`만 남아 derive-test-data가 DAO를 0건으로 보고 exit 1).
+    """
+    name = type_name or ""
+    if name.endswith("Repository"):
+        return "Repository"
+    if name.endswith("Mapper"):
+        return "Mapper"
+    if name.endswith(("Dao", "DAO")):
+        return "Dao"
+    return "DI"
+
+
 def _render_service_call_tree(lines: list, sc: ServiceCallInfo, indent: str = "│   "):
     """Recursively render a ServiceCallInfo tree into markdown lines."""
     # Direct data access calls at this level
@@ -1413,7 +1430,9 @@ def _render_service_call_tree(lines: list, sc: ServiceCallInfo, indent: str = "�
 
     # Sub-service calls (internal methods or cross-service)
     for sub in sc.sub_service_calls:
-        lines.append(f"{indent}├── [Call] {sub.service_class}.{sub.method_name}")
+        sub_label = _di_call_label(sub.service_class)
+        sub_label = "Call" if sub_label == "DI" else sub_label
+        lines.append(f"{indent}├── [{sub_label}] {sub.service_class}.{sub.method_name}")
         _render_service_call_tree(lines, sub, indent=indent + "│   ")
 
 
@@ -1479,7 +1498,10 @@ def generate_markdown(class_name: str, package: str, fqn: str,
         lines.append(ep.handler_method)
 
         for sc in ep.service_calls:
-            lines.append(f"├── [DI] {sc.service_class}.{sc.method_name}")
+            # 컨트롤러가 DAO(Mapper/Repository/Dao)를 직접 주입받아 호출하는 경우가 있다.
+            # 이때도 [DI]로만 찍으면 derive-test-data가 DAO를 인식하지 못한다 (S1).
+            lines.append(f"├── [{_di_call_label(sc.service_class)}] "
+                         f"{sc.service_class}.{sc.method_name}")
             _render_service_call_tree(lines, sc, indent="│   ")
 
         for stc in ep.static_calls:

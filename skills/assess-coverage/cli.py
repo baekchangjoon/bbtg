@@ -50,8 +50,9 @@ def parse_dependency_tree(md_path: Path) -> dict[str, list[str]]:
     if controller_class and handler_methods:
         result[controller_class] = list(handler_methods)
 
-    # 3. [DI] 패턴: "ClassName.methodName"
-    di_pattern = re.compile(r"\[DI\]\s+(\w+)\.(\w+)")
+    # 3. [DI]/[Repository]/[Mapper]/[Dao]/[Call] 패턴: "ClassName.methodName"
+    #    (DAO가 직접 주입된 호출은 [Repository]/[Mapper]로 표기된다 — S1 계약)
+    di_pattern = re.compile(r"\[(?:DI|Repository|Mapper|Dao|DAO|Call)\]\s+(\w+)\.(\w+)")
     for cls_name, method_name in di_pattern.findall(content):
         result.setdefault(cls_name, [])
         if method_name not in result[cls_name]:
@@ -71,14 +72,24 @@ def parse_dependency_tree(md_path: Path) -> dict[str, list[str]]:
 # XML 파싱: 클래스/메서드별 커버리지
 # ─────────────────────────────────────────────
 
+def _counter(element, counter_type: str) -> tuple:
+    """element에서 지정 counter의 (missed, covered) 반환. 없으면 (0, 0)."""
+    for counter in element.findall("counter"):
+        if counter.get("type") == counter_type:
+            return int(counter.get("missed", 0)), int(counter.get("covered", 0))
+    return 0, 0
+
+
 def parse_class_coverage(
     xml_path: Path,
     target_classes: list[str],
     method_filter: dict[str, list[str]] | None = None,
 ) -> list[dict]:
-    """XML 리포트에서 타겟 클래스의 INSTRUCTION 커버리지 추출
+    """XML 리포트에서 타겟 클래스의 INSTRUCTION/BRANCH 커버리지 추출
 
-    method_filter가 지정되면 각 클래스별로 해당 메서드들의 커버리지만 합산한다.
+    method_filter가 지정되면 해당 메서드들만 합산한 값을 주 지표로 삼되,
+    **클래스 전체 수치도 함께 반환한다** (S9: 필터 수치를 '대상 클래스' 커버리지로
+    오표기하는 것을 막기 위해 두 값을 항상 병기한다).
     """
     tree = ET.parse(str(xml_path))
     root = tree.getroot()
@@ -94,6 +105,10 @@ def parse_class_coverage(
 
             all_methods = _parse_all_methods(cls)
 
+            # 클래스 전체(필터 미적용) 수치 — 항상 계산한다
+            cls_missed, cls_covered = _counter(cls, "INSTRUCTION")
+            cls_br_missed, cls_br_covered = _counter(cls, "BRANCH")
+
             # 이 클래스에 대한 메서드 필터가 있는지 확인
             cls_methods = None
             if method_filter:
@@ -102,61 +117,69 @@ def parse_class_coverage(
                         cls_methods = filter_methods
                         break
 
+            entry = {
+                "class": simple_name,
+                "full_name": full_name,
+                # 클래스 전체 실측치 (필터와 무관)
+                "class_missed": cls_missed,
+                "class_covered": cls_covered,
+                "class_total": cls_missed + cls_covered,
+                "class_branch_missed": cls_br_missed,
+                "class_branch_covered": cls_br_covered,
+                "class_branch_total": cls_br_missed + cls_br_covered,
+            }
+
             if cls_methods:
-                # 메서드 단위 필터링
                 filtered = [m for m in all_methods if m["name"] in cls_methods]
                 if not filtered:
                     continue
-                total_missed = sum(m["missed"] for m in filtered)
-                total_covered = sum(m["covered"] for m in filtered)
-                methods_with_missed = [m for m in filtered if m["missed"] > 0]
-                results.append({
-                    "class": simple_name,
-                    "full_name": full_name,
-                    "missed": total_missed,
-                    "covered": total_covered,
-                    "total": total_missed + total_covered,
-                    "methods": methods_with_missed,
+                entry.update({
+                    "scope": "method-filtered",
+                    "missed": sum(m["missed"] for m in filtered),
+                    "covered": sum(m["covered"] for m in filtered),
+                    "total": sum(m["total"] for m in filtered),
+                    "branch_missed": sum(m["branch_missed"] for m in filtered),
+                    "branch_covered": sum(m["branch_covered"] for m in filtered),
+                    "branch_total": sum(m["branch_total"] for m in filtered),
+                    "methods": [m for m in filtered if m["missed"] > 0],
                     "method_filter": True,
                     "filtered_methods": [m["name"] for m in filtered],
                 })
             else:
-                # 클래스 레벨 INSTRUCTION
-                for counter in cls.findall("counter"):
-                    if counter.get("type") == "INSTRUCTION":
-                        missed = int(counter.get("missed", 0))
-                        covered = int(counter.get("covered", 0))
-                        methods_with_missed = [m for m in all_methods if m["missed"] > 0]
-                        results.append({
-                            "class": simple_name,
-                            "full_name": full_name,
-                            "missed": missed,
-                            "covered": covered,
-                            "total": missed + covered,
-                            "methods": methods_with_missed,
-                            "method_filter": False,
-                        })
-                        break
+                entry.update({
+                    "scope": "class",
+                    "missed": cls_missed,
+                    "covered": cls_covered,
+                    "total": cls_missed + cls_covered,
+                    "branch_missed": cls_br_missed,
+                    "branch_covered": cls_br_covered,
+                    "branch_total": cls_br_missed + cls_br_covered,
+                    "methods": [m for m in all_methods if m["missed"] > 0],
+                    "method_filter": False,
+                })
+            results.append(entry)
 
     return results
 
 
 def _parse_all_methods(cls_element) -> list[dict]:
-    """클래스 내 모든 메서드의 INSTRUCTION 커버리지 추출"""
+    """클래스 내 모든 메서드의 INSTRUCTION/BRANCH 커버리지 추출"""
     methods = []
     for method in cls_element.findall("method"):
         name = method.get("name")
-        for counter in method.findall("counter"):
-            if counter.get("type") == "INSTRUCTION":
-                missed = int(counter.get("missed", 0))
-                covered = int(counter.get("covered", 0))
-                methods.append({
-                    "name": name,
-                    "missed": missed,
-                    "covered": covered,
-                    "total": missed + covered,
-                })
-                break
+        missed, covered = _counter(method, "INSTRUCTION")
+        br_missed, br_covered = _counter(method, "BRANCH")
+        if missed == 0 and covered == 0:
+            continue
+        methods.append({
+            "name": name,
+            "missed": missed,
+            "covered": covered,
+            "total": missed + covered,
+            "branch_missed": br_missed,
+            "branch_covered": br_covered,
+            "branch_total": br_missed + br_covered,
+        })
     return methods
 
 
@@ -219,46 +242,80 @@ def parse_uncovered_lines(html_path: Path) -> list[tuple[str, str]]:
 # 출력
 # ─────────────────────────────────────────────
 
-def print_coverage_report(results: list[dict], threshold: float):
-    """커버리지 판정 결과 출력"""
-    print()
-    print("=" * 60)
-    print("  Coverage Analysis")
-    print("=" * 60)
+def _pct(covered: int, total: int) -> float:
+    return covered / total * 100 if total > 0 else 0.0
 
-    print(f"\n  Class Coverage (threshold: {threshold:.0f}%)")
-    print("  " + "─" * 54)
+
+def print_coverage_report(results: list[dict], threshold: float):
+    """커버리지 판정 결과 출력.
+
+    S9: 산출 범위(메서드 필터 적용 여부)를 명시하고, INSTRUCTION과 BRANCH를 병기한다.
+    메서드 필터가 적용된 경우 클래스 전체 수치도 함께 출력해 오표기를 막는다.
+    """
+    print()
+    print("=" * 72)
+    print("  Coverage Analysis")
+    print("=" * 72)
+
+    filtered_any = any(r.get("method_filter") for r in results)
+    scope_label = ("메서드 필터 적용 (엔드포인트가 호출하는 메서드만 합산)"
+                   if filtered_any else "클래스 전체 (필터 미적용)")
+    print(f"\n  산출 범위: {scope_label}")
+    print(f"  판정 지표: INSTRUCTION (threshold: {threshold:.0f}%) — BRANCH는 참고 병기")
+    print("  " + "─" * 66)
+    print(f"  {'Class':<32} {'INSTR':>13} {'%':>6}  {'BRANCH':>11} {'%':>6}  Status")
+    print("  " + "─" * 66)
 
     pass_count = 0
     fail_count = 0
 
     for r in results:
-        total = r["total"]
-        pct = r["covered"] / total * 100 if total > 0 else 0
+        pct = _pct(r["covered"], r["total"])
+        br_pct = _pct(r["branch_covered"], r["branch_total"])
         status = "✅ PASS" if pct >= threshold else "❌ FAIL"
         if pct >= threshold:
             pass_count += 1
         else:
             fail_count += 1
-        suffix = ""
+        instr = f"{r['covered']}/{r['total']}"
+        branch = (f"{r['branch_covered']}/{r['branch_total']}"
+                  if r["branch_total"] else "-")
+        br_txt = f"{br_pct:>5.1f}%" if r["branch_total"] else "     -"
+        print(f"  {r['class']:<32} {instr:>13} {pct:>5.1f}%  {branch:>11} {br_txt}  {status}")
         if r.get("method_filter"):
-            suffix = f"  (methods: {','.join(r['filtered_methods'])})"
-        print(f"  {r['class']:<40} {r['covered']:>4}/{r['total']:<5} {pct:>5.1f}%  {status}{suffix}")
+            print(f"      ↳ 대상 메서드: {', '.join(r['filtered_methods'])}")
+            cls_pct = _pct(r["class_covered"], r["class_total"])
+            cls_br_pct = _pct(r["class_branch_covered"], r["class_branch_total"])
+            cls_br = (f"{r['class_branch_covered']}/{r['class_branch_total']} "
+                      f"({cls_br_pct:.1f}%)" if r["class_branch_total"] else "-")
+            print(f"      ↳ 클래스 전체(참고): INSTRUCTION "
+                  f"{r['class_covered']}/{r['class_total']} ({cls_pct:.1f}%), BRANCH {cls_br}")
 
     has_methods = any(r["methods"] for r in results)
     if has_methods:
         print(f"\n  Method Coverage (missed > 0)")
-        print("  " + "─" * 54)
+        print("  " + "─" * 66)
         for r in results:
             if r["methods"]:
                 print(f"  {r['class']}:")
                 for m in r["methods"]:
-                    pct = m["covered"] / m["total"] * 100 if m["total"] > 0 else 0
-                    print(f"    {m['name']:<36} {m['covered']:>4}/{m['total']:<5} {pct:>5.1f}%  (missed={m['missed']})")
+                    pct = _pct(m["covered"], m["total"])
+                    br = (f"  BRANCH {m['branch_covered']}/{m['branch_total']} "
+                          f"({_pct(m['branch_covered'], m['branch_total']):.1f}%)"
+                          if m["branch_total"] else "")
+                    print(f"    {m['name']:<30} {m['covered']:>4}/{m['total']:<5} "
+                          f"{pct:>5.1f}%  (missed={m['missed']}){br}")
 
     total_classes = pass_count + fail_count
     print(f"\n  Overall: {pass_count}/{total_classes} PASS, {fail_count}/{total_classes} FAIL")
-    print("=" * 60)
+    if filtered_any:
+        print("\n  ⚠️  위 수치는 **메서드 필터 기준**입니다. 보고서에 '대상 클래스 커버리지'로")
+        print("      옮겨 적지 마세요 — 클래스 전체 수치는 각 행의 '클래스 전체(참고)' 값입니다.")
+    if any(r["branch_total"] and _pct(r["branch_covered"], r["branch_total"]) < threshold
+           for r in results):
+        print("  ⚠️  BRANCH 커버리지가 임계값 미만인 클래스가 있습니다. LINE/INSTRUCTION만 높고")
+        print("      BRANCH가 낮으면 조건 분기가 한쪽만 실행된 것이므로 케이스를 보강하세요.")
+    print("=" * 72)
 
     return fail_count == 0
 

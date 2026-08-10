@@ -27,7 +27,19 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
 1. **내부 클래스 import 금지**: 프로젝트의 Controller, Service, VO, Mapper 등 어떤 내부 클래스도 import하지 않는다.
 2. **순수 HTTP 테스트**: RestAssured로 HTTP 요청/응답만으로 검증한다.
 3. **내부 모킹 금지**: `@MockBean`, `@Autowired`, `@SpringBootTest`, `mockConstruction`, `mockStatic` 등 내부 구현에 의존하는 어노테이션/모킹을 사용하지 않는다.
-4. **외부 연동은 WireMock만 (HTTP 기반 한정)**: WireMock은 HTTP/HTTPS 기반 외부 연동에만 적용한다. skill 출력에서 `wiremock_applicable: false`이거나 `mockStatic()`, `MockedConstruction<T>` 등을 추천하더라도 테스트 코드에서 내부 모킹을 사용하지 않는다. HTTP 기반이 아닌 외부 연동은 테스트 서버의 프로파일/프로퍼티 설정으로 사전 처리한다.
+4. **외부 연동 처리는 연동 종류별로 다르다 (WireMock은 HTTP 전용)**: 내부 모킹(`mockStatic()`,
+   `MockedConstruction<T>`, `@MockBean`)은 어떤 경우에도 쓰지 않는다. 그 위에서 아래 표대로 처리한다.
+
+   | 연동 종류 | 판별 근거 (`find-external-calls`) | 처리 방법 |
+   |-----------|-----------------------------------|-----------|
+   | HTTP/HTTPS 호출 | `wiremock_applicable: true`, `deep_inspection.uses_http: true` | **WireMock 스텁**. `url_properties`를 WireMock URL로 재정의 |
+   | 메시지/이벤트 **발행** (Kafka·Rabbit·JMS·SQS·ApplicationEvent) | `pattern: "event_publish"`, `integration_kind: "event"` | **WireMock 대상 아님.** 실제(또는 임베디드/Testcontainers) 브로커를 띄우고 **테스트 컨슈머로 페이로드를 단언**한다 → Step 4 "테스트 유의미성 규칙 (8)" |
+   | 메시지 **수신**(리스너)이 API 응답에 영향 없음 | `event_listeners`에만 존재 | 이 API의 블랙박스 테스트 범위 밖. 별도 테스트로 분리 |
+   | 그 외 비-HTTP 연동 (native 라이브러리, FTP, 사내 전용 프로토콜 등) | `wiremock_applicable: false` 이고 `event` 도 아님 | 테스트 서버의 프로파일/프로퍼티 bypass로 사전 처리 (`deep_inspection.bypass_patterns` 참조) |
+
+   **메시지 큐를 "비-HTTP 연동"으로 묶어 프로퍼티 bypass로 꺼버리지 않는다.** 발행을 꺼버리면
+   POST의 최대 부수효과가 검증 대상에서 통째로 사라진다. 브로커 기동이 정말 불가능한 환경이라면,
+   그 사실과 미검증 범위를 산출물에 명시하고 리스너가 남기는 관측 가능한 결과로 대체 검증한다.
 5. **DB 검증은 직접 JDBC**: `@Autowired Repository` 대신 별도 JDBC 연결로 DB 상태를 검증한다.
 6. **Real Database**: 프로젝트의 REAL database를 사용한다 (NOT H2/in-memory).
 7. **Zero Hallucination**: NEVER guess DTO fields, bean names, URLs, or types. Use ONLY values from skill outputs.
@@ -251,11 +263,23 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
     --ddl-path docker/init-db/00-init-schema.sql \
     --api-path <API_ENDPOINT_PATH> \
     --http-method POST \
-    --content-type URLENC
+    --content-type URLENC \
+    --auth-artifact .bbtg/artifacts/inspect-auth/<endpoint-slug>.json
   ```
   * `--params-json` 대신 `--file` + `--method`로 직접 추출도 가능
   * `--ddl-path`는 선택 사항 (collect-key-params가 `ddl_max_length`를 이미 추출한 경우 보완용)
-  * `--api-path` 지정 시 API 레벨 변조 패턴 6건(emptyBody, overflow, XSS, badHeader, structureTamper, wrongMethod)도 추가 생성
+  * `--api-path` 지정 시 API 레벨 변조 패턴 6건(emptyBody, overflow, XSS, badHeader, structureTamper, wrongMethod)도 추가 생성. RED 파라미터가 0건이어도 생성된다.
+
+* **⚠️ 계약 주입 (하드코딩 금지 — CRITICAL)**: 인증 헤더와 응답 엔벨로프는 **프로젝트마다 다르다.**
+  이 스킬은 추측하지 않으므로, 확인된 값만 주입한다.
+  * 인증 헤더: `--auth-artifact`로 `inspect-auth` 산출물(`required_headers`)을 넘긴다.
+    미지정 시 `.bbtg/artifacts/inspect-auth`에서 자동 탐색하며, 그래도 못 찾으면 헤더를
+    **생성하지 않고** "실측 후 확정" TODO 주석을 남긴다. 필수 헤더가 없는 API는 `--no-auth-headers`.
+  * 응답 계약: 실측 후 `--error-status` / `--envelope-field` / `--failure-value` / `--code-field`
+    (또는 `--response-contract <json>`)로 넘긴다. 미지정이면 해당 단언을 생성하지 않는다.
+  * `resetWireMock();`이 필요한 프로젝트만 `--wiremock-reset`을 준다.
+  * 산출물 상단 `## 적용된 실측 계약` 섹션에서 무엇이 미확인인지 확인하고, Step 4에서 TODO를
+    실측값으로 채운다. **TODO를 채우지 않은 채 테스트를 제출하지 않는다.**
 
 * **산출물**: `.bbtg/artifacts/invalid-input-plan/{ClassName}_{MethodName}.md`
   * 파라미터별 Invalid Input 변조 목록 (직접 제어 7 rules + 간접 제어 DB/외부연동 rules)
@@ -337,16 +361,25 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
   * Service classes, Repository/Mapper interfaces, JPA/MyBatis components, DAO, internal utilities
   * 이들은 실제 서버에서 실제 구현체로 동작한다.
 
-  **❌ MUST Stub via WireMock** — External integration services:
+  **❌ MUST Stub via WireMock** — HTTP 기반 외부 연동만 해당:
 
   | Category | Examples |
   |----------|----------|
   | HTTP/REST clients | `RestTemplate`, `WebClient`, `FeignClient`, custom API adapters |
-  | Message queues | `KafkaTemplate`, `RabbitTemplate`, `JmsTemplate` |
-  | External adapters | `CASAdapter`, `PaymentGatewayAdapter`, `SmsApiClient` |
-  | Cloud SDKs | `AmazonS3`, `SqsTemplate`, Google/Azure clients |
+  | External adapters (HTTP 확인됨) | `CASAdapter`, `PaymentGatewayAdapter`, `SmsApiClient` |
+  | Cloud SDKs (HTTP 엔드포인트 재정의 가능) | `AmazonS3`, Google/Azure REST clients |
 
-  **Decision rule**: "Does this component make network calls outside the application?" → If yes, stub it with WireMock.
+  **📨 WireMock 대상 아님 — 브로커로 실제 발행시키고 컨슈머로 검증**:
+
+  | Category | Examples | 처리 |
+  |----------|----------|------|
+  | 메시지/이벤트 발행 | `KafkaTemplate`, `RabbitTemplate`, `JmsTemplate`, `SqsTemplate`, `StreamBridge`, `ApplicationEventPublisher` | 실제/임베디드 브로커 + **테스트 컨슈머 페이로드 단언** (Step 4 유의미성 규칙 (8)) |
+
+  **Decision rule**:
+  1. "이 컴포넌트가 **HTTP로** 외부를 호출하는가?" → 예: WireMock 스텁.
+  2. "**메시지/이벤트를 발행**하는가?" (`find-external-calls`의 `pattern: "event_publish"`) →
+     WireMock이 아니라 브로커·컨슈머로 검증. **끄거나 무시하지 않는다.**
+  3. 둘 다 아니면 서버 프로파일/프로퍼티 bypass.
 
 * **외부 연동 처리 전략** (WireMock 우선, fallback 포함):
 
@@ -357,8 +390,9 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
   | DI 기반 외부 서비스 (`--include-di-analysis` 출력) | ✅ WireMock stub — 해당 서비스가 호출하는 외부 URL을 스텁 |
   | `new_instance` (wiremock_applicable: false) | ⚠️ 내부 구현 추적 → HTTP 호출이 있으면 해당 URL을 WireMock으로 스텁. HTTP 기반이 아니면 아래 fallback 적용 |
   | `static_call` (wiremock_applicable: false) | ⚠️ 내부 구현 추적 → HTTP 호출이 있으면 해당 URL을 WireMock으로 스텁. HTTP 기반이 아니면 아래 fallback 적용 |
+  | `event_publish` (`integration_kind: "event"`) | 📨 WireMock 대상 아님 — 브로커 발행을 유지하고 **테스트 컨슈머로 페이로드 단언**. 아래 fallback(프로파일 bypass) 적용 대상이 **아니다** |
 
-  **Fallback 전략** (`wiremock_applicable: false` + HTTP 기반이 아닌 경우):
+  **Fallback 전략** (`wiremock_applicable: false` + HTTP도 이벤트 발행도 아닌 경우):
   1. 테스트 서버를 테스트 전용 프로파일로 기동하여 해당 외부 연동을 비활성화하거나 dummy 응답을 반환하도록 설정
   2. 해당 외부 연동이 테스트 시나리오에 영향을 주지 않는 경우, 테스트에서 무시하고 주석으로 "사전 조건: 서버 측 설정 필요" 표기
   3. 테스트 코드에서는 절대 `mockStatic()`, `MockedConstruction<T>`, `@MockBean` 등 내부 모킹을 사용하지 않는다
@@ -658,6 +692,116 @@ Happy Path(Happy Path) assertion은 setup SQL에 삽입한 테스트 데이터�
 
 `notNullValue()`는 응답 구조 존재 여부 확인이 아닌, 필드 값 검증 목적으로는 절대 사용하지 않는다.
 
+---
+
+**⚠️ 테스트 유의미성 규칙 (CRITICAL — 뮤테이션 관점)**
+
+아래 규칙은 실제 회귀 라운드에서 "커버리지는 높은데 SUT 코드를 삭제해도 전부 통과하는" 테스트가
+반복 생성되어 도입됐다. 각 규칙은 **테스트를 통과시키는 것이 아니라 결함을 잡는 것**을 목표로 한다.
+
+자가 점검 질문: *"이 테스트가 검증한다는 SUT 코드를 지우면 이 테스트는 실패하는가?"*
+답이 "아니오"면 그 테스트는 무의미하므로 다시 설계한다.
+
+**(1) 항상 참인 단언 금지 (구조적으로 실패할 수 없는 단언)**
+
+| ❌ 금지 | 왜 무의미한가 | ✅ 대신 |
+|---------|---------------|---------|
+| PK로 조회한 뒤 `assertFalse(rs.next())` | PK 조회 결과가 2건일 수 없으므로 항상 참 | `assertTrue(rs.next())` 후 **각 컬럼 값**을 `assertEquals`로 검증 |
+| 요청에 보낸 적 없는 키로 `SELECT COUNT(*)` = 0 | 그 키의 행은 애초에 만들어질 수 없으므로 항상 참 | 요청이 실제로 사용한 키로 count/상태를 검증 |
+| `assertTrue(list.size() >= 0)` | 항상 참 | `assertEquals(2, list.size())` |
+| 예외 케이스에서 상태코드만 단언 | 상태코드는 여러 경로에서 같게 나옴 | 상태코드 + 에러 식별자 + **DB 미변경**까지 (아래 (2)) |
+
+**(2) 실패 경로에는 DB 미변경 단언을 반드시 넣는다**
+
+Invalid Input/Error Path 테스트가 상태코드만 단언하면, 서버가 에러를 반환하면서도 데이터를
+써버리는 결함(부분 커밋, 롤백 누락)을 전혀 잡지 못한다.
+
+```java
+// ✅ 실패 경로 필수 패턴: 응답 + 부수효과 없음(DB 미변경)
+.then().statusCode(400).body("code", equalTo("E1001"));
+
+try (Connection conn = getDbConnection();
+     PreparedStatement ps = conn.prepareStatement(
+        "SELECT COUNT(*) FROM ORDERS WHERE ORDER_ID = ?")) {
+    ps.setString(1, orderId);              // 이 요청이 실제로 쓰려 했던 키
+    ResultSet rs = ps.executeQuery();
+    assertTrue(rs.next());
+    assertEquals(0, rs.getInt(1));          // 실패했으므로 행이 생기면 안 된다
+}
+```
+
+성공 경로에서 만든 행을 실패 경로가 건드리지 않았음을 보이려면, **setup에서 심은 기존 행의 값이
+그대로인지**를 단언한다(예: 잔액이 차감되지 않았는지).
+
+**(3) 위반은 한 케이스에 정확히 1건만 주입한다**
+
+한 요청에 여러 제약 위반을 몰아넣으면 서버가 첫 조건에서 단축평가로 반환하므로, 나머지 제약은
+**검증되지 않은 채 통과**한다(그 검증 코드를 지워도 테스트는 여전히 green).
+`@NotBlank userId` + `@Min age` 위반을 동시에 보내지 말고 각각 1케이스로 분리한다.
+
+**(4) 픽스처는 판별력이 있어야 한다 (다른 분기로도 같은 결과가 나오면 안 됨)**
+
+분기별 픽스처 값을 고를 때, **그 분기를 타지 않아도 같은 응답이 나오는 값**을 쓰면 분기 로직
+전체를 삭제해도 테스트가 통과한다(실제로 mode switch를 통째로 지워도 9/9 green이었던 사례).
+
+- 각 분기의 기대 결과가 **서로 달라지는** 입력·시드 데이터를 고른다.
+  (예: 모드 A는 수량 3 차감, 모드 B는 수량 5 차감 → 최종 잔량으로 분기를 판별할 수 있다)
+- 스텁 응답도 분기마다 다른 값을 반환하게 만들어, 응답 필드로 어느 분기를 탔는지 구분되게 한다.
+- 경계값 케이스를 반드시 포함한다: `available == amount`(딱 맞음), `available == amount - 1`(부족),
+  `available == amount + 1`(여유) — `>` 와 `>=` 를 바꿔 쓴 결함은 경계 케이스만이 잡는다.
+
+**(5) setup SQL은 실제 대조군 데이터를 심는다**
+
+`setup.sql`과 `teardown.sql`이 똑같은 DELETE만 담고 있으면 시드 데이터가 0건이라는 뜻이고,
+그 위에서 한 조회 단언은 전부 공허하다. setup은 **테스트가 조회/갱신할 행을 실제로 INSERT**하고,
+Happy Path 단언은 그 값과 1:1로 대응해야 한다.
+
+**(6) teardown은 이 테스트가 만든 키만 지운다 (스코프 격리)**
+
+```sql
+-- ❌ 금지: 소유권과 무관한 도메인 값 전역 삭제 — 병렬/공유 DB에서 남의 데이터를 파괴한다
+DELETE FROM DIARY WHERE user_id = '${USER_ID}' OR primary_emotion = 'CALM';
+
+-- ✅ 필수: 이 테스트가 만든 키(플레이스홀더)로만 한정
+DELETE FROM DIARY WHERE diary_id = '${DIARY_ID}';
+DELETE FROM DIARY_USER WHERE user_id = '${USER_ID}';
+```
+
+- `OR <도메인 컬럼> = '<도메인 값>'` 형태로 범위를 넓히지 않는다 (상태값·타입·카테고리 등).
+- `DELETE FROM <table>`(WHERE 없음), `TRUNCATE`, 날짜 범위 일괄 삭제도 금지.
+- 정리 대상은 항상 `${PLACEHOLDER}`로 치환되는 이 테스트 고유 키다.
+
+**(7) 프레임워크 기본 응답을 계약으로 고정할 때는 경고를 남긴다**
+
+Bean Validation 실패 응답이 Spring 기본 `ProblemDetail`(`"type":"about:blank"`,
+`"title":"Bad Request"`, `"detail":"Invalid request content."` 등) 그대로라면, SUT의 커스텀
+예외 핸들러가 **동작하지 않고 있을** 가능성이 높다. 실측값으로 단언하는 원칙은 유지하되:
+
+- 단언은 프레임워크 기본 문구 전체가 아니라 **상태코드 + 안정적인 식별자**(예: `status`, `title`)
+  중심으로 좁힌다. 로케일·Spring 버전에 따라 바뀌는 `detail` 문구를 계약으로 굳히지 않는다.
+- 테스트 메서드에 다음 형태의 주석을 남기고, 산출물 보고에도 함께 적는다:
+  ```java
+  // ⚠️ 이 응답은 Spring 기본 ProblemDetail로 판정됨 — SUT 커스텀 예외 핸들러 미동작 의심.
+  //    핸들러가 추가되면 이 단언은 깨진다(= 의도된 실패). 개발팀 확인 필요.
+  ```
+- 커스텀 에러 포맷이 다른 엔드포인트에는 있는데 이 엔드포인트만 기본값이면 **결함으로 보고**한다.
+
+**(8) 이벤트 발행 검증 (Kafka/MQ/ApplicationEvent)**
+
+`find-external-calls` 출력에 `pattern: "event_publish"`(또는 `event_verification_required: true`)가
+있으면, 그 발행은 이 API의 **관측 가능한 부수효과**이므로 단언 없이 넘어가지 않는다.
+(이벤트 패키지 LINE 커버리지 100% + 단언 0건이 실제로 발생했다.)
+
+- **브로커 발행(Kafka/Rabbit/JMS/SQS)**: 테스트 전용 컨슈머를 띄워 해당 토픽/목적지를 구독하고,
+  API 호출 후 타임아웃 내에 수신한 메시지의 **페이로드 필드 값**을 `equalTo`로 단언한다.
+  토픽명은 `event_channel`(출처가 `property`면 그 프로퍼티 키)로 확인한다.
+  "메시지가 1건 왔다"만 확인하는 것은 (1)의 항상 참 단언에 가깝다 — 페이로드를 반드시 본다.
+- **in-process `ApplicationEventPublisher`**: 블랙박스에서 직접 관측할 수 없으므로,
+  `event_listeners`에 나온 `@TransactionalEventListener`/`@EventListener`가 만들어내는
+  **관측 가능한 결과**(DB row, 외부 호출, 하위 메시지 발행)를 단언한다.
+- **실패 경로에서는 발행되지 않아야 한다**는 것도 검증한다(타임아웃 동안 수신 0건).
+- 컨슈머·브로커를 띄웠다면 성공/실패/예외 모든 경로에서 `finally`(또는 `@AfterEach`)로 정리한다.
+
 ```java
 /**
  * Black-Box API Integration Test
@@ -889,9 +1033,18 @@ INSERT INTO ORDERS (ORDER_ID, CUST_ID, AMOUNT) VALUES ('${ORDER_ID}', '${CUST_ID
 
 ```sql
 -- src/test/resources/sql/order-teardown.sql
+-- ✅ 이 테스트가 만든 키만 지운다 (플레이스홀더 한정)
 DELETE FROM ORDERS WHERE ORDER_ID = '${ORDER_ID}';
 DELETE FROM CUSTOMER WHERE CUST_ID = '${CUST_ID}';
 ```
+
+**teardown 범위 규칙 (필수)**: `WHERE`는 이 테스트가 만든 `${PLACEHOLDER}` 키로만 한정한다.
+`OR <도메인 컬럼> = '<값>'`으로 범위를 넓히거나(`OR primary_emotion = 'CALM'`), WHERE 없는
+`DELETE`/`TRUNCATE`/날짜 범위 일괄 삭제를 쓰면 병렬·공유 DB에서 다른 테스트의 데이터를 파괴한다.
+
+**setup 내용 규칙 (필수)**: `setup.sql`이 teardown과 같은 DELETE만 담고 INSERT가 0건이면,
+그 위의 조회 단언은 전부 공허하다. 테스트가 조회/갱신할 **대조군 행을 실제로 INSERT**하고,
+Happy Path 단언은 그 값과 1:1로 대응시킨다.
 
 **SQL 템플릿 실행 유틸리티**: 위 `PascalCaseBlackBoxTest` 예제의 `executeSqlTemplate(String, Map)` 정의를 그대로 사용한다 — 병렬 안전을 위해 매 호출마다 `getDbConnection()`으로 독립 Connection을 연다.
 
@@ -916,6 +1069,10 @@ DELETE FROM CUSTOMER WHERE CUST_ID = '${CUST_ID}';
   * 내부 클래스 import: `import com.example.demo.*` 패턴 탐지
   * WireMock JSON 유효성: JSON 파싱 + `request`/`response` 키 존재
   * SQL 파일 존재: setup/teardown SQL 유무
+  * 항상 참인 단언: `assertFalse(rs.next())`(PK 조회 후), `size() >= 0` 등 (유의미성 규칙 (1))
+  * teardown SQL 스코프: WHERE 없는 DELETE/UPDATE, TRUNCATE, `${PLACEHOLDER}`로 한정되지 않은
+    OR 조건 (유의미성 규칙 (6))
+  * setup SQL 내용: INSERT 0건 (유의미성 규칙 (5))
 
 * **Action**:
   * 검증 통과 (exit 0) → Step 6으로 진행
@@ -973,7 +1130,25 @@ All test methods MUST use the naming convention `PREFIX_{api}_{scenario}`:
 Before delivering test code, verify ALL items:
 
 * [ ] `find-external-calls --include-di-analysis` 실행하여 외부 연동 탐지 완료 (Step 3-C)
-* [ ] 모든 외부 연동은 WireMock stub으로만 처리
+* [ ] HTTP 기반 외부 연동은 WireMock stub으로만 처리 (내부 모킹 0건)
+* [ ] `pattern: "event_publish"` 연동이 있으면, 컨슈머로 **페이로드를 단언**하는 케이스 존재
+      (프로퍼티 bypass로 발행을 꺼버리지 않았음)
+
+**테스트 유의미성 (뮤테이션 관점 — 전부 필수)**
+
+* [ ] 모든 단언이 "구조적으로 항상 참"이 아님 (PK 조회 후 `assertFalse(rs.next())`,
+      요청에 없는 키로 count=0, `size() >= 0` 류 없음)
+* [ ] 모든 실패 경로(Invalid Input/Error Path) 케이스에 **DB 미변경 단언**이 있음
+      (요청이 쓰려던 키로 count=0 또는 기존 행 값 불변)
+* [ ] Invalid Input 케이스마다 위반이 **정확히 1건**만 주입됨 (단축평가로 가려지지 않음)
+* [ ] 분기별 픽스처가 판별력 있음 — 다른 분기 조건으로는 같은 결과가 나오지 않는 값 사용
+* [ ] 경계값 케이스 포함 (`available == amount`, `amount - 1`, `amount + 1` 등)
+* [ ] `setup.sql`에 실제 시드 INSERT가 있음 (teardown과 동일한 DELETE만 있지 않음)
+* [ ] `teardown.sql`이 이 테스트의 `${PLACEHOLDER}` 키로만 한정됨
+      (도메인 값 전역 삭제·WHERE 없는 DELETE·TRUNCATE 없음)
+* [ ] 프레임워크 기본 응답(Spring ProblemDetail 등)을 계약으로 고정한 케이스에는
+      "커스텀 핸들러 미동작 의심" 경고 주석과 보고 기재가 있음
+* [ ] 자가 점검 통과: **"검증 대상 SUT 코드를 지우면 이 테스트가 실패하는가?" = 예**
 * [ ] WireMock stub은 `{xxx}-test.json` 파일로 외부화 (inline stub 금지)
 * [ ] SQL 파일 네이밍: `{api-kebab}-setup.sql`, `{api-kebab}-teardown.sql`
 * [ ] 각 API 테스트의 setup SQL이 자기 완결적 (인증 데이터 포함, 다른 API 테스트와 SQL 공유 없음)

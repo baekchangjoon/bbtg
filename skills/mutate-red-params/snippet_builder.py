@@ -6,9 +6,12 @@ snippet_builder.py — Invalid Input 테스트용 Java 코드 스니펫 생성�
 - @Test @Order(N) @DisplayName("invalidInput_...")
 - RestAssured given/when/then
 - URLENC: .formParam(), JSON: .body()
-- 어설션: .statusCode(200).body("ResultCode", equalTo("XXXX"))
 
 품질 규칙:
+- **프로젝트 계약 하드코딩 금지 (S0)**: 인증 헤더와 응답 엔벨로프(성공/실패 필드,
+  에러코드 필드)는 이 모듈이 임의로 가정하지 않는다. `SnippetContract`로 주입된
+  값(= inspect-auth 산출물의 `required_headers`, 실측된 응답 스키마)만 사용하고,
+  미확인이면 헤더·단언을 **생성하지 않고** "실측 후 확정" TODO 주석으로 대체한다.
 - anyOf() matcher 금지 (bbtg 규칙: 기대값은 정확히 하나) — 단정 불가한 기대값은
   notNullValue() + "실측 후 확정" TODO 주석으로 처리한다.
 - 생성되는 모든 스니펫은 컴파일 가능해야 한다 (괄호/따옴표 짝 보장).
@@ -19,6 +22,9 @@ from __future__ import annotations
 
 
 import json
+import re
+from dataclasses import dataclass
+from typing import Optional
 
 # 숫자형 Java 타입 (param_mutations.NUMERIC_JAVA_TYPES와 동일 기준)
 _NUMERIC_JAVA_TYPES = {
@@ -26,25 +32,152 @@ _NUMERIC_JAVA_TYPES = {
     "double", "Double", "float", "Float", "BigDecimal", "BigInteger", "Number",
 }
 
+_TODO_HEADERS = (
+    "        // TODO: 실측 후 확정 — 이 API의 인증/필수 헤더가 확인되지 않았습니다.\n"
+    "        //       inspect-auth 산출물(.bbtg/artifacts/inspect-auth/<endpoint>.json)의\n"
+    "        //       required_headers를 --auth-artifact 로 주입하거나 실측 후 .header(...)를 추가하세요."
+)
+
+
+# ---------------------------------------------------------------------------
+# 주입 계약 (S0: 프로젝트별 인증 헤더 / 응답 엔벨로프)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SnippetContract:
+    """스니펫 생성에 필요한 **프로젝트별 실측 계약**.
+
+    모든 필드는 "미확인"을 표현할 수 있어야 한다. 미확인 필드는 코드로 생성하지 않고
+    TODO 주석으로 남긴다 (환각 산출물 방지).
+
+    Attributes:
+        auth_headers: 필수 헤더 이름 목록. `None` = 미확인(=TODO 주석),
+            `[]` = 확인 결과 필수 헤더 없음(=주석·헤더 모두 생략).
+        error_status: 검증 실패 시의 실측 HTTP 상태코드. `None` = 미확인.
+        envelope_field: 성공/실패 판정 필드명 (예: "Result"). `None` = 미확인/미사용.
+        failure_value: `envelope_field`의 실패 값 (예: "fail").
+        code_field: 에러코드 필드명 (예: "ResultCode"). `None` = 미확인/미사용.
+        wiremock_reset: 테스트 서두에 `resetWireMock();`을 넣을지 여부.
+            WireMock을 쓰지 않는 프로젝트에서 컴파일 실패를 유발하므로 기본 False.
+    """
+    auth_headers: Optional[list] = None
+    error_status: Optional[int] = None
+    envelope_field: Optional[str] = None
+    failure_value: Optional[str] = None
+    code_field: Optional[str] = None
+    wiremock_reset: bool = False
+
+    @property
+    def headers_known(self) -> bool:
+        return self.auth_headers is not None
+
+    @property
+    def envelope_known(self) -> bool:
+        return bool(self.envelope_field) and self.failure_value is not None
+
+    def to_dict(self) -> dict:
+        return {
+            "auth_headers": self.auth_headers,
+            "error_status": self.error_status,
+            "envelope_field": self.envelope_field,
+            "failure_value": self.failure_value,
+            "code_field": self.code_field,
+            "wiremock_reset": self.wiremock_reset,
+        }
+
+
+UNKNOWN_CONTRACT = SnippetContract()
+
+
+def header_constant_name(header_name: str) -> str:
+    """헤더명을 Java 상수명으로 변환. 'Access-Key' → ACCESS_KEY, 'X-Api-Key' → X_API_KEY."""
+    const = re.sub(r"[^0-9A-Za-z]+", "_", header_name).strip("_").upper()
+    if not const:
+        return "HEADER_VALUE"
+    if const[0].isdigit():
+        const = "H_" + const
+    return const
+
+
+def build_header_lines(contract: SnippetContract, indent: str = "            ") -> str:
+    """인증 헤더 라인 생성. 미확인이면 코드 대신 TODO 주석을 반환."""
+    if not contract.headers_known:
+        return _TODO_HEADERS
+    lines = []
+    for name in contract.auth_headers:
+        lines.append(f'{indent}.header("{name}", {header_constant_name(name)})')
+    return "\n".join(lines)
+
+
+def build_failure_assertions(contract: SnippetContract,
+                             expected_error=None,
+                             indent: str = "            ") -> str:
+    """`.then().log().all()` 뒤에 붙는 실패 응답 단언 블록 생성.
+
+    반환 문자열은 항상 `.then().log().all()` 직후에 이어붙여도 컴파일되는 형태다
+    (세미콜론 포함). 계약이 미확인이면 단언 대신 TODO 주석만 남긴다.
+    """
+    asserts = []
+    todos = []
+
+    if contract.error_status is not None:
+        asserts.append(f"{indent}.statusCode({contract.error_status})")
+    else:
+        todos.append(
+            "        // TODO: 실측 후 확정 — 검증 실패 시의 실제 HTTP 상태코드를 확인한 뒤\n"
+            "        //       .statusCode(<실측값>) 단일 어설션을 추가할 것 (복수 값 허용 matcher 금지)"
+        )
+
+    if contract.envelope_known:
+        asserts.append(
+            f'{indent}.body("{contract.envelope_field}", equalTo("{contract.failure_value}"))'
+        )
+    else:
+        todos.append(
+            "        // TODO: 실측 후 확정 — 이 API의 실패 응답 스키마가 확인되지 않았습니다.\n"
+            "        //       실제 응답 body를 확인한 뒤 .body(\"<필드>\", equalTo(\"<실측값>\"))를 추가하세요."
+        )
+
+    if contract.code_field:
+        if _is_known_error_code(expected_error):
+            asserts.append(
+                f'{indent}.body("{contract.code_field}", equalTo("{expected_error}"))'
+            )
+        else:
+            asserts.append(f'{indent}.body("{contract.code_field}", notNullValue())')
+            todos.append(
+                '        // TODO: 실측 후 확정 — 기대 에러코드를 실제 응답으로 확인 후 '
+                'equalTo("<실측값>")로 교체'
+            )
+    elif _is_known_error_code(expected_error):
+        todos.append(
+            f"        // 참고: 정적 분석이 추정한 에러코드 = {expected_error} "
+            "(에러코드 필드명 미확인 — 실측 후 단언 추가)"
+        )
+
+    if asserts:
+        block = "\n".join(asserts) + ";"
+    else:
+        block = f"{indent};"
+
+    if todos:
+        block += "\n" + "\n".join(todos)
+    return block
+
+
 URLENC_TEMPLATE = """\
     @Test
     @Order({order})
     @DisplayName("{display_name}")
     void {method_name}() throws Exception {{
-        resetWireMock();
-        {stub_lines}
-        given().log().all()
+{prelude}        given().log().all()
             .contentType(ContentType.URLENC)
-            .header("Api-Id", API_ID)
-            .header("Access-Key", ACCESS_KEY)
-            .header("Service-Id", SERVICE_ID)
+{header_lines}
 {param_lines}
         .when()
             .post(API_PATH)
         .then().log().all()
-            .statusCode({status_code})
-            .body("Result", equalTo("{result}"))
-{result_code_line}
+{assert_block}
     }}"""
 
 JSON_TEMPLATE = """\
@@ -52,22 +185,16 @@ JSON_TEMPLATE = """\
     @Order({order})
     @DisplayName("{display_name}")
     void {method_name}() throws Exception {{
-        resetWireMock();
-        {stub_lines}
-        String body = {json_body};
+{prelude}        String body = {json_body};
 
         given().log().all()
             .contentType(ContentType.JSON)
-            .header("Api-Id", API_ID)
-            .header("Access-Key", ACCESS_KEY)
-            .header("Service-Id", SERVICE_ID)
+{header_lines}
             .body(body)
         .when()
             .post(API_PATH)
         .then().log().all()
-            .statusCode({status_code})
-            .body("Result", equalTo("{result}"))
-{result_code_line}
+{assert_block}
     }}"""
 
 # API-level tampering templates (content-type aware)
@@ -79,14 +206,11 @@ EMPTY_BODY_TEMPLATE = """\
     void invalidInput_api_emptyBody() throws Exception {{
         given().log().all()
             .contentType(ContentType.{content_type})
-            .header("Api-Id", API_ID)
-            .header("Access-Key", ACCESS_KEY)
-            .header("Service-Id", SERVICE_ID)
+{header_lines}
         .when()
             .post(API_PATH)
         .then().log().all()
-            .statusCode(200)
-            .body("Result", equalTo("fail"));
+{assert_block}
     }}"""
 
 OVERFLOW_URLENC_TEMPLATE = """\
@@ -97,15 +221,12 @@ OVERFLOW_URLENC_TEMPLATE = """\
         String oversized = "A".repeat(10240);
         given().log().all()
             .contentType(ContentType.URLENC)
-            .header("Api-Id", API_ID)
-            .header("Access-Key", ACCESS_KEY)
-            .header("Service-Id", SERVICE_ID)
+{header_lines}
             .formParam("{first_param}", oversized)
         .when()
             .post(API_PATH)
         .then().log().all()
-            .statusCode(200)
-            .body("Result", equalTo("fail"));
+{assert_block}
     }}"""
 
 OVERFLOW_JSON_TEMPLATE = """\
@@ -117,15 +238,12 @@ OVERFLOW_JSON_TEMPLATE = """\
         String body = "{{\\"{first_param}\\": \\"" + oversized + "\\"}}";
         given().log().all()
             .contentType(ContentType.JSON)
-            .header("Api-Id", API_ID)
-            .header("Access-Key", ACCESS_KEY)
-            .header("Service-Id", SERVICE_ID)
+{header_lines}
             .body(body)
         .when()
             .post(API_PATH)
         .then().log().all()
-            .statusCode(200)
-            .body("Result", equalTo("fail"));
+{assert_block}
     }}"""
 
 XSS_URLENC_TEMPLATE = """\
@@ -135,15 +253,12 @@ XSS_URLENC_TEMPLATE = """\
     void invalidInput_api_xss() throws Exception {{
         given().log().all()
             .contentType(ContentType.URLENC)
-            .header("Api-Id", API_ID)
-            .header("Access-Key", ACCESS_KEY)
-            .header("Service-Id", SERVICE_ID)
+{header_lines}
             .formParam("{first_param}", "<script>alert('xss')</script>")
         .when()
             .post(API_PATH)
         .then().log().all()
-            .statusCode(200)
-            .body("Result", equalTo("fail"));
+{assert_block}
     }}"""
 
 XSS_JSON_TEMPLATE = """\
@@ -154,15 +269,12 @@ XSS_JSON_TEMPLATE = """\
         String body = "{{\\"{first_param}\\": \\"<script>alert('xss')</script>\\"}}";
         given().log().all()
             .contentType(ContentType.JSON)
-            .header("Api-Id", API_ID)
-            .header("Access-Key", ACCESS_KEY)
-            .header("Service-Id", SERVICE_ID)
+{header_lines}
             .body(body)
         .when()
             .post(API_PATH)
         .then().log().all()
-            .statusCode(200)
-            .body("Result", equalTo("fail"));
+{assert_block}
     }}"""
 
 # anyOf() 금지 규칙: Content-Type 오류 시 서버 반환 코드는 코드만으로 단정할 수
@@ -174,9 +286,7 @@ BAD_HEADER_TEMPLATE = """\
     void invalidInput_api_badHeader() throws Exception {{
         given().log().all()
             .contentType("{wrong_content_type}")
-            .header("Api-Id", API_ID)
-            .header("Access-Key", ACCESS_KEY)
-            .header("Service-Id", SERVICE_ID)
+{header_lines}
             .body("invalid-content")
         .when()
             .post(API_PATH)
@@ -192,9 +302,7 @@ WRONG_METHOD_TEMPLATE = """\
     void invalidInput_api_wrongMethod() throws Exception {{
         given().log().all()
             .contentType(ContentType.{content_type})
-            .header("Api-Id", API_ID)
-            .header("Access-Key", ACCESS_KEY)
-            .header("Service-Id", SERVICE_ID)
+{header_lines}
         .when()
             .{wrong_method_call}(API_PATH)
         .then().log().all();
@@ -210,21 +318,18 @@ STRUCTURE_TAMPER_TEMPLATE = """\
         String tampered = "{{\\"__injected__\\": true, \\"nested\\": {{\\"deep\\": 1}}}}";
         given().log().all()
             .contentType(ContentType.JSON)
-            .header("Api-Id", API_ID)
-            .header("Access-Key", ACCESS_KEY)
-            .header("Service-Id", SERVICE_ID)
+{header_lines}
             .body(tampered)
         .when()
             .post(API_PATH)
         .then().log().all()
-            .statusCode(200)
-            .body("Result", equalTo("fail"));
+{assert_block}
     }}"""
 
 
 def _simplify_param_name(accessor: str) -> str:
     """accessor 체인에서 leaf 파라미터명 추출.
-    예: prodChgApimDTO.getMblProdChgEntrApimDTO().getMrktId() → mrktId
+    예: orderApimDTO.getOrderDetailDTO().getMrktId() → mrktId
     """
     parts = accessor.replace("()", "").split(".")
     last = parts[-1]
@@ -257,19 +362,14 @@ def _is_known_error_code(expected_error) -> bool:
     return len(s) <= 30 and all(c.isalnum() or c in "._-" for c in s)
 
 
-def _build_result_code_line(expected_error) -> str:
-    """ResultCode 어설션 라인 생성.
-
-    확정 에러코드가 없으면 문법 오류를 유발하는 문자열 짜깁기 대신
-    notNullValue() + '실측 후 확정' TODO 주석으로 컴파일 가능하게 처리.
-    """
-    if _is_known_error_code(expected_error):
-        return f'            .body("ResultCode", equalTo("{expected_error}"));'
-    return ('            .body("ResultCode", notNullValue()); '
-            '// TODO: 실측 후 확정 — 기대 에러코드를 실제 응답으로 확인 후 equalTo("<실측값>")로 교체')
+def _prelude(contract: SnippetContract) -> str:
+    """테스트 본문 서두 (WireMock reset 등). 비어 있으면 빈 문자열."""
+    if contract.wiremock_reset:
+        return "        resetWireMock();\n"
+    return ""
 
 
-def _valid_filler(param_name: str, param_types: dict | None):
+def _valid_filler(param_name: str, param_types: Optional[dict]):
     """정상값 필러: 숫자형이면 숫자, 그 외 문자열 상수."""
     java_type = (param_types or {}).get(param_name, "")
     if java_type in _NUMERIC_JAVA_TYPES:
@@ -277,10 +377,11 @@ def _valid_filler(param_name: str, param_types: dict | None):
     return f"VALID_{param_name.upper()}"
 
 
-def generate_param_case_snippet(case_case: dict, all_params: list[str],
+def generate_param_case_snippet(case_case: dict, all_params: list,
                                 content_type: str = "URLENC",
                                 order: int = 10,
-                                param_types: dict | None = None) -> str:
+                                param_types: Optional[dict] = None,
+                                contract: Optional[SnippetContract] = None) -> str:
     """파라미터 레벨 Invalid Input Java 코드 스니펫 생성.
 
     Args:
@@ -290,14 +391,16 @@ def generate_param_case_snippet(case_case: dict, all_params: list[str],
         content_type: "URLENC" | "JSON"
         order: @Order 값
         param_types: {param_name: java_type} — 숫자형 필러/비인용 값 처리용
+        contract: 실측된 인증 헤더 / 응답 계약. 미지정 시 전부 "미확인"으로 처리.
     """
+    contract = contract or UNKNOWN_CONTRACT
     param = case_case["param"]
     mutation = case_case["mutation"]
     mutated = case_case.get("mutated_value")
     expected_error = case_case.get("expected_error", "UNKNOWN")
     method_name = case_case["id"]
     display_name = f"{method_name} - {_mutation_description(mutation, param)}"
-    result_code_line = _build_result_code_line(expected_error)
+    assert_block = build_failure_assertions(contract, expected_error)
 
     if content_type == "URLENC":
         lines = []
@@ -322,19 +425,20 @@ def generate_param_case_snippet(case_case: dict, all_params: list[str],
             order=order,
             display_name=display_name,
             method_name=method_name,
-            stub_lines="",
+            prelude=_prelude(contract),
+            header_lines=build_header_lines(contract),
             param_lines=param_lines,
-            status_code=200,
-            result="fail",
-            result_code_line=result_code_line,
+            assert_block=assert_block,
         )
     else:
         return _generate_json_snippet(case_case, all_params, order, display_name,
-                                       method_name, result_code_line, param_types)
+                                      method_name, assert_block, param_types, contract)
 
 
 def _generate_json_snippet(case_case, all_params, order, display_name,
-                            method_name, result_code_line, param_types=None):
+                           method_name, assert_block, param_types=None,
+                           contract: Optional[SnippetContract] = None):
+    contract = contract or UNKNOWN_CONTRACT
     param = case_case["param"]
     mutation = case_case["mutation"]
     mutated = case_case.get("mutated_value")
@@ -355,19 +459,20 @@ def _generate_json_snippet(case_case, all_params, order, display_name,
         order=order,
         display_name=display_name,
         method_name=method_name,
-        stub_lines="",
+        prelude=_prelude(contract),
+        header_lines=build_header_lines(contract),
         json_body=json_body,
-        status_code=200,
-        result="fail",
-        result_code_line=result_code_line,
+        assert_block=assert_block,
     )
 
 
 def generate_api_level_snippets(first_param: str = "param",
-                                 start_order: int = 50,
-                                 content_type: str = "URLENC",
-                                 http_method: str = "POST") -> list[dict]:
+                                start_order: int = 50,
+                                content_type: str = "URLENC",
+                                http_method: str = "POST",
+                                contract: Optional[SnippetContract] = None) -> list:
     """API 레벨 변조 패턴 6개의 Java 스니펫 생성 (요청 방식에 맞춰 생성)."""
+    contract = contract or UNKNOWN_CONTRACT
     ct = "JSON" if content_type == "JSON" else "URLENC"
     wrong_ct = ("application/x-www-form-urlencoded" if ct == "JSON"
                 else "application/xml")
@@ -385,6 +490,8 @@ def generate_api_level_snippets(first_param: str = "param",
         ("invalidInput_api_structureTamper", STRUCTURE_TAMPER_TEMPLATE),
         ("invalidInput_api_wrongMethod", WRONG_METHOD_TEMPLATE),
     ]
+    header_lines = build_header_lines(contract)
+    assert_block = build_failure_assertions(contract)
     result = []
     for i, (name, tmpl) in enumerate(templates):
         snippet = tmpl.format(
@@ -394,6 +501,8 @@ def generate_api_level_snippets(first_param: str = "param",
             wrong_content_type=wrong_ct,
             wrong_method=wrong_method,
             wrong_method_call=wrong_method_call,
+            header_lines=header_lines,
+            assert_block=assert_block,
         )
         result.append({"id": name, "java_snippet": snippet})
     return result
