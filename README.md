@@ -39,7 +39,8 @@ bbtg/
     ├── check-test-code/       # 테스트 코드 정적 검증
     ├── prepare-test-env/           # 테스트 환경 구성
     ├── server-coverage/            # JaCoCo 커버리지 측정
-    ├── assess-coverage/         # 커버리지 판정 + 미커버 분석
+    ├── assess-coverage/         # 커버리지 판정 + 미커버 분석 + TAUTOLOGY 경고
+    ├── assess-mutation/         # 뮤테이션 충분성 게이트 (커버리지 보완)
     ├── troubleshoot-failures/         # 테스트 실패 진단 (13개 에러 패턴)
     └── triage-ci-failures/    # CI 테스트 실패 분석 (Jira + GitHub 연동)
 ```
@@ -174,7 +175,8 @@ docker/
 | 스킬 | 설명 |
 |------|------|
 | `server-coverage` | Docker Compose로 앱 서버에 JaCoCo agent를 붙여 서버 사이드 커버리지 측정 |
-| `assess-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석. 산출 범위(메서드 필터 여부)를 명시하고 BRANCH 커버리지를 병기 |
+| `assess-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석. 산출 범위(메서드 필터 여부)를 명시하고 INSTRUCTION/BRANCH를 병기하며, 분기 0개 메서드에 TAUTOLOGY 경고 |
+| `assess-mutation` | 프로덕션 코드에 고위험 결함(뮤턴트)을 가역적으로 주입해 테스트가 실제로 실패하는지 검증하는 충분성 게이트. 커버리지 게이트의 보완 단계 ([설계](docs/design/mutation-score-gate.md)) |
 | `troubleshoot-failures` | 테스트 실패 시 Maven 로그를 분석하여 13개 에러 패턴(AUTH, DB, WireMock, FK 등) 자동 매칭 + 수정 방향 제시 |
 
 ### CI/운영 스킬
@@ -239,18 +241,32 @@ python3 tests/run_tests.py --fixture springboot-mybatis
 python3 tests/run_tests.py --skill inspect-stack
 ```
 
-### 스킬 셀프테스트 (단위)
+> **tree-sitter는 선택이 아니라 필수입니다.** `tests/run_tests.py`를 비롯한 정적 분석 스킬은
+> tree-sitter 기반이므로, `requirements`가 설치된 인터프리터로 실행해야 합니다.
+> 미설치 인터프리터에서는 정규식 폴백으로 동작해 `run_tests.py` 일부가 실패하고,
+> `assess-mutation`은 생성 가능한 뮤테이션 연산자가 9종 → 4종으로 줄어
+> **게이트가 UNDETERMINED로 퇴화**합니다 (`skills/assess-mutation/SKILL.md` 참조).
 
-픽스처 통합 검증과 별개로, 각 스킬의 순수 함수 회귀는 `skills/<name>/selftest.py`가 고정합니다.
-외부 의존성(tree-sitter, Docker, DB)이 없어 어디서나 바로 실행됩니다.
+### 스킬 셀프테스트 (fixture 독립)
+
+픽스처 통합 검증과 별개로, 각 스킬의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
+대부분은 외부 의존성(tree-sitter, Docker, DB) 없이 어디서나 바로 실행됩니다.
 
 ```bash
-# 전체 셀프테스트
+# 전체 셀프테스트 (skills/*/selftest.py를 모두 실행)
 python3 tests/run_selftests.py
 
 # 특정 스킬만
 python3 tests/run_selftests.py --skill check-test-code
 python3 skills/check-test-code/selftest.py
+
+# 커버리지 산출 범위 + TAUTOLOGY 경고 — 합성 JaCoCo XML로 검증
+python3 skills/assess-coverage/selftest.py
+
+# 뮤테이션 게이트 E2E — 별도 프로세스 HTTP SUT를 실제로 띄워 검증 (JDK 필요)
+# Docker가 있으면 컨테이너 반영 경로까지 검증하고, 없으면 자동 skip한다
+python3 skills/assess-mutation/selftest.py
+python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생략
 ```
 
 ### Fixture 프로젝트

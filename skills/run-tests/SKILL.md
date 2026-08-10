@@ -15,6 +15,7 @@ description: Use when the user asks to run generated black-box tests and measure
 - 생성된 테스트가 실제로 GREEN인지 확인
 - 대상 API의 Controller → Service 경로에 대해 구문(instruction) 커버리지 70% 이상 달성
 - 부족 시 커버리지 리포트를 분석하여 누락된 분기를 식별하고 테스트를 추가
+- 커버리지 통과 후 **뮤테이션 충분성 게이트**(Phase 4)로 "코드를 망가뜨리면 테스트가 실제로 실패하는가"를 검증
 - 테스트는 `@Execution(CONCURRENT)` 병렬 실행에서도 안정적으로 GREEN이어야 함
 
 ---
@@ -153,6 +154,60 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py \
    - 기존 테스트 파일에 메서드를 추가 (새 파일 생성 X)
 5. **재실행**: Phase 1로 돌아가 전체 루프 반복 (`--docker-compose` 모드로 Docker app 기동 → 테스트 → 리포트 한 번에 수행)
 
+### Phase 4: 뮤테이션 충분성 검증 (보완 게이트)
+
+**커버리지 게이트를 대체하지 않는다.** Phase 2가 PASS한 뒤에만 실행하는 보완 단계다.
+
+커버리지는 "테스트가 이 코드를 실행했는가"(필요조건)만 검사한다. "코드를 망가뜨리면 테스트가
+실패하는가"(충분조건)는 검사하지 않는다. 실제 감사에서 커버리지 93~100%인 코드가 이벤트 발행 제거,
+`switch` 전체 삭제, `validateToken() → return true` 를 전혀 검출하지 못했다.
+
+특히 **Phase 2에서 `TAUTOLOGY` 경고가 출력된 메서드**(분기 0개 + 100%)에서는 커버리지가 항상 참인
+명제이므로 이 단계가 **필수**다.
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-mutation/cli.py run \
+  --file src/main/java/.../OrderService.java \
+  --method createOrder \
+  --max-mutants 8 \
+  --build-cmd  './mvnw -q -o compile' \
+  --restart-cmd './docker/mutation-restart.sh' \
+  --reset-state-cmd 'curl -s -X DELETE http://localhost:9090/__admin/requests' \
+  --test-cmd   './mvnw -q test -Dtest=<TestClassName> -Dtest.server.url=http://localhost:8080' \
+  --threshold 80
+```
+
+`--restart-cmd` 레시피(exploded classpath / fat JAR 패치 / 이미지 재빌드)와 안전 계약은
+`assess-mutation` 스킬 문서를 따른다. **`--reset-state-cmd` 로 뮤턴트마다 WireMock journal을
+비우지 않으면**, 위 "재실행 루프 시 WireMock request journal 정리" 항목과 같은 이유로 N번째
+뮤턴트의 판정이 뒤집힐 수 있다.
+
+판정 처리:
+
+| 결과 | 처리 |
+|------|------|
+| exit 0 (PASS) | 완료 |
+| exit 1 (FAIL) | Phase 5로 진행 |
+| exit 2 (UNDETERMINED) | **블로킹하지 않는다.** 사유(베이스라인 RED / 표본 부족)를 보고하고 커버리지 결과로 마무리 |
+
+### Phase 5: 살아남은 뮤턴트 기반 단언 보강
+
+`.bbtg/artifacts/mutation/{Class}_{method}.md` 의 SURVIVED 목록과 보강 힌트를 읽고 단언을 추가한다.
+미커버 라인 보강(Phase 3)이 "테스트를 더 만드는" 작업이라면, 이 단계는 대개 **기존 테스트에 단언을
+더하는** 작업이다.
+
+| SURVIVED 연산자 | 추가해야 할 것 |
+|---|---|
+| `REMOVE_CALL` | 부수효과 단언 — WireMock `verify()`, DB 행 조회 단언 |
+| `RETURN_TRUE` / `CONDITION_FALSE` | 가드에 걸려야 하는 입력의 `errorPath_`/`invalidInput_` 테스트 |
+| `SWITCH_COLLAPSE` / `REMOVE_SWITCH_CASE` | 분기별로 **다른 결과**를 구분해 단언하는 `happyPath_` 테스트 |
+| `NEGATE_CONDITIONAL` | 조건의 참/거짓 양쪽을 태우는 테스트 |
+| `MATH` / `RETURN_NULL` | 응답 본문의 계산값·필드값 단언 |
+
+보강 후 Phase 4를 재실행한다. **최대 2회 반복**하고, 그 뒤에도 SURVIVED가 남으면 각 뮤턴트가
+등가(equivalent) 뮤턴트인지 판정해 `--exclude OPERATOR:line` 으로 제외하거나, 판정 근거와 함께
+사용자에게 보고한다.
+
 ---
 
 ## 🔁 루프 제한
@@ -180,13 +235,26 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py \
 - 테스트 메서드 수: N개 (Happy Path: X, Invalid Input: Y, Error Path: Z)
 - 루프 횟수: N회
 - 미커버 사유: (있는 경우만)
+- TAUTOLOGY 경고 대상 메서드: (있는 경우만 — 분기 0개라 커버리지가 무의미한 메서드)
+
+## 뮤테이션 충분성 결과 (Phase 4)
+
+| 항목 | 값 |
+|------|-----|
+| 샘플 뮤테이션 스코어 | 87.5% (KILLED 7 / SURVIVED 1, 분모 8) |
+| 판정 | ✅ PASS (임계값 80%) |
+| 최고 위험 뮤턴트 생존 | 없음 |
+
+- 살아남은 뮤턴트와 보강 내역: (있는 경우만)
+- ⚠️ 이 값은 전수 mutation score가 아니라 고위험 뮤턴트 표본의 검출률이다.
 ```
 
 ---
 
 ## 🚫 절대 규칙
 
-1. **소스코드 수정 금지**: `src/main/java` 하위의 프로덕션 소스코드는 절대 수정하지 않는다. 설정 파일(properties, xml 등 `src/main/resources*` 하위)은 테스트 환경 구성을 위해 수정할 수 있으나, Java 소스코드(.java)는 어떤 이유로든 수정 불가.
+1. **소스코드 영구 수정 금지**: `src/main/java` 하위의 프로덕션 소스코드는 절대 수정하지 않는다. 설정 파일(properties, xml 등 `src/main/resources*` 하위)은 테스트 환경 구성을 위해 수정할 수 있으나, Java 소스코드(.java)는 어떤 이유로든 수정 불가.
+   - **유일한 예외**: Phase 4의 `assess-mutation` 게이트가 수행하는 **가역적·임시적** 뮤턴트 주입. 이 예외는 `assess-mutation` 스킬의 안전 계약(디스크 백업 + 배타 잠금 + 3중 복원 경로 + sha256 재검증 + 종료 시 원본 재빌드·재기동)을 **모두** 지킬 때만 허용된다. 게이트가 끝난 뒤 소스는 반드시 바이트 단위로 원본과 동일해야 한다. 그 외 목적(테스트를 통과시키기 위한 프로덕션 코드 수정 등)은 임시라도 금지.
 2. **Happy Path(정상 케이스) 최소 3개**: 각 API 엔드포인트당 `happyPath_` 접두사 테스트를 최소 3개 이상 생성해야 한다. 서로 다른 입력 조합, 경계값, 또는 다른 정상 시나리오(예: 다른 캠페인, 다른 PHONE, 다른 파라미터 조합)로 구성하여 Happy Path의 다양한 경로를 검증한다.
 
 ---
