@@ -33,10 +33,22 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path .
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . \
   --endpoint "POST /api/owners"
 
-# 3) 생성한 테스트가 목표 빌드 태스크에서 실제로 선택되는지 검증 (exit 0/1)
+# 3) 계획 케이스를 기존 커버리지와 대조해 duplicate/partial/new 판정
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . \
+  --check-duplicate .bbtg/artifacts/test-plan/cases.json
+
+# 4) 생성한 테스트가 목표 빌드 태스크에서 실제로 선택되는지 검증 (exit 0/1)
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . \
   --verify-selection ApiOwnersBlackBoxIT --task blackboxTest
 ```
+
+## 자체 회귀 테스트
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/selftest.py
+```
+
+리뷰에서 발견된 결함의 재현 케이스를 고정해 둔 회귀 스위트다. 이 스킬을 수정하면 반드시 실행한다.
 
 ## Arguments
 
@@ -44,8 +56,12 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . \
 - `--test-root` (선택, 반복 가능): 테스트 소스 루트. 미지정 시 `src/test/java`,
   `src/it/java`, `src/integration-test/java` 등을 자동 탐지
 - `--endpoint` (선택): `"POST /api/owners"` 또는 `"/api/owners"` 형태. 주면 `query` 블록을 추가로 산출
-- `--verify-selection` (선택): 클래스 FQN / 클래스명 / 파일 경로. 그 클래스가 빌드 태스크에서
-  선택되면 exit 0, 아니면 exit 1(사유와 remedy 출력), 판정 불가면 exit 2.
+- `--check-duplicate` (선택): 계획 케이스 JSON 경로. 3단 중복 판정을 수행해
+  `duplicate`/`partial`/`new` 를 산출한다. 입력 형식은 리스트 또는 `{"cases": [...]}`이며
+  각 항목은 `{"case_id", "http_method", "path", "query_keys"?, "expected_status"}`
+- `--verify-selection` (선택): 클래스 FQN / 클래스명 / 파일 경로(`.java` 포함 가능). 그 클래스가
+  빌드 태스크에서 선택되면 exit 0, 아니면 exit 1(사유와 remedy 출력), 판정 불가면 exit 2.
+  단순 클래스명이 여러 패키지에 중복되면 exit 2 + 후보 목록을 낸다(조용히 첫 번째를 고르지 않는다).
   **항상 저장소를 다시 스캔한다** — 캐시된 `scan.json`을 쓰지 않으므로 방금 생성한 클래스도 검증된다
 - `--task` (선택): `--verify-selection` 대상 태스크. `gradle:blackboxTest` 같은 id 또는 `blackboxTest`
   같은 이름. 생략하면 추론된 블랙박스 태스크를 쓴다
@@ -69,16 +85,23 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . \
 | `query` | `--endpoint` 질의 결과: `covered_signatures`, `support_class_recommendation`, `convention_requirement`, `verdict` |
 | `warnings` | 공허한 green 위험 경고 등 |
 
-## 중복 판정 규칙 (생성기가 따라야 할 규칙)
+## 중복 판정 규칙 (`--check-duplicate` 가 코드로 수행)
 
 계획된 테스트 케이스 1건을 `endpoint_coverage`와 대조해 다음 3단으로 판정한다.
 **확신이 없으면 생성한다** — 조용한 커버리지 구멍(오탐)이 중복 생성(미탐)보다 훨씬 비싸기 때문이다.
 
 1. **후보 축소** — `"{METHOD} {canonical_path}"` 키가 일치하는 항목만 후보. 후보가 없으면 `new`(생성).
 2. **서명 비교** — `"{METHOD} {canonical_path}?{정렬된 쿼리키}#{상태코드}"` 가 일치하는 후보만 남긴다.
-3. **의도 일치 + 1:1 매칭** — 남은 후보 중 계획 케이스 ID(예: `invalidInput_owner_NULL`)의 의도 토큰과
-   후보의 `intent_tokens`가 **하나 이상 겹치는** 것이 정확히 하나이고, 그 후보의 `certain`이 `true`일 때만
-   `duplicate`. 하나의 기존 메서드는 최대 하나의 계획 케이스만 소비한다(이미 소비된 후보는 제외).
+3. **의도 일치 + 1:1 매칭** — 남은 후보 중 계획 케이스 ID의 **변별 토큰**이 후보의 변별 토큰과 맞는
+   것이 정확히 하나이고, 그 후보의 `certain`이 `true`일 때만 `duplicate`.
+   하나의 기존 메서드는 최대 하나의 계획 케이스만 소비한다(이미 소비된 후보는 제외).
+
+**변별 토큰**: 메서드명/`@DisplayName`의 토큰에서 **엔드포인트에서 파생되는 토큰**
+(경로 세그먼트 + 단복수 변형 + HTTP 메서드 동의어: POST→create/add/register…)과
+무의미한 수식어(success, valid, ok…)를 뺀 나머지. `POST /api/owners` 의 모든 시나리오는
+이름에 `create`/`owner` 를 갖기 때문에, 그것으로 의도를 판정하면 정상 생성 케이스와
+경계 길이 케이스가 같은 것으로 오인된다. 양쪽 다 변별 토큰이 없으면 일치로 보고,
+한쪽만 가지면 서로 다른 시나리오로 본다(→ 생성).
 
 | 판정 | 조건 | 생성기 동작 |
 |------|------|-------------|

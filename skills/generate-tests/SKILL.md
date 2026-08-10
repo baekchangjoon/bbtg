@@ -661,15 +661,21 @@ Step 2-B에서 생성된 `.bbtg/artifacts/invalid-input-plan/{ClassName}_{Method
 
 Step 0.5의 `.bbtg/artifacts/test-assets/scan.json` 을 반드시 반영한다.
 
-**(a) 중복 케이스 — 3단 판정. 확신이 없으면 생성한다.**
+**(a) 중복 케이스 — 3단 판정. 판정은 스킬이 수행한다. 확신이 없으면 생성한다.**
 
-계획 케이스 1건마다 `endpoint_coverage`(또는 `query.existing[]`)와 대조한다.
+Step 2/2-B의 계획 케이스를 JSON 으로 정리해 스킬에 넘기면 판정이 나온다. **직접 눈으로 대조하지
+말 것** — "이미 소비된 후보" 상태 추적을 수동으로 하면 재현되지 않는다.
 
-1. **후보 축소**: `"{METHOD} {canonical_path}"` 키가 같은 항목만 후보. 없으면 → `new`(생성).
-2. **서명 비교**: `"{METHOD} {canonical_path}?{정렬된 쿼리키}#{상태코드}"` 가 같은 후보만 남긴다.
-3. **의도 일치 + 1:1 매칭**: 남은 후보 중 계획 케이스 ID의 의도 토큰과 후보의 `intent_tokens`가
-   하나 이상 겹치는 것이 **정확히 하나**이고 그 후보의 `certain == true` 일 때만 `duplicate`.
-   이미 다른 케이스에 소비된 후보는 제외한다(기존 메서드 1개 = 계획 케이스 최대 1개).
+```bash
+# 계획 케이스: [{"case_id","http_method","path","query_keys"?,"expected_status"}, ...]
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . \
+  --check-duplicate .bbtg/artifacts/test-plan/cases.json
+```
+
+출력의 `counts`, `cases[].verdict`, `skipped_cases[]`, `generate_cases[]` 를 그대로 따른다.
+판정 규칙(참고): (1) `{METHOD} {canonical_path}` 후보 축소 → (2) 쿼리키+상태코드 서명 비교 →
+(3) **변별 토큰** 일치 + `certain == true` + 1:1 소비. 변별 토큰은 엔드포인트에서 파생되는 토큰
+(경로 세그먼트, `create`/`get` 같은 HTTP 메서드 동의어)과 `success` 류 수식어를 뺀 나머지다.
 
 | 판정 | 동작 |
 |------|------|
@@ -1133,7 +1139,8 @@ Before delivering test code, verify ALL items:
 * [ ] `check-test-code` 실행하여 정적 검증 통과 (Step 5, exit 0)
 * [ ] `scan-test-assets` 실행하여 기존 테스트 자산 스캔 완료 (Step 0.5)
 * [ ] 기존 테스트가 이미 커버하는 시나리오는 생성하지 않았거나, 클래스 Javadoc `Existing coverage:` 에 명시 표기됨
-* [ ] `duplicate` 판정이 3단(후보 축소 → 서명 비교 → 의도 일치 + 1:1 매칭)을 모두 통과한 건에만 적용됨 (확신 없으면 생성)
+* [ ] `scan-test-assets --check-duplicate` 로 판정을 수행했고, `duplicate` 로 생략한 케이스가 그 출력과 1:1 일치함 (눈대중 대조 금지)
+* [ ] `partial`/`new` 로 판정된 케이스는 빠짐없이 생성됨 (확신 없으면 생성)
 * [ ] `black_box_safe: true` 인 기존 공용 지원 클래스가 있으면 상속하여 재사용했고, 그 기능을 중복 구현하지 않음
 * [ ] 지원 클래스를 재사용한 경우 생성 클래스가 **같은 패키지**에 있어 내부 클래스 import가 없음
 * [ ] `conventions.blackbox.required_tags` / `recommended_class_suffix` / `recommended_package` 준수

@@ -195,12 +195,21 @@ scenario_class     = happy_path | invalid_input | error_path   (status로부터 
 따라서 `duplicate` 선언에는 서명 일치에 더해 **의도 일치**와 **1:1 소비**를 요구한다.
 
 - **의도 토큰**: 메서드명과 `@DisplayName`을 camelCase/snake_case 분해 → 소문자화 → 불용어
-  (`test`, `api`, `happypath`, `invalidinput`, `errorpath`, `ntc`/`vtc`/`atc`, 숫자 등) 제거.
-  스캔 산출물이 각 기존 메서드에 대해 `intent_tokens[]` 로 제공한다.
-- **의도 일치**: 계획 케이스 ID(예: `invalidInput_owner_NULL`)의 의도 토큰과 후보의
-  `intent_tokens`가 **하나 이상 겹칠 것**.
+  (`test`, `api`, `happypath`, `invalidinput`, `errorpath`, `ntc`/`vtc`/`atc`, `success`,
+  `valid` 등) 제거. 스캔 산출물이 각 기존 메서드에 대해 `intent_tokens[]` 로 제공한다.
+- **변별 토큰(discriminating tokens)**: 의도 토큰에서 **엔드포인트에서 파생되는 토큰**을 뺀 나머지.
+  엔드포인트 파생 토큰 = 경로 세그먼트 토큰(+단복수 변형) ∪ HTTP 메서드 동의어
+  (POST → create/add/register/insert/save/submit, GET → get/list/find/fetch/…).
+  **이것이 없으면 판정이 무너진다**: `POST /api/owners` 의 모든 시나리오는 이름에 `create`·`owner`
+  를 갖기 때문에, 정상 생성 케이스가 경계 길이 케이스와 "의도 일치"로 오인된다.
+- **의도 일치**: 양쪽 변별 토큰이 모두 비어 있으면(둘 다 '기본 시나리오') 일치. 한쪽만 비어 있으면
+  불일치(서로 다른 시나리오). 둘 다 있으면 교집합이 있어야 일치.
 - **1:1 소비**: 하나의 기존 메서드는 최대 하나의 계획 케이스만 소비한다. 이미 소비된 후보는
   다음 케이스의 후보에서 제외한다.
+
+이 3단 판정은 **`cli.py --check-duplicate <plan.json>` 으로 코드화**되어 있다. 산문 지시로
+LLM에 위임하면 "이미 소비된 후보" 같은 상태 추적이 매 케이스 수동이 되고, 판정이 재현되지 않아
+회귀로 고정할 수도 없다. 코드화한 덕분에 §8의 수용 기준을 `selftest.py` 로 고정할 수 있다.
 
 계획된 케이스 1건에 대한 최종 판정:
 
@@ -556,12 +565,16 @@ grep -h 'tests="' target/failsafe-reports/TEST-*.OwnerApiBlackBoxIT.xml
 | REQ-013 | 기존 회귀 무손상 | Given tree-sitter 설치 환경, When `tests/run_tests.py` 실행, Then 기존 23건 전부 통과 유지 | 기존 러너 |
 | REQ-014 | in-process 테스트 오탐 억제 | Given `@SpringBootTest` 기반 `CrashControllerIntegrationTests`, When 스캔, Then `in_process == true` 이고 "공허한 green 위험" 경고 대상이 아님 | JSON 검사 |
 
-완료 정의 = REQ-001~REQ-014 전부 green.
+완료 정의 = REQ-001~REQ-017 전부 green.
 
-**미해결 후속 작업(이번 범위 밖)**: `tests/run_tests.py` 는 이번 작업에서 수정 금지 대상이므로
-`scan-test-assets` 는 아직 그 러너에 등록되지 않았다. 따라서 REQ-001~REQ-012·REQ-014는 수동 CLI
-실행으로 검증했고, 자동 회귀는 REQ-013(기존 23건)만 보장한다. 러너에 `scan-test-assets` 빌더/체커와
-Gradle·Maven·빈 저장소·태그 상속·상수 경로 픽스처를 추가하는 것을 후속 작업으로 남긴다.
+| REQ-015 | 상태코드 귀속 | Given 사전조건 GET 만 `statusCode(200)` 을 갖고 대상 POST 는 DB로 검증하는 메서드, When 스캔, Then POST 엔드포인트에 상태코드가 붙지 않고 `status_certain=false` | `selftest.py` A1 |
+| REQ-016 | 3단 중복 판정 | Given 기존 `createOwner`(201), When 계획 케이스 `happyPath_createOwner_maxColumnLength`(201) 대조, Then `partial`(생성) — 서명은 같지만 변별 토큰이 다르므로 | `selftest.py` D1b |
+| REQ-017 | 자체 회귀 스위트 | When `skills/scan-test-assets/selftest.py` 실행, Then 전 케이스 통과 | selftest |
+
+**회귀 자동화**: `tests/run_tests.py` 는 수정 금지 대상이므로, 이 스킬의 회귀는
+`skills/scan-test-assets/selftest.py` 로 고정한다(리뷰에서 발견된 결함의 재현 케이스를 그대로 담았다).
+러너에 `scan-test-assets` 빌더/체커를 등록하는 것은 여전히 후속 작업이며, 그때 기존 기대 건수 23이
+증가한다.
 
 ---
 

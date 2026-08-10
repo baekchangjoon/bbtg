@@ -215,8 +215,11 @@ def collect_string_constants(source: str) -> dict:
     """클래스 소스에서 `... final String NAME = "literal";` 상수를 수집."""
     source = strip_comments(source)
     constants = {}
+    # 값 부분은 문자열 리터럴을 하나의 토큰으로 소비한다. 단순 `[^;]+` 는 값 안에 세미콜론이
+    # 들어간 상수("a;b" 같은 구분자 상수)를 중간에서 끊어버린다.
     pattern = re.compile(
-        r"\b(?:public|protected|private)?\s*(?:static\s+)?final\s+String\s+(\w+)\s*=\s*([^;]+);")
+        r"\b(?:public|protected|private)?\s*(?:static\s+)?final\s+String\s+(\w+)\s*=\s*"
+        r"((?:\"(?:[^\"\\]|\\.)*\"|[^;\"])+);")
     for m in pattern.finditer(source):
         name = m.group(1)
         value = _resolve_string_expr(m.group(2), constants, allow_unknown=False)
@@ -288,16 +291,36 @@ def canonical_path(path: str) -> str:
     return result or "/"
 
 
+_QUERY_PARAM_RE = re.compile(r"\.(?:queryParam|queryParams|param)\s*\(\s*\"([^\"]+)\"")
+
+
+def _statement_bounds(body: str, pos: int) -> tuple:
+    """pos 를 포함하는 '문장'(세미콜론 구분)의 [시작, 끝) 범위."""
+    start = body.rfind(";", 0, pos)
+    start = 0 if start < 0 else start + 1
+    end = body.find(";", pos)
+    end = len(body) if end < 0 else end + 1
+    return start, end
+
+
 def _query_keys(path: str, body: str, call_start: int) -> list:
-    """경로의 쿼리스트링 + 주변 queryParam(...) 호출에서 쿼리 키를 수집."""
+    """경로의 쿼리스트링 + 같은 문장의 queryParam(...) 호출에서 쿼리 키를 수집.
+
+    REST Assured 는 verb 호출 *앞*에 `.queryParam(...)` 이 오고
+    (`given().queryParam("lastName", "Davis").when().get(path)`),
+    MockMvc 는 verb 호출 *뒤*에 온다
+    (`get("/api/owners").param("lastName", "Davis")`).
+    한쪽만 보면 필터 있는 검색이 필터 없는 전체 조회와 같은 서명이 되어,
+    나중에 전체 조회 케이스가 오탐 duplicate 로 생략될 수 있다.
+    따라서 앞뒤 모두 보되, 범위는 같은 문장으로 한정해 옆 문장의 파라미터를 끌어오지 않는다.
+    """
     keys = set()
     if "?" in path:
         for pair in path.split("?", 1)[1].split("&"):
             if pair:
                 keys.add(pair.split("=", 1)[0])
-    # 같은 체인에 있는 queryParam("k", ...) / param("k", ...) 를 앞쪽 1500자 범위에서 탐색
-    window = body[max(0, call_start - 1500):call_start]
-    for m in re.finditer(r"\.(?:queryParam|queryParams|param)\s*\(\s*\"([^\"]+)\"", window):
+    start, end = _statement_bounds(body, call_start)
+    for m in _QUERY_PARAM_RE.finditer(body, start, end):
         keys.add(m.group(1))
     return sorted(keys)
 
@@ -373,67 +396,136 @@ def extract_endpoints(body: str, constants: dict) -> list:
             "path": canon,
             "raw_path": raw,
             "query_keys": qkeys,
+            # 상태 매처를 위치로 귀속시키기 위한 소스 오프셋(주석 제거 후 좌표계).
+            "pos": m.start(),
         })
     return endpoints
 
 
-def extract_expected_status(body: str) -> tuple:
-    """메서드 본문에서 기대 HTTP 상태 코드를 추출.
+def _status_codes_from(expr: str) -> list:
+    found = []
+    for token in re.finditer(r"\b(\d{3})\b", expr):
+        code = int(token.group(1))
+        if 100 <= code <= 599:
+            found.append(code)
+    for token in re.finditer(r"(?:HttpStatus|Status|SC)\.(?:SC_)?([A-Z_]+)", expr):
+        if token.group(1) in HTTP_STATUS_CONSTANTS:
+            found.append(HTTP_STATUS_CONSTANTS[token.group(1)])
+    return found
+
+
+def extract_status_matchers(body: str) -> list:
+    """메서드 본문의 상태코드 매처를 **소스 위치와 함께** 수집.
+
+    위치를 보존해야 상태코드를 올바른 엔드포인트에 귀속시킬 수 있다.
+    위치를 버리고 전역 집계만 하면, 사전조건 호출의 상태코드가 대상 엔드포인트에
+    조작되어 붙어 실제로 검증되지 않은 시나리오가 '이미 커버됨'으로 오판된다.
 
     Returns:
-        (sorted_status_list, certain) — certain 은 단일 확정값일 때만 True.
+        [{"pos": int, "codes": [int], "ambiguous": bool}, ...] (위치 오름차순)
     """
     body = strip_comments(body)
-    statuses = []
-    certain = True
-
-    def _codes_from(expr: str) -> list:
-        found = []
-        for token in re.finditer(r"\b(\d{3})\b", expr):
-            code = int(token.group(1))
-            if 100 <= code <= 599:
-                found.append(code)
-        for token in re.finditer(r"(?:HttpStatus|Status|SC)\.(?:SC_)?([A-Z_]+)", expr):
-            if token.group(1) in HTTP_STATUS_CONSTANTS:
-                found.append(HTTP_STATUS_CONSTANTS[token.group(1)])
-        return found
+    matchers = []
 
     # RestAssured: statusCode(...)
     for m in re.finditer(r"\bstatusCode\s*\(", body):
         args, _ = _read_balanced(body, m.end())
-        codes = _codes_from(args)
+        codes = _status_codes_from(args)
         if not codes:
             continue
-        if len(codes) > 1 or "anyOf" in args or "either" in args or "oneOf" in args:
-            certain = False
-        statuses.extend(codes)
+        ambiguous = len(codes) > 1 or any(k in args for k in ("anyOf", "either", "oneOf", "in("))
+        matchers.append({"pos": m.start(), "codes": codes, "ambiguous": ambiguous})
 
     # MockMvc: status().isNotFound() / status().is(404)
     for m in re.finditer(r"\bstatus\s*\(\s*\)\s*\.\s*(\w+)\s*\(", body):
         name = m.group(1)
         if name in MOCKMVC_STATUS_NAMES:
-            statuses.append(MOCKMVC_STATUS_NAMES[name])
+            matchers.append({"pos": m.start(), "codes": [MOCKMVC_STATUS_NAMES[name]],
+                             "ambiguous": False})
         elif name in ("is", "isEqualTo"):
             args, _ = _read_balanced(body, m.end())
-            statuses.extend(_codes_from(args))
+            codes = _status_codes_from(args)
+            if codes:
+                matchers.append({"pos": m.start(), "codes": codes, "ambiguous": len(codes) > 1})
 
     # WebTestClient: expectStatus().isOk()
     for m in re.finditer(r"\bexpectStatus\s*\(\s*\)\s*\.\s*(\w+)\s*\(", body):
         name = m.group(1)
         if name in MOCKMVC_STATUS_NAMES:
-            statuses.append(MOCKMVC_STATUS_NAMES[name])
+            matchers.append({"pos": m.start(), "codes": [MOCKMVC_STATUS_NAMES[name]],
+                             "ambiguous": False})
 
     # assertEquals(404, response.getStatusCode()) 형태
     for m in re.finditer(r"\bassert(?:Equals|That)\s*\(", body):
         args, _ = _read_balanced(body, m.end())
         if "tatus" not in args:
             continue
-        statuses.extend(_codes_from(args))
+        codes = _status_codes_from(args)
+        if codes:
+            matchers.append({"pos": m.start(), "codes": codes, "ambiguous": len(codes) > 1})
 
+    matchers.sort(key=lambda x: x["pos"])
+    return matchers
+
+
+def extract_expected_status(body: str) -> tuple:
+    """메서드 전체의 기대 상태코드 집계.
+
+    Returns:
+        (sorted_status_list, certain) — certain 은 단일 확정값일 때만 True.
+    """
+    matchers = extract_status_matchers(body)
+    statuses = []
+    certain = True
+    for mt in matchers:
+        statuses.extend(mt["codes"])
+        if mt["ambiguous"]:
+            certain = False
     unique = sorted(set(statuses))
     if len(unique) > 1:
         certain = False
     return unique, certain
+
+
+def attribute_statuses(endpoints: list, matchers: list) -> None:
+    """상태 매처를 **가장 가까운 선행 엔드포인트**에 귀속시킨다 (in-place).
+
+    각 엔드포인트에 `expected_status` 와 `status_certain` 을 채운다.
+
+    안전 규칙(비대칭 비용 원칙): 메서드가 엔드포인트를 2개 이상 호출하면 귀속이
+    맞더라도 `status_certain` 을 False 로 강등한다. 다단계 메서드에서 귀속이 어긋나면
+    곧바로 오탐 duplicate(조용한 커버리지 구멍)로 이어지는데, 강등의 대가는 중복 생성
+    한 건뿐이기 때문이다.
+    """
+    for ep in endpoints:
+        ep["expected_status"] = []
+        ep["status_certain"] = False
+    if not endpoints:
+        return
+    ordered = sorted(endpoints, key=lambda e: e["pos"])
+    for mt in matchers:
+        owner = None
+        for ep in ordered:
+            if ep["pos"] <= mt["pos"]:
+                owner = ep
+            else:
+                break
+        if owner is None:
+            # 어떤 엔드포인트보다도 앞선 매처는 귀속시키지 않는다(조작 방지).
+            continue
+        owner["expected_status"].extend(mt["codes"])
+        owner.setdefault("_ambiguous", False)
+        if mt["ambiguous"]:
+            owner["_ambiguous"] = True
+
+    multi = len(ordered) > 1
+    for ep in ordered:
+        codes = sorted(set(ep["expected_status"]))
+        ep["expected_status"] = codes
+        ep["status_certain"] = (
+            len(codes) == 1 and not ep.pop("_ambiguous", False) and not multi
+        )
+        ep.pop("_ambiguous", None)
 
 
 _INTENT_STOPWORDS = frozenset({
@@ -441,7 +533,54 @@ _INTENT_STOPWORDS = frozenset({
     "are", "was", "returns", "return", "should", "when", "then", "given", "api", "http",
     "case", "verify", "verifies", "check", "checks", "happypath", "happy", "path",
     "invalidinput", "invalid", "input", "errorpath", "error", "ntc", "vtc", "atc",
+    # 어떤 시나리오에도 붙을 수 있는 무의미한 수식어 — 변별력이 없다.
+    "success", "successful", "successfully", "valid", "ok", "works", "work", "correctly",
 })
+
+# HTTP 메서드에서 자연히 파생되는 동사 — 같은 엔드포인트의 모든 시나리오가 공유하므로 변별력이 없다.
+_VERB_SYNONYMS = {
+    "GET": {"get", "list", "find", "fetch", "retrieve", "read", "load", "lookup"},
+    "POST": {"post", "create", "add", "register", "insert", "save", "submit"},
+    "PUT": {"put", "update", "modify", "replace", "edit"},
+    "PATCH": {"patch", "update", "modify", "edit"},
+    "DELETE": {"delete", "remove", "destroy", "erase"},
+    "HEAD": {"head"},
+    "OPTIONS": {"options"},
+}
+
+
+def endpoint_vocabulary(http_method: str, path: str) -> set:
+    """엔드포인트 자체에서 파생되는 토큰 집합.
+
+    `/api/owners` 의 POST 시나리오는 정상 생성이든 경계 길이든 XSS 든 전부
+    'create', 'owner' 를 이름에 갖는다. 이런 토큰으로 의도 일치를 판정하면
+    서로 다른 시나리오가 같은 것으로 오인되어 오탐 duplicate 가 발생한다.
+    """
+    vocab = set(_VERB_SYNONYMS.get((http_method or "").upper(), set()))
+    for seg in (path or "").split("/"):
+        for token in _name_tokens(seg):
+            vocab.add(token)
+            if token.endswith("s") and len(token) > 3:
+                vocab.add(token[:-1])   # owners -> owner
+            else:
+                vocab.add(token + "s")  # owner -> owners
+    return vocab
+
+
+def intent_matches(plan_tokens: set, existing_tokens: set, vocab: set) -> bool:
+    """엔드포인트 파생 토큰을 제거한 뒤 **변별 토큰**으로 의도 일치를 판정.
+
+    - 양쪽 다 변별 토큰이 없으면(둘 다 '기본 시나리오') 일치로 본다.
+    - 한쪽만 변별 토큰을 가지면 다른 시나리오다 → 불일치(생성).
+    - 둘 다 가지면 교집합이 있어야 일치.
+    """
+    plan_disc = {t for t in plan_tokens if t not in vocab}
+    existing_disc = {t for t in existing_tokens if t not in vocab}
+    if not plan_disc and not existing_disc:
+        return True
+    if not plan_disc or not existing_disc:
+        return False
+    return bool(plan_disc & existing_disc)
 
 
 def intent_tokens(*texts) -> list:
@@ -505,6 +644,34 @@ def _parse_junit_platform_filters(block: str) -> tuple:
     return include_tags, exclude_tags
 
 
+def _logical_lines(block: str) -> list:
+    """괄호 균형을 맞춰 논리 라인을 재조립한다.
+
+    Gradle 은 인자를 여러 줄에 걸쳐 쓸 수 있다:
+        include(
+          '**/*IT.class'
+        )
+    줄 단위로만 보면 이 필터를 통째로 놓쳐, 실제로는 제외될 클래스가
+    '선택됨'으로 예측된다 — Step 5-B 가 막으려는 공허한 green 을 반대로 통과시킨다.
+    """
+    lines = []
+    buf = []
+    depth = 0
+    for raw in block.splitlines():
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        buf.append(stripped)
+        depth += stripped.count("(") - stripped.count(")")
+        if depth <= 0:
+            lines.append(" ".join(buf))
+            buf = []
+            depth = 0
+    if buf:
+        lines.append(" ".join(buf))
+    return lines
+
+
 def _parse_test_patterns(block: str) -> tuple:
     """Test 태스크 블록에서 클래스 include/exclude 글롭 패턴만 뽑는다.
 
@@ -513,21 +680,20 @@ def _parse_test_patterns(block: str) -> tuple:
     어떤 클래스도 매칭되지 않아 전 클래스가 '선택 안 됨'으로 뒤집힌다.
     """
     includes, excludes = [], []
-    for line in block.splitlines():
-        stripped = line.strip()
+    for stripped in _logical_lines(block):
         if "Tags" in stripped or "Engines" in stripped:
             continue
-        m = re.match(r"^includes?\b\s*[\(=]?\s*(.+)$", stripped)
+        m = re.match(r"^includes?\b\s*[\(=]?\s*(.+)$", stripped, re.S)
         if m:
             includes.extend(_quoted_list(m.group(1)))
             continue
-        m = re.match(r"^excludes?\b\s*[\(=]?\s*(.+)$", stripped)
+        m = re.match(r"^excludes?\b\s*[\(=]?\s*(.+)$", stripped, re.S)
         if m:
             excludes.extend(_quoted_list(m.group(1)))
             continue
-        m = re.match(r"^includeTestsMatching\s*[\(]?\s*(.+)$", stripped)
-        if m:
-            includes.extend(_quoted_list(m.group(1)))
+        # filter { includeTestsMatching '...' } 및 filter.includeTestsMatching('...') 양쪽
+        for fm in re.finditer(r"\b(include|exclude)TestsMatching\s*\(?\s*([^\n]*)", stripped):
+            (includes if fm.group(1) == "include" else excludes).extend(_quoted_list(fm.group(2)))
     return includes, excludes
 
 
@@ -540,13 +706,41 @@ _GRADLE_TASK_PATTERNS = [
     (re.compile(r"""\btask\s+(\w+)\s*\(\s*type\s*:\s*Test"""), True),
     # val x by tasks.registering(Test::class)
     (re.compile(r"""\bval\s+(\w+)\s+by\s+tasks\.registering\s*\(\s*Test::class"""), True),
+    # tasks.named<Test>("x") / tasks.named("x", Test::class) — 타입이 명시됐으므로 확실하다.
+    (re.compile(r"""tasks\.named\s*<Test>\s*\(\s*['"](\w+)['"]"""), True),
+    (re.compile(r"""tasks\.named\s*\(\s*['"](\w+)['"]\s*,\s*Test(?:::class|\.class|\b)"""), True),
     # tasks.named('test') { ... } / tasks.test { ... } / bare `test { ... }`
     # 여는 중괄호는 lookahead 로만 확인한다. 정규식이 '{' 를 소비해 버리면 m.end() 가 중괄호를
     # 지나쳐, _read_block 이 *다음* 블록의 '{' 를 찾다가 실패해 태스크가 통째로 누락된다.
-    (re.compile(r"""tasks\.named\s*(?:<Test>)?\s*\(\s*['"](\w+)['"]\s*\)"""), False),
+    (re.compile(r"""tasks\.named\s*\(\s*['"](\w+)['"]\s*\)"""), False),
     (re.compile(r"""\btasks\.(test)\s*(?=\{)"""), False),
     (re.compile(r"""(?m)^\s*(test)\s*(?=\{)"""), False),
 ]
+
+
+def _brace_depth_at(text: str, index: int) -> int:
+    """index 위치의 중괄호 깊이(문자열 리터럴 제외)."""
+    depth = 0
+    i = 0
+    n = min(index, len(text))
+    while i < n:
+        ch = text[i]
+        if ch == '"' or ch == "'":
+            quote = ch
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == quote:
+                    break
+                i += 1
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        i += 1
+    return depth
 
 
 def parse_gradle_build(path: Path) -> list:
@@ -561,6 +755,10 @@ def parse_gradle_build(path: Path) -> list:
             # 확실한 Test 타입이 아니면 JUnit 설정이 있는 블록만 테스트 태스크로 취급한다
             # (checkstyle 의 formatMain 같은 무관한 tasks.named 블록 제외)
             if not certain and "useJUnitPlatform" not in block and name != "test":
+                continue
+            # 최상위(depth 0)에 있는 선언만 태스크로 본다. sourceSets { test { ... } } 의
+            # 중첩 블록은 Test 태스크가 아니라 소스셋 정의다.
+            if not certain and _brace_depth_at(text, m.start()) != 0:
                 continue
             inc_tags, exc_tags = _parse_junit_platform_filters(block)
             inc_pat, exc_pat = _parse_test_patterns(block)
@@ -625,37 +823,62 @@ def parse_maven_build(path: Path) -> list:
             if _strip_ns(plugin.tag) != "plugin":
                 continue
             artifact = ""
-            configs = []
+            base_config = None
+            executions = []  # [(execution_id, configuration_node_or_None)]
             for child in plugin:
                 name = _strip_ns(child.tag)
                 if name == "artifactId":
                     artifact = (child.text or "").strip()
                 elif name == "configuration":
-                    configs.append(child)
+                    base_config = child
                 elif name == "executions":
                     for ex in child:
+                        if _strip_ns(ex.tag) != "execution":
+                            continue
+                        ex_id, ex_cfg = "", None
                         for exc in ex:
-                            if _strip_ns(exc.tag) == "configuration":
-                                configs.append(exc)
+                            if _strip_ns(exc.tag) == "id":
+                                ex_id = (exc.text or "").strip()
+                            elif _strip_ns(exc.tag) == "configuration":
+                                ex_cfg = exc
+                        executions.append((ex_id or "default", ex_cfg))
             if artifact == "maven-surefire-plugin":
                 kind, task_name = "surefire", "test"
             elif artifact == "maven-failsafe-plugin":
                 kind, task_name = "failsafe", "verify"
             else:
                 continue
-            merged = {"include_tags": [], "exclude_tags": [],
-                      "include_patterns": [], "exclude_patterns": []}
-            for cfg in configs:
-                for k, v in _plugin_filters(cfg).items():
-                    merged[k] = sorted(set(merged[k] + v))
-            display = task_name if not profile_id else "%s@%s" % (task_name, profile_id)
-            tasks.append({
-                "name": display,
-                "kind": kind,
-                "profile": profile_id,
-                "source": path.name,
-                **merged,
-            })
+
+            base_filters = _plugin_filters(base_config) if base_config is not None else {
+                "include_tags": [], "exclude_tags": [],
+                "include_patterns": [], "exclude_patterns": []}
+
+            def _emit(filters, suffix):
+                display = task_name
+                if profile_id:
+                    display += "@" + profile_id
+                if suffix:
+                    display += "#" + suffix
+                tasks.append({
+                    "name": display, "kind": kind, "profile": profile_id,
+                    "execution": suffix or None, "source": path.name,
+                    **{k: sorted(set(v)) for k, v in filters.items()},
+                })
+
+            # Maven 은 execution 별로 독립 실행된다. 여러 execution 의 필터를 하나로 합치면
+            # 한 execution 의 exclude 가 전체에 적용된 것처럼 보여, 실제로는 실행되는 클래스를
+            # 미선택으로 오판한다. 따라서 execution 마다 별도 태스크로 낸다.
+            if not executions:
+                _emit(base_filters, "")
+            else:
+                for ex_id, ex_cfg in executions:
+                    filters = {k: list(v) for k, v in base_filters.items()}
+                    if ex_cfg is not None:
+                        # execution 설정이 해당 항목을 정의하면 그것이 우선한다.
+                        for k, v in _plugin_filters(ex_cfg).items():
+                            if v:
+                                filters[k] = v
+                    _emit(filters, "" if len(executions) == 1 and ex_id == "default" else ex_id)
 
     for child in root:
         if _strip_ns(child.tag) == "build":
@@ -933,20 +1156,61 @@ def build_asset_model(records: list, project_root: Path, base_package: str):
     for rec in records:
         if "java_class" not in rec:
             continue
-        by_name[rec["java_class"].name] = rec
+        by_name.setdefault(rec["java_class"].name, []).append(rec)
 
-    extended_names = set()
+    by_fqn = {}
     for rec in records:
         jc = rec.get("java_class")
-        if jc is not None and jc.extends:
-            extended_names.add(jc.extends.split("<")[0].strip())
+        if jc is None:
+            continue
+        by_fqn["%s.%s" % (jc.package, jc.name) if jc.package else jc.name] = rec
+
+    def _resolve_super(rec):
+        """`extends` 의 단순명을 **FQN 기준**으로 해석한다.
+
+        단순 클래스명으로 색인하면 서로 다른 패키지의 동명 베이스가 서로를 덮어써,
+        엉뚱한 태그·상수·계보가 유입되고 선택 여부와 커버리지가 오염된다.
+        해석 순서: (1) 명시적 import, (2) 같은 패키지, (3) 전역에서 유일할 때만.
+        """
+        jc = rec["java_class"]
+        simple = (jc.extends or "").split("<")[0].strip()
+        if not simple:
+            return None, ""
+        for imp in jc.imports:
+            if imp.rsplit(".", 1)[-1] == simple and imp in by_fqn:
+                return by_fqn[imp], imp
+        same_pkg = "%s.%s" % (jc.package, simple) if jc.package else simple
+        if same_pkg in by_fqn:
+            return by_fqn[same_pkg], same_pkg
+        candidates = by_name.get(simple, [])
+        if len(candidates) == 1:
+            c = candidates[0].get("java_class")
+            fq = "%s.%s" % (c.package, c.name) if c.package else c.name
+            return candidates[0], fq
+        # 동명이 여러 개면 임의로 고르지 않는다 (오염 방지).
+        return None, simple
+
+    extended_fqns = set()
+    for rec in records:
+        if "java_class" not in rec:
+            continue
+        parent_rec, parent_fqn = _resolve_super(rec)
+        rec["_super_rec"] = parent_rec
+        rec["_super_fqn"] = parent_fqn
+        if parent_rec is not None:
+            extended_fqns.add(parent_fqn)
 
     def _own_tags(rec) -> list:
         jc = rec["java_class"]
         tags = _tags_from_annotations(jc.annotations)
-        # tree-sitter 가 어노테이션을 못 잡는 경우를 대비한 소스 헤더 보조 탐색
-        header = rec["source"].split("class %s" % jc.name)[0][-600:]
-        tags.extend(re.findall(r'@Tag\s*\(\s*"([^"]+)"', header))
+        # tree-sitter 가 어노테이션을 못 잡는 경우를 대비한 소스 헤더 보조 탐색.
+        # `class` 와 클래스명 사이의 공백은 여러 개이거나 개행일 수 있으므로 정규식으로 찾는다
+        # (문자열 split 은 그 경우 실패해 소스 전체를 헤더로 오인한다).
+        decl = re.search(r"\b(?:class|interface|enum|record)\s+" + re.escape(jc.name) + r"\b",
+                         rec["source"])
+        if decl:
+            header = rec["source"][max(0, decl.start() - 600):decl.start()]
+            tags.extend(re.findall(r'@Tag\s*\(\s*"([^"]+)"', header))
         return sorted(set(tags))
 
     def _effective_tags(rec):
@@ -956,29 +1220,29 @@ def build_asset_model(records: list, project_root: Path, base_package: str):
         cursor = rec
         while cursor is not None:
             jc = cursor["java_class"]
-            if jc.name in seen:
+            key = "%s.%s" % (jc.package, jc.name)
+            if key in seen:
                 break
-            seen.add(jc.name)
+            seen.add(key)
             for tag in _own_tags(cursor):
                 if tag not in sources:
                     sources[tag] = jc.name
                     tags.append(tag)
-            parent = (jc.extends or "").split("<")[0].strip()
-            cursor = by_name.get(parent) if parent else None
+            cursor = cursor.get("_super_rec")
         return sorted(set(tags)), sources
 
     def _super_chain(rec) -> list:
+        """조상 FQN 목록(가까운 순). 해석 실패 시 단순명으로 한 단계만 기록."""
         chain = []
         cursor = rec
         seen = set()
         while cursor is not None:
-            jc = cursor["java_class"]
-            parent = (jc.extends or "").split("<")[0].strip()
-            if not parent or parent in seen:
+            parent_fqn = cursor.get("_super_fqn") or ""
+            if not parent_fqn or parent_fqn in seen:
                 break
-            seen.add(parent)
-            chain.append(parent)
-            cursor = by_name.get(parent)
+            seen.add(parent_fqn)
+            chain.append(parent_fqn)
+            cursor = cursor.get("_super_rec")
         return chain
 
     def _constants_with_inheritance(rec) -> dict:
@@ -987,13 +1251,13 @@ def build_asset_model(records: list, project_root: Path, base_package: str):
         seen = set()
         while cursor is not None:
             jc = cursor["java_class"]
-            if jc.name in seen:
+            key = "%s.%s" % (jc.package, jc.name)
+            if key in seen:
                 break
-            seen.add(jc.name)
+            seen.add(key)
             for k, v in collect_string_constants(cursor["source"]).items():
                 merged.setdefault(k, v)
-            parent = (jc.extends or "").split("<")[0].strip()
-            cursor = by_name.get(parent) if parent else None
+            cursor = cursor.get("_super_rec")
         return merged
 
     def _black_box_violations(rec) -> list:
@@ -1004,8 +1268,8 @@ def build_asset_model(records: list, project_root: Path, base_package: str):
                 violations.append(kw)
         if base_package:
             for imp in rec["java_class"].imports:
-                simple = imp.rsplit(".", 1)[-1]
-                if imp.startswith(base_package + ".") and simple not in by_name:
+                # 테스트 소스에 존재하는 클래스(= 스캔 대상)는 내부 프로덕션 import 가 아니다.
+                if imp.startswith(base_package + ".") and imp not in by_fqn:
                     violations.append("internal import: %s" % imp)
         return sorted(set(violations))
 
@@ -1029,7 +1293,7 @@ def build_asset_model(records: list, project_root: Path, base_package: str):
 
         is_support = (
             jc.is_abstract
-            or jc.name in extended_names
+            or fqn in extended_fqns
             or (not test_methods and re.search(r"(Support|Base|Fixture|Helper|Extension)$", jc.name))
             or (not test_methods and jc.name.startswith("Abstract"))
         )
@@ -1071,22 +1335,28 @@ def build_asset_model(records: list, project_root: Path, base_package: str):
         method_tags = set()
         for m in test_methods:
             method_tags.update(_tags_from_annotations(m.annotations))
-            endpoints = extract_endpoints(m.body or "", constants)
-            statuses, certain = extract_expected_status(m.body or "")
+            body_src = m.body or ""
+            endpoints = extract_endpoints(body_src, constants)
+            matchers = extract_status_matchers(body_src)
+            # 상태코드는 위치로 각 엔드포인트에 귀속시킨다(전역 교차곱 금지).
+            attribute_statuses(endpoints, matchers)
+            statuses, certain = extract_expected_status(body_src)
+            display = _display_name(m.annotations)
+            tokens = intent_tokens(m.name, display)
+
             signatures = []
             for ep in endpoints:
                 qs = ("?" + ",".join(ep["query_keys"])) if ep["query_keys"] else ""
-                if statuses:
-                    for st in statuses:
+                if ep["expected_status"]:
+                    for st in ep["expected_status"]:
                         signatures.append("%s %s%s#%d" % (ep["http_method"], ep["path"], qs, st))
                 else:
                     signatures.append("%s %s%s#?" % (ep["http_method"], ep["path"], qs))
             klass = scenario_class_for(statuses[0]) if statuses else "unknown"
-            display = _display_name(m.annotations)
             methods_out.append({
                 "name": m.name,
                 "display_name": display,
-                "intent_tokens": intent_tokens(m.name, display),
+                "intent_tokens": tokens,
                 "tags": sorted(_tags_from_annotations(m.annotations)),
                 "endpoints": endpoints,
                 "expected_status": statuses,
@@ -1097,16 +1367,16 @@ def build_asset_model(records: list, project_root: Path, base_package: str):
             for ep in endpoints:
                 key = "%s %s" % (ep["http_method"], ep["path"])
                 entries = endpoint_coverage.setdefault(key, [])
-                for st in (statuses or [None]):
+                for st in (ep["expected_status"] or [None]):
                     entries.append({
                         "class": jc.name,
                         "fqn": fqn,
                         "method": m.name,
                         "status": st,
                         "scenario_class": scenario_class_for(st) if st else "unknown",
-                        "certain": bool(certain and len(statuses) == 1),
+                        "certain": bool(ep["status_certain"]),
                         "query_keys": ep["query_keys"],
-                        "intent_tokens": intent_tokens(m.name, display),
+                        "intent_tokens": tokens,
                     })
 
         source = rec["source"]
@@ -1144,11 +1414,11 @@ def build_asset_model(records: list, project_root: Path, base_package: str):
         })
 
     # subclass_count 채우기
-    support_by_name = {s["name"]: s for s in support_classes}
+    support_by_fqn = {s["fqn"]: s for s in support_classes}
     for tc in test_classes:
-        for ancestor in tc["super_chain"]:
-            if ancestor in support_by_name:
-                support_by_name[ancestor]["subclass_count"] += 1
+        for ancestor_fqn in tc["super_chain"]:
+            if ancestor_fqn in support_by_fqn:
+                support_by_fqn[ancestor_fqn]["subclass_count"] += 1
 
     return test_classes, support_classes, endpoint_coverage, warnings
 
@@ -1174,6 +1444,49 @@ def _most_common(values: list):
     return sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
 
 
+_INTEGRATION_NAME_HINTS = ("blackbox", "black-box", "black_box", "e2e", "integration", "acceptance")
+
+
+def _name_tokens(text: str) -> set:
+    """camelCase / snake / kebab 를 소문자 토큰 집합으로 분해."""
+    tokens = set()
+    for chunk in re.split(r"[^A-Za-z0-9]+", text or ""):
+        for part in re.findall(r"[A-Z]+(?![a-z])|[A-Z][a-z0-9]*|[a-z0-9]+", chunk):
+            tokens.add(part.lower())
+    return tokens
+
+
+def _task_is_integration_hint(task: dict) -> bool:
+    """태스크 이름/태그가 통합·블랙박스 계열을 가리키는가.
+
+    'it' 는 부분문자열로 보면 'unitTest' 같은 단위테스트 태스크까지 걸린다.
+    따라서 'it' 는 **토큰 일치**로만 인정하고, 나머지 긴 힌트만 부분문자열로 본다.
+    """
+    haystack = (task["name"] + " " + " ".join(task.get("include_tags") or [])).lower()
+    if any(k in haystack for k in _INTEGRATION_NAME_HINTS):
+        return True
+    tokens = _name_tokens(task["name"]) | {t.lower() for t in (task.get("include_tags") or [])}
+    return bool(tokens & {"it", "api"})
+
+
+def _blackbox_convention(chosen, members, suffixes, test_classes, build, evidence) -> dict:
+    return {
+        "task": chosen["name"],
+        "task_id": chosen["id"],
+        "equivalent_tasks": [t["id"] for t in build["tasks"]
+                             if t["id"] != chosen["id"]
+                             and set(t["include_tags"]) == set(chosen["include_tags"])
+                             and t["include_tags"]],
+        "required_tags": chosen["include_tags"],
+        "recommended_class_suffix": (_most_common([_suffix_of(tc["name"]) for tc in members])
+                                     or _most_common(list(suffixes.keys()))),
+        "recommended_package": (_most_common([tc["package"] for tc in members])
+                                or _most_common([tc["package"] for tc in test_classes])),
+        "member_classes": sorted(tc["name"] for tc in members),
+        "evidence": [evidence],
+    }
+
+
 def infer_conventions(test_classes: list, build: dict) -> dict:
     suffixes = {}
     tags = {}
@@ -1187,40 +1500,39 @@ def infer_conventions(test_classes: list, build: dict) -> dict:
     blackbox = None
     tagged_tasks = [t for t in build["tasks"] if t["include_tags"]]
     if tagged_tasks:
-        def _score(task):
-            name_hint = any(k in task["name"].lower() for k in ("blackbox", "black-box", "e2e", "integration", "it"))
-            tag_hint = any(k in " ".join(task["include_tags"]).lower()
-                           for k in ("blackbox", "black-box", "e2e", "integration", "api"))
-            usage = sum(tags.get(t, 0) for t in task["include_tags"])
-            return (name_hint or tag_hint, usage)
-        chosen = sorted(tagged_tasks, key=_score, reverse=True)[0]
+        chosen = sorted(tagged_tasks,
+                        key=lambda t: (-int(_task_is_integration_hint(t)),
+                                       -sum(tags.get(x, 0) for x in t["include_tags"]),
+                                       t["id"]))[0]
         members = [tc for tc in test_classes if set(tc["all_tags"]) & set(chosen["include_tags"])]
-        blackbox = {
-            "task": chosen["name"],
-            "task_id": chosen["id"],
-            "equivalent_tasks": [t["id"] for t in build["tasks"]
-                                 if t["id"] != chosen["id"]
-                                 and set(t["include_tags"]) == set(chosen["include_tags"])],
-            "required_tags": chosen["include_tags"],
-            "recommended_class_suffix": _most_common([_suffix_of(tc["name"]) for tc in members])
-                                        or _most_common(list(suffixes.keys())),
-            "recommended_package": _most_common([tc["package"] for tc in members]),
-            "member_classes": [tc["name"] for tc in members],
-            "evidence": ["%s: %s includeTags %s" % (chosen["source"], chosen["name"], chosen["include_tags"])],
-        }
+        blackbox = _blackbox_convention(
+            chosen, members, suffixes, test_classes, build,
+            "%s: %s includeTags %s" % (chosen["source"], chosen["name"], chosen["include_tags"]))
     else:
+        # 태그를 안 쓰고 include 패턴이나 전용 소스셋으로만 구성한 통합테스트 태스크도
+        # 규약 후보다. 이걸 놓치면 conventions.blackbox 가 null 이 되어 Step 5-B/6-0
+        # 검증이 통째로 생략된다 — 공허한 green 을 막을 마지막 장치가 사라진다.
+        dedicated = [t for t in build["tasks"]
+                     if t["kind"] == "gradle-test" and t["name"] != "test"
+                     and (t["include_patterns"] or _task_is_integration_hint(t))]
         failsafe = [t for t in build["tasks"] if t["kind"] == "failsafe"]
-        if failsafe:
-            blackbox = {
-                "task": failsafe[0]["name"],
-                "task_id": failsafe[0]["id"],
-                "equivalent_tasks": [],
-                "required_tags": [],
-                "recommended_class_suffix": "IT",
-                "recommended_package": _most_common([tc["package"] for tc in test_classes]),
-                "member_classes": [],
-                "evidence": ["%s: maven-failsafe-plugin 선언" % failsafe[0]["source"]],
-            }
+        if dedicated:
+            chosen = sorted(dedicated,
+                            key=lambda t: (-int(_task_is_integration_hint(t)), t["id"]))[0]
+            members = [tc for tc in test_classes
+                       if any(pattern_matches(p, tc["path"], tc["name"], tc["fqn"],
+                                              tc.get("root_rel", ""))
+                              for p in chosen["include_patterns"])] if chosen["include_patterns"] else []
+            blackbox = _blackbox_convention(
+                chosen, members, suffixes, test_classes, build,
+                "%s: 전용 Test 태스크 '%s' (include=%s, 태그 없음)"
+                % (chosen["source"], chosen["name"], chosen["include_patterns"]))
+        elif failsafe:
+            chosen = sorted(failsafe, key=lambda t: t["id"])[0]
+            blackbox = _blackbox_convention(
+                chosen, [], suffixes, test_classes, build,
+                "%s: maven-failsafe-plugin 선언" % chosen["source"])
+            blackbox["recommended_class_suffix"] = "IT"
 
     return {
         "class_suffixes": suffixes,
@@ -1307,13 +1619,20 @@ def build_query(endpoint_arg: str, endpoint_coverage: dict, support_classes: lis
 
     bb = conventions.get("blackbox")
     recommendation = None
+    recommendation_note = None
     candidates = [s for s in support_classes if s["black_box_safe"] and s["subclass_count"] > 0]
-    if bb:
-        tagged = [s for s in candidates if set(s["tags"]) & set(bb["required_tags"] or [])]
-        if tagged:
-            candidates = tagged
+    if bb and bb.get("required_tags"):
+        # 블랙박스 태그 규약이 있으면 그 태그를 가진 지원 클래스만 후보다.
+        # 맞는 후보가 없는데도 '하위 클래스가 가장 많은 아무 지원 클래스'를 추천하면
+        # 일반 단위테스트 베이스를 상속하게 만들어 컴파일 실패나 잘못된 서버/인증 설정을 낳는다.
+        tagged = [s for s in candidates if set(s["tags"]) & set(bb["required_tags"])]
+        if not tagged:
+            recommendation_note = (
+                "재사용 가능한 지원 클래스 없음 — '%s' 태그를 가진 black-box 안전 베이스가 없다. "
+                "자체 하네스를 생성하라." % ", ".join(bb["required_tags"]))
+        candidates = tagged
     if candidates:
-        best = sorted(candidates, key=lambda s: -s["subclass_count"])[0]
+        best = sorted(candidates, key=lambda s: (-s["subclass_count"], s["fqn"]))[0]
         recommendation = {
             "fqn": best["fqn"],
             "name": best["name"],
@@ -1333,6 +1652,7 @@ def build_query(endpoint_arg: str, endpoint_coverage: dict, support_classes: lis
         "covered_signatures": sorted(set(signatures)),
         "covered_scenario_classes": sorted({e["scenario_class"] for e in existing}),
         "support_class_recommendation": recommendation,
+        "support_class_note": recommendation_note,
         "convention_requirement": ({
             "tags": bb["required_tags"],
             "class_suffix": bb["recommended_class_suffix"],
@@ -1341,6 +1661,115 @@ def build_query(endpoint_arg: str, endpoint_coverage: dict, support_classes: lis
         } if bb else None),
         "verdict": "existing_coverage_found" if existing else "no_existing_coverage",
     }
+
+
+# ---------------------------------------------------------------------------
+# 중복 판정 (3단)
+# ---------------------------------------------------------------------------
+
+def check_duplicates(planned_cases: list, endpoint_coverage: dict) -> dict:
+    """계획 케이스 목록을 기존 커버리지와 대조해 duplicate / partial / new 로 판정.
+
+    설계 문서 §4.2 의 3단 판정을 코드로 고정한다. 산문 지시로 LLM 에게 맡기면
+    "이미 소비된 후보" 같은 상태 추적이 매번 수동이 되고, 판정이 재현되지 않아
+    회귀로 고정할 수도 없다.
+
+    입력 케이스 형식:
+        {"case_id": str, "http_method": str, "path": str,
+         "query_keys": [str]?, "expected_status": int?}
+
+    확신이 없으면 `partial`(생성)로 떨어뜨린다 — 오탐(조용한 커버리지 구멍)이
+    미탐(중복 생성)보다 훨씬 비싸기 때문이다.
+    """
+    consumed = set()  # (fqn, method) — 기존 메서드 1개는 계획 케이스 1개만 소비한다
+    results = []
+
+    for case in planned_cases:
+        case_id = case.get("case_id") or ""
+        verb = (case.get("http_method") or "").upper()
+        path = canonical_path(case.get("path") or "")
+        qkeys = sorted(case.get("query_keys") or [])
+        status = case.get("expected_status")
+        key = "%s %s" % (verb, path)
+
+        # 1단계 — 엔드포인트 후보 축소
+        candidates = list(endpoint_coverage.get(key, []))
+        if not candidates:
+            results.append({"case_id": case_id, "endpoint": key, "expected_status": status,
+                            "verdict": "new", "reason": "일치하는 엔드포인트 커버리지 없음",
+                            "matched": None})
+            continue
+
+        # 2단계 — 서명 비교 (쿼리 키 + 상태코드)
+        signature_matched = [
+            c for c in candidates
+            if sorted(c.get("query_keys") or []) == qkeys
+            and status is not None and c.get("status") == status
+        ]
+        if not signature_matched:
+            results.append({
+                "case_id": case_id, "endpoint": key, "expected_status": status,
+                "verdict": "partial",
+                "reason": "엔드포인트는 겹치나 서명(쿼리키+상태코드) 일치 없음",
+                "matched": None,
+                "nearby": sorted({"%s#%s" % (key, c.get("status")) for c in candidates}),
+            })
+            continue
+
+        # 3단계 — 의도 일치 + 확정성 + 1:1 소비
+        tokens = set(intent_tokens(case_id))
+        vocab = endpoint_vocabulary(verb, path)
+        qualified = []
+        for c in signature_matched:
+            ref = (c.get("fqn"), c.get("method"))
+            if ref in consumed:
+                continue
+            if not c.get("certain"):
+                continue
+            if not intent_matches(tokens, set(c.get("intent_tokens") or []), vocab):
+                continue
+            qualified.append(c)
+
+        if len(qualified) == 1:
+            c = qualified[0]
+            consumed.add((c.get("fqn"), c.get("method")))
+            results.append({
+                "case_id": case_id, "endpoint": key, "expected_status": status,
+                "verdict": "duplicate",
+                "reason": "서명 일치 + 상태코드 확정 + 의도 토큰 일치 후보 정확히 1건",
+                "matched": {"fqn": c.get("fqn"), "method": c.get("method")},
+                "signature": "%s%s#%s" % (key, ("?" + ",".join(qkeys)) if qkeys else "", status),
+            })
+        else:
+            if not qualified:
+                reason = "서명은 일치하나 상태코드 미확정이거나 의도 토큰이 겹치지 않음"
+            else:
+                reason = "조건을 만족하는 후보가 %d건 — 어느 것과 대응하는지 확정 불가" % len(qualified)
+            results.append({
+                "case_id": case_id, "endpoint": key, "expected_status": status,
+                "verdict": "partial", "reason": reason, "matched": None,
+                "nearby": sorted({"%s#%s <- %s" % (key, c.get("status"), c.get("method"))
+                                  for c in signature_matched}),
+            })
+
+    counts = {"duplicate": 0, "partial": 0, "new": 0}
+    for r in results:
+        counts[r["verdict"]] += 1
+    return {
+        "cases": results,
+        "counts": counts,
+        "skipped_cases": [r for r in results if r["verdict"] == "duplicate"],
+        "generate_cases": [r["case_id"] for r in results if r["verdict"] != "duplicate"],
+    }
+
+
+def load_planned_cases(path: Path) -> list:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, dict):
+        data = data.get("cases") or data.get("test_cases") or []
+    if not isinstance(data, list):
+        raise ValueError("계획 케이스 파일은 리스트이거나 {'cases': [...]} 형태여야 한다.")
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -1360,11 +1789,14 @@ def run_scan(args) -> dict:
     conventions = infer_conventions(test_classes, build)
     warnings.extend(apply_selection(test_classes, build, conventions))
     warnings.extend(build["warnings"])
+    # 환경 경고는 별도 목록으로 분리해 정렬에 묻히지 않게 하고, warnings 맨 앞에도 유지한다.
+    environment_warnings = []
     if not TREE_SITTER_AVAILABLE:
         # regex 폴백에서는 메서드 어노테이션/본문을 못 뽑아 결과가 조용히 비어 보인다.
         # 빈 결과를 "기존 테스트 없음"으로 오해하지 않도록 명시적으로 알린다.
-        warnings.insert(0, "tree-sitter-java 미설치 — regex 폴백으로 동작하여 테스트 메서드·엔드포인트 "
-                           "추출이 불완전하다. `pip install tree-sitter tree-sitter-java` 후 다시 실행하라.")
+        environment_warnings.append(
+            "tree-sitter-java 미설치 — regex 폴백으로 동작하여 테스트 메서드·엔드포인트 "
+            "추출이 불완전하다. `pip install tree-sitter tree-sitter-java` 후 다시 실행하라.")
 
     result = {
         "schema_version": SCHEMA_VERSION,
@@ -1377,7 +1809,8 @@ def run_scan(args) -> dict:
         "support_classes": support_classes,
         "test_classes": test_classes,
         "endpoint_coverage": endpoint_coverage,
-        "warnings": sorted(set(warnings)),
+        "environment_warnings": environment_warnings,
+        "warnings": environment_warnings + sorted(set(warnings)),
     }
     if args.endpoint:
         result["query"] = build_query(args.endpoint, endpoint_coverage, support_classes, conventions)
@@ -1407,13 +1840,26 @@ def verify_selection(result: dict, target: str, task_name: str) -> tuple:
     task = matches[0]
     task_name = task["id"]
 
-    key = target.rsplit(".", 1)[-1].replace(".java", "")
-    tc = next((c for c in result["test_classes"] if c["fqn"] == target or c["name"] == key
-               or c["path"] == target), None)
-    if tc is None:
+    # FQN / 클래스명 / 파일 경로 / 확장자 포함 파일명 모두 받는다.
+    # 확장자를 먼저 떼지 않으면 'OwnerApiBlackBoxIT.java' 에서 rsplit('.') 이
+    # 클래스명 대신 'java' 를 뽑아 매칭이 실패한다.
+    normalized = _strip_source_suffix(target.replace("\\", "/"))
+    simple_key = normalized.rsplit("/", 1)[-1].rsplit(".", 1)[-1]
+    exact = [c for c in result["test_classes"]
+             if c["fqn"] == normalized or c["path"] == target
+             or _strip_source_suffix(c["path"]) == normalized
+             or c.get("root_rel") == target]
+    matches_cls = exact or [c for c in result["test_classes"] if c["name"] == simple_key]
+    if not matches_cls:
         return {"selected": False, "task": task_name,
                 "reason": ("테스트 루트 %s 에서 '%s' 를 찾지 못했다. 생성한 파일이 저장됐는지, "
                            "@Test 메서드가 있는지 확인하라." % (result["test_roots"], target))}, 2
+    if len(matches_cls) > 1:
+        # --task 의 모호성 방어와 동일하게, 조용히 첫 번째를 고르지 않는다.
+        return {"selected": False, "task": task_name,
+                "reason": "'%s' 와 이름이 같은 클래스가 여러 패키지에 있다. FQN 을 지정하라." % target,
+                "candidates": sorted(c["fqn"] for c in matches_cls)}, 2
+    tc = matches_cls[0]
 
     selected = task_name in tc["selected_by"]
     report = {
@@ -1451,6 +1897,8 @@ def main():
     ap.add_argument("--verify-selection", metavar="CLASS",
                     help="이 클래스(FQN/클래스명/경로)가 빌드 태스크에서 선택되는지 검증 후 exit code 반환")
     ap.add_argument("--task", help="--verify-selection 대상 빌드 태스크 (기본: 추론된 블랙박스 태스크)")
+    ap.add_argument("--check-duplicate", metavar="PLAN_JSON",
+                    help="계획 케이스 JSON 을 기존 커버리지와 대조해 duplicate/partial/new 판정")
     ap.add_argument("--output", default=".bbtg/artifacts/test-assets",
                     help="산출물 저장 디렉토리 (기본: .bbtg/artifacts/test-assets)")
     ap.add_argument("--no-save", action="store_true", help="산출물 파일을 저장하지 않는다")
@@ -1467,10 +1915,27 @@ def main():
         # 캐시된 산출물이 아니라 방금 수행한 스캔 결과를 사용한다.
         # (Step 4 에서 새로 생성된 클래스를 반드시 다시 파싱해야 하므로)
         report, code = verify_selection(result, args.verify_selection, args.task)
-        if not TREE_SITTER_AVAILABLE:
-            report["environment_warning"] = result["warnings"][0]
+        if result["environment_warnings"]:
+            report["environment_warnings"] = result["environment_warnings"]
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return code
+
+    if args.check_duplicate:
+        plan_path = Path(args.check_duplicate)
+        if not plan_path.is_file():
+            print(json.dumps({"error": "계획 케이스 파일 없음: %s" % args.check_duplicate},
+                             ensure_ascii=False))
+            return 2
+        try:
+            planned = load_planned_cases(plan_path)
+        except (ValueError, json.JSONDecodeError) as exc:
+            print(json.dumps({"error": "계획 케이스 파일 파싱 실패: %s" % exc}, ensure_ascii=False))
+            return 2
+        report = check_duplicates(planned, result["endpoint_coverage"])
+        if result["environment_warnings"]:
+            report["environment_warnings"] = result["environment_warnings"]
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
 
     if not args.no_save:
         out_dir = Path(args.path) / args.output if not Path(args.output).is_absolute() else Path(args.output)
