@@ -110,3 +110,5 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . \
   Maven property 치환은 완전히 해석하지 못한다. 최종 확인은 실제 빌드 실행으로 한다
   (`generate-tests` Step 6-0).
 - 단일 모듈 스캔이다. 멀티모듈은 모듈별로 실행한다.
+- 주석(`//`, `/* */`)은 제거한 뒤 분석하므로 주석 처리된 코드는 잡히지 않는다. 다만 Java
+  텍스트 블록(`"""`)은 일반 문자열로 오인할 수 있어, 그 구간의 추출이 부정확할 수 있다.

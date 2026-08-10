@@ -119,6 +119,52 @@ def _read_balanced(text: str, start: int, open_ch: str = "(", close_ch: str = ")
     return text[start:], n
 
 
+def strip_comments(source: str) -> str:
+    """문자열 리터럴은 보존하면서 `//` 와 `/* */` 주석을 제거한다.
+
+    주석 처리된 코드를 살아있는 코드로 오인하면(예: 주석 안의 `get("/old")` 나
+    `excludeTags 'slow'`) 커버리지 맵과 빌드 필터가 그대로 오염된다.
+    줄바꿈은 보존해 줄 단위 파싱(`_parse_test_patterns`)이 깨지지 않게 한다.
+    """
+    out = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if ch == '"' or ch == "'":
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                out.append(source[i])
+                if source[i] == "\\":
+                    i += 1
+                    if i < n:
+                        out.append(source[i])
+                    i += 1
+                    continue
+                if source[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (source[i] == "*" and source[i + 1] == "/"):
+                if source[i] == "\n":
+                    out.append("\n")
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _split_top_level(expr: str, sep: str) -> list:
     """문자열 리터럴과 괄호 중첩을 존중하며 최상위 레벨에서만 분리."""
     parts = []
@@ -167,6 +213,7 @@ def _unescape_java_string(s: str) -> str:
 
 def collect_string_constants(source: str) -> dict:
     """클래스 소스에서 `... final String NAME = "literal";` 상수를 수집."""
+    source = strip_comments(source)
     constants = {}
     pattern = re.compile(
         r"\b(?:public|protected|private)?\s*(?:static\s+)?final\s+String\s+(\w+)\s*=\s*([^;]+);")
@@ -257,6 +304,7 @@ def _query_keys(path: str, body: str, call_start: int) -> list:
 
 def extract_endpoints(body: str, constants: dict) -> list:
     """메서드 본문에서 (HTTP method, path) 쌍을 추출."""
+    body = strip_comments(body)
     endpoints = []
     seen = set()
     pattern = re.compile(r"(?:\.\s*|\b)(\w+)\s*\(")
@@ -335,6 +383,7 @@ def extract_expected_status(body: str) -> tuple:
     Returns:
         (sorted_status_list, certain) — certain 은 단일 확정값일 때만 True.
     """
+    body = strip_comments(body)
     statuses = []
     certain = True
 
@@ -457,16 +506,22 @@ def _parse_junit_platform_filters(block: str) -> tuple:
 
 
 def _parse_test_patterns(block: str) -> tuple:
+    """Test 태스크 블록에서 클래스 include/exclude 글롭 패턴만 뽑는다.
+
+    `include` / `exclude` 뒤에는 반드시 단어 경계를 요구한다. 그러지 않으면
+    `includeEngines('junit-jupiter')` 같은 JUnit Platform 옵션이 클래스 글롭으로 오인되어,
+    어떤 클래스도 매칭되지 않아 전 클래스가 '선택 안 됨'으로 뒤집힌다.
+    """
     includes, excludes = [], []
     for line in block.splitlines():
         stripped = line.strip()
-        if "Tags" in stripped:
+        if "Tags" in stripped or "Engines" in stripped:
             continue
-        m = re.match(r"^includes?\s*[\(=]?\s*(.+)$", stripped)
+        m = re.match(r"^includes?\b\s*[\(=]?\s*(.+)$", stripped)
         if m:
             includes.extend(_quoted_list(m.group(1)))
             continue
-        m = re.match(r"^excludes?\s*[\(=]?\s*(.+)$", stripped)
+        m = re.match(r"^excludes?\b\s*[\(=]?\s*(.+)$", stripped)
         if m:
             excludes.extend(_quoted_list(m.group(1)))
             continue
@@ -486,14 +541,16 @@ _GRADLE_TASK_PATTERNS = [
     # val x by tasks.registering(Test::class)
     (re.compile(r"""\bval\s+(\w+)\s+by\s+tasks\.registering\s*\(\s*Test::class"""), True),
     # tasks.named('test') { ... } / tasks.test { ... } / bare `test { ... }`
+    # 여는 중괄호는 lookahead 로만 확인한다. 정규식이 '{' 를 소비해 버리면 m.end() 가 중괄호를
+    # 지나쳐, _read_block 이 *다음* 블록의 '{' 를 찾다가 실패해 태스크가 통째로 누락된다.
     (re.compile(r"""tasks\.named\s*(?:<Test>)?\s*\(\s*['"](\w+)['"]\s*\)"""), False),
-    (re.compile(r"""\btasks\.(test)\s*\{"""), False),
-    (re.compile(r"""(?m)^\s*(test)\s*\{"""), False),
+    (re.compile(r"""\btasks\.(test)\s*(?=\{)"""), False),
+    (re.compile(r"""(?m)^\s*(test)\s*(?=\{)"""), False),
 ]
 
 
 def parse_gradle_build(path: Path) -> list:
-    text = path.read_text(encoding="utf-8", errors="replace")
+    text = strip_comments(path.read_text(encoding="utf-8", errors="replace"))
     tasks = {}
     for pattern, certain in _GRADLE_TASK_PATTERNS:
         for m in pattern.finditer(text):
@@ -705,15 +762,27 @@ def ant_to_regex(pattern: str) -> re.Pattern:
     return re.compile("^" + "".join(out) + "$")
 
 
-def pattern_matches(pattern: str, rel_path: str, class_name: str, fqn: str) -> bool:
-    rx = ant_to_regex(pattern)
-    candidates = [rel_path, class_name, fqn]
-    stem = rel_path
+def _strip_source_suffix(path: str) -> str:
     for suffix in (".java", ".class", ".groovy", ".kt"):
-        if stem.endswith(suffix):
-            stem = stem[: -len(suffix)]
-            break
-    candidates.append(stem)
+        if path.endswith(suffix):
+            return path[: -len(suffix)]
+    return path
+
+
+def pattern_matches(pattern: str, rel_path: str, class_name: str, fqn: str,
+                    root_rel: str = "") -> bool:
+    """Ant 글롭이 이 클래스를 가리키는지 검사.
+
+    Surefire/Failsafe/Gradle 은 패턴을 **테스트 소스 루트 기준**으로 평가하므로
+    루트 상대 경로(`com/example/FooIT.java`)를 반드시 후보에 포함해야 한다.
+    프로젝트 루트 상대 경로만 보면 `com/example/**/*IT.java` 같은 패키지 한정 패턴이
+    `src/test/java/` 접두사 때문에 절대 매칭되지 않아 전부 '선택 안 됨'으로 뒤집힌다.
+    """
+    rx = ant_to_regex(pattern)
+    candidates = [rel_path, class_name, fqn, _strip_source_suffix(rel_path)]
+    if root_rel:
+        candidates.append(root_rel)
+        candidates.append(_strip_source_suffix(root_rel))
     return any(rx.match(c) for c in candidates if c)
 
 
@@ -725,8 +794,12 @@ def default_includes_for(kind: str) -> list:
     return []
 
 
-def predict_selection(task: dict, class_name: str, rel_path: str, fqn: str, tags: list):
+def predict_selection(task: dict, class_name: str, rel_path: str, fqn: str, tags: list,
+                      root_rel: str = "", is_abstract: bool = False):
     """해당 태스크가 이 클래스를 선택하는지 예측. Returns (selected, reason)."""
+    if is_abstract:
+        # Surefire/Gradle 은 태그·네이밍과 무관하게 abstract 클래스를 테스트 탐색에서 제외한다.
+        return False, "abstract 클래스 — 빌드 도구가 직접 실행하지 않음(하위 클래스로만 실행)"
     tagset = set(tags)
     if task["include_tags"] and not (tagset & set(task["include_tags"])):
         return False, "includeTags %s 중 어느 것도 없음" % task["include_tags"]
@@ -734,10 +807,10 @@ def predict_selection(task: dict, class_name: str, rel_path: str, fqn: str, tags
     if overlap:
         return False, "excludeTags %s 에 해당" % sorted(overlap)
     includes = task["include_patterns"] or default_includes_for(task["kind"])
-    if includes and not any(pattern_matches(p, rel_path, class_name, fqn) for p in includes):
+    if includes and not any(pattern_matches(p, rel_path, class_name, fqn, root_rel) for p in includes):
         return False, "include 패턴 %s 에 매칭되지 않음" % includes
     for p in task["exclude_patterns"]:
-        if pattern_matches(p, rel_path, class_name, fqn):
+        if pattern_matches(p, rel_path, class_name, fqn, root_rel):
             return False, "exclude 패턴 '%s' 에 매칭" % p
     return True, "선택됨"
 
@@ -849,6 +922,8 @@ def collect_classes(test_roots: list, project_root: Path, parser: JavaParser):
                 "java_class": jc,
                 "source": source,
                 "path": str(java_file.relative_to(project_root)),
+                # 빌드 필터는 테스트 소스 루트 기준으로 평가되므로 함께 보관한다.
+                "root_rel": str(java_file.relative_to(root)),
             })
     return records
 
@@ -1052,6 +1127,8 @@ def build_asset_model(records: list, project_root: Path, base_package: str):
             "name": jc.name,
             "fqn": fqn,
             "path": rel_path,
+            "root_rel": rec.get("root_rel", ""),
+            "is_abstract": jc.is_abstract,
             "package": jc.package,
             "extends": (jc.extends or "").split("<")[0].strip() or None,
             "super_chain": _super_chain(rec),
@@ -1158,13 +1235,17 @@ def apply_selection(test_classes: list, build: dict, conventions: dict) -> list:
     for tc in test_classes:
         selected, not_selected, reasons = [], [], {}
         for task in build["tasks"]:
-            ok, reason = predict_selection(task, tc["name"], tc["path"], tc["fqn"], tc["all_tags"])
+            ok, reason = predict_selection(task, tc["name"], tc["path"], tc["fqn"], tc["all_tags"],
+                                           tc.get("root_rel", ""), tc.get("is_abstract", False))
             (selected if ok else not_selected).append(task["id"])
             reasons[task["id"]] = reason
         tc["selected_by"] = selected
         tc["not_selected_by"] = not_selected
         tc["selection_reasons"] = reasons
 
+        if tc.get("is_abstract"):
+            # abstract 베이스는 하위 클래스를 통해서만 실행된다. 경고 대상이 아니다.
+            continue
         if build["tasks"] and not selected:
             warnings.append("%s: 어떤 빌드 태스크에서도 선택되지 않음 — 실행되지 않는 테스트" % tc["name"])
         if bb and bb["task_id"] in not_selected and _looks_black_box(tc):
