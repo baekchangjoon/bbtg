@@ -383,7 +383,7 @@ def print_coverage_report(results: list[dict], threshold: float):
     print(f"\n  Overall: {pass_count}/{total_classes} PASS, {fail_count}/{total_classes} FAIL")
     if filtered_any:
         print("\n  ⚠️  위 수치는 **메서드 필터 기준**입니다. 보고서에 '대상 클래스 커버리지'로")
-        print("      옮겨 적지 마세요 — 클래스 전체 수치는 각 행의 '클래스 전체(참고)' 값입니다.")
+        print("      옮겨 적지 마세요 — 클래스 전체 수치는 위 '📋 보고용 요약' 값입니다.")
     if any(r["branch_total"] and _pct(r["branch_covered"], r["branch_total"]) < threshold
            for r in results):
         print("  ⚠️  BRANCH 커버리지가 임계값 미만인 클래스가 있습니다. LINE/INSTRUCTION만 높고")
