@@ -31,6 +31,7 @@ bbtg/
     ├── common_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거 등)
     ├── inspect-stack/         # 프로젝트 기술 스택 탐지
     ├── dependency-map/          # Controller 의존성 트리 분석
+    ├── scan-test-assets/      # 기존 테스트 자산 스캔 (중복/지원클래스/태그규약/빌드필터)
     ├── plan-tests/       # 필수 테스트 케이스 산출물 생성
     ├── mutate-red-params/ # RED 파라미터 기반 Invalid Input 변조 테스트 생성
     ├── inspect-auth/        # 인증 흐름 분석
@@ -162,6 +163,7 @@ docker/
 |------|------|
 | `inspect-stack` | 프로젝트 빌드 파일(pom.xml, build.gradle)과 설정 파일을 분석하여 기술 스택 탐지 |
 | `dependency-map` | Controller → Service → Mapper → SQL → DB 테이블 의존성 트리를 정적 분석하여 마크다운 산출물 생성 |
+| `scan-test-assets` | 대상 저장소에 이미 있는 테스트 클래스·커버 엔드포인트·공용 지원 클래스·태그/네이밍 규약·빌드 태스크 필터를 스캔하고, 각 테스트가 어느 빌드 태스크에서 실제로 선택되는지 예측 (중복 생성 방지 + "공허한 green" 차단) |
 | `plan-tests` | RED 파라미터의 분기 조건과 DTO Bean Validation 제약(@NotNull/@Size/@Min 등)에서 필수 Happy Path/Invalid Input/Error Path 테스트 케이스를 자동 도출 |
 | `mutate-red-params` | RED 파라미터에 변조 룰(NULL, EMPTY, SPECIAL_CHAR 등)을 적용하여 Invalid Input 테스트 계획 + Java 코드 스니펫 생성 (인증 헤더·응답 계약은 inspect-auth 산출물/실측값만 주입, 미확인 시 TODO 주석) |
 | `inspect-auth` | 인터셉터/필터 체인을 분석하여 인증 통과에 필요한 헤더, throw 분기, DB 의존성 추출 |
@@ -208,6 +210,7 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 │       ├── test-env/{ProjectName}.json      #   테스트 환경 정보
 │       ├── dev-stack/{ProjectName}.md       #   기술 스택 분석 결과
 │       ├── dependency-map/{Controller}_{method}.md  #   의존성 트리
+│       ├── test-assets/scan.json            #   기존 테스트 자산 스캔 결과
 │       ├── test-plan/{Class}_{Method}.md    #   테스트 플랜
 │       └── invalid-input-plan/{Class}_{Method}.md     #   Invalid Input 변조 테스트 플랜
 ├── docker/
