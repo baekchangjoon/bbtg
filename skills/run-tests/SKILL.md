@@ -144,9 +144,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py \
    - 예외 처리 분기 (catch, throw)
    - 조건문 분기 (if/else, switch)
    - 유효성 검증 분기
-3. **시나리오 매핑**: 미커버 분기를 `plan-tests` 산출물(`.bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md`)의 VTC/ATC 시나리오와 매핑
+3. **시나리오 매핑**: 미커버 분기를 `plan-tests` 산출물(`.bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md`)의 Invalid Input/Error Path 시나리오와 매핑
 4. **테스트 추가**: `generate-tests` 스킬의 규칙에 따라 테스트 메서드 추가
-   - 네이밍: `VTC_` 또는 `ATC_` 접두사 사용
+   - 네이밍: `invalidInput_` 또는 `errorPath_` 접두사 사용
    - 외부 연동: WireMock stub만 사용 (`generate-tests` 스킬 Step 3-C의 패턴 준수). `@MockBean`, `mockStatic`, `MockedConstruction` 등 내부 모킹 금지
    - WireMock stub은 JSON 파일로 외부화 (`src/test/resources/wiremock/{xxx}-test.json`)
    - SQL: 필요 시 setup/teardown SQL 추가
@@ -177,7 +177,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py \
 | XxxController | 85.2% | ✅ PASS |
 | XxxService | 72.1% | ✅ PASS |
 
-- 테스트 메서드 수: N개 (NTC: X, VTC: Y, ATC: Z)
+- 테스트 메서드 수: N개 (Happy Path: X, Invalid Input: Y, Error Path: Z)
 - 루프 횟수: N회
 - 미커버 사유: (있는 경우만)
 ```
@@ -187,7 +187,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py \
 ## 🚫 절대 규칙
 
 1. **소스코드 수정 금지**: `src/main/java` 하위의 프로덕션 소스코드는 절대 수정하지 않는다. 설정 파일(properties, xml 등 `src/main/resources*` 하위)은 테스트 환경 구성을 위해 수정할 수 있으나, Java 소스코드(.java)는 어떤 이유로든 수정 불가.
-2. **NTC(정상 케이스) 최소 3개**: 각 API 엔드포인트당 `NTC_` 접두사 테스트를 최소 3개 이상 생성해야 한다. 서로 다른 입력 조합, 경계값, 또는 다른 정상 시나리오(예: 다른 캠페인, 다른 PHONE, 다른 파라미터 조합)로 구성하여 Happy Path의 다양한 경로를 검증한다.
+2. **Happy Path(정상 케이스) 최소 3개**: 각 API 엔드포인트당 `happyPath_` 접두사 테스트를 최소 3개 이상 생성해야 한다. 서로 다른 입력 조합, 경계값, 또는 다른 정상 시나리오(예: 다른 캠페인, 다른 PHONE, 다른 파라미터 조합)로 구성하여 Happy Path의 다양한 경로를 검증한다.
 
 ---
 

@@ -47,7 +47,7 @@ def _infer_status_from_classname(exc_type):
 
 
 # ============================================================
-# VTC (Validation Test Case) 분류
+# Invalid Input (Validation Test Case) 분류
 # ============================================================
 
 VALIDATION_PATTERNS = [
@@ -61,7 +61,7 @@ VALIDATION_HINT_TYPES = {"boundary", "empty_check", "blank_check"}
 
 
 def _is_validation_scenario(condition, validation_hints):
-    """조건식과 힌트를 기반으로 VTC 여부를 판별"""
+    """조건식과 힌트를 기반으로 Invalid Input 여부를 판별"""
     if validation_hints:
         for h in validation_hints:
             if h.get("hint") in VALIDATION_HINT_TYPES:
@@ -247,11 +247,11 @@ def _collect_branches_recursive(parser, method_name, method_map, injected_fields
 
 
 # ============================================================
-# if 분기 → VTC/ATC 시나리오 변환
+# if 분기 → Invalid Input/Error Path 시나리오 변환
 # ============================================================
 
 def _build_scenarios_from_if_conditions(if_conditions, focal_method_name):
-    """if 조건문 중 throw가 있는 것을 VTC/ATC 시나리오로 변환"""
+    """if 조건문 중 throw가 있는 것을 Invalid Input/Error Path 시나리오로 변환"""
     scenarios = []
     seen_codes = set()
 
@@ -277,8 +277,8 @@ def _build_scenarios_from_if_conditions(if_conditions, focal_method_name):
         condition = cond["condition_text"]
         validation_hints = _extract_validation_hints(condition)
 
-        # VTC/ATC 분류
-        scenario_type = "VTC" if _is_validation_scenario(condition, validation_hints) else "ATC"
+        # Invalid Input/Error Path 분류
+        scenario_type = "invalidInput" if _is_validation_scenario(condition, validation_hints) else "errorPath"
 
         scenario = {
             "type": scenario_type,
@@ -308,11 +308,11 @@ def _build_scenarios_from_if_conditions(if_conditions, focal_method_name):
 
 
 # ============================================================
-# catch 절 → ATC 시나리오 변환 (유저 원본 로직)
+# catch 절 → Error Path 시나리오 변환 (유저 원본 로직)
 # ============================================================
 
 def _build_scenarios_from_catch_clauses(catch_clauses, focal_method_name):
-    """catch 블록 안의 re-throw를 ATC 시나리오로 변환"""
+    """catch 블록 안의 re-throw를 Error Path 시나리오로 변환"""
     scenarios = []
     seen_codes = set()
 
@@ -329,7 +329,7 @@ def _build_scenarios_from_catch_clauses(catch_clauses, focal_method_name):
             seen_codes.add(code_key)
 
             scenario = {
-                "type": "ATC",
+                "type": "errorPath",
                 "description": f"catch({catch['exception_type']}) → {exc_type} (code={error_code or 'unknown'})",
                 "expected_status": http_status,
                 "exception_type": exc_type,
@@ -352,16 +352,16 @@ def _build_scenarios_from_catch_clauses(catch_clauses, focal_method_name):
 
 
 # ============================================================
-# NTC (정상 케이스) 추출 (girihan 로직)
+# Happy Path (정상 케이스) 추출 (girihan 로직)
 # ============================================================
 
 def extract_ntc_scenarios(method_body, http_method):
-    """메서드 body에서 정상 경로 NTC 시나리오를 추출
+    """메서드 body에서 정상 경로 Happy Path 시나리오를 추출
 
     전략 (우선순위):
       1. ResponseEntity.ok() / ResponseEntity.status(2xx)
       2. result.set*("success") / map.put("Result*", "success") → 레거시 패턴
-      3. Fallback: 기본 NTC 1개 생성
+      3. Fallback: 기본 Happy Path 1개 생성
     """
     ntc_scenarios = []
 
@@ -369,7 +369,7 @@ def extract_ntc_scenarios(method_body, http_method):
     for m in re.finditer(r'ResponseEntity\.ok\(', method_body):
         if not any(s["source"] == "ResponseEntity" for s in ntc_scenarios):
             ntc_scenarios.append({
-                "type": "NTC",
+                "type": "happyPath",
                 "description": "Happy Path (ResponseEntity.ok → 200 확정)",
                 "expected_status": 200,
                 "status_confirmed": True,
@@ -379,7 +379,7 @@ def extract_ntc_scenarios(method_body, http_method):
         status = int(m.group(1))
         if 200 <= status < 300:
             ntc_scenarios.append({
-                "type": "NTC",
+                "type": "happyPath",
                 "description": f"Happy Path (ResponseEntity.status({status}))",
                 "expected_status": status,
                 "source": "ResponseEntity"
@@ -389,7 +389,7 @@ def extract_ntc_scenarios(method_body, http_method):
         status = status_map.get(m.group(1), 200)
         if 200 <= status < 300:
             ntc_scenarios.append({
-                "type": "NTC",
+                "type": "happyPath",
                 "description": f"Happy Path (HttpStatus.{m.group(1)})",
                 "expected_status": status,
                 "source": "ResponseEntity"
@@ -421,12 +421,12 @@ def extract_ntc_scenarios(method_body, http_method):
             if msg not in seen_msgs:
                 seen_msgs.add(msg)
                 ntc_scenarios.append({
-                    "type": "NTC", "description": msg,
+                    "type": "happyPath", "description": msg,
                     "expected_status": 200, "source": "setter_pattern"
                 })
         if not messages and not ntc_scenarios:
             ntc_scenarios.append({
-                "type": "NTC",
+                "type": "happyPath",
                 "description": f"Happy Path ({http_method} success)",
                 "expected_status": 200, "source": "setter_pattern"
             })
@@ -437,7 +437,7 @@ def extract_ntc_scenarios(method_body, http_method):
     # (ResponseEntity.ok(...)가 소스에 보이면 전략 1에서 이미 200으로 확정됨)
     if not ntc_scenarios:
         ntc_scenarios.append({
-            "type": "NTC",
+            "type": "happyPath",
             "description": f"Happy Path ({http_method} — 상태코드 실측 필요, 코드에서 확정 불가)",
             "expected_status": 200,
             "status_confirmed": False,
@@ -452,7 +452,7 @@ def extract_ntc_scenarios(method_body, http_method):
 # ============================================================
 
 def merge_interceptor_scenarios(auth_flow_path, endpoint_path):
-    """auth_flow.json의 throw_branches를 인터셉터 ATC 시나리오로 변환"""
+    """auth_flow.json의 throw_branches를 인터셉터 Error Path 시나리오로 변환"""
     try:
         with open(auth_flow_path, 'r', encoding='utf-8') as f:
             auth_data = json.load(f)
@@ -491,7 +491,7 @@ def merge_interceptor_scenarios(auth_flow_path, endpoint_path):
         seen.add(dedup_key)
 
         scenario = {
-            "type": "ATC",
+            "type": "errorPath",
             "description": f"Interceptor: {exc_type} (code={error_code})",
             "expected_status": status,
             "exception_type": exc_type,
@@ -614,7 +614,7 @@ def extract_service_scenarios(parser, project_root, java_class, method_name):
 def collect_scenarios(target_file, method_name, http_method,
                       project_root=None, depth=1,
                       auth_flow_path=None, endpoint_path=None):
-    """컨트롤러 메서드의 NTC/VTC/ATC 시나리오를 추출
+    """컨트롤러 메서드의 Happy Path/Invalid Input/Error Path 시나리오를 추출
 
     Args:
         target_file: 컨트롤러 Java 파일 경로
@@ -645,7 +645,7 @@ def collect_scenarios(target_file, method_name, http_method,
 
     all_scenarios = []
 
-    # 1. NTC 추출
+    # 1. Happy Path 추출
     ntc = extract_ntc_scenarios(focal_method.body, http_method)
     all_scenarios.extend(ntc)
 
@@ -660,13 +660,13 @@ def collect_scenarios(target_file, method_name, http_method,
         parser, method_name, method_map, injected_fields, visited, max_depth=5
     )
 
-    # if 분기 → VTC/ATC 시나리오
+    # if 분기 → Invalid Input/Error Path 시나리오
     if_scenarios = _build_scenarios_from_if_conditions(
         collected["if_conditions"], method_name
     )
     all_scenarios.extend(if_scenarios)
 
-    # catch 분기 → ATC 시나리오 (유저 원본 로직)
+    # catch 분기 → Error Path 시나리오 (유저 원본 로직)
     catch_scenarios = _build_scenarios_from_catch_clauses(
         collected["catch_clauses"], method_name
     )
@@ -701,10 +701,10 @@ def collect_scenarios(target_file, method_name, http_method,
                 all_scenarios.append(s)
                 existing_keys.add(key)
 
-    # ATC/VTC가 하나도 없으면 최소 방어 시나리오 추가
-    if not any(s["type"] in ("ATC", "VTC") for s in all_scenarios):
+    # Error Path/Invalid Input가 하나도 없으면 최소 방어 시나리오 추가
+    if not any(s["type"] in ("errorPath", "invalidInput") for s in all_scenarios):
         all_scenarios.append({
-            "type": "ATC",
+            "type": "errorPath",
             "description": "General Bad Request (400)",
             "expected_status": 400,
             "source": "fallback"
@@ -719,17 +719,17 @@ def _fallback_scenarios(http_method):
     POST=201 같은 REST 관례 추정 금지 — 확정 불가 시 200 + '실측 필요' 표기.
     """
     return [
-        {"type": "NTC",
+        {"type": "happyPath",
          "description": f"Happy Path ({http_method} — 상태코드 실측 필요, 코드에서 확정 불가)",
          "expected_status": 200, "status_confirmed": False, "source": "fallback"},
-        {"type": "ATC", "description": "General Bad Request (400)",
+        {"type": "errorPath", "description": "General Bad Request (400)",
          "expected_status": 400, "source": "fallback"}
     ]
 
 
 def main():
     arg_parser = argparse.ArgumentParser(
-        description="컨트롤러 메서드의 NTC/VTC/ATC 테스트 시나리오를 정적 분석으로 추출"
+        description="컨트롤러 메서드의 Happy Path/Invalid Input/Error Path 테스트 시나리오를 정적 분석으로 추출"
     )
     arg_parser.add_argument("--file", required=True,
                             help="Target Controller java file path")
@@ -762,9 +762,9 @@ def main():
         endpoint_path=args.path,
     )
 
-    ntc_count = sum(1 for s in scenarios if s["type"] == "NTC")
-    vtc_count = sum(1 for s in scenarios if s["type"] == "VTC")
-    atc_count = sum(1 for s in scenarios if s["type"] == "ATC")
+    ntc_count = sum(1 for s in scenarios if s["type"] == "happyPath")
+    case_count = sum(1 for s in scenarios if s["type"] == "invalidInput")
+    atc_count = sum(1 for s in scenarios if s["type"] == "errorPath")
 
     output = {
         "method": args.method,
@@ -773,7 +773,7 @@ def main():
         "summary": {
             "total": len(scenarios),
             "ntc_count": ntc_count,
-            "vtc_count": vtc_count,
+            "case_count": case_count,
             "atc_count": atc_count,
         },
         "scenarios": scenarios,
@@ -787,7 +787,7 @@ def main():
     else:
         print(json.dumps(output, indent=2, ensure_ascii=False))
 
-    print(f"Extracted {ntc_count} NTC + {vtc_count} VTC + {atc_count} ATC "
+    print(f"Extracted {ntc_count} Happy Path + {case_count} Invalid Input + {atc_count} Error Path "
           f"= {len(scenarios)} scenarios.", file=sys.stderr)
 
 

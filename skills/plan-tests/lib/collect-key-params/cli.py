@@ -895,9 +895,9 @@ def _generate_test_suggestion(impact: str, usage_list: list) -> str:
     if BRANCH_CONDITION in types_found:
         has_throw = any(u.get("has_throw") for u in usage_list if u["type"] == BRANCH_CONDITION)
         if has_throw:
-            suggestions.append("빈값/null → VTC 에러 케이스")
+            suggestions.append("빈값/null → Invalid Input 에러 케이스")
         else:
-            suggestions.append("값에 따라 다른 코드 경로 → NTC 변형 필요")
+            suggestions.append("값에 따라 다른 코드 경로 → Happy Path 변형 필요")
 
     if STREAM_FILTER in types_found:
         suggestions.append("stream filter 조건 → 필터 통과/미통과 케이스")

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-snippet_builder.py — VTC 테스트용 Java 코드 스니펫 생성기.
+snippet_builder.py — Invalid Input 테스트용 Java 코드 스니펫 생성기.
 
 기존 BlackBoxTest 패턴을 따름:
-- @Test @Order(N) @DisplayName("VTC_...")
+- @Test @Order(N) @DisplayName("invalidInput_...")
 - RestAssured given/when/then
 - URLENC: .formParam(), JSON: .body()
 - 어설션: .statusCode(200).body("ResultCode", equalTo("XXXX"))
@@ -75,8 +75,8 @@ JSON_TEMPLATE = """\
 EMPTY_BODY_TEMPLATE = """\
     @Test
     @Order({order})
-    @DisplayName("VTC_api_emptyBody - 요청 body 없이 전송")
-    void VTC_api_emptyBody() throws Exception {{
+    @DisplayName("invalidInput_api_emptyBody - 요청 body 없이 전송")
+    void invalidInput_api_emptyBody() throws Exception {{
         given().log().all()
             .contentType(ContentType.{content_type})
             .header("Api-Id", API_ID)
@@ -92,8 +92,8 @@ EMPTY_BODY_TEMPLATE = """\
 OVERFLOW_URLENC_TEMPLATE = """\
     @Test
     @Order({order})
-    @DisplayName("VTC_api_overflow - 과도하게 큰 데이터 전송")
-    void VTC_api_overflow() throws Exception {{
+    @DisplayName("invalidInput_api_overflow - 과도하게 큰 데이터 전송")
+    void invalidInput_api_overflow() throws Exception {{
         String oversized = "A".repeat(10240);
         given().log().all()
             .contentType(ContentType.URLENC)
@@ -111,8 +111,8 @@ OVERFLOW_URLENC_TEMPLATE = """\
 OVERFLOW_JSON_TEMPLATE = """\
     @Test
     @Order({order})
-    @DisplayName("VTC_api_overflow - 과도하게 큰 데이터 전송")
-    void VTC_api_overflow() throws Exception {{
+    @DisplayName("invalidInput_api_overflow - 과도하게 큰 데이터 전송")
+    void invalidInput_api_overflow() throws Exception {{
         String oversized = "A".repeat(10240);
         String body = "{{\\"{first_param}\\": \\"" + oversized + "\\"}}";
         given().log().all()
@@ -131,8 +131,8 @@ OVERFLOW_JSON_TEMPLATE = """\
 XSS_URLENC_TEMPLATE = """\
     @Test
     @Order({order})
-    @DisplayName("VTC_api_xss - XSS/SQL injection 문자열 전송")
-    void VTC_api_xss() throws Exception {{
+    @DisplayName("invalidInput_api_xss - XSS/SQL injection 문자열 전송")
+    void invalidInput_api_xss() throws Exception {{
         given().log().all()
             .contentType(ContentType.URLENC)
             .header("Api-Id", API_ID)
@@ -149,8 +149,8 @@ XSS_URLENC_TEMPLATE = """\
 XSS_JSON_TEMPLATE = """\
     @Test
     @Order({order})
-    @DisplayName("VTC_api_xss - XSS/SQL injection 문자열 전송")
-    void VTC_api_xss() throws Exception {{
+    @DisplayName("invalidInput_api_xss - XSS/SQL injection 문자열 전송")
+    void invalidInput_api_xss() throws Exception {{
         String body = "{{\\"{first_param}\\": \\"<script>alert('xss')</script>\\"}}";
         given().log().all()
             .contentType(ContentType.JSON)
@@ -170,8 +170,8 @@ XSS_JSON_TEMPLATE = """\
 BAD_HEADER_TEMPLATE = """\
     @Test
     @Order({order})
-    @DisplayName("VTC_api_badHeader - 잘못된 Content-Type 전송")
-    void VTC_api_badHeader() throws Exception {{
+    @DisplayName("invalidInput_api_badHeader - 잘못된 Content-Type 전송")
+    void invalidInput_api_badHeader() throws Exception {{
         given().log().all()
             .contentType("{wrong_content_type}")
             .header("Api-Id", API_ID)
@@ -188,8 +188,8 @@ BAD_HEADER_TEMPLATE = """\
 WRONG_METHOD_TEMPLATE = """\
     @Test
     @Order({order})
-    @DisplayName("VTC_api_wrongMethod - 잘못된 HTTP 메서드 ({wrong_method}) 전송")
-    void VTC_api_wrongMethod() throws Exception {{
+    @DisplayName("invalidInput_api_wrongMethod - 잘못된 HTTP 메서드 ({wrong_method}) 전송")
+    void invalidInput_api_wrongMethod() throws Exception {{
         given().log().all()
             .contentType(ContentType.{content_type})
             .header("Api-Id", API_ID)
@@ -205,8 +205,8 @@ WRONG_METHOD_TEMPLATE = """\
 STRUCTURE_TAMPER_TEMPLATE = """\
     @Test
     @Order({order})
-    @DisplayName("VTC_api_structureTamper - 필드 구조 변조")
-    void VTC_api_structureTamper() throws Exception {{
+    @DisplayName("invalidInput_api_structureTamper - 필드 구조 변조")
+    void invalidInput_api_structureTamper() throws Exception {{
         String tampered = "{{\\"__injected__\\": true, \\"nested\\": {{\\"deep\\": 1}}}}";
         given().log().all()
             .contentType(ContentType.JSON)
@@ -277,25 +277,25 @@ def _valid_filler(param_name: str, param_types: dict | None):
     return f"VALID_{param_name.upper()}"
 
 
-def generate_param_vtc_snippet(vtc_case: dict, all_params: list[str],
+def generate_param_case_snippet(case_case: dict, all_params: list[str],
                                 content_type: str = "URLENC",
                                 order: int = 10,
                                 param_types: dict | None = None) -> str:
-    """파라미터 레벨 VTC Java 코드 스니펫 생성.
+    """파라미터 레벨 Invalid Input Java 코드 스니펫 생성.
 
     Args:
-        vtc_case: {"id": str, "param": str, "mutation": str,
+        case_case: {"id": str, "param": str, "mutation": str,
                    "mutated_value": any, "expected_error": str}
         all_params: 전체 파라미터명 목록 (정상값으로 채울 다른 파라미터들)
         content_type: "URLENC" | "JSON"
         order: @Order 값
         param_types: {param_name: java_type} — 숫자형 필러/비인용 값 처리용
     """
-    param = vtc_case["param"]
-    mutation = vtc_case["mutation"]
-    mutated = vtc_case.get("mutated_value")
-    expected_error = vtc_case.get("expected_error", "UNKNOWN")
-    method_name = vtc_case["id"]
+    param = case_case["param"]
+    mutation = case_case["mutation"]
+    mutated = case_case.get("mutated_value")
+    expected_error = case_case.get("expected_error", "UNKNOWN")
+    method_name = case_case["id"]
     display_name = f"{method_name} - {_mutation_description(mutation, param)}"
     result_code_line = _build_result_code_line(expected_error)
 
@@ -329,15 +329,15 @@ def generate_param_vtc_snippet(vtc_case: dict, all_params: list[str],
             result_code_line=result_code_line,
         )
     else:
-        return _generate_json_snippet(vtc_case, all_params, order, display_name,
+        return _generate_json_snippet(case_case, all_params, order, display_name,
                                        method_name, result_code_line, param_types)
 
 
-def _generate_json_snippet(vtc_case, all_params, order, display_name,
+def _generate_json_snippet(case_case, all_params, order, display_name,
                             method_name, result_code_line, param_types=None):
-    param = vtc_case["param"]
-    mutation = vtc_case["mutation"]
-    mutated = vtc_case.get("mutated_value")
+    param = case_case["param"]
+    mutation = case_case["mutation"]
+    mutated = case_case.get("mutated_value")
 
     body_obj = {}
     for p in all_params:
@@ -378,12 +378,12 @@ def generate_api_level_snippets(first_param: str = "param",
     xss_tmpl = XSS_JSON_TEMPLATE if ct == "JSON" else XSS_URLENC_TEMPLATE
 
     templates = [
-        ("VTC_api_emptyBody", EMPTY_BODY_TEMPLATE),
-        ("VTC_api_overflow", overflow_tmpl),
-        ("VTC_api_xss", xss_tmpl),
-        ("VTC_api_badHeader", BAD_HEADER_TEMPLATE),
-        ("VTC_api_structureTamper", STRUCTURE_TAMPER_TEMPLATE),
-        ("VTC_api_wrongMethod", WRONG_METHOD_TEMPLATE),
+        ("invalidInput_api_emptyBody", EMPTY_BODY_TEMPLATE),
+        ("invalidInput_api_overflow", overflow_tmpl),
+        ("invalidInput_api_xss", xss_tmpl),
+        ("invalidInput_api_badHeader", BAD_HEADER_TEMPLATE),
+        ("invalidInput_api_structureTamper", STRUCTURE_TAMPER_TEMPLATE),
+        ("invalidInput_api_wrongMethod", WRONG_METHOD_TEMPLATE),
     ]
     result = []
     for i, (name, tmpl) in enumerate(templates):

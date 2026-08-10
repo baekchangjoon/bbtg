@@ -3,7 +3,7 @@ name: plan-tests
 description: >
   collect-key-params와 collect-test-scenarios 출력을 통합하여 필수 테스트 케이스 매핑 산출물을 자동 생성합니다.
   RED 파라미터의 모든 분기 조건(BRANCH_CONDITION, EQUALITY_CHECK)에서 분기값을 파싱하여
-  각 값별로 필수 NTC/VTC/ATC 테스트 케이스를 도출합니다.
+  각 값별로 필수 Happy Path/Invalid Input/Error Path 테스트 케이스를 도출합니다.
   산출물은 .bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md에 저장되며,
   이후 테스트 코드 생성 시 이 산출물의 체크리스트를 1:1 대조하여 누락을 방지합니다.
 ---
@@ -38,11 +38,11 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
 2. `collect-test-scenarios` 실행 (lib/collect-test-scenarios/) → exception_paths + business_branches 추출
 3. RED 파라미터의 BRANCH_CONDITION/EQUALITY_CHECK에서 분기값 파싱
 4. 각 분기값별 필수 테스트 케이스 생성:
-   - null/empty + ERROR_TRIGGER → VTC
-   - 각 분기값 (MOBILE, C, P, R 등) → NTC
-   - 2개 이상 분기값이 있으면 else(기타) 경로 → NTC
-   - DB_WHERE만 있는 파라미터 → ATC (데이터 미존재)
-   - STREAM_FILTER → ATC (필터 미통과)
+   - null/empty + ERROR_TRIGGER → Invalid Input
+   - 각 분기값 (MOBILE, C, P, R 등) → Happy Path
+   - 2개 이상 분기값이 있으면 else(기타) 경로 → Happy Path
+   - DB_WHERE만 있는 파라미터 → Error Path (데이터 미존재)
+   - STREAM_FILTER → Error Path (필터 미통과)
 5. collect-test-scenarios의 미커버 시나리오 보충
 6. 마크다운 산출물 저장 + JSON stdout 출력
 
@@ -53,7 +53,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
 `.bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md`:
 
 - 파라미터 영향도 요약 테이블
-- 필수 테스트 케이스 목록 (NTC/VTC/ATC 그룹별)
+- 필수 테스트 케이스 목록 (Happy Path/Invalid Input/Error Path 그룹별)
 - 테스트 코드 생성 시 체크리스트 (체크박스)
 
 ### stdout (JSON)
@@ -65,8 +65,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
   "artifact_path": ".bbtg/artifacts/test-plan/MblCntcProdService_retrieveProdInfoByTlnoStusApim.md",
   "test_cases": [
     {
-      "id": "VTC_missing_entrId",
-      "prefix": "VTC",
+      "id": "invalidInput_missing_entrId",
+      "prefix": "Invalid Input",
       "param": "entrId",
       "condition": "entrId = null/empty",
       "branch_value": "null/empty",
@@ -74,8 +74,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
       "source": "collect-key-params (BRANCH_CONDITION + ERROR_TRIGGER)"
     },
     {
-      "id": "NTC_svcCd_MOBILE",
-      "prefix": "NTC",
+      "id": "happyPath_svcCd_MOBILE",
+      "prefix": "Happy Path",
       "param": "svcCd",
       "condition": "svcCd = MOBILE",
       "branch_value": "MOBILE",
@@ -83,7 +83,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
       "source": "collect-key-params (BRANCH_CONDITION/EQUALITY_CHECK)"
     }
   ],
-  "summary": { "NTC": 8, "VTC": 6, "ATC": 3, "total": 17 }
+  "summary": { "Happy Path": 8, "Invalid Input": 6, "Error Path": 3, "total": 17 }
 }
 ```
 

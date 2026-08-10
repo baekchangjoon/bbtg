@@ -52,7 +52,7 @@ FIXTURES = {
         "expected_throw_count_min": 4,
         "expected_state_checks_min": 3,
         # 기대값: plan-tests
-        "expected_test_prefixes": ["ATC"],
+        "expected_test_prefixes": ["errorPath"],
         "expected_test_count_min": 3,
     },
     "springboot-jpa": {
@@ -83,7 +83,7 @@ FIXTURES = {
         "expected_throw_count_min": 2,
         "expected_state_checks_min": 1,
         # 기대값: plan-tests
-        "expected_test_prefixes": ["ATC"],
+        "expected_test_prefixes": ["errorPath"],
         "expected_test_count_min": 2,
     },
     "spring-mybatis": {
@@ -116,7 +116,7 @@ FIXTURES = {
         "expected_throw_count_min": 2,
         "expected_state_checks_min": 1,
         # 기대값: plan-tests
-        "expected_test_prefixes": ["ATC"],
+        "expected_test_prefixes": ["errorPath"],
         "expected_test_count_min": 2,
     },
 }

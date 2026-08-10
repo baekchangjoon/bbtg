@@ -34,30 +34,30 @@
 
 ## 3. 테스트 케이스 상세
 
-### 3.1 NTC (Happy Path) — 3건
+### 3.1 Happy Path (Happy Path) — 3건
 
 | # | 메서드명 | 시나리오 | HTTP 상태 | ResultCode | 결과 |
 |---|---------|---------|-----------|------------|------|
-| 1 | `NTC_phoneCheck_success_01` | 정상 PHONE 인증 - LTE 요금제 (01012345678) | 200 | 0000 | ✅ PASS |
-| 2 | `NTC_phoneCheck_success_02` | 정상 PHONE 인증 - 5G 요금제 (01098765432) | 200 | 0000 | ✅ PASS |
-| 3 | `NTC_phoneCheck_success_03` | 정상 PHONE 인증 - 다른 번호 (01011112222) | 200 | 0000 | ✅ PASS |
+| 1 | `happyPath_phoneCheck_success_01` | 정상 PHONE 인증 - LTE 요금제 (01012345678) | 200 | 0000 | ✅ PASS |
+| 2 | `happyPath_phoneCheck_success_02` | 정상 PHONE 인증 - 5G 요금제 (01098765432) | 200 | 0000 | ✅ PASS |
+| 3 | `happyPath_phoneCheck_success_03` | 정상 PHONE 인증 - 다른 번호 (01011112222) | 200 | 0000 | ✅ PASS |
 
-### 3.2 VTC (Validation) — 2건
-
-| # | 메서드명 | 시나리오 | HTTP 상태 | ResultCode | 결과 |
-|---|---------|---------|-----------|------------|------|
-| 1 | `VTC_phoneCheck_code3026` | PHONE 복호화 실패 (잘못된 암호문) | 200 | 6026 | ✅ PASS |
-| 2 | `VTC_phoneCheck_code3001` | PHONE이 전화번호 형식이 아닌 경우 | 200 | 6001 | ✅ PASS |
-
-### 3.3 ATC (Exception Path) — 5건
+### 3.2 Invalid Input (Validation) — 2건
 
 | # | 메서드명 | 시나리오 | HTTP 상태 | ResultCode | 결과 |
 |---|---------|---------|-----------|------------|------|
-| 1 | `ATC_phoneCheck_code3202` | ExtAuth 응답코드 75 (타사 번호) | 200 | 6202 | ✅ PASS |
-| 2 | `ATC_phoneCheck_code3107` | 이용 불가 부가서비스 가입 (IS_SVC_AUTH=Y) | 200 | 6107 | ✅ PASS |
-| 3 | `ATC_phoneCheck_code3019` | 이용 불가 요금제 (DB에 없는 요금제) | 200 | 6019 | ✅ PASS |
-| 4 | `ATC_phoneCheck_authMissingHeaders` | 인증 헤더 누락 | 401 | 4002 | ✅ PASS |
-| 5 | `ATC_phoneCheck_authInvalidKey` | 잘못된 인증키 | 401 | 4003 | ✅ PASS |
+| 1 | `invalidInput_phoneCheck_code3026` | PHONE 복호화 실패 (잘못된 암호문) | 200 | 6026 | ✅ PASS |
+| 2 | `invalidInput_phoneCheck_code3001` | PHONE이 전화번호 형식이 아닌 경우 | 200 | 6001 | ✅ PASS |
+
+### 3.3 Error Path (Exception Path) — 5건
+
+| # | 메서드명 | 시나리오 | HTTP 상태 | ResultCode | 결과 |
+|---|---------|---------|-----------|------------|------|
+| 1 | `errorPath_phoneCheck_code3202` | ExtAuth 응답코드 75 (타사 번호) | 200 | 6202 | ✅ PASS |
+| 2 | `errorPath_phoneCheck_code3107` | 이용 불가 부가서비스 가입 (IS_SVC_AUTH=Y) | 200 | 6107 | ✅ PASS |
+| 3 | `errorPath_phoneCheck_code3019` | 이용 불가 요금제 (DB에 없는 요금제) | 200 | 6019 | ✅ PASS |
+| 4 | `errorPath_phoneCheck_authMissingHeaders` | 인증 헤더 누락 | 401 | 4002 | ✅ PASS |
+| 5 | `errorPath_phoneCheck_authInvalidKey` | 잘못된 인증키 | 401 | 4003 | ✅ PASS |
 
 ---
 
@@ -92,18 +92,18 @@
 
 | 플랜 ID | 테스트 메서드 | 상태 |
 |---------|-------------|------|
-| `NTC_branch_phoneCheck_17` | `NTC_phoneCheck_success_01/02/03` | ✅ 구현 (3건) |
-| `ATC_code3026` | `VTC_phoneCheck_code3026` | ✅ 구현 |
-| `VTC_code3001` | `VTC_phoneCheck_code3001` | ✅ 구현 |
-| `ATC_code3201` / `ATC_code3202` | `ATC_phoneCheck_code3202` | ✅ 구현 (resp75→6202) |
-| `ATC_code3107` | `ATC_phoneCheck_code3107` | ✅ 구현 |
-| `ATC_code3019` | `ATC_phoneCheck_code3019` | ✅ 구현 |
-| `VTC_code1013` | — | ⚠️ 미구현 (인터셉터가 PARTNER_SEQ를 주입하므로 블랙박스에서 직접 제어 불가) |
-| `VTC_code1012` | — | ⚠️ 미구현 (ENC_KEY 빈값은 DB 데이터 의존, 별도 setup SQL 필요) |
-| `ATC_code2002` | — | ⚠️ 미구현 (DB 예외 유발은 블랙박스에서 제어 어려움) |
-| `ATC_code2100` | — | ⚠️ 미구현 (DB 예외 유발은 블랙박스에서 제어 어려움) |
-| `ATC_code3021` | — | ⚠️ 미구현 (ExtAuth 연결 실패는 WireMock 서버 중단 필요) |
-| `ATC_code9999` | — | ⚠️ 미구현 (예측 불가 예외) |
+| `happyPath_branch_phoneCheck_17` | `happyPath_phoneCheck_success_01/02/03` | ✅ 구현 (3건) |
+| `errorPath_code3026` | `invalidInput_phoneCheck_code3026` | ✅ 구현 |
+| `invalidInput_code3001` | `invalidInput_phoneCheck_code3001` | ✅ 구현 |
+| `errorPath_code3201` / `errorPath_code3202` | `errorPath_phoneCheck_code3202` | ✅ 구현 (resp75→6202) |
+| `errorPath_code3107` | `errorPath_phoneCheck_code3107` | ✅ 구현 |
+| `errorPath_code3019` | `errorPath_phoneCheck_code3019` | ✅ 구현 |
+| `invalidInput_code1013` | — | ⚠️ 미구현 (인터셉터가 PARTNER_SEQ를 주입하므로 블랙박스에서 직접 제어 불가) |
+| `invalidInput_code1012` | — | ⚠️ 미구현 (ENC_KEY 빈값은 DB 데이터 의존, 별도 setup SQL 필요) |
+| `errorPath_code2002` | — | ⚠️ 미구현 (DB 예외 유발은 블랙박스에서 제어 어려움) |
+| `errorPath_code2100` | — | ⚠️ 미구현 (DB 예외 유발은 블랙박스에서 제어 어려움) |
+| `errorPath_code3021` | — | ⚠️ 미구현 (ExtAuth 연결 실패는 WireMock 서버 중단 필요) |
+| `errorPath_code9999` | — | ⚠️ 미구현 (예측 불가 예외) |
 
 ---
 
@@ -143,8 +143,8 @@
 
 | 케이스 | 사유 |
 |--------|------|
-| `VTC_code1013` (제휴사 불일치) | `PARTNER_SEQ`는 인터셉터가 `request.setAttribute`로 주입하므로 블랙박스 테스트에서 직접 제어 불가. 인터셉터 인증을 통과하면 항상 유효한 PARTNER_SEQ가 설정됨 |
-| `VTC_code1012` (ENC_KEY 없음) | PARTNER에 ENC_KEY가 NULL인 데이터를 별도 setup SQL로 준비하면 가능하나, 인터셉터 인증과 동일 PARTNER_SEQ를 공유해야 하므로 복잡도 높음 |
-| `ATC_code2002/5100` (DB 예외) | 블랙박스 테스트에서 DB 예외를 의도적으로 유발하기 어려움 (테이블 DROP 등은 다른 테스트에 영향) |
-| `ATC_code3021` (ExtAuth 연결 실패) | WireMock 서버 자체를 중단해야 하며, 다른 테스트에 영향을 줄 수 있음 |
-| `ATC_code9999` (시스템 예외) | 예측 불가능한 런타임 예외로, 블랙박스에서 의도적 유발 불가 |
+| `invalidInput_code1013` (제휴사 불일치) | `PARTNER_SEQ`는 인터셉터가 `request.setAttribute`로 주입하므로 블랙박스 테스트에서 직접 제어 불가. 인터셉터 인증을 통과하면 항상 유효한 PARTNER_SEQ가 설정됨 |
+| `invalidInput_code1012` (ENC_KEY 없음) | PARTNER에 ENC_KEY가 NULL인 데이터를 별도 setup SQL로 준비하면 가능하나, 인터셉터 인증과 동일 PARTNER_SEQ를 공유해야 하므로 복잡도 높음 |
+| `errorPath_code2002/5100` (DB 예외) | 블랙박스 테스트에서 DB 예외를 의도적으로 유발하기 어려움 (테이블 DROP 등은 다른 테스트에 영향) |
+| `errorPath_code3021` (ExtAuth 연결 실패) | WireMock 서버 자체를 중단해야 하며, 다른 테스트에 영향을 줄 수 있음 |
+| `errorPath_code9999` (시스템 예외) | 예측 불가능한 런타임 예외로, 블랙박스에서 의도적 유발 불가 |

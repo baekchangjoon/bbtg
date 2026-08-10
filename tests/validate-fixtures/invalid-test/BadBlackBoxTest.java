@@ -17,7 +17,7 @@ class BadBlackBoxTest {
     private Object mockObj;
 
     @Test
-    void NTC_bad_test() {
+    void happyPath_bad_test() {
         RestAssured.given()
             .baseUri("http://localhost:8080")
         .when()

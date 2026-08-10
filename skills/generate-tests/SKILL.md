@@ -197,7 +197,7 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
   * 산출물: `.bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md`
   * 이 산출물이 이후 Step 4, Step 6의 기준 체크리스트가 된다.
   * 동일 API에 대해 반복 요청해도 항상 동일한 테스트 케이스 목록이 보장된다.
-  * 내부 교차 검증: NullUtil.isNone(X) 패턴은 VTC_missing_X와 자동 매핑되어 중복 케이스 제거, API 파라미터로 제어 불가능한 내부 데이터 의존 분기는 자동 제외
+  * 내부 교차 검증: NullUtil.isNone(X) 패턴은 invalidInput_missing_X와 자동 매핑되어 중복 케이스 제거, API 파라미터로 제어 불가능한 내부 데이터 의존 분기는 자동 제외
   * **NOTE**: `collect-key-params`와 `collect-test-scenarios`는 이 스킬이 내부에서 자동 호출하므로 별도 실행하지 않는다.
 
 * **Output**: 각 요청 파라미터의 비즈니스 로직 영향도 분류
@@ -209,13 +209,13 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
 
   | 영향도 | 테스트 설계 적용 |
   |--------|-----------------|
-  | 🔴 RED | 반드시 VTC/ATC 테스트 케이스 생성. VTC 표준 rule에 따라 조건부 적용. `test_suggestion` 필드의 에러코드와 조건을 테스트 시나리오에 직접 반영 |
+  | 🔴 RED | 반드시 Invalid Input/Error Path 테스트 케이스 생성. Invalid Input 표준 rule에 따라 조건부 적용. `test_suggestion` 필드의 에러코드와 조건을 테스트 시나리오에 직접 반영 |
   | 🟡 YELLOW | 선택적 테스트. 덮어쓰기 로직이 있으면 덮어쓰기 전/후 값 차이 검증 고려 |
-  | ⚪ WHITE | NTC에서 정상 저장 확인만. 별도 VTC/ATC 불필요 |
+  | ⚪ WHITE | Happy Path에서 정상 저장 확인만. 별도 Invalid Input/Error Path 불필요 |
 
-* **VTC 표준 Rule (RED 파라미터 대상)**:
+* **Invalid Input 표준 Rule (RED 파라미터 대상)**:
 
-  `mutate-red-params` 스킬이 RED 파라미터에 아래 7가지 rule을 조건부로 적용하여 VTC 케이스를 자동 생성한다.
+  `mutate-red-params` 스킬이 RED 파라미터에 아래 7가지 rule을 조건부로 적용하여 Invalid Input 케이스를 자동 생성한다.
   타입 정보(`java_type`)나 DDL 컬럼 길이(`ddl_max_length`)를 추출할 수 없는 경우, 해당 rule은 적용하지 않고 무시한다.
 
   | Rule | 적용 조건 | 이유 | 테스트 값 예시 |
@@ -228,23 +228,23 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
   | LENGTH_SHRUNK | 위와 동일 | 동일 | 길이 1 또는 경계값 미만 |
   | INVALID_FORMAT | RED 중 날짜/숫자 파싱 로직 감지 | String 파라미터엔 무의미 | `"not-a-date"`, `"abc"` |
 
-  **VTC 테스트 메서드 네이밍**: `VTC_{paramName}_{RULE}` (예: `VTC_entrId_NULL`, `VTC_svcCd_EMPTY`, `VTC_mrktId_SPECIAL_CHAR`)
+  **Invalid Input 테스트 메서드 네이밍**: `invalidInput_{paramName}_{RULE}` (예: `invalidInput_entrId_NULL`, `invalidInput_svcCd_EMPTY`, `invalidInput_mrktId_SPECIAL_CHAR`)
 
 * **`direct_input` vs `via_internal_transform` 활용**:
-  * `direct_input` 파라미터: API 요청에서 직접 제어 가능 → VTC/ATC 테스트 데이터로 직접 사용
+  * `direct_input` 파라미터: API 요청에서 직접 제어 가능 → Invalid Input/Error Path 테스트 데이터로 직접 사용
   * `via_internal_transform` 파라미터: 내부 mapper 변환 후 사용 → setup SQL에서 해당 필드값을 맞춰야 함 (API 요청으로 직접 제어 불가)
 
-* **NTC 테스트 데이터 설계 원칙**:
+* **Happy Path 테스트 데이터 설계 원칙**:
   * RED 파라미터의 `reasons` 필드에서 BRANCH_CONDITION, EQUALITY_CHECK 조건을 확인
   * 해당 조건을 통과하는 값으로 setup SQL과 요청 파라미터를 설계
   * 예: `encnDTO.getMrktId().equals(entrInfo.getMrktId())` → setup SQL의 mrktId와 요청의 mrktId를 동일하게 설정
 
-### Step 2-B: VTC Mutation Plan (RED 파라미터 변조 테스트 자동 생성)
+### Step 2-B: Invalid Input Mutation Plan (RED 파라미터 변조 테스트 자동 생성)
 
 > Step 2의 `collect-key-params` 결과(RED 파라미터 + 메타데이터)를 입력으로 사용한다.
 > Step 2 완료 후 바로 실행하며, Step 3과는 독립적이다.
 
-* **Execute**: `skills/mutate-red-params` — RED 파라미터에 VTC 표준 rule 적용 + Java 코드 스니펫 생성
+* **Execute**: `skills/mutate-red-params` — RED 파라미터에 Invalid Input 표준 rule 적용 + Java 코드 스니펫 생성
   ```bash
   python3 "$CLAUDE_PLUGIN_ROOT"/skills/mutate-red-params/cli.py \
     --params-json .bbtg/artifacts/key-params/{ClassName}_{MethodName}.json \
@@ -257,13 +257,13 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
   * `--ddl-path`는 선택 사항 (collect-key-params가 `ddl_max_length`를 이미 추출한 경우 보완용)
   * `--api-path` 지정 시 API 레벨 변조 패턴 6건(emptyBody, overflow, XSS, badHeader, structureTamper, wrongMethod)도 추가 생성
 
-* **산출물**: `.bbtg/artifacts/vtc-plan/{ClassName}_{MethodName}.md`
-  * 파라미터별 VTC 변조 목록 (직접 제어 7 rules + 간접 제어 DB/외부연동 rules)
+* **산출물**: `.bbtg/artifacts/invalid-input-plan/{ClassName}_{MethodName}.md`
+  * 파라미터별 Invalid Input 변조 목록 (직접 제어 7 rules + 간접 제어 DB/외부연동 rules)
   * API 레벨 변조 패턴 6건
-  * 각 VTC 케이스의 Java 코드 스니펫 (RestAssured 기반)
+  * 각 Invalid Input 케이스의 Java 코드 스니펫 (RestAssured 기반)
 
 * **Action**:
-  * Step 4(Test Code Generation)에서 VTC 테스트 메서드 작성 시 이 산출물의 코드 스니펫을 기반으로 생성
+  * Step 4(Test Code Generation)에서 Invalid Input 테스트 메서드 작성 시 이 산출물의 코드 스니펫을 기반으로 생성
   * Step 2의 test-plan 산출물과 함께 체크리스트 대조 대상이 됨
 
 ### Step 3: Parallel Analysis (Auth + External Dependencies + DB Data)
@@ -279,7 +279,7 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
   * HTTP method, path (`@PostMapping`, `@GetMapping` 등)
   * Request parameters (`request.getParameter()`, `@RequestParam`, `@PathVariable`, `@RequestBody` DTO)
   * Response 필드 (`result.put()`, `response.setXxx()` 등)
-  * Validation annotations (`@NotNull`, `@Size` 등)이 있으면 VTC 테스트 케이스에 반영
+  * Validation annotations (`@NotNull`, `@Size` 등)이 있으면 Invalid Input 테스트 케이스에 반영
 * `.bbtg/references/` 폴더에 API 스펙 문서(`*api*.yml`/`*api*.yaml`)가 있으면 교차 검증에 활용한다.
 
 #### Step 3-B: Auth Flow Analysis (인증/인가 흐름 분석)
@@ -295,7 +295,7 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
 * **Output**: 인증 타입, 필수 헤더, throw 분기(에러 코드/HTTP 상태), 상태값 비교, 인터셉터 소스 원문, 인터셉터 DB 의존성
 * **Action**:
   * `required_headers` → 모든 테스트의 HTTP 요청에 인증 헤더 포함
-  * `throw_branches` → ATC 테스트 시나리오에 인증 실패 케이스 추가
+  * `throw_branches` → Error Path 테스트 시나리오에 인증 실패 케이스 추가
   * `state_value_checks` → setup SQL에 인증 관련 상태값 데이터 포함
   * `auth_db_dependencies` → 인터셉터/필터가 DI로 주입받은 Service/DAO를 통해 호출하는 DB 쿼리의 테이블/컬럼 목록. 이 테이블/컬럼이 DDL에 누락되면 인증 단계에서 모든 API 호출이 실패한다.
   * `ddl_missing_tables` / `ddl_missing_columns` → DDL 교차 검증 결과. 누락 항목이 있으면 **반드시 `00-init-schema.sql`에 해당 테이블/컬럼을 추가**한 후 다음 단계로 진행한다. 이 검증을 건너뛰면 인증 쿼리가 런타임에 SQL exception을 던져 모든 테스트가 인증 에러로 실패한다.
@@ -470,7 +470,7 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
   **테스트 코드 패턴**:
   ```java
   @Test
-  void NTC_someTest(TestInfo info) throws Exception {
+  void happyPath_someTest(TestInfo info) throws Exception {
       String tid = testId(info);  // 메서드별 고유값
 
       // WireMock stub 등록 (tid 매칭 조건 포함)
@@ -617,13 +617,13 @@ Using context from Steps 0-3, generate the black-box integration test.
 **⚠️ 테스트 플랜 산출물 대조 (CRITICAL)**:
 
 Step 2에서 생성된 `.bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md` 산출물의 체크리스트를 반드시 1:1 대조한다.
-Step 2-B에서 생성된 `.bbtg/artifacts/vtc-plan/{ClassName}_{MethodName}.md` 산출물의 VTC 케이스도 함께 대조한다.
+Step 2-B에서 생성된 `.bbtg/artifacts/invalid-input-plan/{ClassName}_{MethodName}.md` 산출물의 Invalid Input 케이스도 함께 대조한다.
 산출물에 있는 모든 테스트 케이스 ID가 생성되는 테스트 코드에 대응하는 메서드로 존재해야 한다.
 산출물에 없는 케이스를 추가하는 것은 허용하지만, 산출물에 있는 케이스를 빠뜨리는 것은 금지한다.
 
 **⚠️ Assertion 품질 규칙 (CRITICAL)**:
 
-NTC(Happy Path) assertion은 setup SQL에 삽입한 테스트 데이터와 정확히 대응해야 한다.
+Happy Path(Happy Path) assertion은 setup SQL에 삽입한 테스트 데이터와 정확히 대응해야 한다.
 
 | ❌ 금지 (Weak Matcher) | ✅ 필수 (Exact Matcher) | 이유 |
 |------------------------|------------------------|------|
@@ -691,7 +691,7 @@ class PascalCaseBlackBoxTest {
     }
 
     @Test
-    void NTC_callAPI_success(TestInfo info) throws Exception {
+    void happyPath_callAPI_success(TestInfo info) throws Exception {
         String id = testId(info);
         List<String> stubIds = new ArrayList<>();
 
@@ -837,7 +837,7 @@ ID 범위를 API별로 분리하여 동시 실행 시 충돌을 방지한다.
 
 **API 요청 파라미터의 고유성 (CRITICAL)**:
 - DB PK뿐 아니라, 서버가 **unique 검증하는 요청 파라미터**(PHONE, email, loginId 등)도 `testId` 기반으로 고유하게 생성한다.
-- VTC/ATC 테스트라도 "검증 실패로 빨리 반환될 것"이라는 가정으로 하드코딩하지 않는다.
+- Invalid Input/Error Path 테스트라도 "검증 실패로 빨리 반환될 것"이라는 가정으로 하드코딩하지 않는다.
 - 이유: 병렬 실행 시 서버의 중복 체크 쿼리가 다른 테스트의 데이터와 충돌할 수 있다.
 - 예: PHONE → `"010" + testId(info).substring(1, 9)` (메서드마다 다른 전화번호)
 
@@ -854,7 +854,7 @@ class XxxBlackBoxTest {
     }
 
     @Test
-    void NTC_normalOrder(TestInfo info) throws Exception {
+    void happyPath_normalOrder(TestInfo info) throws Exception {
         String id = testId(info);
         Map<String, String> params = Map.of("CUST_ID", id, "ORDER_ID", "ORD" + id);
 
@@ -929,9 +929,9 @@ DELETE FROM CUSTOMER WHERE CUST_ID = '${CUST_ID}';
 테스트 코드 생성 완료 후 반드시 다음을 확인:
 
 * **테스트 플랜 산출물 대조**: `.bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md`의 체크리스트를 1:1 대조하여 모든 항목에 대응하는 테스트 메서드가 존재하는지 확인한다.
-* **VTC 변조 산출물 대조**: `.bbtg/artifacts/vtc-plan/{ClassName}_{MethodName}.md`의 VTC 케이스가 테스트 코드에 모두 반영되었는지 확인한다.
+* **Invalid Input 변조 산출물 대조**: `.bbtg/artifacts/invalid-input-plan/{ClassName}_{MethodName}.md`의 Invalid Input 케이스가 테스트 코드에 모두 반영되었는지 확인한다.
 * `plan-tests` 산출물의 모든 `exception_paths[]` 항목이 테스트 메서드에 매핑되는지 확인한다.
-* `plan-tests` 산출물의 모든 RED 파라미터에 대해 VTC/ATC 테스트 케이스가 존재하는지 확인한다.
+* `plan-tests` 산출물의 모든 RED 파라미터에 대해 Invalid Input/Error Path 테스트 케이스가 존재하는지 확인한다.
 * 산출물에 있는 케이스를 빠뜨리는 것은 금지한다.
 
 ---
@@ -942,9 +942,9 @@ All test methods MUST use the naming convention `PREFIX_{api}_{scenario}`:
 
 | Prefix | Purpose | Required Coverage |
 |--------|---------|-------------------|
-| `NTC_` | Happy Path | ≥3 success cases (200 OK) with DB state verification. 서로 다른 입력 조합, 경계값, 또는 다른 정상 시나리오로 구성 |
-| `VTC_` | Validation | VTC 표준 rule 기반: `VTC_{paramName}_{RULE}` 형식. NULL, EMPTY는 RED 전체, WHITE_SPACE/SPECIAL_CHAR/LENGTH_EXCEEDED/LENGTH_SHRUNK/INVALID_FORMAT은 조건부 적용. `mutate-red-params` 스킬로 자동 생성 |
-| `ATC_` | Exception | Business exceptions: 404 Not Found, 409 Conflict, etc. |
+| `happyPath_` | Happy Path | ≥3 success cases (200 OK) with DB state verification. 서로 다른 입력 조합, 경계값, 또는 다른 정상 시나리오로 구성 |
+| `invalidInput_` | Validation | Invalid Input 표준 rule 기반: `invalidInput_{paramName}_{RULE}` 형식. NULL, EMPTY는 RED 전체, WHITE_SPACE/SPECIAL_CHAR/LENGTH_EXCEEDED/LENGTH_SHRUNK/INVALID_FORMAT은 조건부 적용. `mutate-red-params` 스킬로 자동 생성 |
+| `errorPath_` | Exception | Business exceptions: 404 Not Found, 409 Conflict, etc. |
 
 ---
 
@@ -991,11 +991,11 @@ Before delivering test code, verify ALL items:
 * [ ] 시스템 프로퍼티로 서버 URL, DB 정보를 외부에서 주입 가능
 * [ ] `plan-tests` 실행하여 필수 테스트 케이스 산출물 생성 완료 (Step 2, 내부에서 collect-key-params + collect-test-scenarios 자동 호출)
 * [ ] 산출물 체크리스트의 모든 항목에 대응하는 테스트 메서드 존재
-* [ ] RED 파라미터 전체에 대해 VTC/ATC 테스트 케이스 존재
-* [ ] RED 파라미터에 VTC 표준 rule(NULL, EMPTY 필수 + 조건부 WHITE_SPACE/SPECIAL_CHAR/LENGTH_EXCEEDED/LENGTH_SHRUNK/INVALID_FORMAT) 적용 확인 (`mutate-red-params` 스킬 산출물 대조)
+* [ ] RED 파라미터 전체에 대해 Invalid Input/Error Path 테스트 케이스 존재
+* [ ] RED 파라미터에 Invalid Input 표준 rule(NULL, EMPTY 필수 + 조건부 WHITE_SPACE/SPECIAL_CHAR/LENGTH_EXCEEDED/LENGTH_SHRUNK/INVALID_FORMAT) 적용 확인 (`mutate-red-params` 스킬 산출물 대조)
 * [ ] All values (field names, URLs, types) sourced from skill outputs, not hallucinated
-* [ ] NTC/VTC/ATC 네이밍 규칙 준수
-* [ ] NTC assertion에 `notNullValue()`, `not(empty())`, `greaterThanOrEqualTo()` 등 느슨한 matcher가 없음 — 모든 필드를 setup SQL 값과 `equalTo()`로 비교
+* [ ] Happy Path/Invalid Input/Error Path 네이밍 규칙 준수
+* [ ] Happy Path assertion에 `notNullValue()`, `not(empty())`, `greaterThanOrEqualTo()` 등 느슨한 matcher가 없음 — 모든 필드를 setup SQL 값과 `equalTo()`로 비교
 * [ ] `anyOf()` matcher가 단 하나도 없음 — statusCode, body 모두 정확히 하나의 값으로 검증 (`anyOf`, `not(equalTo(...))` 금지)
 * [ ] `inspect-auth` 실행하여 인증 헤더/throw 분기 분석 완료 (Step 3-B)
 * [ ] `inspect-auth`의 `ddl_missing_tables`/`ddl_missing_columns`가 비어있음 (인터셉터 DB 의존성이 DDL에 모두 존재)

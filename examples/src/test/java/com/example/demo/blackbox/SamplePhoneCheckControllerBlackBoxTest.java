@@ -72,11 +72,11 @@ class SamplePhoneCheckControllerBlackBoxTest {
         );
     }
 
-    // ==================== NTC: Happy Path ====================
+    // ==================== Happy Path: Happy Path ====================
 
     @Test
-    @DisplayName("NTC_phoneCheck_success_01: 정상 PHONE 인증 - LTE 요금제")
-    void NTC_phoneCheck_success_01(TestInfo info) throws Exception {
+    @DisplayName("happyPath_phoneCheck_success_01: 정상 PHONE 인증 - LTE 요금제")
+    void happyPath_phoneCheck_success_01(TestInfo info) throws Exception {
         Map<String, String> params = testParams(info);
         List<String> stubIds = new ArrayList<>();
         executeSqlTemplate("sql/user-phone-check-teardown.sql", params);
@@ -107,8 +107,8 @@ class SamplePhoneCheckControllerBlackBoxTest {
     }
 
     @Test
-    @DisplayName("NTC_phoneCheck_success_02: 정상 PHONE 인증 - 5G 요금제")
-    void NTC_phoneCheck_success_02(TestInfo info) throws Exception {
+    @DisplayName("happyPath_phoneCheck_success_02: 정상 PHONE 인증 - 5G 요금제")
+    void happyPath_phoneCheck_success_02(TestInfo info) throws Exception {
         Map<String, String> params = testParams(info);
         List<String> stubIds = new ArrayList<>();
         executeSqlTemplate("sql/user-phone-check-teardown.sql", params);
@@ -139,8 +139,8 @@ class SamplePhoneCheckControllerBlackBoxTest {
     }
 
     @Test
-    @DisplayName("NTC_phoneCheck_success_03: 정상 PHONE 인증 - 다른 번호")
-    void NTC_phoneCheck_success_03(TestInfo info) throws Exception {
+    @DisplayName("happyPath_phoneCheck_success_03: 정상 PHONE 인증 - 다른 번호")
+    void happyPath_phoneCheck_success_03(TestInfo info) throws Exception {
         Map<String, String> params = testParams(info);
         List<String> stubIds = new ArrayList<>();
         executeSqlTemplate("sql/user-phone-check-teardown.sql", params);
@@ -170,11 +170,11 @@ class SamplePhoneCheckControllerBlackBoxTest {
         }
     }
 
-    // ==================== VTC: Validation ====================
+    // ==================== Invalid Input: Validation ====================
 
     @Test
-    @DisplayName("VTC_phoneCheck_code3026: PHONE 복호화 실패 (잘못된 암호문)")
-    void VTC_phoneCheck_code3026(TestInfo info) throws Exception {
+    @DisplayName("invalidInput_phoneCheck_code3026: PHONE 복호화 실패 (잘못된 암호문)")
+    void invalidInput_phoneCheck_code3026(TestInfo info) throws Exception {
         Map<String, String> params = testParams(info);
         executeSqlTemplate("sql/user-phone-check-teardown.sql", params);
         executeSqlTemplate("sql/user-phone-check-setup.sql", params);
@@ -198,8 +198,8 @@ class SamplePhoneCheckControllerBlackBoxTest {
     }
 
     @Test
-    @DisplayName("VTC_phoneCheck_code3001: PHONE이 전화번호 형식이 아닌 경우")
-    void VTC_phoneCheck_code3001(TestInfo info) throws Exception {
+    @DisplayName("invalidInput_phoneCheck_code3001: PHONE이 전화번호 형식이 아닌 경우")
+    void invalidInput_phoneCheck_code3001(TestInfo info) throws Exception {
         Map<String, String> params = testParams(info);
         executeSqlTemplate("sql/user-phone-check-teardown.sql", params);
         executeSqlTemplate("sql/user-phone-check-setup.sql", params);
@@ -224,11 +224,11 @@ class SamplePhoneCheckControllerBlackBoxTest {
         }
     }
 
-    // ==================== ATC: Exception Path ====================
+    // ==================== Error Path: Exception Path ====================
 
     @Test
-    @DisplayName("ATC_phoneCheck_code3202: ExtAuth 응답코드 75 (타사 번호)")
-    void ATC_phoneCheck_code3202(TestInfo info) throws Exception {
+    @DisplayName("errorPath_phoneCheck_code3202: ExtAuth 응답코드 75 (타사 번호)")
+    void errorPath_phoneCheck_code3202(TestInfo info) throws Exception {
         Map<String, String> params = testParams(info);
         List<String> stubIds = new ArrayList<>();
         executeSqlTemplate("sql/user-phone-check-teardown.sql", params);
@@ -258,8 +258,8 @@ class SamplePhoneCheckControllerBlackBoxTest {
     }
 
     @Test
-    @DisplayName("ATC_phoneCheck_code3107: 이용 불가 부가서비스 가입 (IS_SVC_AUTH=Y)")
-    void ATC_phoneCheck_code3107(TestInfo info) throws Exception {
+    @DisplayName("errorPath_phoneCheck_code3107: 이용 불가 부가서비스 가입 (IS_SVC_AUTH=Y)")
+    void errorPath_phoneCheck_code3107(TestInfo info) throws Exception {
         Map<String, String> params = testParams(info);
         List<String> stubIds = new ArrayList<>();
         executeSqlTemplate("sql/user-phone-check-teardown.sql", params);
@@ -289,8 +289,8 @@ class SamplePhoneCheckControllerBlackBoxTest {
     }
 
     @Test
-    @DisplayName("ATC_phoneCheck_code3019: 이용 불가 요금제 (DB에 없는 요금제)")
-    void ATC_phoneCheck_code3019(TestInfo info) throws Exception {
+    @DisplayName("errorPath_phoneCheck_code3019: 이용 불가 요금제 (DB에 없는 요금제)")
+    void errorPath_phoneCheck_code3019(TestInfo info) throws Exception {
         Map<String, String> params = testParams(info);
         List<String> stubIds = new ArrayList<>();
         executeSqlTemplate("sql/user-phone-check-teardown.sql", params);
@@ -320,8 +320,8 @@ class SamplePhoneCheckControllerBlackBoxTest {
     }
 
     @Test
-    @DisplayName("ATC_phoneCheck_authMissingHeaders: 인증 헤더 누락 시 4002")
-    void ATC_phoneCheck_authMissingHeaders() {
+    @DisplayName("errorPath_phoneCheck_authMissingHeaders: 인증 헤더 누락 시 4002")
+    void errorPath_phoneCheck_authMissingHeaders() {
         // 인증 헤더가 없으므로 DB 데이터 불필요 — 병렬 안전
         RestAssured.given().log().all()
             .baseUri(BASE_URL)
@@ -336,8 +336,8 @@ class SamplePhoneCheckControllerBlackBoxTest {
     }
 
     @Test
-    @DisplayName("ATC_phoneCheck_authInvalidKey: 잘못된 인증키 시 4003")
-    void ATC_phoneCheck_authInvalidKey() {
+    @DisplayName("errorPath_phoneCheck_authInvalidKey: 잘못된 인증키 시 4003")
+    void errorPath_phoneCheck_authInvalidKey() {
         // 존재하지 않는 인증키 사용 — DB 데이터 불필요, 병렬 안전
         RestAssured.given().log().all()
             .baseUri(BASE_URL)

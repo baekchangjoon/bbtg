@@ -166,7 +166,7 @@ def build_required_test_cases(params: list, scenarios: dict) -> list:
         name = param["name"]
         reasons = param.get("reasons", [])
 
-        # --- VTC: null/empty checks with ERROR_TRIGGER ---
+        # --- Invalid Input: null/empty checks with ERROR_TRIGGER ---
         has_null_check = any(
             r["type"] == "BRANCH_CONDITION" and "null/empty" in extract_branch_values(r.get("detail", ""))
             for r in reasons
@@ -174,14 +174,14 @@ def build_required_test_cases(params: list, scenarios: dict) -> list:
         has_error_trigger = any(r["type"] == "ERROR_TRIGGER" for r in reasons)
 
         if has_null_check and has_error_trigger:
-            key = f"VTC_{name}_null"
+            key = f"invalidInput_{name}_null"
             if key not in seen_keys:
                 seen_keys.add(key)
                 # Find the error message from scenarios if available
                 error_msg = _find_error_message(name, scenarios)
                 test_cases.append({
-                    "id": f"VTC_missing_{name}",
-                    "prefix": "VTC",
+                    "id": f"invalidInput_missing_{name}",
+                    "prefix": "invalidInput",
                     "param": name,
                     "condition": f"{name} = null/empty",
                     "branch_value": "null/empty",
@@ -189,23 +189,23 @@ def build_required_test_cases(params: list, scenarios: dict) -> list:
                     "source": "collect-key-params (BRANCH_CONDITION + ERROR_TRIGGER)",
                 })
 
-        # --- NTC/ATC: distinct branch values ---
+        # --- Happy Path/Error Path: distinct branch values ---
         branch_reasons = [r for r in reasons if r["type"] in ("BRANCH_CONDITION", "EQUALITY_CHECK")]
         all_values = []
         for r in branch_reasons:
             vals = extract_branch_values(r.get("detail", ""))
             all_values.extend(vals)
 
-        # Dedupe and remove null/empty (already handled as VTC)
+        # Dedupe and remove null/empty (already handled as Invalid Input)
         distinct_values = list(dict.fromkeys(v for v in all_values if v != "null/empty"))
 
         for val in distinct_values:
-            key = f"NTC_{name}_{val}"
+            key = f"happyPath_{name}_{val}"
             if key not in seen_keys:
                 seen_keys.add(key)
                 test_cases.append({
-                    "id": f"NTC_{name}_{val}",
-                    "prefix": "NTC",
+                    "id": f"happyPath_{name}_{val}",
+                    "prefix": "happyPath",
                     "param": name,
                     "condition": f"{name} = {val}",
                     "branch_value": val,
@@ -216,12 +216,12 @@ def build_required_test_cases(params: list, scenarios: dict) -> list:
         # --- Also check for "else" / complement branch ---
         # If there are specific values, the "else" branch (none of those values) is also a path
         if len(distinct_values) >= 2:
-            key = f"NTC_{name}_else"
+            key = f"happyPath_{name}_else"
             if key not in seen_keys:
                 seen_keys.add(key)
                 test_cases.append({
-                    "id": f"NTC_{name}_other",
-                    "prefix": "NTC",
+                    "id": f"happyPath_{name}_other",
+                    "prefix": "happyPath",
                     "param": name,
                     "condition": f"{name} ≠ {', '.join(distinct_values)}",
                     "branch_value": "other",
@@ -238,15 +238,15 @@ def build_required_test_cases(params: list, scenarios: dict) -> list:
                            if _classify_db_call(r.get("detail", "")) == "read"]
         if read_db_reasons and not has_null_check:
             # Pure DB param without null check → need data existence test
-            key = f"ATC_{name}_no_data"
+            key = f"errorPath_{name}_no_data"
             if key not in seen_keys:
                 seen_keys.add(key)
                 read_calls = ", ".join(sorted({
                     _extract_db_call_name(r.get("detail", "")) for r in read_db_reasons
                 }))
                 test_cases.append({
-                    "id": f"ATC_{name}_noData",
-                    "prefix": "ATC",
+                    "id": f"errorPath_{name}_noData",
+                    "prefix": "errorPath",
                     "param": name,
                     "condition": f"DB에 {name} 조건에 맞는 데이터 없음 ({read_calls})",
                     "branch_value": "no_data",
@@ -257,12 +257,12 @@ def build_required_test_cases(params: list, scenarios: dict) -> list:
         # --- STREAM_FILTER ---
         filter_reasons = [r for r in reasons if r["type"] == "STREAM_FILTER"]
         if filter_reasons:
-            key = f"ATC_{name}_filter_miss"
+            key = f"errorPath_{name}_filter_miss"
             if key not in seen_keys:
                 seen_keys.add(key)
                 test_cases.append({
-                    "id": f"ATC_{name}_filterMiss",
-                    "prefix": "ATC",
+                    "id": f"errorPath_{name}_filterMiss",
+                    "prefix": "errorPath",
                     "param": name,
                     "condition": f"stream filter에서 {name} 조건 미통과",
                     "branch_value": "filter_miss",
@@ -421,7 +421,7 @@ def enrich_from_scenarios(test_cases: list, scenarios: dict, api_params: set = N
         cond = ep.get("condition", "")
         description = ep.get("description", cond)
         error_code = ep.get("error_code", "")
-        prefix = ep.get("test_prefix", "VTC")
+        prefix = ep.get("test_prefix", "invalidInput")
         source_method = ep.get("source_method", "")
         call_path = ep.get("call_path", "")
 
@@ -450,7 +450,7 @@ def enrich_from_scenarios(test_cases: list, scenarios: dict, api_params: set = N
             "source": source_info,
         })
 
-    # Add business branch NTC cases not covered
+    # Add business branch Happy Path cases not covered
     business_branches = scenarios.get("test_scenarios", {}).get("business_branches", [])
     for bb in business_branches:
         cond = bb.get("condition", "")
@@ -470,8 +470,8 @@ def enrich_from_scenarios(test_cases: list, scenarios: dict, api_params: set = N
                 continue
 
         test_cases.append({
-            "id": f"NTC_branch_{source_method}_{len(test_cases)}",
-            "prefix": "NTC",
+            "id": f"happyPath_branch_{source_method}_{len(test_cases)}",
+            "prefix": "happyPath",
             "param": "(from scenarios)",
             "condition": cond,
             "branch_value": "business_branch",
@@ -719,17 +719,17 @@ def generate_markdown(class_name: str, method_name: str, params_output: dict,
     lines.append("아래 목록의 모든 케이스가 테스트 코드에 존재해야 합니다.\n")
 
     # Group by prefix
-    for prefix, label in [("NTC", "NTC (Happy Path)"), ("VTC", "VTC (Validation)"), ("ATC", "ATC (Exception)")]:
+    for prefix, label in [("happyPath", "Happy Path (정상 흐름)"), ("invalidInput", "Invalid Input (입력 검증)"), ("errorPath", "Error Path (예외·인증 실패)")]:
         group = [tc for tc in test_cases if tc["prefix"] == prefix]
         if not group:
             continue
         lines.append(f"### {label} — {len(group)}건\n")
-        if prefix == "VTC":
-            lines.append("| # | ID | 파라미터 | VTC Rule | 조건 | 기대 결과 | 출처 |")
+        if prefix == "invalidInput":
+            lines.append("| # | ID | 파라미터 | Invalid Input Rule | 조건 | 기대 결과 | 출처 |")
             lines.append("|---|-----|---------|----------|------|----------|------|")
             for i, tc in enumerate(group, 1):
-                vtc_rule = tc.get("vtc_rule", "-")
-                lines.append(f"| {i} | `{tc['id']}` | `{tc['param']}` | {vtc_rule} | {tc['condition']} | {tc['expected']} | {tc['source']} |")
+                case_rule = tc.get("case_rule", "-")
+                lines.append(f"| {i} | `{tc['id']}` | `{tc['param']}` | {case_rule} | {tc['condition']} | {tc['expected']} | {tc['source']} |")
         else:
             lines.append("| # | ID | 파라미터 | 조건 | 기대 결과 | 출처 |")
             lines.append("|---|-----|---------|------|----------|------|")
@@ -738,14 +738,14 @@ def generate_markdown(class_name: str, method_name: str, params_output: dict,
         lines.append("")
 
     # --- Summary ---
-    ntc = len([tc for tc in test_cases if tc["prefix"] == "NTC"])
-    vtc = len([tc for tc in test_cases if tc["prefix"] == "VTC"])
-    atc = len([tc for tc in test_cases if tc["prefix"] == "ATC"])
+    happy_count = len([tc for tc in test_cases if tc["prefix"] == "happyPath"])
+    invalid_count = len([tc for tc in test_cases if tc["prefix"] == "invalidInput"])
+    error_count = len([tc for tc in test_cases if tc["prefix"] == "errorPath"])
     lines.append(f"## 요약\n")
-    lines.append(f"- NTC: {ntc}건")
-    lines.append(f"- VTC: {vtc}건")
-    lines.append(f"- ATC: {atc}건")
-    lines.append(f"- **총 {ntc + vtc + atc}건 필수**\n")
+    lines.append(f"- Happy Path: {happy_count}건")
+    lines.append(f"- Invalid Input: {invalid_count}건")
+    lines.append(f"- Error Path: {error_count}건")
+    lines.append(f"- **총 {happy_count + invalid_count + error_count}건 필수**\n")
 
     # --- Cross-Check Warnings ---
     if cross_check_warnings:
@@ -871,7 +871,7 @@ def main():
             # Use the actual if-condition text if available, fallback to description
             condition_text = s.get("condition", s.get("description", ""))
             description = s.get("description", "")
-            if s_type in ("VTC", "ATC"):
+            if s_type in ("invalidInput", "errorPath"):
                 exception_paths.append({
                     "condition": condition_text,
                     "description": description,
@@ -883,7 +883,7 @@ def main():
                     "call_path": s.get("call_path", ""),
                     "validation_hints": s.get("validation_hints", []),
                 })
-            elif s_type == "NTC":
+            elif s_type == "happyPath":
                 business_branches.append({
                     "condition": condition_text,
                     "description": description,
@@ -931,9 +931,9 @@ def main():
         "artifact_path": str(output_file),
         "test_cases": test_cases,
         "summary": {
-            "NTC": len([tc for tc in test_cases if tc["prefix"] == "NTC"]),
-            "VTC": len([tc for tc in test_cases if tc["prefix"] == "VTC"]),
-            "ATC": len([tc for tc in test_cases if tc["prefix"] == "ATC"]),
+            "happyPath": len([tc for tc in test_cases if tc["prefix"] == "happyPath"]),
+            "invalidInput": len([tc for tc in test_cases if tc["prefix"] == "invalidInput"]),
+            "errorPath": len([tc for tc in test_cases if tc["prefix"] == "errorPath"]),
             "total": len(test_cases),
         },
         "cross_check_warnings": cross_check_warnings,

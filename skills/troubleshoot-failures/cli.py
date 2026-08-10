@@ -125,7 +125,7 @@ DIAGNOSTIC_RULES = [
         "hint": (
             "앱 내부에서 비즈니스 에러 코드가 반환되었습니다. 다음을 확인하세요:\n"
             "1. setup SQL 데이터가 비즈니스 로직의 전제 조건(상태값, 유효기간 등)을 충족하는지\n"
-            "2. collect-test-scenarios 출력의 ATC/VTC 시나리오와 대조하세요\n"
+            "2. collect-test-scenarios 출력의 Error Path/Invalid Input 시나리오와 대조하세요\n"
             "3. collect-key-params 출력의 RED 파라미터 조건을 확인하세요"
         ),
     },

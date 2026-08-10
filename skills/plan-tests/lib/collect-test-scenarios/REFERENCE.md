@@ -1,6 +1,6 @@
 ---
 name: collect-test-scenarios
-description: 컨트롤러 메서드의 내부 분기문(if) 및 예외 던짐(throw), catch re-throw 등 제어 흐름을 추적하여 NTC/VTC/ATC 테스트 시나리오를 식별합니다.
+description: 컨트롤러 메서드의 내부 분기문(if) 및 예외 던짐(throw), catch re-throw 등 제어 흐름을 추적하여 Happy Path/Invalid Input/Error Path 테스트 시나리오를 식별합니다.
 ---
 
 # collect-test-scenarios
@@ -9,7 +9,7 @@ description: 컨트롤러 메서드의 내부 분기문(if) 및 예외 던짐(th
 
 ## 주요 기능
 
-- VTC/ATC 자동 분류 휴리스틱
+- Invalid Input/Error Path 자동 분류 휴리스틱
 - validation_hints (boundary, empty_check, state_value)
 - depth=2 Service 레이어 throw 추적
 - --auth-flow 인터셉터 분기 병합
@@ -23,9 +23,9 @@ description: 컨트롤러 메서드의 내부 분기문(if) 및 예외 던짐(th
 
 | 타입 | 설명 | 추출 방법 |
 |------|------|----------|
-| NTC | 정상 성공 케이스 | `ResponseEntity.ok()`, `setResult("success")` 패턴 |
-| VTC | 입력값 검증 실패 | throw 분기 중 isEmpty, length(), isNumber 등 검증 조건 |
-| ATC | 비즈니스 로직 예외 | throw 분기 중 VTC 외 나머지 + catch re-throw |
+| Happy Path | 정상 성공 케이스 | `ResponseEntity.ok()`, `setResult("success")` 패턴 |
+| Invalid Input | 입력값 검증 실패 | throw 분기 중 isEmpty, length(), isNumber 등 검증 조건 |
+| Error Path | 비즈니스 로직 예외 | throw 분기 중 Invalid Input 외 나머지 + catch re-throw |
 
 ## 사용법
 
@@ -61,16 +61,16 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/lib/collect-test-scenarios/scrip
   "method": "sampleIssue",
   "http_method": "PUT",
   "depth": 1,
-  "summary": { "total": 20, "ntc_count": 1, "vtc_count": 5, "atc_count": 14 },
+  "summary": { "total": 20, "ntc_count": 1, "case_count": 5, "atc_count": 14 },
   "scenarios": [
     {
-      "type": "NTC",
+      "type": "Happy Path",
       "description": "쿠폰 발행 성공",
       "expected_status": 200,
       "source": "setter_pattern"
     },
     {
-      "type": "VTC",
+      "type": "Invalid Input",
       "description": "ApiException (code=3002)",
       "expected_status": 200,
       "exception_type": "ApiException",
@@ -83,7 +83,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/lib/collect-test-scenarios/scrip
       ]
     },
     {
-      "type": "ATC",
+      "type": "Error Path",
       "description": "catch(Exception) → DbException (code=5002)",
       "expected_status": 500,
       "exception_type": "DbException",
@@ -104,7 +104,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/lib/collect-test-scenarios/scrip
 | `catch_rethrow` | catch 블록 안의 re-throw (유저 원본 로직) |
 | `service:ClassName.method` | depth=2에서 추적된 Service 레이어 분기 |
 | `interceptor` | --auth-flow로 병합된 인터셉터 분기 |
-| `setter_pattern` / `ResponseEntity` / `fallback` | NTC 추출 출처 |
+| `setter_pattern` / `ResponseEntity` / `fallback` | Happy Path 추출 출처 |
 
 ### validation_hints 타입
 
@@ -124,4 +124,4 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/lib/collect-test-scenarios/scrip
 
 - `@ControllerAdvice` 전역 ExceptionHandler의 HTTP 상태 매핑은 미추적
 - depth=2는 `@Autowired` 필드의 직접 메서드 호출만 추적
-- VTC/ATC 분류는 조건문 텍스트 기반 휴리스틱
+- Invalid Input/Error Path 분류는 조건문 텍스트 기반 휴리스틱

@@ -32,7 +32,7 @@ bbtg/
     ├── inspect-stack/         # 프로젝트 기술 스택 탐지
     ├── dependency-map/          # Controller 의존성 트리 분석
     ├── plan-tests/       # 필수 테스트 케이스 산출물 생성
-    ├── mutate-red-params/ # RED 파라미터 기반 VTC 변조 테스트 생성
+    ├── mutate-red-params/ # RED 파라미터 기반 Invalid Input 변조 테스트 생성
     ├── inspect-auth/        # 인증 흐름 분석
     ├── find-external-calls/    # 외부 연동 탐지
     ├── derive-test-data/        # DB 테이블/컬럼 분석 + 픽스처 SQL 생성
@@ -161,8 +161,8 @@ docker/
 |------|------|
 | `inspect-stack` | 프로젝트 빌드 파일(pom.xml, build.gradle)과 설정 파일을 분석하여 기술 스택 탐지 |
 | `dependency-map` | Controller → Service → Mapper → SQL → DB 테이블 의존성 트리를 정적 분석하여 마크다운 산출물 생성 |
-| `plan-tests` | RED 파라미터의 분기 조건에서 필수 NTC/VTC/ATC 테스트 케이스를 자동 도출 |
-| `mutate-red-params` | RED 파라미터에 변조 룰(NULL, EMPTY, SPECIAL_CHAR 등)을 적용하여 VTC 테스트 계획 + Java 코드 스니펫 생성 |
+| `plan-tests` | RED 파라미터의 분기 조건에서 필수 Happy Path/Invalid Input/Error Path 테스트 케이스를 자동 도출 |
+| `mutate-red-params` | RED 파라미터에 변조 룰(NULL, EMPTY, SPECIAL_CHAR 등)을 적용하여 Invalid Input 테스트 계획 + Java 코드 스니펫 생성 |
 | `inspect-auth` | 인터셉터/필터 체인을 분석하여 인증 통과에 필요한 헤더, throw 분기, DB 의존성 추출 |
 | `find-external-calls` | Controller DI 체인을 재귀 탐색하여 non-DI 외부 연동(new, static, HTTP) 수집 + WireMock 전략 판단 |
 | `derive-test-data` | JPA Entity/MyBatis Mapper를 분석하여 테스트용 DB 셋업/티어다운 SQL 자동 생성 |
@@ -207,7 +207,7 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 │       ├── dev-stack/{ProjectName}.md       #   기술 스택 분석 결과
 │       ├── dependency-map/{Controller}_{method}.md  #   의존성 트리
 │       ├── test-plan/{Class}_{Method}.md    #   테스트 플랜
-│       └── vtc-plan/{Class}_{Method}.md     #   VTC 변조 테스트 플랜
+│       └── invalid-input-plan/{Class}_{Method}.md     #   Invalid Input 변조 테스트 플랜
 ├── docker/
 │   ├── Dockerfile                           # 서비스 빌드
 │   ├── docker-compose.yml                   # 테스트 환경 (app + DB + WireMock)
@@ -254,7 +254,7 @@ python3 tests/run_tests.py --skill inspect-stack
 |------|----------|
 | inspect-stack | JSON 출력에서 framework, build_system, java_version, ORM, RDBMS 검증 |
 | dependency-map | Markdown 출력에서 DI 서비스, 테이블, 인터셉터 존재 검증 |
-| plan-tests | JSON 출력에서 테스트 케이스 수, 접두사(NTC/VTC/ATC) 검증 |
+| plan-tests | JSON 출력에서 테스트 케이스 수, 접두사(Happy Path/Invalid Input/Error Path) 검증 |
 | find-external-calls | JSON 출력에서 외부 연동 타입/패턴, DI 외부 서비스 검증 |
 | inspect-auth | JSON 출력에서 필수 헤더, 인터셉터 수, throw 분기, state checks 검증 |
 | prepare-test-env | JSON 출력에서 서버 타입, DB, 빌드 시스템 검증 |

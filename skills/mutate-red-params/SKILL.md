@@ -2,7 +2,7 @@
 name: mutate-red-params
 description: >
   collect-key-params의 RED 파라미터에 대해 변조 룰(NULL, EMPTY, WHITE_SPACE, SPECIAL_CHAR 등)을
-  적용하여 VTC 테스트 계획과 Java 코드 스니펫을 자동 생성합니다.
+  적용하여 Invalid Input 테스트 계획과 Java 코드 스니펫을 자동 생성합니다.
   API 레벨 변조 패턴(빈 body, 오버플로우, XSS, 비정상 헤더, 구조 변조, 잘못된 HTTP 메서드)도 생성합니다.
 license: Apache-2.0
 metadata:
@@ -11,9 +11,9 @@ metadata:
   compatibility: "Java, Spring Boot, RestAssured, JUnit 5"
 ---
 
-# Generate VTC from RED Parameters
+# Generate Invalid Input from RED Parameters
 
-RED로 분류된 API 파라미터에 대해 체계적인 VTC(Validation Test Case) 변조 테스트를 생성합니다.
+RED로 분류된 API 파라미터에 대해 체계적인 Invalid Input(Validation Test Case) 변조 테스트를 생성합니다.
 
 ## 변조 룰
 
@@ -92,7 +92,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/mutate-red-params/cli.py \
 | `--api-path` | ❌ | API 경로 (API 레벨 변조 생성) |
 | `--http-method` | ❌ | HTTP 메서드 (기본: POST) |
 | `--content-type` | ❌ | URLENC \| JSON \| MULTIPART (기본: URLENC) |
-| `--output` | ❌ | artifact 출력 디렉토리 (기본: .bbtg/artifacts/vtc-plan) |
+| `--output` | ❌ | artifact 출력 디렉토리 (기본: .bbtg/artifacts/invalid-input-plan) |
 
 ## Output
 
@@ -102,9 +102,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/mutate-red-params/cli.py \
 {
   "class": "MyService",
   "method": "myMethod",
-  "vtc_cases": [
+  "case_cases": [
     {
-      "id": "VTC_phone_NULL",
+      "id": "invalidInput_phone_NULL",
       "param": "phone",
       "mutation": "NULL",
       "mutated_value": null,
@@ -112,20 +112,20 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/mutate-red-params/cli.py \
       "java_snippet": "..."
     }
   ],
-  "api_level_vtcs": [...],
+  "api_level_cases": [...],
   "summary": {
-    "param_vtcs": 14,
-    "api_level_vtcs": 6,
+    "param_cases": 14,
+    "api_level_cases": 6,
     "total": 20,
     "by_mutation": {"NULL": 5, "EMPTY": 5, "WHITE_SPACE": 2, "SPECIAL_CHAR": 2}
   },
-  "artifact_path": ".bbtg/artifacts/vtc-plan/MyService_myMethod.md"
+  "artifact_path": ".bbtg/artifacts/invalid-input-plan/MyService_myMethod.md"
 }
 ```
 
 ### Markdown Artifact
 
-`.bbtg/artifacts/vtc-plan/{ClassName}_{MethodName}.md`에 저장:
+`.bbtg/artifacts/invalid-input-plan/{ClassName}_{MethodName}.md`에 저장:
 - RED 파라미터 변조 테이블
 - API 레벨 변조 테이블
 - Java 코드 스니펫 (복사하여 기존 BlackBoxTest에 붙여넣기 가능)
@@ -133,9 +133,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/mutate-red-params/cli.py \
 ## 연계 스킬
 
 ```
-collect-key-params → [이 스킬] → test code에 VTC 추가
+collect-key-params → [이 스킬] → test code에 Invalid Input 추가
 ```
 
 - **입력**: `collect-key-params` 출력 (RED 파라미터 + reasons)
-- **출력**: VTC 테스트 계획 + Java 코드 스니펫
+- **출력**: Invalid Input 테스트 계획 + Java 코드 스니펫
 - **활용**: 생성된 코드를 기존 `*BlackBoxTest.java`에 추가

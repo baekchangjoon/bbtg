@@ -72,7 +72,7 @@ project = CMIGTF AND status = "할 일" AND labels = "api-test" AND labels = "au
   "tickets": [
     {
       "key": "CMIGTF-2015",
-      "summary": "[자동화테스트][your-api-project] VTC_sellComplete_cpnIdEmpty...",
+      "summary": "[자동화테스트][your-api-project] invalidInput_sellComplete_cpnIdEmpty...",
       "repo": "your-org/your-api-project",
       "run_id": "24874109760",
       "pr_number": "36",
@@ -83,7 +83,7 @@ project = CMIGTF AND status = "할 일" AND labels = "api-test" AND labels = "au
         "failures": [
           {
             "class": "CouponEnablerAPICallControllerBlackBoxTest",
-            "test": "VTC_sellComplete_cpnIdEmpty",
+            "test": "invalidInput_sellComplete_cpnIdEmpty",
             "message": "Expected status code <500> but was <200>.",
             "expected": "500",
             "actual": "200"

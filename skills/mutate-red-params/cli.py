@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-mutate-red-params: RED 파라미터에 대한 VTC 변조 테스트 계획 + Java 코드 스니펫 자동 생성.
+mutate-red-params: RED 파라미터에 대한 Invalid Input 변조 테스트 계획 + Java 코드 스니펫 자동 생성.
 
 Usage:
   # collect-key-params JSON 직접 사용
@@ -40,7 +40,7 @@ from param_mutations import (
     parse_ddl_column_lengths,
 )
 from snippet_builder import (
-    generate_param_vtc_snippet,
+    generate_param_case_snippet,
     generate_api_level_snippets,
     _simplify_param_name,
 )
@@ -171,10 +171,10 @@ def extract_error_code(param: dict) -> str:
 
 
 def generate_markdown(class_name: str, method_name: str,
-                       param_vtcs: list, api_vtcs: list, summary: dict) -> str:
+                       param_cases: list, api_cases: list, summary: dict) -> str:
     """Markdown artifact 생성."""
     lines = [
-        f"# {class_name}.{method_name} VTC Mutation Test Plan",
+        f"# {class_name}.{method_name} Invalid Input Mutation Test Plan",
         "",
         f"> Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         "> Source: mutate-red-params",
@@ -185,14 +185,14 @@ def generate_markdown(class_name: str, method_name: str,
         "|---|-------|----------|---------------|----------------|--------|",
     ]
 
-    for i, vtc in enumerate(param_vtcs, 1):
-        val = vtc.get("mutated_value")
+    for i, case in enumerate(param_cases, 1):
+        val = case.get("mutated_value")
         val_str = "(omitted)" if val is None else f'`"{val}"`' if len(str(val)) < 30 else f'`"{str(val)[:27]}..."`'
         lines.append(
-            f"| {i} | {vtc['param']} | {vtc['mutation']} | {val_str} | {vtc['expected_error']} | {vtc['reason']} |"
+            f"| {i} | {case['param']} | {case['mutation']} | {val_str} | {case['expected_error']} | {case['reason']} |"
         )
 
-    if api_vtcs:
+    if api_cases:
         lines.extend([
             "",
             "## API-Level Tampering Tests",
@@ -200,27 +200,27 @@ def generate_markdown(class_name: str, method_name: str,
             "| # | Pattern | Description | Expected |",
             "|---|---------|-------------|----------|",
         ])
-        for i, vtc in enumerate(api_vtcs, 1):
-            lines.append(f"| {i} | {vtc['mutation']} | {vtc['description']} | {vtc['expected']} |")
+        for i, case in enumerate(api_cases, 1):
+            lines.append(f"| {i} | {case['mutation']} | {case['description']} | {case['expected']} |")
 
     lines.extend([
         "",
         "## Java Code Snippets",
         "",
     ])
-    for vtc in param_vtcs:
-        lines.extend([f"### {vtc['id']}", "", "```java", vtc.get("java_snippet", "// TODO"), "```", ""])
+    for case in param_cases:
+        lines.extend([f"### {case['id']}", "", "```java", case.get("java_snippet", "// TODO"), "```", ""])
 
-    if api_vtcs:
-        for vtc in api_vtcs:
-            snippet = vtc.get("java_snippet", "// TODO")
-            lines.extend([f"### {vtc['id']}", "", "```java", snippet, "```", ""])
+    if api_cases:
+        for case in api_cases:
+            snippet = case.get("java_snippet", "// TODO")
+            lines.extend([f"### {case['id']}", "", "```java", snippet, "```", ""])
 
     lines.extend([
         "## Summary",
         "",
-        f"- Parameter VTCs: {summary['param_vtcs']}",
-        f"- API-level VTCs: {summary['api_level_vtcs']}",
+        f"- Parameter cases: {summary['param_cases']}",
+        f"- API-level cases: {summary['api_level_cases']}",
         f"- Total: {summary['total']}",
     ])
     if summary.get("by_mutation"):
@@ -230,7 +230,7 @@ def generate_markdown(class_name: str, method_name: str,
 
 
 def main():
-    ap = argparse.ArgumentParser(description="RED 파라미터 VTC 변조 테스트 생성")
+    ap = argparse.ArgumentParser(description="RED 파라미터 Invalid Input 변조 테스트 생성")
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--params-json", help="collect-key-params JSON 파일 경로")
     group.add_argument("--file", help="Service Java 파일 경로 (collect-key-params 내부 실행)")
@@ -242,7 +242,7 @@ def main():
     ap.add_argument("--content-type", default=None, choices=["URLENC", "JSON", "MULTIPART"],
                      help="Content-Type (기본: 소스에서 자동 감지 — @RequestBody→JSON, "
                           "@RequestParam/getParameter→URLENC. 감지 실패 시 URLENC)")
-    ap.add_argument("--output", default=".bbtg/artifacts/vtc-plan",
+    ap.add_argument("--output", default=".bbtg/artifacts/invalid-input-plan",
                      help="Markdown artifact 출력 디렉토리")
     args = ap.parse_args()
 
@@ -298,9 +298,9 @@ def main():
             "method": method_name,
             "content_type": content_type,
             "content_type_source": content_type_source,
-            "vtc_cases": [],
-            "api_level_vtcs": [],
-            "summary": {"param_vtcs": 0, "api_level_vtcs": 0, "total": 0},
+            "case_cases": [],
+            "api_level_cases": [],
+            "summary": {"param_cases": 0, "api_level_cases": 0, "total": 0},
         }
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
@@ -314,7 +314,7 @@ def main():
     all_param_names = [_simplify_param_name(p.get("accessor", p.get("name", ""))) for p in red_params]
 
     # 4. 각 RED 파라미터에 대해 변조 결정 + 코드 생성
-    vtc_cases = []
+    case_cases = []
     order_counter = 10
     by_mutation = {}
 
@@ -324,9 +324,9 @@ def main():
         error_code = extract_error_code(param)
 
         for mut in mutations:
-            vtc_id = f"VTC_{param_name}_{mut['mutation']}"
-            vtc_case = {
-                "id": vtc_id,
+            case_id = f"invalidInput_{param_name}_{mut['mutation']}"
+            case_case = {
+                "id": case_id,
                 "param": param_name,
                 "accessor": param.get("accessor", ""),
                 "mutation": mut["mutation"],
@@ -335,16 +335,16 @@ def main():
                 "expected_error": error_code,
                 "source_reasons": [r["type"] for r in param.get("reasons", [])],
             }
-            vtc_case["java_snippet"] = generate_param_vtc_snippet(
-                vtc_case, all_param_names, content_type, order_counter,
+            case_case["java_snippet"] = generate_param_case_snippet(
+                case_case, all_param_names, content_type, order_counter,
                 param_types=param_types,
             )
-            vtc_cases.append(vtc_case)
+            case_cases.append(case_case)
             by_mutation[mut["mutation"]] = by_mutation.get(mut["mutation"], 0) + 1
             order_counter += 1
 
     # 5. API 레벨 변조 (옵션)
-    api_vtcs = []
+    api_cases = []
     if args.api_path:
         api_mutations = generate_api_level_mutations(
             args.api_path, args.http_method, content_type,
@@ -356,13 +356,13 @@ def main():
         )
         for mut, snippet in zip(api_mutations, api_snippets):
             mut["java_snippet"] = snippet["java_snippet"]
-        api_vtcs = api_mutations
+        api_cases = api_mutations
 
     # 6. 요약
     summary = {
-        "param_vtcs": len(vtc_cases),
-        "api_level_vtcs": len(api_vtcs),
-        "total": len(vtc_cases) + len(api_vtcs),
+        "param_cases": len(case_cases),
+        "api_level_cases": len(api_cases),
+        "total": len(case_cases) + len(api_cases),
         "by_mutation": by_mutation,
     }
 
@@ -370,7 +370,7 @@ def main():
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
     artifact_path = output_dir / f"{class_name}_{method_name}.md"
-    md_content = generate_markdown(class_name, method_name, vtc_cases, api_vtcs, summary)
+    md_content = generate_markdown(class_name, method_name, case_cases, api_cases, summary)
     artifact_path.write_text(md_content, encoding='utf-8')
 
     # 8. JSON 출력
@@ -379,8 +379,8 @@ def main():
         "method": method_name,
         "content_type": content_type,
         "content_type_source": content_type_source,
-        "vtc_cases": vtc_cases,
-        "api_level_vtcs": api_vtcs,
+        "case_cases": case_cases,
+        "api_level_cases": api_cases,
         "summary": summary,
         "artifact_path": str(artifact_path),
     }

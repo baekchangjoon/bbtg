@@ -61,7 +61,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/lib/collect-key-params/cli.py --
         {"type": "EQUALITY_CHECK", "location": "handleProdMainApimForMvno", "depth": 1, "detail": "encnDTO.getMrktId().equals(entrInfo.getMrktId())"}
       ],
       "depth_used": [1],
-      "test_suggestion": "에러 트리거: nucm.err.004, nucm.err.551 | 빈값/null → VTC 에러 케이스 | equals 비교 → 일치/불일치 케이스",
+      "test_suggestion": "에러 트리거: nucm.err.004, nucm.err.551 | 빈값/null → Invalid Input 에러 케이스 | equals 비교 → 일치/불일치 케이스",
       "also_used_in_deep_path": true,
       "java_type": "String",
       "ddl_max_length": 20,
@@ -76,7 +76,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/lib/collect-key-params/cli.py --
 }
 ```
 
-### 파라미터 메타데이터 필드 (VTC rule 지원)
+### 파라미터 메타데이터 필드 (Invalid Input rule 지원)
 
 | 필드 | 타입 | 설명 |
 |------|------|------|
@@ -84,7 +84,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/lib/collect-key-params/cli.py --
 | `ddl_max_length` | `int \| null` | DDL의 VARCHAR(N)/CHAR(N) 길이. `.bbtg/references/*.sql`, `docker/init-db/*.sql`, `db/*.sql`에서 탐색. 매칭 불가 시 null |
 | `has_format_constraint` | `bool` | 코드에서 날짜 파싱(SimpleDateFormat, LocalDate.parse) 또는 숫자 파싱(Integer.parseInt 등)이 감지되었는지 여부 |
 
-이 메타데이터는 `mutate-red-params` 스킬에서 VTC 표준 rule의 조건부 적용 판단에 사용된다.
+이 메타데이터는 `mutate-red-params` 스킬에서 Invalid Input 표준 rule의 조건부 적용 판단에 사용된다.
 ```
 
 ## 출력 구분

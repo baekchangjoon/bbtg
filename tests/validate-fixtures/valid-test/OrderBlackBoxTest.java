@@ -42,7 +42,7 @@ class OrderBlackBoxTest {
     }
 
     @Test
-    void NTC_createOrder_success(TestInfo info) throws Exception {
+    void happyPath_createOrder_success(TestInfo info) throws Exception {
         String id = testId(info);
         Map<String, String> params = Map.of("ORDER_ID", "ORD" + id, "PHONE", "010" + id.substring(0, 8));
 
