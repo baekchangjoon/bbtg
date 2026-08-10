@@ -120,15 +120,26 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py \
 ============================================================
   Coverage Analysis
 ============================================================
-  Class Coverage (threshold: 70%)
+  산출 범위: 메서드 필터 적용 (엔드포인트가 호출하는 메서드만 합산)
+  판정 지표: INSTRUCTION (threshold: 70%) — BRANCH는 참고 병기
   ──────────────────────────────────────────────────────
-  SampleListController         997/1540  64.7%  ❌ FAIL
-  OpenApiService                  12/12   100.0%  ✅ PASS  (methods: getCampaignList)
-  PartnerService                  12/12   100.0%  ✅ PASS  (methods: getPartnerSeq)
+  SampleListController        997/1540  64.7%       12/40  30.0%  ❌ FAIL
+  OpenApiService                 12/12 100.0%    분기 없음      -  ✅ PASS
+      ↳ 대상 메서드: getCampaignList
+
+  📋 보고용 요약 (metric type 명시 — 이 문장을 그대로 옮겨 적을 것)
+  ──────────────────────────────────────────────────────
+   • SampleListController 클래스 전체: INSTRUCTION 997/1540 (64.7%) | BRANCH 12/40 (30.0%) | LINE ... | METHOD ...
 
   Overall: 2/3 PASS, 1/3 FAIL
 ============================================================
 ```
+
+**보고 규칙 (필수)**:
+- 수치를 옮겨 적을 때는 **metric type을 반드시 명시**한다 (`create() INSTRUCTION 81.9%`).
+  라벨 없이 "메서드 81.9%"라고만 적어 실제 METHOD 카운터(42.9%)와 혼동된 오보가 있었다.
+- **클래스 BRANCH를 빠뜨리지 않는다.** `0/6`은 "분기 없음"이 아니라 "분기 6개 중 0개 실행"이다.
+- 위 `📋 보고용 요약` 줄을 그대로 복사하면 두 규칙이 자동으로 지켜진다.
 
 ### Phase 3: 커버리지 부족 시 테스트 보강
 
@@ -145,6 +156,19 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py \
    - 예외 처리 분기 (catch, throw)
    - 조건문 분기 (if/else, switch)
    - 유효성 검증 분기
+2-B. **미커버 3분류 (생략 금지)**: `--uncovered` 출력의 `🧭 미커버 분류 슬롯`을 채운다.
+   각 미커버 지점을 **`OUT_OF_SCOPE`(범위 밖) / `UNREACHABLE`(도달 불가) /
+   `MISSING_TEST`(도달 가능하나 미작성)** 중 하나로 분류하고 근거를 적는다.
+   `MISSING_TEST`가 보강 대상이다.
+   ```bash
+   # 채운 분류 파일을 기계 검증 (미분류·근거누락·전부 UNREACHABLE 이면 exit 1)
+   python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py \
+     --classes "ControllerName,ServiceName1" \
+     --classification .bbtg/artifacts/coverage/uncovered.txt
+   ```
+   ⚠️ **"블랙박스로 도달 불가"를 기본값으로 쓰지 않는다.** 실측: 도달 가능한 `decrypt` catch를
+   도달 불가로 오분류해 보강을 생략했는데, 그 7 instruction만 채우면 68.8% FAIL → 71.8% PASS로
+   판정이 뒤집혔다.
 3. **시나리오 매핑**: 미커버 분기를 `plan-tests` 산출물(`.bbtg/artifacts/test-plan/{ClassName}_{MethodName}.md`)의 Invalid Input/Error Path 시나리오와 매핑
 4. **테스트 추가**: `generate-tests` 스킬의 규칙에 따라 테스트 메서드 추가
    - 네이밍: `invalidInput_` 또는 `errorPath_` 접두사 사용

@@ -159,6 +159,507 @@ with tempfile.TemporaryDirectory() as d:
     check("파일 없음도 3-튜플", (len(missing), missing[0], missing[2]), (3, False, []))
 
 
+# ===========================================================================
+# R2 감사 재현 케이스 (B1/B2/B4/B7/B8)
+#
+# 아래 Java 스니펫은 **실제 4개 프로젝트 산출물에서 그대로 가져온** 코드다.
+# 나쁜 코드(탐지되어야 함)와 정상 코드(탐지되면 안 됨)를 짝으로 고정한다.
+# ===========================================================================
+
+def _violations(src: str, tag: str) -> list:
+    v, _ = ctc.analyze_test_quality(src)
+    return [x for x in v if x.startswith(f"[{tag}]")]
+
+
+def _warnings(src: str, tag: str) -> list:
+    _, w = ctc.analyze_test_quality(src)
+    return [x for x in w if x.startswith(f"[warn][{tag}]")]
+
+
+# ---------------------------------------------------------------------------
+# B2 — 실패 경로의 "행 미생성" 단언이 요청에 담긴 값을 키로 쓰는가
+# ---------------------------------------------------------------------------
+
+# 나쁜 코드 (graph-rag order-service, 실측): 요청 본문에 userId 를 null 로 보내놓고
+# 행 미생성은 픽스처 키 `id` 로 센다 → 그 키의 행은 애초에 만들어질 수 없어 항상 참.
+B2_BAD = """
+class CreateOrderBlackBoxTest {
+    private String testId(TestInfo info) {
+        return String.format("T%09d",
+            Math.abs(info.getTestMethod().get().getName().hashCode()) % 1_000_000_000);
+    }
+
+    @Test
+    void invalidInput_userId_NULL(TestInfo info) throws Exception {
+        String id = testId(info);
+        given().log().all()
+            .baseUri(BASE_URL)
+            .contentType(ContentType.JSON)
+            .body("{\\"userId\\":null,\\"amount\\":100,\\"type\\":\\"NORMAL\\"}")
+        .when()
+            .post("/api/orders")
+        .then().log().all()
+            .statusCode(400);
+
+        verifyNoOrdersCreated(id);
+    }
+
+    private void verifyNoOrdersCreated(String userId) throws Exception {
+        try (Connection conn = getDbConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                 "SELECT COUNT(*) FROM orders WHERE user_id = ?")) {
+            ps.setString(1, userId);
+            ResultSet rs = ps.executeQuery();
+            assertTrue(rs.next());
+            assertEquals(0, rs.getInt(1));
+        }
+    }
+}
+"""
+
+# 정상 코드 (같은 파일의 다른 케이스): 요청 본문에 실제로 id 를 실어 보내고 그 키로 센다.
+B2_GOOD_IN_BODY = """
+class CreateOrderBlackBoxTest {
+    private String testId(TestInfo info) { return "T" + info.hashCode(); }
+
+    @Test
+    void invalidInput_amount_NULL(TestInfo info) throws Exception {
+        String id = testId(info);
+        given().baseUri(BASE_URL)
+            .contentType(ContentType.JSON)
+            .body(String.format("{\\"userId\\":\\"%s\\",\\"amount\\":null,\\"type\\":\\"NORMAL\\"}", id))
+        .when()
+            .post("/api/orders")
+        .then()
+            .statusCode(400);
+
+        verifyNoOrdersCreated(id);
+    }
+
+    private void verifyNoOrdersCreated(String userId) throws Exception {
+        try (Connection conn = getDbConnection();
+             PreparedStatement ps = conn.prepareStatement(
+                 "SELECT COUNT(*) FROM orders WHERE user_id = ?")) {
+            ps.setString(1, userId);
+            ResultSet rs = ps.executeQuery();
+            assertTrue(rs.next());
+            assertEquals(0, rs.getInt(1));
+        }
+    }
+}
+"""
+
+# 정상 코드 (petclinic 실측): 요청 체인을 **다른 파일의 지원 클래스** 헬퍼(authenticated())가
+# 시작한다. 체인 시작 이름만 보고 판단하면 `.body(...)`를 통째로 놓쳐 오탐이 난다.
+B2_GOOD_INHERITED_CHAIN = """
+class ApiOwnersCreateBlackBoxIT extends ApiBlackBoxTestSupport {
+    @Test
+    void invalidInput_api_badHeader(TestInfo info) throws Exception {
+        Fixture f = setUpFixture(info);
+        try {
+            authenticated().contentType("application/x-www-form-urlencoded")
+                .body("lastName=" + f.lastName + "&firstName=Bbtg")
+                .when()
+                .post(OWNERS_PATH)
+                .then()
+                .statusCode(415)
+                .body("status", equalTo(415));
+
+            assertEquals(0, countOwnersByLastName(f.lastName), "a rejected request must not create a row");
+        }
+        finally {
+            tearDownFixture(f);
+        }
+    }
+}
+"""
+
+# 정상 코드 (petclinic 실측): 요청 본문이 지역변수를 거쳐 조립되고, 요청 자체는 헬퍼가 보낸다.
+B2_GOOD_LOCAL_VAR = """
+class ApiOwnersCreateBlackBoxIT {
+    @Test
+    void errorPath_code400(TestInfo info) throws Exception {
+        Fixture f = setUpFixture(info);
+        try {
+            String malformed = "{\\"firstName\\":\\"Bbtg\\",\\"lastName\\":\\"" + f.lastName + "\\"";
+            postJsonExpectingError(malformed, 400, ERR_BAD_REQUEST);
+
+            assertEquals(0, countOwnersByLastName(f.lastName), "a rejected request must not create a row");
+        }
+        finally {
+            tearDownFixture(f);
+        }
+    }
+
+    private void postJsonExpectingError(String body, int status, String error) {
+        authenticated().body(body)
+            .when()
+            .post(OWNERS_PATH)
+            .then()
+            .statusCode(status)
+            .body("status", equalTo(status))
+            .body("error", equalTo(error));
+    }
+}
+"""
+
+# 정상 코드 (petclinic 실측): 성공 경로에서 setup 이 심은 행이 **갱신되어 사라졌음**을 세는
+# count=0 단언. 요청에 그 키가 없어도 공허하지 않다 → 위반이 아니라 경고여야 한다.
+B2_SEEDED_ROW_COUNT_ZERO = """
+class ApiOwnersCreateBlackBoxIT {
+    @Test
+    void happyPath_createOwner_explicitIdUpdatesExistingRow(TestInfo info) throws Exception {
+        Fixture f = setUpFixture(info);
+        authenticated()
+            .body(ownerJson(f.sentinelId, "Overwritten", f.lastName, "2 Replaced Rd", "Newtown", "0102030405"))
+            .when()
+            .post(OWNERS_PATH)
+            .then()
+            .statusCode(201)
+            .body("id", equalTo(f.sentinelId));
+
+        assertEquals(0, countOwnersByLastName(f.sentinelLastName), "the row must have been updated, not duplicated");
+    }
+}
+"""
+
+check("B2 나쁜 코드 탐지 (요청에 없는 키로 행 미생성 단언)",
+      len(_violations(B2_BAD, "B2")), 1)
+check("B2 나쁜 코드 메시지에 메서드명·키 포함",
+      "invalidInput_userId_NULL" in _violations(B2_BAD, "B2")[0]
+      and "`id`" in _violations(B2_BAD, "B2")[0], True)
+check("B2 정상 코드 오탐 없음 (요청 본문에 키가 실림)",
+      _violations(B2_GOOD_IN_BODY, "B2"), [])
+check("B2 정상 코드 오탐 없음 (상속 지원클래스가 요청 체인을 시작)",
+      _violations(B2_GOOD_INHERITED_CHAIN, "B2"), [])
+check("B2 정상 코드 오탐 없음 (요청 본문이 지역변수를 거쳐 조립)",
+      _violations(B2_GOOD_LOCAL_VAR, "B2"), [])
+check("B2 성공 경로의 시드행 count=0 은 위반이 아니라 경고",
+      (_violations(B2_SEEDED_ROW_COUNT_ZERO, "B2"),
+       len(_warnings(B2_SEEDED_ROW_COUNT_ZERO, "B2")) >= 1),
+      ([], True))
+
+# ---------------------------------------------------------------------------
+# B1 — 음성(이벤트 미발행) 단언에 관측 장치 생존 센티널이 있는가
+# ---------------------------------------------------------------------------
+
+# 나쁜 코드 (tainted-spring-diary 실측): Kafka bootstrap 포트를 엉뚱하게 바꿔 컨슈머를
+# 죽여도 이 단언은 전부 GREEN 이었다.
+B1_BAD = """
+class InternalDiariesBlackBoxTest {
+    private static void assertNoEventForUser(KafkaConsumer<String, String> consumer, String userId) {
+        String needle = "\\"userId\\":\\"" + userId + "\\"";
+        List<String> unexpected = new ArrayList<>();
+        long deadline = System.currentTimeMillis() + NO_EVENT_WINDOW_MS;
+        while (System.currentTimeMillis() < deadline) {
+            ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(300));
+            Iterator<ConsumerRecord<String, String>> it = records.iterator();
+            while (it.hasNext()) {
+                String value = it.next().value();
+                if (value != null && value.contains(needle)) {
+                    unexpected.add(value);
+                }
+            }
+        }
+        assertTrue(unexpected.isEmpty(), "실패 경로인데 diary.created 이벤트가 발행되었다: " + unexpected);
+    }
+}
+"""
+
+# 정상 코드: 관측 창 종료 후 알려진 센티널을 직접 발행·수신해 컨슈머 생존을 증명한다.
+B1_GOOD = """
+class InternalDiariesBlackBoxTest {
+    private static void assertNoEventForUser(KafkaConsumer<String, String> consumer, String userId) {
+        String needle = "\\"userId\\":\\"" + userId + "\\"";
+        List<String> unexpected = new ArrayList<>();
+        long deadline = System.currentTimeMillis() + NO_EVENT_WINDOW_MS;
+        while (System.currentTimeMillis() < deadline) {
+            ConsumerRecords<String, String> records = consumer.poll(Duration.ofMillis(300));
+            for (ConsumerRecord<String, String> rec : records) {
+                if (rec.value() != null && rec.value().contains(needle)) {
+                    unexpected.add(rec.value());
+                }
+            }
+        }
+        assertTrue(unexpected.isEmpty(), "실패 경로인데 diary.created 이벤트가 발행되었다: " + unexpected);
+        assertObserverAlive(consumer, userId);
+    }
+
+    /** 관측 창이 끝난 뒤 센티널을 직접 발행하고 수신한다 — 못 받으면 컨슈머가 죽은 것이다. */
+    private static void assertObserverAlive(KafkaConsumer<String, String> consumer, String userId) {
+        String sentinelKey = "bbtg-sentinel-" + userId;
+        try (KafkaProducer<String, String> producer = new KafkaProducer<>(producerProps())) {
+            producer.send(new ProducerRecord<>(TOPIC, sentinelKey, "{}"));
+            producer.flush();
+        }
+        long deadline = System.currentTimeMillis() + EVENT_WAIT_MS;
+        while (System.currentTimeMillis() < deadline) {
+            for (ConsumerRecord<String, String> rec : consumer.poll(Duration.ofMillis(300))) {
+                if (sentinelKey.equals(rec.key())) {
+                    return;
+                }
+            }
+        }
+        fail("센티널을 수신하지 못했다 — '이벤트가 없다'가 아니라 '관측 장치가 죽었다'이다");
+    }
+}
+"""
+
+# 이벤트를 다루지 않는 평범한 테스트는 B1 대상이 아니다
+B1_NOT_APPLICABLE = """
+class OwnerApiBlackBoxIT {
+    @Test
+    void listOwners() {
+        given().when().get("/api/owners").then().statusCode(200).body("size()", equalTo(2));
+    }
+}
+"""
+
+check("B1 나쁜 코드 탐지 (센티널 없는 이벤트 미발행 단언)",
+      len(_violations(B1_BAD, "B1")), 1)
+check("B1 나쁜 코드 메시지에 대상 단언 메서드명 포함",
+      "assertNoEventForUser" in _violations(B1_BAD, "B1")[0], True)
+check("B1 정상 코드 오탐 없음 (센티널 발행·수신 있음)",
+      _violations(B1_GOOD, "B1"), [])
+check("B1 이벤트 미사용 테스트는 대상 아님",
+      _violations(B1_NOT_APPLICABLE, "B1"), [])
+
+# ---------------------------------------------------------------------------
+# B4 — 같은 엔드포인트·같은 상태코드 케이스가 둘 이상인데 본문 구분 단언이 없는가
+# ---------------------------------------------------------------------------
+
+# 나쁜 코드 (order-service 실측): 3개 409 케이스가 서로 다른 message 를 반환하는데 status 만 단언
+B4_BAD = """
+class CreateOrderBlackBoxTest {
+    @Test
+    void errorPath_backordered(TestInfo info) throws Exception {
+        given().baseUri(BASE_URL).contentType(ContentType.JSON).body(body(info))
+        .when().post("/api/orders")
+        .then().statusCode(409);
+    }
+
+    @Test
+    void errorPath_expressOnlyStockDepleted(TestInfo info) throws Exception {
+        given().baseUri(BASE_URL).contentType(ContentType.JSON).body(body(info))
+        .when().post("/api/orders")
+        .then().statusCode(409);
+    }
+
+    @Test
+    void errorPath_insufficientStock(TestInfo info) throws Exception {
+        given().baseUri(BASE_URL).contentType(ContentType.JSON).body(body(info))
+        .when().post("/api/orders")
+        .then().statusCode(409);
+    }
+}
+"""
+
+# 정상 코드: 같은 409 라도 분기별 message 를 단언해 어느 arm 을 탔는지 구분한다
+B4_GOOD_DISCRIMINATED = """
+class CreateOrderBlackBoxTest {
+    @Test
+    void errorPath_backordered(TestInfo info) throws Exception {
+        given().baseUri(BASE_URL).contentType(ContentType.JSON).body(body(info))
+        .when().post("/api/orders")
+        .then().statusCode(409).body("message", equalTo("backordered"));
+    }
+
+    @Test
+    void errorPath_insufficientStock(TestInfo info) throws Exception {
+        given().baseUri(BASE_URL).contentType(ContentType.JSON).body(body(info))
+        .when().post("/api/orders")
+        .then().statusCode(409).body("message", equalTo("insufficient stock"));
+    }
+}
+"""
+
+# 정상 코드 (petclinic 실측): 같은 404 라도 **엔드포인트가 다르면** 요청 자체가 케이스를
+# 구분하므로 본문 구분 단언을 강요하지 않는다.
+B4_GOOD_DIFFERENT_ENDPOINTS = """
+class OwnerApiBlackBoxIT {
+    @Test
+    void getMissingOwnerReturns404() {
+        authenticated().when().get("/api/owners/{id}", 99999).then().statusCode(404);
+    }
+
+    @Test
+    void updateMissingOwnerReturns404() {
+        authenticated().body(ownerJson())
+            .when()
+            .put("/api/owners/{id}", 99999)
+            .then()
+            .statusCode(404);
+    }
+}
+"""
+
+# 정상 코드 (diary 실측): 상태코드 단언이 헬퍼에 위임되어 리터럴이 아님 → 판단 보류
+B4_GOOD_DELEGATED = """
+class InternalDiariesBlackBoxTest {
+    @Test
+    void invalidInput_userId_EMPTY(TestInfo info) throws Exception {
+        assertRejectedWithoutSideEffect(info, ContentType.JSON, jsonBody("", "제목"), 400, "Bad Request");
+    }
+
+    @Test
+    void invalidInput_content_EMPTY(TestInfo info) throws Exception {
+        assertRejectedWithoutSideEffect(info, ContentType.JSON, jsonBody("u", ""), 400, "Bad Request");
+    }
+
+    private void assertRejectedWithoutSideEffect(TestInfo info, ContentType contentType,
+                                                 String requestBody, int expectedStatus,
+                                                 String expectedProblemTitle) throws Exception {
+        given().baseUri(BASE_URL).contentType(contentType).body(requestBody)
+            .when().post(API_PATH)
+            .then()
+            .statusCode(expectedStatus)
+            .body("status", equalTo(expectedStatus))
+            .body("title", equalTo(expectedProblemTitle));
+    }
+}
+"""
+
+check("B4 나쁜 코드 탐지 (같은 엔드포인트 409 3건, 본문 미단언)",
+      len(_violations(B4_BAD, "B4")), 1)
+check("B4 나쁜 코드 메시지에 3건 케이스 모두 포함",
+      all(n in _violations(B4_BAD, "B4")[0] for n in
+          ("errorPath_backordered", "errorPath_expressOnlyStockDepleted",
+           "errorPath_insufficientStock")), True)
+check("B4 정상 코드 오탐 없음 (분기별 message 단언)",
+      _violations(B4_GOOD_DISCRIMINATED, "B4"), [])
+check("B4 정상 코드 오탐 없음 (엔드포인트가 다르면 묶지 않음)",
+      _violations(B4_GOOD_DIFFERENT_ENDPOINTS, "B4"), [])
+check("B4 정상 코드 오탐 없음 (상태코드가 헬퍼 파라미터라 판단 보류)",
+      _violations(B4_GOOD_DELEGATED, "B4"), [])
+
+# ---------------------------------------------------------------------------
+# B8 — @BeforeAll 이 셋업 실패를 삼키고 더미값으로 진행하는가
+# ---------------------------------------------------------------------------
+
+# 나쁜 코드 (order-service 실측): 로그인 실패 시 dummy-token 으로 진행 → 403 폭탄으로 위장
+B8_BAD = """
+class CreateOrderBlackBoxTest {
+    private static String adminToken;
+
+    @BeforeAll
+    static void login() {
+        Response resp = given()
+                .baseUri(BASE_URL)
+                .contentType(ContentType.JSON)
+                .body("{\\"username\\":\\"admin\\",\\"password\\":\\"password\\"}")
+            .when()
+                .post("/api/auth/login");
+
+        if (resp.statusCode() == 200) {
+            adminToken = resp.jsonPath().getString("token");
+        } else {
+            adminToken = "dummy-token";
+        }
+    }
+}
+"""
+
+# 정상 코드: 셋업 실패를 그 자리에서 실패시킨다
+B8_GOOD_FAIL_FAST = """
+class CreateOrderBlackBoxTest {
+    private static String adminToken;
+
+    @BeforeAll
+    static void login() {
+        Response resp = given()
+                .baseUri(BASE_URL)
+                .contentType(ContentType.JSON)
+                .body("{\\"username\\":\\"admin\\",\\"password\\":\\"password\\"}")
+            .when()
+                .post("/api/auth/login");
+
+        assertEquals(200, resp.statusCode(), "셋업 로그인 실패 — 이후 테스트는 의미가 없다");
+        adminToken = resp.jsonPath().getString("token");
+    }
+}
+"""
+
+# 정상 코드 (valid 픽스처): HTTP 호출 없이 인프라만 초기화한다
+B8_GOOD_INFRA_ONLY = """
+class OrderBlackBoxTest {
+    @BeforeAll
+    static void setup() throws Exception {
+        dbConnection = DriverManager.getConnection(
+            System.getProperty("test.db.url", "jdbc:mysql://localhost:3306/orderdb"),
+            System.getProperty("test.db.user", "test"),
+            System.getProperty("test.db.password", "test")
+        );
+    }
+}
+"""
+
+# 오탐 반례: 주석/Javadoc 안에서 dummy-token 을 **설명만** 하는 경우 (D3 류 오탐 방지)
+B8_GOOD_COMMENT_ONLY = """
+class CreateOrderBlackBoxTest {
+    /**
+     * 과거 이 셋업은 로그인 실패 시 adminToken = "dummy-token" 으로 폴백했다.
+     * 지금은 즉시 실패시킨다.
+     */
+    @BeforeAll
+    static void login() {
+        // adminToken = "dummy-token"; ← 이렇게 하면 안 된다
+        Response resp = given().baseUri(BASE_URL).when().post("/api/auth/login");
+        assertEquals(200, resp.statusCode());
+        adminToken = resp.jsonPath().getString("token");
+    }
+}
+"""
+
+check("B8 나쁜 코드 탐지 (더미 토큰 폴백)",
+      len(_violations(B8_BAD, "B8")) >= 1, True)
+check("B8 나쁜 코드 메시지에 셋업 메서드명 포함",
+      all("login()" in v for v in _violations(B8_BAD, "B8")), True)
+check("B8 정상 코드 오탐 없음 (fail-fast 셋업)",
+      _violations(B8_GOOD_FAIL_FAST, "B8"), [])
+check("B8 정상 코드 오탐 없음 (인프라 초기화만)",
+      _violations(B8_GOOD_INFRA_ONLY, "B8"), [])
+check("B8 주석 속 더미 토큰 언급은 오탐 아님 (리터럴/주석 마스킹)",
+      _violations(B8_GOOD_COMMENT_ONLY, "B8"), [])
+
+# ---------------------------------------------------------------------------
+# B7 — testId 결정성 (경고)
+# ---------------------------------------------------------------------------
+
+B7_DETERMINISTIC = """
+class XxxBlackBoxTest {
+    private String testId(TestInfo info) {
+        return String.format("T%09d",
+            Math.abs(info.getTestMethod().get().getName().hashCode()) % 1_000_000_000);
+    }
+}
+"""
+
+B7_RUN_SCOPED = """
+class XxxBlackBoxTest {
+    private static final String RUN_ID = System.getProperty("test.run.id",
+            Long.toHexString(java.util.UUID.randomUUID().getMostSignificantBits() & 0xFFFFFFL));
+
+    private String testId(TestInfo info) {
+        return String.format("T%s%06d", RUN_ID,
+            Math.abs(info.getTestMethod().get().getName().hashCode()) % 1_000_000);
+    }
+}
+"""
+
+check("B7 결정적 testId 경고", len(_warnings(B7_DETERMINISTIC, "B7")), 1)
+check("B7 실행 단위 난수 접두어가 있으면 경고 없음", _warnings(B7_RUN_SCOPED, "B7"), [])
+
+# ---------------------------------------------------------------------------
+# 마스킹 계약 — 리터럴/주석 내용은 구조 스캔에서 제외되고 오프셋은 보존된다
+# ---------------------------------------------------------------------------
+
+_masked = ctc._mask_java('class A { /* @Test */ String s = "a;b\\"c"; }')
+check("마스킹 후에도 길이(오프셋) 보존",
+      len(_masked), len('class A { /* @Test */ String s = "a;b\\"c"; }'))
+check("주석 속 애노테이션 제거", "@Test" in _masked, False)
+check("문자열 내용 제거(구분자는 유지)", '"' in _masked and "a;b" not in _masked, True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

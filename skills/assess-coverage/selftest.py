@@ -252,15 +252,153 @@ def run_cli_checks(root: Path):
     return {"기본": out, "0/0 회귀": r3.stdout}
 
 
+# ─────────────────────────────────────────────
+# 3. C1/C2/C3 — 미커버 3분류 + metric type 라벨 + 클래스 BRANCH 병기
+# ─────────────────────────────────────────────
+
+# petclinic 실측 재현: 클래스 INSTRUCTION 22.7%(40/176), BRANCH 0/6, METHOD 3/7(42.9%).
+# "메서드 81.9%"가 INSTRUCTION 값인데 METHOD 카운터는 42.9%였던 order-service 오보와
+# 같은 부류다 — metric type을 밝히지 않으면 숫자가 거짓말을 한다.
+C_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<report name="Server Coverage">
+  <package name="com/example/app">
+    <class name="com/example/app/OwnerRestController" sourcefilename="OwnerRestController.java">
+      <method name="createOwner" desc="()V" line="10">
+        <counter type="INSTRUCTION" missed="10" covered="30"/>
+        <counter type="BRANCH" missed="4" covered="2"/>
+        <counter type="LINE" missed="3" covered="7"/>
+        <counter type="METHOD" missed="0" covered="1"/>
+      </method>
+      <method name="getAllOwners" desc="()V" line="40">
+        <counter type="INSTRUCTION" missed="18" covered="0"/>
+        <counter type="LINE" missed="5" covered="0"/>
+        <counter type="METHOD" missed="1" covered="0"/>
+      </method>
+      <counter type="INSTRUCTION" missed="136" covered="40"/>
+      <counter type="BRANCH" missed="6" covered="0"/>
+      <counter type="LINE" missed="30" covered="10"/>
+      <counter type="METHOD" missed="4" covered="3"/>
+    </class>
+  </package>
+</report>
+"""
+
+# 임계값은 넘기지만(90%) 미커버가 남아 있는 클래스 — 분류 게이트가 커버리지 판정과
+# 독립적으로 동작하는지 보기 위한 픽스처.
+C_PASSING_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<report name="Server Coverage">
+  <package name="com/example/app">
+    <class name="com/example/app/EnvelopeCryptoService" sourcefilename="EnvelopeCryptoService.java">
+      <method name="decrypt" desc="()V" line="10">
+        <counter type="INSTRUCTION" missed="10" covered="90"/>
+        <counter type="BRANCH" missed="1" covered="9"/>
+      </method>
+      <counter type="INSTRUCTION" missed="10" covered="90"/>
+      <counter type="BRANCH" missed="1" covered="9"/>
+    </class>
+  </package>
+</report>
+"""
+
+
+def run_c_checks(root: Path):
+    """C1(미커버 3분류) / C2(metric type 라벨) / C3(클래스 BRANCH 병기)."""
+    report_dir = root / "c" / "target" / "site" / "server-coverage"
+    report_dir.mkdir(parents=True, exist_ok=True)
+    (report_dir / "server-coverage.xml").write_text(C_XML, encoding="utf-8")
+
+    # --- C2/C3: 함수 단위 ---
+    entry = ac.parse_class_coverage(report_dir / "server-coverage.xml",
+                                    ["OwnerRestController"], None)[0]
+    summary = ac._metric_summary(entry)
+    for metric in ("INSTRUCTION", "BRANCH", "LINE", "METHOD"):
+        check(f"C2 보고용 요약에 {metric} 라벨 명시", metric in summary, summary)
+    check("C2 INSTRUCTION 22.7% 표기", "40/176 (22.7%)" in summary, summary)
+    check("C2 METHOD 카운터는 INSTRUCTION과 다른 값(42.9%)으로 병기",
+          "3/7 (42.9%)" in summary, summary)
+    check("C3 클래스 BRANCH 0/6 병기 (0/6을 '분기 없음'으로 뭉개지 않음)",
+          "BRANCH 0/6 (0.0%)" in summary, summary)
+    eq("C3 카운터가 아예 없을 때만 '해당 없음'", ac._ratio(0, 0), "해당 없음(카운터 없음)")
+    eq("C3 0/6은 0.0%로 표기", ac._ratio(0, 6), "0/6 (0.0%)")
+
+    # --- C2/C3: CLI 출력 ---
+    r = subprocess.run(
+        [sys.executable, str(CLI), "--classes", "OwnerRestController",
+         "--report-dir", str(report_dir), "--uncovered"],
+        capture_output=True, text=True, cwd=str(root), timeout=120)
+    out = r.stdout + r.stderr
+    check("C2/C3 보고용 요약 줄 출력", "보고용 요약" in out)
+    check("C3 CLI 출력에도 클래스 BRANCH 0/6 병기", "BRANCH 0/6 (0.0%)" in out)
+    check("C2 메서드 커버리지에 INSTRUCTION 라벨", "INSTRUCTION   30/40" in out
+          or "INSTRUCTION 30/40" in out, out[-800:])
+    # --- C1: 분류 슬롯 ---
+    check("C1 미커버 3분류 슬롯 출력", "미커버 분류 슬롯" in out)
+    for cat in ac.UNCOVERED_CATEGORIES:
+        check(f"C1 분류 {cat} 안내", cat in out)
+    check("C1 '도달 불가는 기본값이 아니다' 판정 기준 명시",
+          "기본값이 아니다" in out)
+    check("C1 채울 항목이 클래스#메서드 단위로 제시됨",
+          "OwnerRestController#getAllOwners" in out)
+
+    # --- C1: 분류 파일 검증 ---
+    pass_dir = root / "cpass" / "target" / "site" / "server-coverage"
+    pass_dir.mkdir(parents=True, exist_ok=True)
+    (pass_dir / "server-coverage.xml").write_text(C_PASSING_XML, encoding="utf-8")
+
+    def run_with(classification: str):
+        cf = pass_dir.parent / "classification.txt"
+        cf.write_text(classification, encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(CLI), "--classes", "EnvelopeCryptoService",
+             "--report-dir", str(pass_dir), "--classification", str(cf)],
+            capture_output=True, text=True, cwd=str(root), timeout=120)
+
+    baseline = subprocess.run(
+        [sys.executable, str(CLI), "--classes", "EnvelopeCryptoService",
+         "--report-dir", str(pass_dir)],
+        capture_output=True, text=True, cwd=str(root), timeout=120)
+    check("C1 분류 미지정이면 기존 게이트 그대로 (90% → exit 0)",
+          baseline.returncode == 0, "exit={}".format(baseline.returncode))
+
+    ok = run_with("EnvelopeCryptoService#decrypt = MISSING_TEST : "
+                  "setup 대조군 행이 GCM 태그보다 짧아 복호화 500을 유도할 수 있다\n")
+    check("C1 분류가 완결되면 exit 0 유지", ok.returncode == 0,
+          "exit={} out={}".format(ok.returncode, ok.stdout[-400:]))
+    check("C1 분류 통과 메시지", "모두 분류되었습니다" in ok.stdout)
+
+    missing = run_with("# 아무것도 분류하지 않음\n")
+    check("C1 미분류가 있으면 exit 1", missing.returncode == 1,
+          "exit={}".format(missing.returncode))
+    check("C1 미분류 클래스 지목", "EnvelopeCryptoService" in missing.stdout
+          and "분류가 없다" in missing.stdout)
+
+    unreachable = run_with("EnvelopeCryptoService#decrypt = UNREACHABLE : "
+                           "블랙박스로는 도달할 수 없다고 판단했다\n")
+    check("C1 전부 UNREACHABLE 이면 재확인 요구 + exit 1",
+          unreachable.returncode == 1 and "도달 불가는 기본값이" in unreachable.stdout,
+          unreachable.stdout[-400:])
+
+    bad_format = run_with("EnvelopeCryptoService#decrypt = TODO_LATER : 나중에\n")
+    check("C1 알 수 없는 분류 라벨 거부", bad_format.returncode == 1
+          and "알 수 없는 분류" in bad_format.stdout, bad_format.stdout[-400:])
+
+    no_rationale = run_with("EnvelopeCryptoService#decrypt = MISSING_TEST\n")
+    check("C1 근거 없는 분류 거부", no_rationale.returncode == 1
+          and "근거가 비었" in no_rationale.stdout, no_rationale.stdout[-400:])
+
+    return {"C 기본": out}
+
+
 def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="bbtg-coverage-selftest-"))
     outputs = {}
     print("=" * 72)
-    print("  assess-coverage 셀프테스트 (S9 산출범위 + E1/TAUTOLOGY)")
+    print("  assess-coverage 셀프테스트 (S9 산출범위 + E1/TAUTOLOGY + C1~C3 보고규칙)")
     print("=" * 72)
     try:
         run_s9_checks(root)
         outputs = run_cli_checks(root)
+        outputs.update(run_c_checks(root))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
