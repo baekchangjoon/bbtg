@@ -39,7 +39,8 @@ bbtg/
     ├── check-test-code/       # 테스트 코드 정적 검증
     ├── prepare-test-env/           # 테스트 환경 구성
     ├── server-coverage/            # JaCoCo 커버리지 측정
-    ├── assess-coverage/         # 커버리지 판정 + 미커버 분석
+    ├── assess-coverage/         # 커버리지 판정 + 미커버 분석 + TAUTOLOGY 경고
+    ├── assess-mutation/         # 뮤테이션 충분성 게이트 (커버리지 보완)
     ├── troubleshoot-failures/         # 테스트 실패 진단 (13개 에러 패턴)
     └── triage-ci-failures/    # CI 테스트 실패 분석 (Jira + GitHub 연동)
 ```
@@ -174,7 +175,8 @@ docker/
 | 스킬 | 설명 |
 |------|------|
 | `server-coverage` | Docker Compose로 앱 서버에 JaCoCo agent를 붙여 서버 사이드 커버리지 측정 |
-| `assess-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석 |
+| `assess-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + INSTRUCTION/BRANCH 병기 + 미커버 라인 분석 + 분기 0개 메서드의 TAUTOLOGY 경고 |
+| `assess-mutation` | 프로덕션 코드에 고위험 결함(뮤턴트)을 가역적으로 주입해 테스트가 실제로 실패하는지 검증하는 충분성 게이트. 커버리지 게이트의 보완 단계 ([설계](docs/design/mutation-score-gate.md)) |
 | `troubleshoot-failures` | 테스트 실패 시 Maven 로그를 분석하여 13개 에러 패턴(AUTH, DB, WireMock, FK 등) 자동 매칭 + 수정 방향 제시 |
 
 ### CI/운영 스킬
@@ -237,6 +239,22 @@ python3 tests/run_tests.py --fixture springboot-mybatis
 
 # 특정 스킬만 실행
 python3 tests/run_tests.py --skill inspect-stack
+```
+
+> `tests/run_tests.py`는 tree-sitter 기반 정적 분석 스킬을 검증하므로,
+> `requirements`가 설치된 인터프리터로 실행해야 합니다. tree-sitter가 없는
+> 인터프리터로 돌리면 정규식 폴백으로 동작해 일부 검증이 실패합니다.
+
+### 스킬 자체 검증 (fixture 독립)
+
+`run_tests.py`와 별개로, 실행 환경이 필요한 두 스킬은 자체 검증 스크립트를 제공합니다.
+
+```bash
+# 뮤테이션 게이트 E2E — 별도 프로세스 HTTP SUT를 실제로 띄워 검증 (JDK 필요, Docker 불필요)
+python3 skills/assess-mutation/selftest.py
+
+# 커버리지 TAUTOLOGY 경고 — 합성 JaCoCo XML로 검증
+python3 skills/assess-coverage/selftest.py
 ```
 
 ### Fixture 프로젝트

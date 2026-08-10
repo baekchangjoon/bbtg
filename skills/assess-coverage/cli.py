@@ -116,48 +116,84 @@ def parse_class_coverage(
                     "missed": total_missed,
                     "covered": total_covered,
                     "total": total_missed + total_covered,
+                    "branch_missed": sum(m["branch_missed"] for m in filtered),
+                    "branch_covered": sum(m["branch_covered"] for m in filtered),
+                    "branch_total": sum(m["branch_total"] for m in filtered),
                     "methods": methods_with_missed,
+                    "all_methods": filtered,
                     "method_filter": True,
                     "filtered_methods": [m["name"] for m in filtered],
                 })
             else:
-                # 클래스 레벨 INSTRUCTION
-                for counter in cls.findall("counter"):
-                    if counter.get("type") == "INSTRUCTION":
-                        missed = int(counter.get("missed", 0))
-                        covered = int(counter.get("covered", 0))
-                        methods_with_missed = [m for m in all_methods if m["missed"] > 0]
-                        results.append({
-                            "class": simple_name,
-                            "full_name": full_name,
-                            "missed": missed,
-                            "covered": covered,
-                            "total": missed + covered,
-                            "methods": methods_with_missed,
-                            "method_filter": False,
-                        })
-                        break
+                # 클래스 레벨 INSTRUCTION + BRANCH
+                missed, covered = _counter(cls, "INSTRUCTION")
+                if missed == 0 and covered == 0:
+                    continue
+                br_missed, br_covered = _counter(cls, "BRANCH")
+                methods_with_missed = [m for m in all_methods if m["missed"] > 0]
+                results.append({
+                    "class": simple_name,
+                    "full_name": full_name,
+                    "missed": missed,
+                    "covered": covered,
+                    "total": missed + covered,
+                    "branch_missed": br_missed,
+                    "branch_covered": br_covered,
+                    "branch_total": br_missed + br_covered,
+                    "methods": methods_with_missed,
+                    "all_methods": all_methods,
+                    "method_filter": False,
+                })
 
     return results
 
 
+def _counter(element, counter_type: str) -> tuple[int, int]:
+    """(missed, covered) 반환. 카운터가 없으면 (0, 0).
+
+    JaCoCo는 분기가 하나도 없는 메서드에 BRANCH 카운터 자체를 내보내지 않는다.
+    즉 (0, 0)은 "분기 커버리지 0%"가 아니라 "분기가 존재하지 않음"을 뜻한다.
+    """
+    for counter in element.findall("counter"):
+        if counter.get("type") == counter_type:
+            return int(counter.get("missed", 0)), int(counter.get("covered", 0))
+    return 0, 0
+
+
 def _parse_all_methods(cls_element) -> list[dict]:
-    """클래스 내 모든 메서드의 INSTRUCTION 커버리지 추출"""
+    """클래스 내 모든 메서드의 INSTRUCTION + BRANCH 커버리지 추출"""
     methods = []
     for method in cls_element.findall("method"):
         name = method.get("name")
-        for counter in method.findall("counter"):
-            if counter.get("type") == "INSTRUCTION":
-                missed = int(counter.get("missed", 0))
-                covered = int(counter.get("covered", 0))
-                methods.append({
-                    "name": name,
-                    "missed": missed,
-                    "covered": covered,
-                    "total": missed + covered,
-                })
-                break
+        missed, covered = _counter(method, "INSTRUCTION")
+        if missed == 0 and covered == 0:
+            continue
+        br_missed, br_covered = _counter(method, "BRANCH")
+        methods.append({
+            "name": name,
+            "missed": missed,
+            "covered": covered,
+            "total": missed + covered,
+            "branch_missed": br_missed,
+            "branch_covered": br_covered,
+            "branch_total": br_missed + br_covered,
+        })
     return methods
+
+
+def _pct(covered: int, total: int) -> float:
+    return covered / total * 100 if total > 0 else 0.0
+
+
+def is_tautological(entry: dict) -> bool:
+    """커버리지 100%가 tautology인가 — 분기가 0개인데 명령어 커버리지가 100%인 경우.
+
+    근거: 분기가 없는 메서드는 happy path 1건만으로 instruction/line/branch가
+    모두 최댓값이 된다. 이 상태에서 "70% 이상" 게이트는 항상 참인 명제이며,
+    테스트를 몇 건 더 써도 지표가 움직이지 않는다(tainted-spring-community
+    createPost 사례: 18건을 추가해도 커버리지 변화 0).
+    """
+    return entry.get("branch_total", 0) == 0 and entry["total"] > 0 and entry["missed"] == 0
 
 
 # ─────────────────────────────────────────────
@@ -226,41 +262,88 @@ def print_coverage_report(results: list[dict], threshold: float):
     print("  Coverage Analysis")
     print("=" * 60)
 
-    print(f"\n  Class Coverage (threshold: {threshold:.0f}%)")
-    print("  " + "─" * 54)
+    print(f"\n  Class Coverage (threshold: {threshold:.0f}% — INSTRUCTION 기준)")
+    print("  " + "─" * 66)
+    print(f"  {'클래스':<32} {'INSTR':>13}  {'BRANCH':>13}  판정")
+    print("  " + "─" * 66)
 
     pass_count = 0
     fail_count = 0
 
     for r in results:
-        total = r["total"]
-        pct = r["covered"] / total * 100 if total > 0 else 0
+        pct = _pct(r["covered"], r["total"])
         status = "✅ PASS" if pct >= threshold else "❌ FAIL"
         if pct >= threshold:
             pass_count += 1
         else:
             fail_count += 1
-        suffix = ""
+
+        instr = f"{r['covered']}/{r['total']} {pct:.1f}%"
+        if r.get("branch_total", 0) > 0:
+            br_pct = _pct(r["branch_covered"], r["branch_total"])
+            branch = f"{r['branch_covered']}/{r['branch_total']} {br_pct:.1f}%"
+        else:
+            branch = "분기 없음"
+        print(f"  {r['class']:<32} {instr:>13}  {branch:>13}  {status}")
         if r.get("method_filter"):
-            suffix = f"  (methods: {','.join(r['filtered_methods'])})"
-        print(f"  {r['class']:<40} {r['covered']:>4}/{r['total']:<5} {pct:>5.1f}%  {status}{suffix}")
+            print(f"    └ methods: {','.join(r['filtered_methods'])}")
 
     has_methods = any(r["methods"] for r in results)
     if has_methods:
         print(f"\n  Method Coverage (missed > 0)")
-        print("  " + "─" * 54)
+        print("  " + "─" * 66)
         for r in results:
             if r["methods"]:
                 print(f"  {r['class']}:")
                 for m in r["methods"]:
-                    pct = m["covered"] / m["total"] * 100 if m["total"] > 0 else 0
-                    print(f"    {m['name']:<36} {m['covered']:>4}/{m['total']:<5} {pct:>5.1f}%  (missed={m['missed']})")
+                    pct = _pct(m["covered"], m["total"])
+                    if m["branch_total"] > 0:
+                        br = f"BR {m['branch_covered']}/{m['branch_total']}"
+                    else:
+                        br = "BR 없음"
+                    print(f"    {m['name']:<30} {m['covered']:>4}/{m['total']:<5} {pct:>5.1f}%  "
+                          f"{br:<12} (missed={m['missed']})")
+
+    print_tautology_warnings(results)
 
     total_classes = pass_count + fail_count
     print(f"\n  Overall: {pass_count}/{total_classes} PASS, {fail_count}/{total_classes} FAIL")
     print("=" * 60)
 
     return fail_count == 0
+
+
+def print_tautology_warnings(results: list[dict]):
+    """분기 0개 + 100% 커버 항목에 tautology 경고를 출력한다.
+
+    이 경고는 PASS/FAIL 판정과 종료 코드에 영향을 주지 않는다(기존 게이트 비파괴).
+    """
+    taut_methods = []
+    for r in results:
+        for m in r.get("all_methods", []):
+            if is_tautological(m):
+                taut_methods.append((r["class"], m))
+    taut_classes = [r for r in results if is_tautological(r)]
+
+    if not taut_methods and not taut_classes:
+        return
+
+    print("\n  ⚠️  커버리지 한계 경고 — TAUTOLOGY")
+    print("  " + "─" * 66)
+    print("  아래 항목은 조건 분기가 0개입니다. 분기가 없으면 happy path 1건만으로")
+    print("  커버리지가 100%가 되며, '70% 이상' 게이트는 항상 참인 명제가 됩니다.")
+    print("  즉 이 항목들의 100%는 테스트 충분성에 대해 아무 정보도 주지 않습니다.")
+    print("  (실제 사례: 커버리지 100%인데 이벤트 발행을 제거해도 전 테스트 통과)")
+    print()
+    for cls_name, m in taut_methods:
+        print(f"   • {cls_name}.{m['name']}  INSTR {m['covered']}/{m['total']} 100% / 분기 0개")
+    for r in taut_classes:
+        if not any(c == r["class"] for c, _ in taut_methods):
+            print(f"   • {r['class']} (클래스 전체)  INSTR {r['covered']}/{r['total']} 100% / 분기 0개")
+    print()
+    print("  → 다음 단계(필수): assess-mutation 스킬로 뮤테이션 검증을 수행하세요.")
+    print("     python3 \"$CLAUDE_PLUGIN_ROOT\"/skills/assess-mutation/cli.py plan \\")
+    print("       --file <대상 Java 파일> --method <메서드명>")
 
 
 def print_uncovered_lines(results: list[dict], report_dir: Path, max_lines: int = 100):
