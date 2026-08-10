@@ -53,6 +53,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
   --docker-compose docker/docker-compose.yml \
   --project-name <compose-project-name> \
   --test-classes "<TestClassName>" \
+  --test-task <BLACKBOX_TASK> \
   --base-package <BASE_PACKAGE> \
   --server-url http://localhost:8080 \
   --db-url "jdbc:mysql://localhost:13306/DEMO" \
@@ -61,12 +62,22 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
   --wiremock-url http://localhost:9090
 ```
 
+**⚠️ `--test-task`를 반드시 확인한다 (공허한 green 방지, D4)**:
+`<BLACKBOX_TASK>`는 `scan-test-assets` 산출물(`.bbtg/artifacts/test-assets/scan.json`)의
+`conventions.blackbox.task_id`다 (예: `gradle:blackboxTest`, `maven:test@blackbox`).
+산출물이 있으면 스킬이 자동으로 이 값을 쓰므로 인자를 생략해도 되지만, 산출물이 없거나
+다른 태스크를 쓰려면 명시한다. **기본 `test` 태스크가 `excludeTags 'blackbox'`인 프로젝트에서
+태스크를 지정하지 않으면 0건 선택 후 green이 된다.** 스킬은 이 조합을 사전에 탐지해 실패시킨다.
+
+**브로커(Kafka/MQ)를 쓰는 프로젝트**: `--kafka-bootstrap` / `--broker-url` / `--broker-prop KEY=VALUE`로
+접속 정보를 테스트 JVM에 시스템 프로퍼티로 넘긴다 (`prepare-test-env` 산출물의 `brokers[]` 참조).
+
 **Docker Compose 모드 동작 방식**:
 
 1. `docker compose -f docker/docker-compose.yml up -d --build app` — app 서비스를 빌드 후 기동 (인프라 서비스는 이미 실행 중이면 유지)
 2. `docker-compose.yml`의 app 서비스에 `JAVA_TOOL_OPTIONS` 환경변수로 JaCoCo agent가 자동 설정됨
 3. health check로 서버 준비 대기
-4. 로컬에서 테스트 실행 (빌드 시스템 자동 감지: Gradle → `./gradlew test --tests`, Maven → `mvn test -Dtest=`). 시스템 프로퍼티로 서버/DB/WireMock URL 전달
+4. 로컬에서 테스트 실행 — 태스크는 `--test-task`/`--test-cmd`/scan-test-assets 순으로 결정된다 (Gradle → `./gradlew <task> --tests`, Maven → `mvn <task> [-P<profile>] -Dtest=`). 시스템 프로퍼티로 서버/DB/WireMock/브로커 URL 전달. **실행 건수가 0이면 green으로 보지 않고 실패로 보고한다.**
 5. `docker compose stop app` — app 컨테이너 종료 (SIGTERM → JVM shutdown hook → exec 파일 생성)
 6. `docker/jacoco-output/server-coverage.exec` → `target/server/`로 복사
 7. JaCoCo CLI로 리포트 생성 — 경로는 빌드 시스템에 따라 다르다:

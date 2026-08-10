@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import tempfile
 from pathlib import Path
 
 _SKILL_DIR = Path(__file__).resolve().parent
@@ -38,6 +39,42 @@ check("DAO 접미사 → Dao", dm._di_call_label("UserDAO"), "Dao")
 check("Service는 DI 유지", dm._di_call_label("OrderService"), "DI")
 check("빈 문자열은 DI", dm._di_call_label(""), "DI")
 check("None도 DI", dm._di_call_label(None), "DI")
+
+
+# ---------------------------------------------------------------------------
+# D9: import 문이 없는 같은 패키지 의존성도 FQN이 해석돼야 한다.
+#     import만 보던 기존 구현은 컨트롤러·서비스가 한 패키지면 FQN을 못 만들어
+#     Service/Mapper/SQL/테이블 트리가 통째로 비었다.
+# ---------------------------------------------------------------------------
+class _FakeClass:
+    def __init__(self, package, imports):
+        self.package = package
+        self.imports = list(imports)
+
+
+_d9_root = Path(tempfile.mkdtemp()) / "src" / "main" / "java"
+(_d9_root / "com" / "example" / "app").mkdir(parents=True)
+for _n in ("OrderService", "OrderMapper"):
+    (_d9_root / "com" / "example" / "app" / f"{_n}.java").write_text(
+        f"package com.example.app;\npublic class {_n} {{}}\n", encoding="utf-8")
+
+same_pkg = _FakeClass("com.example.app", [])          # import 문이 하나도 없다
+check("D9 import 없는 같은 패키지 Service 해석",
+      dm.resolve_type_fqn("OrderService", same_pkg, _d9_root),
+      "com.example.app.OrderService")
+check("D9 import 없는 같은 패키지 Mapper 해석",
+      dm.resolve_type_fqn("OrderMapper", same_pkg, _d9_root),
+      "com.example.app.OrderMapper")
+
+imported = _FakeClass("com.example.web", ["com.example.svc.OrderService"])
+check("D9 import가 있으면 import를 우선",
+      dm.resolve_type_fqn("OrderService", imported, _d9_root),
+      "com.example.svc.OrderService")
+check("D9 제네릭/배열 표기 정규화",
+      dm.resolve_type_fqn("List<OrderService>", same_pkg, _d9_root), "")
+check("D9 해석 불가 타입은 빈 문자열 (기존 계약 유지)",
+      dm.resolve_type_fqn("UnknownType", same_pkg, _d9_root), "")
+check("D9 빈 타입명 방어", dm.resolve_type_fqn("", same_pkg, _d9_root), "")
 
 
 def main():

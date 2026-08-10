@@ -139,6 +139,118 @@ check("S5 케이스가 생성됨", len(cases) > 0, True)
 check("경고는 정확히 1건", len(warns), 1)
 
 
+# ---------------------------------------------------------------------------
+# D1: find-external-calls의 event_publish 항목은 deep_inspection이 **null**이다.
+#     ec.get("deep_inspection", {})는 키가 있고 값이 None이면 None을 돌려주므로
+#     뒤이은 .get()이 AttributeError로 죽었다 (Kafka/이벤트 프로젝트 전부 Step 2 차단).
+# ---------------------------------------------------------------------------
+event_call = {
+    "type": "ApplicationEventPublisher",
+    "pattern": "event_publish",
+    "methods_called": ["publishEvent"],
+    "wiremock_applicable": False,
+    "deep_inspection": None,               # ← 실물 아티팩트와 동일
+    "integration_kind": "event",
+    "event_channel": "DiaryCreatedEvent",
+    "event_payload_type": "DiaryCreatedEvent",
+    "event_verification": "리스너의 관측 가능한 결과를 단언하라",
+}
+d1_warnings = pt._external_call_warnings(event_call)   # 예전에는 여기서 AttributeError
+check("D1 deep_inspection=null이어도 크래시하지 않음", len(d1_warnings), 1)
+check("D1 이벤트 발행은 '이벤트 발행 검증' 카테고리",
+      d1_warnings[0]["category"], "이벤트 발행 검증")
+check("D1 채널명이 메시지에 포함", "DiaryCreatedEvent" in d1_warnings[0]["message"], True)
+
+check("D1 deep_inspection 키 자체가 없어도 안전",
+      len(pt._external_call_warnings(
+          {"type": "Apim", "pattern": "new_instance", "methods_called": ["send"]})), 1)
+
+http_call = {
+    "type": "Apim", "pattern": "new_instance", "methods_called": ["send"],
+    "wiremock_applicable": True,
+    "deep_inspection": {"bypass_patterns": ["ROAD_RUNNER=Y"],
+                        "url_properties": ["APIM.HOST"]},
+}
+d1_http = pt._external_call_warnings(http_call)
+check("D1 HTTP 연동은 '외부 연동 전략' 카테고리", d1_http[0]["category"], "외부 연동 전략")
+check("D1 bypass/URL 프로퍼티가 메시지에 보존",
+      ("ROAD_RUNNER=Y" in d1_http[0]["message"]
+       and "APIM.HOST" in d1_http[0]["message"]), True)
+
+check("D1 deep_inspection이 리스트 등 비-dict여도 방어",
+      len(pt._external_call_warnings(
+          {"type": "X", "pattern": "static_call", "methods_called": ["f"],
+           "deep_inspection": []})), 1)
+
+# ---------------------------------------------------------------------------
+# D2: Java record DTO 컴포넌트의 Bean Validation 제약
+# ---------------------------------------------------------------------------
+rec = _java(src, "dto/CreateDiaryRequest.java", '''
+package com.example.dto;
+
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+
+public record CreateDiaryRequest(
+        @NotBlank String userId,
+        @NotBlank String title,
+        @NotNull @Min(1) @Max(10) Integer energyScore
+) {}
+''')
+rec_constraints = pt._parse_validation_constraints(rec)
+check("D2 record 컴포넌트 필드 수집",
+      sorted({c["field"] for c in rec_constraints}),
+      ["energyScore", "title", "userId"])
+check("D2 record 제약 건수(NotBlank x2 + NotNull/Min/Max)", len(rec_constraints), 5)
+check("D2 energyScore 어노테이션",
+      sorted(c["annotation"] for c in rec_constraints if c["field"] == "energyScore"),
+      ["Max", "Min", "NotNull"])
+check("D2 @Min(1) 인자 보존",
+      [c["args"] for c in rec_constraints
+       if c["field"] == "energyScore" and c["annotation"] == "Min"], ["1"])
+
+rec_cases = []
+for c in rec_constraints:
+    rec_cases.extend(pt._constraint_cases(c))
+check("D2 record에서 invalidInput 케이스가 생성됨(0건이 아님)", len(rec_cases) >= 5, True)
+
+# 한 줄 record + 제네릭/중첩 @Valid
+rec2 = _java(src, "dto/BulkRequest.java", '''
+package com.example.dto;
+public record BulkRequest(@NotBlank String batchId, @Valid List<CreateDiaryRequest> items) {}
+''')
+rec2_constraints = pt._parse_validation_constraints(rec2)
+check("D2 한 줄 record + 제네릭 컴포넌트 파싱",
+      sorted((c["field"], c["annotation"]) for c in rec2_constraints),
+      [("batchId", "NotBlank"), ("items", "Valid")])
+check("D2 @Valid 중첩 타입은 제네릭 인자에서 추출",
+      [c.get("nested_type") for c in rec2_constraints if c["annotation"] == "Valid"],
+      ["CreateDiaryRequest"])
+
+# 클래스형 DTO는 회귀 없이 그대로 동작해야 한다 (record 파싱이 오염시키지 않는다)
+check("D2 클래스형 DTO 회귀 없음",
+      sorted({c["field"] for c in pt._parse_validation_constraints(dto)}),
+      ["age", "userId"])
+
+# ---------------------------------------------------------------------------
+# D8: collect-key-params 원본 JSON을 key-params/ 에 저장한다
+#     (generate-tests Step 2-B의 --params-json 경로를 만드는 주체가 없었다)
+# ---------------------------------------------------------------------------
+d8_out = tmp / "artifacts" / "test-plan"
+check("D8 기본 key-params 디렉토리는 output의 형제",
+      pt._key_params_dir(str(d8_out)).name, "key-params")
+check("D8 기본 key-params 디렉토리 부모 일치",
+      pt._key_params_dir(str(d8_out)).parent, d8_out.parent)
+saved = pt._save_key_params({"class": "DiaryService", "parameters": []},
+                            str(d8_out), None, "DiaryService", "create")
+check("D8 파일이 실제로 생성됨", saved.exists(), True)
+check("D8 파일명 규칙", saved.name, "DiaryService_create.json")
+check("D8 내용이 collect-key-params 원본 그대로",
+      __import__("json").loads(saved.read_text(encoding="utf-8"))["class"], "DiaryService")
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

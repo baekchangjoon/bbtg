@@ -18,6 +18,24 @@ _plugin_root = Path(__file__).resolve().parent.parent.parent  # bbtg plugin root
 sys.path.append(str(_plugin_root / "skills"))
 
 from common_lib.source_parser import JavaParser, JavaClass, JavaMethod
+from common_lib.inspector import resolve_same_package_fqn
+
+
+def resolve_type_fqn(type_name: str, owner_class: JavaClass, src_root: Path) -> str:
+    """참조 타입의 FQN을 해석한다: import → 같은 패키지(소스 디렉토리 기준) (D9).
+
+    import 문이 없는 타입은 같은 패키지의 타입이다. import만 보던 기존 구현은
+    컨트롤러와 서비스가 한 패키지에 있는 프로젝트에서 FQN을 못 만들어
+    의존성 트리(Service/Mapper/SQL/테이블)가 통째로 비었다.
+    """
+    base = (type_name or "").split("<")[0].replace("[]", "").strip()
+    if not base:
+        return ""
+    for imp in (getattr(owner_class, "imports", None) or []):
+        if imp.endswith(f".{base}"):
+            return imp
+    return resolve_same_package_fqn(
+        base, getattr(owner_class, "package", "") or "", src_root) or ""
 
 
 # ---------------------------------------------------------------------------
@@ -593,11 +611,7 @@ def extract_crypto_from_service(service_fqn: str, service_method: str,
         pattern = rf'{re.escape(fname)}\.(\w+)\s*\('
         for m in re.finditer(pattern, target_method.body):
             svc_method_name = m.group(1)
-            svc_fqn = ""
-            for imp in service_class.imports:
-                if imp.endswith(f".{ftype}"):
-                    svc_fqn = imp
-                    break
+            svc_fqn = resolve_type_fqn(ftype, service_class, src_root)
             if svc_fqn:
                 sub_calls = extract_crypto_from_service(
                     svc_fqn, svc_method_name, src_root, parser, _visited
@@ -677,12 +691,8 @@ def resolve_data_access_calls(service_fqn: str, service_method: str,
         for m in re.finditer(pattern, target_method.body):
             da_method = m.group(1)
 
-            # Resolve FQN
-            da_fqn = ""
-            for imp in service_class.imports:
-                if imp.endswith(f".{ftype}"):
-                    da_fqn = imp
-                    break
+            # Resolve FQN (import → 같은 패키지, D9)
+            da_fqn = resolve_type_fqn(ftype, service_class, src_root)
 
             # Determine actual ORM type for this field
             effective_type = da_type
@@ -744,12 +754,8 @@ def resolve_data_access_calls(service_fqn: str, service_method: str,
         pattern = rf'{re.escape(fname)}\.(\w+)\s*\('
         for m in re.finditer(pattern, target_method.body):
             svc_method_name = m.group(1)
-            # Resolve FQN of the other service
-            svc_fqn = ""
-            for imp in service_class.imports:
-                if imp.endswith(f".{ftype}"):
-                    svc_fqn = imp
-                    break
+            # Resolve FQN of the other service (import → 같은 패키지, D9)
+            svc_fqn = resolve_type_fqn(ftype, service_class, src_root)
             if svc_fqn:
                 sub_calls = resolve_data_access_calls(
                     svc_fqn, svc_method_name, src_root, mapper_root, parser, orm_type, _visited
@@ -820,11 +826,7 @@ def resolve_service_tree(service_fqn: str, service_method: str,
         pattern = rf'{re.escape(fname)}\.(\w+)\s*\('
         for m in re.finditer(pattern, target_method.body):
             da_method = m.group(1)
-            da_fqn = ""
-            for imp in service_class.imports:
-                if imp.endswith(f".{ftype}"):
-                    da_fqn = imp
-                    break
+            da_fqn = resolve_type_fqn(ftype, service_class, src_root)  # D9
 
             effective_type = da_type
             if orm_type not in ("auto", "both"):
@@ -874,11 +876,7 @@ def resolve_service_tree(service_fqn: str, service_method: str,
         pattern = rf'{re.escape(fname)}\.(\w+)\s*\('
         for m in re.finditer(pattern, target_method.body):
             svc_method_name = m.group(1)
-            svc_fqn = ""
-            for imp in service_class.imports:
-                if imp.endswith(f".{ftype}"):
-                    svc_fqn = imp
-                    break
+            svc_fqn = resolve_type_fqn(ftype, service_class, src_root)  # D9
             if svc_fqn:
                 sub_tree = resolve_service_tree(
                     svc_fqn, svc_method_name, src_root, mapper_root, parser, orm_type, _visited
@@ -1354,12 +1352,8 @@ def trace_interceptor_db_dependencies(interceptor_info: dict, src_root: Path,
                 for m in re.finditer(rf'{re.escape(fname)}\.(\w+)\s*\(', method.body):
                     svc_method = m.group(1)
 
-                    # FQN 해석
-                    svc_fqn = ""
-                    for imp in ic_class.imports:
-                        if imp.endswith(f".{ftype}"):
-                            svc_fqn = imp
-                            break
+                    # FQN 해석 (import → 같은 패키지, D9)
+                    svc_fqn = resolve_type_fqn(ftype, ic_class, src_root)
 
                     # Data access 호출 추적 (MyBatis/JPA)
                     da_calls = resolve_data_access_calls(
@@ -1643,11 +1637,8 @@ def main():
         for method in methods_to_analyze:
             svc_calls = extract_service_calls(method, java_class)
             for sc in svc_calls:
-                # Resolve service FQN
-                for imp in java_class.imports:
-                    if imp.endswith(f".{sc.service_class}"):
-                        sc.service_fqn = imp
-                        break
+                # Resolve service FQN (import → 같은 패키지, D9)
+                sc.service_fqn = resolve_type_fqn(sc.service_class, java_class, src_root)
 
                 # Build service call tree (recursive: internal methods + cross-service)
                 svc_tree = resolve_service_tree(
@@ -1683,11 +1674,8 @@ def main():
             # Extract static calls
             static_calls = extract_static_calls(method, java_class)
             for stc in static_calls:
-                # Resolve FQN
-                for imp in java_class.imports:
-                    if imp.endswith(f".{stc.class_name}"):
-                        stc.fqn = imp
-                        break
+                # Resolve FQN (import → 같은 패키지, D9)
+                stc.fqn = resolve_type_fqn(stc.class_name, java_class, src_root)
 
                 ep.static_calls.append(stc)
 

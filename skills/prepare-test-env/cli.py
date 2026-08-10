@@ -342,6 +342,87 @@ class TestEnvDetector:
                         ports.add(p)
         return sorted(ports)
 
+    # -----------------------------------------------------------------------
+    # D7: 메시지 브로커(Kafka/RabbitMQ/ActiveMQ/SQS) 탐지
+    #
+    # generate-tests 규칙 (8)은 "실제 브로커 + 컨슈머로 페이로드 단언"을 요구하는데,
+    # Pre-Step 체크리스트와 이 산출물이 app/DB/WireMock만 다뤄서 브로커 compose 서비스도,
+    # 테스트로 넘길 접속 정보도 없었다. 프로젝트가 브로커를 쓰면 여기서 명시한다.
+    # -----------------------------------------------------------------------
+    _BROKER_SPECS = [
+        {
+            "type": "kafka",
+            "build_markers": ("spring-kafka", "kafka-clients", "org.apache.kafka"),
+            "config_keys": ("spring.kafka.bootstrap-servers",
+                            "spring.kafka.producer.bootstrap-servers",
+                            "spring.kafka.consumer.bootstrap-servers"),
+            "compose_service": "kafka",
+            "default_port": 9092,
+            "test_property": "test.kafka.bootstrap",
+            "server_coverage_flag": "--kafka-bootstrap",
+        },
+        {
+            "type": "rabbitmq",
+            "build_markers": ("spring-boot-starter-amqp", "spring-rabbit", "amqp-client"),
+            "config_keys": ("spring.rabbitmq.host", "spring.rabbitmq.addresses"),
+            "compose_service": "rabbitmq",
+            "default_port": 5672,
+            "test_property": "test.broker.url",
+            "server_coverage_flag": "--broker-url",
+        },
+        {
+            "type": "activemq",
+            "build_markers": ("spring-boot-starter-activemq", "activemq-client",
+                              "spring-boot-starter-artemis"),
+            "config_keys": ("spring.activemq.broker-url", "spring.artemis.broker-url"),
+            "compose_service": "activemq",
+            "default_port": 61616,
+            "test_property": "test.broker.url",
+            "server_coverage_flag": "--broker-url",
+        },
+        {
+            "type": "sqs",
+            "build_markers": ("spring-cloud-aws-messaging", "amazon-sqs", "sqs"),
+            "config_keys": ("cloud.aws.sqs.endpoint", "spring.cloud.aws.sqs.endpoint"),
+            "compose_service": "localstack",
+            "default_port": 4566,
+            "test_property": "test.broker.url",
+            "server_coverage_flag": "--broker-url",
+        },
+    ]
+
+    def detect_brokers(self) -> list:
+        """메시지 브로커 의존성과 접속 설정을 탐지한다 (D7)."""
+        brokers = []
+        for spec in self._BROKER_SPECS:
+            in_build = any(self._has(m) for m in spec["build_markers"])
+            configured = self._config_get(*spec["config_keys"])
+            if not in_build and not configured:
+                continue
+            brokers.append({
+                "type": spec["type"],
+                "detected_by": "build" if in_build else "config",
+                "app_config_key": next((k for k in spec["config_keys"]
+                                        if self._config_get(k)), spec["config_keys"][0]),
+                "app_config_value": configured,
+                "compose_service": spec["compose_service"],
+                "default_port": spec["default_port"],
+                "app_bootstrap": f"{spec['compose_service']}:{spec['default_port']}",
+                "host_bootstrap": f"localhost:{spec['default_port']}",
+                "test_property": spec["test_property"],
+                "server_coverage_flag":
+                    f"{spec['server_coverage_flag']} localhost:{spec['default_port']}",
+                "note": (
+                    "이벤트 발행은 API의 관측 가능한 부수효과다. docker-compose에 "
+                    f"'{spec['compose_service']}' 서비스를 추가하고, 앱에는 "
+                    f"'{spec['compose_service']}:{spec['default_port']}'를, 테스트에는 "
+                    f"'-D{spec['test_property']}=localhost:{spec['default_port']}'를 "
+                    "전달하라(server-coverage cli가 이 시스템 프로퍼티를 넘긴다). "
+                    "재실행 시 이전 실행이 남긴 메시지를 집지 않도록 컨슈머는 실행마다 "
+                    "고유한 group.id를 쓰고 구독 직후 seekToEnd()로 오프셋을 끝으로 옮긴다."),
+            })
+        return brokers
+
     def detect_existing_infra(self) -> dict:
         """기존 Docker/인프라 파일 탐지."""
         result = {"docker_compose": None, "dockerfile": None, "init_db_dir": None}
@@ -371,6 +452,7 @@ class TestEnvDetector:
         server["port"] = int(port)
         server["url"] = f"http://localhost:{port}{ctx or ''}"
         db = self.detect_database()
+        brokers = self.detect_brokers()
 
         # Base package from source tree
         base_package = self._detect_base_package()
@@ -387,6 +469,7 @@ class TestEnvDetector:
             "server": server,
             "context_path": ctx,
             "database": db,
+            "brokers": brokers,
             "wiremock_ports": self.detect_wiremock_ports(),
             "existing_infra": self.detect_existing_infra(),
             "jacoco": {
@@ -420,8 +503,13 @@ class TestEnvDetector:
                     "docker/docker-compose.coverage.yml",
                     "docker/init-db/"
                 ],
-                "services": ["app", db["type"] or "mariadb", "wiremock"],
+                "services": (["app", db["type"] or "mariadb", "wiremock"]
+                             + [b["compose_service"] for b in brokers]),
                 "note": "모든 서비스를 docker-compose로 관리. app은 Dockerfile로 빌드한다. app 서비스에는 OTEL Java Agent(-javaagent) + OTEL_* env를 포함하고, coverage override(docker-compose.coverage.yml)에서는 OTEL + JaCoCo 이중 agent를 주입한다."
+                        + (" 메시지 브로커가 탐지되었으므로 brokers[] 항목의 compose_service를 "
+                           "함께 기동하고, 접속 정보를 앱(컨테이너명:포트)과 테스트"
+                           "(localhost:포트, -D 시스템 프로퍼티) 양쪽에 전달한다."
+                           if brokers else "")
             },
             "analysis_meta": {
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

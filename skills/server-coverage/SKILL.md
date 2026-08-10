@@ -94,11 +94,31 @@ Gradle만 쓰는 프로젝트라면 `build.gradle`에 `id 'jacoco'` 플러그인
 - Docker Compose 모드: `docker compose stop app` → 컨테이너 SIGTERM → exec 파일 생성
 - 로컬 프로세스 모드: SIGTERM → JVM shutdown hook → exec 파일 생성
 
+### 테스트 태스크 결정 — "공허한 green" 방지 (D4)
+
+**빌드 시스템만 보고 `test` 태스크를 고르지 않는다.** 블랙박스 테스트를 별도 태스크로 분리한
+프로젝트에서는 기본 `test` 태스크가 `excludeTags 'blackbox'`로 대상을 전부 걸러내, **0건 선택 후
+green**이 된다(실측: petclinic). 그래서 아래 우선순위로 태스크를 결정한다.
+
+1. `--test-cmd` — 커맨드를 통째로 지정. `{tests}` 자리표시자에 `--test-classes`가 치환된다.
+2. `--test-task` — 태스크/프로파일 지정. `blackboxTest`, `gradle:blackboxTest`,
+   `maven:test@blackbox`(프로파일) 형식을 모두 받는다.
+3. **`scan-test-assets` 산출물** — `.bbtg/artifacts/test-assets/scan.json`의
+   `conventions.blackbox.task_id`(+ `equivalent_tasks`)를 사용한다. 경로는 `--test-assets-scan`으로 바꿀 수 있다.
+4. 폴백 — 빌드 시스템 기본 `test` 태스크. **이 경우 반드시 경고를 출력한다.**
+
+추가로 두 겹의 안전장치가 있다:
+
+* **사전 검증**: scan.json의 `test_classes[].not_selected_by`로 "이 태스크가 대상 클래스를
+  고르지 않는다"가 확인되면 **서버를 띄우기 전에** 실패한다(`--allow-empty-test-selection`로 해제).
+* **사후 검증**: 실행 결과의 테스트 건수가 0이면 green으로 보지 않고 실패로 보고한다.
+  Gradle 결과 XML은 태스크명 디렉토리(`build/test-results/{task}`)에서 읽는다.
+
 ### 빌드 시스템 자동 감지
 
-테스트 실행 시 Maven/Gradle을 자동 감지합니다:
-- `build.gradle` 존재 → `./gradlew test <재실행 플래그> --tests <TestClass>`
-- 그 외 → `mvn test -Dtest=<TestClass>`
+리포트 경로·클래스 디렉토리는 Maven/Gradle을 자동 감지합니다:
+- Gradle → `./gradlew <task> <재실행 플래그> --tests <TestClass>`
+- Maven → `mvn <task> [-P<profile>] -Dtest=<TestClass>`
 
 **Gradle 재실행 플래그는 버전에 따라 분기한다.** `--rerun`은 Gradle 7.6~8.x의 태스크 옵션이며,
 Gradle 9.x에서는 제거되어 `Unknown command-line option '--rerun'`으로 즉시 실패한다. 스킬은
@@ -158,19 +178,56 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
   --base-package com.example.app \
   --report-only
 
-# 서버 기동만 (테스트는 별도 실행)
+# 블랙박스 태스크 지정 (D4 — test 태스크가 excludeTags 'blackbox'인 프로젝트)
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
+  --project-dir . \
+  --docker-compose docker/docker-compose.yml \
+  --test-task gradle:blackboxTest \
+  --test-classes "OwnerApiBlackBoxIT" \
+  --base-package org.springframework.samples.petclinic
+
+# Maven 프로파일로 지정
+  # --test-task maven:test@blackbox
+
+# 커맨드를 통째로 지정
+  # --test-cmd './gradlew blackboxTest --tests {tests}'
+
+# 브로커(Kafka 등) 접속 정보 전달 (D7)
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
+  --project-dir . \
+  --docker-compose docker/docker-compose.yml \
+  --test-task gradle:blackboxTest \
+  --test-classes "DiaryApiBlackBoxIT" \
+  --base-package com.example.app \
+  --kafka-bootstrap localhost:9092 \
+  --broker-prop test.kafka.topic=diary.created
+
+# 서버 기동만 (테스트는 별도 실행) — 프로세스 모드
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
   --project-dir . \
   --start-cmd "./gradlew bootRun" \
   --base-package com.example.app \
   --start-only
 
-# 서버 종료 + 리포트 생성
+# 서버 기동만 — Docker Compose 모드 (D5)
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
+  --project-dir . \
+  --docker-compose docker/docker-compose.yml \
+  --base-package com.example.app \
+  --start-only
+
+# 서버 종료 + 리포트 생성 (compose로 띄웠으면 같은 --docker-compose를 넘긴다)
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
   --project-dir . \
   --base-package com.example.app \
+  --docker-compose docker/docker-compose.yml \
   --stop-and-report
 ```
+
+> **D5**: `--start-only` / `--stop-and-report`도 `--docker-compose`를 지원한다.
+> compose로 띄운 앱은 **컨테이너를 stop 해야** JaCoCo shutdown hook이 exec 파일을 쓴다 —
+> 호스트 프로세스에 SIGTERM을 보내는 방식으로는 커버리지가 수집되지 않는다.
+> 이 조합이 "기동은 스킬로, 테스트는 올바른 블랙박스 태스크로" 하는 표준 우회 경로다.
 
 ## Arguments
 
@@ -182,6 +239,14 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
 | `--project-name` | ❌ | docker compose 프로젝트 이름(`-p`). 병렬 실행·스코프 격리용 |
 | `--app-service` | ❌ | Docker Compose에서 앱 서비스 이름 (기본: app) |
 | `--test-classes` | ❌ | 실행할 테스트 클래스 (쉼표 구분) |
+| `--test-task` | ❌ | 테스트 태스크 (`blackboxTest` / `gradle:blackboxTest` / `maven:test@blackbox`). 미지정 시 scan-test-assets의 `conventions.blackbox` → 기본 `test`(경고) |
+| `--test-cmd` | ❌ | 테스트 커맨드를 통째로 지정. `{tests}`에 `--test-classes` 치환, 시스템 프로퍼티 자동 추가 |
+| `--test-assets-scan` | ❌ | scan-test-assets 산출물 경로 (기본: `.bbtg/artifacts/test-assets/scan.json`) |
+| `--allow-empty-test-selection` | ❌ | 선택된 테스트 0건을 실패로 보지 않음 (기본: 실패 — 공허한 green 방지) |
+| `--test-timeout` | ❌ | 테스트 실행 타임아웃 초 (기본: 300) |
+| `--kafka-bootstrap` | ❌ | Kafka bootstrap servers → `-Dtest.kafka.bootstrap` 로 테스트에 전달 |
+| `--broker-url` | ❌ | 브로커 접속 주소 → `-Dtest.broker.url` 로 테스트에 전달 |
+| `--broker-prop` | ❌ | 테스트에 넘길 임의의 `KEY=VALUE` 시스템 프로퍼티 (반복 지정 가능) |
 | `--server-url` | ❌ | 테스트 대상 서버 URL (기본: http://localhost:8080) |
 | `--db-url` | ❌ | DB JDBC URL |
 | `--db-user` | ❌ | DB 사용자 |
@@ -191,9 +256,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
 | `--includes` | ❌ | JaCoCo includes 패턴 (미지정 시 base-package 기반 자동 생성) |
 | `--base-package` | ❌ | 커버리지 대상 패키지 (기본: com/example/demo) |
 | `--max-wait` | ❌ | 서버 기동 대기 시간 초 (기본: 60) |
-| `--start-only` | ❌ | 서버 기동만 수행 |
+| `--start-only` | ❌ | 서버 기동만 수행 (`--docker-compose` 지원) |
 | `--report-only` | ❌ | 리포트만 생성 |
-| `--stop-and-report` | ❌ | 서버 종료 + 리포트 생성 |
+| `--stop-and-report` | ❌ | 서버 종료 + 리포트 생성 (`--docker-compose` 지원 — compose로 띄웠으면 반드시 함께 지정) |
 
 ## Output
 

@@ -13,7 +13,10 @@ Java 서버에 JaCoCo agent를 붙여 기동하고, 테스트 실행 후
 서버 기동 커맨드는 --start-cmd 또는 --docker-compose로 지정하며, 종료는 프로세스 SIGTERM으로 수행합니다.
 """
 
+from __future__ import annotations
+
 import argparse
+import json
 import os
 import re
 import signal
@@ -29,6 +32,10 @@ def detect_build_system(project_dir: Path) -> str:
     """프로젝트 빌드 시스템 감지. 'gradle' | 'maven' 반환.
 
     감지 우선순위: wrapper 스크립트 > 빌드 파일
+
+    NOTE: 이 함수는 **리포트 경로/클래스 디렉토리 결정용**이다. 어떤 태스크로 테스트를
+    돌릴지는 `resolve_test_invocation()`이 정한다 (D4) — 빌드 시스템만 보고
+    `gradle test`를 고르면 `excludeTags 'blackbox'`인 프로젝트에서 0건 선택 후 green이 된다.
     """
     if (project_dir / "gradlew").exists():
         return "gradle"
@@ -39,6 +46,162 @@ def detect_build_system(project_dir: Path) -> str:
     if (project_dir / "pom.xml").exists():
         return "maven"
     return "maven"  # fallback
+
+
+def available_build_systems(project_dir: Path) -> list:
+    """이 프로젝트에서 실행 가능한 빌드 시스템 목록 (gradle/maven 양쪽 다 있을 수 있다)."""
+    systems = []
+    if (project_dir / "gradlew").exists() or (project_dir / "build.gradle").exists() \
+            or (project_dir / "build.gradle.kts").exists():
+        systems.append("gradle")
+    if (project_dir / "mvnw").exists() or (project_dir / "pom.xml").exists():
+        systems.append("maven")
+    return systems
+
+
+# ---------------------------------------------------------------------------
+# D4: 테스트 태스크 결정 — "공허한 green" 방지
+#
+# scan-test-assets는 어느 태스크가 블랙박스 태스크인지(`conventions.blackbox`)와
+# 각 테스트 클래스를 어떤 태스크가 선택/제외하는지(`selected_by`/`not_selected_by`)를
+# 이미 추론해 둔다. 그 산출물을 신뢰하고, 없으면 사용자가 --test-task/--test-cmd로
+# 지정할 수 있게 한다. 어느 쪽도 없으면 기본 태스크를 쓰되 반드시 경고한다.
+# ---------------------------------------------------------------------------
+
+DEFAULT_SCAN_PATH = ".bbtg/artifacts/test-assets/scan.json"
+
+
+def load_test_assets_scan(project_dir: Path, scan_path: str = "") -> dict:
+    """scan-test-assets 산출물(scan.json)을 읽는다. 없으면 {}."""
+    p = Path(scan_path) if scan_path else project_dir / DEFAULT_SCAN_PATH
+    if not p.is_absolute():
+        p = project_dir / p
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def parse_task_id(task_id: str) -> tuple:
+    """'gradle:blackboxTest' / 'maven:test@blackbox' / 'blackboxTest' → (system, name, profile)."""
+    system = ""
+    rest = (task_id or "").strip()
+    if ":" in rest:
+        system, rest = rest.split(":", 1)
+        system = system.strip().lower()
+    profile = ""
+    if "@" in rest:
+        rest, profile = rest.split("@", 1)
+    return system, rest.strip(), profile.strip()
+
+
+def _class_simple_name(name: str) -> str:
+    return (name or "").strip().split(".")[-1].replace("*", "")
+
+
+def check_task_selects_classes(scan: dict, task_id: str, test_classes: str) -> list:
+    """scan.json의 selected_by/not_selected_by로 '이 태스크가 대상 테스트를 실제로 고르는지' 검증.
+
+    Returns: 문제 문자열 목록 (빈 목록 = 문제 없음 / 판단 불가)
+    """
+    problems = []
+    if not scan or not task_id or not test_classes:
+        return problems
+    by_name = {}
+    for tc in scan.get("test_classes", []) or []:
+        by_name[tc.get("name", "")] = tc
+        by_name[tc.get("fqn", "")] = tc
+
+    for raw in test_classes.split(","):
+        simple = _class_simple_name(raw)
+        tc = by_name.get(simple) or by_name.get(raw.strip())
+        if not tc:
+            continue
+        if task_id in (tc.get("not_selected_by") or []):
+            reason = (tc.get("selection_reasons") or {}).get(task_id, "제외됨")
+            problems.append(
+                f"{simple}: 태스크 '{task_id}'가 이 클래스를 선택하지 않습니다 ({reason}). "
+                f"이대로 실행하면 0건 선택 후 green이 됩니다")
+    return problems
+
+
+def resolve_test_invocation(project_dir: Path, test_classes: str, scan: dict = None,
+                            test_task: str = "", test_cmd: str = "") -> dict:
+    """어떤 커맨드로 테스트를 돌릴지 결정한다 (D4).
+
+    우선순위:
+      1. --test-cmd (사용자가 통째로 지정)
+      2. --test-task (사용자가 태스크/프로파일 지정, 'gradle:blackboxTest' 형식 지원)
+      3. scan-test-assets의 conventions.blackbox.task_id (+ equivalent_tasks)
+      4. 폴백: 빌드 시스템 기본 태스크 (경고 동반)
+
+    Returns: {"mode","system","task","profile","task_id","source","warnings","errors"}
+    """
+    scan = scan or {}
+    systems = available_build_systems(project_dir) or [detect_build_system(project_dir)]
+    result = {
+        "mode": "task", "system": "", "task": "", "profile": "",
+        "task_id": "", "source": "", "raw_cmd": "",
+        "warnings": [], "errors": [],
+    }
+
+    # 1. --test-cmd
+    if test_cmd:
+        result.update(mode="raw", raw_cmd=test_cmd, source="--test-cmd")
+        return result
+
+    # 2. --test-task
+    if test_task:
+        system, name, profile = parse_task_id(test_task)
+        if not system:
+            system = "gradle" if "gradle" in systems else systems[0]
+        result.update(system=system, task=name, profile=profile,
+                      task_id=f"{system}:{name}" + (f"@{profile}" if profile else ""),
+                      source="--test-task")
+        result["errors"].extend(
+            check_task_selects_classes(scan, result["task_id"], test_classes))
+        return result
+
+    # 3. scan-test-assets의 blackbox 규약
+    bb = (scan.get("conventions", {}) or {}).get("blackbox") or {}
+    candidates = []
+    if bb.get("task_id"):
+        candidates.append(bb["task_id"])
+    candidates.extend(bb.get("equivalent_tasks") or [])
+    for cand in candidates:
+        system, name, profile = parse_task_id(cand)
+        if system and system not in systems:
+            continue
+        problems = check_task_selects_classes(scan, cand, test_classes)
+        if problems:
+            result["warnings"].extend(problems)
+            continue
+        result.update(system=system or systems[0], task=name, profile=profile,
+                      task_id=cand, source="scan-test-assets (conventions.blackbox)")
+        return result
+
+    # 4. 폴백 — 기본 태스크. 다만 그 태스크가 대상을 제외한다면 하드 에러다.
+    system = detect_build_system(project_dir)
+    name = "test"
+    task_id = f"{system}:test"
+    result.update(system=system, task=name, profile="", task_id=task_id,
+                  source="fallback (빌드 시스템 기본 태스크)")
+    problems = check_task_selects_classes(scan, task_id, test_classes)
+    result["errors"].extend(problems)
+    if not scan:
+        result["warnings"].append(
+            "scan-test-assets 산출물(.bbtg/artifacts/test-assets/scan.json)이 없어 기본 "
+            "'test' 태스크를 사용합니다. 프로젝트가 블랙박스 테스트를 별도 태스크/프로파일로 "
+            "분리했다면(예: excludeTags 'blackbox') 0건 선택 후 green이 됩니다 — "
+            "--test-task 또는 --test-cmd로 지정하세요.")
+    elif not bb:
+        result["warnings"].append(
+            "scan.json에 blackbox 규약(conventions.blackbox)이 없어 기본 'test' 태스크를 "
+            "사용합니다. 필요하면 --test-task로 지정하세요.")
+    return result
 
 
 def _jar_suffix(artifact: str) -> str:
@@ -532,86 +695,169 @@ def docker_compose_restart_app(compose_file: str, project_dir: Path, server_dir:
     )
 
 
-def run_tests(project_dir: Path, test_classes: str, server_url: str,
-              db_url: str, db_user: str, db_password: str,
-              wiremock_url: str = "") -> bool:
-    """빌드 시스템을 자동 감지하여 테스트 실행 (Gradle/Maven)"""
-    build = detect_build_system(project_dir)
+def build_sys_props(server_url: str, db_url: str, db_user: str, db_password: str,
+                    wiremock_url: str = "", broker_props: dict = None) -> list:
+    """테스트 JVM에 넘길 -D 시스템 프로퍼티 목록.
 
-    # 시스템 프로퍼티 (공통)
-    sys_props = [f"-Dtest.server.url={server_url}"]
+    D7: 브로커(Kafka/RabbitMQ 등) 접속 정보도 여기서 전달한다. 이벤트 발행 검증 규칙은
+    "실제 브로커 + 컨슈머로 페이로드 단언"을 요구하는데, 지금까지 app/DB/WireMock만
+    넘겨서 테스트가 브로커 주소를 알 방법이 없었다.
+    """
+    props = [f"-Dtest.server.url={server_url}"]
     if db_url:
-        sys_props.append(f"-Dtest.db.url={db_url}")
+        props.append(f"-Dtest.db.url={db_url}")
     if db_user:
-        sys_props.append(f"-Dtest.db.user={db_user}")
+        props.append(f"-Dtest.db.user={db_user}")
     if db_password:
-        sys_props.append(f"-Dtest.db.password={db_password}")
+        props.append(f"-Dtest.db.password={db_password}")
     if wiremock_url:
-        sys_props.append(f"-Dtest.wiremock.url={wiremock_url}")
+        props.append(f"-Dtest.wiremock.url={wiremock_url}")
+    for key, value in (broker_props or {}).items():
+        if value:
+            props.append(f"-D{key}={value}")
+    return props
 
-    if build == "gradle":
+
+def build_test_command(project_dir: Path, invocation: dict, test_classes: str,
+                       sys_props: list) -> list:
+    """resolve_test_invocation 결과 + 대상 클래스 → 실행 커맨드(argv)."""
+    if invocation.get("mode") == "raw":
+        raw = invocation["raw_cmd"]
+        if "{tests}" in raw:
+            raw = raw.replace("{tests}", test_classes)
+        return ["bash", "-c", " ".join([raw] + sys_props)]
+
+    system = invocation.get("system") or detect_build_system(project_dir)
+    task = invocation.get("task") or "test"
+    profile = invocation.get("profile") or ""
+
+    if system == "gradle":
         wrapper = "./gradlew" if (project_dir / "gradlew").exists() else "gradle"
         # S3: --rerun은 Gradle 7.6~8.x 전용. 9.x/7.5 이하에서는 --rerun-tasks를 쓴다.
-        rerun_flag = gradle_rerun_flag(project_dir)
-        cmd = [wrapper, "test", rerun_flag]
+        cmd = [wrapper, task, gradle_rerun_flag(project_dir)]
         for cls in test_classes.split(","):
-            cmd.extend(["--tests", cls.strip()])
-        cmd.extend(sys_props)
-    else:
-        wrapper = "./mvnw" if (project_dir / "mvnw").exists() else "mvn"
-        cmd = [wrapper, "test", "-pl", ".", f"-Dtest={test_classes}"]
-        cmd.extend(sys_props)
+            cls = cls.strip()
+            if cls:
+                cmd.extend(["--tests", cls])
+        return cmd + sys_props
 
-    print(f"  빌드 시스템: {build}")
+    wrapper = "./mvnw" if (project_dir / "mvnw").exists() else "mvn"
+    cmd = [wrapper, task if task and task != "test" else "test", "-pl", "."]
+    if profile:
+        cmd.append(f"-P{profile}")
+    cmd.append(f"-Dtest={test_classes}")
+    return cmd + sys_props
+
+
+def gradle_test_results_dir(project_dir: Path, task: str) -> Path:
+    """Gradle test-results 디렉토리는 **태스크 이름**을 따른다 (blackboxTest → .../blackboxTest)."""
+    return project_dir / "build" / "test-results" / (task or "test")
+
+
+def run_tests(project_dir: Path, test_classes: str, server_url: str,
+              db_url: str, db_user: str, db_password: str,
+              wiremock_url: str = "", invocation: dict = None,
+              broker_props: dict = None, timeout: int = 300,
+              allow_empty: bool = False) -> bool:
+    """결정된 테스트 태스크로 테스트를 실행한다 (Gradle/Maven/사용자 지정 커맨드).
+
+    D4: 실행 후 **선택된 테스트가 0건이면 green으로 보지 않는다**.
+    """
+    if invocation is None:
+        invocation = resolve_test_invocation(project_dir, test_classes)
+
+    sys_props = build_sys_props(server_url, db_url, db_user, db_password,
+                                wiremock_url, broker_props)
+    cmd = build_test_command(project_dir, invocation, test_classes, sys_props)
+
+    print(f"  빌드 시스템: {invocation.get('system') or detect_build_system(project_dir)}")
+    print(f"  테스트 태스크: {invocation.get('task_id') or invocation.get('raw_cmd')} "
+          f"(출처: {invocation.get('source')})")
     print(f"  테스트 실행: {test_classes}")
-    result = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True, timeout=300)
+    print(f"  커맨드: {' '.join(cmd)}")
+    result = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True,
+                            timeout=timeout)
 
-    # 결과 파싱
     output = result.stdout + result.stderr
+    total, failures, errors, skipped = parse_test_counts(
+        output, project_dir, invocation)
 
-    # Maven 형식: "Tests run: N, Failures: N, Errors: N, Skipped: N"
-    test_match = re.search(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)", output)
-    if test_match:
-        total, fail, err, skip = test_match.groups()
-        status = "✅ GREEN" if int(fail) == 0 and int(err) == 0 else "❌ RED"
-        print(f"  {status} — Tests: {total}, Failures: {fail}, Errors: {err}, Skipped: {skip}")
-    else:
-        # Gradle: test-results XML에서 파싱 시도
-        test_results_dir = project_dir / "build" / "test-results" / "test"
-        if build == "gradle" and test_results_dir.exists():
-            _parse_gradle_test_results(test_results_dir, result.returncode)
-        else:
-            print(f"  ⚠️  테스트 결과 파싱 실패")
-            if result.returncode != 0:
-                lines = output.strip().split("\n")
-                for line in lines[-30:]:
-                    print(f"    {line}")
+    if total is None:
+        print("  ⚠️  테스트 결과 파싱 실패 — 실행 건수를 확인할 수 없습니다")
+        if result.returncode != 0:
+            for line in output.strip().split("\n")[-30:]:
+                print(f"    {line}")
+        return result.returncode == 0
 
-    return result.returncode == 0
+    if total == 0:
+        print("  ❌ 선택된 테스트 0건 — '공허한 green'입니다.")
+        print(f"     태스크 '{invocation.get('task_id')}'가 대상 클래스를 하나도 고르지 "
+              f"않았습니다(태그 필터/include 패턴 확인). "
+              f"--test-task 또는 --test-cmd로 블랙박스 태스크를 지정하세요.")
+        return bool(allow_empty)
+
+    status = "✅ GREEN" if failures == 0 and errors == 0 else "❌ RED"
+    print(f"  {status} — Tests: {total}, Failures: {failures}, "
+          f"Errors: {errors}, Skipped: {skipped}")
+    return result.returncode == 0 and failures == 0 and errors == 0
 
 
-def _parse_gradle_test_results(test_results_dir: Path, returncode: int):
-    """Gradle test-results XML에서 테스트 결과 파싱"""
+def parse_test_counts(output: str, project_dir: Path, invocation: dict) -> tuple:
+    """실행 로그 + 리포트 XML에서 (total, failures, errors, skipped) 파싱.
+
+    파싱 자체가 불가능하면 (None, 0, 0, 0)을 돌려준다 — 0건과 '알 수 없음'은 다르다.
+    """
+    # Maven surefire 요약: "Tests run: N, Failures: N, Errors: N, Skipped: N"
+    matches = list(re.finditer(
+        r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)", output))
+    if matches:
+        total, fail, err, skip = (int(x) for x in matches[-1].groups())
+        return total, fail, err, skip
+
+    # Maven: 선택된 테스트가 없으면 surefire가 아예 요약을 찍지 않는다
+    if re.search(r"No tests to run|Tests are skipped|No tests were executed", output):
+        return 0, 0, 0, 0
+
+    # Gradle: test-results XML (디렉토리는 태스크 이름을 따른다)
+    if (invocation or {}).get("system") == "gradle" or (invocation or {}).get("mode") == "raw":
+        task = (invocation or {}).get("task") or "test"
+        for candidate in (gradle_test_results_dir(project_dir, task),
+                          gradle_test_results_dir(project_dir, "test")):
+            if candidate.exists():
+                counts = _parse_gradle_test_results(candidate)
+                if counts[0] is not None:
+                    return counts
+        # 태스크는 돌았지만 결과 디렉토리가 없다 = 선택된 테스트 0건
+        if re.search(r"NO-SOURCE|no tests found|No tests found for given includes", output,
+                     re.IGNORECASE):
+            return 0, 0, 0, 0
+
+    return None, 0, 0, 0
+
+
+def _parse_gradle_test_results(test_results_dir: Path, returncode: int = 0) -> tuple:
+    """Gradle test-results XML 집계 → (total, failures, errors, skipped).
+
+    XML이 하나도 없으면 (None, 0, 0, 0) — 판단 불가.
+    """
     import xml.etree.ElementTree as ET
 
     total = failures = errors = skipped = 0
+    found = False
     for xml_file in test_results_dir.glob("TEST-*.xml"):
         try:
-            tree = ET.parse(str(xml_file))
-            root = tree.getroot()
-            total += int(root.get("tests", 0))
-            failures += int(root.get("failures", 0))
-            errors += int(root.get("errors", 0))
-            skipped += int(root.get("skipped", 0))
+            root = ET.parse(str(xml_file)).getroot()
         except Exception:
             continue
+        found = True
+        total += int(root.get("tests", 0))
+        failures += int(root.get("failures", 0))
+        errors += int(root.get("errors", 0))
+        skipped += int(root.get("skipped", 0))
 
-    if total > 0:
-        status = "✅ GREEN" if failures == 0 and errors == 0 else "❌ RED"
-        print(f"  {status} — Tests: {total}, Failures: {failures}, Errors: {errors}, Skipped: {skipped}")
-    else:
-        status = "✅ GREEN" if returncode == 0 else "❌ RED"
-        print(f"  {status} (exit code: {returncode})")
+    if not found:
+        return None, 0, 0, 0
+    return total, failures, errors, skipped
 
 
 def generate_report(project_dir: Path, server_dir: Path,
@@ -758,12 +1004,45 @@ def main():
     parser.add_argument("--project-name", default="", help="docker compose 프로젝트 이름 (-p). 병렬 실행/스코프 격리용")
     parser.add_argument("--includes", default="", help="JaCoCo includes 패턴 (미지정 시 base-package 기반 자동 생성)")
     parser.add_argument("--wiremock-url", default="", help="WireMock URL (테스트 시스템 프로퍼티로 전달)")
+    # --- D4: 테스트 태스크 지정 ---
+    parser.add_argument("--test-task", default="",
+                        help="테스트를 실행할 빌드 태스크. 'blackboxTest', 'gradle:blackboxTest', "
+                             "'maven:test@blackbox'(프로파일) 형식. 미지정 시 scan-test-assets의 "
+                             "conventions.blackbox를 사용하고, 그것도 없으면 기본 test 태스크(경고).")
+    parser.add_argument("--test-cmd", default="",
+                        help="테스트 실행 커맨드를 통째로 지정 (예: './gradlew blackboxTest'). "
+                             "'{tests}' 자리표시자에 --test-classes가 치환된다. 시스템 프로퍼티는 자동 추가.")
+    parser.add_argument("--test-assets-scan", default="",
+                        help="scan-test-assets 산출물 경로 (기본: .bbtg/artifacts/test-assets/scan.json)")
+    parser.add_argument("--allow-empty-test-selection", action="store_true",
+                        help="선택된 테스트가 0건이어도 실패로 보지 않음 (기본: 실패 — '공허한 green' 방지)")
+    # --- D7: 브로커(Kafka/MQ) 접속 정보 전달 ---
+    parser.add_argument("--broker-url", default="",
+                        help="메시지 브로커 bootstrap/접속 주소. -Dtest.broker.url 로 테스트에 전달")
+    parser.add_argument("--kafka-bootstrap", default="",
+                        help="Kafka bootstrap servers. -Dtest.kafka.bootstrap 으로 테스트에 전달")
+    parser.add_argument("--broker-prop", action="append", default=[], metavar="KEY=VALUE",
+                        help="테스트에 넘길 추가 시스템 프로퍼티 (반복 지정 가능). 예: "
+                             "--broker-prop test.kafka.topic=diary.created")
+    parser.add_argument("--test-timeout", type=int, default=300, help="테스트 실행 타임아웃(초)")
     parser.add_argument("--start-only", action="store_true", help="서버 기동만")
     parser.add_argument("--report-only", action="store_true", help="리포트만 생성")
     parser.add_argument("--stop-and-report", action="store_true", help="서버 종료 + 리포트")
     parser.add_argument("--max-wait", type=int, default=60, help="서버 기동 대기 시간(초)")
 
     args = parser.parse_args()
+
+    broker_props = {}
+    if args.broker_url:
+        broker_props["test.broker.url"] = args.broker_url
+    if args.kafka_bootstrap:
+        broker_props["test.kafka.bootstrap"] = args.kafka_bootstrap
+    for kv in args.broker_prop:
+        if "=" not in kv:
+            print(f"❌ --broker-prop 형식은 KEY=VALUE 입니다: {kv}")
+            sys.exit(1)
+        key, value = kv.split("=", 1)
+        broker_props[key.strip()] = value.strip()
 
     project_dir = Path(args.project_dir).resolve()
 
@@ -836,9 +1115,15 @@ def main():
         return
 
     # === stop-and-report 모드 ===
+    # D5: --docker-compose를 지원한다. compose로 띄운 앱은 컨테이너를 stop 해야
+    #     JaCoCo shutdown hook이 exec 파일을 쓴다 — 호스트 프로세스 SIGTERM은 소용이 없다.
     if args.stop_and_report:
         print("\n[1/2] 서버 종료")
-        stop_server(server_dir)
+        if args.docker_compose:
+            docker_compose_stop_app(args.docker_compose, project_dir, server_dir,
+                                    args.app_service, project_name=args.project_name)
+        else:
+            stop_server(server_dir)
         print("\n[2/2] 리포트 생성")
         summary = generate_report(project_dir, server_dir, jacoco_cli, base_package)
         if summary:
@@ -853,20 +1138,59 @@ def main():
         sys.exit(1)
 
     # === start-only 모드 ===
+    # D5: --docker-compose로도 "기동만" 할 수 있어야 한다. 그래야 테스트는 올바른
+    #     블랙박스 태스크로 직접 돌리고 커버리지 수집만 이 스킬에 맡길 수 있다.
     if args.start_only:
         print("\n[서버 기동]")
-        proc = start_server(args.start_cmd, server_dir, jacoco_agent, includes_pattern)
-        if not wait_for_server(health_url, args.max_wait):
-            proc.terminate()
-            sys.exit(1)
-        print(f"\n  서버 PID: {proc.pid}")
+        stop_hint = "--stop-and-report"
+        if args.docker_compose:
+            if check_server(health_url):
+                print("  ⚠️  서버가 이미 실행 중입니다. app 서비스를 재시작합니다.")
+                docker_compose_stop_app(args.docker_compose, project_dir, server_dir,
+                                        args.app_service, project_name=args.project_name)
+                time.sleep(3)
+            docker_compose_start(args.docker_compose, project_dir, server_dir,
+                                 jacoco_agent, includes_pattern, args.app_service,
+                                 project_name=args.project_name)
+            if not wait_for_server(health_url, args.max_wait):
+                docker_compose_stop_app(args.docker_compose, project_dir, server_dir,
+                                        args.app_service, project_name=args.project_name)
+                sys.exit(1)
+            stop_hint = (f"--stop-and-report --docker-compose {args.docker_compose} "
+                         f"--app-service {args.app_service}")
+            if args.project_name:
+                stop_hint += f" --project-name {args.project_name}"
+        else:
+            proc = start_server(args.start_cmd, server_dir, jacoco_agent, includes_pattern)
+            if not wait_for_server(health_url, args.max_wait):
+                proc.terminate()
+                sys.exit(1)
+            print(f"\n  서버 PID: {proc.pid}")
         print(f"  테스트 실행 후 다음 명령으로 리포트 생성:")
-        print(f"    python3 {__file__} --project-dir {project_dir} --base-package {base_package} --stop-and-report")
+        print(f"    python3 {__file__} --project-dir {project_dir} "
+              f"--base-package {base_package} {stop_hint}")
         return
 
     # === 전체 워크플로우 ===
     if not args.test_classes:
         print("❌ --test-classes 인자가 필요합니다.")
+        sys.exit(1)
+
+    # D4: 서버를 띄우기 **전에** 테스트 태스크를 확정하고 검증한다.
+    #     0건 선택이 확정된 조합이면 기동 비용을 쓰기 전에 멈춘다.
+    scan = load_test_assets_scan(project_dir, args.test_assets_scan)
+    invocation = resolve_test_invocation(project_dir, args.test_classes, scan,
+                                         args.test_task, args.test_cmd)
+    print(f"\n  테스트 태스크: {invocation.get('task_id') or invocation.get('raw_cmd')} "
+          f"(출처: {invocation.get('source')})")
+    for w in invocation["warnings"]:
+        print(f"  ⚠️  {w}")
+    if invocation["errors"] and not args.allow_empty_test_selection:
+        print("\n❌ 선택된 테스트가 0건이 될 태스크입니다 — 실행을 중단합니다 (공허한 green 방지).")
+        for e in invocation["errors"]:
+            print(f"   - {e}")
+        print("   --test-task 로 블랙박스 태스크를 지정하거나 --test-cmd 로 커맨드를 직접 지정하세요.")
+        print("   (의도한 것이라면 --allow-empty-test-selection)")
         sys.exit(1)
 
     server_proc = None
@@ -901,7 +1225,9 @@ def main():
         test_ok = run_tests(
             project_dir, args.test_classes, args.server_url,
             args.db_url, args.db_user, args.db_password,
-            args.wiremock_url,
+            args.wiremock_url, invocation=invocation,
+            broker_props=broker_props, timeout=args.test_timeout,
+            allow_empty=args.allow_empty_test_selection,
         )
 
         # Step 3: 서버 종료

@@ -31,10 +31,14 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
 - `--file` (필수): Service Java 파일 경로
 - `--method` (필수): 분석 대상 메서드명
 - `--output` (선택): 산출물 저장 디렉토리 (기본: `.bbtg/artifacts/test-plan`)
+- `--key-params-output` (선택): `collect-key-params` 원본 JSON 저장 디렉토리
+  (기본: `--output`의 형제 `key-params`). `mutate-red-params --params-json`이 이 파일을 읽는다.
 
 ## 내부 동작
 
 1. `collect-key-params` 실행 (lib/collect-key-params/) → RED 파라미터 + 분기 조건 추출
+   → 원본 JSON을 `.bbtg/artifacts/key-params/{ClassName}_{MethodName}.json`에 저장한다 (D8).
+   generate-tests Step 2-B의 `mutate-red-params --params-json`이 이 경로를 참조한다.
 2. `collect-test-scenarios` 실행 (lib/collect-test-scenarios/) → exception_paths + business_branches 추출
 3. RED 파라미터의 BRANCH_CONDITION/EQUALITY_CHECK에서 분기값 파싱
 4. 각 분기값별 필수 테스트 케이스 생성:
@@ -52,6 +56,11 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
 정적 taint 분석은 `@NotNull`/`@Size` 같은 선언적 제약을 보지 못한다. 그래서 제약만 있고
 서비스 코드에 if 분기가 없는 API는 Invalid Input이 0건으로 나왔다. 이 스킬은 메서드 시그니처의
 DTO 타입(및 `@Valid`로 연결된 중첩 DTO)을 찾아 필드 제약을 읽고 케이스를 생성한다.
+
+**클래스형 DTO와 `record` DTO를 모두 지원한다 (D2).** record는 필드 선언(`private String x;`)이
+없고 헤더의 컴포넌트 목록(`record Req(@NotBlank String userId, @NotNull @Min(1) Integer score)`)이
+계약이므로 별도로 파싱한다. 접근제어자 기반 필드 정규식만 쓰던 시절에는 record DTO의 제약이
+0건으로 잡혀 Invalid Input 계획이 통째로 비었다.
 
 | 어노테이션 | 생성되는 케이스 |
 |-----------|----------------|
@@ -93,6 +102,7 @@ DTO 타입(및 `@Valid`로 연결된 중첩 DTO)을 찾아 필드 제약을 읽�
   "class": "MblCntcProdService",
   "method": "retrieveProdInfoByTlnoStusApim",
   "artifact_path": ".bbtg/artifacts/test-plan/MblCntcProdService_retrieveProdInfoByTlnoStusApim.md",
+  "key_params_path": ".bbtg/artifacts/key-params/MblCntcProdService_retrieveProdInfoByTlnoStusApim.json",
   "test_cases": [
     {
       "id": "invalidInput_missing_entrId",

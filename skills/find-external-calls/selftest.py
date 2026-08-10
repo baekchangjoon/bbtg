@@ -143,6 +143,41 @@ check("KafkaListener 토픽 추출",
       [["diary.created"]])
 
 
+# ---------------------------------------------------------------------------
+# D9: import 문이 없는 같은 패키지 의존성도 DI 체인 탐색에 포함돼야 한다.
+#     (tree-sitter가 없는 환경에서는 체인 탐색이 진입 파일만 반환하므로 건너뛴다)
+# ---------------------------------------------------------------------------
+if fec.PARSER_AVAILABLE:
+    import tempfile
+
+    _root = Path(tempfile.mkdtemp()) / "src" / "main" / "java"
+    _pkg = _root / "com" / "example" / "app"
+    _pkg.mkdir(parents=True)
+    (_pkg / "OrderController.java").write_text('''
+package com.example.app;
+
+@RestController
+public class OrderController {
+    private final OrderService orderService;
+    public OrderController(OrderService orderService) { this.orderService = orderService; }
+    @PostMapping("/orders")
+    public String create() { return orderService.create(); }
+}
+''', encoding="utf-8")
+    (_pkg / "OrderService.java").write_text('''
+package com.example.app;
+
+@Service
+public class OrderService {
+    public String create() { return "ok"; }
+}
+''', encoding="utf-8")
+
+    chain = fec._collect_dependency_files(_pkg / "OrderController.java", _root, set())
+    check("D9 import 없는 같은 패키지 서비스도 DI 체인에 포함",
+          sorted(c[1] for c in chain), ["OrderController", "OrderService"])
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

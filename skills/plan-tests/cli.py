@@ -347,12 +347,127 @@ def _find_class_file(class_name: str, src_root: Path) -> Path:
     return None
 
 
+_ANNOTATION_RE = re.compile(r"@(\w+)\s*(\(([^)]*)\))?")
+
+
+def _split_top_level(text: str) -> list:
+    """괄호/제네릭/문자열 안의 쉼표를 무시하고 최상위 쉼표로 자른다."""
+    parts, buf = [], []
+    depth = angle = 0
+    in_str = in_char = False
+    for ch in text:
+        if in_str:
+            buf.append(ch)
+            if ch == '"':
+                in_str = False
+            continue
+        if in_char:
+            buf.append(ch)
+            if ch == "'":
+                in_char = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "'":
+            in_char = True
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == "<":
+            angle += 1
+        elif ch == ">":
+            angle = max(0, angle - 1)
+        if ch == "," and depth == 0 and angle == 0:
+            parts.append("".join(buf))
+            buf = []
+            continue
+        buf.append(ch)
+    if "".join(buf).strip():
+        parts.append("".join(buf))
+    return [p for p in parts if p.strip()]
+
+
+def _record_header_params(source: str, target_class: str) -> str:
+    """`record Foo(...)` 헤더의 컴포넌트 선언부를 통째로 돌려준다 (없으면 "")."""
+    m = re.search(rf"\brecord\s+{re.escape(target_class)}\s*\(", source)
+    if not m:
+        return ""
+    start = m.end() - 1          # '(' 위치
+    depth = 0
+    for i in range(start, len(source)):
+        ch = source[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return source[start + 1:i]
+    return ""
+
+
+def _parse_record_constraints(source: str, target_class: str) -> list:
+    """Java record 컴포넌트의 Bean Validation 제약을 추출 (D2).
+
+    record DTO는 필드 선언(`private String x;`)이 없고 헤더의 컴포넌트 목록
+    (`record Req(@NotBlank String userId, @NotNull @Min(1) Integer score)`)이 계약이다.
+    접근제어자 기반 필드 정규식만으로는 제약이 0건으로 잡혀 invalidInput 계획이 통째로 빈다.
+
+    Returns: [{"field","type","annotation","args"[,"nested_type"]}]
+    """
+    header = _record_header_params(source, target_class)
+    if not header.strip():
+        return []
+
+    constraints = []
+    for comp in _split_top_level(header):
+        comp = comp.strip()
+        if not comp:
+            continue
+        anns = [(m.group(1), m.group(3) or "") for m in _ANNOTATION_RE.finditer(comp)]
+        rest = _ANNOTATION_RE.sub(" ", comp).strip()
+        rest = re.sub(r"\bfinal\b", " ", rest).strip()
+        tokens = rest.split()
+        if len(tokens) < 2:
+            continue
+        comp_name = tokens[-1]
+        comp_type = " ".join(tokens[:-1]).replace("...", "[]")
+        if not comp_name.isidentifier():
+            continue
+
+        nested_marked = any(a == "Valid" for a, _ in anns)
+        for ann, args in anns:
+            if ann in _CONSTRAINT_ANNOTATIONS:
+                constraints.append({
+                    "field": comp_name,
+                    "type": comp_type,
+                    "annotation": ann,
+                    "args": args,
+                })
+        if nested_marked:
+            base_type = comp_type.split("<")[0].replace("[]", "").strip()
+            inner = re.search(r"<\s*([\w.]+)\s*>", comp_type)
+            nested_type = (inner.group(1).split(".")[-1] if inner
+                           else base_type.split(".")[-1])
+            if nested_type and nested_type not in _JDK_TYPES:
+                constraints.append({
+                    "field": comp_name,
+                    "type": comp_type,
+                    "annotation": "Valid",
+                    "args": "",
+                    "nested_type": nested_type,
+                })
+    return constraints
+
+
 def _parse_validation_constraints(java_file: Path, target_class: str = None) -> list:
     """DTO 소스에서 필드별 Bean Validation 제약을 추출.
 
     **중첩 클래스 경계를 추적한다.** 중괄호 depth를 세어 대상 클래스(=파일의 최상위 타입)의
     본문에 있는 필드만 수집한다. static 중첩 클래스(`public static class Inner { ... }`)의
     필드를 바깥 DTO의 필드로 오수집하면, 존재하지 않는 요청 필드에 대한 케이스가 만들어진다.
+
+    **record DTO도 지원한다** (D2) — 컴포넌트 목록은 필드 선언이 아니므로 별도로 파싱한다.
 
     Returns: [{"field","type","annotation","args","nested_type"}]
     """
@@ -362,7 +477,7 @@ def _parse_validation_constraints(java_file: Path, target_class: str = None) -> 
         return []
 
     target_class = target_class or java_file.stem
-    constraints = []
+    constraints = _parse_record_constraints(source, target_class)
     pending = []            # [(annotation, args)]
     nested_marked = False
     depth = 0
@@ -881,6 +996,62 @@ def _load_or_run_skill(artifact_path: Path, skill_name: str, skill_args: list) -
     return result
 
 
+def _external_call_warnings(ec: dict) -> list:
+    """find-external-calls의 external_calls 항목 1건 → cross-check warning 목록 (D1).
+
+    **`deep_inspection`은 null일 수 있다.** find-external-calls는 이벤트 발행
+    (`pattern: "event_publish"`) 항목에 deep inspection을 수행하지 않고 `null`을 넣는다.
+    `ec.get("deep_inspection", {})`는 **키가 존재하고 값이 None이면 None을 돌려주므로**
+    뒤이은 `.get(...)`이 AttributeError로 죽는다 — Kafka/ApplicationEvent를 쓰는 모든
+    프로젝트에서 Step 2가 중단됐다. 값 기준(`or {}`)으로 정규화한다.
+
+    아울러 이벤트 발행 항목은 HTTP 연동이 아니므로 "외부 HTTP 연동"으로 뭉뚱그리지 않고
+    브로커/리스너 검증 지침을 별도 카테고리로 낸다.
+    """
+    if not isinstance(ec, dict):
+        return []
+
+    call_type = ec.get("type", "") or ""
+    methods = [m for m in (ec.get("methods_called") or []) if m]
+    deep = ec.get("deep_inspection") or {}
+    if not isinstance(deep, dict):
+        deep = {}
+    bypass = deep.get("bypass_patterns") or []
+    url_props = deep.get("url_properties") or []
+    wiremock = ec.get("wiremock_applicable", False)
+    call_label = f"{call_type}.{', '.join(methods)}" if methods else call_type
+
+    # --- 이벤트/메시지 발행 ---
+    if ec.get("integration_kind") == "event" or ec.get("pattern") == "event_publish":
+        parts = [f"{call_label}: 이벤트/메시지 발행 (관측 가능한 부수효과)"]
+        channel = ec.get("event_channel") or ""
+        payload = ec.get("event_payload_type") or ""
+        if channel:
+            parts.append(f"채널/토픽: {channel}")
+        if payload:
+            parts.append(f"페이로드 타입: {payload}")
+        verification = ec.get("event_verification") or ec.get("recommendation") or ""
+        if verification:
+            parts.append(verification)
+        return [{
+            "category": "이벤트 발행 검증",
+            "message": " → ".join(parts),
+            "source_skill": "find-external-calls",
+        }]
+
+    # --- HTTP/기타 외부 연동 ---
+    msg_parts = [f"{call_label}: 외부 HTTP 연동"]
+    if bypass:
+        msg_parts.append(f"bypass 가능: {'; '.join(bypass)}")
+    if wiremock and url_props:
+        msg_parts.append(f"WireMock 대상 URL 프로퍼티: {', '.join(url_props)}")
+    return [{
+        "category": "외부 연동 전략",
+        "message": " → ".join(msg_parts),
+        "source_skill": "find-external-calls",
+    }]
+
+
 def collect_cross_check_warnings(file_path: str, method_name: str, class_name: str) -> list:
     """Collect cross-check warnings from sibling skill artifacts and outputs.
 
@@ -990,22 +1161,7 @@ def collect_cross_check_warnings(file_path: str, method_name: str, class_name: s
     if ext_result:
         external_calls = ext_result.get("external_calls", [])
         for ec in external_calls:
-            call_type = ec.get("type", "")
-            methods = ec.get("methods_called", [])
-            bypass = ec.get("deep_inspection", {}).get("bypass_patterns", [])
-            wiremock = ec.get("wiremock_applicable", False)
-            url_props = ec.get("deep_inspection", {}).get("url_properties", [])
-
-            msg_parts = [f"{call_type}.{', '.join(methods)}: 외부 HTTP 연동"]
-            if bypass:
-                msg_parts.append(f"bypass 가능: {'; '.join(bypass)}")
-            if wiremock and url_props:
-                msg_parts.append(f"WireMock 대상 URL 프로퍼티: {', '.join(url_props)}")
-            warnings.append({
-                "category": "외부 연동 전략",
-                "message": " → ".join(msg_parts),
-                "source_skill": "find-external-calls",
-            })
+            warnings.extend(_external_call_warnings(ec))
 
     # --- 4. extract-api-specs (cached or run inline) ---
     specs_class_name = Path(file_path).stem
@@ -1212,12 +1368,42 @@ def _detect_http_method(file_path: str, method_name: str) -> str:
     return "POST"
 
 
+def _key_params_dir(output_dir: str, override: str = None) -> Path:
+    """collect-key-params JSON을 저장할 디렉토리 (D8).
+
+    기본값은 --output(`.bbtg/artifacts/test-plan`)의 형제 `key-params` 디렉토리다.
+    generate-tests Step 2-B가 지시하는 경로와 일치한다.
+    """
+    if override:
+        return Path(override)
+    out = Path(output_dir)
+    parent = out.parent
+    # --output이 상대 단일 세그먼트면 parent가 '.'이 되므로 그 옆에 만든다
+    return parent / "key-params"
+
+
+def _save_key_params(params_output: dict, output_dir: str, override: str,
+                     class_name: str, method_name: str) -> Path:
+    """collect-key-params 결과를 `key-params/{Class}_{Method}.json`으로 저장한다 (D8)."""
+    target_dir = _key_params_dir(output_dir, override)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"{class_name}_{method_name}.json"
+    target.write_text(json.dumps(params_output, ensure_ascii=False, indent=2),
+                      encoding="utf-8")
+    print(f"[OK] key-params artifact saved: {target}", file=sys.stderr)
+    return target
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generate required test case mapping from param analysis + test scenarios")
     parser.add_argument("--file", required=True, help="Service Java file path")
     parser.add_argument("--method", required=True, help="Method name to analyze")
     parser.add_argument("--http-method", default=None, help="HTTP method (GET, POST, PUT, DELETE). Auto-detected from Controller if omitted.")
     parser.add_argument("--output", default=".bbtg/artifacts/test-plan", help="Output directory")
+    parser.add_argument("--key-params-output", default=None,
+                        help="collect-key-params 원본 JSON 저장 디렉토리 "
+                             "(기본: --output의 형제 디렉토리 key-params). "
+                             "mutate-red-params --params-json이 이 파일을 참조한다.")
     args = parser.parse_args()
 
     file_path = args.file
@@ -1231,6 +1417,12 @@ def main():
         sys.exit(1)
 
     class_name = params_output.get("class", "Unknown")
+
+    # --- Step 1.5: collect-key-params 원본을 아티팩트로 저장 (D8) ---
+    # generate-tests Step 2-B가 `--params-json .bbtg/artifacts/key-params/{Class}_{Method}.json`을
+    # 지시하는데 그 파일을 만드는 주체가 없었다. plan-tests가 이미 실행한 결과를 그대로 남긴다.
+    key_params_file = _save_key_params(params_output, args.output, args.key_params_output,
+                                       class_name, method_name)
 
     # --- Step 2: Run collect-test-scenarios ---
     http_method = args.http_method or _detect_http_method(file_path, method_name)
@@ -1320,6 +1512,7 @@ def main():
         "class": class_name,
         "method": method_name,
         "artifact_path": str(output_file),
+        "key_params_path": str(key_params_file),
         "test_cases": test_cases,
         "summary": {
             "happyPath": len([tc for tc in test_cases if tc["prefix"] == "happyPath"]),
