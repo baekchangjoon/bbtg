@@ -418,8 +418,10 @@ Step 2    Test Plan Generation (plan-tests)
 Step 2-B  Invalid Input Mutation Plan
 Step 3    Parallel Analysis (Auth / External / DB)
 Step 4    Test Code Generation          ← 스캔 결과를 소비 (중복 생략·재사용·규약)
-Step 5    Test Code Validation          ← 규약 정적 검증
-Step 6    Test Execution                ← 빌드 선택 실행 확인 (Step 6-0)
+Step 5    Test Code Validation          (check-test-code)
+Step 5-B  ▶ 빌드 선택 여부 정적 검증  (--verify-selection)      ← 신설
+Step 6    Test Execution
+Step 6-0  ▶ 빌드 선택 여부 실행 확인  (실제 빌드 태스크)         ← 신설
 ```
 
 **Step 0 뒤 / Step 1 앞**에 두는 이유:
