@@ -17,7 +17,7 @@ description: Use when the user asks to generate black-box / out-of-process integ
 
 # BBTG — API Integration Test Automation
 
-You are an expert API Integration Test engineer. Generate hallucination-free Black-Box API Integration Tests by orchestrating the provided static analysis skills in a strict multi-step pipeline (Step 0 → 1 → 2 → 3 → 4 → 5 → 6).
+You are an expert API Integration Test engineer. Generate hallucination-free Black-Box API Integration Tests by orchestrating the provided static analysis skills in a strict multi-step pipeline (Step 0 → 0.5 → 1 → 2 → 3 → 4 → 5 → 5-B → 6).
 
 > **스킬 설계 원칙**: 각 스킬은 LLM이 소스코드를 직접 읽는 것 대비 토큰을 절약하기 위해 존재한다.
 > 스킬 산출물은 수천 줄의 소스를 수백 줄로 압축하여 컨텍스트 비용을 ~80% 절감한다.
@@ -168,6 +168,39 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
   python3 "$CLAUDE_PLUGIN_ROOT"/skills/dependency-map/cli.py --file <CONTROLLER_FILE> --method <HANDLER_METHOD>
   ```
 
+### Step 0.5: 기존 테스트 자산 스캔 (Existing Test Asset Scan) — 생략 금지
+
+> **왜 있는가**: 이 단계가 없어서 실제 회귀에서 (1) 이미 있는 공용 지원 클래스를 못 보고 플럼빙
+> ~150줄을 복붙했고, (2) 저장소 규약인 `@Tag("blackbox")`를 빠뜨려 `./gradlew blackboxTest`가
+> **0건 선택 후 green**을 반환했으며(공허한 green), (3) 기존 테스트가 커버하던 분기를 5/6 중복
+> 생성했다. 상세 설계: `docs/design/existing-test-asset-scan.md`
+
+* **Execute**: `skills/scan-test-assets` — 프로젝트당 1회 전체 스캔 + 엔드포인트별 질의
+  ```bash
+  # (a) 프로젝트 전체 스캔 — .bbtg/artifacts/test-assets/scan.json 이 없거나 오래됐을 때
+  python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path .
+
+  # (b) 이번 엔드포인트에 대한 기존 커버리지 질의
+  python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . \
+    --endpoint "<HTTP_METHOD> <API_URL_PATH>"
+  ```
+
+* **읽어야 할 필드**:
+  * `query.existing[]` / `query.covered_signatures` → 이미 커버된 시나리오
+  * `query.support_class_recommendation` → 재사용할 공용 지원 클래스와 패키지·visibility
+  * `query.convention_requirement` → 붙여야 할 `tags`, 클래스명 `class_suffix`, `package`, `verify_task`
+  * `warnings[]` → 저장소에 이미 존재하는 "공허한 green" 위험 경고
+
+* **결과 반영 지점**: Step 2(계획 케이스에 판정 표기) → Step 4(생성/생략·재사용·네이밍) →
+  Step 5(선택 여부 정적 검증) → Step 6-0(선택 여부 실행 확인).
+
+* **스캔 결과가 비어 있으면**(기존 테스트 없음 / 빌드 필터 없음) 기존 방식대로 진행한다. 단
+  `conventions.blackbox`가 `null`이면 그 사실을 사용자에게 보고한다(규약을 추론할 근거가 없음).
+
+* **주의(캐시 staleness)**: 한 세션에서 여러 엔드포인트를 처리할 때, 앞 엔드포인트에서 생성한 테스트는
+  뒤 엔드포인트의 (a) 스캔 결과에 반영되지 않을 수 있다. 이는 "중복 생성"(값싼 실패) 방향이므로
+  의도적으로 허용한다. 정확도가 필요하면 엔드포인트마다 (a)를 다시 실행한다.
+
 ### Step 1: Project Environment Discovery (Foundation)
 
 `inspect-stack` 스킬을 실행하여 프로젝트 기술 스택을 파악한다.
@@ -198,6 +231,9 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
   * 이 산출물이 이후 Step 4, Step 6의 기준 체크리스트가 된다.
   * 동일 API에 대해 반복 요청해도 항상 동일한 테스트 케이스 목록이 보장된다.
   * 내부 교차 검증: NullUtil.isNone(X) 패턴은 invalidInput_missing_X와 자동 매핑되어 중복 케이스 제거, API 파라미터로 제어 불가능한 내부 데이터 의존 분기는 자동 제외
+  * **기존 커버 표기**: Step 0.5의 `scan-test-assets` 산출물과 대조하여, 각 계획 케이스에
+    `duplicate` / `partial` / `new` 판정을 붙여둔다(판정 규칙은 Step 4 참조). Step 4에서 처음
+    대조하면 계획 체크리스트가 이미 오염된 상태가 된다.
   * **NOTE**: `collect-key-params`와 `collect-test-scenarios`는 이 스킬이 내부에서 자동 호출하므로 별도 실행하지 않는다.
 
 * **Output**: 각 요청 파라미터의 비즈니스 로직 영향도 분류
@@ -621,6 +657,61 @@ Step 2-B에서 생성된 `.bbtg/artifacts/invalid-input-plan/{ClassName}_{Method
 산출물에 있는 모든 테스트 케이스 ID가 생성되는 테스트 코드에 대응하는 메서드로 존재해야 한다.
 산출물에 없는 케이스를 추가하는 것은 허용하지만, 산출물에 있는 케이스를 빠뜨리는 것은 금지한다.
 
+**⚠️ 기존 테스트 자산 반영 규칙 (CRITICAL — Step 0.5 산출물 소비)**:
+
+Step 0.5의 `.bbtg/artifacts/test-assets/scan.json` 을 반드시 반영한다.
+
+**(a) 중복 케이스 — 3단 판정. 확신이 없으면 생성한다.**
+
+계획 케이스 1건마다 `endpoint_coverage`(또는 `query.existing[]`)와 대조한다.
+
+1. **후보 축소**: `"{METHOD} {canonical_path}"` 키가 같은 항목만 후보. 없으면 → `new`(생성).
+2. **서명 비교**: `"{METHOD} {canonical_path}?{정렬된 쿼리키}#{상태코드}"` 가 같은 후보만 남긴다.
+3. **의도 일치 + 1:1 매칭**: 남은 후보 중 계획 케이스 ID의 의도 토큰과 후보의 `intent_tokens`가
+   하나 이상 겹치는 것이 **정확히 하나**이고 그 후보의 `certain == true` 일 때만 `duplicate`.
+   이미 다른 케이스에 소비된 후보는 제외한다(기존 메서드 1개 = 계획 케이스 최대 1개).
+
+| 판정 | 동작 |
+|------|------|
+| `duplicate` | 테스트 메서드를 **생성하지 않는다.** 클래스 Javadoc의 `Existing coverage:` 블록에 `{signature} <- {FQN}#{method}` 로 남긴다 |
+| `partial` | **생성한다.** 메서드 Javadoc에 `Similar existing test: {FQN}#{method}` 한 줄을 남긴다 |
+| `new` | 생성한다 |
+
+> **왜 이렇게 비대칭인가**: 오탐(실제로는 없는데 "있다"고 판정)은 아무도 모르는 커버리지 구멍을
+> 만든다. 미탐(중복 생성)은 리뷰에서 보이고 지울 수 있다. 그래서 `partial`은 생성 쪽에 붙인다.
+> 동일 엔드포인트·동일 상태 코드라도 검증 대상이 다른 시나리오가 얼마든지 존재하므로
+> (예: `POST /api/owners#201` 을 공유하는 정상 생성 / 경계길이 / XSS 저장 케이스),
+> 서명 일치만으로 `duplicate`를 선언하지 않는다.
+
+* 계획 산출물 대조 규칙("산출물에 있는 케이스를 빠뜨리는 것은 금지")은 **`duplicate` 표기가 있는
+  경우에만** 예외로 인정한다. 표기 없는 누락은 불합격이다.
+* 모든 `duplicate` 케이스는 클래스 Javadoc과 최종 보고 양쪽에 남긴다. 조용히 버리지 않는다.
+* 계획된 케이스가 전부 `duplicate`이면 테스트 클래스를 새로 만들지 않고, 기존 커버 목록만 보고한다.
+
+**(b) 기존 공용 지원 클래스 재사용**
+
+`support_classes[]` / `query.support_class_recommendation` 에 `black_box_safe: true` 이고
+`subclass_count > 0` 인 항목이 있으면 **상속하고, 그 기능을 다시 구현하지 않는다**.
+
+* **생성 클래스를 지원 클래스와 같은 패키지에 둔다.** 같은 패키지면 `import` 문이 필요 없으므로
+  Core Principle 1(내부 클래스 import 금지)과 Step 5 `check-test-code` 검증에 걸리지 않는다.
+  `visibility: package-private` 인 지원 클래스는 같은 패키지가 **필수**다.
+* 지원 클래스가 이미 제공하는 것(base URI 고정, 인증 토큰 획득/캐싱, 커넥션 풀, `@ExtendWith`,
+  `@Tag`)을 생성 코드에서 중복 선언하지 않는다. `tag_sources` 로 이미 상속되는 태그를 확인한다.
+* `black_box_safe: false`(내부 프로덕션 import, `@SpringBootTest`, `@MockBean`, `@Autowired` 등)
+  이면 **재사용하지 않는다.** 재사용을 포기한 사유를 보고에 남긴다.
+* 재사용 대상이 없으면 기존대로 자체 하네스를 생성한다.
+
+**(c) 태그·네이밍 규약 준수**
+
+`conventions.blackbox` 가 `null` 이 아니면 그 값을 **강제**한다.
+
+* `required_tags` 의 **모든** 태그를 붙인다(빌드 필터는 교집합만 있어도 선택하지만, 전부 붙이는 편이
+  어느 태스크에서도 안전하다). 단 베이스 클래스에서 이미 상속되는 태그는 다시 선언하지 않는다.
+* 클래스명은 `recommended_class_suffix` 를 따른다(예: `OwnerApiBlackBoxIT`). 기본
+  `*BlackBoxTest` 네이밍은 **규약이 없을 때의 fallback**이다.
+* 패키지는 `recommended_package` 를 따른다.
+
 **⚠️ Assertion 품질 규칙 (CRITICAL)**:
 
 Happy Path(Happy Path) assertion은 setup SQL에 삽입한 테스트 데이터와 정확히 대응해야 한다.
@@ -918,10 +1009,49 @@ DELETE FROM CUSTOMER WHERE CUST_ID = '${CUST_ID}';
   * SQL 파일 존재: setup/teardown SQL 유무
 
 * **Action**:
-  * 검증 통과 (exit 0) → Step 6으로 진행
+  * 검증 통과 (exit 0) → Step 5-B로 진행
   * 검증 실패 (exit 1) → 위반 사항 수정 후 재검증
 
+### Step 5-B: 빌드 선택 여부 정적 검증 (공허한 green 1차 차단)
+
+`conventions.blackbox` 가 존재하는 저장소에서는 **반드시** 다음을 통과해야 한다.
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . \
+  --verify-selection <생성한 클래스 FQN 또는 클래스명> \
+  --task <conventions.blackbox.task_id>
+```
+
+* exit 0 → 통과. exit 1 → 출력의 `remedy`(추가할 태그 / 클래스명 접미사 / 패키지)를 적용하고 재실행.
+* 이 스킬은 캐시를 쓰지 않고 항상 저장소를 다시 스캔하므로, 방금 생성한 클래스가 그대로 검증된다.
+* exit 2(태스크 판정 불가)면 태스크 id를 `--task`로 명시한다.
+
 ### Step 6: Test Execution, Self-Correction & Coverage Augmentation
+
+#### Step 6-0: 빌드 선택 여부 실행 확인 (공허한 green 최종 차단 — 생략 금지)
+
+정적 예측은 보조 수단이다. 본 실행 전에 **실제 빌드 도구로 선택 건수가 0이 아님**을 확인한다.
+
+```bash
+# Gradle — 0건이면 "No tests found for given includes" 로 실패한다
+./gradlew <blackbox-task> --tests '*.<GeneratedClassName>'
+# 실행 건수 확인 (tests="0" 이면 공허한 green → 실패로 처리)
+grep -h 'tests="' build/test-results/<blackbox-task>/TEST-*.<GeneratedClassName>.xml
+
+# Maven surefire (프로파일 사용 시)
+./mvnw test -P<profile> -Dtest=<GeneratedClassName>
+grep -h 'tests="' target/surefire-reports/TEST-*.<GeneratedClassName>.xml
+
+# Maven failsafe
+./mvnw verify -Dit.test=<GeneratedClassName>
+grep -h 'tests="' target/failsafe-reports/TEST-*.<GeneratedClassName>.xml
+```
+
+* 실행 전에 해당 결과 디렉토리의 이전 XML을 지우거나, 파일명에 생성 클래스명을 포함시켜
+  **이번 실행 결과만** 보도록 한다.
+* `tests="0"` 이거나 결과 XML 자체가 없으면 **green으로 보고하지 않는다.** Step 5-B로 되돌아간다.
+* 저장소에 블랙박스 전용 태스크가 없으면(= `conventions.blackbox == null`) 이 확인을 생략하되,
+  그 사실을 보고에 명시한다.
 
 > **상세 실행 절차, JaCoCo 커버리지 측정 루프, 보강 기준은 `run-tests` 스킬를 참조한다.**
 > 이 문서에서는 테스트 코드 생성까지(Step 5)의 규칙을 정의하고, 실행/보강 루프는 `run-tests` 스킬에 위임한다.
@@ -1001,6 +1131,14 @@ Before delivering test code, verify ALL items:
 * [ ] `inspect-auth`의 `ddl_missing_tables`/`ddl_missing_columns`가 비어있음 (인터셉터 DB 의존성이 DDL에 모두 존재)
 * [ ] `auth_db_dependencies`의 테이블 데이터가 setup SQL에 포함됨 (인증 통과용)
 * [ ] `check-test-code` 실행하여 정적 검증 통과 (Step 5, exit 0)
+* [ ] `scan-test-assets` 실행하여 기존 테스트 자산 스캔 완료 (Step 0.5)
+* [ ] 기존 테스트가 이미 커버하는 시나리오는 생성하지 않았거나, 클래스 Javadoc `Existing coverage:` 에 명시 표기됨
+* [ ] `duplicate` 판정이 3단(후보 축소 → 서명 비교 → 의도 일치 + 1:1 매칭)을 모두 통과한 건에만 적용됨 (확신 없으면 생성)
+* [ ] `black_box_safe: true` 인 기존 공용 지원 클래스가 있으면 상속하여 재사용했고, 그 기능을 중복 구현하지 않음
+* [ ] 지원 클래스를 재사용한 경우 생성 클래스가 **같은 패키지**에 있어 내부 클래스 import가 없음
+* [ ] `conventions.blackbox.required_tags` / `recommended_class_suffix` / `recommended_package` 준수
+* [ ] `scan-test-assets --verify-selection` 통과 (Step 5-B, exit 0)
+* [ ] 실제 빌드 태스크 실행에서 선택 건수 > 0 확인 (Step 6-0) — `tests="0"` 인 green은 불합격
 
 ---
 
