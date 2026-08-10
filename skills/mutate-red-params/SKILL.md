@@ -31,6 +31,20 @@ RED로 분류된 API 파라미터에 대해 체계적인 Invalid Input(Validatio
 필수 헤더가 **없는 것이 확인된** API는 `--no-auth-headers`를 명시하라 (TODO 주석까지 생략된다).
 생성된 artifact 상단의 `## 적용된 실측 계약` 섹션에서 무엇이 확인되고 무엇이 미확인인지 확인할 수 있다.
 
+**"미확인"과 "확인 결과 없음"은 다르다.** inspect-auth 산출물의 `required_headers`가
+빈 배열(`[]`)이면 "헤더 없음이 확인됨"이지만, 키가 없거나 `null`이면 **미확인**으로 처리되어
+TODO 주석이 남는다.
+
+**실패 값의 타입은 보존된다.** 응답의 실패 판정 값이 문자열이 아니면(`false`, `0` 등)
+`--response-contract` JSON으로 넘겨라 — 그 타입 그대로 Java 리터럴이 된다
+(`equalTo(false)`). CLI 플래그 `--failure-value`는 항상 문자열로 해석된다.
+문자열 값에 포함된 따옴표·역슬래시·개행은 자동으로 이스케이프되어 컴파일 가능한 코드가 나온다.
+
+```json
+// response-contract.json — 실측 후 작성
+{"error_status": 400, "envelope_field": "success", "failure_value": false, "code_field": "code"}
+```
+
 ## 변조 룰
 
 ### 파라미터 레벨

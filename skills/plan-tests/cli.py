@@ -347,8 +347,12 @@ def _find_class_file(class_name: str, src_root: Path) -> Path:
     return None
 
 
-def _parse_validation_constraints(java_file: Path) -> list:
+def _parse_validation_constraints(java_file: Path, target_class: str = None) -> list:
     """DTO 소스에서 필드별 Bean Validation 제약을 추출.
+
+    **중첩 클래스 경계를 추적한다.** 중괄호 depth를 세어 대상 클래스(=파일의 최상위 타입)의
+    본문에 있는 필드만 수집한다. static 중첩 클래스(`public static class Inner { ... }`)의
+    필드를 바깥 DTO의 필드로 오수집하면, 존재하지 않는 요청 필드에 대한 케이스가 만들어진다.
 
     Returns: [{"field","type","annotation","args","nested_type"}]
     """
@@ -357,55 +361,82 @@ def _parse_validation_constraints(java_file: Path) -> list:
     except OSError:
         return []
 
+    target_class = target_class or java_file.stem
     constraints = []
-    pending = []  # [(annotation, args)]
+    pending = []            # [(annotation, args)]
     nested_marked = False
+    depth = 0
+    body_depth = None       # 대상 클래스 본문의 depth
+    type_decl = re.compile(r"\b(?:class|interface|enum|record)\s+(\w+)")
+    field_decl = re.compile(
+        r"\b(?:private|protected|public)\s+"
+        r"((?:\w+\.)*\w+(?:<[^>]*>)?(?:\[\])?)\s+(\w+)\s*[;=]")
+
     for raw in source.split("\n"):
         line = raw.strip()
+        opens = line.count("{")
+        closes = line.count("}")
+
         if not line or line.startswith("//") or line.startswith("*"):
+            depth += opens - closes
             continue
 
-        for m in re.finditer(r'@(\w+)\s*(\(([^)]*)\))?', line):
-            ann, args = m.group(1), (m.group(3) or "")
-            if ann == "Valid":
-                nested_marked = True
-            elif ann in _CONSTRAINT_ANNOTATIONS:
-                pending.append((ann, args))
+        decl = type_decl.search(line)
+        if decl:
+            if body_depth is None and decl.group(1) == target_class:
+                body_depth = depth + 1          # 대상 클래스 본문 진입
+            # 중첩 타입이든 대상 타입이든, 선언 라인 자체에서는 필드를 수집하지 않는다
+            depth += opens - closes
+            pending = []
+            nested_marked = False
+            continue
 
-        # 필드 선언: private String phone; / private List<Item> items;
-        fm = re.search(r'\b(?:private|protected|public)\s+((?:\w+\.)*\w+(?:<[^>]*>)?(?:\[\])?)\s+(\w+)\s*[;=]',
-                       line)
-        if fm:
-            field_type, field_name = fm.group(1), fm.group(2)
-            base_type = field_type.split("<")[0].replace("[]", "")
-            inner = re.search(r'<\s*([\w.]+)\s*>', field_type)
-            nested_type = ""
-            if nested_marked:
-                nested_type = (inner.group(1).split(".")[-1] if inner
-                               else base_type.split(".")[-1])
-            for ann, args in pending:
-                constraints.append({
-                    "field": field_name,
-                    "type": field_type,
-                    "annotation": ann,
-                    "args": args,
-                })
-            if nested_type and nested_type not in _JDK_TYPES:
-                constraints.append({
-                    "field": field_name,
-                    "type": field_type,
-                    "annotation": "Valid",
-                    "args": "",
-                    "nested_type": nested_type,
-                })
-            pending = []
-            nested_marked = False
-        elif re.match(r'.*\b\w+\s+\w+\s*\(', line) and pending:
-            # getter/메서드 선언을 만나면 보류 중인 어노테이션은 버린다
-            pending = []
-            nested_marked = False
+        # 필드는 대상 클래스 본문 depth에서만 수집한다 (중첩 클래스 본문은 depth가 더 깊다)
+        at_field_level = body_depth is not None and depth == body_depth
+
+        if at_field_level:
+            for m in re.finditer(r"@(\w+)\s*(\(([^)]*)\))?", line):
+                ann, args = m.group(1), (m.group(3) or "")
+                if ann == "Valid":
+                    nested_marked = True
+                elif ann in _CONSTRAINT_ANNOTATIONS:
+                    pending.append((ann, args))
+
+            fm = field_decl.search(line)
+            if fm:
+                field_type, field_name = fm.group(1), fm.group(2)
+                base_type = field_type.split("<")[0].replace("[]", "")
+                inner = re.search(r"<\s*([\w.]+)\s*>", field_type)
+                nested_type = ""
+                if nested_marked:
+                    nested_type = (inner.group(1).split(".")[-1] if inner
+                                   else base_type.split(".")[-1])
+                for ann, args in pending:
+                    constraints.append({
+                        "field": field_name,
+                        "type": field_type,
+                        "annotation": ann,
+                        "args": args,
+                    })
+                if nested_type and nested_type not in _JDK_TYPES:
+                    constraints.append({
+                        "field": field_name,
+                        "type": field_type,
+                        "annotation": "Valid",
+                        "args": "",
+                        "nested_type": nested_type,
+                    })
+                pending = []
+                nested_marked = False
+            elif re.match(r".*\b\w+\s+\w+\s*\(", line) and pending:
+                # getter/메서드 선언을 만나면 보류 중인 어노테이션은 버린다
+                pending = []
+                nested_marked = False
+
+        depth += opens - closes
 
     return constraints
+
 
 
 def _constraint_cases(c: dict) -> list:
@@ -478,19 +509,54 @@ def _method_parameter_types(file_path: str, method_name: str) -> dict:
     return result
 
 
-def _validation_enforced(src_root: Path, dto_types: set) -> bool:
-    """컨트롤러에서 해당 DTO에 @Valid/@Validated가 붙어 실제로 강제되는지 확인."""
+def _method_body(source: str, start: int) -> str:
+    """start(여는 중괄호 이후 인덱스)부터 중괄호를 매칭해 메서드 본문을 잘라낸다."""
+    depth = 0
+    for i in range(start, len(source)):
+        if source[i] == "{":
+            depth += 1
+        elif source[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[start:i]
+    return source[start:]
+
+
+def _validation_enforced(src_root: Path, dto_types: set, service_method: str) -> str:
+    """이 **엔드포인트**에서 DTO 제약이 실제로 강제되는지 판별.
+
+    프로젝트 전역에서 `@Valid`를 찾으면, 같은 DTO가 다른 엔드포인트에서만 검증될 때도
+    "강제됨"으로 잘못 보고해 필요한 경고를 숨긴다. 그래서 **대상 서비스 메서드를 호출하는
+    핸들러 메서드**를 찾아, 그 핸들러의 파라미터에 @Valid/@Validated가 있는지만 본다.
+
+    Returns: "enforced" | "not_enforced" | "unknown"(핸들러를 찾지 못함)
+    """
     if not src_root.exists():
-        return False
+        return "unknown"
+
+    handler_found = False
+    method_sig = re.compile(r'\b(\w+)\s*\(([^)]*)\)\s*(?:throws\s+[\w,\s.]+)?\{')
+
     for ctrl in src_root.rglob("*Controller.java"):
         try:
             src = ctrl.read_text(encoding="utf-8")
         except OSError:
             continue
-        for dto in dto_types:
-            if re.search(rf'@(?:Valid|Validated)[^,)]*\b{re.escape(dto)}\b', src):
-                return True
-    return False
+        if service_method not in src:
+            continue
+        for m in method_sig.finditer(src):
+            params = m.group(2)
+            if not any(re.search(rf'\b{re.escape(d)}\b', params) for d in dto_types):
+                continue
+            brace = src.find("{", m.end() - 1)
+            body = _method_body(src, brace)
+            if not re.search(rf'\.\s*{re.escape(service_method)}\s*\(', body):
+                continue
+            handler_found = True
+            if re.search(r'@(?:Valid|Validated)\b', params):
+                return "enforced"
+
+    return "not_enforced" if handler_found else "unknown"
 
 
 def collect_bean_validation_cases(file_path: str, method_name: str,
@@ -505,13 +571,17 @@ def collect_bean_validation_cases(file_path: str, method_name: str,
     # 1. 후보 DTO 타입 수집 — 메서드 시그니처 + collect-key-params의 dto 변수명
     sig_types = _method_parameter_types(file_path, method_name)
     dto_vars = {p.get("dto") for p in params if p.get("dto")}
-    candidates = set()
+
+    named, all_dto_types = set(), set()
     for var, typ in sig_types.items():
         base = typ.split("<")[0].replace("[]", "").split(".")[-1]
         if base in _JDK_TYPES or not base[:1].isupper():
             continue
-        if not dto_vars or var in dto_vars or True:
-            candidates.add(base)
+        all_dto_types.add(base)
+        if var in dto_vars:
+            named.add(base)
+    # collect-key-params가 지목한 DTO 변수를 우선하되, 매칭이 없으면 시그니처의 DTO 전체를 본다
+    candidates = named or all_dto_types
 
     # 2. 각 DTO의 제약 수집 (중첩 @Valid는 1단계 더 추적)
     all_constraints = []
@@ -559,27 +629,28 @@ def collect_bean_validation_cases(file_path: str, method_name: str,
                 "source": f"bean-validation ({c['owner']}.{c['field']} {rule})",
             })
 
-    warnings = []
-    if not _validation_enforced(src_root, visited):
-        warnings.append({
-            "category": "Bean Validation",
-            "message": (
-                f"DTO에 제약 {len(all_constraints)}건이 선언되어 있으나, 컨트롤러 파라미터에 "
-                f"@Valid/@Validated를 찾지 못했습니다. 제약이 **강제되지 않을 수 있으므로** "
-                f"각 케이스의 기대 응답을 반드시 실측하고, 통과해 버린다면 SUT 결함으로 보고하세요."
-            ),
-            "source_skill": "plan-tests (bean-validation)",
-        })
-    else:
-        warnings.append({
-            "category": "Bean Validation",
-            "message": (
-                f"DTO 제약 {len(all_constraints)}건이 @Valid로 강제됩니다. 실패 응답 본문이 "
-                f"프레임워크 기본 ProblemDetail이면 SUT의 커스텀 예외 핸들러가 동작하지 않는 "
-                f"것일 수 있으니, 기본값을 계약으로 고정하기 전에 확인하세요."
-            ),
-            "source_skill": "plan-tests (bean-validation)",
-        })
+    enforcement = _validation_enforced(src_root, visited, method_name)
+    messages = {
+        "enforced": (
+            f"이 엔드포인트의 핸들러에서 DTO 제약 {len(all_constraints)}건이 "
+            f"@Valid/@Validated로 강제됩니다. 실패 응답 본문이 프레임워크 기본 ProblemDetail이면 "
+            f"SUT의 커스텀 예외 핸들러가 동작하지 않는 것일 수 있으니, 기본값을 계약으로 "
+            f"고정하기 전에 확인하세요."),
+        "not_enforced": (
+            f"DTO에 제약 {len(all_constraints)}건이 선언되어 있으나, **이 엔드포인트의 핸들러** "
+            f"파라미터에는 @Valid/@Validated가 없습니다(다른 엔드포인트에 있어도 이 API에는 "
+            f"적용되지 않습니다). 제약이 강제되지 않을 가능성이 높으므로 각 케이스의 기대 응답을 "
+            f"반드시 실측하고, 그대로 통과해 버린다면 SUT 결함으로 보고하세요."),
+        "unknown": (
+            f"DTO 제약 {len(all_constraints)}건을 찾았으나, 이 서비스 메서드를 호출하는 핸들러를 "
+            f"특정하지 못해 @Valid 적용 여부를 확인할 수 없습니다. 컨트롤러에서 직접 확인한 뒤 "
+            f"기대 응답을 실측하세요."),
+    }
+    warnings = [{
+        "category": "Bean Validation",
+        "message": messages[enforcement],
+        "source_skill": "plan-tests (bean-validation)",
+    }]
 
     return test_cases, warnings
 

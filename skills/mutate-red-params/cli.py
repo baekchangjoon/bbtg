@@ -101,8 +101,18 @@ def load_auth_headers(auth_artifact: str = None, api_path: str = None,
             data = json.loads(cand.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
-        headers = [h.get("name") for h in data.get("required_headers", [])
-                   if h.get("name") and h.get("required", True)]
+        # required_headers는 (a) 리스트면 확인됨, (b) 없거나 null이거나 다른 타입이면
+        # **미확인**(None)이다. `data.get(key, [])`는 키가 명시적 null일 때 None을 돌려주어
+        # 리스트 컴프리헨션에서 TypeError를 냈고, `or []`로 흡수하면 이번엔 '미확인'이
+        # '확인 결과 헤더 없음'으로 둔갑해 TODO 주석이 사라진다. 둘을 구분한다.
+        raw_headers = data.get("required_headers")
+        if not isinstance(raw_headers, list):
+            if raw_headers is not None:
+                print(f"[WARN] {cand}: required_headers 형식이 리스트가 아닙니다 — 미확인으로 처리",
+                      file=sys.stderr)
+            return None, None
+        headers = [h.get("name") for h in raw_headers
+                   if isinstance(h, dict) and h.get("name") and h.get("required", True)]
         return headers, str(cand)
     return None, None
 

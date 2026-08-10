@@ -706,10 +706,17 @@ Happy Path(Happy Path) assertion은 setup SQL에 삽입한 테스트 데이터�
 
 | ❌ 금지 | 왜 무의미한가 | ✅ 대신 |
 |---------|---------------|---------|
-| PK로 조회한 뒤 `assertFalse(rs.next())` | PK 조회 결과가 2건일 수 없으므로 항상 참 | `assertTrue(rs.next())` 후 **각 컬럼 값**을 `assertEquals`로 검증 |
+| **PK/unique 키**로 조회한 뒤 `assertFalse(rs.next())` | 그 술어의 결과가 2건일 수 없으므로 항상 참 | `assertTrue(rs.next())` 후 **각 컬럼 값**을 `assertEquals`로 검증 |
 | 요청에 보낸 적 없는 키로 `SELECT COUNT(*)` = 0 | 그 키의 행은 애초에 만들어질 수 없으므로 항상 참 | 요청이 실제로 사용한 키로 count/상태를 검증 |
 | `assertTrue(list.size() >= 0)` | 항상 참 | `assertEquals(2, list.size())` |
 | 예외 케이스에서 상태코드만 단언 | 상태코드는 여러 경로에서 같게 나옴 | 상태코드 + 에러 식별자 + **DB 미변경**까지 (아래 (2)) |
+
+> **`assertFalse(rs.next())`는 술어에 따라 유효할 수도 있다 — 무조건 금지가 아니다.**
+> - 선행 `next()` 없이 쓰면 "행이 없음/삭제됨" 검증이고, 행이 남아 있으면 실패하므로 **유효**하다.
+> - `assertTrue(rs.next()); …; assertFalse(rs.next())` 형태는 **non-unique 키**에 대해서는
+>   중복 INSERT를 잡는 유효한 cardinality 단언이고, **PK/unique 키**에 대해서만 공허하다.
+> `check-test-code`는 이 형태를 위반이 아니라 **경고**로 보고한다(술어 컬럼의 유일성은 정적으로
+> 알 수 없다). 경고가 뜨면 조회 술어가 unique인지 확인해서 판단하라.
 
 **(2) 실패 경로에는 DB 미변경 단언을 반드시 넣는다**
 

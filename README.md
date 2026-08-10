@@ -239,6 +239,20 @@ python3 tests/run_tests.py --fixture springboot-mybatis
 python3 tests/run_tests.py --skill inspect-stack
 ```
 
+### 스킬 셀프테스트 (단위)
+
+픽스처 통합 검증과 별개로, 각 스킬의 순수 함수 회귀는 `skills/<name>/selftest.py`가 고정합니다.
+외부 의존성(tree-sitter, Docker, DB)이 없어 어디서나 바로 실행됩니다.
+
+```bash
+# 전체 셀프테스트
+python3 tests/run_selftests.py
+
+# 특정 스킬만
+python3 tests/run_selftests.py --skill check-test-code
+python3 skills/check-test-code/selftest.py
+```
+
 ### Fixture 프로젝트
 
 | Fixture | 프레임워크 | ORM | 빌드 |

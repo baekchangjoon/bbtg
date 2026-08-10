@@ -60,10 +60,11 @@ def validate_java_file(java_path, internal_pattern=None):
     """Java 테스트 파일을 정적 검증합니다.
 
     Returns:
-        (is_valid, violations): bool, list[str]
+        (is_valid, violations, warnings): bool, list[str], list[str]
+        — warnings는 exit code에 영향을 주지 않는 '사람이 판단할 항목'이다.
     """
     if not os.path.exists(java_path):
-        return False, [f"파일이 존재하지 않습니다: {java_path}"]
+        return False, [f"파일이 존재하지 않습니다: {java_path}"], []
 
     with open(java_path, 'r', encoding='utf-8') as f:
         java_code = f.read()
@@ -89,23 +90,28 @@ def validate_java_file(java_path, internal_pattern=None):
     # 3. 항상 참인 단언 검사 (S13)
     violations.extend(_find_always_true_assertions(java_code))
 
-    return len(violations) == 0, violations
+    return len(violations) == 0, violations, _find_assertion_warnings(java_code)
 
 
 # ---------------------------------------------------------------------------
 # 테스트 유의미성 정적 검증 (S12/S13)
 # ---------------------------------------------------------------------------
 
-# 구조적으로 절대 실패할 수 없는 단언 패턴
+# 컨텍스트와 무관하게 **구조적으로 절대 실패할 수 없는** 단언만 위반으로 처리한다.
+# (`assertFalse(rs.next())`는 술어가 PK/unique인지에 따라 유효할 수도 있으므로 제외 —
+#  아래 _find_assertion_warnings의 경고 대상이다.)
 _ALWAYS_TRUE_ASSERTIONS = [
-    (re.compile(r'assertFalse\s*\(\s*\w*\.?next\s*\(\s*\)\s*\)'),
-     "항상 참인 단언: PK/단건 조회 후 assertFalse(rs.next())는 구조적으로 항상 성립합니다. "
-     "assertTrue(rs.next()) 후 각 컬럼 값을 assertEquals로 검증하세요"),
     (re.compile(r'assert(?:True|That)\s*\([^;]*\.size\s*\(\s*\)\s*>=\s*0'),
      "항상 참인 단언: size() >= 0 은 언제나 참입니다. 정확한 건수를 assertEquals로 검증하세요"),
-    (re.compile(r'assertTrue\s*\(\s*true\s*\)|assertNotNull\s*\(\s*"[^"]*"\s*\)'),
+    (re.compile(r'assertTrue\s*\(\s*true\s*\)|assertFalse\s*\(\s*false\s*\)'
+                r'|assertNotNull\s*\(\s*"[^"]*"\s*\)'),
      "항상 참인 단언: 리터럴에 대한 단언은 아무것도 검증하지 않습니다"),
 ]
+
+# `assertFalse(<rs>.next())` 탐지 — 변수명을 캡처한다
+_ASSERT_FALSE_NEXT = re.compile(r'assertFalse\s*\(\s*(?:!\s*)?(\w+)\s*\.\s*next\s*\(\s*\)\s*\)')
+# 같은 ResultSet에 대한 선행 next() 소비 (assertTrue/if/while/단독 호출 모두 포함)
+_NEXT_CONSUMED = r'(?<!assertFalse\()\b{var}\s*\.\s*next\s*\(\s*\)'
 
 
 def _find_always_true_assertions(java_code: str) -> list:
@@ -116,9 +122,104 @@ def _find_always_true_assertions(java_code: str) -> list:
     return found
 
 
+def _find_assertion_warnings(java_code: str) -> list:
+    """실패 처리하지 않는 경고 — 정적으로 유효성을 단정할 수 없는 단언.
+
+    `assertFalse(rs.next())`는 두 가지 의미를 모두 가질 수 있다:
+      (a) 선행 next() 소비 없음 → "행이 존재하지 않음/삭제됨" 검증. **유효하다**(행이 남아 있으면 실패).
+      (b) 선행 next() 소비 있음 → "추가 행 없음"(중복 없음) 검증.
+          술어가 **PK/unique**면 DB가 이미 보장하므로 공허하고(S13),
+          non-unique 키면 중복 INSERT 결함을 잡는 **유효한** cardinality 단언이다.
+    술어 컬럼이 PK인지 여부는 정적으로 알 수 없으므로 (b)만 경고로 남기고 위반 처리하지 않는다.
+    """
+    warnings = []
+    for m in _ASSERT_FALSE_NEXT.finditer(java_code):
+        var = m.group(1)
+        preceding = java_code[:m.start()]
+        # 같은 메서드/블록 범위로 좁히기 위해 직전 executeQuery 이후 구간만 본다
+        last_query = max(preceding.rfind("executeQuery"), preceding.rfind("execute("))
+        window = preceding[last_query:] if last_query >= 0 else preceding
+        if re.search(_NEXT_CONSUMED.format(var=re.escape(var)), window):
+            warnings.append(
+                f"[warn] assertFalse({var}.next()): 선행 {var}.next() 소비가 있는 "
+                f"cardinality 단언입니다. 조회 술어가 PK/unique 컬럼이면 DB가 유일성을 이미 "
+                f"보장하므로 이 단언은 공허합니다(항상 참). non-unique 키에 대한 중복 검증이면 "
+                f"유효하니 그대로 두세요 — 술어 컬럼을 확인하세요")
+    return warnings
+
+
 def _strip_sql_comments(sql: str) -> str:
     sql = re.sub(r'--[^\n]*', '', sql)
     return re.sub(r'/\*.*?\*/', '', sql, flags=re.DOTALL)
+
+
+# ---------------------------------------------------------------------------
+# SQL 구조 파싱 (괄호 depth / 문자열 리터럴 인지)
+# ---------------------------------------------------------------------------
+
+def _sql_char_context(sql: str) -> list:
+    """각 문자 인덱스의 (괄호 depth, 문자열 리터럴 내부 여부)를 계산한다.
+
+    최상위(depth 0, 문자열 밖) 키워드만 골라내기 위해 사용한다.
+    - 서브쿼리의 WHERE/OR은 depth >= 1이므로 자동으로 제외된다.
+    - `'${ID}'` 같은 리터럴 안의 토큰도 제외된다.
+    """
+    ctx = []
+    depth = 0
+    in_str = False
+    i = 0
+    while i < len(sql):
+        ch = sql[i]
+        if in_str:
+            ctx.append((depth, True))
+            if ch == "'":
+                if i + 1 < len(sql) and sql[i + 1] == "'":
+                    ctx.append((depth, True))  # escaped quote
+                    i += 2
+                    continue
+                in_str = False
+            i += 1
+            continue
+        if ch == "'":
+            in_str = True
+            ctx.append((depth, True))
+            i += 1
+            continue
+        if ch == "(":
+            ctx.append((depth, False))
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            ctx.append((depth, False))
+        else:
+            ctx.append((depth, False))
+        i += 1
+    return ctx
+
+
+def _top_level_matches(sql: str, keyword: str) -> list:
+    """문자열 밖 + 괄호 depth 0 위치의 키워드 매치 목록."""
+    ctx = _sql_char_context(sql)
+    out = []
+    for m in re.finditer(rf'\b{keyword}\b', sql, re.IGNORECASE):
+        pos = m.start()
+        if pos < len(ctx) and ctx[pos] == (0, False):
+            out.append(m)
+    return out
+
+
+def _split_statements(sql: str) -> list:
+    """문자열 리터럴 안의 세미콜론을 무시하고 문장을 분리한다."""
+    ctx = _sql_char_context(sql)
+    statements = []
+    start = 0
+    for i, ch in enumerate(sql):
+        if ch == ";" and i < len(ctx) and not ctx[i][1]:
+            statements.append(sql[start:i])
+            start = i + 1
+    if start < len(sql):
+        statements.append(sql[start:])
+    return statements
 
 
 def validate_sql_scope(sql_dir):
@@ -149,30 +250,46 @@ def validate_sql_scope(sql_dir):
         is_setup = "setup" in fname.lower()
 
         if is_teardown or is_setup:
-            if re.search(r'\btruncate\s+table\b|\btruncate\b', lower):
+            if re.search(r'\btruncate\b', lower):
                 issues.append(f"{fname}: TRUNCATE 금지 — 이 테스트가 만든 키만 삭제하세요 (스코프 격리)")
 
-            for stmt in body.split(";"):
+            for stmt in _split_statements(body):
                 s = stmt.strip()
                 if not s:
                     continue
-                sl = s.lower()
-                if sl.startswith("delete") or sl.startswith("update"):
-                    if " where " not in sl.replace("\n", " "):
-                        issues.append(
-                            f"{fname}: WHERE 없는 {sl.split()[0].upper()} 금지 — "
-                            f"테이블 전체가 삭제/변경됩니다: {' '.join(s.split())[:80]}")
-                        continue
-                    where_clause = re.split(r'\bwhere\b', s, flags=re.IGNORECASE)[-1]
-                    if re.search(r'\bor\b', where_clause, re.IGNORECASE):
-                        # OR로 묶인 각 항이 이 테스트의 플레이스홀더를 쓰는지 확인
-                        terms = re.split(r'\bor\b', where_clause, flags=re.IGNORECASE)
-                        unscoped = [t.strip() for t in terms if "${" not in t]
-                        if unscoped:
-                            issues.append(
-                                f"{fname}: 과대범위 삭제 조건 — OR 항 `{unscoped[0][:60]}`이(가) "
-                                f"이 테스트의 ${{PLACEHOLDER}} 키로 한정되지 않았습니다. "
-                                f"도메인 값 전역 삭제는 병렬/공유 DB에서 다른 테스트 데이터를 파괴합니다")
+                verb = s.split()[0].lower() if s.split() else ""
+                if verb not in ("delete", "update"):
+                    continue
+
+                # 바깥 WHERE = 문자열 밖 + 괄호 depth 0의 첫 WHERE
+                # (서브쿼리의 WHERE는 depth >= 1이므로 자동 제외된다)
+                where_matches = _top_level_matches(s, "where")
+                if not where_matches:
+                    issues.append(
+                        f"{fname}: WHERE 없는 {verb.upper()} 금지 — "
+                        f"테이블 전체가 삭제/변경됩니다: {' '.join(s.split())[:80]}")
+                    continue
+
+                where_clause = s[where_matches[0].end():]
+                # 최상위 OR만 검사한다. `AND (status='A' OR status='B')`처럼 괄호 안의 OR은
+                # 바깥 AND 조건으로 이미 한정되어 있으므로 과대범위가 아니다.
+                or_matches = _top_level_matches(where_clause, "or")
+                if not or_matches:
+                    continue
+
+                terms = []
+                prev = 0
+                for m in or_matches:
+                    terms.append(where_clause[prev:m.start()])
+                    prev = m.end()
+                terms.append(where_clause[prev:])
+
+                unscoped = [t.strip() for t in terms if "${" not in t and t.strip()]
+                if unscoped:
+                    issues.append(
+                        f"{fname}: 과대범위 삭제 조건 — 최상위 OR 항 `{unscoped[0][:60]}`이(가) "
+                        f"이 테스트의 ${{PLACEHOLDER}} 키로 한정되지 않았습니다. "
+                        f"도메인 값 전역 삭제는 병렬/공유 DB에서 다른 테스트 데이터를 파괴합니다")
 
         if is_setup and "insert" not in lower:
             issues.append(
@@ -270,10 +387,12 @@ def main():
         internal_pattern = _build_internal_import_pattern([escaped + r'\.'])
 
     all_issues = []
+    all_warnings = []
     exit_code = 0
 
     # Java 검증
-    is_valid, java_violations = validate_java_file(args.java_file, internal_pattern)
+    is_valid, java_violations, java_warnings = validate_java_file(args.java_file, internal_pattern)
+    all_warnings.extend(java_warnings)
     if not is_valid:
         all_issues.extend(java_violations)
         exit_code = 1
@@ -298,6 +417,7 @@ def main():
         "valid": exit_code == 0,
         "java_file": args.java_file,
         "violations": all_issues,
+        "warnings": all_warnings,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
@@ -305,6 +425,9 @@ def main():
         print("\n✅ 검증 통과", file=sys.stderr)
     else:
         print(f"\n❌ 검증 실패: {len(all_issues)}건의 위반 발견", file=sys.stderr)
+    if all_warnings:
+        print(f"⚠️  경고 {len(all_warnings)}건 (실패 처리하지 않음 — 사람이 판단할 항목)",
+              file=sys.stderr)
 
     sys.exit(exit_code)
 

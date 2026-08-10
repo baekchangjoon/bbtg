@@ -236,7 +236,7 @@ def start_server(start_cmd: str, server_dir: Path, jacoco_agent: Path,
     # 기존 환경변수에서 jacoco agent 옵션만 제거 (중복 방지) — 나머지 옵션은 보존
     for var in ("JAVA_OPTS", "CATALINA_OPTS"):
         val = env.get(var, "")
-        if "javaagent" in val and "jacoco" in val.lower():
+        if "javaagent" in val.lower() and "jacoco" in val.lower():
             env[var] = _strip_jacoco_agent(val)
 
     # JAVA_TOOL_OPTIONS에만 JaCoCo agent 설정 (기존 값 보존 + append)
@@ -306,10 +306,14 @@ def stop_server(server_dir: Path, proc: subprocess.Popen = None, max_wait: int =
 
 
 def _strip_jacoco_agent(opts: str) -> str:
-    """기존 JVM 옵션 문자열에서 jacoco -javaagent 항목만 제거 (중복 로드 방지)."""
+    """기존 JVM 옵션 문자열에서 jacoco -javaagent 항목만 제거 (중복 로드 방지).
+
+    경로 케이싱이 제각각일 수 있으므로(JaCoCo/JACOCO/jacoco) 대소문자를 무시한다 —
+    가드는 lower()로 판단하는데 제거만 대소문자를 구분하면 중복 -javaagent가 남는다.
+    """
     if not opts:
         return ""
-    cleaned = re.sub(r'-javaagent:\S*jacoco\S*', '', opts)
+    cleaned = re.sub(r'-javaagent:\S*jacoco\S*', '', opts, flags=re.IGNORECASE)
     return re.sub(r'\s+', ' ', cleaned).strip()
 
 
@@ -375,6 +379,37 @@ def gradle_rerun_flag(project_dir: Path) -> str:
     return "--rerun-tasks"
 
 
+def check_compose_java_tool_options(compose_path: Path) -> list:
+    """compose 파일이 JAVA_TOOL_OPTIONS를 직접 선언했는지 점검한다 (C9).
+
+    docker compose에서 서비스의 `environment:`에 **값까지 적힌** 항목은 호스트 프로세스 환경보다
+    우선한다. 즉 이 스킬이 주입하는 JAVA_TOOL_OPTIONS(=JaCoCo agent append 결과)는 무시된다.
+    반대로 `JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}` 형태로 보간하면 주입값이 반영된다.
+
+    Returns: 경고 문자열 목록 (빈 목록 = 문제 없음)
+    """
+    warnings = []
+    try:
+        text = Path(compose_path).read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return warnings
+
+    for m in re.finditer(r'^\s*(?:-\s*)?JAVA_TOOL_OPTIONS\s*[:=](.*)$', text, re.MULTILINE):
+        value = m.group(1).strip()
+        if "${JAVA_TOOL_OPTIONS" in value:
+            continue  # 호스트 값을 보간하므로 append 계약이 유지된다
+        if not value or value in (">-", "|", ">", "|-"):
+            # 블록 스칼라 — 다음 줄들이 실제 값
+            value = "(block scalar)"
+        warnings.append(
+            "compose 파일이 JAVA_TOOL_OPTIONS를 직접 선언하고 있습니다 "
+            f"({value[:60]}). compose의 environment 값이 이 스킬이 주입하는 값보다 우선하므로, "
+            "호스트의 기존 JAVA_TOOL_OPTIONS 보존/JaCoCo append가 적용되지 않습니다. "
+            "compose 값을 'JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}' 형태로 바꾸거나, "
+            "compose 안에서 JaCoCo agent와 기존 agent를 모두 명시하세요.")
+    return warnings
+
+
 def _compose_cmd(compose_file: str, project_name: str = "") -> list:
     """docker compose 기본 커맨드 구성 (-p 프로젝트 이름 지원)."""
     cmd = ["docker", "compose"]
@@ -427,6 +462,9 @@ def docker_compose_start(compose_file: str, project_dir: Path, server_dir: Path,
 
     print(f"  Docker Compose: {compose_file}")
     print(f"  JaCoCo agent: {jacoco_jvm_arg}")
+    for w in check_compose_java_tool_options(
+            compose_file if Path(compose_file).is_absolute() else project_dir / compose_file):
+        print(f"  ⚠️  {w}")
 
     base = _compose_cmd(compose_file, project_name)
     # docker compose up (rebuild app)

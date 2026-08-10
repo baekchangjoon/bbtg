@@ -631,6 +631,12 @@ def _find_di_external_calls(java_class) -> list[ExternalCall]:
             continue
         if _is_safe_type(base_type):
             continue
+        # 이벤트/메시지 퍼블리셔는 HTTP 연동이 아니다. _DI_EXTERNAL_TYPE_PATTERNS에
+        # KafkaTemplate 등이 남아 있어도 여기서 걸러야, 발행 메서드명이
+        # EVENT_PUBLISH_METHODS에 없는 호출(예: executeInTransaction)까지
+        # di_component + wiremock_applicable=true로 오분류되지 않는다.
+        if _is_event_publisher_type(base_type):
+            continue
 
         fqn = _resolve_fqn(base_type, imports)
 
@@ -810,8 +816,46 @@ def _event_verification_hint(type_name: str, channel: str, payload: str) -> str:
     )
 
 
+def _field_generic_args(source: str, field_name: str, base_type: str) -> list:
+    """원문 소스에서 필드 선언의 제네릭 인자를 복원한다.
+
+    common_lib의 JavaParser는 필드 타입에서 제네릭을 제거하므로
+    (`_extract_all_fields`의 `field_type.split('<')[0]`), 제네릭 기반 페이로드 타입은
+    파서 출력만으로는 알 수 없다. 공용 파서는 7개 스킬이 공유하므로 수정하지 않고,
+    여기서 원문을 직접 읽어 보완한다. 복원 실패 시 빈 목록을 반환한다.
+    """
+    if not source or not base_type:
+        return []
+    m = re.search(
+        rf'\b{re.escape(base_type)}\s*<([^<>]*(?:<[^<>]*>[^<>]*)*)>\s+{re.escape(field_name)}\b',
+        source)
+    if not m:
+        return []
+    depth = 0
+    args = []
+    current = ""
+    for ch in m.group(1):
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+        if ch == "," and depth == 0:
+            args.append(current.strip())
+            current = ""
+        else:
+            current += ch
+    if current.strip():
+        args.append(current.strip())
+    return [a.split(".")[-1] for a in args if a]
+
+
 def _find_event_publish_calls(java_class) -> list:
-    """Kafka/AMQP/JMS/ApplicationEvent 발행을 event_publish 유형으로 수집."""
+    """Kafka/AMQP/JMS/ApplicationEvent 발행을 event_publish 유형으로 수집.
+
+    **호출 지점(=둘러싼 메서드)별로 분리해서** 반환한다. 한 퍼블리셔 필드가 여러 메서드에서
+    쓰일 때 하나로 합치면, 이후 method_filter가 첫 메서드만 비교하므로 대상 메서드의 이벤트가
+    누락되거나 다른 메서드의 채널이 잘못 섞여 들어간다.
+    """
     results = []
     fields = getattr(java_class, "fields", None) or []
     imports = getattr(java_class, "imports", None) or []
@@ -823,28 +867,24 @@ def _find_event_publish_calls(java_class) -> list:
             continue
 
         # 제네릭 인자에서 페이로드 타입 추출: KafkaTemplate<String, DiaryCreatedEvent>
-        payload_type = ""
-        generic = re.search(r'<(.+)>', field_type)
-        if generic:
-            parts = [p.strip() for p in generic.group(1).split(",")]
-            payload_type = parts[-1] if parts else ""
+        # (파서가 제네릭을 지우므로 원문에서 복원한다 — 실패하면 인자에서 추론한다)
+        generic_args = _field_generic_args(source, field_name, base_type)
+        declared_payload = generic_args[-1] if generic_args else ""
 
-        methods_called = []
-        location = {}
-        channels = []
-        channel_source = ""
         for method in java_class.methods:
             if not method.body:
                 continue
             called = _find_methods_called_on_var(method.body, field_name)
-            publish_calls = [c for c in called if c in EVENT_PUBLISH_METHODS]
-            if not publish_calls:
+            if not called:
                 continue
-            if not location:
-                location = {"method": method.name, "line": method.start_line}
+
+            publish_calls = [c for c in called if c in EVENT_PUBLISH_METHODS]
+            other_calls = [c for c in called if c not in EVENT_PUBLISH_METHODS]
+
+            channels = []
+            channel_source = ""
+            payload_type = declared_payload
             for c in publish_calls:
-                if c not in methods_called:
-                    methods_called.append(c)
                 for args in _extract_publish_args(method.body, field_name, c):
                     if not args:
                         continue
@@ -859,30 +899,37 @@ def _find_event_publish_calls(java_class) -> list:
                         if new_p:
                             payload_type = new_p.group(1)
 
-        if not methods_called:
-            continue  # 주입만 되고 실제 발행은 없음
+            channel = ", ".join(channels)
+            note = ""
+            if not publish_calls:
+                # 발행 메서드 목록에 없는 호출만 있는 경우(예: executeInTransaction).
+                # HTTP가 아니므로 di_component로 넘기지 않고, 여기서 '수동 확인' 대상으로 남긴다.
+                note = (f"알려진 발행 메서드가 아닌 호출만 탐지됨: {', '.join(other_calls)}. "
+                        f"이 호출이 실제로 메시지를 발행하는지 구현을 확인하세요")
+                channel_source = "unknown"
 
-        channel = ", ".join(channels)
-        results.append(ExternalCall(
-            type=base_type,
-            fqn=_resolve_fqn(base_type, imports),
-            pattern="event_publish",
-            variable_name=field_name,
-            methods_called=methods_called,
-            location=location,
-            mockable_with_di=True,
-            recommendation=_build_recommendation("event_publish", base_type),
-            wiremock_applicable=False,
-            wiremock_strategy=(
-                "WireMock 비대상 — HTTP가 아닌 이벤트/메시지 발행입니다. "
-                "브로커(또는 리스너의 관측 가능한 결과)로 검증하세요."
-            ),
-            integration_kind="event",
-            event_channel=channel,
-            event_channel_source=channel_source or "unknown",
-            event_payload_type=payload_type,
-            event_verification=_event_verification_hint(base_type, channel, payload_type),
-        ))
+            results.append(ExternalCall(
+                type=base_type,
+                fqn=_resolve_fqn(base_type, imports),
+                pattern="event_publish",
+                variable_name=field_name,
+                methods_called=publish_calls + other_calls,
+                location={"method": method.name, "line": method.start_line},
+                mockable_with_di=True,
+                recommendation=_build_recommendation("event_publish", base_type),
+                wiremock_applicable=False,
+                wiremock_strategy=(
+                    "WireMock 비대상 — HTTP가 아닌 이벤트/메시지 발행입니다. "
+                    "브로커(또는 리스너의 관측 가능한 결과)로 검증하세요."
+                ),
+                integration_kind="event",
+                event_channel=channel,
+                event_channel_source=channel_source or "unknown",
+                event_payload_type=payload_type,
+                event_verification=(
+                    note + " / " if note else "") + _event_verification_hint(
+                        base_type, channel, payload_type),
+            ))
 
     return results
 
@@ -1133,7 +1180,13 @@ def analyze_external_calls(file_path: Path, src_root: Optional[Path] = None, met
         })
 
         for call in calls:
-            key = (call.type, call.pattern)
+            # event_publish는 호출 지점(메서드)별로 구분해서 보존한다 —
+            # (type, pattern)만으로 dedup하면 method_filter가 다른 메서드의 발행을 놓친다.
+            if call.pattern == "event_publish":
+                key = (call.type, call.pattern, call.variable_name,
+                       java_class.name, call.location.get("method"))
+            else:
+                key = (call.type, call.pattern)
             if key in seen_call_keys:
                 continue
             seen_call_keys.add(key)

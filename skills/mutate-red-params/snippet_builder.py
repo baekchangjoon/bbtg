@@ -105,8 +105,28 @@ def build_header_lines(contract: SnippetContract, indent: str = "            ") 
         return _TODO_HEADERS
     lines = []
     for name in contract.auth_headers:
-        lines.append(f'{indent}.header("{name}", {header_constant_name(name)})')
+        lines.append(
+            f'{indent}.header("{_escape_java_string(name)}", {header_constant_name(name)})')
     return "\n".join(lines)
+
+
+def java_literal(value) -> str:
+    """실측값을 **타입에 맞는 Java 리터럴**로 변환한다.
+
+    응답 계약의 실패 값이 JSON boolean/number이면 문자열로 감싸면 안 된다
+    (`equalTo("False")`는 절대 매칭되지 않는다). 문자열은 반드시 이스케이프한다 —
+    따옴표·역슬래시가 그대로 들어가면 생성 코드가 컴파일되지 않는다.
+    """
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        # Java float 리터럴 모호성 방지: double로 명시
+        return f"{value}d"
+    if value is None:
+        return "null"
+    return f'"{_escape_java_string(value)}"'
 
 
 def build_failure_assertions(contract: SnippetContract,
@@ -130,7 +150,8 @@ def build_failure_assertions(contract: SnippetContract,
 
     if contract.envelope_known:
         asserts.append(
-            f'{indent}.body("{contract.envelope_field}", equalTo("{contract.failure_value}"))'
+            f'{indent}.body("{_escape_java_string(contract.envelope_field)}", '
+            f'equalTo({java_literal(contract.failure_value)}))'
         )
     else:
         todos.append(
@@ -139,12 +160,13 @@ def build_failure_assertions(contract: SnippetContract,
         )
 
     if contract.code_field:
+        code_field = _escape_java_string(contract.code_field)
         if _is_known_error_code(expected_error):
             asserts.append(
-                f'{indent}.body("{contract.code_field}", equalTo("{expected_error}"))'
+                f'{indent}.body("{code_field}", equalTo({java_literal(str(expected_error))}))'
             )
         else:
-            asserts.append(f'{indent}.body("{contract.code_field}", notNullValue())')
+            asserts.append(f'{indent}.body("{code_field}", notNullValue())')
             todos.append(
                 '        // TODO: 실측 후 확정 — 기대 에러코드를 실제 응답으로 확인 후 '
                 'equalTo("<실측값>")로 교체'

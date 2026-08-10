@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""find-external-calls 단위 셀프테스트 (S11 / C1 / C2 / C7).
+
+tree-sitter가 없어도 동작하도록, 파서 대신 최소 스텁 클래스로 검사한다.
+실행: python3 skills/find-external-calls/selftest.py
+"""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+_SKILL_DIR = Path(__file__).resolve().parent
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("fec_cli", _SKILL_DIR / "cli.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["fec_cli"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+fec = _load()
+_results = []
+
+
+def check(name, actual, expected):
+    _results.append((name, actual == expected, actual, expected))
+
+
+class _M:
+    def __init__(self, name, body, start_line=1):
+        self.name = name
+        self.body = body
+        self.start_line = start_line
+
+
+class _C:
+    def __init__(self, fields, methods, source_code, imports=None, name="Svc"):
+        self.fields = fields
+        self.methods = methods
+        self.source_code = source_code
+        self.imports = imports or []
+        self.name = name
+
+
+SOURCE = '''
+package com.example.diary.service;
+
+@Service
+public class DiaryService {
+    private final KafkaTemplate<String, DiaryCreatedEvent> kafkaTemplate;
+    private final ApplicationEventPublisher eventPublisher;
+
+    @Value("${diary.topic.created}")
+    private String createdTopic;
+
+    public String create(DiaryRequest r) {
+        kafkaTemplate.send(createdTopic, r.getUserId(), new DiaryCreatedEvent(r.getUserId()));
+        eventPublisher.publishEvent(new DiaryIndexedEvent(r.getUserId()));
+        return "ok";
+    }
+
+    public void archive(String id) {
+        kafkaTemplate.send("diary.archived", id);
+    }
+}
+'''
+
+# 파서는 필드 타입에서 제네릭을 제거하므로(공용 파서 미수정 전제) 그 상태를 재현한다
+CLS = _C(
+    fields=[("kafkaTemplate", "KafkaTemplate"), ("eventPublisher", "ApplicationEventPublisher")],
+    methods=[
+        _M("create",
+           'kafkaTemplate.send(createdTopic, r.getUserId(), new DiaryCreatedEvent(r.getUserId()));'
+           ' eventPublisher.publishEvent(new DiaryIndexedEvent(r.getUserId()));'),
+        _M("archive", 'kafkaTemplate.send("diary.archived", id);', 20),
+    ],
+    source_code=SOURCE,
+)
+
+events = fec._find_event_publish_calls(CLS)
+by_key = {(e.type, e.location["method"]): e for e in events}
+
+# --- C2: 호출 지점(메서드)별로 분리되어야 한다 ---
+check("C2 create/archive 각각 분리", sorted(k[1] for k in by_key if k[0] == "KafkaTemplate"),
+      ["archive", "create"])
+check("C2 create의 채널만 포함",
+      by_key[("KafkaTemplate", "create")].event_channel, "diary.topic.created")
+check("C2 archive의 채널만 포함",
+      by_key[("KafkaTemplate", "archive")].event_channel, "diary.archived")
+
+# --- S11: 채널 출처 판정 ---
+check("S11 @Value 프로퍼티 키 판정",
+      by_key[("KafkaTemplate", "create")].event_channel_source, "property")
+check("S11 리터럴 토픽 판정",
+      by_key[("KafkaTemplate", "archive")].event_channel_source, "literal")
+check("S11 ApplicationEvent는 이벤트 클래스명",
+      by_key[("ApplicationEventPublisher", "create")].event_channel, "DiaryIndexedEvent")
+check("S11 WireMock 대상 아님",
+      by_key[("KafkaTemplate", "create")].wiremock_applicable, False)
+check("S11 integration_kind=event",
+      by_key[("KafkaTemplate", "create")].integration_kind, "event")
+
+# --- C7: 제네릭 페이로드 타입을 원문에서 복원 ---
+check("C7 원문에서 제네릭 인자 복원",
+      fec._field_generic_args(SOURCE, "kafkaTemplate", "KafkaTemplate"),
+      ["String", "DiaryCreatedEvent"])
+check("C7 인자 없는 발행도 선언 제네릭으로 payload 확정",
+      by_key[("KafkaTemplate", "archive")].event_payload_type, "DiaryCreatedEvent")
+
+# --- C1: 발행 메서드 목록에 없는 호출도 event_publish로 남고 di_component가 되지 않는다 ---
+TX_CLS = _C(
+    fields=[("kafkaTemplate", "KafkaTemplate")],
+    methods=[_M("tx", 'kafkaTemplate.executeInTransaction(ops -> ops.send("t", "v"));')],
+    source_code="private KafkaTemplate<String, String> kafkaTemplate;",
+)
+tx_events = fec._find_event_publish_calls(TX_CLS)
+tx_di = fec._find_di_external_calls(TX_CLS)
+check("C1 executeInTransaction도 event_publish로 수집", len(tx_events), 1)
+check("C1 di_component로 오분류되지 않음", tx_di, [])
+check("C1 WireMock 대상 아님", tx_events[0].wiremock_applicable, False)
+check("C1 수동 확인 안내 포함",
+      "executeInTransaction" in tx_events[0].event_verification, True)
+
+# --- 이벤트 퍼블리셔가 아닌 DI 외부 컴포넌트는 그대로 di_component ---
+HTTP_CLS = _C(
+    fields=[("paymentClient", "PaymentClient")],
+    methods=[_M("pay", "paymentClient.requestPayment(req);")],
+    source_code="private PaymentClient paymentClient;",
+)
+check("HTTP 클라이언트는 di_component 유지",
+      [c.pattern for c in fec._find_di_external_calls(HTTP_CLS)], ["di_component"])
+
+# --- 리스너 수집 ---
+listeners = fec._find_event_listeners(
+    '@TransactionalEventListener\npublic void on(DiaryIndexedEvent e) {}\n'
+    '@KafkaListener(topics = "diary.created")\npublic void c(String m) {}')
+check("리스너 2건 수집", len(listeners), 2)
+check("KafkaListener 토픽 추출",
+      [l["topics"] for l in listeners if l["annotation"] == "KafkaListener"],
+      [["diary.created"]])
+
+
+def main():
+    failed = [r for r in _results if not r[1]]
+    for name, ok, actual, expected in _results:
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}")
+        if not ok:
+            print(f"        actual={actual!r}\n        expected={expected!r}")
+    print(f"\nfind-external-calls selftest: {len(_results) - len(failed)}/{len(_results)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

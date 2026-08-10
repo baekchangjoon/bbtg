@@ -48,10 +48,21 @@ JaCoCo agent를 자동 설정합니다.
 
 ### JAVA_TOOL_OPTIONS는 덮어쓰지 않고 append한다
 
-스킬은 호스트/compose에 이미 설정된 `JAVA_TOOL_OPTIONS`를 **보존한 채** JaCoCo agent를 뒤에
-덧붙인다. 통째로 치환하면 compose가 심어둔 다른 javaagent(예: OpenTelemetry)가 사라져
-trace/baggage 전파가 끊기고, 그 결과 WireMock 라우팅이 404가 되는 식으로 **원인 파악이 어려운
-실패**가 난다. 이미 jacoco `-javaagent`가 들어 있으면 그 항목만 제거해 중복 로드를 막는다.
+스킬은 **호스트 프로세스 환경**의 `JAVA_TOOL_OPTIONS`를 보존한 채 JaCoCo agent를 뒤에 덧붙인다.
+통째로 치환하면 다른 javaagent(예: OpenTelemetry)가 사라져 trace/baggage 전파가 끊기고,
+그 결과 WireMock 라우팅이 404가 되는 식으로 **원인 파악이 어려운 실패**가 난다.
+이미 jacoco `-javaagent`가 들어 있으면 그 항목만 제거해 중복 로드를 막는다(케이싱 무시).
+
+> ⚠️ **Docker Compose 모드의 한계**: 병합 대상은 스킬이 `docker compose`에 넘기는 **호스트 env**다.
+> compose 파일의 서비스 `environment:`에 값이 **직접** 적혀 있으면 그 값이 우선하므로, 여기서
+> 병합한 결과는 컨테이너에 반영되지 않는다. 스킬은 compose 파일에서 이 상황을 감지하면 기동 시
+> 경고를 출력한다. 해결책은 둘 중 하나다:
+>
+> 1. compose에서 호스트 값을 보간한다 — `JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}` (권장).
+>    이러면 스킬이 만든 "기존 옵션 + JaCoCo agent" 문자열이 그대로 주입된다.
+> 2. compose 파일 안에서 JaCoCo agent와 기존 agent(OTEL 등)를 **모두 명시**한다.
+>    아래 예시처럼 agent를 직접 적는 경우가 여기에 해당하며, 이때 OTEL agent 보존은
+>    compose 파일 작성자의 책임이다.
 
 ### 전제 조건: JaCoCo agent/CLI JAR 준비
 
