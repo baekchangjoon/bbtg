@@ -16,6 +16,18 @@ bbtg의 실제 구조를 축소 재현한다:
   AC-6  베이스라인이 RED면 exit 2로 즉시 중단한다
   AC-7  실행 후 소스가 복원되고 SUT 프로세스가 잔존하지 않는다
 
+라운드2 감사 결함 재현 (docs/design/mutation-score-gate.md 8절):
+  AC-17 (A1) 실행하지 못한 뮤턴트가 사유와 함께 남고 분모 축소가 명시된다
+  AC-18 (A1) result 가 plan 의 ID·지문을 재부여 없이 보존한다
+  AC-19 (A2) --test-cmd 등 실행 커맨드가 산출물에 기록된다
+  AC-20 (A1) --max-mutants 로 잘린 뮤턴트도 NOT_RUN 으로 남는다
+  AC-21 (A3/A9) 죽인 테스트명이 기록되고 베이스라인 리포트가 보존된다
+  AC-22 (A3) 실패한 테스트가 없는 RED 는 KILLED 로 세지 않는다
+  AC-23 (A6) 후보를 만들지 못한 연산자를 사유와 함께 보고한다
+  AC-24 (A5) 신규 연산자가 실제 Java 코드에서 후보를 만든다
+  AC-25 (A8) 한 연산자가 표본을 독점하지 못한다
+  AC-26 (A7) 인증·암호 클래스가 대상으로 선정된다
+
 사용법:
     python3 skills/assess-mutation/selftest.py [--keep]
 """
@@ -209,6 +221,11 @@ def main():
     assert body["fulfillment"] == "SHIP_FROM_STOCK", body
     assert body["total"] == 20, body
 
+    # happyPath_수량미지정_기본값0 — 기본값 리터럴("0") 변조를 잡는 케이스
+    st, body = get("/order/create?phone=01012345671&mode=STOCK")
+    assert st == 200, st
+    assert body["total"] == 0, body
+
     # happyPath_주문생성_직배송
     st, body = get("/order/create?phone=01012345679&amount=3&mode=DROP")
     assert st == 200, st
@@ -221,7 +238,7 @@ def main():
 
     # 부수효과 단언: 감사 로그가 요청 수만큼 늘어야 한다
     after = audit_lines()
-    assert len(after) == before + 3, "audit log not written: %d -> %d" % (before, len(after))
+    assert len(after) == before + 4, "audit log not written: %d -> %d" % (before, len(after))
     assert after[-1].endswith("|BACKORDER"), after[-1]
 
     # errorPath_잘못된토큰_401
@@ -236,6 +253,192 @@ def main():
 
     print("strong suite: OK")
     return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
+
+# A1 재현 픽스처: 후보가 **두 엔진 모두에서 8개** 나오는 단순 호출문 나열.
+# (tree-sitter/정규식 폴백 어느 쪽이든 REMOVE_CALL 8건 — 미실행 기록 검증이
+#  엔진에 따라 흔들리지 않게 한다)
+ABORT_PROBE_JAVA = r"""
+public class AbortProbe {
+
+    static void run() {
+        stepOne();
+        stepTwo();
+        stepThree();
+        stepFour();
+        stepFive();
+        stepSix();
+        stepSeven();
+        stepEight();
+    }
+
+    static void stepOne() {}
+    static void stepTwo() {}
+    static void stepThree() {}
+    static void stepFour() {}
+    static void stepFive() {}
+    static void stepSix() {}
+    static void stepSeven() {}
+    static void stepEight() {}
+}
+"""
+
+# A5 재현 픽스처: 1라운드 감사에서 "생성 불가"로 지적된 구문들을 한 파일에 모았다.
+#   - `Owner savedOwner = ownerRepository.save(owner);`  대입문 RHS 호출 (petclinic 실측)
+#   - `@Transactional` / `@Valid`                        어노테이션 (community 실측)
+#   - 인접 dual-write 호출 두 개                          문장 순서 교환
+#   - 리터럴, 인자 스왑, 경계 비교
+SPRING_LIKE_JAVA = r"""
+package com.example.owner;
+
+import org.springframework.transaction.annotation.Transactional;
+
+public class OwnerService {
+
+    private final OwnerRepository ownerRepository;
+    private final EventPublisher publisher;
+    private final AuditLog auditLog;
+
+    public OwnerService(OwnerRepository ownerRepository, EventPublisher publisher,
+                        AuditLog auditLog) {
+        this.ownerRepository = ownerRepository;
+        this.publisher = publisher;
+        this.auditLog = auditLog;
+    }
+
+    @Transactional
+    public Owner createOwner(@Valid Owner owner) {
+        if (owner.getAge() < 18) {
+            throw new IllegalArgumentException("owner too young");
+        }
+        Owner savedOwner = ownerRepository.save(owner);
+        publisher.publish(savedOwner);
+        auditLog.write(savedOwner);
+        auditLog.link(savedOwner, owner);
+        auditLog.tag("created", "owner");
+        return savedOwner;
+    }
+}
+"""
+
+# A8 재현 픽스처: 참조형 반환(RETURN_NULL) 후보가 압도적으로 많은 클래스.
+# 이전 샘플링은 이런 파일에서 표본의 60%를 RETURN_NULL 로 채웠다.
+NULL_HEAVY_JAVA = r"""
+package com.example.owner;
+
+public class OwnerRestController {
+
+    private final OwnerService ownerService;
+
+    public ResponseEntity getOne(String id) {
+        if (id == null) {
+            return ResponseEntity.badRequest().build();
+        }
+        return ownerService.findOne(id);
+    }
+
+    public ResponseEntity getAll(int page) {
+        return ownerService.findAll(page);
+    }
+
+    public ResponseEntity search(String city) {
+        return ownerService.search(city);
+    }
+
+    public ResponseEntity listPets(String id) {
+        return ownerService.pets(id);
+    }
+
+    public ResponseEntity listVisits(String id) {
+        return ownerService.visits(id);
+    }
+
+    public ResponseEntity update(String id, Owner owner) {
+        if (id == null) {
+            return ResponseEntity.badRequest().build();
+        }
+        Owner savedOwner = ownerService.save(owner);
+        publisher.publish(savedOwner);
+        return ResponseEntity.ok(savedOwner);
+    }
+
+    public ResponseEntity remove(String id) {
+        ownerService.delete(id);
+        return ResponseEntity.noContent().build();
+    }
+}
+"""
+
+# A3/A9 검증용 스위트: 표준 JUnit XML(TEST-*.xml)을 실제로 써서
+# "어떤 테스트가 죽였는가" 근거 파싱과 베이스라인 리포트 보존을 검증한다.
+JUNIT_SUITE = r'''
+import json, os, sys, urllib.request, urllib.error, xml.sax.saxutils as sx
+
+BASE = "http://127.0.0.1:" + os.environ["SUT_PORT"]
+REPORT_DIR = os.environ["REPORT_DIR"]
+FORCE_RC = os.environ.get("FORCE_RC", "")
+
+def get(path, token="GOOD-TOKEN"):
+    req = urllib.request.Request(BASE + path)
+    if token:
+        req.add_header("Access-Token", token)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read().decode())
+
+def happyPath_orderCreate_stock():
+    st, body = get("/order/create?phone=01012345678&amount=10&mode=STOCK")
+    assert st == 200, "status=%s" % st
+    assert body["fulfillment"] == "SHIP_FROM_STOCK", body
+    assert body["total"] == 20, body
+
+def errorPath_badToken_401():
+    st, body = get("/order/create?phone=01012345678&amount=1", token="BAD-TOKEN")
+    assert st == 401, "status=%s" % st
+
+def infraSmoke_noSutAccess():
+    # FORCE_RC 모드 전용: SUT를 건드리지 않고 반드시 통과한다.
+    # "테스트는 전부 통과했는데 스위트가 비영 종료" 상황을 결정론적으로 만든다.
+    assert True
+
+CASES = ([infraSmoke_noSutAccess] if FORCE_RC
+         else [happyPath_orderCreate_stock, errorPath_badToken_401])
+
+def main():
+    results = []
+    for fn in CASES:
+        try:
+            fn()
+            results.append((fn.__name__, None))
+        except BaseException as e:
+            results.append((fn.__name__, "%s: %s" % (type(e).__name__, e)))
+    failures = [r for r in results if r[1]]
+    os.makedirs(REPORT_DIR, exist_ok=True)
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>']
+    lines.append('<testsuite name="OrderApiBlackBoxIT" tests="%d" failures="%d" errors="0" skipped="0">'
+                 % (len(results), len(failures)))
+    for name, err in results:
+        if err:
+            lines.append('  <testcase classname="com.example.OrderApiBlackBoxIT" name="%s">' % name)
+            lines.append('    <failure type="AssertionError" message=%s/>'
+                         % sx.quoteattr(err[:200]))
+            lines.append('  </testcase>')
+        else:
+            lines.append('  <testcase classname="com.example.OrderApiBlackBoxIT" name="%s"/>' % name)
+    lines.append('</testsuite>')
+    with open(os.path.join(REPORT_DIR, "TEST-OrderApiBlackBoxIT.xml"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    if FORCE_RC:
+        # 테스트는 전부 통과했는데 스위트가 비영 종료하는 상황(컴파일/인프라 실패).
+        # 종료코드만 보면 KILLED 로 오판하게 된다 — A3.
+        return int(FORCE_RC)
+    return 1 if failures else 0
 
 if __name__ == "__main__":
     sys.exit(main())
@@ -261,7 +464,15 @@ class Harness:
         (root / "strong_suite.py").write_text(STRONG_SUITE, encoding="utf-8")
         (root / "broken_suite.py").write_text(
             "import sys\nprint('deliberately RED')\nsys.exit(1)\n", encoding="utf-8")
+        (root / "junit_suite.py").write_text(JUNIT_SUITE, encoding="utf-8")
+        self.report_dir = root / "target" / "surefire-reports"
         self._write_restart_script()
+        # 항상 실패하는 재기동 스크립트 — ERROR 재시도/미실행 기록 검증용
+        fail = root / "restart_fail.sh"
+        fail.write_text("#!/bin/bash\necho 'SUT boot failed (fixture)' >&2\nexit 1\n",
+                        encoding="utf-8")
+        fail.chmod(0o755)
+        self.restart_fail_cmd = '"{}"'.format(fail)
 
     def _write_restart_script(self):
         script = """#!/bin/bash
@@ -300,6 +511,11 @@ echo "SUT health check failed"; cat "{log}"; exit 1
     def test_cmd(self, suite: str) -> str:
         return 'SUT_PORT={} SUT_AUDIT="{}" "{}" "{}"'.format(
             self.port, self.audit, self.python, self.root / suite)
+
+    def junit_test_cmd(self, force_rc: str = "") -> str:
+        return ('SUT_PORT={} SUT_AUDIT="{}" REPORT_DIR="{}" FORCE_RC="{}" "{}" "{}"'.format(
+            self.port, self.audit, self.report_dir, force_rc,
+            self.python, self.root / "junit_suite.py"))
 
     def run_gate(self, suite: str, extra_args=None):
         cmd = [self.python, str(CLI), "run",
@@ -502,6 +718,13 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def mutators_opt_in():
+    """mutators.OPT_IN_OPERATORS 를 CLI 프로세스와 같은 인터프리터로 읽는다."""
+    sys.path.insert(0, str(HERE))
+    import mutators  # noqa: E402  (지연 임포트 — tree-sitter 유무와 무관)
+    return list(mutators.OPT_IN_OPERATORS)
+
+
 def _load_report(path: Path, proc):
     """결과 산출물 로드. 없으면 게이트 출력을 그대로 보여주고 실패시킨다."""
     if not path.exists():
@@ -654,7 +877,7 @@ def main():
             "import cli, mutators\n"
             "p = pathlib.Path({src!r})\n"
             "g = cli.SourceGuard(p, pathlib.Path({bak!r}))\n"
-            "ms, _ = mutators.generate_mutants(p, 'a')\n"
+            "ms, _engine, _cov = mutators.generate_mutants(p, 'a')\n"
             "g.apply(mutators.select_mutants(ms, 1)[0])\n"
             "os._exit(9)\n"
         ).format(cli_dir=str(HERE), src=str(crash_src),
@@ -779,6 +1002,314 @@ def main():
               "exit={}".format(nm.returncode))
         check("AC-15 파일 전체로 조용히 폴백하지 않음",
               "메서드를 찾지 못했습니다" in nm.stdout)
+
+        # ══════════════════════════════════════════════════════════════════
+        # 라운드2 감사 결함 재현 (A1~A6)
+        # ══════════════════════════════════════════════════════════════════
+
+        # ── AC-17 (A1): 실행하지 못한 뮤턴트가 사유와 함께 남고, 분모가 조용히 줄지 않는다
+        # 재기동을 항상 실패시켜 3연속 ERROR 로 루프를 중단시킨다 → 나머지는 NOT_RUN.
+        print("\n[AC-17] (A1) 미실행 뮤턴트 기록 + 분모 축소 명시")
+        a1_dir = root / "artifacts-a1"
+        probe_src = root / "AbortProbe.java"
+        probe_src.write_text(ABORT_PROBE_JAVA, encoding="utf-8")
+        probe_build = 'javac -d "{}" "{}"'.format(root / "probe-classes", probe_src)
+        a1 = subprocess.run(
+            [sys.executable, str(CLI), "run",
+             "--file", str(probe_src), "--method", "run",
+             "--max-mutants", "8",
+             "--build-cmd", probe_build,
+             "--restart-cmd", harness.restart_fail_cmd,
+             "--test-cmd", harness.test_cmd("weak_suite.py"),
+             "--work-dir", str(root), "--artifact-dir", str(a1_dir),
+             "--error-retries", "0",
+             "--skip-baseline", "--allow-dirty"],
+            capture_output=True, text=True, timeout=600)
+        a1_plan_path = a1_dir / "AbortProbe_run.plan.json"
+        a1_result_path = a1_dir / "AbortProbe_run.result.json"
+        check("AC-17 run 이 실제로 사용한 plan 을 산출물로 남김", a1_plan_path.exists(),
+              "출력: {}".format(a1.stdout[-500:]))
+        if a1_result_path.exists():
+            a1_plan = json.loads(a1_plan_path.read_text(encoding="utf-8"))
+            a1_report = json.loads(a1_result_path.read_text(encoding="utf-8"))
+            planned_ids = [m["id"] for m in a1_plan["mutants"]]
+            result_ids = [r["id"] for r in a1_report["results"]]
+            not_run = [r for r in a1_report["results"] if r["status"] == "NOT_RUN"]
+            check("AC-17 계획된 뮤턴트가 전부 결과에 존재 (누락 0)",
+                  set(planned_ids) == set(result_ids) and len(planned_ids) > 3,
+                  "plan={} result={}".format(planned_ids, result_ids))
+            check("AC-17 미실행 뮤턴트가 NOT_RUN 으로 기록됨", len(not_run) > 0,
+                  "counts={}".format(a1_report["counts"]))
+            check("AC-17 미실행 뮤턴트마다 사유가 있음",
+                  all(r.get("excluded_reason") for r in not_run),
+                  "사유 없는 항목: {}".format(
+                      [r["id"] for r in not_run if not r.get("excluded_reason")]))
+            check("AC-17 분모 축소를 명시적으로 표기 (denominator_note)",
+                  "NOT_RUN" in a1_report.get("denominator_note", ""),
+                  a1_report.get("denominator_note", ""))
+            check("AC-17 계획 대비 실행률이 산출물에 있음",
+                  a1_report["plan_coverage"]["planned"] == len(planned_ids)
+                  and a1_report["plan_coverage"]["not_run"] == len(not_run),
+                  str(a1_report.get("plan_coverage")))
+            check("AC-17 미실행이 있으면 PASS 를 주지 않음",
+                  a1_report["verdict"] != "PASS" and a1.returncode != 0,
+                  "verdict={} exit={}".format(a1_report["verdict"], a1.returncode))
+            check("AC-17 판정되지 않은 최고위험 뮤턴트를 별도로 보고",
+                  isinstance(a1_report.get("high_risk_unmeasured"), list)
+                  and len(a1_report["high_risk_unmeasured"]) > 0,
+                  str(a1_report.get("high_risk_unmeasured"))[:200])
+            # ── AC-18 (A1): plan ID 재부여 금지 — 지문까지 일치해야 한다
+            plan_fp = {m["id"]: m["fingerprint"] for m in a1_plan["mutants"]}
+            result_fp = {r["id"]: r["fingerprint"] for r in a1_report["results"]}
+            check("AC-18 result 가 plan 의 ID·지문을 그대로 보존 (재부여 금지)",
+                  plan_fp == result_fp,
+                  "plan={} result={}".format(plan_fp, result_fp))
+            # ── AC-19 (A2): 실행 커맨드 기록
+            cmds = a1_report.get("commands", {})
+            check("AC-19 --test-cmd 가 산출물에 기록됨",
+                  cmds.get("test_cmd") == harness.test_cmd("weak_suite.py"),
+                  "기록값: {}".format(cmds.get("test_cmd")))
+            check("AC-19 build/restart 커맨드도 기록됨",
+                  bool(cmds.get("build_cmd")) and bool(cmds.get("restart_cmd")))
+            check("AC-19 test-cmd 범위(대상 한정 여부)를 판정해 기록",
+                  cmds.get("test_scope", {}).get("scope") in ("targeted", "unrestricted"),
+                  str(cmds.get("test_scope")))
+            md = (a1_dir / "AbortProbe_run.md").read_text(encoding="utf-8")
+            check("AC-19 마크다운 리포트에 --test-cmd 가 포함됨", "--test-cmd" in md)
+            check("AC-19 ERROR 뮤턴트의 실패 로그가 보존됨",
+                  any(a.get("log") for r in a1_report["results"]
+                      for a in r.get("attempt_log", [])),
+                  "로그 경로 없음")
+        else:
+            check("AC-17 결과 산출물 생성", False, (a1.stdout + a1.stderr)[-800:])
+
+        # ── AC-20 (A1): --max-mutants 로 잘린 뮤턴트도 NOT_RUN 으로 남는다
+        print("\n[AC-20] (A1) plan 절삭분도 결과에 남는다")
+        trunc_dir = root / "artifacts-trunc"
+        subprocess.run(
+            [sys.executable, str(CLI), "plan", "--file", str(probe_src),
+             "--method", "run", "--max-mutants", "5",
+             "--artifact-dir", str(trunc_dir)],
+            capture_output=True, text=True, timeout=120)
+        subprocess.run(
+            [sys.executable, str(CLI), "run",
+             "--plan", str(trunc_dir / "AbortProbe_run.plan.json"),
+             "--max-mutants", "2",
+             "--build-cmd", probe_build,
+             "--restart-cmd", harness.restart_fail_cmd,
+             "--test-cmd", harness.test_cmd("weak_suite.py"),
+             "--work-dir", str(root), "--artifact-dir", str(trunc_dir),
+             "--error-retries", "0", "--skip-baseline", "--allow-dirty"],
+            capture_output=True, text=True, timeout=600)
+        trunc_result = trunc_dir / "AbortProbe_run.result.json"
+        if trunc_result.exists():
+            tr = json.loads(trunc_result.read_text(encoding="utf-8"))
+            truncated = [r for r in tr["results"]
+                         if r["status"] == "NOT_RUN" and "max-mutants" in r.get("detail", "")]
+            check("AC-20 --max-mutants 로 잘린 뮤턴트가 사유와 함께 남음",
+                  len(truncated) >= 1,
+                  "counts={}".format(tr["counts"]))
+            check("AC-20 계획 총량(planned)이 절삭 전 기준으로 보고됨",
+                  tr["counts"]["planned"] >= 5, str(tr["counts"]))
+        else:
+            check("AC-20 절삭 결과 산출물 생성", False, "result.json 없음")
+
+        # ── AC-21 (A3/A9): KILLED 근거로 실패 테스트명을 기록 + 베이스라인 보존
+        print("\n[AC-21] (A3/A9) 실패 테스트명 근거 + 베이스라인 리포트 보존")
+        ev_dir = root / "artifacts-evidence"
+        # validateToken 은 정규식 폴백에서도 RETURN_TRUE 를 만들 수 있어 두 엔진 모두에서
+        # 결정적으로 KILLED 가 나온다 (인증 우회 뮤턴트 → 401 테스트가 실패).
+        ev = subprocess.run(
+            [sys.executable, str(CLI), "run",
+             "--file", str(harness.src), "--method", "validateToken",
+             "--max-mutants", "2", "--operators", "RETURN_TRUE,RETURN_FALSE",
+             "--build-cmd", harness.build_cmd,
+             "--restart-cmd", harness.restart_cmd,
+             "--test-cmd", harness.junit_test_cmd(),
+             "--report-glob", "target/surefire-reports/TEST-*.xml",
+             "--work-dir", str(root), "--artifact-dir", str(ev_dir),
+             "--allow-dirty"],
+            capture_output=True, text=True, timeout=900)
+        ev_result = ev_dir / "OrderApi_validateToken.result.json"
+        if ev_result.exists():
+            evr = json.loads(ev_result.read_text(encoding="utf-8"))
+            killed = [r for r in evr["results"] if r["status"] == "KILLED"]
+            check("AC-21 KILLED 뮤턴트가 JUnit 리포트를 근거로 판정됨",
+                  bool(killed) and all(
+                      r["kill_evidence"]["source"] == "junit-report" for r in killed),
+                  "근거: {}".format([r["kill_evidence"]["source"] for r in evr["results"]]))
+            check("AC-21 어떤 테스트가 죽였는지 기록됨",
+                  bool(killed) and all(r["kill_evidence"]["failing_tests"] for r in killed),
+                  "실패 테스트 목록이 비어 있음")
+            baseline = evr.get("baseline", {})
+            check("AC-21 베이스라인이 GREEN 으로 기록됨", baseline.get("green") is True,
+                  str(baseline)[:200])
+            check("AC-21 베이스라인 리포트가 별도 경로에 보존됨",
+                  bool(baseline.get("preserved_reports"))
+                  and Path(baseline["preserved_reports"][0]).exists(),
+                  str(baseline.get("preserved_reports")))
+            check("AC-21 베이스라인 리포트가 failures=0 임을 증거로 남김",
+                  baseline.get("report_summary", {}).get("failures") == 0,
+                  str(baseline.get("report_summary")))
+        else:
+            check("AC-21 결과 산출물 생성", False, (ev.stdout + ev.stderr)[-800:])
+
+        # ── AC-22 (A3): rc != 0 이지만 실패한 테스트가 없으면 KILLED 로 세지 않는다
+        print("\n[AC-22] (A3) 테스트 실패 없는 RED 는 KILLED 가 아니다")
+        infra_dir = root / "artifacts-infra"
+        subprocess.run(
+            [sys.executable, str(CLI), "run",
+             "--file", str(harness.src), "--method", "handleCreate",
+             "--max-mutants", "1",
+             "--build-cmd", harness.build_cmd,
+             "--restart-cmd", harness.restart_cmd,
+             "--test-cmd", harness.junit_test_cmd(force_rc="1"),
+             "--report-glob", "target/surefire-reports/TEST-*.xml",
+             "--work-dir", str(root), "--artifact-dir", str(infra_dir),
+             "--error-retries", "0", "--skip-baseline", "--allow-dirty"],
+            capture_output=True, text=True, timeout=900)
+        infra_result = infra_dir / "OrderApi_handleCreate.result.json"
+        if infra_result.exists():
+            ir = json.loads(infra_result.read_text(encoding="utf-8"))
+            statuses = [r["status"] for r in ir["results"]]
+            check("AC-22 실패 테스트가 없는 RED 를 ERROR 로 분류 (KILLED 오판 방지)",
+                  "KILLED" not in statuses and "ERROR" in statuses,
+                  "상태: {}".format(statuses))
+        else:
+            check("AC-22 결과 산출물 생성", False, "result.json 없음")
+
+        # ── AC-23 (A6): 후보를 못 만든 연산자를 리포트한다
+        print("\n[AC-23] (A6) uncovered_operators 보고")
+        unc = subprocess.run(
+            [sys.executable, str(CLI), "plan", "--file", str(harness.src),
+             "--method", "validateToken", "--max-mutants", "8",
+             "--artifact-dir", str(root / "artifacts-unc")],
+            capture_output=True, text=True, timeout=120)
+        unc_plan = json.loads(
+            (root / "artifacts-unc" / "OrderApi_validateToken.plan.json").read_text(
+                encoding="utf-8"))
+        check("AC-23 후보 0건 연산자를 사유와 함께 나열",
+              bool(unc_plan["uncovered_operators"])
+              and all(e["reason"] for e in unc_plan["uncovered_operators"]),
+              str(unc_plan["uncovered_operators"])[:200])
+        check("AC-23 plan 출력에 미커버 연산자 경고가 보임",
+              "후보를 만들지 못한 연산자" in unc.stdout, unc.stdout[-300:])
+        check("AC-23 연산자별 후보 수(operator_coverage)를 기록",
+              len(unc_plan["operator_coverage"]) >= 9)
+        if a1_result_path.exists():
+            a1_report = json.loads(a1_result_path.read_text(encoding="utf-8"))
+            check("AC-23 result.json 에도 uncovered_operators 가 전달됨",
+                  "uncovered_operators" in a1_report)
+
+        # ── AC-24 (A5): 신규 연산자가 실제 Java 코드에서 후보를 만든다
+        print("\n[AC-24] (A5) 신규 연산자 후보 생성 (Spring 유사 코드)")
+        spring_src = root / "OwnerService.java"
+        spring_src.write_text(SPRING_LIKE_JAVA, encoding="utf-8")
+        sp = subprocess.run(
+            [sys.executable, str(CLI), "plan", "--file", str(spring_src),
+             "--method", "createOwner", "--max-mutants", "40",
+             "--operators", ",".join([
+                 "REMOVE_CALL", "REMOVE_CALL_ASSIGN", "REMOVE_ANNOTATION",
+                 "SWAP_STATEMENTS", "LITERAL", "SWAP_ARGS", "BOUNDARY"]),
+             "--artifact-dir", str(root / "artifacts-a5"), "--json"],
+            capture_output=True, text=True, timeout=120)
+        sp_plan = json.loads(sp.stdout)
+        sp_ops = {m["operator"] for m in sp_plan["mutants"]}
+        assign_mutants = [m for m in sp_plan["mutants"]
+                          if m["operator"] == "REMOVE_CALL_ASSIGN"]
+        check("AC-24 @Transactional 제거 후보가 생성됨",
+              any(m["operator"] == "REMOVE_ANNOTATION" and "Transactional" in m["description"]
+                  for m in sp_plan["mutants"]),
+              "생성된 연산자: {}".format(sorted(sp_ops)))
+        if full_engine:
+            check("AC-24 대입문 RHS 호출 제거 후보가 생성됨 (repository.save)",
+                  any("ownerRepository.save(owner)" in m["original"] for m in assign_mutants),
+                  "REMOVE_CALL_ASSIGN: {}".format([m["original"] for m in assign_mutants]))
+            check("AC-24 대입문 치환이 인자 통과 형태 (타입 유지)",
+                  any(m["replacement"] == "owner" for m in assign_mutants),
+                  "치환: {}".format([m["replacement"] for m in assign_mutants]))
+            check("AC-24 @Valid(파라미터 어노테이션) 제거 후보가 생성됨",
+                  any("@Valid" in m["description"] for m in sp_plan["mutants"]))
+            for op in ("SWAP_STATEMENTS", "LITERAL", "SWAP_ARGS", "BOUNDARY"):
+                check("AC-24 {} 후보 생성".format(op), op in sp_ops,
+                      "생성된 연산자: {}".format(sorted(sp_ops)))
+            check("AC-24 SWAP_STATEMENTS 는 기본 표본에서 제외(옵트인)",
+                  "SWAP_STATEMENTS" in mutators_opt_in(),
+                  "옵트인 목록: {}".format(mutators_opt_in()))
+
+        # ── AC-25 (A8): 한 연산자가 표본을 독점하지 못한다
+        print("\n[AC-25] (A8) 연산자 쿼터 — RETURN_NULL 과대표집 방지")
+        if full_engine:
+            null_src = root / "OwnerRestController.java"
+            null_src.write_text(NULL_HEAVY_JAVA, encoding="utf-8")
+            nh = subprocess.run(
+                [sys.executable, str(CLI), "plan", "--file", str(null_src),
+                 "--max-mutants", "10",
+                 "--artifact-dir", str(root / "artifacts-a8"), "--json"],
+                capture_output=True, text=True, timeout=120)
+            nh_plan = json.loads(nh.stdout)
+            ops_count = {}
+            for m in nh_plan["mutants"]:
+                ops_count[m["operator"]] = ops_count.get(m["operator"], 0) + 1
+            share = nh_plan["sampling"]["max_single_operator_share_pct"]
+            classes = {m["assertion_class"] for m in nh_plan["mutants"]}
+            check("AC-25 최다 연산자 점유율이 40% 이하", share <= 40.0,
+                  "점유율 {}% / 분포 {}".format(share, ops_count))
+            check("AC-25 RETURN_NULL 이 표본의 과반을 넘지 않음",
+                  ops_count.get("RETURN_NULL", 0) * 2 <= len(nh_plan["mutants"]),
+                  "분포: {}".format(ops_count))
+            check("AC-25 서로 다른 단언 종류가 2개 이상 표본에 포함", len(classes) >= 2,
+                  "단언 종류: {}".format(sorted(classes)))
+            check("AC-25 부수효과(side_effect) 단언 뮤턴트가 표본에 포함",
+                  "side_effect" in classes, "단언 종류: {}".format(sorted(classes)))
+
+        # ── AC-26 (A7): 인증·암호 클래스를 대상으로 선정한다
+        print("\n[AC-26] (A7) 보안 임계 클래스 대상 선정")
+        t_root = root / "targetproj"
+        (t_root / "src" / "main" / "java" / "com" / "example").mkdir(parents=True, exist_ok=True)
+        pkg = t_root / "src" / "main" / "java" / "com" / "example"
+        (pkg / "JwtTokenInterceptor.java").write_text(
+            "package com.example;\npublic class JwtTokenInterceptor {}\n", encoding="utf-8")
+        (pkg / "EnvelopeCryptoService.java").write_text(
+            "package com.example;\npublic class EnvelopeCryptoService {}\n", encoding="utf-8")
+        (pkg / "OwnerRestController.java").write_text(
+            "package com.example;\npublic class OwnerRestController {}\n", encoding="utf-8")
+        auth_json = t_root / "auth.json"
+        auth_json.write_text(json.dumps({
+            "auth_type": "interceptor",
+            "interceptors": [{"class_name": "JwtTokenInterceptor",
+                              "file": str(pkg / "JwtTokenInterceptor.java")}],
+        }, ensure_ascii=False), encoding="utf-8")
+        dep_md = t_root / "OwnerRestController.md"
+        dep_md.write_text(
+            "# OwnerRestController Dependency Tree\n\n"
+            "## 암복호화 패턴 요약\n\n"
+            "| 위치 | 알고리즘 |\n|---|---|\n"
+            "| EnvelopeCryptoService.encrypt | AES-GCM |\n", encoding="utf-8")
+        tg = subprocess.run(
+            [sys.executable, str(CLI), "targets",
+             "--controller-file", str(pkg / "OwnerRestController.java"),
+             "--src-root", str(t_root / "src" / "main" / "java"),
+             "--auth-artifact", str(auth_json),
+             "--dependency-map", str(dep_md),
+             "--artifact-dir", str(t_root / "artifacts"), "--json"],
+            capture_output=True, text=True, timeout=120)
+        tg_result = json.loads(tg.stdout)
+        tiers = {t["class"]: t["tier"] for t in tg_result["targets"]}
+        check("AC-26 inspect-auth 의 인터셉터가 T0 대상에 포함",
+              tiers.get("JwtTokenInterceptor") == "T0-auth", str(tiers))
+        check("AC-26 dependency-map 의 암복호화 클래스가 T0 대상에 포함",
+              tiers.get("EnvelopeCryptoService") == "T0-crypto", str(tiers))
+        check("AC-26 컨트롤러는 T2 로 분류 (유일 대상이 되지 않음)",
+              tiers.get("OwnerRestController") == "T2-controller", str(tiers))
+        check("AC-26 인증 대상에 RETURN_TRUE 연산자를 지시",
+              "RETURN_TRUE" in next(
+                  (t["operators"] for t in tg_result["targets"]
+                   if t["class"] == "JwtTokenInterceptor"), []),
+              str(tg_result["targets"])[:300])
+        check("AC-26 대상 파일 경로가 소스 루트에서 해석됨",
+              all(t["file"] for t in tg_result["targets"]),
+              str([(t["class"], t["file"]) for t in tg_result["targets"]]))
 
         # ── AC-16: Docker 레시피 A (Docker 없으면 skip)
         print("\n[AC-16] Docker 컨테이너 SUT 뮤턴트 반영 (레시피 A)")

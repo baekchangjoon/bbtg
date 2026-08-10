@@ -222,18 +222,21 @@ Phase 5의 루프 종료 조건: **최대 2회 반복**. 그 뒤에도 SURVIVED�
 
 ```
 skills/assess-mutation/
-├── SKILL.md        # 사용법·게이트 기준·안전 계약
-├── mutators.py     # 소스 수준 뮤테이션 엔진 (tree-sitter, 정규식 폴백)
-├── cli.py          # plan / run / restore 서브커맨드
-└── selftest.py     # E2E 자체 검증 (실제 out-of-process HTTP SUT 기동)
+├── SKILL.md          # 사용법·게이트 기준·안전 계약
+├── mutators.py       # 소스 수준 뮤테이션 엔진 (tree-sitter, 정규식 폴백)
+├── junit_reports.py  # JUnit/surefire XML 파싱 · 베이스라인 보존 · test-cmd 범위 판정
+├── target_select.py  # dependency-map / inspect-auth 기반 대상 클래스 선정
+├── cli.py            # targets / plan / run / restore 서브커맨드
+└── selftest.py       # E2E 자체 검증 (실제 out-of-process HTTP SUT 기동)
 ```
 
 서브커맨드:
 
 | 커맨드 | 하는 일 |
 |---|---|
+| `targets` | `dependency-map`·`inspect-auth` 산출물을 읽어 요청 경로의 인증(T0-auth)·암호(T0-crypto)·도메인 서비스(T1)·컨트롤러(T2) 대상을 티어별로 정리. **T0는 필수 대상**이다. |
 | `plan` | 대상 Java 파일·메서드에서 뮤턴트 후보를 생성·랭킹·샘플링하여 JSON/Markdown 산출물로 저장. **SUT를 기동하지 않는다**(정적, 초 단위). |
-| `run` | 계획된 뮤턴트를 하나씩 주입 → 빌드 → 재기동 → 블랙박스 스위트 실행 → KILLED/SURVIVED 판정 → 원복. 스코어가 임계값 미만이면 exit 1. |
+| `run` | 계획된 뮤턴트를 하나씩 주입 → 빌드 → 재기동 → 블랙박스 스위트 실행 → KILLED/SURVIVED 판정 → 원복. 스코어가 임계값 미만이면 exit 1. 실행하지 못한 뮤턴트는 `NOT_RUN` 으로 사유와 함께 남긴다. |
 | `restore` | 비정상 종료로 소스가 변형된 채 남았을 때 백업에서 강제 복원. |
 
 `run`의 프로젝트 결합은 3개 커맨드로만 이루어진다.
@@ -315,7 +318,26 @@ E2E 하네스는 bbtg의 실제 구조를 축소 재현한다 — **JDK 내장 `
 | **AC-15** | 존재하지 않는 메서드를 지정하면 파일 전체로 폴백하지 않고 명시적으로 실패한다 | `selftest.py` | ✅ |
 | **AC-16** | Docker 레시피 A가 selftest에서 자동 검증되고, compose 프로젝트·컨테이너 잔존이 0이다 | `selftest.py` — Docker 없으면 자동 skip | ✅ |
 
-**AC-1·AC-5의 엔진 의존성**: `tree_sitter_java` 가 없으면 정규식 폴백으로 내려가 생성 가능한 연산자가 9종 → 4종으로 줄고, `SWITCH_COLLAPSE`·`CONDITION_FALSE` 를 아예 만들 수 없다. 유효 뮤턴트가 3개 미만이 되기 쉬워 **게이트가 UNDETERMINED(exit 2)로 퇴화**한다. selftest는 엔진을 감지해 축소 기준으로 검증하고(폴백 28/28, tree-sitter 33/33) 그 사실을 배너로 알린다. 이 제약은 `SKILL.md`·`README.md`에 7.2와 같은 수준으로 명시했다.
+### 7.1.1 라운드2 감사 결함 대응 (A1~A9)
+
+4개 실제 프로젝트 재실행 후 독립 감사에서 **게이트가 거짓 신호를 낸다**는 것이 파일 증거로 확인되어 아래를 추가했다. 상세 근거는 8절.
+
+| ID | 수용 기준 | 대응한 결함 | 검증 |
+|---|---|---|---|
+| **AC-17** | 루프가 완주하지 못하면 나머지 뮤턴트가 `NOT_RUN` + 사유로 남고, `denominator_note`/`plan_coverage` 로 분모 축소가 표기되며 PASS 가 나오지 않는다 | A1 — 미실행 5건 무기록, 분모 8→3 축소로 "100%" 산출 | `selftest.py` |
+| **AC-18** | `result.json` 이 `plan.json` 의 ID와 `fingerprint` 를 재부여 없이 보존한다 | A1 — plan M02 → result M01 재부여로 누락 흔적 소실 | `selftest.py` |
+| **AC-19** | `--test-cmd` 등 실행 커맨드와 test-cmd 범위 판정이 산출물·마크다운에 기록되고 ERROR 로그가 보존된다 | A2 — test-cmd 미기록으로 KILLED 오귀속 / A4 — 근본원인 미기록 | `selftest.py` |
+| **AC-20** | `--max-mutants` 절삭분도 사유와 함께 `NOT_RUN` 으로 남는다 | A1 | `selftest.py` |
+| **AC-21** | KILLED 근거로 실패 테스트명을 기록하고, 베이스라인 GREEN 리포트를 별도 경로에 보존한다 | A3 — 판정 근거가 rc뿐 / A9 — 베이스라인 증거 소실 | `selftest.py` |
+| **AC-22** | 리포트에 실패한 테스트가 없는 RED 는 `ERROR` 로 분류한다 | A3 — 컴파일·인프라 실패를 KILLED로 오판 | `selftest.py` |
+| **AC-23** | 후보를 못 만든 연산자를 사유와 함께 `uncovered_operators` 로 보고한다 | A6 — 침묵으로 "100%"가 "검출력 검증됨"으로 오독 | `selftest.py` |
+| **AC-24** | 신규 연산자(`REMOVE_CALL_ASSIGN`, `REMOVE_ANNOTATION`, `SWAP_STATEMENTS`, `LITERAL`, `SWAP_ARGS`, `BOUNDARY`)가 실제 Java 코드에서 후보를 만든다 | A5 — 이전 라운드 생존 뮤턴트가 계획에 아예 없음 | `selftest.py` (Spring 유사 픽스처) |
+| **AC-25** | `RETURN_NULL` 후보가 압도적인 클래스에서도 최다 연산자 점유율 ≤ 40%, 부수효과 단언 뮤턴트가 표본에 포함된다 | A8 — 표본 10건 중 6건이 weight 4 `RETURN_NULL` | `selftest.py` |
+| **AC-26** | inspect-auth 인터셉터가 T0-auth, dependency-map 암복호화 클래스가 T0-crypto 로 선정되고 컨트롤러는 T2 에 머문다 | A7 — 대상 선정이 보안 임계 클래스를 비껴감 | `selftest.py` |
+
+**A4의 처리 범위**: ERROR 는 `--error-retries`(기본 1)로 최소 1회 재시도하고, 시도별 로그를 `logs/{Class}_{method}/` 에 보존하며, 분모 제외 사유를 `excluded_from_denominator` 에 남긴다. 다만 **재시도해도 실패한 ERROR 는 여전히 분모에서 제외**한다 — 기동 자체가 실패한 뮤턴트의 KILLED/SURVIVED 는 관측된 적이 없으므로 어느 쪽으로도 셀 수 없다. 대신 그 뮤턴트가 최고위험이면 `high_risk_unmeasured` 로 승격 보고해 "모른다"는 사실이 결과 상단에 드러나게 했다.
+
+**AC-1·AC-5의 엔진 의존성**: `tree_sitter_java` 가 없으면 정규식 폴백으로 내려가 생성 가능한 연산자가 15종 → 5종으로 줄고, `SWITCH_COLLAPSE`·`CONDITION_FALSE`·`REMOVE_CALL_ASSIGN`·`LITERAL`·`BOUNDARY`·`SWAP_ARGS` 를 아예 만들 수 없다. 유효 뮤턴트가 3개 미만이 되기 쉬워 **게이트가 UNDETERMINED(exit 2)로 퇴화**한다. selftest는 엔진을 감지해 축소 기준으로 검증하고(폴백 60/60, tree-sitter 77/77) 그 사실을 배너로 알린다. 이 제약은 `SKILL.md`·`README.md`에 7.2와 같은 수준으로 명시했다.
 
 **AC-1의 픽스처 선택 근거**: 저장소의 `tests/springboot-mybatis` 픽스처만으로는 AC-1을 검증할 수 없다. 실제로 `OrderService.createOrder` 에 `plan` 을 돌리면 `REMOVE_CALL` / `CONDITION_FALSE` / `NEGATE_CONDITIONAL` / `RETURN_NULL` 4종만 나온다 — 픽스처 전체에 `switch` 문이 없고, `boolean` 반환 메서드도 비자명한 반환식을 갖지 않기 때문이다. 따라서 AC-1은 4개 연산자를 모두 포함하도록 설계한 **selftest 전용 픽스처**로 검증하고, 실제 픽스처에서는 "생성되는 연산자 집합이 소스 내용과 일치한다"만 확인한다.
 
@@ -374,7 +396,10 @@ Docker 실측은 `eclipse-temurin:17-jre` 이미지에 exploded classpath로 기
 6. **실제 Maven/Gradle 프로젝트에 대한 `run` 검증 미수행.** 7.4 참조.
 7. **병렬화 미적용.** 뮤턴트별로 SUT 인스턴스를 분리하면(포트·compose project 분리) 선형 단축이 가능하지만, DB 격리 비용이 커서 v1에서는 제외했다.
 8. **임계값 80%에 경험적 근거가 없다.** 6.5에서 밝힌 대로 실질 게이트는 "최고 위험 생존 = FAIL" 규칙이 담당한다. 감사 프로젝트에서 검출 데이터를 모아 보정하는 것이 후속 과제다.
-9. **`--kill-pattern` 미지정 시 인프라 실패가 KILLED로 계산될 수 있다.** 종료 코드만으로는 단언 실패와 인프라 실패를 구분할 수 없다. 테스트 결과 파일(surefire XML 등)을 파싱해 자동 분류하는 것이 후속 과제다.
+9. ~~**`--kill-pattern` 미지정 시 인프라 실패가 KILLED로 계산될 수 있다.**~~ **해결(A3)** — JUnit/surefire XML 을 파싱해 실패한 테스트가 하나도 없는 RED 는 `ERROR` 로 분류하고, KILLED 에는 죽인 테스트명을 근거로 남긴다(`junit_reports.py`, AC-21/AC-22). 리포트를 찾지 못한 프로젝트에서는 여전히 종료 코드만이 근거이며, 그 사실이 `kill_evidence.source: "none"` 과 판정 문구에 명시된다.
+10. **등가 뮤턴트 자동 판별은 없다.** `SWAP_STATEMENTS` 를 옵트인으로 뺀 것도 그 때문이다(A5). 사용자가 `--exclude OPERATOR:line` 으로 수동 제외해야 한다.
+11. **ERROR 는 재시도 후에도 분모에서 제외된다.** 7.1.1의 "A4의 처리 범위" 참조 — 관측되지 않은 뮤턴트를 KILLED/SURVIVED 어느 쪽으로도 셀 수 없다는 판단이며, 대신 `high_risk_unmeasured` 로 승격 보고한다.
+12. **`targets` 는 대상을 제안할 뿐 강제하지 않는다.** T0 대상을 실제로 돌렸는지 교차 검증하는 게이트(예: `targets --check`)는 후속 과제다.
 
 ---
 
@@ -386,9 +411,13 @@ Docker 실측은 `eclipse-temurin:17-jre` 이미지에 exploded classpath로 기
 | 채택안 | 소스 수준 샘플 뮤테이션 검증 (대안 C) |
 | 커버리지 게이트와의 관계 | 보완. 커버리지 게이트의 판정 기준·종료 코드는 불변 |
 | 분기 0개 메서드 | 커버리지 tautology 경고 + 뮤테이션 검증 필수 승격 |
-| 게이트 기준 | 샘플 스코어 ≥ 80% **그리고** 최고 위험 뮤턴트 생존 0. 분모 < 3이면 판정 불가 |
+| 게이트 기준 | 샘플 스코어 ≥ 80% **그리고** 최고 위험 뮤턴트 생존 0. 분모 < 3이거나 미실행(`NOT_RUN`) 뮤턴트가 있으면 판정 불가 |
 | 산출 지표의 성격 | 전수 스코어 아님. 고위험 편향 표본 검출률 |
 | SUT 반영 방법 | exploded classpath(권장, 실측 검증) / fat JAR 엔트리 패치 / 이미지 재빌드 |
+| 표본 배분 단위 (A8) | 연산자가 아니라 **필요한 단언의 종류**(부수효과/상태코드/응답본문/계약) 균등 배분 + 연산자별 적응형 상한 |
+| 대상 선정 (A7) | `dependency-map`·`inspect-auth` 산출물 기반 티어링. 인증(T0-auth)·암호(T0-crypto)는 **필수** |
+| KILLED 판정 근거 (A3) | JUnit XML 의 실패 테스트명. 리포트에 실패가 없으면 ERROR |
+| 등가 뮤턴트 대응 (A5) | `SWAP_STATEMENTS` 는 옵트인. no-op 치환(원문 == 치환문)은 후보 생성 단계에서 제외 |
 
 ---
 
@@ -397,8 +426,15 @@ Docker 실측은 `eclipse-temurin:17-jre` 이미지에 exploded classpath로 기
 | 설계 항목 | 구현 위치 |
 |---|---|
 | 뮤테이션 연산자 세트 (4절) | `skills/assess-mutation/mutators.py` — `OPERATOR_WEIGHTS`, `_gen_ast` |
-| 샘플링 (가중치 + 라운드로빈) | `skills/assess-mutation/mutators.py` — `select_mutants` |
-| `plan` / `run` / `restore` (6.1) | `skills/assess-mutation/cli.py` |
+| 샘플링 (단언 종류 균등 + 연산자 상한, A8) | `skills/assess-mutation/mutators.py` — `select_mutants`, `OPERATOR_ASSERTION_CLASS`, `sampling_report` |
+| 미커버 연산자 보고 (A6) | `skills/assess-mutation/mutators.py` — `generate_mutants` 의 `operator_coverage` |
+| 미실행 뮤턴트 기록·분모 표기 (A1) | `skills/assess-mutation/cli.py` — `STATUS_NOT_RUN`, `_result_row`, `summarize` |
+| 실행 커맨드 기록·범위 판정 (A2) | `skills/assess-mutation/junit_reports.py` — `classify_test_cmd`; `cli.py` — `commands` |
+| KILLED 근거 파싱 (A3) | `skills/assess-mutation/junit_reports.py` — `collect`, `has_test_level_failure`; `cli.py` — `_classify_test_result` |
+| ERROR 재시도·로그 보존 (A4) | `skills/assess-mutation/cli.py` — `--error-retries`, `_save_log` |
+| 대상 클래스 선정 (A7) | `skills/assess-mutation/target_select.py`; `cli.py` — `cmd_targets` |
+| 베이스라인 보존 (A9) | `skills/assess-mutation/junit_reports.py` — `preserve`; `cli.py` — 베이스라인 블록 |
+| `targets` / `plan` / `run` / `restore` (6.1) | `skills/assess-mutation/cli.py` |
 | 안전 계약 (6.3) | `skills/assess-mutation/cli.py` — `SourceGuard`, `restore_from_backup` |
 | 판정 분류 (4.1) | `skills/assess-mutation/cli.py` — 뮤턴트 루프, `summarize` |
 | 상태 초기화 훅 (3.5) | `skills/assess-mutation/cli.py` — `--reset-state-cmd`, `_reset_failed` |
@@ -407,7 +443,7 @@ Docker 실측은 `eclipse-temurin:17-jre` 이미지에 exploded classpath로 기
 | BRANCH 병기 + TAUTOLOGY 경고 (5.1) | `skills/assess-coverage/cli.py` — `_counter`, `is_tautological`, `print_tautology_warnings` |
 | 파이프라인 연결 (5절 Phase 4·5) | `skills/run-tests/SKILL.md` |
 | 소스 수정 금지 규칙 정정 (6.3) | `skills/run-tests/SKILL.md` 절대 규칙 1 |
-| AC-1~AC-7 | `skills/assess-mutation/selftest.py` |
+| AC-1~AC-7, AC-11~AC-26 | `skills/assess-mutation/selftest.py` |
 | AC-8 | `skills/assess-coverage/selftest.py` |
 | 사용자 문서 | `skills/assess-mutation/SKILL.md`, `skills/assess-coverage/SKILL.md`, `README.md` |
 

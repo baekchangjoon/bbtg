@@ -29,29 +29,45 @@ from typing import Dict, List, Optional, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import junit_reports  # noqa: E402
+import target_select  # noqa: E402
 from mutators import (  # noqa: E402
     ALL_OPERATORS,
+    ASSERTION_CLASS_LABELS,
+    DEFAULT_OPERATORS,
     HIGH_RISK_WEIGHT,
+    MIN_DENOMINATOR,
     OPERATOR_WEIGHTS,
+    OPT_IN_OPERATORS,
     Mutant,
     MutationTargetNotFound,
     apply_mutant,
     generate_mutants,
+    sampling_report,
     select_mutants,
     survival_hint,
 )
 
 DEFAULT_ARTIFACT_DIR = ".bbtg/artifacts/mutation"
 BACKUP_DIRNAME = ".backup"
+LOG_DIRNAME = "logs"
+BASELINE_DIRNAME = "baseline"
 
 STATUS_KILLED = "KILLED"
 STATUS_SURVIVED = "SURVIVED"
 STATUS_INVALID = "INVALID"     # 컴파일 실패 — 분모 제외
 STATUS_ERROR = "ERROR"         # SUT 기동 실패 — 분모 제외
+STATUS_NOT_RUN = "NOT_RUN"     # 계획에 있었으나 실행되지 않음 — 분모 제외 + PASS 차단
+
+# 분모에서 빠지는 상태. 빠졌다는 사실과 사유를 반드시 산출물에 남긴다(A1/A4).
+NON_DENOMINATOR_STATUSES = (STATUS_INVALID, STATUS_ERROR, STATUS_NOT_RUN)
 
 EXIT_PASS = 0
 EXIT_FAIL = 1
 EXIT_UNDETERMINED = 2
+
+# 실행 로그 보존 시 남기는 마지막 줄 수 (A4: 근본 원인 미기록 방지)
+LOG_TAIL_LINES = 200
 
 
 # ─────────────────────────────────────────────
@@ -426,12 +442,23 @@ def build_plan(args) -> Dict:
             sys.exit(EXIT_UNDETERMINED)
 
     try:
-        candidates, engine = generate_mutants(target, args.method, operators)
+        candidates, engine, operator_coverage = generate_mutants(target, args.method, operators)
     except MutationTargetNotFound as e:
         print("❌ {}".format(e))
         sys.exit(EXIT_UNDETERMINED)
     exclude = [e.strip() for e in (args.exclude or "").split(",") if e.strip()]
     selected = select_mutants(candidates, args.max_mutants, exclude)
+
+    # A6: 후보를 만들지 못한 연산자를 침묵하지 않는다. 침묵하면 "100%"가
+    # "모든 결함 유형에 대한 검출력이 검증됨"으로 오독된다.
+    requested_ops = list(operators) if operators else list(DEFAULT_OPERATORS)
+    uncovered = [
+        {"operator": op,
+         "assertion_class": operator_coverage[op]["assertion_class"],
+         "weight": operator_coverage[op]["weight"],
+         "reason": operator_coverage[op]["reason"]}
+        for op in requested_ops if not operator_coverage[op]["candidates"]
+    ]
 
     class_name = target.stem
     plan = {
@@ -441,23 +468,59 @@ def build_plan(args) -> Dict:
         "engine": engine,
         # 바이트 오프셋은 이 내용에 대해서만 유효하다. run 이 재사용할 때 대조한다.
         "source_sha256": hashlib.sha256(target.read_bytes()).hexdigest(),
+        "generated_at": time.time(),
+        "requested_operators": requested_ops,
         "candidates_total": len(candidates),
         "selected_total": len(selected),
         "max_mutants": args.max_mutants,
         "excluded": exclude,
+        "operator_coverage": operator_coverage,
+        "uncovered_operators": uncovered,
+        "sampling": sampling_report(candidates, selected, args.max_mutants, exclude),
         "mutants": [m.to_dict() for m in selected],
         "note": ("이 표본은 고위험 뮤턴트로 의도적으로 편향되어 있다. "
-                 "산출 지표는 전수 mutation score가 아니라 표본 검출률이다."),
+                 "산출 지표는 전수 mutation score가 아니라 표본 검출률이다. "
+                 "uncovered_operators 에 있는 연산자는 이 표본으로 전혀 검증되지 않았다."),
     }
     return plan
 
 
+def artifact_stem(class_name: str, method: str) -> str:
+    return "{}_{}".format(class_name, method.replace("(", "").replace(")", ""))
+
+
 def write_plan_artifacts(plan: Dict, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = "{}_{}".format(plan["class"], plan["method"].replace("(", "").replace(")", ""))
+    stem = artifact_stem(plan["class"], plan["method"])
     path = out_dir / "{}.plan.json".format(stem)
     path.write_text(json.dumps(plan, indent=2, ensure_ascii=False), encoding="utf-8")
     return path
+
+
+def print_operator_coverage(plan: Dict):
+    """A6: 시도했지만 후보를 못 만든 연산자를 반드시 노출한다."""
+    uncovered = plan.get("uncovered_operators") or []
+    sampling = plan.get("sampling") or {}
+    by_class = sampling.get("by_assertion_class") or {}
+    if by_class:
+        print("  단언 종류별 표본 분포:")
+        for cls, info in sorted(by_class.items()):
+            print("    - {:<28} 후보 {:>3} → 표본 {:>2} ({}%)".format(
+                info["label"], info["candidates"], info["selected"], info["share_pct"]))
+        print("    최다 연산자 점유율: {}% (연산자별 상한 {}개)".format(
+            sampling.get("max_single_operator_share_pct", 0),
+            sampling.get("per_operator_cap", 0)))
+    if sampling.get("unsampled_operators"):
+        print("  ⚠️  후보는 있으나 표본에 뽑히지 않은 연산자: {}".format(
+            ", ".join(sampling["unsampled_operators"])))
+    if uncovered:
+        print("  ⚠️  후보를 만들지 못한 연산자 {}종 — 이 결함 유형은 이번 게이트로 "
+              "전혀 검증되지 않았습니다:".format(len(uncovered)))
+        for entry in uncovered:
+            print("    - {:<20} {}".format(entry["operator"], entry["reason"]))
+    if sampling.get("shortfall"):
+        print("  ⚠️  표본이 요청보다 {}개 적습니다 (연산자별 상한으로 편중을 막은 결과).".format(
+            sampling["shortfall"]))
 
 
 def print_plan(plan: Dict):
@@ -472,12 +535,79 @@ def print_plan(plan: Dict):
     print("  " + "─" * 68)
     for m in plan["mutants"]:
         print("  {}  {:<18} L{:<5} {}".format(m["id"], m["operator"], m["line"], m["description"]))
+    print("  " + "─" * 68)
+    print_operator_coverage(plan)
     print("=" * 72)
 
 
 # ─────────────────────────────────────────────
 # run
 # ─────────────────────────────────────────────
+
+def _result_row(m: Mutant, status: str, detail: str, elapsed: float,
+                extra: Optional[Dict] = None) -> Dict:
+    """뮤턴트 하나의 결과 행.
+
+    plan 의 id 와 fingerprint 를 **그대로** 옮긴다. 결과에서 ID를 다시 매기면
+    (실측: plan M02 → result M01) 미실행 뮤턴트의 흔적이 지워진다.
+    """
+    row = {
+        "id": m.id,
+        "fingerprint": m.fingerprint,
+        "operator": m.operator,
+        "assertion_class": m.assertion_class,
+        "line": m.line,
+        "weight": m.weight,
+        "description": m.description,
+        "status": status,
+        "detail": detail,
+        "elapsed_sec": round(elapsed, 1),
+        "hint": survival_hint(m.operator) if status == STATUS_SURVIVED else "",
+    }
+    if extra:
+        row.update(extra)
+    return row
+
+
+def _save_log(log_dir: Path, mutant_id: str, attempt: int, text: str) -> str:
+    """실패 로그를 보존한다 (A4: 근본 원인 미기록 방지). 경로 문자열을 반환."""
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        path = log_dir / "{}-attempt{}.log".format(mutant_id, attempt)
+        lines = (text or "").strip().split("\n")
+        path.write_text("\n".join(lines[-LOG_TAIL_LINES:]) + "\n", encoding="utf-8")
+        return str(path)
+    except OSError:
+        return ""
+
+
+def _classify_test_result(rc: int, out: str, kill_re, evidence: Dict,
+                          timeout: int) -> Tuple[str, str]:
+    """스위트 실행 결과를 KILLED/SURVIVED/ERROR 로 분류한다.
+
+    A3: rc != 0 만으로 KILLED 를 주장하지 않는다. JUnit 리포트를 찾았다면 실제로
+    테스트 단언/에러가 있었는지 확인하고, 없으면 인프라 실패로 보고 ERROR 처리한다.
+    """
+    if rc == 124:
+        # 타임아웃은 결함 검출의 증거가 아니다 (무한루프 뮤턴트/인프라 지연 구분 불가)
+        return STATUS_ERROR, "스위트 타임아웃({}초) — KILLED로 세지 않고 분모에서 제외".format(timeout)
+    if rc == 0:
+        return STATUS_SURVIVED, "스위트 GREEN — 결함이 검출되지 않음"
+    if kill_re is not None and not kill_re.search(out):
+        return STATUS_ERROR, ("스위트 RED(rc={})이지만 --kill-pattern 미일치 — "
+                              "단언 실패가 아닌 인프라 실패로 보고 분모에서 제외".format(rc))
+    if evidence.get("source") == "junit-report":
+        if not junit_reports.has_test_level_failure(evidence):
+            return STATUS_ERROR, (
+                "스위트 RED(rc={})이지만 JUnit 리포트에 실패한 테스트가 없습니다 "
+                "(tests={}, failures=0, errors=0) — 컴파일/인프라 실패로 보고 분모에서 "
+                "제외".format(rc, evidence.get("tests", 0)))
+        names = ", ".join("{}#{}".format(f["class"].rsplit(".", 1)[-1], f["test"])
+                          for f in evidence.get("failing_tests", [])[:3])
+        return STATUS_KILLED, "스위트 RED (rc={}) — 실패 테스트: {}".format(rc, names or "?")
+    return STATUS_KILLED, ("스위트 RED (rc={}) — 결함이 검출됨 "
+                           "(근거: 종료코드만, JUnit 리포트 없음)".format(rc))
+
 
 def cmd_run(args) -> int:
     work_dir = Path(args.work_dir).resolve()
@@ -504,7 +634,10 @@ def cmd_run(args) -> int:
             print("   현재 sha256:    {}".format(current_sha))
             print("   바이트 오프셋이 어긋나 잘못된 위치를 변형하게 됩니다. plan 을 다시 생성하세요.")
             return EXIT_UNDETERMINED
+        plan["plan_source"] = str(Path(args.plan).resolve())
         if args.max_mutants and args.max_mutants < len(plan["mutants"]):
+            # 잘라낸 뮤턴트를 조용히 버리지 않는다. NOT_RUN 으로 결과에 남긴다(A1).
+            plan["truncated_mutants"] = plan["mutants"][args.max_mutants:]
             plan["mutants"] = plan["mutants"][:args.max_mutants]
             plan["selected_total"] = len(plan["mutants"])
     else:
@@ -512,9 +645,35 @@ def cmd_run(args) -> int:
             print("❌ --plan 또는 --file 중 하나가 필요합니다.")
             return EXIT_UNDETERMINED
         plan = build_plan(args)
+        plan["plan_source"] = "run 내부 생성"
 
     target = Path(plan["target_file"])
     mutants = [Mutant.from_dict(d) for d in plan["mutants"]]
+    truncated = [Mutant.from_dict(d) for d in plan.get("truncated_mutants", [])]
+
+    out_dir = Path(args.artifact_dir)
+    if not out_dir.is_absolute():
+        out_dir = work_dir / out_dir
+    stem = artifact_stem(plan["class"], plan["method"])
+
+    # A1: run 이 자체 생성한 plan 을 디스크에 남기지 않으면, 다른 파라미터로 만들어진
+    # 오래된 plan.json 과 result.json 이 나란히 놓여 "8개 계획 / 3개 실행"처럼 보인다.
+    # 실제로 실행할 plan 을 항상 기록해 두 산출물이 같은 표본을 가리키게 한다.
+    plan_path = write_plan_artifacts(plan, out_dir)
+
+    # A2: 어떤 커맨드로 돌렸는지 기록하지 않으면 KILLED 의 귀속을 사후에 검증할 수 없다.
+    test_scope = junit_reports.classify_test_cmd(args.test_cmd)
+    commands = {
+        "test_cmd": args.test_cmd,
+        "build_cmd": args.build_cmd,
+        "restart_cmd": args.restart_cmd,
+        "reset_state_cmd": args.reset_state_cmd or "",
+        "kill_pattern": args.kill_pattern or "",
+        "work_dir": str(work_dir),
+        "timeout_sec": args.timeout,
+        "error_retries": args.error_retries,
+        "test_scope": test_scope,
+    }
 
     print("=" * 72)
     print("  Mutation Gate — {}.{}".format(plan["class"], plan["method"]))
@@ -522,6 +681,11 @@ def cmd_run(args) -> int:
     print("  대상 파일:  {}".format(target))
     print("  뮤턴트:     {}개 (후보 {}개 중)".format(len(mutants), plan["candidates_total"]))
     print("  임계값:     {:.0f}%".format(args.threshold))
+    print("  계획 산출물: {}".format(plan_path))
+    print("  test-cmd:   {}".format(args.test_cmd))
+    if test_scope["scope"] == "unrestricted":
+        print("  ⚠️  {}".format(test_scope["warning"]))
+        print("     예) --test-cmd './mvnw -q test -Dtest=OrderApiBlackBoxIT'")
     print("=" * 72)
 
     if not mutants:
@@ -558,6 +722,26 @@ def cmd_run(args) -> int:
     restored_ok = True
     recovery_ok = True
     abandoned = False          # 외부 변경 감지로 복원을 포기했는가
+    aborted_reason = ""        # 루프를 중도 종료한 사유 (NOT_RUN 기록에 쓴다)
+    log_dir = out_dir / LOG_DIRNAME / stem
+    report_globs = ([g.strip() for g in args.report_glob.split(",") if g.strip()]
+                    if args.report_glob else None)
+    parse_reports = not args.no_report_parse
+    baseline_info: Dict = {
+        "skipped": bool(args.skip_baseline),
+        "test_cmd": args.test_cmd,
+        "runs": max(1, args.baseline_runs),
+    }
+
+    def collect_evidence(since_ts: float) -> Dict:
+        """이번 실행이 만든 JUnit 리포트에서 KILLED 근거를 모은다 (A3)."""
+        if not parse_reports:
+            return {"source": "disabled"}
+        summary = junit_reports.collect(work_dir, report_globs, since_ts)
+        if not summary.get("parsed_files"):
+            return {"source": "none", "files": summary.get("files", [])}
+        summary["source"] = "junit-report"
+        return summary
 
     # --kill-pattern 은 여기서 컴파일해 **빠르게 실패**시킨다. 루프 중간에
     # re.error 가 터지면 이미 수 분을 들인 뮤턴트 결과가 산출물 없이 사라진다.
@@ -594,13 +778,45 @@ def cmd_run(args) -> int:
                         print("  ❌ 베이스라인 상태 초기화 실패 (rc={})".format(rc))
                         print(_tail(out))
                         return EXIT_UNDETERMINED
+                baseline_started = time.time()
                 rc, out = run_cmd(args.test_cmd, work_dir, args.timeout)
                 if rc != 0:
                     print("  ❌ 베이스라인 스위트가 RED입니다 ({}회차, rc={}).".format(i + 1, rc))
                     print("     RED/flaky 상태에서는 뮤턴트가 KILLED로 오분류되어 스코어가 부풀려집니다.")
+                    baseline_info["red_log"] = _save_log(log_dir, "baseline", i + 1, out)
                     print(_tail(out))
                     return EXIT_UNDETERMINED
             print("  ✅ 베이스라인 GREEN ({}회 연속)".format(max(1, args.baseline_runs)))
+
+            # A9: 뮤턴트 루프는 같은 리포트 경로를 N회 덮어쓴다. 여기서 보존하지 않으면
+            # 저장소에 남는 유일한 실행 기록이 마지막 뮤턴트의 RED 리포트가 되어
+            # "시작 시점에 GREEN 이었다"는 증거가 사라진다 (order-service 실측).
+            if parse_reports:
+                paths = junit_reports.discover_reports(work_dir, report_globs, baseline_started)
+                summary = junit_reports.parse_reports(paths)
+                preserved = junit_reports.preserve(
+                    paths, work_dir, out_dir / BASELINE_DIRNAME / stem)
+                baseline_info.update({
+                    "green": True,
+                    "report_summary": {k: summary[k] for k in
+                                       ("parsed_files", "tests", "failures", "errors", "skipped")},
+                    "suites": summary["suites"],
+                    "preserved_reports": preserved,
+                    "preserved_dir": str(out_dir / BASELINE_DIRNAME / stem),
+                })
+                if preserved:
+                    print("  📁 베이스라인 리포트 {}건 보존: {}".format(
+                        len(preserved), out_dir / BASELINE_DIRNAME / stem))
+                    print("     (tests={} failures={} errors={})".format(
+                        summary["tests"], summary["failures"], summary["errors"]))
+                else:
+                    print("  ⚠️  JUnit 리포트를 찾지 못했습니다 — KILLED 판정 근거가 "
+                          "종료코드뿐이 됩니다. --report-glob 로 경로를 지정하세요.")
+            else:
+                baseline_info["green"] = True
+        else:
+            print("\n⚠️  --skip-baseline: 시작 시점 GREEN 증거가 없습니다. "
+                  "이 실행의 KILLED 는 뮤턴트 때문이 아닐 수 있습니다.")
 
         # ── 뮤턴트 루프
         for idx, m in enumerate(mutants, start=1):
@@ -621,17 +837,16 @@ def cmd_run(args) -> int:
                 print("   (그 경우 외부 변경 사항은 삭제됩니다).")
                 guard.abandon()
                 abandoned = True
+                aborted_reason = "외부 변경 감지로 run 을 중단함"
                 exit_code = EXIT_UNDETERMINED
                 break
             except StaleMutantError as e:
                 # 이 뮤턴트만 신뢰할 수 없다. 나머지는 계속 진행한다.
                 print("       ⚠️  {}".format(e))
-                results.append({
-                    "id": m.id, "operator": m.operator, "line": m.line, "weight": m.weight,
-                    "description": m.description, "status": STATUS_ERROR,
-                    "detail": "plan stale — 바이트 범위 불일치, 분모에서 제외",
-                    "elapsed_sec": 0.0, "hint": "",
-                })
+                results.append(_result_row(
+                    m, STATUS_ERROR,
+                    "plan stale — 바이트 범위 불일치, 분모에서 제외", 0.0,
+                    {"attempts": 0, "excluded_reason": "plan 의 바이트 범위가 현재 소스와 불일치"}))
                 continue
 
             env_extra = {
@@ -642,44 +857,47 @@ def cmd_run(args) -> int:
 
             status = None
             detail = ""
+            attempts: List[Dict] = []
+            evidence: Dict = {"source": "none"}
+            out = ""
 
-            # 뮤턴트 1개의 처리 실패가 전체 run(수 분치 결과)을 날려서는 안 된다.
-            # 예외는 이 뮤턴트만 ERROR로 기록하고 루프를 계속한다.
-            try:
-                rc, out = run_cmd(args.build_cmd, work_dir, args.timeout, env_extra)
-                if rc != 0:
-                    status = STATUS_INVALID
-                    detail = "빌드 실패 (rc={}) — 컴파일 불가 뮤턴트, 분모에서 제외".format(rc)
-                else:
-                    rc, out = run_cmd(args.restart_cmd, work_dir, args.timeout, env_extra)
+            # A4: ERROR(기동/상태초기화/타임아웃)는 최소 1회 재시도한다. 재시도 없이
+            # 분모에서 빼면 "실패가 잦은 뮤턴트일수록 조용히 사라지는" 구조가 된다.
+            max_attempts = max(1, args.error_retries + 1)
+            for attempt in range(1, max_attempts + 1):
+                # 뮤턴트 1개의 처리 실패가 전체 run(수 분치 결과)을 날려서는 안 된다.
+                # 예외는 이 뮤턴트만 ERROR로 기록하고 루프를 계속한다.
+                try:
+                    rc, out = run_cmd(args.build_cmd, work_dir, args.timeout, env_extra)
                     if rc != 0:
-                        status = STATUS_ERROR
-                        detail = "SUT 기동 실패 (rc={}) — 분모에서 제외".format(rc)
-                    elif args.reset_state_cmd and _reset_failed(args, work_dir, env_extra):
-                        status = STATUS_ERROR
-                        detail = "상태 초기화 실패 — 분모에서 제외"
+                        status = STATUS_INVALID
+                        detail = "빌드 실패 (rc={}) — 컴파일 불가 뮤턴트, 분모에서 제외".format(rc)
                     else:
-                        rc, out = run_cmd(args.test_cmd, work_dir, args.timeout, env_extra)
-                        if rc == 124:
-                            # 타임아웃은 결함 검출의 증거가 아니다
-                            # (무한루프 뮤턴트/인프라 지연 구분 불가)
+                        rc, out = run_cmd(args.restart_cmd, work_dir, args.timeout, env_extra)
+                        if rc != 0:
                             status = STATUS_ERROR
-                            detail = "스위트 타임아웃({}초) — KILLED로 세지 않고 분모에서 제외".format(
-                                args.timeout)
-                        elif rc != 0:
-                            if kill_re is not None and not kill_re.search(out):
-                                status = STATUS_ERROR
-                                detail = ("스위트 RED(rc={})이지만 --kill-pattern 미일치 — "
-                                          "단언 실패가 아닌 인프라 실패로 보고 분모에서 제외".format(rc))
-                            else:
-                                status = STATUS_KILLED
-                                detail = "스위트 RED (rc={}) — 결함이 검출됨".format(rc)
+                            detail = "SUT 기동 실패 (rc={}) — 분모에서 제외".format(rc)
+                        elif args.reset_state_cmd and _reset_failed(args, work_dir, env_extra):
+                            status = STATUS_ERROR
+                            detail = "상태 초기화 실패 — 분모에서 제외"
                         else:
-                            status = STATUS_SURVIVED
-                            detail = "스위트 GREEN — 결함이 검출되지 않음"
-            except Exception as e:  # noqa: BLE001 - 뮤턴트 단위로 격리한다
-                status = STATUS_ERROR
-                detail = "뮤턴트 처리 중 오류: {} — 분모에서 제외".format(e)
+                            test_started = time.time()
+                            rc, out = run_cmd(args.test_cmd, work_dir, args.timeout, env_extra)
+                            evidence = collect_evidence(test_started)
+                            status, detail = _classify_test_result(
+                                rc, out, kill_re, evidence, args.timeout)
+                except Exception as e:  # noqa: BLE001 - 뮤턴트 단위로 격리한다
+                    status = STATUS_ERROR
+                    detail = "뮤턴트 처리 중 오류: {} — 분모에서 제외".format(e)
+
+                attempt_row = {"attempt": attempt, "status": status, "detail": detail}
+                if status in (STATUS_INVALID, STATUS_ERROR):
+                    attempt_row["log"] = _save_log(log_dir, m.id, attempt, out)
+                attempts.append(attempt_row)
+
+                if status != STATUS_ERROR or attempt >= max_attempts:
+                    break
+                print("       ⚠️  {} — 재시도 {}/{}".format(detail, attempt, max_attempts - 1))
 
             guard.restore()
             elapsed = time.time() - t0
@@ -690,20 +908,32 @@ def cmd_run(args) -> int:
                 consecutive_errors = 0
 
             icon = {"KILLED": "✅", "SURVIVED": "❌", "INVALID": "⚪", "ERROR": "⚠️"}[status]
-            print("       {} {} — {} ({:.0f}초)".format(icon, status, detail, elapsed))
+            print("       {} {} — {} ({:.0f}초, 시도 {}회)".format(
+                icon, status, detail, elapsed, len(attempts)))
             if status in (STATUS_INVALID, STATUS_ERROR):
                 print(_tail(out, 6))
+                if attempts and attempts[-1].get("log"):
+                    print("       로그 보존: {}".format(attempts[-1]["log"]))
 
-            results.append({
-                "id": m.id, "operator": m.operator, "line": m.line,
-                "weight": m.weight,
-                "description": m.description, "status": status,
-                "detail": detail, "elapsed_sec": round(elapsed, 1),
-                "hint": survival_hint(m.operator) if status == STATUS_SURVIVED else "",
-            })
+            extra = {
+                "attempts": len(attempts),
+                "attempt_log": attempts,
+                "kill_evidence": {
+                    "source": evidence.get("source", "none"),
+                    "tests": evidence.get("tests", 0),
+                    "failures": evidence.get("failures", 0),
+                    "errors": evidence.get("errors", 0),
+                    "failing_tests": evidence.get("failing_tests", []),
+                    "report_files": evidence.get("files", [])[:20],
+                },
+            }
+            if status in NON_DENOMINATOR_STATUSES:
+                extra["excluded_reason"] = detail
+            results.append(_result_row(m, status, detail, elapsed, extra))
 
             if consecutive_errors >= 3:
                 print("\n❌ SUT 기동 실패가 3회 연속 발생했습니다. 환경 문제로 보고 중단합니다.")
+                aborted_reason = "SUT 기동 실패 3회 연속 — 환경 문제로 루프 중단"
                 exit_code = EXIT_UNDETERMINED
                 break
 
@@ -745,6 +975,37 @@ def cmd_run(args) -> int:
             else:
                 print("  ✅ SUT가 원본 코드로 복귀했습니다.")
 
+    # ── A1: 계획에 있었지만 실행하지 못한 뮤턴트를 사유와 함께 결과에 남긴다.
+    # 이것을 빼면 분모가 조용히 8 → 3 으로 줄고 "100%"가 산출된다(order-service 실측).
+    if interrupted and not aborted_reason:
+        aborted_reason = "중단 시그널(SIGINT/SIGTERM)로 루프 종료"
+    executed_ids = {r["id"] for r in results}
+    for m in mutants:
+        if m.id in executed_ids:
+            continue
+        reason = aborted_reason or "루프가 완주하지 못해 실행되지 않음"
+        results.append(_result_row(
+            m, STATUS_NOT_RUN, "미실행 — {}".format(reason), 0.0,
+            {"attempts": 0, "excluded_reason": reason}))
+    for m in truncated:
+        reason = "--max-mutants {} 로 계획에서 잘림".format(args.max_mutants)
+        results.append(_result_row(
+            m, STATUS_NOT_RUN, "미실행 — {}".format(reason), 0.0,
+            {"attempts": 0, "excluded_reason": reason}))
+
+    total_elapsed = time.time() - started
+    run_completed = not (interrupted or abandoned or not restored_ok or not recovery_ok)
+    report = summarize(plan, results, args.threshold, total_elapsed,
+                       high_risk_blocks=not args.allow_high_risk_survivors,
+                       commands=commands, baseline=baseline_info,
+                       allow_partial=args.allow_partial,
+                       run_completed=run_completed,
+                       aborted_reason=aborted_reason)
+    # 중단·복원 실패 경로에서도 산출물은 남긴다. 여기서 침묵하면 "무슨 일이
+    # 있었는지 어디에도 없는" 상태(A1의 본질)가 그대로 재현된다.
+    write_run_artifacts(report, out_dir)
+    print_report(report)
+
     # 복원·원복에 실패했다면 게이트 결과와 무관하게 PASS를 반환하지 않는다.
     # 작업 환경이 오염된 상태를 "통과"로 보고하는 것이 가장 위험한 실패다.
     if not restored_ok:
@@ -762,79 +1023,137 @@ def cmd_run(args) -> int:
         print("\n⚠️  중단되어 게이트 판정을 완료하지 못했습니다 (원본은 복원됨).")
         return EXIT_UNDETERMINED
 
-    total_elapsed = time.time() - started
-    report = summarize(plan, results, args.threshold, total_elapsed,
-                       high_risk_blocks=not args.allow_high_risk_survivors)
-
-    out_dir = Path(args.artifact_dir)
-    if not out_dir.is_absolute():
-        out_dir = work_dir / out_dir
-    write_run_artifacts(report, out_dir)
-    print_report(report)
-
     if exit_code != EXIT_PASS:
         return exit_code
     return report["exit_code"]
 
 
 def summarize(plan: Dict, results: List[Dict], threshold: float, elapsed: float,
-              high_risk_blocks: bool = True) -> Dict:
+              high_risk_blocks: bool = True,
+              commands: Optional[Dict] = None,
+              baseline: Optional[Dict] = None,
+              allow_partial: bool = False,
+              run_completed: bool = True,
+              aborted_reason: str = "") -> Dict:
     killed = [r for r in results if r["status"] == STATUS_KILLED]
     survived = [r for r in results if r["status"] == STATUS_SURVIVED]
     invalid = [r for r in results if r["status"] == STATUS_INVALID]
     errored = [r for r in results if r["status"] == STATUS_ERROR]
+    not_run = [r for r in results if r["status"] == STATUS_NOT_RUN]
 
     denom = len(killed) + len(survived)
     score = (len(killed) / denom * 100) if denom else 0.0
+
+    planned = int(plan.get("selected_total") or 0) + len(plan.get("truncated_mutants", []))
+    planned = max(planned, len(results))
+    executed = len(results) - len(not_run)
+
+    # A1: 분모에서 빠진 뮤턴트를 사유와 함께 전부 나열한다. 분모 축소를 표기하지
+    # 않으면 "3/3 = 100%" 가 "8개 전부 잡았다"로 읽힌다.
+    excluded = [
+        {"id": r["id"], "fingerprint": r.get("fingerprint", ""),
+         "operator": r["operator"], "weight": r.get("weight", 0),
+         "status": r["status"],
+         "reason": r.get("excluded_reason") or r.get("detail", "")}
+        for r in results if r["status"] in NON_DENOMINATOR_STATUSES
+    ]
+    # 판정되지 못한 최고위험 뮤턴트 — 생존했는지 아닌지 **모른다**는 사실이 핵심이다.
+    high_risk_unmeasured = [e for e in excluded if e["weight"] >= HIGH_RISK_WEIGHT]
 
     # 비율만으로 판정하지 않는다. 편향 표본이므로 비율의 신뢰구간은 매우 넓다.
     # 최고 위험도(REMOVE_CALL / RETURN_TRUE / SWITCH_COLLAPSE) 뮤턴트가 하나라도
     # 살아남으면 비율과 무관하게 FAIL로 본다 — 감사에서 실제 사고가 된 유형이다.
     high_risk_survivors = [r for r in survived if r.get("weight", 0) >= HIGH_RISK_WEIGHT]
 
-    if denom < 3:
-        verdict = "UNDETERMINED"
-        exit_code = EXIT_UNDETERMINED
+    undetermined_reason = ""
+    if not run_completed:
+        verdict, exit_code = "UNDETERMINED", EXIT_UNDETERMINED
+        undetermined_reason = aborted_reason or "run 이 완주하지 못함"
+    elif denom < MIN_DENOMINATOR:
+        verdict, exit_code = "UNDETERMINED", EXIT_UNDETERMINED
+        undetermined_reason = "유효 뮤턴트가 {}개 미만 (분모 {})".format(MIN_DENOMINATOR, denom)
+    elif not_run and not allow_partial:
+        # A1의 핵심 수정: 실행하지 못한 뮤턴트가 있으면 PASS 를 줄 수 없다.
+        # 그 뮤턴트가 생존했는지 아닌지를 모르기 때문이다.
+        verdict, exit_code = "UNDETERMINED", EXIT_UNDETERMINED
+        undetermined_reason = (
+            "계획된 뮤턴트 {}개 중 {}개가 실행되지 않았습니다 (미판정). "
+            "분모가 {} 로 축소되어 산출된 {}% 는 게이트 신호로 쓸 수 없습니다. "
+            "재실행하거나, 사유를 확인한 뒤 --allow-partial 로 명시적으로 감수하세요.".format(
+                planned, len(not_run), denom, round(score, 1)))
     elif high_risk_blocks and high_risk_survivors:
-        verdict = "FAIL"
-        exit_code = EXIT_FAIL
+        verdict, exit_code = "FAIL", EXIT_FAIL
     elif score >= threshold:
-        verdict = "PASS"
-        exit_code = EXIT_PASS
+        verdict, exit_code = "PASS", EXIT_PASS
     else:
-        verdict = "FAIL"
-        exit_code = EXIT_FAIL
+        verdict, exit_code = "FAIL", EXIT_FAIL
 
-    per_mutant = (elapsed / len(results)) if results else 0.0
+    denominator_note = (
+        "분모 {} = KILLED {} + SURVIVED {}. 계획 {}개 중 INVALID {} / ERROR {} / "
+        "NOT_RUN {} 건이 분모에서 제외됨 (excluded_from_denominator 참조).".format(
+            denom, len(killed), len(survived), planned,
+            len(invalid), len(errored), len(not_run)))
+
+    per_mutant = (elapsed / executed) if executed else 0.0
     return {
         "high_risk_survivors": [r["id"] for r in high_risk_survivors],
         "high_risk_blocks": high_risk_blocks,
+        "high_risk_unmeasured": high_risk_unmeasured,
         "class": plan["class"],
         "method": plan["method"],
         "target_file": plan["target_file"],
         "engine": plan["engine"],
+        # A2: 어떤 커맨드로 나온 숫자인지 없으면 사후 감사가 불가능하다.
+        "commands": commands or {},
+        "baseline": baseline or {},
+        "plan_source": plan.get("plan_source", ""),
+        "plan_sha256": plan.get("source_sha256", ""),
+        "requested_operators": plan.get("requested_operators", []),
+        "operator_coverage": plan.get("operator_coverage", {}),
+        "uncovered_operators": plan.get("uncovered_operators", []),
+        "sampling": plan.get("sampling", {}),
         "threshold": threshold,
         "sample_mutation_score": round(score, 1),
         "verdict": verdict,
         "exit_code": exit_code,
+        "run_completed": run_completed,
+        "undetermined_reason": undetermined_reason,
+        "aborted_reason": aborted_reason,
+        "allow_partial": allow_partial,
+        "plan_coverage": {
+            "planned": planned,
+            "executed": executed,
+            "not_run": len(not_run),
+            "executed_pct": round(executed / planned * 100, 1) if planned else 0.0,
+        },
+        "denominator_note": denominator_note,
+        "excluded_from_denominator": excluded,
         "counts": {
             "killed": len(killed), "survived": len(survived),
             "invalid": len(invalid), "error": len(errored),
-            "denominator": denom, "total": len(results),
+            "not_run": len(not_run),
+            "denominator": denom, "total": len(results), "planned": planned,
         },
         "elapsed_sec": round(elapsed, 1),
         "elapsed_per_mutant_sec": round(per_mutant, 1),
         "results": results,
         "caveat": ("이 값은 전수 mutation score가 아니라 고위험 뮤턴트 표본의 검출률이다. "
-                   "다른 도구·프로젝트의 mutation score와 절대값 비교를 하지 말 것."),
+                   "다른 도구·프로젝트의 mutation score와 절대값 비교를 하지 말 것. "
+                   "uncovered_operators 에 있는 결함 유형은 전혀 검증되지 않았다."),
     }
 
 
 def write_run_artifacts(report: Dict, out_dir: Path):
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = "{}_{}".format(report["class"], report["method"].replace("(", "").replace(")", ""))
+    stem = artifact_stem(report["class"], report["method"])
     (out_dir / "{}.result.json".format(stem)).write_text(
         json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    c = report["counts"]
+    cov = report.get("plan_coverage", {})
+    cmds = report.get("commands", {})
+    scope = (cmds.get("test_scope") or {})
+    baseline = report.get("baseline", {})
 
     lines = [
         "# 뮤테이션 검증 리포트 — {}.{}".format(report["class"], report["method"]),
@@ -842,26 +1161,110 @@ def write_run_artifacts(report: Dict, out_dir: Path):
         "- 대상 파일: `{}`".format(report["target_file"]),
         "- 샘플 뮤테이션 스코어: **{}%** (임계값 {:.0f}%) → **{}**".format(
             report["sample_mutation_score"], report["threshold"], report["verdict"]),
-        "- KILLED {} / SURVIVED {} / INVALID {} / ERROR {} (분모 {})".format(
-            report["counts"]["killed"], report["counts"]["survived"],
-            report["counts"]["invalid"], report["counts"]["error"],
-            report["counts"]["denominator"]),
+        "- KILLED {} / SURVIVED {} / INVALID {} / ERROR {} / NOT_RUN {} (분모 {}, 계획 {})".format(
+            c["killed"], c["survived"], c["invalid"], c["error"],
+            c.get("not_run", 0), c["denominator"], c.get("planned", c["total"])),
+        "- 계획 대비 실행률: {}/{} ({}%)".format(
+            cov.get("executed", 0), cov.get("planned", 0), cov.get("executed_pct", 0)),
         "- 소요: {}초 (뮤턴트당 평균 {}초)".format(
             report["elapsed_sec"], report["elapsed_per_mutant_sec"]),
         ("- ⛔ 최고 위험 뮤턴트 생존: {} (비율과 무관하게 FAIL)".format(
             ", ".join(report["high_risk_survivors"]))
          if report["high_risk_survivors"] else "- 최고 위험 뮤턴트 생존: 없음"),
         "",
+        "> {}".format(report["denominator_note"]),
+        "",
         "> {}".format(report["caveat"]),
         "",
+        "## 실행 조건 (재현·귀속 근거)",
+        "",
+        "| 항목 | 값 |",
+        "|------|-----|",
+        "| `--test-cmd` | `{}` |".format(cmds.get("test_cmd", "(미기록)")),
+        "| test-cmd 범위 | {} {} |".format(
+            scope.get("scope", "?"),
+            "(선택자: {})".format(", ".join(scope.get("selectors", [])))
+            if scope.get("selectors") else ""),
+        "| `--build-cmd` | `{}` |".format(cmds.get("build_cmd", "(미기록)")),
+        "| `--restart-cmd` | `{}` |".format(cmds.get("restart_cmd", "(미기록)")),
+        "| `--reset-state-cmd` | `{}` |".format(cmds.get("reset_state_cmd") or "(없음)"),
+        "| `--kill-pattern` | `{}` |".format(cmds.get("kill_pattern") or "(없음)"),
+        "| work-dir | `{}` |".format(cmds.get("work_dir", "")),
+        "| plan 출처 | `{}` |".format(report.get("plan_source", "")),
+        "",
+    ]
+    if scope.get("scope") == "unrestricted":
+        lines += [
+            "> ⚠️ **귀속 주의**: {} 기존 테스트가 함께 실행되었다면 KILLED 는 신규 "
+            "테스트의 성과가 아닐 수 있습니다. 대상 테스트만 고르는 `-Dtest=`/`--tests` 를 "
+            "쓰고 다시 측정하세요.".format(scope.get("warning", "")),
+            "",
+        ]
+
+    lines += ["## 베이스라인 (게이트 시작 시점 증거)", ""]
+    if baseline.get("skipped"):
+        lines += ["- ⚠️ `--skip-baseline` 으로 건너뜀 — 시작 시점 GREEN 증거가 없습니다.", ""]
+    else:
+        summary = baseline.get("report_summary") or {}
+        lines += [
+            "- 상태: **GREEN** ({}회 연속)".format(baseline.get("runs", 1)),
+            "- 리포트: tests={} failures={} errors={} skipped={}".format(
+                summary.get("tests", "?"), summary.get("failures", "?"),
+                summary.get("errors", "?"), summary.get("skipped", "?")),
+            "- 보존 위치: `{}` ({}건)".format(
+                baseline.get("preserved_dir", "(없음)"),
+                len(baseline.get("preserved_reports", []))),
+            "",
+        ]
+
+    if report.get("uncovered_operators"):
+        lines += [
+            "## 후보를 만들지 못한 연산자 (이번 게이트로 **검증되지 않은** 결함 유형)",
+            "",
+            "| 연산자 | 단언 종류 | 가중치 | 사유 |",
+            "|--------|-----------|--------|------|",
+        ]
+        for entry in report["uncovered_operators"]:
+            lines.append("| {} | {} | {} | {} |".format(
+                entry["operator"],
+                ASSERTION_CLASS_LABELS.get(entry["assertion_class"], entry["assertion_class"]),
+                entry["weight"], entry["reason"]))
+        lines.append("")
+
+    if report.get("excluded_from_denominator"):
+        lines += [
+            "## 분모에서 제외된 뮤턴트 (미판정)",
+            "",
+            "| ID | 연산자 | 가중치 | 상태 | 사유 |",
+            "|----|--------|--------|------|------|",
+        ]
+        for entry in report["excluded_from_denominator"]:
+            lines.append("| {} | {} | {} | {} | {} |".format(
+                entry["id"], entry["operator"], entry["weight"],
+                entry["status"], entry["reason"]))
+        lines.append("")
+        if report.get("high_risk_unmeasured"):
+            lines += [
+                "> ⛔ 위 중 최고 위험 뮤턴트 {}건({})이 **판정되지 않았습니다**. "
+                "생존 여부를 모르는 상태이므로 이 결과를 통과로 읽으면 안 됩니다.".format(
+                    len(report["high_risk_unmeasured"]),
+                    ", ".join(e["id"] for e in report["high_risk_unmeasured"])),
+                "",
+            ]
+
+    lines += [
         "## 뮤턴트별 결과",
         "",
-        "| ID | 연산자 | 라인 | 상태 | 변형 내용 |",
-        "|----|--------|------|------|-----------|",
+        "| ID | 지문 | 연산자 | 라인 | 상태 | 죽인 테스트 | 변형 내용 |",
+        "|----|------|--------|------|------|-------------|-----------|",
     ]
     for r in report["results"]:
-        lines.append("| {} | {} | {} | {} | {} |".format(
-            r["id"], r["operator"], r["line"], r["status"], r["description"]))
+        ev = r.get("kill_evidence") or {}
+        killers = ", ".join("{}#{}".format(f["class"].rsplit(".", 1)[-1], f["test"])
+                            for f in ev.get("failing_tests", [])[:3]) or "-"
+        lines.append("| {} | `{}` | {} | {} | {} | {} | {} |".format(
+            r["id"], r.get("fingerprint", ""), r["operator"], r["line"], r["status"],
+            killers, r["description"]))
 
     survived = [r for r in report["results"] if r["status"] == STATUS_SURVIVED]
     if survived:
@@ -889,15 +1292,38 @@ def print_report(report: Dict):
     print("=" * 72)
     print("  샘플 뮤테이션 스코어: {}%  (임계값 {:.0f}%)  {} {}".format(
         report["sample_mutation_score"], report["threshold"], icon, report["verdict"]))
-    print("  KILLED {}  SURVIVED {}  INVALID {}  ERROR {}  (분모 {})".format(
-        c["killed"], c["survived"], c["invalid"], c["error"], c["denominator"]))
+    print("  KILLED {}  SURVIVED {}  INVALID {}  ERROR {}  NOT_RUN {}  (분모 {} / 계획 {})".format(
+        c["killed"], c["survived"], c["invalid"], c["error"], c.get("not_run", 0),
+        c["denominator"], c.get("planned", c["total"])))
     print("  소요 {}초 (뮤턴트당 평균 {}초)".format(
         report["elapsed_sec"], report["elapsed_per_mutant_sec"]))
+    print("  test-cmd: {}".format((report.get("commands") or {}).get("test_cmd", "(미기록)")))
+    scope = ((report.get("commands") or {}).get("test_scope") or {})
+    if scope.get("scope") == "unrestricted":
+        print("  ⚠️  test-cmd 가 스위트 전체를 실행합니다 — KILLED 를 신규 테스트의 성과로 "
+              "귀속할 수 없습니다.")
+    if c.get("not_run"):
+        print("  ⛔ 미실행 뮤턴트 {}건 — 분모가 {} → {} 로 축소되었습니다.".format(
+            c["not_run"], c.get("planned", c["total"]), c["denominator"]))
+        for r in report["results"]:
+            if r["status"] == STATUS_NOT_RUN:
+                print("     · {} {} (L{}) — {}".format(
+                    r["id"], r["operator"], r["line"], r.get("excluded_reason", "")))
     if report["verdict"] == "UNDETERMINED":
-        print("  판정 불가: 유효 뮤턴트가 3개 미만입니다. 게이트 신호로 쓰기에 표본이 너무 작습니다.")
+        print("  판정 불가: {}".format(
+            report.get("undetermined_reason") or "표본이 너무 작습니다."))
+    if report.get("high_risk_unmeasured"):
+        print("  ⛔ 최고 위험 뮤턴트 {}건이 판정되지 않았습니다: {}".format(
+            len(report["high_risk_unmeasured"]),
+            ", ".join("{}({})".format(e["id"], e["status"])
+                      for e in report["high_risk_unmeasured"])))
     if report["high_risk_survivors"]:
         print("  ⛔ 최고 위험 뮤턴트 생존: {} — 비율과 무관하게 FAIL".format(
             ", ".join(report["high_risk_survivors"])))
+    if report.get("uncovered_operators"):
+        print("  ⚠️  후보 0건 연산자 {}종 — 이 결함 유형은 검증되지 않았습니다: {}".format(
+            len(report["uncovered_operators"]),
+            ", ".join(e["operator"] for e in report["uncovered_operators"])))
     survived = [r for r in report["results"] if r["status"] == STATUS_SURVIVED]
     if survived:
         print("  " + "─" * 68)
@@ -908,6 +1334,71 @@ def print_report(report: Dict):
     print("=" * 72)
     print("  ⚠️  {}".format(report["caveat"]))
     print("=" * 72)
+
+
+# ─────────────────────────────────────────────
+# targets — 대상 클래스 선정 (A7)
+# ─────────────────────────────────────────────
+
+def _split_paths(raw: str) -> List[Path]:
+    return [Path(p.strip()) for p in (raw or "").split(",") if p.strip()]
+
+
+def cmd_targets(args) -> int:
+    auth = _split_paths(args.auth_artifact)
+    deps = _split_paths(args.dependency_map)
+    if not auth:
+        auth = sorted(Path(".bbtg/artifacts/inspect-auth").glob("*.json"))
+    if not deps:
+        deps = sorted(Path(".bbtg/artifacts/dependency-map").glob("*.md"))
+
+    src_root = Path(args.src_root) if args.src_root else None
+    if src_root is None:
+        for guess in ("src/main/java", "app/src/main/java"):
+            if Path(guess).exists():
+                src_root = Path(guess)
+                break
+
+    controller = Path(args.controller_file) if args.controller_file else None
+    result = target_select.select_targets(controller, src_root, auth, deps)
+
+    out_dir = Path(args.artifact_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = controller.stem if controller else "targets"
+    path = out_dir / "{}.targets.json".format(stem)
+    path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return EXIT_PASS
+
+    print()
+    print("=" * 72)
+    print("  Mutation Targets")
+    print("=" * 72)
+    print("  inspect-auth 산출물:    {}개".format(len(auth)))
+    print("  dependency-map 산출물:  {}개".format(len(deps)))
+    print("  소스 루트:              {}".format(src_root or "(미지정)"))
+    print("  " + "─" * 68)
+    if not result["targets"]:
+        print("  ⚠️  대상 클래스를 찾지 못했습니다. dependency-map / inspect-auth 를 먼저 "
+              "실행하거나 --src-root 를 지정하세요.")
+    for t in result["targets"]:
+        mark = "⛔ 필수" if t["tier"].startswith("T0") else "  권장"
+        print("  {} [{}] {}".format(mark, t["tier"], t["class"]))
+        print("        파일:     {}".format(t["file"]))
+        print("        근거:     {}".format("; ".join(t["reasons"])))
+        print("        연산자:   {}".format(",".join(t["operators"])))
+    if result["unresolved"]:
+        print("  " + "─" * 68)
+        print("  ⚠️  파일 경로를 찾지 못한 클래스 (수동 확인 필요):")
+        for t in result["unresolved"]:
+            print("     · [{}] {} — {}".format(t["tier"], t["class"], "; ".join(t["reasons"])))
+    print("=" * 72)
+    print("  {}".format(result["note"]))
+    print("  산출물: {}".format(path))
+    print("=" * 72)
+    return EXIT_PASS
 
 
 # ─────────────────────────────────────────────
@@ -962,12 +1453,44 @@ def main():
                        help="베이스라인 GREEN 확인 생략 (비권장)")
     p_run.add_argument("--allow-dirty", action="store_true",
                        help="대상 파일이 git dirty여도 진행")
+    p_run.add_argument("--error-retries", type=int, default=1,
+                       help="ERROR(기동 실패·상태초기화 실패·타임아웃) 시 재시도 횟수 (기본: 1). "
+                            "재시도 없이 분모에서 빼면 실패가 잦은 뮤턴트일수록 조용히 사라진다")
+    p_run.add_argument("--report-glob", default="",
+                       help="JUnit XML 리포트 glob (쉼표 구분). 미지정 시 surefire/failsafe/"
+                            "gradle 표준 경로를 탐색한다. KILLED 판정의 근거(실패 테스트명)와 "
+                            "베이스라인 보존에 쓰인다")
+    p_run.add_argument("--no-report-parse", action="store_true",
+                       help="JUnit 리포트 파싱 생략 (KILLED 근거가 종료코드뿐이 됨)")
+    p_run.add_argument("--allow-partial", action="store_true",
+                       help="계획된 뮤턴트 중 일부가 실행되지 않아도 비율만으로 판정 "
+                            "(기본은 UNDETERMINED — 미실행 뮤턴트의 생존 여부를 모르기 때문)")
 
     p_restore = sub.add_parser("restore", help="크래시 후 소스 강제 복원")
     p_restore.add_argument("--artifact-dir", default=DEFAULT_ARTIFACT_DIR,
                            help="산출물 디렉토리 (기본: {})".format(DEFAULT_ARTIFACT_DIR))
 
+    p_targets = sub.add_parser(
+        "targets",
+        help="dependency-map / inspect-auth 산출물로 뮤테이션 대상 클래스를 선정")
+    p_targets.add_argument("--controller-file", default=None,
+                           help="요청 진입점 컨트롤러 (T2 대상으로 포함)")
+    p_targets.add_argument("--src-root", default=None,
+                           help="Java 소스 루트 (클래스명 → 파일 경로 해석에 사용)")
+    p_targets.add_argument("--auth-artifact", default="",
+                           help="inspect-auth JSON 경로 (쉼표 구분). 미지정 시 "
+                                ".bbtg/artifacts/inspect-auth/*.json 자동 탐색")
+    p_targets.add_argument("--dependency-map", default="",
+                           help="dependency-map 마크다운 경로 (쉼표 구분). 미지정 시 "
+                                ".bbtg/artifacts/dependency-map/*.md 자동 탐색")
+    p_targets.add_argument("--artifact-dir", default=DEFAULT_ARTIFACT_DIR,
+                           help="산출물 디렉토리 (기본: {})".format(DEFAULT_ARTIFACT_DIR))
+    p_targets.add_argument("--json", action="store_true", help="JSON만 stdout으로 출력")
+
     args = parser.parse_args()
+
+    if args.command == "targets":
+        sys.exit(cmd_targets(args))
 
     if args.command == "plan":
         plan = build_plan(args)

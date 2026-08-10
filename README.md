@@ -178,7 +178,7 @@ docker/
 |------|------|
 | `server-coverage` | Docker Compose로 앱 서버에 JaCoCo agent를 붙여 서버 사이드 커버리지 측정 |
 | `assess-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석. 산출 범위(메서드 필터 여부)를 명시하고 INSTRUCTION/BRANCH를 병기하며, 분기 0개 메서드에 TAUTOLOGY 경고 |
-| `assess-mutation` | 프로덕션 코드에 고위험 결함(뮤턴트)을 가역적으로 주입해 테스트가 실제로 실패하는지 검증하는 충분성 게이트. 커버리지 게이트의 보완 단계 ([설계](docs/design/mutation-score-gate.md)) |
+| `assess-mutation` | 프로덕션 코드에 고위험 결함(뮤턴트)을 가역적으로 주입해 테스트가 실제로 실패하는지 검증하는 충분성 게이트. `targets` 로 인증·암호 클래스를 필수 대상에 넣고, 미실행 뮤턴트·미커버 연산자·실행 커맨드를 산출물에 남겨 거짓 PASS를 막는다. 커버리지 게이트의 보완 단계 ([설계](docs/design/mutation-score-gate.md)) |
 | `troubleshoot-failures` | 테스트 실패 시 Maven 로그를 분석하여 13개 에러 패턴(AUTH, DB, WireMock, FK 등) 자동 매칭 + 수정 방향 제시 |
 
 ### CI/운영 스킬
@@ -247,7 +247,7 @@ python3 tests/run_tests.py --skill inspect-stack
 > **tree-sitter는 선택이 아니라 필수입니다.** `tests/run_tests.py`를 비롯한 정적 분석 스킬은
 > tree-sitter 기반이므로, `requirements`가 설치된 인터프리터로 실행해야 합니다.
 > 미설치 인터프리터에서는 정규식 폴백으로 동작해 `run_tests.py` 일부가 실패하고,
-> `assess-mutation`은 생성 가능한 뮤테이션 연산자가 9종 → 4종으로 줄어
+> `assess-mutation`은 생성 가능한 뮤테이션 연산자가 15종 → 5종으로 줄어
 > **게이트가 UNDETERMINED로 퇴화**합니다 (`skills/assess-mutation/SKILL.md` 참조).
 
 ### 스킬 셀프테스트 (fixture 독립)
