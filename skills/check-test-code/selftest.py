@@ -159,6 +159,88 @@ with tempfile.TemporaryDirectory() as d:
     check("파일 없음도 3-튜플", (len(missing), missing[0], missing[2]), (3, False, []))
 
 
+# ---------------------------------------------------------------------------
+# D3: 주석/Javadoc 안의 금지 키워드는 위반이 아니다.
+#     Step 0.5는 "기존 자산이 in-process(@SpringBootTest / MockMvc)라 재사용하지 않는다"는
+#     판정 근거를 Javadoc에 남기라고 요구한다 — 그 설명이 exit 1을 내면 두 지침이 충돌한다.
+# ---------------------------------------------------------------------------
+def _validate(source: str):
+    with tempfile.TemporaryDirectory() as d:
+        jf = Path(d, "T.java")
+        jf.write_text(source, encoding="utf-8")
+        return ctc.validate_java_file(str(jf))
+
+
+javadoc_only = '''
+/**
+ * Black-Box API Integration Test
+ *
+ * Existing coverage 판정: 기존 테스트는 in-process(@SpringBootTest / MockMvc)이므로
+ * 재사용하지 않는다. @MockBean, @Autowired, stubFor( 를 쓰는 자산은 블랙박스가 아니다.
+ */
+class T {
+    // 아래 주석은 설명일 뿐이다: mockStatic, MockedConstruction, org.mockito. 금지
+    @Test
+    void happyPath() {
+        given().get("/api/x").then().statusCode(200);
+    }
+}
+'''
+valid, violations, _ = _validate(javadoc_only)
+check("D3 Javadoc/주석 속 금지 키워드는 위반 아님", violations, [])
+check("D3 주석만 있는 파일은 valid", valid, True)
+
+real_violation = '''
+/** 이 주석은 무해하다: @MockBean */
+class T {
+    @MockBean
+    private FooService foo;
+}
+'''
+valid, violations, _ = _validate(real_violation)
+check("D3 실제 코드의 금지 키워드는 여전히 위반", valid, False)
+check("D3 위반 1건만 보고(주석 중복 계상 없음)",
+      [v for v in violations if "@MockBean" in v], ["금지 키워드 발견: @MockBean"])
+
+commented_import = '''
+class T {
+    // import com.example.demo.service.FooService;  ← 예전에 쓰던 방식
+}
+'''
+pat = ctc._build_internal_import_pattern([r'com\.example\.demo\.'])
+with tempfile.TemporaryDirectory() as d:
+    jf = Path(d, "T.java")
+    jf.write_text(commented_import, encoding="utf-8")
+    check("D3 주석 내부 import 무시", ctc.validate_java_file(str(jf), pat)[1], [])
+    jf.write_text("import com.example.demo.service.FooService;\nclass T {}\n",
+                  encoding="utf-8")
+    check("D3 실제 내부 import는 위반",
+          len(ctc.validate_java_file(str(jf), pat)[1]), 1)
+
+# 문자열 리터럴은 보존해야 한다 — 리터럴 속 '//'를 주석으로 오인하면 뒤의 진짜 위반을 놓친다
+literal_then_violation = '''
+class T {
+    String url = "http://localhost:8080/api";
+    @MockBean private Foo foo;
+}
+'''
+check("D3 문자열 속 '//' 뒤의 실제 위반을 놓치지 않음",
+      _validate(literal_then_violation)[0], False)
+
+block_comment_then_violation = '''
+class T {
+    String s = "/* not a comment */";
+    @Autowired private Foo foo;
+}
+'''
+check("D3 문자열 속 블록 주석 기호 뒤의 위반도 탐지",
+      _validate(block_comment_then_violation)[0], False)
+
+check("D3 strip_java_comments는 줄 수를 보존",
+      ctc.strip_java_comments("a\n// x\n/* y\n z */\nb").count("\n"),
+      "a\n// x\n/* y\n z */\nb".count("\n"))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

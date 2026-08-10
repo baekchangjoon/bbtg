@@ -56,6 +56,70 @@ def _build_internal_import_pattern(packages: list[str]) -> re.Pattern:
 INTERNAL_IMPORT_PATTERN = _build_internal_import_pattern(_DEFAULT_INTERNAL_PACKAGES)
 
 
+def strip_java_comments(source: str) -> str:
+    """Java 소스에서 주석 본문만 공백으로 치환한다 (줄 수·문자 오프셋 보존) — D3.
+
+    금지 키워드 검사는 **실행되는 코드**를 대상으로 해야 한다. Step 0.5는 "기존 자산이
+    in-process(@SpringBootTest / MockMvc)라서 재사용하지 않는다"는 판정 근거를 Javadoc에
+    남기라고 요구하는데, 주석 본문까지 검사하면 그 설명이 곧바로 exit 1이 되어
+    두 지침이 정면으로 충돌한다.
+
+    문자열 리터럴은 보존한다 — 리터럴 안의 `//`·`/*`를 주석 시작으로 오인하면
+    그 뒤 실제 코드가 통째로 사라져 진짜 위반을 놓치기 때문이다.
+    """
+    out = []
+    i, n = 0, len(source)
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+
+        # 문자열 / 문자 리터럴 (텍스트 블록 포함) — 그대로 통과
+        if ch == '"' and source[i:i + 3] == '"""':
+            out.append('"""')
+            i += 3
+            while i < n and source[i:i + 3] != '"""':
+                out.append(source[i])
+                i += 1
+            out.append(source[i:i + 3])
+            i += 3
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            while i < n:
+                out.append(source[i])
+                if source[i] == "\\" and i + 1 < n:
+                    out.append(source[i + 1])
+                    i += 2
+                    continue
+                if source[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+
+        # 줄 주석
+        if ch == "/" and nxt == "/":
+            while i < n and source[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+
+        # 블록 주석 (Javadoc 포함)
+        if ch == "/" and nxt == "*":
+            while i < n and source[i:i + 2] != "*/":
+                out.append("\n" if source[i] == "\n" else " ")
+                i += 1
+            out.append("  ")
+            i += 2
+            continue
+
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def validate_java_file(java_path, internal_pattern=None):
     """Java 테스트 파일을 정적 검증합니다.
 
@@ -67,12 +131,13 @@ def validate_java_file(java_path, internal_pattern=None):
         return False, [f"파일이 존재하지 않습니다: {java_path}"], []
 
     with open(java_path, 'r', encoding='utf-8') as f:
-        java_code = f.read()
+        raw_code = f.read()
+
+    # D3: 주석/Javadoc 본문은 검사 대상에서 제외한다 (실행 코드만 검사)
+    java_code = strip_java_comments(raw_code)
 
     violations = []
     pattern = internal_pattern or INTERNAL_IMPORT_PATTERN
-
-    violations = []
 
     # 1. 금지 키워드 검사
     for kw in FORBIDDEN_KEYWORDS:

@@ -160,7 +160,37 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
     ```
   * **agent jar provisioning**: `target/otel-agent/opentelemetry-javaagent.jar`가 빌드 전에 존재해야 한다. CI에서는 워크플로의 JaCoCo agent 다운로드 step과 나란히 `Prepare OTEL Agent` step에서 OTEL release(v2.12.0)를 내려받는다.
 
-* **검증**: `docker compose -f docker/docker-compose.yml up -d`로 전체 환경(app + DB + WireMock)이 정상 기동되는지 확인. app 서비스의 health check가 healthy가 되면 성공. 이 기동 방식은 `run-tests` 스킬 Phase 1에서 `server-coverage` 스킬이 `--docker-compose` 모드로 app을 기동/종료하는 방식과 동일하다.
+  **8. 메시지 브로커 (Kafka / RabbitMQ / ActiveMQ / SQS)** — 이벤트 발행이 있으면 필수:
+
+  `prepare-test-env` 산출물의 **`brokers[]`** 를 확인한다. 비어 있지 않으면 이 프로젝트는
+  이벤트를 발행하므로, Core Principle 4의 표대로 **WireMock이 아니라 실제 브로커**로 검증해야
+  한다. app/DB/WireMock만 띄우면 규칙 (8)("컨슈머로 페이로드 단언")을 지킬 수 없다.
+
+  * **compose 서비스 추가**: `brokers[].compose_service`(예: `kafka`)를 `docker/docker-compose.yml`에
+    추가하고 app 서비스의 `depends_on`에 넣는다. 호스트에서도 붙을 수 있게 포트를 노출한다
+    (`ports: ["9092:9092"]`).
+  * **접속 정보는 앱과 테스트에 각각 다르게 전달한다**:
+    | 대상 | 값 | 전달 방법 |
+    |------|-----|-----------|
+    | app (컨테이너 내부) | `brokers[].app_bootstrap` (예: `kafka:9092`) | compose `environment`의 `SPRING_KAFKA_BOOTSTRAP_SERVERS` 등 |
+    | 테스트 (호스트) | `brokers[].host_bootstrap` (예: `localhost:9092`) | `server-coverage`의 `--kafka-bootstrap` / `--broker-url` / `--broker-prop KEY=VALUE` |
+  * **테스트 코드는 시스템 프로퍼티로 읽는다** — 하드코딩 금지:
+    ```java
+    private static final String KAFKA_BOOTSTRAP =
+        System.getProperty("test.kafka.bootstrap", "localhost:9092");
+    ```
+    `server-coverage` cli가 `-Dtest.kafka.bootstrap=...` / `-Dtest.broker.url=...` /
+    `--broker-prop`로 지정한 임의의 `-D`를 테스트 JVM에 그대로 넘긴다.
+  * **⚠️ 재실행 시 잔여 메시지 정리 (필수)**: 브로커의 메시지는 테스트 종료 후에도 토픽에 남는다.
+    결정적 testId와 결합하면 **이전 실행이 남긴 같은 키의 메시지**를 컨슈머가 집어 판정이 뒤집힌다
+    (실제로 1회 오검출 후 `seekToEnd`로 해결한 사례가 있다). 다음을 모두 적용한다:
+    1. 컨슈머 `group.id`는 **실행마다 고유**하게 만든다 (`"bbtg-" + UUID.randomUUID()`).
+    2. `auto.offset.reset=latest` + 구독 직후 **`poll(0)` → `seekToEnd(assignment())`** 로
+       오프셋을 끝으로 옮기고, **그 다음에** API를 호출한다.
+    3. 단언은 이번 실행의 고유 키(요청에 실제로 담은 값)로 필터링한다.
+    4. 컨슈머는 `try-finally`(또는 `@AfterAll`)에서 반드시 `close()` 한다.
+
+* **검증**: `docker compose -f docker/docker-compose.yml up -d`로 전체 환경(app + DB + WireMock + 브로커)이 정상 기동되는지 확인. app 서비스의 health check가 healthy가 되면 성공. 이 기동 방식은 `run-tests` 스킬 Phase 1에서 `server-coverage` 스킬이 `--docker-compose` 모드로 app을 기동/종료하는 방식과 동일하다.
 
 ### Step 0: Dependency Tree 산출물 확인 (Fast Path)
 
@@ -302,6 +332,9 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
     --content-type URLENC \
     --auth-artifact .bbtg/artifacts/inspect-auth/<endpoint-slug>.json
   ```
+  * `--params-json`이 가리키는 `.bbtg/artifacts/key-params/{ClassName}_{MethodName}.json`은
+    **Step 2의 `plan-tests`가 생성한다** (D8 — 예전에는 이 경로를 만드는 주체가 없어 지시대로
+    실행하면 파일을 못 찾았다). Step 2를 건너뛰었다면 아래처럼 `--file` + `--method`를 쓴다.
   * `--params-json` 대신 `--file` + `--method`로 직접 추출도 가능
   * `--ddl-path`는 선택 사항 (collect-key-params가 `ddl_max_length`를 이미 추출한 경우 보완용)
   * `--api-path` 지정 시 API 레벨 변조 패턴 6건(emptyBody, overflow, XSS, badHeader, structureTamper, wrongMethod)도 추가 생성. RED 파라미터가 0건이어도 생성된다.
@@ -482,6 +515,7 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
   private static String loadWireMockStub(WireMockServer server, String resourcePath) {
       try (InputStream is = ControllerBlackBoxTest.class
               .getClassLoader().getResourceAsStream(resourcePath)) {
+          // ⚠️ readAllBytes()는 Java 9+. java_version이 1.8이면 Step 4의 readAll() 헬퍼로 대체한다.
           String json = new String(is.readAllBytes(), StandardCharsets.UTF_8);
           StubMapping stub = StubMapping.buildFrom(json);
           server.addStubMapping(stub);
@@ -641,7 +675,12 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
   * `src/test/resources/sql/{api-kebab}-setup.sql` — Insert test data (parents before children)
   * `src/test/resources/sql/{api-kebab}-teardown.sql` — Delete test data (children before parents)
 
-  `{api-kebab}`는 URL 경로 기반 API 식별자 (예: `realtime-pin-check`, `realtime-pin-regist`)
+  `{api-kebab}` = **`{path-kebab}-{http-method-lower}`** — URL 경로 + HTTP 메서드 기반 API 식별자.
+  (예: `realtime-pin-check-post`, `api-owners-get`, `api-owners-post`, `api-owners-put`)
+
+  **⚠️ HTTP 메서드를 반드시 포함한다 (D10).** 엔드포인트별 독립 SQL을 요구하면서 식별자를
+  URL 경로만으로 만들면 `/api/owners`의 GET/POST/PUT이 모두 `api-owners-setup.sql`로 충돌해
+  "독립" 원칙 자체가 성립하지 않는다. 경로가 같고 메서드만 다른 엔드포인트는 서로 다른 파일이다.
 
   **⚠️ API별 완전 독립 원칙 (CRITICAL)**:
 
@@ -683,6 +722,41 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
 ### Step 4: Test Code Generation (Final Assembly)
 
 Using context from Steps 0-3, generate the black-box integration test.
+
+**⚠️ Java 언어 레벨 호환 (CRITICAL — 템플릿을 그대로 복사하지 말 것)**:
+
+아래 코드 템플릿은 **Java 11+** 문법을 쓴다. `inspect-stack` / `prepare-test-env` 산출물의
+`project.java_version`(또는 `java_version`)을 **먼저 확인**하고, 그보다 높은 API를 쓰면
+테스트 소스가 컴파일되지 않는다. 실제로 `java_version: 1.8`인 프로젝트에 아래 템플릿을 그대로
+제시해 컴파일이 깨진 사례가 있다.
+
+| 템플릿에서 쓰는 API | 최소 버전 | Java 8 대체 |
+|---------------------|-----------|-------------|
+| `InputStream.readAllBytes()` | 9 | 아래 `readAll(InputStream)` 헬퍼 (또는 `commons-io` `IOUtils.toString`) |
+| `Map.of(...)`, `List.of(...)`, `Set.of(...)` | 9 | `Collections.singletonMap` / `new HashMap<>()` + `put` / `Arrays.asList` |
+| `var` (지역 변수 타입 추론) | 10 | 명시적 타입 선언 |
+| `String.isBlank()`, `String.strip()`, `String.repeat(n)` | 11 | `trim().isEmpty()`, `trim()`, 루프/`StringUtils.repeat` |
+| `HttpClient` (java.net.http) | 11 | RestAssured만 사용 (템플릿 기본값) |
+| 텍스트 블록 `"""..."""` | 15 | 문자열 연결 |
+| `record` | 16 | 일반 클래스 |
+
+Java 8 대체 헬퍼 (템플릿의 `is.readAllBytes()` 자리에 넣는다):
+
+```java
+private static String readAll(InputStream is) throws IOException {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    byte[] buf = new byte[8192];
+    int n;
+    while ((n = is.read(buf)) != -1) {
+        out.write(buf, 0, n);
+    }
+    return new String(out.toByteArray(), StandardCharsets.UTF_8);
+}
+
+// Map.of("ID", id) 대신
+Map<String, String> params = new HashMap<>();
+params.put("ID", id);
+```
 
 **⚠️ 테스트 플랜 산출물 대조 (CRITICAL)**:
 
@@ -905,6 +979,13 @@ Bean Validation 실패 응답이 Spring 기본 `ProblemDetail`(`"type":"about:bl
   **관측 가능한 결과**(DB row, 외부 호출, 하위 메시지 발행)를 단언한다.
 - **실패 경로에서는 발행되지 않아야 한다**는 것도 검증한다(타임아웃 동안 수신 0건).
 - 컨슈머·브로커를 띄웠다면 성공/실패/예외 모든 경로에서 `finally`(또는 `@AfterEach`)로 정리한다.
+- **브로커 접속 정보는 하드코딩하지 않는다** — Pre-Step 체크리스트 8번대로 시스템 프로퍼티
+  (`test.kafka.bootstrap` / `test.broker.url`)로 읽는다. `prepare-test-env` 산출물의
+  `brokers[]`에 compose 서비스명·포트·프로퍼티 키가 들어 있다.
+- **⚠️ 재실행 잔여 메시지**: 토픽의 메시지는 테스트가 끝나도 남는다. 결정적 testId와 결합하면
+  이전 실행이 남긴 같은 키의 메시지를 집어 판정이 뒤집힌다. 컨슈머는 **실행마다 고유한
+  `group.id`** 를 쓰고, 구독 직후 `poll(0)` → `seekToEnd(assignment())` 로 오프셋을 끝으로 옮긴
+  **다음에** API를 호출한다. 특히 "수신 0건" 음성 단언에서 이 순서를 지키지 않으면 결과가 무의미하다.
 
 ```java
 /**
@@ -1048,19 +1129,25 @@ class PascalCaseBlackBoxTest {
 3. `src/test/resources/sql/{api-kebab}-teardown.sql` — 해당 API 데이터 전체 삭제
 4. `src/test/resources/wiremock/{api-kebab}-{external}-{scenario}.json` (외부 연동별 1개 이상)
 
-**파일 네이밍 규칙 (URL 경로 기반)**:
+**파일 네이밍 규칙 (URL 경로 + HTTP 메서드 기반)**:
 
-URL에서 path variable(`{xxx}`)과 와일드카드(`**`) 제거 후, 세그먼트를 연결한다.
-예: `/realtime/pin/check` → `realtime-pin-check` (kebab-case), `RealtimePinCheck` (PascalCase)
+URL에서 path variable(`{xxx}`)과 와일드카드(`**`) 제거 후 세그먼트를 연결하고,
+**끝에 HTTP 메서드를 붙인다**(D10 — 경로만으로는 GET/POST/PUT이 같은 파일명으로 충돌한다).
 
-| 유형 | 네이밍 패턴 | 예시 (`/realtime/pin/check`) |
-|------|-------------|------------------------------|
-| Java | `{PascalCase}BlackBoxTest.java` | `RealtimePinCheckBlackBoxTest.java` |
-| Setup SQL | `{kebab-case}-setup.sql` | `realtime-pin-check-setup.sql` |
-| Teardown SQL | `{kebab-case}-teardown.sql` | `realtime-pin-check-teardown.sql` |
-| WireMock | `{kebab-case}-{external}-{scenario}.json` | `realtime-pin-check-extauth-success.json` |
-| Test Plan | `{ControllerName}_{method}.md` | `SampleRealtimeRegController_pinCheck.md` |
-| Dependency Tree | `{ControllerName}_{method}.md` | `SampleRealtimeRegController_pinCheck.md` |
+* kebab: `{path-kebab}-{http-method-lower}` — 예: `/realtime/pin/check` + POST → `realtime-pin-check-post`
+* Pascal: `{PathPascal}{HttpMethodPascal}` — 예: `RealtimePinCheckPost`
+
+| 유형 | 네이밍 패턴 | 예시 (`POST /realtime/pin/check`) | 예시 (`GET /api/owners`) |
+|------|-------------|------------------------------|--------------------------|
+| Java | `{PathPascal}{Method}BlackBoxTest.java` | `RealtimePinCheckPostBlackBoxTest.java` | `ApiOwnersGetBlackBoxTest.java` |
+| Setup SQL | `{path-kebab}-{method}-setup.sql` | `realtime-pin-check-post-setup.sql` | `api-owners-get-setup.sql` |
+| Teardown SQL | `{path-kebab}-{method}-teardown.sql` | `realtime-pin-check-post-teardown.sql` | `api-owners-get-teardown.sql` |
+| WireMock | `{path-kebab}-{method}-{external}-{scenario}.json` | `realtime-pin-check-post-extauth-success.json` | — |
+| Test Plan | `{ControllerName}_{method}.md` | `SampleRealtimeRegController_pinCheck.md` | `OwnerRestController_getAllOwners.md` |
+| Dependency Tree | `{ControllerName}_{method}.md` | `SampleRealtimeRegController_pinCheck.md` | `OwnerRestController_getAllOwners.md` |
+
+한 경로에 메서드가 하나뿐이어도 규칙을 그대로 적용한다 — 나중에 메서드가 추가될 때
+기존 파일명을 바꾸지 않아도 되고, 산출물만 보고 어떤 엔드포인트인지 알 수 있다.
 
 **⚠️ API별 독립성 원칙**:
 
@@ -1294,6 +1381,7 @@ Before delivering test code, verify ALL items:
 * [ ] 자가 점검 통과: **"검증 대상 SUT 코드를 지우면 이 테스트가 실패하는가?" = 예**
 * [ ] WireMock stub은 `{xxx}-test.json` 파일로 외부화 (inline stub 금지)
 * [ ] SQL 파일 네이밍: `{api-kebab}-setup.sql`, `{api-kebab}-teardown.sql`
+      (`{api-kebab}` = `{path-kebab}-{http-method-lower}` — 같은 경로의 GET/POST/PUT은 **서로 다른 파일**)
 * [ ] 각 API 테스트의 setup SQL이 자기 완결적 (인증 데이터 포함, 다른 API 테스트와 SQL 공유 없음)
 * [ ] 같은 Controller의 다른 API 테스트와 ID 범위가 겹치지 않음
 * [ ] 각 테스트 메서드가 `TestInfo`를 받아 `testId(info)`로 고유 ID를 생성하여 사용

@@ -10,7 +10,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import tempfile  # noqa: E402
+
 from common_lib.build_meta import detect_gradle_java_version  # noqa: E402
+from common_lib.inspector import resolve_same_package_fqn  # noqa: E402
 
 _results = []
 
@@ -48,6 +51,40 @@ check("toolchain 우선순위",
           "sourceCompatibility = '8'\njava { toolchain { "
           "languageVersion = JavaLanguageVersion.of(21) } }"),
       "21")
+
+
+# ---------------------------------------------------------------------------
+# D9: import 문이 없는 타입(= 같은 패키지)의 FQN을 소스 디렉토리 기준으로 해석한다.
+#     예전 구현은 `src_root/{Name}.java`(디폴트 패키지 경로)만 확인해서 항상 실패했고,
+#     컨트롤러와 서비스가 한 패키지인 프로젝트에서 의존성 트리가 통째로 비었다.
+# ---------------------------------------------------------------------------
+_d9_root = Path(tempfile.mkdtemp()) / "src" / "main" / "java"
+(_d9_root / "com" / "example" / "app").mkdir(parents=True)
+(_d9_root / "com" / "example" / "app" / "OrderService.java").write_text(
+    "package com.example.app;\npublic class OrderService {}\n", encoding="utf-8")
+(_d9_root / "com" / "example" / "app" / "PaymentGatewayImpl.java").write_text(
+    "package com.example.app;\npublic class PaymentGatewayImpl {}\n", encoding="utf-8")
+(_d9_root / "com" / "example" / "other").mkdir(parents=True)
+(_d9_root / "com" / "example" / "other" / "AuditLogger.java").write_text(
+    "package com.example.other;\npublic class AuditLogger {}\n", encoding="utf-8")
+
+check("D9 같은 패키지 클래스 해석",
+      resolve_same_package_fqn("OrderService", "com.example.app", _d9_root),
+      "com.example.app.OrderService")
+check("D9 인터페이스는 같은 패키지의 *Impl로 해석",
+      resolve_same_package_fqn("PaymentGateway", "com.example.app", _d9_root),
+      "com.example.app.PaymentGateway")
+check("D9 다른 패키지라도 소스 트리에 유일하면 해석",
+      resolve_same_package_fqn("AuditLogger", "com.example.app", _d9_root),
+      "com.example.other.AuditLogger")
+check("D9 소스에 없는 타입(JDK 등)은 None — 가짜 FQN을 만들지 않는다",
+      resolve_same_package_fqn("String", "com.example.app", _d9_root), None)
+check("D9 이미 FQN이면 그대로",
+      resolve_same_package_fqn("com.example.app.OrderService", "com.example.app", _d9_root),
+      "com.example.app.OrderService")
+check("D9 src_root 없으면 None",
+      resolve_same_package_fqn("OrderService", "com.example.app", None), None)
+check("D9 빈 이름 방어", resolve_same_package_fqn("", "com.example.app", _d9_root), None)
 
 
 def main():

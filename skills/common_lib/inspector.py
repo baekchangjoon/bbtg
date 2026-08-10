@@ -32,6 +32,75 @@ if TYPE_CHECKING:
     from .entity_graph import ERGraph
 
 
+_SOURCE_INDEX_CACHE: dict = {}
+_SOURCE_INDEX_LOCK = threading.Lock()
+
+
+def _source_index(src_root: Path) -> dict:
+    """소스 트리를 1회만 훑어 {단순클래스명: [FQN, ...]} 인덱스를 만든다 (D9).
+
+    타입마다 rglob을 돌리면 큰 저장소에서 O(타입 수 × 파일 수)가 된다.
+    """
+    key = str(src_root)
+    with _SOURCE_INDEX_LOCK:
+        cached = _SOURCE_INDEX_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    index: dict = {}
+    if src_root.exists():
+        for f in src_root.rglob("*.java"):
+            try:
+                rel = f.relative_to(src_root).with_suffix("")
+            except ValueError:
+                continue
+            index.setdefault(f.stem, []).append(
+                str(rel).replace("/", ".").replace("\\", "."))
+    with _SOURCE_INDEX_LOCK:
+        _SOURCE_INDEX_CACHE[key] = index
+    return index
+
+
+def resolve_same_package_fqn(simple_name: str, package: str,
+                             src_root: Optional[Path]) -> Optional[str]:
+    """import 문이 없는 타입의 FQN을 **소스 디렉토리 기준**으로 해석한다 (D9).
+
+    Java에서 import 없이 쓰는 타입은 (java.lang을 빼면) 같은 패키지의 타입이다.
+    컨트롤러와 서비스가 한 패키지에 있으면 import가 없으므로, import만 보는 해석기는
+    FQN을 못 만들고 의존성 트리가 통째로 비어 버린다.
+
+    해석 순서:
+      1. `{package}/{Name}.java`가 실제로 있으면 `{package}.{Name}`
+      2. 같은 패키지에 `{Name}Impl.java`가 있으면 `{package}.{Name}`  (인터페이스+구현 분리)
+      3. 소스 트리 전역에서 `{Name}.java`를 1건만 찾으면 그 경로의 FQN
+      4. 그래도 못 찾으면 None (JDK 타입·모호한 이름에 가짜 FQN을 붙이지 않는다)
+
+    Args:
+        simple_name: 단순 타입명 (제네릭/배열 제거된 상태여야 한다)
+        package: 이 타입을 참조하는 클래스의 패키지
+        src_root: 소스 루트 (예: src/main/java)
+    """
+    if not simple_name or "." in simple_name:
+        return simple_name or None
+
+    package = (package or "").strip()
+    if src_root is None:
+        return None
+    src_root = Path(src_root)
+
+    if package:
+        pkg_dir = src_root / package.replace(".", "/")
+        if (pkg_dir / f"{simple_name}.java").exists() \
+                or (pkg_dir / f"{simple_name}Impl.java").exists():
+            return f"{package}.{simple_name}"
+
+    matches = _source_index(src_root).get(simple_name, [])
+    if len(matches) == 1:
+        return matches[0]
+
+    return None
+
+
 @dataclass
 class MockableType:
     """Represents a type that should be mocked in tests."""
@@ -798,13 +867,11 @@ class MockTypeAnalyzer:
             if import_stmt.endswith(f".{clean_name}"):
                 return import_stmt
 
-        # Check if in same package
-        potential_fqn = f"{java_class.package}.{clean_name}"
-        type_file = self.src_root / f"{clean_name}.java"
-        if type_file.exists():
-            return potential_fqn
-
-        return None
+        # D9: import 문이 없으면 **같은 패키지**다 (Java 언어 규칙). 이전 구현은
+        # `src_root/{ClassName}.java`(=디폴트 패키지 경로)만 확인해서, 컨트롤러와 서비스가
+        # 한 패키지에 있는 프로젝트에서 FQN 해석이 항상 실패하고 의존성 트리가 비었다.
+        # 실제 패키지 디렉토리를 기준으로 찾고, 그래도 없으면 소스 트리를 탐색한다.
+        return resolve_same_package_fqn(clean_name, java_class.package, self.src_root)
 
     def _extract_focal_context_from_entity_graph(
         self,
