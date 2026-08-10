@@ -815,27 +815,52 @@ Happy Path(Happy Path) assertion은 setup SQL에 삽입한 테스트 데이터�
 > `check-test-code`는 이 형태를 위반이 아니라 **경고**로 보고한다(술어 컬럼의 유일성은 정적으로
 > 알 수 없다). 경고가 뜨면 조회 술어가 unique인지 확인해서 판단하라.
 
-**(2) 실패 경로에는 DB 미변경 단언을 반드시 넣는다**
+**(2) 실패 경로에는 DB 미변경 단언을 반드시 넣는다 — 키는 "요청에 실제로 담긴 값"이어야 한다**
 
 Invalid Input/Error Path 테스트가 상태코드만 단언하면, 서버가 에러를 반환하면서도 데이터를
 써버리는 결함(부분 커밋, 롤백 누락)을 전혀 잡지 못한다.
 
+그런데 **행 미생성 단언의 키를 잘못 고르면 그 단언 자체가 구조적으로 항상 참**이 된다.
+3개 프로젝트에서 반복 확인된 실제 결함이다: `userId=""`/`null`/본문 없음 케이스를 보내놓고
+행 개수는 **픽스처 키**로 세는 바람에, 서버가 무엇을 하든 그 키의 행은 애초에 생길 수 없어
+단언이 언제나 통과했다(`verifyNoOrdersCreated(fixtureId)`).
+
 ```java
-// ✅ 실패 경로 필수 패턴: 응답 + 부수효과 없음(DB 미변경)
+// ❌ 금지: 요청에 담지 않은 키로 count = 0
+.body("{\"userId\":null,\"amount\":100}")     // 요청에는 id가 없다
+.then().statusCode(400);
+verifyNoOrdersCreated(id);                      // ← 이 id의 행은 원래 생길 수 없다 (항상 참)
+
+// ✅ 필수: 요청이 실제로 쓰려 했던 값을 키로
+.body(String.format("{\"userId\":\"%s\",\"amount\":null}", id))   // 요청에 id를 실었다
 .then().statusCode(400).body("code", equalTo("E1001"));
 
 try (Connection conn = getDbConnection();
      PreparedStatement ps = conn.prepareStatement(
-        "SELECT COUNT(*) FROM ORDERS WHERE ORDER_ID = ?")) {
-    ps.setString(1, orderId);              // 이 요청이 실제로 쓰려 했던 키
+        "SELECT COUNT(*) FROM ORDERS WHERE USER_ID = ?")) {
+    ps.setString(1, id);                    // 이 요청이 실제로 쓰려 했던 키
     ResultSet rs = ps.executeQuery();
     assertTrue(rs.next());
     assertEquals(0, rs.getInt(1));          // 실패했으므로 행이 생기면 안 된다
 }
 ```
 
+**요청에 식별자를 담을 수 없는 케이스**(빈 body, 공백 body, 깨진 JSON 등)의 대체 수단 —
+위에서부터 순서대로 시도한다:
+
+1. **총행수 델타**: 요청 전후의 테이블 총행수(또는 이 테스트 사용자 범위의 행수)가 같은지 단언.
+2. **시각 기준**: `created_at > <요청 직전 시각>` 인 행이 0건인지 단언.
+3. **응답에 생성 식별자가 없음** + setup이 심은 **대조군 행이 그대로**인지 단언.
+4. 위 어느 것도 불가능하면 그 케이스를 **"상태코드 전용 테스트"로 라벨**하고, 부수효과를
+   검증하지 못한다는 사실을 테스트 주석과 최종 보고에 남긴다. **없는 키로 count=0을 세어
+   검증한 척하지 않는다.**
+
 성공 경로에서 만든 행을 실패 경로가 건드리지 않았음을 보이려면, **setup에서 심은 기존 행의 값이
-그대로인지**를 단언한다(예: 잔액이 차감되지 않았는지).
+그대로인지**를 단언한다(예: 잔액이 차감되지 않았는지). 이 "대조군 불변" 단언은 (1)~(4)를
+**대체하지 않고 보완**한다.
+
+> `check-test-code`가 이 규칙을 정적으로 강제한다(B2): 실패 경로 메서드에서 count=0 단언의
+> 키가 그 메서드가 보낸 요청 어디에도 등장하지 않으면 **위반**이다.
 
 **(3) 위반은 한 케이스에 정확히 1건만 주입한다**
 
@@ -853,6 +878,19 @@ try (Connection conn = getDbConnection();
 - 스텁 응답도 분기마다 다른 값을 반환하게 만들어, 응답 필드로 어느 분기를 탔는지 구분되게 한다.
 - 경계값 케이스를 반드시 포함한다: `available == amount`(딱 맞음), `available == amount - 1`(부족),
   `available == amount + 1`(여유) — `>` 와 `>=` 를 바꿔 쓴 결함은 경계 케이스만이 잡는다.
+
+**판별력 자체 점검 (생성 시 필수 — 종이 위에서 수행한다)**
+
+각 분기 케이스마다 다음 두 질문에 답하고, 답이 나쁘면 픽스처 값을 다시 고른다.
+
+| 점검 | 질문 | 나쁜 답 | 조치 |
+|------|------|---------|------|
+| 치환 테스트 | 이 케이스의 분기 조건을 **인접 분기 조건으로 바꿔치기**해도 같은 응답/DB 결과가 나오는가? | "그렇다" | 두 분기의 결과가 달라지는 값으로 시드/요청을 바꾼다 |
+| 경계 테스트 | 비교 연산자를 `<` ↔ `<=` 로 바꿔도 이 케이스가 통과하는가? | "그렇다" | 경계 동치 케이스(`available == amount`)를 추가한다 |
+
+실측: EXPRESS_ONLY arm의 값(available=0/amount=10)을 STANDARD arm의 값(available=100/amount=10)으로
+치환해도 두 케이스 모두 결과가 같아, mode switch를 통째로 지워도 9/9 green이었다.
+경계 동치 케이스가 없어 `<` → `<=` off-by-one도 생존했다.
 
 **(5) setup SQL은 실제 대조군 데이터를 심는다**
 
@@ -904,7 +942,132 @@ Bean Validation 실패 응답이 Spring 기본 `ProblemDetail`(`"type":"about:bl
   `event_listeners`에 나온 `@TransactionalEventListener`/`@EventListener`가 만들어내는
   **관측 가능한 결과**(DB row, 외부 호출, 하위 메시지 발행)를 단언한다.
 - **실패 경로에서는 발행되지 않아야 한다**는 것도 검증한다(타임아웃 동안 수신 0건).
+  단 아래 (8-B)의 센티널 없이 이 음성 단언을 쓰지 않는다.
 - 컨슈머·브로커를 띄웠다면 성공/실패/예외 모든 경로에서 `finally`(또는 `@AfterEach`)로 정리한다.
+
+**(8-B) 음성 단언(부수효과 부재·이벤트 미발행)에는 생존성 센티널을 반드시 짝지운다 (CRITICAL)**
+
+"수신 0건"은 두 가지를 구분하지 못한다 — **(a) 이벤트가 정말 발행되지 않았다**와
+**(b) 관측 장치(컨슈머·브로커 접속)가 죽어 있어 아무것도 못 받는다.**
+
+실측 반증: `test.kafka.bootstrap`을 존재하지 않는 포트로 바꿔 컨슈머를 완전히 죽였는데,
+양성 단언 3건은 실패한 반면 **"이벤트 미발행" 음성 단언 12건은 전부 GREEN**이었다.
+이 상태의 음성 단언은 아무것도 검증하지 않는다.
+
+**필수 패턴**: 관측 창(no-event window)이 끝난 직후, 테스트가 **직접 알려진 센티널 메시지를
+같은 토픽에 발행하고 그것을 수신했는지** 단언한다. 못 받으면 "이벤트가 없다"가 아니라
+"관측 장치가 죽었다"이므로 그 케이스는 **실패해야 한다.**
+
+```java
+/** 실패 경로: 이벤트 미발행 + 관측 장치 생존 증명 */
+private static void assertNoEventForUser(KafkaConsumer<String, String> consumer, String userId) {
+    List<String> unexpected = pollUntil(consumer, NO_EVENT_WINDOW_MS,
+            rec -> rec.value() != null && rec.value().contains("\"userId\":\"" + userId + "\""));
+    assertTrue(unexpected.isEmpty(), "실패 경로인데 이벤트가 발행되었다: " + unexpected);
+
+    // ── 생존성 센티널: 여기서 실패하면 위 단언은 "관측 불가"였을 뿐이다 ──
+    String sentinelKey = "bbtg-sentinel-" + userId;
+    try (KafkaProducer<String, String> producer = new KafkaProducer<>(producerProps())) {
+        producer.send(new ProducerRecord<>(TOPIC, sentinelKey, "{\"sentinel\":true}"));
+        producer.flush();
+    }
+    boolean received = !pollUntil(consumer, EVENT_WAIT_MS,
+            rec -> sentinelKey.equals(rec.key())).isEmpty();
+    assertTrue(received,
+            "센티널을 수신하지 못했다 — 컨슈머/브로커가 죽어 있어 위 '미발행' 단언은 공허하다");
+}
+```
+
+- 센티널 key/value는 **이 테스트만의 고유값**이어야 한다(병렬 실행 간섭 방지).
+- 센티널은 테스트가 발행한 것이므로 SUT의 계약을 오염시키지 않는다. 필요하면 teardown에서
+  센티널 오프셋을 넘겨 다음 실행이 집지 않게 한다.
+- 같은 원칙이 **DB 부수효과 부재 단언에도** 적용된다: `count == 0`을 단언하는 커넥션으로
+  같은 트랜잭션 범위에서 **대조군 행을 실제로 읽어** 조회 경로가 살아 있음을 함께 증명한다
+  (규칙 (2)의 "대조군 행 불변" 단언이 이 역할을 겸한다 — 그래서 생략하지 않는다).
+
+> `check-test-code`가 이 규칙을 정적으로 강제한다(B1): 음성 이벤트 단언이 있는데 파일에
+> 센티널 발행 흔적(`sentinel` 식별자 또는 테스트측 Producer)이 없으면 **위반**이다.
+
+**(9) 같은 상태코드로 수렴하는 분기가 둘 이상이면 응답 본문의 구분 필드까지 단언한다**
+
+실측: 하나의 엔드포인트에서 3개의 409 케이스가 서로 다른 message
+(`"backordered"` / `"express only stock depleted"` / `"insufficient stock"`)를 반환하는데
+`statusCode(409)`만 단언했다. 이러면 분기 arm을 서로 바꿔치기해도 3건 모두 GREEN이다.
+
+```java
+// ❌ 금지: 같은 엔드포인트의 3개 분기가 모두 상태코드만 단언
+.then().statusCode(409);
+
+// ✅ 필수: 분기마다 달라지는 응답 필드까지 단언
+.then().statusCode(409).body("message", equalTo("express only stock depleted"));
+```
+
+- 구분 필드는 **분기마다 실제로 값이 달라지는** 것이어야 한다(에러 코드, message, reason 등).
+  모든 분기가 같은 값을 내는 필드(`"status": 409`)만 단언하는 것은 구분이 아니다.
+- 서버가 정말 구분 정보를 주지 않는다면(모두 같은 본문), **그 사실을 결함으로 보고**하고
+  테스트 주석에 "이 엔드포인트는 분기를 응답으로 구분할 수 없다"고 남긴다.
+- 엔드포인트가 다르면(`GET /x` 404 vs `PUT /x` 404) 요청 자체가 케이스를 구분하므로 해당 없음.
+
+> `check-test-code`가 정적으로 강제한다(B4): 같은 (HTTP 메서드, 경로)에서 같은 상태코드를
+> 기대하는 `@Test`가 2건 이상인데 응답 본문 단언이 하나도 없으면 **위반**이다.
+
+**(10) 인증이 있으면 부정 케이스를 형태별로 만든다**
+
+실측: petclinic 테스트는 "유효 토큰"과 "토큰 없음" 2종뿐이어서, `validateToken`을
+`return true`로 바꿔도 전부 통과했다(= 인증 우회 결함을 못 잡는다).
+
+`inspect-auth`가 인증을 식별하면(`auth_type`, `required_headers`, `throw_branches`)
+아래를 **필수 생성**한다.
+
+| 케이스 | 값 | 잡는 결함 |
+|--------|-----|-----------|
+| 토큰 없음 | 헤더 자체를 생략 | 인증 필터 미적용 |
+| 형식 오류 | `Bearer not-a-jwt` | 파싱 없이 통과시키는 구현 |
+| 서명 위조 | 유효 payload + 다른 키로 서명 | **서명 검증 생략 (`return true`)** |
+| 만료 | `exp`가 과거인 유효 서명 토큰 | 만료 검증 생략 |
+| 권한 부족 | 유효하지만 권한이 없는 주체 | 인가(authorization) 분기 미검증 |
+
+- 위조/만료 토큰은 테스트에서 직접 만든다(내부 클래스 import 없이 JWT를 문자열로 조립하거나
+  테스트 전용 라이브러리 사용). 만들 수 없으면 그 사실과 **미검증 범위**를 보고에 남긴다.
+- 각 케이스는 상태코드뿐 아니라 (9)에 따라 **에러 본문의 구분 필드**까지 단언한다.
+
+**(11) 외부 연동 실패 케이스를 만든다 (회복력 검증)**
+
+실측: 재고 API의 500 / 타임아웃 / 빈 body / 미지 enum이 전부 500으로 뭉개졌는데 케이스가
+0건이라 아무도 몰랐다. WireMock 스텁이 있는 외부 연동마다 최소 다음을 생성한다.
+
+| 스텁 시나리오 | WireMock 설정 | 기대 |
+|---------------|---------------|------|
+| 5xx 응답 | `"status": 500` | 실측 상태코드 + 에러 본문 + **DB 미변경** |
+| 타임아웃 | `"fixedDelayMilliseconds"`를 클라이언트 타임아웃보다 크게 | 위와 동일 |
+| 빈/깨진 body | `"body": ""` | 위와 동일 |
+| 계약 위반 값 | 서버가 모르는 enum·누락 필드 | 위와 동일 |
+
+- "전부 500이 나온다"가 실측 결과라면 그대로 단언하되, **회복력 부재를 결함으로 보고**한다.
+- 이 케이스들도 (2)의 DB 미변경 단언과 (8-B)의 이벤트 미발행 단언을 포함한다.
+
+**(12) 셋업 실패를 삼키지 않는다 — `@BeforeAll` 무음 폴백 금지**
+
+실측: 로그인이 실패하면 `adminToken = "dummy-token"`으로 진행해, **셋업 실패가 403 폭탄**으로
+위장됐다. 원인이 SUT가 아니라 셋업인데 전 테스트가 "인증 실패"로 붉게 물든다.
+
+```java
+// ❌ 금지
+if (resp.statusCode() == 200) { adminToken = resp.jsonPath().getString("token"); }
+else { adminToken = "dummy-token"; }
+
+// ✅ 필수: 셋업이 실패하면 그 자리에서 즉시 실패시킨다
+assertEquals(200, resp.statusCode(),
+        "셋업 로그인 실패 — 이후 테스트는 의미가 없다: " + resp.asString());
+adminToken = resp.jsonPath().getString("token");
+assertNotNull(adminToken, "로그인 응답에 token이 없다");
+```
+
+- `catch (Exception ignored) {}` 로 셋업 예외를 삼키지 않는다.
+- 더미/플레이스홀더 리터럴(`"dummy-*"`, `"fake-*"`, `"changeme"`)을 셋업에서 대입하지 않는다.
+
+> `check-test-code`가 정적으로 강제한다(B8): `@BeforeAll`/`@BeforeEach`에서 더미 리터럴을
+> 대입하거나, HTTP 호출 실패를 catch/else 대입으로 흡수하면서 실패시키는 코드가 없으면 **위반**이다.
 
 ```java
 /**
@@ -932,10 +1095,17 @@ class PascalCaseBlackBoxTest {
     }
 
 
-    // 메서드별 고유 ID 생성 (결정적 — 메서드명 기반)
+    /**
+     * 실행 단위 난수 접두어 — 같은 스위트를 동시에 2회 실행해도 서로의 데이터를 지우지 않는다.
+     * CI에서 재현이 필요하면 -Dtest.run.id=<값> 으로 고정할 수 있다.
+     */
+    private static final String RUN_ID = System.getProperty("test.run.id",
+            Long.toHexString(java.util.UUID.randomUUID().getMostSignificantBits() & 0xFFFFFFL));
+
+    // 메서드별 고유 ID 생성 (실행 단위 난수 + 메서드명 해시)
     private String testId(TestInfo info) {
-        return String.format("T%09d",
-            Math.abs(info.getTestMethod().get().getName().hashCode()) % 1_000_000_000);
+        return String.format("T%s%06d", RUN_ID,
+            Math.abs(info.getTestMethod().get().getName().hashCode()) % 1_000_000);
     }
 
     @Test
@@ -1078,10 +1248,19 @@ ID 범위를 API별로 분리하여 동시 실행 시 충돌을 방지한다.
 2. 각 `@Test` 메서드가 자신의 데이터를 직접 setup하고 직접 teardown한다
 3. 모든 테스트 데이터의 PK/식별자는 메서드별로 고유해야 한다
 
-**고유 ID 생성 규칙**:
-- 테스트 메서드명으로부터 결정적(deterministic) ID를 생성한다 (재실행 시 동일값 보장)
-- 접두사 `T`를 붙여 실 데이터와 구별한다
-- 예: `testId(info)` → `"T000384721"` (메서드명 해시 기반 9자리)
+**고유 ID 생성 규칙 (실행 단위 난수 접두어 필수)**:
+- `testId`는 **실행 단위 난수 접두어(`RUN_ID`) + 메서드명 해시**로 만든다.
+- 접두사 `T`를 붙여 실 데이터와 구별한다.
+- 예: `testId(info)` → `"T3f9a21000384"` (RUN_ID 6자리 hex + 메서드명 해시 6자리)
+- **메서드명 해시만 쓰지 않는다**: ID가 실행 간 불변이면, 테스트가 시작할 때 하는 방어적
+  선제 DELETE가 **동시에 돌고 있는 다른 실행의 데이터를 지운다**(diary/community/order-service
+  3개 프로젝트 공통 결함). 같은 스위트를 CI와 로컬에서 동시에 돌리는 순간 서로를 깨뜨린다.
+- 재현이 필요하면 `-Dtest.run.id=<값>`으로 고정한다 — 기본값은 매 실행 난수다.
+- **길이 주의**: `RUN_ID`가 붙어 총 길이가 늘어나므로, 이 값이 들어가는 컬럼의
+  `varchar(N)` 제한을 치환 후 최대 길이로 다시 확인한다.
+
+> `check-test-code`가 이를 경고로 알린다(B7): `testId`가 `hashCode`만 쓰고 실행 단위
+> 난수 요소가 없으면 경고를 낸다.
 
 **API 요청 파라미터의 고유성 (CRITICAL)**:
 - DB PK뿐 아니라, 서버가 **unique 검증하는 요청 파라미터**(PHONE, email, loginId 등)도 `testId` 기반으로 고유하게 생성한다.
@@ -1095,10 +1274,17 @@ ID 범위를 API별로 분리하여 동시 실행 시 충돌을 방지한다.
 @Execution(ExecutionMode.CONCURRENT)
 class XxxBlackBoxTest {
 
-    // 메서드별 고유 ID 생성 (결정적 — 메서드명 기반)
+    /**
+     * 실행 단위 난수 접두어 — 같은 스위트를 동시에 2회 실행해도 서로의 데이터를 지우지 않는다.
+     * CI에서 재현이 필요하면 -Dtest.run.id=<값> 으로 고정할 수 있다.
+     */
+    private static final String RUN_ID = System.getProperty("test.run.id",
+            Long.toHexString(java.util.UUID.randomUUID().getMostSignificantBits() & 0xFFFFFFL));
+
+    // 메서드별 고유 ID 생성 (실행 단위 난수 + 메서드명 해시)
     private String testId(TestInfo info) {
-        return String.format("T%09d",
-            Math.abs(info.getTestMethod().get().getName().hashCode()) % 1_000_000_000);
+        return String.format("T%s%06d", RUN_ID,
+            Math.abs(info.getTestMethod().get().getName().hashCode()) % 1_000_000);
     }
 
     @Test
@@ -1156,6 +1342,9 @@ Happy Path 단언은 그 값과 1:1로 대응시킨다.
 - `@BeforeAll`에서 테스트 데이터 INSERT 금지 (WireMock/DB 연결 초기화만 허용)
 - 여러 테스트 메서드가 동일한 PK 값을 사용하는 것 금지
 - `@AfterAll`에서 `DELETE WHERE id IN (...)` 같은 일괄 삭제 금지 (각 메서드가 자기 데이터만 정리)
+- **`@BeforeAll`에서 셋업 실패를 삼키고 더미값으로 진행하는 것 금지** (유의미성 규칙 (12)).
+  로그인/토큰 획득/스키마 확인이 실패하면 그 자리에서 `fail(...)` 또는 예외 전파로 중단한다.
+- **메서드명 해시만으로 만든 실행 간 불변 `testId` 금지** — 위 `RUN_ID` 접두어를 섞는다.
 
 ### Step 5: Test Code Validation (정적 검증)
 
@@ -1177,6 +1366,16 @@ Happy Path 단언은 그 값과 1:1로 대응시킨다.
   * teardown SQL 스코프: WHERE 없는 DELETE/UPDATE, TRUNCATE, `${PLACEHOLDER}`로 한정되지 않은
     OR 조건 (유의미성 규칙 (6))
   * setup SQL 내용: INSERT 0건 (유의미성 규칙 (5))
+  * **B1** 음성 이벤트 단언에 생존성 센티널 부재 (유의미성 규칙 (8-B))
+  * **B2** 실패 경로의 count=0 단언 키가 요청에 없음 (유의미성 규칙 (2))
+  * **B4** 같은 엔드포인트·같은 상태코드 케이스 2건 이상인데 본문 구분 단언 없음 (규칙 (9))
+  * **B8** `@BeforeAll` 더미 폴백 / 셋업 실패 흡수 (규칙 (12))
+  * **B7**(경고) 실행 간 불변 `testId`
+
+* **오탐 방지 계약**: 위 B1/B2/B4/B7/B8 검사는 **문자열 리터럴과 주석을 마스킹한 사본** 위에서
+  수행된다. Javadoc이나 주석에서 금지 패턴을 *설명*하는 것은 위반이 아니다.
+  판단 근거가 메서드 밖에 있으면(요청 본문이 파라미터로 넘어오는 등) 검사를 건너뛴다 —
+  미탐(놓침)은 리뷰에서 보이지만 오탐은 정상 코드를 막기 때문이다.
 
 * **Action**:
   * 검증 통과 (exit 0) → Step 5-B로 진행
@@ -1282,9 +1481,20 @@ Before delivering test code, verify ALL items:
 * [ ] 모든 단언이 "구조적으로 항상 참"이 아님 (PK 조회 후 `assertFalse(rs.next())`,
       요청에 없는 키로 count=0, `size() >= 0` 류 없음)
 * [ ] 모든 실패 경로(Invalid Input/Error Path) 케이스에 **DB 미변경 단언**이 있음
-      (요청이 쓰려던 키로 count=0 또는 기존 행 값 불변)
+* [ ] **[B2]** 그 "행 미생성" 단언의 키가 **요청에 실제로 담긴 값**임
+      (요청에 식별자가 없으면 총행수 델타/시각 기준으로 검증했거나 "상태코드 전용 테스트"로 라벨함)
+* [ ] **[B1]** 음성 단언(이벤트 미발행/부수효과 부재)마다 **생존성 센티널**이 짝지어져 있음
+      — 브로커 주소를 틀리게 바꾸면 그 케이스가 실패하는가로 자체 점검
+* [ ] **[B4]** 같은 엔드포인트에서 같은 상태코드를 기대하는 케이스가 2건 이상이면
+      응답 본문의 **분기별로 값이 달라지는** 구분 필드까지 단언함
+* [ ] **[B5]** `inspect-auth`가 인증을 식별했으면 무토큰/형식오류/**위조 서명**/만료/권한부족
+      케이스가 존재함 (`validateToken`을 `return true`로 바꾸면 실패하는가)
+* [ ] **[B6]** WireMock 대상 외부 연동마다 5xx/타임아웃/빈 body/계약위반 값 케이스가 존재함
+* [ ] **[B7]** `testId`가 실행 단위 난수 접두어(`RUN_ID`)를 포함함 (실행 간 불변 아님)
+* [ ] **[B8]** `@BeforeAll`/`@BeforeEach`가 셋업 실패를 삼키지 않음 (더미 토큰 폴백 0건)
 * [ ] Invalid Input 케이스마다 위반이 **정확히 1건**만 주입됨 (단축평가로 가려지지 않음)
-* [ ] 분기별 픽스처가 판별력 있음 — 다른 분기 조건으로는 같은 결과가 나오지 않는 값 사용
+* [ ] **[B3]** 분기별 픽스처가 판별력 있음 — 인접 분기 조건으로 치환해도 같은 결과가 나오는
+      값을 쓰지 않았음(치환 테스트 통과)
 * [ ] 경계값 케이스 포함 (`available == amount`, `amount - 1`, `amount + 1` 등)
 * [ ] `setup.sql`에 실제 시드 INSERT가 있음 (teardown과 동일한 DELETE만 있지 않음)
 * [ ] `teardown.sql`이 이 테스트의 `${PLACEHOLDER}` 키로만 한정됨
@@ -1298,6 +1508,9 @@ Before delivering test code, verify ALL items:
 * [ ] 같은 Controller의 다른 API 테스트와 ID 범위가 겹치지 않음
 * [ ] 각 테스트 메서드가 `TestInfo`를 받아 `testId(info)`로 고유 ID를 생성하여 사용
 * [ ] `@BeforeAll`에서 테스트 데이터 INSERT 없음 (인프라 초기화만 허용)
+* [ ] 커버리지 보고 시 **metric type을 명시**했고(INSTRUCTION/BRANCH/LINE/METHOD),
+      클래스 BRANCH를 병기했으며, 미커버를 3분류(범위 밖/도달 불가/도달 가능-미작성)로
+      분류했음 — `assess-coverage --uncovered --classification` 참조
 * [ ] SQL 파일이 `${PLACEHOLDER}` 템플릿을 사용하여 메서드별 고유 데이터 생성
 * [ ] 각 `@Test` 메서드가 try-finally로 자기 데이터를 정리
 * [ ] DB 검증은 직접 JDBC로 수행

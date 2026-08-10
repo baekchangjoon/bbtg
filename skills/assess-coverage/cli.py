@@ -117,6 +117,9 @@ def parse_class_coverage(
             # 클래스 전체(필터 미적용) 수치 — 항상 계산한다
             cls_missed, cls_covered = _counter(cls, "INSTRUCTION")
             cls_br_missed, cls_br_covered = _counter(cls, "BRANCH")
+            # C2: metric type을 혼동하지 않도록 LINE/METHOD 카운터도 함께 보존한다
+            cls_line_missed, cls_line_covered = _counter(cls, "LINE")
+            cls_mth_missed, cls_mth_covered = _counter(cls, "METHOD")
 
             # 이 클래스에 대한 메서드 필터가 있는지 확인
             cls_methods = None
@@ -136,6 +139,10 @@ def parse_class_coverage(
                 "class_branch_missed": cls_br_missed,
                 "class_branch_covered": cls_br_covered,
                 "class_branch_total": cls_br_missed + cls_br_covered,
+                "class_line_covered": cls_line_covered,
+                "class_line_total": cls_line_missed + cls_line_covered,
+                "class_method_covered": cls_mth_covered,
+                "class_method_total": cls_mth_missed + cls_mth_covered,
             }
 
             if cls_methods:
@@ -204,6 +211,26 @@ def _parse_all_methods(cls_element) -> list[dict]:
 
 def _pct(covered: int, total: int) -> float:
     return covered / total * 100 if total > 0 else 0.0
+
+
+def _ratio(covered: int, total: int) -> str:
+    """`19/38 (50.0%)` 형태. 카운터가 아예 없으면 '해당 없음'으로 구분한다."""
+    if total <= 0:
+        return "해당 없음(카운터 없음)"
+    return f"{covered}/{total} ({_pct(covered, total):.1f}%)"
+
+
+def _metric_summary(entry: dict) -> str:
+    """C2/C3 — 클래스 전체 수치를 metric type과 함께 한 줄로 만든다.
+
+    JaCoCo의 INSTRUCTION / BRANCH / LINE / METHOD는 서로 다른 지표다.
+    "메서드 81.9%"처럼 어떤 카운터인지 밝히지 않은 보고가 실제로 오보를 냈다
+    (INSTRUCTION 81.9% vs METHOD 42.9%). 항상 라벨을 붙여 병기한다.
+    """
+    return (f"INSTRUCTION {_ratio(entry['class_covered'], entry['class_total'])}"
+            f" | BRANCH {_ratio(entry['class_branch_covered'], entry['class_branch_total'])}"
+            f" | LINE {_ratio(entry.get('class_line_covered', 0), entry.get('class_line_total', 0))}"
+            f" | METHOD {_ratio(entry.get('class_method_covered', 0), entry.get('class_method_total', 0))}")
 
 
 def is_tautological(entry: dict) -> bool:
@@ -317,16 +344,22 @@ def print_coverage_report(results: list[dict], threshold: float):
         print(f"  {r['class']:<32} {instr:>13} {pct:>5.1f}%  {branch:>11} {br_txt}  {status}")
         if r.get("method_filter"):
             print(f"      ↳ 대상 메서드: {', '.join(r['filtered_methods'])}")
-            cls_pct = _pct(r["class_covered"], r["class_total"])
-            cls_br_pct = _pct(r["class_branch_covered"], r["class_branch_total"])
-            cls_br = (f"{r['class_branch_covered']}/{r['class_branch_total']} "
-                      f"({cls_br_pct:.1f}%)" if r["class_branch_total"] else "분기 없음")
-            print(f"      ↳ 클래스 전체(참고): INSTRUCTION "
-                  f"{r['class_covered']}/{r['class_total']} ({cls_pct:.1f}%), BRANCH {cls_br}")
+
+    # C2/C3: 보고서에 그대로 옮겨 적을 1줄 요약 — metric type을 명시하고
+    #        클래스 BRANCH를 **항상** 병기한다 (필터 적용 여부와 무관).
+    print("\n  📋 보고용 요약 (metric type 명시 — 이 문장을 그대로 옮겨 적을 것)")
+    print("  " + "─" * 66)
+    for r in results:
+        print(f"   • {r['class']} 클래스 전체: {_metric_summary(r)}")
+        if r.get("method_filter"):
+            print(f"     └ 메서드 필터({', '.join(r['filtered_methods'])}) 기준: "
+                  f"INSTRUCTION {r['covered']}/{r['total']} "
+                  f"({_pct(r['covered'], r['total']):.1f}%), "
+                  f"BRANCH {_ratio(r['branch_covered'], r['branch_total'])}")
 
     has_methods = any(r["methods"] for r in results)
     if has_methods:
-        print(f"\n  Method Coverage (missed > 0)")
+        print(f"\n  Method Coverage (missed > 0) — 아래 %는 모두 INSTRUCTION 기준")
         print("  " + "─" * 66)
         for r in results:
             if r["methods"]:
@@ -336,8 +369,12 @@ def print_coverage_report(results: list[dict], threshold: float):
                     br = (f"  BRANCH {m['branch_covered']}/{m['branch_total']} "
                           f"({_pct(m['branch_covered'], m['branch_total']):.1f}%)"
                           if m["branch_total"] else "  BRANCH 분기 없음")
-                    print(f"    {m['name']:<30} {m['covered']:>4}/{m['total']:<5} "
+                    print(f"    {m['name']:<30} INSTRUCTION {m['covered']:>4}/{m['total']:<5} "
                           f"{pct:>5.1f}%  (missed={m['missed']}){br}")
+        print("\n  ⚠️  메서드별 %는 **INSTRUCTION** 값입니다. JaCoCo의 METHOD 카운터"
+              "(메서드 실행 여부)와는")
+        print("      전혀 다른 지표이므로, 보고서에 '메서드 커버리지 NN%'라고만 쓰지 마세요 —")
+        print("      위 '보고용 요약'의 METHOD 값을 함께 적으세요.")
 
     # 분기 0개 + 100% 커버 항목의 tautology 경고 (판정·종료 코드에는 영향 없음)
     print_tautology_warnings(results)
@@ -389,6 +426,114 @@ def print_tautology_warnings(results: list[dict]):
     print("       --file <대상 Java 파일> --method <메서드명>")
 
 
+# ─────────────────────────────────────────────
+# C1: 미커버 3분류 (범위 밖 / 도달 불가 / 도달 가능하나 미작성)
+# ─────────────────────────────────────────────
+
+UNCOVERED_CATEGORIES = ("OUT_OF_SCOPE", "UNREACHABLE", "MISSING_TEST")
+
+_CATEGORY_CRITERIA = """\
+  분류 기준 (셋 중 정확히 하나를 고르고 근거를 적는다 — '미분류' 금지)
+  ──────────────────────────────────────────────────────────────────
+  [OUT_OF_SCOPE]  범위 밖
+      이 엔드포인트의 호출 경로에 아예 없는 코드(다른 핸들러/다른 엔드포인트 전용).
+      근거 = 그 코드를 실행시키는 엔드포인트 이름. dependency-map 산출물로 확인 가능.
+  [UNREACHABLE]   도달 불가
+      호출 경로에는 있으나 HTTP 표면의 **어떤 입력으로도** 실행시킬 수 없다.
+      근거 = 왜 불가한지(방어적 분기, 상위 계층이 이미 차단, 도달에 내부 상태 조작 필요 등).
+      ⚠️ 이것은 기본값이 아니다. "만들기 어렵다"는 도달 불가가 아니라 MISSING_TEST다.
+         실제로 도달 가능한 catch 블록을 '블랙박스로 도달 불가'로 잘못 분류해 보강을
+         생략한 결과, 7 instruction만 채우면 FAIL(68.8%)이 PASS(71.8%)로 뒤집히는
+         사례가 있었다. 판정 전에 "이 분기를 타는 요청 입력이 정말 없는가"를 한 번 더 물어라.
+  [MISSING_TEST]  도달 가능하나 미작성
+      요청 입력으로 실행시킬 수 있는데 케이스를 아직 안 썼다.
+      근거 = 어떤 요청(본문/헤더/시드 데이터)으로 도달시킬 수 있는지."""
+
+
+def print_uncovered_classification_slot(results: list[dict]):
+    """미커버 지점을 3분류로 강제하는 리포트 슬롯을 출력한다.
+
+    자동 분류는 소스 의미론을 알아야 하므로 하지 않는다. 대신 (a) 분류 기준을 못 박고,
+    (b) 채워야 할 표를 만들어 주고, (c) `--classification` 으로 채운 결과를 기계 검증한다.
+    """
+    targets = [r for r in results if r["missed"] > 0]
+    if not targets:
+        return
+    print("\n  🧭 미커버 분류 슬롯 (C1 — 보강 생략 전에 반드시 채울 것)")
+    print("  " + "─" * 66)
+    print(_CATEGORY_CRITERIA)
+    print()
+    print("  아래 표를 채워 파일로 저장하고 `--classification <파일>` 로 재실행하면")
+    print("  누락·미분류를 기계가 검증한다. 형식: `Class#method = CATEGORY : 근거`")
+    print()
+    for r in targets:
+        uncovered_methods = [m["name"] for m in r["methods"]] or ["(클래스 전체)"]
+        for name in uncovered_methods:
+            print(f"  {r['class']}#{name} = <OUT_OF_SCOPE|UNREACHABLE|MISSING_TEST> : <근거>")
+
+
+def parse_classification(path: Path) -> tuple:
+    """분류 파일을 파싱한다. 반환: (entries, format_errors)
+
+    entries: list[dict(class, method, category, rationale)]
+    """
+    entries = []
+    errors = []
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("//"):
+            continue
+        if "=" not in line:
+            errors.append(f"{path.name}:{lineno} 형식 오류 — `Class#method = CATEGORY : 근거` 가 아님: {line}")
+            continue
+        target, rest = line.split("=", 1)
+        if ":" in rest:
+            category, rationale = rest.split(":", 1)
+        else:
+            category, rationale = rest, ""
+        category = category.strip().upper()
+        rationale = rationale.strip()
+        cls_name, _, method_name = target.strip().partition("#")
+        if category not in UNCOVERED_CATEGORIES:
+            errors.append(
+                f"{path.name}:{lineno} 알 수 없는 분류 `{category}` — "
+                f"{'/'.join(UNCOVERED_CATEGORIES)} 중 하나여야 한다")
+            continue
+        if len(rationale) < 8:
+            errors.append(
+                f"{path.name}:{lineno} `{target.strip()}` ({category}) 의 근거가 비었거나 "
+                f"너무 짧다 — 왜 그 분류인지 한 문장으로 적어라")
+            continue
+        entries.append({"class": cls_name.strip(), "method": method_name.strip(),
+                        "category": category, "rationale": rationale})
+    return entries, errors
+
+
+def validate_classification(results: list[dict], entries: list, errors: list) -> list:
+    """미커버가 있는 모든 클래스가 분류되었는지 검증한다. 문제 목록을 반환."""
+    problems = list(errors)
+    classified = {}
+    for e in entries:
+        classified.setdefault(e["class"], []).append(e)
+
+    for r in results:
+        if r["missed"] <= 0:
+            continue
+        matched = [e for cls, items in classified.items() if cls in r["class"]
+                   or r["class"] in cls for e in items]
+        if not matched:
+            problems.append(
+                f"{r['class']}: 미커버 {r['missed']} instruction 이 있는데 분류가 없다 — "
+                f"{'/'.join(UNCOVERED_CATEGORIES)} 중 하나로 분류하고 근거를 적어라")
+            continue
+        if all(e["category"] == "UNREACHABLE" for e in matched):
+            problems.append(
+                f"{r['class']}: 미커버 전체를 UNREACHABLE 로 분류했다 — 도달 불가는 기본값이 "
+                f"아니다. 각 항목이 정말 어떤 HTTP 입력으로도 실행되지 않는지 재확인하라 "
+                f"(도달 가능한 지점을 도달 불가로 오분류하면 보강 없이 FAIL이 굳는다)")
+    return problems
+
+
 def print_uncovered_lines(results: list[dict], report_dir: Path, max_lines: int = 100):
     """미커버 라인 상세 출력"""
     for r in results:
@@ -435,6 +580,11 @@ def main():
                         help="리포트 디렉토리 (미지정 시 빌드 시스템에 따라 자동 감지)")
     parser.add_argument("--max-lines", type=int, default=100,
                         help="미커버 라인 최대 출력 수 (기본: 100)")
+    parser.add_argument("--classification", default=None,
+                        help="미커버 3분류 파일(C1). 각 줄 `Class#method = "
+                             "OUT_OF_SCOPE|UNREACHABLE|MISSING_TEST : 근거`. "
+                             "지정하면 미커버가 있는 클래스가 빠짐없이 분류되었는지 검증하고, "
+                             "미분류/근거 누락이 있으면 exit 1")
 
     args = parser.parse_args()
 
@@ -488,9 +638,33 @@ def main():
     # 3. 미커버 라인 분석 (요청 시)
     if args.uncovered:
         print_uncovered_lines(results, report_dir, args.max_lines)
+        print_uncovered_classification_slot(results)
+
+    # 4. 미커버 3분류 검증 (C1) — 파일이 주어졌을 때만
+    classification_ok = True
+    if args.classification:
+        cpath = Path(args.classification)
+        if not cpath.exists():
+            print(f"\n❌ 분류 파일 없음: {cpath}")
+            classification_ok = False
+        else:
+            entries, errors = parse_classification(cpath)
+            problems = validate_classification(results, entries, errors)
+            print("\n  🧭 미커버 분류 검증 (C1)")
+            print("  " + "─" * 66)
+            if problems:
+                for p in problems:
+                    print(f"   ❌ {p}")
+                classification_ok = False
+            else:
+                counts = {}
+                for e in entries:
+                    counts[e["category"]] = counts.get(e["category"], 0) + 1
+                summary = ", ".join(f"{k} {v}건" for k, v in sorted(counts.items()))
+                print(f"   ✅ 미커버 지점이 모두 분류되었습니다 ({summary or '분류 대상 없음'})")
 
     # exit code: 0=all pass, 1=some fail
-    sys.exit(0 if all_pass else 1)
+    sys.exit(0 if (all_pass and classification_ok) else 1)
 
 
 if __name__ == "__main__":

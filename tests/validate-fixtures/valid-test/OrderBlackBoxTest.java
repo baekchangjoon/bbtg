@@ -35,10 +35,14 @@ class OrderBlackBoxTest {
         if (dbConnection != null) dbConnection.close();
     }
 
-    // 메서드별 고유 ID 생성 (결정적 — 메서드명 기반)
+    // 실행 단위 난수 접두어 — 같은 스위트를 동시에 2회 실행해도 서로의 데이터를 지우지 않는다
+    private static final String RUN_ID = System.getProperty("test.run.id",
+        Long.toHexString(java.util.UUID.randomUUID().getMostSignificantBits() & 0xFFFFFFL));
+
+    // 메서드별 고유 ID 생성 (실행 단위 난수 + 메서드명 해시)
     private String testId(TestInfo info) {
-        return String.format("T%09d",
-            Math.abs(info.getTestMethod().get().getName().hashCode()) % 1_000_000_000);
+        return String.format("T%s%06d", RUN_ID,
+            Math.abs(info.getTestMethod().get().getName().hashCode()) % 1_000_000);
     }
 
     @Test

@@ -7,11 +7,15 @@ check-test-code: 생성된 테스트 코드(.java)와 관련 리소스 파일을
   3. WireMock JSON 매핑 파일 유효성 (JSON 파싱 + request/response 키)
   4. SQL 파일 존재 여부
 
+  5. 생성 테스트 품질 검증 (R2 감사 결함 B1/B2/B4/B7/B8)
+
 girihan 원본과의 차이:
   - LLM 마크다운 응답 파싱 제거 → .java 파일 직접 검증
   - extends TestBase 체크 제거 (우리 패턴은 TestBase 미사용)
   - 내부 패키지 import 검사 추가
 """
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -90,7 +94,14 @@ def validate_java_file(java_path, internal_pattern=None):
     # 3. 항상 참인 단언 검사 (S13)
     violations.extend(_find_always_true_assertions(java_code))
 
-    return len(violations) == 0, violations, _find_assertion_warnings(java_code)
+    warnings = _find_assertion_warnings(java_code)
+
+    # 4. 생성 테스트 품질 검증 (R2 B1/B2/B4/B7/B8)
+    quality_violations, quality_warnings = analyze_test_quality(java_code)
+    violations.extend(quality_violations)
+    warnings.extend(quality_warnings)
+
+    return len(violations) == 0, violations, warnings
 
 
 # ---------------------------------------------------------------------------
@@ -146,6 +157,605 @@ def _find_assertion_warnings(java_code: str) -> list:
                 f"보장하므로 이 단언은 공허합니다(항상 참). non-unique 키에 대한 중복 검증이면 "
                 f"유효하니 그대로 두세요 — 술어 컬럼을 확인하세요")
     return warnings
+
+
+# ---------------------------------------------------------------------------
+# 생성 테스트 품질 정적 검증 (R2 감사 결함 B1/B2/B4/B7/B8)
+#
+# 설계 원칙 — 오탐을 만들지 않는다:
+#   1) 모든 구조 스캔은 **문자열 리터럴/주석을 공백으로 마스킹한 사본** 위에서 한다.
+#      (Javadoc 안의 `@SpringBootTest` 언급을 위반으로 잡았던 D3 류의 오탐 방지)
+#   2) 정적으로 단정할 수 없는 항목은 violation이 아니라 warning으로 낸다.
+#   3) 판단 근거가 메서드 밖에 있으면(파라미터로 넘어온 값 등) 검사를 **건너뛴다**.
+# ---------------------------------------------------------------------------
+
+_JAVA_BLOCK_KEYWORDS = {
+    "if", "for", "while", "switch", "catch", "try", "do", "else", "return",
+    "new", "case", "synchronized", "assert", "throw", "yield",
+}
+
+# 단일 인자를 받는 JUnit/Hamcrest 단언 — "No/Not"이 이름에 들어가지만 부수효과 부재 단언이 아니다
+_JUNIT_NEGATIVE_ASSERTIONS = {
+    "assertNotNull", "assertNotSame", "assertNotEquals", "assertDoesNotThrow",
+    "assertNull", "assertNotEmpty",
+}
+
+
+def _mask_java(code: str) -> str:
+    """문자열/문자 리터럴과 주석의 **내용**을 공백으로 치환한 사본을 만든다.
+
+    길이와 오프셋이 원본과 1:1로 보존되므로, 마스킹된 사본에서 찾은 위치를
+    원본에 그대로 적용할 수 있다. 구분자(`"`, `/*`)는 남겨 구조 파싱을 돕는다.
+    """
+    out = []
+    i = 0
+    n = len(code)
+    while i < n:
+        ch = code[i]
+        nxt = code[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            out.append("  ")
+            i += 2
+            while i < n and code[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if ch == "/" and nxt == "*":
+            out.append("  ")
+            i += 2
+            while i < n and not (code[i] == "*" and i + 1 < n and code[i + 1] == "/"):
+                out.append("\n" if code[i] == "\n" else " ")
+                i += 1
+            out.append("  ")
+            i += 2
+            continue
+        if ch == '"' and code[i:i + 3] == '"""':
+            out.append('"""')
+            i += 3
+            while i < n and code[i:i + 3] != '"""':
+                out.append("\n" if code[i] == "\n" else " ")
+                i += 1
+            out.append('"""')
+            i += 3
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(quote)
+            i += 1
+            while i < n and code[i] != quote:
+                if code[i] == "\\" and i + 1 < n:
+                    out.append("  ")
+                    i += 2
+                    continue
+                out.append("\n" if code[i] == "\n" else " ")
+                i += 1
+            out.append(quote)
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _match_brace(masked: str, open_idx: int) -> int:
+    """`{`(또는 `(`)의 짝이 되는 닫는 위치를 반환한다. 못 찾으면 len(masked)."""
+    pairs = {"{": "}", "(": ")", "[": "]"}
+    opener = masked[open_idx]
+    closer = pairs[opener]
+    depth = 0
+    for i in range(open_idx, len(masked)):
+        if masked[i] == opener:
+            depth += 1
+        elif masked[i] == closer:
+            depth -= 1
+            if depth == 0:
+                return i
+    return len(masked)
+
+
+def _paren_content(masked: str, open_idx: int) -> str:
+    end = _match_brace(masked, open_idx)
+    return masked[open_idx + 1:end]
+
+
+class _JavaMethod:
+    """정적 분석용 최소 메서드 표현 (마스킹된 본문 + 원본 본문)."""
+
+    def __init__(self, name, params, annotations, body, body_masked):
+        self.name = name
+        self.params = params            # set[str] — 파라미터 이름
+        self.annotations = annotations  # set[str]
+        self.body = body                # 원본 텍스트 (SQL 리터럴 검사용)
+        self.body_masked = body_masked  # 리터럴/주석 마스킹된 텍스트 (구조 검사용)
+
+
+_METHOD_HEAD = re.compile(r'\b([A-Za-z_]\w*)\s*\(([^()]*)\)\s*(?:throws\s+[\w.,\s]+?)?\{')
+
+
+def _param_names(params_src: str) -> set:
+    names = set()
+    for part in params_src.split(","):
+        tokens = re.findall(r'[A-Za-z_]\w*', part)
+        if tokens:
+            names.add(tokens[-1])
+    return names
+
+
+def _parse_methods(java_code: str) -> list:
+    """메서드 선언을 추출한다. 중첩 클래스의 메서드도 포함한다."""
+    masked = _mask_java(java_code)
+    methods = []
+    for m in _METHOD_HEAD.finditer(masked):
+        name = m.group(1)
+        if name in _JAVA_BLOCK_KEYWORDS:
+            continue
+        prefix = masked[:m.start()].rstrip()
+        if prefix.endswith(".") or prefix.endswith("new"):
+            continue
+        brace = masked.index("{", m.end() - 1)
+        end = _match_brace(masked, brace)
+        # 애노테이션: 직전 `;`/`{`/`}` 이후 ~ 메서드 헤드 시작까지
+        cut = max(prefix.rfind(";"), prefix.rfind("{"), prefix.rfind("}"))
+        window = masked[cut + 1:m.start()]
+        annotations = set(re.findall(r'@(\w+)', window))
+        methods.append(_JavaMethod(
+            name=name,
+            params=_param_names(m.group(2)),
+            annotations=annotations,
+            body=java_code[brace + 1:end],
+            body_masked=masked[brace + 1:end],
+        ))
+    return methods
+
+
+# ── 요청(request) 영역 추출 ────────────────────────────────────────────────
+#
+# "이 메서드가 서버에 실제로 보낸 것"에 등장하는 식별자 집합을 구한다.
+# 요청이 헬퍼를 통해 나가는 경우(petclinic `postJsonExpectingError(body, …)`)를
+# 놓치지 않도록, 같은 파일의 요청 수행 헬퍼는 **호출 인자 + 헬퍼 본문**을 함께 본다.
+
+_REQUEST_MARKERS = ("given(", ".when(", ".post(", ".put(", ".patch(",
+                    ".delete(", ".get(", ".body(")
+
+
+_CHAIN_MARKERS = (".when(", ".post(", ".put(", ".patch(", ".delete(")
+
+
+def _statements(body_masked: str) -> list:
+    """괄호/중괄호 depth 0의 `;` 기준으로 문장을 자른다."""
+    stmts = []
+    depth = 0
+    start = 0
+    for i, ch in enumerate(body_masked):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == ";" and depth == 0:
+            stmts.append(body_masked[start:i])
+            start = i + 1
+    if start < len(body_masked):
+        stmts.append(body_masked[start:])
+    return stmts
+
+
+def _request_chains(body_masked: str) -> list:
+    """요청을 보내는 문장의 **요청 쪽**(`.then(` 이전) 텍스트.
+
+    체인 시작점 이름에 의존하지 않는다. 지원 클래스를 상속해 쓰는 정상 패턴
+    (`authenticated().contentType(...).body(...)`, 시작 헬퍼가 **다른 파일**에 있음)에서
+    요청 본문을 통째로 놓치는 오탐을 막기 위해, 문장 단위로 판별한다.
+    """
+    parts = []
+    for stmt in _statements(body_masked):
+        if not any(mark in stmt for mark in _CHAIN_MARKERS):
+            continue
+        cut = stmt.find(".then(")
+        parts.append(stmt if cut < 0 else stmt[:cut])
+    return parts
+
+
+def _is_request_helper(method: _JavaMethod) -> bool:
+    return any(mark in method.body_masked for mark in _REQUEST_MARKERS)
+
+
+def _request_region(method: _JavaMethod, by_name: dict, depth: int = 2) -> str:
+    parts = list(_request_chains(method.body_masked))
+    if depth > 0:
+        for m in re.finditer(r'\b([A-Za-z_]\w*)\s*\(', method.body_masked):
+            callee = by_name.get(m.group(1))
+            if callee is None or callee.name == method.name:
+                continue
+            if not _is_request_helper(callee):
+                continue
+            parts.append(_paren_content(method.body_masked, m.end() - 1))
+            parts.append(_request_region(callee, by_name, depth - 1))
+    return " ".join(parts)
+
+
+_LOCAL_DECL = re.compile(
+    r'(?<![.\w])(?:final\s+)?[A-Za-z_][\w.]*(?:<[^<>;{}]*>)?(?:\s*\[\s*\])?\s+(\w+)\s*=')
+_ASSIGNMENT = re.compile(r'\b([A-Za-z_]\w*)\s*=(?!=)([^;]*);')
+
+
+def _declared_locals(method: _JavaMethod) -> set:
+    return set(_LOCAL_DECL.findall(method.body_masked)) - method.params
+
+
+def _expand_region(region: str, method: _JavaMethod, rounds: int = 2) -> set:
+    """요청 영역이 참조하는 지역변수의 초기화식을 펼쳐 식별자 집합을 만든다.
+
+    `String malformed = "{…" + f.lastName + "\"";` 처럼 요청 본문이 지역변수를 거쳐
+    조립되는 정상 패턴을 오탐하지 않기 위해 필요하다.
+    """
+    assignments = {}
+    for m in _ASSIGNMENT.finditer(method.body_masked):
+        assignments.setdefault(m.group(1), []).append(m.group(2))
+    ids = set(re.findall(r'[A-Za-z_]\w*', region))
+    for _ in range(rounds):
+        added = set()
+        for name in list(ids):
+            for rhs in assignments.get(name, []):
+                added |= set(re.findall(r'[A-Za-z_]\w*', rhs))
+        if added <= ids:
+            break
+        ids |= added
+    return ids
+
+
+# ── B2: 실패 경로의 "행 미생성" 단언이 요청에 담긴 값을 키로 쓰는가 ──────────
+
+_NO_SIDE_EFFECT_HELPER = re.compile(
+    r'\b((?:verify|assert|expect|check)[A-Za-z]*(?:No|Not|Zero)[A-Za-z]*)\s*'
+    r'\(\s*([A-Za-z_]\w*(?:\.\w+)*)\s*\)')
+_ZERO_COUNT_CALL = re.compile(
+    r'assertEquals\s*\(\s*0\s*,\s*[A-Za-z_]\w*\s*\(\s*([A-Za-z_]\w*(?:\.\w+)*)\s*\)')
+_NONZERO_COUNT_CALL = re.compile(
+    r'assertEquals\s*\(\s*[1-9]\d*\s*,\s*[A-Za-z_]\w*\s*\(\s*([A-Za-z_]\w*(?:\.\w+)*)\s*\)')
+_JDBC_BIND = re.compile(r'\.\s*set[A-Za-z]+\s*\(\s*1\s*,\s*([A-Za-z_]\w*(?:\.\w+)*)\s*\)')
+
+
+def _side_effect_keys(method: _JavaMethod) -> tuple:
+    """(zero_keys, nonzero_keys) — 부수효과 부재 단언이 사용한 키 표현식."""
+    body = method.body_masked
+    zero, nonzero = set(), set()
+
+    for m in _NO_SIDE_EFFECT_HELPER.finditer(body):
+        if m.group(1) in _JUNIT_NEGATIVE_ASSERTIONS:
+            continue
+        zero.add(m.group(2))
+    zero |= set(_ZERO_COUNT_CALL.findall(body))
+    nonzero |= set(_NONZERO_COUNT_CALL.findall(body))
+
+    # 인라인 JDBC: `SELECT COUNT(*) …` + `ps.setXxx(1, KEY)` + `assertEquals(0, …)`
+    for m in re.finditer(r'COUNT\s*\(', method.body):
+        window_src = method.body[m.start():m.start() + 900]
+        window_masked = body[m.start():m.start() + 900]
+        bind = _JDBC_BIND.search(window_masked)
+        if not bind:
+            continue
+        if re.search(r'assertEquals\s*\(\s*0\s*,', window_masked):
+            zero.add(bind.group(1))
+        elif re.search(r'assertEquals\s*\(\s*[1-9]\d*\s*,', window_masked):
+            nonzero.add(bind.group(1))
+        del window_src
+    return zero, nonzero
+
+
+def _key_in_region(key: str, region_ids: set) -> bool:
+    """키 표현식(`f.lastName`)의 **모든** 토큰이 요청 영역에 등장하는가.
+
+    베이스 식별자만 보면 `f.lastName`을 보낸 요청에서 `f.sentinelLastName`을 세는
+    (=다른 행을 세는) 경우를 놓친다.
+    """
+    return set(key.split(".")) <= region_ids
+
+
+_FAILURE_PATH_PREFIXES = ("invalidinput", "errorpath")
+
+
+def _is_failure_path(method: _JavaMethod, by_name: dict) -> bool:
+    """실패 경로 케이스인가 — 이름 규약 또는 4xx/5xx 상태코드 단언으로 판정.
+
+    성공 경로에서 count==0을 세는 것은 "갱신되었고 복제되지 않았다"처럼 시드된 행을
+    대상으로 하는 정당한 단언일 수 있으므로 B2 위반 대상에서 제외한다.
+    """
+    lowered = method.name.lower()
+    if lowered.startswith(_FAILURE_PATH_PREFIXES):
+        return True
+    for status in _STATUS_LITERAL.findall(_effective_body(method, by_name)):
+        if int(status) >= 400:
+            return True
+    return False
+
+
+def _check_side_effect_keys(methods: list, by_name: dict) -> tuple:
+    violations, warnings = [], []
+    for method in methods:
+        zero_keys, nonzero_keys = _side_effect_keys(method)
+        if not zero_keys and not nonzero_keys:
+            continue
+        region = _request_region(method, by_name)
+        if not region.strip():
+            continue  # 이 메서드에서 나가는 요청을 특정할 수 없음 → 판단 보류
+        region_ids = _expand_region(region, method)
+        locals_ = _declared_locals(method)
+        failure_path = _is_failure_path(method, by_name)
+
+        for key in sorted(zero_keys):
+            base = key.split(".")[0]
+            if base not in locals_:
+                continue  # 파라미터/상수/필드 → 요청과의 관계를 정적으로 알 수 없음
+            if _key_in_region(key, region_ids):
+                continue
+            if not failure_path:
+                warnings.append(
+                    f"[warn][B2] {method.name}(): count=0 단언의 키 `{key}`가 요청에 실려 "
+                    f"있지 않습니다. setup이 심은 행이 사라졌음을 보는 단언이면 정상입니다")
+                continue
+            violations.append(
+                f"[B2] {method.name}(): '행 미생성' 단언의 키 `{key}`가 이 메서드가 보낸 "
+                f"요청 어디에도 실려 있지 않습니다 — 그 키의 행은 애초에 만들어질 수 없으므로 "
+                f"이 단언은 구조적으로 항상 참입니다. 요청 본문/경로/쿼리에 실제로 담은 값을 "
+                f"키로 쓰거나, 요청에 식별자가 없으면 총행수 델타로 검증하고 그것도 불가능하면 "
+                f"'상태코드 전용 테스트'로 라벨하세요")
+        for key in sorted(nonzero_keys):
+            base = key.split(".")[0]
+            if base not in locals_ or _key_in_region(key, region_ids):
+                continue
+            warnings.append(
+                f"[warn][B2] {method.name}(): 부수효과 단언의 키 `{key}`가 이 메서드가 보낸 "
+                f"요청에 실려 있지 않습니다. 대조군 행 불변 검증이면 정상이지만, 실패 경로의 "
+                f"'행 미생성' 검증 의도였다면 요청에 담긴 값을 키로 바꾸세요")
+    return violations, warnings
+
+
+# ── B1: 음성(부재) 이벤트 단언에 관측 장치 생존 센티널이 있는가 ─────────────
+
+_NEGATIVE_EVENT_METHOD = re.compile(
+    r'^(?:assert|verify|expect|check)[A-Za-z]*?(?:No|Not)[A-Za-z]*?'
+    r'(?:Event|Message|Record|Publish|Kafka|Topic)[A-Za-z]*$')
+_EMPTY_ASSERTIONS = (
+    re.compile(r'assertTrue\s*\(\s*[A-Za-z_][\w.]*\s*\.\s*isEmpty\s*\(\s*\)'),
+    re.compile(r'assertEquals\s*\(\s*0\s*,\s*[A-Za-z_][\w.]*\s*\.\s*size\s*\(\s*\)'),
+)
+_SENTINEL_MARKERS = ("sentinel", "livenessprobe", "canarymessage")
+_PRODUCER_MARKERS = ("KafkaProducer", "ProducerRecord", "RabbitTemplate", "JmsTemplate")
+
+
+def _check_negative_event_sentinel(java_code: str, masked: str, methods: list) -> list:
+    negative = []
+    for method in methods:
+        if _NEGATIVE_EVENT_METHOD.match(method.name):
+            negative.append(method.name)
+            continue
+        if ".poll(" in method.body_masked and any(
+                p.search(method.body_masked) for p in _EMPTY_ASSERTIONS):
+            negative.append(method.name)
+    if not negative:
+        return []
+
+    lowered = masked.lower()
+    has_sentinel = any(marker in lowered for marker in _SENTINEL_MARKERS)
+    has_producer = any(marker in masked for marker in _PRODUCER_MARKERS)
+    if has_sentinel or has_producer:
+        return []
+    return [
+        f"[B1] 이벤트 미발행(음성) 단언 {sorted(set(negative))} 이 있는데 관측 장치 생존을 "
+        f"증명하는 센티널이 없습니다 — 브로커 주소가 틀리거나 컨슈머가 죽어도 '수신 0건'은 "
+        f"그대로 참이 되어 단언이 전부 GREEN이 됩니다. 관측 창 종료 직후 테스트가 직접 "
+        f"알려진 센티널 메시지를 같은 토픽에 발행하고 그 센티널을 수신했는지 단언하세요 "
+        f"(수신하지 못하면 '이벤트가 없다'가 아니라 '관측 장치가 죽었다'이므로 실패해야 합니다)"
+    ]
+
+
+# ── B4: 같은 상태코드를 기대하는 케이스가 둘 이상인데 본문 구분 단언이 없는가 ──
+
+_STATUS_LITERAL = re.compile(r'\.statusCode\s*\(\s*(\d{3})\s*\)')
+_BODY_CALL = re.compile(r'\.body\s*\(')
+
+
+def _has_body_discriminator(body_masked: str) -> bool:
+    if "jsonPath(" in body_masked or "extract(" in body_masked:
+        return True
+    for m in _BODY_CALL.finditer(body_masked):
+        args = _paren_content(body_masked, m.end() - 1)
+        depth = 0
+        top_level_commas = 0
+        for ch in args:
+            if ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                top_level_commas += 1
+        if top_level_commas >= 1:  # .body("path", matcher) → 응답 본문 단언
+            return True
+    return False
+
+
+def _effective_body(method: _JavaMethod, by_name: dict) -> str:
+    """메서드 본문 + **응답 단언을 대신 수행하는** 같은 파일 헬퍼의 본문.
+
+    상태코드 단언이 헬퍼에 위임된 정상 패턴(`postJsonExpectingError(body, 400, …)`)을
+    오탐하지 않기 위해 인라인한다. 단 `.statusCode(`가 없는 헬퍼(스텁 등록, SQL 실행 등)는
+    인라인하지 않는다 — 무관한 헬퍼의 `.body(...)`가 구분 단언으로 오인되면 미탐이 된다.
+    """
+    parts = [method.body_masked]
+    for m in re.finditer(r'\b([A-Za-z_]\w*)\s*\(', method.body_masked):
+        callee = by_name.get(m.group(1))
+        if callee is None or callee.name == method.name:
+            continue
+        if ".statusCode(" not in callee.body_masked:
+            continue
+        parts.append(callee.body_masked)
+    return "\n".join(parts)
+
+
+_WHEN_CALL = re.compile(r'\.\s*when\s*\(\s*\)')
+_HTTP_VERB_CALL = re.compile(r'\.\s*(post|put|patch|delete|get|head|options)\s*\(')
+
+
+def _endpoints(method: _JavaMethod, by_name: dict, depth: int = 1) -> set:
+    """이 메서드가 때리는 (HTTP 메서드, 경로 표현식) 집합.
+
+    `.when()` 바로 뒤의 호출만 본다 — `map.get(...)` 같은 무관한 호출을 엔드포인트로
+    오인하지 않기 위해서다. 경로 표현식은 **원본 소스**에서 읽는다(마스킹하면 서로 다른
+    경로 리터럴이 같은 길이의 공백으로 뭉개져 다른 엔드포인트가 한 덩어리가 된다).
+    """
+    keys = set()
+    body_m = method.body_masked
+    for m in _WHEN_CALL.finditer(body_m):
+        vm = _HTTP_VERB_CALL.search(body_m, m.end())
+        if not vm:
+            continue
+        open_idx = vm.end() - 1
+        close = _match_brace(body_m, open_idx)
+        arg = re.sub(r'\s+', '', method.body[open_idx + 1:close])
+        keys.add((vm.group(1), arg))
+    if depth > 0:
+        for m in re.finditer(r'\b([A-Za-z_]\w*)\s*\(', body_m):
+            callee = by_name.get(m.group(1))
+            # 응답 단언까지 대신 수행하는 헬퍼만 따라간다. WireMock 스텁 등록처럼
+            # 테스트 인프라를 때리는 헬퍼의 경로가 대상 엔드포인트로 섞이면 안 된다.
+            if (callee is not None and callee.name != method.name
+                    and ".statusCode(" in callee.body_masked):
+                keys |= _endpoints(callee, by_name, depth - 1)
+    return keys
+
+
+def _check_status_discriminators(methods: list, by_name: dict) -> list:
+    """같은 엔드포인트에서 같은 상태코드를 기대하는 케이스가 둘 이상인데
+    응답 본문의 구분 필드를 단언하지 않으면 위반.
+
+    엔드포인트가 다르면 요청 자체가 케이스를 구분하므로 묶지 않는다
+    (`GET /x` 404 와 `PUT /x` 404 는 서로 혼동될 수 없다).
+    """
+    by_key = {}
+    missing = {}
+    for method in methods:
+        if "Test" not in method.annotations and "ParameterizedTest" not in method.annotations:
+            continue
+        effective = _effective_body(method, by_name)
+        statuses = set(_STATUS_LITERAL.findall(effective))
+        if not statuses:
+            continue
+        endpoints = _endpoints(method, by_name)
+        if not endpoints:
+            continue  # 엔드포인트를 특정할 수 없으면 판단 보류
+        discriminated = _has_body_discriminator(effective)
+        for status in statuses:
+            for endpoint in endpoints:
+                key = (status, endpoint)
+                by_key.setdefault(key, []).append(method.name)
+                if not discriminated:
+                    missing.setdefault(key, []).append(method.name)
+
+    violations = []
+    for key in sorted(missing):
+        status, (verb, path) = key
+        if len(set(by_key.get(key, []))) < 2:
+            continue  # 같은 상태코드를 기대하는 케이스가 하나뿐이면 구분할 대상이 없다
+        violations.append(
+            f"[B4] {verb.upper()} {path} 에서 상태코드 {status}을(를) 기대하는 케이스가 "
+            f"{len(set(by_key[key]))}건인데 {sorted(set(missing[key]))} 은(는) 응답 본문 "
+            f"구분 필드를 단언하지 않습니다 — 서로 다른 분기가 같은 상태코드로 수렴하면 "
+            f"상태코드만으로는 어느 분기를 탔는지 판별할 수 없어 분기 로직을 바꿔도 GREEN입니다. "
+            f"에러 코드/메시지 등 분기별로 달라지는 응답 필드를 함께 단언하세요")
+    return violations
+
+
+# ── B8: @BeforeAll이 셋업 실패를 삼키고 더미값으로 진행하는가 ────────────────
+
+_DUMMY_LITERAL = re.compile(
+    r'\b[A-Za-z_]\w*\s*=\s*"([^"]*)"', re.IGNORECASE)
+_DUMMY_WORDS = re.compile(r'(?i)(dummy|fake|placeholder|todo|changeme|xxxx|not-?a-?token)')
+_SETUP_HTTP_MARKERS = ("given(", "RestAssured", "HttpClient", "HttpURLConnection",
+                       "WebClient", "HttpRequest")
+_FAILURE_SIGNALS = ("throw ", "throw\n", "fail(", "Assumptions.", "assumeTrue",
+                    "assertTrue", "assertNotNull", "assertEquals", "requireNonNull")
+
+
+def _check_setup_silent_fallback(methods: list) -> list:
+    violations = []
+    for method in methods:
+        if not ({"BeforeAll", "BeforeEach"} & method.annotations):
+            continue
+        body_masked = method.body_masked
+        # 위치는 **마스킹된 본문**에서 찾고(주석 속 언급은 이미 지워졌다), 리터럴 내용은
+        # 같은 오프셋의 원본에서 읽는다 — Javadoc의 "dummy-token" 설명을 오탐하지 않는다.
+        for m in _DUMMY_LITERAL.finditer(body_masked):
+            literal = method.body[m.start(1):m.end(1)]
+            if _DUMMY_WORDS.search(literal):
+                violations.append(
+                    f"[B8] {method.name}(): 셋업에서 더미 리터럴 \"{literal}\"을(를) "
+                    f"대입합니다 — 셋업 실패가 더미값으로 위장되어 이후 테스트가 인증/권한 오류 "
+                    f"폭탄으로 바뀝니다. 셋업이 실패하면 그 자리에서 즉시 실패시키세요 "
+                    f"(fail(...) 또는 예외 전파)")
+                break
+        if not any(marker in body_masked for marker in _SETUP_HTTP_MARKERS):
+            continue
+        if any(signal in body_masked for signal in _FAILURE_SIGNALS):
+            continue
+        swallows = False
+        for m in re.finditer(r'\bcatch\s*\(', body_masked):
+            brace = body_masked.find("{", m.end())
+            if brace >= 0 and _ASSIGNMENT.search(
+                    body_masked[brace:_match_brace(body_masked, brace)]):
+                swallows = True
+        for m in re.finditer(r'\belse\s*\{', body_masked):
+            brace = body_masked.index("{", m.start())
+            if _ASSIGNMENT.search(body_masked[brace:_match_brace(body_masked, brace)]):
+                swallows = True
+        if swallows:
+            violations.append(
+                f"[B8] {method.name}(): 셋업에서 HTTP 호출을 하고 그 실패를 catch/else "
+                f"분기에서 대입으로 흡수하는데, 실패 시 중단시키는 코드(fail/throw/assert)가 "
+                f"없습니다 — 셋업 실패가 조용히 통과되어 이후 전 테스트가 잘못된 이유로 "
+                f"실패합니다. 실패하면 즉시 fail(...)로 중단하세요")
+    return violations
+
+
+# ── B7: testId가 실행 간 불변인가 (동시 실행 시 서로의 데이터 삭제) ──────────
+
+_RUN_SCOPED_MARKERS = ("UUID", "nanoTime", "currentTimeMillis", "RUN_ID", "runId",
+                       "nextLong", "nextInt", "randomUUID", "Random")
+
+
+def _check_testid_determinism(methods: list) -> list:
+    warnings = []
+    for method in methods:
+        if method.name != "testId":
+            continue
+        if "hashCode" not in method.body_masked:
+            continue
+        if any(marker in method.body_masked for marker in _RUN_SCOPED_MARKERS):
+            continue
+        warnings.append(
+            "[warn][B7] testId()가 메서드명 해시만으로 만들어져 실행 간 불변입니다. "
+            "테스트 시작 시 선제 DELETE를 하는 패턴과 결합하면 같은 스위트를 동시에 2회 "
+            "실행할 때 서로의 데이터를 지웁니다 — 실행 단위 난수 접두어(RUN_ID)를 섞으세요")
+    return warnings
+
+
+def analyze_test_quality(java_code: str) -> tuple:
+    """R2 감사 결함(B1/B2/B4/B7/B8)에 대한 정적 검증. (violations, warnings) 반환."""
+    masked = _mask_java(java_code)
+    methods = _parse_methods(java_code)
+    by_name = {m.name: m for m in methods}
+
+    violations = []
+    warnings = []
+
+    violations.extend(_check_negative_event_sentinel(java_code, masked, methods))
+    b2_violations, b2_warnings = _check_side_effect_keys(methods, by_name)
+    violations.extend(b2_violations)
+    warnings.extend(b2_warnings)
+    violations.extend(_check_status_discriminators(methods, by_name))
+    violations.extend(_check_setup_silent_fallback(methods))
+    warnings.extend(_check_testid_determinism(methods))
+
+    return violations, warnings
 
 
 def _strip_sql_comments(sql: str) -> str:
