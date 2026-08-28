@@ -1,0 +1,7 @@
+# bbtg 정적 분석 스킬 실행에 필요한 Python 패키지
+# 설치: pip install -r requirements.txt
+#
+# tree-sitter 는 선택이 아니라 필수다. 미설치 시 정규식 폴백으로 동작해
+# tests/run_tests.py 일부가 실패(17/23)하고 assess-mutation 게이트가 UNDETERMINED 로 퇴화한다.
+tree-sitter>=0.23
+tree-sitter-java>=0.23

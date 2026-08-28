@@ -109,7 +109,7 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
     mkdir -p target/otel-agent
     curl -fsSL -o target/otel-agent/opentelemetry-javaagent.jar \
       https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.12.0/opentelemetry-javaagent.jar
-    ``` CI에서는 워크플로의 `Prepare OTEL Agent` step이 수행한다. Dockerfile이 이 경로를 `COPY`하므로 이미지 빌드 전에 존재해야 한다.
+    ``` CI 환경이라면 워크플로의 agent 준비 step에서 동일하게 수행한다. Dockerfile이 이 경로를 `COPY`하므로 이미지 빌드 전에 존재해야 한다.
   * `docker/conf-override/` — 외부 라이브러리(PayGw 등)가 참조하는 설정 파일의 Docker용 오버라이드. `src/test/resources/wiremock/` 하위에 WireMock용 설정 파일이 이미 존재하면 이를 기반으로 Docker용(`localhost` → Docker 서비스명)으로 수정하여 생성.
 
 * **Docker 환경 구성 시 필수 체크리스트**:
@@ -158,7 +158,7 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
     OTEL_LOGS_EXPORTER: none
     OTEL_PROPAGATORS: tracecontext,baggage
     ```
-  * **agent jar provisioning**: `target/otel-agent/opentelemetry-javaagent.jar`가 빌드 전에 존재해야 한다. CI에서는 워크플로의 JaCoCo agent 다운로드 step과 나란히 `Prepare OTEL Agent` step에서 OTEL release(v2.12.0)를 내려받는다.
+  * **agent jar provisioning**: `target/otel-agent/opentelemetry-javaagent.jar`가 빌드 전에 존재해야 한다. CI 환경이라면 JaCoCo agent 다운로드 step과 나란히 OTEL release(v2.12.0)를 내려받는 step을 둔다.
 
   **8. 메시지 브로커 (Kafka / RabbitMQ / ActiveMQ / SQS)** — 이벤트 발행이 있으면 필수:
 

@@ -87,8 +87,10 @@ Claude Code 세션에서 clone한 디렉토리를 로컬 마켓플레이스로 �
 정적 분석 스킬이 사용하는 패키지를 설치합니다:
 
 ```bash
-pip install tree-sitter tree-sitter-java
+pip install -r requirements.txt
 ```
+
+`requirements.txt`에는 `tree-sitter`, `tree-sitter-java`가 선언되어 있습니다. 부하 테스트 스킬(k6/locust/jmeter)은 각 스킬 디렉토리의 `requirements.txt`를 따로 설치합니다.
 
 ### (옵션) 참조 데이터 준비
 
@@ -294,7 +296,7 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | derive-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
 | check-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
 
-`skills/` 또는 `tests/` 변경 시 GitHub Actions에서 자동 실행됩니다.
+이 저장소에는 CI 워크플로가 포함되어 있지 않으므로, `skills/` 또는 `tests/` 변경 시 위 명령을 로컬에서 실행해 검증합니다.
 
 ---
 
