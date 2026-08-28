@@ -151,6 +151,18 @@ DIAGNOSTIC_RULES = [
         ),
     },
     {
+        # 시퀀스 행을 첫 사용 시점에 lazy 생성하는 프로젝트에서, 병렬 테스트가 같은 SEQ_* 행을
+        # 동시에 INSERT 하면 시퀀스 테이블 PK 중복이 난다. 일반 DUPLICATE_KEY 보다 먼저 판정한다.
+        "pattern": r"(?:Duplicate entry '[^']*' for key '[^']*SEQUENCE[^']*PRIMARY'|FUN_NEXT_SEQ_VAL)",
+        "category": "SEQUENCE_LAZY_INIT_RACE",
+        "hint": (
+            "시퀀스 행 lazy 생성 경쟁입니다. 병렬 테스트가 같은 SEQ_* 행을 동시에 생성하려 했습니다. 다음을 확인하세요:\n"
+            "1. 해당 SEQ_* 행을 docker/init-db DDL(또는 setup SQL)에 사전 시드하여 런타임 INSERT 가 일어나지 않게 하기\n"
+            "2. 시퀀스 발급 함수(FUN_NEXT_SEQ_VAL 등)가 INSERT ... ON DUPLICATE KEY UPDATE 또는 SELECT ... FOR UPDATE 로 보호되는지\n"
+            "3. 사전 시드가 불가능하면 해당 테스트 클래스만 @Execution(SAME_THREAD) 로 직렬화"
+        ),
+    },
+    {
         "pattern": r"(?:Duplicate entry|Duplicate key|unique constraint|UNIQUE.*violation)",
         "category": "DUPLICATE_KEY",
         "hint": (
@@ -240,6 +252,56 @@ def diagnose_by_rules(filtered_logs, app_error_summary=""):
     return matched
 
 
+_EXECUTION_CONCURRENT_RE = re.compile(
+    r"@Execution\s*\(\s*(?:ExecutionMode\s*\.\s*)?CONCURRENT\s*\)"
+)
+_PARALLEL_ENABLED_RE = re.compile(
+    r"^\s*junit\.jupiter\.execution\.parallel\.enabled\s*[=:]\s*true\s*$", re.MULTILINE
+)
+
+
+def locate_junit_properties(java_file_path):
+    """테스트 소스 경로에서 src/test/java 를 찾아 형제 디렉토리의 junit-platform.properties 경로를 반환.
+
+    src/test/java 를 못 찾으면 None (호출자가 진단을 건너뛰지 않도록 '부재'와 구분하지 않는다 —
+    경로를 못 찾아도 활성 증거가 없으므로 미활성으로 본다).
+    """
+    if not java_file_path:
+        return None
+    parts = os.path.abspath(java_file_path).split(os.sep)
+    for i in range(len(parts) - 2, 0, -1):
+        if parts[i - 1:i + 2] == ["src", "test", "java"]:
+            return os.path.join(os.sep.join(parts[:i - 1]), "src", "test", "resources",
+                                "junit-platform.properties")
+    return None
+
+
+def diagnose_parallel_config(java_code, java_file_path, properties_path=None):
+    """소스 구성 검사: @Execution(CONCURRENT) 를 선언했는데 JUnit 병렬 실행이 활성화되지 않은 경우.
+
+    로그에는 아무 에러도 남지 않고 테스트가 직렬로 돌아 격리 결함을 못 잡는 '무음 실패' 유형이라
+    정규식 규칙 테이블(DIAGNOSTIC_RULES) 이 아니라 소스·설정 파일을 직접 검사한다.
+    """
+    if not java_code or not _EXECUTION_CONCURRENT_RE.search(java_code):
+        return []
+    props_path = properties_path or locate_junit_properties(java_file_path)
+    props = read_file_safe(props_path) if props_path else ""
+    if props and _PARALLEL_ENABLED_RE.search(props):
+        return []
+    shown = props_path or "src/test/resources/junit-platform.properties"
+    state = "파일이 없습니다" if not props else "파일에 활성 설정이 없습니다"
+    return [{
+        "category": "PARALLEL_NOT_ENABLED",
+        "hint": (
+            f"@Execution(CONCURRENT) 를 선언했지만 JUnit 병렬 실행이 비활성 상태입니다 ({shown}: {state}). "
+            "테스트가 직렬로 실행되어 병렬 격리 결함(공유 픽스처·시퀀스 경쟁)을 검출하지 못합니다. 다음을 확인하세요:\n"
+            "1. src/test/resources/junit-platform.properties 에 junit.jupiter.execution.parallel.enabled=true 추가\n"
+            "2. 같은 파일에 junit.jupiter.execution.parallel.mode.default=concurrent 지정\n"
+            "3. Maven surefire / Gradle test 태스크가 해당 리소스 디렉토리를 테스트 classpath 에 포함하는지"
+        ),
+    }]
+
+
 def build_re_prompt(status, filtered_logs, app_error_summary, diagnostics,
                     java_code="", sql_code="", wiremock_files=None, sql_files=None):
     """진단 결과를 기반으로 재시도 프롬프트를 생성합니다."""
@@ -327,6 +389,9 @@ def main():
                         help="Path to the SQL setup file")
     parser.add_argument("--wiremock-dir", default=None,
                         help="Directory containing WireMock JSON mapping files")
+    parser.add_argument("--junit-properties", default=None,
+                        help="Path to junit-platform.properties (default: inferred from --java-file "
+                             "as src/test/resources/junit-platform.properties)")
     parser.add_argument("--save-artifact", default=None,
                         help="Save diagnostic output to file")
     args = parser.parse_args()
@@ -380,11 +445,14 @@ def main():
     app_logs = read_file_safe(args.app_log) if args.app_log else ""
     app_error_summary = extract_app_error_summary(app_logs)
 
-    # Rule-based 진단
+    # Rule-based 진단 (로그 정규식)
     diagnostics = diagnose_by_rules(filtered_logs, app_error_summary)
 
     # 원본 소스 읽기
     java_code = read_file_safe(args.java_file)
+
+    # 소스 구성 검사 (로그에 흔적이 남지 않는 무음 실패 유형)
+    diagnostics.extend(diagnose_parallel_config(java_code, args.java_file, args.junit_properties))
     sql_code = read_file_safe(args.sql_file)
     wiremock_files = read_dir_files(args.wiremock_dir)
 

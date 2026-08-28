@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""troubleshoot-failures 단위 셀프테스트 (외부 의존 없음).
+
+실행: python3 skills/troubleshoot-failures/selftest.py
+
+검증 범위:
+  - 로그 정규식 규칙 테이블의 무결성(카테고리 중복 없음, SKILL.md 와 개수 일치)
+  - SEQUENCE_LAZY_INIT_RACE: 시퀀스 행 lazy 생성 경쟁 로그를 일반 DUPLICATE_KEY 보다 먼저 보고
+  - PARALLEL_NOT_ENABLED: @Execution(CONCURRENT) 소스 + junit-platform.properties 부재/미활성 탐지
+  - CLI 종단 실행: --java-file 만으로 properties 위치를 유추해 진단에 포함
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+_SKILL_DIR = Path(__file__).resolve().parent
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("tf_cli", _SKILL_DIR / "cli.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["tf_cli"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+tf = _load()
+_results = []
+
+
+def check(name, actual, expected):
+    ok = actual == expected
+    _results.append((name, ok, actual, expected))
+    return ok
+
+
+def _categories(diags):
+    return [d["category"] for d in diags]
+
+
+# ---------------------------------------------------------------------------
+# 규칙 테이블 무결성
+# ---------------------------------------------------------------------------
+_cats = [r["category"] for r in tf.DIAGNOSTIC_RULES]
+check("규칙 테이블: 카테고리 중복 없음", len(_cats), len(set(_cats)))
+check("규칙 테이블: 로그 정규식 규칙 15개", len(_cats), 15)
+check("규칙 테이블: SEQUENCE_LAZY_INIT_RACE 포함", "SEQUENCE_LAZY_INIT_RACE" in _cats, True)
+check("규칙 테이블: SEQUENCE 규칙이 DUPLICATE_KEY 보다 앞",
+      _cats.index("SEQUENCE_LAZY_INIT_RACE") < _cats.index("DUPLICATE_KEY"), True)
+
+# ---------------------------------------------------------------------------
+# SEQUENCE_LAZY_INIT_RACE
+# ---------------------------------------------------------------------------
+seq_log = """
+<<< ERROR!
+org.springframework.dao.DuplicateKeyException:
+### Error updating database.  Cause: java.sql.SQLIntegrityConstraintViolationException:
+Duplicate entry 'SEQ_ORDER_NO' for key 'TB_SEQUENCES.PRIMARY'
+### The error may involve com.example.mapper.SequenceMapper.insertSequence
+"""
+d = tf.diagnose_by_rules(seq_log)
+check("SEQ: 시퀀스 테이블 PRIMARY 중복 → SEQUENCE_LAZY_INIT_RACE 매칭",
+      "SEQUENCE_LAZY_INIT_RACE" in _categories(d), True)
+check("SEQ: 첫 번째 진단이 SEQUENCE_LAZY_INIT_RACE (DUPLICATE_KEY 보다 우선)",
+      _categories(d)[0], "SEQUENCE_LAZY_INIT_RACE")
+check("SEQ: 힌트에 init-db 사전 시드 안내 포함",
+      "init-db" in d[0]["hint"], True)
+
+fn_log = "Caused by: java.sql.SQLException: FUN_NEXT_SEQ_VAL: deadlock found when trying to get lock"
+check("SEQ: FUN_NEXT_SEQ_VAL 스토어드 함수명만으로도 매칭",
+      "SEQUENCE_LAZY_INIT_RACE" in _categories(tf.diagnose_by_rules(fn_log)), True)
+
+plain_dup = "Duplicate entry 'TEST_ORD001' for key 'TB_ORDER.PRIMARY'"
+d2 = tf.diagnose_by_rules(plain_dup)
+check("SEQ: 일반 PK 중복은 SEQUENCE 로 오탐하지 않음",
+      "SEQUENCE_LAZY_INIT_RACE" in _categories(d2), False)
+check("SEQ: 일반 PK 중복은 DUPLICATE_KEY 로 유지", "DUPLICATE_KEY" in _categories(d2), True)
+
+# ---------------------------------------------------------------------------
+# PARALLEL_NOT_ENABLED (소스 구성 검사)
+# ---------------------------------------------------------------------------
+concurrent_src = """
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+
+@Execution(ExecutionMode.CONCURRENT)
+class OrderCreatePostBlackBoxTest {}
+"""
+concurrent_src_static_import = """
+import static org.junit.jupiter.api.parallel.ExecutionMode.CONCURRENT;
+@Execution(CONCURRENT)
+class T {}
+"""
+plain_src = "class T { @Test void a() {} }"
+
+
+def _parallel(java_src, props_content, props_exists=True):
+    """임시 프로젝트 레이아웃(src/test/java, src/test/resources)을 만들고 진단 결과를 반환."""
+    with tempfile.TemporaryDirectory() as d:
+        java = Path(d, "src", "test", "java", "com", "example", "T.java")
+        java.parent.mkdir(parents=True)
+        java.write_text(java_src, encoding="utf-8")
+        res_dir = Path(d, "src", "test", "resources")
+        res_dir.mkdir(parents=True)
+        if props_exists:
+            (res_dir / "junit-platform.properties").write_text(props_content, encoding="utf-8")
+        return tf.diagnose_parallel_config(java_src, str(java))
+
+
+check("PAR: @Execution(ExecutionMode.CONCURRENT) + properties 부재 → 진단",
+      _categories(_parallel(concurrent_src, "", props_exists=False)), ["PARALLEL_NOT_ENABLED"])
+check("PAR: static import 형태 @Execution(CONCURRENT) 도 인식",
+      _categories(_parallel(concurrent_src_static_import, "", props_exists=False)),
+      ["PARALLEL_NOT_ENABLED"])
+check("PAR: properties 에 parallel.enabled=true → 진단 없음",
+      _parallel(concurrent_src, "junit.jupiter.execution.parallel.enabled=true\n"), [])
+check("PAR: properties 있으나 parallel.enabled=false → 진단",
+      _categories(_parallel(concurrent_src, "junit.jupiter.execution.parallel.enabled = false\n")),
+      ["PARALLEL_NOT_ENABLED"])
+check("PAR: properties 에 키 자체가 없음 → 진단",
+      _categories(_parallel(concurrent_src, "junit.jupiter.testinstance.lifecycle.default=per_class\n")),
+      ["PARALLEL_NOT_ENABLED"])
+check("PAR: 주석 처리된 enabled=true 는 활성으로 보지 않음",
+      _categories(_parallel(concurrent_src, "# junit.jupiter.execution.parallel.enabled=true\n")),
+      ["PARALLEL_NOT_ENABLED"])
+check("PAR: @Execution 없는 소스는 진단 없음",
+      _parallel(plain_src, "", props_exists=False), [])
+check("PAR: 소스 없이(빈 문자열) 호출 시 진단 없음",
+      tf.diagnose_parallel_config("", None), [])
+check("PAR: 힌트에 properties 경로와 활성 키 포함",
+      all(s in _parallel(concurrent_src, "", props_exists=False)[0]["hint"]
+          for s in ("junit-platform.properties", "parallel.enabled=true")), True)
+
+# ---------------------------------------------------------------------------
+# CLI 종단: --java-file 만으로 properties 를 유추해 진단에 포함
+# ---------------------------------------------------------------------------
+with tempfile.TemporaryDirectory() as d:
+    java = Path(d, "src", "test", "java", "com", "example", "T.java")
+    java.parent.mkdir(parents=True)
+    java.write_text(concurrent_src, encoding="utf-8")
+    log = Path(d, "mvn.log")
+    log.write_text("[ERROR] Tests run: 3, Failures: 1, Errors: 0\n<<< FAILURE!\n"
+                   "Duplicate entry 'SEQ_ORDER_NO' for key 'TB_SEQUENCES.PRIMARY'\n"
+                   "[INFO] BUILD FAILURE\n", encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(_SKILL_DIR / "cli.py"), "--maven-log", str(log), "--java-file", str(java)],
+        cwd=d, capture_output=True, text=True,
+    )
+    try:
+        out = json.loads(proc.stdout)
+        cats = _categories(out.get("diagnostics", []))
+    except Exception:  # noqa: BLE001
+        out, cats = {"_stdout": proc.stdout, "_stderr": proc.stderr}, []
+    check("CLI: 종료 코드 3 (진단 완료, 수정 필요 — SKILL.md Exit Code 계약)", proc.returncode, 3)
+    check("CLI: SEQUENCE_LAZY_INIT_RACE 와 PARALLEL_NOT_ENABLED 모두 포함",
+          {"SEQUENCE_LAZY_INIT_RACE", "PARALLEL_NOT_ENABLED"} <= set(cats), True)
+    check("CLI: 재시도 프롬프트에 PARALLEL_NOT_ENABLED 힌트 반영",
+          "PARALLEL_NOT_ENABLED" in out.get("re_prompt", ""), True)
+    check("CLI: 에러 해시 파일을 cwd 의 .bbtg/artifacts 에 기록",
+          Path(d, ".bbtg", "artifacts", ".last_error_hash").exists(), True)
+
+
+def main():
+    failed = [r for r in _results if not r[1]]
+    for name, ok, actual, expected in _results:
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}")
+        if not ok:
+            print(f"        actual={actual!r}\n        expected={expected!r}")
+    print(f"\ntroubleshoot-failures selftest: {len(_results) - len(failed)}/{len(_results)} passed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
