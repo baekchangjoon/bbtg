@@ -40,7 +40,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-auth/cli.py \
 # 산출물 파일 저장 (선택)
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-auth/cli.py \
   --src-root src/main/java \
-  --save-artifact .bbtg/artifacts/auth-flow/result.json
+  --save-artifact .bbtg/artifacts/inspect-auth/result.json
 ```
 
 ## 출력 스키마

@@ -9,7 +9,7 @@ BBTG(Black-Box Test Generator)는 Java/Spring API의 Black-Box Integration Test�
 - RestAssured로 순수 HTTP 요청/응답 검증
 - WireMock으로 외부 연동 스텁
 - 직접 JDBC로 DB 상태 검증
-- Python 정적 분석 스킬 14개로 소스코드 자동 분석
+- 스킬 20개(오케스트레이션 2, 분석·실행·운영 15, 부하 테스트 3)로 소스코드 분석부터 실행·검증까지 수행
 - JaCoCo 서버 사이드 커버리지 측정
 
 ---
@@ -26,7 +26,7 @@ bbtg/
 │   ├── create.md            # /bbtg:create — 테스트 생성
 │   └── run.md               # /bbtg:run — 테스트 실행 + 커버리지
 └── skills/                  # Claude Code가 자동 발견하는 스킬
-    ├── generate-tests/          # 테스트 생성 파이프라인 (Step 0~6)
+    ├── generate-tests/          # 테스트 생성 파이프라인 (Pre-Step → Step 5-B; Step 6 은 run-tests 에 위임)
     ├── run-tests/           # 테스트 실행 + 커버리지 보강 루프
     ├── common_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거 등)
     ├── inspect-stack/         # 프로젝트 기술 스택 탐지
@@ -42,8 +42,11 @@ bbtg/
     ├── server-coverage/            # JaCoCo 커버리지 측정
     ├── assess-coverage/         # 커버리지 판정 + 미커버 분석 + TAUTOLOGY 경고
     ├── assess-mutation/         # 뮤테이션 충분성 게이트 (커버리지 보완)
-    ├── troubleshoot-failures/         # 테스트 실패 진단 (13개 에러 패턴)
-    └── triage-ci-failures/    # CI 테스트 실패 분석 (Jira + GitHub 연동)
+    ├── troubleshoot-failures/         # 테스트 실패 진단 (16개 진단 카테고리)
+    ├── triage-ci-failures/    # CI 테스트 실패 분석 (Jira + GitHub 연동, skills/.env 필요)
+    ├── k6-perf-test/          # AWS DLT 용 K6 부하 테스트 스크립트 생성
+    ├── locust-perf-test/      # AWS DLT 용 Locust 부하 테스트 스크립트 생성
+    └── jmeter-perf-test/      # AWS DLT 용 JMeter 테스트 플랜(.jmx) 생성
 ```
 
 ---
@@ -58,27 +61,34 @@ BBTG가 실행되는 환경에 아래 프로그램이 필수적으로 설치되�
 | Docker Desktop 또는 Docker Engine + Compose | 테스트 서버/DB/WireMock 환경 구성 | [docker.com](https://www.docker.com/products/docker-desktop/) |
 | Java (JDK) | 테스트 빌드 및 실행. 대상 프로젝트의 Java 버전에 맞춰 설치 | [adoptium.net](https://adoptium.net/) |
 | Gradle 또는 Maven | 프로젝트 빌드 시스템 | 대상 프로젝트에 포함 |
+| (선택) `skills/.env` | `triage-ci-failures` 전용. `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_TOKEN`, `GITHUB_TOKEN` | 이 스킬은 Jira 이슈에 댓글을 달고 상태를 전이하는 **쓰기** 작업을 수행하므로, 사용하지 않으면 파일을 만들지 않습니다 |
+
+대상 프로젝트에는 생성된 테스트가 사용하는 테스트 의존성 — JUnit 5(Jupiter), RestAssured, 대상 DB 의 JDBC 드라이버 — 이 `pom.xml`/`build.gradle` 에 이미 선언되어 있어야 합니다. BBTG 는 빌드 파일에 의존성을 자동으로 추가하지 않습니다. 없으면 생성된 테스트가 컴파일되지 않으므로 먼저 추가하십시오.
 
 ---
 
 ## 설치
 
-### 1. Clone
+### 1. 소스 준비
+
+이 저장소 디렉토리가 곧 로컬 마켓플레이스입니다(`.claude-plugin/marketplace.json` 의 `source: "./"`). 이미 디렉토리가 있으면 그 경로를 그대로 사용합니다. 원격 저장소에서 받는 경우에는 clone 합니다 (아래 URL 은 자리표시자이며, 배포 위치에 맞게 바꿉니다):
 
 ```bash
-git clone git@github.com:your-org/bbtg.git
+git clone <bbtg 저장소 URL> bbtg
 ```
 
 ### 2. Claude Code에 플러그인 설치
 
-Claude Code 세션에서 clone한 디렉토리를 로컬 마켓플레이스로 등록하고 플러그인을 설치합니다:
+Claude Code 세션에서 bbtg 디렉토리를 로컬 마켓플레이스로 등록하고 플러그인을 설치합니다:
 
 ```
 /plugin marketplace add /path/to/bbtg
 /plugin install bbtg@bbtg
 ```
 
-설치하면 스킬(`generate-tests`, `run-tests` + 분석 스킬 14종)과
+소스를 갱신한 뒤에는 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
+
+설치하면 스킬 20개(`generate-tests`, `run-tests` 오케스트레이션 2종 + 분석·실행·운영 15종 + 부하 테스트 3종)와
 슬래시 커맨드(`/bbtg:create`, `/bbtg:run`)가 자동 등록됩니다.
 대상 프로젝트로 파일을 복사할 필요가 없습니다 — 스킬 안의 스크립트는 플러그인 경로(`${CLAUDE_PLUGIN_ROOT}`)에서 직접 실행됩니다.
 
@@ -118,18 +128,23 @@ src/main/java/com/example/controller/OrderController.java 파일에 대해
 Black-Box API Integration Test를 생성해줘.
 ```
 
-BBTG가 자동으로 파이프라인(Step 0 → 5)을 실행하며, 다음 산출물을 생성합니다:
+BBTG가 생성 파이프라인(Pre-Step → Step 0 ~ 5-B)을 실행하며, 예를 들어 `POST /order/create` 엔드포인트에 대해 다음 산출물을 생성합니다:
 
-- 테스트 코드: `src/test/java/.../CreateOrderBlackBoxTest.java`
-- Setup/Teardown SQL: `src/test/resources/sql/create-order-setup.sql`, `create-order-teardown.sql`
-- WireMock 스텁: `src/test/resources/wiremock/create-order-*.json` (외부 연동이 있는 경우)
+- 테스트 코드: `src/test/java/.../OrderCreatePostBlackBoxTest.java`
+- Setup/Teardown SQL: `src/test/resources/sql/order-create-post-setup.sql`, `order-create-post-teardown.sql`
+- WireMock 스텁: `src/test/resources/wiremock/order-create-post-{외부시스템}-{시나리오}.json` (외부 연동이 있는 경우)
+- `src/test/resources/junit-platform.properties` (`@Execution(CONCURRENT)` 를 쓰는 경우 병렬 활성 설정)
+
+파일명은 `{경로 Pascal}{HTTP 메서드}BlackBoxTest.java`, `{경로-kebab}-{http-method}-setup.sql` 규칙을 따릅니다. 같은 경로에 GET/POST 가 함께 있어도 충돌하지 않도록 HTTP 메서드를 항상 붙입니다. 대상 저장소에 이미 테스트 네이밍 규약이 있으면(Step 0.5 에서 탐지) 그 규약을 우선합니다.
+
+`/bbtg:create` 는 여기까지(코드 생성과 정적 검증) 수행합니다. Docker 기동·테스트 실행·커버리지 보강(Step 6)은 아래 `/bbtg:run` 이 담당합니다.
 
 ### 테스트 실행: 두 번째 프롬프트 예시
 
 테스트 코드가 생성되었다면, 이제 실제로 테스트를 실행하고 커버리지를 측정할 차례입니다. Claude Code에서 아래와 같이 요청하세요 (또는 `/bbtg:run` 커맨드 사용):
 
 ```
-생성된 OrderControllerBlackBoxTest를 실행하고 커버리지를 측정해줘.
+생성된 OrderCreatePostBlackBoxTest를 실행하고 커버리지를 측정해줘.
 ```
 
 접속 정보(서버 URL, DB, WireMock 등)는 테스트 생성 단계의 Pre-Step에서 생성된 `.bbtg/artifacts/test-env/{ProjectName}.json` 산출물을 BBTG가 자동으로 참조합니다.
@@ -138,17 +153,21 @@ BBTG가 자동으로 파이프라인(Step 0 → 5)을 실행하며, 다음 산�
 
 ```
 docker/
-├── Dockerfile              # 대상 서비스 빌드 (WAR/JAR → 이미지)
-├── docker-compose.yml      # 전체 테스트 환경 (app + DB + WireMock, JaCoCo agent 포함)
-├── init-db/                # DDL 초기화 스크립트
-├── jacoco-agent/           # JaCoCo agent JAR
-├── jacoco-output/          # 커버리지 exec 파일 출력
-└── conf-override/          # 외부 라이브러리 설정 오버라이드 (필요 시)
+├── Dockerfile                    # 대상 서비스 빌드 (WAR/JAR → 이미지)
+├── docker-compose.yml            # 전체 테스트 환경 (app + DB + WireMock; AWS 연동이 있으면 LocalStack 추가)
+├── docker-compose.coverage.yml   # 커버리지 실행용 override (JaCoCo + OTEL 이중 javaagent)
+├── init-db/                      # DDL 초기화 스크립트
+├── jacoco-agent/                 # JaCoCo agent JAR
+├── jacoco-output/                # 커버리지 exec 파일 출력
+├── localstack-init/              # LocalStack 초기화 스크립트 (AWS 연동이 있는 경우)
+└── conf-override/                # 외부 라이브러리 설정 오버라이드 (필요 시)
 ```
+
+OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에 두며 Dockerfile 이 이 경로를 복사합니다.
 
 테스트 실행 시 BBTG가 다음 루프를 수행합니다:
 
-1. `docker compose up`으로 app 서버(JaCoCo agent 포함) + DB + WireMock 기동
+1. `docker compose up`으로 app 서버(JaCoCo agent 포함) + DB + WireMock(+ LocalStack) 기동
 2. 로컬에서 Gradle/Maven으로 테스트 실행 (RestAssured → app 서버 → DB/WireMock)
 3. app 컨테이너 종료 → JaCoCo exec 파일 수집 → 커버리지 리포트 생성
 4. 대상 클래스별 구문 커버리지 70% 이상인지 판정
@@ -165,8 +184,8 @@ docker/
 |------|------|
 | `inspect-stack` | 프로젝트 빌드 파일(pom.xml, build.gradle)과 설정 파일을 분석하여 기술 스택 탐지 |
 | `dependency-map` | Controller → Service → Mapper → SQL → DB 테이블 의존성 트리를 정적 분석하여 마크다운 산출물 생성 |
-| `scan-test-assets` | 대상 저장소에 이미 있는 테스트 클래스·커버 엔드포인트·공용 지원 클래스·태그/네이밍 규약·빌드 태스크 필터를 스캔하고, 각 테스트가 어느 빌드 태스크에서 실제로 선택되는지 예측 (중복 생성 방지 + "공허한 green" 차단) |
-| `plan-tests` | RED 파라미터의 분기 조건과 DTO Bean Validation 제약(@NotNull/@Size/@Min 등)에서 필수 Happy Path/Invalid Input/Error Path 테스트 케이스를 자동 도출 |
+| `scan-test-assets` | 대상 저장소에 이미 있는 테스트 클래스·커버 엔드포인트·공용 지원 클래스·태그/네이밍 규약·빌드 태스크 필터를 스캔하고, 각 테스트가 어느 빌드 태스크에서 실제로 선택되는지 예측. 중복 생성을 막고, 빌드 태스크가 테스트를 0건 선택한 채 성공으로 끝나는 상황(이 문서에서 "공허한 green" 이라 부름)을 차단 ([설계](docs/design/existing-test-asset-scan.md)) |
+| `plan-tests` | RED 파라미터(요청 파라미터 중 서비스 로직의 분기 조건이나 동등 비교에 쓰이는 핵심 파라미터)의 분기 조건과 DTO Bean Validation 제약(@NotNull/@Size/@Min 등)에서 필수 Happy Path/Invalid Input/Error Path 테스트 케이스를 자동 도출 |
 | `mutate-red-params` | RED 파라미터에 변조 룰(NULL, EMPTY, SPECIAL_CHAR 등)을 적용하여 Invalid Input 테스트 계획 + Java 코드 스니펫 생성 (인증 헤더·응답 계약은 inspect-auth 산출물/실측값만 주입, 미확인 시 TODO 주석) |
 | `inspect-auth` | 인터셉터/필터 체인을 분석하여 인증 통과에 필요한 헤더, throw 분기, DB 의존성 추출 |
 | `find-external-calls` | Controller DI 체인을 재귀 탐색하여 non-DI 외부 연동(new, static, HTTP)과 이벤트/메시지 발행(Kafka, ApplicationEventPublisher 등)을 수집 + WireMock/컨슈머 검증 전략 판단 |
@@ -179,15 +198,25 @@ docker/
 | 스킬 | 설명 |
 |------|------|
 | `server-coverage` | Docker Compose로 앱 서버에 JaCoCo agent를 붙여 서버 사이드 커버리지 측정 |
-| `assess-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석. 산출 범위(메서드 필터 여부)를 명시하고 INSTRUCTION/BRANCH를 병기하며, 분기 0개 메서드에 TAUTOLOGY 경고 |
+| `assess-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석. 산출 범위(메서드 필터 여부)를 명시하고 INSTRUCTION/BRANCH를 병기하며, 분기가 0개라 커버리지 100% 가 아무 정보도 주지 않는 메서드에는 TAUTOLOGY 경고를 붙임 |
 | `assess-mutation` | 프로덕션 코드에 고위험 결함(뮤턴트)을 가역적으로 주입해 테스트가 실제로 실패하는지 검증하는 충분성 게이트. `targets` 로 인증·암호 클래스를 필수 대상에 넣고, 미실행 뮤턴트·미커버 연산자·실행 커맨드를 산출물에 남겨 거짓 PASS를 막는다. 커버리지 게이트의 보완 단계 ([설계](docs/design/mutation-score-gate.md)) |
-| `troubleshoot-failures` | 테스트 실패 시 Maven 로그를 분석하여 13개 에러 패턴(AUTH, DB, WireMock, FK 등) 자동 매칭 + 수정 방향 제시 |
+| `troubleshoot-failures` | 테스트 실패 시 Maven 로그를 분석하여 16개 진단 카테고리(로그 정규식 15개: AUTH, DB, WireMock, FK, 시퀀스 경쟁 등 + 소스 구성 검사 1개: JUnit 병렬 미활성)를 자동 매칭하고 수정 방향을 제시 |
 
 ### CI/운영 스킬
 
 | 스킬 | 설명 |
 |------|------|
 | `triage-ci-failures` | Jira 미분석 티켓 조회 → GitHub 아티팩트 다운로드 → 실패 데이터 수집 → 근본 원인 분석 → Jira 댓글 추가 파이프라인 |
+
+### 부하 테스트 스킬
+
+기능 테스트 파이프라인과 별도로 동작하며, AWS Distributed Load Testing(DLT) 에 업로드할 스크립트 패키지를 생성합니다. 각 스킬 디렉토리의 `requirements.txt`(Jinja2 등)를 따로 설치합니다.
+
+| 스킬 | 설명 |
+|------|------|
+| `k6-perf-test` | K6 JavaScript 부하 테스트 스크립트 생성. 다단계 비즈니스 플로우, 인증(JWT/API Key/Basic/OAuth2), CSV 테스트 데이터, teardown 지원 |
+| `locust-perf-test` | Locust Python 부하 테스트 스크립트 생성. 순차 task set, 사용자별 인증, CSV 데이터, 이벤트 리스너 teardown 지원 |
+| `jmeter-perf-test` | JMeter 테스트 플랜(.jmx) 생성. 다중 HTTP 샘플러, setUp ThreadGroup 인증, CSV Data Set Config, teardown ThreadGroup 지원 |
 
 ### 공통 라이브러리
 
@@ -197,6 +226,7 @@ docker/
 | `common_lib/inspector.py` | 공통 분석 유틸리티 |
 | `common_lib/entity_graph.py` | ER 관계 그래프 |
 | `common_lib/log_util.py` | 스킬 공통 로거 |
+| `common_lib/build_meta.py` | Maven/Gradle 빌드 메타데이터·Java 버전 탐지 (inspect-stack, prepare-test-env 공용) |
 
 ---
 
@@ -208,26 +238,38 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 대상 프로젝트/
 ├── .bbtg/
 │   ├── references/                          # DDL, API 스펙 등 참조 문서 (사용자가 배치)
-│   └── artifacts/                           # 스킬 산출물 (자동 생성)
-│       ├── test-env/{ProjectName}.json      #   테스트 환경 정보
-│       ├── dev-stack/{ProjectName}.md       #   기술 스택 분석 결과
-│       ├── dependency-map/{Controller}_{method}.md  #   의존성 트리
-│       ├── test-assets/scan.json            #   기존 테스트 자산 스캔 결과
-│       ├── test-plan/{Class}_{Method}.md    #   테스트 플랜
-│       └── invalid-input-plan/{Class}_{Method}.md     #   Invalid Input 변조 테스트 플랜
+│   └── artifacts/                           # 스킬 산출물 (자동 생성) — 생성 스킬 → 경로
+│       ├── test-env/{ProjectName}.json      #   prepare-test-env: 테스트 환경 정보
+│       ├── dev-stack/{ProjectName}.md       #   inspect-stack: 기술 스택
+│       ├── dependency-map/{Controller}_{method}.md  #   dependency-map: 의존성 트리
+│       ├── test-assets/scan.json            #   scan-test-assets: 기존 테스트 자산
+│       ├── test-plan/{Class}_{Method}.md    #   plan-tests: 테스트 플랜
+│       ├── key-params/{Class}_{Method}.json #   plan-tests: RED 파라미터 (mutate-red-params 입력)
+│       ├── invalid-input-plan/{Class}_{Method}.md   #   mutate-red-params: Invalid Input 변조 플랜
+│       ├── inspect-auth/{endpoint-slug}.json        #   inspect-auth: 인증 흐름
+│       ├── find-external-calls/{Class}_{method}.json #  find-external-calls: 외부 연동·이벤트 발행
+│       ├── test-data/                       #   derive-test-data: 테이블/컬럼 분석
+│       ├── coverage/                        #   server-coverage·assess-coverage: 커버리지 판정
+│       ├── mutation/                        #   assess-mutation: 뮤테이션 플랜·결과·베이스라인
+│       └── diagnosis/                       #   troubleshoot-failures: 실패 진단
 ├── docker/
 │   ├── Dockerfile                           # 서비스 빌드
-│   ├── docker-compose.yml                   # 테스트 환경 (app + DB + WireMock)
+│   ├── docker-compose.yml                   # 테스트 환경 (app + DB + WireMock[+ LocalStack])
+│   ├── docker-compose.coverage.yml          # 커버리지 실행 override (JaCoCo + OTEL agent)
 │   ├── init-db/                             # DDL 초기화 스크립트
 │   ├── jacoco-agent/                        # JaCoCo agent JAR
 │   └── jacoco-output/                       # 커버리지 exec 파일
+├── target/otel-agent/opentelemetry-javaagent.jar   # OTEL Java Agent (Pre-Step 에서 다운로드)
 └── src/test/
-    ├── java/.../{PascalCase}BlackBoxTest.java       # 테스트 코드
+    ├── java/.../{PathPascal}{Method}BlackBoxTest.java  # 테스트 코드 (예: OrderCreatePostBlackBoxTest)
     └── resources/
-        ├── sql/{api-kebab}-setup.sql        # 테스트 데이터 삽입
-        ├── sql/{api-kebab}-teardown.sql     # 테스트 데이터 정리
-        └── wiremock/{api-kebab}-*.json      # WireMock 스텁 매핑
+        ├── junit-platform.properties        # 병렬 실행 설정 (@Execution(CONCURRENT) 사용 시)
+        ├── sql/{path-kebab}-{method}-setup.sql     # 테스트 데이터 삽입 (예: order-create-post-setup.sql)
+        ├── sql/{path-kebab}-{method}-teardown.sql  # 테스트 데이터 정리
+        └── wiremock/{path-kebab}-{method}-{external}-{scenario}.json  # WireMock 스텁 매핑
 ```
+
+`{path-kebab}-{method}` 는 엔드포인트 경로를 kebab-case 로 바꾸고 HTTP 메서드를 소문자로 붙인 이름입니다 (`POST /order/create` → `order-create-post`).
 
 ---
 
@@ -254,8 +296,10 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### 스킬 셀프테스트 (fixture 독립)
 
-픽스처 통합 검증과 별개로, 각 스킬의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
+픽스처 통합 검증과 별개로, 스킬 12개(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, mutate-red-params, plan-tests, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
 대부분은 외부 의존성(tree-sitter, Docker, DB) 없이 어디서나 바로 실행됩니다.
+
+inspect-stack·inspect-auth·prepare-test-env 는 위 픽스처 테스트로만 검증되며, `triage-ci-failures` 와 부하 테스트 3종(k6/locust/jmeter)은 이 저장소 안에 자동 회귀 테스트가 없습니다.
 
 ```bash
 # 전체 셀프테스트 (skills/*/selftest.py를 모두 실행)
@@ -315,7 +359,7 @@ examples/
         └── wiremock/user-phone-check-*.json
 ```
 
-JaCoCo 커버리지 리포트(`build/reports/server-coverage/`)는 파이프라인 실행 시 대상 프로젝트에서 생성됩니다.
+JaCoCo 커버리지 리포트는 파이프라인 실행 시 대상 프로젝트에서 생성됩니다 (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`).
 
 `tests/` 폴더의 각 픽스처 프로젝트(`tests/<fixture>/.bbtg/artifacts/`)에도 분석 스킬 산출물 예시가 있습니다.
 

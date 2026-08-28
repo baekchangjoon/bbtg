@@ -989,7 +989,7 @@ def main():
     parser.add_argument("--ddl-path", default=None,
                         help="Path to schema.sql for DDL comment cross-validation")
     parser.add_argument("--save-artifact", default=None,
-                        help="Save output to file (e.g., .bbtg/artifacts/auth-flow/result.json)")
+                        help="Save output to file (e.g., .bbtg/artifacts/inspect-auth/result.json)")
     args = parser.parse_args()
 
     result = analyze_auth_flow(args.src_root, args.endpoint, ddl_path=args.ddl_path)
