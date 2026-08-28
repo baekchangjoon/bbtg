@@ -119,6 +119,12 @@ docker compose -p bbtg-example-run -f docker/docker-compose.yml down -v --remove
 `server-coverage` 최종 실행(4회차): **Tests: 67, Failures: 0, Errors: 0, Skipped: 0** (GREEN).
 surefire 결과 XML 은 `.bbtg/artifacts/test-results/` 에 있다.
 
+두 클래스가 `@Execution(CONCURRENT)` 로 동시에 실행되어 surefire 가 `TEST-...OrderDetailGetBlackBoxTest.xml` 에
+`OrderCreatePostBlackBoxTest` 의 testcase 44건을 섞어 기록했다(파일 헤더 `tests="66"`). 이는 JUnit 5 클래스 간 병렬 실행 시
+surefire 리포터가 testcase 를 실행 스레드 기준으로 귀속시키는 알려진 동작이며, 두 XML 의 `(classname, name)` 을 합쳐
+중복을 제거하면 정확히 67건(`OrderCreatePostBlackBoxTest` 45, `OrderDetailGetBlackBoxTest` 22)으로 소스의 `@Test` 수와 일치한다.
+클래스별 정확한 XML 이 필요하면 `-Dtest=<클래스>` 로 한 클래스씩 실행한다.
+
 실행 이력: 1회차는 `--server-url` 에 컨텍스트 경로를 중복 지정한 실행 오류로 66건 실패(404),
 2회차는 OTEL agent 가 빠져 WireMock baggage 매칭이 안 돼 21건 실패, 3회차는 `RUN_ID` 길이가
 6자 미만이 되는 픽스처 결함으로 1건 실패, 4회차 GREEN. 수정 내용은 아래 "파이프라인 실행 중 발견한 사항" 참조.

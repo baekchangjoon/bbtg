@@ -63,7 +63,7 @@ BBTG가 실행되는 환경에 아래 프로그램이 필수적으로 설치되�
 | Gradle 또는 Maven | 프로젝트 빌드 시스템 | 대상 프로젝트에 포함 |
 | (선택) `skills/.env` | `triage-ci-failures` 전용. `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_TOKEN`, `GITHUB_TOKEN` | 이 스킬은 Jira 이슈에 댓글을 달고 상태를 전이하는 **쓰기** 작업을 수행하므로, 사용하지 않으면 파일을 만들지 않습니다 |
 
-대상 프로젝트에는 생성된 테스트가 사용하는 테스트 의존성 — JUnit 5(Jupiter), RestAssured, 대상 DB 의 JDBC 드라이버 — 이 `pom.xml`/`build.gradle` 에 이미 선언되어 있어야 합니다. BBTG 는 빌드 파일에 의존성을 자동으로 추가하지 않습니다. 없으면 생성된 테스트가 컴파일되지 않으므로 먼저 추가하십시오.
+대상 프로젝트에는 생성된 테스트가 사용하는 테스트 의존성 — JUnit 5(Jupiter), RestAssured, 대상 DB 의 JDBC 드라이버, 외부 HTTP 연동을 스텁하는 경우 WireMock(`org.wiremock:wiremock-standalone`) — 이 `pom.xml`/`build.gradle` 에 이미 선언되어 있어야 합니다. OpenTelemetry Java Agent JAR 은 Pre-Step 에서 `target/otel-agent/` 로 내려받습니다(인터넷 접근 필요). BBTG 는 빌드 파일에 의존성을 자동으로 추가하지 않습니다. 없으면 생성된 테스트가 컴파일되지 않으므로 먼저 추가하십시오.
 
 ---
 
@@ -165,11 +165,12 @@ OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에
 
 1. `docker compose up`으로 app 서버(JaCoCo agent 포함) + DB + WireMock(+ LocalStack) 기동
 2. 로컬에서 Gradle/Maven으로 테스트 실행 (RestAssured → app 서버 → DB/WireMock)
-3. app 컨테이너 종료 → JaCoCo exec 파일 수집 → 커버리지 리포트 생성
-4. 대상 클래스별 구문 커버리지 70% 이상인지 판정
-5. 미달 시 미커버 분기를 분석하여 테스트를 자동 추가하고 1번부터 재실행 (최대 3회 반복)
-6. 커버리지 PASS 후 뮤테이션 충분성 게이트(`assess-mutation`): 프로덕션 코드에 결함을 가역적으로 주입하고 재빌드·재기동(`docker/mutation-restart.sh`)해 테스트가 실제로 실패하는지 확인. 샘플 뮤테이션 스코어 80% 이상이면서 최고위험 뮤턴트 생존 0건이면 PASS. 표본 부족·베이스라인 RED 는 UNDETERMINED 로 보고하고 진행을 막지 않음
-7. 생존 뮤턴트가 있으면 기존 테스트에 단언을 보강하고 6번을 재실행 (최대 2회). 게이트 종료 후 소스는 바이트 단위로 원본과 동일해야 하며, 작업 트리가 dirty 하면 `--allow-dirty` 없이는 실행되지 않음
+3. RED 이면 `troubleshoot-failures` 로 로그를 진단하고 테스트 코드·SQL·스텁을 수정해 2번부터 재실행 (최대 3회. 그래도 RED 면 시도 내역과 함께 사용자에게 보고). GREEN 이면 다음 단계로
+4. app 컨테이너 종료 → JaCoCo exec 파일 수집 → 커버리지 리포트 생성
+5. 대상 클래스별 구문 커버리지 70% 이상인지 판정
+6. 미달 시 미커버 분기를 분석하여 테스트를 자동 추가하고 1번부터 재실행 (3번의 RED 루프와 별개로 최대 3회 반복)
+7. 커버리지 PASS 후 뮤테이션 충분성 게이트(`assess-mutation`): 프로덕션 코드에 결함을 가역적으로 주입하고 재빌드·재기동(`docker/mutation-restart.sh`)해 테스트가 실제로 실패하는지 확인. 샘플 뮤테이션 스코어 80% 이상이면서 최고위험 뮤턴트 생존 0건이면 PASS. 표본 부족·베이스라인 RED 는 UNDETERMINED 로 보고하고 진행을 막지 않음
+8. 생존 뮤턴트가 있으면 기존 테스트에 단언을 보강하고 7번을 재실행 (최대 2회). 게이트 종료 후 소스는 바이트 단위로 원본과 동일해야 하며, 작업 트리가 dirty 하면 `--allow-dirty` 없이는 실행되지 않음
 
 
 ---
@@ -241,22 +242,26 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 │       ├── dev-stack/{ProjectName}.md       #   inspect-stack: 기술 스택
 │       ├── dependency-map/{Controller}_{method}.md  #   dependency-map: 의존성 트리
 │       ├── test-assets/scan.json            #   scan-test-assets: 기존 테스트 자산
-│       ├── test-plan/{Class}_{Method}.md    #   plan-tests: 테스트 플랜
+│       ├── test-plan/{Class}_{Method}.md    #   plan-tests: 테스트 플랜 (+ cases.json: scan-test-assets --check-duplicate 입력)
 │       ├── key-params/{Class}_{Method}.json #   plan-tests: RED 파라미터 (mutate-red-params 입력)
 │       ├── invalid-input-plan/{Class}_{Method}.md   #   mutate-red-params: Invalid Input 변조 플랜
 │       ├── inspect-auth/{endpoint-slug}.json        #   inspect-auth: 인증 흐름
-│       ├── find-external-calls/{Class}_{method}.json #  find-external-calls: 외부 연동·이벤트 발행
+│       ├── find-external-calls/{Class}_{method}.json #  find-external-calls: 외부 연동·이벤트 발행 (--include-di-analysis 시 {Class}.json 추가)
 │       ├── test-data/                       #   derive-test-data: 테이블/컬럼 분석
 │       ├── coverage/                        #   server-coverage·assess-coverage: 커버리지 판정
 │       ├── mutation/                        #   assess-mutation: 뮤테이션 플랜·결과·베이스라인
-│       └── diagnosis/                       #   troubleshoot-failures: 실패 진단
+│       ├── diagnosis/                       #   troubleshoot-failures: 실패 진단
+│       └── test-results/                    #   run-tests: 실행 결과 XML 보존 (surefire/gradle)
 ├── docker/
 │   ├── Dockerfile                           # 서비스 빌드
 │   ├── docker-compose.yml                   # 테스트 환경 (app + DB + WireMock[+ LocalStack])
-│   ├── docker-compose.coverage.yml          # 커버리지 실행 override (JaCoCo + OTEL agent)
+│   ├── docker-compose.coverage.yml          # 커버리지 실행 override (JaCoCo agent 만; OTEL 은 docker-compose.yml 의 JDK_JAVA_OPTIONS)
 │   ├── init-db/                             # DDL 초기화 스크립트
 │   ├── jacoco-agent/                        # JaCoCo agent JAR
-│   └── jacoco-output/                       # 커버리지 exec 파일
+│   ├── jacoco-output/                       # 커버리지 exec 파일
+│   ├── mutation-restart.sh                  # 뮤테이션 게이트의 재빌드·재기동 스크립트 (run-tests Phase 4 에서 생성)
+│   ├── localstack-init/                     # LocalStack 초기화 (AWS 연동이 있는 경우)
+│   └── conf-override/                       # 외부 라이브러리 설정 오버라이드 (필요 시)
 ├── target/otel-agent/opentelemetry-javaagent.jar   # OTEL Java Agent (Pre-Step 에서 다운로드)
 └── src/test/
     ├── java/.../{PathPascal}{Method}BlackBoxTest.java  # 테스트 코드 (예: OrderCreatePostBlackBoxTest)

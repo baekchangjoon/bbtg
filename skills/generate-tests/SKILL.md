@@ -100,8 +100,8 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
 
 * **Action**: 산출물을 참조하여 다음 파일을 생성한다 (없는 경우에만):
   * `docker/Dockerfile` — 서비스 빌드 (WAR/JAR → 이미지). **Maven 프로젝트는 실행 가능한 fat JAR가 전제**다: `pom.xml`에 `spring-boot-maven-plugin`이 없으면 `mvn package` 결과가 plain JAR라 컨테이너 기동에 실패하므로, `mvn -DskipTests package spring-boot:repackage`로 빌드하거나 Dockerfile 빌드 스테이지에 repackage를 포함한다 (Gradle은 `bootJar`). OTEL Java Agent 사용 시 `COPY target/otel-agent/opentelemetry-javaagent.jar /app/opentelemetry-javaagent.jar` 포함.
-  * `docker/docker-compose.yml` — 전체 테스트 환경 (app + DB + WireMock + LocalStack, JaCoCo agent 포함). app 서비스에 OTEL Java Agent(`-javaagent`) + `OTEL_*` env 포함 (아래 체크리스트 7번).
-  * `docker/docker-compose.coverage.yml` — JaCoCo 커버리지 측정용 override. app 서비스 `JAVA_TOOL_OPTIONS`에 OTEL + JaCoCo 이중 `-javaagent`를 주입한다 (아래 체크리스트 7번).
+  * `docker/docker-compose.yml` — 전체 테스트 환경 (app + DB + WireMock + LocalStack). app 서비스는 OTEL Java Agent 를 `JDK_JAVA_OPTIONS` 로 항상 부착하고 `OTEL_*` env 를 설정하며, `JAVA_TOOL_OPTIONS` 는 `${JAVA_TOOL_OPTIONS:-}` 로 비워 두어 커버리지 주입 전용으로 쓴다 (아래 체크리스트 7번).
+  * `docker/docker-compose.coverage.yml` — cli 없이 수동으로 커버리지를 돌릴 때 쓰는 override. `JAVA_TOOL_OPTIONS` 에 JaCoCo `-javaagent` 만 정의한다 (OTEL 은 base compose 에서 이미 부착됨 — 체크리스트 7번).
   * `docker/init-db/` — DDL 초기화 (`.bbtg/references/schema.sql` 참조). DDL 작성 시 mapper XML의 모든 테이블/컬럼을 빠짐없이 포함해야 한다. 이력 테이블(`*_HIST`), 관리자 테이블 등 teardown SQL에서 참조하는 테이블도 반드시 포함.
   * `docker/jacoco-agent/jacocoagent.jar` — Maven Central에서 다운로드 또는 Maven 로컬 저장소에서 복사
   * `target/otel-agent/opentelemetry-javaagent.jar` — OpenTelemetry Java Agent(v2.12.0)를 다운로드:
