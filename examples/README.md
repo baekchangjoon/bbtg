@@ -19,7 +19,7 @@
 |------|------|
 | `.bbtg/artifacts/` | 파이프라인 각 스킬의 산출물 (test-env, dependency-map, dev-stack, test-assets, test-plan, key-params, invalid-input-plan, inspect-auth, find-external-calls, coverage, mutation, test-results) |
 | `docker/` | `Dockerfile`, `docker-compose.yml`(app + MySQL + WireMock, OTEL agent), `docker-compose.coverage.yml`, `init-db/00-init-schema.sql`, `mutation-restart.sh` |
-| `src/test/java/com/example/order/blackbox/` | `OrderCreatePostBlackBoxTest.java`(46 케이스), `OrderDetailGetBlackBoxTest.java`(23 케이스) |
+| `src/test/java/com/example/order/blackbox/` | `OrderCreatePostBlackBoxTest.java`(45 케이스), `OrderDetailGetBlackBoxTest.java`(22 케이스) |
 | `src/test/resources/sql/` | 엔드포인트별 setup/teardown SQL 템플릿 (`${PLACEHOLDER}` 치환) |
 | `src/test/resources/wiremock/` | 결제 API 스텁 6종 (success / fail / 5xx / empty-body / missing-status / delay), `baggage: tid=${TID}` 로 메서드별 격리 |
 | `src/test/resources/junit-platform.properties` | `@Execution(CONCURRENT)` 병렬 활성화 |

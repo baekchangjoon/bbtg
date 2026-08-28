@@ -355,8 +355,8 @@ examples/
 ├── docker/                    # Dockerfile, docker-compose.yml, docker-compose.coverage.yml, init-db/, mutation-restart.sh
 └── src/test/
     ├── java/com/example/order/blackbox/
-    │   ├── OrderCreatePostBlackBoxTest.java     # 46 케이스
-    │   └── OrderDetailGetBlackBoxTest.java      # 23 케이스
+    │   ├── OrderCreatePostBlackBoxTest.java     # 45 케이스
+    │   └── OrderDetailGetBlackBoxTest.java      # 22 케이스
     └── resources/
         ├── junit-platform.properties            # @Execution(CONCURRENT) 병렬 활성화
         ├── sql/order-create-post-{setup,teardown}.sql, order-detail-get-{setup,teardown}.sql
