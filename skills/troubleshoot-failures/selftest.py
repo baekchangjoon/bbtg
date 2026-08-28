@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -48,7 +49,12 @@ def _categories(diags):
 # ---------------------------------------------------------------------------
 _cats = [r["category"] for r in tf.DIAGNOSTIC_RULES]
 check("규칙 테이블: 카테고리 중복 없음", len(_cats), len(set(_cats)))
-check("규칙 테이블: 로그 정규식 규칙 15개", len(_cats), 15)
+# SKILL.md 표의 카테고리 행(| CATEGORY | ... |)을 파싱해 코드와 대조 — 문서/코드 드리프트 차단
+_skill_md = (_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+_doc_cats = set(re.findall(r"^\| *([A-Z][A-Z_]+) *\|", _skill_md, re.MULTILINE))
+check("SKILL.md 표 카테고리 == 코드 카테고리(정규식 15 + PARALLEL_NOT_ENABLED)",
+      _doc_cats, set(_cats) | {"PARALLEL_NOT_ENABLED"})
+check("SKILL.md 가 선언한 개수(16개) 와 일치", "16개" in _skill_md and len(_doc_cats) == 16, True)
 check("규칙 테이블: SEQUENCE_LAZY_INIT_RACE 포함", "SEQUENCE_LAZY_INIT_RACE" in _cats, True)
 check("규칙 테이블: SEQUENCE 규칙이 DUPLICATE_KEY 보다 앞",
       _cats.index("SEQUENCE_LAZY_INIT_RACE") < _cats.index("DUPLICATE_KEY"), True)
@@ -74,6 +80,12 @@ check("SEQ: 힌트에 init-db 사전 시드 안내 포함",
 fn_log = "Caused by: java.sql.SQLException: FUN_NEXT_SEQ_VAL: deadlock found when trying to get lock"
 check("SEQ: FUN_NEXT_SEQ_VAL 스토어드 함수명만으로도 매칭",
       "SEQUENCE_LAZY_INIT_RACE" in _categories(tf.diagnose_by_rules(fn_log)), True)
+
+for _msg in ("Duplicate entry 'ORDER_NO' for key 'SEQ_MASTER.PRIMARY'",
+             "Duplicate entry 'ORDER_NO' for key 'TB_SEQ.PRIMARY'",
+             "Duplicate entry 'SEQ_ORDER_NO' for key 'PRIMARY'"):
+    check(f"SEQ: 축약/비수식 키 형태도 매칭 — {_msg[-28:]}",
+          "SEQUENCE_LAZY_INIT_RACE" in _categories(tf.diagnose_by_rules(_msg)), True)
 
 plain_dup = "Duplicate entry 'TEST_ORD001' for key 'TB_ORDER.PRIMARY'"
 d2 = tf.diagnose_by_rules(plain_dup)
@@ -119,6 +131,16 @@ check("PAR: static import 형태 @Execution(CONCURRENT) 도 인식",
       ["PARALLEL_NOT_ENABLED"])
 check("PAR: properties 에 parallel.enabled=true → 진단 없음",
       _parallel(concurrent_src, "junit.jupiter.execution.parallel.enabled=true\n"), [])
+check("PAR: 값 TRUE(대문자) 도 활성으로 인식 (Boolean.parseBoolean)",
+      _parallel(concurrent_src, "junit.jupiter.execution.parallel.enabled=TRUE\n"), [])
+check("PAR: 주석 속 @Execution(CONCURRENT) 는 무시",
+      _parallel("// @Execution(CONCURRENT)\n/* @Execution(ExecutionMode.CONCURRENT) */\nclass T {}", "", props_exists=False), [])
+check("PAR: value= 명시형과 FQN 형태도 인식",
+      [_categories(_parallel("@Execution(value = ExecutionMode.CONCURRENT) class T {}", "", props_exists=False)),
+       _categories(_parallel("@org.junit.jupiter.api.parallel.Execution(org.junit.jupiter.api.parallel.ExecutionMode.CONCURRENT) class T {}", "", props_exists=False))],
+      [["PARALLEL_NOT_ENABLED"], ["PARALLEL_NOT_ENABLED"]])
+check("PAR: 루트 직하 프로젝트 경로도 절대경로 유지",
+      tf.locate_junit_properties("/src/test/java/T.java").startswith("/"), True)
 check("PAR: properties 있으나 parallel.enabled=false → 진단",
       _categories(_parallel(concurrent_src, "junit.jupiter.execution.parallel.enabled = false\n")),
       ["PARALLEL_NOT_ENABLED"])
@@ -163,6 +185,33 @@ with tempfile.TemporaryDirectory() as d:
           "PARALLEL_NOT_ENABLED" in out.get("re_prompt", ""), True)
     check("CLI: 에러 해시 파일을 cwd 의 .bbtg/artifacts 에 기록",
           Path(d, ".bbtg", "artifacts", ".last_error_hash").exists(), True)
+
+
+# CLI 종단: 테스트가 통과(SUCCESS)해도 병렬 미활성이면 진단 + exit 3
+with tempfile.TemporaryDirectory() as d:
+    java = Path(d, "src", "test", "java", "com", "example", "T.java")
+    java.parent.mkdir(parents=True)
+    java.write_text(concurrent_src, encoding="utf-8")
+    log = Path(d, "mvn.log")
+    log.write_text("[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n", encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, str(_SKILL_DIR / "cli.py"), "--maven-log", str(log), "--java-file", str(java)],
+        cwd=d, capture_output=True, text=True,
+    )
+    try:
+        out = json.loads(proc.stdout)
+    except Exception:  # noqa: BLE001
+        out = {"_stdout": proc.stdout, "_stderr": proc.stderr}
+    check("CLI/SUCCESS: 테스트 통과 + 병렬 미활성 → status SUCCESS 유지, PARALLEL_NOT_ENABLED 진단, exit 3",
+          (out.get("status"), _categories(out.get("diagnostics", [])), proc.returncode),
+          ("SUCCESS", ["PARALLEL_NOT_ENABLED"], 3))
+    plain = Path(d, "src", "test", "java", "com", "example", "P.java")
+    plain.write_text(plain_src, encoding="utf-8")
+    proc2 = subprocess.run(
+        [sys.executable, str(_SKILL_DIR / "cli.py"), "--maven-log", str(log), "--java-file", str(plain)],
+        cwd=d, capture_output=True, text=True,
+    )
+    check("CLI/SUCCESS: 결함 없는 통과는 종전대로 exit 0", proc2.returncode, 0)
 
 
 def main():

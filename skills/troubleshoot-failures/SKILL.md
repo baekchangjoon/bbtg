@@ -27,7 +27,7 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 | WIREMOCK_MAPPING | No response could be served | WireMock 매핑 URL 확인 |
 | DUPLICATE_KEY | Duplicate entry | PK/UNIQUE 충돌 확인 |
 | FK_VIOLATION | foreign key constraint | INSERT/DELETE 순서 확인 |
-| SEQUENCE_LAZY_INIT_RACE | `Duplicate entry '.*' for key '.*SEQUENCES.*PRIMARY'`, `FUN_NEXT_SEQ_VAL` | 시퀀스 행 lazy 생성 경쟁 → 해당 `SEQ_*` 행을 init-db에 사전 시드 |
+| SEQUENCE_LAZY_INIT_RACE | 키 이름에 `SEQUENCE`/`SEQ_`/`_SEQ` 가 포함된 PRIMARY 중복 (`for key 'TB_SEQUENCES.PRIMARY'`, `'SEQ_MASTER.PRIMARY'`), 값이 `SEQ_*` 인 PRIMARY 중복 (`Duplicate entry 'SEQ_ORDER_NO' for key 'PRIMARY'`), `FUN_NEXT_SEQ_VAL` | 시퀀스 행 lazy 생성 경쟁 → 해당 `SEQ_*` 행을 init-db에 사전 시드 |
 | PARALLEL_NOT_ENABLED | (소스 구성 검사) `--java-file` 에 `@Execution(CONCURRENT)` 존재 + `src/test/resources/junit-platform.properties` 부재 또는 `junit.jupiter.execution.parallel.enabled=true` 없음 | 병렬 미활성 → `junit-platform.properties`에 `parallel.enabled=true` 추가. properties 위치가 관례와 다르면 `--junit-properties` 로 지정 |
 
 ## 사용법
@@ -61,9 +61,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/troubleshoot-failures/cli.py \
 
 | Code | 의미 | 후속 동작 |
 |------|------|----------|
-| 0 | 테스트 성공 | 루프 종료 |
+| 0 | 테스트 성공 (소스 구성 결함 없음) | 루프 종료 |
 | 1 | 입력 오류 | 에러 처리 |
-| 3 | 진단 완료, 수정 필요 | 에이전트 재시도 |
+| 3 | 진단 완료, 수정 필요. 테스트가 통과했더라도 `PARALLEL_NOT_ENABLED` 같은 소스 구성 결함이 있으면 `status: SUCCESS` + `diagnostics` 와 함께 3 을 반환한다 | 에이전트 재시도 |
 | 4 | BLOCKED (동일 에러 반복) | 수동 개입 요청 |
 
 ## 동일 에러 반복 감지
