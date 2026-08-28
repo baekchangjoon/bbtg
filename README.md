@@ -26,7 +26,7 @@ bbtg/
 │   ├── create.md            # /bbtg:create — 테스트 생성
 │   └── run.md               # /bbtg:run — 테스트 실행 + 커버리지
 └── skills/                  # Claude Code가 자동 발견하는 스킬
-    ├── generate-tests/          # 테스트 생성 파이프라인 (Pre-Step → Step 5-B; Step 6 은 run-tests 에 위임)
+    ├── generate-tests/          # 테스트 생성 파이프라인 (Pre-Step → Step 6; Step 6 의 실행·보강 절차는 run-tests 에 정의)
     ├── run-tests/           # 테스트 실행 + 커버리지 보강 루프
     ├── common_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거 등)
     ├── inspect-stack/         # 프로젝트 기술 스택 탐지
@@ -71,11 +71,7 @@ BBTG가 실행되는 환경에 아래 프로그램이 필수적으로 설치되�
 
 ### 1. 소스 준비
 
-이 저장소 디렉토리가 곧 로컬 마켓플레이스입니다(`.claude-plugin/marketplace.json` 의 `source: "./"`). 이미 디렉토리가 있으면 그 경로를 그대로 사용합니다. 원격 저장소에서 받는 경우에는 clone 합니다 (아래 URL 은 자리표시자이며, 배포 위치에 맞게 바꿉니다):
-
-```bash
-git clone <bbtg 저장소 URL> bbtg
-```
+이 저장소 디렉토리가 곧 로컬 마켓플레이스입니다(`.claude-plugin/marketplace.json` 의 `source: "./"`). 현재 원격 저장소는 없으므로, 이 디렉토리를 확보한 뒤 그 경로를 다음 단계에 사용합니다.
 
 ### 2. Claude Code에 플러그인 설치
 
@@ -128,7 +124,7 @@ src/main/java/com/example/controller/OrderController.java 파일에 대해
 Black-Box API Integration Test를 생성해줘.
 ```
 
-BBTG가 생성 파이프라인(Pre-Step → Step 0 ~ 5-B)을 실행하며, 예를 들어 `POST /order/create` 엔드포인트에 대해 다음 산출물을 생성합니다:
+BBTG가 파이프라인(Pre-Step → Step 0 ~ 6)을 실행하며, 예를 들어 `POST /order/create` 엔드포인트에 대해 다음 산출물을 생성합니다:
 
 - 테스트 코드: `src/test/java/.../OrderCreatePostBlackBoxTest.java`
 - Setup/Teardown SQL: `src/test/resources/sql/order-create-post-setup.sql`, `order-create-post-teardown.sql`
@@ -137,7 +133,7 @@ BBTG가 생성 파이프라인(Pre-Step → Step 0 ~ 5-B)을 실행하며, 예�
 
 파일명은 `{경로 Pascal}{HTTP 메서드}BlackBoxTest.java`, `{경로-kebab}-{http-method}-setup.sql` 규칙을 따릅니다. 같은 경로에 GET/POST 가 함께 있어도 충돌하지 않도록 HTTP 메서드를 항상 붙입니다. 대상 저장소에 이미 테스트 네이밍 규약이 있으면(Step 0.5 에서 탐지) 그 규약을 우선합니다.
 
-`/bbtg:create` 는 여기까지(코드 생성과 정적 검증) 수행합니다. Docker 기동·테스트 실행·커버리지 보강(Step 6)은 아래 `/bbtg:run` 이 담당합니다.
+`/bbtg:create` 는 코드 생성과 정적 검증(Step 5-B)에서 멈추지 않고 Step 6 — Docker 환경 기동, 테스트 실행, 커버리지 판정·보강 — 까지 이어서 수행합니다. 즉 한 번의 `/bbtg:create` 로 대상 프로젝트에 Docker 컨테이너가 기동되고 테스트가 실제로 실행됩니다. 아래 `/bbtg:run` 은 이미 생성된 테스트를 다시 실행·보강하거나 뮤테이션 게이트를 돌릴 때 단독으로 사용합니다.
 
 ### 테스트 실행: 두 번째 프롬프트 예시
 
@@ -155,7 +151,7 @@ BBTG가 생성 파이프라인(Pre-Step → Step 0 ~ 5-B)을 실행하며, 예�
 docker/
 ├── Dockerfile                    # 대상 서비스 빌드 (WAR/JAR → 이미지)
 ├── docker-compose.yml            # 전체 테스트 환경 (app + DB + WireMock; AWS 연동이 있으면 LocalStack 추가)
-├── docker-compose.coverage.yml   # 커버리지 실행용 override (JaCoCo + OTEL 이중 javaagent)
+├── docker-compose.coverage.yml   # 커버리지 실행용 override (JaCoCo agent 주입; OTEL agent 는 docker-compose.yml 의 JDK_JAVA_OPTIONS 로 항상 부착)
 ├── init-db/                      # DDL 초기화 스크립트
 ├── jacoco-agent/                 # JaCoCo agent JAR
 ├── jacoco-output/                # 커버리지 exec 파일 출력
@@ -163,7 +159,7 @@ docker/
 └── conf-override/                # 외부 라이브러리 설정 오버라이드 (필요 시)
 ```
 
-OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에 두며 Dockerfile 이 이 경로를 복사합니다.
+OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에 두며 Dockerfile 이 이 경로를 복사합니다. app 서비스는 OTEL agent 를 `JDK_JAVA_OPTIONS` 로, JaCoCo agent 를 `JAVA_TOOL_OPTIONS`(`server-coverage` 가 호스트 환경변수로 주입) 로 나누어 부착합니다. 두 agent 를 `JAVA_TOOL_OPTIONS` 하나에 기본값으로 묶으면 `server-coverage` 가 값을 덮어쓰는 순간 OTEL 이 빠져 WireMock 의 baggage 격리가 깨집니다 (`examples/` 실행에서 실측).
 
 테스트 실행 시 BBTG가 다음 루프를 수행합니다:
 
@@ -172,6 +168,8 @@ OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에
 3. app 컨테이너 종료 → JaCoCo exec 파일 수집 → 커버리지 리포트 생성
 4. 대상 클래스별 구문 커버리지 70% 이상인지 판정
 5. 미달 시 미커버 분기를 분석하여 테스트를 자동 추가하고 1번부터 재실행 (최대 3회 반복)
+6. 커버리지 PASS 후 뮤테이션 충분성 게이트(`assess-mutation`): 프로덕션 코드에 결함을 가역적으로 주입하고 재빌드·재기동(`docker/mutation-restart.sh`)해 테스트가 실제로 실패하는지 확인. 샘플 뮤테이션 스코어 80% 이상이면서 최고위험 뮤턴트 생존 0건이면 PASS. 표본 부족·베이스라인 RED 는 UNDETERMINED 로 보고하고 진행을 막지 않음
+7. 생존 뮤턴트가 있으면 기존 테스트에 단언을 보강하고 6번을 재실행 (최대 2회). 게이트 종료 후 소스는 바이트 단위로 원본과 동일해야 하며, 작업 트리가 dirty 하면 `--allow-dirty` 없이는 실행되지 않음
 
 
 ---

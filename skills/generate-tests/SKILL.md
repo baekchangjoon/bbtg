@@ -132,9 +132,10 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
     ```dockerfile
     COPY target/otel-agent/opentelemetry-javaagent.jar /app/opentelemetry-javaagent.jar
     ```
-  * **docker-compose.yml** (app 서비스 `environment`) — `JAVA_TOOL_OPTIONS`에 `-javaagent`를 추가하고 OTEL env를 설정 (exporter는 테스트 전용이므로 모두 `none`, baggage propagator 활성화):
+  * **docker-compose.yml** (app 서비스 `environment`) — OTEL agent 는 `JDK_JAVA_OPTIONS`(java 런처가 읽는 표준 env)로 부착하고 OTEL env를 설정 (exporter는 테스트 전용이므로 모두 `none`, baggage propagator 활성화). `JAVA_TOOL_OPTIONS` 는 아래 커버리지 주입 전용으로 비워 둔다:
     ```yaml
-    JAVA_TOOL_OPTIONS: -DLOCALSTACK_ENDPOINT=http://localstack:4566 -javaagent:/app/opentelemetry-javaagent.jar
+    JDK_JAVA_OPTIONS: -DLOCALSTACK_ENDPOINT=http://localstack:4566 -javaagent:/app/opentelemetry-javaagent.jar
+    JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}
     OTEL_TRACES_EXPORTER: none
     OTEL_METRICS_EXPORTER: none
     OTEL_LOGS_EXPORTER: none
@@ -143,15 +144,15 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
   * **커버리지 주입 방식 (run-tests의 `server-coverage` cli와 정합 필수)**: `server-coverage` cli는 커버리지 실행 시 **호스트 환경변수 `JAVA_TOOL_OPTIONS`**로 `-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/server-coverage.exec,...`를 주입하고, `./jacoco-agent:/jacoco`, `./jacoco-output:/jacoco-output` volume(compose 파일 위치 기준)을 전제로 한다. 따라서 **docker-compose.yml의 app 서비스는 반드시 env 치환을 열어둬야 한다**:
     ```yaml
     environment:
-      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--javaagent:/app/opentelemetry-javaagent.jar}
+      JDK_JAVA_OPTIONS: -javaagent:/app/opentelemetry-javaagent.jar
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}
     volumes:
       - ./jacoco-agent:/jacoco
       - ./jacoco-output:/jacoco-output
     ```
-    기본값(치환 미주입 시)은 OTEL agent만 부착하고, 커버리지 실행 시 cli가 주입한 값이 우선한다. 커버리지 실행에서도 OTEL 격리가 필요하면 `docker-compose.coverage.yml` override에 OTEL을 **먼저** 둔 이중 agent를 정의한다 (JaCoCo는 cli와 동일한 destfile 모드):
+    **OTEL 을 `JAVA_TOOL_OPTIONS` 의 기본값(`${JAVA_TOOL_OPTIONS:--javaagent:otel}`)으로 두지 않는다.** cli 가 호스트 env 로 JaCoCo 만 주입하는 순간 기본값이 사라져 OTEL 이 빠지고, baggage 가 전파되지 않아 WireMock 스텁 매칭이 전부 실패한다 (examples/ 실행에서 21건 실패로 실측). OTEL 은 항상 `JDK_JAVA_OPTIONS`, JaCoCo 는 항상 `JAVA_TOOL_OPTIONS` 로 분리하면 두 agent 가 공존한다. cli 없이 수동으로 커버리지를 돌릴 때는 `docker-compose.coverage.yml` override 에 JaCoCo 만 정의한다 (cli 와 동일한 destfile 모드):
     ```yaml
     JAVA_TOOL_OPTIONS: >-
-      -javaagent:/app/opentelemetry-javaagent.jar
       -javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/server-coverage.exec,append=false
     OTEL_TRACES_EXPORTER: none
     OTEL_METRICS_EXPORTER: none
