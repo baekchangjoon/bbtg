@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPath": "/api/v1/pay",
+    "headers": { "baggage": { "contains": "tid=${TID}" } }
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": { "status": "FAIL", "transactionId": "TX-${TID}" }
+  }
+}

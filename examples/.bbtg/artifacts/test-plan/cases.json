@@ -1,0 +1,9 @@
+[
+  {"case_id":"happyPath_branch_createOrder_4","http_method":"POST","path":"/order/create","expected_status":200},
+  {"case_id":"invalidInput_missing_phone","http_method":"POST","path":"/order/create","expected_status":500},
+  {"case_id":"errorPath_giftNo_noData","http_method":"POST","path":"/order/create","expected_status":200},
+  {"case_id":"errorPath_code3011","http_method":"POST","path":"/order/create","expected_status":500},
+  {"case_id":"errorPath_code3012","http_method":"POST","path":"/order/create","expected_status":500},
+  {"case_id":"happyPath_branch_getOrderDetail_1","http_method":"GET","path":"/order/detail","query_keys":["order_id"],"expected_status":200},
+  {"case_id":"invalidInput_missing_orderId","http_method":"GET","path":"/order/detail","expected_status":500}
+]

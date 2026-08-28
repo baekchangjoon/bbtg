@@ -1,0 +1,124 @@
+ Image bbtg-example-run-app Building 
+#1 [internal] load local bake definitions
+#1 reading from stdin 739B done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 764B done
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/eclipse-temurin:17-jre
+#3 DONE 0.0s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 140B done
+#4 DONE 0.0s
+
+#5 [1/5] FROM docker.io/library/eclipse-temurin:17-jre@sha256:e4f018a55645ad204892e44eb35437518d7e108ba2a2dce305024ab371d24876
+#5 resolve docker.io/library/eclipse-temurin:17-jre@sha256:e4f018a55645ad204892e44eb35437518d7e108ba2a2dce305024ab371d24876 done
+#5 DONE 0.0s
+
+#6 [internal] load build context
+#6 transferring context: 189B done
+#6 DONE 0.0s
+
+#7 [3/5] COPY target/order-api-1.0.0-SNAPSHOT.jar /app/app.jar
+#7 CACHED
+
+#8 [4/5] COPY target/otel-agent/opentelemetry-javaagent.jar /app/opentelemetry-javaagent.jar
+#8 CACHED
+
+#9 [2/5] WORKDIR /app
+#9 CACHED
+
+#10 [5/5] RUN mkdir -p /jacoco /jacoco-output
+#10 CACHED
+
+#11 exporting to image
+#11 exporting layers done
+#11 exporting manifest sha256:d71734913edfe75fff8625031e9c539acff5a7ef5bfe459568e462143ae34358 done
+#11 exporting config sha256:ed83d99b2aa865a36d7eb63222908aff75313512550f8a4333f9f61fa4d7e9f7 done
+#11 exporting attestation manifest sha256:4666ccfb56371743f22c7433ecad6c04fbed9c0e1fd33d697456f65efe96b8a0
+#11 exporting attestation manifest sha256:4666ccfb56371743f22c7433ecad6c04fbed9c0e1fd33d697456f65efe96b8a0 0.0s done
+#11 exporting manifest list sha256:c82440baf3611cb8cf4f61f6587d163fa144323c4f80ca3d6135962af0287d7c done
+#11 naming to docker.io/library/bbtg-example-run-app:latest done
+#11 unpacking to docker.io/library/bbtg-example-run-app:latest done
+#11 DONE 0.0s
+
+#12 resolving provenance for metadata file
+#12 DONE 0.0s
+ Image bbtg-example-run-app Built 
+ Container bbtg-example-run-mysql-1 Running 
+ Container bbtg-example-run-wiremock-1 Running 
+ Container bbtg-example-run-app-1 Recreate 
+ Container bbtg-example-run-app-1 Recreated 
+ Container bbtg-example-run-wiremock-1 Waiting 
+ Container bbtg-example-run-mysql-1 Waiting 
+ Container bbtg-example-run-mysql-1 Healthy 
+ Container bbtg-example-run-wiremock-1 Healthy 
+ Container bbtg-example-run-app-1 Starting 
+ Container bbtg-example-run-app-1 Started 
+ Container bbtg-example-run-app-1 Running 
+ Container bbtg-example-run-mysql-1 Running 
+ Container bbtg-example-run-wiremock-1 Running 
+ Container bbtg-example-run-wiremock-1 Waiting 
+ Container bbtg-example-run-mysql-1 Waiting 
+ Container bbtg-example-run-wiremock-1 Healthy 
+ Container bbtg-example-run-mysql-1 Healthy 
+ Container bbtg-example-run-app-1 Stopping 
+ Container bbtg-example-run-app-1 Stopped 
+  JaCoCo 공통 버전: 0.8.12
+============================================================
+  JaCoCo Server-Side Coverage
+============================================================
+  Project:      /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api
+  Build System: maven
+  Server Dir:   /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/server
+  JaCoCo Agent: /Users/changjoonbaek/.m2/repository/org/jacoco/org.jacoco.agent/0.8.12/org.jacoco.agent-0.8.12-runtime.jar
+  JaCoCo CLI:   /Users/changjoonbaek/.m2/repository/org/jacoco/org.jacoco.cli/0.8.12/org.jacoco.cli-0.8.12-nodeps.jar
+  Package:      com.example.order
+  Includes:     com.example.order.*
+============================================================
+
+  테스트 태스크: maven:test (출처: --test-task)
+
+[1/4] 서버 기동 (JaCoCo agent 포함)
+  Docker Compose: docker/docker-compose.yml
+  JaCoCo agent: -javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/server-coverage.exec,append=false,includes=com.example.order.*
+  서버 준비 대기 중... (http://localhost:8080)
+  ✅ 서버 준비 완료 (6초)
+
+[2/4] 테스트 실행
+  빌드 시스템: maven
+  테스트 태스크: maven:test (출처: --test-task)
+  테스트 실행: OrderCreatePostBlackBoxTest,OrderDetailGetBlackBoxTest
+  커맨드: mvn test -pl . -Dtest=OrderCreatePostBlackBoxTest,OrderDetailGetBlackBoxTest -Dtest.server.url=http://localhost:8080 -Dtest.db.url=jdbc:mysql://localhost:13306/orderdb -Dtest.db.user=order_user -Dtest.db.password=order_pass -Dtest.wiremock.url=http://localhost:9090
+  ✅ GREEN — Tests: 67, Failures: 0, Errors: 0, Skipped: 0
+
+[3/4] 서버 종료 (exec 파일 생성)
+  app 서비스 종료: docker compose stop app
+  exec 파일 대기...
+  ✅ exec 파일 생성 완료: 1KB (1초)
+
+[4/4] 커버리지 리포트 생성
+  리포트 생성 중...
+  ✅ 리포트 생성 완료 (16 classes)
+  HTML: /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/site/server-coverage/index.html
+  XML:  /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/site/server-coverage/server-coverage.xml
+
+======================================================================
+  패키지별 커버리지 요약
+======================================================================
+
+  [핵심 패키지]
+    com.example.order.controller                               100.0%
+    com.example.order.service                                   98.5%
+
+  [기타 패키지]
+    com.example.order                                          100.0%
+    com.example.order.config                                   100.0%
+    com.example.order.config.interceptor                       100.0%
+    com.example.order.external                                  84.6%
+    com.example.order.model                                     90.2%
+    com.example.order.util                                      54.9%
+======================================================================

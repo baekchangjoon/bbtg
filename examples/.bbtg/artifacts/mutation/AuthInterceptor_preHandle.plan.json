@@ -1,0 +1,356 @@
+{
+  "target_file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+  "class": "AuthInterceptor",
+  "method": "preHandle",
+  "engine": "tree-sitter",
+  "source_sha256": "f35de8788d15efe402bcf663a964ab3e9b992c1f0002ff1262d01bddf3d8e2b1",
+  "generated_at": 1787912344.9530659,
+  "requested_operators": [
+    "REMOVE_CALL",
+    "REMOVE_CALL_ASSIGN",
+    "RETURN_TRUE",
+    "SWITCH_COLLAPSE",
+    "REMOVE_ANNOTATION",
+    "CONDITION_FALSE",
+    "NEGATE_CONDITIONAL",
+    "REMOVE_SWITCH_CASE",
+    "BOUNDARY",
+    "RETURN_FALSE",
+    "SWAP_ARGS",
+    "LITERAL",
+    "RETURN_NULL",
+    "MATH"
+  ],
+  "candidates_total": 25,
+  "selected_total": 8,
+  "max_mutants": 8,
+  "excluded": [],
+  "operator_coverage": {
+    "REMOVE_CALL": {
+      "candidates": 2,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": ""
+    },
+    "REMOVE_CALL_ASSIGN": {
+      "candidates": 0,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "RETURN_TRUE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWITCH_COLLAPSE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "REMOVE_ANNOTATION": {
+      "candidates": 0,
+      "assertion_class": "contract",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "CONDITION_FALSE": {
+      "candidates": 5,
+      "assertion_class": "status",
+      "weight": 8,
+      "reason": ""
+    },
+    "NEGATE_CONDITIONAL": {
+      "candidates": 3,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": ""
+    },
+    "REMOVE_SWITCH_CASE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "BOUNDARY": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "RETURN_FALSE": {
+      "candidates": 1,
+      "assertion_class": "status",
+      "weight": 6,
+      "reason": ""
+    },
+    "SWAP_ARGS": {
+      "candidates": 1,
+      "assertion_class": "body",
+      "weight": 6,
+      "reason": ""
+    },
+    "LITERAL": {
+      "candidates": 13,
+      "assertion_class": "body",
+      "weight": 5,
+      "reason": ""
+    },
+    "RETURN_NULL": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 4,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "MATH": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWAP_STATEMENTS": {
+      "candidates": 0,
+      "assertion_class": "side_effect",
+      "weight": 6,
+      "reason": "옵트인 연산자 — --operators 로 명시해야 사용"
+    }
+  },
+  "uncovered_operators": [
+    {
+      "operator": "REMOVE_CALL_ASSIGN",
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "RETURN_TRUE",
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "SWITCH_COLLAPSE",
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "REMOVE_ANNOTATION",
+      "assertion_class": "contract",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "REMOVE_SWITCH_CASE",
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "BOUNDARY",
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "RETURN_NULL",
+      "assertion_class": "body",
+      "weight": 4,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "MATH",
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    }
+  ],
+  "sampling": {
+    "max_mutants": 8,
+    "pool_after_exclude": 25,
+    "selected": 8,
+    "shortfall": 0,
+    "per_operator_cap": 3,
+    "max_single_operator_share_pct": 25.0,
+    "by_assertion_class": {
+      "body": {
+        "label": "응답 본문 필드·계산값 단언",
+        "candidates": 14,
+        "selected": 2,
+        "share_pct": 25.0
+      },
+      "side_effect": {
+        "label": "DB 부수효과·외부 호출·이벤트 발행 단언",
+        "candidates": 2,
+        "selected": 2,
+        "share_pct": 25.0
+      },
+      "status": {
+        "label": "상태코드/분기 단언",
+        "candidates": 9,
+        "selected": 4,
+        "share_pct": 50.0
+      }
+    },
+    "by_operator": {
+      "LITERAL": {
+        "candidates": 13,
+        "selected": 1
+      },
+      "CONDITION_FALSE": {
+        "candidates": 5,
+        "selected": 2
+      },
+      "NEGATE_CONDITIONAL": {
+        "candidates": 3,
+        "selected": 1
+      },
+      "REMOVE_CALL": {
+        "candidates": 2,
+        "selected": 2
+      },
+      "SWAP_ARGS": {
+        "candidates": 1,
+        "selected": 1
+      },
+      "RETURN_FALSE": {
+        "candidates": 1,
+        "selected": 1
+      }
+    },
+    "unsampled_operators": []
+  },
+  "mutants": [
+    {
+      "id": "M01",
+      "fingerprint": "3f051348744e8629",
+      "operator": "REMOVE_CALL",
+      "assertion_class": "side_effect",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "method": "preHandle",
+      "line": 23,
+      "column": 13,
+      "start_byte": 859,
+      "end_byte": 883,
+      "original": "response.setStatus(401);",
+      "replacement": ";",
+      "description": "호출문 삭제: response.setStatus(401)",
+      "weight": 10
+    },
+    {
+      "id": "M02",
+      "fingerprint": "1bcfbaf3ffe1dea3",
+      "operator": "REMOVE_CALL",
+      "assertion_class": "side_effect",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "method": "preHandle",
+      "line": 45,
+      "column": 9,
+      "start_byte": 1447,
+      "end_byte": 1492,
+      "original": "request.setAttribute(\"authModel\", authModel);",
+      "replacement": ";",
+      "description": "호출문 삭제: request.setAttribute(\"authModel\", authModel)",
+      "weight": 10
+    },
+    {
+      "id": "M03",
+      "fingerprint": "f5896bf76d7da14f",
+      "operator": "CONDITION_FALSE",
+      "assertion_class": "status",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "method": "preHandle",
+      "line": 22,
+      "column": 12,
+      "start_byte": 808,
+      "end_byte": 844,
+      "original": "(apiId == null || accessKey == null)",
+      "replacement": "(false)",
+      "description": "if 가드 무력화: if (apiId == null || accessKey == null) -> if (false)",
+      "weight": 8
+    },
+    {
+      "id": "M04",
+      "fingerprint": "55a5811a61a4b661",
+      "operator": "CONDITION_FALSE",
+      "assertion_class": "status",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "method": "preHandle",
+      "line": 29,
+      "column": 12,
+      "start_byte": 1032,
+      "end_byte": 1051,
+      "original": "(authModel == null)",
+      "replacement": "(false)",
+      "description": "if 가드 무력화: if (authModel == null) -> if (false)",
+      "weight": 8
+    },
+    {
+      "id": "M05",
+      "fingerprint": "d261e877b2c961cd",
+      "operator": "NEGATE_CONDITIONAL",
+      "assertion_class": "status",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "method": "preHandle",
+      "line": 22,
+      "column": 19,
+      "start_byte": 815,
+      "end_byte": 817,
+      "original": "==",
+      "replacement": "!=",
+      "description": "비교 연산자 반전: == -> != (line 22)",
+      "weight": 7
+    },
+    {
+      "id": "M06",
+      "fingerprint": "f29c223be1c42f0f",
+      "operator": "SWAP_ARGS",
+      "assertion_class": "body",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "method": "preHandle",
+      "line": 27,
+      "column": 48,
+      "start_byte": 990,
+      "end_byte": 1006,
+      "original": "apiId, accessKey",
+      "replacement": "accessKey, apiId",
+      "description": "인자 스왑: getApiAuth(apiId, accessKey …) 의 앞 두 인자",
+      "weight": 6
+    },
+    {
+      "id": "M07",
+      "fingerprint": "4ba4e65460c9eec1",
+      "operator": "RETURN_FALSE",
+      "assertion_class": "status",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "method": "preHandle",
+      "line": 46,
+      "column": 9,
+      "start_byte": 1501,
+      "end_byte": 1513,
+      "original": "return true;",
+      "replacement": "return false;",
+      "description": "boolean 반환 강제: return true -> return false",
+      "weight": 6
+    },
+    {
+      "id": "M08",
+      "fingerprint": "2318f5afe21e471e",
+      "operator": "LITERAL",
+      "assertion_class": "body",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "method": "preHandle",
+      "line": 18,
+      "column": 42,
+      "start_byte": 665,
+      "end_byte": 673,
+      "original": "\"Api-Id\"",
+      "replacement": "\"\"",
+      "description": "문자열 리터럴 변조: \"Api-Id\" -> \"\"",
+      "weight": 5
+    }
+  ],
+  "note": "이 표본은 고위험 뮤턴트로 의도적으로 편향되어 있다. 산출 지표는 전수 mutation score가 아니라 표본 검출률이다. uncovered_operators 에 있는 연산자는 이 표본으로 전혀 검증되지 않았다."
+}

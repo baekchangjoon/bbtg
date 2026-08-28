@@ -1,0 +1,69 @@
+========================================================================
+  Mutation Gate — OrderService.createOrder
+========================================================================
+  대상 파일:  /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java
+  뮤턴트:     8개 (후보 9개 중)
+  임계값:     80%
+  계획 산출물: /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/OrderService_createOrder.plan.json
+  test-cmd:   mvn -q -o test -Dtest=OrderCreatePostBlackBoxTest -Dtest.server.url=http://localhost:8080 -Dtest.db.url=jdbc:mysql://localhost:13306/orderdb -Dtest.db.user=order_user -Dtest.db.password=order_pass -Dtest.wiremock.url=http://localhost:9090
+========================================================================
+  백업:       /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/.backup/OrderService.java__c4dc84d8b115.bak
+
+[베이스라인] 원본 소스로 스위트 실행 (1회)
+  ✅ 베이스라인 GREEN (1회 연속)
+  📁 베이스라인 리포트 1건 보존: /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/baseline/OrderService_createOrder
+     (tests=45 failures=0 errors=0)
+
+[1/8] M01 REMOVE_CALL (L30)
+       호출문 삭제: orderMapper.insertOrder(phone, request.getGiftNo(), request.getAmount())
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_emptyBody(TestInfo) (13초, 시도 1회)
+
+[2/8] M02 CONDITION_FALSE (L20)
+       if 가드 무력화: if (phone == null || phone.isEmpty()) -> if (false)
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#invalidInput_missing_phone(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_phone_EMPTY(TestInfo) (15초, 시도 1회)
+
+[3/8] M03 CONDITION_FALSE (L25)
+       if 가드 무력화: if (existing != null) -> if (false)
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_code3011_duplicateGiftNo(TestInfo) (15초, 시도 1회)
+
+[4/8] M04 NEGATE_CONDITIONAL (L20)
+       비교 연산자 반전: == -> != (line 20)
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_emptyBody(TestInfo) (13초, 시도 1회)
+
+[5/8] M05 NEGATE_CONDITIONAL (L25)
+       비교 연산자 반전: != -> == (line 25)
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_emptyBody(TestInfo) (15초, 시도 1회)
+
+[6/8] M06 LITERAL (L21)
+       문자열 리터럴 변조: "3010" -> ""
+       ❌ SURVIVED — 스위트 GREEN — 결함이 검출되지 않음 (15초, 시도 1회)
+
+[7/8] M07 LITERAL (L26)
+       문자열 리터럴 변조: "3011" -> ""
+       ❌ SURVIVED — 스위트 GREEN — 결함이 검출되지 않음 (15초, 시도 1회)
+
+[8/8] M08 RETURN_NULL (L36)
+       참조형 반환 무력화: return OrderModel.fromRow(created) -> return null
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_LENGTH_SHRUNK(TestInfo) (13초, 시도 1회)
+
+[최종 원복] 원본 소스로 재빌드·재기동
+  ✅ SUT가 원본 코드로 복귀했습니다.
+
+========================================================================
+  Mutation Gate Result — OrderService.createOrder
+========================================================================
+  샘플 뮤테이션 스코어: 75.0%  (임계값 80%)  ❌ FAIL
+  KILLED 6  SURVIVED 2  INVALID 0  ERROR 0  NOT_RUN 0  (분모 8 / 계획 8)
+  소요 135.2초 (뮤턴트당 평균 16.9초)
+  test-cmd: mvn -q -o test -Dtest=OrderCreatePostBlackBoxTest -Dtest.server.url=http://localhost:8080 -Dtest.db.url=jdbc:mysql://localhost:13306/orderdb -Dtest.db.user=order_user -Dtest.db.password=order_pass -Dtest.wiremock.url=http://localhost:9090
+  ⚠️  후보 0건 연산자 9종 — 이 결함 유형은 검증되지 않았습니다: REMOVE_CALL_ASSIGN, RETURN_TRUE, SWITCH_COLLAPSE, REMOVE_ANNOTATION, REMOVE_SWITCH_CASE, BOUNDARY, RETURN_FALSE, SWAP_ARGS, MATH
+  ────────────────────────────────────────────────────────────────────
+  살아남은 뮤턴트 — 다음 단언이 누락되어 있습니다:
+   ❌ M06 LITERAL (L21) 문자열 리터럴 변조: "3010" -> ""
+      → 리터럴 값을 바꿔도 통과한다. 그 값이 흘러가는 응답 필드·상태코드·저장 값을 단언하라.
+   ❌ M07 LITERAL (L26) 문자열 리터럴 변조: "3011" -> ""
+      → 리터럴 값을 바꿔도 통과한다. 그 값이 흘러가는 응답 필드·상태코드·저장 값을 단언하라.
+========================================================================
+  ⚠️  이 값은 전수 mutation score가 아니라 고위험 뮤턴트 표본의 검출률이다. 다른 도구·프로젝트의 mutation score와 절대값 비교를 하지 말 것. uncovered_operators 에 있는 결함 유형은 전혀 검증되지 않았다.
+========================================================================
+exit=1

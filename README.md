@@ -346,22 +346,32 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 
 ## 샘플 산출물
 
-`examples/` 폴더에 BBTG가 실제 프로젝트에서 생성한 산출물 예시가 포함되어 있습니다. 전화번호 유효성 검증 API(`POST /user/phone/check`)를 대상으로 파이프라인 전체를 실행한 결과물입니다. (식별자·패키지·호스트명은 범용 명칭으로 치환되어 있습니다.)
+`examples/` 폴더에 bbtg v1.1.0 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
 
 ```
 examples/
-├── .bbtg/artifacts/          # 스킬 산출물 (의존성 트리, 테스트 플랜, 인증 분석 등)
-├── docker/                      # Docker 환경 (Dockerfile, docker-compose.yml, DDL)
+├── README.md                  # 실행한 명령 전체, 테스트·커버리지·뮤테이션 결과, 실행 중 발견한 사항
+├── .bbtg/artifacts/           # 스킬 산출물 12종 (test-env, dependency-map, …, coverage, mutation, test-results)
+├── docker/                    # Dockerfile, docker-compose.yml, docker-compose.coverage.yml, init-db/, mutation-restart.sh
 └── src/test/
-    ├── java/.../SamplePhoneCheckControllerBlackBoxTest.java
+    ├── java/com/example/order/blackbox/
+    │   ├── OrderCreatePostBlackBoxTest.java     # 46 케이스
+    │   └── OrderDetailGetBlackBoxTest.java      # 23 케이스
     └── resources/
-        ├── sql/user-phone-check-setup.sql, user-phone-check-teardown.sql
-        └── wiremock/user-phone-check-*.json
+        ├── junit-platform.properties            # @Execution(CONCURRENT) 병렬 활성화
+        ├── sql/order-create-post-{setup,teardown}.sql, order-detail-get-{setup,teardown}.sql
+        └── wiremock/order-create-post-payment-{success,fail,5xx,empty-body,missing-status,delay}.json
 ```
 
-JaCoCo 커버리지 리포트는 파이프라인 실행 시 대상 프로젝트에서 생성됩니다 (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`).
+결과 (`examples/README.md` 에 assess-coverage 출력 원문 수록):
 
-`tests/` 폴더의 각 픽스처 프로젝트(`tests/<fixture>/.bbtg/artifacts/`)에도 분석 스킬 산출물 예시가 있습니다.
+- 테스트 실행: 67건, 실패 0 (`server-coverage` 4회차. 1~3회차 실패 원인과 수정은 `examples/README.md` 참조)
+- 커버리지: 의존성 트리의 대상 클래스 전부 PASS (`OrderController` INSTRUCTION 160/160, `OrderService` 78/78 · BRANCH 11/12, `AuthInterceptor` 77/77 · BRANCH 11/12 등). 미커버 항목은 `OUT_OF_SCOPE` / `UNREACHABLE` 로 분류돼 있습니다.
+- 뮤테이션 게이트 (`OrderService.createOrder`, 표본 8): 1회차 75.0% FAIL → 블랙박스에서 관측 불가능한 에러코드 리터럴 2건 제외 후 2회차 85.7% PASS
+
+이 실행에서 드러난 스킬·문서 결함(예: `plan-tests` 의 GET 핸들러 오판정, `derive-test-data` 의 DDL 미참조 추정 타입, SKILL.md compose 레시피의 OTEL agent 소실)과 샘플 프로젝트 자체의 결함(에러 코드가 응답에 없음, 결제 실패 시 주문 미롤백 등)은 `examples/README.md` 의 "파이프라인 실행 중 발견한 사항" 에 있습니다. 예제 코드는 그 결함을 실측대로 고정한 상태이므로, 이를 현재 규칙의 근거가 아니라 실행 기록으로 읽어야 합니다.
+
+JaCoCo 커버리지 리포트는 파이프라인 실행 시 대상 프로젝트에서 생성됩니다 (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`). `tests/` 폴더의 각 픽스처 프로젝트(`tests/<fixture>/.bbtg/artifacts/`)에도 분석 스킬 산출물 예시가 있습니다.
 
 ---
 

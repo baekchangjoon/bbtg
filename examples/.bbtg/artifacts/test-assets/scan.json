@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0",
+  "project_root": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api",
+  "base_package": "com.example.order",
+  "test_roots": [],
+  "build": {
+    "system": "maven",
+    "systems": [
+      "maven"
+    ],
+    "tasks": [
+      {
+        "name": "test",
+        "kind": "surefire",
+        "profile": null,
+        "source": "pom.xml",
+        "include_tags": [],
+        "exclude_tags": [],
+        "include_patterns": [],
+        "exclude_patterns": [],
+        "id": "maven:test"
+      }
+    ],
+    "warnings": []
+  },
+  "conventions": {
+    "class_suffixes": {},
+    "tags": {},
+    "blackbox": null
+  },
+  "support_classes": [],
+  "test_classes": [],
+  "endpoint_coverage": {},
+  "environment_warnings": [],
+  "warnings": [],
+  "query": {
+    "requested": "GET /order/detail",
+    "canonical": "GET /order/detail",
+    "existing": [],
+    "covered_signatures": [],
+    "covered_scenario_classes": [],
+    "support_class_recommendation": null,
+    "support_class_note": null,
+    "convention_requirement": null,
+    "verdict": "no_existing_coverage"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "class": "OrderService",
+  "package": "com.example.order.service",
+  "files_analyzed": [
+    {
+      "class": "OrderService",
+      "file": "src/main/java/com/example/order/service/OrderService.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": []
+}

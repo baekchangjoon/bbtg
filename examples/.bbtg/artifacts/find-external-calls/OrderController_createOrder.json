@@ -1,0 +1,118 @@
+{
+  "class": "OrderController",
+  "package": "com.example.order.controller",
+  "files_analyzed": [
+    {
+      "class": "OrderController",
+      "file": "src/main/java/com/example/order/controller/OrderController.java",
+      "depth": 0,
+      "external_calls_found": 2
+    },
+    {
+      "class": "OrderService",
+      "file": "src/main/java/com/example/order/service/OrderService.java",
+      "depth": 1,
+      "external_calls_found": 0
+    },
+    {
+      "class": "PartnerService",
+      "file": "src/main/java/com/example/order/service/PartnerService.java",
+      "depth": 1,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 1,
+  "external_calls": [
+    {
+      "type": "SmsAdapter",
+      "fqn": "com.example.order.external.SmsAdapter",
+      "pattern": "new_instance",
+      "variable_name": "smsAdapter",
+      "methods_called": [
+        "sendOrderConfirmation"
+      ],
+      "location": {
+        "method": "createOrder",
+        "line": 34,
+        "discovered_in": "OrderController",
+        "discovered_depth": 0
+      },
+      "url_source": "hardcoded",
+      "mockable_with_di": false,
+      "recommendation": "[MockMvc] Use Mockito MockedConstruction<SmsAdapter> (Mockito 3.5+) to intercept new-instance creation. [REST Assured] If SmsAdapter makes external HTTP calls internally (e.g., via HttpsClient), use WireMock to stub the external server endpoint instead of mocking the adapter. Configure posa_config or equivalent properties to point to WireMock URL, and add WireMock mapping JSON files under docker/wiremock/mappings/.",
+      "wiremock_applicable": true,
+      "wiremock_strategy": "CONFIRMED HTTP via call chain: SmsAdapter. url_source: hardcoded — the target URL is a hardcoded literal [https://sms.example.com/send]; no property key exists, so it CANNOT be overridden via properties. Stub options: (1) verify whether the caller swallows exceptions (silent-failure catch block) — if so, the external call may be left unstubbed in tests; (2) redirect the host to WireMock via DNS/hosts or an HTTP proxy; (3) refactor the URL into a @Value property. NOTE: exception-swallowing catch block detected — the external failure does NOT propagate to the API response, so stubbing may be optional.",
+      "deep_inspection": {
+        "inspected": true,
+        "source_file": "src/main/java/com/example/order/external/SmsAdapter.java",
+        "uses_http": true,
+        "http_evidence": [
+          "import: java.net.HttpURLConnection",
+          "import: java.net.URL",
+          "code: HttpURLConnection\\ found",
+          "code: URL\\s*\\(\\s*[\"\\w] found",
+          "code: openConnection\\s*\\( found"
+        ],
+        "url_properties": [],
+        "hardcoded_urls": [
+          "https://sms.example.com/send"
+        ],
+        "url_source": "hardcoded",
+        "swallows_exceptions": true,
+        "bypass_patterns": [],
+        "call_chain": []
+      },
+      "integration_kind": "http",
+      "event_channel": "",
+      "event_channel_source": "",
+      "event_payload_type": "",
+      "event_verification": ""
+    },
+    {
+      "type": "PaymentClient",
+      "fqn": "com.example.order.external.PaymentClient",
+      "pattern": "di_component",
+      "variable_name": "paymentClient",
+      "methods_called": [
+        "requestPayment"
+      ],
+      "location": {
+        "method": "createOrder",
+        "line": 34,
+        "discovered_in": "OrderController",
+        "discovered_depth": 0
+      },
+      "url_source": "property",
+      "mockable_with_di": true,
+      "recommendation": "PaymentClient is a DI-injected component. [MockMvc] Use @MockBean PaymentClient to replace the bean. [REST Assured] Do NOT mock the bean — if PaymentClient makes HTTP calls internally (RestTemplate/WebClient/HttpClient), stub the external endpoint with WireMock: override its URL property (@Value key) to point to WireMock and add mapping JSON files under docker/wiremock/mappings/. If the URL is hardcoded, see wiremock_strategy.",
+      "wiremock_applicable": true,
+      "wiremock_strategy": "CONFIRMED HTTP via call chain: PaymentClient. url_source: property — override URL properties [payment.api.url] to point to WireMock server.",
+      "deep_inspection": {
+        "inspected": true,
+        "source_file": "src/main/java/com/example/order/external/PaymentClient.java",
+        "uses_http": true,
+        "http_evidence": [
+          "import: org.springframework.web.client.RestTemplate",
+          "code: RestTemplate\\ found",
+          "code: .postForEntity\\s*\\( found"
+        ],
+        "url_properties": [
+          "payment.api.url"
+        ],
+        "hardcoded_urls": [],
+        "url_source": "property",
+        "swallows_exceptions": false,
+        "bypass_patterns": [],
+        "call_chain": []
+      },
+      "integration_kind": "http",
+      "event_channel": "",
+      "event_channel_source": "",
+      "event_payload_type": "",
+      "event_verification": ""
+    }
+  ],
+  "event_publishes": [],
+  "event_listeners": [],
+  "method_filter": "createOrder"
+}

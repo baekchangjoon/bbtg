@@ -1,0 +1,1213 @@
+{
+  "high_risk_survivors": [],
+  "high_risk_blocks": true,
+  "high_risk_unmeasured": [],
+  "class": "OrderService",
+  "method": "createOrder",
+  "target_file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java",
+  "engine": "tree-sitter",
+  "commands": {
+    "test_cmd": "mvn -q -o test -Dtest=OrderCreatePostBlackBoxTest -Dtest.server.url=http://localhost:8080 -Dtest.db.url=jdbc:mysql://localhost:13306/orderdb -Dtest.db.user=order_user -Dtest.db.password=order_pass -Dtest.wiremock.url=http://localhost:9090",
+    "build_cmd": "mvn -q -o compile",
+    "restart_cmd": "./docker/mutation-restart.sh",
+    "reset_state_cmd": "curl -s -X DELETE http://localhost:9090/__admin/requests",
+    "kill_pattern": "",
+    "work_dir": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api",
+    "timeout_sec": 600,
+    "error_retries": 1,
+    "test_scope": {
+      "command": "mvn -q -o test -Dtest=OrderCreatePostBlackBoxTest -Dtest.server.url=http://localhost:8080 -Dtest.db.url=jdbc:mysql://localhost:13306/orderdb -Dtest.db.user=order_user -Dtest.db.password=order_pass -Dtest.wiremock.url=http://localhost:9090",
+      "scope": "targeted",
+      "selectors": [
+        "-Dtest="
+      ],
+      "warning": ""
+    }
+  },
+  "baseline": {
+    "skipped": false,
+    "test_cmd": "mvn -q -o test -Dtest=OrderCreatePostBlackBoxTest -Dtest.server.url=http://localhost:8080 -Dtest.db.url=jdbc:mysql://localhost:13306/orderdb -Dtest.db.user=order_user -Dtest.db.password=order_pass -Dtest.wiremock.url=http://localhost:9090",
+    "runs": 1,
+    "green": true,
+    "report_summary": {
+      "parsed_files": 1,
+      "tests": 45,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "suites": [
+      {
+        "name": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+        "tests": 45,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    ],
+    "preserved_reports": [
+      "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/baseline/OrderService_createOrder/target__surefire-reports__TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+    ],
+    "preserved_dir": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/baseline/OrderService_createOrder"
+  },
+  "plan_source": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/OrderService_createOrder.plan.json",
+  "plan_sha256": "ce4ebea9ec02959f55ea29e909ac07bbe3d3308da915490a9f83f5f68b07d88f",
+  "requested_operators": [
+    "REMOVE_CALL",
+    "REMOVE_CALL_ASSIGN",
+    "RETURN_TRUE",
+    "SWITCH_COLLAPSE",
+    "REMOVE_ANNOTATION",
+    "CONDITION_FALSE",
+    "NEGATE_CONDITIONAL",
+    "REMOVE_SWITCH_CASE",
+    "BOUNDARY",
+    "RETURN_FALSE",
+    "SWAP_ARGS",
+    "LITERAL",
+    "RETURN_NULL",
+    "MATH"
+  ],
+  "operator_coverage": {
+    "REMOVE_CALL": {
+      "candidates": 1,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": ""
+    },
+    "REMOVE_CALL_ASSIGN": {
+      "candidates": 0,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "RETURN_TRUE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWITCH_COLLAPSE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "REMOVE_ANNOTATION": {
+      "candidates": 0,
+      "assertion_class": "contract",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "CONDITION_FALSE": {
+      "candidates": 2,
+      "assertion_class": "status",
+      "weight": 8,
+      "reason": ""
+    },
+    "NEGATE_CONDITIONAL": {
+      "candidates": 2,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": ""
+    },
+    "REMOVE_SWITCH_CASE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "BOUNDARY": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "RETURN_FALSE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWAP_ARGS": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "LITERAL": {
+      "candidates": 3,
+      "assertion_class": "body",
+      "weight": 5,
+      "reason": ""
+    },
+    "RETURN_NULL": {
+      "candidates": 1,
+      "assertion_class": "body",
+      "weight": 4,
+      "reason": ""
+    },
+    "MATH": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWAP_STATEMENTS": {
+      "candidates": 0,
+      "assertion_class": "side_effect",
+      "weight": 6,
+      "reason": "옵트인 연산자 — --operators 로 명시해야 사용"
+    }
+  },
+  "uncovered_operators": [
+    {
+      "operator": "REMOVE_CALL_ASSIGN",
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "RETURN_TRUE",
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "SWITCH_COLLAPSE",
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "REMOVE_ANNOTATION",
+      "assertion_class": "contract",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "REMOVE_SWITCH_CASE",
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "BOUNDARY",
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "RETURN_FALSE",
+      "assertion_class": "status",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "SWAP_ARGS",
+      "assertion_class": "body",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "MATH",
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    }
+  ],
+  "sampling": {
+    "max_mutants": 8,
+    "pool_after_exclude": 9,
+    "selected": 8,
+    "shortfall": 0,
+    "per_operator_cap": 3,
+    "max_single_operator_share_pct": 25.0,
+    "by_assertion_class": {
+      "body": {
+        "label": "응답 본문 필드·계산값 단언",
+        "candidates": 4,
+        "selected": 3,
+        "share_pct": 37.5
+      },
+      "side_effect": {
+        "label": "DB 부수효과·외부 호출·이벤트 발행 단언",
+        "candidates": 1,
+        "selected": 1,
+        "share_pct": 12.5
+      },
+      "status": {
+        "label": "상태코드/분기 단언",
+        "candidates": 4,
+        "selected": 4,
+        "share_pct": 50.0
+      }
+    },
+    "by_operator": {
+      "CONDITION_FALSE": {
+        "candidates": 2,
+        "selected": 2
+      },
+      "NEGATE_CONDITIONAL": {
+        "candidates": 2,
+        "selected": 2
+      },
+      "LITERAL": {
+        "candidates": 3,
+        "selected": 2
+      },
+      "REMOVE_CALL": {
+        "candidates": 1,
+        "selected": 1
+      },
+      "RETURN_NULL": {
+        "candidates": 1,
+        "selected": 1
+      }
+    },
+    "unsampled_operators": []
+  },
+  "threshold": 80.0,
+  "sample_mutation_score": 75.0,
+  "verdict": "FAIL",
+  "exit_code": 1,
+  "run_completed": true,
+  "undetermined_reason": "",
+  "aborted_reason": "",
+  "allow_partial": false,
+  "plan_coverage": {
+    "planned": 8,
+    "executed": 8,
+    "not_run": 0,
+    "executed_pct": 100.0
+  },
+  "denominator_note": "분모 8 = KILLED 6 + SURVIVED 2. 계획 8개 중 INVALID 0 / ERROR 0 / NOT_RUN 0 건이 분모에서 제외됨 (excluded_from_denominator 참조).",
+  "excluded_from_denominator": [],
+  "counts": {
+    "killed": 6,
+    "survived": 2,
+    "invalid": 0,
+    "error": 0,
+    "not_run": 0,
+    "denominator": 8,
+    "total": 8,
+    "planned": 8
+  },
+  "elapsed_sec": 135.2,
+  "elapsed_per_mutant_sec": 16.9,
+  "results": [
+    {
+      "id": "M01",
+      "fingerprint": "6df5b3c38492228f",
+      "operator": "REMOVE_CALL",
+      "assertion_class": "side_effect",
+      "line": 30,
+      "weight": 10,
+      "description": "호출문 삭제: orderMapper.insertOrder(phone, request.getGiftNo(), request.getAmount())",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_emptyBody(TestInfo)",
+      "elapsed_sec": 12.7,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_emptyBody(TestInfo)"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 45,
+        "failures": 23,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_slowResponse_noClientTimeout(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_EMPTY(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_emptyBody(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_LENGTH_SHRUNK(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_WHITE_SPACE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_giftNo20CharsBoundary(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_phone12CharsAndZeroAmount(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_notFound404(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_api_xss(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_NULL(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_ZERO(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_SPECIAL_CHAR(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_NEGATIVE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_SPECIAL_CHAR(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_giftNo_noData(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_missingStatusField_code3001(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_api_structureTamper(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_NULL(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "실측: giftNo 없이도 주문 행이 INSERT 된다 ==> expected: <2> but was: <1>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_WHITE_SPACE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_5xx(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "실측: 결제 5xx 에도 주문 행이 남는다 ==> expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_fail_code3001(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_success(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_LENGTH_SHRUNK(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          }
+        ],
+        "report_files": [
+          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M02",
+      "fingerprint": "92f0d0ba4eaa6976",
+      "operator": "CONDITION_FALSE",
+      "assertion_class": "status",
+      "line": 20,
+      "weight": 8,
+      "description": "if 가드 무력화: if (phone == null || phone.isEmpty()) -> if (false)",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#invalidInput_missing_phone(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_phone_EMPTY(TestInfo)",
+      "elapsed_sec": 14.7,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#invalidInput_missing_phone(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_phone_EMPTY(TestInfo)"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 45,
+        "failures": 2,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_missing_phone(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <500> but was <200>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_EMPTY(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <0> but was: <1>"
+          }
+        ],
+        "report_files": [
+          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M03",
+      "fingerprint": "4eef60c69962ab36",
+      "operator": "CONDITION_FALSE",
+      "assertion_class": "status",
+      "line": 25,
+      "weight": 8,
+      "description": "if 가드 무력화: if (existing != null) -> if (false)",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_code3011_duplicateGiftNo(TestInfo)",
+      "elapsed_sec": 14.7,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_code3011_duplicateGiftNo(TestInfo)"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 45,
+        "failures": 1,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_code3011_duplicateGiftNo(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "중복 giftNo 로 행이 추가되면 안 된다 (setup 1건 그대로) ==> expected: <1> but was: <2>"
+          }
+        ],
+        "report_files": [
+          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M04",
+      "fingerprint": "50fc724d6bd16245",
+      "operator": "NEGATE_CONDITIONAL",
+      "assertion_class": "status",
+      "line": 20,
+      "weight": 7,
+      "description": "비교 연산자 반전: == -> != (line 20)",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_emptyBody(TestInfo)",
+      "elapsed_sec": 12.6,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_emptyBody(TestInfo)"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 45,
+        "failures": 23,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_slowResponse_noClientTimeout(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_EMPTY(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_emptyBody(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_LENGTH_SHRUNK(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_giftNo20CharsBoundary(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_WHITE_SPACE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_phone12CharsAndZeroAmount(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_notFound404(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_api_xss(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_NULL(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_ZERO(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_SPECIAL_CHAR(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_NEGATIVE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_giftNo_noData(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_SPECIAL_CHAR(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_missingStatusField_code3001(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_api_structureTamper(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_NULL(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "실측: giftNo 없이도 주문 행이 INSERT 된다 ==> expected: <2> but was: <1>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_5xx(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "실측: 결제 5xx 에도 주문 행이 남는다 ==> expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_WHITE_SPACE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_fail_code3001(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_success(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_LENGTH_SHRUNK(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          }
+        ],
+        "report_files": [
+          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M05",
+      "fingerprint": "7bc8832969994273",
+      "operator": "NEGATE_CONDITIONAL",
+      "assertion_class": "status",
+      "line": 25,
+      "weight": 7,
+      "description": "비교 연산자 반전: != -> == (line 25)",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_emptyBody(TestInfo)",
+      "elapsed_sec": 15.3,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_emptyBody(TestInfo)"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 45,
+        "failures": 24,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_slowResponse_noClientTimeout(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_EMPTY(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_emptyBody(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_LENGTH_SHRUNK(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_code3011_duplicateGiftNo(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "중복 giftNo 로 행이 추가되면 안 된다 (setup 1건 그대로) ==> expected: <1> but was: <2>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_giftNo20CharsBoundary(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_WHITE_SPACE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_notFound404(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_phone12CharsAndZeroAmount(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_api_xss(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_NULL(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_ZERO(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_SPECIAL_CHAR(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_NEGATIVE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_giftNo_noData(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_SPECIAL_CHAR(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_missingStatusField_code3001(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_api_structureTamper(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_NULL(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "실측: giftNo 없이도 주문 행이 INSERT 된다 ==> expected: <2> but was: <1>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_5xx(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "실측: 결제 5xx 에도 주문 행이 남는다 ==> expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_WHITE_SPACE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_fail_code3001(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_success(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_LENGTH_SHRUNK(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          }
+        ],
+        "report_files": [
+          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M06",
+      "fingerprint": "0e38344af45c970b",
+      "operator": "LITERAL",
+      "assertion_class": "body",
+      "line": 21,
+      "weight": 5,
+      "description": "문자열 리터럴 변조: \"3010\" -> \"\"",
+      "status": "SURVIVED",
+      "detail": "스위트 GREEN — 결함이 검출되지 않음",
+      "elapsed_sec": 15.0,
+      "hint": "리터럴 값을 바꿔도 통과한다. 그 값이 흘러가는 응답 필드·상태코드·저장 값을 단언하라.",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "SURVIVED",
+          "detail": "스위트 GREEN — 결함이 검출되지 않음"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 45,
+        "failures": 0,
+        "errors": 0,
+        "failing_tests": [],
+        "report_files": [
+          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M07",
+      "fingerprint": "da70a8e35eef2c6a",
+      "operator": "LITERAL",
+      "assertion_class": "body",
+      "line": 26,
+      "weight": 5,
+      "description": "문자열 리터럴 변조: \"3011\" -> \"\"",
+      "status": "SURVIVED",
+      "detail": "스위트 GREEN — 결함이 검출되지 않음",
+      "elapsed_sec": 14.7,
+      "hint": "리터럴 값을 바꿔도 통과한다. 그 값이 흘러가는 응답 필드·상태코드·저장 값을 단언하라.",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "SURVIVED",
+          "detail": "스위트 GREEN — 결함이 검출되지 않음"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 45,
+        "failures": 0,
+        "errors": 0,
+        "failing_tests": [],
+        "report_files": [
+          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M08",
+      "fingerprint": "b95053e18ea3bad9",
+      "operator": "RETURN_NULL",
+      "assertion_class": "body",
+      "line": 36,
+      "weight": 4,
+      "description": "참조형 반환 무력화: return OrderModel.fromRow(created) -> return null",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_LENGTH_SHRUNK(TestInfo)",
+      "elapsed_sec": 12.9,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: OrderCreatePostBlackBoxTest#invalidInput_giftNo_EMPTY(TestInfo), OrderCreatePostBlackBoxTest#errorPath_payment_slowResponse_noClientTimeout(TestInfo), OrderCreatePostBlackBoxTest#invalidInput_giftNo_LENGTH_SHRUNK(TestInfo)"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 45,
+        "failures": 21,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_EMPTY(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_slowResponse_noClientTimeout(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_LENGTH_SHRUNK(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_WHITE_SPACE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_giftNo20CharsBoundary(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_notFound404(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_phone12CharsAndZeroAmount(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_api_xss(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_NULL(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_ZERO(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_giftNo_SPECIAL_CHAR(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_amount_NEGATIVE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_giftNo_noData(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_SPECIAL_CHAR(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_missingStatusField_code3001(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_api_structureTamper(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_5xx(TestInfo)",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_WHITE_SPACE(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "errorPath_payment_fail_code3001(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "happyPath_createOrder_success(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          },
+          {
+            "class": "com.example.order.blackbox.OrderCreatePostBlackBoxTest",
+            "test": "invalidInput_phone_LENGTH_SHRUNK(TestInfo)",
+            "kind": "failure",
+            "type": "java.lang.AssertionError",
+            "message": "1 expectation failed.\nExpected status code <200> but was <500>."
+          }
+        ],
+        "report_files": [
+          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+        ]
+      }
+    }
+  ],
+  "caveat": "이 값은 전수 mutation score가 아니라 고위험 뮤턴트 표본의 검출률이다. 다른 도구·프로젝트의 mutation score와 절대값 비교를 하지 말 것. uncovered_operators 에 있는 결함 유형은 전혀 검증되지 않았다."
+}

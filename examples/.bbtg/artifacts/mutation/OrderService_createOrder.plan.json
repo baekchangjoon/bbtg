@@ -1,0 +1,346 @@
+{
+  "target_file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java",
+  "class": "OrderService",
+  "method": "createOrder",
+  "engine": "tree-sitter",
+  "source_sha256": "ce4ebea9ec02959f55ea29e909ac07bbe3d3308da915490a9f83f5f68b07d88f",
+  "generated_at": 1787912524.0767128,
+  "requested_operators": [
+    "REMOVE_CALL",
+    "REMOVE_CALL_ASSIGN",
+    "RETURN_TRUE",
+    "SWITCH_COLLAPSE",
+    "REMOVE_ANNOTATION",
+    "CONDITION_FALSE",
+    "NEGATE_CONDITIONAL",
+    "REMOVE_SWITCH_CASE",
+    "BOUNDARY",
+    "RETURN_FALSE",
+    "SWAP_ARGS",
+    "LITERAL",
+    "RETURN_NULL",
+    "MATH"
+  ],
+  "candidates_total": 9,
+  "selected_total": 7,
+  "max_mutants": 8,
+  "excluded": [
+    "LITERAL:21",
+    "LITERAL:26"
+  ],
+  "operator_coverage": {
+    "REMOVE_CALL": {
+      "candidates": 1,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": ""
+    },
+    "REMOVE_CALL_ASSIGN": {
+      "candidates": 0,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "RETURN_TRUE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWITCH_COLLAPSE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "REMOVE_ANNOTATION": {
+      "candidates": 0,
+      "assertion_class": "contract",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "CONDITION_FALSE": {
+      "candidates": 2,
+      "assertion_class": "status",
+      "weight": 8,
+      "reason": ""
+    },
+    "NEGATE_CONDITIONAL": {
+      "candidates": 2,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": ""
+    },
+    "REMOVE_SWITCH_CASE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "BOUNDARY": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "RETURN_FALSE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWAP_ARGS": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "LITERAL": {
+      "candidates": 3,
+      "assertion_class": "body",
+      "weight": 5,
+      "reason": ""
+    },
+    "RETURN_NULL": {
+      "candidates": 1,
+      "assertion_class": "body",
+      "weight": 4,
+      "reason": ""
+    },
+    "MATH": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWAP_STATEMENTS": {
+      "candidates": 0,
+      "assertion_class": "side_effect",
+      "weight": 6,
+      "reason": "옵트인 연산자 — --operators 로 명시해야 사용"
+    }
+  },
+  "uncovered_operators": [
+    {
+      "operator": "REMOVE_CALL_ASSIGN",
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "RETURN_TRUE",
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "SWITCH_COLLAPSE",
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "REMOVE_ANNOTATION",
+      "assertion_class": "contract",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "REMOVE_SWITCH_CASE",
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "BOUNDARY",
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "RETURN_FALSE",
+      "assertion_class": "status",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "SWAP_ARGS",
+      "assertion_class": "body",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "MATH",
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    }
+  ],
+  "sampling": {
+    "max_mutants": 8,
+    "pool_after_exclude": 7,
+    "selected": 7,
+    "shortfall": 0,
+    "per_operator_cap": 3,
+    "max_single_operator_share_pct": 28.6,
+    "by_assertion_class": {
+      "body": {
+        "label": "응답 본문 필드·계산값 단언",
+        "candidates": 2,
+        "selected": 2,
+        "share_pct": 28.6
+      },
+      "side_effect": {
+        "label": "DB 부수효과·외부 호출·이벤트 발행 단언",
+        "candidates": 1,
+        "selected": 1,
+        "share_pct": 14.3
+      },
+      "status": {
+        "label": "상태코드/분기 단언",
+        "candidates": 4,
+        "selected": 4,
+        "share_pct": 57.1
+      }
+    },
+    "by_operator": {
+      "CONDITION_FALSE": {
+        "candidates": 2,
+        "selected": 2
+      },
+      "NEGATE_CONDITIONAL": {
+        "candidates": 2,
+        "selected": 2
+      },
+      "REMOVE_CALL": {
+        "candidates": 1,
+        "selected": 1
+      },
+      "LITERAL": {
+        "candidates": 1,
+        "selected": 1
+      },
+      "RETURN_NULL": {
+        "candidates": 1,
+        "selected": 1
+      }
+    },
+    "unsampled_operators": []
+  },
+  "mutants": [
+    {
+      "id": "M01",
+      "fingerprint": "6df5b3c38492228f",
+      "operator": "REMOVE_CALL",
+      "assertion_class": "side_effect",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java",
+      "method": "createOrder",
+      "line": 30,
+      "column": 13,
+      "start_byte": 794,
+      "end_byte": 867,
+      "original": "orderMapper.insertOrder(phone, request.getGiftNo(), request.getAmount());",
+      "replacement": ";",
+      "description": "호출문 삭제: orderMapper.insertOrder(phone, request.getGiftNo(), request.getAmount())",
+      "weight": 10
+    },
+    {
+      "id": "M02",
+      "fingerprint": "92f0d0ba4eaa6976",
+      "operator": "CONDITION_FALSE",
+      "assertion_class": "status",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java",
+      "method": "createOrder",
+      "line": 20,
+      "column": 12,
+      "start_byte": 503,
+      "end_byte": 537,
+      "original": "(phone == null || phone.isEmpty())",
+      "replacement": "(false)",
+      "description": "if 가드 무력화: if (phone == null || phone.isEmpty()) -> if (false)",
+      "weight": 8
+    },
+    {
+      "id": "M03",
+      "fingerprint": "4eef60c69962ab36",
+      "operator": "CONDITION_FALSE",
+      "assertion_class": "status",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java",
+      "method": "createOrder",
+      "line": 25,
+      "column": 12,
+      "start_byte": 688,
+      "end_byte": 706,
+      "original": "(existing != null)",
+      "replacement": "(false)",
+      "description": "if 가드 무력화: if (existing != null) -> if (false)",
+      "weight": 8
+    },
+    {
+      "id": "M04",
+      "fingerprint": "50fc724d6bd16245",
+      "operator": "NEGATE_CONDITIONAL",
+      "assertion_class": "status",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java",
+      "method": "createOrder",
+      "line": 20,
+      "column": 19,
+      "start_byte": 510,
+      "end_byte": 512,
+      "original": "==",
+      "replacement": "!=",
+      "description": "비교 연산자 반전: == -> != (line 20)",
+      "weight": 7
+    },
+    {
+      "id": "M05",
+      "fingerprint": "7bc8832969994273",
+      "operator": "NEGATE_CONDITIONAL",
+      "assertion_class": "status",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java",
+      "method": "createOrder",
+      "line": 25,
+      "column": 22,
+      "start_byte": 698,
+      "end_byte": 700,
+      "original": "!=",
+      "replacement": "==",
+      "description": "비교 연산자 반전: != -> == (line 25)",
+      "weight": 7
+    },
+    {
+      "id": "M06",
+      "fingerprint": "8828a9a6ad656fa3",
+      "operator": "LITERAL",
+      "assertion_class": "body",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java",
+      "method": "createOrder",
+      "line": 32,
+      "column": 40,
+      "start_byte": 939,
+      "end_byte": 945,
+      "original": "\"3012\"",
+      "replacement": "\"\"",
+      "description": "문자열 리터럴 변조: \"3012\" -> \"\"",
+      "weight": 5
+    },
+    {
+      "id": "M07",
+      "fingerprint": "b95053e18ea3bad9",
+      "operator": "RETURN_NULL",
+      "assertion_class": "body",
+      "file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java",
+      "method": "createOrder",
+      "line": 36,
+      "column": 9,
+      "start_byte": 1036,
+      "end_byte": 1071,
+      "original": "return OrderModel.fromRow(created);",
+      "replacement": "return null;",
+      "description": "참조형 반환 무력화: return OrderModel.fromRow(created) -> return null",
+      "weight": 4
+    }
+  ],
+  "note": "이 표본은 고위험 뮤턴트로 의도적으로 편향되어 있다. 산출 지표는 전수 mutation score가 아니라 표본 검출률이다. uncovered_operators 에 있는 연산자는 이 표본으로 전혀 검증되지 않았다.",
+  "plan_source": "run 내부 생성"
+}

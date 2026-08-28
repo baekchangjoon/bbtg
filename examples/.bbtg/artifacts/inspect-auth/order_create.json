@@ -1,0 +1,159 @@
+{
+  "auth_type": "custom_header",
+  "interceptors": [
+    {
+      "class_name": "AuthInterceptor",
+      "class_type": "HandlerInterceptor",
+      "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "headers_extracted": 3,
+      "throw_branches": 5,
+      "state_value_checks": 3
+    }
+  ],
+  "registrations": [
+    {
+      "config_file": "src/main/java/com/example/order/config/WebMvcConfig.java",
+      "url_patterns": [
+        "/api/**",
+        "/order/**"
+      ],
+      "interceptor_refs": []
+    }
+  ],
+  "required_headers": [
+    {
+      "name": "Api-Id",
+      "required": true
+    },
+    {
+      "name": "Access-Key",
+      "required": true
+    },
+    {
+      "name": "Service-Id",
+      "required": true
+    }
+  ],
+  "throw_branches": [
+    {
+      "exception_type": "RuntimeException",
+      "http_status": 401,
+      "error_code": "1002",
+      "error_category": "1002",
+      "line": 24
+    },
+    {
+      "exception_type": "RuntimeException",
+      "http_status": null,
+      "error_code": "1003",
+      "error_category": "1003",
+      "line": 30
+    },
+    {
+      "exception_type": "RuntimeException",
+      "http_status": null,
+      "error_code": "1004",
+      "error_category": "1004",
+      "line": 34
+    },
+    {
+      "exception_type": "RuntimeException",
+      "http_status": null,
+      "error_code": "1005",
+      "error_category": "1005",
+      "line": 38
+    },
+    {
+      "exception_type": "RuntimeException",
+      "http_status": null,
+      "error_code": "1006",
+      "error_category": "1006",
+      "line": 42
+    }
+  ],
+  "target_endpoint": "/order/create",
+  "state_value_checks": [
+    {
+      "variable": "useYn",
+      "expected_value": "Y",
+      "comparison_method": "equals",
+      "object_name": "authModel",
+      "code_location": "AuthInterceptor.java:33"
+    },
+    {
+      "variable": "keyType",
+      "expected_value": "T",
+      "comparison_method": "equals",
+      "object_name": "authModel",
+      "code_location": "AuthInterceptor.java:37"
+    },
+    {
+      "variable": "status",
+      "expected_value": "P",
+      "comparison_method": "equals",
+      "object_name": "authModel",
+      "code_location": "AuthInterceptor.java:41",
+      "source_table": "PARTNER",
+      "source_column": "STATUS",
+      "ddl_defined_values": {
+        "P": "정상",
+        "S": "정지",
+        "D": "해지"
+      },
+      "ddl_match": "matched",
+      "ddl_description": "정상"
+    }
+  ],
+  "state_value_warnings": [],
+  "interceptor_sources": [
+    {
+      "class_name": "AuthInterceptor",
+      "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "source": "package com.example.order.config.interceptor;\n\nimport com.example.order.service.AuthService;\nimport jakarta.servlet.http.HttpServletRequest;\nimport jakarta.servlet.http.HttpServletResponse;\nimport org.springframework.beans.factory.annotation.Autowired;\nimport org.springframework.stereotype.Component;\nimport org.springframework.web.servlet.HandlerInterceptor;\n\n@Component\npublic class AuthInterceptor implements HandlerInterceptor {\n\n    @Autowired\n    private AuthService authService;\n\n    @Override\n    public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {\n        String apiId = request.getHeader(\"Api-Id\");\n        String accessKey = request.getHeader(\"Access-Key\");\n        String serviceId = request.getHeader(\"Service-Id\");\n\n        if (apiId == null || accessKey == null) {\n            response.setStatus(401);\n            throw new RuntimeException(\"1002\");\n        }\n\n        var authModel = authService.getApiAuth(apiId, accessKey, serviceId);\n\n        if (authModel == null) {\n            throw new RuntimeException(\"1003\");\n        }\n\n        if (!\"Y\".equals(authModel.getUseYn())) {\n            throw new RuntimeException(\"1004\");\n        }\n\n        if (\"T\".equals(authModel.getKeyType())) {\n            throw new RuntimeException(\"1005\");\n        }\n\n        if (!\"P\".equals(authModel.getStatus())) {\n            throw new RuntimeException(\"1006\");\n        }\n\n        request.setAttribute(\"authModel\", authModel);\n        return true;\n    }\n}\n"
+    }
+  ],
+  "auth_db_dependencies": [
+    {
+      "interceptor_class": "AuthInterceptor",
+      "service_type": "AuthService",
+      "service_method": "getApiAuth",
+      "caller_method": "preHandle",
+      "tables": [
+        "API_CREDENTIAL",
+        "PARTNER"
+      ],
+      "table_columns": {
+        "API_CREDENTIAL": [
+          "ACCESS_KEY",
+          "API_ID",
+          "KEY_TYPE",
+          "SERVICE_ID",
+          "USE_YN"
+        ],
+        "PARTNER": [
+          "PARTNER_NAME",
+          "PARTNER_SEQ",
+          "STATUS"
+        ]
+      },
+      "columns": [
+        "ACCESS_KEY",
+        "API_ID",
+        "KEY_TYPE",
+        "PARTNER_NAME",
+        "PARTNER_SEQ",
+        "SERVICE_ID",
+        "STATUS",
+        "USE_YN"
+      ],
+      "resolution": "resolved"
+    }
+  ],
+  "ddl_missing_tables": [],
+  "ddl_missing_columns": [],
+  "llm_analysis_required": true,
+  "llm_analysis_hints": [
+    "AUTH_SERVICE_CALL"
+  ],
+  "llm_delegation_guide": "이 인터셉터 소스에서 다음을 분석하세요:\n1. URL 세그먼트 검증 규칙 (split 후 length 체크 등)\n2. DB 인증 조회 패턴 (어떤 테이블/컬럼으로 인증하는지)\n3. 인증 통과 조건 (어떤 값이 일치해야 하는지)\n4. 테스트 데이터 INSERT에 필요한 테이블과 필수 컬럼\n5. auth_db_dependencies의 테이블/컬럼이 DDL에 모두 존재하는지 확인\n6. ddl_missing_tables/ddl_missing_columns가 있으면 DDL 보강 필요"
+}
