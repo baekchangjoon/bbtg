@@ -1059,7 +1059,6 @@ def collect_cross_check_warnings(file_path: str, method_name: str, class_name: s
     - dependency-map artifact → interceptor DB dependencies
     - inspect-auth (cached or run inline) → required headers, state_value_checks
     - find-external-calls (cached or run inline) → bypass patterns, wiremock targets
-    - extract-api-specs (cached or run inline) → encryption, path variables
 
     Returns a list of warning dicts: {category, message, source_skill}
     """
@@ -1162,36 +1161,6 @@ def collect_cross_check_warnings(file_path: str, method_name: str, class_name: s
         external_calls = ext_result.get("external_calls", [])
         for ec in external_calls:
             warnings.extend(_external_call_warnings(ec))
-
-    # --- 4. extract-api-specs (cached or run inline) ---
-    specs_class_name = Path(file_path).stem
-    specs_artifact = project_root / ".bbtg/artifacts" / "extract-api-specs" / f"{specs_class_name}_{method_name}.json"
-    specs_result = _load_or_run_skill(specs_artifact, "extract-api-specs", [
-        "--file", file_path, "--method", method_name, "--include-validations"
-    ])
-    if specs_result:
-        # Check for encryption in path variables
-        path_vars = specs_result.get("request", {}).get("path_variables", [])
-        for pv in path_vars:
-            enc = pv.get("encryption", "")
-            if enc:
-                warnings.append({
-                    "category": "암호화 처리 필요",
-                    "message": f"path variable '{pv['name']}': {enc}. 테스트 코드에 encryptAndEncode() 유틸 구현 필요. "
-                               f"복호화 순서를 역추적하여 암호화 순서를 구현해야 합니다.",
-                    "source_skill": "extract-api-specs",
-                })
-
-        # Check for attributes (set by interceptor)
-        attrs = specs_result.get("request", {}).get("attributes", [])
-        if attrs:
-            attr_names = [a.get("name", "") for a in attrs]
-            warnings.append({
-                "category": "인증 데이터 필수 조건",
-                "message": f"인터셉터가 설정하는 request attributes: {', '.join(attr_names)}. "
-                           f"이 값들은 인증 통과 시 자동 설정되므로 별도 전달 불필요.",
-                "source_skill": "extract-api-specs",
-            })
 
     return warnings
 
