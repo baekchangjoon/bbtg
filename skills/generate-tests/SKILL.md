@@ -1182,7 +1182,7 @@ class PascalCaseBlackBoxTest {
      * CI에서 재현이 필요하면 -Dtest.run.id=<값> 으로 고정할 수 있다.
      */
     private static final String RUN_ID = System.getProperty("test.run.id",
-            Long.toHexString(java.util.UUID.randomUUID().getMostSignificantBits() & 0xFFFFFFL));
+            String.format("%06x", java.util.UUID.randomUUID().getMostSignificantBits() & 0xFFFFFFL));
 
     // 메서드별 고유 ID 생성 (실행 단위 난수 + 메서드명 해시)
     private String testId(TestInfo info) {
@@ -1367,7 +1367,7 @@ class XxxBlackBoxTest {
      * CI에서 재현이 필요하면 -Dtest.run.id=<값> 으로 고정할 수 있다.
      */
     private static final String RUN_ID = System.getProperty("test.run.id",
-            Long.toHexString(java.util.UUID.randomUUID().getMostSignificantBits() & 0xFFFFFFL));
+            String.format("%06x", java.util.UUID.randomUUID().getMostSignificantBits() & 0xFFFFFFL));
 
     // 메서드별 고유 ID 생성 (실행 단위 난수 + 메서드명 해시)
     private String testId(TestInfo info) {
