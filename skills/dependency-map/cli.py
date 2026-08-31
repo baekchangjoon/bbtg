@@ -299,7 +299,11 @@ def extract_static_calls(method: JavaMethod, java_class: JavaClass = None) -> li
 
     calls = []
     # Pattern: ClassName.methodName(...)
-    pattern = r'([A-Z]\w+)\.(\w+)\s*\('
+    # 수신자는 독립된 대문자 시작 식별자여야 한다. 좌측 경계가 없으면
+    # orderRequest.getPartnerId() 같은 소문자 시작 변수의 인스턴스 호출이
+    # 식별자 내부의 대문자 부분 문자열("Request")로 오매칭돼 [Static]으로
+    # 오분류된다.
+    pattern = r'(?<![\w$])([A-Z]\w+)\.(\w+)\s*\('
     seen = set()
     for m in re.finditer(pattern, method.body):
         cls_name = m.group(1)
@@ -320,20 +324,8 @@ def extract_static_calls(method: JavaMethod, java_class: JavaClass = None) -> li
                         "System", "Math", "Objects", "Optional",
                         "ContentType", "RestAssured", "Exception",
                         "Log", "Reader", "Builder", "Param", "Maker",
-                        "ObjectMapper", "TypeReference"):
-            continue
-        # Skip field access patterns (lowercase first letter = instance)
-        if cls_name[0].islower():
-            continue
-        # Skip patterns that are clearly instance method calls on fields
-        skip_instance_patterns = (
-            "Model", "Service", "Config", "Map", "Param",
-            "Maker", "Reader", "Builder", "Stream",
-        )
-        if cls_name.endswith(skip_instance_patterns) and cls_name not in (
-            "StringUtil", "AES128Util", "OnmUtil", "TLOMaker", "TLOUtils",
-            "PropMng",
-        ):
+                        "ObjectMapper", "TypeReference",
+                        "ResponseEntity"):
             continue
 
         calls.append(StaticCallInfo(
