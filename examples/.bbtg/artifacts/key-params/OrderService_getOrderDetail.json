@@ -1,0 +1,60 @@
+{
+  "class": "OrderService",
+  "method": "getOrderDetail",
+  "input_params": [
+    "orderId"
+  ],
+  "parameters": [
+    {
+      "name": "orderId",
+      "accessor": "orderId",
+      "dto": "orderId",
+      "impact": "RED",
+      "reasons": [
+        {
+          "type": "BRANCH_CONDITION",
+          "location": "getOrderDetail",
+          "depth": 1,
+          "detail": "orderId == null"
+        },
+        {
+          "type": "ERROR_TRIGGER",
+          "location": "getOrderDetail",
+          "depth": 1,
+          "detail": "2010"
+        },
+        {
+          "type": "DB_WHERE",
+          "location": "getOrderDetail",
+          "depth": 1,
+          "detail": "orderMapper.findByOrderId(...)"
+        }
+      ],
+      "depth_used": [
+        1
+      ],
+      "test_suggestion": "에러 트리거: 2010 | 빈값/null → Invalid Input 에러 케이스 | DB 조회 조건 → 존재/미존재 데이터 케이스",
+      "java_type": "String",
+      "ddl_max_length": null,
+      "has_format_constraint": false
+    }
+  ],
+  "methods_analyzed": [
+    "getOrderDetail"
+  ],
+  "summary": {
+    "direct_input": {
+      "RED": 1,
+      "YELLOW": 0,
+      "WHITE": 0,
+      "total": 1
+    },
+    "via_internal_transform": {
+      "RED": 0,
+      "YELLOW": 0,
+      "WHITE": 0,
+      "total": 0
+    },
+    "total": 1
+  }
+}

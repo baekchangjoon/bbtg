@@ -100,8 +100,8 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
 
 * **Action**: 산출물을 참조하여 다음 파일을 생성한다 (없는 경우에만):
   * `docker/Dockerfile` — 서비스 빌드 (WAR/JAR → 이미지). **Maven 프로젝트는 실행 가능한 fat JAR가 전제**다: `pom.xml`에 `spring-boot-maven-plugin`이 없으면 `mvn package` 결과가 plain JAR라 컨테이너 기동에 실패하므로, `mvn -DskipTests package spring-boot:repackage`로 빌드하거나 Dockerfile 빌드 스테이지에 repackage를 포함한다 (Gradle은 `bootJar`). OTEL Java Agent 사용 시 `COPY target/otel-agent/opentelemetry-javaagent.jar /app/opentelemetry-javaagent.jar` 포함.
-  * `docker/docker-compose.yml` — 전체 테스트 환경 (app + DB + WireMock + LocalStack, JaCoCo agent 포함). app 서비스에 OTEL Java Agent(`-javaagent`) + `OTEL_*` env 포함 (아래 체크리스트 7번).
-  * `docker/docker-compose.coverage.yml` — JaCoCo 커버리지 측정용 override. app 서비스 `JAVA_TOOL_OPTIONS`에 OTEL + JaCoCo 이중 `-javaagent`를 주입한다 (아래 체크리스트 7번).
+  * `docker/docker-compose.yml` — 전체 테스트 환경 (app + DB + WireMock + LocalStack). app 서비스는 OTEL Java Agent 를 `JDK_JAVA_OPTIONS` 로 항상 부착하고 `OTEL_*` env 를 설정하며, `JAVA_TOOL_OPTIONS` 는 `${JAVA_TOOL_OPTIONS:-}` 로 비워 두어 커버리지 주입 전용으로 쓴다 (아래 체크리스트 7번).
+  * `docker/docker-compose.coverage.yml` — cli 없이 수동으로 커버리지를 돌릴 때 쓰는 override. `JAVA_TOOL_OPTIONS` 에 JaCoCo `-javaagent` 만 정의한다 (OTEL 은 base compose 에서 이미 부착됨 — 체크리스트 7번).
   * `docker/init-db/` — DDL 초기화 (`.bbtg/references/schema.sql` 참조). DDL 작성 시 mapper XML의 모든 테이블/컬럼을 빠짐없이 포함해야 한다. 이력 테이블(`*_HIST`), 관리자 테이블 등 teardown SQL에서 참조하는 테이블도 반드시 포함.
   * `docker/jacoco-agent/jacocoagent.jar` — Maven Central에서 다운로드 또는 Maven 로컬 저장소에서 복사
   * `target/otel-agent/opentelemetry-javaagent.jar` — OpenTelemetry Java Agent(v2.12.0)를 다운로드:
@@ -132,9 +132,10 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
     ```dockerfile
     COPY target/otel-agent/opentelemetry-javaagent.jar /app/opentelemetry-javaagent.jar
     ```
-  * **docker-compose.yml** (app 서비스 `environment`) — `JAVA_TOOL_OPTIONS`에 `-javaagent`를 추가하고 OTEL env를 설정 (exporter는 테스트 전용이므로 모두 `none`, baggage propagator 활성화):
+  * **docker-compose.yml** (app 서비스 `environment`) — OTEL agent 는 `JDK_JAVA_OPTIONS`(java 런처가 읽는 표준 env)로 부착하고 OTEL env를 설정 (exporter는 테스트 전용이므로 모두 `none`, baggage propagator 활성화). `JAVA_TOOL_OPTIONS` 는 아래 커버리지 주입 전용으로 비워 둔다:
     ```yaml
-    JAVA_TOOL_OPTIONS: -DLOCALSTACK_ENDPOINT=http://localstack:4566 -javaagent:/app/opentelemetry-javaagent.jar
+    JDK_JAVA_OPTIONS: -DLOCALSTACK_ENDPOINT=http://localstack:4566 -javaagent:/app/opentelemetry-javaagent.jar
+    JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}
     OTEL_TRACES_EXPORTER: none
     OTEL_METRICS_EXPORTER: none
     OTEL_LOGS_EXPORTER: none
@@ -143,15 +144,15 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
   * **커버리지 주입 방식 (run-tests의 `server-coverage` cli와 정합 필수)**: `server-coverage` cli는 커버리지 실행 시 **호스트 환경변수 `JAVA_TOOL_OPTIONS`**로 `-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/server-coverage.exec,...`를 주입하고, `./jacoco-agent:/jacoco`, `./jacoco-output:/jacoco-output` volume(compose 파일 위치 기준)을 전제로 한다. 따라서 **docker-compose.yml의 app 서비스는 반드시 env 치환을 열어둬야 한다**:
     ```yaml
     environment:
-      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--javaagent:/app/opentelemetry-javaagent.jar}
+      JDK_JAVA_OPTIONS: -javaagent:/app/opentelemetry-javaagent.jar
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}
     volumes:
       - ./jacoco-agent:/jacoco
       - ./jacoco-output:/jacoco-output
     ```
-    기본값(치환 미주입 시)은 OTEL agent만 부착하고, 커버리지 실행 시 cli가 주입한 값이 우선한다. 커버리지 실행에서도 OTEL 격리가 필요하면 `docker-compose.coverage.yml` override에 OTEL을 **먼저** 둔 이중 agent를 정의한다 (JaCoCo는 cli와 동일한 destfile 모드):
+    **OTEL 을 `JAVA_TOOL_OPTIONS` 의 기본값(`${JAVA_TOOL_OPTIONS:--javaagent:otel}`)으로 두지 않는다.** cli 가 호스트 env 로 JaCoCo 만 주입하는 순간 기본값이 사라져 OTEL 이 빠지고, baggage 가 전파되지 않아 WireMock 스텁 매칭이 전부 실패한다 (examples/ 실행에서 21건 실패로 실측). OTEL 은 항상 `JDK_JAVA_OPTIONS`, JaCoCo 는 항상 `JAVA_TOOL_OPTIONS` 로 분리하면 두 agent 가 공존한다. cli 없이 수동으로 커버리지를 돌릴 때는 `docker-compose.coverage.yml` override 에 JaCoCo 만 정의한다 (cli 와 동일한 destfile 모드):
     ```yaml
     JAVA_TOOL_OPTIONS: >-
-      -javaagent:/app/opentelemetry-javaagent.jar
       -javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/server-coverage.exec,append=false
     OTEL_TRACES_EXPORTER: none
     OTEL_METRICS_EXPORTER: none

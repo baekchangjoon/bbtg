@@ -1,0 +1,189 @@
+
+========================================================================
+  Coverage Analysis
+========================================================================
+
+  산출 범위: 클래스 전체 (필터 미적용)
+  판정 지표: INSTRUCTION (threshold: 70%) — BRANCH는 참고 병기
+  ──────────────────────────────────────────────────────────────────
+  Class                                    INSTR      %       BRANCH      %  Status
+  ──────────────────────────────────────────────────────────────────
+  OrderModel                               61/71  85.9%          4/6  66.7%  ✅ PASS
+  AuthInterceptor                          77/77 100.0%        11/12  91.7%  ✅ PASS
+  SmsAdapter                               20/33  60.6%        분기 없음      -  ❌ FAIL
+  PaymentClient                            54/54 100.0%        분기 없음      -  ✅ PASS
+  PaymentClient$PaymentResult              14/17  82.4%        분기 없음      -  ✅ PASS
+  OrderController                        160/160 100.0%          4/4 100.0%  ✅ PASS
+  CacheUtil                                11/20  55.0%        분기 없음      -  ❌ FAIL
+  AES256Api                                39/71  54.9%        분기 없음      -  ❌ FAIL
+  AuthService                              41/41 100.0%          2/2 100.0%  ✅ PASS
+  AuthService$AuthModel                    24/24 100.0%        분기 없음      -  ✅ PASS
+  OrderService                             78/78 100.0%        11/12  91.7%  ✅ PASS
+  PartnerService                           36/36 100.0%          2/2 100.0%  ✅ PASS
+  PartnerService$PartnerModel              14/17  82.4%        분기 없음      -  ✅ PASS
+
+  📋 보고용 요약 (metric type 명시 — 이 문장을 그대로 옮겨 적을 것)
+  ──────────────────────────────────────────────────────────────────
+   • OrderModel 클래스 전체: INSTRUCTION 61/71 (85.9%) | BRANCH 4/6 (66.7%) | LINE 13/15 (86.7%) | METHOD 5/7 (71.4%)
+   • AuthInterceptor 클래스 전체: INSTRUCTION 77/77 (100.0%) | BRANCH 11/12 (91.7%) | LINE 18/18 (100.0%) | METHOD 2/2 (100.0%)
+   • SmsAdapter 클래스 전체: INSTRUCTION 20/33 (60.6%) | BRANCH 해당 없음(카운터 없음) | LINE 7/11 (63.6%) | METHOD 2/2 (100.0%)
+   • PaymentClient 클래스 전체: INSTRUCTION 54/54 (100.0%) | BRANCH 해당 없음(카운터 없음) | LINE 11/11 (100.0%) | METHOD 2/2 (100.0%)
+   • PaymentClient$PaymentResult 클래스 전체: INSTRUCTION 14/17 (82.4%) | BRANCH 해당 없음(카운터 없음) | LINE 4/5 (80.0%) | METHOD 4/5 (80.0%)
+   • OrderController 클래스 전체: INSTRUCTION 160/160 (100.0%) | BRANCH 4/4 (100.0%) | LINE 36/36 (100.0%) | METHOD 3/3 (100.0%)
+   • CacheUtil 클래스 전체: INSTRUCTION 11/20 (55.0%) | BRANCH 해당 없음(카운터 없음) | LINE 2/5 (40.0%) | METHOD 2/4 (50.0%)
+   • AES256Api 클래스 전체: INSTRUCTION 39/71 (54.9%) | BRANCH 해당 없음(카운터 없음) | LINE 9/16 (56.2%) | METHOD 2/3 (66.7%)
+   • AuthService 클래스 전체: INSTRUCTION 41/41 (100.0%) | BRANCH 2/2 (100.0%) | LINE 11/11 (100.0%) | METHOD 2/2 (100.0%)
+   • AuthService$AuthModel 클래스 전체: INSTRUCTION 24/24 (100.0%) | BRANCH 해당 없음(카운터 없음) | LINE 7/7 (100.0%) | METHOD 7/7 (100.0%)
+   • OrderService 클래스 전체: INSTRUCTION 78/78 (100.0%) | BRANCH 11/12 (91.7%) | LINE 20/20 (100.0%) | METHOD 3/3 (100.0%)
+   • PartnerService 클래스 전체: INSTRUCTION 36/36 (100.0%) | BRANCH 2/2 (100.0%) | LINE 10/10 (100.0%) | METHOD 2/2 (100.0%)
+   • PartnerService$PartnerModel 클래스 전체: INSTRUCTION 14/17 (82.4%) | BRANCH 해당 없음(카운터 없음) | LINE 4/5 (80.0%) | METHOD 4/5 (80.0%)
+
+  Method Coverage (missed > 0) — 아래 %는 모두 INSTRUCTION 기준
+  ──────────────────────────────────────────────────────────────────
+  OrderModel:
+    fromRow                        INSTRUCTION   49/53     92.5%  (missed=4)  BRANCH 4/6 (66.7%)
+    getPhone                       INSTRUCTION    0/3       0.0%  (missed=3)  BRANCH 분기 없음
+    getGiftNo                      INSTRUCTION    0/3       0.0%  (missed=3)  BRANCH 분기 없음
+  SmsAdapter:
+    sendOrderConfirmation          INSTRUCTION   17/30     56.7%  (missed=13)  BRANCH 분기 없음
+  PaymentClient$PaymentResult:
+    getTransactionId               INSTRUCTION    0/3       0.0%  (missed=3)  BRANCH 분기 없음
+  CacheUtil:
+    <init>                         INSTRUCTION    0/3       0.0%  (missed=3)  BRANCH 분기 없음
+    put                            INSTRUCTION    0/6       0.0%  (missed=6)  BRANCH 분기 없음
+  AES256Api:
+    encrypt                        INSTRUCTION    0/32      0.0%  (missed=32)  BRANCH 분기 없음
+  PartnerService$PartnerModel:
+    getPartnerName                 INSTRUCTION    0/3       0.0%  (missed=3)  BRANCH 분기 없음
+
+  ⚠️  메서드별 %는 **INSTRUCTION** 값입니다. JaCoCo의 METHOD 카운터(메서드 실행 여부)와는
+      전혀 다른 지표이므로, 보고서에 '메서드 커버리지 NN%'라고만 쓰지 마세요 —
+      위 '보고용 요약'의 METHOD 값을 함께 적으세요.
+
+  ⚠️  커버리지 한계 경고 — TAUTOLOGY
+  ──────────────────────────────────────────────────────────────────
+  아래 항목은 조건 분기가 0개입니다. 분기가 없으면 happy path 1건만으로
+  커버리지가 100%가 되며, '70% 이상' 게이트는 항상 참인 명제가 됩니다.
+  즉 이 항목들의 100%는 테스트 충분성에 대해 아무 정보도 주지 않습니다.
+  (실제 사례: 커버리지 100%인데 이벤트 발행을 제거해도 전 테스트 통과)
+
+   • OrderModel.<init>  INSTR 3/3 100% / 분기 0개
+   • OrderModel.getOrderId  INSTR 3/3 100% / 분기 0개
+   • OrderModel.getAmount  INSTR 3/3 100% / 분기 0개
+   • OrderModel.getStatus  INSTR 3/3 100% / 분기 0개
+   • AuthInterceptor.<init>  INSTR 3/3 100% / 분기 0개
+   • SmsAdapter.<init>  INSTR 3/3 100% / 분기 0개
+   • PaymentClient.<init>  INSTR 6/6 100% / 분기 0개
+   • PaymentClient.requestPayment  INSTR 48/48 100% / 분기 0개
+   • PaymentClient$PaymentResult.<init>  INSTR 3/3 100% / 분기 0개
+   • PaymentClient$PaymentResult.getStatus  INSTR 3/3 100% / 분기 0개
+   • PaymentClient$PaymentResult.setStatus  INSTR 4/4 100% / 분기 0개
+   • PaymentClient$PaymentResult.setTransactionId  INSTR 4/4 100% / 분기 0개
+   • OrderController.<init>  INSTR 12/12 100% / 분기 0개
+   • CacheUtil.get  INSTR 6/6 100% / 분기 0개
+   • CacheUtil.<clinit>  INSTR 5/5 100% / 분기 0개
+   • AES256Api.<init>  INSTR 3/3 100% / 분기 0개
+   • AES256Api.decrypt  INSTR 36/36 100% / 분기 0개
+   • AuthService.<init>  INSTR 6/6 100% / 분기 0개
+   • AuthService$AuthModel.<init>  INSTR 3/3 100% / 분기 0개
+   • AuthService$AuthModel.getUseYn  INSTR 3/3 100% / 분기 0개
+   • AuthService$AuthModel.setUseYn  INSTR 4/4 100% / 분기 0개
+   • AuthService$AuthModel.getKeyType  INSTR 3/3 100% / 분기 0개
+   • AuthService$AuthModel.setKeyType  INSTR 4/4 100% / 분기 0개
+   • AuthService$AuthModel.getStatus  INSTR 3/3 100% / 분기 0개
+   • AuthService$AuthModel.setStatus  INSTR 4/4 100% / 분기 0개
+   • OrderService.<init>  INSTR 6/6 100% / 분기 0개
+   • PartnerService.<init>  INSTR 6/6 100% / 분기 0개
+   • PartnerService$PartnerModel.<init>  INSTR 3/3 100% / 분기 0개
+   • PartnerService$PartnerModel.getEncKey  INSTR 3/3 100% / 분기 0개
+   • PartnerService$PartnerModel.setEncKey  INSTR 4/4 100% / 분기 0개
+   • PartnerService$PartnerModel.setPartnerName  INSTR 4/4 100% / 분기 0개
+
+  → 다음 단계(필수): assess-mutation 스킬로 뮤테이션 검증을 수행하세요.
+     python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-mutation/cli.py plan \
+       --file <대상 Java 파일> --method <메서드명>
+
+  Overall: 10/13 PASS, 3/13 FAIL
+  ⚠️  BRANCH 커버리지가 임계값 미만인 클래스가 있습니다. LINE/INSTRUCTION만 높고
+      BRANCH가 낮으면 조건 분기가 한쪽만 실행된 것이므로 케이스를 보강하세요.
+========================================================================
+
+  Uncovered Lines: OrderModel (2 lines)
+  ──────────────────────────────────────────────────────
+  [NC] public String getPhone() { return phone; }
+  [NC] public String getGiftNo() { return giftNo; }
+
+  ✅ AuthInterceptor: 미커버 라인 없음
+
+  Uncovered Lines: SmsAdapter (3 lines)
+  ──────────────────────────────────────────────────────
+  [NC] conn.getOutputStream().write(("{\"phone\":\"" + phone + "\",\"orderId\":\"" + orderId + "\"}").getBy...
+  [NC] conn.getResponseCode();
+  [NC] conn.disconnect();
+
+  Uncovered Lines: PaymentClient (1 lines)
+  ──────────────────────────────────────────────────────
+  [NC] public String getTransactionId() { return transactionId; }
+
+  ⚠️  HTML 리포트 없음: PaymentClient$PaymentResult
+
+  ✅ OrderController: 미커버 라인 없음
+
+  Uncovered Lines: CacheUtil (2 lines)
+  ──────────────────────────────────────────────────────
+  [NC] public class CacheUtil {
+  [NC] cache.put(key, value);
+
+  Uncovered Lines: AES256Api (7 lines)
+  ──────────────────────────────────────────────────────
+  [NC] SecretKeySpec spec = new SecretKeySpec(key.getBytes(StandardCharsets.UTF_8), "AES");
+  [NC] Cipher cipher = Cipher.getInstance("AES");
+  [NC] cipher.init(Cipher.ENCRYPT_MODE, spec);
+  [NC] byte[] encrypted = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
+  [NC] return Base64.getEncoder().encodeToString(encrypted);
+  [NC] } catch (Exception e) {
+  [NC] throw new RuntimeException("Encryption failed", e);
+
+  ✅ AuthService: 미커버 라인 없음
+
+  ⚠️  HTML 리포트 없음: AuthService$AuthModel
+
+  ✅ OrderService: 미커버 라인 없음
+
+  Uncovered Lines: PartnerService (1 lines)
+  ──────────────────────────────────────────────────────
+  [NC] public String getPartnerName() { return partnerName; }
+
+  ⚠️  HTML 리포트 없음: PartnerService$PartnerModel
+
+
+  🧭 미커버 분류 슬롯 (C1 — 보강 생략 전에 반드시 채울 것)
+  ──────────────────────────────────────────────────────────────────
+  분류 기준 (셋 중 정확히 하나를 고르고 근거를 적는다 — '미분류' 금지)
+  ──────────────────────────────────────────────────────────────────
+  [OUT_OF_SCOPE]  범위 밖
+      이 엔드포인트의 호출 경로에 아예 없는 코드(다른 핸들러/다른 엔드포인트 전용).
+      근거 = 그 코드를 실행시키는 엔드포인트 이름. dependency-map 산출물로 확인 가능.
+  [UNREACHABLE]   도달 불가
+      호출 경로에는 있으나 HTTP 표면의 **어떤 입력으로도** 실행시킬 수 없다.
+      근거 = 왜 불가한지(방어적 분기, 상위 계층이 이미 차단, 도달에 내부 상태 조작 필요 등).
+      ⚠️ 이것은 기본값이 아니다. "만들기 어렵다"는 도달 불가가 아니라 MISSING_TEST다.
+         실제로 도달 가능한 catch 블록을 '블랙박스로 도달 불가'로 잘못 분류해 보강을
+         생략한 결과, 7 instruction만 채우면 FAIL(68.8%)이 PASS(71.8%)로 뒤집히는
+         사례가 있었다. 판정 전에 "이 분기를 타는 요청 입력이 정말 없는가"를 한 번 더 물어라.
+  [MISSING_TEST]  도달 가능하나 미작성
+      요청 입력으로 실행시킬 수 있는데 케이스를 아직 안 썼다.
+      근거 = 어떤 요청(본문/헤더/시드 데이터)으로 도달시킬 수 있는지.
+
+  아래 표를 채워 파일로 저장하고 `--classification <파일>` 로 재실행하면
+  누락·미분류를 기계가 검증한다. 형식: `Class#method = CATEGORY : 근거`
+
+  OrderModel#fromRow = <OUT_OF_SCOPE|UNREACHABLE|MISSING_TEST> : <근거>
+  OrderModel#getPhone = <OUT_OF_SCOPE|UNREACHABLE|MISSING_TEST> : <근거>
+  OrderModel#getGiftNo = <OUT_OF_SCOPE|UNREACHABLE|MISSING_TEST> : <근거>
+  SmsAdapter#sendOrderConfirmation = <OUT_OF_SCOPE|UNREACHABLE|MISSING_TEST> : <근거>
+  PaymentClient$PaymentResult#getTransactionId = <OUT_OF_SCOPE|UNREACHABLE|MISSING_TEST> : <근거>
+  CacheUtil#<init> = <OUT_OF_SCOPE|UNREACHABLE|MISSING_TEST> : <근거>
+  CacheUtil#put = <OUT_OF_SCOPE|UNREACHABLE|MISSING_TEST> : <근거>
+  AES256Api#encrypt = <OUT_OF_SCOPE|UNREACHABLE|MISSING_TEST> : <근거>
+  PartnerService$PartnerModel#getPartnerName = <OUT_OF_SCOPE|UNREACHABLE|MISSING_TEST> : <근거>

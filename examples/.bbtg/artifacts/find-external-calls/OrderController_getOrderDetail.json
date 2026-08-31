@@ -1,0 +1,29 @@
+{
+  "class": "OrderController",
+  "package": "com.example.order.controller",
+  "files_analyzed": [
+    {
+      "class": "OrderController",
+      "file": "src/main/java/com/example/order/controller/OrderController.java",
+      "depth": 0,
+      "external_calls_found": 2
+    },
+    {
+      "class": "OrderService",
+      "file": "src/main/java/com/example/order/service/OrderService.java",
+      "depth": 1,
+      "external_calls_found": 0
+    },
+    {
+      "class": "PartnerService",
+      "file": "src/main/java/com/example/order/service/PartnerService.java",
+      "depth": 1,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 1,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [],
+  "method_filter": "getOrderDetail"
+}

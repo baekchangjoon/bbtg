@@ -1,0 +1,114 @@
+{
+  "artifacts_used": {
+    "inspect_auth": [
+      ".bbtg/artifacts/inspect-auth/order_create.json",
+      ".bbtg/artifacts/inspect-auth/order_detail.json"
+    ],
+    "dependency_map": [
+      ".bbtg/artifacts/dependency-map/OrderController_createOrder.md",
+      ".bbtg/artifacts/dependency-map/OrderController_getOrderDetail.md"
+    ]
+  },
+  "src_root": "src/main/java",
+  "required_tiers": [
+    "T0-auth",
+    "T0-crypto"
+  ],
+  "targets": [
+    {
+      "class": "AuthInterceptor",
+      "file": "src/main/java/com/example/order/config/interceptor/AuthInterceptor.java",
+      "tier": "T0-auth",
+      "reasons": [
+        "inspect-auth: 인증/인가 인터셉터·필터 (auth_type=custom_header)",
+        "dependency-map: 요청 경로에 적용되는 인터셉터"
+      ],
+      "source_artifacts": [
+        ".bbtg/artifacts/inspect-auth/order_create.json",
+        ".bbtg/artifacts/inspect-auth/order_detail.json",
+        ".bbtg/artifacts/dependency-map/OrderController_createOrder.md",
+        ".bbtg/artifacts/dependency-map/OrderController_getOrderDetail.md"
+      ],
+      "operators": [
+        "RETURN_TRUE",
+        "RETURN_FALSE",
+        "CONDITION_FALSE",
+        "NEGATE_CONDITIONAL",
+        "REMOVE_ANNOTATION"
+      ]
+    },
+    {
+      "class": "CacheUtil",
+      "file": "src/main/java/com/example/order/util/CacheUtil.java",
+      "tier": "T1-service",
+      "reasons": [
+        "dependency-map: 요청 경로의 도메인 서비스"
+      ],
+      "source_artifacts": [
+        ".bbtg/artifacts/dependency-map/OrderController_createOrder.md"
+      ],
+      "operators": [
+        "REMOVE_CALL",
+        "REMOVE_CALL_ASSIGN",
+        "REMOVE_ANNOTATION",
+        "SWITCH_COLLAPSE",
+        "CONDITION_FALSE",
+        "BOUNDARY",
+        "MATH"
+      ]
+    },
+    {
+      "class": "OrderController",
+      "file": "src/main/java/com/example/order/controller/OrderController.java",
+      "tier": "T2-controller",
+      "reasons": [
+        "요청 진입점 (컨트롤러)"
+      ],
+      "source_artifacts": [],
+      "operators": [
+        "CONDITION_FALSE",
+        "NEGATE_CONDITIONAL",
+        "RETURN_NULL",
+        "REMOVE_ANNOTATION"
+      ]
+    }
+  ],
+  "unresolved": [
+    {
+      "class": "Adapter",
+      "tier": "T1-service",
+      "reasons": [
+        "dependency-map: 요청 경로의 도메인 서비스"
+      ]
+    },
+    {
+      "class": "Client",
+      "tier": "T1-service",
+      "reasons": [
+        "dependency-map: 요청 경로의 도메인 서비스"
+      ]
+    },
+    {
+      "class": "Request",
+      "tier": "T1-service",
+      "reasons": [
+        "dependency-map: 요청 경로의 도메인 서비스"
+      ]
+    },
+    {
+      "class": "ResponseEntity",
+      "tier": "T1-service",
+      "reasons": [
+        "dependency-map: 요청 경로의 도메인 서비스"
+      ]
+    },
+    {
+      "class": "Result",
+      "tier": "T1-service",
+      "reasons": [
+        "dependency-map: 요청 경로의 도메인 서비스"
+      ]
+    }
+  ],
+  "note": "T0 는 필수다. 요청 경로에 인증/암호 클래스가 있는데 게이트를 돌리지 않으면, 인증 우회·키 하드코딩 결함이 '뮤테이션 100%' 아래에서 그대로 생존한다(실측 사례 2건)."
+}

@@ -1,0 +1,13 @@
+# JaCoCo 커버리지 측정용 override — server-coverage cli 없이 수동으로 커버리지를 걷을 때 사용
+# 사용: docker compose -p bbtg-example-run -f docker/docker-compose.yml -f docker/docker-compose.coverage.yml up -d
+# (OTEL agent 는 base compose 의 JDK_JAVA_OPTIONS 로 이미 부착되어 있으므로 여기서는 JaCoCo 만 추가한다.
+#  server-coverage cli 를 쓰면 cli 가 호스트 env JAVA_TOOL_OPTIONS 로 같은 값을 주입하므로 이 파일은 불필요)
+services:
+  app:
+    environment:
+      JAVA_TOOL_OPTIONS: >-
+        -javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/server-coverage.exec,append=false,includes=com.example.order.*
+      OTEL_TRACES_EXPORTER: none
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+      OTEL_PROPAGATORS: tracecontext,baggage

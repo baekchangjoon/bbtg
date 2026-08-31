@@ -1,0 +1,6 @@
+target/*
+!target/order-api-1.0.0-SNAPSHOT.jar
+!target/otel-agent/
+.bbtg/
+src/
+docker/jacoco-output/
