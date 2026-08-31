@@ -12,6 +12,7 @@ LLM이 이 산출물을 읽고 Dockerfile, docker-compose.yml을 프로젝트에
 
 - 빌드 시스템 (Maven / Gradle)
 - Java 버전
+- 프로젝트 버전과 실제 빌드 산출물 파일명 (`project.version`, `project.artifact_file`, `project.artifact_dir`)
 - DB 종류/접속 정보 (`spring.datasource.{url,username,password,driver-class-name}`)
 - 서버 기동 방식 (Spring Boot / WAR+Tomcat / custom script)
 - 서버 포트 (`server.port`)
@@ -33,6 +34,24 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path .
 ## 산출물
 
 `.bbtg/artifacts/test-env/{project-name}.json`
+
+### 빌드 산출물 파일명 (`project.artifact_file`)
+
+`project.final_name`은 호환성을 위해 기존 의미(Maven `<finalName>` 또는 artifactId)를
+유지하지만, **실제 빌드 산출물 파일명은 `project.artifact_file`을 사용**해야 합니다.
+Dockerfile의 `COPY {artifact_dir}/{artifact_file}` 등에는 이 필드를 쓰세요.
+
+계산 규칙:
+
+| 빌드 | 규칙 |
+|------|------|
+| Maven, `<finalName>` 명시 | `{finalName}.{packaging}` |
+| Maven, `<finalName>` 미지정 | Maven 기본 규칙 `${artifactId}-${version}.{packaging}` (예: `order-api-1.0.0-SNAPSHOT.jar`) |
+| Gradle | `{rootProject.name 또는 디렉토리명}-{version}.jar` (version 미지정 시 `{name}.jar`) |
+
+`project.version`은 Maven은 자체 `<version>`(없으면 부모 `<version>` 상속),
+Gradle은 `version = '...'` 선언에서 탐지하며, 실패 시 `"unknown"`입니다.
+`project.artifact_dir`은 Maven `target`, Gradle `build/libs`입니다.
 
 ## DDL 스캔 동시성 위험 탐지
 

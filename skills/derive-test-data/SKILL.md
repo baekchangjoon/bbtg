@@ -250,6 +250,17 @@ SQL 직접 분석 (resultMap이 없는 경우)
   → *_id 컬럼명 패턴 → FK 추정 (수동 확인 필요)
 ```
 
+**DDL 우선 규칙 (MyBatis 모드)**: 프로젝트에 실제 DDL(.sql)이 있으면 컬럼 타입/PK는
+추정하지 않고 DDL에서 파싱한 값을 사용합니다. DDL은 `--ddl-path` 인자로 지정하거나,
+미지정 시 `{project-root}/.bbtg/references/`, `db/`, `docker/init-db/`에서 자동 탐색합니다.
+산출물의 각 컬럼에는 근거를 나타내는 `type_source` 필드가 포함됩니다:
+
+- `"ddl"` — 실제 DDL에서 확인된 타입/PK/nullable/AUTO_INCREMENT (신뢰 가능)
+- `"inferred"` — DDL 부재/미매칭으로 컬럼명·SQL 컨텍스트에서 추정한 값 (검증 필요)
+
+JPA 모드는 `@Column` 어노테이션이 이미 신뢰 가능한 근거이므로 이 필드를 출력하지 않습니다
+(기존 출력 스키마 유지).
+
 ## Phase 4: 외부 서비스 호출 식별
 
 ### Step 4.1: 동기 호출 (REST API)
@@ -518,6 +529,11 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/derive-test-data/cli.py \
 - `--method`: `--controller` 모드에서 단일 핸들러 메서드로 필터
 - `--project-root`: 프로젝트 루트 (기본: 현재 디렉토리)
 - `--format`: `json` | `sql` | `markdown` (기본: markdown, `--controller` 모드는 항상 JSON)
+- `--ddl-path`: DDL(.sql) 파일 또는 디렉토리 경로 (반복 지정 가능). 미지정 시
+  `{project-root}/.bbtg/references/`, `db/`, `docker/init-db/`에서 자동 탐색.
+  DDL이 발견되면 MyBatis 추정 타입/PK를 DDL 기준으로 교정하고 각 컬럼에
+  `type_source: "ddl" | "inferred"`를 표시 (`--controller` 모드 출력에는 사용된
+  DDL 파일 목록이 `ddl_sources`로 포함됨)
 - `--save-artifact`: 분석 결과를 `{project-root}/.bbtg/artifacts/test-data/`에 파일로 저장
   - `--controller` 모드: `{Controller}_{method}.json`
   - 단일 파일 모드: `{파일명}.{json|sql|md}` (format에 따름)

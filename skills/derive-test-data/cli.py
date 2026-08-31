@@ -29,6 +29,10 @@ SKILL_DIR = Path(__file__).resolve().parent
 ENTITY_SCRIPT = SKILL_DIR / "entity_inspector.py"
 MYBATIS_SCRIPT = SKILL_DIR / "mapper_inspector.py"
 
+# ddl_parser 임포트 (selftest처럼 파일 경로로 로드되는 경우를 위해 skill 디렉토리를 path에 추가)
+sys.path.insert(0, str(SKILL_DIR))
+from ddl_parser import discover_ddl_paths  # noqa: E402
+
 # Default locations (can be overridden)
 DEFAULT_ARTIFACT_DIR = ".bbtg/artifacts/dependency-map"
 DEFAULT_MAPPER_DIR = "src/main/resources/mapper"
@@ -43,6 +47,23 @@ def _save_output_artifact(content: str, project_root: str, name: str, fmt: str =
     path = artifact_dir / f"{name}.{ext}"
     path.write_text(content, encoding="utf-8")
     print(f"\n[Artifact saved] {path}", file=sys.stderr)
+
+
+def _resolve_ddl_paths(ddl_args, project_root: str) -> list:
+    """--ddl-path 인자(파일/디렉토리)를 .sql 파일 목록으로 확장.
+    미지정 시 project_root의 표준 위치(.bbtg/references/, db/, docker/init-db/)에서 자동 탐색."""
+    if not ddl_args:
+        return discover_ddl_paths(project_root)
+    paths = []
+    for raw in ddl_args:
+        ap = os.path.abspath(raw)
+        if os.path.isdir(ap):
+            paths.extend(sorted(str(f) for f in Path(ap).glob("*.sql")))
+        elif os.path.exists(ap):
+            paths.append(ap)
+        else:
+            print(f"[derive-test-data] WARN: DDL path not found: {raw}", file=sys.stderr)
+    return paths
 
 
 def _build_cmd(script: Path, target: str, extra_args: list) -> list:
@@ -244,7 +265,7 @@ def _find_entity_from_repository(repo_class: str, src_root: str) -> str:
 
 
 def run_controller_mode(controller_file: str, project_root: str, extra_args: list, method_filter: str = None,
-                        save_artifact: bool = False):
+                        save_artifact: bool = False, ddl_args: list = None):
     """Auto-discover Mapper XMLs from dependency-map artifact and analyze them.
 
     Steps:
@@ -288,6 +309,17 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
           file=sys.stderr)
     print(f"  Tables: {dep_info['tables']}", file=sys.stderr)
 
+    # --- DDL 탐색: 있으면 MyBatis 추정 타입을 DDL 기준으로 교정 ---
+    ddl_sources = _resolve_ddl_paths(ddl_args, project_root)
+    if ddl_sources:
+        print(f"  DDL sources: {ddl_sources}", file=sys.stderr)
+    else:
+        print("  DDL sources: (none) — 컬럼 타입/PK는 추정값(type_source: inferred)",
+              file=sys.stderr)
+    ddl_fwd_args = []
+    for ddl_path in ddl_sources:
+        ddl_fwd_args.extend(["--ddl-path", ddl_path])
+
     # --- MyBatis Mapper XML analysis ---
     mapper_dir = os.path.join(project_root, DEFAULT_MAPPER_DIR)
     all_mappers = dep_info["mappers"] + dep_info["interceptor_mappers"]
@@ -324,7 +356,8 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
         print(f"\n[derive-test-data] Analyzing MyBatis {xml_info['class']} "
               f"(methods: {methods})", file=sys.stderr)
 
-        cmd = _build_cmd(MYBATIS_SCRIPT, xml_path, ["--format", "json"] + extra_args)
+        cmd = _build_cmd(MYBATIS_SCRIPT, xml_path,
+                         ["--format", "json"] + ddl_fwd_args + extra_args)
         result = _run(cmd)
 
         if result.stderr:
@@ -416,6 +449,7 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
         "controller": controller_name,
         "dependency_tree_artifact": artifact_path,
         "warnings": warnings,
+        "ddl_sources": ddl_sources,
         "tables_involved": dep_info["tables"],
         "mapper_analyses": all_outputs,
         "entity_analyses": entity_analyses,
@@ -439,13 +473,18 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
 
 
 def run_single_file(filepath: str, extra_args: list, save_artifact: bool = False,
-                    project_root: str = ".", fmt: str = None):
+                    project_root: str = ".", fmt: str = None, ddl_args: list = None):
     """Delegate a single file to the appropriate analyzer."""
     ftype = _detect_file_type(filepath)
     if ftype == "java":
         script = ENTITY_SCRIPT
     elif ftype == "xml":
         script = MYBATIS_SCRIPT
+        if ddl_args:
+            fwd = []
+            for ddl_path in _resolve_ddl_paths(ddl_args, project_root):
+                fwd.extend(["--ddl-path", ddl_path])
+            extra_args = fwd + extra_args
     else:
         print(f"[derive-test-data] Unsupported file type: {filepath}", file=sys.stderr)
         print(f"[derive-test-data] Supported extensions: .java, .xml", file=sys.stderr)
@@ -535,6 +574,13 @@ def main():
         help="Output format (default: markdown).",
     )
     parser.add_argument(
+        "--ddl-path",
+        action="append",
+        default=None,
+        help="DDL(.sql) 파일 또는 디렉토리 경로 (반복 지정 가능). "
+             "미지정 시 project-root의 .bbtg/references/, db/, docker/init-db/에서 자동 탐색.",
+    )
+    parser.add_argument(
         "--save-artifact",
         action="store_true",
         help="분석 결과를 {project-root}/.bbtg/artifacts/test-data/ 하위에 파일로 저장.",
@@ -556,7 +602,7 @@ def main():
             sys.exit(1)
         project_root = os.path.abspath(args.project_root)
         run_controller_mode(controller_path, project_root, extra_args, method_filter=args.method,
-                            save_artifact=args.save_artifact)
+                            save_artifact=args.save_artifact, ddl_args=args.ddl_path)
         return
 
     # Determine the target path and mode
@@ -594,7 +640,7 @@ def main():
                  project_root=project_root, fmt=args.format)
     else:
         run_single_file(target, extra_args, save_artifact=args.save_artifact,
-                        project_root=project_root, fmt=args.format)
+                        project_root=project_root, fmt=args.format, ddl_args=args.ddl_path)
 
 
 if __name__ == "__main__":
