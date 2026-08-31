@@ -251,6 +251,183 @@ check("D8 내용이 collect-key-params 원본 그대로",
       __import__("json").loads(saved.read_text(encoding="utf-8"))["class"], "DiaryService")
 
 
+# ---------------------------------------------------------------------------
+# B1: HTTP 메서드 감지 — 파일 전체 첫 매핑 어노테이션이 아니라 **대상 핸들러**의
+#     어노테이션을 봐야 한다. Service 파일에서 출발하면 그 서비스 메서드를 호출하는
+#     컨트롤러 핸들러를 찾아 그 핸들러의 @GetMapping/@PostMapping을 읽는다.
+#     (예전에는 컨트롤러 파일의 첫 @PostMapping을 집어 @GetMapping 핸들러를 POST로 판정)
+# ---------------------------------------------------------------------------
+b1 = Path(tempfile.mkdtemp())
+(b1 / "pom.xml").write_text("<project/>", encoding="utf-8")
+b1_src = b1 / "src" / "main" / "java" / "com" / "example"
+
+
+def _b1_java(rel: str, body: str) -> Path:
+    f = b1_src / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(body, encoding="utf-8")
+    return f
+
+
+b1_svc = _b1_java("service/OrderService.java", '''
+package com.example.service;
+
+@Service
+public class OrderService {
+    public OrderModel createOrder(String phone, OrderRequest request) { return null; }
+    public OrderModel getOrderDetail(String orderId) { return null; }
+    public OrderModel updateOrder(String orderId) { return null; }
+}
+''')
+b1_ctrl = _b1_java("controller/OrderController.java", '''
+package com.example.controller;
+
+@RestController
+@RequestMapping("/order")
+public class OrderController {
+
+    private final OrderService orderService;
+
+    @PostMapping("/create")
+    public ResponseEntity<Map<String, Object>> createOrder(@RequestBody OrderRequest orderRequest) {
+        var order = orderService.createOrder("p", orderRequest);
+        return ResponseEntity.ok(Map.of());
+    }
+
+    @GetMapping("/detail")
+    public ResponseEntity<Map<String, Object>> getOrderDetail(HttpServletRequest request) {
+        String orderId = request.getParameter("order_id");
+        var order = orderService.getOrderDetail(orderId);
+        if (order == null) {
+            return ResponseEntity.ok(Map.of());
+        }
+        return ResponseEntity.ok(Map.of());
+    }
+
+    @RequestMapping(value = "/update",
+            method = RequestMethod.PUT)
+    public ResponseEntity<Map<String, Object>> updateOrder(HttpServletRequest request) {
+        var order = orderService.updateOrder(request.getParameter("order_id"));
+        return ResponseEntity.ok(Map.of());
+    }
+}
+''')
+
+check("B1 Service 파일 → @GetMapping 핸들러는 GET",
+      pt._detect_http_method(str(b1_svc), "getOrderDetail"), "GET")
+check("B1 Service 파일 → @PostMapping 핸들러는 POST (회귀 없음)",
+      pt._detect_http_method(str(b1_svc), "createOrder"), "POST")
+check("B1 Service 파일 → @RequestMapping(method=PUT) 멀티라인도 PUT",
+      pt._detect_http_method(str(b1_svc), "updateOrder"), "PUT")
+check("B1 Controller 파일 직접 지정 → 파일 앞의 @PostMapping에 오염되지 않고 GET",
+      pt._detect_http_method(str(b1_ctrl), "getOrderDetail"), "GET")
+check("B1 아무 매핑도 못 찾으면 기본 POST",
+      pt._detect_http_method(str(b1_svc), "noSuchMethod"), "POST")
+
+
+# ---------------------------------------------------------------------------
+# B2: 상태값 동등 비교 + 조기 return 분기를 테스트 케이스로 도출해야 한다.
+#     예: OrderService.getOrderDetail의
+#         `if (order != null && "CANCELLED".equals(order.get("STATUS"))) return null;`
+#     collect-test-scenarios가 throw 있는 분기만 시나리오로 만들어 이 분기가 계획에서
+#     통째로 빠졌다. (과잉 일반화 금지: 상태값 동등 비교 + 조기 return일 때만 낸다)
+# ---------------------------------------------------------------------------
+def _load_scenarios_module():
+    sys.path.insert(0, str(_SKILL_DIR.parent))   # skills/ (common_lib import용)
+    spec = importlib.util.spec_from_file_location(
+        "cts_scenarios",
+        _SKILL_DIR / "lib" / "collect-test-scenarios" / "scripts" / "collect_scenarios.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["cts_scenarios"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+cts = _load_scenarios_module()
+
+_b2_early_return = {
+    "condition_text": 'order != null && "CANCELLED".equals(order.get("STATUS"))',
+    "has_throw": False,
+    "throw_info": None,
+    "consequence_text": "{\n    return null;\n}",
+    "source_method": "getOrderDetail",
+}
+b2_scenarios = cts._build_scenarios_from_if_conditions([_b2_early_return], "getOrderDetail")
+check("B2 상태값 동등 비교 + 조기 return → 시나리오 1건", len(b2_scenarios), 1)
+if b2_scenarios:
+    check("B2 분기 진입 케이스 타입은 happyPath", b2_scenarios[0]["type"], "happyPath")
+    check("B2 분기값(CANCELLED)이 description에 보존",
+          "CANCELLED" in b2_scenarios[0]["description"], True)
+    check("B2 source는 early_return", b2_scenarios[0]["source"], "early_return")
+    check("B2 조건식 보존", b2_scenarios[0].get("condition"),
+          _b2_early_return["condition_text"])
+
+# 과잉 일반화 방지: 아래 형태는 여전히 시나리오를 만들지 않는다
+check("B2 조기 return 없는 상태값 비교는 제외",
+      len(cts._build_scenarios_from_if_conditions([{
+          "condition_text": '"CANCELLED".equals(order.get("STATUS"))',
+          "has_throw": False, "throw_info": None,
+          "consequence_text": '{\n    log.info("cancelled");\n}',
+      }], "m")), 0)
+check("B2 상태값 비교 없는 조기 return(null 체크)은 제외",
+      len(cts._build_scenarios_from_if_conditions([{
+          "condition_text": "order == null",
+          "has_throw": False, "throw_info": None,
+          "consequence_text": "{\n    return null;\n}",
+      }], "m")), 0)
+
+# throw 분기 처리는 회귀 없이 그대로 동작
+b2_throw = cts._build_scenarios_from_if_conditions([{
+    "condition_text": "orderId == null",
+    "has_throw": True,
+    "throw_info": {"exception_type": "IllegalArgumentException",
+                   "arguments": ['"2010"']},
+    "consequence_text": '{\n    throw new IllegalArgumentException("2010");\n}',
+}], "getOrderDetail")
+check("B2 throw 분기 회귀 없음(1건)", len(b2_throw), 1)
+check("B2 throw 분기 에러코드 보존", b2_throw[0].get("error_code"), "2010")
+
+
+# ---------------------------------------------------------------------------
+# B4: key-params 계약 확장 — 서비스 파라미터명 → 컨트롤러 HTTP 파라미터명 매핑.
+#     mutate-red-params가 서비스 시그니처 이름(orderId)으로 스니펫을 만들면 실제
+#     쿼리 파라미터명(order_id)과 불일치한다. plan-tests가 컨트롤러 핸들러에서
+#     request.getParameter/@RequestParam/@PathVariable 이름을 해석해 넘겨준다.
+# ---------------------------------------------------------------------------
+check("B4 getParameter 이름 매핑 (orderId → order_id)",
+      pt._resolve_http_param_names(str(b1_svc), "getOrderDetail", ["orderId"]),
+      {"orderId": "order_id"})
+
+b4_svc = _b1_java("service/SearchService.java", '''
+package com.example.service;
+
+@Service
+public class SearchService {
+    public String search(String keyword, String page) { return "ok"; }
+}
+''')
+_b1_java("controller/SearchController.java", '''
+package com.example.controller;
+
+@RestController
+public class SearchController {
+
+    private final SearchService searchService;
+
+    @GetMapping("/search")
+    public String searchHandler(@RequestParam("q_text") String query,
+                                @RequestParam String page) {
+        return searchService.search(query, page);
+    }
+}
+''')
+check("B4 @RequestParam(명시/생략) 이름 매핑",
+      pt._resolve_http_param_names(str(b4_svc), "search", ["keyword", "page"]),
+      {"keyword": "q_text", "page": "page"})
+check("B4 핸들러를 못 찾으면 빈 매핑",
+      pt._resolve_http_param_names(str(b1_svc), "noSuchMethod", ["x"]), {})
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

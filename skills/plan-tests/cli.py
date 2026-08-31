@@ -1312,39 +1312,95 @@ def generate_markdown(class_name: str, method_name: str, params_output: dict,
     return "\n".join(lines)
 
 
-def _detect_http_method(file_path: str, method_name: str) -> str:
-    """Try to auto-detect HTTP method from Controller source by scanning
-    @RequestMapping annotations near the target method.
+# 메서드 시그니처처럼 보이지만 메서드가 아닌 제어문 키워드 (B1)
+_NON_METHOD_KEYWORDS = {"if", "for", "while", "switch", "catch", "synchronized",
+                        "return", "new", "throw", "else", "do", "try"}
 
-    Falls back to scanning Service callers if the file itself is a Service.
-    Returns 'POST' as default if detection fails.
+
+def _annotation_block_above(lines: list, sig_line_idx: int) -> str:
+    """시그니처 줄 바로 위의 어노테이션 블록 텍스트를 반환 (B1).
+
+    위로 거슬러 올라가며 주석/공백은 건너뛰고, 이전 멤버의 끝(`{`/`}`/`;`로 끝나는 줄)을
+    만나면 멈춘다. 멀티라인 `@RequestMapping(value = ..., method = RequestMethod.X)`도
+    블록에 포함된다.
     """
-    import re
+    block = []
+    for j in range(sig_line_idx - 1, max(-1, sig_line_idx - 15), -1):
+        stripped = lines[j].strip()
+        if not stripped or stripped.startswith("//") or stripped.startswith("*") \
+                or stripped.startswith("/*"):
+            continue
+        if stripped.endswith("{") or stripped.endswith("}") or stripped.endswith(";"):
+            break
+        block.append(stripped)
+    return "\n".join(reversed(block))
+
+
+def _http_method_from_annotations(annotation_text: str) -> str:
+    """어노테이션 블록 텍스트에서 HTTP 메서드를 추출. 없으면 ""."""
+    m = re.search(r'RequestMethod\.(\w+)', annotation_text)
+    if m:
+        return m.group(1).upper()
+    m = re.search(r'@(Get|Post|Put|Delete|Patch)Mapping\b', annotation_text)
+    if m:
+        return m.group(1).upper()
+    return ""
+
+
+def _declared_handler_http_method(source: str, method_name: str) -> str:
+    """소스에서 `method_name`이라는 핸들러 메서드 선언을 찾아 **그 선언 바로 위**의
+    매핑 어노테이션에서 HTTP 메서드를 읽는다 (B1). 없으면 ""."""
+    lines = source.split("\n")
+    decl_re = re.compile(rf'\b(?:public|protected|private)\b[^=;]*\b{re.escape(method_name)}\s*\(')
+    for i, line in enumerate(lines):
+        if decl_re.search(line):
+            verb = _http_method_from_annotations(_annotation_block_above(lines, i))
+            if verb:
+                return verb
+    return ""
+
+
+def _caller_handler_http_method(ctrl_src: str, service_method: str) -> str:
+    """컨트롤러 소스에서 `service_method`를 **본문에서 호출하는 핸들러**를 찾아
+    그 핸들러의 매핑 어노테이션에서 HTTP 메서드를 읽는다 (B1). 없으면 ""."""
+    lines = ctrl_src.split("\n")
+    method_sig = re.compile(r'\b(\w+)\s*\(([^)]*)\)\s*(?:throws\s+[\w,\s.]+)?\{')
+    for m in method_sig.finditer(ctrl_src):
+        if m.group(1) in _NON_METHOD_KEYWORDS:
+            continue
+        brace = ctrl_src.find("{", m.end() - 1)
+        body = _method_body(ctrl_src, brace)
+        if not re.search(rf'\.\s*{re.escape(service_method)}\s*\(', body):
+            continue
+        sig_line_idx = ctrl_src[:m.start()].count("\n")
+        verb = _http_method_from_annotations(_annotation_block_above(lines, sig_line_idx))
+        if verb:
+            return verb
+    return ""
+
+
+def _detect_http_method(file_path: str, method_name: str) -> str:
+    """대상 메서드의 HTTP 메서드를 자동 감지한다 (B1).
+
+    파일 전체에서 첫 매핑 어노테이션을 줍던 예전 방식은 컨트롤러에 핸들러가 여러 개면
+    엉뚱한 메서드(예: 첫 @PostMapping)를 돌려줬다. 반드시 **대상 핸들러에 붙은**
+    어노테이션만 본다:
+      1. 대상 파일이 `method_name` 핸들러를 직접 선언하면 그 선언 위의 어노테이션.
+      2. (Service 파일이면) 프로젝트의 *Controller.java 중 `method_name`을 본문에서
+         호출하는 핸들러를 찾아 그 핸들러의 어노테이션.
+      3. 못 찾으면 기본 'POST'.
+    """
     try:
         source = Path(file_path).read_text(encoding="utf-8")
     except Exception:
         return "POST"
 
-    # Look for @RequestMapping with method= near the target method
-    # Pattern: @RequestMapping(...method = RequestMethod.XXX...)
-    # followed by a method definition containing method_name
-    lines = source.split("\n")
-    for i, line in enumerate(lines):
-        # Check if this line or nearby lines contain the method definition
-        window = "\n".join(lines[max(0, i-5):i+5])
-        if method_name in window:
-            mapping_window = "\n".join(lines[max(0, i-10):i+2])
-            # @RequestMapping(... method = RequestMethod.PUT ...)
-            m = re.search(r'RequestMethod\.(\w+)', mapping_window)
-            if m:
-                return m.group(1).upper()
-            # @GetMapping, @PostMapping, @PutMapping, @DeleteMapping
-            m = re.search(r'@(Get|Post|Put|Delete|Patch)Mapping', mapping_window)
-            if m:
-                return m.group(1).upper()
+    verb = _declared_handler_http_method(source, method_name)
+    if verb:
+        return verb
 
-    # If this is a Service file, try to find the Controller that calls it
-    project_root = Path(file_path).parent
+    # Service 파일이면 이 메서드를 호출하는 컨트롤러 핸들러에서 감지
+    project_root = Path(file_path).resolve().parent
     while project_root != project_root.parent:
         if (project_root / "pom.xml").exists() or (project_root / "build.gradle").exists():
             break
@@ -1355,17 +1411,133 @@ def _detect_http_method(file_path: str, method_name: str) -> str:
         for ctrl_file in controller_dir.rglob("*Controller.java"):
             try:
                 ctrl_src = ctrl_file.read_text(encoding="utf-8")
-                if method_name in ctrl_src:
-                    m = re.search(r'RequestMethod\.(\w+)', ctrl_src)
-                    if m:
-                        return m.group(1).upper()
-                    m = re.search(r'@(Get|Post|Put|Delete|Patch)Mapping', ctrl_src)
-                    if m:
-                        return m.group(1).upper()
             except Exception:
                 continue
+            if method_name not in ctrl_src:
+                continue
+            verb = _caller_handler_http_method(ctrl_src, method_name)
+            if not verb:
+                # 컨트롤러가 같은 이름의 핸들러를 직접 선언한 경우
+                verb = _declared_handler_http_method(ctrl_src, method_name)
+            if verb:
+                return verb
 
     return "POST"
+
+
+def _call_args_text(source: str, open_paren_idx: int) -> str:
+    """`open_paren_idx`의 여는 괄호부터 짝이 맞는 닫는 괄호까지의 인자 텍스트 (B4)."""
+    depth = 0
+    for i in range(open_paren_idx, len(source)):
+        ch = source[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return source[open_paren_idx + 1:i]
+    return ""
+
+
+# 어노테이션 인자 괄호를 허용하는 메서드 시그니처 (1단계 중첩 괄호까지)
+_METHOD_SIG_RE = re.compile(
+    r'\b(\w+)\s*\(((?:[^()]|\([^()]*\))*)\)\s*(?:throws\s+[\w,\s.]+)?\{')
+
+
+def _find_service_call_handler(source: str, service_method: str) -> tuple:
+    """`service_method`를 본문에서 호출하는 메서드의 (시그니처 파라미터, 본문)을 반환 (B4)."""
+    for m in _METHOD_SIG_RE.finditer(source):
+        if m.group(1) in _NON_METHOD_KEYWORDS:
+            continue
+        brace = source.find("{", m.end() - 1)
+        body = _method_body(source, brace)
+        if re.search(rf'\.\s*{re.escape(service_method)}\s*\(', body):
+            return m.group(2), body
+    return None, None
+
+
+def _var_http_name_map(handler_params: str, handler_body: str) -> dict:
+    """핸들러의 지역 변수/시그니처 변수 → HTTP 파라미터명 매핑 (B4).
+
+    - 시그니처: `@RequestParam("q") String query`, `@RequestParam(value="q")`,
+      이름 생략(`@RequestParam String page`)은 변수명 그대로. `@PathVariable` 동일.
+    - 본문: `String orderId = request.getParameter("order_id");`
+    """
+    mapping = {}
+    for part in _split_top_level(handler_params or ""):
+        part = part.strip()
+        if not part:
+            continue
+        ann = re.search(r'@(?:RequestParam|PathVariable)\s*(?:\(([^)]*)\))?', part)
+        rest = re.sub(r'@\w+(\([^)]*\))?\s*', '', part).strip()
+        tokens = rest.split()
+        if ann is None or len(tokens) < 2:
+            continue
+        var_name = tokens[-1]
+        ann_args = ann.group(1) or ""
+        ann_name = (_annotation_attr(ann_args, "value")
+                    or _annotation_attr(ann_args, "name"))
+        mapping[var_name] = ann_name or var_name
+
+    for gm in re.finditer(
+            r'(\w+)\s*=\s*\w+\s*\.\s*getParameter\s*\(\s*"([^"]+)"\s*\)',
+            handler_body or ""):
+        mapping[gm.group(1)] = gm.group(2)
+    return mapping
+
+
+def _resolve_http_param_names(file_path: str, method_name: str,
+                              input_params: list) -> dict:
+    """서비스 메서드 파라미터명 → 컨트롤러 HTTP 파라미터명 매핑 (B4).
+
+    mutate-red-params가 서비스 시그니처 이름(orderId)으로 요청 스니펫을 만들면 실제
+    쿼리 파라미터명(order_id)과 어긋난다. 이 메서드를 호출하는 컨트롤러 핸들러를 찾아
+    핸들러의 @RequestParam/@PathVariable/request.getParameter 이름을 서비스 호출 인자와
+    위치 기준으로 대응시킨다. key-params JSON의 각 파라미터에 `http_name`으로 실린다.
+    """
+    if not input_params:
+        return {}
+    try:
+        source = Path(file_path).read_text(encoding="utf-8")
+    except Exception:
+        return {}
+
+    candidates = []
+    params_str, body = _find_service_call_handler(source, method_name)
+    if body:
+        candidates.append((params_str, body))
+    if not candidates:
+        project_root = _find_project_root(file_path)
+        src_root = project_root / "src" / "main" / "java"
+        if src_root.exists():
+            for ctrl in sorted(src_root.rglob("*Controller.java")):
+                try:
+                    ctrl_src = ctrl.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                if method_name not in ctrl_src:
+                    continue
+                params_str, body = _find_service_call_handler(ctrl_src, method_name)
+                if body:
+                    candidates.append((params_str, body))
+                    break
+
+    for params_str, body in candidates:
+        var_map = _var_http_name_map(params_str, body)
+        call = re.search(rf'\.\s*{re.escape(method_name)}\s*\(', body)
+        if not call:
+            continue
+        arg_exprs = [a.strip()
+                     for a in _split_top_level(_call_args_text(body, call.end() - 1))]
+        result = {}
+        for i, svc_param in enumerate(input_params):
+            if i >= len(arg_exprs):
+                break
+            if arg_exprs[i] in var_map:
+                result[svc_param] = var_map[arg_exprs[i]]
+        if result:
+            return result
+    return {}
 
 
 def _key_params_dir(output_dir: str, override: str = None) -> Path:
@@ -1418,6 +1590,17 @@ def main():
 
     class_name = params_output.get("class", "Unknown")
 
+    # --- Step 1.2: HTTP 메서드 + 컨트롤러 파라미터명 해석 (B1/B4) ---
+    # key-params JSON에 http_method와 파라미터별 http_name을 실어
+    # mutate-red-params가 요청 메서드/파라미터명을 컨트롤러 기준으로 쓰게 한다.
+    http_method = args.http_method or _detect_http_method(file_path, method_name)
+    params_output["http_method"] = http_method
+    http_names = _resolve_http_param_names(
+        file_path, method_name, params_output.get("input_params", []))
+    for p in params_output.get("parameters", []):
+        if p.get("name") in http_names:
+            p["http_name"] = http_names[p["name"]]
+
     # --- Step 1.5: collect-key-params 원본을 아티팩트로 저장 (D8) ---
     # generate-tests Step 2-B가 `--params-json .bbtg/artifacts/key-params/{Class}_{Method}.json`을
     # 지시하는데 그 파일을 만드는 주체가 없었다. plan-tests가 이미 실행한 결과를 그대로 남긴다.
@@ -1425,7 +1608,6 @@ def main():
                                        class_name, method_name)
 
     # --- Step 2: Run collect-test-scenarios ---
-    http_method = args.http_method or _detect_http_method(file_path, method_name)
     # Auto-detect if this is a Controller file → use depth=2 to trace into Services
     is_controller = "Controller" in Path(file_path).stem
     depth = "2" if is_controller else "1"

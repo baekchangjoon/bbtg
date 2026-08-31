@@ -118,6 +118,63 @@ check("C5 정상 파싱",
       ["X-Api-Key"])
 
 
+# ---------------------------------------------------------------------------
+# B3: GET 엔드포인트 지원 — GET이면 `.get(API_PATH)` + query param 스니펫을 내야 하고,
+#     파라미터명은 서비스 시그니처(orderId)가 아니라 컨트롤러의 HTTP 파라미터명
+#     (order_id, key-params 산출물의 http_name)을 써야 한다.
+# ---------------------------------------------------------------------------
+get_case = {"id": "invalidInput_order_id_EMPTY", "param": "order_id",
+            "mutation": "EMPTY", "mutated_value": "", "expected_error": "2010"}
+get_snippet = sb.generate_param_case_snippet(
+    get_case, ["order_id"], "URLENC", 10, contract=measured, http_method="GET")
+check("B3 GET은 .get(API_PATH) 호출", ".get(API_PATH)" in get_snippet, True)
+check("B3 GET은 .post(API_PATH) 미사용", ".post(API_PATH)" in get_snippet, False)
+check("B3 GET은 queryParam 전송", '.queryParam("order_id", "")' in get_snippet, True)
+check("B3 GET은 formParam 미사용", ".formParam(" in get_snippet, False)
+check("B3 GET은 URLENC contentType 미지정",
+      "contentType(ContentType.URLENC)" in get_snippet, False)
+
+null_snippet = sb.generate_param_case_snippet(
+    {"id": "invalidInput_order_id_NULL", "param": "order_id", "mutation": "NULL",
+     "mutated_value": None, "expected_error": "2010"},
+    ["order_id"], "URLENC", 11, contract=measured, http_method="GET")
+check("B3 GET NULL 변조는 파라미터 생략", "order_id 파라미터 제외" in null_snippet, True)
+check("B3 GET NULL도 .get 호출", ".get(API_PATH)" in null_snippet, True)
+
+post_snippet = sb.generate_param_case_snippet(
+    get_case, ["order_id"], "URLENC", 10, contract=measured, http_method="POST")
+check("B3 POST는 기존대로 .post + formParam (회귀 없음)",
+      ".post(API_PATH)" in post_snippet and '.formParam("order_id", "")' in post_snippet,
+      True)
+
+api_get = sb.generate_api_level_snippets("order_id", 50, "URLENC", "GET", measured)
+api_by_id = {s["id"]: s["java_snippet"] for s in api_get}
+check("B3 API 레벨 overflow: GET + queryParam",
+      ".get(API_PATH)" in api_by_id["invalidInput_api_overflow"]
+      and '.queryParam("order_id", oversized)' in api_by_id["invalidInput_api_overflow"],
+      True)
+check("B3 API 레벨 xss: GET + queryParam",
+      ".get(API_PATH)" in api_by_id["invalidInput_api_xss"]
+      and ".queryParam(" in api_by_id["invalidInput_api_xss"], True)
+check("B3 API 레벨 emptyBody: GET 호출", ".get(API_PATH)" in api_by_id["invalidInput_api_emptyBody"], True)
+check("B3 API 레벨 wrongMethod: GET의 잘못된 메서드는 POST",
+      ".post(API_PATH)" in api_by_id["invalidInput_api_wrongMethod"], True)
+
+# cli 레벨: http_name 우선 + http_method 해석 (key-params 계약 확장)
+check("B3 http_name이 있으면 우선 사용",
+      mrp._param_display_name({"http_name": "order_id", "accessor": "orderId",
+                               "name": "orderId"}), "order_id")
+check("B3 http_name 없으면 accessor 단순화",
+      mrp._param_display_name({"accessor": "req.getOrderId()", "name": "orderId"}),
+      "orderId")
+check("B3 명시 --http-method가 최우선",
+      mrp._resolve_http_method("GET", {"http_method": "POST"}), ("GET", "explicit"))
+check("B3 key-params JSON의 http_method 사용",
+      mrp._resolve_http_method(None, {"http_method": "GET"}), ("GET", "key-params"))
+check("B3 아무 정보도 없으면 기본 POST",
+      mrp._resolve_http_method(None, {}), ("POST", "default"))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

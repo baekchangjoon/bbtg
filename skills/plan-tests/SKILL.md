@@ -30,6 +30,10 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
 
 - `--file` (필수): Service Java 파일 경로
 - `--method` (필수): 분석 대상 메서드명
+- `--http-method` (선택): HTTP 메서드 오버라이드 (GET, POST, PUT, DELETE).
+  생략 시 **대상 핸들러에 붙은** 매핑 어노테이션(`@GetMapping` 등,
+  `@RequestMapping(method=...)` 포함)에서 자동 감지한다. Service 파일이면 그 메서드를
+  호출하는 컨트롤러 핸들러를 찾아 감지하며, 실패 시 POST.
 - `--output` (선택): 산출물 저장 디렉토리 (기본: `.bbtg/artifacts/test-plan`)
 - `--key-params-output` (선택): `collect-key-params` 원본 JSON 저장 디렉토리
   (기본: `--output`의 형제 `key-params`). `mutate-red-params --params-json`이 이 파일을 읽는다.
@@ -39,7 +43,13 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
 1. `collect-key-params` 실행 (lib/collect-key-params/) → RED 파라미터 + 분기 조건 추출
    → 원본 JSON을 `.bbtg/artifacts/key-params/{ClassName}_{MethodName}.json`에 저장한다 (D8).
    generate-tests Step 2-B의 `mutate-red-params --params-json`이 이 경로를 참조한다.
-2. `collect-test-scenarios` 실행 (lib/collect-test-scenarios/) → exception_paths + business_branches 추출
+   이때 JSON에 **감지된 `http_method`와 파라미터별 `http_name`**(컨트롤러 핸들러의
+   `@RequestParam`/`@PathVariable`/`request.getParameter` 이름)을 함께 싣는다 (B4) —
+   mutate-red-params는 이 값으로 요청 메서드와 실제 요청 파라미터명(예: `order_id`)을 쓴다.
+2. `collect-test-scenarios` 실행 (lib/collect-test-scenarios/) → exception_paths + business_branches 추출.
+   throw 분기 외에 **상태값 동등 비교 + 조기 return 분기**
+   (예: `if ("CANCELLED".equals(order.get("STATUS"))) return null;`)도 Happy Path
+   분기 진입 시나리오(`source=early_return`)로 낸다 (B2).
 3. RED 파라미터의 BRANCH_CONDITION/EQUALITY_CHECK에서 분기값 파싱
 4. 각 분기값별 필수 테스트 케이스 생성:
    - null/empty + ERROR_TRIGGER → Invalid Input
