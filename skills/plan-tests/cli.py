@@ -1312,39 +1312,95 @@ def generate_markdown(class_name: str, method_name: str, params_output: dict,
     return "\n".join(lines)
 
 
-def _detect_http_method(file_path: str, method_name: str) -> str:
-    """Try to auto-detect HTTP method from Controller source by scanning
-    @RequestMapping annotations near the target method.
+# 메서드 시그니처처럼 보이지만 메서드가 아닌 제어문 키워드 (B1)
+_NON_METHOD_KEYWORDS = {"if", "for", "while", "switch", "catch", "synchronized",
+                        "return", "new", "throw", "else", "do", "try"}
 
-    Falls back to scanning Service callers if the file itself is a Service.
-    Returns 'POST' as default if detection fails.
+
+def _annotation_block_above(lines: list, sig_line_idx: int) -> str:
+    """시그니처 줄 바로 위의 어노테이션 블록 텍스트를 반환 (B1).
+
+    위로 거슬러 올라가며 주석/공백은 건너뛰고, 이전 멤버의 끝(`{`/`}`/`;`로 끝나는 줄)을
+    만나면 멈춘다. 멀티라인 `@RequestMapping(value = ..., method = RequestMethod.X)`도
+    블록에 포함된다.
     """
-    import re
+    block = []
+    for j in range(sig_line_idx - 1, max(-1, sig_line_idx - 15), -1):
+        stripped = lines[j].strip()
+        if not stripped or stripped.startswith("//") or stripped.startswith("*") \
+                or stripped.startswith("/*"):
+            continue
+        if stripped.endswith("{") or stripped.endswith("}") or stripped.endswith(";"):
+            break
+        block.append(stripped)
+    return "\n".join(reversed(block))
+
+
+def _http_method_from_annotations(annotation_text: str) -> str:
+    """어노테이션 블록 텍스트에서 HTTP 메서드를 추출. 없으면 ""."""
+    m = re.search(r'RequestMethod\.(\w+)', annotation_text)
+    if m:
+        return m.group(1).upper()
+    m = re.search(r'@(Get|Post|Put|Delete|Patch)Mapping\b', annotation_text)
+    if m:
+        return m.group(1).upper()
+    return ""
+
+
+def _declared_handler_http_method(source: str, method_name: str) -> str:
+    """소스에서 `method_name`이라는 핸들러 메서드 선언을 찾아 **그 선언 바로 위**의
+    매핑 어노테이션에서 HTTP 메서드를 읽는다 (B1). 없으면 ""."""
+    lines = source.split("\n")
+    decl_re = re.compile(rf'\b(?:public|protected|private)\b[^=;]*\b{re.escape(method_name)}\s*\(')
+    for i, line in enumerate(lines):
+        if decl_re.search(line):
+            verb = _http_method_from_annotations(_annotation_block_above(lines, i))
+            if verb:
+                return verb
+    return ""
+
+
+def _caller_handler_http_method(ctrl_src: str, service_method: str) -> str:
+    """컨트롤러 소스에서 `service_method`를 **본문에서 호출하는 핸들러**를 찾아
+    그 핸들러의 매핑 어노테이션에서 HTTP 메서드를 읽는다 (B1). 없으면 ""."""
+    lines = ctrl_src.split("\n")
+    method_sig = re.compile(r'\b(\w+)\s*\(([^)]*)\)\s*(?:throws\s+[\w,\s.]+)?\{')
+    for m in method_sig.finditer(ctrl_src):
+        if m.group(1) in _NON_METHOD_KEYWORDS:
+            continue
+        brace = ctrl_src.find("{", m.end() - 1)
+        body = _method_body(ctrl_src, brace)
+        if not re.search(rf'\.\s*{re.escape(service_method)}\s*\(', body):
+            continue
+        sig_line_idx = ctrl_src[:m.start()].count("\n")
+        verb = _http_method_from_annotations(_annotation_block_above(lines, sig_line_idx))
+        if verb:
+            return verb
+    return ""
+
+
+def _detect_http_method(file_path: str, method_name: str) -> str:
+    """대상 메서드의 HTTP 메서드를 자동 감지한다 (B1).
+
+    파일 전체에서 첫 매핑 어노테이션을 줍던 예전 방식은 컨트롤러에 핸들러가 여러 개면
+    엉뚱한 메서드(예: 첫 @PostMapping)를 돌려줬다. 반드시 **대상 핸들러에 붙은**
+    어노테이션만 본다:
+      1. 대상 파일이 `method_name` 핸들러를 직접 선언하면 그 선언 위의 어노테이션.
+      2. (Service 파일이면) 프로젝트의 *Controller.java 중 `method_name`을 본문에서
+         호출하는 핸들러를 찾아 그 핸들러의 어노테이션.
+      3. 못 찾으면 기본 'POST'.
+    """
     try:
         source = Path(file_path).read_text(encoding="utf-8")
     except Exception:
         return "POST"
 
-    # Look for @RequestMapping with method= near the target method
-    # Pattern: @RequestMapping(...method = RequestMethod.XXX...)
-    # followed by a method definition containing method_name
-    lines = source.split("\n")
-    for i, line in enumerate(lines):
-        # Check if this line or nearby lines contain the method definition
-        window = "\n".join(lines[max(0, i-5):i+5])
-        if method_name in window:
-            mapping_window = "\n".join(lines[max(0, i-10):i+2])
-            # @RequestMapping(... method = RequestMethod.PUT ...)
-            m = re.search(r'RequestMethod\.(\w+)', mapping_window)
-            if m:
-                return m.group(1).upper()
-            # @GetMapping, @PostMapping, @PutMapping, @DeleteMapping
-            m = re.search(r'@(Get|Post|Put|Delete|Patch)Mapping', mapping_window)
-            if m:
-                return m.group(1).upper()
+    verb = _declared_handler_http_method(source, method_name)
+    if verb:
+        return verb
 
-    # If this is a Service file, try to find the Controller that calls it
-    project_root = Path(file_path).parent
+    # Service 파일이면 이 메서드를 호출하는 컨트롤러 핸들러에서 감지
+    project_root = Path(file_path).resolve().parent
     while project_root != project_root.parent:
         if (project_root / "pom.xml").exists() or (project_root / "build.gradle").exists():
             break
@@ -1355,15 +1411,16 @@ def _detect_http_method(file_path: str, method_name: str) -> str:
         for ctrl_file in controller_dir.rglob("*Controller.java"):
             try:
                 ctrl_src = ctrl_file.read_text(encoding="utf-8")
-                if method_name in ctrl_src:
-                    m = re.search(r'RequestMethod\.(\w+)', ctrl_src)
-                    if m:
-                        return m.group(1).upper()
-                    m = re.search(r'@(Get|Post|Put|Delete|Patch)Mapping', ctrl_src)
-                    if m:
-                        return m.group(1).upper()
             except Exception:
                 continue
+            if method_name not in ctrl_src:
+                continue
+            verb = _caller_handler_http_method(ctrl_src, method_name)
+            if not verb:
+                # 컨트롤러가 같은 이름의 핸들러를 직접 선언한 경우
+                verb = _declared_handler_http_method(ctrl_src, method_name)
+            if verb:
+                return verb
 
     return "POST"
 

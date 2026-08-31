@@ -251,6 +251,80 @@ check("D8 내용이 collect-key-params 원본 그대로",
       __import__("json").loads(saved.read_text(encoding="utf-8"))["class"], "DiaryService")
 
 
+# ---------------------------------------------------------------------------
+# B1: HTTP 메서드 감지 — 파일 전체 첫 매핑 어노테이션이 아니라 **대상 핸들러**의
+#     어노테이션을 봐야 한다. Service 파일에서 출발하면 그 서비스 메서드를 호출하는
+#     컨트롤러 핸들러를 찾아 그 핸들러의 @GetMapping/@PostMapping을 읽는다.
+#     (예전에는 컨트롤러 파일의 첫 @PostMapping을 집어 @GetMapping 핸들러를 POST로 판정)
+# ---------------------------------------------------------------------------
+b1 = Path(tempfile.mkdtemp())
+(b1 / "pom.xml").write_text("<project/>", encoding="utf-8")
+b1_src = b1 / "src" / "main" / "java" / "com" / "example"
+
+
+def _b1_java(rel: str, body: str) -> Path:
+    f = b1_src / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(body, encoding="utf-8")
+    return f
+
+
+b1_svc = _b1_java("service/OrderService.java", '''
+package com.example.service;
+
+@Service
+public class OrderService {
+    public OrderModel createOrder(String phone, OrderRequest request) { return null; }
+    public OrderModel getOrderDetail(String orderId) { return null; }
+    public OrderModel updateOrder(String orderId) { return null; }
+}
+''')
+b1_ctrl = _b1_java("controller/OrderController.java", '''
+package com.example.controller;
+
+@RestController
+@RequestMapping("/order")
+public class OrderController {
+
+    private final OrderService orderService;
+
+    @PostMapping("/create")
+    public ResponseEntity<Map<String, Object>> createOrder(@RequestBody OrderRequest orderRequest) {
+        var order = orderService.createOrder("p", orderRequest);
+        return ResponseEntity.ok(Map.of());
+    }
+
+    @GetMapping("/detail")
+    public ResponseEntity<Map<String, Object>> getOrderDetail(HttpServletRequest request) {
+        String orderId = request.getParameter("order_id");
+        var order = orderService.getOrderDetail(orderId);
+        if (order == null) {
+            return ResponseEntity.ok(Map.of());
+        }
+        return ResponseEntity.ok(Map.of());
+    }
+
+    @RequestMapping(value = "/update",
+            method = RequestMethod.PUT)
+    public ResponseEntity<Map<String, Object>> updateOrder(HttpServletRequest request) {
+        var order = orderService.updateOrder(request.getParameter("order_id"));
+        return ResponseEntity.ok(Map.of());
+    }
+}
+''')
+
+check("B1 Service 파일 → @GetMapping 핸들러는 GET",
+      pt._detect_http_method(str(b1_svc), "getOrderDetail"), "GET")
+check("B1 Service 파일 → @PostMapping 핸들러는 POST (회귀 없음)",
+      pt._detect_http_method(str(b1_svc), "createOrder"), "POST")
+check("B1 Service 파일 → @RequestMapping(method=PUT) 멀티라인도 PUT",
+      pt._detect_http_method(str(b1_svc), "updateOrder"), "PUT")
+check("B1 Controller 파일 직접 지정 → 파일 앞의 @PostMapping에 오염되지 않고 GET",
+      pt._detect_http_method(str(b1_ctrl), "getOrderDetail"), "GET")
+check("B1 아무 매핑도 못 찾으면 기본 POST",
+      pt._detect_http_method(str(b1_svc), "noSuchMethod"), "POST")
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
