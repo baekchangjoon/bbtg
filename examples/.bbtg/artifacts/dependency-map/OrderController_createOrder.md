@@ -50,13 +50,7 @@ createOrder
 │       └── [SELECT] PARTNER, ADMIN_ACCOUNT
 │           └── [Table] PARTNER (ENC_KEY, PARTNER_NAME, PARTNER_SEQ, STATUS)
 │           └── [Table] ADMIN_ACCOUNT (ADMIN_ID, EMAIL, NAME, PARTNER_SEQ)
-├── [Static] Request.getPartnerId
-├── [Static] Request.getPhone
 ├── [Static] CacheUtil.get
-├── [Static] Client.requestPayment
-├── [Static] Result.getStatus
-├── [Static] ResponseEntity.ok
-├── [Static] Adapter.sendOrderConfirmation
 ```
 
 ## DB 테이블 요약

@@ -37,7 +37,6 @@ getOrderDetail
 │   └── [Mapper] OrderMapper.findByOrderId
 │       └── [SELECT] ORDERS
 │           └── [Table] ORDERS (AMOUNT, GIFT_NO, ORDER_ID, PHONE, REG_DATE, STATUS)
-├── [Static] ResponseEntity.ok
 ```
 
 ## DB 테이블 요약

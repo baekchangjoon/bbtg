@@ -73,42 +73,6 @@
       ]
     }
   ],
-  "unresolved": [
-    {
-      "class": "Adapter",
-      "tier": "T1-service",
-      "reasons": [
-        "dependency-map: 요청 경로의 도메인 서비스"
-      ]
-    },
-    {
-      "class": "Client",
-      "tier": "T1-service",
-      "reasons": [
-        "dependency-map: 요청 경로의 도메인 서비스"
-      ]
-    },
-    {
-      "class": "Request",
-      "tier": "T1-service",
-      "reasons": [
-        "dependency-map: 요청 경로의 도메인 서비스"
-      ]
-    },
-    {
-      "class": "ResponseEntity",
-      "tier": "T1-service",
-      "reasons": [
-        "dependency-map: 요청 경로의 도메인 서비스"
-      ]
-    },
-    {
-      "class": "Result",
-      "tier": "T1-service",
-      "reasons": [
-        "dependency-map: 요청 경로의 도메인 서비스"
-      ]
-    }
-  ],
+  "unresolved": [],
   "note": "T0 는 필수다. 요청 경로에 인증/암호 클래스가 있는데 게이트를 돌리지 않으면, 인증 우회·키 하드코딩 결함이 '뮤테이션 100%' 아래에서 그대로 생존한다(실측 사례 2건)."
 }
