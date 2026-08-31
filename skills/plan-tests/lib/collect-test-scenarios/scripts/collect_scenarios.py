@@ -250,13 +250,57 @@ def _collect_branches_recursive(parser, method_name, method_map, injected_fields
 # if 분기 → Invalid Input/Error Path 시나리오 변환
 # ============================================================
 
+def _build_early_return_scenario(cond, focal_method_name):
+    """상태값 동등 비교 + 조기 return 분기 → Happy Path 분기 진입 시나리오 (B2).
+
+    예: `if (order != null && "CANCELLED".equals(order.get("STATUS"))) return null;`
+    throw가 없어 기존 로직에서는 통째로 빠졌다. 과잉 일반화를 피하기 위해
+    **조기 return이 있고, 조건에 상태값 동등 비교(state_value 힌트)가 있는 경우만** 낸다.
+    반환값이 없으면 None.
+    """
+    if cond.get("has_throw"):
+        return None
+    consequence = cond.get("consequence_text") or ""
+    if not re.search(r'\breturn\b', consequence):
+        return None
+    condition = cond.get("condition_text") or ""
+    state_hints = [h for h in _extract_validation_hints(condition)
+                   if h.get("hint") == "state_value"]
+    if not state_hints:
+        return None
+
+    hint = state_hints[0]
+    scenario = {
+        "type": "happyPath",
+        "description": f'조기 return 분기: {hint["field"]} == "{hint["value"]}"',
+        "expected_status": 200,
+        "status_confirmed": False,
+        "source": "early_return",
+        "condition": condition,
+        "validation_hints": state_hints,
+    }
+    source_method = cond.get("source_method", focal_method_name)
+    if source_method != focal_method_name:
+        scenario["source_method"] = source_method
+        scenario["call_path"] = f"{focal_method_name} → {source_method}"
+    return scenario
+
+
 def _build_scenarios_from_if_conditions(if_conditions, focal_method_name):
-    """if 조건문 중 throw가 있는 것을 Invalid Input/Error Path 시나리오로 변환"""
+    """if 조건문 중 throw가 있는 것을 Invalid Input/Error Path 시나리오로 변환.
+
+    상태값 동등 비교 + 조기 return 분기(throw 없음)도 Happy Path 시나리오로 낸다 (B2).
+    """
     scenarios = []
     seen_codes = set()
+    seen_early_returns = set()
 
     for cond in if_conditions:
         if not cond["has_throw"]:
+            early = _build_early_return_scenario(cond, focal_method_name)
+            if early and early["condition"] not in seen_early_returns:
+                seen_early_returns.add(early["condition"])
+                scenarios.append(early)
             continue
 
         throw_info = cond["throw_info"] or {}
