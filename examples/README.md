@@ -207,3 +207,6 @@ bbtg 스킬/문서 쪽 관찰(이번 실행에서 우회한 방법 포함):
   출력한다. setup SQL 은 DDL 을 기준으로 작성했다.
 - `dependency-map` 은 `orderRequest.getPartnerId()` 같은 인스턴스 호출을 `[Static] Request.getPartnerId` 로
   기록하며, 이 이름이 `assess-mutation targets` 의 "파일 경로를 찾지 못한 클래스" 로 이어진다.
+  → **수정됨**: static 후보를 독립된 대문자 시작 수신자로 한정해 오분류를 제거했다. 이 폴더의
+  `dependency-map`/`mutation` 산출물은 수정된 스킬로 재생성한 결과이며, `targets.json` 의
+  `unresolved` 는 비어 있다.

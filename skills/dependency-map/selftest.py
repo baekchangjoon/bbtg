@@ -77,6 +77,46 @@ check("D9 해석 불가 타입은 빈 문자열 (기존 계약 유지)",
 check("D9 빈 타입명 방어", dm.resolve_type_fqn("", same_pkg, _d9_root), "")
 
 
+# ---------------------------------------------------------------------------
+# S2: [Static] 오분류 — 소문자 시작 수신자(지역변수/파라미터)의 인스턴스 호출이
+#     식별자 내부의 대문자 부분 문자열 매칭 때문에 [Static]으로 기록되면 안 된다.
+#     (예: orderRequest.getPartnerId() → "[Static] Request.getPartnerId" 오분류)
+#     수신자가 독립된 대문자 시작 식별자(클래스명)일 때만 static 후보다.
+#     extract_static_calls는 파서(tree-sitter/regex)와 무관하게 method.body 문자열을
+#     처리하므로 이 케이스들이 두 파서 경로를 모두 커버한다.
+# ---------------------------------------------------------------------------
+def _static_keys(body):
+    method = dm.JavaMethod(
+        name="m", return_type="void", parameters=[], modifiers=[],
+        is_public=True, start_line=1, end_line=1, body=body)
+    java_class = dm.JavaClass(
+        name="C", package="com.example", path=Path("C.java"))
+    return sorted(f"{c.class_name}.{c.method_name}"
+                  for c in dm.extract_static_calls(method, java_class))
+
+
+check("S2 지역변수 수신자(orderRequest)는 [Static] 아님",
+      _static_keys("var p = orderRequest.getPartnerId();"), [])
+check("S2 지역변수 수신자(payResult)는 [Static] 아님",
+      _static_keys('if (!"SUCCESS".equals(payResult.getStatus())) {}'), [])
+check("S2 DI 필드 수신자(paymentClient)는 [Static] 아님",
+      _static_keys("var r = paymentClient.requestPayment(id, amt);"), [])
+check("S2 new 인스턴스 지역변수(smsAdapter)는 [Static] 아님",
+      _static_keys("smsAdapter.sendOrderConfirmation(phone, id);"), [])
+check("S2 진짜 static 유틸 호출은 유지",
+      _static_keys('String rate = CacheUtil.get("exchange_rate");'),
+      ["CacheUtil.get"])
+check("S2 static 팩토리 호출도 유지",
+      _static_keys("return OrderModel.fromRow(created);"),
+      ["OrderModel.fromRow"])
+check("S2 인스턴스 호출과 static 호출 혼재 시 static만",
+      _static_keys("var a = orderRequest.getPhone();\n"
+                   'String b = CacheUtil.get("k");\n'),
+      ["CacheUtil.get"])
+check("S2 프레임워크 팩토리(ResponseEntity.ok)는 제외",
+      _static_keys("return ResponseEntity.ok(result);"), [])
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

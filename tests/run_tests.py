@@ -41,6 +41,12 @@ FIXTURES = {
         "expected_di_services": ["OrderService", "PartnerService"],
         "expected_tables": ["ORDERS", "PARTNER", "API_CREDENTIAL", "ADMIN_ACCOUNT"],
         "expected_interceptor_class": "AuthInterceptor",
+        "expected_static_calls": ["CacheUtil.get"],
+        # 소문자 시작 수신자(지역변수/파라미터) 인스턴스 호출의 [Static] 오분류 회귀 방지
+        "unexpected_static_calls": [
+            "Request.getPartnerId", "Request.getPhone", "Client.requestPayment",
+            "Result.getStatus", "Adapter.sendOrderConfirmation", "ResponseEntity.ok",
+        ],
         # 기대값: find-external-calls
         "expected_external_calls": [
             {"type": "SmsAdapter", "pattern": "new_instance"},
@@ -222,6 +228,14 @@ def check_dependency_tree(output, fixture):
     interceptor = fixture.get("expected_interceptor_class", "")
     if interceptor and interceptor not in output:
         errors.append(f"interceptor '{interceptor}' not found")
+
+    # static 호출 (오분류 회귀 방지 포함)
+    for stc in fixture.get("expected_static_calls", []):
+        if f"[Static] {stc}" not in output:
+            errors.append(f"static call '{stc}' not found")
+    for stc in fixture.get("unexpected_static_calls", []):
+        if f"[Static] {stc}" in output:
+            errors.append(f"misclassified static call '{stc}' present")
 
     return errors
 
