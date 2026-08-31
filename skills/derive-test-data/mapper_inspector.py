@@ -32,6 +32,9 @@ from entity_inspector import (
     generate_setup_sql, generate_teardown_sql,
     output_json, output_markdown,
 )
+from ddl_parser import (
+    load_ddl_files, discover_ddl_paths, find_project_root, apply_ddl_overlay,
+)
 
 
 @dataclass
@@ -909,14 +912,29 @@ def main():
     target = sys.argv[1]
     output_format = 'markdown'
     scan_mode = False
+    ddl_paths: List[str] = []
 
-    for arg in sys.argv[2:]:
+    rest = sys.argv[2:]
+    i = 0
+    while i < len(rest):
+        arg = rest[i]
         if arg == '--scan':
             scan_mode = True
         elif arg in ('json', 'sql', 'markdown'):
             output_format = arg
         elif arg.startswith('--format'):
-            output_format = arg.split('=')[1] if '=' in arg else sys.argv[sys.argv.index(arg) + 1]
+            if '=' in arg:
+                output_format = arg.split('=', 1)[1]
+            else:
+                i += 1
+                output_format = rest[i]
+        elif arg.startswith('--ddl-path'):
+            if '=' in arg:
+                ddl_paths.append(arg.split('=', 1)[1])
+            else:
+                i += 1
+                ddl_paths.append(rest[i])
+        i += 1
 
     entities = []
 
@@ -950,6 +968,22 @@ def main():
 
     # 위상 정렬
     entities = topological_sort(entities)
+
+    # DDL 오버레이: DDL이 있으면 추정 타입/PK를 실제 DDL 기준으로 교정하고,
+    # 각 컬럼에 type_source("ddl" | "inferred")를 표시한다.
+    if not ddl_paths:
+        project_root = find_project_root(target)
+        if project_root:
+            ddl_paths = discover_ddl_paths(project_root)
+    ddl_tables = load_ddl_files(ddl_paths) if ddl_paths else {}
+    matched_tables = apply_ddl_overlay(entities, ddl_tables)
+    if ddl_tables:
+        print(f"[mapper-inspector] DDL 참조: {ddl_paths} "
+              f"(교정된 테이블: {matched_tables or '없음'})", file=sys.stderr)
+    else:
+        print("[mapper-inspector] DDL 미발견 — 컬럼 타입/PK는 추정값입니다 "
+              "(type_source: inferred). --ddl-path로 DDL을 지정할 수 있습니다.",
+              file=sys.stderr)
 
     if output_format == 'json':
         print(output_json(entities))

@@ -54,6 +54,15 @@ FIXTURES = {
         # 기대값: plan-tests
         "expected_test_prefixes": ["errorPath"],
         "expected_test_count_min": 3,
+        # 기대값: derive-test-data — DDL(db/init-schema.sql) 기반 타입/PK 확정
+        "expected_column_types": {
+            "orders": {
+                "order_id": {"db_type": "BIGINT", "is_pk": True, "type_source": "ddl"},
+                "gift_no": {"is_pk": False, "type_source": "ddl"},
+                "amount": {"db_type": "INT", "type_source": "ddl"},
+                "phone": {"db_type": "VARCHAR(12)", "type_source": "ddl"},
+            },
+        },
     },
     "springboot-jpa": {
         "build_system": "gradle",
@@ -401,6 +410,35 @@ def check_analyze_test_data(output, fixture):
         for tbl in fixture.get("expected_tables", []):
             if tbl not in tables:
                 errors.append(f"table '{tbl}' not found in tables_involved: {tables}")
+
+    # MyBatis 프로젝트: DDL 기반 컬럼 타입/PK 검증 (expected_column_types가 있는 fixture만)
+    expected_types = fixture.get("expected_column_types", {})
+    if expected_types and data:
+        entities = {}
+        for analysis in data.get("mapper_analyses", []):
+            items = analysis if isinstance(analysis, list) else [analysis]
+            for item in items:
+                if isinstance(item, dict) and "table_name" in item:
+                    entities.setdefault(item["table_name"].lower(), []).append(item)
+        for tbl, cols in expected_types.items():
+            found = entities.get(tbl.lower(), [])
+            if not found:
+                errors.append(f"entity for table '{tbl}' not found in mapper_analyses")
+                continue
+            actual_cols = {}
+            for ent in found:
+                for c in ent.get("columns", []):
+                    actual_cols.setdefault(c.get("db_column", "").lower(), c)
+            for col_name, expected_attrs in cols.items():
+                actual = actual_cols.get(col_name.lower())
+                if actual is None:
+                    errors.append(f"column '{tbl}.{col_name}' not found")
+                    continue
+                for attr, expected_val in expected_attrs.items():
+                    if actual.get(attr) != expected_val:
+                        errors.append(
+                            f"column '{tbl}.{col_name}' {attr}: "
+                            f"expected {expected_val!r}, got {actual.get(attr)!r}")
 
     # JPA 프로젝트: exit code 0이면 통과 (Mapper XML이 없으므로 출력이 다름)
     # exit code 검증은 run_skill_test에서 처리

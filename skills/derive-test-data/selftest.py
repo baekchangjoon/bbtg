@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""derive-test-data 단위 셀프테스트 (S1: dependency-map 산출물 파싱 계약).
+"""derive-test-data 단위 셀프테스트 (S1: dependency-map 산출물 파싱 계약, S2: DDL 타입 오버레이).
 
 실행: python3 skills/derive-test-data/selftest.py
 """
@@ -80,6 +80,112 @@ check("트리 DAO는 repositories에",
 # 테이블 추출
 info = _parse(HEADER + "├── [Repository] R.f\n│   └── [Table] ORDERS (ID, NAME)\n```\n")
 check("[Table] 추출", info["tables"], ["ORDERS"])
+
+
+# ---------------------------------------------------------------------------
+# S2: DDL 기반 컬럼 타입/PK 확정 (MyBatis 경로) — DDL이 있으면 추정 대신 DDL을 쓴다
+# ---------------------------------------------------------------------------
+
+def _load_ddl_parser():
+    spec = importlib.util.spec_from_file_location("dtd_ddl", _SKILL_DIR / "ddl_parser.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["dtd_ddl"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ddlp = _load_ddl_parser()
+
+_DDL = """
+CREATE TABLE `ORDERS` (
+  `ORDER_ID` bigint(20) NOT NULL AUTO_INCREMENT COMMENT '주문 ID',
+  `PHONE` varchar(12) NOT NULL COMMENT '휴대폰 번호',
+  `GIFT_NO` varchar(20) DEFAULT NULL COMMENT '쿠폰 번호',
+  `AMOUNT` int(11) NOT NULL DEFAULT 0 COMMENT '금액',
+  `STATUS` varchar(10) NOT NULL DEFAULT 'PENDING' COMMENT '상태',
+  PRIMARY KEY (`ORDER_ID`),
+  KEY `IDX_ORDERS_GIFT_NO` (`GIFT_NO`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='주문';
+"""
+
+ddl_tables = ddlp.parse_ddl(_DDL)
+_orders = ddl_tables.get("orders", {}).get("columns", {})
+check("DDL: ORDER_ID → BIGINT/Long/PK/AUTO_INCREMENT",
+      (_orders.get("order_id", {}).get("db_type"),
+       _orders.get("order_id", {}).get("java_type"),
+       _orders.get("order_id", {}).get("is_pk"),
+       _orders.get("order_id", {}).get("is_generated")),
+      ("BIGINT", "Long", True, True))
+check("DDL: AMOUNT → INT, PK 아님, NOT NULL",
+      (_orders.get("amount", {}).get("db_type"),
+       _orders.get("amount", {}).get("is_pk"),
+       _orders.get("amount", {}).get("is_nullable")),
+      ("INT", False, False))
+check("DDL: GIFT_NO → VARCHAR(20), PK 아님, nullable",
+      (_orders.get("gift_no", {}).get("db_type"),
+       _orders.get("gift_no", {}).get("is_pk"),
+       _orders.get("gift_no", {}).get("is_nullable")),
+      ("VARCHAR(20)", False, True))
+check("DDL: PHONE → VARCHAR(12), length 12",
+      (_orders.get("phone", {}).get("db_type"),
+       _orders.get("phone", {}).get("length")),
+      ("VARCHAR(12)", 12))
+
+
+class _Col:
+    """entity_inspector.ColumnMapping과 동일 속성의 경량 스텁 (tree-sitter 의존 회피)"""
+    def __init__(self, db_column, db_type, java_type="String", is_pk=False):
+        self.db_column = db_column
+        self.db_type = db_type
+        self.java_type = java_type
+        self.is_pk = is_pk
+        self.is_nullable = not is_pk
+        self.is_generated = False
+        self.generation_strategy = ""
+        self.length = 255
+        self.type_source = ""
+
+
+class _Entity:
+    def __init__(self, table_name, columns):
+        self.table_name = table_name
+        self.columns = columns
+
+
+# 추정 결과(결함 재현): order_id VARCHAR(50) pk, gift_no pk, amount VARCHAR(255)
+_ent = _Entity("orders", [
+    _Col("order_id", "VARCHAR(50)", "String", is_pk=True),
+    _Col("gift_no", "VARCHAR(50)", "String", is_pk=True),
+    _Col("amount", "VARCHAR(255)", "String"),
+    _Col("custom_col", "VARCHAR(255)", "String"),
+])
+ddlp.apply_ddl_overlay([_ent], ddl_tables)
+_by = {c.db_column: c for c in _ent.columns}
+check("overlay: order_id 타입/PK를 DDL로 교정 + type_source=ddl",
+      (_by["order_id"].db_type, _by["order_id"].java_type, _by["order_id"].is_pk,
+       _by["order_id"].is_generated, _by["order_id"].type_source),
+      ("BIGINT", "Long", True, True, "ddl"))
+check("overlay: gift_no PK 강등 (DDL에 PK 아님)",
+      (_by["gift_no"].is_pk, _by["gift_no"].type_source), (False, "ddl"))
+check("overlay: amount → INT/Integer",
+      (_by["amount"].db_type, _by["amount"].java_type), ("INT", "Integer"))
+check("overlay: DDL에 없는 컬럼은 추정 유지 + type_source=inferred",
+      (_by["custom_col"].db_type, _by["custom_col"].type_source),
+      ("VARCHAR(255)", "inferred"))
+
+# DDL이 아예 없으면 전부 inferred로 표시
+_ent2 = _Entity("orders", [_Col("order_id", "VARCHAR(50)", "String", is_pk=True)])
+ddlp.apply_ddl_overlay([_ent2], {})
+check("overlay: DDL 부재 시 type_source=inferred + 추정값 유지",
+      (_ent2.columns[0].db_type, _ent2.columns[0].type_source),
+      ("VARCHAR(50)", "inferred"))
+
+# DDL 파일 자동 발견: .bbtg/references/*.sql, db/*.sql, docker/init-db/*.sql
+_tmp = Path(tempfile.mkdtemp())
+(_tmp / "db").mkdir()
+(_tmp / "db" / "schema.sql").write_text(_DDL, encoding="utf-8")
+check("discover_ddl_paths: db/*.sql 발견",
+      [Path(x).name for x in ddlp.discover_ddl_paths(str(_tmp))], ["schema.sql"])
 
 
 def main():

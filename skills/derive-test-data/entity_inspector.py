@@ -47,6 +47,8 @@ class ColumnMapping:
     default_value: str = ""
     is_version: bool = False
     is_audit: str = ""  # CreatedDate, LastModifiedDate, CreatedBy, LastModifiedBy
+    # 타입/PK 정보의 근거: "ddl"(실제 DDL에서 확인) | "inferred"(추정) | ""(JPA 경로 기본)
+    type_source: str = ""
 
 
 @dataclass
@@ -470,6 +472,26 @@ DROP TEMPORARY TABLE IF EXISTS _backup_{entity.table_name}_{{{{timestamp}}}};
     return sql
 
 
+def _column_to_dict(c: ColumnMapping) -> dict:
+    """ColumnMapping → JSON dict. type_source는 설정된 경우에만 포함한다
+    (MyBatis 경로 전용 — JPA 경로의 기존 출력 스키마는 그대로 유지)."""
+    d = {
+        'java_field': c.java_field,
+        'java_type': c.java_type,
+        'db_column': c.db_column,
+        'db_type': c.db_type,
+        'is_pk': c.is_pk,
+        'is_nullable': c.is_nullable,
+        'is_unique': c.is_unique,
+        'is_generated': c.is_generated,
+        'enumerated': c.enumerated,
+        'formula': c.formula,
+    }
+    if c.type_source:
+        d['type_source'] = c.type_source
+    return d
+
+
 def output_json(entities: List[EntityInfo]) -> str:
     """JSON 형식 출력"""
     result = []
@@ -480,21 +502,7 @@ def output_json(entities: List[EntityInfo]) -> str:
             'file_path': entity.file_path,
             'where_clause': entity.where_clause,
             'sql_delete': entity.sql_delete,
-            'columns': [
-                {
-                    'java_field': c.java_field,
-                    'java_type': c.java_type,
-                    'db_column': c.db_column,
-                    'db_type': c.db_type,
-                    'is_pk': c.is_pk,
-                    'is_nullable': c.is_nullable,
-                    'is_unique': c.is_unique,
-                    'is_generated': c.is_generated,
-                    'enumerated': c.enumerated,
-                    'formula': c.formula,
-                }
-                for c in entity.columns
-            ],
+            'columns': [_column_to_dict(c) for c in entity.columns],
             'relations': [
                 {
                     'type': r.relation_type,
@@ -541,6 +549,8 @@ def output_markdown(entities: List[EntityInfo]) -> str:
                 notes.append(f"Audit({col.is_audit})")
             if col.converter:
                 notes.append("Converter")
+            if col.type_source:
+                notes.append(f"type_source:{col.type_source}")
 
             md += f"| {col.java_field} | {col.db_column} | {col.db_type} "
             md += f"| {'✓' if col.is_pk else ''} "
