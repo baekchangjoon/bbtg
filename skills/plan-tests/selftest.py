@@ -388,6 +388,46 @@ check("B2 throw 분기 회귀 없음(1건)", len(b2_throw), 1)
 check("B2 throw 분기 에러코드 보존", b2_throw[0].get("error_code"), "2010")
 
 
+# ---------------------------------------------------------------------------
+# B4: key-params 계약 확장 — 서비스 파라미터명 → 컨트롤러 HTTP 파라미터명 매핑.
+#     mutate-red-params가 서비스 시그니처 이름(orderId)으로 스니펫을 만들면 실제
+#     쿼리 파라미터명(order_id)과 불일치한다. plan-tests가 컨트롤러 핸들러에서
+#     request.getParameter/@RequestParam/@PathVariable 이름을 해석해 넘겨준다.
+# ---------------------------------------------------------------------------
+check("B4 getParameter 이름 매핑 (orderId → order_id)",
+      pt._resolve_http_param_names(str(b1_svc), "getOrderDetail", ["orderId"]),
+      {"orderId": "order_id"})
+
+b4_svc = _b1_java("service/SearchService.java", '''
+package com.example.service;
+
+@Service
+public class SearchService {
+    public String search(String keyword, String page) { return "ok"; }
+}
+''')
+_b1_java("controller/SearchController.java", '''
+package com.example.controller;
+
+@RestController
+public class SearchController {
+
+    private final SearchService searchService;
+
+    @GetMapping("/search")
+    public String searchHandler(@RequestParam("q_text") String query,
+                                @RequestParam String page) {
+        return searchService.search(query, page);
+    }
+}
+''')
+check("B4 @RequestParam(명시/생략) 이름 매핑",
+      pt._resolve_http_param_names(str(b4_svc), "search", ["keyword", "page"]),
+      {"keyword": "q_text", "page": "page"})
+check("B4 핸들러를 못 찾으면 빈 매핑",
+      pt._resolve_http_param_names(str(b1_svc), "noSuchMethod", ["x"]), {})
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

@@ -183,6 +183,33 @@ def is_request_param(param: dict) -> bool:
     return True
 
 
+def _param_display_name(param: dict) -> str:
+    """스니펫에 쓸 요청 파라미터명 (B3).
+
+    key-params 산출물에 컨트롤러의 HTTP 파라미터명(`http_name` —
+    @RequestParam/@PathVariable/request.getParameter 이름)이 있으면 그것을 쓴다.
+    서비스 시그니처 이름(orderId)과 실제 쿼리 파라미터명(order_id)이 다른 경우를
+    바로잡는다. 없으면 기존대로 accessor 체인의 leaf 이름을 쓴다.
+    """
+    http_name = param.get("http_name")
+    if http_name:
+        return http_name
+    return _simplify_param_name(param.get("accessor", param.get("name", "")))
+
+
+def _resolve_http_method(explicit: str | None, params_data: dict) -> tuple:
+    """HTTP 메서드 해석 (B3): 명시 `--http-method` > key-params JSON의 `http_method` > POST.
+
+    Returns: (http_method, source) — source는 "explicit" | "key-params" | "default".
+    """
+    if explicit:
+        return explicit.upper(), "explicit"
+    from_params = (params_data or {}).get("http_method")
+    if from_params:
+        return str(from_params).upper(), "key-params"
+    return "POST", "default"
+
+
 def detect_content_type(file_path: str, method_name: str) -> str | None:
     """소스에서 요청 방식(Content-Type)을 감지.
 
@@ -371,7 +398,8 @@ def main():
     ap.add_argument("--ddl-path", help="DDL SQL 파일 경로 (컬럼 길이 추출)")
     ap.add_argument("--test-plan", help="기존 test-plan artifact 경로 (중복 방지)")
     ap.add_argument("--api-path", help="API 엔드포인트 경로")
-    ap.add_argument("--http-method", default="POST", help="HTTP 메서드 (기본: POST)")
+    ap.add_argument("--http-method", default=None,
+                     help="HTTP 메서드 (기본: key-params JSON의 http_method → 없으면 POST)")
     ap.add_argument("--content-type", default=None, choices=["URLENC", "JSON", "MULTIPART"],
                      help="Content-Type (기본: 소스에서 자동 감지 — @RequestBody→JSON, "
                           "@RequestParam/getParameter→URLENC. 감지 실패 시 URLENC)")
@@ -419,6 +447,9 @@ def main():
     method_name = params_data.get("method", "unknown")
     all_parameters = params_data.get("parameters", [])
 
+    # HTTP 메서드 해석 (B3): 명시 인자 > key-params JSON(plan-tests가 기록) > POST
+    http_method, http_method_source = _resolve_http_method(args.http_method, params_data)
+
     # Content-Type 해석: 명시 인자 > 소스 자동 감지 > URLENC 기본
     if args.content_type:
         content_type = args.content_type
@@ -440,7 +471,7 @@ def main():
     # 파라미터명 → Java 타입 매핑 (타입 인지 스니펫 생성용)
     param_types = {}
     for p in all_parameters:
-        simple = _simplify_param_name(p.get("accessor", p.get("name", "")))
+        simple = _param_display_name(p)
         if p.get("java_type"):
             param_types[simple] = p["java_type"]
 
@@ -485,8 +516,8 @@ def main():
     if args.ddl_path:
         ddl_columns = parse_ddl_column_lengths(args.ddl_path)
 
-    # 3. 전체 파라미터명 목록 (코드 생성용)
-    all_param_names = [_simplify_param_name(p.get("accessor", p.get("name", ""))) for p in red_params]
+    # 3. 전체 파라미터명 목록 (코드 생성용) — 컨트롤러 HTTP 파라미터명 우선 (B3)
+    all_param_names = [_param_display_name(p) for p in red_params]
 
     # 4. 각 RED 파라미터에 대해 변조 결정 + 코드 생성
     case_cases = []
@@ -494,7 +525,7 @@ def main():
     by_mutation = {}
 
     for param in red_params:
-        param_name = _simplify_param_name(param.get("accessor", param.get("name", "")))
+        param_name = _param_display_name(param)
         mutations = determine_mutations(param, ddl_columns)
         error_code = extract_error_code(param)
 
@@ -512,7 +543,7 @@ def main():
             }
             case_case["java_snippet"] = generate_param_case_snippet(
                 case_case, all_param_names, content_type, order_counter,
-                param_types=param_types, contract=contract,
+                param_types=param_types, contract=contract, http_method=http_method,
             )
             case_cases.append(case_case)
             by_mutation[mut["mutation"]] = by_mutation.get(mut["mutation"], 0) + 1
@@ -522,12 +553,12 @@ def main():
     api_cases = []
     if args.api_path:
         api_mutations = generate_api_level_mutations(
-            args.api_path, args.http_method, content_type,
+            args.api_path, http_method, content_type,
         )
         first_param = all_param_names[0] if all_param_names else "param"
         api_snippets = generate_api_level_snippets(
             first_param, start_order=order_counter,
-            content_type=content_type, http_method=args.http_method,
+            content_type=content_type, http_method=http_method,
             contract=contract,
         )
         for mut, snippet in zip(api_mutations, api_snippets):
@@ -554,6 +585,8 @@ def main():
     result = {
         "class": class_name,
         "method": method_name,
+        "http_method": http_method,
+        "http_method_source": http_method_source,
         "content_type": content_type,
         "content_type_source": content_type_source,
         "contract": contract_info,

@@ -1425,6 +1425,121 @@ def _detect_http_method(file_path: str, method_name: str) -> str:
     return "POST"
 
 
+def _call_args_text(source: str, open_paren_idx: int) -> str:
+    """`open_paren_idx`의 여는 괄호부터 짝이 맞는 닫는 괄호까지의 인자 텍스트 (B4)."""
+    depth = 0
+    for i in range(open_paren_idx, len(source)):
+        ch = source[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return source[open_paren_idx + 1:i]
+    return ""
+
+
+# 어노테이션 인자 괄호를 허용하는 메서드 시그니처 (1단계 중첩 괄호까지)
+_METHOD_SIG_RE = re.compile(
+    r'\b(\w+)\s*\(((?:[^()]|\([^()]*\))*)\)\s*(?:throws\s+[\w,\s.]+)?\{')
+
+
+def _find_service_call_handler(source: str, service_method: str) -> tuple:
+    """`service_method`를 본문에서 호출하는 메서드의 (시그니처 파라미터, 본문)을 반환 (B4)."""
+    for m in _METHOD_SIG_RE.finditer(source):
+        if m.group(1) in _NON_METHOD_KEYWORDS:
+            continue
+        brace = source.find("{", m.end() - 1)
+        body = _method_body(source, brace)
+        if re.search(rf'\.\s*{re.escape(service_method)}\s*\(', body):
+            return m.group(2), body
+    return None, None
+
+
+def _var_http_name_map(handler_params: str, handler_body: str) -> dict:
+    """핸들러의 지역 변수/시그니처 변수 → HTTP 파라미터명 매핑 (B4).
+
+    - 시그니처: `@RequestParam("q") String query`, `@RequestParam(value="q")`,
+      이름 생략(`@RequestParam String page`)은 변수명 그대로. `@PathVariable` 동일.
+    - 본문: `String orderId = request.getParameter("order_id");`
+    """
+    mapping = {}
+    for part in _split_top_level(handler_params or ""):
+        part = part.strip()
+        if not part:
+            continue
+        ann = re.search(r'@(?:RequestParam|PathVariable)\s*(?:\(([^)]*)\))?', part)
+        rest = re.sub(r'@\w+(\([^)]*\))?\s*', '', part).strip()
+        tokens = rest.split()
+        if ann is None or len(tokens) < 2:
+            continue
+        var_name = tokens[-1]
+        ann_args = ann.group(1) or ""
+        ann_name = (_annotation_attr(ann_args, "value")
+                    or _annotation_attr(ann_args, "name"))
+        mapping[var_name] = ann_name or var_name
+
+    for gm in re.finditer(
+            r'(\w+)\s*=\s*\w+\s*\.\s*getParameter\s*\(\s*"([^"]+)"\s*\)',
+            handler_body or ""):
+        mapping[gm.group(1)] = gm.group(2)
+    return mapping
+
+
+def _resolve_http_param_names(file_path: str, method_name: str,
+                              input_params: list) -> dict:
+    """서비스 메서드 파라미터명 → 컨트롤러 HTTP 파라미터명 매핑 (B4).
+
+    mutate-red-params가 서비스 시그니처 이름(orderId)으로 요청 스니펫을 만들면 실제
+    쿼리 파라미터명(order_id)과 어긋난다. 이 메서드를 호출하는 컨트롤러 핸들러를 찾아
+    핸들러의 @RequestParam/@PathVariable/request.getParameter 이름을 서비스 호출 인자와
+    위치 기준으로 대응시킨다. key-params JSON의 각 파라미터에 `http_name`으로 실린다.
+    """
+    if not input_params:
+        return {}
+    try:
+        source = Path(file_path).read_text(encoding="utf-8")
+    except Exception:
+        return {}
+
+    candidates = []
+    params_str, body = _find_service_call_handler(source, method_name)
+    if body:
+        candidates.append((params_str, body))
+    if not candidates:
+        project_root = _find_project_root(file_path)
+        src_root = project_root / "src" / "main" / "java"
+        if src_root.exists():
+            for ctrl in sorted(src_root.rglob("*Controller.java")):
+                try:
+                    ctrl_src = ctrl.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                if method_name not in ctrl_src:
+                    continue
+                params_str, body = _find_service_call_handler(ctrl_src, method_name)
+                if body:
+                    candidates.append((params_str, body))
+                    break
+
+    for params_str, body in candidates:
+        var_map = _var_http_name_map(params_str, body)
+        call = re.search(rf'\.\s*{re.escape(method_name)}\s*\(', body)
+        if not call:
+            continue
+        arg_exprs = [a.strip()
+                     for a in _split_top_level(_call_args_text(body, call.end() - 1))]
+        result = {}
+        for i, svc_param in enumerate(input_params):
+            if i >= len(arg_exprs):
+                break
+            if arg_exprs[i] in var_map:
+                result[svc_param] = var_map[arg_exprs[i]]
+        if result:
+            return result
+    return {}
+
+
 def _key_params_dir(output_dir: str, override: str = None) -> Path:
     """collect-key-params JSON을 저장할 디렉토리 (D8).
 
@@ -1475,6 +1590,17 @@ def main():
 
     class_name = params_output.get("class", "Unknown")
 
+    # --- Step 1.2: HTTP 메서드 + 컨트롤러 파라미터명 해석 (B1/B4) ---
+    # key-params JSON에 http_method와 파라미터별 http_name을 실어
+    # mutate-red-params가 요청 메서드/파라미터명을 컨트롤러 기준으로 쓰게 한다.
+    http_method = args.http_method or _detect_http_method(file_path, method_name)
+    params_output["http_method"] = http_method
+    http_names = _resolve_http_param_names(
+        file_path, method_name, params_output.get("input_params", []))
+    for p in params_output.get("parameters", []):
+        if p.get("name") in http_names:
+            p["http_name"] = http_names[p["name"]]
+
     # --- Step 1.5: collect-key-params 원본을 아티팩트로 저장 (D8) ---
     # generate-tests Step 2-B가 `--params-json .bbtg/artifacts/key-params/{Class}_{Method}.json`을
     # 지시하는데 그 파일을 만드는 주체가 없었다. plan-tests가 이미 실행한 결과를 그대로 남긴다.
@@ -1482,7 +1608,6 @@ def main():
                                        class_name, method_name)
 
     # --- Step 2: Run collect-test-scenarios ---
-    http_method = args.http_method or _detect_http_method(file_path, method_name)
     # Auto-detect if this is a Controller file → use depth=2 to trace into Services
     is_controller = "Controller" in Path(file_path).stem
     depth = "2" if is_controller else "1"

@@ -193,11 +193,10 @@ URLENC_TEMPLATE = """\
     @DisplayName("{display_name}")
     void {method_name}() throws Exception {{
 {prelude}        given().log().all()
-            .contentType(ContentType.URLENC)
-{header_lines}
+{content_type_line}{header_lines}
 {param_lines}
         .when()
-            .post(API_PATH)
+            .{http_call}(API_PATH)
         .then().log().all()
 {assert_block}
     }}"""
@@ -214,7 +213,7 @@ JSON_TEMPLATE = """\
 {header_lines}
             .body(body)
         .when()
-            .post(API_PATH)
+            .{http_call}(API_PATH)
         .then().log().all()
 {assert_block}
     }}"""
@@ -230,7 +229,7 @@ EMPTY_BODY_TEMPLATE = """\
             .contentType(ContentType.{content_type})
 {header_lines}
         .when()
-            .post(API_PATH)
+            .{http_call}(API_PATH)
         .then().log().all()
 {assert_block}
     }}"""
@@ -242,11 +241,10 @@ OVERFLOW_URLENC_TEMPLATE = """\
     void invalidInput_api_overflow() throws Exception {{
         String oversized = "A".repeat(10240);
         given().log().all()
-            .contentType(ContentType.URLENC)
-{header_lines}
-            .formParam("{first_param}", oversized)
+{content_type_line}{header_lines}
+            .{param_call}("{first_param}", oversized)
         .when()
-            .post(API_PATH)
+            .{http_call}(API_PATH)
         .then().log().all()
 {assert_block}
     }}"""
@@ -263,7 +261,7 @@ OVERFLOW_JSON_TEMPLATE = """\
 {header_lines}
             .body(body)
         .when()
-            .post(API_PATH)
+            .{http_call}(API_PATH)
         .then().log().all()
 {assert_block}
     }}"""
@@ -274,11 +272,10 @@ XSS_URLENC_TEMPLATE = """\
     @DisplayName("invalidInput_api_xss - XSS/SQL injection 문자열 전송")
     void invalidInput_api_xss() throws Exception {{
         given().log().all()
-            .contentType(ContentType.URLENC)
-{header_lines}
-            .formParam("{first_param}", "<script>alert('xss')</script>")
+{content_type_line}{header_lines}
+            .{param_call}("{first_param}", "<script>alert('xss')</script>")
         .when()
-            .post(API_PATH)
+            .{http_call}(API_PATH)
         .then().log().all()
 {assert_block}
     }}"""
@@ -294,7 +291,7 @@ XSS_JSON_TEMPLATE = """\
 {header_lines}
             .body(body)
         .when()
-            .post(API_PATH)
+            .{http_call}(API_PATH)
         .then().log().all()
 {assert_block}
     }}"""
@@ -311,7 +308,7 @@ BAD_HEADER_TEMPLATE = """\
 {header_lines}
             .body("invalid-content")
         .when()
-            .post(API_PATH)
+            .{http_call}(API_PATH)
         .then().log().all();
         // TODO: 실측 후 확정 — 잘못된 Content-Type에 대한 실제 상태코드(예: 415 또는 200)를
         // 확인한 뒤 .statusCode(<실측값>) 단일 어설션을 추가할 것 (복수 값 허용 matcher 금지)
@@ -343,7 +340,7 @@ STRUCTURE_TAMPER_TEMPLATE = """\
 {header_lines}
             .body(tampered)
         .when()
-            .post(API_PATH)
+            .{http_call}(API_PATH)
         .then().log().all()
 {assert_block}
     }}"""
@@ -384,6 +381,26 @@ def _is_known_error_code(expected_error) -> bool:
     return len(s) <= 30 and all(c.isalnum() or c in "._-" for c in s)
 
 
+# body 없는 요청으로 취급하는 HTTP 메서드 — query param 전송 + contentType 생략 (B3)
+_QUERY_STYLE_METHODS = {"GET", "DELETE"}
+_KNOWN_HTTP_METHODS = {"GET", "POST", "PUT", "DELETE", "PATCH"}
+
+
+def _normalize_http_method(http_method: str) -> str:
+    m = (http_method or "POST").strip().upper()
+    return m if m in _KNOWN_HTTP_METHODS else "POST"
+
+
+def _http_call(http_method: str) -> str:
+    """RestAssured 요청 메서드 호출명. 예: 'GET' → 'get' (B3)."""
+    return _normalize_http_method(http_method).lower()
+
+
+def _is_query_style(http_method: str) -> bool:
+    """GET/DELETE는 body 대신 query param으로 전송한다 (B3)."""
+    return _normalize_http_method(http_method) in _QUERY_STYLE_METHODS
+
+
 def _prelude(contract: SnippetContract) -> str:
     """테스트 본문 서두 (WireMock reset 등). 비어 있으면 빈 문자열."""
     if contract.wiremock_reset:
@@ -403,7 +420,8 @@ def generate_param_case_snippet(case_case: dict, all_params: list,
                                 content_type: str = "URLENC",
                                 order: int = 10,
                                 param_types: Optional[dict] = None,
-                                contract: Optional[SnippetContract] = None) -> str:
+                                contract: Optional[SnippetContract] = None,
+                                http_method: str = "POST") -> str:
     """파라미터 레벨 Invalid Input Java 코드 스니펫 생성.
 
     Args:
@@ -414,6 +432,8 @@ def generate_param_case_snippet(case_case: dict, all_params: list,
         order: @Order 값
         param_types: {param_name: java_type} — 숫자형 필러/비인용 값 처리용
         contract: 실측된 인증 헤더 / 응답 계약. 미지정 시 전부 "미확인"으로 처리.
+        http_method: 요청 HTTP 메서드 (B3). GET/DELETE면 query param + `.get()/.delete()`,
+            그 외는 form/body + 해당 메서드 호출.
     """
     contract = contract or UNKNOWN_CONTRACT
     param = case_case["param"]
@@ -423,24 +443,29 @@ def generate_param_case_snippet(case_case: dict, all_params: list,
     method_name = case_case["id"]
     display_name = f"{method_name} - {_mutation_description(mutation, param)}"
     assert_block = build_failure_assertions(contract, expected_error)
+    http_call = _http_call(http_method)
+    query_style = _is_query_style(http_method)
 
-    if content_type == "URLENC":
+    if content_type == "URLENC" or query_style:
+        param_call = "queryParam" if query_style else "formParam"
+        content_type_line = ("" if query_style
+                             else "            .contentType(ContentType.URLENC)\n")
         lines = []
         for p in all_params:
             if p == param:
                 if mutation == "NULL":
                     lines.append(f"            // {p} 파라미터 제외 (NULL 테스트)")
                 elif isinstance(mutated, (int, float)) and not isinstance(mutated, bool):
-                    lines.append(f'            .formParam("{p}", "{mutated}")')
+                    lines.append(f'            .{param_call}("{p}", "{mutated}")')
                 else:
                     val = _escape_java_string(mutated)
-                    lines.append(f'            .formParam("{p}", "{val}")')
+                    lines.append(f'            .{param_call}("{p}", "{val}")')
             else:
                 filler = _valid_filler(p, param_types)
                 if isinstance(filler, int):
-                    lines.append(f'            .formParam("{p}", "{filler}")')
+                    lines.append(f'            .{param_call}("{p}", "{filler}")')
                 else:
-                    lines.append(f'            .formParam("{p}", {p.upper()}_VALID)')
+                    lines.append(f'            .{param_call}("{p}", {p.upper()}_VALID)')
         param_lines = "\n".join(lines)
 
         return URLENC_TEMPLATE.format(
@@ -448,18 +473,22 @@ def generate_param_case_snippet(case_case: dict, all_params: list,
             display_name=display_name,
             method_name=method_name,
             prelude=_prelude(contract),
+            content_type_line=content_type_line,
             header_lines=build_header_lines(contract),
             param_lines=param_lines,
+            http_call=http_call,
             assert_block=assert_block,
         )
     else:
         return _generate_json_snippet(case_case, all_params, order, display_name,
-                                      method_name, assert_block, param_types, contract)
+                                      method_name, assert_block, param_types, contract,
+                                      http_call=http_call)
 
 
 def _generate_json_snippet(case_case, all_params, order, display_name,
                            method_name, assert_block, param_types=None,
-                           contract: Optional[SnippetContract] = None):
+                           contract: Optional[SnippetContract] = None,
+                           http_call: str = "post"):
     contract = contract or UNKNOWN_CONTRACT
     param = case_case["param"]
     mutation = case_case["mutation"]
@@ -484,6 +513,7 @@ def _generate_json_snippet(case_case, all_params, order, display_name,
         prelude=_prelude(contract),
         header_lines=build_header_lines(contract),
         json_body=json_body,
+        http_call=http_call,
         assert_block=assert_block,
     )
 
@@ -493,13 +523,18 @@ def generate_api_level_snippets(first_param: str = "param",
                                 content_type: str = "URLENC",
                                 http_method: str = "POST",
                                 contract: Optional[SnippetContract] = None) -> list:
-    """API 레벨 변조 패턴 6개의 Java 스니펫 생성 (요청 방식에 맞춰 생성)."""
+    """API 레벨 변조 패턴 6개의 Java 스니펫 생성 (요청 방식·HTTP 메서드에 맞춰 생성)."""
     contract = contract or UNKNOWN_CONTRACT
-    ct = "JSON" if content_type == "JSON" else "URLENC"
+    query_style = _is_query_style(http_method)
+    ct = "JSON" if content_type == "JSON" and not query_style else "URLENC"
     wrong_ct = ("application/x-www-form-urlencoded" if ct == "JSON"
                 else "application/xml")
-    wrong_method = "GET" if http_method.upper() == "POST" else "POST"
+    wrong_method = "GET" if _normalize_http_method(http_method) == "POST" else "POST"
     wrong_method_call = wrong_method.lower()
+    http_call = _http_call(http_method)
+    param_call = "queryParam" if query_style else "formParam"
+    content_type_line = ("" if query_style
+                         else "            .contentType(ContentType.URLENC)\n")
 
     overflow_tmpl = OVERFLOW_JSON_TEMPLATE if ct == "JSON" else OVERFLOW_URLENC_TEMPLATE
     xss_tmpl = XSS_JSON_TEMPLATE if ct == "JSON" else XSS_URLENC_TEMPLATE
@@ -520,9 +555,12 @@ def generate_api_level_snippets(first_param: str = "param",
             order=start_order + i,
             first_param=first_param,
             content_type=ct,
+            content_type_line=content_type_line,
             wrong_content_type=wrong_ct,
             wrong_method=wrong_method,
             wrong_method_call=wrong_method_call,
+            http_call=http_call,
+            param_call=param_call,
             header_lines=header_lines,
             assert_block=assert_block,
         )

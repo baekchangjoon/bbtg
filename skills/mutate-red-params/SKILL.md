@@ -120,7 +120,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/mutate-red-params/cli.py \
 | `--ddl-path` | ❌ | DDL SQL 파일 (LENGTH_EXCEEDED/SHRUNK용) |
 | `--test-plan` | ❌ | 기존 test-plan artifact (중복 방지) |
 | `--api-path` | ❌ | API 경로 (API 레벨 변조 생성) |
-| `--http-method` | ❌ | HTTP 메서드 (기본: POST) |
+| `--http-method` | ❌ | HTTP 메서드 오버라이드. 생략 시 key-params JSON의 `http_method`(plan-tests가 컨트롤러 핸들러에서 감지해 기록) → 없으면 POST |
 | `--content-type` | ❌ | URLENC \| JSON \| MULTIPART (기본: URLENC) |
 | `--output` | ❌ | artifact 출력 디렉토리 (기본: .bbtg/artifacts/invalid-input-plan) |
 | `--auth-artifact` | ❌ | inspect-auth 산출물 JSON (required_headers 주입). 생략 시 자동 탐색 |
@@ -132,6 +132,17 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/mutate-red-params/cli.py \
 | `--wiremock-reset` | ❌ | 스니펫 서두에 `resetWireMock();` 삽입 |
 
 > `--api-path`는 RED 파라미터가 0건이어도 API 레벨 변조 6건과 Markdown artifact를 생성한다.
+
+## HTTP 메서드·파라미터명 계약 (key-params 연동)
+
+- **HTTP 메서드**: `GET`/`DELETE`면 스니펫이 `.get(API_PATH)`/`.delete(API_PATH)` +
+  `.queryParam(...)`(contentType 생략)으로 생성된다. 그 외에는 Content-Type에 맞는
+  form/body 전송 + 해당 메서드 호출. 메서드는 `--http-method` > key-params JSON의
+  `http_method` > POST 순으로 결정되며, 출력 JSON의 `http_method_source`로 출처를 확인한다.
+- **파라미터명**: key-params JSON의 파라미터에 `http_name`(plan-tests가 컨트롤러 핸들러의
+  `@RequestParam`/`@PathVariable`/`request.getParameter` 이름을 해석해 기록)이 있으면
+  그 이름을 스니펫에 쓴다. 서비스 시그니처 이름(`orderId`)과 실제 요청 파라미터명
+  (`order_id`)이 다른 경우를 바로잡는다. `http_name`이 없으면 기존대로 accessor leaf 이름.
 
 ## Output
 
