@@ -37,6 +37,8 @@ FIXTURES = {
         "expected_java_version": "17",
         "expected_boot_version": "3.2.5",
         "expected_rdbms": "mysql",
+        # 기대값: prepare-test-env — 실제 빌드 산출물 파일명 (${artifactId}-${version}.jar)
+        "expected_artifact_file": "order-api-1.0.0-SNAPSHOT.jar",
         # 기대값: dependency-map
         "expected_di_services": ["OrderService", "PartnerService"],
         "expected_tables": ["ORDERS", "PARTNER", "API_CREDENTIAL", "ADMIN_ACCOUNT"],
@@ -79,6 +81,8 @@ FIXTURES = {
         "expected_java_version": "17",
         "expected_boot_version": "3.2.5",
         "expected_rdbms": "postgresql",
+        # 기대값: prepare-test-env — Gradle {name}-{version}.jar
+        "expected_artifact_file": "springboot-jpa-1.0.0-SNAPSHOT.jar",
         # 기대값: dependency-map
         "expected_di_services": ["ProductService"],
         "expected_tables": [],
@@ -110,6 +114,8 @@ FIXTURES = {
         "expected_java_version": "11",
         "expected_boot_version": None,
         "expected_rdbms": "mysql",
+        # 기대값: prepare-test-env — WAR 패키징 (${artifactId}-${version}.war)
+        "expected_artifact_file": "user-api-1.0.0.war",
         # 기대값: dependency-map
         "expected_di_services": ["UserService"],
         "expected_tables": ["USERS", "SESSIONS"],
@@ -383,6 +389,14 @@ def check_setup_test_env(output, fixture):
     expected_db = fixture.get("expected_rdbms", "")
     if expected_db and db_type != expected_db:
         errors.append(f"database.type: expected '{expected_db}', got '{db_type}'")
+
+    # 실제 빌드 산출물 파일명 (Maven 기본 finalName = ${artifactId}-${version})
+    expected_artifact = fixture.get("expected_artifact_file")
+    if expected_artifact:
+        artifact_file = data.get("project", {}).get("artifact_file", "")
+        if artifact_file != expected_artifact:
+            errors.append(
+                f"project.artifact_file: expected '{expected_artifact}', got '{artifact_file}'")
 
     return errors
 

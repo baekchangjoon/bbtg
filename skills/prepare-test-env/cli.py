@@ -28,7 +28,11 @@ from pathlib import Path
 
 # common_lib 공용 헬퍼 (skills/ 를 import path에 추가)
 sys.path.append(str(Path(__file__).resolve().parent.parent))
-from common_lib.build_meta import detect_gradle_java_version as _detect_gradle_java_version
+from common_lib.build_meta import (
+    detect_gradle_java_version as _detect_gradle_java_version,
+    detect_maven_project_version as _detect_maven_project_version,
+    detect_gradle_project_version as _detect_gradle_project_version,
+)
 
 
 def _parse_flat_properties(text: str) -> dict:
@@ -218,6 +222,47 @@ class TestEnvDetector:
                     return self.detect_project_name()
                 return resolved
         return self.detect_project_name()
+
+    def detect_version(self) -> str:
+        """프로젝트 버전 탐지 (Maven: 자체 <version> → 부모 상속, Gradle: version = '...')."""
+        if self.build_system == "maven":
+            version = _detect_maven_project_version(self.build_content)
+        elif self.build_system == "gradle":
+            version = _detect_gradle_project_version(self.build_content)
+        else:
+            version = ""
+        if version:
+            resolved = self._resolve(version.strip())
+            if resolved != "unknown" and not resolved.startswith("${"):
+                return resolved
+            return version.strip()
+        return ""
+
+    def detect_artifact_file(self) -> str:
+        """실제 빌드 산출물 파일명 계산.
+
+        - Maven: <finalName> 명시 → {finalName}.{packaging},
+          미지정 → Maven 기본 규칙 ${artifactId}-${version}.{packaging}
+        - Gradle: {rootProject.name|디렉토리명}-{version}.jar (version 미지정 시 {name}.jar)
+        """
+        packaging = self.detect_packaging()
+        version = self.detect_version()
+        if self.build_system == "maven":
+            m = re.search(r"<finalName>\s*([^<]+?)\s*</finalName>", self.build_content)
+            if m:
+                return f"{self.detect_final_name()}.{packaging}"
+            base = self.detect_project_name()
+            if version:
+                return f"{base}-{version}.{packaging}"
+            return f"{base}.{packaging}"
+        base = self.detect_project_name()
+        if version:
+            return f"{base}-{version}.{packaging}"
+        return f"{base}.{packaging}"
+
+    def detect_artifact_dir(self) -> str:
+        """빌드 산출물이 생성되는 디렉토리 (Maven: target/, Gradle: build/libs/)."""
+        return "build/libs" if self.build_system == "gradle" else "target"
 
     def detect_framework(self) -> dict:
         core = "unknown"
@@ -464,6 +509,11 @@ class TestEnvDetector:
                 "java_version": self.detect_java_version(),
                 "packaging": self.detect_packaging(),
                 "final_name": self.detect_final_name(),
+                # 실제 빌드 산출물: Maven 기본 finalName은 ${artifactId}-${version}이므로
+                # final_name(호환 유지)과 달리 version을 포함한 실제 파일명을 제공한다
+                "version": self.detect_version() or "unknown",
+                "artifact_file": self.detect_artifact_file(),
+                "artifact_dir": self.detect_artifact_dir(),
             },
             "framework": self.detect_framework(),
             "server": server,

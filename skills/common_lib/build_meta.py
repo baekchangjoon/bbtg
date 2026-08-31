@@ -42,3 +42,52 @@ def detect_gradle_java_version(build_content: str) -> str:
             # VERSION_1_8 → 1.8
             return m.group(1).replace("_", ".")
     return "unknown"
+
+
+# ---------------------------------------------------------------------------
+# 프로젝트 버전 탐지 — 실제 빌드 산출물 파일명 계산용
+#
+# Maven은 <finalName> 미지정 시 기본 finalName이 `${artifactId}-${version}`이고,
+# Gradle(bootJar 포함)도 기본 jar 이름이 `{name}-{version}.jar`다. 따라서 실제
+# JAR/WAR 파일명을 알려면 프로젝트 버전이 필요하다.
+# ---------------------------------------------------------------------------
+
+# 프로젝트 레벨 <version>을 찾을 때 제거해야 하는 중첩 블록
+# (dependencies/build 등의 <version>은 프로젝트 버전이 아니다)
+_MAVEN_NESTED_BLOCKS = (
+    "parent", "dependencies", "dependencyManagement", "build",
+    "profiles", "reporting", "properties",
+)
+
+
+def detect_maven_project_version(pom_content: str) -> str:
+    """pom.xml 내용에서 프로젝트 버전을 탐지한다 (주석 제거된 내용 기준).
+
+    자체 <version>이 없으면 Maven 상속 규칙대로 <parent>의 <version>을 반환한다.
+    탐지 실패 시 ""(빈 문자열). `${...}` 프로퍼티는 호출자가 해석한다.
+    """
+    if not pom_content:
+        return ""
+    parent_m = re.search(
+        r"<parent>.*?<version>\s*([^<]+?)\s*</version>.*?</parent>",
+        pom_content, re.DOTALL)
+    parent_version = parent_m.group(1) if parent_m else ""
+    stripped = pom_content
+    for block in _MAVEN_NESTED_BLOCKS:
+        stripped = re.sub(rf"<{block}>.*?</{block}>", "", stripped, flags=re.DOTALL)
+    own_m = re.search(r"<version>\s*([^<]+?)\s*</version>", stripped)
+    if own_m:
+        return own_m.group(1)
+    return parent_version
+
+
+def detect_gradle_project_version(build_content: str) -> str:
+    """Gradle 빌드 스크립트에서 프로젝트 버전을 탐지한다 (Groovy/Kotlin DSL).
+
+    `version = '1.0.0-SNAPSHOT'` 형태만 인정한다 — 플러그인 선언의
+    `id '...' version '3.2.5'`(= 없음)와는 구분된다. 실패 시 "".
+    """
+    if not build_content:
+        return ""
+    m = re.search(r"(?m)^\s*version\s*=\s*['\"]([^'\"]+)['\"]", build_content)
+    return m.group(1) if m else ""
