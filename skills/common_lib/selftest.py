@@ -135,6 +135,12 @@ check("폴백: 메서드 body 추출(서비스 호출 포함)",
 check("폴백: body 가 다음 메서드를 침범하지 않음",
       _gd is not None and "searchService" not in (_gd.body or ""), True)
 check("폴백: 반환 타입 원문 보존", _gd.return_type if _gd else None, "ResponseEntity<Map<String, Object>>")
+_sr = next((m for m in _jc.methods if m.name == "search"), None)
+check("폴백: 파라미터명 추출 (taint 시드 — CI compat 에서 E1~E3 붕괴 원인)",
+      [prm["name"] for prm in (_sr.parameters_with_annotations if _sr else [])], ["query", "page"])
+check("폴백: 파라미터 타입 추출",
+      [prm["type"] for prm in (_sr.parameters_with_annotations if _sr else [])], ["String", "String"])
+check("폴백: raw parameters 도 채움", len(_sr.parameters) if _sr else 0, 2)
 
 def main():
     failed = [r for r in _results if not r[1]]
