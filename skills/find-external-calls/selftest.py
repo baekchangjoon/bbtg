@@ -178,6 +178,57 @@ public class OrderService {
           sorted(c[1] for c in chain), ["OrderController", "OrderService"])
 
 
+# ---------------------------------------------------------------------------
+# F1: is_interface 는 이름 휴리스틱이 아니라 실제 타입 선언(class/interface)으로
+#     판정해야 한다. 기존 휴리스틱은 *Service 클래스를 인터페이스로,
+#     *Mapper 인터페이스를 클래스로 뒤집어 보고했다 (독푸딩 실측).
+# ---------------------------------------------------------------------------
+if fec.PARSER_AVAILABLE:
+    import tempfile as _tf
+
+    _f1_root = Path(_tf.mkdtemp()) / "src" / "main" / "java"
+    _f1_pkg = _f1_root / "com" / "example" / "f1"
+    _f1_pkg.mkdir(parents=True)
+    (_f1_pkg / "PayController.java").write_text("""
+package com.example.f1;
+
+@RestController
+public class PayController {
+    private final PayService payService;
+    private final PayMapper payMapper;
+    public PayController(PayService payService, PayMapper payMapper) {
+        this.payService = payService;
+        this.payMapper = payMapper;
+    }
+    @PostMapping("/pay")
+    public String pay() { payMapper.insert(); return payService.pay(); }
+}
+""", encoding="utf-8")
+    (_f1_pkg / "PayService.java").write_text("""
+package com.example.f1;
+
+@Service
+public class PayService {
+    public String pay() { return "ok"; }
+}
+""", encoding="utf-8")
+    (_f1_pkg / "PayMapper.java").write_text("""
+package com.example.f1;
+
+@Mapper
+public interface PayMapper {
+    void insert();
+}
+""", encoding="utf-8")
+
+    _f1_di = fec.analyze_di_dependencies(_f1_pkg / "PayController.java", _f1_root)
+    _f1_by_type = {d["type"]: d for d in _f1_di["dependencies"]}
+    check("F1 실제 클래스(PayService)는 is_interface=False",
+          _f1_by_type["PayService"]["is_interface"], False)
+    check("F1 실제 인터페이스(PayMapper)는 is_interface=True",
+          _f1_by_type["PayMapper"]["is_interface"], True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

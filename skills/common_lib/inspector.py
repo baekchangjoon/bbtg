@@ -157,6 +157,7 @@ class MockTypeAnalyzer:
         """
         self.src_root = src_root
         self._cache: dict[str, list[MockableType]] = {}
+        self._kind_cache: dict[str, Optional[str]] = {}
         self._lock = threading.Lock()
 
         if TREE_SITTER_AVAILABLE:
@@ -825,18 +826,24 @@ class MockTypeAnalyzer:
         """
         Check if a type is an interface.
 
-        Heuristic: names ending in "able", "er", or common patterns.
-        TODO: Can be enhanced by actually parsing the type definition.
+        Ground truth first: resolve the type to its source file under src_root and
+        read the actual declaration (class/interface/enum/record). The old
+        name-suffix heuristic reversed real projects (a `*Service` CLASS was
+        reported as interface, a `*Mapper` INTERFACE as class), so the heuristic
+        is now only a fallback for types whose source cannot be found (JDK,
+        external libraries).
         """
         clean_name = self._clean_type_name(type_name)
 
-        # Common interface patterns
+        declared_kind = self._declared_type_kind(clean_name, java_class)
+        if declared_kind is not None:
+            return declared_kind == "interface"
+
+        # Fallback heuristic (source not found — e.g. library types)
         interface_patterns = [
             r'.*able$',      # Runnable, Serializable
             r'.*Repository$',  # Spring Data repositories
-            r'.*Service$',     # Service interfaces
             r'.*DAO$',         # Data Access Objects
-            r'.*Gateway$',     # Gateway interfaces
         ]
 
         for pattern in interface_patterns:
@@ -844,6 +851,48 @@ class MockTypeAnalyzer:
                 return True
 
         return False
+
+    def _declared_type_kind(self, clean_name: str, java_class: JavaClass) -> Optional[str]:
+        """Resolve a type to its source file and return its declared kind.
+
+        Returns "class" | "interface" | "enum" | "record" | "annotation",
+        or None when the declaration cannot be located (source not in src_root).
+        """
+        fqn = self._resolve_fqn(clean_name, java_class)
+        cache_key = fqn or clean_name
+
+        with self._lock:
+            if cache_key in self._kind_cache:
+                return self._kind_cache[cache_key]
+
+        kind: Optional[str] = None
+        src_root = Path(self.src_root) if self.src_root else None
+        candidate = None
+        if src_root and src_root.is_dir():
+            if fqn:
+                direct = src_root / (fqn.replace(".", "/") + ".java")
+                if direct.exists():
+                    candidate = direct
+            if candidate is None:
+                candidate = next(iter(src_root.rglob(f"{clean_name}.java")), None)
+
+        if candidate is not None:
+            try:
+                source = candidate.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                source = ""
+            decl = re.search(
+                rf'(?<!@)\b(class|interface|enum|record)\s+{re.escape(clean_name)}\b',
+                source,
+            )
+            if decl:
+                kind = decl.group(1)
+            elif re.search(rf'@interface\s+{re.escape(clean_name)}\b', source):
+                kind = "annotation"
+
+        with self._lock:
+            self._kind_cache[cache_key] = kind
+        return kind
 
     def _resolve_fqn(self, type_name: str, java_class: JavaClass) -> Optional[str]:
         """
