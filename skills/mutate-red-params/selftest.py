@@ -160,6 +160,38 @@ check("B3 API 레벨 emptyBody: GET 호출", ".get(API_PATH)" in api_by_id["inva
 check("B3 API 레벨 wrongMethod: GET의 잘못된 메서드는 POST",
       ".post(API_PATH)" in api_by_id["invalidInput_api_wrongMethod"], True)
 
+# ---------------------------------------------------------------------------
+# R7: GET/DELETE(query 스타일)에서 emptyBody가 contentType을 내보내거나
+#     badHeader/structureTamper가 .body(...)를 내보내면 안 된다.
+# ---------------------------------------------------------------------------
+check("R7 emptyBody GET은 contentType 미지정",
+      ".contentType(" in api_by_id["invalidInput_api_emptyBody"], False)
+check("R7 badHeader GET은 body 미전송",
+      ".body(" in api_by_id["invalidInput_api_badHeader"], False)
+# 응답 단언 .body("status", ...)는 허용 — 요청 body(.body(tampered))만 금지
+check("R7 structureTamper GET은 요청 body 미전송",
+      ".body(tampered)" in api_by_id["invalidInput_api_structureTamper"]
+      or "String tampered" in api_by_id["invalidInput_api_structureTamper"], False)
+check("R7 structureTamper GET은 query 기반 변조",
+      ".queryParam(" in api_by_id["invalidInput_api_structureTamper"], True)
+check("R7 structureTamper GET도 .get 호출",
+      ".get(API_PATH)" in api_by_id["invalidInput_api_structureTamper"], True)
+
+# 회귀 없음: POST에서는 기존 형태 유지
+_api_post_json = {s["id"]: s["java_snippet"]
+                  for s in sb.generate_api_level_snippets("p", 50, "JSON", "POST", measured)}
+check("R7 emptyBody POST(JSON)는 ContentType.JSON 유지",
+      ".contentType(ContentType.JSON)" in _api_post_json["invalidInput_api_emptyBody"], True)
+check("R7 badHeader POST는 body 유지",
+      '.body("invalid-content")' in _api_post_json["invalidInput_api_badHeader"], True)
+check("R7 structureTamper POST는 JSON body 변조 유지",
+      "__injected__" in _api_post_json["invalidInput_api_structureTamper"]
+      and ".body(tampered)" in _api_post_json["invalidInput_api_structureTamper"], True)
+_api_post_urlenc = {s["id"]: s["java_snippet"]
+                    for s in sb.generate_api_level_snippets("p", 50, "URLENC", "POST", measured)}
+check("R7 emptyBody POST(URLENC)는 ContentType.URLENC 유지",
+      ".contentType(ContentType.URLENC)" in _api_post_urlenc["invalidInput_api_emptyBody"], True)
+
 # cli 레벨: http_name 우선 + http_method 해석 (key-params 계약 확장)
 check("B3 http_name이 있으면 우선 사용",
       mrp._param_display_name({"http_name": "order_id", "accessor": "orderId",
@@ -173,6 +205,18 @@ check("B3 key-params JSON의 http_method 사용",
       mrp._resolve_http_method(None, {"http_method": "GET"}), ("GET", "key-params"))
 check("B3 아무 정보도 없으면 기본 POST",
       mrp._resolve_http_method(None, {}), ("POST", "default"))
+
+# R8: default(POST) 폴백 시 stderr 경고 1줄
+import contextlib
+import io
+_r8_buf = io.StringIO()
+with contextlib.redirect_stderr(_r8_buf):
+    mrp._resolve_http_method(None, {})
+check("R8 default 폴백 시 stderr 경고", "WARN" in _r8_buf.getvalue(), True)
+_r8_buf = io.StringIO()
+with contextlib.redirect_stderr(_r8_buf):
+    mrp._resolve_http_method("GET", {})
+check("R8 explicit이면 경고 없음", _r8_buf.getvalue(), "")
 
 
 def main():

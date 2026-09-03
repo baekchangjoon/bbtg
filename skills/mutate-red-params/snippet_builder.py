@@ -226,8 +226,7 @@ EMPTY_BODY_TEMPLATE = """\
     @DisplayName("invalidInput_api_emptyBody - 요청 body 없이 전송")
     void invalidInput_api_emptyBody() throws Exception {{
         given().log().all()
-            .contentType(ContentType.{content_type})
-{header_lines}
+{content_type_line}{header_lines}
         .when()
             .{http_call}(API_PATH)
         .then().log().all()
@@ -306,8 +305,7 @@ BAD_HEADER_TEMPLATE = """\
         given().log().all()
             .contentType("{wrong_content_type}")
 {header_lines}
-            .body("invalid-content")
-        .when()
+{bad_header_body_line}        .when()
             .{http_call}(API_PATH)
         .then().log().all();
         // TODO: 실측 후 확정 — 잘못된 Content-Type에 대한 실제 상태코드(예: 415 또는 200)를
@@ -327,6 +325,23 @@ WRONG_METHOD_TEMPLATE = """\
         .then().log().all();
         // TODO: 실측 후 확정 — 미지원 메서드에 대한 실제 상태코드(예: 405 또는 200)를
         // 확인한 뒤 .statusCode(<실측값>) 단일 어설션을 추가할 것 (복수 값 허용 matcher 금지)
+    }}"""
+
+# GET/DELETE(query 스타일)는 body를 보낼 수 없으므로 query 기반 구조 변조:
+# 예상치 못한 필드 주입 + 중첩 스타일 키 전송
+STRUCTURE_TAMPER_QUERY_TEMPLATE = """\
+    @Test
+    @Order({order})
+    @DisplayName("invalidInput_api_structureTamper - 필드 구조 변조 (query)")
+    void invalidInput_api_structureTamper() throws Exception {{
+        given().log().all()
+{header_lines}
+            .queryParam("__injected__", "true")
+            .queryParam("{first_param}[nested]", "1")
+        .when()
+            .{http_call}(API_PATH)
+        .then().log().all()
+{assert_block}
     }}"""
 
 STRUCTURE_TAMPER_TEMPLATE = """\
@@ -533,18 +548,23 @@ def generate_api_level_snippets(first_param: str = "param",
     wrong_method_call = wrong_method.lower()
     http_call = _http_call(http_method)
     param_call = "queryParam" if query_style else "formParam"
+    # query 스타일(GET/DELETE)은 contentType/body 자체를 내보내지 않는다
     content_type_line = ("" if query_style
-                         else "            .contentType(ContentType.URLENC)\n")
+                         else f"            .contentType(ContentType.{ct})\n")
+    bad_header_body_line = ("" if query_style
+                            else '            .body("invalid-content")\n')
 
     overflow_tmpl = OVERFLOW_JSON_TEMPLATE if ct == "JSON" else OVERFLOW_URLENC_TEMPLATE
     xss_tmpl = XSS_JSON_TEMPLATE if ct == "JSON" else XSS_URLENC_TEMPLATE
+    structure_tamper_tmpl = (STRUCTURE_TAMPER_QUERY_TEMPLATE if query_style
+                             else STRUCTURE_TAMPER_TEMPLATE)
 
     templates = [
         ("invalidInput_api_emptyBody", EMPTY_BODY_TEMPLATE),
         ("invalidInput_api_overflow", overflow_tmpl),
         ("invalidInput_api_xss", xss_tmpl),
         ("invalidInput_api_badHeader", BAD_HEADER_TEMPLATE),
-        ("invalidInput_api_structureTamper", STRUCTURE_TAMPER_TEMPLATE),
+        ("invalidInput_api_structureTamper", structure_tamper_tmpl),
         ("invalidInput_api_wrongMethod", WRONG_METHOD_TEMPLATE),
     ]
     header_lines = build_header_lines(contract)
@@ -556,6 +576,7 @@ def generate_api_level_snippets(first_param: str = "param",
             first_param=first_param,
             content_type=ct,
             content_type_line=content_type_line,
+            bad_header_body_line=bad_header_body_line,
             wrong_content_type=wrong_ct,
             wrong_method=wrong_method,
             wrong_method_call=wrong_method_call,
