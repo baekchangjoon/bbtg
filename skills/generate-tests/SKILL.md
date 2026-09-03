@@ -321,7 +321,10 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
 ### Step 2-B: Invalid Input Mutation Plan (RED 파라미터 변조 테스트 자동 생성)
 
 > Step 2의 `collect-key-params` 결과(RED 파라미터 + 메타데이터)를 입력으로 사용한다.
-> Step 2 완료 후 바로 실행하며, Step 3과는 독립적이다.
+> **선행 조건**: `--auth-artifact` 가 Step 3-B(`inspect-auth`) 산출물을 요구하므로,
+> **Step 3-B 를 먼저 실행한 뒤** 이 단계를 수행한다 (Step 3-C/3-D 와는 독립이라 그 둘과는
+> 병렬 가능). 산출물 없이 먼저 실행하면 인증 헤더가 TODO 로 비어 재실행이 필요하다 —
+> 독푸딩에서 두 벤더가 이 순서 모순으로 재실행 사이클을 겪었다.
 
 * **Execute**: `skills/mutate-red-params` — RED 파라미터에 Invalid Input 표준 rule 적용 + Java 코드 스니펫 생성
   ```bash
@@ -329,8 +332,8 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
     --params-json .bbtg/artifacts/key-params/{ClassName}_{MethodName}.json \
     --ddl-path docker/init-db/00-init-schema.sql \
     --api-path <API_ENDPOINT_PATH> \
-    --http-method POST \
-    --content-type URLENC \
+    --http-method <핸들러의 실제 HTTP 메서드> \
+    --content-type <JSON|URLENC>  # @RequestBody JSON 엔드포인트면 JSON, 폼/쿼리면 URLENC \
     --auth-artifact .bbtg/artifacts/inspect-auth/<endpoint-slug>.json
   ```
   * `--params-json`이 가리키는 `.bbtg/artifacts/key-params/{ClassName}_{MethodName}.json`은
@@ -1163,6 +1166,10 @@ assertNotNull(adminToken, "로그인 응답에 token이 없다");
 @Execution(ExecutionMode.CONCURRENT)
 class PascalCaseBlackBoxTest {
 
+    // BASE_URL 은 **컨텍스트 경로를 제외한 순수 host** 다. 컨텍스트 경로(예: /OrderApi)는
+    // API 경로 상수 쪽에 붙인다. prepare-test-env 산출물의 server.url 은 컨텍스트 경로를
+    // **포함**하므로 그대로 -Dtest.server.url/--server-url 에 넘기면 경로가 이중 결합되어
+    // 전 테스트가 404 로 실패한다(독푸딩 3회 재현). 넘기기 전에 컨텍스트 경로를 떼어낸다.
     private static final String BASE_URL = System.getProperty("test.server.url", "http://localhost:8080");
 
     private static final String DB_URL = System.getProperty("test.db.url", "jdbc:mariadb://localhost:3306/demo");
@@ -1233,6 +1240,10 @@ class PascalCaseBlackBoxTest {
         }
     }
 
+    // ⚠️ 변조값(SPECIAL_CHAR·EMPTY 등 Invalid Input rule 이 만든 값)은 **SQL 템플릿
+    // 플레이스홀더로 절대 넣지 않는다** — API 요청 바디/파라미터로만 보낸다. 변조값을 SQL 에
+    // 넣으면 이스케이프를 해도 문장 분할·콜레이션과 상호작용해 다른 테스트의 행을 지우는
+    // 크로스-테스트 오염이 실측으로 재현됐다. 픽스처 행 식별값은 항상 [A-Za-z0-9_-] 로 제한한다.
     private static void executeSqlTemplate(String resourcePath, Map<String, String> params) {
         try (Connection conn = getDbConnection();
              InputStream is = PascalCaseBlackBoxTest.class
@@ -1240,19 +1251,42 @@ class PascalCaseBlackBoxTest {
              Statement stmt = conn.createStatement()) {
             String sql = new String(is.readAllBytes(), StandardCharsets.UTF_8);
             for (var entry : params.entrySet()) {
-                sql = sql.replace("${" + entry.getKey() + "}", entry.getValue());
+                // 작은따옴표 이스케이프 — 값이 SQL 문자열 리터럴 '${KEY}' 안에서만 쓰인다는 전제
+                sql = sql.replace("${" + entry.getKey() + "}",
+                                  entry.getValue().replace("'", "''"));
             }
-            // 주석 라인 제거 후 세미콜론 기준으로 문장 분할 (다중 행 SQL 안전)
             String withoutComments = java.util.Arrays.stream(sql.split("\n"))
                 .filter(line -> !line.trim().startsWith("--"))
                 .collect(java.util.stream.Collectors.joining("\n"));
-            for (String statement : withoutComments.split(";")) {
+            for (String statement : splitSqlStatements(withoutComments)) {
                 String trimmed = statement.trim();
                 if (!trimmed.isEmpty()) stmt.execute(trimmed);
             }
         } catch (Exception e) {
             throw new RuntimeException("SQL template execution failed: " + resourcePath, e);
         }
+    }
+
+    /** 세미콜론 문장 분할 — 작은따옴표 문자열('' 이스케이프 포함) 내부의 ';' 는 경계로 보지 않는다.
+     *  naive split(";") 은 값 속 세미콜론이 문장 경계를 오염시켜 teardown 부분 실행을 일으킨다(실측). */
+    private static java.util.List<String> splitSqlStatements(String sql) {
+        java.util.List<String> statements = new java.util.ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inQuote = false;
+        for (int i = 0; i < sql.length(); i++) {
+            char c = sql.charAt(i);
+            if (c == '\'') {
+                inQuote = !inQuote;   // '' 이스케이프는 토글 2회로 자연 상쇄된다
+                current.append(c);
+            } else if (c == ';' && !inQuote) {
+                statements.add(current.toString());
+                current.setLength(0);
+            } else {
+                current.append(c);
+            }
+        }
+        statements.add(current.toString());
+        return statements;
     }
 
     /** stub JSON 템플릿을 읽어 ${TID}를 치환 후 Docker WireMock에 등록 */

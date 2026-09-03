@@ -314,10 +314,10 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### 스킬 셀프테스트 (fixture 독립)
 
-픽스처 통합 검증과 별개로, 스킬 12개(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, mutate-red-params, plan-tests, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
+픽스처 통합 검증과 별개로, 스킬 13개(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, mutate-red-params, plan-tests, prepare-test-env, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
 대부분은 외부 의존성(tree-sitter, Docker, DB) 없이 어디서나 바로 실행됩니다.
 
-inspect-stack·inspect-auth·prepare-test-env 는 위 픽스처 테스트로만 검증되며, `triage-ci-failures` 와 부하 테스트 3종(k6/locust/jmeter)은 이 저장소 안에 자동 회귀 테스트가 없습니다.
+inspect-stack·inspect-auth 는 위 픽스처 테스트로만 검증되며, `triage-ci-failures` 와 부하 테스트 3종(k6/locust/jmeter)은 이 저장소 안에 자동 회귀 테스트가 없습니다.
 
 ```bash
 # 전체 셀프테스트 (skills/*/selftest.py를 모두 실행)
