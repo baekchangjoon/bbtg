@@ -1,5 +1,16 @@
 # BBTG — Black-Box Test Generator
 
+> 🇰🇷 **한국어** (현재 문서) · [English](README.en.md)
+
+<p align="center">
+  <a href="https://github.com/baekchangjoon/bbtg/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/baekchangjoon/bbtg/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-blue.svg"></a>
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white">
+  <img alt="Java" src="https://img.shields.io/badge/Target-Java%2FSpring-orange">
+  <img alt="Claude Code Plugin" src="https://img.shields.io/badge/Claude%20Code-Plugin-d97757">
+  <a href="README.en.md"><img alt="Docs" src="https://img.shields.io/badge/Docs-KO%20%7C%20EN-green"></a>
+</p>
+
 BBTG(Black-Box Test Generator)는 Java/Spring API의 Black-Box Integration Test를 정적 분석 기반으로 자동 생성하는 [Claude Code 플러그인](https://docs.claude.com/en/docs/claude-code/plugins)입니다.
 
 내부 모킹 없이 실제 서버를 검증하며, 소스코드 분석부터 테스트 코드 생성, 커버리지 측정까지 전 과정을 파이프라인으로 수행합니다.
@@ -71,7 +82,11 @@ BBTG가 실행되는 환경에 아래 프로그램이 필수적으로 설치되�
 
 ### 1. 소스 준비
 
-이 저장소 디렉토리가 곧 로컬 마켓플레이스입니다(`.claude-plugin/marketplace.json` 의 `source: "./"`). 현재 원격 저장소는 없으므로, 이 디렉토리를 확보한 뒤 그 경로를 다음 단계에 사용합니다.
+이 저장소 디렉토리가 곧 로컬 마켓플레이스입니다(`.claude-plugin/marketplace.json` 의 `source: "./"`). 저장소를 clone 한 뒤 그 경로를 다음 단계에 사용합니다 (private 저장소이므로 접근 권한이 필요합니다):
+
+```bash
+git clone git@github.com:baekchangjoon/bbtg.git
+```
 
 ### 2. Claude Code에 플러그인 설치
 
@@ -343,7 +358,7 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | derive-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
 | check-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
 
-이 저장소에는 CI 워크플로가 포함되어 있지 않으므로, `skills/` 또는 `tests/` 변경 시 위 명령을 로컬에서 실행해 검증합니다.
+main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(23케이스)와 스킬 selftest(13스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
 
 ---
 
