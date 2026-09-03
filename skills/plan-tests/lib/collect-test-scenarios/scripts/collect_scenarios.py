@@ -147,8 +147,9 @@ def _extract_validation_hints(condition_text):
     for m in re.finditer(r'(?:isEmpty|isBlank)\((\w+)\)', condition_text):
         hints.append({"field": m.group(1), "hint": "empty_check"})
 
-    # 패턴 4: "00".equals(expr) → 상태 값
-    for m in re.finditer(r'"([^"]+)"\.equals\(([^)]+)\)', condition_text):
+    # 패턴 4: "00".equals(expr) → 상태 값 (expr의 1단계 중첩 괄호 허용 —
+    # [^)]+는 order.get("STATUS") 같은 인자에서 잘린 field를 만들었다)
+    for m in re.finditer(r'"([^"]+)"\.equals\(((?:[^()]|\([^()]*\))+)\)', condition_text):
         hints.append({
             "field": m.group(2).strip(), "operator": "==",
             "value": m.group(1), "hint": "state_value"
@@ -638,9 +639,11 @@ def extract_service_scenarios(parser, project_root, java_class, method_name):
         svc_basename = os.path.basename(svc_file).replace('.java', '')
         source_tag = f"service:{svc_basename}.{svc_method}"
 
-        # if 분기 → 시나리오
+        # if 분기 → 시나리오 (early_return 마커는 보존 — 최종 산출물에서
+        # 조기 return 분기를 식별하는 데 쓰이므로 service 태그로 덮어쓰지 않는다)
         for s in _build_scenarios_from_if_conditions(svc_if_conditions, method_name):
-            s["source"] = source_tag
+            if s.get("source") != "early_return":
+                s["source"] = source_tag
             scenarios.append(s)
 
         # catch 분기 → 시나리오
@@ -649,6 +652,18 @@ def extract_service_scenarios(parser, project_root, java_class, method_name):
             scenarios.append(s)
 
     return scenarios
+
+
+def _scenario_dedup_key(s):
+    """depth=2/인터셉터 병합 시 중복 제거 키.
+
+    happyPath는 (exception_type, expected_status, error_code)가 전부
+    (None, 200, None)이라 조기 return 분기가 generic happyPath와 충돌해
+    탈락했다 — happyPath는 조건식 기준으로 별도 dedup한다.
+    """
+    if s.get("type") == "happyPath":
+        return ("happyPath", s.get("condition"))
+    return (s.get("exception_type"), s.get("expected_status"), s.get("error_code"))
 
 
 # ============================================================
@@ -722,12 +737,9 @@ def collect_scenarios(target_file, method_name, http_method,
             parser, project_root, java_class, method_name
         )
         # 컨트롤러 시나리오와 중복 제거
-        existing_keys = {
-            (s.get("exception_type"), s.get("expected_status"), s.get("error_code"))
-            for s in all_scenarios
-        }
+        existing_keys = {_scenario_dedup_key(s) for s in all_scenarios}
         for s in svc_scenarios:
-            key = (s.get("exception_type"), s.get("expected_status"), s.get("error_code"))
+            key = _scenario_dedup_key(s)
             if key not in existing_keys:
                 all_scenarios.append(s)
                 existing_keys.add(key)
@@ -735,12 +747,9 @@ def collect_scenarios(target_file, method_name, http_method,
     # 4. 인터셉터 분기 병합
     if auth_flow_path and os.path.exists(auth_flow_path):
         interceptor_atc = merge_interceptor_scenarios(auth_flow_path, endpoint_path)
-        existing_keys = {
-            (s.get("exception_type"), s.get("expected_status"), s.get("error_code"))
-            for s in all_scenarios
-        }
+        existing_keys = {_scenario_dedup_key(s) for s in all_scenarios}
         for s in interceptor_atc:
-            key = (s.get("exception_type"), s.get("expected_status"), s.get("error_code"))
+            key = _scenario_dedup_key(s)
             if key not in existing_keys:
                 all_scenarios.append(s)
                 existing_keys.add(key)
