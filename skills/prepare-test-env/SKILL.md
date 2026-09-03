@@ -47,11 +47,13 @@ Dockerfile의 `COPY {artifact_dir}/{artifact_file}` 등에는 이 필드를 쓰�
 |------|------|
 | Maven, `<finalName>` 명시 | `{finalName}.{packaging}` |
 | Maven, `<finalName>` 미지정 | Maven 기본 규칙 `${artifactId}-${version}.{packaging}` (예: `order-api-1.0.0-SNAPSHOT.jar`) |
-| Gradle | `{rootProject.name 또는 디렉토리명}-{version}.jar` (version 미지정 시 `{name}.jar`) |
+| Gradle | `{rootProject.name 또는 디렉토리명}-{version}.{packaging}` (version 미지정 시 `{name}.{packaging}`; war 플러그인 감지 시 packaging=war) |
 
 `project.version`은 Maven은 자체 `<version>`(없으면 부모 `<version>` 상속),
 Gradle은 `version = '...'` 선언에서 탐지하며, 실패 시 `"unknown"`입니다.
 `project.artifact_dir`은 Maven `target`, Gradle `build/libs`입니다.
+version에 미해석 `${...}` 프로퍼티가 남으면 `artifact_file`은 `null`입니다
+(잘못된 파일명 조립 방지 — 이때는 빌드 후 실제 파일명을 확인하세요).
 
 ## DDL 스캔 동시성 위험 탐지
 

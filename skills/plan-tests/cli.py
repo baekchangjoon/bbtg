@@ -1333,8 +1333,10 @@ def _caller_handler_http_method(ctrl_src: str, service_method: str) -> str:
     """컨트롤러 소스에서 `service_method`를 **본문에서 호출하는 핸들러**를 찾아
     그 핸들러의 매핑 어노테이션에서 HTTP 메서드를 읽는다 (B1). 없으면 ""."""
     lines = ctrl_src.split("\n")
-    method_sig = re.compile(r'\b(\w+)\s*\(([^)]*)\)\s*(?:throws\s+[\w,\s.]+)?\{')
-    for m in method_sig.finditer(ctrl_src):
+    # 시그니처 정규식은 _METHOD_SIG_RE 재사용 — 지역 정규식([^)]*)은
+    # @RequestParam("q_text")처럼 괄호 든 파라미터 어노테이션에서 매치 실패해
+    # POST 폴백을 유발했다 (1단계 중첩 괄호 허용 버전을 써야 한다).
+    for m in _METHOD_SIG_RE.finditer(ctrl_src):
         if m.group(1) in _NON_METHOD_KEYWORDS:
             continue
         brace = ctrl_src.find("{", m.end() - 1)
@@ -1471,25 +1473,26 @@ def _resolve_http_param_names(file_path: str, method_name: str,
     except Exception:
         return {}
 
+    # 자기 파일 후보(this.xxx() 위임 래퍼)와 컨트롤러 후보를 모두 모은다.
+    # 자기 파일에서 호출자를 찾았다고 컨트롤러 탐색을 건너뛰면 위임 메서드만
+    # 잡혀 빈 매핑({})으로 끝난다 — HTTP 이름 매핑이 실제로 나온 후보를 채택한다.
     candidates = []
     params_str, body = _find_service_call_handler(source, method_name)
     if body:
         candidates.append((params_str, body))
-    if not candidates:
-        project_root = _find_project_root(file_path)
-        src_root = project_root / "src" / "main" / "java"
-        if src_root.exists():
-            for ctrl in sorted(src_root.rglob("*Controller.java")):
-                try:
-                    ctrl_src = ctrl.read_text(encoding="utf-8")
-                except OSError:
-                    continue
-                if method_name not in ctrl_src:
-                    continue
-                params_str, body = _find_service_call_handler(ctrl_src, method_name)
-                if body:
-                    candidates.append((params_str, body))
-                    break
+    project_root = _find_project_root(file_path)
+    src_root = project_root / "src" / "main" / "java"
+    if src_root.exists():
+        for ctrl in sorted(src_root.rglob("*Controller.java")):
+            try:
+                ctrl_src = ctrl.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if method_name not in ctrl_src:
+                continue
+            params_str, body = _find_service_call_handler(ctrl_src, method_name)
+            if body:
+                candidates.append((params_str, body))
 
     for params_str, body in candidates:
         var_map = _var_http_name_map(params_str, body)
@@ -1533,6 +1536,51 @@ def _save_key_params(params_output: dict, output_dir: str, override: str,
                       encoding="utf-8")
     print(f"[OK] key-params artifact saved: {target}", file=sys.stderr)
     return target
+
+
+def _normalize_scenarios_output(scenarios_output: dict, method_name: str) -> dict:
+    """collect-test-scenarios 원본 {"scenarios": [...]}을
+    enrich_from_scenarios가 기대하는 {"test_scenarios": {...}} 형태로 정규화한다.
+
+    business_branches에도 `source`를 실어 조기 return 분기(early_return) 마커가
+    최종 산출물에서 식별되게 한다.
+    """
+    if not (scenarios_output and "scenarios" in scenarios_output
+            and "test_scenarios" not in scenarios_output):
+        return scenarios_output
+    raw_scenarios = scenarios_output["scenarios"]
+    exception_paths = []
+    business_branches = []
+    for s in raw_scenarios:
+        s_type = s.get("type", "")
+        # Use the actual if-condition text if available, fallback to description
+        condition_text = s.get("condition", s.get("description", ""))
+        description = s.get("description", "")
+        if s_type in ("invalidInput", "errorPath"):
+            exception_paths.append({
+                "condition": condition_text,
+                "description": description,
+                "exception": s.get("exception_type", ""),
+                "error_code": s.get("error_code", str(s.get("expected_status", ""))),
+                "test_prefix": s_type,
+                "source": s.get("source", ""),
+                "source_method": s.get("source_method", ""),
+                "call_path": s.get("call_path", ""),
+                "validation_hints": s.get("validation_hints", []),
+            })
+        elif s_type == "happyPath":
+            business_branches.append({
+                "condition": condition_text,
+                "description": description,
+                "source": s.get("source", ""),
+                "source_method": s.get("source_method", method_name),
+                "call_path": s.get("call_path", ""),
+            })
+    scenarios_output["test_scenarios"] = {
+        "exception_paths": exception_paths,
+        "business_branches": business_branches,
+    }
+    return scenarios_output
 
 
 def main():
@@ -1585,40 +1633,7 @@ def main():
         "--file", file_path, "--method", method_name, "--http-method", http_method,
         "--depth", depth
     ])
-    # Normalize: collect-test-scenarios outputs {"scenarios": [...]}
-    # but enrich_from_scenarios expects {"test_scenarios": {"exception_paths": [], "business_branches": []}}
-    if scenarios_output and "scenarios" in scenarios_output and "test_scenarios" not in scenarios_output:
-        raw_scenarios = scenarios_output["scenarios"]
-        exception_paths = []
-        business_branches = []
-        for s in raw_scenarios:
-            s_type = s.get("type", "")
-            # Use the actual if-condition text if available, fallback to description
-            condition_text = s.get("condition", s.get("description", ""))
-            description = s.get("description", "")
-            if s_type in ("invalidInput", "errorPath"):
-                exception_paths.append({
-                    "condition": condition_text,
-                    "description": description,
-                    "exception": s.get("exception_type", ""),
-                    "error_code": s.get("error_code", str(s.get("expected_status", ""))),
-                    "test_prefix": s_type,
-                    "source": s.get("source", ""),
-                    "source_method": s.get("source_method", ""),
-                    "call_path": s.get("call_path", ""),
-                    "validation_hints": s.get("validation_hints", []),
-                })
-            elif s_type == "happyPath":
-                business_branches.append({
-                    "condition": condition_text,
-                    "description": description,
-                    "source_method": s.get("source_method", method_name),
-                    "call_path": s.get("call_path", ""),
-                })
-        scenarios_output["test_scenarios"] = {
-            "exception_paths": exception_paths,
-            "business_branches": business_branches,
-        }
+    scenarios_output = _normalize_scenarios_output(scenarios_output, method_name)
 
     # --- Step 3: Build required test cases ---
     print("[3/4] Building required test case mapping...", file=sys.stderr)

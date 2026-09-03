@@ -41,11 +41,12 @@ _JAVA_TYPE_MAP = {
 # 표시 폭(display width)이 의미 없는 정수 타입 — bigint(20) → BIGINT 로 정규화
 _DROP_WIDTH_TYPES = {'BIGINT', 'INT', 'INTEGER', 'MEDIUMINT', 'SMALLINT', 'YEAR'}
 
-# 인덱스/제약 등 컬럼 정의가 아닌 테이블 항목 프리픽스
-_NON_COLUMN_PREFIXES = (
-    'PRIMARY KEY', 'UNIQUE KEY', 'UNIQUE INDEX', 'KEY ', 'KEY(', 'INDEX',
-    'CONSTRAINT', 'FOREIGN KEY', 'CHECK', 'FULLTEXT', 'SPATIAL', 'UNIQUE ',
-    'UNIQUE(',
+# 인덱스/제약 등 컬럼 정의가 아닌 테이블 항목 — 키워드 뒤에 공백/백틱/따옴표/
+# 괄호를 요구하는 워드 경계 매칭. 후행 경계 없는 startswith 매칭은 INDEX_NO,
+# CHECK_YN, CONSTRAINT_CD 같은 컬럼을 인덱스/제약으로 오인해 소실시켰다.
+_NON_COLUMN_RE = re.compile(
+    r'^(?:PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE(?:\s+(?:KEY|INDEX))?'
+    r'|KEY|INDEX|CONSTRAINT|CHECK|FULLTEXT|SPATIAL)[\s(`"\[]'
 )
 
 
@@ -176,7 +177,7 @@ def parse_ddl(text: str) -> Dict[str, dict]:
                         pk_cols.append(col.strip().strip('`"[]').lower())
                 continue
 
-            if part_upper.startswith(_NON_COLUMN_PREFIXES):
+            if _NON_COLUMN_RE.match(part_upper):
                 # 단일 컬럼 UNIQUE KEY만 is_unique 힌트로 활용
                 if part_upper.startswith(('UNIQUE KEY', 'UNIQUE INDEX', 'UNIQUE(', 'UNIQUE ')):
                     inner = re.search(r'\(([^)]*)\)\s*$', part)
@@ -215,7 +216,11 @@ def parse_ddl(text: str) -> Dict[str, dict]:
         for col in pk_cols:
             if col in columns:
                 columns[col]['is_pk'] = True
-                columns[col]['is_nullable'] = False
+        # PK 컬럼은 정의 방식(인라인 PRIMARY KEY / 테이블 레벨)과 무관하게
+        # NOT NULL — 인라인 PK가 is_nullable=True로 남던 문제 보정
+        for info in columns.values():
+            if info['is_pk']:
+                info['is_nullable'] = False
         for col in unique_single_cols:
             if col in columns:
                 columns[col]['is_unique'] = True

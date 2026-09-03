@@ -207,6 +207,8 @@ def _resolve_http_method(explicit: str | None, params_data: dict) -> tuple:
     from_params = (params_data or {}).get("http_method")
     if from_params:
         return str(from_params).upper(), "key-params"
+    print("[WARN] HTTP 메서드 미지정 + key-params JSON에도 http_method 없음 — "
+          "POST로 폴백 (GET API면 --http-method GET을 명시할 것)", file=sys.stderr)
     return "POST", "default"
 
 

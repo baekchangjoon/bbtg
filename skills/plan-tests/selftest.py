@@ -428,6 +428,133 @@ check("B4 핸들러를 못 찾으면 빈 매핑",
       pt._resolve_http_param_names(str(b1_svc), "noSuchMethod", ["x"]), {})
 
 
+# ---------------------------------------------------------------------------
+# R1: _caller_handler_http_method — @RequestParam("q_text")처럼 괄호 든 파라미터
+#     어노테이션이 있으면 로컬 시그니처 정규식([^)]*)이 매치 실패해 POST로
+#     폴백했다. _METHOD_SIG_RE(1단계 중첩 괄호 허용)를 재사용해야 한다.
+# ---------------------------------------------------------------------------
+check("R1 괄호 든 @RequestParam 핸들러에서도 GET 감지",
+      pt._detect_http_method(str(b4_svc), "search"), "GET")
+
+# ---------------------------------------------------------------------------
+# R2: _resolve_http_param_names — 서비스 파일 자신에 this.xxx() 위임 메서드가
+#     있으면 자기 파일 후보만 채택하고 컨트롤러 탐색을 건너뛰어 {}를 반환했다.
+#     매핑이 실제로 나온 후보를 채택해야 한다.
+# ---------------------------------------------------------------------------
+b4_delegate_svc = _b1_java("service/LegacySearchService.java", '''
+package com.example.service;
+
+@Service
+public class LegacySearchService {
+
+    public String searchLegacy(String keyword, String page) {
+        return this.search(keyword, page);
+    }
+
+    public String search(String keyword, String page) { return "ok"; }
+}
+''')
+check("R2 자기 파일 위임(this.search) 후보가 있어도 컨트롤러 매핑 해석",
+      pt._resolve_http_param_names(str(b4_delegate_svc), "search",
+                                   ["keyword", "page"]),
+      {"keyword": "q_text", "page": "page"})
+
+# ---------------------------------------------------------------------------
+# R5/R6: depth=2 병합 dedup — early_return 시나리오의 키 (None, 200, None)가
+#     generic happyPath와 충돌해 탈락했고, source 마커도 service: 태그로
+#     덮어써졌다. happyPath는 조건식 기준으로 별도 dedup하고 early_return
+#     마커는 보존해야 한다.
+# ---------------------------------------------------------------------------
+b5 = Path(tempfile.mkdtemp())
+(b5 / "pom.xml").write_text("<project/>", encoding="utf-8")
+b5_src = b5 / "src" / "main" / "java" / "com" / "example"
+
+
+def _b5_java(rel: str, body: str) -> Path:
+    f = b5_src / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(body, encoding="utf-8")
+    return f
+
+
+b5_ctrl = _b5_java("controller/OrderController.java", '''
+package com.example.controller;
+
+@RestController
+@RequestMapping("/order")
+public class OrderController {
+
+    private final OrderService orderService;
+
+    @GetMapping("/detail")
+    public ResponseEntity<Map<String, Object>> getOrderDetail(HttpServletRequest request) {
+        String orderId = request.getParameter("order_id");
+        var order = orderService.getOrderDetail(orderId);
+        if (order == null) {
+            return ResponseEntity.ok(Map.of());
+        }
+        return ResponseEntity.ok(Map.of());
+    }
+}
+''')
+_b5_java("service/OrderService.java", '''
+package com.example.service;
+
+@Service
+public class OrderService {
+
+    private final OrderMapper orderMapper;
+
+    public OrderModel getOrderDetail(String orderId) {
+        if (orderId == null) {
+            throw new IllegalArgumentException("2010");
+        }
+        var order = orderMapper.findByOrderId(orderId);
+        if (order != null && "CANCELLED".equals(order.get("STATUS"))) {
+            return null;
+        }
+        return OrderModel.fromRow(order);
+    }
+}
+''')
+
+b5_scen = cts.collect_scenarios(str(b5_ctrl), "getOrderDetail", "GET",
+                                project_root=str(b5), depth=2)
+b5_early = [s for s in b5_scen if s.get("source") == "early_return"]
+check("R5 depth=2에서 CANCELLED 조기 return 분기 생존", len(b5_early), 1)
+if b5_early:
+    check("R6 early_return 마커 보존(service 태그로 덮어쓰지 않음)",
+          b5_early[0]["source"], "early_return")
+    check("R5 CANCELLED 조건식 보존",
+          "CANCELLED" in b5_early[0].get("condition", ""), True)
+check("R5 throw 분기(2010)는 회귀 없이 생존",
+      any(s.get("error_code") == "2010" for s in b5_scen), True)
+
+# R6: 최종 산출물(test_scenarios) 레벨에서도 early_return 마커가 보여야 한다
+_norm = pt._normalize_scenarios_output({"scenarios": [
+    {"type": "happyPath", "description": "조기 return 분기",
+     "source": "early_return",
+     "condition": '"CANCELLED".equals(order.get("STATUS"))'},
+    {"type": "errorPath", "description": "err", "exception_type": "E",
+     "expected_status": 500},
+]}, "getOrderDetail")
+check("R6 business_branches에 source(early_return) 전파",
+      _norm["test_scenarios"]["business_branches"][0].get("source"),
+      "early_return")
+check("R6 exception_paths 회귀 없음",
+      len(_norm["test_scenarios"]["exception_paths"]), 1)
+
+# ---------------------------------------------------------------------------
+# R13: _extract_validation_hints 패턴 4 — ([^)]+)가 중첩 괄호에서 잘려
+#     order.get("STATUS" 같은 깨진 field를 만들었다. 1단계 중첩을 허용해야 한다.
+# ---------------------------------------------------------------------------
+_r13_hints = cts._extract_validation_hints(
+    'order != null && "CANCELLED".equals(order.get("STATUS"))')
+_r13_sv = [h for h in _r13_hints if h.get("hint") == "state_value"]
+check("R13 패턴4 중첩 괄호 field 완전 추출",
+      _r13_sv[0]["field"] if _r13_sv else None, 'order.get("STATUS")')
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

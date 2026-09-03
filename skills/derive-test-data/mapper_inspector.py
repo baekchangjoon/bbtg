@@ -925,15 +925,21 @@ def main():
         elif arg.startswith('--format'):
             if '=' in arg:
                 output_format = arg.split('=', 1)[1]
-            else:
+            elif i + 1 < len(rest):
                 i += 1
                 output_format = rest[i]
+            else:
+                print("[mapper-inspector] WARN: --format 값 누락 — 기본값 사용",
+                      file=sys.stderr)
         elif arg.startswith('--ddl-path'):
             if '=' in arg:
                 ddl_paths.append(arg.split('=', 1)[1])
-            else:
+            elif i + 1 < len(rest):
                 i += 1
                 ddl_paths.append(rest[i])
+            else:
+                print("[mapper-inspector] WARN: --ddl-path 값 누락 — 무시",
+                      file=sys.stderr)
         i += 1
 
     entities = []

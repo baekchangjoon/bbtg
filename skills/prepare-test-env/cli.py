@@ -211,6 +211,11 @@ class TestEnvDetector:
                 return m.group(1)
             # No packaging tag = jar by default
             return "jar"
+        if self.build_system == "gradle":
+            # war 플러그인: id 'war' / id("war") / apply plugin: 'war'
+            if re.search(r'''id\s*\(?\s*['"]war['"]|apply\s+plugin\s*:\s*['"]war['"]''',
+                         self.build_content):
+                return "war"
         return "jar"
 
     def detect_final_name(self) -> str:
@@ -238,8 +243,8 @@ class TestEnvDetector:
             return version.strip()
         return ""
 
-    def detect_artifact_file(self) -> str:
-        """실제 빌드 산출물 파일명 계산.
+    def detect_artifact_file(self) -> str | None:
+        """실제 빌드 산출물 파일명 계산. version 미해석(${...} 잔존) 시 None.
 
         - Maven: <finalName> 명시 → {finalName}.{packaging},
           미지정 → Maven 기본 규칙 ${artifactId}-${version}.{packaging}
@@ -247,6 +252,10 @@ class TestEnvDetector:
         """
         packaging = self.detect_packaging()
         version = self.detect_version()
+        if version and "${" in version:
+            # 미해석 ${...} 프로퍼티가 남은 version으로 파일명을 조립하면
+            # 존재하지 않는 경로가 된다 — artifact_file은 확정 불가(None)
+            return None
         if self.build_system == "maven":
             m = re.search(r"<finalName>\s*([^<]+?)\s*</finalName>", self.build_content)
             if m:

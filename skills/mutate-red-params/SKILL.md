@@ -85,8 +85,8 @@ DB 데이터나 외부 API 응답에서 파생되는 파라미터를 accessor �
 | EMPTY_BODY | 데이터를 아예 안 보내거나 빈 값 전송 |
 | OVERFLOW | 정상보다 훨씬 큰 데이터 전송 |
 | XSS_INJECTION | XSS/SQL injection 공격 문자열 전송 |
-| BAD_HEADER | 잘못된 Content-Type 전송 |
-| STRUCTURE_TAMPER | 필드 타입 변경/Body 구조 변조 |
+| BAD_HEADER | 잘못된 Content-Type 전송 (GET/DELETE는 body 미전송) |
+| STRUCTURE_TAMPER | 필드 타입 변경/Body 구조 변조 (GET/DELETE는 body 없이 query 기반 변조) |
 | WRONG_METHOD | 잘못된 HTTP 메서드 전송 |
 
 ## Usage
