@@ -513,7 +513,8 @@ def _find_new_instance_externals(source: str, imports: list[str], methods: list[
                 pattern=pattern,
                 variable_name=var_name,
                 methods_called=methods_called,
-                location={"method": method.name, "line": method.start_line},
+                location={"method": method.name,
+                          "line": _invocation_line(source, method, match.start())},
                 mockable_with_di=False,
                 recommendation=_build_recommendation(pattern, type_name),
                 wiremock_applicable=wiremock_applicable,
@@ -603,7 +604,8 @@ def _find_static_call_externals(source: str, imports: list[str], methods: list[J
                 pattern="static_call",
                 variable_name=None,
                 methods_called=unique_methods,
-                location={"method": method.name, "line": method.start_line},
+                location={"method": method.name,
+                          "line": _invocation_line(source, method, match.start())},
                 mockable_with_di=False,
                 recommendation=_build_recommendation("static_call", class_name),
                 wiremock_applicable=wiremock_applicable,
@@ -648,7 +650,12 @@ def _find_di_external_calls(java_class) -> list[ExternalCall]:
                 continue
             called = _find_methods_called_on_var(method.body, field_name)
             if called and not location:
-                location = {"method": method.name, "line": method.start_line}
+                location = {
+                    "method": method.name,
+                    "line": _invocation_line(
+                        getattr(java_class, "source_code", "") or "",
+                        method, _first_call_offset(method.body, field_name)),
+                }
             for c in called:
                 if c not in methods_called:
                     methods_called.append(c)
@@ -914,7 +921,10 @@ def _find_event_publish_calls(java_class) -> list:
                 pattern="event_publish",
                 variable_name=field_name,
                 methods_called=publish_calls + other_calls,
-                location={"method": method.name, "line": method.start_line},
+                location={"method": method.name,
+                          "line": _invocation_line(
+                              source, method,
+                              _first_call_offset(method.body, field_name))},
                 mockable_with_di=True,
                 recommendation=_build_recommendation("event_publish", base_type),
                 wiremock_applicable=False,
@@ -932,6 +942,29 @@ def _find_event_publish_calls(java_class) -> list:
             ))
 
     return results
+
+
+def _invocation_line(source: str, method, offset_in_body) -> int:
+    """메서드 본문 내 문자 오프셋을 소스 전체의 1-based 행 번호로 변환한다.
+
+    method.body 는 파서가 source 에서 그대로 잘라낸 부분 문자열이므로, source 에서
+    본문 시작 위치를 찾아 실제 호출 지점의 행을 계산한다. 본문을 소스에서 찾지 못하면
+    (예: 재구성된 본문을 쓰는 셀프테스트 스텁) method.start_line 으로 폴백한다.
+    기존 구현은 항상 method.start_line(선언/어노테이션 행)을 기록해, DI 의존성
+    호출 위치가 전부 핸들러 선언부 행으로 뭉개졌다 (독푸딩 실측).
+    """
+    body = getattr(method, "body", "") or ""
+    if source and body and offset_in_body is not None and offset_in_body >= 0:
+        base = source.find(body)
+        if base >= 0:
+            return source[:base + offset_in_body].count("\n") + 1
+    return getattr(method, "start_line", 0)
+
+
+def _first_call_offset(body: str, var_name: str):
+    """본문에서 var_name.method( 형태 첫 호출의 문자 오프셋 (없으면 None)."""
+    m = re.search(rf'\b{re.escape(var_name)}\.\w+\s*\(', body or "")
+    return m.start() if m else None
 
 
 def _find_methods_called_on_var(body: str, var_name: str) -> list[str]:

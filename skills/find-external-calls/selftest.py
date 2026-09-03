@@ -229,6 +229,26 @@ public interface PayMapper {
           _f1_by_type["PayMapper"]["is_interface"], True)
 
 
+# ---------------------------------------------------------------------------
+# F2: 외부 호출의 location.line 은 메서드 선언부가 아니라 실제 호출 지점
+#     (메서드 본문 내 invocation)의 행이어야 한다. 기존 구현은 전부
+#     method.start_line(어노테이션 행)을 기록했다 (독푸딩 실측: 51/60행 → 34행).
+#     픽스처 파일의 실제 행 번호와 대조해 고정한다.
+# ---------------------------------------------------------------------------
+if fec.PARSER_AVAILABLE:
+    _f2_fixture = (_SKILL_DIR.parent.parent / "tests" / "springboot-mybatis" / "src"
+                   / "main" / "java" / "com" / "example" / "order" / "controller"
+                   / "OrderController.java")
+    _f2_src_root = _SKILL_DIR.parent.parent / "tests" / "springboot-mybatis" / "src" / "main" / "java"
+    _f2_class, _f2_calls = fec._analyze_single_file(_f2_fixture, _f2_src_root)
+    _f2_by_type = {c.type: c for c in _f2_calls}
+    # 픽스처 실제 행: paymentClient.requestPayment(...) = 51행, new SmsAdapter() = 60행
+    check("F2 di_component 호출 행 = 51 (paymentClient.requestPayment)",
+          _f2_by_type["PaymentClient"].location.get("line"), 51)
+    check("F2 new_instance 호출 행 = 60 (new SmsAdapter())",
+          _f2_by_type["SmsAdapter"].location.get("line"), 60)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
