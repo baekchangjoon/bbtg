@@ -333,9 +333,10 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
     --ddl-path docker/init-db/00-init-schema.sql \
     --api-path <API_ENDPOINT_PATH> \
     --http-method <핸들러의 실제 HTTP 메서드> \
-    --content-type <JSON|URLENC>  # @RequestBody JSON 엔드포인트면 JSON, 폼/쿼리면 URLENC \
+    --content-type <JSON|URLENC> \
     --auth-artifact .bbtg/artifacts/inspect-auth/<endpoint-slug>.json
   ```
+  * `--content-type`: `@RequestBody` JSON 엔드포인트면 `JSON`, 폼/쿼리 파라미터면 `URLENC`.
   * `--params-json`이 가리키는 `.bbtg/artifacts/key-params/{ClassName}_{MethodName}.json`은
     **Step 2의 `plan-tests`가 생성한다** (D8 — 예전에는 이 경로를 만드는 주체가 없어 지시대로
     실행하면 파일을 못 찾았다). Step 2를 건너뛰었다면 아래처럼 `--file` + `--method`를 쓴다.
@@ -365,7 +366,11 @@ You are an expert API Integration Test engineer. Generate hallucination-free Bla
 
 ### Step 3: Parallel Analysis (Auth + External Dependencies + DB Data)
 
-Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한다. 각 서브그룹은 서로 의존성이 없다.
+Step 1~2의 결과를 기반으로 실행한다. 단, 실행 순서에 한 가지 제약이 있다:
+**Step 3-B(`inspect-auth`)는 Step 2-B(`mutate-red-params`)의 선행 조건**이므로
+Step 2-B보다 **먼저** 실행한다 (Step 2-B 서두의 선행 조건 참조).
+Step 3-C/3-D는 서로(그리고 3-B와) 의존성이 없어 **병렬 실행**할 수 있고,
+3-A는 스킬 없이 Controller 소스를 직접 읽는 단계라 언제든 수행 가능하다.
 
 #### Step 3-A: API Spec — Controller 직접 분석 (스킬 없음)
 
@@ -1158,6 +1163,18 @@ assertNotNull(adminToken, "로그인 응답에 token이 없다");
 > `check-test-code`가 정적으로 강제한다(B8): `@BeforeAll`/`@BeforeEach`에서 더미 리터럴을
 > 대입하거나, HTTP 호출 실패를 catch/else 대입으로 흡수하면서 실패시키는 코드가 없으면 **위반**이다.
 
+**(13) 변조값은 SQL 템플릿에 넣지 않는다 (Invalid Input 값과 픽스처 키의 경로 분리)**
+
+SPECIAL_CHAR·EMPTY 등 Invalid Input rule이 만든 **변조값은 API 요청 바디/파라미터로만
+보내고, setup/teardown SQL 템플릿의 플레이스홀더(`${...}`)에는 절대 넣지 않는다.**
+변조값을 SQL에 넣으면 작은따옴표 이스케이프를 해도 문장 분할·콜레이션과 상호작용해
+**다른 테스트의 행을 지우는 크로스-테스트 오염**이 실측으로 재현됐다.
+
+- SQL 플레이스홀더에 들어가는 픽스처 행 식별값은 항상 `[A-Za-z0-9_-]` 로 제한한다.
+- 변조 케이스도 setup/teardown은 **정상 픽스처 키**로 수행하고, 변조는 요청 단계에서만 주입한다.
+- 아래 `PascalCaseBlackBoxTest` 예제의 `executeSqlTemplate` 상단 주석이 이 규칙의 코드측
+  대응물이다 — 생성 코드에도 같은 주석을 유지한다.
+
 ```java
 /**
  * Black-Box API Integration Test
@@ -1244,10 +1261,11 @@ class PascalCaseBlackBoxTest {
         }
     }
 
-    // ⚠️ 변조값(SPECIAL_CHAR·EMPTY 등 Invalid Input rule 이 만든 값)은 **SQL 템플릿
-    // 플레이스홀더로 절대 넣지 않는다** — API 요청 바디/파라미터로만 보낸다. 변조값을 SQL 에
-    // 넣으면 이스케이프를 해도 문장 분할·콜레이션과 상호작용해 다른 테스트의 행을 지우는
-    // 크로스-테스트 오염이 실측으로 재현됐다. 픽스처 행 식별값은 항상 [A-Za-z0-9_-] 로 제한한다.
+    // ⚠️ 유의미성 규칙 (13): 변조값(SPECIAL_CHAR·EMPTY 등 Invalid Input rule 이 만든 값)은
+    // **SQL 템플릿 플레이스홀더로 절대 넣지 않는다** — API 요청 바디/파라미터로만 보낸다.
+    // 변조값을 SQL 에 넣으면 이스케이프를 해도 문장 분할·콜레이션과 상호작용해 다른 테스트의
+    // 행을 지우는 크로스-테스트 오염이 실측으로 재현됐다.
+    // 픽스처 행 식별값은 항상 [A-Za-z0-9_-] 로 제한한다.
     private static void executeSqlTemplate(String resourcePath, Map<String, String> params) {
         try (Connection conn = getDbConnection();
              InputStream is = PascalCaseBlackBoxTest.class
@@ -1259,10 +1277,9 @@ class PascalCaseBlackBoxTest {
                 sql = sql.replace("${" + entry.getKey() + "}",
                                   entry.getValue().replace("'", "''"));
             }
-            String withoutComments = java.util.Arrays.stream(sql.split("\n"))
-                .filter(line -> !line.trim().startsWith("--"))
-                .collect(java.util.stream.Collectors.joining("\n"));
-            for (String statement : splitSqlStatements(withoutComments)) {
+            // 주석 제거는 splitSqlStatements 가 따옴표 문맥을 알고 직접 수행한다 —
+            // 줄 단위 사전 필터(startsWith("--"))는 인라인 `--` 주석을 놓치므로 쓰지 않는다.
+            for (String statement : splitSqlStatements(sql)) {
                 String trimmed = statement.trim();
                 if (!trimmed.isEmpty()) stmt.execute(trimmed);
             }
@@ -1271,14 +1288,21 @@ class PascalCaseBlackBoxTest {
         }
     }
 
-    /** 세미콜론 문장 분할 — 작은따옴표 문자열('' 이스케이프 포함) 내부의 ';' 는 경계로 보지 않는다.
-     *  naive split(";") 은 값 속 세미콜론이 문장 경계를 오염시켜 teardown 부분 실행을 일으킨다(실측). */
+    /** 세미콜론 문장 분할 — 작은따옴표 문자열('' 이스케이프 포함) 내부의 ';' 는 경계로 보지 않고,
+     *  따옴표 밖 '--' 주석은 그 줄 끝까지 무시한다. naive split(";") 은 값 속 세미콜론이 문장
+     *  경계를 오염시키고(실측: teardown 부분 실행), 줄 시작 '--' 만 거르는 사전 필터는
+     *  `INSERT ...; -- cleanup; DELETE ...` 같은 인라인 주석 속 ';' 를 다시 경계로 오인한다. */
     private static java.util.List<String> splitSqlStatements(String sql) {
         java.util.List<String> statements = new java.util.ArrayList<>();
         StringBuilder current = new StringBuilder();
         boolean inQuote = false;
         for (int i = 0; i < sql.length(); i++) {
             char c = sql.charAt(i);
+            if (!inQuote && c == '-' && i + 1 < sql.length() && sql.charAt(i + 1) == '-') {
+                while (i < sql.length() && sql.charAt(i) != '\n') i++;   // 인라인 '--' 주석: 줄 끝까지 무시
+                current.append('\n');
+                continue;
+            }
             if (c == '\'') {
                 inQuote = !inQuote;   // '' 이스케이프는 토글 2회로 자연 상쇄된다
                 current.append(c);
@@ -1619,6 +1643,8 @@ Before delivering test code, verify ALL items:
 * [ ] **[B7]** `testId`가 실행 단위 난수 접두어(`RUN_ID`)를 포함함 (실행 간 불변 아님)
 * [ ] **[B8]** `@BeforeAll`/`@BeforeEach`가 셋업 실패를 삼키지 않음 (더미 토큰 폴백 0건)
 * [ ] Invalid Input 케이스마다 위반이 **정확히 1건**만 주입됨 (단축평가로 가려지지 않음)
+* [ ] 변조값이 setup/teardown SQL 템플릿 플레이스홀더에 들어가지 않음 — 변조는 API 요청에서만
+      주입하고, SQL 픽스처 키는 `[A-Za-z0-9_-]` 로 제한함 (유의미성 규칙 (13))
 * [ ] **[B3]** 분기별 픽스처가 판별력 있음 — 인접 분기 조건으로 치환해도 같은 결과가 나오는
       값을 쓰지 않았음(치환 테스트 통과)
 * [ ] 경계값 케이스 포함 (`available == amount`, `amount - 1`, `amount + 1` 등)
