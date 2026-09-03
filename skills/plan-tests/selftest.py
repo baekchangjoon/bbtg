@@ -663,6 +663,35 @@ check("E1 collect-key-params: 결과 == null → throw 는 throw_if_absent",
       [r.get("result_check") for r in _e1_oid_reads], ["throw_if_absent"])
 
 
+# ---------------------------------------------------------------------------
+# E2: 파라미터를 "DB 조회 조건"으로 오분류 — insertOrder(쓰기) 호출 인자였던
+#     amount/phone까지 DB_WHERE로 잡혀 test_suggestion에 "DB 조회 조건 →
+#     존재/미존재 데이터 케이스"가 붙었다 (GPT 독푸딩 실측). 조회(read)형 호출
+#     인자만 DB_WHERE, 쓰기(insert/update/delete/save 등)형 호출 인자는
+#     DB_WRITE로 분류해야 한다. (영향도는 그대로 RED — 저장 결과 검증 대상)
+# ---------------------------------------------------------------------------
+_e2_amount = _ckp_param(_e1_ckp, "amount")
+check("E2 amount(insertOrder 쓰기 인자)는 DB_WHERE가 아니다",
+      [r for r in _e2_amount.get("reasons", []) if r["type"] == "DB_WHERE"], [])
+check("E2 amount는 DB_WRITE로 분류",
+      any(r["type"] == "DB_WRITE" and "insertOrder" in r.get("detail", "")
+          for r in _e2_amount.get("reasons", [])), True)
+check("E2 amount 제안에 'DB 조회 조건' 없음",
+      "DB 조회 조건" in _e2_amount.get("test_suggestion", ""), False)
+check("E2 amount는 여전히 RED (저장 결과 검증 대상)", _e2_amount.get("impact"), "RED")
+
+_e2_phone = _ckp_param(_e1_ckp, "phone")
+check("E2 phone(쓰기 인자)도 DB_WHERE 아님",
+      [r for r in _e2_phone.get("reasons", []) if r["type"] == "DB_WHERE"], [])
+
+_e2_gift = _ckp_param(_e1_ckp, "giftNo")
+check("E2 giftNo(findByGiftNo 조회 인자)는 DB_WHERE 유지",
+      any(r["type"] == "DB_WHERE" and "findByGiftNo" in r.get("detail", "")
+          for r in _e2_gift.get("reasons", [])), True)
+check("E2 giftNo 제안에 'DB 조회 조건' 유지",
+      "DB 조회 조건" in _e2_gift.get("test_suggestion", ""), True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
