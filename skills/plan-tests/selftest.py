@@ -692,6 +692,98 @@ check("E2 giftNo 제안에 'DB 조회 조건' 유지",
       "DB 조회 조건" in _e2_gift.get("test_suggestion", ""), True)
 
 
+# ---------------------------------------------------------------------------
+# E3: Map 역전파에 DB_WRITE·result_check 누락 (GPT 독푸딩 실측) —
+#     `paramMap.put("amount", request.getAmount()); mapper.insertOrder(paramMap)`
+#     경로에서 Map 의 DB_WRITE 사용이 원본 파라미터로 역전파되지 않아 amount 가
+#     YELLOW 로 남았고, Map 기반 조회의 result_check(throw_if_present)도 유실됐다.
+# ---------------------------------------------------------------------------
+_e3_svc = _e1_dir / "MapOrderService.java"
+_e3_svc.write_text('''
+package com.example.service;
+
+@Service
+public class MapOrderService {
+
+    private final OrderMapper orderMapper;
+
+    public void createOrder(String phone, OrderRequest request) {
+        Map<String, Object> paramMap = new HashMap<>();
+        paramMap.put("amount", request.getAmount());
+        paramMap.put("gift_no", request.getGiftNo());
+        var existing = orderMapper.selectOrder(paramMap);
+        if (existing != null) {
+            throw new RuntimeException("3011");
+        }
+        orderMapper.insertOrder(paramMap);
+    }
+}
+''', encoding="utf-8")
+
+
+def _run_ckp_file(java_file, method):
+    env = dict(_os.environ)
+    env["PYTHONPATH"] = str(_SKILL_DIR.parent) + ":" + env.get("PYTHONPATH", "")
+    proc = _subprocess.run(
+        [sys.executable, str(_SKILL_DIR / "lib" / "collect-key-params" / "cli.py"),
+         "--file", str(java_file), "--method", method],
+        capture_output=True, text=True, env=env)
+    try:
+        return _json.loads(proc.stdout)
+    except _json.JSONDecodeError:
+        return {}
+
+
+_e3_ckp = _run_ckp_file(_e3_svc, "createOrder")
+_e3_amount = _ckp_param(_e3_ckp, "amount")
+check("E3 Map put → insertOrder(paramMap): amount 에 DB_WRITE 역전파",
+      any(r["type"] == "DB_WRITE" and "insertOrder" in r.get("detail", "")
+          for r in _e3_amount.get("reasons", [])), True)
+check("E3 amount 는 RED (Map 경유 저장 인자)", _e3_amount.get("impact"), "RED")
+
+_e3_gift = _ckp_param(_e3_ckp, "giftNo")
+_e3_gift_reads = [r for r in _e3_gift.get("reasons", [])
+                  if r.get("type") == "DB_WHERE" and "selectOrder" in r.get("detail", "")]
+check("E3 Map 기반 조회의 DB_WHERE 역전파", len(_e3_gift_reads) >= 1, True)
+check("E3 Map 기반 조회의 result_check(throw_if_present) 역전파",
+      "throw_if_present" in [r.get("result_check") for r in _e3_gift_reads], True)
+
+
+# ---------------------------------------------------------------------------
+# E4: DB 동사 복합 관용구 — findAndModify/getOrCreate 처럼 write 동사가 이름
+#     중간에 오는 호출이 read 로 오분류됐다 (Claude 독푸딩 실측). 단
+#     findByModifiedDate 같은 파생 쿼리 필드명은 write 로 과잉 일반화하면 안 된다.
+# ---------------------------------------------------------------------------
+import importlib.util as _ilu
+
+_ckp_spec = _ilu.spec_from_file_location(
+    "ckp_cli", _SKILL_DIR / "lib" / "collect-key-params" / "cli.py")
+_ckp_mod = _ilu.module_from_spec(_ckp_spec)
+_ckp_spec.loader.exec_module(_ckp_mod)
+
+check("E4 findAndModify → write", _ckp_mod._classify_db_call_kind("findAndModify"), "write")
+check("E4 getOrCreateUser → write", _ckp_mod._classify_db_call_kind("getOrCreateUser"), "write")
+check("E4 checkAndUpdateStatus → write",
+      _ckp_mod._classify_db_call_kind("checkAndUpdateStatus"), "write")
+check("E4 findAndDeleteExpired → write",
+      _ckp_mod._classify_db_call_kind("findAndDeleteExpired"), "write")
+check("E4 findByModifiedDate 는 read (필드명 오탐 방지)",
+      _ckp_mod._classify_db_call_kind("findByModifiedDate"), "read")
+check("E4 findByStatusAndCreateDate 는 read (파생 쿼리 And 절 오탐 방지)",
+      _ckp_mod._classify_db_call_kind("findByStatusAndCreateDate"), "read")
+check("E4 findByGiftNo 는 read 유지", _ckp_mod._classify_db_call_kind("findByGiftNo"), "read")
+check("E4 insertOrder 는 write 유지", _ckp_mod._classify_db_call_kind("insertOrder"), "write")
+
+check("E4 plan-tests _classify_db_call: findAndModify → write",
+      pt._classify_db_call("mapper.findAndModifyOrder(...)"), "write")
+check("E4 plan-tests _classify_db_call: getOrCreate → write",
+      pt._classify_db_call("repo.getOrCreateUser(...)"), "write")
+check("E4 plan-tests _classify_db_call: findByModifiedDate → read",
+      pt._classify_db_call("repo.findByModifiedDate(...)"), "read")
+check("E4 plan-tests _classify_db_call: findByStatusAndCreateDate → read",
+      pt._classify_db_call("repo.findByStatusAndCreateDate(...)"), "read")
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
