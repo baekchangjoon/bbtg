@@ -55,7 +55,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
   --test-classes "<TestClassName>" \
   --test-task <BLACKBOX_TASK> \
   --base-package <BASE_PACKAGE> \
-  --server-url http://localhost:8080 \
+  --server-url http://localhost:8080 \   # 컨텍스트 경로 제외 순수 host (prepare-test-env 의 server.url 에서 컨텍스트 경로를 뗀 값)
   --db-url "jdbc:mysql://localhost:13306/DEMO" \
   --db-user demo \
   --db-password demo1234 \

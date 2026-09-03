@@ -314,10 +314,10 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### Skill selftests (fixture-independent)
 
-Separately from the fixture integration verification, regressions for 12 skills (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, mutate-red-params, plan-tests, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
+Separately from the fixture integration verification, regressions for 13 skills (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, mutate-red-params, plan-tests, prepare-test-env, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
 Most run anywhere immediately, without external dependencies (tree-sitter, Docker, DB).
 
-inspect-stack, inspect-auth, and prepare-test-env are verified only by the fixture tests above; `triage-ci-failures` and the 3 load testing skills (k6/locust/jmeter) have no automated regression tests in this repository.
+inspect-stack and inspect-auth are verified only by the fixture tests above; `triage-ci-failures` and the 3 load testing skills (k6/locust/jmeter) have no automated regression tests in this repository.
 
 ```bash
 # 전체 셀프테스트 (skills/*/selftest.py를 모두 실행)
