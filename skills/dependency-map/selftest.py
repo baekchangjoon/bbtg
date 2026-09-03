@@ -159,6 +159,15 @@ check("N1 ObjectMapper 등 스킵 타입 체인 호출 제외",
       _new_keys("var v = new ObjectMapper().readValue(s, Map.class);"), [])
 check("N1 호출 없는 단순 생성(new Foo())은 메서드 호출이 없으면 제외",
       _new_keys("Foo f = new Foo();"), [])
+check("N1 다이아몬드 제네릭 체인 호출 new ApiClient<>().call 수집 (Gemini 실측)",
+      _new_keys('String r = new ApiClient<>().call(reqBody);'),
+      ["ApiClient.call"])
+check("N1 명시 제네릭 변수 대입형 new ApiClient<String>(); var.send 수집",
+      _new_keys("ApiClient<String> apiClient = new ApiClient<String>();\n"
+                "apiClient.send(payload);"),
+      ["ApiClient.send"])
+check("N1 제네릭 JDK 컬렉션(new ArrayList<>())은 여전히 제외",
+      _new_keys('List<String> xs = new ArrayList<>();\nxs.add("a");'), [])
 
 # 픽스처 실측: springboot-mybatis OrderController.createOrder 에서 [New] 수집
 _n1_fixture = (_SKILL_DIR.parent.parent / "tests" / "springboot-mybatis" / "src"

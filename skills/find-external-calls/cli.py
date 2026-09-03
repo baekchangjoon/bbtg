@@ -1439,7 +1439,20 @@ def _di_test_strategy(type_name: str) -> tuple[str, str]:
     bbtg 블랙박스 원칙: 내부 bean 은 절대 mock 하지 않고(@MockBean 금지),
     외부 HTTP 연동은 WireMock 으로 스텁한다. 과거의 "MOCK/must_mock" 라벨은
     DI 컴포넌트(bean) 자체를 mock 하라는 뜻으로 오독되어 원칙과 충돌했다.
+
+    이벤트/메시지 퍼블리셔(KafkaTemplate 류)는 HTTP 가 아니므로 WireMock 대상이
+    아니다 — event_publish 계약(실제/임베디드 브로커 + 테스트 컨슈머 페이로드 단언)과
+    일치하는 verify_via_broker_or_consumer 로 분류한다.
     """
+    if _is_event_publisher_type(type_name):
+        return (
+            "verify_via_broker_or_consumer",
+            f"{type_name} 은(는) 이벤트/메시지 퍼블리셔 — WireMock 대상이 아니며 "
+            f"bean 을 mock 하지도 않는다. event_publish 계약대로 실제(또는 임베디드/"
+            f"Testcontainers) 브로커를 띄우고 테스트 컨슈머로 발행 페이로드를 단언한다 "
+            f"(generate-tests 테스트 유의미성 규칙 (8)). 토픽/목적지는 external_calls 의 "
+            f"event_publish 항목(event_channel)을 참조.",
+        )
     if _is_di_external_type(type_name):
         return (
             "stub_via_wiremock",
@@ -1453,6 +1466,18 @@ def _di_test_strategy(type_name: str) -> tuple[str, str]:
         "use_real_bean",
         f"{type_name} 은(는) 내부 컴포넌트 — 실제 bean 으로 동작시킨다 (mock 금지).",
     )
+
+
+# [deprecated] 구 스키마 별칭 — 이미 배포된 소비자를 위한 하위 호환.
+# 새 test_strategy 값에서 유도해 병기한다: stub_via_wiremock → MOCK("이 연동의
+# 외부 HTTP 를 WireMock 으로 대체"라는 뜻으로만 읽을 것 — bean mocking 금지),
+# use_real_bean/verify_via_broker_or_consumer → REAL. 신규 소비자는
+# test_strategy/strategy_summary 를 사용한다.
+_DI_STRATEGY_MOCK_ALIAS = {
+    "stub_via_wiremock": "MOCK",
+    "use_real_bean": "REAL",
+    "verify_via_broker_or_consumer": "REAL",
+}
 
 
 def _fqn_to_file_di(fqn: str, src_root: Path):
@@ -1501,6 +1526,8 @@ def analyze_di_dependencies(file_path: Path, src_root=None):
             "injected_via": java_class.name,
             "test_strategy": strategy,
             "strategy_note": strategy_note,
+            # [deprecated] 별칭 — test_strategy 에서 유도 (하위 호환)
+            "mock_recommendation": _DI_STRATEGY_MOCK_ALIAS[strategy],
         }
         all_deps.append(dep_entry)
         seen_types.add(dep.name)
@@ -1542,6 +1569,8 @@ def analyze_di_dependencies(file_path: Path, src_root=None):
                 "injected_via": service_class.name,
                 "test_strategy": sstrategy,
                 "strategy_note": sstrategy_note,
+                # [deprecated] 별칭 — test_strategy 에서 유도 (하위 호환)
+                "mock_recommendation": _DI_STRATEGY_MOCK_ALIAS[sstrategy],
             })
 
     return {
@@ -1553,6 +1582,17 @@ def analyze_di_dependencies(file_path: Path, src_root=None):
                                   if d["test_strategy"] == "stub_via_wiremock"],
             "use_real_bean": [d["type"] for d in all_deps
                               if d["test_strategy"] == "use_real_bean"],
+            "verify_via_broker_or_consumer": [
+                d["type"] for d in all_deps
+                if d["test_strategy"] == "verify_via_broker_or_consumer"],
+        },
+        # [deprecated] 구 스키마 별칭 — strategy_summary 에서 유도 (하위 호환).
+        # must_mock = stub_via_wiremock, real = use_real_bean + 브로커 검증 전략.
+        "mock_summary": {
+            "must_mock": [d["type"] for d in all_deps
+                          if d["mock_recommendation"] == "MOCK"],
+            "real": [d["type"] for d in all_deps
+                     if d["mock_recommendation"] == "REAL"],
         }
     }
 
