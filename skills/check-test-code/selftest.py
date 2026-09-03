@@ -771,6 +771,56 @@ check("SQLSPLIT 세미콜론 아닌 구분자는 대상 아님",
 check("SQLSPLIT 주석 속 언급은 오탐 없음",
       _violations(SQLSPLIT_GOOD_COMMENT_ONLY, "SQLSPLIT"), [])
 
+# 오탐 (Claude 재현): SQL 실행 + .sql 리소스 읽기가 있는 메서드 안의 "무관한" 체인 split —
+# 수신자 체인(contentType.trim())이 SQL 과 무관한데도 체인이라는 이유만으로 위반 판정됐다
+SQLSPLIT_GOOD_UNRELATED_CHAIN_WITH_SQL_RESOURCE = """
+class OrderBlackBoxTest {
+    private void setupFromScript(Connection conn) throws Exception {
+        InputStream is = getClass().getClassLoader().getResourceAsStream("sql/test-setup.sql");
+        String ddl = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+        try (Statement st = conn.createStatement()) {
+            st.execute(ddl);
+        }
+        String contentType = "application/json;charset=UTF-8";
+        String mime = contentType.trim().split(";")[0];
+    }
+}
+"""
+
+# 진짜 위반: 체인 호출이어도 기저 식별자가 SQL 계열이면 잡아야 한다 (좁힘의 회귀 방지)
+SQLSPLIT_BAD_SQLISH_CHAIN = """
+class OrderBlackBoxTest {
+    private void runSql(Connection conn, String sqlText) throws Exception {
+        try (Statement st = conn.createStatement()) {
+            for (String stmt : sqlText.trim().split(";")) {
+                if (!stmt.trim().isEmpty()) st.execute(stmt);
+            }
+        }
+    }
+}
+"""
+
+# 진짜 위반: 기저 식별자 이름이 SQL 계열이 아니어도 체인이 .sql 리소스 읽기에서 나오면 잡는다
+SQLSPLIT_BAD_RESOURCE_READ_CHAIN = """
+class OrderBlackBoxTest {
+    private void runScript(Connection conn, String resourcePath) throws Exception {
+        InputStream is = getClass().getClassLoader().getResourceAsStream(resourcePath);
+        try (Statement st = conn.createStatement()) {
+            for (String stmt : new String(is.readAllBytes(), StandardCharsets.UTF_8).split(";")) {
+                if (!stmt.trim().isEmpty()) st.execute(stmt);
+            }
+        }
+    }
+}
+"""
+
+check("SQLSPLIT [FP] .sql 리소스 읽는 메서드의 무관한 체인 split 은 오탐 없음",
+      _violations(SQLSPLIT_GOOD_UNRELATED_CHAIN_WITH_SQL_RESOURCE, "SQLSPLIT"), [])
+check("SQLSPLIT SQL 계열 기저 식별자의 체인 split 은 여전히 위반",
+      len(_violations(SQLSPLIT_BAD_SQLISH_CHAIN, "SQLSPLIT")), 1)
+check("SQLSPLIT 리소스 읽기 체인의 split 도 여전히 위반",
+      len(_violations(SQLSPLIT_BAD_RESOURCE_READ_CHAIN, "SQLSPLIT")), 1)
+
 # ---------------------------------------------------------------------------
 # 마스킹 계약 — 리터럴/주석 내용은 구조 스캔에서 제외되고 오프셋은 보존된다
 # ---------------------------------------------------------------------------

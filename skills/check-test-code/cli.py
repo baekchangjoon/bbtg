@@ -821,6 +821,41 @@ _SQLISH_NAME = re.compile(r'(?i)(sql|ddl|script|stmt|query)')
 _SQL_EXEC_EVIDENCE = re.compile(
     r'\bStatement\b|\.\s*execute(?:Update|Query|Batch|LargeUpdate|LargeBatch)?\s*\(|\.\s*addBatch\s*\(')
 _QUOTED_SEMICOLON = re.compile(r'["\'][^"\']*;')
+# 체인 수신자가 리소스 읽기에서 직접 나온 경우(new String(is.readAllBytes()) 류)의 증거 토큰
+_RESOURCE_READ_TOKEN = re.compile(
+    r'getResourceAsStream|readAllBytes|readString|readAllLines')
+
+
+def _chain_receiver_start(masked: str, close_idx: int) -> int:
+    """`.split(` 앞이 `)` 로 끝나는 체인일 때, 체인 표현식의 시작 인덱스를 되짚는다.
+
+    close_idx 는 체인 마지막 호출의 닫는 괄호 위치다. `x.trim()`, `a.b(c).d()`,
+    `new String(is.readAllBytes(), UTF_8)` 같은 체인을 왼쪽으로 균형 괄호 단위로 걷는다.
+    """
+    k = close_idx
+    while k >= 0:
+        if masked[k] == ')':
+            depth = 0
+            while k >= 0:
+                if masked[k] == ')':
+                    depth += 1
+                elif masked[k] == '(':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                k -= 1
+            k -= 1
+        while k >= 0 and masked[k] in " \t\n\r":
+            k -= 1
+        while k >= 0 and (masked[k].isalnum() or masked[k] in "_$"):
+            k -= 1
+        while k >= 0 and masked[k] in " \t\n\r":
+            k -= 1
+        if k >= 0 and masked[k] == '.':
+            k -= 1
+            continue
+        break
+    return k + 1
 
 
 def _check_naive_sql_split(methods: list) -> list:
@@ -838,12 +873,20 @@ def _check_naive_sql_split(methods: list) -> list:
                 continue  # 세미콜론 분할이 아니거나 리터럴 인자가 아님 → 판단 보류
 
             # 수신자: 식별자면 대입을 추적해 sql 계열인지 본다. 체인 호출(`...).split`)이면
-            # 이 메서드가 .sql 리소스를 읽는지로 연결 여부를 판정한다.
+            # 체인 표현식을 되짚어 기저 식별자/토큰이 SQL 계열이거나 체인 자체가 리소스
+            # 읽기(getResourceAsStream/readAllBytes 류)에서 나온 경우에만 연결로 판정한다 —
+            # "메서드가 .sql 을 읽는다"는 사실만으로 무관한 체인 split(헤더 파싱 등)을
+            # 위반으로 모는 오탐(Claude 재현)을 막는다.
             j = m.start() - 1
             while j >= 0 and bm[j] in " \t\n\r":
                 j -= 1
             if j >= 0 and bm[j] == ")":
-                connected = reads_sql_resource
+                chain_start = _chain_receiver_start(bm, j)
+                chain_text = bm[chain_start:m.start()]
+                chain_ids = _expand_region(chain_text, method)
+                connected = (any(_SQLISH_NAME.search(cid) for cid in chain_ids)
+                             or (reads_sql_resource
+                                 and bool(_RESOURCE_READ_TOKEN.search(chain_text))))
             else:
                 end = j + 1
                 while j >= 0 and (bm[j].isalnum() or bm[j] in "_$"):
