@@ -83,8 +83,17 @@ posaCallback
 │       └── [SQL] SELECT MAIN_INFO WHERE GIFT_CODE=?
 │           └── [Table] MAIN_INFO (GIFT_CODE, GIFT_NAME, ...)
 ├── [Static] AES128Util.decrypt(key, text) — 외부 호출 없음
+├── [New] SmsAdapter.sendOrderConfirmation
 └── [External] 없음
 ```
+
+트리 노드 분류:
+
+- `[DI]`/`[Mapper]`/`[Repository]`/`[Dao]`: DI 주입 의존성 (DAO 는 전용 라벨)
+- `[Static]`: `ClassName.method(...)` 형태의 static 유틸 호출
+- `[New]`: 비-DI 인스턴스 생성 호출 — `new X().m(...)` 체인 호출과
+  `X v = new X(...); v.m(...)` 변수 대입형 호출 (JDK/프레임워크 타입 제외)
+- `[Crypto]`: 암복호화 패턴, `[External]`: 외부 연동 요약
 
 ## DB 테이블 요약
 | 테이블명 | 사용 컬럼 | 연산 | 사용 메서드 |

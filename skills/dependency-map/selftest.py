@@ -130,6 +130,49 @@ check("R9 FQN 끝 CamelCase 수신자(StringUtil.trim)는 유지",
       ["StringUtil.trim"])
 
 
+# ---------------------------------------------------------------------------
+# N1: 비-DI 인스턴스 생성 호출(new X().m(), X v = new X(); v.m())이 의존성
+#     트리에서 통째로 빠졌다 (독푸딩 실측: OrderController 42행
+#     `new AES256Api().decrypt(...)` 누락 — CacheUtil.get 만 산출).
+#     기존 [Static] 수집과 별도로 [New] 분류로 수집해야 한다.
+# ---------------------------------------------------------------------------
+def _new_keys(body):
+    method = dm.JavaMethod(
+        name="m", return_type="void", parameters=[], modifiers=[],
+        is_public=True, start_line=1, end_line=1, body=body)
+    java_class = dm.JavaClass(
+        name="C", package="com.example", path=Path("C.java"))
+    return sorted(f"{c.class_name}.{c.method_name}"
+                  for c in dm.extract_new_instance_calls(method, java_class))
+
+
+check("N1 체인 호출 new AES256Api().decrypt 수집",
+      _new_keys('String d = new AES256Api().decrypt(phone, encKey);'),
+      ["AES256Api.decrypt"])
+check("N1 변수 대입형 new SmsAdapter(); var.send 수집",
+      _new_keys("SmsAdapter smsAdapter = new SmsAdapter();\n"
+                "smsAdapter.sendOrderConfirmation(phone, id);"),
+      ["SmsAdapter.sendOrderConfirmation"])
+check("N1 JDK 컬렉션 생성은 제외",
+      _new_keys('Map<String, Object> r = new HashMap<>();\nr.put("k", v);'), [])
+check("N1 ObjectMapper 등 스킵 타입 체인 호출 제외",
+      _new_keys("var v = new ObjectMapper().readValue(s, Map.class);"), [])
+check("N1 호출 없는 단순 생성(new Foo())은 메서드 호출이 없으면 제외",
+      _new_keys("Foo f = new Foo();"), [])
+
+# 픽스처 실측: springboot-mybatis OrderController.createOrder 에서 [New] 수집
+_n1_fixture = (_SKILL_DIR.parent.parent / "tests" / "springboot-mybatis" / "src"
+               / "main" / "java" / "com" / "example" / "order" / "controller"
+               / "OrderController.java")
+_n1_parser = dm.JavaParser()
+_n1_class = _n1_parser.parse_file(_n1_fixture)
+_n1_method = next(m for m in _n1_class.methods if m.name == "createOrder")
+_n1_keys = sorted(f"{c.class_name}.{c.method_name}"
+                  for c in dm.extract_new_instance_calls(_n1_method, _n1_class))
+check("N1 픽스처 실측: AES256Api.decrypt + SmsAdapter.sendOrderConfirmation",
+      _n1_keys, ["AES256Api.decrypt", "SmsAdapter.sendOrderConfirmation"])
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
