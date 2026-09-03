@@ -555,6 +555,143 @@ check("R13 패턴4 중첩 괄호 field 완전 추출",
       _r13_sv[0]["field"] if _r13_sv else None, 'order.get("STATUS")')
 
 
+# ---------------------------------------------------------------------------
+# E1: DB 조회 결과 null 검사의 "방향" — `조회결과 != null → throw`는 "중복 존재 시
+#     에러"(happy = 미존재), `== null → throw`는 "미존재 시 에러"(happy = 존재)다.
+#     예전에는 방향과 무관하게 errorPath_{param}_noData("데이터 없음 → 예외")만 내서
+#     OrderService.createOrder(existing != null → 3011)의 케이스 방향이 정반대였다.
+#     (GPT 독푸딩 2회 + Claude 파이프라인 독푸딩 동일 지적)
+# ---------------------------------------------------------------------------
+import json as _json
+import os as _os
+import subprocess as _subprocess
+
+
+def _e1_params(result_check):
+    reason = {"type": "DB_WHERE", "location": "createOrder", "depth": 1,
+              "detail": "orderMapper.findByGiftNo(...)"}
+    if result_check:
+        reason["result_check"] = result_check
+    return [{"name": "giftNo", "impact": "RED", "reasons": [reason]}]
+
+
+_e1_dup = pt.build_required_test_cases(_e1_params("throw_if_present"), {})
+check("E1 존재 검사(!= null → throw) → duplicate 케이스",
+      [tc["id"] for tc in _e1_dup], ["errorPath_giftNo_duplicate"])
+_e1_dup_tc = _e1_dup[0] if _e1_dup else {}
+check("E1 duplicate 조건은 '이미 존재' 방향",
+      "이미 존재" in _e1_dup_tc.get("condition", ""), True)
+check("E1 duplicate 기대 결과는 존재(중복) 시 예외",
+      "존재(중복) 시 예외" in _e1_dup_tc.get("expected", ""), True)
+
+_e1_absent = pt.build_required_test_cases(_e1_params("throw_if_absent"), {})
+check("E1 미존재 검사(== null → throw) → noData 케이스",
+      [tc["id"] for tc in _e1_absent], ["errorPath_giftNo_noData"])
+check("E1 noData 기대 결과에 happy=존재 방향 명시",
+      "Happy Path는 존재" in (_e1_absent[0].get("expected", "") if _e1_absent else ""),
+      True)
+
+_e1_unknown = pt.build_required_test_cases(_e1_params(""), {})
+check("E1 방향 정보 없으면 기존 폴백(noData) 유지",
+      [tc["id"] for tc in _e1_unknown], ["errorPath_giftNo_noData"])
+
+# collect-key-params가 result_check를 실제로 산출하는지 (end-to-end)
+_e1_dir = Path(tempfile.mkdtemp())
+_e1_svc = _e1_dir / "OrderService.java"
+_e1_svc.write_text('''
+package com.example.service;
+
+@Service
+public class OrderService {
+
+    private final OrderMapper orderMapper;
+
+    public OrderModel createOrder(String phone, OrderRequest request) {
+        if (phone == null || phone.isEmpty()) {
+            throw new IllegalArgumentException("3010");
+        }
+        var existing = orderMapper.findByGiftNo(request.getGiftNo());
+        if (existing != null) {
+            throw new RuntimeException("3011");
+        }
+        orderMapper.insertOrder(phone, request.getGiftNo(), request.getAmount());
+        var created = orderMapper.findByGiftNo(request.getGiftNo());
+        return OrderModel.fromRow(created);
+    }
+
+    public OrderModel getOrderDetail(String orderId) {
+        var order = orderMapper.findByOrderId(orderId);
+        if (order == null) {
+            throw new RuntimeException("2011");
+        }
+        return OrderModel.fromRow(order);
+    }
+}
+''', encoding="utf-8")
+
+
+def _run_ckp(method):
+    env = dict(_os.environ)
+    env["PYTHONPATH"] = str(_SKILL_DIR.parent) + ":" + env.get("PYTHONPATH", "")
+    proc = _subprocess.run(
+        [sys.executable, str(_SKILL_DIR / "lib" / "collect-key-params" / "cli.py"),
+         "--file", str(_e1_svc), "--method", method],
+        capture_output=True, text=True, env=env)
+    try:
+        return _json.loads(proc.stdout)
+    except _json.JSONDecodeError:
+        return {}
+
+
+def _ckp_param(data, name):
+    for p in data.get("parameters", []):
+        if p.get("name") == name:
+            return p
+    return {}
+
+
+_e1_ckp = _run_ckp("createOrder")
+_e1_gift_reads = [r for r in _ckp_param(_e1_ckp, "giftNo").get("reasons", [])
+                  if r.get("type") == "DB_WHERE" and "findByGiftNo" in r.get("detail", "")]
+check("E1 collect-key-params: findByGiftNo 결과 != null → throw 를 감지",
+      [r.get("result_check") for r in _e1_gift_reads], ["throw_if_present"])
+
+_e1_ckp2 = _run_ckp("getOrderDetail")
+_e1_oid_reads = [r for r in _ckp_param(_e1_ckp2, "orderId").get("reasons", [])
+                 if r.get("type") == "DB_WHERE" and "findByOrderId" in r.get("detail", "")]
+check("E1 collect-key-params: 결과 == null → throw 는 throw_if_absent",
+      [r.get("result_check") for r in _e1_oid_reads], ["throw_if_absent"])
+
+
+# ---------------------------------------------------------------------------
+# E2: 파라미터를 "DB 조회 조건"으로 오분류 — insertOrder(쓰기) 호출 인자였던
+#     amount/phone까지 DB_WHERE로 잡혀 test_suggestion에 "DB 조회 조건 →
+#     존재/미존재 데이터 케이스"가 붙었다 (GPT 독푸딩 실측). 조회(read)형 호출
+#     인자만 DB_WHERE, 쓰기(insert/update/delete/save 등)형 호출 인자는
+#     DB_WRITE로 분류해야 한다. (영향도는 그대로 RED — 저장 결과 검증 대상)
+# ---------------------------------------------------------------------------
+_e2_amount = _ckp_param(_e1_ckp, "amount")
+check("E2 amount(insertOrder 쓰기 인자)는 DB_WHERE가 아니다",
+      [r for r in _e2_amount.get("reasons", []) if r["type"] == "DB_WHERE"], [])
+check("E2 amount는 DB_WRITE로 분류",
+      any(r["type"] == "DB_WRITE" and "insertOrder" in r.get("detail", "")
+          for r in _e2_amount.get("reasons", [])), True)
+check("E2 amount 제안에 'DB 조회 조건' 없음",
+      "DB 조회 조건" in _e2_amount.get("test_suggestion", ""), False)
+check("E2 amount는 여전히 RED (저장 결과 검증 대상)", _e2_amount.get("impact"), "RED")
+
+_e2_phone = _ckp_param(_e1_ckp, "phone")
+check("E2 phone(쓰기 인자)도 DB_WHERE 아님",
+      [r for r in _e2_phone.get("reasons", []) if r["type"] == "DB_WHERE"], [])
+
+_e2_gift = _ckp_param(_e1_ckp, "giftNo")
+check("E2 giftNo(findByGiftNo 조회 인자)는 DB_WHERE 유지",
+      any(r["type"] == "DB_WHERE" and "findByGiftNo" in r.get("detail", "")
+          for r in _e2_gift.get("reasons", [])), True)
+check("E2 giftNo 제안에 'DB 조회 조건' 유지",
+      "DB 조회 조건" in _e2_gift.get("test_suggestion", ""), True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

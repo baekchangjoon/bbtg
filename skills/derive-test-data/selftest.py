@@ -231,6 +231,71 @@ for _flag in ("--format", "--ddl-path"):
           "Traceback" in (_proc.stderr or ""), False)
 
 
+# ---------------------------------------------------------------------------
+# A1: SQL 별칭 컬럼의 엔티티 오귀속(환각) — 2개 별칭 조인 쿼리에서 별칭 A
+#     (API_CREDENTIAL)의 WHERE/SELECT 컬럼(ACCESS_KEY 등)이 PARTNER 엔티티에도
+#     귀속되어, DDL에 없는 access_key VARCHAR(255) 류가 type_source:inferred로
+#     생성됐다 (Claude 독푸딩 실측). 한정자(별칭)가 붙은 컬럼은 그 별칭의
+#     테이블에만 귀속돼야 한다.
+# ---------------------------------------------------------------------------
+import json as _json
+
+_a1_dir = Path(tempfile.mkdtemp())
+_a1_xml = _a1_dir / "AuthMapper.xml"
+_a1_xml.write_text('''<?xml version="1.0" encoding="UTF-8"?>
+<mapper namespace="com.example.AuthMapper">
+
+    <select id="getApiAuth" resultType="map">
+        SELECT A.API_ID, A.ACCESS_KEY, A.SERVICE_ID,
+               P.PARTNER_SEQ, P.PARTNER_NAME, P.STATUS
+        FROM API_CREDENTIAL A
+             LEFT JOIN PARTNER P ON A.CP_ID = P.CP_ID
+        WHERE A.API_ID = #{apiId}
+          AND A.ACCESS_KEY = #{accessKey}
+          AND A.SERVICE_ID = #{serviceId}
+    </select>
+
+    <select id="getPartnerSummary" resultType="map">
+        SELECT A.KEY_TYPE AS credType, P.PARTNER_NAME AS partnerName
+        FROM API_CREDENTIAL A
+             LEFT JOIN PARTNER P ON A.CP_ID = P.CP_ID
+        WHERE P.STATUS = #{status}
+    </select>
+
+</mapper>
+''', encoding="utf-8")
+
+_a1_proc = subprocess.run(
+    [sys.executable, str(_mi), str(_a1_xml), "--format", "json"],
+    capture_output=True, text=True, env=_mi_env)
+try:
+    _a1_entities = _json.loads(_a1_proc.stdout)
+except _json.JSONDecodeError:
+    _a1_entities = []
+_a1_cols = {}
+for _ent3 in (_a1_entities if isinstance(_a1_entities, list) else []):
+    if isinstance(_ent3, dict) and "table_name" in _ent3:
+        _a1_cols[_ent3["table_name"]] = {c.get("db_column") for c in _ent3.get("columns", [])}
+
+_a1_partner = _a1_cols.get("partner", set())
+_a1_cred = _a1_cols.get("api_credential", set())
+
+check("A1 별칭 A(WHERE) 컬럼이 PARTNER에 오귀속되지 않음",
+      sorted(_a1_partner & {"access_key", "api_id", "service_id"}), [])
+check("A1 별칭 A(WHERE) 컬럼은 API_CREDENTIAL에 귀속",
+      sorted(_a1_cred & {"access_key", "api_id", "service_id"}),
+      ["access_key", "api_id", "service_id"])
+check("A1 별칭 P의 WHERE 컬럼(STATUS)은 PARTNER에 귀속", "status" in _a1_partner, True)
+check("A1 별칭 P의 WHERE 컬럼(STATUS)이 API_CREDENTIAL에 오귀속되지 않음",
+      "status" in _a1_cred, False)
+check("A1 ON 절 조인 키는 양쪽 모두 귀속 (A.CP_ID = P.CP_ID)",
+      ("cp_id" in _a1_cred, "cp_id" in _a1_partner), (True, True))
+check("A1 SELECT AS 별칭 컬럼도 자기 별칭 테이블로 (P.PARTNER_NAME AS partnerName)",
+      ("partner_name" in _a1_partner, "partner_name" in _a1_cred), (True, False))
+check("A1 SELECT AS 별칭 컬럼 A.KEY_TYPE은 API_CREDENTIAL에만",
+      ("key_type" in _a1_cred, "key_type" in _a1_partner), (True, False))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

@@ -237,22 +237,55 @@ def build_required_test_cases(params: list, scenarios: dict) -> list:
         read_db_reasons = [r for r in db_reasons
                            if _classify_db_call(r.get("detail", "")) == "read"]
         if read_db_reasons and not has_null_check:
-            # Pure DB param without null check → need data existence test
-            key = f"errorPath_{name}_no_data"
-            if key not in seen_keys:
-                seen_keys.add(key)
-                read_calls = ", ".join(sorted({
-                    _extract_db_call_name(r.get("detail", "")) for r in read_db_reasons
-                }))
-                test_cases.append({
-                    "id": f"errorPath_{name}_noData",
-                    "prefix": "errorPath",
-                    "param": name,
-                    "condition": f"DB에 {name} 조건에 맞는 데이터 없음 ({read_calls})",
-                    "branch_value": "no_data",
-                    "expected": "데이터 미존재 시 예외 또는 빈 응답",
-                    "source": "collect-key-params (DB_WHERE)",
-                })
+            # 조회 결과 null 검사의 "방향" (collect-key-params result_check):
+            #   throw_if_present → 데이터가 이미 존재(중복)할 때 예외 (happy = 미존재)
+            #   throw_if_absent  → 데이터가 없을 때 예외 (happy = 존재)
+            # 방향을 무시하고 noData만 내면 존재 검사 분기(existing != null → throw)의
+            # 케이스가 정반대로 나온다.
+            result_checks = set()
+            for r in read_db_reasons:
+                for rc in r.get("result_check", "").split(","):
+                    if rc:
+                        result_checks.add(rc)
+            read_calls = ", ".join(sorted({
+                _extract_db_call_name(r.get("detail", "")) for r in read_db_reasons
+            }))
+
+            if "throw_if_present" in result_checks:
+                key = f"errorPath_{name}_duplicate"
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    test_cases.append({
+                        "id": f"errorPath_{name}_duplicate",
+                        "prefix": "errorPath",
+                        "param": name,
+                        "condition": f"DB에 {name} 조건에 맞는 데이터가 이미 존재 ({read_calls})",
+                        "branch_value": "duplicate_data",
+                        "expected": "데이터 존재(중복) 시 예외 — Happy Path는 미존재 상태에서 진행",
+                        "source": "collect-key-params (DB_WHERE, result_check=throw_if_present)",
+                    })
+
+            # noData 케이스는 미존재가 실제로 에러 경로일 때(throw_if_absent),
+            # 또는 방향 정보가 없을 때(기존 폴백)만 낸다.
+            if "throw_if_absent" in result_checks or not result_checks:
+                key = f"errorPath_{name}_no_data"
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    if "throw_if_absent" in result_checks:
+                        expected = "데이터 미존재 시 예외 — Happy Path는 존재 상태에서 진행"
+                        source = "collect-key-params (DB_WHERE, result_check=throw_if_absent)"
+                    else:
+                        expected = "데이터 미존재 시 예외 또는 빈 응답"
+                        source = "collect-key-params (DB_WHERE)"
+                    test_cases.append({
+                        "id": f"errorPath_{name}_noData",
+                        "prefix": "errorPath",
+                        "param": name,
+                        "condition": f"DB에 {name} 조건에 맞는 데이터 없음 ({read_calls})",
+                        "branch_value": "no_data",
+                        "expected": expected,
+                        "source": source,
+                    })
 
         # --- STREAM_FILTER ---
         filter_reasons = [r for r in reasons if r["type"] == "STREAM_FILTER"]
@@ -861,7 +894,7 @@ def _is_covered_by_existing(cond: str, existing_cases: list) -> bool:
         if param and bval:
             if bval == "null/empty":
                 existing_tokens.add(f"{param}_null")
-            elif bval != "other" and bval != "no_data" and bval != "filter_miss" and bval != "business_branch":
+            elif bval not in ("other", "no_data", "duplicate_data", "filter_miss", "business_branch"):
                 existing_tokens.add(f"{param}_{bval}")
 
     return new_tokens.issubset(existing_tokens)

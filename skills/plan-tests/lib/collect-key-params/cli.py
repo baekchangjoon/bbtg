@@ -34,6 +34,7 @@ from common_lib.source_parser import JavaParser, JavaClass, JavaMethod
 BRANCH_CONDITION = "BRANCH_CONDITION"
 ERROR_TRIGGER = "ERROR_TRIGGER"
 DB_WHERE = "DB_WHERE"
+DB_WRITE = "DB_WRITE"
 EQUALITY_CHECK = "EQUALITY_CHECK"
 STREAM_FILTER = "STREAM_FILTER"
 OVERRIDDEN = "OVERRIDDEN"
@@ -117,7 +118,7 @@ def main():
                         p["reasons"].append(u)
                     # Re-evaluate impact
                     types_found = {r["type"] for r in p["reasons"]}
-                    red_types = {BRANCH_CONDITION, ERROR_TRIGGER, DB_WHERE, EQUALITY_CHECK, STREAM_FILTER}
+                    red_types = {BRANCH_CONDITION, ERROR_TRIGGER, DB_WHERE, DB_WRITE, EQUALITY_CHECK, STREAM_FILTER}
                     if types_found & red_types:
                         p["impact"] = "RED"
                     p["also_used_in_deep_path"] = True
@@ -126,7 +127,7 @@ def main():
 
         # Check if this internal field has RED-level usage (branch/error/DB)
         types_found = {u["type"] for u in usage_list}
-        red_types = {BRANCH_CONDITION, ERROR_TRIGGER, DB_WHERE, EQUALITY_CHECK, STREAM_FILTER}
+        red_types = {BRANCH_CONDITION, ERROR_TRIGGER, DB_WHERE, DB_WRITE, EQUALITY_CHECK, STREAM_FILTER}
         if types_found & red_types:
             # This is an important field accessed through internal transformation
             dto_name = _extract_dto_from_accessor(accessor)
@@ -567,16 +568,27 @@ def _trace_tainted_usages(
                      any(kw in meth.lower() for kw in ["find", "select", "retrieve", "search", "query", "count", "get", "insert", "update", "delete", "create", "process"])
 
         if is_db_call:
+            # 조회(read)형 호출 인자만 "DB 조회 조건"(DB_WHERE)이다.
+            # insert/update/delete 같은 쓰기형 호출 인자는 저장 값(DB_WRITE)으로,
+            # WHERE 조건이 아니다 — 이를 섞으면 amount 같은 저장 인자가
+            # "DB 조회 조건 → 존재/미존재 데이터 케이스"로 오분류된다 (E2).
+            usage_type = DB_WRITE if _classify_db_call_kind(meth) == "write" else DB_WHERE
+            result_check = ""
+            if usage_type == DB_WHERE:
+                result_check = _db_result_null_check(parser, body, obj, meth)
             for arg_text in args:
                 accessors = _extract_tainted_accessors(arg_text, tainted_var_names, local_taint)
                 direct_refs = _extract_direct_tainted_refs(arg_text, tainted_var_names, local_taint)
                 for acc in accessors + direct_refs:
-                    _add_usage(all_usages, acc, {
-                        "type": DB_WHERE,
+                    usage = {
+                        "type": usage_type,
                         "location": method_name,
                         "depth": depth,
                         "detail": f"{obj}.{meth}(...)",
-                    })
+                    }
+                    if result_check:
+                        usage["result_check"] = result_check
+                    _add_usage(all_usages, acc, usage)
 
     # Phase 3: Handle return-value taint propagation
     # Pattern: Type result = internalMethod(taintedVar, ...);
@@ -823,7 +835,7 @@ def _classify_params(usages: dict) -> list:
         types_found = {u["type"] for u in usage_list}
         depths = sorted({u["depth"] for u in usage_list})
 
-        red_types = {BRANCH_CONDITION, ERROR_TRIGGER, DB_WHERE, EQUALITY_CHECK, STREAM_FILTER}
+        red_types = {BRANCH_CONDITION, ERROR_TRIGGER, DB_WHERE, DB_WRITE, EQUALITY_CHECK, STREAM_FILTER}
         yellow_types = {OVERRIDDEN, PASSED_TO_SUBMETHODS}
         white_types = {MAPPER_ONLY}
 
@@ -856,12 +868,15 @@ def _classify_params(usages: dict) -> list:
             key = f"{u['type']}_{u['location']}_{u.get('detail', '')}"
             if key not in seen:
                 seen.add(key)
-                reasons.append({
+                reason = {
                     "type": u["type"],
                     "location": u["location"],
                     "depth": u["depth"],
                     "detail": u.get("detail", ""),
-                })
+                }
+                if u.get("result_check"):
+                    reason["result_check"] = u["result_check"]
+                reasons.append(reason)
 
         test_suggestion = _generate_test_suggestion(impact, usage_list)
 
@@ -908,6 +923,9 @@ def _generate_test_suggestion(impact: str, usage_list: list) -> str:
     if DB_WHERE in types_found:
         suggestions.append("DB 조회 조건 → 존재/미존재 데이터 케이스")
 
+    if DB_WRITE in types_found:
+        suggestions.append("DB 저장/변경 인자 → 저장 결과 검증 케이스")
+
     if OVERRIDDEN in types_found:
         suggestions.append("⚠️ 입력값이 오버라이드됨")
 
@@ -923,6 +941,63 @@ def _add_usage(usages: dict, accessor: str, usage: dict):
     if accessor not in usages:
         usages[accessor] = []
     usages[accessor].append(usage)
+
+
+# DB 호출 메서드명 동사 기반 read/write 판별 (plan-tests _classify_db_call과 동일 기준)
+_DB_READ_VERBS = ("find", "select", "get", "retrieve", "search", "query",
+                  "count", "list", "exists", "load", "fetch", "read", "check")
+_DB_WRITE_VERBS = ("insert", "create", "save", "add", "register", "update",
+                   "modify", "merge", "upsert", "delete", "remove", "write",
+                   "send", "put")
+
+
+def _classify_db_call_kind(meth: str) -> str:
+    """DB 호출 메서드명으로 read(SELECT형)/write(INSERT/UPDATE/DELETE형)를 판별.
+
+    판별 불가하면 read로 간주한다(보수적 — 기존 DB_WHERE 동작 유지).
+    """
+    method_name = (meth or "").lower()
+    for verb in _DB_WRITE_VERBS:
+        if method_name.startswith(verb):
+            return "write"
+    for verb in _DB_READ_VERBS:
+        if method_name.startswith(verb):
+            return "read"
+    return "read"
+
+
+def _db_result_null_check(parser, body: str, obj: str, meth: str) -> str:
+    """DB 조회 결과 변수의 null 검사 "방향"을 감지한다.
+
+    `var existing = orderMapper.findByGiftNo(...)` 뒤에
+      - `if (existing != null) { throw ... }` → "throw_if_present" (데이터 존재/중복 시 에러)
+      - `if (existing == null) { throw ... }` → "throw_if_absent"  (데이터 미존재 시 에러)
+    를 찾아 돌려준다. 두 방향이 모두 있으면 콤마로 연결하고, 검사가 없으면 ""이다.
+    이 방향이 없으면 plan-tests가 존재/미존재 케이스를 정반대로 낼 수 있다.
+    """
+    result_vars = re.findall(
+        rf'(\w+)\s*=\s*{re.escape(obj)}\s*\.\s*{re.escape(meth)}\s*\(', body)
+    if not result_vars:
+        return ""
+    try:
+        if_conditions = parser.extract_if_conditions(body)
+    except Exception:
+        return ""
+    checks = []
+    for cond in if_conditions:
+        if not cond.get("has_throw"):
+            continue
+        text = cond.get("condition_text") or ""
+        for var in result_vars:
+            v = re.escape(var)
+            if re.search(rf'\b{v}\s*!=\s*null\b|\bnull\s*!=\s*{v}\b', text):
+                if "throw_if_present" not in checks:
+                    checks.append("throw_if_present")
+            elif re.search(rf'\b{v}\s*==\s*null\b|\bnull\s*==\s*{v}\b'
+                           rf'|(?:isNone|isNull|isEmpty)\(\s*{v}\s*\)', text):
+                if "throw_if_absent" not in checks:
+                    checks.append("throw_if_absent")
+    return ",".join(checks)
 
 
 def _is_null_check(condition_text: str) -> bool:
@@ -1117,7 +1192,7 @@ def _enrich_param_type_metadata(classified: list, focal_method, java_class, pars
                 break
         if ddl_length is None:
             for r in p.get("reasons", []):
-                if r["type"] == "DB_WHERE":
+                if r["type"] in ("DB_WHERE", "DB_WRITE"):
                     for key, length in ddl_col_lengths.items():
                         col_name = key.split(".")[-1]
                         if col_name == upper_name or col_name == snake_name:

@@ -243,8 +243,9 @@ resultMap 분석
   → jdbcType → DB 타입 매핑
 
 SQL 직접 분석 (resultMap이 없는 경우)
-  → FROM/JOIN 절 → 테이블명
-  → WHERE/ON 절 → 컬럼명, 조건
+  → FROM/JOIN 절 → 테이블명 + 별칭 매핑 (FROM API_CREDENTIAL A → A=api_credential)
+  → WHERE/ON 절 → 컬럼명, 조건 — 별칭이 붙은 컬럼(A.ACCESS_KEY)은
+    그 별칭의 테이블에만 귀속 (조인 상대 테이블로 새는 환각 방지, A1)
   → INSERT INTO (col1, col2) → 컬럼 목록
   → JOIN ON a.col = b.col → FK 관계 추론
   → *_id 컬럼명 패턴 → FK 추정 (수동 확인 필요)
