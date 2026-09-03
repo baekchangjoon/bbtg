@@ -1,6 +1,6 @@
 # 뮤테이션 검증 리포트 — OrderService.createOrder
 
-- 대상 파일: `/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java`
+- 대상 파일: `${WORK_DIR}/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java`
 - 샘플 뮤테이션 스코어: **75.0%** (임계값 80%) → **FAIL**
 - KILLED 6 / SURVIVED 2 / INVALID 0 / ERROR 0 / NOT_RUN 0 (분모 8, 계획 8)
 - 계획 대비 실행률: 8/8 (100.0%)
@@ -21,14 +21,14 @@
 | `--restart-cmd` | `./docker/mutation-restart.sh` |
 | `--reset-state-cmd` | `curl -s -X DELETE http://localhost:9090/__admin/requests` |
 | `--kill-pattern` | `(없음)` |
-| work-dir | `/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api` |
-| plan 출처 | `/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/OrderService_createOrder.plan.json` |
+| work-dir | `${WORK_DIR}/pipeline-run/order-api` |
+| plan 출처 | `${WORK_DIR}/pipeline-run/order-api/.bbtg/artifacts/mutation/OrderService_createOrder.plan.json` |
 
 ## 베이스라인 (게이트 시작 시점 증거)
 
 - 상태: **GREEN** (1회 연속)
 - 리포트: tests=45 failures=0 errors=0 skipped=0
-- 보존 위치: `/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/baseline/OrderService_createOrder` (1건)
+- 보존 위치: `${WORK_DIR}/pipeline-run/order-api/.bbtg/artifacts/mutation/baseline/OrderService_createOrder` (1건)
 
 ## 후보를 만들지 못한 연산자 (이번 게이트로 **검증되지 않은** 결함 유형)
 

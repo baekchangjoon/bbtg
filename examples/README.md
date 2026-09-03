@@ -13,6 +13,11 @@
 - 인증: `AuthInterceptor` 가 `Api-Id`/`Access-Key`/`Service-Id` 헤더를 `API_CREDENTIAL` ⨝ `PARTNER` 로 조회한다.
 - DDL: `db/init-schema.sql` (ORDERS, PARTNER, ADMIN_ACCOUNT, API_CREDENTIAL)
 
+> 산출물 속 로컬 절대경로는 `tools/sanitize_examples.py` 로 위생 처리되어 있다 —
+> 홈 경로는 `${HOME}`, 파이프라인 스크래치 경로는 `${WORK_DIR}`, classpath 덤프는
+> `<classpath elided>` 로 치환된다. 잔존 검사는 `python3 tools/sanitize_examples.py --check`
+> (잔존 시 exit 1, CI 게이트 겸용).
+
 ## 디렉토리 구성
 
 | 경로 | 내용 |

@@ -650,6 +650,128 @@ check("B7 결정적 testId 경고", len(_warnings(B7_DETERMINISTIC, "B7")), 1)
 check("B7 실행 단위 난수 접두어가 있으면 경고 없음", _warnings(B7_RUN_SCOPED, "B7"), [])
 
 # ---------------------------------------------------------------------------
+# SQLSPLIT — SQL 실행 문맥의 naive `.split(";")` 금지 (독푸딩 실측 결함)
+#
+# 생성 테스트의 executeSqlTemplate 이 따옴표를 무시하고 `;` 로 문장을 잘라,
+# SPECIAL_CHAR 변조값('a;b') 리터럴에서 teardown 이 부분 실행 → 다른 테스트의
+# 행 삭제까지 실측됐다. 따옴표 인지 분할 헬퍼(splitSqlStatements)를 안내한다.
+# ---------------------------------------------------------------------------
+
+# 나쁜 코드 (order-api 독푸딩 실측): SQL 템플릿을 읽어 `;` 로 naive 분할 후 실행
+SQLSPLIT_BAD_TEMPLATE_HELPER = """
+class OrderDetailGetBlackBoxTest {
+    private static void executeSqlTemplate(String resourcePath, Map<String, String> params) {
+        try (Connection conn = getDbConnection();
+             InputStream is = OrderDetailGetBlackBoxTest.class.getClassLoader().getResourceAsStream(resourcePath);
+             Statement stmt = conn.createStatement()) {
+            String sql = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+            for (Map.Entry<String, String> entry : params.entrySet()) {
+                sql = sql.replace("${" + entry.getKey() + "}", entry.getValue());
+            }
+            String withoutComments = java.util.Arrays.stream(sql.split("\\n"))
+                    .filter(line -> !line.trim().startsWith("--"))
+                    .collect(java.util.stream.Collectors.joining("\\n"));
+            for (String statement : withoutComments.split(";")) {
+                String trimmed = statement.trim();
+                if (!trimmed.isEmpty()) stmt.execute(trimmed);
+            }
+        } catch (Exception e) {
+            throw new RuntimeException("SQL template execution failed: " + resourcePath, e);
+        }
+    }
+}
+"""
+
+# 나쁜 코드 (정규식 변형): `split("\\s*;\\s*")` 도 따옴표를 모르는 건 마찬가지다
+SQLSPLIT_BAD_REGEX_VARIANT = """
+class OrderBlackBoxTest {
+    private void runSql(Connection conn, String sql) throws Exception {
+        try (Statement st = conn.createStatement()) {
+            for (String stmt : sql.split("\\\\s*;\\\\s*")) {
+                if (!stmt.trim().isEmpty()) {
+                    st.executeUpdate(stmt);
+                }
+            }
+        }
+    }
+}
+"""
+
+# 정상 코드: SQL 실행 문맥이 아닌 일반 문자열 split 은 잡지 않는다 (오탐 방지)
+SQLSPLIT_GOOD_PLAIN_STRING = """
+class OrderBlackBoxTest {
+    @Test
+    void happyPath_contentNegotiation() {
+        String header = "application/json;charset=UTF-8";
+        String[] parts = header.split(";");
+        given().accept(parts[0]).when().get("/api/orders").then().statusCode(200);
+    }
+}
+"""
+
+# 정상 코드: 같은 메서드에 JDBC 실행이 있어도, SQL 이 아닌 헤더 split 은 잡지 않는다
+SQLSPLIT_GOOD_HEADER_WITH_JDBC = """
+class OrderBlackBoxTest {
+    @Test
+    void happyPath_lookupByHeader(TestInfo info) throws Exception {
+        String acceptHeader = "application/json;charset=UTF-8";
+        String[] parts = acceptHeader.split(";");
+        try (PreparedStatement ps = conn.prepareStatement("SELECT COUNT(*) FROM orders WHERE id = ?")) {
+            ps.setString(1, parts[0]);
+            ResultSet rs = ps.executeQuery();
+            assertTrue(rs.next());
+        }
+    }
+}
+"""
+
+# 정상 코드: 세미콜론이 아닌 구분자 split 은 대상이 아니다
+SQLSPLIT_GOOD_NEWLINE_SPLIT = """
+class OrderBlackBoxTest {
+    private void runSql(Connection conn, String sql) throws Exception {
+        try (Statement st = conn.createStatement()) {
+            for (String line : sql.split("\\n")) {
+                if (!line.trim().isEmpty()) {
+                    st.execute(line.trim());
+                }
+            }
+        }
+    }
+}
+"""
+
+# 정상 코드: 주석 속 `.split(";")` 언급은 위반이 아니다
+SQLSPLIT_GOOD_COMMENT_ONLY = """
+class OrderBlackBoxTest {
+    private void runSql(Connection conn, String sql) throws Exception {
+        // 과거에는 sql.split(";") 로 나눴지만 지금은 따옴표 인지 분할을 쓴다
+        try (Statement st = conn.createStatement()) {
+            for (String stmt : splitSqlStatements(sql)) {
+                st.execute(stmt);
+            }
+        }
+    }
+}
+"""
+
+check("SQLSPLIT 나쁜 코드 탐지 (SQL 템플릿 헬퍼의 naive split)",
+      len(_violations(SQLSPLIT_BAD_TEMPLATE_HELPER, "SQLSPLIT")), 1)
+_sqlsplit_first = (_violations(SQLSPLIT_BAD_TEMPLATE_HELPER, "SQLSPLIT") or [""])[0]
+check("SQLSPLIT 나쁜 코드 메시지에 메서드명·헬퍼명 포함",
+      "executeSqlTemplate" in _sqlsplit_first and "splitSqlStatements" in _sqlsplit_first,
+      True)
+check("SQLSPLIT 정규식 변형(\\\\s*;\\\\s*)도 탐지",
+      len(_violations(SQLSPLIT_BAD_REGEX_VARIANT, "SQLSPLIT")), 1)
+check("SQLSPLIT SQL 문맥 아닌 일반 split 오탐 없음",
+      _violations(SQLSPLIT_GOOD_PLAIN_STRING, "SQLSPLIT"), [])
+check("SQLSPLIT JDBC 있어도 헤더 split 은 오탐 없음",
+      _violations(SQLSPLIT_GOOD_HEADER_WITH_JDBC, "SQLSPLIT"), [])
+check("SQLSPLIT 세미콜론 아닌 구분자는 대상 아님",
+      _violations(SQLSPLIT_GOOD_NEWLINE_SPLIT, "SQLSPLIT"), [])
+check("SQLSPLIT 주석 속 언급은 오탐 없음",
+      _violations(SQLSPLIT_GOOD_COMMENT_ONLY, "SQLSPLIT"), [])
+
+# ---------------------------------------------------------------------------
 # 마스킹 계약 — 리터럴/주석 내용은 구조 스캔에서 제외되고 오프셋은 보존된다
 # ---------------------------------------------------------------------------
 

@@ -4,7 +4,7 @@
   "high_risk_unmeasured": [],
   "class": "OrderService",
   "method": "createOrder",
-  "target_file": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java",
+  "target_file": "${WORK_DIR}/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java",
   "engine": "tree-sitter",
   "commands": {
     "test_cmd": "mvn -q -o test -Dtest=OrderCreatePostBlackBoxTest -Dtest.server.url=http://localhost:8080 -Dtest.db.url=jdbc:mysql://localhost:13306/orderdb -Dtest.db.user=order_user -Dtest.db.password=order_pass -Dtest.wiremock.url=http://localhost:9090",
@@ -12,7 +12,7 @@
     "restart_cmd": "./docker/mutation-restart.sh",
     "reset_state_cmd": "curl -s -X DELETE http://localhost:9090/__admin/requests",
     "kill_pattern": "",
-    "work_dir": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api",
+    "work_dir": "${WORK_DIR}/pipeline-run/order-api",
     "timeout_sec": 600,
     "error_retries": 1,
     "test_scope": {
@@ -46,11 +46,11 @@
       }
     ],
     "preserved_reports": [
-      "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/baseline/OrderService_createOrder/target__surefire-reports__TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+      "${WORK_DIR}/pipeline-run/order-api/.bbtg/artifacts/mutation/baseline/OrderService_createOrder/target__surefire-reports__TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
     ],
-    "preserved_dir": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/baseline/OrderService_createOrder"
+    "preserved_dir": "${WORK_DIR}/pipeline-run/order-api/.bbtg/artifacts/mutation/baseline/OrderService_createOrder"
   },
-  "plan_source": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/OrderService_createOrder.plan.json",
+  "plan_source": "${WORK_DIR}/pipeline-run/order-api/.bbtg/artifacts/mutation/OrderService_createOrder.plan.json",
   "plan_sha256": "ce4ebea9ec02959f55ea29e909ac07bbe3d3308da915490a9f83f5f68b07d88f",
   "requested_operators": [
     "REMOVE_CALL",
@@ -485,7 +485,7 @@
           }
         ],
         "report_files": [
-          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+          "${WORK_DIR}/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
         ]
       }
     },
@@ -531,7 +531,7 @@
           }
         ],
         "report_files": [
-          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+          "${WORK_DIR}/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
         ]
       }
     },
@@ -570,7 +570,7 @@
           }
         ],
         "report_files": [
-          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+          "${WORK_DIR}/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
         ]
       }
     },
@@ -763,7 +763,7 @@
           }
         ],
         "report_files": [
-          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+          "${WORK_DIR}/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
         ]
       }
     },
@@ -963,7 +963,7 @@
           }
         ],
         "report_files": [
-          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+          "${WORK_DIR}/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
         ]
       }
     },
@@ -994,7 +994,7 @@
         "errors": 0,
         "failing_tests": [],
         "report_files": [
-          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+          "${WORK_DIR}/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
         ]
       }
     },
@@ -1025,7 +1025,7 @@
         "errors": 0,
         "failing_tests": [],
         "report_files": [
-          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+          "${WORK_DIR}/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
         ]
       }
     },
@@ -1204,7 +1204,7 @@
           }
         ],
         "report_files": [
-          "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
+          "${WORK_DIR}/pipeline-run/order-api/target/surefire-reports/TEST-com.example.order.blackbox.OrderCreatePostBlackBoxTest.xml"
         ]
       }
     }

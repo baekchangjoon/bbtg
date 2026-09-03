@@ -43,6 +43,13 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-auth/cli.py \
   --save-artifact .bbtg/artifacts/inspect-auth/result.json
 ```
 
+산출물 저장 규칙 — 저장은 **한 곳**에만 한다:
+
+- `--save-artifact <path>` 지정 시: 그 경로에만 저장한다.
+- 미지정 + `--endpoint` 지정 시: 기본 네이밍 `.bbtg/artifacts/inspect-auth/<endpoint_slug>.json`
+  으로 자동 저장한다.
+- 둘 다 미지정 시: stdout JSON 출력만 한다.
+
 ## 출력 스키마
 
 ```json

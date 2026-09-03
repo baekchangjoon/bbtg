@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "project_root": "/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api",
+  "project_root": "${WORK_DIR}/pipeline-run/order-api",
   "base_package": "com.example.order",
   "test_roots": [],
   "build": {

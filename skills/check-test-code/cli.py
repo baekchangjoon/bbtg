@@ -803,6 +803,70 @@ def _check_testid_determinism(methods: list) -> list:
     return warnings
 
 
+# ── SQLSPLIT: SQL 실행 문맥의 naive `.split(";")` 금지 (독푸딩 실측 결함) ────
+#
+# 생성 테스트의 executeSqlTemplate 류 헬퍼가 따옴표를 무시하고 `;` 로 문장을 자르면,
+# SPECIAL_CHAR 변조값('a;b') 같은 리터럴 안의 세미콜론에서 문장이 끊겨 teardown 이
+# 부분 실행되고 다른 테스트의 행까지 삭제된 실측 사례가 있다.
+#
+# 오탐 방지 — 판정 근거를 좁게 잡는다 (모두 **같은 메서드 안**에서):
+#   1) split 인자에 세미콜론이 든 문자열 리터럴 (";", "\\s*;\\s*" 류)일 것
+#   2) SQL 실행 증거(Statement / execute*/addBatch)가 있을 것
+#   3) split 대상이 SQL 과 연결될 것 — 수신자 식별자(대입 추적 포함)가 sql/ddl/script
+#      류 이름이거나, 메서드가 .sql 리소스를 읽을 것(getResourceAsStream / ".sql")
+#   → 일반 문자열 split(헤더 `application/json;charset=...` 등)은 잡지 않는다.
+
+_SPLIT_CALL = re.compile(r'\.\s*split\s*\(')
+_SQLISH_NAME = re.compile(r'(?i)(sql|ddl|script|stmt|query)')
+_SQL_EXEC_EVIDENCE = re.compile(
+    r'\bStatement\b|\.\s*execute(?:Update|Query|Batch|LargeUpdate|LargeBatch)?\s*\(|\.\s*addBatch\s*\(')
+_QUOTED_SEMICOLON = re.compile(r'["\'][^"\']*;')
+
+
+def _check_naive_sql_split(methods: list) -> list:
+    violations = []
+    for method in methods:
+        bm = method.body_masked
+        if not _SQL_EXEC_EVIDENCE.search(bm):
+            continue
+        reads_sql_resource = ("getResourceAsStream" in bm) or (".sql" in method.body)
+        for m in _SPLIT_CALL.finditer(bm):
+            open_idx = m.end() - 1
+            close = _match_brace(bm, open_idx)
+            arg_src = method.body[open_idx + 1:close]
+            if not _QUOTED_SEMICOLON.search(arg_src):
+                continue  # 세미콜론 분할이 아니거나 리터럴 인자가 아님 → 판단 보류
+
+            # 수신자: 식별자면 대입을 추적해 sql 계열인지 본다. 체인 호출(`...).split`)이면
+            # 이 메서드가 .sql 리소스를 읽는지로 연결 여부를 판정한다.
+            j = m.start() - 1
+            while j >= 0 and bm[j] in " \t\n\r":
+                j -= 1
+            if j >= 0 and bm[j] == ")":
+                connected = reads_sql_resource
+            else:
+                end = j + 1
+                while j >= 0 and (bm[j].isalnum() or bm[j] in "_$"):
+                    j -= 1
+                receiver = bm[j + 1:end]
+                if not receiver:
+                    continue
+                receiver_ids = _expand_region(receiver, method)
+                connected = (any(_SQLISH_NAME.search(rid) for rid in receiver_ids)
+                             or reads_sql_resource)
+            if not connected:
+                continue
+
+            violations.append(
+                f"[SQLSPLIT] {method.name}(): SQL 문장을 따옴표를 무시한 채 "
+                f"`.split(\";\")`(류)로 분할합니다 — SPECIAL_CHAR 변조값 등 문자열 리터럴 "
+                f"안의 세미콜론에서 문장이 끊겨 setup/teardown 이 부분 실행되고, 잘린 "
+                f"teardown 이 다른 테스트의 행까지 삭제한 실측 사례가 있습니다. 따옴표 인지 "
+                f"분할 헬퍼 splitSqlStatements(generate-tests SKILL.md 참조)를 사용하세요")
+            break  # 메서드당 1건이면 충분하다
+    return violations
+
+
 def analyze_test_quality(java_code: str) -> tuple:
     """R2 감사 결함(B1/B2/B4/B7/B8)에 대한 정적 검증. (violations, warnings) 반환."""
     masked = _mask_java(java_code)
@@ -818,6 +882,7 @@ def analyze_test_quality(java_code: str) -> tuple:
     warnings.extend(b2_warnings)
     violations.extend(_check_status_discriminators(methods, by_name))
     violations.extend(_check_setup_silent_fallback(methods))
+    violations.extend(_check_naive_sql_split(methods))
     warnings.extend(_check_testid_determinism(methods))
 
     return violations, warnings
