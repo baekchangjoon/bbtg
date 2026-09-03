@@ -55,12 +55,15 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/server-coverage/cli.py \
   --test-classes "<TestClassName>" \
   --test-task <BLACKBOX_TASK> \
   --base-package <BASE_PACKAGE> \
-  --server-url http://localhost:8080 \   # 컨텍스트 경로 제외 순수 host (prepare-test-env 의 server.url 에서 컨텍스트 경로를 뗀 값)
+  --server-url http://localhost:8080 \
   --db-url "jdbc:mysql://localhost:13306/DEMO" \
   --db-user demo \
   --db-password demo1234 \
   --wiremock-url http://localhost:9090
 ```
+
+`--server-url`은 **컨텍스트 경로를 제외한 순수 host**다 — `prepare-test-env` 산출물의
+`server.url`에서 컨텍스트 경로를 뗀 값을 넘긴다 (그대로 넘기면 경로가 이중 결합된다).
 
 **⚠️ `--test-task`를 반드시 확인한다 (공허한 green 방지, D4)**:
 `<BLACKBOX_TASK>`는 `scan-test-assets` 산출물(`.bbtg/artifacts/test-assets/scan.json`)의

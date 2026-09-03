@@ -55,11 +55,21 @@ _SCRATCH_FALLBACK = re.compile(r'(?:/private)?/tmp/claude-[^\s"\'<>:]+')
 # (a) 홈 디렉토리 프리픽스
 _HOME_PREFIX = re.compile(r'/Users/[A-Za-z0-9._-]+')
 
-# --check 잔존 판정 패턴 (치환 규칙과 동일한 대상)
+def _jar_only(match: re.Match) -> bool:
+    """`_elide_jar_list` 와 동일한 조건 — .jar 가 포함된 목록만 잔존으로 본다."""
+    return ".jar" in match.group(0)
+
+
+# --check 잔존 판정 패턴 (치환 규칙과 반드시 동일한 집합이어야 한다 —
+# apply 가 치환하는 2경로 `-cp a.jar:b.jar` 를 check 의 3경로 이상 _CLASSPATH_LIST 만으로는
+# 놓치는 apply/check 불일치가 실측됐다). 각 항목: (라벨, 패턴, 매치 필터 또는 None).
 _RESIDUE_PATTERNS = [
-    ("home-path", _HOME_PREFIX),
-    ("scratch-path", re.compile(r'(?:/private)?/tmp/claude-')),
-    ("classpath-dump", _CLASSPATH_LIST),
+    ("home-path", _HOME_PREFIX, None),
+    ("scratch-path", re.compile(r'(?:/private)?/tmp/claude-'), None),
+    # apply 의 _CLASSPATH_FLAG 는 2경로부터 무조건 치환하므로 check 도 동일하게 본다
+    ("classpath-flag", _CLASSPATH_FLAG, None),
+    # apply 의 _elide_jar_list 는 .jar 포함 목록만 치환하므로 check 도 같은 필터를 쓴다
+    ("classpath-dump", _CLASSPATH_LIST, _jar_only),
 ]
 
 
@@ -106,9 +116,9 @@ def _iter_text_files(root: Path):
 def check(root: Path) -> int:
     residues = []
     for path, text in _iter_text_files(root):
-        for label, pattern in _RESIDUE_PATTERNS:
+        for label, pattern, match_filter in _RESIDUE_PATTERNS:
             hits = [m for m in pattern.finditer(text)
-                    if label != "classpath-dump" or ".jar" in m.group(0)]
+                    if match_filter is None or match_filter(m)]
             if hits:
                 residues.append((path, label, len(hits)))
     if residues:
@@ -139,6 +149,54 @@ def apply(root: Path) -> int:
     return 0
 
 
+def _selftest() -> int:
+    """apply/check 패턴 동일성 검증 — 특히 2경로 `-cp a.jar:b.jar` 케이스.
+
+    과거에는 apply(_CLASSPATH_FLAG: 2경로부터 치환)와 check(_CLASSPATH_LIST: 3경로
+    이상만 잔존 판정)가 어긋나 2경로 잔존을 놓쳤다(GPT 실측). 여기서 고정한다.
+    """
+    import tempfile
+
+    failures = []
+
+    def expect(name: str, cond: bool) -> None:
+        print(f"  {'PASS' if cond else 'FAIL'}  {name}")
+        if not cond:
+            failures.append(name)
+
+    # 1) 2경로 -cp 플래그: apply 가 치환한다
+    two_path = "java -cp /opt/libs/a.jar:/opt/libs/b.jar Main"
+    sanitized, counts = sanitize_text(two_path)
+    expect("apply: 2경로 -cp 치환", "<classpath elided>" in sanitized
+           and "/opt/libs" not in sanitized)
+    expect("apply: 2경로 -cp 카운트 1", counts["classpath"] == 1)
+
+    # 2) 같은 2경로 잔존을 check 도 탐지한다 (apply/check 동일 패턴 집합)
+    with tempfile.TemporaryDirectory() as td:
+        target = Path(td) / "run.log"
+        target.write_text(two_path, encoding="utf-8")
+        expect("check: 2경로 -cp 잔존 탐지 (exit 1)", check(Path(td)) == 1)
+        target.write_text(sanitized, encoding="utf-8")
+        expect("check: 치환 결과는 잔존 아님 (멱등, exit 0)", check(Path(td)) == 0)
+
+    # 3) 플래그 없는 3경로 .jar 목록 — 기존 동작 유지
+    jar_list = "loaded: /x/a.jar:/x/b.jar:/x/c.jar"
+    sanitized3, counts3 = sanitize_text(jar_list)
+    expect("apply: 3경로 .jar 목록 치환", "<classpath elided>" in sanitized3)
+    with tempfile.TemporaryDirectory() as td:
+        (Path(td) / "run.log").write_text(jar_list, encoding="utf-8")
+        expect("check: 3경로 .jar 목록 잔존 탐지", check(Path(td)) == 1)
+
+    # 4) .jar 없는 콜론 경로 목록(PATH 덤프 류)은 목록 규칙의 잔존이 아니다
+    with tempfile.TemporaryDirectory() as td:
+        (Path(td) / "run.log").write_text("PATH=/bin:/sbin:/etc/opt", encoding="utf-8")
+        expect("check: .jar 없는 경로 목록은 잔존 아님", check(Path(td)) == 0)
+
+    print(f"\nsanitize_examples selftest: "
+          f"{'FAIL' if failures else 'PASS'} ({len(failures)} failures)")
+    return 1 if failures else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="examples/ 산출물의 로컬 절대경로·classpath 덤프를 치환 (멱등)")
@@ -147,7 +205,12 @@ def main() -> int:
                         help="처리 대상 루트 디렉토리 (기본: examples/)")
     parser.add_argument("--check", action="store_true",
                         help="dry-run — 치환 없이 잔존만 검사하고, 잔존 시 exit 1 (CI 게이트)")
+    parser.add_argument("--selftest", action="store_true",
+                        help="apply/check 패턴 동일성 자체 검증 (2경로 -cp 케이스 포함)")
     args = parser.parse_args()
+
+    if args.selftest:
+        return _selftest()
 
     root = Path(args.root)
     if not root.is_dir():

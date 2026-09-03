@@ -658,15 +658,22 @@ def _trace_tainted_usages(
     for map_var, sources in map_put_sources.items():
         map_usages = all_usages.get(map_var, [])
         for usage in map_usages:
-            if usage["type"] in (BRANCH_CONDITION, ERROR_TRIGGER, DB_WHERE,
+            # DB_WRITE 도 역전파한다 — insertOrder(paramMap) 같은 Map 기반 쓰기에서
+            # put 원본 파라미터가 YELLOW 로 남는 결함(독푸딩 실측)의 재발 방지.
+            if usage["type"] in (BRANCH_CONDITION, ERROR_TRIGGER, DB_WHERE, DB_WRITE,
                                  EQUALITY_CHECK, STREAM_FILTER):
                 for source_accessor in sources:
-                    _add_usage(all_usages, source_accessor, {
+                    propagated = {
                         "type": usage["type"],
                         "location": usage["location"],
                         "depth": usage["depth"],
                         "detail": usage.get("detail", ""),
-                    })
+                    }
+                    # Map 기반 조회의 null 검사 방향(result_check)도 함께 역전파한다 —
+                    # 없으면 throw_if_present/throw_if_absent 정보가 유실된다.
+                    if usage.get("result_check"):
+                        propagated["result_check"] = usage["result_check"]
+                    _add_usage(all_usages, source_accessor, propagated)
 
 
 # 프로퍼티 접근자(getter)가 아닌 일반 메서드 호출들.
@@ -950,6 +957,25 @@ _DB_WRITE_VERBS = ("insert", "create", "save", "add", "register", "update",
                    "modify", "merge", "upsert", "delete", "remove", "write",
                    "send", "put")
 
+# 복합 관용구: findAndModify / getOrCreate 처럼 write 동사가 이름 "중간"에 오는 경우.
+# And/Or 바로 뒤에 카멜케이스 write 동사가 오고, 동사 뒤가 대문자/숫자/끝이어야 한다
+# (AndCreated·AndModified 처럼 동사가 소문자로 이어지는 필드명 표기는 제외).
+_COMPOUND_WRITE_IDIOM = re.compile(
+    r'(?:And|Or)(?:Insert|Create|Save|Register|Update|Modify|Merge|Upsert|'
+    r'Delete|Remove|Write|Put)(?=[A-Z0-9_]|$)')
+
+
+def _has_compound_write_idiom(meth: str) -> bool:
+    """이름 중간의 write 동사(findAndModify, getOrCreate 류) 판별.
+
+    findByModifiedDate / findByStatusAndCreateDate 같은 파생 쿼리는 첫 `By` 이후가
+    프로퍼티 절(필드명)이므로, `By` 앞부분만 검사해 write 로 과잉 일반화하지 않는다.
+    """
+    name = meth or ""
+    by_match = re.search(r'By(?=[A-Z0-9_]|$)', name)
+    head = name[:by_match.start()] if by_match else name
+    return bool(_COMPOUND_WRITE_IDIOM.search(head))
+
 
 def _classify_db_call_kind(meth: str) -> str:
     """DB 호출 메서드명으로 read(SELECT형)/write(INSERT/UPDATE/DELETE형)를 판별.
@@ -960,6 +986,8 @@ def _classify_db_call_kind(meth: str) -> str:
     for verb in _DB_WRITE_VERBS:
         if method_name.startswith(verb):
             return "write"
+    if _has_compound_write_idiom(meth):
+        return "write"
     for verb in _DB_READ_VERBS:
         if method_name.startswith(verb):
             return "read"

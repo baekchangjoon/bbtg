@@ -19,7 +19,7 @@ Controller 파일을 입력하면 DI 의존성 체인을 재귀적으로 따라�
   클라이언트(예: PaymentClient)도 외부 연동으로 수집 (`pattern: "di_component"`)
 - Deep Inspection: 각 외부 타입의 소스를 추적하여 HTTP 사용 여부, URL 출처(`url_source`:
   `@Value` 프로퍼티 키 또는 하드코딩 URL 리터럴), bypass 패턴 확인
-- DI Analysis: `--include-di-analysis`로 DI 기반 의존성 분류 포함 — `test_strategy: "stub_via_wiremock"`(외부 HTTP 연동: WireMock 스텁 + URL 프로퍼티 오버라이드) | `"use_real_bean"`(내부 bean: 실제 구현으로 동작, mock 금지)
+- DI Analysis: `--include-di-analysis`로 DI 기반 의존성 분류 포함 — `test_strategy: "stub_via_wiremock"`(외부 HTTP 연동: WireMock 스텁 + URL 프로퍼티 오버라이드) | `"use_real_bean"`(내부 bean: 실제 구현으로 동작, mock 금지) | `"verify_via_broker_or_consumer"`(이벤트/메시지 퍼블리셔: 실제/임베디드 브로커 + 테스트 컨슈머 페이로드 단언)
 
 ## Usage
 
@@ -95,7 +95,12 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/find-external-calls/cli.py --file <Java 파
   ],
   "strategy_summary": {
     "stub_via_wiremock": ["PaymentClient"],
-    "use_real_bean": ["OrderService", "PartnerService", "OrderMapper"]
+    "use_real_bean": ["OrderService", "PartnerService", "OrderMapper"],
+    "verify_via_broker_or_consumer": ["KafkaTemplate"]
+  },
+  "mock_summary": {
+    "must_mock": ["PaymentClient"],
+    "real": ["OrderService", "PartnerService", "OrderMapper", "KafkaTemplate"]
   }
 }
 ```
@@ -107,8 +112,19 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/find-external-calls/cli.py --file <Java 파
     WireMock 으로 스텁하고 URL 프로퍼티를 오버라이드한다. 실제 HTTP 사용 여부·프로퍼티 키는
     메인 출력 `external_calls`의 `deep_inspection`으로 확인한다.
   - `use_real_bean`: 내부 컴포넌트(Service/Mapper/Repository 등) — 실제 bean 으로 동작시킨다.
-- (구 스키마의 `mock_recommendation: MOCK/REAL`·`mock_summary.must_mock` 필드는
-  bean mocking 을 오도하여 제거됨 — 소비 코드 없음 확인 후 병기 없이 대체)
+  - `verify_via_broker_or_consumer`: 이벤트/메시지 퍼블리셔 DI 타입
+    (`KafkaTemplate`/`RabbitTemplate`/`JmsTemplate`/`SqsTemplate`/`StreamBridge`/
+    `ApplicationEventPublisher` 등). **WireMock 대상이 아니다** — event_publish 계약대로
+    실제(또는 임베디드/Testcontainers) 브로커를 띄우고 **테스트 컨슈머로 발행 페이로드를
+    단언**한다 (generate-tests 테스트 유의미성 규칙 (8)). 토픽/목적지는 메인 출력
+    `external_calls`의 event_publish 항목(`event_channel`)으로 확인한다.
+- **[deprecated] 하위 호환 별칭**: 이미 배포된 소비자를 위해 구 스키마 필드를 새 값에서
+  유도해 병기한다 — 의존성 항목의 `mock_recommendation`(`stub_via_wiremock`→`MOCK`,
+  `use_real_bean`/`verify_via_broker_or_consumer`→`REAL`)과
+  `mock_summary.{must_mock, real}`(`must_mock` = `strategy_summary.stub_via_wiremock`,
+  `real` = 나머지 전부). `MOCK` 은 "이 연동의 외부 HTTP 를 WireMock 으로 대체"라는
+  뜻으로만 읽어야 하며 **bean mocking 지시가 아니다.** 신규 소비자는
+  `test_strategy`/`strategy_summary` 를 사용한다.
 
 ### 탐지 패턴 (`pattern`)
 

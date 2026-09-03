@@ -312,6 +312,90 @@ public class BillingClient {
           "ShopService" in _f3_di.get("strategy_summary", {}).get("use_real_bean", []), True)
 
 
+# ---------------------------------------------------------------------------
+# F4: (a) 이벤트 퍼블리셔 DI 타입(KafkaTemplate 류)이 stub_via_wiremock 으로
+#     오분류됐다 (GPT 독푸딩 실측) — event_publish 계약(브로커/컨슈머 검증)과
+#     일치하는 verify_via_broker_or_consumer 전략이어야 한다.
+#     (b) 구 스키마 하위 호환 — 이미 배포된 mock_recommendation(MOCK/REAL)과
+#     mock_summary.{must_mock,real} 를 deprecated 별칭으로 병기해야 한다.
+# ---------------------------------------------------------------------------
+if fec.PARSER_AVAILABLE:
+    import tempfile as _tf4
+
+    _f4_root = Path(_tf4.mkdtemp()) / "src" / "main" / "java"
+    _f4_pkg = _f4_root / "com" / "example" / "f4"
+    _f4_pkg.mkdir(parents=True)
+    (_f4_pkg / "NotifyController.java").write_text("""
+package com.example.f4;
+
+@RestController
+public class NotifyController {
+    private final NotifyService notifyService;
+    private final BillingClient billingClient;
+    private final KafkaTemplate<String, String> kafkaTemplate;
+    public NotifyController(NotifyService notifyService, BillingClient billingClient,
+                            KafkaTemplate<String, String> kafkaTemplate) {
+        this.notifyService = notifyService;
+        this.billingClient = billingClient;
+        this.kafkaTemplate = kafkaTemplate;
+    }
+    @PostMapping("/notify")
+    public String notifyUser() {
+        billingClient.charge();
+        kafkaTemplate.send("notify-topic", "payload");
+        return notifyService.notifyUser();
+    }
+}
+""", encoding="utf-8")
+    (_f4_pkg / "NotifyService.java").write_text("""
+package com.example.f4;
+
+@Service
+public class NotifyService {
+    public String notifyUser() { return "ok"; }
+}
+""", encoding="utf-8")
+    (_f4_pkg / "BillingClient.java").write_text("""
+package com.example.f4;
+
+@Component
+public class BillingClient {
+    public void charge() {}
+}
+""", encoding="utf-8")
+
+    _f4_di = fec.analyze_di_dependencies(_f4_pkg / "NotifyController.java", _f4_root)
+    _f4_by_type = {d["type"]: d for d in _f4_di["dependencies"]}
+
+    check("F4 이벤트 퍼블리셔 DI 타입은 verify_via_broker_or_consumer",
+          _f4_by_type.get("KafkaTemplate", {}).get("test_strategy"),
+          "verify_via_broker_or_consumer")
+    check("F4 이벤트 퍼블리셔 strategy_note 에 브로커/컨슈머 검증 안내",
+          "컨슈머" in _f4_by_type.get("KafkaTemplate", {}).get("strategy_note", "")
+          and "WireMock" not in
+          _f4_by_type.get("KafkaTemplate", {}).get("test_strategy", ""), True)
+    check("F4 strategy_summary.verify_via_broker_or_consumer",
+          _f4_di.get("strategy_summary", {}).get("verify_via_broker_or_consumer"),
+          ["KafkaTemplate"])
+    check("F4 이벤트 퍼블리셔는 stub_via_wiremock 목록에 없음",
+          "KafkaTemplate" in _f4_di.get("strategy_summary", {}).get("stub_via_wiremock", []),
+          False)
+
+    # (b) deprecated 별칭 — 새 값에서 유도되어 병기된다
+    check("F4 별칭: stub_via_wiremock → mock_recommendation=MOCK",
+          _f4_by_type.get("BillingClient", {}).get("mock_recommendation"), "MOCK")
+    check("F4 별칭: use_real_bean → mock_recommendation=REAL",
+          _f4_by_type.get("NotifyService", {}).get("mock_recommendation"), "REAL")
+    check("F4 별칭: 브로커 전략 → mock_recommendation=REAL",
+          _f4_by_type.get("KafkaTemplate", {}).get("mock_recommendation"), "REAL")
+    check("F4 별칭: mock_summary.must_mock == strategy_summary.stub_via_wiremock",
+          _f4_di.get("mock_summary", {}).get("must_mock"),
+          _f4_di.get("strategy_summary", {}).get("stub_via_wiremock"))
+    check("F4 별칭: mock_summary.real 에 내부 bean + 브로커 타입 포함",
+          set(_f4_di.get("mock_summary", {}).get("real", []))
+          >= {"NotifyService", "KafkaTemplate"}, True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

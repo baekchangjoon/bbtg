@@ -385,12 +385,12 @@ def extract_new_instance_calls(method: JavaMethod,
         calls.append(StaticCallInfo(class_name=cls_name, method_name=meth_name,
                                     note="new_instance"))
 
-    # 1. 체인 호출: new X(...).m(
-    for m in re.finditer(r'new\s+([A-Z]\w+)\s*\(([^()]*)\)\s*\.\s*(\w+)\s*\(', body):
+    # 1. 체인 호출: new X(...).m( — 제네릭 표기(new X<>()/new X<String>())도 허용
+    for m in re.finditer(r'new\s+([A-Z]\w+)\s*(?:<[^<>]*>)?\s*\(([^()]*)\)\s*\.\s*(\w+)\s*\(', body):
         _add(m.group(1), m.group(3))
 
-    # 2. 변수 대입형: x = new X(...); ... x.m(
-    for m in re.finditer(r'(\w+)\s*=\s*new\s+([A-Z]\w+)\s*\(', body):
+    # 2. 변수 대입형: x = new X(...); ... x.m( — 제네릭 표기도 허용
+    for m in re.finditer(r'(\w+)\s*=\s*new\s+([A-Z]\w+)\s*(?:<[^<>]*>)?\s*\(', body):
         var_name, cls_name = m.group(1), m.group(2)
         if cls_name in _COMMON_SKIP_TYPES:
             continue

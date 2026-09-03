@@ -121,6 +121,24 @@ DB_WRITE_VERBS = ("insert", "create", "save", "add", "register", "update",
                   "modify", "merge", "upsert", "delete", "remove", "write",
                   "send", "put")
 
+# 복합 관용구: findAndModify / getOrCreate 처럼 write 동사가 이름 "중간"에 오는 경우
+# (collect-key-params _has_compound_write_idiom 과 동일 기준).
+_COMPOUND_WRITE_IDIOM = re.compile(
+    r'(?:And|Or)(?:Insert|Create|Save|Register|Update|Modify|Merge|Upsert|'
+    r'Delete|Remove|Write|Put)(?=[A-Z0-9_]|$)')
+
+
+def _has_compound_write_idiom(meth: str) -> bool:
+    """이름 중간의 write 동사(findAndModify, getOrCreate 류) 판별.
+
+    findByModifiedDate / findByStatusAndCreateDate 같은 파생 쿼리는 첫 `By` 이후가
+    프로퍼티 절(필드명)이므로, `By` 앞부분만 검사해 write 로 과잉 일반화하지 않는다.
+    """
+    name = meth or ""
+    by_match = re.search(r'By(?=[A-Z0-9_]|$)', name)
+    head = name[:by_match.start()] if by_match else name
+    return bool(_COMPOUND_WRITE_IDIOM.search(head))
+
 
 def _extract_db_call_name(detail: str) -> str:
     """DB_WHERE reason detail에서 호출 표기를 추출. 'orderMapper.insertOrder(...)' → 'orderMapper.insertOrder'"""
@@ -138,10 +156,13 @@ def _classify_db_call(detail: str) -> str:
     판별 불가하면 read로 간주(기존 동작 유지).
     """
     m = re.search(r'\w+\.(\w+)\s*\(', detail)
-    method_name = (m.group(1) if m else detail).lower()
+    original_name = m.group(1) if m else detail
+    method_name = original_name.lower()
     for verb in DB_WRITE_VERBS:
         if method_name.startswith(verb):
             return "write"
+    if _has_compound_write_idiom(original_name):
+        return "write"
     for verb in DB_READ_VERBS:
         if method_name.startswith(verb):
             return "read"
