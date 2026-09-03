@@ -191,3 +191,69 @@ I am continuing to wait for `skills/assess-mutation/selftest.py --no-docker` to 
 - 뮤테이션 표본 부족 시 신뢰구간/경고 강화.
 - 미검증 스킬 최소 스모크 selftest.
 
+
+---
+
+# 2차: 순차 재실행 (② GPT 단독 재시도, ③ full 파이프라인 독푸딩)
+
+1차의 후속 조치로 같은 날 저녁에 수행했다. 1차에서 실측된 selftest Docker 위생 결함 3건은
+v1.1.4 로 수정·배포된 상태이며(러너 기본 --no-docker, SIGTERM 유예 + 스코프 sweep,
+compose 프로젝트명 고유화), 모든 실행은 **순차·단독**으로, compose 프로젝트명을 고정 지정하고
+실행 사이마다 잔여 리소스 0 을 확인했다.
+
+## ② GPT 슬롯 단독 재시도 (실행 활성화: cursor-agent --force)
+
+1차의 "실행 0회"는 cursor-agent 의 명령 승인 계층이 원인이었고 `--force` 로 해소됐다.
+이번에는 실측 수행: run_tests **23/23**(3.16초), run_selftests **13/13**(53.2초).
+신규 지적: README 의 "스킬 12개 selftest" 문구가 13개 실측과 불일치(stale),
+산출물 경로 비일관 재확인, find-external-calls 의 `is_interface` 판정 반전
+(OrderService/PartnerService=true, OrderMapper=false)과 호출 행번호 부정확(전부 34행),
+`must_mock: PaymentClient` 가 블랙박스 원칙과 충돌, dependency-map 이
+`new AES256Api().decrypt()` 호출 누락, 예제 산출물에 절대경로·classpath·DB 접속정보 잔존.
+
+## ③ full 파이프라인 순차 독푸딩 — "SKILL.md 만 보고 완주 가능한가"
+
+각 벤더에게 플러그인 소스 + 대상 프로젝트(order-api 픽스처 복사본)를 주고
+POST /order/create 1개 엔드포인트로 Pre-Step → Step 6 을 실제 Docker 로 완주시켰다
+(뮤테이션 Phase 4 는 시간 제약으로 전원 생략 지시).
+
+| | Gemini 3.7 | GPT-5.6 | Claude Sonnet |
+|---|---|---|---|
+| 도달 | Step 6 완주 | Step 6 도달 | Step 6 완주 |
+| 최종 테스트 | 9건 GREEN | 40건 중 39 (1 오류 잔존) | 29건 GREEN (2회 수정 후) |
+| 커버리지 판정 | 3/3 PASS | 3/3 PASS | 5/5 PASS |
+| Docker 누수 | 0 | 0 | 0 |
+| 이식성 판정 | "매우 높음(A-)" | "완주 수준 아직 아님" | "부분 재현 — 실측 필수" |
+
+같은 게이트를 9/29/40건짜리 서로 다른 스위트가 모두 통과했다 — 커버리지(메서드 필터 70%)
+게이트만으로는 스위트 깊이를 구분하지 못하며, 뮤테이션 게이트가 생략된 실행에서는 품질
+차이가 드러나지 않는다는 정량 근거다.
+
+### 교차 검증된 결함·문서 공백 (2개 벤더 이상 독립 재현)
+
+1. **[치명] `executeSqlTemplate` 표준 템플릿의 `split(";")`** — SPECIAL_CHAR 변조값과 정면
+   충돌 (GPT: 최종 1건 미해결 원인 / Claude: 깨진 teardown 이 **다른 테스트의 행을 삭제하는
+   크로스-테스트 오염**까지 재현). SKILL.md 가 제공하는 템플릿 자체의 결함.
+2. **Step 2-B ↔ 3-B 순서 모순** — 2-B 가 아직 실행 안 된 3-B(inspect-auth) 산출물을 요구
+   (GPT·Claude 각각 순서 교체로 우회).
+3. **컨텍스트 경로 핸드오프 미문서화** — prepare-test-env 는 컨텍스트 경로 포함 URL,
+   테스트 템플릿/server-coverage 는 미포함 가정 → 전건 404 사이클 (Gemini·Claude·8/31
+   에이전트 실행까지 3회째 재현).
+4. **응답 계약은 실측 필수** — 전역 예외 핸들러 부재 시 401 포함 전 에러가 500 으로 수렴
+   (3사 모두). 문서에 "실측 없이 진행 시의 위험" 사전 경고 부재.
+5. **plan-tests 의 giftNo 방향 반대** — "없음→에러"로 분류하나 실제는 "존재→3011"
+   (GPT·Claude·② 재시도까지 3회 지적).
+6. **mutate-red-params 가 Controller 레벨 변환(암복호화)을 모름** — Service 시그니처만
+   보고 스니펫 생성 → 의도와 다른 분기 유발 (GPT·Claude).
+7. 단일 벤더 지적: derive-test-data 의 별칭 컬럼 환각(Partner 에 API_CREDENTIAL 컬럼 귀속,
+   Claude), scan-test-assets `--verify-selection` 의 규약 null 폴백 미문서화(Gemini),
+   `--content-type` 예시 불일치(Gemini), inspect-auth 이중 저장(Claude), Pre-Step 파일
+   생성·healthcheck 레시피 부재(GPT), `--classification` 예시에 dependency-map 누락(GPT).
+
+### 종합 판정
+
+순차 실행으로 Docker 간섭 변수는 제거됐고(전 실행 누수 0), 세 벤더가 모두 Step 6 에
+도달했다는 점에서 파이프라인 골격의 이식성은 입증됐다. 반면 "문서만으로 첫 실행 GREEN"은
+세 벤더 중 누구도 달성하지 못했다(각자 1~2회의 실측·수정 사이클 필요). 최우선 수정
+대상은 교차 재현된 1~6번이며, 특히 1번(SQL 실행기)은 데이터 오염을 실제로 일으키는
+템플릿 결함이다.
