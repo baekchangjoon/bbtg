@@ -567,16 +567,20 @@ def _trace_tainted_usages(
                      any(kw in meth.lower() for kw in ["find", "select", "retrieve", "search", "query", "count", "get", "insert", "update", "delete", "create", "process"])
 
         if is_db_call:
+            result_check = _db_result_null_check(parser, body, obj, meth)
             for arg_text in args:
                 accessors = _extract_tainted_accessors(arg_text, tainted_var_names, local_taint)
                 direct_refs = _extract_direct_tainted_refs(arg_text, tainted_var_names, local_taint)
                 for acc in accessors + direct_refs:
-                    _add_usage(all_usages, acc, {
+                    usage = {
                         "type": DB_WHERE,
                         "location": method_name,
                         "depth": depth,
                         "detail": f"{obj}.{meth}(...)",
-                    })
+                    }
+                    if result_check:
+                        usage["result_check"] = result_check
+                    _add_usage(all_usages, acc, usage)
 
     # Phase 3: Handle return-value taint propagation
     # Pattern: Type result = internalMethod(taintedVar, ...);
@@ -856,12 +860,15 @@ def _classify_params(usages: dict) -> list:
             key = f"{u['type']}_{u['location']}_{u.get('detail', '')}"
             if key not in seen:
                 seen.add(key)
-                reasons.append({
+                reason = {
                     "type": u["type"],
                     "location": u["location"],
                     "depth": u["depth"],
                     "detail": u.get("detail", ""),
-                })
+                }
+                if u.get("result_check"):
+                    reason["result_check"] = u["result_check"]
+                reasons.append(reason)
 
         test_suggestion = _generate_test_suggestion(impact, usage_list)
 
@@ -923,6 +930,40 @@ def _add_usage(usages: dict, accessor: str, usage: dict):
     if accessor not in usages:
         usages[accessor] = []
     usages[accessor].append(usage)
+
+
+def _db_result_null_check(parser, body: str, obj: str, meth: str) -> str:
+    """DB 조회 결과 변수의 null 검사 "방향"을 감지한다.
+
+    `var existing = orderMapper.findByGiftNo(...)` 뒤에
+      - `if (existing != null) { throw ... }` → "throw_if_present" (데이터 존재/중복 시 에러)
+      - `if (existing == null) { throw ... }` → "throw_if_absent"  (데이터 미존재 시 에러)
+    를 찾아 돌려준다. 두 방향이 모두 있으면 콤마로 연결하고, 검사가 없으면 ""이다.
+    이 방향이 없으면 plan-tests가 존재/미존재 케이스를 정반대로 낼 수 있다.
+    """
+    result_vars = re.findall(
+        rf'(\w+)\s*=\s*{re.escape(obj)}\s*\.\s*{re.escape(meth)}\s*\(', body)
+    if not result_vars:
+        return ""
+    try:
+        if_conditions = parser.extract_if_conditions(body)
+    except Exception:
+        return ""
+    checks = []
+    for cond in if_conditions:
+        if not cond.get("has_throw"):
+            continue
+        text = cond.get("condition_text") or ""
+        for var in result_vars:
+            v = re.escape(var)
+            if re.search(rf'\b{v}\s*!=\s*null\b|\bnull\s*!=\s*{v}\b', text):
+                if "throw_if_present" not in checks:
+                    checks.append("throw_if_present")
+            elif re.search(rf'\b{v}\s*==\s*null\b|\bnull\s*==\s*{v}\b'
+                           rf'|(?:isNone|isNull|isEmpty)\(\s*{v}\s*\)', text):
+                if "throw_if_absent" not in checks:
+                    checks.append("throw_if_absent")
+    return ",".join(checks)
 
 
 def _is_null_check(condition_text: str) -> bool:

@@ -76,6 +76,18 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/lib/collect-key-params/cli.py --
 }
 ```
 
+### DB_WHERE reason의 `result_check` (조회 결과 null 검사 방향, E1)
+
+DB 조회 호출의 결과 변수에 null 검사 + throw 분기가 있으면 해당 DB_WHERE reason에
+`result_check`를 싣는다:
+
+- `"throw_if_present"` — `조회결과 != null → throw` (데이터가 이미 존재/중복이면 에러, happy = 미존재)
+- `"throw_if_absent"` — `조회결과 == null → throw` (데이터가 없으면 에러, happy = 존재)
+- 두 방향이 모두 있으면 콤마로 연결, 검사가 없으면 필드 자체를 생략
+
+plan-tests는 이 방향으로 `errorPath_{param}_duplicate` / `errorPath_{param}_noData` 케이스의
+방향을 결정한다.
+
 ### 파라미터 메타데이터 필드 (Invalid Input rule 지원)
 
 | 필드 | 타입 | 설명 |

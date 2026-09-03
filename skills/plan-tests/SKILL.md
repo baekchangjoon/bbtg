@@ -55,7 +55,11 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
    - null/empty + ERROR_TRIGGER → Invalid Input
    - 각 분기값 (MOBILE, C, P, R 등) → Happy Path
    - 2개 이상 분기값이 있으면 else(기타) 경로 → Happy Path
-   - DB_WHERE만 있는 파라미터 → Error Path (데이터 미존재)
+   - DB_WHERE만 있는 파라미터 → Error Path — 조회 결과 null 검사의 **방향**을 따른다 (E1):
+     `조회결과 != null → throw`(result_check=throw_if_present)는 `errorPath_{param}_duplicate`
+     (데이터가 이미 존재/중복 시 예외, happy = 미존재), `== null → throw`(throw_if_absent)는
+     `errorPath_{param}_noData`(데이터 미존재 시 예외, happy = 존재). 방향 정보가 없을 때만
+     기존 noData 폴백("미존재 시 예외 또는 빈 응답")을 쓴다.
    - STREAM_FILTER → Error Path (필터 미통과)
 5. collect-test-scenarios의 미커버 시나리오 보충
 6. **DTO Bean Validation 제약 반영** (아래 참조)
