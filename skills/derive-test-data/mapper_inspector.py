@@ -48,6 +48,9 @@ class MyBatisStatement:
     parameters: List[str] = field(default_factory=list)
     dynamic_branches: List[Dict] = field(default_factory=list)
     raw_sql: str = ""
+    # 컬럼명 → 그 컬럼에 붙었던 한정자(별칭/테이블명, 소문자) 집합.
+    # 한정자 없이 등장한 적이 있으면 ""도 포함된다. (별칭 오귀속 방지용, A1)
+    column_owners: Dict[str, set] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -103,6 +106,66 @@ def _extract_tables_from_sql(sql: str) -> List[str]:
     tables -= _SQL_KEYWORDS
 
     return sorted(tables)
+
+
+# 별칭 위치에 올 수 없는 SQL 키워드 (FROM/JOIN 뒤 테이블명 다음 토큰 필터)
+_NOT_ALIAS_KEYWORDS = {
+    'WHERE', 'ON', 'SET', 'VALUES', 'LEFT', 'RIGHT', 'INNER', 'OUTER',
+    'CROSS', 'NATURAL', 'FULL', 'JOIN', 'GROUP', 'ORDER', 'HAVING',
+    'LIMIT', 'OFFSET', 'UNION', 'USING', 'FOR', 'WITH', 'FETCH',
+    'AND', 'OR', 'AS', 'STRAIGHT_JOIN',
+}
+
+
+def _extract_table_aliases(sql: str) -> Dict[str, str]:
+    """FROM/JOIN 절에서 별칭 → 테이블 매핑을 추출 (소문자).
+
+    예: 'FROM API_CREDENTIAL A LEFT JOIN PARTNER P' → {'a': 'api_credential',
+    'p': 'partner', 'api_credential': 'api_credential', 'partner': 'partner'}
+    테이블명 자신도 한정자로 쓸 수 있으므로 항상 포함한다.
+    """
+    sql_norm = _normalize_sql(sql).upper()
+    alias_map: Dict[str, str] = {}
+    for m in re.finditer(
+            r'\b(?:FROM|JOIN)\s+([A-Z_][A-Z0-9_]*)(?:\s+AS)?\s+([A-Z_][A-Z0-9_]*)',
+            sql_norm):
+        table = m.group(1).lower()
+        alias = m.group(2)
+        if alias in _NOT_ALIAS_KEYWORDS:
+            continue
+        alias_map[alias.lower()] = table
+    for tbl in _extract_tables_from_sql(sql):
+        alias_map.setdefault(tbl, tbl)
+    return alias_map
+
+
+def _extract_column_qualifiers(sql: str) -> Dict[str, set]:
+    """WHERE/ON/SET 절 컬럼의 한정자(별칭.컬럼)를 수집.
+
+    Returns: {컬럼명(소문자): {한정자(소문자) 또는 ""(비한정)}}
+    _extract_columns_from_sql과 같은 패턴을 보되 한정자를 보존한다 —
+    한정자가 붙은 컬럼을 다른 테이블에 귀속시키는 환각을 막는 근거가 된다 (A1).
+    """
+    sql_norm = _normalize_sql(sql)
+    owners: Dict[str, set] = {}
+
+    def _add(col: str, qualifier: str):
+        owners.setdefault(col, set()).add(qualifier)
+
+    for m in re.finditer(r'(?:WHERE|AND|OR|ON)\s+(?:(\w+)\.)?(\w+)\s*[=<>!]',
+                         sql_norm, re.IGNORECASE):
+        _add(m.group(2).lower(), (m.group(1) or "").lower())
+
+    # 비교식 우변의 한정 컬럼 참조 (예: ON A.CP_ID = P.CP_ID 의 P.CP_ID) —
+    # 조인 키가 양쪽 테이블 모두에 귀속되도록 우변 한정자도 수집한다.
+    for m in re.finditer(r'[=<>!]=?\s*(\w+)\.(\w+)\b', sql_norm):
+        _add(m.group(2).lower(), m.group(1).lower())
+
+    for m in re.finditer(r'\bSET\s+(.+?)(?:\bWHERE\b|$)', sql_norm, re.IGNORECASE):
+        for col_m in re.finditer(r'(?:(\w+)\.)?(\w+)\s*=', m.group(1)):
+            _add(col_m.group(2).lower(), (col_m.group(1) or "").lower())
+
+    return owners
 
 
 def _extract_columns_from_sql(sql: str) -> List[str]:
@@ -270,9 +333,11 @@ def _infer_type_from_sql_context(col_name: str, raw_sql: str) -> Tuple[str, str]
     return ('', '')
 
 
-def _extract_select_aliases(sql: str) -> List[Tuple[str, str]]:
+def _extract_select_aliases(sql: str) -> List[Tuple[str, str, str]]:
     """SELECT 절에서 'expr AS alias' 패턴을 추출.
-    Returns: [(db_column_or_expr, alias), ...]
+    Returns: [(qualifier, db_column, alias), ...] — qualifier는 'A.COL AS x'의
+    'a'(소문자), 한정자가 없으면 "". 별칭 컬럼을 자기 별칭의 테이블에만
+    귀속시키기 위한 근거다 (A1).
     """
     sql_norm = _normalize_sql(sql)
     # SELECT ... FROM 사이의 컬럼 목록 추출
@@ -299,11 +364,12 @@ def _extract_select_aliases(sql: str) -> List[Tuple[str, str]]:
             if '(' in expr or expr.upper().startswith('CASE'):
                 continue
             # expr에서 원본 컬럼명 추출 (TABLE.COL 또는 COL)
-            col_match = re.match(r'^(?:\w+\.)?(\w+)$', expr.strip())
+            col_match = re.match(r'^(?:(\w+)\.)?(\w+)$', expr.strip())
             if not col_match:
                 continue
-            db_col = col_match.group(1).lower()
-            aliases.append((db_col, alias))
+            qualifier = (col_match.group(1) or "").lower()
+            db_col = col_match.group(2).lower()
+            aliases.append((qualifier, db_col, alias))
 
     return aliases
 
@@ -610,6 +676,7 @@ def parse_mybatis_mapper_xml(filepath: str) -> List[EntityInfo]:
 
     # 4b. SQL 구문에서 추가 테이블 발견
     for stmt in statements:
+        stmt_alias_map = _extract_table_aliases(stmt.raw_sql)
         for tbl in stmt.tables:
             if tbl not in table_entities:
                 # resultType 힌트에서 클래스명 가져오기, 없으면 snake_to_camel
@@ -619,8 +686,8 @@ def parse_mybatis_mapper_xml(filepath: str) -> List[EntityInfo]:
                     table_name=tbl,
                     file_path=filepath,
                 )
-            # SQL에서 추출한 컬럼 정보 보강
-            _enrich_columns_from_sql(table_entities[tbl], stmt)
+            # SQL에서 추출한 컬럼 정보 보강 — 별칭 붙은 컬럼은 자기 테이블에만 (A1)
+            _enrich_columns_from_sql(table_entities[tbl], stmt, stmt_alias_map)
 
     # 4b-2. 미매칭 resultMap 컬럼을 SQL 기반 엔티티에 병합
     for rm_id, (rm_type, cols, rels) in result_maps.items():
@@ -650,10 +717,18 @@ def parse_mybatis_mapper_xml(filepath: str) -> List[EntityInfo]:
         if stmt.type != 'SELECT':
             continue
         aliases = _extract_select_aliases(stmt.raw_sql)
-        for db_col, alias in aliases:
+        select_alias_map = _extract_table_aliases(stmt.raw_sql)
+        for qualifier, db_col, alias in aliases:
+            # 한정자(A.COL AS x)가 있으면 그 별칭의 테이블에만 귀속한다 (A1).
+            # 한정자가 없거나 해석 불가하면 기존 동작(첫 번째 테이블) 유지.
+            resolved_tbl = select_alias_map.get(qualifier) if qualifier else None
+            if resolved_tbl and resolved_tbl in table_entities:
+                candidate_tables = [resolved_tbl]
+            else:
+                candidate_tables = stmt.tables
             # alias가 camelCase면 Java 필드명으로 사용
             # 해당 테이블에 컬럼 추가
-            for tbl in stmt.tables:
+            for tbl in candidate_tables:
                 if tbl in table_entities:
                     entity = table_entities[tbl]
                     existing_cols = {c.db_column for c in entity.columns}
@@ -715,6 +790,7 @@ def _parse_statement(
         parameters=_extract_parameters_from_sql(sql_norm),
         dynamic_branches=_collect_dynamic_branches(elem),
         raw_sql=sql_norm,
+        column_owners=_extract_column_qualifiers(sql_norm),
     )
 
 
@@ -792,10 +868,39 @@ def _merge_relations(entity: EntityInfo, new_rels: List[RelationMapping]):
             existing.add(key)
 
 
-def _enrich_columns_from_sql(entity: EntityInfo, stmt: MyBatisStatement):
-    """SQL 구문에서 추출한 컬럼 정보로 EntityInfo 보강 (타입 추론 + PK 감지)"""
+def _column_belongs_to_table(col_name: str, table_name: str,
+                             column_owners: Dict[str, set],
+                             alias_map: Dict[str, str]) -> bool:
+    """한정자(별칭) 정보로 컬럼이 이 테이블에 귀속되는지 판정 (A1).
+
+    - 한정자 없이 등장한 적이 있거나 한정자 정보가 없으면 → 귀속 (기존 동작 유지)
+    - 모든 등장이 한정자 붙음 + 해석된 테이블에 이 테이블이 없으면 → 미귀속
+    - 한정자가 alias_map으로 해석되지 않으면 → 보수적으로 귀속
+    """
+    owners = (column_owners or {}).get(col_name)
+    if not owners:
+        return True
+    if "" in owners:
+        return True
+    resolved = {alias_map.get(q) for q in owners if q in alias_map}
+    unresolved = any(q not in alias_map for q in owners)
+    if unresolved or not resolved:
+        return True
+    return table_name in resolved
+
+
+def _enrich_columns_from_sql(entity: EntityInfo, stmt: MyBatisStatement,
+                             alias_map: Dict[str, str] = None):
+    """SQL 구문에서 추출한 컬럼 정보로 EntityInfo 보강 (타입 추론 + PK 감지).
+
+    alias_map이 주어지면 별칭이 붙은 컬럼(A.ACCESS_KEY)은 그 별칭의 테이블에만
+    귀속시킨다 — 조인 쿼리에서 다른 테이블의 컬럼이 이 엔티티로 새는 환각 방지 (A1).
+    """
     existing = {c.db_column for c in entity.columns}
     for col_name in stmt.columns:
+        if alias_map is not None and not _column_belongs_to_table(
+                col_name, entity.table_name, stmt.column_owners, alias_map):
+            continue
         if col_name not in existing:
             # 1. 컬럼명 패턴 기반 타입 추론
             java_type, db_type = _infer_type_from_column_name(col_name)
