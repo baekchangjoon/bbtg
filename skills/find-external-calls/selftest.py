@@ -178,6 +178,140 @@ public class OrderService {
           sorted(c[1] for c in chain), ["OrderController", "OrderService"])
 
 
+# ---------------------------------------------------------------------------
+# F1: is_interface 는 이름 휴리스틱이 아니라 실제 타입 선언(class/interface)으로
+#     판정해야 한다. 기존 휴리스틱은 *Service 클래스를 인터페이스로,
+#     *Mapper 인터페이스를 클래스로 뒤집어 보고했다 (독푸딩 실측).
+# ---------------------------------------------------------------------------
+if fec.PARSER_AVAILABLE:
+    import tempfile as _tf
+
+    _f1_root = Path(_tf.mkdtemp()) / "src" / "main" / "java"
+    _f1_pkg = _f1_root / "com" / "example" / "f1"
+    _f1_pkg.mkdir(parents=True)
+    (_f1_pkg / "PayController.java").write_text("""
+package com.example.f1;
+
+@RestController
+public class PayController {
+    private final PayService payService;
+    private final PayMapper payMapper;
+    public PayController(PayService payService, PayMapper payMapper) {
+        this.payService = payService;
+        this.payMapper = payMapper;
+    }
+    @PostMapping("/pay")
+    public String pay() { payMapper.insert(); return payService.pay(); }
+}
+""", encoding="utf-8")
+    (_f1_pkg / "PayService.java").write_text("""
+package com.example.f1;
+
+@Service
+public class PayService {
+    public String pay() { return "ok"; }
+}
+""", encoding="utf-8")
+    (_f1_pkg / "PayMapper.java").write_text("""
+package com.example.f1;
+
+@Mapper
+public interface PayMapper {
+    void insert();
+}
+""", encoding="utf-8")
+
+    _f1_di = fec.analyze_di_dependencies(_f1_pkg / "PayController.java", _f1_root)
+    _f1_by_type = {d["type"]: d for d in _f1_di["dependencies"]}
+    check("F1 실제 클래스(PayService)는 is_interface=False",
+          _f1_by_type["PayService"]["is_interface"], False)
+    check("F1 실제 인터페이스(PayMapper)는 is_interface=True",
+          _f1_by_type["PayMapper"]["is_interface"], True)
+
+
+# ---------------------------------------------------------------------------
+# F2: 외부 호출의 location.line 은 메서드 선언부가 아니라 실제 호출 지점
+#     (메서드 본문 내 invocation)의 행이어야 한다. 기존 구현은 전부
+#     method.start_line(어노테이션 행)을 기록했다 (독푸딩 실측: 51/60행 → 34행).
+#     픽스처 파일의 실제 행 번호와 대조해 고정한다.
+# ---------------------------------------------------------------------------
+if fec.PARSER_AVAILABLE:
+    _f2_fixture = (_SKILL_DIR.parent.parent / "tests" / "springboot-mybatis" / "src"
+                   / "main" / "java" / "com" / "example" / "order" / "controller"
+                   / "OrderController.java")
+    _f2_src_root = _SKILL_DIR.parent.parent / "tests" / "springboot-mybatis" / "src" / "main" / "java"
+    _f2_class, _f2_calls = fec._analyze_single_file(_f2_fixture, _f2_src_root)
+    _f2_by_type = {c.type: c for c in _f2_calls}
+    # 픽스처 실제 행: paymentClient.requestPayment(...) = 51행, new SmsAdapter() = 60행
+    check("F2 di_component 호출 행 = 51 (paymentClient.requestPayment)",
+          _f2_by_type["PaymentClient"].location.get("line"), 51)
+    check("F2 new_instance 호출 행 = 60 (new SmsAdapter())",
+          _f2_by_type["SmsAdapter"].location.get("line"), 60)
+
+
+# ---------------------------------------------------------------------------
+# F3: DI 분석 산출물의 권고 라벨은 블랙박스 원칙과 일치해야 한다.
+#     bbtg 는 내부 bean 을 mock 하지 않고 외부 HTTP 는 WireMock 으로 스텁한다.
+#     기존 "must_mock: PaymentClient" 는 소비자에게 bean mocking 을 오도했다.
+#     새 계약: test_strategy = "stub_via_wiremock" | "use_real_bean"
+#     + strategy_summary.{stub_via_wiremock, use_real_bean}
+#     + stub_via_wiremock 항목에는 URL 프로퍼티 오버라이드 안내(strategy_note).
+# ---------------------------------------------------------------------------
+if fec.PARSER_AVAILABLE:
+    import tempfile as _tf3
+
+    _f3_root = Path(_tf3.mkdtemp()) / "src" / "main" / "java"
+    _f3_pkg = _f3_root / "com" / "example" / "f3"
+    _f3_pkg.mkdir(parents=True)
+    (_f3_pkg / "ShopController.java").write_text("""
+package com.example.f3;
+
+@RestController
+public class ShopController {
+    private final ShopService shopService;
+    private final BillingClient billingClient;
+    public ShopController(ShopService shopService, BillingClient billingClient) {
+        this.shopService = shopService;
+        this.billingClient = billingClient;
+    }
+    @PostMapping("/buy")
+    public String buy() { billingClient.charge(); return shopService.buy(); }
+}
+""", encoding="utf-8")
+    (_f3_pkg / "ShopService.java").write_text("""
+package com.example.f3;
+
+@Service
+public class ShopService {
+    public String buy() { return "ok"; }
+}
+""", encoding="utf-8")
+    (_f3_pkg / "BillingClient.java").write_text("""
+package com.example.f3;
+
+@Component
+public class BillingClient {
+    public void charge() {}
+}
+""", encoding="utf-8")
+
+    _f3_di = fec.analyze_di_dependencies(_f3_pkg / "ShopController.java", _f3_root)
+    _f3_by_type = {d["type"]: d for d in _f3_di["dependencies"]}
+    check("F3 외부 HTTP DI 컴포넌트는 stub_via_wiremock",
+          _f3_by_type["BillingClient"].get("test_strategy"), "stub_via_wiremock")
+    check("F3 내부 bean 은 use_real_bean",
+          _f3_by_type["ShopService"].get("test_strategy"), "use_real_bean")
+    check("F3 stub 항목에 URL 프로퍼티 오버라이드 안내 포함",
+          "WireMock" in _f3_by_type["BillingClient"].get("strategy_note", "")
+          and "프로퍼티" in _f3_by_type["BillingClient"].get("strategy_note", ""), True)
+    check("F3 mock 을 지시하는 구 must_mock 필드 제거",
+          "must_mock" in _f3_di.get("strategy_summary", _f3_di.get("mock_summary", {})), False)
+    check("F3 strategy_summary.stub_via_wiremock",
+          _f3_di.get("strategy_summary", {}).get("stub_via_wiremock"), ["BillingClient"])
+    check("F3 strategy_summary.use_real_bean 에 내부 bean 포함",
+          "ShopService" in _f3_di.get("strategy_summary", {}).get("use_real_bean", []), True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

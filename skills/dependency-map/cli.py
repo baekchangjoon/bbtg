@@ -127,6 +127,7 @@ class EndpointInfo:
     handler_method: str
     service_calls: list[ServiceCallInfo] = field(default_factory=list)
     static_calls: list[StaticCallInfo] = field(default_factory=list)
+    new_instance_calls: list[StaticCallInfo] = field(default_factory=list)
     external_calls: list[dict] = field(default_factory=list)
     crypto_calls: list[CryptoCallInfo] = field(default_factory=list)
 
@@ -284,6 +285,20 @@ def extract_service_calls(method: JavaMethod, java_class: JavaClass) -> list[Ser
     return calls
 
 
+# static/new 수집 공통: 진짜 프로젝트 의존성이 아닌 JDK/프레임워크 타입
+_COMMON_SKIP_TYPES = frozenset((
+    "String", "Integer", "Long", "Double", "Boolean",
+    "Map", "List", "Set", "Arrays", "Collections",
+    "HashMap", "ArrayList", "HashSet", "LinkedList",
+    "Date", "Calendar", "System", "Math", "Objects", "Optional",
+    "ContentType", "RestAssured", "Exception", "RuntimeException",
+    "StringBuilder", "StringBuffer", "BigDecimal", "BigInteger",
+    "Log", "Reader", "Builder", "Param", "Maker",
+    "ObjectMapper", "TypeReference",
+    "ResponseEntity",
+))
+
+
 def extract_static_calls(method: JavaMethod, java_class: JavaClass = None) -> list[StaticCallInfo]:
     """Extract static method calls from method body."""
     if not method.body:
@@ -327,20 +342,60 @@ def extract_static_calls(method: JavaMethod, java_class: JavaClass = None) -> li
             continue
 
         # Skip common JDK / framework types (not real static calls)
-        if cls_name in ("String", "Integer", "Long", "Double", "Boolean",
-                        "Map", "List", "Set", "Arrays", "Collections",
-                        "HashMap", "ArrayList", "Date", "Calendar",
-                        "System", "Math", "Objects", "Optional",
-                        "ContentType", "RestAssured", "Exception",
-                        "Log", "Reader", "Builder", "Param", "Maker",
-                        "ObjectMapper", "TypeReference",
-                        "ResponseEntity"):
+        if cls_name in _COMMON_SKIP_TYPES:
             continue
 
         calls.append(StaticCallInfo(
             class_name=cls_name,
             method_name=meth_name,
         ))
+
+    return calls
+
+
+def extract_new_instance_calls(method: JavaMethod,
+                               java_class: JavaClass = None) -> list[StaticCallInfo]:
+    """비-DI 인스턴스 생성 호출을 [New] 분류로 수집한다 (N1).
+
+    기존 [Static] 수집(extract_static_calls)은 `ClassName.method(` 수신자만 보므로
+    `new AES256Api().decrypt(...)` 같은 체인 호출과
+    `SmsAdapter s = new SmsAdapter(); s.send(...)` 같은 변수 대입형 호출이
+    의존성 트리에서 통째로 빠졌다 (독푸딩 실측: OrderController 42행 누락).
+
+    수집 형태:
+    1. 체인 호출: `new X(...).m(...)` — 생성자 인자는 중첩 괄호가 없는 단순형만 매칭
+    2. 변수 대입형: `x = new X(...);` 이후 같은 본문의 `x.m(...)` 호출
+
+    메서드 호출이 하나도 없는 단순 생성(DTO 조립 등)은 수집하지 않는다.
+    """
+    body = method.body
+    if not body:
+        return []
+
+    calls = []
+    seen = set()
+
+    def _add(cls_name: str, meth_name: str):
+        if cls_name in _COMMON_SKIP_TYPES:
+            return
+        key = f"{cls_name}.{meth_name}"
+        if key in seen:
+            return
+        seen.add(key)
+        calls.append(StaticCallInfo(class_name=cls_name, method_name=meth_name,
+                                    note="new_instance"))
+
+    # 1. 체인 호출: new X(...).m(
+    for m in re.finditer(r'new\s+([A-Z]\w+)\s*\(([^()]*)\)\s*\.\s*(\w+)\s*\(', body):
+        _add(m.group(1), m.group(3))
+
+    # 2. 변수 대입형: x = new X(...); ... x.m(
+    for m in re.finditer(r'(\w+)\s*=\s*new\s+([A-Z]\w+)\s*\(', body):
+        var_name, cls_name = m.group(1), m.group(2)
+        if cls_name in _COMMON_SKIP_TYPES:
+            continue
+        for call in re.finditer(rf'\b{re.escape(var_name)}\.(\w+)\s*\(', body):
+            _add(cls_name, call.group(1))
 
     return calls
 
@@ -1502,6 +1557,9 @@ def generate_markdown(class_name: str, package: str, fqn: str,
         for stc in ep.static_calls:
             lines.append(f"├── [Static] {stc.class_name}.{stc.method_name}")
 
+        for nic in ep.new_instance_calls:
+            lines.append(f"├── [New] {nic.class_name}.{nic.method_name}")
+
         if ep.crypto_calls:
             for cc in ep.crypto_calls:
                 op_label = cc.operation
@@ -1679,6 +1737,11 @@ def main():
                 stc.fqn = resolve_type_fqn(stc.class_name, java_class, src_root)
 
                 ep.static_calls.append(stc)
+
+            # Extract non-DI new-instance calls (N1: new X().m(), x = new X(); x.m())
+            for nic in extract_new_instance_calls(method, java_class):
+                nic.fqn = resolve_type_fqn(nic.class_name, java_class, src_root)
+                ep.new_instance_calls.append(nic)
 
             # Extract crypto patterns from controller method
             crypto_calls = extract_crypto_calls(method, java_class.name, depth="controller")

@@ -19,7 +19,7 @@ Controller 파일을 입력하면 DI 의존성 체인을 재귀적으로 따라�
   클라이언트(예: PaymentClient)도 외부 연동으로 수집 (`pattern: "di_component"`)
 - Deep Inspection: 각 외부 타입의 소스를 추적하여 HTTP 사용 여부, URL 출처(`url_source`:
   `@Value` 프로퍼티 키 또는 하드코딩 URL 리터럴), bypass 패턴 확인
-- DI Analysis: `--include-di-analysis`로 DI 기반 의존성 분류 (MOCK/REAL 추천) 포함
+- DI Analysis: `--include-di-analysis`로 DI 기반 의존성 분류 포함 — `test_strategy: "stub_via_wiremock"`(외부 HTTP 연동: WireMock 스텁 + URL 프로퍼티 오버라이드) | `"use_real_bean"`(내부 bean: 실제 구현으로 동작, mock 금지)
 
 ## Usage
 
@@ -77,6 +77,38 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/find-external-calls/cli.py --file <Java 파
   ]
 }
 ```
+
+### DI 분석 출력 (`--include-di-analysis`)
+
+메인 출력 뒤에 `--- DI Dependencies ---` 구분선과 함께 DI 의존성 분류가 출력됩니다.
+
+```json
+{
+  "class": "OrderController",
+  "dependencies": [
+    {"type": "OrderService", "is_interface": false, "depth": 0,
+     "test_strategy": "use_real_bean",
+     "strategy_note": "OrderService 은(는) 내부 컴포넌트 — 실제 bean 으로 동작시킨다 (mock 금지)."},
+    {"type": "PaymentClient", "is_interface": false, "depth": 0,
+     "test_strategy": "stub_via_wiremock",
+     "strategy_note": "PaymentClient 은(는) 외부 연동 후보 — bean 을 mock 하지 말 것. 이 타입이 호출하는 외부 HTTP 를 WireMock 으로 스텁하고, URL 프로퍼티(@Value 키)를 WireMock 서버 주소로 오버라이드한다. ..."}
+  ],
+  "strategy_summary": {
+    "stub_via_wiremock": ["PaymentClient"],
+    "use_real_bean": ["OrderService", "PartnerService", "OrderMapper"]
+  }
+}
+```
+
+- `is_interface`: 타입의 **실제 선언**(class/interface)을 소스에서 읽어 판정
+- `test_strategy` 값은 블랙박스 원칙과 1:1 대응한다:
+  - `stub_via_wiremock`: 외부 HTTP 연동 후보 DI 컴포넌트(`*Client`/`*Adapter`/`RestTemplate` 등).
+    **bean 자체를 mock 하라는 뜻이 아니다** — 해당 컴포넌트가 호출하는 외부 HTTP 를
+    WireMock 으로 스텁하고 URL 프로퍼티를 오버라이드한다. 실제 HTTP 사용 여부·프로퍼티 키는
+    메인 출력 `external_calls`의 `deep_inspection`으로 확인한다.
+  - `use_real_bean`: 내부 컴포넌트(Service/Mapper/Repository 등) — 실제 bean 으로 동작시킨다.
+- (구 스키마의 `mock_recommendation: MOCK/REAL`·`mock_summary.must_mock` 필드는
+  bean mocking 을 오도하여 제거됨 — 소비 코드 없음 확인 후 병기 없이 대체)
 
 ### 탐지 패턴 (`pattern`)
 
