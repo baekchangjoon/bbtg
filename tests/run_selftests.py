@@ -6,18 +6,67 @@ run_tests.py(픽스처 통합 검증)와 상호 보완 관계다 — 이쪽은 �
 순수 함수 단위의 회귀를 고정한다.
 
 사용법:
-    python3 tests/run_selftests.py [--skill <name>]
+    python3 tests/run_selftests.py [--skill <name>] [--with-docker]
+
+assess-mutation 의 Docker 케이스는 기본 제외한다(--no-docker 전달) — 이미지 빌드가
+자원 경합 환경에서 타임아웃을 넘겨 오탐 실패를 내고, 러너의 강제 종료가 teardown 을
+건너뛰어 컨테이너를 누수시킨 실측 사례가 있다. Docker 경로까지 검증하려면
+--with-docker 를 주거나 `python3 skills/assess-mutation/selftest.py` 를 직접 실행한다.
 """
 import argparse
+import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
+
+DOCKER_SWEEP_PREFIX = "bbtg-q2-selftest"
+
+
+def _sweep_selftest_docker():
+    """타임아웃 강제 종료로 selftest 의 teardown 이 건너뛰어졌을 때의 사후 정리.
+
+    assess-mutation selftest 전용 접두어(bbtg-q2-selftest-*)로만 스코프한다 —
+    다른 컨테이너·공유 인프라는 건드리지 않는다.
+    """
+    if not shutil.which("docker"):
+        return
+    ids = subprocess.run(
+        ["docker", "ps", "-aq", "--filter", f"name={DOCKER_SWEEP_PREFIX}"],
+        capture_output=True, text=True).stdout.split()
+    if ids:
+        subprocess.run(["docker", "rm", "-f", *ids], capture_output=True)
+        print(f"  ⚠️  타임아웃 잔여 컨테이너 {len(ids)}개 정리 (name={DOCKER_SWEEP_PREFIX}*)")
+    for kind in ("network", "volume"):
+        names = subprocess.run(
+            ["docker", kind, "ls", "-q", "--filter", f"name={DOCKER_SWEEP_PREFIX}"],
+            capture_output=True, text=True).stdout.split()
+        if names:
+            subprocess.run(["docker", kind, "rm", *names], capture_output=True)
+
+
+def _run_with_grace(cmd, timeout):
+    """SIGTERM 유예 후 kill — selftest 가 자체 teardown(시그널 핸들러)을 수행할 기회를 준다."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out, err, False
+    except subprocess.TimeoutExpired:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            out, err = proc.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+        return proc.returncode if proc.returncode is not None else -9, out or "", (err or "") + "\n[TIMEOUT]", True
 
 
 def main():
     parser = argparse.ArgumentParser(description="BBTG 스킬 셀프테스트 러너")
     parser.add_argument("--skill", default=None, help="특정 스킬만 실행 (예: check-test-code)")
     parser.add_argument("--skills-dir", default=None, help="스킬 디렉토리 경로")
+    parser.add_argument("--with-docker", action="store_true",
+                        help="assess-mutation 의 Docker 케이스 포함 (기본 제외, 한도 600초)")
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parent.parent
@@ -42,16 +91,24 @@ def main():
     failures = []
     for path in selftests:
         name = path.parent.name
-        result = subprocess.run([sys.executable, str(path)],
-                                capture_output=True, text=True, timeout=120)
-        if result.returncode == 0:
+        cmd = [sys.executable, str(path)]
+        timeout = 120
+        if name == "assess-mutation":
+            if args.with_docker:
+                timeout = 600
+            else:
+                cmd.append("--no-docker")
+        rc, out, err, timed_out = _run_with_grace(cmd, timeout)
+        if timed_out and name == "assess-mutation":
+            _sweep_selftest_docker()
+        if rc == 0:
             passed += 1
-            summary = [ln for ln in result.stdout.strip().split("\n") if "selftest:" in ln]
+            summary = [ln for ln in out.strip().split("\n") if "selftest:" in ln]
             print(f"  ✅ {name:<24} {summary[-1].split(':', 1)[1].strip() if summary else ''}")
         else:
             failed += 1
-            failures.append((name, result.stdout + result.stderr))
-            print(f"  ❌ {name}")
+            failures.append((name, out + err))
+            print(f"  ❌ {name}" + ("  (TIMEOUT)" if timed_out else ""))
 
     for name, output in failures:
         print(f"\n--- {name} ---")

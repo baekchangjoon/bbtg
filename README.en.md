@@ -336,6 +336,14 @@ python3 skills/assess-mutation/selftest.py
 python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생략
 ```
 
+The `tests/run_selftests.py` runner **excludes** assess-mutation's Docker case by default
+(measured incident: under resource contention the image build exceeded the runner limit,
+causing a false failure and a leaked container when the forced kill skipped teardown).
+Pass `--with-docker` (600s limit) to include it, or run the selftest directly as above.
+If the runner force-kills on timeout, it sweeps leftover containers scoped to the
+`bbtg-q2-selftest-*` prefix automatically.
+
+
 ### Fixture projects
 
 | Fixture | Framework | ORM | Build |

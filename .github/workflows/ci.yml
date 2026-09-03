@@ -42,6 +42,9 @@ jobs:
         run: python tests/run_tests.py --output-md fixture-results.md
       - name: Skill selftests (tests/run_selftests.py)
         run: python tests/run_selftests.py
+      - name: Mutation-gate selftest (Docker path, full)
+        if: matrix.python == '3.12'
+        run: python skills/assess-mutation/selftest.py
       - name: Job summary
         if: always()
         run: |

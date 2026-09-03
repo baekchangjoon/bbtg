@@ -575,7 +575,10 @@ echo "SUT health check failed"; cat "{log}"; exit 1
 # Docker 레시피 A 검증 (exploded classpath + docker cp + compose restart)
 # ─────────────────────────────────────────────
 
-DOCKER_PROJECT = "bbtg-q2-selftest"
+# 실행별 고유 접미어 — 동시 실행(여러 세션·CI 병렬)이 같은 compose 프로젝트를
+# 공유하면 down -v 가 서로의 컨테이너를 지우고 포트가 충돌한다. 접두어는 고정해
+# 러너/사후 sweep 이 name=bbtg-q2-selftest 프리픽스로 안전하게 스코프할 수 있게 한다.
+DOCKER_PROJECT = "bbtg-q2-selftest-{:06x}".format(os.getpid() ^ int.from_bytes(os.urandom(3), "big"))
 
 DOCKERFILE = """FROM eclipse-temurin:17-jre
 WORKDIR /app
