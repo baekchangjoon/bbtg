@@ -87,6 +87,55 @@ check("D9 src_root 없으면 None",
 check("D9 빈 이름 방어", resolve_same_package_fqn("", "com.example.app", _d9_root), None)
 
 
+
+# ---------------------------------------------------------------------------
+# source_parser 정규식 폴백: 중첩 제네릭 반환 타입·괄호 든 파라미터 어노테이션·body 추출
+# (CI compat-py39 에서 plan-tests depth=2 가 폴백에서 죽던 근본 원인 — 메서드 0개 추출)
+# ---------------------------------------------------------------------------
+import importlib
+import common_lib.source_parser as _sp_mod
+
+def _fallback_parser():
+    """tree-sitter 가 설치돼 있어도 정규식 폴백 경로를 강제한다."""
+    saved = _sp_mod.TREE_SITTER_AVAILABLE
+    _sp_mod.TREE_SITTER_AVAILABLE = False
+    try:
+        return _sp_mod.JavaParser()
+    finally:
+        _sp_mod.TREE_SITTER_AVAILABLE = saved
+
+_FB_SRC = """package com.example.controller;
+@RequestMapping("/order")
+public class OrderController {
+    private final OrderService orderService;
+    @GetMapping("/detail")
+    public ResponseEntity<Map<String, Object>> getOrderDetail(HttpServletRequest request) {
+        String orderId = request.getParameter("order_id");
+        var order = orderService.getOrderDetail(orderId);
+        if (order == null) { return ResponseEntity.notFound().build(); }
+        return ResponseEntity.ok(order);
+    }
+    @PostMapping("/search")
+    public String search(@RequestParam("q_text") String query, @RequestParam(value = "pg", required = false) String page) {
+        return searchService.search(query, page);
+    }
+}
+"""
+import tempfile as _tf
+with _tf.TemporaryDirectory() as _d:
+    _f = Path(_d) / "OrderController.java"
+    _f.write_text(_FB_SRC, encoding="utf-8")
+    _jc = _fallback_parser().parse_file(_f)
+_names = sorted(m.name for m in _jc.methods)
+check("폴백: 중첩 제네릭 반환 타입 메서드 추출", "getOrderDetail" in _names, True)
+check("폴백: 괄호 든 @RequestParam 파라미터 메서드 추출", "search" in _names, True)
+_gd = next((m for m in _jc.methods if m.name == "getOrderDetail"), None)
+check("폴백: 메서드 body 추출(서비스 호출 포함)",
+      _gd is not None and "orderService.getOrderDetail" in (_gd.body or ""), True)
+check("폴백: body 가 다음 메서드를 침범하지 않음",
+      _gd is not None and "searchService" not in (_gd.body or ""), True)
+check("폴백: 반환 타입 원문 보존", _gd.return_type if _gd else None, "ResponseEntity<Map<String, Object>>")
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

@@ -1,0 +1,396 @@
+# BBTG — Black-Box Test Generator
+
+> [한국어](README.md) · 🇬🇧 **English** (this document)
+
+<p align="center">
+  <a href="https://github.com/baekchangjoon/bbtg/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/baekchangjoon/bbtg/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-blue.svg"></a>
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white">
+  <img alt="Java" src="https://img.shields.io/badge/Target-Java%2FSpring-orange">
+  <img alt="Claude Code Plugin" src="https://img.shields.io/badge/Claude%20Code-Plugin-d97757">
+  <a href="README.en.md"><img alt="Docs" src="https://img.shields.io/badge/Docs-KO%20%7C%20EN-green"></a>
+</p>
+
+BBTG (Black-Box Test Generator) is a [Claude Code plugin](https://docs.claude.com/en/docs/claude-code/plugins) that automatically generates black-box integration tests for Java/Spring APIs based on static analysis.
+
+It verifies the actual server without internal mocking, and runs the entire process — from source code analysis through test code generation to coverage measurement — as a pipeline.
+
+## Key features
+
+- Pure HTTP request/response verification with RestAssured
+- External integration stubbing with WireMock
+- DB state verification via direct JDBC
+- 20 skills (2 orchestration, 15 analysis/execution/operations, 3 load testing) covering everything from source code analysis to execution and verification
+- JaCoCo server-side coverage measurement
+
+---
+
+## BBTG structure
+
+```
+bbtg/
+├── .claude-plugin/
+│   ├── plugin.json          # plugin manifest
+│   └── marketplace.json     # local marketplace (for installation)
+├── README.md
+├── commands/                # slash commands
+│   ├── create.md            # /bbtg:create — test generation
+│   └── run.md               # /bbtg:run — test execution + coverage
+└── skills/                  # skills auto-discovered by Claude Code
+    ├── generate-tests/          # test generation pipeline (Pre-Step → Step 6; the Step 6 execution/supplement procedure is defined in run-tests)
+    ├── run-tests/           # test execution + coverage supplement loop
+    ├── common_lib/               # common library (Java parser, ER graph, logger, etc.)
+    ├── inspect-stack/         # project technology stack detection
+    ├── dependency-map/          # Controller dependency tree analysis
+    ├── scan-test-assets/      # scans existing test assets (duplicates/support classes/tag conventions/build filters)
+    ├── plan-tests/       # generates the required test case artifact
+    ├── mutate-red-params/ # RED-parameter-based Invalid Input mutation test generation
+    ├── inspect-auth/        # authentication flow analysis
+    ├── find-external-calls/    # external integration detection
+    ├── derive-test-data/        # DB table/column analysis + fixture SQL generation
+    ├── check-test-code/       # static verification of test code
+    ├── prepare-test-env/           # test environment setup
+    ├── server-coverage/            # JaCoCo coverage measurement
+    ├── assess-coverage/         # coverage judgment + uncovered analysis + TAUTOLOGY warning
+    ├── assess-mutation/         # mutation sufficiency gate (complements coverage)
+    ├── troubleshoot-failures/         # test failure diagnosis (16 diagnostic categories)
+    ├── triage-ci-failures/    # CI test failure analysis (Jira + GitHub integration, requires skills/.env)
+    ├── k6-perf-test/          # generates K6 load test scripts for AWS DLT
+    ├── locust-perf-test/      # generates Locust load test scripts for AWS DLT
+    └── jmeter-perf-test/      # generates JMeter test plans (.jmx) for AWS DLT
+```
+
+---
+
+## Prerequisites
+
+The following programs must be installed in the environment where BBTG runs.
+
+| Program | Purpose | Install guide |
+|---------|------|------------|
+| Python 3.12+ | Runs the static analysis skills | [python.org](https://www.python.org/downloads/) |
+| Docker Desktop or Docker Engine + Compose | Builds the test server/DB/WireMock environment | [docker.com](https://www.docker.com/products/docker-desktop/) |
+| Java (JDK) | Builds and runs the tests. Install a version matching the target project's Java version | [adoptium.net](https://adoptium.net/) |
+| Gradle or Maven | Project build system | Included in the target project |
+| (Optional) `skills/.env` | For `triage-ci-failures` only. `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_TOKEN`, `GITHUB_TOKEN` | This skill performs **write** operations — commenting on Jira issues and transitioning their status — so do not create this file if you do not use it |
+
+The target project must already declare, in its `pom.xml`/`build.gradle`, the test dependencies used by the generated tests — JUnit 5 (Jupiter), RestAssured, the JDBC driver for the target DB, and WireMock (`org.wiremock:wiremock-standalone`) when external HTTP integrations are stubbed. The OpenTelemetry Java Agent JAR is downloaded to `target/otel-agent/` in the Pre-Step (internet access required). BBTG does not add dependencies to build files automatically. Without them the generated tests will not compile, so add them first.
+
+---
+
+## Installation
+
+### 1. Prepare the source
+
+This repository directory itself is the local marketplace (`source: "./"` in `.claude-plugin/marketplace.json`). Clone the repository and use that path in the next step (it is a private repository, so access permission is required):
+
+```bash
+git clone git@github.com:baekchangjoon/bbtg.git
+```
+
+### 2. Install the plugin in Claude Code
+
+In a Claude Code session, register the bbtg directory as a local marketplace and install the plugin:
+
+```
+/plugin marketplace add /path/to/bbtg
+/plugin install bbtg@bbtg
+```
+
+After updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
+
+Installing automatically registers 20 skills (the 2 orchestration skills `generate-tests` and `run-tests` + 15 analysis/execution/operations skills + 3 load testing skills) and
+the slash commands (`/bbtg:create`, `/bbtg:run`).
+There is no need to copy files into the target project — the scripts inside the skills run directly from the plugin path (`${CLAUDE_PLUGIN_ROOT}`).
+
+### 3. Python dependencies
+
+Install the packages used by the static analysis skills:
+
+```bash
+pip install -r requirements.txt
+```
+
+`requirements.txt` declares `tree-sitter` and `tree-sitter-java`. The load testing skills (k6/locust/jmeter) install the `requirements.txt` in each skill directory separately.
+
+### (Optional) Prepare reference data
+
+Create a `.bbtg/` directory at the project root and place reference data in it to improve test accuracy:
+
+```bash
+mkdir -p .bbtg/references .bbtg/artifacts
+```
+
+| Type | File pattern | Location | Purpose |
+|------|----------|------|------|
+| DDL | `*.sql` | `.bbtg/references/` | DB schema reference: table structure, FKs, triggers, etc. |
+| API spec | `*api*.yml`, `*api*.yaml` | `.bbtg/references/` | Cross-checks endpoint request/response specs |
+
+---
+
+## Quick start
+
+### Test generation: first prompt example
+
+Once the plugin and the Python dependencies are installed, make a request like the following in Claude Code (or use the `/bbtg:create` command):
+
+```
+Generate a Black-Box API Integration Test for the file
+src/main/java/com/example/controller/OrderController.java.
+```
+
+BBTG runs the pipeline (Pre-Step → Step 0–6) and, for example, produces the following artifacts for the `POST /order/create` endpoint:
+
+- Test code: `src/test/java/.../OrderCreatePostBlackBoxTest.java`
+- Setup/Teardown SQL: `src/test/resources/sql/order-create-post-setup.sql`, `order-create-post-teardown.sql`
+- WireMock stubs: `src/test/resources/wiremock/order-create-post-{external}-{scenario}.json` (when external integrations exist)
+- `src/test/resources/junit-platform.properties` (parallel enablement setting when `@Execution(CONCURRENT)` is used)
+
+File names follow the `{PathPascal}{HttpMethod}BlackBoxTest.java` and `{path-kebab}-{http-method}-setup.sql` conventions. The HTTP method is always appended so that GET/POST on the same path do not collide. If the target repository already has a test naming convention (detected in Step 0.5), that convention takes precedence.
+
+`/bbtg:create` does not stop at code generation and static verification (Step 5-B); it continues through Step 6 — starting the Docker environment, running the tests, and judging/supplementing coverage. That is, a single `/bbtg:create` starts Docker containers for the target project and actually runs the tests. `/bbtg:run` below is used on its own to re-run and supplement already-generated tests or to run the mutation gate.
+
+### Test execution: second prompt example
+
+Once the test code has been generated, it is time to actually run the tests and measure coverage. Make a request like the following in Claude Code (or use the `/bbtg:run` command):
+
+```
+Run the generated OrderCreatePostBlackBoxTest and measure its coverage.
+```
+
+For connection information (server URL, DB, WireMock, etc.), BBTG automatically references the `.bbtg/artifacts/test-env/{ProjectName}.json` artifact generated in the Pre-Step of the test generation stage.
+
+In the Pre-Step of the test generation pipeline, BBTG automatically generates the Docker environment files:
+
+```
+docker/
+├── Dockerfile                    # builds the target service (WAR/JAR → image)
+├── docker-compose.yml            # full test environment (app + DB + WireMock; LocalStack added when AWS integrations exist)
+├── docker-compose.coverage.yml   # override for coverage runs (injects the JaCoCo agent; the OTEL agent is always attached via JDK_JAVA_OPTIONS in docker-compose.yml)
+├── init-db/                      # DDL initialization scripts
+├── jacoco-agent/                 # JaCoCo agent JAR
+├── jacoco-output/                # coverage exec file output
+├── localstack-init/              # LocalStack initialization scripts (when AWS integrations exist)
+└── conf-override/                # external library configuration overrides (when needed)
+```
+
+The OpenTelemetry Java Agent is placed at `target/otel-agent/opentelemetry-javaagent.jar`, and the Dockerfile copies this path. The app service attaches the OTEL agent via `JDK_JAVA_OPTIONS` and the JaCoCo agent via `JAVA_TOOL_OPTIONS` (injected by `server-coverage` as a host environment variable), keeping them separate. If the two agents are bundled into `JAVA_TOOL_OPTIONS` alone as a default, the moment `server-coverage` overwrites that value the OTEL agent is dropped and WireMock's baggage isolation breaks (measured in the `examples/` run).
+
+When running tests, BBTG performs the following loop:
+
+1. Start the app server (with the JaCoCo agent) + DB + WireMock (+ LocalStack) via `docker compose up`
+2. Run the tests locally with Gradle/Maven (RestAssured → app server → DB/WireMock)
+3. If RED, diagnose the logs with `troubleshoot-failures`, fix the test code/SQL/stubs, and re-run from step 2 (up to 3 times; if still RED, report to the user with the attempt history). If GREEN, proceed to the next step
+4. Stop the app container → collect the JaCoCo exec file → generate the coverage report
+5. Judge whether each target class has 70%+ instruction coverage
+6. If below target, analyze the uncovered branches, add tests automatically, and re-run from step 1 (up to 3 iterations, separate from the RED loop in step 3)
+7. After coverage PASS, run the mutation sufficiency gate (`assess-mutation`): reversibly inject defects into the production code, rebuild and restart (`docker/mutation-restart.sh`), and check that the tests actually fail. PASS when the sampled mutation score is 80% or higher with zero surviving highest-risk mutants. Insufficient samples / a RED baseline are reported as UNDETERMINED and do not block progress
+8. If mutants survive, strengthen the assertions in the existing tests and re-run step 7 (up to 2 times). After the gate finishes, the source must be byte-for-byte identical to the original; if the working tree is dirty, it will not run without `--allow-dirty`
+
+
+---
+
+## Skill details
+
+### Test generation pipeline skills
+
+| Skill | Description |
+|------|------|
+| `inspect-stack` | Analyzes the project build files (pom.xml, build.gradle) and configuration files to detect the technology stack |
+| `dependency-map` | Statically analyzes the Controller → Service → Mapper → SQL → DB table dependency tree and produces a Markdown artifact |
+| `scan-test-assets` | Scans the test classes, covered endpoints, shared support classes, tag/naming conventions, and build task filters already present in the target repository, and predicts which build task actually selects each test. Prevents duplicate generation and blocks the situation where a build task finishes successfully while selecting zero tests (called a "vacuous green" in this document) ([design](docs/design/existing-test-asset-scan.md)) |
+| `plan-tests` | Automatically derives the required Happy Path/Invalid Input/Error Path test cases from the branch conditions of RED parameters (the key request parameters used in branch conditions or equality comparisons in the service logic) and DTO Bean Validation constraints (@NotNull/@Size/@Min, etc.) |
+| `mutate-red-params` | Applies mutation rules (NULL, EMPTY, SPECIAL_CHAR, etc.) to RED parameters to generate an Invalid Input test plan + Java code snippets (auth headers and response contracts are injected only from inspect-auth artifacts/measured values; TODO comments when unconfirmed) |
+| `inspect-auth` | Analyzes the interceptor/filter chain to extract the headers required to pass authentication, throw branches, and DB dependencies |
+| `find-external-calls` | Recursively walks the Controller DI chain to collect non-DI external integrations (new, static, HTTP) and event/message publication (Kafka, ApplicationEventPublisher, etc.) + decides the WireMock/consumer verification strategy |
+| `derive-test-data` | Analyzes JPA Entities/MyBatis Mappers to automatically generate DB setup/teardown SQL for tests |
+| `check-test-code` | Statically verifies the generated test code for forbidden keywords (@MockBean, etc.), internal imports, WireMock JSON validity, always-true assertions, and over-broad teardown SQL deletes |
+| `prepare-test-env` | Generates test environment configuration information (server type, DB, build system) based on project analysis |
+
+### Test execution and coverage skills
+
+| Skill | Description |
+|------|------|
+| `server-coverage` | Attaches a JaCoCo agent to the app server via Docker Compose to measure server-side coverage |
+| `assess-coverage` | Parses the JaCoCo report (XML/HTML) to judge per-class coverage (PASS/FAIL) + analyze uncovered lines. States the scope of the output (whether methods are filtered), reports INSTRUCTION/BRANCH side by side, and attaches a TAUTOLOGY warning to methods with zero branches, where 100% coverage carries no information |
+| `assess-mutation` | A sufficiency gate that reversibly injects high-risk defects (mutants) into the production code and verifies that the tests actually fail. Puts authentication/cryptography classes on the mandatory target list via `targets`, and records unexecuted mutants, uncovered operators, and the execution command in the artifact to prevent false PASSes. A complementary stage to the coverage gate ([design](docs/design/mutation-score-gate.md)) |
+| `troubleshoot-failures` | On test failure, analyzes the Maven logs, automatically matches 16 diagnostic categories (15 log regexes: AUTH, DB, WireMock, FK, sequence contention, etc. + 1 source configuration check: JUnit parallelism not enabled), and suggests a direction for the fix |
+
+### CI/operations skills
+
+| Skill | Description |
+|------|------|
+| `triage-ci-failures` | Pipeline: query untriaged Jira tickets → download GitHub artifacts → collect failure data → root cause analysis → add Jira comments |
+
+### Load testing skills
+
+These operate separately from the functional test pipeline and generate script packages to upload to AWS Distributed Load Testing (DLT). Install each skill directory's `requirements.txt` (Jinja2, etc.) separately.
+
+| Skill | Description |
+|------|------|
+| `k6-perf-test` | Generates K6 JavaScript load test scripts. Supports multi-step business flows, authentication (JWT/API Key/Basic/OAuth2), CSV test data, and teardown |
+| `locust-perf-test` | Generates Locust Python load test scripts. Supports sequential task sets, per-user authentication, CSV data, and event-listener teardown |
+| `jmeter-perf-test` | Generates JMeter test plans (.jmx). Supports multiple HTTP samplers, setUp ThreadGroup authentication, CSV Data Set Config, and teardown ThreadGroup |
+
+### Common library
+
+| Module | Description |
+|------|------|
+| `common_lib/source_parser.py` | tree-sitter-based Java source parser |
+| `common_lib/inspector.py` | Common analysis utilities |
+| `common_lib/entity_graph.py` | ER relationship graph |
+| `common_lib/log_util.py` | Shared logger for the skills |
+| `common_lib/build_meta.py` | Maven/Gradle build metadata and Java version detection (shared by inspect-stack and prepare-test-env) |
+
+---
+
+## Project folder structure
+
+BBTG creates the following directories and files at the target project root:
+
+```
+target-project/
+├── .bbtg/
+│   ├── references/                          # reference documents such as DDL and API specs (placed by the user)
+│   └── artifacts/                           # skill artifacts (auto-generated) — generating skill → path
+│       ├── test-env/{ProjectName}.json      #   prepare-test-env: test environment info
+│       ├── dev-stack/{ProjectName}.md       #   inspect-stack: technology stack
+│       ├── dependency-map/{Controller}_{method}.md  #   dependency-map: dependency tree
+│       ├── test-assets/scan.json            #   scan-test-assets: existing test assets
+│       ├── test-plan/{Class}_{Method}.md    #   plan-tests: test plan (+ cases.json: input for scan-test-assets --check-duplicate)
+│       ├── key-params/{Class}_{Method}.json #   plan-tests: RED parameters (input for mutate-red-params)
+│       ├── invalid-input-plan/{Class}_{Method}.md   #   mutate-red-params: Invalid Input mutation plan
+│       ├── inspect-auth/{endpoint-slug}.json        #   inspect-auth: authentication flow
+│       ├── find-external-calls/{Class}_{method}.json #  find-external-calls: external integrations & event publication ({Class}.json added with --include-di-analysis)
+│       ├── test-data/                       #   derive-test-data: table/column analysis
+│       ├── coverage/                        #   server-coverage · assess-coverage: coverage judgment
+│       ├── mutation/                        #   assess-mutation: mutation plan/results/baseline
+│       ├── diagnosis/                       #   troubleshoot-failures: failure diagnosis
+│       └── test-results/                    #   run-tests: preserved execution result XML (surefire/gradle)
+├── docker/
+│   ├── Dockerfile                           # builds the service
+│   ├── docker-compose.yml                   # test environment (app + DB + WireMock[+ LocalStack])
+│   ├── docker-compose.coverage.yml          # override for coverage runs (JaCoCo agent only; OTEL via JDK_JAVA_OPTIONS in docker-compose.yml)
+│   ├── init-db/                             # DDL initialization scripts
+│   ├── jacoco-agent/                        # JaCoCo agent JAR
+│   ├── jacoco-output/                       # coverage exec files
+│   ├── mutation-restart.sh                  # rebuild/restart script for the mutation gate (generated in run-tests Phase 4)
+│   ├── localstack-init/                     # LocalStack initialization (when AWS integrations exist)
+│   └── conf-override/                       # external library configuration overrides (when needed)
+├── target/otel-agent/opentelemetry-javaagent.jar   # OTEL Java Agent (downloaded in the Pre-Step)
+└── src/test/
+    ├── java/.../{PathPascal}{Method}BlackBoxTest.java  # test code (e.g. OrderCreatePostBlackBoxTest)
+    └── resources/
+        ├── junit-platform.properties        # parallel execution setting (when @Execution(CONCURRENT) is used)
+        ├── sql/{path-kebab}-{method}-setup.sql     # test data insertion (e.g. order-create-post-setup.sql)
+        ├── sql/{path-kebab}-{method}-teardown.sql  # test data cleanup
+        └── wiremock/{path-kebab}-{method}-{external}-{scenario}.json  # WireMock stub mappings
+```
+
+`{path-kebab}-{method}` is the endpoint path converted to kebab-case with the lowercase HTTP method appended (`POST /order/create` → `order-create-post`).
+
+---
+
+## Skill verification tests
+
+The `tests/` folder contains automated verification tests for the bbtg skills. Seven skills are verified against 3 fixture projects, and check-test-code is verified with a separate fixture.
+
+```bash
+# 전체 테스트 실행
+python3 tests/run_tests.py
+
+# 특정 fixture만 실행
+python3 tests/run_tests.py --fixture springboot-mybatis
+
+# 특정 스킬만 실행
+python3 tests/run_tests.py --skill inspect-stack
+```
+
+> **tree-sitter is required, not optional.** The static analysis skills, including
+> `tests/run_tests.py`, are tree-sitter based, so run them with an interpreter that has
+> `requirements` installed. On an interpreter without it, they fall back to regex, parts of
+> `run_tests.py` fail, and the mutation operators `assess-mutation` can generate drop
+> from 15 to 5, **degrading the gate to UNDETERMINED** (see `skills/assess-mutation/SKILL.md`).
+
+### Skill selftests (fixture-independent)
+
+Separately from the fixture integration verification, regressions for 12 skills (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, mutate-red-params, plan-tests, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
+Most run anywhere immediately, without external dependencies (tree-sitter, Docker, DB).
+
+inspect-stack, inspect-auth, and prepare-test-env are verified only by the fixture tests above; `triage-ci-failures` and the 3 load testing skills (k6/locust/jmeter) have no automated regression tests in this repository.
+
+```bash
+# 전체 셀프테스트 (skills/*/selftest.py를 모두 실행)
+python3 tests/run_selftests.py
+
+# 특정 스킬만
+python3 tests/run_selftests.py --skill check-test-code
+python3 skills/check-test-code/selftest.py
+
+# 커버리지 산출 범위 + TAUTOLOGY 경고 — 합성 JaCoCo XML로 검증
+python3 skills/assess-coverage/selftest.py
+
+# 뮤테이션 게이트 E2E — 별도 프로세스 HTTP SUT를 실제로 띄워 검증 (JDK 필요)
+# Docker가 있으면 컨테이너 반영 경로까지 검증하고, 없으면 자동 skip한다
+python3 skills/assess-mutation/selftest.py
+python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생략
+```
+
+### Fixture projects
+
+| Fixture | Framework | ORM | Build |
+|---------|-----------|-----|------|
+| springboot-mybatis | Spring Boot | MyBatis | Maven |
+| springboot-jpa | Spring Boot | JPA | Gradle |
+| spring-mybatis | Spring Framework | MyBatis | Maven |
+| validate-fixtures | — | — | — |
+
+### Verified skills
+
+| Skill | Verification method |
+|------|----------|
+| inspect-stack | Verifies framework, build_system, java_version, ORM, and RDBMS in the JSON output |
+| dependency-map | Verifies the presence of DI services, tables, and interceptors in the Markdown output |
+| plan-tests | Verifies the test case count and prefixes (Happy Path/Invalid Input/Error Path) in the JSON output |
+| find-external-calls | Verifies external integration types/patterns and DI external services in the JSON output |
+| inspect-auth | Verifies required headers, interceptor count, throw branches, and state checks in the JSON output |
+| prepare-test-env | Verifies server type, DB, and build system in the JSON output |
+| derive-test-data | Verifies table/column extraction in the JSON output (MyBatis/JPA modes) |
+| check-test-code | Verifies correct test → PASS, violating test → FAIL + the specific violation items |
+
+On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (23 cases) and skill selftests (13 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
+
+---
+
+## Sample artifacts
+
+The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
+
+```
+examples/
+├── README.md                  # full commands run, test/coverage/mutation results, findings during the run
+├── .bbtg/artifacts/           # 12 kinds of skill artifacts (test-env, dependency-map, …, coverage, mutation, test-results)
+├── docker/                    # Dockerfile, docker-compose.yml, docker-compose.coverage.yml, init-db/, mutation-restart.sh
+└── src/test/
+    ├── java/com/example/order/blackbox/
+    │   ├── OrderCreatePostBlackBoxTest.java     # 45 cases
+    │   └── OrderDetailGetBlackBoxTest.java      # 22 cases
+    └── resources/
+        ├── junit-platform.properties            # @Execution(CONCURRENT) parallel enablement
+        ├── sql/order-create-post-{setup,teardown}.sql, order-detail-get-{setup,teardown}.sql
+        └── wiremock/order-create-post-payment-{success,fail,5xx,empty-body,missing-status,delay}.json
+```
+
+Results (the raw assess-coverage output is included in `examples/README.md`):
+
+- Test execution: 67 cases, 0 failures (4th `server-coverage` run; the causes of the failures in runs 1–3 and their fixes are in `examples/README.md`)
+- Coverage: all target classes in the dependency tree PASS (`OrderController` INSTRUCTION 160/160, `OrderService` 78/78 · BRANCH 11/12, `AuthInterceptor` 77/77 · BRANCH 11/12, etc.). Uncovered items are classified as `OUT_OF_SCOPE` / `UNREACHABLE`.
+- Mutation gate (`OrderService.createOrder`, sample of 8): run 1 75.0% FAIL → after excluding 2 error-code literals unobservable from the black box, run 2 85.7% PASS
+
+The skill/documentation defects revealed by this run (e.g. `plan-tests` misjudging the GET handler, `derive-test-data` inferring types without consulting the DDL, the OTEL agent loss in the SKILL.md compose recipe) and the defects in the sample project itself (error codes missing from the response, orders not rolled back on payment failure, etc.) are listed in the "파이프라인 실행 중 발견한 사항" (findings during the pipeline run) section of `examples/README.md`. The example code pins those defects as measured, so read it as an execution record, not as the basis for the current rules.
+
+The JaCoCo coverage report is generated in the target project when the pipeline runs (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`). Each fixture project in the `tests/` folder (`tests/<fixture>/.bbtg/artifacts/`) also contains example analysis-skill artifacts.
+
+---
+
+<sub>License: Apache-2.0</sub>

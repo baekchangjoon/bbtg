@@ -590,6 +590,102 @@ class JavaParser:
         tree = self._parser.parse(bytes(wrapped, 'utf-8'))
         return tree, wrapped
 
+
+    # ------------------------------------------------------------------
+    # 정규식 폴백 (tree-sitter 미설치): body 수준 추출기
+    # tree-sitter 버전과 동일한 dict 계약을 유지하되 근사 추출한다 —
+    # 문자열/주석 속 괄호·중괄호는 세지 않는 단순 짝맞춤이다.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _match_paren(text, open_idx, open_ch="(", close_ch=")"):
+        """open_idx 의 여는 괄호에 대응하는 내부 텍스트와 닫는 위치를 반환."""
+        depth = 0
+        for i in range(open_idx, len(text)):
+            ch = text[i]
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+                if depth == 0:
+                    return text[open_idx + 1:i], i
+        return text[open_idx + 1:], len(text)
+
+    @classmethod
+    def _fallback_block_after(cls, text, pos):
+        """pos 이후의 실행 블록({...} 또는 단문 ;까지)을 반환."""
+        i = pos
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i < len(text) and text[i] == "{":
+            return cls._match_paren(text, i, "{", "}")[0]
+        end = text.find(";", i)
+        return text[i:end + 1] if end != -1 else text[i:]
+
+    @staticmethod
+    def _fallback_throw_infos(block_text):
+        infos = []
+        for m in re.finditer(r"throw\s+new\s+([\w.]+)\s*\(((?:[^()]|\([^()]*\))*)\)", block_text):
+            args_raw = m.group(2).strip()
+            arguments = [a.strip() for a in re.split(r",(?![^()]*\))", args_raw) if a.strip()] if args_raw else []
+            const = ""
+            for a in arguments:
+                cm = re.match(r"^[A-Z][\w]*\.([A-Z][A-Z0-9_]*)$", a)
+                if cm:
+                    const = a
+                    break
+            infos.append({
+                "exception_type": m.group(1).split(".")[-1],
+                "arguments": arguments,
+                "error_constant": const,
+            })
+        return infos
+
+    def _regex_method_invocations(self, body_source):
+        results = []
+        for m in re.finditer(r"\b([A-Za-z_$][\w$]*)\s*\.\s*([a-z_$][\w$]*)\s*\(", body_source or ""):
+            inner, end = self._match_paren(body_source, m.end() - 1)
+            results.append({
+                "object": m.group(1),
+                "method": m.group(2),
+                "args": [a.strip() for a in re.split(r",(?![^()]*\))", inner) if a.strip()],
+                "full_text": body_source[m.start():end + 1],
+            })
+        return results
+
+    def _regex_if_conditions(self, body_source):
+        results = []
+        src = body_source or ""
+        for m in re.finditer(r"\bif\s*\(", src):
+            cond_text, close = self._match_paren(src, m.end() - 1)
+            consequence = self._fallback_block_after(src, close + 1)
+            throws = self._fallback_throw_infos(consequence)
+            results.append({
+                "condition_text": cond_text.strip(),
+                "condition_type": "other",
+                "method_calls": [c["full_text"] for c in self._regex_method_invocations(cond_text)],
+                "comparisons": re.findall(r"[\w.\"'()\s]+(?:==|!=|>=|<=|>|<)[\w.\"'()\s]+", cond_text),
+                "consequence_text": consequence,
+                "has_throw": bool(throws),
+                "throw_info": throws[0] if throws else None,
+            })
+        return results
+
+    def _regex_catch_clauses(self, body_source):
+        results = []
+        src = body_source or ""
+        for m in re.finditer(r"\bcatch\s*\(\s*([\w.$|\s]+?)\s+(\w+)\s*\)", src):
+            i = src.find("{", m.end())
+            body = self._match_paren(src, i, "{", "}")[0] if i != -1 else ""
+            results.append({
+                "exception_type": m.group(1).split("|")[0].strip().split(".")[-1],
+                "variable_name": m.group(2),
+                "body_text": body,
+                "assignments": [],
+                "throw_statements": self._fallback_throw_infos(body),
+                "field_accesses": [],
+            })
+        return results
+
     def extract_if_conditions(self, body_source: str) -> list[dict]:
         """Extract structured info from if-statements in a method body.
         
@@ -602,6 +698,8 @@ class JavaParser:
             - has_throw: whether the block contains a throw statement
             - throw_info: dict from extract_throw_statements if present
         """
+        if self._parser is None:
+            return self._regex_if_conditions(body_source)
         tree, wrapped = self.parse_method_body(body_source)
         source_bytes = wrapped.encode('utf-8')
         
@@ -793,6 +891,8 @@ class JavaParser:
             - throw_statements: list from _parse_throw_node
             - field_accesses: list of {object, field} for ErrorCode.X patterns
         """
+        if self._parser is None:
+            return self._regex_catch_clauses(body_source)
         tree, wrapped = self.parse_method_body(body_source)
         catch_nodes = self._collect_nodes(tree.root_node, "catch_clause")
         
@@ -862,6 +962,8 @@ class JavaParser:
             - args: list of argument texts
             - full_text: raw invocation text
         """
+        if self._parser is None:
+            return self._regex_method_invocations(body_source)
         tree, wrapped = self.parse_method_body(body_source)
         call_nodes = self._collect_nodes(tree.root_node, "method_invocation")
         
@@ -980,15 +1082,47 @@ class JavaParser:
         # Extract public methods (simplified)
         methods = []
         # Modified pattern to try and capture annotations before method
-        # Very limited regex support for method annotations compared to tree-sitter
+        # Very limited regex support for method annotations compared to tree-sitter.
+        # 반환 타입은 1단계 중첩 제네릭(ResponseEntity<Map<String, Object>>)과 배열을,
+        # 파라미터 목록은 괄호 든 어노테이션(@RequestParam("q_text"))을 허용해야 한다 —
+        # 이전 정규식은 둘 다에서 매치가 통째로 실패해 메서드 0개가 됐다.
         method_pattern = re.compile(
-            r"((?:@\w+(?:\([^)]*\))?\s*)*)" +  # Annotations group 1
-            r"public\s+(?:static\s+)?(?:final\s+)?(\w+(?:<[^>]+>)?)\s+(\w+)\s*\([^)]*\)",
+            r"((?:@\w+(?:\((?:[^()]|\([^()]*\))*\))?\s*)*)"  # Annotations group 1 (1-level nested parens)
+            r"public\s+(?:static\s+)?(?:final\s+)?(?:synchronized\s+)?"
+            r"([\w.]+(?:<(?:[^<>]|<[^<>]*>)*>)?(?:\[\])?)\s+"  # Return type (1-level nested generics)
+            r"(\w+)\s*"
+            r"\((?:[^()]|\([^()]*\))*\)",                      # Params (1-level nested parens)
             re.MULTILINE
         )
+
+        def _brace_block_after(pos):
+            """시그니처 끝(pos)부터 메서드 body 를 중괄호 짝맞춤으로 추출한다.
+
+            throws 절은 건너뛰고, '{' 이전에 ';' 가 나오면(인터페이스/abstract) body 없음.
+            문자열/주석 속 중괄호는 세지 않는 단순 매칭 — 폴백 수준에서 허용하는 근사치다.
+            """
+            i = pos
+            while i < len(source) and source[i] not in "{;":
+                i += 1
+            if i >= len(source) or source[i] == ";":
+                return "", pos
+            depth = 0
+            start = i
+            while i < len(source):
+                ch = source[i]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return source[start + 1:i], i
+                i += 1
+            return source[start + 1:], len(source)
+
         for match in method_pattern.finditer(source):
             ann_str = match.group(1)
-            method_anns = [a.strip() for a in re.findall(r"@\w+(?:\([^)]*\))?", ann_str)]
+            method_anns = [a.strip() for a in re.findall(r"@\w+(?:\((?:[^()]|\([^()]*\))*\))?", ann_str)]
+            body, body_end = _brace_block_after(match.end())
 
             methods.append(JavaMethod(
                 name=match.group(3),
@@ -997,7 +1131,8 @@ class JavaParser:
                 modifiers=["public"],
                 is_public=True,
                 start_line=source[:match.start()].count("\n") + 1,
-                end_line=source[:match.end()].count("\n") + 1,
+                end_line=source[:body_end].count("\n") + 1,
+                body=body,
                 annotations=method_anns
             ))
 
