@@ -312,6 +312,10 @@ python3 tests/run_tests.py --skill inspect-stack
 > `assess-mutation`은 생성 가능한 뮤테이션 연산자가 15종 → 5종으로 줄어
 > **게이트가 UNDETERMINED로 퇴화**합니다 (`skills/assess-mutation/SKILL.md` 참조).
 
+예제 산출물(`examples/`)의 로컬 절대경로 위생은 `python3 tools/sanitize_examples.py --check` 로
+검사합니다 — 잔존(홈/스크래치 절대경로, classpath 덤프)이 있으면 exit 1 이므로 CI 게이트로 쓸 수
+있고, `--check` 없이 실행하면 잔존을 `${HOME}`/`${WORK_DIR}`/`<classpath elided>` 로 치환합니다(멱등).
+
 ### 스킬 셀프테스트 (fixture 독립)
 
 픽스처 통합 검증과 별개로, 스킬 12개(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, mutate-red-params, plan-tests, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.

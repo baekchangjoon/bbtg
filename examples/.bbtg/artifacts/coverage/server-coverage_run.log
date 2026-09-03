@@ -71,11 +71,11 @@
 ============================================================
   JaCoCo Server-Side Coverage
 ============================================================
-  Project:      /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api
+  Project:      ${WORK_DIR}/pipeline-run/order-api
   Build System: maven
-  Server Dir:   /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/server
-  JaCoCo Agent: /Users/changjoonbaek/.m2/repository/org/jacoco/org.jacoco.agent/0.8.12/org.jacoco.agent-0.8.12-runtime.jar
-  JaCoCo CLI:   /Users/changjoonbaek/.m2/repository/org/jacoco/org.jacoco.cli/0.8.12/org.jacoco.cli-0.8.12-nodeps.jar
+  Server Dir:   ${WORK_DIR}/pipeline-run/order-api/target/server
+  JaCoCo Agent: ${HOME}/.m2/repository/org/jacoco/org.jacoco.agent/0.8.12/org.jacoco.agent-0.8.12-runtime.jar
+  JaCoCo CLI:   ${HOME}/.m2/repository/org/jacoco/org.jacoco.cli/0.8.12/org.jacoco.cli-0.8.12-nodeps.jar
   Package:      com.example.order
   Includes:     com.example.order.*
 ============================================================
@@ -103,8 +103,8 @@
 [4/4] 커버리지 리포트 생성
   리포트 생성 중...
   ✅ 리포트 생성 완료 (16 classes)
-  HTML: /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/site/server-coverage/index.html
-  XML:  /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/target/site/server-coverage/server-coverage.xml
+  HTML: ${WORK_DIR}/pipeline-run/order-api/target/site/server-coverage/index.html
+  XML:  ${WORK_DIR}/pipeline-run/order-api/target/site/server-coverage/server-coverage.xml
 
 ======================================================================
   패키지별 커버리지 요약

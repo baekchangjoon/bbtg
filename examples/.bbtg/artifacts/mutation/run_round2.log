@@ -1,17 +1,17 @@
 ========================================================================
   Mutation Gate — OrderService.createOrder
 ========================================================================
-  대상 파일:  /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java
+  대상 파일:  ${WORK_DIR}/pipeline-run/order-api/src/main/java/com/example/order/service/OrderService.java
   뮤턴트:     7개 (후보 9개 중)
   임계값:     80%
-  계획 산출물: /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/OrderService_createOrder.plan.json
+  계획 산출물: ${WORK_DIR}/pipeline-run/order-api/.bbtg/artifacts/mutation/OrderService_createOrder.plan.json
   test-cmd:   mvn -q -o test -Dtest=OrderCreatePostBlackBoxTest -Dtest.server.url=http://localhost:8080 -Dtest.db.url=jdbc:mysql://localhost:13306/orderdb -Dtest.db.user=order_user -Dtest.db.password=order_pass -Dtest.wiremock.url=http://localhost:9090
 ========================================================================
-  백업:       /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/.backup/OrderService.java__c4dc84d8b115.bak
+  백업:       ${WORK_DIR}/pipeline-run/order-api/.bbtg/artifacts/mutation/.backup/OrderService.java__c4dc84d8b115.bak
 
 [베이스라인] 원본 소스로 스위트 실행 (1회)
   ✅ 베이스라인 GREEN (1회 연속)
-  📁 베이스라인 리포트 1건 보존: /private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code/988d4c95-f32a-434b-9853-4b5f7a018f1e/scratchpad/pipeline-run/order-api/.bbtg/artifacts/mutation/baseline/OrderService_createOrder
+  📁 베이스라인 리포트 1건 보존: ${WORK_DIR}/pipeline-run/order-api/.bbtg/artifacts/mutation/baseline/OrderService_createOrder
      (tests=45 failures=0 errors=0)
 
 [1/7] M01 REMOVE_CALL (L30)
