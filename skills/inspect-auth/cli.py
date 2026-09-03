@@ -1001,9 +1001,9 @@ def main():
         with open(args.save_artifact, 'w', encoding='utf-8') as f:
             f.write(output_json)
         print(f"Artifact saved to {args.save_artifact}", file=sys.stderr)
-
-    # Auto-save artifact to standard cache path
-    if args.endpoint:
+    # Auto-save to the standard cache path ONLY when --save-artifact is not given.
+    # (독푸딩 실측: 지정 경로 외에 기본 네이밍으로 한 번 더 저장하는 이중 저장 결함 수정)
+    elif args.endpoint:
         endpoint_slug = args.endpoint.strip("/").replace("/", "_").replace("*", "").replace("{", "").replace("}", "")
         if not endpoint_slug:
             endpoint_slug = "default"
