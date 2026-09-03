@@ -422,7 +422,11 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
   ```bash
   python3 "$CLAUDE_PLUGIN_ROOT"/skills/find-external-calls/cli.py --file <CONTROLLER_FILE> --method <HANDLER_METHOD> --include-di-analysis
   ```
-  * DI 기반: 생성자 주입, `@Autowired` 등으로 주입된 외부 의존성
+  * DI 기반: 생성자 주입, `@Autowired` 등으로 주입된 외부 의존성 —
+    `DI Dependencies` 출력의 `test_strategy` 필드가 처리 방법을 직접 알려준다:
+    `"stub_via_wiremock"`(외부 HTTP 연동: bean 을 mock 하지 말고 해당 컴포넌트가 호출하는
+    외부 HTTP 를 WireMock 으로 스텁 + URL 프로퍼티 오버라이드) |
+    `"use_real_bean"`(내부 bean: 실제 구현으로 동작). 항목별 `strategy_note` 참조.
   * non-DI: `new` 인스턴스, static 호출, 직접 HTTP 클라이언트
 
 * **Classify all dependencies** (from skill output):
@@ -457,7 +461,7 @@ Step 1~2-B의 결과를 기반으로 3개 서브그룹을 **병렬 실행**한�
   |--------------------------------|----------|
   | `new_instance` (wiremock_applicable: true) | ✅ WireMock stub — 대상 URL을 WireMock 서버로 변경 |
   | `http_client` (wiremock_applicable: true) | ✅ WireMock stub — 직접 HTTP 클라이언트의 대상 URL을 스텁 |
-  | DI 기반 외부 서비스 (`--include-di-analysis` 출력) | ✅ WireMock stub — 해당 서비스가 호출하는 외부 URL을 스텁 |
+  | DI 기반 외부 서비스 (`--include-di-analysis` 출력, `test_strategy: "stub_via_wiremock"`) | ✅ WireMock stub — bean 을 mock 하지 않고, 해당 서비스가 호출하는 외부 URL을 스텁 (URL 프로퍼티 오버라이드) |
   | `new_instance` (wiremock_applicable: false) | ⚠️ 내부 구현 추적 → HTTP 호출이 있으면 해당 URL을 WireMock으로 스텁. HTTP 기반이 아니면 아래 fallback 적용 |
   | `static_call` (wiremock_applicable: false) | ⚠️ 내부 구현 추적 → HTTP 호출이 있으면 해당 URL을 WireMock으로 스텁. HTTP 기반이 아니면 아래 fallback 적용 |
   | `event_publish` (`integration_kind: "event"`) | 📨 WireMock 대상 아님 — 브로커 발행을 유지하고 **테스트 컨슈머로 페이로드 단언**. 아래 fallback(프로파일 bypass) 적용 대상이 **아니다** |

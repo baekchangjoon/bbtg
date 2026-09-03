@@ -249,6 +249,69 @@ if fec.PARSER_AVAILABLE:
           _f2_by_type["SmsAdapter"].location.get("line"), 60)
 
 
+# ---------------------------------------------------------------------------
+# F3: DI 분석 산출물의 권고 라벨은 블랙박스 원칙과 일치해야 한다.
+#     bbtg 는 내부 bean 을 mock 하지 않고 외부 HTTP 는 WireMock 으로 스텁한다.
+#     기존 "must_mock: PaymentClient" 는 소비자에게 bean mocking 을 오도했다.
+#     새 계약: test_strategy = "stub_via_wiremock" | "use_real_bean"
+#     + strategy_summary.{stub_via_wiremock, use_real_bean}
+#     + stub_via_wiremock 항목에는 URL 프로퍼티 오버라이드 안내(strategy_note).
+# ---------------------------------------------------------------------------
+if fec.PARSER_AVAILABLE:
+    import tempfile as _tf3
+
+    _f3_root = Path(_tf3.mkdtemp()) / "src" / "main" / "java"
+    _f3_pkg = _f3_root / "com" / "example" / "f3"
+    _f3_pkg.mkdir(parents=True)
+    (_f3_pkg / "ShopController.java").write_text("""
+package com.example.f3;
+
+@RestController
+public class ShopController {
+    private final ShopService shopService;
+    private final BillingClient billingClient;
+    public ShopController(ShopService shopService, BillingClient billingClient) {
+        this.shopService = shopService;
+        this.billingClient = billingClient;
+    }
+    @PostMapping("/buy")
+    public String buy() { billingClient.charge(); return shopService.buy(); }
+}
+""", encoding="utf-8")
+    (_f3_pkg / "ShopService.java").write_text("""
+package com.example.f3;
+
+@Service
+public class ShopService {
+    public String buy() { return "ok"; }
+}
+""", encoding="utf-8")
+    (_f3_pkg / "BillingClient.java").write_text("""
+package com.example.f3;
+
+@Component
+public class BillingClient {
+    public void charge() {}
+}
+""", encoding="utf-8")
+
+    _f3_di = fec.analyze_di_dependencies(_f3_pkg / "ShopController.java", _f3_root)
+    _f3_by_type = {d["type"]: d for d in _f3_di["dependencies"]}
+    check("F3 외부 HTTP DI 컴포넌트는 stub_via_wiremock",
+          _f3_by_type["BillingClient"].get("test_strategy"), "stub_via_wiremock")
+    check("F3 내부 bean 은 use_real_bean",
+          _f3_by_type["ShopService"].get("test_strategy"), "use_real_bean")
+    check("F3 stub 항목에 URL 프로퍼티 오버라이드 안내 포함",
+          "WireMock" in _f3_by_type["BillingClient"].get("strategy_note", "")
+          and "프로퍼티" in _f3_by_type["BillingClient"].get("strategy_note", ""), True)
+    check("F3 mock 을 지시하는 구 must_mock 필드 제거",
+          "must_mock" in _f3_di.get("strategy_summary", _f3_di.get("mock_summary", {})), False)
+    check("F3 strategy_summary.stub_via_wiremock",
+          _f3_di.get("strategy_summary", {}).get("stub_via_wiremock"), ["BillingClient"])
+    check("F3 strategy_summary.use_real_bean 에 내부 bean 포함",
+          "ShopService" in _f3_di.get("strategy_summary", {}).get("use_real_bean", []), True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
