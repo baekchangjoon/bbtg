@@ -188,6 +188,49 @@ check("discover_ddl_paths: db/*.sql 발견",
       [Path(x).name for x in ddlp.discover_ddl_paths(str(_tmp))], ["schema.sql"])
 
 
+# ---------------------------------------------------------------------------
+# R3/R4: 워드 경계 없는 프리픽스 매칭으로 INDEX_NO/CHECK_YN/CONSTRAINT_CD 컬럼이
+#     소실되고, 인라인 PRIMARY KEY 컬럼이 is_nullable=True로 남는 문제
+# ---------------------------------------------------------------------------
+_DDL_R3 = """
+CREATE TABLE T2 (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  INDEX_NO bigint(20) NOT NULL,
+  CHECK_YN varchar(1) DEFAULT 'N',
+  CONSTRAINT_CD varchar(10) NOT NULL,
+  KEY idx_t2 (INDEX_NO)
+);
+"""
+_t2 = ddlp.parse_ddl(_DDL_R3).get("t2", {}).get("columns", {})
+check("R3 INDEX_NO 컬럼 소실되지 않음", _t2.get("index_no", {}).get("db_type"), "BIGINT")
+check("R3 CHECK_YN 컬럼 파싱", _t2.get("check_yn", {}).get("db_type"), "VARCHAR(1)")
+check("R3 CONSTRAINT_CD 컬럼 파싱",
+      _t2.get("constraint_cd", {}).get("db_type"), "VARCHAR(10)")
+check("R3 KEY 인덱스 정의는 여전히 컬럼 아님", "idx_t2" in _t2, False)
+check("R4 인라인 PRIMARY KEY → is_pk + NOT NULL + generated",
+      (_t2.get("id", {}).get("is_pk"), _t2.get("id", {}).get("is_nullable"),
+       _t2.get("id", {}).get("is_generated")), (True, False, True))
+
+# ---------------------------------------------------------------------------
+# R12: mapper_inspector 수동 인자 루프 — --format/--ddl-path가 마지막 인자면
+#     IndexError로 죽던 문제 (경계 방어)
+# ---------------------------------------------------------------------------
+import os
+import subprocess
+_mi = _SKILL_DIR / "mapper_inspector.py"
+_mi_xml = _tmp / "sample_mapper.xml"
+_mi_xml.write_text('<mapper namespace="X">\n<select id="s">SELECT A FROM T1</select>\n</mapper>\n',
+                   encoding="utf-8")
+_mi_env = dict(os.environ, PYTHONPATH=str(_SKILL_DIR.parent))
+for _flag in ("--format", "--ddl-path"):
+    _proc = subprocess.run([sys.executable, str(_mi), str(_mi_xml), _flag],
+                           capture_output=True, text=True, env=_mi_env)
+    check(f"R12 {_flag} 값 누락 시 IndexError 없음",
+          "IndexError" in (_proc.stderr or ""), False)
+    check(f"R12 {_flag} 값 누락에도 임포트/기본 동작 정상 (traceback 없음)",
+          "Traceback" in (_proc.stderr or ""), False)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
