@@ -308,6 +308,15 @@ def extract_static_calls(method: JavaMethod, java_class: JavaClass = None) -> li
     for m in re.finditer(pattern, method.body):
         cls_name = m.group(1)
         meth_name = m.group(2)
+
+        # 매치 직전 문자가 '.'이고 수신자가 ALL_CAPS면 enum/상수 체인
+        # (OrderStatus.CANCELLED.equals(...))이므로 static 호출로 보지 않는다.
+        # 선행 '.' 없는 ALL_CAPS(UUID.randomUUID())와 FQN 끝 CamelCase
+        # (com.example.util.StringUtil.trim())는 유지한다.
+        if (m.start() > 0 and method.body[m.start() - 1] == '.'
+                and re.fullmatch(r'[A-Z][A-Z0-9_]*', cls_name)):
+            continue
+
         key = f"{cls_name}.{meth_name}"
         if key in seen:
             continue

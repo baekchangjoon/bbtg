@@ -151,6 +151,40 @@ check("analyze(): artifact_dir (Gradle → build/libs)",
       d.analyze()["project"].get("artifact_dir"), "build/libs")
 
 
+# ---------------------------------------------------------------------------
+# R10: Gradle war 플러그인 감지 → packaging=war
+# ---------------------------------------------------------------------------
+d = _detector({
+    "build.gradle": _GRADLE_BUILD.replace("id 'java'", "id 'java'\n    id 'war'"),
+    "settings.gradle": "rootProject.name = 'order-api'\n",
+})
+check("R10 Gradle: id 'war' → packaging=war", d.detect_packaging(), "war")
+check("R10 Gradle: war → artifact_file .war",
+      d.detect_artifact_file(), "order-api-1.0.0-SNAPSHOT.war")
+d = _detector({
+    "build.gradle": "apply plugin: 'war'\nversion = '2.0'\n",
+    "settings.gradle": "rootProject.name = 'legacy-app'\n",
+})
+check("R10 Gradle: apply plugin 'war' → packaging=war", d.detect_packaging(), "war")
+d = _detector({
+    "build.gradle": _GRADLE_BUILD,
+    "settings.gradle": "rootProject.name = 'order-api'\n",
+})
+check("R10 Gradle: war 플러그인 없으면 jar 유지", d.detect_packaging(), "jar")
+
+# ---------------------------------------------------------------------------
+# R11: version에 미해석 ${...}가 남으면 artifact_file을 조립하지 않는다(None)
+# ---------------------------------------------------------------------------
+d = _detector({"pom.xml": _MAVEN_POM.replace(
+    "<version>1.0.0-SNAPSHOT</version>", "<version>${revision}</version>")})
+check("R11 미해석 \${} version → artifact_file 없음(None)",
+      d.detect_artifact_file(), None)
+_r11_project = d.analyze()["project"]
+check("R11 미해석 version이어도 final_name 등 기존 필드 유지",
+      (_r11_project.get("final_name"), _r11_project.get("artifact_dir")),
+      ("order-api", "target"))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

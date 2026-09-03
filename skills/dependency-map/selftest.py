@@ -116,6 +116,19 @@ check("S2 인스턴스 호출과 static 호출 혼재 시 static만",
 check("S2 프레임워크 팩토리(ResponseEntity.ok)는 제외",
       _static_keys("return ResponseEntity.ok(result);"), [])
 
+# ---------------------------------------------------------------------------
+# R9: `.` 뒤의 ALL_CAPS 수신자(enum 상수 체인)는 static 호출이 아니다.
+#     절충 규칙: 매치 직전 문자가 '.'이고 수신자가 ALL_CAPS면 제외, 그 외 유지.
+# ---------------------------------------------------------------------------
+check("R9 enum 상수 체인(OrderStatus.CANCELLED.equals)은 [Static] 아님",
+      _static_keys("if (OrderStatus.CANCELLED.equals(status)) {}"), [])
+check("R9 선행 '.' 없는 ALL_CAPS 수신자(UUID.randomUUID)는 유지",
+      _static_keys("String id = UUID.randomUUID().toString();"),
+      ["UUID.randomUUID"])
+check("R9 FQN 끝 CamelCase 수신자(StringUtil.trim)는 유지",
+      _static_keys("String t = com.example.util.StringUtil.trim(s);"),
+      ["StringUtil.trim"])
+
 
 def main():
     failed = [r for r in _results if not r[1]]
