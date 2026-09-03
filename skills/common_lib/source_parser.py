@@ -1091,7 +1091,7 @@ class JavaParser:
             r"public\s+(?:static\s+)?(?:final\s+)?(?:synchronized\s+)?"
             r"([\w.]+(?:<(?:[^<>]|<[^<>]*>)*>)?(?:\[\])?)\s+"  # Return type (1-level nested generics)
             r"(\w+)\s*"
-            r"\((?:[^()]|\([^()]*\))*\)",                      # Params (1-level nested parens)
+            r"\(((?:[^()]|\([^()]*\))*)\)",                    # Params group 4 (1-level nested parens)
             re.MULTILINE
         )
 
@@ -1119,21 +1119,51 @@ class JavaParser:
                 i += 1
             return source[start + 1:], len(source)
 
+        def _split_params(params_text):
+            """최상위 콤마로 파라미터를 나눈다 (제네릭 <A, B>·어노테이션 괄호 속 콤마 보호)."""
+            parts, depth, cur = [], 0, []
+            for ch in params_text:
+                if ch in "<(":
+                    depth += 1
+                elif ch in ">)":
+                    depth -= 1
+                if ch == "," and depth == 0:
+                    parts.append("".join(cur).strip())
+                    cur = []
+                else:
+                    cur.append(ch)
+            tail = "".join(cur).strip()
+            if tail:
+                parts.append(tail)
+            return [prt for prt in parts if prt]
+
         for match in method_pattern.finditer(source):
             ann_str = match.group(1)
             method_anns = [a.strip() for a in re.findall(r"@\w+(?:\((?:[^()]|\([^()]*\))*\))?", ann_str)]
             body, body_end = _brace_block_after(match.end())
+            raw_params = _split_params(match.group(4))
+            params_with_ann = []
+            for raw in raw_params:
+                no_ann = re.sub(r"@\w+(?:\((?:[^()]|\([^()]*\))*\))?\s*", "", raw).strip()
+                tokens = no_ann.replace("...", " ").split()
+                if len(tokens) >= 2:
+                    params_with_ann.append({
+                        "name": tokens[-1],
+                        "type": " ".join(t for t in tokens[:-1] if t != "final"),
+                        "annotations": re.findall(r"@\w+(?:\((?:[^()]|\([^()]*\))*\))?", raw),
+                    })
 
             methods.append(JavaMethod(
                 name=match.group(3),
                 return_type=match.group(2),
-                parameters=[],
+                parameters=raw_params,
                 modifiers=["public"],
                 is_public=True,
                 start_line=source[:match.start()].count("\n") + 1,
                 end_line=source[:body_end].count("\n") + 1,
                 body=body,
-                annotations=method_anns
+                annotations=method_anns,
+                parameters_with_annotations=params_with_ann
             ))
 
         return JavaClass(
