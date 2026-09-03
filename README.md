@@ -336,6 +336,15 @@ python3 skills/assess-mutation/selftest.py
 python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생략
 ```
 
+`tests/run_selftests.py` 러너는 assess-mutation 의 Docker 케이스를 **기본 제외**합니다
+(자원 경합 환경에서 이미지 빌드가 한도를 넘겨 오탐 실패·컨테이너 누수를 낸 실측 사례).
+포함하려면 `--with-docker`(한도 600초)를 주거나 위처럼 직접 실행하십시오. 러너가
+타임아웃으로 강제 종료한 경우에는 `bbtg-q2-selftest-*` 접두어로 스코프된 잔여 컨테이너를
+자동 정리합니다.
+
+```bash
+```
+
 ### Fixture 프로젝트
 
 | Fixture | 프레임워크 | ORM | 빌드 |
