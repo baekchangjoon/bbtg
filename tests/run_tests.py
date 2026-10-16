@@ -12,6 +12,7 @@ exit code와 stdout의 핵심 키워드로 정상 동작을 검증합니다.
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -831,6 +832,9 @@ def main():
 
         allow = fixture.get("skills")
 
+        if fixture.get("pre_cases"):
+            shutil.rmtree(project_dir / ".bbtg" / "artifacts" / "batch-map", ignore_errors=True)
+            print("  ↺ batch-map 산출물 초기화 (Fast-path 상태 제거)")
         run_cases(fixture.get("pre_cases", []))   # 산출물 선행 생성 (inspect-batch → batch-map)
 
         for skill_name, cmd_builder, checker in skill_tests:
