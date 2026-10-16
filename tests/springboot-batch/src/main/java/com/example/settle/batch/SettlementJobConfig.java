@@ -1,7 +1,5 @@
 package com.example.settle.batch;
 
-import java.util.Arrays;
-import java.util.Collections;
 import javax.sql.DataSource;
 import org.springframework.batch.core.Job;
 import org.springframework.batch.core.Step;

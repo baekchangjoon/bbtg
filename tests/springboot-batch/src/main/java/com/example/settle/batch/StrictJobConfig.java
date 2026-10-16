@@ -21,14 +21,14 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.ColumnMapRowMapper;
 import org.springframework.transaction.PlatformTransactionManager;
 
-/** 미지정 JobParameter 를 거부하는 validator (bbtg.tid 불가) — identity_param 은 asOfDate 로 고유화해야 한다. */
+/** 미지정 JobParameter 를 거부하는 validator (optional 키가 비어 있지 않아야 미지정 키 거부가 활성화된다 — bbtg.tid 불가). identity_param 은 asOfDate 로 고유화해야 한다. */
 @Configuration
 public class StrictJobConfig {
 
     @Bean
     public Job strictJob(JobRepository jobRepository, Step closeLedgerStep) {
         return new JobBuilder("strictJob", jobRepository)
-                .validator(new DefaultJobParametersValidator(new String[] {"asOfDate"}, new String[] {}))
+                .validator(new DefaultJobParametersValidator(new String[] {"asOfDate"}, new String[] {"dryRun"}))
                 .start(closeLedgerStep)
                 .build();
     }
