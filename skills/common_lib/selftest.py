@@ -158,6 +158,32 @@ try:
 except ImportError as exc:  # noqa: BLE001
     check("REQ-038: common_lib 모듈 import", str(exc), "ok")
 
+from common_lib.entry_point import EntryPoint, InputAxis, StartMethod, load_batch_map  # noqa: E402
+import json as _json  # noqa: E402
+
+_ep = EntryPoint(kind="batch_job", name="daily-settlement.v2", source_file="X.java",
+                 start_methods=[StartMethod("com.ex.P", "process", "processor")],
+                 inputs=[InputAxis("job_parameter", "partnerId", "String", "X.java:1")], extra={})
+check("REQ-001: file_stem 비식별자 치환", _ep.file_stem(), "daily-settlement.v2")
+check("REQ-001: pascal_name", _ep.pascal_name(), "DailySettlementV2")
+check("REQ-001: pascal_name 단순명", EntryPoint("runner", "PurgeRunner", "", [], [], {}).pascal_name(), "PurgeRunner")
+
+_tmp = Path(tempfile.mkdtemp()) / "settlementJob.json"
+_tmp.write_text(_json.dumps({
+    "kind": "batch_job", "name": "settlementJob", "source_file": "src/main/java/A.java",
+    "steps": [{"name": "s", "type": "chunk",
+               "reader": {"class": "org.springframework.batch.item.database.JdbcCursorItemReader", "start_method": None, "bean_method": "orderReader"},
+               "processor": {"class": "com.ex.SettlementProcessor", "start_method": "process"},
+               "writer": {"class": "org.springframework.batch.item.database.JdbcBatchItemWriter", "start_method": None, "bean_method": "settlementWriter"}}],
+    "input_axes": [{"axis": "job_parameter", "name": "partnerId", "java_type": "String", "evidence": "A.java:5"}],
+    "launch": {}, "parallel_safety": {"verdict": "partitioned"}}), encoding="utf-8")
+_loaded = load_batch_map(_tmp)
+check("REQ-001: load_batch_map kind", _loaded.kind, "batch_job")
+check("REQ-001: load_batch_map 시작 메서드 — 프레임워크 Reader/Writer 는 제외, Processor 만",
+      [(s.class_fqn, s.method_name, s.role) for s in _loaded.start_methods],
+      [("com.ex.SettlementProcessor", "process", "processor")])
+check("REQ-001: load_batch_map inputs", [(i.axis, i.name) for i in _loaded.inputs], [("job_parameter", "partnerId")])
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
