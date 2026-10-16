@@ -109,7 +109,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 ```
 
 - **대상 메서드**: `--file`/`--method` 대신 batch-map에서 고른다. processor → tasklet → writer → reader
-  순서로 첫 번째 사용자 코드 시작 메서드를 쓰고(runner 종류는 `runner.class/start_method`),
+  순서(모든 step의 processor를 먼저 본다)로 첫 번째 사용자 코드 시작 메서드를 쓰고(runner 종류는 `runner.class/start_method`),
   소스는 FQN으로 `src/main/java` 아래에서 찾는다. 없으면 오류로 종료한다.
 - **taint 소스**: `collect-key-params --entry-kind batch`가 `@Value("#{jobParameters['x']}")` 필드,
   `jobParameters.getXxx("x")`, `args[i]`, `getOptionValues("k")`/`containsOption("k")`(`--k`)를
@@ -120,8 +120,10 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 - **Skip Path (`skipPath_*`)**: batch-map의 `fault_tolerance.skip` 예외마다 "skipLimit 이내" 1건
   (`job_status=COMPLETED`, `step_counts.process_skip_count=1`), `skip_limit`가 있으면 "초과" 1건
   (`job_status=FAILED`, `step_counts.rollback_count_min=1`)을 만든다.
-- **Invalid Input**: RED인 JobParameter/프로그램 인자마다 누락 케이스(`invalidInput_{name}_missing`,
-  `job_status=FAILED`)를 만든다. 실제 종료 상태는 실측으로 확인해야 한다.
+- **Invalid Input**: RED인 JobParameter/프로그램 인자마다 누락 케이스(`invalidInput_{name}_missing`)를 만든다.
+  batch-map `launch.parameters_contract.required`에 있는 이름이면 `job_status=NOT_LAUNCHED`
+  (validator가 launch 전에 거부 — 메타 행 없음, `exit_code` 미설정), 아니면 `job_status=FAILED`와
+  `note="실측 후 확정"`이다. `containsOption`만으로 쓰이는 플래그형 인자는 부재가 정상 분기이므로 케이스를 만들지 않는다.
 - **`expected` 필드**: 모든 케이스의 `expected`는 객체다. `job_status`(`COMPLETED`/`FAILED`)는 항상 있고,
   Skip 케이스에는 `step_counts`, runner이면서 `exit_code.generator`가 `none`이 아니면 `exit_code`(`0` 또는 `non-zero`)가 붙는다.
   사람이 읽는 설명은 `expected.note`에 둔다.

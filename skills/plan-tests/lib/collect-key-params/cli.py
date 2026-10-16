@@ -85,16 +85,18 @@ def main():
     taint_map = {name: name for name in param_names}
 
     all_usages = {}
+    batch_ctx = None
     if args.entry_kind == "batch":
+        batch_ctx = {"protected": set(), "kinds": {}}
         _register_batch_taint_sources(
-            java_class, focal_method, args.method, taint_map, param_names, injected_fields, all_usages)
+            java_class, focal_method, args.method, taint_map, param_names, injected_fields, all_usages, batch_ctx)
 
     # Step 2: Trace through call chain, collecting usages of tainted variables only
     visited = set()
     _trace_tainted_usages._map_put_sources = {}  # reset Map.put tracking
     _trace_tainted_usages(
         parser, args.method, method_map, injected_fields,
-        taint_map, all_usages, visited, depth=1, max_depth=6
+        taint_map, all_usages, visited, depth=1, max_depth=6, batch_ctx=batch_ctx
     )
 
     # Step 3: Classify — separate input-accessible params from internal transformation results
@@ -109,7 +111,7 @@ def main():
     classified = _classify_params(input_usages)
     if args.entry_kind == "batch":
         for p in classified:
-            kind = _BATCH_SOURCE_KINDS.get(p.get("accessor"))
+            kind = batch_ctx["kinds"].get(p.get("accessor"))
             if kind:
                 p["batch_source"] = kind
 
@@ -228,15 +230,15 @@ _BATCH_SOURCE_PATTERNS = [
 
 
 # 배치 변수에 jobParameters 값이 대입되면 일반 getter 전파(Phase 1)가 덮어쓰지 못하게 보호한다.
-_BATCH_PROTECTED_VARS = set()
+# (상태는 호출별 batch_ctx = {"protected": set(), "kinds": {}} 로 전달한다 — 모듈 수준 누적 금지)
 # 배치 소스 이름 → 종류("job_parameter" | "program_arg"). 결과 parameters[].batch_source 로 노출된다.
-_BATCH_SOURCE_KINDS = {}
+
 _BATCH_FRAMEWORK_PARAM_TYPES = {
     "StepContribution", "ChunkContext", "ApplicationArguments", "StepExecution", "JobExecution"}
 
 
 def _register_batch_taint_sources(java_class, focal_method, method_name, taint_map,
-                                  param_names, injected_fields, all_usages):
+                                  param_names, injected_fields, all_usages, batch_ctx):
     """배치 진입점의 추가 taint 소스를 등록한다 (--entry-kind batch 에서만 호출).
 
     (a) @Value("#{jobParameters['x']}") 필드 — DI 빈이 아니므로 injected_fields 에서 제외한다.
@@ -262,7 +264,7 @@ def _register_batch_taint_sources(java_class, focal_method, method_name, taint_m
             if m and fld.get("name"):
                 taint_map[fld["name"]] = m.group(1)
                 param_names.append(m.group(1))
-                _BATCH_SOURCE_KINDS[m.group(1)] = "job_parameter"
+                batch_ctx["kinds"][m.group(1)] = "job_parameter"
                 injected_fields.discard(fld["name"])
     body = focal_method.body or ""
     for line in body.split("\n"):
@@ -271,15 +273,15 @@ def _register_batch_taint_sources(java_class, focal_method, method_name, taint_m
             if m:
                 taint_map[m.group(1)] = name_of(m)
                 param_names.append(name_of(m))
-                _BATCH_PROTECTED_VARS.add(m.group(1))
-                _BATCH_SOURCE_KINDS[name_of(m)] = (
+                batch_ctx["protected"].add(m.group(1))
+                batch_ctx["kinds"][name_of(m)] = (
                     "program_arg" if name_of(m).startswith(("--", "args[")) else "job_parameter")
     for key in re.findall(r'containsOption\s*\(\s*"([^"]+)"\s*\)', body):
         _add_usage(all_usages, "--" + key, {
             "type": BRANCH_CONDITION, "location": method_name, "depth": 1,
             "detail": 'containsOption("%s")' % key})
         param_names.append("--" + key)
-        _BATCH_SOURCE_KINDS["--" + key] = "program_arg"
+        batch_ctx["kinds"]["--" + key] = "program_arg"
 
 
 def _find_method(java_class: JavaClass, method_name: str):
@@ -316,7 +318,7 @@ def _extract_method_params(method: JavaMethod) -> list:
 
 def _trace_tainted_usages(
     parser, method_name, method_map, injected_fields,
-    taint_map, all_usages, visited, depth, max_depth
+    taint_map, all_usages, visited, depth, max_depth, batch_ctx=None
 ):
     """Trace usages of tainted variables through the call chain.
 
@@ -349,7 +351,7 @@ def _trace_tainted_usages(
             new_var = m.group(1)
             source_var = m.group(2)
             getter = m.group(3)
-            if new_var in _BATCH_PROTECTED_VARS:
+            if batch_ctx and new_var in batch_ctx["protected"]:
                 continue
             if source_var in local_taint:
                 # new_var is derived from a tainted variable
@@ -728,7 +730,7 @@ def _trace_tainted_usages(
                 if sub_taint:
                     _trace_tainted_usages(
                         parser, meth, method_map, injected_fields,
-                        sub_taint, all_usages, visited, depth + 1, max_depth
+                        sub_taint, all_usages, visited, depth + 1, max_depth, batch_ctx
                     )
 
     # Phase 5: Propagate Map variable usages back to put sources

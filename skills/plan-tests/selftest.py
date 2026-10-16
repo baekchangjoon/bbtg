@@ -850,6 +850,34 @@ _kh = run_key_params_source(_PROC, "process")   # http 기본 — 필드 소스�
 check("REQ-013: http 기본 경로에서 필드 소스 미등록", "partnerId" in {p["accessor"] for p in _kh["parameters"]}, False)   # name 은 item.getPartnerId() 와 충돌하므로 accessor 로 판별
 
 
+# REQ-012: 배치 누락 입력 expected / flag 제외 / focal 선택 순서
+_bm = {"kind": "batch_job", "launch": {"parameters_contract": {"required": ["partnerId"]}}, "steps": []}
+_bp = [
+    {"name": "partnerId", "impact": "RED", "batch_source": "job_parameter", "reasons": [{"type": "EQUALITY_CHECK", "detail": "x"}]},
+    {"name": "region", "impact": "RED", "batch_source": "job_parameter", "reasons": [{"type": "EQUALITY_CHECK", "detail": "x"}]},
+    {"name": "--dry", "impact": "RED", "batch_source": "program_arg", "reasons": [{"type": "BRANCH_CONDITION", "detail": 'containsOption("dry")'}]},
+]
+_bcases = []
+pt._add_batch_cases(_bcases, _bm, _bp)
+_bby = {tc["id"]: tc for tc in _bcases}
+check("REQ-012: required 누락 → NOT_LAUNCHED", _bby["invalidInput_partnerId_missing"]["expected"]["job_status"], "NOT_LAUNCHED")
+check("REQ-012: NOT_LAUNCHED 는 exit_code 없음", "exit_code" in _bby["invalidInput_partnerId_missing"]["expected"], False)
+check("REQ-012: 비필수 누락 → FAILED + 실측 note", (_bby["invalidInput_region_missing"]["expected"]["job_status"], _bby["invalidInput_region_missing"]["expected"]["note"]), ("FAILED", "실측 후 확정"))
+check("REQ-012: containsOption 플래그는 missing 케이스 없음", "invalidInput_dry_missing" in _bby, False)
+_bmr = {"kind": "runner", "exit_code": {"generator": "x"}, "launch": {"parameters_contract": {"required": ["partnerId"]}}, "steps": []}
+_rc = []
+pt._add_batch_cases(_rc, _bmr, _bp)
+check("REQ-012: runner NOT_LAUNCHED 에도 exit_code 미설정", "exit_code" in {tc["id"]: tc for tc in _rc}["invalidInput_partnerId_missing"]["expected"], False)
+_ftmp = Path(tempfile.mkdtemp()) / "src" / "main" / "java" / "p"
+_ftmp.mkdir(parents=True)
+(_ftmp / "Rd.java").write_text("package p; class Rd {}")
+(_ftmp / "Pr.java").write_text("package p; class Pr {}")
+_fbm = {"source_file": str(_ftmp / "Rd.java"), "steps": [
+    {"reader": {"class": "p.Rd", "start_method": "read"}},
+    {"processor": {"class": "p.Pr", "start_method": "process"}}]}
+check("REQ-012: processor(step2) 가 reader(step1) 보다 우선", pt._batch_focal(_fbm)[1], "process")
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

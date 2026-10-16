@@ -1256,8 +1256,9 @@ def _batch_focal(bm: dict):
         runner = bm.get("runner") or {}
         if runner.get("class") and runner.get("start_method"):
             cands.append((runner["class"], runner["start_method"]))
-    for step in bm.get("steps", []):
-        for role in ("processor", "tasklet", "writer", "reader"):
+    # 역할 우선: 모든 step 의 processor → tasklet → writer → reader
+    for role in ("processor", "tasklet", "writer", "reader"):
+        for step in bm.get("steps", []):
             c = step.get(role) or {}
             if c.get("start_method") and c.get("class"):
                 cands.append((c["class"], c["start_method"]))
@@ -1273,18 +1274,27 @@ def _add_batch_cases(test_cases: list, bm: dict, params: list = None) -> None:
     """Skip Path·누락 입력 케이스를 추가하고 모든 케이스에 expected.job_status(+step_counts/exit_code)를 채운다."""
     # JobParameters/프로그램 인자로 주입되는 RED 입력의 누락 → Invalid Input (배치판 null/empty 입력)
     existing_ids = {tc["id"] for tc in test_cases}
+    required = set((((bm.get("launch") or {}).get("parameters_contract")) or {}).get("required") or [])
     for p in params or []:
         if p.get("impact") != "RED" or not p.get("batch_source"):
             continue
+        reasons = p.get("reasons", [])
+        if reasons and all(str(r.get("detail", "")).startswith("containsOption") for r in reasons):
+            continue   # 플래그(boolean 토글) — 부재는 정상 분기
         tc_id = "invalidInput_%s_missing" % re.sub(r"\W+", "_", p["name"]).strip("_")
         if tc_id in existing_ids:
             continue
         label = "JobParameter" if p["batch_source"] == "job_parameter" else "프로그램 인자"
+        if p["name"] in required:
+            exp = {"job_status": "NOT_LAUNCHED",
+                   "note": "validator 가 필수 파라미터 부재를 launch 전에 거부 — 메타 행 없음 ('메타 미기록' 실패를 기대)"}
+        else:
+            exp = {"job_status": "FAILED", "note": "실측 후 확정"}
         test_cases.append({
             "id": tc_id, "prefix": "invalidInput", "param": p["name"],
             "condition": "%s `%s` 누락 또는 공란" % (label, p["name"]),
             "case_rule": "missing",
-            "expected": {"job_status": "FAILED", "note": "필수 입력 누락 시 Job 실패 (실측 확인 필요)"},
+            "expected": exp,
             "source": "collect-key-params (%s)" % p["batch_source"]})
     for step in bm.get("steps", []):
         ft = step.get("fault_tolerance") or {}
@@ -1309,6 +1319,9 @@ def _add_batch_cases(test_cases: list, bm: dict, params: list = None) -> None:
         if isinstance(exp, str) or exp is None:
             exp = {"note": exp} if exp else {}
         exp.setdefault("job_status", "FAILED" if failing else "COMPLETED")
+        if exp["job_status"] == "NOT_LAUNCHED":
+            tc["expected"] = exp
+            continue
         if bm.get("kind") == "runner" and gen != "none":
             exp.setdefault("exit_code", 0 if tc["prefix"] in ("happyPath", "skipPath") and exp["job_status"] == "COMPLETED" else "non-zero")
         tc["expected"] = exp
