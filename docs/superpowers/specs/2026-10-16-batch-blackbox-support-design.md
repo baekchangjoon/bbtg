@@ -614,7 +614,7 @@ Maven, Spring Boot 3.2.x, Spring Batch 5.1.x, Java 17, MySQL 8, `spring.batch.jd
 |---|---|
 | `settlementJob` — `DefaultJobParametersValidator(required=[partnerId], optional=[bbtg.tid])`; Reader `ORDERS WHERE partner_id = #{jobParameters['partnerId']} AND status='PAID'`(chunk 100) → Processor: 금액 ≥ 100,000 수수료 분기 + 외부 환율 API(`RateClient`, `@Value("${settlement.rate-url}")`) → Writer `SETTLEMENT` INSERT; `faultTolerant().skip(RateUnavailableException.class).skipLimit(10)` | `partitioned`, `bbtg.tid` 허용 경로, URL 프리픽스, Skip Path, 메타 단언 |
 | `fullScanJob` — Reader `ORDERS WHERE status='PENDING'`(파티션 키 없음) → Writer `UPDATE ORDERS SET status='EXPIRED'`; validator 없음 | `shared_scan`, ORDERS READ_WRITE 락, `bbtg.tid` 주입 기본 경로 |
-| `strictJob` — `DefaultJobParametersValidator(required=[asOfDate], optional=[])`로 미지정 키 거부; Reader `LEDGER WHERE as_of = #{jobParameters['asOfDate']}` | **엄격 validator 경로**: `identity_param=asOfDate(injected=false)`, 파티션 키 = 식별 키 |
+| `strictJob` — `DefaultJobParametersValidator(required=[asOfDate], optional=[dryRun])`로 미지정 키 거부(Spring Batch는 optional 키가 비어 있으면 미지정 키 검사를 건너뛴다 — 구현 중 확인, §13.5); Reader `LEDGER WHERE as_of = #{jobParameters['asOfDate']}` | **엄격 validator 경로**: `identity_param=asOfDate(injected=false)`, 파티션 키 = 식별 키 |
 | `legacyJob` — Reader가 커스텀 `LegacyOrderReader implements ItemReader<Order>`(JDBC 직접 사용, SQL이 정적으로 보이지 않음) → Writer `ORDERS` UPDATE | **`unknown` 판정 경로** + `--parallel-override shared_scan` 재지정(E2E-B12). 별도 변형 fixture를 두지 않고 같은 fixture의 4번째 Job으로 둔다 |
 | `PurgeRunner implements ApplicationRunner` — `--mode=purge|dry-run` 옵션 분기, `ExitCodeGenerator` 구현(실패 시 2) | Runner 탐지, args 축, exit code generator 탐지 |
 | `db/init-schema.sql`(ORDERS, SETTLEMENT, LEDGER) | DDL 참조. Spring Batch 스키마는 **포함하지 않음**(provisioning이 채워야 함) |
@@ -791,6 +791,7 @@ Spring Batch 6 + Boot 4 실행 fixture는 범위 밖(§2.2).
 | 정정 | 위치 | 출처 |
 |---|---|---|
 | 하네스 `pre_cases` 도입, 총 케이스 40건(23+17), tid는 `BatchLauncher.nextTid()` JVM 전역 발급, E2E-B3 `max_concurrency ≥ 3` | §9.2, §7 | plan 리뷰(2026-10-17) GPT I4·I5 / Claude I1·I4·I13 |
+| `rejects_unknown`은 `DefaultJobParametersValidator`의 실제 규칙(optional 비어 있지 않을 때만 미지정 키 거부)을 따른다; fixture `strictJob`은 `optional=[dryRun]` | §5.3, §9.1 | 구현 Task 2 리뷰(2026-10-17) |
 | `schema_init` 소유자를 `prepare-test-env`로 단일화, `inspect-batch` JSON에서 제거 | §4.1 | 요구사항 리뷰 C-I10 / G-I9 |
 | `summary.json`에 `max_concurrency` 정의(구간 스윕) | §4.2 | C-I11 |
 | `--launch`·`--no-coverage` 명시, 로컬 런처·단일 exec·메타 정리 옵션을 **이번 릴리스 코드에서 제외** | §4.2, §4.3, §5.3, §5.4 | C-I5(f), G-I6 |

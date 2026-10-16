@@ -60,9 +60,10 @@
 
 ### REQ-003 — JobParameters 참조와 검증 계약 탐지
 - 유형: Functional / 우선순위: Must
-- 설명: `@Value("#{jobParameters['x']}")`·`jobParameters.getXxx("x")`·`chunkContext…getJobParameters().get("x")`를 `input_axes(job_parameter)`로, `JobParametersValidator`/`DefaultJobParametersValidator(required, optional)`를 `launch.parameters_contract{validator, required, optional, rejects_unknown}`로 기록한다.
+- 설명: `@Value("#{jobParameters['x']}")`·`jobParameters.getXxx("x")`·`chunkContext…getJobParameters().get("x")`를 `input_axes(job_parameter)`로, `JobParametersValidator`/`DefaultJobParametersValidator(required, optional)`를 `launch.parameters_contract{validator, required, optional, rejects_unknown}`로 기록한다. `rejects_unknown`은 Spring Batch의 실제 동작을 따른다: `DefaultJobParametersValidator`는 **optional 키가 비어 있지 않을 때만** 미지정 키를 거부한다(`optional=[]`면 false + 경고), 커스텀 validator는 true로 간주한다.
 - 수용기준:
   - Given `settlementJob`(required=[partnerId], optional=[bbtg.tid]), Then `parameters_contract == {validator: DefaultJobParametersValidator, required:[partnerId], optional:[bbtg.tid], rejects_unknown:true}`, `input_axes`에 `partnerId`.
+  - Given `strictJob`(required=[asOfDate], optional=[dryRun]), Then `rejects_unknown == true`. Given 같은 선언에 optional=[](selftest), Then `rejects_unknown == false` + `warnings`에 "비활성" 문구.
   - Given `fullScanJob`(validator 없음), Then `rejects_unknown == false`.
   - Given 세 참조 형태 각각의 스니펫(selftest), Then 각각 `input_axes(job_parameter)`로 잡힌다.
 - 검증 레벨: CLI-fixture + selftest

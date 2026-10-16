@@ -846,14 +846,15 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.ColumnMapRowMapper;
 import org.springframework.transaction.PlatformTransactionManager;
 
-/** 미지정 JobParameter 를 거부하는 validator (bbtg.tid 불가) — identity_param 은 asOfDate 로 고유화해야 한다. */
+/** 미지정 JobParameter 를 거부하는 validator (optional 키가 비어 있지 않아야 미지정 키 거부가 활성화된다 — bbtg.tid 불가).
+ *  identity_param 은 asOfDate 로 고유화해야 한다. dryRun 은 코드가 읽지 않는 허용 키다. */
 @Configuration
 public class StrictJobConfig {
 
     @Bean
     public Job strictJob(JobRepository jobRepository, Step closeLedgerStep) {
         return new JobBuilder("strictJob", jobRepository)
-                .validator(new DefaultJobParametersValidator(new String[] {"asOfDate"}, new String[] {}))
+                .validator(new DefaultJobParametersValidator(new String[] {"asOfDate"}, new String[] {"dryRun"}))
                 .start(closeLedgerStep)
                 .build();
     }
@@ -1810,11 +1811,15 @@ check("REQ-005: tables access", {t["name"]: t["access"] for t in job["parallel_s
 check("REQ-007: external pending", job["external_isolation"]["mode"], "pending")
 
 VALIDATOR_LINE = '.validator(new DefaultJobParametersValidator(new String[]{"partnerId"}, new String[]{"bbtg.tid"}))'
-# 규칙3: 엄격 validator + 자유 키 → injected=false
-job_s = _job(JOB_BASIC.replace('new String[]{"bbtg.tid"}', 'new String[]{}'))
+# 규칙3: 엄격 validator(optional 비어 있지 않음, bbtg.tid 미허용) + 자유 키 → injected=false
+job_s = _job(JOB_BASIC.replace('new String[]{"bbtg.tid"}', 'new String[]{"dryRun"}'))
 check("REQ-004: identity — 엄격 validator + 자유 키", job_s["launch"]["identity_param"], {"name": "partnerId", "injected": False, "java_type": "String"})
-# 규칙4: 엄격 validator + 자유 키 없음 (Boolean 만)
-job_n = _job(JOB_BASIC.replace('new String[]{"partnerId"}, new String[]{"bbtg.tid"}', 'new String[]{"force"}, new String[]{}')
+# optional 이 비어 있으면 Spring Batch 는 미지정 키를 거부하지 않는다 → rejects_unknown=false, bbtg.tid 주입
+job_e = _job(JOB_BASIC.replace('new String[]{"bbtg.tid"}', 'new String[]{}'))
+check("REQ-003: optional 비어 있음 → rejects_unknown=false + 경고", (job_e["launch"]["parameters_contract"]["rejects_unknown"], any("비활성" in w for w in job_e["warnings"])), (False, True))
+check("REQ-004: optional 비어 있음 → bbtg.tid 주입", job_e["launch"]["identity_param"]["name"], "bbtg.tid")
+# 규칙4: 엄격 validator + 자유 키 없음 (Boolean 만; dryRun 은 코드가 읽지 않는 허용 키)
+job_n = _job(JOB_BASIC.replace('new String[]{"partnerId"}, new String[]{"bbtg.tid"}', 'new String[]{"force"}, new String[]{"dryRun"}')
              .replace("@Value(\"#{jobParameters['partnerId']}\") String partnerId", "@Value(\"#{jobParameters['force']}\") Boolean force")
              .replace("ps.setString(1, partnerId)", "ps.setBoolean(1, force)"))
 check("REQ-004: identity 불가 → null + shared_scan", (job_n["launch"]["identity_param"], job_n["parallel_safety"]["verdict"]), (None, "shared_scan"))
@@ -2271,8 +2276,13 @@ def analyze_job(job_name: str, src_root: Path, parser: JavaParser, build_content
     contract = {"validator": None, "required": [], "optional": [], "rejects_unknown": False}
     v = _VALIDATOR.search(body)
     if v:
-        contract = {"validator": "DefaultJobParametersValidator", "required": re.findall(r'"([^"]+)"', v.group(1)),
-                    "optional": re.findall(r'"([^"]+)"', v.group(2)), "rejects_unknown": True}
+        req_keys = re.findall(r'"([^"]+)"', v.group(1))
+        opt_keys = re.findall(r'"([^"]+)"', v.group(2))
+        # Spring Batch DefaultJobParametersValidator.validate(): 미지정 키 거부는 optionalKeys 가 비어 있지 않을 때만 활성화된다
+        contract = {"validator": "DefaultJobParametersValidator", "required": req_keys, "optional": opt_keys,
+                    "rejects_unknown": bool(opt_keys)}
+        if not opt_keys:
+            warnings.append("DefaultJobParametersValidator 의 optional 키가 비어 있어 미지정 키 거부가 비활성 — bbtg.tid 주입 가능")
     elif ".validator(" in body:
         contract = {"validator": "custom", "required": [], "optional": [], "rejects_unknown": True}
         warnings.append("커스텀 JobParametersValidator — 허용 키를 정적으로 알 수 없어 미지정 키 거부로 간주")
