@@ -162,7 +162,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --job settlem
 - 프로퍼티 참조: `@Value("${…}")`, `@ConfigurationProperties` 필드 중 Step 코드가 읽는 키.
 - Skip/Retry 정책: `faultTolerant().skip(X.class).skipLimit(n)`, `retry(...)`, `noRollback(...)` → **Skip Path** 케이스 근거.
 - Runner: `run()` 본문의 `args[i]`, `ApplicationArguments.getOptionValues("k")`/`containsOption("k")`/`getNonOptionArgs()` 파싱, `ExitCodeGenerator`/`SpringApplication.exit`/`System.exit` 사용 여부.
-- 버전·설정: 빌드 파일에서 `spring-batch-core` 버전(5.x/6.x. 4.x `JobBuilderFactory`는 "미지원" 경고), `spring.batch.job.name`/`spring.batch.job.enabled`/`spring.batch.jdbc.initialize-schema` 설정값.
+- 버전·설정: 빌드 파일에서 `spring-batch-core` 버전(5.x/6.x. 4.x `JobBuilderFactory`는 "미지원" 경고), `spring.batch.job.name`/`spring.batch.job.enabled` 설정값. **메타 스키마 초기화 정책(`schema_init`)은 `prepare-test-env`가 단일 소유**한다(§4.7) — `inspect-batch`는 계산하지 않는다.
 - **parallel_safety 판정**(§5.1)과 **identity_param 선택**(§5.3).
 - `external_isolation`: `--external-calls <json>`이 주어졌을 때만 `find-external-calls` 산출물의 `url_properties`·요청 인자 taint를 읽어 `url_prefix` / `body_match` / `lock` / `none`(외부 호출 없음)을 기록한다. 미지정 시 `"pending"`. **산출 주체는 `inspect-batch` 하나**이고 입력 데이터만 `find-external-calls`에서 온다.
 
@@ -179,8 +179,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --job settlem
   "launch": {
     "property": "spring.batch.job.name",
     "parameters_contract": {"validator": "DefaultJobParametersValidator", "required": ["partnerId"], "optional": ["bbtg.tid"], "rejects_unknown": true},
-    "identity_param": {"name": "bbtg.tid", "injected": true, "java_type": "String"},
-    "schema_init": {"configured": null, "effective": "embedded", "db_type": "mysql", "provision_required": true}
+    "identity_param": {"name": "bbtg.tid", "injected": true, "java_type": "String"}
   },
   "steps": [
     {"name": "settleStep", "type": "chunk", "chunk_size": 100,
@@ -245,7 +244,11 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py --project-dir . --dock
 6. `jacoco merge docker/jacoco-output/batch-*.exec --destfile <server_dir>/server-coverage.exec` 후 `generate_report` 재사용. 머지 대상 0개면 "배치가 한 번도 실행되지 않음"으로 실패.
 7. **잔존 검사(누수 게이트)**: `docker ps -a --filter label=bbtg.run=<RUN_ID>` 결과가 비어야 한다. 잔존이 있으면 `docker rm -f`로 정리한 뒤 **실패**로 보고한다(테스트 자원 정리 지침). `run-batch-job` 자체도 SIGINT/SIGTERM `trap`에서 같은 필터로 정리한다.
 
-**산출물**: `.bbtg/artifacts/batch-runs/{RUN_ID}/{tid}.json`(args, exit code, 실행 시간, stdout 마지막 200줄, exec 파일 크기, 컨테이너 이름), `.bbtg/artifacts/batch-runs/{RUN_ID}/summary.json`(실행 수, 총/평균 실행 시간 — §11 비용 측정용), `.bbtg/artifacts/coverage/`(기존 포맷).
+**산출물**: `.bbtg/artifacts/batch-runs/{RUN_ID}/{tid}.json`(`args`, `exit_code`, `started_at`, `ended_at`, `stdout_tail`(200줄), `exec_bytes`, `container`), `.bbtg/artifacts/batch-runs/{RUN_ID}/summary.json`(`runs`, `total_seconds`, `avg_seconds`, **`max_concurrency`** — 모든 실행의 `[started_at, ended_at)` 구간을 시간순으로 스윕해 동시에 열린 구간의 최댓값; §11 비용 측정과 E2E-B3·B4의 병렬도·비겹침 검증에 쓰인다), `.bbtg/artifacts/coverage/`(기존 포맷).
+
+**단일 실행 모드와 `--no-coverage`**: `--launch -- <args>`는 배치 1회를 실행하고 exit code·stdout 꼬리를 출력한다(진단·수동 재현). `--no-coverage`는 커버리지 모드에서 JaCoCo 주입·머지·리포트를 생략한다 — `assess-mutation`의 `--test-cmd`가 쓴다(§4.10).
+
+**이번 릴리스에서 제외하는 옵션(후속)**: 로컬 런처 모드(`--launcher local`, `java -jar` 직접 실행), 단일 exec 모드(`--single-exec`, `append=true`), 메타 이력 정리(`--purge-meta-older-than`). 미검증 CLI를 노출하지 않기 위해 코드·도움말·문서 모두에서 제외하고, `BatchLauncher`는 Docker 전략만 구현한다(요구사항명세 REQ-041~043).
 
 **selftest**: Docker 없이 로컬 `java -cp` 더미 main으로 (a) 실행별 exec 생성·머지, (b) exit code 수집, (c) 타임아웃 → 강제 종료 → 컨테이너 이름 기반 정리 호출(가짜 `docker` 셸 스텁으로 호출 인자 검증), (d) 잔존 검사 로직(가짜 `docker ps` 출력 주입), (e) 병렬도 → JUnit 설정 파라미터 변환, (f) 공백 포함 compose 경로의 argv JSON 처리. JDK 없으면 (a)(b)만 skip.
 
@@ -324,7 +327,7 @@ final class BatchLauncher {
 
 `destroyForcibly()`는 호스트의 `docker compose` 클라이언트만 SIGKILL하고 데몬 쪽 컨테이너는 계속 돌기 때문에, 타임아웃 경로는 **반드시 컨테이너 이름으로 `docker rm -f`**를 수행한다(§8). 이 동작은 `run-batch-job/selftest.py` (c)와 E2E-B9가 고정한다.
 
-**실행 모드 기본값은 Docker**(`test.batch.launcher=docker`)다. `local` 모드(`java -jar`)는 자기 인프라를 직접 관리하는 사용자가 `run-batch-job --launcher local --launch-argv '["java","-jar","target/app.jar"]'`로 명시적으로 선택할 때만 쓰며, 명령 접두어로 자동 판별하지 않는다. §6 데이터 흐름은 Docker 모드 기준이다.
+**실행 모드는 Docker만 지원한다**(이번 릴리스). 위 코드의 `local` 분기는 후속 릴리스용 설계 메모이며 이번 구현에는 포함하지 않는다(§4.2 "제외하는 옵션"). `BatchLauncher`·`BatchMeta` 템플릿 소스는 `skills/generate-batch-tests/templates/BatchLauncher.java`·`BatchMeta.java`에 두고 SKILL.md가 이를 참조한다 — `run-batch-job/selftest.py`가 같은 파일을 `javac`로 컴파일해 명령 조립·드레인·타임아웃 정리를 검증한다(JDK 없으면 SKIP 표시).
 
 ### 4.4 확장 — `dependency-map --entry-kind http|batch|runner --batch-map <json>`
 
@@ -357,6 +360,7 @@ final class BatchLauncher {
 | BB4 | `--batch-map` 지정 시: §5.1 대칭 락 규칙에 맞는 `@ResourceLock("table:…", mode=…)`가 클래스에 없음 | 위반 |
 | BB5 | `--batch-map`의 `external_isolation.mode == url_prefix`인데 WireMock 스텁 JSON `urlPathPattern`에 `/t/${TID}` 프리픽스 없음 | 위반 |
 | BB6 | 로그 문구(`stdout().contains("…Exception…")`)를 단언 | 경고 |
+| BB7 | `--batch-map`의 `exit_code.generator == none`인 Runner에 비0 exit code를 기대하는 단언 | 경고 |
 | — | RestAssured 필수·`_SETUP_HTTP_MARKERS` 기반 B8 HTTP 분기는 `batch`에서 비활성 | 대체 |
 
 기존 금지 키워드(`@MockBean`, `mockStatic`, `stubFor(` 등)·내부 import 금지·SQLSPLIT·항상 참 단언 검사는 두 프로파일 공통이다.
@@ -418,7 +422,18 @@ final class BatchLauncher {
 
 `inspect-stack`, `find-external-calls`, `assess-coverage`, `assess-mutation`, `troubleshoot-failures`.
 
-`assess-mutation`의 `--restart-cmd`는 코드상 **불투명한 셸 명령으로 실행되어 exit code만 검사**한다(도움말의 "health 대기"는 HTTP 사용 시의 관례일 뿐 내부 가정이 없다). 따라서 배치에서는 `--restart-cmd "docker compose -f docker/docker-compose.yml build batch"`, `--test-cmd`는 `run-batch-job … --no-coverage`(exec 수집 생략)로 지정하면 된다. **비용**: 뮤턴트당 이미지 재빌드 1회 + 테스트 스위트 1회(배치 N회 실행). 재빌드·실행 시간은 fixture에서 측정해(`batch-runs/summary.json`) 표본 수·`--timeout` 기준을 plan 단계에서 확정하고, E2E-B6에 소요 시간 상한을 둔다.
+`assess-mutation`의 `--restart-cmd`는 코드상 **불투명한 셸 명령으로 실행되어 exit code만 검사**한다(도움말의 "health 대기"는 HTTP 사용 시의 관례일 뿐 내부 가정이 없다). `--build-cmd`·`--restart-cmd`·`--test-cmd`는 모두 필수 인자이고, 기본값으로 dirty 작업 트리를 거부한다. 배치의 완전한 명령 계약:
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-mutation/cli.py run \
+  --file src/main/java/com/example/settle/batch/SettlementProcessor.java --method process --max-mutants 8 \
+  --build-cmd "mvn -q -DskipTests package" \
+  --restart-cmd "docker compose -f docker/docker-compose.yml -p <name> build batch" \
+  --test-cmd "python3 $CLAUDE_PLUGIN_ROOT/skills/run-batch-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name <name> --test-classes SettlementJobBatchBlackBoxTest --no-coverage --base-package com.example.settle --db-url … --db-user … --db-password … --wiremock-url …" \
+  --work-dir .
+```
+
+dirty 트리 문제는 **생성 산출물을 커밋한 clean 작업 트리에서 실행**하는 것으로 해결한다(E2E는 fixture + `examples/batch/`를 스크래치 git 저장소에 복사·커밋한 뒤 실행 — §9.3). `--allow-dirty`는 쓰지 않는다. **비용**: 뮤턴트당 `mvn package` + 이미지 재빌드 + 스위트 1회(배치 N회 실행). 소요 시간 상한은 요구사항명세 REQ-053이 잠정 40분으로 정하고 첫 측정 후 1회 개정을 허용한다.
 
 `troubleshoot-failures`에 진단 카테고리 2종(`BATCH_INSTANCE_DUP`: `JobInstanceAlreadyCompleteException`, `BATCH_DEADLOCK`: `Deadlock found when trying to get lock` / `could not serialize access`)을 추가하는 것은 **후속**으로 분리하고, 이번 범위에서는 `generate-batch-tests/SKILL.md`에 위 문자열을 수동 진단 힌트로 둔다.
 
@@ -473,12 +488,12 @@ final class BatchLauncher {
 - 자기 실행 식별은 `BatchMeta.findExecutionByParam(jobName, identityParam, value)`가 담당한다(§4.3 규칙 2). 5.x는 `BATCH_JOB_EXECUTION_PARAMS(PARAMETER_NAME, PARAMETER_TYPE, PARAMETER_VALUE)`, 6.x는 변경된 컬럼 구성을 `DatabaseMetaData.getColumns`로 확인 후 분기한다(6.x 분기는 합성 스키마 selftest로만 검증, §2.2). **시각 조건은 식별에 쓰지 않는다**(테스트 JVM과 DB 서버의 시계·정밀도 불일치 위험). **단언**은 PARAMS가 아닌 `BATCH_JOB_EXECUTION`/`BATCH_STEP_EXECUTION`만 대상으로 한다.
 - 왜 식별 파라미터가 충돌을 막는가: Spring Batch는 `JOB_NAME` + **identifying JobParameters의 해시**(`BATCH_JOB_INSTANCE.JOB_KEY`)로 JobInstance를 식별한다. 실행마다 다른 identifying 값(`bbtg.tid` 또는 고유화한 허용 키)을 주면 JOB_KEY가 달라져 서로 다른 인스턴스가 되므로 `JobInstanceAlreadyCompleteException`과 "같은 인스턴스 동시 생성" 경쟁이 모두 사라진다. 격리수준 설정은 그 경쟁이 아니라 **메타테이블 INSERT 자체의 락 경합**(시퀀스·갭락)만 다룬다.
 - 동시 launch 교착 완화: compose 레시피에 `SPRING_BATCH_JDBC_ISOLATION_LEVEL_FOR_CREATE=READ_COMMITTED`를 명시한다(Spring Batch 문서가 SERIALIZABLE 기본과 READ_COMMITTED 대안을 모두 인정). `BATCH_JOB_SEQ`/`BATCH_JOB_EXECUTION_SEQ` 시퀀스 테이블 경합은 `@ResourceLock("table:…")`으로 직렬화되지 않으므로 §11 리스크로 둔다. 교착이 재현되면 **사람이** 그 Job을 `--parallel-override shared_scan`으로 내리고 사유를 기록한다(자동 강등은 하지 않는다 — flaky를 판정 규칙으로 굳히는 역효과).
-- 메타테이블은 teardown에서 **삭제하지 않는다**(실행 이력 자체가 관측 대상이고, 식별 파라미터로 격리된다). `run-batch-job --purge-meta-older-than <days>`로 오래된 이력만 정리할 수 있게 한다.
+- 메타테이블은 teardown에서 **삭제하지 않는다**(실행 이력 자체가 관측 대상이고, 식별 파라미터로 격리된다). 오래된 이력 정리 옵션은 후속 릴리스(§4.2 "제외하는 옵션").
 
 ### 5.4 JaCoCo exec
 
 - 실행별 `destfile=/jacoco-output/batch-<tid>.exec,append=false`. 종료 후 `jacoco merge`.
-- JaCoCo `FileOutput`은 `FileChannel.lock()`으로 JVM 간 append를 직렬화하지만, macOS Docker bind mount의 파일락 신뢰성이 낮으므로 실행별 파일을 기본으로 둔다. `--single-exec` 옵션으로 `append=true` 단일 파일 모드를 선택할 수 있다(Linux CI 등).
+- JaCoCo `FileOutput`은 `FileChannel.lock()`으로 JVM 간 append를 직렬화하지만, macOS Docker bind mount의 파일락 신뢰성이 낮으므로 실행별 파일만 지원한다. 단일 파일(`append=true`) 모드는 후속 릴리스(§4.2 "제외하는 옵션").
 
 ### 5.5 컨테이너 자원
 
@@ -601,6 +616,7 @@ Maven, Spring Boot 3.2.x, Spring Batch 5.1.x, Java 17, MySQL 8, `spring.batch.jd
 | `settlementJob` — `DefaultJobParametersValidator(required=[partnerId], optional=[bbtg.tid])`; Reader `ORDERS WHERE partner_id = #{jobParameters['partnerId']} AND status='PAID'`(chunk 100) → Processor: 금액 ≥ 100,000 수수료 분기 + 외부 환율 API(`RateClient`, `@Value("${settlement.rate-url}")`) → Writer `SETTLEMENT` INSERT; `faultTolerant().skip(RateUnavailableException.class).skipLimit(10)` | `partitioned`, `bbtg.tid` 허용 경로, URL 프리픽스, Skip Path, 메타 단언 |
 | `fullScanJob` — Reader `ORDERS WHERE status='PENDING'`(파티션 키 없음) → Writer `UPDATE ORDERS SET status='EXPIRED'`; validator 없음 | `shared_scan`, ORDERS READ_WRITE 락, `bbtg.tid` 주입 기본 경로 |
 | `strictJob` — `DefaultJobParametersValidator(required=[asOfDate], optional=[])`로 미지정 키 거부; Reader `LEDGER WHERE as_of = #{jobParameters['asOfDate']}` | **엄격 validator 경로**: `identity_param=asOfDate(injected=false)`, 파티션 키 = 식별 키 |
+| `legacyJob` — Reader가 커스텀 `LegacyOrderReader implements ItemReader<Order>`(JDBC 직접 사용, SQL이 정적으로 보이지 않음) → Writer `ORDERS` UPDATE | **`unknown` 판정 경로** + `--parallel-override shared_scan` 재지정(E2E-B12). 별도 변형 fixture를 두지 않고 같은 fixture의 4번째 Job으로 둔다 |
 | `PurgeRunner implements ApplicationRunner` — `--mode=purge|dry-run` 옵션 분기, `ExitCodeGenerator` 구현(실패 시 2) | Runner 탐지, args 축, exit code generator 탐지 |
 | `db/init-schema.sql`(ORDERS, SETTLEMENT, LEDGER) | DDL 참조. Spring Batch 스키마는 **포함하지 않음**(provisioning이 채워야 함) |
 
@@ -615,6 +631,7 @@ tests/springboot-batch/
     ├── batch/SettlementJobConfig.java      # settlementJob (+ DefaultJobParametersValidator)
     ├── batch/FullScanJobConfig.java        # fullScanJob
     ├── batch/StrictJobConfig.java          # strictJob
+    ├── batch/LegacyJobConfig.java          # legacyJob (+ batch/LegacyOrderReader.java 커스텀 Reader)
     ├── batch/SettlementProcessor.java
     ├── runner/PurgeRunner.java             # ApplicationRunner + ExitCodeGenerator
     ├── external/RateClient.java            # RestTemplate, @Value("${settlement.rate-url}")
@@ -629,13 +646,14 @@ Spring Batch 6 + Boot 4 실행 fixture는 범위 밖(§2.2).
 ### 9.2 자동 회귀 (CI 포함)
 
 - **선행 리팩터 게이트**: `common_lib/coverage_tools.py`·`common_lib/sql_tables.py` 이동 후 `server-coverage/selftest.py` 38케이스·`dependency-map/selftest.py` 33케이스·fixture 23케이스 green(동작 보존 증명).
-- `tests/run_tests.py`에 `springboot-batch` fixture 항목 추가: `inspect-batch --list`(Job 3 · Runner 1; `settlementJob.parallel_safety.verdict == partitioned` & `identity_param.name == bbtg.tid`; `fullScanJob == shared_scan`; `strictJob.identity_param == {asOfDate, injected=false}`; `PurgeRunner.exit_code.generator == "ExitCodeGenerator"`; `schema_init.provision_required == true`), `dependency-map --entry-kind batch`(`[DI] RateClient.getRate`, 테이블 `ORDERS`·`SETTLEMENT`), `plan-tests --entry-kind batch`(접두사에 `Skip Path` 포함, `partnerId` RED), `prepare-test-env`(`batch.present == true`, `supported == true`, `compose_service == "batch"`), `find-external-calls`(`url_properties` ⊇ `settlement.rate-url`), `derive-test-data --dependency-map`(ORDERS·SETTLEMENT 컬럼). 기존 fixture 3개의 기대값은 **변경 없음**(G5).
+- **하네스 확장**: `tests/run_tests.py`는 현재 `FIXTURES × SKILL_TESTS(7)`을 고정 반복하고 비0 exit를 실패로 본다. fixture 항목에 `"skills"`(실행할 기존 스킬 allowlist — `springboot-batch`는 `inspect-auth` 제외)와 `"extra_cases"`(케이스 ID·명령·검사 함수·`expect_exit_nonzero`)를 추가하고 `✅ <case-id>`로 출력한다. 기존 23건은 기대값 무변경, 신규 16건으로 총 39건(내역은 요구사항명세 부록 A).
+- `tests/run_tests.py`에 `springboot-batch` fixture 항목 추가: `inspect-batch --list`(Job 4 · Runner 1; `settlementJob.parallel_safety.verdict == partitioned` & `identity_param.name == bbtg.tid`; `fullScanJob == shared_scan`; `strictJob.identity_param == {asOfDate, injected=false}`; `PurgeRunner.exit_code.generator == "ExitCodeGenerator"`; `schema_init.provision_required == true`), `dependency-map --entry-kind batch`(`[DI] RateClient.getRate`, 테이블 `ORDERS`·`SETTLEMENT`), `plan-tests --entry-kind batch`(접두사에 `Skip Path` 포함, `partnerId` RED), `prepare-test-env`(`batch.present == true`, `supported == true`, `compose_service == "batch"`), `find-external-calls`(`url_properties` ⊇ `settlement.rate-url`), `derive-test-data --dependency-map`(ORDERS·SETTLEMENT 컬럼). 기존 fixture 3개의 기대값은 **변경 없음**(G5).
 - selftest 신설 2개(`inspect-batch`, `run-batch-job`) + `check-test-code`에 `tests/validate-fixtures/batch-valid`·`batch-invalid`(BB1~BB5 위반 각 1건 + BB6 경고 1건) 추가 → `tests/run_tests.py`의 check-test-code 케이스 2건 추가.
 - `tests/run_selftests.py`는 glob이라 자동 포함. CI `compat-py39`(정규식 폴백)에서도 신설 selftest가 green이어야 한다.
 
 ### 9.3 E2E / 수용 테스트 (double-loop 외부 루프)
 
-아래 수용 테스트를 **구현 전에 먼저 작성**한다(red). 실행 환경은 Docker가 있는 로컬(CI는 정적 경로만, 현 정책과 동일). 결과는 `examples/batch/README.md`에 HTTP `examples/`와 같은 형식으로 기록한다. `REQ-ID` 열은 후속 `requirements-spec`에서 채운다.
+아래 수용 테스트를 **구현 전에 먼저 작성**한다(red). 실행 환경은 Docker가 있는 로컬(CI는 정적 경로만, 현 정책과 동일). `tests/e2e/batch/run_e2e.py`가 fixture `tests/springboot-batch`와 고정 산출물 `examples/batch/`를 **스크래치 디렉터리에 복사해 `git init`·커밋**한 뒤 실행한다(clean 트리 — `assess-mutation`의 dirty 거부 회피, 저장소 오염 방지). 결과는 `examples/batch/README.md`에 HTTP `examples/`와 같은 형식으로 기록한다. Step B4(LLM 생성)는 스크립트가 검증할 수 없으므로 작성자가 SKILL.md를 따라 진입점 5개의 산출물을 생성해 `examples/batch/`에 고정하고, E2E는 **그 고정 산출물이 계약을 만족함**을 결정론적으로 검사한다("LLM이 항상 그렇게 생성한다"의 증명은 아니다 — README에 명시). `REQ-ID` 열은 요구사항명세의 매트릭스가 권위 있는 원본이다.
 
 | ID | REQ-ID | 수용 테스트 | 검증 방법 |
 |---|---|---|---|
@@ -650,7 +668,7 @@ Spring Batch 6 + Boot 4 실행 fixture는 범위 밖(§2.2).
 | E2E-B9 | (후속) | **타임아웃 누수**: `Duration.ofSeconds(2)`로 `settlementJob`(환율 스텁에 10초 `fixedDelayMilliseconds`)을 실행하는 진단용 테스트가 `AssertionError`로 실패하고, 직후 `docker ps -a --filter name=bbtg-<RUN_ID>-`가 비어 있으며 `run-batch-job`이 잔존 0을 보고한다 | 실패 + 잔존 0 |
 | E2E-B10 | (후속) | **중단 누수**: `run-batch-job` 실행 중 SIGINT를 보내면 trap이 `label=bbtg.run=<RUN_ID>` 컨테이너를 정리하고 비0으로 종료한다 | 잔존 0 + exit ≠ 0 |
 | E2E-B11 | (후속) | **엄격 validator**: `strictJob`에 `/bbtg:create`를 실행하면 `identity_param=asOfDate(injected=false)`로 생성되고(`bbtg.tid` 미주입), 테스트가 GREEN이다 | 생성 args에 `bbtg.tid` 없음 + GREEN |
-| E2E-B12 | (후속) | **unknown 재판정**: `fullScanJob`의 Reader를 커스텀 클래스로 바꾼 변형 fixture에서 `verdict=unknown`이 나오고, `--parallel-override shared_scan`을 주면 산출물 `override`에 기록되며 생성 테스트가 READ_WRITE 락을 갖는다 | 산출물 + 어노테이션 |
+| E2E-B12 | REQ-006, 034 | **unknown 재판정**: `legacyJob`(커스텀 Reader)에서 `verdict=unknown`이 나오고, `--parallel-override shared_scan`을 주면 산출물 `override`에 기록되며 생성 테스트 `LegacyJobBatchBlackBoxTest`가 READ_WRITE 락을 갖고 green이다 | 산출물 + 어노테이션 + 실행 |
 | E2E-B13 | (후속) | **스키마 provisioning**: fixture가 `initialize-schema` 미설정인 상태에서 Pre-Step이 `01-spring-batch-schema.sql`을 생성하고, 이것 없이 실행하면 `BatchMeta`가 "메타 미기록"으로 실패한다(음성 대조) | 양성·음성 모두 확인 |
 | E2E-B14 | (후속) | **라우팅**: `/bbtg:create src/main/java/.../SettlementJobConfig.java`는 `generate-batch-tests`로, `OrderController.java`는 `generate-tests`로 라우팅된다 | 지시서 선택 로그 |
 
@@ -692,7 +710,7 @@ Spring Batch 6 + Boot 4 실행 fixture는 범위 밖(§2.2).
 |---|---|---|
 | 0 | **선행 리팩터**(동작 보존, 별도 커밋): `server-coverage` 공용 함수 → `common_lib/coverage_tools.py`, `dependency-map`의 SQL/매퍼 해석 함수(`extract_tables_from_sql`, `extract_columns_for_table`, `find_mapper_root`, `find_mybatis_sql`, `_extract_tables_from_jpql`) → `common_lib/sql_tables.py` | `skills/common_lib/`, `skills/server-coverage/cli.py`, `skills/dependency-map/cli.py` |
 | 1 | `common_lib/entry_point.py` + selftest 확장 | `skills/common_lib/` |
-| 2 | fixture `tests/springboot-batch` (Job 3 · Runner 1 · DDL, Batch 스키마 미포함) | `tests/springboot-batch/` |
+| 2 | fixture `tests/springboot-batch` (Job 4 · Runner 1 · DDL, Batch 스키마 미포함) + `tests/run_tests.py` 하네스 확장 | `tests/springboot-batch/`, `tests/run_tests.py` |
 | 3 | E2E-B1~B14 수용 테스트 정의(실행 스크립트 + 체크리스트, red 상태로 커밋) | `tests/e2e/batch/` |
 | 4 | `inspect-batch` cli + SKILL.md + selftest | `skills/inspect-batch/` |
 | 5 | `dependency-map --entry-kind` 조건부 필수 인자 + 입력 어댑터 | `skills/dependency-map/cli.py` |
@@ -766,3 +784,19 @@ Spring Batch 6 + Boot 4 실행 fixture는 범위 밖(§2.2).
 - 두 리뷰어(Claude·GPT)가 짚은 것: 타임아웃·격리·식별의 **실패 경로**. v2는 컨테이너 이름 고정 + `docker rm -f`, 대칭 READ/READ_WRITE 락, `parameters_contract` 기반 식별 파라미터 선택, 메타 스키마 provisioning 표로 해소하고 E2E-B9~B14를 추가했다.
 - 기각 1건(C-I6 일부: 교착 시 자동 강등 검증)은 설계 의도(수동 판단)를 §5.3에 명시하는 것으로 갈음했다.
 - 변경 부분만 재리뷰할 필요성: 이번 라운드의 수정은 모두 리뷰 지적에 대한 직접 대응이며 새 하위시스템을 추가하지 않았으므로 1라운드로 종료한다(dev-workflow "one review round per document").
+
+### 13.5 요구사항명세 리뷰(2026-10-16)로 인한 spec 정정
+
+요구사항명세(`docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md`)의 3-벤더 리뷰가 spec 쪽 결함을 드러낸 항목을 여기에 반영했다. 모두 기존 결정의 명확화·축소이며 새 하위시스템이 아니므로 spec 재리뷰는 하지 않는다.
+
+| 정정 | 위치 | 출처 |
+|---|---|---|
+| `schema_init` 소유자를 `prepare-test-env`로 단일화, `inspect-batch` JSON에서 제거 | §4.1 | 요구사항 리뷰 C-I10 / G-I9 |
+| `summary.json`에 `max_concurrency` 정의(구간 스윕) | §4.2 | C-I11 |
+| `--launch`·`--no-coverage` 명시, 로컬 런처·단일 exec·메타 정리 옵션을 **이번 릴리스 코드에서 제외** | §4.2, §4.3, §5.3, §5.4 | C-I5(f), G-I6 |
+| BB7(generator 없는 Runner의 비0 exit 기대) 경고 추가 | §4.6 | G-I3 |
+| `assess-mutation` 완전 명령 계약(`--build-cmd` 포함) + clean 스크래치 저장소 실행 | §4.10, §9.3 | G-I1, C-I9 |
+| fixture에 `legacyJob`(커스텀 Reader, `unknown` 경로) 추가 — 변형 fixture 대체 | §9.1 | C-I4 |
+| `tests/run_tests.py` 하네스 확장(`skills` allowlist, `extra_cases`, `expect_exit_nonzero`), 총 39건 | §9.2 | C-I1, C-I2 |
+| `BatchLauncher`·`BatchMeta` 템플릿 경로 `skills/generate-batch-tests/templates/` | §4.3 | C-I8 |
+| E2E의 성격(고정 산출물 결정론 검증 vs LLM 생성) 명시 | §9.3 | C-I4 |
