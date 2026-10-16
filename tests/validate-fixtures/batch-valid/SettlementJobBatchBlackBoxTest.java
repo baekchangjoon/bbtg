@@ -9,7 +9,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
 @ResourceLock(value = "table:ORDERS", mode = ResourceAccessMode.READ)
-@org.junit.jupiter.api.parallel.ResourceLock(value = "table:SETTLEMENT", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ_WRITE)
+@org.junit.jupiter.api.parallel.ResourceLock(value = "table:SETTLEMENT", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ)
 class SettlementJobBatchBlackBoxTest {
 
     @Test

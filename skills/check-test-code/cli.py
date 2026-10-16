@@ -946,7 +946,7 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
             if not d:
                 violations.append("[BB3] %s(): BatchLauncher.launch 에 Duration 타임아웃이 없습니다" % m.name)
             else:
-                secs = int(d.group(2)) * {"Minutes": 60, "Seconds": 1, "Millis": 0}[d.group(1)]
+                secs = int(d.group(2)) * {"Minutes": 60, "Seconds": 1, "Millis": 0}[d.group(1)] if d.group(1) != "Millis" else int(d.group(2)) // 1000
                 if secs > 600:
                     violations.append("[BB3] %s(): 타임아웃 %ds 가 10분을 넘습니다" % (m.name, secs))
         if _BB_LOG_ASSERT.search(m.body):
@@ -957,7 +957,7 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
         locks = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(masked_class_header(java_code))}
         ps = batch_map.get("parallel_safety") or {}
         for t in ps.get("tables", []):
-            need = "READ" if t["access"] == "read" and ps.get("verdict") == "partitioned" else "READ_WRITE"
+            need = "READ" if ps.get("verdict") == "partitioned" else "READ_WRITE"
             key = "table:" + t["name"]
             if key not in locks:
                 violations.append("[BB4] @ResourceLock(\"%s\", mode=%s) 가 없습니다 (parallel_safety.verdict=%s)" % (key, need, ps.get("verdict")))
@@ -984,8 +984,9 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
 
 def masked_class_header(java_code: str) -> str:
     """클래스 선언 직전까지의 어노테이션 영역 (클래스 수준 @ResourceLock 만 본다)."""
-    m = re.search(r"(?<![.\w])class\s+\w+", java_code)
-    return java_code[: m.start()] if m else java_code
+    stripped = strip_java_comments(java_code)
+    m = re.search(r"^\s*(?:public\s+|final\s+|abstract\s+)*class\s+\w+", stripped, re.M)
+    return stripped[: m.start()] if m else stripped
 
 
 def analyze_test_quality(java_code: str, profile: str = "http") -> tuple:

@@ -125,7 +125,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile batch \
 | BB1 | 위반 | 인프로세스 배치 실행 금지 (`org.springframework.batch.test.*`, `@SpringBatchTest`, `JobLauncherTestUtils`, `JobLauncher`, `JobOperator`, `JobRepository`) |
 | BB2 | 위반 | `BatchLauncher.launch` 테스트가 exit code만 단언 — `BatchMeta`(STATUS/step counts) 또는 업무 테이블 단언 필요 |
 | BB3 | 위반 | `BatchLauncher.launch`에 `Duration` 타임아웃이 없거나 10분 초과 |
-| BB4 | 위반 | batch-map `parallel_safety.tables`별 클래스 수준 `@ResourceLock("table:<NAME>")` 누락 또는 모드 부족 (`partitioned`+`read`만 READ, 그 외 READ_WRITE). `external_isolation.mode=lock`이면 `externals[]`마다 `wiremock:<ext>` READ_WRITE 필요 |
+| BB4 | 위반 | batch-map `parallel_safety.tables`별 클래스 수준 `@ResourceLock("table:<NAME>")` 누락 또는 모드 부족 (Job verdict 기준: `partitioned`면 모든 테이블 READ, 그 외 READ_WRITE. 필요한 것보다 강한 락은 위반 아님). `external_isolation.mode=lock`이면 `externals[]`마다 `wiremock:<ext>` READ_WRITE 필요 |
 | BB5 | 위반 | `external_isolation.mode=url_prefix`인데 WireMock 스텁 경로가 `/t/${TID}/`로 시작하지 않음 |
 | BB6 | 경고 | 로그 문구(stdout/stderr에 예외명 등) 단언 — 메시지는 계약이 아님 |
 | BB7 | 경고 | `exit_code.generator=none`인 Runner/Job에 비0 exit code 기대 (Boot 기본은 항상 0) |

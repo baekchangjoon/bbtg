@@ -958,6 +958,16 @@ _RUN = _OK.replace("assertEquals(0, r.exitCode());", "assertEquals(2, r.exitCode
 check("REQ-023: BB7 generator none 에 비0 exit 기대 경고", any(x.startswith("[BB7]") for x in _bb(_RUN, _RUNMAP)[1]), True)
 
 
+# Fix round 1: verdict 기준 락 모드 / Javadoc 속 "class" / Millis 가중
+_INS = {"parallel_safety": {"verdict": "partitioned", "tables": [{"name": "SETTLEMENT", "access": "insert"}]}, "external_isolation": {"mode": "none"}, "exit_code": {"generator": "none"}, "kind": "batch_job"}
+_SET_R = _OK.replace("table:ORDERS", "table:SETTLEMENT")
+_SET_RW = _SET_R.replace("ResourceAccessMode.READ)", "ResourceAccessMode.READ_WRITE)")
+check("REQ-020: partitioned + insert + READ 락 → BB4 없음", any(x.startswith("[BB4]") for x in _bb(_SET_R, _INS)[0]), False)
+check("REQ-020: partitioned + insert + READ_WRITE 락 → BB4 없음", any(x.startswith("[BB4]") for x in _bb(_SET_RW, _INS)[0]), False)
+check("REQ-020: BB4 Javadoc 속 class 단어 오탐 없음", any(x.startswith("[BB4]") for x in _bb("/** This class verifies the batch. */\n" + _OK, _BM)[0]), False)
+check("REQ-016: BB3 ofMillis(900000) 초과", any(x.startswith("[BB3]") for x in _bb(_OK.replace("Duration.ofMinutes(3)", "Duration.ofMillis(900000)"), _BM)[0]), True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
