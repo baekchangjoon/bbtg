@@ -1,6 +1,6 @@
 # 배치(Spring Batch · 단발 실행형) 블랙박스 테스트 지원 설계
 
-- 상태: **설계 승인 대기** (brainstorming 대화에서 아키텍처·컴포넌트·병렬 격리·데이터 흐름·에러 처리·테스트 전략 섹션별 승인 완료, 2026-10-16. 3-벤더 design-doc 리뷰 1라운드 반영 — 13절)
+- 상태: **설계 승인 (2026-10-16)** — brainstorming 섹션별 승인 → 3-벤더 design-doc 리뷰 1라운드 반영(13절) → 사용자 최종 승인. 이후 결정은 작성자의 권장안으로 진행하도록 위임됨.
 - 대상 저장소: bbtg (Black-Box Test Generator, Claude Code 플러그인) v1.1.6 기준
 - 범위: **1차 — Spring Batch 5.x Job + 단발 실행형(CommandLineRunner / ApplicationRunner / Spring Cloud Task)**. Spring Batch 6.x는 **정적 탐지만**(실행 fixture 없음, §2.2). `@Scheduled`/Quartz(2차), JobRunr/db-scheduler·메시지 수신 트리거형(3차)은 후속 사이클.
 - 관련 스킬: 신설 `inspect-batch` · `run-batch-job` · `generate-batch-tests`, 확장 `dependency-map` · `plan-tests`(`collect-key-params` 포함) · `check-test-code` · `prepare-test-env` · `scan-test-assets`(질의 인자 1개) · `derive-test-data`(입력 인자 1개), 공통 `common_lib/entry_point.py` · `common_lib/coverage_tools.py`(기존 `server-coverage` 함수 이동)
