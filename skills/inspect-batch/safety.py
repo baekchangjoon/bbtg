@@ -91,15 +91,27 @@ def apply_override(ps: dict, override: str) -> dict:
     return out
 
 
+def _url_props_of(entry: dict) -> list:
+    top = entry.get("url_properties") or []
+    deep = (entry.get("deep_inspection") or {}).get("url_properties") or []
+    return list(top) + [p for p in deep if p not in top]
+
+
+def _tainted_of(entry: dict) -> list:
+    top = entry.get("request_tainted_params") or []
+    deep = (entry.get("deep_inspection") or {}).get("request_tainted_params") or []
+    return list(top) + list(deep)
+
+
 def merge_external_isolation(job: dict, fec: dict, source: str) -> dict:
     stubs = [d for d in fec.get("di_dependencies", []) if d.get("test_strategy") == "stub_via_wiremock"]
     stubs += [c for c in fec.get("external_calls", []) if c.get("wiremock_applicable")]
     if not stubs:
         return {"mode": "none", "url_properties": [], "source": source}
-    props = sorted({p for d in stubs for p in d.get("url_properties", [])})
+    props = sorted({p for d in stubs for p in _url_props_of(d)})
     if props:
         return {"mode": "url_prefix", "url_properties": props, "source": source}
-    if any(d.get("request_tainted_params") for d in stubs):
+    if any(_tainted_of(d) for d in stubs):
         return {"mode": "body_match", "url_properties": [], "source": source}
     return {"mode": "lock", "url_properties": [], "source": source,
             "externals": [d.get("class") or d.get("type") for d in stubs]}

@@ -24,12 +24,13 @@ _JOBPARAM_SPEL = re.compile(r"#\{jobParameters\['([^']+)'\]\}")
 _JOBPARAM_GET = re.compile(r'jobParameters\s*\.\s*get(String|Long|Double|Date|Parameter)?\s*\(\s*"([^"]+)"')
 _SQL_LIT = re.compile(r'\.sql\s*\(\s*"((?:[^"\\]|\\.)*)"')
 _QUERY_ID = re.compile(r'\.queryId\s*\(\s*"([^"]+)"')
+_CHUNK_ANY = re.compile(r'(?:\.|>)\s*chunk\s*\(')
 _SKIP = re.compile(r'\.skip\s*\(\s*([\w.]+)\.class')
 _SKIP_LIMIT = re.compile(r'\.skipLimit\s*\(\s*(\d+)')
 _RETRY = re.compile(r'\.retry\s*\(\s*([\w.]+)\.class')
 _SPLIT = re.compile(r'\.split\s*\(')
 _ROLE_CALL = {role: re.compile(r'\.%s\s*\(\s*([\w.]+(?:\s*\(\s*\))?)\s*\)' % role) for role in ("reader", "processor", "writer", "tasklet")}
-_STEP_REF = re.compile(r'\.(?:start|next|from|to)\s*\(\s*(\w+)\s*\)')
+_STEP_REF = re.compile(r'\.(?:start|next|from|to)\s*\(\s*(\w+)\s*(?:\(\s*\))?\s*\)')
 _WHERE_COL = re.compile(r'(?:\w+\.)?([A-Za-z_]\w*)\s*(?:=|<>|!=|<|>|\bIN\b|\bLIKE\b)', re.I)
 _WHERE_BIND = re.compile(r'(?:\w+\.)?([A-Za-z_]\w*)\s*(?:=|<>|!=|<|>)\s*(\?|:(\w+)|#\{(\w+)\})')
 _PS_SET = re.compile(r'ps\.set\w+\s*\(\s*(\d+)\s*,\s*(\w+)\s*\)')
@@ -165,25 +166,31 @@ def _where_columns(sql: str) -> list:
     return list(dict.fromkeys(c for c in cols if c.upper() not in ("AND", "OR", "NOT", "IN", "LIKE")))
 
 
+_COL_BEFORE = re.compile(r'(?:\w+\.)?([A-Za-z_]\w*)\s*(?:=|<>|!=|<=|>=|<|>|\bLIKE\b|\bIN\s*\(|\bBETWEEN\b|\bAND\b)', re.I)
+_NOT_COL = {"AND", "OR", "NOT", "IN", "LIKE", "BETWEEN", "WHERE"}
+
+
 def _bind_where_to_params(sql: str, comp: dict) -> dict:
     spel = {}
     for name, _typ, var in _VALUE_PARAM.findall(comp.get("bean_signature", "") + " " + (comp.get("source") or "")):
         spel[var] = name
     setters = {int(i): v for i, v in _PS_SET.findall(comp.get("source") or "")}
-    out, idx = {}, 0
-    for m in _WHERE_BIND.finditer(_where_clause(sql)):
-        col = m.group(1).upper()
+    where = _where_clause(sql)
+    out = {}
+    for ordinal, m in enumerate(re.finditer(r"\?", where), 1):
+        cols = [c for c in _COL_BEFORE.findall(where[:m.start()]) if c.upper() not in _NOT_COL]
+        var = setters.get(ordinal)
+        if cols and var in spel:
+            out[cols[-1].upper()] = "jobParameters['%s']" % spel[var]
+    for m in _WHERE_BIND.finditer(where):
         if m.group(2) == "?":
-            idx += 1
-            var = setters.get(idx)
-            if var in spel:
-                out[col] = "jobParameters['%s']" % spel[var]
-        else:
-            name = m.group(3) or m.group(4)
-            if name in spel:
-                out[col] = "jobParameters['%s']" % spel[name]
-            elif name in spel.values():
-                out[col] = "jobParameters['%s']" % name
+            continue
+        col = m.group(1).upper()
+        name = m.group(3) or m.group(4)
+        if name in spel:
+            out[col] = "jobParameters['%s']" % spel[name]
+        elif name in spel.values():
+            out[col] = "jobParameters['%s']" % name
     return out
 
 
@@ -218,15 +225,18 @@ def analyze_job(job_name: str, src_root: Path, parser: JavaParser, build_content
         warnings.append("커스텀 JobParametersValidator — 허용 키를 정적으로 알 수 없어 미지정 키 거부로 간주")
     parallel_hint = bool(_SPLIT.search(body))
     steps, axes, tables_access = [], [], {}
-    for sname in _STEP_REF.findall(body):
+    for sname in dict.fromkeys(_STEP_REF.findall(body)):
         sm = beans.get(sname)
         if sm is None:
             continue
         sb = sm.body or ""
         sb_m = _STEP_BUILDER.search(sb)
         chunk_m = _CHUNK.search(sb)
-        step = {"name": sb_m.group(1) if sb_m else sname, "type": "chunk" if chunk_m else "tasklet",
+        is_chunk = bool(chunk_m or _CHUNK_ANY.search(sb))
+        step = {"name": sb_m.group(1) if sb_m else sname, "type": "chunk" if is_chunk else "tasklet",
                 "chunk_size": int(chunk_m.group(1)) if chunk_m else None}
+        if is_chunk and not chunk_m:
+            warnings.append("Step %s: chunk 크기를 정적으로 읽을 수 없음 (상수/변수) — chunk_size=null" % step["name"])
         for role, rx in _ROLE_CALL.items():
             rm = rx.search(sb)
             if not rm:

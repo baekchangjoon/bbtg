@@ -257,6 +257,28 @@ eps4 = detect.scan_entry_points(_src_root({"a/Old.java": OLD}), PARSER)
 check("REQ-010: 4.x JobBuilderFactory 경고", any("4.x" in w for w in detect.LAST_WARNINGS), True)
 check("REQ-010: 0건", eps4, [])
 
+# fix round 1
+REAL_FEC = {"external_calls": [{"type": "RateClient", "pattern": "di_component", "wiremock_applicable": True, "url_source": "property",
+            "deep_inspection": {"inspected": True, "uses_http": True, "url_properties": ["settlement.rate-url"], "hardcoded_urls": []}}]}
+_ei = safety.merge_external_isolation(job, REAL_FEC, "x.json")
+check("REQ-007: 실제 find-external-calls 형태(deep_inspection)", (_ei["mode"], _ei["url_properties"]), ("url_prefix", ["settlement.rate-url"]))
+
+_RD_SIG = "JdbcCursorItemReader<Order> rd(DataSource ds, @Value(\"#{jobParameters['partnerId']}\") String partnerId)"
+_two = (NOVAL.replace(_RD_SIG, "JdbcCursorItemReader<Order> rd(DataSource ds, @Value(\"#{jobParameters['from']}\") java.util.Date from, @Value(\"#{jobParameters['partnerId']}\") String partnerId)")
+        .replace("WHERE PARTNER_ID = ? AND STATUS = 'PAID'", "WHERE CREATED >= ? AND PARTNER_ID = ?")
+        .replace("ps.setString(1, partnerId)", "{ ps.setDate(1, from); ps.setString(2, partnerId); }"))
+check("REQ-002: >= 포함 WHERE 바인딩", _job(_two)["steps"][0]["reader"]["where_bound_to"],
+      {"CREATED": "jobParameters['from']", "PARTNER_ID": "jobParameters['partnerId']"})
+_btw = (NOVAL.replace("WHERE PARTNER_ID = ? AND STATUS = 'PAID'", "WHERE AMOUNT BETWEEN ? AND ? AND PARTNER_ID = ?")
+        .replace("ps.setString(1, partnerId)", "{ ps.setInt(1, 1); ps.setInt(2, 2); ps.setString(3, partnerId); }"))
+check("REQ-002: BETWEEN ? AND ? 서수", _job(_btw)["steps"][0]["reader"]["where_bound_to"], {"PARTNER_ID": "jobParameters['partnerId']"})
+
+_call = _job(NOVAL.replace(".start(s)", ".start(s()).next(s())"))
+check("REQ-002: .start(s()).next(s()) 단일 Step", [x["name"] for x in _call["steps"]], ["s"])
+
+_ch = _job(NOVAL.replace("chunk(100, tx)", "chunk(CHUNK, tx)"))
+check("REQ-002: 비숫자 chunk", (_ch["steps"][0]["type"], _ch["steps"][0]["chunk_size"], any("chunk 크기" in w for w in _ch["warnings"])), ("chunk", None, True))
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
