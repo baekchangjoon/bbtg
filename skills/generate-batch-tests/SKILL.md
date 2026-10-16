@@ -1,0 +1,295 @@
+---
+name: generate-batch-tests
+description: Use when the user asks to generate black-box tests for a Spring Batch Job or a CommandLineRunner/ApplicationRunner — e.g. "settlementJob에 대해 블랙박스 테스트 생성해줘", "generate batch black-box tests for SettlementJobConfig". Orchestrates inspect-batch → dependency-map/plan-tests/find-external-calls/derive-test-data → code generation → check-test-code --profile batch → run-batch-job, producing a test class, BatchLauncher/BatchMeta support classes, setup/teardown SQL and WireMock stubs.
+---
+
+## 사전 확인 (파이프라인 시작 전 필수)
+
+1. `pip install tree-sitter tree-sitter-java` 가 되어 있어야 한다. 없으면 사용자에게 안내한다.
+2. `mkdir -p .bbtg/references .bbtg/artifacts`
+3. `.bbtg/references/`의 DDL(`*.sql`)은 `derive-test-data`·setup SQL 작성의 근거다 (→ `generate-tests/SKILL.md` §Reference Documents).
+4. 지원 범위: Spring Batch 5.x(6.x는 정적 탐지만), DB는 MySQL/MariaDB/PostgreSQL. 그 외는 "한계" 절을 사용자에게 알린다.
+
+# BBTG — Batch Black-Box Test Generation
+
+배치 Job/Runner 를 **별도 프로세스(컨테이너)로 1회 실행**하고, 메타테이블·업무 테이블·WireMock 으로 결과를 단언하는 블랙박스 테스트를 만든다. 순서는 Pre-Step → B0 → B0.5 → B1 → B2 → B3 → B4 → B5 → B6 이며 생략하지 않는다.
+
+## Core Principles
+
+공통 원칙은 **`skills/generate-tests/SKILL.md` §Core Principles(1~10) · §Step 0.5 · §Step 4 유의미성 규칙을 그대로 따른다** (내부 클래스 import 금지, 내부 모킹 금지, 직접 JDBC 검증, 실제 DB, Zero Hallucination, 구체적 assertion). RestAssured 항목만 HTTP 전용이므로 배치에는 적용하지 않는다. 배치 고유 원칙은 다음과 같다.
+
+1. **exit code 단독 단언 금지.** Boot 기본값에서는 Job 이 FAILED 여도 exit 0 이다. 모든 케이스가 메타테이블 `STATUS`(O2)를 단언하고, Runner 는 업무 테이블(O3)을 단언한다. exit code 는 보조 단언이다.
+2. **인프로세스 실행 금지.** `@SpringBootTest`, `@SpringBatchTest`, `JobLauncherTestUtils`, `JobLauncher`, `JobOperator`, `JobRepository`, `org.springframework.batch.test.*` 를 쓰지 않는다 (화이트박스가 된다).
+3. **tid 는 `BatchLauncher.nextTid()` 로만 발급한다.** 클래스별 카운터를 두면 동시에 도는 클래스끼리 컨테이너 이름·exec 파일이 충돌한다.
+4. **타임아웃 필수.** `BatchLauncher.launch(tid, args, Duration)` 의 `Duration` 은 항상 명시하고 10분을 넘기지 않는다.
+5. 로그 문구(`stdout().contains("…Exception")`) 단언은 피한다. 같은 identifying 파라미터 재실행(`JobInstanceAlreadyCompleteException`)은 Spring Batch 계약이므로 테스트하지 않는다.
+
+## Pre-Step: 테스트 환경 구성 (프로젝트당 1회)
+
+산출물 `.bbtg/artifacts/test-env/{name}.json`이 이미 있으면 재사용한다. 없으면 실행한다.
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path .
+```
+
+산출물의 `batch` 섹션(`supported`, `schema_init`, `isolation_level_for_create`)을 읽고, 없는 파일만 생성한다. `docker/` 공통 구성(jacoco-agent, init-db, DB·wiremock 서비스)은 `generate-tests/SKILL.md` §Pre-Step 을 따르되 **OTEL 에이전트는 붙이지 않는다**.
+
+1. `batch.supported == false`(H2/Oracle 등)면 경고를 사용자에게 알리고, 메타 스키마·compose 는 사용자가 채우도록 안내한 뒤 생성은 계속한다.
+2. `docker/Dockerfile` (배치용):
+   ```dockerfile
+   FROM eclipse-temurin:17-jre
+   COPY target/*.jar /app/app.jar
+   ```
+   Maven 은 fat JAR 가 전제다 (`spring-boot-maven-plugin` 없으면 `spring-boot:repackage`, Gradle 은 `bootJar`).
+3. `docker/docker-compose.yml` 에 `batch` 서비스를 추가한다 (DB 접속 env 는 `prepare-test-env` 산출물의 `db.url`(컨테이너 내부 호스트명)로 치환):
+   ```yaml
+   batch:
+     build: { context: .., dockerfile: docker/Dockerfile }
+     profiles: [batch]
+     depends_on: { db: { condition: service_healthy }, wiremock: { condition: service_started } }
+     environment:
+       SPRING_DATASOURCE_URL: ${BBTG_DB_URL}
+       SPRING_BATCH_JOB_ENABLED: "true"
+       SPRING_BATCH_JDBC_ISOLATION_LEVEL_FOR_CREATE: ${BBTG_BATCH_ISOLATION:-READ_COMMITTED}
+       JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}     # BatchLauncher 가 -e 로 덮어쓴다
+     volumes:
+       - ./jacoco-agent:/jacoco
+       - ./jacoco-output:/jacoco-output
+       - ./batch-output:/batch-output
+     entrypoint: ["java", "-jar", "/app/app.jar"]
+   ```
+   `JAVA_TOOL_OPTIONS` 치환과 `profiles: [batch]` 가 빠지면 `run-batch-job` 이 사전 검사에서 실패한다.
+4. **메타 스키마 provisioning**: `batch.schema_init.provision_required == true`(`initialize-schema` 가 `embedded`(Boot 기본)·미설정·`never` 인 외부 DB)이면 사용 중인 `spring-batch-core` 버전의 jar 에서 DDL 을 추출해 `docker/init-db/01-spring-batch-schema.sql` 로 둔다. `always` 면 불필요하다.
+   ```bash
+   JAR=$(find ~/.m2 -name "spring-batch-core-<ver>.jar" | head -1)   # Gradle 은 ~/.gradle/caches
+   unzip -p "$JAR" org/springframework/batch/core/schema-<db>.sql > docker/init-db/01-spring-batch-schema.sql
+   ```
+   `<db>` 는 `mysql` / `mariadb` / `postgresql` 이다. 이 단계를 빠뜨리면 테스트가 "메타 미기록"으로 실패한다.
+5. `src/test/resources/junit-platform.properties` 가 **없을 때만** 만든다 (있으면 건드리지 않는다. 실행 시 `run-batch-job` 이 `-D` 로 병렬도를 덮어쓴다).
+   ```properties
+   junit.jupiter.execution.parallel.enabled=true
+   junit.jupiter.execution.parallel.mode.default=same_thread
+   junit.jupiter.execution.parallel.mode.classes.default=concurrent
+   junit.jupiter.execution.parallel.config.strategy=fixed
+   junit.jupiter.execution.parallel.config.fixed.parallelism=2
+   ```
+
+## B0: inspect-batch
+
+**Fast Path**: `.bbtg/artifacts/batch-map/{JobName}.json` 이 있으면 재사용하고 B0 을 건너뛴다 (소스가 바뀌었다고 의심되면 재실행).
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --job settlementJob      # Job
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --runner com.example.PurgeRunner   # Runner
+```
+
+산출물(`batch-map/{Job}.json`)에서 아래를 확정한다. 이후 모든 단계가 이 JSON 의 값만 쓴다 (추측 금지).
+
+- `launch.identity_param` (자기 실행 식별 파라미터), `launch.parameters_contract`
+- `steps[]` (reader/processor/writer 클래스·시작 메서드·입력/출력 테이블), `fault_tolerance`
+- `parallel_safety.verdict` / `tables` / `reasons`, `external_isolation`, `exit_code.generator`
+
+`parallel_safety.verdict` 가 의심스러워 사용자가 근거를 알고 바꾸려 하면(예: 교착 재현 후 강등, 근거가 확실한 partitioned 승격) 사유를 기록한 뒤 재판정한다. **자동 강등은 하지 않는다.**
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --job settlementJob --parallel-override partitioned:partnerId
+```
+
+`inspect-batch` 가 Job 을 0건 탐지하면: 4.x `JobBuilderFactory` 는 "미지원(4.x)"으로 사용자에게 알리고, 아니면 Runner 탐지로 폴백하며, 그래도 없으면 명시적으로 중단한다.
+
+## B0.5: 기존 테스트 자산 스캔 (생략 금지)
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . --entry "batch settlementJob"    # Runner 는 "runner PurgeRunner"
+```
+
+`query.existing[]` 에 같은 진입점의 테스트가 있으면 중복 생성하지 않고 부족한 케이스만 추가한다. `conventions.blackbox`(`@Tag`, 접미사, 빌드 태스크)와 기존 지원 클래스(`Db`, `WireMockStubs`)를 확인해 재사용한다 (→ `generate-tests/SKILL.md` §Step 0.5).
+
+## B1: inspect-stack
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-stack/cli.py --path .
+```
+
+## B2: plan-tests
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
+  --batch-map .bbtg/artifacts/batch-map/settlementJob.json
+```
+
+산출 케이스는 Happy Path / Invalid Input / Error Path / **Skip Path** 이다. 기대값은 HTTP 상태코드 대신 `expected.job_status`(COMPLETED/FAILED/NOT_LAUNCHED), `expected.step_counts`, `expected.exit_code`(Runner 이고 `generator != none` 일 때만)다. 계획 케이스를 임의로 빼거나 추가하지 않는다.
+
+## B3: 의존성·외부 호출·테스트 데이터
+
+1. `dependency-map` 을 먼저 실행한다.
+   ```bash
+   python3 "$CLAUDE_PLUGIN_ROOT"/skills/dependency-map/cli.py --entry-kind batch \
+     --batch-map .bbtg/artifacts/batch-map/settlementJob.json     # Runner 는 --entry-kind runner
+   ```
+2. **병렬로** (서로 독립):
+   - 각 Processor/Writer 시작 메서드에 `find-external-calls` 를 실행하고, 그 산출물을 `inspect-batch` 에 넘겨 `external_isolation` 을 확정한다.
+     ```bash
+     python3 "$CLAUDE_PLUGIN_ROOT"/skills/find-external-calls/cli.py --file <Processor.java> --method process --include-di-analysis
+     python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --job settlementJob \
+       --external-calls .bbtg/artifacts/find-external-calls/SettlementProcessor_process.json
+     ```
+   - `derive-test-data` (dependency-map 산출물 이후에만):
+     ```bash
+     python3 "$CLAUDE_PLUGIN_ROOT"/skills/derive-test-data/cli.py \
+       --dependency-map .bbtg/artifacts/dependency-map/settlementJob.md
+     ```
+3. 외부 호출 처리는 `generate-tests/SKILL.md` §Core Principles 4번 표를 따른다 (HTTP 만 WireMock, 메시지 발행은 실제 브로커·테스트 컨슈머). 하드코딩 URL 은 best-effort 면 미검증 범위를 명시하고, 예외가 전파되면 테스트 불가 사유를 기재한다.
+
+## B4: 코드 생성
+
+### 산출물과 네이밍
+
+| 산출물 | 이름 |
+|---|---|
+| 테스트 클래스 | Job: `{JobPascal}BatchBlackBoxTest`, Runner: `{Runner}RunBlackBoxTest` |
+| setup/teardown SQL | `sql/{job-kebab}-{setup,teardown}.sql` |
+| WireMock 스텁 | `wiremock/{job-kebab}-{external}-{scenario}.json` (`"urlPathPattern": "/t/${TID}/…"`) |
+| 지원 클래스 | `BatchLauncher.java`, `BatchMeta.java` (프로젝트당 1회) |
+
+대상 저장소 규약(B0.5)이 있으면 그것을 우선한다. 접미사 `Batch`/`Run` 은 HTTP 테스트와 충돌을 막기 위해 항상 붙인다.
+
+### 지원 클래스 템플릿
+
+`BatchLauncher`·`BatchMeta` 는 **직접 작성하지 말고** `skills/generate-batch-tests/templates/{BatchLauncher,BatchMeta}.java` 를 테스트 소스 루트(테스트 클래스와 같은 패키지)에 복사한 뒤 첫 줄 `package ${PACKAGE};` 만 실제 패키지로 치환한다. 이미 복사돼 있으면 재사용한다. `Db`(JDBC 헬퍼)·`WireMockStubs` 는 B0.5 에서 기존 클래스를 찾으면 재사용하고, 없을 때만 HTTP 파이프라인과 같은 역할로 생성한다.
+
+사용 API: `BatchLauncher.nextTid()`, `BatchLauncher.launch(tid, List<String> args, Duration)` → `Result.exitCode()/stdout()/stderr()`, `BatchMeta.findExecutionByParam(job, paramName, value)` → `Execution.status()/exitCode()/step(name)`, `Step.readCount()/writeCount()/filterCount()/processSkipCount()/readSkipCount()/writeSkipCount()/commitCount()/rollbackCount()`.
+
+### 생성 규칙 1~8
+
+1. exit code 단독 단언 금지 (Core Principle 1).
+2. **자기 실행 식별**은 `batch-map.launch.identity_param` 으로 한다 (아래 식별 파라미터 표). `BatchMeta.findExecutionByParam` 으로 실행을 찾고, 단언은 `BATCH_JOB_EXECUTION`/`BATCH_STEP_EXECUTION` 에만 한다. 시각 조건은 쓰지 않는다. 0건이면 10초 polling 후 "메타 미기록"으로, 2건 이상이면 "식별 파라미터 중복"으로 실패한다.
+3. **병렬 어노테이션**은 아래 대칭 락 표를 따른다. 모든 클래스에 `@Execution(CONCURRENT)` 를 붙인다.
+4. **URL 프리픽스**: `external_isolation.mode == url_prefix` 면 `url_properties` 의 각 키를 실행 args 에 `--<key>=http://wiremock:8080/t/<tid>` 로 추가하고, 스텁은 `urlPathPattern: "/t/${TID}/…"` 로 쓴 뒤 로드 시 `${TID}` 를 치환한다. `body_match` 면 `bodyPatterns`/`queryParameters` 로 매칭한다.
+5. **Skip Path**: `fault_tolerance.skip` 예외를 유발하는 입력 1건을 섞어 실행한다 → `STATUS=COMPLETED` AND `processSkipCount`(또는 read/write)`=1` AND 나머지 행 처리 확인. skip 한도 초과 케이스는 `STATUS=FAILED`.
+6. 같은 identifying 파라미터 재실행 케이스는 만들지 않는다.
+7. 모든 `launch` 호출에 `Duration` 상수를 넘긴다 (`private static final Duration BATCH_TIMEOUT = Duration.ofMinutes(3)`).
+8. **Runner Error Path**: `exit_code.generator == "none"` 이면 비0 exit code 를 기대하지 않고 업무 테이블(O3)로만 실패를 판정한다.
+
+### 대칭 락 표 (`parallel_safety`)
+
+`@ResourceLock` 은 같은 키를 선언한 테스트끼리만 조정하므로, Job 이 접근하는 **모든 테이블**에 락을 건다. 테이블 키는 대소문자·스키마 접두사를 정규화한 canonical 이름이며, `batch-map.parallel_safety.tables` 와 일치해야 한다 (`check-test-code` BB4).
+
+| 조건 | 어노테이션 |
+|---|---|
+| `partitioned` Job 의 모든 접근 테이블 T | `@ResourceLock(value = "table:T", mode = ResourceAccessMode.READ)` |
+| `shared_scan` / `unknown` Job 의 모든 접근 테이블 T | `@ResourceLock(value = "table:T", mode = ResourceAccessMode.READ_WRITE)` |
+| `external_isolation.mode == lock` 인 외부 시스템 E | `@ResourceLock(value = "wiremock:E", mode = ResourceAccessMode.READ_WRITE)` |
+
+### 식별 파라미터 (`launch.identity_param`)
+
+| `parameters_contract` | identity_param | 생성 방법 |
+|---|---|---|
+| validator 없음 / 미지정 키 허용 | `bbtg.tid` 주입 | args 에 `bbtg.tid=<tid>` 추가 |
+| 미지정 키 거부, `bbtg.tid` 가 optional | `bbtg.tid` 주입 | 동일 |
+| 미지정 키 거부, 허용 키 중 자유 값을 넣을 수 있는 identifying 키 존재 | 그 키를 고유화 (`injected=false`) | 예: `partnerId=P<tid>` — `findExecutionByParam(job, "partnerId", value)` |
+| 해당 없음 | `null`, `verdict=shared_scan` 강제 | Job 당 1회 실행 케이스만 만든다. 메타는 `JOB_NAME` + 최신 `JOB_EXECUTION_ID` 로 조회 (직렬화 전제) |
+
+### `expected.job_status` 별 단언
+
+- `COMPLETED` / `FAILED`: `findExecutionByParam(...).status()` 를 `equalTo` 로 단언하고 `step_counts` 를 `Step` getter 로 단언한다. 업무 테이블(O3)·WireMock `verifyCount`(O4)를 함께 단언한다.
+- `NOT_LAUNCHED` (validator 거부·launch 실패로 메타가 안 쓰임): 메타가 없다는 사실을 단언한다.
+  ```java
+  AssertionError e = assertThrows(AssertionError.class,
+          () -> BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", tid));
+  assertTrue(e.getMessage().contains("메타 미기록"));     // 10초 polling 후 실패 메시지
+  ```
+  이어서 업무 테이블이 변하지 않았음을 단언한다.
+
+### 테스트 코드 패턴 (발췌)
+
+```java
+@Tag("blackbox")
+@Execution(CONCURRENT)
+@ResourceLock(value = "table:ORDERS", mode = ResourceAccessMode.READ)       // partitioned: READ 끼리 동시
+@ResourceLock(value = "table:SETTLEMENT", mode = ResourceAccessMode.READ)
+class SettlementJobBatchBlackBoxTest {
+    private static final Duration BATCH_TIMEOUT = Duration.ofMinutes(3);
+
+    @Test
+    void happyPath_paidOrders_settled() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        String partnerId = "P" + tid;
+        Db.execute(load("sql/settlement-job-setup.sql"), Map.of("PARTNER_ID", partnerId, "TID", tid));
+        String stubId = WireMockStubs.register(load("wiremock/settlement-job-rate-success.json").replace("${TID}", tid));
+        try {
+            BatchLauncher.Result r = BatchLauncher.launch(tid, List.of(
+                "--spring.batch.job.name=settlementJob", "partnerId=" + partnerId, "bbtg.tid=" + tid,
+                "--settlement.rate-url=http://wiremock:8080/t/" + tid), BATCH_TIMEOUT);
+
+            BatchMeta.Execution exec = BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", tid);  // identity_param
+            assertEquals("COMPLETED", exec.status());                                                      // O2
+            assertEquals(0, r.exitCode());                                                                 // O1 (O2 와 함께)
+            BatchMeta.Step step = exec.step("settleStep");
+            assertEquals(3, step.readCount());  assertEquals(3, step.writeCount());  assertEquals(0, step.processSkipCount());
+            assertEquals(3, Db.count("SELECT COUNT(*) FROM SETTLEMENT WHERE partner_id = ?", partnerId));  // O3
+            WireMockStubs.verifyCount(3, "/t/" + tid + "/rates/USD");                                      // O4
+        } finally {
+            WireMockStubs.remove(stubId);
+            Db.execute(load("sql/settlement-job-teardown.sql"), Map.of("PARTNER_ID", partnerId));
+        }
+    }
+}
+```
+
+메타테이블은 teardown 에서 **지우지 않는다** (실행 이력 자체가 관측 대상이고 식별 파라미터로 격리된다). setup/teardown 은 업무 테이블만 정리한다. 테스트 명명·유의미성은 `generate-tests/SKILL.md` §Step 4 를 따른다.
+
+## B5: 정적 검증
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile batch \
+  --batch-map .bbtg/artifacts/batch-map/settlementJob.json \
+  --java-file src/test/java/.../SettlementJobBatchBlackBoxTest.java \
+  --wiremock-dir src/test/resources/wiremock --sql-dir src/test/resources/sql
+```
+
+BB1~BB5 위반(인프로세스 import, exit code 단독 단언, Duration 누락·10분 초과, 락 불일치, `/t/${TID}` 프리픽스 누락)은 모두 수정 후 재검증한다. BB6·BB7 경고는 사유를 판단해 수정하거나 근거를 남긴다. 위반이 0이 될 때까지 반복한다.
+
+## B6: 실행·커버리지·뮤테이션
+
+`run-tests/SKILL.md` 의 **Phase 2~5 를 그대로 따르되 Phase 1 만 `run-batch-job` 으로 대체**한다.
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
+  --project-dir . --docker-compose docker/docker-compose.yml --project-name <compose-project> \
+  --test-classes "SettlementJobBatchBlackBoxTest" --test-task <BLACKBOX_TASK> \
+  --base-package com.example.settle \
+  --db-url "jdbc:mysql://localhost:13306/DEMO" --db-user demo --db-password demo1234 \
+  --wiremock-url http://localhost:9090 --batch-parallelism 2
+```
+
+1. GREEN 이 아니면 로그를 분석해 테스트·SQL 을 수정하고 재실행한다 (최대 3회, 이후 사용자에게 보고).
+2. `assess-coverage --dependency-map .bbtg/artifacts/dependency-map/{Job}.md` 로 판정하고 70% 미만이면 `run-tests` Phase 3 대로 보강한다.
+3. 커버리지 통과 후 `assess-mutation` 을 실행한다. 작업 트리는 생성 산출물을 커밋한 **clean 상태**여야 하며 `--allow-dirty` 는 쓰지 않는다. 명령 계약:
+   ```bash
+   python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-mutation/cli.py run \
+     --file src/main/java/com/example/settle/batch/SettlementProcessor.java --method process --max-mutants 8 \
+     --build-cmd "mvn -q -DskipTests package" \
+     --restart-cmd "docker compose -f docker/docker-compose.yml -p <name> build batch" \
+     --test-cmd "python3 $CLAUDE_PLUGIN_ROOT/skills/run-batch-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name <name> --test-classes SettlementJobBatchBlackBoxTest --no-coverage --base-package com.example.settle --db-url … --db-user … --db-password … --wiremock-url …" \
+     --work-dir .
+   ```
+4. 종료 시 `run-batch-job` 의 잔존 검사(`docker ps -a --filter label=bbtg.run=<RUN_ID>`)가 비어 있어야 green 이다. 무차별 `docker rm`/`prune` 은 쓰지 않는다.
+5. 단일 실행으로 수동 재현할 때: `run-batch-job … --launch -- --spring.batch.job.name=settlementJob partnerId=P001 bbtg.tid=T000001`.
+
+## 수동 진단 힌트
+
+| 증상 | 원인·조치 |
+|---|---|
+| `JobInstanceAlreadyCompleteException` | identifying 파라미터가 고유하지 않다. `identity_param` 을 tid 로 고유화했는지, 같은 값을 재사용한 케이스가 없는지 확인 |
+| `Deadlock found when trying to get lock` / `could not serialize access` | 동시 launch 의 메타테이블 INSERT 락 경합. compose 의 `SPRING_BATCH_JDBC_ISOLATION_LEVEL_FOR_CREATE=READ_COMMITTED` 확인. 재현되면 **사람이** `inspect-batch --parallel-override shared_scan` 으로 내리고 사유를 기록한다 |
+| "메타 미기록" (`findExecutionByParam` 0건) | ① `JobParametersValidator` 가 `bbtg.tid` 를 거부(launch 실패), ② 메타 스키마 부재 (`01-spring-batch-schema.sql` provisioning 누락), ③ 테스트가 `BatchLauncher` 를 거치지 않았거나 args 에 `spring.batch.job.name` 이 없음 |
+| JaCoCo 머지 대상 0개 | `batch` 서비스의 `JAVA_TOOL_OPTIONS` 치환 누락 또는 `BatchLauncher` 미사용 |
+
+## 한계 (이번 릴리스)
+
+- Spring Batch 6.x 는 정적 탐지만 지원한다 (`BatchMeta` 의 6.x 컬럼 분기는 합성 스키마로만 검증). 4.x `JobBuilderFactory` 는 미지원.
+- 실행기는 Docker 런처만 지원한다. 로컬 `java -jar` 런처, 단일 exec(`append=true`) 모드, 메타 이력 정리는 후속 릴리스다.
+- DB 는 MySQL/MariaDB/PostgreSQL 만 1차 지원한다 (H2/Oracle 은 `batch.supported=false`).
+- `parallel_safety` 는 정적 판정이다. 거짓 `partitioned` 가 가장 위험하므로 의심스러우면 `shared_scan` 으로 내린다.
+- 시퀀스 테이블(`BATCH_JOB_SEQ` 등) 경합은 `@ResourceLock` 으로 직렬화되지 않는다.

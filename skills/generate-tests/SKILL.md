@@ -3,6 +3,9 @@ name: generate-tests
 description: Use when the user asks to generate black-box / out-of-process integration tests for a Java/Spring API endpoint or controller — e.g. "OrderController에 대해 Black-Box API Integration Test를 생성해줘", "generate API integration tests for this controller". Orchestrates BBTG static-analysis skills through a strict Step 0→6 pipeline and produces test code, setup/teardown SQL, and WireMock stubs together.
 ---
 
+> **라우팅**: 대상이 Spring Batch Job 또는 `CommandLineRunner`/`ApplicationRunner`(`@RestController`/`@Controller`가 없는 진입점)이면 이 스킬이 아니라 `generate-batch-tests` 스킬을 사용한다.
+> 판정은 `inspect-batch --path . --list`의 `entry_points` 등재 여부로 한다 (`commands/create.md` 라우팅 결정표 참조).
+
 ## 사전 확인 (파이프라인 시작 전 필수)
 
 1. **Python 의존성**: `tree-sitter`, `tree-sitter-java` 패키지가 설치되어 있어야 한다. 없으면 사용자에게 안내한다.

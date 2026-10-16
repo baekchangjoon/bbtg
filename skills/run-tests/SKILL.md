@@ -5,6 +5,8 @@ description: Use when the user asks to run generated black-box tests and measure
 
 # Test Execution & Coverage-Driven Augmentation
 
+> 테스트 클래스명이 `*BatchBlackBoxTest`/`*RunBlackBoxTest`인 배치 테스트는 이 스킬의 Phase 1 대신 `run-batch-job` 스킬로 실행한다 (Phase 2~5는 `generate-batch-tests/SKILL.md` §B6 이 참조).
+
 이 스킬은 `generate-tests` 스킬의 Step 5(정적 검증) 이후, 테스트 실행과 커버리지 기반 테스트 보강 루프를 정의합니다.
 `generate-tests` 스킬의 Step 6에 해당하며, JaCoCo 서버 사이드 커버리지 측정을 통해 구문 커버리지 70% 이상을 보장합니다.
 
