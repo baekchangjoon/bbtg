@@ -1891,6 +1891,10 @@ check("REQ-002: MyBatis queryId → 테이블·WHERE", [(t["name"], sorted(c.upp
 
 # REQ-007 external_isolation 병합
 check("REQ-007: url_prefix", safety.merge_external_isolation(job, {"di_dependencies": [{"class": "RateClient", "test_strategy": "stub_via_wiremock", "url_properties": ["settlement.rate-url"]}], "external_calls": []}, "x.json")["mode"], "url_prefix")
+# 실제 find-external-calls 산출물 형태: external_calls[].deep_inspection.url_properties (fixture 에서 실측)
+_real_fec = {"external_calls": [{"type": "RateClient", "pattern": "di_component", "wiremock_applicable": True, "url_source": "property",
+                                 "deep_inspection": {"inspected": True, "uses_http": True, "url_properties": ["settlement.rate-url"], "hardcoded_urls": []}}]}
+check("REQ-007: url_prefix (실제 산출물 스키마 — deep_inspection.url_properties)", safety.merge_external_isolation(job, _real_fec, "x.json")["url_properties"], ["settlement.rate-url"])
 check("REQ-007: body_match", safety.merge_external_isolation(job, {"di_dependencies": [{"class": "RateClient", "test_strategy": "stub_via_wiremock", "url_properties": [], "request_tainted_params": ["orderId"]}], "external_calls": []}, "x.json")["mode"], "body_match")
 check("REQ-007: lock", safety.merge_external_isolation(job, {"di_dependencies": [{"class": "RateClient", "test_strategy": "stub_via_wiremock", "url_properties": []}], "external_calls": []}, "x.json")["mode"], "lock")
 check("REQ-007: none", safety.merge_external_isolation(job, {"di_dependencies": [], "external_calls": []}, "x.json")["mode"], "none")
@@ -2051,12 +2055,20 @@ def apply_override(ps: dict, override: str) -> dict:
     return out
 
 
+def _url_props_of(entry: dict) -> list:
+    """find-external-calls 산출물의 실제 스키마: url_properties 는 external_calls[].deep_inspection.url_properties 에 있다
+    (최상위 url_properties 는 DI 분석 산출물 {Class}.json 의 항목에서 쓴다). 둘 다 읽는다."""
+    props = list(entry.get("url_properties") or [])
+    props += list((entry.get("deep_inspection") or {}).get("url_properties") or [])
+    return props
+
+
 def merge_external_isolation(job: dict, fec: dict, source: str) -> dict:
     stubs = [d for d in fec.get("di_dependencies", []) if d.get("test_strategy") == "stub_via_wiremock"]
     stubs += [c for c in fec.get("external_calls", []) if c.get("wiremock_applicable")]
     if not stubs:
         return {"mode": "none", "url_properties": [], "source": source}
-    props = sorted({p for d in stubs for p in d.get("url_properties", [])})
+    props = sorted({p for d in stubs for p in _url_props_of(d)})
     if props:
         return {"mode": "url_prefix", "url_properties": props, "source": source}
     if any(d.get("request_tainted_params") for d in stubs):
