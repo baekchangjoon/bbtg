@@ -31,7 +31,7 @@
 | **selftest** | 스킬 단위 회귀 (`skills/<name>/selftest.py`) | 기존 관례인 평면 `check(name, actual, expected)`를 유지하되 `name`을 `"REQ-004: identity_param — 엄격 validator + 자유 키"`처럼 REQ-ID 접두어로 쓴다. 매트릭스 표기 `<skill>/selftest.py::REQ-004` | CI `tests`·`compat-py39` job |
 | **manual** | LLM이 수행하는 단계(Step B4 코드 생성, 슬래시 커맨드 라우팅). 작성자가 체크리스트를 수행하고 `examples/batch/README.md`에 기록 | 체크리스트 항목 `REQ-024: …` | 작성자 |
 
-**`tests/run_tests.py` 하네스 확장(필수 선행)**: 현재 `FIXTURES × SKILL_TESTS(7)`을 고정 반복하고 `returncode != 0`을 실패로 본다. 다음을 추가한다 — fixture 항목에 선택 키 `"skills": [...]`(실행할 기존 스킬 allowlist, 기본 7개 전부 — `springboot-batch`는 `inspect-auth`를 제외) 와 `"extra_cases": [{"id", "cmd", "check", "expect_exit_nonzero"}]`(케이스 ID가 있는 추가 케이스, 비0 exit 기대 가능). 출력은 `✅ <case-id>`. 확장 후 총 케이스 수는 **기존 23건(기대값 무변경) + 신규 16건 = 39건**이다(fixture `springboot-batch` 14건 + check-test-code 2건; 내역은 부록 A).
+**`tests/run_tests.py` 하네스 확장(필수 선행)**: 현재 `FIXTURES × SKILL_TESTS(7)`을 고정 반복하고 `returncode != 0`을 실패로 본다. 다음을 추가한다 — fixture 항목에 선택 키 `"skills": [...]`(실행할 기존 스킬 allowlist, 기본 7개 전부 — `springboot-batch`는 `inspect-auth`를 제외) 와 `"extra_cases": [{"id", "cmd", "check", "expect_exit_nonzero"}]`(케이스 ID가 있는 추가 케이스, 비0 exit 기대 가능). 출력은 `✅ <case-id>`. 확장 후 총 케이스 수는 **기존 23건(기대값 무변경) + 신규 17건 = 40건**이다(fixture `springboot-batch` 14건 + `springboot-mybatis::inspect-batch(none)` 1건 + check-test-code 2건; 내역은 부록 A). 배치 fixture의 `inspect-batch` 케이스 7건은 다른 스킬이 읽는 `batch-map` 산출물을 만들므로 **`pre_cases`로 skills 루프 앞에** 실행되고, `inspect-batch(external-calls)`만 `find-external-calls` 뒤의 `extra_cases`다.
 
 **생성 산출물(E2E)의 성격**: Step B4는 LLM 단계라 스크립트가 "생성 파이프라인 자체"를 검증할 수 없다. 따라서 (1) 작성자가 `generate-batch-tests/SKILL.md`를 따라 fixture의 **진입점 5개 전부**(`settlementJob`, `fullScanJob`, `strictJob`, `legacyJob`, `PurgeRunner`)에 대해 생성한 산출물을 `examples/batch/`에 고정하고(manual, 체크리스트 기록), (2) `run_e2e.py`는 그 고정 산출물이 설계 계약(정적 검증·실행·격리·누수)을 만족하는지를 **결정론적으로** 검사한다. E2E는 "고정 산출물이 계약을 만족한다"를 증명하는 것이며 "LLM이 항상 그렇게 생성한다"를 증명하지 않는다 — 이 한계는 README에 명시한다.
 
@@ -105,7 +105,7 @@
 
 ### REQ-008 — Runner 탐지
 - 유형: Functional / 우선순위: Must
-- 설명: `CommandLineRunner`/`ApplicationRunner` 구현 및 Spring Cloud Task `@EnableTask` 애플리케이션을 `kind=runner`로 탐지하고, `args[i]`·`getOptionValues("k")`·`containsOption("k")`·`getNonOptionArgs()`를 `input_axes(program_arg)`로, `ExitCodeGenerator`/`SpringApplication.exit`/`System.exit`를 `exit_code.generator`로 기록한다.
+- 설명: `CommandLineRunner`/`ApplicationRunner` 구현(단순명·FQN·제네릭 혼합 `implements` 선언 모두)을 `kind=runner`로 탐지한다. Spring Cloud Task `@EnableTask` 애플리케이션은 **이 두 인터페이스로 작업을 노출한 경우에만** 지원하며 `extra.cloud_task=true`로 표기한다(그 외 Cloud Task 형태는 REQ-044 범위 외). 또한 `args[i]`·`getOptionValues("k")`·`containsOption("k")`·`getNonOptionArgs()`를 `input_axes(program_arg)`로, `ExitCodeGenerator`/`SpringApplication.exit`/`System.exit`를 `exit_code.generator`로 기록한다.
 - 수용기준:
   - Given `PurgeRunner`, When `--runner com.example.settle.runner.PurgeRunner`, Then `input_axes`에 `--mode`, `exit_code.generator == "ExitCodeGenerator"`.
   - Given `@EnableTask` + `CommandLineRunner` 스니펫(selftest), Then `kind == runner`, `extra.cloud_task == true`. Given `args[0]`·`getNonOptionArgs()` 스니펫, Then `program_arg` 축 2건.
@@ -160,7 +160,9 @@
 - 유형: Functional / 우선순위: Must
 - 설명: 산출물 경로를 직접 받아 `[Mapper]`/`[Repository]` 라인에서 Mapper XML/Entity를 탐색하고 setup/teardown SQL 입력을 만든다. `--controller` 경로는 변경 없음.
 - 수용기준:
-  - Given `dependency-map/settlementJob.md`, Then ORDERS·SETTLEMENT 컬럼이 DDL 기반 타입(`type_source == ddl`)으로 추출된다. Given 기존 fixture `--controller` 케이스, Then 기대값 무변경.
+  - Given `dependency-map/settlementJob.md`(의존성 트리 섹션에 reader/writer `[Table]` 라인 포함), Then ORDERS·SETTLEMENT 컬럼이 DDL 기반 타입(`type_source == ddl`)으로 추출된다. Given 기존 fixture `--controller` 케이스, Then 기대값 무변경.
+  - Given ORDERS DDL 한 장(selftest, `load_ddl_files` 실제 구조), Then 보강 결과 `columns[0] == {db_column: ORDER_ID, is_pk: true, type_source: ddl, …}`.
+- 검증 레벨 보강: `derive-test-data/selftest.py::REQ-014` 추가.
 - 검증 레벨: CLI-fixture
 
 ### REQ-015 — `scan-test-assets --entry`
@@ -293,8 +295,8 @@
 - 유형: Functional / 우선순위: Must
 - 설명: `--batch-parallelism N`(기본 2)을 `-Djunit.jupiter.execution.parallel.config.fixed.parallelism=N`으로 변환해 테스트 JVM에 전달한다. `summary.json`은 실행 구간에서 `max_concurrency`를 계산한다.
 - 수용기준:
-  - Given `--batch-parallelism 4`(selftest), Then 테스트 커맨드에 해당 `-D` 포함; 미지정 시 `=2`.
-  - Given E2E-B3(settlement 클래스에 동시 실행 가능 메서드 ≥ 6), Then `summary.json.max_concurrency == 4`.
+  - Given `--batch-parallelism 4`(selftest), Then 테스트 커맨드에 해당 `-D` 포함; 미지정 시 `=2` (전달 자체는 selftest가 결정론적으로 고정).
+  - Given E2E-B3(settlement 클래스에 동시 실행 가능 메서드 ≥ 6, 병렬도 4), Then `summary.json.max_concurrency ≥ 3` (정확히 4는 JVM 기동 타이밍에 따라 flaky하므로 하한만 본다).
 - 검증 레벨: selftest + E2E(E2E-B3)
 
 ### REQ-028 — 타임아웃 시 컨테이너 제거
@@ -393,9 +395,9 @@
 
 ### REQ-037 — HTTP 파이프라인 회귀 0 (Non-functional)
 - 유형: Non-functional / 우선순위: Must
-- 설명: 기존 fixture 23케이스가 기대값 변경 없이 green이고(신규 포함 총 39건), selftest 15스위트가 CI `tests`(Python 3.12/3.13, tree-sitter 설치)와 `compat-py39`(Python 3.9 `compileall` + tree-sitter 없는 selftest) 두 job에서 green이다.
+- 설명: 기존 fixture 23케이스가 기대값 변경 없이 green이고(신규 17건 포함 총 40건), selftest 15스위트가 CI `tests`(Python 3.12/3.13, tree-sitter 설치)와 `compat-py39`(Python 3.9 `compileall` + tree-sitter 없는 selftest) 두 job에서 green이다.
 - 수용기준:
-  - Given 최종 브랜치, When CI `tests` job, Then `run_tests.py` 39/39 + `run_selftests.py` 15/15. When `compat-py39` job, Then `compileall` 성공 + selftest 15/15(폴백 경로).
+  - Given 최종 브랜치, When CI `tests` job, Then `run_tests.py` 40/40 + `run_selftests.py` 15/15. When `compat-py39` job, Then `compileall` 성공 + selftest 15/15(폴백 경로).
 - 검증 레벨: CLI-fixture + selftest (CI job 이름으로 추적)
 
 ### REQ-038 — 선행 리팩터의 동작 보존 (Non-functional)
@@ -431,7 +433,7 @@
 - 설명: README(KO/EN)·`plugin.json`·CI 주석을 갱신한다.
 - 수용기준(`run_e2e.py::docs_check`, 정적):
   - README 양어에 문자열 `inspect-batch`, `run-batch-job`, `generate-batch-tests`, `springboot-batch`, `examples/batch`, `batch-map/`, `batch-runs/`, `batch-output/`, "6.x" 범위 문구, "JobLauncherTestUtils"(다른 층 설명 문단), 설계 문서 링크 `docs/superpowers/specs/2026-10-16-batch-blackbox-support-design.md`가 있다.
-  - README의 셀프테스트 수가 15, fixture 케이스 수가 39로 갱신돼 있다. `.github/workflows/ci.yml` 주석의 "23케이스"가 "39케이스"로 갱신돼 있다.
+  - README의 셀프테스트 수가 15, fixture 케이스 수가 40으로 갱신돼 있다. `.github/workflows/ci.yml` 주석의 "23케이스"가 "40케이스"로 갱신돼 있다.
   - `plugin.json.version == "1.2.0"`, `keywords ⊇ {spring-batch, batch}`.
 - 검증 레벨: 정적
 
@@ -471,7 +473,7 @@ spec의 다음 서술은 비행위적(설명·근거)이거나 다른 REQ의 수
 | REQ-011 | `dependency-map --entry-kind batch` | `run_tests.py::springboot-batch::dependency-map`, `dependency-map/selftest.py::REQ-011`, 기존 fixture 3개 `dependency-map` | CLI-fixture+selftest | 🔴 planned |
 | REQ-012 | `plan-tests --entry-kind batch` | `run_tests.py::springboot-batch::plan-tests` | CLI-fixture | 🔴 planned |
 | REQ-013 | `collect-key-params` 배치 소스 | `plan-tests/selftest.py::REQ-013`, `run_tests.py::springboot-batch::plan-tests` | selftest+CLI-fixture | 🔴 planned |
-| REQ-014 | `derive-test-data --dependency-map` | `run_tests.py::springboot-batch::derive-test-data` | CLI-fixture | 🔴 planned |
+| REQ-014 | `derive-test-data --dependency-map` | `run_tests.py::springboot-batch::derive-test-data`, `derive-test-data/selftest.py::REQ-014` | CLI-fixture+selftest | 🔴 planned |
 | REQ-015 | `scan-test-assets --entry` | `scan-test-assets/selftest.py::REQ-015` | selftest | 🔴 planned |
 | REQ-016 | `check-test-code --profile batch` | `run_tests.py::check-test-code::batch-valid`, `::batch-invalid`, `check-test-code/selftest.py::REQ-016` | CLI-fixture+selftest | 🔴 planned |
 | REQ-017 | `prepare-test-env` batch 섹션 | `run_tests.py::springboot-batch::prepare-test-env`, 기존 fixture 3개 `prepare-test-env` | CLI-fixture | 🔴 planned |
@@ -501,7 +503,7 @@ spec의 다음 서술은 비행위적(설명·근거)이거나 다른 REQ의 수
 | REQ-035 | 뮤테이션 게이트 판정 | `run_e2e.py::E2E-B6` | E2E | 🔴 planned |
 | REQ-053 | 뮤테이션 소요 시간 | `run_e2e.py::E2E-B6` | E2E | 🔴 planned |
 | REQ-036 | 병렬 안정성 | `run_e2e.py::E2E-B3` | E2E | 🔴 planned |
-| REQ-037 | HTTP 회귀 0 | CI `tests` job(`run_tests.py` 39/39, `run_selftests.py` 15/15), CI `compat-py39` job; 로컬 `run_e2e.py::E2E-B8` | CLI-fixture+selftest | 🔴 planned |
+| REQ-037 | HTTP 회귀 0 | CI `tests` job(`run_tests.py` 40/40, `run_selftests.py` 15/15), CI `compat-py39` job; 로컬 `run_e2e.py::E2E-B8` | CLI-fixture+selftest | 🔴 planned |
 | REQ-038 | 리팩터 동작 보존 | 리팩터 커밋에서 `server-coverage/selftest.py`, `dependency-map/selftest.py`, `run_tests.py` | selftest+CLI-fixture | 🔴 planned |
 | REQ-039 | BatchMeta 식별(정상·0건) | `run_e2e.py::E2E-B2`, `::E2E-B13` | E2E | 🔴 planned |
 | REQ-046 | BatchMeta 식별 중복 | `run-batch-job/selftest.py::REQ-046` | selftest | 🔴 planned |
@@ -519,7 +521,7 @@ Coverage: 0/49 green (0%) — target 100% (대상: Must 38 + 미연기 Should 11
 
 ---
 
-## 부록 A — `tests/run_tests.py` 신규 케이스 16건
+## 부록 A — `tests/run_tests.py` 신규 케이스 17건
 
 | fixture | case-id | 내용 |
 |---|---|---|
@@ -540,7 +542,7 @@ Coverage: 0/49 green (0%) — target 100% (대상: Must 38 + 미연기 Should 11
 | springboot-mybatis | `inspect-batch(none)` | REQ-010, `expect_exit_nonzero` |
 | check-test-code | `batch-valid`, `batch-invalid` | REQ-016, 019, 020, 023 (2건) |
 
-`springboot-batch`의 `skills` allowlist = `inspect-stack, dependency-map, plan-tests, find-external-calls, prepare-test-env, derive-test-data`(`inspect-auth` 제외). 기존 23 + 16 = **39**.
+`springboot-batch`의 `skills` allowlist = `inspect-stack, dependency-map, plan-tests, find-external-calls, prepare-test-env, derive-test-data`(`inspect-auth` 제외). 기존 23 + 14 + 1 + 2 = **40**.
 
 ## 부록 B — 3-벤더 리뷰 반영 내역 (요구사항명세, 1라운드)
 
@@ -548,7 +550,7 @@ Coverage: 0/49 green (0%) — target 100% (대상: Must 38 + 미연기 Should 11
 
 | ID | 심각도 | 판정 | 반영 |
 |---|---|---|---|
-| I1 하네스에 케이스 ID 없음·fixture 추가 시 7스킬 전부 실행 | critical | 채택 | "검증 레벨" 절의 하네스 확장(`skills` allowlist + `extra_cases`), 매트릭스 ID 전면 재작성, 총 39건 명시, 부록 A |
+| I1 하네스에 케이스 ID 없음·fixture 추가 시 7스킬 전부 실행 | critical | 채택 | "검증 레벨" 절의 하네스 확장(`skills` allowlist + `pre_cases`/`extra_cases`), 매트릭스 ID 전면 재작성, 총 40건 명시(plan 리뷰에서 39→40 정정), 부록 A |
 | I2 비0 exit 수용기준 표현 불가 | important | 채택 | `expect_exit_nonzero` + 일부는 selftest subprocess로 이동(REQ-010·011·015) |
 | I3 selftest `test_*` 함수 없음·REQ-ID 태깅 규약 부재 | important | 채택 | `check("REQ-xxx: …")` 규약, 매트릭스 `<skill>/selftest.py::REQ-xxx` |
 | I4 생성 E2E 순환성·고정 산출물 범위 누락 | important | 채택 | "생성 산출물의 성격" 절, REQ-018을 진입점 5개로 확장, 변형 fixture 대신 `legacyJob` 추가 |
@@ -562,7 +564,7 @@ Coverage: 0/49 green (0%) — target 100% (대상: Must 38 + 미연기 Should 11
 | I12 복합 REQ 분할 | recommended | 부분 채택 | REQ-029→029+045, REQ-039→039+046+047 분할. REQ-004·025는 한 행위(선택 규칙/루프)로 유지하되 수용기준을 절별로 열거 |
 | I13 DoD "≥1개" 약함 | recommended | 채택 | 머리말 DoD를 "명시된 수용 테스트 전부 통과 + E2E·CI 전부 green"으로 |
 | I14 REQ-024 manual 표기·REQ-037 CI job 참조 | recommended | 채택 | 반영 |
-| I15 23건 표현 | recommended | 채택 | "기존 23 무변경 + 신규 16 = 39" |
+| I15 23건 표현 | recommended | 채택 | "기존 23 무변경 + 신규 17 = 40"(plan 리뷰에서 산술 정정) |
 | I16 REQ-040 검사 항목 누락 | recommended | 채택 | 문자열·수치·키워드·링크 검사 확장 |
 
 ### B.2 GPT (kiro gpt-5.6-terra) — 9건

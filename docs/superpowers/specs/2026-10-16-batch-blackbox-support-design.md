@@ -548,9 +548,8 @@ SettlementJobConfig.java ──inspect-batch──▶ batch-map/settlementJob.{m
 class SettlementJobBatchBlackBoxTest {
     private static final String RUN_ID = System.getProperty("test.run.id", "%06x".formatted(ThreadLocalRandom.current().nextInt(0xFFFFFF)));
     private static final Duration BATCH_TIMEOUT = Duration.ofMinutes(3);
-    private static final AtomicInteger seq = new AtomicInteger();
-
-    private String tid() { return "T" + RUN_ID + "%03d".formatted(seq.incrementAndGet()); }
+    // tid 는 BatchLauncher.nextTid() 가 JVM 전역으로 발급한다 — 클래스별 카운터를 두면 동시에 도는 다른 클래스와 컨테이너 이름·exec 파일이 충돌한다
+    private String tid() { return BatchLauncher.nextTid(); }
 
     @Test
     void happyPath_paidOrders_settled() throws Exception {
@@ -646,7 +645,7 @@ Spring Batch 6 + Boot 4 실행 fixture는 범위 밖(§2.2).
 ### 9.2 자동 회귀 (CI 포함)
 
 - **선행 리팩터 게이트**: `common_lib/coverage_tools.py`·`common_lib/sql_tables.py` 이동 후 `server-coverage/selftest.py` 38케이스·`dependency-map/selftest.py` 33케이스·fixture 23케이스 green(동작 보존 증명).
-- **하네스 확장**: `tests/run_tests.py`는 현재 `FIXTURES × SKILL_TESTS(7)`을 고정 반복하고 비0 exit를 실패로 본다. fixture 항목에 `"skills"`(실행할 기존 스킬 allowlist — `springboot-batch`는 `inspect-auth` 제외)와 `"extra_cases"`(케이스 ID·명령·검사 함수·`expect_exit_nonzero`)를 추가하고 `✅ <case-id>`로 출력한다. 기존 23건은 기대값 무변경, 신규 16건으로 총 39건(내역은 요구사항명세 부록 A).
+- **하네스 확장**: `tests/run_tests.py`는 현재 `FIXTURES × SKILL_TESTS(7)`을 고정 반복하고 비0 exit를 실패로 본다. fixture 항목에 `"skills"`(실행할 기존 스킬 allowlist — `springboot-batch`는 `inspect-auth` 제외)와 `"pre_cases"`/`"extra_cases"`(케이스 ID·명령·검사 함수·`expect_exit_nonzero`; `pre_cases`는 skills 루프 앞에 실행되어 `batch-map` 산출물을 먼저 만든다)를 추가하고 `✅ <case-id>`로 출력한다. 기존 23건은 기대값 무변경, 신규 17건으로 총 40건(내역은 요구사항명세 부록 A).
 - `tests/run_tests.py`에 `springboot-batch` fixture 항목 추가: `inspect-batch --list`(Job 4 · Runner 1; `settlementJob.parallel_safety.verdict == partitioned` & `identity_param.name == bbtg.tid`; `fullScanJob == shared_scan`; `strictJob.identity_param == {asOfDate, injected=false}`; `PurgeRunner.exit_code.generator == "ExitCodeGenerator"`; `schema_init.provision_required == true`), `dependency-map --entry-kind batch`(`[DI] RateClient.getRate`, 테이블 `ORDERS`·`SETTLEMENT`), `plan-tests --entry-kind batch`(접두사에 `Skip Path` 포함, `partnerId` RED), `prepare-test-env`(`batch.present == true`, `supported == true`, `compose_service == "batch"`), `find-external-calls`(`url_properties` ⊇ `settlement.rate-url`), `derive-test-data --dependency-map`(ORDERS·SETTLEMENT 컬럼). 기존 fixture 3개의 기대값은 **변경 없음**(G5).
 - selftest 신설 2개(`inspect-batch`, `run-batch-job`) + `check-test-code`에 `tests/validate-fixtures/batch-valid`·`batch-invalid`(BB1~BB5 위반 각 1건 + BB6 경고 1건) 추가 → `tests/run_tests.py`의 check-test-code 케이스 2건 추가.
 - `tests/run_selftests.py`는 glob이라 자동 포함. CI `compat-py39`(정규식 폴백)에서도 신설 selftest가 green이어야 한다.
@@ -791,12 +790,13 @@ Spring Batch 6 + Boot 4 실행 fixture는 범위 밖(§2.2).
 
 | 정정 | 위치 | 출처 |
 |---|---|---|
+| 하네스 `pre_cases` 도입, 총 케이스 40건(23+17), tid는 `BatchLauncher.nextTid()` JVM 전역 발급, E2E-B3 `max_concurrency ≥ 3` | §9.2, §7 | plan 리뷰(2026-10-17) GPT I4·I5 / Claude I1·I4·I13 |
 | `schema_init` 소유자를 `prepare-test-env`로 단일화, `inspect-batch` JSON에서 제거 | §4.1 | 요구사항 리뷰 C-I10 / G-I9 |
 | `summary.json`에 `max_concurrency` 정의(구간 스윕) | §4.2 | C-I11 |
 | `--launch`·`--no-coverage` 명시, 로컬 런처·단일 exec·메타 정리 옵션을 **이번 릴리스 코드에서 제외** | §4.2, §4.3, §5.3, §5.4 | C-I5(f), G-I6 |
 | BB7(generator 없는 Runner의 비0 exit 기대) 경고 추가 | §4.6 | G-I3 |
 | `assess-mutation` 완전 명령 계약(`--build-cmd` 포함) + clean 스크래치 저장소 실행 | §4.10, §9.3 | G-I1, C-I9 |
 | fixture에 `legacyJob`(커스텀 Reader, `unknown` 경로) 추가 — 변형 fixture 대체 | §9.1 | C-I4 |
-| `tests/run_tests.py` 하네스 확장(`skills` allowlist, `extra_cases`, `expect_exit_nonzero`), 총 39건 | §9.2 | C-I1, C-I2 |
+| `tests/run_tests.py` 하네스 확장(`skills` allowlist, `pre_cases`/`extra_cases`, `expect_exit_nonzero`), 총 40건 | §9.2 | C-I1, C-I2 (plan 리뷰에서 39→40 정정) |
 | `BatchLauncher`·`BatchMeta` 템플릿 경로 `skills/generate-batch-tests/templates/` | §4.3 | C-I8 |
 | E2E의 성격(고정 산출물 결정론 검증 vs LLM 생성) 명시 | §9.3 | C-I4 |

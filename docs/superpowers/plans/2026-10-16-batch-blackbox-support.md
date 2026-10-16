@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** bbtg가 Spring Batch 5.x Job과 단발 실행형(CommandLineRunner/ApplicationRunner/Spring Cloud Task)에 대해 HTTP와 같은 산출물 세트(테스트 코드·SQL·WireMock 스텁·compose 환경)를 생성·실행·검증하게 한다.
+**Goal:** bbtg가 Spring Batch 5.x Job과 단발 실행형(`CommandLineRunner`/`ApplicationRunner` 구현 — Spring Cloud Task `@EnableTask` 애플리케이션도 이 두 인터페이스로 작업을 노출한 경우에 한함)에 대해 HTTP와 같은 산출물 세트(테스트 코드·SQL·WireMock 스텁·compose 환경)를 생성·실행·검증하게 한다.
 
 **Architecture:** `common_lib/entry_point.py`로 진입점을 추상화하고, 신설 `inspect-batch`(정적 탐지)·`run-batch-job`(실행·커버리지)·`generate-batch-tests`(LLM 지시서)를 두며, 기존 `dependency-map`·`plan-tests`·`check-test-code`·`prepare-test-env`·`scan-test-assets`·`derive-test-data`는 인자 1~2개로 최소 확장한다. 배치는 실행 1회 = 프로세스 1회이므로 `docker compose run --rm batch`로 띄우고 실행별 JaCoCo exec를 머지한다. 병렬 격리는 Job별 정적 `parallel_safety` 판정 + 대칭 `@ResourceLock` + 실행별 WireMock URL 프리픽스로 한다.
 
@@ -79,7 +79,7 @@ Expected: `REQ-038: common_lib 모듈 import` 1건 FAIL (ModuleNotFoundError 메
 
 - [ ] **Step 3: `coverage_tools.py` 생성 — server-coverage/cli.py에서 함수 블록을 그대로 옮긴다**
 
-옮길 함수(정의 순서 유지): `detect_build_system`, `available_build_systems`, `load_test_assets_scan`, `parse_task_id`, `_class_simple_name`, `check_task_selects_classes`, `resolve_test_invocation`, `_jar_suffix`, `_find_jar_in_maven`, `_find_jar_in_gradle`, `find_jacoco_jar`, `_has_jar_maven`, `_has_jar_gradle`, `find_jacoco_common_version`, `check_server`, `wait_for_server`, `_strip_jacoco_agent`, `merge_java_tool_options`, `_gradle_version`, `gradle_rerun_flag`, `check_compose_java_tool_options`, `_compose_cmd`, `_compose_dir`, `build_sys_props`, `build_test_command`, `gradle_test_results_dir`, `run_tests`, `parse_test_counts`, `_parse_gradle_test_results`, `generate_report`, `parse_coverage_report`, `print_summary`. **남기는 함수**(app 수명주기): `start_server`, `stop_server`, `docker_compose_start`, `docker_compose_stop_app`, `docker_compose_restart_app`, `main`.
+옮길 함수(정의 순서 유지): `detect_build_system`, `available_build_systems`, `load_test_assets_scan`, `parse_task_id`, `_class_simple_name`, `check_task_selects_classes`, `resolve_test_invocation`, `_jar_suffix`, `_find_jar_in_maven`, `_find_jar_in_gradle`, `find_jacoco_jar`, `_has_jar_maven`, `_has_jar_gradle`, `find_jacoco_common_version`, `_strip_jacoco_agent`, `merge_java_tool_options`, `_gradle_version`, `gradle_rerun_flag`, `check_compose_java_tool_options`, `_compose_cmd`, `_compose_dir`, `build_sys_props`, `build_test_command`, `gradle_test_results_dir`, `run_tests`, `parse_test_counts`, `_parse_gradle_test_results`, `generate_report`, `parse_coverage_report`, `print_summary`. **남기는 함수**(app 수명주기 — 배치 실행기는 쓰지 않는다): `check_server`, `wait_for_server`, `start_server`, `stop_server`, `docker_compose_start`, `docker_compose_stop_app`, `docker_compose_restart_app`, `main`.
 
 파일 머리:
 
@@ -119,7 +119,7 @@ src = Path("skills/server-coverage/cli.py").read_text(encoding="utf-8")
 names = ["detect_build_system","available_build_systems","load_test_assets_scan","parse_task_id",
  "_class_simple_name","check_task_selects_classes","resolve_test_invocation","_jar_suffix",
  "_find_jar_in_maven","_find_jar_in_gradle","find_jacoco_jar","_has_jar_maven","_has_jar_gradle",
- "find_jacoco_common_version","check_server","wait_for_server","_strip_jacoco_agent",
+ "find_jacoco_common_version","_strip_jacoco_agent",
  "merge_java_tool_options","_gradle_version","gradle_rerun_flag","check_compose_java_tool_options",
  "_compose_cmd","_compose_dir","build_sys_props","build_test_command","gradle_test_results_dir",
  "run_tests","parse_test_counts","_parse_gradle_test_results","generate_report",
@@ -142,7 +142,7 @@ from common_lib.coverage_tools import (  # noqa: E402
     detect_build_system, available_build_systems, load_test_assets_scan, parse_task_id,
     _class_simple_name, check_task_selects_classes, resolve_test_invocation, _jar_suffix,
     _find_jar_in_maven, _find_jar_in_gradle, find_jacoco_jar, _has_jar_maven, _has_jar_gradle,
-    find_jacoco_common_version, check_server, wait_for_server, _strip_jacoco_agent,
+    find_jacoco_common_version, _strip_jacoco_agent,
     merge_java_tool_options, _gradle_version, gradle_rerun_flag, check_compose_java_tool_options,
     _compose_cmd, _compose_dir, build_sys_props, build_test_command, gradle_test_results_dir,
     run_tests, parse_test_counts, _parse_gradle_test_results, generate_report,
@@ -154,7 +154,21 @@ from common_lib.coverage_tools import (  # noqa: E402
 
 - [ ] **Step 4: `sql_tables.py` 생성 — dependency-map/cli.py에서 이동**
 
-같은 방식으로 `TableInfo`, `MapperSqlInfo`(dataclass 2개), `find_src_root`, `find_mapper_root`, `fqn_to_file`, `find_mybatis_sql`, `extract_tables_from_sql`, `extract_columns_for_table`, `extract_insert_columns`, `extract_update_columns`, `_detect_query_type`, `_extract_tables_from_jpql`, `_resolve_entity_table_name`을 옮긴다(`re.split` 패턴에 `@dataclass` 경계를 포함: `r'(?m)^(?=def |@dataclass|class |# ---|if __name__)'`). 파일 끝에 별칭:
+같은 방식으로 `TableInfo`, `MapperSqlInfo`(dataclass 2개), `find_src_root`, `find_mapper_root`, `fqn_to_file`, `find_mybatis_sql`, `extract_tables_from_sql`, `extract_columns_for_table`, `extract_insert_columns`, `extract_update_columns`, `_detect_query_type`, `_extract_tables_from_jpql`, `_resolve_entity_table_name`을 옮긴다(`re.split` 패턴에 `@dataclass` 경계를 포함: `r'(?m)^(?=def |@dataclass|class |# ---|if __name__)'`). 이동 블록이 참조하는 **모듈 수준 상수**(`_NON_ALIAS_KEYWORDS` 등 `extract_tables_from_sql` 위에 정의된 `_`-접두 상수)도 함께 옮기고, 옮긴 뒤 `python3 -c "import sys; sys.path.insert(0,'skills'); import common_lib.sql_tables"`로 NameError가 없는지 확인한다. 파일 머리는 다음과 같다(`from __future__ import annotations`가 없으면 `Path | None` 어노테이션이 3.9에서 즉시 실패한다):
+
+```python
+#!/usr/bin/env python3
+"""SQL/MyBatis/JPQL 테이블·컬럼 해석 유틸리티 — dependency-map 에서 동작 변경 없이 이동 (REQ-038)."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from common_lib.source_parser import JavaParser
+```
+
+파일 끝에 별칭:
 
 ```python
 detect_query_type = _detect_query_type
@@ -184,7 +198,7 @@ python3 skills/dependency-map/selftest.py
 python3 tests/run_tests.py
 python3 -m compileall -q skills tests
 ```
-Expected: common_lib `34/34`(27 + 7), server-coverage `38/38`, dependency-map `33/33`, fixture `23/23`, compileall 무출력.
+Expected: common_lib `34/34`(27 + 7), server-coverage `38/38`, dependency-map `33/33`, fixture `23/23`, compileall 무출력. Python 3.9가 설치돼 있으면 `python3.9 -m py_compile skills/common_lib/*.py`도 통과(없으면 CI `compat-py39`가 잡는다고 커밋 메시지에 적는다).
 
 - [ ] **Step 6: 커밋**
 
@@ -351,14 +365,14 @@ def entry_point_from_http(controller_class: str, http_method: str, path: str, ha
 
 ### Task 2: fixture `tests/springboot-batch` + `tests/run_tests.py` 하네스 확장
 
-**REQ-IDs:** REQ-037 (총 39건 구조), REQ-001~017·048의 CLI-fixture 케이스 등록(red)
+**REQ-IDs:** REQ-037 (총 40건 구조), REQ-001~017·048의 CLI-fixture 케이스 등록(red)
 
 **Files:**
 - Create: `tests/springboot-batch/pom.xml`, `db/init-schema.sql`, `src/main/resources/application.yml`, `src/main/resources/mapper/PartnerMapper.xml`, `src/main/java/com/example/settle/{SettleApplication,batch/SettlementJobConfig,batch/FullScanJobConfig,batch/StrictJobConfig,batch/LegacyJobConfig,batch/LegacyOrderReader,batch/SettlementProcessor,batch/RateUnavailableException,external/RateClient,mapper/PartnerMapper,model/Order,model/Settlement,runner/PurgeRunner}.java`
 - Modify: `tests/run_tests.py` (FIXTURES 항목, `skills`·`extra_cases` 지원, check 함수들)
 
 **Interfaces:**
-- Produces: fixture 소스(아래 전문), `run_tests.py`의 `FIXTURES[name]["skills"]: list[str]`(allowlist, 없으면 7개 전부), `FIXTURES[name]["extra_cases"]: list[dict]` — `{"id": str, "cmd": callable(skills_dir, project_dir, fixture) -> list, "check": callable(output, fixture) -> list[str], "expect_exit_nonzero": bool}`. 출력 `✅ <id>`.
+- Produces: fixture 소스(아래 전문), `run_tests.py`의 `FIXTURES[name]["skills"]: list[str]`(allowlist, 없으면 7개 전부), `FIXTURES[name]["pre_cases"]`(skills 루프 **앞**)·`["extra_cases"]`(skills 루프 **뒤**): `list[dict]` — `{"id": str, "cmd": callable(skills_dir, project_dir, fixture) -> list, "check": callable(output, fixture) -> list[str], "expect_exit_nonzero": bool}`. 출력 `✅ <id>`. 총 케이스 수는 23(기존) + 15(Task 2) + 2(Task 9) = **40**.
 - 이 task 종료 시 신규 16건 중 기존 스킬 6건은 **실패(red)**(배치 모드 미구현), `inspect-batch(*)` 8건은 **실패**(스킬 없음), check-test-code 2건은 Task 9에서 추가. 기존 23건은 green 유지.
 
 - [ ] **Step 1: pom.xml**
@@ -1196,7 +1210,7 @@ def _chk_external(output, fixture):
 def _chk_none(output, fixture):
     return [] if "배치 진입점 없음" in output else ["REQ-010 message missing"]
 
-BATCH_EXTRA_CASES = [
+BATCH_PRE_CASES = [    # skills 루프보다 먼저 — batch-map 산출물을 만든다
     {"id": "inspect-batch(list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_list},
     {"id": "inspect-batch(settlementJob)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "settlementJob"), "check": _chk_settlement},
     {"id": "inspect-batch(fullScanJob)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "fullScanJob"), "check": _chk_fullscan},
@@ -1204,15 +1218,18 @@ BATCH_EXTRA_CASES = [
     {"id": "inspect-batch(legacyJob)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "legacyJob"), "check": _chk_legacy},
     {"id": "inspect-batch(legacyJob-override)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "legacyJob", "--parallel-override", "shared_scan"), "check": _chk_legacy_override},
     {"id": "inspect-batch(runner)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--runner", "com.example.settle.runner.PurgeRunner"), "check": _chk_runner},
+]
+BATCH_EXTRA_CASES = [  # skills 루프 뒤 — find-external-calls 산출물을 읽는다
     {"id": "inspect-batch(external-calls)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "settlementJob", "--external-calls", str(p / ".bbtg/artifacts/find-external-calls/SettlementProcessor_process.json")), "check": _chk_external},
 ]
+FIXTURES["springboot-batch"]["pre_cases"] = BATCH_PRE_CASES
 FIXTURES["springboot-batch"]["extra_cases"] = BATCH_EXTRA_CASES
 FIXTURES["springboot-mybatis"]["extra_cases"] = [
     {"id": "inspect-batch(none)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_none, "expect_exit_nonzero": True},
 ]
 ```
 
-`inspect-batch(external-calls)`는 `find-external-calls` 산출물에 의존하므로 **기존 스킬 실행 뒤**에 돌아야 한다 — 러너 루프에서 `extra_cases`는 `skills` 다음에 실행한다(아래). `find-external-calls`의 cmd 빌더는 fixture의 `controller`/`controller_method`(= `SettlementProcessor`/`process`)를 그대로 쓰므로 산출물 `find-external-calls/SettlementProcessor_process.json`이 생긴다.
+**실행 순서(의존성)**: `dependency-map`·`plan-tests`·`derive-test-data`의 배치 모드는 `.bbtg/artifacts/batch-map/settlementJob.json`을, `derive-test-data`는 또 `dependency-map/settlementJob.md`를 읽는다. `.bbtg/`는 gitignore라 CI는 매번 깨끗한 상태다. 따라서 fixture 항목에 **`"pre_cases"`**(skills 루프 **앞**에 실행)와 `"extra_cases"`(skills 루프 **뒤**)를 둔다: `inspect-batch(list|settlementJob|fullScanJob|strictJob|legacyJob|legacyJob-override|runner)` 7건은 `pre_cases`, `inspect-batch(external-calls)`는 `find-external-calls` 산출물이 필요하므로 `extra_cases`. 기존 `SKILL_TESTS` 순서(dependency-map → … → derive-test-data)가 dependency-map 산출물 선행을 보장한다. `find-external-calls`의 cmd 빌더는 fixture의 `controller`/`controller_method`(= `SettlementProcessor`/`process`)를 그대로 쓰므로 산출물 `find-external-calls/SettlementProcessor_process.json`이 생긴다. 어떤 task도 "두 번 돌리면 통과"에 의존하지 않는다.
 
 `run_skill_test`에 `expect_exit_nonzero` 인자 추가와 러너 루프 변경:
 
@@ -1236,10 +1253,12 @@ def run_skill_test(skill_name, cmd_builder, checker, skills_dir, project_dir, fi
     return (False, errors) if errors else (True, [])
 ```
 
-루프:
+루프(`run_cases(fixture.get("pre_cases", []))` → skills → `run_cases(fixture.get("extra_cases", []))` 순. 아래 extra_cases 블록을 `run_cases` 헬퍼로 묶어 두 번 호출한다):
 
 ```python
         allow = fixture.get("skills")
+        for case in fixture.get("pre_cases", []):      # 산출물 선행 생성 (inspect-batch → batch-map)
+            ...  # extra_cases 와 동일한 실행·집계 코드 (헬퍼 run_cases 로 공유)
         for skill_name, cmd_builder, checker in skill_tests:
             if allow is not None and skill_name not in allow:
                 continue
@@ -1264,7 +1283,7 @@ def run_skill_test(skill_name, cmd_builder, checker, skills_dir, project_dir, fi
 - [ ] **Step 7: red 확인 + 기존 green 확인**
 
 Run: `python3 tests/run_tests.py`
-Expected: 기존 23건 ✅, `springboot-batch` 6 + 8 = 14건과 `springboot-mybatis::inspect-batch(none)` 1건은 ❌ (스킬·모드 미구현). 요약 `23/38 passed`. (check-test-code 2건은 Task 9에서 추가되어 39가 된다.)
+Expected: 기존 23건 ✅, `springboot-batch` 6 + 8 = 14건과 `springboot-mybatis::inspect-batch(none)` 1건은 ❌ (스킬·모드 미구현). 요약 `23/38 passed`. (check-test-code 배치 2건은 Task 9에서 추가되어 총 **40**이 된다: 23 + 15 + 2.)
 
 - [ ] **Step 8: 커밋** — `git add tests/springboot-batch tests/run_tests.py && git commit -m "test(fixture): springboot-batch fixture(Job 4·Runner 1) + run_tests.py 하네스 확장(skills allowlist·extra_cases·expect_exit_nonzero), 배치 케이스 15건 red 등록"`
 
@@ -1447,7 +1466,8 @@ def case_b3(ws):
             return log(reqs, "E2E-B3", "repeat %d/5 green" % (i + 1), "FAIL\n" + (p.stdout + p.stderr)[-2000:])
         _, summary = load_runs(ws)
         maxc = max(maxc, summary.get("max_concurrency", 0))
-    log(reqs, "E2E-B3", "5 repeats green, max_concurrency=%d (expect 4)" % maxc, "PASS" if maxc == 4 else "FAIL")
+    # 병렬도 4 "전달" 은 selftest(REQ-027) 가 결정론적으로 고정한다. 여기서는 실제 동시 실행이 일어났음(>=3) 을 본다 — ==4 는 JVM 기동 타이밍에 따라 flaky 하다.
+    log(reqs, "E2E-B3", "5 repeats green, max_concurrency=%d (expect >=3)" % maxc, "PASS" if maxc >= 3 else "FAIL")
 
 
 def case_b4(ws):
@@ -1497,8 +1517,8 @@ def case_b8(ws):
     p1 = sh([sys.executable, str(REPO / "tests" / "run_tests.py")], REPO, timeout=1800)
     p2 = sh([sys.executable, str(REPO / "tests" / "run_selftests.py")], REPO, timeout=1800)
     p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
-    ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "39/39" in p1.stdout and "15/15" in p2.stdout
-    log(["REQ-037"], "E2E-B8", "run_tests 39/39, selftests 15/15, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
+    ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "40/40" in p1.stdout and "15/15" in p2.stdout
+    log(["REQ-037"], "E2E-B8", "run_tests 40/40, selftests 15/15, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
 
 
 def case_b9(ws):
@@ -1583,10 +1603,10 @@ def case_docs(ws):
         errs.append("version=%s" % plugin.get("version"))
     if not {"spring-batch", "batch"} <= set(plugin.get("keywords", [])):
         errs.append("keywords")
-    if "15" not in ko or "39" not in ko:
-        errs.append("counts 15/39 in README.md")
-    if "39케이스" not in ci:
-        errs.append("ci.yml 39케이스")
+    if "15" not in ko or "40" not in ko:
+        errs.append("counts 15/40 in README.md")
+    if "40케이스" not in ci:
+        errs.append("ci.yml 40케이스")
     log(["REQ-040", "REQ-024"], "docs_check", "README/plugin.json/ci.yml updated", "PASS" if not errs else "FAIL %s" % errs)
 
 
@@ -1641,7 +1661,7 @@ if __name__ == "__main__":
 
 `tests/e2e/batch/README.md`(한국어, 40줄 이내): 전제(Docker·JDK17·Maven·MySQL 포트 13307·WireMock 9091이 비어 있을 것), 실행 명령, 케이스↔REQ 표(요구사항명세 교차표 복사), "고정 산출물이 계약을 만족함을 검증하며 LLM 생성 자체를 검증하지 않음" 한계.
 
-- [ ] **Step 2: red 확인** — Run: `python3 tests/e2e/batch/run_e2e.py --all` → 모든 케이스 FAIL(`examples/batch/ missing`, docs_check missing, E2E-B8은 `39/39` 불일치), exit 1. **이 상태가 정상이다(red).**
+- [ ] **Step 2: red 확인** — Run: `python3 tests/e2e/batch/run_e2e.py --all` → 모든 케이스 FAIL(`examples/batch/ missing`, docs_check missing, E2E-B8은 `40/40` 불일치), exit 1. **이 상태가 정상이다(red).**
 - [ ] **Step 3: 요구사항명세 매트릭스에서 E2E 행의 상태를 🔴→🟡로 갱신**(REQ-018~036, 039, 045, 050, 051, 053, 040, 024). 해당 행만 편집기로 바꾼다.
 - [ ] **Step 4: 커밋** — `git add tests/e2e docs/superpowers/requirements && git commit -m "test(e2e): 배치 수용 테스트 run_e2e.py (E2E-B1~B14, docs_check) red 등록"`
 
@@ -1895,8 +1915,14 @@ import org.springframework.cloud.task.configuration.EnableTask;
 @EnableTask
 public class App implements CommandLineRunner { public void run(String... args) { String first = args[0]; System.exit(1); } }
 '''
-r3 = _src_root({"a/PurgeRunner.java": RUNNER, "a/App.java": CLR})
-check("REQ-008: Runner 열거", sorted((e["kind"], e["name"]) for e in detect.scan_entry_points(r3, PARSER)), [("runner", "App"), ("runner", "PurgeRunner")])
+FQN_RUNNER = '''package a;
+public class FqnRunner implements org.springframework.boot.ApplicationRunner, org.springframework.boot.ExitCodeGenerator, org.springframework.batch.item.ItemProcessor<Order, Order> {
+  public void run(org.springframework.boot.ApplicationArguments args) {} public int getExitCode() { return 0; } public Order process(Order o) { return o; } }
+'''
+r3 = _src_root({"a/PurgeRunner.java": RUNNER, "a/App.java": CLR, "a/FqnRunner.java": FQN_RUNNER, "a/Order.java": ORDER})
+check("REQ-008: Runner 열거 (FQN·제네릭 혼합 선언 포함)", sorted((e["kind"], e["name"]) for e in detect.scan_entry_points(r3, PARSER)), [("runner", "App"), ("runner", "FqnRunner"), ("runner", "PurgeRunner")])
+check("REQ-008: FQN 선언의 ExitCodeGenerator 탐지", detect.analyze_runner("a.FqnRunner", r3, PARSER)["exit_code"]["generator"], "ExitCodeGenerator")
+check("REQ-002: 제네릭 없는 chunk(50, tx) 도 매칭", bool(detect._CHUNK.search(".chunk(50, tx)")) and bool(detect._CHUNK.search(".<A, B>chunk(100, tx)")), True)
 run = detect.analyze_runner("a.PurgeRunner", r3, PARSER)
 check("REQ-008: --mode 축 + ExitCodeGenerator", ([a["name"] for a in run["input_axes"]], run["exit_code"]["generator"]), (["--mode"], "ExitCodeGenerator"))
 app = detect.analyze_runner("a.App", r3, PARSER)
@@ -2056,7 +2082,8 @@ LAST_WARNINGS: list = []
 _JOB_BUILDER = re.compile(r'new\s+JobBuilder\s*\(\s*"([^"]+)"')
 _OLD_FACTORY = re.compile(r'\bJobBuilderFactory\b')
 _STEP_BUILDER = re.compile(r'new\s+StepBuilder\s*\(\s*"([^"]+)"')
-_CHUNK = re.compile(r'\.chunk\s*\(\s*(\d+)')
+_CHUNK = re.compile(r'(?:\.|>)\s*chunk\s*\(\s*(\d+)')      # `.<I,O>chunk(100, tx)` 는 `>chunk(` 로 나타난다. `.chunk(policy, tx)` 는 미지원(tasklet 로 분류, 경고)
+_RUNNER_IMPL = re.compile(r'implements\s+[^{]*?\b(?:[\w.]+\.)?(ApplicationRunner|CommandLineRunner)\b')   # FQN·제네릭 섞인 선언도 잡는다 (parser.implements 는 단순명만 보존)
 _VALIDATOR = re.compile(r'new\s+DefaultJobParametersValidator\s*\(\s*new\s+String\s*\[\]\s*\{([^}]*)\}\s*,\s*new\s+String\s*\[\]\s*\{([^}]*)\}')
 _JOBPARAM_SPEL = re.compile(r"#\{jobParameters\['([^']+)'\]\}")
 _JOBPARAM_GET = re.compile(r'jobParameters\s*\.\s*get(String|Long|Double|Date|Parameter)?\s*\(\s*"([^"]+)"')
@@ -2127,7 +2154,7 @@ def scan_entry_points(src_root: Path, parser: JavaParser) -> list:
             jb = _JOB_BUILDER.search(m.body or "")
             if jb and any("Bean" in a for a in m.annotations):
                 found.append({"kind": "batch_job", "name": jb.group(1), "bean_method": m.name, "source_file": str(f)})
-        if set(jc.implements or []) & {"ApplicationRunner", "CommandLineRunner"}:
+        if set(jc.implements or []) & {"ApplicationRunner", "CommandLineRunner"} or _RUNNER_IMPL.search(src):
             found.append({"kind": "runner", "name": jc.name, "fqn": _fqn(jc), "source_file": str(f)})
     return found
 
@@ -2344,7 +2371,7 @@ def analyze_runner(fqn: str, src_root: Path, parser: JavaParser) -> dict:
         axes.append({"axis": "program_arg", "name": "nonOption[]", "java_type": "String", "evidence": "%s:run getNonOptionArgs" % f.name})
     for p in dict.fromkeys(_PROP.findall(source)):
         axes.append({"axis": "property", "name": p, "java_type": "", "evidence": "%s @Value" % f.name})
-    if "ExitCodeGenerator" in (jc.implements or []):
+    if "ExitCodeGenerator" in (jc.implements or []) or re.search(r'implements\s+[^{]*\bExitCodeGenerator\b', source):
         gen = "ExitCodeGenerator"
     elif "SpringApplication.exit(" in source:
         gen = "SpringApplication.exit"
@@ -2451,7 +2478,7 @@ if __name__ == "__main__":
 
 Run: `python3 skills/inspect-batch/selftest.py` → 모두 passed. Run: `python3 tests/run_tests.py --fixture springboot-batch --skill inspect-batch` → `inspect-batch(list|settlementJob|fullScanJob|strictJob|legacyJob|legacyJob-override|runner)` 7건 ✅; `inspect-batch(external-calls)`는 `find-external-calls` 산출물이 필요해 Task 8 뒤 전체 실행에서 확인. `python3 tests/run_tests.py --fixture springboot-mybatis --skill inspect-batch` → `inspect-batch(none)` ✅. fixture 결과가 어긋나면 **정규식을 고치되 selftest 기대값은 바꾸지 않는다**(fixture 소스는 Task 2의 것이 정답).
 
-- [ ] **Step 7: `SKILL.md` 작성**(한국어; frontmatter `name: inspect-batch`, `description`은 영어 트리거 문장 — "Use when you need to enumerate Spring Batch Jobs / CommandLineRunner entry points and derive batch-map artifacts (steps, JobParameters contract, parallel_safety) before generating batch black-box tests"; Usage·Arguments·Output 스키마·판정 규칙 표(§5.1/§5.3)·`--external-calls` 2단계 사용법·`--parallel-override`·한계: 4.x 미지원, 6.x 정적 탐지만).
+- [ ] **Step 7: `SKILL.md` 작성**(한국어; "한계" 절에 MyBatis mapper XML 위치는 `dependency-map`과 동일하게 `src/main/resources/mapper/`(없으면 `src/main/resources/` 전체)만 탐색한다고 명시 — 그 외 위치는 `--mapper-root`가 없으므로 미지원; frontmatter `name: inspect-batch`, `description`은 영어 트리거 문장 — "Use when you need to enumerate Spring Batch Jobs / CommandLineRunner entry points and derive batch-map artifacts (steps, JobParameters contract, parallel_safety) before generating batch black-box tests"; Usage·Arguments·Output 스키마·판정 규칙 표(§5.1/§5.3)·`--external-calls` 2단계 사용법·`--parallel-override`·한계: 4.x 미지원, 6.x 정적 탐지만).
 
 - [ ] **Step 8: 커밋** — `git add skills/inspect-batch && git commit -m "feat(inspect-batch): Spring Batch Job/Runner 정적 탐지 + parallel_safety/identity_param/external_isolation (REQ-001~008, 010)"`
 
@@ -2518,7 +2545,7 @@ _hb = te.TestEnvDetector(_hp).analyze()["batch"]
 check("REQ-017: h2 → supported false + 경고", (_hb["supported"], any("비지원" in w for w in _hb["warnings"])), (False, True))
 ```
 
-(selftest가 `te`라는 이름으로 모듈을 로드한다고 가정 — 기존 selftest의 `_load()` 반환 변수명을 확인해 맞춘다.)
+기존 `prepare-test-env/selftest.py`는 모듈을 **`pte`**로 로드한다 — 위 코드의 `te.`를 모두 `pte.`로 쓴다.
 
 - [ ] **Step 2: red 확인** — Run: `python3 skills/prepare-test-env/selftest.py` → `AttributeError: compute_schema_init`.
 
@@ -2624,6 +2651,8 @@ _md = dm.generate_markdown("settlementJob", "a", "a.Proc", _eps, {"applies": Fal
 check("REQ-011: [DI] RateClient.getRate", "[DI] RateClient.getRate" in _md, True)
 check("REQ-011: [Mapper] PartnerMapper.findFeeRate", "[Mapper] PartnerMapper.findFeeRate" in _md, True)
 check("REQ-011: 테이블 요약에 ORDERS/SETTLEMENT/PARTNER", all(t in _md for t in ("ORDERS", "SETTLEMENT", "PARTNER")), True)
+_tree = _md.split("## 의존성 트리", 1)[1].split("## DB 테이블", 1)[0]
+check("REQ-011: 의존성 트리 섹션에 reader/writer [Table] 라인 (derive-test-data 파서 계약)", "[Table] ORDERS" in _tree and "[Table] SETTLEMENT" in _tree, True)
 check("REQ-011: 인터셉터 섹션 없음", "인터셉터/필터 DB 의존성" in _md, False)
 ```
 
@@ -2679,7 +2708,18 @@ def _merge_table(all_tables: dict, t: TableInfo):
         all_tables[t.name] = TableInfo(name=t.name, columns=list(t.columns), operation=t.operation, used_by=t.used_by)
 ```
 
-`generate_markdown(..., entry_kind="http", batch_map=None)` 인자 추가: `entry_kind != "http"`면 `## 기본 정보`에 `- 진입점: **배치 Job `{name}`** (Step: s1[chunk 100] → …)` 줄을 쓰고 인터셉터 줄과 인터셉터 DB 섹션을 생략한다. 트리 섹션 제목의 엔드포인트 표기는 `BATCH settlementJob → process()`.
+`generate_markdown(..., entry_kind="http", batch_map=None)` 인자 추가: `entry_kind != "http"`면 `## 기본 정보`에 `- 진입점: **배치 Job `{name}`** (Step: s1[chunk 100] → …)` 줄을 쓰고 인터셉터 줄과 인터셉터 DB 섹션을 생략한다. 트리 섹션 제목의 엔드포인트 표기는 `BATCH settlementJob → process()`. **`## 의존성 트리` 섹션 안에** Step별 reader/writer 의사 노드를 렌더링한다 — `derive-test-data._parse_dependency_tree`가 `[Table]`을 이 섹션에서만 읽기 때문(§4.9):
+
+```
+├── [Reader] JdbcCursorItemReader (paidOrderReader)
+│   └── [Table] ORDERS (PARTNER_ID, STATUS)        ← SELECT
+├── [DI] SettlementProcessor.process
+│   ├── [DI] RateClient.getRate
+│   └── [Mapper] PartnerMapper.findFeeRate
+│       └── [Table] PARTNER (FEE_RATE, PARTNER_ID)
+└── [Writer] JdbcBatchItemWriter (settlementWriter)
+    └── [Table] SETTLEMENT                          ← INSERT
+```
 
 `main()`:
 ```python
@@ -2708,7 +2748,7 @@ def _merge_table(all_tables: dict, t: TableInfo):
 ```
 `import json`과 `from common_lib.entry_point import load_batch_map`를 추가한다. Runner(`kind=runner`)는 `start_methods=[(fqn, "run", "runner")]`라 같은 경로로 동작한다.
 
-- [ ] **Step 4: green 확인** — `python3 skills/dependency-map/selftest.py`(33 + 5), `python3 tests/run_tests.py --skill dependency-map`(4 fixture ✅ — `springboot-batch`는 Task 4 산출물 `batch-map/settlementJob.json`이 있어야 하므로 `--fixture springboot-batch`를 전체로 한 번 돌린 뒤 확인).
+- [ ] **Step 4: green 확인** — `python3 skills/dependency-map/selftest.py`(33 + 6), `python3 tests/run_tests.py --fixture springboot-batch`(`pre_cases`가 batch-map을 먼저 만들므로 단일 실행으로 `dependency-map` ✅), 기존 fixture 3개 `--skill dependency-map` ✅.
 - [ ] **Step 5: SKILL.md에 `--entry-kind`/`--batch-map` 사용법과 배치 산출물 예시 추가.**
 - [ ] **Step 6: 커밋** — `git add skills/dependency-map && git commit -m "feat(dependency-map): --entry-kind batch|runner — batch-map 시작 메서드로 서비스 트리 구성 (REQ-011)"`
 
@@ -2725,7 +2765,7 @@ def _merge_table(all_tables: dict, t: TableInfo):
 **Interfaces:**
 - `collect-key-params/cli.py --file <Processor.java> --method process --entry-kind batch`: 추가 taint 소스 — (a) `@Value("#{jobParameters['x']}")`가 붙은 **클래스 필드** `x`를 `taint_map[field] = "jobParameters['x']"`로 초기 등록, (b) 본문의 `jobParameters.getXxx("x")` 할당 → tainted, (c) Runner: `args[i]` → `"args[i]"`, `getOptionValues("k")`/`containsOption("k")` → `"--k"`. 결과 `parameters[]`의 `name`은 `partnerId`/`args[0]`/`--mode`, `accessor`는 소스 문자열. HTTP 소스 코드 경로는 변경 없음(`--entry-kind` 기본 `http`일 때 새 매처는 실행되지 않는다).
 - `plan-tests/cli.py --entry-kind batch --batch-map <json>`: `--file`/`--method`를 batch-map의 processor(없으면 tasklet, 없으면 writer) 시작 메서드로 결정. `_detect_http_method`·Bean Validation 단계 생략(경고 "Bean Validation 미적용 — 배치 입력은 JobParameters/테이블 상태"). 케이스 접두사 `skipPath` 추가(`fault_tolerance.skip`마다 1건 "이내", `skip_limit`가 있으면 "초과" 1건). 모든 케이스에 `expected.job_status`; Skip 케이스에 `expected.step_counts`; Runner면 `expected.exit_code`(`exit_code.generator != none`일 때만). `summary`에 `skipPath`.
-- 산출물: `test-plan/{file_stem}.md`, `key-params/{file_stem}.json`.
+- 산출물: `test-plan/{file_stem}.md`(batch), `key-params/{Class}_{method}.json`(기존 `_save_key_params` 명명 그대로 — 예 `SettlementProcessor_process.json`; 배치에서는 `mutate-red-params`가 소비하지 않으므로 이름을 바꾸지 않는다).
 
 - [ ] **Step 1: selftest 추가(red)** — `skills/plan-tests/selftest.py` 끝에(기존 `_run_key_params(src, method)` 류 헬퍼가 있으면 재사용, 없으면 subprocess로 `collect-key-params/cli.py` 실행):
 
@@ -2785,22 +2825,24 @@ check("REQ-013: http 기본 경로에서 필드 소스 미등록", "partnerId" i
     param_names = _extract_method_params(focal_method)
     taint_map = {name: name for name in param_names}
     if args.entry_kind == "batch":
-        # (a) @Value("#{jobParameters['x']}") 필드 → 필드명을 tainted 변수로, 접근자 이름은 파라미터명
+        # (a) @Value("#{jobParameters['x']}") 필드 → 필드명을 tainted 변수로, 접근자 이름은 파라미터명.
+        #     이 필드는 DI 빈이 아니므로 injected_fields(DI 필터)에서 제외한다 — 남겨 두면 _trace_tainted_usages 가 DI 호출로 오분류한다.
         for fld in java_class.fields_with_annotations:
             for ann in fld.get("annotations", []):
                 m = re.search(r"#\{jobParameters\['([^']+)'\]\}", ann)
                 if m and fld.get("name"):
                     taint_map[fld["name"]] = m.group(1)
                     param_names.append(m.group(1))
-        # (b)(c) 본문 소스 매처 — _trace_tainted_usages 가 로컬 변수 할당을 taint 하도록 소스를 선처리한다
-        _BATCH_SOURCE_PATTERNS.extend([
+                    injected_fields.discard(fld["name"])
+        # (b)(c) 본문 소스 매처 — main() 지역 리스트 (모듈 수준 누적 금지)
+        batch_source_patterns = [
             (re.compile(r'(\w+)\s*=\s*[\w.()]*getJobParameters\(\)\s*\.\s*get\w*\s*\(\s*"([^"]+)"'), lambda m: m.group(2)),
             (re.compile(r'(\w+)\s*=\s*jobParameters\s*\.\s*get\w*\s*\(\s*"([^"]+)"'), lambda m: m.group(2)),
             (re.compile(r'(\w+)\s*=\s*\w+\s*\.\s*getOptionValues\s*\(\s*"([^"]+)"\s*\)\s*\.get\(0\)'), lambda m: "--" + m.group(2)),
             (re.compile(r'(\w+)\s*=\s*args\s*\[\s*(\d+)\s*\]'), lambda m: "args[%s]" % m.group(2)),
-        ])
+        ]
         for line in (focal_method.body or "").split("\n"):
-            for rx, name_of in _BATCH_SOURCE_PATTERNS:
+            for rx, name_of in batch_source_patterns:
                 m = rx.search(line)
                 if m:
                     taint_map[m.group(1)] = name_of(m)
@@ -2811,7 +2853,7 @@ check("REQ-013: http 기본 경로에서 필드 소스 미등록", "partnerId" i
             param_names.append("--" + k)
 ```
 
-`_BATCH_SOURCE_PATTERNS = []`를 모듈 수준에 두고, `all_usages_seed = {}`를 Step 2 호출 전에 만들어 `_trace_tainted_usages(..., all_usages, ...)`의 `all_usages`로 넘긴다(기존 `all_usages = {}` 자리를 `all_usages = all_usages_seed`로). `_trace_tainted_usages`의 taint 변수 추적은 변수명 기준이라 `taint_map[field] = "partnerId"`만으로 `partnerId.equals(...)`가 EQUALITY_CHECK, `partnerMapper.findFeeRate(partnerId)`가 DB_WHERE로 잡힌다(기존 로직). `_extract_direct_tainted_refs`가 tainted 변수의 **직접 참조**를 accessor로 기록하는지 확인하고, 아니면 `taint_map` 값(`"partnerId"`)이 그대로 accessor가 되도록 `_resolve_direct_tainted_ref`에서 `taint_map[var]`를 반환하는지 본다(이미 그렇게 동작 — selftest가 red면 그 지점을 고친다).
+`all_usages_seed = {}`를 Step 2 호출 전에 만들어 `_trace_tainted_usages(..., all_usages, ...)`의 `all_usages`로 넘긴다(기존 `all_usages = {}` 자리를 `all_usages = all_usages_seed`로). `_trace_tainted_usages`의 taint 변수 추적은 변수명 기준이라 `taint_map[field] = "partnerId"`만으로 `partnerId.equals(...)`가 EQUALITY_CHECK, `partnerMapper.findFeeRate(partnerId)`가 DB_WHERE로 잡힌다(기존 로직). `_extract_direct_tainted_refs`가 tainted 변수의 **직접 참조**를 accessor로 기록하는지 확인하고, 아니면 `taint_map` 값(`"partnerId"`)이 그대로 accessor가 되도록 `_resolve_direct_tainted_ref`에서 `taint_map[var]`를 반환하는지 본다(이미 그렇게 동작 — selftest가 red면 그 지점을 고친다).
 
 - [ ] **Step 4: `plan-tests/cli.py` 구현**
 
@@ -2910,20 +2952,21 @@ Skip Path + expected 필드(Step 3 뒤):
 출력 JSON의 `"controller"` 키는 유지하되 값은 `Path(artifact_path).stem`(`settlementJob`). Mapper XML이 없는 테이블(ORDERS·SETTLEMENT)은 기존처럼 `tables_involved`에만 올라간다. **REQ-014 수용기준(ORDERS·SETTLEMENT 컬럼 DDL 기반)** 을 위해 `run_controller_mode` 끝에 DDL-only 보강을 추가한다:
 
 ```python
-    # DDL 전용 테이블 보강: dependency-map 에는 있으나 Mapper/Entity 로 해석되지 않은 테이블은 DDL 에서 컬럼을 채운다
+    # DDL 전용 테이블 보강: dependency-map 에는 있으나 Mapper/Entity 로 해석되지 않은 테이블은 DDL 에서 컬럼을 채운다.
+    # ddl_parser.load_ddl_files 반환 구조(검증됨): {"orders": {"name": "ORDERS", "pk": [...], "columns": {"order_id": {"db_column","db_type","java_type","is_pk","is_nullable",...}}}}
     covered = {str(it.get("table_name", "")).upper() for out in all_outputs for it in (out if isinstance(out, list) else [out]) if isinstance(it, dict)}
     if ddl_sources:
-        from ddl_parser import load_ddl_files
         ddl_tables = load_ddl_files(ddl_sources)
         for tbl in dep_info["tables"]:
-            if tbl.upper() in covered or tbl.upper() not in {k.upper() for k in ddl_tables}:
+            spec = ddl_tables.get(tbl.lower())
+            if tbl.upper() in covered or spec is None:
                 continue
-            spec = next(v for k, v in ddl_tables.items() if k.upper() == tbl.upper())
-            all_outputs.append({"table_name": tbl, "_source_type": "ddl",
-                                "columns": [{"db_column": c["name"], "db_type": c["type"], "is_pk": c.get("pk", False), "nullable": c.get("nullable", True), "type_source": "ddl"}
-                                            for c in spec["columns"]]})
+            all_outputs.append({"table_name": spec["name"], "_source_type": "ddl",
+                                "columns": [{"db_column": c["db_column"], "db_type": c["db_type"], "java_type": c.get("java_type", ""),
+                                             "is_pk": c["is_pk"], "is_nullable": c["is_nullable"], "type_source": "ddl"}
+                                            for c in spec["columns"].values()]})
 ```
-(`ddl_parser.parse_ddl` 반환 구조 — `{"TABLE": {"columns": [{"name","type","pk","nullable",...}]}}` — 는 `skills/derive-test-data/ddl_parser.py:138`을 열어 키 이름을 맞춘다. 다르면 이 블록의 키만 고친다.) `ddl_parser`는 `sys.path`에 스킬 디렉터리가 있어야 import되므로 `cli.py` 머리의 기존 import 방식(`from ddl_parser import …` 또는 `importlib`)을 따른다.
+`load_ddl_files`는 `cli.py`가 이미 import하는 방식(`from ddl_parser import …` 또는 `importlib` 로더)으로 가져온다 — `cli.py` 머리를 열어 기존 import 줄에 이름을 추가한다. `derive-test-data/selftest.py`에 `REQ-014: DDL 전용 테이블 보강 — load_ddl_files 실제 구조`를 추가해 ORDERS DDL 한 장으로 `columns[0]["db_column"] == "ORDER_ID"`, `is_pk is True`, `type_source == "ddl"`을 고정한다.
 
 `check_analyze_test_data`(run_tests.py)는 `expected_column_types`를 `mapper_analyses` 항목의 `table_name`/`columns[].db_column`으로 대조하므로 위 구조와 맞는다. `expected_tables`(`ORDERS, SETTLEMENT, PARTNER`)는 `tables_involved`로 검사된다.
 
@@ -2936,15 +2979,16 @@ _t = Path(tempfile.mkdtemp()); (_t / "src/test/java/x").mkdir(parents=True)
 class SettlementJobBatchBlackBoxTest { void a() { BatchLauncher.launch("T1", java.util.List.of("--spring.batch.job.name=settlementJob", "partnerId=P1"), java.time.Duration.ofMinutes(1)); } }''', encoding="utf-8")
 (_t / "src/test/java/x/OtherTest.java").write_text("package x; class OtherTest { void a() {} }", encoding="utf-8")
 (_t / "pom.xml").write_text("<project><artifactId>t</artifactId></project>", encoding="utf-8")
-_recs = sa.collect_classes(sa.find_test_roots(_t, []), _t, sa.JavaParser())
-_q = sa.build_entry_query("batch settlementJob", _recs, {"blackbox": None})
-check("REQ-015: existing 1건", [e["class"] for e in _q["existing"]], ["SettlementJobBatchBlackBoxTest"])
-check("REQ-015: verdict", _q["verdict"], "existing_coverage_found")
-check("REQ-015: 다른 Job 은 0건", sa.build_entry_query("batch fullScanJob", _recs, {"blackbox": None})["existing"], [])
-check("REQ-015: runner 질의", [e["class"] for e in sa.build_entry_query("runner PurgeRunner", _recs, {"blackbox": None})["existing"]], [])
+# 기존 selftest 는 `import cli` 로 모듈을 쓰고 check 시그니처가 check(case_id, description, ok, detail="") 다 — 그 관례를 따른다
+_recs = cli.collect_classes(cli.find_test_roots(_t, []), _t, cli.JavaParser())
+_q = cli.build_entry_query("batch settlementJob", _recs, {"blackbox": None})
+check("REQ-015", "existing 1건", [e["class"] for e in _q["existing"]] == ["SettlementJobBatchBlackBoxTest"], str(_q["existing"]))
+check("REQ-015", "verdict existing_coverage_found", _q["verdict"] == "existing_coverage_found", _q["verdict"])
+check("REQ-015", "다른 Job 은 0건", cli.build_entry_query("batch fullScanJob", _recs, {"blackbox": None})["existing"] == [])
+check("REQ-015", "runner 질의 0건", cli.build_entry_query("runner PurgeRunner", _recs, {"blackbox": None})["existing"] == [])
 import subprocess as _sp  # noqa: E402
-_r = _sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--path", str(_t), "--entry", "batch settlementJob", "--endpoint", "GET /x", "--no-save"], capture_output=True, text=True)
-check("REQ-015: --entry 와 --endpoint 상호 배타", _r.returncode != 0, True)
+_r = _sp.run([sys.executable, str(Path(__file__).resolve().parent / "cli.py"), "--path", str(_t), "--entry", "batch settlementJob", "--endpoint", "GET /x", "--no-save"], capture_output=True, text=True)
+check("REQ-015", "--entry 와 --endpoint 상호 배타 (exit != 0)", _r.returncode != 0, _r.stderr[-200:])
 ```
 
 구현:
@@ -2985,7 +3029,7 @@ def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
 
 - [ ] **Step 3: `find-external-calls` 배치 fixture 회귀** — 코드 변경 없음. `python3 tests/run_tests.py --fixture springboot-batch --skill find-external-calls` → ✅ (`expected_di_externals: ["RateClient"]`). 실패하면 원인은 fixture 소스(`RateClient`가 `@Component` + `RestTemplate` + `@Value` URL)이므로 Task 2 소스를 점검한다. 통과하면 `.bbtg/artifacts/find-external-calls/SettlementProcessor_process.json`이 생기고, 이어서 `--skill inspect-batch`의 `inspect-batch(external-calls)`가 ✅가 된다.
 
-- [ ] **Step 4: 전체 green 확인** — `python3 tests/run_tests.py` → `springboot-batch` 14건 전부 ✅, 기존 23 ✅, 합계 `38/38`(check-test-code 배치 2건은 Task 9). `python3 skills/scan-test-assets/selftest.py` ✅.
+- [ ] **Step 4: 전체 green 확인** — `python3 tests/run_tests.py` → `springboot-batch` 14건 + `springboot-mybatis::inspect-batch(none)` ✅, 기존 23 ✅, 합계 `38/38`(check-test-code 배치 2건은 Task 9에서 추가 → 40). `python3 skills/scan-test-assets/selftest.py`, `python3 skills/derive-test-data/selftest.py`(REQ-014 추가분 포함) ✅.
 - [ ] **Step 5: 커밋** — `git add skills/derive-test-data skills/scan-test-assets && git commit -m "feat: derive-test-data --dependency-map(+DDL 전용 테이블 보강), scan-test-assets --entry (REQ-014, 015, 048)"`
 
 ---
@@ -3007,10 +3051,11 @@ def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
 
 ```python
 # REQ-016/019/020/023/049: batch 프로파일 규칙
+# 기존 selftest 는 모듈을 `ctc` 로 로드한다. 메서드 파서는 기존 `_parse_methods(java_code) -> list[_JavaMethod]` 를 그대로 쓴다.
 def _bb(code, bm=None, wiremock_dir=None):
-    masked = ct._mask_java(code)
-    methods = ct._parse_test_methods(code, masked) if hasattr(ct, "_parse_test_methods") else ct._collect_test_methods(code, masked)
-    return ct.analyze_batch_rules(code, masked, methods, bm, wiremock_dir)
+    masked = ctc._mask_java(code)
+    methods = ctc._parse_methods(code)
+    return ctc.analyze_batch_rules(code, masked, methods, bm, wiremock_dir)
 
 _OK = '''import org.junit.jupiter.api.Test; import java.time.Duration; import java.util.List;
 @org.junit.jupiter.api.parallel.ResourceLock(value = "table:ORDERS", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ)
@@ -3063,7 +3108,7 @@ _BB_META_MARKERS = ("BatchMeta.", "BATCH_JOB_EXECUTION", "BATCH_STEP_EXECUTION",
 _BB_LAUNCH = re.compile(r'BatchLauncher\.launch\s*\(')
 _BB_DURATION = re.compile(r'Duration\.of(Minutes|Seconds|Millis)\s*\(\s*(\d+)\s*\)')
 _BB_LOG_ASSERT = re.compile(r'\.(stdout|stderr)\(\)\s*\.contains\s*\(\s*"[^"]*(Exception|Error|at\s+\w+\.)[^"]*"')
-_BB_LOCK = re.compile(r'@ResourceLock\s*\(\s*(?:value\s*=\s*)?"([^"]+)"(?:\s*,\s*mode\s*=\s*(?:ResourceAccessMode\.)?(READ_WRITE|READ))?')
+_BB_LOCK = re.compile(r'@(?:[\w.]+\.)?ResourceLock\s*\(\s*(?:value\s*=\s*)?"([^"]+)"(?:\s*,\s*mode\s*=\s*(?:[\w.]+\.)?(READ_WRITE|READ))?')   # FQN·단순명 양쪽, @ResourceLocks({…}) 안의 각 항목도 매칭
 _BB_EXIT_NONZERO = re.compile(r'assertEquals\s*\(\s*([1-9]\d*)\s*,\s*\w+\.exitCode\(\)|assertNotEquals\s*\(\s*0\s*,\s*\w+\.exitCode\(\)')
 
 
@@ -3126,7 +3171,7 @@ def masked_class_header(java_code: str) -> str:
     return java_code[: m.start()] if m else java_code
 ```
 
-`validate_java_file(java_path, internal_pattern=None, profile="http", batch_map=None, wiremock_dir=None)`로 확장: `quality_violations, quality_warnings = analyze_test_quality(java_code, profile=profile)`; `profile == "batch"`면 `bb_v, bb_w = analyze_batch_rules(java_code, _mask_java(java_code), <methods>, batch_map, wiremock_dir)`를 합친다(`methods`는 `analyze_test_quality`가 내부에서 만드는 `_TestMethod` 목록 — 해당 파싱 함수를 모듈 수준 함수로 꺼내 둘 다 쓴다). `analyze_test_quality(java_code, profile="http")`에서 `profile == "batch"`면 `_check_setup_silent_fallback`의 HTTP 마커 분기와 RestAssured 전제 검사(`_REQUEST_MARKERS` 기반 B1/B4)를 건너뛴다. `main()`에 `--profile`·`--batch-map` 추가, `--batch-map`은 `json.load`해 넘긴다.
+`validate_java_file(java_path, internal_pattern=None, profile="http", batch_map=None, wiremock_dir=None)`로 확장: `quality_violations, quality_warnings = analyze_test_quality(java_code, profile=profile)`; `profile == "batch"`면 `bb_v, bb_w = analyze_batch_rules(java_code, _mask_java(java_code), _parse_methods(java_code), batch_map, wiremock_dir)`를 합친다. `_parse_methods(java_code) -> list[_JavaMethod]`(`name, params, annotations, body, body_masked`)는 이미 모듈 수준 함수이므로 그대로 공유한다. `analyze_test_quality(java_code, profile="http")`에서 `profile == "batch"`면 `_check_setup_silent_fallback`의 HTTP 마커 분기와 RestAssured 전제 검사(`_REQUEST_MARKERS` 기반 B1/B4)를 건너뛴다. `main()`에 `--profile`·`--batch-map` 추가, `--batch-map`은 `json.load`해 넘긴다.
 
 - [ ] **Step 4: validate-fixtures 작성**
 
@@ -3165,7 +3210,7 @@ def masked_class_header(java_code: str) -> str:
         results.append({"fixture": "validate-fixtures", "skill": "check-test-code(batch-invalid)", "passed": ok, "errors": errs})
 ```
 
-- [ ] **Step 5: green 확인** — `python3 skills/check-test-code/selftest.py`(64 + 16), `python3 tests/run_tests.py` → `39/39`(기존 http valid/invalid 결과 무변경: invalid 5 violations).
+- [ ] **Step 5: green 확인** — `python3 skills/check-test-code/selftest.py`(64 + 16), `python3 tests/run_tests.py` → `40/40`(기존 http valid/invalid 결과 무변경: invalid 5 violations).
 - [ ] **Step 6: SKILL.md에 BB1~BB7 표와 `--profile batch --batch-map` 사용법 추가. 커밋** — `git add skills/check-test-code tests/validate-fixtures tests/run_tests.py && git commit -m "feat(check-test-code): --profile batch BB1~BB7 + validate-fixtures batch-valid/invalid/valid-lock (REQ-016, 019, 020, 023, 049)"`
 
 ---
@@ -3216,6 +3261,11 @@ final class BatchLauncher {
 
     static String runId() { return System.getProperty("test.run.id", "local"); }
 
+    /** JVM 전역 일련번호 — 동시에 도는 여러 테스트 클래스가 같은 tid 를 만들지 않도록 BatchLauncher(공유 클래스)가 발급한다. */
+    private static final java.util.concurrent.atomic.AtomicInteger SEQ = new java.util.concurrent.atomic.AtomicInteger();
+
+    static String nextTid() { return "T" + runId() + String.format("%04d", SEQ.incrementAndGet()); }
+
     static String containerName(String tid) { return "bbtg-" + runId() + "-" + tid; }
 
     /** 명령 조립 (순수 함수). argv 는 JSON 배열 문자열 — 공백 포함 경로 안전. */
@@ -3237,9 +3287,52 @@ final class BatchLauncher {
         if (!p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
             p.destroyForcibly();                              // 호스트의 docker compose 클라이언트만 죽는다
             dockerRemove(containerName(tid));                 // 컨테이너는 이름으로 직접 제거 (spec §4.3)
+            writeRunRecord(tid, appArgs, -1, started, Instant.now(), out.join(), "TIMEOUT");
             throw new AssertionError("batch timeout after " + timeout + ": " + appArgs + " (container " + containerName(tid) + " removed)");
         }
-        return new Result(p.exitValue(), out.join(), err.join(), Duration.between(started, Instant.now()));
+        Result r = new Result(p.exitValue(), out.join(), err.join(), Duration.between(started, Instant.now()));
+        writeRunRecord(tid, appArgs, r.exitCode(), started, Instant.now(), r.stdout(), "EXITED");
+        return r;
+    }
+
+    /** 실행 기록 — run-batch-job 이 summary.json(실행 수·시간·max_concurrency) 을 집계한다. 기록 실패는 조용히 넘기지 않는다. */
+    static void writeRunRecord(String tid, List<String> appArgs, int exitCode, Instant started, Instant ended, String stdoutTail, String state) throws IOException {
+        String dir = System.getProperty("test.batch.run-dir", "");
+        if (dir.isEmpty()) return;                            // run-batch-job 밖(IDE 단독 실행)에서는 기록하지 않는다
+        java.nio.file.Path d = java.nio.file.Paths.get(dir);
+        java.nio.file.Files.createDirectories(d);
+        long execBytes = 0;
+        String execDir = System.getProperty("test.batch.jacoco-output-dir", "");
+        if (!execDir.isEmpty()) {
+            java.nio.file.Path exec = java.nio.file.Paths.get(execDir, "batch-" + tid + ".exec");
+            if (java.nio.file.Files.exists(exec)) execBytes = java.nio.file.Files.size(exec);
+        }
+        StringBuilder sb = new StringBuilder("{");
+        sb.append("\"tid\":").append(jsonStr(tid)).append(",\"args\":[");
+        for (int i = 0; i < appArgs.size(); i++) { if (i > 0) sb.append(','); sb.append(jsonStr(appArgs.get(i))); }
+        sb.append("],\"exit_code\":").append(exitCode)
+          .append(",\"started_at\":").append(jsonStr(started.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()))   // 밀리초로 고정 — Python 3.9 fromisoformat 은 9자리 나노초를 거부
+          .append(",\"ended_at\":").append(jsonStr(ended.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()))
+          .append(",\"stdout_tail\":").append(jsonStr(stdoutTail)).append(",\"exec_bytes\":").append(execBytes)
+          .append(",\"container\":").append(jsonStr(containerName(tid))).append(",\"state\":").append(jsonStr(state)).append('}');
+        java.nio.file.Path tmp = d.resolve(tid + ".json.tmp");
+        java.nio.file.Files.writeString(tmp, sb.toString(), StandardCharsets.UTF_8);
+        java.nio.file.Files.move(tmp, d.resolve(tid + ".json"), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    static String jsonStr(String s) {
+        StringBuilder b = new StringBuilder("\"");
+        for (char c : s.toCharArray()) {
+            switch (c) {
+                case '"': b.append("\\\""); break;
+                case '\\': b.append("\\\\"); break;
+                case '\n': b.append("\\n"); break;
+                case '\r': b.append("\\r"); break;
+                case '\t': b.append("\\t"); break;
+                default: if (c < 0x20) b.append(String.format("\\u%04x", (int) c)); else b.append(c);
+            }
+        }
+        return b.append('"').toString();
     }
 
     static void dockerRemove(String name) throws IOException, InterruptedException {
@@ -3248,7 +3341,9 @@ final class BatchLauncher {
 
     static String dockerBinary() { return System.getProperty("test.batch.docker-bin", "docker"); }
 
-    /** 꼬리 TAIL_LINES 줄만 유지하며 드레인 — 대용량 stdout 에서도 메모리 상수. */
+    /** 꼬리 TAIL_LINES 줄만 유지하며 드레인 — 생산자 속도와 무관하게 메모리 상수.
+     *  readLine 이 한 줄을 읽을 때마다 같은 synchronized 블록 안에서 addLast 와 removeFirst 가 함께 일어나므로
+     *  deque 길이는 어떤 순간에도 TAIL_LINES+1 을 넘지 않는다 (줄 하나의 최대 길이만 메모리에 비례). */
     static final class TailDrain extends Thread {
         private final InputStream in;
         private final Deque<String> tail = new ArrayDeque<>();
@@ -3425,6 +3520,11 @@ check("REQ-025: compose 프로젝트명 정규화", rbj.normalize_project_name("
 # REQ-027: 병렬도 → JUnit 설정 파라미터
 check("REQ-027: 병렬도 4", rbj.parallelism_props(4), ["-Djunit.jupiter.execution.parallel.config.fixed.parallelism=4"])
 check("REQ-027: 기본 2", rbj.parallelism_props(None), ["-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2"])
+# REQ-025: 진단 태그 기본 제외 / 패키징 명령
+check("REQ-025: 기본 excludedGroups=diagnostic", rbj.tag_props(""), ["-DexcludedGroups=diagnostic"])
+check("REQ-025: --include-tags → groups", rbj.tag_props("diagnostic"), ["-Dgroups=diagnostic"])
+check("REQ-025: maven 패키징 명령", rbj.package_command("maven"), ["mvn", "-q", "-DskipTests", "package"])
+check("REQ-025: gradle 패키징 명령", rbj.package_command("gradle"), ["./gradlew", "-q", "bootJar"])
 # REQ-030: compose 사전 검사
 _d = Path(tempfile.mkdtemp())
 (_d / "ok.yml").write_text("services:\n  batch:\n    image: x\n    profiles: [batch]\n    environment:\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n", encoding="utf-8")
@@ -3548,6 +3648,28 @@ def parallelism_props(n) -> list:
     return ["-Djunit.jupiter.execution.parallel.config.fixed.parallelism=%d" % (n or 2)]
 
 
+def tag_props(include_tags: str, build: str = "maven") -> list:
+    """진단 전용 테스트(@Tag("diagnostic"))는 기본 제외하고, --include-tags 가 주어지면 그 태그만 선택한다.
+
+    Maven surefire 의 groups/excludedGroups 시스템 프로퍼티만 지원한다. Gradle 은 build.gradle 의
+    useJUnitPlatform { includeTags/excludeTags } 가 필요하므로 --include-tags 를 거부하고 안내한다.
+    """
+    if build == "gradle":
+        if include_tags:
+            raise SystemExit("--include-tags 는 Maven 전용입니다. Gradle 은 build.gradle 의 useJUnitPlatform { includeTags '%s' } 태스크를 만들고 --test-task 로 지정하세요" % include_tags)
+        return []
+    if include_tags:
+        return ["-Dgroups=%s" % include_tags]
+    return ["-DexcludedGroups=diagnostic"]
+
+
+def package_command(build: str) -> list:
+    """compose build 전에 Dockerfile 이 COPY 할 실행 가능 jar 를 만드는 명령 (Maven: repackage 포함, Gradle: bootJar)."""
+    if build == "gradle":
+        return ["./gradlew", "-q", "bootJar"]
+    return ["mvn", "-q", "-DskipTests", "package"]
+
+
 def precheck_compose(compose_path: Path) -> list:
     text = compose_path.read_text(encoding="utf-8", errors="replace")
     m = re.search(r"^\s{2}batch:\s*$(.*?)(?=^\s{2}\w+:\s*$|\Z)", text, re.M | re.S)
@@ -3619,7 +3741,7 @@ def merge_exec(exec_files: list, dest: Path, jacoco_cli: Path) -> int:
     return len(files)
 ```
 
-실행 기록은 **테스트 JVM이 아니라 `run-batch-job`이** 남긴다: `BatchLauncher`는 컨테이너 이름에 `tid`를 넣으므로, 스위트 종료 후 `docker ps -a --filter label=bbtg.run=<RUN_ID> --format '{{.Names}}|{{.State}}|{{.CreatedAt}}'`로 수집하면 `--rm`로 사라진 뒤라 보이지 않는다. 따라서 **compose `batch` 서비스에 `BBTG_RUN_LOG=/batch-output/runs/${RUN_ID}` 볼륨을 쓰게 하지 않고**, 테스트 JVM에 `-Dtest.batch.run-dir=<project>/.bbtg/artifacts/batch-runs/<RUN_ID>`를 넘겨 `BatchLauncher.launch()`가 종료 직후 `{tid}.json`을 직접 쓴다(템플릿에 `writeRunRecord()` 추가: `tid, appArgs, exitCode, started/ended ISO-8601 UTC, stdout tail, container`, exec_bytes는 `/jacoco-output` 호스트 경로를 `-Dtest.batch.jacoco-output-dir`로 받아 `batch-<tid>.exec` 크기를 읽는다). `write_run_record`는 selftest와 `--launch` 모드가 쓴다. `BatchLauncher`에 이 메서드를 추가하고 selftest `REQ-052: 템플릿 컴파일`이 그대로 게이트가 된다.
+실행 기록의 소유자는 **테스트 JVM의 `BatchLauncher.writeRunRecord()`**(위 템플릿)다 — `--rm` 컨테이너는 종료 후 `docker ps`에 남지 않아 Python 쪽에서 수집할 수 없다. `run-batch-job`은 `-Dtest.batch.run-dir`·`-Dtest.batch.jacoco-output-dir`만 넘기고 종료 후 `summarize_runs()`로 집계한다. Python의 `write_run_record`는 `--launch` 모드와 selftest 전용이며 Java 쪽과 **같은 JSON 키**(`tid, args, exit_code, started_at, ended_at, stdout_tail, exec_bytes, container`)를 쓴다. 기록은 `.json.tmp` → 원자적 `move`로 써서 동시 실행 중 부분 파일을 집계하지 않는다. selftest `REQ-052: 대용량 stdout 드레인`에 `-Dtest.batch.run-dir=<tmp>`를 함께 넘겨 `T1.json`이 생기고 8개 키를 갖는지 `check("REQ-031: BatchLauncher 실행 기록 JSON 키", …)`로 고정한다.
 
 `main()` 흐름:
 
@@ -3632,6 +3754,7 @@ def main():
     ap.add_argument("--wiremock-url", default=""); ap.add_argument("--batch-parallelism", type=int, default=None); ap.add_argument("--run-id", default="")
     ap.add_argument("--no-coverage", action="store_true"); ap.add_argument("--include-tags", default="")
     ap.add_argument("--launch", action="store_true", help="배치 1회 실행: --launch -- <args>"); ap.add_argument("--server-dir", default=""); ap.add_argument("--test-timeout", type=int, default=1800)
+    ap.add_argument("--skip-package", action="store_true", help="compose build 전 mvn package/gradle bootJar 를 생략 (jar 가 이미 최신일 때)")
     ap.add_argument("launch_args", nargs="*")
     a = ap.parse_args()
     project_dir = Path(a.project_dir).resolve()
@@ -3665,33 +3788,42 @@ def main():
         for old in out_dir.glob("batch-*.exec"): old.unlink()
         jacoco_opts = "-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/batch-${TID}.exec,append=false,includes=%s.*" % a.base_package
     subprocess.run(base + ["up", "-d"], cwd=str(project_dir), check=True)                       # 인프라 (profiles 밖의 batch 는 뜨지 않음)
+    if not a.skip_package:                                                                       # Dockerfile 이 COPY 할 jar 를 먼저 만든다 (E2E 스크래치에는 target/ 이 없다)
+        pk = package_command(build)
+        print("  패키징: %s" % " ".join(pk))
+        subprocess.run(pk, cwd=str(project_dir), check=True, env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
     subprocess.run(base + ["build", "batch"], cwd=str(project_dir), check=True)
     scan = load_test_assets_scan(project_dir)
     invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
     props = build_sys_props("", a.db_url, a.db_user, a.db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
         + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % (project_dir / ".bbtg/artifacts/batch-runs" / run_id), "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
-        + (["-Dgroups=%s" % a.include_tags] if a.include_tags else [])
+        + tag_props(a.include_tags, build)
     cmd = build_test_command(project_dir, invocation, a.test_classes, props)
     print("  테스트 실행: %s" % " ".join(cmd))
     p = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True, timeout=a.test_timeout)
     print(p.stdout[-6000:]); print(p.stderr[-2000:], file=sys.stderr)
-    ran, failed = parse_test_counts(p.stdout + p.stderr, project_dir, invocation)
+    ran, failures, errors, skipped = parse_test_counts(p.stdout + p.stderr, project_dir, invocation)   # 4-튜플 (coverage_tools 계약)
     run_dir = project_dir / ".bbtg/artifacts/batch-runs" / run_id
     summary = summarize_runs(run_dir) if run_dir.exists() else {"runs": 0}
     print("  배치 실행 %d회, summary=%s" % (summary.get("runs", 0), json.dumps(summary)))
     exit_code = EXIT_OK
-    if ran == 0:
+    if ran is None:
+        print("❌ 테스트 결과를 파싱할 수 없습니다 (surefire 요약/Gradle XML 없음) — 실행 로그를 확인하세요"); exit_code = EXIT_TESTS
+    elif ran == 0:
         print("❌ 실행 건수 0 — 공허한 green 방지: 테스트가 선택되지 않았습니다 (클래스명/태스크 확인)"); exit_code = EXIT_TESTS
-    elif p.returncode != 0 or failed:
-        print("❌ 테스트 실패 (%d/%d)" % (failed, ran)); exit_code = EXIT_TESTS
+    elif p.returncode != 0 or failures + errors:
+        print("❌ 테스트 실패 (failures=%d errors=%d / %d)" % (failures, errors, ran)); exit_code = EXIT_TESTS
     if not a.no_coverage and exit_code == EXIT_OK:
         merged = merge_exec(sorted((cdir / "jacoco-output").glob("batch-*.exec")), server_dir / "server-coverage.exec", cli)
         if merged == 0:
             print("❌ 배치 미실행 — 머지할 exec 가 없습니다 (테스트가 BatchLauncher 를 거치지 않았거나 JAVA_TOOL_OPTIONS 주입 실패)"); exit_code = EXIT_TESTS
         else:
             summary_cov = generate_report(project_dir, server_dir, cli, a.base_package)
-            if summary_cov: print_summary(summary_cov, a.base_package)
+            if summary_cov:
+                print_summary(summary_cov, a.base_package)
+            else:
+                print("❌ 커버리지 리포트 생성 실패 (classes 디렉터리 없음 또는 jacoco report 오류) — 커버리지 게이트를 통과로 보지 않습니다"); exit_code = EXIT_TESTS
     leaked = leak_check(run_id)
     if leaked:
         print("❌ 누수 검출: bbtg.run=%s 컨테이너 %d개 잔존 → 정리함. 테스트의 타임아웃/정리 경로를 확인하세요" % (run_id, len(leaked)))
@@ -3738,20 +3870,21 @@ def main():
 - 이 task는 **작성자(LLM)가 `generate-batch-tests/SKILL.md`를 따라 수행**하는 manual 단계 + `run_e2e.py` 실행이다. 서브에이전트에 맡길 경우 "SKILL.md를 그대로 따르고, 한 Job 끝날 때마다 `check-test-code --profile batch`를 돌려라"를 지시한다.
 
 - [ ] **Step 1: 작업 공간 준비** — `tests/springboot-batch`를 `$TMPDIR/bbtg-gen/`에 복사하고 `git init`(생성 과정의 산출물이 fixture 디렉터리를 오염시키지 않게). MySQL 13307·WireMock 9091 포트가 비어 있는지 `lsof -i :13307 -i :9091`로 확인.
-- [ ] **Step 2: Pre-Step** — `prepare-test-env` 실행 → `batch.schema_init.provision_required == true` 확인 → `docker/Dockerfile`(fixture jar COPY, `ENTRYPOINT ["java","-jar","/app/app.jar"]`), `docker/docker-compose.yml`(db: `mysql:8` 포트 `13307:3306`, `MYSQL_DATABASE=settledb`, healthcheck; wiremock: `wiremock/wiremock:3.5.4` 포트 `9091:8080`; batch: spec §4.7 레시피, `SPRING_DATASOURCE_URL=jdbc:mysql://db:3306/settledb`, `SPRING_DATASOURCE_USERNAME/PASSWORD`, `SETTLEMENT_RATE_URL`은 넣지 않는다 — 실행 args로 오버라이드), `init-db/00-init-schema.sql`(fixture DDL 복사), `init-db/01-spring-batch-schema.sql`(`unzip -p ~/.m2/repository/org/springframework/batch/spring-batch-core/5.1.*/spring-batch-core-5.1.*.jar org/springframework/batch/core/schema-mysql.sql`). `mvn -q -DskipTests package` 후 `docker compose -p bbtg-gen up -d db wiremock && docker compose -p bbtg-gen build batch`로 기동 확인.
+- [ ] **Step 2: Pre-Step** — `prepare-test-env` 실행 → `batch.schema_init.provision_required == true` 확인 → `docker/Dockerfile`(`FROM eclipse-temurin:17-jre`, `COPY target/settle-batch-1.0.0-SNAPSHOT.jar /app/app.jar`, `ENTRYPOINT ["java","-jar","/app/app.jar"]` — jar는 `run-batch-job`이 `compose build` 직전에 `mvn -q -DskipTests package`로 만든다), `docker/docker-compose.yml`(db: `mysql:8` 포트 `13307:3306`, `MYSQL_DATABASE=settledb`, healthcheck; wiremock: `wiremock/wiremock:3.5.4` 포트 `9091:8080`; batch: spec §4.7 레시피, `SPRING_DATASOURCE_URL=jdbc:mysql://db:3306/settledb`, `SPRING_DATASOURCE_USERNAME/PASSWORD`, `SETTLEMENT_RATE_URL`은 넣지 않는다 — 실행 args로 오버라이드), `init-db/00-init-schema.sql`(fixture DDL 복사), `init-db/01-spring-batch-schema.sql`(`unzip -p ~/.m2/repository/org/springframework/batch/spring-batch-core/5.1.*/spring-batch-core-5.1.*.jar org/springframework/batch/core/schema-mysql.sql`). `mvn -q -DskipTests package` 후 `docker compose -p bbtg-gen up -d db wiremock && docker compose -p bbtg-gen build batch`로 기동 확인.
 - [ ] **Step 3: B0~B3 — Job 4개·Runner 1개 각각** — `inspect-batch --job`(legacyJob은 `--parallel-override shared_scan` 추가), `scan-test-assets --entry`, `inspect-stack`, `plan-tests --entry-kind batch --batch-map`, `dependency-map --entry-kind batch --batch-map`, `find-external-calls --file …SettlementProcessor.java --method process --include-di-analysis` → `inspect-batch --job settlementJob --external-calls <json>`, `derive-test-data --dependency-map`. 산출물을 `.bbtg/artifacts/`에 둔다.
 - [ ] **Step 4: B4 — 코드 생성.** SKILL.md 규칙대로. 필수 케이스(요구사항명세 대응):
-  - `SettlementJobBatchBlackBoxTest`(클래스 락 `table:ORDERS READ`, `table:PARTNER READ`, `table:SETTLEMENT READ`; `@Execution(CONCURRENT)`; 메서드 ≥ 6 — REQ-027 병렬도 4 도달): `happyPath_paidOrders_settled`(3 PAID + 1 CANCELLED, 환율 1350.0 스텁, SETTLEMENT 3행·금액 단언·`verifyCount(3)`), `happyPath_highAmount_feeApplied`(amount ≥ 100000 → FEE_KRW > 0), `happyPath_lowAmount_noFee`, `happyPath_otherPartnerFiltered`(다른 partnerId 행 → FILTER_COUNT), `skipPath_rateUnavailable_withinLimit`(특정 orderId `ref=` 쿼리에 503 스텁 1건 → `PROCESS_SKIP_COUNT==1`, `WRITE_COUNT==2`), `skipPath_rateUnavailable_overLimit`(11건 503 → `STATUS==FAILED`, `ROLLBACK_COUNT>=1`, SETTLEMENT 0행), `errorPath_missingPartnerId_jobFails`(partnerId 없이 launch → validator 거부 → `findExecutionByParam` 0건 → "메타 미기록" AssertionError를 **기대**: `assertThrows(AssertionError.class, …)` + 메시지 포함 검사; exit code 단언 없음), `invalidInput_emptyPartnerId`(partnerId="" → 처리 0건 COMPLETED, `READ_COUNT==0`).
+  - **tid는 항상 `BatchLauncher.nextTid()`로 발급**한다(JVM 전역 일련번호 — 클래스별 `AtomicInteger`를 두지 않는다. 여러 클래스가 동시에 돌 때 컨테이너 이름·exec 파일·실행 기록이 충돌하지 않도록). 파티션 키·WireMock 프리픽스·setup SQL 플레이스홀더에도 같은 tid를 쓴다.
+  - `SettlementJobBatchBlackBoxTest`(클래스 락 `table:ORDERS READ`, `table:PARTNER READ`, `table:SETTLEMENT READ`; `@Execution(CONCURRENT)`; 메서드 ≥ 6 — 동시 실행 가능 메서드가 병렬도 4를 채우도록): `happyPath_paidOrders_settled`(3 PAID + 1 CANCELLED, 환율 1350.0 스텁, SETTLEMENT 3행·금액 단언·`verifyCount(3)`), `happyPath_highAmount_feeApplied`(amount ≥ 100000 → FEE_KRW > 0), `happyPath_lowAmount_noFee`, `happyPath_otherPartnerFiltered`(다른 partnerId 행 → FILTER_COUNT), `skipPath_rateUnavailable_withinLimit`(특정 orderId `ref=` 쿼리에 503 스텁 1건 → `PROCESS_SKIP_COUNT==1`, `WRITE_COUNT==2`), `skipPath_rateUnavailable_overLimit`(11건 503 → `STATUS==FAILED`, `ROLLBACK_COUNT>=1`, SETTLEMENT 0행), `errorPath_missingPartnerId_jobFails`(partnerId 없이 launch → validator 거부 → `findExecutionByParam` 0건 → "메타 미기록" AssertionError를 **기대**: `assertThrows(AssertionError.class, …)` + 메시지 포함 검사; exit code 단언 없음), `invalidInput_emptyPartnerId`(partnerId="" → `DefaultJobParametersValidator`는 키 **존재**만 검사하고 빈 문자열은 통과시키므로 launch는 성공하고 Reader WHERE가 0행 → `STATUS==COMPLETED`, `READ_COUNT==0`, SETTLEMENT 0행. 이 기대값은 Spring Batch 5.1 `DefaultJobParametersValidator.validate`의 계약(키 부재만 `JobParametersInvalidException`)에 근거한다).
   - `FullScanJobBatchBlackBoxTest`(락 `table:ORDERS READ_WRITE`): `happyPath_pendingExpired`(PENDING n건 → EXPIRED n건, 다른 상태 불변), `happyPath_noPending_zeroWrite`.
   - `StrictJobBatchBlackBoxTest`(락 `table:LEDGER READ`; identity `asOfDate` 고유화 — 테스트별 날짜 `2099-01-DD`를 `seq`로 배분; `bbtg.tid` 미사용): `happyPath_closesOpenLedgers`, `errorPath_negativeBalance_fails`(`STATUS==FAILED`), `invalidInput_missingAsOfDate`(validator 거부 → 메타 미기록 기대).
   - `LegacyJobBatchBlackBoxTest`(락 `table:ORDERS READ_WRITE`): `happyPath_legacyMigrated`.
   - `PurgeRunnerRunBlackBoxTest`(락 `table:ORDERS READ_WRITE`): `happyPath_purge_deletesExpired`(exit 0 + 삭제 행수), `happyPath_dryRun_deletesNothing`, `errorPath_unknownMode_exit2_ordersUnchanged`(exit 2 **그리고** `COUNT(*)` 불변).
-  - `TimeoutDiagnosticTest`(`@Tag("diagnostic")`, `junit-platform.properties`의 기본 `excludeTags=diagnostic`가 아니라 **`run-batch-job --include-tags diagnostic`로만 선택**되도록 Maven surefire `groups` 프로퍼티 사용): 환율 스텁 `fixedDelayMilliseconds: 10000`, `Duration.ofSeconds(2)` → `assertThrows(AssertionError)` 후 `docker ps`로 컨테이너 부재를 **테스트 안에서도** 확인.
+  - `TimeoutDiagnosticTest`(`@Tag("diagnostic")`): `run-batch-job`이 기본으로 `-DexcludedGroups=diagnostic`를 넘겨 제외하고, `--include-tags diagnostic`일 때만 `-Dgroups=diagnostic`로 선택한다(Task 10 `tag_props`). 환율 스텁 `fixedDelayMilliseconds: 10000`, `Duration.ofSeconds(2)` → `assertThrows(AssertionError)` 후 `docker ps`로 컨테이너 부재를 **테스트 안에서도** 확인. E2E-B2(기본 실행)에서 이 클래스가 실행 건수에 포함되지 않는 것도 B2가 `Tests run` 수로 확인한다.
   - 지원 클래스 `Db`(JDBC 헬퍼: `execute(sql, params map)`, `count`, `decimal`, `string`), `WireMockStubs`(`register(json) -> id`, `remove(id)`, `verifyCount(n, urlPath)` — WireMock admin REST 사용, `resetAll` 금지). `BatchLauncher`·`BatchMeta`는 템플릿에서 `${PACKAGE}` 치환.
   - SQL: Job별 `{job-kebab}-setup.sql`/`-teardown.sql`(`${PARTNER_ID}`, `${TID}` 플레이스홀더; teardown은 WHERE 필수, 메타테이블 DELETE 금지). WireMock: `settlement-job-rate-success.json`(`urlPathPattern: "/t/${TID}/rates/USD"`, `jsonBody: {"rate": 1350.0}`), `settlement-job-rate-unavailable.json`(`urlPathPattern: "/t/${TID}/rates/USD"`, `queryParameters: {"ref": {"equalTo": "${ORDER_ID}"}}`, status 503, priority 1), `settlement-job-rate-slow.json`(delay 10000, diagnostic 전용).
 - [ ] **Step 5: B5** — 각 클래스에 `check-test-code --profile batch --batch-map … --wiremock-dir … --sql-dir … --internal-package com.example.settle` → exit 0이 될 때까지 수정.
 - [ ] **Step 6: B6 — 실행 루프** — `run-batch-job … --test-classes <4 Job 클래스>` → GREEN·커버리지 PASS가 될 때까지 `troubleshoot-failures` 수동 진단 힌트로 수정(최대 3회 루프, 기록). 이어서 `assess-coverage --dependency-map`, `assess-mutation`(spec §4.10 명령) 실행. **첫 측정 시간**을 기록해 REQ-053 상한(2400s) 적합 여부를 확인하고, 초과 시 측정값×1.5로 1회 개정하고 요구사항명세 REQ-053·매트릭스·`examples/batch/README.md`에 개정 사실을 적는다.
-- [ ] **Step 7: 산출물 고정** — 생성 결과(`docker/`, `src/test/`, `.bbtg/artifacts/`)를 `examples/batch/`로 복사. `python3 tools/sanitize_examples.py`로 절대경로 위생 처리(`examples/` 전체를 대상으로 하는지 확인 — 경로 패턴이 `examples/`면 자동 포함). `examples/batch/README.md`를 `examples/README.md` 형식으로 작성: 실행 명령 전체, Job별 케이스 수·결과, 커버리지·뮤테이션 수치와 소요 시간, 라우팅 수행 기록(REQ-024 manual: `SettlementJobConfig.java` → generate-batch-tests, `OrderController.java`(springboot-mybatis fixture) → generate-tests, `Order.java` → 확인 질문), 생성 체크리스트(`REQ-018: 진입점 5개 생성`), 발견한 결함.
+- [ ] **Step 7: 산출물 고정** — 생성 결과(`docker/`, `src/test/`, `.bbtg/artifacts/`)를 `examples/batch/`로 복사. **`.gitignore`에 예외 추가**(현재 `.bbtg/`는 어느 깊이든 무시되고 `examples/.bbtg/`만 예외 — `git check-ignore examples/batch/.bbtg/x`가 무시로 판정됨): `!examples/batch/.bbtg/` 와 `!examples/batch/.bbtg/**` 두 줄을 기존 예외 아래에 넣고 `git ls-files examples/batch/.bbtg | wc -l`이 0이 아님을 확인한다. `python3 tools/sanitize_examples.py`로 절대경로 위생 처리(`examples/` 전체를 대상으로 하는지 확인 — 경로 패턴이 `examples/`면 자동 포함). `examples/batch/README.md`를 `examples/README.md` 형식으로 작성: 실행 명령 전체, Job별 케이스 수·결과, 커버리지·뮤테이션 수치와 소요 시간, 라우팅 수행 기록(REQ-024 manual: `SettlementJobConfig.java` → generate-batch-tests, `OrderController.java`(springboot-mybatis fixture) → generate-tests, `Order.java` → 확인 질문), 생성 체크리스트(`REQ-018: 진입점 5개 생성`), 발견한 결함.
 - [ ] **Step 8: E2E 전체 실행** — `python3 tests/e2e/batch/run_e2e.py --all --keep` → E2E-B1~B13 PASS(B8·docs_check는 Task 13 뒤 재실행). 실패 케이스는 원인을 고쳐 **고정 산출물을 갱신**하고 재실행한다. `--keep`로 남긴 스크래치의 `.bbtg/artifacts/batch-runs/*/summary.json`에서 `max_concurrency`·평균 실행 시간을 README에 기록.
 - [ ] **Step 9: 매트릭스 갱신** — 통과한 E2E에 대응하는 REQ 행을 🟡→🟢. `examples/batch/README.md`에 매트릭스 요약 링크.
 - [ ] **Step 10: 커밋** — `git add examples/batch docs/superpowers/requirements && git commit -m "feat(examples): 배치 고정 산출물 5종 + E2E-B1~B13 green 기록 (REQ-018~036, 039, 045, 050~053)"`
@@ -3766,10 +3899,10 @@ def main():
 - Modify: `README.md`, `README.en.md`, `.claude-plugin/plugin.json`, `.github/workflows/ci.yml`(주석), `docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md`(매트릭스 최종)
 
 - [ ] **Step 1: red 확인** — `python3 tests/e2e/batch/run_e2e.py --case docs_check --case E2E-B8` → FAIL.
-- [ ] **Step 2: README(KO/EN) 갱신** — 주요 특징에 "Spring Batch 5.x Job·단발 Runner 블랙박스 테스트(6.x는 탐지만 지원, 실행 미검증)" 1줄 + 지원 DB(MySQL/MariaDB/PostgreSQL); 구조 트리에 `inspect-batch/`, `run-batch-job/`, `generate-batch-tests/`(+ `templates/`); 스킬 상세 표에 3행; "배치 테스트는 Spring 공식의 인프로세스 `JobLauncherTestUtils` 테스트와 다른 층(배포물을 바깥에서 검증)" 문단; 프로젝트 폴더 구조에 `batch-map/`, `batch-runs/`, `docker/batch-output/`, `docker/init-db/01-spring-batch-schema.sql`, `{Job}BatchBlackBoxTest.java`; 빠른 시작에 배치 프롬프트 예시 1개; fixture 표에 `springboot-batch | Spring Boot + Spring Batch | MyBatis | Maven`; 검증 수치 "23케이스" → "39케이스", 셀프테스트 "13" → "15"(목록에 inspect-batch, run-batch-job 추가); 샘플 산출물에 `examples/batch/` 절; 설계 문서 링크 `docs/superpowers/specs/2026-10-16-batch-blackbox-support-design.md`와 요구사항명세 링크. EN은 같은 내용을 영어로(이 저장소의 README.en.md는 upstream 제출용이 아니라 fork 내부 문서이므로 한국어 규칙과 무관하게 기존 영어 관례 유지).
+- [ ] **Step 2: README(KO/EN) 갱신** — 주요 특징에 "Spring Batch 5.x Job·단발 Runner 블랙박스 테스트(6.x는 탐지만 지원, 실행 미검증)" 1줄 + 지원 DB(MySQL/MariaDB/PostgreSQL); 구조 트리에 `inspect-batch/`, `run-batch-job/`, `generate-batch-tests/`(+ `templates/`); 스킬 상세 표에 3행; "배치 테스트는 Spring 공식의 인프로세스 `JobLauncherTestUtils` 테스트와 다른 층(배포물을 바깥에서 검증)" 문단; 프로젝트 폴더 구조에 `batch-map/`, `batch-runs/`, `docker/batch-output/`, `docker/init-db/01-spring-batch-schema.sql`, `{Job}BatchBlackBoxTest.java`; 빠른 시작에 배치 프롬프트 예시 1개; fixture 표에 `springboot-batch | Spring Boot + Spring Batch | MyBatis | Maven`; 검증 수치 "23케이스" → "40케이스", 셀프테스트 "13" → "15"(목록에 inspect-batch, run-batch-job 추가); 단발 실행형 지원 범위를 "`CommandLineRunner`/`ApplicationRunner` 구현(Spring Cloud Task는 이 인터페이스를 쓰는 경우)"으로 표기; 샘플 산출물에 `examples/batch/` 절; 설계 문서 링크 `docs/superpowers/specs/2026-10-16-batch-blackbox-support-design.md`와 요구사항명세 링크. EN은 같은 내용을 영어로(이 저장소의 README.en.md는 upstream 제출용이 아니라 fork 내부 문서이므로 한국어 규칙과 무관하게 기존 영어 관례 유지).
 - [ ] **Step 3: `plugin.json`** — `"version": "1.2.0"`, `keywords`에 `"spring-batch"`, `"batch"` 추가, `description`에 "Spring Batch Job·Runner 배치 포함" 구절.
-- [ ] **Step 4: `ci.yml` 주석** — "fixture 23케이스" → "fixture 39케이스", "스킬 selftest 13스위트" → "15스위트". (워크플로 단계 자체는 변경 없음 — `run_selftests.py`가 glob이라 자동 포함.)
-- [ ] **Step 5: 최종 회귀** — `python3 tests/run_tests.py`(39/39), `python3 tests/run_selftests.py`(15/15), `python3 -m compileall -q skills tests`, tree-sitter 없는 venv에서 `python3 tests/run_selftests.py`(15/15, SKIP 허용), `python3 tests/e2e/batch/run_e2e.py --case docs_check --case E2E-B8 --case E2E-B14` → PASS. 요구사항명세 매트릭스 REQ-037·040·024 🟢, `Coverage: 49/49 green (100%)`로 갱신하고 각 🟢가 실제 테스트명과 대응하는지 `grep -c "REQ-0"`로 대조.
+- [ ] **Step 4: `ci.yml` 주석** — "fixture 23케이스" → "fixture 40케이스", "스킬 selftest 13스위트" → "15스위트". (워크플로 단계 자체는 변경 없음 — `run_selftests.py`가 glob이라 자동 포함.)
+- [ ] **Step 5: 최종 회귀** — `python3 tests/run_tests.py`(40/40), `python3 tests/run_selftests.py`(15/15), `python3 -m compileall -q skills tests`, tree-sitter 없는 venv에서 `python3 tests/run_selftests.py`(15/15, SKIP 허용), `python3 tests/e2e/batch/run_e2e.py --case docs_check --case E2E-B8 --case E2E-B14` → PASS. 요구사항명세 매트릭스 REQ-037·040·024 🟢, `Coverage: 49/49 green (100%)`로 갱신하고 각 🟢가 실제 테스트명과 대응하는지 `grep -c "REQ-0"`로 대조.
 - [ ] **Step 6: 커밋** — `git add README.md README.en.md .claude-plugin/plugin.json .github/workflows/ci.yml docs/superpowers/requirements && git commit -m "docs: 배치 지원 README(KO/EN)·plugin 1.2.0·CI 주석, 요구사항 매트릭스 100% (REQ-037, 040)"`
 
 ---
@@ -3786,4 +3919,49 @@ def main():
 
 ## Execution Handoff
 
-실행 방식: **Subagent-driven**(`superpowers:subagent-driven-development`)을 권장한다. 이유 — task 14개가 `common_lib` 모듈·batch-map JSON 스키마·템플릿 시그니처로 서로 맞물리므로 task마다 신선한 스펙 준수 리뷰어가 인터페이스 드리프트를 잡아야 하고, 코드 리뷰(spec-compliance → code-quality, `pr-review-toolkit:code-reviewer`)가 dev-workflow의 필수 게이트다. Task 12(LLM 생성 + Docker E2E)는 서브에이전트에 넘기되 Docker·JDK가 있는 로컬에서만 가능하다.
+실행 방식: **Subagent-driven**(`superpowers:subagent-driven-development`)을 권장한다. 이유 — task 14개가 `common_lib` 모듈·batch-map JSON 스키마·템플릿 시그니처로 서로 맞물리므로 task마다 신선한 스펙 준수 리뷰어가 인터페이스 드리프트를 잡아야 하고, 코드 리뷰(spec-compliance → code-quality, `pr-review-toolkit:code-reviewer`)가 dev-workflow의 필수 게이트다. Task 12(LLM 생성 + Docker E2E)는 서브에이전트에 넘기되 Docker·JDK가 있는 로컬에서만 가능하다. 사용자는 2026-10-16에 "이후 결정은 권장안으로 진행, E2E까지 완료 후 보고"로 실행 방식 선택을 위임했다.
+
+## 3-벤더 리뷰 반영 내역 (plan, 1라운드 — 2026-10-17)
+
+### GPT (kiro gpt-5.6-terra) — 8건, needs_revision
+
+| ID | 심각도 | 판정 | 반영 |
+|---|---|---|---|
+| I1 `parse_test_counts`는 4-튜플 | critical | 채택 | Task 10 main: `ran, failures, errors, skipped` + `ran is None` 처리 |
+| I2 `ddl_parser` 컬럼은 dict(`db_column/db_type/is_pk/is_nullable`) | critical | 채택 | Task 8 보강 코드를 실제 구조로, derive-test-data selftest 추가 |
+| I3 E2E 스크래치에 jar 없음 | critical | 채택 | `run-batch-job`이 `compose build` 전 `package_command(build)` 실행, `--skip-package`; Task 12 Dockerfile `COPY target/*.jar` |
+| I4 tid가 클래스 내에서만 고유 | critical | 채택 | 템플릿 `BatchLauncher.nextTid()`(JVM 전역 `AtomicInteger`), Task 12 생성 규칙 |
+| I5 케이스 수 39 ≠ 23+15+2 | important | 채택 | 전역 **40**으로 통일(Task 2·3·9·13, 요구사항명세, spec §9.2) |
+| I6 Spring Cloud Task 범위 불명확 | important | 채택 | Goal·Task 13 README 문구를 "Runner 인터페이스를 구현한 @EnableTask 앱"으로 한정, 요구사항 REQ-008 |
+| I7 `writeRunRecord` 산문만 존재 | important | 채택 | 템플릿에 Java 구현 전문(원자적 move, JSON 키 Python과 일치) |
+| I8 diagnostic 태그 기본 제외 없음 | important | 채택 | `tag_props`: 기본 `-DexcludedGroups=diagnostic`, `--include-tags`→`-Dgroups`, Gradle은 명시적 거부 |
+
+### Claude Sonnet — 14건, needs_revision
+
+| ID | 심각도 | 판정 | 반영 |
+|---|---|---|---|
+| I1 batch-map 산출물이 skills 루프 뒤에 생성됨 | critical | 채택 | `pre_cases`(inspect-batch 7건, 루프 앞) / `extra_cases`(external-calls, 루프 뒤) 분리 |
+| I2 `_CHUNK` 정규식이 `>chunk(` 미매칭 | critical | 채택 | `(?:\.|>)\s*chunk\s*\(` + selftest |
+| I3 reader/writer 테이블이 트리 섹션에 없어 REQ-014 실패 | important | 채택 | Task 6 트리에 `[Reader]/[Writer]` 의사 노드 + `[Table]` 라인, selftest |
+| I4 39/40 | important | 채택 | I5(GPT)와 동일 |
+| I5 selftest 별칭 `te`/`ct`, 없는 `_parse_test_methods` | important | 채택 | `pte.`/`ctc.`, `_parse_methods`·`_JavaMethod` |
+| I6 scan-test-assets selftest API(`import cli`, 4-인자 check) | important | 채택 | 실제 API로 재작성 |
+| I7 `_BB_LOCK`이 FQN 어노테이션 미매칭 | important | 채택 | `@(?:[\w.]+\.)?ResourceLock` |
+| I8 `.gitignore`가 `examples/batch/.bbtg` 무시 | important | 채택 | Task 12 Step 7 예외 2줄 + `git ls-files` 확인 |
+| I9 `writeRunRecord` 부재·타임스탬프 정밀도 | important | 채택 | GPT I7과 병합 + `truncatedTo(MILLIS)` |
+| I10 Runner FQN/제네릭 선언 미탐지 | important | 채택 | `_RUNNER_IMPL` 소스 정규식 + selftest `FqnRunner` |
+| I11 `sql_tables.py` 헤더·상수 이동 | recommended | 채택 | Task 0 Step 4 헤더 명시, 상수 동반 이동, import 검증 |
+| I12 패턴 리스트 누적·`injected_fields`·산출물 이름 | recommended | 채택 | main 지역 리스트, `injected_fields.discard`, key-params 이름 명시 |
+| I13 B3 `== 4` flaky·REQ-053 사후 상한 | recommended | 부분 채택 | B3를 `>= 3`로(전달 검증은 selftest). REQ-053은 이미 잠정 2400s + 1회 개정 규칙으로 요구사항에 명시돼 있어 유지 |
+| I14 `generate_report` None 통과·Gradle `-Dgroups` 무시 | important | 채택 | None → `EXIT_TESTS`; `tag_props(build)`가 Gradle에서 `--include-tags` 거부 |
+
+### Gemini 슬롯 (폴백 `kiro glm-5`) — 5건, approved_with_conditions
+`agy gemini-3.8-flash-high`는 4분 타임아웃으로 출력이 없어 체인의 `kiro glm-5`로 대체 실행했다.
+
+| ID | 심각도 | 판정 | 반영 / 기각 사유 |
+|---|---|---|---|
+| I1 coverage_tools 인터페이스에 `load_test_assets_scan` 등 누락·`check_server` 혼동 | important | 부분 채택 | 네 함수는 이미 Interfaces에 있음(기각). `check_server`/`wait_for_server`는 배치 실행기가 쓰지 않으므로 server-coverage에 **남기는 함수**로 옮겨 혼동 제거 |
+| I2 selftest 13→15·CI 주석 | important | 기각 | 13(common_lib 포함) + 2 = 15가 맞고, Task 13 Step 4가 이미 "13스위트 → 15스위트" 갱신을 지시함 |
+| I3 TailDrain 메모리 경계 근거 | recommended | 채택 | 템플릿 주석에 불변식(deque ≤ TAIL_LINES+1) 명시. 힙 측정 단언은 비용 대비 가치가 낮아 추가하지 않음 |
+| I4 mapper XML 비표준 위치 | recommended | 채택 | inspect-batch SKILL.md "한계"에 `resources/mapper/` 전용 명시 |
+| I5 빈 partnerId 기대값 근거 | recommended | 채택 | Task 12 케이스에 `DefaultJobParametersValidator`가 키 존재만 검사한다는 근거 명시 |
