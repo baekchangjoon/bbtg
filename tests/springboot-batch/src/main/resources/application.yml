@@ -1,0 +1,17 @@
+spring:
+  main:
+    web-application-type: none
+  datasource:
+    url: jdbc:mysql://localhost:3306/settledb
+    username: settle_user
+    password: settle_pass
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  batch:
+    job:
+      enabled: false        # 로컬 부팅 시 자동 실행 방지. 실행은 --spring.batch.job.enabled=true + --spring.batch.job.name=...
+    # jdbc.initialize-schema 는 의도적으로 비워 둔다 (Boot 기본 embedded → 외부 DB 에 메타 스키마가 생성되지 않음, REQ-009/032)
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+settlement:
+  rate-url: https://rate.example.com/api
+  fee-threshold: 100000

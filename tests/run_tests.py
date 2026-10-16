@@ -140,6 +140,40 @@ FIXTURES = {
         "expected_test_prefixes": ["errorPath"],
         "expected_test_count_min": 2,
     },
+    "springboot-batch": {
+        "build_system": "maven",
+        "framework": "spring-boot",
+        "orm": "mybatis",
+        "src_root": "src/main/java",
+        "base_package": "com.example.settle",
+        # 배치 fixture 에는 Controller 가 없다 — inspect-auth 는 제외하고 나머지 6개만 (REQ-017/037)
+        "skills": ["inspect-stack", "dependency-map", "plan-tests", "find-external-calls",
+                   "prepare-test-env", "derive-test-data"],
+        # 기존 체커가 쓰는 키 — 배치 모드용 값
+        "controller": "src/main/java/com/example/settle/batch/SettlementProcessor.java",
+        "controller_method": "process",
+        "service": "src/main/java/com/example/settle/batch/SettlementProcessor.java",
+        "service_method": "process",
+        "batch_map": ".bbtg/artifacts/batch-map/settlementJob.json",
+        "entry_kind": "batch",
+        "expected_java_version": "17",
+        "expected_boot_version": "3.2.5",
+        "expected_rdbms": "mysql",
+        "expected_artifact_file": "settle-batch-1.0.0-SNAPSHOT.jar",
+        "expected_di_services": ["RateClient"],
+        "expected_tables": ["ORDERS", "SETTLEMENT", "PARTNER"],
+        "expected_interceptor_class": "",
+        "expected_external_calls": [],
+        "expected_di_externals": ["RateClient"],
+        "expected_test_prefixes": ["happyPath", "invalidInput", "errorPath", "skipPath"],
+        "expected_test_count_min": 4,
+        "expected_column_types": {
+            "orders": {"order_id": {"db_type": "VARCHAR(32)", "is_pk": True, "type_source": "ddl"}},
+            "settlement": {"amount_krw": {"db_type": "DECIMAL(15,2)", "type_source": "ddl"}},
+        },
+        "expected_batch_present": True,
+        "extra_cases": [],   # 아래 BATCH_EXTRA_CASES 로 채운다
+    },
 }
 
 
@@ -214,6 +248,9 @@ def check_detect_dev_stack(output, fixture):
 
 
 def build_dependency_tree_cmd(skills_dir, project_dir, fixture):
+    if fixture.get("entry_kind") == "batch":
+        return [sys.executable, str(skills_dir / "dependency-map" / "cli.py"),
+                "--entry-kind", "batch", "--batch-map", str(project_dir / fixture["batch_map"])]
     return [
         sys.executable, str(skills_dir / "dependency-map" / "cli.py"),
         "--file", str(project_dir / fixture["controller"]),
@@ -256,6 +293,9 @@ def check_dependency_tree(output, fixture):
 
 
 def build_generate_test_plan_cmd(skills_dir, project_dir, fixture):
+    if fixture.get("entry_kind") == "batch":
+        return [sys.executable, str(skills_dir / "plan-tests" / "cli.py"),
+                "--entry-kind", "batch", "--batch-map", str(project_dir / fixture["batch_map"])]
     return [
         sys.executable, str(skills_dir / "plan-tests" / "cli.py"),
         "--file", str(project_dir / fixture["service"]),
@@ -412,12 +452,31 @@ def check_setup_test_env(output, fixture):
             errors.append(
                 f"project.artifact_file: expected '{expected_artifact}', got '{artifact_file}'")
 
+    if "expected_batch_present" in fixture:
+        present = data.get("batch", {}).get("present")
+        if present != fixture["expected_batch_present"]:
+            errors.append(f"batch.present: expected {fixture['expected_batch_present']}, got {present}")
+        if fixture["expected_batch_present"]:
+            b = data.get("batch", {})
+            if b.get("supported") is not True:
+                errors.append("batch.supported != true")
+            if b.get("compose_service") != "batch":
+                errors.append(f"batch.compose_service: {b.get('compose_service')}")
+            si = b.get("schema_init", {})
+            if (si.get("effective") != "embedded" or si.get("provision_required") is not True
+                    or si.get("schema_resource") != "schema-mysql.sql"):
+                errors.append(f"batch.schema_init: {si}")
+
     return errors
 
 
 # ─── derive-test-data ───
 
 def build_analyze_test_data_cmd(skills_dir, project_dir, fixture):
+    if fixture.get("entry_kind") == "batch":
+        return [sys.executable, str(skills_dir / "derive-test-data" / "cli.py"),
+                "--dependency-map", str(project_dir / ".bbtg/artifacts/dependency-map/settlementJob.md"),
+                "--project-root", str(project_dir)]
     # --controller 모드: dependency-map 산출물을 참조하여 Mapper XML 자동 탐색
     return [
         sys.executable, str(skills_dir / "derive-test-data" / "cli.py"),
@@ -485,11 +544,165 @@ SKILL_TESTS = [
 ]
 
 
+# ─── inspect-batch (배치 fixture 전용 케이스) ───
+
+def _ib(skills_dir, *args):
+    return [sys.executable, str(skills_dir / "inspect-batch" / "cli.py")] + list(args)
+
+
+def _chk_list(output, fixture):
+    data = _extract_json(output)
+    if not data:
+        return ["failed to parse JSON output"]
+    jobs = sorted(e["name"] for e in data.get("entry_points", []) if e.get("kind") == "batch_job")
+    runners = sorted(e["name"] for e in data.get("entry_points", []) if e.get("kind") == "runner")
+    errs = []
+    if jobs != ["fullScanJob", "legacyJob", "settlementJob", "strictJob"]:
+        errs.append(f"REQ-001 jobs: {jobs}")
+    if runners != ["PurgeRunner"]:
+        errs.append(f"REQ-001 runners: {runners}")
+    return errs
+
+
+def _chk_settlement(output, fixture):
+    d = _extract_json(output)
+    if not d:
+        return ["failed to parse JSON output"]
+    e = []
+    s0 = (d.get("steps") or [{}])[0]
+    if s0.get("type") != "chunk" or s0.get("chunk_size") != 100:
+        e.append(f"REQ-002 step: {s0.get('type')}/{s0.get('chunk_size')}")
+    rd = s0.get("reader", {})
+    tbls = {t["name"]: set(t.get("where_columns", [])) for t in rd.get("input_tables", [])}
+    if "ORDERS" not in tbls or not {"PARTNER_ID", "STATUS"} <= {c.upper() for c in tbls.get("ORDERS", set())}:
+        e.append(f"REQ-002 reader tables: {tbls}")
+    if not s0.get("processor", {}).get("class", "").endswith("SettlementProcessor"):
+        e.append("REQ-002 processor class")
+    if s0.get("writer", {}).get("output_tables") != ["SETTLEMENT"] or s0.get("writer", {}).get("write_mode") != "insert":
+        e.append(f"REQ-002 writer: {s0.get('writer')}")
+    ft = s0.get("fault_tolerance", {})
+    if not any(x.endswith("RateUnavailableException") for x in ft.get("skip", [])) or ft.get("skip_limit") != 10:
+        e.append(f"REQ-002 fault_tolerance: {ft}")
+    pc = d.get("launch", {}).get("parameters_contract", {})
+    if pc.get("required") != ["partnerId"] or pc.get("optional") != ["bbtg.tid"] or pc.get("rejects_unknown") is not True:
+        e.append(f"REQ-003 contract: {pc}")
+    if d.get("launch", {}).get("identity_param") != {"name": "bbtg.tid", "injected": True, "java_type": "String"}:
+        e.append(f"REQ-004 identity: {d.get('launch', {}).get('identity_param')}")
+    ps = d.get("parallel_safety", {})
+    if ps.get("verdict") != "partitioned" or ps.get("partition_keys") != ["partnerId"]:
+        e.append(f"REQ-005 verdict: {ps}")
+    acc = {t["name"]: t["access"] for t in ps.get("tables", [])}
+    if acc.get("ORDERS") != "read" or acc.get("SETTLEMENT") != "insert":
+        e.append(f"REQ-005 tables: {acc}")
+    if d.get("external_isolation", {}).get("mode") != "pending":
+        e.append("REQ-007 pending expected without --external-calls")
+    return e
+
+
+def _chk_fullscan(output, fixture):
+    d = _extract_json(output)
+    if not d:
+        return ["failed to parse JSON output"]
+    e = []
+    if d.get("launch", {}).get("parameters_contract", {}).get("rejects_unknown") is not False:
+        e.append("REQ-003 rejects_unknown")
+    if d.get("launch", {}).get("identity_param", {}).get("name") != "bbtg.tid":
+        e.append("REQ-004 identity")
+    ps = d.get("parallel_safety", {})
+    if ps.get("verdict") != "shared_scan":
+        e.append(f"REQ-005 verdict: {ps.get('verdict')}")
+    if {t["name"]: t["access"] for t in ps.get("tables", [])}.get("ORDERS") != "read_write":
+        e.append("REQ-005 ORDERS read_write")
+    if d.get("external_isolation", {}).get("mode") not in ("pending",):
+        e.append("REQ-007")
+    return e
+
+
+def _chk_strict(output, fixture):
+    d = _extract_json(output)
+    if not d:
+        return ["failed to parse JSON output"]
+    ip = d.get("launch", {}).get("identity_param", {})
+    return [] if ip.get("name") == "asOfDate" and ip.get("injected") is False else [f"REQ-004 strict identity: {ip}"]
+
+
+def _chk_legacy(output, fixture):
+    d = _extract_json(output)
+    if not d:
+        return ["failed to parse JSON output"]
+    ps = d.get("parallel_safety", {})
+    e = []
+    if ps.get("verdict") != "unknown":
+        e.append(f"REQ-005 verdict: {ps.get('verdict')}")
+    if not any("정적 추출 불가" in r for r in ps.get("reasons", [])):
+        e.append("REQ-005 reasons")
+    if {t["name"]: t["access"] for t in ps.get("tables", [])}.get("ORDERS") != "read_write":
+        e.append("REQ-005 ORDERS")
+    return e
+
+
+def _chk_legacy_override(output, fixture):
+    d = _extract_json(output)
+    if not d:
+        return ["failed to parse JSON output"]
+    ps = d.get("parallel_safety", {})
+    ok = (ps.get("verdict") == "shared_scan" and (ps.get("override") or {}).get("verdict") == "shared_scan"
+          and any("unknown" in r for r in ps.get("reasons", [])))
+    return [] if ok else [f"REQ-006 override: {ps}"]
+
+
+def _chk_runner(output, fixture):
+    d = _extract_json(output)
+    if not d:
+        return ["failed to parse JSON output"]
+    e = []
+    if d.get("kind") != "runner":
+        e.append("REQ-008 kind")
+    if not any(a.get("axis") == "program_arg" and a.get("name") == "--mode" for a in d.get("input_axes", [])):
+        e.append("REQ-008 --mode axis")
+    if d.get("exit_code", {}).get("generator") != "ExitCodeGenerator":
+        e.append(f"REQ-008 generator: {d.get('exit_code')}")
+    return e
+
+
+def _chk_external(output, fixture):
+    d = _extract_json(output)
+    if not d:
+        return ["failed to parse JSON output"]
+    ei = d.get("external_isolation", {})
+    ok = ei.get("mode") == "url_prefix" and "settlement.rate-url" in ei.get("url_properties", [])
+    return [] if ok else [f"REQ-007: {ei}"]
+
+
+def _chk_none(output, fixture):
+    return [] if "배치 진입점 없음" in output else ["REQ-010 message missing"]
+
+
+BATCH_PRE_CASES = [    # skills 루프보다 먼저 — batch-map 산출물을 만든다
+    {"id": "inspect-batch(list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_list},
+    {"id": "inspect-batch(settlementJob)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "settlementJob"), "check": _chk_settlement},
+    {"id": "inspect-batch(fullScanJob)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "fullScanJob"), "check": _chk_fullscan},
+    {"id": "inspect-batch(strictJob)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "strictJob"), "check": _chk_strict},
+    {"id": "inspect-batch(legacyJob)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "legacyJob"), "check": _chk_legacy},
+    {"id": "inspect-batch(legacyJob-override)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "legacyJob", "--parallel-override", "shared_scan"), "check": _chk_legacy_override},
+    {"id": "inspect-batch(runner)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--runner", "com.example.settle.runner.PurgeRunner"), "check": _chk_runner},
+]
+BATCH_EXTRA_CASES = [  # skills 루프 뒤 — find-external-calls 산출물을 읽는다
+    {"id": "inspect-batch(external-calls)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "settlementJob", "--external-calls", str(p / ".bbtg/artifacts/find-external-calls/SettlementProcessor_process.json")), "check": _chk_external},
+]
+FIXTURES["springboot-batch"]["pre_cases"] = BATCH_PRE_CASES
+FIXTURES["springboot-batch"]["extra_cases"] = BATCH_EXTRA_CASES
+FIXTURES["springboot-mybatis"]["extra_cases"] = [
+    {"id": "inspect-batch(none)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_none, "expect_exit_nonzero": True},
+]
+
+
 # ─────────────────────────────────────────────
 # 테스트 러너
 # ─────────────────────────────────────────────
 
-def run_skill_test(skill_name, cmd_builder, checker, skills_dir, project_dir, fixture):
+def run_skill_test(skill_name, cmd_builder, checker, skills_dir, project_dir, fixture,
+                   expect_exit_nonzero=False):
     """단일 스킬 테스트 실행"""
     cmd = cmd_builder(skills_dir, project_dir, fixture)
 
@@ -509,7 +722,10 @@ def run_skill_test(skill_name, cmd_builder, checker, skills_dir, project_dir, fi
     output = result.stdout + result.stderr
 
     # exit code 검증
-    if result.returncode != 0:
+    if expect_exit_nonzero:
+        if result.returncode == 0:
+            return False, ["expected non-zero exit, got 0"]
+    elif result.returncode != 0:
         # 일부 스킬은 stderr에 경고를 출력하지만 정상 종료할 수 있음
         last_lines = output.strip().split("\n")[-10:]
         return False, [f"exit code {result.returncode}"] + last_lines
@@ -558,8 +774,10 @@ def main():
 
     skill_tests = SKILL_TESTS
     if args.skill:
+        case_ids = [c["id"] for fx in FIXTURES.values()
+                    for key in ("pre_cases", "extra_cases") for c in fx.get(key, [])]
         skill_tests = [(n, b, c) for n, b, c in SKILL_TESTS if n == args.skill]
-        if not skill_tests:
+        if not skill_tests and not any(cid.startswith(args.skill) for cid in case_ids):
             print(f"❌ 알 수 없는 스킬: {args.skill}")
             print(f"   사용 가능: {', '.join(n for n, _, _ in SKILL_TESTS)}")
             sys.exit(1)
@@ -584,7 +802,40 @@ def main():
         print(f"\n📁 {fixture_name} ({fixture['framework']} + {fixture['orm']} + {fixture['build_system']})")
         print("-" * 60)
 
+        def run_cases(cases, fixture_name=fixture_name, fixture=fixture, project_dir=project_dir):
+            """fixture 의 pre_cases/extra_cases 실행 (id 접두사로 --skill 필터)"""
+            nonlocal total, passed, failed
+            for case in cases:
+                if args.skill and not case["id"].startswith(args.skill):
+                    continue
+                total += 1
+                ok, errors = run_skill_test(
+                    case["id"], case["cmd"], case["check"],
+                    skills_dir, project_dir, fixture,
+                    expect_exit_nonzero=case.get("expect_exit_nonzero", False),
+                )
+                if ok:
+                    passed += 1
+                    print(f"  ✅ {case['id']}")
+                else:
+                    failed += 1
+                    print(f"  ❌ {case['id']}")
+                    for err in errors[:5]:
+                        print(f"     {err}")
+                results.append({
+                    "fixture": fixture_name,
+                    "skill": case["id"],
+                    "passed": ok,
+                    "errors": errors,
+                })
+
+        allow = fixture.get("skills")
+
+        run_cases(fixture.get("pre_cases", []))   # 산출물 선행 생성 (inspect-batch → batch-map)
+
         for skill_name, cmd_builder, checker in skill_tests:
+            if allow is not None and skill_name not in allow:
+                continue
             total += 1
             ok, errors = run_skill_test(
                 skill_name, cmd_builder, checker,
@@ -606,6 +857,8 @@ def main():
                 "passed": ok,
                 "errors": errors,
             })
+
+        run_cases(fixture.get("extra_cases", []))
 
     # ─── check-test-code 별도 테스트 ───
     if not args.skill or args.skill == "check-test-code":
