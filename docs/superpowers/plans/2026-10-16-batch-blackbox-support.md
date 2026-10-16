@@ -3162,7 +3162,9 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
         locks = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(masked_class_header(java_code))}
         ps = batch_map.get("parallel_safety") or {}
         for t in ps.get("tables", []):
-            need = "READ" if t["access"] == "read" and ps.get("verdict") == "partitioned" else "READ_WRITE"
+            # spec §5.1: 락 모드는 테이블 접근 종류가 아니라 Job 의 verdict 로 정한다 — partitioned Job 은 insert-only writer 테이블도 READ
+            # (같은 클래스의 메서드끼리 병렬 가능), shared_scan/unknown 은 모든 테이블 READ_WRITE
+            need = "READ" if ps.get("verdict") == "partitioned" else "READ_WRITE"
             key = "table:" + t["name"]
             if key not in locks:
                 violations.append("[BB4] @ResourceLock(\"%s\", mode=%s) 가 없습니다 (parallel_safety.verdict=%s)" % (key, need, ps.get("verdict")))
