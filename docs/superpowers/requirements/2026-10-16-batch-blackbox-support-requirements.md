@@ -4,6 +4,22 @@
 > 완료 정의(DoD): 커버리지 대상 요구사항(Must + 미연기 Should) 각각에 대해 **매트릭스에 명시된 수용 테스트가 전부 통과**하고(≥1개가 아니라 전부), 아울러 E2E-B1~B14·docs_check와 §9.2 자동 회귀(CI `tests`·`compat-py39` job)가 모두 green이다.
 > 리뷰: 3-벤더 design-doc 리뷰 1라운드 반영 — 부록 B.
 
+## 용어
+
+| 용어 | 뜻 |
+|---|---|
+| **진입점(EntryPoint)** | 테스트 대상의 시작점. `http`(Controller 핸들러), `batch_job`(Spring Batch Job), `runner`(CommandLineRunner/ApplicationRunner/Spring Cloud Task) |
+| **InputAxis** | 배치 입력의 네 축: `job_parameter`, `program_arg`, `input_table`(Reader가 읽는 테이블 상태), `property` |
+| **RED 파라미터** | 서비스 로직의 분기·DB WHERE·에러 트리거·동등 비교에 쓰여 Invalid Input/Error Path 테스트가 필요한 입력(기존 `collect-key-params` 분류) |
+| **identity_param** | 한 번의 배치 실행을 메타테이블에서 찾아내는 식별 JobParameter. 기본은 주입하는 `bbtg.tid`, validator가 거부하면 허용 키를 고유화(spec §5.3) |
+| **parallel_safety.verdict** | Job별 병렬 격리 판정. `partitioned`(파티션 키로 격리 가능 → READ 락), `shared_scan`(테이블 전역 접근 → READ_WRITE 락), `unknown`(정적 판정 불가 → shared_scan으로 보수 처리) |
+| **external_isolation.mode** | 외부 HTTP 호출의 WireMock 격리 방식. `url_prefix`(실행별 `/t/<tid>` URL), `body_match`, `lock`(외부 시스템 단위 직렬화), `none`, `pending`(미확정) |
+| **고정 산출물** | 작성자가 LLM 지시서를 따라 생성해 `examples/batch/`에 커밋한 테스트 코드·SQL·스텁. E2E의 결정론적 입력 |
+
+## 구현 순서 전제
+
+이 문서가 참조하는 `tests/springboot-batch`, `tests/validate-fixtures/batch-*`, `examples/batch/`, 신설 스킬 디렉터리는 **모두 아직 존재하지 않으며 구현 단계(plan의 task)에서 만들어진다.** 순서는 spec §12 추적표를 따른다 — fixture와 `run_tests.py` 하네스 확장은 같은 task(#2)에서 함께 만들고, 그 시점에 신규 16건은 🔴/🟡(red)로 등록된 뒤 스킬 구현에 따라 🟢가 된다. `plugin.json` 1.2.0과 README 갱신은 REQ-040의 범위다.
+
 ## 검증 레벨과 테스트 식별 규약
 
 이 저장소의 산출물은 Claude Code 플러그인(Python CLI 스킬 + LLM 지시서)이다. 수용 테스트는 세 레벨로 나누고, **모든 테스트 이름은 검증하는 REQ-ID를 접두어로 갖는다**(매트릭스를 `grep`으로 대조할 수 있어야 한다).
@@ -67,7 +83,7 @@
 - 수용기준:
   - Given `settlementJob`, Then `verdict == partitioned`, `partition_keys == [partnerId]`, `tables ⊇ [{ORDERS, read}, {SETTLEMENT, insert}]`.
   - Given `fullScanJob`, Then `verdict == shared_scan`, `tables ⊇ [{ORDERS, read_write}]`.
-  - Given `legacyJob`(커스텀 `ItemReader` 구현 클래스), Then `verdict == unknown`, `reasons`에 "Reader SQL 정적 추출 불가" 문구.
+  - Given `legacyJob`(커스텀 `LegacyOrderReader implements ItemReader<Order>`가 `JdbcTemplate`으로 `ORDERS WHERE status='LEGACY'`를 직접 읽음 — SQL이 Reader Bean 설정에 보이지 않음; Writer는 `ORDERS.status='MIGRATED'` UPDATE; validator 없음), Then `verdict == unknown`, `reasons`에 "Reader SQL 정적 추출 불가" 문구, `tables ⊇ [{ORDERS, read_write}]`(Writer에서 추출).
 - 검증 레벨: CLI-fixture + selftest
 
 ### REQ-006 — 판정 재지정(`--parallel-override`)
@@ -319,7 +335,7 @@
 
 ### REQ-052 — `BatchLauncher` 실행 계약
 - 유형: Functional / 우선순위: Must
-- 설명: `BatchLauncher`는 `test.batch.launch-argv`(JSON 배열)·`test.batch.jacoco-opts`·`test.run.id`를 읽어 `docker compose … run --rm --name bbtg-<RUN_ID>-<tid> --label bbtg.run=<RUN_ID> -e JAVA_TOOL_OPTIONS=<opts> batch <args>`를 조립하고, stdout/stderr를 별도 스레드로 드레인한다. 템플릿 소스는 `skills/generate-batch-tests/templates/BatchLauncher.java`(+ `BatchMeta.java`)에 둔다.
+- 설명: `BatchLauncher`는 **Docker 전략만** 구현한다(로컬 `java -jar` 모드는 REQ-041로 연기, 코드 미포함). `test.batch.launch-argv`(JSON 배열)·`test.batch.jacoco-opts`·`test.run.id`를 읽어 `docker compose … run --rm --name bbtg-<RUN_ID>-<tid> --label bbtg.run=<RUN_ID> -e JAVA_TOOL_OPTIONS=<opts> batch <args>`를 조립하고, stdout/stderr를 별도 스레드로 드레인한다. 템플릿 소스는 `skills/generate-batch-tests/templates/BatchLauncher.java`(+ `BatchMeta.java`)에 둔다.
 - 수용기준:
   - Given 공백 포함 compose 경로가 든 argv JSON(selftest, `javac`로 템플릿 컴파일 후 `--dry-run` 진입점 호출), Then 조립된 명령 토큰이 경로를 분할하지 않고 `--name`·`--label`·`-e`가 `run` 뒤에 온다.
   - Given 64KB stdout을 쏟는 더미 프로세스(selftest, JDK 필요), Then 교착 없이 종료한다.
@@ -563,6 +579,17 @@ Coverage: 0/49 green (0%) — target 100% (대상: Must 38 + 미연기 Should 11
 | I8 시간 상한 미정 | important | 채택 | REQ-053 |
 | I9 `supported` JSON 경로 불명확 | recommended | 채택 | `batch.supported`, 비지원 시 `schema_init` 필드값 명시 |
 
-### B.3 Gemini 슬롯
+### B.3 Gemini 슬롯 (폴백 `kiro glm-5`, v2 대상) — 8건
 
-(실행 결과 수신 후 기록)
+`agy gemini-3.8-flash-high`는 두 번 모두 4분 타임아웃으로 출력이 없어 체인의 `kiro glm-5`로 대체했다.
+
+| ID | 심각도 | 판정 | 반영 / 기각 사유 |
+|---|---|---|---|
+| I1 `tests/springboot-batch` 부재 | critical | **기각** | 요구사항명세는 구현 전 문서이며 fixture는 spec §12 #2에서 만든다. "구현 순서 전제" 절로 명시 |
+| I2 `validate-fixtures/batch-*` 부재 | critical | **기각** | 동일(#9에서 생성) |
+| I3 `examples/batch/` 부재 | critical | **기각** | 동일(#12·REQ-018 manual 단계에서 생성) |
+| I4 plugin.json 1.1.6 vs 1.2.0 | important | 기각(설명 추가) | 버전 상승은 REQ-040의 범위. "구현 순서 전제"에 명시 |
+| I5 신규 16건과 fixture 생성 순서 | important | 채택 | "구현 순서 전제" — fixture와 하네스 확장을 같은 task에서, 신규 케이스는 red로 등록 |
+| I6 REQ-052 로컬 모드 불일치 | important | 채택 | REQ-052에 "Docker 전략만 구현" 명시 |
+| I7 `legacyJob` 구조 미정의 | important | 채택 | REQ-005에 Reader·Writer·validator 구조 명시 |
+| I8 용어 정의 부재 | recommended | 채택 | "용어" 절 신설 |
