@@ -142,6 +142,22 @@ check("폴백: 파라미터 타입 추출",
       [prm["type"] for prm in (_sr.parameters_with_annotations if _sr else [])], ["String", "String"])
 check("폴백: raw parameters 도 채움", len(_sr.parameters) if _sr else 0, 2)
 
+# REQ-038: 공용 함수 이동 — common_lib에서 import 가능해야 한다
+try:
+    from common_lib import coverage_tools as _ct  # noqa: E402
+    from common_lib import sql_tables as _st  # noqa: E402
+    check("REQ-038: coverage_tools.generate_report import", callable(getattr(_ct, "generate_report", None)), True)
+    check("REQ-038: coverage_tools.build_test_command import", callable(getattr(_ct, "build_test_command", None)), True)
+    check("REQ-038: coverage_tools.compose_cmd import", callable(getattr(_ct, "compose_cmd", None)), True)
+    check("REQ-038: sql_tables.extract_tables_from_sql import", callable(getattr(_st, "extract_tables_from_sql", None)), True)
+    check("REQ-038: sql_tables.find_mybatis_sql import", callable(getattr(_st, "find_mybatis_sql", None)), True)
+    check("REQ-038: sql_tables.TableInfo dataclass", hasattr(_st, "TableInfo"), True)
+    check("REQ-038: extract_tables_from_sql 동작",
+          [t.name for t in _st.extract_tables_from_sql("SELECT * FROM ORDERS O WHERE O.STATUS='PAID'", "select")],
+          ["ORDERS"])
+except ImportError as exc:  # noqa: BLE001
+    check("REQ-038: common_lib 모듈 import", str(exc), "ok")
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
