@@ -144,7 +144,7 @@
 - 설명: 배치 모드에서 Happy Path / Invalid Input / Error Path / Skip Path 케이스를 도출하고 기대값을 `expected.job_status`·`expected.step_counts`·`expected.exit_code`로 낸다. DTO Bean Validation 단계는 건너뛰고 경고로 명시한다. `--http-method` 감지는 수행하지 않는다.
 - 수용기준:
   - Given `settlementJob` batch-map, Then `test_cases`에 prefix별 ≥1건(happyPath, invalidInput, errorPath, skipPath), `partnerId`가 RED, `summary.skipPath ≥ 1`.
-  - Then 모든 케이스에 `expected.job_status ∈ {COMPLETED, FAILED}`가 있고, Skip Path 케이스에 `expected.step_counts.process_skip_count`가 있다. `expected.exit_code`는 Runner가 아니므로 부재.
+  - Then 모든 케이스에 `expected.job_status ∈ {COMPLETED, FAILED, NOT_LAUNCHED}`가 있고(`NOT_LAUNCHED` = validator가 **필수** JobParameter 부재를 launch 전에 거부해 메타 행이 생기지 않는 Invalid Input 케이스 — 생성 테스트는 "메타 미기록" 실패를 기대한다), Skip Path 케이스에 `expected.step_counts.process_skip_count`가 있다. `expected.exit_code`는 Runner가 아니므로 부재.
   - Then `cross_check_warnings`에 "Bean Validation 미적용" 문구.
 - 검증 레벨: CLI-fixture
 
