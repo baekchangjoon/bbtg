@@ -26,9 +26,20 @@ Controller 파일을 지정하여 실행합니다:
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/dependency-map/cli.py --file [CONTROLLER_FILE] [--method <핸들러 메서드>] [--src-root [SOURCE_ROOT]] [--mapper-root [MAPPER_XML_ROOT]] [--orm-type auto|mybatis|jpa] [--output [OUTPUT_DIR]]
 ```
 
+배치 Job / 단발 Runner 는 `inspect-batch` 산출물(batch-map)을 입력으로 지정합니다:
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/dependency-map/cli.py --entry-kind batch --batch-map .bbtg/artifacts/batch-map/settlementJob.json [--output [OUTPUT_DIR]]
+```
+
+batch-map 의 사용자 코드 시작 메서드(Processor/Tasklet/Writer/Runner)를 트리 루트로 삼아 Service → Mapper/Repository → 테이블을 추적하고,
+Reader/Writer 의 입출력 테이블을 병합합니다. 산출물은 `{file_stem}.md`(예: `settlementJob.md`)이며 인터셉터 섹션은 없습니다.
+
 ## Arguments
 
-- `--file` (필수): 분석할 Controller Java 파일 경로
+- `--file` (`--entry-kind http` 에서 필수): 분석할 Controller Java 파일 경로
+- `--entry-kind` (선택): `http`(기본) | `batch` | `runner`. `batch|runner` 는 `--file` 대신 `--batch-map` 이 필요합니다
+- `--batch-map` (`batch|runner` 에서 필수): `inspect-batch` 산출물 JSON 경로
 - `--method` (선택): 특정 핸들러 메서드(API 엔드포인트) 하나만 분석. 미지정 시 Controller의
   전체 엔드포인트를 분석. 지정 시 산출물 파일명에 `_{method}` 접미사가 붙습니다
   (예: `OrderController_createOrder.md`)
@@ -114,3 +125,32 @@ generate-tests.md 파이프라인에서 다음과 같이 참조합니다:
 2. 존재하면 → 산출물의 의존성 트리, DB 테이블 요약, 외부 연동 요약을 참조
 3. Step 2 (API Spec), Step 3 (External Dependency), Step 4 (DB State)의 하위 파일 탐색을 스킵
 4. 존재하지 않으면 → 기존 방식대로 스킬 파이프라인 실행
+
+## 배치 산출물 예시 (`--entry-kind batch`)
+
+`## 의존성 트리` 안에 Step 별 `[Reader]`/`[Writer]` 의사 노드와 `[Table]` 라인이 들어갑니다
+(`derive-test-data` 는 이 섹션의 `[Table]` 만 읽습니다).
+
+````
+## 의존성 트리
+
+**Step `settleStep` 입출력 (chunk)**
+
+```
+├── [Reader] JdbcCursorItemReader (paidOrderReader)
+│   └── [Table] ORDERS (PARTNER_ID, STATUS)  # SELECT
+└── [Writer] JdbcBatchItemWriter (settlementWriter)
+    └── [Table] SETTLEMENT  # INSERT
+```
+
+### process (BATCH settlementJob)
+
+```
+process
+├── [DI] SettlementProcessor.process
+│   ├── [DI] RateClient.getRate
+│   └── [Mapper] PartnerMapper.findFeeRate
+│       └── [SELECT] PARTNER
+│           └── [Table] PARTNER (FEE_RATE, PARTNER_ID)
+```
+````

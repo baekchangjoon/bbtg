@@ -8,6 +8,7 @@ from __future__ import annotations
 
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -19,6 +20,7 @@ sys.path.append(str(_plugin_root / "skills"))
 
 from common_lib.source_parser import JavaParser, JavaClass, JavaMethod
 from common_lib.inspector import resolve_same_package_fqn
+from common_lib.entry_point import load_batch_map
 from common_lib.sql_tables import (  # noqa: E402
     TableInfo, MapperSqlInfo, find_src_root, find_mapper_root, fqn_to_file, find_mybatis_sql,
     extract_tables_from_sql, extract_columns_for_table, extract_insert_columns,
@@ -1217,31 +1219,169 @@ def _render_service_call_tree(lines: list, sc: ServiceCallInfo, indent: str = "�
 
 
 # ---------------------------------------------------------------------------
+# Batch entry adapter (spec §4.4)
+# ---------------------------------------------------------------------------
+
+def _merge_table(all_tables: dict, t: TableInfo):
+    if t.name in all_tables:
+        ex = all_tables[t.name]
+        ex.columns = sorted(set(ex.columns + t.columns))
+        if t.operation not in ex.operation:
+            ex.operation = "%s, %s" % (ex.operation, t.operation)
+        if t.used_by and t.used_by not in ex.used_by:
+            ex.used_by = "%s, %s" % (ex.used_by, t.used_by) if ex.used_by else t.used_by
+    else:
+        all_tables[t.name] = TableInfo(name=t.name, columns=list(t.columns),
+                                       operation=t.operation, used_by=t.used_by)
+
+
+def build_batch_endpoints(ep, src_root: Path, mapper_root: Path, parser: JavaParser, orm_type: str):
+    """배치 진입점 → EndpointInfo 목록 + reader/writer 테이블 병합."""
+    endpoints, all_tables = [], {}
+    for sm in ep.start_methods:
+        info = EndpointInfo(http_method="BATCH", path=ep.name, handler_method=sm.method_name)
+        tree = resolve_service_tree(sm.class_fqn, sm.method_name, src_root, mapper_root, parser, orm_type)
+        sc = ServiceCallInfo(service_class=sm.class_fqn.rsplit(".", 1)[-1],
+                             method_name=sm.method_name, service_fqn=sm.class_fqn)
+        sc.data_access_calls = tree.data_access_calls
+        sc.sub_service_calls = tree.sub_service_calls
+        # 시작 클래스 자신이 주입받은 DI 호출도 트리에 올린다
+        cls_file = fqn_to_file(sm.class_fqn, src_root)
+        if cls_file:
+            jc = parser.parse_file(cls_file)
+            handler = next((m for m in jc.methods if m.name == sm.method_name), None)
+            if handler:
+                seen = {(x.service_class, x.method_name) for x in sc.sub_service_calls}
+                for fname, ftype in jc.fields:
+                    if _is_data_access_field(ftype):
+                        continue   # Mapper/Repository 는 resolve_service_tree 가 이미 [Mapper] 로 올린다
+                    cls_fqn = resolve_type_fqn(ftype, jc, src_root)
+                    if not cls_fqn or not fqn_to_file(cls_fqn, src_root):
+                        continue   # 프로젝트 소스에 없는 타입(JDK/프레임워크)은 제외
+                    for m in re.finditer(rf'\b{re.escape(fname)}\.(\w+)\s*\(', handler.body or ""):
+                        if (ftype, m.group(1)) in seen:
+                            continue
+                        seen.add((ftype, m.group(1)))
+                        call = ServiceCallInfo(service_class=ftype, method_name=m.group(1), service_fqn=cls_fqn)
+                        sub = resolve_service_tree(cls_fqn, call.method_name, src_root,
+                                                   mapper_root, parser, orm_type)
+                        call.data_access_calls = sub.data_access_calls
+                        call.sub_service_calls = sub.sub_service_calls
+                        sc.sub_service_calls.append(call)
+        info.service_calls.append(sc)
+        for mc in sc.all_data_access_calls_flat():
+            if mc.sql_info:
+                for t in mc.sql_info.tables:
+                    t.used_by = "%s.%s" % (sc.service_class, sc.method_name)
+                    _merge_table(all_tables, t)
+        endpoints.append(info)
+    for step in ep.extra.get("steps", []):
+        for t in (step.get("reader") or {}).get("input_tables", []):
+            _merge_table(all_tables, TableInfo(name=t["name"], columns=list(t.get("where_columns", [])),
+                                               operation="SELECT", used_by="reader"))
+        writer = step.get("writer") or {}
+        for t in writer.get("output_tables", []):
+            op = {"insert": "INSERT", "update": "UPDATE", "delete": "DELETE"}.get(
+                writer.get("write_mode", ""), "WRITE")
+            _merge_table(all_tables, TableInfo(name=t, operation=op, used_by="writer"))
+    return endpoints, all_tables
+
+
+# ---------------------------------------------------------------------------
 # Markdown generation
 # ---------------------------------------------------------------------------
+
+def _batch_step_summary(batch_map: dict) -> str:
+    parts = []
+    for step in (batch_map or {}).get("steps", []):
+        chunk = (step.get("chunk_size") or (step.get("chunk") or {}).get("size")
+                 if isinstance(step.get("chunk"), dict) else step.get("chunk_size"))
+        parts.append("%s[%s%s]" % (step.get("name", "?"), step.get("type", "?"),
+                                   " %s" % chunk if chunk else ""))
+    return " → ".join(parts) if parts else "(Step 없음)"
+
+
+def _batch_component_label(comp: dict) -> str:
+    cls = (comp.get("class") or "").rsplit(".", 1)[-1] or "?"
+    bean = comp.get("bean_method")
+    return "%s (%s)" % (cls, bean) if bean else cls
+
+
+def _render_batch_step_io(lines: list, batch_map: dict):
+    """Step 별 [Reader]/[Writer] 의사 노드 — derive-test-data 가 이 섹션의 [Table] 만 읽는다."""
+    for step in (batch_map or {}).get("steps", []):
+        reader = step.get("reader") or {}
+        writer = step.get("writer") or {}
+        rtabs = reader.get("input_tables") or []
+        wtabs = writer.get("output_tables") or []
+        if not rtabs and not wtabs:
+            continue
+        lines.append(f"**Step `{step.get('name', '?')}` 입출력 ({step.get('type', '?')})**\n")
+        lines.append("```")
+        nodes = []
+        if reader.get("class"):
+            nodes.append(("Reader", reader, [(t["name"], ", ".join(t.get("where_columns", [])), "SELECT")
+                                             for t in rtabs]))
+        if writer.get("class"):
+            op = {"insert": "INSERT", "update": "UPDATE", "delete": "DELETE"}.get(
+                writer.get("write_mode", ""), "WRITE")
+            nodes.append(("Writer", writer, [(t, "", op) for t in wtabs]))
+        for idx, (label, comp, tabs) in enumerate(nodes):
+            last = idx == len(nodes) - 1
+            lines.append(f"{'└──' if last else '├──'} [{label}] {_batch_component_label(comp)}")
+            pad = "    " if last else "│   "
+            for t_name, cols, op in tabs:
+                col_part = f" ({cols})" if cols else ""
+                lines.append(f"{pad}└── [Table] {t_name}{col_part}  # {op}")
+        lines.append("```\n")
+
+
+def _render_batch_start_tree(lines: list, sc: ServiceCallInfo):
+    """배치 시작 메서드 트리. 시작 클래스가 주입받은 호출은 컨트롤러와 같은 라벨([DI]/[Mapper])을 쓴다."""
+    own_only = ServiceCallInfo(service_class=sc.service_class, method_name=sc.method_name,
+                               service_fqn=sc.service_fqn)
+    own_only.data_access_calls = sc.data_access_calls
+    for sub in sc.sub_service_calls:
+        if sub.service_class == sc.service_class:
+            label = "Call"   # 같은 클래스 내부 호출
+        else:
+            label = _di_call_label(sub.service_class)
+        lines.append(f"│   ├── [{label}] {sub.service_class}.{sub.method_name}")
+        _render_service_call_tree(lines, sub, indent="│   │   ")
+    _render_service_call_tree(lines, own_only, indent="│   ")
+
 
 def generate_markdown(class_name: str, package: str, fqn: str,
                       endpoints: list[EndpointInfo],
                       interceptor_info: dict,
                       all_tables: dict[str, TableInfo],
                       interceptor_svc_calls: list = None,
-                      interceptor_tables: dict = None) -> str:
+                      interceptor_tables: dict = None,
+                      entry_kind: str = "http",
+                      batch_map: dict = None) -> str:
+    is_batch = entry_kind != "http"
     lines = []
     lines.append(f"# {class_name} Dependency Tree\n")
     lines.append(f"Generated by `dependency-map` skill\n")
 
     # Basic info
     lines.append("## 기본 정보\n")
-    lines.append(f"- 클래스: `{fqn}`")
-    lines.append(f"- 패키지: `{package}`")
-    if interceptor_info["applies"]:
-        lines.append(f"- 인터셉터 적용: **Y** (패턴: {interceptor_info['patterns']})")
-        if interceptor_info.get("interceptor_classes"):
-            ic_names = ", ".join(ic["class_name"] for ic in interceptor_info["interceptor_classes"])
-            lines.append(f"- 인터셉터 클래스: {ic_names}")
+    if is_batch:
+        kind_label = "단발 Runner" if entry_kind == "runner" else "배치 Job"
+        lines.append(f"- 진입점: **{kind_label} `{class_name}`** (Step: {_batch_step_summary(batch_map)})")
+        lines.append(f"- 시작 클래스: `{fqn}`")
+        lines.append("")
     else:
-        lines.append(f"- 인터셉터 적용: **N** ({interceptor_info.get('note', '미적용')})")
-    lines.append("")
+        lines.append(f"- 클래스: `{fqn}`")
+        lines.append(f"- 패키지: `{package}`")
+        if interceptor_info["applies"]:
+            lines.append(f"- 인터셉터 적용: **Y** (패턴: {interceptor_info['patterns']})")
+            if interceptor_info.get("interceptor_classes"):
+                ic_names = ", ".join(ic["class_name"] for ic in interceptor_info["interceptor_classes"])
+                lines.append(f"- 인터셉터 클래스: {ic_names}")
+        else:
+            lines.append(f"- 인터셉터 적용: **N** ({interceptor_info.get('note', '미적용')})")
+        lines.append("")
 
     # Interceptor DB dependencies section
     if interceptor_svc_calls:
@@ -1272,12 +1412,18 @@ def generate_markdown(class_name: str, package: str, fqn: str,
 
     # Dependency tree per endpoint
     lines.append("## 의존성 트리\n")
+    if is_batch:
+        _render_batch_step_io(lines, batch_map)
     for ep in endpoints:
         lines.append(f"### {ep.handler_method} ({ep.http_method} {ep.path})\n")
         lines.append("```")
         lines.append(ep.handler_method)
 
         for sc in ep.service_calls:
+            if is_batch:
+                lines.append(f"├── [DI] {sc.service_class}.{sc.method_name}")
+                _render_batch_start_tree(lines, sc)
+                continue
             # 컨트롤러가 DAO(Mapper/Repository/Dao)를 직접 주입받아 호출하는 경우가 있다.
             # 이때도 [DI]로만 찍으면 derive-test-data가 DAO를 인식하지 못한다 (S1).
             lines.append(f"├── [{_di_call_label(sc.service_class)}] "
@@ -1357,9 +1503,39 @@ def generate_markdown(class_name: str, package: str, fqn: str,
 # Main
 # ---------------------------------------------------------------------------
 
+def _main_batch(args):
+    ep = load_batch_map(args.batch_map)
+    src_root = Path(args.src_root) if args.src_root else find_src_root(Path(ep.source_file).resolve())
+    mapper_root = Path(args.mapper_root) if args.mapper_root else find_mapper_root(src_root)
+    orm_type = args.orm_type
+    if orm_type == "auto":
+        orm_type = detect_orm_type(src_root)
+        print(f"[dependency-map] Detected ORM type: {orm_type}", file=sys.stderr)
+    endpoints, all_tables = build_batch_endpoints(ep, src_root, mapper_root, JavaParser(), orm_type)
+    if args.method:
+        endpoints = [e for e in endpoints if e.handler_method == args.method]
+        if not endpoints:
+            print(f"ERROR: Method '{args.method}' not found in {ep.name}", file=sys.stderr)
+            sys.exit(1)
+    batch_map = json.loads(Path(args.batch_map).read_text(encoding="utf-8"))
+    start_fqn = ep.start_methods[0].class_fqn if ep.start_methods else ep.name
+    md = generate_markdown(ep.name, "", start_fqn, endpoints,
+                           {"applies": False, "note": "배치 진입점 — 인터셉터 없음"}, all_tables,
+                           entry_kind=args.entry_kind, batch_map=batch_map)
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_file = out_dir / (ep.file_stem() + ".md")
+    out_file.write_text(md, encoding="utf-8")
+    print(f"✅ Dependency tree saved: {out_file}")
+    print(md)
+
+
 def main():
     arg_parser = argparse.ArgumentParser(description="Generate dependency tree for a Java Controller")
-    arg_parser.add_argument("--file", required=True, help="Path to Controller Java file")
+    arg_parser.add_argument("--file", required=False, help="Path to Controller Java file (--entry-kind http)")
+    arg_parser.add_argument("--entry-kind", choices=["http", "batch", "runner"], default="http",
+                            help="진입점 종류 (default: http)")
+    arg_parser.add_argument("--batch-map", help="inspect-batch 산출물 JSON (--entry-kind batch|runner)")
     arg_parser.add_argument("--method", help="Filter to a single handler method (API endpoint)")
     arg_parser.add_argument("--src-root", help="Java source root (auto-detected if omitted)")
     arg_parser.add_argument("--mapper-root", help="MyBatis XML mapper root")
@@ -1367,6 +1543,14 @@ def main():
                             help="ORM type: auto (detect), mybatis, or jpa (default: auto)")
     arg_parser.add_argument("--output", help="Output directory", default=".bbtg/artifacts/dependency-map")
     args = arg_parser.parse_args()
+
+    if args.entry_kind == "http" and not args.file:
+        arg_parser.error("--entry-kind http 에는 --file 이 필요합니다")
+    if args.entry_kind != "http" and not args.batch_map:
+        arg_parser.error("--entry-kind %s 에는 --batch-map 이 필요합니다" % args.entry_kind)
+    if args.entry_kind != "http":
+        _main_batch(args)
+        return
 
     file_path = Path(args.file)
     if not file_path.exists():

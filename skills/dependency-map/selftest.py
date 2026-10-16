@@ -181,6 +181,37 @@ _n1_keys = sorted(f"{c.class_name}.{c.method_name}"
 check("N1 픽스처 실측: AES256Api.decrypt + SmsAdapter.sendOrderConfirmation",
       _n1_keys, ["AES256Api.decrypt", "SmsAdapter.sendOrderConfirmation"])
 
+# REQ-011: 배치 진입 어댑터 — start_methods 로 서비스 트리를 구성하고 reader/writer 테이블을 병합한다
+import json as _json, tempfile as _tf  # noqa: E402
+_root = Path(_tf.mkdtemp()) / "src" / "main" / "java"
+(_root / "a").mkdir(parents=True)
+(_root / "a" / "Proc.java").write_text('''package a;
+public class Proc implements org.springframework.batch.item.ItemProcessor<Order, Order> {
+  private final RateClient rateClient; private final PartnerMapper partnerMapper;
+  public Proc(RateClient r, PartnerMapper m) { rateClient = r; partnerMapper = m; }
+  public Order process(Order item) { rateClient.getRate("USD"); partnerMapper.findFeeRate(item.getPartnerId()); return item; } }''', encoding="utf-8")
+(_root / "a" / "RateClient.java").write_text("package a; @org.springframework.stereotype.Component public class RateClient { public java.math.BigDecimal getRate(String c) { return null; } }", encoding="utf-8")
+(_root / "a" / "PartnerMapper.java").write_text("package a; @org.apache.ibatis.annotations.Mapper public interface PartnerMapper { java.math.BigDecimal findFeeRate(String p); }", encoding="utf-8")
+(_root / "a" / "Order.java").write_text("package a; public class Order { public String getPartnerId() { return null; } }", encoding="utf-8")
+(_root.parent / "resources" / "mapper").mkdir(parents=True)
+(_root.parent / "resources" / "mapper" / "PartnerMapper.xml").write_text('<mapper namespace="a.PartnerMapper"><select id="findFeeRate">SELECT FEE_RATE FROM PARTNER WHERE PARTNER_ID = #{p}</select></mapper>', encoding="utf-8")
+_bm = Path(_tf.mkdtemp()) / "settlementJob.json"
+_bm.write_text(_json.dumps({"kind": "batch_job", "name": "settlementJob", "file_stem": "settlementJob", "source_file": "x",
+    "steps": [{"name": "s", "type": "chunk", "reader": {"class": "org.springframework.batch.item.database.JdbcCursorItemReader", "start_method": None, "input_tables": [{"name": "ORDERS", "where_columns": ["PARTNER_ID", "STATUS"]}]},
+               "processor": {"class": "a.Proc", "start_method": "process"},
+               "writer": {"class": "org.springframework.batch.item.database.JdbcBatchItemWriter", "start_method": None, "output_tables": ["SETTLEMENT"], "write_mode": "insert"}}],
+    "input_axes": [], "launch": {}, "parallel_safety": {}}), encoding="utf-8")
+from common_lib.entry_point import load_batch_map  # noqa: E402
+_eps, _tables = dm.build_batch_endpoints(load_batch_map(_bm), _root, dm.find_mapper_root(_root), dm.JavaParser(), "mybatis")
+check("REQ-011: 시작 메서드 1개 → EndpointInfo 1개", [(e.http_method, e.path, e.handler_method) for e in _eps], [("BATCH", "settlementJob", "process")])
+_md = dm.generate_markdown("settlementJob", "a", "a.Proc", _eps, {"applies": False, "note": "배치 진입점 — 인터셉터 없음"}, _tables, entry_kind="batch", batch_map=_json.loads(_bm.read_text()))
+check("REQ-011: [DI] RateClient.getRate", "[DI] RateClient.getRate" in _md, True)
+check("REQ-011: [Mapper] PartnerMapper.findFeeRate", "[Mapper] PartnerMapper.findFeeRate" in _md, True)
+check("REQ-011: 테이블 요약에 ORDERS/SETTLEMENT/PARTNER", all(t in _md for t in ("ORDERS", "SETTLEMENT", "PARTNER")), True)
+_tree = _md.split("## 의존성 트리", 1)[1].split("## DB 테이블", 1)[0]
+check("REQ-011: 의존성 트리 섹션에 reader/writer [Table] 라인 (derive-test-data 파서 계약)", "[Table] ORDERS" in _tree and "[Table] SETTLEMENT" in _tree, True)
+check("REQ-011: 인터셉터 섹션 없음", "인터셉터/필터 DB 의존성" in _md, False)
+
 
 def main():
     failed = [r for r in _results if not r[1]]
