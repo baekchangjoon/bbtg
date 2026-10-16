@@ -124,7 +124,7 @@ def strip_java_comments(source: str) -> str:
     return "".join(out)
 
 
-def validate_java_file(java_path, internal_pattern=None):
+def validate_java_file(java_path, internal_pattern=None, profile="http", batch_map=None, wiremock_dir=None):
     """Java 테스트 파일을 정적 검증합니다.
 
     Returns:
@@ -162,9 +162,16 @@ def validate_java_file(java_path, internal_pattern=None):
     warnings = _find_assertion_warnings(java_code)
 
     # 4. 생성 테스트 품질 검증 (R2 B1/B2/B4/B7/B8)
-    quality_violations, quality_warnings = analyze_test_quality(java_code)
+    quality_violations, quality_warnings = analyze_test_quality(java_code, profile=profile)
     violations.extend(quality_violations)
     warnings.extend(quality_warnings)
+
+    # 5. batch 프로파일 규칙 BB1~BB7
+    if profile == "batch":
+        bb_violations, bb_warnings = analyze_batch_rules(
+            java_code, _mask_java(java_code), _parse_methods(java_code), batch_map, wiremock_dir)
+        violations.extend(bb_violations)
+        warnings.extend(bb_warnings)
 
     return len(violations) == 0, violations, warnings
 
@@ -741,7 +748,7 @@ _FAILURE_SIGNALS = ("throw ", "throw\n", "fail(", "Assumptions.", "assumeTrue",
                     "assertTrue", "assertNotNull", "assertEquals", "requireNonNull")
 
 
-def _check_setup_silent_fallback(methods: list) -> list:
+def _check_setup_silent_fallback(methods: list, check_http: bool = True) -> list:
     violations = []
     for method in methods:
         if not ({"BeforeAll", "BeforeEach"} & method.annotations):
@@ -758,7 +765,7 @@ def _check_setup_silent_fallback(methods: list) -> list:
                     f"폭탄으로 바뀝니다. 셋업이 실패하면 그 자리에서 즉시 실패시키세요 "
                     f"(fail(...) 또는 예외 전파)")
                 break
-        if not any(marker in body_masked for marker in _SETUP_HTTP_MARKERS):
+        if not check_http or not any(marker in body_masked for marker in _SETUP_HTTP_MARKERS):
             continue
         if any(signal in body_masked for signal in _FAILURE_SIGNALS):
             continue
@@ -910,8 +917,84 @@ def _check_naive_sql_split(methods: list) -> list:
     return violations
 
 
-def analyze_test_quality(java_code: str) -> tuple:
-    """R2 감사 결함(B1/B2/B4/B7/B8)에 대한 정적 검증. (violations, warnings) 반환."""
+# ---------------------------------------------------------------------------
+# batch 프로파일 규칙 BB1~BB7 (spec §4.6)
+# ---------------------------------------------------------------------------
+_BB1_FORBIDDEN = ("org.springframework.batch.test.", "@SpringBatchTest", "JobLauncherTestUtils", "JobLauncher", "JobOperator", "JobRepository")
+_BB_META_MARKERS = ("BatchMeta.", "BATCH_JOB_EXECUTION", "BATCH_STEP_EXECUTION", ".status()", "executeQuery", "Db.")
+_BB_LAUNCH = re.compile(r'BatchLauncher\.launch\s*\(')
+_BB_DURATION = re.compile(r'Duration\.of(Minutes|Seconds|Millis)\s*\(\s*(\d+)\s*\)')
+_BB_LOG_ASSERT = re.compile(r'\.(stdout|stderr)\(\)\s*\.contains\s*\(\s*"[^"]*(Exception|Error|at\s+\w+\.)[^"]*"')
+_BB_LOCK = re.compile(r'@(?:[\w.]+\.)?ResourceLock\s*\(\s*(?:value\s*=\s*)?"([^"]+)"(?:\s*,\s*mode\s*=\s*(?:[\w.]+\.)?(READ_WRITE|READ))?')   # FQN·단순명 양쪽, @ResourceLocks({…}) 안의 각 항목도 매칭
+_BB_EXIT_NONZERO = re.compile(r'assertEquals\s*\(\s*([1-9]\d*)\s*,\s*\w+\.exitCode\(\)|assertNotEquals\s*\(\s*0\s*,\s*\w+\.exitCode\(\)')
+
+
+def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, wiremock_dir):
+    violations, warnings = [], []
+    for kw in _BB1_FORBIDDEN:
+        if kw in masked or (kw.startswith("org.") and kw in java_code):
+            violations.append("[BB1] 인프로세스 배치 실행(화이트박스) 금지: %s" % kw)
+    for m in methods:
+        if "Test" not in m.annotations:
+            continue
+        body = m.body_masked
+        if _BB_LAUNCH.search(body):
+            if "exitCode()" in body and not any(mk in body for mk in _BB_META_MARKERS):
+                violations.append("[BB2] %s(): exit code 만 단언합니다 — BatchMeta(STATUS/step counts) 또는 업무 테이블을 함께 단언하세요 (Boot 기본은 Job FAILED 여도 exit 0)" % m.name)
+            paren = _paren_content(body, body.find("BatchLauncher.launch") + len("BatchLauncher.launch"))
+            d = _BB_DURATION.search(paren)
+            if not d:
+                violations.append("[BB3] %s(): BatchLauncher.launch 에 Duration 타임아웃이 없습니다" % m.name)
+            else:
+                secs = int(d.group(2)) * {"Minutes": 60, "Seconds": 1, "Millis": 0}[d.group(1)]
+                if secs > 600:
+                    violations.append("[BB3] %s(): 타임아웃 %ds 가 10분을 넘습니다" % (m.name, secs))
+        if _BB_LOG_ASSERT.search(m.body):
+            warnings.append("[BB6] %s(): 로그 문구를 단언합니다 — 메시지는 계약이 아니므로 마커 존재 여부만 확인하세요" % m.name)
+        if batch_map and (batch_map.get("exit_code") or {}).get("generator") == "none" and _BB_EXIT_NONZERO.search(body):
+            warnings.append("[BB7] %s(): generator 없는 Runner/Job 에 비0 exit code 를 기대합니다 — Boot 기본은 항상 0" % m.name)
+    if batch_map:
+        locks = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(masked_class_header(java_code))}
+        ps = batch_map.get("parallel_safety") or {}
+        for t in ps.get("tables", []):
+            need = "READ" if t["access"] == "read" and ps.get("verdict") == "partitioned" else "READ_WRITE"
+            key = "table:" + t["name"]
+            if key not in locks:
+                violations.append("[BB4] @ResourceLock(\"%s\", mode=%s) 가 없습니다 (parallel_safety.verdict=%s)" % (key, need, ps.get("verdict")))
+            elif need == "READ_WRITE" and locks[key] != "READ_WRITE":
+                violations.append("[BB4] @ResourceLock(\"%s\") 는 READ_WRITE 여야 합니다 (access=%s)" % (key, t["access"]))
+        ei = batch_map.get("external_isolation") or {}
+        if ei.get("mode") == "lock":
+            for ext in ei.get("externals", []):
+                if ("wiremock:" + ext) not in locks:
+                    violations.append("[BB4] external_isolation=lock: @ResourceLock(\"wiremock:%s\", mode=READ_WRITE) 가 없습니다" % ext)
+        if ei.get("mode") == "url_prefix" and wiremock_dir and os.path.isdir(wiremock_dir):
+            for fn in sorted(os.listdir(wiremock_dir)):
+                if not fn.endswith(".json"):
+                    continue
+                try:
+                    req = json.load(open(os.path.join(wiremock_dir, fn), encoding="utf-8")).get("request", {})
+                except Exception:  # noqa: BLE001
+                    continue
+                pat = req.get("urlPathPattern") or req.get("urlPath") or req.get("url") or ""
+                if not pat.startswith("/t/${TID}/"):
+                    violations.append("[BB5] %s: WireMock 스텁 경로가 /t/${TID}/ 프리픽스로 시작하지 않습니다 (external_isolation=url_prefix)" % fn)
+    return violations, warnings
+
+
+def masked_class_header(java_code: str) -> str:
+    """클래스 선언 직전까지의 어노테이션 영역 (클래스 수준 @ResourceLock 만 본다)."""
+    m = re.search(r"(?<![.\w])class\s+\w+", java_code)
+    return java_code[: m.start()] if m else java_code
+
+
+def analyze_test_quality(java_code: str, profile: str = "http") -> tuple:
+    """R2 감사 결함(B1/B2/B4/B7/B8)에 대한 정적 검증. (violations, warnings) 반환.
+
+    profile="batch": RestAssured/HTTP 마커 전제 검사(B2 side-effect key, B4 status
+    discriminator, B8 의 HTTP 셋업 분기)는 건너뛴다. 나머지(B1 sentinel, B8 더미 리터럴,
+    B7 testId, SQLSPLIT)는 유지한다.
+    """
     masked = _mask_java(java_code)
     methods = _parse_methods(java_code)
     by_name = {m.name: m for m in methods}
@@ -920,11 +1003,13 @@ def analyze_test_quality(java_code: str) -> tuple:
     warnings = []
 
     violations.extend(_check_negative_event_sentinel(java_code, masked, methods))
-    b2_violations, b2_warnings = _check_side_effect_keys(methods, by_name)
-    violations.extend(b2_violations)
-    warnings.extend(b2_warnings)
-    violations.extend(_check_status_discriminators(methods, by_name))
-    violations.extend(_check_setup_silent_fallback(methods))
+    is_http = profile != "batch"
+    if is_http:
+        b2_violations, b2_warnings = _check_side_effect_keys(methods, by_name)
+        violations.extend(b2_violations)
+        warnings.extend(b2_warnings)
+        violations.extend(_check_status_discriminators(methods, by_name))
+    violations.extend(_check_setup_silent_fallback(methods, check_http=is_http))
     violations.extend(_check_naive_sql_split(methods))
     warnings.extend(_check_testid_determinism(methods))
 
@@ -1161,7 +1246,15 @@ def main():
     parser.add_argument("--internal-package", default=None,
                         help="Internal package prefix to forbid importing (e.g. 'com.example.myapp'). "
                              "Auto-detected from project if omitted.")
+    parser.add_argument("--profile", choices=["http", "batch"], default="http",
+                        help="검증 프로파일 (기본 http). batch 는 BB1~BB7 규칙을 추가한다.")
+    parser.add_argument("--batch-map", default=None,
+                        help="batch-map JSON (선택). 없으면 BB4/BB5/BB7 은 건너뛴다.")
     args = parser.parse_args()
+    batch_map = None
+    if args.batch_map:
+        with open(args.batch_map, encoding="utf-8") as f:
+            batch_map = json.load(f)
 
     # Build internal import pattern from --internal-package if provided
     internal_pattern = None
@@ -1174,7 +1267,9 @@ def main():
     exit_code = 0
 
     # Java 검증
-    is_valid, java_violations, java_warnings = validate_java_file(args.java_file, internal_pattern)
+    is_valid, java_violations, java_warnings = validate_java_file(
+        args.java_file, internal_pattern, profile=args.profile,
+        batch_map=batch_map, wiremock_dir=args.wiremock_dir)
     all_warnings.extend(java_warnings)
     if not is_valid:
         all_issues.extend(java_violations)

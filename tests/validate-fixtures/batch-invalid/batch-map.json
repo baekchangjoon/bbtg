@@ -1,0 +1,9 @@
+{
+  "kind": "batch_job",
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "tables": [{"name": "ORDERS", "access": "read_write"}]
+  },
+  "external_isolation": {"mode": "url_prefix"},
+  "exit_code": {"generator": "none"}
+}

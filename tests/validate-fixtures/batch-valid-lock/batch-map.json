@@ -1,0 +1,9 @@
+{
+  "kind": "batch_job",
+  "parallel_safety": {
+    "verdict": "partitioned",
+    "tables": [{"name": "ORDERS", "access": "read"}]
+  },
+  "external_isolation": {"mode": "lock", "externals": ["RateClient"]},
+  "exit_code": {"generator": "none"}
+}

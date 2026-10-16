@@ -105,6 +105,31 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py \
   --sql-dir src/test/resources/sql
 ```
 
+## 배치 프로파일 (`--profile batch`)
+
+배치(Spring Batch Job/Runner) 블랙박스 테스트용 프로파일이다. 기본값은 `http`이며 http 동작은 바뀌지 않는다.
+`batch`에서는 공통 검사(금지 키워드, 내부 import, 항상 참 단언 등)에 더해 아래 BB1~BB7을 적용하고,
+RestAssured/HTTP 마커를 전제로 하는 검사(B2 side-effect key, B4 status discriminator, B8의 HTTP 셋업 분기)는 건너뛴다.
+`--batch-map`(선택)을 주면 BB4/BB5/BB7이 활성화되고, 생략하면 BB1~BB3, BB6만 실행한다.
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile batch \
+  --batch-map batch-map.json \
+  --java-file src/test/java/.../SettlementJobBatchBlackBoxTest.java \
+  --wiremock-dir src/test/resources/wiremock \
+  --sql-dir src/test/resources/sql
+```
+
+| 규칙 | 구분 | 내용 |
+|------|------|------|
+| BB1 | 위반 | 인프로세스 배치 실행 금지 (`org.springframework.batch.test.*`, `@SpringBatchTest`, `JobLauncherTestUtils`, `JobLauncher`, `JobOperator`, `JobRepository`) |
+| BB2 | 위반 | `BatchLauncher.launch` 테스트가 exit code만 단언 — `BatchMeta`(STATUS/step counts) 또는 업무 테이블 단언 필요 |
+| BB3 | 위반 | `BatchLauncher.launch`에 `Duration` 타임아웃이 없거나 10분 초과 |
+| BB4 | 위반 | batch-map `parallel_safety.tables`별 클래스 수준 `@ResourceLock("table:<NAME>")` 누락 또는 모드 부족 (`partitioned`+`read`만 READ, 그 외 READ_WRITE). `external_isolation.mode=lock`이면 `externals[]`마다 `wiremock:<ext>` READ_WRITE 필요 |
+| BB5 | 위반 | `external_isolation.mode=url_prefix`인데 WireMock 스텁 경로가 `/t/${TID}/`로 시작하지 않음 |
+| BB6 | 경고 | 로그 문구(stdout/stderr에 예외명 등) 단언 — 메시지는 계약이 아님 |
+| BB7 | 경고 | `exit_code.generator=none`인 Runner/Job에 비0 exit code 기대 (Boot 기본은 항상 0) |
+
 ## 출력
 
 ```json

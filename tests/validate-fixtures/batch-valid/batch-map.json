@@ -1,0 +1,12 @@
+{
+  "kind": "batch_job",
+  "parallel_safety": {
+    "verdict": "partitioned",
+    "tables": [
+      {"name": "ORDERS", "access": "read"},
+      {"name": "SETTLEMENT", "access": "insert"}
+    ]
+  },
+  "external_isolation": {"mode": "url_prefix"},
+  "exit_code": {"generator": "none"}
+}

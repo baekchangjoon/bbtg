@@ -950,6 +950,31 @@ def main():
             ok = False
         results.append({"fixture": "validate-fixtures", "skill": "check-test-code (invalid)", "passed": ok, "errors": []})
 
+        # 배치 프로파일: valid → PASS
+        total += 1
+        bv = samples_dir / "validate-fixtures" / "batch-valid"
+        r = subprocess.run([sys.executable, str(validate_skill), "--profile", "batch", "--batch-map", str(bv / "batch-map.json"),
+                            "--java-file", str(bv / "SettlementJobBatchBlackBoxTest.java"), "--wiremock-dir", str(bv / "wiremock"),
+                            "--sql-dir", str(bv / "sql"), "--internal-package", "com.example.settle"], capture_output=True, text=True, timeout=30)
+        ok = r.returncode == 0
+        passed += ok; failed += (not ok)
+        print(f"  {'✅' if ok else '❌'} check-test-code(batch-valid)")
+        results.append({"fixture": "validate-fixtures", "skill": "check-test-code(batch-valid)", "passed": ok, "errors": [] if ok else [r.stdout[-500:]]})
+        # 배치 프로파일: invalid → FAIL + BB1~BB5 각 ≥1 + BB6/BB7 경고
+        total += 1
+        bi = samples_dir / "validate-fixtures" / "batch-invalid"
+        r = subprocess.run([sys.executable, str(validate_skill), "--profile", "batch", "--batch-map", str(bi / "batch-map.json"),
+                            "--java-file", str(bi / "BadBatchBlackBoxTest.java"), "--wiremock-dir", str(bi / "wiremock"),
+                            "--internal-package", "com.example.settle"], capture_output=True, text=True, timeout=30)
+        data = _extract_json(r.stdout) or {}
+        vio = " ".join(data.get("violations", [])); warn = " ".join(data.get("warnings", []))
+        errs = [f"[{k}] missing" for k in ("BB1", "BB2", "BB3", "BB4", "BB5") if f"[{k}]" not in vio] + [f"[{k}] warning missing" for k in ("BB6", "BB7") if f"[{k}]" not in warn]
+        ok = r.returncode != 0 and not errs
+        passed += ok; failed += (not ok)
+        print(f"  {'✅' if ok else '❌'} check-test-code(batch-invalid)")
+        for e in errs[:5]: print(f"     {e}")
+        results.append({"fixture": "validate-fixtures", "skill": "check-test-code(batch-invalid)", "passed": ok, "errors": errs})
+
     # 요약
     print("\n" + "=" * 70)
     print(f"  Results: {passed}/{total} passed, {failed} failed")

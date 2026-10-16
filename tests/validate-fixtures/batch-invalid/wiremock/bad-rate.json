@@ -1,0 +1,4 @@
+{
+  "request": {"method": "GET", "urlPathPattern": "/rates/.*"},
+  "response": {"status": 200, "headers": {"Content-Type": "application/json"}, "body": "{\"rate\": 1.0}"}
+}

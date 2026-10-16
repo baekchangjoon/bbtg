@@ -913,6 +913,51 @@ check("D3 strip_java_comments는 줄 수를 보존",
       "a\n// x\n/* y\n z */\nb".count("\n"))
 
 
+# REQ-016/019/020/023/049: batch 프로파일 규칙
+# 기존 selftest 는 모듈을 `ctc` 로 로드한다. 메서드 파서는 기존 `_parse_methods(java_code) -> list[_JavaMethod]` 를 그대로 쓴다.
+def _bb(code, bm=None, wiremock_dir=None):
+    masked = ctc._mask_java(code)
+    methods = ctc._parse_methods(code)
+    return ctc.analyze_batch_rules(code, masked, methods, bm, wiremock_dir)
+
+_OK = '''import org.junit.jupiter.api.Test; import java.time.Duration; import java.util.List;
+@org.junit.jupiter.api.parallel.ResourceLock(value = "table:ORDERS", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ)
+class T { @Test void happyPath_x() throws Exception {
+  BatchLauncher.Result r = BatchLauncher.launch("T1", List.of("--spring.batch.job.name=settlementJob"), Duration.ofMinutes(3));
+  BatchMeta.Execution e = BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", "T1");
+  org.junit.jupiter.api.Assertions.assertEquals("COMPLETED", e.status()); org.junit.jupiter.api.Assertions.assertEquals(0, r.exitCode()); } }'''
+_BM = {"parallel_safety": {"verdict": "partitioned", "tables": [{"name": "ORDERS", "access": "read"}]}, "external_isolation": {"mode": "url_prefix"}, "exit_code": {"generator": "none"}, "kind": "batch_job"}
+v, w = _bb(_OK, _BM)
+check("REQ-016: 정상 배치 테스트 위반 0", v, [])
+
+_BB1 = _OK.replace("import java.util.List;", "import java.util.List; import org.springframework.batch.test.JobLauncherTestUtils;")
+check("REQ-016: BB1 JobLauncherTestUtils import", any(x.startswith("[BB1]") for x in _bb(_BB1, _BM)[0]), True)
+_BB2 = _OK.replace('BatchMeta.Execution e = BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", "T1");\n  org.junit.jupiter.api.Assertions.assertEquals("COMPLETED", e.status()); ', "")
+check("REQ-019: BB2 exit code 단독 단언", any(x.startswith("[BB2]") for x in _bb(_BB2, _BM)[0]), True)
+check("REQ-016: BB3 Duration 누락", any(x.startswith("[BB3]") for x in _bb(_OK.replace(", Duration.ofMinutes(3)", ""), _BM)[0]), True)
+check("REQ-016: BB3 11분 초과", any(x.startswith("[BB3]") for x in _bb(_OK.replace("Duration.ofMinutes(3)", "Duration.ofMinutes(11)"), _BM)[0]), True)
+check("REQ-016: BB3 10분은 허용", any(x.startswith("[BB3]") for x in _bb(_OK.replace("Duration.ofMinutes(3)", "Duration.ofMinutes(10)"), _BM)[0]), False)
+_NOLOCK = _OK.replace('@org.junit.jupiter.api.parallel.ResourceLock(value = "table:ORDERS", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ)\n', "")
+check("REQ-020: BB4 락 누락", any(x.startswith("[BB4]") for x in _bb(_NOLOCK, _BM)[0]), True)
+_WRONGMODE = {"parallel_safety": {"verdict": "shared_scan", "tables": [{"name": "ORDERS", "access": "read_write"}]}, "external_isolation": {"mode": "none"}, "exit_code": {"generator": "none"}, "kind": "batch_job"}
+check("REQ-020: BB4 read_write 테이블에 READ 락", any(x.startswith("[BB4]") for x in _bb(_OK, _WRONGMODE)[0]), True)
+_LOCKMAP = {"parallel_safety": {"verdict": "partitioned", "tables": [{"name": "ORDERS", "access": "read"}]}, "external_isolation": {"mode": "lock", "externals": ["RateClient"]}, "exit_code": {"generator": "none"}, "kind": "batch_job"}
+check("REQ-049: lock 모드인데 wiremock 락 없음 → BB4", any(x.startswith("[BB4]") and "wiremock:RateClient" in x for x in _bb(_OK, _LOCKMAP)[0]), True)
+_WITHWM = _OK.replace("class T {", '@org.junit.jupiter.api.parallel.ResourceLock(value = "wiremock:RateClient", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ_WRITE)\nclass T {')
+check("REQ-049: wiremock 락 있으면 통과", any(x.startswith("[BB4]") for x in _bb(_WITHWM, _LOCKMAP)[0]), False)
+import tempfile as _tf, json as _js, os as _os  # noqa: E402
+_wm = _tf.mkdtemp(); _os.makedirs(_wm, exist_ok=True)
+open(_os.path.join(_wm, "bad.json"), "w").write(_js.dumps({"request": {"method": "GET", "urlPathPattern": "/rates/.*"}, "response": {"status": 200}}))
+check("REQ-016: BB5 프리픽스 없는 스텁", any(x.startswith("[BB5]") for x in _bb(_OK, _BM, _wm)[0]), True)
+open(_os.path.join(_wm, "bad.json"), "w").write(_js.dumps({"request": {"method": "GET", "urlPathPattern": "/t/${TID}/rates/.*"}, "response": {"status": 200}}))
+check("REQ-016: BB5 프리픽스 있으면 통과", any(x.startswith("[BB5]") for x in _bb(_OK, _BM, _wm)[0]), False)
+_LOG = _OK.replace("assertEquals(0, r.exitCode());", 'assertEquals(0, r.exitCode()); org.junit.jupiter.api.Assertions.assertTrue(r.stdout().contains("NullPointerException"));')
+check("REQ-016: BB6 로그 문구 단언 경고", any(x.startswith("[BB6]") for x in _bb(_LOG, _BM)[1]), True)
+_RUNMAP = {"kind": "runner", "parallel_safety": {"verdict": "shared_scan", "tables": []}, "external_isolation": {"mode": "none"}, "exit_code": {"generator": "none"}}
+_RUN = _OK.replace("assertEquals(0, r.exitCode());", "assertEquals(2, r.exitCode());").replace('@org.junit.jupiter.api.parallel.ResourceLock(value = "table:ORDERS", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ)\n', "")
+check("REQ-023: BB7 generator none 에 비0 exit 기대 경고", any(x.startswith("[BB7]") for x in _bb(_RUN, _RUNMAP)[1]), True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
