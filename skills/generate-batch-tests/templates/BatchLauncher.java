@@ -50,8 +50,13 @@ final class BatchLauncher {
         if (!p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
             p.destroyForcibly();                              // 호스트의 docker compose 클라이언트만 죽는다
             dockerRemove(containerName(tid));                 // 컨테이너는 이름으로 직접 제거 (spec §4.3)
-            writeRunRecord(tid, appArgs, -1, started, Instant.now(), out.joinTail(), "TIMEOUT");
-            throw new AssertionError("batch timeout after " + timeout + ": " + appArgs + " (container " + containerName(tid) + " removed)");
+            AssertionError timeoutError = new AssertionError("batch timeout after " + timeout + ": " + appArgs + " (container " + containerName(tid) + " removed)");
+            try {
+                writeRunRecord(tid, appArgs, -1, started, Instant.now(), out.joinTail(), "TIMEOUT");
+            } catch (IOException | RuntimeException recordFailure) {
+                timeoutError.addSuppressed(recordFailure);        // 기록 실패가 타임아웃 원인을 가리지 않는다
+            }
+            throw timeoutError;
         }
         Result r = new Result(p.exitValue(), out.joinTail(), err.joinTail(), Duration.between(started, Instant.now()));
         writeRunRecord(tid, appArgs, r.exitCode(), started, Instant.now(), r.stdout(), "EXITED");

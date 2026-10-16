@@ -47,6 +47,9 @@ check("REQ-025: 기본 excludedGroups=diagnostic", rbj.tag_props(""), ["-Dexclud
 check("REQ-025: --include-tags → groups", rbj.tag_props("diagnostic"), ["-Dgroups=diagnostic"])
 check("REQ-025: maven 패키징 명령", rbj.package_command("maven"), ["mvn", "-q", "-DskipTests", "package"])
 check("REQ-025: gradle 패키징 명령", rbj.package_command("gradle"), ["./gradlew", "-q", "bootJar"])
+# REQ-025: 비밀번호 마스킹 (출력용 사본만; 원본 불변)
+_cmd = ["mvn", "test", "-Dtest.db.password=s3cr3t", "-Dtest.db.user=app"]
+check("REQ-025: 비밀번호 마스킹", (" ".join(rbj.redact_sys_props(_cmd)), _cmd[2]), ("mvn test -Dtest.db.password=*** -Dtest.db.user=app", "-Dtest.db.password=s3cr3t"))
 # REQ-030: compose 사전 검사
 _d = Path(tempfile.mkdtemp())
 (_d / "ok.yml").write_text("services:\n  batch:\n    image: x\n    profiles: [batch]\n    environment:\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n", encoding="utf-8")

@@ -63,9 +63,8 @@ final class BatchMeta {
                 + " JOIN BATCH_JOB_EXECUTION E ON E.JOB_EXECUTION_ID = P.JOB_EXECUTION_ID"
                 + " JOIN BATCH_JOB_INSTANCE I ON I.JOB_INSTANCE_ID = E.JOB_INSTANCE_ID"
                 + " WHERE I.JOB_NAME = ? AND P.PARAMETER_NAME = ? AND ";
-        if (cols.contains("PARAMETER_VALUE")) return join + "P.PARAMETER_VALUE = ?";                 // 5.x
-        if (cols.contains("STRING_VAL")) return join + "P.STRING_VAL = ?";                            // 4.x 호환 (참고용)
-        return join + "P.PARAMETER_VALUE = ?";                                                        // 6.x: 컬럼명이 바뀌면 여기에 분기를 추가 (REQ-047 합성 스키마가 고정)
+        // 5.x 와 6.x(컬럼 호환 가정, 합성 스키마로 selftest 고정)는 PARAMETER_VALUE. 6.x 에서 컬럼명이 바뀌면 cols 로 분기를 추가한다.
+        return join + "P.PARAMETER_VALUE = ?";
     }
 
     static Set<String> columns(Connection c, String table) throws SQLException {

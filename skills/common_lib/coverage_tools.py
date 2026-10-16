@@ -480,6 +480,17 @@ def build_sys_props(server_url: str, db_url: str, db_user: str, db_password: str
     return props
 
 
+_SECRET_PROP = re.compile(r"(-D[^=\s]*(?:password|passwd|secret|token)[^=\s]*=)\S*", re.I)
+
+
+def redact_sys_props(cmd: list) -> list:
+    """로그 출력용 사본: 비밀번호/토큰류 -D 프로퍼티 값을 ***로 가린다. 실제 실행 argv 는 바꾸지 않는다.
+
+    bash -c "<raw> -Dk=v ..." 처럼 한 토큰에 공백으로 이어진 경우도 가린다.
+    """
+    return [_SECRET_PROP.sub(r"\1***", tok) for tok in cmd]
+
+
 def build_test_command(project_dir: Path, invocation: dict, test_classes: str,
                        sys_props: list) -> list:
     """resolve_test_invocation 결과 + 대상 클래스 → 실행 커맨드(argv)."""
@@ -536,7 +547,7 @@ def run_tests(project_dir: Path, test_classes: str, server_url: str,
     print(f"  테스트 태스크: {invocation.get('task_id') or invocation.get('raw_cmd')} "
           f"(출처: {invocation.get('source')})")
     print(f"  테스트 실행: {test_classes}")
-    print(f"  커맨드: {' '.join(cmd)}")
+    print(f"  커맨드: {' '.join(redact_sys_props(cmd))}")
     result = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True,
                             timeout=timeout)
 

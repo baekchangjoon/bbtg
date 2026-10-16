@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib.coverage_tools import (  # noqa: E402
     detect_build_system, load_test_assets_scan, resolve_test_invocation, find_jacoco_jar, find_jacoco_common_version,
-    compose_cmd, compose_dir, build_sys_props, build_test_command, parse_test_counts, generate_report, print_summary)
+    compose_cmd, compose_dir, build_sys_props, build_test_command, parse_test_counts, generate_report, print_summary, redact_sys_props)
 
 EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK = 0, 1, 3, 4
 
@@ -33,7 +33,8 @@ def tag_props(include_tags: str, build: str = "maven") -> list:
     """
     if build == "gradle":
         if include_tags:
-            raise SystemExit("--include-tags 는 Maven 전용입니다. Gradle 은 build.gradle 의 useJUnitPlatform { includeTags '%s' } 태스크를 만들고 --test-task 로 지정하세요" % include_tags)
+            print("❌ " + "--include-tags 는 Maven 전용입니다. Gradle 은 build.gradle 의 useJUnitPlatform { includeTags '%s' } 태스크를 만들고 --test-task 로 지정하세요" % include_tags)
+            raise SystemExit(EXIT_PRECHECK)
         return []
     if include_tags:
         return ["-Dgroups=%s" % include_tags]
@@ -159,20 +160,25 @@ def main():
         out_dir = cdir / "jacoco-output"; out_dir.mkdir(exist_ok=True)
         for old in out_dir.glob("batch-*.exec"): old.unlink()
         jacoco_opts = "-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/batch-${TID}.exec,append=false,includes=%s.*" % a.base_package
+    # 비용이 큰 단계(compose up/package/build) 전에 검증 — Gradle --include-tags 거부, 테스트 선택 오류는 여기서 fail-fast
+    scan = load_test_assets_scan(project_dir)
+    invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
+    if invocation["errors"]:
+        for e in invocation["errors"]:
+            print("❌ %s" % e)
+        sys.exit(EXIT_PRECHECK)
+    props = build_sys_props("", a.db_url, a.db_user, a.db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
+        + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
+        + ["-Dtest.batch.run-dir=%s" % (project_dir / ".bbtg/artifacts/batch-runs" / run_id), "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
+        + tag_props(a.include_tags, build)
     subprocess.run(base + ["up", "-d"], cwd=str(project_dir), check=True)                       # 인프라 (profiles 밖의 batch 는 뜨지 않음)
     if not a.skip_package:                                                                       # Dockerfile 이 COPY 할 jar 를 먼저 만든다 (E2E 스크래치에는 target/ 이 없다)
         pk = package_command(build)
         print("  패키징: %s" % " ".join(pk))
         subprocess.run(pk, cwd=str(project_dir), check=True, env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
     subprocess.run(base + ["build", "batch"], cwd=str(project_dir), check=True)
-    scan = load_test_assets_scan(project_dir)
-    invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
-    props = build_sys_props("", a.db_url, a.db_user, a.db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
-        + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
-        + ["-Dtest.batch.run-dir=%s" % (project_dir / ".bbtg/artifacts/batch-runs" / run_id), "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
-        + tag_props(a.include_tags, build)
     cmd = build_test_command(project_dir, invocation, a.test_classes, props)
-    print("  테스트 실행: %s" % " ".join(cmd))
+    print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
     p = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True, timeout=a.test_timeout)
     print(p.stdout[-6000:]); print(p.stderr[-2000:], file=sys.stderr)
     ran, failures, errors, skipped = parse_test_counts(p.stdout + p.stderr, project_dir, invocation)   # 4-튜플 (coverage_tools 계약)
