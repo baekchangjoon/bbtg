@@ -35,6 +35,24 @@ from common_lib.build_meta import (
 )
 
 
+DB_MATRIX = {
+    "mysql": {"image": "mysql:8", "schema": "schema-mysql.sql", "isolation": "READ_COMMITTED"},
+    "mariadb": {"image": "mariadb:11", "schema": "schema-mariadb.sql", "isolation": "READ_COMMITTED"},
+    "postgresql": {"image": "postgres:16", "schema": "schema-postgresql.sql", "isolation": None},
+}
+
+
+def compute_schema_init(configured, db_type) -> dict:
+    """spring.batch.jdbc.initialize-schema 와 DB 종류로 메타 스키마 provisioning 필요 여부를 계산한다 (spec §4.7 표)."""
+    effective = configured or "embedded"          # Boot 기본값
+    entry = DB_MATRIX.get(db_type or "")
+    if entry is None:
+        return {"configured": configured, "effective": effective, "db_type": db_type,
+                "provision_required": None, "schema_resource": None}
+    return {"configured": configured, "effective": effective, "db_type": db_type,
+            "provision_required": effective != "always", "schema_resource": entry["schema"]}
+
+
 def _parse_flat_properties(text: str) -> dict:
     """application.properties → flat key-value dict."""
     flat = {}
@@ -495,6 +513,34 @@ class TestEnvDetector:
                 break
         return result
 
+    def detect_batch(self, db: dict) -> dict:
+        has_dep = (self._has("spring-boot-starter-batch") or self._has("spring-batch-core")
+                   or self._has("spring-cloud-starter-task"))
+        src_root = self.root / "src" / "main" / "java"
+        entry_points, warnings = [], []
+        detect_path = Path(__file__).resolve().parent.parent / "inspect-batch" / "detect.py"
+        if src_root.is_dir() and detect_path.exists():
+            import importlib.util
+            from common_lib.source_parser import JavaParser
+            spec = importlib.util.spec_from_file_location("ib_detect", detect_path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules.setdefault("ib_detect", mod)
+            spec.loader.exec_module(mod)
+            entry_points = mod.scan_entry_points(src_root, JavaParser())
+            warnings.extend(mod.LAST_WARNINGS)
+        if not has_dep and not entry_points:
+            return {"present": False}
+        db_type = db.get("type")
+        schema_init = compute_schema_init(self._config_get("spring.batch.jdbc.initialize-schema"), db_type)
+        matrix = DB_MATRIX.get(db_type or "")
+        if matrix is None:
+            warnings.append("배치 메타 스키마 자동 처리 비지원 DB: %s — docker/init-db 와 compose 는 사용자가 채운다" % db_type)
+        return {"present": True, "supported": matrix is not None, "entry_points": entry_points,
+                "schema_init": schema_init, "compose_service": "batch",
+                "compose_image": matrix["image"] if matrix else None,
+                "output_volume": "./batch-output:/batch-output", "jacoco_output_pattern": "batch-*.exec",
+                "isolation_level_for_create": matrix["isolation"] if matrix else None, "warnings": warnings}
+
     def analyze(self) -> dict:
         self.load()
         name = self.detect_project_name()
@@ -507,6 +553,7 @@ class TestEnvDetector:
         server["url"] = f"http://localhost:{port}{ctx or ''}"
         db = self.detect_database()
         brokers = self.detect_brokers()
+        batch = self.detect_batch(db)
 
         # Base package from source tree
         base_package = self._detect_base_package()
@@ -529,6 +576,7 @@ class TestEnvDetector:
             "context_path": ctx,
             "database": db,
             "brokers": brokers,
+            "batch": batch,
             "wiremock_ports": self.detect_wiremock_ports(),
             "existing_infra": self.detect_existing_infra(),
             "jacoco": {
@@ -563,12 +611,15 @@ class TestEnvDetector:
                     "docker/init-db/"
                 ],
                 "services": (["app", db["type"] or "mariadb", "wiremock"]
-                             + [b["compose_service"] for b in brokers]),
+                             + [b["compose_service"] for b in brokers]
+                             + (["batch"] if batch["present"] else [])),
                 "note": "모든 서비스를 docker-compose로 관리. app은 Dockerfile로 빌드한다. app 서비스에는 OTEL Java Agent(-javaagent) + OTEL_* env를 포함하고, coverage override(docker-compose.coverage.yml)에서는 OTEL + JaCoCo 이중 agent를 주입한다."
                         + (" 메시지 브로커가 탐지되었으므로 brokers[] 항목의 compose_service를 "
                            "함께 기동하고, 접속 정보를 앱(컨테이너명:포트)과 테스트"
                            "(localhost:포트, -D 시스템 프로퍼티) 양쪽에 전달한다."
                            if brokers else "")
+                        + (" batch 서비스는 profiles: [batch] 로 두어 up 에서 기동하지 않는다."
+                           if batch["present"] else "")
             },
             "analysis_meta": {
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

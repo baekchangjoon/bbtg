@@ -184,6 +184,40 @@ check("R11 미해석 version이어도 final_name 등 기존 필드 유지",
       (_r11_project.get("final_name"), _r11_project.get("artifact_dir")),
       ("order-api", "target"))
 
+# REQ-009: schema_init 계산 (prepare-test-env 가 단일 소유)
+check("REQ-009: 미설정 + mysql → embedded/provision", pte.compute_schema_init(None, "mysql"),
+      {"configured": None, "effective": "embedded", "db_type": "mysql", "provision_required": True, "schema_resource": "schema-mysql.sql"})
+check("REQ-009: always → provision 불필요", pte.compute_schema_init("always", "mysql")["provision_required"], False)
+check("REQ-009: never → provision", pte.compute_schema_init("never", "postgresql")["provision_required"], True)
+check("REQ-009: embedded 명시 + mariadb", pte.compute_schema_init("embedded", "mariadb"),
+      {"configured": "embedded", "effective": "embedded", "db_type": "mariadb", "provision_required": True, "schema_resource": "schema-mariadb.sql"})
+check("REQ-009: postgresql 리소스·이미지·격리수준", (pte.DB_MATRIX["postgresql"]["schema"], pte.DB_MATRIX["postgresql"]["image"], pte.DB_MATRIX["postgresql"]["isolation"]),
+      ("schema-postgresql.sql", "postgres:16", None))
+check("REQ-009: mariadb 이미지·격리수준", (pte.DB_MATRIX["mariadb"]["image"], pte.DB_MATRIX["mariadb"]["isolation"]), ("mariadb:11", "READ_COMMITTED"))
+check("REQ-009: h2 비지원", pte.compute_schema_init(None, "h2"),
+      {"configured": None, "effective": "embedded", "db_type": "h2", "provision_required": None, "schema_resource": None})
+check("REQ-009: oracle 비지원", pte.compute_schema_init("always", "oracle")["schema_resource"], None)
+
+# REQ-017: batch 섹션 — 임시 프로젝트
+_bp = Path(tempfile.mkdtemp())
+(_bp / "pom.xml").write_text("<project><artifactId>x</artifactId><dependencies><dependency><artifactId>spring-boot-starter-batch</artifactId></dependency>"
+                             "<dependency><artifactId>mysql-connector-j</artifactId></dependency></dependencies></project>", encoding="utf-8")
+(_bp / "src/main/resources").mkdir(parents=True)
+(_bp / "src/main/resources/application.yml").write_text("spring:\n  datasource:\n    url: jdbc:mysql://localhost:3306/d\n", encoding="utf-8")
+(_bp / "src/main/java/a").mkdir(parents=True)
+(_bp / "src/main/java/a/R.java").write_text("package a; public class R implements org.springframework.boot.CommandLineRunner { public void run(String... a) {} }", encoding="utf-8")
+_b = pte.TestEnvDetector(_bp).analyze()["batch"]
+check("REQ-017: present/supported/compose", (_b["present"], _b["supported"], _b["compose_service"], _b["compose_image"]), (True, True, "batch", "mysql:8"))
+check("REQ-017: entry_points 에 Runner", [(e["kind"], e["name"]) for e in _b["entry_points"]], [("runner", "R")])
+check("REQ-017: 산출물 키", {"output_volume", "jacoco_output_pattern", "isolation_level_for_create", "schema_init"} <= set(_b), True)
+_np = Path(tempfile.mkdtemp())
+(_np / "pom.xml").write_text("<project><artifactId>y</artifactId></project>", encoding="utf-8")
+check("REQ-017: 배치 없음 → present false", pte.TestEnvDetector(_np).analyze()["batch"], {"present": False})
+_hp = Path(tempfile.mkdtemp())
+(_hp / "pom.xml").write_text("<project><artifactId>z</artifactId><dependencies><dependency><artifactId>spring-boot-starter-batch</artifactId></dependency><dependency><artifactId>h2</artifactId></dependency></dependencies></project>", encoding="utf-8")
+_hb = pte.TestEnvDetector(_hp).analyze()["batch"]
+check("REQ-017: h2 → supported false + 경고", (_hb["supported"], any("비지원" in w for w in _hb["warnings"])), (False, True))
+
 
 def main():
     failed = [r for r in _results if not r[1]]
