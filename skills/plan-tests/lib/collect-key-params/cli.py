@@ -46,6 +46,8 @@ def main():
     ap = argparse.ArgumentParser(description="Extract key parameters with business impact classification")
     ap.add_argument("--file", required=True, help="Path to the Service Java file")
     ap.add_argument("--method", required=True, help="Target method name")
+    ap.add_argument("--entry-kind", choices=["http", "batch"], default="http",
+                    help="batch: JobParameters/프로그램 인자를 추가 taint 소스로 등록")
     args = ap.parse_args()
 
     file_path = Path(args.file)
@@ -82,9 +84,13 @@ def main():
     # taint_map: variable_name -> source_accessor (how it was derived from input)
     taint_map = {name: name for name in param_names}
 
+    all_usages = {}
+    if args.entry_kind == "batch":
+        _register_batch_taint_sources(
+            java_class, focal_method, args.method, taint_map, param_names, injected_fields, all_usages)
+
     # Step 2: Trace through call chain, collecting usages of tainted variables only
     visited = set()
-    all_usages = {}
     _trace_tainted_usages._map_put_sources = {}  # reset Map.put tracking
     _trace_tainted_usages(
         parser, args.method, method_map, injected_fields,
@@ -101,6 +107,11 @@ def main():
             input_usages[accessor] = usage_list
 
     classified = _classify_params(input_usages)
+    if args.entry_kind == "batch":
+        for p in classified:
+            kind = _BATCH_SOURCE_KINDS.get(p.get("accessor"))
+            if kind:
+                p["batch_source"] = kind
 
     # Step 3b: Promote important internal params that map to input DTO fields
     # These are fields accessed through internal transformation (mapper conversion)
@@ -204,6 +215,73 @@ def main():
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
+_JOBPARAM_FIELD_RE = re.compile(r"#\{\s*jobParameters\[\s*'([^']+)'\s*\]\s*\}")
+_BATCH_SOURCE_PATTERNS = [
+    # ...getJobParameters().getXxx("k")  /  jobParameters.getXxx("k")
+    (re.compile(r'(\w+)\s*=\s*[\w.()]*getJobParameters\(\)\s*\.\s*get\w*\s*\(\s*"([^"]+)"'), lambda m: m.group(2)),
+    (re.compile(r'(\w+)\s*=\s*jobParameters\s*\.\s*get\w*\s*\(\s*"([^"]+)"'), lambda m: m.group(2)),
+    # ApplicationArguments.getOptionValues("k").get(0)
+    (re.compile(r'(\w+)\s*=\s*\w+\s*\.\s*getOptionValues\s*\(\s*"([^"]+)"\s*\)\s*\.get\(0\)'), lambda m: "--" + m.group(2)),
+    # String... args
+    (re.compile(r'(\w+)\s*=\s*args\s*\[\s*(\d+)\s*\]'), lambda m: "args[%s]" % m.group(2)),
+]
+
+
+# 배치 변수에 jobParameters 값이 대입되면 일반 getter 전파(Phase 1)가 덮어쓰지 못하게 보호한다.
+_BATCH_PROTECTED_VARS = set()
+# 배치 소스 이름 → 종류("job_parameter" | "program_arg"). 결과 parameters[].batch_source 로 노출된다.
+_BATCH_SOURCE_KINDS = {}
+_BATCH_FRAMEWORK_PARAM_TYPES = {
+    "StepContribution", "ChunkContext", "ApplicationArguments", "StepExecution", "JobExecution"}
+
+
+def _register_batch_taint_sources(java_class, focal_method, method_name, taint_map,
+                                  param_names, injected_fields, all_usages):
+    """배치 진입점의 추가 taint 소스를 등록한다 (--entry-kind batch 에서만 호출).
+
+    (a) @Value("#{jobParameters['x']}") 필드 — DI 빈이 아니므로 injected_fields 에서 제외한다.
+    (b)(c) 본문의 jobParameters.getXxx("x") / getOptionValues("k") / args[i] 할당,
+    containsOption("k") 는 분기 조건에 직접 쓰이므로 BRANCH_CONDITION 으로 바로 기록한다.
+    """
+    # 프레임워크 컨텍스트 파라미터(ChunkContext 등)와 프로그램 인자 배열은 입력값이 아니다 —
+    # 실제 입력은 아래 소스 매처가 이름(jobParameters 키 / args[i] / --opt)으로 등록한다.
+    typed_params = []
+    for raw in focal_method.parameters or []:
+        tokens = re.sub(r'@\w+(\([^)]*\))?\s*', '', raw).strip().split()
+        if len(tokens) >= 2:
+            typed_params.append((" ".join(tokens[:-1]), tokens[-1]))
+    for raw_type, pname in typed_params:
+        ptype = raw_type.rsplit(".", 1)[-1]
+        if ptype in _BATCH_FRAMEWORK_PARAM_TYPES or ptype.startswith("String...") or ptype.startswith("String["):
+            taint_map.pop(pname, None)
+            if pname in param_names:
+                param_names.remove(pname)
+    for fld in java_class.fields_with_annotations:
+        for ann in fld.get("annotations", []):
+            m = _JOBPARAM_FIELD_RE.search(str(ann))
+            if m and fld.get("name"):
+                taint_map[fld["name"]] = m.group(1)
+                param_names.append(m.group(1))
+                _BATCH_SOURCE_KINDS[m.group(1)] = "job_parameter"
+                injected_fields.discard(fld["name"])
+    body = focal_method.body or ""
+    for line in body.split("\n"):
+        for rx, name_of in _BATCH_SOURCE_PATTERNS:
+            m = rx.search(line)
+            if m:
+                taint_map[m.group(1)] = name_of(m)
+                param_names.append(name_of(m))
+                _BATCH_PROTECTED_VARS.add(m.group(1))
+                _BATCH_SOURCE_KINDS[name_of(m)] = (
+                    "program_arg" if name_of(m).startswith(("--", "args[")) else "job_parameter")
+    for key in re.findall(r'containsOption\s*\(\s*"([^"]+)"\s*\)', body):
+        _add_usage(all_usages, "--" + key, {
+            "type": BRANCH_CONDITION, "location": method_name, "depth": 1,
+            "detail": 'containsOption("%s")' % key})
+        param_names.append("--" + key)
+        _BATCH_SOURCE_KINDS["--" + key] = "program_arg"
+
+
 def _find_method(java_class: JavaClass, method_name: str):
     for m in java_class.methods:
         if m.name == method_name:
@@ -271,6 +349,8 @@ def _trace_tainted_usages(
             new_var = m.group(1)
             source_var = m.group(2)
             getter = m.group(3)
+            if new_var in _BATCH_PROTECTED_VARS:
+                continue
             if source_var in local_taint:
                 # new_var is derived from a tainted variable
                 root = local_taint[source_var]

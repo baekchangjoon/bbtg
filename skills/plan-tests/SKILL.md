@@ -28,8 +28,10 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
 
 ## Arguments
 
-- `--file` (필수): Service Java 파일 경로
-- `--method` (필수): 분석 대상 메서드명
+- `--file` (`--entry-kind http`일 때 필수): Service Java 파일 경로
+- `--method` (`--entry-kind http`일 때 필수): 분석 대상 메서드명
+- `--entry-kind` (선택): `http`(기본) | `batch`. `batch`는 아래 "배치 모드" 참조.
+- `--batch-map` (`--entry-kind batch`일 때 필수): `inspect-batch`가 만든 batch-map JSON 경로
 - `--http-method` (선택): HTTP 메서드 오버라이드 (GET, POST, PUT, DELETE).
   생략 시 **대상 핸들러에 붙은** 매핑 어노테이션(`@GetMapping` 등,
   `@RequestMapping(method=...)` 포함)에서 자동 감지한다. Service 파일이면 그 메서드를
@@ -98,6 +100,33 @@ DTO 타입(및 `@Valid`로 연결된 중첩 DTO)을 찾아 필드 제약을 읽�
   cross-check warnings에 추가된다. 이 경우 케이스가 통과해버리면 SUT 결함으로 보고한다.
 - 기대 응답 본문은 채우지 않는다("실측 후 확정"). 프레임워크 기본 ProblemDetail 문구를 그대로
   계약으로 고정하면, SUT의 커스텀 예외 핸들러가 죽어 있는 결함을 "정상"으로 굳히게 된다.
+
+## 배치 모드 (`--entry-kind batch --batch-map <json>`)
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
+  --batch-map .bbtg/artifacts/batch-map/settlementJob.json
+```
+
+- **대상 메서드**: `--file`/`--method` 대신 batch-map에서 고른다. processor → tasklet → writer → reader
+  순서로 첫 번째 사용자 코드 시작 메서드를 쓰고(runner 종류는 `runner.class/start_method`),
+  소스는 FQN으로 `src/main/java` 아래에서 찾는다. 없으면 오류로 종료한다.
+- **taint 소스**: `collect-key-params --entry-kind batch`가 `@Value("#{jobParameters['x']}")` 필드,
+  `jobParameters.getXxx("x")`, `args[i]`, `getOptionValues("k")`/`containsOption("k")`(`--k`)를
+  입력으로 추적한다. 결과 `parameters[].batch_source`는 `job_parameter` 또는 `program_arg`다.
+- **생략되는 단계**: HTTP 메서드 감지와 Bean Validation 수집은 하지 않는다.
+  대신 cross_check_warnings에 "Bean Validation 미적용 — 배치 입력은 JobParameters/프로그램 인자/테이블 상태로 주입된다"가 들어간다.
+  `collect-test-scenarios`에는 `--http-method BATCH`를 넘긴다(설명 레이블로만 쓰인다).
+- **Skip Path (`skipPath_*`)**: batch-map의 `fault_tolerance.skip` 예외마다 "skipLimit 이내" 1건
+  (`job_status=COMPLETED`, `step_counts.process_skip_count=1`), `skip_limit`가 있으면 "초과" 1건
+  (`job_status=FAILED`, `step_counts.rollback_count_min=1`)을 만든다.
+- **Invalid Input**: RED인 JobParameter/프로그램 인자마다 누락 케이스(`invalidInput_{name}_missing`,
+  `job_status=FAILED`)를 만든다. 실제 종료 상태는 실측으로 확인해야 한다.
+- **`expected` 필드**: 모든 케이스의 `expected`는 객체다. `job_status`(`COMPLETED`/`FAILED`)는 항상 있고,
+  Skip 케이스에는 `step_counts`, runner이면서 `exit_code.generator`가 `none`이 아니면 `exit_code`(`0` 또는 `non-zero`)가 붙는다.
+  사람이 읽는 설명은 `expected.note`에 둔다.
+- **산출물 이름**: 플랜은 `test-plan/{file_stem}.md`, key-params는 기존대로 `key-params/{Class}_{method}.json`.
+  `summary`에 `skipPath` 건수가 추가된다.
 
 ## Output
 

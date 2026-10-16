@@ -784,6 +784,72 @@ check("E4 plan-tests _classify_db_call: findByStatusAndCreateDate → read",
       pt._classify_db_call("repo.findByStatusAndCreateDate(...)"), "read")
 
 
+# ---------------------------------------------------------------------------
+# REQ-013: 배치 taint 소스 (collect-key-params --entry-kind batch)
+# ---------------------------------------------------------------------------
+import tempfile as _tempfile
+
+
+def run_key_params_source(src, method, extra_args=()):
+    tmp = Path(_tempfile.mkdtemp(prefix="bbtg-kp-"))
+    java_file = tmp / "a" / "X.java"
+    java_file.parent.mkdir(parents=True)
+    java_file.write_text(src, encoding="utf-8")
+    env = dict(_os.environ)
+    env["PYTHONPATH"] = str(_SKILL_DIR.parent) + ":" + env.get("PYTHONPATH", "")
+    proc = _subprocess.run(
+        [sys.executable, str(_SKILL_DIR / "lib" / "collect-key-params" / "cli.py"),
+         "--file", str(java_file), "--method", method, *extra_args],
+        capture_output=True, text=True, env=env)
+    try:
+        return _json.loads(proc.stdout)
+    except _json.JSONDecodeError:
+        return {"parameters": [], "_stderr": proc.stderr}
+
+
+# REQ-013: 배치 taint 소스
+_PROC = '''package a;
+public class Proc implements org.springframework.batch.item.ItemProcessor<Order, Order> {
+  @org.springframework.beans.factory.annotation.Value("#{jobParameters['partnerId']}") private String partnerId;
+  private final PartnerMapper partnerMapper;
+  public Proc(PartnerMapper m) { partnerMapper = m; }
+  public Order process(Order item) {
+    if (!partnerId.equals(item.getPartnerId())) { return null; }
+    java.math.BigDecimal fee = partnerMapper.findFeeRate(partnerId);
+    if (item.getAmount() >= 100000) { item.setFee(fee); }
+    return item;
+  }
+}'''
+_kp = run_key_params_source(_PROC, "process", extra_args=["--entry-kind", "batch"])
+_names = {p["name"]: p for p in _kp["parameters"]}
+check("REQ-013: @Value jobParameters 필드 → RED", _names.get("partnerId", {}).get("impact"), "RED")
+check("REQ-013: partnerId reasons 에 EQUALITY_CHECK/DB_WHERE", {r["type"] for r in _names.get("partnerId", {}).get("reasons", [])} >= {"EQUALITY_CHECK", "DB_WHERE"}, True)
+check("REQ-013: item.getAmount 분기 BRANCH_CONDITION", any(r["type"] == "BRANCH_CONDITION" for r in _names.get("amount", {}).get("reasons", [])), True)
+_TASKLET = '''package a;
+public class T implements org.springframework.batch.core.step.tasklet.Tasklet {
+  public org.springframework.batch.repeat.RepeatStatus execute(org.springframework.batch.core.StepContribution c, org.springframework.batch.core.scope.context.ChunkContext ctx) {
+    Long days = ctx.getStepContext().getStepExecution().getJobParameters().getLong("retentionDays");
+    if (days > 30) { throw new IllegalArgumentException(); }
+    return org.springframework.batch.repeat.RepeatStatus.FINISHED; } }'''
+_kt = run_key_params_source(_TASKLET, "execute", extra_args=["--entry-kind", "batch"])
+check("REQ-013: jobParameters.getLong → 파라미터", {p["name"] for p in _kt["parameters"]} >= {"retentionDays"}, True)
+_RUNNER = '''package a;
+public class R implements org.springframework.boot.ApplicationRunner {
+  public void run(org.springframework.boot.ApplicationArguments args) {
+    String mode = args.getOptionValues("mode").get(0);
+    if (args.containsOption("dry")) { return; }
+    if ("purge".equals(mode)) { System.out.println("x"); } } }'''
+_kr = run_key_params_source(_RUNNER, "run", extra_args=["--entry-kind", "batch"])
+check("REQ-013: getOptionValues/containsOption → --mode/--dry", {p["name"] for p in _kr["parameters"]} >= {"--mode", "--dry"}, True)
+_CLR = '''package a;
+public class C implements org.springframework.boot.CommandLineRunner {
+  public void run(String... args) { String first = args[0]; if ("x".equals(first)) { return; } } }'''
+_kc = run_key_params_source(_CLR, "run", extra_args=["--entry-kind", "batch"])
+check("REQ-013: args[0] → 파라미터", {p["name"] for p in _kc["parameters"]} >= {"args[0]"}, True)
+_kh = run_key_params_source(_PROC, "process")   # http 기본 — 필드 소스는 등록되지 않는다
+check("REQ-013: http 기본 경로에서 필드 소스 미등록", "partnerId" in {p["accessor"] for p in _kh["parameters"]}, False)   # name 은 item.getPartnerId() 와 충돌하므로 accessor 로 판별
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

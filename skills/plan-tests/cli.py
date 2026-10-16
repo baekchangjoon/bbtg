@@ -1241,6 +1241,90 @@ def _detect_endpoint(file_path: str, method_name: str) -> str:
     return ""
 
 
+def _batch_focal(bm: dict):
+    """processor → tasklet → writer → reader (runner 는 runner) 순으로 사용자 코드 시작 메서드를 고른다.
+
+    소스 파일은 FQN 으로 src/main/java 아래에서 찾는다.
+    """
+    src_root = Path(bm["source_file"]).resolve()
+    while src_root.name != "java" or src_root.parent.name != "main":
+        if src_root.parent == src_root:
+            sys.exit("[plan-tests] batch-map source_file 에서 src/main/java 를 찾을 수 없습니다: %s" % bm["source_file"])
+        src_root = src_root.parent
+    cands = []
+    if bm.get("kind") == "runner":
+        runner = bm.get("runner") or {}
+        if runner.get("class") and runner.get("start_method"):
+            cands.append((runner["class"], runner["start_method"]))
+    for step in bm.get("steps", []):
+        for role in ("processor", "tasklet", "writer", "reader"):
+            c = step.get(role) or {}
+            if c.get("start_method") and c.get("class"):
+                cands.append((c["class"], c["start_method"]))
+    for fqn, method in cands:
+        path = src_root / (fqn.replace(".", "/") + ".java")
+        if path.exists():
+            return str(path), method
+    sys.exit("[plan-tests] batch-map 에 사용자 코드 시작 메서드가 없습니다 "
+             "(processor/tasklet/writer 가 모두 프레임워크 구현체)")
+
+
+def _add_batch_cases(test_cases: list, bm: dict, params: list = None) -> None:
+    """Skip Path·누락 입력 케이스를 추가하고 모든 케이스에 expected.job_status(+step_counts/exit_code)를 채운다."""
+    # JobParameters/프로그램 인자로 주입되는 RED 입력의 누락 → Invalid Input (배치판 null/empty 입력)
+    existing_ids = {tc["id"] for tc in test_cases}
+    for p in params or []:
+        if p.get("impact") != "RED" or not p.get("batch_source"):
+            continue
+        tc_id = "invalidInput_%s_missing" % re.sub(r"\W+", "_", p["name"]).strip("_")
+        if tc_id in existing_ids:
+            continue
+        label = "JobParameter" if p["batch_source"] == "job_parameter" else "프로그램 인자"
+        test_cases.append({
+            "id": tc_id, "prefix": "invalidInput", "param": p["name"],
+            "condition": "%s `%s` 누락 또는 공란" % (label, p["name"]),
+            "case_rule": "missing",
+            "expected": {"job_status": "FAILED", "note": "필수 입력 누락 시 Job 실패 (실측 확인 필요)"},
+            "source": "collect-key-params (%s)" % p["batch_source"]})
+    for step in bm.get("steps", []):
+        ft = step.get("fault_tolerance") or {}
+        skip_limit = ft.get("skip_limit")
+        for exc in ft.get("skip", []):
+            short = exc.rsplit(".", 1)[-1]
+            test_cases.append({
+                "id": "skipPath_%s_withinLimit" % short, "prefix": "skipPath", "param": None,
+                "condition": "%s 1건 발생 (skipLimit=%s 이내)" % (short, skip_limit),
+                "expected": {"job_status": "COMPLETED", "step_counts": {"process_skip_count": 1}},
+                "source": "batch-map fault_tolerance.skip"})
+            if skip_limit is not None:
+                test_cases.append({
+                    "id": "skipPath_%s_overLimit" % short, "prefix": "skipPath", "param": None,
+                    "condition": "%s %d건 발생 (skipLimit 초과)" % (short, skip_limit + 1),
+                    "expected": {"job_status": "FAILED", "step_counts": {"rollback_count_min": 1}},
+                    "source": "batch-map fault_tolerance.skip_limit"})
+    gen = (bm.get("exit_code") or {}).get("generator", "none")
+    for tc in test_cases:
+        failing = tc["prefix"] in ("errorPath", "invalidInput")
+        exp = tc.get("expected")
+        if isinstance(exp, str) or exp is None:
+            exp = {"note": exp} if exp else {}
+        exp.setdefault("job_status", "FAILED" if failing else "COMPLETED")
+        if bm.get("kind") == "runner" and gen != "none":
+            exp.setdefault("exit_code", 0 if tc["prefix"] in ("happyPath", "skipPath") and exp["job_status"] == "COMPLETED" else "non-zero")
+        tc["expected"] = exp
+
+
+def _fmt_expected(expected) -> str:
+    """expected 가 문자열(HTTP)이면 그대로, dict(batch)면 key=value 나열로 표시한다."""
+    if not isinstance(expected, dict):
+        return str(expected)
+    parts = ["%s=%s" % (k, json.dumps(v, ensure_ascii=False) if isinstance(v, dict) else v)
+             for k, v in expected.items() if k != "note"]
+    if expected.get("note"):
+        parts.append(str(expected["note"]))
+    return ", ".join(parts)
+
+
 def generate_markdown(class_name: str, method_name: str, params_output: dict,
                       scenarios_output: dict, test_cases: list,
                       cross_check_warnings: list = None) -> str:
@@ -1280,7 +1364,7 @@ def generate_markdown(class_name: str, method_name: str, params_output: dict,
     lines.append("아래 목록의 모든 케이스가 테스트 코드에 존재해야 합니다.\n")
 
     # Group by prefix
-    for prefix, label in [("happyPath", "Happy Path (정상 흐름)"), ("invalidInput", "Invalid Input (입력 검증)"), ("errorPath", "Error Path (예외·인증 실패)")]:
+    for prefix, label in [("happyPath", "Happy Path (정상 흐름)"), ("invalidInput", "Invalid Input (입력 검증)"), ("errorPath", "Error Path (예외·인증 실패)"), ("skipPath", "Skip Path (fault tolerance)")]:
         group = [tc for tc in test_cases if tc["prefix"] == prefix]
         if not group:
             continue
@@ -1290,23 +1374,26 @@ def generate_markdown(class_name: str, method_name: str, params_output: dict,
             lines.append("|---|-----|---------|----------|------|----------|------|")
             for i, tc in enumerate(group, 1):
                 case_rule = tc.get("case_rule", "-")
-                lines.append(f"| {i} | `{tc['id']}` | `{tc['param']}` | {case_rule} | {tc['condition']} | {tc['expected']} | {tc['source']} |")
+                lines.append(f"| {i} | `{tc['id']}` | `{tc['param']}` | {case_rule} | {tc['condition']} | {_fmt_expected(tc['expected'])} | {tc['source']} |")
         else:
             lines.append("| # | ID | 파라미터 | 조건 | 기대 결과 | 출처 |")
             lines.append("|---|-----|---------|------|----------|------|")
             for i, tc in enumerate(group, 1):
-                lines.append(f"| {i} | `{tc['id']}` | `{tc['param']}` | {tc['condition']} | {tc['expected']} | {tc['source']} |")
+                lines.append(f"| {i} | `{tc['id']}` | `{tc['param'] or '-'}` | {tc['condition']} | {_fmt_expected(tc['expected'])} | {tc['source']} |")
         lines.append("")
 
     # --- Summary ---
     happy_count = len([tc for tc in test_cases if tc["prefix"] == "happyPath"])
     invalid_count = len([tc for tc in test_cases if tc["prefix"] == "invalidInput"])
     error_count = len([tc for tc in test_cases if tc["prefix"] == "errorPath"])
+    skip_count = len([tc for tc in test_cases if tc["prefix"] == "skipPath"])
     lines.append(f"## 요약\n")
     lines.append(f"- Happy Path: {happy_count}건")
     lines.append(f"- Invalid Input: {invalid_count}건")
     lines.append(f"- Error Path: {error_count}건")
-    lines.append(f"- **총 {happy_count + invalid_count + error_count}건 필수**\n")
+    if skip_count:
+        lines.append(f"- Skip Path: {skip_count}건")
+    lines.append(f"- **총 {happy_count + invalid_count + error_count + skip_count}건 필수**\n")
 
     # --- Cross-Check Warnings ---
     if cross_check_warnings:
@@ -1330,7 +1417,7 @@ def generate_markdown(class_name: str, method_name: str, params_output: dict,
     # --- Checklist ---
     lines.append("## 테스트 코드 생성 시 체크리스트\n")
     for tc in test_cases:
-        lines.append(f"- [ ] `{tc['id']}`: {tc['condition']} → {tc['expected']}")
+        lines.append(f"- [ ] `{tc['id']}`: {tc['condition']} → {_fmt_expected(tc['expected'])}")
 
     return "\n".join(lines)
 
@@ -1639,8 +1726,11 @@ def _normalize_scenarios_output(scenarios_output: dict, method_name: str) -> dic
 
 def main():
     parser = argparse.ArgumentParser(description="Generate required test case mapping from param analysis + test scenarios")
-    parser.add_argument("--file", required=True, help="Service Java file path")
-    parser.add_argument("--method", required=True, help="Method name to analyze")
+    parser.add_argument("--file", required=False, help="Service Java file path (--entry-kind http)")
+    parser.add_argument("--method", required=False, help="Method name to analyze (--entry-kind http)")
+    parser.add_argument("--entry-kind", choices=["http", "batch"], default="http",
+                        help="batch: --batch-map 의 시작 메서드를 대상으로 JobParameters/args taint + Skip Path 도출")
+    parser.add_argument("--batch-map", help="inspect-batch 산출물(batch-map JSON) 경로 (--entry-kind batch)")
     parser.add_argument("--http-method", default=None, help="HTTP method (GET, POST, PUT, DELETE). Auto-detected from Controller if omitted.")
     parser.add_argument("--output", default=".bbtg/artifacts/test-plan", help="Output directory")
     parser.add_argument("--key-params-output", default=None,
@@ -1649,12 +1739,22 @@ def main():
                              "mutate-red-params --params-json이 이 파일을 참조한다.")
     args = parser.parse_args()
 
-    file_path = args.file
-    method_name = args.method
+    batch_map = None
+    if args.entry_kind == "batch":
+        if not args.batch_map:
+            parser.error("--entry-kind batch 에는 --batch-map 이 필요합니다")
+        batch_map = json.loads(Path(args.batch_map).read_text(encoding="utf-8"))
+        file_path, method_name = _batch_focal(batch_map)
+    elif not (args.file and args.method):
+        parser.error("--entry-kind http 에는 --file 과 --method 가 필요합니다")
+    else:
+        file_path = args.file
+        method_name = args.method
 
     # --- Step 1: Run collect-key-params ---
     print(f"[1/4] Running collect-key-params on {file_path}::{method_name}...", file=sys.stderr)
-    params_output = run_skill("collect-key-params", ["--file", file_path, "--method", method_name])
+    params_output = run_skill("collect-key-params", ["--file", file_path, "--method", method_name]
+                              + (["--entry-kind", "batch"] if batch_map else []))
     if not params_output:
         print("[ERROR] collect-key-params returned no output", file=sys.stderr)
         sys.exit(1)
@@ -1664,13 +1764,16 @@ def main():
     # --- Step 1.2: HTTP 메서드 + 컨트롤러 파라미터명 해석 (B1/B4) ---
     # key-params JSON에 http_method와 파라미터별 http_name을 실어
     # mutate-red-params가 요청 메서드/파라미터명을 컨트롤러 기준으로 쓰게 한다.
-    http_method = args.http_method or _detect_http_method(file_path, method_name)
-    params_output["http_method"] = http_method
-    http_names = _resolve_http_param_names(
-        file_path, method_name, params_output.get("input_params", []))
-    for p in params_output.get("parameters", []):
-        if p.get("name") in http_names:
-            p["http_name"] = http_names[p["name"]]
+    if batch_map is None:
+        http_method = args.http_method or _detect_http_method(file_path, method_name)
+        params_output["http_method"] = http_method
+        http_names = _resolve_http_param_names(
+            file_path, method_name, params_output.get("input_params", []))
+        for p in params_output.get("parameters", []):
+            if p.get("name") in http_names:
+                p["http_name"] = http_names[p["name"]]
+    else:
+        http_method = "BATCH"   # collect-test-scenarios 는 이 값을 설명 레이블로만 쓴다
 
     # --- Step 1.5: collect-key-params 원본을 아티팩트로 저장 (D8) ---
     # generate-tests Step 2-B가 `--params-json .bbtg/artifacts/key-params/{Class}_{Method}.json`을
@@ -1702,12 +1805,22 @@ def main():
     test_cases = enrich_from_scenarios(test_cases, scenarios_output, api_params)
 
     # --- Step 3.5: DTO Bean Validation 제약 반영 (S5) ---
-    bv_cases, bv_warnings = collect_bean_validation_cases(file_path, method_name, params)
+    if batch_map is None:
+        bv_cases, bv_warnings = collect_bean_validation_cases(file_path, method_name, params)
+    else:
+        bv_cases = []
+        bv_warnings = [{
+            "category": "Bean Validation",
+            "message": "Bean Validation 미적용 — 배치 입력은 JobParameters/프로그램 인자/테이블 상태로 주입된다",
+            "source_skill": "plan-tests"}]
     if bv_cases:
         existing_ids = {tc["id"] for tc in test_cases}
         added = [tc for tc in bv_cases if tc["id"] not in existing_ids]
         test_cases.extend(added)
         print(f"  Bean Validation 제약 기반 Invalid Input {len(added)}건 추가", file=sys.stderr)
+
+    if batch_map is not None:
+        _add_batch_cases(test_cases, batch_map, params)
 
     # --- Step 4: Cross-check warnings ---
     print("[4/4] Collecting cross-check warnings from sibling skills...", file=sys.stderr)
@@ -1723,7 +1836,8 @@ def main():
     # --- Save artifact ---
     output_dir = Path(args.output)
     output_dir.mkdir(parents=True, exist_ok=True)
-    output_file = output_dir / f"{class_name}_{method_name}.md"
+    artifact_stem = batch_map["file_stem"] if batch_map else f"{class_name}_{method_name}"
+    output_file = output_dir / f"{artifact_stem}.md"
     output_file.write_text(md_content, encoding="utf-8")
     print(f"[OK] Artifact saved: {output_file}", file=sys.stderr)
 
@@ -1738,6 +1852,7 @@ def main():
             "happyPath": len([tc for tc in test_cases if tc["prefix"] == "happyPath"]),
             "invalidInput": len([tc for tc in test_cases if tc["prefix"] == "invalidInput"]),
             "errorPath": len([tc for tc in test_cases if tc["prefix"] == "errorPath"]),
+            "skipPath": len([tc for tc in test_cases if tc["prefix"] == "skipPath"]),
             "total": len(test_cases),
         },
         "cross_check_warnings": cross_check_warnings,

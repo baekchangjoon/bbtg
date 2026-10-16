@@ -322,6 +322,20 @@ def check_generate_test_plan(output, fixture):
         if prefix not in prefixes_found:
             errors.append(f"test prefix '{prefix}' not found in {prefixes_found}")
 
+    # 배치 전용 검증 (REQ-012/013): expected.job_status, Skip Path step_counts, Bean Validation 미적용 경고
+    if fixture.get("entry_kind") == "batch":
+        for tc in test_cases:
+            expected = tc.get("expected")
+            if not isinstance(expected, dict) or not expected.get("job_status"):
+                errors.append(f"batch case '{tc.get('id')}': expected.job_status missing")
+            elif tc.get("prefix") == "skipPath" and "step_counts" not in expected:
+                errors.append(f"batch case '{tc.get('id')}': expected.step_counts missing")
+        if not any("Bean Validation 미적용" in str(w.get("message", ""))
+                   for w in data.get("cross_check_warnings", [])):
+            errors.append("cross_check_warnings: 'Bean Validation 미적용' not found")
+        if data.get("summary", {}).get("skipPath", 0) < 1:
+            errors.append("summary.skipPath: expected >= 1")
+
     return errors
 
 
