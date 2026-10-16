@@ -547,7 +547,7 @@ SettlementJobConfig.java ──inspect-batch──▶ batch-map/settlementJob.{m
 @ResourceLock(value = "table:SETTLEMENT", mode = ResourceAccessMode.READ)
 class SettlementJobBatchBlackBoxTest {
     private static final String RUN_ID = System.getProperty("test.run.id", "%06x".formatted(ThreadLocalRandom.current().nextInt(0xFFFFFF)));
-    private static final Duration BATCH_TIMEOUT = Duration.ofMinutes(3);
+    // 타임아웃은 launch(...) 인자에 리터럴로 쓴다 — check-test-code BB3 는 호출 인자 안의 Duration.ofX(N) 만 인식한다
     // tid 는 BatchLauncher.nextTid() 가 JVM 전역으로 발급한다 — 클래스별 카운터를 두면 동시에 도는 다른 클래스와 컨테이너 이름·exec 파일이 충돌한다
     private String tid() { return BatchLauncher.nextTid(); }
 
@@ -560,7 +560,7 @@ class SettlementJobBatchBlackBoxTest {
         try {
             BatchLauncher.Result r = BatchLauncher.launch(tid, List.of(
                 "--spring.batch.job.name=settlementJob", "partnerId=" + partnerId, "bbtg.tid=" + tid,
-                "--settlement.rate-url=http://wiremock:8080/t/" + tid), BATCH_TIMEOUT);
+                "--settlement.rate-url=http://wiremock:8080/t/" + tid), Duration.ofMinutes(3));
 
             BatchMeta.Execution exec = BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", tid);   // identity_param
             assertEquals("COMPLETED", exec.status());                                                   // O2
