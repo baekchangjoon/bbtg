@@ -21,7 +21,7 @@ description: Use when the user asks to generate black-box tests for a Spring Bat
 1. **exit code 단독 단언 금지.** Boot 기본값에서는 Job 이 FAILED 여도 exit 0 이다. 모든 케이스가 메타테이블 `STATUS`(O2)를 단언하고, Runner 는 업무 테이블(O3)을 단언한다. exit code 는 보조 단언이다.
 2. **인프로세스 실행 금지.** `@SpringBootTest`, `@SpringBatchTest`, `JobLauncherTestUtils`, `JobLauncher`, `JobOperator`, `JobRepository`, `org.springframework.batch.test.*` 를 쓰지 않는다 (화이트박스가 된다).
 3. **tid 는 `BatchLauncher.nextTid()` 로만 발급한다.** 클래스별 카운터를 두면 동시에 도는 클래스끼리 컨테이너 이름·exec 파일이 충돌한다.
-4. **타임아웃 필수.** `BatchLauncher.launch(tid, args, Duration)` 의 `Duration` 은 항상 명시하고 10분을 넘기지 않는다.
+4. **타임아웃 필수.** `BatchLauncher.launch(tid, args, Duration)` 의 `Duration` 은 호출 안에 리터럴로 명시하고 10분을 넘기지 않는다.
 5. 로그 문구(`stdout().contains("…Exception")`) 단언은 피한다. 같은 identifying 파라미터 재실행(`JobInstanceAlreadyCompleteException`)은 Spring Batch 계약이므로 테스트하지 않는다.
 
 ## Pre-Step: 테스트 환경 구성 (프로젝트당 1회)
@@ -168,7 +168,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 4. **URL 프리픽스**: `external_isolation.mode == url_prefix` 면 `url_properties` 의 각 키를 실행 args 에 `--<key>=http://wiremock:8080/t/<tid>` 로 추가하고, 스텁은 `urlPathPattern: "/t/${TID}/…"` 로 쓴 뒤 로드 시 `${TID}` 를 치환한다. `body_match` 면 `bodyPatterns`/`queryParameters` 로 매칭한다.
 5. **Skip Path**: `fault_tolerance.skip` 예외를 유발하는 입력 1건을 섞어 실행한다 → `STATUS=COMPLETED` AND `processSkipCount`(또는 read/write)`=1` AND 나머지 행 처리 확인. skip 한도 초과 케이스는 `STATUS=FAILED`.
 6. 같은 identifying 파라미터 재실행 케이스는 만들지 않는다.
-7. 모든 `launch` 호출에 `Duration` 상수를 넘긴다 (`private static final Duration BATCH_TIMEOUT = Duration.ofMinutes(3)`).
+7. 타임아웃은 `launch(...)` 호출 안에 리터럴로 쓴다 — `BatchLauncher.launch(tid, args, Duration.ofMinutes(3))`. 상수(`BATCH_TIMEOUT`)로 빼지 않는다 (check-test-code BB3 는 호출 인자 안의 `Duration.ofX(N)` 리터럴만 인식한다). 10분을 넘기지 않는다.
 8. **Runner Error Path**: `exit_code.generator == "none"` 이면 비0 exit code 를 기대하지 않고 업무 테이블(O3)로만 실패를 판정한다.
 
 ### 대칭 락 표 (`parallel_safety`)
@@ -195,9 +195,13 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 - `COMPLETED` / `FAILED`: `findExecutionByParam(...).status()` 를 `equalTo` 로 단언하고 `step_counts` 를 `Step` getter 로 단언한다. 업무 테이블(O3)·WireMock `verifyCount`(O4)를 함께 단언한다.
 - `NOT_LAUNCHED` (validator 거부·launch 실패로 메타가 안 쓰임): 메타가 없다는 사실을 단언한다.
   ```java
-  AssertionError e = assertThrows(AssertionError.class,
-          () -> BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", tid));
-  assertTrue(e.getMessage().contains("메타 미기록"));     // 10초 polling 후 실패 메시지
+  AssertionError e = assertThrows(AssertionError.class, () -> {
+      // launch 자체는 정상 반환한다 (exit 0 이든 비0 이든 단언하지 않는다)
+      BatchLauncher.launch(tid, argsWithoutRequiredParam, Duration.ofMinutes(1));
+      // 실패하는 쪽은 식별 단계다: 10초 polling 후 "메타 미기록"
+      BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", tid);
+  });
+  assertTrue(e.getMessage().contains("메타 미기록"));
   ```
   이어서 업무 테이블이 변하지 않았음을 단언한다.
 
@@ -209,8 +213,6 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 @ResourceLock(value = "table:ORDERS", mode = ResourceAccessMode.READ)       // partitioned: READ 끼리 동시
 @ResourceLock(value = "table:SETTLEMENT", mode = ResourceAccessMode.READ)
 class SettlementJobBatchBlackBoxTest {
-    private static final Duration BATCH_TIMEOUT = Duration.ofMinutes(3);
-
     @Test
     void happyPath_paidOrders_settled() throws Exception {
         String tid = BatchLauncher.nextTid();
@@ -220,7 +222,7 @@ class SettlementJobBatchBlackBoxTest {
         try {
             BatchLauncher.Result r = BatchLauncher.launch(tid, List.of(
                 "--spring.batch.job.name=settlementJob", "partnerId=" + partnerId, "bbtg.tid=" + tid,
-                "--settlement.rate-url=http://wiremock:8080/t/" + tid), BATCH_TIMEOUT);
+                "--settlement.rate-url=http://wiremock:8080/t/" + tid), Duration.ofMinutes(3));
 
             BatchMeta.Execution exec = BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", tid);  // identity_param
             assertEquals("COMPLETED", exec.status());                                                      // O2
@@ -287,6 +289,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 | JaCoCo 머지 대상 0개 | `batch` 서비스의 `JAVA_TOOL_OPTIONS` 치환 누락 또는 `BatchLauncher` 미사용 |
 
 ## 한계 (이번 릴리스)
+
+- 이 지시서는 약 300줄로 `generate-tests/SKILL.md`(약 1,700줄)의 절반 이하 목표를 충족한다. 공통 규칙은 복제하지 않고 참조한다.
 
 - Spring Batch 6.x 는 정적 탐지만 지원한다 (`BatchMeta` 의 6.x 컬럼 분기는 합성 스키마로만 검증). 4.x `JobBuilderFactory` 는 미지원.
 - 실행기는 Docker 런처만 지원한다. 로컬 `java -jar` 런처, 단일 exec(`append=true`) 모드, 메타 이력 정리는 후속 릴리스다.
