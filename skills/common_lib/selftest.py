@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import tempfile  # noqa: E402
 
 from common_lib.build_meta import detect_gradle_java_version  # noqa: E402
-from common_lib.coverage_tools import redact_sys_props  # noqa: E402
+from common_lib.coverage_tools import redact_sys_props, redact_text  # noqa: E402
 from common_lib.inspector import resolve_same_package_fqn  # noqa: E402
 
 _results = []
@@ -28,6 +28,8 @@ _orig = ["mvn", "-Dtest.db.password=s3cr3t", "-Dtest.db.user=app", "-DAPI_TOKEN=
 _red = redact_sys_props(_orig)
 check("REQ-038: redact_sys_props", _red,
       ["mvn", "-Dtest.db.password=***", "-Dtest.db.user=app", "-DAPI_TOKEN=***", "-Dmy.Secret.key=***", "bash -c x -Dtest.db.passwd=*** y"])
+check("REQ-038: 공백 포함 값 전체 마스킹", redact_sys_props(["-Dtest.db.password=my pass word", "-Dx=1"]), ["-Dtest.db.password=***", "-Dx=1"])
+check("REQ-038: redact_text", redact_text("run.sh -Dtest.db.password=pw -Dk=v"), "run.sh -Dtest.db.password=*** -Dk=v")
 check("REQ-038: 원본 argv 불변", _orig[1], "-Dtest.db.password=s3cr3t")
 
 # S6: toolchain 선언 (Groovy/Kotlin DSL 공통) — 기존에는 unknown이었다

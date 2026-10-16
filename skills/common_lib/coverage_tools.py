@@ -480,15 +480,23 @@ def build_sys_props(server_url: str, db_url: str, db_user: str, db_password: str
     return props
 
 
-_SECRET_PROP = re.compile(r"(-D[^=\s]*(?:password|passwd|secret|token)[^=\s]*=)\S*", re.I)
+_SECRET_KEY = r"-D[^=\s]*(?:password|passwd|secret|token)[^=\s]*="
+_SECRET_TOKEN = re.compile(r"^(" + _SECRET_KEY + r").*$", re.I | re.S)     # argv 토큰 자체가 -D 프로퍼티: 값 전체(공백 포함)
+_SECRET_EMBEDDED = re.compile(r"(" + _SECRET_KEY + r")[^\s'\"]*", re.I)       # 문자열 내부(bash -c 등): 다음 공백/따옴표 전까지
+
+
+def redact_text(text: str) -> str:
+    """문자열 안의 비밀번호/토큰류 -D 프로퍼티 값을 ***로 가린다 (공백/따옴표 전까지)."""
+    return _SECRET_EMBEDDED.sub(r"\1***", text)
 
 
 def redact_sys_props(cmd: list) -> list:
     """로그 출력용 사본: 비밀번호/토큰류 -D 프로퍼티 값을 ***로 가린다. 실제 실행 argv 는 바꾸지 않는다.
 
-    bash -c "<raw> -Dk=v ..." 처럼 한 토큰에 공백으로 이어진 경우도 가린다.
+    list 형 argv 의 `-Dk=v` 토큰은 값 전체(공백 포함)를, bash -c "<raw> -Dk=v ..." 처럼
+    한 토큰에 이어진 경우는 다음 공백/따옴표 전까지를 가린다.
     """
-    return [_SECRET_PROP.sub(r"\1***", tok) for tok in cmd]
+    return [_SECRET_TOKEN.sub(r"\1***", tok) if _SECRET_TOKEN.match(tok) else redact_text(tok) for tok in cmd]
 
 
 def build_test_command(project_dir: Path, invocation: dict, test_classes: str,
@@ -544,7 +552,7 @@ def run_tests(project_dir: Path, test_classes: str, server_url: str,
     cmd = build_test_command(project_dir, invocation, test_classes, sys_props)
 
     print(f"  빌드 시스템: {invocation.get('system') or detect_build_system(project_dir)}")
-    print(f"  테스트 태스크: {invocation.get('task_id') or invocation.get('raw_cmd')} "
+    print(f"  테스트 태스크: {invocation.get('task_id') or redact_text(str(invocation.get('raw_cmd') or ''))} "
           f"(출처: {invocation.get('source')})")
     print(f"  테스트 실행: {test_classes}")
     print(f"  커맨드: {' '.join(redact_sys_props(cmd))}")

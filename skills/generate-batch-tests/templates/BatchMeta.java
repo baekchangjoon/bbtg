@@ -56,14 +56,14 @@ final class BatchMeta {
         }
     }
 
-    /** 5.x: PARAMETER_NAME/PARAMETER_VALUE. 6.x: 컬럼 구성이 다르면 DatabaseMetaData 로 판별해 분기한다. */
+    /** 5.x 와 6.x 의 BATCH_JOB_EXECUTION_PARAMS 컬럼 구성을 동일(PARAMETER_NAME/PARAMETER_VALUE)로 취급한다.
+     *  6.x 에서 컬럼이 달라지면 여기서 columns() 로 분기를 추가한다 (현재는 poll 마다 DatabaseMetaData 왕복 없음). */
     static String paramsLookupSql(Connection c) throws SQLException {
-        Set<String> cols = columns(c, "BATCH_JOB_EXECUTION_PARAMS");
         String join = "SELECT P.JOB_EXECUTION_ID FROM BATCH_JOB_EXECUTION_PARAMS P"
                 + " JOIN BATCH_JOB_EXECUTION E ON E.JOB_EXECUTION_ID = P.JOB_EXECUTION_ID"
                 + " JOIN BATCH_JOB_INSTANCE I ON I.JOB_INSTANCE_ID = E.JOB_INSTANCE_ID"
                 + " WHERE I.JOB_NAME = ? AND P.PARAMETER_NAME = ? AND ";
-        // 5.x 와 6.x(컬럼 호환 가정, 합성 스키마로 selftest 고정)는 PARAMETER_VALUE. 6.x 에서 컬럼명이 바뀌면 cols 로 분기를 추가한다.
+        // 5.x 와 6.x(컬럼 호환 가정, 합성 스키마로 selftest 고정)는 PARAMETER_VALUE. 6.x 에서 컬럼명이 바뀌면 columns(c, ...) 로 분기를 추가한다.
         return join + "P.PARAMETER_VALUE = ?";
     }
 
