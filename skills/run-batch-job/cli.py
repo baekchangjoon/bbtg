@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""run-batch-job — 배치 블랙박스 테스트 실행기 (spec §4.2).
+
+인프라 기동(batch 프로파일 제외) → batch 이미지 빌드 → JUnit 실행(테스트가 BatchLauncher 로 배치를 N회 실행)
+→ 실행별 exec 머지 → 리포트 → 누수 검사. coverage_tools 의 함수를 재사용한다 (복제 금지).
+"""
+from __future__ import annotations
+import argparse, atexit, json, os, re, secrets, signal, subprocess, sys, time
+from datetime import datetime, timezone
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common_lib.coverage_tools import (  # noqa: E402
+    detect_build_system, load_test_assets_scan, resolve_test_invocation, find_jacoco_jar, find_jacoco_common_version,
+    compose_cmd, compose_dir, build_sys_props, build_test_command, parse_test_counts, generate_report, print_summary)
+
+EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK = 0, 1, 3, 4
+
+
+def normalize_project_name(name: str) -> str:
+    out = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
+    return out or "bbtg"
+
+
+def parallelism_props(n) -> list:
+    return ["-Djunit.jupiter.execution.parallel.config.fixed.parallelism=%d" % (n or 2)]
+
+
+def tag_props(include_tags: str, build: str = "maven") -> list:
+    """진단 전용 테스트(@Tag("diagnostic"))는 기본 제외하고, --include-tags 가 주어지면 그 태그만 선택한다.
+
+    Maven surefire 의 groups/excludedGroups 시스템 프로퍼티만 지원한다. Gradle 은 build.gradle 의
+    useJUnitPlatform { includeTags/excludeTags } 가 필요하므로 --include-tags 를 거부하고 안내한다.
+    """
+    if build == "gradle":
+        if include_tags:
+            raise SystemExit("--include-tags 는 Maven 전용입니다. Gradle 은 build.gradle 의 useJUnitPlatform { includeTags '%s' } 태스크를 만들고 --test-task 로 지정하세요" % include_tags)
+        return []
+    if include_tags:
+        return ["-Dgroups=%s" % include_tags]
+    return ["-DexcludedGroups=diagnostic"]
+
+
+def package_command(build: str) -> list:
+    """compose build 전에 Dockerfile 이 COPY 할 실행 가능 jar 를 만드는 명령 (Maven: repackage 포함, Gradle: bootJar)."""
+    if build == "gradle":
+        return ["./gradlew", "-q", "bootJar"]
+    return ["mvn", "-q", "-DskipTests", "package"]
+
+
+def precheck_compose(compose_path: Path) -> list:
+    text = compose_path.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"^\s{2}batch:\s*$(.*?)(?=^\s{2}\w+:\s*$|\Z)", text, re.M | re.S)
+    if not m:
+        return ["compose 에 batch 서비스가 없습니다: %s" % compose_path]
+    block = m.group(1)
+    errs = []
+    if not re.search(r"profiles:\s*\[?\s*batch", block):
+        errs.append("batch 서비스에 profiles: [batch] 가 없습니다 — up 시 기동되어 버립니다")
+    jt = re.search(r"JAVA_TOOL_OPTIONS:\s*(.+)", block)
+    if not jt or "${JAVA_TOOL_OPTIONS" not in jt.group(1):
+        errs.append("batch 서비스 JAVA_TOOL_OPTIONS 는 ${JAVA_TOOL_OPTIONS:-} 치환이어야 합니다 (BatchLauncher 가 -e 로 주입)")
+    return errs
+
+
+def build_batch_sys_props(run_id, compose_file, project_name, jacoco_opts, no_coverage) -> list:
+    argv = ["docker", "compose", "-f", compose_file, "-p", project_name, "run", "--rm"]
+    return ["-Dtest.run.id=%s" % run_id, "-Dtest.batch.launcher=docker",
+            "-Dtest.batch.launch-argv=%s" % json.dumps(argv),
+            "-Dtest.batch.jacoco-opts=%s" % ("" if no_coverage else jacoco_opts)]
+
+
+def leak_check(run_id: str, docker_cmd=("docker",)) -> list:
+    ps = subprocess.run(list(docker_cmd) + ["ps", "-aq", "--filter", "label=bbtg.run=%s" % run_id], capture_output=True, text=True)
+    ids = ps.stdout.split()
+    if ids:
+        subprocess.run(list(docker_cmd) + ["rm", "-f"] + ids, capture_output=True)
+    return ids
+
+
+def install_signal_cleanup(run_id: str, docker_cmd=("docker",)):
+    def _cleanup(signum=None, frame=None):
+        leaked = leak_check(run_id, docker_cmd)
+        if signum is not None:
+            print("\n⚠️  시그널 %s — bbtg.run=%s 컨테이너 %d개 정리 후 종료" % (signum, run_id, len(leaked)), file=sys.stderr)
+            sys.exit(128 + int(signum))
+        return leaked
+    signal.signal(signal.SIGINT, _cleanup)
+    signal.signal(signal.SIGTERM, _cleanup)
+    atexit.register(lambda: leak_check(run_id, docker_cmd))
+    return _cleanup
+
+
+def write_run_record(run_dir: Path, tid, args, exit_code, started_at, ended_at, stdout_tail, exec_bytes, container):
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / ("%s.json" % tid)).write_text(json.dumps({"tid": tid, "args": args, "exit_code": exit_code, "started_at": started_at,
+        "ended_at": ended_at, "stdout_tail": stdout_tail, "exec_bytes": exec_bytes, "container": container}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def summarize_runs(run_dir: Path) -> dict:
+    runs = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(run_dir.glob("*.json")) if p.name != "summary.json"]
+    def ts(s): return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    events = sorted([(ts(r["started_at"]), 1) for r in runs] + [(ts(r["ended_at"]), -1) for r in runs], key=lambda e: (e[0], e[1]))
+    cur = peak = 0
+    for _, d in events:
+        cur += d; peak = max(peak, cur)
+    total = sum(ts(r["ended_at"]) - ts(r["started_at"]) for r in runs)
+    summary = {"runs": len(runs), "total_seconds": round(total, 1), "avg_seconds": round(total / len(runs), 1) if runs else 0.0, "max_concurrency": peak}
+    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return summary
+
+
+def merge_exec(exec_files: list, dest: Path, jacoco_cli: Path) -> int:
+    files = [p for p in exec_files if p.exists() and p.stat().st_size > 0]
+    if not files:
+        return 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["java", "-jar", str(jacoco_cli), "merge"] + [str(p) for p in files] + ["--destfile", str(dest)], check=True, capture_output=True)
+    return len(files)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="배치 블랙박스 테스트 실행 + 커버리지")
+    ap.add_argument("--project-dir", required=True); ap.add_argument("--docker-compose", required=True); ap.add_argument("--project-name", default="")
+    ap.add_argument("--test-classes", default=""); ap.add_argument("--test-task", default=""); ap.add_argument("--test-cmd", default="")
+    ap.add_argument("--base-package", default=""); ap.add_argument("--db-url", default=""); ap.add_argument("--db-user", default=""); ap.add_argument("--db-password", default="")
+    ap.add_argument("--wiremock-url", default=""); ap.add_argument("--batch-parallelism", type=int, default=None); ap.add_argument("--run-id", default="")
+    ap.add_argument("--no-coverage", action="store_true"); ap.add_argument("--include-tags", default="")
+    ap.add_argument("--launch", action="store_true", help="배치 1회 실행: --launch -- <args>"); ap.add_argument("--server-dir", default=""); ap.add_argument("--test-timeout", type=int, default=1800)
+    ap.add_argument("--skip-package", action="store_true", help="compose build 전 mvn package/gradle bootJar 를 생략 (jar 가 이미 최신일 때)")
+    ap.add_argument("launch_args", nargs="*")
+    a = ap.parse_args()
+    project_dir = Path(a.project_dir).resolve()
+    run_id = a.run_id or secrets.token_hex(3)
+    project_name = normalize_project_name(a.project_name or ("bbtg-" + project_dir.name))
+    compose_path = project_dir / a.docker_compose
+    errs = precheck_compose(compose_path)
+    if errs:
+        for e in errs: print("❌ %s" % e)
+        sys.exit(EXIT_PRECHECK)
+    install_signal_cleanup(run_id)
+    cdir = compose_dir(a.docker_compose, project_dir)
+    base = compose_cmd(a.docker_compose, project_name)
+    if a.launch:
+        cmd = base + ["run", "--rm", "--name", "bbtg-%s-launch" % run_id, "--label", "bbtg.run=" + run_id, "batch"] + a.launch_args
+        t0 = datetime.now(timezone.utc).isoformat()
+        p = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True, timeout=a.test_timeout)
+        write_run_record(project_dir / ".bbtg/artifacts/batch-runs" / run_id, "launch", a.launch_args, p.returncode, t0, datetime.now(timezone.utc).isoformat(), p.stdout[-20000:], 0, "bbtg-%s-launch" % run_id)
+        print(p.stdout[-4000:]); sys.exit(p.returncode)
+    build = detect_build_system(project_dir)
+    server_dir = project_dir / (a.server_dir or ("build/server" if build == "gradle" else "target/server")); server_dir.mkdir(parents=True, exist_ok=True)
+    jacoco_opts = ""
+    if not a.no_coverage:
+        ver = find_jacoco_common_version(); agent = find_jacoco_jar("org.jacoco.agent", ver); cli = find_jacoco_jar("org.jacoco.cli", ver)
+        if not (agent and cli):
+            print("❌ JaCoCo agent/cli JAR 을 찾을 수 없습니다 (server-coverage 와 동일한 안내 참조)"); sys.exit(EXIT_PRECHECK)
+        agent_dir = cdir / "jacoco-agent"; agent_dir.mkdir(exist_ok=True)
+        if not (agent_dir / "jacocoagent.jar").exists():
+            import shutil; shutil.copy2(agent, agent_dir / "jacocoagent.jar")
+        out_dir = cdir / "jacoco-output"; out_dir.mkdir(exist_ok=True)
+        for old in out_dir.glob("batch-*.exec"): old.unlink()
+        jacoco_opts = "-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/batch-${TID}.exec,append=false,includes=%s.*" % a.base_package
+    subprocess.run(base + ["up", "-d"], cwd=str(project_dir), check=True)                       # 인프라 (profiles 밖의 batch 는 뜨지 않음)
+    if not a.skip_package:                                                                       # Dockerfile 이 COPY 할 jar 를 먼저 만든다 (E2E 스크래치에는 target/ 이 없다)
+        pk = package_command(build)
+        print("  패키징: %s" % " ".join(pk))
+        subprocess.run(pk, cwd=str(project_dir), check=True, env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
+    subprocess.run(base + ["build", "batch"], cwd=str(project_dir), check=True)
+    scan = load_test_assets_scan(project_dir)
+    invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
+    props = build_sys_props("", a.db_url, a.db_user, a.db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
+        + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
+        + ["-Dtest.batch.run-dir=%s" % (project_dir / ".bbtg/artifacts/batch-runs" / run_id), "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
+        + tag_props(a.include_tags, build)
+    cmd = build_test_command(project_dir, invocation, a.test_classes, props)
+    print("  테스트 실행: %s" % " ".join(cmd))
+    p = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True, timeout=a.test_timeout)
+    print(p.stdout[-6000:]); print(p.stderr[-2000:], file=sys.stderr)
+    ran, failures, errors, skipped = parse_test_counts(p.stdout + p.stderr, project_dir, invocation)   # 4-튜플 (coverage_tools 계약)
+    run_dir = project_dir / ".bbtg/artifacts/batch-runs" / run_id
+    summary = summarize_runs(run_dir) if run_dir.exists() else {"runs": 0}
+    print("  배치 실행 %d회, summary=%s" % (summary.get("runs", 0), json.dumps(summary)))
+    exit_code = EXIT_OK
+    if ran is None:
+        print("❌ 테스트 결과를 파싱할 수 없습니다 (surefire 요약/Gradle XML 없음) — 실행 로그를 확인하세요"); exit_code = EXIT_TESTS
+    elif ran == 0:
+        print("❌ 실행 건수 0 — 공허한 green 방지: 테스트가 선택되지 않았습니다 (클래스명/태스크 확인)"); exit_code = EXIT_TESTS
+    elif p.returncode != 0 or failures + errors:
+        print("❌ 테스트 실패 (failures=%d errors=%d / %d)" % (failures, errors, ran)); exit_code = EXIT_TESTS
+    if not a.no_coverage and exit_code == EXIT_OK:
+        merged = merge_exec(sorted((cdir / "jacoco-output").glob("batch-*.exec")), server_dir / "server-coverage.exec", cli)
+        if merged == 0:
+            print("❌ 배치 미실행 — 머지할 exec 가 없습니다 (테스트가 BatchLauncher 를 거치지 않았거나 JAVA_TOOL_OPTIONS 주입 실패)"); exit_code = EXIT_TESTS
+        else:
+            summary_cov = generate_report(project_dir, server_dir, cli, a.base_package)
+            if summary_cov:
+                print_summary(summary_cov, a.base_package)
+            else:
+                print("❌ 커버리지 리포트 생성 실패 (classes 디렉터리 없음 또는 jacoco report 오류) — 커버리지 게이트를 통과로 보지 않습니다"); exit_code = EXIT_TESTS
+    leaked = leak_check(run_id)
+    if leaked:
+        print("❌ 누수 검출: bbtg.run=%s 컨테이너 %d개 잔존 → 정리함. 테스트의 타임아웃/정리 경로를 확인하세요" % (run_id, len(leaked)))
+        exit_code = EXIT_LEAK if exit_code == EXIT_OK else exit_code
+    else:
+        print("  ✅ 누수 0 (label=bbtg.run=%s)" % run_id)
+    sys.exit(exit_code)
+
+
+if __name__ == "__main__":
+    main()

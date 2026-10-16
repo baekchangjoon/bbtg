@@ -1,0 +1,97 @@
+package ${PACKAGE};
+
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/** Spring Batch 메타테이블에서 자기 실행을 식별·조회한다 (bbtg 템플릿). identity_param 이 권위 있는 식별자, 시각 조건 없음. */
+final class BatchMeta {
+    static final long POLL_TIMEOUT_MS = 10_000;
+    static final long POLL_INTERVAL_MS = 500;
+
+    record Step(String name, long readCount, long writeCount, long filterCount, long readSkipCount, long processSkipCount,
+                long writeSkipCount, long commitCount, long rollbackCount, String status) {}
+
+    record Execution(long jobExecutionId, String status, String exitCode, String exitMessage, List<Step> steps) {
+        Step step(String name) {
+            return steps.stream().filter(s -> s.name().equals(name)).findFirst()
+                    .orElseThrow(() -> new AssertionError("step not found: " + name + " in " + steps));
+        }
+    }
+
+    private BatchMeta() {}
+
+    static Connection connect() throws SQLException {
+        return DriverManager.getConnection(System.getProperty("test.db.url"), System.getProperty("test.db.user"), System.getProperty("test.db.password"));
+    }
+
+    /** 0건이면 최대 10초 polling 후 "메타 미기록" 실패, 2건 이상이면 즉시 "식별 중복" 실패. */
+    static Execution findExecutionByParam(String jobName, String paramName, String value) throws SQLException, InterruptedException {
+        long deadline = System.currentTimeMillis() + POLL_TIMEOUT_MS;
+        try (Connection c = connect()) {
+            String sql = paramsLookupSql(c);
+            while (true) {
+                List<Long> ids = new ArrayList<>();
+                try (PreparedStatement ps = c.prepareStatement(sql)) {
+                    ps.setString(1, jobName); ps.setString(2, paramName); ps.setString(3, value);
+                    try (ResultSet rs = ps.executeQuery()) { while (rs.next()) ids.add(rs.getLong(1)); }
+                }
+                if (ids.size() > 1) {
+                    throw new AssertionError("식별 중복: job=" + jobName + " " + paramName + "=" + value + " executions=" + ids);
+                }
+                if (ids.size() == 1) return load(c, ids.get(0));
+                if (System.currentTimeMillis() > deadline) {
+                    throw new AssertionError("메타 미기록: job=" + jobName + " " + paramName + "=" + value
+                            + " (validator 거부·launch 실패·메타 스키마 부재 중 하나 — BATCH_JOB_EXECUTION_PARAMS 에 행이 없음)");
+                }
+                Thread.sleep(POLL_INTERVAL_MS);
+            }
+        }
+    }
+
+    /** 5.x: PARAMETER_NAME/PARAMETER_VALUE. 6.x: 컬럼 구성이 다르면 DatabaseMetaData 로 판별해 분기한다. */
+    static String paramsLookupSql(Connection c) throws SQLException {
+        Set<String> cols = columns(c, "BATCH_JOB_EXECUTION_PARAMS");
+        String join = "SELECT P.JOB_EXECUTION_ID FROM BATCH_JOB_EXECUTION_PARAMS P"
+                + " JOIN BATCH_JOB_EXECUTION E ON E.JOB_EXECUTION_ID = P.JOB_EXECUTION_ID"
+                + " JOIN BATCH_JOB_INSTANCE I ON I.JOB_INSTANCE_ID = E.JOB_INSTANCE_ID"
+                + " WHERE I.JOB_NAME = ? AND P.PARAMETER_NAME = ? AND ";
+        if (cols.contains("PARAMETER_VALUE")) return join + "P.PARAMETER_VALUE = ?";                 // 5.x
+        if (cols.contains("STRING_VAL")) return join + "P.STRING_VAL = ?";                            // 4.x 호환 (참고용)
+        return join + "P.PARAMETER_VALUE = ?";                                                        // 6.x: 컬럼명이 바뀌면 여기에 분기를 추가 (REQ-047 합성 스키마가 고정)
+    }
+
+    static Set<String> columns(Connection c, String table) throws SQLException {
+        Set<String> out = new HashSet<>();
+        DatabaseMetaData md = c.getMetaData();
+        for (String t : new String[] {table, table.toLowerCase()}) {               // MySQL 대소문자 양쪽
+            try (ResultSet rs = md.getColumns(null, null, t, null)) {
+                while (rs.next()) out.add(rs.getString("COLUMN_NAME").toUpperCase());
+            }
+        }
+        return out;
+    }
+
+    static Execution load(Connection c, long id) throws SQLException {
+        String status = null, exit = null, msg = null;
+        try (PreparedStatement ps = c.prepareStatement("SELECT STATUS, EXIT_CODE, EXIT_MESSAGE FROM BATCH_JOB_EXECUTION WHERE JOB_EXECUTION_ID = ?")) {
+            ps.setLong(1, id);
+            try (ResultSet rs = ps.executeQuery()) { if (rs.next()) { status = rs.getString(1); exit = rs.getString(2); msg = rs.getString(3); } }
+        }
+        List<Step> steps = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT STEP_NAME, READ_COUNT, WRITE_COUNT, FILTER_COUNT, READ_SKIP_COUNT, PROCESS_SKIP_COUNT, WRITE_SKIP_COUNT, COMMIT_COUNT, ROLLBACK_COUNT, STATUS FROM BATCH_STEP_EXECUTION WHERE JOB_EXECUTION_ID = ? ORDER BY STEP_EXECUTION_ID")) {
+            ps.setLong(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) steps.add(new Step(rs.getString(1), rs.getLong(2), rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getLong(6), rs.getLong(7), rs.getLong(8), rs.getLong(9), rs.getString(10)));
+            }
+        }
+        return new Execution(id, status, exit, msg, steps);
+    }
+}
