@@ -29,3 +29,6 @@ skills/.env
 !examples/.bbtg/
 !examples/.bbtg/**
 /npm-cache/
+
+# superpowers SDD 작업공간 (ledger·brief·리뷰 패키지 — 스크래치)
+.superpowers/
