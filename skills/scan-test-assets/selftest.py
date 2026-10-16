@@ -423,6 +423,29 @@ def test_d1_new_when_no_endpoint():
           out["cases"][0]["verdict"] == "new", out["cases"][0]["reason"])
 
 
+def test_req015_entry_query():
+    """REQ-015: --entry 질의 — BatchLauncher 를 쓰는 기존 배치 테스트를 찾는다"""
+    import subprocess
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "src/test/java/x").mkdir(parents=True)
+    (tmp / "src/test/java/x/SettlementJobBatchBlackBoxTest.java").write_text(
+        'package x;\nclass SettlementJobBatchBlackBoxTest { void a() { BatchLauncher.launch("T1", '
+        'java.util.List.of("--spring.batch.job.name=settlementJob", "partnerId=P1"), '
+        'java.time.Duration.ofMinutes(1)); } }', encoding="utf-8")
+    (tmp / "src/test/java/x/OtherTest.java").write_text("package x; class OtherTest { void a() {} }", encoding="utf-8")
+    (tmp / "pom.xml").write_text("<project><artifactId>t</artifactId></project>", encoding="utf-8")
+    recs = cli.collect_classes(cli.find_test_roots(tmp, []), tmp, cli.JavaParser())
+    q = cli.build_entry_query("batch settlementJob", recs, {"blackbox": None})
+    check("REQ-015", "existing 1건", [e["class"] for e in q["existing"]] == ["SettlementJobBatchBlackBoxTest"], str(q["existing"]))
+    check("REQ-015", "verdict existing_coverage_found", q["verdict"] == "existing_coverage_found", q["verdict"])
+    check("REQ-015", "다른 Job 은 0건", cli.build_entry_query("batch fullScanJob", recs, {"blackbox": None})["existing"] == [])
+    check("REQ-015", "runner 질의 0건", cli.build_entry_query("runner PurgeRunner", recs, {"blackbox": None})["existing"] == [])
+    r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "cli.py"), "--path", str(tmp),
+                        "--entry", "batch settlementJob", "--endpoint", "GET /x", "--no-save"],
+                       capture_output=True, text=True)
+    check("REQ-015", "--entry 와 --endpoint 상호 배타 (exit != 0)", r.returncode != 0, r.stderr[-200:])
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:

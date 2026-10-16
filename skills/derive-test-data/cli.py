@@ -31,7 +31,7 @@ MYBATIS_SCRIPT = SKILL_DIR / "mapper_inspector.py"
 
 # ddl_parser 임포트 (selftest처럼 파일 경로로 로드되는 경우를 위해 skill 디렉토리를 path에 추가)
 sys.path.insert(0, str(SKILL_DIR))
-from ddl_parser import discover_ddl_paths  # noqa: E402
+from ddl_parser import discover_ddl_paths, load_ddl_files  # noqa: E402
 
 # Default locations (can be overridden)
 DEFAULT_ARTIFACT_DIR = ".bbtg/artifacts/dependency-map"
@@ -264,8 +264,32 @@ def _find_entity_from_repository(repo_class: str, src_root: str) -> str:
     return ""
 
 
+def ddl_only_table_entries(tables: list, covered: set, ddl_sources: list) -> list:
+    """Mapper/Entity 로 해석되지 않은 테이블(배치 Reader/Writer 의 JdbcTemplate 등)을 DDL 만으로 채운다.
+
+    tables: dependency-map 의 테이블명, covered: 이미 분석된 테이블명(대문자), ddl_sources: DDL 파일 경로.
+    """
+    if not ddl_sources:
+        return []
+    ddl_tables = load_ddl_files(ddl_sources)
+    entries = []
+    for tbl in tables:
+        spec = ddl_tables.get(tbl.lower())
+        if tbl.upper() in covered or spec is None:
+            continue
+        entries.append({
+            "table_name": spec["name"],
+            "_source_type": "ddl",
+            "columns": [{"db_column": str(c["db_column"]).upper(), "db_type": c["db_type"],
+                         "java_type": c.get("java_type", ""), "is_pk": c["is_pk"],
+                         "is_nullable": c["is_nullable"], "type_source": "ddl"}
+                        for c in spec["columns"].values()],
+        })
+    return entries
+
+
 def run_controller_mode(controller_file: str, project_root: str, extra_args: list, method_filter: str = None,
-                        save_artifact: bool = False, ddl_args: list = None):
+                        save_artifact: bool = False, ddl_args: list = None, artifact_path: str = None):
     """Auto-discover Mapper XMLs from dependency-map artifact and analyze them.
 
     Steps:
@@ -275,11 +299,14 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
     4. Run mapper_inspector.py on each XML
     5. Combine results
     """
-    controller_name = Path(controller_file).stem  # e.g. CouponEnablerAPICallController
+    # --dependency-map 로 산출물 경로가 직접 주어지면(배치 Job 등) 파일명 유도를 건너뛴다
+    controller_name = Path(artifact_path).stem if artifact_path else Path(controller_file).stem
 
     # Find dependency-map artifact (method-specific or controller-wide)
     artifact_dir = os.path.join(project_root, DEFAULT_ARTIFACT_DIR)
-    if method_filter:
+    if artifact_path:
+        pass
+    elif method_filter:
         artifact_path = os.path.join(artifact_dir, f"{controller_name}_{method_filter}.md")
         if not os.path.exists(artifact_path):
             # Fallback to controller-wide artifact
@@ -444,6 +471,14 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
         print(f"[derive-test-data] WARNING: {msg}", file=sys.stderr)
         warnings.append(msg)
 
+    # DDL 전용 테이블 보강: dependency-map 에는 있으나 Mapper/Entity 로 해석되지 않은 테이블
+    covered = set()
+    for out in all_outputs + entity_analyses:
+        for it in (out if isinstance(out, list) else [out]):
+            if isinstance(it, dict) and it.get("table_name"):
+                covered.add(str(it["table_name"]).upper())
+    all_outputs.extend(ddl_only_table_entries(dep_info["tables"], covered, ddl_sources))
+
     # Combined output
     output = {
         "controller": controller_name,
@@ -551,6 +586,11 @@ def main():
         help="Path to Controller .java file. Reads dependency-map artifact to auto-discover Mapper XMLs.",
     )
     parser.add_argument(
+        "--dependency-map",
+        required=False,
+        help="dependency-map 산출물(.md) 경로를 직접 지정 (배치 Job 등 Controller 파일명으로 유도할 수 없는 경우).",
+    )
+    parser.add_argument(
         "--project-root",
         default=".",
         help="Project root directory (default: current directory).",
@@ -592,6 +632,14 @@ def main():
     extra_args = list(remaining)
     if args.format:
         extra_args.extend(["--format", args.format])
+
+    # --dependency-map mode (배치 등: 산출물 경로 직접 지정)
+    if args.dependency_map:
+        dep_map_path = os.path.abspath(args.dependency_map)
+        run_controller_mode(controller_file="", project_root=os.path.abspath(args.project_root),
+                            extra_args=extra_args, save_artifact=args.save_artifact,
+                            ddl_args=args.ddl_path, artifact_path=dep_map_path)
+        return
 
     # --controller mode
     if args.controller:

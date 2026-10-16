@@ -817,11 +817,21 @@ def main():
         print(f"\n📁 {fixture_name} ({fixture['framework']} + {fixture['orm']} + {fixture['build_system']})")
         print("-" * 60)
 
-        def run_cases(cases, fixture_name=fixture_name, fixture=fixture, project_dir=project_dir):
-            """fixture 의 pre_cases/extra_cases 실행 (id 접두사로 --skill 필터)"""
+        def run_cases(cases, fixture_name=fixture_name, fixture=fixture, project_dir=project_dir,
+                      prerequisite=False):
+            """fixture 의 pre_cases/extra_cases 실행 (id 접두사로 --skill 필터).
+            prerequisite=True 이면 필터와 무관하게 실행하되, 불일치 케이스는 집계·출력에서 제외한다."""
             nonlocal total, passed, failed
             for case in cases:
-                if args.skill and not case["id"].startswith(args.skill):
+                counted = not (args.skill and not case["id"].startswith(args.skill))
+                if not counted and not prerequisite:
+                    continue
+                if not counted:
+                    run_skill_test(
+                        case["id"], case["cmd"], case["check"],
+                        skills_dir, project_dir, fixture,
+                        expect_exit_nonzero=case.get("expect_exit_nonzero", False),
+                    )
                     continue
                 total += 1
                 ok, errors = run_skill_test(
@@ -849,7 +859,10 @@ def main():
         if fixture.get("pre_cases"):
             shutil.rmtree(project_dir / ".bbtg" / "artifacts" / "batch-map", ignore_errors=True)
             print("  ↺ batch-map 산출물 초기화 (Fast-path 상태 제거)")
-        run_cases(fixture.get("pre_cases", []))   # 산출물 선행 생성 (inspect-batch → batch-map)
+        if fixture.get("pre_cases") and args.skill and not any(
+                c["id"].startswith(args.skill) for c in fixture["pre_cases"]):
+            print("  ↺ pre_cases 실행 (전제 산출물 생성, 집계 제외)")
+        run_cases(fixture.get("pre_cases", []), prerequisite=True)   # 산출물 선행 생성 (inspect-batch → batch-map)
 
         for skill_name, cmd_builder, checker in skill_tests:
             if allow is not None and skill_name not in allow:

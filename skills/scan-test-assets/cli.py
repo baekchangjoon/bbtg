@@ -1597,6 +1597,33 @@ def parse_endpoint_arg(value: str) -> tuple:
     return None, canonical_path(value)
 
 
+_ENTRY_RE = re.compile(r"^(batch|runner)\s+(\S+)$")
+
+
+def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
+    """배치 진입점(batch <jobName> | runner <ClassName>) 질의 — BatchLauncher.launch 를 쓰는 기존 테스트를 찾는다."""
+    m = _ENTRY_RE.match(entry_arg.strip())
+    if not m:
+        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>"')
+    kind, name = m.group(1), m.group(2)
+    existing = []
+    for rec in records:
+        src = rec.get("source") or ""
+        if "BatchLauncher.launch(" not in src:
+            continue
+        hit = ("spring.batch.job.name=" + name) in src if kind == "batch" else (name in src)
+        if hit:
+            existing.append({"class": rec["java_class"].name, "path": rec["path"], "entry": entry_arg.strip(),
+                             "signatures": sorted(set(re.findall(r'"(--?[\w.]+=[^"]*)"', src)))})
+    bb = conventions.get("blackbox")
+    return {"requested": entry_arg, "canonical": "%s %s" % (kind, name), "existing": existing,
+            "covered_signatures": sorted({s for e in existing for s in e["signatures"]}),
+            "support_class_recommendation": None, "support_class_note": None,
+            "convention_requirement": ({"tags": bb["required_tags"], "class_suffix": bb["recommended_class_suffix"],
+                                        "package": bb["recommended_package"], "verify_task": bb["task"]} if bb else None),
+            "verdict": "existing_coverage_found" if existing else "no_existing_coverage"}
+
+
 def build_query(endpoint_arg: str, endpoint_coverage: dict, support_classes: list,
                 conventions: dict) -> dict:
     verb, path = parse_endpoint_arg(endpoint_arg)
@@ -1814,6 +1841,8 @@ def run_scan(args) -> dict:
     }
     if args.endpoint:
         result["query"] = build_query(args.endpoint, endpoint_coverage, support_classes, conventions)
+    elif args.entry:
+        result["query"] = build_entry_query(args.entry, records, conventions)
     return result
 
 
@@ -1893,7 +1922,9 @@ def main():
     ap.add_argument("--path", required=True, help="프로젝트 루트 경로")
     ap.add_argument("--test-root", action="append", default=[],
                     help="테스트 소스 루트 (반복 지정 가능, 기본: src/test/java 등 자동 탐지)")
-    ap.add_argument("--endpoint", help='질의할 엔드포인트 (예: "POST /api/owners")')
+    grp = ap.add_mutually_exclusive_group()
+    grp.add_argument("--endpoint", help='질의할 엔드포인트 (예: "POST /api/owners")')
+    grp.add_argument("--entry", help='질의할 배치 진입점 (예: "batch settlementJob", "runner PurgeRunner")')
     ap.add_argument("--verify-selection", metavar="CLASS",
                     help="이 클래스(FQN/클래스명/경로)가 빌드 태스크에서 선택되는지 검증 후 exit code 반환")
     ap.add_argument("--task", help="--verify-selection 대상 빌드 태스크 (기본: 추론된 블랙박스 태스크)")

@@ -527,6 +527,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/derive-test-data/cli.py \
 - `--file`: .java/.xml 단일 파일 또는 디렉토리 경로
 - `--scan`: 디렉토리 스캔 모드 (경로를 함께 줄 수도 있음)
 - `--controller`: Controller .java 경로 — dependency-map 산출물에서 Mapper XML/Entity 자동 탐색
+- `--dependency-map <path>`: dependency-map 산출물(.md)을 직접 지정 (배치 Job 등 Controller 파일명으로 유도할 수 없는 경우, 예: `settlementJob.md`). Mapper/Entity로 해석되지 않은 테이블(Reader/Writer의 JdbcTemplate 등)은 DDL만으로 컬럼·타입을 채워 `mapper_analyses`에 `type_source: "ddl"`로 추가한다. 출력 JSON의 `controller` 키 값은 산출물 파일명(stem)이다.
 - `--method`: `--controller` 모드에서 단일 핸들러 메서드로 필터
 - `--project-root`: 프로젝트 루트 (기본: 현재 디렉토리)
 - `--format`: `json` | `sql` | `markdown` (기본: markdown, `--controller` 모드는 항상 JSON)

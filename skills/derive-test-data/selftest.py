@@ -295,6 +295,20 @@ check("A1 SELECT AS 별칭 컬럼도 자기 별칭 테이블로 (P.PARTNER_NAME 
 check("A1 SELECT AS 별칭 컬럼 A.KEY_TYPE은 API_CREDENTIAL에만",
       ("key_type" in _a1_cred, "key_type" in _a1_partner), (True, False))
 
+# REQ-014: DDL 전용 테이블 보강 -- load_ddl_files 실제 구조
+_ddl_dir = Path(tempfile.mkdtemp())
+(_ddl_dir / "init-schema.sql").write_text(
+    "CREATE TABLE ORDERS (order_id VARCHAR(32) PRIMARY KEY, amount DECIMAL(15,2) NOT NULL);\n",
+    encoding="utf-8")
+_ent = dtd.ddl_only_table_entries(["ORDERS", "PARTNER", "MISSING"], {"PARTNER"}, [str(_ddl_dir / "init-schema.sql")])
+check("REQ-014 DDL 전용 보강: PARTNER(커버됨)/MISSING(DDL 없음) 제외, ORDERS만",
+      [e["table_name"] for e in _ent], ["ORDERS"])
+_c0 = _ent[0]["columns"][0] if _ent else {}
+check("REQ-014 DDL 전용 보강 첫 컬럼 db_column", _c0.get("db_column"), "ORDER_ID")
+check("REQ-014 DDL 전용 보강 is_pk", _c0.get("is_pk"), True)
+check("REQ-014 DDL 전용 보강 type_source", _c0.get("type_source"), "ddl")
+check("REQ-014 DDL 전용 보강 db_type 정규화", _c0.get("db_type"), "VARCHAR(32)")
+
 
 def main():
     failed = [r for r in _results if not r[1]]
