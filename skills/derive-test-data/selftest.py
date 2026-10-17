@@ -332,6 +332,28 @@ for _arg in ("scheduled com.example.X", "quartz nodot", "foo bar", "scheduled"):
         pass
 check("REQ-146 잘못된 --entry 형식은 ValueError", _bad, [])
 
+# REQ-146c: --entry "scheduled …#settleDaily" + 실제 dependency-map 산출물(고정 예제 복사본) → ORDERS·SETTLEMENT 데이터 제안
+import shutil
+_c_ex = _SKILL_DIR.parent.parent / "examples" / "scheduled"
+_c_root = Path(tempfile.mkdtemp())
+(_c_root / ".bbtg" / "references").mkdir(parents=True)
+shutil.copy(_c_ex / ".bbtg" / "artifacts" / "dependency-map" / "settle-scheduler-settle-daily.md", _c_root / "dm.md")
+shutil.copy(_c_ex / ".bbtg" / "references" / "init-schema.sql", _c_root / ".bbtg" / "references" / "init-schema.sql")
+_c_proc = subprocess.run(
+    [sys.executable, str(_SKILL_DIR / "cli.py"), "--entry", "scheduled com.example.settle.schedule.SettleScheduler#settleDaily",
+     "--dependency-map", str(_c_root / "dm.md"), "--project-root", str(_c_root), "--format", "json"],
+    capture_output=True, text=True, env=_mi_env)
+try:
+    _c_out = _json.loads(_c_proc.stdout[_c_proc.stdout.index("{"):])
+except (ValueError, _json.JSONDecodeError):
+    _c_out = {}
+check("REQ-146c: derive-test-data --entry scheduled → exit 0, tables_involved ⊇ ORDERS·SETTLEMENT",
+      (_c_proc.returncode, {"ORDERS", "SETTLEMENT"} <= set(_c_out.get("tables_involved", []))), (0, True))
+_c_cols = {m.get("table_name"): {c.get("db_column") for c in m.get("columns", [])} for m in _c_out.get("mapper_analyses", [])}
+check("REQ-146c: 데이터 제안(mapper_analyses)이 ORDERS·SETTLEMENT 컬럼을 DDL 기준으로 포함",
+      (bool(_c_cols.get("ORDERS")), bool(_c_cols.get("SETTLEMENT"))), (True, True))
+
+
 
 def main():
     failed = [r for r in _results if not r[1]]

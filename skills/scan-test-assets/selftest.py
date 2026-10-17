@@ -470,7 +470,13 @@ def test_c4_entry_query_exact_match():
 
 
 def test_req146_scheduled_quartz_entry_query():
-    """REQ-146a..c: scheduled/quartz --entry 는 테스트 클래스명 경계 일치로 기존 커버리지를 판정"""
+    """REQ-146a..b: scheduled/quartz --entry 는 테스트 클래스명 경계 일치로 기존 커버리지를 판정"""
+    fixture = Path(__file__).resolve().parents[2] / "tests" / "springboot-scheduled"
+    frecs = cli.collect_classes(cli.find_test_roots(fixture, []), fixture, cli.JavaParser())
+    entry = "scheduled com.example.settle.schedule.SettleScheduler#settleDaily"
+    fv = cli.build_entry_query(entry, frecs, {"blackbox": None})
+    check("REQ-146a", "fixture(테스트 없음) + --entry scheduled …#settleDaily → no_existing_coverage",
+          fv["verdict"] == "no_existing_coverage", str(fv.get("verdict")))
     tmp = Path(tempfile.mkdtemp())
     (tmp / "src/test/java/x").mkdir(parents=True)
     (tmp / "src/test/java/x/SettleNightlyQuartzBlackBoxTest.java").write_text(
@@ -480,12 +486,12 @@ def test_req146_scheduled_quartz_entry_query():
 
     def q(entry):
         return cli.build_entry_query(entry, recs, {"blackbox": None})
-    check("REQ-146a", "quartz settle.nightly → existing_coverage_found",
+    check("REQ-146b", "SettleNightlyQuartzBlackBoxTest 있는 디렉터리: quartz settle.nightly → existing_coverage_found",
           q("quartz settle.nightly")["verdict"] == "existing_coverage_found", str(q("quartz settle.nightly")["existing"]))
-    check("REQ-146b", "quartz settle.night (접두만 같음) → no_existing_coverage",
+    check("REQ-146b", "quartz settle.night (접두만 같음) → 일치하지 않음(no_existing_coverage)",
           q("quartz settle.night")["verdict"] == "no_existing_coverage")
-    check("REQ-146c", "scheduled …#settleDaily (테스트 없음) → no_existing_coverage",
-          q("scheduled com.example.settle.schedule.SettleScheduler#settleDaily")["verdict"] == "no_existing_coverage")
+    check("scan-test-assets", "tmp(해당 테스트 없음) + scheduled …#settleDaily → no_existing_coverage",
+          q(entry)["verdict"] == "no_existing_coverage")
 
 
 def main() -> int:

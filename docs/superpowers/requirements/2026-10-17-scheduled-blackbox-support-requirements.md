@@ -617,7 +617,7 @@
 | REQ-136 | 스키마 이름 합성·길이 | generate-scheduled-tests selftest `REQ-136a..b` | selftest | 🟢 green |
 | REQ-137 | SB1 | check-test-code selftest `REQ-137`; 하네스 #9, #10 | selftest+하네스 | 🟢 green |
 | REQ-169 | SB6 | check-test-code selftest `REQ-169` | selftest | 🟢 green |
-| REQ-138 | SB2 | check-test-code selftest `REQ-138a..d` | selftest | 🟡 gap |
+| REQ-138 | SB2 | check-test-code selftest `REQ-138a..d` | selftest | 🟢 green |
 | REQ-139 | SB3 | check-test-code selftest `REQ-139` | selftest | 🟢 green |
 | REQ-140 | SB4 | check-test-code selftest `REQ-140a..b` | selftest | 🟢 green |
 | REQ-141 | SB5 | check-test-code selftest `REQ-141a..c` | selftest | 🟢 green |
@@ -625,7 +625,7 @@
 | REQ-143 | plan-tests 케이스 집합 | plan-tests selftest `REQ-143a..e`; 하네스 #7 | selftest+하네스 | 🟢 green |
 | REQ-144 | `load_batch_map`·dependency-map | common_lib selftest `REQ-144a..b`; dependency-map selftest `REQ-144c`; 하네스 #8 | selftest+하네스 | 🟢 green |
 | REQ-145 | prepare-test-env 필드·레시피·DDL | prepare-test-env selftest `REQ-145a..d`; 하네스 #6 | selftest+하네스 | 🟢 green |
-| REQ-146 | `--entry` 형식 | scan-test-assets selftest `REQ-146a..b`; derive-test-data selftest `REQ-146c` | selftest | 🟡 gap |
+| REQ-146 | `--entry` 형식 | scan-test-assets selftest `REQ-146a..b`; derive-test-data selftest `REQ-146c` | selftest | 🟢 green |
 | REQ-147 | run-scheduled-job CLI·precheck·exit | run-scheduled-job selftest `REQ-147a..f`; E2E-S2(e), S10(a) | selftest+E2E | 🟢 green |
 | REQ-148 | `precheck_compose` 공용화·1차 불변 | common_lib selftest `REQ-148a`; 1차 selftest·하네스 수치(E2E-S12) | selftest+E2E | 🟢 green |
 | REQ-149 | `--launch` (Should) | run-scheduled-job selftest `REQ-149` | selftest | 🟢 green |
@@ -639,12 +639,12 @@
 | REQ-161 | PostgreSQL 스키마 격리 (Could) | — | — | 🔵 deferred |
 | REQ-155 | 지시서 | E2E-S11(a..c) | E2E(정적) | 🟢 green |
 | REQ-156 | 고정 산출물 | E2E-S1(a), S2(b) | E2E | 🟢 green |
-| REQ-157 | fixture | 하네스 pre_cases | 하네스 | 🟡 gap |
+| REQ-157 | fixture | 하네스 pre_cases(--list 6, test-env #6) + E2E-S2(run-scheduled-job 가 mvn package 로 fat jar 빌드, RUN d468bf) | 하네스+E2E | 🟢 green |
 | REQ-158 | 무간섭 | E2E-S13(a..c) | E2E | 🟢 green |
 | REQ-159 | 스키마 격리 병렬 | E2E-S6 | E2E | 🟢 green |
 | REQ-160 | 1차·2차 혼합 (Should) | E2E-S10 | E2E | 🟢 green |
 
-Coverage: 66/69 green (96%) — target 100% (대상: Must 65 + 미연기 Should 4 = 69; Could 2 deferred(🔵): REQ-154, REQ-161). 미달 3건(🟡 gap): REQ-138(b, d 에 REQ-138b/d 이름의 selftest check 없음), REQ-146(c: derive-test-data 가 ORDERS·SETTLEMENT 기반 데이터 제안을 단언하는 check 없음; scan-test-assets 의 REQ-146a..c 라벨이 설계의 a..c 와 다름), REQ-157(jar 빌드가 하네스 pre_cases 에 없음 — E2E-S1 의 run-scheduled-job 사전 단계 mvn package 가 간접 확인). 근거(Task 10, 2026-10-18): tests/run_tests.py 50/50; tests/run_selftests.py 17/17 (JDK17; generate-scheduled-tests 122/122, run-scheduled-job 78/78, inspect-batch 207/207, check-test-code 138/138, plan-tests 140/140, prepare-test-env 85/85, common_lib 103/103, dependency-map 46/46, derive-test-data 45/45) 및 tree-sitter 없는 venv 17/17; compileall -q skills tests 0; 정적 E2E --case E2E-S11 --case E2E-S12 --case docs_check PASS; run_e2e.py --all (2026-10-18, Fix round 1 후 RUN_ID d468bf, 687초) S1~S14 PASS. selftest·하네스 행은 위 스위트 통과와 REQ-NNNx 이름 check 존재(스위트별 대조)로 🟢. REQ-121(f)(@Lazy·prototype·@RequestScope 빈 미생성)은 기존 무태그 check 를 REQ-121f 로 재명명해 대응(기존 REQ-121f(CGLIB 비공개)는 'REQ-121 보강'으로 개명). JDBC nudge flake율(REQ-129c): 0% (E2E-S5 5/5, 세 번의 --all 실행 모두 5/5). 스키마 생성 평균(REQ-159): 737ms(E2E-S6 5회, d468bf), 853ms(고정 기록 ex001 24건).
+Coverage: 69/69 green (100%) — target 100% (대상: Must 65 + 미연기 Should 4 = 69; Could 2 deferred(🔵): REQ-154, REQ-161). Fix round 1: REQ-138b/d(check-test-code), REQ-146a/b(scan-test-assets 라벨 정정)·146c(derive-test-data) 실제 check 추가, REQ-157 수용 테스트 셀 확정. 근거(Task 10, 2026-10-18): tests/run_tests.py 50/50; tests/run_selftests.py 17/17 (JDK17; generate-scheduled-tests 122/122, run-scheduled-job 78/78, inspect-batch 207/207, check-test-code 138/138, plan-tests 140/140, prepare-test-env 85/85, common_lib 103/103, dependency-map 46/46, derive-test-data 45/45) 및 tree-sitter 없는 venv 17/17; compileall -q skills tests 0; 정적 E2E --case E2E-S11 --case E2E-S12 --case docs_check PASS; run_e2e.py --all (2026-10-18, Fix round 1 후 RUN_ID d468bf, 687초) S1~S14 PASS. selftest·하네스 행은 위 스위트 통과와 REQ-NNNx 이름 check 존재(스위트별 대조)로 🟢. REQ-121(f)(@Lazy·prototype·@RequestScope 빈 미생성)은 기존 무태그 check 를 REQ-121f 로 재명명해 대응(기존 REQ-121f(CGLIB 비공개)는 'REQ-121 보강'으로 개명). JDBC nudge flake율(REQ-129c): 0% (E2E-S5 5/5, 세 번의 --all 실행 모두 5/5). 스키마 생성 평균(REQ-159): 737ms(E2E-S6 5회, d468bf), 853ms(고정 기록 ex001 24건).
 
 ## E2E 케이스 ↔ REQ 색인
 
