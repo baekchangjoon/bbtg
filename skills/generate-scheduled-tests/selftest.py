@@ -244,10 +244,15 @@ def run_checks():
     check("REQ-116a: launch-argv 의 --rm 제거", "--rm" in toks, False)
     check("REQ-114: overrides 가 서비스명 뒤에 순서대로", toks[toks.index("scheduled") + 1:toks.index("scheduled") + 1 + len(overrides)] if "scheduled" in toks else None,
           [o.replace("${FIRE_CRON}", "20 0 9 17 10 *") for o in overrides])
-    toks_dup, _ = dry_run(bm, 20, ["--app.settle.cron=${FIRE_CRON}", "--app.rate.delay=PT1H", "--spring.datasource.url=jdbc:x"])
-    check("REQ-114: 테스트 인자가 overrides 와 같은 키면 1회만(테스트 값 우선) — 중복 옵션은 Spring 이 'a,b' 로 합친다",
-          ([t for t in toks_dup if t.startswith("--app.settle.cron=")], [t for t in toks_dup if t.startswith("--app.rate.delay=")], "--app.report.cron=-" in toks_dup),
-          (["--app.settle.cron=20 0 9 17 10 *"], ["--app.rate.delay=PT1H"], True))
+    toks_dup, _ = dry_run(bm, 20, ["--app.settle.cron=${FIRE_CRON}", "--app.report.cron=-", "--spring.datasource.url=jdbc:x"])
+    check("REQ-114: 테스트 인자가 overrides 와 같은 키·같은 값이면 1회만 — 중복 옵션은 Spring 이 'a,b' 로 합친다",
+          ([t for t in toks_dup if t.startswith("--app.settle.cron=")], [t for t in toks_dup if t.startswith("--app.report.cron=")]),
+          (["--app.settle.cron=20 0 9 17 10 *"], ["--app.report.cron=-"]))
+    toks_own, _ = dry_run(bm, 20, ["--app.settle.cron=0 0 0 1 1 *"])
+    check("REQ-114: 대상 자신의 ${FIRE_…} 키는 테스트 값이 이긴다(1회)", [t for t in toks_own if t.startswith("--app.settle.cron=")], ["--app.settle.cron=0 0 0 1 1 *"])
+    toks_neu, r_neu = dry_run(bm, 20, ["--app.rate.delay=PT1H"])
+    check("REQ-114: 동거 무력화 인자(PT24H)를 다른 값으로 덮으면 AssertionError, docker 명령 없음",
+          ("동거 무력화 인자 --app.rate.delay= 를 테스트가 덮어씀" in r_neu.stdout + r_neu.stderr, "scheduled" in toks_neu), (True, False))
     toks_svc, _ = dry_run(bm, 20, props=["-Dtest.scheduled.service=sched2", "-Dtest.batch.jacoco-opts=-javaagent:/j.jar=destfile=/o/batch-${TID}.exec"])
     check("REQ-114: test.scheduled.service·jacoco ${TID} 치환", ("sched2" in toks_svc, "JAVA_TOOL_OPTIONS=-javaagent:/j.jar=destfile=/o/batch-T1.exec" in toks_svc), (True, True))
     toks_a, _ = dry_run(bm, 20, props=["-Dtest.scheduled.startup-allowance=30"])
@@ -276,6 +281,10 @@ def run_checks():
     check("REQ-162: sys prop test.scheduled.coexisting-crons 병합 → FAIL", g_e[1].startswith("guard=FAIL") if len(g_e) > 1 else False, True)
     g_f = guard(None, "2026-10-17T02:59:30Z", coexisting=[{"name": "q", "trigger": "quartz.hardcoded", "cron": "0 0 3 ? * *", "cron_dialect": "quartz"},
                                                          {"name": "ext", "trigger": "scheduled.externalized", "cron": "* * * * * *"}])
+    g_q = guard(None, "2026-10-17T02:59:30Z", coexisting=[{"name": "health.ping", "trigger": "quartz.jdbc", "cron": "0 0 3 ? * *", "cron_dialect": "quartz"},
+                                                         {"name": "settle.nightly", "trigger": "quartz.jdbc", "cron": None, "cron_dialect": "quartz"}])
+    check("REQ-162: quartz.jdbc 하드코딩 cron(literal) → 관측 창 안에 발화 FAIL, cron null(외부화) 은 대상 아님",
+          (g_q[1].startswith("guard=FAIL") if len(g_q) > 1 else False, "관측 창 안에 발화" in "".join(g_q), "health.ping=" in "".join(g_q)), (True, True, True))
     check("REQ-162: quartz 방언 동거 cron FAIL, 외부화 cron 은 가드 대상 아님", (g_f[1].startswith("guard=FAIL") if len(g_f) > 1 else False, "ext=" in "".join(g_f)), (True, False))
 
     # ---------- REQ-124a / 125: InvokeLauncher --dry-run ----------
