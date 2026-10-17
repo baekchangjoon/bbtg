@@ -64,11 +64,23 @@
 
 **규칙 1 — setup 선행.** 테스트는 `ScheduledLauncher.start(...)` **이전에** setup SQL과 WireMock 스텁 등록을 끝낸다(SB5가 검사). 그래야 발화 시점에 대상 행이 존재한다.
 
-**규칙 2 — 발화 시각은 런처가 계산한다.** `ScheduledLauncher.start(tid, args, Duration startupAllowance)`가 `fireAt = now + startupAllowance`를 계산해 cron 문자열을 만들어 `args`의 `${FIRE_CRON}`/`${FIRE_CRON_QUARTZ}` 플레이스홀더를 치환한다. 테스트가 시각을 직접 계산하지 않는다(시각 불일치 방지). `startupAllowance`는 pre-step 측정값 × 2(최소 10초, 최대 60초)를 지시서가 리터럴로 쓴다(SB3).
+**규칙 2 — 발화 시각은 런처가 계산한다.** `ScheduledLauncher.start(tid, args, Duration startupAllowance)`가 `fireAt = now + startupAllowance`를 계산해 cron 문자열을 만들어 `args`의 `${FIRE_CRON}`/`${FIRE_CRON_QUARTZ}` 플레이스홀더를 치환한다. 테스트가 시각을 직접 계산하지 않는다. `startupAllowance`는 지시서가 리터럴로 쓴다(SB3): **`scheduled` 서비스(원래 entrypoint)의 pre-step 측정 기동 시간 × 2 × (1 + 병렬도/4)**, 최소 10초, 최대 120초. 측정은 빈 테스트 스키마 + 앱 자체 초기화(마이그레이션 포함) 조건으로 한다(§2.3 프로브 ③). cron 1회 발화는 놓치면 복구가 없으므로 **프로퍼티 경로는 best-effort**로 문서화하고 주입 경로를 기본으로 둔다. 미발화 시 런처는 `docker logs`의 `Started … in N seconds` 줄에서 실제 기동 시간을 뽑아 메시지에 포함한다("실측 기동 23.4s > allowance 20s — allowance 를 ≥ 47s 로").
 
 - Spring cron(6필드): `"<s> <m> <h> <D> <M> *"`. 진입점에 `zone` 속성이 있으면 그 zone으로 계산하고, 없으면 컨테이너 `TZ=UTC`와 UTC 계산을 쓴다. 이 cron은 다음 해 같은 날·시각까지 다시 맞지 않는다.
 - Quartz cron(7필드 `?` 필수): `"<s> <m> <h> <D> <M> ? <Y>"`. 연도까지 고정해 재발화를 막는다.
-- `fixedDelayString`/`fixedRateString`: `initialDelayString`도 외부화돼 있으면 `initialDelay = startupAllowance`, `delay = PT1H`로 "기동 후 allowance 시점에 1회". `initialDelay`가 리터럴이면 그 값이 `startupAllowance` 이상일 때만 지원(기동 직후 발화는 setup 선행이 있어도 앱 기동 전 setup이 끝나므로 허용하되, 리터럴이 0이면 **대상 0행 경쟁은 없다** — setup은 start 이전에 끝났다). `initialDelay` 리터럴이 30초를 넘으면 `unsupported`(테스트 시간 과다).
+- `fixedDelayString`/`fixedRateString` 결정표(`delay`는 항상 `PT1H`로 덮어써 재발화를 막는다; setup은 start 이전에 끝나므로 기동 직후 발화도 대상 행을 본다):
+
+  | `initialDelay` | fixedDelay / fixedRate 외부화 | 지원 | 적용 오버라이드 |
+  |---|---|---|---|
+  | 외부화(`initialDelayString=${…}`) | 외부화 | 지원 | `initialDelay = startupAllowance`, `delay = PT1H` |
+  | 부재(기본 0, 기동 직후 1회) | 외부화 | 지원 | `delay = PT1H` — 첫 실행이 곧 1회 발화 |
+  | 리터럴 0 | 외부화 | 지원 | 위와 동일 |
+  | 리터럴 1~30초 | 외부화 | 지원 | `delay = PT1H`; `awaitDb` 타임아웃에 그 값을 더한다 |
+  | 리터럴 > 30초 | 외부화 | `unsupported`(테스트 시간 과다) — 주입 경로 사용 | — |
+  | 임의 | 리터럴(delay 하드코딩) | 프로퍼티 경로 `unsupported` — 주입 경로 사용 | — |
+
+  cron의 `zone`이 `${…}`로 외부화돼 있으면 테스트가 `UTC`로 덮어쓰고 UTC로 계산한다.
+- **동거 작업 무력화(프로퍼티 경로)** — 같은 프로세스의 다른 자동 실행 작업이 테스트 스키마를 건드리지 않도록 런처가 인자를 부착한다: ① `--spring.batch.job.enabled=false`(Spring Batch Job 자동 실행 차단, 1차와 동일), ② 대상이 아닌 **외부화된** `@Scheduled` cron에는 `-`(Spring `CRON_DISABLED`), 외부화된 fixedDelay/fixedRate에는 `PT24H`(initialDelay가 외부화돼 있으면 그것도 `PT24H`), ③ 대상이 Quartz가 아니면 `--spring.quartz.auto-startup=false`, 대상이 Quartz면 다른 Quartz 트리거의 외부화 cron에 `0 0 0 1 1 ? 2099`. **하드코딩된** 동거 작업은 무력화할 수 없다 — `inspect-batch`가 `warnings`에 기록하고, 그 작업의 주기가 테스트 창(allowance + awaitDb 타임아웃) 안에 들어오면(`fixedDelay ≤ 120s`, `initialDelay` 0 등) 대상 진입점의 프로퍼티 경로를 `unsupported`로 내리고 주입 경로만 생성한다. `CommandLineRunner`/`ApplicationRunner`는 두 경로 모두에서 기동 시 실행된다(차단 불가) — 1차와 같은 "가드 없는 Runner" 경고를 낸다.
 - **발화 관측**: 업무 DB 상태 폴링 `awaitDb(db, sql, expectedCount, Duration)`. 메타테이블이 없으므로 이것이 유일한 **단언 근거**다. `awaitLog(pattern)`은 진단 보조이며 단언에 쓰면 SB6 위반.
 - **종료**: `docker stop -t 10 <name>`(SIGTERM → graceful shutdown; JaCoCo `dumponexit`로 exec 기록) → `docker rm <name>`. 컨테이너는 `docker compose run -d --name … --label …`로 띄우며 `--rm`은 쓰지 않는다(`-d`와 `--rm`의 조합은 compose 버전별 동작이 달라 명시적 rm으로 통일).
 - **실행 모델 서비스**: `scheduled`(§4.5) — SUT의 **원래 entrypoint**(`java -jar /app/app.jar`)를 그대로 쓴다. `/bbtg` 볼륨·`spring.main.sources`는 쓰지 않으므로 Boot 로더 레이아웃이 아니어도 동작한다(shaded jar·커스텀 Main 포함).
@@ -82,14 +94,14 @@ bbtg가 제공하는 Java 소스(`skills/generate-scheduled-tests/templates/over
 `BbtgOverrideConfig`의 책임:
 
 1. **실 스케줄 차단(@Scheduled)** — `SchedulingConfigurer`(`@Order(Ordered.LOWEST_PRECEDENCE)`, 가장 마지막에 적용)로 `ScheduledTaskRegistrar.setScheduler(noopTaskScheduler)`. no-op `TaskScheduler`는 모든 `schedule*`를 받아 **실행하지 않는** 취소된 `ScheduledFuture`를 돌려준다. `TaskScheduler` **빈은 등록하지 않는다**(SUT 자체 `TaskScheduler`와의 타입 비고유 충돌 방지).
-2. **실 스케줄 차단(Quartz)** — 컨테이너 인자에 `--spring.quartz.auto-startup=false`를 추가한다(실행기가 자동 부착). 호출기는 `Scheduler` 빈을 얻어 `getTriggerKeys(GroupMatcher.anyTriggerGroup())`의 **각 트리거를 개별 `pauseTrigger`**한 뒤 `scheduler.start()`를 호출한다. 그룹 단위 `pauseAll()`/`pauseTriggers(group)`는 그 그룹에 **이후 추가되는 트리거도 일시정지**시키므로 쓰지 않는다 — `triggerJob`이 만드는 즉시 실행 트리거(`MT_*`, DEFAULT 그룹)가 함께 멈춰 실행되지 않기 때문이다. `idleWaitTime`은 억제 수단이 **아니다**(발화 예정 트리거가 있으면 그대로 발화).
+2. **동거 작업 차단(주입 경로)** — `InvokeLauncher`가 **모든 대상**에 대해 `--spring.batch.job.enabled=false`를, Quartz가 classpath에 있으면 **모든 대상**에 대해 `--spring.quartz.auto-startup=false`를 부착한다(`@Scheduled` 대상 호출 중 Quartz 실 cron이 돌지 않도록). 대상이 Quartz Job일 때만 호출기가 `Scheduler` 빈을 얻어 `getTriggerKeys(GroupMatcher.anyTriggerGroup())`의 **각 트리거를 개별 `pauseTrigger`**한 뒤 `scheduler.start()`를 호출하고, 종료 직전에 **일시정지했던 트리거를 `resumeTrigger`로 복원**한다(JDBC JobStore는 `PAUSED` 상태가 DB에 영구 저장되므로 `--isolation lock`(공유 QRTZ 테이블)에서 복원하지 않으면 실 앱과 다른 테스트의 트리거가 멈춘다; `db_per_test`에서는 스키마가 버려지므로 무해하지만 같은 코드 경로를 쓴다). 그룹 단위 `pauseAll()`/`pauseTriggers(group)`는 그 그룹에 **이후 추가되는 트리거도 일시정지**시키므로 쓰지 않는다 — `triggerJob`이 만드는 즉시 실행 트리거(`MT_*`, DEFAULT 그룹)가 함께 멈춰 실행되지 않기 때문이다. `idleWaitTime`은 억제 수단이 **아니다**. READY 이후 앱 코드가 추가한 트리거는 일시정지 대상이 아니다(한계 §11).
 3. **호출 시점** — `ApplicationReadyEvent` 리스너(컨텍스트 refresh 완료·`SmartLifecycle` 시작·Quartz `SchedulerFactoryBean` 생명주기 완료 이후). 리스너 스레드에서 직접 호출한다(별도 스레드 불필요). `bbtg.invoke.delay-ms`(기본 0) 뒤에 호출.
-4. **1회 호출** — 대상 빈은 `ctx.getBean(Class.forName(FQN))`으로 얻고(프록시 포함), `NoUniqueBeanDefinitionException`/`NoSuchBeanDefinitionException`이면 `getBeansOfType`으로 FQN이 **구현 타입 또는 인터페이스**인 빈을 찾는다(JDK 동적 프록시 대응). 메서드는 `ReflectionUtils.findMethod` 후 `makeAccessible`(비-public `@Scheduled` 허용). 프록시를 거치므로 ShedLock `@SchedulerLock`·`@Transactional`이 그대로 적용된다. 대상이 `@Async`면 호출기는 반환 즉시 돌아오므로 결과를 `result=OK async=true`로 표시하고, 지시서는 그런 진입점에 DB 폴링(`awaitDb`)을 **필수**로 생성한다(plan-tests `note`).
+4. **1회 호출** — 대상 빈은 `ctx.getBean(Class.forName(FQN))`으로 얻고(프록시 포함), `NoUniqueBeanDefinitionException`/`NoSuchBeanDefinitionException`이면 `getBeansOfType`으로 FQN이 **구현 타입 또는 인터페이스**인 빈을 찾는다(JDK 동적 프록시 대응). 메서드는 `ReflectionUtils.findMethod` 후 `makeAccessible`(비-public `@Scheduled` 허용). 프록시를 거치므로 ShedLock `@SchedulerLock`·`@Transactional`이 그대로 적용된다. 대상이 `@Async`면 호출은 즉시 반환되므로 호출기는 **종료 전에 비동기 작업을 드레인**한다: 컨텍스트의 모든 `ThreadPoolTaskExecutor`/`ThreadPoolTaskScheduler`(Spring의 기본 `applicationTaskExecutor` 포함)에 대해 `getActiveCount() == 0 && getThreadPoolExecutor().getQueue().isEmpty()`가 될 때까지 100ms 폴링(상한 `bbtg.invoke.timeout-ms`, 기본 60000); 상한 초과면 `result=ERROR exception=AsyncDrainTimeout`. 결과에 `async=true drainedMs=<n>`을 표기한다. 사용자 정의 `Executor`(Spring 타입이 아닌 것)는 드레인할 수 없으므로 `inspect-batch`가 `@Async("<qualifier>")`의 실행기 빈 타입을 보고 비-Spring 타입이면 경고 + 지시서가 `awaitDb`를 추가 생성한다.
 5. **결과 보고와 종료** — stdout에 `BBTG_INVOKE target=<…> result=OK|ERROR durationMs=<n> [exception=<FQN> message=<1줄>] [async=true]` 1줄. `bbtg.invoke.exit=true`면 `System.exit(SpringApplication.exit(ctx, () -> code))`로 **exit 0(OK)/1(ERROR)**. `SpringApplication.exit`는 컨텍스트를 닫고 코드를 돌려줄 뿐 JVM을 끝내지 않으므로 `System.exit`가 필수다. `exit=false`면 프로세스를 유지한다(수동 진단).
 6. **Quartz 호출** — `bbtg.quartz.trigger=<group>.<name>`: `JobListener`(이름 `bbtg-<tid>`) 등록 → `triggerJob(jobKey)` → `jobWasExecuted` 대기(`bbtg.quartz.timeout-ms`, 기본 60000) → `JobExecutionException` 유무로 OK/ERROR. `scheduler.isStarted()`가 아니면(2단계 실패) ERROR `exception=SchedulerNotStarted`.
-7. **ShedLock** — 호출기는 skip 여부를 **알 수 없다**(ShedLock은 skip 시 예외 없이 메서드를 건너뛴다). 따라서 `skipped` 필드는 없다. lockHeld 케이스는 테스트가 **호출 전후의 `shedlock.locked_at`/`lock_until` 불변 + 업무 DB 불변**으로 판정한다(§4.6). 선점 행의 `lock_until`은 앱 시계와 같은 기준으로 넣어야 한다: `inspect-batch`가 `LockProvider` 구성의 `usingDbTime()` 유무를 기록하고, 지시서는 `usingDbTime`이면 `NOW(3) + INTERVAL 10 MINUTE`, 아니면 **UTC 절대값**(`UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE`; 앱 컨테이너 `TZ=UTC`)을 쓴다.
+7. **ShedLock** — 호출기는 skip 여부를 **알 수 없다**(ShedLock은 skip 시 예외 없이 메서드를 건너뛴다). 따라서 `skipped` 필드는 없다. lockHeld 케이스는 테스트가 **호출 전후의 `shedlock.locked_at`/`lock_until` 불변 + 업무 DB 불변**으로 판정한다(§4.6). 선점 행의 `lock_until`은 앱 시계와 같은 기준으로 넣어야 한다. 시계 기준을 하나로 고정한다: DB 컨테이너 `--default-time-zone=+00:00`, 앱 컨테이너 `TZ=UTC`, 테스트·앱 JDBC URL 모두 `connectionTimeZone=UTC`(Connector/J ≥ 8.0.23; MariaDB/PostgreSQL은 각 드라이버의 세션 TZ 파라미터) — pre-step compose 레시피와 `TestSchema.containerJdbcUrl()/hostJdbcUrl()`이 부착한다. `02-shedlock.sql`은 ShedLock 공식 MySQL DDL(`lock_until TIMESTAMP(3)`, `locked_at TIMESTAMP(3)`, `locked_by VARCHAR(255)`, `name VARCHAR(64) PK`)을 쓴다. 그 위에서 `inspect-batch`가 `usingDbTime()` 유무를 기록하고, 지시서는 `usingDbTime`이면 `NOW(3) + INTERVAL 10 MINUTE`, 아니면 `UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE`를 쓴다(세션 TZ가 UTC이므로 두 값은 같은 시각을 가리키며, 구분은 의미 명시용이다). `--probe-startup`은 lockHeld 의미를 1회 실측한다(선점 행 삽입 → 주입 호출 → `locked_at` 불변 확인). **lockHeld 케이스는 주입 경로에서만 생성한다** — 프로퍼티 경로에는 "발화가 일어났지만 건너뛰었다"를 알 동기 지점이 없어 단언이 공허해진다.
 
-**`--probe-startup`(pre-step)이 실증하는 것**: ① `scheduled-inject`가 `--bbtg.invoke.target=none --bbtg.invoke.exit=true`로 기동→exit 0까지 도달(= `loader.path` 구성·`spring.main.sources` 적용·`System.exit` 경로 정상), ② 기동 시간(초), ③ `scheduled`(원래 entrypoint)가 기동 후 `docker stop`으로 10초 안에 정상 종료. 결과를 `.bbtg/artifacts/test-env/scheduled-startup.json`에 `{"injection_ok": true, "startup_seconds": 4.2, "loader_path": "...", "launcher_class": "..."}`로 기록하고, `inspect-batch`는 이 파일이 있으면 `injection.supported`를 여기서 읽는다(없으면 `unknown` + 경고).
+**`--probe-startup`(pre-step)이 실증하는 것**: ① `scheduled-inject`가 `--bbtg.invoke.target=none --bbtg.invoke.exit=true`로 기동→exit 0까지 도달(= `loader.path` 구성·`spring.main.sources` 적용·`System.exit` 경로 정상), ② `scheduled`(원래 entrypoint)를 **빈 프로브 스키마**(`<base>_probe`, DDL 전략 §5.1 적용)로 기동해 `Started … in N seconds`까지의 기동 시간(초)과 `docker stop` 10초 내 정상 종료, ③ 앱 사용자가 새 스키마에 접속 가능(GRANT 유효), ④ ShedLock이 있으면 lockHeld 의미 1회 실측. 결과를 `.bbtg/artifacts/test-env/scheduled-startup.json`에 `{"injection_ok": true, "startup_seconds": 4.2, "loader_path": "...", "launcher_class": "...", "grant_ok": true, "shedlock_lock_held_ok": true}`로 기록하고, `inspect-batch`는 이 파일이 있으면 `injection.supported`를 여기서 읽는다(없으면 `unknown` + 경고). MANIFEST 검사는 `Main-Class`로 `JarLauncher`·`PropertiesLauncher`·`WarLauncher`(신·구 패키지)를 모두 Boot 로더 레이아웃으로 인정한다. `prepare-test-env`가 Boot 버전(또는 MANIFEST)으로 `launcher_class`를 정해 compose `scheduled-inject` entrypoint에 써 넣는다.
 
 ### 2.4 Quartz JDBC 트리거 조정 (폴백, Should)
 
@@ -98,7 +110,7 @@ bbtg가 제공하는 Java 소스(`skills/generate-scheduled-tests/templates/over
 1. setup SQL → `ScheduledLauncher.start(tid, args + ["--spring.quartz.properties.org.quartz.scheduler.idleWaitTime=1000", "--spring.quartz.properties.org.quartz.jobStore.misfireThreshold=60000"], allowance)`.
 2. `QuartzMeta.awaitTriggerRow(db, prefix, triggerKey, Duration)` — `QRTZ_TRIGGERS`에 대상 행이 생기고 `TRIGGER_STATE`가 `WAITING`이 될 때까지 폴링.
 3. `QuartzMeta.nudgeTrigger(db, prefix, triggerKey)` — `UPDATE <prefix>TRIGGERS SET NEXT_FIRE_TIME = <now ms> WHERE TRIGGER_NAME = ? AND TRIGGER_GROUP = ? AND TRIGGER_STATE = 'WAITING'`; 갱신 행 수가 0이면(이미 ACQUIRED/BLOCKED) 1초 뒤 재시도(최대 5회).
-4. non-clustered 스케줄러는 `idleWaitTime`(1초) 안에 DB를 다시 읽어 발화한다. **단언 근거는 업무 DB**(`awaitDb`)다. `QRTZ_FIRED_TRIGGERS`는 일시적이라(짧은 Job은 폴링 사이에 생성·소멸) **관측 보조**로만 쓰고 단언하지 않는다(SB2는 업무 DB 단언을 요구).
+4. non-clustered 스케줄러는 `idleWaitTime`(1초) 안에 DB를 다시 읽어 발화한다. **단언 근거는 업무 DB**(`awaitDb`)다. `QRTZ_FIRED_TRIGGERS`는 일시적이라(짧은 Job은 폴링 사이에 생성·소멸) **관측 보조**로만 쓰고 단언하지 않는다(SB2는 업무 DB 단언을 요구). 이 경로는 Quartz 스케줄러 스레드 내부 동작(획득 루프와 UPDATE의 경쟁 → 미발화 또는 2회 발화)에 의존하는 **best-effort**다: fixture의 실 cron은 먼 미래로 두고, E2E-S5가 5회 반복으로 flake율을 실측해 요구사항 매트릭스에 기록한다. Should 등급을 유지한다.
 5. `stop()`.
 
 테이블 프리픽스(`org.quartz.jobStore.tablePrefix`, 기본 `QRTZ_`)는 `inspect-batch`가 `quartz.table_prefix`로 기록한다. E2E-S5가 이 순서 그대로 실측한다(flaky 여부를 5회 반복으로 확인).
@@ -173,7 +185,7 @@ bbtg가 제공하는 Java 소스(`skills/generate-scheduled-tests/templates/over
   - `injection`: `scheduled-startup.json`이 있으면 거기서 `supported/loader_path/launcher_class`를 읽고, 없으면 `supported: "unknown"` + 경고 "`run-scheduled-job --probe-startup` 필요". `hint`는 빌드 파일 기준.
   - `isolation`: `components` 각 항목이 primary `DataSource`를 쓰면 `supported: true`; Quartz/ShedLock/업무 코드 중 하나라도 **별도 DataSource**(`@QuartzDataSource`, 다중 `DataSource` 빈, `@Qualifier`)를 쓰면 `supported: false, reason: "…이 별도 DataSource 사용 — 스키마 URL 오버라이드가 미치지 않음"`이고 `mode`는 자동으로 `lock`(1차 락 모델). 사용자가 `--isolation db-per-test`를 강제하면 경고와 함께 유지.
   - 병렬 안전: 시작 메서드 본문(및 호출 트리 1단계)에서 1차 `_source_tables`/mapper 추적으로 테이블 수집. verdict는 **항상 `shared_scan`**, 테이블 0개면 `unknown`.
-- Job과 가드 없는 Runner 공존 경고(1차)에 더해 **스케줄 진입점과 Spring Batch Job 공존**은 경고하지 않는다(주입 경로는 no-op 스케줄러로, 프로퍼티 경로는 1회 발화 값으로 서로 간섭하지 않음).
+- **동거 작업 기록**: 같은 앱의 Spring Batch Job(→ 두 경로 모두 `--spring.batch.job.enabled=false` 부착), 가드 없는 Runner(→ 경고, 차단 불가), 대상 외 `@Scheduled`/Quartz 진입점(→ 외부화면 무력화 값 부착, 하드코딩이고 주기가 테스트 창 안이면 프로퍼티 경로 `unsupported`)을 `coexisting[]`에 기록한다(§2.2 "동거 작업 무력화", §2.3 규칙 2). `@Async("<qualifier>")` 실행기 빈이 Spring 타입이 아니면 경고.
 
 ### 4.2 `run-scheduled-job`
 
@@ -191,7 +203,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-scheduled-job/cli.py \
 - `--probe-startup`: §2.3의 ①②③을 실행하고 `scheduled-startup.json` 기록. 실패 시 exit 3과 원인(`loader.path` 오류 → 로그 tail, `spring.main.sources` 미적용 → "BBTG_INVOKE 미출력").
 - 테스트 실행 루프: 1차 `run-batch-job`과 동일 단계. precheck는 `precheck_compose(compose, service="scheduled")`와 `service="scheduled-inject"`(주입 경로 테스트 클래스가 있을 때) 둘 다 `--no-interpolate --format json` 기준으로: `profiles`, entrypoint(`scheduled-inject`는 `PropertiesLauncher` 문자열 — 신·구 패키지명 모두 허용), `/bbtg` 볼륨, `TZ`. 또한 **스키마 생성 권한 precheck**: admin 접속으로 `CREATE DATABASE bbtg_precheck_<run>` → `DROP`(실패 시 exit 3 + `--isolation lock` 안내).
 - 추가 sys props: `test.db.admin.url/user/password`, `test.scheduled.service=scheduled`, `test.scheduled.inject-service=scheduled-inject`, `test.scheduled.launcher-class`, `test.scheduled.startup-allowance`(측정값×2, 지시서가 리터럴로 굳힘), `test.schema.base`(`settledb`), `test.schema.ddl`(쉼표 구분 파일 목록), `test.schema.registry`(= `batch-runs/<run_id>/schemas.json`).
-- **스키마 레지스트리와 정리**: `TestSchema.create`는 생성 직후 `test.schema.registry` 파일에 스키마명을 **원자적으로 추가**하고, `drop()` 성공 시 제거한다. 실행기는 (a) 정상 종료 후 레지스트리에 남은 스키마와 `SHOW DATABASES LIKE '<base>\_T%'`(PostgreSQL `pg_namespace`) 결과를 누수로 보고 **exit 4**(삭제하지 않음 — 테스트 teardown 결함을 드러내는 것이 목적), (b) **SIGINT/SIGTERM/타임아웃** 경로에서는 프로세스 그룹 kill → 컨테이너 정리 → **레지스트리에 등록된 스키마만 `DROP`**(이 run이 만든 것이 확실한 대상) → exit ≠ 0. 두 의미를 분리한다: 정상 경로의 잔존은 결함 신호, 중단 경로의 잔존은 실행기가 치운다(E2E-S9).
+- **스키마 레지스트리와 정리**: `TestSchema.create`는 생성 직후 `test.schema.registry` 파일에 `+<schema>` 한 줄을, `drop()` 성공 시 `-<schema>` 한 줄을 **append-only**로 쓴다(JVM 전역 `ReentrantLock` + `FileChannel.lock()`으로 직렬화; 포크된 JVM이 여럿이어도 append-only 줄 단위라 찢어지지 않는다). 읽는 쪽은 `+`/`-`를 상쇄해 잔존 집합을 구한다. 실행기는 (a) 정상 종료 후 **이 run의** 스키마만 — 레지스트리 잔존 집합 ∪ `SHOW DATABASES LIKE '<base>\_T<runId>%'`(이스케이프, PostgreSQL은 `pg_namespace` 동등 질의) — 누수로 보고 **exit 4**(삭제하지 않음 — teardown 결함 신호), (b) **SIGINT/SIGTERM/타임아웃** 경로에서는 프로세스 그룹 kill → 컨테이너 정리 → **레지스트리 잔존 스키마만 `DROP`** → exit ≠ 0. 다른 run-id·다른 개발자의 스키마는 보지도 지우지도 않는다. 스키마 이름 길이: `<base>`(≤ 40) + `_T` + run-id(≤ 10, 1차 `valid_run_id`) + nonce 4 + seq 4 ≤ 60 < 64.
 - `--launch -- <args>`: `scheduled-inject` 서비스 1회 실행(수동 진단). exit code 전파. `stdout_tail` 200줄.
 - exit code: 1차와 동일(0/1/3/4).
 
@@ -203,7 +215,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-scheduled-job/cli.py \
 
 | 메서드 | 의미 |
 |---|---|
-| `static TestSchema create(String tid)` | admin 커넥션으로 `CREATE DATABASE \`<base>_<tid>\``(PostgreSQL `CREATE SCHEMA`) → 레지스트리 등록 → `test.schema.ddl` 파일들을 세미콜론 분리 실행(`DELIMITER`·저장 프로시저 미지원, 문서화). **DDL 실패 시 즉시 `DROP` 보상 후 예외**(스키마 누수 방지) |
+| `static TestSchema create(String tid)` | admin 커넥션으로 `CREATE DATABASE \`<base>_<tid>\``(PostgreSQL `CREATE SCHEMA`) → 레지스트리 `+` → **`GRANT ALL ON \`<schema>\`.* TO '<app_user>'@'%'`(스키마별 명시 권한 — 와일드카드 GRANT나 `init-db` 최초 초기화에 의존하지 않음)** → `test.schema.ddl` 파일들을 세미콜론 분리 실행(`DELIMITER`·저장 프로시저 미지원, 문서화; `ddl_strategy=app_migration`이면 업무 DDL은 건너뛰고 `shedlock`/`QRTZ_*`만). **DDL/GRANT 실패 시 즉시 `DROP` 보상 후 예외**(스키마 누수 방지) |
 | `Db db()` | 호스트에서 접속하는 1차 `Db` 헬퍼(`execute`, `executeFile(path, Map)`, `count`, `decimal`, `string`; `executeFile`은 신규) |
 | `String hostJdbcUrl()` | 테스트(호스트)용 URL |
 | `String containerJdbcUrl()` | 앱 컨테이너용 URL(호스트명 `db`, DB명/`currentSchema` 치환) |
@@ -236,7 +248,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-scheduled-job/cli.py \
 | SB2 | 관측 단언 필수: 마스킹 본문에서 `assert*` 호출 인자가 `Db.`/`TestSchema`/`db().` 조회 결과 또는 `awaitDb` 뒤의 DB 조회를 포함해야 함. `exitCode()`/`invoke().ok()`만 단언하면 위반 | violation |
 | SB3 | 타임아웃 리터럴: 대상 호출 **모두**의 `Duration.ofX(N)` 리터럴, 각 ≤ 10분 | violation |
 | SB4 | 격리: `isolation.mode=db_per_test`면 `TestSchema.create(` 사용 + try-with-resources 또는 `finally` 안의 `.drop()`/`.close()`; `lock` 모드면 1차 BB4(테이블 READ_WRITE) | violation |
-| SB5 | 순서·수명: `ScheduledLauncher.start(` 이전(같은 메서드 본문에서 더 앞 위치)에 `executeFile`/`execute`/`WireMockStubs.register`가 와야 하며(setup 선행), 런처는 try-with-resources 또는 `finally { stop(); }` | violation |
+| SB5 | 순서·수명: 메서드 본문에 setup 호출(`executeFile`/`execute`/`WireMockStubs.register`)이 **있다면** 모두 `ScheduledLauncher.start(`·`InvokeLauncher.launch(`보다 앞에 와야 한다(setup 선행; setup이 없는 `noTarget` 케이스는 위반 아님). `ScheduledLauncher`는 try-with-resources 또는 `finally { stop(); }` 안에서만 사용 | violation |
 | SB6 | 로그 단언 금지(`awaitLog`·`stdout()`·`stderr()`를 assert 인자로 사용) | violation |
 | SB7 | `@ResourceLock("batch:global", READ)` 선언(스키마 격리라도 1차 배치 테스트와 같은 스위트에서 돌 수 있으므로 유지; 1차 BB4의 전역 락 규칙과 호환) | violation |
 
@@ -270,7 +282,9 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-scheduled-job/cli.py \
     entrypoint: ["java", "-cp", "/app/app.jar", "-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib", "org.springframework.boot.loader.launch.PropertiesLauncher"]
 ```
 
-DB 권한: 앱 사용자가 테스트 스키마에 접속해야 하므로 `init-db/00-grant.sql`에 ``GRANT ALL ON `settledb\_%`.* TO 'settle_user'@'%'``(MySQL `LIKE` 패턴에서 `_`는 와일드카드이므로 **`\_`로 이스케이프**). 누수 검사의 `LIKE '<base>\_T%'`도 같은 규칙.
+DB 권한: 스키마별 `GRANT`는 `TestSchema.create`가 admin으로 직접 실행한다(§4.3) — `init-db/` 스크립트는 볼륨 최초 초기화에만 실행되어 기존 볼륨에서는 적용되지 않기 때문이다. DB 컨테이너 `command`에 `--default-time-zone=+00:00`을 추가한다(§2.3 시계 규칙). 누수 검사의 `LIKE '<base>\_T<runId>%'`는 `_`를 `\_`로 이스케이프한다(MySQL `LIKE`에서 `_`는 와일드카드).
+
+`precheck_compose`는 1차 `run-batch-job/cli.py`의 함수를 `common_lib/coverage_tools.py`로 옮기고 `precheck_compose(compose_path, docker_cmd, service="batch")`로 서비스명을 매개변수화한다(기본값 유지로 1차 selftest 38/38·run-batch-job selftest 불변; 하이픈 디렉터리 간 import 문제 회피). `run-scheduled-job`은 `service="scheduled"`와 `"scheduled-inject"`로 두 번 호출한다.
 
 ### 4.6 `plan-tests --entry-kind scheduled` 케이스
 
@@ -297,7 +311,7 @@ DB 권한: 앱 사용자가 테스트 스키마에 접속해야 하므로 `init-
 ### 5.1 흐름
 
 1. `tid = BatchLauncher.nextTid()`.
-2. `try (TestSchema s = TestSchema.create(tid))` — `CREATE DATABASE settledb_<tid>` → 레지스트리 등록 → DDL(`00-init-schema.sql`, `02-shedlock.sql`, JDBC store면 `03-quartz-<db>.sql`) 적용(실패 시 즉시 DROP 보상).
+2. `try (TestSchema s = TestSchema.create(tid))` — `CREATE DATABASE settledb_<tid>` → 레지스트리 `+` → 스키마별 GRANT → DDL 적용(실패 시 즉시 DROP 보상). **DDL 전략**(`isolation.ddl_strategy`, `inspect-batch`/`prepare-test-env`가 판정): 앱이 Flyway/Liquibase/`spring.sql.init`/`spring.quartz.jdbc.initialize-schema=always`로 **스스로 스키마를 초기화**하면 `app_migration` — 테스트는 업무 DDL을 적용하지 않고(중복 테이블 충돌 방지) 앱이 빈 스키마에 마이그레이션하게 두되 앱이 만들지 않는 `shedlock`/`QRTZ_*`만 적용하며, 기동 시간 측정도 이 조건에서 한다(§2.2 allowance); 아니면 `files` — `00-init-schema.sql`, `02-shedlock.sql`, JDBC store면 `03-quartz-<db>.sql`. 판정 불가(커스텀 초기화 코드)면 `isolation.supported=false` → `lock` 모드.
 3. setup SQL은 `s.db()`로 **런처 start 이전에** 실행.
 4. 컨테이너 인자 `--spring.datasource.url=` + `s.containerJdbcUrl()`. `isolation.components`가 모두 `primary`인 진입점만 이 모드가 허용된다(§4.1) — Quartz JDBC store·ShedLock이 primary `DataSource`를 쓰면 함께 격리된다.
 5. 단언은 `s.db()`.
@@ -432,13 +446,17 @@ Spring Boot 3.2.5, MyBatis, MySQL, `spring-boot-starter-quartz`(JDBC store, `QRT
 | E2E-S3 | externalized 진입점의 프로퍼티 경로·주입 경로 테스트 **둘 다** green, 프로퍼티 경로 run record `state=STOPPED`, 컨테이너 잔존 0 |
 | E2E-S4 | lockHeld: `shedlock` 행 불변 + 업무 DB 불변 |
 | E2E-S5 | Quartz: 주입 `triggerJob` green(JDBC store), 프로퍼티 경로(Quartz cron) green, JDBC nudge **5회 반복** green |
-| E2E-S6 | 스키마 격리 병렬: 병렬도 4로 5회 반복 green, `max_concurrency ≥ 3`, 반복 후 `SHOW DATABASES LIKE 'settledb\_T%'` 0건, 레지스트리 비어 있음, 스키마 생성 평균 시간 기록 |
+| E2E-S6 | 스키마 격리 병렬: 병렬도 4로 5회 반복 green, `max_concurrency ≥ 3`, 반복 후 `SHOW DATABASES LIKE 'settledb\_T<runId>%'` 0건, 레지스트리 잔존 집합 비어 있음, 스키마 생성 평균 시간 기록 |
 | E2E-S7 | 하드코딩 진입점 주입 경로 green; `asyncPath` green |
 | E2E-S8 | 타임아웃(diagnostic): `startup_allowance=1s` → "스케줄 미발화" AssertionError + 컨테이너·스키마 잔존 0 |
 | E2E-S9 | SIGINT 중 정리: 컨테이너 잔존 0, **레지스트리 스키마 DROP 완료**, exit ≠ 0 |
 | E2E-S10 | 1차 배치 fixture와 2차 fixture 테스트를 한 run-id로 순차 실행 → exec 머지·누수 검사 정상 |
 | E2E-S11 | 정적: README/`plugin.json`(1.3.0)/`ci.yml` 주석(50케이스/17스위트)/라우팅 문구 |
 | E2E-S12 | `run_tests.py` 50/50, `run_selftests.py` 17/17, compileall |
+| E2E-S13 | **무간섭**: `RateRefresher`의 외부화 delay를 테스트 창 안(5초)으로 둔 상태에서 `settleDaily`를 주입 경로로 호출 → `RATE_CACHE` 불변(Quartz `auto-startup=false`·no-op 스케줄러·Batch 비활성이 실제로 동거 작업을 막는지); 프로퍼티 경로에서 대상 외 외부화 cron이 `-`로 덮여 `REPORT` 불변 |
+| E2E-S14 | **lock 모드 + exit 4**: `--isolation lock`으로 생성한 클래스 1개가 green(테이블 READ_WRITE + `batch:global` READ); diagnostic 테스트가 의도적으로 `drop()`을 생략 → `run-scheduled-job` exit 4 + 잔존 스키마명 출력 + 삭제되지 않음(이후 E2E 스크립트가 직접 DROP) |
+
+exactly-once 단언(§7 `COUNT(DISTINCT processed_at)`)은 첫 발화 뒤 **`fixedDelay`/cron 주기 1회분을 더 기다린 후** 측정한다(두 번째 발화가 단언 뒤에 오는 창을 닫기 위해; 1회 발화 cron은 연 1회라 사실상 즉시 측정 가능).
 
 E2E 전체 소요 상한 ≤ 2400초(잠정; 첫 측정 후 1회 개정 규칙).
 
@@ -460,6 +478,8 @@ README KO/EN: 특징 1줄, **그레이박스 한계 문단**(주입 경로는 bb
 
 ## 12. 구현 추적표
 
+이 표의 모든 항목은 **미구현(계획)**이다. §3~§4에서 "확장"·"신설"로 표시한 변경은 전부 이 표의 작업으로 수행되며, 1차 코드(`entry_point.py`, `inspect-batch`, `run-batch-job`, `BatchLauncher.java`, `check-test-code` BB1~BB7, `tests/e2e/batch`)만 현재 존재한다.
+
 | # | 항목 | 컴포넌트 | 검증 |
 |---|---|---|---|
 | 0 | `entry_point.py` kind 2종 + `load_batch_map` 분기 + 저장값 우선 `file_stem` | common_lib | selftest |
@@ -469,7 +489,7 @@ README KO/EN: 특징 1줄, **그레이박스 한계 문단**(주입 경로는 bb
 | 4 | `prepare-test-env` 확장(DataSource 다중 탐지 포함) | prepare-test-env | selftest |
 | 5 | `plan-tests`/`dependency-map`/`derive-test-data`/`scan-test-assets` kind 분기 | 각 스킬 | selftest + 하네스 |
 | 6 | `check-test-code --profile scheduled` SB1~SB7 | check-test-code | selftest + validate-fixtures |
-| 7 | 템플릿 4종 + override 소스 + `run-scheduled-job`(`--build-override`, `--probe-startup`, 레지스트리·SIGINT 정리) | generate-scheduled-tests, run-scheduled-job | selftest(H2 + 최소 컨텍스트, 가짜 docker) |
+| 7 | 템플릿 4종 + override 소스(async 드레인, Quartz pause/resume) + `run-scheduled-job`(`--build-override`, `--probe-startup` 4항목, 레지스트리·run-id 범위 누수·SIGINT 정리) + `precheck_compose`를 `common_lib`로 이동(`service` 매개변수, 기본 `batch`) | generate-scheduled-tests, run-scheduled-job, common_lib | selftest(H2 + 최소 컨텍스트, 가짜 docker); 1차 selftest 불변 |
 | 8 | 지시서 SKILL.md + 라우팅 | generate-scheduled-tests, commands | E2E-S11 |
 | 9 | 고정 산출물 생성(LLM) + Docker E2E S1~S10 + `examples/scheduled/` | — | E2E |
 | 10 | README/plugin 1.3.0/CI + 최종 회귀 + 매트릭스 100% | docs | E2E-S11·S12 |
@@ -488,3 +508,51 @@ README KO/EN: 특징 1줄, **그레이박스 한계 문단**(주입 경로는 bb
 | 테스트 중단으로 스키마 잔존 | DB 오염 | 레지스트리 기반 SIGINT 정리(E2E-S9); 정상 종료 후 잔존은 exit 4로 드러냄 |
 | `QRTZ_FIRED_TRIGGERS` 관측 flaky | 거짓 실패 | 단언은 업무 DB만; FIRED_TRIGGERS는 보조 |
 | `BatchLauncher.nextTid()` package-private 전제 | 컴파일 오류 | 템플릿 6종 동일 패키지 복사를 지시서가 강제, E2E-S1 컴파일 검증 |
+
+## 14. 3-벤더 리뷰 반영 내역
+
+### 1라운드 (초안, 2026-10-17) — GPT(kiro gpt-5.6-terra) 10건 needs_revision, Claude Sonnet 14건 needs_revision, Gemini 슬롯(agy) 4분 타임아웃
+
+| 출처 | 소견 | 판정 | 반영 |
+|---|---|---|---|
+| GPT I1 / Claude I8 | 비-Boot 레이아웃에서 프로퍼티 경로가 PropertiesLauncher에 묶여 기동 불가; `loader.path`에 `BOOT-INF/classes` 누락; `--release` 미지정 | 채택 | compose 서비스 2분리(`scheduled` 원래 entrypoint / `scheduled-inject`), `loader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib`, `javac --release`, 프로브 실측 |
+| GPT I2 / Claude I1 | `load_batch_map`이 새 kind를 읽지 못함; `file_stem` 파생 불일치; 소비자 분기 누락 | 채택 | §3.1 전면 재작성(분기·저장값 우선·소비자 열거), §12 #0/#5 |
+| GPT I3 / Claude I5 | `SmartInitializingSingleton` 시점 경합, `SpringApplication.exit`가 JVM을 끝내지 않음, `@Async` 완료 장벽 없음 | 채택 | `ApplicationReadyEvent`, `System.exit(SpringApplication.exit(...))`, async 드레인(2라운드에서 확정) |
+| GPT I4 | 스키마 정리 의미 혼재, DDL 실패 시 누수, SIGINT 정리 없음 | 채택 | 레지스트리 + 정상/중단 경로 분리, DROP 보상 |
+| GPT I5 / Claude I9 | `skipped=true`는 산출 불가 | 채택 | 필드 삭제, lockHeld는 전후 DB 비교, 시계 규칙 |
+| GPT I6 | `QRTZ_FIRED_TRIGGERS`는 일시적이라 단언 불가 | 채택 | 업무 DB가 유일 단언 근거, FIRED_TRIGGERS는 보조 |
+| GPT I7 / Claude I10 | fireAt 계산 불일치, setup이 start 뒤 | 채택 | 런처가 fireAt 계산, SB5 setup 선행, Quartz 7필드 cron, `zone` 반영 |
+| GPT I8 | Quartz/ShedLock 별도 DataSource면 격리 누락 | 채택 | `isolation.components` 판정 → `lock` 자동 전환 |
+| GPT I9 / Claude I12 | 요구사항명세 부재 | 채택(워크플로우상 다음 단계) | 머리말에 요구사항명세 경로·REQ-044 대체 명시, `--prefer-property` 정의 |
+| GPT I10 / Claude I2 | `BatchLauncher`는 final → 상속 불가; `-d`+`--rm` | 채택 | 복사·조립, 같은 패키지 전제, `-d` + 명시 rm |
+| Claude I3 | CLI choices/상호배타 그룹/exit 2 계약 미반영 | 채택 | §4.1 인자 명세 |
+| Claude I4 | SB 규칙 수 불일치, 대상 호출 미정의 | 채택 | SB1~SB7 통일, 대상 호출 명시, batch 프로파일 비상속 |
+| Claude I6 | `idleWaitTime`은 억제 수단 아님; `pauseAll` 근거 | 채택 | `auto-startup=false` + 개별 `pauseTrigger` + `start()`, 근거 서술 |
+| Claude I7 | 빈 스키마에서 JDBC nudge 순서 오류 | 채택 | start → `awaitTriggerRow` → nudge → `awaitDb` |
+| Claude I11 | `TestSchema` API 불일치 | 채택 | §4.3 API 표 |
+| Claude I13 | precheck `--no-interpolate`, `_` 이스케이프 | 채택 | §4.2·§4.5 |
+| Claude I14 | `injection.supported` 근거 이원화, `isClustered`/`@Async` 경고 | 채택 | MANIFEST 실측 + 프로브 단일 근거, 경고 추가 |
+
+### 2라운드 (개정판) — Gemini 슬롯 폴백 kiro glm-5 출력 불완전(체인 실패) → Claude Sonnet `design-doc-reviewer` 16건 needs_revision
+
+| 소견 | 판정 | 반영 |
+|---|---|---|
+| I1 `@Async` + `exit=true`가 비동기 작업을 끊음 | 채택 | 호출기가 Spring 실행기 드레인 후 종료(`AsyncDrainTimeout`), 비-Spring 실행기는 경고 + `awaitDb` |
+| I2 Batch Job·Runner·동거 스케줄이 두 경로에서 실행됨 | 채택 | `--spring.batch.job.enabled=false` 상시 부착, 외부화 동거 작업 무력화(`-`, `PT24H`, 먼 미래 Quartz cron), 하드코딩 동거 작업은 경고·프로퍼티 경로 `unsupported`, Runner 경고, `coexisting[]` 기록 |
+| I3 누수 검사가 run 범위를 넘음, 이름 길이 미정의 | 채택 | `LIKE '<base>\_T<runId>%'`, 레지스트리 잔존 집합, 길이 예산 ≤ 60 |
+| I4 allowance가 부하 조건과 다름, 복구 없음 | 채택 | `scheduled` 서비스를 빈 프로브 스키마로 측정 × 2 × (1 + 병렬도/4), 최대 120초, 실측 기동 시간 포함 메시지, best-effort 명시 |
+| I5 Quartz `auto-startup=false` 부착 범위 불일치 | 채택 | 모든 대상에 부착(Quartz classpath 시) |
+| I6 JDBC store `PAUSED` 영구화(lock 모드) | 채택 | 종료 직전 `resumeTrigger` 복원 |
+| I7 UTC 의미가 컬럼·세션 TZ에 의존 | 채택 | DB `--default-time-zone=+00:00`, URL `connectionTimeZone=UTC`, 공식 ShedLock DDL, 프로브 실측 |
+| I8 프로퍼티 경로 lockHeld는 공허 | 채택 | lockHeld는 주입 경로 전용 |
+| I9 fixedDelay/initialDelay 규칙 자기모순 | 채택 | 결정표 |
+| I10 레지스트리 원자성, `init-db` GRANT가 기존 볼륨에 미적용 | 채택 | append-only + `FileChannel.lock`, `TestSchema.create`가 스키마별 GRANT, 프로브 ③ |
+| I11 무간섭·lock 모드·exit 4 E2E 부재, exactly-once 창 | 채택 | E2E-S13·S14 추가, 주기 1회분 추가 대기 |
+| I12 compose entrypoint 하드코딩, MANIFEST `PropertiesLauncher` 오판 | 채택 | `prepare-test-env`가 `launcher_class` 기록, `JarLauncher`/`PropertiesLauncher`/`WarLauncher` 인정 |
+| I13 SB5 문구가 setup 없는 테스트를 위반 처리 | 채택 | "있다면 선행" + `launch(`도 대상 |
+| I14 `precheck_compose` 공유 방법 미정 | 채택 | `common_lib`로 이동, `service="batch"` 기본 |
+| I15 마이그레이션 도구와 DDL 충돌 | 채택 | `ddl_strategy=files|app_migration`, 판정 불가 → `lock` |
+| I16 nudge 2회 발화/미발화 경쟁 | 채택(문서화) | best-effort·Should 유지·S5 flake율 기록 |
+| glm-5(부분 출력) "계획 vs 기존 상태 불명확" | 채택 | §12 머리말에 "전부 미구현(계획)" 명시 |
+
+기각한 소견: 없음. 모든 소견이 위치·근거가 있는 결함이었다.
