@@ -1035,6 +1035,8 @@ _BM_Q = {"kind": "quartz_job", "name": "settle.nightly", "source_file": str(FIXT
          "parallel_safety": {"verdict": "shared_scan", "tables": [{"name": "REPORT", "access": "insert"}]}, "external_isolation": {"mode": "pending"}, "coexisting": [], "input_axes": []}
 pq = _plan_scheduled(_BM_Q)["test_cases_by_id"]
 check("REQ-143d: quartz 3 케이스", {"quartzHappyPath_nightly_invoke", "quartzHappyPath_nightly_property", "quartzJdbcNudge_nightly"} <= set(pq), True)
+check("REQ-124f: quartz 주입 경로 → triggerStateRestored_nightly (inject)", pq.get("triggerStateRestored_nightly", {}).get("path"), "inject")
+check("REQ-143a: insert 전용 대상(sendAsync) → noTarget 없음, 읽는 대상(settleDaily) → noTarget 있음", ("noTarget_sendAsync" in pa, "noTarget_settleDaily" in ids), (False, True))
 check("REQ-134a: lock 모드 → TestSchema 미사용 note + 테이블 락 지시", "TestSchema" not in json.dumps(_plan_scheduled({**_BM_S, "isolation": {"mode": "lock"}})["test_cases"]) and "table:ORDERS READ_WRITE" in _plan_scheduled({**_BM_S, "isolation": {"mode": "lock"}})["note"], True)
 
 

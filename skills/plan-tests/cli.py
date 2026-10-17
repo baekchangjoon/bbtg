@@ -1888,6 +1888,9 @@ def build_scheduled_plan(bm: dict) -> tuple:
             add("quartzHappyPath_%s_invoke" % name, "happyPath", "inject",
                 "대상 행 setup 후 InvokeLauncher(bbtg.quartz.trigger=%s)" % bm["quartz"]["job_key"],
                 {"invoke_ok": True, "db_assertions": tables, "trigger_state_restored": True})
+            add("triggerStateRestored_%s" % name, "happyPath", "inject",
+                "호출 전 %sTRIGGERS 상태 스냅샷 후 InvokeLauncher(bbtg.quartz.trigger=%s)" % ((bm["quartz"].get("table_prefix") or "QRTZ_"), bm["quartz"]["job_key"]),
+                {"invoke_ok": True, "trigger_state_restored": True, "note": "빈 스키마는 트리거 행이 없다 — 1회 호출로 job store 를 채운 뒤 스냅샷 (pause/resume 복원 확인)"})
         if "property" in paths:
             add("quartzHappyPath_%s_property" % name, "happyPath", "property",
                 "setup → ScheduledLauncher.start(${FIRE_CRON_QUARTZ}) → awaitDb", {"await_db": tables})
@@ -1904,7 +1907,9 @@ def build_scheduled_plan(bm: dict) -> tuple:
                 "setup → ScheduledLauncher.start(overrides) → awaitDb → 1회 처리 흔적",
                 {"await_db": tables, "note": "exactly-once 는 주기 1회분 추가 대기 후 측정; 흔적 컬럼 없으면 note"})
         inj_or_prop = "inject" if use_inject else "property"
-        add("noTarget_%s" % short, "happyPath", inj_or_prop, "대상 0행", {"invoke_ok": True, "db_unchanged": tables})
+        # "대상 0행" 은 대상이 읽는 테이블이 있을 때만 정의된다 — insert 전용(입력 없는 작업: RATE_CACHE·REPORT 쓰기만)은 항상 쓰므로 만들지 않는다
+        if any((x.get("access") or "") != "insert" for x in (bm.get("parallel_safety") or {}).get("tables", [])):
+            add("noTarget_%s" % short, "happyPath", inj_or_prop, "대상 0행", {"invoke_ok": True, "db_unchanged": tables})
         if bm.get("shedlock") and use_inject:
             udt = (bm.get("shedlock") or {}).get("using_db_time")
             lock_until = "NOW(3) + INTERVAL 10 MINUTE" if udt else "UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE"
