@@ -566,6 +566,46 @@ def run_scan(directory: str, extra_args: list, save_artifact: bool = False,
     sys.exit(result.returncode)
 
 
+_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|quartz)\s+(\S+)$")
+
+
+def _kebab(text: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", text).lower()
+
+
+def parse_entry_arg(entry: str) -> tuple:
+    """--entry "<kind> <name>" → (kind, name). scheduled 는 FQN#method, quartz 는 group.name 형식을 검증한다."""
+    m = _ENTRY_ARG_RE.match((entry or "").strip())
+    if not m:
+        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>"')
+    kind, name = m.group(1), m.group(2)
+    if kind == "scheduled" and not re.match(r"^[\w.$]+#\w+$", name):
+        raise ValueError('--entry 형식: "scheduled <FQN#method>" (예: scheduled com.example.SettleScheduler#settleDaily)')
+    if kind == "quartz" and not re.match(r"^[\w-]+\.[\w.-]+$", name):
+        raise ValueError('--entry 형식: "quartz <group.name>" (예: quartz settle.nightly)')
+    return kind, name
+
+
+def entry_artifact_stem(kind: str, name: str) -> str:
+    """inspect-batch 가 저장하는 file_stem 규칙으로 dependency-map 산출물 파일명을 유도한다 (scheduled/quartz)."""
+    if kind == "scheduled":
+        cls, method = name.rsplit("#", 1)
+        return "%s-%s" % (_kebab(cls.rsplit(".", 1)[-1]), _kebab(method))
+    if kind == "quartz":
+        return "-".join(_kebab(part) for part in name.split(".", 1))
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+
+
+def resolve_entry_artifact(entry: str, project_root: str) -> str:
+    """--entry 로부터 `{project-root}/.bbtg/artifacts/dependency-map/<stem>.md` 경로를 찾는다. 없으면 ValueError."""
+    kind, name = parse_entry_arg(entry)
+    path = Path(project_root) / ".bbtg" / "artifacts" / "dependency-map" / (entry_artifact_stem(kind, name) + ".md")
+    if not path.is_file():
+        raise ValueError("dependency-map 산출물을 찾을 수 없습니다: %s (--dependency-map 으로 직접 지정하거나 "
+                         "먼저 dependency-map 을 실행하세요)" % path)
+    return str(path)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Analyze test data dependencies from JPA Entity, MyBatis Mapper, or Controller.",
@@ -591,6 +631,13 @@ def main():
         "--dependency-map",
         required=False,
         help="dependency-map 산출물(.md) 경로를 직접 지정 (배치 Job 등 Controller 파일명으로 유도할 수 없는 경우).",
+    )
+    parser.add_argument(
+        "--entry",
+        required=False,
+        help='배치/스케줄 진입점 (예: "scheduled com.example.SettleScheduler#settleDaily", "quartz settle.nightly", '
+             '"batch settlementJob", "runner PurgeRunner"). --dependency-map 미지정 시 '
+             '{project-root}/.bbtg/artifacts/dependency-map/ 에서 산출물을 찾는다.',
     )
     parser.add_argument(
         "--project-root",
@@ -634,6 +681,14 @@ def main():
     extra_args = list(remaining)
     if args.format:
         extra_args.extend(["--format", args.format])
+
+    if args.entry:
+        try:
+            parse_entry_arg(args.entry)
+            if not args.dependency_map:
+                args.dependency_map = resolve_entry_artifact(args.entry, os.path.abspath(args.project_root))
+        except ValueError as exc:
+            parser.error(str(exc))
 
     # --dependency-map mode (배치 등: 산출물 경로 직접 지정)
     if args.dependency_map:

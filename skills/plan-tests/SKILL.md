@@ -30,8 +30,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
 
 - `--file` (`--entry-kind http`일 때 필수): Service Java 파일 경로
 - `--method` (`--entry-kind http`일 때 필수): 분석 대상 메서드명
-- `--entry-kind` (선택): `http`(기본) | `batch`. `batch`는 아래 "배치 모드" 참조.
-- `--batch-map` (`--entry-kind batch`일 때 필수): `inspect-batch`가 만든 batch-map JSON 경로
+- `--entry-kind` (선택): `http`(기본) | `batch` | `scheduled`. `batch`는 아래 "배치 모드", `scheduled`는 "스케줄 모드" 참조.
+- `--batch-map` (`--entry-kind batch|scheduled`일 때 필수): `inspect-batch`가 만든 batch-map JSON 경로
 - `--http-method` (선택): HTTP 메서드 오버라이드 (GET, POST, PUT, DELETE).
   생략 시 **대상 핸들러에 붙은** 매핑 어노테이션(`@GetMapping` 등,
   `@RequestMapping(method=...)` 포함)에서 자동 감지한다. Service 파일이면 그 메서드를
@@ -100,6 +100,27 @@ DTO 타입(및 `@Valid`로 연결된 중첩 DTO)을 찾아 필드 제약을 읽�
   cross-check warnings에 추가된다. 이 경우 케이스가 통과해버리면 SUT 결함으로 보고한다.
 - 기대 응답 본문은 채우지 않는다("실측 후 확정"). 프레임워크 기본 ProblemDetail 문구를 그대로
   계약으로 고정하면, SUT의 커스텀 예외 핸들러가 죽어 있는 결함을 "정상"으로 굳히게 된다.
+
+## 스케줄 모드 (`--entry-kind scheduled --batch-map <json>`)
+
+`inspect-batch --scheduled|--quartz` 가 만든 batch-map(`kind` 가 `scheduled_method` 또는 `quartz_job`)만으로 케이스를 도출한다.
+스케줄 메서드는 인자가 없으므로 소스 분석(`collect-key-params`/`collect-test-scenarios`)은 건너뛰고 `parameters: []` 로 저장한다.
+각 케이스에는 실행 경로 `path`(`inject` | `property` | `jdbc_nudge`)가 붙는다.
+
+| 케이스 ID | 조건 | path |
+|-----------|------|------|
+| `happyPath_<method>_invoke` | `trigger.paths` 에 `inject` 가 있고 `prefer` 가 `property` 가 아님 | inject |
+| `happyPath_<method>_property` | `trigger.paths` 에 `property` 가 있음 | property |
+| `noTarget_<method>` | 항상 (대상 0행, DB 불변) | inject (없으면 property) |
+| `lockHeld_<method>` | `shedlock` 이 있고 `inject` 경로가 있음 — `shedlock` 행을 선점(`usingDbTime=false` 면 `UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE`, `true` 면 `NOW(3) + INTERVAL 10 MINUTE`)한 뒤 호출. 예외가 아니라 DB 불변·락 행 불변으로 판정 | inject |
+| `errorPath_<method>_<external>` | `external_isolation.externals` 의 외부 연동마다 5xx | inject (없으면 property) |
+| `asyncPath_<method>` | `start_method.async` 가 true — `awaitDb` 필수 | inject |
+| `quartzHappyPath_<name>_invoke` / `_property` | Quartz Job (`inject` / `property` 경로) | inject / property |
+| `quartzJdbcNudge_<name>` | Quartz `jdbc_nudge` 경로 (Should, best-effort — 5회 중 4회 green 허용) | jdbc_nudge |
+
+- `trigger.paths` 가 비어 있으면 케이스 0건 + `note` 에 `unsupported: <사유>` 를 남긴다.
+- `isolation.mode` 가 `db_per_test` 가 아니면 `note` 에 TestSchema 미사용과 락 지시(`table:<T> READ_WRITE`, `batch:global READ`)를 적는다.
+- `summary` 에 `lockHeld`/`asyncPath` 건수가 추가된다. 산출물은 `test-plan/{file_stem}.md`.
 
 ## 배치 모드 (`--entry-kind batch --batch-map <json>`)
 

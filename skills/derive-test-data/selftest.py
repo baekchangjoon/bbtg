@@ -310,6 +310,29 @@ check("REQ-014 DDL 전용 보강 type_source", _c0.get("type_source"), "ddl")
 check("REQ-014 DDL 전용 보강 db_type 정규화", _c0.get("db_type"), "VARCHAR(32)")
 
 
+# 2차 REQ-146: --entry "scheduled …" / "quartz …" 파서 + dependency-map 산출물 해석
+check("REQ-146 scheduled 파싱", dtd.parse_entry_arg("scheduled com.example.settle.schedule.SettleScheduler#settleDaily"),
+      ("scheduled", "com.example.settle.schedule.SettleScheduler#settleDaily"))
+check("REQ-146 quartz 파싱", dtd.parse_entry_arg("quartz settle.nightly"), ("quartz", "settle.nightly"))
+check("REQ-146 stem: scheduled", dtd.entry_artifact_stem(*dtd.parse_entry_arg("scheduled com.example.settle.schedule.SettleScheduler#settleDaily")),
+      "settle-scheduler-settle-daily")
+check("REQ-146 stem: quartz", dtd.entry_artifact_stem(*dtd.parse_entry_arg("quartz settle.nightly")), "settle-nightly")
+_ent_root = Path(tempfile.mkdtemp())
+(_ent_root / ".bbtg/artifacts/dependency-map").mkdir(parents=True)
+(_ent_root / ".bbtg/artifacts/dependency-map/settle-scheduler-settle-daily.md").write_text("# x\n", encoding="utf-8")
+check("REQ-146 --entry 로 산출물 경로 해석",
+      Path(dtd.resolve_entry_artifact("scheduled com.example.settle.schedule.SettleScheduler#settleDaily", str(_ent_root))).name,
+      "settle-scheduler-settle-daily.md")
+_bad = []
+for _arg in ("scheduled com.example.X", "quartz nodot", "foo bar", "scheduled"):
+    try:
+        dtd.parse_entry_arg(_arg)
+        _bad.append(_arg)
+    except ValueError:
+        pass
+check("REQ-146 잘못된 --entry 형식은 ValueError", _bad, [])
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

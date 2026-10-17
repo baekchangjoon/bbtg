@@ -1421,7 +1421,7 @@ def generate_markdown(class_name: str, method_name: str, params_output: dict,
     lines.append("아래 목록의 모든 케이스가 테스트 코드에 존재해야 합니다.\n")
 
     # Group by prefix
-    for prefix, label in [("happyPath", "Happy Path (정상 흐름)"), ("invalidInput", "Invalid Input (입력 검증)"), ("errorPath", "Error Path (예외·인증 실패)"), ("skipPath", "Skip Path (fault tolerance)")]:
+    for prefix, label in [("happyPath", "Happy Path (정상 흐름)"), ("invalidInput", "Invalid Input (입력 검증)"), ("errorPath", "Error Path (예외·인증 실패)"), ("skipPath", "Skip Path (fault tolerance)"), ("lockHeld", "Lock Held (ShedLock 선점)")]:
         group = [tc for tc in test_cases if tc["prefix"] == prefix]
         if not group:
             continue
@@ -1444,13 +1444,16 @@ def generate_markdown(class_name: str, method_name: str, params_output: dict,
     invalid_count = len([tc for tc in test_cases if tc["prefix"] == "invalidInput"])
     error_count = len([tc for tc in test_cases if tc["prefix"] == "errorPath"])
     skip_count = len([tc for tc in test_cases if tc["prefix"] == "skipPath"])
+    lock_count = len([tc for tc in test_cases if tc["prefix"] == "lockHeld"])
     lines.append(f"## 요약\n")
     lines.append(f"- Happy Path: {happy_count}건")
     lines.append(f"- Invalid Input: {invalid_count}건")
     lines.append(f"- Error Path: {error_count}건")
     if skip_count:
         lines.append(f"- Skip Path: {skip_count}건")
-    lines.append(f"- **총 {happy_count + invalid_count + error_count + skip_count}건 필수**\n")
+    if lock_count:
+        lines.append(f"- Lock Held: {lock_count}건")
+    lines.append(f"- **총 {happy_count + invalid_count + error_count + skip_count + lock_count}건 필수**\n")
 
     # --- Cross-Check Warnings ---
     if cross_check_warnings:
@@ -1807,12 +1810,106 @@ def _emit_framework_only_plan(bm: dict, args) -> None:
         "cross_check_warnings": warnings}, ensure_ascii=False, indent=2))
 
 
+SCHEDULED_KINDS = ("scheduled_method", "quartz_job")
+
+
+def build_scheduled_plan(bm: dict) -> tuple:
+    """스케줄/Quartz 진입점 케이스 (spec §4.6). 반환 (test_cases, note)."""
+    t = bm.get("trigger") or {}
+    paths = list(t.get("paths") or [])
+    if not paths:
+        return [], "unsupported: %s — 테스트를 생성하지 않는다 (inspect-batch 경고 참조)" % (t.get("unsupported_reason") or "경로 없음")
+    prefer = t.get("prefer") or "inject"
+    iso = (bm.get("isolation") or {}).get("mode", "db_per_test")
+    sm = bm.get("start_method") or {}
+    method = sm.get("method") or "run"
+    short = re.sub(r"\W+", "_", method).strip("_")
+    is_quartz = bm.get("kind") == "quartz_job"
+    tables = [x["name"] for x in (bm.get("parallel_safety") or {}).get("tables", [])]
+    cases = []
+
+    def add(cid, prefix, path, condition, expected):
+        cases.append({"id": cid, "prefix": prefix, "path": path, "param": None, "condition": condition,
+                      "expected": expected, "source": "batch-map (scheduled)"})
+
+    if is_quartz:
+        name = bm["quartz"]["job_key"].split(".")[-1]
+        if "inject" in paths and prefer != "property":
+            add("quartzHappyPath_%s_invoke" % name, "happyPath", "inject",
+                "대상 행 setup 후 InvokeLauncher(bbtg.quartz.trigger=%s)" % bm["quartz"]["job_key"],
+                {"invoke_ok": True, "db_assertions": tables, "trigger_state_restored": True})
+        if "property" in paths:
+            add("quartzHappyPath_%s_property" % name, "happyPath", "property",
+                "setup → ScheduledLauncher.start(${FIRE_CRON_QUARTZ}) → awaitDb", {"await_db": tables})
+        if "jdbc_nudge" in paths:
+            add("quartzJdbcNudge_%s" % name, "happyPath", "jdbc_nudge",
+                "start → QuartzMeta.awaitTriggerRow → nudgeTrigger → awaitDb (Should, best-effort)",
+                {"await_db": tables, "note": "5회 중 ≥4회 green 허용 — flake 율 기록"})
+    else:
+        if "inject" in paths and prefer != "property":
+            add("happyPath_%s_invoke" % short, "happyPath", "inject",
+                "대상 행 n건 setup 후 InvokeLauncher.launch(…#%s)" % method, {"invoke_ok": True, "db_assertions": tables})
+        if "property" in paths:
+            add("happyPath_%s_property" % short, "happyPath", "property",
+                "setup → ScheduledLauncher.start(overrides) → awaitDb → 1회 처리 흔적",
+                {"await_db": tables, "note": "exactly-once 는 주기 1회분 추가 대기 후 측정; 흔적 컬럼 없으면 note"})
+        inj_or_prop = "inject" if ("inject" in paths and prefer != "property") else "property"
+        add("noTarget_%s" % short, "happyPath", inj_or_prop, "대상 0행", {"invoke_ok": True, "db_unchanged": tables})
+        if bm.get("shedlock") and "inject" in paths:
+            udt = (bm.get("shedlock") or {}).get("using_db_time")
+            lock_until = "NOW(3) + INTERVAL 10 MINUTE" if udt else "UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE"
+            add("lockHeld_%s" % short, "lockHeld", "inject",
+                "INSERT INTO shedlock(name, lock_until, locked_at, locked_by) VALUES ('%s', %s, %s, 'other-node') 선점 후 InvokeLauncher"
+                % (bm["shedlock"]["name"], lock_until, lock_until.replace(" + INTERVAL 10 MINUTE", "")),
+                {"invoke_ok": True, "lock_row_unchanged": True, "db_unchanged": tables,
+                 "note": "ShedLock skip 은 예외가 아님 — DB 불변으로 판정 (주입 경로 전용)"})
+        ei = bm.get("external_isolation") or {}
+        for ext in ei.get("externals", []):
+            add("errorPath_%s_%s" % (short, ext), "errorPath", inj_or_prop, "WireMock %s 5xx" % ext,
+                {"invoke_error": True, "exception_fqn": "실측 후 확정", "db_unchanged": tables} if inj_or_prop == "inject"
+                else {"db_unchanged": tables, "note": "프로퍼티 경로 역단언은 타임아웃 기반 — 한계"})
+        if sm.get("async"):
+            add("asyncPath_%s" % short, "happyPath", "inject", "@Async 대상 — 호출기 드레인 후 종료",
+                {"invoke_ok": True, "async": True, "db_assertions": tables, "note": "awaitDb 필수(드레인 불가 실행기 대비)"})
+    note = "isolation=%s" % iso + ("" if iso == "db_per_test" else
+                                   " — TestSchema 미사용; 락: " + ", ".join("table:%s READ_WRITE" % x for x in tables) + ", batch:global READ")
+    return cases, note
+
+
+def _emit_scheduled_plan(bm: dict, args) -> None:
+    """스케줄/Quartz 진입점 — 소스 분석 없이 batch-map 만으로 계획을 저장·출력한다 (스케줄 메서드는 인자가 없다)."""
+    test_cases, note = build_scheduled_plan(bm)
+    stem = bm.get("file_stem") or bm.get("name") or "scheduled"
+    class_name = bm.get("pascal_name") or stem
+    method = (bm.get("start_method") or {}).get("method") or "run"
+    warnings = [{"category": "Bean Validation",
+                 "message": "Bean Validation 미적용 — 스케줄 진입점은 인자가 없고 입력은 테이블 상태로 주입된다",
+                 "source_skill": "plan-tests"}]
+    params_output = {"class": class_name, "method": method, "input_params": [], "parameters": [], "note": note}
+    key_params_file = _save_key_params(params_output, args.output, args.key_params_output, class_name, method)
+    md = generate_markdown(class_name, method, params_output, {}, test_cases, warnings)
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output_file = out_dir / ("%s.md" % stem)
+    output_file.write_text(md, encoding="utf-8")
+    print("[OK] Artifact saved: %s" % output_file, file=sys.stderr)
+    summary = {k: len([tc for tc in test_cases if tc["prefix"] == k])
+               for k in ("happyPath", "invalidInput", "errorPath", "skipPath", "lockHeld")}
+    summary["asyncPath"] = len([tc for tc in test_cases if tc["id"].startswith("asyncPath_")])
+    summary["total"] = len(test_cases)
+    print(json.dumps({
+        "class": class_name, "method": method, "artifact_path": str(output_file), "key_params_path": str(key_params_file),
+        "note": note, "test_cases": test_cases, "summary": summary, "cross_check_warnings": warnings},
+        ensure_ascii=False, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generate required test case mapping from param analysis + test scenarios")
     parser.add_argument("--file", required=False, help="Service Java file path (--entry-kind http)")
     parser.add_argument("--method", required=False, help="Method name to analyze (--entry-kind http)")
-    parser.add_argument("--entry-kind", choices=["http", "batch"], default="http",
-                        help="batch: --batch-map 의 시작 메서드를 대상으로 JobParameters/args taint + Skip Path 도출")
+    parser.add_argument("--entry-kind", choices=["http", "batch", "scheduled"], default="http",
+                        help="batch: --batch-map 의 시작 메서드를 대상으로 JobParameters/args taint + Skip Path 도출; "
+                             "scheduled: @Scheduled/Quartz batch-map 기반 케이스 도출 (소스 분석 없음)")
     parser.add_argument("--batch-map", help="inspect-batch 산출물(batch-map JSON) 경로 (--entry-kind batch)")
     parser.add_argument("--http-method", default=None, help="HTTP method (GET, POST, PUT, DELETE). Auto-detected from Controller if omitted.")
     parser.add_argument("--output", default=".bbtg/artifacts/test-plan", help="Output directory")
@@ -1823,6 +1920,15 @@ def main():
     args = parser.parse_args()
 
     batch_map = None
+    if args.entry_kind == "scheduled":
+        if not args.batch_map:
+            parser.error("--entry-kind scheduled 에는 --batch-map 이 필요합니다")
+        scheduled_map = json.loads(Path(args.batch_map).read_text(encoding="utf-8"))
+        if scheduled_map.get("kind") not in SCHEDULED_KINDS:
+            parser.error("--entry-kind scheduled 에는 kind 가 scheduled_method|quartz_job 인 batch-map 이 필요합니다 (got %s)"
+                         % scheduled_map.get("kind"))
+        _emit_scheduled_plan(scheduled_map, args)
+        return
     if args.entry_kind == "batch":
         if not args.batch_map:
             parser.error("--entry-kind batch 에는 --batch-map 이 필요합니다")

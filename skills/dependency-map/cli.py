@@ -1287,6 +1287,36 @@ def build_batch_endpoints(ep, src_root: Path, mapper_root: Path, parser: JavaPar
     return endpoints, all_tables
 
 
+_SCHED_ACCESS_OP = {"insert": "INSERT", "update": "UPDATE", "delete": "DELETE", "read": "SELECT", "read_write": "READ_WRITE"}
+
+
+def build_scheduled_endpoints(ep, src_root: Path, mapper_root: Path, parser: JavaParser, orm_type: str):
+    """스케줄/Quartz 진입점 → 1차 Runner 경로와 같은 호출 트리 + batch-map parallel_safety.tables 병합.
+
+    JdbcTemplate 직접 SQL 처럼 호출 트리로 잡히지 않는 테이블을 batch-map(inspect-batch 정적 분석)으로 보강한다.
+    """
+    endpoints, all_tables = build_batch_endpoints(ep, src_root, mapper_root, parser, orm_type)
+    for t in (ep.extra.get("parallel_safety") or {}).get("tables", []):
+        _merge_table(all_tables, TableInfo(name=t["name"], operation=_SCHED_ACCESS_OP.get(t.get("access", ""), "WRITE"),
+                                           used_by="scheduled"))
+    return endpoints, all_tables
+
+
+def _render_scheduled_io(lines: list, batch_map: dict):
+    """스케줄 진입점의 접근 테이블 의사 노드 — derive-test-data 가 이 섹션의 [Table] 도 읽는다."""
+    tabs = ((batch_map or {}).get("parallel_safety") or {}).get("tables") or []
+    if not tabs:
+        return
+    label = "Quartz" if (batch_map or {}).get("kind") == "quartz_job" else "Scheduled"
+    lines.append(f"**[{label}] 접근 테이블 (batch-map parallel_safety)**\n")
+    lines.append("```")
+    lines.append(f"[{label}] {(batch_map or {}).get('name', '?')}")
+    for i, t in enumerate(tabs):
+        op = _SCHED_ACCESS_OP.get(t.get("access", ""), "WRITE")
+        lines.append(f"{'└──' if i == len(tabs) - 1 else '├──'} [Table] {t['name']}  # {op}")
+    lines.append("```\n")
+
+
 # ---------------------------------------------------------------------------
 # Markdown generation
 # ---------------------------------------------------------------------------
@@ -1367,7 +1397,9 @@ def generate_markdown(class_name: str, package: str, fqn: str,
     # Basic info
     lines.append("## 기본 정보\n")
     if is_batch:
-        kind_label = "단발 Runner" if entry_kind == "runner" else "배치 Job"
+        kind_label = {"runner": "단발 Runner"}.get(entry_kind, "배치 Job")
+        if entry_kind == "scheduled":    # 2차: 루트 라벨 [Scheduled]/[Quartz]
+            kind_label = "[Quartz] Quartz Job" if (batch_map or {}).get("kind") == "quartz_job" else "[Scheduled] @Scheduled 메서드"
         lines.append(f"- 진입점: **{kind_label} `{class_name}`** (Step: {_batch_step_summary(batch_map)})")
         lines.append(f"- 시작 클래스: `{fqn}`")
         lines.append("")
@@ -1414,6 +1446,8 @@ def generate_markdown(class_name: str, package: str, fqn: str,
     lines.append("## 의존성 트리\n")
     if is_batch:
         _render_batch_step_io(lines, batch_map)
+        if entry_kind == "scheduled":
+            _render_scheduled_io(lines, batch_map)
     for ep in endpoints:
         lines.append(f"### {ep.handler_method} ({ep.http_method} {ep.path})\n")
         lines.append("```")
@@ -1511,7 +1545,8 @@ def _main_batch(args):
     if orm_type == "auto":
         orm_type = detect_orm_type(src_root)
         print(f"[dependency-map] Detected ORM type: {orm_type}", file=sys.stderr)
-    endpoints, all_tables = build_batch_endpoints(ep, src_root, mapper_root, JavaParser(), orm_type)
+    build = build_scheduled_endpoints if args.entry_kind == "scheduled" else build_batch_endpoints
+    endpoints, all_tables = build(ep, src_root, mapper_root, JavaParser(), orm_type)
     if args.method:
         endpoints = [e for e in endpoints if e.handler_method == args.method]
         if not endpoints:
@@ -1533,9 +1568,9 @@ def _main_batch(args):
 def main():
     arg_parser = argparse.ArgumentParser(description="Generate dependency tree for a Java Controller")
     arg_parser.add_argument("--file", required=False, help="Path to Controller Java file (--entry-kind http)")
-    arg_parser.add_argument("--entry-kind", choices=["http", "batch", "runner"], default="http",
-                            help="진입점 종류 (default: http)")
-    arg_parser.add_argument("--batch-map", help="inspect-batch 산출물 JSON (--entry-kind batch|runner)")
+    arg_parser.add_argument("--entry-kind", choices=["http", "batch", "runner", "scheduled"], default="http",
+                            help="진입점 종류 (default: http). scheduled: @Scheduled/Quartz batch-map (호출 트리는 batch 와 동일)")
+    arg_parser.add_argument("--batch-map", help="inspect-batch 산출물 JSON (--entry-kind batch|runner|scheduled)")
     arg_parser.add_argument("--method", help="Filter to a single handler method (API endpoint)")
     arg_parser.add_argument("--src-root", help="Java source root (auto-detected if omitted)")
     arg_parser.add_argument("--mapper-root", help="MyBatis XML mapper root")

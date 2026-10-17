@@ -469,6 +469,25 @@ def test_c4_entry_query_exact_match():
     check("C4", "runner FQN 도 일치", q("runner com.example.PurgeRunner") == ["PurgeRunnerRunBlackBoxTest"])
 
 
+def test_req146_scheduled_quartz_entry_query():
+    """REQ-146a..c: scheduled/quartz --entry 는 테스트 클래스명 경계 일치로 기존 커버리지를 판정"""
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "src/test/java/x").mkdir(parents=True)
+    (tmp / "src/test/java/x/SettleNightlyQuartzBlackBoxTest.java").write_text(
+        "package x;\nclass SettleNightlyQuartzBlackBoxTest { void a() {} }", encoding="utf-8")
+    (tmp / "pom.xml").write_text("<project><artifactId>t</artifactId></project>", encoding="utf-8")
+    recs = cli.collect_classes(cli.find_test_roots(tmp, []), tmp, cli.JavaParser())
+
+    def q(entry):
+        return cli.build_entry_query(entry, recs, {"blackbox": None})
+    check("REQ-146a", "quartz settle.nightly → existing_coverage_found",
+          q("quartz settle.nightly")["verdict"] == "existing_coverage_found", str(q("quartz settle.nightly")["existing"]))
+    check("REQ-146b", "quartz settle.night (접두만 같음) → no_existing_coverage",
+          q("quartz settle.night")["verdict"] == "no_existing_coverage")
+    check("REQ-146c", "scheduled …#settleDaily (테스트 없음) → no_existing_coverage",
+          q("scheduled com.example.settle.schedule.SettleScheduler#settleDaily")["verdict"] == "no_existing_coverage")
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:

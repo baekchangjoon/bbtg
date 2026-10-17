@@ -213,6 +213,25 @@ check("REQ-011: 의존성 트리 섹션에 reader/writer [Table] 라인 (derive-
 check("REQ-011: 인터셉터 섹션 없음", "인터셉터/필터 DB 의존성" in _md, False)
 
 
+# 2차 REQ-144c: --entry-kind scheduled — settleDaily 루트 + [Table] ORDERS/SETTLEMENT (1차 Runner 경로와 동일 렌더)
+import subprocess as _sp  # noqa: E402
+_FIX_S = _SKILL_DIR.parent.parent / "tests" / "springboot-scheduled"
+_s_out = Path(_tf.mkdtemp())
+_ib = _sp.run([sys.executable, str(_SKILL_DIR.parent / "inspect-batch" / "cli.py"), "--scheduled",
+               "com.example.settle.schedule.SettleScheduler#settleDaily", "--path", str(_FIX_S), "--out", str(_s_out / "bm")],
+              capture_output=True, text=True)
+_s_maps = sorted((_s_out / "bm").rglob("*.json"))
+check("REQ-144c: inspect-batch 가 scheduled batch-map 생성", (_ib.returncode, len(_s_maps) >= 1), (0, True))
+_dmr = _sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "scheduled", "--batch-map", str(_s_maps[0]),
+                "--src-root", str(_FIX_S / "src/main/java"), "--output", str(_s_out / "dm")], capture_output=True, text=True) if _s_maps else None
+_dm_files = sorted((_s_out / "dm").glob("*.md"))
+_dm_text = _dm_files[0].read_text(encoding="utf-8") if _dm_files else ""
+check("REQ-144c: scheduled rc 0 + 산출 .md", (_dmr.returncode if _dmr else None, len(_dm_files)), (0, 1))
+check("REQ-144c: 루트 SettleScheduler.settleDaily", "SettleScheduler.settleDaily" in _dm_text, True)
+check("REQ-144c: [Table] ORDERS / SETTLEMENT", "[Table] ORDERS" in _dm_text and "[Table] SETTLEMENT" in _dm_text, True)
+check("REQ-144c: 루트 라벨 [Scheduled]", "[Scheduled]" in _dm_text, True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

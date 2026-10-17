@@ -38,8 +38,8 @@ Reader/Writer 의 입출력 테이블을 병합합니다. 산출물은 `{file_st
 ## Arguments
 
 - `--file` (`--entry-kind http` 에서 필수): 분석할 Controller Java 파일 경로
-- `--entry-kind` (선택): `http`(기본) | `batch` | `runner`. `batch|runner` 는 `--file` 대신 `--batch-map` 이 필요합니다
-- `--batch-map` (`batch|runner` 에서 필수): `inspect-batch` 산출물 JSON 경로
+- `--entry-kind` (선택): `http`(기본) | `batch` | `runner` | `scheduled`. `batch|runner|scheduled` 는 `--file` 대신 `--batch-map` 이 필요합니다
+- `--batch-map` (`batch|runner|scheduled` 에서 필수; `scheduled` 는 `scheduled_method`/`quartz_job` batch-map): `inspect-batch` 산출물 JSON 경로
 - `--method` (선택): 특정 핸들러 메서드(API 엔드포인트) 하나만 분석. 미지정 시 Controller의
   전체 엔드포인트를 분석. 지정 시 산출물 파일명에 `_{method}` 접미사가 붙습니다
   (예: `OrderController_createOrder.md`)
@@ -125,6 +125,13 @@ generate-tests.md 파이프라인에서 다음과 같이 참조합니다:
 2. 존재하면 → 산출물의 의존성 트리, DB 테이블 요약, 외부 연동 요약을 참조
 3. Step 2 (API Spec), Step 3 (External Dependency), Step 4 (DB State)의 하위 파일 탐색을 스킵
 4. 존재하지 않으면 → 기존 방식대로 스킬 파이프라인 실행
+
+## 스케줄 산출물 (`--entry-kind scheduled`)
+
+시작 메서드(`start_method.class/method`)에서 1차 Runner 경로와 같은 호출 트리를 만들고, 기본 정보의 진입점 라벨은
+`[Scheduled]`(`@Scheduled` 메서드) 또는 `[Quartz]`(Quartz Job)이다. `JdbcTemplate` 직접 SQL 처럼 호출 트리에 잡히지 않는 테이블은
+batch-map 의 `parallel_safety.tables` 로 보강해 `## 의존성 트리` 안의 `[Scheduled]`/`[Quartz]` 접근 테이블 노드에 `[Table]` 라인으로 싣는다
+(`derive-test-data` 가 읽는다).
 
 ## 배치 산출물 예시 (`--entry-kind batch`)
 

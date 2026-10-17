@@ -1597,16 +1597,32 @@ def parse_endpoint_arg(value: str) -> tuple:
     return None, canonical_path(value)
 
 
-_ENTRY_RE = re.compile(r"^(batch|runner)\s+(\S+)$")
+_ENTRY_RE = re.compile(r"^(batch|runner|scheduled|quartz)\s+(\S+)$")
 
 
 def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
-    """배치 진입점(batch <jobName> | runner <ClassName>) 질의 — BatchLauncher.launch 를 쓰는 기존 테스트를 찾는다."""
+    """배치 진입점(batch <jobName> | runner <ClassName>) 질의 — BatchLauncher.launch 를 쓰는 기존 테스트를 찾는다.
+
+    2차: scheduled <FQN#method> | quartz <group.name> 은 테스트 클래스명(<Class><Method>ScheduledBlackBoxTest /
+    <Group><Name>QuartzBlackBoxTest)의 단어 경계 일치로 판정한다 — 메서드명 단독 일치는 오탐이라 쓰지 않는다.
+    """
     m = _ENTRY_RE.match(entry_arg.strip())
     if not m:
-        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>"')
+        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>"')
     kind, name = m.group(1), m.group(2)
-    if kind == "batch":                  # Job 이름 뒤에 식별자 문자가 이어지면 다른 Job (settle ≠ settlementJob)
+    class_name_match = kind in ("scheduled", "quartz")
+    if kind == "scheduled":              # "scheduled com.example.X#method"
+        if "#" not in name:
+            raise ValueError('--entry 형식: "scheduled <FQN#method>" (예: scheduled com.example.SettleScheduler#settleDaily)')
+        cls, method = name.rsplit("#", 1)
+        simple = cls.rsplit(".", 1)[-1]
+        patterns = [re.compile(r"\b%s\b" % re.escape(simple + method[:1].upper() + method[1:] + "ScheduledBlackBoxTest"))]
+    elif kind == "quartz":               # "quartz group.name"
+        if "." not in name:
+            raise ValueError('--entry 형식: "quartz <group.name>" (예: quartz settle.nightly)')
+        group, jname = name.split(".", 1)
+        patterns = [re.compile(r"\b%s%sQuartzBlackBoxTest\b" % (group[:1].upper() + group[1:], jname[:1].upper() + jname[1:]))]
+    elif kind == "batch":                # Job 이름 뒤에 식별자 문자가 이어지면 다른 Job (settle ≠ settlementJob)
         patterns = [re.compile(r'spring\.batch\.job\.name=%s(?![\w.-])' % re.escape(name))]
     else:                                # Runner 는 단어 경계 일치 (Purge ≠ PurgeRunner). FQN 이면 FQN 과 단순 이름 둘 다
         names = [name] + ([name.rsplit(".", 1)[1]] if "." in name else [])
@@ -1614,9 +1630,12 @@ def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
     existing = []
     for rec in records:
         src = rec.get("source") or ""
-        if "BatchLauncher.launch(" not in src:
+        if class_name_match:             # 스케줄/Quartz: 테스트 클래스명 경계 일치
+            if not any(p.search(rec["java_class"].name) for p in patterns):
+                continue
+        elif "BatchLauncher.launch(" not in src:
             continue
-        if any(p.search(src) for p in patterns):
+        if class_name_match or any(p.search(src) for p in patterns):
             existing.append({"class": rec["java_class"].name, "path": rec["path"], "entry": entry_arg.strip(),
                              "signatures": sorted(set(re.findall(r'"(--?[\w.]+=[^"]*)"', src)))})
     bb = conventions.get("blackbox")
@@ -1928,7 +1947,8 @@ def main():
                     help="테스트 소스 루트 (반복 지정 가능, 기본: src/test/java 등 자동 탐지)")
     grp = ap.add_mutually_exclusive_group()
     grp.add_argument("--endpoint", help='질의할 엔드포인트 (예: "POST /api/owners")')
-    grp.add_argument("--entry", help='질의할 배치 진입점 (예: "batch settlementJob", "runner PurgeRunner")')
+    grp.add_argument("--entry", help='질의할 배치 진입점 (예: "batch settlementJob", "runner PurgeRunner", '
+                                      '"scheduled com.example.SettleScheduler#settleDaily", "quartz settle.nightly")')
     ap.add_argument("--verify-selection", metavar="CLASS",
                     help="이 클래스(FQN/클래스명/경로)가 빌드 태스크에서 선택되는지 검증 후 exit code 반환")
     ap.add_argument("--task", help="--verify-selection 대상 빌드 태스크 (기본: 추론된 블랙박스 태스크)")
