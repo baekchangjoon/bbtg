@@ -167,6 +167,12 @@ def validate_java_file(java_path, internal_pattern=None, profile="http", batch_m
     warnings.extend(quality_warnings)
 
     # 5. batch 프로파일 규칙 BB1~BB7
+    if profile == "scheduled":
+        sb_violations, sb_warnings = analyze_scheduled_rules(
+            java_code, _mask_java(java_code), _parse_methods(java_code), batch_map)
+        violations.extend(sb_violations)
+        warnings.extend(sb_warnings)
+
     if profile == "batch":
         bb_violations, bb_warnings = analyze_batch_rules(
             java_code, _mask_java(java_code), _parse_methods(java_code), batch_map, wiremock_dir)
@@ -922,7 +928,7 @@ def _check_naive_sql_split(methods: list) -> list:
 # ---------------------------------------------------------------------------
 _BB1_FORBIDDEN = ("org.springframework.batch.test.", "@SpringBatchTest", "JobLauncherTestUtils", "JobLauncher", "JobOperator", "JobRepository")
 # BB2: 단언 인자 안에서만 인정하는 메타/업무 테이블 조회 마커 (셋업용 Db.execute/update 는 해당 없음)
-_BB_QUERY = re.compile(r'\bBatchMeta\s*\.|\bDb\s*\.\s*(?:count|decimal|string|query\w*|select\w*|list\w*)\s*\(|\bBATCH_(?:JOB|STEP)_EXECUTION|\bexecuteQuery\s*\(')
+_BB_QUERY = re.compile(r'\bBatchMeta\s*\.|\bDb\s*\.\s*(?:count|decimal|string|query\w*|select\w*|list\w*)\s*\(|\.db\s*\(\s*\)\s*\.\s*(?:count|decimal|string|query\w*|select\w*|list\w*)\s*\(|\bBATCH_(?:JOB|STEP)_EXECUTION|\bexecuteQuery\s*\(')
 _BB_ASSERT = re.compile(r'(?<![\w.])(?:Assertions\s*\.\s*|[\w.]*Assertions\s*\.\s*)?(assert\w*)\s*\(')
 _BB_ASSIGN = re.compile(r'\b([A-Za-z_]\w*)\s*=(?!=)\s*([^;]*);')
 _BB_TEST_ANN = {"Test", "ParameterizedTest", "RepeatedTest", "TestFactory"}
@@ -1047,6 +1053,102 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
     return violations, warnings
 
 
+# ---------------------------------------------------------------------------
+# scheduled 프로파일 규칙 SB1~SB7 (spec §6)
+# ---------------------------------------------------------------------------
+_SB1_FORBIDDEN = ("@SpringBootTest", "SpringApplication.run(", "@EnableScheduling", "@EnableAsync", "SchedulerFactoryBean")
+_SB_LAUNCH = re.compile(r'(InvokeLauncher\.launch|ScheduledLauncher\.start|\.awaitDb)\s*\(')
+_SB_SETUP = re.compile(r'\.(executeFile|execute)\s*\(|WireMockStubs\.register\s*\(')
+_SB_LOG_ASSERT = re.compile(r'\.(stdout|stderr|awaitLog)\s*\(')
+_SB_SCHEMA_CREATE = re.compile(r'TestSchema\.create\s*\(')
+_SB_SCHEMA_TRY = re.compile(r'try\s*\((?:[^)]*;)?\s*TestSchema\s+\w+\s*=\s*TestSchema\.create')
+_SB_SCHEMA_DROP = re.compile(r'\.(drop|close)\s*\(\s*\)')
+_SB_LAUNCHER_TRY = re.compile(r'try\s*\((?:[^)]*;)?\s*ScheduledLauncher\s+\w+\s*=')
+_SB_LAUNCHER_VAR = re.compile(r'ScheduledLauncher\s+(\w+)\s*=\s*ScheduledLauncher\.start')
+_SB_DB_ACCESS = re.compile(r'\bDb\.(execute|executeFile|count|decimal|string|update)\s*\(')
+_SB_ENTRY_CLASS = re.compile(r'"([\w.]+)#\w+"')
+
+
+def _split_top_level_args(arg_src: str) -> list:
+    """괄호/중괄호/대괄호 깊이를 고려해 최상위 쉼표로 인자를 나눈다."""
+    parts, depth, cur = [], 0, []
+    for ch in arg_src:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    if "".join(cur).strip():
+        parts.append("".join(cur))
+    return parts
+
+
+def analyze_scheduled_rules(java_code: str, masked: str, methods: list, batch_map):
+    violations, warnings = [], []
+    for kw in _SB1_FORBIDDEN:
+        if kw in masked:
+            violations.append("[SB1] 인프로세스 실행(화이트박스) 금지: %s" % kw)
+    target_classes = set()
+    start_cls = ((batch_map or {}).get("start_method") or {}).get("class", "")
+    if start_cls:
+        target_classes.add(start_cls.rsplit(".", 1)[-1])
+    for fq in _SB_ENTRY_CLASS.findall(java_code):         # 런처에 넘기는 "pkg.Class#method" 의 클래스
+        target_classes.add(fq.rsplit(".", 1)[-1])
+    for cls in sorted(target_classes):
+        if re.search(r'\bnew\s+%s\s*\(' % re.escape(cls), masked):
+            violations.append("[SB1] 대상 스케줄러 클래스를 직접 생성합니다: new %s(…)" % cls)
+    helpers = _bb_query_helpers(methods)
+    iso_mode = ((batch_map or {}).get("isolation") or {}).get("mode", "db_per_test")
+    for m in methods:
+        if not (_BB_TEST_ANN & m.annotations):
+            continue
+        body = m.body_masked
+        launches = list(_SB_LAUNCH.finditer(body))
+        if not launches:
+            continue
+        if not _bb_asserts_observation(m, helpers):
+            violations.append("[SB2] %s(): TestSchema/Db 조회 결과를 assert 인자로 단언하지 않습니다 — exitCode()/invoke().ok() 만으로는 판정할 수 없습니다" % m.name)
+        for nth, call in enumerate(launches, 1):
+            d = _BB_DURATION.search(_paren_content(body, call.end() - 1))
+            label = "%s%s" % (call.group(1).lstrip("."), "" if nth == 1 else " (%d번째 호출)" % nth)
+            if not d:
+                violations.append("[SB3] %s(): %s 에 Duration 타임아웃 리터럴이 없습니다" % (m.name, label))
+                continue
+            secs = int(d.group(2)) * 60 if d.group(1) == "Minutes" else int(d.group(2)) if d.group(1) == "Seconds" else int(d.group(2)) // 1000
+            if secs > 600:
+                violations.append("[SB3] %s(): %s 타임아웃 %ds 가 10분을 넘습니다" % (m.name, label, secs))
+        for a in _BB_ASSERT.finditer(body):
+            parts = _split_top_level_args(body[a.end():_match_brace(body, a.end() - 1)])
+            checked = parts[:-1] if len(parts) >= 2 and _SB_LOG_ASSERT.search(parts[-1]) else parts   # 마지막 인자가 메시지(stderr 등)면 제외
+            if any(_SB_LOG_ASSERT.search(x) for x in checked):
+                violations.append("[SB6] %s(): 로그/출력(stdout·stderr·awaitLog)을 단언합니다 — 메시지는 계약이 아닙니다" % m.name)
+                break
+        starts = [c.start() for c in launches if c.group(1) != ".awaitDb"]
+        if starts and any(s.start() > min(starts) for s in _SB_SETUP.finditer(body)):
+            violations.append("[SB5] %s(): setup(executeFile/execute/WireMockStubs.register)이 런처 호출 뒤에 있습니다 — 발화 시점에 대상 행이 없습니다" % m.name)
+        if _SB_LAUNCHER_VAR.search(body) and not _SB_LAUNCHER_TRY.search(body) and not re.search(r'finally\s*\{[^}]*\.stop\(\)', body):
+            violations.append("[SB5] %s(): ScheduledLauncher 는 try-with-resources 또는 finally { stop(); } 안에서만 사용합니다" % m.name)
+        if iso_mode == "db_per_test":
+            if not _SB_SCHEMA_CREATE.search(body) and _SB_DB_ACCESS.search(body):
+                violations.append("[SB4] %s(): db_per_test 격리인데 TestSchema.create 없이 DB 에 접근합니다" % m.name)
+            if _SB_SCHEMA_CREATE.search(body) and not _SB_SCHEMA_TRY.search(body) and not (re.search(r'finally\s*\{', body) and _SB_SCHEMA_DROP.search(body)):
+                violations.append("[SB4] %s(): TestSchema 는 try-with-resources 또는 finally 안의 drop()/close() 로 정리해야 합니다" % m.name)
+    locks = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(masked_class_header(java_code))}
+    if _SB_LAUNCH.search(masked):
+        if "batch:global" not in locks:
+            violations.append("[SB7] @ResourceLock(\"batch:global\", mode=READ) 가 없습니다 — 스케줄 테스트 클래스는 전역 락을 선언해야 합니다")
+        if iso_mode == "lock":
+            for t in ((batch_map or {}).get("parallel_safety") or {}).get("tables", []):
+                key = "table:" + t["name"]
+                if locks.get(key) != "READ_WRITE":
+                    violations.append("[SB4] lock 모드: @ResourceLock(\"%s\", mode=READ_WRITE) 가 없습니다" % key)
+    return violations, warnings
+
+
 def masked_class_header(java_code: str) -> str:
     """클래스 선언 직전까지의 어노테이션 영역 (클래스 수준 @ResourceLock 만 본다)."""
     stripped = strip_java_comments(java_code)
@@ -1069,7 +1171,7 @@ def analyze_test_quality(java_code: str, profile: str = "http") -> tuple:
     warnings = []
 
     violations.extend(_check_negative_event_sentinel(java_code, masked, methods))
-    is_http = profile != "batch"
+    is_http = profile not in ("batch", "scheduled")
     if is_http:
         b2_violations, b2_warnings = _check_side_effect_keys(methods, by_name)
         violations.extend(b2_violations)
@@ -1312,8 +1414,8 @@ def main():
     parser.add_argument("--internal-package", default=None,
                         help="Internal package prefix to forbid importing (e.g. 'com.example.myapp'). "
                              "Auto-detected from project if omitted.")
-    parser.add_argument("--profile", choices=["http", "batch"], default="http",
-                        help="검증 프로파일 (기본 http). batch 는 BB1~BB7 규칙을 추가한다.")
+    parser.add_argument("--profile", choices=["http", "batch", "scheduled"], default="http",
+                        help="검증 프로파일 (기본 http). batch 는 BB1~BB7, scheduled 는 SB1~SB7 규칙을 추가한다.")
     parser.add_argument("--batch-map", default=None,
                         help="batch-map JSON (선택). 없으면 BB4/BB5/BB7 은 건너뛴다.")
     args = parser.parse_args()

@@ -1,0 +1,13 @@
+{
+  "kind": "scheduled_method",
+  "file_stem": "settle-scheduler-settle-daily",
+  "start_method": {"class": "com.example.settle.schedule.SettleScheduler", "method": "settleDaily"},
+  "isolation": {"mode": "db_per_test"},
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "tables": [
+      {"name": "ORDERS", "access": "read_write"},
+      {"name": "SETTLEMENT", "access": "insert"}
+    ]
+  }
+}

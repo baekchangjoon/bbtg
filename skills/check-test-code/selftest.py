@@ -1035,6 +1035,94 @@ check("REQ-016: B2 job-kebab 변환", (ctc._job_kebab("settlementJob"), ctc._job
       ("settlement-job", "daily-settlement-v2", "purge-runner"))
 
 
+# REQ-137~142/169: scheduled 프로파일 규칙 SB1~SB7
+def _sb(code, bm=None):
+    masked = ctc._mask_java(code)
+    methods = ctc._parse_methods(code)
+    return ctc.analyze_scheduled_rules(code, masked, methods, bm)
+
+_SHEAD = """@Execution(CONCURRENT)
+@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)
+class SettleSchedulerSettleDailyScheduledBlackBoxTest {
+"""
+_SOK = _SHEAD + """
+    @Test
+    void happyPath_settleDaily_invoke() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try (TestSchema s = TestSchema.create(tid)) {
+            s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", Map.of("TID", tid));
+            InvokeLauncher.Result r = InvokeLauncher.launch(tid,
+                    "com.example.settle.schedule.SettleScheduler#settleDaily",
+                    List.of("--spring.datasource.url=" + s.containerJdbcUrl()),
+                    Duration.ofMinutes(2));
+            assertTrue(r.invoke().ok(), r.stderr());
+            assertEquals(3, s.db().count("SELECT COUNT(*) FROM SETTLEMENT WHERE status = 'DONE'"));
+            assertEquals(0, s.db().count("SELECT COUNT(*) FROM ORDERS WHERE status = 'PENDING'"));
+        }
+    }
+}
+"""
+_SPROP = _SHEAD + """
+    @Test
+    void happyPath_settleDaily_property() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try (TestSchema s = TestSchema.create(tid)) {
+            s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", Map.of("TID", tid));
+            try (ScheduledLauncher app = ScheduledLauncher.start(tid,
+                    List.of("--spring.datasource.url=" + s.containerJdbcUrl(),
+                            "--app.settle.cron=${FIRE_CRON}"),
+                    Duration.ofSeconds(20))) {
+                app.awaitDb(s.db(), "SELECT COUNT(*) FROM SETTLEMENT WHERE status = 'DONE'", 3, Duration.ofSeconds(60));
+                assertEquals(1, s.db().count("SELECT COUNT(DISTINCT processed_at) FROM SETTLEMENT"));
+            }                                                                                           // stop() → docker stop/rm
+        }
+    }
+}
+"""
+_SPROP_SETUP_AFTER = _SPROP.replace(
+    '            s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", Map.of("TID", tid));\n', '').replace(
+    '                app.awaitDb(', '                s.db().executeFile("sql/late.sql", Map.of("TID", tid));\n                app.awaitDb(')
+_SNOTARGET = _SHEAD + """
+    @Test
+    void noTarget_settleDaily() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try (TestSchema s = TestSchema.create(tid)) {
+            InvokeLauncher.Result r = InvokeLauncher.launch(tid, "com.example.settle.schedule.SettleScheduler#nope",
+                    List.of("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
+            assertFalse(r.invoke().ok());
+            assertEquals(0, s.db().count("SELECT COUNT(*) FROM SETTLEMENT"));
+        }
+    }
+}
+"""
+_BM_SCHED = {"kind": "scheduled_method", "isolation": {"mode": "db_per_test"}, "parallel_safety": {"verdict": "shared_scan", "tables": [{"name": "ORDERS", "access": "read_write"}]}}
+_sbv = lambda code, bm=_BM_SCHED: _sb(code, bm)[0]
+_has = lambda tag, code, bm=_BM_SCHED: any(v.startswith(tag) for v in _sbv(code, bm))
+check("REQ-142: 기준 코드 통과", _sbv(_SOK), [])
+check("REQ-142: property 코드 통과", _sbv(_SPROP), [])
+check("REQ-141b: noTarget 코드 통과", _sbv(_SNOTARGET), [])
+check("REQ-137: @SpringBootTest → SB1", _has("[SB1]", "@SpringBootTest\n" + _SOK), True)
+check("REQ-137: SpringApplication.run → SB1", _has("[SB1]", _SOK.replace("InvokeLauncher.Result r =", "SpringApplication.run(App.class); InvokeLauncher.Result r =")), True)
+check("REQ-137: new SettleScheduler → SB1", _has("[SB1]", _SOK.replace("String tid =", "new SettleScheduler(null, null); String tid =")), True)
+check("REQ-169: stdout 단언 → SB6", _has("[SB6]", _SOK.replace('assertTrue(r.invoke().ok(), r.stderr());', 'assertTrue(r.invoke().ok(), r.stderr()); assertTrue(r.stdout().contains("done"));')), True)
+check("REQ-169: 메시지 인자 r.stderr() 는 허용", _has("[SB6]", _SOK), False)
+_only_ok = _SOK.replace('assertEquals(3, s.db().count("SELECT COUNT(*) FROM SETTLEMENT WHERE status = \'DONE\'"));', '').replace('assertEquals(0, s.db().count("SELECT COUNT(*) FROM ORDERS WHERE status = \'PENDING\'"));', '')
+check("REQ-138a: invoke().ok() 만 → SB2", _has("[SB2]", _only_ok), True)
+check("REQ-138c: 문자열 안 Db. 는 무시", _has("[SB2]", _only_ok.replace('r.stderr()', '"Db.count expected"')), True)
+check("REQ-139: 두 번째 awaitDb Duration 누락 → SB3", _has("[SB3]", _SPROP.replace('app.awaitDb(s.db(), "SELECT COUNT(*) FROM SETTLEMENT WHERE status = \'DONE\'", 3, Duration.ofSeconds(60));', 'app.awaitDb(s.db(), "SELECT 1", 1, Duration.ofSeconds(5)); app.awaitDb(s.db(), "SELECT 2", 1, TIMEOUT);')), True)
+check("REQ-139: 11분 → SB3", _has("[SB3]", _SOK.replace("Duration.ofMinutes(2)", "Duration.ofMinutes(11)")), True)
+check("REQ-139: 10분은 허용", _has("[SB3]", _SOK.replace("Duration.ofMinutes(2)", "Duration.ofMinutes(10)")), False)
+check("REQ-140a: TestSchema 없이 DB 접근 → SB4", _has("[SB4]", _SOK.replace("try (TestSchema s = TestSchema.create(tid)) {", "{ Object s = null;").replace("s.db()", "Db")), True)
+check("REQ-140a: create 후 close 없음 → SB4", _has("[SB4]", _SOK.replace("try (TestSchema s = TestSchema.create(tid)) {", "TestSchema s = TestSchema.create(tid); {")), True)
+check("REQ-140b: lock 모드 테이블 락 누락 → SB4", any("table:ORDERS" in v for v in _sbv(_SOK, {**_BM_SCHED, "isolation": {"mode": "lock"}})), True)
+check("REQ-141a: start 뒤 executeFile → SB5", _has("[SB5]", _SPROP_SETUP_AFTER), True)
+check("REQ-141b: setup 없는 noTarget 은 SB5 없음", _has("[SB5]", _SNOTARGET), False)
+check("REQ-141c: ScheduledLauncher try/finally 없음 → SB5", _has("[SB5]", _SPROP.replace("try (ScheduledLauncher app = ScheduledLauncher.start(", "ScheduledLauncher app = ScheduledLauncher.start(").replace("}                                                                                           // stop() → docker stop/rm", "")), True)
+check("REQ-142: batch:global 누락 → SB7", _has("[SB7]", _SOK.replace('@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)', '')), True)
+check("REQ-142: READ_WRITE 허용", _has("[SB7]", _SOK.replace("ResourceAccessMode.READ)", "ResourceAccessMode.READ_WRITE)")), False)
+check("REQ-137: 1차 batch 프로파일은 s.db() 조회를 BB2 근거로 인정", ctc._BB_QUERY.search("s.db().count(x)") is not None, True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
