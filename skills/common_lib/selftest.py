@@ -265,6 +265,12 @@ check("REQ-144b: 저장된 file_stem/pascal_name 우선", (_s.file_stem(), _s.pa
 (_d / "r.json").write_text(_json.dumps({"kind": "runner", "name": "PurgeRunner", "source_file": "x.java", "runner": {"class": "com.example.PurgeRunner", "start_method": "run"}}), encoding="utf-8")
 check("REQ-144b: 저장값 없으면 기존 파생", (_lbm(_d / "r.json").file_stem(), _lbm(_d / "r.json").pascal_name()), ("PurgeRunner", "PurgeRunner"))
 
+# REQ-144d: 스케줄 진입점 file_stem 공용 규칙 (inspect-batch 저장값 ↔ derive-test-data 유도값)
+from common_lib import entry_point as _ep  # noqa: E402
+check("REQ-144d: scheduled_file_stem / quartz_file_stem",
+      (_ep.scheduled_file_stem("com.example.HTTPPoller", "run"), _ep.scheduled_file_stem("SettleScheduler", "settleDaily"),
+       _ep.quartz_file_stem("my_group", "job"), _ep.quartz_file_stem("settle", "nightly")),
+      ("http-poller-run", "settle-scheduler-settle-daily", "my-group-job", "settle-nightly"))
 # REQ-162: cron_eval — 런타임 가드와 inspect-batch 정적 판정이 공유하는 cron 평가기
 from common_lib import cron_eval as _ce  # noqa: E402
 from datetime import datetime as _dt, timezone as _tz  # noqa: E402

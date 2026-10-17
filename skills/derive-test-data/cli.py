@@ -31,7 +31,9 @@ MYBATIS_SCRIPT = SKILL_DIR / "mapper_inspector.py"
 
 # ddl_parser 임포트 (selftest처럼 파일 경로로 로드되는 경우를 위해 skill 디렉토리를 path에 추가)
 sys.path.insert(0, str(SKILL_DIR))
+sys.path.insert(0, str(SKILL_DIR.parent))
 from ddl_parser import discover_ddl_paths, load_ddl_files  # noqa: E402
+from common_lib.entry_point import quartz_file_stem, scheduled_file_stem  # noqa: E402  (inspect-batch 와 같은 file_stem 단일 정의)
 
 # Default locations (can be overridden)
 DEFAULT_ARTIFACT_DIR = ".bbtg/artifacts/dependency-map"
@@ -569,10 +571,6 @@ def run_scan(directory: str, extra_args: list, save_artifact: bool = False,
 _ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|quartz)\s+(\S+)$")
 
 
-def _kebab(text: str) -> str:
-    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", text).lower()
-
-
 def parse_entry_arg(entry: str) -> tuple:
     """--entry "<kind> <name>" → (kind, name). scheduled 는 FQN#method, quartz 는 group.name 형식을 검증한다."""
     m = _ENTRY_ARG_RE.match((entry or "").strip())
@@ -590,9 +588,10 @@ def entry_artifact_stem(kind: str, name: str) -> str:
     """inspect-batch 가 저장하는 file_stem 규칙으로 dependency-map 산출물 파일명을 유도한다 (scheduled/quartz)."""
     if kind == "scheduled":
         cls, method = name.rsplit("#", 1)
-        return "%s-%s" % (_kebab(cls.rsplit(".", 1)[-1]), _kebab(method))
+        return scheduled_file_stem(cls, method)
     if kind == "quartz":
-        return "-".join(_kebab(part) for part in name.split(".", 1))
+        group, job = name.split(".", 1)
+        return quartz_file_stem(group, job)
     return re.sub(r"[^A-Za-z0-9_.-]", "_", name)
 
 

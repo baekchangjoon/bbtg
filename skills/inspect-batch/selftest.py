@@ -834,6 +834,10 @@ check("REQ-107d: 자체 탐지 — spring.quartz.jdbc.initialize-schema=always �
       _sched(SCHED_SRC, _SETTLE, app_props="spring.quartz.jdbc.initialize-schema=always\n")["isolation"]["ddl_strategy"], "files")
 check("REQ-107d: 자체 탐지 — spring.sql.init.mode=always → app_migration",
       _sched(SCHED_SRC, _SETTLE, app_props="spring.sql.init.mode=always\n")["isolation"]["ddl_strategy"], "app_migration")
+_hp = _sched({"com/example/s/HTTPPoller.java": """package com.example.s;
+import org.springframework.scheduling.annotation.Scheduled;
+public class HTTPPoller { @Scheduled(cron = "0 0 5 * * *") public void run() {} }"""}, "com.example.s.HTTPPoller#run")
+check("REQ-144d: file_stem 공용 규칙 (HTTPPoller#run → http-poller-run)", _hp["file_stem"], "http-poller-run")
 _gm = _sched({"com/example/s/Gen.java": """package com.example.s;
 import java.util.*; import org.springframework.scheduling.annotation.Scheduled;
 public class Gen { @Scheduled(cron = "0 0 5 * * *") public <T extends Comparable<T>> List<T> multi(Map<String, List<T>> m) { return null; } }"""}, "com.example.s.Gen#multi")

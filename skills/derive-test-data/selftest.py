@@ -317,6 +317,9 @@ check("REQ-146 quartz 파싱", dtd.parse_entry_arg("quartz settle.nightly"), ("q
 check("REQ-146 stem: scheduled", dtd.entry_artifact_stem(*dtd.parse_entry_arg("scheduled com.example.settle.schedule.SettleScheduler#settleDaily")),
       "settle-scheduler-settle-daily")
 check("REQ-146 stem: quartz", dtd.entry_artifact_stem(*dtd.parse_entry_arg("quartz settle.nightly")), "settle-nightly")
+check("REQ-144d: stem 은 inspect-batch 와 같은 공용 규칙 (HTTPPoller#run → http-poller-run, my_group.job → my-group-job)",
+      (dtd.entry_artifact_stem(*dtd.parse_entry_arg("scheduled com.example.HTTPPoller#run")), dtd.entry_artifact_stem(*dtd.parse_entry_arg("quartz my_group.job"))),
+      ("http-poller-run", "my-group-job"))
 _ent_root = Path(tempfile.mkdtemp())
 (_ent_root / ".bbtg/artifacts/dependency-map").mkdir(parents=True)
 (_ent_root / ".bbtg/artifacts/dependency-map/settle-scheduler-settle-daily.md").write_text("# x\n", encoding="utf-8")

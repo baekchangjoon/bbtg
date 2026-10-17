@@ -53,6 +53,24 @@ class EntryPoint:
         return "".join(p[0].upper() + p[1:] for p in parts)
 
 
+def kebab(text: str) -> str:
+    """camelCase·약어·구분자 → kebab-case (`HTTPPoller-run` → `http-poller-run`, `my_group-job` → `my-group-job`).
+    스케줄 진입점 file_stem 의 단일 정의 — inspect-batch 가 저장하고 derive-test-data 가 --entry 로 유도한다."""
+    text = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", text)
+    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1-\2", text)
+    return re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower()
+
+
+def scheduled_file_stem(class_name: str, method: str) -> str:
+    """@Scheduled 진입점 file_stem: <단순 클래스명>-<메서드> 의 kebab (FQN 이면 마지막 세그먼트만)."""
+    return kebab("%s-%s" % (class_name.rsplit(".", 1)[-1], method))
+
+
+def quartz_file_stem(group: str, name: str) -> str:
+    """Quartz JobDetail file_stem: <group>-<name> 의 kebab."""
+    return kebab("%s-%s" % (group, name))
+
+
 def _is_user_class(fqn: str) -> bool:
     return bool(fqn) and not fqn.startswith(FRAMEWORK_PREFIXES)
 

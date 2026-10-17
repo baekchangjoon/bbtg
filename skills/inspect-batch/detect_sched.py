@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from common_lib import cron_eval  # noqa: E402
+from common_lib import cron_eval, entry_point  # noqa: E402
 from common_lib.entry_point import EntryPoint  # noqa: E402,F401  (kind 모델 — load_batch_map 이 같은 JSON 을 읽는다)
 from common_lib.sql_tables import extract_tables_from_sql, find_mapper_root, find_mybatis_sql  # noqa: E402
 
@@ -381,10 +381,7 @@ def _load_props(root: Path) -> dict:
     return props
 
 
-def _kebab(text: str) -> str:
-    text = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", text)
-    text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1-\2", text)
-    return re.sub(r"[^A-Za-z0-9]+", "-", text).strip("-").lower()
+_kebab = entry_point.kebab                     # file_stem 규칙의 단일 정의 (derive-test-data 와 공유)
 
 
 def _pascal(text: str) -> str:
@@ -1055,7 +1052,7 @@ def analyze_scheduled(name: str, src_root: Path, parser, build_text: str, root, 
              "transactional": bool(_find_annot(method["annotations"], "Transactional") or re.search(r"@Transactional\b", cls.annots))}
     coexisting = sched_entries + quartz_entries + _batch_job_entries(classes)
     return {"kind": "scheduled_method", "name": full_name, "source_file": str(cls.path),
-            "file_stem": _kebab("%s-%s" % (cls.name, method["name"])), "pascal_name": _pascal(cls.name) + _pascal(method["name"]),
+            "file_stem": entry_point.scheduled_file_stem(cls.name, method["name"]), "pascal_name": _pascal(cls.name) + _pascal(method["name"]),
             "trigger": trigger, "start_method": start, "shedlock": shedlock, "injection": injection, "isolation": iso,
             "coexisting": coexisting, "parallel_safety": _parallel_safety(_method_tables(cls, method, classes, src_root)),
             "input_axes": [], "external_isolation": {"mode": "pending", "url_properties": [], "source": None},
@@ -1144,7 +1141,7 @@ def analyze_quartz(job_key: str, src_root: Path, parser, build_text: str, root, 
     start = {"class": job_fqn, "method": method_name, "signature": start_m["signature"] if start_m else "void %s(JobExecutionContext context)" % method_name,
              "async": False, "transactional": bool(start_m and _find_annot(start_m["annotations"], "Transactional"))}
     coexisting = sched_entries + quartz_entries + _batch_job_entries(classes)
-    stem = _kebab("%s-%s" % (job["group"], job["name"]))
+    stem = entry_point.quartz_file_stem(job["group"], job["name"])
     return {"kind": "quartz_job", "name": job_key, "source_file": str(config.path), "file_stem": stem,
             "pascal_name": _pascal(job["group"]) + _pascal(job["name"]),
             "trigger": trigger, "start_method": start,
