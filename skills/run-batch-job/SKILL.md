@@ -47,7 +47,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 | `--base-package` | 커버리지 대상 패키지 (JaCoCo includes) |
 | `--db-url/--db-user/--db-password`, `--wiremock-url` | 테스트 JVM 에 `-Dtest.*` 로 전달 |
 | `--batch-parallelism N` | 동시 배치 컨테이너 수 상한 (기본 2) |
-| `--run-id` | 라벨/exec 식별자 (기본 6자리 hex) |
+| `--run-id` | 라벨/exec 식별자 (기본 6자리 hex). **영숫자 1~10자**만 허용(위반 시 종료 코드 3) — tid 가 `T<runId><nonce 4><seq 4>` 이고 생성 테스트가 `P<tid>` 를 업무 키(예: `PARTNER_ID varchar(20)`)로 쓰기 때문 |
 | `--no-coverage` | JaCoCo 주입·머지·리포트 생략 |
 | `--include-tags <tag>` | 해당 태그만 실행 (`-Dgroups=`). 기본은 `diagnostic` 제외. Maven 전용 (Gradle 은 거부) |
 | `--launch -- <args>` | 테스트 없이 배치 1회 실행 (진단·수동 재현). exit code 와 stdout 꼬리 출력 |

@@ -187,7 +187,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 |---|---|---|
 | validator 없음 / 미지정 키 허용 | `bbtg.tid` 주입 | args 에 `bbtg.tid=<tid>` 추가 |
 | 미지정 키 거부, `bbtg.tid` 가 optional | `bbtg.tid` 주입 | 동일 |
-| 미지정 키 거부, 허용 키 중 자유 값을 넣을 수 있는 identifying 키 존재 | 그 키를 고유화 (`injected=false`) | 예: `partnerId=P<tid>` — `findExecutionByParam(job, "partnerId", value)` |
+| 미지정 키 거부, 허용 키 중 자유 값을 넣을 수 있는 identifying 키 존재 | 그 키를 고유화 (`injected=false`) | 예: `partnerId=P<tid>` — `findExecutionByParam(job, "partnerId", value)`. tid 는 `T<runId><nonce 4><seq 4>`(runId ≤ 10자, `run-batch-job` 이 검증) → `P<tid>` 는 최대 20자이므로 키 컬럼 길이를 확인한다 |
 | 해당 없음 | `null`, `verdict=shared_scan` 강제 | Job 당 1회 실행 케이스만 만든다. 메타는 `JOB_NAME` + 최신 `JOB_EXECUTION_ID` 로 조회 (직렬화 전제) |
 
 ### `expected.job_status` 별 단언

@@ -39,6 +39,8 @@ SUPPORT = _SKILL / "selftest_support"
 
 # REQ-025: compose 프로젝트명 정규화
 check("REQ-025: compose 프로젝트명 정규화", rbj.normalize_project_name("My Project.X"), "my-project-x")
+# REQ-025: run-id 형식 검증 (tid = T<runId><nonce4><seq4>, PARTNER_ID 등 varchar(20) 예산)
+check("REQ-025: run-id 형식 검증", [rbj.valid_run_id(x) for x in ("ab12f0", "A1B2C3D4E5", "A1B2C3D4E5F", "ab-12", "", "a_b")], [True, True, False, False, False, False])
 # REQ-027: 병렬도 → JUnit 설정 파라미터
 check("REQ-027: 병렬도 4", rbj.parallelism_props(4), ["-Djunit.jupiter.execution.parallel.config.fixed.parallelism=4"])
 check("REQ-027: 기본 2", rbj.parallelism_props(None), ["-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2"])

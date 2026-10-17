@@ -21,6 +21,15 @@ def normalize_project_name(name: str) -> str:
     return out or "bbtg"
 
 
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9]{1,10}$")
+
+
+def valid_run_id(run_id: str) -> bool:
+    """tid = "T" + runId + JVM nonce(4) + seq(4) 이고 생성 테스트는 "P" + tid 를 파티션 키(예: PARTNER_ID varchar(20))로 쓴다
+    → runId 는 영숫자 10자 이하여야 컨테이너 이름·exec 파일명·업무 키 길이 예산 안에 든다."""
+    return bool(RUN_ID_RE.match(run_id or ""))
+
+
 def parallelism_props(n) -> list:
     return ["-Djunit.jupiter.execution.parallel.config.fixed.parallelism=%d" % (n or 2)]
 
@@ -131,6 +140,10 @@ def main():
     ap.add_argument("launch_args", nargs="*")
     a = ap.parse_args()
     project_dir = Path(a.project_dir).resolve()
+    if a.run_id and not valid_run_id(a.run_id):
+        print("❌ --run-id 는 영숫자 1~10자여야 합니다 (받은 값: %r). tid = T<runId><nonce 4><seq 4> 이고 생성 테스트가 "
+              "'P'+tid 를 업무 키(예: PARTNER_ID varchar(20))로 쓰므로 runId 가 10자를 넘으면 키 길이를 초과합니다" % a.run_id)
+        sys.exit(EXIT_PRECHECK)
     run_id = a.run_id or secrets.token_hex(3)
     project_name = normalize_project_name(a.project_name or ("bbtg-" + project_dir.name))
     compose_path = project_dir / a.docker_compose
