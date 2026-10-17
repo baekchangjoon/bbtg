@@ -18,6 +18,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
  */
 @Tag("blackbox")
 @Execution(ExecutionMode.CONCURRENT)
+@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)          // 전역 락: Runner·테이블 미상 진입점(READ_WRITE)과 직렬화
 @ResourceLock(value = "table:ORDERS", mode = ResourceAccessMode.READ_WRITE)
 class FullScanJobBatchBlackBoxTest {
     private static final String JOB = "fullScanJob";

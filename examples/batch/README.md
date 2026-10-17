@@ -29,14 +29,14 @@
 | 경로 | 내용 |
 |------|------|
 | `.bbtg/references/` | `init-schema.sql` (derive-test-data·setup SQL 근거) |
-| `.bbtg/artifacts/` | batch-map(5종 + index), dependency-map, test-plan, key-params, find-external-calls, test-env, test-assets, dev-stack, coverage, mutation, batch-runs(최종 산출물 재측정 `ex001`) |
+| `.bbtg/artifacts/` | batch-map(5종 + index), dependency-map, test-plan, key-params, find-external-calls, test-env, test-assets, dev-stack, coverage, mutation, batch-runs(최종 산출물 재측정 `ex002`) |
 | `docker/` | `Dockerfile`(eclipse-temurin:17-jre + fat jar), `docker-compose.yml`(db mysql:8 `13307`, wiremock 3.5.4 `9091`, batch `profiles: [batch]`), `init-db/00-init-schema.sql`, `init-db/01-spring-batch-schema.sql`(spring-batch-core 5.1.1 `schema-mysql.sql`) |
 | `src/test/java/com/example/settle/blackbox/` | 테스트 5종 + `TimeoutDiagnosticTest`, 지원 클래스 `BatchLauncher`·`BatchMeta`(템플릿), `Db`, `WireMockStubs` |
 | `src/test/resources/sql/` | Job 별 setup/teardown SQL 13개 (`${PARTNER_ID}`, `${TID}`, `${AS_OF}` 를 PreparedStatement 파라미터로 바인딩) |
 | `src/test/resources/wiremock/` | 환율 스텁 4종 (success / unavailable(503, `ref` 쿼리 매칭, priority 1) / bad-request(400) / slow(10s, 진단 전용)), 모두 `urlPathPattern: "/t/${TID}/…"` |
 | `src/test/resources/junit-platform.properties` | 병렬 활성화 (병렬도는 `run-batch-job` 이 `-D` 로 덮어쓴다) |
 
-`coverage/`·`mutation/`·`batch-runs/` 는 아래 B6 명령을 최종 산출물(이 디렉토리)에 다시 실행해 얻은 기록이다(`--run-id ex001`).
+`coverage/`·`batch-runs/` 는 아래 B6 명령을 최종 산출물(이 디렉토리)에 다시 실행해 얻은 기록이다(`--run-id ex002`, 최종 리뷰 fix 라운드 후 재고정). `mutation/` 은 그 전 기록(`ex001`)이다.
 `run_e2e.py` 는 스크래치 저장소의 `.gitignore` 에 이 런타임 산출물과 `docker/jacoco-*`·`batch-output` 을 넣어 추적하지 않는다 —
 재측정이 추적 파일을 덮어써 E2E-B6 의 소스 복원 검사(`status --porcelain`)가 더러워지지 않게 하기 위해서다.
 
@@ -94,7 +94,7 @@ docker compose -f docker/docker-compose.yml -p bbtg-gen down -v --remove-orphans
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen \
   --test-classes SettlementJobBatchBlackBoxTest,FullScanJobBatchBlackBoxTest,StrictJobBatchBlackBoxTest,LegacyJobBatchBlackBoxTest \
   --base-package com.example.settle --db-url jdbc:mysql://localhost:13307/settledb --db-user settle_user --db-password settle_pass \
-  --wiremock-url http://localhost:9091 --run-id ex001
+  --wiremock-url http://localhost:9091 --run-id ex002
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py --classes SettlementProcessor,RateClient \
   --dependency-map .bbtg/artifacts/dependency-map/settlementJob.md
 
@@ -121,40 +121,40 @@ python3 tests/e2e/batch/run_e2e.py --all --keep
 
 | 클래스 | 락 | 케이스 | 결과 |
 |---|---|---|---|
-| `SettlementJobBatchBlackBoxTest` | `table:ORDERS`·`table:PARTNER`·`table:SETTLEMENT` READ | 10 — happyPath ×4(paidOrders_settled, highAmount_feeApplied, lowAmount_noFee, otherPartnerFiltered), skipPath ×2(withinLimit, overLimit), errorPath ×3(missingPartnerId — NOT_LAUNCHED, partnerNotRegistered_highAmount, rateBadRequest), invalidInput_emptyPartnerId | 10/10 green |
-| `FullScanJobBatchBlackBoxTest` | `table:ORDERS` READ_WRITE | 2 — pendingExpired, noPending_zeroWrite | 2/2 green |
-| `StrictJobBatchBlackBoxTest` | `table:LEDGER` READ_WRITE | 3 — closesOpenLedgers, negativeBalance_fails, invalidInput_missingAsOfDate(NOT_LAUNCHED) | 3/3 green |
-| `LegacyJobBatchBlackBoxTest` | `table:ORDERS` READ_WRITE | 1 — legacyMigrated | 1/1 green |
-| `PurgeRunnerRunBlackBoxTest` | `table:ORDERS` READ_WRITE | 3 — purge_deletesExpired, dryRun_deletesNothing, unknownMode_exit2_ordersUnchanged | 3/3 green |
+| `SettlementJobBatchBlackBoxTest` | `batch:global`·`table:ORDERS`·`table:PARTNER`·`table:SETTLEMENT` READ | 10 — happyPath ×4(paidOrders_settled, highAmount_feeApplied, lowAmount_noFee, otherPartnerFiltered), skipPath ×2(withinLimit, overLimit), errorPath ×3(missingPartnerId — NOT_LAUNCHED, partnerNotRegistered_highAmount, rateBadRequest), invalidInput_emptyPartnerId | 10/10 green |
+| `FullScanJobBatchBlackBoxTest` | `batch:global` READ + `table:ORDERS` READ_WRITE | 2 — pendingExpired, noPending_zeroWrite | 2/2 green |
+| `StrictJobBatchBlackBoxTest` | `batch:global` READ + `table:LEDGER` READ_WRITE | 3 — closesOpenLedgers, negativeBalance_fails, invalidInput_missingAsOfDate(NOT_LAUNCHED) | 3/3 green |
+| `LegacyJobBatchBlackBoxTest` | `batch:global` READ + `table:ORDERS` READ_WRITE | 1 — legacyMigrated | 1/1 green |
+| `PurgeRunnerRunBlackBoxTest` | `batch:global`·`table:ORDERS` READ_WRITE (batch-map `tables: []` → 전역 배제) | 3 — purge_deletesExpired, dryRun_deletesNothing, unknownMode_exit2_ordersUnchanged | 3/3 green |
 | `TimeoutDiagnosticTest` (`@Tag("diagnostic")`) | settlement 와 동일 | 1 — 5초 타임아웃 → "batch timeout" + 컨테이너 부재 확인 후 **의도적으로 실패** | 기대대로 red |
 
-- 고정 기록(`--run-id ex001`, 커버리지 포함, 병렬도 2, fresh DB): Tests run 16, Failures 0, 배치 실행 16회(exit 0 14회, exit 1 2회 = validator 거부 NOT_LAUNCHED 2건), 37초. 생성 직후 첫 실행도 수정 루프 0회로 green 이었다.
-- `batch-runs/ex001/summary.json`: `runs=16`, `total_seconds=111.2`, **`avg_seconds=6.9`**, **`max_concurrency=9`**.
+- 고정 기록(`--run-id ex002`, 커버리지 포함, 병렬도 2, fresh DB): Tests run 16, Failures 0, 배치 실행 16회(exit 0 14회, exit 1 2회 = validator 거부 NOT_LAUNCHED 2건), 38초. 생성 직후 첫 실행도 수정 루프 0회로 green 이었다.
+- `batch-runs/ex002/summary.json`: `runs=16`, `total_seconds=104.4`, **`avg_seconds=6.5`**, **`max_concurrency=9`**. 실행 기록 디렉터리는 invocation 마다 비워지므로(같은 run-id 재사용 시 누적 없음) 이 수치는 이 1회 실행만의 값이다.
 - 실패 Job(skip 한도 초과·4xx·수수료율 null)의 exit code 는 0 이었다 — `exit_code.generator=none` 판정과 일치하므로 Job 테스트는 exit code 를 COMPLETED 의 보조 단언으로만 쓴다. validator 거부는 exit 1 이지만 단언하지 않는다.
 
-## E2E 결과 (`python3 tests/e2e/batch/run_e2e.py --all --keep`, 2026-10-17, RUN_ID `f862f1`, 650초)
+## E2E 결과 (`python3 tests/e2e/batch/run_e2e.py --all --keep`, 2026-10-17, RUN_ID `203614`, 최종 리뷰 fix 라운드 2 후)
 
 | 케이스 | REQ | 결과 |
 |---|---|---|
-| E2E-B1 | 018, 019 | PASS — 고정 산출물 세트 + check-test-code batch 프로파일 5클래스 |
-| E2E-B2 | 021, 022, 025, 026, 031, 039, 050, 051 | PASS — 4 Job 클래스 16건 green, assess-coverage 2/2 PASS, 0건 실행 → 비0 |
-| E2E-B3 | 021, 027, 036 | PASS — 5클래스 병렬도 4로 5회 반복 green, max_concurrency=9 |
-| E2E-B4 | 020 | PASS — fullScanJob/settlementJob 실행 구간 비중첩 |
+| E2E-B1 | 018, 019 | PASS — 고정 산출물 세트 + check-test-code batch 프로파일 5클래스 (`batch:global` 전역 락 포함) |
+| E2E-B2 | 021, 022, 025, 026, 031, 039, 050, 051 | PASS — 4 Job 클래스 green, assess-coverage 2/2 PASS, 0건 실행 → EXIT_TESTS(1) + "실행 건수 0" |
+| E2E-B3 | 021, 027, 036 | PASS — 5클래스 병렬도 4로 5회 반복 green, max_concurrency=8 |
+| E2E-B4 | 020 | PASS — fullScanJob(2회)/settlementJob(10회) 실행 구간 비중첩 |
 | E2E-B5 | 023 | PASS — Runner 3건 |
-| E2E-B6 | 035, 053 | PASS — 뮤테이션 verdict PASS, 소스 복원(git clean), **235초** ≤ 2400 |
+| E2E-B6 | 035, 053 | PASS — 뮤테이션 verdict PASS, 소스 복원(git clean), **239초** ≤ 2400 |
 | E2E-B7 | 029 | PASS — 누수 0 |
-| E2E-B8 | 037 | PASS (Task 13 범위지만 이 실행에서도 통과) |
+| E2E-B8 | 037 | PASS — run_tests 40/40, selftests 15/15, compileall |
 | E2E-B9 | 028 | PASS — "batch timeout" 실패 + 컨테이너 제거 |
-| E2E-B10 | 045 | PASS — SIGINT → 정리 + 비0 종료 |
+| E2E-B10 | 045 | PASS — 컨테이너 관측 후 SIGINT → 프로세스 그룹 종료·정리 + 비0 종료, 누수 0 |
 | E2E-B11 | 033 | PASS |
 | E2E-B12 | 006, 034 | PASS |
-| E2E-B13 | 032, 039 | PASS — 메타 스키마 제거 시 "메타 미기록" 실패 |
+| E2E-B13 | 032, 039 | PASS — 메타 스키마 제거 시 "메타 미기록" 실패 (waited 8~13ms, ≤ 11초) |
 | E2E-B14 | 024 | PASS |
-| docs_check | 040, 024 | FAIL — README/plugin.json/ci.yml 갱신은 Task 13 범위 |
+| docs_check | 040, 024 | PASS |
 
-E2E 스크래치의 `batch-runs/f862f1/summary.json`(같은 RUN_ID 로 돈 B2~B13 누적): `runs=226`, `total_seconds=1114.3`,
-**`avg_seconds=4.9`**, **`max_concurrency=10`**. 요구사항 추적 매트릭스(`docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md`)의
-해당 REQ 행을 🟢 로 갱신했다(Coverage 22/49).
+실행 기록 디렉터리(`batch-runs/<RUN_ID>/`)는 run-batch-job invocation 마다 비워지므로 E2E 스크래치의 summary.json 은 마지막
+invocation(B13)만 담는다 — 케이스별 동시 실행도는 위 표(B3 `max_concurrency=8`)로 본다. 요구사항 추적 매트릭스
+(`docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md`)는 대상 REQ 기준 100% green 이다.
 
 ## 커버리지 (assess-coverage, INSTRUCTION 판정 / BRANCH 병기)
 
@@ -173,7 +173,7 @@ RateClient 의 미커버 분기는 "응답 본문에 rate 없음(빈 본문) →
 - 결과: **PASS — 샘플 스코어 85.7%** (임계값 80%), KILLED 6 / SURVIVED 1 / INVALID 1 (분모 7, 계획 8), 소요 235.3초(뮤턴트당 약 29초), `mutants_executed=8`. 종료 후 소스 원복 확인(`mutation/SettlementProcessor_process.result.json`).
 - M01 INVALID: `findFeeRate` 대입 제거 → 컴파일 불가.
 - M07 SURVIVED: `setScale(2)` → `setScale(3)`. SETTLEMENT.AMOUNT_KRW 가 `decimal(15,2)` 라 저장 시 다시 2자리로 반올림되어 블랙박스로 관측할 수 없는 등가 뮤턴트로 판단했다.
-- REQ-053 첫 측정(생성 직후): run-batch-job 39초 + assess-coverage 0초 + assess-mutation 240초 = **279초** (잠정 상한 2400초 이내, 개정 불필요). 고정 기록 재측정: 37초 + 0초 + 235초 = 272초. E2E-B6: 235초.
+- REQ-053 첫 측정(생성 직후): run-batch-job 39초 + assess-coverage 0초 + assess-mutation 240초 = **279초** (잠정 상한 2400초 이내, 개정 불필요). 고정 기록 재측정: 37초 + 0초 + 235초 = 272초. E2E-B6: 235초(최종 리뷰 fix 라운드 2 후 239초).
 
 ## 생성 체크리스트 (manual, 요구사항명세 대응)
 
