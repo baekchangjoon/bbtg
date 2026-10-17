@@ -823,7 +823,14 @@ public class Proc implements org.springframework.batch.item.ItemProcessor<Order,
 _kp = run_key_params_source(_PROC, "process", extra_args=["--entry-kind", "batch"])
 _names = {p["name"]: p for p in _kp["parameters"]}
 check("REQ-013: @Value jobParameters 필드 → RED", _names.get("partnerId", {}).get("impact"), "RED")
-check("REQ-013: partnerId reasons 에 EQUALITY_CHECK/DB_WHERE", {r["type"] for r in _names.get("partnerId", {}).get("reasons", [])} >= {"EQUALITY_CHECK", "DB_WHERE"}, True)
+sys.path.insert(0, str(_SKILL_DIR.parent))
+from common_lib.source_parser import TREE_SITTER_AVAILABLE  # noqa: E402
+_partner_reasons = {r["type"] for r in _names.get("partnerId", {}).get("reasons", [])}
+if TREE_SITTER_AVAILABLE:
+    check("REQ-013: partnerId reasons 에 EQUALITY_CHECK/DB_WHERE", _partner_reasons >= {"EQUALITY_CHECK", "DB_WHERE"}, True)
+else:
+    check("REQ-013: partnerId reasons 에 EQUALITY_CHECK (폴백)", "EQUALITY_CHECK" in _partner_reasons, True)
+    print("  SKIP REQ-013: DB_WHERE (tree-sitter 없음 — 정규식 폴백은 mapper 호출 taint 미지원)")
 check("REQ-013: item.getAmount 분기 BRANCH_CONDITION", any(r["type"] == "BRANCH_CONDITION" for r in _names.get("amount", {}).get("reasons", [])), True)
 _TASKLET = '''package a;
 public class T implements org.springframework.batch.core.step.tasklet.Tasklet {

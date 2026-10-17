@@ -129,6 +129,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
   사람이 읽는 설명은 `expected.note`에 둔다.
 - **산출물 이름**: 플랜은 `test-plan/{file_stem}.md`, key-params는 기존대로 `key-params/{Class}_{method}.json`.
   `summary`에 `skipPath` 건수가 추가된다.
+- **한계**: 배치 mapper 호출 인자의 `DB_WHERE` reason 은 tree-sitter 가 있어야 산출된다 (정규식 폴백은 `BRANCH_CONDITION`/`EQUALITY_CHECK` 만).
 
 ## Output
 
