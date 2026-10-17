@@ -22,8 +22,9 @@ It verifies the actual server without internal mocking, and runs the entire proc
 - Pure HTTP request/response verification with RestAssured
 - External integration stubbing with WireMock
 - DB state verification via direct JDBC
-- 23 skills (3 orchestration, 17 analysis/execution/operations, 3 load testing) covering everything from source code analysis to execution and verification
+- 25 skills (4 orchestration, 18 analysis/execution/operations, 3 load testing) covering everything from source code analysis to execution and verification
 - Black-box tests for Spring Batch 5.x Jobs and one-shot Runners (`CommandLineRunner`/`ApplicationRunner` implementations; Spring Cloud Task apps count when they use these interfaces) — 6.x is detection-only, execution unverified. Supported DBs: MySQL/MariaDB/PostgreSQL
+- Black-box tests for `@Scheduled` and Quartz scheduled jobs — triggered by an injected invoker or a one-shot property override, isolated by a per-test DB schema (MySQL/MariaDB)
 - JaCoCo server-side coverage measurement
 
 ---
@@ -45,6 +46,8 @@ bbtg/
     ├── inspect-batch/       # Spring Batch Job/Runner entry point detection + batch-map artifact
     ├── run-batch-job/       # runs the batch container N times + merges per-run JaCoCo exec files
     ├── generate-batch-tests/    # batch test generation pipeline (+ templates/: BatchLauncher.java, BatchMeta.java)
+    ├── run-scheduled-job/       # runs scheduled tests: override jar build + startup probe + merges per-run JaCoCo exec files
+    ├── generate-scheduled-tests/    # scheduled test generation pipeline (+ templates/: ScheduledLauncher, InvokeLauncher, QuartzMeta, TestSchema, etc.; templates/override/: injected invoker beans)
     ├── common_lib/               # common library (Java parser, ER graph, logger, etc.)
     ├── inspect-stack/         # project technology stack detection
     ├── dependency-map/          # Controller dependency tree analysis
@@ -105,7 +108,7 @@ In a Claude Code session, register the bbtg directory as a local marketplace and
 
 After updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
 
-Installing automatically registers 23 skills (the 3 orchestration skills `generate-tests`, `run-tests` and `generate-batch-tests` + 17 analysis/execution/operations skills + 3 load testing skills) and
+Installing automatically registers 25 skills (the 4 orchestration skills `generate-tests`, `run-tests`, `generate-batch-tests` and `generate-scheduled-tests` + 18 analysis/execution/operations skills + 3 load testing skills) and
 the slash commands (`/bbtg:create`, `/bbtg:run`).
 There is no need to copy files into the target project — the scripts inside the skills run directly from the plugin path (`${CLAUDE_PLUGIN_ROOT}`).
 
@@ -169,7 +172,7 @@ The outputs are `{Job}BatchBlackBoxTest.java`, per-Job setup/teardown SQL, and W
 
 **Prerequisites (batch):** JDK 17 on the host (`run-batch-job` calls `mvn`/`java` on the host), Docker + compose v2, tree-sitter for full analysis (`pip install -r requirements.txt`), and the target app must build a runnable jar (Spring Boot fat jar).
 
-**Routing:** `/bbtg:create` uses the HTTP pipeline (`generate-tests`) when the target file has `@RestController`/`@Controller`; otherwise it runs `inspect-batch --list` and uses the batch pipeline when the Job/Runner is listed as an entry point. If neither or both apply, it asks the user.
+**Routing:** `/bbtg:create` uses the HTTP pipeline (`generate-tests`) when the target file has `@RestController`/`@Controller`; otherwise it runs `inspect-batch --list` and uses the batch pipeline when the Job/Runner is listed as an entry point. If neither or both apply, it asks the user. A `@Scheduled` method or a Quartz Job is listed by `inspect-batch --list` as a `scheduled_method`/`quartz_job` entry point and is routed to the scheduled pipeline (`generate-scheduled-tests`); a cached `index.json` is reused when present.
 
 Running generated batch tests (`/bbtg:run`):
 
@@ -180,6 +183,17 @@ Running generated batch tests (`/bbtg:run`):
 `/bbtg:run` picks the runner by class name — `*BatchBlackBoxTest`/`*RunBlackBoxTest` go to `run-batch-job`, everything else to `run-tests`. The E2E suite that checks the whole batch pipeline against the sample project is `python3 tests/e2e/batch/run_e2e.py` (select cases with e.g. `--case E2E-B1`; Docker required).
 
 > `$CLAUDE_PLUGIN_ROOT/skills/<x>/cli.py` in the docs is the installed plugin path. When running from a clone of this repository, it is the same as `python3 skills/<x>/cli.py` from the clone root.
+
+### Scheduled job test generation: prompt example
+
+A `@Scheduled` method or a Quartz Job has no HTTP request and no process exit; the scheduler calls it. It therefore uses a dedicated pipeline (`generate-scheduled-tests`):
+
+```
+Generate a scheduled black-box test for settleDaily in
+src/main/java/com/example/settle/SettleScheduler.java.
+```
+
+The outputs are `{Class}{Method}ScheduledBlackBoxTest.java` (`*QuartzBlackBoxTest.java` for Quartz), per-test setup SQL, and WireMock stubs. `/bbtg:run` sends `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` to `run-scheduled-job`; when they are mixed with batch tests, it runs both runners in sequence and shares `--server-dir`. See the "Scheduled job (@Scheduled / Quartz) testing" section below.
 
 ### Test execution: second prompt example
 
@@ -245,6 +259,13 @@ When running tests, BBTG performs the following loop:
 | `inspect-batch` | Detects Spring Batch Jobs (5.x) and `CommandLineRunner`/`ApplicationRunner` implementations and emits a batch-map JSON with the step structure, JobParameters contract, external calls, and `parallel_safety` (`partitioned`/`shared_scan`/`unknown`). 6.x is detection-only |
 | `run-batch-job` | Runs the generated batch tests. One batch execution = one container (`docker compose run`), N executions in parallel; merges the per-run JaCoCo exec files into a report. Includes a label-scoped leak gate and timeout cleanup |
 | `generate-batch-tests` | Orchestrates `inspect-batch` → `dependency-map`/`plan-tests`/`find-external-calls`/`derive-test-data` → code generation → `check-test-code --profile batch` → `run-batch-job`. Copies the `templates/BatchLauncher.java` and `BatchMeta.java` support classes into the target project |
+
+### Scheduled job testing skills
+
+| Skill | Description |
+|-------|-------------|
+| `generate-scheduled-tests` | Orchestrates `inspect-batch --list` (`scheduled_method`, `quartz_job`) → trigger path decision (injected invoker / property override) → `dependency-map`/`plan-tests`/`derive-test-data` → code generation → `check-test-code` → `run-scheduled-job`. Copies support classes such as `ScheduledLauncher`, `InvokeLauncher`, `QuartzMeta`, `TestSchema`, and the invoker override sources into the target project |
+| `run-scheduled-job` | Runs the generated scheduled tests. Includes the override jar build (`--build-override`), the startup probe (`--probe-startup`), per-test DB schema isolation, per-run JaCoCo exec merging, a label-scoped leak gate and timeout cleanup |
 
 `dependency-map` (`--entry-kind batch|runner`), `plan-tests` (`--entry-kind batch`), `check-test-code` (`--profile batch`), `derive-test-data`, and `scan-test-assets` are extended to accept batch input.
 
@@ -360,6 +381,29 @@ Design document: [`docs/superpowers/specs/2026-10-16-batch-blackbox-support-desi
 
 ---
 
+## Scheduled job (@Scheduled / Quartz) testing
+
+A `@Scheduled` method or a Quartz Job has no entry point that callers can reach; the scheduler invokes it on a clock. BBTG runs the deployable artifact (fat jar) as a Docker container, fires the schedule exactly once, and observes only business DB state. There are two trigger paths.
+
+- **Injection path (default)**: two bbtg beans (`BbtgOverrideConfig` and the invoker) are added to the target app's context through an override jar built by `run-scheduled-job --build-override`, and the test calls the target method once through the invoker. It handles hard-coded crons and `@Async` methods, but because two bbtg beans enter the SUT context it is **gray-box**, not pure black-box. The override beans exist only in the injection-path container (`scheduled-inject`).
+- **Property path**: when the cron / `fixedDelay` value is externalized to a property, the app is started with only that value overridden so it fires once. It leaves the app code untouched and is a true black box, but its behavior depends on the app configuration (`initialDelay`, other co-existing schedules, the `@Async` executor), so "프로퍼티 경로는 best-effort, 주입 경로가 기본" (the property path is best-effort; the injection path is the default).
+- **Schema isolation**: each test gets its own DB schema (`db_per_test`) so parallel runs cannot interfere. Isolation is supported on MySQL/MariaDB only; PostgreSQL is serialized in `lock` mode (`@ResourceLock`).
+- **ShedLock and Quartz**: tests can assert the skip when a ShedLock is held (`lockHeld`) and the trigger state of the Quartz JDBC JobStore (`QuartzMeta`).
+- **Measured results**: `examples/scheduled/README.md` holds the frozen artifacts and the commands from running the pipeline on all 6 entry points (`scheduled_method` 4, `quartz_job` 2) of the `tests/springboot-scheduled` sample (Spring Boot 3.2.5, Quartz 2.3.2, ShedLock 5.13, MyBatis, MySQL 8).
+
+### Limitations / known constraints
+
+- Gray-box scope: the injection path (`scheduled-inject`) puts two override beans into the SUT context. A result verified through the property path does not replace the injection-path result.
+- Per-test schema isolation supports MySQL/MariaDB only. PostgreSQL is serialized in `lock` mode, so there is no parallel gain.
+- Confirming a single firing needs an allowance (the time to wait for the fire) that depends on the environment (CPU, Docker speed). A slow environment may need a value above the recommended one.
+- `--batch-parallelism` only sets JUnit's `fixed.parallelism`; it is not a hard cap on concurrent containers (same as batch). Isolation is guaranteed by the schema (or `@ResourceLock`).
+- Targets with a non-empty or ambiguous `@Async` executor cannot be confirmed complete through the property path. See the limitations section of the design document and `examples/scheduled/README.md` for the full list.
+- `examples/scheduled/README.md` and the SKILL.md files are written in Korean.
+
+Design document: [`docs/superpowers/specs/2026-10-17-scheduled-blackbox-support-design.md`](docs/superpowers/specs/2026-10-17-scheduled-blackbox-support-design.md) · Requirements specification: [`docs/superpowers/requirements/2026-10-17-scheduled-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-17-scheduled-blackbox-support-requirements.md)
+
+---
+
 ## Skill verification tests
 
 The `tests/` folder contains automated verification tests for the bbtg skills. Skills are verified against 4 fixture projects, and check-test-code is verified with a separate fixture.
@@ -383,7 +427,7 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### Skill selftests (fixture-independent)
 
-Separately from the fixture integration verification, regressions for 15 selftest suites (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
+Separately from the fixture integration verification, regressions for 17 selftest suites (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, run-scheduled-job, generate-scheduled-tests, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
 Most run anywhere immediately, without external dependencies (tree-sitter, Docker, DB).
 
 inspect-stack and inspect-auth are verified only by the fixture tests above; `triage-ci-failures` and the 3 load testing skills (k6/locust/jmeter) have no automated regression tests in this repository.
@@ -421,6 +465,7 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | springboot-jpa | Spring Boot | JPA | Gradle |
 | spring-mybatis | Spring Framework | MyBatis | Maven |
 | springboot-batch | Spring Boot + Spring Batch | MyBatis | Maven |
+| springboot-scheduled | Spring Boot + @Scheduled/Quartz/ShedLock | MyBatis | Maven |
 | validate-fixtures | — | — | — |
 
 ### Verified skills
@@ -436,7 +481,7 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | derive-test-data | Verifies table/column extraction in the JSON output (MyBatis/JPA modes) |
 | check-test-code | Verifies correct test → PASS, violating test → FAIL + the specific violation items |
 
-On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (40 cases) and skill selftests (15 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
+On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (50 cases) and skill selftests (17 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
 
 ---
 
@@ -470,6 +515,10 @@ The skill/documentation defects revealed by this run (e.g. `plan-tests` misjudgi
 ### Batch sample: `examples/batch/`
 
 `examples/batch/` holds frozen artifacts from running the batch pipeline (`generate-batch-tests` → `run-batch-job`) against all 5 entry points (`settlementJob`, `fullScanJob`, `strictJob`, `legacyJob`, `PurgeRunner`) of the `tests/springboot-batch` fixture (Spring Boot 3.2.5, Spring Batch 5.1.1, MyBatis, MySQL 8): batch-maps, the generated tests/SQL/WireMock stubs, run records, coverage, and mutation results. The commands that were run and the defects found are in `examples/batch/README.md`.
+
+### Scheduled job sample: `examples/scheduled/`
+
+`examples/scheduled/` holds frozen artifacts from running the scheduled pipeline (`generate-scheduled-tests` → `run-scheduled-job`) against all 6 entry points of the `tests/springboot-scheduled` fixture (Spring Boot 3.2.5, Quartz JDBC JobStore, ShedLock, MyBatis, MySQL 8): batch-maps, the generated tests/SQL/WireMock stubs, the override jar sources, run records, coverage, and mutation results. They show that the frozen artifacts satisfy the design contract; they do not prove that the LLM code-generation step always produces the same result. The commands that were run are in `examples/scheduled/README.md`, which is written in Korean.
 
 The JaCoCo coverage report is generated in the target project when the pipeline runs (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`). Each fixture project in the `tests/` folder (`tests/<fixture>/.bbtg/artifacts/`) also contains example analysis-skill artifacts.
 

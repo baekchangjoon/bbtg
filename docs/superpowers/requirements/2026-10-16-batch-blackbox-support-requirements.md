@@ -504,12 +504,12 @@ spec의 다음 서술은 비행위적(설명·근거)이거나 다른 REQ의 수
 | REQ-035 | 뮤테이션 게이트 판정 | `run_e2e.py::E2E-B6` | E2E | 🟢 green |
 | REQ-053 | 뮤테이션 소요 시간 | `run_e2e.py::E2E-B6` | E2E | 🟢 green |
 | REQ-036 | 병렬 안정성 | `run_e2e.py::E2E-B3` | E2E | 🟢 green |
-| REQ-037 | HTTP 회귀 0 | CI `tests` job(`run_tests.py` 40/40, `run_selftests.py` 15/15), CI `compat-py39` job; 로컬 `run_e2e.py::E2E-B8` | CLI-fixture+selftest | 🟢 green |
+| REQ-037 | HTTP 회귀 0 | CI `tests` job(`run_tests.py` 40/40, `run_selftests.py` 15/15; 2차에서 수치 갱신: 50/50, 17/17), CI `compat-py39` job; 로컬 `run_e2e.py::E2E-B8` | CLI-fixture+selftest | 🟢 green |
 | REQ-038 | 리팩터 동작 보존 | 리팩터 커밋에서 `server-coverage/selftest.py`, `dependency-map/selftest.py`, `run_tests.py` | selftest+CLI-fixture | 🟢 green |
 | REQ-039 | BatchMeta 식별(정상·0건) | `run_e2e.py::E2E-B2`, `::E2E-B13` | E2E | 🟢 green |
 | REQ-046 | BatchMeta 식별 중복 | `run-batch-job/selftest.py::REQ-046` | selftest | 🟢 green |
 | REQ-047 | BatchMeta 6.x 분기 | `run-batch-job/selftest.py::REQ-047` | selftest | 🟢 green |
-| REQ-040 | 문서·버전 갱신 | `run_e2e.py::docs_check` | 정적 | 🟢 green |
+| REQ-040 | 문서·버전 갱신 (2차에서 수치 갱신: 1.3.0, 50케이스·17스위트) | `run_e2e.py::docs_check` | 정적 | 🟢 green |
 | REQ-041 | 로컬 런처 모드 | — | — | 🔵 deferred (Could, 코드 제외) |
 | REQ-042 | 단일 exec 모드 | — | — | 🔵 deferred (Could, 코드 제외) |
 | REQ-043 | 메타 이력 정리 | — | — | 🔵 deferred (Could, 코드 제외) |

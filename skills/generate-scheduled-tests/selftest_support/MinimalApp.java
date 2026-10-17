@@ -174,7 +174,7 @@ public class MinimalApp {
         if (all || want.contains("noClass")) {                          // 오타 FQN — ClassNotFoundException 그대로
             invoke("noClass", "bbtg.selftest.NoSuchClass#run", List.of());
         }
-        if (all || want.contains("cglibHidden")) {                      // REQ-121f
+        if (all || want.contains("cglibHidden")) {                      // REQ-121 보강 (CGLIB 비공개)
             invoke("cglibHidden", "bbtg.selftest.TxTarget#hidden", List.of());
             r("hiddenRuns", TxTarget.HIDDEN_RUNS.get());
             r("hiddenTx", TxTarget.HIDDEN_TX.get());

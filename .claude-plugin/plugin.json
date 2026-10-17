@@ -1,7 +1,7 @@
 {
   "name": "bbtg",
-  "version": "1.2.0",
-  "description": "BBTG (Black-Box Test Generator) — Java/Spring API의 Black-Box Integration Test를 정적 분석 기반으로 자동 생성합니다. 테스트 코드, DB 테스트 데이터, 외부 연동 Mock을 한 벌로 생성하고 JaCoCo 커버리지까지 측정합니다. Spring Batch Job·Runner 배치 포함.",
+  "version": "1.3.0",
+  "description": "BBTG (Black-Box Test Generator) — Java/Spring API의 Black-Box Integration Test를 정적 분석 기반으로 자동 생성합니다. 테스트 코드, DB 테스트 데이터, 외부 연동 Mock을 한 벌로 생성하고 JaCoCo 커버리지까지 측정합니다. Spring Batch Job·Runner 배치 및 `@Scheduled`·Quartz 스케줄 배치 포함.",
   "author": {
     "name": "BBTG"
   },
@@ -17,6 +17,9 @@
     "java",
     "spring",
     "spring-batch",
-    "batch"
+    "batch",
+    "scheduled",
+    "quartz",
+    "shedlock"
   ]
 }

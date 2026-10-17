@@ -20,8 +20,9 @@ BBTG(Black-Box Test Generator)는 Java/Spring API의 Black-Box Integration Test�
 - RestAssured로 순수 HTTP 요청/응답 검증
 - WireMock으로 외부 연동 스텁
 - 직접 JDBC로 DB 상태 검증
-- 스킬 23개(오케스트레이션 3, 분석·실행·운영 17, 부하 테스트 3)로 소스코드 분석부터 실행·검증까지 수행
+- 스킬 25개(오케스트레이션 4, 분석·실행·운영 18, 부하 테스트 3)로 소스코드 분석부터 실행·검증까지 수행
 - Spring Batch 5.x Job·단발 Runner(`CommandLineRunner`/`ApplicationRunner` 구현. Spring Cloud Task 는 이 인터페이스를 쓰는 경우) 블랙박스 테스트 (6.x 는 탐지만 지원, 실행 미검증). 지원 DB: MySQL/MariaDB/PostgreSQL
+- `@Scheduled`·Quartz 스케줄 배치 블랙박스 테스트 — 주입 호출기 또는 1회 발화 프로퍼티 오버라이드로 트리거하고, 테스트별 DB 스키마로 격리(MySQL/MariaDB)
 - JaCoCo 서버 사이드 커버리지 측정
 
 ---
@@ -43,6 +44,8 @@ bbtg/
     ├── inspect-batch/       # Spring Batch Job·Runner 진입점 탐지 + batch-map 산출
     ├── run-batch-job/       # 배치 컨테이너 N회 실행 + 실행별 JaCoCo exec 머지
     ├── generate-batch-tests/    # 배치 테스트 생성 파이프라인 (+ templates/: BatchLauncher.java, BatchMeta.java)
+    ├── run-scheduled-job/       # 스케줄 테스트 실행: 오버라이드 jar 빌드 + 기동 프로브 + 실행별 JaCoCo exec 머지
+    ├── generate-scheduled-tests/    # 스케줄 배치 테스트 생성 파이프라인 (+ templates/: ScheduledLauncher, InvokeLauncher, QuartzMeta, TestSchema 등, templates/override/: 주입 호출기 빈)
     ├── common_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거 등)
     ├── inspect-stack/         # 프로젝트 기술 스택 탐지
     ├── dependency-map/          # Controller 의존성 트리 분석
@@ -103,7 +106,7 @@ Claude Code 세션에서 bbtg 디렉토리를 로컬 마켓플레이스로 등�
 
 소스를 갱신한 뒤에는 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
 
-설치하면 스킬 23개(`generate-tests`, `run-tests`, `generate-batch-tests` 오케스트레이션 3종 + 분석·실행·운영 17종 + 부하 테스트 3종)와
+설치하면 스킬 25개(`generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests` 오케스트레이션 4종 + 분석·실행·운영 18종 + 부하 테스트 3종)와
 슬래시 커맨드(`/bbtg:create`, `/bbtg:run`)가 자동 등록됩니다.
 대상 프로젝트로 파일을 복사할 필요가 없습니다 — 스킬 안의 스크립트는 플러그인 경로(`${CLAUDE_PLUGIN_ROOT}`)에서 직접 실행됩니다.
 
@@ -167,7 +170,7 @@ src/main/java/com/example/settle/SettlementJobConfig.java 의 settlementJob 에 
 
 **사전 준비 (배치):** 호스트에 JDK 17(`run-batch-job` 이 호스트에서 `mvn`·`java` 를 호출합니다), Docker + compose v2, 전체 분석용 tree-sitter(`pip install -r requirements.txt`)가 필요하고, 대상 앱은 실행 가능한 jar(Spring Boot fat jar)로 빌드되어야 합니다.
 
-**라우팅:** `/bbtg:create` 는 대상 파일에 `@RestController`/`@Controller` 가 있으면 HTTP 파이프라인(`generate-tests`)을, 없으면 `inspect-batch --list` 를 실행해 진입점으로 등재된 Job/Runner 이면 배치 파이프라인을 씁니다. 어느 쪽도 아니거나 둘 다 해당하면 사용자에게 묻습니다.
+**라우팅:** `/bbtg:create` 는 대상 파일에 `@RestController`/`@Controller` 가 있으면 HTTP 파이프라인(`generate-tests`)을, 없으면 `inspect-batch --list` 를 실행해 진입점으로 등재된 Job/Runner 이면 배치 파이프라인을 씁니다. 어느 쪽도 아니거나 둘 다 해당하면 사용자에게 묻습니다. `@Scheduled` 메서드나 Quartz Job 은 `inspect-batch --list` 의 `scheduled_method`/`quartz_job` 진입점으로 등재되며 스케줄 파이프라인(`generate-scheduled-tests`)으로 라우팅됩니다. 캐시된 `index.json` 이 있으면 그것을 씁니다.
 
 생성된 배치 테스트 실행 예시 (`/bbtg:run`):
 
@@ -178,6 +181,17 @@ src/main/java/com/example/settle/SettlementJobConfig.java 의 settlementJob 에 
 `/bbtg:run` 은 클래스 이름으로 실행기를 고릅니다 — `*BatchBlackBoxTest`/`*RunBlackBoxTest` 는 `run-batch-job`, 그 외는 `run-tests`. 배치 파이프라인 전체를 샘플 프로젝트로 검증하는 E2E 는 `python3 tests/e2e/batch/run_e2e.py` 입니다(`--case E2E-B1` 처럼 케이스 지정, Docker 필요).
 
 > 문서의 `$CLAUDE_PLUGIN_ROOT/skills/<x>/cli.py` 는 플러그인 설치 경로입니다. 저장소를 clone 해 직접 실행할 때는 clone 루트에서 `python3 skills/<x>/cli.py` 와 같습니다.
+
+### 스케줄 배치 테스트 생성: 프롬프트 예시
+
+`@Scheduled` 메서드와 Quartz Job 은 HTTP 요청도 `main` 종료도 없이 스케줄러가 호출하므로 전용 파이프라인(`generate-scheduled-tests`)을 사용합니다:
+
+```
+src/main/java/com/example/settle/SettleScheduler.java 의 settleDaily 에 대해
+스케줄 블랙박스 테스트를 생성해줘.
+```
+
+산출물은 `{Class}{Method}ScheduledBlackBoxTest.java`(Quartz 는 `*QuartzBlackBoxTest.java`), 테스트별 setup SQL, WireMock 스텁입니다. `/bbtg:run` 은 `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` 를 `run-scheduled-job` 으로 보내며, 배치 테스트와 섞여 있으면 두 실행기를 순차로 돌리되 `--server-dir` 을 공유합니다. 자세한 내용은 아래 "스케줄 배치(@Scheduled·Quartz) 테스트" 절을 참고하십시오.
 
 ### 테스트 실행: 두 번째 프롬프트 예시
 
@@ -243,6 +257,13 @@ OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에
 | `inspect-batch` | Spring Batch Job(5.x)과 `CommandLineRunner`/`ApplicationRunner` 구현을 탐지해 Step 구성, JobParameters 계약, 외부 연동, `parallel_safety`(`partitioned`/`shared_scan`/`unknown`)를 batch-map JSON 으로 산출. 6.x 는 탐지만 지원 |
 | `run-batch-job` | 생성된 배치 테스트를 실행. 배치 1회 = 컨테이너 1개(`docker compose run`)로 N회 병렬 실행하고, 실행별 JaCoCo exec 를 머지해 리포트 생성. 라벨 스코프 누수 게이트·타임아웃 정리 포함 |
 | `generate-batch-tests` | `inspect-batch` → `dependency-map`/`plan-tests`/`find-external-calls`/`derive-test-data` → 코드 생성 → `check-test-code --profile batch` → `run-batch-job` 오케스트레이션. `templates/BatchLauncher.java`·`BatchMeta.java` 지원 클래스를 대상 프로젝트에 복사 |
+
+### 스케줄 배치 테스트 스킬
+
+| 스킬 | 설명 |
+|------|------|
+| `generate-scheduled-tests` | `inspect-batch --list`(`scheduled_method`·`quartz_job`) → 트리거 경로 결정(주입 호출기 / 프로퍼티 오버라이드) → `dependency-map`/`plan-tests`/`derive-test-data` → 코드 생성 → `check-test-code` → `run-scheduled-job` 오케스트레이션. `ScheduledLauncher`·`InvokeLauncher`·`QuartzMeta`·`TestSchema` 등 지원 클래스와 주입 호출기 오버라이드 소스를 대상 프로젝트에 복사 |
+| `run-scheduled-job` | 생성된 스케줄 테스트를 실행. 오버라이드 jar 빌드(`--build-override`), 기동 프로브(`--probe-startup`), 테스트별 DB 스키마 격리, 실행별 JaCoCo exec 머지, 라벨 스코프 누수 게이트·타임아웃 정리 포함 |
 
 `dependency-map`(`--entry-kind batch|runner`), `plan-tests`(`--entry-kind batch`), `check-test-code`(`--profile batch`), `derive-test-data`, `scan-test-assets` 는 배치 입력을 받도록 확장되어 있습니다.
 
@@ -358,6 +379,28 @@ Spring 공식 방식인 인프로세스 `JobLauncherTestUtils` 테스트는 Job 
 
 ---
 
+## 스케줄 배치(@Scheduled·Quartz) 테스트
+
+`@Scheduled` 메서드와 Quartz Job 은 외부에서 부르는 진입점이 없고 스케줄러가 시각에 맞춰 호출합니다. BBTG 는 배포물(fat jar)을 Docker 컨테이너로 실제 실행하고, 스케줄을 한 번만 발화시킨 뒤 비즈니스 DB 상태만 관측합니다. 트리거 경로는 둘입니다.
+
+- **주입 경로(기본)**: 대상 앱 컨텍스트에 bbtg 빈 2개(`BbtgOverrideConfig`·호출기)를 `run-scheduled-job --build-override` 로 만든 오버라이드 jar 로 넣고, 테스트가 호출기를 통해 대상 메서드를 직접 한 번 호출합니다. 하드코딩된 cron 이나 `@Async` 메서드도 다룰 수 있지만, 빈 2개가 SUT 컨텍스트에 들어가므로 순수한 블랙박스가 아니라 **그레이박스**입니다. 오버라이드 빈은 주입 경로를 쓰는 컨테이너(`scheduled-inject`)에만 들어갑니다.
+- **프로퍼티 경로**: cron/`fixedDelay` 값이 프로퍼티로 외부화되어 있으면 1회 발화하도록 값만 덮어써 앱을 기동합니다. 앱 코드를 건드리지 않는 참 블랙박스이지만 앱 구성(`initialDelay`, 동거하는 다른 스케줄, `@Async` 실행기)에 따라 동작이 달라지므로 프로퍼티 경로는 best-effort, 주입 경로가 기본입니다.
+- **스키마 격리**: 테스트마다 별도 DB 스키마를 만들어(`db_per_test`) 병렬 실행 간 간섭을 없앱니다. 이 격리는 MySQL/MariaDB 에서만 지원하며, PostgreSQL 은 `lock` 모드(`@ResourceLock`)로 직렬화합니다.
+- **ShedLock·Quartz**: ShedLock 점유 시 건너뜀(`lockHeld`), Quartz JDBC JobStore 의 트리거 상태(`QuartzMeta`)까지 단언할 수 있습니다.
+- **측정 결과**: `examples/scheduled/README.md` 에 샘플 프로젝트 `tests/springboot-scheduled`(Spring Boot 3.2.5, Quartz 2.3.2, ShedLock 5.13, MyBatis, MySQL 8)의 진입점 6개 전부(`scheduled_method` 4, `quartz_job` 2)에 파이프라인을 실행한 고정 산출물과 실행 방법이 있습니다.
+
+### 한계 / 알려진 제약
+
+- 위 그레이박스 범위: 주입 경로(`scheduled-inject`)는 오버라이드 빈 2개가 SUT 컨텍스트에 들어갑니다. 프로퍼티 경로로 검증한 결과는 주입 경로 결과를 대체하지 못합니다.
+- 테스트별 스키마 격리는 MySQL/MariaDB 만 지원합니다. PostgreSQL 은 `lock` 모드로 직렬화되어 병렬 이득이 없습니다.
+- 1회 발화 확인에는 allowance(발화 대기 허용 시간)가 필요하며 환경(CPU·Docker 속도)에 따라 달라집니다. 느린 환경에서는 권장값보다 늘려야 할 수 있습니다.
+- `--batch-parallelism` 은 JUnit `fixed.parallelism` 일 뿐 동시 컨테이너 수의 상한이 아닙니다(배치와 동일). 격리는 스키마(또는 `@ResourceLock`)가 보장합니다.
+- 비어 있지 않거나 모호한 `@Async` 실행기를 쓰는 대상은 프로퍼티 경로로 완료를 단정할 수 없습니다. 전체 목록은 설계 문서의 한계 절과 `examples/scheduled/README.md` 를 참고하십시오.
+
+설계 문서: [`docs/superpowers/specs/2026-10-17-scheduled-blackbox-support-design.md`](docs/superpowers/specs/2026-10-17-scheduled-blackbox-support-design.md) · 요구사항명세: [`docs/superpowers/requirements/2026-10-17-scheduled-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-17-scheduled-blackbox-support-requirements.md)
+
+---
+
 ## 스킬 검증 테스트
 
 `tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 4개 fixture 프로젝트에 대해 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
@@ -385,7 +428,7 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### 스킬 셀프테스트 (fixture 독립)
 
-픽스처 통합 검증과 별개로, 셀프테스트 15스위트(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
+픽스처 통합 검증과 별개로, 셀프테스트 17스위트(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, run-scheduled-job, generate-scheduled-tests, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
 대부분은 외부 의존성(tree-sitter, Docker, DB) 없이 어디서나 바로 실행됩니다.
 
 inspect-stack·inspect-auth 는 위 픽스처 테스트로만 검증되며, `triage-ci-failures` 와 부하 테스트 3종(k6/locust/jmeter)은 이 저장소 안에 자동 회귀 테스트가 없습니다.
@@ -424,6 +467,7 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | springboot-jpa | Spring Boot | JPA | Gradle |
 | spring-mybatis | Spring Framework | MyBatis | Maven |
 | springboot-batch | Spring Boot + Spring Batch | MyBatis | Maven |
+| springboot-scheduled | Spring Boot + @Scheduled/Quartz/ShedLock | MyBatis | Maven |
 | validate-fixtures | — | — | — |
 
 ### 검증 대상 스킬
@@ -439,7 +483,7 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | derive-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
 | check-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
 
-main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(40케이스)와 스킬 selftest(15스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
+main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(50케이스)와 스킬 selftest(17스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
 
 ---
 
@@ -473,6 +517,10 @@ examples/
 ### 배치 샘플: `examples/batch/`
 
 `examples/batch/` 에는 배치 파이프라인(`generate-batch-tests` → `run-batch-job`)을 `tests/springboot-batch` fixture(Spring Boot 3.2.5, Spring Batch 5.1.1, MyBatis, MySQL 8)의 진입점 5개(`settlementJob`, `fullScanJob`, `strictJob`, `legacyJob`, `PurgeRunner`) 전부에 실행한 고정 산출물이 있습니다 (batch-map, 생성된 테스트·SQL·WireMock 스텁, 실행 기록, 커버리지, 뮤테이션 결과). 실행한 명령과 발견한 결함은 `examples/batch/README.md` 에 있습니다.
+
+### 스케줄 배치 샘플: `examples/scheduled/`
+
+`examples/scheduled/` 에는 스케줄 파이프라인(`generate-scheduled-tests` → `run-scheduled-job`)을 `tests/springboot-scheduled` fixture(Spring Boot 3.2.5, Quartz JDBC JobStore, ShedLock, MyBatis, MySQL 8)의 진입점 6개 전부에 실행한 고정 산출물이 있습니다 (batch-map, 생성된 테스트·SQL·WireMock 스텁, 오버라이드 jar 소스, 실행 기록, 커버리지, 뮤테이션 결과). 이 파일들은 고정 산출물이 설계 계약을 만족함을 보일 뿐, LLM 코드 생성 단계가 항상 같은 결과를 낸다는 증명은 아닙니다. 실행한 명령은 `examples/scheduled/README.md` 에 있습니다. 이 README 와 SKILL.md 는 한국어입니다.
 
 JaCoCo 커버리지 리포트는 파이프라인 실행 시 대상 프로젝트에서 생성됩니다 (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`). `tests/` 폴더의 각 픽스처 프로젝트(`tests/<fixture>/.bbtg/artifacts/`)에도 분석 스킬 산출물 예시가 있습니다.
 

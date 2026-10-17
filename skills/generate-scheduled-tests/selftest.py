@@ -509,7 +509,7 @@ def run_checks():
     rv, lines = s("noClass")
     check("REQ-121e: 오타 FQN → exception=java.lang.ClassNotFoundException (코드 1)", ("exception=java.lang.ClassNotFoundException" in "".join(lines), rv.get("exit")), (True, "1"))
     rv, _l = s("cglibHidden")
-    check("REQ-121f: CGLIB 프록시 + 비공개 메서드 → getSingletonTarget 직접 호출(어드바이스 미실행)", (rv.get("hiddenRuns"), rv.get("hiddenTx"), rv.get("exit")), ("1", "0", "0"))
+    check("REQ-121 보강: CGLIB 프록시 + 비공개 메서드 → getSingletonTarget 직접 호출(어드바이스 미실행)", (rv.get("hiddenRuns"), rv.get("hiddenTx"), rv.get("exit")), ("1", "0", "0"))
     rv, lines = s("jdkHidden")
     check("REQ-121g: JDK 프록시 + 인터페이스에 없는 메서드 → exception=MethodNotOnInterface", ("exception=MethodNotOnInterface" in "".join(lines), rv.get("secrets"), rv.get("exit")),
           (True, "0", "1"))
@@ -527,7 +527,7 @@ def run_checks():
     rv, lines = s("asyncFuture")
     check("REQ-123d: CompletableFuture 반환 @Async → Future.get 대기", (rv.get("futures"), rv.get("exit"), "async=true" in "".join(lines)), ("1", "0", True))
     rv, lines = s("sideEffects")
-    check("Fix1-1: findBean 이 @Lazy·prototype·@RequestScope 빈을 만들지 않음 (호출 OK, 생성 카운터 0)",
+    check("REQ-121f: Fix1-1 findBean 이 @Lazy·prototype·@RequestScope 빈을 만들지 않음 (호출 OK, 생성 카운터 0)",
           (rv.get("exit"), rv.get("work"), rv.get("lazy"), rv.get("proto"), rv.get("request"), rv.get("bootError")), ("0", "1", "0", "0", "0", None))
     rv, lines = s("dupNoPrimary")
     check("Fix1-1: 같은 타입 2개·primary 없음 → NoUniqueBeanDefinitionException (후보 이름 포함), 호출 0",
