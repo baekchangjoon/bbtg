@@ -4,7 +4,7 @@ import java.sql.Statement;
 
 /**
  * BatchMeta 검증용 프로브 (selftest 전용, H2 필요). BatchMeta 와 같은(기본) 패키지에서 컴파일된다.
- * 5.x 스키마와 6.x 합성 스키마(5.x 와 동일 컬럼 + VERSION)를 각각 별도 인메모리 DB 에 만들어 4개 시나리오를 실행한다.
+ * 5.x 스키마와 6.x 합성 스키마(5.x 와 동일 컬럼 + VERSION)를 각각 별도 인메모리 DB 에 만들어 4개 시나리오와 빈 DB(메타 스키마 부재) 시나리오를 실행한다.
  * Spring Batch 6.0 이 BATCH_JOB_EXECUTION_PARAMS 컬럼을 바꾸지 않는다는 가정(코어 6.x JAR 를 로컬에서 확인하지 못함)을 합성 스키마에 고정한다.
  */
 public class MetaProbe {
@@ -82,5 +82,17 @@ public class MetaProbe {
         insertExecution(url6, 1, "jobB", "SIX");
         BatchMeta.Execution e6 = BatchMeta.findExecutionByParam("jobB", "run.id", "SIX");
         if ("COMPLETED".equals(e6.status()) && e6.step("step1").writeCount() == 9) System.out.println("V6:OK");
+
+        // (e) 메타 스키마 부재 (빈 DB, H2 2.x 는 42S04) -> polling 없이 "메타 미기록"
+        useDb("jdbc:h2:mem:probeEmpty;DB_CLOSE_DELAY=-1");
+        t0 = System.currentTimeMillis();
+        try {
+            BatchMeta.findExecutionByParam("jobA", "run.id", "ANY");
+            System.out.println("EMPTY:no-error");
+        } catch (AssertionError ae) {
+            long ms = System.currentTimeMillis() - t0;
+            if (ae.getMessage().contains("메타 미기록") && ae.getMessage().contains("메타 스키마 부재") && ms < 5_000) System.out.println("EMPTY:메타 미기록");
+            else System.out.println("EMPTY:unexpected ms=" + ms + " msg=" + ae.getMessage());
+        }
     }
 }

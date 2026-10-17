@@ -141,6 +141,7 @@ else:
         check("REQ-047: 5.x 스키마 1건 식별", "V5:OK" in r.stdout, True)
         check("REQ-047: 6.x 합성 스키마 1건 식별", "V6:OK" in r.stdout, True)
         check("REQ-039: 0건 → 메타 미기록 (polling 후)", "NONE:메타 미기록" in r.stdout, True)
+        check("REQ-047: 메타 스키마 부재 → 메타 미기록", "EMPTY:메타 미기록" in r.stdout, True)
 
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
