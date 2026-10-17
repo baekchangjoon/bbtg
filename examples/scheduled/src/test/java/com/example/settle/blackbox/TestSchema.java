@@ -85,15 +85,21 @@ final class TestSchema implements AutoCloseable {
         String strategy = System.getProperty("test.schema.ddl-strategy", "files");
         for (String f : System.getProperty("test.schema.ddl", "").split(",")) {
             if (f.isBlank()) continue;
-            boolean infra = f.contains("shedlock") || f.contains("quartz");
-            if ("app_migration".equals(strategy) && !infra) { trace("DDL skipped (app_migration) " + f); continue; }   // 앱 마이그레이션이 업무 테이블을 만든다 (REQ-130d)
+            if ("app_migration".equals(strategy) && !isInfraDdl(f)) { trace("DDL skipped (app_migration) " + f); continue; }   // 앱 마이그레이션이 업무 테이블을 만든다 (REQ-130d)
             String script = Files.readString(Path.of(f.trim()), StandardCharsets.UTF_8);
             try (Statement st = admin.createStatement()) {
                 st.execute(useSql(name));
-                for (String sql : Db.splitSqlStatements(script)) st.execute(sql);
+                for (String sql : SchemaDb.splitSqlStatements(script)) st.execute(sql);
             }
             trace("DDL " + f);
         }
+    }
+
+    /** 앱 마이그레이션이 만들지 않는 인프라 DDL(ShedLock·QRTZ_*·Spring Batch 메타)인가 — 파일 이름만 본다(상위 디렉터리 이름 무관,
+     *  Python startup_probe.is_infra_ddl 과 같은 규칙). */
+    static boolean isInfraDdl(String file) {
+        String n = Path.of(file.trim()).getFileName().toString();
+        return n.contains("shedlock") || n.contains("quartz") || n.contains("spring-batch");
     }
 
     /** JDBC URL 의 DB 명을 스키마로 바꾸고 세션 TZ 를 UTC 로 고정한다 (spec §2.3 시계 규칙). H2 는 ;SCHEMA= 부착. */
@@ -119,9 +125,9 @@ final class TestSchema implements AutoCloseable {
         }
     }
 
-    /** admin 접속 재시도 — 기본 Db.CONNECT_TIMEOUT_MS, test.schema.connect-timeout-ms 로 단축 가능(selftest). */
+    /** admin 접속 재시도 — 기본 SchemaDb.CONNECT_TIMEOUT_MS, test.schema.connect-timeout-ms 로 단축 가능(selftest). */
     static Connection adminConnection() throws SQLException, InterruptedException {
-        long deadline = System.currentTimeMillis() + Long.getLong("test.schema.connect-timeout-ms", Db.CONNECT_TIMEOUT_MS);
+        long deadline = System.currentTimeMillis() + Long.getLong("test.schema.connect-timeout-ms", SchemaDb.CONNECT_TIMEOUT_MS);
         while (true) {
             try {
                 return DriverManager.getConnection(System.getProperty("test.db.admin.url", System.getProperty("test.db.url")),
