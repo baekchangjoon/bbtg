@@ -4,12 +4,13 @@
 `run-scheduled-job --probe-startup` 이 호출하는 공용 모듈이다. 이미 생성된 compose 파일(`scheduled`,
 `scheduled-inject`, `db` 서비스)로 다음을 실측한다.
 
-  ① 빈 `/bbtg` 로 `scheduled-inject` 가 기동(`Started … in N seconds`)하는가 — loader.path/PropertiesLauncher 구성 실증
+  ① `scheduled-inject` 가 override.jar 로 기동해 `--bbtg.invoke.target=none --bbtg.invoke.exit=true` 를 exit 0 으로 끝내는가
   ② 원래 entrypoint(`scheduled`)의 기동 시간과 `docker stop` 정상 종료
   ③ 앱 사용자가 새 스키마에 접속 가능한가(GRANT)
-  ④ ShedLock lock-held 실측은 override.jar 와 락 이름이 필요하므로 여기서는 항상 null (run-scheduled-job 단계에서 채운다)
+  ④ ShedLock 이 있고 대상(FQN#method)이 주어지면 선점 행 → 주입 호출 → locked_at 불변 (없으면 null)
 
-만든 컨테이너·네트워크·볼륨·이미지는 고유 project 이름으로 표식하고 `finally` 에서 제거한다.
+만든 컨테이너·네트워크·볼륨·이미지는 고유 project 이름(+ run_id 가 있으면 `bbtg.run` 라벨)으로 표식하고 `finally` 에서 제거한다.
+run-scheduled-job `--probe-startup` 이 이 함수를 호출·확장(레지스트리·라벨·④·redact)한다 — 실행기 안에 프로브를 다시 구현하지 않는다.
 """
 from __future__ import annotations
 
@@ -76,17 +77,54 @@ def _run(cmd, input_text=None, timeout=300):
     return subprocess.run(cmd, input=input_text, capture_output=True, text=True, timeout=timeout)
 
 
+def append_registry(registry_path, line: str) -> None:
+    """스키마 레지스트리(append-only, `+name`/`-name`)에 한 줄을 쓴다. Java `TestSchema.registry` 와 같은 POSIX 레코드 락
+    (`FileChannel.lock` ↔ `fcntl.lockf`)으로 직렬화해 포크된 JVM 과 동시에 써도 줄이 찢어지지 않는다 (REQ-131)."""
+    if not registry_path:
+        return
+    import fcntl
+    path = Path(registry_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as fh:
+        fcntl.lockf(fh, fcntl.LOCK_EX)
+        try:
+            fh.write(line + "\n")
+            fh.flush()
+        finally:
+            fcntl.lockf(fh, fcntl.LOCK_UN)
+
+
+def _ddl_files(project_root: Path, compose_dir: Path, ddl_files, ddl_strategy: str) -> list:
+    """프로브 스키마에 적용할 DDL 파일. ddl_files(prepare-test-env isolation.db_per_test.ddl_files, 프로젝트 기준 경로)가 있으면
+    그 순서대로(app_migration 전략이면 인프라 shedlock·quartz 파일만), 없으면 `<compose 디렉터리>/init-db/*.sql` 전부."""
+    if ddl_files:
+        files = [Path(f) if Path(f).is_absolute() else project_root / f for f in ddl_files]
+        if ddl_strategy == "app_migration":
+            files = [f for f in files if "shedlock" in f.name or "quartz" in f.name]
+        return files
+    return sorted((compose_dir / "init-db").glob("*.sql"))
+
+
 def probe_startup(project_root, compose_file, parallelism: int = 1, inject_service: str = "scheduled-inject",
                   timeout: int = 180, docker_cmd: str = "docker", service: str = "scheduled",
-                  output_path=None) -> dict:
-    """compose 파일로 ①②③ 을 실측해 7필드 dict 를 돌려준다 (output_path 가 있으면 JSON 으로도 쓴다).
+                  output_path=None, run_id=None, registry_path=None, shedlock_target=None, shedlock_lock_name=None,
+                  ddl_files=None, ddl_strategy: str = "files") -> dict:
+    """compose 파일로 ①②③④ 를 실측해 7필드 dict 를 돌려준다 (output_path 가 있으면 JSON 으로도 쓴다).
 
     반환: injection_ok, startup_seconds, recommended_allowance_seconds, loader_path, launcher_class, grant_ok,
-    shedlock_lock_held_ok(항상 None). 비-Boot jar 레이아웃이면 injection_ok=False + error 를 담아 정상 반환(exit 0 규칙),
-    Boot 레이아웃인데 기동 실패·전제 미충족이면 ProbeError(호출자 exit 3) — 기동 실패 시에는 output_path 에 error 도 기록한다.
-    compose 의 db 서비스는 MySQL/MariaDB 이고 `<compose 디렉터리>/init-db/*.sql` 이 스키마 DDL 이라고 가정한다.
-    호스트 포트 충돌을 피하려고 override 파일로 db·wiremock 의 ports 를 비운다.
+    shedlock_lock_held_ok. 비-Boot jar 레이아웃이면 injection_ok=False + error 를 담아 정상 반환(exit 0 규칙),
+    Boot 레이아웃인데 기동 실패·전제 미충족이면 ProbeError(호출자 exit 3) — 실패 시에도 output_path 에 error 를 기록한다.
+      ① `scheduled-inject` 를 `--bbtg.invoke.target=none --bbtg.invoke.exit=true` 로 실행 → exit 0 + `BBTG_INVOKE target=none result=OK`
+         (= loader.path·spring.main.sources·System.exit 경로 정상; `<compose 디렉터리>/bbtg-override/override.jar` 필요)
+      ② 원래 entrypoint(`scheduled`) 기동 시간(`Started … in N seconds`)과 `docker stop -t 10` 정상 종료
+      ③ 앱 사용자가 프로브 스키마에 접속 가능(GRANT)
+      ④ shedlock_target(FQN#method) 이 주어지고 init-db/02-shedlock.sql 이 있으면 선점 행 → 주입 호출 → locked_at 불변,
+         대조로 락 만료 → 같은 호출 → locked_at 갱신까지 확인 (락 이름·ShedLock 활성 실증; 조건 미충족이면 None)
+    compose 의 db 서비스는 MySQL/MariaDB 라고 가정한다. 호스트 포트 충돌을 피하려고 override 파일로 db·wiremock 의 ports 를 비운다.
+    run_id 가 있으면 컨테이너를 `bbtg-<run>-probe*` 이름과 `--label bbtg.run=<run>` 으로 띄우고, registry_path 가 있으면
+    프로브 스키마를 CREATE 전에 `+<base>_probe`, DROP 후 `-<base>_probe` 로 기록한다. 기록하는 오류 문자열은 redact_text 를 거친다.
     """
+    from .coverage_tools import redact_text
     project_root, compose_file = Path(project_root), Path(compose_file)
     result = {"injection_ok": False, "startup_seconds": None, "recommended_allowance_seconds": None,
               "loader_path": LOADER_PATH, "launcher_class": None, "grant_ok": False, "shedlock_lock_held_ok": None}
@@ -94,6 +132,9 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
     def _write(extra=None):
         data = dict(result)
         data.update(extra or {})
+        for key in ("error", "warning", "teardown_error", "log_tail", "shedlock_detail"):
+            if isinstance(data.get(key), str):
+                data[key] = redact_text(data[key])
         if output_path:
             Path(output_path).parent.mkdir(parents=True, exist_ok=True)
             Path(output_path).write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -113,7 +154,9 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
     override.write_text("services:\n  db:\n    ports: !reset []\n  wiremock:\n    ports: !reset []\n", encoding="utf-8")
     base_cmd = [docker_cmd, "compose", "-f", str(compose_file), "-f", str(override), "--project-directory", str(compose_dir),
                 "-p", compose_project, "--profile", "scheduled"]
-    names = ["%s-inject" % compose_project, "%s-main" % compose_project]
+    prefix = ("bbtg-%s-" % run_id) if run_id else ("%s-" % compose_project)
+    names = [prefix + "probe", prefix + "probe2", prefix + "probe4", prefix + "probe4c"]
+    label = ["--label", "bbtg.run=%s" % run_id] if run_id else []
 
     def compose(*args, input_text=None, timeout_s=300):
         return _run(base_cmd + list(args), input_text=input_text, timeout=timeout_s)
@@ -126,13 +169,14 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
             seconds = parse_started_seconds(last)
             if seconds is not None:
                 return seconds, last
-            state = _run([docker_cmd, "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name], timeout=30).stdout.split()
-            if state and state[0] == "exited":
-                return (0.0 if state[1] == "0" else None), last
+            st = _run([docker_cmd, "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name], timeout=30).stdout.split()
+            if st and st[0] == "exited":
+                return (0.0 if st[1] == "0" else None), last
             time.sleep(1)
         return None, last
 
     extra, failure = None, None
+    state = {"reserved": False, "mysql_root": None, "probe_db": None, "error_extra": None}
     try:
         cfg = compose("config", "--format", "json")
         if cfg.returncode != 0:
@@ -142,6 +186,9 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
         for needed in ("db", service, inject_service):
             if needed not in services:
                 raise ProbeError("compose 에 서비스 %s 없음" % needed)
+        override_jar = compose_dir / "bbtg-override" / "override.jar"
+        if not override_jar.is_file():
+            raise ProbeError("%s 없음 — 먼저 run-scheduled-job --build-override 로 오버라이드 jar 를 만드세요" % override_jar)
         env = services[service].get("environment") or {}
         url_m = re.match(r"jdbc:(\w+)://[^/]+/(\w+)", env.get("SPRING_DATASOURCE_URL", ""))
         if not url_m:
@@ -155,7 +202,9 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
         tz_param = "timezone=UTC" if db_type == "mariadb" else "connectionTimeZone=UTC"
         app_args = ["--spring.datasource.url=jdbc:%s://db:3306/%s?%s" % (db_type, probe_db, tz_param),
                     "--spring.quartz.auto-startup=false", "--spring.batch.job.enabled=false"]
-        mysql_root = ["exec", "-T", "db", "mysql", "-uroot", "-p" + root_pw]
+        client = "mariadb" if db_type == "mariadb" else "mysql"          # MariaDB 11 이미지는 mariadb 클라이언트
+        mysql_root = ["exec", "-T", "db", client, "-uroot", "-p" + root_pw]
+        inject_args = ["--spring.main.sources=io.bbtg.override.BbtgOverrideConfig", "--bbtg.invoke.exit=true"]
 
         built = compose("build", service, inject_service, timeout_s=900)
         if built.returncode != 0:
@@ -163,54 +212,98 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
         up = compose("up", "-d", "--wait", "--wait-timeout", "180", "db")
         if up.returncode != 0:
             raise ProbeError("db 기동 실패: %s" % up.stderr[-400:])
+        state.update(mysql_root=mysql_root, probe_db=probe_db)
+        append_registry(registry_path, "+" + probe_db)              # CREATE 보다 먼저 — 중단 창 없음 (REQ-130a 와 같은 규칙)
+        state["reserved"] = True
         sql = "CREATE DATABASE IF NOT EXISTS `%s`; GRANT ALL ON `%s`.* TO '%s'@'%%';" % (probe_db, probe_db, user)
         if compose(*mysql_root, "-e", sql).returncode != 0:
             raise ProbeError("프로브 스키마 생성/GRANT 실패")
-        for sql_file in sorted((compose_dir / "init-db").glob("*.sql")):
+        for sql_file in _ddl_files(project_root, compose_dir, ddl_files, ddl_strategy):
+            if not sql_file.is_file():
+                raise ProbeError("DDL 파일 없음: %s" % sql_file)
             applied = compose(*mysql_root, probe_db, input_text=sql_file.read_text(encoding="utf-8"))
             if applied.returncode != 0:
                 raise ProbeError("DDL 적용 실패(%s): %s" % (sql_file.name, applied.stderr[-300:]))
 
         # ③ GRANT 유효성
-        result["grant_ok"] = compose("exec", "-T", "db", "mysql", "-u" + user, "-p" + password, probe_db, "-e", "SELECT 1").returncode == 0
+        result["grant_ok"] = compose("exec", "-T", "db", client, "-u" + user, "-p" + password, probe_db, "-e", "SELECT 1").returncode == 0
 
-        # ① 빈 /bbtg 로 scheduled-inject 기동
+        # ① scheduled-inject 가 override 로 기동 → target=none 호출 → System.exit(0)
         entrypoint = services[inject_service].get("entrypoint") or []
         result["launcher_class"] = entrypoint[-1] if entrypoint else None
-        compose("run", "-d", "--name", names[0], inject_service, *app_args)
-        seconds, log_tail = wait_started(names[0])
-        result["injection_ok"] = seconds is not None
-        _run([docker_cmd, "stop", "-t", "10", names[0]], timeout=60)
-        if not result["injection_ok"]:
-            msg = "%s 기동 실패(loader.path/PropertiesLauncher 구성 확인): %s" % (inject_service, log_tail[-300:])
-            _write({"error": msg})
-            raise ProbeError(msg)
+        first = compose("run", "--rm", "--name", names[0], *label, inject_service, *inject_args, "--bbtg.invoke.target=none", *app_args,
+                        timeout_s=timeout + 60)
+        out1 = (first.stdout or "") + (first.stderr or "")
+        if not re.search(r"BBTG_INVOKE target=none result=OK", out1):
+            state["error_extra"] = {"error": "BBTG_INVOKE 미출력", "log_tail": out1[-800:]}
+            raise ProbeError("BBTG_INVOKE 미출력 — %s 가 override 로 기동·호출하지 못함(loader.path/PropertiesLauncher/override.jar 확인): %s"
+                             % (inject_service, out1[-300:]))
+        if first.returncode != 0:
+            state["error_extra"] = {"error": "%s exit %d (BBTG_INVOKE 는 출력됨 — System.exit 경로 확인)" % (inject_service, first.returncode),
+                                    "log_tail": out1[-800:]}
+            raise ProbeError(state["error_extra"]["error"])
+        result["injection_ok"] = True
 
         # ② 원래 entrypoint 기동 시간과 정상 종료
-        compose("run", "-d", "--name", names[1], service, *app_args)
+        compose("run", "-d", "--name", names[1], *label, service, *app_args)
         seconds, log_tail = wait_started(names[1])
         if seconds is None:
-            msg = "%s 기동 시간 측정 실패: %s" % (service, log_tail[-300:])
-            _write({"error": msg})
-            raise ProbeError(msg)
+            raise ProbeError("%s 기동 시간 측정 실패: %s" % (service, log_tail[-300:]))
         result["startup_seconds"] = seconds
         result["recommended_allowance_seconds"] = recommended_allowance(seconds, parallelism)
         stopped = _run([docker_cmd, "stop", "-t", "10", names[1]], timeout=60)
         still = _run([docker_cmd, "inspect", "-f", "{{.State.Running}}", names[1]], timeout=30).stdout.strip()
         extra = {"warning": "docker stop 10초 내 정상 종료 확인 실패"} if (stopped.returncode != 0 or still == "true") else None
+
+        # ④ ShedLock lockHeld 실측 (선점 행 → 주입 호출 → locked_at 불변)
+        if shedlock_target and (compose_dir / "init-db" / "02-shedlock.sql").is_file():
+            lock = shedlock_lock_name or shedlock_target.split("#")[-1]
+            if not re.fullmatch(r"[\w.:\-]+", lock):
+                raise ValueError("ShedLock 락 이름에 허용되지 않는 문자가 있음: %r" % lock)
+            select = "SELECT locked_at, lock_until FROM shedlock WHERE name = '%s'" % lock
+            seeded = compose(*mysql_root, "-N", "-B", probe_db, "-e",
+                             "REPLACE INTO shedlock(name, lock_until, locked_at, locked_by) VALUES ('%s', UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE, "
+                             "UTC_TIMESTAMP(3), 'bbtg-probe')" % lock)
+            before = compose(*mysql_root, "-N", "-B", probe_db, "-e", select)
+            invoked = compose("run", "--rm", "--name", names[2], *label, inject_service, *inject_args,
+                              "--bbtg.invoke.target=" + shedlock_target, *app_args, timeout_s=timeout + 60)
+            after = compose(*mysql_root, "-N", "-B", probe_db, "-e", select)
+            invoke_ok = re.search(r"BBTG_INVOKE target=\S+ result=OK", (invoked.stdout or "") + (invoked.stderr or "")) is not None
+            held = (seeded.returncode == 0 and before.returncode == 0 and after.returncode == 0
+                    and before.stdout.strip() != "" and before.stdout == after.stdout and invoke_ok)
+            # 대조: 락을 만료시킨 뒤 같은 호출 → locked_at 이 바뀌어야 한다. 바뀌지 않으면 락 이름 불일치·ShedLock 비활성이라
+            # 위의 '불변' 은 공허하다 (호출이 예외로 끝나도 ShedLock 은 획득 시 locked_at 을 갱신한다).
+            reset = compose(*mysql_root, "-N", "-B", probe_db, "-e",
+                            "UPDATE shedlock SET locked_at = '2000-01-01 00:00:00.000', lock_until = UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE "
+                            "WHERE name = '%s'" % lock)
+            compose("run", "--rm", "--name", names[3], *label, inject_service, *inject_args,
+                    "--bbtg.invoke.target=" + shedlock_target, *app_args, timeout_s=timeout + 60)
+            control = compose(*mysql_root, "-N", "-B", probe_db, "-e", select)
+            control_ok = reset.returncode == 0 and control.returncode == 0 and control.stdout.strip() != "" \
+                and not control.stdout.strip().startswith("2000-01-01")
+            result["shedlock_lock_held_ok"] = held and control_ok
+            if not result["shedlock_lock_held_ok"]:
+                extra = dict(extra or {}, shedlock_detail="seed rc=%s invoke_ok=%s before=%r after=%r control(만료 후 갱신)=%r — %s"
+                             % (seeded.returncode, invoke_ok, before.stdout.strip(), after.stdout.strip(), control.stdout.strip(),
+                                "락 이름(%s) 불일치 또는 ShedLock 비활성" % lock if held and not control_ok else "선점 중 locked_at 변경 또는 호출 실패"))
     except BaseException as exc:                     # 정리 후 결과를 기록하고 다시 던진다
         failure = exc
     finally:
         try:
             for name in names:
                 _run([docker_cmd, "rm", "-f", name], timeout=60)
-            compose("down", "-v", "--remove-orphans", "--rmi", "local", timeout_s=300)
+            dropped = False
+            if state["reserved"]:
+                dropped = compose(*state["mysql_root"], "-e", "DROP DATABASE IF EXISTS `%s`" % state["probe_db"]).returncode == 0
+            down = compose("down", "-v", "--remove-orphans", "--rmi", "local", timeout_s=300)
+            if state["reserved"] and (dropped or down.returncode == 0):   # 볼륨째 내려갔으면 스키마도 사라졌다
+                append_registry(registry_path, "-" + state["probe_db"])
         except Exception as exc:                     # docker 없음·정리 타임아웃 등 — 원래 예외를 가리지 않는다
             result["teardown_error"] = "정리 실패(%s) — project %s 를 수동 확인하세요" % (exc, compose_project)
         for leftover in override_dir.glob("*"):
             leftover.unlink()
         override_dir.rmdir()
     if failure is not None:
-        _write({"error": str(failure)})
+        _write(state["error_extra"] or {"error": str(failure)})
         raise failure
     return _write(extra)

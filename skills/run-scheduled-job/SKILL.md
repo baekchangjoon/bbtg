@@ -1,0 +1,182 @@
+---
+name: run-scheduled-job
+description: >
+  Use when the user asks to run generated scheduled-job (@Scheduled / Quartz) black-box tests and measure coverage —
+  e.g. '스케줄 테스트 실행하고 커버리지 측정해줘', 'run the scheduled black-box tests'.
+  generate-scheduled-tests 가 만든 *ScheduledBlackBoxTest·*QuartzBlackBoxTest 를 실행합니다. pre-step 으로 오버라이드 jar 빌드
+  (--build-override)와 기동 프로브(--probe-startup)를 수행하고, 테스트별 DB 스키마 레지스트리·컨테이너/스키마 누수·중단 시 정리를 맡습니다.
+license: Apache-2.0
+metadata:
+  author: custom
+  version: "1.0"
+  compatibility: "Java 17+, Spring Boot 3.x, @Scheduled/Quartz/ShedLock, Docker Compose, MySQL/MariaDB, Maven, Gradle"
+---
+
+# run-scheduled-job
+
+스케줄 배치 블랙박스 테스트 실행기입니다. 테스트 코드가 `ScheduledLauncher`(프로퍼티 경로: SUT 원래 entrypoint 를 1회 발화 값으로 띄움)와
+`InvokeLauncher`(주입 경로: `scheduled-inject` 서비스로 대상 메서드를 1회 호출)로 컨테이너를 실행하고, 이 스킬은 그 주변의
+pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 의 인자와 동작을 그대로 상속하며, 공통 로직은
+`common_lib.coverage_tools` 와 `common_lib.startup_probe` 를 재사용합니다.
+
+**프로퍼티 경로는 best-effort, 주입 경로가 기본**입니다. 프로퍼티 경로는 SUT 를 바꾸지 않는 참 블랙박스지만 기동 시간·하드코딩된
+동거 작업에 따라 결과가 흔들릴 수 있고, 주입 경로는 bbtg 오버라이드 빈 2개가 SUT 컨텍스트에 들어가는 그레이박스입니다.
+
+## 사용 순서
+
+1. **오버라이드 jar 빌드** (SUT jar 를 다시 만들 때마다)
+
+   ```bash
+   mvn -q -DskipTests package
+   python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
+     --project-dir . --docker-compose docker/docker-compose.yml --build-override
+   ```
+
+2. **기동 프로브** (오버라이드 jar 를 만든 뒤 1회)
+
+   ```bash
+   python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
+     --project-dir . --docker-compose docker/docker-compose.yml --probe-startup \
+     --probe-shedlock-target com.example.settle.schedule.SettleScheduler#settleDaily
+   ```
+
+3. **테스트 실행**
+
+   ```bash
+   python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
+     --project-dir . --docker-compose docker/docker-compose.yml --project-name myapp \
+     --test-classes SettleSchedulerSettleDailyScheduledBlackBoxTest,SettleNightlyQuartzBlackBoxTest --base-package com.example.settle \
+     --db-url jdbc:mysql://localhost:13307/settledb --db-user settle_user --db-password … \
+     --db-admin-user root --db-admin-password … --wiremock-url http://localhost:9091
+   ```
+
+## `--build-override` (pre-step)
+
+`skills/generate-scheduled-tests/templates/override/io/bbtg/override/` 의 Java 소스 4종(`BbtgOverrideConfig`, `NoopTaskScheduler`,
+`InvokeRunner`, `QuartzTriggerRunner`)을 `docker/bbtg-override/src/` 에 복사하고, SUT fat jar(`target/*.jar` 또는 `build/libs/*.jar`)를
+임시 디렉터리에 풀어 `BOOT-INF/lib/*.jar` + `BOOT-INF/classes` 를 classpath 로 `javac --release <N>` 컴파일한 뒤
+`docker/bbtg-override/override.jar` 를 씁니다. compose `scheduled-inject` 서비스가 이 디렉터리를 `/bbtg` 로 연결합니다.
+
+- `<N>` 은 pom 의 `maven.compiler.release`/`java.version`(Gradle 은 toolchain/`release`/`sourceCompatibility`)이며, 없으면 17. `--java-release` 로 지정할 수 있습니다.
+- 호스트 javac 는 17 이상이어야 합니다(`$JAVA_HOME/bin/javac` → PATH 순, `--javac` 로 지정 가능).
+- `BOOT-INF/lib` 에 `quartz-<버전>.jar` 가 없으면 `QuartzTriggerRunner` 는 복사·컴파일하지 않습니다(이전 빌드의 소스도 지웁니다).
+- jar 없음, JDK < 17, SUT 대상 Java < 17, 비-Boot 레이아웃, 컴파일 실패 → 종료 코드 3.
+
+## `--probe-startup` (pre-step)
+
+`common_lib.startup_probe.probe_startup` 을 호출합니다. 고유 compose 프로젝트(`bbtgprobe<난수>`, 호스트 포트 비공개)로 DB 를 따로 띄우고,
+빈 프로브 스키마 `<base>_probe` 에 DDL(prepare-test-env `isolation.db_per_test.ddl_files`, 없으면 `docker/init-db/*.sql`)을 적용한 뒤 다음을 실측합니다.
+
+| 단계 | 내용 | 기록 필드 |
+|---|---|---|
+| ① | `scheduled-inject` 를 `--bbtg.invoke.target=none --bbtg.invoke.exit=true` 로 실행 → `BBTG_INVOKE target=none result=OK` + exit 0 | `injection_ok`, `launcher_class`, `loader_path` |
+| ② | `scheduled`(원래 entrypoint) 기동 → `Started … in N seconds` 파싱, `docker stop -t 10` 정상 종료 확인 | `startup_seconds` |
+| ③ | 앱 사용자로 프로브 스키마 접속(GRANT 유효성) | `grant_ok` |
+| ④ | `--probe-shedlock-target` 이 있고 `docker/init-db/02-shedlock.sql` 이 있으면: 선점 행 삽입 → 대상 주입 호출 → `locked_at` 불변 확인, 이어서 대조로 락을 만료시킨 뒤 같은 호출 → `locked_at` 갱신 확인(락 이름·ShedLock 활성 확인). 조건이 없으면 `null` | `shedlock_lock_held_ok` |
+| 계산 | `ceil(startup_seconds × 2 × (1 + 병렬도/4))` 를 `[10, 120]` 으로 자름 (병렬도 = `--batch-parallelism`, 기본 2) | `recommended_allowance_seconds` |
+
+결과는 `.bbtg/artifacts/test-env/scheduled-startup.json` 에 위 7필드로 기록하고 "권장 allowance N초" 를 출력합니다. 실패 시 `error`
+(예: `"BBTG_INVOKE 미출력"`), ShedLock 판정이 false 면 `shedlock_detail` 이 추가됩니다. 기록·출력의 비밀값은 마스킹합니다.
+
+- 락 이름: `--probe-shedlock-target FQN#method=<락이름>` 으로 지정하거나, 생략하면 `.bbtg/artifacts/batch-map/*.json` 의 `shedlock.name`, 그것도 없으면 메서드명을 씁니다.
+- 컨테이너는 `bbtg-<RUN_ID>-probe*` 이름과 `--label bbtg.run=<RUN_ID>` 로 띄우고, 프로브 스키마는 `batch-runs/<RUN_ID>/schemas.txt` 에 CREATE 전 `+`, DROP 후 `-` 로 기록합니다. 끝나면 컨테이너·네트워크·볼륨·빌드 이미지를 모두 제거합니다.
+- 비-Boot MANIFEST(shaded/커스텀 Main) → `injection_ok: false` 기록 후 **종료 코드 0**(정상 판정 — 프로퍼티 경로만 생성). Boot 레이아웃인데 ①이 실패하거나 override.jar 가 없으면 **종료 코드 3**.
+- Boot 로더 인정 범위: `Main-Class` 가 `JarLauncher`·`PropertiesLauncher`·`WarLauncher`(신 `org.springframework.boot.loader.launch.*`, 구 `org.springframework.boot.loader.*`) + `Start-Class` + `BOOT-INF/classes`·`BOOT-INF/lib`.
+
+## 테스트 실행 (기본 모드)
+
+1. **사전 검사** — 아래 항목 중 하나라도 실패하면 종료 코드 3. 비용이 큰 단계 전에 모두 확인합니다.
+   - `--run-id` 형식(영숫자 1~10자)
+   - `docker compose config --no-interpolate --format json` 기준 `scheduled` 서비스: `profiles: [scheduled]`, `JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}`, `TZ: UTC`
+   - 주입 경로를 쓸 수 있는 클래스(`*ScheduledBlackBoxTest`·`*QuartzBlackBoxTest`, 또는 `--test-classes` 생략)가 있으면 `scheduled-inject` 서비스도: 위 항목 + `/bbtg` 대상 볼륨 + entrypoint 에 Boot 로더 클래스와 `-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib`, 그리고 `docker/bbtg-override/override.jar` 존재(없으면 "`--build-override`" 안내)
+   - `scheduled-startup.json` 존재(없으면 "`--probe-startup`" 안내)
+   - JaCoCo JAR(`--no-coverage` 가 아니면), 테스트 선택 규칙
+2. **`--dry-run`** 이면 여기서 테스트 명령과 sys props 전부를 비밀값을 가려 출력하고 종료 코드 0 으로 끝냅니다(docker 기동 없음).
+3. **정리 장치 설치** — SIGINT/SIGTERM 이 오면 테스트 프로세스 그룹 종료 → `bbtg.run=<RUN_ID>` 컨테이너 제거 → 레지스트리 잔존 스키마 `DROP DATABASE IF EXISTS` → 종료 코드 128+시그널.
+4. **실행 기록 초기화** — `batch-runs/<RUN_ID>/` 를 비웁니다(레지스트리 `schemas.txt` 포함).
+5. **인프라 기동** — `docker compose up -d --wait` (scheduled 프로파일 서비스는 뜨지 않음).
+6. **스키마 생성 권한 확인** — admin 자격으로 `docker compose exec -T db mysql … -e "CREATE DATABASE bbtg_precheck_<RUN_ID>; DROP DATABASE bbtg_precheck_<RUN_ID>"`. DB 가 아직 기동 중이면 최대 90초 재시도하고, 권한 오류면 종료 코드 3 + "`--isolation lock`" 안내(inspect-batch `--isolation lock` 으로 lock 모드 테스트를 생성해 `--isolation lock` 으로 실행).
+7. **패키징 + 이미지 빌드** — `mvn -q -DskipTests package`(Gradle 은 `./gradlew -q bootJar`, `--skip-package` 로 생략) 후 `docker compose build scheduled scheduled-inject`.
+8. **테스트 실행** — 1차와 같은 방식(새 프로세스 그룹, `--test-timeout`, 결과 건수 파싱; 0건·파싱 불가는 실패). 타임아웃이면 그룹 종료 → 컨테이너 정리 → 레지스트리 잔존 스키마 DROP → 종료 코드 1.
+9. **커버리지** — 이 run 의 `batch-T<RUN_ID>*.exec` 를 `server-coverage.exec` 로 머지하고 리포트를 만듭니다. `--server-dir` 을 지정했고 그 위치에 기존 `server-coverage.exec` 가 있으면 함께 머지합니다(1차 `run-batch-job` 결과와 합산).
+10. **누수 검사** — 아래 "누수 검사" 참조.
+
+## 인자
+
+| 인자 | 설명 |
+|---|---|
+| `--project-dir`, `--docker-compose` | 대상 프로젝트, compose 파일(프로젝트 기준 경로). 필수 |
+| `--project-name` | compose 프로젝트명 (기본 `bbtg-<디렉터리>`) |
+| `--test-classes`, `--test-task`, `--test-cmd` | 실행할 테스트와 호출 방식 (`Class#method` 선택 가능, run-tests 와 동일 규칙) |
+| `--base-package` | 커버리지 대상 패키지 (JaCoCo includes) |
+| `--db-url/--db-user/--db-password` | 앱 사용자 접속 정보. `--db-url` 의 DB 이름이 스키마 이름의 기준(`<base>`)입니다 |
+| `--db-admin-user/--db-admin-password` | 스키마 CREATE/DROP 용 admin 자격 (기본 `root` / compose `db` 의 `MYSQL_ROOT_PASSWORD`) |
+| `--wiremock-url` | 테스트 JVM 에 `-Dtest.wiremock.url` 로 전달 |
+| `--batch-parallelism N` | JUnit `fixed.parallelism` 값이자 allowance 산식의 병렬도 (기본 2). 동시 컨테이너 수의 상한이 아닙니다 |
+| `--run-id` | 라벨·exec·스키마 식별자 (기본 6자리 hex, 영숫자 1~10자) |
+| `--no-coverage` | JaCoCo 주입·머지·리포트 생략 |
+| `--include-tags <tag>` | 해당 태그만 실행 (`-Dgroups=`). 기본은 `diagnostic` 제외. Maven 전용 |
+| `--launch -- <args>` | 테스트 없이 `scheduled-inject` 1회 실행(진단). exit code 전파, stdout 꼬리 200줄(마스킹) 출력·`batch-runs/<RUN_ID>/launch.json` 기록 |
+| `--server-dir` | 머지 exec/리포트 위치 (기본 `target/server` 또는 `build/server`). 1차 실행기와 공유 가능 |
+| `--test-timeout` | 테스트 전체(또는 `--launch` 1회) 타임아웃(초, 기본 1800) |
+| `--skip-package` | 패키징 단계 생략 |
+| `--build-override` | pre-step: override.jar 빌드 (`--javac`, `--java-release` 로 조정) |
+| `--probe-startup` | pre-step: 기동 프로브 (`--probe-shedlock-target FQN#method[=락이름]`, `--probe-timeout` 초, 기본 180) |
+| `--max-await-seconds` | `-Dtest.scheduled.max-await-seconds` (런타임 가드 관측 창, 기본 600) |
+| `--extra-sys-prop KEY=VALUE` | 테스트 JVM 에 `-DKEY=VALUE` 추가 (반복 가능; 예: `test.scheduled.coexisting-crons=…`) |
+| `--isolation db-per-test\|lock` | 격리 모드 (기본: prepare-test-env 판정값, 판정이 없으면 MySQL/MariaDB 는 db-per-test). `lock` 이면 스키마 권한 확인·스키마 질의를 생략 |
+| `--test-env` | prepare-test-env 산출물 경로 (기본 `.bbtg/artifacts/test-env/*.json` 자동 탐색) |
+| `--dry-run` | 사전 검사 후 테스트 명령과 sys props 를 출력하고 종료 |
+
+## 테스트 JVM 시스템 프로퍼티
+
+1차의 `test.db.url/user/password`, `test.wiremock.url`, `test.run.id`, `test.batch.launch-argv`, `test.batch.jacoco-opts`,
+`test.batch.run-dir`, `test.batch.jacoco-output-dir`, 병렬도·태그 프로퍼티에 더해 다음을 전달합니다.
+
+| 프로퍼티 | 값 |
+|---|---|
+| `test.db.admin.url/user/password` | `--db-url` / `--db-admin-*` |
+| `test.scheduled.service`, `test.scheduled.inject-service` | `scheduled`, `scheduled-inject` |
+| `test.scheduled.launcher-class` | prepare-test-env `scheduled.launcher_class` (없으면 프로브 기록값) |
+| `test.scheduled.startup-allowance` | 프로브 `startup_seconds` 와 현재 `--batch-parallelism` 으로 다시 계산한 allowance(초). `ScheduledLauncher` 는 테스트 리터럴과 이 값 중 큰 값을 씁니다 |
+| `test.scheduled.max-await-seconds` | `--max-await-seconds` |
+| `test.scheduled.batch-map-dir` | `<프로젝트>/.bbtg/artifacts/batch-map` |
+| `test.scheduled.quartz-on-classpath` | prepare-test-env `quartz.present` (없으면 jar 의 `BOOT-INF/lib/quartz-*.jar` 유무) |
+| `test.schema.base` | `--db-url` 의 DB 이름 |
+| `test.schema.ddl`, `test.schema.ddl-strategy` | prepare-test-env `isolation.db_per_test.ddl_files`(절대경로, 쉼표 구분)·`ddl_strategy` (없으면 `docker/init-db/*.sql`, `files`) |
+| `test.schema.registry` | `<프로젝트>/.bbtg/artifacts/batch-runs/<RUN_ID>/schemas.txt` |
+| `test.schema.container-url` | compose `scheduled` 의 `SPRING_DATASOURCE_URL` (컨테이너에서 본 JDBC URL) |
+| `test.schema.dialect`, `test.schema.grant` | `mysql`\|`mariadb`, `true` |
+
+## 누수 검사
+
+모든 컨테이너는 `--label bbtg.run=<RUN_ID>` 로 기동되고, 테스트 스키마 이름은 `<base>_T<RUN_ID><nonce 4><seq 4>` 입니다
+(`<base>` 40자 이하 → 60자 이하). 정리·검증은 이 라벨과 이 run 의 스키마로만 범위를 한정합니다. 다른 run-id·다른 개발자의 스키마는 보지도 지우지도 않습니다.
+
+| 경로 | 동작 |
+|---|---|
+| 정상 종료 | 라벨 컨테이너 잔존 → 제거 후 종료 코드 4. 스키마는 레지스트리 잔존 ∪ `SHOW DATABASES LIKE '<base>\_T<RUN_ID>%'`(tid 형식만) 을 **목록으로 출력하고 삭제하지 않은 채** 종료 코드 4 — `TestSchema.close()`/`drop()` 누락 같은 teardown 결함 신호입니다. 스키마 질의가 실패해도 누수 0 으로 보지 않고 종료 코드 4 |
+| 중단(SIGINT/SIGTERM/타임아웃) | 프로세스 그룹 종료 → 컨테이너 제거 → **레지스트리에 남은 이름만** `DROP DATABASE IF EXISTS`(예약만 되고 생성 전에 중단된 이름도 오류 없음) 후 `-` 줄을 이어 써서 레지스트리 잔존을 비웁니다 |
+
+레지스트리는 append-only(`+name`/`-name`)이고 Java(`FileChannel.lock`)와 Python(`fcntl.lockf`)이 같은 POSIX 레코드 락으로 씁니다.
+
+**같은 `--run-id` 로 두 invocation 을 동시에 실행하는 것은 지원하지 않습니다** — 실행 기록·레지스트리를 invocation 마다 비우고,
+컨테이너 라벨·exec 접두사·스키마 접두사가 모두 run-id 범위라 서로의 기록과 자원을 지웁니다. 동시 실행은 run-id 를 달리 주거나 생략하세요.
+
+## 종료 코드
+
+| 코드 | 의미 |
+|---|---|
+| 0 | 성공 (`--probe-startup` 에서 비-Boot jar 로 `injection_ok: false` 판정한 경우 포함) |
+| 1 | 테스트/빌드 실패, 테스트 타임아웃, 결과 파싱 불가, 0건 실행("실행 건수 0"), exec 없음, 리포트 생성 실패 |
+| 3 | 사전 검사 실패 (compose 규약, override.jar·scheduled-startup.json 없음, 스키마 생성 권한 없음, JaCoCo JAR 없음, `--build-override`·`--probe-startup` 전제 미충족) |
+| 4 | 누수 발견 (컨테이너는 제거됨, 스키마는 목록만 출력) |
+| 128+n | 시그널 n 으로 중단 (정리 수행 후) |
+
+`--launch` 는 `scheduled-inject` 컨테이너의 exit code 를 그대로 돌려줍니다.
+
+## 한계
+
+- DB 스키마 격리는 MySQL/MariaDB 만 지원합니다. 그 밖의 DB 는 lock 모드(`--isolation lock`)로 실행합니다.
+- allowance 는 실행 환경의 기동 시간에 따라 달라집니다. 머신이 바뀌면 `--probe-startup` 을 다시 실행하세요.
+- 프로브 ④ 는 `@SchedulerLock` 이 적용된 대상 1개로 lockHeld 의미를 확인할 뿐, 모든 진입점의 락 설정을 검증하지는 않습니다.
