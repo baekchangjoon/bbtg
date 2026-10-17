@@ -27,12 +27,13 @@ final class BatchLauncher {
     /** JVM 전역 일련번호 — 동시에 도는 여러 테스트 클래스가 같은 tid 를 만들지 않도록 BatchLauncher(공유 클래스)가 발급한다. */
     private static final java.util.concurrent.atomic.AtomicInteger SEQ = new java.util.concurrent.atomic.AtomicInteger();
 
-    /** JVM 기동 시각(초, base36 4자리 — 약 19일 주기). 같은 RUN_ID 로 run-batch-job 을 여러 번 돌려도(E2E 반복·assess-mutation)
-     *  DB 메타에 남은 이전 JVM 의 실행과 tid(=identity 값) 가 겹치지 않게 한다 — 겹치면 JobInstanceAlreadyComplete·식별 중복이 난다. */
-    static final String JVM_NONCE = jvmNonce(System.currentTimeMillis() / 1000);
+    /** JVM 마다 뽑는 난수(SecureRandom, base36 4자리 — 36^4 ≈ 168만 가지). 같은 RUN_ID 로 run-batch-job 을 여러 번 돌리거나
+     *  (E2E 반복·assess-mutation) surefire forkCount>1 로 여러 JVM 이 같은 순간에 떠도 tid(=identity 값)·컨테이너 이름이
+     *  DB 메타에 남은 다른 JVM 의 실행과 겹치지 않게 한다 — 겹치면 JobInstanceAlreadyComplete·식별 중복이 난다. 길이는 4자로 고정. */
+    static final String JVM_NONCE = jvmNonce(new java.security.SecureRandom().nextInt(36 * 36 * 36 * 36));
 
-    static String jvmNonce(long epochSecond) {
-        String b36 = Long.toString(Math.floorMod(epochSecond, 36L * 36 * 36 * 36), 36).toUpperCase();
+    static String jvmNonce(long value) {
+        String b36 = Long.toString(Math.floorMod(value, 36L * 36 * 36 * 36), 36).toUpperCase();
         return "0000".substring(b36.length()) + b36;
     }
 
@@ -56,10 +57,22 @@ final class BatchLauncher {
         Process p = new ProcessBuilder(cmd).start();
         TailDrain out = TailDrain.start(p.getInputStream());
         TailDrain err = TailDrain.start(p.getErrorStream());
-        if (!p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
-            p.destroyForcibly();                              // 호스트의 docker compose 클라이언트만 죽는다
-            dockerRemove(containerName(tid));                 // 컨테이너는 이름으로 직접 제거 (spec §4.3)
-            AssertionError timeoutError = new AssertionError("batch timeout after " + timeout + ": " + appArgs + " (container " + containerName(tid) + " removed)");
+        boolean exited = false;
+        String rmProblem = null;
+        try {
+            exited = p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } finally {
+            if (!exited) {                                    // 타임아웃이든 InterruptedException 이든 어떤 경로에서도 정리한다
+                p.destroyForcibly();                          // 호스트의 docker compose 클라이언트만 죽는다
+                rmProblem = dockerRemove(containerName(tid)); // 컨테이너는 이름으로 직접 제거 (spec §4.3)
+            }
+        }
+        if (!exited) {
+            AssertionError timeoutError = new AssertionError("batch timeout after " + timeout + ": " + redact(String.valueOf(appArgs))
+                    + " (container " + containerName(tid) + (rmProblem == null ? " removed)" : " rm failed)"));
+            if (rmProblem != null) {
+                timeoutError.addSuppressed(new IOException(rmProblem));   // 정리 실패를 숨기지 않는다 — 누수 게이트가 잔존을 다시 확인한다
+            }
             try {
                 writeRunRecord(tid, appArgs, -1, started, Instant.now(), out.joinTail(), "TIMEOUT");
             } catch (IOException | RuntimeException recordFailure) {
@@ -71,6 +84,11 @@ final class BatchLauncher {
         writeRunRecord(tid, appArgs, r.exitCode(), started, Instant.now(), r.stdout(), "EXITED");
         return r;
     }
+
+    private static final java.util.regex.Pattern SECRET = java.util.regex.Pattern.compile("(?i)(password|passwd|secret|token)=\\S+");
+
+    /** 실행 기록·메시지에 남기기 전 비밀값 마스킹 ({@code password=x} → {@code password=***}). 테스트에 돌려주는 Result 는 원문 그대로. */
+    static String redact(String text) { return text == null ? null : SECRET.matcher(text).replaceAll("$1=***"); }
 
     /** 실행 기록 — run-batch-job 이 summary.json(실행 수·시간·max_concurrency) 을 집계한다. 기록 실패는 조용히 넘기지 않는다. */
     static void writeRunRecord(String tid, List<String> appArgs, int exitCode, Instant started, Instant ended, String stdoutTail, String state) throws IOException {
@@ -86,11 +104,11 @@ final class BatchLauncher {
         }
         StringBuilder sb = new StringBuilder("{");
         sb.append("\"tid\":").append(jsonStr(tid)).append(",\"args\":[");
-        for (int i = 0; i < appArgs.size(); i++) { if (i > 0) sb.append(','); sb.append(jsonStr(appArgs.get(i))); }
+        for (int i = 0; i < appArgs.size(); i++) { if (i > 0) sb.append(','); sb.append(jsonStr(redact(appArgs.get(i)))); }
         sb.append("],\"exit_code\":").append(exitCode)
           .append(",\"started_at\":").append(jsonStr(started.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()))   // 밀리초로 고정 — Python 3.9 fromisoformat 은 9자리 나노초를 거부
           .append(",\"ended_at\":").append(jsonStr(ended.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()))
-          .append(",\"stdout_tail\":").append(jsonStr(stdoutTail)).append(",\"exec_bytes\":").append(execBytes)
+          .append(",\"stdout_tail\":").append(jsonStr(redact(stdoutTail))).append(",\"exec_bytes\":").append(execBytes)
           .append(",\"container\":").append(jsonStr(containerName(tid))).append(",\"state\":").append(jsonStr(state)).append('}');
         java.nio.file.Path tmp = d.resolve(tid + ".json.tmp");
         java.nio.file.Files.writeString(tmp, sb.toString(), StandardCharsets.UTF_8);
@@ -112,8 +130,29 @@ final class BatchLauncher {
         return b.append('"').toString();
     }
 
-    static void dockerRemove(String name) throws IOException, InterruptedException {
-        new ProcessBuilder(dockerBinary(), "rm", "-f", name).redirectErrorStream(true).start().waitFor(30, TimeUnit.SECONDS);
+    /** 컨테이너를 이름으로 강제 제거한다. 성공(없는 컨테이너 포함 — {@code rm -f} 는 0)이면 null, 실패면 사유(exit code·타임아웃·IO).
+     *  인터럽트 중에 불려도 정리를 시도하도록 플래그를 잠시 내렸다가 되돌린다. */
+    static String dockerRemove(String name) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            Process rm = new ProcessBuilder(dockerBinary(), "rm", "-f", name).redirectErrorStream(true).start();
+            TailDrain rmOut = TailDrain.start(rm.getInputStream());
+            if (!rm.waitFor(30, TimeUnit.SECONDS)) {
+                rm.destroyForcibly();
+                return "docker rm -f " + name + " 30초 초과";
+            }
+            if (rm.exitValue() != 0) {
+                return "docker rm -f " + name + " exit " + rm.exitValue() + ": " + rmOut.joinTail();
+            }
+            return null;
+        } catch (IOException e) {
+            return "docker rm -f " + name + " 실행 실패: " + e;
+        } catch (InterruptedException e) {
+            interrupted = true;
+            return "docker rm -f " + name + " 대기 중 인터럽트";
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
     }
 
     static String dockerBinary() { return System.getProperty("test.batch.docker-bin", "docker"); }
@@ -122,6 +161,7 @@ final class BatchLauncher {
      *  readLine 이 한 줄을 읽을 때마다 같은 synchronized 블록 안에서 addLast 와 removeFirst 가 함께 일어나므로
      *  deque 길이는 어떤 순간에도 TAIL_LINES+1 을 넘지 않는다 (줄 하나의 최대 길이만 메모리에 비례). */
     static final class TailDrain extends Thread {
+        static final long JOIN_MILLIS = 5_000;
         private final InputStream in;
         private final Deque<String> tail = new ArrayDeque<>();
 
@@ -138,7 +178,8 @@ final class BatchLauncher {
             } catch (IOException ignored) { /* 프로세스 종료 시 스트림이 닫힌다 */ }
         }
 
-        String joinTail() throws InterruptedException { super.join(); synchronized (tail) { return String.join("\n", tail); } }
+        /** 유계 join(5초) — docker CLI 의 자식(compose 플러그인)이 파이프를 쥐고 있어도 launch 가 타임아웃을 넘겨 멈추지 않는다. */
+        String joinTail() throws InterruptedException { super.join(JOIN_MILLIS); synchronized (tail) { return String.join("\n", tail); } }
     }
 
     static List<String> parseJsonArray(String json) {
@@ -155,8 +196,12 @@ final class BatchLauncher {
         return out;
     }
 
-    /** selftest 전용: --dry-run <tid> <args…> 는 조립된 명령을 한 줄에 하나씩 출력한다. */
+    /** selftest 전용: --dry-run <tid> <args…> 는 조립된 명령을 한 줄에 하나씩, --next-tid 는 이 JVM 의 첫 tid 를 출력한다. */
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && "--next-tid".equals(args[0])) {
+            System.out.println(nextTid());
+            return;
+        }
         if (args.length > 1 && "--dry-run".equals(args[0])) {
             for (String tok : buildCommand(args[1], Arrays.asList(args).subList(2, args.length))) System.out.println(tok);
             return;
