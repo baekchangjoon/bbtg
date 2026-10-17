@@ -155,7 +155,7 @@ def case_b2(ws):
         return log(reqs, "E2E-B2", "batch-runs summary", "FAIL %s" % summary)
     q = sh([sys.executable, str(SKILLS / "assess-coverage" / "cli.py"), "--classes", "SettlementProcessor,RateClient",
             "--dependency-map", str(ws / ".bbtg/artifacts/dependency-map/settlementJob.md")], ws)
-    log(reqs, "E2E-B2", "assess-coverage >=70% PASS", "PASS" if q.returncode == 0 and "FAIL" not in q.stdout else "FAIL\n" + q.stdout[-1500:])
+    log(reqs, "E2E-B2", "assess-coverage >=70% PASS", "PASS" if q.returncode == 0 and re.search(r"Overall: (\d+)/\1 PASS, 0/\1 FAIL", q.stdout) else "FAIL\n" + q.stdout[-1500:])
     neg = run_batch_job(ws, "NoSuchBatchTest")
     log(["REQ-025"], "E2E-B2", "zero tests -> non-zero exit", "PASS" if neg.returncode != 0 and "0" in (neg.stdout + neg.stderr) else "FAIL")
 
@@ -239,7 +239,9 @@ def case_b10(ws):
            "--project-name", COMPOSE_PROJECT, "--test-classes", "SettlementJobBatchBlackBoxTest", "--base-package", "com.example.settle",
            "--db-url", DB_URL, "--db-user", DB_USER, "--db-password", DB_PASS, "--wiremock-url", WIREMOCK, "--run-id", RUN_ID, "--no-coverage"]
     proc = subprocess.Popen(cmd, cwd=str(ws), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    time.sleep(45)                                     # 첫 배치 컨테이너가 떠 있을 시점
+    deadline = time.time() + 180                       # 첫 배치 컨테이너가 실제로 뜰 때까지 대기 (고정 sleep 은 빠른 실행에서 종료 후 SIGINT 가 된다)
+    while time.time() < deadline and proc.poll() is None and not leaked_containers():
+        time.sleep(0.5)
     proc.send_signal(signal.SIGINT)
     try:
         proc.communicate(timeout=120)
