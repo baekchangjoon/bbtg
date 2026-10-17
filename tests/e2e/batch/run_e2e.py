@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -97,11 +98,18 @@ def load_runs(ws):
     return runs, summary
 
 
+def _ts(s):
+    """ISO-8601 → datetime (Instant.toString() 은 밀리초가 0 이면 .000 을 생략하므로 문자열 비교는 틀린다)."""
+    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def job_intervals(runs, job):
+    return [(_ts(r["started_at"]), _ts(r["ended_at"])) for r in runs if ("spring.batch.job.name=" + job) in " ".join(r["args"])]
+
+
 def intervals_overlap(runs, job_a, job_b):
-    def ivs(job):
-        return [(r["started_at"], r["ended_at"]) for r in runs if ("spring.batch.job.name=" + job) in " ".join(r["args"])]
-    for a0, a1 in ivs(job_a):
-        for b0, b1 in ivs(job_b):
+    for a0, a1 in job_intervals(runs, job_a):
+        for b0, b1 in job_intervals(runs, job_b):
             if a0 < b1 and b0 < a1:
                 return True
     return False
@@ -161,7 +169,9 @@ def case_b2(ws):
             "--dependency-map", str(ws / ".bbtg/artifacts/dependency-map/settlementJob.md")], ws)
     log(reqs, "E2E-B2", "assess-coverage >=70% PASS", "PASS" if q.returncode == 0 and re.search(r"Overall: (\d+)/\1 PASS, 0/\1 FAIL", q.stdout) else "FAIL\n" + q.stdout[-1500:])
     neg = run_batch_job(ws, "NoSuchBatchTest")
-    log(["REQ-025"], "E2E-B2", "zero tests -> non-zero exit", "PASS" if neg.returncode != 0 and "0" in (neg.stdout + neg.stderr) else "FAIL")
+    nout = neg.stdout + neg.stderr
+    zero_ok = neg.returncode == 1 and "실행 건수 0" in nout          # EXIT_TESTS + run-batch-job 의 0건 실행 메시지
+    log(["REQ-025"], "E2E-B2", "zero tests -> EXIT_TESTS(1) + '실행 건수 0'", "PASS" if zero_ok else "FAIL rc=%s\n%s" % (neg.returncode, nout[-1500:]))
 
 
 def case_b3(ws):
@@ -184,7 +194,10 @@ def case_b4(ws):
     if p.returncode != 0:
         return log(reqs, "E2E-B4", "both classes green", "FAIL\n" + (p.stdout + p.stderr)[-2000:])
     runs, _ = load_runs(ws)
-    log(reqs, "E2E-B4", "fullScanJob/settlementJob intervals do not overlap",
+    n_full, n_settle = len(job_intervals(runs, "fullScanJob")), len(job_intervals(runs, "settlementJob"))
+    if n_full < 1 or n_settle < 1:                     # 기록이 없으면 비겹침은 공허하다
+        return log(reqs, "E2E-B4", "run records per job >= 1", "FAIL fullScanJob=%d settlementJob=%d" % (n_full, n_settle))
+    log(reqs, "E2E-B4", "fullScanJob(%d)/settlementJob(%d) intervals do not overlap" % (n_full, n_settle),
         "FAIL overlap" if intervals_overlap(runs, "fullScanJob", "settlementJob") else "PASS")
 
 
@@ -243,9 +256,18 @@ def case_b10(ws):
            "--project-name", COMPOSE_PROJECT, "--test-classes", "SettlementJobBatchBlackBoxTest", "--base-package", "com.example.settle",
            "--db-url", DB_URL, "--db-user", DB_USER, "--db-password", DB_PASS, "--wiremock-url", WIREMOCK, "--run-id", RUN_ID, "--no-coverage"]
     proc = subprocess.Popen(cmd, cwd=str(ws), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    deadline = time.time() + 180                       # 첫 배치 컨테이너가 실제로 뜰 때까지 대기 (고정 sleep 은 빠른 실행에서 종료 후 SIGINT 가 된다)
-    while time.time() < deadline and proc.poll() is None and not leaked_containers():
+    deadline = time.time() + 300                       # 첫 배치 컨테이너가 실제로 뜰 때까지 대기 (고정 sleep 은 빠른 실행에서 종료 후 SIGINT 가 된다)
+    observed = False
+    while time.time() < deadline and proc.poll() is None:
+        if leaked_containers():
+            observed = True
+            break
         time.sleep(0.5)
+    if not observed:                                   # 컨테이너를 보기 전에 끝났거나 시간 초과 — SIGINT 경로를 검증하지 못했다
+        if proc.poll() is None:
+            proc.kill()
+        out = proc.communicate()[0]
+        return log(["REQ-045"], "E2E-B10", "batch container observed before SIGINT", "FAIL rc=%s exited_early=%s\n%s" % (proc.returncode, proc.returncode is not None, (out or "")[-1500:]))
     proc.send_signal(signal.SIGINT)
     try:
         proc.communicate(timeout=120)
@@ -253,7 +275,8 @@ def case_b10(ws):
         proc.kill()
         proc.communicate()
     leaked = leaked_containers()
-    log(["REQ-045"], "E2E-B10", "SIGINT -> cleanup + non-zero exit", "PASS" if proc.returncode != 0 and not leaked else "FAIL rc=%s leaked=%s" % (proc.returncode, leaked))
+    log(["REQ-045"], "E2E-B10", "container observed, SIGINT -> non-zero exit + leak 0",
+        "PASS" if proc.returncode != 0 and not leaked else "FAIL rc=%s leaked=%s" % (proc.returncode, leaked))
 
 
 def case_b11(ws):
@@ -284,7 +307,12 @@ def case_b13(ws):
     try:
         p = run_batch_job(ws, "SettlementJobBatchBlackBoxTest", extra=["--no-coverage"])
         out = p.stdout + p.stderr
-        log(reqs, "E2E-B13", "without schema -> '메타 미기록' failure", "PASS" if p.returncode != 0 and "메타 미기록" in out else "FAIL rc=%s" % p.returncode)
+        reports = "".join(f.read_text(errors="replace") for f in (ws / "target" / "surefire-reports").glob("*.txt")) if (ws / "target" / "surefire-reports").exists() else ""
+        waited = [int(x) for x in re.findall(r"메타 미기록:[^\n]*?waited=(\d+)ms", out + reports)]
+        # REQ-032: 스키마 부재는 "10초 이내" 에 '메타 미기록' 으로 실패해야 한다 (BatchMeta 는 테이블 부재를 즉시 보고 — MetaProbe EMPTY)
+        ok = p.returncode != 0 and bool(waited) and max(waited) <= 11_000
+        log(reqs, "E2E-B13", "without schema -> '메타 미기록' within 10±1s (waited=%s ms)" % (sorted(set(waited))[:5]),
+            "PASS" if ok else "FAIL rc=%s waited=%s\n%s" % (p.returncode, waited, out[-1500:]))
     finally:
         schema.write_text(backup)
         sh(down, ws, timeout=300)
@@ -354,11 +382,12 @@ def main():
             except Exception as exc:  # noqa: BLE001
                 log(["?"], c, "exception", "FAIL %s" % exc)
     finally:
-        try:
-            leaked = leaked_containers()
-        except RuntimeError as exc:
-            leaked = []
-            log(["REQ-029"], "teardown", "leak check", "FAIL %s" % exc)
+        leaked = []
+        if any(c not in NO_WORKSPACE for c in cases):     # docker 케이스를 실제로 돌렸을 때만 (docs_check/B14 단독이면 docker 를 부르지 않는다)
+            try:
+                leaked = leaked_containers()
+            except (RuntimeError, OSError) as exc:
+                log(["REQ-029"], "teardown", "leak check", "FAIL %s" % exc)
         if leaked:
             subprocess.run(["docker", "rm", "-f"] + leaked)
             log(["REQ-029"], "teardown", "leaked containers removed", "FAIL %d leaked" % len(leaked))

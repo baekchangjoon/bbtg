@@ -233,7 +233,7 @@
 - 유형: Functional / 우선순위: Should
 - 설명: `external_isolation.mode == lock`이면 생성 테스트 클래스에 `@ResourceLock("wiremock:<external>", mode = READ_WRITE)`가 붙는다. `body_match`면 스텁에 `bodyPatterns`/`queryParameters` 매칭이 있다.
 - 수용기준:
-  - Given `batch-map.external_isolation.mode == lock`인 `batch-valid-lock` 픽스처, When `check-test-code --profile batch --batch-map`, Then 락 부재 시 `[BB4]` 위반(락 규칙은 테이블·wiremock 공통), 존재 시 PASS.
+  - Given `batch-map.external_isolation.mode == lock`인 batch-map(`check-test-code` selftest 인라인 픽스처), When `check-test-code --profile batch --batch-map`, Then 락 부재 시 `[BB4]` 위반(락 규칙은 테이블·wiremock 공통), 존재 시 PASS.
 - 검증 레벨: selftest(check-test-code)
 
 ### REQ-022 — Skip Path 테스트 (한도 이내·초과)
