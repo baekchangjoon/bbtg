@@ -1606,13 +1606,17 @@ def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
     if not m:
         raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>"')
     kind, name = m.group(1), m.group(2)
+    if kind == "batch":                  # Job 이름 뒤에 식별자 문자가 이어지면 다른 Job (settle ≠ settlementJob)
+        patterns = [re.compile(r'spring\.batch\.job\.name=%s(?![\w.-])' % re.escape(name))]
+    else:                                # Runner 는 단어 경계 일치 (Purge ≠ PurgeRunner). FQN 이면 FQN 과 단순 이름 둘 다
+        names = [name] + ([name.rsplit(".", 1)[1]] if "." in name else [])
+        patterns = [re.compile(r'\b%s\b' % re.escape(n)) for n in names]
     existing = []
     for rec in records:
         src = rec.get("source") or ""
         if "BatchLauncher.launch(" not in src:
             continue
-        hit = ("spring.batch.job.name=" + name) in src if kind == "batch" else (name in src)
-        if hit:
+        if any(p.search(src) for p in patterns):
             existing.append({"class": rec["java_class"].name, "path": rec["path"], "entry": entry_arg.strip(),
                              "signatures": sorted(set(re.findall(r'"(--?[\w.]+=[^"]*)"', src)))})
     bb = conventions.get("blackbox")

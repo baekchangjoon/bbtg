@@ -446,6 +446,29 @@ def test_req015_entry_query():
     check("REQ-015", "--entry 와 --endpoint 상호 배타 (exit != 0)", r.returncode != 0, r.stderr[-200:])
 
 
+def test_c4_entry_query_exact_match():
+    """C4: 배치/Runner 기존 커버리지 판정은 부분 문자열이 아니라 이름 경계로 일치"""
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "src/test/java/x").mkdir(parents=True)
+    (tmp / "src/test/java/x/SettlementJobBatchBlackBoxTest.java").write_text(
+        'package x;\nclass SettlementJobBatchBlackBoxTest { void a() { BatchLauncher.launch("T1", '
+        'java.util.List.of("--spring.batch.job.name=settlementJob"), java.time.Duration.ofMinutes(1)); } }', encoding="utf-8")
+    (tmp / "src/test/java/x/PurgeRunnerRunBlackBoxTest.java").write_text(
+        'package x;\nclass PurgeRunnerRunBlackBoxTest { // runs com.example.PurgeRunner\n void a() { BatchLauncher.launch("T1", '
+        'java.util.List.of("--bbtg.runner=PurgeRunner"), java.time.Duration.ofMinutes(1)); } }', encoding="utf-8")
+    (tmp / "pom.xml").write_text("<project><artifactId>t</artifactId></project>", encoding="utf-8")
+    recs = cli.collect_classes(cli.find_test_roots(tmp, []), tmp, cli.JavaParser())
+
+    def q(entry):
+        return [x["class"] for x in cli.build_entry_query(entry, recs, {"blackbox": None})["existing"]]
+    check("C4", "batch settle 은 settlementJob 테스트와 불일치", q("batch settle") == [], str(q("batch settle")))
+    check("C4", "batch settlementJob 은 일치", q("batch settlementJob") == ["SettlementJobBatchBlackBoxTest"])
+    check("C4", "batch settlementJo 처럼 접두만 같은 이름은 불일치", q("batch settlementJo") == [])
+    check("C4", "runner Purge 는 PurgeRunner 테스트와 불일치", q("runner Purge") == [], str(q("runner Purge")))
+    check("C4", "runner PurgeRunner 는 일치", q("runner PurgeRunner") == ["PurgeRunnerRunBlackBoxTest"])
+    check("C4", "runner FQN 도 일치", q("runner com.example.PurgeRunner") == ["PurgeRunnerRunBlackBoxTest"])
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:
