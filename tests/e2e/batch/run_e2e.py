@@ -74,7 +74,16 @@ def run_batch_job(ws, test_classes, extra=()):
 
 def leaked_containers():
     p = sh(["docker", "ps", "-aq", "--filter", "label=bbtg.run=" + RUN_ID], REPO)
+    if p.returncode != 0:                                # docker 오류를 "누수 0" 으로 오인하지 않는다
+        raise RuntimeError("docker ps 실패 rc=%s: %s" % (p.returncode, p.stderr.strip()[-500:]))
     return p.stdout.split()
+
+
+def docker_available():
+    try:
+        return subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def load_runs(ws):
@@ -95,8 +104,9 @@ def intervals_overlap(runs, job_a, job_b):
 
 
 def surefire_counts(out):
-    m = re.search(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+)", out)
-    return (int(m.group(1)), int(m.group(2)) + int(m.group(3))) if m else (0, -1)
+    # 마지막 매치 = surefire "Results:" 집계 줄 (병렬 실행 시 클래스별 줄은 순서·건수가 섞여 첫 매치는 집계가 아니다)
+    ms = re.findall(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+)", out)
+    return (int(ms[-1][0]), int(ms[-1][1]) + int(ms[-1][2])) if ms else (0, -1)
 
 
 # ---------------------------------------------------------------- cases
@@ -317,6 +327,10 @@ def main():
     ap.add_argument("--keep", action="store_true", help="스크래치 저장소 보존")
     a = ap.parse_args()
     cases = list(CASES) if a.all or not a.case else a.case
+    if any(c not in NO_WORKSPACE for c in cases) and not docker_available():
+        print("❌ Docker 를 사용할 수 없습니다 (docker info 실패) — Docker 가 필요한 케이스를 실행할 수 없습니다: %s"
+              % [c for c in cases if c not in NO_WORKSPACE], file=sys.stderr)
+        sys.exit(2)
     ws = None
     try:
         if any(c not in NO_WORKSPACE for c in cases):
@@ -334,7 +348,11 @@ def main():
             except Exception as exc:  # noqa: BLE001
                 log(["?"], c, "exception", "FAIL %s" % exc)
     finally:
-        leaked = leaked_containers()
+        try:
+            leaked = leaked_containers()
+        except RuntimeError as exc:
+            leaked = []
+            log(["REQ-029"], "teardown", "leak check", "FAIL %s" % exc)
         if leaked:
             subprocess.run(["docker", "rm", "-f"] + leaked)
             log(["REQ-029"], "teardown", "leaked containers removed", "FAIL %d leaked" % len(leaked))
