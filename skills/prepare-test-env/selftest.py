@@ -286,6 +286,15 @@ check("Quartz 버전: pom 프로퍼티", pte.resolve_quartz_version("<properties
 check("Quartz 버전: <quartz.version> 프로퍼티 오버라이드가 우선", pte.resolve_quartz_version("<properties><quartz.version>2.3.0</quartz.version></properties><artifactId>quartz</artifactId><version>2.3.1</version>", "3.2.5"), "2.3.0")
 check("Quartz 버전: gradle.properties", pte.resolve_quartz_version("quartzVersion=2.3.2\n"), "2.3.2")
 check("compose: 이모지 원문 유지", "😀" in _rc_evil and "\\ud83d" not in _rc_evil, True)
+_ctl = "a\x7fb\u2028c"
+check("compose: 제어 문자는 \\uXXXX 이스케이프", (pte._yaml_str(_ctl), "\x7f" in pte._yaml_str(_ctl)), ('"a\\u007fb\\u2028c"', False))
+if _sh.which("docker"):
+    with tempfile.TemporaryDirectory() as _cd2:
+        (Path(_cd2) / "c.yml").write_text(pte.render_compose_scheduled("mysql", "L", "settledb", "u", _ctl), encoding="utf-8")
+        _cfg2 = _spr.run(["docker", "compose", "-f", str(Path(_cd2) / "c.yml"), "config", "--no-interpolate", "--format", "json"], capture_output=True, text=True)
+        check("compose: 제어 문자 값 docker 파싱 후 원문 복원", _js.loads(_cfg2.stdout)["services"]["scheduled"]["environment"]["SPRING_DATASOURCE_PASSWORD"] if _cfg2.returncode == 0 else _cfg2.stderr[-200:], _ctl)
+check("Quartz 버전: 주석 처리된 quartz.version 은 무시", pte.resolve_quartz_version("<!-- <quartz.version>1.0.0</quartz.version> --><properties><quartz.version>2.3.0</quartz.version></properties>"), "2.3.0")
+check("Quartz 버전: 주석 속 의존성 무시", pte.resolve_quartz_version("<!-- <artifactId>quartz</artifactId><version>9.9.9</version> -->", "0.0.0"), None)
 check("Quartz 버전: gradle", pte.resolve_quartz_version("implementation 'org.quartz-scheduler:quartz:2.3.2'"), "2.3.2")
 check("Quartz 버전: 미해석 → None", pte.resolve_quartz_version("<artifactId>spring-boot-starter-quartz</artifactId>", "0.0.0"), None)
 _bm = Path.home() / ".m2/repository/org/springframework/boot/spring-boot-dependencies/3.2.5/spring-boot-dependencies-3.2.5.pom"

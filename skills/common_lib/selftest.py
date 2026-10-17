@@ -342,6 +342,37 @@ with tempfile.TemporaryDirectory() as _pd:
     check("REQ-126: docker 없음 → 원래 예외(FileNotFoundError) 유지", _raised, FileNotFoundError)
     check("REQ-126: 실패 결과에 error·teardown_error 기록", ("error" in _data, "teardown_error" in _data, _data.get("injection_ok")), (True, True, False))
 
+with tempfile.TemporaryDirectory() as _pd2:
+    _proj2 = Path(_pd2) / "proj"
+    (_proj2 / "target").mkdir(parents=True)
+    with _zf.ZipFile(_proj2 / "target" / "app.jar", "w") as z:
+        z.writestr("META-INF/MANIFEST.MF", "Main-Class: org.springframework.boot.loader.launch.JarLauncher\nStart-Class: a.App\n")
+        z.writestr("BOOT-INF/classes/a/App.class", b"x")
+        z.writestr("BOOT-INF/lib/x.jar", b"x")
+    (_proj2 / "docker").mkdir()
+    (_proj2 / "docker" / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    _out2 = Path(_pd2) / "out.json"
+    _calls = []
+
+    def _fake_run(cmd, input_text=None, timeout=300):
+        _calls.append(cmd)
+        if len(_calls) == 1:
+            raise FileNotFoundError("fake docker")
+        raise _sp.TimeoutExpired(cmd, timeout)
+
+    import subprocess as _sp
+    _orig_run, _probe_mod._run = _probe_mod._run, _fake_run
+    _raised2 = None
+    try:
+        _probe_mod.probe_startup(_proj2, _proj2 / "docker" / "docker-compose.yml", output_path=_out2)
+    except Exception as _exc2:
+        _raised2 = type(_exc2)
+    finally:
+        _probe_mod._run = _orig_run
+    _data2 = _js.loads(_out2.read_text(encoding="utf-8")) if _out2.exists() else {}
+    check("REQ-126: 정리 중 TimeoutExpired 가 원래 예외를 가리지 않음", _raised2, FileNotFoundError)
+    check("REQ-126: 정리 타임아웃이 teardown_error 로 기록", ("teardown_error" in _data2, "error" in _data2), (True, True))
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

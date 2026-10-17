@@ -205,12 +205,12 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
             for name in names:
                 _run([docker_cmd, "rm", "-f", name], timeout=60)
             compose("down", "-v", "--remove-orphans", "--rmi", "local", timeout_s=300)
-        except OSError as exc:                       # docker 바이너리 없음 등 — 원래 예외를 가리지 않는다
+        except Exception as exc:                     # docker 없음·정리 타임아웃 등 — 원래 예외를 가리지 않는다
             result["teardown_error"] = "정리 실패(%s) — project %s 를 수동 확인하세요" % (exc, compose_project)
         for leftover in override_dir.glob("*"):
             leftover.unlink()
         override_dir.rmdir()
     if failure is not None:
-        _write({"error": result.get("error") or str(failure)})
+        _write({"error": str(failure)})
         raise failure
     return _write(extra)
