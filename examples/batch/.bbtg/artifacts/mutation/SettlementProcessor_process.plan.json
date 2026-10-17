@@ -1,0 +1,355 @@
+{
+  "target_file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java",
+  "class": "SettlementProcessor",
+  "method": "process",
+  "engine": "tree-sitter",
+  "source_sha256": "422c9275d43ffd58bf50d3a1ab59502665a94498c7083a376c87f6a222ebef60",
+  "generated_at": 1792209357.072751,
+  "requested_operators": [
+    "REMOVE_CALL",
+    "REMOVE_CALL_ASSIGN",
+    "RETURN_TRUE",
+    "SWITCH_COLLAPSE",
+    "REMOVE_ANNOTATION",
+    "CONDITION_FALSE",
+    "NEGATE_CONDITIONAL",
+    "REMOVE_SWITCH_CASE",
+    "BOUNDARY",
+    "RETURN_FALSE",
+    "SWAP_ARGS",
+    "LITERAL",
+    "RETURN_NULL",
+    "MATH"
+  ],
+  "candidates_total": 14,
+  "selected_total": 8,
+  "max_mutants": 8,
+  "excluded": [],
+  "operator_coverage": {
+    "REMOVE_CALL": {
+      "candidates": 5,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": ""
+    },
+    "REMOVE_CALL_ASSIGN": {
+      "candidates": 1,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": ""
+    },
+    "RETURN_TRUE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWITCH_COLLAPSE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "REMOVE_ANNOTATION": {
+      "candidates": 0,
+      "assertion_class": "contract",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "CONDITION_FALSE": {
+      "candidates": 2,
+      "assertion_class": "status",
+      "weight": 8,
+      "reason": ""
+    },
+    "NEGATE_CONDITIONAL": {
+      "candidates": 1,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": ""
+    },
+    "REMOVE_SWITCH_CASE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "BOUNDARY": {
+      "candidates": 1,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": ""
+    },
+    "RETURN_FALSE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWAP_ARGS": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "LITERAL": {
+      "candidates": 3,
+      "assertion_class": "body",
+      "weight": 5,
+      "reason": ""
+    },
+    "RETURN_NULL": {
+      "candidates": 1,
+      "assertion_class": "body",
+      "weight": 4,
+      "reason": ""
+    },
+    "MATH": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWAP_STATEMENTS": {
+      "candidates": 0,
+      "assertion_class": "side_effect",
+      "weight": 6,
+      "reason": "옵트인 연산자 — --operators 로 명시해야 사용"
+    }
+  },
+  "uncovered_operators": [
+    {
+      "operator": "RETURN_TRUE",
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "SWITCH_COLLAPSE",
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "REMOVE_ANNOTATION",
+      "assertion_class": "contract",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "REMOVE_SWITCH_CASE",
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "RETURN_FALSE",
+      "assertion_class": "status",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "SWAP_ARGS",
+      "assertion_class": "body",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "MATH",
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    }
+  ],
+  "sampling": {
+    "max_mutants": 8,
+    "pool_after_exclude": 14,
+    "selected": 8,
+    "shortfall": 0,
+    "per_operator_cap": 3,
+    "max_single_operator_share_pct": 25.0,
+    "by_assertion_class": {
+      "body": {
+        "label": "응답 본문 필드·계산값 단언",
+        "candidates": 4,
+        "selected": 2,
+        "share_pct": 25.0
+      },
+      "side_effect": {
+        "label": "DB 부수효과·외부 호출·이벤트 발행 단언",
+        "candidates": 6,
+        "selected": 3,
+        "share_pct": 37.5
+      },
+      "status": {
+        "label": "상태코드/분기 단언",
+        "candidates": 4,
+        "selected": 3,
+        "share_pct": 37.5
+      }
+    },
+    "by_operator": {
+      "CONDITION_FALSE": {
+        "candidates": 2,
+        "selected": 1
+      },
+      "LITERAL": {
+        "candidates": 3,
+        "selected": 1
+      },
+      "REMOVE_CALL_ASSIGN": {
+        "candidates": 1,
+        "selected": 1
+      },
+      "NEGATE_CONDITIONAL": {
+        "candidates": 1,
+        "selected": 1
+      },
+      "BOUNDARY": {
+        "candidates": 1,
+        "selected": 1
+      },
+      "REMOVE_CALL": {
+        "candidates": 5,
+        "selected": 2
+      },
+      "RETURN_NULL": {
+        "candidates": 1,
+        "selected": 1
+      }
+    },
+    "unsampled_operators": []
+  },
+  "mutants": [
+    {
+      "id": "M01",
+      "fingerprint": "fce4a6bc3a114ae8",
+      "operator": "REMOVE_CALL_ASSIGN",
+      "assertion_class": "side_effect",
+      "file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java",
+      "method": "process",
+      "line": 39,
+      "column": 30,
+      "start_byte": 1516,
+      "end_byte": 1552,
+      "original": "partnerMapper.findFeeRate(partnerId)",
+      "replacement": "partnerId",
+      "description": "대입문 RHS 호출 제거: partnerMapper.findFeeRate(partnerId) -> partnerId",
+      "weight": 10
+    },
+    {
+      "id": "M02",
+      "fingerprint": "fb1703f2a21b163f",
+      "operator": "REMOVE_CALL",
+      "assertion_class": "side_effect",
+      "file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java",
+      "method": "process",
+      "line": 47,
+      "column": 9,
+      "start_byte": 1925,
+      "end_byte": 1957,
+      "original": "s.setOrderId(item.getOrderId());",
+      "replacement": ";",
+      "description": "호출문 삭제: s.setOrderId(item.getOrderId())",
+      "weight": 10
+    },
+    {
+      "id": "M03",
+      "fingerprint": "de1d5d69a147d195",
+      "operator": "REMOVE_CALL",
+      "assertion_class": "side_effect",
+      "file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java",
+      "method": "process",
+      "line": 48,
+      "column": 9,
+      "start_byte": 1966,
+      "end_byte": 1992,
+      "original": "s.setPartnerId(partnerId);",
+      "replacement": ";",
+      "description": "호출문 삭제: s.setPartnerId(partnerId)",
+      "weight": 10
+    },
+    {
+      "id": "M04",
+      "fingerprint": "a72458874d9f8c5c",
+      "operator": "CONDITION_FALSE",
+      "assertion_class": "status",
+      "file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java",
+      "method": "process",
+      "line": 33,
+      "column": 12,
+      "start_byte": 1090,
+      "end_byte": 1130,
+      "original": "(!partnerId.equals(item.getPartnerId()))",
+      "replacement": "(false)",
+      "description": "if 가드 무력화: if (!partnerId.equals(item.getPartnerId())) -> if (false)",
+      "weight": 8
+    },
+    {
+      "id": "M05",
+      "fingerprint": "194ef669e2782a59",
+      "operator": "BOUNDARY",
+      "assertion_class": "status",
+      "file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java",
+      "method": "process",
+      "line": 41,
+      "column": 30,
+      "start_byte": 1607,
+      "end_byte": 1609,
+      "original": ">=",
+      "replacement": ">",
+      "description": "경계 이동: >= -> > (off-by-one)",
+      "weight": 7
+    },
+    {
+      "id": "M06",
+      "fingerprint": "1123260b93ceb883",
+      "operator": "NEGATE_CONDITIONAL",
+      "assertion_class": "status",
+      "file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java",
+      "method": "process",
+      "line": 41,
+      "column": 30,
+      "start_byte": 1607,
+      "end_byte": 1609,
+      "original": ">=",
+      "replacement": "<",
+      "description": "비교 연산자 반전: >= -> < (line 41)",
+      "weight": 7
+    },
+    {
+      "id": "M07",
+      "fingerprint": "f62feb4adaf1e7cc",
+      "operator": "LITERAL",
+      "assertion_class": "body",
+      "file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java",
+      "method": "process",
+      "line": 38,
+      "column": 46,
+      "start_byte": 1461,
+      "end_byte": 1462,
+      "original": "2",
+      "replacement": "3",
+      "description": "정수 리터럴 변조: 2 -> 3",
+      "weight": 5
+    },
+    {
+      "id": "M08",
+      "fingerprint": "a42ead3ce0ce1848",
+      "operator": "RETURN_NULL",
+      "assertion_class": "body",
+      "file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java",
+      "method": "process",
+      "line": 52,
+      "column": 9,
+      "start_byte": 2087,
+      "end_byte": 2096,
+      "original": "return s;",
+      "replacement": "return null;",
+      "description": "참조형 반환 무력화: return s -> return null",
+      "weight": 4
+    }
+  ],
+  "note": "이 표본은 고위험 뮤턴트로 의도적으로 편향되어 있다. 산출 지표는 전수 mutation score가 아니라 표본 검출률이다. uncovered_operators 에 있는 연산자는 이 표본으로 전혀 검증되지 않았다.",
+  "plan_source": "run 내부 생성"
+}

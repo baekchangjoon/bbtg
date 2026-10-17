@@ -1,0 +1,46 @@
+{
+  "kind": "runner",
+  "name": "PurgeRunner",
+  "file_stem": "PurgeRunner",
+  "pascal_name": "PurgeRunner",
+  "runner": {
+    "class": "com.example.settle.runner.PurgeRunner",
+    "start_method": "run"
+  },
+  "source_file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/runner/PurgeRunner.java",
+  "input_axes": [
+    {
+      "axis": "program_arg",
+      "name": "--mode",
+      "java_type": "String",
+      "evidence": "PurgeRunner.java:run ApplicationArguments"
+    }
+  ],
+  "exit_code": {
+    "generator": "ExitCodeGenerator",
+    "note": "generator 가 none 이면 실패해도 exit 0 — 비0 exit 를 기대하지 않는다"
+  },
+  "extra": {
+    "cloud_task": false
+  },
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "partition_keys": [],
+    "tables": [],
+    "reasons": [
+      "runner: 테이블 접근을 정적으로 판정하지 않음 — 보수적으로 직렬화"
+    ],
+    "override": null
+  },
+  "external_isolation": {
+    "mode": "pending",
+    "url_properties": [],
+    "source": null
+  },
+  "launch": {
+    "property": null,
+    "parameters_contract": null,
+    "identity_param": null
+  },
+  "warnings": []
+}

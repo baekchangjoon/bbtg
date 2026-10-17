@@ -1,0 +1,714 @@
+{
+  "high_risk_survivors": [],
+  "high_risk_blocks": true,
+  "high_risk_unmeasured": [
+    {
+      "id": "M01",
+      "fingerprint": "fce4a6bc3a114ae8",
+      "operator": "REMOVE_CALL_ASSIGN",
+      "weight": 10,
+      "status": "INVALID",
+      "reason": "빌드 실패 (rc=1) — 컴파일 불가 뮤턴트, 분모에서 제외"
+    }
+  ],
+  "class": "SettlementProcessor",
+  "method": "process",
+  "target_file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java",
+  "engine": "tree-sitter",
+  "commands": {
+    "test_cmd": "python3 ${HOME}/workspace_claude-code/bbtg/.claude/worktrees/batch-blackbox-support/skills/run-batch-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen --test-classes SettlementJobBatchBlackBoxTest --no-coverage --base-package com.example.settle --db-url jdbc:mysql://localhost:13307/settledb --db-user settle_user --db-password settle_pass --wiremock-url http://localhost:9091",
+    "build_cmd": "mvn -q -DskipTests package",
+    "restart_cmd": "docker compose -f docker/docker-compose.yml -p bbtg-gen build batch",
+    "reset_state_cmd": "",
+    "kill_pattern": "",
+    "work_dir": "${WORK_DIR}/bbtg-gen",
+    "timeout_sec": 900,
+    "error_retries": 1,
+    "test_scope": {
+      "command": "python3 ${HOME}/workspace_claude-code/bbtg/.claude/worktrees/batch-blackbox-support/skills/run-batch-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen --test-classes SettlementJobBatchBlackBoxTest --no-coverage --base-package com.example.settle --db-url jdbc:mysql://localhost:13307/settledb --db-user settle_user --db-password settle_pass --wiremock-url http://localhost:9091",
+      "scope": "unrestricted",
+      "selectors": [],
+      "warning": "테스트 선택 플래그가 없습니다 — 기존 테스트가 함께 실행되면 KILLED 를 신규 테스트의 성과로 귀속할 수 없습니다."
+    }
+  },
+  "baseline": {
+    "skipped": false,
+    "test_cmd": "python3 ${HOME}/workspace_claude-code/bbtg/.claude/worktrees/batch-blackbox-support/skills/run-batch-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen --test-classes SettlementJobBatchBlackBoxTest --no-coverage --base-package com.example.settle --db-url jdbc:mysql://localhost:13307/settledb --db-user settle_user --db-password settle_pass --wiremock-url http://localhost:9091",
+    "runs": 1,
+    "green": true,
+    "report_summary": {
+      "parsed_files": 1,
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    "suites": [
+      {
+        "name": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      }
+    ],
+    "preserved_reports": [
+      "${WORK_DIR}/bbtg-gen/.bbtg/artifacts/mutation/baseline/SettlementProcessor_process/target__surefire-reports__TEST-com.example.settle.blackbox.SettlementJobBatchBlackBoxTest.xml"
+    ],
+    "preserved_dir": "${WORK_DIR}/bbtg-gen/.bbtg/artifacts/mutation/baseline/SettlementProcessor_process"
+  },
+  "plan_source": "run 내부 생성",
+  "plan_sha256": "422c9275d43ffd58bf50d3a1ab59502665a94498c7083a376c87f6a222ebef60",
+  "requested_operators": [
+    "REMOVE_CALL",
+    "REMOVE_CALL_ASSIGN",
+    "RETURN_TRUE",
+    "SWITCH_COLLAPSE",
+    "REMOVE_ANNOTATION",
+    "CONDITION_FALSE",
+    "NEGATE_CONDITIONAL",
+    "REMOVE_SWITCH_CASE",
+    "BOUNDARY",
+    "RETURN_FALSE",
+    "SWAP_ARGS",
+    "LITERAL",
+    "RETURN_NULL",
+    "MATH"
+  ],
+  "operator_coverage": {
+    "REMOVE_CALL": {
+      "candidates": 5,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": ""
+    },
+    "REMOVE_CALL_ASSIGN": {
+      "candidates": 1,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": ""
+    },
+    "RETURN_TRUE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWITCH_COLLAPSE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "REMOVE_ANNOTATION": {
+      "candidates": 0,
+      "assertion_class": "contract",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "CONDITION_FALSE": {
+      "candidates": 2,
+      "assertion_class": "status",
+      "weight": 8,
+      "reason": ""
+    },
+    "NEGATE_CONDITIONAL": {
+      "candidates": 1,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": ""
+    },
+    "REMOVE_SWITCH_CASE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "BOUNDARY": {
+      "candidates": 1,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": ""
+    },
+    "RETURN_FALSE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWAP_ARGS": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "LITERAL": {
+      "candidates": 3,
+      "assertion_class": "body",
+      "weight": 5,
+      "reason": ""
+    },
+    "RETURN_NULL": {
+      "candidates": 1,
+      "assertion_class": "body",
+      "weight": 4,
+      "reason": ""
+    },
+    "MATH": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWAP_STATEMENTS": {
+      "candidates": 0,
+      "assertion_class": "side_effect",
+      "weight": 6,
+      "reason": "옵트인 연산자 — --operators 로 명시해야 사용"
+    }
+  },
+  "uncovered_operators": [
+    {
+      "operator": "RETURN_TRUE",
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "SWITCH_COLLAPSE",
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "REMOVE_ANNOTATION",
+      "assertion_class": "contract",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "REMOVE_SWITCH_CASE",
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "RETURN_FALSE",
+      "assertion_class": "status",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "SWAP_ARGS",
+      "assertion_class": "body",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "MATH",
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    }
+  ],
+  "sampling": {
+    "max_mutants": 8,
+    "pool_after_exclude": 14,
+    "selected": 8,
+    "shortfall": 0,
+    "per_operator_cap": 3,
+    "max_single_operator_share_pct": 25.0,
+    "by_assertion_class": {
+      "body": {
+        "label": "응답 본문 필드·계산값 단언",
+        "candidates": 4,
+        "selected": 2,
+        "share_pct": 25.0
+      },
+      "side_effect": {
+        "label": "DB 부수효과·외부 호출·이벤트 발행 단언",
+        "candidates": 6,
+        "selected": 3,
+        "share_pct": 37.5
+      },
+      "status": {
+        "label": "상태코드/분기 단언",
+        "candidates": 4,
+        "selected": 3,
+        "share_pct": 37.5
+      }
+    },
+    "by_operator": {
+      "CONDITION_FALSE": {
+        "candidates": 2,
+        "selected": 1
+      },
+      "LITERAL": {
+        "candidates": 3,
+        "selected": 1
+      },
+      "REMOVE_CALL_ASSIGN": {
+        "candidates": 1,
+        "selected": 1
+      },
+      "NEGATE_CONDITIONAL": {
+        "candidates": 1,
+        "selected": 1
+      },
+      "BOUNDARY": {
+        "candidates": 1,
+        "selected": 1
+      },
+      "REMOVE_CALL": {
+        "candidates": 5,
+        "selected": 2
+      },
+      "RETURN_NULL": {
+        "candidates": 1,
+        "selected": 1
+      }
+    },
+    "unsampled_operators": []
+  },
+  "threshold": 80.0,
+  "sample_mutation_score": 85.7,
+  "verdict": "PASS",
+  "exit_code": 0,
+  "run_completed": true,
+  "undetermined_reason": "",
+  "aborted_reason": "",
+  "allow_partial": false,
+  "plan_coverage": {
+    "planned": 8,
+    "executed": 8,
+    "not_run": 0,
+    "executed_pct": 100.0
+  },
+  "denominator_note": "분모 7 = KILLED 6 + SURVIVED 1. 계획 8개 중 INVALID 1 / ERROR 0 / NOT_RUN 0 건이 분모에서 제외됨 (excluded_from_denominator 참조).",
+  "excluded_from_denominator": [
+    {
+      "id": "M01",
+      "fingerprint": "fce4a6bc3a114ae8",
+      "operator": "REMOVE_CALL_ASSIGN",
+      "weight": 10,
+      "status": "INVALID",
+      "reason": "빌드 실패 (rc=1) — 컴파일 불가 뮤턴트, 분모에서 제외"
+    }
+  ],
+  "counts": {
+    "killed": 6,
+    "survived": 1,
+    "invalid": 1,
+    "error": 0,
+    "not_run": 0,
+    "denominator": 7,
+    "total": 8,
+    "planned": 8
+  },
+  "elapsed_sec": 239.7,
+  "elapsed_per_mutant_sec": 30.0,
+  "results": [
+    {
+      "id": "M01",
+      "fingerprint": "fce4a6bc3a114ae8",
+      "operator": "REMOVE_CALL_ASSIGN",
+      "assertion_class": "side_effect",
+      "line": 39,
+      "weight": 10,
+      "description": "대입문 RHS 호출 제거: partnerMapper.findFeeRate(partnerId) -> partnerId",
+      "status": "INVALID",
+      "detail": "빌드 실패 (rc=1) — 컴파일 불가 뮤턴트, 분모에서 제외",
+      "elapsed_sec": 1.5,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "INVALID",
+          "detail": "빌드 실패 (rc=1) — 컴파일 불가 뮤턴트, 분모에서 제외",
+          "log": "${WORK_DIR}/bbtg-gen/.bbtg/artifacts/mutation/logs/SettlementProcessor_process/M01-attempt1.log"
+        }
+      ],
+      "kill_evidence": {
+        "source": "none",
+        "tests": 0,
+        "failures": 0,
+        "errors": 0,
+        "failing_tests": [],
+        "report_files": []
+      },
+      "excluded_reason": "빌드 실패 (rc=1) — 컴파일 불가 뮤턴트, 분모에서 제외"
+    },
+    {
+      "id": "M02",
+      "fingerprint": "fb1703f2a21b163f",
+      "operator": "REMOVE_CALL",
+      "assertion_class": "side_effect",
+      "line": 47,
+      "weight": 10,
+      "description": "호출문 삭제: s.setOrderId(item.getOrderId())",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#happyPath_paidOrders_settled, SettlementJobBatchBlackBoxTest#skipPath_rateUnavailable_withinLimit, SettlementJobBatchBlackBoxTest#happyPath_lowAmount_noFee",
+      "elapsed_sec": 29.5,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#happyPath_paidOrders_settled, SettlementJobBatchBlackBoxTest#skipPath_rateUnavailable_withinLimit, SettlementJobBatchBlackBoxTest#happyPath_lowAmount_noFee"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 10,
+        "failures": 5,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_paidOrders_settled",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <COMPLETED> but was: <FAILED>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "skipPath_rateUnavailable_withinLimit",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <COMPLETED> but was: <FAILED>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_lowAmount_noFee",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <COMPLETED> but was: <FAILED>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_highAmount_feeApplied",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <COMPLETED> but was: <FAILED>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_otherPartnerFiltered",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <COMPLETED> but was: <FAILED>"
+          }
+        ],
+        "report_files": [
+          "${WORK_DIR}/bbtg-gen/target/surefire-reports/TEST-com.example.settle.blackbox.SettlementJobBatchBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M03",
+      "fingerprint": "de1d5d69a147d195",
+      "operator": "REMOVE_CALL",
+      "assertion_class": "side_effect",
+      "line": 48,
+      "weight": 10,
+      "description": "호출문 삭제: s.setPartnerId(partnerId)",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#skipPath_rateUnavailable_withinLimit, SettlementJobBatchBlackBoxTest#happyPath_paidOrders_settled, SettlementJobBatchBlackBoxTest#happyPath_lowAmount_noFee",
+      "elapsed_sec": 29.5,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#skipPath_rateUnavailable_withinLimit, SettlementJobBatchBlackBoxTest#happyPath_paidOrders_settled, SettlementJobBatchBlackBoxTest#happyPath_lowAmount_noFee"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 10,
+        "failures": 5,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "skipPath_rateUnavailable_withinLimit",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <COMPLETED> but was: <FAILED>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_paidOrders_settled",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <COMPLETED> but was: <FAILED>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_lowAmount_noFee",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <COMPLETED> but was: <FAILED>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_highAmount_feeApplied",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <COMPLETED> but was: <FAILED>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_otherPartnerFiltered",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <COMPLETED> but was: <FAILED>"
+          }
+        ],
+        "report_files": [
+          "${WORK_DIR}/bbtg-gen/target/surefire-reports/TEST-com.example.settle.blackbox.SettlementJobBatchBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M04",
+      "fingerprint": "a72458874d9f8c5c",
+      "operator": "CONDITION_FALSE",
+      "assertion_class": "status",
+      "line": 33,
+      "weight": 8,
+      "description": "if 가드 무력화: if (!partnerId.equals(item.getPartnerId())) -> if (false)",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#happyPath_otherPartnerFiltered",
+      "elapsed_sec": 28.7,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#happyPath_otherPartnerFiltered"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 10,
+        "failures": 1,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_otherPartnerFiltered",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <1> but was: <0>"
+          }
+        ],
+        "report_files": [
+          "${WORK_DIR}/bbtg-gen/target/surefire-reports/TEST-com.example.settle.blackbox.SettlementJobBatchBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M05",
+      "fingerprint": "194ef669e2782a59",
+      "operator": "BOUNDARY",
+      "assertion_class": "status",
+      "line": 41,
+      "weight": 7,
+      "description": "경계 이동: >= -> > (off-by-one)",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#happyPath_highAmount_feeApplied",
+      "elapsed_sec": 29.7,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#happyPath_highAmount_feeApplied"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 10,
+        "failures": 1,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_highAmount_feeApplied",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <0> but was: <1>"
+          }
+        ],
+        "report_files": [
+          "${WORK_DIR}/bbtg-gen/target/surefire-reports/TEST-com.example.settle.blackbox.SettlementJobBatchBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M06",
+      "fingerprint": "1123260b93ceb883",
+      "operator": "NEGATE_CONDITIONAL",
+      "assertion_class": "status",
+      "line": 41,
+      "weight": 7,
+      "description": "비교 연산자 반전: >= -> < (line 41)",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#happyPath_highAmount_feeApplied, SettlementJobBatchBlackBoxTest#errorPath_partnerNotRegistered_highAmount_jobFails, SettlementJobBatchBlackBoxTest#happyPath_paidOrders_settled",
+      "elapsed_sec": 28.5,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#happyPath_highAmount_feeApplied, SettlementJobBatchBlackBoxTest#errorPath_partnerNotRegistered_highAmount_jobFails, SettlementJobBatchBlackBoxTest#happyPath_paidOrders_settled"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 10,
+        "failures": 4,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_highAmount_feeApplied",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <0> but was: <1>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "errorPath_partnerNotRegistered_highAmount_jobFails",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <FAILED> but was: <COMPLETED>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_paidOrders_settled",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <0> but was: <-1>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_lowAmount_noFee",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <0> but was: <-1>"
+          }
+        ],
+        "report_files": [
+          "${WORK_DIR}/bbtg-gen/target/surefire-reports/TEST-com.example.settle.blackbox.SettlementJobBatchBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M07",
+      "fingerprint": "f62feb4adaf1e7cc",
+      "operator": "LITERAL",
+      "assertion_class": "body",
+      "line": 38,
+      "weight": 5,
+      "description": "정수 리터럴 변조: 2 -> 3",
+      "status": "SURVIVED",
+      "detail": "스위트 GREEN — 결함이 검출되지 않음",
+      "elapsed_sec": 29.8,
+      "hint": "리터럴 값을 바꿔도 통과한다. 그 값이 흘러가는 응답 필드·상태코드·저장 값을 단언하라.",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "SURVIVED",
+          "detail": "스위트 GREEN — 결함이 검출되지 않음"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "failing_tests": [],
+        "report_files": [
+          "${WORK_DIR}/bbtg-gen/target/surefire-reports/TEST-com.example.settle.blackbox.SettlementJobBatchBlackBoxTest.xml"
+        ]
+      }
+    },
+    {
+      "id": "M08",
+      "fingerprint": "a42ead3ce0ce1848",
+      "operator": "RETURN_NULL",
+      "assertion_class": "body",
+      "line": 52,
+      "weight": 4,
+      "description": "참조형 반환 무력화: return s -> return null",
+      "status": "KILLED",
+      "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#skipPath_rateUnavailable_withinLimit, SettlementJobBatchBlackBoxTest#happyPath_paidOrders_settled, SettlementJobBatchBlackBoxTest#happyPath_highAmount_feeApplied",
+      "elapsed_sec": 29.9,
+      "hint": "",
+      "attempts": 1,
+      "attempt_log": [
+        {
+          "attempt": 1,
+          "status": "KILLED",
+          "detail": "스위트 RED (rc=1) — 실패 테스트: SettlementJobBatchBlackBoxTest#skipPath_rateUnavailable_withinLimit, SettlementJobBatchBlackBoxTest#happyPath_paidOrders_settled, SettlementJobBatchBlackBoxTest#happyPath_highAmount_feeApplied"
+        }
+      ],
+      "kill_evidence": {
+        "source": "junit-report",
+        "tests": 10,
+        "failures": 5,
+        "errors": 0,
+        "failing_tests": [
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "skipPath_rateUnavailable_withinLimit",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <2> but was: <0>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_paidOrders_settled",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <3> but was: <0>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_highAmount_feeApplied",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <2> but was: <0>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_lowAmount_noFee",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <1> but was: <0>"
+          },
+          {
+            "class": "com.example.settle.blackbox.SettlementJobBatchBlackBoxTest",
+            "test": "happyPath_otherPartnerFiltered",
+            "kind": "failure",
+            "type": "org.opentest4j.AssertionFailedError",
+            "message": "expected: <1> but was: <3>"
+          }
+        ],
+        "report_files": [
+          "${WORK_DIR}/bbtg-gen/target/surefire-reports/TEST-com.example.settle.blackbox.SettlementJobBatchBlackBoxTest.xml"
+        ]
+      }
+    }
+  ],
+  "caveat": "이 값은 전수 mutation score가 아니라 고위험 뮤턴트 표본의 검출률이다. 다른 도구·프로젝트의 mutation score와 절대값 비교를 하지 말 것. uncovered_operators 에 있는 결함 유형은 전혀 검증되지 않았다."
+}

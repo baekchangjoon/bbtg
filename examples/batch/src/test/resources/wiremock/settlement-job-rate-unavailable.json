@@ -1,0 +1,13 @@
+{
+  "priority": 1,
+  "request": {
+    "method": "GET",
+    "urlPathPattern": "/t/${TID}/rates/USD",
+    "queryParameters": { "ref": { "equalTo": "${ORDER_ID}" } }
+  },
+  "response": {
+    "status": 503,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": { "error": "rate service unavailable" }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "entry_points": [
+    {
+      "kind": "batch_job",
+      "name": "fullScanJob",
+      "bean_method": "fullScanJob",
+      "source_file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/FullScanJobConfig.java"
+    },
+    {
+      "kind": "batch_job",
+      "name": "legacyJob",
+      "bean_method": "legacyJob",
+      "source_file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/LegacyJobConfig.java"
+    },
+    {
+      "kind": "batch_job",
+      "name": "settlementJob",
+      "bean_method": "settlementJob",
+      "source_file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementJobConfig.java"
+    },
+    {
+      "kind": "batch_job",
+      "name": "strictJob",
+      "bean_method": "strictJob",
+      "source_file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/StrictJobConfig.java"
+    },
+    {
+      "kind": "runner",
+      "name": "PurgeRunner",
+      "fqn": "com.example.settle.runner.PurgeRunner",
+      "source_file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/runner/PurgeRunner.java"
+    }
+  ],
+  "warnings": []
+}

@@ -1,0 +1,24 @@
+{
+  "class": "StrictJobConfig",
+  "method": "negativeBalanceGuard",
+  "input_params": [],
+  "parameters": [],
+  "methods_analyzed": [
+    "negativeBalanceGuard"
+  ],
+  "summary": {
+    "direct_input": {
+      "RED": 0,
+      "YELLOW": 0,
+      "WHITE": 0,
+      "total": 0
+    },
+    "via_internal_transform": {
+      "RED": 0,
+      "YELLOW": 0,
+      "WHITE": 0,
+      "total": 0
+    },
+    "total": 0
+  }
+}

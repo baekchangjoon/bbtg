@@ -1,0 +1,49 @@
+{
+  "class": "PurgeRunner",
+  "method": "run",
+  "input_params": [
+    "--mode"
+  ],
+  "parameters": [
+    {
+      "name": "--mode",
+      "accessor": "--mode",
+      "dto": "--mode",
+      "impact": "RED",
+      "reasons": [
+        {
+          "type": "BRANCH_CONDITION",
+          "location": "run",
+          "depth": 1,
+          "detail": "containsOption(\"mode\")"
+        }
+      ],
+      "depth_used": [
+        1
+      ],
+      "test_suggestion": "값에 따라 다른 코드 경로 → Happy Path 변형 필요",
+      "batch_source": "program_arg",
+      "java_type": null,
+      "ddl_max_length": null,
+      "has_format_constraint": false
+    }
+  ],
+  "methods_analyzed": [
+    "run"
+  ],
+  "summary": {
+    "direct_input": {
+      "RED": 1,
+      "YELLOW": 0,
+      "WHITE": 0,
+      "total": 1
+    },
+    "via_internal_transform": {
+      "RED": 0,
+      "YELLOW": 0,
+      "WHITE": 0,
+      "total": 0
+    },
+    "total": 1
+  }
+}

@@ -1,0 +1,60 @@
+{
+  "class": "SettlementProcessor",
+  "package": "com.example.settle.batch",
+  "files_analyzed": [
+    {
+      "class": "SettlementProcessor",
+      "file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java",
+      "depth": 0,
+      "external_calls_found": 1
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [
+    {
+      "type": "RateClient",
+      "fqn": "com.example.settle.external.RateClient",
+      "pattern": "di_component",
+      "variable_name": "rateClient",
+      "methods_called": [
+        "getRate"
+      ],
+      "location": {
+        "method": "process",
+        "line": 36,
+        "discovered_in": "SettlementProcessor",
+        "discovered_depth": 0
+      },
+      "url_source": "property",
+      "mockable_with_di": true,
+      "recommendation": "RateClient is a DI-injected component. [MockMvc] Use @MockBean RateClient to replace the bean. [REST Assured] Do NOT mock the bean — if RateClient makes HTTP calls internally (RestTemplate/WebClient/HttpClient), stub the external endpoint with WireMock: override its URL property (@Value key) to point to WireMock and add mapping JSON files under docker/wiremock/mappings/. If the URL is hardcoded, see wiremock_strategy.",
+      "wiremock_applicable": true,
+      "wiremock_strategy": "CONFIRMED HTTP via call chain: RateClient. url_source: property — override URL properties [settlement.rate-url] to point to WireMock server.",
+      "deep_inspection": {
+        "inspected": true,
+        "source_file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/external/RateClient.java",
+        "uses_http": true,
+        "http_evidence": [
+          "import: org.springframework.web.client.RestTemplate",
+          "code: RestTemplate\\ found",
+          "code: .getForObject\\s*\\( found"
+        ],
+        "url_properties": [
+          "settlement.rate-url"
+        ],
+        "hardcoded_urls": [],
+        "url_source": "property",
+        "swallows_exceptions": false,
+        "bypass_patterns": [],
+        "call_chain": []
+      },
+      "integration_kind": "http",
+      "event_channel": "",
+      "event_channel_source": "",
+      "event_payload_type": "",
+      "event_verification": ""
+    }
+  ],
+  "event_publishes": [],
+  "event_listeners": []
+}

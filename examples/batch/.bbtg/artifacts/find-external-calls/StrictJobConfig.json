@@ -1,0 +1,16 @@
+{
+  "class": "StrictJobConfig",
+  "package": "com.example.settle.batch",
+  "files_analyzed": [
+    {
+      "class": "StrictJobConfig",
+      "file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/StrictJobConfig.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": []
+}

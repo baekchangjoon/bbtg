@@ -1,0 +1,98 @@
+{
+  "kind": "batch_job",
+  "name": "fullScanJob",
+  "bean_method": "fullScanJob",
+  "source_file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/FullScanJobConfig.java",
+  "file_stem": "fullScanJob",
+  "pascal_name": "FullScanJob",
+  "spring_batch_version": "unknown",
+  "launch": {
+    "property": "spring.batch.job.name",
+    "parameters_contract": {
+      "validator": null,
+      "required": [],
+      "optional": [],
+      "rejects_unknown": false
+    },
+    "identity_param": {
+      "name": "bbtg.tid",
+      "injected": true,
+      "java_type": "String"
+    }
+  },
+  "steps": [
+    {
+      "name": "expireStep",
+      "type": "chunk",
+      "chunk_size": 50,
+      "reader": {
+        "class": "org.springframework.batch.item.database.JdbcCursorItemReader",
+        "start_method": null,
+        "bean_method": "pendingOrderReader",
+        "source": "{\n        return new JdbcCursorItemReaderBuilder<Order>()\n                .name(\"pendingOrderReader\")\n                .dataSource(dataSource)\n                .sql(\"SELECT ORDER_ID, PARTNER_ID, AMOUNT, CURRENCY, STATUS FROM ORDERS WHERE STATUS = 'PENDING'\")\n                .rowMapper(new BeanPropertyRowMapper<>(Order.class))\n                .build();\n    }",
+        "bean_signature": "DataSource dataSource",
+        "sql": "SELECT ORDER_ID, PARTNER_ID, AMOUNT, CURRENCY, STATUS FROM ORDERS WHERE STATUS = 'PENDING'",
+        "input_tables": [
+          {
+            "name": "ORDERS",
+            "where_columns": [
+              "STATUS"
+            ]
+          }
+        ],
+        "where_bound_to": {},
+        "static_sql": true
+      },
+      "writer": {
+        "class": "org.springframework.batch.item.database.JdbcBatchItemWriter",
+        "start_method": null,
+        "bean_method": "expireWriter",
+        "source": "{\n        return new JdbcBatchItemWriterBuilder<Order>()\n                .dataSource(dataSource)\n                .sql(\"UPDATE ORDERS SET STATUS = 'EXPIRED' WHERE ORDER_ID = :orderId\")\n                .beanMapped()\n                .build();\n    }",
+        "bean_signature": "DataSource dataSource",
+        "sql": "UPDATE ORDERS SET STATUS = 'EXPIRED' WHERE ORDER_ID = :orderId",
+        "output_tables": [
+          "ORDERS"
+        ],
+        "write_mode": "update"
+      },
+      "fault_tolerance": {
+        "skip": [],
+        "skip_limit": null,
+        "retry": []
+      }
+    }
+  ],
+  "parallel_hint": false,
+  "input_axes": [
+    {
+      "axis": "input_table",
+      "name": "ORDERS.STATUS",
+      "java_type": "",
+      "evidence": "reader sql WHERE"
+    }
+  ],
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "ORDERS",
+        "access": "read_write"
+      }
+    ],
+    "reasons": [
+      "reader ORDERS 의 WHERE 에 JobParameter 바인딩 없음 (리터럴/전체 스캔)"
+    ],
+    "override": null
+  },
+  "external_isolation": {
+    "mode": "pending",
+    "url_properties": [],
+    "source": null
+  },
+  "exit_code": {
+    "generator": "none",
+    "note": "Boot 기본: Job FAILED 여도 exit 0"
+  },
+  "warnings": []
+}

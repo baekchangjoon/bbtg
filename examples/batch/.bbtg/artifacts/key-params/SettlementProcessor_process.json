@@ -1,0 +1,146 @@
+{
+  "class": "SettlementProcessor",
+  "method": "process",
+  "input_params": [
+    "item",
+    "partnerId"
+  ],
+  "parameters": [
+    {
+      "name": "amount",
+      "accessor": "item.getAmount()",
+      "dto": "item",
+      "impact": "RED",
+      "reasons": [
+        {
+          "type": "BRANCH_CONDITION",
+          "location": "process",
+          "depth": 1,
+          "detail": "item.getAmount() >= feeThreshold"
+        }
+      ],
+      "depth_used": [
+        1
+      ],
+      "test_suggestion": "값에 따라 다른 코드 경로 → Happy Path 변형 필요",
+      "java_type": "int",
+      "ddl_max_length": null,
+      "has_format_constraint": true
+    },
+    {
+      "name": "currency",
+      "accessor": "item.getCurrency()",
+      "dto": "item",
+      "impact": "RED",
+      "reasons": [
+        {
+          "type": "DB_WHERE",
+          "location": "process",
+          "depth": 1,
+          "detail": "rateClient.getRate(...)"
+        }
+      ],
+      "depth_used": [
+        1
+      ],
+      "test_suggestion": "DB 조회 조건 → 존재/미존재 데이터 케이스",
+      "java_type": "String",
+      "ddl_max_length": 3,
+      "has_format_constraint": false
+    },
+    {
+      "name": "orderId",
+      "accessor": "item.getOrderId()",
+      "dto": "item",
+      "impact": "RED",
+      "reasons": [
+        {
+          "type": "DB_WHERE",
+          "location": "process",
+          "depth": 1,
+          "detail": "rateClient.getRate(...)"
+        }
+      ],
+      "depth_used": [
+        1
+      ],
+      "test_suggestion": "DB 조회 조건 → 존재/미존재 데이터 케이스",
+      "java_type": "String",
+      "ddl_max_length": 32,
+      "has_format_constraint": false
+    },
+    {
+      "name": "partnerId",
+      "accessor": "item.getPartnerId()",
+      "dto": "item",
+      "impact": "RED",
+      "reasons": [
+        {
+          "type": "BRANCH_CONDITION",
+          "location": "process",
+          "depth": 1,
+          "detail": "!partnerId.equals(item.getPartnerId())"
+        },
+        {
+          "type": "EQUALITY_CHECK",
+          "location": "process",
+          "depth": 1,
+          "detail": "partnerId.equals(item.getPartnerId())"
+        }
+      ],
+      "depth_used": [
+        1
+      ],
+      "test_suggestion": "값에 따라 다른 코드 경로 → Happy Path 변형 필요 | equals 비교 → 일치/불일치 케이스",
+      "java_type": "String",
+      "ddl_max_length": 20,
+      "has_format_constraint": false
+    },
+    {
+      "name": "partnerId",
+      "accessor": "partnerId",
+      "dto": "partnerId",
+      "impact": "RED",
+      "reasons": [
+        {
+          "type": "EQUALITY_CHECK",
+          "location": "process",
+          "depth": 1,
+          "detail": "partnerId.equals(item.getPartnerId())"
+        },
+        {
+          "type": "DB_WHERE",
+          "location": "process",
+          "depth": 1,
+          "detail": "partnerMapper.findFeeRate(...)"
+        }
+      ],
+      "depth_used": [
+        1
+      ],
+      "test_suggestion": "equals 비교 → 일치/불일치 케이스 | DB 조회 조건 → 존재/미존재 데이터 케이스",
+      "batch_source": "job_parameter",
+      "java_type": "String",
+      "ddl_max_length": 20,
+      "has_format_constraint": false
+    }
+  ],
+  "methods_analyzed": [
+    "process"
+  ],
+  "summary": {
+    "direct_input": {
+      "RED": 5,
+      "YELLOW": 0,
+      "WHITE": 0,
+      "total": 5
+    },
+    "via_internal_transform": {
+      "RED": 0,
+      "YELLOW": 0,
+      "WHITE": 0,
+      "total": 0
+    },
+    "total": 5
+  }
+}

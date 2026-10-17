@@ -1,0 +1,45 @@
+# bbtg generate-batch-tests Pre-Step — settle-batch 블랙박스 테스트 환경.
+# db·wiremock 은 run-batch-job 의 `up -d` 로 뜨고, batch 는 profiles: [batch] 라 BatchLauncher 의 `run --rm` 으로만 1회씩 실행된다.
+services:
+  db:
+    image: mysql:8
+    environment:
+      MYSQL_ROOT_PASSWORD: root_pass
+      MYSQL_DATABASE: settledb
+      MYSQL_USER: settle_user
+      MYSQL_PASSWORD: settle_pass
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--max-connections=300"]
+    ports:
+      - "13307:3306"
+    volumes:
+      - ./init-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # TCP(127.0.0.1)로 확인한다 — 초기화 중 임시 서버(--skip-networking)는 소켓 ping 에만 응답하므로 init 완료 전 healthy 오판을 막는다
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-usettle_user", "-psettle_pass"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+
+  wiremock:
+    image: wiremock/wiremock:3.5.4
+    ports:
+      - "9091:8080"
+
+  batch:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    profiles: [batch]
+    depends_on:
+      db: { condition: service_healthy }
+      wiremock: { condition: service_started }
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://db:3306/settledb
+      SPRING_DATASOURCE_USERNAME: settle_user
+      SPRING_DATASOURCE_PASSWORD: settle_pass
+      SPRING_BATCH_JOB_ENABLED: "true"
+      SPRING_BATCH_JDBC_ISOLATION_LEVEL_FOR_CREATE: ${BBTG_BATCH_ISOLATION:-READ_COMMITTED}
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}     # BatchLauncher 가 -e 로 덮어쓴다 (JaCoCo agent)
+    volumes:
+      - ./jacoco-agent:/jacoco
+      - ./jacoco-output:/jacoco-output
+      - ./batch-output:/batch-output
+    entrypoint: ["java", "-jar", "/app/app.jar"]

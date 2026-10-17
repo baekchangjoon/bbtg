@@ -1,0 +1,16 @@
+{
+  "class": "PurgeRunner",
+  "package": "com.example.settle.runner",
+  "files_analyzed": [
+    {
+      "class": "PurgeRunner",
+      "file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/runner/PurgeRunner.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": []
+}

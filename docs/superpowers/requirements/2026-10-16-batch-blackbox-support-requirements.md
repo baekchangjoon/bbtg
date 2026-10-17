@@ -479,34 +479,34 @@ spec의 다음 서술은 비행위적(설명·근거)이거나 다른 REQ의 수
 | REQ-016 | `check-test-code --profile batch` | `run_tests.py::check-test-code::batch-valid`, `::batch-invalid`, `check-test-code/selftest.py::REQ-016` | CLI-fixture+selftest | 🔴 planned |
 | REQ-017 | `prepare-test-env` batch 섹션 | `run_tests.py::springboot-batch::prepare-test-env`, 기존 fixture 3개 `prepare-test-env` | CLI-fixture | 🔴 planned |
 | REQ-048 | `find-external-calls` 배치 Processor | `run_tests.py::springboot-batch::find-external-calls` | CLI-fixture | 🔴 planned |
-| REQ-018 | 산출물 세트 생성(5개) | `examples/batch/README.md` 체크리스트 `REQ-018`, `run_e2e.py::E2E-B1` | manual+E2E | 🟡 red |
-| REQ-019 | exit code 단독 단언 금지 | `run_e2e.py::E2E-B1`, `run_tests.py::check-test-code::batch-invalid` | E2E+CLI-fixture | 🟡 red |
-| REQ-020 | 대칭 ResourceLock | `run_e2e.py::E2E-B4`, `run_tests.py::check-test-code::batch-invalid` | E2E+CLI-fixture | 🟡 red |
-| REQ-021 | URL 프리픽스 격리 | `run_e2e.py::E2E-B2`, `::E2E-B3` | E2E | 🟡 red |
+| REQ-018 | 산출물 세트 생성(5개) | `examples/batch/README.md` 체크리스트 `REQ-018`, `run_e2e.py::E2E-B1` | manual+E2E | 🟢 green |
+| REQ-019 | exit code 단독 단언 금지 | `run_e2e.py::E2E-B1`, `run_tests.py::check-test-code::batch-invalid` | E2E+CLI-fixture | 🟢 green |
+| REQ-020 | 대칭 ResourceLock | `run_e2e.py::E2E-B4`, `run_tests.py::check-test-code::batch-invalid` | E2E+CLI-fixture | 🟢 green |
+| REQ-021 | URL 프리픽스 격리 | `run_e2e.py::E2E-B2`, `::E2E-B3` | E2E | 🟢 green |
 | REQ-049 | `lock` 모드 락 생성 | `check-test-code/selftest.py::REQ-049` | selftest | 🔴 planned |
-| REQ-022 | Skip Path(이내·초과) | `run_e2e.py::E2E-B2` | E2E | 🟡 red |
-| REQ-050 | Job별 생성 케이스 전체 통과 | `run_e2e.py::E2E-B2` | E2E | 🟡 red |
-| REQ-023 | Runner 테스트 | `run_e2e.py::E2E-B5`, `run_tests.py::check-test-code::batch-invalid` | E2E+CLI-fixture | 🟡 red |
+| REQ-022 | Skip Path(이내·초과) | `run_e2e.py::E2E-B2` | E2E | 🟢 green |
+| REQ-050 | Job별 생성 케이스 전체 통과 | `run_e2e.py::E2E-B2` | E2E | 🟢 green |
+| REQ-023 | Runner 테스트 | `run_e2e.py::E2E-B5`, `run_tests.py::check-test-code::batch-invalid` | E2E+CLI-fixture | 🟢 green |
 | REQ-024 | 커맨드 라우팅 | `run_e2e.py::docs_check`, `examples/batch/README.md` 체크리스트 `REQ-024` | 정적+manual | 🟡 red |
-| REQ-025 | 커버리지 모드 루프 | `run_e2e.py::E2E-B2`, `run-batch-job/selftest.py::REQ-025` | E2E+selftest | 🟡 red |
-| REQ-051 | `--launch`·`--no-coverage` | `run_e2e.py::E2E-B2`, `run-batch-job/selftest.py::REQ-051` | E2E+selftest | 🟡 red |
-| REQ-026 | exec 머지·assess-coverage 호환 | `run_e2e.py::E2E-B2`, `run-batch-job/selftest.py::REQ-026` | E2E+selftest | 🟡 red |
-| REQ-027 | 병렬도 전달 | `run-batch-job/selftest.py::REQ-027`, `run_e2e.py::E2E-B3` | selftest+E2E | 🟡 red |
-| REQ-028 | 타임아웃 컨테이너 제거 | `run_e2e.py::E2E-B9`, `run-batch-job/selftest.py::REQ-028` | E2E+selftest | 🟡 red |
-| REQ-029 | 정상 종료 누수 게이트 | `run_e2e.py::E2E-B7`, `run-batch-job/selftest.py::REQ-029` | E2E+selftest | 🟡 red |
-| REQ-045 | 중단 시 정리 | `run_e2e.py::E2E-B10`, `run-batch-job/selftest.py::REQ-045` | E2E+selftest | 🟡 red |
+| REQ-025 | 커버리지 모드 루프 | `run_e2e.py::E2E-B2`, `run-batch-job/selftest.py::REQ-025` | E2E+selftest | 🟢 green |
+| REQ-051 | `--launch`·`--no-coverage` | `run_e2e.py::E2E-B2`, `run-batch-job/selftest.py::REQ-051` | E2E+selftest | 🟢 green |
+| REQ-026 | exec 머지·assess-coverage 호환 | `run_e2e.py::E2E-B2`, `run-batch-job/selftest.py::REQ-026` | E2E+selftest | 🟢 green |
+| REQ-027 | 병렬도 전달 | `run-batch-job/selftest.py::REQ-027`, `run_e2e.py::E2E-B3` | selftest+E2E | 🟢 green |
+| REQ-028 | 타임아웃 컨테이너 제거 | `run_e2e.py::E2E-B9`, `run-batch-job/selftest.py::REQ-028` | E2E+selftest | 🟢 green |
+| REQ-029 | 정상 종료 누수 게이트 | `run_e2e.py::E2E-B7`, `run-batch-job/selftest.py::REQ-029` | E2E+selftest | 🟢 green |
+| REQ-045 | 중단 시 정리 | `run_e2e.py::E2E-B10`, `run-batch-job/selftest.py::REQ-045` | E2E+selftest | 🟢 green |
 | REQ-030 | compose 사전 검사 | `run-batch-job/selftest.py::REQ-030` | selftest | 🔴 planned |
-| REQ-031 | 실행 기록 산출물 | `run_e2e.py::E2E-B2`, `run-batch-job/selftest.py::REQ-031` | E2E+selftest | 🟡 red |
+| REQ-031 | 실행 기록 산출물 | `run_e2e.py::E2E-B2`, `run-batch-job/selftest.py::REQ-031` | E2E+selftest | 🟢 green |
 | REQ-052 | BatchLauncher 실행 계약 | `run-batch-job/selftest.py::REQ-052` | selftest | 🔴 planned |
-| REQ-032 | 메타 스키마 provisioning | `run_e2e.py::E2E-B13` | E2E | 🟡 red |
-| REQ-033 | 엄격 validator Job | `run_e2e.py::E2E-B11` | E2E | 🟡 red |
-| REQ-034 | unknown Job 생성·실행 | `run_e2e.py::E2E-B12` | E2E | 🟡 red |
-| REQ-035 | 뮤테이션 게이트 판정 | `run_e2e.py::E2E-B6` | E2E | 🟡 red |
-| REQ-053 | 뮤테이션 소요 시간 | `run_e2e.py::E2E-B6` | E2E | 🟡 red |
-| REQ-036 | 병렬 안정성 | `run_e2e.py::E2E-B3` | E2E | 🟡 red |
+| REQ-032 | 메타 스키마 provisioning | `run_e2e.py::E2E-B13` | E2E | 🟢 green |
+| REQ-033 | 엄격 validator Job | `run_e2e.py::E2E-B11` | E2E | 🟢 green |
+| REQ-034 | unknown Job 생성·실행 | `run_e2e.py::E2E-B12` | E2E | 🟢 green |
+| REQ-035 | 뮤테이션 게이트 판정 | `run_e2e.py::E2E-B6` | E2E | 🟢 green |
+| REQ-053 | 뮤테이션 소요 시간 | `run_e2e.py::E2E-B6` | E2E | 🟢 green |
+| REQ-036 | 병렬 안정성 | `run_e2e.py::E2E-B3` | E2E | 🟢 green |
 | REQ-037 | HTTP 회귀 0 | CI `tests` job(`run_tests.py` 40/40, `run_selftests.py` 15/15), CI `compat-py39` job; 로컬 `run_e2e.py::E2E-B8` | CLI-fixture+selftest | 🔴 planned |
 | REQ-038 | 리팩터 동작 보존 | 리팩터 커밋에서 `server-coverage/selftest.py`, `dependency-map/selftest.py`, `run_tests.py` | selftest+CLI-fixture | 🔴 planned |
-| REQ-039 | BatchMeta 식별(정상·0건) | `run_e2e.py::E2E-B2`, `::E2E-B13` | E2E | 🟡 red |
+| REQ-039 | BatchMeta 식별(정상·0건) | `run_e2e.py::E2E-B2`, `::E2E-B13` | E2E | 🟢 green |
 | REQ-046 | BatchMeta 식별 중복 | `run-batch-job/selftest.py::REQ-046` | selftest | 🔴 planned |
 | REQ-047 | BatchMeta 6.x 분기 | `run-batch-job/selftest.py::REQ-047` | selftest | 🔴 planned |
 | REQ-040 | 문서·버전 갱신 | `run_e2e.py::docs_check` | 정적 | 🟡 red |
@@ -515,7 +515,7 @@ spec의 다음 서술은 비행위적(설명·근거)이거나 다른 REQ의 수
 | REQ-043 | 메타 이력 정리 | — | — | 🔵 deferred (Could, 코드 제외) |
 | REQ-044 | 범위 외 | — | — | 🔵 out-of-scope (Won't) |
 
-Coverage: 0/49 green (0%) — target 100% (대상: Must 38 + 미연기 Should 11 = 49; Could 3 deferred(🔵), Won't 1)
+Coverage: 22/49 green (44.9%) — target 100% (대상: Must 38 + 미연기 Should 11 = 49; Could 3 deferred(🔵), Won't 1) — 2026-10-17 Task 12: E2E-B1~B7·B9~B13 통과 행(REQ-018~023, 025~029, 031~036, 039, 045, 050, 051, 053) 🟢, REQ-053 첫 측정 279s(E2E-B6 252s) ≤ 2400s 로 상한 개정 없음
 
 - Must(38): 001 002 003 004 005 007 008 009 011 012 013 014 016 017 048 018 019 020 021 022 050 023 025 051 026 027 028 029 045 032 033 035 036 037 038 039 046 052
 - Should(11): 006 010 015 024 030 031 049 034 053 047 040

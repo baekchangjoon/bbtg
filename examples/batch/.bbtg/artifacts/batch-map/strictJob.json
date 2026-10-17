@@ -1,0 +1,125 @@
+{
+  "kind": "batch_job",
+  "name": "strictJob",
+  "bean_method": "strictJob",
+  "source_file": "${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/StrictJobConfig.java",
+  "file_stem": "strictJob",
+  "pascal_name": "StrictJob",
+  "spring_batch_version": "unknown",
+  "launch": {
+    "property": "spring.batch.job.name",
+    "parameters_contract": {
+      "validator": "DefaultJobParametersValidator",
+      "required": [
+        "asOfDate"
+      ],
+      "optional": [
+        "dryRun"
+      ],
+      "rejects_unknown": true
+    },
+    "identity_param": {
+      "name": "asOfDate",
+      "injected": false,
+      "java_type": "String"
+    }
+  },
+  "steps": [
+    {
+      "name": "closeLedgerStep",
+      "type": "chunk",
+      "chunk_size": 100,
+      "reader": {
+        "class": "org.springframework.batch.item.database.JdbcCursorItemReader",
+        "start_method": null,
+        "bean_method": "ledgerReader",
+        "source": "{\n        return new JdbcCursorItemReaderBuilder<Map<String, Object>>()\n                .name(\"ledgerReader\")\n                .dataSource(dataSource)\n                .sql(\"SELECT LEDGER_ID, AS_OF, ACCOUNT, BALANCE FROM LEDGER WHERE AS_OF = ? AND CLOSED = 'N'\")\n                .preparedStatementSetter(ps -> ps.setString(1, asOfDate))\n                .rowMapper(new ColumnMapRowMapper())\n                .build();\n    }",
+        "bean_signature": "DataSource dataSource @Value(\"#{jobParameters['asOfDate']}\") String asOfDate",
+        "sql": "SELECT LEDGER_ID, AS_OF, ACCOUNT, BALANCE FROM LEDGER WHERE AS_OF = ? AND CLOSED = 'N'",
+        "input_tables": [
+          {
+            "name": "LEDGER",
+            "where_columns": [
+              "AS_OF",
+              "CLOSED"
+            ]
+          }
+        ],
+        "where_bound_to": {
+          "AS_OF": "jobParameters['asOfDate']"
+        },
+        "static_sql": true
+      },
+      "processor": {
+        "class": "com.example.settle.batch.StrictJobConfig",
+        "start_method": "negativeBalanceGuard",
+        "bean_method": "negativeBalanceGuard",
+        "source": "{\n        return item -> {\n            BigDecimal balance = (BigDecimal) item.get(\"BALANCE\");\n            if (balance.signum() < 0) {\n                throw new IllegalStateException(\"negative balance: \" + item.get(\"LEDGER_ID\"));\n            }\n            return item;\n        };\n    }",
+        "bean_signature": ""
+      },
+      "writer": {
+        "class": "org.springframework.batch.item.database.JdbcBatchItemWriter",
+        "start_method": null,
+        "bean_method": "ledgerCloseWriter",
+        "source": "{\n        return new JdbcBatchItemWriterBuilder<Map<String, Object>>()\n                .dataSource(dataSource)\n                .sql(\"UPDATE LEDGER SET CLOSED = 'Y' WHERE LEDGER_ID = :LEDGER_ID\")\n                .columnMapped()\n                .build();\n    }",
+        "bean_signature": "DataSource dataSource",
+        "sql": "UPDATE LEDGER SET CLOSED = 'Y' WHERE LEDGER_ID = :LEDGER_ID",
+        "output_tables": [
+          "LEDGER"
+        ],
+        "write_mode": "update"
+      },
+      "fault_tolerance": {
+        "skip": [],
+        "skip_limit": null,
+        "retry": []
+      }
+    }
+  ],
+  "parallel_hint": false,
+  "input_axes": [
+    {
+      "axis": "job_parameter",
+      "name": "asOfDate",
+      "java_type": "String",
+      "evidence": "StrictJobConfig.java:ledgerReader @Value"
+    },
+    {
+      "axis": "input_table",
+      "name": "LEDGER.AS_OF",
+      "java_type": "",
+      "evidence": "reader sql WHERE"
+    },
+    {
+      "axis": "input_table",
+      "name": "LEDGER.CLOSED",
+      "java_type": "",
+      "evidence": "reader sql WHERE"
+    }
+  ],
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "LEDGER",
+        "access": "read_write"
+      }
+    ],
+    "reasons": [
+      "reader WHERE AS_OF 가 jobParameters['asOfDate'] 에 바인딩",
+      "writer LEDGER 가 파티션 키 없이 UPDATE/DELETE"
+    ],
+    "override": null
+  },
+  "external_isolation": {
+    "mode": "pending",
+    "url_properties": [],
+    "source": null
+  },
+  "exit_code": {
+    "generator": "none",
+    "note": "Boot 기본: Job FAILED 여도 exit 0"
+  },
+  "warnings": []
+}
