@@ -185,7 +185,10 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 | `partitioned` Job 의 모든 접근 테이블 T | `@ResourceLock(value = "table:T", mode = ResourceAccessMode.READ)` |
 | `shared_scan` / `unknown` Job 의 모든 접근 테이블 T | `@ResourceLock(value = "table:T", mode = ResourceAccessMode.READ_WRITE)` |
 | `external_isolation.mode == lock` 인 외부 시스템 E | `@ResourceLock(value = "wiremock:E", mode = ResourceAccessMode.READ_WRITE)` |
-| verdict 가 `partitioned` 가 아니고 `parallel_safety.tables` 가 빈 진입점 (Runner 포함) | `@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ_WRITE)` — 테이블을 정적으로 모르므로 모든 배치 테스트와 직렬화. Runner 가 실제로 쓰는 테이블 락(예: `table:ORDERS` READ_WRITE)도 함께 단다 |
+| 모든 배치 테스트 클래스 (아래 행 제외) | `@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)` — 테이블 락에 더해 항상 단다 |
+| verdict 가 `partitioned` 가 아니고 `parallel_safety.tables` 가 빈 진입점 (Runner, 테이블 미상 Job) | `@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ_WRITE)` (READ 대신). Runner 가 실제로 쓰는 테이블 락(예: `table:ORDERS` READ_WRITE)도 함께 단다 |
+
+`batch:global` 의미: Runner·테이블 미상 진입점(READ_WRITE)은 다른 모든 배치 테스트와 직렬화되고, 그 밖의 테스트는 READ 끼리 동시에 돌며 테이블 락으로만 조정된다. `check-test-code` BB4 가 두 경우를 모두 강제한다(필요보다 강한 READ_WRITE 는 허용).
 
 ### 식별 파라미터 (`launch.identity_param`)
 
@@ -201,8 +204,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 | java_type | 값 | 예 (tid=`TR1A3F90001`) |
 |---|---|---|
 | `String` | `P<tid>` | `partnerId=PTR1A3F90001` |
-| `Long` | tid 의 끝 8자(JVM nonce 4 + 시퀀스 4)를 base36 으로 읽은 수 — `Long.parseLong(tid.substring(tid.length() - 8), 36)` | `batchNo=<숫자>` |
-| `Date` (`java.util.Date`) | 위 Long 값을 epoch 초로 본 ISO-8601 시각 + 타입 표기 — `asOf=<Instant.ofEpochSecond(n)>,java.util.Date` | `asOf=2001-…Z,java.util.Date` |
+| `Long` | tid 의 숫자부(JVM nonce 4자를 base36 으로 읽은 수) × 10000 + 시퀀스 4자리 — `Long.parseLong(nonce, 36) * 10_000 + Long.parseLong(seq)` (nonce = `tid.substring(tid.length() - 8, tid.length() - 4)`, seq = 끝 4자) | `batchNo=<숫자>` |
+| `Date` (`java.util.Date`) | 업무 데이터와 겹치지 않는 고정 기준일 + 테스트별 일 오프셋 — `StrictJobBatchBlackBoxTest.uniqueAsOfDate` 처럼 기준일(예: `1100-01-01`, 실제 데이터 범위 밖)에 `(JVM 기동 초 mod 80000) × 32 + (seq mod 32)` 일을 더한다. 인자는 ISO 날짜 + 타입 표기 `asOf=<yyyy-MM-dd>,java.util.Date` | `asOf=1102-…,java.util.Date` |
 
 Date 키가 reader WHERE 에 바인딩돼 업무 의미(기준일)를 가지면 고유화 값으로는 setup 데이터를 맞출 수 없다 — 그 경우 Job 당 1회 실행 케이스만 만들고 사유를 남긴다.
 

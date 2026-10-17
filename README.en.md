@@ -336,7 +336,7 @@ Spring's official in-process `JobLauncherTestUtils` tests run the Job class dire
 - Only Spring Batch **5.x** execution is verified. 6.x is detection-only; execution is unverified.
 - Not in this release: `--launcher local` (running without a container), single exec, and metadata-table purge.
 - `plan-tests --entry-kind batch` fails for Jobs whose reader/writer are framework classes with no user start method (`fullScanJob` in the fixture). Write the cases by hand from the rules in the `generate-batch-tests` SKILL.md in that case.
-- `inspect-batch` may miss tables accessed only through a Runner, or through a mapper not reached from the step's start method. Add the `@ResourceLock` manually then.
+- `inspect-batch` may miss tables accessed only through a Runner, or through a mapper not reached from the step's start method. Runners and entry points whose tables are unknown (`tables: []`, verdict not `partitioned`) take `@ResourceLock("batch:global", mode = READ_WRITE)`, which serializes them against every other batch test (each declares `batch:global` READ) and mitigates this gap. Add the `@ResourceLock` manually for any other missed table.
 - For the full list of discovered defects, see the "파이프라인 실행 중 발견한 사항" (findings during the pipeline run) section of `examples/batch/README.md`.
 
 Design document: [`docs/superpowers/specs/2026-10-16-batch-blackbox-support-design.md`](docs/superpowers/specs/2026-10-16-batch-blackbox-support-design.md) · Requirements specification: [`docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md)

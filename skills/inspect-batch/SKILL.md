@@ -62,7 +62,7 @@ stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,f
 
 `shared_scan`/`unknown` 이면 읽기 테이블도 `read_write` 로 승격한다. SQL 이 보이지 않는 writer·Reader·Tasklet 은 클래스 본문의 SQL 리터럴(텍스트 블록 포함)과 MyBatis 매퍼 호출(`fooMapper.method(` → mapper XML)에서 테이블을 모아 `read_write` 로 합산한다.
 테이블 키는 canonical 이름이다 — `schema.table` 은 `TABLE`, 백틱·큰따옴표 인용은 벗긴다.
-`partitioned` 가 아니면서 `tables` 가 비면(Runner 포함) 생성 테스트는 `@ResourceLock("batch:global", mode = READ_WRITE)` 전역 락을 단다 (`check-test-code` BB4 가 강제).
+모든 생성 테스트는 `@ResourceLock("batch:global", mode = READ)` 를 단다. `partitioned` 가 아니면서 `tables` 가 비면(Runner 포함) 대신 `READ_WRITE` 를 달아 모든 배치 테스트와 상호 배제한다 (`check-test-code` BB4 가 강제).
 비등호/OR 술어라도 파티션이 실제로 분리된다는 근거가 있으면 `--parallel-override partitioned:<key>` 로 opt-in 한다.
 
 ### identity_param (§5.3)
@@ -86,6 +86,6 @@ stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,f
 - `.chunk(policy, tx)` 형태의 CompletionPolicy 는 tasklet 으로 분류한다.
 - 커스텀 ItemReader 의 SQL, 동적 SQL 은 추출하지 않고 `unknown` 으로 판정한다.
 - Processor 의 DB 부수효과는 테이블 집합에 넣지 않는다.
-- Runner 는 테이블 접근을 판정하지 않는다(`tables: []` → 전역 락).
+- Runner 는 테이블 접근을 판정하지 않는다(`tables: []`). 이 누락은 `batch:global` READ_WRITE 전역 락이 완화한다 — 다른 모든 배치 테스트가 `batch:global` READ 를 선언하므로 Runner 테스트는 그 어느 것과도 동시에 돌지 않는다.
 - **가드 없는 Runner 주의**: Spring Boot 는 Job 을 launch 할 때도 모든 `CommandLineRunner`/`ApplicationRunner` 를 실행한다. 옵션·args 조회(`containsOption`/`getOptionValues`/`getNonOptionArgs`/`args.length`/`args[i]`) 없이 `run()` 에서 바로 DB 를 쓰는 Runner 가 있으면 Job 분석 결과 `warnings` 에 경고 1줄을 남긴다(휴리스틱). 그 Runner 에 `--mode` 같은 가드를 두거나, 테스트가 Runner 부수효과까지 관측한다는 점을 감안한다.
 - `--job`/`--runner` 대상이 없으면 `ERROR: Job not found …`(rc 1). 그 외 예외는 숨기지 않고 traceback 으로 드러낸다.
