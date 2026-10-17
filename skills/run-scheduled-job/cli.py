@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, time, zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NoReturn
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib.coverage_tools import (  # noqa: E402
     detect_build_system, load_test_assets_scan, resolve_test_invocation, find_jacoco_jar, find_jacoco_common_version,
@@ -111,40 +112,51 @@ def build_override(project_dir: Path, build: str, release: int, javac: str = "ja
         raise OverrideBuildError("%s 는 Boot 로더 레이아웃이 아님(%s) — 주입 경로 불가, 프로퍼티 경로만 생성하세요" % (jar.name, why))
     work = Path(tempfile.mkdtemp(prefix="bbtg-override-"))
     try:
-        with zipfile.ZipFile(jar) as z:
-            members = [n for n in z.namelist() if n.startswith("BOOT-INF/")]
-            z.extractall(work / "app", members)
-        libs = sorted((work / "app" / "BOOT-INF" / "lib").glob("*.jar"))
-        cp = [str(p) for p in libs] + [str(work / "app" / "BOOT-INF" / "classes")]
-        has_quartz = any(re.fullmatch(r"quartz-\d[\w.\-]*\.jar", p.name) for p in libs)   # quartz-<버전>.jar 만 (starter·quartz-jobs 제외)
-        src_dir = project_dir / "docker" / "bbtg-override" / "src" / "io" / "bbtg" / "override"
-        src_dir.mkdir(parents=True, exist_ok=True)
-        wanted = [n for n in OVERRIDE_SOURCES if has_quartz or n != "QuartzTriggerRunner.java"]
-        for stale in src_dir.glob("*.java"):                                       # 이전 빌드의 묵은 소스(예: Quartz 제거 후 QuartzTriggerRunner)
-            if stale.name not in wanted:
-                stale.unlink()
-        sources = []
-        for name in wanted:
-            shutil.copy2(OVERRIDE_TEMPLATES / name, src_dir / name)
-            sources.append(str(src_dir / name))
-        classes = work / "classes"
-        classes.mkdir()
-        argfile = work / "javac.args"                                              # classpath 가 길어 @argfile 로 넘긴다
-        argfile.write_text("\n".join(['"%s"' % a.replace("\\", "\\\\") for a in ["-cp", os.pathsep.join(cp)]]) + "\n", encoding="utf-8")
-        cmd = [javac, "--release", str(release), "-encoding", "UTF-8", "@" + str(argfile), "-d", str(classes)] + sources
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-        if p.returncode != 0:
-            raise OverrideBuildError("override 컴파일 실패 (javac --release %d):\n%s" % (release, (p.stderr or p.stdout)[-2000:]))
-        out = project_dir / "docker" / "bbtg-override" / "override.jar"
-        tmp = out.with_name("override.jar.tmp")
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nCreated-By: bbtg run-scheduled-job --build-override\n")
-            for f in sorted(classes.rglob("*.class")):
-                z.write(f, f.relative_to(classes).as_posix())
-        os.replace(tmp, out)
-        return out
+        return _build_override_in(project_dir, jar, work, release, javac)
+    except zipfile.BadZipFile as exc:
+        raise OverrideBuildError("%s 를 jar(zip)로 읽을 수 없습니다 (%s) — 다시 패키징하세요" % (jar.name, exc))
+    except subprocess.TimeoutExpired:
+        raise OverrideBuildError("javac 가 600초 안에 끝나지 않았습니다 (%s)" % javac)
+    except OSError as exc:
+        raise OverrideBuildError("javac 실행 또는 파일 처리 실패 (%s): %s" % (javac, exc))
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def _build_override_in(project_dir: Path, jar: Path, work: Path, release: int, javac: str) -> Path:
+    """build_override 본체 — 예외 변환·임시 디렉터리 정리는 호출자가 맡는다."""
+    with zipfile.ZipFile(jar) as z:
+        members = [n for n in z.namelist() if n.startswith("BOOT-INF/")]
+        z.extractall(work / "app", members)
+    libs = sorted((work / "app" / "BOOT-INF" / "lib").glob("*.jar"))
+    cp = [str(p) for p in libs] + [str(work / "app" / "BOOT-INF" / "classes")]
+    has_quartz = any(re.fullmatch(r"quartz-\d[\w.\-]*\.jar", p.name) for p in libs)   # quartz-<버전>.jar 만 (starter·quartz-jobs 제외)
+    src_dir = project_dir / "docker" / "bbtg-override" / "src" / "io" / "bbtg" / "override"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    wanted = [n for n in OVERRIDE_SOURCES if has_quartz or n != "QuartzTriggerRunner.java"]
+    for stale in src_dir.glob("*.java"):                                       # 이전 빌드의 묵은 소스(예: Quartz 제거 후 QuartzTriggerRunner)
+        if stale.name not in wanted:
+            stale.unlink()
+    sources = []
+    for name in wanted:
+        shutil.copy2(OVERRIDE_TEMPLATES / name, src_dir / name)
+        sources.append(str(src_dir / name))
+    classes = work / "classes"
+    classes.mkdir()
+    argfile = work / "javac.args"                                              # classpath 가 길어 @argfile 로 넘긴다
+    argfile.write_text("\n".join(['"%s"' % a.replace("\\", "\\\\") for a in ["-cp", os.pathsep.join(cp)]]) + "\n", encoding="utf-8")
+    cmd = [javac, "--release", str(release), "-encoding", "UTF-8", "@" + str(argfile), "-d", str(classes)] + sources
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if p.returncode != 0:
+        raise OverrideBuildError("override 컴파일 실패 (javac --release %d):\n%s" % (release, (p.stderr or p.stdout)[-2000:]))
+    out = project_dir / "docker" / "bbtg-override" / "override.jar"
+    tmp = out.with_name("override.jar.tmp")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nCreated-By: bbtg run-scheduled-job --build-override\n")
+        for f in sorted(classes.rglob("*.class")):
+            z.write(f, f.relative_to(classes).as_posix())
+    os.replace(tmp, out)
+    return out
 
 
 # ---------------------------------------------------------------- 스키마 레지스트리·누수·정리 (REQ-131~133)
@@ -223,10 +235,27 @@ def drop_registered_schemas(mysql_cmd: list, registry_path, cwd: Path) -> dict:
     return out
 
 
-def schema_precheck(mysql_cmd: list, run_id: str, cwd: Path, wait_seconds: int = 90):
+def schema_precheck(mysql_cmd: list, run_id: str, cwd: Path, wait_seconds: int = 90, registry=None):
     """admin 자격으로 `CREATE DATABASE bbtg_precheck_<run>; DROP …` (REQ-134b). DB 기동 중(접속 불가)이면 재시도, 권한 오류는 즉시 실패.
+    registry 가 있으면 CREATE 전 `+bbtg_precheck_<run>`, DROP 확인 후 `-` 를 기록한다 — 그 사이 중단되면 시그널 경로가 DROP 한다.
     Returns: (ok, 메시지)"""
     name = "bbtg_precheck_%s" % run_id
+    append_registry(registry, "+" + name)
+    ok, msg = _schema_precheck_loop(mysql_cmd, name, cwd, wait_seconds)
+    if ok:
+        append_registry(registry, "-" + name)
+    else:                                                          # 실패 경로: 혹시 만들어졌으면 지우고, 지워졌음이 확인되면 '-'
+        try:
+            cleaned = subprocess.run(list(mysql_cmd) + ["-e", "DROP DATABASE IF EXISTS %s" % name], cwd=str(cwd), capture_output=True,
+                                     text=True, timeout=120).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            cleaned = False
+        if cleaned:
+            append_registry(registry, "-" + name)
+    return ok, msg
+
+
+def _schema_precheck_loop(mysql_cmd: list, name: str, cwd: Path, wait_seconds: int):
     deadline = time.time() + wait_seconds
     while True:
         p = subprocess.run(list(mysql_cmd) + ["-e", "CREATE DATABASE %s; DROP DATABASE %s" % (name, name)], cwd=str(cwd), capture_output=True, text=True, timeout=120)
@@ -346,9 +375,37 @@ def build_scheduled_sys_props(db_url, db_admin_user, db_admin_password, launcher
     return props + [p if p.startswith("-D") else "-D" + p for p in (extra_sys_props or ())]
 
 
+def merge_run_exec(inputs: list, dest: Path, cli_jar, include_previous: bool):
+    """이 run 의 exec(+ include_previous 이면 기존 dest)를 dest 로 머지. 실패해도 예외를 던지지 않고 (False, 사유) — 임시 디렉터리는 항상 지운다.
+    Returns: (ok, 메시지)"""
+    prev_dir = None
+    try:
+        sources = list(inputs)
+        if include_previous and dest.exists() and dest.stat().st_size > 0 and inputs:   # --server-dir 공유: 1차 실행기 결과와 함께 머지
+            prev_dir = Path(tempfile.mkdtemp(prefix="bbtg-prev-"))
+            shutil.copy2(dest, prev_dir / "previous.exec")
+            sources.append(prev_dir / "previous.exec")
+        merge_exec(sources, dest, cli_jar)
+        return True, "exec %d개 머지%s → %s" % (len(inputs), " (+ 기존 server-coverage.exec)" if prev_dir else "", dest)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        detail = getattr(exc, "stderr", None)
+        detail = detail.decode("utf-8", "replace") if isinstance(detail, bytes) else (detail or "")
+        return False, "exec 머지 실패 (%s) %s" % (exc, redact_text(detail.strip()[-400:]))
+    finally:
+        if prev_dir is not None:
+            shutil.rmtree(prev_dir, ignore_errors=True)
+
+
+def _interrupt_once(signum, frame):
+    """프로브 중 SIGINT/SIGTERM → 이후 시그널을 무시하고 KeyboardInterrupt 로 finally teardown 을 거치게 한다 (두 번째 Ctrl-C 가 정리를 끊지 않게)."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise KeyboardInterrupt()
+
+
 # ---------------------------------------------------------------- 모드별 실행
 
-def _fail(msg: str, code: int = EXIT_PRECHECK):
+def _fail(msg: str, code: int = EXIT_PRECHECK) -> NoReturn:
     print("❌ %s" % redact_text(msg))
     sys.exit(code)
 
@@ -387,9 +444,8 @@ def run_probe(a, project_dir: Path, run_id: str) -> None:
     parallelism = allowance_parallelism(a.batch_parallelism)
     out = project_dir / STARTUP_JSON
 
-    def _term(signum, frame):                          # SIGTERM 도 finally teardown 을 거치게
-        raise KeyboardInterrupt()
-    signal.signal(signal.SIGTERM, _term)
+    signal.signal(signal.SIGINT, _interrupt_once)       # SIGINT·SIGTERM 모두 finally teardown 을 거치고, 정리 중 두 번째 시그널은 무시
+    signal.signal(signal.SIGTERM, _interrupt_once)
     print("  기동 프로브: run-id=%s, 병렬도 %d, ShedLock 대상=%s" % (run_id, parallelism, target or "-"))
     try:
         result = startup_probe.probe_startup(project_dir, compose_path, parallelism=parallelism, timeout=a.probe_timeout, output_path=out,
@@ -525,11 +581,23 @@ def main():
     test_env = load_test_env(project_dir, a.test_env)
     iso = ((test_env.get("isolation") or {}).get("db_per_test") or {})
     dialect, schema_base = parse_db_url(a.db_url)
-    if not schema_base:
-        dialect, schema_base = parse_db_url(_literal(_service_env(cfg, "scheduled").get("SPRING_DATASOURCE_URL")))
-    isolation = a.isolation or ("lock" if iso.get("supported") is False or dialect not in ("mysql", "mariadb") else "db-per-test")
-    if isolation == "db-per-test" and (not schema_base or not _SCHEMA_NAME_RX.match(schema_base)):
-        _fail("--db-url 에서 DB 이름을 읽을 수 없습니다 (jdbc:mysql://host:port/<db>) — db_per_test 스키마 이름의 기준입니다")
+    # lock 으로 내리는 것은 명시(--isolation lock) 또는 prepare-test-env 판정(supported == false)뿐이다 — 기준값을 못 읽었다고 조용히 내리지 않는다
+    if a.isolation == "lock":
+        isolation = "lock"
+        print("  isolation=lock (--isolation lock) — 스키마 권한 확인·스키마 질의 생략")
+    elif not a.isolation and iso.get("supported") is False:
+        isolation = "lock"
+        print("  isolation=lock (prepare-test-env isolation.db_per_test.supported=false: %s) — 스키마 권한 확인·스키마 질의 생략" % (iso.get("reason") or "사유 없음"))
+    else:
+        isolation = "db-per-test"
+        if not a.db_url:
+            _fail("db_per_test 실행에 --db-url 이 필요합니다 — 호스트에서 접속하는 JDBC URL(예: --db-url jdbc:mysql://localhost:13307/settledb). "
+                  "admin 접속(test.db.admin.url)과 스키마 이름 기준(test.schema.base)이 이 값에서 나옵니다 (compose 의 SPRING_DATASOURCE_URL 은 컨테이너 기준이라 쓰지 않음)")
+        if dialect not in ("mysql", "mariadb"):
+            _fail("--db-url 의 DB 종류(%s)는 db_per_test 를 지원하지 않습니다 (MySQL/MariaDB 만) — inspect-batch --isolation lock 으로 lock 모드 테스트를 생성하고 "
+                  "run-scheduled-job --isolation lock 으로 실행하세요" % (dialect or "알 수 없음: %s" % a.db_url))
+        if not schema_base or not _SCHEMA_NAME_RX.match(schema_base):
+            _fail("--db-url 에서 DB 이름을 읽을 수 없습니다 (jdbc:mysql://host:port/<db>, 받은 값 %s) — db_per_test 스키마 이름의 기준입니다" % a.db_url)
     if not startup.get("injection_ok") and needs_inject_precheck(a.test_classes):
         print("⚠️  scheduled-startup.json injection_ok=false — 주입 경로 테스트는 실패합니다 (%s)" % redact_text(str(startup.get("error"))))
     admin_password = a.db_admin_password or _literal(_service_env(cfg, "db").get("MYSQL_ROOT_PASSWORD"))
@@ -556,7 +624,7 @@ def main():
     registry = run_dir_path / "schemas.txt"
     ddl_files = [Path(f) if Path(f).is_absolute() else project_dir / f for f in (iso.get("ddl_files") or [])] or sorted((cdir / "init-db").glob("*.sql"))
     container_url = _literal(_service_env(cfg, "scheduled").get("SPRING_DATASOURCE_URL")) or \
-        "jdbc:%s://db:3306/%s?%s" % (dialect or "mysql", schema_base, "timezone=UTC" if dialect == "mariadb" else "connectionTimeZone=UTC")
+        ("jdbc:%s://db:3306/%s?%s" % (dialect, schema_base, "timezone=UTC" if dialect == "mariadb" else "connectionTimeZone=UTC") if schema_base else "")
     allowance = recommended_allowance(float(startup.get("startup_seconds") or 0), allowance_parallelism(a.batch_parallelism))
     launcher_class = ((test_env.get("scheduled") or {}).get("launcher_class")) or startup.get("launcher_class") or ""
     props = build_sys_props("", a.db_url, a.db_user, a.db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
@@ -586,7 +654,7 @@ def main():
     run_dir = prepare_run_dir(run_dir_path, False)
     run_step(base + ["up", "-d", "--wait"], project_dir, "인프라 기동(compose up --wait)")
     if db_per_test:
-        ok, why = schema_precheck(mysql_cmd, run_id, project_dir)
+        ok, why = schema_precheck(mysql_cmd, run_id, project_dir, registry=registry)
         if not ok:
             _fail("스키마 생성 권한 precheck 실패 (admin=%s: CREATE DATABASE bbtg_precheck_%s): %s\n"
                   "   → 권한을 줄 수 없으면 inspect-batch --isolation lock 으로 lock 모드 테스트를 생성하고 run-scheduled-job --isolation lock 으로 실행하세요"
@@ -616,17 +684,13 @@ def main():
     if not a.no_coverage and exit_code == EXIT_OK:
         dest = server_dir / "server-coverage.exec"
         inputs = run_exec_files(out_dir, run_id)
-        prev = None
-        if a.server_dir and dest.exists() and dest.stat().st_size > 0 and inputs:       # --server-dir 공유: 1차 실행기 결과와 함께 머지 (REQ-147a)
-            prev = Path(tempfile.mkdtemp(prefix="bbtg-prev-")) / "previous.exec"
-            shutil.copy2(dest, prev)
-        merge_exec(inputs + ([prev] if prev else []), dest, cli_jar)
-        if prev:
-            shutil.rmtree(prev.parent, ignore_errors=True)
+        merged_ok, merge_msg = merge_run_exec(inputs, dest, cli_jar, include_previous=bool(a.server_dir)) if inputs else (False, "")
         if not inputs:
             print("❌ 컨테이너 미실행 — 머지할 exec 가 없습니다 (테스트가 ScheduledLauncher/InvokeLauncher 를 거치지 않았거나 JAVA_TOOL_OPTIONS 주입 실패)"); exit_code = EXIT_TESTS
+        elif not merged_ok:
+            print("❌ %s — 커버리지 게이트를 통과로 보지 않습니다" % merge_msg); exit_code = EXIT_TESTS
         else:
-            print("  exec %d개 머지%s → %s" % (len(inputs), " (+ 기존 server-coverage.exec)" if prev else "", dest))
+            print("  %s" % merge_msg)
             summary_cov = generate_report(project_dir, server_dir, cli_jar, a.base_package)
             if summary_cov:
                 print_summary(summary_cov, a.base_package)

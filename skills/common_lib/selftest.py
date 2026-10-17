@@ -320,6 +320,12 @@ with tempfile.TemporaryDirectory() as _jd:
     check("REQ-126: Boot 구 로더 jar", _probe_mod.manifest_is_boot_loader(_legacy)[0], True)
     check("REQ-126: 비-Boot jar", _probe_mod.manifest_is_boot_loader(_flat)[0], False)
     check("REQ-126: find_app_jar 없음", _probe_mod.find_app_jar(Path(_jd)), None)
+    import os as _fos, time as _ftime
+    (Path(_jd) / "target").mkdir()
+    for _jn, _age in (("z-old.jar", 300), ("a-new.jar", 10), ("a-new-sources.jar", 0), ("b-plain.jar", 0)):
+        (Path(_jd) / "target" / _jn).write_bytes(b"x")
+        _fos.utime(Path(_jd) / "target" / _jn, (_ftime.time() - _age, _ftime.time() - _age))
+    check("REQ-126: find_app_jar 는 가장 최근 수정 jar (-sources/-plain 제외)", _probe_mod.find_app_jar(Path(_jd)).name, "a-new.jar")
 
 
 with tempfile.TemporaryDirectory() as _pd:

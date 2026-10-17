@@ -36,6 +36,10 @@ if not os.access(FAKE, os.X_OK):
     print("❌ %s 에 실행 권한을 줄 수 없습니다 — 실제 docker 호출을 막기 위해 중단" % FAKE)
     sys.exit(1)
 _BIN = Path(tempfile.mkdtemp(prefix="rsj-bin-"))
+_fakejavac = Path(tempfile.mkdtemp()) / "javac"
+_fakejavac.write_text("#!/bin/sh\necho 'javac 11.0.21' >&2\nexit 0\n", encoding="utf-8"); _fakejavac.chmod(0o755)
+_fakejavac17 = _fakejavac.parent / "javac17"
+_fakejavac17.write_text("#!/bin/sh\necho 'javac 17.0.9' >&2\nexit 0\n", encoding="utf-8"); _fakejavac17.chmod(0o755)
 (_BIN / "docker").symlink_to(FAKE)
 
 
@@ -191,6 +195,23 @@ open(_p / "docker.log", "w").close()
 _r = _cli(_p, TEST_ARGS + ["--isolation", "lock"], FAKE_MYSQL_EXIT=1, FAKE_MYSQL_ERR="ERROR 1044 (42000): Access denied")
 check("REQ-134b: --isolation lock 이면 권한 precheck·스키마 질의 생략 → 테스트 green", (_r.returncode, "bbtg_precheck" in _log(_p), "SHOW DATABASES" in _log(_p)), (0, False, False))
 
+# Fix round 1 (리뷰 Important 1): db-per-test 기준값을 못 읽으면 lock 으로 조용히 내리지 않고 exit 3
+_NO_URL = [a for i, a in enumerate(TEST_ARGS) if a != "--db-url" and (i == 0 or TEST_ARGS[i - 1] != "--db-url")]
+_svc = _services(); _svc["scheduled"]["environment"]["SPRING_DATASOURCE_URL"] = "${DB_URL}"
+_p = _proj(services=_svc)
+_r = _cli(_p, _NO_URL, FAKE_TESTS_MODE="pass")
+check("REQ-147: --db-url 없음 + compose URL 보간식 → exit 3 + --db-url 안내 (lock 으로 내리지 않음)",
+      (_r.returncode, "--db-url" in _r.stdout, "isolation=lock" in _r.stdout), (3, True, False))
+_p = _proj()
+_r = _cli(_p, [a if a != DB_URL else "jdbc:postgresql://localhost:5432/settledb" for a in TEST_ARGS], FAKE_TESTS_MODE="pass")
+check("REQ-147: PostgreSQL URL + prepare-test-env 판정 없음 → exit 3 (db_per_test 미지원 안내)", (_r.returncode, "--isolation lock" in _r.stdout), (3, True))
+_p = _proj()
+(_p / ".bbtg/artifacts/test-env/settle.json").write_text(json.dumps({"isolation": {"db_per_test": {"supported": False,
+    "reason": "postgresql db_per_test 미지원 — lock 모드"}}}), encoding="utf-8")
+_r = _cli(_p, [a if a != DB_URL else "jdbc:postgresql://localhost:5432/settledb" for a in TEST_ARGS], FAKE_TESTS_MODE="pass")
+check("REQ-134: prepare-test-env supported=false → lock + 사유 출력, 스키마 질의 없음",
+      (_r.returncode, "lock" in _r.stdout and "postgresql db_per_test 미지원" in _r.stdout, "bbtg_precheck" in _log(_p)), (0, True, False))
+
 # ---------------------------------------------------------------- REQ-147e 0건 / 정상
 _p = _proj()
 _r = _cli(_p, TEST_ARGS, FAKE_TESTS_MODE="zero")
@@ -198,6 +219,8 @@ check("REQ-147e: 테스트 0건 → exit 1 + 실행 건수 0", (_r.returncode, "
 _r = _cli(_p, TEST_ARGS, FAKE_TESTS_MODE="pass")
 check("REQ-147: 정상 경로 exit 0 + 누수 0 보고", (_r.returncode, "누수 0" in _r.stdout), (0, True))
 check("REQ-147: compose up --wait + scheduled·scheduled-inject 이미지 빌드", ("up -d --wait" in _log(_p), "build scheduled scheduled-inject" in _log(_p)), (True, True))
+_regtxt = (_p / ".bbtg/artifacts/batch-runs/R1/schemas.txt").read_text(encoding="utf-8").split()
+check("REQ-133: 권한 precheck 스키마도 레지스트리에 +/- 기록 (중단 경로 DROP 대상)", ("+bbtg_precheck_R1" in _regtxt, "-bbtg_precheck_R1" in _regtxt), (True, True))
 
 # ---------------------------------------------------------------- REQ-132b run 범위 스키마 누수 (exit 4, 삭제하지 않음)
 _p = _proj()
@@ -245,6 +268,31 @@ _bad = Path(tempfile.mkdtemp()) / "schemas.txt"
 _bad.write_text("+ok_T1\n+bad`; DROP DATABASE x; --\n", encoding="utf-8")
 _d = rsj.drop_registered_schemas([FAKE, "compose", "exec", "-T", "db", "mysql"], _bad, Path("."))
 check("REQ-133: 레지스트리의 비정상 이름은 DROP 하지 않음", (_d["dropped"], len(_d["rejected"])), (["ok_T1"], 1))
+
+# Fix round 1 (Minor 3·4·5): 머지 실패·javac 실행 불가·두 번째 시그널
+import glob as _glob  # noqa: E402
+_before = set(_glob.glob(os.path.join(tempfile.gettempdir(), "bbtg-prev-*")))
+_mdir = Path(tempfile.mkdtemp()); (_mdir / "batch-TR1AB120001.exec").write_bytes(b"x"); (_mdir / "server-coverage.exec").write_bytes(b"y")
+_mres = rsj.merge_run_exec([_mdir / "batch-TR1AB120001.exec"], _mdir / "server-coverage.exec", Path("/nonexistent/jacococli.jar"), include_previous=True)
+check("REQ-147: exec 머지 실패 → (False, 사유) + bbtg-prev-* 임시 디렉터리 제거",
+      (_mres[0], bool(_mres[1]), set(_glob.glob(os.path.join(tempfile.gettempdir(), "bbtg-prev-*"))) - _before), (False, True, set()))
+try:
+    rsj.build_override(_proj(), "maven", 17, javac="/nonexistent/javac")
+    _bo = "no error"
+except rsj.OverrideBuildError as _exc:
+    _bo = "OverrideBuildError" if "javac" in str(_exc) else str(_exc)
+check("REQ-118d: javac 실행 불가(OSError) → OverrideBuildError(exit 3 경로)", _bo, "OverrideBuildError")
+_bz = _proj(jar=None); (_bz / "target").mkdir(); (_bz / "target" / "app.jar").write_bytes(b"not a zip")
+_r = _cli(_bz, ["--build-override"] + (["--javac", JAVAC] if _JDK17 else ["--javac", str(_fakejavac17)]))
+check("REQ-118d: 깨진 jar → exit 3 + 메시지", (_r.returncode, "jar" in _r.stdout), (3, True))
+_prev_int, _prev_term = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+try:
+    rsj._interrupt_once(signal.SIGTERM, None)
+    _io = "no raise"
+except KeyboardInterrupt:
+    _io = (signal.getsignal(signal.SIGINT) == signal.SIG_IGN, signal.getsignal(signal.SIGTERM) == signal.SIG_IGN)
+signal.signal(signal.SIGINT, _prev_int); signal.signal(signal.SIGTERM, _prev_term)
+check("REQ-133: 프로브 시그널 → KeyboardInterrupt(teardown) + 두 번째 시그널 무시", _io, (True, True))
 
 # ---------------------------------------------------------------- REQ-149 --launch
 _p = _proj()
@@ -304,7 +352,6 @@ check("REQ-126: jar 없음 → exit 3 + 패키징 안내", (_r.returncode, "jar"
 
 # ---------------------------------------------------------------- REQ-118 --build-override
 _fakejavac = Path(tempfile.mkdtemp()) / "javac"
-_fakejavac.write_text("#!/bin/sh\necho 'javac 11.0.21' >&2\nexit 0\n", encoding="utf-8"); _fakejavac.chmod(0o755)
 _p = _proj()
 _r = _cli(_p, ["--build-override", "--javac", str(_fakejavac)])
 check("REQ-118d: 호스트 JDK < 17 → exit 3 + 원인", (_r.returncode, "17" in _r.stdout and "JDK" in _r.stdout), (3, True))

@@ -90,12 +90,13 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
    - `docker compose config --no-interpolate --format json` 기준 `scheduled` 서비스: `profiles: [scheduled]`, `JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}`, `TZ: UTC`
    - 주입 경로를 쓸 수 있는 클래스(`*ScheduledBlackBoxTest`·`*QuartzBlackBoxTest`, 또는 `--test-classes` 생략)가 있으면 `scheduled-inject` 서비스도: 위 항목 + `/bbtg` 대상 볼륨 + entrypoint 에 Boot 로더 클래스와 `-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib`, 그리고 `docker/bbtg-override/override.jar` 존재(없으면 "`--build-override`" 안내)
    - `scheduled-startup.json` 존재(없으면 "`--probe-startup`" 안내)
+   - db-per-test 이면 `--db-url` 이 MySQL/MariaDB JDBC URL 이고 DB 이름을 읽을 수 있음(compose 의 컨테이너 기준 URL 로 대신하지 않음)
    - JaCoCo JAR(`--no-coverage` 가 아니면), 테스트 선택 규칙
 2. **`--dry-run`** 이면 여기서 테스트 명령과 sys props 전부를 비밀값을 가려 출력하고 종료 코드 0 으로 끝냅니다(docker 기동 없음).
 3. **정리 장치 설치** — SIGINT/SIGTERM 이 오면 테스트 프로세스 그룹 종료 → `bbtg.run=<RUN_ID>` 컨테이너 제거 → 레지스트리 잔존 스키마 `DROP DATABASE IF EXISTS` → 종료 코드 128+시그널.
 4. **실행 기록 초기화** — `batch-runs/<RUN_ID>/` 를 비웁니다(레지스트리 `schemas.txt` 포함).
 5. **인프라 기동** — `docker compose up -d --wait` (scheduled 프로파일 서비스는 뜨지 않음).
-6. **스키마 생성 권한 확인** — admin 자격으로 `docker compose exec -T db mysql … -e "CREATE DATABASE bbtg_precheck_<RUN_ID>; DROP DATABASE bbtg_precheck_<RUN_ID>"`. DB 가 아직 기동 중이면 최대 90초 재시도하고, 권한 오류면 종료 코드 3 + "`--isolation lock`" 안내(inspect-batch `--isolation lock` 으로 lock 모드 테스트를 생성해 `--isolation lock` 으로 실행).
+6. **스키마 생성 권한 확인** — admin 자격으로 `docker compose exec -T db mysql … -e "CREATE DATABASE bbtg_precheck_<RUN_ID>; DROP DATABASE bbtg_precheck_<RUN_ID>"`. 이 이름도 레지스트리에 `+`/`-` 로 기록해 도중에 중단되면 정리 대상이 됩니다. DB 가 아직 기동 중이면 최대 90초 재시도하고, 권한 오류면 종료 코드 3 + "`--isolation lock`" 안내(inspect-batch `--isolation lock` 으로 lock 모드 테스트를 생성해 `--isolation lock` 으로 실행).
 7. **패키징 + 이미지 빌드** — `mvn -q -DskipTests package`(Gradle 은 `./gradlew -q bootJar`, `--skip-package` 로 생략) 후 `docker compose build scheduled scheduled-inject`.
 8. **테스트 실행** — 1차와 같은 방식(새 프로세스 그룹, `--test-timeout`, 결과 건수 파싱; 0건·파싱 불가는 실패). 타임아웃이면 그룹 종료 → 컨테이너 정리 → 레지스트리 잔존 스키마 DROP → 종료 코드 1.
 9. **커버리지** — 이 run 의 `batch-T<RUN_ID>*.exec` 를 `server-coverage.exec` 로 머지하고 리포트를 만듭니다. `--server-dir` 을 지정했고 그 위치에 기존 `server-coverage.exec` 가 있으면 함께 머지합니다(1차 `run-batch-job` 결과와 합산).
@@ -124,7 +125,7 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 | `--probe-startup` | pre-step: 기동 프로브 (`--probe-shedlock-target FQN#method[=락이름]`, `--probe-timeout` 초, 기본 180) |
 | `--max-await-seconds` | `-Dtest.scheduled.max-await-seconds` (런타임 가드 관측 창, 기본 600) |
 | `--extra-sys-prop KEY=VALUE` | 테스트 JVM 에 `-DKEY=VALUE` 추가 (반복 가능; 예: `test.scheduled.coexisting-crons=…`) |
-| `--isolation db-per-test\|lock` | 격리 모드 (기본: prepare-test-env 판정값, 판정이 없으면 MySQL/MariaDB 는 db-per-test). `lock` 이면 스키마 권한 확인·스키마 질의를 생략 |
+| `--isolation db-per-test\|lock` | 격리 모드. lock 은 이 인자로 지정하거나 prepare-test-env 가 `isolation.db_per_test.supported: false` 로 판정했을 때만 쓰며(사유 출력), 그 밖에는 db-per-test 입니다. db-per-test 인데 `--db-url` 이 없거나 MySQL/MariaDB URL 이 아니면 종료 코드 3. `lock` 이면 스키마 권한 확인·스키마 질의를 생략 |
 | `--test-env` | prepare-test-env 산출물 경로 (기본 `.bbtg/artifacts/test-env/*.json` 자동 탐색) |
 | `--dry-run` | 사전 검사 후 테스트 명령과 sys props 를 출력하고 종료 |
 
