@@ -783,7 +783,7 @@ def _classify(attrs: dict, jc_source: str) -> dict:
 5. `parallel_safety`: `_detect._source_tables(method_body_and_class_source, src_root)` + 1단계 호출 트리(같은 패키지 트리에서 메서드 본문의 `field.method(` 호출을 `_resolve_type`으로 따라가 그 메서드 본문의 테이블도 합산) → tables(`access` = SQL verb로 read/insert/read_write) → verdict `shared_scan`(tables ≥ 1) / `unknown`(0).
 6. `coexisting[]`: 저장소의 다른 `scheduled_method`(trigger 분류 포함)·`quartz_job`(cron) + `JobBuilder` 사용(Spring Batch Job 존재) + 가드 없는 Runner(`_detect._unguarded_runner_warnings`).
 7. `injection`: 프로브 파일(`root/.bbtg/artifacts/test-env/scheduled-startup.json`) → `supported`(`injection_ok` 또는 `"unknown"`), `loader_path`, `launcher_class`; `hint` = 빌드 텍스트에 `spring-boot-maven-plugin`→`boot-maven-plugin`, `org.springframework.boot` Gradle 플러그인→`boot-gradle`, `maven-shade-plugin`/`shadowJar`→`shade`, 없으면 `none`; `boot_version` = `_detect._batch_version`과 같은 방식으로 `spring-boot-starter-parent` 버전.
-8. `isolation`: `prepare-test-env` 산출물(`root/.bbtg/artifacts/test-env/test-env.json`)이 있으면 `isolation.db_per_test.{supported,reason,ddl_strategy}`·`quartz.datasource`·`shedlock.datasource`를 읽고, 없으면 자체 판정(DB URL이 `postgresql` → `supported=false, reason="postgresql db_per_test 미지원"`; `@QuartzDataSource` 또는 둘 이상의 `DataSource` 빈 → `separate`). `mode` = `isolation` 인자 > `supported`에 따른 기본(`db_per_test`/`lock`); `supported=false`인데 `db-per-test` 강제면 경고 "격리 미보장 강제".
+8. `isolation`: `prepare-test-env` 산출물(`root/.bbtg/artifacts/test-env/<project>.json` — `scheduled-startup.json`을 제외한 유일한 `*.json`; 여러 개면 경고 후 자체 탐지)이 있으면 `isolation.db_per_test.ddl_files`와 `isolation.db_per_test.{supported,reason,ddl_strategy}`·`quartz.datasource`·`shedlock.datasource`를 읽고, 없으면 자체 판정(DB URL이 `postgresql` → `supported=false, reason="postgresql db_per_test 미지원"`; `@QuartzDataSource` 또는 둘 이상의 `DataSource` 빈 → `separate`). `mode` = `isolation` 인자 > `supported`에 따른 기본(`db_per_test`/`lock`); `supported=false`인데 `db-per-test` 강제면 경고 "격리 미보장 강제".
 9. `paths`/`property_path`/`prefer`(REQ-163·111): `property_path = "unsupported"` 조건 = (hardcoded) or (fixedDelay/fixedRate delay 하드코딩) or (`initialDelay` 리터럴 > 30s) or (동거 하드코딩 작업 중 `fires_within(cron, now, OBS_WINDOW_SECONDS, zone, dialect)`가 True이거나 `fixedDelay/fixedRate ≤ OBS_WINDOW_SECONDS*1000` 또는 `initialDelay` 0인 것이 있음 — **단 하루 1회 cron은 `fires_within`로 판정하지 않고 허용**(런타임 가드로 넘김): 구현은 "분 필드와 시 필드가 모두 고정값(와일드카드·`/`·`,`·`-` 없음)이면 하루 ≤ 1회로 보고 허용, 아니면 창 안 발화 가능으로 `unsupported`"). `paths`: `supported is True` → `["inject"]` + (`externalized` and `property_path == "supported"` → `"property"`); `supported is False` → externalized면 `["property"]`(property_path supported일 때), hardcoded면 `[]` + `unsupported_reason` + 외부화 가이드 경고(`@Scheduled(cron = "${app.<name>.cron:<value>}")` 형태로 — `<name>`은 메서드명 kebab); `"unknown"` → inject 제외 + 경고 "probe 필요".
 10. `overrides[]`(REQ-164): 대상 — `cron` 외부화 → `--<property>=${FIRE_CRON}`; `fixedDelay/Rate` 외부화 → `--<delayProp>=PT1H` + (`initialDelayString` 외부화면 `--<initProp>=${FIRE_INITIAL_DELAY}`); `zone_property` → `--<zone_property>=UTC`. 동거 무력화 — 항상 `--spring.batch.job.enabled=false`; 다른 scheduled externalized cron → `--<prop>=-`, fixedDelay/Rate → `--<prop>=PT24H`(+ initialDelay 외부화 `PT24H`); Quartz: 대상이 Quartz가 아니면 `--spring.quartz.auto-startup=false`, Quartz면 다른 Quartz cron_property에 `--<prop>=0 0 0 1 1 ? 2099`.
 11. `warnings`: `@EnableScheduling` 부재, `scheduler` 속성, Runner, 비-Spring `@Async` 실행기(`@Async("q")`의 빈 타입이 `ThreadPoolTaskExecutor`/`ThreadPoolTaskScheduler`가 아니면), Quartz `isClustered`.
@@ -1698,7 +1698,7 @@ def build_override(project_dir: Path, build: str, release: int, javac: str = "ja
     return out
 ```
 
-`probe_startup(a, project_dir, build, docker_cmd)`(REQ-126) — 단일 절차(DB 접근은 모두 `docker compose exec -T db mysql …`, 호스트 의존성 0; 비밀값은 출력 전 `redact_text`):
+`probe_startup(a, project_dir, build, docker_cmd)`(REQ-126) — **Task 4(Ruling R9)가 `skills/common_lib/startup_probe.py`에 기본 프로브(`probe_startup`·`recommended_allowance`·`manifest_is_boot_loader`: ①②③ + manifest + allowance 산식, `finally` teardown)를 두었다. Task 7은 이 모듈을 호출·확장(레지스트리 `+<base>_probe` 기록, `--label bbtg.run=<run>`, ④ ShedLock, `redact_text`)하며 run-scheduled-job 안에 프로브를 다시 구현하지 않는다.** 단일 절차(DB 접근은 모두 `docker compose exec -T db mysql …`, 호스트 의존성 0; 비밀값은 출력 전 `redact_text`):
 
 1. `jar = find_app_jar(project_dir, build)` — `target/*.jar`(Maven) 또는 `build/libs/*.jar`(Gradle) 중 `-sources`/`-plain`/`-javadoc` 제외 가장 최근 수정 1개; 없으면 exit 3 "jar 없음 — 먼저 package".
 2. `ok, why = manifest_is_boot_loader(jar)`; `ok=False` → `scheduled-startup.json`에 `{"injection_ok": false, "reason": why, …나머지 필드 null}` 기록 후 **exit 0**(정상 판정, REQ-126g).
@@ -2462,3 +2462,12 @@ def case_s14(ws):   # REQ-132a, 134c
 | I5 cron_eval 시그니처·건수·호출부·spec 예시 `cron_dialect` | dialect 인자 명시, 13건, 호출부 인자, spec §3.1 예시 갱신 |
 | I6 Task 2 표 ↔ 부록 C 불일치(leaked_schemas(ws), S5 run-id, S8 allowance, S13 단언) | 표를 코드에 맞춤; S8은 `ScheduledLauncher.startExact` 신설(진단 전용, max 규칙 미적용) |
 | I7 `test.schema.dialect`/`grant` 생산 누락 | Step 8 sys prop 목록에 추가 |
+
+### 실행 중 Ruling(SDD ledger 발췌)
+
+| Ruling | 반영 |
+|---|---|
+| R6 부록 C `--wiremock-url` 누락 | `run_scheduled_job`·S9에 전달, `mysql()` rc 검사, S9 출력 파일 |
+| R7 REQ-151/171 검증은 `docs_check` | 매트릭스·README·E2E 인덱스 정합 |
+| R9 `--probe-startup`은 run-scheduled-job 소관(spec §4.2) — Task 4 디스패치가 prepare-test-env에 잘못 두었음 | 기본 프로브를 `common_lib/startup_probe.py`로 이동, Task 7이 호출·확장 |
+| R10 `ddl_strategy="files"`, test-env 산출물은 `<project>.json` + `isolation.db_per_test.ddl_files` | Task 3 Step 5 항목 8 갱신, detect_sched 소비자 수정 |
