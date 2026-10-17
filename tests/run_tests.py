@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+TESTS = Path(__file__).resolve().parent
+
 
 # ─────────────────────────────────────────────
 # 테스트 정의
@@ -712,6 +714,120 @@ FIXTURES["springboot-mybatis"]["extra_cases"] = [
 ]
 
 
+# ─── 스케줄 배치(2차) fixture: springboot-scheduled ───
+
+def _chk_s_list(output, fixture):            # #1 REQ-101a, 109a
+    d = _extract_json(output) or {}
+    names = sorted(e["name"] for e in d.get("entry_points", []) if e.get("kind") == "scheduled_method")
+    quartz = sorted(e["name"] for e in d.get("entry_points", []) if e.get("kind") == "quartz_job")
+    errs = []
+    if names != ["com.example.settle.schedule.CleanupScheduler#purgeExpired", "com.example.settle.schedule.RateRefresher#refresh",
+                 "com.example.settle.schedule.ReportMailer#sendAsync", "com.example.settle.schedule.SettleScheduler#settleDaily"]:
+        errs.append("REQ-101a scheduled: %s" % names)
+    if quartz != ["health.ping", "settle.nightly"]:
+        errs.append("REQ-101a quartz: %s" % quartz)
+    if (d.get("kinds") or {}).get("scheduled_method") != 4 or (d.get("kinds") or {}).get("quartz_job") != 2:
+        errs.append("REQ-109a kinds: %s" % d.get("kinds"))
+    return errs
+
+
+def _chk_s_settle(output, fixture):          # #2 REQ-102a, 103a, 108a, 110a, 164a
+    d = _extract_json(output) or {}; t = d.get("trigger") or {}; e = []
+    if t.get("kind") != "scheduled.externalized" or t.get("property") != "app.settle.cron": e.append("REQ-102a trigger: %s" % t)
+    sl = d.get("shedlock") or {}
+    if sl.get("name") != "settleDaily" or sl.get("provider") != "JdbcTemplateLockProvider" or sl.get("using_db_time") is not False: e.append("REQ-103a shedlock: %s" % sl)
+    co = d.get("coexisting") or []
+    if len(co) != 5 or {c["name"] for c in co} != {"com.example.settle.schedule.RateRefresher#refresh", "com.example.settle.schedule.CleanupScheduler#purgeExpired",
+                                                    "com.example.settle.schedule.ReportMailer#sendAsync", "settle.nightly", "health.ping"}: e.append("REQ-108a coexisting: %s" % [c.get("name") for c in co])
+    ps = d.get("parallel_safety") or {}
+    if ps.get("verdict") != "shared_scan" or {x["name"] for x in ps.get("tables", [])} != {"ORDERS", "SETTLEMENT"}: e.append("REQ-110a safety: %s" % ps)
+    ov = set(t.get("overrides") or [])
+    for need in ("--app.settle.cron=${FIRE_CRON}", "--spring.batch.job.enabled=false", "--app.rate.delay=PT24H", "--app.rate.initial=PT24H", "--app.report.cron=-", "--spring.quartz.auto-startup=false"):
+        if need not in ov: e.append("REQ-164a overrides 누락: %s" % need)
+    return e
+
+
+def _chk_s_purge(output, fixture):           # #3 REQ-102b
+    t = (_extract_json(output) or {}).get("trigger") or {}
+    return [] if t.get("kind") == "scheduled.hardcoded" and t.get("value") == "0 0 3 * * *" else ["REQ-102b trigger: %s" % t]
+
+
+def _chk_s_refresh(output, fixture):         # #4 REQ-164b
+    t = (_extract_json(output) or {}).get("trigger") or {}; ov = set(t.get("overrides") or [])
+    return [] if {"--app.rate.delay=PT1H", "--app.rate.initial=${FIRE_INITIAL_DELAY}"} <= ov else ["REQ-164b overrides: %s" % sorted(ov)]
+
+
+def _chk_s_quartz(output, fixture):          # #5 REQ-104a
+    d = _extract_json(output) or {}; q = d.get("quartz") or {}; e = []
+    if (d.get("trigger") or {}).get("kind") != "quartz.jdbc": e.append("REQ-104a kind")
+    if not q.get("job_class", "").endswith("NightlyReportJob") or q.get("trigger_key") != "settle.nightlyTrigger" or q.get("cron_property") != "app.quartz.cron" or q.get("table_prefix") != "QRTZ_": e.append("REQ-104a quartz: %s" % q)
+    if d.get("file_stem") != "settle-nightly" or d.get("pascal_name") != "SettleNightly": e.append("REQ-104a stem/pascal")
+    return e
+
+
+def _chk_s_env(output, fixture):             # #6 REQ-145a
+    d = _extract_json(output) or {}; q = d.get("quartz") or {}; sl = d.get("shedlock") or {}; iso = (d.get("isolation") or {}).get("db_per_test") or {}; e = []
+    if (q.get("job_store_type"), q.get("table_prefix"), q.get("clustered"), q.get("datasource")) != ("jdbc", "QRTZ_", False, "primary"): e.append("REQ-145a quartz: %s" % q)
+    if (sl.get("present"), sl.get("provider"), sl.get("using_db_time"), sl.get("datasource")) != (True, "JdbcTemplateLockProvider", False, "primary"): e.append("REQ-145a shedlock: %s" % sl)
+    if (iso.get("supported"), iso.get("ddl_strategy")) != (True, "files"): e.append("REQ-145a isolation: %s" % iso)
+    if (d.get("scheduled") or {}).get("launcher_class") != "org.springframework.boot.loader.launch.PropertiesLauncher": e.append("REQ-145a launcher_class")
+    return e
+
+
+def _chk_s_plan(output, fixture):            # #7 REQ-143a
+    d = _extract_json(output) or {}; ids = {tc["id"]: tc for tc in d.get("test_cases", [])}; e = []
+    for need in ("happyPath_settleDaily_invoke", "happyPath_settleDaily_property", "noTarget_settleDaily", "lockHeld_settleDaily"):
+        if need not in ids: e.append("REQ-143a missing %s" % need)
+    if ids.get("lockHeld_settleDaily", {}).get("path") != "inject": e.append("REQ-143a lockHeld path")
+    return e
+
+
+def _chk_s_depmap(output, fixture):          # #8 REQ-144c
+    d = Path(fixture["_project_dir"]) / ".bbtg/artifacts/dependency-map"
+    files = sorted(d.glob("*.md"), key=lambda f: f.stat().st_mtime) if d.exists() else []
+    text = files[-1].read_text(encoding="utf-8") if files else ""
+    e = []
+    if "SettleScheduler.settleDaily" not in text: e.append("REQ-144c root")
+    if "[Table] ORDERS" not in text or "[Table] SETTLEMENT" not in text: e.append("REQ-144c tables")
+    return e
+
+
+def _chk_s_ctc_valid(output, fixture):       # #9 REQ-137, 142
+    return [] if '"valid": true' in output else ["REQ-142 scheduled-valid 가 통과하지 않음: %s" % output[-400:]]
+
+
+def _chk_s_ctc_invalid(output, fixture):     # #10 REQ-137
+    need = ("[SB1]", "[SB2]", "[SB3]", "[SB4]", "[SB5]", "[SB6]", "[SB7]")
+    missing = [n for n in need if n not in output]
+    return [] if not missing else ["REQ-137 scheduled-invalid 누락 규칙: %s" % missing]
+
+
+_SP = lambda s, n: [sys.executable, str(s / n / "cli.py")]
+SCHED_PRE_CASES = [
+    {"id": "inspect-batch(sched-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_s_list},
+    {"id": "inspect-batch(settleDaily)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--scheduled", "com.example.settle.schedule.SettleScheduler#settleDaily"), "check": _chk_s_settle},
+    {"id": "inspect-batch(purgeExpired)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--scheduled", "com.example.settle.schedule.CleanupScheduler#purgeExpired"), "check": _chk_s_purge},
+    {"id": "inspect-batch(refresh)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--scheduled", "com.example.settle.schedule.RateRefresher#refresh"), "check": _chk_s_refresh},
+    {"id": "inspect-batch(quartz-nightly)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", "settle.nightly"), "check": _chk_s_quartz},
+    {"id": "prepare-test-env(scheduled)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_s_env},
+    {"id": "plan-tests(scheduled)", "cmd": lambda s, p, f: _SP(s, "plan-tests") + ["--entry-kind", "scheduled", "--batch-map", str(p / f["batch_map"]), "--output", str(p / ".bbtg/artifacts/test-plan")], "check": _chk_s_plan},
+    {"id": "dependency-map(scheduled)", "cmd": lambda s, p, f: _SP(s, "dependency-map") + ["--entry-kind", "scheduled", "--batch-map", str(p / f["batch_map"]), "--src-root", str(p / "src/main/java")], "check": _chk_s_depmap},
+    {"id": "check-test-code(scheduled-valid)", "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "scheduled", "--batch-map", str(p / f["batch_map"]), "--java-file", str(TESTS / "validate-fixtures/scheduled-valid/SettleSchedulerSettleDailyScheduledBlackBoxTest.java"), "--internal-package", "com.example.settle"], "check": _chk_s_ctc_valid},
+    {"id": "check-test-code(scheduled-invalid)", "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "scheduled", "--batch-map", str(p / f["batch_map"]), "--java-file", str(TESTS / "validate-fixtures/scheduled-invalid/BadScheduledBlackBoxTest.java"), "--internal-package", "com.example.settle"], "check": _chk_s_ctc_invalid, "expect_exit_nonzero": True},
+]
+FIXTURES["springboot-scheduled"] = {
+    "build_system": "maven", "framework": "spring-boot", "orm": "mybatis", "src_root": "src/main/java",
+    "base_package": "com.example.settle",
+    "skills": [],                       # 기존 스킬 루프는 쓰지 않고 pre_cases 10건만 — 1차 체커의 Controller 전제가 맞지 않는다
+    "controller": "src/main/java/com/example/settle/schedule/SettleScheduler.java", "controller_method": "settleDaily",
+    "service": "src/main/java/com/example/settle/schedule/SettleScheduler.java", "service_method": "settleDaily",
+    "batch_map": ".bbtg/artifacts/batch-map/settle-scheduler-settle-daily.json", "entry_kind": "scheduled",
+    "expected_java_version": "17", "expected_boot_version": "3.2.5", "expected_rdbms": "mysql",
+    "expected_artifact_file": "settle-scheduled-1.0.0-SNAPSHOT.jar",
+    "pre_cases": SCHED_PRE_CASES, "extra_cases": [],
+}
+
+
 # ─────────────────────────────────────────────
 # 테스트 러너
 # ─────────────────────────────────────────────
@@ -855,6 +971,7 @@ def main():
                 })
 
         allow = fixture.get("skills")
+        fixture["_project_dir"] = str(project_dir)   # 체커가 산출물을 읽을 수 있게
 
         if fixture.get("pre_cases"):
             shutil.rmtree(project_dir / ".bbtg" / "artifacts" / "batch-map", ignore_errors=True)

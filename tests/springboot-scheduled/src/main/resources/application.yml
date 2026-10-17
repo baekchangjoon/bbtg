@@ -1,0 +1,28 @@
+spring:
+  main:
+    web-application-type: none
+  datasource:
+    url: jdbc:mysql://localhost:3306/settledb
+    username: settle_user
+    password: settle_pass
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  quartz:
+    job-store-type: jdbc
+    jdbc:
+      initialize-schema: never
+    properties:
+      org.quartz.jobStore.tablePrefix: QRTZ_
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+app:
+  settle:
+    cron: "0 0 2 * * *"
+  rate:
+    delay: PT1H
+    initial: PT30S
+  report:
+    cron: "0 30 2 * * *"
+  quartz:
+    cron: "0 0 1 * * ? *"
+settlement:
+  rate-url: https://rate.example.com/api
