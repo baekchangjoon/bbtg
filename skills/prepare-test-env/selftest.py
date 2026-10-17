@@ -218,6 +218,68 @@ _hp = Path(tempfile.mkdtemp())
 _hb = pte.TestEnvDetector(_hp).analyze()["batch"]
 check("REQ-017: h2 → supported false + 경고", (_hb["supported"], any("비지원" in w for w in _hb["warnings"])), (False, True))
 
+# ─── 2차: 스케줄/Quartz/ShedLock (REQ-107, 117, 119, 135, 145) ───
+FIXTURE_SCHED = Path(__file__).resolve().parents[2] / "tests" / "springboot-scheduled"
+check("REQ-107a: flyway → app_migration", pte.compute_ddl_strategy({"flyway-core": True}, {}), "app_migration")
+check("REQ-107a: liquibase → app_migration", pte.compute_ddl_strategy({"liquibase-core": True}, {}), "app_migration")
+check("REQ-107a: sql.init always → app_migration", pte.compute_ddl_strategy({}, {"spring.sql.init.mode": "always"}), "app_migration")
+check("REQ-107a: quartz initialize-schema always → app_migration", pte.compute_ddl_strategy({}, {"spring.quartz.jdbc.initialize-schema": "always"}), "app_migration")
+check("REQ-107a: 없음 → files", pte.compute_ddl_strategy({}, {}), "files")
+check("REQ-107b: DataSourceInitializer 빈 → None(판정 불가)", pte.compute_ddl_strategy({}, {}, custom_init=True), None)
+check("REQ-119a: Boot 3.2.5", pte.scheduled_launcher_class("3.2.5"), "org.springframework.boot.loader.launch.PropertiesLauncher")
+check("REQ-119a: Boot 3.1.12", pte.scheduled_launcher_class("3.1.12"), "org.springframework.boot.loader.PropertiesLauncher")
+rc = pte.render_compose_scheduled(db_type="mysql", launcher_class="org.springframework.boot.loader.launch.PropertiesLauncher", db_name="settledb", db_user="settle_user", db_password="settle_pass")
+check("REQ-119b: scheduled-inject entrypoint", '-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib' in rc and 'org.springframework.boot.loader.launch.PropertiesLauncher' in rc, True)
+check("REQ-119b: /bbtg 볼륨·profiles", './bbtg-override:/bbtg:ro' in rc and rc.count('profiles: [scheduled]') == 2, True)
+check("REQ-119b: restart no", rc.count('restart: "no"') == 2, True)
+check("REQ-135a: db default-time-zone", '--default-time-zone=+00:00' in rc, True)
+check("REQ-135b: TZ UTC 두 서비스", rc.count('TZ: UTC') == 2, True)
+check("REQ-135a: connectionTimeZone=UTC", rc.count('connectionTimeZone=UTC') == 2, True)
+ddl = pte.shedlock_ddl("mysql")
+check("REQ-135c: shedlock 공식 DDL", all(x in ddl for x in ("lock_until TIMESTAMP(3)", "locked_at TIMESTAMP(3)", "locked_by VARCHAR(255)", "name VARCHAR(64)", "PRIMARY KEY")), True)
+check("REQ-145d: postgresql → unsupported", pte.db_per_test_support("postgresql", components_primary=True), (False, "postgresql db_per_test 미지원 — lock 모드"))
+check("REQ-145d: separate datasource → unsupported", pte.db_per_test_support("mysql", components_primary=False)[0], False)
+check("REQ-106a 보조: mysql primary → supported", pte.db_per_test_support("mysql", components_primary=True), (True, None))
+env = pte.TestEnvDetector(FIXTURE_SCHED).analyze()
+check("REQ-145a: scheduling", (env["scheduling"]["enabled"], env["scheduling"]["entry_points"] >= 4), (True, True))
+check("REQ-145a: quartz", (env["quartz"]["job_store_type"], env["quartz"]["table_prefix"], env["quartz"]["clustered"], env["quartz"]["datasource"]), ("jdbc", "QRTZ_", False, "primary"))
+check("REQ-145a: shedlock", (env["shedlock"]["present"], env["shedlock"]["provider"], env["shedlock"]["using_db_time"], env["shedlock"]["datasource"]), (True, "JdbcTemplateLockProvider", False, "primary"))
+check("REQ-145a: isolation", (env["isolation"]["db_per_test"]["supported"], env["isolation"]["db_per_test"]["ddl_strategy"]), (True, "files"))
+check("REQ-145a: create_sql", env["isolation"]["db_per_test"]["create_sql"], "CREATE DATABASE `{name}`")
+check("REQ-145a: datasources[] 단일 DataSource", env["datasources"], [])
+check("REQ-145a: launcher_class", env["scheduled"]["launcher_class"], "org.springframework.boot.loader.launch.PropertiesLauncher")
+check("REQ-145b: compose 서비스 2종", ("scheduled" in env["docker_compose"]["services"], "scheduled-inject" in env["docker_compose"]["services"]), (True, True))
+check("REQ-145b: recipes.compose_scheduled", "scheduled-inject:" in env["recipes"]["compose_scheduled"], True)
+check("REQ-145c: ddl_files(files 전략)", env["isolation"]["db_per_test"]["ddl_files"][-2:], ["docker/init-db/02-shedlock.sql", "docker/init-db/03-quartz-mysql.sql"])
+check("REQ-145: 1차 호환 — 스케줄 없으면 새 키 없음", {"scheduling", "quartz", "shedlock", "isolation", "scheduled", "recipes"} & set(pte.TestEnvDetector(_bp).analyze()), set())
+_pg = Path(tempfile.mkdtemp())
+(_pg / "pom.xml").write_text("<project><artifactId>pg</artifactId><dependencies><dependency><artifactId>postgresql</artifactId></dependency></dependencies></project>", encoding="utf-8")
+(_pg / "src/main/java/a").mkdir(parents=True)
+(_pg / "src/main/java/a/S.java").write_text("package a; @EnableScheduling public class S { @Scheduled(fixedDelay = 1000) public void t() {} }", encoding="utf-8")
+_pgenv = pte.TestEnvDetector(_pg).analyze()
+check("REQ-145d: postgresql 프로젝트 → supported false + reason", (_pgenv["isolation"]["db_per_test"]["supported"], "postgresql" in (_pgenv["isolation"]["db_per_test"]["reason"] or "")), (False, True))
+with tempfile.TemporaryDirectory() as _dd:
+    _wr = pte.write_sched_ddl(env, FIXTURE_SCHED, Path(_dd))
+    check("REQ-145c: 02-shedlock.sql 생성", (Path(_dd) / "02-shedlock.sql").read_text(encoding="utf-8"), pte.shedlock_ddl("mysql"))
+    check("REQ-145c: quartz DDL 추출 또는 경고", (Path(_dd) / "03-quartz-mysql.sql").exists() and "QRTZ_JOB_DETAILS" in (Path(_dd) / "03-quartz-mysql.sql").read_text(encoding="utf-8") or any("quartz" in w for w in _wr["warnings"]), True)
+check("REQ-145c: quartz 후보는 quartz-jobs 제외", [p.name for p in pte.quartz_jar_candidates("2.3.2")], [n for n in ["quartz-2.3.2.jar"] if (Path.home() / ".m2/repository/org/quartz-scheduler/quartz/2.3.2" / n).exists()])
+# REQ-117: allowance 산식 + 프로브 헬퍼
+check("REQ-117a: 4.2s·병렬4 → 17", pte.recommended_allowance(4.2, 4), 17)
+check("REQ-117b: 2.0s·병렬1 → 10", pte.recommended_allowance(2.0, 1), 10)
+check("REQ-117c: 40s·병렬4 → 120", pte.recommended_allowance(40, 4), 120)
+check("REQ-117: 4.0s·병렬1 → 10", pte.recommended_allowance(4.0, 1), 10)
+check("REQ-126: 로그 파싱", pte.parse_started_seconds("... Started App in 23.4 seconds (process running for 24.1)"), 23.4)
+with tempfile.TemporaryDirectory() as _jd:
+    import zipfile as _zf
+    _boot, _flat = Path(_jd) / "boot.jar", Path(_jd) / "flat.jar"
+    with _zf.ZipFile(_boot, "w") as z:
+        z.writestr("META-INF/MANIFEST.MF", "Main-Class: org.springframework.boot.loader.launch.JarLauncher\nStart-Class: a.App\n")
+        z.writestr("BOOT-INF/classes/a/App.class", b"x"); z.writestr("BOOT-INF/lib/x.jar", b"x")
+    with _zf.ZipFile(_flat, "w") as z:
+        z.writestr("META-INF/MANIFEST.MF", "Main-Class: a.App\n")
+    check("REQ-126: Boot 레이아웃 jar", pte.manifest_is_boot_loader(_boot)[0], True)
+    check("REQ-126: 비-Boot jar", pte.manifest_is_boot_loader(_flat)[0], False)
+
 
 def main():
     failed = [r for r in _results if not r[1]]

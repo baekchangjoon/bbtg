@@ -20,6 +20,7 @@ LLM이 이 산출물을 읽고 Dockerfile, docker-compose.yml을 프로젝트에
 - Context path (`server.servlet.context-path`)
 - DDL 파일 위치
 - Spring Batch 존재 여부와 메타 스키마 초기화 정책 (`batch` 섹션, 아래 참조)
+- 스케줄(`@Scheduled`/Quartz/ShedLock) 존재 여부, DB 스키마 격리 가능성, compose 레시피 (스케줄 섹션, 아래 참조)
 
 설정 파일은 `application.yml`/`application.yaml`의 **중첩 YAML**과 `application.properties`의
 flat 형식을 모두 파싱합니다 (표준 라이브러리만 사용, 외부 yaml 패키지 불필요).
@@ -116,6 +117,77 @@ batch:
     - ./batch-output:/batch-output
   entrypoint: ["java", "-jar", "/app/app.jar"]
 ```
+
+## 스케줄 섹션 (`@Scheduled` / Quartz / ShedLock)
+
+`@EnableScheduling`, `@Scheduled` 메서드·Quartz JobDetail 빈(`inspect-batch/detect_sched.py`의 `scan_scheduled` 재사용),
+`spring-boot-starter-quartz`, `shedlock-spring` 중 하나라도 있으면 산출물에 아래 키가 생깁니다.
+**없으면 키를 추가하지 않으므로** 1차(배치) 프로젝트의 산출물은 그대로입니다.
+
+| 키 | 필드 |
+|---|---|
+| `scheduling` | `enabled`(`@EnableScheduling`), `entry_points`(스케줄 진입점 수) |
+| `quartz` | `present`, `job_store_type`(기본 `memory`), `table_prefix`(기본 `QRTZ_`), `clustered`, `datasource`(`primary`/`separate`), `ddl_resource` |
+| `shedlock` | `present`, `provider`, `using_db_time`, `datasource` |
+| `datasources` | `@Bean ... DataSource` 메서드 목록 `[{bean, qualifier}]` (단일이면 `[]`) |
+| `isolation.db_per_test` | `supported`, `reason`, `create_sql`, `grant_sql`, `ddl_strategy`, `ddl_files` |
+| `scheduled` | `service`(`scheduled`), `inject_service`(`scheduled-inject`), `launcher_class`, `loader_path`, `compose_services`, `warnings` |
+| `recipes.compose_scheduled` | compose 레시피 문자열 (MySQL/MariaDB 만 생성) |
+
+`docker_compose.services`에 `scheduled`, `scheduled-inject`가 추가됩니다.
+
+### 테스트별 DB 스키마 격리 (`isolation.db_per_test`)
+
+- MySQL/MariaDB 이고 Quartz·ShedLock 이 모두 primary DataSource 를 쓰면 `supported=true`.
+- **PostgreSQL 은 이번 릴리스 미지원** — `supported=false`, `reason="postgresql db_per_test 미지원 — lock 모드"`(`inspect-batch`가 `lock` 모드로 내려감).
+- Quartz/ShedLock 이 별도 DataSource 를 쓰면 `supported=false` (스키마 URL 오버라이드가 미치지 않음).
+- `ddl_strategy` (이 값이 정본, `inspect-batch`는 복사만 한다):
+  `flyway-core`/`liquibase-core` 의존성, `spring.sql.init.mode=always`, `spring.quartz.jdbc.initialize-schema=always` 중 하나면 `app_migration`
+  (테스트는 앱이 만들지 않는 `shedlock`/`QRTZ_*` DDL 만 적용), 아니면 `files`
+  (`00-init-schema.sql` + `02-shedlock.sql` + JDBC store 면 `03-quartz-<db>.sql`).
+  `DataSourceInitializer` 커스텀 초기화 코드만 있으면 판정 불가 → `supported=false`, `ddl_strategy=null`.
+
+### `scheduled` / `scheduled-inject` compose 서비스
+
+- `scheduled` — 원래 entrypoint(`java -jar /app/app.jar`)로 오래 실행되는 SUT. 프로퍼티 경로(best-effort)에서 쓴다.
+- `scheduled-inject` — `java -cp /app/app.jar -Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib <launcher_class>`,
+  볼륨 `./bbtg-override:/bbtg:ro`. 주입 경로(기본)에서 쓴다. `launcher_class`는 Boot 3.2 이상이면
+  `org.springframework.boot.loader.launch.PropertiesLauncher`, 미만이면 `org.springframework.boot.loader.PropertiesLauncher`.
+- 두 서비스 모두 `profiles: [scheduled]`, `restart: "no"`, `TZ: UTC`, DB URL 에 `connectionTimeZone=UTC`(MariaDB 는 `timezone=UTC`).
+  따라서 프로필 없이 `docker compose up`을 하면 기동되지 않는다.
+- DB 서비스는 `--default-time-zone=+00:00`.
+
+### `--write-ddl <dir>`
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --write-ddl docker/init-db
+```
+
+`02-shedlock.sql`(ShedLock 공식 MySQL DDL)과, JDBC job store 면 `03-quartz-<db>.sql`을 씁니다.
+Quartz DDL 은 `~/.m2`·Gradle 캐시의 `quartz-<version>.jar`(`quartz-jobs` 제외)에서 `org/quartz/impl/jdbcjobstore/tables_mysql_innodb.sql` 을
+꺼내며(`table_prefix`가 기본이 아니면 치환), 버전을 빌드 파일에서 못 읽으면 가장 최신 jar 를 쓰고 경고합니다(`--quartz-version`으로 고정).
+jar 를 못 찾으면 경고와 함께 `unzip -p <jar> <resource> > <out>` 명령을 안내합니다.
+
+### `--probe-startup`
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --probe-startup --batch-parallelism 4 [--probe-output <json>]
+```
+
+패키징된 jar(`project.artifact_dir/artifact_file`)로 임시 compose(고유 project 이름, 호스트 포트 미공개)를 띄워
+(① 빈 `/bbtg`로 `scheduled-inject` 기동 ② `scheduled` 기동 시간 `Started … in N seconds` ③ 앱 사용자 GRANT) 실측하고, 끝나면 `down -v --remove-orphans --rmi local`로 전부 제거합니다.
+결과는 `.bbtg/artifacts/test-env/scheduled-startup.json`(기본)에 7필드로 씁니다.
+
+| 필드 | 설명 |
+|---|---|
+| `injection_ok` / `loader_path` / `launcher_class` | 주입 구성 기동 성공 여부와 사용한 구성 |
+| `startup_seconds` | 원래 entrypoint 의 기동 시간 |
+| `recommended_allowance_seconds` | `clamp(ceil(startup × 2 × (1 + 병렬도/4)), 10, 120)`, 병렬도는 `--batch-parallelism`(기본 1) |
+| `grant_ok` | 앱 사용자가 새 스키마에 접속 가능 |
+| `shedlock_lock_held_ok` | 이 단계에서는 항상 `null` (override.jar 가 필요한 실측은 `run-scheduled-job` 단계) |
+
+비-Boot jar 레이아웃이면 `injection_ok=false`와 `error`를 쓰고 exit 0, 주입 기동 실패·jar 없음 등은 exit 3 입니다.
+프로퍼티 경로는 best-effort 이며 주입 경로가 기본입니다.
 
 ## DDL 스캔 동시성 위험 탐지
 
