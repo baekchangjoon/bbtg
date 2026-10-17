@@ -20,7 +20,8 @@ It verifies the actual server without internal mocking, and runs the entire proc
 - Pure HTTP request/response verification with RestAssured
 - External integration stubbing with WireMock
 - DB state verification via direct JDBC
-- 20 skills (2 orchestration, 15 analysis/execution/operations, 3 load testing) covering everything from source code analysis to execution and verification
+- 23 skills (3 orchestration, 17 analysis/execution/operations, 3 load testing) covering everything from source code analysis to execution and verification
+- Black-box tests for Spring Batch 5.x Jobs and one-shot Runners (`CommandLineRunner`/`ApplicationRunner` implementations; Spring Cloud Task apps count when they use these interfaces) — 6.x is detection-only, execution unverified. Supported DBs: MySQL/MariaDB/PostgreSQL
 - JaCoCo server-side coverage measurement
 
 ---
@@ -39,6 +40,9 @@ bbtg/
 └── skills/                  # skills auto-discovered by Claude Code
     ├── generate-tests/          # test generation pipeline (Pre-Step → Step 6; the Step 6 execution/supplement procedure is defined in run-tests)
     ├── run-tests/           # test execution + coverage supplement loop
+    ├── inspect-batch/       # Spring Batch Job/Runner entry point detection + batch-map artifact
+    ├── run-batch-job/       # runs the batch container N times + merges per-run JaCoCo exec files
+    ├── generate-batch-tests/    # batch test generation pipeline (+ templates/: BatchLauncher.java, BatchMeta.java)
     ├── common_lib/               # common library (Java parser, ER graph, logger, etc.)
     ├── inspect-stack/         # project technology stack detection
     ├── dependency-map/          # Controller dependency tree analysis
@@ -99,7 +103,7 @@ In a Claude Code session, register the bbtg directory as a local marketplace and
 
 After updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
 
-Installing automatically registers 20 skills (the 2 orchestration skills `generate-tests` and `run-tests` + 15 analysis/execution/operations skills + 3 load testing skills) and
+Installing automatically registers 23 skills (the 3 orchestration skills `generate-tests`, `run-tests` and `generate-batch-tests` + 17 analysis/execution/operations skills + 3 load testing skills) and
 the slash commands (`/bbtg:create`, `/bbtg:run`).
 There is no need to copy files into the target project — the scripts inside the skills run directly from the plugin path (`${CLAUDE_PLUGIN_ROOT}`).
 
@@ -149,6 +153,17 @@ BBTG runs the pipeline (Pre-Step → Step 0–6) and, for example, produces the 
 File names follow the `{PathPascal}{HttpMethod}BlackBoxTest.java` and `{path-kebab}-{http-method}-setup.sql` conventions. The HTTP method is always appended so that GET/POST on the same path do not collide. If the target repository already has a test naming convention (detected in Step 0.5), that convention takes precedence.
 
 `/bbtg:create` does not stop at code generation and static verification (Step 5-B); it continues through Step 6 — starting the Docker environment, running the tests, and judging/supplementing coverage. That is, a single `/bbtg:create` starts Docker containers for the target project and actually runs the tests. `/bbtg:run` below is used on its own to re-run and supplement already-generated tests or to run the mutation gate.
+
+### Batch test generation: prompt example
+
+A Spring Batch Job or a `CommandLineRunner`/`ApplicationRunner` implementation runs as its own process rather than over HTTP, so it uses a dedicated pipeline (`generate-batch-tests`). Point `/bbtg:create` at the Job configuration class or the Runner and it is routed there:
+
+```
+Generate batch black-box tests for settlementJob in
+src/main/java/com/example/settle/SettlementJobConfig.java.
+```
+
+The outputs are `{Job}BatchBlackBoxTest.java`, per-Job setup/teardown SQL, and WireMock stubs (isolated per run by a URL prefix). `run-batch-job` executes them. See the "Batch (Spring Batch) testing" section below.
 
 ### Test execution: second prompt example
 
@@ -205,7 +220,17 @@ When running tests, BBTG performs the following loop:
 | `find-external-calls` | Recursively walks the Controller DI chain to collect non-DI external integrations (new, static, HTTP) and event/message publication (Kafka, ApplicationEventPublisher, etc.) + decides the WireMock/consumer verification strategy |
 | `derive-test-data` | Analyzes JPA Entities/MyBatis Mappers to automatically generate DB setup/teardown SQL for tests |
 | `check-test-code` | Statically verifies the generated test code for forbidden keywords (@MockBean, etc.), internal imports, WireMock JSON validity, always-true assertions, and over-broad teardown SQL deletes |
-| `prepare-test-env` | Generates test environment configuration information (server type, DB, build system) based on project analysis |
+| `prepare-test-env` | Generates test environment configuration information (server type, DB, build system) based on project analysis. For batch projects it also emits a `batch` section (e.g. whether the metadata schema must be provisioned) |
+
+### Batch testing skills
+
+| Skill | Description |
+|------|------|
+| `inspect-batch` | Detects Spring Batch Jobs (5.x) and `CommandLineRunner`/`ApplicationRunner` implementations and emits a batch-map JSON with the step structure, JobParameters contract, external calls, and `parallel_safety` (`partitioned`/`shared_scan`/`unknown`). 6.x is detection-only |
+| `run-batch-job` | Runs the generated batch tests. One batch execution = one container (`docker compose run`), N executions in parallel; merges the per-run JaCoCo exec files into a report. Includes a label-scoped leak gate and timeout cleanup |
+| `generate-batch-tests` | Orchestrates `inspect-batch` → `dependency-map`/`plan-tests`/`find-external-calls`/`derive-test-data` → code generation → `check-test-code --profile batch` → `run-batch-job`. Copies the `templates/BatchLauncher.java` and `BatchMeta.java` support classes into the target project |
+
+`dependency-map` (`--entry-kind batch|runner`), `plan-tests` (`--entry-kind batch`), `check-test-code` (`--profile batch`), `derive-test-data`, and `scan-test-assets` are extended to accept batch input.
 
 ### Test execution and coverage skills
 
@@ -263,6 +288,8 @@ target-project/
 │       ├── inspect-auth/{endpoint-slug}.json        #   inspect-auth: authentication flow
 │       ├── find-external-calls/{Class}_{method}.json #  find-external-calls: external integrations & event publication ({Class}.json added with --include-di-analysis)
 │       ├── test-data/                       #   derive-test-data: table/column analysis
+│       ├── batch-map/{job}.json             #   inspect-batch: batch entry point structure and parallel_safety (batch projects)
+│       ├── batch-runs/{RUN_ID}/             #   run-batch-job: per-run records and summary.json (batch projects)
 │       ├── coverage/                        #   server-coverage · assess-coverage: coverage judgment
 │       ├── mutation/                        #   assess-mutation: mutation plan/results/baseline
 │       ├── diagnosis/                       #   troubleshoot-failures: failure diagnosis
@@ -272,6 +299,8 @@ target-project/
 │   ├── docker-compose.yml                   # test environment (app + DB + WireMock[+ LocalStack])
 │   ├── docker-compose.coverage.yml          # override for coverage runs (JaCoCo agent only; OTEL via JDK_JAVA_OPTIONS in docker-compose.yml)
 │   ├── init-db/                             # DDL initialization scripts
+│   │   └── 01-spring-batch-schema.sql       #   Spring Batch metadata schema (batch projects, when provisioning is required)
+│   ├── batch-output/                        # batch container output and per-run JaCoCo exec files (batch projects)
 │   ├── jacoco-agent/                        # JaCoCo agent JAR
 │   ├── jacoco-output/                       # coverage exec files
 │   ├── mutation-restart.sh                  # rebuild/restart script for the mutation gate (generated in run-tests Phase 4)
@@ -280,6 +309,7 @@ target-project/
 ├── target/otel-agent/opentelemetry-javaagent.jar   # OTEL Java Agent (downloaded in the Pre-Step)
 └── src/test/
     ├── java/.../{PathPascal}{Method}BlackBoxTest.java  # test code (e.g. OrderCreatePostBlackBoxTest)
+    ├── java/.../{Job}BatchBlackBoxTest.java            # batch test code (e.g. SettlementJobBatchBlackBoxTest)
     └── resources/
         ├── junit-platform.properties        # parallel execution setting (when @Execution(CONCURRENT) is used)
         ├── sql/{path-kebab}-{method}-setup.sql     # test data insertion (e.g. order-create-post-setup.sql)
@@ -291,9 +321,31 @@ target-project/
 
 ---
 
+## Batch (Spring Batch) testing
+
+Spring's official in-process `JobLauncherTestUtils` tests run the Job class directly inside the test JVM. BBTG's batch tests are a different layer — they run the deployable artifact (fat jar) from the outside as a Docker container and observe only the exit code, DB state, Spring Batch metadata tables, and external integrations (WireMock). The two approaches complement each other rather than replace one another.
+
+- **Execution model**: one execution = one container. The test JVM (JUnit) starts the container through `BatchLauncher` and asserts on the exit code and the metadata tables (`BatchMeta`).
+- **Parallel isolation**: generated tests carry `@ResourceLock` according to the `parallel_safety` that `inspect-batch` determined. A per-run `bbtg.tid` JobParameter and a WireMock URL prefix (`/t/{TID}/...`) keep runs from interfering.
+- **`--batch-parallelism`**: it only sets JUnit's `fixed.parallelism`; it is not a hard cap on concurrent containers (the ForkJoinPool compensates blocked threads — 9 concurrent runs were observed at parallelism 2). DB safety comes from `@ResourceLock`, not from this number.
+- **Coverage**: the per-run JaCoCo exec files (`batch-<TID>.exec`) are merged and feed `assess-coverage` and `assess-mutation` unchanged.
+- **Measured results** (`examples/batch/README.md`): across all 5 fixture entry points, the E2E run took 650 s with 16 runs (`max_concurrency` 9), mutation score 85.7 % (PASS), and generation-to-mutation total (REQ-053) 279 s.
+
+### Limitations / known constraints
+
+- Only Spring Batch **5.x** execution is verified. 6.x is detection-only; execution is unverified.
+- Not in this release: `--launcher local` (running without a container), single exec, and metadata-table purge.
+- `plan-tests --entry-kind batch` fails for Jobs whose reader/writer are framework classes with no user start method (`fullScanJob` in the fixture). Write the cases by hand from the rules in the `generate-batch-tests` SKILL.md in that case.
+- `inspect-batch` may miss tables accessed only through a Runner, or through a mapper not reached from the step's start method. Add the `@ResourceLock` manually then.
+- For the full list of discovered defects, see the "파이프라인 실행 중 발견한 사항" (findings during the pipeline run) section of `examples/batch/README.md`.
+
+Design document: [`docs/superpowers/specs/2026-10-16-batch-blackbox-support-design.md`](docs/superpowers/specs/2026-10-16-batch-blackbox-support-design.md) · Requirements specification: [`docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md)
+
+---
+
 ## Skill verification tests
 
-The `tests/` folder contains automated verification tests for the bbtg skills. Seven skills are verified against 3 fixture projects, and check-test-code is verified with a separate fixture.
+The `tests/` folder contains automated verification tests for the bbtg skills. Skills are verified against 4 fixture projects, and check-test-code is verified with a separate fixture.
 
 ```bash
 # 전체 테스트 실행
@@ -314,7 +366,7 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### Skill selftests (fixture-independent)
 
-Separately from the fixture integration verification, regressions for 13 skills (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, mutate-red-params, plan-tests, prepare-test-env, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
+Separately from the fixture integration verification, regressions for 15 skills (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
 Most run anywhere immediately, without external dependencies (tree-sitter, Docker, DB).
 
 inspect-stack and inspect-auth are verified only by the fixture tests above; `triage-ci-failures` and the 3 load testing skills (k6/locust/jmeter) have no automated regression tests in this repository.
@@ -351,6 +403,7 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | springboot-mybatis | Spring Boot | MyBatis | Maven |
 | springboot-jpa | Spring Boot | JPA | Gradle |
 | spring-mybatis | Spring Framework | MyBatis | Maven |
+| springboot-batch | Spring Boot + Spring Batch | MyBatis | Maven |
 | validate-fixtures | — | — | — |
 
 ### Verified skills
@@ -366,7 +419,7 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | derive-test-data | Verifies table/column extraction in the JSON output (MyBatis/JPA modes) |
 | check-test-code | Verifies correct test → PASS, violating test → FAIL + the specific violation items |
 
-On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (23 cases) and skill selftests (13 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
+On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (40 cases) and skill selftests (15 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
 
 ---
 
@@ -396,6 +449,10 @@ Results (the raw assess-coverage output is included in `examples/README.md`):
 - Mutation gate (`OrderService.createOrder`, sample of 8): run 1 75.0% FAIL → after excluding 2 error-code literals unobservable from the black box, run 2 85.7% PASS
 
 The skill/documentation defects revealed by this run (e.g. `plan-tests` misjudging the GET handler, `derive-test-data` inferring types without consulting the DDL, the OTEL agent loss in the SKILL.md compose recipe) and the defects in the sample project itself (error codes missing from the response, orders not rolled back on payment failure, etc.) are listed in the "파이프라인 실행 중 발견한 사항" (findings during the pipeline run) section of `examples/README.md`. The example code pins those defects as measured, so read it as an execution record, not as the basis for the current rules.
+
+### Batch sample: `examples/batch/`
+
+`examples/batch/` holds frozen artifacts from running the batch pipeline (`generate-batch-tests` → `run-batch-job`) against all 5 entry points (`settlementJob`, `fullScanJob`, `strictJob`, `legacyJob`, `PurgeRunner`) of the `tests/springboot-batch` fixture (Spring Boot 3.2.5, Spring Batch 5.1.1, MyBatis, MySQL 8): batch-maps, the generated tests/SQL/WireMock stubs, run records, coverage, and mutation results. The commands that were run and the defects found are in `examples/batch/README.md`.
 
 The JaCoCo coverage report is generated in the target project when the pipeline runs (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`). Each fixture project in the `tests/` folder (`tests/<fixture>/.bbtg/artifacts/`) also contains example analysis-skill artifacts.
 

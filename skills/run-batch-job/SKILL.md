@@ -46,7 +46,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 | `--test-classes`, `--test-task`, `--test-cmd` | 실행할 테스트와 호출 방식 (run-tests 와 동일 규칙) |
 | `--base-package` | 커버리지 대상 패키지 (JaCoCo includes) |
 | `--db-url/--db-user/--db-password`, `--wiremock-url` | 테스트 JVM 에 `-Dtest.*` 로 전달 |
-| `--batch-parallelism N` | 동시 배치 컨테이너 수 상한 (기본 2) |
+| `--batch-parallelism N` | JUnit `fixed.parallelism` 값 (기본 2). 동시 컨테이너 수의 상한이 **아니다** — ForkJoinPool 이 막힌 스레드를 보상해 병렬도 2 에서 동시 실행 9건이 관측됐다. DB 안전성은 이 숫자가 아니라 생성 테스트의 `@ResourceLock` 이 보장한다 |
 | `--run-id` | 라벨/exec 식별자 (기본 6자리 hex). **영숫자 1~10자**만 허용(위반 시 종료 코드 3) — tid 가 `T<runId><nonce 4><seq 4>` 이고 생성 테스트가 `P<tid>` 를 업무 키(예: `PARTNER_ID varchar(20)`)로 쓰기 때문 |
 | `--no-coverage` | JaCoCo 주입·머지·리포트 생략 |
 | `--include-tags <tag>` | 해당 태그만 실행 (`-Dgroups=`). 기본은 `diagnostic` 제외. Maven 전용 (Gradle 은 거부) |

@@ -20,7 +20,8 @@ BBTG(Black-Box Test Generator)는 Java/Spring API의 Black-Box Integration Test�
 - RestAssured로 순수 HTTP 요청/응답 검증
 - WireMock으로 외부 연동 스텁
 - 직접 JDBC로 DB 상태 검증
-- 스킬 20개(오케스트레이션 2, 분석·실행·운영 15, 부하 테스트 3)로 소스코드 분석부터 실행·검증까지 수행
+- 스킬 23개(오케스트레이션 3, 분석·실행·운영 17, 부하 테스트 3)로 소스코드 분석부터 실행·검증까지 수행
+- Spring Batch 5.x Job·단발 Runner(`CommandLineRunner`/`ApplicationRunner` 구현. Spring Cloud Task 는 이 인터페이스를 쓰는 경우) 블랙박스 테스트 (6.x 는 탐지만 지원, 실행 미검증). 지원 DB: MySQL/MariaDB/PostgreSQL
 - JaCoCo 서버 사이드 커버리지 측정
 
 ---
@@ -39,6 +40,9 @@ bbtg/
 └── skills/                  # Claude Code가 자동 발견하는 스킬
     ├── generate-tests/          # 테스트 생성 파이프라인 (Pre-Step → Step 6; Step 6 의 실행·보강 절차는 run-tests 에 정의)
     ├── run-tests/           # 테스트 실행 + 커버리지 보강 루프
+    ├── inspect-batch/       # Spring Batch Job·Runner 진입점 탐지 + batch-map 산출
+    ├── run-batch-job/       # 배치 컨테이너 N회 실행 + 실행별 JaCoCo exec 머지
+    ├── generate-batch-tests/    # 배치 테스트 생성 파이프라인 (+ templates/: BatchLauncher.java, BatchMeta.java)
     ├── common_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거 등)
     ├── inspect-stack/         # 프로젝트 기술 스택 탐지
     ├── dependency-map/          # Controller 의존성 트리 분석
@@ -99,7 +103,7 @@ Claude Code 세션에서 bbtg 디렉토리를 로컬 마켓플레이스로 등�
 
 소스를 갱신한 뒤에는 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
 
-설치하면 스킬 20개(`generate-tests`, `run-tests` 오케스트레이션 2종 + 분석·실행·운영 15종 + 부하 테스트 3종)와
+설치하면 스킬 23개(`generate-tests`, `run-tests`, `generate-batch-tests` 오케스트레이션 3종 + 분석·실행·운영 17종 + 부하 테스트 3종)와
 슬래시 커맨드(`/bbtg:create`, `/bbtg:run`)가 자동 등록됩니다.
 대상 프로젝트로 파일을 복사할 필요가 없습니다 — 스킬 안의 스크립트는 플러그인 경로(`${CLAUDE_PLUGIN_ROOT}`)에서 직접 실행됩니다.
 
@@ -149,6 +153,17 @@ BBTG가 파이프라인(Pre-Step → Step 0 ~ 6)을 실행하며, 예를 들어 
 파일명은 `{경로 Pascal}{HTTP 메서드}BlackBoxTest.java`, `{경로-kebab}-{http-method}-setup.sql` 규칙을 따릅니다. 같은 경로에 GET/POST 가 함께 있어도 충돌하지 않도록 HTTP 메서드를 항상 붙입니다. 대상 저장소에 이미 테스트 네이밍 규약이 있으면(Step 0.5 에서 탐지) 그 규약을 우선합니다.
 
 `/bbtg:create` 는 코드 생성과 정적 검증(Step 5-B)에서 멈추지 않고 Step 6 — Docker 환경 기동, 테스트 실행, 커버리지 판정·보강 — 까지 이어서 수행합니다. 즉 한 번의 `/bbtg:create` 로 대상 프로젝트에 Docker 컨테이너가 기동되고 테스트가 실제로 실행됩니다. 아래 `/bbtg:run` 은 이미 생성된 테스트를 다시 실행·보강하거나 뮤테이션 게이트를 돌릴 때 단독으로 사용합니다.
+
+### 배치 테스트 생성: 프롬프트 예시
+
+Spring Batch Job 이나 `CommandLineRunner`/`ApplicationRunner` 구현은 HTTP 가 아니라 별도 프로세스로 실행되므로 전용 파이프라인(`generate-batch-tests`)을 사용합니다. `/bbtg:create` 에 Job 설정 클래스나 Runner 를 지정하면 라우팅됩니다:
+
+```
+src/main/java/com/example/settle/SettlementJobConfig.java 의 settlementJob 에 대해
+배치 블랙박스 테스트를 생성해줘.
+```
+
+산출물은 `{Job}BatchBlackBoxTest.java`, Job 별 setup/teardown SQL, WireMock 스텁(실행별 URL 프리픽스 격리)입니다. 실행은 `run-batch-job` 이 담당합니다. 자세한 내용은 아래 "배치(Spring Batch) 테스트" 절을 참고하십시오.
 
 ### 테스트 실행: 두 번째 프롬프트 예시
 
@@ -205,7 +220,17 @@ OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에
 | `find-external-calls` | Controller DI 체인을 재귀 탐색하여 non-DI 외부 연동(new, static, HTTP)과 이벤트/메시지 발행(Kafka, ApplicationEventPublisher 등)을 수집 + WireMock/컨슈머 검증 전략 판단 |
 | `derive-test-data` | JPA Entity/MyBatis Mapper를 분석하여 테스트용 DB 셋업/티어다운 SQL 자동 생성 |
 | `check-test-code` | 생성된 테스트 코드의 금지 키워드(@MockBean 등), 내부 import, WireMock JSON 유효성, 항상 참인 단언·teardown SQL 과대범위 삭제 정적 검증 |
-| `prepare-test-env` | 프로젝트 분석 기반 테스트 환경(서버 타입, DB, 빌드 시스템) 구성 정보 생성 |
+| `prepare-test-env` | 프로젝트 분석 기반 테스트 환경(서버 타입, DB, 빌드 시스템) 구성 정보 생성. 배치 프로젝트는 `batch` 섹션(메타 스키마 provisioning 필요 여부 등)을 함께 산출 |
+
+### 배치 테스트 스킬
+
+| 스킬 | 설명 |
+|------|------|
+| `inspect-batch` | Spring Batch Job(5.x)과 `CommandLineRunner`/`ApplicationRunner` 구현을 탐지해 Step 구성, JobParameters 계약, 외부 연동, `parallel_safety`(`partitioned`/`shared_scan`/`unknown`)를 batch-map JSON 으로 산출. 6.x 는 탐지만 지원 |
+| `run-batch-job` | 생성된 배치 테스트를 실행. 배치 1회 = 컨테이너 1개(`docker compose run`)로 N회 병렬 실행하고, 실행별 JaCoCo exec 를 머지해 리포트 생성. 라벨 스코프 누수 게이트·타임아웃 정리 포함 |
+| `generate-batch-tests` | `inspect-batch` → `dependency-map`/`plan-tests`/`find-external-calls`/`derive-test-data` → 코드 생성 → `check-test-code --profile batch` → `run-batch-job` 오케스트레이션. `templates/BatchLauncher.java`·`BatchMeta.java` 지원 클래스를 대상 프로젝트에 복사 |
+
+`dependency-map`(`--entry-kind batch|runner`), `plan-tests`(`--entry-kind batch`), `check-test-code`(`--profile batch`), `derive-test-data`, `scan-test-assets` 는 배치 입력을 받도록 확장되어 있습니다.
 
 ### 테스트 실행 및 커버리지 스킬
 
@@ -263,6 +288,8 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 │       ├── inspect-auth/{endpoint-slug}.json        #   inspect-auth: 인증 흐름
 │       ├── find-external-calls/{Class}_{method}.json #  find-external-calls: 외부 연동·이벤트 발행 (--include-di-analysis 시 {Class}.json 추가)
 │       ├── test-data/                       #   derive-test-data: 테이블/컬럼 분석
+│       ├── batch-map/{job}.json             #   inspect-batch: 배치 진입점 구조·parallel_safety (배치 프로젝트)
+│       ├── batch-runs/{RUN_ID}/             #   run-batch-job: 실행별 기록·summary.json (배치 프로젝트)
 │       ├── coverage/                        #   server-coverage·assess-coverage: 커버리지 판정
 │       ├── mutation/                        #   assess-mutation: 뮤테이션 플랜·결과·베이스라인
 │       ├── diagnosis/                       #   troubleshoot-failures: 실패 진단
@@ -272,6 +299,8 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 │   ├── docker-compose.yml                   # 테스트 환경 (app + DB + WireMock[+ LocalStack])
 │   ├── docker-compose.coverage.yml          # 커버리지 실행 override (JaCoCo agent 만; OTEL 은 docker-compose.yml 의 JDK_JAVA_OPTIONS)
 │   ├── init-db/                             # DDL 초기화 스크립트
+│   │   └── 01-spring-batch-schema.sql       #   Spring Batch 메타 스키마 (배치 프로젝트, provisioning 대상일 때)
+│   ├── batch-output/                        # 배치 컨테이너 출력·실행별 JaCoCo exec (배치 프로젝트)
 │   ├── jacoco-agent/                        # JaCoCo agent JAR
 │   ├── jacoco-output/                       # 커버리지 exec 파일
 │   ├── mutation-restart.sh                  # 뮤테이션 게이트의 재빌드·재기동 스크립트 (run-tests Phase 4 에서 생성)
@@ -280,6 +309,7 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 ├── target/otel-agent/opentelemetry-javaagent.jar   # OTEL Java Agent (Pre-Step 에서 다운로드)
 └── src/test/
     ├── java/.../{PathPascal}{Method}BlackBoxTest.java  # 테스트 코드 (예: OrderCreatePostBlackBoxTest)
+    ├── java/.../{Job}BatchBlackBoxTest.java            # 배치 테스트 코드 (예: SettlementJobBatchBlackBoxTest)
     └── resources/
         ├── junit-platform.properties        # 병렬 실행 설정 (@Execution(CONCURRENT) 사용 시)
         ├── sql/{path-kebab}-{method}-setup.sql     # 테스트 데이터 삽입 (예: order-create-post-setup.sql)
@@ -291,9 +321,31 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 
 ---
 
+## 배치(Spring Batch) 테스트
+
+Spring 공식 방식인 인프로세스 `JobLauncherTestUtils` 테스트는 Job 클래스를 테스트 JVM 안에서 직접 구동합니다. BBTG 의 배치 테스트는 그와 다른 층입니다 — 배포물(fat jar)을 Docker 컨테이너로 바깥에서 실제 실행하고, 종료 코드·DB 상태·Spring Batch 메타테이블·외부 연동(WireMock)만 관측합니다. 두 방식은 대체 관계가 아니라 보완 관계입니다.
+
+- **실행 모델**: 실행 1회 = 컨테이너 1개. 테스트 JVM(JUnit)이 `BatchLauncher` 로 컨테이너를 띄우고 종료 코드·메타테이블(`BatchMeta`)을 단언합니다.
+- **병렬 격리**: `inspect-batch` 가 판정한 `parallel_safety` 에 따라 생성 테스트가 `@ResourceLock` 을 붙입니다. 실행별 `bbtg.tid` JobParameter 와 WireMock URL 프리픽스(`/t/{TID}/...`)로 실행 간 간섭을 막습니다.
+- **`--batch-parallelism`**: JUnit 의 `fixed.parallelism` 을 정할 뿐, 동시 컨테이너 수의 상한이 아닙니다(ForkJoinPool 이 막힌 스레드를 보상해 병렬도 2 에서 동시 실행 9건이 관측됨). DB 안전성은 이 숫자가 아니라 `@ResourceLock` 이 보장합니다.
+- **커버리지**: 실행별 JaCoCo exec(`batch-<TID>.exec`)를 머지해 `assess-coverage`·`assess-mutation` 에 그대로 연결합니다.
+- **측정 결과**(`examples/batch/README.md`): fixture 의 진입점 5개 전부에 대해 E2E 650초, 실행 16회(`max_concurrency` 9), 뮤테이션 85.7%(PASS), 생성 후 실행·커버리지·뮤테이션 총 소요(REQ-053) 279초.
+
+### 한계 / 알려진 제약
+
+- Spring Batch **5.x** 만 실행을 검증했습니다. 6.x 는 탐지만 지원하며 실행은 미검증입니다.
+- 이번 릴리스에 없는 것: `--launcher local`(컨테이너 없이 로컬 프로세스 실행), 단발 exec, 메타테이블 purge.
+- `plan-tests --entry-kind batch` 는 reader/writer 가 프레임워크 클래스뿐이라 사용자 start 메서드가 없는 Job(fixture 의 `fullScanJob`)에서 실패합니다. 이때는 `generate-batch-tests` SKILL.md 의 규칙으로 케이스를 직접 작성합니다.
+- `inspect-batch` 는 Runner 를 통해서만 접근하는 테이블이나 Step 시작 메서드에서 닿지 않는 mapper 의 테이블을 놓칠 수 있습니다. 그 경우 `@ResourceLock` 을 수동으로 추가하십시오.
+- 발견된 결함 전체 목록은 `examples/batch/README.md` 의 "파이프라인 실행 중 발견한 사항" 절을 참고하십시오.
+
+설계 문서: [`docs/superpowers/specs/2026-10-16-batch-blackbox-support-design.md`](docs/superpowers/specs/2026-10-16-batch-blackbox-support-design.md) · 요구사항명세: [`docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md)
+
+---
+
 ## 스킬 검증 테스트
 
-`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 3개 fixture 프로젝트에 대해 7개 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
+`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 4개 fixture 프로젝트에 대해 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
 
 ```bash
 # 전체 테스트 실행
@@ -318,7 +370,7 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### 스킬 셀프테스트 (fixture 독립)
 
-픽스처 통합 검증과 별개로, 스킬 13개(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, mutate-red-params, plan-tests, prepare-test-env, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
+픽스처 통합 검증과 별개로, 스킬 15개(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
 대부분은 외부 의존성(tree-sitter, Docker, DB) 없이 어디서나 바로 실행됩니다.
 
 inspect-stack·inspect-auth 는 위 픽스처 테스트로만 검증되며, `triage-ci-failures` 와 부하 테스트 3종(k6/locust/jmeter)은 이 저장소 안에 자동 회귀 테스트가 없습니다.
@@ -356,6 +408,7 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | springboot-mybatis | Spring Boot | MyBatis | Maven |
 | springboot-jpa | Spring Boot | JPA | Gradle |
 | spring-mybatis | Spring Framework | MyBatis | Maven |
+| springboot-batch | Spring Boot + Spring Batch | MyBatis | Maven |
 | validate-fixtures | — | — | — |
 
 ### 검증 대상 스킬
@@ -371,7 +424,7 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | derive-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
 | check-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
 
-main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(23케이스)와 스킬 selftest(13스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
+main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(40케이스)와 스킬 selftest(15스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
 
 ---
 
@@ -401,6 +454,10 @@ examples/
 - 뮤테이션 게이트 (`OrderService.createOrder`, 표본 8): 1회차 75.0% FAIL → 블랙박스에서 관측 불가능한 에러코드 리터럴 2건 제외 후 2회차 85.7% PASS
 
 이 실행에서 드러난 스킬·문서 결함(예: `plan-tests` 의 GET 핸들러 오판정, `derive-test-data` 의 DDL 미참조 추정 타입, SKILL.md compose 레시피의 OTEL agent 소실)과 샘플 프로젝트 자체의 결함(에러 코드가 응답에 없음, 결제 실패 시 주문 미롤백 등)은 `examples/README.md` 의 "파이프라인 실행 중 발견한 사항" 에 있습니다. 예제 코드는 그 결함을 실측대로 고정한 상태이므로, 이를 현재 규칙의 근거가 아니라 실행 기록으로 읽어야 합니다.
+
+### 배치 샘플: `examples/batch/`
+
+`examples/batch/` 에는 배치 파이프라인(`generate-batch-tests` → `run-batch-job`)을 `tests/springboot-batch` fixture(Spring Boot 3.2.5, Spring Batch 5.1.1, MyBatis, MySQL 8)의 진입점 5개(`settlementJob`, `fullScanJob`, `strictJob`, `legacyJob`, `PurgeRunner`) 전부에 실행한 고정 산출물이 있습니다 (batch-map, 생성된 테스트·SQL·WireMock 스텁, 실행 기록, 커버리지, 뮤테이션 결과). 실행한 명령과 발견한 결함은 `examples/batch/README.md` 에 있습니다.
 
 JaCoCo 커버리지 리포트는 파이프라인 실행 시 대상 프로젝트에서 생성됩니다 (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`). `tests/` 폴더의 각 픽스처 프로젝트(`tests/<fixture>/.bbtg/artifacts/`)에도 분석 스킬 산출물 예시가 있습니다.
 
