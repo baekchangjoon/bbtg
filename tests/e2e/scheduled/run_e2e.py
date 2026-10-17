@@ -262,6 +262,14 @@ def case_s9(ws):   # REQ-133c, 132c
         return _s9_watch(ws, proc, logf)
 
 def _s9_watch(ws, proc, logf):
+    try:
+        return _s9_poll(ws, proc, logf)
+    finally:
+        if proc.poll() is None:                          # 예외 시에도 Maven/JVM 고아를 남기지 않는다
+            proc.kill(); proc.wait()
+
+
+def _s9_poll(ws, proc, logf):
     seen = False
     for _ in range(360):
         if leaked_containers(): seen = True; break
@@ -381,7 +389,7 @@ def case_docs(ws):
             errs.append("ci.yml " + n)
     if BEST_EFFORT not in ko or BEST_EFFORT not in en:
         errs.append("best-effort sentence (REQ-117d)")
-    log(["REQ-151", "REQ-171", "REQ-117"], "docs_check", "README/plugin.json/ci.yml updated", "PASS" if not errs else "FAIL %s" % errs)
+    log(["REQ-151", "REQ-171"], "docs_check", "README/plugin.json/ci.yml updated", "PASS" if not errs else "FAIL %s" % errs)
 
 
 CASES = {"E2E-S1": case_s1, "E2E-S2": case_s2, "E2E-S3": case_s3, "E2E-S4": case_s4, "E2E-S5": case_s5, "E2E-S6": case_s6,
@@ -437,7 +445,10 @@ def main():
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 log(["REQ-132"], "teardown", "schema leak check", "FAIL %s" % exc)
             for s in schemas:
-                mysql(ws, "DROP DATABASE IF EXISTS `%s`" % s)
+                try:
+                    mysql(ws, "DROP DATABASE IF EXISTS `%s`" % s)
+                except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                    log(["REQ-132"], "teardown", "drop leaked schema %s" % s, "FAIL %s" % exc)
             if schemas:
                 log(["REQ-132"], "teardown", "leaked schemas dropped", "FAIL %s" % schemas)
             subprocess.run(["docker", "compose", "-f", "docker/docker-compose.yml", "-p", COMPOSE_PROJECT, "down", "-v", "--remove-orphans"],

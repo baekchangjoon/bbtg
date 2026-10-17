@@ -35,11 +35,11 @@ python3 tests/e2e/scheduled/run_e2e.py --all --keep       # 스크래치 저장�
 | E2E-S8 | 115, 132 | 스케줄 미발화 타임아웃 진단, 누수 0 |
 | E2E-S9 | 132, 133 | SIGINT 후 컨테이너·스키마 정리 |
 | E2E-S10 | 147, 160 | 1차 배치 실행 뒤 같은 run-id·server-dir로 스케줄 실행, exec 병합 |
-| E2E-S11 | 117, 150, 151, 155, 170, 171 | 라우팅·지시서 문구 정적 점검 |
+| E2E-S11 | 117, 150, 155, 170 | 라우팅·지시서 문구 정적 점검 |
 | E2E-S12 | 148, 152 | 회귀(run_tests 50/50, run_selftests 17/17, compileall) |
 | E2E-S13 | 114, 120, 125, 158, 162 | 동거 작업 무간섭, 런타임 cron 가드 |
 | E2E-S14 | 132, 134 | lock-mode 클래스, 스키마 누수 진단(exit 4) |
-| docs_check | 151, 171 (117 포함) | README KO/EN, plugin.json 1.3.0, ci.yml 문구 |
+| docs_check | 151, 171 | README KO/EN, plugin.json 1.3.0, ci.yml 문구 |
 
 ## 한계
 

@@ -509,12 +509,12 @@
 ### REQ-151 — README KO/EN
 - 유형: Non-functional / 우선순위: Must
 - 수용기준(E2E-S11 grep, 두 파일 모두): "`generate-scheduled-tests`", "`run-scheduled-job`", "그레이박스"/"gray-box", "`scheduled-inject`", "`springboot-scheduled`", "`examples/scheduled`", "best-effort", "MySQL/MariaDB"(스키마 격리 범위), 설계·요구사항 링크 2개가 실제 파일로 해석됨.
-- 검증 레벨: E2E-S11
+- 검증 레벨: docs_check
 
 ### REQ-171 — `plugin.json`·CI
 - 유형: Non-functional / 우선순위: Must
 - 수용기준: `plugin.json.version == "1.3.0"`, keywords에 `scheduled`·`quartz`·`shedlock`; `ci.yml` 주석에 "50케이스"·"17스위트".
-- 검증 레벨: E2E-S11
+- 검증 레벨: docs_check
 
 ### REQ-152 — 회귀 수치
 - 유형: Non-functional / 우선순위: Must
@@ -630,8 +630,8 @@
 | REQ-149 | `--launch` (Should) | run-scheduled-job selftest `REQ-149` | selftest | 🔴 planned |
 | REQ-150 | `/bbtg:create` 라우팅 | E2E-S11 | E2E(정적) | 🟡 red |
 | REQ-170 | `/bbtg:run` 라우팅 | E2E-S11 | E2E(정적) | 🟡 red |
-| REQ-151 | README KO/EN | E2E-S11 | E2E(정적) | 🟡 red |
-| REQ-171 | `plugin.json`·CI | E2E-S11 | E2E(정적) | 🟡 red |
+| REQ-151 | README KO/EN | docs_check | E2E(정적) | 🟡 red |
+| REQ-171 | `plugin.json`·CI | docs_check | E2E(정적) | 🟡 red |
 | REQ-152 | 회귀 수치 | E2E-S12 | E2E | 🟡 red |
 | REQ-153 | E2E 소요 상한 | E2E `--all` 소요 측정 | E2E | 🟡 red |
 | REQ-154 | 1차 Job 스키마 격리 (Could) | — | — | 🔵 deferred |
@@ -659,7 +659,8 @@ Coverage: 0/69 green (0%) — target 100% (대상: Must 65 + 미연기 Should 4 
 | S8 | 115, 132 |
 | S9 | 132, 133 |
 | S10 | 147, 160 |
-| S11 | 117, 150, 151, 155, 170, 171 |
+| S11 | 117, 150, 155, 170 |
+| docs_check | 151, 171 |
 | S12 | 148, 152 |
 | S13 | 114, 120, 125, 158, 162 |
 | S14 | 132, 134 |
