@@ -1,0 +1,559 @@
+#!/usr/bin/env python3
+"""generate-scheduled-tests JVM 셀프테스트 — 지원 클래스 템플릿 10종 + 오버라이드 소스 4종을 실제로 컴파일·실행해 검증한다.
+
+필요: JDK 17+ (javac/java), mvn(픽스처 classpath), H2 2.x(~/.m2). 없으면 Java 케이스를 SKIP 으로 표시한다(실패 아님 — 1차
+run-batch-job/selftest.py 관례). classpath 는 tests/springboot-scheduled 의 `mvn dependency:build-classpath` 결과를 픽스처
+target/ 에 캐시해 재사용한다.
+
+실행: python3 skills/generate-scheduled-tests/selftest.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+_SKILL = Path(__file__).resolve().parent
+_ROOT = _SKILL.parent.parent
+sys.path.insert(0, str(_SKILL.parent))
+from common_lib.cron_eval import CronUnsupported, next_fire  # noqa: E402
+
+_results, _skips = [], []
+
+
+def check(name, actual, expected):
+    _results.append((name, actual == expected, actual, expected))
+
+
+def skip(name, reason):
+    _skips.append((name, reason))
+
+
+def _find_jdk_tool(name):
+    jh = os.environ.get("JAVA_HOME", "")
+    if jh and (Path(jh) / "bin" / name).exists():
+        return str(Path(jh) / "bin" / name)
+    return shutil.which(name)
+
+
+def _javac_major(javac):
+    try:
+        p = subprocess.run([javac, "-version"], capture_output=True, text=True)
+        ver = ((p.stdout or "").strip() or (p.stderr or "").strip()).split()[-1]
+        return int(ver.split(".")[1]) if ver.startswith("1.") else int(ver.split(".")[0])
+    except Exception:
+        return 0
+
+
+TEMPLATES = _SKILL / "templates"
+BATCH_TEMPLATES = _SKILL.parent / "generate-batch-tests" / "templates"
+OVERRIDE = TEMPLATES / "override" / "io" / "bbtg" / "override"
+SUPPORT = _SKILL / "selftest_support"
+FIXTURE = _ROOT / "tests" / "springboot-scheduled"
+SUPPORT_CLASSES = ("BatchLauncher", "BatchMeta", "Db")                       # 1차 generate-batch-tests/templates
+SCHEDULED_CLASSES = ("SchemaDb", "TestSchema", "ScheduledLauncher", "InvokeLauncher", "QuartzMeta", "MiniJson", "CronEval")
+OVERRIDE_SOURCES = ("BbtgOverrideConfig", "NoopTaskScheduler", "InvokeRunner", "QuartzTriggerRunner")
+PKG = "bbtg.selftest"
+
+JAVAC, JAVA = _find_jdk_tool("javac"), _find_jdk_tool("java")
+
+
+def _fixture_classpath():
+    """픽스처 의존성 classpath (캐시: <fixture>/target/bbtg-selftest-cp.txt — pom 보다 새로우면 재사용)."""
+    cache = FIXTURE / "target" / "bbtg-selftest-cp.txt"
+    pom = FIXTURE / "pom.xml"
+    if cache.exists() and cache.stat().st_mtime >= pom.stat().st_mtime and cache.read_text(encoding="utf-8").strip():
+        return cache.read_text(encoding="utf-8").strip(), ""
+    mvn = shutil.which("mvn")
+    if not mvn:
+        return None, "mvn 없음 (픽스처 classpath 를 만들 수 없음)"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    p = subprocess.run([mvn, "-q", "-f", str(pom), "dependency:build-classpath", "-Dmdep.outputFile=" + str(cache)],
+                       capture_output=True, text=True, timeout=600)
+    if p.returncode != 0 or not cache.exists():
+        return None, "mvn dependency:build-classpath 실패: " + (p.stdout + p.stderr)[-400:]
+    return cache.read_text(encoding="utf-8").strip(), ""
+
+
+def _vkey(path):
+    return [int(x) if x.isdigit() else 0 for x in path.parent.name.replace("-", ".").split(".")]
+
+
+def _find_h2():
+    """~/.m2 의 최신 H2 2.x jar 1개 (버전 혼합 금지). 없으면 mvn dependency:get 으로 받는다."""
+    def latest():
+        jars = [j for j in Path.home().glob(".m2/repository/com/h2database/h2/2.*/h2-2.*.jar") if "sources" not in j.name and "javadoc" not in j.name]
+        return sorted(jars, key=_vkey)[-1] if jars else None
+    found = latest()
+    if found is None and shutil.which("mvn"):
+        subprocess.run([shutil.which("mvn"), "-q", "dependency:get", "-Dartifact=com.h2database:h2:2.2.224"], capture_output=True, text=True, timeout=600)
+        found = latest()
+    return found
+
+
+_JAVA_SKIP_REASON = ""
+if not (JAVAC and JAVA):
+    _JAVA_SKIP_REASON = "JDK 없음"
+elif _javac_major(JAVAC) < 17:
+    _JAVA_SKIP_REASON = "javac %d < 17 (템플릿은 record/Files.readString 사용; JAVA_HOME 을 JDK 17+ 로 지정)" % _javac_major(JAVAC)
+
+_WORK = Path(tempfile.mkdtemp(prefix="bbtg-gst-selftest-"))
+FAKE = str(SUPPORT / "FakeDocker.sh")
+CP = ""
+if not _JAVA_SKIP_REASON:
+    _fixture_cp, _why = _fixture_classpath()
+    _h2 = _find_h2()
+    if _fixture_cp is None:
+        _JAVA_SKIP_REASON = _why
+    elif _h2 is None:
+        _JAVA_SKIP_REASON = "H2 2.x jar 없음 (~/.m2, mvn dependency:get 실패)"
+    else:
+        CP = os.pathsep.join([str(_WORK / "classes"), _fixture_cp, str(_h2)])
+
+
+def java(args, env=None, timeout=120, props=()):
+    """자식 JVM 실행 — UTF-8 고정."""
+    e = dict(os.environ)
+    e.pop("JAVA_TOOL_OPTIONS", None)
+    if env:
+        e.update(env)
+    cmd = [JAVA, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", CP] + list(props) + list(args)
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=e)
+
+
+def rvals(text):
+    """'R key=value' 줄 → dict."""
+    out = {}
+    for line in text.splitlines():
+        if line.startswith("R ") and "=" in line:
+            k, v = line[2:].split("=", 1)
+            out[k] = v
+    return out
+
+
+def segments(text):
+    """'=== name' 머리줄로 나눈 시나리오별 (R dict, BBTG_INVOKE 줄 목록)."""
+    segs, cur = {}, None
+    for line in text.splitlines():
+        if line.startswith("=== "):
+            cur = line[4:].strip()
+            segs[cur] = ({}, [])
+            continue
+        if cur is None:
+            continue
+        if line.startswith("R ") and "=" in line:
+            k, v = line[2:].split("=", 1)
+            segs[cur][0][k] = v
+        elif line.startswith("BBTG_INVOKE "):
+            segs[cur][1].append(line)
+    return segs
+
+
+def _no_quartz(cp):
+    return os.pathsep.join(x for x in cp.split(os.pathsep) if not re.search(r"(^|[/\\])quartz-\d[\w.\-]*\.jar$", x))
+
+
+def compile_all(dest: Path, include_quartz=True):
+    """지원 클래스 10종(${PACKAGE}→bbtg.selftest) + override 소스 + selftest_support 를 javac --release 17 로 컴파일한다.
+    include_quartz=False: Quartz jar 를 classpath 에서 빼고 QuartzTriggerRunner·QuartzProbe 를 제외 (Quartz 없는 SUT 재현)."""
+    src = dest.parent / (dest.name + "-src")
+    src.mkdir(parents=True, exist_ok=True)
+    files = []
+    for d, names in ((BATCH_TEMPLATES, SUPPORT_CLASSES), (TEMPLATES, SCHEDULED_CLASSES)):
+        for n in names:
+            text = (d / (n + ".java")).read_text(encoding="utf-8")
+            (src / (n + ".java")).write_text(text.replace("${PACKAGE}", PKG), encoding="utf-8")
+            files.append(str(src / (n + ".java")))
+    for n in OVERRIDE_SOURCES:
+        if n == "QuartzTriggerRunner" and not include_quartz:
+            continue
+        files.append(str(OVERRIDE / (n + ".java")))
+    files += [str(p) for p in sorted(SUPPORT.glob("*.java")) if include_quartz or p.name != "QuartzProbe.java"]
+    dest.mkdir(parents=True, exist_ok=True)
+    cp = CP.replace(str(_WORK / "classes"), str(dest))
+    if not include_quartz:
+        cp = _no_quartz(cp)
+    return subprocess.run([JAVAC, "--release", "17", "-encoding", "UTF-8", "-cp", cp, "-d", str(dest)] + files, capture_output=True, text=True, timeout=300)
+
+
+def write_json(name, obj):
+    p = _WORK / name
+    p.write_text(json.dumps(obj, ensure_ascii=False), encoding="utf-8")
+    return p
+
+
+def dry_run(bm, allowance, extra=(), now="2026-10-17T09:00:00Z", props=()):
+    r = java([PKG + ".ScheduledLauncher", "--dry-run", "T1", str(bm), str(allowance)] + list(extra), env={"BBTG_NOW": now},
+             props=["-Dtest.run.id=R1"] + list(props))
+    return r.stdout.splitlines(), r
+
+
+def run_checks():
+    # ---------- 컴파일 ----------
+    t0 = time.time()
+    firsts = {n: (d / (n + ".java")).read_text(encoding="utf-8").split("\n", 1)[0]
+              for d, names in ((BATCH_TEMPLATES, SUPPORT_CLASSES), (TEMPLATES, SCHEDULED_CLASSES)) for n in names}
+    check("부록 A.1: 지원 클래스 10종 1행 package ${PACKAGE};", sorted(n for n, f in firsts.items() if f == "package ${PACKAGE};"),
+          sorted(SUPPORT_CLASSES + SCHEDULED_CLASSES))
+    check("부록 A.1: override 4종 고정 패키지 io.bbtg.override", [(OVERRIDE / (n + ".java")).read_text(encoding="utf-8").split("\n", 1)[0] for n in OVERRIDE_SOURCES],
+          ["package io.bbtg.override;"] * 4)
+    r = compile_all(_WORK / "classes")
+    check("REQ-118: 템플릿 10종 + override 4종 + selftest_support javac --release 17 컴파일", (r.returncode, r.stderr[-1500:] if r.returncode else ""), (0, ""))
+    if r.returncode != 0:
+        print("  ❌ 컴파일 실패 — 이후 Java 케이스를 중단합니다\n" + r.stderr)
+        return
+    check("REQ-118: QuartzTriggerRunner.class 생성", (_WORK / "classes" / "io" / "bbtg" / "override" / "QuartzTriggerRunner.class").exists(), True)
+
+    # ---------- REQ-112 / 114 / 117e / 162: ScheduledLauncher --dry-run ----------
+    overrides = ["--spring.batch.job.enabled=false", "--app.settle.cron=${FIRE_CRON}", "--app.report.cron=-", "--app.rate.delay=PT24H",
+                 "--app.rate.initial=PT24H", "--spring.quartz.auto-startup=false"]
+    bm = write_json("bm-utc.json", {"entry": "com.example.settle.schedule.SettleScheduler#settle", "trigger": {"kind": "cron", "overrides": overrides}, "coexisting": []})
+    toks, _r = dry_run(bm, 20, ["--x=${FIRE_CRON}", "--y=${FIRE_CRON_QUARTZ}", "--z=${FIRE_INITIAL_DELAY}"],
+                       props=['-Dtest.batch.launch-argv=["docker","compose","-f","docker/docker-compose.yml","run","--rm"]'])
+    check("REQ-112a: ${FIRE_CRON} → 20 0 9 17 10 *", "--x=20 0 9 17 10 *" in toks, True)
+    check("REQ-112b: ${FIRE_CRON_QUARTZ} → 20 0 9 17 10 ? 2026", "--y=20 0 9 17 10 ? 2026" in toks, True)
+    check("REQ-112c: ${FIRE_INITIAL_DELAY} → PT20S", "--z=PT20S" in toks, True)
+    check("REQ-112: overrides 의 ${FIRE_CRON} 도 치환", "--app.settle.cron=20 0 9 17 10 *" in toks, True)
+    bm_kst = write_json("bm-kst.json", {"trigger": {"kind": "cron", "zone": "Asia/Seoul", "overrides": ["--app.settle.cron=${FIRE_CRON}"]}})
+    toks_kst, _ = dry_run(bm_kst, 20)
+    check("REQ-112d: zone Asia/Seoul → 20 0 18 17 10 *", "--app.settle.cron=20 0 18 17 10 *" in toks_kst, True)
+    bm_zp = write_json("bm-zoneprop.json", {"trigger": {"kind": "cron", "zone": "Asia/Seoul", "zone_property": "app.zone",
+                                                        "overrides": ["--app.zone=UTC", "--app.settle.cron=${FIRE_CRON}"]}})
+    toks_zp, _ = dry_run(bm_zp, 20)
+    check("REQ-112e: zone_property → --app.zone=UTC 포함 + UTC 로 계산", ("--app.zone=UTC" in toks_zp, "--app.settle.cron=20 0 9 17 10 *" in toks_zp), (True, True))
+    check("REQ-114a: --spring.batch.job.enabled=false 포함", "--spring.batch.job.enabled=false" in toks, True)
+    check("REQ-114b: 대상 외 외부화 cron --app.report.cron=- 포함", "--app.report.cron=-" in toks, True)
+    check("REQ-114c: 대상 외 fixedDelay PT24H 2종 포함", ("--app.rate.delay=PT24H" in toks, "--app.rate.initial=PT24H" in toks), (True, True))
+    check("REQ-114d: @Scheduled 대상 → --spring.quartz.auto-startup=false 포함", "--spring.quartz.auto-startup=false" in toks, True)
+    bm_q = write_json("bm-quartz.json", {"trigger": {"kind": "quartz", "overrides": ["--spring.batch.job.enabled=false", "--app.nightly.cron=${FIRE_CRON_QUARTZ}",
+                                                                                   "--app.health.cron=0 0 0 1 1 ? 2099"]}})
+    toks_q, _ = dry_run(bm_q, 20)
+    check("REQ-114d: Quartz 대상 → auto-startup=false 없음 + 다른 Quartz cron 2099",
+          ("--spring.quartz.auto-startup=false" in toks_q, "--app.health.cron=0 0 0 1 1 ? 2099" in toks_q, "--app.nightly.cron=20 0 9 17 10 ? 2026" in toks_q), (False, True, True))
+    i_run = toks.index("run") if "run" in toks else -1
+    check("REQ-116a: run 뒤 -d --name bbtg-R1-T1 --label bbtg.run=R1 -e TZ=UTC -e JAVA_TOOL_OPTIONS= scheduled",
+          toks[i_run + 1:i_run + 11] if i_run >= 0 else None,
+          ["-d", "--name", "bbtg-R1-T1", "--label", "bbtg.run=R1", "-e", "TZ=UTC", "-e", "JAVA_TOOL_OPTIONS=", "scheduled"])
+    check("REQ-116a: launch-argv 의 --rm 제거", "--rm" in toks, False)
+    check("REQ-114: overrides 가 서비스명 뒤에 순서대로", toks[toks.index("scheduled") + 1:toks.index("scheduled") + 1 + len(overrides)] if "scheduled" in toks else None,
+          [o.replace("${FIRE_CRON}", "20 0 9 17 10 *") for o in overrides])
+    toks_svc, _ = dry_run(bm, 20, props=["-Dtest.scheduled.service=sched2", "-Dtest.batch.jacoco-opts=-javaagent:/j.jar=destfile=/o/batch-${TID}.exec"])
+    check("REQ-114: test.scheduled.service·jacoco ${TID} 치환", ("sched2" in toks_svc, "JAVA_TOOL_OPTIONS=-javaagent:/j.jar=destfile=/o/batch-T1.exec" in toks_svc), (True, True))
+    toks_a, _ = dry_run(bm, 20, props=["-Dtest.scheduled.startup-allowance=30"])
+    toks_b, _ = dry_run(bm, 20, props=["-Dtest.scheduled.startup-allowance=10"])
+    check("REQ-117e: sys prop 30 + 리터럴 20 → allowance=30 (큰 값)", (toks_a[0], toks_b[0]), ("allowance=30", "allowance=20"))
+    check("REQ-117e: allowance 30 이 발화 시각에 반영", "--app.settle.cron=30 0 9 17 10 *" in toks_a, True)
+
+    def guard(cron, now, allowance=10, extra_props=(), coexisting=None):
+        bmg = write_json("bm-guard.json", {"trigger": {"kind": "cron", "overrides": []},
+                                           "coexisting": coexisting if coexisting is not None else [{"name": "com.x.Purge#purgeExpired", "trigger": "scheduled.hardcoded", "cron": cron}]})
+        out, _ = dry_run(bmg, allowance, now=now, props=["-Dtest.scheduled.max-await-seconds=60"] + list(extra_props))
+        return out
+    g_a = guard("20 0 9 17 10 *", "2026-10-17T09:00:00Z")
+    check("REQ-162a: now+20s 동거 cron → guard=FAIL + 관측 창 안에 발화 + 발화 시각, docker 명령 0줄",
+          (len(g_a), g_a[1].startswith("guard=FAIL") if len(g_a) > 1 else False, "관측 창 안에 발화" in "".join(g_a), "2026-10-17T09:00:20Z" in "".join(g_a),
+           "20 0 9 17 10 *" in "".join(g_a)), (2, True, True, True, True))
+    g_b = guard("0 0 3 * * *", "2026-10-17T10:00:00Z")
+    check("REQ-162b: 0 0 3 * * * + 10:00 → guard=OK + 정상 명령", (g_b[1] if len(g_b) > 1 else None, "scheduled" in g_b), ("guard=OK", True))
+    g_c = guard("0 0 3 * * *", "2026-10-17T02:59:30Z")
+    check("REQ-162c: 0 0 3 * * * + 02:59:30 (창 100s) → FAIL", (g_c[1].startswith("guard=FAIL") if len(g_c) > 1 else False, "창 100s" in "".join(g_c)), (True, True))
+    for bad in ("0 0 3 L * *", "0 0 3 ? * 5#2", "0 0 3 15W * ?"):
+        g_d = guard(bad, "2026-10-17T10:00:00Z")
+        check("REQ-162d: 미지원 문법 %r → FAIL + 미지원 cron 문법 — 보수적으로 발화 가능으로 처리" % bad,
+              (g_d[1].startswith("guard=FAIL") if len(g_d) > 1 else False, "미지원 cron 문법 — 보수적으로 발화 가능으로 처리" in "".join(g_d)), (True, True))
+    g_e = guard(None, "2026-10-17T02:59:30Z", coexisting=[], extra_props=["-Dtest.scheduled.coexisting-crons=com.x.Purge#purge=0 0 3 * * *@UTC"])
+    check("REQ-162: sys prop test.scheduled.coexisting-crons 병합 → FAIL", g_e[1].startswith("guard=FAIL") if len(g_e) > 1 else False, True)
+    g_f = guard(None, "2026-10-17T02:59:30Z", coexisting=[{"name": "q", "trigger": "quartz.hardcoded", "cron": "0 0 3 ? * *", "cron_dialect": "quartz"},
+                                                         {"name": "ext", "trigger": "scheduled.externalized", "cron": "* * * * * *"}])
+    check("REQ-162: quartz 방언 동거 cron FAIL, 외부화 cron 은 가드 대상 아님", (g_f[1].startswith("guard=FAIL") if len(g_f) > 1 else False, "ext=" in "".join(g_f)), (True, False))
+
+    # ---------- REQ-124a / 125: InvokeLauncher --dry-run ----------
+    def inv_dry(target, props=()):
+        rr = java([PKG + ".InvokeLauncher", "--dry-run", "T1", target, "--extra=1"], props=["-Dtest.run.id=R1"] + list(props))
+        return rr.stdout.splitlines()
+    it = inv_dry("com.x.Y#m")
+    check("REQ-124a: @Scheduled 대상에도 --spring.quartz.auto-startup=false", "--spring.quartz.auto-startup=false" in it, True)
+    check("REQ-125: --spring.batch.job.enabled=false", "--spring.batch.job.enabled=false" in it, True)
+    i_svc = it.index("scheduled-inject") if "scheduled-inject" in it else -1
+    check("REQ-121: 주입 인자 (sources·target·exit·extra) 와 서비스 scheduled-inject",
+          it[i_svc:] if i_svc >= 0 else None,
+          ["scheduled-inject", "--spring.main.sources=io.bbtg.override.BbtgOverrideConfig", "--spring.batch.job.enabled=false",
+           "--spring.quartz.auto-startup=false", "--bbtg.invoke.target=com.x.Y#m", "--bbtg.invoke.exit=true", "--extra=1"])
+    check("REQ-127: 단발 경로 --rm 유지 + --name/--label/-e TZ=UTC", ("--rm" in it, "bbtg-R1-T1" in it, "bbtg.run=R1" in it, "TZ=UTC" in it), (True, True, True, True))
+    iq = inv_dry("quartz:reports.nightly")
+    check("REQ-124a: Quartz 대상 → --bbtg.quartz.trigger + auto-startup=false", ("--bbtg.quartz.trigger=reports.nightly" in iq, "--spring.quartz.auto-startup=false" in iq,
+                                                                              any(t.startswith("--bbtg.invoke.target") for t in iq)), (True, True, False))
+    check("REQ-124a: quartz-on-classpath=false → auto-startup 인자 없음", "--spring.quartz.auto-startup=false" in inv_dry("com.x.Y#m", ["-Dtest.scheduled.quartz-on-classpath=false"]), False)
+
+    # ---------- REQ-127b·c: InvokeLauncher --launch ----------
+    runs = _WORK / "runs"
+    dlog = _WORK / "docker.log"
+    base_props = ["-Dtest.run.id=R1", "-Dtest.batch.docker-bin=" + FAKE, "-Dtest.batch.run-dir=" + str(runs)]
+    ok_line = "BBTG_INVOKE target=com.x.Y#m result=OK durationMs=7"
+    rr = java([PKG + ".InvokeLauncher", "--launch", "T4", "com.x.Y#m", "30"], env={"FAKE_DOCKER_LOG": str(dlog)},
+              props=base_props + ["-Dtest.batch.launch-argv=" + json.dumps(["/bin/sh", "-c", "echo '%s'" % ok_line])])
+    check("REQ-127: --launch 정상 → EXIT=0 OK=true + record EXITED", (rr.stdout.strip(), json.loads((runs / "T4.json").read_text())["state"] if (runs / "T4.json").exists() else None),
+          ("EXIT=0 OK=true", "EXITED"))
+    rr = java([PKG + ".InvokeLauncher", "--launch", "T6", "com.x.Y#m", "30"], props=base_props + ["-Dtest.batch.launch-argv=" + json.dumps(["/bin/sh", "-c", "echo hello"])])
+    check("REQ-127b: 라인 없음 → 호출기 미기동 … injection.supported 확인", ("호출기 미기동" in rr.stderr, "injection.supported 확인" in rr.stderr, rr.returncode != 0), (True, True, True))
+    t_slow = time.time()
+    rr = java([PKG + ".InvokeLauncher", "--launch", "T5", "com.x.Y#m", "1"], env={"FAKE_DOCKER_LOG": str(dlog)},
+              props=base_props + ["-Dtest.batch.launch-argv=" + json.dumps(["/bin/sh", "-c", "exec sleep 30"])])
+    rec5 = json.loads((runs / "T5.json").read_text()) if (runs / "T5.json").exists() else {}
+    check("REQ-127c: 타임아웃 → rm -f bbtg-R1-T5 + record TIMEOUT + batch timeout",
+          ("rm -f bbtg-R1-T5" in dlog.read_text() if dlog.exists() else False, rec5.get("state"), "batch timeout" in rr.stderr, time.time() - t_slow < 20),
+          (True, "TIMEOUT", True, True))
+
+    # ---------- REQ-116 / 115 / 129 / 127a / cron 교차: LauncherProbe ----------
+    cron_inputs = [
+        ("0 0 3 * * *", "2026-10-17T10:00:00Z", "UTC", "spring"),
+        ("*/15 * * * * *", "2026-10-17T10:00:07Z", "UTC", "spring"),
+        ("0 30 9 * * MON-FRI", "2026-10-17T10:00:00Z", "Asia/Seoul", "spring"),
+        ("0 0 0 1 JAN *", "2026-10-17T10:00:00Z", "UTC", "spring"),
+        ("0 0 12 15 * ?", "2026-10-17T10:00:00Z", "UTC", "spring"),
+        ("0 5,35 * * * *", "2026-10-17T10:36:00Z", "UTC", "spring"),
+        ("0 0 8-10 * * SUN", "2026-10-17T10:00:00Z", "Asia/Seoul", "spring"),
+        ("0 0 0 29 2 *", "2026-10-17T10:00:00Z", "UTC", "spring"),
+        ("0 0 3 L * *", "2026-10-17T10:00:00Z", "UTC", "spring"),
+        ("0 0 3 ? * 5#2", "2026-10-17T10:00:00Z", "UTC", "spring"),
+        ("0 0 3 15W * ?", "2026-10-17T10:00:00Z", "UTC", "spring"),
+        ("0 0/20 6 * * WED", "2026-10-17T10:00:00Z", "UTC", "spring"),
+        ("0 0 3 * * ?", "2026-10-17T10:00:00Z", "UTC", "quartz"),
+        ("0 0 3 ? * 1", "2026-10-17T10:00:00Z", "UTC", "quartz"),
+        ("0 0 3 ? * 7", "2026-10-17T10:00:00Z", "UTC", "quartz"),
+        ("0 0 3 ? * MON", "2026-10-17T10:00:00Z", "UTC", "quartz"),
+        ("0 0 0 1 1 ? 2099", "2026-10-17T10:00:00Z", "UTC", "quartz"),
+        ("20 0 9 17 10 ? 2026", "2026-10-17T08:59:00Z", "UTC", "quartz"),
+        ("0 15 10 ? * 2-6", "2026-10-17T10:00:00Z", "Asia/Seoul", "quartz"),
+        ("0 0 12 ? * 1,7", "2026-10-17T10:00:00Z", "UTC", "quartz"),
+    ]
+    cron_file = _WORK / "cron-inputs.txt"
+    cron_file.write_text("\n".join("|".join(c) for c in cron_inputs) + "\n", encoding="utf-8")
+    plog = _WORK / "probe-docker.log"
+    bm_probe = write_json("bm-probe.json", {"trigger": {"kind": "cron", "overrides": ["--app.settle.cron=${FIRE_CRON}"]}, "coexisting": []})
+    rr = java([PKG + ".LauncherProbe", str(bm_probe), str(cron_file)], env={"FAKE_DOCKER_LOG": str(plog)},
+              props=base_props + ["-Dtest.batch.launch-argv=" + json.dumps([FAKE, "compose", "-f", "x.yml", "run", "--rm"])], timeout=120)
+    pv = rvals(rr.stdout)
+    if "=== END" not in rr.stdout:
+        check("LauncherProbe 완주", (rr.returncode, rr.stderr[-1500:]), (0, ""))
+    log_text = plog.read_text(encoding="utf-8") if plog.exists() else ""
+
+    def between(a, b):
+        return log_text.split("## " + a + "\n", 1)[-1].split("## " + b + "\n", 1)[0].splitlines() if ("## " + a) in log_text else []
+    cyc = between("cycle", "second-stop")
+    idx = lambda pred: next((i for i, l in enumerate(cyc) if pred(l)), -1)  # noqa: E731
+    i_r, i_s, i_m = idx(lambda l: l.startswith("compose") and " run -d --name bbtg-R1-T1 " in l), idx(lambda l: l == "stop -t 10 bbtg-R1-T1"), idx(lambda l: l == "rm -f bbtg-R1-T1")
+    check("REQ-116a: compose … run -d --name … -e TZ=UTC … scheduled --app.settle.cron=… (--rm 없음)",
+          (i_r >= 0, " -e TZ=UTC " in (cyc[i_r] if i_r >= 0 else ""), " --rm" in (cyc[i_r] if i_r >= 0 else " --rm"), " scheduled --app.settle.cron=" in (cyc[i_r] if i_r >= 0 else "")),
+          (True, True, False, True))
+    check("REQ-116b: stop -t 10 → rm -f 순서", (i_r < i_s < i_m, i_s >= 0), (True, True))
+    check("REQ-116c: 두 번째 stop/close → docker 호출 0회", between("second-stop", "end-cycle"), [])
+    rec1 = json.loads((runs / "T1.json").read_text()) if (runs / "T1.json").exists() else {}
+    check("REQ-116b: run record state STOPPED + exec_bytes", (rec1.get("state"), "exec_bytes" in rec1, rec1.get("container")), ("STOPPED", True, "bbtg-R1-T1"))
+    check("REQ-116: awaitLog 가 Started 줄 반환 (진단용)", pv.get("116.awaitLog"), "Started App in 3.2 seconds")
+    check("REQ-115a: 2초 뒤 카운트 변화 → awaitDb 통과", 1500 <= int(pv.get("115a.elapsedMs", "0")) < 6000, True)
+    msg = pv.get("115b.message", "")
+    check("REQ-115b: 타임아웃 → 스케줄 미발화 + fireAt·allowance·timeout",
+          ("스케줄 미발화" in msg, "fireAt=" in msg, "allowance=5s" in msg, "timeout=1s" in msg), (True, True, True, True))
+    check("REQ-115c: 실측 기동 3.2s + allowance 를 ≥ 7s 로", ("실측 기동 3.2s" in msg, "allowance 를 ≥ 7s 로" in msg), (True, True))
+    tmo = between("timeout", "after-timeout")
+    check("REQ-115b: 타임아웃 시 stop() 호출(logs → stop → rm)", [l.split()[0] for l in tmo if not l.startswith("compose")], ["logs", "stop", "rm"])
+    check("REQ-116c: stop 뒤 close() → docker 0회", between("after-timeout", "end-timeout"), [])
+    check("REQ-129a: awaitTriggerRow WAITING 행 통과", pv.get("129a.found"), "true")
+    check("REQ-129a: 타임아웃 → QRTZ_TRIGGERS 에 … 행 없음", pv.get("129a.timeout", "").startswith("QRTZ_TRIGGERS 에 reports.missing 행 없음"), True)
+    check("REQ-129b: nudgeTrigger 0행 → 3회째 성공 + NEXT_FIRE_TIME 갱신", (pv.get("129b.updated"), pv.get("129b.attempt"), pv.get("129b.nextFireSet")), ("1", "3", "1"))
+    check("REQ-129: firedTriggers", pv.get("129.fired"), "[nightly]")
+    check("REQ-127a: parseInvoke error/exception/message/durationMs", (pv.get("127a.error"), pv.get("127a.exception"), pv.get("127a.message"), pv.get("127a.durationMs")),
+          ("true", "X", "boom", "12"))
+    check("REQ-127a: parseInvoke async/drainedMs", pv.get("127a.async"), "true,true,250")
+    mism = []
+    for k, (cron, now, zone, dialect) in enumerate(cron_inputs):
+        try:
+            py = next_fire(cron, datetime.fromisoformat(now.replace("Z", "+00:00")), zone, dialect)
+            py_s = "NONE" if py is None else py.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except CronUnsupported:
+            py_s = "UNSUPPORTED"
+        if pv.get("cron.%d" % k) != py_s:
+            mism.append((cron, dialect, pv.get("cron.%d" % k), py_s))
+    check("REQ-162: cron_eval ↔ CronEval 20개 입력(Spring 12 + Quartz 8) 교차 일치", mism, [])
+    _java_cron = [pv.get("cron.%d" % k) or "" for k in range(len(cron_inputs))]
+    check("REQ-162: 교차 입력 20개에 NONE·UNSUPPORTED·발화 시각이 모두 포함",
+          (len(cron_inputs), "NONE" in _java_cron, "UNSUPPORTED" in _java_cron, sum(1 for v in _java_cron if v[:2] == "20") >= 10), (20, True, True, True))
+
+    # ---------- REQ-130 / 131 / 136: TestSchema ----------
+    h2_props = ["-Dtest.schema.dialect=h2", "-Dtest.schema.grant=false", "-Dtest.db.user=sa", "-Dtest.db.password=", "-Dtest.db.admin.user=sa",
+                "-Dtest.db.admin.password=", "-Dtest.schema.base=settledb"]
+    crash_db = "jdbc:h2:file:%s;MODE=MySQL;DATABASE_TO_UPPER=false;FILE_LOCK=NO" % (_WORK / "crashdb")
+    reg_crash = _WORK / "reg-crash.txt"
+    proc = subprocess.Popen([JAVA, "-cp", CP] + h2_props + ["-Dtest.db.url=" + crash_db, "-Dtest.schema.registry=" + str(reg_crash),
+                                                           "-Dtest.schema.pause-before-create-ms=3000", PKG + ".SchemaProbe", "--create", "T20"],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    deadline = time.time() + 30
+    while time.time() < deadline and not (reg_crash.exists() and reg_crash.read_text().strip()):
+        time.sleep(0.05)
+    proc.kill()                                                                             # destroyForcibly 와 같은 SIGKILL
+    proc.communicate(timeout=30)
+    ex = java([PKG + ".SchemaProbe", "--exists", "settledb_T20"], props=h2_props + ["-Dtest.db.url=" + crash_db])
+    check("REQ-130a: 크래시 — 예약 '+' 직후 kill → 레지스트리 '+' 만, 스키마 없음",
+          (reg_crash.read_text().splitlines() if reg_crash.exists() else None, rvals(ex.stdout).get("exists")), (["+settledb_T20"], "false"))
+    reg_fail = _WORK / "reg-fail.txt"
+    fl = java([PKG + ".SchemaProbe", "--create", "T21"], props=h2_props + ["-Dtest.db.url=" + crash_db, "-Dtest.db.admin.url=jdbc:h2:tcp://127.0.0.1:1/x",
+                                                                          "-Dtest.schema.connect-timeout-ms=0", "-Dtest.schema.registry=" + str(reg_fail)])
+    check("REQ-130a: 일반 실패(끊어진 admin URL) → '+','-' 쌍 + 예외",
+          (reg_fail.read_text().splitlines() if reg_fail.exists() else None, "SQL" in rvals(fl.stdout).get("failed", "") or "Jdbc" in rvals(fl.stdout).get("failed", "")),
+          (["+settledb_T21", "-settledb_T21"], True))
+    suite_db = "jdbc:h2:mem:suite;MODE=MySQL;DATABASE_TO_UPPER=false;DB_CLOSE_DELAY=-1"
+    sw = _WORK / "suite"
+    sw.mkdir()
+    su = java([PKG + ".SchemaProbe", "--suite", str(sw)], timeout=180,
+              props=h2_props + ["-Dtest.db.url=" + suite_db, "-Dtest.schema.trace=true", "-Dtest.schema.container-url=jdbc:mysql://db:3306/settledb"])
+    sv = rvals(su.stdout)
+    if "131a.residual" not in sv:
+        check("SchemaProbe --suite 완주", (su.returncode, su.stderr[-1500:]), (0, ""))
+    seg_b = su.stdout.split("--- b\n", 1)[-1].split("--- c\n", 1)[0]
+    trace_b = [l[len("TestSchema: "):].split(" /")[0].split(" (")[0] for l in seg_b.splitlines() if l.startswith("TestSchema: ")]
+    check("REQ-130b: CREATE → GRANT(비활성 생략 로그) → DDL 순서", trace_b, ["CREATE settledb_T10", "GRANT skipped", "DDL", "DDL"])
+    check("REQ-130b: DDL 적용 (문자열 리터럴 안 ';' 보존)", sv.get("b.ordersRows"), "1")
+    check("REQ-130e: containerJdbcUrl → jdbc:mysql://db:3306/<schema>?connectionTimeZone=UTC", sv.get("b.containerUrl"), "jdbc:mysql://db:3306/settledb_T10?connectionTimeZone=UTC")
+    check("REQ-130e: H2 hostJdbcUrl → ;SCHEMA=<schema>", sv.get("b.hostUrl"), suite_db + ";SCHEMA=settledb_T10")
+    check("REQ-130: close() → DROP + '-' (레지스트리 +/- 쌍)", (sv.get("b.existsAfterClose"), sv.get("b.registry")), ("false", "+settledb_T10|-settledb_T10"))
+    seg_c = su.stdout.split("--- c\n", 1)[-1].split("--- d\n", 1)[0]
+    check("REQ-130c: 깨진 DDL → DROP IF EXISTS(보상) + '-' + 예외",
+          (sv.get("c.thrown") not in (None, "none"), "TestSchema: compensate DROP settledb_T11" in seg_c, sv.get("c.exists"), sv.get("c.registry")),
+          (True, True, "false", "+settledb_T11|-settledb_T11"))
+    check("REQ-130d: app_migration → 업무 DDL 건너뜀, shedlock 만", (sv.get("d.orders"), sv.get("d.shedlock")), ("0", "1"))
+    check("REQ-130g: 이미 존재하는 스키마(H2 90078) → DROP 후 재생성", (sv.get("g.created"), sv.get("g.leftover")), ("settledb_T13", "0"))
+    check("REQ-131a: 8스레드 × 100회 create/drop → 1600줄(+800/-800)·잔존 ∅·찢어진 줄 0·오류 0",
+          (sv.get("131a.lines"), sv.get("131a.plus"), sv.get("131a.minus"), sv.get("131a.residual"), sv.get("131a.torn"), sv.get("131a.errors")),
+          ("1600", "800", "800", "0", "0", "0"))
+    mu = rvals(java([PKG + ".SchemaProbe", "--mysql-units"]).stdout)
+    check("REQ-130g: MySQL 은 1007 만 already-exists (HY000/1049 아님)", (mu.get("dialect"), mu.get("alreadyExists1049"), mu.get("alreadyExists1007")), ("mysql", "false", "true"))
+    check("REQ-130e: hostJdbcUrl (MySQL 입력) DB명 치환 + &connectionTimeZone=UTC", mu.get("hostUrl"), "jdbc:mysql://localhost:13307/settledb_T1?useSSL=false&connectionTimeZone=UTC")
+    check("REQ-130e: containerJdbcUrl (MySQL 입력)", mu.get("containerUrl"), "jdbc:mysql://db:3306/settledb_T1?connectionTimeZone=UTC")
+    check("REQ-130e: 기존 TZ 파라미터는 유지", mu.get("keepTz"), "jdbc:mariadb://db:3306/settledb_T1?timezone=UTC")
+    check("REQ-136a: base 55자 + tid 19자 → 길이 60, 접두 40자", (mu.get("nameLen"), mu.get("namePrefix40")), ("60", "true"))
+    like = "x" * 40 + "\\_Tabcdefghij%"                                                       # run-scheduled-job 누수 검사 LIKE '<base>\_T<runId>%'
+    like_rx = "^" + "".join(".*" if ch == "%" else re.escape(ch) for ch in like.replace("\\_", "\0")).replace("\\\0", "_").replace("\0", "_") + "$"
+    check("REQ-136b: LIKE '<base40>\\_T<runId>%' 가 합성 이름과 일치 (_ 이스케이프)", (bool(re.match(like_rx, mu.get("name", ""))), "\\_" in like), (True, True))
+    reg_two = _WORK / "reg-two.txt"
+    procs = [subprocess.Popen([JAVA, "-cp", CP, "-Dtest.schema.registry=" + str(reg_two), PKG + ".RegistryProbe", "jvm%d" % n, "400"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for n in (1, 2)]
+    for p in procs:
+        p.communicate(timeout=60)
+    two = reg_two.read_text(encoding="utf-8").splitlines() if reg_two.exists() else []
+    torn = [l for l in two if not re.fullmatch(r"[+-]jvm[12]_p{300}_\d+", l)]
+    check("REQ-131b: 자식 JVM 2개 동시 append → 800줄, 찢어진 줄 0", (len(two), len(torn)), (800, 0))
+
+    # ---------- REQ-120~123, 166: MinimalApp (SpringApplication.run + spring.main.sources) ----------
+    ma = java([PKG + ".MinimalApp", "all"], timeout=240)
+    seg = segments(ma.stdout)
+    if "END" not in seg:
+        check("MinimalApp 완주", (ma.returncode, ma.stderr[-2000:]), (0, ""))
+
+    def s(name):
+        return seg.get(name, ({}, []))
+    rv, lines = s("noop")
+    check("REQ-120a: @Scheduled(fixedDelay=100) + 오버라이드 3초 → 호출 0회", rv.get("ticks"), "0")
+    check("REQ-166c: exit=false → 컨텍스트 유지 + 라인 출력", (rv.get("active"), rv.get("exit"), lines), ("true", "-1", ["BBTG_INVOKE target=none result=OK durationMs=0"]))
+    rv, _l = s("ownScheduler")
+    check("REQ-120b: SUT 자체 TaskScheduler 빈 → 기동 성공, TaskScheduler 빈 1개(오버라이드 미등록), 0회",
+          (rv.get("schedulers"), rv.get("ownSchedulerBean"), rv.get("ticks")), ("1", "true", "0"))
+    rv, _l = s("ownConfigurer")
+    check("REQ-120c: 스캔된 SUT SchedulingConfigurer(setScheduler) 가 있어도 0회", (rv.get("configurerCalls"), rv.get("ticks")), ("1", "0"))
+    rv, lines = s("tick")
+    check("REQ-121b: 비-public @Scheduled 메서드 직접 호출 1회", rv.get("ticks"), "1")
+    check("REQ-122a: 정상 → stdout 정확히 1줄 BBTG_INVOKE … result=OK durationMs=<n>",
+          (len(lines), bool(re.fullmatch(r"BBTG_INVOKE target=bbtg\.selftest\.ScheduledTarget#tick result=OK durationMs=\d+", lines[0] if lines else ""))), (1, True))
+    check("REQ-166a: exit=true + OK → 코드 0 (컨텍스트 닫힘)", (rv.get("exit"), rv.get("closed")), ("0", "true"))
+    rv, _l = s("tx")
+    check("REQ-121a: @Transactional CGLIB 프록시 → 1회 + 어드바이스(트랜잭션 활성)", (rv.get("runs"), rv.get("txRuns"), rv.get("exit")), ("1", "1", "0"))
+    rv, _l = s("jdkProxy")
+    check("REQ-121c: JDK 동적 프록시 → 인터페이스 메서드로 호출 + 어드바이스", (rv.get("greets"), rv.get("advice"), rv.get("exit")), ("1", "1", "0"))
+    rv, _l = s("delay")
+    check("REQ-121d: bbtg.invoke.delay-ms=500 → READY 후 ≥ 500ms 뒤 호출", (rv.get("work"), int(rv.get("delayMs", "0")) >= 500), ("1", True))
+    rv, lines = s("noBean")
+    check("REQ-121e: 빈 없는 FQN → exception=org.springframework.beans.factory.NoSuchBeanDefinitionException",
+          ("result=ERROR" in "".join(lines), "exception=org.springframework.beans.factory.NoSuchBeanDefinitionException" in "".join(lines)), (True, True))
+    check("REQ-166b: ERROR → 코드 1", rv.get("exit"), "1")
+    rv, lines = s("noClass")
+    check("REQ-121e: 오타 FQN → exception=java.lang.ClassNotFoundException (코드 1)", ("exception=java.lang.ClassNotFoundException" in "".join(lines), rv.get("exit")), (True, "1"))
+    rv, _l = s("cglibHidden")
+    check("REQ-121f: CGLIB 프록시 + 비공개 메서드 → getSingletonTarget 직접 호출(어드바이스 미실행)", (rv.get("hiddenRuns"), rv.get("hiddenTx"), rv.get("exit")), ("1", "0", "0"))
+    rv, lines = s("jdkHidden")
+    check("REQ-121g: JDK 프록시 + 인터페이스에 없는 메서드 → exception=MethodNotOnInterface", ("exception=MethodNotOnInterface" in "".join(lines), rv.get("secrets"), rv.get("exit")),
+          (True, "0", "1"))
+    rv, lines = s("boom")
+    check("REQ-122b: IllegalStateException(boom) → result=ERROR exception=java.lang.IllegalStateException message=boom",
+          (len(lines), bool(re.fullmatch(r"BBTG_INVOKE target=\S+ result=ERROR durationMs=\d+ exception=java\.lang\.IllegalStateException message=boom", lines[0] if lines else "")),
+           rv.get("exit")), (1, True, "1"))
+    rv, lines = s("async")
+    check("REQ-123a: @Async 500ms 뒤 DB INSERT → exit 전에 완료", (rv.get("inserted"), rv.get("exit")), ("1", "0"))
+    check("REQ-122c: @Async → async=true drainedMs=<n>", bool(re.search(r" async=true drainedMs=\d+$", lines[0] if lines else "")), True)
+    rv, lines = s("asyncTimeout")
+    check("REQ-123b: timeout-ms 1000 < 3초 작업 → exception=AsyncDrainTimeout 코드 1", ("exception=AsyncDrainTimeout" in "".join(lines), rv.get("exit")), (True, "1"))
+    rv, _l = s("asyncChain")
+    check("REQ-123c: ThreadPoolTaskExecutor + ThreadPoolTaskScheduler 모두 드레인", (rv.get("chained"), rv.get("exit")), ("1", "0"))
+    rv, lines = s("asyncFuture")
+    check("REQ-123d: CompletableFuture 반환 @Async → Future.get 대기", (rv.get("futures"), rv.get("exit"), "async=true" in "".join(lines)), ("1", "0", True))
+
+    # ---------- 부록 B.7: Quartz 없는 override (QuartzTriggerRunner 미컴파일) → QuartzNotOnClasspath ----------
+    nq = _WORK / "classes-noquartz"
+    rq = compile_all(nq, include_quartz=False)
+    check("REQ-118: Quartz 없는 classpath 에서 override 3종(QuartzTriggerRunner 제외) 컴파일", (rq.returncode, rq.stderr[-800:] if rq.returncode else ""), (0, ""))
+    if rq.returncode == 0:
+        e = dict(os.environ)
+        e.pop("JAVA_TOOL_OPTIONS", None)
+        cp_nq = _no_quartz(CP.replace(str(_WORK / "classes"), str(nq)))
+        mq = subprocess.run([JAVA, "-cp", cp_nq, PKG + ".MinimalApp", "quartzMissing"], capture_output=True, text=True, timeout=120, env=e)
+        rv, lines = segments(mq.stdout).get("quartzMissing", ({}, []))
+        check("REQ-118: Quartz 없는 SUT → BbtgOverrideConfig 리플렉션이 QuartzNotOnClasspath (코드 1)",
+              ("exception=QuartzNotOnClasspath" in "".join(lines), rv.get("exit")), (True, "1"))
+
+    # ---------- REQ-124b~e: QuartzProbe (RAM 스케줄러) ----------
+    qp = java([PKG + ".QuartzProbe"], timeout=120)
+    qs = segments(qp.stdout)
+    if "END" not in qs:
+        check("QuartzProbe 완주", (qp.returncode, qp.stderr[-2000:]), (0, ""))
+    rv, lines = qs.get("q1", ({}, []))
+    check("REQ-124b: 대상 Job 1회, 다른 트리거 미발화(실행 중 NORMAL 트리거 PAUSED)", (rv.get("targetRuns"), rv.get("otherRuns"), rv.get("farStateDuringRun")), ("1", "0", "PAUSED"))
+    check("REQ-124c: 종료 시 NORMAL→NORMAL, 사전 PAUSED→PAUSED", (rv.get("farStateAfter"), rv.get("prePausedStateAfter")), ("NORMAL", "PAUSED"))
+    check("REQ-124: spring.main.sources + bbtg.quartz.trigger (리플렉션 경로) → OK 라인", bool(re.fullmatch(r"BBTG_INVOKE target=quartz:grp\.target result=OK durationMs=\d+", lines[0] if lines else "")), True)
+    rv, lines = qs.get("q2", ({}, []))
+    check("REQ-124d: JobExecutionException → exception=org.quartz.JobExecutionException + 복원",
+          ("result=ERROR" in "".join(lines), "exception=org.quartz.JobExecutionException" in "".join(lines), rv.get("farStateAfter"), rv.get("prePausedStateAfter")),
+          (True, True, "NORMAL", "PAUSED"))
+    rv, lines = qs.get("q3", ({}, []))
+    check("REQ-124e: jobWasExecuted 미도달 → exception=QuartzListenerTimeout + 복원", ("exception=QuartzListenerTimeout" in "".join(lines), rv.get("farStateAfter")), (True, "NORMAL"))
+    rv, lines = qs.get("q4", ({}, []))
+    check("REQ-124e: 스케줄러 미시작 → exception=SchedulerNotStarted", ("exception=SchedulerNotStarted" in "".join(lines), rv.get("targetRuns")), (True, "0"))
+    print("  (Java 케이스 %.1fs)" % (time.time() - t0))
+
+
+def main():
+    try:
+        if _JAVA_SKIP_REASON:
+            skip("REQ-112~136, 162, 166 (JVM)", _JAVA_SKIP_REASON)
+        else:
+            run_checks()
+    finally:
+        shutil.rmtree(_WORK, ignore_errors=True)
+    ok = sum(1 for r in _results if r[1])
+    total = len(_results)
+    for name, passed, actual, expected in _results:
+        if not passed:
+            print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))
+    for name, reason in _skips:
+        print("  ⏭  SKIP %s — %s" % (name, reason))
+    print("generate-scheduled-tests selftest: %d/%d passed, %d skipped" % (ok, total, len(_skips)))
+    return 0 if ok == total else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,237 @@
+package ${PACKAGE};
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** 프로퍼티 경로: 1회 발화 값으로 장기 실행 컨테이너를 띄우고 업무 DB 폴링으로 발화를 관측한 뒤 stop/rm 한다
+ *  (bbtg generate-scheduled-tests 템플릿, spec §2.2). BatchLauncher 의 static 헬퍼를 조립한다 (final 이라 상속 불가). 내부 클래스 import 없음. */
+final class ScheduledLauncher implements AutoCloseable {
+    private static final Pattern STARTED = Pattern.compile("Started \\S+ in ([0-9.]+) seconds");
+    private final String tid, name;
+    private final Instant started, fireAt;
+    private final Duration allowance;
+    private final List<String> args;
+    private boolean stopped;
+
+    private ScheduledLauncher(String tid, Instant started, Instant fireAt, Duration allowance, List<String> args) {
+        this.tid = tid; this.name = BatchLauncher.containerName(tid); this.started = started; this.fireAt = fireAt; this.allowance = allowance; this.args = args;
+    }
+
+    /** batch-map 진입점 파일(<batch-map-dir>/<entryStem>.json). */
+    static Map<String, Object> entry(String entryStem) throws IOException {
+        Path p = Path.of(System.getProperty("test.scheduled.batch-map-dir", ".bbtg/artifacts/batch-map"), entryStem + ".json");
+        return MiniJson.parse(Files.readString(p));
+    }
+
+    /** 현재 시각 — BBTG_NOW(ISO-8601) 가 있으면 그 값 (selftest·재현용). */
+    static Instant now() {
+        String f = System.getenv("BBTG_NOW");
+        return f == null || f.isEmpty() ? Instant.now() : Instant.parse(f);
+    }
+
+    static String oneShotCron(Instant fireAt, ZoneId zone) {
+        ZonedDateTime z = fireAt.atZone(zone);
+        return String.format("%d %d %d %d %d *", z.getSecond(), z.getMinute(), z.getHour(), z.getDayOfMonth(), z.getMonthValue());
+    }
+
+    static String oneShotQuartzCron(Instant fireAt, ZoneId zone) {
+        ZonedDateTime z = fireAt.atZone(zone);
+        return String.format("%d %d %d %d %d ? %d", z.getSecond(), z.getMinute(), z.getHour(), z.getDayOfMonth(), z.getMonthValue(), z.getYear());
+    }
+
+    /** batch-map coexisting + sys prop test.scheduled.coexisting-crons("<name>=<cron>[@zone][;…]") 병합 → 가드 입력 {name, cron, zone, dialect}. */
+    static List<String[]> coexistingCrons(Map<String, Object> entry) {
+        List<String[]> out = new ArrayList<>();
+        for (Object o : MiniJson.list(entry.get("coexisting"))) {
+            Map<String, Object> c = MiniJson.map(o);
+            if (c.get("cron") != null && String.valueOf(c.get("trigger")).endsWith("hardcoded"))
+                out.add(new String[]{MiniJson.str(c.get("name")), MiniJson.str(c.get("cron")), c.get("zone") == null ? "UTC" : MiniJson.str(c.get("zone")),
+                        c.get("cron_dialect") == null ? "spring" : MiniJson.str(c.get("cron_dialect"))});
+        }
+        for (String item : System.getProperty("test.scheduled.coexisting-crons", "").split(";")) {
+            if (item.isBlank()) continue;
+            int eq = item.indexOf('=');
+            String name = item.substring(0, eq);
+            String rest = item.substring(eq + 1);
+            int at = rest.lastIndexOf('@');
+            String cron = at > 0 ? rest.substring(0, at) : rest;
+            String zone = at > 0 ? rest.substring(at + 1) : "UTC";
+            out.add(new String[]{name, cron, zone, cron.trim().split("\\s+").length == 7 ? "quartz" : "spring"});
+        }
+        return out;
+    }
+
+    /** 런타임 가드: 동거 하드코딩 cron 이 관측 창 안에 발화하면 컨테이너를 띄우지 않는다 (REQ-162). */
+    static void guardCoexisting(Map<String, Object> entry, Instant now, long windowSeconds) {
+        for (String[] c : coexistingCrons(entry)) {
+            Instant nf;
+            try {
+                nf = CronEval.nextFire(c[1], now, ZoneId.of(c[2]), c[3]);
+            } catch (CronEval.Unsupported u) {
+                throw new AssertionError("동거 하드코딩 cron " + c[0] + "=" + c[1] + " 미지원 cron 문법 — 보수적으로 발화 가능으로 처리 (" + u.getMessage() + ")");
+            }
+            if (nf != null && !nf.isAfter(now.plusSeconds(windowSeconds)))
+                throw new AssertionError("동거 하드코딩 cron " + c[0] + "=" + c[1] + " 이 관측 창 안에 발화 (" + nf + ", 창 " + windowSeconds + "s) — 주입 경로를 쓰거나 이 시각을 피해 실행");
+        }
+    }
+
+    /** 유효 zone: zone_property 가 UTC 로 덮였으면 UTC, 리터럴 zone 이면 그 zone, 없으면 UTC (REQ-112d·e). */
+    static ZoneId effectiveZone(Map<String, Object> trig) {
+        if (trig.get("zone_property") != null) return ZoneOffset.UTC;
+        return trig.get("zone") == null ? ZoneOffset.UTC : ZoneId.of(MiniJson.str(trig.get("zone")));
+    }
+
+    static List<String> buildArgs(Map<String, Object> entry, List<String> extraArgs, Instant fireAt, Duration allowance) {
+        Map<String, Object> trig = MiniJson.map(entry.get("trigger"));
+        ZoneId zone = effectiveZone(trig);
+        List<String> out = new ArrayList<>();
+        for (Object o : MiniJson.list(trig.get("overrides"))) out.add(MiniJson.str(o));
+        out.addAll(extraArgs);
+        String initial = "PT" + allowance.toSeconds() + "S";
+        for (int i = 0; i < out.size(); i++)
+            out.set(i, out.get(i).replace("${FIRE_CRON}", oneShotCron(fireAt, zone)).replace("${FIRE_CRON_QUARTZ}", oneShotQuartzCron(fireAt, zone)).replace("${FIRE_INITIAL_DELAY}", initial));
+        return out;
+    }
+
+    /** 리터럴 allowance 와 run-scheduled-job 의 실측 기반 sys prop 중 큰 값 (REQ-117e). */
+    static Duration effectiveAllowance(Duration literal) {
+        long sys = Long.parseLong(System.getProperty("test.scheduled.startup-allowance", "0"));
+        return sys > literal.toSeconds() ? Duration.ofSeconds(sys) : literal;
+    }
+
+    static List<String> dockerCommand(String tid, List<String> appArgs) {
+        List<String> cmd = new ArrayList<>(BatchLauncher.parseJsonArray(System.getProperty("test.batch.launch-argv",
+                "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\"]")));
+        cmd.remove("--rm");                                                                    // 장기 실행: 명시 stop/rm (REQ-116a)
+        String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
+        cmd.addAll(List.of("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
+                "-e", "JAVA_TOOL_OPTIONS=" + jacoco, System.getProperty("test.scheduled.service", "scheduled")));
+        cmd.addAll(appArgs);
+        return cmd;
+    }
+
+    static ScheduledLauncher start(String tid, String entryStem, List<String> extraArgs, Duration allowanceLiteral) throws IOException, InterruptedException {
+        return start(tid, entry(entryStem), extraArgs, effectiveAllowance(allowanceLiteral));
+    }
+
+    /** 진단 전용(TimeoutDiagnosticTest): 리터럴을 그대로 쓴다 — sys prop 과의 max 규칙 미적용. */
+    static ScheduledLauncher startExact(String tid, String entryStem, List<String> extraArgs, Duration allowance) throws IOException, InterruptedException {
+        return start(tid, entry(entryStem), extraArgs, allowance);
+    }
+
+    static ScheduledLauncher start(String tid, Map<String, Object> entry, List<String> extraArgs, Duration allowance) throws IOException, InterruptedException {
+        long maxAwait = Long.parseLong(System.getProperty("test.scheduled.max-await-seconds", "600"));
+        Instant now = now();
+        guardCoexisting(entry, now, allowance.toSeconds() + maxAwait + 30);                    // 실패 시 docker 호출 0회
+        Instant fireAt = now.plus(allowance);
+        List<String> appArgs = buildArgs(entry, extraArgs, fireAt, allowance);
+        Instant startedAt = Instant.now();
+        Process p = new ProcessBuilder(dockerCommand(tid, appArgs)).redirectErrorStream(true).start();
+        BatchLauncher.TailDrain out = BatchLauncher.TailDrain.start(p.getInputStream());
+        boolean exited = p.waitFor(60, TimeUnit.SECONDS);
+        if (!exited || p.exitValue() != 0) {
+            p.destroyForcibly();
+            String rm = BatchLauncher.dockerRemove(BatchLauncher.containerName(tid));
+            AssertionError e = new AssertionError("scheduled container start failed" + (exited ? " (exit " + p.exitValue() + ")" : " (60s 초과)") + ": " + BatchLauncher.redact(out.joinTail()));
+            if (rm != null) e.addSuppressed(new IOException(rm));
+            throw e;
+        }
+        ScheduledLauncher l = new ScheduledLauncher(tid, startedAt, fireAt, allowance, appArgs);
+        BatchLauncher.writeRunRecord(tid, appArgs, -1, startedAt, Instant.now(), BatchLauncher.redact(out.joinTail()), "STARTED");
+        return l;
+    }
+
+    Instant fireAt() { return fireAt; }
+    String containerName() { return name; }
+
+    /** countSql 결과가 expected 가 될 때까지 500ms 폴링. 타임아웃이면 stop() 후 미발화 진단 메시지로 실패 (REQ-115). */
+    void awaitDb(SchemaDb db, String countSql, long expected, Duration timeout) throws Exception {
+        Instant deadline = Instant.now().plus(timeout);
+        while (Instant.now().isBefore(deadline)) {
+            if (db.count(countSql) == expected) return;
+            Thread.sleep(500);
+        }
+        String startedLine = startedSeconds();
+        stop();
+        throw new AssertionError("스케줄 미발화: fireAt=" + fireAt + " allowance=" + allowance.toSeconds() + "s timeout=" + timeout.toSeconds() + "s"
+                + (startedLine == null ? " (기동 로그 없음 — 컨테이너 로그 확인)"
+                        : " — 실측 기동 " + startedLine + "s > allowance 이면 allowance 를 ≥ " + (long) Math.ceil(Double.parseDouble(startedLine) * 2) + "s 로")
+                + " — 또는 주입 경로를 사용");
+    }
+
+    /** docker logs <name> 를 폴링해 첫 매치를 반환 (진단 전용 — 단언 근거로 쓰지 않는다, SB6). 타임아웃이면 null. */
+    String awaitLog(Pattern pattern, Duration timeout) throws IOException, InterruptedException {
+        Instant deadline = Instant.now().plus(timeout);
+        while (Instant.now().isBefore(deadline)) {
+            Matcher m = pattern.matcher(dockerLogs());
+            if (m.find()) return m.group();
+            Thread.sleep(500);
+        }
+        return null;
+    }
+
+    private String dockerLogs() throws IOException, InterruptedException {
+        Process p = new ProcessBuilder(BatchLauncher.dockerBinary(), "logs", name).redirectErrorStream(true).start();
+        BatchLauncher.TailDrain d = BatchLauncher.TailDrain.start(p.getInputStream());
+        if (!p.waitFor(30, TimeUnit.SECONDS)) p.destroyForcibly();
+        return d.joinTail();
+    }
+
+    private String startedSeconds() {
+        try {
+            Matcher m = STARTED.matcher(dockerLogs());
+            return m.find() ? m.group(1) : null;
+        } catch (IOException e) {
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
+    /** docker stop -t 10 → rm -f. 두 번째 호출은 아무것도 하지 않는다 (REQ-116c). */
+    void stop() throws IOException, InterruptedException {
+        if (stopped) return;
+        stopped = true;
+        Process s = new ProcessBuilder(BatchLauncher.dockerBinary(), "stop", "-t", "10", name).redirectErrorStream(true).start();
+        BatchLauncher.TailDrain sd = BatchLauncher.TailDrain.start(s.getInputStream());
+        if (!s.waitFor(40, TimeUnit.SECONDS)) s.destroyForcibly();
+        sd.joinTail();
+        String rm = BatchLauncher.dockerRemove(name);
+        BatchLauncher.writeRunRecord(tid, args, 0, started, Instant.now(), BatchLauncher.redact(rm == null ? "" : rm), rm == null ? "STOPPED" : "TIMEOUT");   // rm 실패는 기록 — 누수 게이트가 잔존을 다시 확인
+    }
+
+    @Override public void close() throws IOException, InterruptedException { stop(); }
+
+    /** selftest: --dry-run <tid> <batch-map.json> <allowanceSec> <extraArgs…> — allowance·가드 결과·docker 명령(한 줄에 토큰 하나). */
+    public static void main(String[] a) throws Exception {
+        if (a.length >= 4 && "--dry-run".equals(a[0])) {
+            Map<String, Object> entry = MiniJson.parse(Files.readString(Path.of(a[2])));
+            Duration allowance = effectiveAllowance(Duration.ofSeconds(Long.parseLong(a[3])));
+            Instant now = now();
+            long maxAwait = Long.parseLong(System.getProperty("test.scheduled.max-await-seconds", "600"));
+            System.out.println("allowance=" + allowance.toSeconds());
+            try {
+                guardCoexisting(entry, now, allowance.toSeconds() + maxAwait + 30);
+                System.out.println("guard=OK");
+            } catch (AssertionError e) {
+                System.out.println("guard=FAIL " + e.getMessage());
+                return;
+            }
+            for (String tok : dockerCommand(a[1], buildArgs(entry, Arrays.asList(a).subList(4, a.length), now.plus(allowance), allowance))) System.out.println(tok);
+        }
+    }
+}

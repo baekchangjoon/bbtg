@@ -161,7 +161,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 
 ### 지원 클래스 템플릿
 
-`BatchLauncher`·`BatchMeta` 는 **직접 작성하지 말고** `skills/generate-batch-tests/templates/{BatchLauncher,BatchMeta}.java` 를 테스트 소스 루트(테스트 클래스와 같은 패키지)에 복사한 뒤 첫 줄 `package ${PACKAGE};` 만 실제 패키지로 치환한다. 이미 복사돼 있으면 재사용한다. `Db`(JDBC 헬퍼)·`WireMockStubs` 는 B0.5 에서 기존 클래스를 찾으면 재사용하고, 없을 때만 HTTP 파이프라인과 같은 역할로 생성한다.
+`BatchLauncher`·`BatchMeta` 는 **직접 작성하지 말고** `skills/generate-batch-tests/templates/{BatchLauncher,BatchMeta}.java` 를 테스트 소스 루트(테스트 클래스와 같은 패키지)에 복사한 뒤 첫 줄 `package ${PACKAGE};` 만 실제 패키지로 치환한다. 이미 복사돼 있으면 재사용한다. `Db`(JDBC 헬퍼)는 B0.5 에서 기존 클래스를 찾으면 재사용하고, 없으면 `skills/generate-batch-tests/templates/Db.java` 를 같은 방식(첫 줄 `package ${PACKAGE};` 치환)으로 복사한다(static API — 직접 작성 금지). `WireMockStubs` 는 기존 클래스를 찾으면 재사용하고, 없을 때만 HTTP 파이프라인과 같은 역할로 생성한다.
 
 사용 API: `BatchLauncher.nextTid()`, `BatchLauncher.launch(tid, List<String> args, Duration)` → `Result.exitCode()/stdout()/stderr()`, `BatchMeta.findExecutionByParam(job, paramName, value)` → `Execution.status()/exitCode()/step(name)`, `Step.readCount()/writeCount()/filterCount()/processSkipCount()/readSkipCount()/writeSkipCount()/commitCount()/rollbackCount()`.
 

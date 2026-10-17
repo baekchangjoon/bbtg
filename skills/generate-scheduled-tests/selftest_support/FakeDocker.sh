@@ -1,0 +1,18 @@
+#!/bin/sh
+# 가짜 docker CLI (generate-scheduled-tests selftest 전용): 호출 인자를 FAKE_DOCKER_LOG 에 한 줄씩 기록한다.
+echo "$@" >> "${FAKE_DOCKER_LOG:-/dev/null}"
+case "$1" in
+  ps) printf '%s' "$FAKE_DOCKER_PS";;
+  stop) exit "${FAKE_DOCKER_STOP_EXIT:-0}";;
+  rm) exit "${FAKE_DOCKER_RM_EXIT:-0}";;
+  logs) printf '%s\n' "${FAKE_DOCKER_LOGS-Started App in 3.2 seconds (process running for 3.9)}";;
+  compose)
+    for a in "$@"; do
+      case "$a" in
+        run)   # `docker compose … run -d …` → 컨테이너 id 출력 후 FAKE_RUN_EXIT 로 종료
+          echo "fakecontainer0001"
+          exit "${FAKE_RUN_EXIT:-0}";;
+      esac
+    done;;
+esac
+exit 0
