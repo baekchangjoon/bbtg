@@ -1395,8 +1395,11 @@ def validate_wiremock_files(wiremock_dir):
     return issues
 
 
-def validate_sql_files(sql_dir, prefix=None):
+def validate_sql_files(sql_dir, prefix=None, require_teardown=True):
     """SQL setup/teardown 파일 존재 여부를 확인합니다.
+
+    require_teardown=False: scheduled 프로파일의 db_per_test 격리 — 테스트별 스키마 DROP 이 teardown 을 대신한다
+    (generate-scheduled-tests SKILL.md B4 산출물 표: "teardown 불필요").
 
     Returns:
         list[str]: 발견된 문제 목록
@@ -1416,7 +1419,7 @@ def validate_sql_files(sql_dir, prefix=None):
 
     if not setup_files:
         issues.append("setup SQL 파일이 없습니다")
-    if not teardown_files:
+    if not teardown_files and require_teardown:
         issues.append("teardown SQL 파일이 없습니다")
 
     return issues
@@ -1473,7 +1476,8 @@ def main():
 
     # SQL 검증 (존재 여부 + 스코프/내용)
     if args.sql_dir:
-        sql_issues = validate_sql_files(args.sql_dir)
+        schema_dropped = args.profile == "scheduled" and ((batch_map or {}).get("isolation") or {}).get("mode", "db_per_test") == "db_per_test"
+        sql_issues = validate_sql_files(args.sql_dir, require_teardown=not schema_dropped)
         sql_issues.extend(validate_sql_scope(args.sql_dir))
         if sql_issues:
             all_issues.extend(sql_issues)

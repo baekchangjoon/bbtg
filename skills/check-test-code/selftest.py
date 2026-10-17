@@ -1133,6 +1133,11 @@ check("SB5: finally 안 중첩 블록 뒤 stop()", _has("[SB5]", _SPROP.replace(
 check("SB1: FQN new → SB1", _has("[SB1]", _SOK.replace("String tid =", "new com.example.settle.schedule.SettleScheduler(null); String tid =")), True)
 check("SB1: quartz job_class → SB1", _has("[SB1]", _SOK.replace("String tid =", "new SettleJob(); String tid =").replace("SettleScheduler#settleDaily", "x#y"), {**_BM_SCHED, "kind": "quartz_job", "quartz": {"job_class": "com.example.settle.SettleJob"}}), True)
 
+with tempfile.TemporaryDirectory() as _d:
+    Path(_d, "settle-scheduler-settle-daily-setup.sql").write_text("INSERT INTO ORDERS (order_id) VALUES (${TID});\n", encoding="utf-8")
+    check("SB4: scheduled db_per_test → teardown SQL 불필요(스키마 DROP), 그 외 프로파일·lock 모드는 요구",
+          (ctc.validate_sql_files(_d, require_teardown=False), ctc.validate_sql_files(_d)), ([], ["teardown SQL 파일이 없습니다"]))
+
 
 def main():
     failed = [r for r in _results if not r[1]]
