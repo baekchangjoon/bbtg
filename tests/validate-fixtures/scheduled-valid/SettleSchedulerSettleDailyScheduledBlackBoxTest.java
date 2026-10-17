@@ -1,7 +1,6 @@
 package com.example.settle.blackbox;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.parallel.ExecutionMode.CONCURRENT;
 
@@ -68,7 +67,7 @@ class SettleSchedulerSettleDailyScheduledBlackBoxTest {
         try (TestSchema s = TestSchema.create(tid)) {
             InvokeLauncher.Result r = InvokeLauncher.launch(tid, "com.example.settle.schedule.SettleScheduler#settleDaily",
                     List.of("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
-            assertFalse(r.invoke().ok());
+            assertTrue(r.invoke().ok(), r.stderr());
             assertEquals(0, s.db().count("SELECT COUNT(*) FROM SETTLEMENT"));
         }
     }

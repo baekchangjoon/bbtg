@@ -41,7 +41,7 @@ description: "Generate black-box tests for @Scheduled methods and Quartz jobs in
    ```bash
    python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --write-ddl docker/init-db
    ```
-   `02-shedlock.sql`(ShedLock 사용 시)과 JDBC job store 면 `03-quartz-<db>.sql` 이 써진다. 산출물 `recipes.compose_scheduled` 를 `docker/docker-compose.yml` 에 반영한다: `scheduled`(SUT 원래 entrypoint, 장기 실행)와 `scheduled-inject`(`PropertiesLauncher` + `/bbtg` 볼륨, 단발) 두 서비스, `profiles: [scheduled]`, `TZ: UTC`, `JAVA_TOOL_OPTIONS` 치환. `db.command` 에 `--default-time-zone=+00:00` 을 추가한다 (앱·테스트 시계 기준 통일).
+   `02-shedlock.sql`(ShedLock 사용 시)과 JDBC job store 면 `03-quartz-<db>.sql` 이 써진다. 산출물 `recipes.compose_scheduled` 를 `docker/docker-compose.yml` 에 반영한다: `scheduled`(SUT 원래 entrypoint, 장기 실행)와 `scheduled-inject`(`PropertiesLauncher` + `/bbtg` 볼륨, 단발) 두 서비스, `profiles: [scheduled]`, `TZ: UTC`, `JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}` 치환(런처가 JaCoCo agent 를 `-e` 로 주입하므로 `run-scheduled-job` precheck 가 이 치환을 요구한다). `db.command` 에 `--default-time-zone=+00:00` 을 추가한다 (앱·테스트 시계 기준 통일).
 2. `docker/Dockerfile` 은 1차와 같다 (`FROM eclipse-temurin:17-jre` + `COPY target/*.jar /app/app.jar`, fat JAR 전제).
 3. `src/test/resources/junit-platform.properties` 가 없을 때만 1차와 같은 병렬 설정으로 만든다.
 4. 빌드·오버라이드·프로브:
@@ -51,9 +51,11 @@ description: "Generate black-box tests for @Scheduled methods and Quartz jobs in
      --project-dir . --docker-compose docker/docker-compose.yml --project-name <p> \
      --db-url "jdbc:mysql://localhost:13307/settledb" --db-user settle_user --db-password … \
      --db-admin-user root --db-admin-password … \
-     --build-override --probe-startup --batch-parallelism <N>
+     --build-override --probe-startup --batch-parallelism <N> \
+     --probe-shedlock-target com.example.settle.schedule.SettleScheduler#settleDaily   # ShedLock 이 있을 때만
    ```
    `--build-override` 는 `docker/bbtg-override/override.jar` 를, `--probe-startup` 은 `.bbtg/artifacts/test-env/scheduled-startup.json` 을 만든다. 결과의 7필드를 확인한다: `injection_ok`, `startup_seconds`, `recommended_allowance_seconds`, `loader_path`, `launcher_class`, `grant_ok`, `shedlock_lock_held_ok`.
+   - ShedLock 이 있는데 `--probe-shedlock-target` 을 빼면 `shedlock_lock_held_ok` 가 `null` 이 되어 `lockHeld_*` 케이스를 생성하지 않는다.
    - `injection_ok=false` 이면 하드코딩 진입점은 생성에서 제외하고 외부화 가이드를 사용자에게 출력한다: "`@Scheduled(cron = "${app.<name>.cron:0 0 3 * * *}")` 처럼 기본값 있는 플레이스홀더로 바꾸면 운영 동작은 그대로이고 테스트가 가능해진다".
    - **allowance 리터럴 = `recommended_allowance_seconds`.** B4 에서 `Duration.ofSeconds(N)` 정수 리터럴로 굳힌다. 실행 시 런처는 리터럴과 sys prop `test.scheduled.startup-allowance` 중 큰 값을 쓴다.
    - exit 3 이면 로그 tail 의 사유(`loader.path`, `spring.main.sources`, GRANT)를 고친 뒤 재실행한다.
@@ -118,7 +120,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind scheduled \
 | `errorPath_<method>_<external>` | WireMock 5xx | 주입: `invoke().error()` + `exceptionFqn`, 프로퍼티: DB 불변 |
 | `asyncPath_<method>` (`@Async`) | 대상 n행 | `invoke().async()` + `awaitDb` 필수 |
 | `quartzHappyPath_<job>_invoke` / `_property` | 대상 n행 | `invoke().ok()` + DB / `awaitDb` |
-| `quartzJdbcNudge_<job>` (Should) | start → `awaitTriggerRow` → `nudgeTrigger` | `awaitDb` |
+| `triggerStateRestored_<job>` (Quartz, 주입) | 호출 전 `TRIGGERS` 상태 스냅샷 | 호출 후 스냅샷 동일 (pause/resume 복원) |
+| `quartzJdbcNudge_<job>` (Should, best-effort) | start → `awaitTriggerRow` → `nudgeTrigger` | `awaitDb` |
 
 `trigger.prefer == "property"` 면 plan-tests 는 주입 경로 케이스(lockHeld 포함)를 만들지 않는다. errorPath 의 외부 호출 이름은 `url_properties`/`externals` 에서 온다.
 
@@ -149,7 +152,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind scheduled \
 | WireMock 스텁 | `wiremock/{file_stem}-{external}-{scenario}.json` (`"urlPathPattern": "/t/${TID}/…"`) |
 | 지원 클래스 | 위 10종 (프로젝트당 1회) |
 
-### 생성 규칙 1~12
+### 생성 규칙 1~13
 
 1. 클래스에 `@Tag`(저장소 규약 우선), `@Execution(CONCURRENT)`, `@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)` 를 단다. `isolation.mode == lock` 이면 접근 테이블마다 `@ResourceLock(value = "table:T", mode = ResourceAccessMode.READ_WRITE)` 를 추가한다.
 2. 메서드마다 `String tid = BatchLauncher.nextTid();` 와 `try (TestSchema s = TestSchema.create(tid)) { … }` 를 쓴다 (SB4). `lock` 모드는 `TestSchema` 를 쓰지 않는다.
@@ -160,8 +163,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind scheduled \
    assertTrue(r.invoke().ok(), r.stderr());
    ```
    이어서 `s.db()` 로 DB 를 단언한다. `invoke()` 필드: `ok()`, `error()`, `exceptionFqn()`, `message()`, `durationMs()`, `async()`.
-4. **프로퍼티 경로**: setup → `ScheduledLauncher.start(tid, "<file_stem>", List.of("--spring.datasource.url=" + s.containerJdbcUrl(), "--app.x.cron=${FIRE_CRON}"), Duration.ofSeconds(<recommended_allowance_seconds>))` 를 try-with-resources 로 연다 → `app.awaitDb(s.db(), "<count sql>", n, Duration.ofSeconds(<정수>))`. `awaitDb` 타임아웃 = `60 + trigger.extra_await_seconds` 를 **미리 계산한 정수 리터럴**로 쓴다. 시각은 테스트가 계산하지 않는다 — 런처가 `fireAt = now + allowance` 로 `${FIRE_CRON}`(Spring 6필드), `${FIRE_CRON_QUARTZ}`(Quartz 7필드, 연도 고정), `${FIRE_INITIAL_DELAY}` 를 치환한다. `startExact` 는 진단용이며 생성 코드에 쓰지 않는다.
-   exactly-once(예: `COUNT(DISTINCT processed_at)`) 단언은 첫 발화 뒤 **`fixedDelay`/cron 주기 1회분을 더 기다린 후** 측정한다 (두 번째 발화가 단언 뒤에 오는 창을 닫는다).
+4. **프로퍼티 경로**: setup → `ScheduledLauncher.start(tid, "<file_stem>", List.of("--spring.datasource.url=" + s.containerJdbcUrl(), <batch-map trigger.overrides[] 의 각 항목>), Duration.ofSeconds(<recommended_allowance_seconds>))` 를 try-with-resources 로 연다 → `app.awaitDb(s.db(), "<count sql>", n, Duration.ofSeconds(<정수>))`. `awaitDb` 타임아웃 = `60 + trigger.extra_await_seconds` 를 **미리 계산한 정수 리터럴**로 쓴다. 프로퍼티 인자는 batch-map `trigger.overrides[]` 를 **그대로** 쓴다(예: `--app.settle.cron=${FIRE_CRON}`; 속성명을 지어내지 않는다). 시각은 테스트가 계산하지 않는다 — 런처가 `fireAt = now + allowance` 로 `${FIRE_CRON}`(Spring 6필드), `${FIRE_CRON_QUARTZ}`(Quartz 7필드, 연도 고정), `${FIRE_INITIAL_DELAY}` 를 치환한다. `startExact` 는 진단용이며 생성 코드에 쓰지 않는다.
+   exactly-once(예: `COUNT(DISTINCT processed_at)`) 단언은 첫 `awaitDb` 가 기대 건수에 도달한 뒤 **주기 1회분을 더 기다린 후** 측정한다: 두 번째 `awaitDb`(같은 count 쿼리, 같은 기대 건수, `Duration.ofSeconds(<주기 초 리터럴>)`)로 값이 유지되는지 보거나 `Thread.sleep(<주기 ms 리터럴>)`(상한은 주기)을 둔 뒤 건수가 변하지 않았음을 단언한다. 모든 시간은 리터럴이다.
 5. **fixedDelay/fixedRate 외부화 결정표** (`delay` 는 런처 오버라이드가 `PT1H` 로 덮어 재발화를 막는다 — `trigger.overrides[]` 가 이미 담고 있으므로 그대로 쓴다):
 
    | `initialDelay` | fixedDelay / fixedRate | 프로퍼티 경로 | 비고 |
@@ -175,14 +178,29 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind scheduled \
 6. **동거 작업 무력화·런타임 가드는 런처가 batch-map 에서 읽는다** (`test.scheduled.batch-map-dir`). 테스트가 할 일은 없다. 단 `coexisting[]` 에 하드코딩 주기 작업(관측 창보다 짧은 fixedDelay/fixedRate, 하루 2회 이상 cron)이 있으면 `trigger.property_path == "unsupported"` 이므로 프로퍼티 경로 테스트를 만들지 않는다. 하루 1회 이하 하드코딩 cron 이 관측 창 안에 걸리면 런처가 sys prop `test.scheduled.coexisting-crons` 로 다음 발화 시각을 계산해 컨테이너를 띄우지 않고 `AssertionError("… 관측 창 안에 발화 …")` 로 실패시킨다.
 7. **lockHeld 는 주입 경로 전용이다.** 프로퍼티 경로에는 "발화했지만 건너뜀" 을 알 동기 지점이 없다. 선점 행 SQL 은 plan-tests `condition` 그대로 쓴다 (`usingDbTime` 이면 `NOW(3) + INTERVAL 10 MINUTE`, 아니면 `UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE`). 호출 전후 `locked_at` 불변 + 업무 DB 불변으로 단언한다 (`invoke().ok()` 는 skip 이 예외가 아니므로 보조).
 8. **`@Async` 대상**은 `invoke().async()` 를 확인하고 `awaitDb` 를 반드시 쓴다 (호출기는 Spring 풀만 드레인한다).
-9. **Quartz**: 대상 문자열은 `quartz:<group.name>`, 프로퍼티 경로 인자는 `${FIRE_CRON_QUARTZ}`. `quartzJdbcNudge_*` 는 `ScheduledLauncher.start(...)`(필요 시 `--spring.quartz.properties.org.quartz.scheduler.idleWaitTime=1000`) → `QuartzMeta.awaitTriggerRow(s.db(), prefix, "<group.name>", Duration.ofSeconds(<N>))` → `QuartzMeta.nudgeTrigger(s.db(), prefix, "<group.name>")` → `awaitDb` 순서다. `prefix` 는 batch-map 의 `quartz.table_prefix`.
+9. **Quartz**: 대상 문자열은 `quartz:<group.name>`, 프로퍼티 경로 인자는 `${FIRE_CRON_QUARTZ}`. `quartzJdbcNudge_*` 는 `ScheduledLauncher.start(...)`(필요 시 `--spring.quartz.properties.org.quartz.scheduler.idleWaitTime=1000`) → `QuartzMeta.awaitTriggerRow(s.db(), prefix, "<group.name>", Duration.ofSeconds(<N>))` → `QuartzMeta.nudgeTrigger(s.db(), prefix, "<group.name>")` → `awaitDb` 순서다. `prefix` 는 batch-map 의 `quartz.table_prefix`. `quartzJdbcNudge_*` 메서드는 best-effort 이므로 `@Tag("nudge")` 와 `@Tag("diagnostic")` 를 함께 단다: `run-scheduled-job` 의 기본 실행은 `-DexcludedGroups=diagnostic` 이라 제외되고, `--include-tags nudge` 를 주면 `-Dgroups=nudge` 로 그것만 실행한다(Maven 전용, `--help` 로 확인한 `--include-tags`).
+   `triggerStateRestored_<job>`: 주입 경로, `String before = String.join(",", s.db().strings("SELECT CONCAT(TRIGGER_NAME,':',TRIGGER_STATE) FROM " + prefix + "TRIGGERS ORDER BY TRIGGER_NAME"))` 를 `InvokeLauncher.launch(tid, "quartz:<group.name>", …)` 앞에서 찍고, 호출 뒤 같은 쿼리 결과가 `before` 와 같음을 단언한다(호출기가 일시정지한 트리거를 복원했는지).
 10. **errorPath**: WireMock 스텁은 `/t/${TID}/` 프리픽스로 등록하고 실행 인자에 `--<key>=http://wiremock:8080/t/<tid>` 를 넘긴다 (1차와 같은 규칙). 주입 경로는 `invoke().error()` + `exceptionFqn()` 단언, 프로퍼티 경로는 DB 불변 단언(타임아웃 기반이라 한계를 `note` 로 남긴다).
 11. SQL 은 `s.db().executeFile("sql/{file_stem}-setup.sql", Map.of("TID", tid))` 로 적용한다.
-12. (선택) `noInterference_*` 메서드: fixture 처럼 동거 작업이 대상 외 테이블을 건드릴 수 있을 때만 만든다. 주입 호출 후 동거 테이블 행이 불변임을 단언한다.
+12. `noInterference_<method>`: batch-map `coexisting[]` 에 **외부화된** 작업(다른 `@Scheduled`/Quartz, Batch Job)이 있으면 반드시 만든다. 주입 경로로 호출한 뒤 그 작업들이 쓰는 테이블(예: `RATE_CACHE`, `REPORT`)이 0행 그대로임을 `s.db().count(...)` 로 단언한다. `coexisting[]` 이 비었으면 만들지 않는다.
+13. **lock 모드**(`isolation.mode == lock`): `TestSchema` 없이 1차 static `Db`(sys prop `test.db.url` 계열)로 DB 에 접근하고 앱에는 compose 기본 URL(`test.schema.container-url` 은 쓰지 않음)을 쓴다. 클래스 헤더에 접근 테이블마다 `@ResourceLock("table:<T>", READ_WRITE)` 를 `batch:global` READ 와 함께 단다. 고정 산출물 `examples/scheduled/lock-mode/` 를 참고한다.
 
 ### 테스트 코드 패턴 (발췌)
 
 ```java
+package com.example.settle.blackbox;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.parallel.ExecutionMode.CONCURRENT;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+
 @Execution(CONCURRENT)
 @ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)
 class SettleSchedulerSettleDailyScheduledBlackBoxTest {
@@ -231,6 +249,17 @@ class SettleSchedulerSettleDailyScheduledBlackBoxTest {
             assertEquals(3, s.db().count("SELECT COUNT(*) FROM ORDERS WHERE status = 'PENDING'"));
         }
     }
+
+    @Test
+    void noTarget_settleDaily() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try (TestSchema s = TestSchema.create(tid)) {                                       // 대상 0행: setup 없음
+            InvokeLauncher.Result r = InvokeLauncher.launch(tid, "com.example.settle.schedule.SettleScheduler#settleDaily",
+                    List.of("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
+            assertTrue(r.invoke().ok(), r.stderr());                                        // 변경 0, OK
+            assertEquals(0, s.db().count("SELECT COUNT(*) FROM SETTLEMENT"));
+        }
+    }
 }
 ```
 
@@ -267,7 +296,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
   --base-package com.example.settle \
   --db-url "jdbc:mysql://localhost:13307/settledb" --db-user settle_user --db-password … \
   --db-admin-user root --db-admin-password … \
-  --wiremock-url http://localhost:9090 --batch-parallelism 2
+  --wiremock-url http://localhost:9091 --batch-parallelism 2
 ```
 
 | 인자 | 의미 |
