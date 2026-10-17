@@ -1,7 +1,7 @@
 [ERROR] COMPILATION ERROR : 
-[ERROR] ${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java:[39,30] incompatible types: java.lang.String cannot be converted to java.math.BigDecimal
+[ERROR] ${WORK_DIR}/bbtg-ex/src/main/java/com/example/settle/batch/SettlementProcessor.java:[39,30] incompatible types: java.lang.String cannot be converted to java.math.BigDecimal
 [ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.11.0:compile (default-compile) on project settle-batch: Compilation failure
-[ERROR] ${WORK_DIR}/bbtg-gen/src/main/java/com/example/settle/batch/SettlementProcessor.java:[39,30] incompatible types: java.lang.String cannot be converted to java.math.BigDecimal
+[ERROR] ${WORK_DIR}/bbtg-ex/src/main/java/com/example/settle/batch/SettlementProcessor.java:[39,30] incompatible types: java.lang.String cannot be converted to java.math.BigDecimal
 [ERROR] 
 [ERROR] -> [Help 1]
 [ERROR] 

@@ -63,10 +63,10 @@ final class BatchMeta {
         }
     }
 
-    /** 테이블 없음: SQLState 42S02(MySQL/MariaDB/H2) · 42P01(PostgreSQL). */
+    /** 테이블 없음: SQLState 42S02(MySQL/MariaDB/H2) · 42S04(H2 2.x, 빈 DB) · 42P01(PostgreSQL). */
     static boolean isMissingTable(SQLException e) {
         String state = e.getSQLState();
-        return "42S02".equals(state) || "42P01".equals(state);
+        return "42S02".equals(state) || "42S04".equals(state) || "42P01".equals(state);
     }
 
     /** 5.x 와 6.x 의 BATCH_JOB_EXECUTION_PARAMS 컬럼 구성을 동일(PARAMETER_NAME/PARAMETER_VALUE)로 취급한다.

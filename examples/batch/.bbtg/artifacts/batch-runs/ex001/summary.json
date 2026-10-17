@@ -1,0 +1,6 @@
+{
+  "runs": 16,
+  "total_seconds": 111.2,
+  "avg_seconds": 6.9,
+  "max_concurrency": 9
+}

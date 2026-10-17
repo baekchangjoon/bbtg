@@ -29,16 +29,16 @@
 | 경로 | 내용 |
 |------|------|
 | `.bbtg/references/` | `init-schema.sql` (derive-test-data·setup SQL 근거) |
-| `.bbtg/artifacts/` | batch-map(5종 + index), dependency-map, test-plan, key-params, find-external-calls, test-env, test-assets, dev-stack, coverage, mutation, batch-runs(첫 측정 `gen001`) |
+| `.bbtg/artifacts/` | batch-map(5종 + index), dependency-map, test-plan, key-params, find-external-calls, test-env, test-assets, dev-stack, coverage, mutation, batch-runs(최종 산출물 재측정 `ex001`) |
 | `docker/` | `Dockerfile`(eclipse-temurin:17-jre + fat jar), `docker-compose.yml`(db mysql:8 `13307`, wiremock 3.5.4 `9091`, batch `profiles: [batch]`), `init-db/00-init-schema.sql`, `init-db/01-spring-batch-schema.sql`(spring-batch-core 5.1.1 `schema-mysql.sql`) |
 | `src/test/java/com/example/settle/blackbox/` | 테스트 5종 + `TimeoutDiagnosticTest`, 지원 클래스 `BatchLauncher`·`BatchMeta`(템플릿), `Db`, `WireMockStubs` |
 | `src/test/resources/sql/` | Job 별 setup/teardown SQL 13개 (`${PARTNER_ID}`, `${TID}`, `${AS_OF}` 를 PreparedStatement 파라미터로 바인딩) |
 | `src/test/resources/wiremock/` | 환율 스텁 4종 (success / unavailable(503, `ref` 쿼리 매칭, priority 1) / bad-request(400) / slow(10s, 진단 전용)), 모두 `urlPathPattern: "/t/${TID}/…"` |
 | `src/test/resources/junit-platform.properties` | 병렬 활성화 (병렬도는 `run-batch-job` 이 `-D` 로 덮어쓴다) |
 
-`docker/.gitignore`·`.bbtg/artifacts/.gitignore` 는 재측정 때마다 다시 쓰이는 산출물(jacoco-*, batch-runs, coverage, mutation)을
-대상 프로젝트 git 에서 제외한다 — `assess-mutation`(clean 트리 요구)과 E2E-B6 의 `git status --porcelain` 검사를 위해서다.
-이 저장소에서는 첫 측정 기록을 보존하려고 해당 파일을 `git add -f` 로 추적한다.
+`coverage/`·`mutation/`·`batch-runs/` 는 아래 B6 명령을 최종 산출물(이 디렉토리)에 다시 실행해 얻은 기록이다(`--run-id ex001`).
+`run_e2e.py` 는 스크래치 저장소의 `.gitignore` 에 이 런타임 산출물과 `docker/jacoco-*`·`batch-output` 을 넣어 추적하지 않는다 —
+재측정이 추적 파일을 덮어써 E2E-B6 의 소스 복원 검사(`status --porcelain`)가 더러워지지 않게 하기 위해서다.
 
 ## 실행한 명령
 
@@ -94,7 +94,7 @@ docker compose -f docker/docker-compose.yml -p bbtg-gen down -v --remove-orphans
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen \
   --test-classes SettlementJobBatchBlackBoxTest,FullScanJobBatchBlackBoxTest,StrictJobBatchBlackBoxTest,LegacyJobBatchBlackBoxTest \
   --base-package com.example.settle --db-url jdbc:mysql://localhost:13307/settledb --db-user settle_user --db-password settle_pass \
-  --wiremock-url http://localhost:9091 --run-id gen001
+  --wiremock-url http://localhost:9091 --run-id ex001
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py --classes SettlementProcessor,RateClient \
   --dependency-map .bbtg/artifacts/dependency-map/settlementJob.md
 
@@ -128,8 +128,8 @@ python3 tests/e2e/batch/run_e2e.py --all --keep
 | `PurgeRunnerRunBlackBoxTest` | `table:ORDERS` READ_WRITE | 3 — purge_deletesExpired, dryRun_deletesNothing, unknownMode_exit2_ordersUnchanged | 3/3 green |
 | `TimeoutDiagnosticTest` (`@Tag("diagnostic")`) | settlement 와 동일 | 1 — 5초 타임아웃 → "batch timeout" + 컨테이너 부재 확인 후 **의도적으로 실패** | 기대대로 red |
 
-- 첫 측정(`--run-id gen001`, 커버리지 포함, 병렬도 2): Tests run 16, Failures 0, 배치 실행 16회. 수정 루프 0회.
-- `batch-runs/gen001/summary.json`: `runs=16`, `total_seconds=109.3`, **`avg_seconds=6.8`**, **`max_concurrency=9`**.
+- 고정 기록(`--run-id ex001`, 커버리지 포함, 병렬도 2, fresh DB): Tests run 16, Failures 0, 배치 실행 16회(exit 0 14회, exit 1 2회 = validator 거부 NOT_LAUNCHED 2건), 37초. 생성 직후 첫 실행도 수정 루프 0회로 green 이었다.
+- `batch-runs/ex001/summary.json`: `runs=16`, `total_seconds=111.2`, **`avg_seconds=6.9`**, **`max_concurrency=9`**.
 - 실패 Job(skip 한도 초과·4xx·수수료율 null)의 exit code 는 0 이었다 — `exit_code.generator=none` 판정과 일치하므로 Job 테스트는 exit code 를 COMPLETED 의 보조 단언으로만 쓴다. validator 거부는 exit 1 이지만 단언하지 않는다.
 
 ## E2E 결과 (`python3 tests/e2e/batch/run_e2e.py --all --keep`, 2026-10-17, RUN_ID `f862f1`, 650초)
@@ -170,10 +170,10 @@ RateClient 의 미커버 분기는 "응답 본문에 rate 없음(빈 본문) →
 
 ## 뮤테이션 게이트 (assess-mutation, SettlementProcessor.process, 표본 8)
 
-- 결과: **PASS — 샘플 스코어 85.7%** (임계값 80%), KILLED 6 / SURVIVED 1 / INVALID 1 (분모 7, 계획 8), 소요 240초(뮤턴트당 30초). 종료 후 소스 원복 확인.
+- 결과: **PASS — 샘플 스코어 85.7%** (임계값 80%), KILLED 6 / SURVIVED 1 / INVALID 1 (분모 7, 계획 8), 소요 235.3초(뮤턴트당 약 29초), `mutants_executed=8`. 종료 후 소스 원복 확인(`mutation/SettlementProcessor_process.result.json`).
 - M01 INVALID: `findFeeRate` 대입 제거 → 컴파일 불가.
 - M07 SURVIVED: `setScale(2)` → `setScale(3)`. SETTLEMENT.AMOUNT_KRW 가 `decimal(15,2)` 라 저장 시 다시 2자리로 반올림되어 블랙박스로 관측할 수 없는 등가 뮤턴트로 판단했다.
-- REQ-053 첫 측정: run-batch-job 39초 + assess-coverage 0초 + assess-mutation 240초 = **279초** (잠정 상한 2400초 이내, 개정 불필요).
+- REQ-053 첫 측정(생성 직후): run-batch-job 39초 + assess-coverage 0초 + assess-mutation 240초 = **279초** (잠정 상한 2400초 이내, 개정 불필요). 고정 기록 재측정: 37초 + 0초 + 235초 = 272초. E2E-B6: 235초.
 
 ## 생성 체크리스트 (manual, 요구사항명세 대응)
 
@@ -202,7 +202,7 @@ RateClient 의 미커버 분기는 "응답 본문에 rate 없음(빈 본문) →
 스킬 결함 (수정함 — 각각 별도 커밋):
 
 1. **같은 `--run-id` 재실행 시 tid 충돌** (`generate-batch-tests` 템플릿 `BatchLauncher.nextTid`). tid 가 `T<runId><seq>` 라 같은 RUN_ID 로 run-batch-job 을 다시 돌리면(E2E 는 모든 케이스가 RUN_ID 를 공유하고 DB 를 유지한다) 이전 실행과 identity 값이 겹쳐 16건 중 9건이 "식별 중복"·COMPLETED 인스턴스 재사용으로 실패했다. JVM 기동 시각 nonce(base36 4자리)를 tid 에 넣었다.
-2. **메타 스키마 부재가 "메타 미기록"으로 보고되지 않음** (`BatchMeta`). BATCH_* 테이블이 없으면 SQLSyntaxErrorException 으로 실패해 SKILL.md 진단 힌트 ②·E2E-B13 의 기대 메시지와 달랐다. SQLState 42S02/42P01 을 "메타 미기록" AssertionError 로 변환했다.
+2. **메타 스키마 부재가 "메타 미기록"으로 보고되지 않음** (`BatchMeta`). BATCH_* 테이블이 없으면 SQLSyntaxErrorException 으로 실패해 SKILL.md 진단 힌트 ②·E2E-B13 의 기대 메시지와 달랐다. SQLState 42S02/42S04(H2 빈 DB)/42P01 을 "메타 미기록" AssertionError 로 변환했다.
 3. **`assess-mutation` 출력에 `verdict`/`mutants_executed` 판독 키 없음.** REQ-035 수용기준과 E2E-B6 정규식이 요구하는 키를 결과 JSON 과 stdout 에 추가했다.
 
 E2E 스크립트 (수정함): `surefire_counts` 가 첫 "Tests run" 매치를 읽어, 병렬 실행 시 클래스별 줄(건수가 다른 클래스와 섞여 출력됨)을 집계로 오인했다 → 마지막 매치(Results 집계)를 읽게 했다. E2E-B2 의 커버리지 판정은 `"FAIL" not in stdout` 이었는데 assess-coverage 는 통과해도
