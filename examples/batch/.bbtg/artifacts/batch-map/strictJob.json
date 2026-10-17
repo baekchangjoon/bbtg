@@ -48,7 +48,10 @@
         "where_bound_to": {
           "AS_OF": "jobParameters['asOfDate']"
         },
-        "static_sql": true
+        "static_sql": true,
+        "partition_bound_to": {
+          "AS_OF": "jobParameters['asOfDate']"
+        }
       },
       "processor": {
         "class": "com.example.settle.batch.StrictJobConfig",
@@ -64,6 +67,7 @@
         "source": "{\n        return new JdbcBatchItemWriterBuilder<Map<String, Object>>()\n                .dataSource(dataSource)\n                .sql(\"UPDATE LEDGER SET CLOSED = 'Y' WHERE LEDGER_ID = :LEDGER_ID\")\n                .columnMapped()\n                .build();\n    }",
         "bean_signature": "DataSource dataSource",
         "sql": "UPDATE LEDGER SET CLOSED = 'Y' WHERE LEDGER_ID = :LEDGER_ID",
+        "static_sql": true,
         "output_tables": [
           "LEDGER"
         ],

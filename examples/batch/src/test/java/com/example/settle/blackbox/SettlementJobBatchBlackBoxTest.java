@@ -222,8 +222,11 @@ class SettlementJobBatchBlackBoxTest {
 
             BatchMeta.Execution exec = BatchMeta.findExecutionByParam(JOB, "bbtg.tid", tid);
             assertEquals("FAILED", exec.status());
+            assertEquals("FAILED", exec.exitCode());
             assertTrue(exec.step(STEP).rollbackCount() >= 1, "rollbackCount=" + exec.step(STEP).rollbackCount());
             assertEquals(0, settlementRows(partnerId));
+            int rateCalls = WireMockStubs.count("/t/" + tid + "/rates/USD");     // 11건 모두 503 — fault-tolerant 재처리로 11회 이상 호출될 수 있다
+            assertTrue(rateCalls >= 11, "WireMock 503 호출 수=" + rateCalls);
         } finally {
             cleanup(stubs, partnerId);
         }

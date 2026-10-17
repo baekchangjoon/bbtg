@@ -34,7 +34,8 @@ final class BatchMeta {
 
     /** 0건이면 최대 10초 polling 후 "메타 미기록" 실패, 2건 이상이면 즉시 "식별 중복" 실패. */
     static Execution findExecutionByParam(String jobName, String paramName, String value) throws SQLException, InterruptedException {
-        long deadline = System.currentTimeMillis() + POLL_TIMEOUT_MS;
+        long started = System.currentTimeMillis();
+        long deadline = started + POLL_TIMEOUT_MS;
         try (Connection c = connect()) {
             String sql = paramsLookupSql(c);
             while (true) {
@@ -46,7 +47,8 @@ final class BatchMeta {
                     if (!isMissingTable(e)) throw e;
                     // 메타 스키마 부재(provisioning 누락)도 "메타 미기록" 의 한 원인이다 — SQL 예외 대신 같은 진단 메시지로 실패시킨다
                     AssertionError missing = new AssertionError("메타 미기록: job=" + jobName + " " + paramName + "=" + value
-                            + " (메타 스키마 부재 — BATCH_* 테이블이 없음. docker/init-db/01-spring-batch-schema.sql provisioning 을 확인)");
+                            + " (메타 스키마 부재 — BATCH_* 테이블이 없음. docker/init-db/01-spring-batch-schema.sql provisioning 을 확인)"
+                            + " waited=" + (System.currentTimeMillis() - started) + "ms");
                     missing.initCause(e);
                     throw missing;
                 }
@@ -56,7 +58,8 @@ final class BatchMeta {
                 if (ids.size() == 1) return load(c, ids.get(0));
                 if (System.currentTimeMillis() > deadline) {
                     throw new AssertionError("메타 미기록: job=" + jobName + " " + paramName + "=" + value
-                            + " (validator 거부·launch 실패·메타 스키마 부재 중 하나 — BATCH_JOB_EXECUTION_PARAMS 에 행이 없음)");
+                            + " (validator 거부·launch 실패·메타 스키마 부재 중 하나 — BATCH_JOB_EXECUTION_PARAMS 에 행이 없음)"
+                            + " waited=" + (System.currentTimeMillis() - started) + "ms");
                 }
                 Thread.sleep(POLL_INTERVAL_MS);
             }

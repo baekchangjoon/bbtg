@@ -44,6 +44,11 @@ final class WireMockStubs {
 
     /** GET urlPath 요청 수 단언 (O4). tid 프리픽스 경로라 다른 테스트의 요청과 섞이지 않는다. */
     static void verifyCount(int expected, String urlPath) throws IOException, InterruptedException {
+        assertEquals(expected, count(urlPath), "WireMock 요청 수 " + urlPath);
+    }
+
+    /** GET urlPath 요청 수 (하한 단언처럼 정확한 건수를 정할 수 없을 때). */
+    static int count(String urlPath) throws IOException, InterruptedException {
         String body = "{\"method\":\"GET\",\"urlPath\":\"" + urlPath + "\"}";
         HttpResponse<String> r = send(HttpRequest.newBuilder(URI.create(baseUrl() + "/__admin/requests/count"))
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)));
@@ -51,7 +56,7 @@ final class WireMockStubs {
         if (r.statusCode() != 200 || !m.find()) {
             throw new AssertionError("WireMock 요청 수 조회 실패 status=" + r.statusCode() + " body=" + r.body());
         }
-        assertEquals(expected, Integer.parseInt(m.group(1)), "WireMock 요청 수 " + urlPath);
+        return Integer.parseInt(m.group(1));
     }
 
     private static HttpResponse<String> send(HttpRequest.Builder builder) throws IOException, InterruptedException {

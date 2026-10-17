@@ -31,6 +31,7 @@
 - partition_keys: -
 - 테이블 ORDERS: read_write
 - 근거: Reader com.example.settle.batch.LegacyOrderReader 의 SQL 정적 추출 불가 (커스텀 ItemReader)
+- 근거: writer ORDERS 가 파티션 키 없이 UPDATE/DELETE
 - 근거: 원 판정 unknown → 사용자 재지정 shared_scan
 - override: {'verdict': 'shared_scan', 'key': None, 'by': 'user'}
 

@@ -15,10 +15,12 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 /**
  * PurgeRunner(ApplicationRunner + ExitCodeGenerator) 블랙박스 테스트 — Spring Batch 메타가 없으므로 업무 테이블(O3)과 exit code(보조)로 판정한다.
  * Runner 는 STATUS='EXPIRED' 전체를 지우므로(파티션 키 없음) ORDERS READ_WRITE 락으로 ORDERS 를 쓰는 Job 테스트와 직렬화한다.
+ * batch-map 의 parallel_safety.tables 가 비어 있으므로(Runner) batch:global READ_WRITE 전역 락도 함께 단다.
  * 여러 Job 이 등록돼 있어 spring.batch.job.enabled=false 로 Job 자동 실행을 끈다.
  */
 @Tag("blackbox")
 @Execution(ExecutionMode.CONCURRENT)
+@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ_WRITE)   // batch-map tables=[] (Runner 는 테이블을 정적으로 판정하지 않음) → 전역 락 (BB4)
 @ResourceLock(value = "table:ORDERS", mode = ResourceAccessMode.READ_WRITE)
 class PurgeRunnerRunBlackBoxTest {
 

@@ -34,7 +34,10 @@
         "sql": null,
         "input_tables": [],
         "where_bound_to": {},
-        "static_sql": false
+        "static_sql": false,
+        "source_tables": [
+          "ORDERS"
+        ]
       },
       "writer": {
         "class": "org.springframework.batch.item.database.JdbcBatchItemWriter",
@@ -43,6 +46,7 @@
         "source": "{\n        return new JdbcBatchItemWriterBuilder<Order>()\n                .dataSource(dataSource)\n                .sql(\"UPDATE ORDERS SET STATUS = 'MIGRATED' WHERE ORDER_ID = :orderId\")\n                .beanMapped()\n                .build();\n    }",
         "bean_signature": "DataSource dataSource",
         "sql": "UPDATE ORDERS SET STATUS = 'MIGRATED' WHERE ORDER_ID = :orderId",
+        "static_sql": true,
         "output_tables": [
           "ORDERS"
         ],
@@ -68,6 +72,7 @@
     ],
     "reasons": [
       "Reader com.example.settle.batch.LegacyOrderReader 의 SQL 정적 추출 불가 (커스텀 ItemReader)",
+      "writer ORDERS 가 파티션 키 없이 UPDATE/DELETE",
       "원 판정 unknown → 사용자 재지정 shared_scan"
     ],
     "override": {

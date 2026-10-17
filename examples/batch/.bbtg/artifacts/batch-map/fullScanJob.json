@@ -41,7 +41,8 @@
           }
         ],
         "where_bound_to": {},
-        "static_sql": true
+        "static_sql": true,
+        "partition_bound_to": {}
       },
       "writer": {
         "class": "org.springframework.batch.item.database.JdbcBatchItemWriter",
@@ -50,6 +51,7 @@
         "source": "{\n        return new JdbcBatchItemWriterBuilder<Order>()\n                .dataSource(dataSource)\n                .sql(\"UPDATE ORDERS SET STATUS = 'EXPIRED' WHERE ORDER_ID = :orderId\")\n                .beanMapped()\n                .build();\n    }",
         "bean_signature": "DataSource dataSource",
         "sql": "UPDATE ORDERS SET STATUS = 'EXPIRED' WHERE ORDER_ID = :orderId",
+        "static_sql": true,
         "output_tables": [
           "ORDERS"
         ],
@@ -81,7 +83,8 @@
       }
     ],
     "reasons": [
-      "reader ORDERS 의 WHERE 에 JobParameter 바인딩 없음 (리터럴/전체 스캔)"
+      "reader ORDERS 의 WHERE 에 JobParameter 바인딩 없음 (리터럴/전체 스캔)",
+      "writer ORDERS 가 파티션 키 없이 UPDATE/DELETE"
     ],
     "override": null
   },

@@ -32,6 +32,7 @@
 - partition_keys: -
 - 테이블 ORDERS: read_write
 - 근거: reader ORDERS 의 WHERE 에 JobParameter 바인딩 없음 (리터럴/전체 스캔)
+- 근거: writer ORDERS 가 파티션 키 없이 UPDATE/DELETE
 
 ## 외부 연동 격리
 

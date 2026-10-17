@@ -48,7 +48,10 @@
         "where_bound_to": {
           "PARTNER_ID": "jobParameters['partnerId']"
         },
-        "static_sql": true
+        "static_sql": true,
+        "partition_bound_to": {
+          "PARTNER_ID": "jobParameters['partnerId']"
+        }
       },
       "processor": {
         "class": "com.example.settle.batch.SettlementProcessor",
@@ -64,6 +67,7 @@
         "source": "{\n        return new JdbcBatchItemWriterBuilder<Settlement>()\n                .dataSource(dataSource)\n                .sql(\"INSERT INTO SETTLEMENT (ORDER_ID, PARTNER_ID, AMOUNT_KRW, FEE_KRW, RATE) VALUES (:orderId, :partnerId, :amountKrw, :feeKrw, :rate)\")\n                .itemSqlParameterSourceProvider(new BeanPropertyItemSqlParameterSourceProvider<>())\n                .build();\n    }",
         "bean_signature": "DataSource dataSource",
         "sql": "INSERT INTO SETTLEMENT (ORDER_ID, PARTNER_ID, AMOUNT_KRW, FEE_KRW, RATE) VALUES (:orderId, :partnerId, :amountKrw, :feeKrw, :rate)",
+        "static_sql": true,
         "output_tables": [
           "SETTLEMENT"
         ],
