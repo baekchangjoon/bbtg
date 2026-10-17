@@ -950,25 +950,24 @@ def _bb_query_helpers(methods: list) -> set:
 
 def _bb_asserts_observation(m, helpers: set) -> bool:
     """BB2: assert* 호출의 인자에 BatchMeta 결과·Db 조회 결과(또는 그것을 담은 변수/헬퍼 호출)가 하나라도 있으면 True."""
-    body, masked = m.body, m.body_masked
+    masked = m.body_masked                              # 리터럴 내용이 지워진 본문만 본다 (문자열 속 마커는 근거가 아님)
     qvars = set()
     changed = True
     while changed:                                      # BatchMeta/Db 조회 결과에서 파생된 지역 변수 (exec → step)
         changed = False
         for a in _BB_ASSIGN.finditer(masked):
-            name, rhs_start = a.group(1), a.start(2)
+            name = a.group(1)
             if name in qvars:
                 continue
-            rhs_orig = body[rhs_start:a.end(2)]
-            if (_BB_QUERY.search(rhs_orig) or any(re.search(r'\b%s\b' % v, a.group(2)) for v in qvars)
+            if (_BB_QUERY.search(a.group(2)) or any(re.search(r'\b%s\b' % v, a.group(2)) for v in qvars)
                     or any(re.search(r'\b%s\s*\(' % h, a.group(2)) for h in helpers)):
                 qvars.add(name)
                 changed = True
     for call in _BB_ASSERT.finditer(masked):
         open_idx = call.end() - 1
         end = _match_brace(masked, open_idx)
-        arg_masked, arg_orig = masked[open_idx + 1:end], body[open_idx + 1:end]
-        if (_BB_QUERY.search(arg_orig) or any(re.search(r'\b%s\b' % v, arg_masked) for v in qvars)
+        arg_masked = masked[open_idx + 1:end]           # 문자열 리터럴 내용 제외 — assert 메시지 "BatchMeta.status" 같은 우회 차단
+        if (_BB_QUERY.search(arg_masked) or any(re.search(r'\b%s\b' % v, arg_masked) for v in qvars)
                 or any(re.search(r'\b%s\s*\(' % h, arg_masked) for h in helpers)):
             return True
     return False
@@ -992,14 +991,15 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
         if _BB_LAUNCH.search(body):
             if not _bb_asserts_observation(m, helpers):
                 violations.append("[BB2] %s(): BatchMeta(STATUS/step counts) 또는 업무 테이블 조회 결과를 assert 인자로 단언하지 않습니다 — exit code·셋업 SQL 만으로는 판정할 수 없습니다 (Boot 기본은 Job FAILED 여도 exit 0)" % m.name)
-            paren = _paren_content(body, body.find("BatchLauncher.launch") + len("BatchLauncher.launch"))
-            d = _BB_DURATION.search(paren)
-            if not d:
-                violations.append("[BB3] %s(): BatchLauncher.launch 에 Duration 타임아웃이 없습니다" % m.name)
-            else:
-                secs = int(d.group(2)) * {"Minutes": 60, "Seconds": 1, "Millis": 0}[d.group(1)] if d.group(1) != "Millis" else int(d.group(2)) // 1000
+            for nth, call in enumerate(_BB_LAUNCH.finditer(body), 1):     # 메서드 안의 모든 launch 호출을 각각 검사
+                where = "" if nth == 1 else " (%d번째 호출)" % nth
+                d = _BB_DURATION.search(_paren_content(body, call.end() - 1))
+                if not d:
+                    violations.append("[BB3] %s(): BatchLauncher.launch%s 에 Duration 타임아웃이 없습니다" % (m.name, where))
+                    continue
+                secs = int(d.group(2)) * 60 if d.group(1) == "Minutes" else int(d.group(2)) if d.group(1) == "Seconds" else int(d.group(2)) // 1000
                 if secs > 600:
-                    violations.append("[BB3] %s(): 타임아웃 %ds 가 10분을 넘습니다" % (m.name, secs))
+                    violations.append("[BB3] %s(): BatchLauncher.launch%s 타임아웃 %ds 가 10분을 넘습니다" % (m.name, where, secs))
         if _BB_LOG_ASSERT.search(m.body):
             warnings.append("[BB6] %s(): 로그 문구를 단언합니다 — 메시지는 계약이 아니므로 마커 존재 여부만 확인하세요" % m.name)
         if batch_map and (batch_map.get("exit_code") or {}).get("generator") == "none" and _BB_EXIT_NONZERO.search(body):

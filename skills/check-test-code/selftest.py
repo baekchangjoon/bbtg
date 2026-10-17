@@ -993,6 +993,21 @@ check("REQ-019: H2 조회 헬퍼 호출을 assert 인자로 → BB2 통과", any
 check("REQ-019: B3 @ParameterizedTest 도 BB2 대상", any(x.startswith("[BB2]") for x in _bb(_SETUP_ONLY.replace("@Test", "@org.junit.jupiter.params.ParameterizedTest"))[0]), True)
 check("REQ-016: B3 @RepeatedTest 도 BB3 대상", any(x.startswith("[BB3]") for x in _bb(_OK.replace("@Test", "@org.junit.jupiter.api.RepeatedTest(2)").replace(", Duration.ofMinutes(3)", ""), _BM)[0]), True)
 
+# final polish: C2 모든 launch 호출의 Duration / C3 assert 인자의 문자열 리터럴은 관측 근거가 아님
+_TWO = _OK.replace('Duration.ofMinutes(3));', 'Duration.ofMinutes(3));\n  BatchLauncher.Result r2 = BatchLauncher.launch("T2", List.of("--spring.batch.job.name=settlementJob"));', 1)
+check("REQ-016: C2 두 번째 launch 에 Duration 없음 → BB3", any(x.startswith("[BB3]") and "2번째" in x for x in _bb(_TWO, _BM)[0]), True)
+_TWO_LONG = _TWO.replace('List.of("--spring.batch.job.name=settlementJob"));', 'List.of("--spring.batch.job.name=settlementJob"), Duration.ofMinutes(60));')
+check("REQ-016: C2 두 번째 launch 가 60분 → BB3", any(x.startswith("[BB3]") and "2번째" in x for x in _bb(_TWO_LONG, _BM)[0]), True)
+_TWO_OK = _TWO.replace('List.of("--spring.batch.job.name=settlementJob"));', 'List.of("--spring.batch.job.name=settlementJob"), Duration.ofSeconds(90));')
+check("REQ-016: C2 두 launch 모두 Duration ≤10분 → BB3 없음", any(x.startswith("[BB3]") for x in _bb(_TWO_OK, _BM)[0]), False)
+_MSG_BYPASS = _SETUP_ONLY.replace("assertEquals(0, r.exitCode());", 'assertEquals(0, r.exitCode(), "BatchMeta.status expected");')
+check("REQ-019: C3 assert 메시지 리터럴 속 BatchMeta. 는 BB2 통과 근거 아님", any(x.startswith("[BB2]") for x in _bb(_MSG_BYPASS)[0]), True)
+_MSG_BYPASS2 = _SETUP_ONLY.replace("assertEquals(0, r.exitCode());", 'assertTrue(r.exitCode() == 0, "Db.count(x) BATCH_JOB_EXECUTION");')
+check("REQ-019: C3 리터럴 속 Db.count / BATCH_JOB_EXECUTION 도 근거 아님", any(x.startswith("[BB2]") for x in _bb(_MSG_BYPASS2)[0]), True)
+
+_VAR_BYPASS = _SETUP_ONLY.replace("assertEquals(0, r.exitCode());", 'String note = "BatchMeta.status"; assertEquals("BatchMeta.status", note);')
+check("REQ-019: C3 리터럴을 담은 변수 단언도 BB2 통과 근거 아님", any(x.startswith("[BB2]") for x in _bb(_VAR_BYPASS)[0]), True)
+
 _GLOBAL = {"kind": "runner", "file_stem": "PurgeRunner", "parallel_safety": {"verdict": "shared_scan", "tables": []}, "external_isolation": {"mode": "none"}, "exit_code": {"generator": "ExitCodeGenerator"}}
 _NOLOCK_RUN = _NOLOCK
 check("REQ-020: B1 tables 빈 shared_scan → batch:global 락 필수", any(x.startswith("[BB4]") and "batch:global" in x for x in _bb(_NOLOCK_RUN, _GLOBAL)[0]), True)
