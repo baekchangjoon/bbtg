@@ -123,12 +123,14 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile batch \
 | 규칙 | 구분 | 내용 |
 |------|------|------|
 | BB1 | 위반 | 인프로세스 배치 실행 금지 (`org.springframework.batch.test.*`, `@SpringBatchTest`, `JobLauncherTestUtils`, `JobLauncher`, `JobOperator`, `JobRepository`) |
-| BB2 | 위반 | `BatchLauncher.launch` 테스트가 exit code만 단언 — `BatchMeta`(STATUS/step counts) 또는 업무 테이블 단언 필요 |
-| BB3 | 위반 | `BatchLauncher.launch`에 `Duration` 타임아웃이 없거나 10분 초과 |
-| BB4 | 위반 | batch-map `parallel_safety.tables`별 클래스 수준 `@ResourceLock("table:<NAME>")` 누락 또는 모드 부족 (Job verdict 기준: `partitioned`면 모든 테이블 READ, 그 외 READ_WRITE. 필요한 것보다 강한 락은 위반 아님). `external_isolation.mode=lock`이면 `externals[]`마다 `wiremock:<ext>` READ_WRITE 필요 |
-| BB5 | 위반 | `external_isolation.mode=url_prefix`인데 WireMock 스텁 경로가 `/t/${TID}/`로 시작하지 않음 |
+| BB2 | 위반 | `BatchLauncher.launch` 를 부르는 테스트(`@Test`/`@ParameterizedTest`/`@RepeatedTest`/`@TestFactory`)에 **`assert*` 호출의 인자로** `BatchMeta` 결과(또는 그 파생 변수 `exec`→`step`), `Db.count/decimal/string/query…` 조회 결과, 같은 클래스의 조회 헬퍼(본문에서 그 조회를 하는 메서드) 호출이 하나도 없음. 셋업용 `Db.execute`/`Db.update`, `r.exitCode()` 만으로는 통과하지 않는다 |
+| BB3 | 위반 | `BatchLauncher.launch`에 `Duration` 타임아웃이 없거나 10분 초과 (BB2 와 같은 테스트 어노테이션 대상) |
+| BB4 | 위반 | batch-map `parallel_safety.tables`별 클래스 수준 `@ResourceLock("table:<NAME>")` 누락 또는 모드 부족 (Job verdict 기준: `partitioned`면 모든 테이블 READ, 그 외 READ_WRITE. 필요한 것보다 강한 락은 위반 아님). verdict 가 `partitioned` 가 아니면서 `tables` 가 비면(Runner 포함) `@ResourceLock("batch:global", mode = READ_WRITE)` 필수. `external_isolation.mode=lock`이면 `externals[]`마다 `wiremock:<ext>` READ_WRITE 필요 |
+| BB5 | 위반 | `external_isolation.mode=url_prefix`인데 **이 Job 의 매핑**(`{job-kebab}-*.json`, job-kebab 은 batch-map `file_stem` 의 kebab-case — `settlementJob` → `settlement-job`)의 스텁 경로가 `/t/${TID}/`로 시작하지 않음. 디렉터리의 다른 JSON 은 JSON 유효성만 본다. `file_stem` 이 없으면 전체 JSON 을 검사 |
 | BB6 | 경고 | 로그 문구(stdout/stderr에 예외명 등) 단언 — 메시지는 계약이 아님 |
 | BB7 | 경고 | `exit_code.generator=none`인 Runner/Job에 비0 exit code 기대 (Boot 기본은 항상 0) |
+
+한계: BB2/BB3 는 테스트 메서드 본문에 `BatchLauncher.launch(` 가 직접 보일 때만 적용한다. launch 를 감싼 헬퍼 메서드를 거치는 테스트는 추적하지 않는다(헬퍼 내부 launch 미지원).
 
 ## 출력
 

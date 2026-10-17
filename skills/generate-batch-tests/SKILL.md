@@ -180,6 +180,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 | `partitioned` Job 의 모든 접근 테이블 T | `@ResourceLock(value = "table:T", mode = ResourceAccessMode.READ)` |
 | `shared_scan` / `unknown` Job 의 모든 접근 테이블 T | `@ResourceLock(value = "table:T", mode = ResourceAccessMode.READ_WRITE)` |
 | `external_isolation.mode == lock` 인 외부 시스템 E | `@ResourceLock(value = "wiremock:E", mode = ResourceAccessMode.READ_WRITE)` |
+| verdict 가 `partitioned` 가 아니고 `parallel_safety.tables` 가 빈 진입점 (Runner 포함) | `@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ_WRITE)` — 테이블을 정적으로 모르므로 모든 배치 테스트와 직렬화. Runner 가 실제로 쓰는 테이블 락(예: `table:ORDERS` READ_WRITE)도 함께 단다 |
 
 ### 식별 파라미터 (`launch.identity_param`)
 
@@ -297,3 +298,4 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 - DB 는 MySQL/MariaDB/PostgreSQL 만 1차 지원한다 (H2/Oracle 은 `batch.supported=false`).
 - `parallel_safety` 는 정적 판정이다. 거짓 `partitioned` 가 가장 위험하므로 의심스러우면 `shared_scan` 으로 내린다.
 - 시퀀스 테이블(`BATCH_JOB_SEQ` 등) 경합은 `@ResourceLock` 으로 직렬화되지 않는다.
+- `check-test-code` BB2/BB3 는 테스트 메서드 본문의 `BatchLauncher.launch(` 만 본다. launch 를 헬퍼 메서드로 감싸면 추적하지 않으므로 테스트 본문에서 직접 호출한다.

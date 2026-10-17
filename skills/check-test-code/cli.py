@@ -369,7 +369,7 @@ def _parse_methods(java_code: str) -> list:
         # 애노테이션: 직전 `;`/`{`/`}` 이후 ~ 메서드 헤드 시작까지
         cut = max(prefix.rfind(";"), prefix.rfind("{"), prefix.rfind("}"))
         window = masked[cut + 1:m.start()]
-        annotations = set(re.findall(r'@(\w+)', window))
+        annotations = {a.rsplit('.', 1)[-1] for a in re.findall(r'@([\w.]+)', window)}   # FQN 어노테이션(@org.junit…Test)도 단순명으로
         methods.append(_JavaMethod(
             name=name,
             params=_param_names(m.group(2)),
@@ -921,7 +921,11 @@ def _check_naive_sql_split(methods: list) -> list:
 # batch 프로파일 규칙 BB1~BB7 (spec §4.6)
 # ---------------------------------------------------------------------------
 _BB1_FORBIDDEN = ("org.springframework.batch.test.", "@SpringBatchTest", "JobLauncherTestUtils", "JobLauncher", "JobOperator", "JobRepository")
-_BB_META_MARKERS = ("BatchMeta.", "BATCH_JOB_EXECUTION", "BATCH_STEP_EXECUTION", ".status()", "executeQuery", "Db.")
+# BB2: 단언 인자 안에서만 인정하는 메타/업무 테이블 조회 마커 (셋업용 Db.execute/update 는 해당 없음)
+_BB_QUERY = re.compile(r'\bBatchMeta\s*\.|\bDb\s*\.\s*(?:count|decimal|string|query\w*|select\w*|list\w*)\s*\(|\bBATCH_(?:JOB|STEP)_EXECUTION|\bexecuteQuery\s*\(')
+_BB_ASSERT = re.compile(r'(?<![\w.])(?:Assertions\s*\.\s*|[\w.]*Assertions\s*\.\s*)?(assert\w*)\s*\(')
+_BB_ASSIGN = re.compile(r'\b([A-Za-z_]\w*)\s*=(?!=)\s*([^;]*);')
+_BB_TEST_ANN = {"Test", "ParameterizedTest", "RepeatedTest", "TestFactory"}
 _BB_LAUNCH = re.compile(r'BatchLauncher\.launch\s*\(')
 _BB_DURATION = re.compile(r'Duration\.of(Minutes|Seconds|Millis)\s*\(\s*(\d+)\s*\)')
 _BB_LOG_ASSERT = re.compile(r'\.(stdout|stderr)\(\)\s*\.contains\s*\(\s*"[^"]*(Exception|Error|at\s+\w+\.)[^"]*"')
@@ -929,18 +933,65 @@ _BB_LOCK = re.compile(r'@(?:[\w.]+\.)?ResourceLock\s*\(\s*(?:value\s*=\s*)?"([^"
 _BB_EXIT_NONZERO = re.compile(r'assertEquals\s*\(\s*([1-9]\d*)\s*,\s*\w+\.exitCode\(\)|assertNotEquals\s*\(\s*0\s*,\s*\w+\.exitCode\(\)')
 
 
+def _bb_query_helpers(methods: list) -> set:
+    """테스트가 아닌 같은 클래스 메서드 중 메타/업무 테이블을 조회해 값을 돌려주는 헬퍼 (예: settlementRows → Db.count)."""
+    helpers = set()
+    changed = True
+    while changed:
+        changed = False
+        for m in methods:
+            if m.name in helpers or _BB_TEST_ANN & m.annotations:
+                continue
+            if _BB_QUERY.search(m.body) or any(re.search(r'\b%s\s*\(' % h, m.body_masked) for h in helpers):
+                helpers.add(m.name)
+                changed = True
+    return helpers
+
+
+def _bb_asserts_observation(m, helpers: set) -> bool:
+    """BB2: assert* 호출의 인자에 BatchMeta 결과·Db 조회 결과(또는 그것을 담은 변수/헬퍼 호출)가 하나라도 있으면 True."""
+    body, masked = m.body, m.body_masked
+    qvars = set()
+    changed = True
+    while changed:                                      # BatchMeta/Db 조회 결과에서 파생된 지역 변수 (exec → step)
+        changed = False
+        for a in _BB_ASSIGN.finditer(masked):
+            name, rhs_start = a.group(1), a.start(2)
+            if name in qvars:
+                continue
+            rhs_orig = body[rhs_start:a.end(2)]
+            if (_BB_QUERY.search(rhs_orig) or any(re.search(r'\b%s\b' % v, a.group(2)) for v in qvars)
+                    or any(re.search(r'\b%s\s*\(' % h, a.group(2)) for h in helpers)):
+                qvars.add(name)
+                changed = True
+    for call in _BB_ASSERT.finditer(masked):
+        open_idx = call.end() - 1
+        end = _match_brace(masked, open_idx)
+        arg_masked, arg_orig = masked[open_idx + 1:end], body[open_idx + 1:end]
+        if (_BB_QUERY.search(arg_orig) or any(re.search(r'\b%s\b' % v, arg_masked) for v in qvars)
+                or any(re.search(r'\b%s\s*\(' % h, arg_masked) for h in helpers)):
+            return True
+    return False
+
+
+def _job_kebab(file_stem: str) -> str:
+    s = re.sub(r'([a-z0-9])([A-Z])', r'\1-\2', file_stem or "")
+    return re.sub(r'[^A-Za-z0-9]+', '-', s).strip('-').lower()
+
+
 def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, wiremock_dir):
     violations, warnings = [], []
     for kw in _BB1_FORBIDDEN:
         if kw in masked or (kw.startswith("org.") and kw in java_code):
             violations.append("[BB1] 인프로세스 배치 실행(화이트박스) 금지: %s" % kw)
+    helpers = _bb_query_helpers(methods)
     for m in methods:
-        if "Test" not in m.annotations:
+        if not (_BB_TEST_ANN & m.annotations):
             continue
         body = m.body_masked
         if _BB_LAUNCH.search(body):
-            if "exitCode()" in body and not any(mk in body for mk in _BB_META_MARKERS):
-                violations.append("[BB2] %s(): exit code 만 단언합니다 — BatchMeta(STATUS/step counts) 또는 업무 테이블을 함께 단언하세요 (Boot 기본은 Job FAILED 여도 exit 0)" % m.name)
+            if not _bb_asserts_observation(m, helpers):
+                violations.append("[BB2] %s(): BatchMeta(STATUS/step counts) 또는 업무 테이블 조회 결과를 assert 인자로 단언하지 않습니다 — exit code·셋업 SQL 만으로는 판정할 수 없습니다 (Boot 기본은 Job FAILED 여도 exit 0)" % m.name)
             paren = _paren_content(body, body.find("BatchLauncher.launch") + len("BatchLauncher.launch"))
             d = _BB_DURATION.search(paren)
             if not d:
@@ -956,6 +1007,10 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
     if batch_map:
         locks = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(masked_class_header(java_code))}
         ps = batch_map.get("parallel_safety") or {}
+        if ps.get("verdict") != "partitioned" and not ps.get("tables"):
+            # 테이블 집합을 정적으로 모르는 비-partitioned 진입점(Runner·Tasklet 전용 등) — 전역 락으로 모든 배치 테스트와 직렬화
+            if locks.get("batch:global") != "READ_WRITE":
+                violations.append("[BB4] @ResourceLock(\"batch:global\", mode=READ_WRITE) 가 없습니다 (parallel_safety.verdict=%s, tables 비어 있음 — 전역 락 필수)" % ps.get("verdict"))
         for t in ps.get("tables", []):
             need = "READ" if ps.get("verdict") == "partitioned" else "READ_WRITE"
             key = "table:" + t["name"]
@@ -969,9 +1024,12 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
                 if ("wiremock:" + ext) not in locks:
                     violations.append("[BB4] external_isolation=lock: @ResourceLock(\"wiremock:%s\", mode=READ_WRITE) 가 없습니다" % ext)
         if ei.get("mode") == "url_prefix" and wiremock_dir and os.path.isdir(wiremock_dir):
+            kebab = _job_kebab(batch_map.get("file_stem") or "")
             for fn in sorted(os.listdir(wiremock_dir)):
                 if not fn.endswith(".json"):
                     continue
+                if kebab and not fn.startswith(kebab + "-"):
+                    continue                    # 다른 Job 의 매핑 — JSON 유효성은 validate_wiremock_files 가 본다
                 try:
                     req = json.load(open(os.path.join(wiremock_dir, fn), encoding="utf-8")).get("request", {})
                 except Exception:  # noqa: BLE001

@@ -968,6 +968,51 @@ check("REQ-020: BB4 Javadoc 속 class 단어 오탐 없음", any(x.startswith("[
 check("REQ-016: BB3 ofMillis(900000) 초과", any(x.startswith("[BB3]") for x in _bb(_OK.replace("Duration.ofMinutes(3)", "Duration.ofMillis(900000)"), _BM)[0]), True)
 
 
+# final fix round: B1 전역 락 / B2 BB5 Job 범위 / B3 테스트 어노테이션·assert 필수 / H2 BB2 마커는 단언 인자 안에서만
+_A = "org.junit.jupiter.api.Assertions."
+_SETUP_ONLY = '''import org.junit.jupiter.api.Test; import java.time.Duration; import java.util.List;
+class T { @Test void happyPath_x() throws Exception {
+  Db.execute(Db.resource("sql/x-setup.sql"), java.util.Map.of("TID", "T1"));
+  BatchLauncher.Result r = BatchLauncher.launch("T1", List.of("--spring.batch.job.name=settlementJob"), Duration.ofMinutes(3));
+  %sassertEquals(0, r.exitCode()); } }''' % _A
+check("REQ-019: H2 Db.execute 셋업 + exitCode 만 단언 → BB2", any(x.startswith("[BB2]") for x in _bb(_SETUP_ONLY)[0]), True)
+_STATUS_ONLY = _SETUP_ONLY.replace("assertEquals(0, r.exitCode());", 'assertEquals(0, r.exitCode()); String s = r.status();')
+check("REQ-019: H2 `.status()` 문자열만으로는 BB2 통과 안 됨", any(x.startswith("[BB2]") for x in _bb(_STATUS_ONLY)[0]), True)
+_META_NO_ASSERT = _SETUP_ONLY.replace("%sassertEquals(0, r.exitCode());" % _A,
+                                      'BatchMeta.Execution e = BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", "T1"); System.out.println(e);')
+check("REQ-019: B3 BatchMeta 조회만 하고 assert 없음 → BB2", any(x.startswith("[BB2]") for x in _bb(_META_NO_ASSERT)[0]), True)
+_DB_ASSERT = _SETUP_ONLY.replace("assertEquals(0, r.exitCode());", 'assertEquals(3, Db.count("SELECT COUNT(*) FROM SETTLEMENT WHERE PARTNER_ID = ?", "P1"));')
+check("REQ-019: H2 Db.count 결과를 assert 인자로 → BB2 통과", any(x.startswith("[BB2]") for x in _bb(_DB_ASSERT)[0]), False)
+_DERIVED = _OK.replace('e.status()); ', 'e.status()); ').replace('BatchMeta.Execution e = BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", "T1");\n  org.junit.jupiter.api.Assertions.assertEquals("COMPLETED", e.status()); ',
+                                                             'BatchMeta.Execution e = BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", "T1");\n  BatchMeta.Step st = e.step("s");\n  org.junit.jupiter.api.Assertions.assertEquals(3, st.writeCount()); ')
+check("REQ-019: H2 BatchMeta 파생 변수(exec→step) 단언 → BB2 통과", any(x.startswith("[BB2]") for x in _bb(_DERIVED)[0]), False)
+_HELPER = _SETUP_ONLY.replace("class T {", 'class T { private static long rows(String p) throws Exception { return Db.count("SELECT COUNT(*) FROM SETTLEMENT WHERE PARTNER_ID = ?", p); }\n') \
+                     .replace("assertEquals(0, r.exitCode());", 'assertEquals(0, rows("P1"));')
+check("REQ-019: H2 조회 헬퍼 호출을 assert 인자로 → BB2 통과", any(x.startswith("[BB2]") for x in _bb(_HELPER)[0]), False)
+check("REQ-019: B3 @ParameterizedTest 도 BB2 대상", any(x.startswith("[BB2]") for x in _bb(_SETUP_ONLY.replace("@Test", "@org.junit.jupiter.params.ParameterizedTest"))[0]), True)
+check("REQ-016: B3 @RepeatedTest 도 BB3 대상", any(x.startswith("[BB3]") for x in _bb(_OK.replace("@Test", "@org.junit.jupiter.api.RepeatedTest(2)").replace(", Duration.ofMinutes(3)", ""), _BM)[0]), True)
+
+_GLOBAL = {"kind": "runner", "file_stem": "PurgeRunner", "parallel_safety": {"verdict": "shared_scan", "tables": []}, "external_isolation": {"mode": "none"}, "exit_code": {"generator": "ExitCodeGenerator"}}
+_NOLOCK_RUN = _NOLOCK
+check("REQ-020: B1 tables 빈 shared_scan → batch:global 락 필수", any(x.startswith("[BB4]") and "batch:global" in x for x in _bb(_NOLOCK_RUN, _GLOBAL)[0]), True)
+_WITH_GLOBAL = _NOLOCK.replace("class T {", '@org.junit.jupiter.api.parallel.ResourceLock(value = "batch:global", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ_WRITE)\nclass T {')
+check("REQ-020: B1 batch:global READ_WRITE 있으면 통과", any(x.startswith("[BB4]") for x in _bb(_WITH_GLOBAL, _GLOBAL)[0]), False)
+check("REQ-020: B1 batch:global READ 는 거부", any(x.startswith("[BB4]") for x in _bb(_WITH_GLOBAL.replace("READ_WRITE)", "READ)"), _GLOBAL)[0]), True)
+_UNK_EMPTY = dict(_GLOBAL, kind="batch_job", parallel_safety={"verdict": "unknown", "tables": []})
+check("REQ-020: B1 tables 빈 unknown Job 도 batch:global 필수", any("batch:global" in x for x in _bb(_NOLOCK, _UNK_EMPTY)[0]), True)
+
+_wm2 = _tf.mkdtemp()
+open(_os.path.join(_wm2, "other-job-rate.json"), "w").write(_js.dumps({"request": {"method": "GET", "urlPathPattern": "/rates/.*"}, "response": {"status": 200}}))
+open(_os.path.join(_wm2, "settlement-job-rate-success.json"), "w").write(_js.dumps({"request": {"method": "GET", "urlPathPattern": "/t/${TID}/rates/.*"}, "response": {"status": 200}}))
+_BM_STEM = dict(_BM, file_stem="settlementJob")
+check("REQ-016: B2 다른 Job 매핑이 섞인 디렉터리 → BB5 미위반", any(x.startswith("[BB5]") for x in _bb(_OK, _BM_STEM, _wm2)[0]), False)
+open(_os.path.join(_wm2, "settlement-job-rate-bad.json"), "w").write(_js.dumps({"request": {"method": "GET", "urlPathPattern": "/rates/.*"}, "response": {"status": 200}}))
+check("REQ-016: B2 이 Job 매핑의 프리픽스 누락은 BB5", [x for x in _bb(_OK, _BM_STEM, _wm2)[0] if x.startswith("[BB5]")],
+      ["[BB5] settlement-job-rate-bad.json: WireMock 스텁 경로가 /t/${TID}/ 프리픽스로 시작하지 않습니다 (external_isolation=url_prefix)"])
+check("REQ-016: B2 job-kebab 변환", (ctc._job_kebab("settlementJob"), ctc._job_kebab("daily-settlement.v2"), ctc._job_kebab("PurgeRunner")),
+      ("settlement-job", "daily-settlement-v2", "purge-runner"))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
