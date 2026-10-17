@@ -261,7 +261,12 @@ check("REQ-145d: postgresql 프로젝트 → supported false + reason", (_pgenv[
 with tempfile.TemporaryDirectory() as _dd:
     _wr = pte.write_sched_ddl(env, FIXTURE_SCHED, Path(_dd))
     check("REQ-145c: 02-shedlock.sql 생성", (Path(_dd) / "02-shedlock.sql").read_text(encoding="utf-8"), pte.shedlock_ddl("mysql"))
+    _qf = Path(_dd) / "03-quartz-mysql.sql"
+    check("REQ-145c: 추출한 quartz DDL 에 # 줄 주석 없음", (not _qf.exists()) or not any(l.lstrip().startswith("#") for l in _qf.read_text(encoding="utf-8").splitlines()), True)
     check("REQ-145c: quartz DDL 추출 또는 경고", (Path(_dd) / "03-quartz-mysql.sql").exists() and "QRTZ_JOB_DETAILS" in (Path(_dd) / "03-quartz-mysql.sql").read_text(encoding="utf-8") or any("quartz" in w for w in _wr["warnings"]), True)
+check("REQ-145c: # 줄 주석 제거(아포스트로피가 JDBC 분할기를 깨지 않게), 문장·-- 주석 보존",
+      pte.strip_hash_comments("# you'll need\n  # I didn't\nDROP TABLE IF EXISTS A; -- keep\nCREATE TABLE B (X INT);\n"),
+      "DROP TABLE IF EXISTS A; -- keep\nCREATE TABLE B (X INT);\n")
 check("REQ-145c: quartz 후보는 quartz-jobs 제외", [p.name for p in pte.quartz_jar_candidates("2.3.2")], [n for n in ["quartz-2.3.2.jar"] if (Path.home() / ".m2/repository/org/quartz-scheduler/quartz/2.3.2" / n).exists()])
 
 

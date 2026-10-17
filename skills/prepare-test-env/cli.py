@@ -266,6 +266,13 @@ def resolve_quartz_version(build_content: str, boot_version=None):
     return None
 
 
+def strip_hash_comments(sql: str) -> str:
+    """MySQL `#` 줄 주석을 지운다. Quartz tables_mysql_innodb.sql 머리 주석의 아포스트로피("you'll", "didn't")를
+    JDBC 쪽 따옴표 인지 분할기(TestSchema → Db.splitSqlStatements, `--` 만 주석으로 안다)가 문자열 시작으로 읽어
+    이후 문장 전체를 한 문장으로 붙이는 것을 막는다 (mysql CLI 는 `#` 를 주석으로 처리하므로 동작은 같다)."""
+    return "".join(line for line in sql.splitlines(keepends=True) if not line.lstrip().startswith("#"))
+
+
 def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None) -> dict:
     """02-shedlock.sql 과 (jdbc job store) 03-quartz-<db>.sql 을 out_dir 에 쓴다. quartz jar 가 없으면 경고 + 추출 명령."""
     out_dir = Path(out_dir)
@@ -299,7 +306,7 @@ def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None) -
                 if resource not in names:
                     warnings.append("quartz jar(%s)에 %s 없음 — 수동 추출 필요" % (jars[-1].name, resource))
                 else:
-                    sql = zf.read(resource).decode("utf-8", "replace")
+                    sql = strip_hash_comments(zf.read(resource).decode("utf-8", "replace"))
                     prefix = quartz.get("table_prefix") or "QRTZ_"
                     if prefix != "QRTZ_":
                         sql = sql.replace("QRTZ_", prefix)
