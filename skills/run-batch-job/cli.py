@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib.coverage_tools import (  # noqa: E402
     detect_build_system, load_test_assets_scan, resolve_test_invocation, find_jacoco_jar, find_jacoco_common_version,
     compose_cmd, compose_dir, build_sys_props, build_test_command, parse_test_counts, generate_report, print_summary, redact_sys_props,
-    redact_text)
+    redact_text, precheck_compose)
 
 EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK = 0, 1, 3, 4
 LAUNCH_TAIL_LINES = 200                       # spec §4.2: 실행 기록 stdout_tail 은 200줄
@@ -58,38 +58,6 @@ def package_command(build: str) -> list:
     if build == "gradle":
         return ["./gradlew", "-q", "bootJar"]
     return ["mvn", "-q", "-DskipTests", "package"]
-
-
-def precheck_compose(compose_path: Path, docker_cmd=("docker",)) -> list:
-    """`docker compose -f <file> config --no-interpolate --format json` 결과로 batch 서비스를 검사한다 (spec §4.2 동작 1).
-
-    정규식이 아니라 compose 가 정규화한 모델을 보므로 들여쓰기·flow/block 리스트·map/list 형 environment 와 무관하다.
-    --no-interpolate 로 `${JAVA_TOOL_OPTIONS:-}` 치환식을 원문 그대로 받는다.
-    """
-    cmd = list(docker_cmd) + ["compose", "-f", str(compose_path), "config", "--no-interpolate", "--format", "json"]
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return ["docker compose config 를 실행할 수 없습니다 (%s) — Docker 와 compose v2 가 필요합니다" % exc]
-    if p.returncode != 0:
-        return ["docker compose config 실패 (rc=%d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-800:])]
-    try:
-        cfg = json.loads(p.stdout)
-    except ValueError:
-        return ["docker compose config 출력을 JSON 으로 읽을 수 없습니다 (compose v2 의 --format json 필요)"]
-    svc = (cfg.get("services") or {}).get("batch")
-    if svc is None:
-        return ["compose 에 batch 서비스가 없습니다: %s" % compose_path]
-    errs = []
-    if "batch" not in (svc.get("profiles") or []):
-        errs.append("batch 서비스에 profiles: [batch] 가 없습니다 — up 시 기동되어 버립니다")
-    env = svc.get("environment") or {}
-    if isinstance(env, list):
-        env = dict(e.split("=", 1) if "=" in e else (e, None) for e in env)
-    jt = env.get("JAVA_TOOL_OPTIONS")
-    if not (isinstance(jt, str) and jt.strip().startswith("${JAVA_TOOL_OPTIONS")):
-        errs.append("batch 서비스 JAVA_TOOL_OPTIONS 는 ${JAVA_TOOL_OPTIONS:-} 치환이어야 합니다 (BatchLauncher 가 -e 로 주입)")
-    return errs
 
 
 def prepare_run_dir(run_dir: Path, launch_mode: bool) -> Path:

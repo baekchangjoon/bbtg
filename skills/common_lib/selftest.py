@@ -373,6 +373,51 @@ with tempfile.TemporaryDirectory() as _pd2:
     check("REQ-126: 정리 중 TimeoutExpired 가 원래 예외를 가리지 않음", _raised2, FileNotFoundError)
     check("REQ-126: 정리 타임아웃이 teardown_error 로 기록", ("teardown_error" in _data2, "error" in _data2), (True, True))
 
+# REQ-148a: precheck_compose 공용화 — service 매개변수로 scheduled / scheduled-inject 서비스를 검사한다
+import json as _pj  # noqa: E402
+import os as _pos  # noqa: E402
+import stat as _pst  # noqa: E402
+_pc_dir = Path(tempfile.mkdtemp(prefix="bbtg-precheck-"))
+_pc_fake = _pc_dir / "fake-docker.sh"
+_pc_fake.write_text('#!/bin/sh\ncat "$FAKE_COMPOSE_JSON"\n', encoding="utf-8")       # compose config --format json 흉내
+_pc_fake.chmod(_pc_fake.stat().st_mode | _pst.S_IXUSR)
+_PC_LOADER = "org.springframework.boot.loader.launch.PropertiesLauncher"
+_pc_services = {
+    "db": {"image": "mysql"},
+    "scheduled": {"profiles": ["scheduled"], "environment": {"TZ": "UTC", "JAVA_TOOL_OPTIONS": "${JAVA_TOOL_OPTIONS:-}"},
+                  "entrypoint": ["java", "-jar", "/app/app.jar"]},
+    "scheduled-inject": {"profiles": ["scheduled"], "environment": {"TZ": "UTC", "JAVA_TOOL_OPTIONS": "${JAVA_TOOL_OPTIONS:-}"},
+                         "volumes": [{"type": "bind", "source": "./jacoco-agent", "target": "/jacoco"}],          # /bbtg 볼륨 누락
+                         "entrypoint": ["java", "-cp", "/app/app.jar", "-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib", _PC_LOADER]},
+}
+(_pc_dir / "cfg.json").write_text(_pj.dumps({"services": _pc_services}), encoding="utf-8")
+_pos.environ["FAKE_COMPOSE_JSON"] = str(_pc_dir / "cfg.json")
+try:
+    from common_lib.coverage_tools import precheck_compose as _precheck  # noqa: E402
+except ImportError:
+    _precheck = None
+if _precheck is None:
+    check("REQ-148a: precheck_compose 가 coverage_tools 에 있음", False, True)
+else:
+    check("REQ-148a: precheck_compose(service=\"scheduled\") 통과", _precheck(_pc_dir / "c.yml", docker_cmd=(str(_pc_fake),), service="scheduled",
+                                                                       require_profiles=("scheduled",), require_tz=True), [])
+    _pc_errs = _precheck(_pc_dir / "c.yml", docker_cmd=(str(_pc_fake),), service="scheduled-inject", require_profiles=("scheduled",),
+                         require_bbtg_volume=True, require_tz=True, launcher_classes=(_PC_LOADER,))
+    check("REQ-148a: scheduled-inject /bbtg 볼륨 누락 → 1건", (len(_pc_errs), any("/bbtg 대상 볼륨" in e for e in _pc_errs)), (1, True))
+    _pc_services["scheduled-inject"]["volumes"].append("./bbtg-override:/bbtg:ro")                                           # 단축 문법 볼륨
+    _pc_services["scheduled-inject"]["environment"]["TZ"] = "Asia/Seoul"
+    _pc_services["scheduled-inject"]["entrypoint"] = ["java", "-jar", "/app/app.jar"]
+    (_pc_dir / "cfg.json").write_text(_pj.dumps({"services": _pc_services}), encoding="utf-8")
+    _pc_errs2 = _precheck(_pc_dir / "c.yml", docker_cmd=(str(_pc_fake),), service="scheduled-inject", require_profiles=("scheduled",),
+                          require_bbtg_volume=True, require_tz=True, launcher_classes=(_PC_LOADER,))
+    check("REQ-148a: TZ≠UTC·런처/loader.path 누락 → 2건 (단축 볼륨은 인정)",
+          (len(_pc_errs2), any("TZ" in e for e in _pc_errs2), any("loader.path" in e for e in _pc_errs2), any("볼륨" in e for e in _pc_errs2)),
+          (2, True, True, False))
+    check("REQ-148a: 없는 서비스 → 서비스명 포함 메시지", any("scheduled-x 서비스가 없습니다" in e for e in _precheck(
+        _pc_dir / "c.yml", docker_cmd=(str(_pc_fake),), service="scheduled-x")), True)
+_pos.environ.pop("FAKE_COMPOSE_JSON", None)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

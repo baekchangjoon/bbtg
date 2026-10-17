@@ -441,6 +441,71 @@ def check_compose_java_tool_options(compose_path: Path) -> list:
     return warnings
 
 
+def _compose_env(svc: dict) -> dict:
+    env = svc.get("environment") or {}
+    if isinstance(env, list):
+        env = dict(e.split("=", 1) if "=" in e else (e, None) for e in env)
+    return env
+
+
+def _volume_targets(svc: dict) -> list:
+    """compose 정규화 모델의 volumes 대상 경로 목록 (long 문법 dict 와 short 문법 `src:dst[:mode]` 모두)."""
+    out = []
+    for v in svc.get("volumes") or []:
+        if isinstance(v, dict):
+            out.append(v.get("target"))
+        elif isinstance(v, str):
+            parts = v.split(":")
+            out.append(parts[1] if len(parts) >= 2 else parts[0])
+    return out
+
+
+def precheck_compose(compose_path: Path, docker_cmd=("docker",), service="batch", require_profiles=("batch",),
+                     require_bbtg_volume=False, require_tz=False, launcher_classes=()) -> list:
+    """`docker compose -f <file> config --no-interpolate --format json` 결과로 서비스를 검사한다 (spec §4.2 동작 1, 2차 §4.5).
+
+    정규식이 아니라 compose 가 정규화한 모델을 보므로 들여쓰기·flow/block 리스트·map/list 형 environment 와 무관하다.
+    --no-interpolate 로 `${JAVA_TOOL_OPTIONS:-}` 치환식을 원문 그대로 받는다. 기본값은 1차(run-batch-job) 동작과 동일하다.
+    2차(run-scheduled-job): service="scheduled"/"scheduled-inject", require_tz(TZ == UTC),
+    require_bbtg_volume(/bbtg 대상 볼륨), launcher_classes(entrypoint 에 Boot 로더 클래스 + loader.path 3경로).
+    """
+    cmd = list(docker_cmd) + ["compose", "-f", str(compose_path), "config", "--no-interpolate", "--format", "json"]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return ["docker compose config 를 실행할 수 없습니다 (%s) — Docker 와 compose v2 가 필요합니다" % exc]
+    if p.returncode != 0:
+        return ["docker compose config 실패 (rc=%d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-800:])]
+    try:
+        cfg = json.loads(p.stdout)
+    except ValueError:
+        return ["docker compose config 출력을 JSON 으로 읽을 수 없습니다 (compose v2 의 --format json 필요)"]
+    svc = (cfg.get("services") or {}).get(service)
+    if svc is None:
+        return ["compose 에 %s 서비스가 없습니다: %s" % (service, compose_path)]
+    errs = []
+    profiles = svc.get("profiles") or []
+    missing = [pr for pr in require_profiles if pr not in profiles]
+    if missing:
+        errs.append("%s 서비스에 profiles: [%s] 가 없습니다 — up 시 기동되어 버립니다" % (service, ", ".join(missing)))
+    env = _compose_env(svc)
+    jt = env.get("JAVA_TOOL_OPTIONS")
+    if not (isinstance(jt, str) and jt.strip().startswith("${JAVA_TOOL_OPTIONS")):
+        launcher = "BatchLauncher" if service == "batch" else "ScheduledLauncher/InvokeLauncher"
+        errs.append("%s 서비스 JAVA_TOOL_OPTIONS 는 ${JAVA_TOOL_OPTIONS:-} 치환이어야 합니다 (%s 가 -e 로 주입)" % (service, launcher))
+    if require_tz and env.get("TZ") != "UTC":
+        errs.append("%s 서비스 environment TZ 는 UTC 여야 합니다 (현재 %r) — 시계 기준 단일화 (spec §2.3)" % (service, env.get("TZ")))
+    if require_bbtg_volume and "/bbtg" not in _volume_targets(svc):
+        errs.append("%s 서비스에 /bbtg 대상 볼륨(./bbtg-override:/bbtg:ro)이 없습니다 — override.jar 를 읽을 수 없습니다" % service)
+    if launcher_classes:
+        ep = svc.get("entrypoint") or []
+        ep_text = " ".join(ep) if isinstance(ep, list) else str(ep)
+        if not any(lc in ep_text for lc in launcher_classes) or "loader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib" not in ep_text:
+            errs.append("%s 서비스 entrypoint 에 Boot 로더 클래스(PropertiesLauncher 등)와 -Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib 가 필요합니다 (현재 %r)"
+                        % (service, ep_text))
+    return errs
+
+
 def _compose_cmd(compose_file: str, project_name: str = "") -> list:
     """docker compose 기본 커맨드 구성 (-p 프로젝트 이름 지원)."""
     cmd = ["docker", "compose"]
