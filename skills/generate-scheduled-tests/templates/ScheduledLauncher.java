@@ -52,26 +52,45 @@ final class ScheduledLauncher implements AutoCloseable {
         return String.format("%d %d %d %d %d ? %d", z.getSecond(), z.getMinute(), z.getHour(), z.getDayOfMonth(), z.getMonthValue(), z.getYear());
     }
 
-    /** batch-map coexisting + sys prop test.scheduled.coexisting-crons("<name>=<cron>[@zone][;…]") 병합 → 가드 입력 {name, cron, zone, dialect}. */
+    /** batch-map coexisting + sys prop test.scheduled.coexisting-crons("<name>=<cron>[@zone][;…]") 병합 → 가드 입력 {name, cron, zone, dialect}.
+     *  cron "-"(Spring CRON_DISABLED)는 발화하지 않으므로 가드 대상에서 뺀다. */
     static List<String[]> coexistingCrons(Map<String, Object> entry) {
         List<String[]> out = new ArrayList<>();
         for (Object o : MiniJson.list(entry.get("coexisting"))) {
             Map<String, Object> c = MiniJson.map(o);
-            if (c.get("cron") != null && !String.valueOf(c.get("trigger")).endsWith("externalized"))   // 리터럴 cron = 하드코딩 (quartz.jdbc/ram 의 리터럴 트리거 포함)
+            if (c.get("cron") != null && !"-".equals(MiniJson.str(c.get("cron")).trim()) && !String.valueOf(c.get("trigger")).endsWith("externalized"))   // 리터럴 cron = 하드코딩 (quartz.jdbc/ram 의 리터럴 트리거 포함)
                 out.add(new String[]{MiniJson.str(c.get("name")), MiniJson.str(c.get("cron")), c.get("zone") == null ? "UTC" : MiniJson.str(c.get("zone")),
                         c.get("cron_dialect") == null ? "spring" : MiniJson.str(c.get("cron_dialect"))});
         }
         for (String item : System.getProperty("test.scheduled.coexisting-crons", "").split(";")) {
             if (item.isBlank()) continue;
-            int eq = item.indexOf('=');
-            String name = item.substring(0, eq);
-            String rest = item.substring(eq + 1);
-            int at = rest.lastIndexOf('@');
-            String cron = at > 0 ? rest.substring(0, at) : rest;
-            String zone = at > 0 ? rest.substring(at + 1) : "UTC";
-            out.add(new String[]{name, cron, zone, cron.trim().split("\\s+").length == 7 ? "quartz" : "spring"});
+            String[] parsed = parseCoexistingItem(item.trim());
+            if (parsed != null) out.add(parsed);
         }
         return out;
+    }
+
+    /** sys prop 항목 "<name>=<cron>[@zone]" → {name, cron, zone, dialect(7필드 = quartz)}. cron "-" 는 null(가드 대상 아님).
+     *  형식 오류(이름·cron 없음, 필드 수 ≠ 6·7, zone 해석 불가)는 항목을 밝힌 AssertionError — 조용히 건너뛰면 가드가 공허해진다. */
+    static String[] parseCoexistingItem(String item) {
+        String format = " — 형식 <FQN#method 또는 group.name>=<cron 6필드 | Quartz 7필드>[@<zone>], 항목 구분 ';'";
+        int eq = item.indexOf('=');
+        if (eq <= 0) throw new AssertionError("test.scheduled.coexisting-crons 항목 형식 오류: '" + item + "' (이름= 없음)" + format);
+        String name = item.substring(0, eq).trim(), rest = item.substring(eq + 1).trim();
+        int at = rest.lastIndexOf('@');
+        String cron = (at >= 0 ? rest.substring(0, at) : rest).trim();
+        String zone = at >= 0 ? rest.substring(at + 1).trim() : "UTC";
+        if (cron.isEmpty()) throw new AssertionError("test.scheduled.coexisting-crons 항목 형식 오류: '" + item + "' (cron 없음)" + format);
+        if ("-".equals(cron)) return null;
+        int fields = cron.split("\\s+").length;
+        if (fields != 6 && fields != 7)
+            throw new AssertionError("test.scheduled.coexisting-crons 항목 형식 오류: '" + item + "' (cron 필드 " + fields + "개 — 6 또는 7)" + format);
+        try {
+            ZoneId.of(zone);
+        } catch (java.time.DateTimeException e) {
+            throw new AssertionError("test.scheduled.coexisting-crons 항목 형식 오류: '" + item + "' (zone '" + zone + "' 해석 불가: " + e.getMessage() + ")" + format);
+        }
+        return new String[]{name, cron, zone, fields == 7 ? "quartz" : "spring"};
     }
 
     /** 런타임 가드: 동거 하드코딩 cron 이 관측 창 안에 발화하면 컨테이너를 띄우지 않는다 (REQ-162). */

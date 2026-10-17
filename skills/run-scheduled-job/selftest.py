@@ -427,7 +427,7 @@ if not _JDK17:
     skip("REQ-131c (Java 상호 계약)", "JDK 17+ 없음")
 else:
     _cls = Path(tempfile.mkdtemp(prefix="rsj-reg-"))
-    _tpl = {"Db.java": _REPO / "skills/generate-batch-tests/templates/Db.java", "SchemaDb.java": _REPO / "skills/generate-scheduled-tests/templates/SchemaDb.java",
+    _tpl = {"SchemaDb.java": _REPO / "skills/generate-scheduled-tests/templates/SchemaDb.java",
             "TestSchema.java": _REPO / "skills/generate-scheduled-tests/templates/TestSchema.java"}
     for _n, _src in _tpl.items():
         (_cls / _n).write_text(_src.read_text(encoding="utf-8").replace("package ${PACKAGE};", ""), encoding="utf-8")

@@ -133,6 +133,19 @@ public class SchemaProbe {
             r("d.orders", tableCount(s.name(), "ORDERS"));
             r("d.shedlock", tableCount(s.name(), "shedlock"));
         }
+        // (h) 인프라 DDL 판정은 파일 이름만 — 상위 디렉터리 quartz-settle 의 업무 DDL 은 건너뛰고, Spring Batch 메타 DDL 은 적용 (최종 리뷰 #6·#7)
+        Path qdir = Files.createDirectories(work.resolve("quartz-settle"));
+        Path qbiz = qdir.resolve("00-init-schema.sql"), qbatch = qdir.resolve("01-spring-batch-schema.sql");
+        Files.writeString(qbiz, "CREATE TABLE INVOICE (ID INT PRIMARY KEY);\n", StandardCharsets.UTF_8);
+        Files.writeString(qbatch, "CREATE TABLE BATCH_JOB_INSTANCE (JOB_INSTANCE_ID BIGINT PRIMARY KEY);\n", StandardCharsets.UTF_8);
+        System.setProperty("test.schema.registry", work.resolve("reg-h.txt").toString());
+        System.setProperty("test.schema.ddl", qbiz + "," + qbatch + "," + shed);
+        System.out.println("--- h");
+        try (TestSchema s = TestSchema.create("T14")) {
+            r("h.invoice", tableCount(s.name(), "INVOICE"));
+            r("h.batch", tableCount(s.name(), "BATCH_JOB_INSTANCE"));
+            r("h.shedlock", tableCount(s.name(), "shedlock"));
+        }
         System.setProperty("test.schema.ddl-strategy", "files");
 
         // (g) 이미 존재하는 스키마 → DROP 후 재생성

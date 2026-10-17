@@ -285,6 +285,15 @@ def run_checks():
     check("REQ-162: quartz.jdbc 하드코딩 cron(literal) → 관측 창 안에 발화 FAIL, cron null(외부화) 은 대상 아님",
           (g_q[1].startswith("guard=FAIL") if len(g_q) > 1 else False, "관측 창 안에 발화" in "".join(g_q), "health.ping=" in "".join(g_q)), (True, True, True))
     check("REQ-162: quartz 방언 동거 cron FAIL, 외부화 cron 은 가드 대상 아님", (g_f[1].startswith("guard=FAIL") if len(g_f) > 1 else False, "ext=" in "".join(g_f)), (True, False))
+    g_dis = guard(None, "2026-10-17T02:59:30Z", coexisting=[{"name": "com.x.Off#off", "trigger": "scheduled.hardcoded", "cron": "-"}],
+                  extra_props=["-Dtest.scheduled.coexisting-crons=com.x.Off2#off=-"])
+    check("REQ-162g: 동거 cron \"-\"(CRON_DISABLED, batch-map·sys prop) → 가드 대상 아님 (guard=OK)", g_dis[1] if len(g_dis) > 1 else g_dis, "guard=OK")
+    bad_items = ["noequals", "=0 0 3 * * *", "com.x.A#a=", "com.x.A#a=0 0 3 * *", "com.x.A#a=0 0 3 * * *@Not/AZone"]
+    bad_out = []
+    for item in bad_items:
+        g_bad = guard(None, "2026-10-17T10:00:00Z", coexisting=[], extra_props=["-Dtest.scheduled.coexisting-crons=com.x.Ok#ok=0 0 3 * * *;" + item])
+        bad_out.append((g_bad[1].startswith("guard=FAIL") and "test.scheduled.coexisting-crons" in g_bad[1] and item in g_bad[1]) if len(g_bad) > 1 else g_bad)
+    check("REQ-162h: test.scheduled.coexisting-crons 형식 오류 항목 → AssertionError(guard=FAIL) + 항목명 (5종)", bad_out, [True] * len(bad_items))
 
     # ---------- REQ-124a / 125: InvokeLauncher --dry-run ----------
     def inv_dry(target, props=()):
@@ -384,6 +393,15 @@ def run_checks():
           [(c, d, n, e, ov.get("oracle.%d" % k)) for k, (c, d, n, z, e) in enumerate(cron_cases)
            if e != "UNSUPPORTED" and (ov.get("oracle.%d" % k) or "").replace(".000Z", "Z") != e], [])
 
+    # ---------- 최종 리뷰 #11: SchemaDb·TestSchema 는 1차 Db 없이 자립 (프로젝트 고유 Db 재사용과 무관) ----------
+    solo = _WORK / "solo-src"
+    solo.mkdir(exist_ok=True)
+    for n in ("SchemaDb", "TestSchema"):
+        (solo / (n + ".java")).write_text((TEMPLATES / (n + ".java")).read_text(encoding="utf-8").replace("${PACKAGE}", PKG), encoding="utf-8")
+    sc = subprocess.run([JAVAC, "--release", "17", "-encoding", "UTF-8", "-d", str(_WORK / "solo-classes"), str(solo / "SchemaDb.java"), str(solo / "TestSchema.java")],
+                        capture_output=True, text=True, timeout=120)
+    check("Final#11: SchemaDb·TestSchema 만으로 컴파일 (Db 의존 없음)", (sc.returncode, sc.stderr[-600:]), (0, ""))
+
     # ---------- REQ-130 / 131 / 136: TestSchema ----------
     h2_props = ["-Dtest.schema.dialect=h2", "-Dtest.schema.grant=false", "-Dtest.db.user=sa", "-Dtest.db.password=", "-Dtest.db.admin.user=sa",
                 "-Dtest.db.admin.password=", "-Dtest.schema.base=settledb"]
@@ -431,6 +449,8 @@ def run_checks():
           (sv.get("c.thrown") not in (None, "none"), "TestSchema: compensate DROP settledb_T11" in seg_c, sv.get("c.exists"), sv.get("c.registry")),
           (True, True, "false", "+settledb_T11|-settledb_T11"))
     check("REQ-130d: app_migration → 업무 DDL 건너뜀, shedlock 만", (sv.get("d.orders"), sv.get("d.shedlock")), ("0", "1"))
+    check("REQ-130h: app_migration 인프라 판정은 파일 이름만 (상위 디렉터리 quartz-settle 의 업무 DDL 제외, 01-spring-batch-schema 적용)",
+          (sv.get("h.invoice"), sv.get("h.batch"), sv.get("h.shedlock")), ("0", "1", "1"))
     check("REQ-130g: 이미 존재하는 스키마(H2 90078) → DROP 후 재생성", (sv.get("g.created"), sv.get("g.leftover")), ("settledb_T13", "0"))
     check("REQ-131a: 8스레드 × 100회 create/drop → 1600줄(+800/-800)·잔존 ∅·찢어진 줄 0·오류 0",
           (sv.get("131a.lines"), sv.get("131a.plus"), sv.get("131a.minus"), sv.get("131a.residual"), sv.get("131a.torn"), sv.get("131a.errors")),

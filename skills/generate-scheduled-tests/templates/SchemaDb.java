@@ -1,7 +1,9 @@
 package ${PACKAGE};
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -14,8 +16,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** 테스트별 스키마 전용 인스턴스 JDBC 헬퍼 (bbtg generate-scheduled-tests 템플릿). TestSchema.db() 가 돌려준다.
- *  1차 Db 의 static API 는 그대로 두고(고정 테스트 호환), 리소스 읽기·SQL 분할은 Db 의 static 헬퍼를 재사용한다. 내부 클래스 import 없음. */
+ *  자립형 — 1차 Db 에 의존하지 않는다(프로젝트 고유 Db 를 재사용해도 SchemaDb·TestSchema 는 그대로 컴파일된다). 리소스 읽기·SQL 분할 규칙은
+ *  1차 Db 와 같다. 내부 클래스 import 없음. */
 final class SchemaDb {
+    /** 컨테이너 DB 초기화가 끝날 때까지의 접속 재시도 상한 (1차 Db 와 같은 값). */
+    static final long CONNECT_TIMEOUT_MS = 120_000;
     private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([A-Z_]+)}");
     private final String url, user, password;
 
@@ -23,9 +28,9 @@ final class SchemaDb {
 
     String url() { return url; }
 
-    /** 접속 재시도 — 컨테이너 DB 초기화가 끝날 때까지 Db.CONNECT_TIMEOUT_MS 동안 1초 간격. */
+    /** 접속 재시도 — 컨테이너 DB 초기화가 끝날 때까지 CONNECT_TIMEOUT_MS 동안 1초 간격. */
     Connection connect() throws SQLException, InterruptedException {
-        long deadline = System.currentTimeMillis() + Db.CONNECT_TIMEOUT_MS;
+        long deadline = System.currentTimeMillis() + CONNECT_TIMEOUT_MS;
         while (true) {
             try {
                 return DriverManager.getConnection(url, user, password);
@@ -47,12 +52,12 @@ final class SchemaDb {
 
     /** classpath SQL 리소스 실행. `${KEY}` 는 문자열 치환이 아니라 PreparedStatement 파라미터로 바인딩한다 (Db.execute 와 같은 규칙). */
     void executeFile(String resourcePath, Map<String, String> params) throws SQLException, InterruptedException, IOException {
-        executeScript(Db.resource(resourcePath), params);
+        executeScript(resource(resourcePath), params);
     }
 
     void executeScript(String script, Map<String, String> params) throws SQLException, InterruptedException {
         try (Connection c = connect()) {
-            for (String statement : Db.splitSqlStatements(script)) {
+            for (String statement : splitSqlStatements(script)) {
                 List<String> values = new ArrayList<>();
                 Matcher m = PLACEHOLDER.matcher(statement);
                 StringBuilder sql = new StringBuilder();
@@ -121,5 +126,59 @@ final class SchemaDb {
             ps.setObject(i + 1, args[i]);
         }
         return ps;
+    }
+
+    /** classpath 리소스를 UTF-8 문자열로 읽는다. */
+    static String resource(String path) throws IOException {
+        try (InputStream in = SchemaDb.class.getClassLoader().getResourceAsStream(path)) {
+            if (in == null) {
+                throw new IllegalArgumentException("classpath 리소스 없음: " + path);
+            }
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /** 따옴표·주석 인지 분할 — 문자열 리터럴 안의 세미콜론에서 문장을 끊지 않는다 (1차 Db.splitSqlStatements 와 같은 규칙). */
+    static List<String> splitSqlStatements(String script) {
+        List<String> out = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        char quote = 0;
+        for (int i = 0; i < script.length(); i++) {
+            char ch = script.charAt(i);
+            if (quote != 0) {
+                cur.append(ch);
+                if (ch == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (ch == '-' && i + 1 < script.length() && script.charAt(i + 1) == '-') {
+                while (i < script.length() && script.charAt(i) != '\n') {
+                    i++;
+                }
+                cur.append('\n');
+                continue;
+            }
+            if (ch == '\'' || ch == '"' || ch == '`') {
+                quote = ch;
+                cur.append(ch);
+                continue;
+            }
+            if (ch == ';') {
+                addIfNotBlank(out, cur);
+                cur.setLength(0);
+                continue;
+            }
+            cur.append(ch);
+        }
+        addIfNotBlank(out, cur);
+        return out;
+    }
+
+    private static void addIfNotBlank(List<String> out, StringBuilder statement) {
+        String s = statement.toString().trim();
+        if (!s.isEmpty()) {
+            out.add(s);
+        }
     }
 }
