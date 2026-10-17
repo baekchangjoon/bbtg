@@ -20,6 +20,7 @@
   - (a) Given fixture `tests/springboot-listener`, When `inspect-batch --path . --list`, Then Kafka 리스너 6건(`OrderEventListener#onOrderCreated`, `PaymentListener#onPayment`, `StatsListener#onPageView`, `AuditListener#onAudit`, `CouponListener#onCoupon`, `SlowListener#onSlow`)이 `message_listener`로 출력되고 exit 0이다.
   - (b) Given 클래스 수준 `@KafkaListener(topics="t")` + `@KafkaHandler` 메서드 2개(정적 소스), Then 진입점 2건으로 나뉘고 둘 다 `destination.name == "t"`이며, `competing_peers`가 비어 있다.
   - (c) Given `--listener com.example.order.listener.OrderEventListener#onOrderCreated`, Then batch-map에 `file_stem == "order-event-listener-on-order-created"`, `pascal_name == "OrderEventListenerOnOrderCreated"`, `start_method.signature`가 기록된다.
+  - (d) Given `topics = {"m1", "m2"}`(정적 소스 `MultiTopic`), Then `destination.name == "m1"`, `destination.extra_topics == ["m2"]`.
 - 검증 레벨: 하네스(#1, #2) + selftest
 
 ### REQ-202 — Rabbit 리스너 진입점 탐지와 route
@@ -28,8 +29,8 @@
 - 수용기준:
   - (a) Given fixture, When `--list`, Then `InventoryListener#onStock`, `TallyListener#onTally`, `SlowRabbitListener#onSlow`가 `message_listener`/`rabbitmq`로 출력된다.
   - (b) Given `bindings=@QueueBinding(value=@Queue("${app.rabbit.stock-queue}", arguments=…), exchange=@Exchange(value="inventory", type="topic"), key="stock.updated")`, Then `rabbit.routes.input == {exchange:"inventory", exchange_type:"topic", routing_key:"stock.updated", queue:<해석값>}`이고 `queue_arguments`에 `x-dead-letter-exchange`가 들어간다. `rabbit.routes.dlq`는 DLX exchange와 dead-letter routing key로 채워진다.
-  - (c) Given `queues="${app.rabbit.tally-queue}"`만 있음, Then `routes.input.exchange == ""`, `routing_key == <큐 이름>`.
-  - (d) Given `@SendTo("replyQueue")`(기본 exchange 출력, 정적 소스), Then `routes.reply.observe == "unsupported"`와 경고가 기록된다.
+  - (c) Given `queuesToDeclare = @Queue("${app.rabbit.tally-queue}")`(fixture `TallyListener`) 또는 `queues = "…"`만 있음, Then `routes.input.exchange == ""`, `routing_key == <큐 이름>`.
+  - (d) Given `@SendTo("replyQueue")`(기본 exchange 출력, 정적 소스 `DefaultExchangeReply`), Then `routes.reply.observe == "unsupported"`와 경고가 기록된다.
 - 검증 레벨: 하네스(#5) + selftest
 
 ### REQ-203 — 목적지·consumer group 해석과 fail-closed
@@ -40,6 +41,8 @@
   - (b) Given `topics="payments"`, Then `externalized == false`.
   - (c) group 우선순위는 `groupId` 속성 → `id` 속성 → `spring.kafka.consumer.group-id`이다. selftest 3건에서 각각 `group.source == "groupId"|"id"|"consumer-group-id"`로 기록된다.
   - (d) Given `groupId="${missing.group}"`이고 값이 어디에도 없음(정적 소스), Then `generation == "unsupported"`이고 사유에 `missing.group`이 들어간다. 해당 진입점은 `plan-tests`가 케이스를 만들지 않는다.
+  - (e) Given `groupId="g-attr"`와 `properties="group.id=g-prop"`가 함께 있음(정적 소스 `GroupPropListener`), Then `group.id == "g-attr"`, `source == "groupId"`.
+  - (f) group별 실효 `auto.offset.reset`(리스너 `properties` > `spring.kafka.consumer.auto-offset-reset` > 기본 `latest`)을 `group.auto_offset_reset`에 기록한다.
 - 검증 레벨: selftest + 하네스(#2, #3)
 
 ### REQ-204 — 설정 해석 우선순위 (`--spring-profile`, `--prop`)
@@ -56,7 +59,7 @@
 - 유형: Functional / 우선순위: Must
 - 설명: Kafka `DefaultErrorHandler`/`DeadLetterPublishingRecoverer`/백오프/non-retryable, Rabbit 재시도 인터셉터·recoverer·DLX를 `error_handling`에 기록한다.
 - 수용기준:
-  - (a) Given fixture `OrderEventListener`, Then `error_handling.handler == "DefaultErrorHandler"`, `backoff == {kind:"fixed", interval_ms:200, max_attempts:3}`, `dlt.topic == "orders.DLT"`, `non_retryable`에 `InvalidOrderException`이 있다.
+  - (a) Given fixture `OrderEventListener`(전역 `DefaultErrorHandler` 빈 `FixedBackOff(200, 2)`), Then `error_handling.handler == "DefaultErrorHandler"`, `backoff == {kind:"fixed", interval_ms:200, max_attempts:3}`, `dlt.topic == "orders.DLT"`, `non_retryable`에 `InvalidOrderException`이 있다. `max_attempts`는 **총 시도 수**(`FixedBackOff`의 재시도 횟수 + 1)다. 같은 빈이 적용되는 `PaymentListener`도 `max_attempts == 3`, `dlt.topic == "payments.DLT"`이다.
   - (b) Given 목적지 리졸버 람다를 가진 `DeadLetterPublishingRecoverer`(정적 소스), Then `dlt.topic == "unknown"`과 경고가 기록된다.
   - (c) Given fixture `InventoryListener`, Then `error_handling.retry.max_attempts == 3`, `recoverer == "RejectAndDontRequeueRecoverer"`, DLQ route가 기록된다.
 - 검증 레벨: selftest + 하네스(#2, #5)
@@ -84,7 +87,7 @@
   - (b) Given `Long orderId`만 있고 컬럼이 `BIGINT`(selftest), Then `mode == "numeric_range"`. Given `Integer id` 또는 `INT` 컬럼, Then `mode == "none"`과 경고.
   - (c) Given `UPDATE PAGE_STATS SET view_count = view_count + 1 WHERE day = ?`이고 키가 상관 필드에서 오지 않음(fixture `StatsListener`), Then `mode == "none"`.
   - (d) Given 페이로드가 `String`이고 본문에 `objectMapper.readValue(payload, X.class)`가 있음, Then X의 필드에서 후보를 찾는다.
-  - (e) `ListenerEnv.numericId(tid, n)`은 `Math.floorMod(tid.hashCode(), 1_000_000_000L) * 1000 + n`과 같고, n ∉ [0, 1000)이면 `IllegalArgumentException`을 던진다.
+  - (f) Given 상관 후보 필드의 DB 컬럼이 `VARCHAR(20)`(tid + 접미사 21자 미만 수용), Then 그 필드를 건너뛰고 경고하며, 다른 후보가 없으면 `none`이다.
 - 검증 레벨: selftest + 하네스(#2, #4)
 
 ### REQ-209 — 완료 모드 판정
@@ -97,18 +100,28 @@
   - (d) Given `AckMode.COUNT_TIME`(selftest), Then `offset_commit`이고 `completion.extra_timeout_ms == 5000`.
   - (e) Given Rabbit `ackMode="NONE"`(selftest), Then `poll_only`.
   - (f) Given `assignmentCommitOption = NEVER` 설정(selftest), Then 경고 "준비 게이트 휴리스틱"이 기록된다.
+  - (g) Given `AckMode.MANUAL`/`MANUAL_IMMEDIATE`이고 본문에서 동기적으로 `ack.acknowledge()`(selftest), Then `offset_commit`이고 경고 "ack 미호출 가능성"이 기록된다.
+  - (h) Given `AckMode.TIME` 또는 `AckMode.COUNT`(selftest 각 1건), Then `offset_commit`이고 `extra_timeout_ms == 5000`(ackTime 리터럴이 있으면 그 값).
+  - (i) Given Rabbit `ackMode = "MANUAL"`이고 `Channel.basicAck`를 실행기·`@Async` 메서드에 위임(selftest), Then `poll_only`.
 - 검증 레벨: selftest + 하네스(#6)
 
 ### REQ-210 — 격리 모드 선택
 - 유형: Functional / 우선순위: Must
 - 설명: spec §3.1 표대로 `isolation.mode`를 정한다.
 - 수용기준:
-  - (a) Given `correlation.mode == payload_field`, Then `shared_correlated`.
+  - (a) Given `correlation.mode ∈ {payload_field, numeric_range}`이고 `competing_peers`가 비어 있음, Then `shared_correlated`. 경쟁 소비자가 있으면 REQ-211c를 따른다.
   - (b) Given 상관 `none` + 목적지 외부화 + `listener-startup.json`의 `injection_ok == true && isolation_ok == true`(fixture `StatsListener`), Then `isolated_instance`.
   - (c) Given (b)인데 `isolation_ok == false`(selftest), Then `serialized`.
   - (d) Given 상관 `none` + 하드코딩 목적지(fixture `AuditListener`), Then `serialized`.
   - (e) Given `listener-startup.json`이 없음, Then `injection.supported == "unknown"` + 경고. 상관 `none`이면 `serialized`.
-  - (f) Given `--listener-isolation serialized`를 `shared_correlated` 진입점에 강제, Then `serialized`로 기록하고 경고는 내지 않는다(보수적 강제). `isolated_instance`를 조건 불충족 진입점에 강제하면 경고와 함께 유지한다.
+  - (f) 강제 표(`--listener-isolation`):
+
+    | 강제값 | 조건 충족 | 조건 불충족 |
+    |---|---|---|
+    | `serialized` | 적용, 경고 없음 | 적용, 경고 없음. 단 경쟁 소비자가 있으면 `generation=unsupported` 유지 + 경고 |
+    | `isolated_instance` | 적용 | 적용 + 경고 "조건 불충족(<사유>)" |
+    | `shared_correlated` | 적용 | 적용 + 경고 "상관 없음 — 거짓 실패 가능". 경쟁 소비자가 있으면 거부(exit 2) |
+  - (g) Given `correlation.mode == uncertain`, Then batch-map `isolation.mode == "serialized"`, `isolation.pending_choice == true`이다. 지시서 B4 확인 질문에서 바꿀 수 있다.
 - 검증 레벨: selftest + 하네스(#2, #4)
 
 ### REQ-211 — 경쟁 소비자 처리
@@ -120,7 +133,7 @@
 - 검증 레벨: selftest + E2E-L14
 
 ### REQ-212 — fanout 동료 기록
-- 유형: Functional / 우선순위: Should
+- 유형: Functional / 우선순위: Should(정적 기록·계획만 대상. 런타임 검증은 REQ-273으로 연기)
 - 수용기준:
   - (a) Given 같은 토픽·다른 group의 두 리스너(selftest), Then `fanout_peers[]`에 기록하고, `plan-tests`가 `fanout_<method>` 케이스를 제안한다.
 - 검증 레벨: selftest
@@ -136,6 +149,7 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) Given `topicPattern`, `topicPartitions`, 배치 리스너(`List<…>` 파라미터), Kafka Streams(`@EnableKafkaStreams` + `KStream` 빈)(정적 소스), Then 각각 `generation == "unsupported"`와 사유가 기록되고 `--list`에 나타난다.
+  - (b) Given Spring Cloud Stream 함수형 바인딩(`@Bean Consumer<…>` + `spring.cloud.stream.bindings.*`), Reactor Kafka(`KafkaReceiver`)(정적 소스), Then `--list`에 `unsupported`로 등재된다. Given `spring.kafka.producer.transaction-id-prefix`, Then 해당 앱 리스너 batch-map `warnings`에 "Kafka 트랜잭션 — 원자성은 검증하지 않음"이 들어간다.
 - 검증 레벨: selftest + E2E-L14
 
 ### REQ-215 — `--list` 계약과 EntryPoint 모델
@@ -150,7 +164,7 @@
 ### REQ-216 — 동거 작업과 병렬 안전 판정
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Given fixture(`OutboxPublisher` `@Scheduled` 공존), Then 리스너 batch-map `coexisting[]`에 그 스케줄 작업이 들어가고, 공유 SUT 기동 인자에 `--app.outbox.cron=-`가 붙는다(실행기 selftest).
+  - (a) Given fixture(`OutboxPublisher` `@Scheduled` 공존), Then 리스너 batch-map `coexisting[]`에 그 스케줄 작업이 들어가고 `shared_overrides[]`에 `--app.outbox.cron=-`가 들어간다.
   - (b) verdict 매핑: `shared_correlated` → `partitioned`, `isolated_instance` → `partitioned`, `serialized` → `shared_scan`.
 - 검증 레벨: selftest + 하네스(#2)
 
@@ -179,7 +193,7 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) 모든 레코드에 `bbtg-tid: <tid>` 헤더가 붙는다. 사용자 헤더와 함께 보낸다.
-  - (b) 동기 전송(`acks=all`) 후 `Sent{topic, partition, offset}`을 돌려준다.
+  - (b) 런타임: 동기 전송(`acks=all`) 후 `Sent{topic, partition, offset}`을 돌려준다(E2E-L3 단언 라벨 `REQ-219b`).
   - (c) `serialization.type_header`가 있으면 `__TypeId__` 헤더를 붙인다.
 - 검증 레벨: selftest(dry-run) + E2E-L3
 
@@ -187,7 +201,7 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) 커밋 오프셋이 `sent.offset + 1` 이상이 되면 반환한다.
-  - (b) 타임아웃이면 `AssertionError`를 던진다. 메시지에 `처리 미완료`, topic, partition, offset, committed, group, group 상태가 들어간다.
+  - (b) 타임아웃이면 `AssertionError`를 던진다. 메시지에 `처리 미완료`, topic, partition, offset, committed, group, group 상태(state, members)가 들어가고, sys prop `test.listener.shared.container`가 있으면 그 컨테이너의 `docker inspect` State(`Status`, `ExitCode`, `OOMKilled`)도 들어간다. 판정은 `KafkaProbe.timeoutMessage(...)` 순수 함수 selftest로 한다.
   - (c) 런타임: SlowListener(3초 지연)에서 `awaitProcessed` 직후 DB가 1건이다. 장벽 없이 즉시 조회하면 0건임을 같은 테스트가 먼저 확인한다. 10회 반복해 오판 0이다.
 - 검증 레벨: selftest + E2E-L11
 
@@ -195,9 +209,9 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) `assign` + `endOffsets` 즉시 조회 + 명시 `seek`을 쓰고, `seekToEnd`는 쓰지 않는다(소스 정적 검사 selftest). `group.id`는 주지 않는다.
-  - (b) 구독 대상 토픽이 없으면 생성하고 시작 오프셋을 0으로 둔다.
-  - (c) `awaitRecord(pred, timeout)`가 타임아웃되면 `AssertionError("메시지 미수신: topic=… seen=<n>")`.
-  - (d) `recordsWithTid(quiet)`는 헤더나 값에 tid가 들어간 레코드만 돌려준다.
+  - (b) 런타임: 구독 대상 토픽이 없으면 생성하고 시작 오프셋을 0으로 둔다(E2E-L4 회신 토픽, 라벨 `REQ-221b`).
+  - (c) `awaitRecord(pred, timeout)`가 타임아웃되면 `AssertionError("메시지 미수신: topic=… seen=<n>")`. 메시지 형식은 `KafkaProbe.missMessage(...)` 순수 함수 selftest로, 실제 타임아웃은 E2E-L18 diagnostic(`KafkaMissDiagnosticTest`) 라벨 `REQ-221c`로 검증한다.
+  - (d) `recordsWithTid(quiet)`는 헤더나 값에 tid가 들어간 레코드만 돌려준다. 필터는 `KafkaProbe.hasTid(Rec, tid)` 순수 함수 selftest, 수신은 E2E-L3(DLT) 라벨 `REQ-221d`로 검증한다.
 - 검증 레벨: selftest + E2E-L3·L4
 
 ### REQ-222 — `RabbitProbe.publish` (mandatory + confirm)
@@ -211,7 +225,7 @@
 ### REQ-223 — Rabbit 완료 장벽 `awaitProcessed`
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) passive declare `messageCount == 0`이 된 뒤 갱신된 management 표본의 `messages_unacknowledged == 0`이 통계 간격을 두고 2회 연속이면 반환한다. 판정 함수 selftest는 표본 시계열 표 5건으로 검증한다(지연 표본 무시 포함).
+  - (a) confirm 후 최소 1초를 기다린 뒤 표본을 모은다. 표본은 `{clientTimeMs, ready(passive declare), unacked(management)}`다. ready가 처음 0이 된 클라이언트 시각을 t0라 한다. **`clientTimeMs ≥ t0 + 통계 간격`**이고 `ready == 0 && unacked == 0`인 표본이, 서로 통계 간격 이상 떨어져 2회 연속 나오면 반환한다. management 응답에는 통계 갱신 시각 필드가 없으므로, 표본 시각은 클라이언트 수신 시각으로 정의한다. 판정 함수 `RabbitProbe.drained(samples, t0, intervalMs)` selftest 표 5건: 지연 표본 무시, 연속 2회, 중간 비0 리셋, t0 이전 무시, 간격 미달 연속.
   - (b) 타임아웃 메시지에 `consumers`와 `messages_unacknowledged`가 들어간다. 소비자가 0이면 "리스너 미기동"이 들어간다.
   - (c) 런타임: SlowRabbitListener에서 REQ-220(c)와 같은 10회 오판 0.
   - (d) 통계 간격은 sys prop `test.rabbit.stats-interval-ms`(기본 500)로 받는다.
@@ -220,7 +234,7 @@
 ### REQ-224 — `RabbitProbe.subscribe(Route)`
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) 임시 `bbtg-probe-<tid>-<n>` 큐(`exclusive`, `autoDelete`)를 route exchange에 같은 routing key·바인딩 인자로 바인딩한다. 원본 큐를 직접 소비하지 않는다.
+  - (a) 임시 `bbtg-probe-<tid>-<n>` 큐(`exclusive`, `autoDelete`)를 route exchange에 같은 routing key·바인딩 인자로 바인딩한다. 원본 큐를 직접 소비하지 않는다. 바인딩 인자 조립은 `RabbitProbe.bindingFor(Route)` 순수 함수 selftest로, 실제 수신은 E2E-L5 라벨 `REQ-224a`로 검증한다.
   - (b) 기본 exchange route에 `subscribe`하면 `IllegalStateException("기본 exchange 출력 관측 미지원")`을 던진다.
   - (c) 런타임: DLQ route 구독으로 invalid 메시지의 tid 헤더를 수신한다.
 - 검증 레벨: selftest + E2E-L5
@@ -231,6 +245,7 @@
   - (a) `entry/group/destination/route`는 `test.listener.batch-map-dir`의 `<stem>.json`에서 읽는다.
   - (b) `sharedDb()`는 `test.listener.shared.db-url`에 접속한다. 값이 없으면 `AssertionError("공유 SUT 미기동 — run-listener-tests 로 실행")`.
   - (c) `kafkaBootstrap()`은 `test.kafka.bootstrap`, `rabbitUri()`는 `test.broker.url`, `rabbitMgmtUri()`는 `test.rabbit.mgmt-url`을 읽는다(2차까지의 키 재사용).
+  - (d) `numericId(tid, n)`은 `Math.floorMod(tid.hashCode(), 1_000_000_000L) * 1000 + n`과 같다. `0 ≤ n < 1000`이 아니면 `IllegalArgumentException`을 던진다.
 - 검증 레벨: selftest
 
 ### REQ-226 — `ListenerLauncher.startIsolated`
@@ -239,7 +254,8 @@
   - (a) 목적지 `<원래>.<tid>`를 만들기 **전에** `resources.txt`에 `+kafka-topic:`/`+rabbit-queue:`를 예약한다. 정적으로 아는 파생 DLT 이름도 예약한다.
   - (b) Rabbit은 원래 큐의 `queue_arguments`를 복사해 선언한다.
   - (c) 조립 인자에 `--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.ListenerIsolationConfig`, `--bbtg.invoke.target=none`, `--bbtg.invoke.exit=false`, `--bbtg.listener.target=…`, `--bbtg.listener.group-suffix=.<tid>`, `--<목적지 프로퍼티>=<원래>.<tid>`, `--spring.kafka.consumer.auto-offset-reset=earliest`가 들어간다(`--dry-run` selftest).
-  - (d) `BBTG_LISTENER_READY` 줄이 allowance 안에 나오지 않으면 `AssertionError("폴백 인스턴스 미준비…")`를 던지고 close 경로로 정리한다.
+  - (d) 준비 대기 함수 `ListenerLauncher.awaitReady(BufferedReader log, Duration allowance)`(순수 함수 selftest): `BBTG_LISTENER_READY … assigned=n`이면 반환한다. `result=ERROR exception=ListenerNotFound`이면 `AssertionError("폴백 대상 미매칭: candidates=…")`를, allowance를 넘기면 `AssertionError("폴백 인스턴스 미준비: allowance=…s")`를 던진다. `startIsolated`는 이 오류를 던지기 전에 close 경로로 정리한다.
+  - (e) `resources.txt`는 append-only `+`/`-` 로그다. 각 줄 append를 JVM 전역 `ReentrantLock` + `FileChannel.lock()`으로 직렬화한다. selftest: JVM 2개 × 스레드 8개가 예약·해제 400줄을 섞어 쓴 뒤 줄 손상 0이고, 상쇄 잔존 집합이 기대값과 같다.
 - 검증 레벨: selftest + E2E-L6·L7
 
 ### REQ-227 — `ListenerLauncher.close`
@@ -248,6 +264,7 @@
   - (a) `docker stop -t 10` → `docker rm` → 이름에 `.<tid>`가 들어간 토픽·큐 삭제 → group 삭제(500ms × 최대 20회 재시도) → 레지스트리 `-` 순서를 지킨다(dry-run 순서 출력).
   - (b) 두 번 호출해도 안전하다.
   - (c) 런타임: 반복 후 `.T<runId>` 토픽·group·큐가 0건이다.
+  - (d) 회신·DLT 목적지가 하드코딩된 공유 목적지(이름에 `.<tid>`가 없음)이면 삭제하지 않는다(dry-run 삭제 목록 selftest).
 - 검증 레벨: selftest + E2E-L6·L7
 
 ### REQ-228 — `ListenerIsolationConfig`: 비대상 컨테이너 기동 차단
@@ -262,8 +279,8 @@
 ### REQ-229 — `ListenerIsolationConfig`: 대상 group·위치·준비 신호
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) 대상 Kafka 컨테이너 기동 전에 `containerProperties.groupId`를 `<원래>+suffix`로 바꾼다. 리스너 수준 `auto.offset.reset`가 있으면 `earliest`로 덮는다(selftest에서 값 확인).
-  - (b) 할당 파티션이 비지 않으면(Kafka), 또는 활성 소비자가 1 이상이면(Rabbit) `BBTG_LISTENER_READY target=… group=… assigned=<n>`을 1줄 찍는다.
+  - (a) 대상 Kafka 컨테이너 기동 전에 `containerProperties.groupId`를 **`<원래>.<tid>`**(`--bbtg.listener.group-suffix=.<tid>`를 그대로 이어 붙인 값, 정식 표기)로 바꾼다. 리스너 수준 `auto.offset.reset`가 있으면 `earliest`로 덮는다(selftest에서 값 확인).
+  - (b) 런타임: 할당 파티션이 비지 않으면(Kafka), 또는 활성 소비자가 1 이상이면(Rabbit) `BBTG_LISTENER_READY target=… group=… assigned=<n>`을 1줄 찍는다(E2E-L6·L7 라벨 `REQ-229b`).
   - (c) 30초 안에 대상을 매칭하지 못하면 `result=ERROR exception=ListenerNotFound candidates=…`를 찍고 exit 3.
 - 검증 레벨: selftest + E2E-L6
 
@@ -283,15 +300,18 @@
   - (a) 순서: run 스키마 `<base>_T<runId>shr` 생성(레지스트리 `+`) → `docker compose run -d --name bbtg-<RUN>-listener --label bbtg.run=<RUN> … listener --spring.datasource.url=<run 스키마> <무력화 인자> <--prop 값>` → 준비 게이트 → 테스트 → `docker stop -t 10` → `docker rm` → 스키마 DROP(`-`). 가짜 docker selftest로 순서를 확인한다.
   - (b) `--no-shared`인데 공유 모드 테스트 클래스가 있으면 exit 3.
   - (c) 공유 SUT 컨테이너가 테스트 중 종료되면, 실행기가 종료 시 컨테이너 exit code와 `OOMKilled` 상태를 보고한다(selftest).
+  - (d) 공유 SUT 기동 인자는 모든 공유 모드 batch-map의 `shared_overrides[]` 합집합(중복 제거)과 `--prop` 값을 포함한다(fixture: `--app.outbox.cron=-`).
 - 검증 레벨: selftest + E2E-L2
 
 ### REQ-232 — 준비 게이트
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Kafka: `kafka-consumer-groups --describe` 출력에서 group이 공유 모드 진입점의 모든 파티션에 대해 `CURRENT-OFFSET != "-"`일 때만 통과한다(파서 selftest 4건: 미할당, `-` 존재, 모두 숫자, group 없음).
+  - (a) Kafka: group 상태가 `Stable`이고 구독 토픽의 모든 파티션이 멤버에게 할당돼 있어야 한다. 추가로 `group.auto_offset_reset == "latest"`이면 모든 파티션의 `CURRENT-OFFSET != "-"`까지 요구한다(spring-kafka `LATEST_ONLY_NO_TX`는 latest일 때만 할당 시 위치를 커밋한다). `earliest`면 할당까지만 본다(유실 위험 없음). 파서·판정 selftest 5건: 미할당, latest + `-` 존재, latest + 모두 숫자, earliest + `-`, group 없음.
   - (b) Rabbit: 대상 큐마다 `consumers ≥ 1`.
   - (c) `--ready-timeout` 초과 시 exit 3, 미준비 group/큐 목록, 로그 tail, 컨테이너·run 스키마 정리(잔존 0).
   - (d) 런타임: 병렬 5회 반복에서 각 run의 첫 테스트 메시지 유실이 0이다. `shared_ready_seconds`를 기록한다.
+  - (e) 다중 토픽 진입점은 `destination.name` + `extra_topics` 모든 토픽의 파티션을 본다(selftest).
+  - (f) 게이트 루프 중 공유 SUT 컨테이너 상태가 `exited`이면 시한을 기다리지 않고 즉시 exit 3이다. 출력에는 exit code와 로그 tail이 들어간다(selftest).
 - 검증 레벨: selftest + E2E-L9·L19
 
 ### REQ-233 — precheck
@@ -301,7 +321,7 @@
   - (b) 브로커 호스트 포트 불통, management API 무응답, 스키마 생성 권한 없음이면 exit 3.
   - (c) `--kafka-bootstrap`이 compose `kafka` 포트가 아니면 경고, `--allow-external-broker`가 없으면 exit 3.
   - (d) 공유 모드 group에 LAG > 0인 커밋 오프셋이 있으면 exit 3("이전 메시지 잔존").
-  - (e) 토픽 auto-create가 꺼져 있고 `--precreate-topics`(기본)이면 입력·DLT·회신 토픽을 미리 만들고 레지스트리에 `+`로 기록한다. 이 토픽 중 run이 만든 것만 종료 시 삭제한다.
+  - (e) `--precreate-topics`(기본 on)이면 auto-create 설정과 무관하게 입력·DLT·회신 토픽을 멱등 생성한다(`kafka-topics.sh --create --if-not-exists`, 절대경로 `/opt/kafka/bin`, `--bootstrap-server localhost:9092`). 정적 브로커 설정은 `--entity-default`로 보이지 않으므로 설정 조회 결과에 의존하지 않는다. 생성 결과가 `Created`인 토픽만 레지스트리에 `+kafka-topic:`으로 기록하고 종료 시 삭제한다. 이미 있던 토픽은 건드리지 않는다.
 - 검증 레벨: selftest + E2E-L19
 
 ### REQ-234 — `--build-override`
@@ -315,7 +335,8 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) `listener-startup.json`에 `injection_ok`, `isolation_ok`, `shared_ready_seconds`, `isolated_ready_seconds`, `grant_ok`, `recommended_allowance_seconds`를 기록한다.
-  - (b) `isolation_ok`는 프로브 전후 공유 group 멤버 수가 같고, 대상 group 이름이 `<원래>.<suffix>`일 때만 true다.
+  - (b) `isolation_ok`는 프로브 전후 공유 group 멤버 수가 같고, 대상 group 이름이 `<원래>.<프로브 tid>`일 때만 true다.
+  - (e) 런타임: E2E-L2 pre-step 산출 `listener-startup.json`에 (a)의 6개 필드가 있고 `isolation_ok == true`다(라벨 `REQ-235e`).
   - (c) 비-Boot jar이면 `injection_ok=false, isolation_ok=false`, exit 0. Boot인데 폴백 기동이 실패하면 exit 3.
   - (d) `recommended_allowance_seconds = clamp(ceil(isolated_ready_seconds × 2 × (1 + 병렬도/4)), 10, 120)`.
 - 검증 레벨: selftest + E2E-L2(pre-step)
@@ -338,7 +359,7 @@
 ### REQ-238 — 공통 코드 이동과 2차 불변
 - 유형: Non-functional / 우선순위: Must
 - 수용기준:
-  - (a) 스키마 레지스트리, 누수 검사, SIGINT 정리, override 빌드 함수를 `common_lib`로 옮긴 뒤에도 `run-scheduled-job` selftest 기대값이 바뀌지 않는다.
+  - (a) 스키마 레지스트리, 누수 검사, SIGINT 정리, override 빌드 함수(plan Task 9 목록)를 `common_lib/run_resources.py`로 옮긴 뒤에도, `run-scheduled-job`·`generate-scheduled-tests` selftest의 기존 체크가 전부 통과한다(착수 시 기준: run-scheduled-job 80 passed + 1 skipped, generate-scheduled-tests 128/128). 2차 이름으로 import하는 경로도 유지한다.
   - (b) 2차 E2E `--case E2E-S1 --case E2E-S11 --case E2E-S12`가 통과한다.
 - 검증 레벨: selftest + E2E-L16
 
@@ -412,7 +433,7 @@
   - (a) fixture `OrderEventListener`: `happyPath`, `invalidPayload`, `poisonMessage`, `duplicateDelivery`.
   - (b) `PaymentListener`: `happyPath`, `retryThenDlt_onPayment_<external>`, `retryRecovers_…`, `reply_onPayment`.
   - (c) `StatsListener`: `isolatedHappyPath`. `AuditListener`: `serializedDelta`.
-  - (d) `CouponListener`: `happyPath`, `invalidPayload`. 두 케이스의 기대에 종단 관측이 명시된다.
+  - (d) `CouponListener`: `happyPath`, `invalidPayload`. 두 케이스 모두 `barrier == "terminal_topic"`이고, `invalidPayload`의 `observe`에 `"dlt"`가 들어간다.
 - 검증 레벨: selftest + 하네스(#8)
 
 ### REQ-249 — 독성 메시지 케이스 제한
@@ -448,6 +469,7 @@
 - 수용기준:
   - (a) `run-scheduled-job`은 브로커 sys prop을 넘기고, 누수 검사에 `bbtg-probe-T<runId>` 자원을 포함한다.
   - (b) 런타임: `OutboxPublisher` 주입 경로 + `KafkaProbe.awaitRecord`가 green이다(tid 값 포함 페이로드, `OUTBOX.status == 'SENT'`).
+  - (c) 브로커가 compose에 있으면 `run-scheduled-job`이 sys prop `test.scheduled.extra-args`로 `--spring.kafka.listener.auto-startup=false,--spring.rabbitmq.listener.simple.auto-startup=false,--spring.rabbitmq.listener.direct.auto-startup=false`를 넘긴다. 2차 `InvokeLauncher`/`ScheduledLauncher`는 이 값을 인자에 덧붙인다. 스케줄 테스트 SUT가 공유 SUT의 경쟁 소비자가 되지 않게 하려는 것이다(run-scheduled-job·generate-scheduled-tests selftest).
 - 검증 레벨: selftest + E2E-L10
 
 ### G. 생성·라우팅·문서
@@ -455,15 +477,16 @@
 ### REQ-254 — `generate-listener-tests` 지시서
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) SKILL.md가 L0~L6 단계, 모드별 패턴(공유·폴백·serialized), 페이로드 리터럴 규칙(DTO import 금지), test scope 의존(`kafka-clients`/`amqp-client`) 확인·추가 단계를 담는다(정적 검사 E2E-L15).
-  - (b) JMS/SQS 진입점 요청에는 "런타임 미검증 — 이번 릴리스는 생성하지 않음"을 보고하도록 명시한다.
+  - (a) SKILL.md에 다음 문자열이 모두 있다(E2E-L15 grep): `"## L0"`~`"## L6"` 헤딩 7개, `"shared_correlated"`, `"isolated_instance"`, `"serialized"`, `"SUT DTO 를 import 하지 않는다"`, `"부정 단언 앞에는 awaitProcessed"`, `"kafka-clients"`, `"amqp-client"`, `"<scope>test</scope>"`.
+  - (b) JMS/SQS 진입점 요청에는 "런타임 미검증 — 이번 릴리스는 생성하지 않음"을 보고하도록 명시한다(문자열 grep).
+  - (c) 의존 정책은 README 전역 정책(생성기는 빌드 파일을 자동 수정하지 않음)을 따른다. 지시서는 test classpath에 `kafka-clients`/`amqp-client`가 있는지 **검사**하고, 없으면 생성을 멈추고 Maven·Gradle 추가 문구를 안내한다. 문구 `"빌드 파일을 자동으로 수정하지 않는다"`가 SKILL.md에 있다(E2E-L15 grep).
 - 검증 레벨: E2E-L15
 
 ### REQ-255 — 라우팅
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) `commands/create.md`에 `message_listener` → `generate-listener-tests`와 혼합 시 배치 → 스케줄 → 리스너 순서가 있다.
-  - (b) `commands/run.md`에 `*ListenerBlackBoxTest` → `run-listener-tests`가 있다.
+  - (a) `commands/create.md`에 문자열 `message_listener`, `generate-listener-tests`, `배치 → 스케줄 → 리스너`가 있다(E2E-L15 grep).
+  - (b) `commands/run.md`에 문자열 `*ListenerBlackBoxTest`, `run-listener-tests`가 있다(E2E-L15 grep).
 - 검증 레벨: E2E-L15
 
 ### REQ-256 — 고정 산출물
@@ -477,10 +500,16 @@
 ### REQ-257 — 문서·버전
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) README KO/EN에 리스너 특징, 격리 모드 표, 그레이박스 한계(폴백 한정 빈 4개), 사전 준비(이미지·포트·test 의존), 스킬 표 2행, fixture 1행, 라우팅이 있다.
+  - (a) README KO/EN 각각에 다음이 있다(E2E-L15 grep).
+    - 문자열 `generate-listener-tests`, `run-listener-tests`, `tests/springboot-listener`, `examples/listener/`
+    - 격리 모드 3종 이름
+    - 그레이박스 문단 키워드 `ListenerIsolationConfig`
+    - 이미지 `apache/kafka:3.8.0`·`rabbitmq:3.13-management`
+    - 포트 `19092`·`5673`·`15673`
   - (b) `plugin.json` 버전은 `1.4.0`이고 keywords에 `kafka`, `rabbitmq`, `listener`가 있다.
   - (c) `ci.yml` 주석은 60케이스/19스위트다.
   - (d) `tests/e2e/listener/README.md`가 있다.
+  - (e) 1·2차 E2E의 정적 기대값을 새 값으로 갱신한다: `tests/e2e/batch/run_e2e.py`(E2E-B8·docs_check), `tests/e2e/scheduled/run_e2e.py`(E2E-S11·S12·docs_check)의 plugin 버전 `1.4.0`, 하네스 60/60, selftest 19/19. 갱신 후 해당 케이스가 통과한다(E2E-L16).
 - 검증 레벨: E2E-L15
 
 ### H. 런타임 행위 (Docker E2E)
@@ -534,6 +563,7 @@
 - 유형: Non-functional / 우선순위: Must
 - 수용기준:
   - (a) 병렬도 4로 5회 반복해 green이고 `max_concurrency ≥ 3`.
+  - (b) Rabbit 공유 경로(`InventoryListener` 4개 테스트 클래스 사본, 같은 큐)를 병렬도 4로 3회 반복해 green이다. 장벽 대기 시간 최대값을 기록하고, 장벽 타임아웃 0건이어야 한다.
 - 검증 레벨: E2E-L9
 
 ### REQ-265 — terminal_topic 경로
@@ -549,8 +579,8 @@
   - (a) `run-listener-tests` 전체가 green이다(비-diagnostic 리스너 7개, 테스트 20개 이상).
   - (b) 커버리지 ≥ 70% PASS.
   - (c) `assess-mutation`(OrderEventListener.onOrderCreated) PASS 기록이 `mutation/`에 있다.
-  - (d) 실행 건수가 0이면 exit 1 + "실행 건수 0".
-- 검증 레벨: E2E-L2
+  - (d) 실행 건수가 0이면 exit 1 + "실행 건수 0"(run-listener-tests selftest `REQ-266d`).
+- 검증 레벨: E2E-L2 (d는 selftest)
 
 ### REQ-267 — 회귀와 호환
 - 유형: Non-functional / 우선순위: Must
@@ -564,8 +594,16 @@
 ### REQ-268 — E2E 소요 시간
 - 유형: Non-functional / 우선순위: Should
 - 수용기준:
-  - (a) `tests/e2e/listener/run_e2e.py --all` ≤ 2400초(첫 측정 후 1회 개정 허용, 개정 시 근거를 Coverage 줄에 기록).
+  - (a) `tests/e2e/listener/run_e2e.py --all` 소요 ≤ 2400초(고정 기준. 초과 시 이 REQ는 🟡로 남기고, 개정하려면 요구사항명세 변경 이력에 근거를 남긴다).
 - 검증 레벨: E2E(전체 실행 시간)
+
+### REQ-274 — PostgreSQL 분기
+- 유형: Functional / 우선순위: Must
+- 설명: run 스키마·테스트별 스키마는 MySQL/MariaDB에서만 만든다(spec §3.1 DB 매트릭스).
+- 수용기준:
+  - (a) Given `spring.datasource.url=jdbc:postgresql:…`(selftest 임시 프로젝트), Then 상관 `payload_field` 진입점은 `shared_correlated` + `isolation.run_schema == false` + 경고이고, 상관 `none` + 외부화 목적지 진입점은 `serialized`다(`isolated_instance` 불가).
+  - (b) 실행기는 `run_schema == false`이면 run 스키마를 만들지 않고 compose 기본 DB URL로 공유 SUT를 띄운다(`test.listener.shared.db-url` = 기본 DB). 스키마 누수 검사 대상도 없다(selftest).
+- 검증 레벨: selftest
 
 ### I. 연기 항목 (🔵)
 
@@ -576,10 +614,10 @@
 - 유형: Functional / 우선순위: Could — 🔵 deferred(`find-external-calls` route 보존 확장 필요)
 
 ### REQ-271 — 기본 exchange 출력 관측
-- 유형: Functional / 우선순위: Could — 🔵 deferred
+- 유형: Functional / 우선순위: Could — 🔵 deferred(기본 exchange에는 큐를 바인딩할 수 없어 경쟁 소비 없이 복제 관측할 수단이 없음. 현재 동작은 REQ-202d의 `observe: unsupported` 경고)
 
 ### REQ-272 — 배치 리스너 런타임 지원
-- 유형: Functional / 우선순위: Could — 🔵 deferred
+- 유형: Functional / 우선순위: Could — 🔵 deferred(배치 단위 커밋이 레코드 단위 장벽과 맞지 않음. 현재 동작은 REQ-214a의 `unsupported`)
 
 ### REQ-273 — 수동 ack·fanout·공유 SUT 사망의 런타임 fixture
 - 유형: Functional / 우선순위: Could — 🔵 deferred(정적 판정·메시지 경로는 REQ-209·212·231c selftest로 검증)
@@ -588,44 +626,44 @@
 
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
 |--------|----------|-------------|-------|--------|
-| REQ-201 | Kafka 리스너 탐지 | 하네스 #1·#2, inspect-batch selftest `REQ-201[a-c]` | 하네스/selftest | 🔴 planned |
-| REQ-202 | Rabbit 탐지·route | 하네스 #5, selftest `REQ-202[a-d]` | 하네스/selftest | 🔴 planned |
-| REQ-203 | 목적지·group 해석 | selftest `REQ-203[a-d]`, 하네스 #2·#3 | selftest/하네스 | 🔴 planned |
+| REQ-201 | Kafka 리스너 탐지 | 하네스 #1·#2, inspect-batch selftest `REQ-201[a-d]` | 하네스/selftest | 🔴 planned |
+| REQ-202 | Rabbit 탐지·route | 하네스 #5, selftest `REQ-202[a-d]`, E2E-L14(d) | 하네스/selftest/E2E | 🔴 planned |
+| REQ-203 | 목적지·group 해석 | selftest `REQ-203[a-f]`, 하네스 #2·#3, E2E-L14(d) | selftest/하네스/E2E | 🔴 planned |
 | REQ-204 | 설정 해석 우선순위 | selftest `REQ-204[a-d]` | selftest | 🔴 planned |
 | REQ-205 | 오류 처리 탐지 | selftest `REQ-205[a-c]`, 하네스 #2·#5 | selftest/하네스 | 🔴 planned |
 | REQ-206 | 회신 탐지 | 하네스 #3 | 하네스 | 🔴 planned |
 | REQ-207 | 직렬화 탐지 | selftest `REQ-207[a-d]`, 하네스 #2 | selftest/하네스 | 🔴 planned |
-| REQ-208 | 상관 판정 | selftest `REQ-208[a-e]`, 하네스 #2·#4 | selftest/하네스 | 🔴 planned |
-| REQ-209 | 완료 모드 판정 | selftest `REQ-209[a-f]`, 하네스 #6 | selftest/하네스 | 🔴 planned |
-| REQ-210 | 격리 모드 선택 | selftest `REQ-210[a-f]`, 하네스 #2·#4 | selftest/하네스 | 🔴 planned |
+| REQ-208 | 상관 판정 | inspect-batch selftest `REQ-208[a-d,f]`, 하네스 #2·#4 | selftest/하네스 | 🔴 planned |
+| REQ-209 | 완료 모드 판정 | inspect-batch selftest `REQ-209[a-i]`, E2E-L14(b·c) | selftest/E2E | 🔴 planned |
+| REQ-210 | 격리 모드 선택 | inspect-batch selftest `REQ-210[a-g]`, 하네스 #2·#4 | selftest/하네스 | 🔴 planned |
 | REQ-211 | 경쟁 소비자 | selftest `REQ-211[a-c]`, E2E-L14 | selftest/E2E | 🔴 planned |
 | REQ-212 | fanout | selftest `REQ-212a` | selftest | 🔴 planned |
 | REQ-213 | JMS/SQS 정적 | selftest `REQ-213[a-b]`, E2E-L14 | selftest/E2E | 🔴 planned |
-| REQ-214 | 미지원 형태 | selftest `REQ-214a`, E2E-L14 | selftest/E2E | 🔴 planned |
+| REQ-214 | 미지원 형태 | selftest `REQ-214[a-b]`, E2E-L14 | selftest/E2E | 🔴 planned |
 | REQ-215 | `--list`·EntryPoint | selftest `REQ-215[a-d]`, 하네스 #1 | selftest/하네스 | 🔴 planned |
-| REQ-216 | 동거·verdict | selftest `REQ-216[a-b]`, 하네스 #2 | selftest/하네스 | 🔴 planned |
+| REQ-216 | 동거·verdict | inspect-batch selftest `REQ-216[a-b]`, 하네스 #2 | selftest/하네스 | 🔴 planned |
 | REQ-217 | 브로커 서비스 | prepare-test-env selftest `REQ-217[a-c]`, 하네스 #7 | selftest/하네스 | 🔴 planned |
 | REQ-218 | 리스너 서비스 env | selftest `REQ-218[a-d]`, 하네스 #7 | selftest/하네스 | 🔴 planned |
-| REQ-219 | KafkaProbe.send | generate-listener-tests selftest `REQ-219[a-c]`, E2E-L3 | selftest/E2E | 🔴 planned |
+| REQ-219 | KafkaProbe.send | generate-listener-tests selftest `REQ-219[a,c]`, E2E-L3 `REQ-219b` | selftest/E2E | 🔴 planned |
 | REQ-220 | Kafka 장벽 | selftest `REQ-220[a-b]`, E2E-L11 `REQ-220c` | selftest/E2E | 🔴 planned |
-| REQ-221 | Kafka subscribe | selftest `REQ-221[a-d]`, E2E-L3·L4 | selftest/E2E | 🔴 planned |
+| REQ-221 | Kafka subscribe | selftest `REQ-221[a,c,d]`, E2E-L4 `REQ-221b`, E2E-L18 `REQ-221c`, E2E-L3 `REQ-221d` | selftest/E2E | 🔴 planned |
 | REQ-222 | Rabbit publish | selftest `REQ-222[a,c]`, E2E-L18 `REQ-222b` | selftest/E2E | 🔴 planned |
 | REQ-223 | Rabbit 장벽 | selftest `REQ-223[a,b,d]`, E2E-L11 `REQ-223c` | selftest/E2E | 🔴 planned |
-| REQ-224 | Rabbit subscribe | selftest `REQ-224[a-b]`, E2E-L5 `REQ-224c` | selftest/E2E | 🔴 planned |
-| REQ-225 | ListenerEnv | selftest `REQ-225[a-c]` | selftest | 🔴 planned |
-| REQ-226 | startIsolated | selftest `REQ-226[a-d]`, E2E-L6·L7 | selftest/E2E | 🔴 planned |
-| REQ-227 | ListenerLauncher.close | selftest `REQ-227[a-b]`, E2E-L6·L7 `REQ-227c` | selftest/E2E | 🔴 planned |
+| REQ-224 | Rabbit subscribe | selftest `REQ-224[a-b]`, E2E-L5 `REQ-224a`·`REQ-224c` | selftest/E2E | 🔴 planned |
+| REQ-225 | ListenerEnv | selftest `REQ-225[a-d]` | selftest | 🔴 planned |
+| REQ-226 | startIsolated | selftest `REQ-226[a-e]`, E2E-L6·L7 | selftest/E2E | 🔴 planned |
+| REQ-227 | ListenerLauncher.close | selftest `REQ-227[a,b,d]`, E2E-L6·L7 `REQ-227c` | selftest/E2E | 🔴 planned |
 | REQ-228 | 비대상 기동 차단 | selftest `REQ-228[a-c]`, E2E-L6 `REQ-228d` | selftest/E2E | 🔴 planned |
-| REQ-229 | 대상 group·준비 신호 | selftest `REQ-229[a-c]`, E2E-L6 | selftest/E2E | 🔴 planned |
+| REQ-229 | 대상 group·준비 신호 | selftest `REQ-229[a,c]`, E2E-L6·L7 `REQ-229b` | selftest/E2E | 🔴 planned |
 | REQ-230 | 실행기 CLI | run-listener-tests selftest `REQ-230[a-c]` | selftest | 🔴 planned |
-| REQ-231 | 공유 SUT 수명주기 | selftest `REQ-231[a-c]`, E2E-L2 | selftest/E2E | 🔴 planned |
-| REQ-232 | 준비 게이트 | selftest `REQ-232[a-c]`, E2E-L9 `REQ-232d`, E2E-L19 | selftest/E2E | 🔴 planned |
+| REQ-231 | 공유 SUT 수명주기 | run-listener-tests selftest `REQ-231[a-d]`, E2E-L2 | selftest/E2E | 🔴 planned |
+| REQ-232 | 준비 게이트 | selftest `REQ-232[a-c,e,f]`, E2E-L9 `REQ-232d`, E2E-L19 `REQ-232c` | selftest/E2E | 🔴 planned |
 | REQ-233 | precheck | selftest `REQ-233[a-e]`, E2E-L19 | selftest/E2E | 🔴 planned |
 | REQ-234 | build-override | selftest `REQ-234[a-b]` | selftest | 🔴 planned |
-| REQ-235 | probe-startup | selftest `REQ-235[a-d]`, E2E-L2 | selftest/E2E | 🔴 planned |
+| REQ-235 | probe-startup | selftest `REQ-235[a-d]`, E2E-L2 `REQ-235e` | selftest/E2E | 🔴 planned |
 | REQ-236 | 누수 exit 4 | selftest `REQ-236[a-b]`, E2E-L13 `REQ-236c` | selftest/E2E | 🔴 planned |
 | REQ-237 | 중단 시 정리 | selftest `REQ-237a`, E2E-L12 `REQ-237b` | selftest/E2E | 🔴 planned |
-| REQ-238 | 공통 코드 이동·2차 불변 | run-scheduled-job selftest, E2E-L16 | selftest/E2E | 🔴 planned |
+| REQ-238 | 공통 코드 이동·2차 불변 | run-scheduled-job·generate-scheduled-tests selftest 기존 체크 전부, E2E-L16 `REQ-238b` | selftest/E2E | 🔴 planned |
 | REQ-239 | LAG 경고 | selftest `REQ-239a` | selftest | 🔴 planned |
 | REQ-240 | LB1 | check-test-code selftest `REQ-240[a-b]`, 하네스 #9·#10 | selftest/하네스 | 🔴 planned |
 | REQ-241 | LB2 | selftest `REQ-241a` | selftest | 🔴 planned |
@@ -640,55 +678,56 @@
 | REQ-250 | dependency-map | selftest `REQ-250a`, 하네스 #6 | selftest/하네스 | 🔴 planned |
 | REQ-251 | derive/scan 매칭 | selftest `REQ-251[a-b]` | selftest | 🔴 planned |
 | REQ-252 | 스케줄 발행: 계획·검사 | selftest `REQ-252[a-d]` | selftest | 🔴 planned |
-| REQ-253 | 스케줄 발행: 런타임 | selftest `REQ-253a`, E2E-L10 `REQ-253b` | selftest/E2E | 🔴 planned |
-| REQ-254 | 지시서 | E2E-L15 | E2E(정적) | 🔴 planned |
+| REQ-253 | 스케줄 발행: 런타임 | run-scheduled-job selftest `REQ-253[a,c]`, generate-scheduled-tests selftest `REQ-253c`, E2E-L10 `REQ-253b` | selftest/E2E | 🔴 planned |
+| REQ-254 | 지시서 | E2E-L15 `REQ-254[a-c]` | E2E(정적) | 🔴 planned |
 | REQ-255 | 라우팅 | E2E-L15 | E2E(정적) | 🔴 planned |
 | REQ-256 | 고정 산출물 | E2E-L1 | E2E | 🔴 planned |
-| REQ-257 | 문서·버전 | E2E-L15 | E2E(정적) | 🔴 planned |
+| REQ-257 | 문서·버전 | E2E-L15 `REQ-257[a-d]`, E2E-L16 `REQ-257e` | E2E(정적) | 🔴 planned |
 | REQ-258 | Kafka 공유 경로 | E2E-L3 | E2E | 🔴 planned |
 | REQ-259 | Kafka 재시도·회신 | E2E-L4 | E2E | 🔴 planned |
 | REQ-260 | Rabbit 공유 경로 | E2E-L5 | E2E | 🔴 planned |
 | REQ-261 | Kafka 폴백 병렬 | E2E-L6 | E2E | 🔴 planned |
 | REQ-262 | Rabbit 폴백 | E2E-L7 | E2E | 🔴 planned |
 | REQ-263 | serialized | E2E-L8 | E2E | 🔴 planned |
-| REQ-264 | 공유 병렬 안정성 | E2E-L9 | E2E | 🔴 planned |
+| REQ-264 | 공유 병렬 안정성 | E2E-L9 `REQ-264[a-b]` | E2E | 🔴 planned |
 | REQ-265 | terminal_topic | E2E-L17 | E2E | 🔴 planned |
-| REQ-266 | 커버리지·뮤테이션 | E2E-L2 | E2E | 🔴 planned |
+| REQ-266 | 커버리지·뮤테이션 | E2E-L2 `REQ-266[a-c]`, run-listener-tests selftest `REQ-266d` | E2E/selftest | 🔴 planned |
 | REQ-267 | 회귀·호환 | E2E-L16 | E2E | 🔴 planned |
 | REQ-268 | E2E 소요 시간 | `run_e2e.py --all` 소요 | E2E | 🔴 planned |
+| REQ-274 | PostgreSQL 분기 | inspect-batch selftest `REQ-274a`, run-listener-tests selftest `REQ-274b` | selftest | 🔴 planned |
 | REQ-269 | JMS/SQS 생성 | — | — | 🔵 deferred |
 | REQ-270 | Rabbit scheduledPublish | — | — | 🔵 deferred |
 | REQ-271 | 기본 exchange 출력 관측 | — | — | 🔵 deferred |
 | REQ-272 | 배치 리스너 런타임 | — | — | 🔵 deferred |
 | REQ-273 | 수동 ack·fanout·사망 런타임 fixture | — | — | 🔵 deferred |
 
-Coverage: 0/68 green (0%) — target 100% (대상: Must 65 + 미연기 Should 3(REQ-212, REQ-239, REQ-268) = 68; Could 5 deferred(🔵): REQ-269~273)
+Coverage: 0/69 green (0%) — target 100% (대상: Must 66 + 미연기 Should 3(REQ-212, REQ-239, REQ-268) = 69; Could 5 deferred(🔵): REQ-269~273)
 
 ## E2E 케이스 ↔ REQ 색인
 
 | E2E | REQ |
 |---|---|
 | E2E-L1 | REQ-256 |
-| E2E-L2 | REQ-231, REQ-235, REQ-266 |
-| E2E-L3 | REQ-219, REQ-221, REQ-258 |
-| E2E-L4 | REQ-221, REQ-259 |
-| E2E-L5 | REQ-224c, REQ-260 |
-| E2E-L6 | REQ-226, REQ-227c, REQ-228d, REQ-229, REQ-261 |
-| E2E-L7 | REQ-226, REQ-227c, REQ-262 |
+| E2E-L2 | REQ-231, REQ-235e, REQ-266a~c |
+| E2E-L3 | REQ-219b, REQ-221d, REQ-258 |
+| E2E-L4 | REQ-221b, REQ-259 |
+| E2E-L5 | REQ-224a, REQ-224c, REQ-260 |
+| E2E-L6 | REQ-226, REQ-227c, REQ-228d, REQ-229b, REQ-261 |
+| E2E-L7 | REQ-226, REQ-227c, REQ-229b, REQ-262 |
 | E2E-L8 | REQ-263 |
-| E2E-L9 | REQ-232d, REQ-264 |
+| E2E-L9 | REQ-232d, REQ-264a, REQ-264b |
 | E2E-L10 | REQ-253b |
 | E2E-L11 | REQ-220c, REQ-223c |
 | E2E-L12 | REQ-237b |
 | E2E-L13 | REQ-236c |
-| E2E-L14 | REQ-211, REQ-213, REQ-214 |
-| E2E-L15 | REQ-254, REQ-255, REQ-257 |
-| E2E-L16 | REQ-238b, REQ-267 |
+| E2E-L14 | REQ-202d, REQ-203d, REQ-209b, REQ-209c, REQ-211, REQ-213, REQ-214 |
+| E2E-L15 | REQ-254a~c, REQ-255a~b, REQ-257a~d |
+| E2E-L16 | REQ-238b, REQ-257e, REQ-267 |
 | E2E-L17 | REQ-265 |
-| E2E-L18 | REQ-222b |
+| E2E-L18 | REQ-222b, REQ-221c |
 | E2E-L19 | REQ-232c, REQ-233 |
 
-## 부록 A. 하네스 신규 케이스(10건, 총 60 — spec §9.2의 정본)
+## 부록 A. 하네스 신규 케이스(10건, 총 60 — **이 표가 정본**. spec §9.2는 요약)
 
 | # | 명령 | 단언 |
 |---|---|---|
@@ -697,7 +736,7 @@ Coverage: 0/68 green (0%) — target 100% (대상: Must 65 + 미연기 Should 3(
 | 3 | `--listener …PaymentListener#onPayment` | `destination.externalized == false`, `reply.destination == "payment-results"` |
 | 4 | `--listener …StatsListener#onPageView`(fixture `listener-startup.json` 사본 사용) | `correlation.mode == "none"`, `isolation.mode == "isolated_instance"` |
 | 5 | `--listener …InventoryListener#onStock` | `broker == "rabbitmq"`, `rabbit.routes.input.exchange == "inventory"`, `rabbit.routes.dlq.queue == "stock.dlq"` |
-| 6 | `dependency-map --entry-kind listener --batch-map <order>` + `--listener …CouponListener#onCoupon` | `OrderLedgerMapper.insert` 도달; coupon `completion.mode == "terminal_topic"` |
+| 6 | `dependency-map --entry-kind listener --batch-map <order>` | `OrderLedgerMapper` 호출 도달 |
 | 7 | `prepare-test-env --path tests/springboot-listener` | `brokers[]` kafka·rabbitmq, compose 블록에 `kafka`/`rabbitmq`/`listener`/`listener-isolated` |
 | 8 | `plan-tests --entry-kind listener --batch-map <order>` | 케이스 4종(REQ-248a) |
 | 9 | `check-test-code --profile listener` valid fixture | exit 0 |
@@ -707,4 +746,51 @@ Coverage: 0/68 green (0%) — target 100% (대상: Must 65 + 미연기 Should 3(
 
 - `skills/run-listener-tests/selftest.py`: REQ-230~239.
 - `skills/generate-listener-tests/selftest.py`: REQ-219~229. 최소 Spring 컨텍스트 검사는 `~/.m2`의 spring-kafka·spring-rabbit 3.1.4가 없으면 SKIP을 표시하고, 다운로드 가능하면 준비 스크립트로 받는다.
-- 확장: `inspect-batch`(REQ-201~216), `prepare-test-env`(217·218), `check-test-code`(240~247, 252b·c), `plan-tests`(248·249·252a·d), `dependency-map`(250), `derive-test-data`·`scan-test-assets`(251), `common_lib`(215c, 238a).
+- 확장 스위트별 담당:
+  - `inspect-batch`: REQ-201~216(단 216은 a·b만), 274a
+  - `prepare-test-env`: 217, 218
+  - `check-test-code`: 240~247, 252b·c
+  - `plan-tests`: 248, 249, 252a·d, 212a(계획 부분)
+  - `dependency-map`: 250
+  - `derive-test-data`·`scan-test-assets`: 251
+  - `common_lib`: 204a~c, 215c
+  - `run-listener-tests`: 230~237, 239, 231d, 266d, 274b
+  - `run-scheduled-job`: 238a(기존 체크), 253a·c
+  - `generate-scheduled-tests`: 253c
+  - `generate-listener-tests`: 219a·c, 220a·b, 221a·c·d(순수 함수), 222a·c, 223a·b·d, 224a(순수 함수)·b, 225a~d, 226a~e, 227a·b·d, 228a~c, 229a·c
+
+## 부록 C. 3-벤더 리뷰 반영 (1라운드, 2026-10-18)
+
+Claude Sonnet 19건(approved_with_conditions), GPT(kiro gpt-5.6-terra) 5건(approved_with_conditions), Gemini 슬롯(agy가 매번 4분 타임아웃이어서 kiro glm-5 폴백) 16건(needs_revision).
+
+| 지적 | 판정 | 반영 |
+|---|---|---|
+| Sonnet I1 하네스 11 vs 10 | 수용 | 정적 `--list`는 E2E-L14로만 두고 하네스는 10건. #6을 dependency-map 단일 명령으로. 부록 A 정본 명시 |
+| Sonnet I2 L14 색인 | 수용 | 하위 기준 단위 색인 |
+| Sonnet I3 L15 단언 부재 | 수용 | REQ-254a·c, 255, 257a에 grep 문자열 명시 |
+| Sonnet I4 L2·0건·238a | 수용 | REQ-266d selftest, REQ-235e, REQ-238a 기준 수치 |
+| Sonnet I5 브로커 없는 selftest 불가 항목 | 수용 | 순수 함수 분리(`timeoutMessage`·`missMessage`·`hasTid`·`bindingFor`·`awaitReady`) + 런타임은 E2E 라벨 |
+| Sonnet I6 REQ-209 공백 | 수용 | (g)(h)(i) |
+| Sonnet I7 고아 동작 | 수용 | PostgreSQL → REQ-274, uncertain → 210g, 미매칭 → 226d, 컨테이너 상태 → 220b, Cloud Stream/Reactor/트랜잭션 → 214b, 1초 대기 → 223a, 하드코딩 공유 목적지 → 227d, queuesToDeclare → 202c |
+| Sonnet I8 210a·플래그명·강제 | 수용 | 210a 경쟁 조건, 210f 강제 표, spec §3.1 플래그명 정정 |
+| Sonnet I9 earliest 게이트 | 수용 | 203f `auto_offset_reset` 기록, 232a 분기 |
+| Sonnet I10 auto-create 조회 | 수용 | 233e 항상 멱등 precreate |
+| Sonnet I11 group suffix 표기 | 수용 | `<원래>.<tid>` 정식 표기 |
+| Sonnet I12 절대경로·통계 시각 | 수용 | 233e 절대경로, 223a 클라이언트 수신 시각 |
+| Sonnet I13 Rabbit 병렬 부하 / GPT I5 | 수용 | REQ-264b |
+| Sonnet I14 인자·절 번호 | 수용 | spec L16·§1.2 정정 |
+| Sonnet I15 스위트 배정 | 수용 | 부록 B 스위트별 담당, 208e → 225d |
+| Sonnet I16 max_attempts 규칙 | 수용 | 205a |
+| Sonnet I17 모호 표현 | 수용 | 248d, 268 고정, `injection.supported` 타입은 spec에 `true|false|"unknown"` |
+| Sonnet I18 연기 사유 | 수용 | 271·272 사유, 212 범위 |
+| Sonnet I19 원자성 | 부분 수용 | 208e·216a 런타임부를 분리(225d·231d). 나머지는 하위 기준 단위 매트릭스 셀로 추적 |
+| GPT I1 의존 자동 추가 | 수용 | REQ-254c 검사·안내만 |
+| GPT I2 1·2차 E2E 기대값 | 수용 | REQ-257e |
+| GPT I3 PostgreSQL | 수용 | REQ-274 |
+| GPT I4 resources.txt 동시성 | 수용 | REQ-226e |
+| glm I1~I7, I9~I11, I13 "미존재" | 반려 | 구현 전 문서라 존재하지 않는 것이 정상이다. plan task로 추적한다 |
+| glm I8 정본 표기 | 수용 | 부록 A 정본 |
+| glm I12 케이스 매핑 | 수용 | REQ-205a에 Payment 매핑 |
+| glm I14 표기 | 수용 | REQ-225d `0 ≤ n < 1000` |
+| glm I15 번호 재배열 | 반려 | ID 안정성(재번호 금지) 원칙 |
+| glm I16 추출 함수 목록 | 수용 | plan Task 9 Interfaces에 목록, REQ-238a에서 참조 |

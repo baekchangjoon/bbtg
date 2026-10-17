@@ -25,7 +25,7 @@
 | 접근 | **A: 2차 패턴 확장** | `inspect-batch --listener`를 추가하고 `generate-listener-tests`·`run-listener-tests`를 신설한다. 그 밖의 기존 스킬은 최소한으로 확장한다. |
 
 **설계 결정(Ruling, 브레인스토밍에서 사용자에게 고지):**
-- 폴백 인스턴스는 대상 목적지가 **프로퍼티로 외부화**된 경우에만 쓴다. 하드코딩된 목적지에 상관도 걸 수 없으면 `serialized` 모드로 간다(§5.4). 이 모드는 공유 SUT에서 `listener:<목적지>` WRITE 락으로 직렬 실행하고, 기준선 대비 차분으로 단언한다.
+- 폴백 인스턴스는 대상 목적지가 **프로퍼티로 외부화**된 경우에만 쓴다. 하드코딩된 목적지에 상관도 걸 수 없으면 `serialized` 모드로 간다(§3.5). 이 모드는 공유 SUT에서 `listener:<목적지>` WRITE 락으로 직렬 실행하고, 기준선 대비 차분으로 단언한다.
 - JMS/SQS 리스너의 **테스트 코드 생성은 이번 범위에서 빠진다**(Could 🔵). 런타임으로 검증하지 않은 프로브 코드를 배포하지 않기 위해서다. 정적 탐지·`--list` 등재·`plan-tests` 케이스 제안까지는 Must로 지원한다.
 
 ### 1.3 목표
@@ -86,7 +86,7 @@
 RabbitMQ에는 메시지별 커밋 위치가 없다. 그래서 **큐 소진**으로 판정한다.
 
 1. `publish`는 **`mandatory=true`**로 발행하고 `ReturnListener`를 등록한 채 publisher confirm(`confirmSelect` + `waitForConfirmsOrDie(10s)`)을 기다린다. confirm은 "브로커가 받았다"는 뜻일 뿐 "큐로 라우팅됐다"는 뜻이 아니다. 바인딩이 없는 exchange·routing key로 보낸 메시지도 confirm을 받고 버려진다. `mandatory`이면 라우팅되지 않은 메시지가 confirm **전에** `basic.return`으로 돌아온다. 반환을 받으면 `AssertionError("unroutable: exchange=… routingKey=… replyText=…")`로 즉시 실패한다. 반환 없이 confirm을 받았다면 메시지는 적어도 하나의 큐에 들어가 있다.
-2. `awaitProcessed(queue, Duration)`은 두 신호를 함께 본다. ① AMQP **passive `queueDeclare`**의 `messageCount`(ready, 지연 없음)와 `consumerCount`. ② management HTTP API `GET /api/queues/<vhost>/<queue>`의 `messages_unacknowledged`(AMQP로는 얻을 수 없고 통계 지연이 있다). ①이 0이 된 시각을 t₀라 하자. t₀ **이후에 갱신된** ② 표본이 0이면 조건이 성립한다. 갱신 여부는 응답의 통계 타임스탬프가 t₀ + 통계 간격 이후인지로 판단한다. 이 조건이 통계 간격만큼 떨어진 두 번 연속 성립하면 반환한다.
+2. `awaitProcessed(queue, Duration)`은 confirm 후 최소 1초를 기다린 뒤 두 신호를 함께 본다. ① AMQP **passive `queueDeclare`**의 `messageCount`(ready, 지연 없음)와 `consumerCount`. ② management HTTP API `GET /api/queues/<vhost>/<queue>`의 `messages_unacknowledged`(AMQP로는 얻을 수 없고 통계 지연이 있다). management 응답에는 표본 갱신 시각 필드가 없으므로, 표본 시각은 **클라이언트 수신 시각**으로 정의한다. ①이 처음 0이 된 클라이언트 시각을 t₀라 하자. 클라이언트 시각이 t₀ + 통계 간격 이상이면, 그 ② 표본은 t₀ 이후 최소 한 번 갱신된 통계를 반영한다. 그런 표본에서 ①·②가 모두 0인 경우가 통계 간격 이상 떨어져 두 번 연속 나오면 반환한다(판정 함수 `RabbitProbe.drained`).
 3. 의미: confirm 이후 큐가 비었다면, 우리 메시지는 ack(처리 완료)되었거나 reject/dead-letter되었다. Spring AMQP 기본 `AcknowledgeMode.AUTO`는 리스너가 반환한 뒤 ack하고, 예외가 나면 재시도 인터셉터가 끝난 뒤 reject한다. 병렬 테스트의 메시지가 계속 들어오면 소진이 늦어질 뿐 판정은 틀리지 않는다. 이 장벽은 "적어도 우리 메시지는 끝났다"를 보장한다.
 4. 통계 지연: management 통계는 `collect_statistics_interval`(기본 5000ms)마다 갱신된다. bbtg compose 레시피는 이 값을 **500ms**로 낮춘다(`RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-rabbit collect_statistics_interval 500`). 장벽은 confirm 후 최소 1초를 기다린 다음 표본을 뜨기 시작한다. 갱신 주기는 sys prop `test.rabbit.stats-interval-ms`(기본 500)로 받는다. 사용자가 자기 브로커를 쓰면서 이 값을 모르면 5000으로 둔다. 이 방식은 **통계에 의존하는 휴리스틱**이다. 오판 가능성은 E2E-L11(지연 리스너)로 실측한다.
 5. `AcknowledgeMode.MANUAL`이면서 ack가 비동기이거나 `@Async`인 경우는 Kafka와 같은 규칙으로 `completion.mode`를 정한다. `NONE`(자동 ack)이면 수신 즉시 ack되므로 장벽이 거짓 완료를 낸다 → `poll_only`.
@@ -119,7 +119,7 @@ RabbitMQ에는 메시지별 커밋 위치가 없다. 그래서 **큐 소진**으
 
 **경쟁 소비자(`competing_peers[]`)**: 같은 토픽을 **같은 group**으로 구독하는 다른 Kafka 리스너 메서드나, **같은 큐**를 소비하는 다른 Rabbit 리스너 메서드가 있으면 메시지는 그중 한쪽에만 간다. 공유 SUT에서는 어느 메서드가 받을지 정할 수 없으므로, 상관 여부와 무관하게 `shared_correlated`·`serialized`를 쓸 수 없다. 이때 `isolated_instance` 조건(비대상 컨테이너 기동을 막아 대상만 남김)을 만족하면 그 모드를 쓰고, 아니면 `generation: unsupported`("경쟁 소비자 — 대상을 특정할 수 없음")로 둔다. 같은 클래스의 `@KafkaHandler` 메서드들은 한 컨테이너가 페이로드 타입으로 분기하므로 경쟁 소비자가 아니다(§4.1).
 
-`uncertain`은 지시서 확인 질문으로 셋 중 하나를 고른다. 무응답이면 `serialized`로 둔다(보수적). `inspect-batch --isolation shared|isolated|serialized`로 강제할 수 있고, 조건을 어기면 경고와 함께 유지한다.
+`uncertain`이면 batch-map에 `isolation.mode = serialized`, `pending_choice = true`로 기록한다. 지시서 확인 질문에서 셋 중 하나로 바꿀 수 있고, 무응답이면 `serialized`로 남는다(보수적). `inspect-batch --listener-isolation shared_correlated|isolated_instance|serialized`로 강제할 수 있다. 강제값과 조건의 조합별 결과는 요구사항명세 REQ-210f 표가 정본이다.
 
 **인과 예시**: `StatsListener`는 `UPDATE PAGE_STATS SET view_count = view_count + 1 WHERE day = ?`로 집계한다. 그래서 `correlation.mode = none`이 된다. 토픽이 `${app.kafka.pageview-topic}`로 외부화돼 있고 프로브가 `isolation_ok=true`를 기록했으므로 `isolated_instance`로 간다. `AuditListener`는 집계형이면서 토픽이 하드코딩이라 `serialized`로 간다.
 
@@ -136,7 +136,7 @@ RabbitMQ에는 메시지별 커밋 위치가 없다. 그래서 **큐 소진**으
 1. run 스키마 `<base>_T<runId>shr`을 만든다. `TestSchema`와 같은 레지스트리와 DDL 전략을 쓴다(2차 §5.1, `app_migration`/`files`). 실행기가 Python에서 admin 접속으로 직접 실행한다.
 2. `docker compose run -d --name bbtg-<RUN>-listener --label bbtg.run=<RUN> -e JAVA_TOOL_OPTIONS=<jacoco> listener --spring.datasource.url=<run 스키마> <동거 작업 무력화 인자>`로 띄운다. 무력화 인자는 2차 §2.2와 같다: `--spring.batch.job.enabled=false`, 외부화된 `@Scheduled` cron에 `-`, `--spring.quartz.auto-startup=false`. 하드코딩 스케줄 작업은 경고만 낸다.
 3. **준비 게이트**(필수). 전부 성립해야 테스트를 시작한다. 하나라도 시한(`--ready-timeout`, 기본 120초)을 넘기면 exit 3과 로그 tail을 낸다.
-   - Kafka: 공유 모드 진입점마다 consumer group이 `Stable`이고, 구독 토픽의 **모든 파티션에 커밋 오프셋이 존재**한다(`kafka-consumer-groups.sh --describe --group <g>`를 `docker exec`로 실행해 `CURRENT-OFFSET`이 `-`가 아닌지 본다). 할당만으로는 부족하다 — `latest` 정책에서 시작 위치는 할당 뒤 첫 poll에서 정해지므로, 할당과 위치 확정 사이에 보낸 메시지도 건너뛴다. spring-kafka의 기본 `ContainerProperties.assignmentCommitOption = LATEST_ONLY_NO_TX`는 커밋 오프셋이 없는 파티션을 할당받으면 **확정된 현재 위치를 즉시 커밋**하므로, "커밋 오프셋 존재"는 "시작 위치 확정"과 같다. `inspect-batch`가 `assignmentCommitOption`을 `NEVER`로 바꾼 설정을 탐지하면 경고하고, 게이트는 할당 확인 후 고정 5초를 더 기다린다(휴리스틱).
+   - Kafka: 공유 모드 진입점마다 consumer group이 `Stable`이고 구독 토픽의 모든 파티션이 할당돼 있어야 한다. 그 group의 실효 `auto.offset.reset`(`group.auto_offset_reset`, §4.1)이 `latest`이면 추가로 **모든 파티션에 커밋 오프셋이 존재**해야 한다. `earliest`이면 할당 전에 보낸 메시지도 처음부터 읽으므로 유실 위험이 없어 할당 확인으로 충분하다. 확인 방법: (`kafka-consumer-groups.sh --describe --group <g>`를 `docker exec`로 실행해 `CURRENT-OFFSET`이 `-`가 아닌지 본다). 할당만으로는 부족하다 — `latest` 정책에서 시작 위치는 할당 뒤 첫 poll에서 정해지므로, 할당과 위치 확정 사이에 보낸 메시지도 건너뛴다. spring-kafka의 기본 `ContainerProperties.assignmentCommitOption = LATEST_ONLY_NO_TX`는 `auto.offset.reset=latest`일 때 커밋 오프셋이 없는 파티션을 할당받으면 **확정된 현재 위치를 즉시 커밋**한다. 그래서 latest에서는 "커밋 오프셋 존재"가 "시작 위치 확정"과 같다(earliest에서는 커밋하지 않으므로 이 조건을 쓰면 게이트가 끝나지 않는다). `inspect-batch`가 `assignmentCommitOption`을 `NEVER`로 바꾼 설정을 탐지하면 경고하고, 게이트는 할당 확인 후 고정 5초를 더 기다린다(휴리스틱).
    - RabbitMQ: 대상 큐마다 `consumers ≥ 1`(management API).
    - 이유: Spring Boot의 Kafka consumer 기본값은 `auto-offset-reset=latest`다. 새 group에 파티션이 할당되기 전에 보낸 메시지는 **영영 소비되지 않는다**. 게이트가 없으면 첫 테스트들이 간헐적으로 실패한다.
 4. 테스트에 넘기는 sys prop: `test.listener.shared.db-url`(호스트 기준 run 스키마 URL), `test.listener.shared.container`(컨테이너 이름, 진단용).
@@ -227,7 +227,7 @@ SUT 컨텍스트에 들어가는 bbtg 빈은 2차 3개(`BbtgOverrideConfig`, `bb
   "broker": "kafka",
   "destination": {"name": "orders", "externalized": true, "property": "app.kafka.order-topic", "default": "orders", "source": "application"},
   "rabbit": null,
-  "group": {"id": "order-svc", "source": "groupId"},
+  "group": {"id": "order-svc", "source": "groupId", "auto_offset_reset": "latest"},
   "container": {"id": null, "factory": "kafkaListenerContainerFactory", "concurrency": 1, "ack_mode": "BATCH"},
   "start_method": {"class": "com.example.order.listener.OrderEventListener", "method": "onOrderCreated", "signature": "void onOrderCreated(OrderCreated)", "async": false, "transactional": true},
   "payload": {"type": "com.example.order.listener.OrderCreated", "fields": [{"name": "orderId", "java_type": "String"}, {"name": "amount", "java_type": "BigDecimal"}]},
@@ -237,7 +237,7 @@ SUT 컨텍스트에 들어가는 bbtg 빈은 2차 3개(`BbtgOverrideConfig`, `bb
   "correlation": {"mode": "payload_field", "field": "orderId", "candidates": ["orderId"], "numeric_fields": [], "reason": "orderId → OrderLedgerMapper.insert(order_id)"},
   "completion": {"mode": "offset_commit", "reason": null},
   "isolation": {"mode": "shared_correlated", "supported_modes": ["shared_correlated", "isolated_instance", "serialized"], "schema_template": "orderdb_${TID}", "ddl_strategy": "files", "ddl": ["docker/init-db/00-init-schema.sql"]},
-  "injection": {"supported": true, "isolation_ok": true, "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher", "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib"},
+  "injection": {"supported": true, "isolation_ok": true, "_types": "supported: true|false|\"unknown\"(listener-startup.json 없음)", "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher", "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib"},
   "coexisting": [{"kind": "message_listener", "name": "com.example.order.listener.StatsListener#onPageView", "destination": "page-views"}, "…"],
   "fanout_peers": [],
   "competing_peers": [],
@@ -269,7 +269,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-listener-tests/cli.py \
   2. `listener-isolated`로 fixture 대상 1개를 지정해 `BBTG_LISTENER_READY`가 나올 때까지 걸린 시간(`isolated_ready_seconds`)
   3. GRANT 유효
   4. 비대상 컨테이너가 group에 참여하지 않았는지: 공유 group의 멤버 수가 프로브 전후로 같아야 한다.
-  5. 대상 group이 `<원래>.<suffix>`인지: `describeConsumerGroups`
+  5. 대상 group이 정식 표기 `<원래>.<프로브 tid>`인지: `describeConsumerGroups`(인자 `--bbtg.listener.group-suffix=.<tid>`를 그대로 이어 붙인 값)
 
   ④⑤가 성립하면 `isolation_ok=true`다. 비-Boot jar이면 `injection_ok=false`, `isolation_ok=false`로 두고 exit 0이다. 이 경우 `isolated_instance`는 쓸 수 없어 `serialized`로 내려간다. Boot 레이아웃인데 ②가 실패하면 exit 3이다. 권장 allowance는 `ceil(isolated_ready_seconds × 2 × (1 + 병렬도/4))`를 `[10, 120]` 범위로 자른 값이다.
 - 실행 흐름:
@@ -279,7 +279,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-listener-tests/cli.py \
   4. 테스트 JVM 실행(1차 루프 그대로). sys prop은 §4.3 `ListenerEnv` 목록이다.
   5. 공유 SUT 종료 → 커버리지 exec 머지(1차 `--server-dir` 공유).
   6. 누수 검사: 컨테이너(label), 스키마(2차 규칙), **브로커 자원**을 본다. 브로커 자원은 Kafka 토픽 이름에 `.T<runId>`가 들어간 것, consumer group 이름에 `.T<runId>`·`bbtg-probe-T<runId>`가 들어간 것, Rabbit 큐 이름에 `.T<runId>`·`bbtg-probe-T<runId>`가 들어간 것이다. 남은 것이 있으면 exit 4이고 목록을 출력한다. 삭제는 하지 않는다.
-- **SIGINT/SIGTERM/타임아웃**: 프로세스 그룹 kill → 컨테이너 정리 → 레지스트리 `resources.txt`에 남은 브로커 자원 삭제(`docker exec kafka kafka-topics.sh --delete`, `kafka-consumer-groups.sh --delete`, `rabbitmqctl delete_queue`) → 레지스트리 스키마 DROP → exit ≠ 0. 다른 run의 자원은 건드리지 않는다.
+- **SIGINT/SIGTERM/타임아웃**: 프로세스 그룹 kill → 컨테이너 정리 → 레지스트리 `resources.txt`에 남은 브로커 자원 삭제(`docker compose -p <p> exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --delete --topic …`, `/opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --delete --group …`, `exec -T rabbitmq rabbitmqctl delete_queue …` — `apache/kafka` 이미지는 `/opt/kafka/bin`이 PATH에 없으므로 절대경로를 쓴다) → 레지스트리 스키마 DROP → exit ≠ 0. 다른 run의 자원은 건드리지 않는다.
 - exit code는 1차와 같다(0/1/3/4).
 
 ### 4.3 템플릿 (`generate-listener-tests/templates/`)
@@ -316,7 +316,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-listener-tests/cli.py \
 
 **`override/io/bbtg/override/ListenerIsolationConfig.java`**: §3.4.
 
-Maven/Gradle 의존: 프로브는 `kafka-clients`와 `amqp-client`를 쓴다. SUT가 `spring-kafka`/`spring-rabbit`을 쓰면 이 jar들은 이미 runtime classpath에 있지만, **test classpath에 있다고 보장할 수는 없다**(scope). 지시서 B4가 `pom.xml`/`build.gradle`에 `test` scope로 두 의존(버전은 Boot BOM 관리에 맡기고 생략)을 추가하는지 확인한다. 없으면 추가하고, 변경 사실을 보고한다.
+Maven/Gradle 의존: 프로브는 `kafka-clients`와 `amqp-client`를 쓴다. SUT가 `spring-kafka`/`spring-rabbit`을 쓰면 이 jar들은 이미 runtime classpath에 있다. 그래도 **test classpath에 있다고 보장할 수는 없다**(scope). 지시서 L4는 test classpath에 두 의존이 있는지 검사한다. 없으면 생성을 멈추고 Maven(`<scope>test</scope>`)·Gradle(`testImplementation`) 추가 문구를 안내한다. README 전역 정책에 따라 빌드 파일은 자동으로 수정하지 않는다.
 
 ### 4.4 `check-test-code --profile listener` (LB1~LB8)
 
@@ -379,7 +379,7 @@ Maven/Gradle 의존: 프로브는 `kafka-clients`와 `amqp-client`를 쓴다. SU
 - **브로커는 run 전용이어야 한다.** 공유 SUT는 실제 group 이름(예: `order-svc`)으로 참여한다. 이전 실행이나 다른 환경의 커밋 오프셋·잔여 메시지가 있는 브로커에 붙으면 남은 메시지가 run 스키마로 재생된다. `run-listener-tests` precheck가 다음을 확인한다.
   1. `--kafka-bootstrap`이 compose 프로젝트의 `kafka` 서비스 포트를 가리키는지 본다. 아니면 경고하고, `--allow-external-broker`가 없으면 exit 3이다.
   2. 공유 모드 진입점의 group에 커밋 오프셋이 이미 있으면 LAG을 보고, 0이 아니면 exit 3("이전 메시지 잔존 — 브로커 볼륨을 비우거나 `compose down -v`")이다.
-  3. 토픽 auto-create가 꺼진 브로커인지 확인한다(`kafka-configs --describe --entity-type brokers --entity-default`). 꺼져 있으면 실행기가 입력·DLT·회신 토픽을 미리 만든다(`--precreate-topics`, 기본 on).
+  3. 토픽 auto-create 여부는 조회하지 않는다. 정적 브로커 설정은 `kafka-configs --entity-default`로 보이지 않는다. 대신 `--precreate-topics`(기본 on)가 입력·DLT·회신 토픽을 `--if-not-exists`로 멱등 생성하고, 새로 만든 토픽만 레지스트리에 기록해 종료 시 지운다.
 - 호스트 포트(19092·5673·15673)는 1·2차 포트(13307·9091)와 겹치지 않게 골랐다. `prepare-test-env --kafka-host-port/--rabbit-host-port/--rabbit-mgmt-host-port`로 바꿀 수 있다.
 - `KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0`: 브로커 기본값(3초)이면 group 생성마다 리밸런스가 늦어진다. 게이트와 폴백 기동 시간을 줄이려고 0으로 둔다.
 - **2차 스케줄 서비스(`scheduled`/`scheduled-inject`)**: 브로커가 탐지되면 같은 `SPRING_KAFKA_BOOTSTRAP_SERVERS`/`SPRING_RABBITMQ_*` 환경과 `depends_on`을 추가한다(§6 스케줄 발행 관측).
@@ -491,7 +491,7 @@ Spring Boot 3.2.5, spring-kafka(Boot BOM), spring-boot-starter-amqp, MyBatis, My
 | 진입점 | 형태 | 역할 |
 |---|---|---|
 | `OrderEventListener#onOrderCreated` | `@KafkaListener(topics="${app.kafka.order-topic}", groupId="order-svc")`, JSON + `ErrorHandlingDeserializer`, `DefaultErrorHandler(DeadLetterPublishingRecoverer, FixedBackOff(200, 2))`, `InvalidOrderException` non-retryable, 멱등 `INSERT … ON DUPLICATE KEY` | shared_correlated: happy, invalid→DLT, poison→DLT, duplicate |
-| `PaymentListener#onPayment` | `@KafkaListener(topics="payments", groupId="payment-svc")` 하드코딩 + WireMock 호출 + `@SendTo("payment-results")` | shared_correlated(하드코딩 목적지여도 상관 가능): retryThenDlt, retryRecovers, reply |
+| `PaymentListener#onPayment` | `@KafkaListener(topics="payments", groupId="payment-svc")` 하드코딩 + WireMock 호출 + `@SendTo("payment-results")`. 오류 처리는 전역 `DefaultErrorHandler` 빈(`FixedBackOff(200, 2)` = 총 3회 시도, DLT `payments.DLT`)이 OrderEventListener와 함께 적용된다 | shared_correlated(하드코딩 목적지여도 상관 가능): retryThenDlt, retryRecovers, reply |
 | `StatsListener#onPageView` | `@KafkaListener(topics="${app.kafka.pageview-topic}", groupId="stats-svc")` 집계 `UPDATE PAGE_STATS SET view_count = view_count + 1 WHERE day = ?` | 상관 none + 외부화 → isolated_instance |
 | `AuditListener#onAudit` | `@KafkaListener(topics="audit", groupId="audit-svc")` 하드코딩 집계 `AUDIT_COUNTER` | 상관 none + 하드코딩 → serialized |
 | `InventoryListener#onStock` | `@RabbitListener(bindings=@QueueBinding(value=@Queue("${app.rabbit.stock-queue}", arguments=DLX), exchange=@Exchange("inventory"), key="stock.updated"))`, `Jackson2JsonMessageConverter`, 재시도 인터셉터 3회 + `RejectAndDontRequeueRecoverer` → DLQ `stock.dlq` | Rabbit shared_correlated(sku): happy, invalid→DLQ |
@@ -520,7 +520,7 @@ teardown은 공유 모드에서 상관 컬럼에 대한 `DELETE … WHERE <col> 
 
 ### 9.2 하네스·selftest
 
-- `tests/run_tests.py` 케이스 추가(정본은 요구사항명세 부록): `inspect-batch --list`(listener fixture), `--listener` 4건(order·payment·stats·inventory), 정적 전용 소스 `--list` 1건, `prepare-test-env`(브로커 서비스 블록), `plan-tests listener`, `dependency-map listener`, `check-test-code listener` valid/invalid → **60케이스**(50 + 10).
+- `tests/run_tests.py` 케이스 추가(정본은 요구사항명세 부록 A): `inspect-batch --list`(listener fixture), `--listener` 4건(order·payment·stats·inventory), `prepare-test-env`(브로커 서비스 블록), `plan-tests listener`, `dependency-map listener`, `check-test-code listener` valid/invalid → **60케이스**(50 + 10). 정적 전용 소스 `--list`는 하네스가 아니라 E2E-L14에서 검증한다.
 - selftest 신설 2종 → **19스위트**.
   - `run-listener-tests`: 가짜 docker, 준비 게이트 파서, 자원 레지스트리, 누수·SIGINT, precheck.
   - `generate-listener-tests`: 실제 kafka-clients/amqp-client 없이 컴파일되는 지원 클래스의 `--dry-run` 경로, `ListenerIsolationConfig`를 최소 Spring 컨텍스트 + spring-kafka `KafkaListenerEndpointRegistry`로 기동한다. 브로커 없이 컨테이너는 `autoStartup=false` 상태만 확인하고, 대상 group 변경 값을 확인한다. selftest 의존 jar는 `~/.m2`에 있거나 받을 수 있어야 하며, 없으면 SKIP을 표시한다.
@@ -539,23 +539,23 @@ teardown은 공유 모드에서 상관 컬럼에 대한 `DELETE … WHERE <col> 
 | E2E-L6 | Kafka isolated_instance: 병렬도 4로 3회 반복 green. 집계값 정확 일치. 반복 후 `.T<runId>` 토픽·group 0건. 같은 run의 공유 SUT `stats-svc` group 멤버 수 불변(비대상 미참여) |
 | E2E-L7 | Rabbit isolated_instance green + `.T<runId>` 큐 0건 |
 | E2E-L8 | serialized(AuditListener) 4개 테스트가 WRITE 락으로 겹치지 않음(run record 시각 구간 비중첩) + 차분 단언 green |
-| E2E-L9 | 공유 병렬: 병렬도 4로 5회 반복 green, `max_concurrency ≥ 3`, 첫 테스트 메시지 유실 0(준비 게이트), `shared_ready_seconds` 기록 |
+| E2E-L9 | 공유 병렬: 병렬도 4로 5회 반복 green, `max_concurrency ≥ 3`, 첫 테스트 메시지 유실 0(준비 게이트), `shared_ready_seconds` 기록. Rabbit 공유 경로(같은 큐 4개 클래스) 병렬도 4로 3회 green, 장벽 타임아웃 0, 장벽 대기 최대값 기록 |
 | E2E-L10 | 스케줄 발행 관측: `OutboxPublisher` 주입 경로 + `KafkaProbe.awaitRecord` green(`run-scheduled-job`) |
 | E2E-L11 | 장벽 정확성(diagnostic): SlowListener/SlowRabbitListener에 대해 `awaitProcessed` 직후 DB 1건(장벽 없이 즉시 조회하면 0건임을 같은 테스트에서 먼저 확인), 10회 반복 오판 0 |
 | E2E-L12 | SIGINT 중 정리: 컨테이너·스키마·토픽·group·큐 잔존 0, exit ≠ 0 |
 | E2E-L13 | exit 4: diagnostic 테스트가 `ListenerLauncher.close()`를 우회해 토픽을 남김 → exit 4 + 이름 출력 + 미삭제(이후 스크립트가 직접 삭제) |
 | E2E-L14 | 정적: 정적 전용 소스 `--list`의 판정 — JMS/SQS `runtime_verified=false`, Streams·배치 리스너·`topicPattern` `unsupported`, `@RetryableTopic` `terminal_topic`, `@Async`·auto-commit·비동기 ack `poll_only`, 경쟁 소비자 쌍 `competing_peers` 기록 + 폴백 불가 시 `generation=unsupported`, 미해석 group `generation=unsupported`, 기본 exchange 회신 관측 `unsupported` |
 | E2E-L17 | terminal_topic(CouponListener): 성공 케이스 DB +1, 만료 케이스 `coupons-dlt` tid 레코드 수신 후 DB 불변 green |
-| E2E-L18 | Rabbit unroutable(diagnostic): 존재하지 않는 routing key로 `publish` → `AssertionError("unroutable…")`가 장벽·DB 단언 전에 발생 |
+| E2E-L18 | diagnostic 2건: Rabbit unroutable(존재하지 않는 routing key로 `publish` → `AssertionError("unroutable…")`가 장벽·DB 단언 전에 발생), Kafka 미수신(`awaitRecord`를 오지 않는 조건으로 2초 → `AssertionError("메시지 미수신…")`) |
 | E2E-L19 | 준비 게이트 실패: `--ready-timeout 1` → exit 3 + 미준비 group 목록, 컨테이너·run 스키마 잔존 0; 이전 run 메시지를 남긴 group(LAG>0)으로 시작 → precheck exit 3 |
 | E2E-L15 | README/`plugin.json`(1.4.0)/`ci.yml` 주석(60케이스/19스위트)/라우팅 문구 |
-| E2E-L16 | `run_tests.py` 60/60, `run_selftests.py` 19/19, compileall, 2차 E2E `--case S1 --case S11 --case S12` 회귀 |
+| E2E-L16 | `run_tests.py` 60/60, `run_selftests.py` 19/19, compileall, 2차 E2E `--case E2E-S1 --case E2E-S11 --case E2E-S12` 회귀, 1차 E2E `--case E2E-B8 --case docs_check`(1.4.0·60·19로 갱신된 기대값) |
 
 런타임 E2E가 없는 동작과 그 근거:
 - **Rabbit `serialized`**: Kafka `serialized`(L8)와 같은 락·차분 코드이고, Rabbit 장벽은 L5·L11에서 검증한다. 조합만 다르므로 selftest(지시서 출력)로 갈음한다.
 - **수동 ack 경고, 공유 SUT 사망 보고, fanout**: 정적 판정과 실행기 메시지 경로를 selftest로 검증한다. 런타임 fixture는 🔵다.
 - **혼합 라우팅**: L15(정적 문구)와 1·2차 E2E 회귀로 갈음한다.
-- **B4 test scope 의존 추가**: L1이 생성 산출물 컴파일로 검증한다.
+- **B4 test scope 의존 검사**: 지시서 문구는 L15, 의존이 있는 fixture에서의 컴파일은 L1이 검증한다.
 
 E2E 전체 소요 상한은 ≤ 2400초다(잠정 — 첫 측정 후 1회 개정한다). 폴백 인스턴스는 테스트마다 Spring Boot JVM을 하나씩 띄우므로 L6·L7의 반복 횟수가 상한의 주요 변수다(리스크 §13).
 
@@ -572,7 +572,8 @@ E2E 전체 소요 상한은 ≤ 2400초다(잠정 — 첫 측정 후 1회 개정
 
 ## 11. 한계 (이번 릴리스)
 
-- RabbitMQ 완료 장벽은 management 통계에 의존하는 휴리스틱이다(§2.3). 통계 간격을 모르는 외부 브로커에서는 기다리는 시간이 늘어난다.
+- RabbitMQ 완료 장벽은 management 통계에 의존하는 휴리스틱이다(§2.3). 통계 간격을 모르는 외부 브로커에서는 기다리는 시간이 늘어난다. 같은 큐에 병렬 테스트가 계속 발행하면 큐가 비는 순간이 늦어져 장벽 대기가 길어진다. 판정은 틀리지 않지만 타임아웃이 날 수 있다(E2E-L9이 병렬도 4에서 실측).
+- 테스트 의존(`kafka-clients`/`amqp-client`)은 생성기가 빌드 파일에 자동으로 추가하지 않는다. 지시서가 검사하고 안내한다(README 전역 정책과 같다).
 - `completion.mode = poll_only` 진입점(`@Async`·실행기 위임·Rabbit `NONE` ack)에서는 부정 단언을 생성하지 않는다.
 - `@RetryableTopic`의 재시도 토픽 경유 경로는 DLT/DB 폴링으로만 관측한다.
 - 폴백 인스턴스는 목적지가 외부화돼 있고 Boot 로더 레이아웃일 때만 쓸 수 있다. 그 밖에는 `serialized`로 처리하며 그만큼 느리다.
@@ -614,7 +615,7 @@ E2E 전체 소요 상한은 ≤ 2400초다(잠정 — 첫 측정 후 1회 개정
 | `auto-offset-reset=latest` + 할당 전 발행 | 첫 메시지 유실 | 준비 게이트(§3.2). 폴백은 `BBTG_LISTENER_READY` 이후 발행 |
 | 독성 메시지 무한 루프 | 공유 SUT 컨슈머 정지 → 같은 목적지의 모든 테스트 실패 | `ErrorHandlingDeserializer` 없으면 poison 케이스 미생성. 종료 시 LAG 경고 |
 | 공유 SUT 하나가 죽음(OOM 등) | 이후 테스트 전부 실패 | 장벽 타임아웃 메시지에 컨테이너 상태(`docker inspect` State) 포함. 실행기가 종료 시 컨테이너 exit code 보고 |
-| 테스트 의존(kafka-clients/amqp-client) 누락 | 컴파일 실패 | 지시서 B4 의존 확인·추가, E2E-L1 컴파일 검증 |
+| 테스트 의존(kafka-clients/amqp-client) 누락 | 컴파일 실패 | 지시서 L4 의존 검사·안내(자동 수정 안 함), E2E-L1 컴파일 검증 |
 | 브로커 자원 누수 | 다음 run 오염·디스크 | `.T<runId>` 명명 + 레지스트리 + exit 4 + SIGINT 정리(E2E-L12·L13) |
 | 숫자 상관 충돌 | 드문 거짓 실패 | 확률 문서화, 실패 메시지에 tid·id 출력 |
 
@@ -647,3 +648,20 @@ E2E 전체 소요 상한은 ≤ 2400초다(잠정 — 첫 측정 후 1회 개정
 | glm-5 I3 — PostgreSQL 한계 | 수용 | §3.1 DB 매트릭스 문단 |
 | glm-5 I4 — `--profile` choices | 수용 | §12 #6 |
 | glm-5 I6 — 인과 예시 | 수용 | §3.1 인과 예시 |
+
+### 2라운드 (요구사항명세 리뷰와 함께, 2026-10-18) — spec 변경 부분
+
+| 지적(요구사항 리뷰 경유) | 반영 |
+|---|---|
+| Sonnet I8 — §3.1 플래그명이 `--isolation`으로 남음 | `--listener-isolation`, 강제 표는 REQ-210f 정본 |
+| Sonnet I9 — earliest SUT에서 게이트 미종료 | §3.2 게이트 분기(`group.auto_offset_reset`) |
+| Sonnet I10 — `--entity-default` 조회 무의미 | §4.5 항상 멱등 precreate |
+| Sonnet I11 — group suffix 표기 | `<원래>.<tid>` 정식 표기 |
+| Sonnet I12 — 컨테이너 내 PATH·통계 시각 필드 | 절대경로, 클라이언트 수신 시각 정의(§2.3) |
+| Sonnet I13 / GPT I5 — Rabbit 병렬 부하 | E2E-L9 확장, §11 한계 |
+| Sonnet I14 — `--case` 인자·절 번호 | L16·§1.2 정정 |
+| Sonnet I16 — Payment 백오프 근거 | §9.1 표 |
+| Sonnet I17 — `injection.supported` 타입 | §4.1 JSON 주석 |
+| GPT I1 — 의존 자동 추가 | §4.3 검사·안내로 변경 |
+| GPT I2 — 1·2차 E2E 기대값 갱신 | L16에 1차 B8·docs_check 추가 |
+| GPT I3 — PostgreSQL | §3.1 DB 매트릭스(REQ-274) |
