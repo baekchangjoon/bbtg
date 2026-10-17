@@ -31,6 +31,7 @@ COMPOSE_PROJECT = "bbtg-e2e-s-" + RUN_ID
 DB_URL = "jdbc:mysql://localhost:13307/settledb?connectionTimeZone=UTC"
 DB_USER, DB_PASS = "settle_user", "settle_pass"
 ADMIN_USER, ADMIN_PASS = "root", "root_pass"
+WIREMOCK = "http://localhost:9091"
 RESULTS = []
 
 
@@ -75,7 +76,7 @@ def run_scheduled_job(ws, test_classes, extra=()):
            "--project-dir", ".", "--docker-compose", "docker/docker-compose.yml", "--project-name", COMPOSE_PROJECT,
            "--test-classes", test_classes, "--base-package", "com.example.settle",
            "--db-url", DB_URL, "--db-user", DB_USER, "--db-password", DB_PASS,
-           "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS,
+           "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS, "--wiremock-url", WIREMOCK,
            "--run-id", RUN_ID] + list(extra)
     return sh(cmd, ws, timeout=3600)
 
@@ -130,7 +131,10 @@ def surefire_failure_text(ws, cls, method):
     return ""
 
 def mysql(ws, sql, user=ADMIN_USER, password=ADMIN_PASS, db=""):
-    return sh(["docker", "compose", "-f", "docker/docker-compose.yml", "-p", COMPOSE_PROJECT, "exec", "-T", "db", "mysql", "-u" + user, "-p" + password, "-N", "-e", sql] + ([db] if db else []), ws, timeout=120)
+    p = sh(["docker", "compose", "-f", "docker/docker-compose.yml", "-p", COMPOSE_PROJECT, "exec", "-T", "db", "mysql", "-u" + user, "-p" + password, "-N", "-e", sql] + ([db] if db else []), ws, timeout=120)
+    if p.returncode != 0:                                # mysql 실행 실패를 "누수 0" 으로 오인하지 않는다
+        raise RuntimeError("mysql exec 실패 rc=%s: %s" % (p.returncode, (p.stderr or p.stdout).strip()[-500:]))
+    return p
 
 def leaked_schemas(ws):
     p = mysql(ws, "SHOW DATABASES LIKE 'settledb\\_T%s%%'" % RUN_ID)
@@ -251,32 +255,49 @@ def case_s8(ws):   # REQ-115d, 132c
 def case_s9(ws):   # REQ-133c, 132c
     cmd = [sys.executable, str(SKILLS / "run-scheduled-job/cli.py"), "--project-dir", ".", "--docker-compose", "docker/docker-compose.yml", "--project-name", COMPOSE_PROJECT,
            "--test-classes", "SettleSchedulerSettleDailyScheduledBlackBoxTest,CleanupSchedulerPurgeExpiredScheduledBlackBoxTest", "--base-package", "com.example.settle",
-           "--db-url", DB_URL, "--db-user", DB_USER, "--db-password", DB_PASS, "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS, "--run-id", RUN_ID, "--no-coverage", "--skip-package"]
-    proc = subprocess.Popen(cmd, cwd=str(ws), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+           "--db-url", DB_URL, "--db-user", DB_USER, "--db-password", DB_PASS, "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS, "--wiremock-url", WIREMOCK, "--run-id", RUN_ID, "--no-coverage", "--skip-package"]
+    logf = ws / ".e2e-s9.log"                            # PIPE 는 Maven 출력이 가득 차면 자식을 막는다 — 파일로 받는다
+    with open(logf, "w") as fh:
+        proc = subprocess.Popen(cmd, cwd=str(ws), stdout=fh, stderr=subprocess.STDOUT, text=True)
+        return _s9_watch(ws, proc, logf)
+
+def _s9_watch(ws, proc, logf):
     seen = False
     for _ in range(360):
         if leaked_containers(): seen = True; break
         if proc.poll() is not None: break
         time.sleep(0.5)
     if not seen:
-        proc.kill(); return log(["REQ-133"], "E2E-S9", "container observed before SIGINT", "FAIL (none observed, rc=%s)" % proc.poll())
-    proc.send_signal(signal.SIGINT); proc.wait(timeout=300)
+        proc.kill(); proc.wait()
+        return log(["REQ-133"], "E2E-S9", "container observed before SIGINT", "FAIL (none observed, rc=%s)\n%s" % (proc.returncode, logf.read_text(errors="replace")[-1500:]))
+    proc.send_signal(signal.SIGINT)
+    try:
+        proc.wait(timeout=300)
+    except subprocess.TimeoutExpired:
+        proc.kill(); proc.wait()
     log(["REQ-133", "REQ-132"], "E2E-S9", "SIGINT -> containers 0, registered schemas dropped, exit != 0",
-        "PASS" if proc.returncode != 0 and not leaked_containers() and not leaked_schemas(ws) and not registry_residual(ws) else "FAIL rc=%s leaked=%s schemas=%s" % (proc.returncode, leaked_containers(), leaked_schemas(ws)))
+        "PASS" if proc.returncode != 0 and not leaked_containers() and not leaked_schemas(ws) and not registry_residual(ws) else "FAIL rc=%s leaked=%s schemas=%s\n%s" % (proc.returncode, leaked_containers(), leaked_schemas(ws), logf.read_text(errors="replace")[-1500:]))
 
 def case_s10(ws):   # REQ-147a, 160
     sys.path.insert(0, str(REPO / "tests/e2e/batch")); import run_e2e as batch_e2e            # 1차 스크래치 준비 함수 재사용 (RUN_ID 는 환경변수로 동일하게)
     bws = batch_e2e.prepare_workspace()
-    p1 = batch_e2e.run_batch_job(bws, "SettlementJobBatchBlackBoxTest", extra=["--server-dir", "target/server"])
-    p2 = run_scheduled_job(ws, "SettleSchedulerSettleDailyScheduledBlackBoxTest", extra=["--server-dir", str(bws / "target/server")])
-    execs = list((bws / "target/server").glob("server-coverage.exec"))
-    log(["REQ-160", "REQ-147"], "E2E-S10", "batch then scheduled with shared run-id/server-dir; merged exec; no leaks",
-        "PASS" if p1.returncode == 0 and p2.returncode == 0 and len(execs) == 1 and not leaked_containers() else "FAIL rc=%s/%s execs=%d" % (p1.returncode, p2.returncode, len(execs)))
-    subprocess.run(["docker", "compose", "-f", "docker/docker-compose.yml", "-p", batch_e2e.COMPOSE_PROJECT, "down", "-v", "--remove-orphans"], cwd=str(bws), capture_output=True)
+    try:
+        p1 = batch_e2e.run_batch_job(bws, "SettlementJobBatchBlackBoxTest", extra=["--server-dir", "target/server"])
+        p2 = run_scheduled_job(ws, "SettleSchedulerSettleDailyScheduledBlackBoxTest", extra=["--server-dir", str(bws / "target/server")])
+        execs = list((bws / "target/server").glob("server-coverage.exec"))
+        schemas = leaked_schemas(ws)
+        log(["REQ-160", "REQ-147"], "E2E-S10", "batch then scheduled with shared run-id/server-dir; merged exec; no leaks",
+            "PASS" if p1.returncode == 0 and p2.returncode == 0 and len(execs) == 1 and not leaked_containers() and not schemas
+            else "FAIL rc=%s/%s execs=%d schemas=%s" % (p1.returncode, p2.returncode, len(execs), schemas))
+    finally:
+        subprocess.run(["docker", "compose", "-f", "docker/docker-compose.yml", "-p", batch_e2e.COMPOSE_PROJECT, "down", "-v", "--remove-orphans"], cwd=str(bws), capture_output=True)
 
 def case_s13(ws):   # REQ-114, 120, 125, 158, 162e
     compose = ws / "docker/docker-compose.yml"; backup = compose.read_text()
-    compose.write_text(backup.replace("      TZ: UTC\n", "      TZ: UTC\n      APP_RATE_DELAY: PT5S\n      APP_RATE_INITIAL: PT0S\n"))
+    variant = backup.replace("      TZ: UTC\n", "      TZ: UTC\n      APP_RATE_DELAY: PT5S\n      APP_RATE_INITIAL: PT0S\n")
+    if variant == backup:
+        raise RuntimeError("S13 compose 변형 실패: '      TZ: UTC' 줄이 없다 (변형 없이 측정하면 공허하다)")
+    compose.write_text(variant)
     try:
         cls = "SettleSchedulerSettleDailyScheduledBlackBoxTest"
         p = run_scheduled_job(ws, cls, extra=["--no-coverage"])
@@ -330,7 +351,7 @@ def case_s12(ws):
     p2 = sh([sys.executable, str(REPO / "tests" / "run_selftests.py")], REPO, timeout=1800)
     p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
     ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "50/50" in p1.stdout and "17/17" in p2.stdout
-    log(["REQ-152"], "E2E-S12", "run_tests 50/50, selftests 17/17, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
+    log(["REQ-148", "REQ-152"], "E2E-S12", "run_tests 50/50, selftests 17/17, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
 
 
 def case_docs(ws):
