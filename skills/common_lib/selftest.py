@@ -264,6 +264,30 @@ check("REQ-144b: 저장된 file_stem/pascal_name 우선", (_s.file_stem(), _s.pa
 (_d / "r.json").write_text(_json.dumps({"kind": "runner", "name": "PurgeRunner", "source_file": "x.java", "runner": {"class": "com.example.PurgeRunner", "start_method": "run"}}), encoding="utf-8")
 check("REQ-144b: 저장값 없으면 기존 파생", (_lbm(_d / "r.json").file_stem(), _lbm(_d / "r.json").pascal_name()), ("PurgeRunner", "PurgeRunner"))
 
+# REQ-162: cron_eval — 런타임 가드와 inspect-batch 정적 판정이 공유하는 cron 평가기
+from common_lib import cron_eval as _ce  # noqa: E402
+from datetime import datetime as _dt, timezone as _tz  # noqa: E402
+
+_now = _dt(2026, 10, 17, 9, 0, 0, tzinfo=_tz.utc)
+check("REQ-162: cron next_fire 일 1회", _ce.next_fire("0 0 3 * * *", _now, "UTC").isoformat(), "2026-10-18T03:00:00+00:00")
+check("REQ-162: cron next_fire 초 단위 */5", _ce.next_fire("*/5 * * * * *", _now, "UTC").isoformat(), "2026-10-17T09:00:05+00:00")
+check("REQ-162: cron zone", _ce.next_fire("0 0 18 * * *", _now, "Asia/Seoul").isoformat(), "2026-10-18T09:00:00+00:00")   # KST 18:00 == UTC 09:00 == now → strictly after → 다음 날
+check("REQ-162: 요일 이름에 L/W 포함(WED) 허용", _ce.next_fire("0 0 3 * * WED", _now, "UTC").isoformat(), "2026-10-21T03:00:00+00:00")
+check("REQ-162: 월 이름 JUL 허용", _ce.next_fire("0 0 3 1 JUL *", _now, "UTC").isoformat(), "2027-07-01T03:00:00+00:00")
+check("REQ-162: step 0 → CronUnsupported", _ce.fires_within("*/0 * * * * *", _now, 60, "UTC"), True)
+check("REQ-162: quartz 7필드 연도", _ce.next_fire("0 0 4 * * ? *", _now, "UTC", dialect="quartz").isoformat(), "2026-10-18T04:00:00+00:00")
+check("REQ-162: quartz 숫자 요일 2=MON", _ce.next_fire("0 0 4 ? * 2", _now, "UTC", dialect="quartz").isoformat(), "2026-10-19T04:00:00+00:00")
+check("REQ-162: cron 요일 이름", _ce.next_fire("0 30 1 * * MON-FRI", _dt(2026, 10, 17, 9, 0, tzinfo=_tz.utc), "UTC").isoformat(), "2026-10-19T01:30:00+00:00")   # 10/17 토 → 월
+check("REQ-162: fires_within 창 밖", _ce.fires_within("0 0 3 * * *", _now, 640, "UTC"), False)
+check("REQ-162: fires_within 창 안", _ce.fires_within("0 0 3 * * *", _dt(2026, 10, 17, 2, 59, 30, tzinfo=_tz.utc), 100, "UTC"), True)
+check("REQ-162: 미지원 문법 → 보수(True)", _ce.fires_within("0 0 3 L * ?", _now, 60, "UTC"), True)
+_raised = False
+try:
+    _ce.next_fire("0 0 3 ? * 1#2", _now, "UTC")
+except _ce.CronUnsupported:
+    _raised = True
+check("REQ-162: CronUnsupported", _raised, True)
+
 
 def main():
     failed = [r for r in _results if not r[1]]

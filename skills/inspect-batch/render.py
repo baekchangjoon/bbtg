@@ -14,7 +14,69 @@ def _table(headers, rows) -> list:
     return out
 
 
+def _scheduled_markdown(job: dict) -> str:
+    """@Scheduled / Quartz 진입점 (kind scheduled_method | quartz_job) 의 batch-map Markdown."""
+    t = job.get("trigger") or {}
+    sm = job.get("start_method") or {}
+    L = ["# %s Batch Map" % job.get("name"), "", "- kind: %s" % job.get("kind"),
+         "- source_file: %s" % job.get("source_file"), "- file_stem: %s" % job.get("file_stem"),
+         "- start_method: %s.%s (async=%s, transactional=%s)" % (sm.get("class"), sm.get("method"), sm.get("async"), sm.get("transactional")), ""]
+    L += ["## 트리거", ""]
+    L += _table(["항목", "값"], [["kind", t.get("kind")], ["attribute", t.get("attribute")], ["value", t.get("value")],
+                               ["property", t.get("property")], ["default", t.get("default")], ["zone", t.get("zone") or t.get("zone_property")],
+                               ["prefer", t.get("prefer")], ["paths", ", ".join(t.get("paths", [])) or "-"],
+                               ["property_path", t.get("property_path")], ["unsupported_reason", t.get("unsupported_reason")],
+                               ["extra_await_seconds", t.get("extra_await_seconds")]])
+    for alt in t.get("alternatives", []):
+        L += ["- 대안 트리거: %s %s=%s" % (alt.get("kind"), alt.get("attribute"), alt.get("value"))]
+    L += [""]
+    if t.get("overrides"):
+        L += ["프로퍼티 경로 overrides:", ""] + ["- `%s`" % o for o in t["overrides"]] + [""]
+    q = job.get("quartz")
+    if q:
+        L += ["## Quartz", ""]
+        L += _table(["항목", "값"], [[k, q.get(k)] for k in ("job_key", "job_class", "job_class_kind", "trigger_key", "cron", "cron_property",
+                                                            "job_store_type", "table_prefix", "clustered", "datasource")])
+        L += [""]
+    sl = job.get("shedlock")
+    if sl:
+        L += ["## ShedLock", ""]
+        L += _table(["항목", "값"], [[k, sl.get(k)] for k in ("name", "lock_at_most_for", "lock_at_least_for", "provider", "using_db_time", "datasource")])
+        L += [""]
+    inj = job.get("injection") or {}
+    L += ["## 주입(injection)", "", "- supported: %s" % inj.get("supported"), "- hint: %s" % inj.get("hint"),
+          "- launcher_class: %s" % (inj.get("launcher_class") or "-"), "- loader_path: %s" % (inj.get("loader_path") or "-"),
+          "- boot_version: %s" % inj.get("boot_version"), ""]
+    iso = job.get("isolation") or {}
+    L += ["## 격리", "", "- mode: %s" % iso.get("mode"), "- supported: %s" % iso.get("supported")]
+    if iso.get("reason"):
+        L += ["- reason: %s" % iso["reason"]]
+    L += ["- components: %s" % ", ".join("%s=%s" % kv for kv in (iso.get("components") or {}).items()),
+          "- ddl_strategy: %s" % iso.get("ddl_strategy"), "- schema_template: %s" % (iso.get("schema_template") or "-")]
+    if iso.get("ddl"):
+        L += ["- ddl: %s" % ", ".join(iso["ddl"])]
+    L += [""]
+    L += ["## 동거 작업", ""]
+    L += _table(["kind", "name", "trigger", "cron", "zone", "cron_dialect"],
+                [[c.get("kind"), c.get("name"), c.get("trigger"), c.get("cron"), c.get("zone"), c.get("cron_dialect")] for c in job.get("coexisting", [])])
+    L += [""]
+    ps = job.get("parallel_safety") or {}
+    L += ["## 병렬 격리 판정", "", "- verdict: %s" % ps.get("verdict")]
+    for tb in ps.get("tables", []):
+        L += ["- 테이블 %s: %s" % (tb["name"], tb["access"])]
+    for r in ps.get("reasons", []):
+        L += ["- 근거: %s" % r]
+    if ps.get("override"):
+        L += ["- override: %s" % ps["override"]]
+    L += [""]
+    L += ["## 경고", ""]
+    L += ["- %s" % w for w in job.get("warnings", [])] or ["- 없음"]
+    return "\n".join(L) + "\n"
+
+
 def to_markdown(job: dict) -> str:
+    if job.get("kind") in ("scheduled_method", "quartz_job"):
+        return _scheduled_markdown(job)
     L = ["# %s Batch Map" % job.get("name"), ""]
     L += ["- kind: %s" % job.get("kind")]
     if job.get("bean_method"):

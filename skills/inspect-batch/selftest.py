@@ -480,6 +480,366 @@ _c7 = {"bean_signature": "@Value(\"#{jobParameters['newStatus']}\") String st, @
 check("REQ-002: C7 WHERE 앞 SET 의 ? 까지 서수에 포함", detect._where_bindings("UPDATE T SET A = ? WHERE PARTNER_ID = ?", _c7), [("PARTNER_ID", "=", "partnerId")])
 check("REQ-002: C7 리터럴 안의 ? 는 서수에서 제외", detect._where_bindings("SELECT '?' AS Q, A FROM T WHERE PARTNER_ID = ?", {**_c7, "source": "ps.setString(1, pid);"}), [("PARTNER_ID", "=", "partnerId")])
 
+# ─── 2차: @Scheduled / ShedLock / Quartz 탐지 (REQ-101~113, 163, 164) ───
+import json as _json  # noqa: E402
+import subprocess as _subprocess  # noqa: E402
+
+detect_sched = _load("detect_sched")
+render = _load("render")
+_BOOT_BUILD = "<parent><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin>"
+
+
+def _project(java_files: dict, app_yml=None, probe=None, test_env=None, build=None, app_props=None) -> Path:
+    """임시 프로젝트 루트(src/main/java + resources + .bbtg 산출물)를 만들고 루트를 돌려준다."""
+    src_root = _src_root(java_files)
+    root = src_root.parent.parent.parent
+    if app_yml is not None:
+        (root / "src" / "main" / "resources").mkdir(parents=True, exist_ok=True)
+        (root / "src" / "main" / "resources" / "application.yml").write_text(app_yml, encoding="utf-8")
+    if app_props is not None:
+        (root / "src" / "main" / "resources").mkdir(parents=True, exist_ok=True)
+        (root / "src" / "main" / "resources" / "application.properties").write_text(app_props, encoding="utf-8")
+    env_dir = root / ".bbtg" / "artifacts" / "test-env"
+    if probe is not None:
+        env_dir.mkdir(parents=True, exist_ok=True)
+        (env_dir / "scheduled-startup.json").write_text(_json.dumps(probe), encoding="utf-8")
+    if test_env is not None:
+        env_dir.mkdir(parents=True, exist_ok=True)
+        (env_dir / "test-env.json").write_text(_json.dumps(test_env), encoding="utf-8")
+    (root / "pom.xml").write_text(build if build is not None else _BOOT_BUILD, encoding="utf-8")
+    return root
+
+
+def _sched(java_files, name, build=None, **kw):
+    project_kw = {k: kw.pop(k) for k in ("app_yml", "probe", "test_env", "app_props") if k in kw}
+    root = _project(java_files, build=build, **project_kw)
+    return detect_sched.analyze_scheduled(name, root / "src" / "main" / "java", PARSER, (root / "pom.xml").read_text(encoding="utf-8"), root, **kw)
+
+
+def _quartz(java_files, job_key, build=None, **kw):
+    project_kw = {k: kw.pop(k) for k in ("app_yml", "probe", "test_env", "app_props") if k in kw}
+    root = _project(java_files, build=build, **project_kw)
+    return detect_sched.analyze_quartz(job_key, root / "src" / "main" / "java", PARSER, (root / "pom.xml").read_text(encoding="utf-8"), root, **kw)
+
+
+def _single(annotations, body="", extra_src=None, build=None, **kw):
+    """클래스 Foo 의 메서드 run() 하나만 가진 최소 소스 — 동거 작업 없음."""
+    src = {"com/example/s/Foo.java": "package com.example.s;\nimport org.springframework.scheduling.annotation.*; import org.springframework.stereotype.Component; import org.springframework.jdbc.core.JdbcTemplate;\n"
+           "@Component public class Foo { private final JdbcTemplate jdbc; public Foo(JdbcTemplate j){jdbc=j;}\n  %s public void run() { %s } }" % (annotations, body)}
+    src.update(extra_src or {})
+    return _sched(src, "com.example.s.Foo#run", build=build, **kw)
+
+
+SCHED_SRC = {
+ "com/example/s/SettleScheduler.java": '''package com.example.s;
+import org.springframework.scheduling.annotation.Scheduled; import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional; import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
+import org.springframework.jdbc.core.JdbcTemplate;
+@Component public class SettleScheduler {
+  private final JdbcTemplate jdbc; public SettleScheduler(JdbcTemplate j){jdbc=j;}
+  @Scheduled(cron = "${app.settle.cron}") @SchedulerLock(name = "settleDaily", lockAtMostFor = "PT10M") @Transactional
+  public void settleDaily() { jdbc.update("INSERT INTO SETTLEMENT(order_id) SELECT order_id FROM ORDERS WHERE status = 'PENDING'"); jdbc.update("UPDATE ORDERS SET status = 'DONE' WHERE status = 'PENDING'"); }
+}''',
+ "com/example/s/Cleanup.java": '''package com.example.s;
+import org.springframework.scheduling.annotation.Scheduled; import org.springframework.stereotype.Component; import org.springframework.jdbc.core.JdbcTemplate;
+@Component public class Cleanup { private final JdbcTemplate jdbc; public Cleanup(JdbcTemplate j){jdbc=j;}
+  static final String CRON_DAILY = "0 0 3 * * *";
+  @Scheduled(cron = CRON_DAILY) public void purge() { jdbc.update("DELETE FROM ORDERS WHERE status = 'EXPIRED'"); }
+  @Scheduled(fixedDelay = 5000) void tick() { jdbc.update("UPDATE HEARTBEAT SET ts = NOW()"); }
+}''',
+ "com/example/s/Mailer.java": '''package com.example.s;
+import org.springframework.scheduling.annotation.*; import org.springframework.stereotype.Component;
+@Component public class Mailer { @Scheduled(cron = "${app.report.cron}", zone = "${app.zone}") @Async public void sendAsync() {} }''',
+ "com/example/s/App.java": '''package com.example.s;
+import org.springframework.boot.autoconfigure.SpringBootApplication; import org.springframework.scheduling.annotation.EnableScheduling;
+import net.javacrumbs.shedlock.spring.annotation.EnableSchedulerLock;
+@SpringBootApplication @EnableScheduling @EnableSchedulerLock(defaultLockAtMostFor = "PT10M") public class App {}''',
+ "com/example/s/LockCfg.java": '''package com.example.s;
+import org.springframework.context.annotation.*; import javax.sql.DataSource; import net.javacrumbs.shedlock.core.LockProvider; import net.javacrumbs.shedlock.provider.jdbctemplate.JdbcTemplateLockProvider;
+@Configuration public class LockCfg { @Bean LockProvider lockProvider(DataSource ds) { return new JdbcTemplateLockProvider(ds); } }''',
+}
+QUARTZ_SRC = {
+ "com/example/q/NightlyJob.java": '''package com.example.q;
+import org.quartz.JobExecutionContext; import org.springframework.scheduling.quartz.QuartzJobBean; import org.springframework.jdbc.core.JdbcTemplate; import org.springframework.beans.factory.annotation.Autowired;
+public class NightlyJob extends QuartzJobBean { @Autowired JdbcTemplate jdbc; @Override protected void executeInternal(JobExecutionContext c) { jdbc.update("INSERT INTO REPORT(kind) VALUES ('nightly')"); } }''',
+ "com/example/q/QuartzCfg.java": '''package com.example.q;
+import org.quartz.*; import org.springframework.context.annotation.*; import org.springframework.beans.factory.annotation.Value;
+@Configuration public class QuartzCfg {
+  @Bean JobDetail nightlyDetail() { return JobBuilder.newJob(NightlyJob.class).withIdentity("nightly", "settle").storeDurably().build(); }
+  @Bean Trigger nightlyTrigger(JobDetail nightlyDetail, @Value("${app.quartz.cron}") String cron) { return TriggerBuilder.newTrigger().forJob(nightlyDetail).withIdentity("nightlyTrigger", "settle").withSchedule(CronScheduleBuilder.cronSchedule(cron)).build(); }
+}''',
+}
+APP_YML = "spring:\n  datasource:\n    url: jdbc:mysql://localhost:3306/settledb\n  quartz:\n    job-store-type: jdbc\n    properties:\n      org.quartz.jobStore.tablePrefix: QRTZ_\napp:\n  settle:\n    cron: '0 0 2 * * *'\n"
+_NO_CLEAN = {k: v for k, v in SCHED_SRC.items() if k != "com/example/s/Cleanup.java"}
+_CLEAN_NO_TICK = SCHED_SRC["com/example/s/Cleanup.java"].replace('@Scheduled(fixedDelay = 5000) void tick() { jdbc.update("UPDATE HEARTBEAT SET ts = NOW()"); }', "")
+_SETTLE = "com.example.s.SettleScheduler#settleDaily"
+
+# --list 행 (REQ-101a, REQ-109a)
+_rows = detect_sched.scan_scheduled(_src_root({**SCHED_SRC, **QUARTZ_SRC}), PARSER)
+check("REQ-101a: scan_scheduled 행 — scheduled 4(Cleanup 2 + Mailer + Settle) + quartz 1",
+      sorted((r["kind"], r["name"]) for r in _rows),
+      [("quartz_job", "settle.nightly"), ("scheduled_method", "com.example.s.Cleanup#purge"), ("scheduled_method", "com.example.s.Cleanup#tick"),
+       ("scheduled_method", "com.example.s.Mailer#sendAsync"), ("scheduled_method", "com.example.s.SettleScheduler#settleDaily")])
+
+s = _sched({**SCHED_SRC, **QUARTZ_SRC}, _SETTLE, app_yml=APP_YML)
+check("REQ-101a: scheduled_method 등재", s["kind"], "scheduled_method")
+check("REQ-101a: file_stem/pascal_name", (s["file_stem"], s["pascal_name"], s["name"]), ("settle-scheduler-settle-daily", "SettleSchedulerSettleDaily", _SETTLE))
+check("REQ-101c: async/transactional", (s["start_method"]["async"], s["start_method"]["transactional"]), (False, True))
+check("REQ-101c: start_method class/method/signature", (s["start_method"]["class"], s["start_method"]["method"], s["start_method"]["signature"]), ("com.example.s.SettleScheduler", "settleDaily", "void settleDaily()"))
+check("REQ-102a: externalized property", (s["trigger"]["kind"], s["trigger"]["property"], s["trigger"]["default"]), ("scheduled.externalized", "app.settle.cron", None))
+check("REQ-103a: shedlock", (s["shedlock"]["name"], s["shedlock"]["lock_at_most_for"], s["shedlock"]["provider"], s["shedlock"]["using_db_time"], s["shedlock"]["datasource"]), ("settleDaily", "PT10M", "JdbcTemplateLockProvider", False, "primary"))
+check("REQ-110a: shared_scan + tables", (s["parallel_safety"]["verdict"], sorted(t["name"] for t in s["parallel_safety"]["tables"])), ("shared_scan", ["ORDERS", "SETTLEMENT"]))
+check("REQ-110a: ORDERS read_write, SETTLEMENT insert", {t["name"]: t["access"] for t in s["parallel_safety"]["tables"]}, {"ORDERS": "read_write", "SETTLEMENT": "insert"})
+check("REQ-108a: coexisting 4건(스케줄 3 + quartz 1)", sorted(c["name"] for c in s["coexisting"]), ["com.example.s.Cleanup#purge", "com.example.s.Cleanup#tick", "com.example.s.Mailer#sendAsync", "settle.nightly"])
+check("REQ-108a: coexisting cron_dialect (스케줄=spring, quartz=quartz)", {c["name"]: c["cron_dialect"] for c in s["coexisting"]}, {"com.example.s.Cleanup#purge": "spring", "com.example.s.Cleanup#tick": "spring", "com.example.s.Mailer#sendAsync": "spring", "settle.nightly": "quartz"})
+check("REQ-108a: coexisting 하드코딩 cron 값", [c["cron"] for c in s["coexisting"] if c["name"] == "com.example.s.Cleanup#purge"], ["0 0 3 * * *"])
+check("REQ-108b: 창 안 하드코딩 fixedDelay 동거 → property_path unsupported", s["trigger"]["property_path"], "unsupported")
+check("REQ-108b: 경고 문구", any("동거 하드코딩 작업 주기 관측 창 내" in w for w in s["warnings"]), True)
+check("REQ-105a: 프로브 파일 없음 → unknown + 경고", (s["injection"]["supported"], any("probe" in w for w in s["warnings"])), ("unknown", True))
+check("REQ-105a: 경고에 --probe-startup 안내", any("run-scheduled-job --probe-startup" in w for w in s["warnings"]), True)
+check("REQ-105a: hint boot-maven-plugin + boot_version", (s["injection"]["hint"], s["injection"]["boot_version"]), ("boot-maven-plugin", "3.2.5"))
+check("REQ-163g: unknown → paths 에 inject 없음", s["trigger"]["paths"], [])      # property 도 unsupported(108b) 라 빈 목록
+check("REQ-164d: property_path unsupported → overrides 비움", s["trigger"]["overrides"], [])
+check("REQ-101a: 병렬 판정 reasons", bool(s["parallel_safety"]["reasons"]) and s["parallel_safety"]["partition_keys"] == [], True)
+c = _sched(SCHED_SRC, "com.example.s.Cleanup#purge", app_yml=APP_YML)
+check("REQ-102c: 상수 해석", (c["trigger"]["kind"], c["trigger"]["value"]), ("scheduled.hardcoded", "0 0 3 * * *"))
+check("REQ-108c: 하루 1회 하드코딩 동거(tick 제외 시) 정적 허용", _sched({**_NO_CLEAN, "com/example/s/Cleanup.java": _CLEAN_NO_TICK}, _SETTLE, app_yml=APP_YML)["trigger"]["property_path"], "supported")
+m = _sched(SCHED_SRC, "com.example.s.Mailer#sendAsync", app_yml=APP_YML)
+check("REQ-101c: @Async", m["start_method"]["async"], True)
+check("REQ-102e: zone 외부화", m["trigger"]["zone_property"], "app.zone")
+check("REQ-110b: DB 미사용 → unknown", m["parallel_safety"]["verdict"], "unknown")
+q = _quartz({**SCHED_SRC, **QUARTZ_SRC}, "settle.nightly", app_yml=APP_YML)
+check("REQ-104a: quartz.jdbc", (q["trigger"]["kind"], q["quartz"]["trigger_key"], q["quartz"]["cron_property"], q["quartz"]["table_prefix"], q["file_stem"], q["pascal_name"]), ("quartz.jdbc", "settle.nightlyTrigger", "app.quartz.cron", "QRTZ_", "settle-nightly", "SettleNightly"))
+check("REQ-104a: start_method executeInternal", q["start_method"]["method"], "executeInternal")
+check("REQ-104a: quartz job_class/job_key/clustered/datasource", (q["quartz"]["job_class"], q["quartz"]["job_key"], q["quartz"]["clustered"], q["quartz"]["datasource"]), ("com.example.q.NightlyJob", "settle.nightly", False, "primary"))
+check("REQ-110a: quartz 테이블(REPORT)", sorted(t["name"] for t in q["parallel_safety"]["tables"]), ["REPORT"])
+# 프로브 파일이 있을 때
+s2 = _sched(SCHED_SRC, _SETTLE, app_yml=APP_YML, probe={"injection_ok": True, "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib", "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher"})
+check("REQ-105b: 프로브 true", (s2["injection"]["supported"], s2["injection"]["launcher_class"], s2["injection"]["loader_path"]), (True, "org.springframework.boot.loader.launch.PropertiesLauncher", "/bbtg,BOOT-INF/classes,BOOT-INF/lib"))
+check("REQ-105c: 프로브 false → supported false", _sched(SCHED_SRC, _SETTLE, app_yml=APP_YML, probe={"injection_ok": False})["injection"]["supported"], False)
+check("REQ-163e: supported → inject+property (tick 없는 소스)", _sched(_NO_CLEAN, _SETTLE, app_yml=APP_YML, probe={"injection_ok": True})["trigger"]["paths"], ["inject", "property"])
+_ov = _sched({**_NO_CLEAN, **QUARTZ_SRC}, _SETTLE, app_yml=APP_YML, probe={"injection_ok": True})["trigger"]["overrides"]
+check("REQ-164a: overrides", set(_ov) >= {"--app.settle.cron=${FIRE_CRON}", "--spring.batch.job.enabled=false", "--app.report.cron=-", "--spring.quartz.auto-startup=false"}, True)
+check("REQ-164a: 대상 override 가 맨 앞", _ov[0], "--app.settle.cron=${FIRE_CRON}")
+check("REQ-111a: --prefer-property", _sched(SCHED_SRC, _SETTLE, app_yml=APP_YML, prefer_property=True)["trigger"]["prefer"], "property")
+check("REQ-111a: 미지정 → inject", s["trigger"]["prefer"], "inject")
+_s3 = _sched({**SCHED_SRC, **QUARTZ_SRC}, _SETTLE, app_yml=APP_YML, probe={"injection_ok": True})
+check("REQ-106a: 모든 컴포넌트 primary(MySQL) → db_per_test", (_s3["isolation"]["supported"], _s3["isolation"]["mode"], _s3["isolation"]["components"]),
+      (True, "db_per_test", {"primary": "spring.datasource", "quartz": "primary", "shedlock": "primary"}))
+check("REQ-106a: quartz 없으면 components.quartz none", s2["isolation"]["components"]["quartz"], "none")
+check("REQ-106a: schema_template", s2["isolation"]["schema_template"], "settledb_${TID}")
+check("REQ-106c: postgresql → lock", _sched(SCHED_SRC, _SETTLE, app_yml=APP_YML.replace("mysql://localhost:3306", "postgresql://localhost:5432"))["isolation"]["mode"], "lock")
+_pg = _sched(SCHED_SRC, _SETTLE, app_yml=APP_YML.replace("mysql://localhost:3306", "postgresql://localhost:5432"))["isolation"]
+check("REQ-106c: postgresql supported false + reason", (_pg["supported"], "postgresql" in (_pg["reason"] or "")), (False, True))
+check("REQ-106d: --isolation lock", _sched(SCHED_SRC, _SETTLE, app_yml=APP_YML, isolation="lock")["isolation"]["mode"], "lock")
+_forced = _sched(SCHED_SRC, _SETTLE, app_yml=APP_YML.replace("mysql://localhost:3306", "postgresql://localhost:5432"), isolation="db-per-test")
+check("REQ-106d: supported false 인데 db-per-test 강제 → 유지 + 경고", (_forced["isolation"]["mode"], any("격리 미보장 강제" in w for w in _forced["warnings"])), ("db_per_test", True))
+_QDS = {**QUARTZ_SRC, "com/example/q/QDs.java": '''package com.example.q;
+import org.springframework.context.annotation.*; import javax.sql.DataSource; import org.springframework.boot.autoconfigure.quartz.QuartzDataSource;
+@Configuration public class QDs { @Bean @QuartzDataSource DataSource quartzDs() { return null; } }'''}
+_qs = _quartz({**_NO_CLEAN, **_QDS}, "settle.nightly", app_yml=APP_YML)
+check("REQ-104d: @QuartzDataSource → quartz.datasource separate", _qs["quartz"]["datasource"], "separate")
+check("REQ-106b: @QuartzDataSource → supported false, lock, 별도 DataSource", (_qs["isolation"]["supported"], _qs["isolation"]["mode"], "별도 DataSource" in (_qs["isolation"]["reason"] or "")), (False, "lock", True))
+check("REQ-106b: components.quartz separate", _qs["isolation"]["components"]["quartz"], "separate")
+_env = {"isolation": {"db_per_test": {"supported": True, "reason": None, "ddl_strategy": "app_migration"}}, "quartz": {"datasource": "primary"}, "shedlock": {"datasource": "primary"}}
+check("REQ-107c: test-env.json 의 ddl_strategy 복사", _sched(SCHED_SRC, _SETTLE, app_yml=APP_YML, test_env=_env)["isolation"]["ddl_strategy"], "app_migration")
+_env_bad = {"isolation": {"db_per_test": {"supported": False, "reason": "초기화 전략 판정 불가", "ddl_strategy": "unknown"}}}
+_ie = _sched(SCHED_SRC, _SETTLE, app_yml=APP_YML, test_env=_env_bad)["isolation"]
+check("REQ-107c: test-env.json 이 supported false → lock + reason 전파", (_ie["supported"], _ie["mode"], _ie["reason"]), (False, "lock", "초기화 전략 판정 불가"))
+check("REQ-107c: test-env.json 없으면 자체 탐지 ddl_strategy files", s2["isolation"]["ddl_strategy"], "files")
+
+# REQ-101b / 101d / 102 변형
+check("REQ-101b: @EnableScheduling 없음 → 등재 + 경고", (_single('@Scheduled(cron = "0 0 3 * * *")')["kind"], any("@EnableScheduling 미발견" in w for w in _single('@Scheduled(cron = "0 0 3 * * *")')["warnings"])), ("scheduled_method", True))
+check("REQ-101b: @EnableScheduling 있으면 경고 없음", any("@EnableScheduling" in w for w in s["warnings"]), False)
+check("REQ-101d: scheduler 속성 경고", any("scheduler 속성은 no-op 차단 대상이 아님" in w for w in _single('@Scheduled(cron = "0 0 3 * * *", scheduler = "mySched")')["warnings"]), True)
+_t = _single('@Scheduled(cron = "${app.x.cron:0 0 3 * * *}")')["trigger"]
+check("REQ-102a: placeholder 기본값 분리", (_t["property"], _t["default"], _t["kind"]), ("app.x.cron", "0 0 3 * * *", "scheduled.externalized"))
+_t = _single('@Scheduled(cron = "0 0 3 * * *")')["trigger"]
+check("REQ-102b: 리터럴 cron → hardcoded", (_t["kind"], _t["value"], _t["property"]), ("scheduled.hardcoded", "0 0 3 * * *", None))
+_t = _single('@Scheduled(cron = Consts.CRON)')["trigger"]
+check("REQ-102c: 다른 클래스 상수 → hardcoded + unknown", (_t["kind"], _t["value"]), ("scheduled.hardcoded", "unknown"))
+_t = _single('@Scheduled(cron = "0 0 3 * * *", zone = "Asia/Seoul")')["trigger"]
+check("REQ-102e: zone 리터럴", (_t["zone"], _t["zone_property"]), ("Asia/Seoul", None))
+_DUAL = {**SCHED_SRC, "com/example/s/Dual.java": '''package com.example.s;
+import org.springframework.scheduling.annotation.*; import org.springframework.stereotype.Component; import org.springframework.jdbc.core.JdbcTemplate;
+@Component public class Dual { private final JdbcTemplate jdbc; public Dual(JdbcTemplate j){jdbc=j;}
+  @Schedules({@Scheduled(cron = "${app.dual.cron}"), @Scheduled(fixedDelay = 5000)}) public void both() { jdbc.update("UPDATE ORDERS SET status = 'X'"); } }'''}
+# Review Focus 1 / REQ-102d·108b: @Schedules 로 외부화 + 창 안 하드코딩이 같은 메서드에 공존
+d = _sched(_DUAL, "com.example.s.Dual#both", app_yml=APP_YML, probe={"injection_ok": True})
+check("REQ-102d: @Schedules 대표 + alternatives", (d["trigger"]["kind"], len(d["trigger"]["alternatives"])), ("scheduled.externalized", 1))
+check("REQ-108b: 자기 alternatives 의 창 안 하드코딩도 property_path unsupported", (d["trigger"]["property_path"], d["trigger"]["paths"]), ("unsupported", ["inject"]))
+_d1 = _single('@Schedules({@Scheduled(cron = "${app.dual.cron}"), @Scheduled(fixedDelay = 5000)})', probe={"injection_ok": True})["trigger"]
+check("REQ-108b: alternatives 만 있는 소스(동거 없음)에서도 unsupported", (_d1["property_path"], _d1["paths"], len(_d1["alternatives"])), ("unsupported", ["inject"], 1))
+
+# REQ-103b ShedLock usingDbTime
+_LOCK_DBTIME = {**_NO_CLEAN, "com/example/s/LockCfg.java": '''package com.example.s;
+import org.springframework.context.annotation.*; import javax.sql.DataSource; import org.springframework.jdbc.core.JdbcTemplate; import net.javacrumbs.shedlock.core.LockProvider; import net.javacrumbs.shedlock.provider.jdbctemplate.JdbcTemplateLockProvider;
+@Configuration public class LockCfg { @Bean LockProvider lockProvider(DataSource ds) { return new JdbcTemplateLockProvider(JdbcTemplateLockProvider.Configuration.builder().withJdbcTemplate(new JdbcTemplate(ds)).usingDbTime().build()); } }'''}
+check("REQ-103b: usingDbTime() → using_db_time true", _sched(_LOCK_DBTIME, _SETTLE, app_yml=APP_YML)["shedlock"]["using_db_time"], True)
+
+# REQ-104b/c/e Quartz 변형
+_PING = {"com/example/q/PingJob.java": '''package com.example.q;
+import org.quartz.Job; import org.quartz.JobExecutionContext; import org.springframework.jdbc.core.JdbcTemplate; import org.springframework.beans.factory.annotation.Autowired;
+public class PingJob implements Job { @Autowired JdbcTemplate jdbc; public void execute(JobExecutionContext c) { jdbc.update("UPDATE PING SET ts = NOW()"); } }''',
+         "com/example/q/PingCfg.java": '''package com.example.q;
+import org.quartz.*; import org.springframework.context.annotation.*;
+@Configuration public class PingCfg {
+  @Bean JobDetail pingDetail() { return JobBuilder.newJob(PingJob.class).withIdentity("ping", "health").storeDurably().build(); }
+  @Bean Trigger pingTrigger(JobDetail pingDetail) { return TriggerBuilder.newTrigger().forJob(pingDetail).withIdentity("pingTrigger", "health").withSchedule(CronScheduleBuilder.cronSchedule("0 0 4 * * ?")).build(); }
+}'''}
+qp = _quartz(_PING, "health.ping", app_yml=APP_YML)
+check("REQ-104b: 하드코딩 cron + Job.execute", (qp["quartz"]["cron_property"], qp["start_method"]["method"], qp["trigger"]["kind"], qp["trigger"]["value"], qp["quartz"]["job_class_kind"]), (None, "execute", "quartz.jdbc", "0 0 4 * * ?", "Job"))
+_YML_CLUSTER = APP_YML.replace("org.quartz.jobStore.tablePrefix: QRTZ_", "org.quartz.jobStore.tablePrefix: QRTZ_\n      org.quartz.jobStore.isClustered: true")
+_qc = _quartz(_PING, "health.ping", app_yml=_YML_CLUSTER)
+check("REQ-104c: 클러스터 모드 경고 + clustered true", (any("클러스터 모드" in w for w in _qc["warnings"]), _qc["quartz"]["clustered"]), (True, True))
+check("REQ-104a: 기본 table_prefix/job_store memory(설정 없음)", (_quartz(_PING, "health.ping")["trigger"]["kind"], _quartz(_PING, "health.ping")["quartz"]["table_prefix"]), ("quartz.ram", "QRTZ_"))
+# Review Focus 5 / REQ-104e: Trigger 빈 없는 durable Job
+_Q_NOTRIG = {**SCHED_SRC, "com/example/q/OrphanJob.java": QUARTZ_SRC["com/example/q/NightlyJob.java"].replace("NightlyJob", "OrphanJob"),
+             "com/example/q/QuartzCfg.java": '''package com.example.q;
+import org.quartz.*; import org.springframework.context.annotation.*;
+@Configuration public class QuartzCfg { @Bean JobDetail orphanDetail() { return JobBuilder.newJob(OrphanJob.class).withIdentity("orphan", "settle").storeDurably().build(); } }'''}
+q2 = _quartz(_Q_NOTRIG, "settle.orphan", app_yml=APP_YML, probe={"injection_ok": True})
+check("REQ-104e: 트리거 빈 없는 durable Job → trigger_key None, paths [inject]", (q2["quartz"]["trigger_key"], q2["trigger"]["paths"]), (None, ["inject"]))
+check("REQ-104e: 트리거 없는 Job 도 --list 에 등재", ("quartz_job", "settle.orphan") in [(r["kind"], r["name"]) for r in detect_sched.scan_scheduled(_src_root(_Q_NOTRIG), PARSER)], True)
+
+# REQ-105a hint
+check("REQ-105a: hint shade", _single('@Scheduled(cron = "0 0 3 * * *")', build="<plugin><artifactId>maven-shade-plugin</artifactId></plugin>")["injection"]["hint"], "shade")
+check("REQ-105a: hint boot-gradle", _single('@Scheduled(cron = "0 0 3 * * *")', build="plugins { id 'org.springframework.boot' version '3.3.1' }")["injection"]["hint"], "boot-gradle")
+check("REQ-105a: hint none", _single('@Scheduled(cron = "0 0 3 * * *")', build="")["injection"]["hint"], "none")
+check("REQ-105a: gradle boot_version", _single('@Scheduled(cron = "0 0 3 * * *")', build="plugins { id 'org.springframework.boot' version '3.3.1' }")["injection"]["boot_version"], "3.3.1")
+
+# REQ-108d/e 동거 경고
+_RUNNER = {"com/example/s/Boot.java": '''package com.example.s;
+import org.springframework.boot.CommandLineRunner; import org.springframework.jdbc.core.JdbcTemplate; import org.springframework.stereotype.Component;
+@Component public class Boot implements CommandLineRunner { private final JdbcTemplate jdbc; public Boot(JdbcTemplate j){jdbc=j;} public void run(String... args) { jdbc.update("DELETE FROM STAGING"); } }'''}
+check("REQ-108d: 가드 없는 Runner 경고", any("가드 없는 Runner" in w for w in _single('@Scheduled(cron = "0 0 3 * * *")', extra_src=_RUNNER)["warnings"]), True)
+_EXEC = {"com/example/s/Exec.java": '''package com.example.s;
+import org.springframework.context.annotation.*; import java.util.concurrent.*;
+@Configuration public class Exec { @Bean(name = "myExecutor") Executor myExecutor() { return Executors.newFixedThreadPool(2); } }'''}
+check("REQ-108e: 비-Spring 실행기 경고", any("비-Spring 실행기 — 드레인 불가" in w for w in _single('@Scheduled(cron = "0 0 3 * * *") @Async("myExecutor")', extra_src=_EXEC)["warnings"]), True)
+_EXEC_OK = {"com/example/s/Exec.java": _EXEC["com/example/s/Exec.java"].replace("Executors.newFixedThreadPool(2)", "new ThreadPoolTaskExecutor()").replace("import java.util.concurrent.*;", "import java.util.concurrent.*; import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;")}
+check("REQ-108e: Spring 실행기 면 경고 없음", any("비-Spring 실행기" in w for w in _single('@Scheduled(cron = "0 0 3 * * *") @Async("myExecutor")', extra_src=_EXEC_OK)["warnings"]), False)
+# REQ-108 batch job 동거
+_BATCH_JOB = {"com/example/s/BJob.java": '''package com.example.s;
+import org.springframework.batch.core.Job; import org.springframework.batch.core.job.builder.JobBuilder; import org.springframework.context.annotation.*;
+@Configuration public class BJob { @Bean Job nightlyBatch() { return new JobBuilder("nightlyBatch", null).build(); } }'''}
+_bj = _single('@Scheduled(cron = "0 0 3 * * *")', extra_src=_BATCH_JOB)
+check("REQ-108a: Spring Batch Job 도 coexisting 에 기록", [(c["kind"], c["name"]) for c in _bj["coexisting"]], [("batch_job", "nightlyBatch")])
+
+# REQ-110c 호출 트리 1단계
+_SVC = {"com/example/s/Svc.java": '''package com.example.s;
+import org.springframework.jdbc.core.JdbcTemplate; import org.springframework.stereotype.Service;
+@Service public class Svc { private final JdbcTemplate jdbc; public Svc(JdbcTemplate j){jdbc=j;} public void go() { jdbc.update("UPDATE AUDIT SET n = n + 1"); } public void other() { jdbc.update("DELETE FROM NOISE"); } }''',
+        "com/example/s/Caller.java": '''package com.example.s;
+import org.springframework.scheduling.annotation.Scheduled; import org.springframework.stereotype.Component;
+@Component public class Caller { private final Svc svc; public Caller(Svc s){svc=s;}
+  @Scheduled(cron = "0 0 3 * * *") public void run() { svc.go(); } }'''}
+_cp = _sched(_SVC, "com.example.s.Caller#run", app_yml=APP_YML)["parallel_safety"]
+check("REQ-110c: 서비스 1단계 호출의 테이블 포함(호출 안 한 메서드 제외)", (_cp["verdict"], sorted(t["name"] for t in _cp["tables"])), ("shared_scan", ["AUDIT"]))
+
+# REQ-113 fixedDelay / initialDelay 결정표
+_r = _single('@Scheduled(fixedDelayString = "${a.delay}", initialDelayString = "${a.init}")')["trigger"]
+check("REQ-113a: initialDelay 외부화 → supported + FIRE_INITIAL_DELAY + PT1H", (_r["property_path"], "--a.init=${FIRE_INITIAL_DELAY}" in _r["overrides"], "--a.delay=PT1H" in _r["overrides"]), ("supported", True, True))
+check("REQ-164b: refresh 형(fixedDelay+initialDelay 외부화) overrides", {"--a.delay=PT1H", "--a.init=${FIRE_INITIAL_DELAY}"} <= set(_r["overrides"]), True)
+_r = _single('@Scheduled(fixedDelayString = "${a.delay}")')["trigger"]
+check("REQ-113b: initialDelay 부재 → delay=PT1H 만", (_r["property_path"], "--a.delay=PT1H" in _r["overrides"], any("FIRE_INITIAL_DELAY" in o for o in _r["overrides"])), ("supported", True, False))
+_r = _single('@Scheduled(fixedDelayString = "${a.delay}", initialDelay = 0)')["trigger"]
+check("REQ-113b: initialDelay 리터럴 0 → supported", (_r["property_path"], _r["extra_await_seconds"]), ("supported", 0))
+_r = _single('@Scheduled(fixedDelayString = "${a.delay}", initialDelay = 30000)')["trigger"]
+check("REQ-113c: 리터럴 30000 → supported + extra_await 30", (_r["property_path"], _r["extra_await_seconds"]), ("supported", 30))
+_r = _single('@Scheduled(fixedDelayString = "${a.delay}", initialDelay = 31000)')["trigger"]
+check("REQ-113c: 리터럴 31000 → unsupported", (_r["property_path"], _r["overrides"]), ("unsupported", []))
+_r = _single('@Scheduled(fixedDelay = 60000)')["trigger"]
+check("REQ-113d: fixedDelay 리터럴 → unsupported", (_r["kind"], _r["property_path"]), ("scheduled.hardcoded", "unsupported"))
+_r = _single('@Scheduled(fixedRateString = "${a.rate}")')["trigger"]
+check("REQ-113a: fixedRate 외부화도 동일 규칙", (_r["attribute"], "--a.rate=PT1H" in _r["overrides"], _r["property_path"]), ("fixedRate", True, "supported"))
+
+# REQ-163 경로 선택
+_probe_t, _probe_f = {"injection_ok": True}, {"injection_ok": False}
+_ext, _hard = '@Scheduled(cron = "${app.x.cron}")', '@Scheduled(cron = "0 0 3 * * *")'
+check("REQ-163a: 주입 불가 + externalized → [property]", _single(_ext, probe=_probe_f)["trigger"]["paths"], ["property"])
+_h = _single(_hard, probe=_probe_f)
+check("REQ-163b: 주입 불가 + hardcoded → [] + 사유", (_h["trigger"]["paths"], "하드코딩 + 주입 불가" in (_h["trigger"]["unsupported_reason"] or "")), ([], True))
+check("REQ-163b: 외부화 가이드 문구", any('@Scheduled(cron = "${app.run.cron:0 0 3 * * *}")' in w for w in _h["warnings"]), True)
+_qj = _quartz({**_NO_CLEAN, **QUARTZ_SRC}, "settle.nightly", app_yml=APP_YML, probe=_probe_f)
+check("REQ-163c: 주입 불가 + quartz.jdbc + cron 외부화 → [property, jdbc_nudge]", _qj["trigger"]["paths"], ["property", "jdbc_nudge"])
+check("REQ-163c: 주입 불가 + quartz.jdbc 하드코딩 → [jdbc_nudge]", _quartz(_PING, "health.ping", app_yml=APP_YML, probe=_probe_f)["trigger"]["paths"], ["jdbc_nudge"])
+_qr = _quartz(_PING, "health.ping", probe=_probe_f)
+check("REQ-163d: 주입 불가 + quartz.ram 하드코딩 → [] + 가이드", (_qr["trigger"]["paths"], any("cronSchedule" in w and "app.health-ping.cron" in w for w in _qr["warnings"])), ([], True))
+check("REQ-163e: supported + hardcoded → [inject]", _single(_hard, probe=_probe_t)["trigger"]["paths"], ["inject"])
+check("REQ-163e: supported + quartz.jdbc + cron 외부화 → [inject, property, jdbc_nudge]", _quartz({**_NO_CLEAN, **QUARTZ_SRC}, "settle.nightly", app_yml=APP_YML, probe=_probe_t)["trigger"]["paths"], ["inject", "property", "jdbc_nudge"])
+check("REQ-163e: supported + quartz.ram 하드코딩 → [inject]", _quartz(_PING, "health.ping", probe=_probe_t)["trigger"]["paths"], ["inject"])
+_f = _single('@Scheduled(fixedDelayString = "${a.d}", initialDelay = 60000)', probe=_probe_t)["trigger"]
+check("REQ-163f: property_path unsupported → paths 에서 property 제거", (_f["property_path"], _f["paths"]), ("unsupported", ["inject"]))
+_f = _single('@Scheduled(fixedDelayString = "${a.d}", initialDelay = 60000)', probe=_probe_f)["trigger"]
+check("REQ-163f: 주입 불가 + property unsupported → []", _f["paths"], [])
+_g = _single(_ext)
+check("REQ-163g: unknown + externalized → [property] + probe 필요", (_g["trigger"]["paths"], any("probe 필요" in w for w in _g["warnings"])), (["property"], True))
+check("REQ-163g: unknown + hardcoded → []", _single(_hard)["trigger"]["paths"], [])
+check("REQ-163h: prefer property 여도 paths 불변", _single(_ext, probe=_probe_t, prefer_property=True)["trigger"]["paths"], ["inject", "property"])
+
+# REQ-164 overrides
+_ov4 = _quartz({**_NO_CLEAN, **QUARTZ_SRC, "com/example/q/OtherJob.java": QUARTZ_SRC["com/example/q/NightlyJob.java"].replace("NightlyJob", "OtherJob"),
+                "com/example/q/OtherCfg.java": QUARTZ_SRC["com/example/q/QuartzCfg.java"].replace("QuartzCfg", "OtherCfg").replace("NightlyJob", "OtherJob").replace("nightly", "other").replace("Nightly", "Other").replace("app.quartz.cron", "app.other.cron")},
+               "settle.nightly", app_yml=APP_YML)["trigger"]["overrides"]
+check("REQ-164c: quartz 대상 → FIRE_CRON_QUARTZ + 다른 quartz cron 먼 미래", ("--app.quartz.cron=${FIRE_CRON_QUARTZ}" in _ov4, "--app.other.cron=0 0 0 1 1 ? 2099" in _ov4), (True, True))
+check("REQ-164c: quartz 대상은 quartz.auto-startup=false 미포함, batch job 차단은 포함", ("--spring.quartz.auto-startup=false" in _ov4, "--spring.batch.job.enabled=false" in _ov4), (False, True))
+check("REQ-164c: quartz 대상 → 외부화 @Scheduled 동거 무력화", "--app.report.cron=-" in _ov4, True)
+_ov5 = _single('@Scheduled(cron = "${app.x.cron}", zone = "${app.zone}")')["trigger"]["overrides"]
+check("REQ-164a: zone_property → UTC 덮어쓰기", "--app.zone=UTC" in _ov5, True)
+_ov6 = _single('@Scheduled(fixedDelay = 60000)', extra_src={"com/example/s/Bar.java": '''package com.example.s;
+import org.springframework.scheduling.annotation.Scheduled; import org.springframework.stereotype.Component;
+@Component public class Bar { @Scheduled(fixedDelayString = "${b.delay}", initialDelayString = "${b.init}") public void bar() {} }'''})["trigger"]["overrides"]
+check("REQ-164d: 하드코딩 대상 → overrides []", _ov6, [])
+_ov7 = _single('@Scheduled(cron = "${app.x.cron}")', extra_src={"com/example/s/Bar.java": '''package com.example.s;
+import org.springframework.scheduling.annotation.Scheduled; import org.springframework.stereotype.Component;
+@Component public class Bar { @Scheduled(fixedRateString = "${b.rate}", initialDelayString = "${b.init}") public void bar() {} }'''})["trigger"]["overrides"]
+check("REQ-164a: 동거 fixedRate 외부화 → PT24H (+initial PT24H)", {"--b.rate=PT24H", "--b.init=PT24H", "--app.x.cron=${FIRE_CRON}"} <= set(_ov7), True)
+
+# 렌더링 (Markdown)
+_md = render.to_markdown(s2)
+check("REQ-101a: Markdown 스케줄 섹션", all(h in _md for h in ("## 트리거", "## 격리", "## 동거 작업", "## 경고")), True)
+check("REQ-101a: Markdown 에 스케줄 진입점은 Step 구조 섹션 없음", "## Step 구조" in _md, False)
+check("REQ-104a: quartz Markdown 렌더", all(h in render.to_markdown(q) for h in ("## 트리거", "settle.nightlyTrigger")), True)
+
+# CLI: --list 집계 / exit 계약 / 상호배타 (REQ-109)
+_CLI = _SKILL / "cli.py"
+
+
+def _cli(args, root):
+    return _subprocess.run([sys.executable, str(_CLI), "--path", str(root)] + args, capture_output=True, text=True)
+
+
+def _json_of(text):
+    return _json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
+
+
+_lroot = _project({**SCHED_SRC, **QUARTZ_SRC}, app_yml=APP_YML)
+_lr = _cli(["--list", "--no-save"], _lroot)
+_ld = _json_of(_lr.stdout)
+check("REQ-109a: --list kinds 집계 + exit 0 (스케줄 진입점만 있어도)", (_lr.returncode, _ld["kinds"]), (0, {"batch_job": 0, "runner": 0, "scheduled_method": 4, "quartz_job": 1}))
+_lr2 = _cli(["--list"], _lroot)
+check("REQ-109a: index.json 에 kinds 저장", _json.loads((_lroot / ".bbtg" / "artifacts" / "batch-map" / "index.json").read_text(encoding="utf-8"))["kinds"]["scheduled_method"], 4)
+_eroot = _project({"com/example/s/Empty.java": "package com.example.s; public class Empty {}"}, app_yml=APP_YML)
+_er = _cli(["--list", "--no-save"], _eroot)
+check("REQ-109b: 진입점이 전혀 없으면 exit 2 + 진입점 없음", (_er.returncode, "진입점 없음" in _er.stderr), (2, True))
+_mr = _cli(["--list", "--quartz", "x"], _lroot)
+check("REQ-109c: --list 와 --quartz 상호배타", (_mr.returncode, "not allowed with" in _mr.stderr), (2, True))
+_cr = _cli(["--scheduled", _SETTLE, "--no-save"], _lroot)
+check("REQ-101a: CLI --scheduled 출력", (_cr.returncode, _json_of(_cr.stdout)["kind"]), (0, "scheduled_method"))
+_cq = _cli(["--quartz", "settle.nightly", "--no-save", "--isolation", "lock"], _lroot)
+check("REQ-106d: CLI --quartz --isolation lock", (_cq.returncode, _json_of(_cq.stdout)["isolation"]["mode"]), (0, "lock"))
+_cp = _cli(["--scheduled", _SETTLE, "--no-save", "--prefer-property"], _lroot)
+check("REQ-111a: CLI --prefer-property", _json_of(_cp.stdout)["trigger"]["prefer"], "property")
+_cn = _cli(["--scheduled", "com.example.s.Nope#x", "--no-save"], _lroot)
+check("REQ-101a: 없는 진입점 → exit 1", _cn.returncode, 1)
+_cs = _cli(["--scheduled", _SETTLE], _lroot)
+check("REQ-101a: CLI 저장 산출물 .json/.md", ((_lroot / ".bbtg" / "artifacts" / "batch-map" / "settle-scheduler-settle-daily.json").exists(), (_lroot / ".bbtg" / "artifacts" / "batch-map" / "settle-scheduler-settle-daily.md").exists()), (True, True))
+_cov = _cli(["--scheduled", _SETTLE, "--parallel-override", "unknown"], _lroot)
+check("REQ-110a: CLI --parallel-override 적용", _json_of(_cov.stdout)["parallel_safety"]["verdict"], "unknown")
+_cfp = _cli(["--scheduled", _SETTLE], _lroot)
+check("REQ-110a: Fast path — 이전 override 보존", _json_of(_cfp.stdout)["parallel_safety"]["verdict"], "unknown")
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:

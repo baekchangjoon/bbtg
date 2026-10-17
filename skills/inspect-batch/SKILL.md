@@ -1,18 +1,19 @@
 ---
 name: inspect-batch
 description: >
-  Use when you need to enumerate Spring Batch Jobs / CommandLineRunner entry points and derive batch-map artifacts
-  (steps, JobParameters contract, parallel_safety) before generating batch black-box tests.
+  Use when you need to enumerate Spring Batch Jobs / CommandLineRunner / @Scheduled methods / Quartz jobs (ShedLock aware)
+  and derive batch-map artifacts (steps, JobParameters contract, trigger, injection, isolation, parallel_safety)
+  before generating batch black-box tests.
 license: Apache-2.0
 metadata:
   author: custom
-  version: "1.0"
+  version: "1.1"
   compatibility: "Spring Batch 5.x, Spring Boot 3.x, Maven/Gradle"
 ---
 
 # 배치 진입점 정적 탐지 (inspect-batch)
 
-Spring Batch 5.x `Job` Bean 과 `CommandLineRunner`/`ApplicationRunner` 구현을 정적 분석해
+Spring Batch 5.x `Job` Bean, `CommandLineRunner`/`ApplicationRunner` 구현, `@Scheduled` 메서드, Quartz `JobDetail` 빈을 정적 분석해
 `batch-map` 산출물(JSON + Markdown)을 만든다. 후속 스킬(`find-external-calls`, `plan-tests`, `generate-tests`)이 이 산출물을 입력으로 쓴다.
 
 ## Usage
@@ -31,6 +32,11 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] -
 
 # 4) 병렬 판정 재지정
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] --job legacyJob --parallel-override shared_scan
+
+# 5) @Scheduled 메서드 / Quartz Job 분석 (2차)
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] --scheduled com.example.settle.schedule.SettleScheduler#settleDaily
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] --quartz settle.nightly
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] --scheduled <FQN#method> --prefer-property --isolation lock
 ```
 
 ## Arguments
@@ -38,7 +44,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] -
 | 인자 | 설명 |
 |---|---|
 | `--path` | 프로젝트 루트 (필수). `src/main/java` 아래를 스캔 |
-| `--list` / `--job <name>` / `--runner <fqn>` | 셋 중 하나 (필수) |
+| `--list` / `--job <name>` / `--runner <fqn>` / `--scheduled <FQN#method>` / `--quartz <group.name>` | 다섯 중 하나 (필수, 상호배타) |
+| `--prefer-property` | `trigger.prefer = "property"` — externalized 진입점의 주입 경로(`*_invoke`) 테스트를 생성하지 않는다. `paths` 는 바뀌지 않는다 |
+| `--isolation db-per-test\|lock` | 병렬 격리 모드 강제 (기본: 판정값). 지원 불가인데 `db-per-test` 를 강제하면 `warnings` 에 "격리 미보장 강제" |
 | `--external-calls <json>` | `find-external-calls` 산출물. `external_isolation` 을 확정 |
 | `--parallel-override <v>[:<key>]` | `partitioned[:key]` / `shared_scan` / `unknown`. 원 판정은 `reasons` 에 보존, 이후 실행에서도 유지 |
 | `--output` | 산출물 디렉터리 (기본 `.bbtg/artifacts/batch-map`) |
@@ -46,9 +54,37 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] -
 
 ## Output
 
-stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,fqn]}],"warnings":[]}`.
+stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,fqn]}],"kinds":{batch_job,runner,scheduled_method,quartz_job},"warnings":[]}`.
+스케줄 행은 `kind=scheduled_method`(`name=FQN#method`) / `quartz_job`(`name=group.name`) 과 `trigger_kind` 를 가진다. 진입점이 종류와 무관하게 **하나도** 없을 때만 exit 2 이다(스케줄 진입점만 있어도 exit 0).
 `--job`/`--runner` 는 `name, file_stem, pascal_name, launch(parameters_contract, identity_param), steps[], input_axes[], parallel_safety, external_isolation, exit_code, warnings` 를 담는다.
 저장 시 `<output>/<file_stem>.json` 과 `.md` 를 쓴다. 같은 Job 을 다시 분석해도 이전 override 와 확정된 external_isolation 은 보존된다.
+
+## 스케줄 진입점 (`--scheduled` / `--quartz`)
+
+산출 JSON 은 `kind(scheduled_method|quartz_job), name, source_file, file_stem, pascal_name, trigger, start_method, shedlock, quartz, injection, isolation, coexisting[], parallel_safety, warnings` 이다.
+`file_stem`/`pascal_name` 은 `settle-scheduler-settle-daily`/`SettleSchedulerSettleDaily`(스케줄), `settle-nightly`/`SettleNightly`(Quartz) 형태로 JSON 에 저장되고 `load_batch_map` 이 우선 사용한다.
+
+| 필드 | 내용 |
+|---|---|
+| `trigger.kind` | `scheduled.externalized`(`${key[:default]}`) / `scheduled.hardcoded` / `quartz.jdbc` / `quartz.ram` |
+| `trigger.attribute/value/property/default` | `cron`·`fixedDelay`·`fixedRate` 중 대표 속성(문자열 변형 `…String` 은 접미사를 뗀다), 원문 값, 외부화 프로퍼티 키·기본값. 같은 클래스 `static final` 상수는 1단계 해석, 못 하면 `hardcoded` + `"unknown"` |
+| `trigger.zone` / `zone_property` | 리터럴 zone / `${…}` 로 외부화된 zone 의 프로퍼티 키 |
+| `trigger.alternatives[]` | `@Schedules`·반복 `@Scheduled` 의 나머지 항목 (첫 항목이 대표) |
+| `trigger.paths` | 생성할 테스트 경로. `inject`(주입 지원 확정), `property`(외부화 + `property_path=supported`), `jdbc_nudge`(`quartz.jdbc` + Trigger 빈 존재). 주입 불가·미판정 시 `inject` 제외, 하드코딩이면 `[]` + `unsupported_reason` + 외부화 가이드 경고 |
+| `trigger.property_path` | `supported` / `unsupported` — 하드코딩 트리거, `fixedDelay`/`fixedRate` 하드코딩, `initialDelay` 리터럴 > 30s, 같은 메서드의 창 안 하드코딩 대안, 관측 창(`OBS_WINDOW_SECONDS` = 640s) 안에서 발화할 수 있는 하드코딩 동거 작업이 있으면 `unsupported` |
+| `trigger.extra_await_seconds` | `fixedDelay`/`fixedRate` 외부화 + `initialDelay` 리터럴 1~30초이면 그 값(awaitDb 타임아웃에 더한다) |
+| `trigger.overrides[]` | 프로퍼티 경로 인자: 대상 발화 값(`${FIRE_CRON}`·`${FIRE_CRON_QUARTZ}`·`PT1H`·`${FIRE_INITIAL_DELAY}`·`zone→UTC`) + 동거 무력화(`--spring.batch.job.enabled=false`, 외부화 cron `-`, 외부화 fixedDelay/Rate·initialDelay `PT24H`, 대상이 `@Scheduled` 면 `--spring.quartz.auto-startup=false`, 대상이 Quartz 면 다른 Quartz 외부화 cron `0 0 0 1 1 ? 2099`). `property_path=unsupported` 이면 `[]` |
+| `start_method` | `class, method, signature, async(@Async 메서드·클래스), transactional`. Quartz 는 `executeInternal`(`QuartzJobBean`) / `execute`(`Job`) |
+| `shedlock` | `@SchedulerLock` 의 `name, lock_at_most_for, lock_at_least_for` + `LockProvider` 빈의 `provider, using_db_time, datasource`(`primary`/`separate`). `@SchedulerLock` 이 없으면 `null` |
+| `quartz` | `job_key, job_class, job_class_kind, trigger_key(트리거 빈 없으면 null), cron, cron_property, job_store_type, table_prefix(기본 QRTZ_), clustered, datasource` |
+| `injection` | `.bbtg/artifacts/test-env/scheduled-startup.json`(`run-scheduled-job --probe-startup` 산출물)이 있으면 `supported`(`injection_ok`)·`loader_path`·`launcher_class`, 없으면 `"unknown"` + 경고. `hint` 는 빌드 파일 기준 `boot-maven-plugin`/`boot-gradle`/`shade`/`none` (사전 힌트일 뿐) |
+| `isolation` | `mode`(`db_per_test`/`lock`), `supported`, `reason`, `components{primary,quartz,shedlock}`, `ddl_strategy`, `schema_template`, `ddl`. `.bbtg/artifacts/test-env/test-env.json`(`prepare-test-env`)이 있으면 `isolation.db_per_test`·`quartz.datasource`·`shedlock.datasource` 를 우선 사용하고, 없으면 자체 탐지(PostgreSQL → `supported=false`, `@QuartzDataSource`·다중 `DataSource` 빈·`@Qualifier` 별도 DataSource → `separate`) |
+| `coexisting[]` | 같은 앱의 다른 `@Scheduled`·Quartz Job·Spring Batch Job. 각 항목 `kind, name, trigger, cron, zone, cron_dialect(spring\|quartz)` |
+| `parallel_safety` | 스케줄은 항상 `shared_scan`(시작 메서드 본문 + 호출 1단계의 테이블 ≥ 1), 테이블 0개면 `unknown`. `--parallel-override` 와 Fast path 보존은 1차와 동일 |
+
+경고(`warnings`): `@EnableScheduling` 미발견, `scheduler` 속성(no-op 차단 대상 아님), 가드 없는 Runner, 비-Spring `@Async` 실행기(드레인 불가), Quartz 클러스터 모드, `LockProvider`/`@EnableSchedulerLock` 미발견, 주입 probe 필요, 격리 미보장 강제, 동거 하드코딩 작업 주기 관측 창 내.
+
+하루 1회 이하 하드코딩 cron(분·시 필드가 모두 고정값)은 정적으로는 허용한다 — 테스트 시각과 겹치는 경우는 `ScheduledLauncher` 의 런타임 가드(`common_lib/cron_eval.py` 와 같은 알고리즘)가 막는다.
 
 ## 판정 규칙
 
@@ -88,4 +124,8 @@ stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,f
 - Processor 의 DB 부수효과는 테이블 집합에 넣지 않는다.
 - Runner 는 테이블 접근을 판정하지 않는다(`tables: []`). 이 누락은 `batch:global` READ_WRITE 전역 락이 완화한다 — 다른 모든 배치 테스트가 `batch:global` READ 를 선언하므로 Runner 테스트는 그 어느 것과도 동시에 돌지 않는다.
 - **가드 없는 Runner 주의**: Spring Boot 는 Job 을 launch 할 때도 모든 `CommandLineRunner`/`ApplicationRunner` 를 실행한다. 옵션·args 조회(`containsOption`/`getOptionValues`/`getNonOptionArgs`/`args.length`/`args[i]`) 없이 `run()` 에서 바로 DB 를 쓰는 Runner 가 있으면 Job 분석 결과 `warnings` 에 경고 1줄을 남긴다(휴리스틱). 그 Runner 에 `--mode` 같은 가드를 두거나, 테스트가 Runner 부수효과까지 관측한다는 점을 감안한다.
-- `--job`/`--runner` 대상이 없으면 `ERROR: Job not found …`(rc 1). 그 외 예외는 숨기지 않고 traceback 으로 드러낸다.
+- 스케줄 탐지는 **선언적 등록만** 본다 — `@Scheduled`, `JobBuilder.newJob(X.class)` + `TriggerBuilder…cronSchedule(…)` 빈. `SchedulingConfigurer`·`TaskScheduler.schedule()` 같은 프로그램적 등록, `JobDetailFactoryBean`/`CronTriggerFactoryBean` 형태, `SimpleSchedule` 트리거의 주기는 미탐지(또는 주기 판정 불가 → 보수적으로 창 안으로 취급)이다.
+- DB 에만 영속된 Quartz 트리거(코드에 Trigger 빈이 없는 durable Job)는 `trigger_key=null` 로 등재하고 `inject` 경로만 낸다(`jdbc_nudge`·`property` 불가).
+- `@Scheduled(scheduler = "…")` 는 no-op 차단 대상이 아니라 경고만 낸다. 같은 이름의 메서드 오버로드는 첫 번째만 본다.
+- 어노테이션·메서드는 파서 대신 자체 소스 스캐너(주석·문자열 마스킹 + 중괄호 매칭)로 읽는다 — tree-sitter 유무와 무관하다. 파일당 최상위 클래스 하나만 본다.
+- `--job`/`--runner`/`--scheduled`/`--quartz` 대상이 없으면 `ERROR: Job not found …`(rc 1). 그 외 예외는 숨기지 않고 traceback 으로 드러낸다.
