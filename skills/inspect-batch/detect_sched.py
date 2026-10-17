@@ -598,6 +598,37 @@ def _window_reason(pub: dict, internal: dict):
     return "트리거 속성 해석 불가"
 
 
+def _initial_window_reason(pub: dict, internal: dict):
+    """외부화 fixedDelay/fixedRate 동거 작업은 delay 를 PT24H 로 늦춰도 첫 발화는 initialDelay 뒤다 — initialDelay 가 없거나(Spring 기본 0)
+    리터럴 ≤ 관측 창이면 기동 직후 발화하므로 사유 문자열, 외부화된 initialDelay(→ PT24H)나 창보다 긴 리터럴이면 None."""
+    if pub["kind"] != "scheduled.externalized" or pub["attribute"] not in ("fixedDelay", "fixedRate"):
+        return None
+    initial = internal.get("initial")
+    if initial is None:
+        return "initialDelay 없음(기본 0)"
+    if initial["externalized"]:
+        return None
+    if initial["ms"] is None:
+        return "initialDelay 리터럴 %s 해석 불가" % initial["value"]
+    if initial["ms"] <= OBS_WINDOW_SECONDS * 1000:
+        return "initialDelay %s ≤ 관측 창 %ds" % (initial["value"], OBS_WINDOW_SECONDS)
+    return None
+
+
+def _initial_warnings(sched_internals: list) -> list:
+    """동거 외부화 fixedDelay/fixedRate 중 initialDelay 때문에 관측 창 안에 첫 발화하는 것 → 경고 목록 (작업명·외부화 안내 포함)."""
+    out = []
+    for item in sched_internals:
+        for pub, internal in item["triggers"]:
+            reason = _initial_window_reason(pub, internal)
+            if reason:
+                out.append("동거 외부화 작업 기동 직후 발화: %s — %s=%s 는 PT24H 로 늦추지만 %s 이라 첫 발화가 관측 창 안 — "
+                           "initialDelayString = \"${…}\" 로 initialDelay 를 외부화하면 PT24H 로 함께 늦출 수 있다"
+                           % (item["name"], pub["attribute"], pub["value"], reason))
+                break
+    return out
+
+
 def _disable_overrides(pub: dict, internal: dict) -> list:
     """동거 외부화 @Scheduled 를 무력화하는 인자. 하드코딩 delay 라도 외부화된 initialDelay 는 PT24H 로 늦춘다."""
     if pub["kind"] != "scheduled.externalized":
@@ -747,7 +778,7 @@ def _isolation(root: Path, classes: list, props: dict, build: str, target_cls, s
     ddl_strategy = (db_env or {}).get("ddl_strategy")
     if not ddl_strategy:
         flyway = re.search(r"flyway-core|liquibase-core", build or "")
-        init = props.get("spring.sql.init.mode") == "always" or props.get("spring.quartz.jdbc.initialize-schema") == "always"
+        init = props.get("spring.sql.init.mode") == "always"     # Quartz initialize-schema=always 는 QRTZ_* 만 만든다 — 업무 스키마 전략과 무관
         ddl_strategy = "app_migration" if flyway or init else "files"
     ddl = (db_env or {}).get("ddl_files") or (db_env or {}).get("ddl") or (test_env.get("database") or {}).get("ddl_files") or []
     if forced == "lock":
@@ -805,7 +836,7 @@ def _coexisting_scheduled(classes: list, skip_key):
             triggers = [_classify(a, cls) for a in sets]
             pub, internal = triggers[0]
             entries.append({"kind": "scheduled_method", "name": name, "trigger": pub["kind"],
-                            "cron": pub["value"] if pub["attribute"] == "cron" and pub["kind"] == "scheduled.hardcoded" else None,
+                            "cron": pub["value"] if pub["attribute"] == "cron" and pub["kind"] == "scheduled.hardcoded" and pub["value"] != "-" else None,   # "-" = CRON_DISABLED
                             "zone": pub["zone"], "cron_dialect": "spring", "attribute": pub["attribute"], "value": pub["value"]})
             internals.append({"name": name, "triggers": triggers})
     return entries, internals
@@ -965,6 +996,10 @@ def analyze_scheduled(name: str, src_root: Path, parser, build_text: str, root, 
         if reason:
             prop_reasons.append("같은 메서드의 하드코딩 대안 트리거 주기 관측 창 내 (%s)" % reason)
             warnings.append("동거 하드코딩 작업 주기 관측 창 내: %s 의 대안 트리거 — %s" % (full_name, reason))
+        initial_reason = _initial_window_reason(alt_pub, alt_internal)
+        if initial_reason:
+            prop_reasons.append("같은 메서드의 외부화 대안 트리거 첫 발화 관측 창 내 (%s)" % initial_reason)
+            warnings.extend(_initial_warnings([{"name": full_name + " 의 대안 트리거", "triggers": [(alt_pub, alt_internal)]}]))
     sched_entries, sched_internals = _coexisting_scheduled(classes, full_name)
     quartz_jobs = _quartz_jobs(classes, src_root)
     quartz_entries, quartz_internals = _coexisting_quartz(quartz_jobs, props, None)
@@ -972,6 +1007,10 @@ def analyze_scheduled(name: str, src_root: Path, parser, build_text: str, root, 
     if window_warnings:
         prop_reasons.append("동거 하드코딩 작업 주기 관측 창 내")
         warnings.extend(window_warnings)
+    initial_warnings = _initial_warnings(sched_internals)
+    if initial_warnings:
+        prop_reasons.append("동거 외부화 fixedDelay/fixedRate 의 initialDelay 미외부화 — 기동 직후 발화")
+        warnings.extend(initial_warnings)
     property_path = "unsupported" if prop_reasons else "supported"
     # ── overrides ──
     overrides: dict = {}
@@ -1069,6 +1108,10 @@ def analyze_quartz(job_key: str, src_root: Path, parser, build_text: str, root, 
     if window_warnings:
         prop_reasons.append("동거 하드코딩 작업 주기 관측 창 내")
         warnings.extend(window_warnings)
+    initial_warnings = _initial_warnings(sched_internals)
+    if initial_warnings:
+        prop_reasons.append("동거 외부화 fixedDelay/fixedRate 의 initialDelay 미외부화 — 기동 직후 발화")
+        warnings.extend(initial_warnings)
     property_path = "unsupported" if prop_reasons else "supported"
     overrides: dict = {}
     if property_path == "supported":

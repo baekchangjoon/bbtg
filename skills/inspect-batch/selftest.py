@@ -806,6 +806,34 @@ _ov8 = _single('@Scheduled(cron = "${t.cron}")', extra_src={"com/example/s/Bar.j
 import org.springframework.scheduling.annotation.Scheduled; import org.springframework.stereotype.Component;
 @Component public class Bar { @Scheduled(fixedDelay = 3600000, initialDelayString = "${o.init}") public void bar() {} }"""})["trigger"]
 check("REQ-108b: 동거 하드코딩 delay + 외부화 initialDelay → initial PT24H 무력화", (_ov8["property_path"], "--o.init=PT24H" in _ov8["overrides"]), ("supported", True))
+# 최종 리뷰 #2: 동거 하드코딩 cron "-"(CRON_DISABLED) → coexisting cron null (런타임 가드 대상 아님)
+_BAR = """package com.example.s;
+import org.springframework.scheduling.annotation.Scheduled; import org.springframework.stereotype.Component;
+@Component public class Bar { %s public void bar() {} }"""
+_dis = _single('@Scheduled(cron = "${t.cron}")', extra_src={"com/example/s/Bar.java": _BAR % '@Scheduled(cron = "-")'})
+check("REQ-108f: 동거 cron \"-\"(CRON_DISABLED) → coexisting cron null + property_path supported",
+      ([c["cron"] for c in _dis["coexisting"] if c["name"] == "com.example.s.Bar#bar"], _dis["trigger"]["property_path"]), ([None], "supported"))
+# 최종 리뷰 #3: 외부화 fixedDelay/fixedRate 동거 작업의 initialDelay 가 없거나 리터럴 ≤ 관측 창 → 기동 직후 발화 → property unsupported
+_i0 = _single('@Scheduled(cron = "${t.cron}")', extra_src={"com/example/s/Bar.java": _BAR % '@Scheduled(fixedDelayString = "${b.delay}")'})
+check("REQ-108g: 동거 외부화 fixedDelay + initialDelay 없음 → property_path unsupported + 작업명·initialDelay 외부화 안내 경고",
+      (_i0["trigger"]["property_path"], "property" in _i0["trigger"]["paths"],
+       any("com.example.s.Bar#bar" in w and "initialDelay" in w and "외부화" in w and "기동 직후 발화" in w for w in _i0["warnings"]),
+       "initialDelay" in (_i0["trigger"]["unsupported_reason"] or "")), ("unsupported", False, True, True))
+_i1 = _single('@Scheduled(cron = "${t.cron}")', extra_src={"com/example/s/Bar.java": _BAR % '@Scheduled(fixedRateString = "${b.rate}", initialDelay = 5000)'})
+check("REQ-108g: 동거 외부화 fixedRate + 리터럴 initialDelay 5s(≤ 창) → unsupported", _i1["trigger"]["property_path"], "unsupported")
+_i2 = _single('@Scheduled(cron = "${t.cron}")', extra_src={"com/example/s/Bar.java": _BAR % '@Scheduled(fixedDelayString = "${b.delay}", initialDelay = 3600000)'})
+check("REQ-108g: 동거 외부화 fixedDelay + 리터럴 initialDelay 1h(> 창) → supported + --b.delay=PT24H",
+      (_i2["trigger"]["property_path"], "--b.delay=PT24H" in _i2["trigger"]["overrides"]), ("supported", True))
+_i3 = _single('@Scheduled(cron = "${t.cron}")', extra_src={"com/example/s/Bar.java": _BAR % '@Scheduled(fixedDelayString = "${b.delay}", initialDelayString = "${b.init}")'})
+check("REQ-108g: 동거 외부화 fixedDelay + 외부화 initialDelay → supported + 둘 다 PT24H",
+      (_i3["trigger"]["property_path"], {"--b.delay=PT24H", "--b.init=PT24H"} <= set(_i3["trigger"]["overrides"])), ("supported", True))
+_iq = _quartz({**QUARTZ_SRC, "com/example/s/Bar.java": _BAR % '@Scheduled(fixedDelayString = "${b.delay}")'}, "settle.nightly", app_yml=APP_YML)
+check("REQ-108g: Quartz 대상도 같은 규칙(동거 외부화 fixedDelay + initialDelay 없음 → unsupported)", _iq["trigger"]["property_path"], "unsupported")
+# 최종 리뷰 #5 미러: Quartz initialize-schema=always 는 업무 스키마 전략을 바꾸지 않는다 (자체 탐지)
+check("REQ-107d: 자체 탐지 — spring.quartz.jdbc.initialize-schema=always 만 → ddl_strategy files",
+      _sched(SCHED_SRC, _SETTLE, app_props="spring.quartz.jdbc.initialize-schema=always\n")["isolation"]["ddl_strategy"], "files")
+check("REQ-107d: 자체 탐지 — spring.sql.init.mode=always → app_migration",
+      _sched(SCHED_SRC, _SETTLE, app_props="spring.sql.init.mode=always\n")["isolation"]["ddl_strategy"], "app_migration")
 _gm = _sched({"com/example/s/Gen.java": """package com.example.s;
 import java.util.*; import org.springframework.scheduling.annotation.Scheduled;
 public class Gen { @Scheduled(cron = "0 0 5 * * *") public <T extends Comparable<T>> List<T> multi(Map<String, List<T>> m) { return null; } }"""}, "com.example.s.Gen#multi")
