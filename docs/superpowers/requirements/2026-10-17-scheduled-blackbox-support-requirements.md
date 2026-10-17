@@ -1,7 +1,8 @@
 # 스케줄 배치(`@Scheduled` · Quartz) 블랙박스 테스트 지원 요구사항명세 (2차)
 > 출처(design spec): docs/superpowers/specs/2026-10-17-scheduled-blackbox-support-design.md
-> 완료 정의(DoD): 커버리지 대상 요구사항이 모두 ≥1개의 통과 수용 테스트를 가짐 (대상 매트릭스 전부 green)
+> 완료 정의(DoD): 커버리지 대상 요구사항의 **모든 수용기준 항목(a, b, c…)**이 각각 ≥1개의 통과 수용 테스트를 가짐 (대상 매트릭스 전부 green)
 > 번호 규칙: 1차 요구사항명세(REQ-001~053)와 테스트명 grep 충돌을 피하기 위해 2차는 **REQ-101부터** 부여한다. 1차 REQ-044(Won't: `@Scheduled`/Quartz)는 이 문서가 대체한다.
+> 테스트명 규칙: selftest `check(...)`의 이름은 `REQ-1xx[a-z]: <설명>`(수용기준 항목 문자를 붙인다), 하네스 케이스는 부록 A의 번호(`#n`), E2E는 `E2E-S<n>`의 단언 라벨에 REQ-ID를 포함한다.
 
 ## 요구사항 목록
 
@@ -9,477 +10,708 @@
 
 ### REQ-101 — `@Scheduled` 메서드 진입점 탐지
 - 유형: Functional / 우선순위: Must
-- 설명: `@Scheduled`(및 `@Schedules`)가 붙은 메서드를 `kind=scheduled_method` 진입점으로 등재하고 `trigger.attribute/value`를 기록한다. `@EnableScheduling` 부재 시 경고.
-- 수용기준: Given fixture `tests/springboot-scheduled`, When `inspect-batch --path . --list`, Then `SettleScheduler#settleDaily`·`CleanupScheduler#purgeExpired`·`RateRefresher#refresh`·`ReportMailer#sendAsync` 4건이 `scheduled_method`로 출력되고 exit 0.
-- 검증 레벨: 하네스(fixture CLI) + selftest
+- 설명: `@Scheduled`(및 `@Schedules`)가 붙은 메서드를 `kind=scheduled_method` 진입점으로 등재한다.
+- 수용기준:
+  - (a) Given fixture `tests/springboot-scheduled`, When `inspect-batch --path . --list`, Then `SettleScheduler#settleDaily`·`CleanupScheduler#purgeExpired`·`RateRefresher#refresh`·`ReportMailer#sendAsync` 4건이 `scheduled_method`로 출력되고 exit 0.
+  - (b) Given `@EnableScheduling`이 없는 소스(selftest), When 분석, Then 진입점은 등재되고 `warnings`에 "@EnableScheduling 미발견".
+  - (c) Given 메서드가 `@Async`·`@Transactional`을 가짐, Then `start_method.async == true`, `start_method.transactional == true`.
+  - (d) Given `@Scheduled(scheduler = "mySched")`, Then `warnings`에 "scheduler 속성은 no-op 차단 대상이 아님".
+- 검증 레벨: 하네스(#1, #2) + selftest
 
 ### REQ-102 — 트리거 외부화/하드코딩 분류
 - 유형: Functional / 우선순위: Must
-- 설명: `${key[:default]}` 플레이스홀더 → `scheduled.externalized`(`property`, `default` 분리), 리터럴 → `scheduled.hardcoded`, 같은 클래스 `static final String` 상수는 1단계 해석, 해석 불가 → `hardcoded` + `value: unknown`. `@Schedules` 복수는 첫 항목 대표 + `alternatives[]`.
-- 수용기준: Given `@Scheduled(cron = "${app.settle.cron}")`, When `--scheduled …#settleDaily`, Then `trigger.kind == "scheduled.externalized"`, `property == "app.settle.cron"`; Given `cron = "0 0 3 * * *"`, Then `scheduled.hardcoded`; Given `cron = CRON_DAILY`(상수), Then 해석값 또는 `unknown`.
-- 검증 레벨: selftest + 하네스
+- 설명: `trigger.kind`를 `scheduled.externalized`/`scheduled.hardcoded`로 분류하고 `attribute/value/property/default/zone/alternatives`를 기록한다.
+- 수용기준:
+  - (a) Given `cron = "${app.settle.cron}"`, Then `kind == "scheduled.externalized"`, `property == "app.settle.cron"`, `default == null`; Given `"${app.x.cron:0 0 3 * * *}"`, Then `default == "0 0 3 * * *"`.
+  - (b) Given `cron = "0 0 3 * * *"`, Then `kind == "scheduled.hardcoded"`, `value == "0 0 3 * * *"`.
+  - (c) Given `cron = CRON_DAILY`이고 같은 클래스에 `static final String CRON_DAILY = "0 0 3 * * *"`, Then `hardcoded` + `value == "0 0 3 * * *"`; Given 다른 클래스의 상수 참조, Then `hardcoded` + `value == "unknown"`.
+  - (d) Given `@Schedules({@Scheduled(cron=A), @Scheduled(fixedDelay=5000)})`, Then 대표는 첫 항목, `alternatives.length == 1`.
+  - (e) Given `zone = "Asia/Seoul"` 리터럴, Then `trigger.zone == "Asia/Seoul"`; Given `zone = "${app.zone}"`, Then `trigger.zone_property == "app.zone"`.
+- 검증 레벨: selftest + 하네스(#2, #3)
 
 ### REQ-103 — ShedLock 탐지
 - 유형: Functional / 우선순위: Must
-- 설명: `@SchedulerLock(name, lockAtMostFor, lockAtLeastFor)`, `@EnableSchedulerLock`, `LockProvider` 빈 타입과 `usingDbTime()` 호출 유무, 사용하는 DataSource가 primary인지 기록한다.
-- 수용기준: Given fixture `settleDaily`, When 분석, Then `shedlock.name == "settleDaily"`, `provider == "JdbcTemplateLockProvider"`, `using_db_time == false`.
-- 검증 레벨: selftest + 하네스
+- 설명: `@SchedulerLock`, `@EnableSchedulerLock`, `LockProvider` 구성(`usingDbTime()`, DataSource)을 기록한다.
+- 수용기준:
+  - (a) Given fixture `settleDaily`, Then `shedlock.name == "settleDaily"`, `lock_at_most_for == "PT10M"`, `provider == "JdbcTemplateLockProvider"`, `using_db_time == false`, `datasource == "primary"`.
+  - (b) Given `JdbcTemplateLockProvider.Configuration.builder()…usingDbTime()`(selftest), Then `using_db_time == true`.
+- 검증 레벨: selftest + 하네스(#2)
 
 ### REQ-104 — Quartz Job 진입점 탐지
 - 유형: Functional / 우선순위: Must
-- 설명: `JobDetail`/`Trigger` 빈에서 job key·trigger key·cron(외부화 여부)·Job 클래스를 뽑아 `kind=quartz_job`으로 등재. `spring.quartz.job-store-type`, `tablePrefix`, `isClustered`(true면 경고), 별도 DataSource(`@QuartzDataSource`/`setDataSource`)를 기록한다.
-- 수용기준: Given fixture, When `--quartz settle.nightly`, Then `trigger.kind == "quartz.jdbc"`, `quartz.table_prefix == "QRTZ_"`, `quartz.cron_property == "app.quartz.cron"`; `--quartz health.ping` → `quartz.jdbc` + `cron_property == null`.
-- 검증 레벨: selftest + 하네스
+- 설명: `JobDetail`/`Trigger` 빈에서 `quartz_job` 진입점을 만들고 store 종류·프리픽스·클러스터·DataSource를 기록한다.
+- 수용기준:
+  - (a) Given fixture, When `--quartz settle.nightly`, Then `trigger.kind == "quartz.jdbc"`, `quartz.job_class`에 `NightlyReportJob`, `quartz.trigger_key == "settle.nightlyTrigger"`, `quartz.cron_property == "app.quartz.cron"`, `quartz.table_prefix == "QRTZ_"`, `file_stem == "settle-nightly"`, `pascal_name == "SettleNightly"`.
+  - (b) Given `--quartz health.ping`, Then `quartz.cron_property == null`(하드코딩), `start_method.method == "execute"`.
+  - (c) Given `spring.quartz.properties.org.quartz.jobStore.isClustered=true`(selftest), Then `warnings`에 "클러스터 모드".
+  - (d) Given `@QuartzDataSource` 빈(selftest), Then `quartz.datasource == "separate"`.
+- 검증 레벨: selftest + 하네스(#5)
 
 ### REQ-105 — `injection.supported`는 프로브 실측에서만 읽는다
 - 유형: Functional / 우선순위: Must
-- 설명: `.bbtg/artifacts/test-env/scheduled-startup.json`이 있으면 `injection.supported/loader_path/launcher_class`를 거기서 읽고, 없으면 `supported: "unknown"` + 경고("`run-scheduled-job --probe-startup` 필요"). 빌드 파일 플러그인은 `injection.hint`로만 기록.
-- 수용기준: Given 프로브 파일 없음, When 분석, Then `injection.supported == "unknown"` 및 warnings에 probe 안내; Given 프로브 파일 `injection_ok: true`, Then `supported == true`.
+- 수용기준:
+  - (a) Given `.bbtg/artifacts/test-env/scheduled-startup.json` 없음, Then `injection.supported == "unknown"` + `warnings`에 "`run-scheduled-job --probe-startup` 필요"; `injection.hint`는 빌드 파일 기준(`boot-maven-plugin`|`boot-gradle`|`shade`|`none`).
+  - (b) Given 파일에 `injection_ok: true, loader_path: X, launcher_class: Y`, Then `supported == true`, `loader_path == X`, `launcher_class == Y`.
+  - (c) Given 파일에 `injection_ok: false`, Then `supported == false`.
 - 검증 레벨: selftest
 
-### REQ-106 — 격리 가능성 판정(`isolation.components`)
+### REQ-106 — 격리 가능성 판정(`isolation`)
 - 유형: Functional / 우선순위: Must
-- 설명: 업무 코드·Quartz·ShedLock이 모두 primary `DataSource`를 쓰면 `isolation.supported == true, mode == db_per_test`; 하나라도 별도 DataSource면 `supported == false, reason` + `mode == lock` 자동 전환. `--isolation lock` 명시 시 `lock`.
-- 수용기준: Given `@QuartzDataSource` 빈이 있는 소스, When 분석, Then `isolation.supported == false`, `mode == "lock"`, `reason`에 "별도 DataSource"; Given fixture(primary만), Then `supported == true`.
+- 수용기준:
+  - (a) Given fixture(모든 컴포넌트 primary, MySQL), Then `isolation.supported == true`, `mode == "db_per_test"`, `components == {primary: "spring.datasource", quartz: "primary", shedlock: "primary"}`.
+  - (b) Given `@QuartzDataSource` 빈, Then `supported == false`, `mode == "lock"`, `reason`에 "별도 DataSource".
+  - (c) Given PostgreSQL URL, Then `supported == false`, `mode == "lock"`, `reason`에 "postgresql".
+  - (d) Given `--isolation lock`, Then `mode == "lock"`(supported 값 무관); Given `supported == false`인데 `--isolation db-per-test` 강제, Then `mode == "db_per_test"` + `warnings`에 "격리 미보장 강제".
 - 검증 레벨: selftest
 
-### REQ-107 — DDL 전략 판정
+### REQ-107 — DDL 전략 판정과 전파
 - 유형: Functional / 우선순위: Must
-- 설명: Flyway/Liquibase/`spring.sql.init`/`spring.quartz.jdbc.initialize-schema=always` 중 하나가 있으면 `isolation.ddl_strategy == "app_migration"`(업무 DDL 미적용, `shedlock`/`QRTZ_*`만), 없으면 `files`. 판정 불가(커스텀 초기화 코드)면 `supported=false`.
-- 수용기준: Given `flyway-core` 의존성 + `db/migration`, When 분석, Then `ddl_strategy == "app_migration"`; Given fixture, Then `files`.
+- 설명: 정본은 `prepare-test-env`의 `isolation.db_per_test.ddl_strategy`; `inspect-batch`는 그 값을 `isolation.ddl_strategy`로 복사한다.
+- 수용기준:
+  - (a) Given `flyway-core` 의존성 또는 `spring.sql.init.mode=always` 또는 `spring.quartz.jdbc.initialize-schema=always`, When `prepare-test-env`, Then `ddl_strategy == "app_migration"`; Given fixture, Then `"files"`.
+  - (b) Given 커스텀 초기화 코드(`DataSourceInitializer` 빈)만 있고 도구 없음, Then `supported == false`, `reason`에 "초기화 전략 판정 불가".
+  - (c) Given `prepare-test-env` 산출물이 있음, When `inspect-batch --scheduled …`, Then `isolation.ddl_strategy`가 같은 값.
 - 검증 레벨: selftest
 
-### REQ-108 — 동거 작업 기록과 경고
+### REQ-108 — 동거 작업 기록과 정적 판정
 - 유형: Functional / 우선순위: Must
-- 설명: 같은 앱의 Spring Batch Job, 가드 없는 Runner, 대상 외 `@Scheduled`/Quartz 진입점을 `coexisting[]`에 기록한다. 하드코딩 동거 작업의 주기가 테스트 창 안(`fixedDelay ≤ 120s`, `initialDelay` 0 등)이면 대상의 프로퍼티 경로를 `unsupported`로 내리고 경고. `@Async` 실행기가 비-Spring 타입이면 경고.
-- 수용기준: Given fixture `settleDaily` 분석, When 완료, Then `coexisting[]`에 `RateRefresher#refresh`(externalized)·`CleanupScheduler#purgeExpired`(hardcoded, cron 일 1회 → 창 밖)·Quartz 2건이 있고 프로퍼티 경로는 `supported`; Given 하드코딩 `fixedDelay = 5000` 동거 메서드를 추가한 selftest 소스, Then `trigger.property_path == "unsupported"` + 경고.
-- 검증 레벨: selftest + 하네스
+- 수용기준:
+  - (a) Given fixture `settleDaily` 분석, Then `coexisting[]`에 scheduled 3건(`RateRefresher#refresh` externalized, `CleanupScheduler#purgeExpired` hardcoded cron `0 0 3 * * *`, `ReportMailer#sendAsync` externalized) + quartz 2건(`settle.nightly`, `health.ping`) = 5건이고 각 항목에 `kind/name/trigger/cron/zone`.
+  - (b) Given 하드코딩 `fixedDelay = 5000` 동거 메서드를 추가한 소스(selftest), Then 대상의 `trigger.property_path == "unsupported"` + `warnings`에 "동거 하드코딩 작업 주기 관측 창 내".
+  - (c) Given 하드코딩 cron `0 0 3 * * *`(하루 1회) 동거, Then `property_path == "supported"`(런타임 가드 REQ-162로 넘김).
+  - (d) Given 가드 없는 Runner 공존, Then `warnings`에 1차와 같은 Runner 경고.
+  - (e) Given `@Async("myExecutor")`이고 `myExecutor`가 `java.util.concurrent.Executor` 직접 구현, Then `warnings`에 "비-Spring 실행기 — 드레인 불가".
+- 검증 레벨: selftest + 하네스(#2)
 
-### REQ-109 — `--list` kind 집계와 exit 계약
+### REQ-109 — `--list` 집계·exit 계약·인자 그룹
 - 유형: Functional / 우선순위: Must
-- 설명: `index.json.kinds`에 `scheduled_method`/`quartz_job` 수를 포함하고, 진입점이 하나도 없을 때만 exit 2(스케줄 진입점만 있어도 exit 0). `--scheduled`/`--quartz`는 `--list`/`--job`/`--runner`와 상호배타.
-- 수용기준: Given fixture, When `--list`, Then `kinds.scheduled_method == 4`, `kinds.quartz_job == 2`, exit 0; Given `--list --quartz x` 동시 지정, Then argparse 오류 exit 2.
-- 검증 레벨: 하네스 + selftest
+- 수용기준:
+  - (a) Given fixture, When `--list`, Then `index.json.kinds == {scheduled_method: 4, quartz_job: 2, batch_job: 0, runner: 0}`, exit 0.
+  - (b) Given 진입점이 전혀 없는 소스, Then exit 2 + 메시지 "진입점 없음".
+  - (c) Given `--list --quartz x`, Then argparse 상호배타 오류(exit 2, stderr에 "not allowed with").
+- 검증 레벨: 하네스(#1) + selftest
 
 ### REQ-110 — 스케줄 진입점의 병렬 안전 판정
 - 유형: Functional / 우선순위: Must
-- 설명: verdict는 항상 `shared_scan`(테이블 ≥1) 또는 `unknown`(테이블 0), `partition_keys == []`, 테이블은 시작 메서드 본문 + 1단계 호출 트리에서 수집.
-- 수용기준: Given `settleDaily`, When 분석, Then `verdict == "shared_scan"`, tables에 ORDERS·SETTLEMENT; Given DB를 안 쓰는 메서드, Then `unknown`.
-- 검증 레벨: selftest + 하네스
+- 수용기준:
+  - (a) Given `settleDaily`, Then `verdict == "shared_scan"`, `partition_keys == []`, tables에 `ORDERS`(read_write)·`SETTLEMENT`(insert).
+  - (b) Given DB를 쓰지 않는 메서드, Then `verdict == "unknown"`.
+  - (c) Given 시작 메서드가 호출하는 서비스 메서드(1단계)에서만 테이블을 쓰는 경우, Then 그 테이블이 포함됨.
+- 검증 레벨: selftest + 하네스(#2)
 
-### REQ-111 — `--prefer-property` 옵션
+### REQ-111 — `--prefer-property`와 `trigger.prefer`
 - 유형: Functional / 우선순위: Should
-- 설명: 지정 시 externalized 진입점에 `trigger.prefer == "property"`를 기록하고 지시서는 주입 경로 테스트를 생성하지 않는다.
-- 수용기준: Given `--scheduled …#settleDaily --prefer-property`, Then `trigger.prefer == "property"`; 미지정 시 `"inject"`.
+- 수용기준:
+  - (a) Given `--scheduled …#settleDaily --prefer-property`, Then `trigger.prefer == "property"`; 미지정 시 `"inject"`.
+  - (b) Given `prefer == "property"`, When `plan-tests --entry-kind scheduled`, Then `*_invoke` 케이스가 생성되지 않는다.
 - 검증 레벨: selftest
+
+### REQ-163 — 주입 불가 시 경로 선택과 외부화 가이드
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given `injection.supported == false`이고 externalized 진입점, Then `trigger.paths == ["property"]`.
+  - (b) Given `supported == false`이고 hardcoded `@Scheduled`, Then `trigger.paths == []`, `trigger.unsupported_reason`에 "하드코딩 + 주입 불가", 출력에 외부화 가이드 문구 ``@Scheduled(cron = "${app.<name>.cron:<원래 cron>}")``.
+  - (c) Given `supported == false`이고 `quartz.jdbc`, Then `trigger.paths == ["jdbc_nudge"]`(+ cron 외부화면 `"property"`도).
+  - (d) Given `supported == false`이고 `quartz.ram` 하드코딩, Then `paths == []` + 가이드.
+  - (e) Given `supported == true`, Then externalized → `["inject", "property"]`, hardcoded → `["inject"]`, `quartz.*` → `["inject"(, "property")(, "jdbc_nudge")]`.
+- 검증 레벨: selftest
+
+### REQ-164 — `trigger.overrides[]` 인자 생성
+- 유형: Functional / 우선순위: Must
+- 설명: `inspect-batch`가 진입점별로 프로퍼티 경로 인자 목록 `trigger.overrides[]`(대상 발화 값 + 동거 무력화 값, §2.2 결정표)를 산출한다. 지시서와 `ScheduledLauncher`는 이 목록을 그대로 쓴다.
+- 수용기준:
+  - (a) Given `settleDaily`, Then `overrides`에 `--app.settle.cron=${FIRE_CRON}`, `--spring.batch.job.enabled=false`, `--app.rate.delay=PT24H`, `--app.rate.initial=PT24H`, `--app.report.cron=-`, `--spring.quartz.auto-startup=false`.
+  - (b) Given `refresh`(fixedDelay 외부화 + initialDelay 외부화), Then `--app.rate.delay=PT1H`, `--app.rate.initial=${FIRE_INITIAL_DELAY}`.
+  - (c) Given `settle.nightly`(Quartz cron 외부화), Then `--app.quartz.cron=${FIRE_CRON_QUARTZ}` + 다른 Quartz 외부화 cron에 `0 0 0 1 1 ? 2099`(fixture에는 없음 → selftest 소스로).
+  - (d) Given `initialDelay = 60000` 리터럴, Then `property_path == "unsupported"`, `overrides == []`.
+- 검증 레벨: selftest + 하네스(#2, #4)
 
 ### B. 프로퍼티 경로 (`ScheduledLauncher`)
 
-### REQ-112 — 발화 시각은 런처가 계산해 플레이스홀더를 치환한다
+### REQ-112 — 발화 시각 계산과 플레이스홀더 치환
 - 유형: Functional / 우선순위: Must
-- 설명: `start(tid, args, allowance)`가 `fireAt = now + allowance`를 계산해 `${FIRE_CRON}`(Spring 6필드), `${FIRE_CRON_QUARTZ}`(Quartz 7필드, `?`와 연도 포함), `${FIRE_INITIAL_DELAY}`(ISO-8601)를 치환한다. `zone`이 있으면 그 zone, 없으면 UTC.
-- 수용기준: Given `now=2026-10-17T09:00:00Z`, allowance 20s, When 치환, Then `${FIRE_CRON} == "20 0 9 17 10 *"`, `${FIRE_CRON_QUARTZ} == "20 0 9 17 10 ? 2026"`, `${FIRE_INITIAL_DELAY} == "PT20S"`(selftest는 시각 주입 가능한 내부 메서드로 검증).
+- 수용기준(`ScheduledLauncher --dry-run <tid> <allowanceSec> <args…>`로 검증; `BBTG_NOW` 환경변수로 현재 시각 주입):
+  - (a) Given `BBTG_NOW=2026-10-17T09:00:00Z`, allowance 20, Then `${FIRE_CRON}` → `20 0 9 17 10 *`.
+  - (b) Then `${FIRE_CRON_QUARTZ}` → `20 0 9 17 10 ? 2026`.
+  - (c) Then `${FIRE_INITIAL_DELAY}` → `PT20S`.
+  - (d) Given 진입점 `zone == "Asia/Seoul"`(sys prop `test.scheduled.zone`), Then `${FIRE_CRON}`은 KST로 `20 0 18 17 10 *`.
+  - (e) Given `zone_property`가 있는 진입점, Then overrides에 `--<zone_property>=UTC`가 포함되고 계산은 UTC.
 - 검증 레벨: selftest(javac + 가짜 docker)
 
-### REQ-113 — fixedDelay/fixedRate 결정표 적용
+### REQ-113 — fixedDelay/fixedRate 결정표
 - 유형: Functional / 우선순위: Must
-- 설명: spec §2.2 결정표대로 `delay = PT1H` 고정, `initialDelay` 외부화면 allowance, 부재/0/≤30s 리터럴은 지원, >30s 리터럴 또는 delay 하드코딩은 프로퍼티 경로 `unsupported`(주입 경로 안내).
-- 수용기준: Given `fixedDelayString=${app.rate.delay}` + `initialDelayString=${app.rate.initial}`, When 지시서 인자 생성(plan-tests/inspect-batch 출력), Then `--app.rate.delay=PT1H --app.rate.initial=${FIRE_INITIAL_DELAY}`; Given `initialDelay = 60000` 리터럴, Then `property_path == "unsupported"`.
+- 수용기준(`inspect-batch` `trigger.property_path`/`overrides`):
+  - (a) `initialDelayString` 외부화 → `supported`, `--<initial>=${FIRE_INITIAL_DELAY}`, `--<delay>=PT1H`.
+  - (b) `initialDelay` 부재 또는 리터럴 0 → `supported`, `--<delay>=PT1H`만.
+  - (c) 리터럴 30000(30초) → `supported` + `trigger.extra_await_seconds == 30`; 리터럴 31000 → `unsupported`.
+  - (d) `fixedDelay` 리터럴(delay 하드코딩) → `property_path == "unsupported"`.
 - 검증 레벨: selftest
 
 ### REQ-114 — 동거 작업 무력화 인자 부착(프로퍼티 경로)
 - 유형: Functional / 우선순위: Must
-- 설명: 런처는 `--spring.batch.job.enabled=false`, 대상 외 외부화 cron에 `-`, 외부화 fixedDelay/fixedRate(+initialDelay)에 `PT24H`, 대상이 Quartz가 아니면 `--spring.quartz.auto-startup=false`, 대상이 Quartz면 다른 Quartz 외부화 cron에 `0 0 0 1 1 ? 2099`를 부착한다(무력화 목록은 batch-map `coexisting[]`에서 sys prop `test.scheduled.neutralize`로 전달).
-- 수용기준: Given `settleDaily` 프로퍼티 경로 start, When 명령 조립(`--dry-run`), Then 인자에 `--spring.batch.job.enabled=false`, `--app.rate.delay=PT24H`, `--app.report.cron=-`, `--spring.quartz.auto-startup=false`가 포함된다.
-- 검증 레벨: selftest(가짜 docker 로그) + E2E-S13
+- 수용기준(`ScheduledLauncher --dry-run`이 조립한 docker 명령; `test.scheduled.overrides` sys prop 입력):
+  - (a) `--spring.batch.job.enabled=false`가 항상 포함.
+  - (b) 대상 외 외부화 cron `--app.report.cron=-` 포함.
+  - (c) 대상 외 외부화 fixedDelay `--app.rate.delay=PT24H`, `--app.rate.initial=PT24H` 포함.
+  - (d) 대상이 `@Scheduled`면 `--spring.quartz.auto-startup=false` 포함; 대상이 Quartz면 미포함이고 다른 Quartz 외부화 cron `0 0 0 1 1 ? 2099` 포함.
+- 검증 레벨: selftest + E2E-S13
 
 ### REQ-115 — `awaitDb`와 미발화 진단
 - 유형: Functional / 우선순위: Must
-- 설명: 500ms 폴링으로 count 조건을 기다리고, 타임아웃 시 `stop()` 후 `AssertionError("스케줄 미발화: fireAt=… allowance=…s timeout=…s …")`를 던진다. 메시지에 `docker logs`의 `Started … in N seconds`에서 뽑은 실측 기동 시간과 권장 allowance(실측 × 2)를 포함한다.
-- 수용기준: Given allowance 1s로 start(E2E-S8), When awaitDb 타임아웃, Then 메시지에 "스케줄 미발화"와 "실측 기동" 문구, 컨테이너·스키마 잔존 0.
-- 검증 레벨: E2E-S8 + selftest(가짜 docker logs)
+- 수용기준:
+  - (a) Given 조건 충족 전 500ms 폴링, When 충족, Then 반환(selftest: H2 카운트가 2초 뒤 변함).
+  - (b) Given 타임아웃, Then `stop()` 호출 후 `AssertionError` 메시지에 "스케줄 미발화", `fireAt`, `allowance`, `timeout`.
+  - (c) Given `docker logs`(가짜)에 `Started App in 23.4 seconds`, Then 메시지에 "실측 기동 23.4s"와 "allowance 를 ≥ 47s 로".
+  - (d) E2E-S8: allowance 1s → (b)(c) 메시지, 컨테이너·스키마 잔존 0.
+- 검증 레벨: selftest + E2E-S8
 
-### REQ-116 — 장기 실행 컨테이너 종료와 실행 기록
+### REQ-116 — 장기 실행 컨테이너의 시작·종료·기록
 - 유형: Functional / 우선순위: Must
-- 설명: `docker compose run -d --name bbtg-<RUN>-<tid> --label bbtg.run=<RUN> -e TZ=UTC -e JAVA_TOOL_OPTIONS=…`(`--rm` 미사용) → `stop()`은 `docker stop -t 10` → `docker rm` → run record(`state=STOPPED|TIMEOUT`, exec bytes). `close()`는 `stop()`을 호출하고 두 번 호출해도 안전.
-- 수용기준: Given 가짜 docker, When start→stop, Then 로그에 `run -d --name … --label …`, `stop -t 10 …`, `rm …` 순서, record `state == "STOPPED"`; stop 2회 호출 시 두 번째는 no-op.
-- 검증 레벨: selftest + E2E-S3(`state=STOPPED`)
+- 수용기준(가짜 docker 로그):
+  - (a) `start`가 `compose … run -d --name bbtg-<RUN>-<tid> --label bbtg.run=<RUN> -e TZ=UTC -e JAVA_TOOL_OPTIONS=… <service> <args>`를 실행하고 `--rm`을 쓰지 않는다; record `state == "STARTED"`.
+  - (b) `stop`이 `stop -t 10 <name>` → `rm <name>` 순서로 실행하고 record `state == "STOPPED"`, `exec_bytes`를 기록.
+  - (c) `close()` == `stop()`; `stop()` 2회 호출 시 두 번째는 docker 호출 0회.
+  - (d) E2E-S3: 프로퍼티 경로 테스트 후 run record `state == "STOPPED"`, 컨테이너 잔존 0.
+- 검증 레벨: selftest + E2E-S3
 
-### REQ-117 — allowance 산식과 best-effort 표기
+### REQ-117 — allowance 산식
 - 유형: Non-functional / 우선순위: Must
-- 설명: 지시서가 쓰는 allowance 리터럴 = 프로브 측정 `startup_seconds` × 2 × (1 + 병렬도/4), 최소 10초·최대 120초. SKILL.md·README에 프로퍼티 경로를 best-effort로, 주입 경로를 기본으로 명시.
-- 수용기준: Given `startup_seconds=4.2`, 병렬도 4, When 산식 적용(`run-scheduled-job`이 `test.scheduled.startup-allowance`로 출력), Then `17`(4.2×2×2=16.8 → 올림 17); Given 2.0, Then 10(최소).
-- 검증 레벨: selftest + docs_check(E2E-S11)
+- 설명: `run-scheduled-job`이 `scheduled-startup.json.startup_seconds`와 `--batch-parallelism`으로 `ceil(startup × 2 × (1 + 병렬도/4))`를 계산해 `[10, 120]`으로 자르고 sys prop `test.scheduled.startup-allowance`와 stdout에 출력한다. 지시서는 이 값을 테스트의 리터럴로 굳힌다.
+- 수용기준:
+  - (a) Given startup 4.2, 병렬도 4, Then 17.
+  - (b) Given startup 2.0, 병렬도 1, Then 10(최소).
+  - (c) Given startup 40, 병렬도 4, Then 120(최대).
+  - (d) README·SKILL.md에 "프로퍼티 경로는 best-effort, 주입 경로가 기본" 문구(E2E-S11).
+- 검증 레벨: selftest + E2E-S11
+
+### REQ-162 — 동거 하드코딩 cron 런타임 가드
+- 유형: Functional / 우선순위: Must
+- 수용기준(`ScheduledLauncher --dry-run`, sys prop `test.scheduled.coexisting-crons`, `test.scheduled.max-await-seconds`):
+  - (a) Given `…#purgeExpired=<now+20s cron>`, allowance 10, max-await 60, Then docker 호출 0회 + `AssertionError`에 cron·발화 시각·"관측 창 안에 발화".
+  - (b) Given cron `0 0 3 * * *`이고 `BBTG_NOW` 10:00, Then 정상 start.
+  - (c) Given `0 0 3 * * *`이고 `BBTG_NOW` 02:59:30, allowance 10, max-await 60, Then (a)와 같은 실패(창 = 10 + 60 + 30 = 100초).
+  - (d) Given 미지원 문법(`L`, `#`, `W`), Then 보수 처리로 AssertionError + "미지원 cron 문법".
+  - (e) E2E-S13 런타임 가드 재현.
+- 검증 레벨: selftest + E2E-S13
+
+### REQ-165 — 외부화 진입점의 두 경로 모두 green
+- 유형: Functional / 우선순위: Must
+- 수용기준: Given `settleDaily`(externalized, prefer inject), When E2E-S3, Then `happyPath_settleDaily_invoke`와 `happyPath_settleDaily_property`가 모두 green, 컨테이너 잔존 0.
+- 검증 레벨: E2E-S3
 
 ### C. 주입 경로 (override · `scheduled-inject` · `InvokeLauncher`)
 
 ### REQ-118 — 오버라이드 jar 빌드
 - 유형: Functional / 우선순위: Must
-- 설명: `run-scheduled-job --build-override`가 템플릿 소스를 `docker/bbtg-override/src/`에 복사하고 fat jar의 `BOOT-INF/lib/*.jar:BOOT-INF/classes`를 classpath로 `javac --release <N>` 컴파일해 `docker/bbtg-override/override.jar`를 만든다. Quartz 클래스가 없으면 `QuartzTriggerRunner`를 제외한다.
-- 수용기준: Given fixture jar, When `--build-override`, Then `override.jar`에 `io/bbtg/override/BbtgOverrideConfig.class`, `NoopTaskScheduler.class`, `InvokeRunner.class`, `QuartzTriggerRunner.class`가 있고 `javap -v`의 major version이 `--release`와 일치; Given Quartz 없는 jar(selftest 모의), Then `QuartzTriggerRunner` 없음.
+- 수용기준:
+  - (a) Given fixture jar, When `run-scheduled-job --build-override`, Then `docker/bbtg-override/override.jar`에 `io/bbtg/override/{BbtgOverrideConfig,NoopTaskScheduler,InvokeRunner,QuartzTriggerRunner}.class`.
+  - (b) Then `javap -v`의 `major version`이 `--release`(fixture 17 → 61)와 일치.
+  - (c) Given Quartz 없는 jar(selftest 모의 classpath), Then `QuartzTriggerRunner.class` 없음, 빌드 성공.
+  - (d) Given 호스트 JDK < 17 또는 jar 없음, Then exit 3 + 원인.
 - 검증 레벨: selftest(javac) + E2E-S1
 
-### REQ-119 — `scheduled-inject` 서비스와 `loader.path`
+### REQ-119 — `scheduled-inject` 서비스와 `launcher_class`
 - 유형: Functional / 우선순위: Must
-- 설명: compose `scheduled-inject`는 `java -cp /app/app.jar -Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib <launcher_class>`로 기동하며 `launcher_class`는 `prepare-test-env`가 Boot 버전/MANIFEST로 정한다(≥3.2 `org.springframework.boot.loader.launch.PropertiesLauncher`, 미만 `org.springframework.boot.loader.PropertiesLauncher`).
-- 수용기준: Given fixture(Boot 3.2.5), When `prepare-test-env`, Then `scheduled.launcher_class == "org.springframework.boot.loader.launch.PropertiesLauncher"`; Given Boot 3.1 pom(selftest), Then 구 패키지명; E2E-S1에서 `docker compose config`에 해당 entrypoint.
+- 수용기준:
+  - (a) Given fixture(Boot 3.2.5), When `prepare-test-env`, Then `scheduled.launcher_class == "org.springframework.boot.loader.launch.PropertiesLauncher"`; Given Boot 3.1 pom(selftest), Then `"org.springframework.boot.loader.PropertiesLauncher"`.
+  - (b) Then 레시피 `scheduled-inject.entrypoint == ["java","-cp","/app/app.jar","-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib", <launcher_class>]`, `volumes`에 `./bbtg-override:/bbtg:ro`, `profiles == ["scheduled"]`.
+  - (c) E2E-S1: `docker compose config`에 (b)가 그대로 있음.
 - 검증 레벨: selftest + E2E-S1
 
 ### REQ-120 — no-op 스케줄러로 실 `@Scheduled` 차단
 - 유형: Functional / 우선순위: Must
-- 설명: `BbtgOverrideConfig`는 `SchedulingConfigurer`(`@Order(LOWEST_PRECEDENCE)`)로 `registrar.setScheduler(NoopTaskScheduler)`를 적용하고 `TaskScheduler` 빈을 등록하지 않는다. no-op 스케줄러는 어떤 `schedule*`도 실행하지 않는다.
-- 수용기준: Given 최소 Spring 컨텍스트(selftest)에 `@Scheduled(fixedDelay=100)` 빈 + 오버라이드, When 3초 대기, Then 호출 횟수 0; Given SUT가 자체 `TaskScheduler` 빈을 가진 컨텍스트, Then 기동 성공(빈 충돌 없음).
-- 검증 레벨: selftest(H2 + 최소 컨텍스트) + E2E-S13
+- 수용기준(최소 Spring 컨텍스트 selftest):
+  - (a) Given `@Scheduled(fixedDelay=100)` 빈 + 오버라이드, When 3초 대기, Then 호출 0회.
+  - (b) Given SUT가 자체 `TaskScheduler` 빈을 가짐, Then 컨텍스트 기동 성공(오버라이드가 `TaskScheduler` 빈을 등록하지 않음 — `ctx.getBeansOfType(TaskScheduler)` 크기 1).
+  - (c) Given SUT의 `SchedulingConfigurer`가 자기 스케줄러를 설정, Then 오버라이드(`@Order(LOWEST_PRECEDENCE)`)가 마지막에 적용돼 (a) 유지.
+  - (d) E2E-S13 무간섭.
+- 검증 레벨: selftest + E2E-S13
 
 ### REQ-121 — `ApplicationReadyEvent` 시점의 1회 호출
 - 유형: Functional / 우선순위: Must
-- 설명: 호출기는 `ApplicationReadyEvent` 리스너에서 `bbtg.invoke.delay-ms` 뒤 대상 빈을 `getBean(Class)`(실패 시 `getBeansOfType` 인터페이스/구현 매칭)으로 얻어 `ReflectionUtils.findMethod` + `makeAccessible`로 **프록시를 통해** 1회 호출한다.
-- 수용기준: Given 최소 컨텍스트에 `@Transactional`(프록시) 대상 + 비-public `@Scheduled` 메서드, When 기동, Then 메서드가 정확히 1회 호출되고 프록시 어드바이스가 실행됨(카운터 빈으로 검증); Given JDK 동적 프록시(인터페이스 기반), Then 인터페이스 매칭으로 호출 성공.
+- 수용기준(최소 컨텍스트):
+  - (a) Given `@Transactional` 프록시 대상, Then 메서드 1회 호출 + 어드바이스 실행(카운터).
+  - (b) Given 비-public `@Scheduled` 메서드, Then 호출 성공.
+  - (c) Given JDK 동적 프록시(인터페이스 기반) 빈, Then 인터페이스 매칭으로 호출 성공.
+  - (d) Given `bbtg.invoke.delay-ms=500`, Then READY 후 ≥ 500ms 뒤 호출.
+  - (e) Given 대상 미존재 FQN, Then `result=ERROR exception=NoSuchBeanDefinitionException`.
 - 검증 레벨: selftest + E2E-S7
 
-### REQ-122 — `BBTG_INVOKE` 결과 1줄과 exit code
+### REQ-122 — `BBTG_INVOKE` 결과 1줄
 - 유형: Functional / 우선순위: Must
-- 설명: stdout에 `BBTG_INVOKE target=<…> result=OK|ERROR durationMs=<n> [exception=<FQN> message=<1줄>] [async=true drainedMs=<n>]` 1줄을 찍고, `bbtg.invoke.exit=true`면 `System.exit(SpringApplication.exit(ctx, () -> code))`로 OK=0/ERROR=1 종료, `exit=false`면 유지.
-- 수용기준: Given 정상 호출, Then 라인 `result=OK` + exit 0; Given 예외 던지는 대상, Then `result=ERROR exception=java.lang.IllegalStateException` + exit 1(selftest는 `System.exit`를 `ExitHandler` 주입으로 가로채 코드만 검증; E2E-S7은 실제 exit).
+- 수용기준:
+  - (a) Given 정상 호출, Then stdout 정확히 1줄 `BBTG_INVOKE target=<…> result=OK durationMs=<n>`.
+  - (b) Given 대상이 `IllegalStateException("boom")`, Then `result=ERROR exception=java.lang.IllegalStateException message=boom`.
+  - (c) Given `@Async` 대상, Then 라인에 `async=true drainedMs=<n>`.
+- 검증 레벨: selftest
+
+### REQ-166 — 호출기 종료 코드
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given `bbtg.invoke.exit=true` + OK, Then `System.exit(SpringApplication.exit(ctx, …))` 코드 0(selftest는 `ExitHandler` 주입으로 코드 검증, E2E-S7은 실제 exit).
+  - (b) Given ERROR, Then 코드 1.
+  - (c) Given `exit=false`, Then 프로세스 유지(컨텍스트 열림, 라인은 출력됨).
 - 검증 레벨: selftest + E2E-S2/S7
 
 ### REQ-123 — `@Async` 대상의 드레인
 - 유형: Functional / 우선순위: Must
-- 설명: 대상이 `@Async`면 종료 전에 컨텍스트의 모든 `ThreadPoolTaskExecutor`/`ThreadPoolTaskScheduler`가 `activeCount == 0 && queue.isEmpty()`가 될 때까지 100ms 폴링(상한 `bbtg.invoke.timeout-ms`, 기본 60000), 초과 시 `result=ERROR exception=AsyncDrainTimeout`. 결과에 `async=true drainedMs=<n>`.
-- 수용기준: Given `@Async` 대상이 500ms 뒤 DB에 쓰는 최소 컨텍스트, When 호출+종료, Then exit 전에 쓰기가 완료돼 있고 라인에 `async=true`; Given 작업이 timeout보다 긴 경우, Then `AsyncDrainTimeout` exit 1.
-- 검증 레벨: selftest + E2E-S7(`sendAsync`)
+- 수용기준(최소 컨텍스트):
+  - (a) Given 500ms 뒤 DB에 쓰는 `@Async` 대상, Then exit 전에 쓰기 완료.
+  - (b) Given 작업이 `bbtg.invoke.timeout-ms`(1000)보다 긴 경우, Then `result=ERROR exception=AsyncDrainTimeout` 코드 1.
+  - (c) Given 실행기 2개(`ThreadPoolTaskExecutor` + `ThreadPoolTaskScheduler`), Then 둘 다 드레인.
+  - (d) E2E-S7 `asyncPath_sendAsync` green.
+- 검증 레벨: selftest + E2E-S7
 
 ### REQ-124 — Quartz 트리거 호출과 실 트리거 억제·복원
 - 유형: Functional / 우선순위: Must
-- 설명: `InvokeLauncher`는 Quartz가 classpath에 있으면 **모든 대상**에 `--spring.quartz.auto-startup=false`를 부착. Quartz 대상이면 호출기가 기존 트리거를 개별 `pauseTrigger` → `scheduler.start()` → `JobListener` 등록 → `triggerJob(jobKey)` → `jobWasExecuted` 대기(`bbtg.quartz.timeout-ms`) → 종료 직전 일시정지한 트리거 `resumeTrigger`. `scheduler.isStarted()` 아니면 `SchedulerNotStarted`.
-- 수용기준: Given RAM 스케줄러 + 먼 미래 cron 트리거 + 대상 Job(selftest), When 호출, Then Job 1회 실행, 다른 트리거 미발화, 종료 시 트리거 상태 `NORMAL`로 복원; Given JDBC store fixture(E2E-S5), Then `nightly` Job green이고 실행 후 `QRTZ_TRIGGERS.TRIGGER_STATE`에 `PAUSED` 잔존 0.
+- 수용기준(RAM 스케줄러 selftest / JDBC fixture E2E):
+  - (a) `InvokeLauncher --dry-run`: Quartz classpath 시 **모든 대상**에 `--spring.quartz.auto-startup=false`.
+  - (b) Given NORMAL 먼 미래 트리거 + 사전 PAUSED 트리거 + 대상 Job, When 호출, Then 대상 Job 1회 실행, 다른 트리거 미발화.
+  - (c) Then 종료 시 NORMAL 트리거는 `NORMAL`, 사전 PAUSED는 `PAUSED` 그대로(스냅샷 복원).
+  - (d) Given 대상 Job이 `JobExecutionException`, Then `result=ERROR exception=org.quartz.JobExecutionException` 그리고 (c) 복원 수행.
+  - (e) Given `jobWasExecuted` 미도달(timeout-ms 초과), Then `exception=TimeoutException`; Given 스케줄러 미시작, Then `exception=SchedulerNotStarted`.
+  - (f) E2E-S5: `nightly` 주입 green, 실행 후 `QRTZ_TRIGGERS.TRIGGER_STATE`가 실행 전 스냅샷과 동일.
 - 검증 레벨: selftest + E2E-S5
+
+### REQ-167 — Quartz 외부화 cron 프로퍼티 경로
+- 유형: Functional / 우선순위: Must
+- 수용기준: Given `settle.nightly`(cron 외부화), When `quartzHappyPath_nightly_property`(`${FIRE_CRON_QUARTZ}`), Then `awaitDb`로 `REPORT` 행 생성 확인(E2E-S5).
+- 검증 레벨: E2E-S5
 
 ### REQ-125 — Batch Job 자동 실행 차단(주입 경로)
 - 유형: Functional / 우선순위: Must
-- 설명: `InvokeLauncher`는 모든 대상에 `--spring.batch.job.enabled=false`를 부착한다.
-- 수용기준: Given `InvokeLauncher --dry-run`, Then 인자에 `--spring.batch.job.enabled=false` 포함.
+- 수용기준: `InvokeLauncher --dry-run` 인자에 `--spring.batch.job.enabled=false` 포함; E2E-S13.
 - 검증 레벨: selftest + E2E-S13
 
-### REQ-126 — `--probe-startup` 4항목과 결과 파일
+### REQ-126 — `--probe-startup`
 - 유형: Functional / 우선순위: Must
-- 설명: ① `scheduled-inject` 기동→exit 0(`target=none`), ② `scheduled`를 빈 프로브 스키마(`<base>_probe`, DDL 전략 적용)로 기동해 `Started … in N seconds` 측정 + `docker stop` 10초 내 종료, ③ 앱 사용자가 새 스키마에 접속 가능, ④ ShedLock 있으면 lockHeld 의미 실측. 결과 `scheduled-startup.json`(`injection_ok, startup_seconds, loader_path, launcher_class, grant_ok, shedlock_lock_held_ok`). 실패 시 exit 3 + 원인.
-- 수용기준: Given fixture + Docker, When `--probe-startup`, Then 파일 6필드 모두 존재, `injection_ok == true`, `startup_seconds > 0`; Given `loader.path`가 깨진 compose(selftest 가짜 docker가 BBTG_INVOKE 미출력), Then exit 3 + "BBTG_INVOKE 미출력".
-- 검증 레벨: E2E-S1(파일 존재·값) + selftest
+- 수용기준:
+  - (a) ① `scheduled-inject`가 `--bbtg.invoke.target=none --bbtg.invoke.exit=true`로 exit 0 → `injection_ok == true`.
+  - (b) ② `scheduled`를 프로브 스키마 `<base>_probe`로 기동, `Started … in N seconds` 파싱 → `startup_seconds == N`, `docker stop` 10초 내 종료; 프로브 스키마 DROP.
+  - (c) ③ 앱 사용자로 프로브 스키마 접속 성공 → `grant_ok == true`.
+  - (d) ④ ShedLock 있으면 선점 행 → 주입 호출 → `locked_at` 불변 → `shedlock_lock_held_ok == true`; ShedLock 없으면 `null`.
+  - (e) 결과 파일 6필드(`injection_ok, startup_seconds, loader_path, launcher_class, grant_ok, shedlock_lock_held_ok`); E2E-S1에서 존재·값 확인.
+  - (f) Given 가짜 docker가 `BBTG_INVOKE`를 출력하지 않음, Then exit 3 + "BBTG_INVOKE 미출력".
+- 검증 레벨: selftest(가짜 docker) + E2E-S1
 
-### REQ-127 — `InvokeLauncher.Result.invoke()` 파싱과 미기동 오류
+### REQ-127 — `InvokeLauncher.Result.invoke()` 파싱과 타임아웃
 - 유형: Functional / 우선순위: Must
-- 설명: `Result.invoke()`는 `BBTG_INVOKE` 라인을 `Invoke{ok, error, exceptionFqn, message, durationMs, async}`로 파싱한다. 라인이 없으면 `AssertionError("호출기 미기동: … injection.supported 확인")`.
-- 수용기준: Given stdout에 `BBTG_INVOKE … result=ERROR exception=X message=boom`, Then `invoke().error()==true`, `exceptionFqn()=="X"`; Given 라인 없음, Then AssertionError 메시지 포함.
+- 수용기준:
+  - (a) Given stdout `BBTG_INVOKE … result=ERROR exception=X message=boom`, Then `invoke().error()`, `exceptionFqn() == "X"`, `message() == "boom"`.
+  - (b) Given 라인 없음(정상 exit), Then `AssertionError("호출기 미기동: … injection.supported 확인")`.
+  - (c) Given 타임아웃(가짜 docker `SlowMain`), Then `destroyForcibly` → `docker rm -f <name>` → record `state == "TIMEOUT"` → `AssertionError("batch timeout …")`(1차 경로 재사용).
 - 검증 레벨: selftest
 
-### REQ-128 — MANIFEST 기반 Boot 로더 인정 범위
+### REQ-128 — MANIFEST 기반 Boot 로더 인정
 - 유형: Functional / 우선순위: Must
-- 설명: 프로브의 MANIFEST 검사는 `Main-Class`가 `JarLauncher`/`PropertiesLauncher`/`WarLauncher`(신·구 패키지)이고 `Start-Class`·`BOOT-INF/classes`·`BOOT-INF/lib`가 있으면 Boot 로더 레이아웃으로 인정, shaded/커스텀 Main은 `injection_ok=false`(exit 0, 파일 기록).
-- 수용기준: Given `Main-Class: com.example.Main` jar(selftest 모의), Then `injection_ok == false`; Given `PropertiesLauncher` Main-Class, Then 인정.
+- 수용기준:
+  - (a) Given `Main-Class: com.example.Main`(shaded 모의), Then `injection_ok == false`, exit 0, 파일 기록.
+  - (b) Given `Main-Class`가 `JarLauncher`/`PropertiesLauncher`/`WarLauncher`(신·구 패키지) + `Start-Class` + `BOOT-INF/classes`·`lib`, Then 인정.
 - 검증 레벨: selftest
 
 ### D. JDBC 트리거 조정
 
-### REQ-129 — Quartz JDBC nudge 순서와 재시도 (best-effort)
+### REQ-129 — Quartz JDBC nudge (best-effort)
 - 유형: Functional / 우선순위: Should
-- 설명: start → `QuartzMeta.awaitTriggerRow`(대상 행 `WAITING`) → `nudgeTrigger`(`NEXT_FIRE_TIME=now` UPDATE, 0행이면 1초 후 재시도 최대 5회) → `awaitDb`. 단언은 업무 DB, `QRTZ_FIRED_TRIGGERS`는 보조. 5회 반복 flake율을 매트릭스에 기록.
-- 수용기준: Given fixture `nightly` JDBC store + `idleWaitTime=1000`, When 위 순서, Then `REPORT` 행 생성(`awaitDb`) 5회 반복 중 ≥ 4회 green(flake율 기록); Given 행 미생성, Then `AssertionError("QRTZ_TRIGGERS 에 … 행 없음")`.
-- 검증 레벨: E2E-S5 + selftest(H2 QRTZ 테이블 모의)
+- 수용기준:
+  - (a) `awaitTriggerRow`: 행이 `WAITING`이 될 때까지 폴링, 타임아웃 시 `AssertionError("QRTZ_TRIGGERS 에 … 행 없음")`(H2 selftest).
+  - (b) `nudgeTrigger`: `UPDATE … SET NEXT_FIRE_TIME=now WHERE … AND TRIGGER_STATE='WAITING'`; 0행이면 1초 후 재시도 최대 5회(selftest: 3회째 성공).
+  - (c) E2E-S5: 5회 반복 중 ≥ 4회 green, flake율을 매트릭스 Coverage 줄 뒤에 기록.
+- 검증 레벨: selftest + E2E-S5
 
 ### E. 테스트별 DB 스키마 격리
 
-### REQ-130 — `TestSchema.create`: 생성·GRANT·DDL·보상
+### REQ-130 — `TestSchema.create`
 - 유형: Functional / 우선순위: Must
-- 설명: admin으로 `CREATE DATABASE`(PostgreSQL `CREATE SCHEMA`) → 레지스트리 `+` → `GRANT ALL ON <schema>.* TO <app_user>` → DDL 전략에 따른 파일 적용(세미콜론 분리). GRANT/DDL 실패 시 즉시 `DROP` 후 예외. `hostJdbcUrl()`/`containerJdbcUrl()`은 `connectionTimeZone=UTC`를 포함.
-- 수용기준: Given H2(selftest, MySQL 모드) 또는 MySQL(E2E), When create, Then 스키마 존재 + 테이블 생성 + 레지스트리 `+` 1줄; Given 깨진 DDL, Then 예외 후 스키마 없음 + 레지스트리 `+`/`-` 쌍; `containerJdbcUrl()`에 `settledb_<tid>`와 `connectionTimeZone=UTC`.
-- 검증 레벨: selftest + E2E-S6
+- 수용기준(H2 MySQL 모드 selftest / MySQL E2E):
+  - (a) 레지스트리 `+<schema>` 줄이 `CREATE` **이전**에 기록된다(CREATE 직전 실패 주입 시 `+`만 남음).
+  - (b) `CREATE DATABASE` → `GRANT ALL ON <schema>.* TO <app_user>` → DDL 적용 순서(가짜 admin 커넥션 로그).
+  - (c) Given 깨진 DDL, Then `DROP DATABASE IF EXISTS` + `-` 기록 + 예외.
+  - (d) `ddl_strategy == app_migration`이면 업무 DDL 파일을 건너뛰고 `02-shedlock.sql`/`03-quartz-*.sql`만 적용.
+  - (e) `containerJdbcUrl()`에 `jdbc:mysql://db:3306/<schema>?…connectionTimeZone=UTC`, `hostJdbcUrl()`에 `localhost:13307/<schema>…connectionTimeZone=UTC`.
+  - (f) E2E-S6에서 실제 MySQL로 (b) 동작.
+- 검증 레벨: selftest(generate-scheduled-tests, H2) + E2E-S6
 
 ### REQ-131 — 레지스트리 append-only와 잠금
 - 유형: Functional / 우선순위: Must
-- 설명: `test.schema.registry` 파일에 `+<schema>`/`-<schema>` 줄을 append-only로 쓰고, JVM 전역 `ReentrantLock` + `FileChannel.lock()`으로 직렬화한다. 읽는 쪽은 상쇄해 잔존 집합을 얻는다.
-- 수용기준: Given 8스레드가 동시에 create/drop 100회(selftest), Then 파일의 줄 수 == 200, 잔존 집합 == ∅, 찢어진 줄 0.
-- 검증 레벨: selftest
+- 수용기준:
+  - (a) Given 8스레드 동시 create/drop 100회(JVM selftest), Then 줄 수 200, 잔존 집합 ∅, 찢어진 줄 0.
+  - (b) Given 두 JVM 프로세스가 같은 파일에 동시 append(selftest가 자식 JVM 2개 기동), Then 찢어진 줄 0(`FileChannel.lock()`).
+  - (c) Python 리더(`run-scheduled-job`)가 Java가 쓴 파일을 읽어 `+`/`-`를 상쇄한 잔존 집합을 산출(상호 계약 selftest: Java가 쓴 샘플 파일 → Python 파서 결과).
+- 검증 레벨: selftest(generate-scheduled-tests JVM + run-scheduled-job Python)
 
 ### REQ-132 — run 범위 누수 검사(exit 4)
 - 유형: Functional / 우선순위: Must
-- 설명: 정상 종료 후 레지스트리 잔존 집합 ∪ `SHOW DATABASES LIKE '<base>\_T<runId>%'`(이스케이프; PostgreSQL `pg_namespace`)가 비어 있지 않으면 목록 출력 + exit 4, 삭제하지 않음. 다른 run-id의 스키마는 보지 않음.
-- 수용기준: Given diagnostic 테스트가 `drop()`을 생략(E2E-S14), When `run-scheduled-job`, Then exit 4 + 스키마명 출력 + 스키마 잔존; Given 다른 run-id 스키마만 존재(selftest 가짜 DB), Then exit 0.
-- 검증 레벨: E2E-S14 + selftest
+- 수용기준:
+  - (a) Given 정상 종료 후 레지스트리 잔존 ∪ `SHOW DATABASES LIKE '<base>\_T<runId>%'` 비어 있지 않음, Then 목록 출력 + exit 4 + 삭제하지 않음(E2E-S14 diagnostic).
+  - (b) Given 다른 run-id 스키마만 존재(가짜 DB), Then exit 0.
+  - (c) 컨테이너 누수 검사(label `bbtg.run=<RUN>`)는 1차와 동일하게 수행되어 잔존 시 exit 4(E2E-S3·S8·S9의 "컨테이너 잔존 0" 단언).
+- 검증 레벨: selftest + E2E-S14·S3·S8·S9
 
-### REQ-133 — 중단 경로의 스키마 정리
+### REQ-133 — 중단 경로의 정리
 - 유형: Functional / 우선순위: Must
-- 설명: SIGINT/SIGTERM/테스트 타임아웃 시 프로세스 그룹 kill → 컨테이너 정리 → **레지스트리 잔존 스키마만 `DROP`** → exit ≠ 0.
-- 수용기준: Given E2E-S9가 실행 중 SIGINT, Then 컨테이너 잔존 0, 레지스트리 잔존 스키마 0(DROP 완료), exit ≠ 0.
-- 검증 레벨: E2E-S9 + selftest(가짜 docker + H2)
+- 수용기준:
+  - (a) Given SIGINT, Then 프로세스 그룹 kill → 컨테이너 정리 → 레지스트리 잔존 이름 `DROP DATABASE IF EXISTS` → exit ≠ 0(selftest 가짜 docker + H2).
+  - (b) Given 예약만 되고 생성 전 중단된 이름이 레지스트리에 있음, Then `DROP IF EXISTS`가 오류 없이 지나감.
+  - (c) E2E-S9: 컨테이너 잔존 0, 레지스트리 스키마 0, exit ≠ 0.
+- 검증 레벨: selftest + E2E-S9
 
 ### REQ-134 — `lock` 모드 폴백
 - 유형: Functional / 우선순위: Must
-- 설명: `isolation.mode == lock`이면 지시서는 `TestSchema`를 쓰지 않고 1차 락 모델(테이블 READ_WRITE + `batch:global` READ)로 생성하며 SB4가 lock 규칙으로 검사한다. precheck에서 스키마 생성 권한이 없으면 exit 3 + `--isolation lock` 안내.
-- 수용기준: Given `--isolation lock`으로 생성한 클래스(E2E-S14), Then `check-test-code --profile scheduled` exit 0이고 테스트 green; Given CREATE 권한 없는 admin 자격(selftest 가짜 DB), Then precheck exit 3 + 안내 문구.
-- 검증 레벨: E2E-S14 + selftest
+- 수용기준:
+  - (a) Given `isolation.mode == lock`, When plan-tests/지시서, Then `TestSchema` 미사용 + 테이블 READ_WRITE + `batch:global` READ 패턴; SB4가 lock 규칙으로 검사.
+  - (b) Given CREATE 권한 없는 admin 자격(가짜 DB), When precheck, Then exit 3 + "`--isolation lock`" 안내.
+  - (c) E2E-S14: lock 모드 클래스 green.
+- 검증 레벨: selftest + E2E-S14
 
-### REQ-135 — UTC 시계 규칙
+### REQ-135 — UTC 시계 규칙(인프라)
 - 유형: Non-functional / 우선순위: Must
-- 설명: DB 컨테이너 `--default-time-zone=+00:00`, 앱 컨테이너 `TZ=UTC`, 테스트·앱 JDBC URL `connectionTimeZone=UTC`, `02-shedlock.sql`은 ShedLock 공식 MySQL DDL. lockHeld 선점 행은 `usingDbTime`이면 `NOW(3)`, 아니면 `UTC_TIMESTAMP(3)` 기준.
-- 수용기준: Given `prepare-test-env`, Then compose `db.command`에 `--default-time-zone=+00:00`, `scheduled*.environment.TZ == UTC`; E2E-S4 lockHeld green(선점 미만료로 skip 발생).
-- 검증 레벨: selftest(compose 생성) + E2E-S4
-
-### REQ-136 — 스키마 이름 길이 예산
-- 유형: Non-functional / 우선순위: Must
-- 설명: `<base>`를 40자로 잘라 `_T<runId><nonce><seq>`를 붙이며 총 ≤ 60자(MySQL 64 제한).
-- 수용기준: Given base 길이 55 + tid 18, Then 생성 이름 길이 60 이하, 접두 40자 유지.
+- 수용기준(`prepare-test-env` 레시피 selftest):
+  - (a) `db.command`에 `--default-time-zone=+00:00`.
+  - (b) `scheduled.environment.TZ == "UTC"`, `scheduled-inject.environment.TZ == "UTC"`.
+  - (c) `02-shedlock.sql`이 ShedLock 공식 MySQL DDL(`lock_until TIMESTAMP(3)`, `locked_at TIMESTAMP(3)`, `locked_by VARCHAR(255)`, `name VARCHAR(64) PK`).
 - 검증 레벨: selftest
+
+### REQ-168 — lockHeld 선점 행의 시각 기준
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given `using_db_time == false`, When plan-tests/지시서가 setup SQL 생성, Then `UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE`; `true`면 `NOW(3) + INTERVAL 10 MINUTE`.
+  - (b) E2E-S4: lockHeld green(선점 미만료 → skip → `shedlock` 행 불변 + 업무 DB 불변).
+- 검증 레벨: selftest + E2E-S4
+
+### REQ-136 — 스키마 이름 합성과 길이
+- 유형: Non-functional / 우선순위: Must
+- 설명: 이름 = `<base(≤40)>_<tid>`이고 `tid = T<runId(≤10)><nonce 4><seq 4>` → 총 ≤ 60.
+- 수용기준:
+  - (a) Given base 55자, runId 10자, Then 이름 길이 60, 접두 40자 유지.
+  - (b) Then `LIKE '<base>\_T<runId>%'` 패턴이 그 이름과 일치하고 `_`가 이스케이프됨.
+- 검증 레벨: selftest(JVM)
 
 ### F. `check-test-code --profile scheduled`
 
-### REQ-137 — SB1·SB6 금지 패턴
+### REQ-137 — SB1 인프로세스 실행 금지
 - 유형: Functional / 우선순위: Must
-- 설명: `@SpringBootTest`/`SpringApplication.run`/`@EnableScheduling`/대상 클래스 `new` → SB1 violation; `awaitLog`·`stdout()`·`stderr()`를 assert 인자로 → SB6 violation.
-- 수용기준: Given `validate-fixtures/scheduled-invalid`(각 패턴 1개), Then 해당 규칙 violation; `scheduled-valid`는 exit 0.
-- 검증 레벨: selftest + 하네스
+- 수용기준: `@SpringBootTest`/`SpringApplication.run`/`@EnableScheduling`/대상 클래스 `new` 각각 → violation; `scheduled-valid` fixture exit 0.
+- 검증 레벨: selftest + 하네스(#9, #10)
+
+### REQ-169 — SB6 로그 단언 금지
+- 유형: Functional / 우선순위: Must
+- 수용기준: `awaitLog(...)`·`r.stdout()`·`r.stderr()`가 `assert*` 인자에 → violation; 메시지 인자(`assertTrue(ok, r.stderr())`)는 허용.
+- 검증 레벨: selftest
 
 ### REQ-138 — SB2 관측 단언
 - 유형: Functional / 우선순위: Must
-- 설명: 마스킹 본문에서 `assert*` 인자에 `Db.`/`TestSchema`/`db().` 조회가 포함돼야 하며, `exitCode()`/`invoke().ok()`만 단언하면 violation. 대상 호출은 `InvokeLauncher.launch(`·`ScheduledLauncher.start(`·`.awaitDb(`.
-- 수용기준: Given `assertTrue(r.invoke().ok())`만 있는 테스트, Then SB2 violation; Given DB count 단언 추가, Then 통과; 문자열 리터럴 안의 `Db.`는 무시(마스킹).
+- 수용기준:
+  - (a) `assertTrue(r.invoke().ok())`만 → violation.
+  - (b) `assertEquals(3, s.db().count(...))` 추가 → 통과.
+  - (c) 문자열 리터럴 안의 `Db.`는 무시(마스킹).
+  - (d) 대상 호출 인식: `InvokeLauncher.launch(`, `ScheduledLauncher.start(`, `.awaitDb(`.
 - 검증 레벨: selftest
 
-### REQ-139 — SB3 타임아웃 리터럴(모든 대상 호출)
+### REQ-139 — SB3 타임아웃 리터럴
 - 유형: Functional / 우선순위: Must
-- 설명: `InvokeLauncher.launch(`·`ScheduledLauncher.start(`·`.awaitDb(` **모두**에 `Duration.ofX(N)` 리터럴 ≤ 10분. 상수·누락·초과 → violation.
-- 수용기준: Given 두 번째 `awaitDb`에 Duration 없음, Then violation; Given `Duration.ofMinutes(11)`, Then violation.
+- 수용기준: 두 번째 `awaitDb`에 Duration 없음 → violation; `Duration.ofMinutes(11)` → violation; 상수 참조 → violation; 모두 리터럴 ≤ 10분 → 통과.
 - 검증 레벨: selftest
 
-### REQ-140 — SB4 격리 사용 검사
+### REQ-140 — SB4 격리 사용
 - 유형: Functional / 우선순위: Must
-- 설명: `db_per_test`면 `TestSchema.create(` + try-with-resources 또는 `finally` 안의 `.drop()`/`.close()`; `lock`이면 1차 BB4 규칙(테이블 READ_WRITE + `batch:global` READ).
-- 수용기준: Given `TestSchema` 생성 후 drop/close 없음, Then violation; Given try-with-resources, Then 통과; Given batch-map `isolation.mode=lock` + 테이블 락 누락, Then violation.
+- 수용기준: (a) `db_per_test`: `TestSchema.create(` 없이 DB 접근 → violation; create 후 drop/close 없음 → violation; try-with-resources → 통과. (b) `lock`: 테이블 READ_WRITE 락 누락 → violation(1차 BB4 재사용).
 - 검증 레벨: selftest
 
 ### REQ-141 — SB5 setup 선행과 런처 수명
 - 유형: Functional / 우선순위: Must
-- 설명: setup 호출(`executeFile`/`execute`/`WireMockStubs.register`)이 있다면 모두 `start(`/`launch(` 앞에 있어야 하고, `ScheduledLauncher`는 try-with-resources 또는 `finally { stop(); }` 안에서만 사용. setup 없는 테스트는 위반 아님.
-- 수용기준: Given `start(` 뒤에 `executeFile`, Then violation; Given setup 없는 `noTarget` 테스트, Then 통과; Given `ScheduledLauncher` 변수에 try/finally 없음, Then violation.
+- 수용기준: (a) `start(` 뒤에 `executeFile` → violation; `launch(` 뒤에 `WireMockStubs.register` → violation. (b) setup 없는 `noTarget` → 통과. (c) `ScheduledLauncher` 변수에 try/finally 없음 → violation.
 - 검증 레벨: selftest
 
-### REQ-142 — SB7 `batch:global` READ 선언
+### REQ-142 — SB7 `batch:global` READ
 - 유형: Functional / 우선순위: Must
-- 설명: 스케줄 테스트 클래스는 `@ResourceLock("batch:global", READ)`를 선언해야 한다(1차 BB4 전역 락과 호환).
-- 수용기준: Given 선언 누락, Then violation; Given 선언, Then 통과.
-- 검증 레벨: selftest + 하네스
+- 수용기준: 선언 누락 → violation; `READ_WRITE`(더 강함) → 허용; `scheduled-valid` 통과.
+- 검증 레벨: selftest + 하네스(#9)
 
 ### G. 기존 스킬 확장
 
-### REQ-143 — `plan-tests --entry-kind scheduled` 케이스 집합
+### REQ-143 — `plan-tests --entry-kind scheduled`
 - 유형: Functional / 우선순위: Must
-- 설명: spec §4.6 표대로 케이스를 생성한다: `happyPath_*_invoke`(injection.supported), `happyPath_*_property`(externalized, prefer에 따라), `noTarget_*`, `lockHeld_*`(ShedLock, **주입 경로 전용**), `errorPath_*_<external>`, `asyncPath_*`(`@Async`, `awaitDb` note), `quartzHappyPath_*_invoke|_property`, `quartzJdbcNudge_*`(Should). `--entry-kind` choices에 `scheduled` 추가.
-- 수용기준: Given fixture `settleDaily` batch-map, When `plan-tests --entry-kind scheduled --batch-map …`, Then 케이스 id에 `happyPath_settleDaily_invoke`, `happyPath_settleDaily_property`, `noTarget_settleDaily`, `lockHeld_settleDaily`가 있고 lockHeld의 `path == "inject"`; `sendAsync`는 `asyncPath_sendAsync` + note에 "awaitDb".
-- 검증 레벨: selftest + 하네스
+- 수용기준:
+  - (a) `--entry-kind` choices에 `scheduled`; `settleDaily`(prefer inject, paths inject+property) → `happyPath_settleDaily_invoke`, `happyPath_settleDaily_property`, `noTarget_settleDaily`, `lockHeld_settleDaily`(`path == "inject"`).
+  - (b) `sendAsync` → `asyncPath_sendAsync` + note "awaitDb 필수".
+  - (c) `refresh`(외부 호출) → `errorPath_refresh_rate`(WireMock 5xx, path inject + `exceptionFqn` 기대).
+  - (d) `settle.nightly` → `quartzHappyPath_nightly_invoke`, `quartzHappyPath_nightly_property`, `quartzJdbcNudge_nightly`.
+  - (e) `prefer == property` → `*_invoke` 미생성; `paths == []` → 케이스 0 + note "unsupported".
+- 검증 레벨: selftest + 하네스(#7)
 
-### REQ-144 — `dependency-map --entry-kind scheduled`
+### REQ-144 — `load_batch_map`과 `dependency-map --entry-kind scheduled`
 - 유형: Functional / 우선순위: Must
-- 설명: 시작 메서드 1개에서 호출 트리를 만들고 `[Table]` 라인을 낸다(Runner 경로 재사용). `load_batch_map`이 두 kind를 `StartMethod` 1개로 읽는다.
-- 수용기준: Given `settleDaily` batch-map, When `dependency-map --entry-kind scheduled --batch-map …`, Then 산출물에 `SettleScheduler.settleDaily` 루트와 `[Table] ORDERS`·`SETTLEMENT`; `load_batch_map(scheduled_json).start_methods` 길이 1, role `scheduled`; `quartz_job` → role `quartz`, method `executeInternal`.
-- 검증 레벨: selftest(entry_point·dependency-map) + 하네스
+- 수용기준:
+  - (a) `load_batch_map(scheduled_json).start_methods` 길이 1, `role == "scheduled"`, `method == "settleDaily"`; `quartz_json` → `role == "quartz"`, `method == "executeInternal"`(QuartzJobBean) 또는 `"execute"`(Job).
+  - (b) `EntryPoint.file_stem()`/`pascal_name()`은 JSON에 저장된 값을 우선 반환(`settle-scheduler-settle-daily`, `SettleSchedulerSettleDaily`).
+  - (c) `dependency-map --entry-kind scheduled --batch-map …` 산출물에 `SettleScheduler.settleDaily` 루트 + `[Table] ORDERS`·`SETTLEMENT`.
+- 검증 레벨: selftest(common_lib, dependency-map) + 하네스(#8)
 
-### REQ-145 — `prepare-test-env` 스케줄 필드와 compose 레시피
+### REQ-145 — `prepare-test-env` 스케줄 필드·레시피·DDL 산출
 - 유형: Functional / 우선순위: Must
-- 설명: `scheduling.enabled`, `quartz.{job_store_type, table_prefix, clustered, datasource}`, `shedlock.{present, provider, using_db_time, datasource}`, `isolation.db_per_test.{supported, reason, create_sql, ddl_strategy}`, 다중 `DataSource` 빈 목록, `scheduled.launcher_class`를 산출하고, compose 레시피에 `scheduled`/`scheduled-inject` 서비스(TZ, 볼륨, entrypoint)와 `db.command --default-time-zone=+00:00`을 포함한다.
-- 수용기준: Given fixture, When `prepare-test-env --path .`, Then `quartz.job_store_type == "jdbc"`, `shedlock.present == true`, `isolation.db_per_test.supported == true`, `ddl_strategy == "files"`, 레시피에 두 서비스와 `PropertiesLauncher` entrypoint.
-- 검증 레벨: selftest + 하네스
+- 수용기준:
+  - (a) 필드: `scheduling.enabled`, `quartz.{job_store_type, table_prefix, clustered, datasource}`, `shedlock.{present, provider, using_db_time, datasource}`, `isolation.db_per_test.{supported, reason, create_sql, ddl_strategy}`, `datasources[]`, `scheduled.launcher_class`; fixture 값: `jdbc`, `QRTZ_`, `false`, `primary` / `true`, `JdbcTemplateLockProvider`, `false`, `primary` / `true`, `files`.
+  - (b) 레시피: `scheduled`·`scheduled-inject` 서비스(REQ-119b), `db.command` TZ(REQ-135a).
+  - (c) DDL: `init-db/02-shedlock.sql` 생성; `job_store_type == jdbc`면 `03-quartz-<db>.sql`을 quartz jar의 `org/quartz/impl/jdbcjobstore/tables_<db>.sql`에서 추출(jar 경로는 `~/.m2`/Gradle 캐시에서 탐색, 없으면 경고 + 추출 명령 출력).
+  - (d) PostgreSQL URL이면 `isolation.db_per_test.supported == false`, `reason`에 "postgresql"(1차 DB_MATRIX의 postgresql 행 유지).
+- 검증 레벨: selftest + 하네스(#6)
 
 ### REQ-146 — `derive-test-data`/`scan-test-assets` `--entry` 형식
 - 유형: Functional / 우선순위: Must
-- 설명: `--entry`가 `FQN#method`(scheduled)와 `group.name`(quartz)을 받아 기존 테스트 자산을 이름 경계 일치로 찾는다.
-- 수용기준: Given `--entry com.example.settle.schedule.SettleScheduler#settleDaily`, Then `existing_coverage_found == false`(fixture에 테스트 없음); Given `--entry settle.nightly`와 `*QuartzBlackBoxTest`가 있는 디렉터리(selftest), Then found.
-- 검증 레벨: selftest + 하네스
+- 설명: 기존 `--entry "<kind> <name>"` 문법을 확장한다: `scheduled <FQN#method>`, `quartz <group.name>`.
+- 수용기준:
+  - (a) `scan-test-assets --entry "scheduled com.example.settle.schedule.SettleScheduler#settleDaily"` → fixture에 테스트 없음 → `verdict == "no_existing_coverage"`.
+  - (b) `--entry "quartz settle.nightly"` + `SettleNightlyQuartzBlackBoxTest.java`가 있는 디렉터리(selftest) → `verdict == "existing_coverage_found"`; `settle.night`는 일치하지 않음(이름 경계).
+  - (c) `derive-test-data --entry "scheduled …#settleDaily" --dependency-map …` → 테이블 ORDERS·SETTLEMENT 기반 데이터 제안.
+- 검증 레벨: selftest
 
-### REQ-147 — `run-scheduled-job` precheck·exit code
+### REQ-147 — `run-scheduled-job` CLI 계약·precheck·exit code
 - 유형: Functional / 우선순위: Must
-- 설명: `precheck_compose(..., service="scheduled")`와 `service="scheduled-inject"`(주입 클래스 존재 시) 검사(`--no-interpolate --format json`; profiles, entrypoint, `/bbtg` 볼륨, `TZ`), `override.jar`·`scheduled-startup.json` 존재, 스키마 생성 권한(`CREATE DATABASE bbtg_precheck_<run>` → DROP). exit 0/1/3/4(1차와 동일).
-- 수용기준: Given `scheduled-inject` 볼륨 누락 compose(selftest 가짜 `docker compose config`), Then exit 3 + 메시지; Given `scheduled-startup.json` 없음, Then exit 3 + `--probe-startup` 안내; Given 테스트 0건, Then exit 1.
-- 검증 레벨: selftest + E2E-S2(0건 → exit 1)
+- 설명: 1차 `run-batch-job`의 인자(`--project-dir --docker-compose --project-name --test-classes --test-task --test-cmd --base-package --db-url --db-user --db-password --wiremock-url --batch-parallelism --run-id --no-coverage --include-tags --launch -- <args> --server-dir --test-timeout --skip-package`)를 **그대로 상속**하고 `--db-admin-user --db-admin-password --build-override --probe-startup`을 추가한다. sys props 추가: `test.db.admin.{url,user,password}`, `test.scheduled.{service,inject-service,launcher-class,startup-allowance,max-await-seconds,overrides,coexisting-crons,zone}`, `test.schema.{base,ddl,registry}`.
+- 수용기준:
+  - (a) `--help`에 위 인자 전부; `--server-dir` 공유로 1차 실행기와 exec 머지 가능(E2E-S10).
+  - (b) precheck: `precheck_compose(…, service="scheduled")` + 주입 클래스 존재 시 `service="scheduled-inject"`(`--no-interpolate --format json`; profiles·entrypoint 신/구 `PropertiesLauncher`·`/bbtg` 볼륨·`TZ`) → 위반 시 exit 3 + 항목명.
+  - (c) precheck: `override.jar` 없음 → exit 3 + "`--build-override`"; `scheduled-startup.json` 없음 → exit 3 + "`--probe-startup`".
+  - (d) precheck: admin으로 `CREATE DATABASE bbtg_precheck_<run>` → `DROP`; 실패 → exit 3 + "`--isolation lock`".
+  - (e) 테스트 0건 → exit 1 + "실행 건수 0"(E2E-S2).
+  - (f) 테스트 명령에 sys props가 모두 전달됨(`--dry-run` 출력, 비밀값은 `redact_sys_props`로 마스킹).
+- 검증 레벨: selftest + E2E-S2·S10
 
 ### REQ-148 — `precheck_compose` 공용화와 1차 불변
 - 유형: Non-functional / 우선순위: Must
-- 설명: `precheck_compose`를 `common_lib/coverage_tools.py`로 옮기고 `service="batch"` 기본값을 둔다. 1차 `run-batch-job`·`server-coverage` selftest와 하네스 40케이스 기대값은 불변.
-- 수용기준: Given 변경 후, When `python3 skills/run-batch-job/selftest.py`·`server-coverage/selftest.py`·`tests/run_tests.py`, Then 1차 수치(67/67·38/38·40/40 부분) 그대로 통과; `coverage_tools.precheck_compose(path, docker, service="scheduled")` 호출 가능.
+- 수용기준:
+  - (a) `common_lib.coverage_tools.precheck_compose(compose_path, docker_cmd, service="batch")` 존재; `run-batch-job`은 이를 import.
+  - (b) 1차 selftest 기준값 불변(JDK 17): run-batch-job 67/67, server-coverage 38/38, inspect-batch 88 → 확장 후 ≥ 88(기존 체크 전부 통과), check-test-code 106 → ≥ 106, plan-tests 114 → ≥ 114, common_lib 64 → ≥ 64, prepare-test-env 34 → ≥ 34, dependency-map 39 → ≥ 39; 하네스 1차 40케이스 전부 통과.
 - 검증 레벨: selftest + 하네스(E2E-S12)
 
 ### REQ-149 — `run-scheduled-job --launch`
 - 유형: Functional / 우선순위: Should
-- 설명: `scheduled-inject` 서비스 1회 실행, exit code 전파, `stdout_tail` 200줄, `launch.json` 1건.
-- 수용기준: Given 가짜 docker exit 2, When `--launch -- …`, Then 프로세스 exit 2, `launch.json` 1건, `stdout_tail` ≤ 200줄.
+- 수용기준: 가짜 docker exit 2 → 프로세스 exit 2, `launch.json` 1건, `stdout_tail` ≤ 200줄, 서비스 `scheduled-inject`.
 - 검증 레벨: selftest
 
-### REQ-150 — 슬래시 커맨드 라우팅
+### REQ-150 — `/bbtg:create` 라우팅
 - 유형: Functional / 우선순위: Must
-- 설명: `commands/create.md`: Controller 있음 → `generate-tests`; 없으면 `inspect-batch --list`; `batch_job`/`runner`만 → `generate-batch-tests`; `scheduled_method`/`quartz_job`만 → `generate-scheduled-tests`; 둘 다 → 배치 → 스케줄 순서, pre-step 1회; 그 외 → 사용자 확인; 캐시 미사용. `commands/run.md`: `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` → `run-scheduled-job`, 혼합 → 두 실행기 순차 + `--server-dir` 공유.
-- 수용기준: Given 두 파일, When E2E-S11 정적 검사, Then 문구 `generate-scheduled-tests`, `scheduled_method`, `ScheduledBlackBoxTest`, `run-scheduled-job`, `--server-dir` 존재.
+- 수용기준: `commands/create.md`에 문구 "`inspect-batch --list`", "`scheduled_method`/`quartz_job`만 → `generate-scheduled-tests`", "둘 다 → 배치 → 스케줄 순서, pre-step 1회", "사용자에게 확인", "캐시된 `index.json`은 라우팅 판정에 쓰지 않는다"(E2E-S11 grep).
 - 검증 레벨: E2E-S11
 
-### REQ-151 — 문서·버전·CI
-- 유형: Non-functional / 우선순위: Must
-- 설명: README KO/EN(특징 1줄, 그레이박스 문단, 구조 트리, 스킬 표 2행, fixture 행, `examples/scheduled/`, 한계), `plugin.json` 1.3.0 + keywords `scheduled`/`quartz`/`shedlock`, `ci.yml` 주석 50케이스/17스위트, 설계·요구사항 링크.
-- 수용기준: Given 변경 후, When E2E-S11 docs_check, Then 모든 문구·링크 존재, `plugin.json.version == "1.3.0"`.
+### REQ-170 — `/bbtg:run` 라우팅
+- 유형: Functional / 우선순위: Must
+- 수용기준: `commands/run.md`에 "`*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` → `run-scheduled-job`", "혼합 → 두 실행기 순차, `--server-dir` 공유"(E2E-S11 grep).
 - 검증 레벨: E2E-S11
 
-### REQ-152 — 회귀 수치와 1차 불변
+### REQ-151 — README KO/EN
 - 유형: Non-functional / 우선순위: Must
-- 설명: `tests/run_tests.py` 50/50(23+17+10), `tests/run_selftests.py` 17/17(tree-sitter 유/무 모두), compileall 0, 1차 selftest 기대값 불변.
-- 수용기준: Given 최종 브랜치, When E2E-S12, Then 세 수치 충족.
+- 수용기준(E2E-S11 grep, 두 파일 모두): "`generate-scheduled-tests`", "`run-scheduled-job`", "그레이박스"/"gray-box", "`scheduled-inject`", "`springboot-scheduled`", "`examples/scheduled`", "best-effort", "MySQL/MariaDB"(스키마 격리 범위), 설계·요구사항 링크 2개가 실제 파일로 해석됨.
+- 검증 레벨: E2E-S11
+
+### REQ-171 — `plugin.json`·CI
+- 유형: Non-functional / 우선순위: Must
+- 수용기준: `plugin.json.version == "1.3.0"`, keywords에 `scheduled`·`quartz`·`shedlock`; `ci.yml` 주석에 "50케이스"·"17스위트".
+- 검증 레벨: E2E-S11
+
+### REQ-152 — 회귀 수치
+- 유형: Non-functional / 우선순위: Must
+- 수용기준: `tests/run_tests.py` 50/50(23+17+10; pre_cases는 케이스 수에 포함되지 않음 — 1차와 동일), `tests/run_selftests.py` 17/17(tree-sitter 유/무 모두), `compileall` 0.
 - 검증 레벨: E2E-S12
 
 ### REQ-153 — E2E 전체 소요 상한
 - 유형: Non-functional / 우선순위: Must
-- 설명: `tests/e2e/scheduled/run_e2e.py --all` ≤ 2400초(잠정; 첫 측정 후 1회 개정 규칙 — 초과 시 측정×1.5로 개정하고 이 문서·매트릭스·README에 기록).
-- 수용기준: Given Docker 환경, When `--all`, Then 총 소요 ≤ 2400초 기록.
-- 검증 레벨: E2E(전체)
+- 수용기준: `tests/e2e/scheduled/run_e2e.py --all` ≤ 2400초(잠정; 초과 시 측정×1.5로 1회 개정하고 이 문서·README에 기록).
+- 검증 레벨: E2E `--all`
 
 ### REQ-154 — 1차 Job의 스키마 격리 opt-in
-- 유형: Functional / 우선순위: Could
-- 설명: `inspect-batch --job X --isolation db-per-test`로 1차 shared_scan Job에 스키마 격리(`BATCH_*` DDL 포함)를 적용한다.
-- 수용기준: (이번 릴리스 제외 — 설계만)
-- 검증 레벨: — (🔵 deferred)
+- 유형: Functional / 우선순위: Could — 🔵 deferred(설계만)
+
+### REQ-161 — PostgreSQL 스키마 격리
+- 유형: Functional / 우선순위: Could — 🔵 deferred(설계만; PostgreSQL은 `lock` 모드)
 
 ### REQ-155 — `generate-scheduled-tests` 지시서
 - 유형: Functional / 우선순위: Must
-- 설명: SKILL.md가 Pre-Step(compose 2서비스·DDL·`--build-override --probe-startup`), B0~B6, 트리거 선택 규칙(주입 기본, externalized는 프로퍼티 경로 1개 이상, `--prefer-property`), 템플릿 복사 규칙(6종 같은 패키지), 네이밍, 결정표, 동거 작업 무력화, allowance 리터럴 산식, lockHeld 주입 전용, SB1~SB7, 진단 힌트, 한계를 담는다. 길이 ≤ `generate-tests/SKILL.md`의 절반.
-- 수용기준: Given SKILL.md, When E2E-S11 정적 검사, Then 필수 절 제목과 `--build-override`, `--probe-startup`, `${FIRE_CRON}`, `batch:global`, `scheduled-inject` 문구 존재; 모든 CLI 플래그가 `--help`에 존재.
-- 검증 레벨: E2E-S11 + 리뷰
+- 수용기준(E2E-S11 정적 grep + 리뷰):
+  - (a) 절: Pre-Step(compose 2서비스·DDL·`--build-override --probe-startup`), B0~B6, 트리거 선택 규칙, 템플릿 복사(6종 같은 패키지), 네이밍, fixedDelay 결정표, 동거 작업 무력화·런타임 가드, allowance 리터럴(`run-scheduled-job` 출력값 사용), lockHeld 주입 전용, exactly-once 측정 시점(주기 1회분 추가 대기), SB1~SB7, 진단 힌트, 한계(그레이박스).
+  - (b) 문구: `--build-override`, `--probe-startup`, `${FIRE_CRON}`, `${FIRE_CRON_QUARTZ}`, `batch:global`, `scheduled-inject`, `TestSchema`, `test.scheduled.coexisting-crons`.
+  - (c) 지시서가 인용하는 `inspect-batch`/`run-scheduled-job`/`check-test-code`/`plan-tests` 플래그가 각 `--help`에 존재.
+- 검증 레벨: E2E-S11
 
 ### REQ-156 — 고정 산출물 `examples/scheduled/`
 - 유형: Functional / 우선순위: Must
-- 설명: fixture 6 진입점에 대해 지시서를 따라 생성한 테스트(≥ 14 메서드, 두 경로 포함) + `docker/`(2서비스, override.jar 소스·빌드 스크립트) + `.bbtg/artifacts/`(batch-map·test-env·batch-runs·coverage·mutation) + README(명령·수치·발견 결함·REQ 체크리스트)를 고정한다. 절대경로 0.
-- 수용기준: Given `examples/scheduled`, When E2E-S1, Then 파일 존재 + 6클래스 `check-test-code --profile scheduled` exit 0; When E2E-S2, Then run green + 커버리지 PASS.
+- 수용기준:
+  - (a) E2E-S1: 6클래스(`{Pascal}ScheduledBlackBoxTest` 4 + `{Pascal}QuartzBlackBoxTest` 2) + 템플릿 6종 + `docker/`(2서비스, `bbtg-override/`) + `.bbtg/artifacts/{batch-map,test-env,batch-runs,coverage,mutation}` + README 존재; 6클래스 `check-test-code --profile scheduled` exit 0; 절대경로 0.
+  - (b) E2E-S2: `run-scheduled-job` green(≥ 14 테스트), `assess-coverage` Overall PASS(임계 70%), `assess-mutation` verdict PASS(1차와 동일 게이트) 기록이 `mutation/`에 존재.
 - 검증 레벨: E2E-S1·S2
 
 ### REQ-157 — fixture `tests/springboot-scheduled`
 - 유형: Functional / 우선순위: Must
-- 설명: Spring Boot 3.2.5 + MyBatis + MySQL + `spring-boot-starter-quartz`(JDBC store) + ShedLock(`usingDbTime` 미사용) 앱. 진입점 6종(spec §9.1 표), 테이블 ORDERS/SETTLEMENT/RATE_CACHE/REPORT + `shedlock` + `QRTZ_*`, `@EnableScheduling`·`@EnableAsync`·`@EnableSchedulerLock`.
-- 수용기준: Given fixture, When JDK 17 `mvn -q -DskipTests package`, Then fat jar 생성; `inspect-batch --list` 6건(REQ-101·104).
+- 수용기준: JDK 17 `mvn -q -DskipTests package` → fat jar; 진입점 6종(spec §9.1), 테이블 ORDERS/SETTLEMENT/RATE_CACHE/REPORT + `shedlock` + `QRTZ_*`; `@EnableScheduling`·`@EnableAsync`·`@EnableSchedulerLock`; 하네스 pre_cases가 jar 빌드와 `--list` 6건을 확인.
 - 검증 레벨: 하네스(pre_cases)
 
-### REQ-158 — 무간섭(동거 작업이 테스트 스키마를 건드리지 않음)
+### REQ-158 — 무간섭
 - 유형: Functional / 우선순위: Must
-- 설명: 주입 경로 호출 중 다른 `@Scheduled`(짧은 delay)·Quartz 실 cron·Batch Job이 실행되지 않고, 프로퍼티 경로에서 대상 외 외부화 cron은 `-`로 무력화된다.
-- 수용기준: Given `RateRefresher` delay를 5초로 둔 설정(E2E-S13), When `settleDaily` 주입 호출, Then `RATE_CACHE` 행 수 불변; When `settleDaily` 프로퍼티 경로, Then `REPORT` 불변(`sendAsync` cron `-`).
+- 수용기준: E2E-S13 — (a) `RateRefresher` delay 5초 설정에서 `settleDaily` 주입 호출 → `RATE_CACHE` 불변; (b) 프로퍼티 경로에서 `REPORT` 불변(`sendAsync` cron `-`); (c) 런타임 가드 재현(REQ-162e).
 - 검증 레벨: E2E-S13
 
 ### REQ-159 — 스키마 격리 병렬 실행
 - 유형: Non-functional / 우선순위: Must
-- 설명: 병렬도 4로 5회 반복 green, `max_concurrency ≥ 3`, 반복 후 run 범위 스키마 잔존 0, 스키마 생성 평균 시간 기록.
-- 수용기준: Given E2E-S6, Then 5/5 green, `max_concurrency ≥ 3`, `SHOW DATABASES LIKE 'settledb\_T<runId>%'` 0건, README에 평균 생성 시간.
+- 수용기준: E2E-S6 — 병렬도 4로 5회 반복 5/5 green, `max_concurrency ≥ 3`, `SHOW DATABASES LIKE 'settledb\_T<runId>%'` 0건, 레지스트리 잔존 ∅, 스키마 생성 평균 시간을 `examples/scheduled/README.md`에 기록.
 - 검증 레벨: E2E-S6
 
 ### REQ-160 — 1차·2차 혼합 실행
 - 유형: Functional / 우선순위: Should
-- 설명: 1차 배치 fixture 테스트와 2차 fixture 테스트를 한 run-id로 순차 실행(`run-batch-job` → `run-scheduled-job`, `--server-dir` 공유)해도 exec 머지·누수 검사가 정상.
-- 수용기준: Given E2E-S10, Then 두 실행기 exit 0, 머지된 exec 1개, 누수 0.
+- 수용기준: E2E-S10 — `run-batch-job`(1차 fixture) → `run-scheduled-job`(2차 fixture) 같은 run-id·`--server-dir` → 두 실행기 exit 0, 머지 exec 1개, 누수 0.
 - 검증 레벨: E2E-S10
 
 ## 추적 매트릭스
 
-| REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
-|--------|----------|-------------|-------|--------|
-| REQ-101 | `@Scheduled` 진입점 탐지 | run_tests `inspect-batch --list (scheduled)`; inspect-batch selftest `REQ-101:*` | 하네스+selftest | 🔴 planned |
-| REQ-102 | 외부화/하드코딩 분류 | inspect-batch selftest `REQ-102:*` | selftest | 🔴 planned |
-| REQ-103 | ShedLock 탐지 | inspect-batch selftest `REQ-103:*` | selftest | 🔴 planned |
-| REQ-104 | Quartz 진입점 탐지 | run_tests `inspect-batch --quartz settle.nightly`; selftest `REQ-104:*` | 하네스+selftest | 🔴 planned |
-| REQ-105 | `injection.supported` 프로브 기반 | inspect-batch selftest `REQ-105:*` | selftest | 🔴 planned |
-| REQ-106 | 격리 가능성 판정 | inspect-batch selftest `REQ-106:*` | selftest | 🔴 planned |
-| REQ-107 | DDL 전략 판정 | inspect-batch/prepare-test-env selftest `REQ-107:*` | selftest | 🔴 planned |
-| REQ-108 | 동거 작업 기록·경고 | inspect-batch selftest `REQ-108:*`; run_tests | selftest+하네스 | 🔴 planned |
-| REQ-109 | `--list` 집계·exit 계약 | run_tests; selftest `REQ-109:*` | 하네스+selftest | 🔴 planned |
-| REQ-110 | 병렬 안전 판정 | selftest `REQ-110:*`; run_tests | selftest+하네스 | 🔴 planned |
-| REQ-111 | `--prefer-property` | selftest `REQ-111:*` | selftest | 🔴 planned |
-| REQ-112 | fireAt 계산·치환 | run-scheduled-job selftest `REQ-112:*` | selftest | 🔴 planned |
-| REQ-113 | fixedDelay 결정표 | selftest `REQ-113:*` | selftest | 🔴 planned |
-| REQ-114 | 동거 작업 무력화 인자 | selftest `REQ-114:*`; E2E-S13 | selftest+E2E | 🔴 planned |
-| REQ-115 | `awaitDb`·미발화 진단 | E2E-S8; selftest `REQ-115:*` | E2E+selftest | 🔴 planned |
-| REQ-116 | 장기 컨테이너 종료·기록 | selftest `REQ-116:*`; E2E-S3 | selftest+E2E | 🔴 planned |
-| REQ-117 | allowance 산식 | selftest `REQ-117:*`; E2E-S11 | selftest+E2E | 🔴 planned |
-| REQ-118 | 오버라이드 jar 빌드 | selftest `REQ-118:*`; E2E-S1 | selftest+E2E | 🔴 planned |
-| REQ-119 | `scheduled-inject`·`loader.path` | prepare-test-env selftest `REQ-119:*`; E2E-S1 | selftest+E2E | 🔴 planned |
-| REQ-120 | no-op 스케줄러 | generate-scheduled-tests selftest `REQ-120:*`; E2E-S13 | selftest+E2E | 🔴 planned |
-| REQ-121 | READY 시점 1회 호출 | selftest `REQ-121:*`; E2E-S7 | selftest+E2E | 🔴 planned |
-| REQ-122 | `BBTG_INVOKE`·exit code | selftest `REQ-122:*`; E2E-S2/S7 | selftest+E2E | 🔴 planned |
-| REQ-123 | `@Async` 드레인 | selftest `REQ-123:*`; E2E-S7 | selftest+E2E | 🔴 planned |
-| REQ-124 | Quartz 호출·억제·복원 | selftest `REQ-124:*`; E2E-S5 | selftest+E2E | 🔴 planned |
-| REQ-125 | Batch 자동 실행 차단 | selftest `REQ-125:*`; E2E-S13 | selftest+E2E | 🔴 planned |
-| REQ-126 | `--probe-startup` | E2E-S1; selftest `REQ-126:*` | E2E+selftest | 🔴 planned |
-| REQ-127 | `invoke()` 파싱 | selftest `REQ-127:*` | selftest | 🔴 planned |
-| REQ-128 | MANIFEST 인정 범위 | selftest `REQ-128:*` | selftest | 🔴 planned |
-| REQ-129 | JDBC nudge (Should) | E2E-S5; selftest `REQ-129:*` | E2E+selftest | 🔴 planned |
-| REQ-130 | `TestSchema.create` | selftest `REQ-130:*`; E2E-S6 | selftest+E2E | 🔴 planned |
-| REQ-131 | 레지스트리 원자성 | selftest `REQ-131:*` | selftest | 🔴 planned |
-| REQ-132 | run 범위 누수 exit 4 | E2E-S14; selftest `REQ-132:*` | E2E+selftest | 🔴 planned |
-| REQ-133 | 중단 경로 정리 | E2E-S9; selftest `REQ-133:*` | E2E+selftest | 🔴 planned |
-| REQ-134 | `lock` 모드 폴백 | E2E-S14; selftest `REQ-134:*` | E2E+selftest | 🔴 planned |
-| REQ-135 | UTC 시계 규칙 | prepare-test-env selftest `REQ-135:*`; E2E-S4 | selftest+E2E | 🔴 planned |
-| REQ-136 | 이름 길이 예산 | selftest `REQ-136:*` | selftest | 🔴 planned |
-| REQ-137 | SB1·SB6 | check-test-code selftest `REQ-137:*`; run_tests scheduled-invalid | selftest+하네스 | 🔴 planned |
-| REQ-138 | SB2 | selftest `REQ-138:*` | selftest | 🔴 planned |
-| REQ-139 | SB3 | selftest `REQ-139:*` | selftest | 🔴 planned |
-| REQ-140 | SB4 | selftest `REQ-140:*` | selftest | 🔴 planned |
-| REQ-141 | SB5 | selftest `REQ-141:*` | selftest | 🔴 planned |
-| REQ-142 | SB7 | selftest `REQ-142:*`; run_tests scheduled-valid | selftest+하네스 | 🔴 planned |
-| REQ-143 | plan-tests 케이스 집합 | plan-tests selftest `REQ-143:*`; run_tests | selftest+하네스 | 🔴 planned |
-| REQ-144 | dependency-map·`load_batch_map` | entry_point/dependency-map selftest `REQ-144:*`; run_tests | selftest+하네스 | 🔴 planned |
-| REQ-145 | prepare-test-env 필드·레시피 | selftest `REQ-145:*`; run_tests | selftest+하네스 | 🔴 planned |
-| REQ-146 | `--entry` 형식 | derive-test-data/scan-test-assets selftest `REQ-146:*`; run_tests | selftest+하네스 | 🔴 planned |
-| REQ-147 | run-scheduled-job precheck·exit | selftest `REQ-147:*`; E2E-S2 | selftest+E2E | 🔴 planned |
-| REQ-148 | `precheck_compose` 공용화·1차 불변 | run-batch-job/server-coverage selftest 불변; E2E-S12 | selftest+E2E | 🔴 planned |
-| REQ-149 | `--launch` (Should) | selftest `REQ-149:*` | selftest | 🔴 planned |
-| REQ-150 | 라우팅 | E2E-S11 | E2E(정적) | 🔴 planned |
-| REQ-151 | 문서·버전·CI | E2E-S11 | E2E(정적) | 🔴 planned |
+| REQ-ID | 요구사항 | 수용 테스트 (suite / case) | Level | Status |
+|--------|----------|----------------------------|-------|--------|
+| REQ-101 | `@Scheduled` 진입점 탐지 | 하네스 #1, #2; inspect-batch selftest `REQ-101a..d` | 하네스+selftest | 🔴 planned |
+| REQ-102 | 외부화/하드코딩 분류 | inspect-batch selftest `REQ-102a..e`; 하네스 #2, #3 | selftest+하네스 | 🔴 planned |
+| REQ-103 | ShedLock 탐지 | inspect-batch selftest `REQ-103a..b`; 하네스 #2 | selftest+하네스 | 🔴 planned |
+| REQ-104 | Quartz 진입점 탐지 | inspect-batch selftest `REQ-104a..d`; 하네스 #5 | selftest+하네스 | 🔴 planned |
+| REQ-105 | `injection.supported` 프로브 기반 | inspect-batch selftest `REQ-105a..c` | selftest | 🔴 planned |
+| REQ-106 | 격리 가능성 판정 | inspect-batch selftest `REQ-106a..d` | selftest | 🔴 planned |
+| REQ-107 | DDL 전략 판정·전파 | prepare-test-env selftest `REQ-107a..b`; inspect-batch selftest `REQ-107c` | selftest | 🔴 planned |
+| REQ-108 | 동거 작업 기록·정적 판정 | inspect-batch selftest `REQ-108a..e`; 하네스 #2 | selftest+하네스 | 🔴 planned |
+| REQ-109 | `--list` 집계·exit·인자 그룹 | 하네스 #1; inspect-batch selftest `REQ-109b..c` | 하네스+selftest | 🔴 planned |
+| REQ-110 | 병렬 안전 판정 | inspect-batch selftest `REQ-110a..c`; 하네스 #2 | selftest+하네스 | 🔴 planned |
+| REQ-111 | `--prefer-property` (Should) | inspect-batch selftest `REQ-111a`; plan-tests selftest `REQ-111b` | selftest | 🔴 planned |
+| REQ-163 | 주입 불가 시 경로·가이드 | inspect-batch selftest `REQ-163a..e` | selftest | 🔴 planned |
+| REQ-164 | `trigger.overrides[]` | inspect-batch selftest `REQ-164a..d`; 하네스 #2, #4 | selftest+하네스 | 🔴 planned |
+| REQ-112 | fireAt 계산·치환 | generate-scheduled-tests selftest `REQ-112a..e` | selftest | 🔴 planned |
+| REQ-113 | fixedDelay 결정표 | inspect-batch selftest `REQ-113a..d` | selftest | 🔴 planned |
+| REQ-114 | 동거 무력화 인자 | generate-scheduled-tests selftest `REQ-114a..d`; E2E-S13 | selftest+E2E | 🔴 planned |
+| REQ-115 | `awaitDb`·미발화 진단 | generate-scheduled-tests selftest `REQ-115a..c`; E2E-S8 | selftest+E2E | 🔴 planned |
+| REQ-116 | 장기 컨테이너 시작·종료·기록 | generate-scheduled-tests selftest `REQ-116a..c`; E2E-S3 | selftest+E2E | 🔴 planned |
+| REQ-117 | allowance 산식 | run-scheduled-job selftest `REQ-117a..c`; E2E-S11(d) | selftest+E2E | 🔴 planned |
+| REQ-162 | 동거 하드코딩 cron 런타임 가드 | generate-scheduled-tests selftest `REQ-162a..d`; E2E-S13 | selftest+E2E | 🔴 planned |
+| REQ-165 | 외부화 두 경로 green | E2E-S3 | E2E | 🔴 planned |
+| REQ-118 | 오버라이드 jar 빌드 | run-scheduled-job selftest `REQ-118a..d`; E2E-S1 | selftest+E2E | 🔴 planned |
+| REQ-119 | `scheduled-inject`·`launcher_class` | prepare-test-env selftest `REQ-119a..b`; E2E-S1 | selftest+E2E | 🔴 planned |
+| REQ-120 | no-op 스케줄러 | generate-scheduled-tests selftest `REQ-120a..c`; E2E-S13 | selftest+E2E | 🔴 planned |
+| REQ-121 | READY 시점 1회 호출 | generate-scheduled-tests selftest `REQ-121a..e`; E2E-S7 | selftest+E2E | 🔴 planned |
+| REQ-122 | `BBTG_INVOKE` 라인 | generate-scheduled-tests selftest `REQ-122a..c` | selftest | 🔴 planned |
+| REQ-166 | 호출기 종료 코드 | generate-scheduled-tests selftest `REQ-166a..c`; E2E-S2/S7 | selftest+E2E | 🔴 planned |
+| REQ-123 | `@Async` 드레인 | generate-scheduled-tests selftest `REQ-123a..c`; E2E-S7 | selftest+E2E | 🔴 planned |
+| REQ-124 | Quartz 호출·억제·복원 | generate-scheduled-tests selftest `REQ-124a..e`; E2E-S5(f) | selftest+E2E | 🔴 planned |
+| REQ-167 | Quartz 프로퍼티 경로 | E2E-S5 | E2E | 🔴 planned |
+| REQ-125 | Batch 자동 실행 차단 | generate-scheduled-tests selftest `REQ-125`; E2E-S13 | selftest+E2E | 🔴 planned |
+| REQ-126 | `--probe-startup` | run-scheduled-job selftest `REQ-126a..f`; E2E-S1(e) | selftest+E2E | 🔴 planned |
+| REQ-127 | `invoke()` 파싱·타임아웃 | generate-scheduled-tests selftest `REQ-127a..c` | selftest | 🔴 planned |
+| REQ-128 | MANIFEST 인정 범위 | run-scheduled-job selftest `REQ-128a..b` | selftest | 🔴 planned |
+| REQ-129 | JDBC nudge (Should) | generate-scheduled-tests selftest `REQ-129a..b`; E2E-S5(c) | selftest+E2E | 🔴 planned |
+| REQ-130 | `TestSchema.create` | generate-scheduled-tests selftest `REQ-130a..e`; E2E-S6(f) | selftest+E2E | 🔴 planned |
+| REQ-131 | 레지스트리 원자성·상호 계약 | generate-scheduled-tests selftest `REQ-131a..b`; run-scheduled-job selftest `REQ-131c` | selftest | 🔴 planned |
+| REQ-132 | run 범위 누수 exit 4 + 컨테이너 | run-scheduled-job selftest `REQ-132b`; E2E-S14(a), S3/S8/S9(c) | selftest+E2E | 🔴 planned |
+| REQ-133 | 중단 경로 정리 | run-scheduled-job selftest `REQ-133a..b`; E2E-S9 | selftest+E2E | 🔴 planned |
+| REQ-134 | `lock` 모드 폴백 | plan-tests selftest `REQ-134a`; run-scheduled-job selftest `REQ-134b`; E2E-S14(c) | selftest+E2E | 🔴 planned |
+| REQ-135 | UTC 시계 규칙(인프라) | prepare-test-env selftest `REQ-135a..c` | selftest | 🔴 planned |
+| REQ-168 | lockHeld 시각 기준 | plan-tests selftest `REQ-168a`; E2E-S4(b) | selftest+E2E | 🔴 planned |
+| REQ-136 | 스키마 이름 합성·길이 | generate-scheduled-tests selftest `REQ-136a..b` | selftest | 🔴 planned |
+| REQ-137 | SB1 | check-test-code selftest `REQ-137`; 하네스 #9, #10 | selftest+하네스 | 🔴 planned |
+| REQ-169 | SB6 | check-test-code selftest `REQ-169` | selftest | 🔴 planned |
+| REQ-138 | SB2 | check-test-code selftest `REQ-138a..d` | selftest | 🔴 planned |
+| REQ-139 | SB3 | check-test-code selftest `REQ-139` | selftest | 🔴 planned |
+| REQ-140 | SB4 | check-test-code selftest `REQ-140a..b` | selftest | 🔴 planned |
+| REQ-141 | SB5 | check-test-code selftest `REQ-141a..c` | selftest | 🔴 planned |
+| REQ-142 | SB7 | check-test-code selftest `REQ-142`; 하네스 #9 | selftest+하네스 | 🔴 planned |
+| REQ-143 | plan-tests 케이스 집합 | plan-tests selftest `REQ-143a..e`; 하네스 #7 | selftest+하네스 | 🔴 planned |
+| REQ-144 | `load_batch_map`·dependency-map | common_lib selftest `REQ-144a..b`; dependency-map selftest `REQ-144c`; 하네스 #8 | selftest+하네스 | 🔴 planned |
+| REQ-145 | prepare-test-env 필드·레시피·DDL | prepare-test-env selftest `REQ-145a..d`; 하네스 #6 | selftest+하네스 | 🔴 planned |
+| REQ-146 | `--entry` 형식 | scan-test-assets selftest `REQ-146a..b`; derive-test-data selftest `REQ-146c` | selftest | 🔴 planned |
+| REQ-147 | run-scheduled-job CLI·precheck·exit | run-scheduled-job selftest `REQ-147a..f`; E2E-S2(e), S10(a) | selftest+E2E | 🔴 planned |
+| REQ-148 | `precheck_compose` 공용화·1차 불변 | common_lib selftest `REQ-148a`; 1차 selftest·하네스 수치(E2E-S12) | selftest+E2E | 🔴 planned |
+| REQ-149 | `--launch` (Should) | run-scheduled-job selftest `REQ-149` | selftest | 🔴 planned |
+| REQ-150 | `/bbtg:create` 라우팅 | E2E-S11 | E2E(정적) | 🔴 planned |
+| REQ-170 | `/bbtg:run` 라우팅 | E2E-S11 | E2E(정적) | 🔴 planned |
+| REQ-151 | README KO/EN | E2E-S11 | E2E(정적) | 🔴 planned |
+| REQ-171 | `plugin.json`·CI | E2E-S11 | E2E(정적) | 🔴 planned |
 | REQ-152 | 회귀 수치 | E2E-S12 | E2E | 🔴 planned |
-| REQ-153 | E2E 소요 상한 | E2E `--all` 소요 | E2E | 🔴 planned |
-| REQ-154 | 1차 Job 스키마 격리 opt-in (Could) | — | — | 🔵 deferred |
-| REQ-155 | 지시서 | E2E-S11 + 리뷰 | E2E(정적) | 🔴 planned |
-| REQ-156 | 고정 산출물 | E2E-S1·S2 | E2E | 🔴 planned |
-| REQ-157 | fixture | run_tests pre_cases | 하네스 | 🔴 planned |
-| REQ-158 | 무간섭 | E2E-S13 | E2E | 🔴 planned |
+| REQ-153 | E2E 소요 상한 | E2E `--all` 소요 측정 | E2E | 🔴 planned |
+| REQ-154 | 1차 Job 스키마 격리 (Could) | — | — | 🔵 deferred |
+| REQ-161 | PostgreSQL 스키마 격리 (Could) | — | — | 🔵 deferred |
+| REQ-155 | 지시서 | E2E-S11(a..c) | E2E(정적) | 🔴 planned |
+| REQ-156 | 고정 산출물 | E2E-S1(a), S2(b) | E2E | 🔴 planned |
+| REQ-157 | fixture | 하네스 pre_cases | 하네스 | 🔴 planned |
+| REQ-158 | 무간섭 | E2E-S13(a..c) | E2E | 🔴 planned |
 | REQ-159 | 스키마 격리 병렬 | E2E-S6 | E2E | 🔴 planned |
-| REQ-160 | 1차·2차 혼합 실행 (Should) | E2E-S10 | E2E | 🔴 planned |
+| REQ-160 | 1차·2차 혼합 (Should) | E2E-S10 | E2E | 🔴 planned |
 
-Coverage: 0/59 green (0%) — target 100% (대상: Must 55 + 미연기 Should 4 = 59; Could 1 deferred(🔵))
+Coverage: 0/69 green (0%) — target 100% (대상: Must 65 + 미연기 Should 4 = 69; Could 2 deferred(🔵): REQ-154, REQ-161). JDBC nudge flake율(REQ-129c): 미측정.
 
 ## E2E 케이스 ↔ REQ 색인
 
 | E2E | REQ |
 |---|---|
 | S1 | 118, 119, 126, 156 |
-| S2 | 122, 147, 156 |
-| S3 | 116 |
-| S4 | 135 (+103) |
-| S5 | 124, 129 |
+| S2 | 147, 156, 166 |
+| S3 | 116, 132, 165 |
+| S4 | 168 (+103) |
+| S5 | 124, 129, 167 |
 | S6 | 130, 159 |
-| S7 | 121, 122, 123 |
-| S8 | 115 |
-| S9 | 133 |
-| S10 | 160 |
-| S11 | 117, 150, 151, 155 |
+| S7 | 121, 123, 166 |
+| S8 | 115, 132 |
+| S9 | 132, 133 |
+| S10 | 147, 160 |
+| S11 | 117, 150, 151, 155, 170, 171 |
 | S12 | 148, 152 |
-| S13 | 114, 120, 125, 158 |
+| S13 | 114, 120, 125, 158, 162 |
 | S14 | 132, 134 |
 
-## 부록 A. 하네스 신규 케이스(10건, 총 50)
+## 부록 A. 하네스 신규 케이스(10건, 총 50 — spec §9.2의 정본)
 
-1. `inspect-batch --list` (6 진입점, kinds 집계) — REQ-101·104·109
-2. `inspect-batch --scheduled …SettleScheduler#settleDaily` — REQ-102·103·108·110
-3. `inspect-batch --scheduled …CleanupScheduler#purgeExpired` (hardcoded) — REQ-102
-4. `inspect-batch --scheduled …RateRefresher#refresh` (fixedDelay 외부화) — REQ-113
-5. `inspect-batch --quartz settle.nightly` — REQ-104
-6. `prepare-test-env` (scheduled 필드·레시피) — REQ-145
-7. `plan-tests --entry-kind scheduled` (settleDaily) — REQ-143
-8. `dependency-map --entry-kind scheduled` — REQ-144
-9. `check-test-code --profile scheduled` `scheduled-valid` exit 0 — REQ-142
-10. `check-test-code --profile scheduled` `scheduled-invalid` violations — REQ-137
+| # | 케이스 | REQ |
+|---|---|---|
+| 1 | `inspect-batch --list`(6 진입점, kinds 집계) | 101a, 109a |
+| 2 | `inspect-batch --scheduled …SettleScheduler#settleDaily` | 102a, 103a, 108a, 110a, 164a |
+| 3 | `inspect-batch --scheduled …CleanupScheduler#purgeExpired`(hardcoded) | 102b |
+| 4 | `inspect-batch --scheduled …RateRefresher#refresh`(fixedDelay 외부화) | 164b |
+| 5 | `inspect-batch --quartz settle.nightly` | 104a |
+| 6 | `prepare-test-env`(scheduled 필드·레시피·DDL) | 145 |
+| 7 | `plan-tests --entry-kind scheduled`(settleDaily) | 143a |
+| 8 | `dependency-map --entry-kind scheduled` | 144c |
+| 9 | `check-test-code --profile scheduled` `scheduled-valid` exit 0 | 137, 142 |
+| 10 | `check-test-code --profile scheduled` `scheduled-invalid` violations | 137 |
+
+pre_cases(jar 빌드, `inspect-batch --list` 전제)는 1차와 같이 케이스 수에 포함하지 않는다(REQ-157).
 
 ## 부록 B. selftest 스위트(신규 2 → 총 17)
 
-- `skills/run-scheduled-job/selftest.py` — REQ-112·113·114·115·116·117·126·127·128·131·132·133·134·136·147·149
-- `skills/generate-scheduled-tests/selftest.py` — REQ-118·120·121·122·123·124·130(H2) (override 소스 컴파일 + 최소 Spring 컨텍스트 + Quartz RAM)
-- 확장: `inspect-batch`(101~111), `check-test-code`(137~142), `plan-tests`(143), `common_lib`(144·148), `prepare-test-env`(107·119·135·145), `derive-test-data`/`scan-test-assets`(146)
+- `skills/run-scheduled-job/selftest.py`(Python, 가짜 docker·가짜 DB) — REQ-117, 118, 126, 128, 131c, 132b, 133, 134b, 147, 149
+- `skills/generate-scheduled-tests/selftest.py`(javac + H2 + 최소 Spring 컨텍스트 + Quartz RAM; 템플릿·override 소스 검증) — REQ-112, 114, 115, 116, 120, 121, 122, 123, 124a..e, 125, 127, 129a..b, 130a..e, 131a..b, 136, 162, 166
+- 확장: `inspect-batch`(101~111, 113, 163, 164), `check-test-code`(137~142, 169), `plan-tests`(111b, 134a, 143, 168a), `common_lib`(144a..b, 148a), `prepare-test-env`(107a..b, 119, 135, 145), `dependency-map`(144c), `scan-test-assets`/`derive-test-data`(146)
+
+## 부록 C. 3-벤더 리뷰 반영 (1라운드, 2026-10-17)
+
+| 출처 | 소견 | 판정 | 반영 |
+|---|---|---|---|
+| GPT I1 | CREATE→레지스트리 사이 중단 창 | 채택 | REQ-130a 예약 선행, REQ-133b `DROP IF EXISTS` |
+| GPT I2 | Quartz resume가 사전 PAUSED를 NORMAL로 | 채택 | REQ-124b..d 스냅샷 복원 |
+| GPT I3 | PostgreSQL 구문 미정의 | 채택(범위 축소) | PostgreSQL은 `lock` 모드(REQ-106c, 145d), REQ-161 Could |
+| GPT I4 | 하드코딩 cron의 실제 다음 발화 미고려 | 채택 | REQ-162 런타임 가드 + REQ-108c |
+| Claude I1 | 1차 회귀 수치 67/67 근거 없음 | 채택(실측 기재) | REQ-148b JDK17 실측값(67/67 등) |
+| Claude I2 | 하네스 부록과 spec §9.2 불일치, REQ-146 하네스 매핑 | 채택 | 부록 A 정본화(dependency-map 포함, spec §9.2 갱신), REQ-146 selftest만 |
+| Claude I3 | coexisting 기대 목록에 sendAsync 누락 | 채택 | REQ-108a 5건 |
+| Claude I4 | 주입 불가 분기 고아 | 채택 | REQ-163 |
+| Claude I5 | 두 경로 green·Quartz 프로퍼티 경로 고아 | 채택 | REQ-165, REQ-167 |
+| Claude I6 | 오류 경로 고아 | 채택 | REQ-127c, 124d..e, 134b, 147c |
+| Claude I7 | 탐지 계약 수용기준 누락 | 채택 | REQ-101b..d, 102d..e, 104c..d, 106d, 144b |
+| Claude I8 | PostgreSQL·Quartz DDL·grant 고아 | 채택 | REQ-145c..d(PostgreSQL은 lock), GRANT는 REQ-130b |
+| Claude I9 | sys props·커버리지 70%·뮤테이션·"실행 건수 0" | 채택 | REQ-147 설명·(e)·(f), REQ-156b |
+| Claude I10 | `--server-dir`·상속 플래그 | 채택 | REQ-147 설명·(a) |
+| Claude I11 | nudge 5/5 vs ≥4/5 | 채택 | REQ-129c ≥4/5 + flake율 기록(spec S5 동일하게 갱신) |
+| Claude I12 | `trigger.prefer`/`property_path` 스키마 부재 | 채택(역전파) | spec §3.1에 `prefer`, `property_path`, `paths`, `overrides`, `extra_await_seconds`, `unsupported_reason` 추가 |
+| Claude I13 | `ddl_strategy` 위치 불일치 | 채택 | REQ-107 정본 prepare-test-env, inspect-batch 복사 |
+| Claude I14 | `existing_coverage_found` 필드 없음, `--entry` 문법 | 채택 | REQ-146 `verdict` 값·`<kind> <name>` 확장 |
+| Claude I15 | allowance 산식 책임·경계 | 채택 | REQ-117 설명·(c), spec §4.2 산식 통일 |
+| Claude I16 | 이름 규칙 이원화 | 채택 | REQ-136 설명·(a..b), spec §4.3 통일 |
+| Claude I17 | 복합 REQ | 채택 | 수용기준 (a)(b)(c) 분해 + REQ-166·169·170·171 분리 |
+| Claude I18 | 매트릭스 테스트명 불명확 | 채택 | suite/case 명시, 부록 A 번호 교차 참조 |
+| Claude I19 | Java 동작을 Python 스위트에 배정 | 채택 | 부록 B 재배정, REQ-131c 상호 계약 |
+| Claude I20 | `--dry-run` 계약·인자 생성 주체 | 채택 | REQ-164 `trigger.overrides[]`, spec §4.3 `--dry-run` 계약 |
+| Claude I21 | 프로브 ①~④·`drainedMs`·`shedlock_lock_held_ok` null | 채택 | REQ-126d, spec §4.2·§2.3 정정 |
+| Claude I22 | zone·30/31초 경계 | 채택 | REQ-112d..e, REQ-113c |
+| Claude I23 | exactly-once 규칙·컨테이너 누수 | 채택 | REQ-155a, REQ-132c |
+| Claude I24 | 지시서 길이 제약 근거 없음 | 채택(삭제) | REQ-155에서 길이 제약 제거, 플래그 범위 한정(c) |
+| Claude I25 | exit 2 의미 구분 | 채택 | REQ-109b..c 메시지 단언 |
+| Gemini 슬롯 | agy 4분 타임아웃 → kiro glm-5 폴백(개정판 대상) | — | 결과는 2라운드 표에 기록 |
