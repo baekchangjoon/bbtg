@@ -228,7 +228,7 @@
 - 수용기준(최소 Spring 컨텍스트 selftest):
   - (a) Given `@Scheduled(fixedDelay=100)` 빈 + 오버라이드, When 3초 대기, Then 호출 0회.
   - (b) Given SUT가 자체 `TaskScheduler` 빈을 가짐, Then 컨텍스트 기동 성공(오버라이드가 `TaskScheduler` 빈을 등록하지 않음 — `ctx.getBeansOfType(TaskScheduler)` 크기 1).
-  - (c) Given SUT의 `SchedulingConfigurer`가 자기 스케줄러를 설정, Then 오버라이드(`@Order(LOWEST_PRECEDENCE)`)가 마지막에 적용돼 (a) 유지.
+  - (c) Given SUT의 `SchedulingConfigurer`(`@Order` 없음, 컴포넌트 스캔)가 자기 스케줄러를 설정, Then 오버라이드의 BDRPP가 마지막 빈 정의로 등록한 no-op 설정자가 마지막에 적용돼 (a) 유지(발화 0회).
   - (d) E2E-S13 무간섭.
 - 검증 레벨: selftest + E2E-S13
 
@@ -239,7 +239,8 @@
   - (b) Given 비-public `@Scheduled` 메서드, Then 호출 성공.
   - (c) Given JDK 동적 프록시(인터페이스 기반) 빈, Then 인터페이스 매칭으로 호출 성공.
   - (d) Given `bbtg.invoke.delay-ms=500`, Then READY 후 ≥ 500ms 뒤 호출.
-  - (e) Given 대상 미존재 FQN, Then `result=ERROR exception=org.springframework.beans.factory.NoSuchBeanDefinitionException`.
+  - (e) Given 대상 미존재 FQN, Then `result=ERROR exception=java.lang.ClassNotFoundException`; 클래스는 있으나 빈이 없으면 `exception=org.springframework.beans.factory.NoSuchBeanDefinitionException`.
+  - (f) Given SUT에 `@RequestScope`·`@Lazy`·prototype 빈이 있음, When 다른 대상을 호출, Then OK이고 그 빈들은 생성되지 않는다(생성 카운터 0).
 - 검증 레벨: selftest + E2E-S7
 
 ### REQ-122 — `BBTG_INVOKE` 결과 1줄
@@ -341,7 +342,7 @@
 ### REQ-131 — 레지스트리 append-only와 잠금
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Given 8스레드 동시 create/drop 100회(JVM selftest), Then 줄 수 200, 잔존 집합 ∅, 찢어진 줄 0.
+  - (a) Given 8스레드 × 각 100회 create/drop(JVM selftest), Then 줄 수 1600(`+` 800 + `-` 800), 잔존 집합 ∅, 찢어진 줄 0.
   - (b) Given 두 JVM 프로세스가 같은 파일에 동시 append(selftest가 자식 JVM 2개 기동), Then 찢어진 줄 0(`FileChannel.lock()`).
   - (c) Python 리더(`run-scheduled-job`)가 Java가 쓴 파일을 읽어 `+`/`-`를 상쇄한 잔존 집합을 산출(상호 계약 selftest: Java가 쓴 샘플 파일 → Python 파서 결과).
 - 검증 레벨: selftest(generate-scheduled-tests JVM + run-scheduled-job Python)

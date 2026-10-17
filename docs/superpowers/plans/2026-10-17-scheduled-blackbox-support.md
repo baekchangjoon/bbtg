@@ -1867,6 +1867,8 @@ Global Constraints의 "`package ${PACKAGE};` 1행" 규칙은 **지원 클래스 
 | `test.schema.container-url` | `jdbc:mysql://db:3306/<base>` | run-scheduled-job | `TestSchema.containerJdbcUrl` |
 | `test.schema.dialect` | `mysql`(selftest `h2`) | run-scheduled-job(DB type) | `TestSchema`(CREATE/DROP/USE 구문·already-exists 코드) |
 | `test.schema.grant` | `true`(selftest `false`) | run-scheduled-job | `TestSchema.create` |
+| `test.schema.connect-timeout-ms` | (미설정 = 드라이버 기본) | selftest | `TestSchema`/`SchemaDb` 접속 |
+| `test.schema.trace` | `false` | selftest | `TestSchema` 단계 추적 출력 |
 | `test.schema.pause-before-create-ms` | `0`(selftest 크래시 시험) | selftest | `TestSchema.create` |
 
 ## 부록 B. Java 소스 전문 (Task 7)
