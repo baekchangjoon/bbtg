@@ -1,0 +1,143 @@
+{
+  "kind": "quartz_job",
+  "name": "health.ping",
+  "source_file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/quartz/QuartzConfig.java",
+  "file_stem": "health-ping",
+  "pascal_name": "HealthPing",
+  "trigger": {
+    "kind": "quartz.jdbc",
+    "attribute": "cron",
+    "value": "0 0 4 * * ?",
+    "property": null,
+    "default": null,
+    "zone": null,
+    "zone_property": null,
+    "alternatives": [],
+    "prefer": "inject",
+    "paths": [
+      "inject",
+      "jdbc_nudge"
+    ],
+    "property_path": "unsupported",
+    "unsupported_reason": "트리거 cron 하드코딩(0 0 4 * * ?)",
+    "extra_await_seconds": 0,
+    "overrides": []
+  },
+  "start_method": {
+    "class": "com.example.settle.quartz.HealthPingJob",
+    "method": "execute",
+    "signature": "void execute(JobExecutionContext ctx)",
+    "async": false,
+    "transactional": false
+  },
+  "quartz": {
+    "job_key": "health.ping",
+    "job_class": "com.example.settle.quartz.HealthPingJob",
+    "job_class_kind": "Job",
+    "trigger_key": "health.pingTrigger",
+    "cron": "0 0 4 * * ?",
+    "cron_property": null,
+    "job_store_type": "jdbc",
+    "table_prefix": "QRTZ_",
+    "clustered": false,
+    "datasource": "primary"
+  },
+  "shedlock": null,
+  "injection": {
+    "supported": true,
+    "hint": "boot-maven-plugin",
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "boot_version": "3.2.5"
+  },
+  "isolation": {
+    "mode": "db_per_test",
+    "supported": true,
+    "reason": null,
+    "components": {
+      "primary": "spring.datasource",
+      "quartz": "primary",
+      "shedlock": "primary"
+    },
+    "ddl_strategy": "files",
+    "schema_template": "settledb_${TID}",
+    "ddl": [
+      "docker/init-db/00-init-schema.sql",
+      "docker/init-db/02-shedlock.sql",
+      "docker/init-db/03-quartz-mysql.sql"
+    ]
+  },
+  "coexisting": [
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.CleanupScheduler#purgeExpired",
+      "trigger": "scheduled.hardcoded",
+      "cron": "0 0 3 * * *",
+      "zone": null,
+      "cron_dialect": "spring",
+      "attribute": "cron",
+      "value": "0 0 3 * * *"
+    },
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.RateRefresher#refresh",
+      "trigger": "scheduled.externalized",
+      "cron": null,
+      "zone": null,
+      "cron_dialect": "spring",
+      "attribute": "fixedDelay",
+      "value": "${app.rate.delay}"
+    },
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.ReportMailer#sendAsync",
+      "trigger": "scheduled.externalized",
+      "cron": null,
+      "zone": null,
+      "cron_dialect": "spring",
+      "attribute": "cron",
+      "value": "${app.report.cron}"
+    },
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.SettleScheduler#settleDaily",
+      "trigger": "scheduled.externalized",
+      "cron": null,
+      "zone": null,
+      "cron_dialect": "spring",
+      "attribute": "cron",
+      "value": "${app.settle.cron}"
+    },
+    {
+      "kind": "quartz_job",
+      "name": "settle.nightly",
+      "trigger": "quartz.jdbc",
+      "cron": null,
+      "zone": null,
+      "cron_dialect": "quartz",
+      "attribute": "cron",
+      "value": "${app.quartz.cron}"
+    }
+  ],
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "RATE_CACHE",
+        "access": "insert"
+      }
+    ],
+    "reasons": [
+      "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "override": null
+  },
+  "input_axes": [],
+  "external_isolation": {
+    "mode": "none",
+    "url_properties": [],
+    "source": ".bbtg/artifacts/find-external-calls/HealthPingJob_execute.json"
+  },
+  "warnings": []
+}

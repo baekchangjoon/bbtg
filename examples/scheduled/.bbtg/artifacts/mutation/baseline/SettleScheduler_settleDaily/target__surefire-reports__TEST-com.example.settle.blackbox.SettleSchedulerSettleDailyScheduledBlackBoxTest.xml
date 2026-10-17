@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0" name="com.example.settle.blackbox.SettleSchedulerSettleDailyScheduledBlackBoxTest" time="20.487" tests="6" errors="0" skipped="0" failures="0">
+  <properties>
+    <property name="test.schema.base" value="settledb"/>
+    <property name="java.specification.version" value="17"/>
+    <property name="test.db.url" value="jdbc:mysql://localhost:13307/settledb?connectionTimeZone=UTC"/>
+    <property name="test.scheduled.batch-map-dir" value="${WORK_DIR}/bbtg-gen-sched/.bbtg/artifacts/batch-map"/>
+    <property name="sun.jnu.encoding" value="UTF-8"/>
+    <property name="test.schema.ddl-strategy" value="files"/>
+    <property name="java.class.path" value="&lt;classpath elided&gt;"/>
+    <property name="java.vm.vendor" value="Amazon.com Inc."/>
+    <property name="sun.arch.data.model" value="64"/>
+    <property name="test.scheduled.startup-allowance" value="10"/>
+    <property name="java.vendor.url" value="https://aws.amazon.com/corretto/"/>
+    <property name="user.timezone" value="Asia/Seoul"/>
+    <property name="java.vm.specification.version" value="17"/>
+    <property name="os.name" value="Mac OS X"/>
+    <property name="test.batch.launch-argv" value="[&quot;docker&quot;, &quot;compose&quot;, &quot;-f&quot;, &quot;docker/docker-compose.yml&quot;, &quot;-p&quot;, &quot;bbtg-gen-sched&quot;, &quot;run&quot;, &quot;--rm&quot;]"/>
+    <property name="test.db.admin.user" value="root"/>
+    <property name="sun.java.launcher" value="SUN_STANDARD"/>
+    <property name="user.country" value="KR"/>
+    <property name="test.scheduled.inject-service" value="scheduled-inject"/>
+    <property name="sun.boot.library.path" value="${HOME}/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home/lib"/>
+    <property name="sun.java.command" value="${WORK_DIR}/bbtg-gen-sched/target/surefire/surefirebooter-20261018032216999_3.jar ${WORK_DIR}/bbtg-gen-sched/target/surefire 2026-10-18T03-22-16_962-jvmRun1 surefire-20261018032216999_1tmp surefire_0-20261018032216999_2tmp"/>
+    <property name="http.nonProxyHosts" value="local|*.local|169.254/16|*.169.254/16"/>
+    <property name="jdk.debug" value="release"/>
+    <property name="test" value="SettleSchedulerSettleDailyScheduledBlackBoxTest"/>
+    <property name="surefire.test.class.path" value="&lt;classpath elided&gt;"/>
+    <property name="sun.cpu.endian" value="little"/>
+    <property name="user.home" value="${HOME}"/>
+    <property name="user.language" value="ko"/>
+    <property name="java.specification.vendor" value="Oracle Corporation"/>
+    <property name="java.version.date" value="2026-01-20"/>
+    <property name="test.scheduled.service" value="scheduled"/>
+    <property name="java.home" value="${HOME}/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"/>
+    <property name="test.schema.dialect" value="mysql"/>
+    <property name="file.separator" value="/"/>
+    <property name="basedir" value="${WORK_DIR}/bbtg-gen-sched"/>
+    <property name="java.vm.compressedOopsMode" value="Non-zero disjoint base"/>
+    <property name="test.scheduled.quartz-on-classpath" value="true"/>
+    <property name="line.separator" value="&#10;"/>
+    <property name="java.vm.specification.vendor" value="Oracle Corporation"/>
+    <property name="java.specification.name" value="Java Platform API Specification"/>
+    <property name="test.batch.run-dir" value="${WORK_DIR}/bbtg-gen-sched/.bbtg/artifacts/batch-runs/b5da5d"/>
+    <property name="test.db.admin.url" value="jdbc:mysql://localhost:13307/settledb?connectionTimeZone=UTC"/>
+    <property name="surefire.real.class.path" value="${WORK_DIR}/bbtg-gen-sched/target/surefire/surefirebooter-20261018032216999_3.jar"/>
+    <property name="test.wiremock.url" value="http://localhost:9091"/>
+    <property name="sun.management.compiler" value="HotSpot 64-Bit Tiered Compilers"/>
+    <property name="ftp.nonProxyHosts" value="local|*.local|169.254/16|*.169.254/16"/>
+    <property name="test.db.user" value="settle_user"/>
+    <property name="java.runtime.version" value="17.0.18+9-LTS"/>
+    <property name="user.name" value="changjoonbaek"/>
+    <property name="test.schema.registry" value="${WORK_DIR}/bbtg-gen-sched/.bbtg/artifacts/batch-runs/b5da5d/schemas.txt"/>
+    <property name="path.separator" value=":"/>
+    <property name="test.scheduled.launcher-class" value="org.springframework.boot.loader.launch.PropertiesLauncher"/>
+    <property name="os.version" value="27.0.1"/>
+    <property name="test.scheduled.max-await-seconds" value="600"/>
+    <property name="test.batch.jacoco-output-dir" value="${WORK_DIR}/bbtg-gen-sched/docker/jacoco-output"/>
+    <property name="java.runtime.name" value="OpenJDK Runtime Environment"/>
+    <property name="test.run.id" value="b5da5d"/>
+    <property name="file.encoding" value="UTF-8"/>
+    <property name="test.db.admin.password" value="root_pass"/>
+    <property name="java.vm.name" value="OpenJDK 64-Bit Server VM"/>
+    <property name="test.server.url" value=""/>
+    <property name="java.vendor.version" value="Corretto-17.0.18.9.1"/>
+    <property name="test.schema.grant" value="true"/>
+    <property name="localRepository" value="${HOME}/.m2/repository"/>
+    <property name="java.vendor.url.bug" value="https://github.com/corretto/corretto-17/issues/"/>
+    <property name="java.io.tmpdir" value="${TMPDIR}"/>
+    <property name="test.batch.launcher" value="docker"/>
+    <property name="java.version" value="17.0.18"/>
+    <property name="user.dir" value="${WORK_DIR}/bbtg-gen-sched"/>
+    <property name="os.arch" value="aarch64"/>
+    <property name="java.vm.specification.name" value="Java Virtual Machine Specification"/>
+    <property name="test.schema.ddl" value="${WORK_DIR}/bbtg-gen-sched/docker/init-db/00-init-schema.sql,${WORK_DIR}/bbtg-gen-sched/docker/init-db/02-shedlock.sql,${WORK_DIR}/bbtg-gen-sched/docker/init-db/03-quartz-mysql.sql"/>
+    <property name="excludedGroups" value="diagnostic"/>
+    <property name="native.encoding" value="UTF-8"/>
+    <property name="test.db.password" value="settle_pass"/>
+    <property name="test.schema.container-url" value="jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC"/>
+    <property name="java.library.path" value="${HOME}/Library/Java/Extensions:/Library/Java/Extensions:/Network/Library/Java/Extensions:/System/Library/Java/Extensions:/usr/lib/java:."/>
+    <property name="junit.jupiter.execution.parallel.config.fixed.parallelism" value="2"/>
+    <property name="java.vm.info" value="mixed mode, sharing"/>
+    <property name="java.vendor" value="Amazon.com Inc."/>
+    <property name="java.vm.version" value="17.0.18+9-LTS"/>
+    <property name="java.specification.maintenance.version" value="1"/>
+    <property name="sun.io.unicode.encoding" value="UnicodeBig"/>
+    <property name="socksNonProxyHosts" value="local|*.local|169.254/16|*.169.254/16"/>
+    <property name="java.class.version" value="61.0"/>
+    <property name="test.batch.jacoco-opts" value=""/>
+  </properties>
+  <testcase name="lockHeld_settleDaily" classname="com.example.settle.blackbox.SettleSchedulerSettleDailyScheduledBlackBoxTest" time="5.27">
+    <system-out><![CDATA[TestSchema created settledb_Tb5da5d3MX40002 in 479ms
+TestSchema created settledb_Tb5da5d3MX40001 in 478ms
+]]></system-out>
+  </testcase>
+  <testcase name="happyPath_settleDaily_invoke" classname="com.example.settle.blackbox.SettleSchedulerSettleDailyScheduledBlackBoxTest" time="5.297"/>
+  <testcase name="noInterference_settleDaily" classname="com.example.settle.blackbox.SettleSchedulerSettleDailyScheduledBlackBoxTest" time="4.82">
+    <system-out><![CDATA[TestSchema created settledb_Tb5da5d3MX40003 in 283ms
+TestSchema created settledb_Tb5da5d3MX40004 in 279ms
+TestSchema created settledb_Tb5da5d3MX40005 in 324ms
+]]></system-out>
+  </testcase>
+  <testcase name="errorPath_settleDaily_overflowRollsBack" classname="com.example.settle.blackbox.SettleSchedulerSettleDailyScheduledBlackBoxTest" time="5.291">
+    <system-out><![CDATA[TestSchema created settledb_Tb5da5d3MX40006 in 288ms
+]]></system-out>
+  </testcase>
+  <testcase name="noTarget_settleDaily" classname="com.example.settle.blackbox.SettleSchedulerSettleDailyScheduledBlackBoxTest" time="5.19"/>
+  <testcase name="happyPath_settleDaily_property" classname="com.example.settle.blackbox.SettleSchedulerSettleDailyScheduledBlackBoxTest" time="10.36"/>
+</testsuite>

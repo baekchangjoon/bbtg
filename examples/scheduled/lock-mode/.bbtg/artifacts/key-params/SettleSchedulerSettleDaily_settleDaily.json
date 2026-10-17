@@ -1,0 +1,7 @@
+{
+  "class": "SettleSchedulerSettleDaily",
+  "method": "settleDaily",
+  "input_params": [],
+  "parameters": [],
+  "note": "isolation=lock — TestSchema 미사용; 락: table:SETTLEMENT READ_WRITE, table:ORDERS READ_WRITE, batch:global READ"
+}

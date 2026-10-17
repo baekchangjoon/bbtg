@@ -1,0 +1,1 @@
+{"injection_ok": true, "startup_seconds": 1.185, "recommended_allowance_seconds": 10, "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib", "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher", "grant_ok": true, "shedlock_lock_held_ok": true}

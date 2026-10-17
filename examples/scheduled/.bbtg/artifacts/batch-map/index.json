@@ -1,0 +1,47 @@
+{
+  "entry_points": [
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.CleanupScheduler#purgeExpired",
+      "trigger_kind": "scheduled.hardcoded",
+      "source_file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/CleanupScheduler.java"
+    },
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.RateRefresher#refresh",
+      "trigger_kind": "scheduled.externalized",
+      "source_file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/RateRefresher.java"
+    },
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.ReportMailer#sendAsync",
+      "trigger_kind": "scheduled.externalized",
+      "source_file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/ReportMailer.java"
+    },
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.SettleScheduler#settleDaily",
+      "trigger_kind": "scheduled.externalized",
+      "source_file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/SettleScheduler.java"
+    },
+    {
+      "kind": "quartz_job",
+      "name": "settle.nightly",
+      "trigger_kind": "quartz.jdbc",
+      "source_file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/quartz/QuartzConfig.java"
+    },
+    {
+      "kind": "quartz_job",
+      "name": "health.ping",
+      "trigger_kind": "quartz.jdbc",
+      "source_file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/quartz/QuartzConfig.java"
+    }
+  ],
+  "kinds": {
+    "batch_job": 0,
+    "runner": 0,
+    "scheduled_method": 4,
+    "quartz_job": 2
+  },
+  "warnings": []
+}

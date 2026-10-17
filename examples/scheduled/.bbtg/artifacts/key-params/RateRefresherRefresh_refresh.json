@@ -1,0 +1,7 @@
+{
+  "class": "RateRefresherRefresh",
+  "method": "refresh",
+  "input_params": [],
+  "parameters": [],
+  "note": "isolation=db_per_test"
+}

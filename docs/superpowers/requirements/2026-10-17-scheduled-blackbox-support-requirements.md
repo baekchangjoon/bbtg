@@ -587,33 +587,33 @@
 | REQ-164 | `trigger.overrides[]` | inspect-batch selftest `REQ-164a..d`; 하네스 #2, #4 | selftest+하네스 | 🔴 planned |
 | REQ-112 | fireAt 계산·치환 | generate-scheduled-tests selftest `REQ-112a..e` | selftest | 🔴 planned |
 | REQ-113 | fixedDelay 결정표 | inspect-batch selftest `REQ-113a..d` | selftest | 🔴 planned |
-| REQ-114 | 동거 무력화 인자 | generate-scheduled-tests selftest `REQ-114a..d`; E2E-S13 | selftest+E2E | 🔴 planned |
-| REQ-115 | `awaitDb`·미발화 진단 | generate-scheduled-tests selftest `REQ-115a..c`; E2E-S8 | selftest+E2E | 🟡 red |
-| REQ-116 | 장기 컨테이너 시작·종료·기록 | generate-scheduled-tests selftest `REQ-116a..c`; E2E-S3 | selftest+E2E | 🟡 red |
-| REQ-117 | allowance 산식 | run-scheduled-job selftest `REQ-117a..c`; E2E-S11(d) | selftest+E2E | 🔴 planned |
-| REQ-162 | 동거 하드코딩 cron 런타임 가드 | generate-scheduled-tests selftest `REQ-162a..d`; E2E-S13 | selftest+E2E | 🟡 red |
-| REQ-165 | 외부화 두 경로 green | E2E-S3 | E2E | 🟡 red |
-| REQ-118 | 오버라이드 jar 빌드 | run-scheduled-job selftest `REQ-118a..d`; E2E-S1 | selftest+E2E | 🟡 red |
-| REQ-119 | `scheduled-inject`·`launcher_class` | prepare-test-env selftest `REQ-119a..b`; E2E-S1 | selftest+E2E | 🟡 red |
-| REQ-120 | no-op 스케줄러 | generate-scheduled-tests selftest `REQ-120a..c`; E2E-S13 | selftest+E2E | 🔴 planned |
-| REQ-121 | READY 시점 1회 호출 | generate-scheduled-tests selftest `REQ-121a..e`; E2E-S7 | selftest+E2E | 🟡 red |
+| REQ-114 | 동거 무력화 인자 | generate-scheduled-tests selftest `REQ-114a..d`; E2E-S13 | selftest+E2E | 🟢 green |
+| REQ-115 | `awaitDb`·미발화 진단 | generate-scheduled-tests selftest `REQ-115a..c`; E2E-S8 | selftest+E2E | 🟢 green |
+| REQ-116 | 장기 컨테이너 시작·종료·기록 | generate-scheduled-tests selftest `REQ-116a..c`; E2E-S3 | selftest+E2E | 🟢 green |
+| REQ-117 | allowance 산식 | run-scheduled-job selftest `REQ-117a..c`; E2E-S11(d) | selftest+E2E | 🟢 green |
+| REQ-162 | 동거 하드코딩 cron 런타임 가드 | generate-scheduled-tests selftest `REQ-162a..d`; E2E-S13 | selftest+E2E | 🟢 green |
+| REQ-165 | 외부화 두 경로 green | E2E-S3 | E2E | 🟢 green |
+| REQ-118 | 오버라이드 jar 빌드 | run-scheduled-job selftest `REQ-118a..d`; E2E-S1 | selftest+E2E | 🟢 green |
+| REQ-119 | `scheduled-inject`·`launcher_class` | prepare-test-env selftest `REQ-119a..b`; E2E-S1 | selftest+E2E | 🟢 green |
+| REQ-120 | no-op 스케줄러 | generate-scheduled-tests selftest `REQ-120a..c`; E2E-S13 | selftest+E2E | 🟢 green |
+| REQ-121 | READY 시점 1회 호출 | generate-scheduled-tests selftest `REQ-121a..e`; E2E-S7 | selftest+E2E | 🟢 green |
 | REQ-122 | `BBTG_INVOKE` 라인 | generate-scheduled-tests selftest `REQ-122a..c` | selftest | 🔴 planned |
-| REQ-166 | 호출기 종료 코드 | generate-scheduled-tests selftest `REQ-166a..c`; E2E-S2/S7 | selftest+E2E | 🟡 red |
-| REQ-123 | `@Async` 드레인 | generate-scheduled-tests selftest `REQ-123a..c`; E2E-S7 | selftest+E2E | 🟡 red |
-| REQ-124 | Quartz 호출·억제·복원 | generate-scheduled-tests selftest `REQ-124a..e`; E2E-S5(f) | selftest+E2E | 🟡 red |
-| REQ-167 | Quartz 프로퍼티 경로 | E2E-S5 | E2E | 🟡 red |
-| REQ-125 | Batch 자동 실행 차단 | generate-scheduled-tests selftest `REQ-125`; E2E-S13 | selftest+E2E | 🔴 planned |
-| REQ-126 | `--probe-startup` | run-scheduled-job selftest `REQ-126a..f`; E2E-S1(e) | selftest+E2E | 🟡 red |
+| REQ-166 | 호출기 종료 코드 | generate-scheduled-tests selftest `REQ-166a..c`; E2E-S2/S7 | selftest+E2E | 🟢 green |
+| REQ-123 | `@Async` 드레인 | generate-scheduled-tests selftest `REQ-123a..c`; E2E-S7 | selftest+E2E | 🟢 green |
+| REQ-124 | Quartz 호출·억제·복원 | generate-scheduled-tests selftest `REQ-124a..e`; E2E-S5(f) | selftest+E2E | 🟢 green |
+| REQ-167 | Quartz 프로퍼티 경로 | E2E-S5 | E2E | 🟢 green |
+| REQ-125 | Batch 자동 실행 차단 | generate-scheduled-tests selftest `REQ-125`; E2E-S13 | selftest+E2E | 🟢 green |
+| REQ-126 | `--probe-startup` | run-scheduled-job selftest `REQ-126a..f`; E2E-S1(e) | selftest+E2E | 🟢 green |
 | REQ-127 | `invoke()` 파싱·타임아웃 | generate-scheduled-tests selftest `REQ-127a..c` | selftest | 🔴 planned |
 | REQ-128 | MANIFEST 인정 범위 | run-scheduled-job selftest `REQ-128a..b` | selftest | 🔴 planned |
-| REQ-129 | JDBC nudge (Should) | generate-scheduled-tests selftest `REQ-129a..b`; E2E-S5(c) | selftest+E2E | 🟡 red |
-| REQ-130 | `TestSchema.create` | generate-scheduled-tests selftest `REQ-130a..e`; E2E-S6(f) | selftest+E2E | 🟡 red |
+| REQ-129 | JDBC nudge (Should) | generate-scheduled-tests selftest `REQ-129a..b`; E2E-S5(c) | selftest+E2E | 🟢 green |
+| REQ-130 | `TestSchema.create` | generate-scheduled-tests selftest `REQ-130a..e`; E2E-S6(f) | selftest+E2E | 🟢 green |
 | REQ-131 | 레지스트리 원자성·상호 계약 | generate-scheduled-tests selftest `REQ-131a..b`; run-scheduled-job selftest `REQ-131c` | selftest | 🔴 planned |
-| REQ-132 | run 범위 누수 exit 4 + 컨테이너 | run-scheduled-job selftest `REQ-132b`; E2E-S14(a), S3/S8/S9(c) | selftest+E2E | 🟡 red |
-| REQ-133 | 중단 경로 정리 | run-scheduled-job selftest `REQ-133a..b`; E2E-S9 | selftest+E2E | 🟡 red |
-| REQ-134 | `lock` 모드 폴백 | plan-tests selftest `REQ-134a`; run-scheduled-job selftest `REQ-134b`; E2E-S14(c) | selftest+E2E | 🟡 red |
+| REQ-132 | run 범위 누수 exit 4 + 컨테이너 | run-scheduled-job selftest `REQ-132b`; E2E-S14(a), S3/S8/S9(c) | selftest+E2E | 🟢 green |
+| REQ-133 | 중단 경로 정리 | run-scheduled-job selftest `REQ-133a..b`; E2E-S9 | selftest+E2E | 🟢 green |
+| REQ-134 | `lock` 모드 폴백 | plan-tests selftest `REQ-134a`; run-scheduled-job selftest `REQ-134b`; E2E-S14(c) | selftest+E2E | 🟢 green |
 | REQ-135 | UTC 시계 규칙(인프라) | prepare-test-env selftest `REQ-135a..c` | selftest | 🔴 planned |
-| REQ-168 | lockHeld 시각 기준 | plan-tests selftest `REQ-168a`; E2E-S4(b) | selftest+E2E | 🟡 red |
+| REQ-168 | lockHeld 시각 기준 | plan-tests selftest `REQ-168a`; E2E-S4(b) | selftest+E2E | 🟢 green |
 | REQ-136 | 스키마 이름 합성·길이 | generate-scheduled-tests selftest `REQ-136a..b` | selftest | 🔴 planned |
 | REQ-137 | SB1 | check-test-code selftest `REQ-137`; 하네스 #9, #10 | selftest+하네스 | 🔴 planned |
 | REQ-169 | SB6 | check-test-code selftest `REQ-169` | selftest | 🔴 planned |
@@ -626,25 +626,25 @@
 | REQ-144 | `load_batch_map`·dependency-map | common_lib selftest `REQ-144a..b`; dependency-map selftest `REQ-144c`; 하네스 #8 | selftest+하네스 | 🔴 planned |
 | REQ-145 | prepare-test-env 필드·레시피·DDL | prepare-test-env selftest `REQ-145a..d`; 하네스 #6 | selftest+하네스 | 🔴 planned |
 | REQ-146 | `--entry` 형식 | scan-test-assets selftest `REQ-146a..b`; derive-test-data selftest `REQ-146c` | selftest | 🔴 planned |
-| REQ-147 | run-scheduled-job CLI·precheck·exit | run-scheduled-job selftest `REQ-147a..f`; E2E-S2(e), S10(a) | selftest+E2E | 🟡 red |
-| REQ-148 | `precheck_compose` 공용화·1차 불변 | common_lib selftest `REQ-148a`; 1차 selftest·하네스 수치(E2E-S12) | selftest+E2E | 🟡 red |
+| REQ-147 | run-scheduled-job CLI·precheck·exit | run-scheduled-job selftest `REQ-147a..f`; E2E-S2(e), S10(a) | selftest+E2E | 🟢 green |
+| REQ-148 | `precheck_compose` 공용화·1차 불변 | common_lib selftest `REQ-148a`; 1차 selftest·하네스 수치(E2E-S12) | selftest+E2E | 🟢 green |
 | REQ-149 | `--launch` (Should) | run-scheduled-job selftest `REQ-149` | selftest | 🔴 planned |
-| REQ-150 | `/bbtg:create` 라우팅 | E2E-S11 | E2E(정적) | 🟡 red |
-| REQ-170 | `/bbtg:run` 라우팅 | E2E-S11 | E2E(정적) | 🟡 red |
+| REQ-150 | `/bbtg:create` 라우팅 | E2E-S11 | E2E(정적) | 🟢 green |
+| REQ-170 | `/bbtg:run` 라우팅 | E2E-S11 | E2E(정적) | 🟢 green |
 | REQ-151 | README KO/EN | docs_check | E2E(정적) | 🟡 red |
 | REQ-171 | `plugin.json`·CI | docs_check | E2E(정적) | 🟡 red |
-| REQ-152 | 회귀 수치 | E2E-S12 | E2E | 🟡 red |
-| REQ-153 | E2E 소요 상한 | E2E `--all` 소요 측정 | E2E | 🟡 red |
+| REQ-152 | 회귀 수치 | E2E-S12 | E2E | 🟢 green |
+| REQ-153 | E2E 소요 상한 | E2E `--all` 소요 측정 | E2E | 🟢 green |
 | REQ-154 | 1차 Job 스키마 격리 (Could) | — | — | 🔵 deferred |
 | REQ-161 | PostgreSQL 스키마 격리 (Could) | — | — | 🔵 deferred |
-| REQ-155 | 지시서 | E2E-S11(a..c) | E2E(정적) | 🟡 red |
-| REQ-156 | 고정 산출물 | E2E-S1(a), S2(b) | E2E | 🟡 red |
+| REQ-155 | 지시서 | E2E-S11(a..c) | E2E(정적) | 🟢 green |
+| REQ-156 | 고정 산출물 | E2E-S1(a), S2(b) | E2E | 🟢 green |
 | REQ-157 | fixture | 하네스 pre_cases | 하네스 | 🟡 red |
-| REQ-158 | 무간섭 | E2E-S13(a..c) | E2E | 🟡 red |
-| REQ-159 | 스키마 격리 병렬 | E2E-S6 | E2E | 🟡 red |
-| REQ-160 | 1차·2차 혼합 (Should) | E2E-S10 | E2E | 🟡 red |
+| REQ-158 | 무간섭 | E2E-S13(a..c) | E2E | 🟢 green |
+| REQ-159 | 스키마 격리 병렬 | E2E-S6 | E2E | 🟢 green |
+| REQ-160 | 1차·2차 혼합 (Should) | E2E-S10 | E2E | 🟢 green |
 
-Coverage: 0/69 green (0%) — target 100% (대상: Must 65 + 미연기 Should 4 = 69; Could 2 deferred(🔵): REQ-154, REQ-161). JDBC nudge flake율(REQ-129c): 미측정.
+Coverage: 33/69 green (48%) — target 100% (대상: Must 65 + 미연기 Should 4 = 69; Could 2 deferred(🔵): REQ-154, REQ-161). Task 9 E2E(`run_e2e.py --all`, 2026-10-18, RUN_ID 7ad505, 673초) S1~S14 PASS 기준으로 E2E 대응 행만 🟢; docs_check(REQ-151·171) FAIL(문서 작업 전). JDBC nudge flake율(REQ-129c): 0% (E2E-S5 5/5, 두 번의 --all 실행 모두 5/5). 스키마 생성 평균(REQ-159): 680ms(E2E-S6 5회), 658ms(고정 기록 ex001 24건).
 
 ## E2E 케이스 ↔ REQ 색인
 

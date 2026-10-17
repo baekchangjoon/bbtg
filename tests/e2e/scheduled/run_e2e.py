@@ -187,6 +187,11 @@ def case_s1(ws):   # REQ-118, 119, 126, 156a
     log(["REQ-156"], "E2E-S1", "frozen artifacts pass scheduled profile; no absolute paths", "PASS" if not absolute else "FAIL abs=%s" % absolute)
 
 
+COVERAGE_TARGETS = (("settle-scheduler-settle-daily", "SettleScheduler"), ("cleanup-scheduler-purge-expired", "CleanupScheduler"),
+                    ("rate-refresher-refresh", "RateRefresher,RateClient"), ("report-mailer-send-async", "ReportMailer"),
+                    ("settle-nightly", "NightlyReportJob"), ("health-ping", "HealthPingJob"))
+
+
 def case_s2(ws):   # REQ-147e, 156b, 166
     classes = ",".join(c + "ScheduledBlackBoxTest" for c in ("SettleSchedulerSettleDaily", "CleanupSchedulerPurgeExpired", "RateRefresherRefresh", "ReportMailerSendAsync")) \
               + ",SettleNightlyQuartzBlackBoxTest,HealthPingQuartzBlackBoxTest"
@@ -196,8 +201,15 @@ def case_s2(ws):   # REQ-147e, 156b, 166
     n, bad = surefire_counts(out)
     if n < 14 or bad != 0:
         return log(["REQ-156"], "E2E-S2", "tests run>=14 failures=0", "FAIL run=%s bad=%s" % (n, bad))
-    q = sh([sys.executable, str(SKILLS / "assess-coverage/cli.py"), "--project-dir", ".", "--dependency-map", ".bbtg/artifacts/dependency-map", "--server-dir", "target/server"], ws)
-    log(["REQ-156"], "E2E-S2", "assess-coverage >=70% PASS", "PASS" if q.returncode == 0 and re.search(r"Overall: (\d+)/\1 PASS, 0/\1 FAIL", q.stdout) else "FAIL\n" + q.stdout[-1500:])
+    # assess-coverage 는 --classes(필수)·--dependency-map(파일 1개) 인터페이스다 — 진입점마다 대상 클래스·dependency-map 으로 판정한다
+    # (이전 호출 `--project-dir . --dependency-map <dir> --server-dir …` 는 존재하지 않는 인자라 항상 rc=2 였다)
+    bad_cov = []
+    for stem, classes in COVERAGE_TARGETS:
+        q = sh([sys.executable, str(SKILLS / "assess-coverage/cli.py"), "--classes", classes,
+                "--dependency-map", ".bbtg/artifacts/dependency-map/%s.md" % stem], ws)
+        if not (q.returncode == 0 and re.search(r"Overall: (\d+)/\1 PASS, 0/\1 FAIL", q.stdout)):
+            bad_cov.append("%s rc=%s\n%s" % (stem, q.returncode, q.stdout[-800:]))
+    log(["REQ-156"], "E2E-S2", "assess-coverage >=70%% PASS (%d entries)" % len(COVERAGE_TARGETS), "PASS" if not bad_cov else "FAIL\n" + "\n".join(bad_cov))
     neg = run_scheduled_job(ws, "NoSuchTest", extra=["--no-coverage"])
     log(["REQ-147"], "E2E-S2", "zero tests -> exit 1 + '실행 건수 0'", "PASS" if neg.returncode == 1 and "실행 건수 0" in (neg.stdout + neg.stderr) else "FAIL rc=%s" % neg.returncode)
 
@@ -289,8 +301,12 @@ def _s9_poll(ws, proc, logf):
 def case_s10(ws):   # REQ-147a, 160
     sys.path.insert(0, str(REPO / "tests/e2e/batch")); import run_e2e as batch_e2e            # 1차 스크래치 준비 함수 재사용 (RUN_ID 는 환경변수로 동일하게)
     bws = batch_e2e.prepare_workspace()
+    batch_down = ["docker", "compose", "-f", "docker/docker-compose.yml", "-p", batch_e2e.COMPOSE_PROJECT, "down", "-v", "--remove-orphans"]
     try:
+        # 두 compose 프로젝트가 같은 호스트 포트(13307·9091)를 쓴다 — 스케줄 프로젝트를 내린 뒤 1차를 돌리고, 1차를 내린 뒤 스케줄을 돌린다
+        sh(["docker", "compose", "-f", "docker/docker-compose.yml", "-p", COMPOSE_PROJECT, "down", "-v", "--remove-orphans"], ws, timeout=300)
         p1 = batch_e2e.run_batch_job(bws, "SettlementJobBatchBlackBoxTest", extra=["--server-dir", "target/server"])
+        sh(batch_down, bws, timeout=300)
         p2 = run_scheduled_job(ws, "SettleSchedulerSettleDailyScheduledBlackBoxTest", extra=["--server-dir", str(bws / "target/server")])
         execs = list((bws / "target/server").glob("server-coverage.exec"))
         schemas = leaked_schemas(ws)
@@ -298,7 +314,7 @@ def case_s10(ws):   # REQ-147a, 160
             "PASS" if p1.returncode == 0 and p2.returncode == 0 and len(execs) == 1 and not leaked_containers() and not schemas
             else "FAIL rc=%s/%s execs=%d schemas=%s" % (p1.returncode, p2.returncode, len(execs), schemas))
     finally:
-        subprocess.run(["docker", "compose", "-f", "docker/docker-compose.yml", "-p", batch_e2e.COMPOSE_PROJECT, "down", "-v", "--remove-orphans"], cwd=str(bws), capture_output=True)
+        subprocess.run(batch_down, cwd=str(bws), capture_output=True)
 
 def case_s13(ws):   # REQ-114, 120, 125, 158, 162e
     compose = ws / "docker/docker-compose.yml"; backup = compose.read_text()

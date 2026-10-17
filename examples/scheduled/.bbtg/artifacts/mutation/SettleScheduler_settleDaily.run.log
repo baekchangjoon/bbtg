@@ -1,0 +1,70 @@
+========================================================================
+  Mutation Gate — SettleScheduler.settleDaily
+========================================================================
+  대상 파일:  ${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/SettleScheduler.java
+  뮤턴트:     8개 (후보 9개 중)
+  임계값:     80%
+  계획 산출물: ${WORK_DIR}/bbtg-gen-sched/.bbtg/artifacts/mutation/SettleScheduler_settleDaily.plan.json
+  test-cmd:   python3 ${HOME}/workspace_claude-code/bbtg/.claude/worktrees/batch-scheduled-support/skills/run-scheduled-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen-sched --test-classes SettleSchedulerSettleDailyScheduledBlackBoxTest --no-coverage --base-package com.example.settle --db-url jdbc:mysql://localhost:13307/settledb?connectionTimeZone=UTC --db-user settle_user --db-password settle_pass --db-admin-user root --db-admin-password root_pass --wiremock-url http://localhost:9091
+  ⚠️  테스트 선택 플래그가 없습니다 — 기존 테스트가 함께 실행되면 KILLED 를 신규 테스트의 성과로 귀속할 수 없습니다.
+     예) --test-cmd './mvnw -q test -Dtest=OrderApiBlackBoxIT'
+========================================================================
+  백업:       ${WORK_DIR}/bbtg-gen-sched/.bbtg/artifacts/mutation/.backup/SettleScheduler.java__440f6c86e41c.bak
+
+[베이스라인] 원본 소스로 스위트 실행 (1회)
+  ✅ 베이스라인 GREEN (1회 연속)
+  📁 베이스라인 리포트 1건 보존: ${WORK_DIR}/bbtg-gen-sched/.bbtg/artifacts/mutation/baseline/SettleScheduler_settleDaily
+     (tests=6 failures=0 errors=0)
+
+[1/8] M01 REMOVE_CALL (L32)
+       호출문 삭제: jdbc.update("INSERT INTO SETTLEMENT(order_id, partner_id, amount_krw, status,...
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: SettleSchedulerSettleDailyScheduledBlackBoxTest#happyPath_settleDaily_invoke, SettleSchedulerSettleDailyScheduledBlackBoxTest#errorPath_settleDaily_overflowRollsBack, SettleSchedulerSettleDailyScheduledBlackBoxTest#noInterference_settleDaily (82초, 시도 1회)
+
+[2/8] M02 REMOVE_CALL (L34)
+       호출문 삭제: jdbc.update("UPDATE ORDERS SET status = 'DONE', processed_at = ? WHERE order_...
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: SettleSchedulerSettleDailyScheduledBlackBoxTest#happyPath_settleDaily_invoke, SettleSchedulerSettleDailyScheduledBlackBoxTest#happyPath_settleDaily_property (30초, 시도 1회)
+
+[3/8] M03 REMOVE_ANNOTATION (L27)
+       어노테이션 제거: @Transactional
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: SettleSchedulerSettleDailyScheduledBlackBoxTest#errorPath_settleDaily_overflowRollsBack (30초, 시도 1회)
+
+[4/8] M04 REMOVE_ANNOTATION (L25)
+       어노테이션 제거: @Scheduled
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: SettleSchedulerSettleDailyScheduledBlackBoxTest#happyPath_settleDaily_property (82초, 시도 1회)
+
+[5/8] M05 LITERAL (L31)
+       문자열 리터럴 변조: "1350" -> ""
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: SettleSchedulerSettleDailyScheduledBlackBoxTest#happyPath_settleDaily_invoke, SettleSchedulerSettleDailyScheduledBlackBoxTest#errorPath_settleDaily_overflowRollsBack, SettleSchedulerSettleDailyScheduledBlackBoxTest#noInterference_settleDaily (81초, 시도 1회)
+
+[6/8] M06 LITERAL (L31)
+       정수 리터럴 변조: 2 -> 3
+       ❌ SURVIVED — 스위트 GREEN — 결함이 검출되지 않음 (31초, 시도 1회)
+
+[7/8] M07 LITERAL (L32)
+       문자열 리터럴 변조: "INSERT INTO SETTLEMENT(ord... -> ""
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: SettleSchedulerSettleDailyScheduledBlackBoxTest#happyPath_settleDaily_invoke, SettleSchedulerSettleDailyScheduledBlackBoxTest#noInterference_settleDaily, SettleSchedulerSettleDailyScheduledBlackBoxTest#errorPath_settleDaily_overflowRollsBack (82초, 시도 1회)
+
+[8/8] M08 LITERAL (L33)
+       문자열 리터럴 변조: "DONE" -> ""
+       ✅ KILLED — 스위트 RED (rc=1) — 실패 테스트: SettleSchedulerSettleDailyScheduledBlackBoxTest#happyPath_settleDaily_invoke, SettleSchedulerSettleDailyScheduledBlackBoxTest#noInterference_settleDaily, SettleSchedulerSettleDailyScheduledBlackBoxTest#happyPath_settleDaily_property (81초, 시도 1회)
+
+[최종 원복] 원본 소스로 재빌드·재기동
+  ✅ SUT가 원본 코드로 복귀했습니다.
+
+========================================================================
+  Mutation Gate Result — SettleScheduler.settleDaily
+========================================================================
+  샘플 뮤테이션 스코어: 87.5%  (임계값 80%)  ✅ PASS
+  KILLED 7  SURVIVED 1  INVALID 0  ERROR 0  NOT_RUN 0  (분모 8 / 계획 8)
+  소요 531.1초 (뮤턴트당 평균 66.4초)
+  verdict: PASS  mutants_executed: 8
+  test-cmd: python3 ${HOME}/workspace_claude-code/bbtg/.claude/worktrees/batch-scheduled-support/skills/run-scheduled-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen-sched --test-classes SettleSchedulerSettleDailyScheduledBlackBoxTest --no-coverage --base-package com.example.settle --db-url jdbc:mysql://localhost:13307/settledb?connectionTimeZone=UTC --db-user settle_user --db-password settle_pass --db-admin-user root --db-admin-password root_pass --wiremock-url http://localhost:9091
+  ⚠️  test-cmd 가 스위트 전체를 실행합니다 — KILLED 를 신규 테스트의 성과로 귀속할 수 없습니다.
+  ⚠️  후보 0건 연산자 11종 — 이 결함 유형은 검증되지 않았습니다: REMOVE_CALL_ASSIGN, RETURN_TRUE, SWITCH_COLLAPSE, CONDITION_FALSE, NEGATE_CONDITIONAL, REMOVE_SWITCH_CASE, BOUNDARY, RETURN_FALSE, SWAP_ARGS, RETURN_NULL, MATH
+  ────────────────────────────────────────────────────────────────────
+  살아남은 뮤턴트 — 다음 단언이 누락되어 있습니다:
+   ❌ M06 LITERAL (L31) 정수 리터럴 변조: 2 -> 3
+      → 리터럴 값을 바꿔도 통과한다. 그 값이 흘러가는 응답 필드·상태코드·저장 값을 단언하라.
+========================================================================
+  ⚠️  이 값은 전수 mutation score가 아니라 고위험 뮤턴트 표본의 검출률이다. 다른 도구·프로젝트의 mutation score와 절대값 비교를 하지 말 것. uncovered_operators 에 있는 결함 유형은 전혀 검증되지 않았다.
+========================================================================

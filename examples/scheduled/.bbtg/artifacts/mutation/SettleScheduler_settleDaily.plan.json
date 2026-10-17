@@ -1,0 +1,363 @@
+{
+  "target_file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+  "class": "SettleScheduler",
+  "method": "settleDaily",
+  "engine": "tree-sitter",
+  "source_sha256": "745d954792e4623d6906e71c2026d9f07184a548ab02e179495202962079b018",
+  "generated_at": 1792261330.632174,
+  "requested_operators": [
+    "REMOVE_CALL",
+    "REMOVE_CALL_ASSIGN",
+    "RETURN_TRUE",
+    "SWITCH_COLLAPSE",
+    "REMOVE_ANNOTATION",
+    "CONDITION_FALSE",
+    "NEGATE_CONDITIONAL",
+    "REMOVE_SWITCH_CASE",
+    "BOUNDARY",
+    "RETURN_FALSE",
+    "SWAP_ARGS",
+    "LITERAL",
+    "RETURN_NULL",
+    "MATH"
+  ],
+  "candidates_total": 9,
+  "selected_total": 8,
+  "max_mutants": 8,
+  "excluded": [],
+  "operator_coverage": {
+    "REMOVE_CALL": {
+      "candidates": 2,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": ""
+    },
+    "REMOVE_CALL_ASSIGN": {
+      "candidates": 0,
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "RETURN_TRUE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWITCH_COLLAPSE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "REMOVE_ANNOTATION": {
+      "candidates": 2,
+      "assertion_class": "contract",
+      "weight": 9,
+      "reason": ""
+    },
+    "CONDITION_FALSE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 8,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "NEGATE_CONDITIONAL": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "REMOVE_SWITCH_CASE": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "BOUNDARY": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "RETURN_FALSE": {
+      "candidates": 0,
+      "assertion_class": "status",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWAP_ARGS": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "LITERAL": {
+      "candidates": 5,
+      "assertion_class": "body",
+      "weight": 5,
+      "reason": ""
+    },
+    "RETURN_NULL": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 4,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "MATH": {
+      "candidates": 0,
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    "SWAP_STATEMENTS": {
+      "candidates": 0,
+      "assertion_class": "side_effect",
+      "weight": 6,
+      "reason": "옵트인 연산자 — --operators 로 명시해야 사용"
+    }
+  },
+  "uncovered_operators": [
+    {
+      "operator": "REMOVE_CALL_ASSIGN",
+      "assertion_class": "side_effect",
+      "weight": 10,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "RETURN_TRUE",
+      "assertion_class": "status",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "SWITCH_COLLAPSE",
+      "assertion_class": "body",
+      "weight": 9,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "CONDITION_FALSE",
+      "assertion_class": "status",
+      "weight": 8,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "NEGATE_CONDITIONAL",
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "REMOVE_SWITCH_CASE",
+      "assertion_class": "body",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "BOUNDARY",
+      "assertion_class": "status",
+      "weight": 7,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "RETURN_FALSE",
+      "assertion_class": "status",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "SWAP_ARGS",
+      "assertion_class": "body",
+      "weight": 6,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "RETURN_NULL",
+      "assertion_class": "body",
+      "weight": 4,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    },
+    {
+      "operator": "MATH",
+      "assertion_class": "body",
+      "weight": 3,
+      "reason": "대상 범위에서 적용 가능한 구문을 찾지 못함"
+    }
+  ],
+  "sampling": {
+    "max_mutants": 8,
+    "pool_after_exclude": 9,
+    "selected": 8,
+    "shortfall": 0,
+    "per_operator_cap": 4,
+    "max_single_operator_share_pct": 50.0,
+    "by_assertion_class": {
+      "body": {
+        "label": "응답 본문 필드·계산값 단언",
+        "candidates": 5,
+        "selected": 4,
+        "share_pct": 50.0
+      },
+      "contract": {
+        "label": "계약·보안 어노테이션(트랜잭션/검증/인가) 단언",
+        "candidates": 2,
+        "selected": 2,
+        "share_pct": 25.0
+      },
+      "side_effect": {
+        "label": "DB 부수효과·외부 호출·이벤트 발행 단언",
+        "candidates": 2,
+        "selected": 2,
+        "share_pct": 25.0
+      }
+    },
+    "by_operator": {
+      "REMOVE_ANNOTATION": {
+        "candidates": 2,
+        "selected": 2
+      },
+      "LITERAL": {
+        "candidates": 5,
+        "selected": 4
+      },
+      "REMOVE_CALL": {
+        "candidates": 2,
+        "selected": 2
+      }
+    },
+    "unsampled_operators": []
+  },
+  "mutants": [
+    {
+      "id": "M01",
+      "fingerprint": "92bb6a2f4d639abc",
+      "operator": "REMOVE_CALL",
+      "assertion_class": "side_effect",
+      "file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+      "method": "settleDaily",
+      "line": 32,
+      "column": 13,
+      "start_byte": 1186,
+      "end_byte": 1365,
+      "original": "jdbc.update(\"INSERT INTO SETTLEMENT(order_id, partner_id, amount_krw, status, processed_at) VALUES (?,?,?,?,?)\",\n                    o.orderId(), o.partnerId(), krw, \"DONE\", now);",
+      "replacement": ";",
+      "description": "호출문 삭제: jdbc.update(\"INSERT INTO SETTLEMENT(order_id, partner_id, amount_krw, status,...",
+      "weight": 10
+    },
+    {
+      "id": "M02",
+      "fingerprint": "4947325bfa8c4499",
+      "operator": "REMOVE_CALL",
+      "assertion_class": "side_effect",
+      "file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+      "method": "settleDaily",
+      "line": 34,
+      "column": 13,
+      "start_byte": 1378,
+      "end_byte": 1482,
+      "original": "jdbc.update(\"UPDATE ORDERS SET status = 'DONE', processed_at = ? WHERE order_id = ?\", now, o.orderId());",
+      "replacement": ";",
+      "description": "호출문 삭제: jdbc.update(\"UPDATE ORDERS SET status = 'DONE', processed_at = ? WHERE order_...",
+      "weight": 10
+    },
+    {
+      "id": "M03",
+      "fingerprint": "13e8d3519e583f32",
+      "operator": "REMOVE_ANNOTATION",
+      "assertion_class": "contract",
+      "file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+      "method": "settleDaily",
+      "line": 27,
+      "column": 5,
+      "start_byte": 909,
+      "end_byte": 923,
+      "original": "@Transactional",
+      "replacement": "",
+      "description": "어노테이션 제거: @Transactional",
+      "weight": 9
+    },
+    {
+      "id": "M04",
+      "fingerprint": "34b46d6bf1ed202e",
+      "operator": "REMOVE_ANNOTATION",
+      "assertion_class": "contract",
+      "file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+      "method": "settleDaily",
+      "line": 25,
+      "column": 5,
+      "start_byte": 799,
+      "end_byte": 838,
+      "original": "@Scheduled(cron = \"${app.settle.cron}\")",
+      "replacement": "",
+      "description": "어노테이션 제거: @Scheduled",
+      "weight": 7
+    },
+    {
+      "id": "M05",
+      "fingerprint": "55e9a53fcd6bbf81",
+      "operator": "LITERAL",
+      "assertion_class": "body",
+      "file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+      "method": "settleDaily",
+      "line": 31,
+      "column": 68,
+      "start_byte": 1130,
+      "end_byte": 1136,
+      "original": "\"1350\"",
+      "replacement": "\"\"",
+      "description": "문자열 리터럴 변조: \"1350\" -> \"\"",
+      "weight": 5
+    },
+    {
+      "id": "M06",
+      "fingerprint": "26493ac4c21f0c02",
+      "operator": "LITERAL",
+      "assertion_class": "body",
+      "file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+      "method": "settleDaily",
+      "line": 31,
+      "column": 86,
+      "start_byte": 1148,
+      "end_byte": 1149,
+      "original": "2",
+      "replacement": "3",
+      "description": "정수 리터럴 변조: 2 -> 3",
+      "weight": 5
+    },
+    {
+      "id": "M07",
+      "fingerprint": "08ac746167f5a87b",
+      "operator": "LITERAL",
+      "assertion_class": "body",
+      "file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+      "method": "settleDaily",
+      "line": 32,
+      "column": 25,
+      "start_byte": 1198,
+      "end_byte": 1297,
+      "original": "\"INSERT INTO SETTLEMENT(order_id, partner_id, amount_krw, status, processed_at) VALUES (?,?,?,?,?)\"",
+      "replacement": "\"\"",
+      "description": "문자열 리터럴 변조: \"INSERT INTO SETTLEMENT(ord... -> \"\"",
+      "weight": 5
+    },
+    {
+      "id": "M08",
+      "fingerprint": "21694fc3081692ac",
+      "operator": "LITERAL",
+      "assertion_class": "body",
+      "file": "${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+      "method": "settleDaily",
+      "line": 33,
+      "column": 54,
+      "start_byte": 1352,
+      "end_byte": 1358,
+      "original": "\"DONE\"",
+      "replacement": "\"\"",
+      "description": "문자열 리터럴 변조: \"DONE\" -> \"\"",
+      "weight": 5
+    }
+  ],
+  "note": "이 표본은 고위험 뮤턴트로 의도적으로 편향되어 있다. 산출 지표는 전수 mutation score가 아니라 표본 검출률이다. uncovered_operators 에 있는 연산자는 이 표본으로 전혀 검증되지 않았다.",
+  "plan_source": "run 내부 생성"
+}

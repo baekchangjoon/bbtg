@@ -1,0 +1,7 @@
+{
+  "class": "HealthPing",
+  "method": "execute",
+  "input_params": [],
+  "parameters": [],
+  "note": "isolation=db_per_test"
+}

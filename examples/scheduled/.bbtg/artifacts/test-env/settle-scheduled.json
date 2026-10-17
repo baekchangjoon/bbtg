@@ -1,0 +1,137 @@
+{
+  "project": {
+    "name": "settle-scheduled",
+    "build_system": "maven",
+    "java_version": "17",
+    "packaging": "jar",
+    "final_name": "settle-scheduled",
+    "version": "1.0.0-SNAPSHOT",
+    "artifact_file": "settle-scheduled-1.0.0-SNAPSHOT.jar",
+    "artifact_dir": "target"
+  },
+  "framework": {
+    "core": "spring-boot"
+  },
+  "server": {
+    "start_cmd": "mvn spring-boot:run",
+    "type": "spring-boot",
+    "port": 8080,
+    "url": "http://localhost:8080"
+  },
+  "context_path": null,
+  "database": {
+    "type": "mysql",
+    "url": "jdbc:mysql://localhost:3306/settledb",
+    "username": "settle_user",
+    "password": "settle_pass",
+    "driver_class_name": "com.mysql.cj.jdbc.Driver",
+    "ddl_files": [
+      ".bbtg/references/init-schema.sql",
+      "docker/init-db/00-init-schema.sql",
+      "docker/init-db/02-shedlock.sql",
+      "docker/init-db/03-quartz-mysql.sql",
+      "db/init-schema.sql"
+    ]
+  },
+  "brokers": [],
+  "batch": {
+    "present": false
+  },
+  "scheduling": {
+    "enabled": true,
+    "entry_points": 6
+  },
+  "quartz": {
+    "present": true,
+    "job_store_type": "jdbc",
+    "table_prefix": "QRTZ_",
+    "clustered": false,
+    "datasource": "primary",
+    "ddl_resource": "org/quartz/impl/jdbcjobstore/tables_mysql_innodb.sql"
+  },
+  "shedlock": {
+    "present": true,
+    "provider": "JdbcTemplateLockProvider",
+    "using_db_time": false,
+    "datasource": "primary"
+  },
+  "datasources": [],
+  "isolation": {
+    "db_per_test": {
+      "supported": true,
+      "reason": null,
+      "create_sql": "CREATE DATABASE `{name}`",
+      "grant_sql": "GRANT ALL ON `{name}`.* TO '{user}'@'%'",
+      "ddl_strategy": "files",
+      "ddl_files": [
+        "docker/init-db/00-init-schema.sql",
+        "docker/init-db/02-shedlock.sql",
+        "docker/init-db/03-quartz-mysql.sql"
+      ]
+    }
+  },
+  "scheduled": {
+    "service": "scheduled",
+    "inject_service": "scheduled-inject",
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "boot_version": "3.2.5",
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "compose_services": [
+      "scheduled",
+      "scheduled-inject"
+    ],
+    "warnings": []
+  },
+  "wiremock_ports": [],
+  "existing_infra": {
+    "docker_compose": "docker/docker-compose.yml",
+    "dockerfile": "docker/Dockerfile",
+    "init_db_dir": "docker/init-db"
+  },
+  "jacoco": {
+    "base_package": "com.example.settle",
+    "includes": "com.example.settle.*",
+    "exec_path": "jacoco-output/jacoco.exec",
+    "agent_mount": "/jacoco/jacocoagent.jar",
+    "output_mount": "/jacoco-output",
+    "env_var": "JAVA_TOOL_OPTIONS",
+    "note": "docker-compose에서 app 서비스에 JAVA_TOOL_OPTIONS로 agent 주입, volume으로 exec 파일 추출"
+  },
+  "otel": {
+    "purpose": "병렬 테스트 시 WireMock stub을 W3C baggage(tid)로 격리하기 위한 OTEL Java Agent",
+    "agent_version": "2.12.0",
+    "agent_source": "https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.12.0/opentelemetry-javaagent.jar",
+    "agent_target_path": "target/otel-agent/opentelemetry-javaagent.jar",
+    "container_path": "/app/opentelemetry-javaagent.jar",
+    "javaagent_option": "-javaagent:/app/opentelemetry-javaagent.jar",
+    "env": {
+      "OTEL_TRACES_EXPORTER": "none",
+      "OTEL_METRICS_EXPORTER": "none",
+      "OTEL_LOGS_EXPORTER": "none",
+      "OTEL_PROPAGATORS": "tracecontext,baggage"
+    },
+    "note": "Dockerfile에서 COPY로 이미지에 포함하고, docker-compose app 서비스 JAVA_TOOL_OPTIONS에 -javaagent로 주입한다. exporter는 none(테스트 전용), baggage propagator로 tid를 외부 연동 호출에 전파한다(generate-tests.md Step 3-C 참조)."
+  },
+  "docker_compose": {
+    "files_to_generate": [
+      "docker/Dockerfile",
+      "docker/docker-compose.yml",
+      "docker/docker-compose.coverage.yml",
+      "docker/init-db/"
+    ],
+    "services": [
+      "app",
+      "mysql",
+      "wiremock",
+      "scheduled",
+      "scheduled-inject"
+    ],
+    "note": "모든 서비스를 docker-compose로 관리. app은 Dockerfile로 빌드한다. app 서비스에는 OTEL Java Agent(-javaagent) + OTEL_* env를 포함하고, coverage override(docker-compose.coverage.yml)에서는 OTEL + JaCoCo 이중 agent를 주입한다. 스케줄 진입점이 있으므로 recipes.compose_scheduled 의 scheduled/scheduled-inject 서비스(profiles: [scheduled], 장기 실행·restart no)와 db --default-time-zone=+00:00 을 반영한다."
+  },
+  "analysis_meta": {
+    "timestamp": "2026-10-17T18:05:10Z"
+  },
+  "recipes": {
+    "compose_scheduled": "services:\n  db:\n    image: mysql:8\n    command: [\"--character-set-server=utf8mb4\", \"--collation-server=utf8mb4_0900_ai_ci\", \"--max-connections=300\", \"--default-time-zone=+00:00\"]\n    environment: { MYSQL_ROOT_PASSWORD: root_pass, MYSQL_DATABASE: \"settledb\", MYSQL_USER: \"settle_user\", MYSQL_PASSWORD: \"settle_pass\" }\n    ports: [\"13307:3306\"]\n    volumes: [\"./init-db:/docker-entrypoint-initdb.d:ro\"]\n    healthcheck: { test: [\"CMD\", \"mysqladmin\", \"ping\", \"-h\", \"127.0.0.1\", \"-usettle_user\", \"-psettle_pass\"], interval: 3s, timeout: 3s, retries: 60 }\n  wiremock:\n    image: wiremock/wiremock:3.5.4\n    ports: [\"9091:8080\"]\n  scheduled:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [scheduled]\n    restart: \"no\"\n    depends_on: { db: { condition: service_healthy } }\n    environment:\n      TZ: UTC\n      SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC\"\n      SPRING_DATASOURCE_USERNAME: \"settle_user\"\n      SPRING_DATASOURCE_PASSWORD: \"settle_pass\"\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\"]\n    entrypoint: [\"java\", \"-jar\", \"/app/app.jar\"]\n  scheduled-inject:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [scheduled]\n    restart: \"no\"\n    depends_on: { db: { condition: service_healthy } }\n    environment:\n      TZ: UTC\n      SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC\"\n      SPRING_DATASOURCE_USERNAME: \"settle_user\"\n      SPRING_DATASOURCE_PASSWORD: \"settle_pass\"\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\", \"./bbtg-override:/bbtg:ro\"]\n    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib\", \"org.springframework.boot.loader.launch.PropertiesLauncher\"]\n"
+  }
+}

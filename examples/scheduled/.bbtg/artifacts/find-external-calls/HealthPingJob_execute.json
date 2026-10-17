@@ -1,0 +1,17 @@
+{
+  "class": "HealthPingJob",
+  "package": "com.example.settle.quartz",
+  "files_analyzed": [
+    {
+      "class": "HealthPingJob",
+      "file": "src/main/java/com/example/settle/quartz/HealthPingJob.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [],
+  "method_filter": "execute"
+}

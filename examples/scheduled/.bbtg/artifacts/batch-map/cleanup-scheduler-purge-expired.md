@@ -1,0 +1,59 @@
+# com.example.settle.schedule.CleanupScheduler#purgeExpired Batch Map
+
+- kind: scheduled_method
+- source_file: ${WORK_DIR}/bbtg-gen-sched/src/main/java/com/example/settle/schedule/CleanupScheduler.java
+- file_stem: cleanup-scheduler-purge-expired
+- start_method: com.example.settle.schedule.CleanupScheduler.purgeExpired (async=False, transactional=False)
+
+## 트리거
+
+| 항목 | 값 |
+|---|---|
+| kind | scheduled.hardcoded |
+| attribute | cron |
+| value | 0 0 3 * * * |
+| property | - |
+| default | - |
+| zone | - |
+| prefer | inject |
+| paths | inject |
+| property_path | unsupported |
+| unsupported_reason | 트리거 하드코딩(cron=0 0 3 * * *) |
+| extra_await_seconds | 0 |
+
+## 주입(injection)
+
+- supported: True
+- hint: boot-maven-plugin
+- launcher_class: org.springframework.boot.loader.launch.PropertiesLauncher
+- loader_path: /bbtg,BOOT-INF/classes,BOOT-INF/lib
+- boot_version: 3.2.5
+
+## 격리
+
+- mode: db_per_test
+- supported: True
+- components: primary=spring.datasource, quartz=primary, shedlock=primary
+- ddl_strategy: files
+- schema_template: settledb_${TID}
+- ddl: docker/init-db/00-init-schema.sql, docker/init-db/02-shedlock.sql, docker/init-db/03-quartz-mysql.sql
+
+## 동거 작업
+
+| kind | name | trigger | cron | zone | cron_dialect |
+|---|---|---|---|---|---|
+| scheduled_method | com.example.settle.schedule.RateRefresher#refresh | scheduled.externalized | - | - | spring |
+| scheduled_method | com.example.settle.schedule.ReportMailer#sendAsync | scheduled.externalized | - | - | spring |
+| scheduled_method | com.example.settle.schedule.SettleScheduler#settleDaily | scheduled.externalized | - | - | spring |
+| quartz_job | settle.nightly | quartz.jdbc | - | - | quartz |
+| quartz_job | health.ping | quartz.jdbc | 0 0 4 * * ? | - | quartz |
+
+## 병렬 격리 판정
+
+- verdict: shared_scan
+- 테이블 ORDERS: read_write
+- 근거: JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan
+
+## 경고
+
+- 없음

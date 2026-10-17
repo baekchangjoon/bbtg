@@ -1,0 +1,64 @@
+# bbtg generate-scheduled-tests Pre-Step — settle-scheduled 블랙박스 테스트 환경 (prepare-test-env recipes.compose_scheduled 반영).
+# db·wiremock 은 run-scheduled-job 의 `up -d --wait` 로 뜬다. scheduled(프로퍼티 경로, SUT 원래 entrypoint, 장기 실행)와
+# scheduled-inject(주입 경로, PropertiesLauncher + /bbtg 오버라이드, 단발)는 profiles: [scheduled] 라 런처의 `run` 으로만 뜬다.
+services:
+  db:
+    image: mysql:8
+    environment:
+      MYSQL_ROOT_PASSWORD: root_pass
+      MYSQL_DATABASE: settledb
+      MYSQL_USER: settle_user
+      MYSQL_PASSWORD: settle_pass
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--max-connections=300", "--default-time-zone=+00:00"]
+    ports:
+      - "13307:3306"
+    volumes:
+      - ./init-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # TCP(127.0.0.1)로 확인한다 — 초기화 중 임시 서버(--skip-networking)는 소켓 ping 에만 응답하므로 init 완료 전 healthy 오판을 막는다
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-usettle_user", "-psettle_pass"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+
+  wiremock:
+    image: wiremock/wiremock:3.5.4
+    ports:
+      - "9091:8080"
+
+  scheduled:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    profiles: [scheduled]
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy }
+      wiremock: { condition: service_started }
+    environment:
+      TZ: UTC
+      SPRING_DATASOURCE_URL: "jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC"
+      SPRING_DATASOURCE_USERNAME: settle_user
+      SPRING_DATASOURCE_PASSWORD: settle_pass
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}     # 런처가 -e 로 덮어쓴다 (JaCoCo agent)
+    volumes:
+      - ./jacoco-agent:/jacoco
+      - ./jacoco-output:/jacoco-output
+    entrypoint: ["java", "-jar", "/app/app.jar"]
+
+  scheduled-inject:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    profiles: [scheduled]
+    restart: "no"
+    depends_on:
+      db: { condition: service_healthy }
+      wiremock: { condition: service_started }
+    environment:
+      TZ: UTC
+      SPRING_DATASOURCE_URL: "jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC"
+      SPRING_DATASOURCE_USERNAME: settle_user
+      SPRING_DATASOURCE_PASSWORD: settle_pass
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}     # 런처가 -e 로 덮어쓴다 (JaCoCo agent)
+    volumes:
+      - ./jacoco-agent:/jacoco
+      - ./jacoco-output:/jacoco-output
+      - ./bbtg-override:/bbtg:ro
+    entrypoint: ["java", "-cp", "/app/app.jar", "-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib", "org.springframework.boot.loader.launch.PropertiesLauncher"]

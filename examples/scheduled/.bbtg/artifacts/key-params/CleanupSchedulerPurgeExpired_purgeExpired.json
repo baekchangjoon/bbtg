@@ -1,0 +1,7 @@
+{
+  "class": "CleanupSchedulerPurgeExpired",
+  "method": "purgeExpired",
+  "input_params": [],
+  "parameters": [],
+  "note": "isolation=db_per_test"
+}
