@@ -5,210 +5,20 @@
 → 실행별 exec 머지 → 리포트 → 누수 검사. coverage_tools 의 함수를 재사용한다 (복제 금지).
 """
 from __future__ import annotations
-import argparse, atexit, json, os, re, secrets, shutil, signal, subprocess, sys, time
+import argparse, json, os, secrets, shutil, sys
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib.coverage_tools import (  # noqa: E402
     detect_build_system, load_test_assets_scan, resolve_test_invocation, find_jacoco_jar, find_jacoco_common_version,
     compose_cmd, compose_dir, build_sys_props, build_test_command, parse_test_counts, generate_report, print_summary, redact_sys_props,
-    redact_text, precheck_compose)
+    redact_text, precheck_compose,
+    EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK, _ACTIVE, DRAIN_TIMEOUT, RUN_ID_RE,
+    normalize_project_name, valid_run_id, parallelism_props, tag_props, package_command, prepare_run_dir, run_exec_files,
+    tail_lines, kill_process_group, drain_after_kill, run_test_process, build_batch_sys_props, leak_check,
+    install_signal_cleanup, write_run_record, summarize_runs, merge_exec, run_step)
 
-EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK = 0, 1, 3, 4
 LAUNCH_TAIL_LINES = 200                       # spec §4.2: 실행 기록 stdout_tail 은 200줄
-_ACTIVE = {"proc": None}                      # 실행 중인 테스트 프로세스 (시그널 시 프로세스 그룹째 종료)
-
-
-def normalize_project_name(name: str) -> str:
-    out = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
-    return out or "bbtg"
-
-
-RUN_ID_RE = re.compile(r"^[A-Za-z0-9]{1,10}$")
-
-
-def valid_run_id(run_id: str) -> bool:
-    """tid = "T" + runId + JVM nonce(4) + seq(4) 이고 생성 테스트는 "P" + tid 를 파티션 키(예: PARTNER_ID varchar(20))로 쓴다
-    → runId 는 영숫자 10자 이하여야 컨테이너 이름·exec 파일명·업무 키 길이 예산 안에 든다."""
-    return bool(RUN_ID_RE.match(run_id or ""))
-
-
-def parallelism_props(n) -> list:
-    return ["-Djunit.jupiter.execution.parallel.config.fixed.parallelism=%d" % (n or 2)]
-
-
-def tag_props(include_tags: str, build: str = "maven") -> list:
-    """진단 전용 테스트(@Tag("diagnostic"))는 기본 제외하고, --include-tags 가 주어지면 그 태그만 선택한다.
-
-    Maven surefire 의 groups/excludedGroups 시스템 프로퍼티만 지원한다. Gradle 은 build.gradle 의
-    useJUnitPlatform { includeTags/excludeTags } 가 필요하므로 --include-tags 를 거부하고 안내한다.
-    """
-    if build == "gradle":
-        if include_tags:
-            print("❌ " + "--include-tags 는 Maven 전용입니다. Gradle 은 build.gradle 의 useJUnitPlatform { includeTags '%s' } 태스크를 만들고 --test-task 로 지정하세요" % include_tags)
-            raise SystemExit(EXIT_PRECHECK)
-        return []
-    if include_tags:
-        return ["-Dgroups=%s" % include_tags]
-    return ["-DexcludedGroups=diagnostic"]
-
-
-def package_command(build: str) -> list:
-    """compose build 전에 Dockerfile 이 COPY 할 실행 가능 jar 를 만드는 명령 (Maven: repackage 포함, Gradle: bootJar)."""
-    if build == "gradle":
-        return ["./gradlew", "-q", "bootJar"]
-    return ["mvn", "-q", "-DskipTests", "package"]
-
-
-def prepare_run_dir(run_dir: Path, launch_mode: bool) -> Path:
-    """invocation 시작 시 실행 기록 디렉터리를 비운다 — 같은 --run-id 재사용 시 이전 기록이 summary 를 부풀리지 않게.
-    --launch 모드는 launch.json 만 갱신하므로 비우지 않는다."""
-    if not launch_mode and run_dir.exists():
-        shutil.rmtree(run_dir)
-    run_dir.mkdir(parents=True, exist_ok=True)
-    return run_dir
-
-
-def run_exec_files(out_dir: Path, run_id: str) -> list:
-    """이 run-id 의 실행별 exec 만 (`batch-T<runId><nonce 4><seq 4>.exec`) — 다른 run-id 의 잔재는 지우지도 머지하지도 않는다."""
-    rx = re.compile(r"^batch-T%s[0-9A-Z]{4}\d{4}\.exec$" % re.escape(run_id))
-    return sorted(p for p in out_dir.glob("batch-T%s*.exec" % run_id) if rx.match(p.name))
-
-
-def tail_lines(text: str, n: int) -> str:
-    return "\n".join((text or "").splitlines()[-n:])
-
-
-def kill_process_group(proc) -> None:
-    """start_new_session=True 로 띄운 테스트 프로세스와 그 자식(mvn → surefire fork → docker compose run …)을 그룹째 종료."""
-    if proc is None or proc.poll() is not None:
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=10)
-    except ProcessLookupError:
-        pass
-
-
-DRAIN_TIMEOUT = 10
-
-
-def drain_after_kill(proc, timeout: int = DRAIN_TIMEOUT):
-    """그룹 kill 뒤 남은 출력을 유계 시간 안에 회수한다. 그룹 밖 프로세스(setsid 한 손자 등)가 파이프를 쥐고 있으면
-    communicate() 가 무한정 막히므로: timeout 초과 → SIGKILL 재시도 → 다시 timeout 초과면 파이프를 닫고 포기한다.
-    Returns: (stdout, stderr)"""
-    try:
-        return proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
-    try:
-        proc.kill()
-    except ProcessLookupError:
-        pass
-    try:
-        return proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        for pipe in (proc.stdout, proc.stderr):
-            try:
-                if pipe:
-                    pipe.close()
-            except OSError:
-                pass
-        note = "\n⚠️  출력 회수 중단 — 종료 후 %ds×2 동안 파이프가 닫히지 않음 (프로세스 그룹 밖 자식이 파이프를 쥐고 있음)" % timeout
-        return "", note
-
-
-def run_test_process(cmd: list, cwd: Path, timeout: int, run_id: str, docker_cmd=("docker",), drain_timeout: int = DRAIN_TIMEOUT):
-    """테스트 프로세스를 새 세션(프로세스 그룹)으로 실행한다. 타임아웃이면 그룹 kill → 유계 출력 회수 → 누수 정리 후 timed_out=True.
-    Returns: (returncode, stdout, stderr, timed_out, leaked)"""
-    proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-    _ACTIVE["proc"] = proc
-    try:
-        out, err = proc.communicate(timeout=timeout)
-        return proc.returncode, out, err, False, []
-    except subprocess.TimeoutExpired:
-        kill_process_group(proc)
-        out, err = drain_after_kill(proc, drain_timeout)
-        return proc.returncode, out, err, True, leak_check(run_id, docker_cmd)
-    finally:
-        _ACTIVE["proc"] = None
-
-
-def build_batch_sys_props(run_id, compose_file, project_name, jacoco_opts, no_coverage) -> list:
-    argv = ["docker", "compose", "-f", compose_file, "-p", project_name, "run", "--rm"]
-    return ["-Dtest.run.id=%s" % run_id, "-Dtest.batch.launcher=docker",
-            "-Dtest.batch.launch-argv=%s" % json.dumps(argv, ensure_ascii=False),   # 비ASCII 경로를 그대로 (BatchLauncher 는 \uXXXX 도 해석)
-            "-Dtest.batch.jacoco-opts=%s" % ("" if no_coverage else jacoco_opts)]
-
-
-def leak_check(run_id: str, docker_cmd=("docker",)) -> list:
-    ps = subprocess.run(list(docker_cmd) + ["ps", "-aq", "--filter", "label=bbtg.run=%s" % run_id], capture_output=True, text=True)
-    ids = ps.stdout.split()
-    if ids:
-        subprocess.run(list(docker_cmd) + ["rm", "-f"] + ids, capture_output=True)
-    return ids
-
-
-def install_signal_cleanup(run_id: str, docker_cmd=("docker",)):
-    def _cleanup(signum=None, frame=None):
-        kill_process_group(_ACTIVE["proc"])          # 먼저 테스트 프로세스 그룹을 죽여 새 컨테이너가 더 생기지 않게 한 뒤
-        leaked = leak_check(run_id, docker_cmd)       # 라벨 범위로 남은 컨테이너를 정리한다
-        if signum is not None:
-            print("\n⚠️  시그널 %s — bbtg.run=%s 컨테이너 %d개 정리 후 종료" % (signum, run_id, len(leaked)), file=sys.stderr)
-            sys.exit(128 + int(signum))
-        return leaked
-    signal.signal(signal.SIGINT, _cleanup)
-    signal.signal(signal.SIGTERM, _cleanup)
-    atexit.register(lambda: leak_check(run_id, docker_cmd))
-    return _cleanup
-
-
-def write_run_record(run_dir: Path, tid, args, exit_code, started_at, ended_at, stdout_tail, exec_bytes, container):
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / ("%s.json" % tid)).write_text(json.dumps({"tid": tid, "args": [redact_text(x) for x in args], "exit_code": exit_code, "started_at": started_at,
-        "ended_at": ended_at, "stdout_tail": redact_text(stdout_tail), "exec_bytes": exec_bytes, "container": container}, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-def summarize_runs(run_dir: Path) -> dict:
-    runs = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(run_dir.glob("*.json")) if p.name != "summary.json"]
-    def ts(s): return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-    events = sorted([(ts(r["started_at"]), 1) for r in runs] + [(ts(r["ended_at"]), -1) for r in runs], key=lambda e: (e[0], e[1]))
-    cur = peak = 0
-    for _, d in events:
-        cur += d; peak = max(peak, cur)
-    total = sum(ts(r["ended_at"]) - ts(r["started_at"]) for r in runs)
-    summary = {"runs": len(runs), "total_seconds": round(total, 1), "avg_seconds": round(total / len(runs), 1) if runs else 0.0, "max_concurrency": peak}
-    (run_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    return summary
-
-
-def merge_exec(exec_files: list, dest: Path, jacoco_cli: Path) -> int:
-    files = [p for p in exec_files if p.exists() and p.stat().st_size > 0]
-    if not files:
-        return 0
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["java", "-jar", str(jacoco_cli), "merge"] + [str(p) for p in files] + ["--destfile", str(dest)], check=True, capture_output=True)
-    return len(files)
-
-
-def run_step(cmd: list, cwd: Path, label: str, env=None) -> None:
-    """준비 단계(compose up/패키징/이미지 빌드) 실행. 출력 꼬리는 redact_text 를 거쳐 보여 주고, 실패하면 traceback 대신 EXIT_TESTS."""
-    p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, env=env)
-    tail = tail_lines((p.stdout or "") + (p.stderr or ""), 40)
-    if p.returncode != 0:
-        print(redact_text(tail))
-        print("❌ %s 실패 (rc=%d): %s" % (label, p.returncode, " ".join(redact_sys_props(cmd))))
-        sys.exit(EXIT_TESTS)
-    if tail.strip():
-        print(redact_text(tail_lines(tail, 10)))
 
 
 def main():
@@ -260,7 +70,7 @@ def main():
             print("❌ JaCoCo agent/cli JAR 을 찾을 수 없습니다 (server-coverage 와 동일한 안내 참조)"); sys.exit(EXIT_PRECHECK)
         agent_dir = cdir / "jacoco-agent"; agent_dir.mkdir(exist_ok=True)
         if not (agent_dir / "jacocoagent.jar").exists():
-            import shutil; shutil.copy2(agent, agent_dir / "jacocoagent.jar")
+            shutil.copy2(agent, agent_dir / "jacocoagent.jar")
         out_dir = cdir / "jacoco-output"; out_dir.mkdir(exist_ok=True)
         for old in run_exec_files(out_dir, run_id): old.unlink()          # 이 run-id 의 잔재만 (다른 실행의 exec 는 건드리지 않는다)
         jacoco_opts = "-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/batch-${TID}.exec,append=false,includes=%s.*" % a.base_package
