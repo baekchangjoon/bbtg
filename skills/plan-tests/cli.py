@@ -1266,8 +1266,33 @@ def _batch_focal(bm: dict):
         path = src_root / (fqn.replace(".", "/") + ".java")
         if path.exists():
             return str(path), method
-    sys.exit("[plan-tests] batch-map 에 사용자 코드 시작 메서드가 없습니다 "
-             "(processor/tasklet/writer 가 모두 프레임워크 구현체)")
+    return None, None          # reader/writer 모두 프레임워크 구현체 — 호출자가 batch-map 만으로 케이스를 만든다 (E5)
+
+
+FRAMEWORK_ONLY_NOTE = "프레임워크 reader/writer — 사용자 코드 없음"
+
+
+def build_framework_only_batch_plan(bm: dict) -> tuple:
+    """사용자 코드 시작 메서드가 없는 Job(예: JdbcCursorItemReader → JdbcBatchItemWriter)의 케이스를 batch-map 만으로 만든다.
+
+    happyPath 1건 + validator required 키별 invalidInput_<key>_missing + fault_tolerance 기반 Skip Path.
+    Returns: (test_cases, params) — params 는 key-params 산출물로 저장할 합성 파라미터.
+    """
+    contract = ((bm.get("launch") or {}).get("parameters_contract")) or {}
+    required = list(contract.get("required") or [])
+    tables = [t["name"] for s in bm.get("steps", []) for t in (s.get("reader") or {}).get("input_tables", [])]
+    test_cases = [{
+        "id": "happyPath_%s_completes" % re.sub(r"\W+", "_", bm.get("file_stem") or bm.get("name") or "job").strip("_"),
+        "prefix": "happyPath", "param": None,
+        "condition": "reader 조건(%s)에 맞는 행을 setup 으로 넣고 필수 JobParameter 를 채워 실행" % (", ".join(tables) or "입력 없음"),
+        "expected": {"job_status": "COMPLETED", "note": FRAMEWORK_ONLY_NOTE + " — step_counts·업무 테이블은 setup 데이터로 결정"},
+        "source": "batch-map (%s)" % FRAMEWORK_ONLY_NOTE}]
+    params = [{"name": k, "accessor": k, "impact": "RED", "batch_source": "job_parameter",
+               "reasons": [{"type": "VALIDATOR_REQUIRED", "location": "batch-map parameters_contract", "depth": 0,
+                            "detail": "DefaultJobParametersValidator required"}],
+               "test_suggestion": "필수 JobParameter 누락 → launch 거부"} for k in required]
+    _add_batch_cases(test_cases, bm, params)
+    return test_cases, params
 
 
 def _add_batch_cases(test_cases: list, bm: dict, params: list = None) -> None:
@@ -1737,6 +1762,32 @@ def _normalize_scenarios_output(scenarios_output: dict, method_name: str) -> dic
     return scenarios_output
 
 
+def _emit_framework_only_plan(bm: dict, args) -> None:
+    """E5: 사용자 코드가 없는 배치 Job — rc 0 으로 batch-map 기반 계획을 저장·출력한다 (note 에 사유 기록)."""
+    print("[plan-tests] %s: batch-map 만으로 케이스를 만듭니다" % FRAMEWORK_ONLY_NOTE, file=sys.stderr)
+    test_cases, params = build_framework_only_batch_plan(bm)
+    stem = bm.get("file_stem") or bm.get("name") or "job"
+    warnings = [{"category": "Bean Validation",
+                 "message": "Bean Validation 미적용 — 배치 입력은 JobParameters/프로그램 인자/테이블 상태로 주입된다",
+                 "source_skill": "plan-tests"},
+                {"category": "Batch", "message": FRAMEWORK_ONLY_NOTE + " — collect-key-params/collect-test-scenarios 를 건너뛰고 "
+                 "batch-map(parameters_contract, fault_tolerance, reader 테이블)만으로 케이스를 도출", "source_skill": "plan-tests"}]
+    params_output = {"class": stem, "method": "job", "input_params": [], "parameters": params, "note": FRAMEWORK_ONLY_NOTE}
+    key_params_file = _save_key_params(params_output, args.output, args.key_params_output, stem, "job")
+    md = generate_markdown(stem, "job", params_output, {}, test_cases, warnings)
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output_file = out_dir / ("%s.md" % stem)
+    output_file.write_text(md, encoding="utf-8")
+    print("[OK] Artifact saved: %s" % output_file, file=sys.stderr)
+    print(json.dumps({
+        "class": stem, "method": "job", "artifact_path": str(output_file), "key_params_path": str(key_params_file),
+        "note": FRAMEWORK_ONLY_NOTE, "test_cases": test_cases,
+        "summary": {k: len([tc for tc in test_cases if tc["prefix"] == k]) for k in ("happyPath", "invalidInput", "errorPath", "skipPath")}
+                   | {"total": len(test_cases)},
+        "cross_check_warnings": warnings}, ensure_ascii=False, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generate required test case mapping from param analysis + test scenarios")
     parser.add_argument("--file", required=False, help="Service Java file path (--entry-kind http)")
@@ -1758,6 +1809,9 @@ def main():
             parser.error("--entry-kind batch 에는 --batch-map 이 필요합니다")
         batch_map = json.loads(Path(args.batch_map).read_text(encoding="utf-8"))
         file_path, method_name = _batch_focal(batch_map)
+        if file_path is None:
+            _emit_framework_only_plan(batch_map, args)
+            return
     elif not (args.file and args.method):
         parser.error("--entry-kind http 에는 --file 과 --method 가 필요합니다")
     else:
@@ -1767,7 +1821,7 @@ def main():
     # --- Step 1: Run collect-key-params ---
     print(f"[1/4] Running collect-key-params on {file_path}::{method_name}...", file=sys.stderr)
     params_output = run_skill("collect-key-params", ["--file", file_path, "--method", method_name]
-                              + (["--entry-kind", "batch"] if batch_map else []))
+                              + (["--entry-kind", "batch", "--batch-map", args.batch_map] if batch_map else []))
     if not params_output:
         print("[ERROR] collect-key-params returned no output", file=sys.stderr)
         sys.exit(1)

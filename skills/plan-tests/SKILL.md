@@ -110,10 +110,16 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 
 - **대상 메서드**: `--file`/`--method` 대신 batch-map에서 고른다. processor → tasklet → writer → reader
   순서(모든 step의 processor를 먼저 본다)로 첫 번째 사용자 코드 시작 메서드를 쓰고(runner 종류는 `runner.class/start_method`),
-  소스는 FQN으로 `src/main/java` 아래에서 찾는다. 없으면 오류로 종료한다.
+  소스는 FQN으로 `src/main/java` 아래에서 찾는다. 사용자 코드 시작 메서드가 하나도 없으면(reader·writer 모두 프레임워크 구현체)
+  오류로 끝내지 않고 batch-map 만으로 계획을 만든다(rc 0): `happyPath_{file_stem}_completes` 1건, validator `required` 키마다
+  `invalidInput_{key}_missing`(NOT_LAUNCHED), `fault_tolerance` 기반 Skip Path. 출력 `note`·cross_check_warnings 에
+  "프레임워크 reader/writer — 사용자 코드 없음" 을 남기고 key-params 는 `key-params/{file_stem}_job.json` 에 저장한다.
 - **taint 소스**: `collect-key-params --entry-kind batch`가 `@Value("#{jobParameters['x']}")` 필드,
   `jobParameters.getXxx("x")`, `args[i]`, `getOptionValues("k")`/`containsOption("k")`(`--k`)를
   입력으로 추적한다. 결과 `parameters[].batch_source`는 `job_parameter` 또는 `program_arg`다.
+  `--batch-map` 을 함께 넘겨 batch-map reader 의 `where_bound_to`(컬럼 → `jobParameters['k']`)를 파라미터 `k` 의
+  `DB_WHERE` 근거(`detail: reader WHERE <COL> = :<k>`)로 등록한다 — SQL 을 다시 파싱하지 않는다. 코드가 직접 참조하지 않는
+  JobParameter 도 이 근거로 RED 파라미터가 된다.
 - **생략되는 단계**: HTTP 메서드 감지와 Bean Validation 수집은 하지 않는다.
   대신 cross_check_warnings에 "Bean Validation 미적용 — 배치 입력은 JobParameters/프로그램 인자/테이블 상태로 주입된다"가 들어간다.
   `collect-test-scenarios`에는 `--http-method BATCH`를 넘긴다(설명 레이블로만 쓰인다).

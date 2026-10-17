@@ -48,6 +48,8 @@ def main():
     ap.add_argument("--method", required=True, help="Target method name")
     ap.add_argument("--entry-kind", choices=["http", "batch"], default="http",
                     help="batch: JobParameters/프로그램 인자를 추가 taint 소스로 등록")
+    ap.add_argument("--batch-map", default=None,
+                    help="batch: inspect-batch 산출물 — reader where_bound_to 를 해당 JobParameter 의 DB_WHERE 근거로 등록 (spec §4.5(3))")
     args = ap.parse_args()
 
     file_path = Path(args.file)
@@ -114,6 +116,8 @@ def main():
             kind = batch_ctx["kinds"].get(p.get("accessor"))
             if kind:
                 p["batch_source"] = kind
+        if args.batch_map:
+            _apply_batch_map_where(classified, json.loads(Path(args.batch_map).read_text(encoding="utf-8")))
 
     # Step 3b: Promote important internal params that map to input DTO fields
     # These are fields accessed through internal transformation (mapper conversion)
@@ -215,6 +219,38 @@ def main():
     }
 
     print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def _apply_batch_map_where(classified: list, batch_map: dict) -> None:
+    """batch-map 의 reader where_bound_to(컬럼 → jobParameters['k'])를 파라미터 k 의 DB_WHERE 사용처로 등록한다.
+
+    SQL 을 다시 파싱하지 않고 inspect-batch 결과를 그대로 쓴다. 파라미터가 아직 없으면(코드에서 직접 참조하지 않는
+    JobParameter) batch_source=job_parameter 로 새로 추가한다.
+    """
+    by_name = {}
+    for p in classified:          # 같은 이름이 둘이면(item.getPartnerId() 와 JobParameter 필드) JobParameter 쪽에 붙인다
+        if p["name"] not in by_name or p.get("batch_source") == "job_parameter":
+            by_name[p["name"]] = p
+    for step in batch_map.get("steps", []):
+        reader = step.get("reader") or {}
+        for col, ref in (reader.get("where_bound_to") or {}).items():
+            m = re.search(r"jobParameters\['([^']+)'\]", ref or "")
+            if not m:
+                continue
+            key = m.group(1)
+            reason = {"type": DB_WHERE, "location": "batch-map %s reader" % step.get("name", "?"), "depth": 0,
+                      "detail": "reader WHERE %s = :%s" % (col, key)}
+            p = by_name.get(key)
+            if p is None:
+                p = {"name": key, "accessor": key, "dto": None, "impact": "RED", "reasons": [], "depth_used": [0],
+                     "test_suggestion": "reader WHERE 조건 — 일치/불일치 행을 setup 으로 넣어 처리 범위를 검증",
+                     "batch_source": "job_parameter"}
+                classified.append(p)
+                by_name[key] = p
+            if not any(r.get("type") == DB_WHERE and r.get("detail") == reason["detail"] for r in p["reasons"]):
+                p["reasons"].append(reason)
+            p["impact"] = "RED"
+            p.setdefault("batch_source", "job_parameter")
 
 
 _JOBPARAM_FIELD_RE = re.compile(r"#\{\s*jobParameters\[\s*'([^']+)'\s*\]\s*\}")

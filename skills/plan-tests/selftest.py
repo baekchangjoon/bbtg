@@ -885,6 +885,52 @@ _fbm = {"source_file": str(_ftmp / "Rd.java"), "steps": [
 check("REQ-012: processor(step2) 가 reader(step1) 보다 우선", pt._batch_focal(_fbm)[1], "process")
 
 
+# REQ-011 (E3): --entry-kind batch 인데 --batch-map 없음 → argparse 오류 rc=2
+_e3 = _subprocess.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "batch"], capture_output=True, text=True)
+check("REQ-011: --entry-kind batch without --batch-map → rc 2", (_e3.returncode, "--batch-map" in _e3.stderr), (2, True))
+
+# REQ-013 (E4): batch-map reader where_bound_to → 해당 JobParameter 의 DB_WHERE (detail: reader WHERE <col> = :<param>)
+_e4map = Path(_tempfile.mkdtemp()) / "bm.json"
+_e4map.write_text(_json.dumps({"steps": [{"name": "s", "reader": {"where_bound_to": {"PARTNER_ID": "jobParameters['partnerId']", "REGION": "jobParameters['region']"}}}]}), encoding="utf-8")
+_k4 = run_key_params_source(_PROC, "process", extra_args=["--entry-kind", "batch", "--batch-map", str(_e4map)])
+_jp = [p for p in _k4["parameters"] if p.get("batch_source") == "job_parameter"]
+_jpn = {p["name"]: p for p in _jp}
+check("REQ-013: E4 where_bound_to → partnerId DB_WHERE reason",
+      any(r["type"] == "DB_WHERE" and r["detail"] == "reader WHERE PARTNER_ID = :partnerId" for r in _jpn.get("partnerId", {}).get("reasons", [])), True)
+check("REQ-013: E4 코드가 참조하지 않는 JobParameter 도 RED 로 등록", (_jpn.get("region", {}).get("impact"), [r["detail"] for r in _jpn.get("region", {}).get("reasons", [])]),
+      ("RED", ["reader WHERE REGION = :region"]))
+_k4h = run_key_params_source(_PROC, "process", extra_args=["--entry-kind", "batch"])
+check("REQ-013: E4 --batch-map 없으면 reader DB_WHERE 없음",
+      any("reader WHERE" in str(r.get("detail")) for p in _k4h["parameters"] for r in p["reasons"]), False)
+
+# REQ-012 (E5): 사용자 코드 시작 메서드가 없는 Job → rc 1 대신 batch-map 만으로 happyPath + required 누락 케이스 + note
+_e5root = Path(_tempfile.mkdtemp()) / "src" / "main" / "java" / "p"
+_e5root.mkdir(parents=True)
+(_e5root / "Cfg.java").write_text("package p; class Cfg {}")
+_e5map = _e5root.parent.parent.parent.parent / "fw.json"
+_e5map.write_text(_json.dumps({
+    "kind": "batch_job", "name": "fwJob", "file_stem": "fwJob", "source_file": str(_e5root / "Cfg.java"),
+    "launch": {"parameters_contract": {"validator": "DefaultJobParametersValidator", "required": ["asOf"], "optional": ["bbtg.tid"]}},
+    "steps": [{"name": "s", "type": "chunk",
+               "reader": {"class": "org.springframework.batch.item.database.JdbcCursorItemReader", "start_method": None, "input_tables": [{"name": "LEDGER", "where_columns": []}]},
+               "writer": {"class": "org.springframework.batch.item.database.JdbcBatchItemWriter", "start_method": None},
+               "fault_tolerance": {"skip": [], "skip_limit": None, "retry": []}}],
+    "exit_code": {"generator": "none"}}), encoding="utf-8")
+_e5out = Path(_tempfile.mkdtemp())
+_e5 = _subprocess.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "batch", "--batch-map", str(_e5map), "--output", str(_e5out / "test-plan")],
+                      capture_output=True, text=True)
+try:
+    _e5j = _json.loads(_e5.stdout)
+except _json.JSONDecodeError:
+    _e5j = {"test_cases": [], "_stderr": _e5.stderr}
+_e5ids = {tc["id"]: tc for tc in _e5j.get("test_cases", [])}
+check("REQ-012: E5 프레임워크 전용 Job → rc 0 + note", (_e5.returncode, _e5j.get("note")), (0, "프레임워크 reader/writer — 사용자 코드 없음"))
+check("REQ-012: E5 happyPath + required 누락(NOT_LAUNCHED)",
+      (sorted(_e5ids), _e5ids.get("invalidInput_asOf_missing", {}).get("expected", {}).get("job_status"), _e5ids.get("happyPath_fwJob_completes", {}).get("expected", {}).get("job_status")),
+      (["happyPath_fwJob_completes", "invalidInput_asOf_missing"], "NOT_LAUNCHED", "COMPLETED"))
+check("REQ-012: E5 산출물 저장", (_e5out / "test-plan" / "fwJob.md").exists(), True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

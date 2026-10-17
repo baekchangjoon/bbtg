@@ -120,6 +120,11 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 
 산출 케이스는 Happy Path / Invalid Input / Error Path / **Skip Path** 이다. 기대값은 HTTP 상태코드 대신 `expected.job_status`(COMPLETED/FAILED/NOT_LAUNCHED), `expected.step_counts`, `expected.exit_code`(Runner 이고 `generator != none` 일 때만)다. 계획 케이스를 임의로 빼거나 추가하지 않는다.
 
+**plan-tests 가 사용자 코드에서 케이스를 못 만들 때** (reader·writer 가 모두 프레임워크 구현체라 시작 메서드가 없는 Job — 예: `JdbcCursorItemReader` → `JdbcBatchItemWriter`):
+1. `plan-tests` 는 실패하지 않고(rc 0) batch-map 만으로 계획을 만든다 — `happyPath_<job>_completes` 1건, validator `required` 키마다 `invalidInput_<key>_missing`(NOT_LAUNCHED), `fault_tolerance` 가 있으면 Skip Path. 출력 `note` 와 `cross_check_warnings` 에 "프레임워크 reader/writer — 사용자 코드 없음" 이 남는다.
+2. 이 fallback 계획을 그대로 쓴다. 케이스를 임의로 늘리지 않되, Happy Path 의 setup 데이터는 batch-map 의 reader `input_tables`·`where_columns`(리터럴 조건 포함)와 writer `output_tables` 를 보고 정한다 (예: `STATUS = 'PENDING'` 행 N건 + 조건 밖 행 1건).
+3. 생성 규칙 1~8 은 그대로 적용한다 — 특히 1(exit code 단독 단언 금지: `BatchMeta` STATUS/step counts 와 업무 테이블을 함께 단언), 2(식별 파라미터), 3(대칭 락 표), 7(launch 인자 안의 `Duration` 리터럴).
+
 ## B3: 의존성·외부 호출·테스트 데이터
 
 1. `dependency-map` 을 먼저 실행한다.
@@ -190,6 +195,16 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 | 미지정 키 거부, `bbtg.tid` 가 optional | `bbtg.tid` 주입 | 동일 |
 | 미지정 키 거부, 허용 키 중 자유 값을 넣을 수 있는 identifying 키 존재 | 그 키를 고유화 (`injected=false`) | 예: `partnerId=P<tid>` — `findExecutionByParam(job, "partnerId", value)`. tid 는 `T<runId><nonce 4><seq 4>`(runId ≤ 10자, `run-batch-job` 이 검증) → `P<tid>` 는 최대 20자이므로 키 컬럼 길이를 확인한다 |
 | 해당 없음 | `null`, `verdict=shared_scan` 강제 | Job 당 1회 실행 케이스만 만든다. 메타는 `JOB_NAME` + 최신 `JOB_EXECUTION_ID` 로 조회 (직렬화 전제) |
+
+고유화하는 키의 `java_type` 별 값 생성 규칙 (inspect-batch 는 spec §5.3 에 따라 String/Long/Date 키만 고른다. Integer·LocalDate 등은 제외하고 `warnings` 에 사유를 남긴다):
+
+| java_type | 값 | 예 (tid=`TR1A3F90001`) |
+|---|---|---|
+| `String` | `P<tid>` | `partnerId=PTR1A3F90001` |
+| `Long` | tid 의 끝 8자(JVM nonce 4 + 시퀀스 4)를 base36 으로 읽은 수 — `Long.parseLong(tid.substring(tid.length() - 8), 36)` | `batchNo=<숫자>` |
+| `Date` (`java.util.Date`) | 위 Long 값을 epoch 초로 본 ISO-8601 시각 + 타입 표기 — `asOf=<Instant.ofEpochSecond(n)>,java.util.Date` | `asOf=2001-…Z,java.util.Date` |
+
+Date 키가 reader WHERE 에 바인딩돼 업무 의미(기준일)를 가지면 고유화 값으로는 setup 데이터를 맞출 수 없다 — 그 경우 Job 당 1회 실행 케이스만 만들고 사유를 남긴다.
 
 ### `expected.job_status` 별 단언
 
