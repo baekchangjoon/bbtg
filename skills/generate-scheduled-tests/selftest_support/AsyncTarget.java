@@ -63,6 +63,27 @@ public class AsyncTarget implements InitializingBean {
         return CompletableFuture.completedFuture("done");
     }
 
+    /** 예외로 끝나는 Future — 보고 FQN 은 ExecutionException 이 아니라 원인이어야 한다. */
+    @Async
+    public CompletableFuture<String> futureFail() throws InterruptedException {
+        Thread.sleep(100);
+        throw new IllegalStateException("async boom");
+    }
+
+    /** 600ms 뒤 Future 완료 + 실행기에 700ms 후속 작업 — Future.get 과 드레인이 timeout 하나를 나눠 써야 한다. */
+    @Async
+    public CompletableFuture<String> futureThenTail() throws InterruptedException {
+        scheduler.getObject().execute(() -> {
+            try {
+                Thread.sleep(1_300);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        Thread.sleep(600);
+        return CompletableFuture.completedFuture("done");
+    }
+
     static void reset() {
         INSERTED.set(0);
         CHAINED.set(0);

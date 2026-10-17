@@ -132,7 +132,8 @@ final class ScheduledLauncher implements AutoCloseable {
         return start(tid, entry(entryStem), extraArgs, allowance);
     }
 
-    static ScheduledLauncher start(String tid, Map<String, Object> entry, List<String> extraArgs, Duration allowance) throws IOException, InterruptedException {
+    /** 공통 기동 — allowance 는 호출자가 정한다(start = max 규칙 적용, startExact = 리터럴). 외부에서 우회하지 못하게 private. */
+    private static ScheduledLauncher start(String tid, Map<String, Object> entry, List<String> extraArgs, Duration allowance) throws IOException, InterruptedException {
         long maxAwait = Long.parseLong(System.getProperty("test.scheduled.max-await-seconds", "600"));
         Instant now = now();
         guardCoexisting(entry, now, allowance.toSeconds() + maxAwait + 30);                    // 실패 시 docker 호출 0회
@@ -150,7 +151,22 @@ final class ScheduledLauncher implements AutoCloseable {
             throw e;
         }
         ScheduledLauncher l = new ScheduledLauncher(tid, startedAt, fireAt, allowance, appArgs);
-        BatchLauncher.writeRunRecord(tid, appArgs, -1, startedAt, Instant.now(), BatchLauncher.redact(out.joinTail()), "STARTED");
+        try {
+            BatchLauncher.writeRunRecord(tid, appArgs, -1, startedAt, Instant.now(), BatchLauncher.redact(out.joinTail()), "STARTED");
+        } catch (IOException | RuntimeException recordFailure) {                               // 기록 실패로 컨테이너가 고아가 되지 않게 정리 후 전파
+            l.stopped = true;
+            try {
+                Process s = new ProcessBuilder(BatchLauncher.dockerBinary(), "stop", "-t", "10", l.name).redirectErrorStream(true).start();
+                BatchLauncher.TailDrain sd = BatchLauncher.TailDrain.start(s.getInputStream());
+                if (!s.waitFor(40, TimeUnit.SECONDS)) s.destroyForcibly();
+                sd.joinTail();
+            } catch (IOException stopFailure) {
+                recordFailure.addSuppressed(stopFailure);
+            }
+            String rm = BatchLauncher.dockerRemove(l.name);
+            if (rm != null) recordFailure.addSuppressed(new IOException(rm));
+            throw recordFailure;
+        }
         return l;
     }
 

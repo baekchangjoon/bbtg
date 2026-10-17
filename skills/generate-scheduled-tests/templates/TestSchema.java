@@ -44,9 +44,22 @@ final class TestSchema implements AutoCloseable {
         String name = schemaName(base, tid);
         String appUser = System.getProperty("test.db.user");
         registry("+" + name);                                             // CREATE 보다 먼저 — 중단 창 없음 (REQ-130a)
-        long pause = Long.parseLong(System.getProperty("test.schema.pause-before-create-ms", "0"));
-        if (pause > 0) Thread.sleep(pause);                               // selftest 크래시 시험: 예약 뒤 kill -9 → '+' 만 남아야 한다
         long t0 = System.nanoTime();
+        try {
+            long pause = Long.parseLong(System.getProperty("test.schema.pause-before-create-ms", "0"));
+            if (pause > 0) Thread.sleep(pause);                           // selftest 크래시 시험: 예약 뒤 kill -9 → '+' 만 (인터럽트면 아래 보상으로 '-')
+            createAndApply(name, appUser);
+        } catch (SQLException | IOException | RuntimeException | InterruptedException failure) {
+            compensateDrop(name);
+            registry("-" + name);
+            throw failure;
+        }
+        System.out.println("TestSchema created " + name + " in " + (System.nanoTime() - t0) / 1_000_000 + "ms");
+        return new TestSchema(name, rewriteDb(System.getProperty("test.db.url"), name),
+                rewriteDb(System.getProperty("test.schema.container-url", "jdbc:mysql://db:3306/" + base), name));
+    }
+
+    private static void createAndApply(String name, String appUser) throws SQLException, IOException, InterruptedException {
         try (Connection admin = adminConnection()) {
             try (Statement st = admin.createStatement()) {
                 try {
@@ -65,14 +78,7 @@ final class TestSchema implements AutoCloseable {
                 }
             }
             applyDdl(admin, name);
-        } catch (SQLException | IOException | RuntimeException | InterruptedException failure) {
-            compensateDrop(name);
-            registry("-" + name);
-            throw failure;
         }
-        System.out.println("TestSchema created " + name + " in " + (System.nanoTime() - t0) / 1_000_000 + "ms");
-        return new TestSchema(name, rewriteDb(System.getProperty("test.db.url"), name),
-                rewriteDb(System.getProperty("test.schema.container-url", "jdbc:mysql://db:3306/" + base), name));
     }
 
     static void applyDdl(Connection admin, String name) throws SQLException, IOException {

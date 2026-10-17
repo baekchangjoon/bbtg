@@ -65,10 +65,19 @@ public class BbtgOverrideConfig implements SchedulingConfigurer, ApplicationList
         String target = env.getProperty("bbtg.invoke.target", "");
         String quartz = env.getProperty("bbtg.quartz.trigger", "");
         boolean exit = Boolean.parseBoolean(env.getProperty("bbtg.invoke.exit", "true"));
-        long delay = Long.parseLong(env.getProperty("bbtg.invoke.delay-ms", "0"));
-        long timeout = Long.parseLong(env.getProperty("bbtg.invoke.timeout-ms", "60000"));
-        long quartzTimeout = Long.parseLong(env.getProperty("bbtg.quartz.timeout-ms", String.valueOf(timeout)));
-        if (target.isEmpty() && quartz.isEmpty()) return;                                    // 오버라이드만 적재되고 호출 지시가 없으면 아무것도 하지 않는다
+        if (target.isEmpty() && quartz.isEmpty()) {
+            if (exit) finish(ctx, InvokeRunner.Outcome.error("none", "InvalidTarget", "bbtg.invoke.target 과 bbtg.quartz.trigger 가 모두 비어 있음", 0), true);
+            return;                                                                          // exit=false 면 수동 진단용으로 아무것도 하지 않는다
+        }
+        long delay, timeout, quartzTimeout;
+        try {
+            delay = Long.parseLong(env.getProperty("bbtg.invoke.delay-ms", "0").trim());
+            timeout = Long.parseLong(env.getProperty("bbtg.invoke.timeout-ms", "60000").trim());
+            quartzTimeout = Long.parseLong(env.getProperty("bbtg.quartz.timeout-ms", String.valueOf(timeout)).trim());
+        } catch (NumberFormatException e) {
+            finish(ctx, InvokeRunner.Outcome.error(quartz.isEmpty() ? target : "quartz:" + quartz, "InvalidTimeout", "delay-ms/timeout-ms 가 정수가 아님: " + e.getMessage(), 0), exit);
+            return;
+        }
         if (delay > 0) {
             try {
                 Thread.sleep(delay);
@@ -80,6 +89,11 @@ public class BbtgOverrideConfig implements SchedulingConfigurer, ApplicationList
         if (!quartz.isEmpty()) o = runQuartz(ctx, quartz, quartzTimeout);                    // 리플렉션 — Quartz 가 classpath 에 없으면 QuartzTriggerRunner 는 컴파일되지 않는다
         else if ("none".equals(target)) o = InvokeRunner.Outcome.ok("none", 0, false, 0);   // --probe-startup ①
         else o = InvokeRunner.run(ctx, target, timeout);
+        finish(ctx, o, exit);
+    }
+
+    /** 결과 1줄 출력 후 exit=true 면 0(OK)/1(ERROR) 로 종료. */
+    static void finish(ConfigurableApplicationContext ctx, InvokeRunner.Outcome o, boolean exit) {
         System.out.println(o.line());
         System.out.flush();
         if (exit) {
@@ -94,6 +108,9 @@ public class BbtgOverrideConfig implements SchedulingConfigurer, ApplicationList
             return (InvokeRunner.Outcome) runner.getMethod("run", ConfigurableApplicationContext.class, String.class, long.class).invoke(null, ctx, jobKey, timeoutMs);
         } catch (ClassNotFoundException | NoClassDefFoundError e) {
             return InvokeRunner.Outcome.error("quartz:" + jobKey, "QuartzNotOnClasspath", "override.jar 에 QuartzTriggerRunner 없음 — SUT classpath 에 Quartz 가 없다", 0);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable c = e.getCause() == null ? e : e.getCause();                              // 원인 FQN 보고
+            return InvokeRunner.Outcome.error("quartz:" + jobKey, c.getClass().getName(), c.getMessage(), 0);
         } catch (ReflectiveOperationException e) {
             return InvokeRunner.Outcome.error("quartz:" + jobKey, e.getClass().getName(), String.valueOf(e.getCause() == null ? e : e.getCause()), 0);
         }

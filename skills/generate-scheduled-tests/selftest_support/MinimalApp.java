@@ -80,6 +80,9 @@ public class MinimalApp {
         GreeterImpl.GREETS.set(0);
         GreeterImpl.SECRETS.set(0);
         GreeterConfig.ADVICE.set(0);
+        SideEffectBeans.reset();
+        DupTarget.HITS.clear();
+        AsyncIfaceImpl.DONE.set(0);
     }
 
     static void header(String name) {
@@ -102,7 +105,14 @@ public class MinimalApp {
         header(name);
         List<String> a = new ArrayList<>(List.of("--bbtg.invoke.target=" + target, "--bbtg.invoke.exit=true"));
         a.addAll(Arrays.asList(more));
-        ConfigurableApplicationContext ctx = boot(name, extra, a.toArray(new String[0]));
+        ConfigurableApplicationContext ctx;
+        try {
+            ctx = boot(name, extra, a.toArray(new String[0]));
+        } catch (RuntimeException e) {
+            r("bootError", e.getClass().getName());
+            r("exit", EXIT.get());
+            return;
+        }
         r("exit", EXIT.get());
         r("closed", !ctx.isActive());
         closeQuietly(ctx);
@@ -190,6 +200,45 @@ public class MinimalApp {
         if (all || want.contains("asyncFuture")) {                      // REQ-123d
             invoke("asyncFuture", "bbtg.selftest.AsyncTarget#future", List.of());
             r("futures", AsyncTarget.FUTURES.get());
+        }
+        if (all || want.contains("sideEffects")) {                      // Fix round 1 Critical: @Lazy·prototype·@RequestScope 미생성
+            invoke("sideEffects", "bbtg.selftest.ScheduledTarget#work", List.of(SideEffectBeans.class));
+            r("work", ScheduledTarget.WORK.get());
+            r("lazy", SideEffectBeans.LAZY.get());
+            r("proto", SideEffectBeans.PROTO.get());
+            r("request", SideEffectBeans.REQ.get());
+        }
+        if (all || want.contains("dupNoPrimary")) {                     // 같은 타입 2개·primary 없음 → NoUniqueBeanDefinitionException
+            invoke("dupNoPrimary", "bbtg.selftest.DupTarget#hit", List.of(DupBeans.class));
+            r("hits", DupTarget.HITS);
+        }
+        if (all || want.contains("dupPrimary")) {                       // primary 우선
+            invoke("dupPrimary", "bbtg.selftest.DupTarget#hit", List.of(DupPrimaryBeans.class));
+            r("hits", DupTarget.HITS);
+        }
+        if (all || want.contains("asyncIface")) {                       // JDK 프록시 @Async → 원본 메서드 기준 판정 + 드레인
+            invoke("asyncIface", "bbtg.selftest.AsyncIfaceImpl#send", List.of(AsyncIfaceConfig.class));
+            r("done", AsyncIfaceImpl.DONE.get());
+        }
+        if (all || want.contains("asyncFutureFail")) {                  // ExecutionException → 원인 FQN
+            invoke("asyncFutureFail", "bbtg.selftest.AsyncTarget#futureFail", List.of());
+        }
+        if (all || want.contains("periodic")) {                         // 주기 작업 상주 스케줄러 → 드레인 무시
+            invoke("periodic", "bbtg.selftest.AsyncTarget#send", List.of(PeriodicConfig.class), "--bbtg.invoke.timeout-ms=5000");
+            r("inserted", AsyncTarget.INSERTED.get());
+        }
+        if (all || want.contains("budget")) {                           // Future.get(600ms) + 드레인(700ms) > timeout 1000 → AsyncDrainTimeout
+            invoke("budget", "bbtg.selftest.AsyncTarget#futureThenTail", List.of(), "--bbtg.invoke.timeout-ms=1000");
+        }
+        if (all || want.contains("noTarget")) {                         // target·quartz 모두 비었고 exit=true → InvalidTarget 코드 1
+            header("noTarget");
+            ConfigurableApplicationContext ctx = boot("noTarget", List.of(), "--bbtg.invoke.exit=true");
+            r("exit", EXIT.get());
+            closeQuietly(ctx);
+        }
+        if (all || want.contains("badTimeout")) {                       // 숫자 아닌 timeout → InvalidTimeout 코드 1 (기동 실패 아님)
+            invoke("badTimeout", "bbtg.selftest.ScheduledTarget#work", List.of(), "--bbtg.invoke.timeout-ms=abc");
+            r("work", ScheduledTarget.WORK.get());
         }
         if (want.contains("quartzMissing")) {                           // 부록 B.7: QuartzTriggerRunner 없는 override → QuartzNotOnClasspath
             header("quartzMissing");

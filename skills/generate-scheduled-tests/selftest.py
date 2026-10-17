@@ -367,6 +367,9 @@ def run_checks():
     check("REQ-115b: 타임아웃 시 stop() 호출(logs → stop → rm)", [l.split()[0] for l in tmo if not l.startswith("compose")], ["logs", "stop", "rm"])
     check("REQ-116c: stop 뒤 close() → docker 0회", between("after-timeout", "end-timeout"), [])
     check("REQ-129a: awaitTriggerRow WAITING 행 통과", pv.get("129a.found"), "true")
+    rf = between("record-fail", "end-record-fail")
+    check("Fix1-6: 기동 뒤 run record 기록 실패 → stop + rm -f 후 IOException",
+          (pv.get("recordFail"), any(l == "stop -t 10 bbtg-R1-T7" for l in rf), any(l == "rm -f bbtg-R1-T7" for l in rf)), ("IOException", True, True))
     check("REQ-129a: 타임아웃 → QRTZ_TRIGGERS 에 … 행 없음", pv.get("129a.timeout", "").startswith("QRTZ_TRIGGERS 에 reports.missing 행 없음"), True)
     check("REQ-129b: nudgeTrigger 0행 → 3회째 성공 + NEXT_FIRE_TIME 갱신", (pv.get("129b.updated"), pv.get("129b.attempt"), pv.get("129b.nextFireSet")), ("1", "3", "1"))
     check("REQ-129: firedTriggers", pv.get("129.fired"), "[nightly]")
@@ -409,6 +412,11 @@ def run_checks():
     check("REQ-130a: 일반 실패(끊어진 admin URL) → '+','-' 쌍 + 예외",
           (reg_fail.read_text().splitlines() if reg_fail.exists() else None, "SQL" in rvals(fl.stdout).get("failed", "") or "Jdbc" in rvals(fl.stdout).get("failed", "")),
           (["+settledb_T21", "-settledb_T21"], True))
+    reg_int = _WORK / "reg-int.txt"
+    ir = java([PKG + ".SchemaProbe", "--interrupt", "T22"], props=h2_props + ["-Dtest.db.url=" + crash_db, "-Dtest.schema.registry=" + str(reg_int),
+                                                                             "-Dtest.schema.pause-before-create-ms=5000"])
+    check("Fix1-7: '+' 뒤 pause 중 InterruptedException → '-' 도 기록 + 예외 전파",
+          (reg_int.read_text().splitlines() if reg_int.exists() else None, rvals(ir.stdout).get("interrupt")), (["+settledb_T22", "-settledb_T22"], "InterruptedException"))
     suite_db = "jdbc:h2:mem:suite;MODE=MySQL;DATABASE_TO_UPPER=false;DB_CLOSE_DELAY=-1"
     sw = _WORK / "suite"
     sw.mkdir()
@@ -502,6 +510,32 @@ def run_checks():
     check("REQ-123c: ThreadPoolTaskExecutor + ThreadPoolTaskScheduler 모두 드레인", (rv.get("chained"), rv.get("exit")), ("1", "0"))
     rv, lines = s("asyncFuture")
     check("REQ-123d: CompletableFuture 반환 @Async → Future.get 대기", (rv.get("futures"), rv.get("exit"), "async=true" in "".join(lines)), ("1", "0", True))
+    rv, lines = s("sideEffects")
+    check("Fix1-1: findBean 이 @Lazy·prototype·@RequestScope 빈을 만들지 않음 (호출 OK, 생성 카운터 0)",
+          (rv.get("exit"), rv.get("work"), rv.get("lazy"), rv.get("proto"), rv.get("request"), rv.get("bootError")), ("0", "1", "0", "0", "0", None))
+    rv, lines = s("dupNoPrimary")
+    check("Fix1-1: 같은 타입 2개·primary 없음 → NoUniqueBeanDefinitionException (후보 이름 포함), 호출 0",
+          ("exception=org.springframework.beans.factory.NoUniqueBeanDefinitionException" in "".join(lines), "dupA" in "".join(lines), rv.get("hits"), rv.get("exit")),
+          (True, True, "{}", "1"))
+    rv, lines = s("dupPrimary")
+    check("Fix1-1: primary 빈 우선", (rv.get("hits"), rv.get("exit")), ("{b=1}", "0"))
+    rv, lines = s("asyncIface")
+    check("Fix1-2: JDK 프록시 @Async → 원본 메서드 기준 async=true + 드레인 완료",
+          ("async=true" in "".join(lines), rv.get("done"), rv.get("exit")), (True, "1", "0"))
+    rv, lines = s("asyncFutureFail")
+    check("Fix1-2: 예외로 끝난 Future → exception=java.lang.IllegalStateException message=async boom",
+          ("exception=java.lang.IllegalStateException message=async boom" in "".join(lines), rv.get("exit")), (True, "1"))
+    rv, lines = s("periodic")
+    check("Fix1-3: 주기 작업이 상주하는 ThreadPoolTaskScheduler 는 드레인을 막지 않음", (rv.get("inserted"), rv.get("exit"), "async=true" in "".join(lines)), ("1", "0", True))
+    rv, lines = s("budget")
+    check("Fix1-3: Future.get + 드레인이 timeout 하나를 공유 (600+700ms > 1000ms → AsyncDrainTimeout)",
+          ("exception=AsyncDrainTimeout" in "".join(lines), rv.get("exit")), (True, "1"))
+    rv, lines = s("noTarget")
+    check("Fix1-5: target·quartz 모두 비었고 exit=true → target=none result=ERROR exception=InvalidTarget 코드 1",
+          (bool(re.fullmatch(r"BBTG_INVOKE target=none result=ERROR durationMs=0 exception=InvalidTarget message=.*", lines[0] if lines else "")), rv.get("exit")), (True, "1"))
+    rv, lines = s("badTimeout")
+    check("Fix1-5: 숫자 아닌 timeout-ms → exception=InvalidTimeout 코드 1 (기동 실패·호출 없음)",
+          ("exception=InvalidTimeout" in "".join(lines), rv.get("exit"), rv.get("bootError"), rv.get("work")), (True, "1", None, "0"))
 
     # ---------- 부록 B.7: Quartz 없는 override (QuartzTriggerRunner 미컴파일) → QuartzNotOnClasspath ----------
     nq = _WORK / "classes-noquartz"
@@ -524,6 +558,7 @@ def run_checks():
     rv, lines = qs.get("q1", ({}, []))
     check("REQ-124b: 대상 Job 1회, 다른 트리거 미발화(실행 중 NORMAL 트리거 PAUSED)", (rv.get("targetRuns"), rv.get("otherRuns"), rv.get("farStateDuringRun")), ("1", "0", "PAUSED"))
     check("REQ-124c: 종료 시 NORMAL→NORMAL, 사전 PAUSED→PAUSED", (rv.get("farStateAfter"), rv.get("prePausedStateAfter")), ("NORMAL", "PAUSED"))
+    check("Fix1-4: 호출 후 bbtg JobListener 제거 + 복원 전 standby", (rv.get("bbtgListeners"), rv.get("standby")), ("0", "true"))
     check("REQ-124: spring.main.sources + bbtg.quartz.trigger (리플렉션 경로) → OK 라인", bool(re.fullmatch(r"BBTG_INVOKE target=quartz:grp\.target result=OK durationMs=\d+", lines[0] if lines else "")), True)
     rv, lines = qs.get("q2", ({}, []))
     check("REQ-124d: JobExecutionException → exception=org.quartz.JobExecutionException + 복원",
@@ -533,6 +568,8 @@ def run_checks():
     check("REQ-124e: jobWasExecuted 미도달 → exception=QuartzListenerTimeout + 복원", ("exception=QuartzListenerTimeout" in "".join(lines), rv.get("farStateAfter")), (True, "NORMAL"))
     rv, lines = qs.get("q4", ({}, []))
     check("REQ-124e: 스케줄러 미시작 → exception=SchedulerNotStarted", ("exception=SchedulerNotStarted" in "".join(lines), rv.get("targetRuns")), (True, "0"))
+    rv, lines = qs.get("q5", ({}, []))
+    check("Fix1-4: '.' 없는 jobKey → exception=InvalidJobKey (예외 전파 아님)", ("exception=InvalidJobKey" in "".join(lines), rv.get("thrown")), (True, None))
     print("  (Java 케이스 %.1fs)" % (time.time() - t0))
 
 

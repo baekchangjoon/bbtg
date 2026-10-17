@@ -46,6 +46,25 @@ public class SchemaProbe {
                 }
                 return;
             }
+            case "--interrupt": {                                       // '+' 기록 뒤 pause 중 인터럽트 → '-' 도 기록돼야 한다
+                Thread worker = new Thread(() -> {
+                    try {
+                        TestSchema.create(a[1]);
+                        r("interrupt", "none");
+                    } catch (InterruptedException e) {
+                        r("interrupt", "InterruptedException");
+                    } catch (Exception e) {
+                        r("interrupt", e.getClass().getName());
+                    }
+                });
+                worker.start();
+                Path reg = Path.of(System.getProperty("test.schema.registry"));
+                long deadline = System.currentTimeMillis() + 20_000;
+                while (System.currentTimeMillis() < deadline && !(Files.exists(reg) && !Files.readString(reg).isBlank())) Thread.sleep(20);
+                worker.interrupt();
+                worker.join(20_000);
+                return;
+            }
             case "--exists": {
                 r("exists", exists(a[1]));
                 return;

@@ -131,6 +131,8 @@ public class QuartzProbe {
         r("farStateAfter", s.getTriggerState(FAR));
         r("prePausedStateAfter", s.getTriggerState(PRE_PAUSED));
         r("exit", EXIT.get());
+        r("bbtgListeners", s.getListenerManager().getJobListeners().stream().filter(l -> l.getName().startsWith("bbtg-")).count());
+        r("standby", s.isInStandbyMode());
         ctx.close();
 
         // Q2: JobExecutionException → ERROR + 복원 (REQ-124d)
@@ -162,6 +164,16 @@ public class QuartzProbe {
             r("targetRuns", TARGET_RUNS.get());
         } finally {
             if (BlockedCfg.real != null) BlockedCfg.real.shutdown(false);
+        }
+        // Q5: '.' 없는 jobKey → InvalidJobKey (StringIndexOutOfBounds 아님)
+        System.out.println("=== q5");
+        reset();
+        try (AnnotationConfigApplicationContext c5 = new AnnotationConfigApplicationContext(QuartzCfg.class)) {
+            try {
+                System.out.println(QuartzTriggerRunner.run(c5, "nodot", 2_000).line());
+            } catch (RuntimeException e) {
+                r("thrown", e.getClass().getName());
+            }
         }
         System.out.println("=== END");
         System.exit(0);
