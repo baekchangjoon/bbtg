@@ -921,6 +921,7 @@ def _bb(code, bm=None, wiremock_dir=None):
     return ctc.analyze_batch_rules(code, masked, methods, bm, wiremock_dir)
 
 _OK = '''import org.junit.jupiter.api.Test; import java.time.Duration; import java.util.List;
+@org.junit.jupiter.api.parallel.ResourceLock(value = "batch:global", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ)
 @org.junit.jupiter.api.parallel.ResourceLock(value = "table:ORDERS", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ)
 class T { @Test void happyPath_x() throws Exception {
   BatchLauncher.Result r = BatchLauncher.launch("T1", List.of("--spring.batch.job.name=settlementJob"), Duration.ofMinutes(3));
@@ -995,9 +996,15 @@ check("REQ-016: B3 @RepeatedTest 도 BB3 대상", any(x.startswith("[BB3]") for 
 _GLOBAL = {"kind": "runner", "file_stem": "PurgeRunner", "parallel_safety": {"verdict": "shared_scan", "tables": []}, "external_isolation": {"mode": "none"}, "exit_code": {"generator": "ExitCodeGenerator"}}
 _NOLOCK_RUN = _NOLOCK
 check("REQ-020: B1 tables 빈 shared_scan → batch:global 락 필수", any(x.startswith("[BB4]") and "batch:global" in x for x in _bb(_NOLOCK_RUN, _GLOBAL)[0]), True)
-_WITH_GLOBAL = _NOLOCK.replace("class T {", '@org.junit.jupiter.api.parallel.ResourceLock(value = "batch:global", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ_WRITE)\nclass T {')
+_WITH_GLOBAL = _NOLOCK.replace("ResourceLock(value = \"batch:global\", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ)",
+                               "ResourceLock(value = \"batch:global\", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ_WRITE)")
 check("REQ-020: B1 batch:global READ_WRITE 있으면 통과", any(x.startswith("[BB4]") for x in _bb(_WITH_GLOBAL, _GLOBAL)[0]), False)
-check("REQ-020: B1 batch:global READ 는 거부", any(x.startswith("[BB4]") for x in _bb(_WITH_GLOBAL.replace("READ_WRITE)", "READ)"), _GLOBAL)[0]), True)
+check("REQ-020: B1 빈 tables 진입점의 batch:global READ 는 거부", any(x.startswith("[BB4]") and "batch:global" in x for x in _bb(_NOLOCK, _GLOBAL)[0]), True)
+_NOGLOBAL = _OK.replace('@org.junit.jupiter.api.parallel.ResourceLock(value = "batch:global", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ)\n', "")
+check("REQ-020: Round2 테이블 락만 있고 batch:global 없음 → BB4", any(x.startswith("[BB4]") and "batch:global" in x for x in _bb(_NOGLOBAL, _BM)[0]), True)
+check("REQ-020: Round2 batch-map 없어도 launch 하는 클래스는 batch:global 필수", any("batch:global" in x for x in _bb(_NOGLOBAL)[0]), True)
+_STRICT = _OK.replace('"batch:global", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ)', '"batch:global", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ_WRITE)')
+check("REQ-020: Round2 partitioned 클래스의 batch:global READ_WRITE(더 강한 모드) 허용", any(x.startswith("[BB4]") for x in _bb(_STRICT, _BM)[0]), False)
 _UNK_EMPTY = dict(_GLOBAL, kind="batch_job", parallel_safety={"verdict": "unknown", "tables": []})
 check("REQ-020: B1 tables 빈 unknown Job 도 batch:global 필수", any("batch:global" in x for x in _bb(_NOLOCK, _UNK_EMPTY)[0]), True)
 

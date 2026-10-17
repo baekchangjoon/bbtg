@@ -1004,13 +1004,20 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
             warnings.append("[BB6] %s(): 로그 문구를 단언합니다 — 메시지는 계약이 아니므로 마커 존재 여부만 확인하세요" % m.name)
         if batch_map and (batch_map.get("exit_code") or {}).get("generator") == "none" and _BB_EXIT_NONZERO.search(body):
             warnings.append("[BB7] %s(): generator 없는 Runner/Job 에 비0 exit code 를 기대합니다 — Boot 기본은 항상 0" % m.name)
+    locks = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(masked_class_header(java_code))}
+    if _BB_LAUNCH.search(masked):
+        # 전역 락: 모든 배치 테스트 클래스는 batch:global 을 선언한다. 기본은 READ(서로 동시 실행),
+        # 테이블을 정적으로 모르는 진입점은 READ_WRITE(모든 배치 테스트와 상호 배제). 필요보다 강한 READ_WRITE 는 허용.
+        ps0 = (batch_map or {}).get("parallel_safety") or {}
+        need_global = "READ_WRITE" if batch_map and ps0.get("verdict") != "partitioned" and not ps0.get("tables") else "READ"
+        have = locks.get("batch:global")
+        if have is None:
+            violations.append("[BB4] @ResourceLock(\"batch:global\", mode=%s) 가 없습니다 — 모든 배치 테스트 클래스는 전역 락을 선언해야 합니다%s"
+                              % (need_global, " (parallel_safety.verdict=%s, tables 비어 있음 — READ_WRITE 필수)" % ps0.get("verdict") if need_global == "READ_WRITE" else " (기본 READ)"))
+        elif need_global == "READ_WRITE" and have != "READ_WRITE":
+            violations.append("[BB4] @ResourceLock(\"batch:global\") 는 READ_WRITE 여야 합니다 (parallel_safety.verdict=%s, tables 비어 있음)" % ps0.get("verdict"))
     if batch_map:
-        locks = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(masked_class_header(java_code))}
         ps = batch_map.get("parallel_safety") or {}
-        if ps.get("verdict") != "partitioned" and not ps.get("tables"):
-            # 테이블 집합을 정적으로 모르는 비-partitioned 진입점(Runner·Tasklet 전용 등) — 전역 락으로 모든 배치 테스트와 직렬화
-            if locks.get("batch:global") != "READ_WRITE":
-                violations.append("[BB4] @ResourceLock(\"batch:global\", mode=READ_WRITE) 가 없습니다 (parallel_safety.verdict=%s, tables 비어 있음 — 전역 락 필수)" % ps.get("verdict"))
         for t in ps.get("tables", []):
             need = "READ" if ps.get("verdict") == "partitioned" else "READ_WRITE"
             key = "table:" + t["name"]
