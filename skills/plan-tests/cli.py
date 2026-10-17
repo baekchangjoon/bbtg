@@ -1315,26 +1315,45 @@ def _add_batch_cases(test_cases: list, bm: dict, params: list = None) -> None:
                    "note": "validator 가 필수 파라미터 부재를 launch 전에 거부 — 메타 행 없음 ('메타 미기록' 실패를 기대)"}
         else:
             exp = {"job_status": "FAILED", "note": "실측 후 확정"}
+        existing_ids.add(tc_id)
         test_cases.append({
             "id": tc_id, "prefix": "invalidInput", "param": p["name"],
             "condition": "%s `%s` 누락 또는 공란" % (label, p["name"]),
             "case_rule": "missing",
             "expected": exp,
             "source": "collect-key-params (%s)" % p["batch_source"]})
+    def _unique_skip_id(base: str, step_name: str):
+        """같은 skip 예외가 여러 Step 에 있으면 ID 충돌 — 첫 Step 은 그대로, 이후는 `_<stepName>`(그래도 겹치면 `_2`, `_3`…)."""
+        if base not in existing_ids:
+            return base, False
+        stem = "%s_%s" % (base, re.sub(r"\W+", "_", step_name or "").strip("_")) if step_name else base
+        cand, n = stem, 2
+        while cand in existing_ids:
+            cand = "%s_%d" % (stem, n)
+            n += 1
+        return cand, True
+
     for step in bm.get("steps", []):
         ft = step.get("fault_tolerance") or {}
         skip_limit = ft.get("skip_limit")
+        step_name = step.get("name") or ""
         for exc in ft.get("skip", []):
             short = exc.rsplit(".", 1)[-1]
+            tc_id, dup = _unique_skip_id("skipPath_%s_withinLimit" % short, step_name)
+            where = " — Step %s" % step_name if dup and step_name else ""
+            existing_ids.add(tc_id)
             test_cases.append({
-                "id": "skipPath_%s_withinLimit" % short, "prefix": "skipPath", "param": None,
-                "condition": "%s 1건 발생 (skipLimit=%s 이내)" % (short, skip_limit),
+                "id": tc_id, "prefix": "skipPath", "param": None,
+                "condition": "%s 1건 발생 (skipLimit=%s 이내)%s" % (short, skip_limit, where),
                 "expected": {"job_status": "COMPLETED", "step_counts": {"process_skip_count": 1}},
                 "source": "batch-map fault_tolerance.skip"})
             if skip_limit is not None:
+                tc_id, dup = _unique_skip_id("skipPath_%s_overLimit" % short, step_name)
+                where = " — Step %s" % step_name if dup and step_name else ""
+                existing_ids.add(tc_id)
                 test_cases.append({
-                    "id": "skipPath_%s_overLimit" % short, "prefix": "skipPath", "param": None,
-                    "condition": "%s %d건 발생 (skipLimit 초과)" % (short, skip_limit + 1),
+                    "id": tc_id, "prefix": "skipPath", "param": None,
+                    "condition": "%s %d건 발생 (skipLimit 초과)%s" % (short, skip_limit + 1, where),
                     "expected": {"job_status": "FAILED", "step_counts": {"rollback_count_min": 1}},
                     "source": "batch-map fault_tolerance.skip_limit"})
     gen = (bm.get("exit_code") or {}).get("generator", "none")

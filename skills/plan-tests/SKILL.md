@@ -118,14 +118,15 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
   `jobParameters.getXxx("x")`, `args[i]`, `getOptionValues("k")`/`containsOption("k")`(`--k`)를
   입력으로 추적한다. 결과 `parameters[].batch_source`는 `job_parameter` 또는 `program_arg`다.
   `--batch-map` 을 함께 넘겨 batch-map reader 의 `where_bound_to`(컬럼 → `jobParameters['k']`)를 파라미터 `k` 의
-  `DB_WHERE` 근거(`detail: reader WHERE <COL> = :<k>`)로 등록한다 — SQL 을 다시 파싱하지 않는다. 코드가 직접 참조하지 않는
+  `DB_WHERE` 근거(`detail: reader WHERE <COL> <op> :<k>`, `<op>` 는 reader SQL 의 실제 연산자 `=`/`<>`/`>=`/`IN` 등)로 등록한다 — 바인딩은 batch-map 을 그대로 쓴다. 코드가 직접 참조하지 않는
   JobParameter 도 이 근거로 RED 파라미터가 된다.
 - **생략되는 단계**: HTTP 메서드 감지와 Bean Validation 수집은 하지 않는다.
   대신 cross_check_warnings에 "Bean Validation 미적용 — 배치 입력은 JobParameters/프로그램 인자/테이블 상태로 주입된다"가 들어간다.
   `collect-test-scenarios`에는 `--http-method BATCH`를 넘긴다(설명 레이블로만 쓰인다).
 - **Skip Path (`skipPath_*`)**: batch-map의 `fault_tolerance.skip` 예외마다 "skipLimit 이내" 1건
   (`job_status=COMPLETED`, `step_counts.process_skip_count=1`), `skip_limit`가 있으면 "초과" 1건
-  (`job_status=FAILED`, `step_counts.rollback_count_min=1`)을 만든다.
+  (`job_status=FAILED`, `step_counts.rollback_count_min=1`)을 만든다. 같은 예외가 여러 Step 에 있으면 첫 Step 은
+  `skipPath_<Exc>_withinLimit` 그대로, 이후 Step 은 `_<stepName>`(그래도 겹치면 `_2`…) 접미사로 ID 를 고유하게 한다.
 - **Invalid Input**: RED인 JobParameter/프로그램 인자마다 누락 케이스(`invalidInput_{name}_missing`)를 만든다.
   batch-map `launch.parameters_contract.required`에 있는 이름이면 `job_status=NOT_LAUNCHED`
   (validator가 launch 전에 거부 — 메타 행 없음, `exit_code` 미설정), 아니면 `job_status=FAILED`와

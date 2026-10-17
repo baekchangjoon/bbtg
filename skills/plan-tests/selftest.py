@@ -875,6 +875,19 @@ _bmr = {"kind": "runner", "exit_code": {"generator": "x"}, "launch": {"parameter
 _rc = []
 pt._add_batch_cases(_rc, _bmr, _bp)
 check("REQ-012: runner NOT_LAUNCHED 에도 exit_code 미설정", "exit_code" in {tc["id"]: tc for tc in _rc}["invalidInput_partnerId_missing"]["expected"], False)
+# C8: 같은 skip 예외가 두 Step 에 있으면 케이스 ID 가 Step 별로 고유
+_bm8 = {"kind": "batch_job", "launch": {}, "steps": [
+    {"name": "settleStep", "fault_tolerance": {"skip": ["a.RateEx"], "skip_limit": 10}},
+    {"name": "retryStep", "fault_tolerance": {"skip": ["a.RateEx"], "skip_limit": 3}},
+    {"name": "retryStep", "fault_tolerance": {"skip": ["a.RateEx"], "skip_limit": None}}]}
+_c8 = []
+pt._add_batch_cases(_c8, _bm8, [])
+_ids8 = [tc["id"] for tc in _c8]
+check("REQ-012: C8 skip 케이스 ID 중복 없음", len(_ids8) == len(set(_ids8)), True)
+check("REQ-012: C8 첫 Step 은 기존 ID, 이후 Step 은 _<stepName>/_2 접미사", _ids8,
+      ["skipPath_RateEx_withinLimit", "skipPath_RateEx_overLimit",
+       "skipPath_RateEx_withinLimit_retryStep", "skipPath_RateEx_overLimit_retryStep",
+       "skipPath_RateEx_withinLimit_retryStep_2"])
 _ftmp = Path(tempfile.mkdtemp()) / "src" / "main" / "java" / "p"
 _ftmp.mkdir(parents=True)
 (_ftmp / "Rd.java").write_text("package p; class Rd {}")
@@ -899,6 +912,15 @@ check("REQ-013: E4 where_bound_to → partnerId DB_WHERE reason",
       any(r["type"] == "DB_WHERE" and r["detail"] == "reader WHERE PARTNER_ID = :partnerId" for r in _jpn.get("partnerId", {}).get("reasons", [])), True)
 check("REQ-013: E4 코드가 참조하지 않는 JobParameter 도 RED 로 등록", (_jpn.get("region", {}).get("impact"), [r["detail"] for r in _jpn.get("region", {}).get("reasons", [])]),
       ("RED", ["reader WHERE REGION = :region"]))
+# C9: DB_WHERE 근거 문구는 reader SQL 의 실제 연산자를 쓴다 (항상 '=' 가 아님)
+_c9map = Path(_tempfile.mkdtemp()) / "bm.json"
+_c9map.write_text(_json.dumps({"steps": [{"name": "s", "reader": {
+    "sql": "SELECT * FROM ORDERS o WHERE o.PARTNER_ID <> ? AND CREATED >= ? AND REGION IN (?) AND NOTE = 'A >= B'",
+    "where_bound_to": {"PARTNER_ID": "jobParameters['partnerId']", "CREATED": "jobParameters['from']", "REGION": "jobParameters['region']"}}}]}), encoding="utf-8")
+_k9 = run_key_params_source(_PROC, "process", extra_args=["--entry-kind", "batch", "--batch-map", str(_c9map)])
+_d9 = sorted(r["detail"] for p in _k9["parameters"] if p.get("batch_source") == "job_parameter" for r in p["reasons"] if r["type"] == "DB_WHERE" and str(r.get("detail", "")).startswith("reader WHERE"))
+check("REQ-013: C9 DB_WHERE detail 이 실제 연산자(<>, >=, IN)를 반영", _d9,
+      ["reader WHERE CREATED >= :from", "reader WHERE PARTNER_ID <> :partnerId", "reader WHERE REGION IN (:region)"])
 _k4h = run_key_params_source(_PROC, "process", extra_args=["--entry-kind", "batch"])
 check("REQ-013: E4 --batch-map 없으면 reader DB_WHERE 없음",
       any("reader WHERE" in str(r.get("detail")) for p in _k4h["parameters"] for r in p["reasons"]), False)

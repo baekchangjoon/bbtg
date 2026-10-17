@@ -221,11 +221,31 @@ def main():
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
+_WHERE_OP_RE = r"(?<!\w)(?:\w+\.)?%s\s*(NOT\s+IN\b|IN\b|<>|!=|<=|>=|=|<|>|NOT\s+LIKE\b|LIKE\b|BETWEEN\b)"
+
+
+def _where_operator(sql: str, col: str) -> str:
+    """reader SQL 의 WHERE 절에서 col 에 걸린 연산자. SQL 이 없거나 못 찾으면 '=' (이전 batch-map 호환)."""
+    parts = re.split(r"\bWHERE\b", re.sub(r"'(?:[^']|'')*'", "''", sql or ""), maxsplit=1, flags=re.I)
+    if len(parts) < 2:
+        return "="
+    m = re.search(_WHERE_OP_RE % re.escape(col), parts[1], re.I)
+    return " ".join(m.group(1).upper().split()) if m else "="
+
+
+def _where_detail(col: str, op: str, key: str) -> str:
+    if op in ("IN", "NOT IN"):
+        return "reader WHERE %s %s (:%s)" % (col, op, key)
+    if op == "BETWEEN":
+        return "reader WHERE %s BETWEEN … :%s …" % (col, key)
+    return "reader WHERE %s %s :%s" % (col, op, key)
+
+
 def _apply_batch_map_where(classified: list, batch_map: dict) -> None:
     """batch-map 의 reader where_bound_to(컬럼 → jobParameters['k'])를 파라미터 k 의 DB_WHERE 사용처로 등록한다.
 
-    SQL 을 다시 파싱하지 않고 inspect-batch 결과를 그대로 쓴다. 파라미터가 아직 없으면(코드에서 직접 참조하지 않는
-    JobParameter) batch_source=job_parameter 로 새로 추가한다.
+    바인딩은 inspect-batch 결과를 그대로 쓰고, 근거 문구의 연산자만 reader SQL 에서 찾는다(`<>`/`<`/`IN` 등).
+    파라미터가 아직 없으면(코드에서 직접 참조하지 않는 JobParameter) batch_source=job_parameter 로 새로 추가한다.
     """
     by_name = {}
     for p in classified:          # 같은 이름이 둘이면(item.getPartnerId() 와 JobParameter 필드) JobParameter 쪽에 붙인다
@@ -239,7 +259,7 @@ def _apply_batch_map_where(classified: list, batch_map: dict) -> None:
                 continue
             key = m.group(1)
             reason = {"type": DB_WHERE, "location": "batch-map %s reader" % step.get("name", "?"), "depth": 0,
-                      "detail": "reader WHERE %s = :%s" % (col, key)}
+                      "detail": _where_detail(col, _where_operator(reader.get("sql"), col), key)}
             p = by_name.get(key)
             if p is None:
                 p = {"name": key, "accessor": key, "dto": None, "impact": "RED", "reasons": [], "depth_used": [0],
