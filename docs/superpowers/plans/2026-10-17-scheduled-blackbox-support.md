@@ -4,7 +4,7 @@
 
 **Goal:** bbtg가 `@Scheduled` 메서드와 Quartz Job을 진입점으로 탐지하고, 주입 호출기(`scheduled-inject`)와 1회 발화 프로퍼티 오버라이드(`scheduled`) 두 경로로 트리거해, 테스트별 DB 스키마 격리 아래 병렬로 블랙박스 테스트를 생성·실행·검증한다.
 
-**Architecture:** 1차(`worktree-batch-blackbox-support`, HEAD `aba363c`)의 `EntryPoint`·`inspect-batch`·`run-batch-job`·`BatchLauncher`·`check-test-code` BB 규칙을 확장한다. 신설은 `run-scheduled-job`(실행기), `generate-scheduled-tests`(지시서 + Java 템플릿 4종 + 오버라이드 소스 4종), fixture `tests/springboot-scheduled`, E2E `tests/e2e/scheduled/run_e2e.py`. 오버라이드 설정은 `spring.main.sources` + `PropertiesLauncher loader.path`로 SUT 프로세스에 들어가 no-op 스케줄러로 실 cron을 차단하고 대상을 1회 호출한 뒤 `System.exit`한다. 프로퍼티 경로는 SUT 원래 entrypoint를 장기 실행 컨테이너로 띄워 업무 DB 폴링으로 발화를 관측한다.
+**Architecture:** 1차(`worktree-batch-blackbox-support`, HEAD `aba363c`)의 `EntryPoint`·`inspect-batch`·`run-batch-job`·`BatchLauncher`·`check-test-code` BB 규칙을 확장한다. 신설은 `run-scheduled-job`(실행기), `generate-scheduled-tests`(지시서 + 같은 패키지 지원 클래스 템플릿 — 1차 3종 + 신설 7종 = 10종 — + 고정 패키지 오버라이드 소스 4종, 부록 A.1), fixture `tests/springboot-scheduled`, E2E `tests/e2e/scheduled/run_e2e.py`. 오버라이드 설정은 `spring.main.sources` + `PropertiesLauncher loader.path`로 SUT 프로세스에 들어가 no-op 스케줄러로 실 cron을 차단하고 대상을 1회 호출한 뒤 `System.exit`한다. 프로퍼티 경로는 SUT 원래 entrypoint를 장기 실행 컨테이너로 띄워 업무 DB 폴링으로 발화를 관측한다.
 
 **Tech Stack:** Python 3.9+(스킬), Java 17(템플릿·fixture), Spring Boot 3.2.5, Spring Framework 6(`SchedulingConfigurer`, `ApplicationReadyEvent`), Quartz(Boot 관리 버전, JDBC JobStore), ShedLock(`shedlock-spring` + `shedlock-provider-jdbc-template`), MySQL 8, Docker compose v2, JUnit 5 병렬, JaCoCo 0.8.12, H2(selftest).
 
@@ -18,7 +18,7 @@
 - Python 3.9 문법(`list[str]` 어노테이션은 `from __future__ import annotations` 아래에서만, `match` 금지, `|` 타입 합집합 금지). Java 템플릿은 Java 17(record 허용), 오버라이드 소스는 `javac --release <SUT java.version>`로 컴파일되므로 SUT 대상 버전 이하 문법만(17 기준 record 허용).
 - 산문·주석 한국어, 식별자·커밋 메시지 영어. 커밋 트레일러 2줄 필수.
 - 스킬 디렉터리는 하이픈 이름(`run-scheduled-job`)이라 import 불가 — 공유 코드는 `skills/common_lib/`에 둔다. 1차 `precheck_compose`는 `common_lib/coverage_tools.py`로 이동하고 `service="batch"` 기본값을 유지한다.
-- 같은 패키지 지원 클래스 템플릿 9종(부록 A.1)은 `package ${PACKAGE};` 1행으로 시작하고 테스트 패키지에 복사된다(`BatchLauncher.nextTid()`는 package-private). 오버라이드 jar 소스 4종은 고정 패키지 `io.bbtg.override`로 치환하지 않는다. 지원 범위 Spring Boot 3.x / Spring 6.x / JDK 17+. sys prop 이름은 부록 A.2가 정본.
+- 같은 패키지 지원 클래스 템플릿 10종(부록 A.1)은 `package ${PACKAGE};` 1행으로 시작하고 테스트 패키지에 복사된다(`BatchLauncher.nextTid()`는 package-private). 오버라이드 jar 소스 4종은 고정 패키지 `io.bbtg.override`로 치환하지 않는다. 지원 범위 Spring Boot 3.x / Spring 6.x / JDK 17+. sys prop 이름은 부록 A.2가 정본.
 - 비밀값은 출력 전 `redact_sys_props`/`redact_text`(Python)·`BatchLauncher.redact`(Java)로 마스킹.
 - compose 서비스명 고정: `db`, `wiremock`, `batch`(1차), `scheduled`, `scheduled-inject`. 컨테이너 이름 `bbtg-<RUN_ID>-<tid>`, 라벨 `bbtg.run=<RUN_ID>`.
 - 스키마 격리는 MySQL/MariaDB만(`db_per_test`); PostgreSQL은 `lock` 모드 자동(REQ-106c).
@@ -381,7 +381,7 @@ git commit -m "test(fixture): springboot-scheduled fixture(진입점 6종) + 프
 
 **Interfaces:**
 - Consumes: 1차 `tests/e2e/batch/run_e2e.py`의 구조(`log/sh/prepare_workspace/leaked_containers/docker_available/load_runs/_ts/surefire_counts/CASES/NO_WORKSPACE/main`)를 복사해 상수만 바꾼다: `FIXTURE = REPO/"tests/springboot-scheduled"`, `EXAMPLES = REPO/"examples/scheduled"`, `DB_URL = "jdbc:mysql://localhost:13307/settledb?connectionTimeZone=UTC"`, `ADMIN_USER/ADMIN_PASS = "root"/"root_pass"`, `COMPOSE_PROJECT = "bbtg-e2e-s-" + RUN_ID`.
-- Produces: `run_scheduled_job(ws, test_classes, extra=())`(`--db-admin-user/--db-admin-password` 포함), `leaked_schemas(run_id)`(`mysql -h127.0.0.1 -P13307 -uroot -proot_pass -N -e "SHOW DATABASES LIKE 'settledb\\_T<RUN_ID>%'"` — 호스트에 `mysql` CLI가 없으면 `docker compose exec -T db mysql …`), 케이스 함수 `case_s1..case_s14`, `case_docs`.
+- Produces: `run_scheduled_job(ws, test_classes, extra=())`(`--db-admin-user/--db-admin-password` 포함), `mysql(ws, sql, …)`·`leaked_schemas(ws)`(`docker compose exec -T db mysql … -e "SHOW DATABASES LIKE 'settledb\\_T<RUN_ID>%'"`), `registry_residual(ws)`, `surefire_method_result/surefire_failure_text`, 케이스 함수 `case_s1..case_s14`, `case_docs` — 모두 부록 C 코드가 정본.
 
 - [ ] **Step 1: 스크립트 작성** — 1차 파일을 복사한 뒤 CASES를 다음 정의로 교체(각 케이스는 요구사항명세 E2E↔REQ 색인의 REQ-ID를 `log`의 첫 인자로 쓴다):
 
@@ -390,7 +390,7 @@ def case_s1(ws):   # REQ-118, 119, 126, 156a
     bb = "src/test/java/com/example/settle/blackbox/"
     expected = [bb + c + ".java" for c in ("SettleSchedulerSettleDailyScheduledBlackBoxTest", "CleanupSchedulerPurgeExpiredScheduledBlackBoxTest",
                 "RateRefresherRefreshScheduledBlackBoxTest", "ReportMailerSendAsyncScheduledBlackBoxTest", "SettleNightlyQuartzBlackBoxTest",
-                "HealthPingQuartzBlackBoxTest", "BatchLauncher", "BatchMeta", "TestSchema", "ScheduledLauncher", "InvokeLauncher", "QuartzMeta")] + [
+                "HealthPingQuartzBlackBoxTest", "BatchLauncher", "BatchMeta", "Db", "SchemaDb", "TestSchema", "ScheduledLauncher", "InvokeLauncher", "QuartzMeta", "MiniJson", "CronEval", "WireMockStubs")] + [
                 "docker/docker-compose.yml", "docker/bbtg-override/override.jar", "docker/init-db/02-shedlock.sql", "docker/init-db/03-quartz-mysql.sql",
                 ".bbtg/artifacts/test-env/scheduled-startup.json"]
     missing = [e for e in expected if not (ws / e).exists()]
@@ -455,16 +455,16 @@ S4~S14와 공용 헬퍼(`surefire_method_result`, `surefire_failure_text`, `mysq
 | 케이스 | 실행 | PASS 조건 |
 |---|---|---|
 | S4 | `SettleSchedulerSettleDailyScheduledBlackBoxTest` | `lockHeld_settleDaily == "pass"` |
-| S5 | `SettleNightlyQuartzBlackBoxTest`(1회) + `--run-id` 바꿔 `quartzJdbcNudge_nightly`만 포함된 실행 5회 | `quartzHappyPath_nightly_invoke`·`_property` pass; `TRIGGER_STATE` 스냅샷 동일(테스트 내부 단언이 pass로 대변); nudge 5회 중 pass ≥ 4, flake율 출력 |
-| S6 | 6클래스 `--batch-parallelism 4` 5회 반복(`--run-id` 고정) | 5/5 rc 0, `summary.max_concurrency >= 3`, 끝에 `leaked_schemas(RUN_ID) == []`, `schemas.txt` 잔존 ∅, 생성 평균 시간(테스트 stdout `TestSchema created in Nms` 집계) 출력 |
+| S5 | `SettleNightlyQuartzBlackBoxTest`(1회) + 같은 `RUN_ID`로 `#quartzJdbcNudge_nightly`(`--include-tags nudge`) 5회 | `quartzHappyPath_nightly_invoke`·`_property`·`triggerStateRestored_nightly` pass; nudge 5회 중 pass ≥ 4, flake율 출력 |
+| S6 | 6클래스 `--batch-parallelism 4` 5회 반복(`RUN_ID` 고정) | 5/5 rc 0, `summary.max_concurrency >= 3`, 끝에 `leaked_schemas(ws) == []`, `registry_residual(ws) == ∅`, 생성 평균 시간(stdout `TestSchema created <name> in Nms` 집계) 출력 |
 | S7 | `CleanupSchedulerPurgeExpiredScheduledBlackBoxTest,ReportMailerSendAsyncScheduledBlackBoxTest` | `happyPath_purgeExpired_invoke`·`asyncPath_sendAsync` pass |
-| S8 | `--include-tags diagnostic` + `-Dtest.scheduled.startup-allowance=1` | 결과 XML에 `AssertionError` 메시지 "스케줄 미발화"·"실측 기동"; `leaked_containers()==[]`, `leaked_schemas(RUN_ID)==[]` |
+| S8 | `TimeoutDiagnosticTest`(`--include-tags diagnostic`) — 테스트가 `ScheduledLauncher.startExact(…, Duration.ofSeconds(1))`(max 규칙을 적용하지 않는 진단 전용 진입점)로 띄우고 `assertThrows(AssertionError)` 메시지를 stdout에 echo | rc 0, stdout에 "스케줄 미발화"·"실측 기동"; `leaked_containers()==[]`, `leaked_schemas(ws)==[]` |
 | S9 | `Popen`으로 6클래스 실행 → 컨테이너가 1개 이상 관측되면 SIGINT | rc ≠ 0, 컨테이너 0, `leaked_schemas(RUN_ID)==[]`, `schemas.txt` 잔존 ∅ |
 | S10 | 1차 `tests/e2e/batch`의 `prepare_workspace`로 배치 스크래치도 만들어 `run-batch-job`(SettlementJob) 뒤 같은 `--run-id`·`--server-dir`로 `run-scheduled-job`(SettleDaily) | 둘 다 rc 0, `server-coverage.exec` 1개, 누수 0 |
 | S11 | 정적 | README/plugin/ci/commands/SKILL.md 문구(REQ-150·151·155·170·171·117d) |
 | S12 | `run_tests.py`·`run_selftests.py`·compileall | "50/50", "17/17", rc 0 |
-| S13 | 설정 변형: compose의 `scheduled`/`scheduled-inject` 환경에 `APP_RATE_DELAY=PT5S APP_RATE_INITIAL=PT0S`를 넣은 사본으로 `SettleSchedulerSettleDailyScheduledBlackBoxTest`만 실행 | `happyPath_settleDaily_invoke` pass이고 테스트 DB의 `RATE_CACHE` 0행(테스트가 `TestSchema` 안에서 단언하도록 생성된 `noInterference_settleDaily` 메서드가 pass); `happyPath_settleDaily_property` pass + `REPORT` 0행; 런타임 가드: `-Dtest.scheduled.coexisting-crons=…#purgeExpired=<now+20s>`로 property 테스트 1건 → 결과 XML에 "관측 창 안에 발화" |
-| S14 | `--isolation lock`으로 생성한 고정 산출물 `examples/scheduled/lock-mode/…LockModeScheduledBlackBoxTest.java` 실행 → pass; `--include-tags diagnostic`로 `LeakDiagnosticTest`(drop 생략) 실행 → rc 4 + 출력에 스키마명, 이후 스크립트가 직접 `DROP DATABASE` |
+| S13 | 설정 변형: compose의 `scheduled`/`scheduled-inject` 환경에 `APP_RATE_DELAY=PT5S APP_RATE_INITIAL=PT0S`를 넣은 사본으로 `SettleSchedulerSettleDailyScheduledBlackBoxTest` 실행 | `noInterference_settleDaily`(주입 호출 뒤 `RATE_CACHE`·`REPORT` 0행 단언) pass + `happyPath_settleDaily_property` pass; 런타임 가드: `--extra-sys-prop test.scheduled.coexisting-crons=…#purgeExpired=<now+20s>`로 `#happyPath_settleDaily_property` 1건 → rc ≠ 0, surefire 실패 텍스트에 "관측 창 안에 발화", 컨테이너 0 |
+| S14 | `lock-mode/` 클래스를 `src/test/java`에 복사 후 실행 → `happyPath_settleDaily_invoke` pass; `LeakDiagnosticTest`(`--include-tags diagnostic`, drop 생략) → rc 4 + 출력에 `leaked_schemas(ws)` 이름, 삭제되지 않음; 스크립트가 직접 `DROP DATABASE` |
 
 - [ ] **Step 2: README** — 1차 `tests/e2e/batch/README.md` 형식으로 실행 전제(Docker, JDK 17, 포트 13307/9091, `examples/scheduled` 존재), 케이스↔REQ 표(요구사항명세 색인과 동일), 실행 예시.
 
@@ -493,7 +493,7 @@ git commit -m "test(e2e): 스케줄 배치 E2E-S1~S14 + docs_check 스켈레톤 
 **Interfaces:**
 - Consumes: Task 0 `EntryPoint`; 1차 `detect._all_classes/_fqn/_source/_resolve_type/_source_tables/_mapper_call_tables/_sql_literals`, `safety.judge_parallel_safety`(쓰지 않음 — 스케줄은 항상 shared_scan), `JavaParser`(`jc.methods[].annotations/body/name/modifiers`, `jc.implements`, `jc.extends`, `jc.imports`, `jc.package`), 프로브 파일 `.bbtg/artifacts/test-env/scheduled-startup.json`, `prepare-test-env` 산출물 `.bbtg/artifacts/test-env/test-env.json`(있으면 `isolation.db_per_test.ddl_strategy`·`quartz.datasource`·`shedlock.datasource`를 읽는다; 없으면 자체 탐지).
 - Produces:
-  - `common_lib.cron_eval.next_fire(cron6: str, now: datetime, zone: str = "UTC") -> datetime | None` — Spring 6필드(`초 분 시 일 월 요일`) 지원 문법 `*`, `?`, `*/n`, `a-b`, `a,b`, `a-b/n`, 요일 `MON-SUN`·`0-7`; 미지원 토큰(`L`, `W`, `#`, 월·요일 영문 이름 외) → `CronUnsupported` 예외. `fires_within(cron6, now, window_seconds, zone) -> bool`(미지원 → True 보수).
+  - `common_lib.cron_eval.next_fire(cron6: str, now: datetime, zone: str = "UTC", dialect: str = "spring") -> datetime | None` — Spring 6필드(`초 분 시 일 월 요일`) / Quartz(`dialect="quartz"`: 7번째 연도 선택, 숫자 요일 1=SUN) 지원 문법 `*`, `?`, `*/n`, `a-b`, `a,b`, `a-b/n`, 요일 `MON-SUN`·`0-7`; 미지원 토큰(`L`, `W`, `#`, step 0, 범위 밖) → `CronUnsupported` 예외. `fires_within(cron6, now, window_seconds, zone="UTC", dialect="spring") -> bool`(미지원 → True 보수).
   - `detect_sched.scan_scheduled(src_root, parser) -> list[dict]`(`--list` 행: `kind/name/trigger_kind/source_file`), `detect_sched.analyze_scheduled(name, src_root, parser, build_text, root, prefer_property=False, isolation=None) -> dict`, `detect_sched.analyze_quartz(job_key, …) -> dict` — spec §3.1 JSON 스키마 전부(`trigger{kind,attribute,value,property,default,zone,zone_property,alternatives,prefer,paths,property_path,unsupported_reason,extra_await_seconds,overrides}`, `start_method{class,method,signature,async,transactional}`, `shedlock{…,datasource}`, `quartz{…}`, `injection{supported,hint,launcher_class,loader_path,boot_version}`, `isolation{mode,supported,reason,components,ddl_strategy,schema_template,ddl}`, `parallel_safety`, `coexisting[]`, `warnings[]`, `file_stem`, `pascal_name`).
   - `detect_sched.OBS_WINDOW_SECONDS = 10 + 600 + 30`(정적 판정용 최대 창: 최소 allowance + SB3 최대 awaitDb 10분 + 30초).
 
@@ -633,7 +633,7 @@ def fires_within(cron6: str, now: datetime, window_seconds: int, zone: str = "UT
     return nf is not None and (nf - now.astimezone(ZoneInfo("UTC"))).total_seconds() <= window_seconds
 ```
 
-- [ ] **Step 3: `cron_eval` 통과 확인** — `python3 skills/common_lib/selftest.py` → 신규 8건 green.
+- [ ] **Step 3: `cron_eval` 통과 확인** — `python3 skills/common_lib/selftest.py` → 신규 13건 green.
 
 - [ ] **Step 4: `inspect-batch` selftest(red)** — `skills/inspect-batch/selftest.py`에 소스 스니펫 기반 체크를 추가한다. 기존 selftest의 `_job(...)` 헬퍼(임시 디렉터리에 Java 소스를 쓰고 `detect.analyze_job`을 부르는 패턴)를 본떠 `_sched(java_files: dict, name, **kw)`와 `_quartz(java_files, job_key, **kw)` 헬퍼를 두고(`ib_detect_sched` 모듈을 `cli.py`와 같은 `importlib` 방식으로 로드), 다음을 추가한다(각 체크 이름은 `REQ-1xx<letter>: …`):
 
@@ -784,7 +784,7 @@ def _classify(attrs: dict, jc_source: str) -> dict:
 6. `coexisting[]`: 저장소의 다른 `scheduled_method`(trigger 분류 포함)·`quartz_job`(cron) + `JobBuilder` 사용(Spring Batch Job 존재) + 가드 없는 Runner(`_detect._unguarded_runner_warnings`).
 7. `injection`: 프로브 파일(`root/.bbtg/artifacts/test-env/scheduled-startup.json`) → `supported`(`injection_ok` 또는 `"unknown"`), `loader_path`, `launcher_class`; `hint` = 빌드 텍스트에 `spring-boot-maven-plugin`→`boot-maven-plugin`, `org.springframework.boot` Gradle 플러그인→`boot-gradle`, `maven-shade-plugin`/`shadowJar`→`shade`, 없으면 `none`; `boot_version` = `_detect._batch_version`과 같은 방식으로 `spring-boot-starter-parent` 버전.
 8. `isolation`: `prepare-test-env` 산출물(`root/.bbtg/artifacts/test-env/test-env.json`)이 있으면 `isolation.db_per_test.{supported,reason,ddl_strategy}`·`quartz.datasource`·`shedlock.datasource`를 읽고, 없으면 자체 판정(DB URL이 `postgresql` → `supported=false, reason="postgresql db_per_test 미지원"`; `@QuartzDataSource` 또는 둘 이상의 `DataSource` 빈 → `separate`). `mode` = `isolation` 인자 > `supported`에 따른 기본(`db_per_test`/`lock`); `supported=false`인데 `db-per-test` 강제면 경고 "격리 미보장 강제".
-9. `paths`/`property_path`/`prefer`(REQ-163·111): `property_path = "unsupported"` 조건 = (hardcoded) or (fixedDelay/fixedRate delay 하드코딩) or (`initialDelay` 리터럴 > 30s) or (동거 하드코딩 작업 중 `fires_within(cron, now, OBS_WINDOW_SECONDS)`가 True이거나 `fixedDelay/fixedRate ≤ OBS_WINDOW_SECONDS*1000` 또는 `initialDelay` 0인 것이 있음 — **단 하루 1회 cron은 `fires_within`로 판정하지 않고 허용**(런타임 가드로 넘김): 구현은 "분 필드와 시 필드가 모두 고정값(와일드카드·`/`·`,`·`-` 없음)이면 하루 ≤ 1회로 보고 허용, 아니면 창 안 발화 가능으로 `unsupported`"). `paths`: `supported is True` → `["inject"]` + (`externalized` and `property_path == "supported"` → `"property"`); `supported is False` → externalized면 `["property"]`(property_path supported일 때), hardcoded면 `[]` + `unsupported_reason` + 외부화 가이드 경고(`@Scheduled(cron = "${app.<name>.cron:<value>}")` 형태로 — `<name>`은 메서드명 kebab); `"unknown"` → inject 제외 + 경고 "probe 필요".
+9. `paths`/`property_path`/`prefer`(REQ-163·111): `property_path = "unsupported"` 조건 = (hardcoded) or (fixedDelay/fixedRate delay 하드코딩) or (`initialDelay` 리터럴 > 30s) or (동거 하드코딩 작업 중 `fires_within(cron, now, OBS_WINDOW_SECONDS, zone, dialect)`가 True이거나 `fixedDelay/fixedRate ≤ OBS_WINDOW_SECONDS*1000` 또는 `initialDelay` 0인 것이 있음 — **단 하루 1회 cron은 `fires_within`로 판정하지 않고 허용**(런타임 가드로 넘김): 구현은 "분 필드와 시 필드가 모두 고정값(와일드카드·`/`·`,`·`-` 없음)이면 하루 ≤ 1회로 보고 허용, 아니면 창 안 발화 가능으로 `unsupported`"). `paths`: `supported is True` → `["inject"]` + (`externalized` and `property_path == "supported"` → `"property"`); `supported is False` → externalized면 `["property"]`(property_path supported일 때), hardcoded면 `[]` + `unsupported_reason` + 외부화 가이드 경고(`@Scheduled(cron = "${app.<name>.cron:<value>}")` 형태로 — `<name>`은 메서드명 kebab); `"unknown"` → inject 제외 + 경고 "probe 필요".
 10. `overrides[]`(REQ-164): 대상 — `cron` 외부화 → `--<property>=${FIRE_CRON}`; `fixedDelay/Rate` 외부화 → `--<delayProp>=PT1H` + (`initialDelayString` 외부화면 `--<initProp>=${FIRE_INITIAL_DELAY}`); `zone_property` → `--<zone_property>=UTC`. 동거 무력화 — 항상 `--spring.batch.job.enabled=false`; 다른 scheduled externalized cron → `--<prop>=-`, fixedDelay/Rate → `--<prop>=PT24H`(+ initialDelay 외부화 `PT24H`); Quartz: 대상이 Quartz가 아니면 `--spring.quartz.auto-startup=false`, Quartz면 다른 Quartz cron_property에 `--<prop>=0 0 0 1 1 ? 2099`.
 11. `warnings`: `@EnableScheduling` 부재, `scheduler` 속성, Runner, 비-Spring `@Async` 실행기(`@Async("q")`의 빈 타입이 `ThreadPoolTaskExecutor`/`ThreadPoolTaskScheduler`가 아니면), Quartz `isClustered`.
 12. `file_stem` = kebab(`ClassSimple` + `-` + method)(`SettleScheduler#settleDaily` → `settle-scheduler-settle-daily`), `pascal_name` = `ClassSimple + Method(첫 글자 대문자)`.
@@ -1212,12 +1212,12 @@ git commit -m "feat(check-test-code): --profile scheduled 규칙 SB1~SB7 + valid
 
 ---
 
-### Task 7: 템플릿 4종 + 오버라이드 소스 4종 + `run-scheduled-job` + `precheck_compose` 공용화
+### Task 7: 지원 클래스 템플릿 7종(+1차 3종) + 오버라이드 소스 4종 + `run-scheduled-job` + `precheck_compose` 공용화
 
 **REQ-IDs:** REQ-112, 114, 115, 116, 117, 118, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129a·b, 130, 131, 132, 133, 134b, 136, 147, 148, 149, 162, 166
 
 **Files:**
-- Create: `skills/generate-scheduled-tests/templates/{TestSchema,ScheduledLauncher,InvokeLauncher,QuartzMeta,MiniJson,CronEval}.java`, `skills/generate-scheduled-tests/templates/override/io/bbtg/override/{BbtgOverrideConfig,NoopTaskScheduler,InvokeRunner,QuartzTriggerRunner}.java`, `skills/generate-scheduled-tests/selftest.py`, `skills/generate-scheduled-tests/selftest_support/{MinimalApp.java,ScheduledTarget.java,AsyncTarget.java,QuartzProbe.java,SchemaProbe.java,RegistryProbe.java,FakeDocker.sh}`(selftest 전용: `FakeDocker.sh`는 가짜 docker CLI(run/stop/rm/logs/compose 로그 기록), `MinimalApp`은 `SpringApplication.run`으로 띄우는 최소 Boot 앱, `ScheduledTarget`/`AsyncTarget`은 호출 대상 빈, `QuartzProbe`는 RAM 스케줄러 시나리오, `SchemaProbe`/`RegistryProbe`는 자식 JVM용 진입점), `skills/run-scheduled-job/{cli.py,selftest.py,SKILL.md}`, `skills/run-scheduled-job/selftest_support/{FakeDocker.sh,FakeJar/…}`
+- Create: `skills/generate-scheduled-tests/templates/{SchemaDb,TestSchema,ScheduledLauncher,InvokeLauncher,QuartzMeta,MiniJson,CronEval}.java`, `skills/generate-scheduled-tests/templates/override/io/bbtg/override/{BbtgOverrideConfig,NoopTaskScheduler,InvokeRunner,QuartzTriggerRunner}.java`, `skills/generate-scheduled-tests/selftest.py`, `skills/generate-scheduled-tests/selftest_support/{MinimalApp.java,ScheduledTarget.java,AsyncTarget.java,QuartzProbe.java,SchemaProbe.java,RegistryProbe.java,FakeDocker.sh}`(selftest 전용: `FakeDocker.sh`는 가짜 docker CLI(run/stop/rm/logs/compose 로그 기록), `MinimalApp`은 `SpringApplication.run`으로 띄우는 최소 Boot 앱, `ScheduledTarget`/`AsyncTarget`은 호출 대상 빈, `QuartzProbe`는 RAM 스케줄러 시나리오, `SchemaProbe`/`RegistryProbe`는 자식 JVM용 진입점), `skills/run-scheduled-job/{cli.py,selftest.py,SKILL.md}`, `skills/run-scheduled-job/selftest_support/{FakeDocker.sh,FakeJar/…}`
 - Modify: `skills/common_lib/coverage_tools.py`(`precheck_compose` 이동 + `service` 매개변수), `skills/run-batch-job/cli.py`(import로 교체), `skills/common_lib/selftest.py`
 - Test: `python3 skills/generate-scheduled-tests/selftest.py`(JDK 17 + H2 + Spring jar 필요 — 없으면 SKIP), `python3 skills/run-scheduled-job/selftest.py`, `python3 skills/run-batch-job/selftest.py`(67/67 불변), `python3 skills/server-coverage/selftest.py`(38/38 불변)
 
@@ -1225,9 +1225,9 @@ git commit -m "feat(check-test-code): --profile scheduled 규칙 SB1~SB7 + valid
 - Consumes: 1차 `BatchLauncher`(`nextTid`, `runId`, `containerName`, `redact`, `jsonStr`, `dockerRemove`, `dockerBinary`, `TailDrain`, `parseJsonArray`, `writeRunRecord`), `Db`(1차 예제의 `Db.java`를 템플릿으로 승격 — `skills/generate-batch-tests/templates/Db.java`가 없으면 이 Task에서 추가하고 지시서 두 곳이 참조), `coverage_tools`(1차 함수 전부), `common_lib.cron_eval`(Python 쪽), Task 3 batch-map 스키마.
 - Produces (Java; 지원 클래스 9종은 `package ${PACKAGE};`, 오버라이드 4종은 고정 `io.bbtg.override` — 매니페스트·sys prop 표는 부록 A):
   - `TestSchema implements AutoCloseable` — `static TestSchema create(String tid)`, `Db db()`, `String hostJdbcUrl()`, `String containerJdbcUrl()`, `String name()`, `void drop()`, `close()`; sys props는 부록 A.2(`test.schema.*`, `test.db.admin.*`).
-  - `ScheduledLauncher implements AutoCloseable` — `static ScheduledLauncher start(String tid, String entryStem, List<String> extraArgs, Duration allowance)`, `void awaitDb(Db db, String countSql, long expected, Duration timeout)`, `String awaitLog(Pattern p, Duration timeout)`, `void stop()`, `close()`; `static String oneShotCron(Instant fireAt, ZoneId zone)`, `static String oneShotQuartzCron(Instant, ZoneId)`; main `--dry-run <tid> <batch-map.json> <allowanceSec> <extraArgs…>`.
+  - `ScheduledLauncher implements AutoCloseable` — `static ScheduledLauncher start(String tid, String entryStem, List<String> extraArgs, Duration allowance)` / `startExact(…)`(진단 전용 — sys prop max 규칙 미적용), `void awaitDb(SchemaDb db, String countSql, long expected, Duration timeout)`, `String awaitLog(Pattern p, Duration timeout)`, `void stop()`, `close()`; `static String oneShotCron(Instant fireAt, ZoneId zone)`, `static String oneShotQuartzCron(Instant, ZoneId)`; main `--dry-run <tid> <batch-map.json> <allowanceSec> <extraArgs…>`.
   - `InvokeLauncher` — `record Invoke(boolean ok, String exceptionFqn, String message, long durationMs, boolean async, long drainedMs)`, `record Result(int exitCode, String stdout, String stderr, Duration elapsed, Invoke invoke)`, `static Result launch(String tid, String target, List<String> extraArgs, Duration timeout)`(target = `FQN#method` 또는 `quartz:<group>.<name>`), `static List<String> buildCommand(String tid, String target, List<String> extraArgs)`; main `--dry-run <tid> <target> <extraArgs…>`.
-  - `QuartzMeta` — `static void awaitTriggerRow(Db, String prefix, String triggerKey, Duration)`, `static int nudgeTrigger(Db, String prefix, String triggerKey)`, `static List<String> firedTriggers(Db, String prefix)`.
+  - `QuartzMeta` — `static void awaitTriggerRow(SchemaDb, String prefix, String triggerKey, Duration)`, `static int nudgeTrigger(SchemaDb, String prefix, String triggerKey)`, `static List<String> firedTriggers(SchemaDb, String prefix)`.
   - override: `io.bbtg.override.BbtgOverrideConfig`(`@Configuration implements SchedulingConfigurer, ApplicationListener<ApplicationReadyEvent>`, `@Order(LOWEST_PRECEDENCE)`), `NoopTaskScheduler implements TaskScheduler`, `InvokeRunner`(대상 호출·드레인·`BBTG_INVOKE`·exit), `QuartzTriggerRunner`(pause/start/triggerJob/listener/resume).
 - Produces (Python): `common_lib.coverage_tools.precheck_compose(compose_path, docker_cmd=("docker",), service="batch", require_profiles=("batch",), require_bbtg_volume=False, require_tz=False, launcher_classes=())`; `run-scheduled-job/cli.py` 함수 `build_override(project_dir, build, release) -> Path`, `probe_startup(...) -> dict`, `manifest_is_boot_loader(jar_path) -> (bool, str)`, `recommended_allowance(startup_seconds, parallelism) -> int`, `read_registry(path) -> set`, `leaked_schemas(admin_conn_args, base, run_id, docker_cmd)`, `drop_registered_schemas(...)`, `main()`.
 
@@ -1338,7 +1338,7 @@ final class TestSchema implements AutoCloseable {
         return live;
     }
 
-    Db db() { return new Db(hostUrl, System.getProperty("test.db.user"), System.getProperty("test.db.password")); }   // Db 에 인스턴스 생성자 추가 (아래 Step 2b)
+    SchemaDb db() { return new SchemaDb(hostUrl, System.getProperty("test.db.user"), System.getProperty("test.db.password")); }   // 스키마별 인스턴스 헬퍼 (Step 2b)
     String name() { return name; }
     String hostJdbcUrl() { return hostUrl; }
     String containerJdbcUrl() { return containerUrl; }
@@ -1354,7 +1354,7 @@ final class TestSchema implements AutoCloseable {
 }
 ```
 
-**Step 2b:** 1차 `Db`(예제의 `Db.java`)를 `skills/generate-batch-tests/templates/Db.java`로 승격하면서 인스턴스 생성자 `Db(String url, String user, String password)`와 인스턴스 메서드(`execute/executeFile/count/decimal/string/update`)를 추가하고 기존 static 메서드는 sys prop 기반 기본 인스턴스에 위임한다(1차 생성 테스트 호환). `splitSqlStatements`는 static 유지. `examples/batch`의 `Db.java`도 같은 내용으로 재고정(1차 E2E-B1 체크는 템플릿 바이트 동일성을 보지 않으므로 선택이지만, 지시서 일관성을 위해 갱신하고 `python3 tests/e2e/batch/run_e2e.py --case E2E-B1`로 확인).
+**Step 2b:** 1차 `Db`(예제의 `Db.java`)는 **그대로** `skills/generate-batch-tests/templates/Db.java`로 승격한다(static API 불변 — 1차 고정 테스트가 `Db.count(...)`를 호출하므로 같은 시그니처의 인스턴스 메서드를 추가할 수 없다). 스키마별 접속은 **신설 `SchemaDb.java`**(인스턴스: `SchemaDb(String url, String user, String password)`, `execute(String sql, Object... args)`, `executeFile(String resourcePath, Map<String,String> params)`, `update(sql, args) -> int`, `count(sql, args) -> long`, `decimal(sql, args) -> BigDecimal`, `string(sql, args) -> String`, `strings(sql, args) -> List<String>`; 접속 재시도·`${…}` 치환은 `Db`의 static 헬퍼(`Db.resource`, `Db.splitSqlStatements`)를 재사용)가 맡고 `TestSchema.db()`가 이를 돌려준다. `QuartzMeta`·`ScheduledLauncher.awaitDb`의 `Db` 인자는 `SchemaDb`다. 1차 `examples/batch`는 건드리지 않는다.
 
 - [ ] **Step 3: `ScheduledLauncher.java`**
 
@@ -1426,8 +1426,16 @@ final class ScheduledLauncher implements AutoCloseable {
     }
 
     static ScheduledLauncher start(String tid, String entryStem, List<String> extraArgs, Duration allowanceLiteral) throws IOException, InterruptedException {
+        return start(tid, entryStem, extraArgs, effectiveAllowance(allowanceLiteral), false);
+    }
+
+    /** 진단 전용(TimeoutDiagnosticTest): 리터럴을 그대로 쓴다 — sys prop 과의 max 규칙 미적용. */
+    static ScheduledLauncher startExact(String tid, String entryStem, List<String> extraArgs, Duration allowance) throws IOException, InterruptedException {
+        return start(tid, entryStem, extraArgs, allowance, true);
+    }
+
+    private static ScheduledLauncher start(String tid, String entryStem, List<String> extraArgs, Duration allowance, boolean exact) throws IOException, InterruptedException {
         Map<String, Object> entry = entry(entryStem);
-        Duration allowance = effectiveAllowance(allowanceLiteral);
         long maxAwait = Long.parseLong(System.getProperty("test.scheduled.max-await-seconds", "600"));
         Instant now = now();
         guardCoexisting(entry, now, allowance.toSeconds() + maxAwait + 30);
@@ -1441,7 +1449,7 @@ final class ScheduledLauncher implements AutoCloseable {
         return l;
     }
 
-    void awaitDb(Db db, String countSql, long expected, Duration timeout) throws Exception {
+    void awaitDb(SchemaDb db, String countSql, long expected, Duration timeout) throws Exception {
         Instant deadline = Instant.now().plus(timeout);
         while (Instant.now().isBefore(deadline)) {
             if (db.count(countSql) == expected) return;
@@ -1581,12 +1589,26 @@ public class BbtgOverrideConfig implements SchedulingConfigurer, ApplicationList
         long timeout = Long.parseLong(ctx.getEnvironment().getProperty("bbtg.invoke.timeout-ms", "60000"));
         InvokeRunner.Outcome o;
         try { Thread.sleep(delay); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
-        if (!quartz.isEmpty()) o = QuartzTriggerRunner.run(ctx, quartz, timeout);
+        if (!quartz.isEmpty()) o = runQuartz(ctx, quartz, timeout);                         // 리플렉션 — Quartz 가 classpath 에 없으면 QuartzTriggerRunner 는 컴파일되지 않는다
         else if ("none".equals(target)) o = InvokeRunner.Outcome.ok("none", 0, false, 0);          // --probe-startup ①
         else o = InvokeRunner.run(ctx, target, timeout);
         System.out.println(o.line());
         System.out.flush();
-        if (exit) { int code = o.ok ? 0 : 1; System.exit(org.springframework.boot.SpringApplication.exit(ctx, () -> code)); }
+        if (exit) { int code = o.ok ? 0 : 1; EXIT_HOOK.accept(org.springframework.boot.SpringApplication.exit(ctx, () -> code)); }
+    }
+
+    /** selftest 가 System.exit 대신 코드만 캡처하도록 바꿀 수 있는 종료 훅 (부록 B.7). */
+    public static volatile java.util.function.IntConsumer EXIT_HOOK = System::exit;
+
+    static InvokeRunner.Outcome runQuartz(ConfigurableApplicationContext ctx, String jobKey, long timeoutMs) {
+        try {
+            Class<?> runner = Class.forName("io.bbtg.override.QuartzTriggerRunner");
+            return (InvokeRunner.Outcome) runner.getMethod("run", ConfigurableApplicationContext.class, String.class, long.class).invoke(null, ctx, jobKey, timeoutMs);
+        } catch (ClassNotFoundException e) {
+            return InvokeRunner.Outcome.error("quartz:" + jobKey, "QuartzNotOnClasspath", "override.jar 에 QuartzTriggerRunner 없음 — SUT classpath 에 Quartz 가 없다", 0);
+        } catch (ReflectiveOperationException e) {
+            return InvokeRunner.Outcome.error("quartz:" + jobKey, e.getClass().getName(), String.valueOf(e.getCause() == null ? e : e.getCause()), 0);
+        }
     }
 }
 ```
@@ -1654,7 +1676,7 @@ def build_override(project_dir: Path, build: str, release: int, javac: str = "ja
     with zipfile.ZipFile(jar) as z:
         z.extractall(work / "app")
     cp = [str(p) for p in sorted((work / "app" / "BOOT-INF" / "lib").glob("*.jar"))] + [str(work / "app" / "BOOT-INF" / "classes")]
-    has_quartz = any("quartz" in Path(p).name for p in cp)
+    has_quartz = any(re.fullmatch(r"quartz-\d[\w.\-]*\.jar", Path(p).name) for p in cp)     # quartz-<version>.jar 만 (spring-boot-starter-quartz·quartz-jobs 제외)
     src_dir = project_dir / "docker" / "bbtg-override" / "src" / "io" / "bbtg" / "override"
     src_dir.mkdir(parents=True, exist_ok=True)
     tpl = Path(__file__).resolve().parent.parent / "generate-scheduled-tests" / "templates" / "override" / "io" / "bbtg" / "override"
@@ -1687,7 +1709,7 @@ def build_override(project_dir: Path, build: str, release: int, javac: str = "ja
 7. ④ `init-db/02-shedlock.sql`이 있고 `--probe-shedlock-target <FQN#method>`(지시서가 넘김)가 주어지면: 선점 행 INSERT(UTC_TIMESTAMP +10m) → `scheduled-inject`로 그 대상 호출(인자 4와 동일 + `--bbtg.invoke.target=<FQN#method>`) → `locked_at` 불변 → `shedlock_lock_held_ok`; 조건 미충족이면 `null`.
 8. `recommended_allowance_seconds = recommended_allowance(startup_seconds, a.batch_parallelism)`; 프로브 스키마 `DROP` + `-`; 7필드 JSON 기록; 요약 출력(`권장 allowance N초`).
 
-`main()` 변경점: 인자 `--db-admin-user/--db-admin-password/--build-override/--probe-startup/--probe-shedlock-target/--max-await-seconds/--extra-sys-prop KEY=VALUE(반복)`; precheck 순서 — `valid_run_id` → `precheck_compose(service="scheduled", require_profiles=("scheduled",), require_tz=True)` + (주입 클래스가 있으면: `--test-classes` 중 `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest`는 모두 주입 가능성이 있으니 항상) `precheck_compose(service="scheduled-inject", require_profiles=("scheduled",), require_bbtg_volume=True, require_tz=True, launcher_classes=BOOT_LAUNCHERS)` → `override.jar` 존재 → `scheduled-startup.json` 존재 → 스키마 권한 precheck(`compose exec -T db mysql -uroot … -e "CREATE DATABASE bbtg_precheck_<run>; DROP DATABASE bbtg_precheck_<run>"`) → 실패 시 exit 3 + 안내; sys props 추가(`build_scheduled_sys_props(...)` → `test.db.admin.*`, `test.scheduled.service/inject-service/launcher-class/startup-allowance/max-await-seconds/batch-map-dir/quartz-on-classpath`, `test.schema.base/ddl/registry/ddl-strategy/container-url`); 테스트 종료 후 누수 검사 = 컨테이너(1차) + `leaked_schemas`(레지스트리 잔존 ∪ `SHOW DATABASES LIKE '<base>\_T<runId>%'` via `compose exec -T db mysql`) → exit 4 + 목록; 시그널/타임아웃 핸들러 = 프로세스 그룹 kill → 컨테이너 정리(1차) → `drop_registered_schemas(registry)`(`DROP DATABASE IF EXISTS` 각각) → exit ≠ 0; `--launch -- <args>`는 `scheduled-inject` 1회(`stdout_tail` 200줄, `launch.json`).
+`main()` 변경점: 인자 `--db-admin-user/--db-admin-password/--build-override/--probe-startup/--probe-shedlock-target/--max-await-seconds/--extra-sys-prop KEY=VALUE(반복)`; precheck 순서 — `valid_run_id` → `precheck_compose(service="scheduled", require_profiles=("scheduled",), require_tz=True)` + (주입 클래스가 있으면: `--test-classes` 중 `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest`는 모두 주입 가능성이 있으니 항상) `precheck_compose(service="scheduled-inject", require_profiles=("scheduled",), require_bbtg_volume=True, require_tz=True, launcher_classes=BOOT_LAUNCHERS)` → `override.jar` 존재 → `scheduled-startup.json` 존재 → 스키마 권한 precheck(`compose exec -T db mysql -uroot … -e "CREATE DATABASE bbtg_precheck_<run>; DROP DATABASE bbtg_precheck_<run>"`) → 실패 시 exit 3 + 안내; sys props 추가(`build_scheduled_sys_props(...)` → 부록 A.2 전부: `test.db.admin.*`, `test.scheduled.service/inject-service/launcher-class/startup-allowance/max-await-seconds/batch-map-dir/quartz-on-classpath`, `test.schema.base/ddl/registry/ddl-strategy/container-url/dialect(DB type: mysql|mariadb)/grant(true)`); 테스트 종료 후 누수 검사 = 컨테이너(1차) + `leaked_schemas`(레지스트리 잔존 ∪ `SHOW DATABASES LIKE '<base>\_T<runId>%'` via `compose exec -T db mysql`) → exit 4 + 목록; 시그널/타임아웃 핸들러 = 프로세스 그룹 kill → 컨테이너 정리(1차) → `drop_registered_schemas(registry)`(`DROP DATABASE IF EXISTS` 각각) → exit ≠ 0; `--launch -- <args>`는 `scheduled-inject` 1회(`stdout_tail` 200줄, `launch.json`).
 
 - [ ] **Step 9: `run-scheduled-job/selftest.py`**(Python, 가짜 docker·가짜 DB) — `FakeDocker.sh`(1차 것 확장: `compose config` JSON 반환, `compose run` 로그, `logs`가 `Started App in 4.2 seconds`, `exec -T db mysql` 호출을 로그에 기록하고 `FAKE_MYSQL_ROWS` 환경변수를 출력, `stop/rm/ps`), `FakeJar/`(MANIFEST 변형 3종을 zip으로 생성하는 헬퍼). 체크: `REQ-117a..c`(`recommended_allowance`), `REQ-118a..d`(fixture jar가 있으면 실제 `build_override`; 없으면 SKIP; `javap -v` major 61; Quartz 없는 가짜 jar → `QuartzTriggerRunner.class` 없음; JDK<17 → exit 3 메시지), `REQ-126a..g`(가짜 docker 시나리오별 파일·exit), `REQ-128a..b`, `REQ-131c`(Java가 쓴 샘플 레지스트리 → `read_registry` 잔존 집합), `REQ-132b`(가짜 `SHOW DATABASES` 결과에 다른 run-id만 → exit 0; 자기 run-id → exit 4 + 목록), `REQ-133a..b`(`SIGINT` 시 `drop_registered_schemas`가 `DROP DATABASE IF EXISTS` 2건 로그; 예약만 된 이름도 오류 없음), `REQ-134b`(권한 precheck 실패 → exit 3 + "--isolation lock"), `REQ-147a..f`(`--help` 인자 전부; compose 볼륨 누락 → exit 3; override.jar/startup.json 부재 → exit 3 안내; 테스트 0건 → exit 1 + "실행 건수 0"; `--dry-run` 출력에 sys props 전부·비밀 마스킹), `REQ-149`(가짜 docker exit 2 → exit 2, `launch.json`, tail ≤ 200줄).
 
@@ -1718,14 +1740,14 @@ git commit -m "feat(run-scheduled-job): 스케줄 테스트 실행기 — build-
 - Test: `python3 tests/e2e/scheduled/run_e2e.py --case E2E-S11`(라우팅·SKILL.md 문구 부분 PASS; README/plugin 부분은 Task 10 뒤)
 
 **Interfaces:**
-- Consumes: Task 3~7의 CLI 플래그(각 `--help`로 재확인), 템플릿 8종 이름, batch-map 스키마, `run-scheduled-job` sys props, `--probe-startup` 출력(`recommended_allowance_seconds`).
+- Consumes: Task 3~7의 CLI 플래그(각 `--help`로 재확인), 지원 클래스 템플릿 10종 + 오버라이드 4종(부록 A.1), batch-map 스키마, `run-scheduled-job` sys props(부록 A.2), `--probe-startup` 출력(`recommended_allowance_seconds`).
 - Produces: 지시서 절 구조(REQ-155a 목록 그대로)와 문구(REQ-155b).
 
 - [ ] **Step 1: red** — `python3 tests/e2e/scheduled/run_e2e.py --case E2E-S11` → SKILL.md 문구 누락 FAIL.
 
 - [ ] **Step 2: SKILL.md 작성** — frontmatter `name: generate-scheduled-tests`, `description: "Generate black-box tests for @Scheduled methods and Quartz jobs in Spring Boot apps: detect schedule entry points, trigger them via an injected one-shot invoker or one-shot cron property override, isolate each test in its own DB schema, and verify through business DB state. Use when the target app has @Scheduled/@EnableScheduling/Quartz JobDetail beans and no HTTP controllers or Spring Batch jobs for the requested target."`. 본문(한국어, 1차 `generate-batch-tests/SKILL.md` 구조 유지):
   1. **사전 확인** — `inspect-batch --list`에 `scheduled_method`/`quartz_job`; Docker·JDK 17(호스트 `mvn`/`java`/`javac`)·tree-sitter; MySQL/MariaDB(PostgreSQL은 `lock` 모드).
-  2. **Core Principles** — 참조(`generate-tests/SKILL.md` 공통 규칙) + 스케줄 고유: 주입 경로 기본(그레이박스 명시), 프로퍼티 경로 best-effort, exit code/`invoke().ok()` 단독 단언 금지, 모든 타임아웃 리터럴, setup은 런처 앞, `TestSchema` try-with-resources, `batch:global` READ, 로그 단언 금지, 템플릿 8종 같은 패키지 복사(`${PACKAGE}` 치환).
+  2. **Core Principles** — 참조(`generate-tests/SKILL.md` 공통 규칙) + 스케줄 고유: 주입 경로 기본(그레이박스 명시), 프로퍼티 경로 best-effort, exit code/`invoke().ok()` 단독 단언 금지, 모든 타임아웃 리터럴, setup은 런처 앞, `TestSchema` try-with-resources, `batch:global` READ, 로그 단언 금지, 지원 클래스 템플릿 10종 같은 패키지 복사(`${PACKAGE}` 치환, 부록 A.1 매니페스트대로).
   3. **Pre-Step** — `prepare-test-env --path . --write-ddl docker/init-db` → compose 레시피(`recipes.compose_scheduled`)를 `docker/docker-compose.yml`에 반영(`db.command` TZ, 두 서비스), `docker/Dockerfile`(1차와 동일), `junit-platform.properties`, `mvn -q -DskipTests package`, `run-scheduled-job --build-override --probe-startup --batch-parallelism <N> …`(결과 7필드 확인; `injection_ok=false`면 하드코딩 진입점은 생성 제외 + 외부화 가이드 출력), **allowance 리터럴 = `recommended_allowance_seconds`**.
   4. **B0** `inspect-batch --scheduled <FQN#method>` / `--quartz <group.name>`(+`--prefer-property`, `--isolation`); batch-map의 `trigger.paths`·`property_path`·`overrides`·`coexisting`·`warnings`를 읽고 경로를 결정(선택 규칙 표 §2.1).
   5. **B0.5~B3** `scan-test-assets --entry "scheduled …"`, `inspect-stack`, `plan-tests --entry-kind scheduled --batch-map`, `dependency-map --entry-kind scheduled --batch-map`, `find-external-calls` → `inspect-batch … --external-calls`, `derive-test-data --dependency-map`.
@@ -1759,7 +1781,7 @@ git commit -m "docs(skills): generate-scheduled-tests 지시서 + 슬래시 커�
 - [ ] **Step 1: 작업 공간** — `tests/springboot-scheduled`를 세션 scratchpad `bbtg-gen-sched/`에 복사 + `git init`; 포트 13307·9091 비어 있음 확인; 이미지 `mysql:8`/`wiremock/wiremock:3.5.4`/`eclipse-temurin:17-jre` 로컬 존재.
 - [ ] **Step 2: Pre-Step** — SKILL.md 3절 그대로. `scheduled-startup.json`의 `recommended_allowance_seconds`(병렬도 4)를 기록해 두고 B4의 리터럴로 쓴다.
 - [ ] **Step 3: B0~B3** — 진입점 6종 각각.
-- [ ] **Step 4: B4** — 필수 메서드(요구사항 대응): `SettleSchedulerSettleDaily…`: `happyPath_settleDaily_invoke`, `happyPath_settleDaily_property`, `noTarget_settleDaily`, `lockHeld_settleDaily`, `noInterference_settleDaily`(E2E-S13용: 주입 호출 뒤 `RATE_CACHE`·`REPORT` 0행 단언 — compose 환경 변형 없이도 통과하도록 기본 설정에서 단언하고, S13은 변형 compose로 같은 클래스를 다시 돈다); `CleanupSchedulerPurgeExpired…`: `happyPath_purgeExpired_invoke`(EXPIRED 2 + PENDING 1 → 1행 남음), `noTarget_purgeExpired`; `RateRefresherRefresh…`: `happyPath_refresh_invoke`(WireMock 1350 → `RATE_CACHE` 1행), `happyPath_refresh_property`(fixedDelay 결정표 (a)), `errorPath_refresh_rate`(503 → `invoke().error()` + `RATE_CACHE` 0행; `exceptionFqn` 실측값을 단언에 굳힌다); `ReportMailerSendAsync…`: `asyncPath_sendAsync`(`invoke().async()` + `awaitDb(REPORT, 1)`), `happyPath_sendAsync_property`; `SettleNightlyQuartz…`: `quartzHappyPath_nightly_invoke`, `quartzHappyPath_nightly_property`, `quartzJdbcNudge_nightly`(`@Tag("nudge")` — S5 반복용), `triggerStateRestored_nightly`(실행 전후 `QRTZ_TRIGGERS.TRIGGER_STATE` 스냅샷 동일 단언); `HealthPingQuartz…`: `quartzHappyPath_ping_invoke`; `TimeoutDiagnosticTest`(`@Tag("diagnostic")`: 프로퍼티 경로 allowance `Duration.ofSeconds(1)` + `awaitDb(…, Duration.ofSeconds(8))` → `assertThrows(AssertionError)` 메시지 "스케줄 미발화" + "실측 기동"; 컨테이너 부재 확인); `LeakDiagnosticTest`(`@Tag("diagnostic")`: `TestSchema.create` 후 `drop()` 생략 — S14용); `lock-mode/…LockModeScheduledBlackBoxTest`(`inspect-batch --scheduled … --isolation lock` 산출물로 생성, 테이블 READ_WRITE + `batch:global` READ, `TestSchema` 미사용, 기본 스키마 사용 — S14용). `WireMockStubs`는 1차 템플릿 재사용. 총 메서드 ≥ 14(diagnostic·lock-mode 제외).
+- [ ] **Step 4: B4** — 필수 메서드(요구사항 대응): `SettleSchedulerSettleDaily…`: `happyPath_settleDaily_invoke`, `happyPath_settleDaily_property`, `noTarget_settleDaily`, `lockHeld_settleDaily`, `noInterference_settleDaily`(E2E-S13용: 주입 호출 뒤 `RATE_CACHE`·`REPORT` 0행 단언 — compose 환경 변형 없이도 통과하도록 기본 설정에서 단언하고, S13은 변형 compose로 같은 클래스를 다시 돈다); `CleanupSchedulerPurgeExpired…`: `happyPath_purgeExpired_invoke`(EXPIRED 2 + PENDING 1 → 1행 남음), `noTarget_purgeExpired`; `RateRefresherRefresh…`: `happyPath_refresh_invoke`(WireMock 1350 → `RATE_CACHE` 1행), `happyPath_refresh_property`(fixedDelay 결정표 (a)), `errorPath_refresh_rate`(503 → `invoke().error()` + `RATE_CACHE` 0행; `exceptionFqn` 실측값을 단언에 굳힌다); `ReportMailerSendAsync…`: `asyncPath_sendAsync`(`invoke().async()` + `awaitDb(REPORT, 1)`), `happyPath_sendAsync_property`; `SettleNightlyQuartz…`: `quartzHappyPath_nightly_invoke`, `quartzHappyPath_nightly_property`, `quartzJdbcNudge_nightly`(`@Tag("nudge")` — S5 반복용), `triggerStateRestored_nightly`(실행 전후 `QRTZ_TRIGGERS.TRIGGER_STATE` 스냅샷 동일 단언); `HealthPingQuartz…`: `quartzHappyPath_ping_invoke`; `TimeoutDiagnosticTest#propertyPath_timesOut`(`@Tag("diagnostic")`: `ScheduledLauncher.startExact(tid, "settle-scheduler-settle-daily", …, Duration.ofSeconds(1))` + `awaitDb(…, Duration.ofSeconds(8))` → `assertThrows(AssertionError)` 메시지 "스케줄 미발화" + "실측 기동"을 `System.out`에 echo; 컨테이너 부재 확인); `LeakDiagnosticTest`(`@Tag("diagnostic")`: `TestSchema.create` 후 `drop()` 생략 — S14용); `lock-mode/…LockModeScheduledBlackBoxTest`(`inspect-batch --scheduled … --isolation lock` 산출물로 생성, 테이블 READ_WRITE + `batch:global` READ, `TestSchema` 미사용, 기본 스키마 사용 — S14용). `WireMockStubs`는 1차 템플릿 재사용. 총 메서드 ≥ 14(diagnostic·lock-mode 제외).
 - [ ] **Step 5: B5** — 8클래스 모두 `check-test-code --profile scheduled` exit 0.
 - [ ] **Step 6: B6** — `run-scheduled-job … --test-classes <6클래스> --batch-parallelism 4 --db-admin-user root --db-admin-password root_pass` → green·커버리지 PASS; `assess-coverage`; `assess-mutation`(`SettleScheduler.settleDaily`). 첫 측정 시간 기록(REQ-153 예산 참고).
 - [ ] **Step 7: 산출물 고정** — `examples/scheduled/`로 복사(`docker/`, `src/test/`, `.bbtg/artifacts/`, `lock-mode/`), `.gitignore` 예외 2줄, `python3 tools/sanitize_examples.py`, `grep -rn "/Users/\|/private/tmp\|/var/folders" examples/scheduled` 0. `examples/scheduled/README.md`(1차 `examples/batch/README.md` 형식): 전제(Docker, JDK 17, Maven, 포트, MySQL root), 전체 명령(복붙 가능, 생략 없음), 진입점별 케이스 수·결과, `recommended_allowance_seconds`·실측 기동 시간, 커버리지·뮤테이션 수치·소요, `batch-runs/<run>/summary.json`의 `max_concurrency`·평균, 스키마 생성 평균 시간, 라우팅 수행 기록(REQ-150: `SettleScheduler.java` → generate-scheduled-tests, 1차 `SettlementJobConfig.java` → generate-batch-tests, 둘 다 있는 저장소 → 순서), 생성 체크리스트(`REQ-156: 진입점 6종`), 발견한 결함.
@@ -1817,11 +1839,11 @@ git commit -m "docs: 스케줄 배치 README(KO/EN)·plugin 1.3.0·CI 주석, 1�
 
 | 구분 | 파일 | 패키지 | 복사 대상 |
 |---|---|---|---|
-| 같은 패키지 지원 클래스(9종, `package ${PACKAGE};`) | `BatchLauncher.java`, `BatchMeta.java`, `Db.java`(1차 `generate-batch-tests/templates/`), `TestSchema.java`, `ScheduledLauncher.java`, `InvokeLauncher.java`, `QuartzMeta.java`, `MiniJson.java`, `CronEval.java`(`generate-scheduled-tests/templates/`) | 테스트 패키지로 치환 | `src/test/java/<pkg>/` |
+| 같은 패키지 지원 클래스(10종, `package ${PACKAGE};`) | `BatchLauncher.java`, `BatchMeta.java`, `Db.java`(1차 `generate-batch-tests/templates/`, **static API 불변**), `SchemaDb.java`(인스턴스 JDBC 헬퍼 — `TestSchema.db()`가 돌려줌), `TestSchema.java`, `ScheduledLauncher.java`, `InvokeLauncher.java`, `QuartzMeta.java`, `MiniJson.java`, `CronEval.java`(`generate-scheduled-tests/templates/`) | 테스트 패키지로 치환 | `src/test/java/<pkg>/` |
 | 오버라이드 jar 소스(4종, **고정 패키지 `io.bbtg.override`**, 치환 없음) | `BbtgOverrideConfig.java`, `NoopTaskScheduler.java`, `InvokeRunner.java`, `QuartzTriggerRunner.java`(`generate-scheduled-tests/templates/override/io/bbtg/override/`) | `io.bbtg.override` | `docker/bbtg-override/src/io/bbtg/override/` → `override.jar` |
 | LLM 생성 | `WireMockStubs.java`(1차 규칙), 테스트 클래스, `sql/*.sql`, `wiremock/*.json` | 테스트 패키지 | — |
 
-Global Constraints의 "`package ${PACKAGE};` 1행" 규칙은 **지원 클래스 9종**에만 적용된다. 오버라이드 소스는 `spring.main.sources=io.bbtg.override.BbtgOverrideConfig`로 FQN이 고정돼 있으므로 패키지를 바꾸지 않는다. 지원 범위: Spring Boot 3.x · Spring Framework 6.x · JDK 17+(그 밖은 `inspect-batch`가 `injection.supported=false, reason="Boot 3.x/Spring 6 미만"` 경고).
+Global Constraints의 "`package ${PACKAGE};` 1행" 규칙은 **지원 클래스 10종**에만 적용된다. 오버라이드 소스는 `spring.main.sources=io.bbtg.override.BbtgOverrideConfig`로 FQN이 고정돼 있으므로 패키지를 바꾸지 않는다. 지원 범위: Spring Boot 3.x · Spring Framework 6.x · JDK 17+(그 밖은 `inspect-batch`가 `injection.supported=false, reason="Boot 3.x/Spring 6 미만"` 경고).
 
 ### A.2 sys prop 표 (Python 실행기가 생산, Java 템플릿이 소비)
 
@@ -1979,7 +2001,7 @@ final class QuartzMeta {
 
     static String[] key(String triggerKey) { int d = triggerKey.indexOf('.'); return new String[]{triggerKey.substring(0, d), triggerKey.substring(d + 1)}; }
 
-    static void awaitTriggerRow(Db db, String prefix, String triggerKey, Duration timeout) throws SQLException, InterruptedException {
+    static void awaitTriggerRow(SchemaDb db, String prefix, String triggerKey, Duration timeout) throws SQLException, InterruptedException {
         String[] k = key(triggerKey); Instant deadline = Instant.now().plus(timeout);
         while (Instant.now().isBefore(deadline)) {
             String state = db.string("SELECT TRIGGER_STATE FROM " + prefix + "TRIGGERS WHERE TRIGGER_GROUP = ? AND TRIGGER_NAME = ?", k[0], k[1]);
@@ -1990,7 +2012,7 @@ final class QuartzMeta {
     }
 
     /** NEXT_FIRE_TIME 을 now 로 당긴다. WAITING 행이 0건이면 1초 뒤 재시도(최대 5회). 갱신 행 수 반환. */
-    static int nudgeTrigger(Db db, String prefix, String triggerKey) throws SQLException, InterruptedException {
+    static int nudgeTrigger(SchemaDb db, String prefix, String triggerKey) throws SQLException, InterruptedException {
         String[] k = key(triggerKey);
         for (int attempt = 1; attempt <= 5; attempt++) {
             int n = db.update("UPDATE " + prefix + "TRIGGERS SET NEXT_FIRE_TIME = ? WHERE TRIGGER_GROUP = ? AND TRIGGER_NAME = ? AND TRIGGER_STATE = 'WAITING'", System.currentTimeMillis(), k[0], k[1]);
@@ -2000,7 +2022,7 @@ final class QuartzMeta {
         return 0;
     }
 
-    static List<String> firedTriggers(Db db, String prefix) throws SQLException, InterruptedException { return db.strings("SELECT TRIGGER_NAME FROM " + prefix + "FIRED_TRIGGERS"); }   // Db 에 strings(sql, args) 추가
+    static List<String> firedTriggers(SchemaDb db, String prefix) throws SQLException, InterruptedException { return db.strings("SELECT TRIGGER_NAME FROM " + prefix + "FIRED_TRIGGERS"); }
 }
 ```
 
@@ -2341,8 +2363,7 @@ def case_s7(ws):   # REQ-121, 123, 166
 
 def case_s8(ws):   # REQ-115d, 132c
     p = run_scheduled_job(ws, "TimeoutDiagnosticTest", extra=["--no-coverage", "--include-tags", "diagnostic"])
-    txt = surefire_failure_text(ws, "TimeoutDiagnosticTest", "propertyPath_timesOut")
-    # 테스트 자체는 assertThrows 로 통과한다 — 메시지 내용은 테스트가 stdout 에 echo 한 줄로 확인
+    # 테스트는 ScheduledLauncher.startExact(…, Duration.ofSeconds(1)) 로 띄우고 assertThrows 로 통과한다 — 메시지는 테스트가 stdout 에 echo 한 줄로 확인
     msg_ok = "스케줄 미발화" in (p.stdout + p.stderr) and "실측 기동" in (p.stdout + p.stderr)
     log(["REQ-115", "REQ-132"], "E2E-S8", "timeout -> '스케줄 미발화' + measured startup, no leaks", "PASS" if p.returncode == 0 and msg_ok and not leaked_containers() and not leaked_schemas(ws) else "FAIL rc=%s" % p.returncode)
 
@@ -2426,3 +2447,15 @@ def case_s14(ws):   # REQ-132a, 134c
 | glm-5 I1 | kind 주석이 아직 옛 값 | 기각 — TDD red 단계의 현재 상태(Task 0이 바꾼다) | — |
 | glm-5 I2·I8 | spec §3.2·§3.3 부재 | 기각 — spec에 `### 3.2 신설·확장 컴포넌트`, `### 3.3 관측 모델`이 존재한다 | — |
 | glm-5 I6 | detect_sched 코드 발췌 | 기각(명시됨) — 핵심 구조 + 12항목 절차가 Step 5에 있다 | — |
+
+### 2라운드(범위 재리뷰, Claude Sonnet) 7건 approved_with_conditions — 전부 채택
+
+| 소견 | 반영 |
+|---|---|
+| I1 Quartz 없으면 `BbtgOverrideConfig` 컴파일 실패 | `runQuartz()` 리플렉션 + `QuartzNotOnClasspath` 합성 코드(부록 B.7 보완) |
+| I2 `Db` static/인스턴스 시그니처 충돌 | 1차 `Db` 불변 + 신설 `SchemaDb`(인스턴스), `TestSchema.db()`·`QuartzMeta`·`awaitDb`는 `SchemaDb` — 지원 클래스 10종 |
+| I3 템플릿 수 4/8 잔존, S1 목록 부족 | 10 + 4 로 통일, S1 목록에 10종 + WireMockStubs |
+| I4 quartz jar 부분 문자열 매칭 | `re.fullmatch(r"quartz-\d[\w.\-]*\.jar")` |
+| I5 cron_eval 시그니처·건수·호출부·spec 예시 `cron_dialect` | dialect 인자 명시, 13건, 호출부 인자, spec §3.1 예시 갱신 |
+| I6 Task 2 표 ↔ 부록 C 불일치(leaked_schemas(ws), S5 run-id, S8 allowance, S13 단언) | 표를 코드에 맞춤; S8은 `ScheduledLauncher.startExact` 신설(진단 전용, max 규칙 미적용) |
+| I7 `test.schema.dialect`/`grant` 생산 누락 | Step 8 sys prop 목록에 추가 |

@@ -543,7 +543,7 @@
 ### REQ-156 — 고정 산출물 `examples/scheduled/`
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) E2E-S1: 6클래스(`{Pascal}ScheduledBlackBoxTest` 4 + `{Pascal}QuartzBlackBoxTest` 2) + 템플릿 6종 + `docker/`(2서비스, `bbtg-override/`) + `.bbtg/artifacts/{batch-map,test-env,batch-runs,coverage,mutation}` + README 존재; 6클래스 `check-test-code --profile scheduled` exit 0; 절대경로 0.
+  - (a) E2E-S1: 6클래스(`{Pascal}ScheduledBlackBoxTest` 4 + `{Pascal}QuartzBlackBoxTest` 2) + 지원 클래스 10종(`BatchLauncher`·`BatchMeta`·`Db`·`SchemaDb`·`TestSchema`·`ScheduledLauncher`·`InvokeLauncher`·`QuartzMeta`·`MiniJson`·`CronEval`) + `WireMockStubs` + `docker/`(2서비스, `bbtg-override/override.jar`·소스) + `.bbtg/artifacts/{batch-map,test-env(scheduled-startup.json),batch-runs,coverage,mutation}` + README 존재; 6클래스 `check-test-code --profile scheduled` exit 0; 절대경로 0.
   - (b) E2E-S2: `run-scheduled-job` green(≥ 14 테스트), `assess-coverage` Overall PASS(임계 70%), `assess-mutation` verdict PASS(1차와 동일 게이트) 기록이 `mutation/`에 존재.
 - 검증 레벨: E2E-S1·S2
 

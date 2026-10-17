@@ -138,7 +138,7 @@ bbtg가 제공하는 Java 소스(`skills/generate-scheduled-tests/templates/over
   "shedlock": {"name": "settleDaily", "lock_at_most_for": "PT10M", "lock_at_least_for": "PT0S", "provider": "JdbcTemplateLockProvider", "using_db_time": false, "datasource": "primary"},
   "injection": {"supported": true, "hint": "boot-maven-plugin", "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher", "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib", "boot_version": "3.2.5"},
   "isolation": {"mode": "db_per_test", "supported": true, "reason": null, "components": {"primary": "spring.datasource", "quartz": "primary", "shedlock": "primary"}, "ddl_strategy": "files", "schema_template": "settledb_${TID}", "ddl": ["docker/init-db/00-init-schema.sql", "docker/init-db/02-shedlock.sql"]},
-  "coexisting": [{"kind": "scheduled_method", "name": "com.example.settle.schedule.RateRefresher#refresh", "trigger": "scheduled.externalized", "cron": null, "zone": null}, "…(축약 — fixture 에서는 scheduled 3 + quartz 2 = 5건, REQ-108a)"],
+  "coexisting": [{"kind": "scheduled_method", "name": "com.example.settle.schedule.RateRefresher#refresh", "trigger": "scheduled.externalized", "cron": null, "zone": null, "cron_dialect": "spring"}, "…(축약 — fixture 에서는 scheduled 3 + quartz 2 = 5건, REQ-108a; Quartz 항목은 cron_dialect: \"quartz\")"],
   "parallel_safety": {"verdict": "shared_scan", "partition_keys": [], "tables": [{"name": "ORDERS", "access": "read_write"}, {"name": "SETTLEMENT", "access": "insert"}], "reasons": ["JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"]},
   "warnings": []
 }
@@ -213,14 +213,14 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-scheduled-job/cli.py \
 
 ### 4.3 템플릿 (`generate-scheduled-tests/templates/`)
 
-모든 템플릿은 1차 `BatchLauncher.java`·`BatchMeta.java`와 **같은 패키지**에 복사된다(`${PACKAGE}` 치환). 1차 `BatchLauncher`는 `final class` + static 메서드이므로 **상속하지 않고** 복사·조립한다; `nextTid()`는 package-private static이라 같은 패키지 전제가 필요하다(지시서가 `BatchLauncher.java`도 함께 복사하도록 명시).
+지원 클래스 템플릿 10종(1차 `BatchLauncher`·`BatchMeta`·`Db` + 신설 `SchemaDb`·`TestSchema`·`ScheduledLauncher`·`InvokeLauncher`·`QuartzMeta`·`MiniJson`·`CronEval`)은 **같은 패키지**에 복사된다(`${PACKAGE}` 치환); 오버라이드 소스 4종은 고정 패키지 `io.bbtg.override`다(plan 부록 A.1 매니페스트). 1차 `BatchLauncher`는 `final class` + static 메서드이므로 **상속하지 않고** 복사·조립한다; `nextTid()`는 package-private static이라 같은 패키지 전제가 필요하다(지시서가 `BatchLauncher.java`도 함께 복사하도록 명시).
 
 **`TestSchema`** (`AutoCloseable`)
 
 | 메서드 | 의미 |
 |---|---|
 | `static TestSchema create(String tid)` | **레지스트리 `+<schema>` 예약(CREATE보다 먼저 — 생성과 기록 사이의 중단 창을 없앤다)** → admin 커넥션으로 `CREATE DATABASE \`<base>_<tid>\`` → **`GRANT ALL ON \`<schema>\`.* TO '<app_user>'@'%'`(스키마별 명시 권한 — 와일드카드 GRANT나 `init-db` 최초 초기화에 의존하지 않음)** → `test.schema.ddl` 파일들을 세미콜론 분리 실행(`DELIMITER`·저장 프로시저 미지원, 문서화; `ddl_strategy=app_migration`이면 업무 DDL은 건너뛰고 `shedlock`/`QRTZ_*`만). **CREATE/DDL/GRANT 실패 시 즉시 `DROP DATABASE IF EXISTS` 보상 후 `-` 기록 후 예외**(스키마 누수 방지). 정리 경로는 레지스트리 잔존 이름에 대해 항상 `DROP … IF EXISTS`를 쓴다(예약만 되고 생성 전 중단된 이름도 안전) |
-| `Db db()` | 호스트에서 접속하는 1차 `Db` 헬퍼(`execute`, `executeFile(path, Map)`, `count`, `decimal`, `string`; `executeFile`은 신규) |
+| `SchemaDb db()` | 호스트에서 이 스키마에 접속하는 인스턴스 헬퍼(`execute`, `executeFile(path, Map)`, `update`, `count`, `decimal`, `string`, `strings`) — 1차 `Db`의 static API는 불변 |
 | `String hostJdbcUrl()` | 테스트(호스트)용 URL |
 | `String containerJdbcUrl()` | 앱 컨테이너용 URL(호스트명 `db`, DB명/`currentSchema` 치환) |
 | `void drop()` / `close()` | `DROP DATABASE/SCHEMA` → 레지스트리 제거. `close()`는 `drop()`을 호출한다(SB4는 try-with-resources 또는 `finally` 안의 `drop()`/`close()`를 인정) |
