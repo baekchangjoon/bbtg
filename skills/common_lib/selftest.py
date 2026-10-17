@@ -32,6 +32,24 @@ check("REQ-038: 공백 포함 값 전체 마스킹", redact_sys_props(["-Dtest.d
 check("REQ-038: redact_text", redact_text("run.sh -Dtest.db.password=pw -Dk=v"), "run.sh -Dtest.db.password=*** -Dk=v")
 check("REQ-038: 원본 argv 불변", _orig[1], "-Dtest.db.password=s3cr3t")
 
+# D1: raw --test-cmd 모드는 각 -D 프로퍼티를 shlex.quote 해 bash 에서 따옴표·${TID}·글롭·공백이 보존된다
+import subprocess as _sp  # noqa: E402
+from common_lib.coverage_tools import build_test_command as _btc  # noqa: E402
+_props = ['-Dtest.batch.launch-argv=["docker","compose","-f","my dir/c.yml","run","--rm"]',
+          "-Dtest.batch.jacoco-opts=-javaagent:/j.jar=destfile=/o/batch-${TID}.exec,includes=com.ex.*",
+          "-Dtest.db.password=a b'c", "-Dtest.server.url=u"]
+_cmd = _btc(Path("."), {"mode": "raw", "raw_cmd": 'printf "%s\\n"'}, "X", _props)
+_out = _sp.run(_cmd, capture_output=True, text=True).stdout.splitlines()
+check("REQ-051: D1 raw 모드 prop 보존 (JSON 따옴표·${TID}·글롭·공백·작은따옴표)", _out, _props)
+check("REQ-051: D1 안전 문자만 있는 prop 은 따옴표 없음 (server-coverage 호환)", _cmd[2].endswith(" -Dtest.server.url=u"), True)
+# D5: URL 쿼리 password=/pwd=, user:pass@ authority, shlex 로 감싼 -D 값 전체
+check("REQ-025: D5 JDBC 쿼리 password=/pwd=", redact_text("jdbc:mysql://h/d?user=app&password=s3cr3t&ssl=true;pwd=x"),
+      "jdbc:mysql://h/d?user=app&password=***&ssl=true;pwd=***")
+check("REQ-025: D5 user:pass@ authority", redact_text("connect postgres://app:p4ss@db:5432/x ok"), "connect postgres://app:***@db:5432/x ok")
+check("REQ-025: D5 shlex 로 감싼 -D 비밀값 전체", redact_text("bash -c 'mvn test' '-Dtest.db.password=a b' -Dk=v"),
+      "bash -c 'mvn test' '-Dtest.db.password=***' -Dk=v")
+check("REQ-025: D5 로그의 맨 password=/TOKEN= 값", redact_text("db password=hunter2 user=app\nTOKEN=abc ok"), "db password=*** user=app\nTOKEN=*** ok")
+check("REQ-025: D5 비밀 아닌 URL 은 불변", redact_text("http://wiremock:8080/t/T1 user=app"), "http://wiremock:8080/t/T1 user=app")
 # S6: toolchain 선언 (Groovy/Kotlin DSL 공통) — 기존에는 unknown이었다
 check("Kotlin DSL toolchain",
       detect_gradle_java_version(

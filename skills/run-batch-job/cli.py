@@ -5,15 +5,18 @@
 → 실행별 exec 머지 → 리포트 → 누수 검사. coverage_tools 의 함수를 재사용한다 (복제 금지).
 """
 from __future__ import annotations
-import argparse, atexit, json, os, re, secrets, signal, subprocess, sys, time
+import argparse, atexit, json, os, re, secrets, shutil, signal, subprocess, sys, time
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib.coverage_tools import (  # noqa: E402
     detect_build_system, load_test_assets_scan, resolve_test_invocation, find_jacoco_jar, find_jacoco_common_version,
-    compose_cmd, compose_dir, build_sys_props, build_test_command, parse_test_counts, generate_report, print_summary, redact_sys_props)
+    compose_cmd, compose_dir, build_sys_props, build_test_command, parse_test_counts, generate_report, print_summary, redact_sys_props,
+    redact_text)
 
 EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK = 0, 1, 3, 4
+LAUNCH_TAIL_LINES = 200                       # spec §4.2: 실행 기록 stdout_tail 은 200줄
+_ACTIVE = {"proc": None}                      # 실행 중인 테스트 프로세스 (시그널 시 프로세스 그룹째 종료)
 
 
 def normalize_project_name(name: str) -> str:
@@ -57,19 +60,86 @@ def package_command(build: str) -> list:
     return ["mvn", "-q", "-DskipTests", "package"]
 
 
-def precheck_compose(compose_path: Path) -> list:
-    text = compose_path.read_text(encoding="utf-8", errors="replace")
-    m = re.search(r"^\s{2}batch:\s*$(.*?)(?=^\s{2}\w+:\s*$|\Z)", text, re.M | re.S)
-    if not m:
+def precheck_compose(compose_path: Path, docker_cmd=("docker",)) -> list:
+    """`docker compose -f <file> config --no-interpolate --format json` 결과로 batch 서비스를 검사한다 (spec §4.2 동작 1).
+
+    정규식이 아니라 compose 가 정규화한 모델을 보므로 들여쓰기·flow/block 리스트·map/list 형 environment 와 무관하다.
+    --no-interpolate 로 `${JAVA_TOOL_OPTIONS:-}` 치환식을 원문 그대로 받는다.
+    """
+    cmd = list(docker_cmd) + ["compose", "-f", str(compose_path), "config", "--no-interpolate", "--format", "json"]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return ["docker compose config 를 실행할 수 없습니다 (%s) — Docker 와 compose v2 가 필요합니다" % exc]
+    if p.returncode != 0:
+        return ["docker compose config 실패 (rc=%d): %s" % (p.returncode, (p.stderr or p.stdout).strip()[-800:])]
+    try:
+        cfg = json.loads(p.stdout)
+    except ValueError:
+        return ["docker compose config 출력을 JSON 으로 읽을 수 없습니다 (compose v2 의 --format json 필요)"]
+    svc = (cfg.get("services") or {}).get("batch")
+    if svc is None:
         return ["compose 에 batch 서비스가 없습니다: %s" % compose_path]
-    block = m.group(1)
     errs = []
-    if not re.search(r"profiles:\s*\[?\s*batch", block):
+    if "batch" not in (svc.get("profiles") or []):
         errs.append("batch 서비스에 profiles: [batch] 가 없습니다 — up 시 기동되어 버립니다")
-    jt = re.search(r"JAVA_TOOL_OPTIONS:\s*(.+)", block)
-    if not jt or "${JAVA_TOOL_OPTIONS" not in jt.group(1):
+    env = svc.get("environment") or {}
+    if isinstance(env, list):
+        env = dict(e.split("=", 1) if "=" in e else (e, None) for e in env)
+    jt = env.get("JAVA_TOOL_OPTIONS")
+    if not (isinstance(jt, str) and jt.strip().startswith("${JAVA_TOOL_OPTIONS")):
         errs.append("batch 서비스 JAVA_TOOL_OPTIONS 는 ${JAVA_TOOL_OPTIONS:-} 치환이어야 합니다 (BatchLauncher 가 -e 로 주입)")
     return errs
+
+
+def prepare_run_dir(run_dir: Path, launch_mode: bool) -> Path:
+    """invocation 시작 시 실행 기록 디렉터리를 비운다 — 같은 --run-id 재사용 시 이전 기록이 summary 를 부풀리지 않게.
+    --launch 모드는 launch.json 만 갱신하므로 비우지 않는다."""
+    if not launch_mode and run_dir.exists():
+        shutil.rmtree(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    return run_dir
+
+
+def run_exec_files(out_dir: Path, run_id: str) -> list:
+    """이 run-id 의 실행별 exec 만 (`batch-T<runId><nonce 4><seq 4>.exec`) — 다른 run-id 의 잔재는 지우지도 머지하지도 않는다."""
+    rx = re.compile(r"^batch-T%s[0-9A-Z]{4}\d{4}\.exec$" % re.escape(run_id))
+    return sorted(p for p in out_dir.glob("batch-T%s*.exec" % run_id) if rx.match(p.name))
+
+
+def tail_lines(text: str, n: int) -> str:
+    return "\n".join((text or "").splitlines()[-n:])
+
+
+def kill_process_group(proc) -> None:
+    """start_new_session=True 로 띄운 테스트 프로세스와 그 자식(mvn → surefire fork → docker compose run …)을 그룹째 종료."""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=10)
+    except ProcessLookupError:
+        pass
+
+
+def run_test_process(cmd: list, cwd: Path, timeout: int, run_id: str, docker_cmd=("docker",)):
+    """테스트 프로세스를 새 세션(프로세스 그룹)으로 실행한다. 타임아웃이면 그룹 kill → 누수 정리 후 timed_out=True.
+    Returns: (returncode, stdout, stderr, timed_out, leaked)"""
+    proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    _ACTIVE["proc"] = proc
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out, err, False, []
+    except subprocess.TimeoutExpired:
+        kill_process_group(proc)
+        out, err = proc.communicate()
+        return proc.returncode, out, err, True, leak_check(run_id, docker_cmd)
+    finally:
+        _ACTIVE["proc"] = None
 
 
 def build_batch_sys_props(run_id, compose_file, project_name, jacoco_opts, no_coverage) -> list:
@@ -89,7 +159,8 @@ def leak_check(run_id: str, docker_cmd=("docker",)) -> list:
 
 def install_signal_cleanup(run_id: str, docker_cmd=("docker",)):
     def _cleanup(signum=None, frame=None):
-        leaked = leak_check(run_id, docker_cmd)
+        kill_process_group(_ACTIVE["proc"])          # 먼저 테스트 프로세스 그룹을 죽여 새 컨테이너가 더 생기지 않게 한 뒤
+        leaked = leak_check(run_id, docker_cmd)       # 라벨 범위로 남은 컨테이너를 정리한다
         if signum is not None:
             print("\n⚠️  시그널 %s — bbtg.run=%s 컨테이너 %d개 정리 후 종료" % (signum, run_id, len(leaked)), file=sys.stderr)
             sys.exit(128 + int(signum))
@@ -102,8 +173,8 @@ def install_signal_cleanup(run_id: str, docker_cmd=("docker",)):
 
 def write_run_record(run_dir: Path, tid, args, exit_code, started_at, ended_at, stdout_tail, exec_bytes, container):
     run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / ("%s.json" % tid)).write_text(json.dumps({"tid": tid, "args": args, "exit_code": exit_code, "started_at": started_at,
-        "ended_at": ended_at, "stdout_tail": stdout_tail, "exec_bytes": exec_bytes, "container": container}, ensure_ascii=False, indent=2), encoding="utf-8")
+    (run_dir / ("%s.json" % tid)).write_text(json.dumps({"tid": tid, "args": [redact_text(x) for x in args], "exit_code": exit_code, "started_at": started_at,
+        "ended_at": ended_at, "stdout_tail": redact_text(stdout_tail), "exec_bytes": exec_bytes, "container": container}, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def summarize_runs(run_dir: Path) -> dict:
@@ -128,6 +199,18 @@ def merge_exec(exec_files: list, dest: Path, jacoco_cli: Path) -> int:
     return len(files)
 
 
+def run_step(cmd: list, cwd: Path, label: str, env=None) -> None:
+    """준비 단계(compose up/패키징/이미지 빌드) 실행. 출력 꼬리는 redact_text 를 거쳐 보여 주고, 실패하면 traceback 대신 EXIT_TESTS."""
+    p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, env=env)
+    tail = tail_lines((p.stdout or "") + (p.stderr or ""), 40)
+    if p.returncode != 0:
+        print(redact_text(tail))
+        print("❌ %s 실패 (rc=%d): %s" % (label, p.returncode, " ".join(redact_sys_props(cmd))))
+        sys.exit(EXIT_TESTS)
+    if tail.strip():
+        print(redact_text(tail_lines(tail, 10)))
+
+
 def main():
     ap = argparse.ArgumentParser(description="배치 블랙박스 테스트 실행 + 커버리지")
     ap.add_argument("--project-dir", required=True); ap.add_argument("--docker-compose", required=True); ap.add_argument("--project-name", default="")
@@ -147,19 +230,27 @@ def main():
     run_id = a.run_id or secrets.token_hex(3)
     project_name = normalize_project_name(a.project_name or ("bbtg-" + project_dir.name))
     compose_path = project_dir / a.docker_compose
-    errs = precheck_compose(compose_path)
+    errs = precheck_compose(compose_path)                  # docker compose config 기반 (docker 미가용도 EXIT_PRECHECK)
     if errs:
         for e in errs: print("❌ %s" % e)
         sys.exit(EXIT_PRECHECK)
     install_signal_cleanup(run_id)
     cdir = compose_dir(a.docker_compose, project_dir)
     base = compose_cmd(a.docker_compose, project_name)
+    run_dir = prepare_run_dir(project_dir / ".bbtg/artifacts/batch-runs" / run_id, a.launch)
     if a.launch:
         cmd = base + ["run", "--rm", "--name", "bbtg-%s-launch" % run_id, "--label", "bbtg.run=" + run_id, "batch"] + a.launch_args
         t0 = datetime.now(timezone.utc).isoformat()
-        p = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True, timeout=a.test_timeout)
-        write_run_record(project_dir / ".bbtg/artifacts/batch-runs" / run_id, "launch", a.launch_args, p.returncode, t0, datetime.now(timezone.utc).isoformat(), p.stdout[-20000:], 0, "bbtg-%s-launch" % run_id)
-        print(p.stdout[-4000:]); sys.exit(p.returncode)
+        rc, out, err, timed_out, _leaked = run_test_process(cmd, project_dir, a.test_timeout, run_id)
+        tail = tail_lines(out, LAUNCH_TAIL_LINES)
+        write_run_record(run_dir, "launch", a.launch_args, -1 if timed_out else rc, t0, datetime.now(timezone.utc).isoformat(), tail, 0, "bbtg-%s-launch" % run_id)
+        print(redact_text(tail))
+        if err.strip():
+            print(redact_text(tail_lines(err, 40)), file=sys.stderr)
+        if timed_out:
+            print("❌ 배치 실행 타임아웃 (%ds) — 프로세스 그룹 종료·컨테이너 정리 후 실패" % a.test_timeout)
+            sys.exit(EXIT_TESTS)
+        sys.exit(rc)
     build = detect_build_system(project_dir)
     server_dir = project_dir / (a.server_dir or ("build/server" if build == "gradle" else "target/server")); server_dir.mkdir(parents=True, exist_ok=True)
     jacoco_opts = ""
@@ -171,7 +262,7 @@ def main():
         if not (agent_dir / "jacocoagent.jar").exists():
             import shutil; shutil.copy2(agent, agent_dir / "jacocoagent.jar")
         out_dir = cdir / "jacoco-output"; out_dir.mkdir(exist_ok=True)
-        for old in out_dir.glob("batch-*.exec"): old.unlink()
+        for old in run_exec_files(out_dir, run_id): old.unlink()          # 이 run-id 의 잔재만 (다른 실행의 exec 는 건드리지 않는다)
         jacoco_opts = "-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/batch-${TID}.exec,append=false,includes=%s.*" % a.base_package
     # 비용이 큰 단계(compose up/package/build) 전에 검증 — Gradle --include-tags 거부, 테스트 선택 오류는 여기서 fail-fast
     scan = load_test_assets_scan(project_dir)
@@ -184,29 +275,31 @@ def main():
         + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % (project_dir / ".bbtg/artifacts/batch-runs" / run_id), "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + tag_props(a.include_tags, build)
-    subprocess.run(base + ["up", "-d"], cwd=str(project_dir), check=True)                       # 인프라 (profiles 밖의 batch 는 뜨지 않음)
+    run_step(base + ["up", "-d"], project_dir, "인프라 기동(compose up)")                         # 인프라 (profiles 밖의 batch 는 뜨지 않음)
     if not a.skip_package:                                                                       # Dockerfile 이 COPY 할 jar 를 먼저 만든다 (E2E 스크래치에는 target/ 이 없다)
         pk = package_command(build)
         print("  패키징: %s" % " ".join(pk))
-        subprocess.run(pk, cwd=str(project_dir), check=True, env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
-    subprocess.run(base + ["build", "batch"], cwd=str(project_dir), check=True)
+        run_step(pk, project_dir, "패키징", env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
+    run_step(base + ["build", "batch"], project_dir, "batch 이미지 빌드")
     cmd = build_test_command(project_dir, invocation, a.test_classes, props)
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
-    p = subprocess.run(cmd, cwd=str(project_dir), capture_output=True, text=True, timeout=a.test_timeout)
-    print(p.stdout[-6000:]); print(p.stderr[-2000:], file=sys.stderr)
-    ran, failures, errors, skipped = parse_test_counts(p.stdout + p.stderr, project_dir, invocation)   # 4-튜플 (coverage_tools 계약)
-    run_dir = project_dir / ".bbtg/artifacts/batch-runs" / run_id
-    summary = summarize_runs(run_dir) if run_dir.exists() else {"runs": 0}
+    rc, out, err, timed_out, leaked_on_timeout = run_test_process(cmd, project_dir, a.test_timeout, run_id)
+    print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
+    if timed_out:
+        print("❌ 테스트 타임아웃 (%ds) — 프로세스 그룹 종료, bbtg.run=%s 컨테이너 %d개 정리" % (a.test_timeout, run_id, len(leaked_on_timeout)))
+        sys.exit(EXIT_TESTS)
+    ran, failures, errors, skipped = parse_test_counts(out + err, project_dir, invocation)   # 4-튜플 (coverage_tools 계약)
+    summary = summarize_runs(run_dir) if any(run_dir.glob("*.json")) else {"runs": 0}
     print("  배치 실행 %d회, summary=%s" % (summary.get("runs", 0), json.dumps(summary)))
     exit_code = EXIT_OK
     if ran is None:
         print("❌ 테스트 결과를 파싱할 수 없습니다 (surefire 요약/Gradle XML 없음) — 실행 로그를 확인하세요"); exit_code = EXIT_TESTS
     elif ran == 0:
         print("❌ 실행 건수 0 — 공허한 green 방지: 테스트가 선택되지 않았습니다 (클래스명/태스크 확인)"); exit_code = EXIT_TESTS
-    elif p.returncode != 0 or failures + errors:
+    elif rc != 0 or failures + errors:
         print("❌ 테스트 실패 (failures=%d errors=%d / %d)" % (failures, errors, ran)); exit_code = EXIT_TESTS
     if not a.no_coverage and exit_code == EXIT_OK:
-        merged = merge_exec(sorted((cdir / "jacoco-output").glob("batch-*.exec")), server_dir / "server-coverage.exec", cli)
+        merged = merge_exec(run_exec_files(cdir / "jacoco-output", run_id), server_dir / "server-coverage.exec", cli)
         if merged == 0:
             print("❌ 배치 미실행 — 머지할 exec 가 없습니다 (테스트가 BatchLauncher 를 거치지 않았거나 JAVA_TOOL_OPTIONS 주입 실패)"); exit_code = EXIT_TESTS
         else:

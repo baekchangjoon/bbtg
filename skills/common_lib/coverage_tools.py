@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -483,11 +484,18 @@ def build_sys_props(server_url: str, db_url: str, db_user: str, db_password: str
 _SECRET_KEY = r"-D[^=\s]*(?:password|passwd|secret|token)[^=\s]*="
 _SECRET_TOKEN = re.compile(r"^(" + _SECRET_KEY + r").*$", re.I | re.S)     # argv 토큰 자체가 -D 프로퍼티: 값 전체(공백 포함)
 _SECRET_EMBEDDED = re.compile(r"(" + _SECRET_KEY + r")[^\s'\"]*", re.I)       # 문자열 내부(bash -c 등): 다음 공백/따옴표 전까지
+_SECRET_QUOTED = re.compile(r"'(" + _SECRET_KEY + r")[^']*'", re.I)            # shlex.quote 된 '-Dk=v w' — 따옴표 안 값 전체(공백 포함)
+_SECRET_QUERY = re.compile(r"((?:[?&;]|(?<![\w.\-]))(?:password|passwd|pwd|secret|token)=)[^&;\s'\"]*", re.I)   # URL 쿼리 password=/pwd=, 로그의 맨 password=/token=
+_SECRET_AUTHORITY = re.compile(r"(://[^/\s:@'\"]+:)[^@\s/'\"]+@")              # scheme://user:pass@host
 
 
 def redact_text(text: str) -> str:
-    """문자열 안의 비밀번호/토큰류 -D 프로퍼티 값을 ***로 가린다 (공백/따옴표 전까지)."""
-    return _SECRET_EMBEDDED.sub(r"\1***", text)
+    """문자열 안의 비밀값을 ***로 가린다: 비밀번호/토큰류 -D 프로퍼티 값(따옴표로 감싼 값은 전체, 아니면 공백/따옴표 전까지),
+    URL 쿼리 `password=`/`pwd=` 값, `user:pass@` authority 의 비밀번호."""
+    text = _SECRET_QUOTED.sub(r"'\1***'", text)
+    text = _SECRET_EMBEDDED.sub(r"\1***", text)
+    text = _SECRET_QUERY.sub(r"\1***", text)
+    return _SECRET_AUTHORITY.sub(r"\1***@", text)
 
 
 def redact_sys_props(cmd: list) -> list:
@@ -506,7 +514,8 @@ def build_test_command(project_dir: Path, invocation: dict, test_classes: str,
         raw = invocation["raw_cmd"]
         if "{tests}" in raw:
             raw = raw.replace("{tests}", test_classes)
-        return ["bash", "-c", " ".join([raw] + sys_props)]
+        # 각 -D 프로퍼티를 shlex.quote — JSON 따옴표(launch-argv)·${TID}·글롭·공백 포함 비밀번호가 bash 에서 깨지지 않는다
+        return ["bash", "-c", " ".join([raw] + [shlex.quote(prop) for prop in sys_props])]
 
     system = invocation.get("system") or detect_build_system(project_dir)
     task = invocation.get("task") or "test"

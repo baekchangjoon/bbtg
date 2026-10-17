@@ -18,17 +18,22 @@ metadata:
 컨테이너 단위로 실행하고, 이 스킬은 그 주변의 인프라·커버리지·정리를 맡습니다.
 `server-coverage` + `run-tests` 의 배치 버전이며, 공통 로직은 `common_lib.coverage_tools` 를 재사용합니다.
 
-## 동작 (7단계)
+## 동작 (8단계)
 
-1. **사전 검사** — compose 의 `batch` 서비스에 `profiles: [batch]` 와 `JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}` 치환이 있는지 확인합니다. 실패하면 종료 코드 3.
-2. **정리 장치 설치** — SIGINT/SIGTERM 과 종료 시점에 라벨 `bbtg.run=<RUN_ID>` 컨테이너를 제거합니다.
-3. **인프라 기동** — `docker compose up -d` (batch 프로파일은 뜨지 않음).
-4. **패키징 + 이미지 빌드** — `mvn -q -DskipTests package`(Gradle 은 `./gradlew -q bootJar`) 후 `docker compose build batch`. `--skip-package` 로 패키징 생략.
-5. **테스트 실행** — `-Dtest.batch.*` 시스템 프로퍼티(launch-argv, jacoco-opts, run-dir 등), 병렬도(`--batch-parallelism`, 기본 2 →
+1. **사전 검사** — `docker compose -f <file> config --no-interpolate --format json` 으로 정규화된 모델을 읽어 `batch` 서비스의 `profiles` 에 `batch` 가 있는지, `environment`(map·list 양식 모두)의 `JAVA_TOOL_OPTIONS` 가 `${JAVA_TOOL_OPTIONS…}` 치환형인지 확인합니다. 들여쓰기·flow/block 리스트와 무관합니다. 실패하거나 Docker/compose v2 를 쓸 수 없으면 종료 코드 3.
+2. **정리 장치 설치** — SIGINT/SIGTERM 이 오면 먼저 테스트 프로세스 그룹을 종료하고, 그다음 라벨 `bbtg.run=<RUN_ID>` 컨테이너를 제거합니다. 종료 시점에도 라벨 정리를 한 번 더 합니다.
+3. **실행 기록 초기화** — `batch-runs/<RUN_ID>/` 를 비웁니다(같은 `--run-id` 재사용 시 이전 기록이 summary 를 부풀리지 않게). `--launch` 모드는 비우지 않고 `launch.json` 만 갱신합니다. exec 삭제·머지는 이 run-id 의 `batch-T<RUN_ID>*.exec` 만 대상으로 합니다.
+4. **인프라 기동** — `docker compose up -d` (batch 프로파일은 뜨지 않음).
+5. **패키징 + 이미지 빌드** — `mvn -q -DskipTests package`(Gradle 은 `./gradlew -q bootJar`) 후 `docker compose build batch`. `--skip-package` 로 패키징 생략. 출력 꼬리는 비밀값을 가린 뒤 보여 주고, 실패하면 종료 코드 1.
+6. **테스트 실행** — `-Dtest.batch.*` 시스템 프로퍼티(launch-argv, jacoco-opts, run-dir 등), 병렬도(`--batch-parallelism`, 기본 2 →
    `-Djunit.jupiter.execution.parallel.config.fixed.parallelism=N`), 태그(기본 `-DexcludedGroups=diagnostic`)를 넘겨 JUnit 을 실행합니다.
+   테스트 프로세스는 새 프로세스 그룹(`start_new_session`)으로 띄우고, `--test-timeout` 을 넘기면 그룹째 종료 → 라벨 정리 → 종료 코드 1.
    결과 건수는 `parse_test_counts` 로 파싱하며, 파싱 불가(None)·0건은 실패입니다.
-6. **커버리지** — 실행별 `batch-<TID>.exec` 를 `server-coverage.exec` 로 머지하고 리포트를 생성합니다. exec 0개·리포트 실패는 실패입니다.
-7. **누수 검사** — 라벨 스코프로 잔존 컨테이너를 확인·제거합니다. 잔존이 있으면 종료 코드 4.
+   `--test-cmd`(raw 모드)는 `bash -c` 로 합치기 전에 각 `-D` 프로퍼티를 `shlex.quote` 하므로 launch-argv JSON 따옴표·`${TID}`·글롭·공백 포함 비밀번호가 보존됩니다.
+7. **커버리지** — 실행별 `batch-<TID>.exec` 를 `server-coverage.exec` 로 머지하고 리포트를 생성합니다. exec 0개·리포트 실패는 실패입니다.
+8. **누수 검사** — 라벨 스코프로 잔존 컨테이너를 확인·제거합니다. 잔존이 있으면 종료 코드 4.
+
+화면에 내보내는 build/test stdout·stderr 꼬리와 실행 기록(`stdout_tail`, `args`)은 비밀값 마스킹(`redact_text`)을 거칩니다 — 비밀번호·토큰류 `-D` 프로퍼티, URL 쿼리 `password=`/`pwd=`, `user:pass@` authority, 로그의 `password=`/`token=`.
 
 ## 사용법
 
@@ -50,9 +55,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 | `--run-id` | 라벨/exec 식별자 (기본 6자리 hex). **영숫자 1~10자**만 허용(위반 시 종료 코드 3) — tid 가 `T<runId><nonce 4><seq 4>` 이고 생성 테스트가 `P<tid>` 를 업무 키(예: `PARTNER_ID varchar(20)`)로 쓰기 때문 |
 | `--no-coverage` | JaCoCo 주입·머지·리포트 생략 |
 | `--include-tags <tag>` | 해당 태그만 실행 (`-Dgroups=`). 기본은 `diagnostic` 제외. Maven 전용 (Gradle 은 거부) |
-| `--launch -- <args>` | 테스트 없이 배치 1회 실행 (진단·수동 재현). exit code 와 stdout 꼬리 출력 |
+| `--launch -- <args>` | 테스트 없이 배치 1회 실행 (진단·수동 재현). 배치의 exit code 를 그대로 종료 코드로 전파하고, stdout 꼬리 200줄(마스킹)을 출력·`batch-runs/<RUN_ID>/launch.json` 에 기록 |
 | `--server-dir` | 머지 exec/리포트 위치 (기본 `target/server` 또는 `build/server`) |
-| `--test-timeout` | 테스트 전체 타임아웃(초, 기본 1800) |
+| `--test-timeout` | 테스트 전체(또는 `--launch` 1회) 타임아웃(초, 기본 1800). 넘기면 프로세스 그룹 종료·라벨 정리 후 종료 코드 1 |
 | `--skip-package` | 패키징 단계 생략 (jar 가 최신일 때) |
 
 ## 종료 코드
@@ -60,8 +65,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 | 코드 | 의미 |
 |---|---|
 | 0 | 성공 |
-| 1 | 테스트/빌드 실패, 결과 파싱 불가, 0건 실행, exec 없음, 리포트 생성 실패 |
-| 3 | 사전 검사 실패 (compose 규약, JaCoCo JAR 없음) |
+| 1 | 테스트/빌드 실패, 테스트 타임아웃, 결과 파싱 불가, 0건 실행, exec 없음, 리포트 생성 실패 |
+| 3 | 사전 검사 실패 (compose 규약, `docker compose config` 실패·Docker 미가용, JaCoCo JAR 없음) |
 | 4 | 컨테이너 누수 발견 (정리는 수행됨) |
 
 ## 누수 게이트
