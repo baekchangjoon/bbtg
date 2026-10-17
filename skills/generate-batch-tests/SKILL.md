@@ -12,6 +12,8 @@ description: Use when the user asks to generate black-box tests for a Spring Bat
 
 # BBTG — Batch Black-Box Test Generation
 
+> 스케줄 진입점(`scheduled_method`/`quartz_job`, `@Scheduled`·Quartz)은 `skills/generate-scheduled-tests/SKILL.md` 를 따른다. 두 종류가 함께 있으면 pre-step(compose·DDL)은 한 번만 수행한다.
+
 배치 Job/Runner 를 **별도 프로세스(컨테이너)로 1회 실행**하고, 메타테이블·업무 테이블·WireMock 으로 결과를 단언하는 블랙박스 테스트를 만든다. 순서는 Pre-Step → B0 → B0.5 → B1 → B2 → B3 → B4 → B5 → B6 이며 생략하지 않는다.
 
 ## Core Principles

@@ -17,6 +17,7 @@ metadata:
 배치 블랙박스 테스트 실행기입니다. 테스트 코드가 `BatchLauncher`(generate-batch-tests 템플릿)로 배치를
 컨테이너 단위로 실행하고, 이 스킬은 그 주변의 인프라·커버리지·정리를 맡습니다.
 `server-coverage` + `run-tests` 의 배치 버전이며, 공통 로직은 `common_lib.coverage_tools` 를 재사용합니다.
+`*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` 는 `run-scheduled-job` 이 실행합니다(혼합 시 `--server-dir` 공유).
 
 ## 동작 (8단계)
 

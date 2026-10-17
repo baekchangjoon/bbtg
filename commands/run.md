@@ -9,6 +9,9 @@ bbtg 플러그인으로 Black-Box 테스트를 실행하고 커버리지를 측�
 
 ## 실행 스킬 라우팅
 
-테스트 클래스명이 `*BatchBlackBoxTest`/`*RunBlackBoxTest`면 `run-batch-job` 스킬을, 그 외는 `run-tests`를 사용한다.
+- `*BatchBlackBoxTest`/`*RunBlackBoxTest` → `run-batch-job`
+- `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` → `run-scheduled-job`
+- 혼합 선택 → `run-batch-job` → `run-scheduled-job` 순차 실행하고, `--server-dir`를 공유해 JaCoCo exec를 함께 머지한다.
+- 그 외 → `run-tests`
 
-Docker 테스트 환경을 기동하고(HTTP: app + DB + WireMock, 배치: DB + WireMock + `batch` 서비스, 모두 JaCoCo agent 포함), 테스트 실행 → 커버리지 판정 → 미달 시 테스트 보강 루프를 수행하라.
+Docker 테스트 환경을 기동하고(HTTP: app + DB + WireMock, 배치: DB + WireMock + `batch` 서비스, 스케줄: DB + `scheduled`/`scheduled-inject` 서비스, 모두 JaCoCo agent 포함), 테스트 실행 → 커버리지 판정 → 미달 시 테스트 보강 루프를 수행하라.
