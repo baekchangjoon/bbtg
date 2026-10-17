@@ -351,6 +351,7 @@ Spring 공식 방식인 인프로세스 `JobLauncherTestUtils` 테스트는 Job 
 - 이번 릴리스에 없는 것: `--launcher local`(컨테이너 없이 로컬 프로세스 실행), 단발 exec, 메타테이블 purge.
 - reader/writer 가 프레임워크 클래스뿐이라 사용자 start 메서드가 없는 Job(fixture 의 `fullScanJob`)에서는 `plan-tests --entry-kind batch` 가 batch-map 만으로 만든 대체 계획(happyPath + 필수 파라미터 누락 케이스)과 그 사실을 적은 note 를 냅니다. 이 계획으로 만드는 케이스도 `generate-batch-tests` SKILL.md 의 생성 규칙 1~8 을 따라야 합니다.
 - `inspect-batch` 는 Runner 를 통해서만 접근하는 테이블이나 Step 시작 메서드에서 닿지 않는 mapper 의 테이블을 놓칠 수 있습니다. Runner 와 테이블을 알 수 없는 진입점(`tables: []`, verdict 가 `partitioned` 아님)은 `@ResourceLock("batch:global", mode = READ_WRITE)` 전역 락으로 다른 모든 배치 테스트(`batch:global` READ)와 직렬화되어 이 누락이 완화됩니다. 그 밖에 누락된 테이블은 `@ResourceLock` 을 수동으로 추가하십시오.
+- writer 의 파티션 키 판정은 WHERE 절의 **컬럼 이름**으로만 이루어집니다. 파티션 컬럼과 같은 이름의 컬럼을 가진 다른 테이블을 갱신하는 writer 도 "키로 한정됨"으로 보므로, 그런 Job 은 `--parallel-override shared_scan` 으로 보수적으로 내리십시오.
 - 발견된 결함 전체 목록은 `examples/batch/README.md` 의 "파이프라인 실행 중 발견한 사항" 절을 참고하십시오.
 
 설계 문서: [`docs/superpowers/specs/2026-10-16-batch-blackbox-support-design.md`](docs/superpowers/specs/2026-10-16-batch-blackbox-support-design.md) · 요구사항명세: [`docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md)
