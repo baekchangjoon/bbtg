@@ -42,6 +42,13 @@ final class BatchMeta {
                 try (PreparedStatement ps = c.prepareStatement(sql)) {
                     ps.setString(1, jobName); ps.setString(2, paramName); ps.setString(3, value);
                     try (ResultSet rs = ps.executeQuery()) { while (rs.next()) ids.add(rs.getLong(1)); }
+                } catch (SQLException e) {
+                    if (!isMissingTable(e)) throw e;
+                    // 메타 스키마 부재(provisioning 누락)도 "메타 미기록" 의 한 원인이다 — SQL 예외 대신 같은 진단 메시지로 실패시킨다
+                    AssertionError missing = new AssertionError("메타 미기록: job=" + jobName + " " + paramName + "=" + value
+                            + " (메타 스키마 부재 — BATCH_* 테이블이 없음. docker/init-db/01-spring-batch-schema.sql provisioning 을 확인)");
+                    missing.initCause(e);
+                    throw missing;
                 }
                 if (ids.size() > 1) {
                     throw new AssertionError("식별 중복: job=" + jobName + " " + paramName + "=" + value + " executions=" + ids);
@@ -54,6 +61,12 @@ final class BatchMeta {
                 Thread.sleep(POLL_INTERVAL_MS);
             }
         }
+    }
+
+    /** 테이블 없음: SQLState 42S02(MySQL/MariaDB/H2) · 42P01(PostgreSQL). */
+    static boolean isMissingTable(SQLException e) {
+        String state = e.getSQLState();
+        return "42S02".equals(state) || "42P01".equals(state);
     }
 
     /** 5.x 와 6.x 의 BATCH_JOB_EXECUTION_PARAMS 컬럼 구성을 동일(PARAMETER_NAME/PARAMETER_VALUE)로 취급한다.

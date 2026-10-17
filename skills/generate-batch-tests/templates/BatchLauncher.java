@@ -27,7 +27,16 @@ final class BatchLauncher {
     /** JVM 전역 일련번호 — 동시에 도는 여러 테스트 클래스가 같은 tid 를 만들지 않도록 BatchLauncher(공유 클래스)가 발급한다. */
     private static final java.util.concurrent.atomic.AtomicInteger SEQ = new java.util.concurrent.atomic.AtomicInteger();
 
-    static String nextTid() { return "T" + runId() + String.format("%04d", SEQ.incrementAndGet()); }
+    /** JVM 기동 시각(초, base36 4자리 — 약 19일 주기). 같은 RUN_ID 로 run-batch-job 을 여러 번 돌려도(E2E 반복·assess-mutation)
+     *  DB 메타에 남은 이전 JVM 의 실행과 tid(=identity 값) 가 겹치지 않게 한다 — 겹치면 JobInstanceAlreadyComplete·식별 중복이 난다. */
+    static final String JVM_NONCE = jvmNonce(System.currentTimeMillis() / 1000);
+
+    static String jvmNonce(long epochSecond) {
+        String b36 = Long.toString(Math.floorMod(epochSecond, 36L * 36 * 36 * 36), 36).toUpperCase();
+        return "0000".substring(b36.length()) + b36;
+    }
+
+    static String nextTid() { return "T" + runId() + JVM_NONCE + String.format("%04d", SEQ.incrementAndGet()); }
 
     static String containerName(String tid) { return "bbtg-" + runId() + "-" + tid; }
 
