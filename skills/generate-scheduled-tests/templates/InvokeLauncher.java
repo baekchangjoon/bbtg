@@ -74,6 +74,20 @@ final class InvokeLauncher {
         return new Result(p.exitValue(), so, se, Duration.between(started, Instant.now()), inv);
     }
 
+    /** 주입 경로 완료 판정(@Async 대상 — 호출기가 드레인하지 못하는 실행기 대비, spec §4.6 asyncPath): countSql 결과가 expected 가 될 때까지 500ms 폴링.
+     *  컨테이너는 이미 종료됐으므로 정리할 것이 없다. 타임아웃이면 AssertionError("비동기 미완료: …"). */
+    static void awaitDb(SchemaDb db, String countSql, long expected, Duration timeout) throws Exception {
+        Instant deadline = Instant.now().plus(timeout);
+        long last = -1;
+        while (Instant.now().isBefore(deadline)) {
+            last = db.count(countSql);
+            if (last == expected) return;
+            Thread.sleep(500);
+        }
+        throw new AssertionError("비동기 미완료: " + countSql + " = " + last + " (기대 " + expected + ", timeout=" + timeout.toSeconds()
+                + "s) — @Async 실행기가 Spring 풀이 아니면 호출기가 드레인하지 못한다 (inspect-batch 경고 확인)");
+    }
+
     /** stdout 의 첫 BBTG_INVOKE 라인을 파싱한다. message 는 공백을 포함할 수 있다 (다음 "키=" 앞에서만 끊는다). */
     static Invoke parseInvoke(String stdout) {
         for (String line : stdout.split("\n")) {

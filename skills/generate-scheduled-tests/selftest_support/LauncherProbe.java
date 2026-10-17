@@ -63,6 +63,23 @@ public class LauncherProbe {
         l3.close();                                                      // 이미 stop 됨 → docker 0회
         marker("end-timeout");
 
+        // asyncPath: 주입 경로 정적 InvokeLauncher.awaitDb — 1초 뒤 카운트 변화 통과 / 타임아웃 → 비동기 미완료 (docker 0회)
+        marker("invoke-await");
+        Thread w2 = new Thread(() -> {
+            try { Thread.sleep(1_000); db.execute("INSERT INTO EV VALUES (2)"); } catch (Exception e) { throw new RuntimeException(e); }
+        });
+        long t1 = System.currentTimeMillis();
+        w2.start();
+        InvokeLauncher.awaitDb(db, "SELECT COUNT(*) FROM EV", 2, Duration.ofSeconds(10));
+        r("asyncAwait.elapsedMs", System.currentTimeMillis() - t1);
+        try {
+            InvokeLauncher.awaitDb(db, "SELECT COUNT(*) FROM EV", 99, Duration.ofSeconds(1));
+            r("asyncAwait.timeout", "none");
+        } catch (AssertionError e) {
+            r("asyncAwait.timeout", e.getMessage().replace('\n', ' '));
+        }
+        marker("end-invoke-await");
+
         // Fix round 1: 컨테이너 기동 뒤 run record 기록 실패 → stop + rm 후 예외
         String runDir = System.getProperty("test.batch.run-dir");
         Path notADir = Path.of(runDir).resolveSibling("run-dir-is-a-file");

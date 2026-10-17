@@ -98,12 +98,23 @@ final class ScheduledLauncher implements AutoCloseable {
         Map<String, Object> trig = MiniJson.map(entry.get("trigger"));
         ZoneId zone = effectiveZone(trig);
         List<String> out = new ArrayList<>();
-        for (Object o : MiniJson.list(trig.get("overrides"))) out.add(MiniJson.str(o));
+        java.util.Set<String> extraKeys = new java.util.HashSet<>();
+        for (String e : extraArgs) if (optionKey(e) != null) extraKeys.add(optionKey(e));
+        for (Object o : MiniJson.list(trig.get("overrides"))) {
+            String ov = MiniJson.str(o);
+            if (!extraKeys.contains(optionKey(ov))) out.add(ov);                              // 같은 키를 테스트가 다시 주면 테스트 값만 — Spring 은 중복 옵션을 "a,b" 로 합쳐 cron/Duration 이 깨진다
+        }
         out.addAll(extraArgs);
         String initial = "PT" + allowance.toSeconds() + "S";
         for (int i = 0; i < out.size(); i++)
             out.set(i, out.get(i).replace("${FIRE_CRON}", oneShotCron(fireAt, zone)).replace("${FIRE_CRON_QUARTZ}", oneShotQuartzCron(fireAt, zone)).replace("${FIRE_INITIAL_DELAY}", initial));
         return out;
+    }
+
+    /** "--key=value" → "--key=" (옵션 키). 그 밖의 형식은 null. */
+    static String optionKey(String arg) {
+        int eq = arg == null ? -1 : arg.indexOf('=');
+        return arg != null && arg.startsWith("--") && eq > 2 ? arg.substring(0, eq + 1) : null;
     }
 
     /** 리터럴 allowance 와 run-scheduled-job 의 실측 기반 sys prop 중 큰 값 (REQ-117e). */

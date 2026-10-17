@@ -244,6 +244,10 @@ def run_checks():
     check("REQ-116a: launch-argv 의 --rm 제거", "--rm" in toks, False)
     check("REQ-114: overrides 가 서비스명 뒤에 순서대로", toks[toks.index("scheduled") + 1:toks.index("scheduled") + 1 + len(overrides)] if "scheduled" in toks else None,
           [o.replace("${FIRE_CRON}", "20 0 9 17 10 *") for o in overrides])
+    toks_dup, _ = dry_run(bm, 20, ["--app.settle.cron=${FIRE_CRON}", "--app.rate.delay=PT1H", "--spring.datasource.url=jdbc:x"])
+    check("REQ-114: 테스트 인자가 overrides 와 같은 키면 1회만(테스트 값 우선) — 중복 옵션은 Spring 이 'a,b' 로 합친다",
+          ([t for t in toks_dup if t.startswith("--app.settle.cron=")], [t for t in toks_dup if t.startswith("--app.rate.delay=")], "--app.report.cron=-" in toks_dup),
+          (["--app.settle.cron=20 0 9 17 10 *"], ["--app.rate.delay=PT1H"], True))
     toks_svc, _ = dry_run(bm, 20, props=["-Dtest.scheduled.service=sched2", "-Dtest.batch.jacoco-opts=-javaagent:/j.jar=destfile=/o/batch-${TID}.exec"])
     check("REQ-114: test.scheduled.service·jacoco ${TID} 치환", ("sched2" in toks_svc, "JAVA_TOOL_OPTIONS=-javaagent:/j.jar=destfile=/o/batch-T1.exec" in toks_svc), (True, True))
     toks_a, _ = dry_run(bm, 20, props=["-Dtest.scheduled.startup-allowance=30"])
@@ -366,6 +370,9 @@ def run_checks():
     tmo = between("timeout", "after-timeout")
     check("REQ-115b: 타임아웃 시 stop() 호출(logs → stop → rm)", [l.split()[0] for l in tmo if not l.startswith("compose")], ["logs", "stop", "rm"])
     check("REQ-116c: stop 뒤 close() → docker 0회", between("after-timeout", "end-timeout"), [])
+    check("REQ-123: InvokeLauncher.awaitDb(정적) 1초 뒤 카운트 변화 통과", 700 <= int(pv.get("asyncAwait.elapsedMs", "0")) < 5000, True)
+    check("REQ-123: InvokeLauncher.awaitDb 타임아웃 → 비동기 미완료 + docker 0회",
+          (pv.get("asyncAwait.timeout", "").startswith("비동기 미완료:"), between("invoke-await", "end-invoke-await")), (True, []))
     check("REQ-129a: awaitTriggerRow WAITING 행 통과", pv.get("129a.found"), "true")
     rf = between("record-fail", "end-record-fail")
     check("Fix1-6: 기동 뒤 run record 기록 실패 → stop + rm -f 후 IOException",
