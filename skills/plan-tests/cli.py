@@ -1875,6 +1875,7 @@ def build_scheduled_plan(bm: dict) -> tuple:
     is_quartz = bm.get("kind") == "quartz_job"
     tables = [x["name"] for x in (bm.get("parallel_safety") or {}).get("tables", [])]
     cases = []
+    notes = []
     # prefer=property 면 주입 경로 케이스를 전혀 만들지 않는다 (spec §2.1 rule 2)
     use_inject = "inject" in paths and prefer != "property"
 
@@ -1908,7 +1909,10 @@ def build_scheduled_plan(bm: dict) -> tuple:
                 {"await_db": tables, "note": "exactly-once 는 주기 1회분 추가 대기 후 측정; 흔적 컬럼 없으면 note"})
         inj_or_prop = "inject" if use_inject else "property"
         # "대상 0행" 은 대상이 읽는 테이블이 있을 때만 정의된다 — insert 전용(입력 없는 작업: RATE_CACHE·REPORT 쓰기만)은 항상 쓰므로 만들지 않는다
-        if any((x.get("access") or "") != "insert" for x in (bm.get("parallel_safety") or {}).get("tables", [])):
+        ps_tables = (bm.get("parallel_safety") or {}).get("tables")
+        if ps_tables is None:
+            notes.append("noTarget 미생성: batch-map parallel_safety.tables 없음 — 입력 테이블을 읽는지 판정할 수 없다(inspect-batch 재실행 권장)")
+        elif any((x.get("access") or "") != "insert" for x in ps_tables):
             add("noTarget_%s" % short, "happyPath", inj_or_prop, "대상 0행", {"invoke_ok": True, "db_unchanged": tables})
         if bm.get("shedlock") and use_inject:
             udt = (bm.get("shedlock") or {}).get("using_db_time")
@@ -1926,7 +1930,13 @@ def build_scheduled_plan(bm: dict) -> tuple:
         if sm.get("async") and use_inject:
             add("asyncPath_%s" % short, "happyPath", "inject", "@Async 대상 — 호출기 드레인 후 종료",
                 {"invoke_ok": True, "async": True, "db_assertions": tables, "note": "awaitDb 필수(드레인 불가 실행기 대비)"})
-    note = "isolation=%s" % iso + ("" if iso == "db_per_test" else
+    # SKILL 규칙 12: coexisting[] 에 외부화된 작업이 있으면 주입 경로로 호출하고 그 작업들이 쓰는 테이블이 불변임을 단언한다
+    ext = [c.get("name") for c in (bm.get("coexisting") or []) if str(c.get("trigger") or "").endswith("externalized") or c.get("cron") is None]
+    if ext and use_inject:
+        cname = name if is_quartz else short
+        add("noInterference_%s" % cname, "happyPath", "inject", "주입 경로 호출 (동거 외부화 작업: %s)" % ", ".join(ext),
+            {"invoke_ok": True, "coexisting_unchanged": ext, "note": "동거 작업이 쓰는 테이블 불변 (no-op 스케줄러·Quartz 일시정지 확인)"})
+    note = "; ".join(notes + ["isolation=%s" % iso]) + ("" if iso == "db_per_test" else
                                    " — TestSchema 미사용; 락: " + ", ".join("table:%s READ_WRITE" % x for x in tables) + ", batch:global READ")
     return cases, note
 

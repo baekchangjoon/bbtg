@@ -1037,6 +1037,14 @@ pq = _plan_scheduled(_BM_Q)["test_cases_by_id"]
 check("REQ-143d: quartz 3 케이스", {"quartzHappyPath_nightly_invoke", "quartzHappyPath_nightly_property", "quartzJdbcNudge_nightly"} <= set(pq), True)
 check("REQ-124f: quartz 주입 경로 → triggerStateRestored_nightly (inject)", pq.get("triggerStateRestored_nightly", {}).get("path"), "inject")
 check("REQ-143a: insert 전용 대상(sendAsync) → noTarget 없음, 읽는 대상(settleDaily) → noTarget 있음", ("noTarget_sendAsync" in pa, "noTarget_settleDaily" in ids), (False, True))
+_nt = _plan_scheduled({**_BM_S, "parallel_safety": {"verdict": "shared_scan"}})
+check("REQ-143a: parallel_safety.tables 없음 → noTarget 미생성 + note 경고", ("noTarget_settleDaily" in _nt["test_cases_by_id"], "parallel_safety.tables" in _nt["note"]), (False, True))
+_ni = _plan_scheduled({**_BM_S, "coexisting": [{"kind": "scheduled_method", "name": "com.x.RateRefresher#refresh", "trigger": "scheduled.externalized", "cron": None},
+                                               {"kind": "scheduled_method", "name": "com.x.Cleanup#purge", "trigger": "scheduled.hardcoded", "cron": "0 0 3 * * *"}]})["test_cases_by_id"]
+check("REQ-158: coexisting 외부화 작업 → noInterference_settleDaily(inject, 외부화 작업만)",
+      (_ni.get("noInterference_settleDaily", {}).get("path"), _ni.get("noInterference_settleDaily", {}).get("expected", {}).get("coexisting_unchanged")), ("inject", ["com.x.RateRefresher#refresh"]))
+check("REQ-158: coexisting 비었거나 하드코딩만 → noInterference 없음", "noInterference_settleDaily" in ids, False)
+check("REQ-158: Quartz 진입점도 coexisting 외부화 → noInterference_nightly", "noInterference_nightly" in _plan_scheduled({**_BM_Q, "coexisting": [{"name": "a#b", "trigger": "scheduled.externalized", "cron": None}]})["test_cases_by_id"], True)
 check("REQ-134a: lock 모드 → TestSchema 미사용 note + 테이블 락 지시", "TestSchema" not in json.dumps(_plan_scheduled({**_BM_S, "isolation": {"mode": "lock"}})["test_cases"]) and "table:ORDERS READ_WRITE" in _plan_scheduled({**_BM_S, "isolation": {"mode": "lock"}})["note"], True)
 
 
