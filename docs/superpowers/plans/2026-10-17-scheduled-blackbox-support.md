@@ -1841,7 +1841,8 @@ git commit -m "docs: 스케줄 배치 README(KO/EN)·plugin 1.3.0·CI 주석, 1�
 |---|---|---|---|
 | 같은 패키지 지원 클래스(10종, `package ${PACKAGE};`) | `BatchLauncher.java`, `BatchMeta.java`, `Db.java`(1차 `generate-batch-tests/templates/`, **static API 불변**), `SchemaDb.java`(인스턴스 JDBC 헬퍼 — `TestSchema.db()`가 돌려줌), `TestSchema.java`, `ScheduledLauncher.java`, `InvokeLauncher.java`, `QuartzMeta.java`, `MiniJson.java`, `CronEval.java`(`generate-scheduled-tests/templates/`) | 테스트 패키지로 치환 | `src/test/java/<pkg>/` |
 | 오버라이드 jar 소스(4종, **고정 패키지 `io.bbtg.override`**, 치환 없음) | `BbtgOverrideConfig.java`, `NoopTaskScheduler.java`, `InvokeRunner.java`, `QuartzTriggerRunner.java`(`generate-scheduled-tests/templates/override/io/bbtg/override/`) | `io.bbtg.override` | `docker/bbtg-override/src/io/bbtg/override/` → `override.jar` |
-| LLM 생성 | `WireMockStubs.java`(1차 규칙), 테스트 클래스, `sql/*.sql`, `wiremock/*.json` | 테스트 패키지 | — |
+| 같은 패키지 템플릿(WireMock 이 필요할 때만, 10종과 별도) | `WireMockStubs.java`(`generate-scheduled-tests/templates/`, 최종 문서 정비에서 추가 — 예제 사본에서 첫 줄만 `package ${PACKAGE};` 로 치환) | 테스트 패키지로 치환 | `src/test/java/<pkg>/` |
+| LLM 생성 | 테스트 클래스, `sql/*.sql`, `wiremock/*.json` | 테스트 패키지 | — |
 
 Global Constraints의 "`package ${PACKAGE};` 1행" 규칙은 **지원 클래스 10종**에만 적용된다. 오버라이드 소스는 `spring.main.sources=io.bbtg.override.BbtgOverrideConfig`로 FQN이 고정돼 있으므로 패키지를 바꾸지 않는다. 지원 범위: Spring Boot 3.x · Spring Framework 6.x · JDK 17+(그 밖은 `inspect-batch`가 `injection.supported=false, reason="Boot 3.x/Spring 6 미만"` 경고).
 

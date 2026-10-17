@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/baekchangjoon/bbtg/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/baekchangjoon/bbtg/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-blue.svg"></a>
-  <img alt="Python" src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white">
   <img alt="Java" src="https://img.shields.io/badge/Target-Java%2FSpring-orange">
   <img alt="Claude Code Plugin" src="https://img.shields.io/badge/Claude%20Code-Plugin-d97757">
   <a href="README.en.md"><img alt="Docs" src="https://img.shields.io/badge/Docs-KO%20%7C%20EN-green"></a>
@@ -37,6 +37,11 @@ bbtg/
 │   ├── plugin.json          # plugin manifest
 │   └── marketplace.json     # local marketplace (for installation)
 ├── README.md
+├── README.en.md             # English edition
+├── docs/                    # design docs (specs), requirements specs, implementation plans
+├── examples/                # frozen artifacts from real runs (HTTP sample, batch/, scheduled/)
+├── tests/                   # fixture projects (springboot-*), unit and E2E runners (run_tests.py, e2e/)
+├── tools/                   # helper scripts (e.g. sanitize_examples.py)
 ├── commands/                # slash commands
 │   ├── create.md            # /bbtg:create — test generation
 │   └── run.md               # /bbtg:run — test execution + coverage
@@ -77,7 +82,7 @@ The following programs must be installed in the environment where BBTG runs.
 
 | Program | Purpose | Install guide |
 |---------|------|------------|
-| Python 3.12+ | Runs the static analysis skills | [python.org](https://www.python.org/downloads/) |
+| Python 3.9+ | Runs the static analysis skills (minimum 3.9 — CI runs a 3.9 syntax gate; 3.12/3.13 is the CI test matrix) | [python.org](https://www.python.org/downloads/) |
 | Docker Desktop or Docker Engine + Compose | Builds the test server/DB/WireMock environment | [docker.com](https://www.docker.com/products/docker-desktop/) |
 | Java (JDK) | Builds and runs the tests. Install a version matching the target project's Java version | [adoptium.net](https://adoptium.net/) |
 | Gradle or Maven | Project build system | Included in the target project |
@@ -106,7 +111,7 @@ In a Claude Code session, register the bbtg directory as a local marketplace and
 /plugin install bbtg@bbtg
 ```
 
-After updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
+The current plugin version is **1.3.0** (`.claude-plugin/plugin.json`). After updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
 
 Installing automatically registers 25 skills (the 4 orchestration skills `generate-tests`, `run-tests`, `generate-batch-tests` and `generate-scheduled-tests` + 18 analysis/execution/operations skills + 3 load testing skills) and
 the slash commands (`/bbtg:create`, `/bbtg:run`).
@@ -172,7 +177,7 @@ The outputs are `{Job}BatchBlackBoxTest.java`, per-Job setup/teardown SQL, and W
 
 **Prerequisites (batch):** JDK 17 on the host (`run-batch-job` calls `mvn`/`java` on the host), Docker + compose v2, tree-sitter for full analysis (`pip install -r requirements.txt`), and the target app must build a runnable jar (Spring Boot fat jar).
 
-**Routing:** `/bbtg:create` uses the HTTP pipeline (`generate-tests`) when the target file has `@RestController`/`@Controller`; otherwise it runs `inspect-batch --list` and uses the batch pipeline when the Job/Runner is listed as an entry point. If neither or both apply, it asks the user. A `@Scheduled` method or a Quartz Job is listed by `inspect-batch --list` as a `scheduled_method`/`quartz_job` entry point and is routed to the scheduled pipeline (`generate-scheduled-tests`); a cached `index.json` is reused when present.
+**Routing:** `/bbtg:create` uses the HTTP pipeline (`generate-tests`) when the target file has `@RestController`/`@Controller`; otherwise it runs `inspect-batch --list` and uses the batch pipeline when the Job/Runner is listed as an entry point. If neither or both apply, it asks the user. A `@Scheduled` method or a Quartz Job is listed by `inspect-batch --list` as a `scheduled_method`/`quartz_job` entry point and is routed to the scheduled pipeline (`generate-scheduled-tests`); the routing decision always runs a fresh `inspect-batch --list`.
 
 Running generated batch tests (`/bbtg:run`):
 
@@ -193,7 +198,17 @@ Generate a scheduled black-box test for settleDaily in
 src/main/java/com/example/settle/SettleScheduler.java.
 ```
 
+**Prerequisites (scheduled):** Docker + Compose v2; JDK 17 on the host `PATH` (or `JAVA_HOME`) and Maven (`mvn` — `--include-tags` is Maven-only); free ports 13307 (MySQL) and 9091 (WireMock) as generated in the compose file; a MySQL/MariaDB admin account for schema isolation (`CREATE DATABASE`/`GRANT` — `--db-admin-user`/`--db-admin-password`); tree-sitter for full analysis (`pip install -r requirements.txt`); and the target app must build a fat jar. Per-test schema isolation supports MySQL/MariaDB only; use `--isolation lock` for PostgreSQL.
+
+**First-run flow:** `/bbtg:create` does not stop at code generation; it continues into the Docker runs (B6, including the mutation gate). On the example (6 entry points) the whole run took about 9 minutes. The first time, it also performs the Pre-Step: `mvn -q -DskipTests package`, `run-scheduled-job --build-override` (the override jar), and `--probe-startup` (measures startup time and yields the allowance `recommended_allowance_seconds`).
+
 The outputs are `{Class}{Method}ScheduledBlackBoxTest.java` (`*QuartzBlackBoxTest.java` for Quartz), per-test setup SQL, and WireMock stubs. `/bbtg:run` sends `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` to `run-scheduled-job`; when they are mixed with batch tests, it runs both runners in sequence and shares `--server-dir`. See the "Scheduled job (@Scheduled / Quartz) testing" section below.
+
+Running a generated scheduled test (`/bbtg:run`):
+
+```
+/bbtg:run SettleSchedulerSettleDailyScheduledBlackBoxTest
+```
 
 ### Test execution: second prompt example
 
@@ -386,7 +401,7 @@ Design document: [`docs/superpowers/specs/2026-10-16-batch-blackbox-support-desi
 A `@Scheduled` method or a Quartz Job has no entry point that callers can reach; the scheduler invokes it on a clock. BBTG runs the deployable artifact (fat jar) as a Docker container, fires the schedule exactly once, and observes only business DB state. There are two trigger paths.
 
 - **Injection path (default)**: three bbtg beans (`BbtgOverrideConfig`, the BeanDefinitionRegistryPostProcessor `bbtgLastSchedulingConfigurerRegistrar`, and `LastSchedulingConfigurer`) are added to the target app's context through an override jar built by `run-scheduled-job --build-override`, and the test calls the target method once through the invoker (`InvokeRunner`/`QuartzTriggerRunner`, static helpers rather than beans). It handles hard-coded crons and `@Async` methods, but because three bbtg beans enter the SUT context it is **gray-box**, not pure black-box. The override beans exist only in the injection-path container (`scheduled-inject`).
-- **Property path**: when the cron / `fixedDelay` value is externalized to a property, the app is started with only that value overridden so it fires once. It leaves the app code untouched and is a true black box, but its behavior depends on the app configuration (`initialDelay`, other co-existing schedules, the `@Async` executor), so "프로퍼티 경로는 best-effort, 주입 경로가 기본" (the property path is best-effort; the injection path is the default).
+- **Property path**: when the cron / `fixedDelay` value is externalized to a property, the app is started with only that value overridden so it fires once. It leaves the app code untouched and is a true black box, but its behavior depends on the app configuration (`initialDelay`, other co-existing schedules, the `@Async` executor), so the property path is best-effort and the injection path is the default.
 - **Schema isolation**: each test gets its own DB schema (`db_per_test`) so parallel runs cannot interfere. Isolation is supported on MySQL/MariaDB only; PostgreSQL is serialized in `lock` mode (`@ResourceLock`).
 - **ShedLock and Quartz**: tests can assert the skip when a ShedLock is held (`lockHeld`) and the trigger state of the Quartz JDBC JobStore (`QuartzMeta`).
 - **Measured results**: `examples/scheduled/README.md` holds the frozen artifacts and the commands from running the pipeline on all 6 entry points (`scheduled_method` 4, `quartz_job` 2) of the `tests/springboot-scheduled` sample (Spring Boot 3.2.5, Quartz 2.3.2, ShedLock 5.13, MyBatis, MySQL 8).
@@ -487,7 +502,7 @@ On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the
 
 ## Sample artifacts
 
-The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
+The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline (the version current when this sample was generated; now 1.3.0) against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
 
 ```
 examples/

@@ -351,6 +351,7 @@ def _read(rel):
 
 
 BEST_EFFORT = "프로퍼티 경로는 best-effort, 주입 경로가 기본"
+BEST_EFFORT_EN = "the property path is best-effort and the injection path is the default"
 
 
 def case_s11(ws):
@@ -403,7 +404,7 @@ def case_docs(ws):
     for n in ("50케이스", "17스위트"):
         if n not in ci:
             errs.append("ci.yml " + n)
-    if BEST_EFFORT not in ko or BEST_EFFORT not in en:
+    if BEST_EFFORT not in ko or BEST_EFFORT_EN not in en:
         errs.append("best-effort sentence (REQ-117d)")
     log(["REQ-151", "REQ-171"], "docs_check", "README/plugin.json/ci.yml updated", "PASS" if not errs else "FAIL %s" % errs)
 

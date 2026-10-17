@@ -9,7 +9,9 @@
 
 > 산출물 속 로컬 절대경로는 `tools/sanitize_examples.py`로 위생 처리되어 있다 (`${HOME}`, `${WORK_DIR}`, `${TMPDIR}`, `<classpath elided>`).
 
-> 주입 경로가 기본이고 프로퍼티 경로는 best-effort다. 주입 경로는 bbtg 오버라이드 빈 2개(`BbtgOverrideConfig`·호출기)가 SUT 컨텍스트에 들어가는 그레이박스다.
+> 주입 경로가 기본이고 프로퍼티 경로는 best-effort다. 주입 경로는 bbtg 오버라이드 빈 3개(`BbtgOverrideConfig`, BeanDefinitionRegistryPostProcessor `bbtgLastSchedulingConfigurerRegistrar`, `LastSchedulingConfigurer`)가 SUT 컨텍스트에 들어가는 그레이박스다(호출기 `InvokeRunner`·`QuartzTriggerRunner` 는 빈이 아닌 static 헬퍼).
+
+> 단계 라벨: Pre-Step=환경 구성(DDL·compose·빌드·오버라이드 jar·기동 프로브), B0=진입점 탐지(`inspect-batch`), B0.5=기존 테스트 자산 스캔, B1=기술 스택 탐지, B2=테스트 계획(`plan-tests`), B3=외부 호출·의존성·테스트 데이터(`find-external-calls`·`dependency-map`·`derive-test-data`), B4=테스트 코드 생성(LLM 단계), B5=정적 검증(`check-test-code`), B6=실행·커버리지·뮤테이션.
 
 ## 샘플 프로젝트
 
@@ -48,7 +50,7 @@
 | Docker | Docker Engine + compose v2 (`docker compose`). 이미지 `mysql:8`, `wiremock/wiremock:3.5.4`, `eclipse-temurin:17-jre` |
 | JDK 17 | `JAVA_HOME` 을 JDK 17 로 지정한다. `run-scheduled-job` 이 호스트에서 `mvn`·`java`·`javac`(`--build-override`) 를 호출한다 |
 | Maven | `mvn` 이 PATH 에 있어야 한다 |
-| Python | 3.9 이상. 분석 스킬은 `pip install -r requirements.txt`(tree-sitter, tree-sitter-java)를 설치한 Python 으로 실행한다 |
+| Python | 최소 3.9 (CI 의 3.12/3.13 은 테스트 매트릭스). 분석 스킬은 `pip install -r requirements.txt`(tree-sitter, tree-sitter-java)를 설치한 Python 으로 실행한다 |
 | 포트 | `13307`(MySQL), `9091`(WireMock) 이 비어 있어야 한다 |
 | MySQL root | 스키마 격리(`CREATE DATABASE`/`GRANT`)에 admin 계정이 필요하다 — compose 의 `MYSQL_ROOT_PASSWORD=root_pass`, `--db-admin-user root --db-admin-password root_pass` |
 
@@ -59,7 +61,18 @@
 python3 tests/e2e/scheduled/run_e2e.py --case E2E-S1 --keep      # 출력의 "workspace: <경로>" 가 작업 디렉토리
 ```
 
-직접 만들려면 `tests/springboot-scheduled` 를 새 디렉토리에 복사하고(`target/`·`.bbtg/` 제외) `git init && git add -A && git commit -m init` 한 뒤 아래 명령을 처음부터 실행한다. 뮤테이션 게이트는 clean 트리가 필요하다.
+**재현 방법 두 가지.** (1) 한 번에 재현하려면 위 E2E 스크립트가 유일한 명령이다: `python3 tests/e2e/scheduled/run_e2e.py --all --keep` (저장소 루트, Docker 필요, 약 11분). (2) 손으로 재현하려면 `tests/springboot-scheduled` **와** 이 디렉토리의 `docker/`·`src/test/`·`.bbtg/`·`lock-mode/` 를 함께 복사해야 한다. B4(테스트 코드 생성)는 LLM 단계이지 CLI 가 아니라서, 아래 "실행한 명령"만으로는 테스트 클래스·compose·Dockerfile 이 만들어지지 않기 때문이다:
+
+```bash
+# 저장소 루트에서
+WORK=$(mktemp -d)/settle-scheduled
+mkdir -p "$WORK" && cp -R tests/springboot-scheduled/. "$WORK"/
+rm -rf "$WORK"/target "$WORK"/.bbtg
+cp -R examples/scheduled/docker examples/scheduled/src examples/scheduled/.bbtg examples/scheduled/lock-mode "$WORK"/   # src/ 는 src/test 만 들어 있다
+cd "$WORK" && git init -q && git add -A && git commit -q -m init
+```
+
+이 상태에서 아래 명령을 이어서 실행한다(이미 있는 산출물은 덮어쓴다). 뮤테이션 게이트는 clean 트리가 필요하다. 처음부터 새 프로젝트에 적용하는 흐름은 `skills/generate-scheduled-tests/SKILL.md` 를 따른다.
 
 ## 실행한 명령
 
@@ -73,7 +86,11 @@ mkdir -p .bbtg/references .bbtg/artifacts && cp db/init-schema.sql .bbtg/referen
 # Pre-Step
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --write-ddl docker/init-db   # 02-shedlock.sql, 03-quartz-mysql.sql + recipes.compose_scheduled
 cp db/init-schema.sql docker/init-db/00-init-schema.sql
-#   docker/Dockerfile·docker/docker-compose.yml 은 recipes.compose_scheduled 로 작성, src/test/resources/junit-platform.properties 는 1차와 같은 병렬 설정
+#   docker/docker-compose.yml 은 test-env JSON 의 recipes.compose_scheduled 문자열을 꺼내 쓴다 (프로젝트 이름은 .bbtg/artifacts/test-env/<이름>.json, 예제는 settle-scheduled):
+python3 -c 'import json,sys; sys.stdout.write(json.load(open(sys.argv[1]))["recipes"]["compose_scheduled"])' \
+  .bbtg/artifacts/test-env/settle-scheduled.json > docker/docker-compose.yml
+#   docker/Dockerfile 은 예제 파일을 복사한다 (fat jar 이름만 프로젝트에 맞춘다): cp "$CLAUDE_PLUGIN_ROOT"/examples/scheduled/docker/Dockerfile docker/Dockerfile
+#   src/test/resources/junit-platform.properties 는 1차와 같은 병렬 설정
 mvn -q -DskipTests package
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen-sched \
   --db-url "jdbc:mysql://localhost:13307/settledb?connectionTimeZone=UTC" --db-user settle_user --db-password settle_pass \
@@ -177,7 +194,7 @@ python3 tests/e2e/scheduled/run_e2e.py --all --keep
 
 ## E2E 결과
 
-`python3 tests/e2e/scheduled/run_e2e.py --all --keep` (2026-10-18, Fix round 1 후 RUN_ID `d468bf`, 전체 687초 ≤ 2400초; 이전 `7ad505` 673초). S1~S14 PASS. docs_check(루트 README·plugin.json·ci.yml)는 문서 작업 전이라 FAIL 이며 그 작업 뒤 재실행 대상이다.
+`python3 tests/e2e/scheduled/run_e2e.py --all --keep` (2026-10-18, Fix round 1 후 RUN_ID `d468bf`, 전체 687초 ≤ 2400초; 이전 `7ad505` 673초). S1~S14 PASS. docs_check(루트 README·plugin.json·ci.yml)는 문서 작업 뒤 재실행해 PASS (정적 검사, Docker 불필요).
 
 | 케이스 | REQ | 결과 |
 |---|---|---|

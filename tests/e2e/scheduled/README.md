@@ -26,7 +26,7 @@ python3 tests/e2e/scheduled/run_e2e.py --all --keep       # 스크래치 저장�
 | 케이스 | 주요 REQ | 내용 |
 |---|---|---|
 | E2E-S1 | 118, 119, 126, 156 | 고정 산출물 세트·compose 주입 서비스·프로브 파일·scheduled 프로파일 검사 |
-| E2E-S2 | 147, 156, 166 | 6클래스 green(14개 이상), assess-coverage, 0건 실행 시 exit 1 |
+| E2E-S2 | 147, 156, 166 | 6클래스 green(단언 하한: 실행 14건 이상·실패 0 — 고정 산출물의 실제 기록은 24건), assess-coverage, 0건 실행 시 exit 1 |
 | E2E-S3 | 116, 132, 165 | invoke·property 경로 green, 실행 기록 STOPPED, 컨테이너 누수 0 |
 | E2E-S4 | 168 | lockHeld: ShedLock 행 점유 + 업무 DB 불변 |
 | E2E-S5 | 124, 129, 167 | Quartz invoke/property green, 트리거 상태 복원, JDBC nudge 5회 중 4회 이상 |

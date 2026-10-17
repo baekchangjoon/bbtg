@@ -6,7 +6,7 @@ description: "Generate black-box tests for @Scheduled methods and Quartz jobs in
 ## 사전 확인 (파이프라인 시작 전 필수)
 
 1. `python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --list` 결과 `entry_points`에 `scheduled_method` 또는 `quartz_job` 행이 있어야 한다. 없으면 이 지시서를 쓰지 않는다.
-2. 호스트에 Docker, JDK 17 이상(`mvn`/`java`/`javac`), `pip install tree-sitter tree-sitter-java` 가 있어야 한다. 없으면 사용자에게 안내한다.
+2. 호스트에 Docker, JDK 17(`mvn`/`java`/`javac`, `JAVA_HOME` 또는 PATH), `pip install -r requirements.txt` (tree-sitter, tree-sitter-java) 가 있어야 한다. 없으면 사용자에게 안내한다.
 3. `mkdir -p .bbtg/references .bbtg/artifacts`. `.bbtg/references/`의 DDL(`*.sql`)은 `derive-test-data`·setup SQL 작성의 근거다 (→ `generate-tests/SKILL.md` §Reference Documents).
 4. 지원 DB: 테스트별 스키마 격리는 MySQL/MariaDB 만이다. PostgreSQL 은 `--isolation lock`(1차 락 모델)으로만 쓴다. 그 외는 "한계" 절을 사용자에게 알린다.
 
@@ -32,8 +32,9 @@ description: "Generate black-box tests for @Scheduled methods and Quartz jobs in
    |---|---|
    | `skills/generate-batch-tests/templates/` | `BatchLauncher.java`, `BatchMeta.java`, `Db.java` |
    | `skills/generate-scheduled-tests/templates/` | `SchemaDb.java`, `TestSchema.java`, `ScheduledLauncher.java`, `InvokeLauncher.java`, `QuartzMeta.java`, `MiniJson.java`, `CronEval.java` |
+   | `skills/generate-scheduled-tests/templates/` (WireMock 이 필요할 때만) | `WireMockStubs.java` |
 
-   `templates/override/` 의 4종(`BbtgOverrideConfig`, `NoopTaskScheduler`, `InvokeRunner`, `QuartzTriggerRunner`, 패키지 `io.bbtg.override`)은 테스트에 복사하지 않는다. Pre-Step 의 `--build-override` 가 컴파일해 `docker/bbtg-override/override.jar` 로 만든다. `WireMockStubs` 는 기존 클래스를 재사용하고 없을 때만 HTTP 파이프라인과 같은 역할로 생성한다.
+   `templates/override/` 의 4종(`BbtgOverrideConfig`, `NoopTaskScheduler`, `InvokeRunner`, `QuartzTriggerRunner`, 패키지 `io.bbtg.override`)은 테스트에 복사하지 않는다. Pre-Step 의 `--build-override` 가 컴파일해 `docker/bbtg-override/override.jar` 로 만든다. `WireMockStubs` 는 기존 클래스가 있으면 재사용하고, 없고 WireMock 이 필요하면 위 표의 템플릿을 복사한다(지원 클래스는 10종 + WireMockStubs).
 
 ## Pre-Step: 테스트 환경 구성 (프로젝트당 1회, 1차 배치와 함께 쓰면 한 번만)
 
@@ -41,16 +42,28 @@ description: "Generate black-box tests for @Scheduled methods and Quartz jobs in
    ```bash
    python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --write-ddl docker/init-db
    ```
-   `02-shedlock.sql`(ShedLock 사용 시)과 JDBC job store 면 `03-quartz-<db>.sql` 이 써진다. 산출물 `recipes.compose_scheduled` 를 `docker/docker-compose.yml` 에 반영한다: `scheduled`(SUT 원래 entrypoint, 장기 실행)와 `scheduled-inject`(`PropertiesLauncher` + `/bbtg` 볼륨, 단발) 두 서비스, `profiles: [scheduled]`, `TZ: UTC`, `JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}` 치환(런처가 JaCoCo agent 를 `-e` 로 주입하므로 `run-scheduled-job` precheck 가 이 치환을 요구한다). `db.command` 에 `--default-time-zone=+00:00` 을 추가한다 (앱·테스트 시계 기준 통일).
-2. `docker/Dockerfile` 은 1차와 같다 (`FROM eclipse-temurin:17-jre` + `COPY target/*.jar /app/app.jar`, fat JAR 전제).
+   `02-shedlock.sql`(ShedLock 사용 시)과 JDBC job store 면 `03-quartz-<db>.sql` 이 써진다. 산출물 `.bbtg/artifacts/test-env/<프로젝트>.json` 의 `recipes.compose_scheduled`(JSON 문자열)를 `docker/docker-compose.yml` 로 꺼낸다:
+
+   ```bash
+   python3 -c 'import json,sys; sys.stdout.write(json.load(open(sys.argv[1]))["recipes"]["compose_scheduled"])' \
+     .bbtg/artifacts/test-env/<프로젝트>.json > docker/docker-compose.yml
+   ```
+
+   (예제: `examples/scheduled/docker/docker-compose.yml`, 같은 서비스에 주석과 `wiremock` 의존이 더 붙어 있다.) 이 파일은 `scheduled`(SUT 원래 entrypoint, 장기 실행)와 `scheduled-inject`(`PropertiesLauncher` + `/bbtg` 볼륨, 단발) 두 서비스, `profiles: [scheduled]`, `TZ: UTC`, `JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}` 치환(런처가 JaCoCo agent 를 `-e` 로 주입하므로 `run-scheduled-job` precheck 가 이 치환을 요구한다). `db.command` 에 `--default-time-zone=+00:00` 을 추가한다 (앱·테스트 시계 기준 통일).
+2. `docker/Dockerfile` 은 1차와 같다 (fat JAR 전제). 예제 파일 `examples/scheduled/docker/Dockerfile` 을 복사하고 jar 이름만 맞춘다:
+   ```dockerfile
+   FROM eclipse-temurin:17-jre
+   COPY target/settle-scheduled-1.0.0-SNAPSHOT.jar /app/app.jar
+   ENTRYPOINT ["java", "-jar", "/app/app.jar"]
+   ```
 3. `src/test/resources/junit-platform.properties` 가 없을 때만 1차와 같은 병렬 설정으로 만든다.
-4. 빌드·오버라이드·프로브:
+4. 빌드·오버라이드·프로브 (이 문서의 명령 속 `bbtg-gen-sched`(compose 프로젝트 이름), `settle_user/settle_pass`(앱 계정), `root/root_pass`(admin 계정), 포트 `13307`·`9091`, `settledb` 는 예제 `examples/scheduled` 의 리터럴이다. 프로젝트에 맞게 바꾼다):
    ```bash
    mvn -q -DskipTests package
    python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
-     --project-dir . --docker-compose docker/docker-compose.yml --project-name <p> \
-     --db-url "jdbc:mysql://localhost:13307/settledb" --db-user settle_user --db-password … \
-     --db-admin-user root --db-admin-password … \
+     --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen-sched \
+     --db-url "jdbc:mysql://localhost:13307/settledb" --db-user settle_user --db-password settle_pass \
+     --db-admin-user root --db-admin-password root_pass \
      --build-override --probe-startup --batch-parallelism <N> \
      --probe-shedlock-target com.example.settle.schedule.SettleScheduler#settleDaily   # ShedLock 이 있을 때만
    ```
@@ -292,11 +305,11 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile scheduled 
 
 ```bash
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
-  --project-dir . --docker-compose docker/docker-compose.yml --project-name <p> \
-  --test-classes "SettleSchedulerSettleDailyScheduledBlackBoxTest" --test-task <BLACKBOX_TASK> \
+  --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen-sched \
+  --test-classes "SettleSchedulerSettleDailyScheduledBlackBoxTest" \
   --base-package com.example.settle \
-  --db-url "jdbc:mysql://localhost:13307/settledb" --db-user settle_user --db-password … \
-  --db-admin-user root --db-admin-password … \
+  --db-url "jdbc:mysql://localhost:13307/settledb" --db-user settle_user --db-password settle_pass \
+  --db-admin-user root --db-admin-password root_pass \
   --wiremock-url http://localhost:9091 --batch-parallelism 2
 ```
 
@@ -317,8 +330,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
    python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-mutation/cli.py run \
      --file src/main/java/com/example/settle/schedule/SettleScheduler.java --method settleDaily --max-mutants 8 \
      --build-cmd "mvn -q -DskipTests package" \
-     --restart-cmd "docker compose -f docker/docker-compose.yml -p <p> build scheduled scheduled-inject" \
-     --test-cmd "python3 $CLAUDE_PLUGIN_ROOT/skills/run-scheduled-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name <p> --test-classes SettleSchedulerSettleDailyScheduledBlackBoxTest --no-coverage --base-package com.example.settle --db-url … --db-user … --db-password … --db-admin-user … --db-admin-password …" \
+     --restart-cmd "docker compose -f docker/docker-compose.yml -p bbtg-gen-sched build scheduled scheduled-inject" \
+     --test-cmd "python3 $CLAUDE_PLUGIN_ROOT/skills/run-scheduled-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen-sched --test-classes SettleSchedulerSettleDailyScheduledBlackBoxTest --no-coverage --base-package com.example.settle --db-url … --db-user … --db-password settle_pass --db-admin-user … --db-admin-password root_pass" \
      --work-dir .
    ```
 4. 종료 시 컨테이너(`docker ps -a --filter label=bbtg.run=<RUN_ID>`)와 이 run 의 스키마(`SHOW DATABASES LIKE '<base>\_T<runId>%'`)가 비어 있어야 green 이다. 잔존이면 exit 4 이며 스키마는 자동 삭제되지 않는다 (teardown 결함 신호). 무차별 `docker rm`/`prune` 은 쓰지 않는다.

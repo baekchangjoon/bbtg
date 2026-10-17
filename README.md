@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/baekchangjoon/bbtg/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/baekchangjoon/bbtg/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache--2.0-blue.svg"></a>
-  <img alt="Python" src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.9%2B-3776AB?logo=python&logoColor=white">
   <img alt="Java" src="https://img.shields.io/badge/Target-Java%2FSpring-orange">
   <img alt="Claude Code Plugin" src="https://img.shields.io/badge/Claude%20Code-Plugin-d97757">
   <a href="README.en.md"><img alt="Docs" src="https://img.shields.io/badge/Docs-KO%20%7C%20EN-green"></a>
@@ -35,6 +35,11 @@ bbtg/
 │   ├── plugin.json          # 플러그인 매니페스트
 │   └── marketplace.json     # 로컬 마켓플레이스 (설치용)
 ├── README.md
+├── README.en.md             # 영문판
+├── docs/                    # 설계 문서(specs)·요구사항명세·구현 계획
+├── examples/                # 실제 실행 산출물 (HTTP 샘플, batch/, scheduled/)
+├── tests/                   # fixture 프로젝트(springboot-*), 단위·E2E 러너(run_tests.py, e2e/)
+├── tools/                   # 보조 스크립트 (예: sanitize_examples.py)
 ├── commands/                # 슬래시 커맨드
 │   ├── create.md            # /bbtg:create — 테스트 생성
 │   └── run.md               # /bbtg:run — 테스트 실행 + 커버리지
@@ -75,7 +80,7 @@ BBTG가 실행되는 환경에 아래 프로그램이 필수적으로 설치되�
 
 | 프로그램 | 용도 | 설치 가이드 |
 |---------|------|------------|
-| Python 3.12+ | 정적 분석 스킬 실행 | [python.org](https://www.python.org/downloads/) |
+| Python 3.9+ | 정적 분석 스킬 실행 (최소 3.9 — CI 가 3.9 문법 게이트를 돌립니다. 3.12/3.13 은 CI 테스트 매트릭스) | [python.org](https://www.python.org/downloads/) |
 | Docker Desktop 또는 Docker Engine + Compose | 테스트 서버/DB/WireMock 환경 구성 | [docker.com](https://www.docker.com/products/docker-desktop/) |
 | Java (JDK) | 테스트 빌드 및 실행. 대상 프로젝트의 Java 버전에 맞춰 설치 | [adoptium.net](https://adoptium.net/) |
 | Gradle 또는 Maven | 프로젝트 빌드 시스템 | 대상 프로젝트에 포함 |
@@ -104,7 +109,7 @@ Claude Code 세션에서 bbtg 디렉토리를 로컬 마켓플레이스로 등�
 /plugin install bbtg@bbtg
 ```
 
-소스를 갱신한 뒤에는 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
+현재 플러그인 버전은 **1.3.0** 입니다(`.claude-plugin/plugin.json`). 소스를 갱신한 뒤에는 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
 
 설치하면 스킬 25개(`generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests` 오케스트레이션 4종 + 분석·실행·운영 18종 + 부하 테스트 3종)와
 슬래시 커맨드(`/bbtg:create`, `/bbtg:run`)가 자동 등록됩니다.
@@ -170,7 +175,7 @@ src/main/java/com/example/settle/SettlementJobConfig.java 의 settlementJob 에 
 
 **사전 준비 (배치):** 호스트에 JDK 17(`run-batch-job` 이 호스트에서 `mvn`·`java` 를 호출합니다), Docker + compose v2, 전체 분석용 tree-sitter(`pip install -r requirements.txt`)가 필요하고, 대상 앱은 실행 가능한 jar(Spring Boot fat jar)로 빌드되어야 합니다.
 
-**라우팅:** `/bbtg:create` 는 대상 파일에 `@RestController`/`@Controller` 가 있으면 HTTP 파이프라인(`generate-tests`)을, 없으면 `inspect-batch --list` 를 실행해 진입점으로 등재된 Job/Runner 이면 배치 파이프라인을 씁니다. 어느 쪽도 아니거나 둘 다 해당하면 사용자에게 묻습니다. `@Scheduled` 메서드나 Quartz Job 은 `inspect-batch --list` 의 `scheduled_method`/`quartz_job` 진입점으로 등재되며 스케줄 파이프라인(`generate-scheduled-tests`)으로 라우팅됩니다. 캐시된 `index.json` 이 있으면 그것을 씁니다.
+**라우팅:** `/bbtg:create` 는 대상 파일에 `@RestController`/`@Controller` 가 있으면 HTTP 파이프라인(`generate-tests`)을, 없으면 `inspect-batch --list` 를 실행해 진입점으로 등재된 Job/Runner 이면 배치 파이프라인을 씁니다. 어느 쪽도 아니거나 둘 다 해당하면 사용자에게 묻습니다. `@Scheduled` 메서드나 Quartz Job 은 `inspect-batch --list` 의 `scheduled_method`/`quartz_job` 진입점으로 등재되며 스케줄 파이프라인(`generate-scheduled-tests`)으로 라우팅됩니다. 라우팅 판정은 매번 `inspect-batch --list` 를 새로 실행해서 내립니다.
 
 생성된 배치 테스트 실행 예시 (`/bbtg:run`):
 
@@ -191,7 +196,17 @@ src/main/java/com/example/settle/SettleScheduler.java 의 settleDaily 에 대해
 스케줄 블랙박스 테스트를 생성해줘.
 ```
 
+**사전 준비 (스케줄):** Docker + Compose v2, 호스트 PATH 의 JDK 17(또는 `JAVA_HOME`)과 Maven(`mvn` — `--include-tags` 는 Maven 전용), 비어 있는 포트 13307(MySQL)·9091(WireMock)(생성되는 compose 기준), 스키마 격리용 MySQL/MariaDB admin 계정(`CREATE DATABASE`/`GRANT` — `--db-admin-user`/`--db-admin-password`), 전체 분석용 tree-sitter(`pip install -r requirements.txt`)가 필요하고, 대상 앱은 fat jar 로 빌드되어야 합니다. 테스트별 스키마 격리는 MySQL/MariaDB 만 지원하며 PostgreSQL 은 `--isolation lock` 모드로만 씁니다.
+
+**첫 실행 흐름:** `/bbtg:create` 는 코드 생성에서 멈추지 않고 Docker 실행(B6, 뮤테이션 게이트 포함)까지 이어집니다. 예제(진입점 6개)에서는 전체가 약 9분 걸렸습니다. 처음 한 번은 Pre-Step 으로 `mvn -q -DskipTests package`, `run-scheduled-job --build-override`(오버라이드 jar), `--probe-startup`(기동 시간 측정 → 허용 시간 `recommended_allowance_seconds`)을 수행합니다.
+
 산출물은 `{Class}{Method}ScheduledBlackBoxTest.java`(Quartz 는 `*QuartzBlackBoxTest.java`), 테스트별 setup SQL, WireMock 스텁입니다. `/bbtg:run` 은 `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` 를 `run-scheduled-job` 으로 보내며, 배치 테스트와 섞여 있으면 두 실행기를 순차로 돌리되 `--server-dir` 을 공유합니다. 자세한 내용은 아래 "스케줄 배치(@Scheduled·Quartz) 테스트" 절을 참고하십시오.
+
+생성된 스케줄 테스트 실행 예시 (`/bbtg:run`):
+
+```
+/bbtg:run SettleSchedulerSettleDailyScheduledBlackBoxTest
+```
 
 ### 테스트 실행: 두 번째 프롬프트 예시
 
@@ -456,9 +471,6 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 타임아웃으로 강제 종료한 경우에는 `bbtg-q2-selftest-*` 접두어로 스코프된 잔여 컨테이너를
 자동 정리합니다.
 
-```bash
-```
-
 ### Fixture 프로젝트
 
 | Fixture | 프레임워크 | ORM | 빌드 |
@@ -489,7 +501,7 @@ main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.ym
 
 ## 샘플 산출물
 
-`examples/` 폴더에 bbtg v1.1.0 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
+`examples/` 폴더에 bbtg v1.1.0(이 샘플을 생성한 당시 버전. 현재는 1.3.0) 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
 
 ```
 examples/
