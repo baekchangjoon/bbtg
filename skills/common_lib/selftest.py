@@ -195,6 +195,17 @@ try:
     check("REQ-005: 인용+스키마 INSERT", _names('INSERT INTO "demo"."SETTLEMENT" (A) VALUES (:a)'), ["SETTLEMENT"])
     check("REQ-005: 콤마 조인 schema.table", _names("SELECT a.X FROM s.T1 a, s.T2 b WHERE a.ID = b.ID"), ["T1", "T2"])
     check("REQ-005: 서브셀렉트 FROM 은 테이블 아님", _names("SELECT * FROM (SELECT * FROM ORDERS) t WHERE t.X = ?"), [])
+    # C6: UPDATE 대상 — 별칭·JOIN 이 끼어도 대상 테이블 포함, 해석 불가면 0개(unknown)
+    check("REQ-005: C6 UPDATE t alias SET → 대상 포함", _names("UPDATE ORDERS o SET o.STATUS = 'X' WHERE o.ID = ?"), ["ORDERS"])
+    check("REQ-005: C6 UPDATE t AS x SET → 대상 포함", _names("UPDATE ORDERS AS o SET o.STATUS = 'X'"), ["ORDERS"])
+    check("REQ-005: C6 UPDATE a JOIN b … SET → 대상 a 포함",
+          sorted(_names("UPDATE ORDERS o JOIN PARTNER p ON p.ID = o.PARTNER_ID SET o.STATUS = 'X' WHERE p.REGION = ?")), ["ORDERS", "PARTNER"])
+    check("REQ-005: C6 UPDATE a INNER JOIN b … SET → 대상 a 포함",
+          "ORDERS" in _names("UPDATE ORDERS INNER JOIN PARTNER ON PARTNER.ID = ORDERS.PARTNER_ID SET ORDERS.STATUS = 'X'"), True)
+    check("REQ-005: C6 UPDATE a LEFT JOIN b … SET → 대상 a 포함",
+          "ORDERS" in _names("UPDATE ORDERS AS o LEFT JOIN PARTNER p ON p.ID = o.PARTNER_ID SET o.STATUS = 'X'"), True)
+    check("REQ-005: C6 UPDATE a, b SET (해석 불가) → 0개",
+          _names("UPDATE ORDERS o, PARTNER p SET o.STATUS = 'X' WHERE o.ID IN (SELECT ID FROM ARCHIVE)"), [])
 except ImportError as exc:  # noqa: BLE001
     check("REQ-038: common_lib 모듈 import", str(exc), "ok")
 

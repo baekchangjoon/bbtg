@@ -227,9 +227,13 @@ def extract_tables_from_sql(sql: str, sql_type: str) -> list[TableInfo]:
             cols = extract_insert_columns(clean, tname)
             tables.append(TableInfo(name=tname, columns=cols, operation="INSERT"))
 
-    # UPDATE pattern
-    for m in re.finditer(r'UPDATE\s+(\w+)\s+SET', clean, re.IGNORECASE):
-        tname = m.group(1).upper()
+    # UPDATE pattern — `UPDATE t [AS x] SET` 와 `UPDATE t [AS x] [INNER|LEFT [OUTER]] JOIN u … SET` 의 대상 t
+    update_targets = re.findall(
+        r'\bUPDATE\s+(\w+)(?:\s+(?:AS\s+)?\w+)?\s+(?:SET\b|(?:(?:INNER|LEFT(?:\s+OUTER)?)\s+)?JOIN\b)', clean, re.IGNORECASE)
+    if re.match(r'UPDATE\b', clean, re.IGNORECASE) and not update_targets:
+        return []          # UPDATE 문인데 대상을 해석하지 못함(`UPDATE a, b SET` 등) → 0개로 돌려 호출자가 unknown 처리
+    for target in update_targets:
+        tname = target.upper()
         if tname not in seen:
             seen.add(tname)
             cols = extract_update_columns(clean)
