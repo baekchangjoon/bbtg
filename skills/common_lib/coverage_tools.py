@@ -605,7 +605,8 @@ def parse_test_counts(output: str, project_dir: Path, invocation: dict) -> tuple
         return total, fail, err, skip
 
     # Maven: 선택된 테스트가 없으면 surefire가 아예 요약을 찍지 않는다
-    if re.search(r"No tests to run|Tests are skipped|No tests were executed", output):
+    # (-Dtest=<패턴> 이 아무것도 고르지 못하면 surefire 는 "No tests matching pattern … were executed!" 로 빌드를 실패시킨다)
+    if re.search(r"No tests to run|Tests are skipped|No tests were executed|No tests matching pattern", output):
         return 0, 0, 0, 0
 
     # Gradle: test-results XML (디렉토리는 태스크 이름을 따른다)

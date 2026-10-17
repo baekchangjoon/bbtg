@@ -42,6 +42,10 @@ _cmd = _btc(Path("."), {"mode": "raw", "raw_cmd": 'printf "%s\\n"'}, "X", _props
 _out = _sp.run(_cmd, capture_output=True, text=True).stdout.splitlines()
 check("REQ-051: D1 raw 모드 prop 보존 (JSON 따옴표·${TID}·글롭·공백·작은따옴표)", _out, _props)
 check("REQ-051: D1 안전 문자만 있는 prop 은 따옴표 없음 (server-coverage 호환)", _cmd[2].endswith(" -Dtest.server.url=u"), True)
+from common_lib.coverage_tools import parse_test_counts as _ptc  # noqa: E402
+check("REQ-025: F1 surefire 'No tests matching pattern' → 0건(파싱 불가 아님)",
+      _ptc('[ERROR] ... No tests matching pattern "NoSuchBatchTest" were executed! (Set -Dsurefire.failIfNoSpecifiedTests=false', Path("."), {"system": "maven"}),
+      (0, 0, 0, 0))
 # D5: URL 쿼리 password=/pwd=, user:pass@ authority, shlex 로 감싼 -D 값 전체
 check("REQ-025: D5 JDBC 쿼리 password=/pwd=", redact_text("jdbc:mysql://h/d?user=app&password=s3cr3t&ssl=true;pwd=x"),
       "jdbc:mysql://h/d?user=app&password=***&ssl=true;pwd=***")
