@@ -132,6 +132,7 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
             time.sleep(1)
         return None, last
 
+    extra, failure = None, None
     try:
         cfg = compose("config", "--format", "json")
         if cfg.returncode != 0:
@@ -197,7 +198,8 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
         stopped = _run([docker_cmd, "stop", "-t", "10", names[1]], timeout=60)
         still = _run([docker_cmd, "inspect", "-f", "{{.State.Running}}", names[1]], timeout=30).stdout.strip()
         extra = {"warning": "docker stop 10초 내 정상 종료 확인 실패"} if (stopped.returncode != 0 or still == "true") else None
-        return _write(extra)
+    except BaseException as exc:                     # 정리 후 결과를 기록하고 다시 던진다
+        failure = exc
     finally:
         try:
             for name in names:
@@ -208,3 +210,7 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
         for leftover in override_dir.glob("*"):
             leftover.unlink()
         override_dir.rmdir()
+    if failure is not None:
+        _write({"error": result.get("error") or str(failure)})
+        raise failure
+    return _write(extra)

@@ -171,7 +171,7 @@ def shedlock_ddl(db_type: str) -> str:
 
 def _yaml_str(value) -> str:
     """YAML 안전한 큰따옴표 스칼라. compose 보간을 막으려고 `$` 를 `$$` 로 이스케이프한다."""
-    return json.dumps(str(value)).replace("$", "$$")
+    return json.dumps(str(value), ensure_ascii=False).replace("$", "$$")
 
 
 def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_password, publish_ports=True) -> str:
@@ -239,6 +239,11 @@ def _quartz_ddl_resource(db_type: str) -> str:
 def resolve_quartz_version(build_content: str, boot_version=None):
     """빌드 파일의 quartz 버전 → 없으면 Boot 관리 버전(로컬 ~/.m2 의 spring-boot-dependencies pom). 못 찾으면 None."""
     build_content = build_content or ""
+    # Boot 프로퍼티 오버라이드(<quartz.version>) 가 의존성 선언·Boot 관리값보다 우선한다 (Gradle 은 gradle.properties 포함)
+    override = re.search(r"<quartz\.version>\s*([^<\s$]+)\s*</quartz\.version>", build_content) \
+        or re.search(r"^\s*(?:ext\.)?(?:quartz\.version|quartzVersion)\s*=\s*['\"]?([\w.\-]+)", build_content, re.M)
+    if override:
+        return override.group(1)
     m = (re.search(r"<artifactId>\s*quartz\s*</artifactId>\s*<version>\s*([^<\s]+)", build_content)
          or re.search(r"org\.quartz-scheduler:quartz:([\w.\-$]+)", build_content))
     if m:
@@ -275,7 +280,7 @@ def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None) -
         resolved = quartz_version is not None
         if not resolved:
             build_text = "".join((root / n).read_text(encoding="utf-8", errors="replace")
-                                 for n in ("pom.xml", "build.gradle", "build.gradle.kts") if (root / n).is_file())
+                                 for n in ("pom.xml", "build.gradle", "build.gradle.kts", "gradle.properties") if (root / n).is_file())
             quartz_version = resolve_quartz_version(build_text, (env.get("scheduled") or {}).get("boot_version"))
             resolved = quartz_version is not None
         jars = quartz_jar_candidates(quartz_version)

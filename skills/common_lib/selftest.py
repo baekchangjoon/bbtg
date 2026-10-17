@@ -322,6 +322,26 @@ with tempfile.TemporaryDirectory() as _jd:
     check("REQ-126: find_app_jar 없음", _probe_mod.find_app_jar(Path(_jd)), None)
 
 
+with tempfile.TemporaryDirectory() as _pd:
+    _proj = Path(_pd) / "proj"
+    (_proj / "target").mkdir(parents=True)
+    with _zf.ZipFile(_proj / "target" / "app.jar", "w") as z:
+        z.writestr("META-INF/MANIFEST.MF", "Main-Class: org.springframework.boot.loader.launch.JarLauncher\nStart-Class: a.App\n")
+        z.writestr("BOOT-INF/classes/a/App.class", b"x")
+        z.writestr("BOOT-INF/lib/x.jar", b"x")
+    (_proj / "docker").mkdir()
+    (_proj / "docker" / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    _out = Path(_pd) / "out.json"
+    _raised = None
+    try:
+        _probe_mod.probe_startup(_proj, _proj / "docker" / "docker-compose.yml", docker_cmd="/nonexistent/docker", output_path=_out)
+    except Exception as _exc:
+        _raised = type(_exc)
+    import json as _js
+    _data = _js.loads(_out.read_text(encoding="utf-8")) if _out.exists() else {}
+    check("REQ-126: docker 없음 → 원래 예외(FileNotFoundError) 유지", _raised, FileNotFoundError)
+    check("REQ-126: 실패 결과에 error·teardown_error 기록", ("error" in _data, "teardown_error" in _data, _data.get("injection_ok")), (True, True, False))
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

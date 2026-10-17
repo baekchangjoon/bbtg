@@ -266,7 +266,7 @@ check("REQ-145c: quartz 후보는 quartz-jobs 제외", [p.name for p in pte.quar
 
 
 # 컴포즈 YAML 안전 인용 (비밀번호 특수문자)
-_evil = 'p$HOME, evil: 1 }"x'
+_evil = 'p$HOME, evil: 1 }"x 😀'
 _rc_evil = pte.render_compose_scheduled("mysql", "org.springframework.boot.loader.launch.PropertiesLauncher", "settledb", "u:s,er", _evil)
 check("compose: 특수문자 비밀번호는 JSON 인용 + $$", pte._yaml_str(_evil) in _rc_evil and "$$HOME" in _rc_evil and "p$HOME" not in _rc_evil, True)
 check("compose: 비밀번호 인용 위치 3곳(db·scheduled·inject env + healthcheck)", _rc_evil.count(pte._yaml_str(_evil)) >= 3, True)
@@ -283,6 +283,9 @@ if _sh.which("docker"):
         check("compose: docker compose config 파싱 + 값 보존", _pw, _evil.replace("$", "$$"))
 check("Quartz 버전: pom 명시", pte.resolve_quartz_version("<dependency><artifactId>quartz</artifactId><version>2.3.1</version></dependency>"), "2.3.1")
 check("Quartz 버전: pom 프로퍼티", pte.resolve_quartz_version("<properties><q.v>2.4.0</q.v></properties><artifactId>quartz</artifactId><version>${q.v}</version>"), "2.4.0")
+check("Quartz 버전: <quartz.version> 프로퍼티 오버라이드가 우선", pte.resolve_quartz_version("<properties><quartz.version>2.3.0</quartz.version></properties><artifactId>quartz</artifactId><version>2.3.1</version>", "3.2.5"), "2.3.0")
+check("Quartz 버전: gradle.properties", pte.resolve_quartz_version("quartzVersion=2.3.2\n"), "2.3.2")
+check("compose: 이모지 원문 유지", "😀" in _rc_evil and "\\ud83d" not in _rc_evil, True)
 check("Quartz 버전: gradle", pte.resolve_quartz_version("implementation 'org.quartz-scheduler:quartz:2.3.2'"), "2.3.2")
 check("Quartz 버전: 미해석 → None", pte.resolve_quartz_version("<artifactId>spring-boot-starter-quartz</artifactId>", "0.0.0"), None)
 _bm = Path.home() / ".m2/repository/org/springframework/boot/spring-boot-dependencies/3.2.5/spring-boot-dependencies-3.2.5.pom"
