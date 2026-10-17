@@ -24,6 +24,8 @@ def _expand(field: str, lo: int, hi: int, names: dict) -> set:
     out = set()
     for raw in field.split(","):
         part = raw.upper()
+        if names is _DOW:
+            part = re.sub(r"-\s*SUN\b", "-7", part)              # 범위 끝의 SUN 은 7 (MON-SUN)
         for name, value in names.items():
             part = part.replace(name, str(value))              # 이름 → 숫자 치환 후 L/W/# 검사 (WED·JUL 오탐 방지)
         if re.search(r"[LW#]", part):
@@ -58,6 +60,20 @@ def _val(token: str, names: dict) -> int:
     return int(text)
 
 
+def _quartz_dow(field: str) -> str:
+    def shift(match):
+        day = int(match.group(0))
+        if not 1 <= day <= 7:
+            raise CronUnsupported("quartz 요일은 1-7: %s" % field)
+        return str(day - 1)
+
+    parts = []
+    for raw in field.split(","):
+        head, sep, step = raw.partition("/")
+        parts.append(re.sub(r"\d+", shift, head) + sep + step)
+    return ",".join(parts)
+
+
 def parse(cron6: str, dialect: str = "spring"):
     """반환 (sets[6], years|None). dialect quartz: 7번째 연도 필드 허용, 숫자 요일 1..7 = SUN..SAT 를 0..6 으로 변환."""
     fields = cron6.split()
@@ -71,9 +87,9 @@ def parse(cron6: str, dialect: str = "spring"):
     for index, field in enumerate(fields):
         lo, hi = _RANGES[index]
         names = _MON if index == 4 else _DOW if index == 5 else {}
+        if index == 5 and dialect == "quartz":
+            field = _quartz_dow(field)                          # 숫자 토큰만 Quartz(1=SUN) → Spring(0=SUN) 으로 변환
         values = _expand(field, lo, hi, names)
-        if index == 5 and dialect == "quartz" and not re.search(r"[A-Za-z]", field):
-            values = {(day - 1) % 7 for day in values}          # Quartz 숫자 요일 1=SUN → 0
         sets.append(values)
     return sets, years
 

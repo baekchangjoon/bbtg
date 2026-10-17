@@ -281,6 +281,15 @@ check("REQ-162: cron 요일 이름", _ce.next_fire("0 30 1 * * MON-FRI", _dt(202
 check("REQ-162: fires_within 창 밖", _ce.fires_within("0 0 3 * * *", _now, 640, "UTC"), False)
 check("REQ-162: fires_within 창 안", _ce.fires_within("0 0 3 * * *", _dt(2026, 10, 17, 2, 59, 30, tzinfo=_tz.utc), 100, "UTC"), True)
 check("REQ-162: 미지원 문법 → 보수(True)", _ce.fires_within("0 0 3 L * ?", _now, 60, "UTC"), True)
+check("REQ-162: MON-SUN 범위(SUN 은 범위 끝에서 7)", [_ce.next_fire("0 0 3 * * MON-SUN", _dt(2026, 10, 17 + d, 9, 0, tzinfo=_tz.utc), "UTC").isoformat() for d in range(3)],
+      ["2026-10-18T03:00:00+00:00", "2026-10-19T03:00:00+00:00", "2026-10-20T03:00:00+00:00"])
+check("REQ-162: quartz 숫자+이름 혼합 요일 2,SAT (2=MON)", sorted(_ce.parse("0 0 4 ? * 2,SAT", "quartz")[0][5]), [1, 6])
+_raised0 = False
+try:
+    _ce.parse("0 0 4 ? * 0", "quartz")
+except _ce.CronUnsupported:
+    _raised0 = True
+check("REQ-162: quartz 요일 0 은 CronUnsupported", _raised0, True)
 _raised = False
 try:
     _ce.next_fire("0 0 3 ? * 1#2", _now, "UTC")

@@ -147,6 +147,19 @@ def _parse_params(params_src: str, params_masked: str) -> list:
     return out
 
 
+def _strip_type_params(text: str) -> str:
+    """메서드 앞 제네릭 선언 `<T extends X<Y>>` 를 중첩까지 제거한다 (가장 안쪽 `<…>` 부터 반복)."""
+    text = text.strip()
+    if not text.startswith("<"):
+        return text
+    depth = 0
+    for k, ch in enumerate(text):
+        depth += (ch == "<") - (ch == ">")
+        if depth == 0:
+            return text[k + 1:].strip()
+    return text
+
+
 def _parse_header(header_src: str, header_masked: str):
     annots, pos = _leading_annotations(header_src, header_masked)
     rest_src, rest_masked = header_src[pos:], header_masked[pos:]
@@ -160,7 +173,7 @@ def _parse_header(header_src: str, header_masked: str):
     pre = before[:name_match.start()]
     close = _match(rest_masked, paren, "(", ")")
     ret = re.sub(r"\b%s\b" % _MODIFIERS, "", pre)
-    ret = re.sub(r"^\s*<[^>]*>\s*", "", ret).strip()
+    ret = _strip_type_params(ret)
     if not ret:
         return None                                   # 생성자
     params = _parse_params(rest_src[paren + 1:close], rest_masked[paren + 1:close])
@@ -586,8 +599,11 @@ def _window_reason(pub: dict, internal: dict):
 
 
 def _disable_overrides(pub: dict, internal: dict) -> list:
-    """동거 외부화 @Scheduled 를 무력화하는 인자."""
+    """동거 외부화 @Scheduled 를 무력화하는 인자. 하드코딩 delay 라도 외부화된 initialDelay 는 PT24H 로 늦춘다."""
     if pub["kind"] != "scheduled.externalized":
+        initial = internal.get("initial")
+        if pub["attribute"] in ("fixedDelay", "fixedRate") and initial and initial["externalized"]:
+            return ["--%s=PT24H" % initial["property"]]
         return []
     if pub["attribute"] == "cron":
         return ["--%s=-" % pub["property"]]

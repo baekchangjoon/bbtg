@@ -796,6 +796,15 @@ import org.springframework.scheduling.annotation.Scheduled; import org.springfra
 @Component public class Bar { @Scheduled(fixedRateString = "${b.rate}", initialDelayString = "${b.init}") public void bar() {} }'''})["trigger"]["overrides"]
 check("REQ-164a: 동거 fixedRate 외부화 → PT24H (+initial PT24H)", {"--b.rate=PT24H", "--b.init=PT24H", "--app.x.cron=${FIRE_CRON}"} <= set(_ov7), True)
 
+_ov8 = _single('@Scheduled(cron = "${t.cron}")', extra_src={"com/example/s/Bar.java": """package com.example.s;
+import org.springframework.scheduling.annotation.Scheduled; import org.springframework.stereotype.Component;
+@Component public class Bar { @Scheduled(fixedDelay = 3600000, initialDelayString = "${o.init}") public void bar() {} }"""})["trigger"]
+check("REQ-108b: 동거 하드코딩 delay + 외부화 initialDelay → initial PT24H 무력화", (_ov8["property_path"], "--o.init=PT24H" in _ov8["overrides"]), ("supported", True))
+_gm = _sched({"com/example/s/Gen.java": """package com.example.s;
+import java.util.*; import org.springframework.scheduling.annotation.Scheduled;
+public class Gen { @Scheduled(cron = "0 0 5 * * *") public <T extends Comparable<T>> List<T> multi(Map<String, List<T>> m) { return null; } }"""}, "com.example.s.Gen#multi")
+check("REQ-101c: 중첩 제네릭 signature", _gm["start_method"]["signature"], "List<T> multi(Map<String, List<T>> m)")
+
 # 렌더링 (Markdown)
 _md = render.to_markdown(s2)
 check("REQ-101a: Markdown 스케줄 섹션", all(h in _md for h in ("## 트리거", "## 격리", "## 동거 작업", "## 경고")), True)

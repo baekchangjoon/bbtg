@@ -84,6 +84,8 @@ stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,f
 
 경고(`warnings`): `@EnableScheduling` 미발견, `scheduler` 속성(no-op 차단 대상 아님), 가드 없는 Runner, 비-Spring `@Async` 실행기(드레인 불가), Quartz 클러스터 모드, `LockProvider`/`@EnableSchedulerLock` 미발견, 주입 probe 필요, 격리 미보장 강제, 동거 하드코딩 작업 주기 관측 창 내.
 
+대상이 @Scheduled라도 하드코딩 Quartz cron이 하루 2회 이상이면 property 경로는 unsupported (spec §4.1 보수 규칙).
+
 하루 1회 이하 하드코딩 cron(분·시 필드가 모두 고정값)은 정적으로는 허용한다 — 테스트 시각과 겹치는 경우는 `ScheduledLauncher` 의 런타임 가드(`common_lib/cron_eval.py` 와 같은 알고리즘)가 막는다.
 
 ## 판정 규칙
