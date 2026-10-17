@@ -558,8 +558,17 @@ def main():
         sys.exit(rc)
 
     # ---- precheck (비용 큰 단계 전에 전부) ----
+    startup_path = project_dir / STARTUP_JSON
+    startup = None
+    if startup_path.is_file():                                    # 주입 precheck 요구 여부의 근거라 먼저 읽는다
+        try:
+            startup = json.loads(startup_path.read_text(encoding="utf-8"))
+        except ValueError:
+            _fail("%s 를 JSON 으로 읽을 수 없습니다 — --probe-startup 을 다시 실행하세요" % STARTUP_JSON)
     errs = precheck_compose(compose_path, service="scheduled", require_profiles=("scheduled",), require_tz=True)
-    if needs_inject_precheck(a.test_classes):
+    # 주입 precheck·override.jar 는 프로브가 주입 가능(injection_ok=true)이라 판정했거나 아직 판정 전(파일 없음)일 때만 요구한다 —
+    # 비-Boot(shaded) jar 의 프로퍼티 경로 전용 흐름은 scheduled-inject·override.jar 없이 실행된다
+    if needs_inject_precheck(a.test_classes) and (startup is None or startup.get("injection_ok") is True):
         errs += precheck_compose(compose_path, service="scheduled-inject", require_profiles=("scheduled",), require_bbtg_volume=True,
                                  require_tz=True, launcher_classes=BOOT_LAUNCHERS)
         if not errs and not override_jar.is_file():
@@ -567,13 +576,8 @@ def main():
     if errs:
         for e in dict.fromkeys(errs): print("❌ %s" % e)
         sys.exit(EXIT_PRECHECK)
-    startup_path = project_dir / STARTUP_JSON
-    if not startup_path.is_file():
+    if startup is None:
         _fail("%s 없음 — 먼저 run-scheduled-job --probe-startup 으로 기동 프로브를 실행하세요 (allowance·injection 판정 근거)" % STARTUP_JSON)
-    try:
-        startup = json.loads(startup_path.read_text(encoding="utf-8"))
-    except ValueError:
-        _fail("%s 를 JSON 으로 읽을 수 없습니다 — --probe-startup 을 다시 실행하세요" % STARTUP_JSON)
     extras = extra_props(a.extra_sys_prop)
     if extras is None:
         _fail("--extra-sys-prop 는 KEY=VALUE 형식이어야 합니다: %r" % a.extra_sys_prop)
@@ -598,6 +602,13 @@ def main():
                   "run-scheduled-job --isolation lock 으로 실행하세요" % (dialect or "알 수 없음: %s" % a.db_url))
         if not schema_base or not _SCHEMA_NAME_RX.match(schema_base):
             _fail("--db-url 에서 DB 이름을 읽을 수 없습니다 (jdbc:mysql://host:port/<db>, 받은 값 %s) — db_per_test 스키마 이름의 기준입니다" % a.db_url)
+    # 앱 사용자(-Dtest.db.user): TestSchema 가 스키마별 GRANT 대상으로 쓴다 — 미지정이면 compose scheduled 의 SPRING_DATASOURCE_USERNAME/PASSWORD
+    sched_env = _service_env(cfg, "scheduled")
+    db_user = a.db_user or _literal(sched_env.get("SPRING_DATASOURCE_USERNAME"))
+    db_password = a.db_password or _literal(sched_env.get("SPRING_DATASOURCE_PASSWORD"))
+    if isolation == "db-per-test" and not db_user:
+        _fail("db_per_test 실행에 앱 DB 사용자가 필요합니다 — --db-user 를 주거나 compose scheduled 서비스에 SPRING_DATASOURCE_USERNAME(리터럴)을 두세요 "
+              "(스키마별 GRANT 대상)")
     if not startup.get("injection_ok") and needs_inject_precheck(a.test_classes):
         print("⚠️  scheduled-startup.json injection_ok=false — 주입 경로 테스트는 실패합니다 (%s)" % redact_text(str(startup.get("error"))))
     admin_password = a.db_admin_password or _literal(_service_env(cfg, "db").get("MYSQL_ROOT_PASSWORD"))
@@ -627,7 +638,7 @@ def main():
         ("jdbc:%s://db:3306/%s?%s" % (dialect, schema_base, "timezone=UTC" if dialect == "mariadb" else "connectionTimeZone=UTC") if schema_base else "")
     allowance = recommended_allowance(float(startup.get("startup_seconds") or 0), allowance_parallelism(a.batch_parallelism))
     launcher_class = ((test_env.get("scheduled") or {}).get("launcher_class")) or startup.get("launcher_class") or ""
-    props = build_sys_props("", a.db_url, a.db_user, a.db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
+    props = build_sys_props("", a.db_url, db_user, db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
         + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % run_dir_path, "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + build_scheduled_sys_props(a.db_url, a.db_admin_user, admin_password, launcher_class, allowance, a.max_await_seconds,

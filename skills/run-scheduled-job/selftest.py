@@ -168,6 +168,32 @@ check("REQ-147c: override.jar 없음 → exit 3 + --build-override", (_r.returnc
 _p = _proj(startup=False)
 _r = _cli(_p, TEST_ARGS)
 check("REQ-147c: scheduled-startup.json 없음 → exit 3 + --probe-startup", (_r.returncode, "--probe-startup" in _r.stdout), (3, True))
+# 최종 리뷰 #4: 비-Boot(shaded) jar 의 프로퍼티 경로 전용 흐름 — injection_ok=false 면 주입 precheck·override.jar 를 요구하지 않는다
+def _no_inject(p):
+    sj = p / ".bbtg/artifacts/test-env/scheduled-startup.json"
+    data = json.loads(sj.read_text(encoding="utf-8"))
+    data.update(injection_ok=False, error="Main-Class 가 Boot 로더가 아님: com.example.Main")
+    sj.write_text(json.dumps(data), encoding="utf-8")
+    return p
+_svc_flat = _services(inject_volume=False)
+_svc_flat["scheduled-inject"]["entrypoint"] = ["java", "-jar", "/app/app.jar"]
+_p = _no_inject(_proj(services=_svc_flat, override=False, jar="shaded"))
+_r = _cli(_p, TEST_ARGS + ["--dry-run"])
+check("REQ-147c: injection_ok=false → scheduled-inject precheck·override.jar 생략 → 진행 (exit 0)", (_r.returncode, "override.jar" in _r.stdout), (0, False))
+_p = _proj(services=_svc_flat, override=False, jar="shaded")
+_r = _cli(_p, TEST_ARGS + ["--dry-run"])
+check("REQ-147c: injection_ok=true 면 기존대로 주입 precheck·override.jar 요구 (exit 3)", _r.returncode, 3)
+# 최종 리뷰 #8: db_per_test 에서 --db-user 미지정 → compose scheduled 의 SPRING_DATASOURCE_USERNAME, 그래도 없으면 exit 3
+_NO_USER = [a for i, a in enumerate(TEST_ARGS) if a != "--db-user" and (i == 0 or TEST_ARGS[i - 1] != "--db-user")]
+_p = _proj()
+_r = _cli(_p, _NO_USER + ["--dry-run"])
+check("REQ-147g: --db-user 미지정 → compose SPRING_DATASOURCE_USERNAME(settle_user) 기본값", (_r.returncode, "-Dtest.db.user=settle_user" in _r.stdout), (0, True))
+_svc_nouser = _services()
+for _sv in ("scheduled", "scheduled-inject"):
+    _svc_nouser[_sv]["environment"].pop("SPRING_DATASOURCE_USERNAME")
+_p = _proj(services=_svc_nouser)
+_r = _cli(_p, _NO_USER + ["--dry-run"])
+check("REQ-147g: --db-user 도 compose 사용자도 없음 → exit 3 + --db-user 안내", (_r.returncode, "--db-user" in _r.stdout), (3, True))
 _r = _cli(_p, TEST_ARGS[:2] + ["--run-id", "bad-id"] + TEST_ARGS[4:])
 check("REQ-147: --run-id 형식 위반 → exit 3", _r.returncode, 3)
 
@@ -342,7 +368,15 @@ _p = _proj(jar="shaded")
 _r = _cli(_p, ["--run-id", "P4", "--probe-startup"])
 _pj = json.loads((_p / ".bbtg/artifacts/test-env/scheduled-startup.json").read_text(encoding="utf-8"))
 check("REQ-126g: 비-Boot MANIFEST → injection_ok false + exit 0", (_r.returncode, _pj.get("injection_ok"), "Boot" in (_pj.get("error") or "")), (0, False, True))
-check("REQ-126g: 비-Boot 는 docker 호출 없음", _log(_p), "")
+_pl = _log(_p)
+check("REQ-126g: 비-Boot 도 ② 원래 entrypoint 기동 시간 측정 → startup_seconds·권장 allowance 기록",
+      (_pj.get("startup_seconds"), _pj.get("recommended_allowance_seconds"), _pj.get("grant_ok")), (4.2, 13, True))
+check("REQ-126g: 비-Boot 는 scheduled-inject 를 빌드·실행하지 않음 (② scheduled 만)",
+      ("scheduled-inject" in _pl, "run -d --name bbtg-P4-probe2 --label bbtg.run=P4 scheduled " in _pl, "build scheduled" in _pl), (False, True, True))
+_p = _proj(jar="shaded", override=False)
+_r = _cli(_p, ["--run-id", "P4b", "--probe-startup"])
+_pj = json.loads((_p / ".bbtg/artifacts/test-env/scheduled-startup.json").read_text(encoding="utf-8")) if (_p / ".bbtg/artifacts/test-env/scheduled-startup.json").exists() else {}
+check("REQ-126g: 비-Boot 는 override.jar 없이도 프로브 성공 (프로퍼티 경로 전용)", (_r.returncode, _pj.get("injection_ok"), _pj.get("startup_seconds")), (0, False, 4.2))
 _p = _proj(override=False)
 _r = _cli(_p, ["--run-id", "P5", "--probe-startup"])
 check("REQ-126: override.jar 없음 → exit 3 + --build-override", (_r.returncode, "--build-override" in _r.stdout), (3, True))

@@ -112,8 +112,9 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
     """compose 파일로 ①②③④ 를 실측해 7필드 dict 를 돌려준다 (output_path 가 있으면 JSON 으로도 쓴다).
 
     반환: injection_ok, startup_seconds, recommended_allowance_seconds, loader_path, launcher_class, grant_ok,
-    shedlock_lock_held_ok. 비-Boot jar 레이아웃이면 injection_ok=False + error 를 담아 정상 반환(exit 0 규칙),
-    Boot 레이아웃인데 기동 실패·전제 미충족이면 ProbeError(호출자 exit 3) — 실패 시에도 output_path 에 error 를 기록한다.
+    shedlock_lock_held_ok. 비-Boot jar 레이아웃(shaded 등)이면 ①④ 와 override.jar·scheduled-inject 요구를 건너뛰고 ②③ 만 실측해
+    injection_ok=False + error(비-Boot 사유) + startup_seconds·recommended_allowance_seconds 를 담아 정상 반환한다(exit 0 규칙 — 프로퍼티 경로
+    전용 흐름에도 allowance 근거가 필요). 기동 실패·전제 미충족이면 ProbeError(호출자 exit 3) — 실패 시에도 output_path 에 error 를 기록한다.
       ① `scheduled-inject` 를 `--bbtg.invoke.target=none --bbtg.invoke.exit=true` 로 실행 → exit 0 + `BBTG_INVOKE target=none result=OK`
          (= loader.path·spring.main.sources·System.exit 경로 정상; `<compose 디렉터리>/bbtg-override/override.jar` 필요)
       ② 원래 entrypoint(`scheduled`) 기동 시간(`Started … in N seconds`)과 `docker stop -t 10` 정상 종료
@@ -143,9 +144,7 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
     jar = find_app_jar(project_root)
     if jar is None:
         raise ProbeError("빌드 산출물 jar 없음(target/ 또는 build/libs/) — 먼저 패키징하세요(예: mvn -q -DskipTests package)")
-    boot_ok, why = manifest_is_boot_loader(jar)
-    if not boot_ok:
-        return _write({"error": why})
+    inject, not_boot_reason = manifest_is_boot_loader(jar)          # 비-Boot 면 주입 불가 — ②③ 만 실측한다
 
     compose_dir = compose_file.parent
     compose_project = "bbtgprobe%s" % uuid.uuid4().hex[:8]
@@ -183,11 +182,11 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
             # override 의 `ports: !reset []` 는 docker compose >= 2.24 가 필요하다 — 버전 문제면 stderr 에 드러난다
             raise ProbeError("compose config 실패(docker compose >= 2.24 필요): %s" % cfg.stderr[-300:])
         services = json.loads(cfg.stdout).get("services", {})
-        for needed in ("db", service, inject_service):
+        for needed in ("db", service) + ((inject_service,) if inject else ()):
             if needed not in services:
                 raise ProbeError("compose 에 서비스 %s 없음" % needed)
         override_jar = compose_dir / "bbtg-override" / "override.jar"
-        if not override_jar.is_file():
+        if inject and not override_jar.is_file():
             raise ProbeError("%s 없음 — 먼저 run-scheduled-job --build-override 로 오버라이드 jar 를 만드세요" % override_jar)
         env = services[service].get("environment") or {}
         url_m = re.match(r"jdbc:(\w+)://[^/]+/(\w+)", env.get("SPRING_DATASOURCE_URL", ""))
@@ -206,7 +205,7 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
         mysql_root = ["exec", "-T", "db", client, "-uroot", "-p" + root_pw]
         inject_args = ["--spring.main.sources=io.bbtg.override.BbtgOverrideConfig", "--bbtg.invoke.exit=true"]
 
-        built = compose("build", service, inject_service, timeout_s=900)
+        built = compose("build", service, *([inject_service] if inject else []), timeout_s=900)
         if built.returncode != 0:
             raise ProbeError("이미지 빌드 실패: %s" % built.stderr[-400:])
         up = compose("up", "-d", "--wait", "--wait-timeout", "180", "db")
@@ -228,21 +227,22 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
         # ③ GRANT 유효성
         result["grant_ok"] = compose("exec", "-T", "db", client, "-u" + user, "-p" + password, probe_db, "-e", "SELECT 1").returncode == 0
 
-        # ① scheduled-inject 가 override 로 기동 → target=none 호출 → System.exit(0)
-        entrypoint = services[inject_service].get("entrypoint") or []
-        result["launcher_class"] = entrypoint[-1] if entrypoint else None
-        first = compose("run", "--rm", "--name", names[0], *label, inject_service, *inject_args, "--bbtg.invoke.target=none", *app_args,
-                        timeout_s=timeout + 60)
-        out1 = (first.stdout or "") + (first.stderr or "")
-        if not re.search(r"BBTG_INVOKE target=none result=OK", out1):
-            state["error_extra"] = {"error": "BBTG_INVOKE 미출력", "log_tail": out1[-800:]}
-            raise ProbeError("BBTG_INVOKE 미출력 — %s 가 override 로 기동·호출하지 못함(loader.path/PropertiesLauncher/override.jar 확인): %s"
-                             % (inject_service, out1[-300:]))
-        if first.returncode != 0:
-            state["error_extra"] = {"error": "%s exit %d (BBTG_INVOKE 는 출력됨 — System.exit 경로 확인)" % (inject_service, first.returncode),
-                                    "log_tail": out1[-800:]}
-            raise ProbeError(state["error_extra"]["error"])
-        result["injection_ok"] = True
+        # ① scheduled-inject 가 override 로 기동 → target=none 호출 → System.exit(0) (비-Boot 는 생략)
+        if inject:
+            entrypoint = services[inject_service].get("entrypoint") or []
+            result["launcher_class"] = entrypoint[-1] if entrypoint else None
+            first = compose("run", "--rm", "--name", names[0], *label, inject_service, *inject_args, "--bbtg.invoke.target=none", *app_args,
+                            timeout_s=timeout + 60)
+            out1 = (first.stdout or "") + (first.stderr or "")
+            if not re.search(r"BBTG_INVOKE target=none result=OK", out1):
+                state["error_extra"] = {"error": "BBTG_INVOKE 미출력", "log_tail": out1[-800:]}
+                raise ProbeError("BBTG_INVOKE 미출력 — %s 가 override 로 기동·호출하지 못함(loader.path/PropertiesLauncher/override.jar 확인): %s"
+                                 % (inject_service, out1[-300:]))
+            if first.returncode != 0:
+                state["error_extra"] = {"error": "%s exit %d (BBTG_INVOKE 는 출력됨 — System.exit 경로 확인)" % (inject_service, first.returncode),
+                                        "log_tail": out1[-800:]}
+                raise ProbeError(state["error_extra"]["error"])
+            result["injection_ok"] = True
 
         # ② 원래 entrypoint 기동 시간과 정상 종료
         compose("run", "-d", "--name", names[1], *label, service, *app_args)
@@ -254,9 +254,11 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
         stopped = _run([docker_cmd, "stop", "-t", "10", names[1]], timeout=60)
         still = _run([docker_cmd, "inspect", "-f", "{{.State.Running}}", names[1]], timeout=30).stdout.strip()
         extra = {"warning": "docker stop 10초 내 정상 종료 확인 실패"} if (stopped.returncode != 0 or still == "true") else None
+        if not inject:
+            extra = dict(extra or {}, error=not_boot_reason)          # 주입 불가 사유 (프로퍼티 경로 전용)
 
         # ④ ShedLock lockHeld 실측 (선점 행 → 주입 호출 → locked_at 불변)
-        if shedlock_target and (compose_dir / "init-db" / "02-shedlock.sql").is_file():
+        if inject and shedlock_target and (compose_dir / "init-db" / "02-shedlock.sql").is_file():
             lock = shedlock_lock_name or shedlock_target.split("#")[-1]
             if not re.fullmatch(r"[\w.:\-]+", lock):
                 raise ValueError("ShedLock 락 이름에 허용되지 않는 문자가 있음: %r" % lock)
