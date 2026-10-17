@@ -57,7 +57,7 @@ final class ScheduledLauncher implements AutoCloseable {
         List<String[]> out = new ArrayList<>();
         for (Object o : MiniJson.list(entry.get("coexisting"))) {
             Map<String, Object> c = MiniJson.map(o);
-            if (c.get("cron") != null && String.valueOf(c.get("trigger")).endsWith("hardcoded"))
+            if (c.get("cron") != null && !String.valueOf(c.get("trigger")).endsWith("externalized"))   // 리터럴 cron = 하드코딩 (quartz.jdbc/ram 의 리터럴 트리거 포함)
                 out.add(new String[]{MiniJson.str(c.get("name")), MiniJson.str(c.get("cron")), c.get("zone") == null ? "UTC" : MiniJson.str(c.get("zone")),
                         c.get("cron_dialect") == null ? "spring" : MiniJson.str(c.get("cron_dialect"))});
         }
@@ -98,13 +98,20 @@ final class ScheduledLauncher implements AutoCloseable {
         Map<String, Object> trig = MiniJson.map(entry.get("trigger"));
         ZoneId zone = effectiveZone(trig);
         List<String> out = new ArrayList<>();
-        java.util.Set<String> extraKeys = new java.util.HashSet<>();
-        for (String e : extraArgs) if (optionKey(e) != null) extraKeys.add(optionKey(e));
+        java.util.Map<String, String> extraByKey = new java.util.HashMap<>();
+        for (String e : extraArgs) if (optionKey(e) != null) extraByKey.put(optionKey(e), e);
+        java.util.Set<String> dropExtra = new java.util.HashSet<>();
         for (Object o : MiniJson.list(trig.get("overrides"))) {
             String ov = MiniJson.str(o);
-            if (!extraKeys.contains(optionKey(ov))) out.add(ov);                              // 같은 키를 테스트가 다시 주면 테스트 값만 — Spring 은 중복 옵션을 "a,b" 로 합쳐 cron/Duration 이 깨진다
+            String key = optionKey(ov);
+            String ex = key == null ? null : extraByKey.get(key);
+            if (ex == null) { out.add(ov); continue; }                                         // Spring 은 중복 옵션을 "a,b" 로 합친다 — 같은 키는 하나만 남긴다
+            if (ex.equals(ov)) { dropExtra.add(ex); out.add(ov); continue; }                    // 같은 값: 중복 제거
+            if (ov.contains("${FIRE_")) continue;                                               // 대상 자신의 트리거 키: 테스트 값이 이긴다
+            throw new AssertionError("동거 무력화 인자 " + key + " 를 테스트가 덮어씀 (batch-map " + ov + " ← 테스트 " + ex
+                    + ") — 동거 작업이 테스트 스키마를 건드릴 수 있다. 이 인자를 빼거나 batch-map 값을 그대로 쓴다");
         }
-        out.addAll(extraArgs);
+        for (String e : extraArgs) if (!dropExtra.contains(e)) out.add(e);
         String initial = "PT" + allowance.toSeconds() + "S";
         for (int i = 0; i < out.size(); i++)
             out.set(i, out.get(i).replace("${FIRE_CRON}", oneShotCron(fireAt, zone)).replace("${FIRE_CRON_QUARTZ}", oneShotQuartzCron(fireAt, zone)).replace("${FIRE_INITIAL_DELAY}", initial));

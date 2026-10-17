@@ -644,7 +644,7 @@
 | REQ-159 | 스키마 격리 병렬 | E2E-S6 | E2E | 🟢 green |
 | REQ-160 | 1차·2차 혼합 (Should) | E2E-S10 | E2E | 🟢 green |
 
-Coverage: 33/69 green (48%) — target 100% (대상: Must 65 + 미연기 Should 4 = 69; Could 2 deferred(🔵): REQ-154, REQ-161). Task 9 E2E(`run_e2e.py --all`, 2026-10-18, RUN_ID 7ad505, 673초) S1~S14 PASS 기준으로 E2E 대응 행만 🟢; docs_check(REQ-151·171) FAIL(문서 작업 전). JDBC nudge flake율(REQ-129c): 0% (E2E-S5 5/5, 두 번의 --all 실행 모두 5/5). 스키마 생성 평균(REQ-159): 680ms(E2E-S6 5회), 658ms(고정 기록 ex001 24건).
+Coverage: 33/69 green (48%) — target 100% (대상: Must 65 + 미연기 Should 4 = 69; Could 2 deferred(🔵): REQ-154, REQ-161). Task 9 E2E(`run_e2e.py --all`, 2026-10-18, Fix round 1 후 RUN_ID d468bf, 687초) S1~S14 PASS 기준으로 E2E 대응 행만 🟢; docs_check(REQ-151·171) FAIL(문서 작업 전). JDBC nudge flake율(REQ-129c): 0% (E2E-S5 5/5, 세 번의 --all 실행 모두 5/5). 스키마 생성 평균(REQ-159): 737ms(E2E-S6 5회, d468bf), 853ms(고정 기록 ex001 24건).
 
 ## E2E 케이스 ↔ REQ 색인
 

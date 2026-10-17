@@ -168,16 +168,16 @@ python3 tests/e2e/scheduled/run_e2e.py --all --keep
 | `HealthPingQuartzBlackBoxTest` | 3 — quartzHappyPath_ping_invoke, triggerStateRestored_ping, noInterference_ping (+ `quartzJdbcNudge_ping` nudge·diagnostic) | 3/3 green |
 | `TimeoutDiagnosticTest` (`@Tag("diagnostic")`, 수작성) | 1 — propertyPath_timesOut: `startExact(allowance 1s)` + `awaitDb(8s)` → "스케줄 미발화 … 실측 기동 …" 을 `assertThrows` 로 확인, 컨테이너 부재 확인 | green (E2E-S8) |
 | `LeakDiagnosticTest` (`@Tag("diagnostic")`, 수작성) | 1 — `TestSchema.create` 후 `drop()` 의도적 생략 | `run-scheduled-job` exit 4 + 잔존 스키마 출력 (E2E-S14) |
-| `lock-mode/…/SettleSchedulerSettleDailyLockModeScheduledBlackBoxTest` | 4 — happyPath_settleDaily_invoke/property, noTarget_settleDaily, lockHeld_settleDaily. `TestSchema` 미사용, 1차 static `Db`, `table:SETTLEMENT`·`table:ORDERS` READ_WRITE | 4/4 green (E2E-S14) |
+| `lock-mode/…/SettleSchedulerSettleDailyLockModeScheduledBlackBoxTest` | 5 — happyPath_settleDaily_invoke/property, noTarget_settleDaily, noInterference_settleDaily(공유 스키마라 호출 전후 건수 불변), lockHeld_settleDaily. `TestSchema` 미사용, 1차 static `Db`, `table:SETTLEMENT`·`table:ORDERS` READ_WRITE | 5/5 green (E2E-S14) |
 
-- 기본 스위트 합계 **24 케이스**(진단·lock 모드 제외). 고정 기록 `--run-id ex001`(커버리지 포함, 병렬도 4): Tests run 24, Failures 0, **42초**.
-- `batch-runs/ex001/summary.json`: `runs=24`, `total_seconds=218.5`, **`avg_seconds=9.1`**, **`max_concurrency=8`**(`--batch-parallelism` 은 상한이 아니다).
-- 스키마 생성 평균(`TestSchema created … in Nms`): ex001 24건 평균 **658ms**, E2E-S6 5회 반복 평균 **680ms**.
+- 기본 스위트 합계 **24 케이스**(진단·lock 모드 제외). 고정 기록 `--run-id ex001`(커버리지 포함, 병렬도 4): Tests run 24, Failures 0, **52초** (Fix round 1 템플릿 갱신 후 재고정; 최초 고정 42초).
+- `batch-runs/ex001/summary.json`: `runs=24`, `total_seconds=233.1`, **`avg_seconds=9.7`**, **`max_concurrency=9`**(`--batch-parallelism` 은 상한이 아니다).
+- 스키마 생성 평균(`TestSchema created … in Nms`): ex001 24건 평균 **853ms**(최초 고정 658ms), E2E-S6 5회 반복 평균 **737ms**(이전 실행 680ms).
 - 생성 직후 첫 green 실행(B6, 커버리지 포함)은 43초였다. 그 전 두 번은 스킬 결함으로 red 였다(아래 "발견한 결함" 1~4).
 
 ## E2E 결과
 
-`python3 tests/e2e/scheduled/run_e2e.py --all --keep` (2026-10-18, RUN_ID `7ad505`, 전체 673초 ≤ 2400초). S1~S14 PASS. docs_check(루트 README·plugin.json·ci.yml)는 문서 작업 전이라 FAIL 이며 그 작업 뒤 재실행 대상이다.
+`python3 tests/e2e/scheduled/run_e2e.py --all --keep` (2026-10-18, Fix round 1 후 RUN_ID `d468bf`, 전체 687초 ≤ 2400초; 이전 `7ad505` 673초). S1~S14 PASS. docs_check(루트 README·plugin.json·ci.yml)는 문서 작업 전이라 FAIL 이며 그 작업 뒤 재실행 대상이다.
 
 | 케이스 | REQ | 결과 |
 |---|---|---|
@@ -186,7 +186,7 @@ python3 tests/e2e/scheduled/run_e2e.py --all --keep
 | E2E-S3 | 116, 132, 165 | PASS — 주입·프로퍼티 두 경로 green, 프로퍼티 실행 기록 `STOPPED`, 컨테이너 누수 0 |
 | E2E-S4 | 168 | PASS — lockHeld: shedlock 행·업무 DB 불변 |
 | E2E-S5 | 124, 129, 167 | PASS — Quartz 주입/프로퍼티 green, 트리거 상태 복원, **JDBC nudge 5/5 (flake 0%)** |
-| E2E-S6 | 130, 159 | PASS — 병렬도 4 × 5회 green, `max_concurrency=9`, 잔존 스키마 0, 레지스트리 잔존 ∅, 스키마 생성 평균 680ms |
+| E2E-S6 | 130, 159 | PASS — 병렬도 4 × 5회 green, `max_concurrency=9`, 잔존 스키마 0, 레지스트리 잔존 ∅, 스키마 생성 평균 737ms |
 | E2E-S7 | 121, 123, 166 | PASS — 하드코딩 주입 + asyncPath |
 | E2E-S8 | 115, 132 | PASS — "스케줄 미발화" + 실측 기동, 누수 0 |
 | E2E-S9 | 132, 133 | PASS — SIGINT → 컨테이너 0, 레지스트리 스키마 DROP, 비0 종료 |
@@ -194,7 +194,7 @@ python3 tests/e2e/scheduled/run_e2e.py --all --keep
 | E2E-S11 | 117, 150, 155, 170 | PASS — 라우팅·지시서 문구 |
 | E2E-S12 | 148, 152 | PASS — run_tests 50/50, selftests 17/17, compileall |
 | E2E-S13 | 114, 120, 125, 158, 162 | PASS — 동거 refresh(5초) 변형에서 RATE_CACHE·REPORT 불변, 런타임 cron 가드 "관측 창 안에 발화" |
-| E2E-S14 | 132, 134 | PASS — lock 모드 클래스 green, `drop()` 생략 → exit 4 + 스키마 이름 출력 + 미삭제 |
+| E2E-S14 | 132, 134 | PASS — lock 모드 클래스(5건) green, `drop()` 생략 → exit 4 + 스키마 이름 출력 + 미삭제 |
 
 케이스별 소요와 최종 실행 기록은 `.bbtg/artifacts/e2e/scheduled-<시각>.json`(저장소 루트, 추적 안 함)에 남는다.
 
@@ -232,7 +232,8 @@ python3 tests/e2e/scheduled/run_e2e.py --all --keep
 - [x] lockHeld 선점 행 SQL 은 plan-tests condition 그대로(`using_db_time=false` → `UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE`)
 - [x] noInterference: `coexisting[]` 에 외부화 작업이 있는 6진입점 모두 생성(SKILL 규칙 12)
 - [x] 계획에 없는 noTarget(refresh·sendAsync)은 만들지 않음 — insert 전용 대상이라 plan-tests 가 계획하지 않는다(발견한 결함 3)
-- [x] `quartzJdbcNudge_nightly` 는 실 cron 을 먼 미래로 두기 위해 allowance 리터럴 300초(1회 발화 = 기동 5분 뒤)로 띄우고 nudge 로만 발화시킨다
+- [x] `quartzJdbcNudge_nightly` 는 대상 자신의 cron 키를 `--app.quartz.cron=0 0 0 1 1 ? 2099` 로 밀어내고(규칙 4: `${FIRE_…}` 키는 테스트 값 우선) allowance 리터럴은 권장값 10초 그대로, QuartzMeta 에는 트리거 키(`settle.nightlyTrigger`)를 넘긴다 (SKILL 규칙 9)
+- [x] Fix round 1: plan-tests 가 noInterference 를 계획하게 된 뒤 계획 ↔ 생성 메서드 이름이 6진입점 + lock 모드 모두 일치
 
 ### REQ-150 라우팅 수행 기록
 
@@ -258,10 +259,14 @@ fixture (수정함): `AsyncConfig` 의 `applicationTaskExecutor` 만으로는 `@
 
 E2E 스크립트 (수정함): E2E-S2 가 존재하지 않는 `assess-coverage --project-dir/--server-dir` 인자로 호출해 항상 rc=2 였다 → 진입점별 `--classes`·`--dependency-map`. E2E-S10 은 두 compose 프로젝트가 같은 호스트 포트(13307·9091)를 쓰는데 스케줄 프로젝트를 띄운 채 1차를 올렸다 → 스케줄 프로젝트를 내린 뒤 1차 실행, 1차를 내린 뒤 스케줄 실행.
 
+Fix round 1 에서 수정 (별도 커밋):
+
+6. **런타임 가드가 하드코딩 Quartz cron 을 보지 않음** (`ScheduledLauncher.coexistingCrons`): `trigger` 가 `hardcoded` 로 끝나는 행만 골라 `quartz.jdbc` 리터럴 트리거(`health.ping` 04:00 UTC)가 빠졌다 → "리터럴 cron + 외부화 아님" 으로 필터, `cron_dialect` 전달.
+7. **중복 키 "테스트 값 우선" 이 동거 무력화 인자를 조용히 지울 수 있음**: 같은 값이면 중복 제거, `${FIRE_…}`(대상 자신의 트리거) 키만 테스트 값 우선, 그 밖은 `AssertionError("동거 무력화 인자 <key> 를 테스트가 덮어씀 …")`.
+8. **QuartzMeta 의 키 인자와 nudge cron 밀어내기 미문서화**: SKILL 규칙 9 를 `<quartz.trigger_key>`(Job 키 `quartz:<group.name>` 와 구분)와 `--app.quartz.cron=0 0 0 1 1 ? 2099` + 권장 allowance 로 고쳤다. 첫 고정본의 allowance 300초 우회는 없앴다.
+9. **plan-tests 가 noInterference 를 계획하지 않음**(SKILL 규칙 12 와 B2 불일치), `parallel_safety.tables` 부재 시 경고 없음 → 계획·경고 추가. check-test-code 는 batch-map 이 없으면(모드 불명) teardown SQL 을 계속 요구한다.
+
 미수정 (기록만):
 
-6. **호출기는 빈이 아닌 `@Async` 실행기(SimpleAsyncTaskExecutor 폴백 포함)를 드레인하지 못하고, inspect-batch 도 TaskExecutor 빈 모호성을 경고하지 않는다.** 이 경우 주입 경로는 비동기 작업이 끝나기 전에 종료되고 `awaitDb` 로도 복구할 수 없다(JVM 종료). spec §2.3 의 한계(빈 등록 없는 실행기)보다 넓다.
-7. **QuartzMeta 의 키 인자**: SKILL 규칙 9 는 `"<group.name>"` 이라고만 쓰는데 `awaitTriggerRow`/`nudgeTrigger` 는 **트리거** 키(batch-map `quartz.trigger_key`, 예: `settle.nightlyTrigger`)를 받는다. Job 키(`settle.nightly`)를 넣으면 "행 없음" 으로 실패한다.
-8. **nudge 테스트에서 batch-map overrides 가 자동으로 붙는다**: `quartzJdbcNudge_nightly` 는 `${FIRE_CRON_QUARTZ}` 1회 발화를 피할 방법이 allowance 를 크게 잡는 것뿐이다(300초 사용). 런타임 가드 관측 창도 그만큼 커진다.
-9. **런타임 가드는 하드코딩 Quartz cron 을 보지 않는다**: `coexistingCrons` 가 `trigger` 가 `hardcoded` 로 끝나는 행만 고르는데 Quartz 행은 `quartz.jdbc` 라 `health.ping`(04:00 UTC) 은 프로퍼티 경로 관측 창 검사에서 빠진다.
-10. **triggerStateRestored 의 빈 스키마 문제**: 테스트별 스키마는 처음에 트리거 행이 없어 "호출 전 스냅샷" 이 비어 있다 — 1회 호출로 job store 를 채운 뒤 스냅샷한다(plan-tests note 에 반영).
+10. **호출기는 빈이 아닌 `@Async` 실행기(SimpleAsyncTaskExecutor 폴백 포함)를 드레인하지 못하고, inspect-batch 도 TaskExecutor 빈 모호성을 경고하지 않는다.** 이 경우 주입 경로는 비동기 작업이 끝나기 전에 종료되고 `awaitDb` 로도 복구할 수 없다(JVM 종료). Fix round 1 에서 spec §2.3·§11 과 SKILL 한계에 기록했다.
+11. **triggerStateRestored 의 빈 스키마 문제**: 테스트별 스키마는 처음에 트리거 행이 없어 "호출 전 스냅샷" 이 비어 있다 — 1회 호출로 job store 를 채운 뒤 스냅샷한다(plan-tests note·SKILL B2 표·spec §4.6 에 반영).

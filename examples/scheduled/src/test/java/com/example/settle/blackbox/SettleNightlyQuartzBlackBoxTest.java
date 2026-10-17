@@ -77,7 +77,8 @@ class SettleNightlyQuartzBlackBoxTest {
         }
     }
 
-    /** best-effort(Should): 실 cron 은 먼 미래(allowance 300초 뒤 1회 발화)로 두고 NEXT_FIRE_TIME 을 now 로 당겨 발화시킨다. E2E-S5 가 5회 반복으로 flake 율을 잰다. */
+    /** best-effort(Should): 대상 자신의 cron 키를 먼 미래(2099)로 덮어(SKILL 규칙 9 — ${FIRE_CRON_QUARTZ} 키라 테스트 값이 이긴다) NEXT_FIRE_TIME 을 now 로 당겨 발화시킨다.
+     *  E2E-S5 가 5회 반복으로 flake 율을 잰다. QuartzMeta 인자는 트리거 키(batch-map quartz.trigger_key). */
     @Test
     @Tag("nudge")
     @Tag("diagnostic")
@@ -86,8 +87,9 @@ class SettleNightlyQuartzBlackBoxTest {
         try (TestSchema s = TestSchema.create(tid)) {
             try (ScheduledLauncher app = ScheduledLauncher.start(tid, "settle-nightly",
                     List.of("--spring.datasource.url=" + s.containerJdbcUrl(),
+                            "--app.quartz.cron=0 0 0 1 1 ? 2099",
                             "--spring.quartz.properties.org.quartz.scheduler.idleWaitTime=1000"),
-                    Duration.ofSeconds(300))) {
+                    Duration.ofSeconds(10))) {
                 QuartzMeta.awaitTriggerRow(s.db(), PREFIX, "settle.nightlyTrigger", Duration.ofSeconds(60));
                 assertEquals(1, QuartzMeta.nudgeTrigger(s.db(), PREFIX, "settle.nightlyTrigger"));
                 app.awaitDb(s.db(), "SELECT COUNT(*) FROM REPORT WHERE kind = 'nightly'", 1, Duration.ofSeconds(60));

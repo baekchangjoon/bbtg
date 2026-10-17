@@ -88,6 +88,23 @@ class SettleSchedulerSettleDailyLockModeScheduledBlackBoxTest {
     }
 
     @Test
+    void noInterference_settleDaily() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try {
+            Db.execute(Db.resource("sql/settle-scheduler-settle-daily-setup.sql"), Map.of("TID", tid));
+            long rateBefore = Db.count("SELECT COUNT(*) FROM RATE_CACHE");                                      // 공유 스키마 — 절대 0 이 아니라 호출 전후 불변
+            long reportBefore = Db.count("SELECT COUNT(*) FROM REPORT");
+            InvokeLauncher.Result r = InvokeLauncher.launch(tid, TARGET, List.of(), Duration.ofMinutes(2));
+            assertTrue(r.invoke().ok(), r.stderr());
+            assertEquals(3, Db.count("SELECT COUNT(*) FROM SETTLEMENT WHERE order_id LIKE ? AND status = 'DONE'", tid + "-%"));
+            assertEquals(rateBefore, Db.count("SELECT COUNT(*) FROM RATE_CACHE"));                               // RateRefresher#refresh · health.ping 미실행
+            assertEquals(reportBefore, Db.count("SELECT COUNT(*) FROM REPORT"));                                 // ReportMailer#sendAsync · settle.nightly 미실행
+        } finally {
+            cleanup(tid);
+        }
+    }
+
+    @Test
     void lockHeld_settleDaily() throws Exception {
         String tid = BatchLauncher.nextTid();
         try {
