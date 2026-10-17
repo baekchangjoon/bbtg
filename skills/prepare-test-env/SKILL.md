@@ -165,7 +165,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --write-dd
 
 `02-shedlock.sql`(ShedLock 공식 MySQL DDL)과, JDBC job store 면 `03-quartz-<db>.sql`을 씁니다.
 Quartz DDL 은 `~/.m2`·Gradle 캐시의 `quartz-<version>.jar`(`quartz-jobs` 제외)에서 `org/quartz/impl/jdbcjobstore/tables_mysql_innodb.sql` 을
-꺼내며(`table_prefix`가 기본이 아니면 치환), 버전을 빌드 파일에서 못 읽으면 가장 최신 jar 를 쓰고 경고합니다(`--quartz-version`으로 고정).
+꺼내며(`table_prefix`가 기본이 아니면 치환), 버전은 빌드 파일(`quartz` 의존성, 또는 Boot 가 관리하는 값 — 로컬 `~/.m2`의 `spring-boot-dependencies` pom)에서 해석하고, 해석에 실패하면 로컬 캐시의 가장 최신 jar 를 쓰며 경고합니다(`--quartz-version`으로 고정 가능).
 jar 를 못 찾으면 경고와 함께 `unzip -p <jar> <resource> > <out>` 명령을 안내합니다.
 
 ## DDL 스캔 동시성 위험 탐지

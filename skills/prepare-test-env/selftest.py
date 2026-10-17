@@ -265,6 +265,30 @@ with tempfile.TemporaryDirectory() as _dd:
 check("REQ-145c: quartz 후보는 quartz-jobs 제외", [p.name for p in pte.quartz_jar_candidates("2.3.2")], [n for n in ["quartz-2.3.2.jar"] if (Path.home() / ".m2/repository/org/quartz-scheduler/quartz/2.3.2" / n).exists()])
 
 
+# 컴포즈 YAML 안전 인용 (비밀번호 특수문자)
+_evil = 'p$HOME, evil: 1 }"x'
+_rc_evil = pte.render_compose_scheduled("mysql", "org.springframework.boot.loader.launch.PropertiesLauncher", "settledb", "u:s,er", _evil)
+check("compose: 특수문자 비밀번호는 JSON 인용 + $$", pte._yaml_str(_evil) in _rc_evil and "$$HOME" in _rc_evil and "p$HOME" not in _rc_evil, True)
+check("compose: 비밀번호 인용 위치 3곳(db·scheduled·inject env + healthcheck)", _rc_evil.count(pte._yaml_str(_evil)) >= 3, True)
+_plain = rc.replace('"', "")
+check("compose: 기본값은 인용만 다름", all(x in _plain for x in ("MYSQL_USER: settle_user", "MYSQL_PASSWORD: settle_pass", "SPRING_DATASOURCE_URL: jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC", "-usettle_user", "-psettle_pass")), True)
+import shutil as _sh
+import subprocess as _spr
+import json as _js
+if _sh.which("docker"):
+    with tempfile.TemporaryDirectory() as _cd:
+        (Path(_cd) / "c.yml").write_text(_rc_evil, encoding="utf-8")
+        _cfg = _spr.run(["docker", "compose", "-f", str(Path(_cd) / "c.yml"), "config", "--no-interpolate", "--format", "json"], capture_output=True, text=True)
+        _pw = (_js.loads(_cfg.stdout)["services"]["scheduled"]["environment"]["SPRING_DATASOURCE_PASSWORD"] if _cfg.returncode == 0 else _cfg.stderr[-200:])
+        check("compose: docker compose config 파싱 + 값 보존", _pw, _evil.replace("$", "$$"))
+check("Quartz 버전: pom 명시", pte.resolve_quartz_version("<dependency><artifactId>quartz</artifactId><version>2.3.1</version></dependency>"), "2.3.1")
+check("Quartz 버전: pom 프로퍼티", pte.resolve_quartz_version("<properties><q.v>2.4.0</q.v></properties><artifactId>quartz</artifactId><version>${q.v}</version>"), "2.4.0")
+check("Quartz 버전: gradle", pte.resolve_quartz_version("implementation 'org.quartz-scheduler:quartz:2.3.2'"), "2.3.2")
+check("Quartz 버전: 미해석 → None", pte.resolve_quartz_version("<artifactId>spring-boot-starter-quartz</artifactId>", "0.0.0"), None)
+_bm = Path.home() / ".m2/repository/org/springframework/boot/spring-boot-dependencies/3.2.5/spring-boot-dependencies-3.2.5.pom"
+if _bm.is_file():
+    check("Quartz 버전: Boot 3.2.5 관리값", pte.resolve_quartz_version("", "3.2.5"), "2.3.2")
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

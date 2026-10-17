@@ -169,6 +169,11 @@ def shedlock_ddl(db_type: str) -> str:
     return SHEDLOCK_DDL.get(db_type, SHEDLOCK_DDL["mysql"])
 
 
+def _yaml_str(value) -> str:
+    """YAML 안전한 큰따옴표 스칼라. compose 보간을 막으려고 `$` 를 `$$` 로 이스케이프한다."""
+    return json.dumps(str(value)).replace("$", "$$")
+
+
 def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_password, publish_ports=True) -> str:
     """spec §4.5: db + wiremock + scheduled(원 entrypoint) + scheduled-inject(PropertiesLauncher) compose 레시피.
 
@@ -181,12 +186,12 @@ def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_passw
         tz_param = "timezone=UTC"
     else:
         db_cmd = '["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--max-connections=300", "--default-time-zone=+00:00"]'
-        health = ('{ test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u%s", "-p%s"], interval: 3s, timeout: 3s, retries: 60 }'
-                  % (db_user, db_password))
+        health = ('{ test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", %s, %s], interval: 3s, timeout: 3s, retries: 60 }'
+                  % (_yaml_str("-u" + str(db_user)), _yaml_str("-p" + str(db_password))))
         tz_param = "connectionTimeZone=UTC"
-    env = ("      TZ: UTC\n      SPRING_DATASOURCE_URL: jdbc:%s://db:3306/%s?%s\n      SPRING_DATASOURCE_USERNAME: %s\n"
+    env = ("      TZ: UTC\n      SPRING_DATASOURCE_URL: %s\n      SPRING_DATASOURCE_USERNAME: %s\n"
            "      SPRING_DATASOURCE_PASSWORD: %s\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n"
-           % (db_type, db_name, tz_param, db_user, db_password))
+           % (_yaml_str("jdbc:%s://db:3306/%s?%s" % (db_type, db_name, tz_param)), _yaml_str(db_user), _yaml_str(db_password)))
     db_ports = '    ports: ["13307:3306"]\n' if publish_ports else ""
     wm_ports = '    ports: ["9091:8080"]\n' if publish_ports else ""
     return (
@@ -203,7 +208,7 @@ def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_passw
         "    depends_on: { db: { condition: service_healthy } }\n    environment:\n%s"
         "    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\", \"./bbtg-override:/bbtg:ro\"]\n"
         "    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=%s\", \"%s\"]\n"
-        % (image, db_cmd, db_name, db_user, db_password, db_ports, health, wm_ports, env, env, LOADER_PATH, launcher_class))
+        % (image, db_cmd, _yaml_str(db_name), _yaml_str(db_user), _yaml_str(db_password), db_ports, health, wm_ports, env, env, LOADER_PATH, launcher_class))
 
 
 def quartz_jar_candidates(version=None) -> list:
@@ -231,6 +236,29 @@ def _quartz_ddl_resource(db_type: str) -> str:
     return "org/quartz/impl/jdbcjobstore/tables_%s.sql" % ("mysql_innodb" if db_type == "mysql" else db_type)
 
 
+def resolve_quartz_version(build_content: str, boot_version=None):
+    """빌드 파일의 quartz 버전 → 없으면 Boot 관리 버전(로컬 ~/.m2 의 spring-boot-dependencies pom). 못 찾으면 None."""
+    build_content = build_content or ""
+    m = (re.search(r"<artifactId>\s*quartz\s*</artifactId>\s*<version>\s*([^<\s]+)", build_content)
+         or re.search(r"org\.quartz-scheduler:quartz:([\w.\-$]+)", build_content))
+    if m:
+        value = m.group(1)
+        prop = re.fullmatch(r"\$\{([^}]+)\}", value)
+        if prop:
+            name = re.escape(prop.group(1))
+            pm = re.search(r"<%s>\s*([^<\s]+)\s*</%s>" % (name, name), build_content)
+            value = pm.group(1) if pm else None
+        if value and "$" not in value:
+            return value
+    if boot_version and boot_version != "unknown":
+        pom = (Path.home() / ".m2/repository/org/springframework/boot/spring-boot-dependencies" / boot_version
+               / ("spring-boot-dependencies-%s.pom" % boot_version))
+        if pom.is_file():
+            bm = re.search(r"<quartz\.version>\s*([^<\s]+)\s*</quartz\.version>", pom.read_text(encoding="utf-8", errors="replace"))
+            return bm.group(1) if bm else None
+    return None
+
+
 def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None) -> dict:
     """02-shedlock.sql 과 (jdbc job store) 03-quartz-<db>.sql 을 out_dir 에 쓴다. quartz jar 가 없으면 경고 + 추출 명령."""
     out_dir = Path(out_dir)
@@ -244,9 +272,15 @@ def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None) -
     quartz = env.get("quartz") or {}
     if quartz.get("present") and quartz.get("job_store_type") == "jdbc":
         resource = _quartz_ddl_resource(db_type)
+        resolved = quartz_version is not None
+        if not resolved:
+            build_text = "".join((root / n).read_text(encoding="utf-8", errors="replace")
+                                 for n in ("pom.xml", "build.gradle", "build.gradle.kts") if (root / n).is_file())
+            quartz_version = resolve_quartz_version(build_text, (env.get("scheduled") or {}).get("boot_version"))
+            resolved = quartz_version is not None
         jars = quartz_jar_candidates(quartz_version)
-        if quartz_version is None and jars:
-            warnings.append("quartz 버전을 빌드 파일에서 해석하지 못해 가장 최신 jar(%s)를 사용 — 다르면 --quartz-version 으로 지정" % jars[-1].name)
+        if not resolved and jars:
+            warnings.append("빌드 파일에서 Quartz 버전을 해석하지 못해 로컬 캐시의 최신 jar(%s)를 사용 — `--quartz-version`으로 고정 권장" % jars[-1].name)
         if not jars:
             warnings.append("quartz jar 를 ~/.m2·Gradle 캐시에서 찾지 못함 — 빌드 후 직접 추출: "
                             "unzip -p <quartz-*.jar> %s > %s" % (resource, out_dir / ("03-quartz-%s.sql" % db_type)))

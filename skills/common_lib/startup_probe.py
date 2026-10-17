@@ -135,7 +135,8 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
     try:
         cfg = compose("config", "--format", "json")
         if cfg.returncode != 0:
-            raise ProbeError("compose config 실패: %s" % cfg.stderr[-300:])
+            # override 의 `ports: !reset []` 는 docker compose >= 2.24 가 필요하다 — 버전 문제면 stderr 에 드러난다
+            raise ProbeError("compose config 실패(docker compose >= 2.24 필요): %s" % cfg.stderr[-300:])
         services = json.loads(cfg.stdout).get("services", {})
         for needed in ("db", service, inject_service):
             if needed not in services:
@@ -146,6 +147,8 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
             raise ProbeError("%s 서비스에 SPRING_DATASOURCE_URL 없음" % service)
         db_type, db_name = url_m.group(1), url_m.group(2)
         user, password = env.get("SPRING_DATASOURCE_USERNAME", ""), env.get("SPRING_DATASOURCE_PASSWORD", "")
+        if not re.fullmatch(r"[\w.@-]+", user):
+            raise ValueError("DB 사용자명에 허용되지 않는 문자가 있음(허용: 영숫자 _ . @ -): %r" % user)
         root_pw = (services["db"].get("environment") or {}).get("MYSQL_ROOT_PASSWORD", "root_pass")
         probe_db = "%s_probe" % db_name
         tz_param = "timezone=UTC" if db_type == "mariadb" else "connectionTimeZone=UTC"
@@ -196,9 +199,12 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
         extra = {"warning": "docker stop 10초 내 정상 종료 확인 실패"} if (stopped.returncode != 0 or still == "true") else None
         return _write(extra)
     finally:
-        for name in names:
-            _run([docker_cmd, "rm", "-f", name], timeout=60)
-        compose("down", "-v", "--remove-orphans", "--rmi", "local", timeout_s=300)
+        try:
+            for name in names:
+                _run([docker_cmd, "rm", "-f", name], timeout=60)
+            compose("down", "-v", "--remove-orphans", "--rmi", "local", timeout_s=300)
+        except OSError as exc:                       # docker 바이너리 없음 등 — 원래 예외를 가리지 않는다
+            result["teardown_error"] = "정리 실패(%s) — project %s 를 수동 확인하세요" % (exc, compose_project)
         for leftover in override_dir.glob("*"):
             leftover.unlink()
         override_dir.rmdir()
