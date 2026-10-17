@@ -647,6 +647,12 @@ _env_bad = {"isolation": {"db_per_test": {"supported": False, "reason": "초기�
 _ie = _sched(SCHED_SRC, _SETTLE, app_yml=APP_YML, test_env=_env_bad)["isolation"]
 check("REQ-107c: test-env.json 이 supported false → lock + reason 전파", (_ie["supported"], _ie["mode"], _ie["reason"]), (False, "lock", "초기화 전략 판정 불가"))
 check("REQ-107c: test-env.json 없으면 자체 탐지 ddl_strategy files", s2["isolation"]["ddl_strategy"], "files")
+_env_named = {"isolation": {"db_per_test": {"supported": True, "ddl_strategy": "files", "ddl_files": ["docker/init-db/01-schema.sql"]}}}
+_root_named = _project(SCHED_SRC, app_yml=APP_YML)
+(_root_named / ".bbtg" / "artifacts" / "test-env").mkdir(parents=True, exist_ok=True)
+(_root_named / ".bbtg" / "artifacts" / "test-env" / "settle-scheduled.json").write_text(_json.dumps(_env_named), encoding="utf-8")
+_in = detect_sched.analyze_scheduled(_SETTLE, _root_named / "src" / "main" / "java", PARSER, (_root_named / "pom.xml").read_text(encoding="utf-8"), _root_named)["isolation"]
+check("REQ-107c: {project}.json 의 ddl_files·ddl_strategy 복사", (_in["ddl"], _in["ddl_strategy"]), (["docker/init-db/01-schema.sql"], "files"))
 
 # REQ-101b / 101d / 102 변형
 check("REQ-101b: @EnableScheduling 없음 → 등재 + 경고", (_single('@Scheduled(cron = "0 0 3 * * *")')["kind"], any("@EnableScheduling 미발견" in w for w in _single('@Scheduled(cron = "0 0 3 * * *")')["warnings"])), ("scheduled_method", True))

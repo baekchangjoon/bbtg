@@ -168,27 +168,6 @@ Quartz DDL 은 `~/.m2`·Gradle 캐시의 `quartz-<version>.jar`(`quartz-jobs` �
 꺼내며(`table_prefix`가 기본이 아니면 치환), 버전을 빌드 파일에서 못 읽으면 가장 최신 jar 를 쓰고 경고합니다(`--quartz-version`으로 고정).
 jar 를 못 찾으면 경고와 함께 `unzip -p <jar> <resource> > <out>` 명령을 안내합니다.
 
-### `--probe-startup`
-
-```bash
-python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --probe-startup --batch-parallelism 4 [--probe-output <json>]
-```
-
-패키징된 jar(`project.artifact_dir/artifact_file`)로 임시 compose(고유 project 이름, 호스트 포트 미공개)를 띄워
-(① 빈 `/bbtg`로 `scheduled-inject` 기동 ② `scheduled` 기동 시간 `Started … in N seconds` ③ 앱 사용자 GRANT) 실측하고, 끝나면 `down -v --remove-orphans --rmi local`로 전부 제거합니다.
-결과는 `.bbtg/artifacts/test-env/scheduled-startup.json`(기본)에 7필드로 씁니다.
-
-| 필드 | 설명 |
-|---|---|
-| `injection_ok` / `loader_path` / `launcher_class` | 주입 구성 기동 성공 여부와 사용한 구성 |
-| `startup_seconds` | 원래 entrypoint 의 기동 시간 |
-| `recommended_allowance_seconds` | `clamp(ceil(startup × 2 × (1 + 병렬도/4)), 10, 120)`, 병렬도는 `--batch-parallelism`(기본 1) |
-| `grant_ok` | 앱 사용자가 새 스키마에 접속 가능 |
-| `shedlock_lock_held_ok` | 이 단계에서는 항상 `null` (override.jar 가 필요한 실측은 `run-scheduled-job` 단계) |
-
-비-Boot jar 레이아웃이면 `injection_ok=false`와 `error`를 쓰고 exit 0, 주입 기동 실패·jar 없음 등은 exit 3 입니다.
-프로퍼티 경로는 best-effort 이며 주입 경로가 기본입니다.
-
 ## DDL 스캔 동시성 위험 탐지
 
 DDL 및 스토어드 함수/프로시저 스캔 시, "조회 후 없으면 INSERT(check-then-insert)" 패턴을 **동시성 위험(concurrency hazard)** 으로 분류하여 리포트하고 init-db 사전 시드를 권고합니다.

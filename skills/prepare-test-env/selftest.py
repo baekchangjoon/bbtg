@@ -263,22 +263,6 @@ with tempfile.TemporaryDirectory() as _dd:
     check("REQ-145c: 02-shedlock.sql 생성", (Path(_dd) / "02-shedlock.sql").read_text(encoding="utf-8"), pte.shedlock_ddl("mysql"))
     check("REQ-145c: quartz DDL 추출 또는 경고", (Path(_dd) / "03-quartz-mysql.sql").exists() and "QRTZ_JOB_DETAILS" in (Path(_dd) / "03-quartz-mysql.sql").read_text(encoding="utf-8") or any("quartz" in w for w in _wr["warnings"]), True)
 check("REQ-145c: quartz 후보는 quartz-jobs 제외", [p.name for p in pte.quartz_jar_candidates("2.3.2")], [n for n in ["quartz-2.3.2.jar"] if (Path.home() / ".m2/repository/org/quartz-scheduler/quartz/2.3.2" / n).exists()])
-# REQ-117: allowance 산식 + 프로브 헬퍼
-check("REQ-117a: 4.2s·병렬4 → 17", pte.recommended_allowance(4.2, 4), 17)
-check("REQ-117b: 2.0s·병렬1 → 10", pte.recommended_allowance(2.0, 1), 10)
-check("REQ-117c: 40s·병렬4 → 120", pte.recommended_allowance(40, 4), 120)
-check("REQ-117: 4.0s·병렬1 → 10", pte.recommended_allowance(4.0, 1), 10)
-check("REQ-126: 로그 파싱", pte.parse_started_seconds("... Started App in 23.4 seconds (process running for 24.1)"), 23.4)
-with tempfile.TemporaryDirectory() as _jd:
-    import zipfile as _zf
-    _boot, _flat = Path(_jd) / "boot.jar", Path(_jd) / "flat.jar"
-    with _zf.ZipFile(_boot, "w") as z:
-        z.writestr("META-INF/MANIFEST.MF", "Main-Class: org.springframework.boot.loader.launch.JarLauncher\nStart-Class: a.App\n")
-        z.writestr("BOOT-INF/classes/a/App.class", b"x"); z.writestr("BOOT-INF/lib/x.jar", b"x")
-    with _zf.ZipFile(_flat, "w") as z:
-        z.writestr("META-INF/MANIFEST.MF", "Main-Class: a.App\n")
-    check("REQ-126: Boot 레이아웃 jar", pte.manifest_is_boot_loader(_boot)[0], True)
-    check("REQ-126: 비-Boot jar", pte.manifest_is_boot_loader(_flat)[0], False)
 
 
 def main():

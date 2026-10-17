@@ -21,13 +21,9 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import re
-import shutil
-import subprocess
 import sys
 import time
-import uuid
 import zipfile
 from pathlib import Path
 
@@ -123,7 +119,6 @@ def _parse_spring_config_file(path: Path) -> dict:
 # ─────────────────────────────────────────────
 
 LOADER_PATH = "/bbtg,BOOT-INF/classes,BOOT-INF/lib"
-BOOT_LOADER_MAINS = ("JarLauncher", "PropertiesLauncher", "WarLauncher")
 
 
 def compute_ddl_strategy(deps: dict, props: dict, custom_init: bool = False):
@@ -211,39 +206,6 @@ def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_passw
         % (image, db_cmd, db_name, db_user, db_password, db_ports, health, wm_ports, env, env, LOADER_PATH, launcher_class))
 
 
-def recommended_allowance(startup_seconds: float, parallelism: int = 1) -> int:
-    """REQ-117: ceil(startup × 2 × (1 + 병렬도/4)) 를 [10, 120] 으로 자른다."""
-    raw = math.ceil(round(float(startup_seconds) * 2 * (1 + parallelism / 4.0), 6))
-    return max(10, min(120, raw))
-
-
-_STARTED_RX = re.compile(r"Started \S+ in ([0-9.]+) seconds")
-
-
-def parse_started_seconds(log_text: str):
-    """Spring Boot 'Started App in N seconds' 로그에서 기동 시간(초)을 읽는다. 없으면 None."""
-    m = _STARTED_RX.search(log_text or "")
-    return float(m.group(1)) if m else None
-
-
-def manifest_is_boot_loader(jar_path: Path):
-    """jar 가 Boot 로더 레이아웃인지 MANIFEST 로 판정 → (ok, 사유)."""
-    try:
-        with zipfile.ZipFile(jar_path) as zf:
-            names = zf.namelist()
-            manifest = zf.read("META-INF/MANIFEST.MF").decode("utf-8", "replace") if "META-INF/MANIFEST.MF" in names else ""
-    except (OSError, zipfile.BadZipFile) as exc:
-        return False, "jar 를 읽을 수 없음: %s" % exc
-    main = re.search(r"^Main-Class:\s*(\S+)", manifest, re.M)
-    if not main or main.group(1).split(".")[-1] not in BOOT_LOADER_MAINS or "org.springframework.boot.loader" not in main.group(1):
-        return False, "Main-Class 가 Boot 로더가 아님: %s" % (main.group(1) if main else "없음")
-    if not re.search(r"^Start-Class:\s*\S+", manifest, re.M):
-        return False, "Start-Class 없음"
-    if not any(n.startswith("BOOT-INF/classes/") for n in names) or not any(n.startswith("BOOT-INF/lib/") for n in names):
-        return False, "BOOT-INF/classes·lib 없음"
-    return True, "ok"
-
-
 def quartz_jar_candidates(version=None) -> list:
     """~/.m2 와 Gradle 캐시에서 quartz jar 를 찾는다. version 이 주어지면 quartz-<version>.jar 만(quartz-jobs 등 제외)."""
     home = Path.home()
@@ -304,152 +266,6 @@ def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None) -
                     target.write_text(sql, encoding="utf-8")
                     written.append(str(target))
     return {"written": written, "warnings": warnings}
-
-
-# ─────────────────────────────────────────────
-# --probe-startup: 실제 jar 로 compose 를 1회 기동해 주입 구성·기동 시간·GRANT 를 실측한다
-# ─────────────────────────────────────────────
-
-class ProbeError(Exception):
-    """프로브 전제 미충족 또는 실측 실패 (exit 3)."""
-
-
-def _run(cmd, input_text=None, timeout=300):
-    return subprocess.run(cmd, input=input_text, capture_output=True, text=True, timeout=timeout)
-
-
-def probe_startup(root: Path, env: dict, out_path: Path, parallelism: int = 1, docker_cmd: str = "docker",
-                  poll_timeout: int = 180) -> dict:
-    """spec §2.3 ①②③ 실측 (④ ShedLock lock-held 는 override.jar 가 필요해 run-scheduled-job 단계로 남긴다 → null).
-
-    생성하는 모든 컨테이너·네트워크·볼륨·이미지는 고유 project 이름으로 표식하고 finally 에서
-    `down -v --remove-orphans --rmi local` 로 제거한다. 이 프로브가 만들지 않은 리소스는 건드리지 않는다.
-    """
-    project = env["project"]
-    jar = root / project["artifact_dir"] / (project["artifact_file"] or "")
-    if not project["artifact_file"] or not jar.is_file():
-        raise ProbeError("빌드 산출물 jar 없음: %s — 먼저 패키징하세요(예: mvn -q -DskipTests package)" % jar)
-    launcher = env["scheduled"]["launcher_class"]
-    result = {"injection_ok": False, "startup_seconds": None, "recommended_allowance_seconds": None,
-              "loader_path": LOADER_PATH, "launcher_class": launcher, "grant_ok": False, "shedlock_lock_held_ok": None}
-    out_path = Path(out_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    def _write(extra=None):
-        data = dict(result)
-        data.update(extra or {})
-        out_path.write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
-        return data
-
-    boot_ok, why = manifest_is_boot_loader(jar)
-    if not boot_ok:                                # 비-Boot 레이아웃: 정상 판정(injection_ok=false), exit 0
-        return _write({"error": why})
-
-    db = env["database"]
-    db_type = db["type"]
-    user, password = db.get("username") or "app_user", db.get("password") or "app_pass"
-    name_m = re.search(r"jdbc:\w+://[^/]+/(\w+)", db.get("url") or "")
-    db_name = name_m.group(1) if name_m else "appdb"
-    probe_db = "%s_probe" % db_name
-    tz_param = "timezone=UTC" if db_type == "mariadb" else "connectionTimeZone=UTC"
-    probe_url = "jdbc:%s://db:3306/%s?%s" % (db_type, probe_db, tz_param)
-    java = re.match(r"\d+", str(project.get("java_version") or ""))
-    java = java.group(0) if java else "17"
-
-    run_id = uuid.uuid4().hex[:8]
-    compose_project = "bbtgprobe%s" % run_id
-    work = out_path.parent / (".probe-work-%s" % run_id)
-    names = ["%s-inject" % compose_project, "%s-main" % compose_project]
-    compose_file = work / "docker" / "docker-compose.yml"
-    base_cmd = [docker_cmd, "compose", "-f", str(compose_file), "-p", compose_project, "--profile", "scheduled"]
-    mysql_root = ["exec", "-T", "db", "mysql", "-uroot", "-proot_pass"]
-    app_args = ["--spring.datasource.url=" + probe_url, "--spring.quartz.auto-startup=false", "--spring.batch.job.enabled=false"]
-
-    def compose(*args, input_text=None, timeout=300):
-        return _run(base_cmd + list(args), input_text=input_text, timeout=timeout)
-
-    def wait_started(name):
-        deadline = time.time() + poll_timeout
-        last = ""
-        while time.time() < deadline:
-            logs = _run([docker_cmd, "logs", name], timeout=30)
-            last = logs.stdout + logs.stderr
-            seconds = parse_started_seconds(last)
-            if seconds is not None:
-                return seconds, last
-            state = _run([docker_cmd, "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name], timeout=30).stdout.split()
-            if state and state[0] == "exited":
-                return (0.0 if state[1] == "0" else None), last
-            time.sleep(1)
-        return None, last
-
-    try:
-        for sub in ("docker/init-db", "docker/bbtg-override", "docker/jacoco-agent", "docker/jacoco-output"):
-            (work / sub).mkdir(parents=True, exist_ok=True)
-        shutil.copy(jar, work / "app.jar")
-        (work / "docker" / "Dockerfile").write_text("FROM eclipse-temurin:%s-jre\nCOPY app.jar /app/app.jar\n" % java, encoding="utf-8")
-        compose_file.write_text(render_compose_scheduled(db_type, launcher, db_name, user, password, publish_ports=False), encoding="utf-8")
-        init_dir = work / "docker" / "init-db"
-        ddl_plan = env["isolation"]["db_per_test"]["ddl_files"]
-        if (env["isolation"]["db_per_test"]["ddl_strategy"] == "files"):
-            project_ddl = (db.get("ddl_files") or [None])[0]
-            if project_ddl:
-                shutil.copy(root / project_ddl, init_dir / "00-init-schema.sql")
-        written = write_sched_ddl(env, root, init_dir)
-        sql_files = sorted(init_dir.glob("*.sql"))
-        if len(sql_files) < len([f for f in ddl_plan if f.endswith(".sql")]):
-            result_warn = "일부 DDL 이 준비되지 않음: %s" % (written["warnings"] or "project ddl 없음")
-        else:
-            result_warn = None
-
-        built = compose("build", "scheduled", "scheduled-inject", timeout=900)
-        if built.returncode != 0:
-            raise ProbeError("이미지 빌드 실패: %s" % built.stderr[-400:])
-        up = compose("up", "-d", "--wait", "--wait-timeout", "180", "db", timeout=300)
-        if up.returncode != 0:
-            raise ProbeError("db 기동 실패: %s" % up.stderr[-400:])
-        sql = "CREATE DATABASE IF NOT EXISTS `%s`; GRANT ALL ON `%s`.* TO '%s'@'%%';" % (probe_db, probe_db, user)
-        if compose(*mysql_root, "-e", sql).returncode != 0:
-            raise ProbeError("프로브 스키마 생성/GRANT 실패")
-        for sql_file in sql_files:
-            applied = compose(*mysql_root, probe_db, input_text=sql_file.read_text(encoding="utf-8"))
-            if applied.returncode != 0:
-                raise ProbeError("DDL 적용 실패(%s): %s" % (sql_file.name, applied.stderr[-300:]))
-
-        # ③ GRANT 유효성
-        result["grant_ok"] = compose(*mysql_root[:4], "-u" + user, "-p" + password, probe_db, "-e", "SELECT 1").returncode == 0
-
-        # ① 빈 /bbtg 로 scheduled-inject 기동 (loader.path·PropertiesLauncher 구성 실증)
-        compose("run", "-d", "--name", names[0], "scheduled-inject", *app_args)
-        seconds, log_tail = wait_started(names[0])
-        result["injection_ok"] = seconds is not None
-        _run([docker_cmd, "stop", "-t", "10", names[0]], timeout=60)
-        if not result["injection_ok"]:
-            _write({"error": "scheduled-inject 가 기동하지 못함(loader.path/PropertiesLauncher 구성 확인): %s" % log_tail[-300:]})
-            raise ProbeError("scheduled-inject 기동 실패(exit 3): %s" % log_tail[-300:])
-
-        # ② 원래 entrypoint 기동 시간과 정상 종료
-        compose("run", "-d", "--name", names[1], "scheduled", *app_args)
-        seconds, log_tail = wait_started(names[1])
-        if seconds is None:
-            _write({"error": "scheduled 기동 시간 측정 실패: %s" % log_tail[-300:]})
-            raise ProbeError("scheduled 기동 실패(exit 3): %s" % log_tail[-300:])
-        result["startup_seconds"] = seconds
-        result["recommended_allowance_seconds"] = recommended_allowance(seconds, parallelism)
-        stopped = _run([docker_cmd, "stop", "-t", "10", names[1]], timeout=60)
-        still = _run([docker_cmd, "inspect", "-f", "{{.State.Running}}", names[1]], timeout=30).stdout.strip()
-        extra = {}
-        if stopped.returncode != 0 or still == "true":
-            extra["warning"] = "docker stop 10초 내 정상 종료 확인 실패"
-        elif result_warn:
-            extra["warning"] = result_warn
-        return _write(extra)
-    finally:
-        for name in names:
-            _run([docker_cmd, "rm", "-f", name], timeout=60)
-        if compose_file.exists():
-            compose("down", "-v", "--remove-orphans", "--rmi", "local", timeout=300)
-        shutil.rmtree(work, ignore_errors=True)
 
 
 class TestEnvDetector:
@@ -1132,9 +948,6 @@ if __name__ == "__main__":
     parser.add_argument("--path", required=True, help="Project root path")
     parser.add_argument("--write-ddl", metavar="DIR", help="02-shedlock.sql 과 (jdbc job store) 03-quartz-<db>.sql 을 DIR 에 쓴다")
     parser.add_argument("--quartz-version", help="quartz jar 버전 고정(미지정 시 빌드 파일에서 해석, 실패하면 최신 jar)")
-    parser.add_argument("--probe-startup", action="store_true", help="Docker 로 scheduled/scheduled-inject 를 1회 기동해 실측")
-    parser.add_argument("--probe-output", help="--probe-startup 결과 JSON 경로 (기본 .bbtg/artifacts/test-env/scheduled-startup.json)")
-    parser.add_argument("--batch-parallelism", type=int, default=1, help="allowance 산식의 병렬도 (기본 1)")
     args = parser.parse_args()
 
     root = Path(args.path).resolve()
@@ -1144,17 +957,6 @@ if __name__ == "__main__":
 
     detector = TestEnvDetector(root)
     result = detector.analyze()
-    if args.probe_startup:
-        if "scheduled" not in result:
-            print(json.dumps({"error": "스케줄 진입점/Quartz/ShedLock 을 찾지 못함 — --probe-startup 대상 아님"}))
-            sys.exit(3)
-        out = Path(args.probe_output) if args.probe_output else root / ".bbtg/artifacts/test-env/scheduled-startup.json"
-        try:
-            print(json.dumps(probe_startup(root, result, out, parallelism=args.batch_parallelism), ensure_ascii=False))
-        except ProbeError as exc:
-            print(json.dumps({"error": str(exc)}, ensure_ascii=False))
-            sys.exit(3)
-        sys.exit(0)
     print(json.dumps(result, indent=2, ensure_ascii=False))
     save_artifact(result, root)
     if args.write_ddl:

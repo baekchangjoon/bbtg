@@ -15,6 +15,7 @@ import tempfile  # noqa: E402
 from common_lib.build_meta import detect_gradle_java_version  # noqa: E402
 from common_lib.coverage_tools import redact_sys_props, redact_text  # noqa: E402
 from common_lib.inspector import resolve_same_package_fqn  # noqa: E402
+from common_lib import startup_probe as _probe_mod  # noqa: E402
 
 _results = []
 
@@ -296,6 +297,29 @@ try:
 except _ce.CronUnsupported:
     _raised = True
 check("REQ-162: CronUnsupported", _raised, True)
+
+
+# REQ-117 / REQ-126: 기동 프로브의 순수 함수 (Docker 경로는 E2E 에서 검증)
+check("REQ-117a: 4.2s·병렬4 → 17", _probe_mod.recommended_allowance(4.2, 4), 17)
+check("REQ-117b: 2.0s·병렬1 → 10(최소)", _probe_mod.recommended_allowance(2.0, 1), 10)
+check("REQ-117c: 40s·병렬4 → 120(최대)", _probe_mod.recommended_allowance(40, 4), 120)
+check("REQ-117: 4.0s·병렬1 → 10", _probe_mod.recommended_allowance(4.0, 1), 10)
+check("REQ-126: Started 로그 파싱", _probe_mod.parse_started_seconds("... Started App in 23.4 seconds (process running for 24.1)"), 23.4)
+check("REQ-126: Started 없음 → None", _probe_mod.parse_started_seconds("no"), None)
+with tempfile.TemporaryDirectory() as _jd:
+    import zipfile as _zf
+    _boot, _flat, _legacy = Path(_jd) / "boot.jar", Path(_jd) / "flat.jar", Path(_jd) / "legacy.jar"
+    for _jar, _main in ((_boot, "org.springframework.boot.loader.launch.JarLauncher"), (_legacy, "org.springframework.boot.loader.JarLauncher")):
+        with _zf.ZipFile(_jar, "w") as z:
+            z.writestr("META-INF/MANIFEST.MF", "Main-Class: %s\nStart-Class: a.App\n" % _main)
+            z.writestr("BOOT-INF/classes/a/App.class", b"x")
+            z.writestr("BOOT-INF/lib/x.jar", b"x")
+    with _zf.ZipFile(_flat, "w") as z:
+        z.writestr("META-INF/MANIFEST.MF", "Main-Class: a.App\n")
+    check("REQ-126: Boot 3.2+ 로더 jar", _probe_mod.manifest_is_boot_loader(_boot)[0], True)
+    check("REQ-126: Boot 구 로더 jar", _probe_mod.manifest_is_boot_loader(_legacy)[0], True)
+    check("REQ-126: 비-Boot jar", _probe_mod.manifest_is_boot_loader(_flat)[0], False)
+    check("REQ-126: find_app_jar 없음", _probe_mod.find_app_jar(Path(_jd)), None)
 
 
 def main():

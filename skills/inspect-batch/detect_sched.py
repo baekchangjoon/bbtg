@@ -710,13 +710,17 @@ def _db_scheme(props: dict, test_env: dict):
 
 def _isolation(root: Path, classes: list, props: dict, build: str, target_cls, shedlock_ds, quartz_present: bool,
                forced, warnings: list) -> dict:
-    env_path = root / ".bbtg" / "artifacts" / "test-env" / "test-env.json"
+    env_dir = root / ".bbtg" / "artifacts" / "test-env"
+    # prepare-test-env 는 `{project-name}.json` 으로 저장한다 — 프로브 결과를 뺀 유일한 *.json 이 산출물이다
+    env_files = sorted(f for f in env_dir.glob("*.json") if f.name != "scheduled-startup.json") if env_dir.is_dir() else []
     test_env = {}
-    if env_path.exists():
+    if len(env_files) > 1:
+        warnings.append("test-env 산출물이 여러 개 — 자체 탐지로 대체")
+    elif env_files:
         try:
-            test_env = json.loads(env_path.read_text(encoding="utf-8")) or {}
+            test_env = json.loads(env_files[0].read_text(encoding="utf-8")) or {}
         except (OSError, ValueError):
-            warnings.append("test-env.json 읽기 실패 — 자체 탐지로 대체")
+            warnings.append("%s 읽기 실패 — 자체 탐지로 대체" % env_files[0].name)
     scheme, schema = _db_scheme(props, test_env)
     all_src = "\n".join(c.src for c in classes)
     quartz_ds = "none"
@@ -745,7 +749,7 @@ def _isolation(root: Path, classes: list, props: dict, build: str, target_cls, s
         flyway = re.search(r"flyway-core|liquibase-core", build or "")
         init = props.get("spring.sql.init.mode") == "always" or props.get("spring.quartz.jdbc.initialize-schema") == "always"
         ddl_strategy = "app_migration" if flyway or init else "files"
-    ddl = (db_env or {}).get("ddl") or (test_env.get("database") or {}).get("ddl_files") or []
+    ddl = (db_env or {}).get("ddl_files") or (db_env or {}).get("ddl") or (test_env.get("database") or {}).get("ddl_files") or []
     if forced == "lock":
         mode = "lock"
     elif forced == "db-per-test":
