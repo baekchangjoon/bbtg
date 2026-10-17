@@ -1814,28 +1814,50 @@ SCHEDULED_KINDS = ("scheduled_method", "quartz_job")
 
 
 _EXTERNAL_SUFFIX_RE = re.compile(r"(Client|Gateway|Api|Adapter)$")
+_URL_WORD_RE = re.compile(r"^(base-?url|endpoint-?url|url|base-?uri|uri|endpoint)$", re.IGNORECASE)
+_URL_TAIL_RE = re.compile(r"(-base-url|-endpoint-url|-url|-base-uri|-uri|-endpoint|BaseUrl|Url|Uri)$")
+
+
+def _short_external(name: str) -> str:
+    """camel/Pascal 이름에서 Client|Gateway|Api|Adapter 접미사를 반복 제거(빈 문자열이 되면 직전 형태 유지)하고 첫 글자를 소문자로."""
+    cur = name
+    while True:
+        nxt = _EXTERNAL_SUFFIX_RE.sub("", cur)
+        if not nxt or nxt == cur:
+            break
+        cur = nxt
+    return cur[:1].lower() + cur[1:]
+
+
+def _kebab_to_camel(text: str) -> str:
+    parts = [x for x in text.split("-") if x]
+    return (parts[0] + "".join(x[:1].upper() + x[1:] for x in parts[1:])) if parts else ""
 
 
 def _external_names(ei: dict) -> list:
     """external_isolation → errorPath 케이스용 짧은 외부 이름 목록 (순서 유지·중복 제거).
 
-    `externals`(lock 모드, 클래스명)가 있으면 접미사(Client|Gateway|Api|Adapter)를 떼고 첫 글자를 소문자로
-    (RateClient → rate). 없으면 `url_properties` 의 마지막 점 구간에서 -url/-base-url/.url/Url 을 떼고
-    kebab → camel (settlement.rate-url → rate).
+    `externals`(lock 모드, 클래스명)가 있으면 접미사를 떼고 소문자 시작(RateApiClient → rate).
+    없으면 `url_properties` 에서 파생한다: 마지막 점 구간이 순수 URL 단어(base-url|url|endpoint-url|uri|…)면
+    직전 구간을 이름으로(rate.base-url → rate), 아니면 마지막 구간에서 -url 류 꼬리를 뗀다(settlement.rate-url → rate).
+    kebab → camel 후 클래스명과 같은 접미사 제거를 적용한다(payment-gateway.url → payment).
     """
     names = []
     for cls in (ei or {}).get("externals") or []:
-        base = _EXTERNAL_SUFFIX_RE.sub("", str(cls).rsplit(".", 1)[-1]) or str(cls).rsplit(".", 1)[-1]
-        names.append(base[:1].lower() + base[1:])
+        simple = str(cls).rsplit(".", 1)[-1]
+        names.append(_short_external(simple))
     if not names:
         for prop in (ei or {}).get("url_properties") or []:
-            last = str(prop).rsplit(".", 1)[-1]
-            if str(prop).endswith(".url") and "." in str(prop):
-                last = str(prop).rsplit(".", 2)[-2]
-            last = re.sub(r"(-base-url|-url|Url)$", "", last)
-            parts = [x for x in last.split("-") if x]
-            if parts:
-                names.append(parts[0][:1].lower() + parts[0][1:] + "".join(x[:1].upper() + x[1:] for x in parts[1:]))
+            segs = [x for x in str(prop).split(".") if x]
+            if not segs:
+                continue
+            if len(segs) > 1 and _URL_WORD_RE.match(segs[-1]):
+                base = segs[-2]
+            else:
+                base = _URL_TAIL_RE.sub("", segs[-1]) or segs[-1]
+            camel = _kebab_to_camel(base)
+            if camel:
+                names.append(_short_external(camel))
     return list(dict.fromkeys(names))
 
 

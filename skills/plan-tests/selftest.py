@@ -1008,15 +1008,25 @@ _pr_lock = _plan_scheduled({**_BM_R, "external_isolation": {"mode": "lock", "url
 check("REQ-143c: lock 모드 externals=[RateClient] → errorPath_refresh_rate", "errorPath_refresh_rate" in _pr_lock, True)
 check("REQ-143c: _external_names 변환·중복 제거",
       (pt._external_names({"url_properties": ["a.b.fx-base-url", "x.rate.url", "settlement.rate-url", "p.someApiUrl"]}), pt._external_names({"externals": ["RateClient", "com.x.RateGateway", "Plain"]})),
-      (["fx", "rate", "someApi"], ["rate", "plain"]))
+      (["fx", "rate", "some"], ["rate", "plain"]))
+for _prop, _want in (("rate.base-url", "rate"), ("payment-gateway.url", "payment"), ("settlement.rate-url", "rate")):
+    check("REQ-143c: url_properties %s → %s" % (_prop, _want), pt._external_names({"url_properties": [_prop]}), [_want])
+for _cls, _want in (("RateApiClient", "rate"), ("Client", "client")):
+    check("REQ-143c: externals %s → %s" % (_cls, _want), pt._external_names({"externals": [_cls]}), [_want])
 # E2E: 실제 inspect-batch(--external-calls 최소 입력, 1차 find-external-calls 산출물 형식 중 사용하는 키만 수작업 구성) → plan-tests
-_fec = Path(_tempfile.mkdtemp()) / "fec.json"
-_fec.write_text(_json.dumps({"di_dependencies": [{"class": "RateClient", "test_strategy": "stub_via_wiremock", "url_properties": ["settlement.rate-url"]}]}), encoding="utf-8")
-_ibd = Path(_tempfile.mkdtemp())
-_ibr = _subprocess.run([sys.executable, str(_SKILL_DIR.parent / "inspect-batch" / "cli.py"), "--scheduled", "com.example.settle.schedule.RateRefresher#refresh",
-                        "--path", str(FIXTURE_SCHED), "--external-calls", str(_fec), "--output", str(_ibd)], capture_output=True, text=True)
-_ibm = sorted(_ibd.rglob("*.json"))
-_e2e = _plan_scheduled(_json.loads(_ibm[0].read_text(encoding="utf-8"))) if _ibm else {"test_cases_by_id": {}}
+import shutil as _shutil
+_e2e_dir = Path(_tempfile.mkdtemp())
+try:
+    _fec = _e2e_dir / "fec.json"
+    _fec.write_text(_json.dumps({"di_dependencies": [{"class": "RateClient", "test_strategy": "stub_via_wiremock", "url_properties": ["settlement.rate-url"]}]}), encoding="utf-8")
+    _ibd = _e2e_dir / "bm"
+    _ibd.mkdir()
+    _ibr = _subprocess.run([sys.executable, str(_SKILL_DIR.parent / "inspect-batch" / "cli.py"), "--scheduled", "com.example.settle.schedule.RateRefresher#refresh",
+                            "--path", str(FIXTURE_SCHED), "--external-calls", str(_fec), "--output", str(_ibd)], capture_output=True, text=True)
+    _ibm = sorted(_ibd.rglob("*.json"))
+    _e2e = _plan_scheduled(_json.loads(_ibm[0].read_text(encoding="utf-8"))) if _ibm else {"test_cases_by_id": {}}
+finally:
+    _shutil.rmtree(_e2e_dir, ignore_errors=True)
 check("REQ-143c: 실 inspect-batch batch-map → plan-tests errorPath_refresh_rate", (_ibr.returncode, "errorPath_refresh_rate" in _e2e["test_cases_by_id"]), (0, True))
 _BM_Q = {"kind": "quartz_job", "name": "settle.nightly", "source_file": str(FIXTURE_SCHED / "src/main/java/com/example/settle/quartz/NightlyReportJob.java"), "file_stem": "settle-nightly", "pascal_name": "SettleNightly",
          "trigger": {"kind": "quartz.jdbc", "prefer": "inject", "paths": ["inject", "property", "jdbc_nudge"], "property_path": "supported", "overrides": ["--app.quartz.cron=${FIRE_CRON_QUARTZ}"]},
