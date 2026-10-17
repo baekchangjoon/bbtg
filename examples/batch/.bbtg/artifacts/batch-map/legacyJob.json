@@ -72,7 +72,7 @@
     ],
     "reasons": [
       "Reader com.example.settle.batch.LegacyOrderReader 의 SQL 정적 추출 불가 (커스텀 ItemReader)",
-      "writer ORDERS 가 파티션 키 없이 UPDATE/DELETE",
+      "writer ORDERS 가 파티션 키 없이 UPDATE/DELETE — WHERE 에 파티션 컬럼 (없음) 의 `=`/`IN` 술어 없음",
       "원 판정 unknown → 사용자 재지정 shared_scan"
     ],
     "override": {

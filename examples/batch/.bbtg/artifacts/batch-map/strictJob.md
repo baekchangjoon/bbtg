@@ -34,7 +34,7 @@
 - partition_keys: -
 - 테이블 LEDGER: read_write
 - 근거: reader WHERE AS_OF 가 jobParameters['asOfDate'] 에 바인딩
-- 근거: writer LEDGER 가 파티션 키 없이 UPDATE/DELETE
+- 근거: writer LEDGER 가 파티션 키 없이 UPDATE/DELETE — WHERE 에 파티션 컬럼 AS_OF 의 `=`/`IN` 술어 없음
 
 ## 외부 연동 격리
 

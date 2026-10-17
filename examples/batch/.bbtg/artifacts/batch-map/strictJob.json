@@ -112,7 +112,7 @@
     ],
     "reasons": [
       "reader WHERE AS_OF 가 jobParameters['asOfDate'] 에 바인딩",
-      "writer LEDGER 가 파티션 키 없이 UPDATE/DELETE"
+      "writer LEDGER 가 파티션 키 없이 UPDATE/DELETE — WHERE 에 파티션 컬럼 AS_OF 의 `=`/`IN` 술어 없음"
     ],
     "override": null
   },

@@ -84,7 +84,7 @@
     ],
     "reasons": [
       "reader ORDERS 의 WHERE 에 JobParameter 바인딩 없음 (리터럴/전체 스캔)",
-      "writer ORDERS 가 파티션 키 없이 UPDATE/DELETE"
+      "writer ORDERS 가 파티션 키 없이 UPDATE/DELETE — WHERE 에 파티션 컬럼 (없음) 의 `=`/`IN` 술어 없음"
     ],
     "override": null
   },
