@@ -27,12 +27,12 @@ class InputAxis:
 class StartMethod:
     class_fqn: str
     method_name: str
-    role: str            # reader | processor | writer | tasklet | runner | handler
+    role: str            # reader | processor | writer | tasklet | runner | handler | scheduled | quartz
 
 
 @dataclass
 class EntryPoint:
-    kind: str            # http | batch_job | runner
+    kind: str            # http | batch_job | runner | scheduled_method | quartz_job
     name: str
     source_file: str
     start_methods: list = field(default_factory=list)
@@ -40,9 +40,15 @@ class EntryPoint:
     extra: dict = field(default_factory=dict)
 
     def file_stem(self) -> str:
+        stored = self.extra.get("file_stem") if isinstance(self.extra, dict) else None
+        if stored:
+            return stored                                   # inspect-batch 가 저장한 값 우선 (scheduled '#'·quartz '.' 이름은 파생 규칙과 다름)
         return re.sub(r"[^A-Za-z0-9_.-]", "_", self.name)
 
     def pascal_name(self) -> str:
+        stored = self.extra.get("pascal_name") if isinstance(self.extra, dict) else None
+        if stored:
+            return stored
         parts = [p for p in re.split(r"[^A-Za-z0-9]+", self.name) if p]
         return "".join(p[0].upper() + p[1:] for p in parts)
 
@@ -58,6 +64,17 @@ def load_batch_map(path) -> EntryPoint:
     if kind == "runner":
         r = data.get("runner", {})
         starts.append(StartMethod(r.get("class", ""), r.get("start_method", "run"), "runner"))
+    elif kind == "scheduled_method":
+        sm = data.get("start_method") or {}
+        if sm.get("class") and sm.get("method"):
+            starts.append(StartMethod(sm["class"], sm["method"], "scheduled"))
+    elif kind == "quartz_job":
+        sm = data.get("start_method") or {}
+        qz = data.get("quartz") or {}
+        cls = sm.get("class") or qz.get("job_class", "")
+        method = sm.get("method") or ("executeInternal" if qz.get("job_class_kind") == "QuartzJobBean" else "execute")
+        if cls:
+            starts.append(StartMethod(cls, method, "quartz"))
     else:
         for step in data.get("steps", []):
             if step.get("type") == "tasklet":

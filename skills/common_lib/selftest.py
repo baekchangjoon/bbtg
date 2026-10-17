@@ -235,6 +235,36 @@ check("REQ-001: load_batch_map 시작 메서드 — 프레임워크 Reader/Write
       [("com.ex.SettlementProcessor", "process", "processor")])
 check("REQ-001: load_batch_map inputs", [(i.axis, i.name) for i in _loaded.inputs], [("job_parameter", "partnerId")])
 
+# REQ-144a/b: scheduled_method / quartz_job batch-map → StartMethod 1개, 저장된 file_stem/pascal_name 우선
+import tempfile as _tf
+from common_lib.entry_point import load_batch_map as _lbm
+_d = Path(_tf.mkdtemp())
+(_d / "s.json").write_text(_json.dumps({
+    "kind": "scheduled_method", "name": "com.example.settle.schedule.SettleScheduler#settleDaily",
+    "source_file": "src/main/java/com/example/settle/schedule/SettleScheduler.java",
+    "file_stem": "settle-scheduler-settle-daily", "pascal_name": "SettleSchedulerSettleDaily",
+    "start_method": {"class": "com.example.settle.schedule.SettleScheduler", "method": "settleDaily", "signature": "void settleDaily()"},
+    "input_axes": []}), encoding="utf-8")
+(_d / "q.json").write_text(_json.dumps({
+    "kind": "quartz_job", "name": "settle.nightly", "source_file": "src/main/java/com/example/settle/quartz/NightlyReportJob.java",
+    "file_stem": "settle-nightly", "pascal_name": "SettleNightly",
+    "quartz": {"job_key": "settle.nightly", "job_class": "com.example.settle.quartz.NightlyReportJob", "job_class_kind": "QuartzJobBean"},
+    "start_method": {"class": "com.example.settle.quartz.NightlyReportJob", "method": "executeInternal"},
+    "input_axes": []}), encoding="utf-8")
+_s, _q = _lbm(_d / "s.json"), _lbm(_d / "q.json")
+check("REQ-144a: scheduled_method → StartMethod 1개 role=scheduled",
+      [(m.class_fqn, m.method_name, m.role) for m in _s.start_methods],
+      [("com.example.settle.schedule.SettleScheduler", "settleDaily", "scheduled")])
+check("REQ-144a: quartz_job → StartMethod 1개 role=quartz executeInternal",
+      [(m.class_fqn, m.method_name, m.role) for m in _q.start_methods],
+      [("com.example.settle.quartz.NightlyReportJob", "executeInternal", "quartz")])
+check("REQ-144b: 저장된 file_stem/pascal_name 우선", (_s.file_stem(), _s.pascal_name(), _q.file_stem(), _q.pascal_name()),
+      ("settle-scheduler-settle-daily", "SettleSchedulerSettleDaily", "settle-nightly", "SettleNightly"))
+# 1차 Job/Runner 는 저장값이 없으면 기존 파생 규칙 유지
+(_d / "r.json").write_text(_json.dumps({"kind": "runner", "name": "PurgeRunner", "source_file": "x.java", "runner": {"class": "com.example.PurgeRunner", "start_method": "run"}}), encoding="utf-8")
+check("REQ-144b: 저장값 없으면 기존 파생", (_lbm(_d / "r.json").file_stem(), _lbm(_d / "r.json").pascal_name()), ("PurgeRunner", "PurgeRunner"))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
