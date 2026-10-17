@@ -1,7 +1,8 @@
 # 스케줄 배치(`@Scheduled` · Quartz) 블랙박스 테스트 지원 요구사항명세 (2차)
 > 출처(design spec): docs/superpowers/specs/2026-10-17-scheduled-blackbox-support-design.md
 > 완료 정의(DoD): 커버리지 대상 요구사항의 **모든 수용기준 항목(a, b, c…)**이 각각 ≥1개의 통과 수용 테스트를 가짐 (대상 매트릭스 전부 green)
-> 번호 규칙: 1차 요구사항명세(REQ-001~053)와 테스트명 grep 충돌을 피하기 위해 2차는 **REQ-101부터** 부여한다. 1차 REQ-044(Won't: `@Scheduled`/Quartz)는 이 문서가 대체한다.
+> 번호 규칙: 1차 요구사항명세(`docs/superpowers/requirements/2026-10-16-batch-blackbox-support-requirements.md`, REQ-001~053)와 테스트명 grep 충돌을 피하기 위해 2차는 **REQ-101부터** 부여한다. 1차 문서의 REQ-044(Won't: `@Scheduled`/Quartz)는 이 문서가 대체한다.
+> 산출 규모: 하네스 50케이스 = 1차 HTTP fixture 23 + 1차 배치 fixture 17 + 2차 스케줄 fixture 10; selftest 17스위트 = 1차 15 + 2차 2.
 > 테스트명 규칙: selftest `check(...)`의 이름은 `REQ-1xx[a-z]: <설명>`(수용기준 항목 문자를 붙인다), 하네스 케이스는 부록 A의 번호(`#n`), E2E는 `E2E-S<n>`의 단언 라벨에 REQ-ID를 포함한다.
 
 ## 요구사항 목록
@@ -33,7 +34,7 @@
 - 유형: Functional / 우선순위: Must
 - 설명: `@SchedulerLock`, `@EnableSchedulerLock`, `LockProvider` 구성(`usingDbTime()`, DataSource)을 기록한다.
 - 수용기준:
-  - (a) Given fixture `settleDaily`, Then `shedlock.name == "settleDaily"`, `lock_at_most_for == "PT10M"`, `provider == "JdbcTemplateLockProvider"`, `using_db_time == false`, `datasource == "primary"`.
+  - (a) Given fixture `settleDaily`, Then `shedlock.name == "settleDaily"`, `lock_at_most_for == "PT10M"`, `provider == "JdbcTemplateLockProvider"`, `using_db_time == false`, `shedlock.datasource == "primary"`(= `isolation.components.shedlock`).
   - (b) Given `JdbcTemplateLockProvider.Configuration.builder()…usingDbTime()`(selftest), Then `using_db_time == true`.
 - 검증 레벨: selftest + 하네스(#2)
 
@@ -68,7 +69,7 @@
 - 유형: Functional / 우선순위: Must
 - 설명: 정본은 `prepare-test-env`의 `isolation.db_per_test.ddl_strategy`; `inspect-batch`는 그 값을 `isolation.ddl_strategy`로 복사한다.
 - 수용기준:
-  - (a) Given `flyway-core` 의존성 또는 `spring.sql.init.mode=always` 또는 `spring.quartz.jdbc.initialize-schema=always`, When `prepare-test-env`, Then `ddl_strategy == "app_migration"`; Given fixture, Then `"files"`.
+  - (a) Given `flyway-core` 또는 `liquibase-core` 의존성 또는 `spring.sql.init.mode=always` 또는 `spring.quartz.jdbc.initialize-schema=always`, When `prepare-test-env`, Then `ddl_strategy == "app_migration"`(각각 selftest 1건); Given fixture, Then `"files"`.
   - (b) Given 커스텀 초기화 코드(`DataSourceInitializer` 빈)만 있고 도구 없음, Then `supported == false`, `reason`에 "초기화 전략 판정 불가".
   - (c) Given `prepare-test-env` 산출물이 있음, When `inspect-batch --scheduled …`, Then `isolation.ddl_strategy`가 같은 값.
 - 검증 레벨: selftest
@@ -114,6 +115,9 @@
   - (c) Given `supported == false`이고 `quartz.jdbc`, Then `trigger.paths == ["jdbc_nudge"]`(+ cron 외부화면 `"property"`도).
   - (d) Given `supported == false`이고 `quartz.ram` 하드코딩, Then `paths == []` + 가이드.
   - (e) Given `supported == true`, Then externalized → `["inject", "property"]`, hardcoded → `["inject"]`, `quartz.*` → `["inject"(, "property")(, "jdbc_nudge")]`.
+  - (f) Given `trigger.property_path == "unsupported"`(REQ-108b/113c/113d/164d), Then `paths`에서 `"property"` 제거.
+  - (g) Given `injection.supported == "unknown"`(프로브 파일 없음), Then `paths`에 `"inject"` 없음(externalized면 `["property"]`, hardcoded면 `[]`) + `warnings`에 "probe 필요".
+  - (h) Given `prefer == "property"`, Then `paths`는 그대로이고 `*_invoke` 케이스 생성만 억제(REQ-111b).
 - 검증 레벨: selftest
 
 ### REQ-164 — `trigger.overrides[]` 인자 생성
@@ -130,11 +134,11 @@
 
 ### REQ-112 — 발화 시각 계산과 플레이스홀더 치환
 - 유형: Functional / 우선순위: Must
-- 수용기준(`ScheduledLauncher --dry-run <tid> <allowanceSec> <args…>`로 검증; `BBTG_NOW` 환경변수로 현재 시각 주입):
+- 수용기준(`ScheduledLauncher --dry-run <tid> <batch-map.json> <allowanceSec> <extraArgs…>`로 검증 — 런처는 진입점의 `trigger.overrides[]`·`zone`·`coexisting[]`을 batch-map 파일에서 읽는다; `BBTG_NOW` 환경변수로 현재 시각 주입):
   - (a) Given `BBTG_NOW=2026-10-17T09:00:00Z`, allowance 20, Then `${FIRE_CRON}` → `20 0 9 17 10 *`.
   - (b) Then `${FIRE_CRON_QUARTZ}` → `20 0 9 17 10 ? 2026`.
   - (c) Then `${FIRE_INITIAL_DELAY}` → `PT20S`.
-  - (d) Given 진입점 `zone == "Asia/Seoul"`(sys prop `test.scheduled.zone`), Then `${FIRE_CRON}`은 KST로 `20 0 18 17 10 *`.
+  - (d) Given batch-map `trigger.zone == "Asia/Seoul"`, Then `${FIRE_CRON}`은 KST로 `20 0 18 17 10 *`.
   - (e) Given `zone_property`가 있는 진입점, Then overrides에 `--<zone_property>=UTC`가 포함되고 계산은 UTC.
 - 검증 레벨: selftest(javac + 가짜 docker)
 
@@ -149,7 +153,7 @@
 
 ### REQ-114 — 동거 작업 무력화 인자 부착(프로퍼티 경로)
 - 유형: Functional / 우선순위: Must
-- 수용기준(`ScheduledLauncher --dry-run`이 조립한 docker 명령; `test.scheduled.overrides` sys prop 입력):
+- 수용기준(`ScheduledLauncher --dry-run`이 조립한 docker 명령; batch-map `trigger.overrides[]` 입력):
   - (a) `--spring.batch.job.enabled=false`가 항상 포함.
   - (b) 대상 외 외부화 cron `--app.report.cron=-` 포함.
   - (c) 대상 외 외부화 fixedDelay `--app.rate.delay=PT24H`, `--app.rate.initial=PT24H` 포함.
@@ -176,21 +180,22 @@
 
 ### REQ-117 — allowance 산식
 - 유형: Non-functional / 우선순위: Must
-- 설명: `run-scheduled-job`이 `scheduled-startup.json.startup_seconds`와 `--batch-parallelism`으로 `ceil(startup × 2 × (1 + 병렬도/4))`를 계산해 `[10, 120]`으로 자르고 sys prop `test.scheduled.startup-allowance`와 stdout에 출력한다. 지시서는 이 값을 테스트의 리터럴로 굳힌다.
+- 설명: `--probe-startup`이 `startup_seconds`와 `--batch-parallelism`(기본 2)으로 `ceil(startup × 2 × (1 + 병렬도/4))`를 `[10, 120]`으로 잘라 `recommended_allowance_seconds`로 기록·출력하고(지시서 B4가 테스트 리터럴로 굳힘), 테스트 실행 시 `run-scheduled-job`은 같은 산식을 현재 병렬도로 다시 계산해 sys prop `test.scheduled.startup-allowance`로 넘긴다. `ScheduledLauncher`는 리터럴과 sys prop 중 큰 값을 쓴다.
 - 수용기준:
   - (a) Given startup 4.2, 병렬도 4, Then 17.
   - (b) Given startup 2.0, 병렬도 1, Then 10(최소).
   - (c) Given startup 40, 병렬도 4, Then 120(최대).
+  - (e) Given 리터럴 20 + sys prop 30, Then 런처 allowance 30(`--dry-run` 출력 `allowance=30`).
   - (d) README·SKILL.md에 "프로퍼티 경로는 best-effort, 주입 경로가 기본" 문구(E2E-S11).
 - 검증 레벨: selftest + E2E-S11
 
 ### REQ-162 — 동거 하드코딩 cron 런타임 가드
 - 유형: Functional / 우선순위: Must
-- 수용기준(`ScheduledLauncher --dry-run`, sys prop `test.scheduled.coexisting-crons`, `test.scheduled.max-await-seconds`):
+- 수용기준(`ScheduledLauncher --dry-run`, batch-map `coexisting[]`의 하드코딩 cron, sys prop `test.scheduled.max-await-seconds`):
   - (a) Given `…#purgeExpired=<now+20s cron>`, allowance 10, max-await 60, Then docker 호출 0회 + `AssertionError`에 cron·발화 시각·"관측 창 안에 발화".
   - (b) Given cron `0 0 3 * * *`이고 `BBTG_NOW` 10:00, Then 정상 start.
   - (c) Given `0 0 3 * * *`이고 `BBTG_NOW` 02:59:30, allowance 10, max-await 60, Then (a)와 같은 실패(창 = 10 + 60 + 30 = 100초).
-  - (d) Given 미지원 문법(`L`, `#`, `W`), Then 보수 처리로 AssertionError + "미지원 cron 문법".
+  - (d) Given 미지원 문법(`L`, `#`, `W`), Then 보수 처리로 AssertionError + "미지원 cron 문법 — 보수적으로 발화 가능으로 처리".
   - (e) E2E-S13 런타임 가드 재현.
 - 검증 레벨: selftest + E2E-S13
 
@@ -234,14 +239,14 @@
   - (b) Given 비-public `@Scheduled` 메서드, Then 호출 성공.
   - (c) Given JDK 동적 프록시(인터페이스 기반) 빈, Then 인터페이스 매칭으로 호출 성공.
   - (d) Given `bbtg.invoke.delay-ms=500`, Then READY 후 ≥ 500ms 뒤 호출.
-  - (e) Given 대상 미존재 FQN, Then `result=ERROR exception=NoSuchBeanDefinitionException`.
+  - (e) Given 대상 미존재 FQN, Then `result=ERROR exception=org.springframework.beans.factory.NoSuchBeanDefinitionException`.
 - 검증 레벨: selftest + E2E-S7
 
 ### REQ-122 — `BBTG_INVOKE` 결과 1줄
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) Given 정상 호출, Then stdout 정확히 1줄 `BBTG_INVOKE target=<…> result=OK durationMs=<n>`.
-  - (b) Given 대상이 `IllegalStateException("boom")`, Then `result=ERROR exception=java.lang.IllegalStateException message=boom`.
+  - (b) Given 대상이 `IllegalStateException("boom")`, Then `result=ERROR exception=java.lang.IllegalStateException message=boom`. 규칙: 실제 예외는 FQN, bbtg 합성 상태(`AsyncDrainTimeout`, `SchedulerNotStarted`, `QuartzListenerTimeout`)는 점 없는 코드.
   - (c) Given `@Async` 대상, Then 라인에 `async=true drainedMs=<n>`.
 - 검증 레벨: selftest
 
@@ -269,7 +274,7 @@
   - (b) Given NORMAL 먼 미래 트리거 + 사전 PAUSED 트리거 + 대상 Job, When 호출, Then 대상 Job 1회 실행, 다른 트리거 미발화.
   - (c) Then 종료 시 NORMAL 트리거는 `NORMAL`, 사전 PAUSED는 `PAUSED` 그대로(스냅샷 복원).
   - (d) Given 대상 Job이 `JobExecutionException`, Then `result=ERROR exception=org.quartz.JobExecutionException` 그리고 (c) 복원 수행.
-  - (e) Given `jobWasExecuted` 미도달(timeout-ms 초과), Then `exception=TimeoutException`; Given 스케줄러 미시작, Then `exception=SchedulerNotStarted`.
+  - (e) Given `jobWasExecuted` 미도달(timeout-ms 초과), Then `exception=QuartzListenerTimeout`(합성 코드); Given 스케줄러 미시작, Then `exception=SchedulerNotStarted`.
   - (f) E2E-S5: `nightly` 주입 green, 실행 후 `QRTZ_TRIGGERS.TRIGGER_STATE`가 실행 전 스냅샷과 동일.
 - 검증 레벨: selftest + E2E-S5
 
@@ -290,8 +295,9 @@
   - (b) ② `scheduled`를 프로브 스키마 `<base>_probe`로 기동, `Started … in N seconds` 파싱 → `startup_seconds == N`, `docker stop` 10초 내 종료; 프로브 스키마 DROP.
   - (c) ③ 앱 사용자로 프로브 스키마 접속 성공 → `grant_ok == true`.
   - (d) ④ ShedLock 있으면 선점 행 → 주입 호출 → `locked_at` 불변 → `shedlock_lock_held_ok == true`; ShedLock 없으면 `null`.
-  - (e) 결과 파일 6필드(`injection_ok, startup_seconds, loader_path, launcher_class, grant_ok, shedlock_lock_held_ok`); E2E-S1에서 존재·값 확인.
-  - (f) Given 가짜 docker가 `BBTG_INVOKE`를 출력하지 않음, Then exit 3 + "BBTG_INVOKE 미출력".
+  - (e) 결과 파일 7필드(`injection_ok, startup_seconds, recommended_allowance_seconds, loader_path, launcher_class, grant_ok, shedlock_lock_held_ok`); E2E-S1에서 존재·값 확인.
+  - (f) Given Boot 레이아웃인데 가짜 docker가 `BBTG_INVOKE`를 출력하지 않음, Then 파일에 `injection_ok: false, error: "BBTG_INVOKE 미출력"` 기록 + exit 3.
+  - (g) Given 비-Boot MANIFEST(REQ-128a), Then `injection_ok: false` 기록 + exit 0(정상 판정).
 - 검증 레벨: selftest(가짜 docker) + E2E-S1
 
 ### REQ-127 — `InvokeLauncher.Result.invoke()` 파싱과 타임아웃
@@ -565,7 +571,7 @@
 
 | REQ-ID | 요구사항 | 수용 테스트 (suite / case) | Level | Status |
 |--------|----------|----------------------------|-------|--------|
-| REQ-101 | `@Scheduled` 진입점 탐지 | 하네스 #1, #2; inspect-batch selftest `REQ-101a..d` | 하네스+selftest | 🔴 planned |
+| REQ-101 | `@Scheduled` 진입점 탐지 | 하네스 #1; inspect-batch selftest `REQ-101a..d` | 하네스+selftest | 🔴 planned |
 | REQ-102 | 외부화/하드코딩 분류 | inspect-batch selftest `REQ-102a..e`; 하네스 #2, #3 | selftest+하네스 | 🔴 planned |
 | REQ-103 | ShedLock 탐지 | inspect-batch selftest `REQ-103a..b`; 하네스 #2 | selftest+하네스 | 🔴 planned |
 | REQ-104 | Quartz 진입점 탐지 | inspect-batch selftest `REQ-104a..d`; 하네스 #5 | selftest+하네스 | 🔴 planned |
@@ -646,7 +652,7 @@ Coverage: 0/69 green (0%) — target 100% (대상: Must 65 + 미연기 Should 4 
 | S1 | 118, 119, 126, 156 |
 | S2 | 147, 156, 166 |
 | S3 | 116, 132, 165 |
-| S4 | 168 (+103) |
+| S4 | 168 |
 | S5 | 124, 129, 167 |
 | S6 | 130, 159 |
 | S7 | 121, 123, 166 |
@@ -657,6 +663,7 @@ Coverage: 0/69 green (0%) — target 100% (대상: Must 65 + 미연기 Should 4 
 | S12 | 148, 152 |
 | S13 | 114, 120, 125, 158, 162 |
 | S14 | 132, 134 |
+| `--all` 소요 | 153 |
 
 ## 부록 A. 하네스 신규 케이스(10건, 총 50 — spec §9.2의 정본)
 
@@ -714,4 +721,27 @@ pre_cases(jar 빌드, `inspect-batch --list` 전제)는 1차와 같이 케이스
 | Claude I23 | exactly-once 규칙·컨테이너 누수 | 채택 | REQ-155a, REQ-132c |
 | Claude I24 | 지시서 길이 제약 근거 없음 | 채택(삭제) | REQ-155에서 길이 제약 제거, 플래그 범위 한정(c) |
 | Claude I25 | exit 2 의미 구분 | 채택 | REQ-109b..c 메시지 단언 |
-| Gemini 슬롯 | agy 4분 타임아웃 → kiro glm-5 폴백(개정판 대상) | — | 결과는 2라운드 표에 기록 |
+| Gemini 슬롯 | agy 4분 타임아웃 → kiro glm-5 폴백(개정판 대상) | — | 아래 2라운드 표 |
+
+### 2라운드 (v2 재리뷰) — Claude Sonnet 일관성 재리뷰 13건 approved_with_conditions, Gemini 슬롯 폴백 kiro glm-5 8건 approved_with_conditions
+
+| 출처 | 소견 | 판정 | 반영 |
+|---|---|---|---|
+| Sonnet I1 | spec §2.1 MANIFEST 인정 범위가 JarLauncher만 | 채택 | §2.1 Jar/Properties/WarLauncher |
+| Sonnet I2 | 프로브 exit 0/3 규칙 미정 | 채택 | §2.1·§4.2 규칙, REQ-126f·g |
+| Sonnet I3 | exception FQN vs 합성 코드 | 채택 | §2.3 규칙 5, REQ-121e·122b·124e |
+| Sonnet I4 | `shedlock.datasource` 스키마 부재 | 채택 | §3.1 추가 |
+| Sonnet I5 | coexisting 예시 축약 표기 | 채택 | §3.1 예시 주석 |
+| Sonnet I6 | 진입점별 overrides/zone sys prop 충돌 | 채택 | `ScheduledLauncher.start(tid, entryStem, …)`가 batch-map 파일을 읽음, `test.scheduled.batch-map-dir` |
+| Sonnet I7 | allowance 리터럴 산출 시점·불일치 | 채택 | `--probe-startup`이 `recommended_allowance_seconds` 기록, 런처는 max(리터럴, sys prop) — REQ-117e, REQ-126e |
+| Sonnet I8 | S2 뮤테이션 역전파 누락 | 채택 | spec S2 갱신 |
+| Sonnet I9 | REQ-163 paths 와 property_path/unknown/prefer 상호작용 | 채택 | REQ-163f..h |
+| Sonnet I10 | 매트릭스·색인 소소 불일치 | 채택 | REQ-101 행, S4, `--all` 행 |
+| Sonnet I11 | 미지원 cron 문법 메시지 | 채택 | spec `--dry-run` 문구, REQ-162d |
+| Sonnet I12 | `00-grant.sql` 잔존 | 채택 | spec §6 제거 |
+| Sonnet I13 | Liquibase 누락 | 채택 | REQ-107a |
+| glm-5 I1·I2·I5 | fixture·스킬·템플릿이 아직 없음 | 기각(계획 문서 — spec §12 머리말에 전부 미구현 명시) | — |
+| glm-5 I3·I8 | 1.3.0 목표·인자 상속 적절 | 변경 없음 | — |
+| glm-5 I4 | REQ-044 위치 불명 | 채택 | 머리말에 1차 문서 경로 명시 |
+| glm-5 I6 | 50케이스 산식 불명 | 채택 | 머리말 산출 규모 1줄 |
+| glm-5 I7 | 2라운드 표 부재 | 채택 | 이 표 |
