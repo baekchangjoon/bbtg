@@ -381,7 +381,7 @@ git commit -m "test(fixture): springboot-scheduled fixture(진입점 6종) + 프
 
 **Interfaces:**
 - Consumes: 1차 `tests/e2e/batch/run_e2e.py`의 구조(`log/sh/prepare_workspace/leaked_containers/docker_available/load_runs/_ts/surefire_counts/CASES/NO_WORKSPACE/main`)를 복사해 상수만 바꾼다: `FIXTURE = REPO/"tests/springboot-scheduled"`, `EXAMPLES = REPO/"examples/scheduled"`, `DB_URL = "jdbc:mysql://localhost:13307/settledb?connectionTimeZone=UTC"`, `ADMIN_USER/ADMIN_PASS = "root"/"root_pass"`, `COMPOSE_PROJECT = "bbtg-e2e-s-" + RUN_ID`.
-- Produces: `run_scheduled_job(ws, test_classes, extra=())`(`--db-admin-user/--db-admin-password` 포함), `mysql(ws, sql, …)`·`leaked_schemas(ws)`(`docker compose exec -T db mysql … -e "SHOW DATABASES LIKE 'settledb\\_T<RUN_ID>%'"`), `registry_residual(ws)`, `surefire_method_result/surefire_failure_text`, 케이스 함수 `case_s1..case_s14`, `case_docs` — 모두 부록 C 코드가 정본.
+- Produces: `run_scheduled_job(ws, test_classes, extra=())`(1차와 같이 `--wiremock-url http://localhost:9091`을 넘기고 `--db-admin-user/--db-admin-password`를 더함), `mysql(ws, sql, …)`·`leaked_schemas(ws)`(`docker compose exec -T db mysql … -e "SHOW DATABASES LIKE 'settledb\\_T<RUN_ID>%'"`), `registry_residual(ws)`, `surefire_method_result/surefire_failure_text`, 케이스 함수 `case_s1..case_s14`, `case_docs` — 모두 부록 C 코드가 정본.
 
 - [ ] **Step 1: 스크립트 작성** — 1차 파일을 복사한 뒤 CASES를 다음 정의로 교체(각 케이스는 요구사항명세 E2E↔REQ 색인의 REQ-ID를 `log`의 첫 인자로 쓴다):
 
@@ -2306,11 +2306,13 @@ def surefire_failure_text(ws, cls, method):
     return ""
 
 def mysql(ws, sql, user=ADMIN_USER, password=ADMIN_PASS, db=""):
-    return sh(["docker", "compose", "-f", "docker/docker-compose.yml", "-p", COMPOSE_PROJECT, "exec", "-T", "db", "mysql", "-u" + user, "-p" + password, "-N", "-e", sql] + ([db] if db else []), ws, timeout=120)
+    p = sh(["docker", "compose", "-f", "docker/docker-compose.yml", "-p", COMPOSE_PROJECT, "exec", "-T", "db", "mysql", "-u" + user, "-p" + password, "-N", "-e", sql] + ([db] if db else []), ws, timeout=120)
+    if p.returncode != 0:                                                     # 실패를 "행 없음" 으로 오인하지 않는다 (leaked_containers 와 동일 원칙)
+        raise RuntimeError("mysql exec 실패 rc=%s: %s" % (p.returncode, p.stderr.strip()[-500:]))
+    return p
 
 def leaked_schemas(ws):
-    p = mysql(ws, "SHOW DATABASES LIKE 'settledb\\_T%s%%'" % RUN_ID)
-    return p.stdout.split()
+    return mysql(ws, "SHOW DATABASES LIKE 'settledb\\_T%s%%'" % RUN_ID).stdout.split()
 
 def registry_residual(ws):
     f = ws / ".bbtg/artifacts/batch-runs" / RUN_ID / "schemas.txt"
@@ -2370,8 +2372,9 @@ def case_s8(ws):   # REQ-115d, 132c
 def case_s9(ws):   # REQ-133c, 132c
     cmd = [sys.executable, str(SKILLS / "run-scheduled-job/cli.py"), "--project-dir", ".", "--docker-compose", "docker/docker-compose.yml", "--project-name", COMPOSE_PROJECT,
            "--test-classes", "SettleSchedulerSettleDailyScheduledBlackBoxTest,CleanupSchedulerPurgeExpiredScheduledBlackBoxTest", "--base-package", "com.example.settle",
-           "--db-url", DB_URL, "--db-user", DB_USER, "--db-password", DB_PASS, "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS, "--run-id", RUN_ID, "--no-coverage", "--skip-package"]
-    proc = subprocess.Popen(cmd, cwd=str(ws), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+           "--db-url", DB_URL, "--db-user", DB_USER, "--db-password", DB_PASS, "--wiremock-url", WIREMOCK, "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS, "--run-id", RUN_ID, "--no-coverage", "--skip-package"]
+    s9log = open(ws / ".e2e-s9.log", "w")                                   # PIPE 는 Maven 출력으로 막힐 수 있다 — 파일로 받는다
+    proc = subprocess.Popen(cmd, cwd=str(ws), stdout=s9log, stderr=subprocess.STDOUT, text=True)
     seen = False
     for _ in range(360):
         if leaked_containers(): seen = True; break
