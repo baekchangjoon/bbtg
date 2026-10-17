@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /** ScheduledLauncher(가짜 docker + H2)·QuartzMeta·InvokeLauncher.parseInvoke·CronEval 교차 검증용 자식 JVM 진입점.
- *  LauncherProbe <batch-map.json> <cron-inputs.txt> — 결과는 "R <key>=<value>", 가짜 docker 로그에는 "## <marker>" 를 남긴다. */
+ *  LauncherProbe <batch-map.json> <cron_parity_cases.txt> — 결과는 "R <key>=<value>", 가짜 docker 로그에는 "## <marker>" 를 남긴다. */
 public class LauncherProbe {
     static void r(String key, Object value) { System.out.println("R " + key + "=" + value); System.out.flush(); }
 
@@ -130,14 +130,14 @@ public class LauncherProbe {
         InvokeLauncher.Invoke asy = InvokeLauncher.parseInvoke("BBTG_INVOKE target=a#b result=OK durationMs=3 async=true drainedMs=250");
         r("127a.async", asy.ok() + "," + asy.async() + "," + asy.drainedMs());
 
-        // REQ-162 보조: CronEval ↔ cron_eval 교차 (입력 줄: cron|nowIso|zone|dialect)
+        // REQ-162f: CronEval ↔ cron_eval 교차 — 공유 표 skills/common_lib/cron_parity_cases.txt (줄: cron|dialect|nowIso|zone|expected, '#' 주석)
         int k = 0;
         for (String line : Files.readAllLines(Path.of(a[1]), StandardCharsets.UTF_8)) {
-            if (line.isBlank()) continue;
+            if (line.isBlank() || line.startsWith("#")) continue;
             String[] f = line.split("\\|");
             String out;
             try {
-                Instant nf = CronEval.nextFire(f[0], Instant.parse(f[1]), ZoneId.of(f[2]), f[3]);
+                Instant nf = CronEval.nextFire(f[0], Instant.parse(f[2]), ZoneId.of(f[3]), f[1]);
                 out = nf == null ? "NONE" : nf.toString();
             } catch (CronEval.Unsupported u) {
                 out = "UNSUPPORTED";

@@ -297,6 +297,17 @@ try:
 except _ce.CronUnsupported:
     _raised = True
 check("REQ-162: CronUnsupported", _raised, True)
+# REQ-162f: 교차 검증 표 — Java CronEval(generate-scheduled-tests JVM selftest)도 같은 파일을 읽는다
+_parity = _ce.parity_cases()
+check("REQ-162f: cron 교차 표 전 행이 cron_eval 과 일치", [(c, d, n, z, e, _ce.evaluate_case(c, d, n, z)) for c, d, n, z, e in _parity if _ce.evaluate_case(c, d, n, z) != e], [])
+check("REQ-162f: 교차 표 범위(spring·quartz 각 ≥ 15행, MON-SUN·0-7·*/n·Quartz step/이름 혼합·L/W/# 포함)",
+      (sum(1 for r in _parity if r[1] == "spring") >= 15, sum(1 for r in _parity if r[1] == "quartz") >= 15,
+       {"0 0 3 * * MON-SUN", "0 0 3 * * 0-7", "0 0 3 * * */2", "0 0 3 ? * MON,7", "0 0 3 ? * */2", "0 0 3 ? * 2/2"} <= {r[0] for r in _parity},
+       all(any(ch in r[0].split()[3] + r[0].split()[5] for r in _parity if r[4] == "UNSUPPORTED") for ch in "LW#")),
+      (True, True, True, True))
+check("REQ-162f: spring 요일 */2 = MON,WED,FRI,SUN (Spring CronExpression 과 같은 시작값 1)", sorted(_ce.parse("0 0 3 * * */2")[0][5]), [0, 1, 3, 5])
+check("REQ-162f: quartz 요일 MON,7 → MON,SAT / */2 → SUN,TUE,THU,SAT / 2/2 → MON,WED,FRI",
+      [sorted(_ce.parse("0 0 3 ? * " + f, "quartz")[0][5]) for f in ("MON,7", "*/2", "2/2")], [[1, 6], [0, 2, 4, 6], [1, 3, 5]])
 
 
 # REQ-117 / REQ-126: 기동 프로브의 순수 함수 (Docker 경로는 E2E 에서 검증)

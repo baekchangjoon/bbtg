@@ -17,13 +17,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 _SKILL = Path(__file__).resolve().parent
 _ROOT = _SKILL.parent.parent
 sys.path.insert(0, str(_SKILL.parent))
-from common_lib.cron_eval import CronUnsupported, next_fire  # noqa: E402
+from common_lib.cron_eval import PARITY_CASES, evaluate_case, parity_cases  # noqa: E402
 
 _results, _skips = [], []
 
@@ -175,7 +174,7 @@ def compile_all(dest: Path, include_quartz=True):
         if n == "QuartzTriggerRunner" and not include_quartz:
             continue
         files.append(str(OVERRIDE / (n + ".java")))
-    files += [str(p) for p in sorted(SUPPORT.glob("*.java")) if include_quartz or p.name != "QuartzProbe.java"]
+    files += [str(p) for p in sorted(SUPPORT.glob("*.java")) if include_quartz or p.name not in ("QuartzProbe.java", "CronOracle.java")]
     dest.mkdir(parents=True, exist_ok=True)
     cp = CP.replace(str(_WORK / "classes"), str(dest))
     if not include_quartz:
@@ -325,30 +324,8 @@ def run_checks():
           (True, "TIMEOUT", True, True))
 
     # ---------- REQ-116 / 115 / 129 / 127a / cron 교차: LauncherProbe ----------
-    cron_inputs = [
-        ("0 0 3 * * *", "2026-10-17T10:00:00Z", "UTC", "spring"),
-        ("*/15 * * * * *", "2026-10-17T10:00:07Z", "UTC", "spring"),
-        ("0 30 9 * * MON-FRI", "2026-10-17T10:00:00Z", "Asia/Seoul", "spring"),
-        ("0 0 0 1 JAN *", "2026-10-17T10:00:00Z", "UTC", "spring"),
-        ("0 0 12 15 * ?", "2026-10-17T10:00:00Z", "UTC", "spring"),
-        ("0 5,35 * * * *", "2026-10-17T10:36:00Z", "UTC", "spring"),
-        ("0 0 8-10 * * SUN", "2026-10-17T10:00:00Z", "Asia/Seoul", "spring"),
-        ("0 0 0 29 2 *", "2026-10-17T10:00:00Z", "UTC", "spring"),
-        ("0 0 3 L * *", "2026-10-17T10:00:00Z", "UTC", "spring"),
-        ("0 0 3 ? * 5#2", "2026-10-17T10:00:00Z", "UTC", "spring"),
-        ("0 0 3 15W * ?", "2026-10-17T10:00:00Z", "UTC", "spring"),
-        ("0 0/20 6 * * WED", "2026-10-17T10:00:00Z", "UTC", "spring"),
-        ("0 0 3 * * ?", "2026-10-17T10:00:00Z", "UTC", "quartz"),
-        ("0 0 3 ? * 1", "2026-10-17T10:00:00Z", "UTC", "quartz"),
-        ("0 0 3 ? * 7", "2026-10-17T10:00:00Z", "UTC", "quartz"),
-        ("0 0 3 ? * MON", "2026-10-17T10:00:00Z", "UTC", "quartz"),
-        ("0 0 0 1 1 ? 2099", "2026-10-17T10:00:00Z", "UTC", "quartz"),
-        ("20 0 9 17 10 ? 2026", "2026-10-17T08:59:00Z", "UTC", "quartz"),
-        ("0 15 10 ? * 2-6", "2026-10-17T10:00:00Z", "Asia/Seoul", "quartz"),
-        ("0 0 12 ? * 1,7", "2026-10-17T10:00:00Z", "UTC", "quartz"),
-    ]
-    cron_file = _WORK / "cron-inputs.txt"
-    cron_file.write_text("\n".join("|".join(c) for c in cron_inputs) + "\n", encoding="utf-8")
+    cron_cases = parity_cases()                                                            # REQ-162f: Python selftest 와 같은 파일
+    cron_file = PARITY_CASES
     plog = _WORK / "probe-docker.log"
     bm_probe = write_json("bm-probe.json", {"trigger": {"kind": "cron", "overrides": ["--app.settle.cron=${FIRE_CRON}"]}, "coexisting": []})
     rr = java([PKG + ".LauncherProbe", str(bm_probe), str(cron_file)], env={"FAKE_DOCKER_LOG": str(plog)},
@@ -392,19 +369,20 @@ def run_checks():
     check("REQ-127a: parseInvoke error/exception/message/durationMs", (pv.get("127a.error"), pv.get("127a.exception"), pv.get("127a.message"), pv.get("127a.durationMs")),
           ("true", "X", "boom", "12"))
     check("REQ-127a: parseInvoke async/drainedMs", pv.get("127a.async"), "true,true,250")
-    mism = []
-    for k, (cron, now, zone, dialect) in enumerate(cron_inputs):
-        try:
-            py = next_fire(cron, datetime.fromisoformat(now.replace("Z", "+00:00")), zone, dialect)
-            py_s = "NONE" if py is None else py.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        except CronUnsupported:
-            py_s = "UNSUPPORTED"
-        if pv.get("cron.%d" % k) != py_s:
-            mism.append((cron, dialect, pv.get("cron.%d" % k), py_s))
-    check("REQ-162: cron_eval ↔ CronEval 20개 입력(Spring 12 + Quartz 8) 교차 일치", mism, [])
-    _java_cron = [pv.get("cron.%d" % k) or "" for k in range(len(cron_inputs))]
-    check("REQ-162: 교차 입력 20개에 NONE·UNSUPPORTED·발화 시각이 모두 포함",
-          (len(cron_inputs), "NONE" in _java_cron, "UNSUPPORTED" in _java_cron, sum(1 for v in _java_cron if v[:2] == "20") >= 10), (20, True, True, True))
+    java_cron = [pv.get("cron.%d" % k) for k in range(len(cron_cases))]
+    check("REQ-162f: CronEval ↔ 교차 표(cron_parity_cases.txt) 전 행 일치 — Python 쪽은 common_lib selftest 가 같은 표로 검사",
+          [(c, d, n, e, j) for (c, d, n, z, e), j in zip(cron_cases, java_cron) if j != e], [])
+    check("REQ-162f: CronEval ↔ cron_eval 직접 교차 (같은 입력 → 같은 출력)",
+          [(c, d, j, evaluate_case(c, d, n, z)) for (c, d, n, z, e), j in zip(cron_cases, java_cron) if j != evaluate_case(c, d, n, z)], [])
+    check("REQ-162: 교차 표에 NONE·UNSUPPORTED·발화 시각이 모두 포함",
+          (len(cron_cases) >= 40, "NONE" in java_cron, "UNSUPPORTED" in java_cron, sum(1 for v in java_cron if (v or "")[:2] == "20") >= 25), (True, True, True, True))
+    orc = java([PKG + ".CronOracle", str(PARITY_CASES)], timeout=120)
+    ov = rvals(orc.stdout)
+    if "=== END" not in orc.stdout:
+        check("CronOracle 완주", (orc.returncode, orc.stderr[-1500:]), (0, ""))
+    check("REQ-162f: 교차 표 기대값 = 실제 Spring/Quartz CronExpression (UNSUPPORTED 행 제외)",
+          [(c, d, n, e, ov.get("oracle.%d" % k)) for k, (c, d, n, z, e) in enumerate(cron_cases)
+           if e != "UNSUPPORTED" and (ov.get("oracle.%d" % k) or "").replace(".000Z", "Z") != e], [])
 
     # ---------- REQ-130 / 131 / 136: TestSchema ----------
     h2_props = ["-Dtest.schema.dialect=h2", "-Dtest.schema.grant=false", "-Dtest.db.user=sa", "-Dtest.db.password=", "-Dtest.db.admin.user=sa",
