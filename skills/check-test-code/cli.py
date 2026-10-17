@@ -1476,7 +1476,8 @@ def main():
 
     # SQL 검증 (존재 여부 + 스코프/내용)
     if args.sql_dir:
-        schema_dropped = args.profile == "scheduled" and ((batch_map or {}).get("isolation") or {}).get("mode", "db_per_test") == "db_per_test"
+        # 면제는 batch-map 이 db_per_test 를 명시할 때만 — 모드를 모르면(batch-map 없음) 보수적으로 teardown 을 요구한다
+        schema_dropped = args.profile == "scheduled" and ((batch_map or {}).get("isolation") or {}).get("mode") == "db_per_test"
         sql_issues = validate_sql_files(args.sql_dir, require_teardown=not schema_dropped)
         sql_issues.extend(validate_sql_scope(args.sql_dir))
         if sql_issues:

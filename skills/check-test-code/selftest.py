@@ -1138,6 +1138,22 @@ with tempfile.TemporaryDirectory() as _d:
     check("SB4: scheduled db_per_test → teardown SQL 불필요(스키마 DROP), 그 외 프로파일·lock 모드는 요구",
           (ctc.validate_sql_files(_d, require_teardown=False), ctc.validate_sql_files(_d)), ([], ["teardown SQL 파일이 없습니다"]))
 
+# CLI 결정 경로(main): db_per_test 가 batch-map 에 명시될 때만 teardown 면제 — lock 모드·batch-map 없음은 요구
+import subprocess as _sp, json as _json2
+def _cli_teardown(bm):
+    with tempfile.TemporaryDirectory() as _d:
+        Path(_d, "sql").mkdir()
+        Path(_d, "sql", "x-setup.sql").write_text("INSERT INTO ORDERS (order_id) VALUES (${TID});\n", encoding="utf-8")
+        Path(_d, "T.java").write_text(_SOK, encoding="utf-8")
+        args = [sys.executable, str(_SKILL_DIR / "cli.py"), "--profile", "scheduled", "--java-file", str(Path(_d, "T.java")), "--sql-dir", str(Path(_d, "sql"))]
+        if bm is not None:
+            Path(_d, "bm.json").write_text(_json2.dumps(bm), encoding="utf-8")
+            args += ["--batch-map", str(Path(_d, "bm.json"))]
+        r = _sp.run(args, capture_output=True, text=True)
+        return "teardown SQL 파일이 없습니다" in _json2.loads(r.stdout[:r.stdout.rindex("}") + 1])["violations"]
+check("SB4(CLI): db_per_test batch-map → teardown 면제, lock 모드 → 요구, batch-map 없음 → 요구",
+      (_cli_teardown(_BM_SCHED), _cli_teardown({**_BM_SCHED, "isolation": {"mode": "lock"}}), _cli_teardown(None)), (False, True, True))
+
 
 def main():
     failed = [r for r in _results if not r[1]]
