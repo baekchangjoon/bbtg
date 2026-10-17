@@ -56,7 +56,7 @@ stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,f
 
 | verdict | 조건 |
 |---|---|
-| `partitioned` | reader WHERE 의 **최상위 AND 결합 `=`/`IN` 술어**가 JobParameter 에 바인딩되어 파티션 키가 있고, writer 가 SQL 이 보이는 INSERT 이거나 파티션 키로 제한된 UPDATE/DELETE |
+| `partitioned` | reader WHERE 의 **최상위 AND 결합 `=`/`IN` 술어**가 JobParameter 에 바인딩되어 파티션 키가 있고, writer 가 SQL 이 보이는 INSERT 이거나 파티션 키로 제한된 UPDATE/DELETE (writer 의 **WHERE 절**에 reader 의 파티션 컬럼이 모두 `COL =`/`COL IN` 술어로 있고 `OR`·`NOT (` 가 없을 때만 — JobParameter 이름의 부분 문자열 일치는 근거가 아님) |
 | `shared_scan` | WHERE 가 리터럴뿐이거나, JobParameter 바인딩이 비등호(`<>`,`!=`,`<`,`>`,`BETWEEN`,`LIKE`)·`OR` 술어뿐이거나, 파티션 키 없는 UPDATE/DELETE·TRUNCATE, 또는 식별 파라미터 없음 |
 | `unknown` | 커스텀 Reader(SQL 정적 추출 불가), reader SQL 에서 테이블 0개(서브셀렉트·동적 SQL), SQL 이 보이지 않는 writer(커스텀·람다·JPA), write_mode 가 INSERT/UPDATE/DELETE 가 아닌 writer(MERGE·UPSERT·`ON DUPLICATE KEY`), writer 대상 테이블 0개, 사용자 Tasklet·인라인 람다 Tasklet, 해석하지 못한 Step/Flow Bean, chunk Step 의 reader/writer 미해결, `split` 플로우 |
 

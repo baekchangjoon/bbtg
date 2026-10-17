@@ -1,16 +1,33 @@
 #!/usr/bin/env python3
 """parallel_safety 판정·identity_param 선택·override·external_isolation 병합 (spec §5.1~5.3)."""
 from __future__ import annotations
+import re
 
 # 식별 파라미터로 고유화할 수 있는 자유 값 타입 — spec §5.3 표("String/Long/Date 키"). Integer/LocalDate 등은 고유값 생성 규칙이 없어 제외
 _FREE_TYPES = {"String", "Long", "Date", "java.lang.String", "java.lang.Long", "java.util.Date"}
 _VERDICTS = ("partitioned", "shared_scan", "unknown")
 _RANK = {"partitioned": 0, "shared_scan": 1, "unknown": 2}
+_STR_LIT = re.compile(r"'(?:[^']|'')*'")
+
+
+def _writer_keyed(sql: str, partition_columns: list) -> bool:
+    """UPDATE/DELETE writer 가 파티션 키로 한정되는가. writer 의 WHERE 절만 보고, reader 에서 JobParameter 에
+    바인딩된 **모든** 파티션 컬럼이 `COL =` 또는 `COL IN` 술어로 나타나야 한다 (단어 경계, 문자열 리터럴 제외).
+    WHERE 가 없거나 OR / `NOT (` 가 있으면 한정되지 않은 것으로 본다 — 거짓 partitioned 회피."""
+    if not sql or not partition_columns:
+        return False
+    parts = re.split(r"\bWHERE\b", _STR_LIT.sub("''", sql), 1, flags=re.I)
+    if len(parts) < 2:
+        return False
+    where = parts[1]
+    if re.search(r"\bOR\b|\bNOT\s*\(", where, re.I):
+        return False
+    return all(re.search(r"\b%s\b\s*(?:=|\bIN\b)" % re.escape(col), where, re.I) for col in partition_columns)
 
 
 def judge_parallel_safety(job: dict, tables_access: dict, issues=None) -> dict:
     """spec §5.1 판정. 거짓 partitioned 가 가장 위험하므로 정적으로 확신할 수 없는 경로는 모두 unknown/shared_scan 으로 내린다."""
-    reasons, partition_keys = [], []
+    reasons, partition_keys, partition_columns = [], [], []
     state = {"verdict": "partitioned"}
 
     def demote(to: str, why: str):
@@ -47,6 +64,9 @@ def judge_parallel_safety(job: dict, tables_access: dict, issues=None) -> dict:
             if pbound is None:                       # 이전 산출물 호환: 연산자 정보가 없으면 바인딩 전체를 쓴다
                 pbound = bound
             if pbound:
+                for col in pbound:
+                    if col not in partition_columns:
+                        partition_columns.append(col)
                 for ref in pbound.values():
                     key = ref[ref.find("'") + 1: ref.rfind("'")]
                     if key not in partition_keys:
@@ -67,11 +87,10 @@ def judge_parallel_safety(job: dict, tables_access: dict, issues=None) -> dict:
         elif not wr.get("output_tables"):
             demote("unknown", "writer SQL 에서 대상 테이블을 추출하지 못함")
         elif mode in ("update", "delete"):
-            sql = (wr.get("sql") or "").upper()
-            keyed = bool(partition_keys) and any(k.upper() in sql for k in partition_keys)
-            if not keyed:
+            if not _writer_keyed(wr.get("sql") or "", partition_columns):
                 mark_rw(wr.get("output_tables"))
-                demote("shared_scan", "writer %s 가 파티션 키 없이 UPDATE/DELETE" % ", ".join(wr.get("output_tables", [])))
+                demote("shared_scan", "writer %s 가 파티션 키 없이 UPDATE/DELETE — WHERE 에 파티션 컬럼 %s 의 `=`/`IN` 술어 없음" % (
+                    ", ".join(wr.get("output_tables", [])), ", ".join(partition_columns) or "(없음)"))
         elif mode == "insert":
             reasons.append("writer is insert-only")
         elif mode == "truncate":

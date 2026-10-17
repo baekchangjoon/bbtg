@@ -276,9 +276,12 @@ def _where_bindings(sql: str, comp: dict) -> list:
     for name, _typ, var in _VALUE_PARAM.findall(comp.get("bean_signature", "") + " " + (comp.get("source") or "")):
         spel[var] = name
     setters = {int(i): v for i, v in _PS_SET.findall(comp.get("source") or "")}
-    where = _STR_LIT.sub(lambda m: "'" + "x" * (len(m.group(0)) - 2) + "'", _where_clause(sql))   # 리터럴 안의 ? / OR 무시 (위치 보존)
+    masked = _STR_LIT.sub(lambda m: "'" + "x" * (len(m.group(0)) - 2) + "'", sql or "")   # 리터럴 안의 ? / OR 무시 (위치 보존)
+    head = re.split(r"\bWHERE\b", masked, 1, flags=re.I)
+    where = head[1] if len(head) > 1 else ""
+    offset = head[0].count("?") if len(head) > 1 else 0      # ps.setXxx 서수는 문장 전체 기준 — WHERE 앞(SET·SELECT 목록·JOIN ON)의 `?` 를 더한다
     out = []
-    for ordinal, m in enumerate(re.finditer(r"\?", where), 1):
+    for ordinal, m in enumerate(re.finditer(r"\?", where), offset + 1):
         before = where[:m.start()]
         cols = [c for c in _COL_BEFORE.findall(before) if c.upper() not in _NOT_COL]
         var = setters.get(ordinal)

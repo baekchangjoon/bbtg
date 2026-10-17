@@ -451,6 +451,35 @@ check("REQ-003: E1 fixture strictJob rejects_unknown == true", _strict["launch"]
 _settle = detect.analyze_job("settlementJob", _FIX, PARSER, BUILD)
 check("REQ-005: fixture settlementJob 은 여전히 partitioned", (_V(_settle), _ACC(_settle)), ("partitioned", {"ORDERS": "read", "SETTLEMENT": "insert"}))
 
+# ── final polish: writer 파티션 키 판정(C1) · WHERE `?` 서수(C7) ──
+def _wjob(bound: dict, writer_sql: str, mode: str, out_tables: list):
+    rd = {"class": "R", "static_sql": True, "input_tables": [{"name": "ORDERS", "where_columns": list(bound)}],
+          "where_bound_to": bound, "partition_bound_to": bound}
+    wr = {"class": "W", "static_sql": True, "sql": writer_sql, "write_mode": mode, "output_tables": out_tables}
+    acc = {"ORDERS": "read"}
+    for t in out_tables:
+        acc[t] = "read_write"
+    return safety.judge_parallel_safety({"steps": [{"name": "s", "type": "chunk", "reader": rd, "writer": wr}]}, acc)
+
+
+_ps = _wjob({"BIZ_DATE": "jobParameters['date']"}, "UPDATE SUMMARY SET TOTAL = TOTAL + 1", "update", ["SUMMARY"])
+check("REQ-005: C1 키 date + WHERE 없는 UPDATE SUMMARY → partitioned 아님", (_ps["verdict"], any("파티션 키 없이" in r for r in _ps["reasons"])), ("shared_scan", True))
+_ps = _wjob({"ORDER_ID": "jobParameters['id']"}, "DELETE FROM ORDERS WHERE STATUS = 'VALID'", "delete", ["ORDERS"])
+check("REQ-005: C1 키 id + DELETE … WHERE STATUS = 'VALID' → partitioned 아님", _ps["verdict"], "shared_scan")
+_ps = _wjob({"PARTNER_ID": "jobParameters['partnerId']"}, "UPDATE ORDERS SET STATUS = 'DONE' WHERE PARTNER_ID = :partnerId AND ORDER_ID = :orderId", "update", ["ORDERS"])
+check("REQ-005: C1 WHERE PARTNER_ID = :partnerId 인 UPDATE → partitioned 유지", (_ps["verdict"], _ps["partition_keys"]), ("partitioned", ["partnerId"]))
+_ps = _wjob({"PARTNER_ID": "jobParameters['partnerId']"}, "UPDATE ORDERS SET PARTNER_ID = :partnerId WHERE ORDER_ID = :orderId", "update", ["ORDERS"])
+check("REQ-005: C1 파티션 컬럼이 SET 에만 있으면 partitioned 아님", _ps["verdict"], "shared_scan")
+_ps = _wjob({"PARTNER_ID": "jobParameters['partnerId']"}, "UPDATE ORDERS SET STATUS = 'X' WHERE PARTNER_ID = :partnerId OR STATUS = 'Y'", "update", ["ORDERS"])
+check("REQ-005: C1 writer WHERE 에 OR → partitioned 아님", _ps["verdict"], "shared_scan")
+_ps = _wjob({"PARTNER_ID": "jobParameters['partnerId']"}, "DELETE FROM ORDERS WHERE o.PARTNER_ID IN (:ids)", "delete", ["ORDERS"])
+check("REQ-005: C1 WHERE 컬럼 IN (…) 도 파티션 한정으로 인정", _ps["verdict"], "partitioned")
+
+_c7 = {"bean_signature": "@Value(\"#{jobParameters['newStatus']}\") String st, @Value(\"#{jobParameters['partnerId']}\") String pid",
+       "source": "ps -> { ps.setString(1, st); ps.setString(2, pid); }"}
+check("REQ-002: C7 WHERE 앞 SET 의 ? 까지 서수에 포함", detect._where_bindings("UPDATE T SET A = ? WHERE PARTNER_ID = ?", _c7), [("PARTNER_ID", "=", "partnerId")])
+check("REQ-002: C7 리터럴 안의 ? 는 서수에서 제외", detect._where_bindings("SELECT '?' AS Q, A FROM T WHERE PARTNER_ID = ?", {**_c7, "source": "ps.setString(1, pid);"}), [("PARTNER_ID", "=", "partnerId")])
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
