@@ -32,7 +32,12 @@ skills/.env
 !examples/batch/.bbtg/**
 # 2차 스케줄 fixture 의 프로브 파일(scheduled-startup.json)은 하네스 입력이므로 추적
 !tests/springboot-scheduled/.bbtg/
-!tests/springboot-scheduled/.bbtg/**
+tests/springboot-scheduled/.bbtg/**
+!tests/springboot-scheduled/.bbtg/artifacts/
+tests/springboot-scheduled/.bbtg/artifacts/*
+!tests/springboot-scheduled/.bbtg/artifacts/test-env/
+tests/springboot-scheduled/.bbtg/artifacts/test-env/*
+!tests/springboot-scheduled/.bbtg/artifacts/test-env/scheduled-startup.json
 /npm-cache/
 
 # superpowers SDD 작업공간 (ledger·brief·리뷰 패키지 — 스크래치)
