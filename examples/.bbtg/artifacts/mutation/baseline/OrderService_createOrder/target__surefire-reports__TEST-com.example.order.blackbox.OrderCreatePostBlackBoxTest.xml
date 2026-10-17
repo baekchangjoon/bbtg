@@ -47,7 +47,7 @@
     <property name="java.vendor.version" value="Corretto-17.0.18.9.1"/>
     <property name="localRepository" value="${HOME}/.m2/repository"/>
     <property name="java.vendor.url.bug" value="https://github.com/corretto/corretto-17/issues/"/>
-    <property name="java.io.tmpdir" value="/var/folders/1p/ftkqwkys1zzd7sy638yfgsqr0000gn/T/"/>
+    <property name="java.io.tmpdir" value="${TMPDIR}"/>
     <property name="java.version" value="17.0.18"/>
     <property name="user.dir" value="${WORK_DIR}/pipeline-run/order-api"/>
     <property name="os.arch" value="aarch64"/>

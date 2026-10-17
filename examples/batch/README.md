@@ -216,7 +216,7 @@ E2E 스크립트 (수정함): `surefire_counts` 가 첫 "Tests run" 매치를 �
 6. **`plan-tests` 의 HTTP 범용 시나리오 혼입.** strictJob·legacyJob·PurgeRunner 계획에 `errorPath_code400`("General Bad Request (400)")이 들어가고, settlementJob 의 `errorPath_currency_noData`·`errorPath_orderId_noData` 는 HTTP 호출(`rateClient.getRate`)을 "DB 조회 조건"으로 분류했다. 생성 시 대응: settlementJob 은 4xx 응답 분기(`errorPath_rateBadRequest_jobFails`)로, PurgeRunner 는 unknown mode(exit 2)로 매핑했고 legacyJob 은 입력으로 유발할 실패 분기가 없어 생략했다.
 7. **`--batch-parallelism` 은 동시 컨테이너 상한이 아니다.** 병렬도 2 로 커버리지 실행했을 때 `max_concurrency=9` 가 관측됐다 (JUnit ForkJoin 보상 스레드; `fixed.max-pool-size` 미설정). run-batch-job SKILL.md 의 "동시 배치 컨테이너 수 상한" 서술과 다르다.
 8. **inspect-batch 가 PurgeRunner 의 `tables` 를 탐지하지 못한다** (`JdbcTemplate.update("DELETE FROM ORDERS …")` 미분석 → `tables=[]`). BB4 가 락을 요구하지 않으므로 ORDERS READ_WRITE 락은 생성자가 수동으로 붙였다. settlementJob 도 MyBatis `PartnerMapper.findFeeRate`(PARTNER 읽기)를 tables 에 넣지 않는다 — `table:PARTNER` READ 는 수동 추가.
-9. **`tools/sanitize_examples.py` 가 `/var/folders/…`(macOS java.io.tmpdir)를 치환하지 않는다.** mutation baseline surefire XML 에 남아 그 파일은 고정 산출물에서 뺐다.
+9. **`tools/sanitize_examples.py` 가 macOS 임시 디렉터리(`java.io.tmpdir`, `var/folders` 하위)를 치환하지 않았다.** mutation baseline surefire XML 에 남아 그 파일은 고정 산출물에서 뺐다. 이후 도구에 임시 디렉터리 경로 치환(`${TMPDIR}`)을 추가해 해소했다.
 
 fixture 관찰:
 

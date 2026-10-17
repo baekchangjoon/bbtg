@@ -11,6 +11,8 @@
   (b) 스크래치 절대경로(`/private/tmp/claude-*/.../scratchpad`, pipeline-run 프리픽스)
       → `${WORK_DIR}`
   (a) `/Users/<user>` 홈 프리픽스 → `${HOME}`
+  (d) 임시 디렉터리 경로(`/private/tmp/...`, macOS `/var/folders/...` java.io.tmpdir)
+      → `${TMPDIR}`
 
 DB 자격증명(order_user/order_pass 등 픽스처 공개값)은 치환 대상이 아니다.
 
@@ -55,6 +57,9 @@ _SCRATCH_FALLBACK = re.compile(r'(?:/private)?/tmp/claude-[^\s"\'<>:]+')
 # (a) 홈 디렉토리 프리픽스
 _HOME_PREFIX = re.compile(r'/Users/[A-Za-z0-9._-]+')
 
+# (d) 임시 디렉터리 — (b) 이후에 적용하므로 스크래치패드 경로는 이미 `${WORK_DIR}` 이다.
+_TMP_PATH = re.compile(r'(?:/private/tmp|/var/folders)/[^\s"\'<>:]*')
+
 def _jar_only(match: re.Match) -> bool:
     """`_elide_jar_list` 와 동일한 조건 — .jar 가 포함된 목록만 잔존으로 본다."""
     return ".jar" in match.group(0)
@@ -66,6 +71,7 @@ def _jar_only(match: re.Match) -> bool:
 _RESIDUE_PATTERNS = [
     ("home-path", _HOME_PREFIX, None),
     ("scratch-path", re.compile(r'(?:/private)?/tmp/claude-'), None),
+    ("tmp-path", _TMP_PATH, None),
     # apply 의 _CLASSPATH_FLAG 는 2경로부터 무조건 치환하므로 check 도 동일하게 본다
     ("classpath-flag", _CLASSPATH_FLAG, None),
     # apply 의 _elide_jar_list 는 .jar 포함 목록만 치환하므로 check 도 같은 필터를 쓴다
@@ -79,7 +85,7 @@ def sanitize_text(text: str, is_xml: bool = False) -> tuple:
     XML 파일에서는 `<classpath elided>` 의 `<`/`>` 가 속성값 안에서 well-formedness 를
     깨뜨리므로 `&lt;`/`&gt;` 로 이스케이프한다.
     """
-    counts = {"classpath": 0, "workdir": 0, "home": 0}
+    counts = {"classpath": 0, "workdir": 0, "home": 0, "tmp": 0}
     elided = "&lt;classpath elided&gt;" if is_xml else "<classpath elided>"
 
     text, n = _CLASSPATH_FLAG.subn(r"\1" + elided, text)
@@ -97,6 +103,9 @@ def sanitize_text(text: str, is_xml: bool = False) -> tuple:
     counts["workdir"] += n
     text, n = _SCRATCH_FALLBACK.subn("${WORK_DIR}", text)
     counts["workdir"] += n
+
+    text, n = _TMP_PATH.subn("${TMPDIR}", text)
+    counts["tmp"] += n
 
     text, n = _HOME_PREFIX.subn("${HOME}", text)
     counts["home"] += n
@@ -131,7 +140,7 @@ def check(root: Path) -> int:
 
 
 def apply(root: Path) -> int:
-    total = {"classpath": 0, "workdir": 0, "home": 0}
+    total = {"classpath": 0, "workdir": 0, "home": 0, "tmp": 0}
     changed_files = 0
     for path, text in _iter_text_files(root):
         sanitized, counts = sanitize_text(text, is_xml=path.suffix.lower() == ".xml")
@@ -142,10 +151,10 @@ def apply(root: Path) -> int:
                 total[k] += v
             print(f"  치환: {path} "
                   f"(classpath {counts['classpath']}, workdir {counts['workdir']}, "
-                  f"home {counts['home']})")
+                  f"home {counts['home']}, tmp {counts['tmp']})")
     print(f"\n완료: 파일 {changed_files}개, "
           f"classpath {total['classpath']}건, WORK_DIR {total['workdir']}건, "
-          f"HOME {total['home']}건 치환")
+          f"HOME {total['home']}건, TMPDIR {total['tmp']}건 치환")
     return 0
 
 
@@ -191,6 +200,14 @@ def _selftest() -> int:
     with tempfile.TemporaryDirectory() as td:
         (Path(td) / "run.log").write_text("PATH=/bin:/sbin:/etc/opt", encoding="utf-8")
         expect("check: .jar 없는 경로 목록은 잔존 아님", check(Path(td)) == 0)
+
+    # 5) 임시 디렉터리 경로 치환 + 멱등
+    tmp_text = 'tmpdir=/var/folders/1p/abc/T/ and /private/tmp/x/y'
+    sanitized5, counts5 = sanitize_text(tmp_text)
+    expect("apply: 임시 디렉터리 경로 치환",
+           "/var/folders" not in sanitized5 and "/private/tmp" not in sanitized5
+           and counts5["tmp"] == 2)
+    expect("apply: 임시 디렉터리 치환 멱등", sanitize_text(sanitized5)[0] == sanitized5)
 
     print(f"\nsanitize_examples selftest: "
           f"{'FAIL' if failures else 'PASS'} ({len(failures)} failures)")
