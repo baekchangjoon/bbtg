@@ -230,6 +230,15 @@ check("REQ-144c: scheduled rc 0 + 산출 .md", (_dmr.returncode if _dmr else Non
 check("REQ-144c: 루트 SettleScheduler.settleDaily", "SettleScheduler.settleDaily" in _dm_text, True)
 check("REQ-144c: [Table] ORDERS / SETTLEMENT", "[Table] ORDERS" in _dm_text and "[Table] SETTLEMENT" in _dm_text, True)
 check("REQ-144c: 루트 라벨 [Scheduled]", "[Scheduled]" in _dm_text, True)
+_ibq = _sp.run([sys.executable, str(_SKILL_DIR.parent / "inspect-batch" / "cli.py"), "--quartz", "settle.nightly",
+                "--path", str(_FIX_S), "--output", str(_s_out / "bmq")], capture_output=True, text=True)
+_q_maps = sorted((_s_out / "bmq").rglob("*.json"))
+_dmq = _sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "scheduled", "--batch-map", str(_q_maps[0]),
+                "--src-root", str(_FIX_S / "src/main/java"), "--output", str(_s_out / "dmq")], capture_output=True, text=True) if _q_maps else None
+_dmq_files = sorted((_s_out / "dmq").glob("*.md"))
+_dmq_text = _dmq_files[0].read_text(encoding="utf-8") if _dmq_files else ""
+check("REQ-144c: quartz rc 0 + 산출 .md", (_ibq.returncode, _dmq.returncode if _dmq else None, len(_dmq_files)), (0, 0, 1))
+check("REQ-144c: 루트 라벨 [Quartz] (≠ [Scheduled])", ("[Quartz]" in _dmq_text, "[Scheduled]" in _dmq_text), (True, False))
 
 
 def main():

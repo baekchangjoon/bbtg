@@ -989,18 +989,35 @@ check("REQ-143a: 기본 케이스 4종", {"happyPath_settleDaily_invoke", "happy
 check("REQ-143a: lockHeld 는 inject 전용", ids["lockHeld_settleDaily"]["path"], "inject")
 check("REQ-168a: lockHeld 선점 행 SQL (usingDbTime=false → UTC_TIMESTAMP)", "UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE" in ids["lockHeld_settleDaily"]["condition"], True)
 check("REQ-168a: usingDbTime=true → NOW(3)", "NOW(3) + INTERVAL 10 MINUTE" in _plan_scheduled({**_BM_S, "shedlock": {"name": "settleDaily", "using_db_time": True}})["test_cases_by_id"]["lockHeld_settleDaily"]["condition"], True)
-check("REQ-111b: prefer=property → *_invoke 없음", any(i.endswith("_invoke") for i in _plan_scheduled({**_BM_S, "trigger": {**_BM_S["trigger"], "prefer": "property"}})["test_cases_by_id"]), False)
+_pp = _plan_scheduled({**_BM_S, "trigger": {**_BM_S["trigger"], "prefer": "property"}})["test_cases_by_id"]
+check("REQ-111b: prefer=property → *_invoke 없음", any(i.endswith("_invoke") for i in _pp), False)
+check("REQ-111b: prefer=property → inject 경로 케이스 0건 (lockHeld 포함)", [i for i, tc in _pp.items() if tc["path"] == "inject"], [])
 check("REQ-143e: paths=[] → 케이스 0 + unsupported note", (len(_plan_scheduled({**_BM_S, "trigger": {**_BM_S["trigger"], "paths": [], "unsupported_reason": "하드코딩 + 주입 불가"}})["test_cases"]), "unsupported" in _plan_scheduled({**_BM_S, "trigger": {**_BM_S["trigger"], "paths": [], "unsupported_reason": "x"}})["note"]), (0, True))
 _BM_A = {**_BM_S, "name": "com.example.settle.schedule.ReportMailer#sendAsync", "file_stem": "report-mailer-send-async", "pascal_name": "ReportMailerSendAsync",
          "start_method": {"class": "com.example.settle.schedule.ReportMailer", "method": "sendAsync", "async": True, "transactional": False}, "shedlock": None,
          "parallel_safety": {"verdict": "shared_scan", "tables": [{"name": "REPORT", "access": "insert"}]}}
 pa = _plan_scheduled(_BM_A)["test_cases_by_id"]
+check("REQ-111b: prefer=property + async → asyncPath 없음", "asyncPath_sendAsync" in _plan_scheduled({**_BM_A, "trigger": {**_BM_S["trigger"], "prefer": "property"}})["test_cases_by_id"], False)
 check("REQ-143b: asyncPath + awaitDb note", ("asyncPath_sendAsync" in pa, "awaitDb" in pa.get("asyncPath_sendAsync", {}).get("expected", {}).get("note", "")), (True, True))
 _BM_R = {**_BM_S, "name": "com.example.settle.schedule.RateRefresher#refresh", "file_stem": "rate-refresher-refresh", "pascal_name": "RateRefresherRefresh",
          "start_method": {"class": "com.example.settle.schedule.RateRefresher", "method": "refresh", "async": False, "transactional": False}, "shedlock": None,
-         "external_isolation": {"mode": "url_prefix", "url_properties": ["settlement.rate-url"], "externals": ["rate"]}}
+         "external_isolation": {"mode": "url_prefix", "url_properties": ["settlement.rate-url"]}}
 pr = _plan_scheduled(_BM_R)["test_cases_by_id"]
-check("REQ-143c: errorPath_<method>_<external>", ("errorPath_refresh_rate" in pr, pr.get("errorPath_refresh_rate", {}).get("path")), (True, "inject"))
+check("REQ-143c: errorPath_<method>_<external> (url_prefix → url_properties 파생)", ("errorPath_refresh_rate" in pr, pr.get("errorPath_refresh_rate", {}).get("path")), (True, "inject"))
+_pr_lock = _plan_scheduled({**_BM_R, "external_isolation": {"mode": "lock", "url_properties": [], "externals": ["RateClient"]}})["test_cases_by_id"]
+check("REQ-143c: lock 모드 externals=[RateClient] → errorPath_refresh_rate", "errorPath_refresh_rate" in _pr_lock, True)
+check("REQ-143c: _external_names 변환·중복 제거",
+      (pt._external_names({"url_properties": ["a.b.fx-base-url", "x.rate.url", "settlement.rate-url", "p.someApiUrl"]}), pt._external_names({"externals": ["RateClient", "com.x.RateGateway", "Plain"]})),
+      (["fx", "rate", "someApi"], ["rate", "plain"]))
+# E2E: 실제 inspect-batch(--external-calls 최소 입력, 1차 find-external-calls 산출물 형식 중 사용하는 키만 수작업 구성) → plan-tests
+_fec = Path(_tempfile.mkdtemp()) / "fec.json"
+_fec.write_text(_json.dumps({"di_dependencies": [{"class": "RateClient", "test_strategy": "stub_via_wiremock", "url_properties": ["settlement.rate-url"]}]}), encoding="utf-8")
+_ibd = Path(_tempfile.mkdtemp())
+_ibr = _subprocess.run([sys.executable, str(_SKILL_DIR.parent / "inspect-batch" / "cli.py"), "--scheduled", "com.example.settle.schedule.RateRefresher#refresh",
+                        "--path", str(FIXTURE_SCHED), "--external-calls", str(_fec), "--output", str(_ibd)], capture_output=True, text=True)
+_ibm = sorted(_ibd.rglob("*.json"))
+_e2e = _plan_scheduled(_json.loads(_ibm[0].read_text(encoding="utf-8"))) if _ibm else {"test_cases_by_id": {}}
+check("REQ-143c: 실 inspect-batch batch-map → plan-tests errorPath_refresh_rate", (_ibr.returncode, "errorPath_refresh_rate" in _e2e["test_cases_by_id"]), (0, True))
 _BM_Q = {"kind": "quartz_job", "name": "settle.nightly", "source_file": str(FIXTURE_SCHED / "src/main/java/com/example/settle/quartz/NightlyReportJob.java"), "file_stem": "settle-nightly", "pascal_name": "SettleNightly",
          "trigger": {"kind": "quartz.jdbc", "prefer": "inject", "paths": ["inject", "property", "jdbc_nudge"], "property_path": "supported", "overrides": ["--app.quartz.cron=${FIRE_CRON_QUARTZ}"]},
          "quartz": {"job_key": "settle.nightly", "trigger_key": "settle.nightlyTrigger", "cron_property": "app.quartz.cron", "table_prefix": "QRTZ_"},

@@ -1813,6 +1813,32 @@ def _emit_framework_only_plan(bm: dict, args) -> None:
 SCHEDULED_KINDS = ("scheduled_method", "quartz_job")
 
 
+_EXTERNAL_SUFFIX_RE = re.compile(r"(Client|Gateway|Api|Adapter)$")
+
+
+def _external_names(ei: dict) -> list:
+    """external_isolation → errorPath 케이스용 짧은 외부 이름 목록 (순서 유지·중복 제거).
+
+    `externals`(lock 모드, 클래스명)가 있으면 접미사(Client|Gateway|Api|Adapter)를 떼고 첫 글자를 소문자로
+    (RateClient → rate). 없으면 `url_properties` 의 마지막 점 구간에서 -url/-base-url/.url/Url 을 떼고
+    kebab → camel (settlement.rate-url → rate).
+    """
+    names = []
+    for cls in (ei or {}).get("externals") or []:
+        base = _EXTERNAL_SUFFIX_RE.sub("", str(cls).rsplit(".", 1)[-1]) or str(cls).rsplit(".", 1)[-1]
+        names.append(base[:1].lower() + base[1:])
+    if not names:
+        for prop in (ei or {}).get("url_properties") or []:
+            last = str(prop).rsplit(".", 1)[-1]
+            if str(prop).endswith(".url") and "." in str(prop):
+                last = str(prop).rsplit(".", 2)[-2]
+            last = re.sub(r"(-base-url|-url|Url)$", "", last)
+            parts = [x for x in last.split("-") if x]
+            if parts:
+                names.append(parts[0][:1].lower() + parts[0][1:] + "".join(x[:1].upper() + x[1:] for x in parts[1:]))
+    return list(dict.fromkeys(names))
+
+
 def build_scheduled_plan(bm: dict) -> tuple:
     """스케줄/Quartz 진입점 케이스 (spec §4.6). 반환 (test_cases, note)."""
     t = bm.get("trigger") or {}
@@ -1827,6 +1853,8 @@ def build_scheduled_plan(bm: dict) -> tuple:
     is_quartz = bm.get("kind") == "quartz_job"
     tables = [x["name"] for x in (bm.get("parallel_safety") or {}).get("tables", [])]
     cases = []
+    # prefer=property 면 주입 경로 케이스를 전혀 만들지 않는다 (spec §2.1 rule 2)
+    use_inject = "inject" in paths and prefer != "property"
 
     def add(cid, prefix, path, condition, expected):
         cases.append({"id": cid, "prefix": prefix, "path": path, "param": None, "condition": condition,
@@ -1834,7 +1862,7 @@ def build_scheduled_plan(bm: dict) -> tuple:
 
     if is_quartz:
         name = bm["quartz"]["job_key"].split(".")[-1]
-        if "inject" in paths and prefer != "property":
+        if use_inject:
             add("quartzHappyPath_%s_invoke" % name, "happyPath", "inject",
                 "대상 행 setup 후 InvokeLauncher(bbtg.quartz.trigger=%s)" % bm["quartz"]["job_key"],
                 {"invoke_ok": True, "db_assertions": tables, "trigger_state_restored": True})
@@ -1846,16 +1874,16 @@ def build_scheduled_plan(bm: dict) -> tuple:
                 "start → QuartzMeta.awaitTriggerRow → nudgeTrigger → awaitDb (Should, best-effort)",
                 {"await_db": tables, "note": "5회 중 ≥4회 green 허용 — flake 율 기록"})
     else:
-        if "inject" in paths and prefer != "property":
+        if use_inject:
             add("happyPath_%s_invoke" % short, "happyPath", "inject",
                 "대상 행 n건 setup 후 InvokeLauncher.launch(…#%s)" % method, {"invoke_ok": True, "db_assertions": tables})
         if "property" in paths:
             add("happyPath_%s_property" % short, "happyPath", "property",
                 "setup → ScheduledLauncher.start(overrides) → awaitDb → 1회 처리 흔적",
                 {"await_db": tables, "note": "exactly-once 는 주기 1회분 추가 대기 후 측정; 흔적 컬럼 없으면 note"})
-        inj_or_prop = "inject" if ("inject" in paths and prefer != "property") else "property"
+        inj_or_prop = "inject" if use_inject else "property"
         add("noTarget_%s" % short, "happyPath", inj_or_prop, "대상 0행", {"invoke_ok": True, "db_unchanged": tables})
-        if bm.get("shedlock") and "inject" in paths:
+        if bm.get("shedlock") and use_inject:
             udt = (bm.get("shedlock") or {}).get("using_db_time")
             lock_until = "NOW(3) + INTERVAL 10 MINUTE" if udt else "UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE"
             add("lockHeld_%s" % short, "lockHeld", "inject",
@@ -1864,11 +1892,11 @@ def build_scheduled_plan(bm: dict) -> tuple:
                 {"invoke_ok": True, "lock_row_unchanged": True, "db_unchanged": tables,
                  "note": "ShedLock skip 은 예외가 아님 — DB 불변으로 판정 (주입 경로 전용)"})
         ei = bm.get("external_isolation") or {}
-        for ext in ei.get("externals", []):
+        for ext in _external_names(ei):
             add("errorPath_%s_%s" % (short, ext), "errorPath", inj_or_prop, "WireMock %s 5xx" % ext,
                 {"invoke_error": True, "exception_fqn": "실측 후 확정", "db_unchanged": tables} if inj_or_prop == "inject"
                 else {"db_unchanged": tables, "note": "프로퍼티 경로 역단언은 타임아웃 기반 — 한계"})
-        if sm.get("async"):
+        if sm.get("async") and use_inject:
             add("asyncPath_%s" % short, "happyPath", "inject", "@Async 대상 — 호출기 드레인 후 종료",
                 {"invoke_ok": True, "async": True, "db_assertions": tables, "note": "awaitDb 필수(드레인 불가 실행기 대비)"})
     note = "isolation=%s" % iso + ("" if iso == "db_per_test" else
