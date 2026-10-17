@@ -23,11 +23,12 @@ metadata:
 1. **사전 검사** — `docker compose -f <file> config --no-interpolate --format json` 으로 정규화된 모델을 읽어 `batch` 서비스의 `profiles` 에 `batch` 가 있는지, `environment`(map·list 양식 모두)의 `JAVA_TOOL_OPTIONS` 가 `${JAVA_TOOL_OPTIONS…}` 치환형인지 확인합니다. 들여쓰기·flow/block 리스트와 무관합니다. 실패하거나 Docker/compose v2 를 쓸 수 없으면 종료 코드 3.
 2. **정리 장치 설치** — SIGINT/SIGTERM 이 오면 먼저 테스트 프로세스 그룹을 종료하고, 그다음 라벨 `bbtg.run=<RUN_ID>` 컨테이너를 제거합니다. 종료 시점에도 라벨 정리를 한 번 더 합니다.
 3. **실행 기록 초기화** — `batch-runs/<RUN_ID>/` 를 비웁니다(같은 `--run-id` 재사용 시 이전 기록이 summary 를 부풀리지 않게). `--launch` 모드는 비우지 않고 `launch.json` 만 갱신합니다. exec 삭제·머지는 이 run-id 의 `batch-T<RUN_ID>*.exec` 만 대상으로 합니다.
+   **같은 `--run-id` 로 두 invocation 을 동시에 실행하는 것은 지원하지 않습니다** — 실행 기록 디렉터리를 invocation 마다 비우고, 컨테이너 라벨·exec 접두사·누수 정리가 모두 run-id 범위라 서로의 기록·컨테이너를 지웁니다. 동시 실행은 run-id 를 달리 주거나 생략(기본 난수)하세요.
 4. **인프라 기동** — `docker compose up -d` (batch 프로파일은 뜨지 않음).
 5. **패키징 + 이미지 빌드** — `mvn -q -DskipTests package`(Gradle 은 `./gradlew -q bootJar`) 후 `docker compose build batch`. `--skip-package` 로 패키징 생략. 출력 꼬리는 비밀값을 가린 뒤 보여 주고, 실패하면 종료 코드 1.
 6. **테스트 실행** — `-Dtest.batch.*` 시스템 프로퍼티(launch-argv, jacoco-opts, run-dir 등), 병렬도(`--batch-parallelism`, 기본 2 →
    `-Djunit.jupiter.execution.parallel.config.fixed.parallelism=N`), 태그(기본 `-DexcludedGroups=diagnostic`)를 넘겨 JUnit 을 실행합니다.
-   테스트 프로세스는 새 프로세스 그룹(`start_new_session`)으로 띄우고, `--test-timeout` 을 넘기면 그룹째 종료 → 라벨 정리 → 종료 코드 1.
+   테스트 프로세스는 새 프로세스 그룹(`start_new_session`)으로 띄우고, `--test-timeout` 을 넘기면 그룹째 종료 → 남은 출력 회수(최대 10초, 넘으면 SIGKILL 후 10초 더, 그래도 안 되면 파이프를 닫고 경고) → 라벨 정리 → 종료 코드 1.
    결과 건수는 `parse_test_counts` 로 파싱하며, 파싱 불가(None)·0건은 실패입니다.
    `--test-cmd`(raw 모드)는 `bash -c` 로 합치기 전에 각 `-D` 프로퍼티를 `shlex.quote` 하므로 launch-argv JSON 따옴표·`${TID}`·글롭·공백 포함 비밀번호가 보존됩니다.
 7. **커버리지** — 실행별 `batch-<TID>.exec` 를 `server-coverage.exec` 로 머지하고 리포트를 생성합니다. exec 0개·리포트 실패는 실패입니다.

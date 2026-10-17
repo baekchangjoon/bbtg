@@ -110,6 +110,10 @@ check("REQ-031: summary 키", {"runs", "total_seconds", "avg_seconds", "max_conc
 _props = rbj.build_batch_sys_props(run_id="R1", compose_file="docker/docker-compose.yml", project_name="p", jacoco_opts="", no_coverage=True)
 check("REQ-051: no-coverage 시 jacoco-opts 빈 문자열", any(p == "-Dtest.batch.jacoco-opts=" for p in _props), True)
 check("REQ-051: launch-argv JSON", any(p.startswith("-Dtest.batch.launch-argv=[") for p in _props), True)
+_KO_COMPOSE = "/tmp/배치 테스트/docker-compose.yml"
+_ko_props = rbj.build_batch_sys_props(run_id="R1", compose_file=_KO_COMPOSE, project_name="p", jacoco_opts="", no_coverage=True)
+_ko_argv = [p for p in _ko_props if p.startswith("-Dtest.batch.launch-argv=")][0].split("=", 1)[1]
+check("REQ-052: C5 비ASCII compose 경로를 \\u 이스케이프 없이 그대로 전달", (_KO_COMPOSE in _ko_argv, "\\u" in _ko_argv, json.loads(_ko_argv)[3]), (True, False, _KO_COMPOSE))
 # D2: invocation 시작 시 batch-runs/<run_id>/ 비움 (--launch 는 비우지 않음)
 _rd2 = Path(tempfile.mkdtemp()) / "R2"
 _rd2.mkdir()
@@ -148,6 +152,20 @@ except PermissionError:
     _child_alive = True
 check("REQ-045: D3 타임아웃 → timed_out + 그룹 kill(손자 sleep 종료)", (_to, _child_alive, time.time() - _t0 < 20), (True, False, True))
 check("REQ-045: D3 타임아웃 후 leak_check(라벨 범위) 호출", "ps -aq --filter label=bbtg.run=R3" in Path(os.environ["FAKE_DOCKER_LOG"]).read_text(), True)
+# C10: 그룹 밖(새 세션) 손자가 파이프를 쥐어도 타임아웃 경로의 출력 회수가 유계 시간 안에 끝난다
+_opf = Path(tempfile.mkdtemp()) / "orphan.pid"
+_orphan_py = ("import subprocess, sys, time; p = subprocess.Popen(['sleep', '60'], start_new_session=True); "
+              "open(sys.argv[1], 'w').write(str(p.pid)); print('started', flush=True); time.sleep(60)")
+_t0 = time.time()
+_rc10 = rbj.run_test_process([sys.executable, "-c", _orphan_py, str(_opf)], Path("."), 2, "R3", docker_cmd=(_fake,), drain_timeout=1)
+_el10 = time.time() - _t0
+if _opf.exists():
+    try:
+        os.kill(int(_opf.read_text().strip()), signal.SIGKILL)
+    except (ProcessLookupError, ValueError):
+        pass
+check("REQ-045: C10 파이프를 쥔 그룹 밖 자식이 있어도 타임아웃 회수가 유계(<15s) + timed_out + 경고",
+      (_rc10[3], _el10 < 15, "출력 회수 중단" in _rc10[2]), (True, True, True))
 _ok = rbj.run_test_process(["bash", "-c", "echo hi; exit 3"], Path("."), 10, "R3", docker_cmd=(_fake,))
 check("REQ-025: D3 정상 종료 exit code·stdout 전달", (_ok[0], _ok[1].strip(), _ok[3]), (3, "hi", False))
 _cl = rbj.install_signal_cleanup("R4", docker_cmd=(_fake,))
@@ -201,6 +219,14 @@ else:
     check("REQ-052: 공백 포함 compose 경로 보존", "/tmp/my dir/docker-compose.yml" in toks, True)
     check("REQ-052: --name/--label/-e 가 run 뒤", toks.index("--name") > toks.index("run") and toks[toks.index("--name") + 1] == "bbtg-R1-T9" and "bbtg.run=R1" in toks and "JAVA_TOOL_OPTIONS=-javaagent:/j.jar=destfile=/o/batch-T9.exec" in toks, True)
     check("REQ-052: 앱 인자가 batch 뒤", toks[toks.index("batch") + 1:toks.index("batch") + 3], ["--spring.batch.job.name=j", "k=v"])
+    # C5: 비ASCII compose 경로 — run-batch-job 이 조립한 그대로(UTF-8) 와 \uXXXX 이스케이프 형식 모두 --dry-run 왕복 보존
+    _utf8 = ["-Dsun.stdout.encoding=UTF-8", "-Dfile.encoding=UTF-8"]
+    for _label, _argv_json in (("UTF-8 그대로", _ko_argv), ("\\uXXXX 이스케이프", json.dumps(json.loads(_ko_argv)))):
+        r = subprocess.run([JAVA] + _utf8 + ["-Dtest.run.id=R1", "-Dtest.batch.launch-argv=" + _argv_json, "-cp", str(_cls), "BatchLauncher", "--dry-run", "T9", "x=1"],
+                           capture_output=True, timeout=60)
+        check("REQ-052: C5 비ASCII compose 경로 --dry-run 왕복 (%s)" % _label, _KO_COMPOSE in r.stdout.decode("utf-8", "replace").split("\n"), True)
+    check("REQ-052: C5 parseJsonArray 제어 이스케이프(\\t) 해석", "a\tb" in subprocess.run(
+        [JAVA, "-Dtest.batch.launch-argv=" + json.dumps(["a\tb"]), "-cp", str(_cls), "BatchLauncher", "--dry-run", "T9"], capture_output=True, text=True).stdout.split("\n"), True)
     # REQ-052: 대용량 stdout 드레인 (NoisyMain 이 64KB×50 출력)
     subprocess.run([JAVAC, "-d", str(_cls), str(SUPPORT / "NoisyMain.java")], check=True)
     noisy_argv = json.dumps([JAVA, "-cp", str(_cls), "NoisyMain"])          # 가짜 "docker" — 토큰 뒤에 붙는 --name… 은 NoisyMain 이 무시

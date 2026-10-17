@@ -126,8 +126,40 @@ def kill_process_group(proc) -> None:
         pass
 
 
-def run_test_process(cmd: list, cwd: Path, timeout: int, run_id: str, docker_cmd=("docker",)):
-    """테스트 프로세스를 새 세션(프로세스 그룹)으로 실행한다. 타임아웃이면 그룹 kill → 누수 정리 후 timed_out=True.
+DRAIN_TIMEOUT = 10
+
+
+def drain_after_kill(proc, timeout: int = DRAIN_TIMEOUT):
+    """그룹 kill 뒤 남은 출력을 유계 시간 안에 회수한다. 그룹 밖 프로세스(setsid 한 손자 등)가 파이프를 쥐고 있으면
+    communicate() 가 무한정 막히므로: timeout 초과 → SIGKILL 재시도 → 다시 timeout 초과면 파이프를 닫고 포기한다.
+    Returns: (stdout, stderr)"""
+    try:
+        return proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        pass
+    try:
+        return proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                if pipe:
+                    pipe.close()
+            except OSError:
+                pass
+        note = "\n⚠️  출력 회수 중단 — 종료 후 %ds×2 동안 파이프가 닫히지 않음 (프로세스 그룹 밖 자식이 파이프를 쥐고 있음)" % timeout
+        return "", note
+
+
+def run_test_process(cmd: list, cwd: Path, timeout: int, run_id: str, docker_cmd=("docker",), drain_timeout: int = DRAIN_TIMEOUT):
+    """테스트 프로세스를 새 세션(프로세스 그룹)으로 실행한다. 타임아웃이면 그룹 kill → 유계 출력 회수 → 누수 정리 후 timed_out=True.
     Returns: (returncode, stdout, stderr, timed_out, leaked)"""
     proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     _ACTIVE["proc"] = proc
@@ -136,7 +168,7 @@ def run_test_process(cmd: list, cwd: Path, timeout: int, run_id: str, docker_cmd
         return proc.returncode, out, err, False, []
     except subprocess.TimeoutExpired:
         kill_process_group(proc)
-        out, err = proc.communicate()
+        out, err = drain_after_kill(proc, drain_timeout)
         return proc.returncode, out, err, True, leak_check(run_id, docker_cmd)
     finally:
         _ACTIVE["proc"] = None
@@ -145,7 +177,7 @@ def run_test_process(cmd: list, cwd: Path, timeout: int, run_id: str, docker_cmd
 def build_batch_sys_props(run_id, compose_file, project_name, jacoco_opts, no_coverage) -> list:
     argv = ["docker", "compose", "-f", compose_file, "-p", project_name, "run", "--rm"]
     return ["-Dtest.run.id=%s" % run_id, "-Dtest.batch.launcher=docker",
-            "-Dtest.batch.launch-argv=%s" % json.dumps(argv),
+            "-Dtest.batch.launch-argv=%s" % json.dumps(argv, ensure_ascii=False),   # 비ASCII 경로를 그대로 (BatchLauncher 는 \uXXXX 도 해석)
             "-Dtest.batch.jacoco-opts=%s" % ("" if no_coverage else jacoco_opts)]
 
 

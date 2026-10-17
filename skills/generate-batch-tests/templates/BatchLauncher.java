@@ -183,13 +183,33 @@ final class BatchLauncher {
     }
 
     static List<String> parseJsonArray(String json) {
-        // 의존성 없는 최소 파서: ["a","b"] 형식만 (이스케이프 \" 와 \\ 지원)
+        // 의존성 없는 최소 파서: ["a","b"] 형식만. JSON 문자열 이스케이프(따옴표·역슬래시·슬래시, b f n r t,
+        // 그리고 역슬래시+u+16진 4자리 = 비ASCII 문자)를 해석한다. 서로게이트 쌍은 두 번에 나눠 붙어 그대로 복원된다.
         List<String> out = new ArrayList<>();
         StringBuilder cur = null;
         for (int i = 0; i < json.length(); i++) {
             char c = json.charAt(i);
             if (cur == null) { if (c == '"') cur = new StringBuilder(); continue; }
-            if (c == '\\' && i + 1 < json.length()) { cur.append(json.charAt(++i)); continue; }
+            if (c == '\\' && i + 1 < json.length()) {
+                char e = json.charAt(++i);
+                switch (e) {
+                    case 'u':
+                        if (i + 4 < json.length()) {
+                            cur.append((char) Integer.parseInt(json.substring(i + 1, i + 5), 16));
+                            i += 4;
+                        } else {
+                            cur.append(e);
+                        }
+                        break;
+                    case 'b': cur.append('\b'); break;
+                    case 'f': cur.append('\f'); break;
+                    case 'n': cur.append('\n'); break;
+                    case 'r': cur.append('\r'); break;
+                    case 't': cur.append('\t'); break;
+                    default: cur.append(e);
+                }
+                continue;
+            }
             if (c == '"') { out.add(cur.toString()); cur = null; continue; }
             cur.append(c);
         }
