@@ -1,6 +1,8 @@
 # BBTG — Black-Box Test Generator
 
 > [한국어](README.md) · 🇬🇧 **English** (this document)
+>
+> `examples/batch/README.md`, `tests/e2e/batch/README.md` and the `skills/*/SKILL.md` files are available in Korean only.
 
 <p align="center">
   <a href="https://github.com/baekchangjoon/bbtg/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/baekchangjoon/bbtg/actions/workflows/ci.yml/badge.svg"></a>
@@ -164,6 +166,20 @@ src/main/java/com/example/settle/SettlementJobConfig.java.
 ```
 
 The outputs are `{Job}BatchBlackBoxTest.java`, per-Job setup/teardown SQL, and WireMock stubs (isolated per run by a URL prefix). `run-batch-job` executes them. See the "Batch (Spring Batch) testing" section below.
+
+**Prerequisites (batch):** JDK 17 on the host (`run-batch-job` calls `mvn`/`java` on the host), Docker + compose v2, tree-sitter for full analysis (`pip install -r requirements.txt`), and the target app must build a runnable jar (Spring Boot fat jar).
+
+**Routing:** `/bbtg:create` uses the HTTP pipeline (`generate-tests`) when the target file has `@RestController`/`@Controller`; otherwise it runs `inspect-batch --list` and uses the batch pipeline when the Job/Runner is listed as an entry point. If neither or both apply, it asks the user.
+
+Running generated batch tests (`/bbtg:run`):
+
+```
+/bbtg:run SettlementJobBatchBlackBoxTest
+```
+
+`/bbtg:run` picks the runner by class name — `*BatchBlackBoxTest`/`*RunBlackBoxTest` go to `run-batch-job`, everything else to `run-tests`. The E2E suite that checks the whole batch pipeline against the sample project is `python3 tests/e2e/batch/run_e2e.py` (select cases with e.g. `--case E2E-B1`; Docker required).
+
+> `$CLAUDE_PLUGIN_ROOT/skills/<x>/cli.py` in the docs is the installed plugin path. When running from a clone of this repository, it is the same as `python3 skills/<x>/cli.py` from the clone root.
 
 ### Test execution: second prompt example
 
@@ -335,7 +351,7 @@ Spring's official in-process `JobLauncherTestUtils` tests run the Job class dire
 
 - Only Spring Batch **5.x** execution is verified. 6.x is detection-only; execution is unverified.
 - Not in this release: `--launcher local` (running without a container), single exec, and metadata-table purge.
-- `plan-tests --entry-kind batch` fails for Jobs whose reader/writer are framework classes with no user start method (`fullScanJob` in the fixture). Write the cases by hand from the rules in the `generate-batch-tests` SKILL.md in that case.
+- For Jobs whose reader/writer are framework classes with no user start method (`fullScanJob` in the fixture), `plan-tests --entry-kind batch` emits a fallback plan built from the batch-map alone (happyPath + missing-required-parameter cases) with a note saying so. Cases generated from that plan must still follow generation rules 1–8 in the `generate-batch-tests` SKILL.md.
 - `inspect-batch` may miss tables accessed only through a Runner, or through a mapper not reached from the step's start method. Runners and entry points whose tables are unknown (`tables: []`, verdict not `partitioned`) take `@ResourceLock("batch:global", mode = READ_WRITE)`, which serializes them against every other batch test (each declares `batch:global` READ) and mitigates this gap. Add the `@ResourceLock` manually for any other missed table.
 - For the full list of discovered defects, see the "파이프라인 실행 중 발견한 사항" (findings during the pipeline run) section of `examples/batch/README.md`.
 
@@ -366,7 +382,7 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### Skill selftests (fixture-independent)
 
-Separately from the fixture integration verification, regressions for 15 skills (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
+Separately from the fixture integration verification, regressions for 15 selftest suites (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
 Most run anywhere immediately, without external dependencies (tree-sitter, Docker, DB).
 
 inspect-stack and inspect-auth are verified only by the fixture tests above; `triage-ci-failures` and the 3 load testing skills (k6/locust/jmeter) have no automated regression tests in this repository.

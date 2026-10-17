@@ -40,9 +40,30 @@
 `run_e2e.py` 는 스크래치 저장소의 `.gitignore` 에 이 런타임 산출물과 `docker/jacoco-*`·`batch-output` 을 넣어 추적하지 않는다 —
 재측정이 추적 파일을 덮어써 E2E-B6 의 소스 복원 검사(`status --porcelain`)가 더러워지지 않게 하기 위해서다.
 
+## 사전 요구사항
+
+| 항목 | 내용 |
+|---|---|
+| Docker | Docker Engine + compose v2 (`docker compose`). db(mysql:8)·wiremock·batch 컨테이너를 띄운다 |
+| JDK 17 | `JAVA_HOME` 을 JDK 17 로 지정한다. `run-batch-job` 이 호스트에서 `mvn`·`java` 를 호출한다 |
+| Maven | `mvn` 이 PATH 에 있어야 한다 (`mvn package` 가 fat jar 를 만든다) |
+| Python | 3.9 이상. 분석 스킬은 `pip install -r requirements.txt`(tree-sitter, tree-sitter-java)를 설치한 Python 으로 실행한다 |
+| 포트 | `13307`(MySQL), `9091`(WireMock) 이 비어 있어야 한다 |
+
+작업 디렉토리는 샘플 프로젝트 복사본(스크래치 git 저장소)이다. 가장 쉬운 방법은 E2E 스크립트가 만들게 하는 것이다:
+
+```bash
+# 저장소 루트에서 — tests/springboot-batch + 이 디렉토리의 docker/·src/test/·.bbtg/ 를 임시 디렉토리에 복사하고 git init·커밋한다
+python3 tests/e2e/batch/run_e2e.py --case E2E-B1 --keep      # 출력의 "workspace: <경로>" 가 작업 디렉토리
+```
+
+직접 만들려면 `tests/springboot-batch` 를 새 디렉토리에 복사하고(`target/`·`.bbtg/` 제외), 이 디렉토리의 `docker/`·`src/test/`·`.bbtg/` 를
+그 위에 덮어쓴 뒤 `git init && git add -A && git commit -m init` 한다. 뮤테이션 게이트는 clean 트리가 필요하다.
+
 ## 실행한 명령
 
-`$CLAUDE_PLUGIN_ROOT` 는 bbtg 플러그인 루트, 작업 디렉토리는 샘플 프로젝트 복사본(스크래치 git 저장소)이다.
+`$CLAUDE_PLUGIN_ROOT` 는 bbtg 플러그인 루트다. 저장소를 clone 해서 쓰는 경우 `$CLAUDE_PLUGIN_ROOT/skills/<x>/cli.py` 는
+clone 경로의 `skills/<x>/cli.py` 와 같다 (예: `export CLAUDE_PLUGIN_ROOT=~/bbtg`). 작업 디렉토리는 위 스크래치 git 저장소다.
 분석 스킬은 `tree-sitter`, `tree-sitter-java` 가 설치된 Python 으로 실행했다. Maven 과 `run-batch-job` 은
 `JAVA_HOME` 을 JDK 17 로 잡은 셸에서 실행했다(`run-batch-job` 이 내부에서 `mvn` 을 호출한다).
 
@@ -51,9 +72,9 @@
 mkdir -p .bbtg/references .bbtg/artifacts && cp db/init-schema.sql .bbtg/references/
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path .      # batch.schema_init.provision_required=true
 cp db/init-schema.sql docker/init-db/00-init-schema.sql
+mvn -q -DskipTests package          # spring-batch-core jar 를 ~/.m2 로 내려받으므로 아래 unzip 보다 먼저 실행한다
 unzip -p ~/.m2/repository/org/springframework/batch/spring-batch-core/5.1.1/spring-batch-core-5.1.1.jar \
   org/springframework/batch/core/schema-mysql.sql > docker/init-db/01-spring-batch-schema.sql
-mvn -q -DskipTests package
 docker compose -f docker/docker-compose.yml -p bbtg-gen up -d db wiremock && docker compose -f docker/docker-compose.yml -p bbtg-gen build batch
 
 # B0 — inspect-batch
@@ -69,7 +90,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . --entry "b
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . --entry "runner PurgeRunner"
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-stack/cli.py --path .
 
-# B2 — plan-tests (Runner 도 --entry-kind batch; fullScanJob 은 rc=1, 아래 '발견 사항' 참조)
+# B2 — plan-tests (Runner 도 --entry-kind batch; fullScanJob 은 대체 계획 + note, 아래 '발견 사항' 4 참조)
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch --batch-map .bbtg/artifacts/batch-map/settlementJob.json
 #   … strictJob / legacyJob / PurgeRunner / fullScanJob 동일
 
@@ -107,8 +128,14 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-mutation/cli.py run \
   --work-dir .
 
 # Runner·진단 (기본 실행은 diagnostic 태그 제외)
-python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py … --test-classes PurgeRunnerRunBlackBoxTest --no-coverage
-python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py … --test-classes TimeoutDiagnosticTest --no-coverage --include-tags diagnostic
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen \
+  --test-classes PurgeRunnerRunBlackBoxTest --no-coverage \
+  --base-package com.example.settle --db-url jdbc:mysql://localhost:13307/settledb --db-user settle_user --db-password settle_pass \
+  --wiremock-url http://localhost:9091
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen \
+  --test-classes TimeoutDiagnosticTest --no-coverage --include-tags diagnostic \
+  --base-package com.example.settle --db-url jdbc:mysql://localhost:13307/settledb --db-user settle_user --db-password settle_pass \
+  --wiremock-url http://localhost:9091          # 의도적으로 실패(타임아웃)하는 진단 테스트
 
 # 정리
 docker compose -f docker/docker-compose.yml -p bbtg-gen down -v --remove-orphans
@@ -211,7 +238,7 @@ E2E 스크립트 (수정함): `surefire_counts` 가 첫 "Tests run" 매치를 �
 
 스킬 결함 (미수정, 기록만):
 
-4. **`plan-tests` 가 fullScanJob 에서 rc=1** ("batch-map 에 사용자 코드 시작 메서드가 없습니다"). reader/writer 가 모두 프레임워크 구현체인 Job 은 계획을 만들지 못한다. 이 Job 은 brief 필수 케이스로 생성했다.
+4. **`plan-tests` 가 fullScanJob 에서 rc=1** ("batch-map 에 사용자 코드 시작 메서드가 없습니다"). reader/writer 가 모두 프레임워크 구현체인 Job 은 계획을 만들지 못했다. 이 Job 은 brief 필수 케이스로 생성했다. **이후 수정됨:** 지금은 rc 0 으로 batch-map 만으로 만든 대체 계획(happyPath + 필수 파라미터 누락 케이스)과 그 사실을 적은 note 를 낸다. 생성할 케이스는 여전히 `generate-batch-tests` SKILL.md 의 규칙 1~8 을 따라야 한다.
 5. **`plan-tests --entry-kind` 에 `runner` 선택지가 없다.** dependency-map 은 `--entry-kind runner` 를 받는데 plan-tests 는 `batch` 로 Runner batch-map 을 받아야 한다.
 6. **`plan-tests` 의 HTTP 범용 시나리오 혼입.** strictJob·legacyJob·PurgeRunner 계획에 `errorPath_code400`("General Bad Request (400)")이 들어가고, settlementJob 의 `errorPath_currency_noData`·`errorPath_orderId_noData` 는 HTTP 호출(`rateClient.getRate`)을 "DB 조회 조건"으로 분류했다. 생성 시 대응: settlementJob 은 4xx 응답 분기(`errorPath_rateBadRequest_jobFails`)로, PurgeRunner 는 unknown mode(exit 2)로 매핑했고 legacyJob 은 입력으로 유발할 실패 분기가 없어 생략했다.
 7. **`--batch-parallelism` 은 동시 컨테이너 상한이 아니다.** 병렬도 2 로 커버리지 실행했을 때 `max_concurrency=9` 가 관측됐다 (JUnit ForkJoin 보상 스레드; `fixed.max-pool-size` 미설정). run-batch-job SKILL.md 의 "동시 배치 컨테이너 수 상한" 서술과 다르다.

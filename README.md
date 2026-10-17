@@ -165,6 +165,20 @@ src/main/java/com/example/settle/SettlementJobConfig.java 의 settlementJob 에 
 
 산출물은 `{Job}BatchBlackBoxTest.java`, Job 별 setup/teardown SQL, WireMock 스텁(실행별 URL 프리픽스 격리)입니다. 실행은 `run-batch-job` 이 담당합니다. 자세한 내용은 아래 "배치(Spring Batch) 테스트" 절을 참고하십시오.
 
+**사전 준비 (배치):** 호스트에 JDK 17(`run-batch-job` 이 호스트에서 `mvn`·`java` 를 호출합니다), Docker + compose v2, 전체 분석용 tree-sitter(`pip install -r requirements.txt`)가 필요하고, 대상 앱은 실행 가능한 jar(Spring Boot fat jar)로 빌드되어야 합니다.
+
+**라우팅:** `/bbtg:create` 는 대상 파일에 `@RestController`/`@Controller` 가 있으면 HTTP 파이프라인(`generate-tests`)을, 없으면 `inspect-batch --list` 를 실행해 진입점으로 등재된 Job/Runner 이면 배치 파이프라인을 씁니다. 어느 쪽도 아니거나 둘 다 해당하면 사용자에게 묻습니다.
+
+생성된 배치 테스트 실행 예시 (`/bbtg:run`):
+
+```
+/bbtg:run SettlementJobBatchBlackBoxTest
+```
+
+`/bbtg:run` 은 클래스 이름으로 실행기를 고릅니다 — `*BatchBlackBoxTest`/`*RunBlackBoxTest` 는 `run-batch-job`, 그 외는 `run-tests`. 배치 파이프라인 전체를 샘플 프로젝트로 검증하는 E2E 는 `python3 tests/e2e/batch/run_e2e.py` 입니다(`--case E2E-B1` 처럼 케이스 지정, Docker 필요).
+
+> 문서의 `$CLAUDE_PLUGIN_ROOT/skills/<x>/cli.py` 는 플러그인 설치 경로입니다. 저장소를 clone 해 직접 실행할 때는 clone 루트에서 `python3 skills/<x>/cli.py` 와 같습니다.
+
 ### 테스트 실행: 두 번째 프롬프트 예시
 
 테스트 코드가 생성되었다면, 이제 실제로 테스트를 실행하고 커버리지를 측정할 차례입니다. Claude Code에서 아래와 같이 요청하세요 (또는 `/bbtg:run` 커맨드 사용):
@@ -335,7 +349,7 @@ Spring 공식 방식인 인프로세스 `JobLauncherTestUtils` 테스트는 Job 
 
 - Spring Batch **5.x** 만 실행을 검증했습니다. 6.x 는 탐지만 지원하며 실행은 미검증입니다.
 - 이번 릴리스에 없는 것: `--launcher local`(컨테이너 없이 로컬 프로세스 실행), 단발 exec, 메타테이블 purge.
-- `plan-tests --entry-kind batch` 는 reader/writer 가 프레임워크 클래스뿐이라 사용자 start 메서드가 없는 Job(fixture 의 `fullScanJob`)에서 실패합니다. 이때는 `generate-batch-tests` SKILL.md 의 규칙으로 케이스를 직접 작성합니다.
+- reader/writer 가 프레임워크 클래스뿐이라 사용자 start 메서드가 없는 Job(fixture 의 `fullScanJob`)에서는 `plan-tests --entry-kind batch` 가 batch-map 만으로 만든 대체 계획(happyPath + 필수 파라미터 누락 케이스)과 그 사실을 적은 note 를 냅니다. 이 계획으로 만드는 케이스도 `generate-batch-tests` SKILL.md 의 생성 규칙 1~8 을 따라야 합니다.
 - `inspect-batch` 는 Runner 를 통해서만 접근하는 테이블이나 Step 시작 메서드에서 닿지 않는 mapper 의 테이블을 놓칠 수 있습니다. Runner 와 테이블을 알 수 없는 진입점(`tables: []`, verdict 가 `partitioned` 아님)은 `@ResourceLock("batch:global", mode = READ_WRITE)` 전역 락으로 다른 모든 배치 테스트(`batch:global` READ)와 직렬화되어 이 누락이 완화됩니다. 그 밖에 누락된 테이블은 `@ResourceLock` 을 수동으로 추가하십시오.
 - 발견된 결함 전체 목록은 `examples/batch/README.md` 의 "파이프라인 실행 중 발견한 사항" 절을 참고하십시오.
 
@@ -370,7 +384,7 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### 스킬 셀프테스트 (fixture 독립)
 
-픽스처 통합 검증과 별개로, 스킬 15개(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
+픽스처 통합 검증과 별개로, 셀프테스트 15스위트(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
 대부분은 외부 의존성(tree-sitter, Docker, DB) 없이 어디서나 바로 실행됩니다.
 
 inspect-stack·inspect-auth 는 위 픽스처 테스트로만 검증되며, `triage-ci-failures` 와 부하 테스트 3종(k6/locust/jmeter)은 이 저장소 안에 자동 회귀 테스트가 없습니다.

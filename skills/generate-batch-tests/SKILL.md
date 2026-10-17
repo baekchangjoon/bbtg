@@ -309,8 +309,6 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 
 ## 한계 (이번 릴리스)
 
-- 이 지시서는 약 300줄로 `generate-tests/SKILL.md`(약 1,700줄)의 절반 이하 목표를 충족한다. 공통 규칙은 복제하지 않고 참조한다.
-
 - Spring Batch 6.x 는 정적 탐지만 지원한다 (`BatchMeta` 의 6.x 컬럼 분기는 합성 스키마로만 검증). 4.x `JobBuilderFactory` 는 미지원.
 - 실행기는 Docker 런처만 지원한다. 로컬 `java -jar` 런처, 단일 exec(`append=true`) 모드, 메타 이력 정리는 후속 릴리스다.
 - DB 는 MySQL/MariaDB/PostgreSQL 만 1차 지원한다 (H2/Oracle 은 `batch.supported=false`).
