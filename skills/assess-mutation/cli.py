@@ -1115,6 +1115,7 @@ def summarize(plan: Dict, results: List[Dict], threshold: float, elapsed: float,
         "threshold": threshold,
         "sample_mutation_score": round(score, 1),
         "verdict": verdict,
+        "mutants_executed": executed,   # REQ-035 수용기준 필드 (= plan_coverage.executed)
         "exit_code": exit_code,
         "run_completed": run_completed,
         "undetermined_reason": undetermined_reason,
@@ -1297,6 +1298,9 @@ def print_report(report: Dict):
         c["denominator"], c.get("planned", c["total"])))
     print("  소요 {}초 (뮤턴트당 평균 {}초)".format(
         report["elapsed_sec"], report["elapsed_per_mutant_sec"]))
+    # 기계 판독용 키=값 (산출물 .result.json 과 같은 키) — E2E·CI 가 표 문구에 의존하지 않도록
+    print("  verdict: {}  mutants_executed: {}".format(
+        report["verdict"], report.get("mutants_executed", (report.get("plan_coverage") or {}).get("executed", 0))))
     print("  test-cmd: {}".format((report.get("commands") or {}).get("test_cmd", "(미기록)")))
     scope = ((report.get("commands") or {}).get("test_scope") or {})
     if scope.get("scope") == "unrestricted":
