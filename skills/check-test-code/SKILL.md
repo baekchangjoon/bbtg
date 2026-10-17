@@ -145,12 +145,12 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile scheduled 
 
 | 규칙 | 구분 | 내용 |
 |------|------|------|
-| SB1 | 위반 | 인프로세스 실행(화이트박스) 금지: `@SpringBootTest`, `SpringApplication.run(`, `@EnableScheduling`, `@EnableAsync`, `SchedulerFactoryBean`, 대상 스케줄러 클래스 직접 생성(`new SettleScheduler(…)`; batch-map `start_method.class` 및 런처에 넘기는 `"pkg.Class#method"` 의 클래스) |
-| SB2 | 위반 | `InvokeLauncher.launch`/`ScheduledLauncher.start`/`awaitDb` 를 부르는 테스트에 `assert*` 인자로 `s.db().count/decimal/string/query…`·`Db` 조회 결과·`QuartzMeta` 결과(또는 그 파생 변수·조회 헬퍼)가 없음. `invoke().ok()` 만으로는 통과하지 않는다. 문자열 리터럴 속 마커는 근거가 아님 |
+| SB1 | 위반 | 인프로세스 실행(화이트박스) 금지: `@SpringBootTest`, `SpringApplication.run(`, `@EnableScheduling`, `@EnableAsync`, `SchedulerFactoryBean`, 대상 스케줄러 클래스 직접 생성(`new SettleScheduler(…)`, FQN 형태 포함; batch-map `start_method.class`·`quartz.job_class` 및 런처에 넘기는 `"pkg.Class#method"` 의 클래스) |
+| SB2 | 위반 | `InvokeLauncher.launch`/`ScheduledLauncher.start`/`awaitDb` 를 부르는 테스트에 `assert*` 인자로 `s.db().count/decimal/string/query…`·`Db` 조회 결과(또는 그 파생 변수·조회 헬퍼)가 없음. `QuartzMeta` 결과는 관측 보조일 뿐 근거로 인정하지 않는다. `invoke().ok()` 만으로는 통과하지 않는다. 문자열 리터럴 속 마커는 근거가 아님 |
 | SB3 | 위반 | 런처/`awaitDb` 호출 **각각**에 리터럴 `Duration.ofX(N)` 이 없거나(상수·변수 불가) 10분 초과 |
 | SB4 | 위반 | `isolation.mode=db_per_test`: `TestSchema.create` 없이 static `Db.` 로 DB 접근, 또는 `TestSchema` 를 try-with-resources / finally 의 `drop()`·`close()` 로 정리하지 않음. `isolation.mode=lock`: `parallel_safety.tables` 별 `@ResourceLock("table:<NAME>", mode=READ_WRITE)` 누락 |
 | SB5 | 위반 | setup(`executeFile`/`execute`/`WireMockStubs.register`)이 런처 호출 뒤에 있음, 또는 `ScheduledLauncher` 를 try-with-resources / `finally { stop(); }` 밖에서 사용 |
-| SB6 | 위반 | `assert*` 인자에서 `stdout()`/`stderr()`/`awaitLog` 를 단언(마지막 인자인 메시지 용도 `r.stderr()` 는 허용) — 로그는 계약이 아님 |
+| SB6 | 위반 | `assert*` 인자에서 `stdout()`/`stderr()`/`awaitLog` 를 단언(값 인자 개수를 넘는 뒤쪽 인자, 즉 assertTrue 의 2번째·assertEquals 의 3번째 메시지 인자는 허용) — 로그는 계약이 아님 |
 | SB7 | 위반 | 클래스 수준 `@ResourceLock("batch:global", mode = READ)` 누락(READ_WRITE 는 허용) |
 
 한계: SB2~SB6 은 테스트 메서드 본문에 런처 호출이 직접 보일 때만 적용한다. 런처를 감싼 헬퍼 메서드는 추적하지 않는다(조회 헬퍼는 SB2 에서만 추적).

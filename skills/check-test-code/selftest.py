@@ -1123,6 +1123,17 @@ check("REQ-142: READ_WRITE 허용", _has("[SB7]", _SOK.replace("ResourceAccessMo
 check("REQ-137: 1차 batch 프로파일은 s.db() 조회를 BB2 근거로 인정", ctc._BB_QUERY.search("s.db().count(x)") is not None, True)
 
 
+check("SB6: assertEquals 값 인자 stdout → SB6", _has("[SB6]", _SOK.replace('assertTrue(r.invoke().ok(), r.stderr());', 'assertEquals("settle done", r.stdout());')), True)
+check("SB6: assertEquals 값 인자 stderr().trim() → SB6", _has("[SB6]", _SOK.replace('assertTrue(r.invoke().ok(), r.stderr());', 'assertEquals("", r.stderr().trim());')), True)
+check("SB6: assertEquals 3번째 메시지 stderr 는 허용", _has("[SB6]", _SOK.replace('assertEquals(0, s.db().count("SELECT COUNT(*) FROM ORDERS WHERE status = \'PENDING\'"));', 'assertEquals(0, s.db().count("SELECT COUNT(*) FROM ORDERS WHERE status = \'PENDING\'"), r.stderr());')), False)
+_MULTI = _SPROP.replace("try (ScheduledLauncher app = ScheduledLauncher.start(", "try (Closeable c = open(); ScheduledLauncher app = ScheduledLauncher.start(")
+check("SB5: 다중 자원 try 의 ScheduledLauncher 인정", _has("[SB5]", _MULTI), False)
+check("SB4: 앞선 자원 뒤의 TestSchema 인정", _has("[SB4]", _SOK.replace("try (TestSchema s = TestSchema.create(tid)) {", "try (Closeable c = open(); TestSchema s = TestSchema.create(tid)) {")), False)
+check("SB5: finally 안 중첩 블록 뒤 stop()", _has("[SB5]", _SPROP.replace("try (ScheduledLauncher app = ScheduledLauncher.start(", "ScheduledLauncher app = ScheduledLauncher.start(").replace("}                                                                                           // stop() → docker stop/rm", "} finally { if (a) { b(); } app.stop(); }")), False)
+check("SB1: FQN new → SB1", _has("[SB1]", _SOK.replace("String tid =", "new com.example.settle.schedule.SettleScheduler(null); String tid =")), True)
+check("SB1: quartz job_class → SB1", _has("[SB1]", _SOK.replace("String tid =", "new SettleJob(); String tid =").replace("SettleScheduler#settleDaily", "x#y"), {**_BM_SCHED, "kind": "quartz_job", "quartz": {"job_class": "com.example.settle.SettleJob"}}), True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

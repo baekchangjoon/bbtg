@@ -1061,9 +1061,15 @@ _SB_LAUNCH = re.compile(r'(InvokeLauncher\.launch|ScheduledLauncher\.start|\.awa
 _SB_SETUP = re.compile(r'\.(executeFile|execute)\s*\(|WireMockStubs\.register\s*\(')
 _SB_LOG_ASSERT = re.compile(r'\.(stdout|stderr|awaitLog)\s*\(')
 _SB_SCHEMA_CREATE = re.compile(r'TestSchema\.create\s*\(')
-_SB_SCHEMA_TRY = re.compile(r'try\s*\((?:[^)]*;)?\s*TestSchema\s+\w+\s*=\s*TestSchema\.create')
+_SB_SCHEMA_TRY = re.compile(r'\bTestSchema\s+\w+\s*=\s*TestSchema\.create')
 _SB_SCHEMA_DROP = re.compile(r'\.(drop|close)\s*\(\s*\)')
-_SB_LAUNCHER_TRY = re.compile(r'try\s*\((?:[^)]*;)?\s*ScheduledLauncher\s+\w+\s*=')
+_SB_LAUNCHER_TRY = re.compile(r'\bScheduledLauncher\s+\w+\s*=')
+_SB_TRY_OPEN = re.compile(r'\btry\s*\(')
+_SB_FINALLY_OPEN = re.compile(r'\bfinally\s*\{')
+# assert* 의 "값" 인자 개수 — 그 뒤 인자는 메시지로 보고 SB6 검사에서 제외한다
+_SB_ASSERT_ARITY = {"assertTrue": 1, "assertFalse": 1, "assertNull": 1, "assertNotNull": 1,
+                    "assertEquals": 2, "assertNotEquals": 2, "assertSame": 2, "assertNotSame": 2,
+                    "assertArrayEquals": 2, "assertThrows": 2}
 _SB_LAUNCHER_VAR = re.compile(r'ScheduledLauncher\s+(\w+)\s*=\s*ScheduledLauncher\.start')
 _SB_DB_ACCESS = re.compile(r'\bDb\.(execute|executeFile|count|decimal|string|update)\s*\(')
 _SB_ENTRY_CLASS = re.compile(r'"([\w.]+)#\w+"')
@@ -1087,6 +1093,16 @@ def _split_top_level_args(arg_src: str) -> list:
     return parts
 
 
+def _sb_try_resources(body: str) -> str:
+    """try-with-resources 의 자원 선언부 텍스트(괄호 균형 기준)를 모두 이어 붙인다."""
+    return "\n".join(_paren_content(body, m.end() - 1) for m in _SB_TRY_OPEN.finditer(body))
+
+
+def _sb_finally_bodies(body: str) -> str:
+    """finally { … } 블록 본문(중괄호 균형 기준)을 모두 이어 붙인다."""
+    return "\n".join(body[m.end():_match_brace(body, m.end() - 1)] for m in _SB_FINALLY_OPEN.finditer(body))
+
+
 def analyze_scheduled_rules(java_code: str, masked: str, methods: list, batch_map):
     violations, warnings = [], []
     for kw in _SB1_FORBIDDEN:
@@ -1096,10 +1112,13 @@ def analyze_scheduled_rules(java_code: str, masked: str, methods: list, batch_ma
     start_cls = ((batch_map or {}).get("start_method") or {}).get("class", "")
     if start_cls:
         target_classes.add(start_cls.rsplit(".", 1)[-1])
+    quartz_cls = ((batch_map or {}).get("quartz") or {}).get("job_class", "")
+    if quartz_cls:
+        target_classes.add(quartz_cls.rsplit(".", 1)[-1])
     for fq in _SB_ENTRY_CLASS.findall(java_code):         # 런처에 넘기는 "pkg.Class#method" 의 클래스
         target_classes.add(fq.rsplit(".", 1)[-1])
     for cls in sorted(target_classes):
-        if re.search(r'\bnew\s+%s\s*\(' % re.escape(cls), masked):
+        if re.search(r'\bnew\s+(?:[\w.]+\.)?%s\s*\(' % re.escape(cls), masked):
             violations.append("[SB1] 대상 스케줄러 클래스를 직접 생성합니다: new %s(…)" % cls)
     helpers = _bb_query_helpers(methods)
     iso_mode = ((batch_map or {}).get("isolation") or {}).get("mode", "db_per_test")
@@ -1123,19 +1142,21 @@ def analyze_scheduled_rules(java_code: str, masked: str, methods: list, batch_ma
                 violations.append("[SB3] %s(): %s 타임아웃 %ds 가 10분을 넘습니다" % (m.name, label, secs))
         for a in _BB_ASSERT.finditer(body):
             parts = _split_top_level_args(body[a.end():_match_brace(body, a.end() - 1)])
-            checked = parts[:-1] if len(parts) >= 2 and _SB_LOG_ASSERT.search(parts[-1]) else parts   # 마지막 인자가 메시지(stderr 등)면 제외
+            arity = _SB_ASSERT_ARITY.get(a.group(1))
+            checked = parts[:arity] if arity else parts      # 값 인자 개수를 넘는 뒤쪽 인자는 메시지 — 제외
             if any(_SB_LOG_ASSERT.search(x) for x in checked):
                 violations.append("[SB6] %s(): 로그/출력(stdout·stderr·awaitLog)을 단언합니다 — 메시지는 계약이 아닙니다" % m.name)
                 break
         starts = [c.start() for c in launches if c.group(1) != ".awaitDb"]
         if starts and any(s.start() > min(starts) for s in _SB_SETUP.finditer(body)):
             violations.append("[SB5] %s(): setup(executeFile/execute/WireMockStubs.register)이 런처 호출 뒤에 있습니다 — 발화 시점에 대상 행이 없습니다" % m.name)
-        if _SB_LAUNCHER_VAR.search(body) and not _SB_LAUNCHER_TRY.search(body) and not re.search(r'finally\s*\{[^}]*\.stop\(\)', body):
+        resources, finals = _sb_try_resources(body), _sb_finally_bodies(body)
+        if _SB_LAUNCHER_VAR.search(body) and not _SB_LAUNCHER_TRY.search(resources) and not re.search(r'\.stop\s*\(\s*\)', finals):
             violations.append("[SB5] %s(): ScheduledLauncher 는 try-with-resources 또는 finally { stop(); } 안에서만 사용합니다" % m.name)
         if iso_mode == "db_per_test":
             if not _SB_SCHEMA_CREATE.search(body) and _SB_DB_ACCESS.search(body):
                 violations.append("[SB4] %s(): db_per_test 격리인데 TestSchema.create 없이 DB 에 접근합니다" % m.name)
-            if _SB_SCHEMA_CREATE.search(body) and not _SB_SCHEMA_TRY.search(body) and not (re.search(r'finally\s*\{', body) and _SB_SCHEMA_DROP.search(body)):
+            if _SB_SCHEMA_CREATE.search(body) and not _SB_SCHEMA_TRY.search(resources) and not _SB_SCHEMA_DROP.search(finals):
                 violations.append("[SB4] %s(): TestSchema 는 try-with-resources 또는 finally 안의 drop()/close() 로 정리해야 합니다" % m.name)
     locks = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(masked_class_header(java_code))}
     if _SB_LAUNCH.search(masked):
