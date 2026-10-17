@@ -279,6 +279,178 @@ check("REQ-002: .start(s()).next(s()) 단일 Step", [x["name"] for x in _call["s
 _ch = _job(NOVAL.replace("chunk(100, tx)", "chunk(CHUNK, tx)"))
 check("REQ-002: 비숫자 chunk", (_ch["steps"][0]["type"], _ch["steps"][0]["chunk_size"], any("chunk 크기" in w for w in _ch["warnings"])), ("chunk", None, True))
 
+# ── final fix round: 병렬 안전 판정 보수화 (A1~A4, H1, H3, H8, H9, E1, E2) ──
+WRITER_SQL = "INSERT INTO SETTLEMENT (ORDER_ID) VALUES (:orderId)"
+_V = lambda j: j["parallel_safety"]["verdict"]  # noqa: E731
+_ACC = lambda j: {t["name"]: t["access"] for t in j["parallel_safety"]["tables"]}  # noqa: E731
+_RS = lambda j, frag: any(frag in r for r in j["parallel_safety"]["reasons"])  # noqa: E731
+
+j = _job(NOVAL.replace(WRITER_SQL, "MERGE INTO SETTLEMENT S USING DUAL ON (S.ORDER_ID = :orderId) WHEN NOT MATCHED THEN INSERT (ORDER_ID) VALUES (:orderId)"))
+check("REQ-005: A1 MERGE writer → unknown + SETTLEMENT read_write", (_V(j), j["steps"][0]["writer"]["write_mode"], _ACC(j).get("SETTLEMENT")), ("unknown", "upsert", "read_write"))
+j = _job(NOVAL.replace(WRITER_SQL, "INSERT INTO SETTLEMENT (ORDER_ID) VALUES (:orderId) ON DUPLICATE KEY UPDATE ORDER_ID = ORDER_ID"))
+check("REQ-005: A1 INSERT … ON DUPLICATE KEY → upsert → unknown", (_V(j), j["steps"][0]["writer"]["write_mode"]), ("unknown", "upsert"))
+j = _job(NOVAL.replace('.sql("%s")' % WRITER_SQL, ".sql(INSERT_SQL)"))
+check("REQ-005: A1 변수 SQL writer → unknown", (_V(j), j["steps"][0]["writer"]["static_sql"], _RS(j, "정적 추출 불가")), ("unknown", False, True))
+j = _job(NOVAL.replace(WRITER_SQL, "TRUNCATE TABLE SETTLEMENT"))
+check("REQ-005: A1 TRUNCATE writer → shared_scan + read_write", (_V(j), _ACC(j).get("SETTLEMENT")), ("shared_scan", "read_write"))
+
+WRITER_BEAN = NOVAL[NOVAL.index("  @Bean\n  public JdbcBatchItemWriter<Order> w("):NOVAL.rindex("}")]
+PURGE_WRITER = '''package a;
+import org.springframework.batch.item.Chunk;
+import org.springframework.batch.item.ItemWriter;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+@Component
+public class OrderPurgeWriter implements ItemWriter<Order> {
+  private final JdbcTemplate jdbc;
+  public OrderPurgeWriter(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+  public void write(Chunk<? extends Order> items) { jdbc.update("UPDATE ORDERS SET STATUS = 'DONE'"); jdbc.update("DELETE FROM SETTLEMENT"); }
+}
+'''
+j = _job(NOVAL.replace(WRITER_BEAN, "").replace("JdbcBatchItemWriter<Order> w)", "OrderPurgeWriter w)"), {"a/OrderPurgeWriter.java": PURGE_WRITER})
+check("REQ-005: H1 커스텀 writer 가 UPDATE ORDERS → partitioned 아님(unknown)", _V(j), "unknown")
+check("REQ-005: H1 커스텀 writer 본문 테이블 READ_WRITE 합산", _ACC(j), {"ORDERS": "read_write", "SETTLEMENT": "read_write"})
+LAMBDA_W = NOVAL.replace(WRITER_BEAN, '''  @Bean
+  public org.springframework.batch.item.ItemWriter<Order> w(org.springframework.jdbc.core.JdbcTemplate jdbc) {
+    return items -> jdbc.update("UPDATE ORDERS SET STATUS = 'DONE'");
+  }
+''').replace("JdbcBatchItemWriter<Order> w)", "org.springframework.batch.item.ItemWriter<Order> w)")
+j = _job(LAMBDA_W)
+check("REQ-005: H1 람다 writer → unknown + ORDERS read_write", (_V(j), _ACC(j).get("ORDERS")), ("unknown", "read_write"))
+JPA_W = NOVAL.replace(WRITER_BEAN, '''  @Bean
+  public org.springframework.batch.item.database.JpaItemWriter<Order> w(jakarta.persistence.EntityManagerFactory emf) {
+    return new org.springframework.batch.item.database.builder.JpaItemWriterBuilder<Order>().entityManagerFactory(emf).build();
+  }
+''').replace("JdbcBatchItemWriter<Order> w)", "org.springframework.batch.item.database.JpaItemWriter<Order> w)")
+j = _job(JPA_W)
+check("REQ-005: H1 JPA writer(SQL 없음) → unknown", (_V(j), _RS(j, "정적 추출 불가")), ("unknown", True))
+
+j = _job(NOVAL.replace(".start(s)", ".start(s).next(otherStep)"))
+check("REQ-005: A2 Step Bean 미해결 → unknown", (_V(j), _RS(j, "otherStep")), ("unknown", True))
+j = _job(NOVAL.replace(".reader(rd)", ".reader(new MyReader(ds))"))
+check("REQ-005: A2 chunk reader 미해결 → unknown", (_V(j), _RS(j, "reader 를 해석하지 못함")), ("unknown", True))
+CLEANUP = '''package a;
+import org.springframework.batch.core.StepContribution;
+import org.springframework.batch.core.scope.context.ChunkContext;
+import org.springframework.batch.core.step.tasklet.Tasklet;
+import org.springframework.batch.repeat.RepeatStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+public class CleanupTasklet implements Tasklet {
+  private final JdbcTemplate jdbc;
+  public CleanupTasklet(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+  public RepeatStatus execute(StepContribution c, ChunkContext chunkContext) {
+    Object runDate = chunkContext.getStepContext().getJobParameters().get("runDate");
+    Long batchNo = chunkContext.getStepContext().getStepExecution().getJobParameters().getLong("batchNo");
+    jdbc.update("DELETE FROM ORDER_ARCHIVE WHERE RUN_DATE = ?", runDate);
+    return RepeatStatus.FINISHED;
+  }
+}
+'''
+TASKLET_JOB = NOVAL.replace(".start(s)", ".start(s).next(cleanup)")
+TASKLET_JOB = TASKLET_JOB[:TASKLET_JOB.rfind("}")] + '''  @Bean
+  public Step cleanup(JobRepository r, PlatformTransactionManager tx, CleanupTasklet t) {
+    return new StepBuilder("cleanup", r).tasklet(t, tx).build();
+  }
+}
+'''
+j = _job(TASKLET_JOB, {"a/CleanupTasklet.java": CLEANUP})
+check("REQ-005: A2/H1 사용자 Tasklet → unknown", (_V(j), _RS(j, "사용자 Tasklet")), ("unknown", True))
+check("REQ-005: H1 Tasklet SQL 테이블 READ_WRITE 합산", _ACC(j).get("ORDER_ARCHIVE"), "read_write")
+check("REQ-003: E1 chunkContext…getJobParameters().get / getLong 탐지",
+      sorted((a["name"], a["java_type"]) for a in j["input_axes"] if a["axis"] == "job_parameter" and a["name"] in ("runDate", "batchNo")),
+      [("batchNo", "Long"), ("runDate", "")])
+INLINE_T = NOVAL.replace(".start(s)", ".start(s).next(cleanup)")
+INLINE_T = INLINE_T[:INLINE_T.rfind("}")] + '''  @Bean
+  public Step cleanup(JobRepository r, PlatformTransactionManager tx, org.springframework.jdbc.core.JdbcTemplate jdbc) {
+    return new StepBuilder("cleanup", r).tasklet((c, ctx) -> { jdbc.update("DELETE FROM ORDER_ARCHIVE"); return null; }, tx).build();
+  }
+}
+'''
+j = _job(INLINE_T)
+check("REQ-005: A2 인라인 람다 Tasklet → unknown + 테이블 합산", (_V(j), _ACC(j).get("ORDER_ARCHIVE")), ("unknown", "read_write"))
+FLOW_J = NOVAL.replace(".start(s).build()", ".start(f).end().build()")
+FLOW_J = FLOW_J[:FLOW_J.rfind("}")] + '''  @Bean
+  public org.springframework.batch.core.job.flow.Flow f(Step s) {
+    return new org.springframework.batch.core.job.builder.FlowBuilder<org.springframework.batch.core.job.flow.Flow>("f").start(s).build();
+  }
+}
+'''
+j = _job(FLOW_J)
+check("REQ-005: A2 Flow Bean → unknown", (_V(j), _RS(j, "Flow Bean")), ("unknown", True))
+
+WHERE_SRC = "WHERE PARTNER_ID = ? AND STATUS = 'PAID'"
+j = _job(NOVAL.replace(WHERE_SRC, "WHERE STATUS <> ?"))
+check("REQ-005: A3 `status <> ?` → shared_scan (비등호)", (_V(j), _RS(j, "비등호/OR")), ("shared_scan", True))
+j = _job(NOVAL.replace(WHERE_SRC, "WHERE (? IS NULL OR PARTNER_ID = ?)")
+         .replace("ps.setString(1, partnerId)", "{ ps.setString(1, partnerId); ps.setString(2, partnerId); }"))
+check("REQ-005: A3 `? IS NULL OR col = ?` → shared_scan", (_V(j), j["parallel_safety"]["partition_keys"], _RS(j, "비등호/OR")), ("shared_scan", [], True))
+_IN_SIG = "JdbcCursorItemReader<Order> rd(DataSource ds, @Value(\"#{jobParameters['partnerId']}\") String partnerId, @Value(\"#{jobParameters['regions']}\") String regions)"
+j = _job(NOVAL.replace(_RD_SIG, _IN_SIG).replace(WHERE_SRC, "WHERE PARTNER_ID = :partnerId AND REGION IN (:regions)"))
+check("REQ-005: A3 `col = ? AND other IN (:ids)` → partitioned", (_V(j), j["parallel_safety"]["partition_keys"]), ("partitioned", ["partnerId", "regions"]))
+j = _job(NOVAL.replace(WHERE_SRC, "WHERE PARTNER_ID = ? AND STATUS = 'OR'"))
+check("REQ-005: A3 문자열 리터럴 안의 OR 는 무시", _V(j), "partitioned")
+
+j = _job(NOVAL.replace("FROM ORDERS WHERE", "FROM demo.`ORDERS` WHERE"))
+check("REQ-005: A4 reader schema·인용 테이블 → ORDERS", (_V(j), _ACC(j).get("ORDERS")), ("partitioned", "read"))
+j = _job(NOVAL.replace("SELECT ORDER_ID FROM ORDERS WHERE PARTNER_ID = ? AND STATUS = 'PAID'",
+                       "SELECT * FROM (SELECT ORDER_ID FROM ORDERS) t WHERE t.PARTNER_ID = ?"))
+check("REQ-005: A4 reader SQL 에서 테이블 0개(서브셀렉트) → unknown", (_V(j), _RS(j, "테이블을 추출하지 못함")), ("unknown", True))
+
+TB = NOVAL.replace('.sql("SELECT ORDER_ID FROM ORDERS WHERE PARTNER_ID = ? AND STATUS = \'PAID\'")',
+                   '.sql("""\n            SELECT ORDER_ID FROM ORDERS\n            WHERE PARTNER_ID = ? AND STATUS = \'PAID\'\n            """)')
+j = _job(TB)
+check("REQ-002: H3 텍스트 블록 reader SQL → partitioned 유지", (_V(j), j["steps"][0]["reader"]["sql"]),
+      ("partitioned", "SELECT ORDER_ID FROM ORDERS WHERE PARTNER_ID = ? AND STATUS = 'PAID'"))
+j = _job(NOVAL.replace('.sql("SELECT ORDER_ID FROM ORDERS WHERE PARTNER_ID = ? AND STATUS = \'PAID\'")', '.sql("")'))
+check("REQ-005: H3 빈 SQL → None → unknown", (j["steps"][0]["reader"]["sql"], _V(j)), (None, "unknown"))
+check("REQ-010: H3 JobNotFound 는 LookupError 가 아님 (IndexError 를 삼키지 않음)", issubclass(detect.JobNotFound, LookupError), False)
+import subprocess as _sp  # noqa: E402
+_r = _src_root({**BASE, "a/JobCfg.java": JOB_BASIC})
+_cp = _sp.run([sys.executable, str(_SKILL / "cli.py"), "--path", str(_r.parent.parent.parent), "--job", "noSuchJob", "--no-save"],
+              capture_output=True, text=True)
+check("REQ-010: H3 없는 Job → rc 1 + ERROR: Job not found (traceback 없음)",
+      (_cp.returncode, "ERROR: Job not found" in _cp.stderr, "Traceback" in _cp.stderr), (1, True, False))
+
+UNGUARDED = '''package a;
+import org.springframework.boot.CommandLineRunner;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+@Component
+public class Cleaner implements CommandLineRunner {
+  private final JdbcTemplate jdbc;
+  public Cleaner(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+  public void run(String... a) { jdbc.update("DELETE FROM SETTLEMENT"); }
+}
+'''
+j = _job(NOVAL, {"a/Cleaner.java": UNGUARDED})
+check("REQ-008: H9 가드 없는 Runner 공존 경고", any("가드 없는 Runner a.Cleaner" in w for w in j["warnings"]), True)
+j = _job(NOVAL, {"a/PurgeRunner.java": RUNNER})
+check("REQ-008: H9 --mode 가드 Runner 는 경고 없음", any("가드 없는 Runner" in w for w in j["warnings"]), False)
+
+NONOPT = '''package a;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+public class FileRunner implements ApplicationRunner {
+  public void run(ApplicationArguments args) { for (String f : args.getNonOptionArgs()) {} String t = args.getOptionValues("target").get(0); }
+}
+'''
+_fr = detect.analyze_runner("a.FileRunner", _src_root({"a/FileRunner.java": NONOPT}), PARSER)
+check("REQ-008: E2 getNonOptionArgs/getOptionValues 축", [a["name"] for a in _fr["input_axes"]], ["--target", "nonOption[]"])
+
+_LD = (JOB_BASIC.replace('new String[]{"partnerId"}, new String[]{"bbtg.tid"}', 'new String[]{"asOf"}, new String[]{"dryRun"}')
+       .replace("@Value(\"#{jobParameters['partnerId']}\") String partnerId", "@Value(\"#{jobParameters['asOf']}\") java.time.LocalDate asOf")
+       .replace("ps.setString(1, partnerId)", "ps.setObject(1, asOf)"))
+j = _job(_LD)
+check("REQ-004: H8 LocalDate 키는 식별 파라미터에서 제외 + 사유", (j["launch"]["identity_param"], any("asOf 제외" in w for w in j["warnings"])), (None, True))
+j = _job(_LD.replace("java.time.LocalDate asOf", "Long asOf").replace("ps.setObject(1, asOf)", "ps.setLong(1, asOf)"))
+check("REQ-004: H8 Long 키는 식별 파라미터", j["launch"]["identity_param"], {"name": "asOf", "injected": False, "java_type": "Long"})
+
+_FIX = _SKILL.parent.parent / "tests" / "springboot-batch" / "src" / "main" / "java"
+_strict = detect.analyze_job("strictJob", _FIX, PARSER, BUILD)
+check("REQ-003: E1 fixture strictJob rejects_unknown == true", _strict["launch"]["parameters_contract"]["rejects_unknown"], True)
+_settle = detect.analyze_job("settlementJob", _FIX, PARSER, BUILD)
+check("REQ-005: fixture settlementJob 은 여전히 partitioned", (_V(_settle), _ACC(_settle)), ("partitioned", {"ORDERS": "read", "SETTLEMENT": "insert"}))
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:

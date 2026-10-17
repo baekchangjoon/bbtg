@@ -49,7 +49,7 @@ def main():
         return
     try:
         job = detect.analyze_job(a.job, src_root, parser, build) if a.job else detect.analyze_runner(a.runner, src_root, parser)
-    except LookupError as exc:
+    except detect.JobNotFound as exc:            # IndexError 등 LookupError 하위 버그는 삼키지 않고 traceback 으로 드러낸다
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(1)
     prev = out_dir / (job["file_stem"] + ".json")

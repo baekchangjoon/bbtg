@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -97,7 +98,8 @@ def _resolve_entity_table_name(entity_name: str, src_root: Path, parser: JavaPar
     for java_file in src_root.rglob(f"{entity_name}.java"):
         try:
             content = java_file.read_text(encoding="utf-8")
-        except Exception:
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            print("WARN: %s 읽기 실패 — 건너뜀 (%s)" % (java_file, exc), file=sys.stderr)
             continue
 
         # Check if it's an @Entity class
@@ -123,7 +125,8 @@ def find_mybatis_sql(mapper_fqn: str, method_id: str, mapper_root: Path) -> Mapp
     for xml_file in mapper_root.rglob("*.xml"):
         try:
             content = xml_file.read_text(encoding="utf-8")
-        except Exception:
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            print("WARN: %s 읽기 실패 — 건너뜀 (%s)" % (xml_file, exc), file=sys.stderr)
             continue
 
         # Check namespace matches
@@ -157,12 +160,19 @@ def find_mybatis_sql(mapper_fqn: str, method_id: str, mapper_root: Path) -> Mapp
 
 
 def extract_tables_from_sql(sql: str, sql_type: str) -> list[TableInfo]:
-    """Extract table names and columns from SQL."""
+    """Extract table names and columns from SQL.
+
+    `schema.table` 은 `TABLE` 로, 백틱/큰따옴표/대괄호 인용은 벗겨서 canonical 이름을 돌려준다.
+    서브셀렉트 `FROM (SELECT …) t` 는 테이블로 세지 않는다 (호출자가 0개를 판정 불가로 다룬다).
+    """
     # Clean MyBatis dynamic SQL tags
     clean = re.sub(r'<[^>]+>', ' ', sql)
     clean = re.sub(r'#\{[^}]+\}', '?', clean)
     clean = re.sub(r'\$\{[^}]+\}', '?', clean)
     clean = re.sub(r'\s+', ' ', clean).strip()
+    # 인용 식별자·스키마 접두사 정규화: `demo`.`ORDERS` / "orders" / demo.ORDERS → ORDERS (컬럼 alias.col 은 유지)
+    clean = re.sub(r'[`"\[](\w+)[`"\]]', r'\1', clean)
+    clean = re.sub(r'\b(FROM|JOIN|INTO|UPDATE)\s+(?:\w+\s*\.\s*)+(\w+)', r'\1 \2', clean, flags=re.IGNORECASE)
 
     tables = []
     seen = set()
@@ -185,7 +195,7 @@ def extract_tables_from_sql(sql: str, sql_type: str) -> list[TableInfo]:
             for segment in part.split(","):
                 segment = segment.strip()
                 # Extract first word (table name)
-                tm = re.match(r'(\w+)', segment)
+                tm = re.match(r'(?:\w+\s*\.\s*)*(\w+)', segment)   # 콤마 조인의 schema.table 도 마지막 세그먼트
                 if tm:
                     tname = tm.group(1).upper()
                     if tname in ("SELECT", "WHERE", "AND", "OR", "ON", "AS", "SET",

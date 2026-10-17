@@ -2,48 +2,85 @@
 """parallel_safety 판정·identity_param 선택·override·external_isolation 병합 (spec §5.1~5.3)."""
 from __future__ import annotations
 
-_FREE_TYPES = {"String", "Long", "Integer", "Date", "LocalDate",
-               "java.lang.String", "java.lang.Long", "java.lang.Integer", "java.util.Date", "java.time.LocalDate"}
+# 식별 파라미터로 고유화할 수 있는 자유 값 타입 — spec §5.3 표("String/Long/Date 키"). Integer/LocalDate 등은 고유값 생성 규칙이 없어 제외
+_FREE_TYPES = {"String", "Long", "Date", "java.lang.String", "java.lang.Long", "java.util.Date"}
 _VERDICTS = ("partitioned", "shared_scan", "unknown")
+_RANK = {"partitioned": 0, "shared_scan": 1, "unknown": 2}
 
 
-def judge_parallel_safety(job: dict, tables_access: dict) -> dict:
+def judge_parallel_safety(job: dict, tables_access: dict, issues=None) -> dict:
+    """spec §5.1 판정. 거짓 partitioned 가 가장 위험하므로 정적으로 확신할 수 없는 경로는 모두 unknown/shared_scan 으로 내린다."""
     reasons, partition_keys = [], []
-    verdict = "partitioned"
+    state = {"verdict": "partitioned"}
+
+    def demote(to: str, why: str):
+        if _RANK[to] > _RANK[state["verdict"]]:
+            state["verdict"] = to
+        reasons.append(why)
+
+    def mark_rw(tables):
+        for t in tables or []:
+            tables_access[t] = "read_write"
+
     if job.get("parallel_hint"):
-        verdict = "unknown"
-        reasons.append("split 플로우 — 병렬 Step 의 테이블 접근을 정적으로 판정하지 않음")
+        demote("unknown", "split 플로우 — 병렬 Step 의 테이블 접근을 정적으로 판정하지 않음")
+    for why in issues or []:
+        demote("unknown", why)
     for s in job["steps"]:
+        mark_rw(s.get("source_tables"))
         rd = s.get("reader") or {}
+        wr = s.get("writer") or {}
+        if s.get("type") == "chunk":
+            if not rd:
+                demote("unknown", "Step %s: reader 를 해석하지 못함 — 입력 범위 미상" % s.get("name"))
+            if not wr:
+                demote("unknown", "Step %s: writer 를 해석하지 못함 — 출력 범위 미상" % s.get("name"))
         if rd.get("static_sql") is False:
-            verdict = "unknown"
-            reasons.append("Reader %s 의 SQL 정적 추출 불가 (커스텀 ItemReader)" % rd.get("class"))
-            for t in (s.get("writer") or {}).get("output_tables", []):
-                tables_access[t] = "read_write"
+            demote("unknown", "Reader %s 의 SQL 정적 추출 불가 (커스텀 ItemReader)" % rd.get("class"))
+            mark_rw(wr.get("output_tables"))
+            mark_rw(rd.get("source_tables"))
+        elif rd.get("static_sql") and not rd.get("input_tables"):
+            demote("unknown", "Reader %s 의 SQL 에서 테이블을 추출하지 못함 (서브셀렉트/동적 SQL)" % rd.get("class"))
         elif rd.get("input_tables"):
             bound = rd.get("where_bound_to") or {}
-            if bound:
-                for ref in bound.values():
+            pbound = rd.get("partition_bound_to")
+            if pbound is None:                       # 이전 산출물 호환: 연산자 정보가 없으면 바인딩 전체를 쓴다
+                pbound = bound
+            if pbound:
+                for ref in pbound.values():
                     key = ref[ref.find("'") + 1: ref.rfind("'")]
                     if key not in partition_keys:
                         partition_keys.append(key)
-                reasons.append("reader WHERE %s 가 %s 에 바인딩" % (", ".join(bound), ", ".join(sorted(set(bound.values())))))
+                reasons.append("reader WHERE %s 가 %s 에 바인딩" % (", ".join(pbound), ", ".join(sorted(set(pbound.values())))))
+            elif bound:
+                demote("shared_scan", "reader WHERE %s 의 JobParameter 바인딩이 비등호/OR 술어 — 파티션 키로 세지 않음 "
+                       "(근거가 있으면 --parallel-override partitioned:<key>)" % ", ".join(bound))
             else:
-                if verdict == "partitioned":
-                    verdict = "shared_scan"
-                reasons.append("reader %s 의 WHERE 에 JobParameter 바인딩 없음 (리터럴/전체 스캔)" % ", ".join(t["name"] for t in rd["input_tables"]))
-        wr = s.get("writer") or {}
-        if wr.get("write_mode") in ("update", "delete"):
+                demote("shared_scan", "reader %s 의 WHERE 에 JobParameter 바인딩 없음 (리터럴/전체 스캔)" % ", ".join(t["name"] for t in rd["input_tables"]))
+        if not wr:
+            continue
+        mode = wr.get("write_mode")
+        if wr.get("static_sql") is False:
+            mark_rw(wr.get("source_tables"))
+            demote("unknown", "writer %s 의 SQL 정적 추출 불가 (커스텀/람다/JPA ItemWriter)%s" % (
+                wr.get("class") or "?", " — 본문 SQL 테이블 %s 을 READ_WRITE 로 합산" % ", ".join(wr["source_tables"]) if wr.get("source_tables") else ""))
+        elif not wr.get("output_tables"):
+            demote("unknown", "writer SQL 에서 대상 테이블을 추출하지 못함")
+        elif mode in ("update", "delete"):
             sql = (wr.get("sql") or "").upper()
             keyed = bool(partition_keys) and any(k.upper() in sql for k in partition_keys)
             if not keyed:
-                for t in wr.get("output_tables", []):
-                    tables_access[t] = "read_write"
-                if verdict == "partitioned":
-                    verdict = "shared_scan"
-                    reasons.append("writer %s 가 파티션 키 없이 UPDATE/DELETE" % ", ".join(wr.get("output_tables", [])))
-        elif wr.get("write_mode") == "insert":
+                mark_rw(wr.get("output_tables"))
+                demote("shared_scan", "writer %s 가 파티션 키 없이 UPDATE/DELETE" % ", ".join(wr.get("output_tables", [])))
+        elif mode == "insert":
             reasons.append("writer is insert-only")
+        elif mode == "truncate":
+            mark_rw(wr.get("output_tables"))
+            demote("shared_scan", "writer %s 가 TRUNCATE (전역)" % ", ".join(wr.get("output_tables", [])))
+        else:
+            mark_rw(wr.get("output_tables"))
+            demote("unknown", "writer write_mode=%s — INSERT 또는 파티션 키를 포함한 UPDATE/DELETE 가 아니면 partitioned 불가" % mode)
+    verdict = state["verdict"]
     if verdict == "partitioned" and not partition_keys:
         verdict = "shared_scan"
         reasons.append("파티션 키 없음")
@@ -67,6 +104,7 @@ def choose_identity_param(job: dict):
             continue
         if jt == "" or jt in _FREE_TYPES:
             return {"name": key, "injected": False, "java_type": jt or "String"}
+        job["warnings"].append("식별 파라미터 후보 %s 제외 — 타입 %s 는 고유값 생성 규칙이 없음 (String/Long/Date 만)" % (key, jt))
     job["warnings"].append("식별 불가 — validator 가 미지정 키를 거부하고 자유 값을 넣을 수 있는 identifying 키가 없음. "
                            "같은 파라미터 재실행 시 JobInstanceAlreadyComplete")
     ps = job["parallel_safety"]

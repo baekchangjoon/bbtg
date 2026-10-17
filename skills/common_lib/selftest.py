@@ -165,6 +165,14 @@ try:
     check("REQ-038: extract_tables_from_sql 동작",
           [t.name for t in _st.extract_tables_from_sql("SELECT * FROM ORDERS O WHERE O.STATUS='PAID'", "select")],
           ["ORDERS"])
+    # A4: canonical 테이블 키 — 스키마 접두사·인용 식별자 정규화, 서브셀렉트 FROM 은 테이블로 세지 않음
+    _names = lambda q: [t.name for t in _st.extract_tables_from_sql(q, q.split()[0])]  # noqa: E731
+    check("REQ-005: schema.table → TABLE", _names("SELECT * FROM demo.ORDERS WHERE PARTNER_ID = ?"), ["ORDERS"])
+    check("REQ-005: 백틱 식별자", _names("SELECT * FROM `ORDERS` o WHERE o.PARTNER_ID = ?"), ["ORDERS"])
+    check("REQ-005: 큰따옴표 식별자 UPDATE", _names('UPDATE "orders" SET STATUS = 1'), ["ORDERS"])
+    check("REQ-005: 인용+스키마 INSERT", _names('INSERT INTO "demo"."SETTLEMENT" (A) VALUES (:a)'), ["SETTLEMENT"])
+    check("REQ-005: 콤마 조인 schema.table", _names("SELECT a.X FROM s.T1 a, s.T2 b WHERE a.ID = b.ID"), ["T1", "T2"])
+    check("REQ-005: 서브셀렉트 FROM 은 테이블 아님", _names("SELECT * FROM (SELECT * FROM ORDERS) t WHERE t.X = ?"), [])
 except ImportError as exc:  # noqa: BLE001
     check("REQ-038: common_lib 모듈 import", str(exc), "ok")
 

@@ -14,6 +14,12 @@ from common_lib.entry_point import EntryPoint  # noqa: E402
 
 LAST_WARNINGS: list = []
 
+
+class JobNotFound(Exception):
+    """--job/--runner 대상이 소스에 없을 때만 쓰는 예외. LookupError 를 쓰지 않는다 — IndexError/KeyError 같은 버그가
+    "not found" 로 삼켜지지 않게 CLI 는 이 예외만 잡는다."""
+
+
 _JOB_BUILDER = re.compile(r'new\s+JobBuilder\s*\(\s*"([^"]+)"')
 _OLD_FACTORY = re.compile(r'\bJobBuilderFactory\b')
 _STEP_BUILDER = re.compile(r'new\s+StepBuilder\s*\(\s*"([^"]+)"')
@@ -22,17 +28,23 @@ _RUNNER_IMPL = re.compile(r'implements\s+[^{]*?\b(?:[\w.]+\.)?(ApplicationRunner
 _VALIDATOR = re.compile(r'new\s+DefaultJobParametersValidator\s*\(\s*new\s+String\s*\[\]\s*\{([^}]*)\}\s*,\s*new\s+String\s*\[\]\s*\{([^}]*)\}')
 _JOBPARAM_SPEL = re.compile(r"#\{jobParameters\['([^']+)'\]\}")
 _JOBPARAM_GET = re.compile(r'jobParameters\s*\.\s*get(String|Long|Double|Date|Parameter)?\s*\(\s*"([^"]+)"')
-_SQL_LIT = re.compile(r'\.sql\s*\(\s*"((?:[^"\\]|\\.)*)"')
-_QUERY_ID = re.compile(r'\.queryId\s*\(\s*"([^"]+)"')
+# `.sql("…")` 또는 Java 15+ 텍스트 블록 `.sql("""\n…""")` — 텍스트 블록은 여는 """ 뒤 줄바꿈부터 닫는 """ 까지
+_SQL_LIT = re.compile(r'\.sql\s*\(\s*(?:"""[ \t]*\r?\n(.*?)"""|"((?:[^"\\]|\\.)*)")', re.S)
+_QUERY_ID = re.compile(r'\.(?:queryId|statementId)\s*\(\s*"([^"]+)"')   # MyBatis reader queryId / MyBatisBatchItemWriter statementId
+_JAVA_STR = re.compile(r'"""[ \t]*\r?\n(.*?)"""|"((?:[^"\\\n]|\\.)*)"', re.S)
+_SQL_VERB = re.compile(r'^\s*(SELECT|INSERT|UPDATE|DELETE|MERGE|REPLACE|TRUNCATE|WITH)\b', re.I)
+_JOBPARAM_CTX = re.compile(r'getJobParameters\s*\(\s*\)\s*\.\s*get(String|Long|Double|Date|LocalDate|Parameter)?\s*\(\s*"([^"]+)"')
+_MAPPER_FIELD = re.compile(r'\b([A-Z]\w*Mapper)\s+(\w+)\s*[;=,)]')
+_RUNNER_GUARD = re.compile(r'\b(?:containsOption|getOptionValues|getOptionNames|getNonOptionArgs|getSourceArgs)\s*\(|\bargs\s*\.\s*length\b|\bargs\s*\[')
+_DB_CALL = re.compile(r'\b\w*(?:jdbc|Jdbc|Template|Mapper|mapper|Repository|repository|entityManager|EntityManager)\w*\s*\.\s*\w+\s*\(')
 _CHUNK_ANY = re.compile(r'(?:\.|>)\s*chunk\s*\(')
 _SKIP = re.compile(r'\.skip\s*\(\s*([\w.]+)\.class')
 _SKIP_LIMIT = re.compile(r'\.skipLimit\s*\(\s*(\d+)')
 _RETRY = re.compile(r'\.retry\s*\(\s*([\w.]+)\.class')
 _SPLIT = re.compile(r'\.split\s*\(')
-_ROLE_CALL = {role: re.compile(r'\.%s\s*\(\s*([\w.]+(?:\s*\(\s*\))?)\s*\)' % role) for role in ("reader", "processor", "writer", "tasklet")}
+_ROLE_CALL = {role: re.compile(r'\.%s\s*\(\s*([\w.]+(?:\s*\(\s*\))?)\s*(?:,\s*\w+\s*)?\)' % role) for role in ("reader", "processor", "writer", "tasklet")}   # `.tasklet(t, tx)` 2인자 포함
 _STEP_REF = re.compile(r'\.(?:start|next|from|to)\s*\(\s*(\w+)\s*(?:\(\s*\))?\s*\)')
 _WHERE_COL = re.compile(r'(?:\w+\.)?([A-Za-z_]\w*)\s*(?:=|<>|!=|<|>|\bIN\b|\bLIKE\b)', re.I)
-_WHERE_BIND = re.compile(r'(?:\w+\.)?([A-Za-z_]\w*)\s*(?:=|<>|!=|<|>)\s*(\?|:(\w+)|#\{(\w+)\})')
 _PS_SET = re.compile(r'ps\.set\w+\s*\(\s*(\d+)\s*,\s*(\w+)\s*\)')
 _VALUE_PARAM = re.compile(r"@Value\s*\(\s*\"#\{jobParameters\['([^']+)'\]\}\"\s*\)\s*([\w<>.]+)\s+(\w+)")
 _FRAMEWORK = ("org.springframework.", "org.mybatis.spring.batch.")
@@ -53,7 +65,8 @@ def _all_classes(src_root: Path, parser: JavaParser):
     for f in sorted(src_root.rglob("*.java")):
         try:
             jc = parser.parse_file(f)
-        except Exception:  # noqa: BLE001
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            print("WARN: %s 파싱 실패 — 건너뜀 (%s)" % (f, exc), file=sys.stderr)
             continue
         if jc and jc.name:
             yield f, jc
@@ -142,11 +155,15 @@ def _component_of(role: str, arg: str, step_m: JavaMethod, jc: JavaClass, src_ro
 
 
 def _sql_of(comp: dict, src_root: Path):
+    """Bean 소스의 `.sql(...)`/`queryId`/`statementId` 에서 SQL 과 첫 키워드를 얻는다. 빈 SQL 은 None (→ unknown)."""
     src = comp.get("source") or ""
     m = _SQL_LIT.search(src)
     if m:
-        sql = m.group(1).replace('\\"', '"')
-        return sql, sql.strip().split()[0].lower()
+        raw = m.group(1) if m.group(1) is not None else m.group(2).replace('\\"', '"')
+        sql = " ".join(raw.split())
+        if not sql:
+            return None, None
+        return sql, sql.split()[0].lower()
     q = _QUERY_ID.search(src)
     if q:
         ns, _, mid = q.group(1).rpartition(".")
@@ -154,6 +171,75 @@ def _sql_of(comp: dict, src_root: Path):
         if info:
             return info.raw_sql, info.sql_type.lower()
     return None, None
+
+
+def _read_source(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        print("WARN: %s 읽기 실패 — 건너뜀 (%s)" % (path, exc), file=sys.stderr)
+        return ""
+
+
+def _user_class_source(fqn: str, src_root: Path) -> str:
+    """사용자 클래스 FQN → 소스 (프레임워크·미해결이면 빈 문자열)."""
+    if not fqn or fqn.startswith(_FRAMEWORK) or "." not in fqn:
+        return ""
+    path = src_root / (fqn.replace(".", "/") + ".java")
+    return _read_source(path) if path.exists() else ""
+
+
+def _sql_literals(src: str) -> list:
+    """소스의 문자열 리터럴(텍스트 블록 포함) 중 SQL 로 시작하는 것."""
+    out = []
+    for m in _JAVA_STR.finditer(src or ""):
+        raw = m.group(1) if m.group(1) is not None else m.group(2)
+        sql = " ".join((raw or "").split())
+        vm = _SQL_VERB.match(sql)
+        if vm:
+            out.append((sql, vm.group(1).lower()))
+    return out
+
+
+def _mapper_call_tables(src: str, src_root: Path) -> list:
+    """`fooMapper.method(` 호출을 MyBatis XML 로 해석해 테이블을 모은다 (필드 타입 import 로 namespace 결정)."""
+    tables = []
+    mapper_root = find_mapper_root(src_root)
+    for typ, var in dict.fromkeys(_MAPPER_FIELD.findall(src or "")):
+        imp = re.search(r'import\s+([\w.]+\.%s)\s*;' % re.escape(typ), src)
+        ns = imp.group(1) if imp else ""
+        for mid in dict.fromkeys(re.findall(r'\b%s\s*\.\s*(\w+)\s*\(' % re.escape(var), src)):
+            info = find_mybatis_sql(ns, mid, mapper_root)
+            if info:
+                tables += [t.name.upper() for t in info.tables]
+    return list(dict.fromkeys(tables))
+
+
+def _source_tables(src: str, src_root: Path) -> list:
+    """사용자 코드(커스텀 writer·tasklet 등) 본문의 SQL 리터럴·매퍼 호출이 건드리는 테이블 (READ_WRITE 로 합산할 후보)."""
+    tables = []
+    for sql, verb in _sql_literals(src):
+        tables += [t.name.upper() for t in extract_tables_from_sql(sql, verb)] + _extra_write_tables(sql)
+    tables += _mapper_call_tables(src, src_root)
+    return list(dict.fromkeys(tables))
+
+
+def _extra_write_tables(sql: str) -> list:
+    """extract_tables_from_sql 이 다루지 않는 MERGE/REPLACE INTO·TRUNCATE 대상."""
+    ident = r'(?:[`"\[]?\w+[`"\]]?\.)*[`"\[]?(\w+)[`"\]]?'
+    out = re.findall(r'\b(?:MERGE|REPLACE)\s+INTO\s+' + ident, sql, re.I)
+    out += re.findall(r'\bTRUNCATE\s+(?:TABLE\s+)?' + ident, sql, re.I)
+    return [t.upper() for t in out]
+
+
+def _write_mode(sql: str, verb: str) -> str:
+    if verb == "insert":
+        return "upsert" if re.search(r'\bON\s+(?:DUPLICATE\s+KEY|CONFLICT)\b', sql, re.I) else "insert"
+    if verb in ("update", "delete", "truncate"):
+        return verb
+    if verb in ("merge", "replace", "upsert"):
+        return "upsert"
+    return "unknown"
 
 
 def _where_clause(sql: str) -> str:
@@ -170,28 +256,54 @@ _COL_BEFORE = re.compile(r'(?:\w+\.)?([A-Za-z_]\w*)\s*(?:=|<>|!=|<=|>=|<|>|\bLIK
 _NOT_COL = {"AND", "OR", "NOT", "IN", "LIKE", "BETWEEN", "WHERE"}
 
 
-def _bind_where_to_params(sql: str, comp: dict) -> dict:
+_STR_LIT = re.compile(r"'(?:[^']|'')*'")
+_OP_TAIL = re.compile(r'(\bNOT\s+IN\s*\(|\bIN\s*\(|<>|!=|<=|>=|=|<|>|\bLIKE\b|\bBETWEEN\b|\bAND\b|,)\s*$', re.I)
+_WHERE_NAMED = re.compile(r'(?:\w+\.)?([A-Za-z_]\w*)\s*(\bNOT\s+IN\s*\(|\bIN\s*\(|<>|!=|<=|>=|=|<|>)\s*(:(\w+)|#\{(\w+)\})', re.I)
+
+
+def _norm_op(op: str) -> str:
+    op = " ".join(op.upper().split())
+    if op == "=":
+        return "="
+    if op.startswith("IN"):
+        return "IN"
+    return op.rstrip("(").strip() or op
+
+
+def _where_bindings(sql: str, comp: dict) -> list:
+    """reader WHERE 의 (컬럼, 연산자, JobParameter 키) 목록. `?` 는 ps.setXxx 서수 + @Value SpEL 로, `:name`/`#{name}` 은 이름으로 잇는다."""
     spel = {}
     for name, _typ, var in _VALUE_PARAM.findall(comp.get("bean_signature", "") + " " + (comp.get("source") or "")):
         spel[var] = name
     setters = {int(i): v for i, v in _PS_SET.findall(comp.get("source") or "")}
-    where = _where_clause(sql)
-    out = {}
+    where = _STR_LIT.sub(lambda m: "'" + "x" * (len(m.group(0)) - 2) + "'", _where_clause(sql))   # 리터럴 안의 ? / OR 무시 (위치 보존)
+    out = []
     for ordinal, m in enumerate(re.finditer(r"\?", where), 1):
-        cols = [c for c in _COL_BEFORE.findall(where[:m.start()]) if c.upper() not in _NOT_COL]
+        before = where[:m.start()]
+        cols = [c for c in _COL_BEFORE.findall(before) if c.upper() not in _NOT_COL]
         var = setters.get(ordinal)
         if cols and var in spel:
-            out[cols[-1].upper()] = "jobParameters['%s']" % spel[var]
-    for m in _WHERE_BIND.finditer(where):
-        if m.group(2) == "?":
-            continue
-        col = m.group(1).upper()
-        name = m.group(3) or m.group(4)
-        if name in spel:
-            out[col] = "jobParameters['%s']" % spel[name]
-        elif name in spel.values():
-            out[col] = "jobParameters['%s']" % name
+            op = _OP_TAIL.search(before)
+            out.append((cols[-1].upper(), _norm_op(op.group(1)) if op else "?", spel[var]))
+    for m in _WHERE_NAMED.finditer(where):
+        name = m.group(4) or m.group(5)
+        key = spel.get(name) or (name if name in spel.values() else None)
+        if key:
+            out.append((m.group(1).upper(), _norm_op(m.group(2)), key))
     return out
+
+
+def _bind_where_to_params(sql: str, comp: dict) -> dict:
+    """WHERE 컬럼 → jobParameters 바인딩 전체 (연산자 무관 — plan-tests DB_WHERE 근거)."""
+    return {col: "jobParameters['%s']" % key for col, _op, key in _where_bindings(sql, comp)}
+
+
+def _partition_bindings(sql: str, comp: dict) -> dict:
+    """파티션 키 후보: **최상위 AND 결합의 `=`/`IN` 술어**만. WHERE 에 OR 또는 `NOT (` 가 있으면 하나도 세지 않는다 (spec §5.1 — 거짓 partitioned 회피)."""
+    where = _STR_LIT.sub("''", _where_clause(sql))
+    if re.search(r'\bOR\b|\bNOT\s*\(', where, re.I):
+        return {}
+    return {col: "jobParameters['%s']" % key for col, op, key in _where_bindings(sql, comp) if op in ("=", "IN")}
 
 
 def _batch_version(build_content: str) -> str:
@@ -205,7 +317,7 @@ def _batch_version(build_content: str) -> str:
 def analyze_job(job_name: str, src_root: Path, parser: JavaParser, build_content: str) -> dict:
     f, jc, job_m = _find_job(job_name, src_root, parser)
     if jc is None:
-        raise LookupError("Job not found: %s" % job_name)
+        raise JobNotFound("Job not found: %s" % job_name)
     beans = _bean_methods(jc)
     body = job_m.body or ""
     source = _source(f, jc)
@@ -225,11 +337,17 @@ def analyze_job(job_name: str, src_root: Path, parser: JavaParser, build_content
         warnings.append("커스텀 JobParametersValidator — 허용 키를 정적으로 알 수 없어 미지정 키 거부로 간주")
     parallel_hint = bool(_SPLIT.search(body))
     steps, axes, tables_access = [], [], {}
+    issues = []                          # 정적 판정 불가 사유 → parallel_safety unknown (spec §5.1 "의심스러우면 내린다")
+    user_sources = []                    # 사용자 컴포넌트 소스 — JobParameter 참조 탐지용
     for sname in dict.fromkeys(_STEP_REF.findall(body)):
         sm = beans.get(sname)
         if sm is None:
+            issues.append("Step/Flow Bean %s 을 이 설정 클래스에서 해석하지 못함 — 테이블 접근 미상" % sname)
             continue
         sb = sm.body or ""
+        if "FlowBuilder" in sb or re.search(r'\bFlow\b', sm.return_type or ""):
+            issues.append("Flow Bean %s — 하위 Step 의 테이블 접근을 정적으로 판정하지 않음" % sname)
+            continue
         sb_m = _STEP_BUILDER.search(sb)
         chunk_m = _CHUNK.search(sb)
         is_chunk = bool(chunk_m or _CHUNK_ANY.search(sb))
@@ -244,12 +362,16 @@ def analyze_job(job_name: str, src_root: Path, parser: JavaParser, build_content
             comp = _component_of(role, rm.group(1), sm, jc, src_root, beans)
             if comp["bean_method"] in beans:
                 bm = beans[comp["bean_method"]]
+                vtypes = {name: typ for name, typ, _var in _VALUE_PARAM.findall(" ".join(bm.parameters or []))}   # 파서가 FQN 타입을 비우는 경우 보강
                 for p in bm.parameters_with_annotations or []:
                     for a in p.get("annotations", []):
                         for sp in _JOBPARAM_SPEL.findall(a):
                             if not any(x["name"] == sp for x in axes):
-                                axes.append({"axis": "job_parameter", "name": sp, "java_type": p.get("type", ""),
+                                axes.append({"axis": "job_parameter", "name": sp, "java_type": p.get("type", "") or vtypes.get(sp, ""),
                                              "evidence": "%s:%s @Value" % (f.name, bm.name)})
+            cls_src = _user_class_source(comp["class"], src_root)
+            if cls_src:
+                user_sources.append((comp["class"].rsplit(".", 1)[-1] + ".java", cls_src))
             if role == "reader":
                 sql, st = _sql_of(comp, src_root)
                 comp["sql"] = sql
@@ -261,25 +383,46 @@ def analyze_job(job_name: str, src_root: Path, parser: JavaParser, build_content
                         comp["input_tables"].append({"name": t.name.upper(), "where_columns": _where_columns(sql)})
                         tables_access.setdefault(t.name.upper(), "read")
                     comp["where_bound_to"] = _bind_where_to_params(sql, comp)
+                    comp["partition_bound_to"] = _partition_bindings(sql, comp)
+                else:
+                    comp["source_tables"] = _source_tables((comp.get("source") or "") + "\n" + cls_src, src_root)
             if role == "writer":
                 sql, st = _sql_of(comp, src_root)
                 comp["sql"] = sql
-                comp["output_tables"] = [t.name.upper() for t in extract_tables_from_sql(sql, st)] if sql else []
-                comp["write_mode"] = {"insert": "insert", "update": "update", "delete": "delete"}.get(st or "", "unknown")
+                comp["static_sql"] = sql is not None
+                comp["output_tables"] = list(dict.fromkeys([t.name.upper() for t in extract_tables_from_sql(sql, st)] + _extra_write_tables(sql))) if sql else []
+                comp["write_mode"] = _write_mode(sql, st) if sql else "unknown"
                 for t in comp["output_tables"]:
                     tables_access[t] = "insert" if comp["write_mode"] == "insert" else "read_write"
+                if not sql:          # 커스텀·람다·JPA 등 SQL 없는 writer — 본문 SQL 리터럴·매퍼 호출 테이블을 READ_WRITE 후보로
+                    comp["source_tables"] = _source_tables((comp.get("source") or "") + "\n" + cls_src, src_root)
+            if role == "tasklet":
+                comp["source_tables"] = _source_tables((comp.get("source") or "") + "\n" + cls_src, src_root)
             step[role] = comp
+        if not is_chunk:
+            tk = step.get("tasklet")
+            if not tk:
+                step["source_tables"] = _source_tables(sb, src_root)       # 인라인 람다 tasklet 등
+                issues.append("Step %s: tasklet 구현을 해석하지 못함 (인라인 람다/미해결) — 테이블 접근 미상" % step["name"])
+            elif not (tk.get("class") or "").startswith(_FRAMEWORK):
+                issues.append("Step %s: 사용자 Tasklet %s — 테이블 접근을 정적으로 판정하지 않음" % (step["name"], tk.get("class") or "?"))
+            for t in (tk or step).get("source_tables", []):
+                tables_access[t] = "read_write"
         sl = _SKIP_LIMIT.search(sb)
         step["fault_tolerance"] = {"skip": [_resolve_type(x, jc, src_root) for x in _SKIP.findall(sb)],
                                    "skip_limit": int(sl.group(1)) if sl else None,
                                    "retry": [_resolve_type(x, jc, src_root) for x in _RETRY.findall(sb)]}
         steps.append(step)
-    for sp in _JOBPARAM_SPEL.findall(source):
-        if not any(a["name"] == sp for a in axes):
-            axes.append({"axis": "job_parameter", "name": sp, "java_type": "", "evidence": "%s SpEL" % f.name})
-    for typ, name in _JOBPARAM_GET.findall(source):
-        if not any(a["name"] == name for a in axes):
-            axes.append({"axis": "job_parameter", "name": name, "java_type": typ or "", "evidence": "%s jobParameters.get" % f.name})
+    if not steps and not issues:
+        issues.append("Job %s 에서 Step 을 하나도 해석하지 못함" % job_name)
+    for fname, src in [(f.name, source)] + user_sources:     # 설정 클래스 + 사용자 컴포넌트(Processor/Tasklet 등) 소스
+        for sp in _JOBPARAM_SPEL.findall(src):
+            if not any(a["name"] == sp for a in axes):
+                axes.append({"axis": "job_parameter", "name": sp, "java_type": "", "evidence": "%s SpEL" % fname})
+        for rx, label in ((_JOBPARAM_GET, "jobParameters.get"), (_JOBPARAM_CTX, "getJobParameters().get")):
+            for typ, name in rx.findall(src):
+                if not any(a["name"] == name for a in axes):
+                    axes.append({"axis": "job_parameter", "name": name, "java_type": typ or "", "evidence": "%s %s" % (fname, label)})
     for s in steps:
         for t in (s.get("reader") or {}).get("input_tables", []):
             for c in t["where_columns"]:
@@ -292,9 +435,25 @@ def analyze_job(job_name: str, src_root: Path, parser: JavaParser, build_content
            "external_isolation": {"mode": "pending", "url_properties": [], "source": None},
            "exit_code": {"generator": "none", "note": "Boot 기본: Job FAILED 여도 exit 0"}, "warnings": warnings}
     S = _safety()
-    job["parallel_safety"] = S.judge_parallel_safety(job, tables_access)
+    warnings.extend(_unguarded_runner_warnings(src_root, parser))
+    job["parallel_safety"] = S.judge_parallel_safety(job, tables_access, issues)
     job["launch"]["identity_param"] = S.choose_identity_param(job)
     return job
+
+
+def _unguarded_runner_warnings(src_root: Path, parser: JavaParser) -> list:
+    """Boot 는 Job launch 때도 모든 Runner 를 실행한다 — 옵션/args 가드 없이 run() 에서 바로 DB 를 쓰는 Runner 는 경고 (heuristic)."""
+    out = []
+    for f, jc in _all_classes(src_root, parser):
+        src = _source(f, jc)
+        if not (set(jc.implements or []) & {"ApplicationRunner", "CommandLineRunner"} or _RUNNER_IMPL.search(src)):
+            continue
+        run_m = next((m for m in jc.methods if m.name == "run"), None)
+        body = (run_m.body if run_m else "") or ""
+        if not _RUNNER_GUARD.search(body) and (_DB_CALL.search(body) or _sql_literals(body)):
+            out.append("가드 없는 Runner %s 공존 — Spring Boot 는 Job 실행마다 이 Runner 의 run() 도 실행한다 (옵션/args 가드 없이 DB 접근). "
+                       "테스트가 Runner 부수효과까지 관측하거나 경합할 수 있음" % _fqn(jc))
+    return out
 
 
 _ARGS_IDX = re.compile(r'\bargs\s*\[\s*(\d+)\s*\]')
@@ -308,7 +467,7 @@ def analyze_runner(fqn: str, src_root: Path, parser: JavaParser) -> dict:
         if _fqn(jc) == fqn or jc.name == fqn:
             break
     else:
-        raise LookupError("Runner not found: %s" % fqn)
+        raise JobNotFound("Runner not found: %s" % fqn)
     source = _source(f, jc)
     run_m = next((m for m in jc.methods if m.name == "run"), None)
     body = run_m.body if run_m else ""
