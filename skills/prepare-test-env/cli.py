@@ -122,8 +122,10 @@ LOADER_PATH = "/bbtg,BOOT-INF/classes,BOOT-INF/lib"
 
 
 def compute_ddl_strategy(deps: dict, props: dict, custom_init: bool = False):
-    """앱이 스스로 스키마를 초기화하면 app_migration(테스트는 shedlock/QRTZ DDL 만), 아니면 files.
+    """앱이 스스로 **업무** 스키마를 초기화하면(Flyway·Liquibase·spring.sql.init.mode=always) app_migration(테스트는 인프라 DDL —
+    shedlock/QRTZ/Spring Batch 메타 — 만), 아니면 files.
 
+    spring.quartz.jdbc.initialize-schema=always 는 QRTZ_* 만 만들므로 업무 스키마 전략과 무관하다 — ddl_files 에서 03-quartz-*.sql 만 뺀다.
     커스텀 초기화 코드(DataSourceInitializer)만 있고 마이그레이션 도구가 없으면 None(판정 불가).
     """
     migration_tool = bool(deps.get("flyway-core") or deps.get("liquibase-core"))
@@ -131,8 +133,7 @@ def compute_ddl_strategy(deps: dict, props: dict, custom_init: bool = False):
         return None
     if migration_tool:
         return "app_migration"
-    if (props.get("spring.sql.init.mode") or "").lower() == "always" \
-            or (props.get("spring.quartz.jdbc.initialize-schema") or "").lower() == "always":
+    if (props.get("spring.sql.init.mode") or "").lower() == "always":
         return "app_migration"
     return "files"
 
@@ -805,7 +806,7 @@ class TestEnvDetector:
                 found.append({"bean": m.group(2), "qualifier": q.group(1) if q else None})
         return found
 
-    def detect_scheduling(self, db: dict):
+    def detect_scheduling(self, db: dict, batch=None):
         """스케줄 관련 섹션 묶음. 스케줄 신호가 전혀 없으면 None (1차 산출물을 바꾸지 않는다)."""
         sources = self._java_sources()
         classes, rows, warnings = [], [], []
@@ -835,6 +836,11 @@ class TestEnvDetector:
         ddl_files = []
         if ddl_strategy == "files":
             ddl_files.append("docker/init-db/00-init-schema.sql")
+        # @Scheduled 가 JobLauncher 로 Spring Batch Job 을 돌리면 테스트 스키마에도 BATCH_* 메타 테이블이 필요하다 (1차 batch.schema_init 신호 재사용)
+        if (batch or {}).get("present") and ((batch.get("schema_init") or {}).get("provision_required")):
+            ddl_files.append("docker/init-db/01-spring-batch-schema.sql")
+            warnings.append("Spring Batch 메타 스키마 provisioning 필요 — docker/init-db/01-spring-batch-schema.sql 을 Pre-Step 에서 추출해 두세요 "
+                            "(테스트 스키마마다 적용; @Scheduled 가 JobLauncher 로 Job 을 실행하면 BATCH_* 테이블이 없을 때 실패)")
         if shedlock["present"]:
             ddl_files.append("docker/init-db/02-shedlock.sql")
         if jdbc_quartz and not quartz_app_created:
@@ -877,7 +883,7 @@ class TestEnvDetector:
         db = self.detect_database()
         brokers = self.detect_brokers()
         batch = self.detect_batch(db)
-        sched = self.detect_scheduling(db)
+        sched = self.detect_scheduling(db, batch)
 
         # Base package from source tree
         base_package = self._detect_base_package()

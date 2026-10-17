@@ -94,13 +94,22 @@ def append_registry(registry_path, line: str) -> None:
             fcntl.lockf(fh, fcntl.LOCK_UN)
 
 
+INFRA_DDL_MARKERS = ("shedlock", "quartz", "spring-batch")
+
+
+def is_infra_ddl(file_name: str) -> bool:
+    """앱 마이그레이션이 만들지 않는 인프라 DDL(ShedLock·QRTZ_*·Spring Batch 메타)인가 — **파일 이름만** 본다(상위 디렉터리 이름 무관).
+    Java TestSchema.isInfraDdl 과 같은 규칙."""
+    return any(marker in file_name for marker in INFRA_DDL_MARKERS)
+
+
 def _ddl_files(project_root: Path, compose_dir: Path, ddl_files, ddl_strategy: str) -> list:
     """프로브 스키마에 적용할 DDL 파일. ddl_files(prepare-test-env isolation.db_per_test.ddl_files, 프로젝트 기준 경로)가 있으면
-    그 순서대로(app_migration 전략이면 인프라 shedlock·quartz 파일만), 없으면 `<compose 디렉터리>/init-db/*.sql` 전부."""
+    그 순서대로(app_migration 전략이면 인프라 shedlock·quartz·spring-batch 파일만), 없으면 `<compose 디렉터리>/init-db/*.sql` 전부."""
     if ddl_files:
         files = [Path(f) if Path(f).is_absolute() else project_root / f for f in ddl_files]
         if ddl_strategy == "app_migration":
-            files = [f for f in files if "shedlock" in f.name or "quartz" in f.name]
+            files = [f for f in files if is_infra_ddl(f.name)]
         return files
     return sorted((compose_dir / "init-db").glob("*.sql"))
 

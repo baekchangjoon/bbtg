@@ -223,7 +223,7 @@ FIXTURE_SCHED = Path(__file__).resolve().parents[2] / "tests" / "springboot-sche
 check("REQ-107a: flyway → app_migration", pte.compute_ddl_strategy({"flyway-core": True}, {}), "app_migration")
 check("REQ-107a: liquibase → app_migration", pte.compute_ddl_strategy({"liquibase-core": True}, {}), "app_migration")
 check("REQ-107a: sql.init always → app_migration", pte.compute_ddl_strategy({}, {"spring.sql.init.mode": "always"}), "app_migration")
-check("REQ-107a: quartz initialize-schema always → app_migration", pte.compute_ddl_strategy({}, {"spring.quartz.jdbc.initialize-schema": "always"}), "app_migration")
+check("REQ-107d: quartz initialize-schema always 만 → files (업무 스키마 전략과 무관)", pte.compute_ddl_strategy({}, {"spring.quartz.jdbc.initialize-schema": "always"}), "files")
 check("REQ-107a: 없음 → files", pte.compute_ddl_strategy({}, {}), "files")
 check("REQ-107b: DataSourceInitializer 빈 → None(판정 불가)", pte.compute_ddl_strategy({}, {}, custom_init=True), None)
 check("REQ-119a: Boot 3.2.5", pte.scheduled_launcher_class("3.2.5"), "org.springframework.boot.loader.launch.PropertiesLauncher")
@@ -251,6 +251,31 @@ check("REQ-145a: launcher_class", env["scheduled"]["launcher_class"], "org.sprin
 check("REQ-145b: compose 서비스 2종", ("scheduled" in env["docker_compose"]["services"], "scheduled-inject" in env["docker_compose"]["services"]), (True, True))
 check("REQ-145b: recipes.compose_scheduled", "scheduled-inject:" in env["recipes"]["compose_scheduled"], True)
 check("REQ-145c: ddl_files(files 전략)", env["isolation"]["db_per_test"]["ddl_files"][-2:], ["docker/init-db/02-shedlock.sql", "docker/init-db/03-quartz-mysql.sql"])
+# 최종 리뷰 #5·#7: 스케줄 프로젝트의 ddl_files — Quartz initialize-schema=always 는 03-quartz 만 빼고, Spring Batch 메타 스키마는 provisioning 필요 시 포함
+_SCHED_POM = ("<project><artifactId>s</artifactId><parent><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent><dependencies>"
+              "<dependency><artifactId>mysql-connector-j</artifactId></dependency><dependency><artifactId>spring-boot-starter-quartz</artifactId></dependency>%s"
+              "</dependencies></project>")
+_SCHED_SRC = ("package a; import org.springframework.scheduling.annotation.*; import org.springframework.stereotype.Component;\n"
+              "@EnableScheduling @Component public class S { %s @Scheduled(cron = \"${a.cron}\") public void t() { %s } }")
+def _sched_env(props, batch=False):
+    root = Path(tempfile.mkdtemp())
+    (root / "pom.xml").write_text(_SCHED_POM % ("<dependency><artifactId>spring-boot-starter-batch</artifactId></dependency>" if batch else ""), encoding="utf-8")
+    (root / "src/main/resources").mkdir(parents=True)
+    (root / "src/main/resources/application.properties").write_text("spring.datasource.url=jdbc:mysql://localhost:3306/appdb\nspring.quartz.job-store-type=jdbc\n" + props, encoding="utf-8")
+    (root / "src/main/java/a").mkdir(parents=True)
+    (root / "src/main/java/a/S.java").write_text(_SCHED_SRC % (("org.springframework.batch.core.launch.JobLauncher launcher; org.springframework.batch.core.Job job;", "launcher.run(job, null);") if batch else ("", "")), encoding="utf-8")
+    return pte.TestEnvDetector(root).analyze()
+_qa = _sched_env("spring.quartz.jdbc.initialize-schema=always\n")["isolation"]["db_per_test"]
+check("REQ-107d: Quartz initialize-schema=always → files + 업무 DDL 00 유지, 03-quartz 만 제외",
+      (_qa["ddl_strategy"], "docker/init-db/00-init-schema.sql" in _qa["ddl_files"], any("03-quartz" in f for f in _qa["ddl_files"])), ("files", True, False))
+_qn = _sched_env("")["isolation"]["db_per_test"]
+check("REQ-107d: Quartz initialize-schema 미설정 → 00 + 03-quartz", (_qn["ddl_files"][0], any("03-quartz" in f for f in _qn["ddl_files"])), ("docker/init-db/00-init-schema.sql", True))
+_be = _sched_env("", batch=True)
+check("REQ-145e: @Scheduled → JobLauncher + 배치 메타 provisioning 필요 → ddl_files 에 01-spring-batch-schema.sql (00 다음) + 경고",
+      (_be["isolation"]["db_per_test"]["ddl_files"][:2], any("01-spring-batch-schema.sql" in w for w in _be["scheduled"]["warnings"])),
+      (["docker/init-db/00-init-schema.sql", "docker/init-db/01-spring-batch-schema.sql"], True))
+_ba = _sched_env("spring.batch.jdbc.initialize-schema=always\n", batch=True)["isolation"]["db_per_test"]["ddl_files"]
+check("REQ-145e: spring.batch.jdbc.initialize-schema=always → 01-spring-batch-schema.sql 미포함", any("spring-batch" in f for f in _ba), False)
 check("REQ-145: 1차 호환 — 스케줄 없으면 새 키 없음", {"scheduling", "quartz", "shedlock", "isolation", "scheduled", "recipes"} & set(pte.TestEnvDetector(_bp).analyze()), set())
 _pg = Path(tempfile.mkdtemp())
 (_pg / "pom.xml").write_text("<project><artifactId>pg</artifactId><dependencies><dependency><artifactId>postgresql</artifactId></dependency></dependencies></project>", encoding="utf-8")

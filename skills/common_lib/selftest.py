@@ -328,6 +328,10 @@ with tempfile.TemporaryDirectory() as _jd:
     with _zf.ZipFile(_flat, "w") as z:
         z.writestr("META-INF/MANIFEST.MF", "Main-Class: a.App\n")
     check("REQ-126: Boot 3.2+ 로더 jar", _probe_mod.manifest_is_boot_loader(_boot)[0], True)
+    _ddl_in = ["docker/init-db/00-init-schema.sql", "docker/init-db/01-spring-batch-schema.sql", "docker/init-db/02-shedlock.sql", "docker/init-db/03-quartz-mysql.sql"]
+    check("REQ-130d: 프로브 app_migration → 인프라 DDL(Spring Batch 메타·shedlock·quartz)만, 파일명 기준",
+          [f.name for f in _probe_mod._ddl_files(Path("/p/quartz-settle"), Path("/p/quartz-settle/docker"), _ddl_in, "app_migration")],
+          ["01-spring-batch-schema.sql", "02-shedlock.sql", "03-quartz-mysql.sql"])
     check("REQ-126: Boot 구 로더 jar", _probe_mod.manifest_is_boot_loader(_legacy)[0], True)
     check("REQ-126: 비-Boot jar", _probe_mod.manifest_is_boot_loader(_flat)[0], False)
     check("REQ-126: find_app_jar 없음", _probe_mod.find_app_jar(Path(_jd)), None)
