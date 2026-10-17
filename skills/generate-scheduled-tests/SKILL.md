@@ -18,7 +18,7 @@ description: "Generate black-box tests for @Scheduled methods and Quartz jobs in
 
 공통 원칙은 **`skills/generate-tests/SKILL.md` §Core Principles(1~10) · §Step 0.5 · §Step 4 유의미성 규칙을 그대로 따른다** (내부 클래스 import 금지, 내부 모킹 금지, 직접 JDBC 검증, 실제 DB, Zero Hallucination, 구체적 assertion). RestAssured 항목은 HTTP 전용이라 적용하지 않는다. 스케줄 고유 원칙은 다음과 같다.
 
-1. **주입 경로가 기본이다 (그레이박스).** 주입 경로는 bbtg 오버라이드 빈 2개(`BbtgOverrideConfig`·호출기)가 SUT 컨텍스트에 들어가는 그레이박스다. 업무 빈·설정·프로파일은 바뀌지 않는다. 프로퍼티 경로는 SUT 원래 entrypoint 를 그대로 쓰는 참 블랙박스지만, 1회 발화 cron 은 놓치면 복구가 없다. **프로퍼티 경로는 best-effort, 주입 경로가 기본**이다.
+1. **주입 경로가 기본이다 (그레이박스).** 주입 경로는 bbtg 빈 3개(`BbtgOverrideConfig`, BeanDefinitionRegistryPostProcessor `bbtgLastSchedulingConfigurerRegistrar`, `LastSchedulingConfigurer`)가 SUT 컨텍스트에 들어가는 그레이박스다(호출기 `InvokeRunner`·`QuartzTriggerRunner` 는 빈이 아닌 static 헬퍼). 업무 빈·설정·프로파일은 바뀌지 않는다. 프로퍼티 경로는 SUT 원래 entrypoint 를 그대로 쓰는 참 블랙박스지만, 1회 발화 cron 은 놓치면 복구가 없다. **프로퍼티 경로는 best-effort, 주입 경로가 기본**이다.
 2. **exit code·`invoke().ok()` 단독 단언 금지.** 모든 케이스가 업무 DB 상태(`TestSchema`의 `s.db()` 조회 결과)를 단언한다. `invoke().ok()`·`exitCode()`는 보조 단언이다.
 3. **타임아웃은 모두 리터럴.** 대상 호출(`InvokeLauncher.launch(`, `ScheduledLauncher.start(`, `.awaitDb(`)의 `Duration.ofX(N)` 은 호출 인자 안에 정수 리터럴로 쓰고 10분을 넘기지 않는다. 상수·식(`60 + 5`)을 쓰지 않는다 (SB3 은 리터럴만 인식한다).
 4. **setup 은 런처 앞.** setup SQL·WireMock 스텁 등록은 `ScheduledLauncher.start(`/`InvokeLauncher.launch(` 보다 먼저 끝낸다 (SB5).
@@ -26,7 +26,7 @@ description: "Generate black-box tests for @Scheduled methods and Quartz jobs in
 6. **`@ResourceLock("batch:global", READ)`** 를 모든 클래스에 단다 (SB7). 스키마 격리라도 1차 배치 테스트와 같은 스위트에서 돌 수 있다.
 7. **로그 단언 금지.** `awaitLog`·`stdout()`·`stderr()` 를 assert 인자로 쓰지 않는다 (SB6). 진단 보조로만 쓴다.
 8. **인프로세스 실행 금지.** `@SpringBootTest`, `SpringApplication.run`, `@EnableScheduling`, 스케줄러 클래스 `new` 를 쓰지 않는다 (SB1).
-9. **지원 클래스 템플릿 10종**은 직접 작성하지 말고 테스트 소스 루트(테스트 클래스와 같은 패키지)에 복사한 뒤 첫 줄 `package ${PACKAGE};` 만 실제 패키지로 치환한다. 이미 있으면 재사용한다.
+9. **지원 클래스 템플릿 10종**은 직접 작성하지 말고 테스트 소스 루트(테스트 클래스와 같은 패키지)에 복사한 뒤 첫 줄 `package ${PACKAGE};` 만 실제 패키지로 치환한다. 이미 있으면 재사용한다. `SchemaDb`·`TestSchema` 는 자립형(1차 `Db` 템플릿 내부에 의존하지 않음)이라 프로젝트 고유 `Db` 가 이미 있으면 그 `Db` 를 배치 테스트용으로 재사용해도 되고, 이 둘은 템플릿 그대로 복사한다.
 
    | 출처 | 파일 |
    |---|---|
@@ -94,7 +94,7 @@ batch-map 에서 `trigger.kind`, `trigger.paths`, `trigger.property_path`, `trig
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/scan-test-assets/cli.py --path . --entry "scheduled com.example.settle.schedule.SettleScheduler#settleDaily"   # Quartz 는 "quartz settle.nightly"
 ```
 
-`query.existing[]` 에 같은 진입점의 테스트가 있으면 중복 생성하지 않고 부족한 케이스만 추가한다. 기존 지원 클래스(`Db`, `WireMockStubs`)는 재사용한다.
+`query.existing[]` 에 같은 진입점의 테스트가 있으면 중복 생성하지 않고 부족한 케이스만 추가한다. 기존 지원 클래스(`Db`, `WireMockStubs`)는 재사용한다 — `SchemaDb`·`TestSchema` 는 `Db` 에 의존하지 않으므로 기존 `Db` 의 API 가 템플릿과 달라도 된다.
 
 ## B1: inspect-stack
 
@@ -338,7 +338,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
 
 ## 한계 (이번 릴리스)
 
-- 주입 경로는 **그레이박스**다. 업무 빈·설정·프로파일은 불변이고 bbtg 빈 2개만 추가된다.
+- 주입 경로는 **그레이박스**다. 업무 빈·설정·프로파일은 불변이고 bbtg 빈 3개(`BbtgOverrideConfig`, BeanDefinitionRegistryPostProcessor `bbtgLastSchedulingConfigurerRegistrar`, `LastSchedulingConfigurer`)만 추가된다.
 - 프로그램적으로 등록한 작업(`registrar.addCronTask` 등)은 탐지되지 않는다 (no-op 스케줄러는 차단한다).
 - `@Scheduled` 의 `scheduler` 속성(별도 스케줄러 지정)은 차단 대상이 아니다 — 경고.
 - 운영 중 DB 에만 등록된 Quartz 트리거(DB 전용 트리거)는 정적 탐지가 불가하다 — JDBC nudge 는 테스트가 키를 직접 지정할 때만 동작한다.

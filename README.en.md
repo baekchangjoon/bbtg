@@ -385,7 +385,7 @@ Design document: [`docs/superpowers/specs/2026-10-16-batch-blackbox-support-desi
 
 A `@Scheduled` method or a Quartz Job has no entry point that callers can reach; the scheduler invokes it on a clock. BBTG runs the deployable artifact (fat jar) as a Docker container, fires the schedule exactly once, and observes only business DB state. There are two trigger paths.
 
-- **Injection path (default)**: two bbtg beans (`BbtgOverrideConfig` and the invoker) are added to the target app's context through an override jar built by `run-scheduled-job --build-override`, and the test calls the target method once through the invoker. It handles hard-coded crons and `@Async` methods, but because two bbtg beans enter the SUT context it is **gray-box**, not pure black-box. The override beans exist only in the injection-path container (`scheduled-inject`).
+- **Injection path (default)**: three bbtg beans (`BbtgOverrideConfig`, the BeanDefinitionRegistryPostProcessor `bbtgLastSchedulingConfigurerRegistrar`, and `LastSchedulingConfigurer`) are added to the target app's context through an override jar built by `run-scheduled-job --build-override`, and the test calls the target method once through the invoker (`InvokeRunner`/`QuartzTriggerRunner`, static helpers rather than beans). It handles hard-coded crons and `@Async` methods, but because three bbtg beans enter the SUT context it is **gray-box**, not pure black-box. The override beans exist only in the injection-path container (`scheduled-inject`).
 - **Property path**: when the cron / `fixedDelay` value is externalized to a property, the app is started with only that value overridden so it fires once. It leaves the app code untouched and is a true black box, but its behavior depends on the app configuration (`initialDelay`, other co-existing schedules, the `@Async` executor), so "프로퍼티 경로는 best-effort, 주입 경로가 기본" (the property path is best-effort; the injection path is the default).
 - **Schema isolation**: each test gets its own DB schema (`db_per_test`) so parallel runs cannot interfere. Isolation is supported on MySQL/MariaDB only; PostgreSQL is serialized in `lock` mode (`@ResourceLock`).
 - **ShedLock and Quartz**: tests can assert the skip when a ShedLock is held (`lockHeld`) and the trigger state of the Quartz JDBC JobStore (`QuartzMeta`).
@@ -393,7 +393,7 @@ A `@Scheduled` method or a Quartz Job has no entry point that callers can reach;
 
 ### Limitations / known constraints
 
-- Gray-box scope: the injection path (`scheduled-inject`) puts two override beans into the SUT context. A result verified through the property path does not replace the injection-path result.
+- Gray-box scope: the injection path (`scheduled-inject`) puts three override beans into the SUT context. A result verified through the property path does not replace the injection-path result.
 - Per-test schema isolation supports MySQL/MariaDB only. PostgreSQL is serialized in `lock` mode, so there is no parallel gain.
 - Confirming a single firing needs an allowance (the time to wait for the fire) that depends on the environment (CPU, Docker speed). A slow environment may need a value above the recommended one.
 - `--batch-parallelism` only sets JUnit's `fixed.parallelism`; it is not a hard cap on concurrent containers (same as batch). Isolation is guaranteed by the schema (or `@ResourceLock`).

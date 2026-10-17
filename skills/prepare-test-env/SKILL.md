@@ -142,9 +142,12 @@ batch:
 - **PostgreSQL 은 이번 릴리스 미지원** — `supported=false`, `reason="postgresql db_per_test 미지원 — lock 모드"`(`inspect-batch`가 `lock` 모드로 내려감).
 - Quartz/ShedLock 이 별도 DataSource 를 쓰면 `supported=false` (스키마 URL 오버라이드가 미치지 않음).
 - `ddl_strategy` (이 값이 정본, `inspect-batch`는 복사만 한다):
-  `flyway-core`/`liquibase-core` 의존성, `spring.sql.init.mode=always`, `spring.quartz.jdbc.initialize-schema=always` 중 하나면 `app_migration`
-  (테스트는 앱이 만들지 않는 `shedlock`/`QRTZ_*` DDL 만 적용), 아니면 `files`
+  `flyway-core`/`liquibase-core` 의존성 또는 `spring.sql.init.mode=always` 면 `app_migration`
+  (테스트는 앱이 만들지 않는 인프라 DDL — `shedlock`/`QRTZ_*`/Spring Batch 메타 — 만 적용), 아니면 `files`
   (`00-init-schema.sql` + `02-shedlock.sql` + JDBC store 면 `03-quartz-<db>.sql`).
+  `spring.quartz.jdbc.initialize-schema=always` 는 업무 스키마 전략을 바꾸지 않는다 — 앱이 `QRTZ_*` 만 만들므로 `03-quartz-<db>.sql` 만 뺀다.
+  Spring Batch 가 classpath 에 있고 `batch.schema_init.provision_required` 이면(예: `@Scheduled` 가 `JobLauncher` 로 Job 실행)
+  `ddl_files` 에 `docker/init-db/01-spring-batch-schema.sql`(00 다음)을 넣고 `scheduled.warnings` 로 추출을 안내한다.
   `DataSourceInitializer` 커스텀 초기화 코드만 있으면 판정 불가 → `supported=false`, `ddl_strategy=null`.
 
 ### `scheduled` / `scheduled-inject` compose 서비스

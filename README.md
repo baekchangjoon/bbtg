@@ -383,7 +383,7 @@ Spring 공식 방식인 인프로세스 `JobLauncherTestUtils` 테스트는 Job 
 
 `@Scheduled` 메서드와 Quartz Job 은 외부에서 부르는 진입점이 없고 스케줄러가 시각에 맞춰 호출합니다. BBTG 는 배포물(fat jar)을 Docker 컨테이너로 실제 실행하고, 스케줄을 한 번만 발화시킨 뒤 비즈니스 DB 상태만 관측합니다. 트리거 경로는 둘입니다.
 
-- **주입 경로(기본)**: 대상 앱 컨텍스트에 bbtg 빈 2개(`BbtgOverrideConfig`·호출기)를 `run-scheduled-job --build-override` 로 만든 오버라이드 jar 로 넣고, 테스트가 호출기를 통해 대상 메서드를 직접 한 번 호출합니다. 하드코딩된 cron 이나 `@Async` 메서드도 다룰 수 있지만, 빈 2개가 SUT 컨텍스트에 들어가므로 순수한 블랙박스가 아니라 **그레이박스**입니다. 오버라이드 빈은 주입 경로를 쓰는 컨테이너(`scheduled-inject`)에만 들어갑니다.
+- **주입 경로(기본)**: 대상 앱 컨텍스트에 bbtg 빈 3개(`BbtgOverrideConfig`, BeanDefinitionRegistryPostProcessor `bbtgLastSchedulingConfigurerRegistrar`, `LastSchedulingConfigurer`)를 `run-scheduled-job --build-override` 로 만든 오버라이드 jar 로 넣고, 테스트가 호출기(빈이 아닌 static 헬퍼 `InvokeRunner`·`QuartzTriggerRunner`)를 통해 대상 메서드를 직접 한 번 호출합니다. 하드코딩된 cron 이나 `@Async` 메서드도 다룰 수 있지만, 빈 3개가 SUT 컨텍스트에 들어가므로 순수한 블랙박스가 아니라 **그레이박스**입니다. 오버라이드 빈은 주입 경로를 쓰는 컨테이너(`scheduled-inject`)에만 들어갑니다.
 - **프로퍼티 경로**: cron/`fixedDelay` 값이 프로퍼티로 외부화되어 있으면 1회 발화하도록 값만 덮어써 앱을 기동합니다. 앱 코드를 건드리지 않는 참 블랙박스이지만 앱 구성(`initialDelay`, 동거하는 다른 스케줄, `@Async` 실행기)에 따라 동작이 달라지므로 프로퍼티 경로는 best-effort, 주입 경로가 기본입니다.
 - **스키마 격리**: 테스트마다 별도 DB 스키마를 만들어(`db_per_test`) 병렬 실행 간 간섭을 없앱니다. 이 격리는 MySQL/MariaDB 에서만 지원하며, PostgreSQL 은 `lock` 모드(`@ResourceLock`)로 직렬화합니다.
 - **ShedLock·Quartz**: ShedLock 점유 시 건너뜀(`lockHeld`), Quartz JDBC JobStore 의 트리거 상태(`QuartzMeta`)까지 단언할 수 있습니다.
@@ -391,7 +391,7 @@ Spring 공식 방식인 인프로세스 `JobLauncherTestUtils` 테스트는 Job 
 
 ### 한계 / 알려진 제약
 
-- 위 그레이박스 범위: 주입 경로(`scheduled-inject`)는 오버라이드 빈 2개가 SUT 컨텍스트에 들어갑니다. 프로퍼티 경로로 검증한 결과는 주입 경로 결과를 대체하지 못합니다.
+- 위 그레이박스 범위: 주입 경로(`scheduled-inject`)는 오버라이드 빈 3개가 SUT 컨텍스트에 들어갑니다. 프로퍼티 경로로 검증한 결과는 주입 경로 결과를 대체하지 못합니다.
 - 테스트별 스키마 격리는 MySQL/MariaDB 만 지원합니다. PostgreSQL 은 `lock` 모드로 직렬화되어 병렬 이득이 없습니다.
 - 1회 발화 확인에는 allowance(발화 대기 허용 시간)가 필요하며 환경(CPU·Docker 속도)에 따라 달라집니다. 느린 환경에서는 권장값보다 늘려야 할 수 있습니다.
 - `--batch-parallelism` 은 JUnit `fixed.parallelism` 일 뿐 동시 컨테이너 수의 상한이 아닙니다(배치와 동일). 격리는 스키마(또는 `@ResourceLock`)가 보장합니다.

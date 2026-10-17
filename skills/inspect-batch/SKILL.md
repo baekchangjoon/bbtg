@@ -71,7 +71,7 @@ stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,f
 | `trigger.zone` / `zone_property` | 리터럴 zone / `${…}` 로 외부화된 zone 의 프로퍼티 키 |
 | `trigger.alternatives[]` | `@Schedules`·반복 `@Scheduled` 의 나머지 항목 (첫 항목이 대표) |
 | `trigger.paths` | 생성할 테스트 경로. `inject`(주입 지원 확정), `property`(외부화 + `property_path=supported`), `jdbc_nudge`(`quartz.jdbc` + Trigger 빈 존재). 주입 불가·미판정 시 `inject` 제외, 하드코딩이면 `[]` + `unsupported_reason` + 외부화 가이드 경고 |
-| `trigger.property_path` | `supported` / `unsupported` — 하드코딩 트리거, `fixedDelay`/`fixedRate` 하드코딩, `initialDelay` 리터럴 > 30s, 같은 메서드의 창 안 하드코딩 대안, 관측 창(`OBS_WINDOW_SECONDS` = 640s) 안에서 발화할 수 있는 하드코딩 동거 작업이 있으면 `unsupported` |
+| `trigger.property_path` | `supported` / `unsupported` — 하드코딩 트리거, `fixedDelay`/`fixedRate` 하드코딩, `initialDelay` 리터럴 > 30s, 같은 메서드의 창 안 하드코딩 대안, 관측 창(`OBS_WINDOW_SECONDS` = 640s) 안에서 발화할 수 있는 하드코딩 동거 작업, 또는 initialDelay 가 없거나(기본 0) 리터럴 ≤ 관측 창인 외부화 fixedDelay/fixedRate 동거 작업(`PT24H` 로 늦춰도 기동 직후 1회 발화 — 경고에 작업명과 initialDelay 외부화 안내)이 있으면 `unsupported` |
 | `trigger.extra_await_seconds` | `fixedDelay`/`fixedRate` 외부화 + `initialDelay` 리터럴 1~30초이면 그 값(awaitDb 타임아웃에 더한다) |
 | `trigger.overrides[]` | 프로퍼티 경로 인자: 대상 발화 값(`${FIRE_CRON}`·`${FIRE_CRON_QUARTZ}`·`PT1H`·`${FIRE_INITIAL_DELAY}`·`zone→UTC`) + 동거 무력화(`--spring.batch.job.enabled=false`, 외부화 cron `-`, 외부화 fixedDelay/Rate·initialDelay `PT24H`, 대상이 `@Scheduled` 면 `--spring.quartz.auto-startup=false`, 대상이 Quartz 면 다른 Quartz 외부화 cron `0 0 0 1 1 ? 2099`). `property_path=unsupported` 이면 `[]` |
 | `start_method` | `class, method, signature, async(@Async 메서드·클래스), transactional`. Quartz 는 `executeInternal`(`QuartzJobBean`) / `execute`(`Job`) |
@@ -79,7 +79,7 @@ stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,f
 | `quartz` | `job_key, job_class, job_class_kind, trigger_key(트리거 빈 없으면 null), cron, cron_property, job_store_type, table_prefix(기본 QRTZ_), clustered, datasource` |
 | `injection` | `.bbtg/artifacts/test-env/scheduled-startup.json`(`run-scheduled-job --probe-startup` 산출물)이 있으면 `supported`(`injection_ok`)·`loader_path`·`launcher_class`, 없으면 `"unknown"` + 경고. `hint` 는 빌드 파일 기준 `boot-maven-plugin`/`boot-gradle`/`shade`/`none` (사전 힌트일 뿐) |
 | `isolation` | `mode`(`db_per_test`/`lock`), `supported`, `reason`, `components{primary,quartz,shedlock}`, `ddl_strategy`, `schema_template`, `ddl`. `.bbtg/artifacts/test-env/test-env.json`(`prepare-test-env`)이 있으면 `isolation.db_per_test`·`quartz.datasource`·`shedlock.datasource` 를 우선 사용하고, 없으면 자체 탐지(PostgreSQL → `supported=false`, `@QuartzDataSource`·다중 `DataSource` 빈·`@Qualifier` 별도 DataSource → `separate`) |
-| `coexisting[]` | 같은 앱의 다른 `@Scheduled`·Quartz Job·Spring Batch Job. 각 항목 `kind, name, trigger, cron, zone, cron_dialect(spring\|quartz)` |
+| `coexisting[]` | 같은 앱의 다른 `@Scheduled`·Quartz Job·Spring Batch Job. 각 항목 `kind, name, trigger, cron, zone, cron_dialect(spring\|quartz)` — `cron` 은 하드코딩 cron 만(외부화·`-`(CRON_DISABLED)은 null, 런타임 가드 입력) |
 | `parallel_safety` | 스케줄은 항상 `shared_scan`(시작 메서드 본문 + 호출 1단계의 테이블 ≥ 1), 테이블 0개면 `unknown`. `--parallel-override` 와 Fast path 보존은 1차와 동일 |
 
 경고(`warnings`): `@EnableScheduling` 미발견, `scheduler` 속성(no-op 차단 대상 아님), 가드 없는 Runner, 비-Spring `@Async` 실행기(드레인 불가), Quartz 클러스터 모드, `LockProvider`/`@EnableSchedulerLock` 미발견, 주입 probe 필요, 격리 미보장 강제, 동거 하드코딩 작업 주기 관측 창 내.

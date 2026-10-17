@@ -69,9 +69,10 @@
 - 유형: Functional / 우선순위: Must
 - 설명: 정본은 `prepare-test-env`의 `isolation.db_per_test.ddl_strategy`; `inspect-batch`는 그 값을 `isolation.ddl_strategy`로 복사한다.
 - 수용기준:
-  - (a) Given `flyway-core` 또는 `liquibase-core` 의존성 또는 `spring.sql.init.mode=always` 또는 `spring.quartz.jdbc.initialize-schema=always`, When `prepare-test-env`, Then `ddl_strategy == "app_migration"`(각각 selftest 1건); Given fixture, Then `"files"`.
+  - (a) Given `flyway-core` 또는 `liquibase-core` 의존성 또는 `spring.sql.init.mode=always`, When `prepare-test-env`, Then `ddl_strategy == "app_migration"`(각각 selftest 1건); Given fixture, Then `"files"`.
   - (b) Given 커스텀 초기화 코드(`DataSourceInitializer` 빈)만 있고 도구 없음, Then `supported == false`, `reason`에 "초기화 전략 판정 불가".
   - (c) Given `prepare-test-env` 산출물이 있음, When `inspect-batch --scheduled …`, Then `isolation.ddl_strategy`가 같은 값.
+  - (d) Given `spring.quartz.jdbc.initialize-schema=always`만(마이그레이션 도구·`spring.sql.init.mode=always` 없음), Then `ddl_strategy == "files"`이고 `ddl_files`에 `00-init-schema.sql` 포함·`03-quartz-*.sql` 제외(Quartz 테이블만 앱이 만든다); `inspect-batch` 자체 탐지(산출물 없음)도 같은 규칙.
 - 검증 레벨: selftest
 
 ### REQ-108 — 동거 작업 기록과 정적 판정
@@ -82,6 +83,8 @@
   - (c) Given 하드코딩 cron `0 0 3 * * *`(하루 1회) 동거, Then `property_path == "supported"`(런타임 가드 REQ-162로 넘김).
   - (d) Given 가드 없는 Runner 공존, Then `warnings`에 1차와 같은 Runner 경고.
   - (e) Given `@Async("myExecutor")`이고 `myExecutor`가 `java.util.concurrent.Executor` 직접 구현, Then `warnings`에 "비-Spring 실행기 — 드레인 불가".
+  - (f) Given 동거 하드코딩 `@Scheduled(cron = "-")`(`CRON_DISABLED`), Then `coexisting[].cron == null`(런타임 가드 대상 아님) + `property_path == "supported"`.
+  - (g) Given 동거(또는 같은 메서드 대안) 외부화 `fixedDelayString`/`fixedRateString`의 initialDelay가 없거나 리터럴 ≤ 관측 창(640초), Then `property_path == "unsupported"` + `warnings`에 작업명·"기동 직후 발화"·initialDelay 외부화 안내; initialDelay 외부화(→ `PT24H` 부착) 또는 리터럴 > 창이면 `supported`; Quartz 대상도 같은 규칙.
 - 검증 레벨: selftest + 하네스(#2)
 
 ### REQ-109 — `--list` 집계·exit 계약·인자 그룹
@@ -197,6 +200,9 @@
   - (c) Given `0 0 3 * * *`이고 `BBTG_NOW` 02:59:30, allowance 10, max-await 60, Then (a)와 같은 실패(창 = 10 + 60 + 30 = 100초).
   - (d) Given 미지원 문법(`L`, `#`, `W`), Then 보수 처리로 AssertionError + "미지원 cron 문법 — 보수적으로 발화 가능으로 처리".
   - (e) E2E-S13 런타임 가드 재현.
+  - (f) 교차 표 `skills/common_lib/cron_parity_cases.txt`(spring·quartz 각 ≥ 15행 — `MON-SUN`·`SAT-SUN`·`0-7`·`*/n`·Quartz 숫자 요일 step/이름 혼합(`MON,7` → MON,SAT, `*/2` → SUN,TUE,THU,SAT, `2/2` → MON,WED,FRI)·역순 범위 감싸기·`L`/`W`/`#` 미지원)를 Python `cron_eval`(common_lib selftest)과 Java `CronEval`(generate-scheduled-tests JVM selftest)이 **같은 파일**로 평가해 전 행이 기대값과 일치하고, 발화 시각 행은 실제 Spring/Quartz `CronExpression`과도 일치.
+  - (g) Given 동거 cron `-`(batch-map `coexisting[]` 또는 sys prop), Then 가드 대상 아님(`guard=OK`).
+  - (h) Given `test.scheduled.coexisting-crons` 형식 오류 항목(이름·cron 누락, 필드 수 ≠ 6·7, zone 해석 불가), Then 그 항목을 밝힌 `AssertionError`(docker 호출 0회).
 - 검증 레벨: selftest + E2E-S13
 
 ### REQ-165 — 외부화 진입점의 두 경로 모두 green
@@ -298,7 +304,7 @@
   - (d) ④ ShedLock 있으면 선점 행 → 주입 호출 → `locked_at` 불변 → `shedlock_lock_held_ok == true`; ShedLock 없으면 `null`.
   - (e) 결과 파일 7필드(`injection_ok, startup_seconds, recommended_allowance_seconds, loader_path, launcher_class, grant_ok, shedlock_lock_held_ok`); E2E-S1에서 존재·값 확인.
   - (f) Given Boot 레이아웃인데 가짜 docker가 `BBTG_INVOKE`를 출력하지 않음, Then 파일에 `injection_ok: false, error: "BBTG_INVOKE 미출력"` 기록 + exit 3.
-  - (g) Given 비-Boot MANIFEST(REQ-128a), Then `injection_ok: false` 기록 + exit 0(정상 판정).
+  - (g) Given 비-Boot MANIFEST(REQ-128a), Then `injection_ok: false` + `error`(비-Boot 사유) 기록 + exit 0(정상 판정)이고, ②③은 실측해 `startup_seconds`·`recommended_allowance_seconds`·`grant_ok`를 기록한다(`scheduled-inject` 빌드·실행·override.jar 요구 없음).
 - 검증 레벨: selftest(가짜 docker) + E2E-S1
 
 ### REQ-127 — `InvokeLauncher.Result.invoke()` 파싱과 타임아웃
@@ -337,6 +343,7 @@
   - (d) `ddl_strategy == app_migration`이면 업무 DDL 파일을 건너뛰고 `02-shedlock.sql`/`03-quartz-*.sql`만 적용.
   - (e) `containerJdbcUrl()`에 `jdbc:mysql://db:3306/<schema>?…connectionTimeZone=UTC`, `hostJdbcUrl()`에 `localhost:13307/<schema>…connectionTimeZone=UTC`.
   - (f) E2E-S6에서 실제 MySQL로 (b) 동작.
+  - (h) `app_migration`의 인프라 DDL 판정은 **파일 이름만** 본다 — 상위 디렉터리 `quartz-settle/`의 `00-init-schema.sql`은 건너뛰고 `01-spring-batch-schema.sql`·`02-shedlock.sql`은 적용(Java `TestSchema.isInfraDdl` ↔ Python `startup_probe.is_infra_ddl` 같은 규칙).
 - 검증 레벨: selftest(generate-scheduled-tests, H2) + E2E-S6
 
 ### REQ-131 — 레지스트리 append-only와 잠금
@@ -453,6 +460,7 @@
   - (a) `load_batch_map(scheduled_json).start_methods` 길이 1, `role == "scheduled"`, `method == "settleDaily"`; `quartz_json` → `role == "quartz"`, `method == "executeInternal"`(QuartzJobBean) 또는 `"execute"`(Job).
   - (b) `EntryPoint.file_stem()`/`pascal_name()`은 JSON에 저장된 값을 우선 반환(`settle-scheduler-settle-daily`, `SettleSchedulerSettleDaily`).
   - (c) `dependency-map --entry-kind scheduled --batch-map …` 산출물에 `SettleScheduler.settleDaily` 루트 + `[Table] ORDERS`·`SETTLEMENT`.
+  - (d) file_stem 규칙은 `common_lib.entry_point.scheduled_file_stem`/`quartz_file_stem` 단일 정의 — `inspect-batch` 저장값과 `derive-test-data --entry` 유도값이 같다(`HTTPPoller#run` → `http-poller-run`, `my_group.job` → `my-group-job`).
 - 검증 레벨: selftest(common_lib, dependency-map) + 하네스(#8)
 
 ### REQ-145 — `prepare-test-env` 스케줄 필드·레시피·DDL 산출
@@ -462,6 +470,7 @@
   - (b) 레시피: `scheduled`·`scheduled-inject` 서비스(REQ-119b), `db.command` TZ(REQ-135a).
   - (c) DDL: `init-db/02-shedlock.sql` 생성; `job_store_type == jdbc`면 `03-quartz-<db>.sql`을 quartz jar의 `org/quartz/impl/jdbcjobstore/tables_<db>.sql`에서 추출(jar 경로는 `~/.m2`/Gradle 캐시에서 탐색, 없으면 경고 + 추출 명령 출력).
   - (d) PostgreSQL URL이면 `isolation.db_per_test.supported == false`, `reason`에 "postgresql"(1차 DB_MATRIX의 postgresql 행 유지).
+  - (e) Given Spring Batch classpath + `batch.schema_init.provision_required == true`(예: `@Scheduled`가 `JobLauncher`로 Job 실행), Then `isolation.db_per_test.ddl_files`에 `docker/init-db/01-spring-batch-schema.sql`(`00-init-schema.sql` 다음) + `scheduled.warnings`에 그 파일 안내; `spring.batch.jdbc.initialize-schema=always`면 미포함.
 - 검증 레벨: selftest + 하네스(#6)
 
 ### REQ-146 — `derive-test-data`/`scan-test-assets` `--entry` 형식
@@ -478,11 +487,12 @@
 - 설명: 1차 `run-batch-job`의 인자(`--project-dir --docker-compose --project-name --test-classes --test-task --test-cmd --base-package --db-url --db-user --db-password --wiremock-url --batch-parallelism --run-id --no-coverage --include-tags --launch -- <args> --server-dir --test-timeout --skip-package`)를 **그대로 상속**하고 `--db-admin-user --db-admin-password --build-override --probe-startup`을 추가한다. sys props 추가: plan 부록 A.2 표가 정본이다 — `test.db.admin.{url,user,password}`, `test.scheduled.{service,inject-service,launcher-class,startup-allowance,max-await-seconds,batch-map-dir,quartz-on-classpath}`, `test.schema.{base,ddl,registry,ddl-strategy,container-url,dialect,grant}`. 진입점별 overrides·zone·동거 cron은 sys prop이 아니라 batch-map 파일에서 읽고, `test.scheduled.coexisting-crons`는 호출자가 `--extra-sys-prop`으로 넘길 때만 쓴다.
 - 수용기준:
   - (a) `--help`에 위 인자 전부; `--server-dir` 공유로 1차 실행기와 exec 머지 가능(E2E-S10).
-  - (b) precheck: `precheck_compose(…, service="scheduled")` + 주입 클래스 존재 시 `service="scheduled-inject"`(`--no-interpolate --format json`; profiles·entrypoint 신/구 `PropertiesLauncher`·`/bbtg` 볼륨·`TZ`) → 위반 시 exit 3 + 항목명.
-  - (c) precheck: `override.jar` 없음 → exit 3 + "`--build-override`"; `scheduled-startup.json` 없음 → exit 3 + "`--probe-startup`".
+  - (b) precheck: `precheck_compose(…, service="scheduled")` + 주입 클래스 존재 시(그리고 `scheduled-startup.json`의 `injection_ok`가 `true`이거나 파일이 아직 없을 때) `service="scheduled-inject"`(`--no-interpolate --format json`; profiles·entrypoint 신/구 `PropertiesLauncher`·`/bbtg` 볼륨·`TZ`) → 위반 시 exit 3 + 항목명.
+  - (c) precheck: `override.jar` 없음 → exit 3 + "`--build-override`"; `scheduled-startup.json` 없음 → exit 3 + "`--probe-startup`"; `injection_ok == false`(비-Boot jar, 프로퍼티 경로 전용)면 `scheduled-inject` precheck·override.jar 를 요구하지 않고 진행.
   - (d) precheck: admin으로 `CREATE DATABASE bbtg_precheck_<run>` → `DROP`; 실패 → exit 3 + "`--isolation lock`".
   - (e) 테스트 0건 → exit 1 + "실행 건수 0"(E2E-S2).
   - (f) 테스트 명령에 sys props가 모두 전달됨(`--dry-run` 출력, 비밀값은 `redact_sys_props`로 마스킹).
+  - (g) db_per_test에서 `--db-user` 미지정 → compose `scheduled`의 `SPRING_DATASOURCE_USERNAME`(리터럴)을 `-Dtest.db.user`로; 그것도 없으면 exit 3 + "`--db-user`" 안내.
 - 검증 레벨: selftest + E2E-S2·S10
 
 ### REQ-148 — `precheck_compose` 공용화와 1차 불변
@@ -578,8 +588,8 @@
 | REQ-104 | Quartz 진입점 탐지 | inspect-batch selftest `REQ-104a..d`; 하네스 #5 | selftest+하네스 | 🟢 green |
 | REQ-105 | `injection.supported` 프로브 기반 | inspect-batch selftest `REQ-105a..c` | selftest | 🟢 green |
 | REQ-106 | 격리 가능성 판정 | inspect-batch selftest `REQ-106a..d` | selftest | 🟢 green |
-| REQ-107 | DDL 전략 판정·전파 | prepare-test-env selftest `REQ-107a..b`; inspect-batch selftest `REQ-107c` | selftest | 🟢 green |
-| REQ-108 | 동거 작업 기록·정적 판정 | inspect-batch selftest `REQ-108a..e`; 하네스 #2 | selftest+하네스 | 🟢 green |
+| REQ-107 | DDL 전략 판정·전파 | prepare-test-env selftest `REQ-107a..b`, `REQ-107d`; inspect-batch selftest `REQ-107c..d` | selftest | 🟢 green |
+| REQ-108 | 동거 작업 기록·정적 판정 | inspect-batch selftest `REQ-108a..g`; 하네스 #2 | selftest+하네스 | 🟢 green |
 | REQ-109 | `--list` 집계·exit·인자 그룹 | 하네스 #1; inspect-batch selftest `REQ-109b..c` | 하네스+selftest | 🟢 green |
 | REQ-110 | 병렬 안전 판정 | inspect-batch selftest `REQ-110a..c`; 하네스 #2 | selftest+하네스 | 🟢 green |
 | REQ-111 | `--prefer-property` (Should) | inspect-batch selftest `REQ-111a`; plan-tests selftest `REQ-111b` | selftest | 🟢 green |
@@ -591,7 +601,7 @@
 | REQ-115 | `awaitDb`·미발화 진단 | generate-scheduled-tests selftest `REQ-115a..c`; E2E-S8 | selftest+E2E | 🟢 green |
 | REQ-116 | 장기 컨테이너 시작·종료·기록 | generate-scheduled-tests selftest `REQ-116a..c`; E2E-S3 | selftest+E2E | 🟢 green |
 | REQ-117 | allowance 산식 | run-scheduled-job selftest `REQ-117a..c`; E2E-S11(d) | selftest+E2E | 🟢 green |
-| REQ-162 | 동거 하드코딩 cron 런타임 가드 | generate-scheduled-tests selftest `REQ-162a..d`; E2E-S13 | selftest+E2E | 🟢 green |
+| REQ-162 | 동거 하드코딩 cron 런타임 가드 | generate-scheduled-tests selftest `REQ-162a..h`; common_lib selftest `REQ-162f`; E2E-S13 | selftest+E2E | 🟢 green |
 | REQ-165 | 외부화 두 경로 green | E2E-S3 | E2E | 🟢 green |
 | REQ-118 | 오버라이드 jar 빌드 | run-scheduled-job selftest `REQ-118a..d`; E2E-S1 | selftest+E2E | 🟢 green |
 | REQ-119 | `scheduled-inject`·`launcher_class` | prepare-test-env selftest `REQ-119a..b`; E2E-S1 | selftest+E2E | 🟢 green |
@@ -603,11 +613,11 @@
 | REQ-124 | Quartz 호출·억제·복원 | generate-scheduled-tests selftest `REQ-124a..e`; E2E-S5(f) | selftest+E2E | 🟢 green |
 | REQ-167 | Quartz 프로퍼티 경로 | E2E-S5 | E2E | 🟢 green |
 | REQ-125 | Batch 자동 실행 차단 | generate-scheduled-tests selftest `REQ-125`; E2E-S13 | selftest+E2E | 🟢 green |
-| REQ-126 | `--probe-startup` | run-scheduled-job selftest `REQ-126a..f`; E2E-S1(e) | selftest+E2E | 🟢 green |
+| REQ-126 | `--probe-startup` | run-scheduled-job selftest `REQ-126a..g`; E2E-S1(e) | selftest+E2E | 🟢 green |
 | REQ-127 | `invoke()` 파싱·타임아웃 | generate-scheduled-tests selftest `REQ-127a..c` | selftest | 🟢 green |
 | REQ-128 | MANIFEST 인정 범위 | run-scheduled-job selftest `REQ-128a..b` | selftest | 🟢 green |
 | REQ-129 | JDBC nudge (Should) | generate-scheduled-tests selftest `REQ-129a..b`; E2E-S5(c) | selftest+E2E | 🟢 green |
-| REQ-130 | `TestSchema.create` | generate-scheduled-tests selftest `REQ-130a..e`; E2E-S6(f) | selftest+E2E | 🟢 green |
+| REQ-130 | `TestSchema.create` | generate-scheduled-tests selftest `REQ-130a..e`, `REQ-130h`; common_lib selftest `REQ-130d`; E2E-S6(f) | selftest+E2E | 🟢 green |
 | REQ-131 | 레지스트리 원자성·상호 계약 | generate-scheduled-tests selftest `REQ-131a..b`; run-scheduled-job selftest `REQ-131c` | selftest | 🟢 green |
 | REQ-132 | run 범위 누수 exit 4 + 컨테이너 | run-scheduled-job selftest `REQ-132b`; E2E-S14(a), S3/S8/S9(c) | selftest+E2E | 🟢 green |
 | REQ-133 | 중단 경로 정리 | run-scheduled-job selftest `REQ-133a..b`; E2E-S9 | selftest+E2E | 🟢 green |
@@ -623,10 +633,10 @@
 | REQ-141 | SB5 | check-test-code selftest `REQ-141a..c` | selftest | 🟢 green |
 | REQ-142 | SB7 | check-test-code selftest `REQ-142`; 하네스 #9 | selftest+하네스 | 🟢 green |
 | REQ-143 | plan-tests 케이스 집합 | plan-tests selftest `REQ-143a..e`; 하네스 #7 | selftest+하네스 | 🟢 green |
-| REQ-144 | `load_batch_map`·dependency-map | common_lib selftest `REQ-144a..b`; dependency-map selftest `REQ-144c`; 하네스 #8 | selftest+하네스 | 🟢 green |
-| REQ-145 | prepare-test-env 필드·레시피·DDL | prepare-test-env selftest `REQ-145a..d`; 하네스 #6 | selftest+하네스 | 🟢 green |
+| REQ-144 | `load_batch_map`·dependency-map | common_lib selftest `REQ-144a..b`, `REQ-144d`; dependency-map selftest `REQ-144c`; inspect-batch·derive-test-data selftest `REQ-144d`; 하네스 #8 | selftest+하네스 | 🟢 green |
+| REQ-145 | prepare-test-env 필드·레시피·DDL | prepare-test-env selftest `REQ-145a..e`; 하네스 #6 | selftest+하네스 | 🟢 green |
 | REQ-146 | `--entry` 형식 | scan-test-assets selftest `REQ-146a..b`; derive-test-data selftest `REQ-146c` | selftest | 🟢 green |
-| REQ-147 | run-scheduled-job CLI·precheck·exit | run-scheduled-job selftest `REQ-147a..f`; E2E-S2(e), S10(a) | selftest+E2E | 🟢 green |
+| REQ-147 | run-scheduled-job CLI·precheck·exit | run-scheduled-job selftest `REQ-147a..g`; E2E-S2(e), S10(a) | selftest+E2E | 🟢 green |
 | REQ-148 | `precheck_compose` 공용화·1차 불변 | common_lib selftest `REQ-148a`; 1차 selftest·하네스 수치(E2E-S12) | selftest+E2E | 🟢 green |
 | REQ-149 | `--launch` (Should) | run-scheduled-job selftest `REQ-149` | selftest | 🟢 green |
 | REQ-150 | `/bbtg:create` 라우팅 | E2E-S11 | E2E(정적) | 🟢 green |

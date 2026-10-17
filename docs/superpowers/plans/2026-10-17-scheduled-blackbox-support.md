@@ -1858,7 +1858,7 @@ Global Constraints의 "`package ${PACKAGE};` 1행" 규칙은 **지원 클래스 
 | `test.scheduled.startup-allowance` | 초, 산식 계산값 | run-scheduled-job | `ScheduledLauncher.effectiveAllowance`(리터럴과 max) |
 | `test.scheduled.max-await-seconds` | `600` | run-scheduled-job(`--max-await-seconds`, 기본 600) | 런타임 가드 관측 창 |
 | `test.scheduled.batch-map-dir` | `.bbtg/artifacts/batch-map` | run-scheduled-job | `ScheduledLauncher.entry(entryStem)` |
-| `test.scheduled.coexisting-crons` | `<name>=<cron>[@zone][;…]`, 선택(E2E-S13·selftest 주입용; batch-map `coexisting`과 병합) | 호출자 `-D` | `ScheduledLauncher.guardCoexisting` |
+| `test.scheduled.coexisting-crons` | `<name>=<cron>[@zone][;…]`, 선택(E2E-S13·selftest 주입용; batch-map `coexisting`과 병합). cron 7필드 = Quartz 방언, `-` = 가드 대상 아님, 형식 오류(이름·cron 누락, 필드 수 ≠ 6·7, zone 해석 불가) = 항목을 밝힌 `AssertionError` (최종 리뷰 Fix) | 호출자 `-D` | `ScheduledLauncher.guardCoexisting` |
 | `test.scheduled.quartz-on-classpath` | `true|false`(prepare-test-env `quartz.present`) | run-scheduled-job | `InvokeLauncher`(`--spring.quartz.auto-startup=false` 부착 여부) |
 | `test.schema.base` | `settledb`(DB URL의 DB명) | run-scheduled-job | `TestSchema.schemaName` |
 | `test.schema.ddl` | 쉼표 구분 파일 목록 | run-scheduled-job(`prepare-test-env isolation.db_per_test.ddl_files`) | `TestSchema.applyDdl` |

@@ -20,7 +20,7 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 `common_lib.coverage_tools` 와 `common_lib.startup_probe` 를 재사용합니다.
 
 **프로퍼티 경로는 best-effort, 주입 경로가 기본**입니다. 프로퍼티 경로는 SUT 를 바꾸지 않는 참 블랙박스지만 기동 시간·하드코딩된
-동거 작업에 따라 결과가 흔들릴 수 있고, 주입 경로는 bbtg 오버라이드 빈 2개가 SUT 컨텍스트에 들어가는 그레이박스입니다.
+동거 작업에 따라 결과가 흔들릴 수 있고, 주입 경로는 bbtg 빈 3개(`BbtgOverrideConfig`, BeanDefinitionRegistryPostProcessor `bbtgLastSchedulingConfigurerRegistrar`, `LastSchedulingConfigurer`)가 SUT 컨텍스트에 들어가는 그레이박스입니다.
 
 ## 사용 순서
 
@@ -80,7 +80,7 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 
 - 락 이름: `--probe-shedlock-target FQN#method=<락이름>` 으로 지정하거나, 생략하면 `.bbtg/artifacts/batch-map/*.json` 의 `shedlock.name`, 그것도 없으면 메서드명을 씁니다.
 - 컨테이너는 `bbtg-<RUN_ID>-probe*` 이름과 `--label bbtg.run=<RUN_ID>` 로 띄우고, 프로브 스키마는 `batch-runs/<RUN_ID>/schemas.txt` 에 CREATE 전 `+`, DROP 후 `-` 로 기록합니다. 끝나면 컨테이너·네트워크·볼륨·빌드 이미지를 모두 제거합니다.
-- 비-Boot MANIFEST(shaded/커스텀 Main) → `injection_ok: false` 기록 후 **종료 코드 0**(정상 판정 — 프로퍼티 경로만 생성). Boot 레이아웃인데 ①이 실패하거나 override.jar 가 없으면 **종료 코드 3**.
+- 비-Boot MANIFEST(shaded/커스텀 Main) → ①④ 와 `scheduled-inject`·override.jar 요구를 건너뛰고 ②③ 만 실측해 `injection_ok: false` + `error`(사유) + `startup_seconds`·`recommended_allowance_seconds` 를 기록한 뒤 **종료 코드 0**(정상 판정 — 프로퍼티 경로만 생성). Boot 레이아웃인데 ①이 실패하거나 override.jar 가 없으면 **종료 코드 3**.
 - Boot 로더 인정 범위: `Main-Class` 가 `JarLauncher`·`PropertiesLauncher`·`WarLauncher`(신 `org.springframework.boot.loader.launch.*`, 구 `org.springframework.boot.loader.*`) + `Start-Class` + `BOOT-INF/classes`·`BOOT-INF/lib`.
 
 ## 테스트 실행 (기본 모드)
@@ -88,7 +88,7 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 1. **사전 검사** — 아래 항목 중 하나라도 실패하면 종료 코드 3. 비용이 큰 단계 전에 모두 확인합니다.
    - `--run-id` 형식(영숫자 1~10자)
    - `docker compose config --no-interpolate --format json` 기준 `scheduled` 서비스: `profiles: [scheduled]`, `JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}`, `TZ: UTC`
-   - 주입 경로를 쓸 수 있는 클래스(`*ScheduledBlackBoxTest`·`*QuartzBlackBoxTest`, 또는 `--test-classes` 생략)가 있으면 `scheduled-inject` 서비스도: 위 항목 + `/bbtg` 대상 볼륨 + entrypoint 에 Boot 로더 클래스와 `-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib`, 그리고 `docker/bbtg-override/override.jar` 존재(없으면 "`--build-override`" 안내)
+   - 주입 경로를 쓸 수 있는 클래스(`*ScheduledBlackBoxTest`·`*QuartzBlackBoxTest`, 또는 `--test-classes` 생략)가 있고 `scheduled-startup.json` 의 `injection_ok` 가 `true`(또는 파일이 아직 없음)이면 `scheduled-inject` 서비스도 검사한다(`injection_ok: false`(비-Boot jar, 프로퍼티 경로 전용)면 이 항목과 override.jar 는 요구하지 않는다): 위 항목 + `/bbtg` 대상 볼륨 + entrypoint 에 Boot 로더 클래스와 `-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib`, 그리고 `docker/bbtg-override/override.jar` 존재(없으면 "`--build-override`" 안내)
    - `scheduled-startup.json` 존재(없으면 "`--probe-startup`" 안내)
    - db-per-test 이면 `--db-url` 이 MySQL/MariaDB JDBC URL 이고 DB 이름을 읽을 수 있음(compose 의 컨테이너 기준 URL 로 대신하지 않음)
    - JaCoCo JAR(`--no-coverage` 가 아니면), 테스트 선택 규칙
@@ -110,7 +110,7 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 | `--project-name` | compose 프로젝트명 (기본 `bbtg-<디렉터리>`) |
 | `--test-classes`, `--test-task`, `--test-cmd` | 실행할 테스트와 호출 방식 (`Class#method` 선택 가능, run-tests 와 동일 규칙) |
 | `--base-package` | 커버리지 대상 패키지 (JaCoCo includes) |
-| `--db-url/--db-user/--db-password` | 앱 사용자 접속 정보. `--db-url` 의 DB 이름이 스키마 이름의 기준(`<base>`)입니다 |
+| `--db-url/--db-user/--db-password` | 앱 사용자 접속 정보. `--db-url` 의 DB 이름이 스키마 이름의 기준(`<base>`)입니다. `--db-user`/`--db-password` 를 생략하면 compose `scheduled` 의 `SPRING_DATASOURCE_USERNAME`/`SPRING_DATASOURCE_PASSWORD`(리터럴)를 쓰고, db-per-test 인데 사용자를 끝내 모르면 종료 코드 3 |
 | `--db-admin-user/--db-admin-password` | 스키마 CREATE/DROP 용 admin 자격 (기본 `root` / compose `db` 의 `MYSQL_ROOT_PASSWORD`) |
 | `--wiremock-url` | 테스트 JVM 에 `-Dtest.wiremock.url` 로 전달 |
 | `--batch-parallelism N` | JUnit `fixed.parallelism` 값이자 allowance 산식의 병렬도 (기본 2). 동시 컨테이너 수의 상한이 아닙니다 |
