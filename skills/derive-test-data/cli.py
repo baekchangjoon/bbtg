@@ -300,6 +300,7 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
     5. Combine results
     """
     # --dependency-map 로 산출물 경로가 직접 주어지면(배치 Job 등) 파일명 유도를 건너뛴다
+    via_dependency_map = artifact_path is not None          # batch 경로 — HTTP 기본 경로와 코드 경로를 분리한다 (spec §3.1/G5)
     controller_name = Path(artifact_path).stem if artifact_path else Path(controller_file).stem
 
     # Find dependency-map artifact (method-specific or controller-wide)
@@ -477,7 +478,8 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
         for it in (out if isinstance(out, list) else [out]):
             if isinstance(it, dict) and it.get("table_name"):
                 covered.add(str(it["table_name"]).upper())
-    all_outputs.extend(ddl_only_table_entries(dep_info["tables"], covered, ddl_sources))
+    if via_dependency_map:                                   # DDL 전용 테이블 보강은 batch(--dependency-map) 경로에서만
+        all_outputs.extend(ddl_only_table_entries(dep_info["tables"], covered, ddl_sources))
 
     # Combined output
     output = {
