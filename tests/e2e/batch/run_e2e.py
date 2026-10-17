@@ -55,7 +55,11 @@ def prepare_workspace() -> Path:
         src = EXAMPLES / sub
         if src.exists():
             shutil.copytree(src, ws / sub, dirs_exist_ok=True)
-    (ws / ".gitignore").write_text("target/\n", encoding="utf-8")
+    # 실행마다 다시 쓰이는 산출물은 스크래치 저장소에서 추적하지 않는다 — 고정 측정 기록(batch-runs/coverage/mutation)이 커밋되면
+    # 재측정이 추적 파일을 덮어써 E2E-B6 의 `status --porcelain`(소스 복원 검사)이 더러워진다.
+    (ws / ".gitignore").write_text("target/\ndocker/jacoco-agent/\ndocker/jacoco-output/\ndocker/batch-output/\n"
+                                   ".bbtg/artifacts/batch-runs/\n.bbtg/artifacts/coverage/\n.bbtg/artifacts/mutation/\n.bbtg/artifacts/e2e/\n",
+                                   encoding="utf-8")
     g = ["git", "-c", "user.email=e2e@bbtg", "-c", "user.name=bbtg-e2e"]
     sh(g + ["init", "-q"], ws, check=True)
     sh(g + ["add", "-A"], ws, check=True)
@@ -147,7 +151,7 @@ def case_b2(ws):
     out = p.stdout + p.stderr
     if p.returncode != 0:
         return log(reqs, "E2E-B2", "coverage loop green", "FAIL rc=%s\n%s" % (p.returncode, out[-3000:]))
-    n, bad = surefire_counts(out)
+    n, bad = surefire_counts(p.stdout)
     if n < 12 or bad != 0:
         return log(reqs, "E2E-B2", "tests run>=12 failures=0", "FAIL run=%s bad=%s" % (n, bad))
     runs, summary = load_runs(ws)
@@ -186,7 +190,7 @@ def case_b4(ws):
 
 def case_b5(ws):
     p = run_batch_job(ws, "PurgeRunnerRunBlackBoxTest", extra=["--no-coverage"])
-    n, bad = surefire_counts(p.stdout + p.stderr)
+    n, bad = surefire_counts(p.stdout)
     ok = p.returncode == 0 and n >= 3 and bad == 0
     log(["REQ-023"], "E2E-B5", "runner happy/dry-run/error(exit 2 + ORDERS unchanged) green", "PASS" if ok else "FAIL\n" + (p.stdout + p.stderr)[-2000:])
 

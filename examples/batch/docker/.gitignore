@@ -1,4 +1,0 @@
-# run-batch-job 실행 산출물 (JaCoCo agent 복사본·실행별 exec·배치 출력) — 커밋하지 않는다
-jacoco-agent/
-jacoco-output/
-batch-output/

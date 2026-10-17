@@ -1,7 +1,0 @@
-# 실행할 때마다 다시 쓰이는 측정 산출물 — 대상 프로젝트 git 에서는 추적하지 않는다
-# (assess-mutation 이 clean 트리를 요구하고, 재측정이 추적 파일을 덮어써 트리를 더럽히지 않도록).
-# bbtg 저장소의 examples/batch/ 는 첫 측정 기록을 보존하려고 이 파일들을 git add -f 로 추적한다.
-batch-runs/
-coverage/
-mutation/
-e2e/
