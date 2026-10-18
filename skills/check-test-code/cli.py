@@ -124,7 +124,7 @@ def strip_java_comments(source: str) -> str:
     return "".join(out)
 
 
-def validate_java_file(java_path, internal_pattern=None, profile="http", batch_map=None, wiremock_dir=None):
+def validate_java_file(java_path, internal_pattern=None, profile="http", batch_map=None, wiremock_dir=None, base_package=None):
     """Java 테스트 파일을 정적 검증합니다.
 
     Returns:
@@ -172,6 +172,12 @@ def validate_java_file(java_path, internal_pattern=None, profile="http", batch_m
             java_code, _mask_java(java_code), _parse_methods(java_code), batch_map)
         violations.extend(sb_violations)
         warnings.extend(sb_warnings)
+
+    if profile == "listener":
+        lb_violations, lb_warnings = analyze_listener_rules(
+            java_code, _mask_java(java_code), _parse_methods(java_code), batch_map, base_package=base_package)
+        violations.extend(lb_violations)
+        warnings.extend(lb_warnings)
 
     if profile == "batch":
         bb_violations, bb_warnings = analyze_batch_rules(
@@ -1058,7 +1064,7 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
 # ---------------------------------------------------------------------------
 _SB1_FORBIDDEN = ("@SpringBootTest", "SpringApplication.run(", "@EnableScheduling", "@EnableAsync", "SchedulerFactoryBean")
 _SB_LAUNCH = re.compile(r'(InvokeLauncher\.launch|ScheduledLauncher\.start|\.awaitDb)\s*\(')
-_SB_SETUP = re.compile(r'\.(executeFile|execute)\s*\(|WireMockStubs\.register\s*\(')
+_SB_SETUP = re.compile(r'\.(executeFile|execute|subscribe)\s*\(|WireMockStubs\.register\s*\(')
 _SB_LOG_ASSERT = re.compile(r'\.(stdout|stderr|awaitLog)\s*\(')
 _SB_SCHEMA_CREATE = re.compile(r'TestSchema\.create\s*\(')
 _SB_SCHEMA_TRY = re.compile(r'\bTestSchema\s+\w+\s*=\s*TestSchema\.create')
@@ -1130,7 +1136,10 @@ def analyze_scheduled_rules(java_code: str, masked: str, methods: list, batch_ma
         if not launches:
             continue
         if not _bb_asserts_observation(m, helpers):
-            violations.append("[SB2] %s(): TestSchema/Db 조회 결과를 assert 인자로 단언하지 않습니다 — exitCode()/invoke().ok() 만으로는 판정할 수 없습니다" % m.name)
+            if _lb_asserts_probe(m):       # 3a차: 프로브 수신값은 관측으로 인정하되 DB 관측 1개 이상은 계속 요구
+                violations.append("[SB2] %s(): 프로브 수신값만 단언합니다 — TestSchema/Db 조회 결과 단언이 1개 이상 필요합니다" % m.name)
+            else:
+                violations.append("[SB2] %s(): TestSchema/Db 조회 결과를 assert 인자로 단언하지 않습니다 — exitCode()/invoke().ok() 만으로는 판정할 수 없습니다" % m.name)
         for nth, call in enumerate(launches, 1):
             d = _BB_DURATION.search(_paren_content(body, call.end() - 1))
             label = "%s%s" % (call.group(1).lstrip("."), "" if nth == 1 else " (%d번째 호출)" % nth)
@@ -1170,6 +1179,180 @@ def analyze_scheduled_rules(java_code: str, masked: str, methods: list, batch_ma
     return violations, warnings
 
 
+_LB1_FORBIDDEN = (re.compile(r'@(?:[\w.]+\.)?SpringBootTest\b'), re.compile(r'@(?:[\w.]+\.)?EmbeddedKafka\b'),
+                  re.compile(r'@(?:[\w.]+\.)?SpringRabbitTest\b'), re.compile(r'@(?:[\w.]+\.)?KafkaListener\b'),
+                  re.compile(r'@(?:[\w.]+\.)?RabbitListener\b'), re.compile(r'\bSpringApplication\s*\.\s*run\s*\('))
+_LB_ENTRY = re.compile(r'\b(?:KafkaProbe|RabbitProbe|ListenerLauncher|ListenerEnv)\b')
+_LB_PROBE_RECV = re.compile(r'\.\s*(?:awaitRecord|awaitMessage|recordsWithTid|messagesWithTid)\s*\(')
+_LB_DB = re.compile(r'\bsharedDb\s*\(|\bdb\s*\(\s*\)|\bDb\s*\.')
+_LB_SEND = re.compile(r'\.\s*(send|publish)\s*\(')
+_LB_TIMED = re.compile(r'\.\s*(awaitProcessed|awaitRecord|awaitMessage|awaitDb)\s*\(|\bListenerLauncher\s*\.\s*startIsolated\s*\(')
+_LB_DB_ASSERT_CALL = re.compile(r'(?:sharedDb\s*\(\s*\)|\bdb\s*\(\s*\)|\bDb)\s*\.\s*(?:count|string|decimal)\s*\(')
+_LB_TID = re.compile(r'\b(?:tid|TID)\b|\$\{TID\}')
+_LB_NEG_INLINE = re.compile(r'\bisEmpty\s*\(\s*\)')
+_LB_LOG = re.compile(r'\.\s*(?:stdout|stderr|awaitLog|logs)\s*\(')
+_LB_DOCKER_LOGS = re.compile(r'docker\s+logs')
+_LB_BASELINE = re.compile(r'\b(\w+)\s*=(?!=)\s*[^;{}]*\bcount\s*\(')
+_LB_ASSIGN = re.compile(r'\b([A-Za-z_]\w*)\s*=(?!=)\s*([^;{}]*)')   # `{`·`}` 에서 끊어 try 자원 선언이 다음 대입을 삼키지 않게 한다
+_LB_LIFECYCLE = ("KafkaProbe", "RabbitProbe", "ListenerLauncher", "TestSchema")
+_LB_PACKAGE = re.compile(r'^\s*package\s+([\w.]+)\s*;', re.M)
+_LB_IMPORT = re.compile(r'^\s*import\s+(?:static\s+)?([\w.]+?)(?:\.\*)?\s*;', re.M)
+
+
+def _lb_derived_vars(body: str, seed) -> set:
+    """seed(rhs) 가 참인 대입의 변수와, 그 변수에서 파생된 변수를 모은다."""
+    found, changed = set(), True
+    while changed:
+        changed = False
+        for a in _LB_ASSIGN.finditer(body):
+            name = a.group(1)
+            if name not in found and (seed(a.group(2)) or any(re.search(r'\b%s\b' % v, a.group(2)) for v in found)):
+                found.add(name)
+                changed = True
+    return found
+
+
+def _lb_asserts_probe(m) -> bool:
+    """assert 인자가 프로브 수신값(awaitRecord/awaitMessage/recordsWithTid/messagesWithTid 결과)을 포함하면 True."""
+    body = m.body_masked
+    pvars = _lb_derived_vars(body, lambda rhs: bool(_LB_PROBE_RECV.search(rhs)))
+    for a in _BB_ASSERT.finditer(body):
+        args = body[a.end():_match_brace(body, a.end() - 1)]
+        if _LB_PROBE_RECV.search(args) or any(re.search(r'\b%s\b' % v, args) for v in pvars):
+            return True
+    return False
+
+
+def _lb_tid_in(raw: str, masked: str, tid_vars: set) -> bool:
+    """raw(리터럴 포함) 에 tid 가 있거나, masked 의 식별자 중 tid 가 담긴 변수가 있으면 True."""
+    return bool(_LB_TID.search(raw)) or any(re.search(r'\b%s\b' % v, masked) for v in tid_vars)
+
+
+def _lb_asserts(m):
+    """(이름, 인자(마스킹), 인자(원본), assert 시작 오프셋) 목록."""
+    out = []
+    for a in _BB_ASSERT.finditer(m.body_masked):
+        end = _match_brace(m.body_masked, a.end() - 1)
+        out.append((a.group(1), m.body_masked[a.end():end], m.body[a.end():end], a.start()))
+    return out
+
+
+def _lb_is_negative(name: str, args: str) -> bool:
+    first = (_split_top_level_args(args) or [""])[0].strip()
+    if name == "assertFalse" or _LB_NEG_INLINE.search(args):
+        return True
+    if name in ("assertEquals", "assertSame"):
+        return bool(re.fullmatch(r'0[lL]?', first) or re.fullmatch(r'(?:\w*Before|before)', first))
+    return False
+
+
+def analyze_listener_rules(java_code: str, masked: str, methods: list, batch_map, base_package=None):
+    """listener 프로파일 LB1~LB8 (정본: 설계 spec §4.4). 메시지는 `[LBn] …` 로 시작한다."""
+    violations, warnings = [], []
+    iso_mode = ((batch_map or {}).get("isolation") or {}).get("mode", "shared_correlated")
+    comp_mode = ((batch_map or {}).get("completion") or {}).get("mode", "offset_commit")
+    dest = ((batch_map or {}).get("destination") or {}).get("name")
+    start_cls = ((batch_map or {}).get("start_method") or {}).get("class", "")
+
+    # LB1 — 인프로세스·SUT 결합 금지
+    for pat in _LB1_FORBIDDEN:
+        hit = pat.search(masked)
+        if hit:
+            violations.append("[LB1] 인프로세스/브로커 내장 결합 금지: %s" % hit.group(0).strip())
+    if start_cls:
+        simple = start_cls.rsplit(".", 1)[-1]
+        if re.search(r'\bnew\s+(?:[\w.]+\.)?%s\s*\(' % re.escape(simple), masked):
+            violations.append("[LB1] 대상 리스너 클래스를 직접 생성합니다: new %s(…)" % simple)
+    own = _LB_PACKAGE.search(java_code)
+    own_pkg = own.group(1) if own else ""
+    sut_pkg = base_package or (start_cls.rsplit(".", 1)[0] if "." in start_cls else "")
+    if sut_pkg:
+        for imp in _LB_IMPORT.findall(java_code):
+            in_own = own_pkg and (imp == own_pkg or imp.startswith(own_pkg + "."))
+            if imp.startswith(sut_pkg + ".") and not in_own:
+                violations.append("[LB1] SUT 패키지 DTO/클래스 import 금지: %s" % imp)
+
+    tests = [m for m in methods if (_BB_TEST_ANN & m.annotations) and _LB_ENTRY.search(m.body_masked)]
+    for m in tests:
+        body = m.body_masked
+        asserts = _lb_asserts(m)
+        # LB2 — 관측 단언 필수
+        dvars = _lb_derived_vars(body, lambda rhs: bool(_LB_DB.search(rhs) or _LB_PROBE_RECV.search(rhs)))
+        observed = any(_LB_DB.search(am) or _LB_PROBE_RECV.search(am) or any(re.search(r'\b%s\b' % v, am) for v in dvars)
+                       for _n, am, _ar, _o in asserts)
+        if not observed:
+            violations.append("[LB2] %s(): DB 조회 결과나 프로브 수신값을 assert 인자로 단언하지 않습니다 — Sent/offset 만으로는 판정할 수 없습니다" % m.name)
+        # LB3 — 타임아웃 리터럴
+        for call in _LB_TIMED.finditer(body):
+            label = call.group(1) or "startIsolated"
+            d = _BB_DURATION.search(_paren_content(body, call.end() - 1))
+            if not d:
+                violations.append("[LB3] %s(): %s 에 Duration 타임아웃 리터럴이 없습니다" % (m.name, label))
+                continue
+            secs = int(d.group(2)) * 60 if d.group(1) == "Minutes" else int(d.group(2)) if d.group(1) == "Seconds" else int(d.group(2)) // 1000
+            if secs > 600:
+                violations.append("[LB3] %s(): %s 타임아웃 %ds 가 10분을 넘습니다" % (m.name, label, secs))
+        # LB4 — 상관
+        if iso_mode == "shared_correlated":
+            tid_vars = set(a.group(1) for a in _LB_ASSIGN.finditer(body) if _LB_TID.search(m.body[a.start(2):a.end(2)]))
+            for s in _LB_SEND.finditer(body):
+                o = s.end() - 1
+                if not _lb_tid_in(m.body[o:_match_brace(body, o)], body[o:_match_brace(body, o)], tid_vars):
+                    violations.append("[LB4] %s(): %s 인자에 tid 가 없습니다 — 상관 필드/키에 tid 를 담아야 합니다" % (m.name, s.group(1)))
+                    break
+            for c in _LB_DB_ASSERT_CALL.finditer(body):
+                o = c.end() - 1
+                if not _lb_tid_in(m.body[o:_match_brace(body, o)], body[o:_match_brace(body, o)], tid_vars):
+                    violations.append("[LB4] %s(): DB 단언 SQL/바인딩 인자에 tid 가 없습니다 — tid 로 범위를 한정해야 합니다" % m.name)
+                    break
+        elif iso_mode == "serialized":
+            bases = set(a.group(1) for a in _LB_BASELINE.finditer(body))
+            used = any(re.search(r'-\s*%s\b|\b%s\s*\+' % (v, v), am) for v in bases for _n, am, _ar, _o in asserts)
+            if not used:
+                violations.append("[LB4] %s(): serialized 진입점은 기준선 변수(before = count(…)) 대비 증분을 단언해야 합니다" % m.name)
+        # LB5 — 완료 모드별 장벽 선행
+        for name, am, _ar, off in asserts:
+            if not _lb_is_negative(name, am):
+                continue
+            before = body[:off]
+            if comp_mode == "poll_only":
+                violations.append("[LB5] %s(): poll_only 진입점에서는 부정 단언(0·불변·assertFalse·isEmpty)을 쓸 수 없습니다" % m.name)
+            elif comp_mode == "terminal_topic":
+                if not re.search(r'\.\s*(?:awaitRecord|awaitMessage|awaitDb)\s*\(', before):
+                    violations.append("[LB5] %s(): terminal_topic 은 부정 단언 앞에 종단 관측(awaitRecord/awaitDb)이 필요합니다 — awaitProcessed 만으로는 부족합니다" % m.name)
+            elif not re.search(r'\.\s*awaitProcessed\s*\(', before):
+                violations.append("[LB5] %s(): 부정 단언 앞에 awaitProcessed( 장벽이 없습니다" % m.name)
+            break
+        # LB6 — 수명
+        resources, finals = _sb_try_resources(body), _sb_finally_bodies(body)
+        for cls in _LB_LIFECYCLE:
+            if re.search(r'\b%s\s*\.\s*(?:open|create|start\w*)\s*\(' % cls, body):
+                in_try = re.search(r'\b%s\s+\w+\s*=\s*%s\s*\.' % (cls, cls), resources)
+                if not in_try and not re.search(r'\.\s*(?:close|stop|drop)\s*\(\s*\)', finals):
+                    violations.append("[LB6] %s(): %s 는 try-with-resources 또는 finally { close(); } 안에서만 사용합니다" % (m.name, cls))
+        # LB8 — 로그 단언 금지
+        for name, am, ar, _o in asserts:
+            arity = _SB_ASSERT_ARITY.get(name)
+            parts_m, parts_r = _split_top_level_args(am), _split_top_level_args(ar)
+            if arity:
+                parts_m, parts_r = parts_m[:arity], parts_r[:arity]
+            if any(_LB_LOG.search(x) for x in parts_m) or any(_LB_DOCKER_LOGS.search(x) for x in parts_r):
+                violations.append("[LB8] %s(): 로그/출력(docker logs·stdout·stderr)을 단언합니다 — 메시지는 계약이 아닙니다" % m.name)
+                break
+
+    # LB7 — 락
+    if tests or _LB_ENTRY.search(masked):
+        locks = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(masked_class_header(java_code))}
+        if locks.get("batch:global") != "READ":
+            violations.append("[LB7] @ResourceLock(\"batch:global\", mode=READ) 가 없습니다 — listener 테스트 클래스는 전역 READ 락을 선언해야 합니다")
+        want = {"shared_correlated": "READ", "serialized": "READ_WRITE"}.get(iso_mode)
+        if want:
+            keys = ["listener:" + dest] if dest else [k for k in locks if k.startswith("listener:")]
+            if not keys or not all(locks.get(k) == want for k in keys):
+                violations.append("[LB7] %s 모드: @ResourceLock(\"listener:%s\", mode=%s) 가 없습니다" % (iso_mode, dest or "<목적지>", want))
+    return violations, warnings
+
+
 def masked_class_header(java_code: str) -> str:
     """클래스 선언 직전까지의 어노테이션 영역 (클래스 수준 @ResourceLock 만 본다)."""
     stripped = strip_java_comments(java_code)
@@ -1192,7 +1375,7 @@ def analyze_test_quality(java_code: str, profile: str = "http") -> tuple:
     warnings = []
 
     violations.extend(_check_negative_event_sentinel(java_code, masked, methods))
-    is_http = profile not in ("batch", "scheduled")
+    is_http = profile not in ("batch", "scheduled", "listener")
     if is_http:
         b2_violations, b2_warnings = _check_side_effect_keys(methods, by_name)
         violations.extend(b2_violations)
@@ -1438,8 +1621,8 @@ def main():
     parser.add_argument("--internal-package", default=None,
                         help="Internal package prefix to forbid importing (e.g. 'com.example.myapp'). "
                              "Auto-detected from project if omitted.")
-    parser.add_argument("--profile", choices=["http", "batch", "scheduled"], default="http",
-                        help="검증 프로파일 (기본 http). batch 는 BB1~BB7, scheduled 는 SB1~SB7 규칙을 추가한다.")
+    parser.add_argument("--profile", choices=["http", "batch", "scheduled", "listener"], default="http",
+                        help="검증 프로파일 (기본 http). batch 는 BB1~BB7, scheduled 는 SB1~SB7, listener 는 LB1~LB8 규칙을 추가한다.")
     parser.add_argument("--batch-map", default=None,
                         help="batch-map JSON (선택). 없으면 BB4/BB5/BB7 은 건너뛴다.")
     args = parser.parse_args()
@@ -1461,7 +1644,8 @@ def main():
     # Java 검증
     is_valid, java_violations, java_warnings = validate_java_file(
         args.java_file, internal_pattern, profile=args.profile,
-        batch_map=batch_map, wiremock_dir=args.wiremock_dir)
+        batch_map=batch_map, wiremock_dir=args.wiremock_dir,
+        base_package=args.internal_package)
     all_warnings.extend(java_warnings)
     if not is_valid:
         all_issues.extend(java_violations)

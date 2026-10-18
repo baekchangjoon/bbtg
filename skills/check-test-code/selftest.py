@@ -1162,6 +1162,134 @@ check("SB4(CLI): db_per_test batch-map → teardown 면제, lock 모드 → 요�
       (_cli_teardown(_BM_SCHED), _cli_teardown({**_BM_SCHED, "isolation": {"mode": "lock"}}), _cli_teardown(None)), (False, True, True))
 
 
+# REQ-240~247: listener 프로파일 규칙 LB1~LB8 (3a차)
+def _lb(code, bm=None, base="com.example.order"):
+    return ctc.analyze_listener_rules(code, ctc._mask_java(code), ctc._parse_methods(code), bm, base_package=base)[0]
+
+_BM_L = {"kind": "message_listener", "start_method": {"class": "com.example.order.listener.OrderEventListener", "method": "onOrderCreated"},
+         "destination": {"name": "orders"}, "isolation": {"mode": "shared_correlated"}, "completion": {"mode": "offset_commit"}}
+_lbm = lambda **kw: {**_BM_L, **{k: {**_BM_L[k], **v} for k, v in kw.items()}}
+_LHEAD = """package com.example.order.blackbox;
+
+import java.time.Duration;
+import java.util.Map;
+
+@Execution(CONCURRENT)
+@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)
+@ResourceLock(value = "listener:orders", mode = ResourceAccessMode.READ)
+class OrderEventListenerOnOrderCreatedListenerBlackBoxTest {
+"""
+_LOK = _LHEAD + """
+    @Test
+    void happyPath_onOrderCreated() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try (KafkaProbe kafka = KafkaProbe.open(tid)) {
+            String body = \"\"\"
+                {"orderId":"%s-1","amount":1200.00}\"\"\".formatted(tid);
+            KafkaProbe.Sent sent = kafka.send(ListenerEnv.destination(STEM), tid + "-1", body, Map.of());
+            kafka.awaitProcessed(sent, ListenerEnv.group(STEM), Duration.ofSeconds(30));
+            assertEquals(1, ListenerEnv.sharedDb().count(
+                    "SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1"));
+        }
+    }
+}
+"""
+_LNEG = _LHEAD + """
+    @Test
+    void invalid_onOrderCreated() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try (KafkaProbe kafka = KafkaProbe.open(tid);
+             KafkaProbe.Subscription dlt = kafka.subscribe("orders.DLT")) {
+            KafkaProbe.Sent sent = kafka.send(ListenerEnv.destination(STEM), tid + "-1", "{}", Map.of());
+            kafka.awaitProcessed(sent, ListenerEnv.group(STEM), Duration.ofSeconds(30));
+            assertEquals(0, ListenerEnv.sharedDb().count("SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1"));
+        }
+    }
+}
+"""
+_lhas = lambda tag, code, bm=_BM_L: any(v.startswith(tag) for v in _lb(code, bm))
+check("REQ-240/246: 기준 코드 통과", _lb(_LOK, _BM_L), [])
+check("REQ-240/246: batch-map 없이도 기준 코드 통과", _lb(_LOK, None), [])
+check("REQ-240a: @SpringBootTest → LB1", _lhas("[LB1]", "@SpringBootTest\n" + _LOK), True)
+check("REQ-240a: @EmbeddedKafka → LB1", _lhas("[LB1]", "@EmbeddedKafka\n" + _LOK), True)
+check("REQ-240a: @SpringRabbitTest → LB1", _lhas("[LB1]", "@SpringRabbitTest\n" + _LOK), True)
+check("REQ-240a: @KafkaListener → LB1", _lhas("[LB1]", _LOK.replace("    @Test", "    @KafkaListener(topics = \"x\")\n    @Test", 1)), True)
+check("REQ-240a: @RabbitListener → LB1", _lhas("[LB1]", _LOK.replace("    @Test", "    @RabbitListener(queues = \"x\")\n    @Test", 1)), True)
+check("REQ-240a: SpringApplication.run → LB1", _lhas("[LB1]", _LOK.replace("String tid =", "SpringApplication.run(A.class); String tid =")), True)
+check("REQ-240a: new 대상 리스너 → LB1", _lhas("[LB1]", _LOK.replace("String tid =", "new OrderEventListener(null); String tid =")), True)
+check("REQ-240b: SUT 패키지 DTO import → LB1", _lhas("[LB1]", _LOK.replace("import java.util.Map;", "import java.util.Map;\nimport com.example.order.listener.OrderCreated;")), True)
+check("REQ-240b: 지원 클래스(같은 패키지) import → LB1 없음", _lhas("[LB1]", _LOK.replace("import java.util.Map;", "import java.util.Map;\nimport com.example.order.blackbox.KafkaProbe.Sent;")), False)
+check("REQ-240b: base-package 미지정 시 batch-map 리스너 패키지 기준", any(v.startswith("[LB1]") for v in _lb(_LOK.replace("import java.util.Map;", "import java.util.Map;\nimport com.example.order.listener.OrderCreated;"), _BM_L, None)), True)
+_Lsent = _LOK.replace('''            assertEquals(1, ListenerEnv.sharedDb().count(
+                    "SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1"));''', "            assertNotNull(sent);")
+check("REQ-241a: Sent 만 단언 → LB2", _lhas("[LB2]", _Lsent), True)
+check("REQ-241a: DB 조회 단언 → LB2 없음", _lhas("[LB2]", _LOK), False)
+_Lprobe = _Lsent.replace("assertNotNull(sent);", 'KafkaProbe.Rec r = kafka.subscribe("out").awaitRecord(x -> true, Duration.ofSeconds(5));\n            assertTrue(r.value().contains("a"));')
+check("REQ-241a: 프로브 수신 변수 단언 → LB2 없음", _lhas("[LB2]", _Lprobe), False)
+check("REQ-242a: Duration 리터럴 없음 → LB3", _lhas("[LB3]", _LOK.replace("Duration.ofSeconds(30)", "timeout")), True)
+check("REQ-242a: 11분 → LB3", _lhas("[LB3]", _LOK.replace("Duration.ofSeconds(30)", "Duration.ofMinutes(11)")), True)
+check("REQ-242a: 10분 허용", _lhas("[LB3]", _LOK.replace("Duration.ofSeconds(30)", "Duration.ofMinutes(10)")), False)
+check("REQ-243a: send 인자에 tid 없음 → LB4", _lhas("[LB4]", _LOK.replace('tid + "-1", body', '"fixed-1", "{}"')), True)
+check("REQ-243a: 페이로드 변수 정의에 tid(.formatted(tid)) → LB4 없음", _lhas("[LB4]", _LOK.replace('tid + "-1", body', '"k", body')), False)
+check("REQ-243b: DB 단언 SQL/바인딩에 tid 없음 → LB4", _lhas("[LB4]", _LOK.replace('"SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1"', '"SELECT COUNT(*) FROM ORDER_LEDGER"')), True)
+check("REQ-243b: SQL 문자열 안의 tid 도 인정", _lhas("[LB4]", _LOK.replace('"SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1"', '"SELECT COUNT(*) FROM ORDER_LEDGER WHERE tid = 1"')), False)
+_BM_SER = _lbm(isolation={"mode": "serialized"})
+_LSER_BAD = _LOK.replace("@ResourceLock(value = \"listener:orders\", mode = ResourceAccessMode.READ)", "@ResourceLock(value = \"listener:orders\", mode = ResourceAccessMode.READ_WRITE)")
+check("REQ-243c: serialized 기준선 없이 절대값 → LB4", _lhas("[LB4]", _LSER_BAD, _BM_SER), True)
+_LSER_OK = _LSER_BAD.replace("            String body", "            long before = ListenerEnv.sharedDb().count(\"SELECT COUNT(*) FROM ORDER_LEDGER\");\n            String body").replace(
+    'assertEquals(1, ListenerEnv.sharedDb().count(\n                    "SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1"));',
+    'assertEquals(1, ListenerEnv.sharedDb().count("SELECT COUNT(*) FROM ORDER_LEDGER") - before);')
+check("REQ-243c: serialized 기준선 대비 증분 → 위반 없음", _lb(_LSER_OK, _BM_SER), [])
+check("REQ-244a: offset_commit 장벽 없는 부정 단언 → LB5", _lhas("[LB5]", _LNEG.replace("            kafka.awaitProcessed(sent, ListenerEnv.group(STEM), Duration.ofSeconds(30));\n", "")), True)
+check("REQ-244a: offset_commit awaitProcessed 선행 → LB5 없음", _lhas("[LB5]", _LNEG), False)
+_BM_TT = _lbm(completion={"mode": "terminal_topic"})
+check("REQ-244b: terminal_topic + awaitProcessed 만 → LB5", _lhas("[LB5]", _LNEG, _BM_TT), True)
+check("REQ-244b: terminal_topic + awaitRecord 종단 관측 → LB5 없음", _lhas("[LB5]", _LNEG.replace("            assertEquals(0,", '            dlt.awaitRecord(r -> true, Duration.ofSeconds(30));\n            assertEquals(0,'), _BM_TT), False)
+check("REQ-244b: terminal_topic + awaitDb 종단 관측 → LB5 없음", _lhas("[LB5]", _LNEG.replace("            assertEquals(0,", '            app.awaitDb(ListenerEnv.sharedDb(), "SELECT 1", 1, Duration.ofSeconds(30));\n            assertEquals(0,'), _BM_TT), False)
+_BM_PO = _lbm(completion={"mode": "poll_only"})
+check("REQ-244c: poll_only 부정 단언 → LB5", _lhas("[LB5]", _LNEG, _BM_PO), True)
+check("REQ-244c: poll_only 긍정 단언은 LB5 없음", _lhas("[LB5]", _LOK, _BM_PO), False)
+check("REQ-244: assertFalse/isEmpty 도 부정 단언", _lhas("[LB5]", _LOK.replace("assertEquals(1, ListenerEnv.sharedDb().count(", "assertFalse(ListenerEnv.sharedDb().list(").replace('"-1"));', '"-1").isEmpty());'), _BM_PO), True)
+check("REQ-245a: KafkaProbe 를 try 밖에서 open → LB6", _lhas("[LB6]", _LOK.replace("try (KafkaProbe kafka = KafkaProbe.open(tid)) {", "KafkaProbe kafka = KafkaProbe.open(tid);\n        {")), True)
+check("REQ-245a: finally close() 인정", _lhas("[LB6]", _LOK.replace("try (KafkaProbe kafka = KafkaProbe.open(tid)) {", "KafkaProbe kafka = KafkaProbe.open(tid);\n        try {").replace("        }\n    }\n}", "        } finally { kafka.close(); }\n    }\n}")), False)
+check("REQ-245a: TestSchema.create try 밖 → LB6", _lhas("[LB6]", _LOK.replace("String tid =", "TestSchema s = TestSchema.create(tid); String tid =")), True)
+check("REQ-246a: batch:global 락 없음 → LB7", _lhas("[LB7]", _LOK.replace('@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)\n', "")), True)
+check("REQ-246a: shared_correlated 에 listener:<dest> READ 없음 → LB7", _lhas("[LB7]", _LOK.replace('@ResourceLock(value = "listener:orders", mode = ResourceAccessMode.READ)\n', "")), True)
+check("REQ-246a: shared_correlated 에 READ_WRITE → LB7", _lhas("[LB7]", _LSER_BAD), True)
+check("REQ-246a: serialized 에 READ 만 → LB7", _lhas("[LB7]", _LOK, _BM_SER), True)
+check("REQ-246a: serialized + READ_WRITE → LB7 없음", _lhas("[LB7]", _LSER_BAD, _BM_SER), False)
+_BM_ISO = _lbm(isolation={"mode": "isolated_instance"})
+check("REQ-246a: isolated_instance 는 listener 락 불필요", _lhas("[LB7]", _LOK.replace('@ResourceLock(value = "listener:orders", mode = ResourceAccessMode.READ)\n', ""), _BM_ISO), False)
+check("REQ-247a: stdout() assert 인자 → LB8", _lhas("[LB8]", _LOK.replace("assertEquals(1, ListenerEnv", "assertTrue(app.stdout().contains(\"ok\"));\n            assertEquals(1, ListenerEnv")), True)
+check("REQ-247a: 메시지 인자 stderr() 는 허용", _lhas("[LB8]", _LOK.replace("assertEquals(1, ListenerEnv", "assertTrue(true, app.stderr());\n            assertEquals(1, ListenerEnv")), False)
+
+# REQ-252b/c: scheduled SB2/SB5 프로브 확장
+_SPUB = _SHEAD + """
+    @Test
+    void scheduledPublish_settleDaily() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try (TestSchema s = TestSchema.create(tid);
+             KafkaProbe kafka = KafkaProbe.open(tid);
+             KafkaProbe.Subscription out = kafka.subscribe("settle.out")) {
+            s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", Map.of("TID", tid));
+            try (ScheduledLauncher app = ScheduledLauncher.start(tid, List.of("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofSeconds(20))) {
+                KafkaProbe.Rec rec = out.awaitRecord(r -> true, Duration.ofSeconds(60));
+                assertTrue(rec.value().contains("DONE"));
+                assertEquals(3, s.db().count("SELECT COUNT(*) FROM SETTLEMENT WHERE status = 'DONE'"));
+            }
+        }
+    }
+}
+"""
+check("REQ-252b: 프로브 수신값 + DB 단언 → SB2 없음", _has("[SB2]", _SPUB), False)
+_SPUB_PROBE_ONLY = _SPUB.replace("                assertEquals(3, s.db().count(\"SELECT COUNT(*) FROM SETTLEMENT WHERE status = 'DONE'\"));\n", "")
+check("REQ-252b: 프로브 수신값만(DB 단언 0) → SB2 유지", _has("[SB2]", _SPUB_PROBE_ONLY), True)
+check("REQ-252c: subscribe 가 런처 start 앞 → SB5 없음", _has("[SB5]", _SPUB), False)
+_SPUB_LATE = _SPUB.replace('             KafkaProbe.Subscription out = kafka.subscribe("settle.out")) {', '             KafkaProbe.Subscription unused = null) {').replace(
+    "                KafkaProbe.Rec rec", '                KafkaProbe.Subscription out = kafka.subscribe("settle.out");\n                KafkaProbe.Rec rec')
+check("REQ-252c: subscribe 가 런처 start 뒤 → SB5", _has("[SB5]", _SPUB_LATE), True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

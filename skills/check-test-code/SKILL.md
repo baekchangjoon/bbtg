@@ -146,14 +146,35 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile scheduled 
 | 규칙 | 구분 | 내용 |
 |------|------|------|
 | SB1 | 위반 | 인프로세스 실행(화이트박스) 금지: `@SpringBootTest`, `SpringApplication.run(`, `@EnableScheduling`, `@EnableAsync`, `SchedulerFactoryBean`, 대상 스케줄러 클래스 직접 생성(`new SettleScheduler(…)`, FQN 형태 포함; batch-map `start_method.class`·`quartz.job_class` 및 런처에 넘기는 `"pkg.Class#method"` 의 클래스) |
-| SB2 | 위반 | `InvokeLauncher.launch`/`ScheduledLauncher.start`/`awaitDb` 를 부르는 테스트에 `assert*` 인자로 `s.db().count/decimal/string/query…`·`Db` 조회 결과(또는 그 파생 변수·조회 헬퍼)가 없음. `QuartzMeta` 결과는 관측 보조일 뿐 근거로 인정하지 않는다. `invoke().ok()` 만으로는 통과하지 않는다. 문자열 리터럴 속 마커는 근거가 아님 |
+| SB2 | 위반 | `InvokeLauncher.launch`/`ScheduledLauncher.start`/`awaitDb` 를 부르는 테스트에 `assert*` 인자로 `s.db().count/decimal/string/query…`·`Db` 조회 결과(또는 그 파생 변수·조회 헬퍼)가 없음. `QuartzMeta` 결과는 관측 보조일 뿐 근거로 인정하지 않는다. `invoke().ok()` 만으로는 통과하지 않는다. 문자열 리터럴 속 마커는 근거가 아님. 프로브 수신값(`awaitRecord`/`awaitMessage` 결과)은 관측으로 인정하지만 DB 단언 1개 이상은 계속 요구한다 |
 | SB3 | 위반 | 런처/`awaitDb` 호출 **각각**에 리터럴 `Duration.ofX(N)` 이 없거나(상수·변수 불가) 10분 초과 |
 | SB4 | 위반 | `isolation.mode=db_per_test`: `TestSchema.create` 없이 static `Db.` 로 DB 접근, 또는 `TestSchema` 를 try-with-resources / finally 의 `drop()`·`close()` 로 정리하지 않음. `isolation.mode=lock`: `parallel_safety.tables` 별 `@ResourceLock("table:<NAME>", mode=READ_WRITE)` 누락 |
-| SB5 | 위반 | setup(`executeFile`/`execute`/`WireMockStubs.register`)이 런처 호출 뒤에 있음, 또는 `ScheduledLauncher` 를 try-with-resources / `finally { stop(); }` 밖에서 사용 |
+| SB5 | 위반 | setup(`executeFile`/`execute`/`subscribe`/`WireMockStubs.register`)이 런처 호출 뒤에 있음, 또는 `ScheduledLauncher` 를 try-with-resources / `finally { stop(); }` 밖에서 사용 |
 | SB6 | 위반 | `assert*` 인자에서 `stdout()`/`stderr()`/`awaitLog` 를 단언(값 인자 개수를 넘는 뒤쪽 인자, 즉 assertTrue 의 2번째·assertEquals 의 3번째 메시지 인자는 허용) — 로그는 계약이 아님 |
 | SB7 | 위반 | 클래스 수준 `@ResourceLock("batch:global", mode = READ)` 누락(READ_WRITE 는 허용) |
 
 한계: SB2~SB6 은 테스트 메서드 본문에 런처 호출이 직접 보일 때만 적용한다. 런처를 감싼 헬퍼 메서드는 추적하지 않는다(조회 헬퍼는 SB2 에서만 추적).
+
+## 리스너 프로파일 (`--profile listener`)
+
+Kafka/RabbitMQ 리스너 블랙박스 테스트용. 공통 검사에 아래 LB1~LB8 이 추가된다. `--batch-map`(선택)의 `isolation.mode`(기본 `shared_correlated`), `completion.mode`(기본 `offset_commit`), `destination.name`, `start_method.class` 를 반영한다. SUT 패키지는 `--internal-package` 로 주며, 생략하면 batch-map 리스너 클래스의 패키지를 쓴다.
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile listener \
+  --batch-map <batch-map.json> --java-file <Test.java> --internal-package <sut.base.package>
+```
+
+| 규칙 | 구분 | 내용 |
+|------|------|------|
+| LB1 | 위반 | `@SpringBootTest`/`@EmbeddedKafka`/`@SpringRabbitTest`/`@KafkaListener`/`@RabbitListener`/`SpringApplication.run`, 대상 리스너 `new`, SUT 패키지 import(테스트 자신의 패키지 하위는 제외) |
+| LB2 | 위반 | `assert*` 인자에 DB 조회(`db()`/`sharedDb()`/`Db.`) 또는 프로브 수신값(`awaitRecord`/`awaitMessage`/`recordsWithTid`/`messagesWithTid` 결과)이 없음 |
+| LB3 | 위반 | `awaitProcessed`/`awaitRecord`/`awaitMessage`/`awaitDb`/`startIsolated` 에 리터럴 `Duration` 이 없거나 10분 초과 |
+| LB4 | 위반 | `shared_correlated`: `send`/`publish` 인자(또는 그 변수의 정의)와 DB 단언 SQL·바인딩에 `tid` 가 없음. `serialized`: 기준선 변수(`before = count(…)`) 대비 증분 단언이 없음 |
+| LB5 | 위반 | 부정 단언(`assertEquals(0,`·`assertFalse`·`isEmpty()`·`assertEquals(before,`) 앞의 장벽: `offset_commit` 은 `awaitProcessed(`, `terminal_topic` 은 종단 관측(`awaitRecord`/`awaitMessage`/`awaitDb`)이 필요하다(`awaitProcessed` 만으로는 부족). `poll_only` 는 부정 단언 자체가 위반 |
+| LB6 | 위반 | `KafkaProbe`/`RabbitProbe`/`ListenerLauncher`/`TestSchema` 를 try-with-resources 또는 `finally` 의 `close()`/`stop()`/`drop()` 밖에서 사용 |
+| LB7 | 위반 | `batch:global` READ 누락, `shared_correlated` 의 `listener:<목적지>` READ 누락, `serialized` 의 `listener:<목적지>` READ_WRITE 누락 |
+| LB8 | 위반 | `assert*` 값 인자에서 `stdout()`/`stderr()`/`awaitLog`/`docker logs` 단언(메시지 인자는 허용) |
+
 
 ## 출력
 
