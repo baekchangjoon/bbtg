@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.time.Duration;
 import java.util.Map;
 import org.junit.jupiter.api.Tag;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
@@ -17,14 +17,14 @@ import org.junit.jupiter.api.parallel.ResourceLock;
  * 큐 소진 장벽(ready·unacked 0 이 통계 간격 이상 연속) 통과 직후에는 1건이어야 한다.
  */
 @Tag("diagnostic")
-@Execution(ExecutionMode.CONCURRENT)
+@Execution(ExecutionMode.SAME_THREAD)                                          // 반복을 순차로 — 서로의 메시지가 장벽 판정에 섞이지 않게
 @ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)
-@ResourceLock(value = "listener:slow.q", mode = ResourceAccessMode.READ)
+@ResourceLock(value = "listener:slow.q", mode = ResourceAccessMode.READ_WRITE)
 class SlowRabbitBarrierDiagnosticTest {
 
     private static final String STEM = "slow-rabbit-listener-on-slow";
 
-    @Test
+    @RepeatedTest(10)                                                              // E2E-L11: 한 실행기 호출 안에서 10회 (반복마다 새 tid)
     void barrier_marksAfterSlowProcessing() throws Exception {
         String tid = BatchLauncher.nextTid();
         try (RabbitProbe rabbit = RabbitProbe.open(tid)) {

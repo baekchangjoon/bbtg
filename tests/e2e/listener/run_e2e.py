@@ -292,22 +292,43 @@ def surefire_skipped(out):
     return int(ms[-1]) if ms else -1
 
 
-def surefire_prefix_results(ws, cls, prefix):
-    """접두어로 시작하는 모든 메서드의 결과 목록 (외부 호출 접미어 등 이름 꼬리는 생성기가 정하므로 접두어로 찾는다)."""
+def class_results(ws, cls):
+    """surefire XML 에서 클래스 하나의 (메서드명, pass|fail|skipped) 목록."""
     res = []
-    for f in (ws / "target/surefire-reports").glob("TEST-*%s.xml" % cls):
+    for f in (ws / "target/surefire-reports").glob("TEST-*.%s.xml" % cls):
         for tc in xml.etree.ElementTree.parse(f).getroot().iter("testcase"):
-            if tc.get("name", "").split("(")[0].startswith(prefix):
-                res.append("fail" if (tc.find("failure") is not None or tc.find("error") is not None)
-                           else ("skipped" if tc.find("skipped") is not None else "pass"))
+            res.append((tc.get("name", "").split("(")[0], "fail" if (tc.find("failure") is not None or tc.find("error") is not None)
+                        else ("skipped" if tc.find("skipped") is not None else "pass")))
     return res
 
 
-def prefixes_pass(ws, cls, prefixes):
-    """각 접두어에 해당하는 테스트가 1개 이상이고 전부 pass 인 접두어 / 아닌 접두어."""
+SHARED_BUNDLE = (ORDER, PAYMENT, INVENTORY, COUPON)
+_BUNDLE = {}
+ALL_MODE = {"on": False}
+
+
+def class_view(ws, cls):
+    """(그 클래스 결과가 전부 pass 이고 1건 이상, 결과 목록, 출력). 단독 케이스는 그 클래스만 실행한다.
+    --all 이면 L3·L4·L5·L17 의 공유 모드 4클래스를 실행기 1회로 함께 돌리고 클래스별 surefire 결과로 판정한다 (REQ-268 소요 시간)."""
+    if ALL_MODE["on"] and cls in SHARED_BUNDLE:
+        if not _BUNDLE:
+            p = run_listener_tests(ws, ",".join(SHARED_BUNDLE), ["--no-coverage"])
+            _BUNDLE.update(out=p.stdout + p.stderr, rc=p.returncode, results={c: class_results(ws, c) for c in SHARED_BUNDLE})
+        res, out = _BUNDLE["results"][cls], _BUNDLE["out"]
+        if _BUNDLE["rc"] not in (0, 1):                                  # 1 = 다른 클래스의 테스트 실패. 3(precheck)·4(누수)는 모든 클래스 FAIL
+            return False, res, out
+    else:
+        p = run_listener_tests(ws, cls, ["--no-coverage"])
+        res, out = class_results(ws, cls), p.stdout + p.stderr
+        if p.returncode != 0 and all(x == "pass" for _, x in res):       # 실행기 실패(누수·precheck)를 클래스 green 으로 오인하지 않는다
+            return False, res, out
+    return bool(res) and all(x == "pass" for _, x in res), res, out
+
+
+def view_prefixes(res, prefixes):
     ok, bad = [], []
     for pre in prefixes:
-        r = surefire_prefix_results(ws, cls, pre)
+        r = [x for n, x in res if n.startswith(pre)]
         (ok if r and all(x == "pass" for x in r) else bad).append(pre)
     return ok, bad
 
@@ -422,24 +443,24 @@ def case_l2(ws):   # REQ-231, 235e, 266a~c
 
 
 def case_l3(ws):   # REQ-219b, 221d, 258
-    p = run_listener_tests(ws, ORDER, ["--no-coverage"])
-    ok, bad = prefixes_pass(ws, ORDER, ["happyPath", "invalidPayload", "poisonMessage", "duplicateDelivery"])
-    log(["REQ-258"], "E2E-L3", "happy/invalid->DLT/poison->DLT/duplicate green", "PASS" if p.returncode == 0 and not bad else "FAIL rc=%s bad=%s\n%s" % (p.returncode, bad, (p.stdout + p.stderr)[-1500:]))
+    green, res, out = class_view(ws, ORDER)
+    ok, bad = view_prefixes(res, ["happyPath", "invalidPayload", "poisonMessage", "duplicateDelivery"])
+    log(["REQ-258"], "E2E-L3", "happy/invalid->DLT/poison->DLT/duplicate green", "PASS" if green and not bad else "FAIL bad=%s res=%s\n%s" % (bad, res, out[-1500:]))
     log(["REQ-219b"], "E2E-L3", "send returns Sent{topic,partition,offset} (happyPath green)", "PASS" if "happyPath" in ok else "FAIL")
     log(["REQ-221d"], "E2E-L3", "DLT recordsWithTid receives tid-header record (invalidPayload green)", "PASS" if "invalidPayload" in ok else "FAIL")
 
 
 def case_l4(ws):   # REQ-221b, 259
-    p = run_listener_tests(ws, PAYMENT, ["--no-coverage"])
-    ok, bad = prefixes_pass(ws, PAYMENT, ["retryThenDlt", "retryRecovers", "reply"])
-    log(["REQ-259"], "E2E-L4", "retryThenDlt(requests=3)/retryRecovers(requests=2)/reply green", "PASS" if p.returncode == 0 and not bad else "FAIL rc=%s bad=%s\n%s" % (p.returncode, bad, (p.stdout + p.stderr)[-1500:]))
+    green, res, out = class_view(ws, PAYMENT)
+    ok, bad = view_prefixes(res, ["retryThenDlt", "retryRecovers", "reply"])
+    log(["REQ-259"], "E2E-L4", "retryThenDlt(requests=3)/retryRecovers(requests=2)/reply green", "PASS" if green and not bad else "FAIL bad=%s res=%s\n%s" % (bad, res, out[-1500:]))
     log(["REQ-221b"], "E2E-L4", "subscribe creates missing reply topic from offset 0 (reply green)", "PASS" if "reply" in ok else "FAIL")
 
 
 def case_l5(ws):   # REQ-224a, 224c, 260
-    p = run_listener_tests(ws, INVENTORY, ["--no-coverage"])
-    ok, bad = prefixes_pass(ws, INVENTORY, ["happyPath", "invalidPayload"])
-    log(["REQ-260"], "E2E-L5", "rabbit exchange+routing key publish happy / invalid->DLQ green", "PASS" if p.returncode == 0 and not bad else "FAIL rc=%s bad=%s\n%s" % (p.returncode, bad, (p.stdout + p.stderr)[-1500:]))
+    green, res, out = class_view(ws, INVENTORY)
+    ok, bad = view_prefixes(res, ["happyPath", "invalidPayload"])
+    log(["REQ-260"], "E2E-L5", "rabbit exchange+routing key publish happy / invalid->DLQ green", "PASS" if green and not bad else "FAIL bad=%s res=%s\n%s" % (bad, res, out[-1500:]))
     log(["REQ-224a"], "E2E-L5", "temporary bound queue receives output (happyPath green)", "PASS" if "happyPath" in ok else "FAIL")
     log(["REQ-224c"], "E2E-L5", "DLQ route subscribe receives tid header (invalidPayload green)", "PASS" if "invalidPayload" in ok else "FAIL")
 
@@ -572,14 +593,18 @@ def case_l11(ws):   # REQ-220c, 223c
         idx = src.find("awaitProcessed")
         pre_ok = idx > 0 and re.search(r"assertEquals\(\s*0\s*,[^;]*count\(", src[:idx], re.S) is not None
         log([req], "E2E-L11", "%s source: zero-count assertion before awaitProcessed" % cls, "PASS" if pre_ok else "FAIL idx=%s" % idx)
-        passes, last = 0, ""
-        for _ in range(10):
-            p = run_listener_tests(ws, cls, ["--no-coverage", "--include-tags", "diagnostic"])
-            out = p.stdout + p.stderr
-            n, bad = surefire_counts(out)
-            passes += p.returncode == 0 and n == 1 and bad == 0 and surefire_skipped(out) == 0        # 정확히 진단 테스트 1건만, 통과
-            last = out[-800:]
-        log([req], "E2E-L11", "%s barrier misjudgement 0 (%d/10 runs: tests=1 failures=0 skipped=0)" % (cls, passes), "PASS" if passes == 10 else "FAIL\n" + last)
+        # 10회 = @RepeatedTest(10) 을 한 실행기 호출에서 순차 실행 (반복마다 새 tid + 장벽 전 0건 확인; 첫 반복은 갓 뜬 공유 SUT 위의 cold run)
+        body = src[src.find("class "):]
+        seq_ok = ("@RepeatedTest(10)" in src and ("ExecutionMode.SAME_THREAD" in src or "ResourceAccessMode.READ_WRITE" in src)
+                  and "BatchLauncher.nextTid()" in body)
+        log([req], "E2E-L11", "%s source: @RepeatedTest(10), sequential (SAME_THREAD/READ_WRITE), fresh tid per repetition" % cls,
+            "PASS" if seq_ok else "FAIL")
+        p = run_listener_tests(ws, cls, ["--no-coverage", "--include-tags", "diagnostic"])
+        out = p.stdout + p.stderr
+        n, bad = surefire_counts(out)
+        ok = p.returncode == 0 and n == 10 and bad == 0 and surefire_skipped(out) == 0
+        log([req], "E2E-L11", "%s barrier misjudgement 0 (1 invocation: tests=%d failures+errors=%d skipped=%d, expect 10/0/0)"
+            % (cls, n, bad, surefire_skipped(out)), "PASS" if ok else "FAIL rc=%s\n%s" % (p.returncode, out[-1500:]))
 
 
 def case_l12(ws):   # REQ-237b
@@ -719,6 +744,41 @@ def case_docs(ws):
     _docs("docs_check")
 
 
+def _non_docker_checks():
+    """REQ-267 비-Docker 회귀 (Docker·포트를 쓰지 않는다 — run-listener-tests selftest 는 가짜 docker 를 PATH 앞에 둔다)."""
+    p1 = sh([sys.executable, str(REPO / "tests" / "run_tests.py")], REPO, timeout=1800)
+    p2 = sh([sys.executable, str(REPO / "tests" / "run_selftests.py")], REPO, timeout=3600, env=java_env())
+    p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
+    return p1, p2, p3
+
+
+class _Background:
+    """L16 의 비-Docker 검사를 run 시작 때 띄워 두고 L16 에서 결과만 판정한다 (REQ-268 소요 시간). 판정 기준은 그대로다."""
+
+    def __init__(self):
+        self.thread, self.value, self.error = None, None, None
+
+    def start(self):
+        def body():
+            try:
+                self.value = _non_docker_checks()
+            except Exception as exc:  # noqa: BLE001
+                self.error = exc
+        self.thread = threading.Thread(target=body, daemon=True)
+        self.thread.start()
+
+    def result(self):
+        if self.thread is None:
+            self.start()
+        self.thread.join()
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+
+NON_DOCKER = _Background()
+
+
 def case_l16(ws):   # REQ-238b, 257e, 267
     if ws is not None and INFRA["up"]:                    # 하위 E2E 가 같은 호스트 포트(13307·9091)를 쓰므로 내 인프라를 먼저 내린다
         infra_down(ws)
@@ -730,18 +790,16 @@ def case_l16(ws):   # REQ-238b, 257e, 267
                            cwd=str(REPO), capture_output=True, text=True, timeout=3600, env=env)
     log(["REQ-238b", "REQ-257e"], "E2E-L16", "scheduled E2E S1/S11/S12 regression", "PASS" if sched.returncode == 0 else "FAIL rc=%s\n%s" % (sched.returncode, sched.stdout[-1500:]))
     log(["REQ-257e"], "E2E-L16", "batch E2E B8/docs_check with 1.4.0/60/19 expectations", "PASS" if batch.returncode == 0 else "FAIL rc=%s\n%s" % (batch.returncode, batch.stdout[-1500:]))
-    p1 = sh([sys.executable, str(REPO / "tests" / "run_tests.py")], REPO, timeout=1800)
-    p2 = sh([sys.executable, str(REPO / "tests" / "run_selftests.py")], REPO, timeout=3600, env=java_env())
-    p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
+    p1, p2, p3 = NON_DOCKER.result()                      # --all 시작 때 백그라운드로 돌린 비-Docker 회귀 (단독 실행이면 여기서 시작)
     log(["REQ-267a"], "E2E-L16", "run_tests 60/60", "PASS" if p1.returncode == 0 and "60/60" in p1.stdout else "FAIL\n" + p1.stdout[-600:])
     log(["REQ-267b"], "E2E-L16", "run_selftests 19/19", "PASS" if p2.returncode == 0 and "19/19" in p2.stdout else "FAIL\n" + p2.stdout[-600:])
     log(["REQ-267c"], "E2E-L16", "compileall", "PASS" if p3.returncode == 0 else "FAIL\n" + (p3.stdout + p3.stderr)[-600:])
 
 
 def case_l17(ws):   # REQ-265
-    p = run_listener_tests(ws, COUPON, ["--no-coverage"])
-    n, bad = surefire_counts(p.stdout + p.stderr)
-    log(["REQ-265a", "REQ-265b"], "E2E-L17", "terminal_topic: success DB+1, expired -> coupons-dlt tid record then DB unchanged", "PASS" if p.returncode == 0 and bad == 0 and n >= 2 else "FAIL rc=%s run=%s bad=%s\n%s" % (p.returncode, n, bad, (p.stdout + p.stderr)[-1500:]))
+    green, res, out = class_view(ws, COUPON)
+    log(["REQ-265a", "REQ-265b"], "E2E-L17", "terminal_topic: success DB+1, expired -> coupons-dlt tid record then DB unchanged (tests=%d)" % len(res),
+        "PASS" if green and len(res) >= 2 else "FAIL res=%s\n%s" % (res, out[-1500:]))
 
 
 def case_l18(ws):   # REQ-221c, 222b
@@ -823,6 +881,7 @@ def main():
     ap.add_argument("--keep", action="store_true", help="스크래치 저장소 보존")
     a = ap.parse_args()
     cases = list(CASES) if a.all or not a.case else a.case
+    ALL_MODE["on"] = bool(a.all)
     unknown = [c for c in cases if c not in CASES]
     if unknown:
         print("알 수 없는 케이스: %s" % unknown, file=sys.stderr)
@@ -833,6 +892,7 @@ def main():
         sys.exit(2)
     if "E2E-L16" in cases:                                 # L16 은 인프라를 내리므로 항상 마지막에 실행한다
         cases = [c for c in cases if c != "E2E-L16"] + ["E2E-L16"]
+        NON_DOCKER.start()                                 # run_tests·run_selftests·compileall 은 Docker 케이스와 겹쳐 돌린다
     ws = None
     try:
         if need_ws:

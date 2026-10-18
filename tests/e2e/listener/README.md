@@ -8,6 +8,7 @@
 - 포트 13307(MySQL), 9091(WireMock), 19092(Kafka), 5673/15673(RabbitMQ)이 비어 있어야 한다.
 - `examples/listener/`(고정 산출물)가 있어야 한다. 없으면 워크스페이스가 필요한 케이스는 모두 FAIL로 기록하고 Docker는 호출하지 않는다.
 - E2E-L14, L15, L16, docs_check는 워크스페이스를 만들지 않는다. L16은 하위 E2E를 서브프로세스로 실행하므로 Docker가 필요하다.
+- 소요 시간 단축: L16 의 비-Docker 회귀(run_tests·run_selftests·compileall)는 실행 시작 때 백그라운드로 돌고 L16 에서 판정한다. `--all` 에서는 L3·L4·L5·L17 의 공유 모드 4클래스를 실행기 1회로 함께 돌리고 클래스별 surefire 결과로 판정한다(단독 케이스는 그 클래스만 실행).
 - 이 스크립트가 compose 인프라(`db wiremock kafka rabbitmq`)를 직접 올리고, 모든 종료 경로에서 `down -v --remove-orphans`로 내린다. 실행기는 항상 `--keep-infra`로 호출한다.
 
 ## 실행
@@ -35,7 +36,7 @@ python3 tests/e2e/listener/run_e2e.py --all --keep          # 스크래치 저�
 | E2E-L8 | 263 | serialized(AuditListener) 4개 테스트 run record 구간 비중첩 |
 | E2E-L9 | 232d, 264 | 공유 병렬도 4 × 5회(`max_concurrency` 3 이상), Rabbit 공유 경로 4클래스 × 3회 |
 | E2E-L10 | 253b, 253c | 스케줄 발행 관측(`OutboxPublisher` 주입 + `KafkaProbe.awaitRecord`), `stock.q` 소비자 1 이하 |
-| E2E-L11 | 220c, 223c | 장벽 정확성 diagnostic(Kafka·Rabbit 각 10회) 오판 0 |
+| E2E-L11 | 220c, 223c | 장벽 정확성 diagnostic(Kafka·Rabbit 각 `@RepeatedTest(10)` 순차, 실행기 호출 1회씩) 오판 0 |
 | E2E-L12 | 237b | SIGINT 후 컨테이너·스키마·토픽·group·큐 잔존 0, exit ≠ 0 |
 | E2E-L13 | 236c | `close()` 우회 → exit 4 + 토픽명 출력 + 미삭제(스크립트가 직접 삭제) |
 | E2E-L14 | 202d, 203d, 209b, 209c, 211, 213, 214 | 정적 전용 소스 `--list` 판정표, `CouponListener` terminal_topic |
