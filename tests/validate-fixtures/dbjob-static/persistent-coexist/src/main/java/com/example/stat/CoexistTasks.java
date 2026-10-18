@@ -1,6 +1,8 @@
 package com.example.stat;
 
 import com.github.kagkarlsson.scheduler.task.helper.OneTimeTask;
+import com.github.kagkarlsson.scheduler.task.helper.PlainScheduleAndData;
+import com.github.kagkarlsson.scheduler.task.helper.RecurringTaskWithPersistentSchedule;
 import com.github.kagkarlsson.scheduler.task.helper.RecurringTask;
 import com.github.kagkarlsson.scheduler.task.helper.Tasks;
 import com.github.kagkarlsson.scheduler.task.schedule.Schedules;
@@ -19,7 +21,7 @@ class CoexistTasks {
     }
 
     @Bean
-    Object psSweep(JdbcTemplate jdbc) {
+    RecurringTaskWithPersistentSchedule<PlainScheduleAndData> psSweep(JdbcTemplate jdbc) {
         return Tasks.recurringWithPersistentSchedule("ps-sweep", PlainScheduleAndData.class)
                 .execute((inst, ctx) -> jdbc.update("DELETE FROM NOTIFY3"));
     }

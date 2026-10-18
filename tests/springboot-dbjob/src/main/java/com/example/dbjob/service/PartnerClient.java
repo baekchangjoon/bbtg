@@ -1,7 +1,6 @@
 package com.example.dbjob.service;
 
 import com.example.dbjob.mapper.PartnerSyncMapper;
-import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -22,10 +21,11 @@ public class PartnerClient {
         return client.post().uri(pathTemplate, tid).body(id).retrieve().body(String.class);
     }
 
-    /** POST {base}/t/{tid}/sync 후 PARTNER_SYNC 에 기록한다. */
+    /** PARTNER_SYNC 대기 행(partner_ref 없음)마다 POST {base}/t/{tid}/sync — tid 는 행 id 의 첫 '-' 앞부분. 응답을 partner_ref 로 저장한다. */
     public void sync(PartnerSyncMapper partnerSyncMapper) {
-        String id = UUID.randomUUID().toString();
-        String partnerRef = post("/t/{tid}/sync", id);
-        partnerSyncMapper.insert(id, partnerRef);
+        for (String id : partnerSyncMapper.selectPendingIds()) {
+            String partnerRef = post("/t/{tid}/sync", id);
+            partnerSyncMapper.updatePartnerRef(id, partnerRef);
+        }
     }
 }

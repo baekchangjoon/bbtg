@@ -1046,7 +1046,7 @@ def _chk_d_env(output, fixture):             # #7 REQ-312a
     if not (_l_dig(d, "dbjob", "ddl", "strategy") or _l_dig(d, "ddl", "strategy")): e.append("ddl.strategy 기록 없음")
     text = output + "\n" + output.replace("\\n", "\n")
     for service in ("dbjob", "dbjob-isolated"):
-        if not re.search(r"(?m)^\s{2}%s:\s*$" % re.escape(service), text):
+        if not re.search(r"(?m)^\s{2}%s:\s*(?:#.*)?$" % re.escape(service), text):
             e.append("compose 서비스 키 누락: %s" % service)
     return e
 
