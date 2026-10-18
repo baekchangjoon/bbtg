@@ -261,10 +261,13 @@ def render_broker_blocks(broker, host_ports=None, publish_ports=True) -> str:
 
 
 def _app_env(db_type, db_name, db_user, db_password) -> str:
-    tz_param = "timezone=UTC" if db_type == "mariadb" else "connectionTimeZone=UTC"
+    if db_type == "postgresql":
+        url = "jdbc:postgresql://db:5432/%s" % db_name
+    else:
+        url = "jdbc:%s://db:3306/%s?%s" % (db_type, db_name, "timezone=UTC" if db_type == "mariadb" else "connectionTimeZone=UTC")
     return ("      TZ: UTC\n      SPRING_DATASOURCE_URL: %s\n      SPRING_DATASOURCE_USERNAME: %s\n"
             "      SPRING_DATASOURCE_PASSWORD: %s\n"
-            % (_yaml_str("jdbc:%s://db:3306/%s?%s" % (db_type, db_name, tz_param)), _yaml_str(db_user), _yaml_str(db_password)))
+            % (_yaml_str(url), _yaml_str(db_user), _yaml_str(db_password)))
 
 
 def render_listener_blocks(db_type, launcher_class, db_name, db_user, db_password, broker) -> dict:
@@ -272,13 +275,16 @@ def render_listener_blocks(db_type, launcher_class, db_name, db_user, db_passwor
     env = _app_env(db_type, db_name, db_user, db_password) + _broker_env_lines(broker) + "      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n"
     head = ("    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [listener]\n    restart: \"no\"\n"
             "    depends_on: %s\n    environment:\n%s" % (_depends_on(broker), env))
-    return {
+    blocks = {
         "listener": ("  listener:\n" + head + "    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\"]\n"
                      "    entrypoint: [\"java\", \"-jar\", \"/app/app.jar\"]\n"),
         "listener-isolated": ("  listener-isolated:\n" + head +
                               "    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\", \"./bbtg-override:/bbtg:ro\"]\n"
                               "    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=%s\", \"%s\"]\n" % (LOADER_PATH, launcher_class)),
     }
+    if db_type not in ("mysql", "mariadb"):      # isolated_instance(테스트별 스키마)는 MySQL/MariaDB 만 지원
+        del blocks["listener-isolated"]
+    return blocks
 
 
 def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_password, publish_ports=True,
@@ -326,10 +332,19 @@ def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_passw
 
 def render_compose_listener(db_type, launcher_class, db_name, db_user, db_password, broker, host_ports=None, publish_ports=True) -> str:
     """spec §4.5: db + wiremock + 브로커 + listener + listener-isolated 전체 compose 레시피."""
-    base = render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_password, publish_ports)
-    head = base[:base.index("  scheduled:\n")]            # services: + db + wiremock
+    if db_type == "postgresql":
+        head = ("services:\n  db:\n    image: %s\n    environment: { POSTGRES_DB: %s, POSTGRES_USER: %s, POSTGRES_PASSWORD: %s }\n%s"
+                "    healthcheck: { test: [\"CMD-SHELL\", %s], interval: 3s, timeout: 3s, retries: 60 }\n"
+                "  wiremock:\n    image: wiremock/wiremock:3.5.4\n%s"
+                % (DB_MATRIX["postgresql"]["image"], _yaml_str(db_name), _yaml_str(db_user), _yaml_str(db_password),
+                   '    ports: ["15432:5432"]\n' if publish_ports else "",
+                   _yaml_str("pg_isready -U " + str(db_user) + " -d " + str(db_name)),
+                   '    ports: ["9091:8080"]\n' if publish_ports else ""))
+    else:
+        base = render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_password, publish_ports)
+        head = base[:base.index("  scheduled:\n")]            # services: + db + wiremock
     blocks = render_listener_blocks(db_type, launcher_class, db_name, db_user, db_password, broker)
-    return head + render_broker_blocks(broker, host_ports, publish_ports) + blocks["listener"] + blocks["listener-isolated"]
+    return head + render_broker_blocks(broker, host_ports, publish_ports) + blocks["listener"] + blocks.get("listener-isolated", "")
 
 
 def quartz_jar_candidates(version=None) -> list:
@@ -948,14 +963,16 @@ class TestEnvDetector:
         warnings = []
         recipes = {}
         db_type = db.get("type")
-        if present and db_type in ("mysql", "mariadb"):
+        if present and db_type in ("mysql", "mariadb", "postgresql"):
             url = db.get("url") or ""
             name = re.search(r"jdbc:\w+://[^/]+/(\w+)", url)
             args = (db_type, launcher_class, name.group(1) if name else "appdb", db.get("username") or "app_user", db.get("password") or "app_pass")
             services.update(render_listener_blocks(*args, broker))
             recipes["compose_listener"] = render_compose_listener(*args, broker, self.host_ports)
+            if db_type == "postgresql":
+                warnings.append("PostgreSQL — isolated_instance 미지원(listener-isolated 생략)")
         elif present:
-            warnings.append("listener 서비스 레시피는 MySQL/MariaDB 만 생성 — %s 는 사용자가 채운다" % (db_type or "unknown"))
+            warnings.append("listener 서비스 레시피는 MySQL/MariaDB/PostgreSQL 만 생성 — %s 는 사용자가 채운다" % (db_type or "unknown"))
         listener = {"present": present, "brokers": [t for t in ("kafka", "rabbitmq") if t in broker],
                     "launcher_class": launcher_class, "compose_services": [n for n in ("listener", "listener-isolated") if n in services]}
         if warnings:

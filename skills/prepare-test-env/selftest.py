@@ -405,6 +405,25 @@ if _sh.which("docker"):
         _svcs = sorted(_js.loads(_cfg3.stdout)["services"]) if _cfg3.returncode == 0 else _cfg3.stderr[-300:]
         check("REQ-217/218: compose_listener 레시피 docker compose config 파싱", _svcs, ["db", "kafka", "listener", "listener-isolated", "rabbitmq", "wiremock"])
 
+_lpg = _l_project(_L_KAFKA_DEP, "spring.kafka.bootstrap-servers=localhost:19092\n", {"K.java": _L_SRC_KAFKA})
+_lpg_root = Path(tempfile.mkdtemp())
+(_lpg_root / "pom.xml").write_text(_L_POM.replace("mysql-connector-j", "postgresql") % _L_KAFKA_DEP, encoding="utf-8")
+(_lpg_root / "src/main/resources").mkdir(parents=True)
+(_lpg_root / "src/main/resources/application.properties").write_text("spring.datasource.url=jdbc:postgresql://localhost:5432/appdb\nspring.kafka.bootstrap-servers=localhost:19092\n", encoding="utf-8")
+(_lpg_root / "src/main/java/a").mkdir(parents=True)
+(_lpg_root / "src/main/java/a/K.java").write_text(_L_SRC_KAFKA, encoding="utf-8")
+_lpge = pte.TestEnvDetector(_lpg_root).analyze()
+check("REQ-218a / REQ-274: PostgreSQL → listener 있음(postgresql URL), listener-isolated 없음, 경고 있음",
+      ("jdbc:postgresql://db:5432/appdb" in _l_svc(_lpge, "listener"), "listener-isolated" in _lpge["compose_recipe"]["services"],
+       "PostgreSQL — isolated_instance 미지원(listener-isolated 생략)" in _lpge["listener"].get("warnings", []),
+       "listener-isolated" in _lpge["recipes"]["compose_listener"], "postgres:16" in _lpge["recipes"]["compose_listener"]),
+      (True, False, True, False, True))
+if _sh.which("docker"):
+    with tempfile.TemporaryDirectory() as _cd4:
+        (Path(_cd4) / "c.yml").write_text(_lpge["recipes"]["compose_listener"], encoding="utf-8")
+        _cfg4 = _spr.run(["docker", "compose", "-f", str(Path(_cd4) / "c.yml"), "--profile", "listener", "config", "--no-interpolate", "--format", "json"], capture_output=True, text=True)
+        check("REQ-274: PostgreSQL compose_listener docker 파싱", sorted(_js.loads(_cfg4.stdout)["services"]) if _cfg4.returncode == 0 else _cfg4.stderr[-300:], ["db", "kafka", "listener", "wiremock"])
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
