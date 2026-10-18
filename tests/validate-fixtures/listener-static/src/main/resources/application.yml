@@ -1,0 +1,12 @@
+spring:
+  kafka:
+    bootstrap-servers: localhost:19092
+    consumer:
+      group-id: g-default
+    producer:
+      transaction-id-prefix: tx-
+  cloud:
+    stream:
+      bindings:
+        ingest-in-0:
+          destination: x

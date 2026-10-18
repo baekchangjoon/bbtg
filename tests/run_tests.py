@@ -828,6 +828,143 @@ FIXTURES["springboot-scheduled"] = {
 }
 
 
+# ─── 메시지 리스너(3a차) fixture: springboot-listener ───
+# 정본: 요구사항명세 부록 A #1~#10. 이 케이스들은 구현 전 CLI 계약(--listener, --entry-kind listener,
+# --profile listener)에 맞춰 먼저 작성됐다(red 로 시작).
+
+_L_PKG = "com.example.order.listener."
+
+
+def _l_dig(data, *keys):
+    cur = data
+    for key in keys:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(key)
+    return cur
+
+
+def _chk_l_list(output, fixture):            # #1 REQ-201a, 202a, 215a
+    d = _extract_json(output) or {}
+    names = sorted(e["name"] for e in d.get("entry_points", []) if e.get("kind") == "message_listener")
+    want = sorted(_L_PKG + n for n in (
+        "OrderEventListener#onOrderCreated", "PaymentListener#onPayment", "StatsListener#onPageView",
+        "AuditListener#onAudit", "CouponListener#onCoupon", "SlowListener#onSlow",
+        "InventoryListener#onStock", "TallyListener#onTally", "SlowRabbitListener#onSlow"))
+    errs = []
+    if names != want:
+        errs.append("REQ-201a/202a 리스너 행: %s" % names)
+    index_path = Path(fixture["_project_dir"]) / ".bbtg/artifacts/batch-map/index.json"
+    index = json.loads(index_path.read_text(encoding="utf-8")) if index_path.exists() else {}
+    kinds = index.get("kinds") or d.get("kinds") or {}
+    if kinds.get("message_listener") != 9:
+        errs.append("REQ-215a index.json kinds.message_listener: %s" % kinds)
+    return errs
+
+
+def _chk_l_order(output, fixture):           # #2 REQ-201c, 203a, 205a, 207a, 208, 216a
+    d = _extract_json(output) or {}; e = []
+    if _l_dig(d, "destination", "name") != "orders": e.append("destination.name: %s" % d.get("destination"))
+    if _l_dig(d, "group", "id") != "order-svc": e.append("group.id: %s" % d.get("group"))
+    if _l_dig(d, "correlation", "field") != "orderId": e.append("correlation.field: %s" % d.get("correlation"))
+    if _l_dig(d, "isolation", "mode") != "shared_correlated": e.append("isolation.mode: %s" % d.get("isolation"))
+    if _l_dig(d, "error_handling", "dlt", "topic") != "orders.DLT": e.append("error_handling.dlt.topic: %s" % d.get("error_handling"))
+    if _l_dig(d, "serialization", "error_handling_deserializer") is not True: e.append("serialization: %s" % d.get("serialization"))
+    co = [c.get("name", "") for c in d.get("coexisting") or []]
+    if not any(n.endswith("OutboxPublisher#publishPending") for n in co): e.append("REQ-216a coexisting: %s" % co)
+    return e
+
+
+def _chk_l_payment(output, fixture):         # #3 REQ-203b, 206a
+    d = _extract_json(output) or {}; e = []
+    if _l_dig(d, "destination", "externalized") is not False: e.append("destination.externalized: %s" % d.get("destination"))
+    if _l_dig(d, "reply", "destination") != "payment-results": e.append("reply.destination: %s" % d.get("reply"))
+    return e
+
+
+def _chk_l_stats(output, fixture):           # #4 REQ-208, 209
+    d = _extract_json(output) or {}; e = []
+    if _l_dig(d, "correlation", "mode") != "none": e.append("correlation.mode: %s" % d.get("correlation"))
+    if _l_dig(d, "isolation", "mode") != "isolated_instance": e.append("isolation.mode: %s" % d.get("isolation"))
+    return e
+
+
+def _chk_l_inventory(output, fixture):       # #5 REQ-202b
+    d = _extract_json(output) or {}; e = []
+    if d.get("broker") != "rabbitmq": e.append("broker: %s" % d.get("broker"))
+    if _l_dig(d, "rabbit", "routes", "input", "exchange") != "inventory": e.append("routes.input: %s" % _l_dig(d, "rabbit", "routes"))
+    if _l_dig(d, "rabbit", "routes", "dlq", "queue") != "stock.dlq": e.append("routes.dlq: %s" % _l_dig(d, "rabbit", "routes"))
+    return e
+
+
+def _chk_l_depmap(output, fixture):          # #6 REQ-250a
+    d = Path(fixture["_project_dir"]) / ".bbtg/artifacts/dependency-map"
+    files = sorted(d.glob("*.md"), key=lambda f: f.stat().st_mtime) if d.exists() else []
+    text = files[-1].read_text(encoding="utf-8") if files else ""
+    return [] if "OrderLedgerMapper" in text else ["REQ-250a OrderLedgerMapper 호출에 도달하지 못함"]
+
+
+def _chk_l_env(output, fixture):             # #7 REQ-217, 218
+    d = _extract_json(output) or {}; e = []
+    types = {b.get("type") for b in d.get("brokers") or []}
+    if not {"kafka", "rabbitmq"} <= types: e.append("brokers[]: %s" % sorted(t for t in types if t))
+    for need in ("apache/kafka:3.8.0", "rabbitmq:3.13-management", "listener-isolated", "listener:", "kafka:", "rabbitmq:"):
+        if need not in output: e.append("compose 블록 누락: %s" % need)
+    return e
+
+
+def _chk_l_plan(output, fixture):            # #8 REQ-248a
+    d = _extract_json(output) or {}; ids = sorted(tc["id"] for tc in d.get("test_cases", []))
+    want = ["duplicateDelivery_onOrderCreated", "happyPath_onOrderCreated", "invalidPayload_onOrderCreated", "poisonMessage_onOrderCreated"]
+    return [] if ids == want else ["REQ-248a 케이스: %s" % ids]
+
+
+def _chk_l_ctc_valid(output, fixture):       # #9 REQ-240~247 (valid)
+    return [] if '"valid": true' in output else ["listener-valid 가 통과하지 않음: %s" % output[-400:]]
+
+
+def _chk_l_ctc_invalid(output, fixture):     # #10 REQ-240, 243, 244, 246 (invalid)
+    missing = [n for n in ("[LB1]", "[LB4]", "[LB5]", "[LB7]") if n not in output]
+    return [] if not missing else ["listener-invalid 누락 규칙: %s" % missing]
+
+
+def _l_stage_startup(project_dir):
+    """#4 입력: 커밋된 listener-startup.json 을 test-env 산출물 위치로 복사한다."""
+    target = Path(project_dir) / ".bbtg/artifacts/test-env"
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copy(Path(project_dir) / ".bbtg-fixture/listener-startup.json", target / "listener-startup.json")
+
+
+def _l_stats_cmd(skills_dir, project_dir, fixture):
+    _l_stage_startup(project_dir)
+    return _ib(skills_dir, "--path", str(project_dir), "--listener", _L_PKG + "StatsListener#onPageView")
+
+
+LISTENER_PRE_CASES = [
+    {"id": "inspect-batch(listener-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_l_list},
+    {"id": "inspect-batch(onOrderCreated)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--listener", _L_PKG + "OrderEventListener#onOrderCreated"), "check": _chk_l_order},
+    {"id": "inspect-batch(onPayment)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--listener", _L_PKG + "PaymentListener#onPayment"), "check": _chk_l_payment},
+    {"id": "inspect-batch(onPageView)", "cmd": _l_stats_cmd, "check": _chk_l_stats},
+    {"id": "inspect-batch(onStock)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--listener", _L_PKG + "InventoryListener#onStock"), "check": _chk_l_inventory},
+    {"id": "dependency-map(listener)", "cmd": lambda s, p, f: _SP(s, "dependency-map") + ["--entry-kind", "listener", "--batch-map", str(p / f["batch_map"]), "--src-root", str(p / "src/main/java")], "check": _chk_l_depmap},
+    {"id": "prepare-test-env(listener)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_l_env},
+    {"id": "plan-tests(listener)", "cmd": lambda s, p, f: _SP(s, "plan-tests") + ["--entry-kind", "listener", "--batch-map", str(p / f["batch_map"]), "--output", str(p / ".bbtg/artifacts/test-plan")], "check": _chk_l_plan},
+    {"id": "check-test-code(listener-valid)", "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "listener", "--batch-map", str(p / f["batch_map"]), "--java-file", str(TESTS / "validate-fixtures/listener-valid/OrderEventListenerOnOrderCreatedListenerBlackBoxTest.java"), "--internal-package", "com.example.order"], "check": _chk_l_ctc_valid},
+    {"id": "check-test-code(listener-invalid)", "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "listener", "--batch-map", str(p / f["batch_map"]), "--java-file", str(TESTS / "validate-fixtures/listener-invalid/BadListenerBlackBoxTest.java"), "--internal-package", "com.example.order"], "check": _chk_l_ctc_invalid, "expect_exit_nonzero": True},
+]
+FIXTURES["springboot-listener"] = {
+    "build_system": "maven", "framework": "spring-boot", "orm": "mybatis", "src_root": "src/main/java",
+    "base_package": "com.example.order",
+    "skills": [],                       # 기존 스킬 루프는 쓰지 않고 pre_cases 10건만 — Controller 전제가 맞지 않는다
+    "controller": "src/main/java/com/example/order/listener/OrderEventListener.java", "controller_method": "onOrderCreated",
+    "service": "src/main/java/com/example/order/listener/OrderEventListener.java", "service_method": "onOrderCreated",
+    "batch_map": ".bbtg/artifacts/batch-map/order-event-listener-on-order-created.json", "entry_kind": "listener",
+    "expected_java_version": "17", "expected_boot_version": "3.2.5", "expected_rdbms": "mysql",
+    "expected_artifact_file": "order-listener-1.0.0-SNAPSHOT.jar",
+    "pre_cases": LISTENER_PRE_CASES, "extra_cases": [],
+}
+
+
 # ─────────────────────────────────────────────
 # 테스트 러너
 # ─────────────────────────────────────────────

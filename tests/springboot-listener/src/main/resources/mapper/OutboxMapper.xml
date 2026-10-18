@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.order.mapper.OutboxMapper">
+    <select id="findNew" resultType="com.example.order.mapper.OutboxMapper$Outbox">
+        SELECT id, payload, status FROM OUTBOX WHERE status = 'NEW'
+    </select>
+    <update id="markSent">
+        UPDATE OUTBOX SET status = 'SENT' WHERE id = #{id}
+    </update>
+</mapper>

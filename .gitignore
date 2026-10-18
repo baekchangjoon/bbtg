@@ -42,6 +42,8 @@ tests/springboot-scheduled/.bbtg/artifacts/*
 !tests/springboot-scheduled/.bbtg/artifacts/test-env/
 tests/springboot-scheduled/.bbtg/artifacts/test-env/*
 !tests/springboot-scheduled/.bbtg/artifacts/test-env/scheduled-startup.json
+# 3a차 리스너 fixture 의 산출물은 스크래치(.bbtg/). 하네스 입력 프로브는 .bbtg-fixture/ 에 커밋한다
+tests/springboot-listener/.bbtg/
 /npm-cache/
 
 # superpowers SDD 작업공간 (ledger·brief·리뷰 패키지 — 스크래치)

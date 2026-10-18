@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.order.mapper.StatsMapper">
+    <insert id="increment">
+        INSERT INTO PAGE_STATS (day, view_count) VALUES (#{day}, 1)
+        ON DUPLICATE KEY UPDATE view_count = view_count + 1
+    </insert>
+</mapper>
