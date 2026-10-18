@@ -347,22 +347,22 @@ check("REQ-230c: 값 — 공유 DB URL(호스트 기준 run 스키마)·컨테�
        str(_reg(_p, "resources.txt")), "27"])
 _ctl = json.loads(_pv.get("test.rabbit.ctl-argv") or "[]")
 _launch = json.loads(_pv.get("test.batch.launch-argv") or "[]")
-check("REQ-223a: Rabbit 장벽 실시간 큐 상태 — test.rabbit.ctl-argv = compose 기본 명령 + exec -T rabbitmq rabbitmqctl (management 통계는 5초 표본)",
+check("REQ-223a0: Rabbit 장벽 실시간 큐 상태 — test.rabbit.ctl-argv = compose 기본 명령 + exec -T rabbitmq rabbitmqctl (management 통계는 5초 표본)",
       (_ctl[-4:], len(_launch) > 6 and _ctl[:6] == _launch[:6] and "-p" in _ctl), (["exec", "-T", "rabbitmq", "rabbitmqctl"], True))
 _pub = {5672: 5673, 15672: 15673}
-check("REQ-223a: rabbitmqctl 실시간 소스는 --rabbit-url 이 compose rabbitmq(localhost·게시 AMQP 포트)일 때만",
+check("REQ-223a0: rabbitmqctl 실시간 소스는 --rabbit-url 이 compose rabbitmq(localhost·게시 AMQP 포트)일 때만",
       [rlt.rabbit_ctl_applicable(u, pub)[0] for u, pub in (("amqp://guest:guest@localhost:5673", _pub), ("amqp://g:g@127.0.0.1:5673/vh", _pub),
                                                           ("amqp://guest:guest@localhost:5672", _pub), ("amqp://guest:guest@rabbit.other:5673", _pub),
                                                           ("amqp://guest:guest@localhost:5673", None), ("amqp://guest:guest@localhost:5673", {15672: 15673}))],
       [True, True, False, False, False, False])
-check("REQ-223a: 미사용 사유 문구 (포트 불일치)", "게시 포트(5673)" in rlt.rabbit_ctl_applicable("amqp://guest:guest@localhost:5672", _pub)[1], True)
+check("REQ-223e: 미사용 사유 문구 (포트 불일치)", "게시 포트(5673)" in rlt.rabbit_ctl_applicable("amqp://guest:guest@localhost:5672", _pub)[1], True)
 _svc_other = _services()
 _svc_other["rabbitmq"]["ports"] = [{"target": 5672, "published": "59999"}, {"target": 15672, "published": str(MPORT)}]
 _po = _proj(services=_svc_other)
 _argv_o = _po / "argv.json"
 _ro = _cli(_po, _args(classes=INV_T), FAKE_TESTS_ARGV=_argv_o)
 _avo = json.loads(_argv_o.read_text(encoding="utf-8")) if _argv_o.exists() else []
-check("REQ-223a: --rabbit-url 이 compose rabbitmq 가 아니면 ctl-argv 생략 + 경고 (management 경로) — 실행은 계속",
+check("REQ-223e: --rabbit-url 이 compose rabbitmq 가 아니면 ctl-argv 생략 + 경고 (management 경로) — 실행은 계속",
       (_ro.returncode, any(x.startswith("-Dtest.rabbit.ctl-argv=") for x in _avo), "실시간 소스(rabbitmqctl) 미사용" in _ro.stdout), (0, False, True))
 check("REQ-233e: 사전 생성 — 절대경로 kafka-topics.sh --create --if-not-exists (입력·DLT)",
       [t for t in ("orders", "orders.DLT", "page-views", "page-views.DLT")

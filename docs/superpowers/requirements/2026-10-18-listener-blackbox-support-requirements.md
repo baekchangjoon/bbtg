@@ -651,7 +651,7 @@
 | REQ-220 | Kafka 장벽 | selftest `REQ-220[a-b]`, E2E-L11 `REQ-220c` | selftest/E2E | 🟢 green |
 | REQ-221 | Kafka subscribe | selftest `REQ-221[a,c,d]`, E2E-L4 `REQ-221b`, E2E-L18 `REQ-221c`, E2E-L3 `REQ-221d` | selftest/E2E | 🟢 green |
 | REQ-222 | Rabbit publish | selftest `REQ-222[a,c]`, E2E-L18 `REQ-222b` | selftest/E2E | 🟢 green |
-| REQ-223 | Rabbit 장벽 | generate-listener-tests selftest `REQ-223[a,b,d]`, run-listener-tests selftest `REQ-223a`(실시간 소스 적용 조건 — 명세의 a0·e), E2E-L11 `REQ-223c` | selftest/E2E | 🟢 green |
+| REQ-223 | Rabbit 장벽 | generate-listener-tests selftest `REQ-223[a0,a,b,d]`, run-listener-tests selftest `REQ-223[a0,e]`, E2E-L11 `REQ-223c` | selftest/E2E | 🟢 green |
 | REQ-224 | Rabbit subscribe | selftest `REQ-224[a-b]`, E2E-L5 `REQ-224a`·`REQ-224c` | selftest/E2E | 🟢 green |
 | REQ-225 | ListenerEnv | selftest `REQ-225[a-d]` | selftest | 🟢 green |
 | REQ-226 | startIsolated | selftest `REQ-226[a-e]`, E2E-L6·L7 | selftest/E2E | 🟢 green |
@@ -704,7 +704,7 @@
 | REQ-272 | 배치 리스너 런타임 | — | — | 🔵 deferred |
 | REQ-273 | 수동 ack·fanout·사망 런타임 fixture | — | — | 🔵 deferred |
 
-Coverage: 69/69 green (100%) — target 100% (대상: Must 66 + 미연기 Should 3(REQ-212, REQ-239, REQ-268) = 69; Could 5 deferred(🔵): REQ-269~273). 근거(Task 12, 2026-10-18): tests/run_tests.py 60/60; tests/run_selftests.py 19/19 (JDK17) 및 tree-sitter 없는 venv 19/19; compileall -q skills tests 0; 정적 E2E --case E2E-L15 --case E2E-L16 --case docs_check PASS(L16 = 2차 S1·S11·S12, 1차 B8·docs_check, run_tests 60/60, run_selftests 19/19, compileall). run_e2e.py --all (Fix round 1 후 RUN_ID fc22f6, 2058초 ≤ 2400초 → REQ-268 green): L1~L14·L17~L19 PASS. 실측: shared_ready_seconds 4.8~5.1초, isolated_ready_seconds 5.1초, L6 멤버 수 표본 74개(구간 밖 0·2 이상 0), L9 Kafka max_concurrency 11(≥3), Rabbit 장벽 대기 최대 1.4초·타임아웃 0, L10 stock.q consumers 표본 24개 전부 0, L11 Kafka·Rabbit 각 10/10, 뮤테이션 OrderEventListener.onOrderCreated 6/6 killed(등가 뮤턴트 `@Transactional` 제거 1건 제외), 커버리지 비-diagnostic 리스너 7개 INSTRUCTION 100%. selftest·하네스 행은 위 스위트 통과와 REQ-NNNx 이름 check 존재(`grep -rn "REQ-2[0-9][0-9]" skills tests` 대조)로 🟢. 예외 표기: 명세의 REQ-223a0·223e 는 실제 check 라벨이 `REQ-223a`(rabbitmqctl 실시간 소스·적용 조건)로 통합돼 있다. 남은 한계: REQ-268 은 fc22f6 실행에서 2058초이며, 단일 실행 편차가 있다(첫 측정 3296초 → 병렬화·묶음 후 2058초).
+Coverage: 69/69 green (100%) — target 100% (대상: Must 66 + 미연기 Should 3(REQ-212, REQ-239, REQ-268) = 69; Could 5 deferred(🔵): REQ-269~273). 근거(Task 12, 2026-10-18): tests/run_tests.py 60/60; tests/run_selftests.py 19/19 (JDK17) 및 tree-sitter 없는 venv 19/19; compileall -q skills tests 0; 정적 E2E --case E2E-L15 --case E2E-L16 --case docs_check PASS(L16 = 2차 S1·S11·S12, 1차 B8·docs_check, run_tests 60/60, run_selftests 19/19, compileall). run_e2e.py --all (Fix round 1 후 RUN_ID fc22f6, 2058초 ≤ 2400초 → REQ-268 green): L1~L14·L17~L19 PASS. 실측: shared_ready_seconds 4.8~5.1초, isolated_ready_seconds 5.1초, L6 멤버 수 표본 74개(구간 밖 0·2 이상 0), L9 Kafka max_concurrency 11(≥3), Rabbit 장벽 대기 최대 1.4초·타임아웃 0, L10 stock.q consumers 표본 24개 전부 0, L11 Kafka·Rabbit 각 10/10, 뮤테이션 OrderEventListener.onOrderCreated 6/6 killed(등가 뮤턴트 `@Transactional` 제거 1건 제외), 커버리지 비-diagnostic 리스너 7개 INSTRUCTION 100%. selftest·하네스 행은 위 스위트 통과와 REQ-NNNx 이름 check 존재(`grep -rn "REQ-2[0-9][0-9]" skills tests` 대조)로 🟢. 남은 한계: REQ-268 은 fc22f6 실행에서 2058초이며, 단일 실행 편차가 있다(첫 측정 3296초 → 병렬화·묶음 후 2058초).
 
 ## E2E 케이스 ↔ REQ 색인
 
@@ -803,4 +803,5 @@ Claude Sonnet 19건(approved_with_conditions), GPT(kiro gpt-5.6-terra) 5건(appr
 - 2026-10-18 (Task 11 실측): REQ-223에 (a0) 실시간 `rabbitmqctl` 경로와 (e) 실행기 가드를 추가하고, 기존 (a)를 management 폴백으로 재정의했다. 근거: E2E-L11 Rabbit 진단 3/10(통계 표본 지연) → 실시간 경로 10/10. 분모 불변.
 - 2026-10-18 (Task 4): REQ-208c에 upsert 증감 집계·SELECT 전용 `uncertain` 규칙을 추가했다(구현 중 Ruling 역전파).
 - 2026-10-18 (Task 10): REQ-225a — `route()`를 `RabbitProbe.route`로 옮기고 `ListenerEnv`를 브로커 중립으로 만들었다. `ListenerEnv.awaitDb`를 추가했다.
+- 2026-10-18 (Task 12 Fix round 1): REQ-223a0·223e check 라벨을 명세와 일치시키고(selftest 라벨만 변경), E2E-L15 로그를 하위 기준(REQ-254a~c, 255a~b, 257a~d)별로 나눴다. 분모 불변.
 - 2026-10-18 (Task 12): 매트릭스 69/69 green 로 갱신(근거는 Coverage 줄). README KO/EN·plugin.json 1.4.0·ci.yml 주석을 갱신했고, 1·2차 E2E(B8·docs_check, S11·S12·docs_check)의 기대값을 1.4.0/60/19로 바꿨다. `commands/create.md` 라우팅 행에 '둘 다' 문구를 복원했다(2차 E2E-S11 유지). 2차 E2E 스크립트는 정적 케이스만 돌 때 teardown 스키마 누수 검사를 건너뛴다. 분모 불변.

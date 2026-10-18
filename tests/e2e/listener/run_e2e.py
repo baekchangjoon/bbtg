@@ -800,37 +800,32 @@ def _docs(case):
     except ValueError:
         plugin = {}
     ci = _read(".github/workflows/ci.yml")
-    errs = []
+
+    def verdict(errs):
+        return "PASS" if not errs else "FAIL %s" % errs
+
+    def missing(text, needs, label):
+        miss = [n for n in needs if n not in text] if text else ["%s 없음" % label]
+        return ["%s missing=%s" % (label, miss)] if miss else []
+
+    skill = _read("skills/generate-listener-tests/SKILL.md")
+    create, run = _read("commands/create.md"), _read("commands/run.md")
     common = ["generate-listener-tests", "run-listener-tests", "tests/springboot-listener", "examples/listener/",
               "shared_correlated", "isolated_instance", "serialized", "ListenerIsolationConfig",
               "apache/kafka:3.8.0", "rabbitmq:3.13-management", "19092", "5673", "15673"]
-    for name, text in (("README.md", ko), ("README.en.md", en)):
-        miss = [n for n in common if n not in text]
-        if miss:
-            errs.append("%s missing=%s" % (name, miss))
-    if plugin.get("version") != "1.4.0":
-        errs.append("version=%s" % plugin.get("version"))
-    if not {"kafka", "rabbitmq", "listener"} <= set(plugin.get("keywords", [])):
-        errs.append("keywords")
-    for n in ("60케이스", "19스위트"):
-        if n not in ci:
-            errs.append("ci.yml " + n)
-    skill = _read("skills/generate-listener-tests/SKILL.md")
-    need_skill = ["## L%d" % i for i in range(7)] + ["shared_correlated", "isolated_instance", "serialized", "SUT DTO 를 import 하지 않는다",
-                  "부정 단언 앞에는 awaitProcessed", "kafka-clients", "amqp-client", "<scope>test</scope>", "런타임 미검증 — 이번 릴리스는 생성하지 않음",
-                  "빌드 파일을 자동으로 수정하지 않는다"]
-    miss = [n for n in need_skill if n not in skill] if skill else ["SKILL.md 없음"]
-    if miss:
-        errs.append("generate-listener-tests/SKILL.md missing=%s" % miss)
-    for name, need in (("commands/create.md", ["message_listener", "generate-listener-tests", "배치 → 스케줄 → 리스너"]),
-                       ("commands/run.md", ["*ListenerBlackBoxTest", "run-listener-tests"])):
-        text = _read(name)
-        miss = [n for n in need if n not in text]
-        if miss:
-            errs.append("%s missing=%s" % (name, miss))
-    if not (REPO / "tests/e2e/listener/README.md").exists():
-        errs.append("tests/e2e/listener/README.md 없음")
-    log(["REQ-254", "REQ-255", "REQ-257"], case, "README/plugin.json/ci.yml/SKILL.md/routing updated", "PASS" if not errs else "FAIL %s" % errs)
+    sub = [("REQ-254a", missing(skill, ["## L%d" % i for i in range(7)] + ["shared_correlated", "isolated_instance", "serialized", "SUT DTO 를 import 하지 않는다",
+                                                                       "부정 단언 앞에는 awaitProcessed", "kafka-clients", "amqp-client", "<scope>test</scope>"], "generate-listener-tests/SKILL.md")),
+           ("REQ-254b", missing(skill, ["런타임 미검증 — 이번 릴리스는 생성하지 않음"], "generate-listener-tests/SKILL.md")),
+           ("REQ-254c", missing(skill, ["빌드 파일을 자동으로 수정하지 않는다"], "generate-listener-tests/SKILL.md")),
+           ("REQ-255a", missing(create, ["message_listener", "generate-listener-tests", "배치 → 스케줄 → 리스너"], "commands/create.md")),
+           ("REQ-255b", missing(run, ["*ListenerBlackBoxTest", "run-listener-tests"], "commands/run.md")),
+           ("REQ-257a", missing(ko, common, "README.md") + missing(en, common, "README.en.md")),
+           ("REQ-257b", ([] if plugin.get("version") == "1.4.0" else ["version=%s" % plugin.get("version")])
+            + ([] if {"kafka", "rabbitmq", "listener"} <= set(plugin.get("keywords", [])) else ["keywords"])),
+           ("REQ-257c", ["ci.yml " + n for n in ("60케이스", "19스위트") if n not in ci]),
+           ("REQ-257d", [] if (REPO / "tests/e2e/listener/README.md").exists() else ["tests/e2e/listener/README.md 없음"])]
+    for req, errs in sub:
+        log([req], case, "%s docs criterion" % req, verdict(errs))
 
 
 def case_l15(ws):

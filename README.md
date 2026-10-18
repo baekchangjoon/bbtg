@@ -229,7 +229,7 @@ src/main/java/com/example/order/listener/OrderEventListener.java 의 onOrderCrea
 리스너 블랙박스 테스트를 생성해줘.
 ```
 
-**사전 준비 (리스너):** Docker + Compose v2, 호스트 PATH 의 JDK 17(또는 `JAVA_HOME`)과 Maven, 전체 분석용 tree-sitter(`pip install -r requirements.txt`)가 필요하고 대상 앱은 fat jar 로 빌드되어야 합니다. 생성되는 compose 가 쓰는 이미지는 `apache/kafka:3.8.0`(Kafka)·`rabbitmq:3.13-management`(RabbitMQ)·`mysql:8`·`wiremock/wiremock:3.5.4` 이고, 호스트 포트는 Kafka `19092`, RabbitMQ `5673`(AMQP)·`15673`(management), MySQL `13307`, WireMock `9091` 이 비어 있어야 합니다. 대상 프로젝트의 test classpath 에 `kafka-clients`(Kafka 리스너)·`amqp-client`(Rabbit 리스너)가 있어야 합니다 — 생성기는 빌드 파일을 자동으로 수정하지 않고, 없으면 추가 방법만 안내합니다.
+**사전 준비 (리스너):** Docker + Compose v2, 호스트 PATH 의 JDK 17(또는 `JAVA_HOME`)과 Maven, 전체 분석용 tree-sitter(`pip install -r requirements.txt`)가 필요하고 대상 앱은 fat jar 로 빌드되어야 합니다. 생성되는 compose 가 쓰는 이미지는 `apache/kafka:3.8.0`(Kafka)·`rabbitmq:3.13-management`(RabbitMQ)·`mysql:8`·`wiremock/wiremock:3.5.4` 이고, 기본 호스트 포트는 Kafka `19092`, RabbitMQ `5673`(AMQP)·`15673`(management), MySQL `13307`, WireMock `9091` 이며 비어 있어야 합니다(`prepare-test-env` 의 `--kafka-host-port`/`--rabbit-host-port`/`--rabbit-mgmt-host-port` 로 바꿀 수 있고, PostgreSQL 은 `15432` 로 게시됩니다). 대상 프로젝트의 test classpath 에 `kafka-clients`(Kafka 리스너)·`amqp-client`(Rabbit 리스너)가 있어야 합니다 — 생성기는 빌드 파일을 자동으로 수정하지 않고, 없으면 추가 방법만 안내합니다.
 
 산출물은 `{Class}{Method}ListenerBlackBoxTest.java`, 테스트별 setup SQL, WireMock 스텁, 지원 클래스(`ListenerEnv`·`KafkaProbe`·`RabbitProbe`·`ListenerLauncher`)입니다. `/bbtg:run` 은 `*ListenerBlackBoxTest` 를 `run-listener-tests` 로 보냅니다. 배치·스케줄 테스트와 섞여 있으면 `run-batch-job` → `run-scheduled-job` → `run-listener-tests` 순으로 순차 실행하며, 스케줄과 리스너를 함께 쓰면 `run-listener-tests --build-override` 를 마지막에 실행합니다(`run-scheduled-job` 의 override.jar 에는 `ListenerIsolationConfig` 가 없습니다). 자세한 내용은 아래 "메시지 리스너(Kafka·RabbitMQ) 테스트" 절을 참고하십시오.
 
@@ -462,7 +462,9 @@ Spring 공식 방식인 인프로세스 `JobLauncherTestUtils` 테스트는 Job 
 |---|---|---|
 | `shared_correlated` (기본) | 메시지 페이로드에 상관 필드(주문 ID 등)가 있어 테스트별 tid 를 심을 수 있음 | run 당 공유 SUT 1개(`listener` 서비스, 원래 entrypoint)를 run 스키마로 띄우고 모든 테스트가 공유. 병렬 실행 가능. 참 블랙박스 |
 | `isolated_instance` (폴백) | 상관 필드가 없고 목적지가 외부화돼 있으며 기동 프로브가 `isolation_ok=true` | 테스트마다 `listener-isolated` 인스턴스를 띄우고 목적지·group 을 `<원래>.<tid>` 로 바꿔 격리. 테스트별 DB 스키마 사용(MySQL/MariaDB). 그레이박스 |
-| `serialized` (최후) | 상관 필드가 없고 위 조건도 못 채움 | 공유 SUT 에서 `@ResourceLock` 으로 같은 목적지 테스트를 직렬화하고 기준선 차분으로 단언 |
+| `serialized` (최후) | 상관 필드가 없고 위 조건도 못 채움(경쟁 소비자가 없는 경우) | 공유 SUT 에서 `@ResourceLock` 으로 같은 목적지 테스트를 직렬화하고 기준선 차분으로 단언 |
+
+- 바인딩 기반 Rabbit 리스너(`@QueueBinding`)는 `isolated_instance` 후보가 아니며, 상관 필드가 없으면 `serialized` 입니다. 경쟁 소비자가 있는 리스너는 `isolated_instance` 를 쓸 수 있을 때만 그 모드로 생성하고, 쓸 수 없으면 생성하지 않습니다.
 
 > **그레이박스 한계.** 기본 경로(`shared_correlated`·`serialized`)는 대상 앱 컨텍스트에 아무것도 넣지 않는 참 블랙박스입니다. 폴백 인스턴스(`isolated_instance`)에만 `run-listener-tests --build-override` 로 만든 오버라이드 jar 의 `ListenerIsolationConfig` 가 들어가며, 폴백 인스턴스의 SUT 컨텍스트에는 bbtg 빈이 모두 4개 들어갑니다(스케줄 주입 경로와 같은 `BbtgOverrideConfig`·`bbtgLastSchedulingConfigurerRegistrar`·`LastSchedulingConfigurer` 3개 + `ListenerIsolationConfig`). `ListenerIsolationConfig` 는 비대상 리스너 컨테이너의 기동을 막고, 대상 group 을 고유하게 만들고, 준비 신호를 출력합니다. 따라서 폴백 경로로 검증한 결과는 순수한 블랙박스 결과가 아닙니다. 오버라이드 소스의 Kafka·Rabbit 클래스는 리플렉션으로만 참조하므로 대상 앱의 의존성에 영향을 주지 않습니다.
 
