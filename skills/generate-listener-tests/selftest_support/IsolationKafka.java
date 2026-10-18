@@ -16,7 +16,14 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.kafka.annotation.EnableKafka;
+import org.springframework.kafka.annotation.EnableKafkaRetryTopic;
 import org.springframework.kafka.annotation.KafkaListener;
+import org.springframework.kafka.annotation.RetryableTopic;
+import org.springframework.kafka.core.DefaultKafkaProducerFactory;
+import org.springframework.kafka.core.KafkaTemplate;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.common.serialization.StringSerializer;
+import org.springframework.retry.annotation.Backoff;
 import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.ConsumerFactory;
@@ -58,13 +65,35 @@ public class IsolationKafka {
         }
     }
 
-    static AnnotationConfigApplicationContext boot(String target) {
+    /** 실제 @RetryableTopic (retryTopics 시나리오 전용): 재시도·DLT 컨테이너 group 이 spring-kafka 의 파생 규칙(<g>-retry…, <g>-dlt)으로
+     *  만들어진 뒤 ListenerIsolationConfig 가 .<tid> 를 붙인다 → ListenerLauncher.close 가 tid 범위 group 목록으로 지워야 하는 이름. */
+    @Configuration
+    @EnableKafkaRetryTopic
+    static class RetryCfg {
+        @Bean
+        KafkaTemplate<String, String> kafkaTemplate() {
+            Map<String, Object> p = new HashMap<>();
+            p.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, "localhost:1");
+            p.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+            p.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+            return new KafkaTemplate<>(new DefaultKafkaProducerFactory<>(p));
+        }
+
+        /** KafkaConsumerBackoffManager 가 요구한다 ("Either a RetryTopicSchedulerWrapper or TaskScheduler bean is required"). */
+        @Bean
+        org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler retryScheduler() {
+            return new org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler();
+        }
+    }
+
+    static AnnotationConfigApplicationContext boot(String target, Class<?>... extra) {
         AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext();
         Map<String, Object> props = new HashMap<>();
         props.put("bbtg.listener.target", target);
         props.put("bbtg.listener.group-suffix", ".T1");
         ctx.getEnvironment().getPropertySources().addFirst(new MapPropertySource("bbtg-selftest", props));
         ctx.register(Cfg.class, L1.class, L2.class, L3.class, L4.class, ListenerIsolationConfig.class);
+        if (extra.length > 0) ctx.register(extra);
         ctx.refresh();
         return ctx;
     }
@@ -90,11 +119,12 @@ public class IsolationKafka {
                 case "byMethod": target = "bbtg.selftest.L2#on"; break;
                 case "byId": target = "a"; break;
                 case "retryTopics": target = "bbtg.selftest.L3#on"; break;
+                case "realRetryable": target = "bbtg.selftest.L5#on"; break;
                 case "filtering": target = "bbtg.selftest.L4#on"; break;
                 case "notFound": target = "nope"; System.setProperty("bbtg.listener.notfound-ms", "500"); break;
                 default: continue;
             }
-            AnnotationConfigApplicationContext ctx = boot(target);
+            AnnotationConfigApplicationContext ctx = "realRetryable".equals(sc) ? boot(target, RetryCfg.class, L5.class) : boot(target);
             try {
                 if ("byMethod".equals(sc)) System.out.println("R phase=" + new ListenerIsolationConfig().getPhase());
                 if ("notFound".equals(sc)) {
@@ -131,5 +161,12 @@ class L3 {
 
 class L4 {
     @KafkaListener(topics = "t4", groupId = "g4", containerFactory = "filteringFactory")
+    public void on(String m) { }
+}
+
+/** 실제 @RetryableTopic — 재시도 토픽 컨테이너들의 파생 group 이름을 재현한다. */
+class L5 {
+    @RetryableTopic(attempts = "3", backoff = @Backoff(delay = 100))
+    @KafkaListener(topics = "t5", groupId = "g5")
     public void on(String m) { }
 }

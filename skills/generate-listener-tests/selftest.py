@@ -36,6 +36,9 @@ MANIFEST = (("generate-batch-tests", "BatchLauncher"), ("generate-batch-tests", 
             ("generate-scheduled-tests", "MiniJson"), ("generate-scheduled-tests", "WireMockStubs"),
             ("generate-listener-tests", "ListenerEnv"), ("generate-listener-tests", "KafkaProbe"),
             ("generate-listener-tests", "RabbitProbe"), ("generate-listener-tests", "ListenerLauncher"))
+# close 가 listConsumerGroups 로 보는 group 목록 (dry-run 주입): 예약 group + @RetryableTopic 파생 2개 + 다른 tid + 공유
+DRY_GROUPS = ("stats-svc.T1", "stats-svc-retry.T1", "stats-svc-dlt.T1", "stats-svc.T2", "shared-g")
+TID_SCOPED = re.compile(r"\.T1($|[.\-_])")   # ListenerLauncher.tidScoped 와 같은 규칙 (tid=T1)
 NEW_TEMPLATES = ("ListenerEnv", "KafkaProbe", "RabbitProbe", "ListenerLauncher")
 
 _results, _skips = [], []
@@ -267,6 +270,8 @@ def jvm_checks(jars_probe, jars_both, jars_k, jars_r, jars_spring):
             shared = dict(stats, error_handling=dict(stats["error_handling"], dlt={"topic": "shared-dead"}), reply={"destination": "stats-replies"})
             jobs += [
                 ("l-stats", java_cmd(cp_s, launch + [str(bmdir / (stats["file_stem"] + ".json")), "40", ds], ["-Dtest.run.id=R1"])),
+                ("l-groups", java_cmd(cp_s, launch + [str(bmdir / (stats["file_stem"] + ".json")), "40"],
+                                      ["-Dtest.run.id=R1", "-Dbbtg.dry-run.groups=" + ",".join(DRY_GROUPS)])),
                 ("l-allow", java_cmd(cp_s, launch + [str(bmdir / (stats["file_stem"] + ".json")), "40"], ["-Dtest.run.id=R1", "-Dtest.listener.startup-allowance=90"])),
                 ("l-shared", java_cmd(cp_s, launch + [str(write_json("stats-shared.json", shared)), "40"], ["-Dtest.run.id=R1"])),
                 ("l-inv", java_cmd(cp_s, launch + [str(bmdir / (maps["InventoryListener#onStock"]["file_stem"] + ".json")), "40"], ["-Dtest.run.id=R1"])),
@@ -275,7 +280,7 @@ def jvm_checks(jars_probe, jars_both, jars_k, jars_r, jars_spring):
             ]
     iso_k = _cp(cb, jars_both)
     if comp["both"][0] == 0:
-        jobs.append(("isoK", java_cmd(iso_k, [PKG + ".IsolationKafka", "byMethod", "byId", "retryTopics", "filtering", "notFound", "END"])))
+        jobs.append(("isoK", java_cmd(iso_k, [PKG + ".IsolationKafka", "byMethod", "byId", "retryTopics", "realRetryable", "filtering", "notFound", "END"])))
         jobs.append(("isoR", java_cmd(iso_k, [PKG + ".IsolationRabbit", "byMethod", "byId", "END"])))
     if comp["kafka"][0] == 0:
         jobs.append(("isoKonly", java_cmd(_cp(ck, jars_k), [PKG + ".IsolationKafka", "byMethod", "END"])))
@@ -432,6 +437,16 @@ def launcher_checks(res, stats):
           [l for l in close1 if l.startswith("registry -")],
           ["registry -kafka-topic:page-views.T1", "registry -kafka-topic:page-views.T1.DLT", "registry -kafka-group:stats-svc.T1"])
     check("REQ-227b: close() 2회 — 두 번째는 명령 0개", section(lines, "--- close#2", "--- end"), [])
+    gl = res["l-groups"][1].splitlines()
+    close_g = section(gl, "--- close", "--- close#2") or []
+    dg = [l for l in close_g if l.startswith("delete-group ")]
+    check("REQ-227a: @RetryableTopic 파생 group(<g>-retry.<tid>, <g>-dlt.<tid>)까지 tid 범위 group 전부 삭제 — 다른 tid·공유 group 제외",
+          [l.split()[1] for l in dg], ["stats-svc-dlt.T1", "stats-svc-retry.T1", "stats-svc.T1"])
+    i_rm, i_last_topic = first_index(close_g, "docker rm -f"), max([i for i, l in enumerate(close_g) if l.startswith("delete-topic ")] or [-1])
+    i_reg = first_index(close_g, "registry -")
+    check("REQ-227a: group 삭제는 컨테이너 stop/rm·토픽 삭제 뒤, 레지스트리 '-' 앞 (500ms×20 재시도)",
+          (bool(dg) and all(i_rm < close_g.index(l) and i_last_topic < close_g.index(l) < i_reg for l in dg), all(l.endswith("retry=500msx20") for l in dg),
+           "registry -kafka-group:stats-svc.T1" in close_g), (True, True, True))
     al = res["l-allow"][1].splitlines()
     check("REQ-226: allowance = max(리터럴 40, test.listener.startup-allowance 90)", "allowance=90" in al, True)
     sh = res["l-shared"][1].splitlines()
@@ -483,6 +498,14 @@ def iso_kafka_checks(r, label, only_by_method=False):
     check("REQ-229a: 같은 메서드 컨테이너 2개(재시도 토픽형) 모두 대상 — suffix·earliest",
           sorted((c.get("topics"), c.get("auto"), c.get("group"), c.get("reset")) for c in cs if c.get("group", "").startswith("g3")),
           [("t3", "true", "g3.T1", "earliest"), ("t3-retry", "true", "g3.T1", "earliest")])
+    cs = [c for c in containers(segs.get("realRetryable", ({}, []))[1]) if c.get("group", "").startswith("g5")]
+    check("REQ-229a: 실제 @RetryableTopic — 주·재시도·DLT 컨테이너 모두 대상(autoStartup, earliest), group 은 spring-kafka 파생형 + .<tid>",
+          sorted((c.get("group"), c.get("auto"), c.get("reset")) for c in cs),
+          [("g5-dlt.T1", "true", "earliest"), ("g5-retry-0.T1", "true", "earliest"), ("g5-retry-1.T1", "true", "earliest"), ("g5.T1", "true", "earliest")])
+    check("REQ-227a: 하네스가 만든 파생 group 이 모두 close 의 tid 범위 규칙에 걸림 (누수 없음)",
+          [c.get("group") for c in cs if not TID_SCOPED.search(c.get("group", ""))], [])
+    check("REQ-228a: @RetryableTopic 대상 시나리오에서도 비대상 컨테이너는 autoStartup=false",
+          sorted(c.get("auto") for c in containers(segs.get("realRetryable", ({}, []))[1]) if not c.get("group", "").startswith("g5")), ["false"] * 5)
     cs = containers(segs.get("filtering", ({}, []))[1])
     check("REQ-228b: FilteringMessageListenerAdapter(delegate) 로 감싼 리스너도 FQN#method 매칭",
           [(c.get("group"), c.get("auto"), c.get("listener")) for c in cs if c.get("group", "").startswith("g4")], [("g4.T1", "true", "FilteringMessageListenerAdapter")])

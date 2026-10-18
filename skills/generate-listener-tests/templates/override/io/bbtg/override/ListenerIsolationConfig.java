@@ -48,13 +48,18 @@ public class ListenerIsolationConfig implements SmartLifecycle, ApplicationConte
         String suffix = env.getProperty("bbtg.listener.group-suffix", "");
         List<Object> matched = new ArrayList<Object>();
         List<String> candidates = new ArrayList<String>();
-        for (Object c : containers()) {
+        List<Object> all = containers();
+        for (Object c : all) {
             candidates.add(describe(c));
-            if (matches(c, target)) {
-                matched.add(c);                                   // @RetryableTopic 재시도·DLT 컨테이너도 같은 메서드 → 전부 대상
-            } else {
-                invoke(c, "setAutoStartup", new Class<?>[]{boolean.class}, Boolean.FALSE);
-            }
+            if (matches(c, target)) matched.add(c);               // @RetryableTopic 재시도 컨테이너도 같은 메서드 → 대상
+        }
+        List<Object> siblings = new ArrayList<Object>();
+        for (Object c : all) {
+            if (!matched.contains(c) && isRetrySibling(c, matched)) siblings.add(c);
+        }
+        matched.addAll(siblings);                                 // DLT 컨테이너는 기본/@DltHandler 메서드라 id(<주 id>-dlt)로 묶는다
+        for (Object c : all) {
+            if (!matched.contains(c)) invoke(c, "setAutoStartup", new Class<?>[]{boolean.class}, Boolean.FALSE);
         }
         if (matched.isEmpty()) { notFound(target, candidates); return; }
         for (Object m : matched) {
@@ -93,6 +98,21 @@ public class ListenerIsolationConfig implements SmartLifecycle, ApplicationConte
         if (target.equals(id)) return true;
         Method m = handlerMethod(container);
         return m != null && target.equals(m.getDeclaringClass().getName() + "#" + m.getName());
+    }
+
+    /** spring-kafka 3.1.4 RetryTopicConfigurer: 재시도·DLT 엔드포인트 id = <주 id> + "-retry…" / "-dlt". DLT 컨테이너는 handler 가
+     *  기본 로깅 DLT 핸들러나 @DltHandler 라 메서드 비교로는 잡히지 않으므로 매칭된 컨테이너의 id 파생형이면 함께 대상으로 본다. */
+    static boolean isRetrySibling(Object container, List<Object> matched) {
+        Object id = invoke(container, "getListenerId", new Class<?>[0]);
+        if (id == null) return false;
+        String s = String.valueOf(id);
+        for (Object m : matched) {
+            Object mid = invoke(m, "getListenerId", new Class<?>[0]);
+            if (mid == null) continue;
+            String base = String.valueOf(mid);
+            if (s.equals(base + "-dlt") || s.startsWith(base + "-retry")) return true;
+        }
+        return false;
     }
 
     /** 리스너 어댑터에서 handler Method 를 찾는다. Filtering/Retrying 등 데코레이터는 delegate 필드로 벗긴다.

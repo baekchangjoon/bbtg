@@ -55,6 +55,8 @@ final class ListenerLauncher implements AutoCloseable {
         String dockerRm(String name);
         Collection<String> listDestinations(Plan p) throws IOException, InterruptedException;
         void deleteDestination(Plan p, String name) throws IOException, InterruptedException;
+        /** Kafka consumer group 목록 — @RetryableTopic 재시도·DLT 컨테이너의 파생 group(<g>-retry….<tid>, <g>-dlt.<tid>)까지 찾으려고 쓴다. */
+        Collection<String> listGroups(Plan p) throws IOException, InterruptedException;
         boolean deleteGroup(String group) throws InterruptedException;
         void closeClients();
     }
@@ -244,7 +246,7 @@ final class ListenerLauncher implements AutoCloseable {
     /** close 와 같다 (컨테이너만 멈추는 별도 단계는 없다 — 멈춘 폴백 인스턴스는 다시 쓰지 않는다). */
     void stop() { close(); }
 
-    /** docker stop -t 10 → rm → 이름에 .<tid> 가 든 토픽·큐 삭제 → group 삭제(500ms × 20) → 레지스트리 '-' → run record STOPPED. 멱등.
+    /** docker stop -t 10 → rm → 이름에 .<tid> 가 든 토픽·큐 삭제 → 이름에 .<tid> 가 든 group 전부 삭제(파생 재시도·DLT group 포함, 500ms × 20) → 레지스트리 '-' → run record STOPPED. 멱등.
      *  지우지 못한 자원은 '-' 를 쓰지 않아 누수 게이트(exit 4)가 드러내고, 여기서는 AssertionError 로 알린다. 인터럽트 중에도 정리를 끝까지 시도한다. */
     @Override public void close() {
         if (closed) return;
@@ -276,10 +278,21 @@ final class ListenerLauncher implements AutoCloseable {
                 problems.add(e);                                                                 // 목록 조회 실패: 예약은 '+' 로 남긴다
             }
             if (plan.kafka()) {
+                // spring-kafka 3.1.4 EndpointCustomizerFactory: 재시도·DLT 엔드포인트 group = <g>-retry…/<g>-dlt (Suffixer.maybeAddTo),
+                // ListenerIsolationConfig 가 그 뒤에 .<tid> 를 붙인다 → 예약한 <g>.<tid> 외 파생 group 도 tid 범위로 찾아 지운다.
+                Set<String> groups = new LinkedHashSet<>();
+                groups.add(plan.group());
                 try {
-                    if (ops.deleteGroup(plan.group())) gone.add(plan.group());
-                    else problems.add(new IOException("consumer group 삭제 실패 (" + GROUP_DELETE_ATTEMPTS + "회): " + plan.group()));
-                } catch (InterruptedException | RuntimeException e) { problems.add(e); }
+                    groups.addAll(ops.listGroups(plan));
+                } catch (IOException | InterruptedException | RuntimeException e) {
+                    problems.add(e);                                                             // 목록 실패여도 예약 group 은 지운다
+                }
+                for (String g : tidScoped(groups, plan.tid())) {
+                    try {
+                        if (ops.deleteGroup(g)) gone.add(g);
+                        else problems.add(new IOException("consumer group 삭제 실패 (" + GROUP_DELETE_ATTEMPTS + "회): " + g));
+                    } catch (InterruptedException | RuntimeException e) { problems.add(e); }
+                }
             }
             for (String r : reserved) {
                 String n = r.substring(r.indexOf(':') + 1);
@@ -380,6 +393,8 @@ final class ListenerLauncher implements AutoCloseable {
             else rabbit(p).delete(n);
         }
 
+        @Override public Collection<String> listGroups(Plan p) throws IOException, InterruptedException { return kafka().groups(); }
+
         @Override public boolean deleteGroup(String group) throws InterruptedException { return kafka().deleteGroup(group); }
 
         @Override public void closeClients() {
@@ -425,6 +440,16 @@ final class ListenerLauncher implements AutoCloseable {
                 if (!(e.getCause() instanceof org.apache.kafka.common.errors.UnknownTopicOrPartitionException)) throw new IOException("토픽 삭제 실패: " + topic, e.getCause());
             } catch (TimeoutException e) {
                 throw new IOException("토픽 삭제 30초 초과: " + topic, e);
+            }
+        }
+
+        Collection<String> groups() throws IOException, InterruptedException {
+            try {
+                List<String> out = new ArrayList<>();
+                for (org.apache.kafka.clients.admin.ConsumerGroupListing g : admin.listConsumerGroups().all().get(10, TimeUnit.SECONDS)) out.add(g.groupId());
+                return out;
+            } catch (ExecutionException | TimeoutException e) {
+                throw new IOException("consumer group 목록 조회 실패", e);
             }
         }
 
@@ -494,7 +519,8 @@ final class ListenerLauncher implements AutoCloseable {
 
     // ------------------------------------------------------------------ selftest dry-run
 
-    /** docker·브로커 미호출 — 각 단계를 한 줄로 찍는다. listDestinations 는 계획의 공유·예약 이름 + sys prop bbtg.dry-run.destinations(쉼표). */
+    /** docker·브로커 미호출 — 각 단계를 한 줄로 찍는다. listDestinations 는 계획의 공유·예약 이름 + sys prop bbtg.dry-run.destinations(쉼표),
+     *  listGroups 는 예약 group + sys prop bbtg.dry-run.groups(쉼표). */
     static final class DryOps implements Ops {
         @Override public void registry(String line) { System.out.println("registry " + line); }
 
@@ -517,6 +543,14 @@ final class ListenerLauncher implements AutoCloseable {
         }
 
         @Override public void deleteDestination(Plan p, String n) { System.out.println((p.kafka() ? "delete-topic " : "delete-queue ") + n); }
+
+        /** 예약 group + sys prop bbtg.dry-run.groups(쉼표). */
+        @Override public Collection<String> listGroups(Plan p) {
+            List<String> names = new ArrayList<>();
+            names.add(p.group());
+            for (String extra : System.getProperty("bbtg.dry-run.groups", "").split(",")) if (!extra.isBlank()) names.add(extra.trim());
+            return names;
+        }
 
         @Override public boolean deleteGroup(String group) {
             System.out.println("delete-group " + group + " retry=" + GROUP_DELETE_INTERVAL_MS + "msx" + GROUP_DELETE_ATTEMPTS);
