@@ -22,11 +22,11 @@
 
 ## Global Constraints
 
-- 1·2차 산출물 불변: `tests/run_tests.py` 기존 50케이스와 기존 selftest 17스위트의 기대값은 그대로 통과한다(REQ-238·REQ-267). 착수 기준값(2026-10-18 실측, JDK17): assess-coverage 55, check-test-code 143, common_lib 109, dependency-map 46, derive-test-data 48, find-external-calls 37, generate-scheduled-tests 128(0 skip), inspect-batch 216, mutate-red-params 54, plan-tests 140, prepare-test-env 89, run-batch-job 67, run-scheduled-job 80(+1 skip), server-coverage 38, troubleshoot-failures 33 — 각 스위트의 통과 수는 이 값 이상이어야 하고 실패 0.
+- 1·2차 산출물 불변: `tests/run_tests.py` 기존 50케이스와 기존 selftest 17스위트의 기대값은 그대로 통과한다(REQ-238·REQ-267). 착수 기준값(2026-10-18 실측, JDK17): assess-coverage 55, check-test-code 143, common_lib 109, dependency-map 46, derive-test-data 48, find-external-calls 37, generate-scheduled-tests 128(0 skip), inspect-batch 216, mutate-red-params 54, plan-tests 140, prepare-test-env 89, run-batch-job 67, run-scheduled-job 80(+1 skip), server-coverage 38, troubleshoot-failures 33, assess-mutation·scan-test-assets(수치 미출력 스위트 — exit 0) — 17스위트 전부 이 기준 이상, 실패 0.
 - **최종 수치**: `tests/run_tests.py` 60/60(50 + 10), `tests/run_selftests.py` 19/19(tree-sitter 유/무 모두; 폴백에서 못 하는 판정은 SKIP 표시), `python3 -m compileall -q skills tests` 0.
 - **Python 3.9 문법**: `from __future__ import annotations` 아래에서만 `list[str]` 어노테이션을 쓴다. `match`, `|` 타입 합집합은 금지한다.
 - **Java 버전**: 템플릿은 Java 17이다. 오버라이드 소스는 `javac --release <SUT java.version>`으로 컴파일한다.
-- **언어**: 산문·주석은 한국어, 식별자·커밋 메시지는 영어. 커밋 트레일러 2줄 필수(`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, `Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU`).
+- **언어**: 산문·주석은 한국어, 식별자·커밋 메시지는 영어. 커밋 트레일러 2줄 필수 — 실행 세션이 제공하는 attribution 줄을 쓴다(이 세션 기준 `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, `Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU`).
 - **공유 코드 위치**: 스킬 디렉터리는 하이픈 이름이라 import할 수 없으므로 공유 코드는 `skills/common_lib/`에 둔다. `run-scheduled-job`에서 옮기는 함수는 원래 이름으로 re-export해 2차 selftest가 그대로 import되게 한다.
 - **템플릿 패키지**
   - 같은 패키지 지원 클래스 템플릿(`ListenerEnv`·`KafkaProbe`·`RabbitProbe`·`ListenerLauncher`)은 `package ${PACKAGE};`로 시작한다.
@@ -42,7 +42,7 @@
 - 테스트 의존 정책: 생성기는 빌드 파일을 자동 수정하지 않는다(README 전역 정책, REQ-254c). fixture `pom.xml`은 test 의존을 미리 가진다.
 - group 정식 표기: 폴백 group은 `<원래>.<tid>`(인자 `--bbtg.listener.group-suffix=.<tid>`를 그대로 이어 붙임). 컨테이너 안 Kafka CLI는 절대경로 `/opt/kafka/bin/…` + `--bootstrap-server localhost:9092`.
 - **테스트 자원 정리**: 테스트가 띄운 compose 프로젝트는 모든 종료 경로에서 `down -v --remove-orphans`한다. 누수 게이트(컨테이너 label + run 범위 스키마 + 브로커 자원)가 0이 아니면 green으로 주장하지 않는다.
-- **로컬 환경**: Java 단계는 `JAVA_HOME=/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home PATH="$JAVA_HOME/bin:$PATH"`를 앞에 붙인다(기본 java 11). Maven 3.9.9. 이미지 `apache/kafka:3.8.0`·`rabbitmq:3.13-management`·`mysql:8`·`wiremock/wiremock:3.5.4`·`eclipse-temurin:17-jre`는 로컬에 있다.
+- **로컬 환경**: Java 단계는 JDK 17+의 `JAVA_HOME`을 앞에 붙인다(예: 이 머신은 `JAVA_HOME=/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home PATH="$JAVA_HOME/bin:$PATH"`, 기본 java 11). tree-sitter 없는 회귀는 `python3 -m venv <dir> && <dir>/bin/python tests/run_selftests.py`(패키지 미설치 venv; 이 세션은 scratchpad `venv-notreesitter`를 재사용)로 실행한다. Maven 3.9.9. 이미지 `apache/kafka:3.8.0`·`rabbitmq:3.13-management`·`mysql:8`·`wiremock/wiremock:3.5.4`·`eclipse-temurin:17-jre`는 로컬에 있다.
 - **E2E 환경**: worktree-격리 가드 때문에 Bash 명령에 변수 경로를 넣지 말고, 스크립트 파일(scratchpad)로 실행하거나 리터럴 경로를 쓴다.
 
 ## Review Focus
@@ -165,12 +165,12 @@ tests/springboot-listener/
   src/main/resources/mapper/{OrderLedgerMapper,PaymentMapper,StatsMapper,AuditMapper,StockMapper,TallyMapper,CouponMapper,SlowMapper,OutboxMapper}.xml
   src/main/java/com/example/order/OrderListenerApplication.java   # @SpringBootApplication @EnableScheduling @MapperScan("com.example.order.mapper")
   src/main/java/com/example/order/config/KafkaErrorConfig.java     # DefaultErrorHandler(DeadLetterPublishingRecoverer, FixedBackOff(200L, 2L)) + addNotRetryableExceptions(InvalidOrderException.class)
-  src/main/java/com/example/order/config/RabbitConfig.java         # Jackson2JsonMessageConverter 빈, inventory(topic) / inventory.dlx(direct) exchange, stock.dlq 큐+바인딩, retry interceptor 3회 + RejectAndDontRequeueRecoverer 를 쓰는 SimpleRabbitListenerContainerFactory
+  src/main/java/com/example/order/config/RabbitConfig.java         # Jackson2JsonMessageConverter 빈, inventory(topic) / inventory.dlx(direct) exchange, stock.dlq 큐+바인딩, retry interceptor 3회 + RejectAndDontRequeueRecoverer 를 쓰는 SimpleRabbitListenerContainerFactory "retryingFactory" — 반드시 Boot SimpleRabbitListenerContainerFactoryConfigurer.configure(factory, cf) 후 setAdviceChain(...) (Boot listener 프로퍼티 적용)
   src/main/java/com/example/order/listener/{OrderCreated,PaymentRequested,PageView,AuditEvent,StockUpdated,TallyEvent,CouponUse,SlowEvent}.java  # record DTO
   src/main/java/com/example/order/listener/{OrderEventListener,PaymentListener,StatsListener,AuditListener,InventoryListener,TallyListener,CouponListener,SlowListener,SlowRabbitListener,InvalidOrderException}.java
   src/main/java/com/example/order/schedule/OutboxPublisher.java
   src/main/java/com/example/order/mapper/*.java                    # MyBatis 인터페이스
-  src/main/java/com/example/order/partner/PartnerClient.java      # RestClient → ${app.partner.base-url}/t/{tid}/approve  (tid = paymentId 의 앞 19자 이하 접두 — 아래 규칙)
+  src/main/java/com/example/order/partner/PartnerClient.java      # RestClient → ${app.partner.base-url}/t/{tid}/approve  (tid = paymentId 의 첫 '-' 앞부분)
 ```
 
 `db/init-schema.sql`(MySQL 8):
@@ -188,30 +188,45 @@ CREATE TABLE SLOW_MARK (id VARCHAR(64) PRIMARY KEY);
 CREATE TABLE OUTBOX (id VARCHAR(64) PRIMARY KEY, payload VARCHAR(512) NOT NULL, status VARCHAR(8) NOT NULL);
 ```
 
-`application.yml`:
+`application.yml`(인라인 맵 `{a: b}`를 쓰지 않는다 — 기존 `prepare-test-env` yml 평탄화가 중첩 들여쓰기만 지원한다):
 
 ```yaml
 spring:
-  datasource: { url: jdbc:mysql://localhost:13307/orderdb?connectionTimeZone=UTC, username: order_user, password: order_pass }
+  datasource:
+    url: jdbc:mysql://localhost:13307/orderdb?connectionTimeZone=UTC
+    username: order_user
+    password: order_pass
   kafka:
     bootstrap-servers: localhost:19092
     consumer:
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.springframework.kafka.support.serializer.ErrorHandlingDeserializer
       properties:
         spring.deserializer.value.delegate.class: org.springframework.kafka.support.serializer.JsonDeserializer
         spring.json.trusted.packages: "com.example.order.listener"
         spring.json.use.type.headers: false
-      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
     producer:
       value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
-      properties: { spring.json.add.type.headers: false }
-  rabbitmq: { host: localhost, port: 5673, username: guest, password: guest }
-mybatis: { mapper-locations: classpath:mapper/*.xml }
+      properties:
+        spring.json.add.type.headers: false
+  rabbitmq:
+    host: localhost
+    port: 5673
+    username: guest
+    password: guest
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
 app:
-  kafka: { order-topic: orders, pageview-topic: page-views }
-  rabbit: { stock-queue: stock.q, tally-queue: tally.q }
-  partner: { base-url: http://localhost:9091 }
-  outbox: { cron: "-" }
+  kafka:
+    order-topic: orders
+    pageview-topic: page-views
+  rabbit:
+    stock-queue: stock.q
+    tally-queue: tally.q
+  partner:
+    base-url: http://localhost:9091
+  outbox:
+    cron: "-"
 ```
 
 리스너별 핵심(각 리스너의 `@KafkaListener`에는 리스너별 `properties = "spring.json.value.default.type=com.example.order.listener.<Dto>"`를 줘서 타입 헤더 없이 역직렬화한다):
@@ -229,10 +244,10 @@ public void onOrderCreated(OrderCreated event) {
 @KafkaListener(topics = "payments", groupId = "payment-svc",
                properties = "spring.json.value.default.type=com.example.order.listener.PaymentRequested")
 @SendTo("payment-results")
-public String onPayment(PaymentRequested req) {
+public PaymentResult onPayment(PaymentRequested req) {        // record 반환 → JsonSerializer 가 JSON 객체로 직렬화(String 반환 시 이중 인용 방지)
     String ref = partner.approve(req.paymentId());              // 5xx 면 RestClientException → DefaultErrorHandler 재시도(3회) → payments.DLT
     mapper.insert(req.paymentId(), "APPROVED", ref);
-    return "{\"paymentId\":\"" + req.paymentId() + "\",\"status\":\"APPROVED\",\"ref\":\"" + ref + "\"}";
+    return new PaymentResult(req.paymentId(), "APPROVED", ref);
 }
 // StatsListener — 집계, 외부화 토픽
 @KafkaListener(topics = "${app.kafka.pageview-topic}", groupId = "stats-svc", properties = "spring.json.value.default.type=com.example.order.listener.PageView")
@@ -292,7 +307,7 @@ public void publishPending() {
 - `ShortColListener`(`ShortCol{String code}` → `SHORT_T(code VARCHAR(20))` insert, `db/init-schema.sql`에 DDL)
 - `EarliestListener`(`properties="auto.offset.reset=earliest"`)
 
-`application.yml`에는 `spring.kafka.consumer.group-id: g-default`와 `spring.kafka.producer.transaction-id-prefix: tx-`를 둔다. PostgreSQL 분기(REQ-274)는 selftest 임시 프로젝트로 검증한다.
+정적 전용 소스의 `tests/validate-fixtures/listener-static/src/main/resources/application.yml`(실행 fixture가 아님)에는 `spring.kafka.consumer.group-id: g-default`와 `spring.kafka.producer.transaction-id-prefix: tx-`를 둔다. 실행 fixture `tests/springboot-listener`의 yml에는 transaction 설정을 두지 않는다(트랜잭션 KafkaTemplate이 되면 OutboxPublisher의 비트랜잭션 send가 실패한다). PostgreSQL 분기(REQ-274)는 selftest 임시 프로젝트로 검증한다.
 
 LB fixture:
 - `listener-valid/OrderEventListenerOnOrderCreatedListenerBlackBoxTest.java`: spec §7의 두 메서드 + `duplicateDelivery_onOrderCreated`.
@@ -336,8 +351,8 @@ LB fixture:
 - L12: 2차 S9와 같다. `Popen` 후 공유 SUT 컨테이너가 보이면 SIGINT → 종료 후 컨테이너·스키마·`.T<RUN_ID>` 토픽/group·`bbtg-probe-T<RUN_ID>` 큐가 0이어야 한다.
 - L13: diagnostic `LeakTopicDiagnosticTest`(ListenerLauncher close를 우회) → exit 4 + 토픽명 출력 → 스크립트가 직접 삭제.
 - L14: `inspect-batch --path tests/validate-fixtures/listener-static --list` 출력의 판정표가 요구사항 REQ-211·213·214와 일치해야 한다.
-- L16: 2차 E2E `--case E2E-S1 --case E2E-S11 --case E2E-S12` 서브프로세스 + `run_tests` 60/60 + `run_selftests` 19/19 + compileall.
-- L19: `--ready-timeout 1` → exit 3. 그다음 `orders` 토픽에 메시지 1개를 미리 넣고 group `order-svc` 오프셋을 커밋(`kafka-consumer-groups --reset-offsets --to-earliest --execute`)한 상태로 시작 → exit 3 "이전 메시지 잔존".
+- L16: 2차 E2E `--case E2E-S1 --case E2E-S11 --case E2E-S12` 서브프로세스 + 1차 E2E `--case E2E-B8 --case docs_check` 서브프로세스(둘 다 1.4.0·60·19로 갱신된 기대값) + `run_tests` 60/60 + `run_selftests` 19/19 + compileall.
+- L19: `--ready-timeout 1` → exit 3 + 출력에 미준비 group 목록 + 이후 `bbtg.run` 컨테이너·run 스키마 잔존 0. 그다음 `orders` 토픽에 메시지 1개를 미리 넣고 group `order-svc` 오프셋을 커밋(`kafka-consumer-groups --reset-offsets --to-earliest --execute`)한 상태로 시작 → exit 3 "이전 메시지 잔존".
 
 각 실행 경로는 `finally: sh(["docker","compose","-p",COMPOSE_PROJECT,"down","-v","--remove-orphans"])`로 정리한다.
 
@@ -384,7 +399,7 @@ LB fixture:
 - **batch-map 이름 규칙**: `name = "<FQN>#<method>"`, `file_stem = listener_file_stem(cls, method)`, `pascal_name`은 `detect_sched._pascal(stem)`.
 
 - [ ] **Step 1: 실패하는 selftest** — `skills/common_lib/selftest.py`에 `REQ-204a~c` 체크를 추가한다. 임시 디렉터리에 `application.yml`·`application-dev.yml`을 만들어 각 기대값을 단언한다. `skills/inspect-batch/selftest.py`에는 아래 체크를 추가한다.
-  - 임시 소스 트리 기반: `REQ-201b`·`REQ-201c`·`REQ-201d`(다중 토픽 `extra_topics == ["m2"]`), `REQ-202b`~`REQ-202d`, `REQ-203a`~`REQ-203e`(`groupId`가 `properties group.id`보다 우선), `REQ-204d`(argparse exit 2), `REQ-205a`~`REQ-205c`, `REQ-207a`~`REQ-207d`, `REQ-213a`
+  - 임시 소스 트리 기반: `REQ-203f`(우선순위 3건: 리스너 `properties`의 `auto.offset.reset` > `spring.kafka.consumer.auto-offset-reset` > 기본 `latest`), `REQ-206a`(fixture Payment `reply.destination == "payment-results"`), `REQ-201b`·`REQ-201c`·`REQ-201d`(다중 토픽 `extra_topics == ["m2"]`), `REQ-202b`~`REQ-202d`, `REQ-203a`~`REQ-203e`(`groupId`가 `properties group.id`보다 우선), `REQ-204d`(argparse exit 2), `REQ-205a`~`REQ-205c`, `REQ-207a`~`REQ-207d`, `REQ-213a`
   - 정적 소스 디렉터리 `tests/validate-fixtures/listener-static`과 fixture `tests/springboot-listener`를 직접 대상으로 하는 체크
 - [ ] **Step 2: 실패 확인** — `python3 skills/inspect-batch/selftest.py` → 신규 FAIL.
 - [ ] **Step 3: `spring_props.py` 구현** — yml은 기존 `prepare-test-env`의 단순 yml 평탄화 로직을 재사용하지 않고(`setdefault` 우선순위 문제) 새로 작성한다. 들여쓰기 기반 키 경로 평탄화 + 인라인 `{a: b}` 맵 + `"…"` 따옴표 제거. 리스트는 `key[0]` 형식으로 둔다.
@@ -404,6 +419,12 @@ LB fixture:
 
 **Interfaces:**
 - Consumes: Task 3의 `analyze_listener`/`scan_listeners`. 2차 `detect_sched._method_tables(cls, method, classes, src_root)`(테이블 접근 수집)와 `_sql_access`를 재사용한다.
+- Produces(batch-map 필드 추가, Task 6·9가 소비):
+  - `validation_branch: bool`: 시작 메서드 본문에 `throw` 또는 조건부 조기 `return`이 있음
+  - `idempotent: bool`: `ON DUPLICATE KEY`·`INSERT IGNORE`·`existsBy…`·`FOR UPDATE`·`MERGE`
+  - `external_calls: list[str]`: 본문 1단계의 `RestClient`/`RestTemplate`/`WebClient`/`*Client` 필드 호출 → 필드 이름에서 `Client` 접미사를 뗀 kebab, 예 `["partner"]`
+  - `shared_overrides: list[str]`: 동거 작업 무력화 인자, 예 `["--app.outbox.cron=-", "--spring.batch.job.enabled=false"]`
+- Rabbit 바인딩 규칙: `@QueueBinding` 기반 Rabbit 리스너는 `isolated_instance` 후보가 아니다. 폴백 인스턴스가 `<q>.<tid>`를 공유 exchange에 같은 routing key로 바인딩하면, 공유 테스트의 발행까지 받아 정확한 집계 단언이 깨진다. 상관 `none`이면 `serialized`로 가고 사유를 기록한다.
 - Produces: `judge(entry: dict, ctx: dict) -> dict`. `ctx`는 `{"classes", "src_root", "root", "all_listeners", "startup": <listener-startup.json|None>, "ddl_columns": {table: {col: type}}, "forced": <--listener-isolation 값|None>}`이다. 결과 필드는 spec §4.1 JSON과 같다. `render.to_markdown`은 리스너 섹션(목적지·group·격리·완료·상관·경고)을 출력한다.
 
 판정 알고리즘:
@@ -448,7 +469,7 @@ def _correlation(entry, ctx):
 - [ ] **Step 1: 실패하는 selftest** — `REQ-208a~d,f`, `REQ-209a~i`, `REQ-210a~g`(f는 요구사항 강제 표 전 칸), `REQ-211a~c`, `REQ-212a`, `REQ-214a/b`(Cloud Stream·Reactor `unsupported`, `transaction-id-prefix` 경고), `REQ-215a/b/d`, `REQ-216a/b`, `REQ-274a`(PostgreSQL 임시 프로젝트). `REQ-208f`는 Review Focus 5(`ShortColListener` → 경고 + `none`). batch-map 산출 필드 `validation_branch`·`idempotent`·`external_calls`·`shared_overrides`도 이 task가 채운다(Task 6·9 소비) — fixture `OrderEventListener`(`validation_branch=true`, `idempotent=true`), `PaymentListener`(`external_calls=["partner"]`)로 단언.
 - [ ] **Step 2: 실패 확인.**
 - [ ] **Step 3: 구현.**
-- [ ] **Step 4: 통과 확인** — inspect-batch selftest 전부 PASS, 하네스 #1~#6 PASS(#6의 dependency-map 부분은 Task 6 전까지 FAIL 가능), 기존 50 PASS, tree-sitter 없는 venv에서도 PASS.
+- [ ] **Step 4: 통과 확인** — `python3 tests/e2e/listener/run_e2e.py --case E2E-L14` PASS(정적 — 이 시점부터 green이어야 함), inspect-batch selftest 전부 PASS, 하네스 #1~#6 PASS(#6의 dependency-map 부분은 Task 6 전까지 FAIL 가능), 기존 50 PASS, tree-sitter 없는 venv에서도 PASS.
 - [ ] **Step 5: 커밋** — `feat(inspect-batch): listener correlation/completion/isolation judgement and --list`
 
 ---
@@ -480,7 +501,7 @@ def _correlation(entry, ctx):
 
 ### Task 6: 계획·분석 스킬 kind 분기 — `plan-tests`, `dependency-map`, `derive-test-data`, `scan-test-assets` + `scheduledPublish`
 
-**REQ-IDs:** REQ-248, REQ-249, REQ-250, REQ-251, REQ-252a, REQ-252d, REQ-212a(plan 부분)
+**REQ-IDs:** REQ-248, REQ-249, REQ-250, REQ-251, REQ-252a, REQ-252d, REQ-212a(plan 부분), REQ-213b
 
 **Files:**
 - Modify: `skills/plan-tests/cli.py`, `skills/dependency-map/cli.py`, `skills/derive-test-data/cli.py`, `skills/scan-test-assets/cli.py`, 각 `SKILL.md`
@@ -529,9 +550,9 @@ def build_listener_plan(bm):
     return {"entry": bm["name"], "cases": cases}, notes
 ```
 
-`validation_branch`(본문 `throw`/조기 `return`), `idempotent`(`ON DUPLICATE KEY`/`INSERT IGNORE`/`existsBy`/`FOR UPDATE`), `external_calls`(본문 1단계에서 `RestClient`/`RestTemplate`/`WebClient`/`*Client` 필드 호출 → 외부 이름)는 Task 4가 batch-map에 기록해야 한다. **Task 4 Interfaces에 이 세 필드를 추가하는 것을 이 task 착수 전에 확인한다.** 빠졌으면 Task 4 보강 커밋으로 넣는다.
+`validation_branch`·`idempotent`·`external_calls`·`shared_overrides`는 Task 4 Produces에 정의된 batch-map 필드다.
 
-- [ ] **Step 1: 실패하는 selftest** — plan-tests `REQ-248a~d`(fixture batch-map을 Task 4 CLI로 생성해 사용), `REQ-249a`, `REQ-252a`(OutboxPublisher + `event_publish` Kafka), `REQ-252d`(Rabbit → note), `REQ-212a`(plan 부분); dependency-map `REQ-250a`; derive/scan `REQ-251a/b`.
+- [ ] **Step 1: 실패하는 selftest** — plan-tests `REQ-248a~d`(fixture batch-map을 Task 4 CLI로 생성해 사용), `REQ-249a`, `REQ-252a`(OutboxPublisher + `event_publish` Kafka), `REQ-252d`(Rabbit → note), `REQ-212a`(plan 부분), `REQ-213b`(JMS batch-map → 모든 케이스 `generation == "unsupported"`); dependency-map `REQ-250a`; derive/scan `REQ-251a/b`.
 - [ ] **Step 2: 실패 확인.**
 - [ ] **Step 3: 구현.**
 - [ ] **Step 4: 통과 확인** — 각 selftest, 하네스 #6·#8, 기존 케이스.
@@ -599,6 +620,7 @@ final class ListenerEnv {
     static long numericId(String tid, int n);
     static String kafkaBootstrap(); static String rabbitUri(); static String rabbitMgmtUri();
     static long rabbitStatsIntervalMs();
+    static String sharedContainerState();   // test.listener.shared.container 가 있으면 docker inspect State("Status ExitCode OOMKilled"), 없으면 "-"
 }
 final class KafkaProbe implements AutoCloseable {
     record Sent(String topic, int partition, long offset) {}
@@ -632,8 +654,8 @@ final class RabbitProbe implements AutoCloseable {
 final class ListenerLauncher implements AutoCloseable {
     static ListenerLauncher startIsolated(String tid, String entryStem, List<String> extraArgs, Duration startupAllowance) throws IOException, InterruptedException;
     String destination(); String group();
-    static void awaitReady(java.io.BufferedReader log, Duration allowance, String target);   // 순수 함수(REQ-226d): READY → 반환, ListenerNotFound → AssertionError("폴백 대상 미매칭…"), 시한 → AssertionError("폴백 인스턴스 미준비…")
-    static void registry(java.nio.file.Path file, String line);                               // REQ-226e: ReentrantLock + FileChannel.lock append
+    static void awaitReady(java.io.BufferedReader log, Duration allowance);                   // 순수 함수(REQ-226d): READY → 반환, ListenerNotFound → AssertionError("폴백 대상 미매칭…"), 시한 → AssertionError("폴백 인스턴스 미준비…")
+    static void registry(String line);                                                        // REQ-226e: test.listener.resources 파일에 ReentrantLock + FileChannel.lock append (경로 인자형 registry(Path, String) 은 selftest 전용 package-private 오버로드)
     void stop(); void close();
     public static void main(String[] a);   // --dry-run <tid> <batch-map.json> <allowanceSec> <extraArgs…>
 }
@@ -656,10 +678,11 @@ void awaitProcessed(Sent sent, String group, Duration timeout) {
         Thread.sleep(200);
     }
     ConsumerGroupDescription d = admin.describeConsumerGroups(List.of(group)).all().get(5, TimeUnit.SECONDS).get(group);
-    throw new AssertionError("처리 미완료: topic=" + sent.topic() + " partition=" + sent.partition() + " offset=" + sent.offset()
-            + " committed=" + committed + " group=" + group + " state=" + d.state() + " members=" + d.members().size()
-            + " — 리스너 미할당/예외 루프/ack 미호출 확인");
+    throw new AssertionError(timeoutMessage(sent, committed, group, String.valueOf(d.state()), d.members().size(),
+            ListenerEnv.sharedContainerState()));               // REQ-220b: 공유 SUT 컨테이너 State 포함
 }
+// 위 메서드는 ExecutionException/InterruptedException/TimeoutException 을 AssertionError 로 감싸는 private 래퍼 안에서 호출한다
+// (공개 시그니처는 checked 예외를 선언하지 않는다 — Interfaces 블록과 같다). "그대로 옮긴다" 코드의 정합성 게이트는 selftest (a) 컴파일이다.
 
 // KafkaProbe.subscribe — endOffsets 즉시 확정 (seekToEnd 금지, REQ-221a)
 Subscription subscribe(String topic) {
@@ -673,18 +696,23 @@ Subscription subscribe(String topic) {
     return new Subscription(c, end);
 }
 
-// RabbitProbe.publish — mandatory + confirm (REQ-222a)
+// RabbitProbe.publish — mandatory + confirm (REQ-222a). amqp-client 5.x: addReturnListener(ReturnCallback) 오버로드가 ReturnListener 를 돌려준다.
 void publish(Route r, String body, Map<String, String> headers) {
     AtomicReference<String> returned = new AtomicReference<>();
-    ReturnListener rl = ret -> returned.set("exchange=" + ret.getExchange() + " routingKey=" + ret.getRoutingKey() + " replyText=" + ret.getReplyText());
-    ch.addReturnListener(rl);
+    ReturnListener rl = ch.addReturnListener((ReturnCallback) ret -> returned.set(
+            "exchange=" + ret.getExchange() + " routingKey=" + ret.getRoutingKey() + " replyText=" + ret.getReplyText()));
     try {
-        Map<String, Object> h = new HashMap<>(headers); h.put("bbtg-tid", tid);
+        Map<String, Object> h = new HashMap<>(headers);
+        h.put("bbtg-tid", tid);
         AMQP.BasicProperties p = new AMQP.BasicProperties.Builder().contentType("application/json").headers(h).deliveryMode(2).build();
         ch.basicPublish(r.exchange(), r.routingKey(), true, p, body.getBytes(StandardCharsets.UTF_8));
         ch.waitForConfirmsOrDie(10_000);
         if (returned.get() != null) throw new AssertionError("unroutable: " + returned.get());
-    } finally { ch.removeReturnListener(rl); }
+    } catch (IOException | InterruptedException | TimeoutException e) {
+        throw new AssertionError("Rabbit 발행 실패: exchange=" + r.exchange() + " routingKey=" + r.routingKey() + " — " + e, e);
+    } finally {
+        ch.removeReturnListener(rl);
+    }
 }
 
 // RabbitProbe.drained — 순수 판정 함수 (REQ-223a). management 응답에는 통계 갱신 시각이 없으므로 표본 시각 = 클라이언트 수신 시각.
@@ -712,10 +740,12 @@ static boolean drained(List<long[]> s, long t0, long interval) {
 ```java
 package io.bbtg.override;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Properties;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationContextAware;
 import org.springframework.context.SmartLifecycle;
@@ -723,7 +753,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 
 /** bbtg 폴백 인스턴스 전용 (spec §3.4): 비대상 리스너 컨테이너 기동 차단 + 대상 group 고유화 + 준비 신호.
- *  레지스트리(Kafka MAX-100, Rabbit MAX)보다 먼저 시작하는 SmartLifecycle. Kafka/Rabbit 은 리플렉션으로만 참조한다. */
+ *  레지스트리(Kafka MAX-100, Rabbit MAX)보다 먼저 시작하는 SmartLifecycle. Kafka/Rabbit 은 리플렉션으로만 참조한다.
+ *  javac --release <SUT java.version>(8 이상)으로 컴파일되므로 Java 8 문법만 쓴다(패턴 매칭 instanceof·record·var 금지). */
 @Configuration
 public class ListenerIsolationConfig implements SmartLifecycle, ApplicationContextAware {
     static final int PHASE = Integer.MAX_VALUE - 1000;
@@ -733,11 +764,15 @@ public class ListenerIsolationConfig implements SmartLifecycle, ApplicationConte
     static final String[] CONTAINER_TYPES = {
             "org.springframework.kafka.listener.MessageListenerContainer",
             "org.springframework.amqp.rabbit.listener.MessageListenerContainer" };
-    public static volatile java.util.function.IntConsumer EXIT_HOOK = System::exit;
+    /** selftest 가 System.exit 대신 코드만 캡처하도록 바꿀 수 있는 종료 훅. */
+    public static volatile java.util.function.IntConsumer EXIT_HOOK = new java.util.function.IntConsumer() {
+        @Override public void accept(int code) { System.exit(code); }
+    };
     public static volatile java.io.PrintStream OUT = System.out;
 
     private ApplicationContext ctx;
     private volatile boolean running;
+    private static volatile boolean reflectionWarned;
 
     @Override public void setApplicationContext(ApplicationContext c) { this.ctx = c; }
     @Override public int getPhase() { return PHASE; }
@@ -751,35 +786,43 @@ public class ListenerIsolationConfig implements SmartLifecycle, ApplicationConte
         Environment env = ctx.getEnvironment();
         String target = env.getProperty("bbtg.listener.target", "");
         String suffix = env.getProperty("bbtg.listener.group-suffix", "");
-        List<Object> all = containers();
-        Object match = null;
-        List<String> candidates = new ArrayList<>();
-        for (Object c : all) {
-            String id = describe(c);
-            candidates.add(id);
-            if (matches(c, target)) { match = c; } else { invoke(c, "setAutoStartup", new Class<?>[]{boolean.class}, false); }
+        List<Object> matched = new ArrayList<Object>();
+        List<String> candidates = new ArrayList<String>();
+        for (Object c : containers()) {
+            candidates.add(describe(c));
+            if (matches(c, target)) {
+                matched.add(c);                                   // @RetryableTopic 재시도·DLT 컨테이너도 같은 메서드 → 전부 대상
+            } else {
+                invoke(c, "setAutoStartup", new Class<?>[]{boolean.class}, Boolean.FALSE);
+            }
         }
-        if (match == null) { notFound(target, candidates); return; }
-        if (!suffix.isEmpty()) applyKafkaGroupSuffix(match, suffix);
-        forceEarliest(match);
-        watchReady(match, target);
+        if (matched.isEmpty()) { notFound(target, candidates); return; }
+        for (Object m : matched) {
+            if (!suffix.isEmpty()) applyKafkaGroupSuffix(m, suffix);
+            forceEarliest(m);
+        }
+        watchReady(matched.get(0), target);                       // 1차(주) 컨테이너 = 등록 순서상 첫 매치
     }
 
     List<Object> containers() {
-        List<Object> out = new ArrayList<>();
+        List<Object> out = new ArrayList<Object>();
         for (String reg : REGISTRIES) {
             Class<?> rc = load(reg);
             if (rc == null) continue;
             for (String name : ctx.getBeanNamesForType(rc, false, false)) {
-                Object r = ctx.getBean(name);
-                Object list = invoke(r, "getListenerContainers", new Class<?>[0]);
-                if (list instanceof Collection<?> col) out.addAll(col);
+                Object list = invoke(ctx.getBean(name), "getListenerContainers", new Class<?>[0]);
+                if (list instanceof Collection) {
+                    for (Object c : (Collection<?>) list) if (!out.contains(c)) out.add(c);
+                }
             }
         }
         for (String t : CONTAINER_TYPES) {
             Class<?> ct = load(t);
             if (ct == null) continue;
-            for (String name : ctx.getBeanNamesForType(ct, false, false)) { Object b = ctx.getBean(name); if (!out.contains(b)) out.add(b); }
+            for (String name : ctx.getBeanNamesForType(ct, false, false)) {
+                Object b = ctx.getBean(name);
+                if (!out.contains(b)) out.add(b);
+            }
         }
         return out;
     }
@@ -792,20 +835,24 @@ public class ListenerIsolationConfig implements SmartLifecycle, ApplicationConte
         return m != null && target.equals(m.getDeclaringClass().getName() + "#" + m.getName());
     }
 
-    /** Kafka: containerProperties.messageListener → MessagingMessageListenerAdapter.handlerMethod.getMethod (필드 이름은 3.1.4 기준, 리플렉션 탐색).
-     *  Rabbit: getMessageListener() → MessagingMessageListenerAdapter.handlerAdapter → InvocableHandlerMethod.getMethod. */
+    /** 리스너 어댑터에서 handler Method 를 찾는다. Filtering/Retrying 등 데코레이터는 delegate 필드로 벗긴다.
+     *  Kafka 3.1.4: MessagingMessageListenerAdapter.handlerMethod(HandlerAdapter).invokerHandlerMethod(InvocableHandlerMethod).getMethod()
+     *  Rabbit 3.1.4: MessagingMessageListenerAdapter.handlerAdapter(HandlerAdapter).invokerHandlerMethod.getMethod() — selftest 가 실제 jar 로 검증. */
     static Method handlerMethod(Object container) {
         Object listener = invoke(invoke(container, "getContainerProperties", new Class<?>[0]), "getMessageListener", new Class<?>[0]);
         if (listener == null) listener = invoke(container, "getMessageListener", new Class<?>[0]);
-        for (int depth = 0; listener != null && depth < 4; depth++) {
-            Object hm = field(listener, "handlerMethod");
-            if (hm == null) hm = field(listener, "handlerAdapter");
-            if (hm == null) return null;
-            Object inner = invoke(hm, "getMethod", new Class<?>[0]);
-            if (inner instanceof Method m) return m;
-            Object invocable = field(hm, "invokerHandlerMethod");
-            if (invocable != null && invoke(invocable, "getMethod", new Class<?>[0]) instanceof Method m2) return m2;
-            listener = hm;
+        for (int depth = 0; listener != null && depth < 6; depth++) {
+            Object delegate = field(listener, "delegate");
+            if (delegate != null && delegate != listener) { listener = delegate; continue; }
+            Object adapter = field(listener, "handlerMethod");
+            if (adapter == null) adapter = field(listener, "handlerAdapter");
+            if (adapter == null) return null;
+            Object direct = invoke(adapter, "getMethod", new Class<?>[0]);
+            if (direct instanceof Method) return (Method) direct;
+            Object invocable = field(adapter, "invokerHandlerMethod");
+            Object viaInvocable = invoke(invocable, "getMethod", new Class<?>[0]);
+            if (viaInvocable instanceof Method) return (Method) viaInvocable;
+            listener = adapter;
         }
         return null;
     }
@@ -820,33 +867,46 @@ public class ListenerIsolationConfig implements SmartLifecycle, ApplicationConte
     static void forceEarliest(Object container) {
         Object props = invoke(container, "getContainerProperties", new Class<?>[0]);
         Object kp = props == null ? null : invoke(props, "getKafkaConsumerProperties", new Class<?>[0]);
-        if (kp instanceof java.util.Properties p) p.setProperty("auto.offset.reset", "earliest");
+        if (kp instanceof Properties) ((Properties) kp).setProperty("auto.offset.reset", "earliest");
     }
 
-    void watchReady(Object container, String target) {
-        Thread t = new Thread(() -> {
-            long deadline = System.currentTimeMillis() + 120_000;
-            while (running && System.currentTimeMillis() < deadline) {
-                Object parts = invoke(container, "getAssignedPartitions", new Class<?>[0]);
-                Object active = invoke(container, "getActiveConsumerCount", new Class<?>[0]);
-                int n = parts instanceof Collection<?> c ? c.size() : (active instanceof Integer i ? i : 0);
-                if (n > 0) {
-                    Object g = invoke(container, "getGroupId", new Class<?>[0]);
-                    OUT.println("BBTG_LISTENER_READY target=" + target + " group=" + (g == null ? "-" : g) + " assigned=" + n);
-                    return;
+    /** Kafka: getAssignedPartitions() 비지 않음. Rabbit Simple: getActiveConsumerCount() ≥ 1.
+     *  Rabbit Direct(getActiveConsumerCount 없음): isRunning() 이 true 가 된 뒤 2초 안정화 후 assigned=1 로 본다. */
+    void watchReady(final Object container, final String target) {
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                long deadline = System.currentTimeMillis() + 120_000L;
+                long runningSince = -1;
+                while (running && System.currentTimeMillis() < deadline) {
+                    int n = 0;
+                    Object parts = invoke(container, "getAssignedPartitions", new Class<?>[0]);
+                    Object active = invoke(container, "getActiveConsumerCount", new Class<?>[0]);
+                    if (parts instanceof Collection) n = ((Collection<?>) parts).size();
+                    else if (active instanceof Integer) n = ((Integer) active).intValue();
+                    else if (Boolean.TRUE.equals(invoke(container, "isRunning", new Class<?>[0]))) {
+                        if (runningSince < 0) runningSince = System.currentTimeMillis();
+                        if (System.currentTimeMillis() - runningSince >= 2000) n = 1;
+                    }
+                    if (n > 0) {
+                        Object g = invoke(container, "getGroupId", new Class<?>[0]);
+                        OUT.println("BBTG_LISTENER_READY target=" + target + " group=" + (g == null ? "-" : g) + " assigned=" + n);
+                        return;
+                    }
+                    try { Thread.sleep(200); } catch (InterruptedException e) { return; }
                 }
-                try { Thread.sleep(200); } catch (InterruptedException e) { return; }
             }
         }, "bbtg-listener-ready");
         t.setDaemon(true);
         t.start();
     }
 
-    void notFound(String target, List<String> candidates) {
-        Thread t = new Thread(() -> {
-            try { Thread.sleep(Long.getLong("bbtg.listener.notfound-ms", 30_000L)); } catch (InterruptedException e) { return; }
-            OUT.println("BBTG_LISTENER_READY target=" + target + " result=ERROR exception=ListenerNotFound candidates=" + candidates);
-            EXIT_HOOK.accept(3);
+    void notFound(final String target, final List<String> candidates) {
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() {
+                try { Thread.sleep(Long.getLong("bbtg.listener.notfound-ms", 30_000L)); } catch (InterruptedException e) { return; }
+                OUT.println("BBTG_LISTENER_READY target=" + target + " result=ERROR exception=ListenerNotFound candidates=" + candidates);
+                EXIT_HOOK.accept(3);
+            }
         }, "bbtg-listener-notfound");
         t.setDaemon(true);
         t.start();
@@ -858,30 +918,51 @@ public class ListenerIsolationConfig implements SmartLifecycle, ApplicationConte
         return (id == null ? "?" : id) + (m == null ? "" : "(" + m.getDeclaringClass().getName() + "#" + m.getName() + ")");
     }
 
-    static Class<?> load(String n) { try { return Class.forName(n); } catch (ClassNotFoundException e) { return null; } }
+    static Class<?> load(String n) {
+        try { return Class.forName(n); } catch (ClassNotFoundException e) { return null; }
+    }
 
     static Object invoke(Object target, String name, Class<?>[] types, Object... args) {
         if (target == null) return null;
+        Method m = findMethod(target.getClass(), name, types);
+        if (m == null) return null;
         try {
-            Method m = findMethod(target.getClass(), name, types);
-            if (m == null) return null;
             m.setAccessible(true);
             return m.invoke(target, args);
-        } catch (ReflectiveOperationException | RuntimeException e) { return null; }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            warnOnce(name, e);
+            return null;
+        }
+    }
+
+    static void warnOnce(String name, Throwable e) {
+        if (reflectionWarned) return;
+        reflectionWarned = true;
+        OUT.println("BBTG_LISTENER_WARN reflection " + name + " failed: " + e);
     }
 
     static Method findMethod(Class<?> c, String name, Class<?>[] types) {
         for (Class<?> k = c; k != null; k = k.getSuperclass()) {
             try { return k.getDeclaredMethod(name, types); } catch (NoSuchMethodException ignore) { }
         }
-        for (Class<?> i : c.getInterfaces()) { try { return i.getMethod(name, types); } catch (NoSuchMethodException ignore) { } }
+        for (Class<?> i : c.getInterfaces()) {
+            try { return i.getMethod(name, types); } catch (NoSuchMethodException ignore) { }
+        }
         return null;
     }
 
     static Object field(Object target, String name) {
+        if (target == null) return null;
         for (Class<?> k = target.getClass(); k != null; k = k.getSuperclass()) {
-            try { java.lang.reflect.Field f = k.getDeclaredField(name); f.setAccessible(true); return f.get(target); }
-            catch (NoSuchFieldException ignore) { } catch (IllegalAccessException e) { return null; }
+            try {
+                Field f = k.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(target);
+            } catch (NoSuchFieldException ignore) {
+            } catch (IllegalAccessException | RuntimeException e) {
+                warnOnce(name, e);
+                return null;
+            }
         }
         return null;
     }
@@ -893,7 +974,7 @@ public class ListenerIsolationConfig implements SmartLifecycle, ApplicationConte
 `ListenerLauncher.startIsolated` 순서(REQ-226):
 1. batch-map을 읽는다.
 2. 목적지 `dest = destination + "." + tid`를 정한다.
-3. `resources.txt`에 `+kafka-topic:<dest>`와 `+kafka-topic:<dest>.DLT`(dlt가 `<topic>.DLT` 규칙일 때)를 예약한다. Rabbit은 `+rabbit-queue:<dest>`를 예약한다.
+3. `resources.txt`에 `+kafka-topic:<dest>`, `+kafka-topic:<dest>.DLT`(dlt가 `<topic>.DLT` 규칙일 때), **`+kafka-group:<원래 group>.<tid>`**를 컨테이너 기동 전에 예약한다. Rabbit은 `+rabbit-queue:<dest>`를 예약한다. 중단 정리(REQ-237a)는 레지스트리 잔존분을 지우고, 추가로 `filter_run_names`로 `.T<runId>` 토픽·group을 찾아 함께 지운다(SUT가 만든 미예약 파생 토픽 대비).
 4. Kafka는 `createTopics(dest, 1, 1)`, Rabbit은 `queueDeclare(dest, true, false, false, queue_arguments)`로 목적지를 만든다.
 5. 인자를 조립한다(spec §3.3 3).
 6. `docker compose -p <proj> run -d --name bbtg-<RUN>-<tid> --label bbtg.run=<RUN> -e TZ=UTC -e JAVA_TOOL_OPTIONS=<jacoco> listener-isolated <args>`로 띄운다.
@@ -905,7 +986,11 @@ public class ListenerIsolationConfig implements SmartLifecycle, ApplicationConte
 `resources.txt` 기록은 2차 `TestSchema` 레지스트리 코드(`ReentrantLock` + `FileChannel.lock()` append)를 `ListenerLauncher.registry(String line)` static으로 복사한다.
 
 selftest(`generate-listener-tests/selftest.py`):
-- (a) **컴파일**: 템플릿 9종(2차 6종 + 신설 4종 — `${PACKAGE}`를 `bbtg.selftest`로 치환)을 kafka-clients·amqp-client·mysql-connector-j classpath로 `javac --release 17` 컴파일한다. jar는 `fetch_deps.py`가 `~/.m2`에서 찾고, 없으면 `mvn dependency:get`으로 받는다. 실패하면 SKIP 표시.
+- (a) **컴파일**(두 묶음으로 나눈다)
+  - 지원 클래스 10종(부록 A.1 정본 매니페스트 순서 그대로, `${PACKAGE}`를 `bbtg.selftest`로 치환): kafka-clients·amqp-client·mysql-connector-j classpath로 `javac --release 17`.
+  - 오버라이드 `ListenerIsolationConfig` + selftest 하네스: spring-context·spring-beans·spring-core·spring-jcl + spring-kafka/kafka-clients + spring-rabbit/spring-amqp/amqp-client classpath로 `javac --release 17`. 오버라이드 단독은 **`--release 8`**로 한 번 더 컴파일한다(SUT 대상 버전 하한 확인, REQ-228c).
+  - jar는 `fetch_deps.py`가 `~/.m2`에서 찾고, 없으면 `mvn -q dependency:get -Dartifact=…`로 받는다(spring-kafka 3.1.4, spring-rabbit 3.1.4, Boot 3.2.5 BOM 버전). 그래도 없으면 SKIP을 표시한다.
+  - 이 컴파일이 "그대로 옮긴다" 코드 조각의 정합성 게이트다.
 - (b) **dry-run**: `ListenerLauncher --dry-run`의 출력 줄(REQ-226a/c, REQ-227a 순서)을 확인한다.
 - (c) 순수 함수
   - `RabbitProbe.drained` 표 5건(REQ-223a: 지연 표본, 연속 2회, 중간 비0 리셋, t0 이전 표본 무시, interval 미달 연속)
@@ -914,6 +999,16 @@ selftest(`generate-listener-tests/selftest.py`):
   - `RabbitProbe.bindingFor`(REQ-224a: topic key, headers `x-match`)
   - `ListenerLauncher.awaitReady`(REQ-226d: READY·ListenerNotFound·시한 3분기, `StringReader` 입력)
   - `ListenerLauncher` dry-run 삭제 목록에 하드코딩 공유 목적지 미포함(REQ-227d)
+- (g) 누락 하위 기준 — dry-run·가짜 객체로 검증:
+  - `KafkaProbe --dry-run-send <tid> <topic> <key> <value> [typeHeader]`: 조립된 `ProducerRecord`의 헤더 목록을 출력한다. `bbtg-tid`(REQ-219a)와 `__TypeId__`(REQ-219c)를 확인한다.
+  - `KafkaProbe.committedReached(long committed, long offset)`: 순수 함수로 offset+1 경계 3건을 본다(REQ-220a).
+  - `RabbitProbe --dry-run-publish`: 헤더에 `bbtg-tid`가 있다(REQ-222c).
+  - `RabbitProbe.timeoutMessage(queue, consumers, unacked)`: 소비자 0이면 "리스너 미기동"이 들어간다(REQ-223b). `test.rabbit.stats-interval-ms=1234`이면 `ListenerEnv.rabbitStatsIntervalMs() == 1234`, 미지정이면 500이다(REQ-223d).
+  - 기본 exchange `Route`로 `subscribe` → `IllegalStateException`(REQ-224b). 채널 없이 검사가 먼저 실행되도록 구현한다.
+  - `ListenerEnv`: 임시 batch-map 디렉터리로 `entry/group/destination/route` 값을 확인하고, `sharedDb()`가 sys prop 없이 `AssertionError("공유 SUT 미기동…")`를 던지는지 본다(REQ-225a~c).
+  - `ListenerLauncher --dry-run` 출력의 Rabbit `queueDeclare` 인자에 batch-map `queue_arguments`가 그대로 들어간다(REQ-226b).
+  - `close()` 2회 호출 시 두 번째는 명령 0개다(dry-run, REQ-227b).
+  - `ListenerIsolationConfig`: 같은 메서드를 쓰는 컨테이너 2개(재시도 토픽형)가 모두 suffix·earliest를 받는다. delegate로 감싼 어댑터(`FilteringMessageListenerAdapter`)도 매칭된다. Rabbit Direct 컨테이너(`DirectRabbitListenerContainerFactory`)는 `isRunning` 경로를 쓴다(소스 경로만 검사).
 - (f) 동시성(REQ-226e): JVM 2개(`ProcessBuilder`로 selftest 하네스 main 2개) × 스레드 8개가 `registry()`로 `+x<i>`/`-x<i>` 400줄을 섞어 쓴다. 그 뒤 모든 줄이 `^[+-]\S+$`이고, 상쇄 잔존 집합이 기대값(`-` 없는 `+` 줄 집합)과 같아야 한다.
 - (d) **소스 정적 검사**: `KafkaProbe`에 `seekToEnd` 문자열이 없고 `endOffsets`가 있다(REQ-221a). `RabbitProbe`에 `basicPublish(…, true,`·`addReturnListener`·`waitForConfirmsOrDie`가 있다(REQ-222a).
 - (e) **최소 Spring 컨텍스트**(REQ-228a~c, REQ-229a):
@@ -938,16 +1033,18 @@ selftest(`generate-listener-tests/selftest.py`):
 **Files:**
 - Create: `skills/common_lib/run_resources.py`, `skills/run-listener-tests/{cli.py,selftest.py,SKILL.md}`, `skills/run-listener-tests/selftest_support/fake_docker.py`
 - Modify: `skills/run-scheduled-job/cli.py`(공통 함수는 `run_resources`에서 import한 뒤 같은 이름으로 재노출), `skills/run-scheduled-job/SKILL.md`, `skills/common_lib/selftest.py`
-- Test: `skills/run-listener-tests/selftest.py`, `skills/run-scheduled-job/selftest.py`(불변 + REQ-253a/c 추가)
+- Modify(2차 산출물 — Global Constraints "불변"의 명시적 예외, 기존 체크 기대값은 그대로): `skills/generate-scheduled-tests/templates/InvokeLauncher.java`, `skills/generate-scheduled-tests/templates/ScheduledLauncher.java`(sys prop `test.scheduled.extra-args` 1곳), `skills/generate-scheduled-tests/selftest.py`(REQ-253c 체크 추가), `examples/scheduled/src/test/java/**/{InvokeLauncher,ScheduledLauncher}.java`(재복사)
+- Test: `skills/run-listener-tests/selftest.py`, `skills/run-scheduled-job/selftest.py`(불변 + REQ-253a/c 추가), `skills/generate-scheduled-tests/selftest.py`
 
 **Interfaces:**
 - Consumes: 2차 `run-scheduled-job/cli.py`의 `schema_prefix`, `show_databases_sql`, `filter_run_schemas`, `read_registry`, `mysql_command`, `leaked_schemas`, `drop_registered_schemas`, `schema_precheck`, `build_override`, `detect_java_release`, `find_javac`, `merge_run_exec`, `_interrupt_once` 흐름. 1차 `common_lib.coverage_tools.precheck_compose(compose_path, docker_cmd, service=…)`.
+- 정리 소유권 규칙(Global Constraints 보강): 실행기는 **자기가 띄운 것만** 내린다. 공유 SUT, 폴백 컨테이너, run 스키마, 레지스트리 브로커 자원, 그리고 실행기가 직접 `up`한 compose 서비스가 대상이다. compose 기반 서비스가 이미 떠 있으면(E2E 하네스·사용자 수동 기동) 내리지 않는다. 그 정리는 띄운 주체가 맡고, E2E 스크립트는 자기 `finally`에서 `down -v --remove-orphans`한다. `--keep-infra`는 실행기가 띄운 서비스도 남긴다(E2E-L13에서 남은 토픽 확인용). 2차 `run-scheduled-job`은 compose를 띄우지 않으므로 이 규칙과 충돌하지 않는다.
 - Produces:
   - `run_resources.read_resources(path) -> set[str]`(`+`/`-` 상쇄, 원소 `"kafka-topic:<n>"|"kafka-group:<n>"|"rabbit-queue:<n>"`)
   - `run_resources.filter_run_names(names, run_id) -> list`(`.T<runId>` 또는 `bbtg-probe-T<runId>` 포함)
   - `run_resources.broker_cleanup_commands(resources, project, docker_cmd) -> list[list[str]]`
   - `run_resources.parse_group_describe(text) -> dict`(`{"group", "state", "partitions": [{"topic","partition","current","lag","consumer"}]}`, `-`는 None)
-  - `run_resources.group_ready(parsed, topics) -> (bool, reason)`
+  - `run_resources.group_ready(parsed, topics, auto_offset_reset) -> (bool, reason)`
   - 위 2차 함수들(이름 유지)
 
 `run-listener-tests/cli.py` 흐름(spec §4.2):
@@ -963,22 +1060,23 @@ main():
     if a.probe_startup:  run_probe(a); return           # spec §4.2 ①~⑤ → listener-startup.json
     maps = load_listener_maps(batch-map-dir)            # message_listener 만
     precheck(a, maps)                                    # REQ-233 — 실패 시 _fail(…, 3)
-    compose_up_base(a)                                   # db wiremock kafka rabbitmq  (up -d --wait)
+    owned = compose_up_base(a)                           # db wiremock kafka rabbitmq: 이미 떠 있으면 건드리지 않고 owned=False, 실행기가 띄운 서비스만 owned 목록
     precreate_topics_if_needed(a, maps)                  # auto-create off 일 때, 레지스트리 +
     shared = None
     if needs_shared(maps, a.test_classes):
         shared = start_shared_sut(a, run_id, maps)       # run 스키마 + compose run -d listener …
         wait_ready(a, shared, maps)                      # REQ-232: 커밋 오프셋 존재 / consumers ≥1, 컨테이너 exited → 즉시 exit 3 (REQ-232f)
     rc = run_tests(a, sys_props(…))                      # 1차 루프 재사용
-  finally:
-    stop_shared(shared)                                  # docker stop -t 10 / rm / 스키마 DROP / 레지스트리 -
-    if interrupted: cleanup_registered(); exit(130)      # REQ-237a: 컨테이너 → resources.txt 브로커 자원 → 스키마
-    lag_warnings(maps)                                   # REQ-239 (Should)
-    report_shared_exit(shared)                           # REQ-231c: exit code / OOMKilled
-    leaks = leak_scan(run_id)                            # REQ-236: containers + schemas + 브로커 자원
-    if leaks: print; exit(4)
-    compose_down()
-  exit(rc)
+  finally:                                              # 종료 경로(0/1/3/4/130)마다 같은 순서, 단계별 try 로 앞 단계 실패가 뒤 단계를 막지 않음
+    report_shared_exit(shared)                           # REQ-231c: exit code / OOMKilled (컨테이너 제거 전)
+    lag_warnings(maps)                                   # REQ-239 (Should) — 브로커가 살아 있을 때
+    stop_shared(shared)                                  # docker stop -t 10 / rm / run 스키마 DROP / 레지스트리 -
+    stop_label_containers(run_id)                        # 남은 bbtg.run=<RUN> 컨테이너(폴백 인스턴스) — 정상 경로에서는 0개여야 하므로 먼저 목록을 leak 증거로 보존
+    if interrupted: cleanup_registered(run_id)           # REQ-237a: resources.txt 브로커 자원 + .T<runId> 이름 필터 → 레지스트리 스키마
+    leaks = [] if interrupted else leak_scan(run_id)     # REQ-236: 컨테이너 증거 + 스키마 + 브로커 자원 — 인프라를 내리기 **전에** 조회·출력
+    if owned and not a.keep_infra:
+        compose_down_owned(owned)                        # 실행기가 띄운 서비스만 `rm -s -f -v`; 사용자가 띄운 공유 인프라는 손대지 않음
+  exit(130 if interrupted else 4 if leaks else rc)
 ```
 
 `wait_ready`는 Kafka 진입점마다 `docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group <g>`(상태는 `--state`)를 2초 간격으로 실행한다. `group_ready(parsed, topics=[destination.name] + extra_topics, auto_offset_reset)`은 Stable + 모든 파티션 할당을 요구하고, `latest`일 때만 추가로 모든 `CURRENT-OFFSET != None`을 요구한다(REQ-232a·e). Rabbit은 management `GET /api/queues/%2F/<q>`의 `consumers ≥ 1`을 본다. 매 루프마다 `docker inspect -f '{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}' bbtg-<RUN>-listener`가 `exited`이면 로그 tail 80줄과 함께 즉시 exit 3이다.
@@ -986,9 +1084,24 @@ main():
 공유 SUT 인자: `--spring.datasource.url=<run 스키마 container url>` + 각 batch-map의 `shared_overrides[]` 합집합(중복 제거, 2차 dedup 규칙) + `--prop`의 `--k=v`.
 
 `run-scheduled-job` 변경:
-- (a) 공통 함수를 `common_lib.run_resources`에서 import한다.
+- (a) 공통 함수를 `common_lib.run_resources`로 옮기고 import한다. 2차 selftest가 `cli.<name>`으로 참조하므로 이름을 그대로 재노출한다.
+
+```python
+from common_lib.run_resources import (  # noqa: E402  — Task 9 Step 3에서 run-scheduled-job/cli.py 의 정의를 옮긴다
+    schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command, leaked_schemas,
+    drop_registered_schemas, schema_precheck, build_override, detect_java_release, find_javac, merge_run_exec)
+```
+
+`_interrupt_once`와 시그널 처리는 실행기별 전역 상태를 쓰므로 옮기지 않는다. 같은 패턴을 `run-listener-tests`에 복사한다.
 - (b) 브로커가 compose에 있으면 sys prop `test.kafka.bootstrap`/`test.broker.url`/`test.rabbit.mgmt-url`을 넘긴다(REQ-253a).
-- (c) 리스너 자동 기동 차단 인자를 `InvokeLauncher`/`ScheduledLauncher` 공통 추가 인자로 넘긴다. 2차 템플릿은 sys prop `test.scheduled.extra-args`(쉼표 구분)를 읽어 덧붙이도록 확장한다. **2차 템플릿 2종(`InvokeLauncher`, `ScheduledLauncher`)에 이 sys prop 처리 1곳을 추가하고 2차 generate-scheduled-tests selftest에 체크를 추가한다** — REQ-253c.
+- (c) 리스너 자동 기동 차단 인자를 `InvokeLauncher`/`ScheduledLauncher` 공통 추가 인자로 넘긴다. 템플릿 변경(두 클래스의 인자 조립 끝, 사용자 `extraArgs` 앞):
+
+```java
+String extra = System.getProperty("test.scheduled.extra-args", "");
+if (!extra.isBlank()) for (String x : extra.split(",")) if (!x.isBlank()) args.add(x.trim());
+```
+
+fixture의 `retryingFactory`는 Boot `SimpleRabbitListenerContainerFactoryConfigurer`로 구성한다(Task 1). 그래야 `spring.rabbitmq.listener.simple.auto-startup=false`가 그 팩토리에도 적용된다. E2E-L10은 스케줄 테스트 실행 중 `stock.q`의 `consumers`가 공유 SUT 1개뿐임을 단언한다. 2차 템플릿은 sys prop `test.scheduled.extra-args`(쉼표 구분)를 읽어 덧붙이도록 확장한다. **2차 템플릿 2종(`InvokeLauncher`, `ScheduledLauncher`)에 이 sys prop 처리 1곳을 추가하고 2차 generate-scheduled-tests selftest에 체크를 추가한다** — REQ-253c.
 - (d) 누수 검사에 `bbtg-probe-T<runId>` 큐를 추가한다.
 
 가짜 docker(`fake_docker.py`)는 2차 `run-scheduled-job/selftest_support`의 것을 복사·확장한다. `kafka-consumer-groups` describe 출력 시나리오(미할당 → `-` → 숫자), `docker inspect` 상태, `kafka-topics --list`, management API 응답(로컬 `http.server` 스텁)을 환경변수 `FAKE_SCENARIO`로 고른다.
@@ -1049,7 +1162,7 @@ main():
 
 ### Task 11: 고정 산출물 생성(LLM 단계) + Docker E2E L1~L14·L17~L19 + `examples/listener/`
 
-**REQ-IDs:** REQ-220c, REQ-222b, REQ-223c, REQ-224c, REQ-226~229(런타임), REQ-232d, REQ-235(실측), REQ-236c, REQ-237b, REQ-253b, REQ-256, REQ-258~266, REQ-268
+**REQ-IDs:** REQ-219b, REQ-220c, REQ-221b, REQ-221c(런타임), REQ-221d(런타임), REQ-222b, REQ-223c, REQ-224a(런타임), REQ-224c, REQ-226~229(런타임), REQ-229b, REQ-231(런타임), REQ-232c(런타임), REQ-232d, REQ-235e, REQ-236c, REQ-237b, REQ-253b, REQ-256, REQ-258~266, REQ-268, (E2E-L14: REQ-202d·203d·209b·209c·211·213·214)
 
 **Files:**
 - Create: `examples/listener/`(fixture 위에 지시서를 실제로 수행한 산출물: `docker/`(compose, Dockerfile, init-db, bbtg-override/override.jar), `src/test/java/com/example/order/blackbox/*ListenerBlackBoxTest.java` + 지원 클래스, `src/test/resources/sql/*`, `wiremock/*`, `.bbtg/artifacts/{batch-map,test-env,test-plan}`, `pom.xml` diff(test 의존))
@@ -1064,7 +1177,13 @@ main():
 
 - [ ] **Step 1**: `generate-listener-tests` 지시서를 fixture 복사본에 실제로 수행해 산출물을 만들고 `examples/listener/`로 고정한다. 2차 Task 9와 같은 방식이다.
 - [ ] **Step 2**: `run_e2e.py --case E2E-L1` → PASS.
-- [ ] **Step 3**: 런타임 케이스를 하나씩 실행한다(L3 → L4 → L5 → L11 → L6 → L7 → L8 → L9 → L10 → L17 → L18 → L19 → L12 → L13 → L2). 실패하면 superpowers `systematic-debugging`으로 원인을 고정한 재현 테스트(가능하면 selftest)를 먼저 만들고 고친다. 전체 스위트를 반복 실행해 디버깅하지 않는다.
+- [ ] **Step 3**: 케이스를 하나씩 실행한다(L14 → L3 → L4 → L5 → L11 → L6 → L7 → L8 → L9 → L10 → L17 → L18 → L19 → L12 → L13 → L2). 순서 근거는 다음과 같다.
+  - 정적(L14)을 먼저 본다.
+  - 공유 기본 경로(L3~L5)를 먼저 굳힌다.
+  - 장벽 정확성(L11)이 확인돼야 이후 부정 단언 결과를 믿을 수 있다.
+  - 격리 모드(L6~L8)와 병렬(L9)은 기본 경로 위에서 돈다.
+  - 2차 연동(L10), 종단·진단(L17~L19), 정리(L12·L13)를 그다음에 본다.
+  - 전체 green·커버리지·뮤테이션(L2)은 가장 비싸므로 마지막에 1회 돌린다. 실패하면 superpowers `systematic-debugging`으로 원인을 고정한 재현 테스트(가능하면 selftest)를 먼저 만들고 고친다. 전체 스위트를 반복 실행해 디버깅하지 않는다.
 - [ ] **Step 4**: `--all` 1회를 실행해 소요 시간을 기록한다(REQ-268). 실행 후 `docker ps -a --filter label=bbtg.run`과 compose 프로젝트 잔존이 0인지 확인한다.
 - [ ] **Step 5: 커밋** — `test(listener): frozen artifacts and Docker E2E L1-L14,L17-L19 green`
 
@@ -1081,11 +1200,11 @@ main():
 - [ ] **Step 1**: README KO/EN에 spec §10 항목을 반영한다.
 - [ ] **Step 2**: 최종 회귀를 실행한다. 모두 통과해야 한다.
   - `python3 tests/run_tests.py` 60/60
-  - `python3 tests/run_selftests.py` 19/19(JDK17), no-tree-sitter venv `/private/tmp/claude-501/-Users-changjoonbaek-workspace-claude-code-bbtg/677337c3-0ce6-4403-ad98-953d4bb0df3f/scratchpad/venv-notreesitter/bin/python tests/run_selftests.py` 19/19
+  - `python3 tests/run_selftests.py` 19/19(JDK17), tree-sitter 없는 venv(Global Constraints "로컬 환경")에서 19/19
   - `python3 -m compileall -q skills tests`
-  - `run_e2e.py --case E2E-L15 --case E2E-L16 --case docs_check`
+  - `run_e2e.py --case E2E-L15 --case E2E-L16 --case docs_check`(L16이 2차 S1·S11·S12와 1차 B8·docs_check를 함께 실행)
 - [ ] **Step 3**: 매트릭스 행을 실제 통과 테스트명과 대조한다(`grep -rn "REQ-2[0-9][0-9]" skills tests`). 그다음 🟢로 바꾸고 Coverage 줄에 근거 수치를 적는다.
-- [ ] **Step 4: 커밋** — `docs: listener support README, plugin 1.4.0, CI notes; requirements matrix 68/68`
+- [ ] **Step 4: 커밋** — `docs: listener support README, plugin 1.4.0, CI notes; requirements matrix 69/69`
 
 ---
 
@@ -1144,3 +1263,36 @@ main():
 | `test.rabbit.stats-interval-ms` | 동일 | RabbitProbe | `500` |
 | `test.scheduled.extra-args` | run-scheduled-job | 2차 InvokeLauncher/ScheduledLauncher | 빈 값 |
 | `test.schema.*`, `test.db.admin.*`, `test.scheduled.launcher-class` | 2차와 동일 | TestSchema, ListenerLauncher | 2차 부록 A.2 |
+
+## 부록 B. 3-벤더 리뷰 반영 내역 (plan, 1라운드 — 2026-10-18)
+
+Claude Sonnet 18건(approved_with_conditions), GPT(kiro gpt-5.6-terra) 4건(needs_revision), Gemini 슬롯 kiro glm-5 6건(approved_with_conditions — JSON 말미가 잘려 래퍼는 체인 실패로 보고했지만 지적 6건은 판독 가능해 채택; agy는 매번 4분 타임아웃이어서 생략).
+
+| 지적 | 판정 | 반영 |
+|---|---|---|
+| GPT I1 — 오버라이드 컴파일 classpath | 수용 | Task 8 (a) 두 묶음 컴파일 + Spring jar |
+| GPT I2 / Sonnet I7 — compose 정리·exit 4/130 경로 | 수용 | 소유 기반 정리 규칙, 단일 finally 순서, `--keep-infra` |
+| GPT I3 — fixture 인라인 yml | 수용 | 중첩형 yml로 교체 |
+| GPT I4 — 템플릿 수 | 수용 | 부록 A.1 매니페스트 10종 정본 |
+| Sonnet I1 — `ReturnListener` 람다·checked 예외 | 수용 | `ReturnCallback` 오버로드, 예외 래핑 |
+| Sonnet I2 — Java 16+ 문법 | 수용 | Java 8 문법 재작성 + `--release 8` 컴파일 |
+| Sonnet I3 — 다중 매치·delegate | 수용 | 매치 목록 전체 처리, delegate 언래핑 |
+| Sonnet I4 — Direct 컨테이너 READY | 수용 | `isRunning` + 2초 안정화, 리플렉션 실패 1회 경고 |
+| Sonnet I5 — Task 8 하위 기준 테스트 부재 | 수용 | selftest (g) |
+| Sonnet I6 — 203f·213b·206 | 수용 | Task 3·6 Step 1 |
+| Sonnet I8 — group 예약 | 수용 | `+kafka-group:` 예약 + 이름 필터 정리 |
+| Sonnet I9 — L16 범위 | 수용 | 1차 B8·docs_check 포함 |
+| Sonnet I10 — 2차 템플릿 변경 미선언, 팩토리 프로퍼티 | 수용 | Task 9 Files 명시, `Configurer` 기반 팩토리, L10 consumers 단언 |
+| Sonnet I11 — 시그니처 불일치 | 수용 | `group_ready(…, auto_offset_reset)`, `registry(String)`, `awaitReady(reader, allowance)` |
+| Sonnet I12 / glm I1 — Task 4 필드 계약 | 수용 | Task 4 Produces 4필드 |
+| Sonnet I13 — 69/69 | 수용 | Task 12 |
+| Sonnet I14 — L14 실행 시점·Task 11 REQ 헤더 | 수용 | Task 4 Step 4, Task 11 헤더·순서 |
+| Sonnet I15 — static yml 모호·tid 규칙 | 수용 | 경로 명시, 첫 '-' 앞 |
+| Sonnet I16 — String 회신·바인딩 Rabbit 폴백 | 수용 | `PaymentResult` record, REQ-210h |
+| Sonnet I17 — 세션 고유 값 | 부분 수용 | 트레일러는 "세션 제공 값"으로 일반화, venv·JAVA_HOME은 예시로 표기 |
+| Sonnet I18 — 17스위트 기준 | 수용 | Global Constraints |
+| glm I2 — import 목록 | 수용 | Task 9 코드 |
+| glm I3 — extra-args 코드 | 수용 | Task 9 코드 |
+| glm I4 — Outbox 역할 | 수용 | 2차 파이프라인(E2E-L10)로 테스트됨 — 리스너 생성 대상 아님(Task 1 트리 주석과 Task 11 L10이 이미 분리) |
+| glm I5 — startup-allowance 관계 | 수용 | 리터럴과 sys prop 중 큰 값(2차 규칙과 같음, 부록 A.2) |
+| glm I6 — E2E 순서 근거 | 수용 | Task 11 Step 3 |

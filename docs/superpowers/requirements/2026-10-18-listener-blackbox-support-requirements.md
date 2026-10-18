@@ -122,6 +122,7 @@
     | `isolated_instance` | 적용 | 적용 + 경고 "조건 불충족(<사유>)" |
     | `shared_correlated` | 적용 | 적용 + 경고 "상관 없음 — 거짓 실패 가능". 경쟁 소비자가 있으면 거부(exit 2) |
   - (g) Given `correlation.mode == uncertain`, Then batch-map `isolation.mode == "serialized"`, `isolation.pending_choice == true`이다. 지시서 B4 확인 질문에서 바꿀 수 있다.
+  - (h) Given `@QueueBinding` 기반 Rabbit 리스너이고 상관 `none`(selftest), Then `isolated_instance`가 아니라 `serialized`이고 사유에 "공유 exchange 바인딩"이 들어간다.
 - 검증 레벨: selftest + 하네스(#2, #4)
 
 ### REQ-211 — 경쟁 소비자 처리
@@ -468,7 +469,7 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) `run-scheduled-job`은 브로커 sys prop을 넘기고, 누수 검사에 `bbtg-probe-T<runId>` 자원을 포함한다.
-  - (b) 런타임: `OutboxPublisher` 주입 경로 + `KafkaProbe.awaitRecord`가 green이다(tid 값 포함 페이로드, `OUTBOX.status == 'SENT'`).
+  - (b) 런타임: `OutboxPublisher` 주입 경로 + `KafkaProbe.awaitRecord`가 green이다(tid 값 포함 페이로드, `OUTBOX.status == 'SENT'`). 스케줄 테스트 실행 중 `stock.q`의 `consumers`가 공유 SUT 1개 이하다(REQ-253c 런타임 근거).
   - (c) 브로커가 compose에 있으면 `run-scheduled-job`이 sys prop `test.scheduled.extra-args`로 `--spring.kafka.listener.auto-startup=false,--spring.rabbitmq.listener.simple.auto-startup=false,--spring.rabbitmq.listener.direct.auto-startup=false`를 넘긴다. 2차 `InvokeLauncher`/`ScheduledLauncher`는 이 값을 인자에 덧붙인다. 스케줄 테스트 SUT가 공유 SUT의 경쟁 소비자가 되지 않게 하려는 것이다(run-scheduled-job·generate-scheduled-tests selftest).
 - 검증 레벨: selftest + E2E-L10
 
@@ -635,7 +636,7 @@
 | REQ-207 | 직렬화 탐지 | selftest `REQ-207[a-d]`, 하네스 #2 | selftest/하네스 | 🔴 planned |
 | REQ-208 | 상관 판정 | inspect-batch selftest `REQ-208[a-d,f]`, 하네스 #2·#4 | selftest/하네스 | 🔴 planned |
 | REQ-209 | 완료 모드 판정 | inspect-batch selftest `REQ-209[a-i]`, E2E-L14(b·c) | selftest/E2E | 🔴 planned |
-| REQ-210 | 격리 모드 선택 | inspect-batch selftest `REQ-210[a-g]`, 하네스 #2·#4 | selftest/하네스 | 🔴 planned |
+| REQ-210 | 격리 모드 선택 | inspect-batch selftest `REQ-210[a-h]`, 하네스 #2·#4 | selftest/하네스 | 🔴 planned |
 | REQ-211 | 경쟁 소비자 | selftest `REQ-211[a-c]`, E2E-L14 | selftest/E2E | 🔴 planned |
 | REQ-212 | fanout | selftest `REQ-212a` | selftest | 🔴 planned |
 | REQ-213 | JMS/SQS 정적 | selftest `REQ-213[a-b]`, E2E-L14 | selftest/E2E | 🔴 planned |

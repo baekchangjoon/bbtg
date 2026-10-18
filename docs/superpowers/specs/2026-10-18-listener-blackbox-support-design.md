@@ -117,6 +117,8 @@ RabbitMQ에는 메시지별 커밋 위치가 없다. 그래서 **큐 소진**으
 | `isolated_instance` (폴백) | (상관 `none` 또는 `competing_peers[]` 존재) + 대상 목적지 **외부화** + `injection.supported == true && injection.isolation_ok == true`(§4.2 프로브가 정본) | 테스트마다 SUT 인스턴스(`listener-isolated` 서비스, PropertiesLauncher + `/bbtg`) + 테스트별 스키마 + 목적지 `<원래>.<tid>` + group `<원래>.<tid>` | `batch:global` READ |
 | `serialized` (최후) | 상관 `none`이고 위 조건 불충족(하드코딩 목적지·주입 불가·스키마 격리 불가), **경쟁 소비자 없음** | 공유 SUT | `@ResourceLock("listener:<목적지>", READ_WRITE)` + `batch:global` READ |
 
+**바인딩 기반 Rabbit 리스너**: `@QueueBinding`으로 공유 exchange에 바인딩된 큐는 `isolated_instance` 후보가 아니다. 폴백 인스턴스가 `<q>.<tid>`를 같은 exchange·routing key에 바인딩하면 공유 테스트의 발행까지 받아 정확한 집계 단언이 깨지기 때문이다. 상관이 `none`이면 `serialized`로 간다.
+
 **경쟁 소비자(`competing_peers[]`)**: 같은 토픽을 **같은 group**으로 구독하는 다른 Kafka 리스너 메서드나, **같은 큐**를 소비하는 다른 Rabbit 리스너 메서드가 있으면 메시지는 그중 한쪽에만 간다. 공유 SUT에서는 어느 메서드가 받을지 정할 수 없으므로, 상관 여부와 무관하게 `shared_correlated`·`serialized`를 쓸 수 없다. 이때 `isolated_instance` 조건(비대상 컨테이너 기동을 막아 대상만 남김)을 만족하면 그 모드를 쓰고, 아니면 `generation: unsupported`("경쟁 소비자 — 대상을 특정할 수 없음")로 둔다. 같은 클래스의 `@KafkaHandler` 메서드들은 한 컨테이너가 페이로드 타입으로 분기하므로 경쟁 소비자가 아니다(§4.1).
 
 `uncertain`이면 batch-map에 `isolation.mode = serialized`, `pending_choice = true`로 기록한다. 지시서 확인 질문에서 셋 중 하나로 바꿀 수 있고, 무응답이면 `serialized`로 남는다(보수적). `inspect-batch --listener-isolation shared_correlated|isolated_instance|serialized`로 강제할 수 있다. 강제값과 조건의 조합별 결과는 요구사항명세 REQ-210f 표가 정본이다.
