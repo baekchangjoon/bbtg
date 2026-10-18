@@ -24,6 +24,7 @@ import time
 import uuid
 import xml.etree.ElementTree
 from datetime import datetime
+from typing import Collection
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -103,7 +104,8 @@ def prepare_workspace() -> Path:
         shutil.copy2(EXAMPLES / "pom.xml", ws / "pom.xml")
     # 실행마다 다시 쓰이는 산출물은 추적하지 않는다 (2차 E2E 와 같은 이유)
     (ws / ".gitignore").write_text("target/\ndocker/jacoco-*\ndocker/batch-output/\n"
-                                   ".bbtg/artifacts/batch-runs/\n.bbtg/artifacts/coverage/\n.bbtg/artifacts/mutation/\n.bbtg/artifacts/e2e/\n",
+                                   ".bbtg/artifacts/batch-runs/\n.bbtg/artifacts/coverage/\n.bbtg/artifacts/mutation/\n.bbtg/artifacts/e2e/\n"
+                                   ".bbtg/artifacts/test-env/\n.e2e-*.log\n",
                                    encoding="utf-8")
     g = ["git", "-c", "user.email=e2e@bbtg", "-c", "user.name=bbtg-e2e"]
     sh(g + ["init", "-q"], ws, check=True)
@@ -234,7 +236,7 @@ def record_names(ws):
     return {f.name for f in d.glob("*.json") if f.name != "summary.json"}
 
 
-def run_records(ws, exclude=frozenset()):
+def run_records(ws, exclude: Collection[str] = frozenset()):
     """run record 목록. exclude(호출 전 스냅샷)에 있던 파일은 제외해 이 호출이 만든 기록만 본다."""
     d = ws / ".bbtg" / "artifacts" / "batch-runs" / RUN_ID
     return [json.loads(f.read_text()) for f in sorted(d.glob("*.json")) if f.name != "summary.json" and f.name not in exclude]
@@ -323,8 +325,11 @@ class Sampler(threading.Thread):
     def run(self):
         while not self._stop_evt.is_set():
             try:
-                running = self.running_fn() if self.running_fn else None      # 표본 직전 공유 SUT 가동 여부
-                self.samples.append((self.fn(), running) if self.running_fn else self.fn())
+                if self.running_fn:                                           # 한 틱에 멤버 수 + 컨테이너 상태를 연속 호출하고 시각 하나로 기록
+                    ts = time.time()
+                    self.samples.append((self.fn(), self.running_fn(), ts))
+                else:
+                    self.samples.append(self.fn())
             except Exception:  # noqa: BLE001
                 self.samples.append(None)                                     # 표본 실패 = None (판정에서 FAIL)
             self._stop_evt.wait(1.0)
@@ -371,7 +376,7 @@ def mutation_verdict(ws):
     out = p.stdout + p.stderr
     verdict = re.search(r"verdict[\"']?\s*[:=]\s*[\"']?(PASS|FAIL|UNDETERMINED)", out)
     executed = re.search(r"mutants_executed[\"']?\s*[:=]\s*(\d+)", out)
-    clean = sh(["git", "status", "--porcelain"], ws).stdout.strip() == ""
+    clean = sh(["git", "status", "--porcelain", "--", "src/main"], ws).stdout.strip() == ""        # 소스 복원만 본다 (재생성 산출물은 무시)
     return p, out, (verdict.group(1) if verdict else None), (int(executed.group(1)) if executed else 0), clean
 
 
@@ -430,24 +435,49 @@ def case_l5(ws):   # REQ-224a, 224c, 260
     log(["REQ-224c"], "E2E-L5", "DLQ route subscribe receives tid header (invalidPayload green)", "PASS" if "invalidPayload" in ok else "FAIL")
 
 
+def judge_member_samples(samples, windows):
+    """공유 SUT 수명(실행기 호출)마다 준비 구간 = 첫 표본 == 1 ~ 마지막 표본 == 1.
+    구간 안은 전부 정확히 1, 구간 밖(호출 사이·기동/종료 중)은 0 만, 어디서도 2 이상 금지, 호출마다 1 표본 이상, None 표본 = 실패."""
+    problems = []
+    if any(smp is None for smp in samples):
+        problems.append("failed samples=%d" % sum(smp is None for smp in samples))
+    good = [smp for smp in samples if smp is not None]
+    if any(m >= 2 for m, _, _ in good):
+        problems.append("members>=2 observed")
+    for i, (t0, t1) in enumerate(windows):
+        inv = [(m, t) for m, _, t in good if t0 <= t <= t1]
+        ones = [t for m, t in inv if m == 1]
+        if not ones:
+            problems.append("invocation %d: no sample == 1" % (i + 1))
+            continue
+        lo, hi = min(ones), max(ones)
+        if any(m != 1 for m, t in inv if lo <= t <= hi):
+            problems.append("invocation %d: non-1 sample inside ready window" % (i + 1))
+        if any(m != 0 for m, t in inv if t < lo or t > hi):
+            problems.append("invocation %d: non-0 sample outside ready window" % (i + 1))
+    covered = [smp for smp in good if not any(t0 <= smp[2] <= t1 for t0, t1 in windows)]
+    if any(m != 0 for m, _, _ in covered):
+        problems.append("non-0 sample between invocations")
+    return problems
+
+
 def case_l6(ws):   # REQ-226, 227c, 228d, 229b, 261
     sampler = Sampler(lambda: kafka_group_members(ws, "stats-svc"), shared_sut_running)
     sampler.start()
-    outs, rcs = [], []
+    outs, rcs, windows = [], [], []
     try:
         for i in range(3):
+            t0 = time.time()
             p = run_listener_tests(ws, STATS, ["--no-coverage", "--batch-parallelism", "4"])
+            windows.append((t0, time.time()))
             rcs.append(p.returncode)
             outs.append(p.stdout + p.stderr)
     finally:
         samples = sampler.finish()
     log(["REQ-261a"], "E2E-L6", "3 repeats at parallelism 4 green (aggregate exact)", "PASS" if rcs == [0, 0, 0] else "FAIL rcs=%s\n%s" % (rcs, "".join(o[-1200:] for o, r in zip(outs, rcs) if r != 0)))
-    failed = [i for i, smp in enumerate(samples) if smp is None]                       # 표본 실패 = FAIL
-    running = [smp[0] for smp in samples if smp is not None and smp[1]]               # 공유 SUT 가 떠 있는 동안의 표본
-    outside = [smp[0] for smp in samples if smp is not None and not smp[1]]           # 수명 밖은 0 만 허용
-    ok = not failed and bool(running) and all(m == 1 for m in running) and all(m == 0 for m in outside)
-    log(["REQ-228d", "REQ-261c"], "E2E-L6", "stats-svc members == baseline 1 for every sample while shared SUT ran (running=%d, outside=%d, failed=%d)" % (len(running), len(outside), len(failed)),
-        "PASS" if ok else "FAIL running=%s outside=%s failed=%s" % (running, outside, failed))
+    problems = judge_member_samples(samples, windows)
+    log(["REQ-228d", "REQ-261c"], "E2E-L6", "stats-svc members == baseline 1 for every sample inside each shared-SUT ready window (samples=%d)" % len(samples),
+        "PASS" if not problems else "FAIL %s samples=%s" % (problems, [None if x is None else (x[0], x[1]) for x in samples]))
     log(["REQ-229b"], "E2E-L6", "BBTG_LISTENER_READY emitted by fallback instance", "PASS" if all("BBTG_LISTENER_READY" in o for o in outs) else "FAIL")
     leaks = broker_leaks(ws)
     log(["REQ-227c", "REQ-261b"], "E2E-L6", "no .T%s topics/groups left" % RUN_ID, "PASS" if not leaks else "FAIL %s" % leaks)
