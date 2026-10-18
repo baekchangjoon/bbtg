@@ -1,0 +1,336 @@
+package ${PACKAGE};
+
+import com.rabbitmq.client.AMQP;
+import com.rabbitmq.client.Channel;
+import com.rabbitmq.client.Connection;
+import com.rabbitmq.client.ConnectionFactory;
+import com.rabbitmq.client.DeliverCallback;
+import com.rabbitmq.client.ReturnCallback;
+import com.rabbitmq.client.ReturnListener;
+import java.io.IOException;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Predicate;
+
+/** RabbitMQ 발행(mandatory + publisher confirm)·완료 장벽(큐 소진)·복제 바인딩 관측 (bbtg generate-listener-tests 템플릿, spec §2.3·§4.3).
+ *  내부 클래스 import 없음. 발행 content_type 은 application/json (SUT 의 Jackson2JsonMessageConverter 가 이 값을 요구한다).
+ *  vhost 마다 연결 1개를 지연 생성한다(open 은 route 기본 vhost "/" 를 즉시 연다). */
+final class RabbitProbe implements AutoCloseable {
+    static final String TID_HEADER = "bbtg-tid";
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+
+    record Route(String vhost, String exchange, String exchangeType, String routingKey, String queue, Map<String, Object> bindingArguments) {}
+    record Msg(String body, Map<String, String> headers) {}
+
+    private final String tid;
+    private final Map<String, Connection> connections = new HashMap<>();
+    private final Map<String, Channel> channels = new HashMap<>();
+    private final List<Subscription> subscriptions = new ArrayList<>();
+    private final AtomicInteger subSeq = new AtomicInteger();
+    private volatile long lastConfirmAt;
+    private volatile String lastVhost = "/";
+    private boolean closed;
+
+    private RabbitProbe(String tid) { this.tid = tid; }
+
+    static RabbitProbe open(String tid) {
+        RabbitProbe p = new RabbitProbe(tid);
+        p.channel("/");
+        return p;
+    }
+
+    /** vhost 의 confirm 채널 (지연 생성). 채널이 닫혔으면(passive declare 404 등) 새로 연다. */
+    private synchronized Channel channel(String vhost) {
+        String v = vhost == null || vhost.isEmpty() ? "/" : vhost;
+        Channel ch = channels.get(v);
+        if (ch != null && ch.isOpen()) return ch;
+        try {
+            Connection c = connections.get(v);
+            if (c == null || !c.isOpen()) {
+                ConnectionFactory f = new ConnectionFactory();
+                f.setUri(ListenerEnv.rabbitUri());
+                f.setVirtualHost(v);
+                c = f.newConnection("bbtg-probe-" + tid);
+                connections.put(v, c);
+            }
+            ch = c.createChannel();
+            ch.confirmSelect();
+            channels.put(v, ch);
+            return ch;
+        } catch (Exception e) {
+            throw new AssertionError("Rabbit 연결 실패: " + BatchLauncher.redact(ListenerEnv.rabbitUri()) + " vhost=" + v + " — " + e, e);
+        }
+    }
+
+    // ------------------------------------------------------------------ 발행 (REQ-222)
+
+    /** 발행 속성 (순수 함수): content_type application/json, 영속(2), 사용자 헤더 + bbtg-tid(덮어씀). */
+    static AMQP.BasicProperties properties(String tid, Map<String, String> headers) {
+        Map<String, Object> h = new LinkedHashMap<>(headers);
+        h.put(TID_HEADER, tid);
+        return new AMQP.BasicProperties.Builder().contentType("application/json").headers(h).deliveryMode(2).build();
+    }
+
+    /** mandatory=true + ReturnListener + confirm. 라우팅되지 않으면 confirm 전에 basic.return 이 오므로 AssertionError("unroutable: …"). */
+    void publish(Route r, String body, Map<String, String> headers) {
+        Channel ch = channel(r.vhost());
+        AtomicReference<String> returned = new AtomicReference<>();
+        ReturnListener rl = ch.addReturnListener((ReturnCallback) ret -> returned.set(
+                "exchange=" + ret.getExchange() + " routingKey=" + ret.getRoutingKey() + " replyText=" + ret.getReplyText()));
+        try {
+            AMQP.BasicProperties p = properties(tid, headers);
+            ch.basicPublish(r.exchange(), r.routingKey(), true, p, body.getBytes(StandardCharsets.UTF_8));
+            ch.waitForConfirmsOrDie(10_000);
+            if (returned.get() != null) throw new AssertionError("unroutable: " + returned.get());
+            lastConfirmAt = System.currentTimeMillis();
+            lastVhost = r.vhost() == null || r.vhost().isEmpty() ? "/" : r.vhost();
+        } catch (IOException | InterruptedException | TimeoutException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new AssertionError("Rabbit 발행 실패: exchange=" + r.exchange() + " routingKey=" + r.routingKey() + " — " + e, e);
+        } finally {
+            ch.removeReturnListener(rl);
+        }
+    }
+
+    // ------------------------------------------------------------------ 완료 장벽 (REQ-223, spec §2.3)
+
+    /** RabbitProbe.drained — 순수 판정 함수 (REQ-223a). management 응답에는 통계 갱신 시각이 없으므로 표본 시각 = 클라이언트 수신 시각. */
+    static boolean drained(List<long[]> s, long t0, long interval) {
+        // s[i] = {clientTimeMs, ready(passive declare, 지연 없음), unacked(management, 최대 interval 지연)}
+        int ok = 0; long lastOk = Long.MIN_VALUE;
+        for (long[] x : s) {
+            if (x[0] < t0 + interval) { if (x[0] >= t0 && x[1] != 0) ok = 0; continue; }   // 아직 t0 이후 갱신이 보장되지 않은 표본
+            if (x[1] == 0 && x[2] == 0) {
+                if (ok == 0 || x[0] >= lastOk + interval) { ok++; lastOk = x[0]; }
+                if (ok >= 2) return true;
+            } else { ok = 0; }
+        }
+        return false;
+    }
+
+    static String timeoutMessage(String queue, int consumers, long unacked) {
+        return "처리 미완료: queue=" + queue + " consumers=" + consumers + " messages_unacknowledged=" + unacked
+                + (consumers == 0 ? " — 리스너 미기동 (큐 소비자 0)" : " — 예외 루프/ack 미호출/통계 지연 확인");
+    }
+
+    /** 마지막 publish 의 confirm 후 최소 1초 → 200ms 마다 {수신 시각, ready(passive declare), unacked(management)} 표본 → drained 판정.
+     *  vhost 는 마지막 publish 의 route vhost(없으면 "/"). */
+    void awaitProcessed(String queue, Duration timeout) {
+        long interval = ListenerEnv.rabbitStatsIntervalMs();
+        long deadline = System.currentTimeMillis() + timeout.toMillis();
+        String vhost = lastVhost;
+        List<long[]> samples = new ArrayList<>();
+        long t0 = -1, ready = -1, unacked = -1;
+        int consumers = -1;
+        try {
+            long wait = lastConfirmAt + 1000 - System.currentTimeMillis();
+            if (wait > 0) Thread.sleep(Math.min(wait, Math.max(0, deadline - System.currentTimeMillis())));
+            while (System.currentTimeMillis() < deadline) {
+                AMQP.Queue.DeclareOk ok = channel(vhost).queueDeclarePassive(queue);
+                ready = ok.getMessageCount();
+                consumers = ok.getConsumerCount();
+                unacked = managementUnacked(vhost, queue);
+                long now = System.currentTimeMillis();
+                if (t0 < 0 && ready == 0) t0 = now;
+                samples.add(new long[]{now, ready, unacked});
+                if (t0 >= 0 && drained(samples, t0, interval)) return;
+                Thread.sleep(200);
+            }
+        } catch (IOException e) {
+            throw new AssertionError("완료 장벽 조회 실패: queue=" + queue + " vhost=" + vhost + " — " + e, e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("완료 장벽 인터럽트: queue=" + queue, e);
+        }
+        throw new AssertionError(timeoutMessage(queue, consumers, unacked) + " ready=" + ready + " timeout=" + timeout.toSeconds() + "s");
+    }
+
+    /** management GET /api/queues/<vhost>/<queue>?columns=messages_unacknowledged — 필드가 아직 없으면 -1 (소진으로 보지 않는다). */
+    static long managementUnacked(String vhost, String queue) throws IOException, InterruptedException {
+        Map<String, Object> m = MiniJson.parse(managementGet("/api/queues/" + enc(vhost) + "/" + enc(queue) + "?columns=messages_unacknowledged,consumers"));
+        Object v = m.get("messages_unacknowledged");
+        return v instanceof Number ? ((Number) v).longValue() : -1;
+    }
+
+    /** management API GET (자격은 test.broker.url 의 userinfo, 없으면 guest:guest). */
+    static String managementGet(String path) throws IOException, InterruptedException {
+        String user = "guest:guest";
+        String info = URI.create(ListenerEnv.rabbitUri()).getRawUserInfo();
+        if (info != null && !info.isEmpty()) user = java.net.URLDecoder.decode(info, StandardCharsets.UTF_8);
+        HttpRequest req = HttpRequest.newBuilder(URI.create(ListenerEnv.rabbitMgmtUri() + path)).timeout(Duration.ofSeconds(10))
+                .header("Authorization", "Basic " + Base64.getEncoder().encodeToString(user.getBytes(StandardCharsets.UTF_8))).GET().build();
+        HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (res.statusCode() != 200) throw new IOException("management " + path + " → HTTP " + res.statusCode());
+        return res.body();
+    }
+
+    static String enc(String s) { return URLEncoder.encode(s == null || s.isEmpty() ? "/" : s, StandardCharsets.UTF_8).replace("+", "%20"); }
+
+    // ------------------------------------------------------------------ 관측 (REQ-224)
+
+    /** 임시 큐 바인딩 (순수 함수): {exchange, routing_key, arguments}. headers exchange 는 routing key 를 비우고 x-match(기본 all)를 둔다.
+     *  기본 exchange("")는 바인딩할 수 없으므로 IllegalStateException. */
+    static Map<String, Object> bindingFor(Route r) {
+        if (r.exchange() == null || r.exchange().isEmpty())
+            throw new IllegalStateException("기본 exchange 출력 관측 미지원: queue=" + r.queue() + " — 이번 릴리스는 기본 exchange 로 큐에 직접 보내는 출력을 관측하지 않는다");
+        Map<String, Object> args = new LinkedHashMap<>(r.bindingArguments() == null ? Map.of() : r.bindingArguments());
+        String type = r.exchangeType() == null ? "" : r.exchangeType();
+        String key = r.routingKey() == null ? "" : r.routingKey();
+        if ("headers".equals(type)) {
+            args.putIfAbsent("x-match", "all");
+            key = "";
+        } else if ("fanout".equals(type)) {
+            key = "";
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("exchange", r.exchange());
+        out.put("routing_key", key);
+        out.put("arguments", args);
+        return out;
+    }
+
+    /** route exchange 에 같은 routing key·바인딩 인자로 임시 큐 bbtg-probe-<tid>-<n>(exclusive, autoDelete)를 바인딩해 복제본을 받는다.
+     *  원본 큐의 경쟁 소비자가 되지 않는다. 발행 전에 연다. 기본 exchange route 는 채널을 열기 전에 IllegalStateException. */
+    @SuppressWarnings("unchecked")
+    Subscription subscribe(Route route) {
+        Map<String, Object> b = bindingFor(route);                                   // 채널 없이 먼저 검사 (REQ-224b)
+        Channel ch = channel(route.vhost());
+        String q = "bbtg-probe-" + tid + "-" + subSeq.incrementAndGet();
+        try {
+            ch.queueDeclare(q, false, true, true, null);
+            ch.queueBind(q, route.exchange(), (String) b.get("routing_key"), (Map<String, Object>) b.get("arguments"));
+            Subscription s = new Subscription(route, ch, q);
+            DeliverCallback cb = (tag, d) -> {
+                Map<String, String> h = new LinkedHashMap<>();
+                Map<String, Object> raw = d.getProperties().getHeaders();
+                if (raw != null) for (Map.Entry<String, Object> e : raw.entrySet()) h.put(e.getKey(), e.getValue() == null ? null : e.getValue().toString());
+                s.inbox.add(new Msg(new String(d.getBody(), StandardCharsets.UTF_8), Collections.unmodifiableMap(h)));
+            };
+            s.tag = ch.basicConsume(q, true, cb, tag -> { });
+            subscriptions.add(s);
+            return s;
+        } catch (IOException e) {
+            throw new AssertionError("Rabbit 구독 실패: exchange=" + route.exchange() + " routingKey=" + b.get("routing_key") + " — " + e, e);
+        }
+    }
+
+    final class Subscription implements AutoCloseable {
+        private final Route route;
+        private final Channel ch;
+        private final String queue;
+        private final LinkedBlockingQueue<Msg> inbox = new LinkedBlockingQueue<>();
+        private final List<Msg> seen = new ArrayList<>();
+        private volatile String tag;
+        private boolean closed;
+
+        private Subscription(Route route, Channel ch, String queue) { this.route = route; this.ch = ch; this.queue = queue; }
+
+        String queue() { return queue; }
+
+        private int drain(long waitMs) throws InterruptedException {
+            Msg m = inbox.poll(waitMs, TimeUnit.MILLISECONDS);
+            if (m == null) return 0;
+            seen.add(m);
+            return 1 + inbox.drainTo(seen);
+        }
+
+        /** 조건에 맞는 첫 메시지(이전 호출에서 받은 것 포함). 타임아웃이면 AssertionError("메시지 미수신: …"). */
+        Msg awaitMessage(Predicate<Msg> f, Duration t) {
+            long deadline = System.nanoTime() + t.toNanos();
+            int scanned = 0;
+            try {
+                while (true) {
+                    for (; scanned < seen.size(); scanned++) if (f.test(seen.get(scanned))) return seen.get(scanned);
+                    long left = (deadline - System.nanoTime()) / 1_000_000;
+                    if (left <= 0) throw new AssertionError("메시지 미수신: exchange=" + route.exchange() + " routingKey=" + route.routingKey()
+                            + " filter=" + f + " seen=" + seen.size());
+                    drain(Math.min(left, 200));
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError("수신 대기 인터럽트", e);
+            }
+        }
+
+        /** quiet 동안 새 메시지가 없을 때까지 받은 뒤 tid 메시지(헤더 bbtg-tid 또는 본문 포함)만 반환. 상한 quiet×5 + 10초. */
+        List<Msg> messagesWithTid(Duration quiet) {
+            long hardStop = System.nanoTime() + quiet.multipliedBy(5).plusSeconds(10).toNanos();
+            long lastNew = System.nanoTime();
+            try {
+                while (System.nanoTime() - lastNew < quiet.toNanos() && System.nanoTime() < hardStop) {
+                    if (drain(200) > 0) lastNew = System.nanoTime();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            List<Msg> out = new ArrayList<>();
+            for (Msg m : seen) if (tid.equals(m.headers().get(TID_HEADER)) || m.body().contains(tid)) out.add(m);
+            return out;
+        }
+
+        @Override public void close() {
+            if (closed) return;
+            closed = true;
+            try {
+                if (ch.isOpen()) {
+                    if (tag != null) ch.basicCancel(tag);
+                    ch.queueDelete(queue);
+                }
+            } catch (IOException ignored) { /* exclusive·autoDelete 큐 — 연결 종료 시 브로커가 지운다 */ }
+        }
+    }
+
+    @Override public void close() {
+        if (closed) return;
+        closed = true;
+        for (Subscription s : subscriptions) s.close();
+        for (Connection c : connections.values()) {
+            try { if (c.isOpen()) c.close(5_000); } catch (IOException ignored) { /* 이미 닫힘 */ }
+        }
+    }
+
+    /** selftest: --dry-run-publish <tid> <exchange> <routingKey> <body> [k=v…] — 발행 속성(브로커 미접속).
+     *  --dry-run-subscribe <tid> <exchange> <type> <routingKey> <queue> — 연결 없이 subscribe 검사 경로. */
+    public static void main(String[] a) {
+        if (a.length >= 5 && "--dry-run-publish".equals(a[0])) {
+            Map<String, String> headers = new LinkedHashMap<>();
+            for (String kv : Arrays.asList(a).subList(5, a.length)) {
+                int eq = kv.indexOf('=');
+                if (eq > 0) headers.put(kv.substring(0, eq), kv.substring(eq + 1));
+            }
+            AMQP.BasicProperties p = properties(a[1], headers);
+            System.out.println("exchange=" + a[2]);
+            System.out.println("routingKey=" + a[3]);
+            System.out.println("mandatory=true");
+            System.out.println("contentType=" + p.getContentType());
+            System.out.println("deliveryMode=" + p.getDeliveryMode());
+            for (Map.Entry<String, Object> h : p.getHeaders().entrySet()) System.out.println("header " + h.getKey() + "=" + h.getValue());
+        } else if (a.length >= 6 && "--dry-run-subscribe".equals(a[0])) {
+            RabbitProbe probe = new RabbitProbe(a[1]);                            // 연결 없음 — 검사가 채널보다 먼저여야 통과한다
+            try {
+                probe.subscribe(new Route("/", a[2], a[3], a[4], a[5], Map.of()));
+                System.out.println("subscribe=OK");
+            } catch (RuntimeException | AssertionError e) {
+                System.out.println("subscribe=" + e.getClass().getSimpleName() + ": " + e.getMessage());
+            }
+        }
+    }
+}
