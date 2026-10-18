@@ -16,7 +16,7 @@ bbtg 플러그인으로 다음 대상에 대한 Black-Box Integration Test를 �
 | 3 | 등재 kind가 `batch_job`/`runner`만 → `generate-batch-tests` | `generate-batch-tests` |
 | 4 | 등재 kind가 `scheduled_method`/`quartz_job`만 → `generate-scheduled-tests` | `generate-scheduled-tests` |
 | 5 | 등재 kind가 `message_listener`만 → `generate-listener-tests` (JMS/SQS 리스너는 `generation: unsupported`로 보고만 한다) | `generate-listener-tests` |
-| 6 | 둘 이상 섞여 있으면 → 배치 → 스케줄 → 리스너 순서로 해당 지시서를 수행하되, pre-step(compose·DDL·override.jar·probe)은 1회만 수행한다 | `generate-batch-tests` → `generate-scheduled-tests` → `generate-listener-tests` |
+| 6 | 둘 이상 섞여 있으면(배치와 스케줄이 둘 다 등재된 경우 포함: 두 지시서를 모두 수행) → 배치 → 스케줄 → 리스너 순서로 해당 지시서를 수행하되, pre-step(compose·DDL·override.jar·probe)은 1회만 수행한다 | `generate-batch-tests` → `generate-scheduled-tests` → `generate-listener-tests` |
 | 7 | 어느 쪽도 아니거나 Controller와 공존하면 → **사용자에게** 어느 파이프라인을 쓸지 확인한다 | (확인 후 결정) |
 
 - 캐시된 `batch-map/index.json`은 라우팅 판정에 쓰지 않는다(stale 위험). 매번 `inspect-batch --list`를 새로 실행한다.

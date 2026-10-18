@@ -375,8 +375,8 @@ def case_s12(ws):
     p1 = sh([sys.executable, str(REPO / "tests" / "run_tests.py")], REPO, timeout=1800)
     p2 = sh([sys.executable, str(REPO / "tests" / "run_selftests.py")], REPO, timeout=1800)
     p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
-    ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "50/50" in p1.stdout and "17/17" in p2.stdout
-    log(["REQ-148", "REQ-152"], "E2E-S12", "run_tests 50/50, selftests 17/17, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
+    ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "60/60" in p1.stdout and "19/19" in p2.stdout
+    log(["REQ-148", "REQ-152"], "E2E-S12", "run_tests 60/60, selftests 19/19, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
 
 
 def case_docs(ws):
@@ -397,11 +397,11 @@ def case_docs(ws):
         for link in re.findall(r"docs/superpowers/(?:specs|requirements)/2026-10-17-scheduled-blackbox-support[\w-]*\.md", text):
             if not (REPO / link).exists():
                 errs.append("broken link %s" % link)
-    if plugin.get("version") != "1.3.0":
+    if plugin.get("version") != "1.4.0":
         errs.append("version=%s" % plugin.get("version"))
     if not {"scheduled", "quartz", "shedlock"} <= set(plugin.get("keywords", [])):
         errs.append("keywords")
-    for n in ("50케이스", "17스위트"):
+    for n in ("60케이스", "19스위트"):
         if n not in ci:
             errs.append("ci.yml " + n)
     if BEST_EFFORT not in ko or BEST_EFFORT_EN not in en:
@@ -413,6 +413,7 @@ CASES = {"E2E-S1": case_s1, "E2E-S2": case_s2, "E2E-S3": case_s3, "E2E-S4": case
          "E2E-S7": case_s7, "E2E-S8": case_s8, "E2E-S9": case_s9, "E2E-S10": case_s10, "E2E-S11": case_s11, "E2E-S12": case_s12,
          "E2E-S13": case_s13, "E2E-S14": case_s14, "docs_check": case_docs}
 NO_WORKSPACE = {"E2E-S11", "E2E-S12", "docs_check"}
+INFRA_FREE = NO_WORKSPACE | {"E2E-S1"}     # compose 를 기동하지 않는 정적 케이스 (S1 은 `compose config` 만 쓴다)
 
 
 def main():
@@ -431,6 +432,7 @@ def main():
               % [c for c in cases if c not in NO_WORKSPACE], file=sys.stderr)
         sys.exit(2)
     ws = None
+    infra_used = any(c not in INFRA_FREE for c in cases)      # 정적 케이스만 돌면 db 를 올리지 않으므로 스키마 누수 검사를 건너뛴다
     try:
         if any(c not in NO_WORKSPACE for c in cases):
             if not EXAMPLES.exists():
@@ -458,7 +460,8 @@ def main():
                 log(["REQ-133"], "teardown", "leaked containers removed", "FAIL %d leaked" % len(leaked))
             schemas = []
             try:
-                schemas = leaked_schemas(ws)
+                if infra_used:                               # 인프라를 올린 적이 있으면 엄격하게 검사한다 (db 가 없으면 FAIL)
+                    schemas = leaked_schemas(ws)
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 log(["REQ-132"], "teardown", "schema leak check", "FAIL %s" % exc)
             for s in schemas:
