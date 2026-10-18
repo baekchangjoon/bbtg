@@ -494,6 +494,39 @@ def test_req146_scheduled_quartz_entry_query():
           q(entry)["verdict"] == "no_existing_coverage")
 
 
+def test_req251a_listener_entry_query():
+    """REQ-251a: listener --entry 는 <Class><Method>ListenerBlackBoxTest 클래스명 경계 일치로 기존 커버리지를 판정"""
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "src/test/java/x").mkdir(parents=True)
+    (tmp / "src/test/java/x/OrderEventListenerOnOrderCreatedListenerBlackBoxTest.java").write_text(
+        "package x;\nclass OrderEventListenerOnOrderCreatedListenerBlackBoxTest { void a() {} }", encoding="utf-8")
+    (tmp / "pom.xml").write_text("<project><artifactId>t</artifactId></project>", encoding="utf-8")
+    recs = cli.collect_classes(cli.find_test_roots(tmp, []), tmp, cli.JavaParser())
+
+    def q(entry):
+        return cli.build_entry_query(entry, recs, {"blackbox": None})
+    entry = "listener com.example.order.listener.OrderEventListener#onOrderCreated"
+    check("REQ-251a", "OrderEventListenerOnOrderCreatedListenerBlackBoxTest 있음: listener …#onOrderCreated → existing_coverage_found",
+          q(entry)["verdict"] == "existing_coverage_found", str(q(entry)["existing"]))
+    check("REQ-251a", "다른 메서드(#onOrder) 는 불일치", q("listener com.example.order.listener.OrderEventListener#onOrder")["verdict"] == "no_existing_coverage")
+    check("REQ-251a", "scheduled 로 질의하면 ListenerBlackBoxTest 는 불일치",
+          q("scheduled com.example.order.listener.OrderEventListener#onOrderCreated")["verdict"] == "no_existing_coverage")
+    try:
+        q("listener com.example.NoMethod")
+        raised = False
+    except ValueError:
+        raised = True
+    check("REQ-251a", "listener 인데 #method 없으면 ValueError", raised)
+
+
+def test_req251a_listener_entry_fixture():
+    """REQ-251a: 테스트 없는 fixture 는 no_existing_coverage"""
+    fixture = Path(__file__).resolve().parents[2] / "tests" / "springboot-listener"
+    frecs = cli.collect_classes(cli.find_test_roots(fixture, []), fixture, cli.JavaParser())
+    v = cli.build_entry_query("listener com.example.order.listener.OrderEventListener#onOrderCreated", frecs, {"blackbox": None})
+    check("REQ-251a", "fixture(테스트 없음) → no_existing_coverage", v["verdict"] == "no_existing_coverage", str(v))
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:

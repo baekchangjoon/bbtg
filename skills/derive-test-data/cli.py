@@ -33,7 +33,7 @@ MYBATIS_SCRIPT = SKILL_DIR / "mapper_inspector.py"
 sys.path.insert(0, str(SKILL_DIR))
 sys.path.insert(0, str(SKILL_DIR.parent))
 from ddl_parser import discover_ddl_paths, load_ddl_files  # noqa: E402
-from common_lib.entry_point import quartz_file_stem, scheduled_file_stem  # noqa: E402  (inspect-batch 와 같은 file_stem 단일 정의)
+from common_lib.entry_point import listener_file_stem, quartz_file_stem, scheduled_file_stem  # noqa: E402  (inspect-batch 와 같은 file_stem 단일 정의)
 
 # Default locations (can be overridden)
 DEFAULT_ARTIFACT_DIR = ".bbtg/artifacts/dependency-map"
@@ -291,7 +291,8 @@ def ddl_only_table_entries(tables: list, covered: set, ddl_sources: list) -> lis
 
 
 def run_controller_mode(controller_file: str, project_root: str, extra_args: list, method_filter: str = None,
-                        save_artifact: bool = False, ddl_args: list = None, artifact_path: str = None):
+                        save_artifact: bool = False, ddl_args: list = None, artifact_path: str = None,
+                        extra_output: dict = None):
     """Auto-discover Mapper XMLs from dependency-map artifact and analyze them.
 
     Steps:
@@ -500,6 +501,8 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
         },
     }
 
+    if extra_output:
+        output.update(extra_output)
     output_json = json.dumps(output, indent=2, ensure_ascii=False)
     print(output_json)
 
@@ -568,17 +571,17 @@ def run_scan(directory: str, extra_args: list, save_artifact: bool = False,
     sys.exit(result.returncode)
 
 
-_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|quartz)\s+(\S+)$")
+_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|quartz|listener)\s+(\S+)$")
 
 
 def parse_entry_arg(entry: str) -> tuple:
     """--entry "<kind> <name>" → (kind, name). scheduled 는 FQN#method, quartz 는 group.name 형식을 검증한다."""
     m = _ENTRY_ARG_RE.match((entry or "").strip())
     if not m:
-        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>"')
+        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>" | "listener <FQN#method>"')
     kind, name = m.group(1), m.group(2)
-    if kind == "scheduled" and not re.match(r"^[\w.$]+#\w+$", name):
-        raise ValueError('--entry 형식: "scheduled <FQN#method>" (예: scheduled com.example.SettleScheduler#settleDaily)')
+    if kind in ("scheduled", "listener") and not re.match(r"^[\w.$]+#\w+$", name):
+        raise ValueError('--entry 형식: "%s <FQN#method>" (예: %s com.example.SettleScheduler#settleDaily)' % (kind, kind))
     if kind == "quartz" and not re.match(r"^[\w-]+\.[\w.-]+$", name):
         raise ValueError('--entry 형식: "quartz <group.name>" (예: quartz settle.nightly)')
     return kind, name
@@ -589,10 +592,53 @@ def entry_artifact_stem(kind: str, name: str) -> str:
     if kind == "scheduled":
         cls, method = name.rsplit("#", 1)
         return scheduled_file_stem(cls, method)
+    if kind == "listener":
+        cls, method = name.rsplit("#", 1)
+        return listener_file_stem(cls, method)
     if kind == "quartz":
         group, job = name.split(".", 1)
         return quartz_file_stem(group, job)
     return re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+
+
+def listener_correlation_guidance(entry: str, project_root: str) -> dict:
+    """listener 진입점의 상관 필드 값 규칙 (spec §2.4, REQ-251b).
+
+    batch-map(.bbtg/artifacts/batch-map/<file_stem>.json)의 correlation 을 읽어 setup/페이로드 값 규칙을 만든다.
+    문자열 상관 필드는 "${TID}-<n>", 숫자 필드는 ListenerEnv.numericId(tid, n) 로 만든다.
+    """
+    kind, name = parse_entry_arg(entry)
+    if kind != "listener":
+        return {}
+    stem = entry_artifact_stem(kind, name)
+    path = Path(project_root) / ".bbtg" / "artifacts" / "batch-map" / (stem + ".json")
+    guidance = {"entry": name, "batch_map": str(path), "value_pattern": "${TID}-<n>",
+                "example": "${TID}-1", "numeric_function": "ListenerEnv.numericId(tid, n)"}
+    corr = {}
+    if path.is_file():
+        try:
+            corr = json.loads(path.read_text(encoding="utf-8")).get("correlation") or {}
+        except (ValueError, OSError):
+            corr = {}
+    else:
+        guidance["warning"] = "batch-map 없음 — inspect-batch --listener %s 를 먼저 실행하세요 (상관 필드를 알 수 없음)" % name
+    mode = corr.get("mode")
+    guidance["mode"] = mode
+    if mode == "payload_field":
+        field = corr.get("field")
+        numeric = field in (corr.get("numeric_fields") or [])
+        guidance.update({"field": field, "column": corr.get("column"), "numeric": numeric})
+        if numeric:
+            guidance["instruction"] = ("상관 필드 %s 는 숫자형 — 값은 ListenerEnv.numericId(tid, n) 으로 만든다 "
+                                       "(setup SQL·페이로드 모두 같은 n 사용)" % field)
+        else:
+            guidance["instruction"] = ('상관 필드 %s 값은 "${TID}-<n>" (예: "${TID}-1") — setup SQL·페이로드·teardown 의 tid 범위 DELETE 가 같은 값을 쓴다'
+                                       % field)
+    elif mode == "none":
+        guidance["instruction"] = "상관 필드 없음(집계형) — 격리 모드(isolated_instance|serialized)의 데이터 규칙을 따른다 (tid 값 생성 불필요)"
+    elif mode in ("header", "key"):
+        guidance["instruction"] = "상관은 %s 로 전달 — 페이로드 값은 임의, bbtg-tid 로 구분" % mode
+    return guidance
 
 
 def resolve_entry_artifact(entry: str, project_root: str) -> str:
@@ -681,9 +727,12 @@ def main():
     if args.format:
         extra_args.extend(["--format", args.format])
 
+    entry_extra = None
     if args.entry:
         try:
-            parse_entry_arg(args.entry)
+            entry_kind_name = parse_entry_arg(args.entry)
+            if entry_kind_name[0] == "listener":
+                entry_extra = {"listener_correlation": listener_correlation_guidance(args.entry, os.path.abspath(args.project_root))}
             if not args.dependency_map:
                 args.dependency_map = resolve_entry_artifact(args.entry, os.path.abspath(args.project_root))
         except ValueError as exc:
@@ -694,7 +743,7 @@ def main():
         dep_map_path = os.path.abspath(args.dependency_map)
         run_controller_mode(controller_file="", project_root=os.path.abspath(args.project_root),
                             extra_args=extra_args, save_artifact=args.save_artifact,
-                            ddl_args=args.ddl_path, artifact_path=dep_map_path)
+                            ddl_args=args.ddl_path, artifact_path=dep_map_path, extra_output=entry_extra)
         return
 
     # --controller mode

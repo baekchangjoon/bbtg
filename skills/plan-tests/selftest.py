@@ -1047,6 +1047,104 @@ check("REQ-158: coexisting 비었거나 하드코딩만 → noInterference 없�
 check("REQ-158: Quartz 진입점도 coexisting 외부화 → noInterference_nightly", "noInterference_nightly" in _plan_scheduled({**_BM_Q, "coexisting": [{"name": "a#b", "trigger": "scheduled.externalized", "cron": None}]})["test_cases_by_id"], True)
 check("REQ-134a: lock 모드 → TestSchema 미사용 note + 테이블 락 지시", "TestSchema" not in json.dumps(_plan_scheduled({**_BM_S, "isolation": {"mode": "lock"}})["test_cases"]) and "table:ORDERS READ_WRITE" in _plan_scheduled({**_BM_S, "isolation": {"mode": "lock"}})["note"], True)
 
+# ---------------------------------------------------------------------------
+# 3a차: --entry-kind listener / scheduledPublish (REQ-248~249, 252a/d, 212a, 213b)
+# ---------------------------------------------------------------------------
+FIXTURE_LIS = _SKILL_DIR.parent.parent / "tests" / "springboot-listener"
+_LPKG = "com.example.order.listener."
+
+
+def _lis_bm(fqn_method: str) -> dict:
+    """실 inspect-batch --listener 로 batch-map 을 만든다 (Task 4 CLI)."""
+    r = _subprocess.run([sys.executable, str(_SKILL_DIR.parent / "inspect-batch" / "cli.py"), "--path", str(FIXTURE_LIS),
+                         "--listener", _LPKG + fqn_method, "--no-save"], capture_output=True, text=True)
+    return _json.loads(r.stdout)
+
+
+def _plan_listener(bm: dict) -> dict:
+    d = Path(_tempfile.mkdtemp())
+    mp = d / "bm.json"
+    mp.write_text(_json.dumps(bm), encoding="utf-8")
+    r = _subprocess.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "listener", "--batch-map", str(mp),
+                         "--output", str(d / "test-plan")], capture_output=True, text=True)
+    try:
+        out = _json.loads(r.stdout)
+    except _json.JSONDecodeError:
+        out = {"test_cases": [], "notes": [], "_stderr": r.stderr}
+    out["by_name"] = {tc["name"]: tc for tc in out.get("test_cases", [])}
+    out["_rc"] = r.returncode
+    return out
+
+
+_lo = _plan_listener(_lis_bm("OrderEventListener#onOrderCreated"))
+check("REQ-248a: Order → happyPath/invalidPayload/poisonMessage/duplicateDelivery",
+      (_lo["_rc"], sorted(_lo["by_name"])), (0, ["duplicateDelivery_onOrderCreated", "happyPath_onOrderCreated", "invalidPayload_onOrderCreated", "poisonMessage_onOrderCreated"]))
+check("REQ-248a: 케이스 필드 (kind·expect·observe·barrier·isolation·generation)",
+      sorted(_lo["by_name"]["happyPath_onOrderCreated"]), sorted(["name", "id", "kind", "expect", "observe", "barrier", "isolation", "generation"]))
+check("REQ-248a: invalidPayload 는 DLT(orders.DLT) → dlt_tid + observe dlt",
+      (_lo["by_name"]["invalidPayload_onOrderCreated"]["expect"], "dlt" in _lo["by_name"]["invalidPayload_onOrderCreated"]["observe"]), (["db_unchanged", "dlt_tid"], True))
+_lp = _plan_listener(_lis_bm("PaymentListener#onPayment"))
+check("REQ-248b: Payment → happyPath/retryThenDlt_onPayment_partner/retryRecovers/reply_onPayment",
+      {"happyPath_onPayment", "retryThenDlt_onPayment_partner", "retryRecovers_onPayment_partner", "reply_onPayment"} <= set(_lp["by_name"]), True)
+check("REQ-248b: retryThenDlt 관측 dlt+wiremock, retryRecovers wiremock_count=2",
+      (_lp["by_name"]["retryThenDlt_onPayment_partner"]["observe"], "wiremock_count=2" in _lp["by_name"]["retryRecovers_onPayment_partner"]["expect"]), (["dlt", "wiremock"], True))
+_ls = _plan_listener(_lis_bm("StatsListener#onPageView"))
+check("REQ-248c: Stats(isolated_instance) → isolatedHappyPath, happyPath 없음",
+      ("isolatedHappyPath_onPageView" in _ls["by_name"], "happyPath_onPageView" in _ls["by_name"], _ls["by_name"]["isolatedHappyPath_onPageView"]["isolation"]), (True, False, "isolated_instance"))
+_BM_L = {"kind": "message_listener", "name": "com.example.stat.AuditListener#onAudit", "file_stem": "audit-listener-on-audit", "broker": "kafka",
+         "start_method": {"class": "com.example.stat.AuditListener", "method": "onAudit"}, "generation": "supported", "completion": {"mode": "offset_commit"},
+         "isolation": {"mode": "serialized"}, "serialization": {"format": "json", "error_handling_deserializer": False}, "error_handling": {}, "external_calls": []}
+_la = _plan_listener(_BM_L)
+check("REQ-248c: Audit(serialized) → serializedDelta (기대 db_delta)", (sorted(_la["by_name"]), _la["by_name"]["serializedDelta_onAudit"]["expect"]), (["serializedDelta_onAudit"], ["db_delta"]))
+_BM_C = {**_BM_L, "name": "com.example.order.listener.CouponListener#onCoupon", "file_stem": "coupon-listener-on-coupon",
+         "start_method": {"class": "com.example.order.listener.CouponListener", "method": "onCoupon"}, "isolation": {"mode": "shared_correlated"},
+         "completion": {"mode": "terminal_topic"}, "validation_branch": True, "error_handling": {"dlt": {"topic": "coupons-dlt"}, "retryable_topic": {"attempts": 2}},
+         "serialization": {"format": "json", "error_handling_deserializer": True}}
+_lc = _plan_listener(_BM_C)
+check("REQ-248d: Coupon → happyPath/invalidPayload(+poison), 모두 barrier terminal_topic",
+      ({"happyPath_onCoupon", "invalidPayload_onCoupon"} <= set(_lc["by_name"]), {c["barrier"] for c in _lc["test_cases"]}), (True, {"terminal_topic"}))
+check("REQ-248d: invalidPayload observe 에 dlt", "dlt" in _lc["by_name"]["invalidPayload_onCoupon"]["observe"], True)
+_lcp = _plan_listener({**_BM_C, "completion": {"mode": "poll_only"}})
+check("REQ-248: poll_only → invalidPayload/poisonMessage/duplicateDelivery 미생성", sorted(_lcp["by_name"]), ["happyPath_onCoupon"])
+_lnp = _plan_listener({**_BM_C, "serialization": {"format": "json", "error_handling_deserializer": False}})
+check("REQ-249a: ErrorHandlingDeserializer 없는 JSON Kafka → poisonMessage 미생성 + note 사유",
+      ("poisonMessage_onCoupon" in _lnp["by_name"], any("ErrorHandlingDeserializer" in n for n in _lnp["notes"])), (False, True))
+check("REQ-248: 문자열 포맷 Kafka → poisonMessage 생성", "poisonMessage_onCoupon" in _plan_listener({**_BM_C, "serialization": {"format": "string"}})["by_name"], True)
+_lf = _plan_listener({**_BM_C, "fanout_peers": ["com.x.Peer#on"]})
+check("REQ-212a: fanout_peers → fanout_onCoupon (peer_effect)", ("fanout_onCoupon" in _lf["by_name"], "peer_effect" in _lf["by_name"].get("fanout_onCoupon", {}).get("expect", [])), (True, True))
+_lj = _plan_listener({**_BM_C, "broker": "jms", "generation": "unsupported", "generation_reasons": ["jms"], "runtime_verified": False})
+check("REQ-213b: JMS batch-map → 케이스 출력 + 전부 generation == unsupported",
+      (len(_lj["test_cases"]) > 0, {c["generation"] for c in _lj["test_cases"]}), (True, {"unsupported"}))
+check("REQ-213b: JMS 는 제안만 한다는 note", any("unsupported" in n for n in _lj["notes"]), True)
+
+# REQ-252a/d: scheduledPublish (--external-calls)
+_BM_OUT = {**_BM_S, "name": "com.example.settle.schedule.OutboxPublisher#publishPending", "file_stem": "outbox-publisher-publish-pending",
+           "start_method": {"class": "com.example.settle.schedule.OutboxPublisher", "method": "publishPending", "async": False, "transactional": False},
+           "parallel_safety": {"verdict": "shared_scan", "tables": [{"name": "OUTBOX", "access": "read_write"}]}}
+
+
+def _plan_sched_ext(bm: dict, ext) -> dict:
+    d = Path(_tempfile.mkdtemp())
+    (d / "bm.json").write_text(_json.dumps(bm), encoding="utf-8")
+    (d / "ext.json").write_text(_json.dumps(ext), encoding="utf-8")
+    r = _subprocess.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "scheduled", "--batch-map", str(d / "bm.json"),
+                         "--external-calls", str(d / "ext.json"), "--output", str(d / "test-plan")], capture_output=True, text=True)
+    out = _json.loads(r.stdout)
+    out["by_id"] = {tc["id"]: tc for tc in out["test_cases"]}
+    return out
+
+
+_EV_K = {"external_calls": [{"pattern": "event_publish", "callee": "KafkaTemplate.send", "event_channel": "outbox.events"}]}
+_sp = _plan_sched_ext(_BM_OUT, _EV_K)
+check("REQ-252a: KafkaTemplate event_publish → scheduledPublish_publishPending (inject, published_to)",
+      (_sp["by_id"].get("scheduledPublish_publishPending", {}).get("path"), _sp["by_id"].get("scheduledPublish_publishPending", {}).get("expected", {}).get("published_to")), ("inject", "outbox.events"))
+check("REQ-252a: --external-calls 없으면 scheduledPublish 없음", "scheduledPublish_publishPending" in _plan_scheduled(_BM_OUT)["test_cases_by_id"], False)
+check("REQ-252a: event_publishes 최상위 키 형식도 인식", "scheduledPublish_publishPending" in _plan_sched_ext(_BM_OUT, {"event_publishes": _EV_K["external_calls"]})["by_id"], True)
+_sr = _plan_sched_ext(_BM_OUT, {"external_calls": [{"pattern": "event_publish", "callee": "RabbitTemplate.convertAndSend", "event_channel": "q"}]})
+check("REQ-252d: RabbitTemplate → 케이스 없음 + note '관측 미지원 — DB 단언만'",
+      ("scheduledPublish_publishPending" in _sr["by_id"], "관측 미지원 — DB 단언만" in _sr["note"]), (False, True))
+check("REQ-252a: Quartz 진입점도 scheduledPublish_<job>", "scheduledPublish_nightly" in _plan_sched_ext(_BM_Q, _EV_K)["by_id"], True)
+
 
 
 def main():

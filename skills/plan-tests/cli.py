@@ -1861,8 +1861,28 @@ def _external_names(ei: dict) -> list:
     return list(dict.fromkeys(names))
 
 
-def build_scheduled_plan(bm: dict) -> tuple:
-    """스케줄/Quartz 진입점 케이스 (spec §4.6). 반환 (test_cases, note)."""
+def _event_publishes(external_calls) -> list:
+    """find-external-calls 산출물에서 event_publish 항목을 모은다 (전체 출력 dict 또는 항목 리스트 모두 허용)."""
+    if isinstance(external_calls, dict):
+        items = list(external_calls.get("event_publishes") or []) + list(external_calls.get("external_calls") or [])
+    else:
+        items = list(external_calls or [])
+    seen, out = set(), []
+    for it in items:
+        if isinstance(it, dict) and it.get("pattern") == "event_publish":
+            key = (it.get("callee"), it.get("event_channel"))
+            if key not in seen:
+                seen.add(key)
+                out.append(it)
+    return out
+
+
+def build_scheduled_plan(bm: dict, external_calls=None) -> tuple:
+    """스케줄/Quartz 진입점 케이스 (spec §4.6). 반환 (test_cases, note).
+
+    external_calls: find-external-calls 산출물(선택). KafkaTemplate event_publish 가 있으면 scheduledPublish_<method> 를 만들고,
+    RabbitTemplate 이면 케이스 없이 note "관측 미지원 — DB 단언만" 을 남긴다 (spec §6, REQ-252a/d).
+    """
     t = bm.get("trigger") or {}
     paths = list(t.get("paths") or [])
     if not paths:
@@ -1936,6 +1956,19 @@ def build_scheduled_plan(bm: dict) -> tuple:
         cname = name if is_quartz else short
         add("noInterference_%s" % cname, "happyPath", "inject", "주입 경로 호출 (동거 외부화 작업: %s)" % ", ".join(ext),
             {"invoke_ok": True, "coexisting_unchanged": ext, "note": "동거 작업이 쓰는 테이블 불변 (no-op 스케줄러·Quartz 일시정지 확인)"})
+    pub_name = name if is_quartz else short
+    for ev in _event_publishes(external_calls):
+        callee = str(ev.get("callee") or "")
+        channel = ev.get("event_channel") or "?"
+        if callee.startswith("KafkaTemplate") and use_inject:
+            add("scheduledPublish_%s" % pub_name, "happyPath", "inject",
+                "subscribe(%s) → 주입 호출(InvokeLauncher) → awaitRecord(tid 범위 setup 값 포함)" % channel,
+                {"invoke_ok": True, "published_to": channel, "probe": "KafkaProbe", "db_assertions": tables,
+                 "note": "페이로드 단언 + DB 상태 단언(SB2) 병행"})
+        elif callee.startswith("RabbitTemplate"):
+            notes.append("scheduledPublish_%s 미생성 (%s → %s): 관측 미지원 — DB 단언만" % (pub_name, callee, channel))
+        elif callee.startswith("KafkaTemplate"):
+            notes.append("scheduledPublish_%s 미생성: 주입 경로 없음 — 프로퍼티 경로에서는 프로브 관측 순서를 보장할 수 없다" % pub_name)
     note = "; ".join(notes + ["isolation=%s" % iso]) + ("" if iso == "db_per_test" else
                                    " — TestSchema 미사용; 락: " + ", ".join("table:%s READ_WRITE" % x for x in tables) + ", batch:global READ")
     return cases, note
@@ -1943,7 +1976,10 @@ def build_scheduled_plan(bm: dict) -> tuple:
 
 def _emit_scheduled_plan(bm: dict, args) -> None:
     """스케줄/Quartz 진입점 — 소스 분석 없이 batch-map 만으로 계획을 저장·출력한다 (스케줄 메서드는 인자가 없다)."""
-    test_cases, note = build_scheduled_plan(bm)
+    external_calls = None
+    if getattr(args, "external_calls", None):
+        external_calls = json.loads(Path(args.external_calls).read_text(encoding="utf-8"))
+    test_cases, note = build_scheduled_plan(bm, external_calls)
     stem = bm.get("file_stem") or bm.get("name") or "scheduled"
     class_name = bm.get("pascal_name") or stem
     method = (bm.get("start_method") or {}).get("method") or "run"
@@ -1968,13 +2004,81 @@ def _emit_scheduled_plan(bm: dict, args) -> None:
         ensure_ascii=False, indent=2))
 
 
+def build_listener_plan(bm: dict) -> tuple:
+    """메시지 리스너 진입점 케이스 (spec §4.6). 반환 (plan, notes). 소스 분석 없이 batch-map 만으로 만든다."""
+    cases, notes = [], []
+    gen = bm.get("generation", "supported")
+    m = (bm.get("start_method") or {}).get("method") or "handle"
+    eh = bm.get("error_handling") or {}
+    comp = (bm.get("completion") or {}).get("mode", "offset_commit")
+    iso = (bm.get("isolation") or {}).get("mode", "shared_correlated")
+    broker = bm.get("broker")
+    dlt_topic = (eh.get("dlt") or {}).get("topic")
+
+    def add(name, **kw):
+        cases.append(dict(name=name, id=name, kind=name.split("_", 1)[0], barrier=comp, isolation=iso, generation=gen, **kw))
+
+    if iso == "isolated_instance":
+        add("isolatedHappyPath_" + m, expect=["db_exact"], observe=["db"])
+    elif iso == "serialized":
+        add("serializedDelta_" + m, expect=["db_delta"], observe=["db"])
+    else:
+        add("happyPath_" + m, expect=["db_row_tid"], observe=["db"])
+    if bm.get("validation_branch") and comp != "poll_only":
+        has_dlt = bool(dlt_topic or ((bm.get("rabbit") or {}).get("routes") or {}).get("dlq"))
+        add("invalidPayload_" + m, expect=["db_unchanged"] + (["dlt_tid"] if has_dlt else []), observe=["db", "dlt"])
+    fmt = bm.get("serialization") or {}
+    if broker == "kafka" and (fmt.get("error_handling_deserializer") or fmt.get("format") in ("string", "bytes")) and comp != "poll_only":
+        add("poisonMessage_" + m, expect=["db_unchanged", "dlt_tid"], observe=["db", "dlt"])
+    elif broker == "kafka" and fmt.get("format") == "json":
+        notes.append("poisonMessage_%s 미생성: ErrorHandlingDeserializer 없음 — 독성 메시지가 공유 SUT 컨슈머를 무한 재시도에 빠뜨릴 수 있음" % m)
+    for ext in bm.get("external_calls") or []:
+        if dlt_topic:
+            add("retryThenDlt_%s_%s" % (m, ext), expect=["dlt_tid", "wiremock_count=max_attempts"], observe=["dlt", "wiremock"])
+        if (eh.get("backoff") or {}).get("max_attempts", 1) >= 2:
+            add("retryRecovers_%s_%s" % (m, ext), expect=["db_row_tid", "wiremock_count=2"], observe=["db", "wiremock"])
+    reply = bm.get("reply") or {}
+    if reply.get("destination") and reply.get("observe") != "unsupported":
+        add("reply_" + m, expect=["reply_payload_tid"], observe=["reply"])
+    if bm.get("idempotent") and comp != "poll_only":
+        add("duplicateDelivery_" + m, expect=["db_single_row"], observe=["db"])
+    if bm.get("fanout_peers"):
+        add("fanout_" + m, expect=["db_row_tid", "peer_effect"], observe=["db"])
+    if gen == "unsupported":
+        notes.append("generation=unsupported (%s) — 케이스는 제안만 하며 테스트를 생성하지 않는다" % ", ".join(bm.get("generation_reasons") or [broker or "?"]))
+    return {"entry": bm.get("name"), "cases": cases}, notes
+
+
+def _emit_listener_plan(bm: dict, args) -> None:
+    plan, notes = build_listener_plan(bm)
+    stem = bm.get("file_stem") or bm.get("name") or "listener"
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lines = ["# %s Test Plan (listener)\n" % bm.get("name"),
+             "- broker: `%s` / generation: `%s`" % (bm.get("broker"), bm.get("generation", "supported")), "",
+             "## 필수 테스트 케이스\n", "| 케이스 | 장벽 | 격리 | 기대 | 관측 | generation |", "|---|---|---|---|---|---|"]
+    for c in plan["cases"]:
+        lines.append("| `%s` | %s | %s | %s | %s | %s |" % (c["name"], c["barrier"], c["isolation"], ", ".join(c["expect"]),
+                                                          ", ".join(c["observe"]), c["generation"]))
+    if notes:
+        lines += ["", "## 비고\n"] + ["- %s" % n for n in notes]
+    output_file = out_dir / ("%s.md" % stem)
+    output_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("[OK] Artifact saved: %s" % output_file, file=sys.stderr)
+    print(json.dumps({"entry": plan["entry"], "artifact_path": str(output_file), "test_cases": plan["cases"], "notes": notes,
+                      "generation": bm.get("generation", "supported"),
+                      "summary": {"total": len(plan["cases"])}}, ensure_ascii=False, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generate required test case mapping from param analysis + test scenarios")
     parser.add_argument("--file", required=False, help="Service Java file path (--entry-kind http)")
     parser.add_argument("--method", required=False, help="Method name to analyze (--entry-kind http)")
-    parser.add_argument("--entry-kind", choices=["http", "batch", "scheduled"], default="http",
+    parser.add_argument("--entry-kind", choices=["http", "batch", "scheduled", "listener"], default="http",
                         help="batch: --batch-map 의 시작 메서드를 대상으로 JobParameters/args taint + Skip Path 도출; "
-                             "scheduled: @Scheduled/Quartz batch-map 기반 케이스 도출 (소스 분석 없음)")
+                             "scheduled: @Scheduled/Quartz batch-map 기반 케이스 도출 (소스 분석 없음); "
+                             "listener: @KafkaListener/@RabbitListener batch-map 기반 케이스 도출 (소스 분석 없음)")
+    parser.add_argument("--external-calls", help="find-external-calls 산출물 JSON (--entry-kind scheduled: event_publish → scheduledPublish)")
     parser.add_argument("--batch-map", help="inspect-batch 산출물(batch-map JSON) 경로 (--entry-kind batch)")
     parser.add_argument("--http-method", default=None, help="HTTP method (GET, POST, PUT, DELETE). Auto-detected from Controller if omitted.")
     parser.add_argument("--output", default=".bbtg/artifacts/test-plan", help="Output directory")
@@ -1985,6 +2089,14 @@ def main():
     args = parser.parse_args()
 
     batch_map = None
+    if args.entry_kind == "listener":
+        if not args.batch_map:
+            parser.error("--entry-kind listener 에는 --batch-map 이 필요합니다")
+        listener_map = json.loads(Path(args.batch_map).read_text(encoding="utf-8"))
+        if listener_map.get("kind") != "message_listener":
+            parser.error("--entry-kind listener 에는 kind 가 message_listener 인 batch-map 이 필요합니다 (got %s)" % listener_map.get("kind"))
+        _emit_listener_plan(listener_map, args)
+        return
     if args.entry_kind == "scheduled":
         if not args.batch_map:
             parser.error("--entry-kind scheduled 에는 --batch-map 이 필요합니다")

@@ -38,8 +38,8 @@ Reader/Writer 의 입출력 테이블을 병합합니다. 산출물은 `{file_st
 ## Arguments
 
 - `--file` (`--entry-kind http` 에서 필수): 분석할 Controller Java 파일 경로
-- `--entry-kind` (선택): `http`(기본) | `batch` | `runner` | `scheduled`. `batch|runner|scheduled` 는 `--file` 대신 `--batch-map` 이 필요합니다
-- `--batch-map` (`batch|runner|scheduled` 에서 필수; `scheduled` 는 `scheduled_method`/`quartz_job` batch-map): `inspect-batch` 산출물 JSON 경로
+- `--entry-kind` (선택): `http`(기본) | `batch` | `runner` | `scheduled` | `listener`. `batch|runner|scheduled|listener` 는 `--file` 대신 `--batch-map` 이 필요합니다
+- `--batch-map` (`batch|runner|scheduled|listener` 에서 필수; `scheduled` 는 `scheduled_method`/`quartz_job`, `listener` 는 `message_listener` batch-map): `inspect-batch` 산출물 JSON 경로
 - `--method` (선택): 특정 핸들러 메서드(API 엔드포인트) 하나만 분석. 미지정 시 Controller의
   전체 엔드포인트를 분석. 지정 시 산출물 파일명에 `_{method}` 접미사가 붙습니다
   (예: `OrderController_createOrder.md`)
@@ -161,3 +161,13 @@ process
 │           └── [Table] PARTNER (FEE_RATE, PARTNER_ID)
 ```
 ````
+
+## 리스너 산출물 (`--entry-kind listener`)
+
+`inspect-batch --listener` 가 만든 `message_listener` batch-map 의 시작 메서드 1개(`start_method`)에서 호출 트리를 만든다. 호출 트리·테이블 추출은 1차 Runner/2차 scheduled 경로를 그대로 재사용하며,
+루트 라벨만 `[Listener] 메시지 리스너` 로 표시한다. 산출물은 `dependency-map/<file_stem>.md`(`common_lib.entry_point.listener_file_stem` 단일 정의).
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/dependency-map/cli.py --entry-kind listener \
+  --batch-map .bbtg/artifacts/batch-map/order-event-listener-on-order-created.json --src-root src/main/java
+```

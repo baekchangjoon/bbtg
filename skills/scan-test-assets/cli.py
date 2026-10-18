@@ -1597,7 +1597,7 @@ def parse_endpoint_arg(value: str) -> tuple:
     return None, canonical_path(value)
 
 
-_ENTRY_RE = re.compile(r"^(batch|runner|scheduled|quartz)\s+(\S+)$")
+_ENTRY_RE = re.compile(r"^(batch|runner|scheduled|quartz|listener)\s+(\S+)$")
 
 
 def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
@@ -1608,15 +1608,16 @@ def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
     """
     m = _ENTRY_RE.match(entry_arg.strip())
     if not m:
-        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>"')
+        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>" | "listener <FQN#method>"')
     kind, name = m.group(1), m.group(2)
-    class_name_match = kind in ("scheduled", "quartz")
-    if kind == "scheduled":              # "scheduled com.example.X#method"
+    class_name_match = kind in ("scheduled", "quartz", "listener")
+    if kind in ("scheduled", "listener"):    # "scheduled|listener com.example.X#method"
         if "#" not in name:
-            raise ValueError('--entry 형식: "scheduled <FQN#method>" (예: scheduled com.example.SettleScheduler#settleDaily)')
+            raise ValueError('--entry 형식: "%s <FQN#method>" (예: %s com.example.SettleScheduler#settleDaily)' % (kind, kind))
         cls, method = name.rsplit("#", 1)
         simple = cls.rsplit(".", 1)[-1]
-        patterns = [re.compile(r"\b%s\b" % re.escape(simple + method[:1].upper() + method[1:] + "ScheduledBlackBoxTest"))]
+        suffix = "ScheduledBlackBoxTest" if kind == "scheduled" else "ListenerBlackBoxTest"
+        patterns = [re.compile(r"\b%s\b" % re.escape(simple + method[:1].upper() + method[1:] + suffix))]
     elif kind == "quartz":               # "quartz group.name"
         if "." not in name:
             raise ValueError('--entry 형식: "quartz <group.name>" (예: quartz settle.nightly)')
@@ -1948,7 +1949,8 @@ def main():
     grp = ap.add_mutually_exclusive_group()
     grp.add_argument("--endpoint", help='질의할 엔드포인트 (예: "POST /api/owners")')
     grp.add_argument("--entry", help='질의할 배치 진입점 (예: "batch settlementJob", "runner PurgeRunner", '
-                                      '"scheduled com.example.SettleScheduler#settleDaily", "quartz settle.nightly")')
+                                      '"scheduled com.example.SettleScheduler#settleDaily", "quartz settle.nightly", '
+                                      '"listener com.example.order.listener.OrderEventListener#onOrderCreated")')
     ap.add_argument("--verify-selection", metavar="CLASS",
                     help="이 클래스(FQN/클래스명/경로)가 빌드 태스크에서 선택되는지 검증 후 exit code 반환")
     ap.add_argument("--task", help="--verify-selection 대상 빌드 태스크 (기본: 추론된 블랙박스 태스크)")

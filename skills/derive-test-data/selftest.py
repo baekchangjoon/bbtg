@@ -356,6 +356,42 @@ _c_cols = {m.get("table_name"): {c.get("db_column") for c in m.get("columns", []
 check("REQ-146c: 데이터 제안(mapper_analyses)이 ORDERS·SETTLEMENT 컬럼을 DDL 기준으로 포함",
       (bool(_c_cols.get("ORDERS")), bool(_c_cols.get("SETTLEMENT"))), (True, True))
 
+# 3a차 REQ-251a/b: --entry "listener FQN#method" — 파서·file_stem 단일 정의·${TID} 상관 값 규칙
+_LST = "listener com.example.order.listener.OrderEventListener#onOrderCreated"
+check("REQ-251a: listener 파싱", dtd.parse_entry_arg(_LST), ("listener", "com.example.order.listener.OrderEventListener#onOrderCreated"))
+check("REQ-251a: stem 은 common_lib.listener_file_stem 과 같다", dtd.entry_artifact_stem(*dtd.parse_entry_arg(_LST)), "order-event-listener-on-order-created")
+_bad_l = []
+for _arg in ("listener com.example.X", "listener"):
+    try:
+        dtd.parse_entry_arg(_arg)
+        _bad_l.append(_arg)
+    except ValueError:
+        pass
+check("REQ-251a: listener 잘못된 형식은 ValueError", _bad_l, [])
+_l_root = Path(tempfile.mkdtemp())
+_l_fix = _SKILL_DIR.parent.parent / "tests" / "springboot-listener"
+(_l_root / ".bbtg" / "artifacts" / "dependency-map").mkdir(parents=True)
+(_l_root / ".bbtg" / "artifacts" / "batch-map").mkdir(parents=True)
+(_l_root / ".bbtg" / "artifacts" / "dependency-map" / "order-event-listener-on-order-created.md").write_text("# x\n", encoding="utf-8")
+check("REQ-251a: --entry listener 로 산출물 경로 해석", Path(dtd.resolve_entry_artifact(_LST, str(_l_root))).name, "order-event-listener-on-order-created.md")
+shutil.copy(_l_fix / ".bbtg/artifacts/batch-map/order-event-listener-on-order-created.json", _l_root / ".bbtg/artifacts/batch-map/")
+_g = dtd.listener_correlation_guidance(_LST, str(_l_root))
+check("REQ-251b: payload_field → 값 규칙 \"${TID}-1\" (orderId)", (_g.get("field"), _g.get("example"), _g.get("numeric")), ("orderId", "${TID}-1", False))
+_nroot = Path(tempfile.mkdtemp())
+(_nroot / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+_nbm = _json.loads((_l_fix / ".bbtg/artifacts/batch-map/order-event-listener-on-order-created.json").read_text(encoding="utf-8"))
+_nbm["correlation"]["numeric_fields"] = ["orderId"]
+(_nroot / ".bbtg/artifacts/batch-map/order-event-listener-on-order-created.json").write_text(_json.dumps(_nbm), encoding="utf-8")
+_gn = dtd.listener_correlation_guidance(_LST, str(_nroot))
+check("REQ-251b: 숫자 상관 필드 → ListenerEnv.numericId(tid, n) 지시", (_gn.get("numeric"), "ListenerEnv.numericId(tid, n)" in (_gn.get("instruction") or "")), (True, True))
+_l_proc = subprocess.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry", _LST, "--project-root", str(_l_root), "--format", "json"],
+                         capture_output=True, text=True, env=_mi_env)
+try:
+    _l_res = _json.loads(_l_proc.stdout[_l_proc.stdout.index("{"):])
+except (ValueError, _json.JSONDecodeError):
+    _l_res = {}
+check("REQ-251b: CLI 출력 listener_correlation.example == ${TID}-1", (_l_proc.returncode, (_l_res.get("listener_correlation") or {}).get("example")), (0, "${TID}-1"))
+
 
 
 def main():

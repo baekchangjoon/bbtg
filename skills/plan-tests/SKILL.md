@@ -30,8 +30,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
 
 - `--file` (`--entry-kind http`일 때 필수): Service Java 파일 경로
 - `--method` (`--entry-kind http`일 때 필수): 분석 대상 메서드명
-- `--entry-kind` (선택): `http`(기본) | `batch` | `scheduled`. `batch`는 아래 "배치 모드", `scheduled`는 "스케줄 모드" 참조.
-- `--batch-map` (`--entry-kind batch|scheduled`일 때 필수): `inspect-batch`가 만든 batch-map JSON 경로
+- `--entry-kind` (선택): `http`(기본) | `batch` | `scheduled` | `listener`. `batch`는 아래 "배치 모드", `scheduled`는 "스케줄 모드", `listener`는 "리스너 모드" 참조.
+- `--external-calls` (선택, `--entry-kind scheduled`): `find-external-calls` 산출물 JSON — `event_publish` 항목으로 `scheduledPublish_<method>` 를 결정
+- `--batch-map` (`--entry-kind batch|scheduled|listener`일 때 필수): `inspect-batch`가 만든 batch-map JSON 경로
 - `--http-method` (선택): HTTP 메서드 오버라이드 (GET, POST, PUT, DELETE).
   생략 시 **대상 핸들러에 붙은** 매핑 어노테이션(`@GetMapping` 등,
   `@RequestMapping(method=...)` 포함)에서 자동 감지한다. Service 파일이면 그 메서드를
@@ -121,6 +122,31 @@ DTO 타입(및 `@Valid`로 연결된 중첩 DTO)을 찾아 필드 제약을 읽�
 - `trigger.paths` 가 비어 있으면 케이스 0건 + `note` 에 `unsupported: <사유>` 를 남긴다.
 - `isolation.mode` 가 `db_per_test` 가 아니면 `note` 에 TestSchema 미사용과 락 지시(`table:<T> READ_WRITE`, `batch:global READ`)를 적는다.
 - `summary` 에 `lockHeld`/`asyncPath` 건수가 추가된다. 산출물은 `test-plan/{file_stem}.md`.
+- **`--external-calls <file>`**: `find-external-calls` 산출물(전체 출력의 `event_publishes`/`external_calls`, 또는 항목 배열)에서 `pattern == "event_publish"` 를 읽는다.
+  `callee` 가 `KafkaTemplate.*` 이면 `scheduledPublish_<method>`(Quartz 는 `<name>`; inject 경로 케이스 — `subscribe(topic)` → 주입 호출 → `awaitRecord(tid 범위 setup 값 포함)` + DB 단언)를 만들고,
+  `RabbitTemplate.*` 이면 케이스 없이 `note` 에 "관측 미지원 — DB 단언만" 을 남긴다. 옵션이 없으면 두 경우 모두 만들지 않는다.
+
+## 리스너 모드 (`--entry-kind listener --batch-map <json>`)
+
+`inspect-batch --listener <FQN#method>` 가 만든 batch-map(`kind == message_listener`)만으로 케이스를 도출한다(소스 분석 없음). 각 케이스는
+`{id, name, kind, expect[], observe[], barrier, isolation, generation}` 이며 `barrier` 는 `completion.mode`(`offset_commit|terminal_topic|poll_only`),
+`generation` 은 batch-map 값(`supported|unsupported`; JMS/SQS 는 전 케이스 `unsupported` — 제안만 하고 생성하지 않는다)이다.
+
+| 케이스 | 조건 | expect / observe |
+|---|---|---|
+| `happyPath_<m>` | 항상(격리가 `shared_correlated` 일 때) | `db_row_tid` / db |
+| `isolatedHappyPath_<m>` | `isolation.mode == isolated_instance` (`happyPath` 대체) | `db_exact` / db |
+| `serializedDelta_<m>` | `isolation.mode == serialized` (`happyPath` 대체) | `db_delta` / db |
+| `invalidPayload_<m>` | `validation_branch` 이고 `poll_only` 아님 | `db_unchanged` (+ DLT/DLQ 가 있으면 `dlt_tid`) / db, dlt |
+| `poisonMessage_<m>` | Kafka + (`error_handling_deserializer` 또는 `format ∈ {string, bytes}`) + `poll_only` 아님 | `db_unchanged`, `dlt_tid` / db, dlt |
+| `retryThenDlt_<m>_<ext>` | `external_calls[]` 마다, `error_handling.dlt.topic` 이 있음 | `dlt_tid`, `wiremock_count=max_attempts` / dlt, wiremock |
+| `retryRecovers_<m>_<ext>` | `external_calls[]` 마다, `backoff.max_attempts >= 2` | `db_row_tid`, `wiremock_count=2` / db, wiremock |
+| `reply_<m>` | `reply.destination` 이 있고 `reply.observe != unsupported` | `reply_payload_tid` / reply |
+| `duplicateDelivery_<m>` | `idempotent` 이고 `poll_only` 아님 | `db_single_row` / db |
+| `fanout_<m>` | `fanout_peers[]` 가 비어 있지 않음 | `db_row_tid`, `peer_effect` / db |
+
+- **독성 메시지 제한**: Kafka JSON 리스너에 `ErrorHandlingDeserializer` 가 없으면 `poisonMessage` 를 만들지 않고 `notes` 에 사유를 남긴다(공유 SUT 컨슈머 무한 재시도 방지).
+- 출력 JSON: `test_cases[]`, `notes[]`, `generation`, `summary.total`. 산출물은 `test-plan/{file_stem}.md`.
 
 ## 배치 모드 (`--entry-kind batch --batch-map <json>`)
 

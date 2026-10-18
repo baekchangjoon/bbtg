@@ -240,6 +240,22 @@ _dmq_text = _dmq_files[0].read_text(encoding="utf-8") if _dmq_files else ""
 check("REQ-144c: quartz rc 0 + 산출 .md", (_ibq.returncode, _dmq.returncode if _dmq else None, len(_dmq_files)), (0, 0, 1))
 check("REQ-144c: 루트 라벨 [Quartz] (≠ [Scheduled])", ("[Quartz]" in _dmq_text, "[Scheduled]" in _dmq_text), (True, False))
 
+# 3a차 REQ-250a: --entry-kind listener — 시작 메서드 1개에서 OrderLedgerMapper.upsert 까지 (Runner 경로 재사용)
+_FIX_L = _SKILL_DIR.parent.parent / "tests" / "springboot-listener"
+_l_out = Path(_tf.mkdtemp())
+_ibl = _sp.run([sys.executable, str(_SKILL_DIR.parent / "inspect-batch" / "cli.py"), "--path", str(_FIX_L), "--listener",
+                "com.example.order.listener.OrderEventListener#onOrderCreated", "--output", str(_l_out / "bm")], capture_output=True, text=True)
+_l_maps = sorted((_l_out / "bm").rglob("order-event-listener-on-order-created.json"))
+check("REQ-250a: inspect-batch 가 listener batch-map 생성", (_ibl.returncode, len(_l_maps)), (0, 1))
+_dml = _sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "listener", "--batch-map", str(_l_maps[0]),
+                "--src-root", str(_FIX_L / "src/main/java"), "--output", str(_l_out / "dm")], capture_output=True, text=True) if _l_maps else None
+_dml_files = sorted((_l_out / "dm").glob("*.md"))
+_dml_text = _dml_files[0].read_text(encoding="utf-8") if _dml_files else ""
+check("REQ-250a: listener rc 0 + 산출 .md (file_stem 단일 정의)", (_dml.returncode if _dml else None, [f.name for f in _dml_files]), (0, ["order-event-listener-on-order-created.md"]))
+check("REQ-250a: 루트 OrderEventListener.onOrderCreated → OrderLedgerMapper.upsert → [Table] ORDER_LEDGER",
+      ("OrderEventListener.onOrderCreated" in _dml_text, "OrderLedgerMapper.upsert" in _dml_text, "[Table] ORDER_LEDGER" in _dml_text), (True, True, True))
+check("REQ-250a: 루트 라벨 [Listener] (≠ [Scheduled])", ("[Listener]" in _dml_text, "[Scheduled]" in _dml_text), (True, False))
+
 
 def main():
     failed = [r for r in _results if not r[1]]
