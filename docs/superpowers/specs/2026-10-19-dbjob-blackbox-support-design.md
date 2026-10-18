@@ -29,7 +29,7 @@
 **설계 결정(Ruling, 브리프가 정하지 않은 세부를 이 문서에서 확정):**
 
 - R1. **JobRunr recurring은 `serialized`로 내리지 않는다.** JobRunr 마스터는 recurring마다 "다음 실행분을 미리 만들었다"는 사실을 **메모리 맵**(`ProcessRecurringJobsTask.recurringJobRuns`)에 기억한다. 미리 만든 실행이 끝나도, 원래 예정 시각이 지나기 전에는 새 SCHEDULED 행을 만들지 않는다(`createJobsToSchedule`: `lastRun.isAfter(runStartTime)` → 빈 목록). 그래서 같은 SUT 안에서 같은 recurring을 두 번 트리거할 수 없다. 테스트별 SUT(`isolated_instance`)가 불가능하면 `generation: unsupported`로 둔다(§3.1).
-- R2. **시계 독립 트리거.** 당기기(nudge)는 고정 과거 리터럴 `TIMESTAMP '2000-01-01 00:00:00'`, 주차는 고정 미래 리터럴 `TIMESTAMP '2099-01-01 00:00:00'`로 쓴다. 완료 판정은 "트리거 시각 이후"가 아니라 **트리거 직전 기준선 대비 변화**로 한다. 그래서 JVM·드라이버·DB 세션 TZ 차이가 판정에 끼어들지 않는다. 2차 시계 규칙(컨테이너 `TZ=UTC`, DB `--default-time-zone=+00:00`, JDBC `connectionTimeZone=UTC`)은 그대로 유지한다.
+- R2. **시계 독립 트리거.** 당기기(nudge)는 고정 과거 리터럴 `TIMESTAMP '2000-01-01 00:00:00'`, 주차는 고정 미래 리터럴 `meta.far_future`(기본 `TIMESTAMP '2099-01-01 00:00:00'`, `TIMESTAMP` 컬럼이면 2037-12-31 — §2.5)로 쓴다. 완료 판정은 "트리거 시각 이후"가 아니라 **트리거 직전 기준선 대비 변화**로 한다. 그래서 JVM·드라이버·DB 세션 TZ 차이가 판정에 끼어들지 않는다. 2차 시계 규칙(컨테이너 `TZ=UTC`, DB `--default-time-zone=+00:00`, JDBC `connectionTimeZone=UTC`)은 그대로 유지한다.
 - R3. **db-scheduler `FixedDelay`는 기동 즉시 1회 실행된다.** `FixedDelay.getInitialExecutionTime(now)`가 `now`를 돌려주기 때문이다(16.12.0 소스). 그래서 db-scheduler recurring에는 `trigger.mode` 두 가지를 둔다. `startup`은 "SUT 기동이 곧 트리거"인 경우이고, `nudge`는 미래 시각 행을 과거로 당기는 경우다(§2.2).
 - R4. **락 키 통일.** 브리프의 `dbjob:<task>`(공유)와 `dbjob:<lib>:<name>`(직렬)을 `dbjob:<lib>:<name>` 하나로 통일한다. 키가 다르면 READ와 READ_WRITE가 서로를 기다리지 않는다. 공유 모드도 접근 테이블에 `table:<T>` READ를 건다(1차 대칭 락 규칙). 그래야 `serialized` recurring이 같은 테이블을 바꾸는 동안 상관 테스트가 멈춘다(§5.2).
 - R5. **run 스키마 접미사는 `dbj`**(`<base>_T<runId>dbj`). 접두 `<base>_T<runId>`는 3a `shr`과 같아서 2차 누수 패턴 `LIKE '<base>\_T<runId>%'`가 그대로 잡는다. 접미사가 다르므로 두 실행기를 같은 `--run-id`로 돌려도 이름이 충돌하지 않는다.
@@ -57,6 +57,7 @@
 ### 2.1 `trigger.kind`와 경로
 
 `dbjob_judge`가 진입점마다 `trigger.kind`, `trigger.path`(`db|inject|unsupported`), `trigger.mode`(`nudge|startup|insert|inject`)를 정한다. 아래 SQL은 **어댑터가 만드는 템플릿**이다. 테이블·컬럼·상태 값은 어댑터의 `meta`(§4.1)에서 오고, `<jobs>`·`<tasks>`는 테이블 접두·이름 프로퍼티를 해석한 실제 이름이다. `?`는 JDBC 바인딩이다. 판정기·실행기·`DbJobEnv`는 이 문자열을 만들지 않고 어댑터에게 받는다.
+- **상태·시각 리터럴도 어댑터 값이다(L-I8).** 아래 SQL의 `'SCHEDULED'`·`'recurring'` 같은 리터럴과 `TIMESTAMP '…'` 상수는 템플릿 안에서 어댑터 `meta.states`·`meta.instance_recurring`·`meta.far_past`·`meta.far_future`로 렌더링된 결과다. 예: `jobrunr_v9` 템플릿 원문은 `… AND state = '{states.scheduled}'`이고 `meta.states = {"scheduled": "SCHEDULED", "succeeded": "SUCCEEDED", "failed": "FAILED", "deleted": "DELETED"}`로 채운다. 판정기·실행기·`DbJobEnv` 소스에는 이 리터럴이 없다(§4.5 lint).
 
 | `trigger.kind` | 식별 근거 | 경로 | 트리거 | 완료 |
 |---|---|---|---|---|
@@ -100,8 +101,8 @@ UPDATE <tasks> SET execution_time = TIMESTAMP '2000-01-01 00:00:00' WHERE task_n
 #### `dbscheduler.onetime`
 
 ```sql
--- insertOneTime (priority 컬럼은 생략 → NULL)
-INSERT INTO <tasks> (task_name, task_instance, task_data, execution_time, picked, version) VALUES (?, ?, ?, TIMESTAMP '2000-01-01 00:00:00', 0, 1)
+-- insertOneTime (priority 컬럼은 생략 → NULL, consecutive_failures 는 라이브러리 INSERT 와 같게 0 명시)
+INSERT INTO <tasks> (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures) VALUES (?, ?, ?, TIMESTAMP '2000-01-01 00:00:00', 0, 1, 0)
 -- completionProbe
 SELECT picked, consecutive_failures FROM <tasks> WHERE task_name = ? AND task_instance = ?
 -- cleanupOneTime (teardown — 실패한 one-time 은 OnFailureRetryLater 로 행이 남는다)
@@ -136,17 +137,19 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 
 `java_custom` 데이터의 one-time task 전용이다. 2차 오버라이드 jar 메커니즘(`spring.main.sources` + `PropertiesLauncher loader.path=/bbtg,…`)을 재사용한다.
 
-- 실행: compose `dbjob-isolated` 서비스(§6.7)를 테스트별 스키마로 1회 실행한다. 인자: `--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.DbJobInvokeRunner --bbtg.invoke.target=none --bbtg.invoke.exit=false --bbtg.dbjob.task=<task_name> --bbtg.dbjob.instance=<tid>-1 --bbtg.dbjob.data-b64=<JSON의 Base64> --bbtg.dbjob.timeout-ms=<n>` + 공통 SUT 오버라이드(§2.6). `BbtgOverrideConfig`는 2차 그대로다(`@Scheduled` no-op, 호출 없음). `exit=false`이면 2차 호출기는 종료하지 않는다. 종료는 `DbJobInvokeRunner`가 맡는다.
+- 실행: compose `dbjob-isolated` 서비스(§6.7)를 테스트별 스키마로 1회 실행한다. 인자: `--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.DbJobInvokeRunner --bbtg.invoke.mode=block-only --bbtg.dbjob.task=<task_name> --bbtg.dbjob.instance=<tid>-1 --bbtg.dbjob.data-b64=<JSON의 Base64> --bbtg.dbjob.timeout-ms=<n>` + 공통 SUT 오버라이드(§2.6).
+- **완료·종료의 소유자는 `DbJobInvokeRunner` 하나다(리뷰 C-I1/G-I1).** 2차 `BbtgOverrideConfig`는 `target=none`이어도 ready 시점에 `BBTG_INVOKE target=none result=OK`를 찍는다(`BbtgOverrideConfig.java` 90~92행). `InvokeLauncher.parseInvoke`는 **첫** `BBTG_INVOKE` 줄을 읽으므로, 이 줄이 남으면 주입 결과와 무관한 거짓 OK가 된다. 그래서 `BbtgOverrideConfig`에 프로퍼티 `bbtg.invoke.mode`(기본 `invoke` = 2차 동작 그대로)를 추가한다. `block-only`이면 `@Scheduled` no-op 차단만 하고 ready 리스너는 아무것도 찍지 않고 반환한다. 2차 selftest·E2E는 기본값이라 불변이다. 추가로 `DbJobEnv.invoke`의 파서(`InvokeLauncher.parseInvoke(stdout, targetPrefix)` 오버로드)는 `target=dbscheduler:`로 시작하는 줄만 받는다. `generate-dbjob-tests` selftest는 `target=none … OK` 줄과 `target=dbscheduler:send-mail … ERROR` 줄이 함께 있는 stdout에서 ERROR가 선택되는지 확인한다.
 - `DbJobInvokeRunner`(`ApplicationListener<ApplicationReadyEvent>`, db-scheduler API는 **리플렉션으로만**):
   1. `com.github.kagkarlsson.scheduler.Scheduler` 빈을 얻고, `getSchedulerState().isStarted()`가 될 때까지 100ms 간격으로 최대 30초 기다린다(실패 시 `exception=SchedulerNotStarted`).
-  2. 비대상 recurring 주차: `getScheduledExecutions()` 중 `task_instance == "recurring"`이고 `task_name ≠ 대상`인 것을 `reschedule(…, 2099-01-01T00:00:00Z)`한다. 주입 SUT에서는 테스트가 기동과 호출 사이에 끼어들 수 없으므로 러너가 직접 주차한다.
+  2. 비대상 recurring 주차: `getScheduledExecutions()` 중 `task_instance == "recurring"`이고 `task_name ≠ 대상`인 것을 `reschedule(…, <far_future>)`한다(`--bbtg.dbjob.far-future`로 `meta.far_future`를 받는다). 주입 SUT에서는 테스트가 기동과 호출 사이에 끼어들 수 없으므로 러너가 직접 주차한다.
   3. `Task` 빈 중 `getName()`이 대상인 것을 찾는다(없으면 `exception=TaskNotFound candidates=<이름 목록>`).
-  4. 데이터: 컨텍스트의 `ObjectMapper` 빈(없으면 `com.fasterxml.jackson.databind.ObjectMapper` 리플렉션 생성, 그것도 없으면 `exception=JacksonMissing`)으로 Base64 디코드한 JSON을 `task.getDataClass()`로 읽는다. 실패하면 Jackson 예외 FQN이다.
+  4. 데이터: 컨텍스트의 `ObjectMapper` 빈(없으면 `com.fasterxml.jackson.databind.ObjectMapper` 리플렉션 생성)으로 Base64 디코드한 JSON을 `task.getDataClass()`로 읽는다. 실패하면 Jackson 예외 FQN이다. JSON 바인딩 가능 여부는 프로브 ⑤가 미리 실측하므로(§2.7, G-I3) `injection.supported=true`인 진입점에서 `exception=JacksonMissing`은 방어 코드일 뿐 정상 경로에서는 나오지 않는다.
   5. `task.instance(<instance>, data)` → `SchedulerClient.scheduleIfNotExists(instance, Instant.now())`.
   6. `getScheduledExecution(TaskInstanceId.of(name, instance))`을 200ms 간격으로 폴링한다. 비어 있으면 OK, `getConsecutiveFailures() ≥ 1`이면 ERROR `exception=TaskFailed`, 시한(`bbtg.dbjob.timeout-ms`)을 넘기면 ERROR `exception=InvokeTimeout`이다.
   7. stdout에 2차 형식 1줄 `BBTG_INVOKE target=dbscheduler:<name> result=OK|ERROR durationMs=<n> [exception=<FQN|코드> message=<1줄>]`을 찍고 `System.exit(SpringApplication.exit(ctx, () -> 0|1))`로 끝낸다.
 - 어댑터 연결: `dbscheduler_v16.inject_runner = "DbJobInvokeRunner"`. 리플렉션 대상 메서드 이름은 이 러너 안에 있다. 다른 버전이 다른 API를 쓰면 어댑터가 다른 러너 클래스를 지정한다(§4.1 `inject_runner`).
 - SUT 컨텍스트에 들어가는 bbtg 빈은 2차 3개 + `DbJobInvokeRunner` 1개, 총 **4개**다. 주입 테스트에서만 들어간다(그레이박스, README 한계 문단).
+- **주입 경로의 동거 가드(C-I11)**: `DbJobEnv.invoke`도 `startInstance`와 같은 기동 전 cron 가드(§2.5 런타임 열)를 거친다. 대상 테이블을 쓰는 비대상 하드코딩 `FixedDelay`(기동 즉시 실행)는 주입 경로에서도 `coexisting_conflict`로 대상을 `unsupported`로 만든다. 대상 테이블과 겹치지 않는 비대상의 기동 직후 실행은 러너의 주차(2.) 전에 일어날 수 있다. 업무 단언에 영향이 없으므로 잔여 경쟁으로 문서화한다(§12).
 
 ### 2.4 실패 케이스와 재시도 설정의 상호작용
 
@@ -168,11 +171,15 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 2. **하드코딩 스케줄은 행으로 막는다**(기동 후). 어댑터 `park` 템플릿:
    ```sql
    -- jobrunr_v9 (대상 외 recurring 의 미리 만든 행)
-   UPDATE <jobs> SET scheduledAt = TIMESTAMP '2099-01-01 00:00:00' WHERE state = 'SCHEDULED' AND recurringJobId IS NOT NULL AND recurringJobId NOT IN (?…)
+   UPDATE <jobs> SET scheduledAt = <far_future> WHERE state = 'SCHEDULED' AND recurringJobId IS NOT NULL [AND recurringJobId NOT IN (?…)]
    -- dbscheduler_v16
-   UPDATE <tasks> SET execution_time = TIMESTAMP '2099-01-01 00:00:00' WHERE task_instance = 'recurring' AND task_name NOT IN (?…) AND picked = 0
+   UPDATE <tasks> SET execution_time = <far_future> WHERE task_instance = 'recurring' [AND task_name NOT IN (?…)] AND picked = 0
+   -- unparkedCount (이미 주차된 행은 세지 않는다; picked 조건 없음)
+   SELECT COUNT(*) FROM <tasks> WHERE task_instance = 'recurring' [AND task_name NOT IN (?…)] AND execution_time <> <far_future>
    ```
-   `unparkedCount`(같은 WHERE의 `COUNT(*)`, 단 `picked` 조건 없이)가 0이 될 때까지 1초 간격으로 다시 한다(시한 = 준비 시한). JobRunr는 주차된 행이 SCHEDULED 상태로 남아 있으므로, 메모리상 예정 시각이 지나도 "이미 SCHEDULED 잡이 있음"으로 보고 새 행을 만들지 않는다(`hasJobInQueueOrProcessing`). db-scheduler는 2099가 될 때까지 due가 아니다.
+   - `[…]`는 keep 목록이 비어 있으면 어댑터가 **생략**한다(`NOT IN ()`은 문법 오류, C-I7). 공유 SUT처럼 recurring 대상이 없는 경우다. parity selftest가 빈 keep 목록 케이스도 비교한다.
+   - `unparkedCount`가 **연속 2회 폴링에서 0**이 될 때까지 1초 간격으로 park를 다시 한다(시한 = 준비 시한). 1회 0은 picked 행이 막 풀리기 직전일 수 있다.
+   - `<far_future>`는 `meta.far_future`다. 기본 `TIMESTAMP '2099-01-01 00:00:00'`이다. 프로브 ②가 시각 컬럼의 `information_schema.COLUMNS.DATA_TYPE`을 읽어 `timestamp`이면(MySQL `TIMESTAMP`는 2038-01-19까지) `TIMESTAMP '2037-12-31 00:00:00'`으로 바꿔 기록한다(C-I8). `datetime`/`timestamp`가 아닌 형이면 그 lib의 DB 경로를 `unsupported`("시각 컬럼 형 <type> 미지원")로 둔다. `<far_past>`(`2000-01-01`)는 두 형 모두의 범위 안이다. JobRunr는 주차된 행이 SCHEDULED 상태로 남아 있으므로, 메모리상 예정 시각이 지나도 "이미 SCHEDULED 잡이 있음"으로 보고 새 행을 만들지 않는다(`hasJobInQueueOrProcessing`). db-scheduler는 2099가 될 때까지 due가 아니다.
 3. **주차할 수 없는 것은 기록한다.** `RecurringTaskWithPersistentSchedule` 인스턴스, 런타임에 `scheduleRecurrently`로 동적 등록되는 id(정적 해석 불가)는 `coexisting[].parkable=false`로 둔다.
 
 **동거 가드.** 주차 전에 발화하거나, 대상 실행 뒤 관측 창 안에 다시 발화하는 잡을 다룬다. 관측 창 W는 2차 `OBS_WINDOW_SECONDS`(= 10 + 600 + 30 = 640초)를 그대로 쓴다.
@@ -181,8 +188,9 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 |---|---|---|---|
 | 비대상 | 하드코딩 고정 주기(JobRunr `interval`, db-scheduler `FixedDelay`)이고 주기 ≤ W, 또는 db-scheduler `FixedDelay`(기동 즉시 실행) | `coexisting[].window_risk=true` + 경고. 그 잡이 쓰는 테이블이 대상 `parallel_safety.tables`와 겹치면 대상을 `generation: unsupported`("동거 하드코딩 잡 <id> 이 주차 전 관측 창 안에 대상 테이블을 씀")로 둔다 | — |
 | 비대상 | 하드코딩 cron/`DAILY\|hh:mm` | `coexisting[].cron6`(어댑터가 6필드 Spring cron으로 변환), `zone` 기록 | 인스턴스 기동 전에 2차 `CronEval`로 다음 발화 시각을 계산한다. **기동~주차 완료 구간**(= allowance + 2 × poll + 10초) 안이면 컨테이너를 띄우지 않고 `AssertionError("동거 하드코딩 스케줄 <id> 이 주차 전에 발화 (<시각>) — 이 시각을 피해 실행")` |
-| 대상 | db-scheduler 하드코딩 `FixedDelay`이고 지연 ≤ W | 대상 `generation: unsupported`("하드코딩 FixedDelay <n>s ≤ 관측 창 — 대상이 관측 중 재실행") | — |
-| 대상 | JobRunr cron/interval(하드코딩·외부화 공통) | 메모이즈(R1) 때문에 원래 예정 시각 전에는 재실행 없음. 하드코딩 interval ≤ W면 경고 | 당기기 직전에 대상 행의 **원래 `scheduledAt`**을 읽어, 그 시각이 관측 창 안이면 당기지 않고 즉시 실패("대상 원래 예정 시각이 관측 창 안 — 2회 실행 위험"). 이 가드만은 시각 비교다(UTC 컬럼 대 테스트 JVM UTC, 2차 시계 규칙 전제). cron·interval을 같은 방식으로 다룬다 |
+| 대상 | db-scheduler 하드코딩 `FixedDelay`이고 지연 ≤ W | 대상 `generation: unsupported`(`target_reexec`: "하드코딩 FixedDelay <n>s ≤ 관측 창 — 대상이 관측 중 재실행") | — |
+| 대상 | db-scheduler 하드코딩 `DAILY`/cron(`nudge` 모드, C-I3) | 최소 발화 간격(어댑터 `parse_schedule().min_gap_s`)이 W 이하면 `target_reexec` → `unsupported` | 트리거 직전 `CronEval`로 다음 발화 시각을 계산해 관측 창 안이면 즉시 실패(환경적 우연 — 재시도 가능, 메시지에 "다른 시각에 재실행" 명시). 완료 뒤 대상 행을 `<far_future>`로 **다시 주차**한다(어댑터 `parkTarget`). 그래서 `serialized` 공유 SUT에서 라이브러리가 잡은 다음 시각이 이후 테스트 중에 발화하지 않는다. 다음 테스트는 주차된 행을 그대로 당긴다 |
+| 대상 | JobRunr cron/interval(하드코딩·외부화 공통) | 메모이즈(R1) 때문에 원래 예정 시각 전에는 재실행 없음. 하드코딩 interval ≤ W, 또는 하드코딩 cron 최소 간격 ≤ W면 `target_reexec` → `unsupported`(C-I4 — 정적·런타임 일관) | 당기기 직전에 대상 행의 **원래 `scheduledAt`**(어댑터 `originalScheduledAt(row)`)을 읽어, 그 시각이 관측 창 안이면 당기지 않고 즉시 실패한다. 정적 판정을 통과한 대상에서만 남는 **우연한 근접 발화**용이므로 메시지는 "환경적 — 다른 시각에 재실행"이다. 이 가드만은 시각 비교다(UTC 컬럼 대 테스트 JVM UTC, 2차 시계 규칙 전제) |
 | 대상 | 외부화 스케줄 | 대상 오버라이드(어댑터 `target_schedule_override`): JobRunr cron `0 0 1 1 *`, interval `P365D`. db-scheduler `FIXED_DELAY\|86400s`(§2.2) | JobRunr는 위 행의 원래 `scheduledAt` 가드를 그대로 거친다 |
 
 - JobRunr `interval` recurring의 첫 실행 시각(생성 시각 + 간격으로 정렬되는지, 기동 직후인지)은 **프로브/E2E 실측 대상**이다(E2E-D3이 `heartbeat`(PT30S) 비대상 테이블 0행으로 확인). 기동 직후로 드러나면 어댑터 `parse_schedule`의 `immediate_initial`만 바꾼다.
@@ -212,13 +220,15 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 | # | 실측 | 기록 필드 |
 |---|---|---|
 | ① | `dbjob`(원래 entrypoint)를 빈 프로브 스키마 `<base>_probe`로 띄워 `Started … in N seconds`까지 걸린 시간과 `docker stop -t 10` 정상 종료 | `startup_seconds`, `recommended_allowance_seconds`(2차 산식) |
-| ② | 앱 사용자 GRANT, DDL 전략 적용 후 어댑터 `required_tables` 존재 | `grant_ok`, `tables_ok` |
+| ② | 앱 사용자 GRANT, DDL 전략 적용 후 어댑터 `required_tables` 존재. 시각 컬럼 `DATA_TYPE`(C-I8), db-scheduler `priority`·`consecutive_failures` nullability(C-I9) | `grant_ok`, `tables_ok`, `libs.<lib>.time_type`, `libs.<lib>.far_future`, `libs.<lib>.column_flags` |
 | ③ | 빌드 jar `BOOT-INF/lib/`에서 어댑터 `jar_pattern`으로 라이브러리 버전 확정 | `libs.<lib>.version`, `libs.<lib>.adapter` |
-| ④ | 라이브러리별 프로브 대상 1개(batch-map 중 외부 호출이 가장 적은 지원 진입점)로 트리거 → 완료 판정까지. 결과가 SUCCEEDED든 FAILED든 "발화했다"로 본다 | `libs.<lib>.nudge_ok`, `libs.<lib>.fire_seconds` |
-| ⑤ | 주입 대상이 있으면 `dbjob-isolated`를 `--bbtg.invoke.target=none --bbtg.invoke.exit=true`로 → exit 0(2차 ①과 같음) | `injection_ok`, `loader_path`, `launcher_class` |
+| ④ | 라이브러리별 프로브 대상 1개(잠정 batch-map 중 외부 호출이 가장 적은 진입점)로 트리거 → 완료 판정까지. 결과가 SUCCEEDED든 FAILED든 "발화했다"로 본다 | `libs.<lib>.nudge_ok`, `libs.<lib>.fire_seconds` |
+| ⑤ | 주입 대상이 있으면 `dbjob-isolated`를 `--bbtg.invoke.mode=block-only --bbtg.dbjob.probe=json`으로 띄운다. `DbJobInvokeRunner`가 호출 없이 JSON 바인딩 능력(ObjectMapper 빈 또는 classpath 클래스)을 확인해 `BBTG_INVOKE target=dbscheduler:probe result=OK json=bean\|class`를 찍고 exit 0 | `injection_ok`, `injection_json_ok`, `loader_path`, `launcher_class` |
 
 - ④가 실패하면 그 라이브러리의 DB 경로를 `unsupported`로 기록(`nudge_ok=false`, `error`)하고 **exit 3**이다. `inspect-batch`는 이 파일을 읽어 해당 진입점을 `generation: unsupported`("DB 트리거 발화 실측 실패")로 내린다.
 - 비-Boot jar이면 ⑤를 건너뛰고 `injection_ok=false`, exit 0이다(2차 규칙). 이때 주입 대상은 `unsupported`다.
+- **`injection.supported`의 정의(G-I3)** = Boot 로더 레이아웃 ∧ override.jar 기동(⑤ exit 0) ∧ JSON 바인딩 가능(`injection_json_ok`). 하나라도 거짓이면 `java_custom` 진입점은 `unsupported`(`injection_unavailable: <사유>`)다.
+- **프로브는 잠정 batch-map이 필요하다(C-I6).** 순서: `inspect-batch --list` → 진입점마다 `inspect-batch --dbjob`(이때는 `version.confirmed=false` 잠정 판정) → `--probe-startup`(잠정 batch-map에서 대상 선택) → `inspect-batch --dbjob` 재실행으로 확정(`version.confirmed=true`, `nudge_failed`, `injection_*` 반영). batch-map(kind `db_job`)이 하나도 없이 `--probe-startup`을 부르면 **exit 3**("batch-map 없음 — inspect-batch --dbjob 을 먼저 실행")이다.
 
 ## 3. 격리 모드
 
@@ -229,20 +239,21 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 | # | 조건 | `isolation.mode` | `trigger.path` | 비고 |
 |---|---|---|---|---|
 | 1 | 어댑터 선택 실패(§4.3), `dbjob-startup.json`의 `nudge_ok=false`, 미해석 프로퍼티, 또는 §2.5 정적 판정(`coexisting_conflict`·`target_reexec`) | — | `unsupported` | `generation_reasons`에 해당 접두(§6.2) |
-| 2 | `jobrunr.recurring` + `iso_ok` | `isolated_instance` | `db` | |
-| 3 | `jobrunr.recurring` + `!iso_ok` | — | `unsupported` | R1 |
-| 4 | `dbscheduler.recurring` + `iso_ok` | `isolated_instance` | `db` | `trigger.mode` §2.2 |
-| 5 | `dbscheduler.recurring` + `!iso_ok` | `serialized` | `db` | `nudge` |
-| 6 | `dbscheduler.onetime` + `java_custom` + `injection.supported` + `iso_ok` | `isolated_instance` | `inject` | |
-| 7 | `dbscheduler.onetime` + `java_custom` + 그 밖 | — | `unsupported` | "java_custom 데이터 + 주입 불가" |
-| 8 | `dbscheduler.onetime` + `correlation.mode ∈ {payload_field, numeric_range, instance_id}` + 주차 불가 동거 잡(`parkable=false`)과 테이블 비중첩 | `shared_correlated` | `db` | |
-| 9 | `dbscheduler.onetime` + `correlation.mode = uncertain` | `serialized` + `pending_choice=true` | `db` | 3a와 같은 보수 기본값. 지시서 확인 질문으로 변경 |
-| 10 | `dbscheduler.onetime` + `iso_ok` | `isolated_instance` | `db` | 상관 불가 |
-| 11 | 그 밖 | `serialized` | `db` | PostgreSQL·권한 없음·DDL 판정 불가 |
+| 2 | `cap.schedule == recurring` + `iso_ok` | `isolated_instance` | `db` | `trigger.mode`는 `cap.trigger_steps`·`immediate_initial`에서 |
+| 3 | `cap.schedule == recurring` + `!iso_ok` + `!cap.retriggerable_in_same_instance` | — | `unsupported` | R1(`jobrunr_v9`) |
+| 4 | `cap.schedule == recurring` + `!iso_ok` + `cap.retriggerable_in_same_instance` | `serialized` | `db` | `nudge`(`dbscheduler_v16`) |
+| 5 | `cap.schedule == onetime` + `cap.data_writable(data.encoding) == false` + `cap.supports_inject` + `injection.supported` + `iso_ok` | `isolated_instance` | `inject` | `java_custom` |
+| 6 | 5의 인코딩 조건 + 그 밖 | — | `unsupported` | "테스트가 만들 수 없는 데이터 + 주입 불가" |
+| 7 | `cap.schedule == onetime` + `correlation.mode ∈ {payload_field, numeric_range, instance_id}` + 주차 불가 동거 잡(`parkable=false`)과 테이블 비중첩 | `shared_correlated` | `db` | |
+| 8 | `cap.schedule == onetime` + `correlation.mode = uncertain` | `serialized` + `pending_choice=true` | `db` | 3a와 같은 보수 기본값. 지시서 확인 질문으로 변경 |
+| 9 | `cap.schedule == onetime` + `iso_ok` | `isolated_instance` | `db` | 상관 불가 |
+| 10 | 그 밖 | `serialized` | `db` | PostgreSQL·권한 없음·DDL 판정 불가 |
+
+- **판정은 kind 문자열이 아니라 어댑터 능력(`cap`)으로 한다(C-I5).** `cap = adapter.capabilities(trigger.kind)`(§4.1)이다. 표 비고의 어댑터 이름은 현재 두 어댑터의 능력값을 보인 설명일 뿐이다. `dbjob_judge.py`에는 kind 리터럴 분기가 없다(§4.5 lint).
 
 - 강제 플래그 `inspect-batch --dbjob-isolation shared_correlated|isolated_instance|serialized`(3a처럼 별도 플래그, `--dbjob` 없이 주면 exit 2):
   - `shared_correlated`를 recurring에 강제하면 거부(exit 2, "recurring 은 tid 상관 불가")다.
-  - `serialized`를 `jobrunr.recurring`에 강제하면 거부(exit 2, R1)다.
+  - `serialized`를 `cap.retriggerable_in_same_instance == false`인 진입점(현재 `jobrunr.recurring`)에 강제하면 거부(exit 2, R1)다.
   - `isolated_instance`를 `!iso_ok`에 강제하면 경고와 함께 유지한다.
   - `shared_correlated`를 상관 `none`에 강제하면 "거짓 실패 가능" 경고와 함께 유지한다.
 - 런타임 스키마 권한은 실행기 precheck가 확인한다. 권한이 없으면 `isolated_instance` 테스트가 있는 run은 exit 3이다. 이때 `inspect-batch --dbjob-isolation serialized`로 다시 판정하라고 안내한다(`jobrunr.recurring`은 대안 없음).
@@ -261,11 +272,22 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
    - ② 로그에 `Started … in N seconds`(2차 `parse_started_seconds`)
    - ③ 공유 모드 대상이 있는 라이브러리의 어댑터 `required_tables`가 run 스키마에 존재(`information_schema.TABLES`). 서버를 끈 라이브러리의 자동 생성 여부는 보지 않는다
    - ④ batch-map `coexisting[]`과 대상 중 **활성 recurring 행**이 모두 존재. 프로퍼티로 비활성화한 것과, 서버를 끈 JobRunr의 것은 제외한다
-   - ⑤ 주차: 공유 SUT에서 대상이 아닌 recurring 행(공유 모드에는 recurring 대상이 `serialized` db-scheduler뿐이다)을 모두 2099로 미루고, `unparkedCount = 0` 확인. `serialized` db-scheduler recurring 대상은 `picked=0`(기동 즉시 실행분이 끝남)
+   - ⑤ 주차: 공유 SUT에서 대상이 아닌 recurring 행(공유 모드에는 recurring 대상이 `serialized` db-scheduler뿐이다)을 모두 `<far_future>`로 미루고, `unparkedCount`가 연속 2회 0인지 확인. `serialized` db-scheduler recurring 대상은 `picked=0`(기동 즉시 실행분이 끝남)
    - 시한을 넘기면 `"준비 게이트 시한 초과"`(3a 정본 문구) + 미준비 항목(예: `tables:scheduled_tasks`, `recurring:purge-expired`, `park:2`) + 로그 tail, exit 3이다.
    - 3a 게이트와 달리 **메시지 유실 문제는 없다.** 행은 DB에 남아 있으므로, 스케줄러가 늦게 시작해도 one-time INSERT는 처리를 기다릴 뿐이다. 게이트의 목적은 주차 완료와 시간 예산이다.
 4. 테스트 sys prop: `test.dbjob.shared.db-url`(호스트 기준 run 스키마), `test.dbjob.shared.container`, `test.db.url`(= run 스키마, 3a Ruling 20과 같은 이유).
 5. 종료: `docker stop -t 10` → `docker rm`(JaCoCo `dumponexit`) → run 스키마 DROP → 레지스트리 `-`.
+
+**DB 방언 매트릭스(G-I2)** — 공유 SUT 단계별 동작:
+
+| 단계 | MySQL/MariaDB | PostgreSQL |
+|---|---|---|
+| run 스키마 | `<base>_T<runId>dbj` 생성(`run_schema=true`) | 만들지 않음(`run_schema=false`, 3a `run-listener-tests`와 같은 규칙). 공유 SUT는 compose `dbjob`의 기본 `SPRING_DATASOURCE_URL`(기본 DB)에 붙는다 |
+| JDBC URL·TZ | `connectionTimeZone=UTC`(MariaDB `timezone=UTC`) | `prepare-test-env`가 `jdbc:postgresql://db:5432/<db>?options=-c%20TimeZone=UTC`로 쓰고, 호스트 `--db-url`에 이 파라미터가 없으면 실행기가 경고 후 부착한다 |
+| DDL | run 스키마에 `ddl_files` 적용 | `init-db/04-dbscheduler-postgresql.sql`이 볼륨 최초 초기화로 적용된다. 런타임 precheck가 `docker compose exec -T db psql -U <admin> -d <db> -tAc "SELECT 1 FROM information_schema.tables WHERE table_name = '<meta.tables.tasks>'"`로 존재를 확인하고, 없으면 exit 3("볼륨 재생성(`down -v`) 또는 DDL 수동 적용") |
+| 게이트·주차 SQL 실행 | `mysql_command`(2차) | `shared_sut.db_exec_command(dialect)`가 `psql -tA` 명령을 만든다 |
+| 스키마 권한 precheck | 실행 | 생략. `isolated_instance` 테스트가 있으면 exit 3(§3.1 — PostgreSQL은 `iso_ok=false`) |
+| 정리·누수 | run 스키마 DROP + 스키마 누수 검사 | tid 범위 teardown(테스트 책임). 누수 검사는 컨테이너만(기본 DB는 실행기 소유가 아니므로 지우지 않는다) |
 
 **데이터 규칙**: `shared_correlated` 테스트는 tid 범위로 setup·teardown하고 `DbJobEnv.sharedDb()`로만 접근한다(1차 정적 `Db` 금지, DB5). one-time 행은 `finally`에서 `cleanup`(picked=0 삭제)한다. `serialized`는 기준선 → 트리거 → 완료 → 차분 순서로 단언한다(3a §3.5와 같음).
 
@@ -283,7 +305,12 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 6. 테스트가 `instance.trigger()`(nudge 또는 startup 대기 핸들)와 `instance.awaitCompletion(handle, Duration)`을 부른다.
 7. `close()`: `docker stop -t 10` → `docker rm` → run record. 스키마 DROP은 바깥 `TestSchema.close()`가 맡는다.
 
-주입 대상은 `DbJobEnv.invoke(tid, stem, schema, dataJson, timeout)`으로 실행한다. 2차 `InvokeLauncher`의 실행·tail drain·타임아웃·run record 코드를 공유한다. `InvokeLauncher`에 서비스·접두 인자를 받는 package-private 오버로드 `launch(tid, service, prefixArgs, args, timeout)`를 추가하고 기존 시그니처는 그것에 위임한다(2차 동작 불변).
+주입 대상은 `DbJobEnv.invoke(tid, stem, schema, dataJson, timeout)`으로 실행한다. 2차 `InvokeLauncher`의 실행·tail drain·타임아웃·run record 코드를 공유한다. 현재 `InvokeLauncher.buildCommand(tid, target, extraArgs)`는 서비스(`test.scheduled.inject-service`), `--spring.main.sources=…BbtgOverrideConfig`, `--bbtg.invoke.target=`/`--bbtg.quartz.trigger=`, `--bbtg.invoke.exit=true`를 직접 넣는다(C-I2). 그래서 다음처럼 매개변수화한다.
+
+- `record Spec(String service, String sources, List<String> targetArgs, List<String> commonArgs, String parsePrefix)`와 package-private `buildCommand(tid, Spec, extraArgs)`, `launch(tid, Spec, extraArgs, timeout)`를 추가한다.
+- 기존 `buildCommand(tid, target, extraArgs)`·`launch(tid, target, extraArgs, timeout)`는 현재 값으로 만든 `Spec`(서비스 `test.scheduled.inject-service`, sources `BbtgOverrideConfig`, target 인자, `--bbtg.invoke.exit=true`, `--spring.batch.job.enabled=false`·Quartz 인자·`test.scheduled.extra-args`, prefix 없음)으로 위임한다.
+- `DbJobEnv.invoke`는 서비스 `test.dbjob.inject-service`, sources `BbtgOverrideConfig,DbJobInvokeRunner`, targetArgs `--bbtg.invoke.mode=block-only --bbtg.dbjob.*`, commonArgs = batch-map `trigger.overrides[]`, parsePrefix `dbscheduler:`를 쓴다.
+- selftest: `InvokeLauncher --dry-run`의 2차 argv가 변경 전 기대값과 **바이트 단위로 같음**(2차 selftest 기대값 재사용)과, dbjob 주입 argv의 기대값을 함께 확인한다.
 
 ### 3.4 `serialized`
 
@@ -315,12 +342,14 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 | `disable_schedule_value(sch)` / `target_schedule_override(sch)` | 비대상·대상 외부화 스케줄 값 | `-` / `0 0 1 1 *`·`P365D` | `-` / `FIXED_DELAY\|86400s` |
 | `meta(props)` | 실제 테이블 이름(접두·이름 프로퍼티 해석), 컬럼, 상태 값 | `{"tables": {"jobs": "<prefix>jobrunr_jobs", "recurring": "<prefix>jobrunr_recurring_jobs", "servers": "<prefix>jobrunr_backgroundjobservers", "migrations": …, "metadata": …}, "states": {...}}` | `{"tables": {"tasks": "<table-name 또는 scheduled_tasks>"}, …}` |
 | `required_tables(meta)` | 준비 판정용 | `jobs`, `recurring`, `servers` | `tasks` |
-| `ddl(dialect, props, migrations)` | `{"strategy": "library_auto"\|"files"\|"app_migration"\|"unknown", "resource": 경로}` | `library_auto`(시작 시 자동 마이그레이션). `skip-create=true`면 앱 마이그레이션에 `jobrunr_jobs`가 있을 때 `app_migration`, 없으면 `unknown` | 앱 마이그레이션에 `scheduled_tasks`가 있으면 `app_migration`, 아니면 `files` + `dbjob_adapters/ddl/dbscheduler_v16-<mysql\|postgresql>.sql`(MariaDB는 mysql 파일) |
+| `ddl(dialect, props, migrations)` | `{"strategy": "library_auto"\|"files"\|"app_migration"\|"unknown", "rendered": DDL 문자열}` — 리소스 템플릿의 테이블 이름을 `meta(props)`로 치환해 **렌더링**한다(G-I4). 식별자는 `^[A-Za-z0-9_$.]+$`만 허용하고 아니면 `unknown`(fail-closed). `--write-ddl`·`ddl_files`·프로브가 모두 이 렌더 결과를 쓴다 | `library_auto`(시작 시 자동 마이그레이션). `skip-create=true`면 앱 마이그레이션에 `jobrunr_jobs`가 있을 때 `app_migration`, 없으면 `unknown` | 앱 마이그레이션에 `scheduled_tasks`가 있으면 `app_migration`, 아니면 `files` + `dbjob_adapters/ddl/dbscheduler_v16-<mysql\|postgresql>.sql`(MariaDB는 mysql 파일) |
 | `encoding(entry, beans, profiles)` | `void\|json\|java_builtin\|java_custom\|n/a` | `n/a` | §2.1 표 |
 | `sql_templates(meta)` | §2.1·§2.5 SQL 문자열(키: `targetRow`, `nudge`, `insertOneTime`, `park`, `unparkedCount`, `completionProbe`, `cleanupOneTime`, `recurringRows`, `drainProbe`) | | |
 | `inject_runner` | 주입 러너 클래스 이름 또는 `None` | `None` | `DbJobInvokeRunner` |
+| `capabilities(kind)` (C-I5) | 판정기·실행기·`DbJobEnv`가 소비하는 능력 데이터: `schedule`(`recurring\|onetime`), `retriggerable_in_same_instance`, `startup_fires_immediately(sch)`, `supports_inject`, `data_writable(encoding)`, `trigger_steps`, `completion_baseline`(`row\|none`), `first_failure_marker` | recurring: `retriggerable=false`, steps `await_row → guard_original → nudge`, marker `FailedState` | recurring: `retriggerable=true`, steps `startup_wait` 또는 `nudge`, 이어서 `repark_after`; onetime: steps `insert`, `supports_inject=true`, `data_writable`: `void/json/java_builtin=true`, `java_custom=false` |
 
 - 상태 해석(`interpret`)은 Java 어댑터에만 있다(테스트 시점 판정). Python 쪽은 실행기의 게이트에 필요한 SQL만 쓴다.
+- `meta`에는 `far_past`, `far_future`(프로브 ② 결과로 덮어씀, C-I8), `states`, `instance_recurring`(db-scheduler `recurring`)도 들어간다. 템플릿의 모든 리터럴은 여기서 온다.
 - `sql_templates`는 Java 어댑터의 같은 키와 **문자열 단위로 같아야 한다.** 두 구현은 테스트 JVM(Java)과 실행기 게이트(Python)가 각각 쓰기 때문에 둘 다 필요하다. `dbjob_sql_parity` selftest가 Java 어댑터의 `main --dump-sql <meta.json>` 출력과 Python 템플릿을 키별로 비교한다(2차 cron parity와 같은 방식).
 
 ### 4.2 Java 계약 (`templates/DbJobAdapter.java`)
@@ -339,13 +368,17 @@ interface DbJobAdapter {
     Completion interpret(Map<String, Object> row, Map<String, Object> baseline);   // PENDING|SUCCEEDED|FAILED|GONE
     Sql cleanupOneTime(Meta m, Entry e, String instance);
     Sql drainProbe(Meta m, String signatureContains);   // §6.4 헬퍼
+    Sql parkTarget(Meta m, Entry e);                    // 완료 뒤 재주차 (trigger_steps 에 repark_after 가 있을 때)
+    Optional<Instant> originalScheduledAt(Map<String, Object> row);   // guard_original 단계 (없으면 empty)
+    Capabilities capabilities(String kind);             // Python capabilities 와 같은 값 (parity selftest)
     record Sql(String text, List<Object> args) {}
 }
 ```
 
 - `Meta`·`Entry`는 batch-map(`meta`, `trigger`, 이름)에서 만든다. 어댑터는 테이블 이름을 상수로 갖지 않고 `Meta`에서 읽는다(접두·이름 프로퍼티).
 - `DbJobEnv`는 batch-map의 `adapter_java_class`로 `Class.forName("<같은 패키지>." + 이름)`을 호출해 어댑터를 얻는다. `DbJobEnv`에는 어댑터 이름도 라이브러리 이름도 없다.
-- 각 어댑터 클래스는 selftest용 `main --dump-sql <meta.json>`을 가진다.
+- 각 어댑터 클래스는 selftest용 `main --dump-sql <meta.json>`을 가진다. 출력에는 빈 keep 목록·비지 않은 keep 목록의 `park`/`unparkedCount` 두 변형과 `capabilities`가 포함된다.
+- `DbJobEnv`는 `capabilities().trigger_steps`를 순서대로 실행하는 작은 해석기다. kind 문자열로 분기하지 않는다.
 
 ### 4.3 버전 결정과 `registry.select`
 
@@ -373,7 +406,9 @@ interface DbJobAdapter {
 3. 계약 selftest(`common_lib/selftest.py`의 `dbjob_adapter_contract`, 등록된 모든 어댑터에 파라미터화)에 새 어댑터의 기대값 케이스를 추가한다: `parse_schedule` 표, `meta` 이름 해석, `overrides`, `sql_templates` parity.
 4. (선택) 버전 변형 fixture(`tests/validate-fixtures/dbjob-static/<lib>-<ver>/pom.xml`)로 `registry.select` 정적 판정 케이스를 추가한다.
 5. 런타임을 주장하려면 실제 그 버전을 쓰는 앱으로 `run-dbjob-tests --probe-startup`(④ 발화 실측)을 통과시키고, `verified`에 버전을 넣는다.
-6. 고치지 않아야 하는 것: `dbjob_judge.py`, `detect_dbjob.py`의 판정 흐름, `run-dbjob-tests/cli.py`, `DbJobEnv.java`, SKILL.md 지시 단계. 이들을 고쳐야 한다면 계약이 부족하다는 뜻이다. 계약(`base.py`)을 확장하고 모든 어댑터를 함께 갱신한다.
+6. 고치지 않아야 하는 것: `dbjob_judge.py`, `detect_dbjob.py`의 판정 흐름, `run-dbjob-tests/cli.py`, `DbJobEnv.java`, SKILL.md 지시 단계.
+
+**약속의 범위(C-I5로 좁힘)**: "어댑터 파일만 추가하면 된다"는 약속은 **같은 모양의 버전 변화**(테이블·컬럼·상태 이름, 프로퍼티 키, 스케줄 문법, 기본값)에만 해당한다. **새 트리거 의미론**(예: 새 완료 신호, 새 트리거 단계, 행 INSERT가 가능해지는 변화)은 계약 확장이다. 이때는 `capabilities`/`trigger_steps`에 값을 추가하고, 해석기(`DbJobEnv`·실행기 게이트)에 그 단계를 한 번 구현한 뒤 모든 어댑터를 함께 갱신한다. 판정기는 능력값만 보므로 대개 고치지 않는다.
 
 ### 4.5 수용 테스트: 가짜 어댑터와 격리 lint
 
@@ -381,8 +416,10 @@ interface DbJobAdapter {
   1. `inspect-batch --dbjob fakesched:<id>`(판정기)가 `adapter=fake_v1`, `isolation.mode`, `trigger.overrides`를 가짜 어댑터 값으로 채운 batch-map을 만든다.
   2. `run-dbjob-tests --dry-run`(실행기)이 게이트·주차 SQL을 가짜 템플릿(`fake_runs`)으로 조립한다.
   3. 1·2의 출력에 `jobrunr`, `scheduled_tasks`, `db-scheduler.`가 **한 번도** 나오지 않는다.
+- **두 번째 가짜 어댑터 `fake_v2`**(C-I5): 의미론이 다르다 — recurring이 `retriggerable_in_same_instance=true`(메모이즈 없음), `startup_fires_immediately=false`, `supports_inject=false`. selftest는 `fake_v1`(재트리거 불가)에서 `!iso_ok` → `unsupported`, `fake_v2`에서 `!iso_ok` → `serialized`가 나오는지 확인한다. 판정 차이가 kind 이름이 아니라 능력값에서 온다는 증거다.
 - Java 쪽: `generate-dbjob-tests` selftest가 `FakeAdapter implements DbJobAdapter`를 `DbJobEnv`와 함께 컴파일하고, `DbJobEnv --dry-run <batch-map>`이 가짜 어댑터의 SQL로 트리거·대기·주차 계획을 출력하는지 확인한다(DB 없이).
-- **어댑터 격리 lint**(`common_lib` selftest): `dbjob_judge.py`, `detect_dbjob.py`, `run-dbjob-tests/cli.py`, `DbJobEnv.java`, `generate-dbjob-tests/SKILL.md`의 지시 단계 본문에서 각 어댑터의 테이블 이름, `prop_keys` 값, 상태 값이 문자열로 나오면 실패한다. 예외는 주석 안 예시뿐이다(마스킹 후 검사).
+- **어댑터 격리 lint**(`common_lib` selftest): `dbjob_judge.py`, `detect_dbjob.py`, `run-dbjob-tests/cli.py`, `DbJobEnv.java`, `generate-dbjob-tests/SKILL.md`의 지시 단계 본문에서 각 어댑터의 테이블 이름, `prop_keys` 값, 상태 값, **어댑터 `trigger_kinds` 값(kind 리터럴)**이 문자열로 나오면 실패한다(C-I5 — kind 분기 금지). 예외는 주석 안 예시뿐이다(마스킹 후 검사).
+- **강제 수준(L-I7)**: lint·가짜 어댑터 케이스는 `run_selftests.py`가 도는 `common_lib`/`inspect-batch`/`run-dbjob-tests` selftest의 일반 케이스다. 실패하면 그 스위트가 red이고, 경고로 강등하지 않는다.
 
 ## 5. 아키텍처
 
@@ -542,11 +579,11 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py \
 5. 공유 SUT(공유 모드 테스트가 있을 때) + 준비 게이트(§3.2). Python 쪽 게이트·주차 SQL은 Python 어댑터 `sql_templates`에서 온다.
 6. 테스트 JVM. sys prop: 1차 `test.batch.*`, 2차 `test.schema.*`·`test.db.admin.*`, `test.db.url`, 신규 `test.dbjob.batch-map-dir`, `test.dbjob.shared.db-url`, `test.dbjob.shared.container`, `test.dbjob.service=dbjob`, `test.dbjob.inject-service=dbjob-isolated`, `test.dbjob.startup-allowance`, `test.dbjob.launcher-class`.
 7. 공유 SUT 종료 보고(테스트 중 사망이면 exit 1로 올림) → 정지 → JaCoCo exec 머지(`--server-dir` 공유, 공유 SUT exec tid `T<runId>DBJS0000`).
-8. 누수 검사: 라벨 컨테이너, 이 run의 스키마(레지스트리 ∪ `SHOW DATABASES LIKE '<base>\_T<runId>%'`, `dbj` 포함). 남으면 exit 4(삭제 안 함).
+8. 누수 검사: 라벨 컨테이너, 이 run의 스키마(레지스트리 ∪ `SHOW DATABASES` 결과 중 tid 형식 이름 ∪ **정확히 `<base>_T<runId>dbj`**, §6.10). 남으면 exit 4(삭제 안 함). PostgreSQL은 컨테이너만(§3.2 매트릭스).
 9. SIGINT/SIGTERM/타임아웃/예기치 않은 예외: 프로세스 그룹 kill → 컨테이너 정리 → 레지스트리 스키마 DROP.
 
 - `--build-override`: 2차 4종 + `DbJobInvokeRunner`를 SUT classpath로 `javac --release <N>` → `docker/bbtg-override/override.jar`. 2차·3a 실행기와 함께 쓸 때는 **마지막으로 빌드한 실행기의 jar가 남는다.** `run-dbjob-tests --build-override`는 3a `ListenerIsolationConfig`가 있으면 그것도 함께 넣는다(`run_resources.build_override(extra_sources=…)` 재사용). 그래서 3b 빌드를 마지막에 하면 세 실행기 모두 동작한다(`commands/run.md`에 기재).
-- `--probe-startup`: §2.7. `--adapter`는 강제 어댑터로 실측한다(§4.3).
+- `--probe-startup`: §2.7. `--adapter`는 강제 어댑터로 실측한다(§4.3). batch-map(kind `db_job`)이 없으면 exit 3(C-I6).
 - 종료 코드: 3a와 같다 — 0 green, 1 테스트 실패(타임아웃·0건·공유 SUT 사망 포함), 3 precheck·준비·프로브 실패·예기치 않은 예외(정리 후), 4 누수, 130 중단.
 
 ### 6.6 `check-test-code --profile dbjob` (DB1~DB7)
@@ -583,6 +620,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py \
     # entrypoint 는 2차 scheduled-inject 와 같은 PropertiesLauncher 형식 (launcher_class 는 Boot 버전으로)
 ```
 
+- PostgreSQL이면 `SPRING_DATASOURCE_URL`을 `jdbc:postgresql://db:5432/<db>?options=-c%20TimeZone=UTC`로 쓰고 `init-db/04-dbscheduler-postgresql.sql`(어댑터 렌더 결과)을 함께 산출한다(§3.2 매트릭스).
 - 기존 `db` 서비스의 `--default-time-zone=+00:00`(2차)을 그대로 쓴다. 호스트 포트는 1·2차와 같다(13307·9091). 그래서 E2E는 다른 단계 E2E와 동시에 돌리면 안 된다.
 
 ### 6.8 라우팅
@@ -612,7 +650,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py \
 | `start_shared(st, cmd)`, `report_shared_exit`, `stop_shared` | 공유 SUT | |
 | `merge_coverage(st, out_dir, server_dir, cli_jar, base_package, include_previous)` | `run_main`의 머지 블록 | |
 | `schema_sys_props`, `ddl_files_for` | sys prop·DDL | |
-| `leak_scan_base(st)` | `leak_scan`의 컨테이너·스키마 부분 | 3a `leak_scan` = base + 브로커 이름 |
+| `leak_scan_base(st, shared_suffixes)` | `leak_scan`의 컨테이너·스키마 부분 | 스키마 = 레지스트리 ∪ `filter_run_schemas`(tid 형식, 변경 없음 — 다른 run-id 배제 유지) ∪ `SHOW DATABASES` 중 `schema_prefix(base, run_id) + sfx`와 **정확히 일치**하는 이름(`sfx ∈ shared_suffixes`). 3a는 `("shr",)`, 3b는 `("dbj",)`. 3a `leak_scan` = base + 브로커 이름. 중단 경로 DROP은 레지스트리 기반이라 두 접미사 모두 `+` 기록으로 회수된다. selftest: 두 접미사 각각의 발견, 다른 run-id의 `…shr`/`…dbj` 무시, 레지스트리 잔존 DROP(크래시 회수) |
 | `teardown(st, hooks)` | `teardown` | 훅: `before_stop`(3a: LAG 경고), `interrupt_cleanup`(3a: 브로커 자원), `normal_cleanup`(3a: 사전 생성 토픽), `extra_leaks`(3a: 브로커 이름), `ok_message` |
 | `run_entry(main_fn, st, hooks)` | `main`의 try/except/finally·종료 코드 매핑 | |
 
@@ -622,8 +660,8 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py \
 
 ## 7. 데이터 흐름 (지시서 D0~D6)
 
-1. **Pre-Step**: `prepare-test-env --write-ddl docker/init-db`(`dbjob`/`dbjob-isolated`, `04-dbscheduler-<db>.sql`) → 패키징 → `run-dbjob-tests --build-override`(주입 대상이 있거나 혼합 실행이면) → `run-dbjob-tests --probe-startup`.
-2. **D0** `inspect-batch --list` → 진입점마다 `inspect-batch --dbjob <lib>:<id>`. `generation: unsupported`면 사유를 보고하고 그 진입점은 건너뛴다. `pending_choice`면 확인 질문(무응답이면 `serialized`).
+1. **Pre-Step**(C-I6 순서): `prepare-test-env --write-ddl docker/init-db`(`dbjob`/`dbjob-isolated`, `04-dbscheduler-<db>.sql`) → `inspect-batch --list` + 진입점마다 잠정 `inspect-batch --dbjob <lib>:<id>`(`version.confirmed=false`) → 패키징 → `run-dbjob-tests --build-override`(주입 대상이 있거나 혼합 실행이면) → `run-dbjob-tests --probe-startup`(잠정 batch-map에서 프로브 대상 선택).
+2. **D0** 진입점마다 `inspect-batch --dbjob <lib>:<id>`를 **다시** 실행해 확정한다(프로브의 버전·`nudge_ok`·`injection_*`·`far_future` 반영, `version.confirmed=true`). `generation: unsupported`면 사유를 보고하고 그 진입점은 건너뛴다. `pending_choice`면 확인 질문(무응답이면 `serialized`).
 3. **D1~D3** 1·2·3a와 같다: `scan-test-assets --entry`, `inspect-stack`, `plan-tests --entry-kind dbjob`, `dependency-map --entry-kind dbjob`, `find-external-calls` → `inspect-batch --external-calls`, `derive-test-data`.
 4. **D4** 코드 생성: 템플릿 복사(진입점들의 `adapter_java_class`에 해당하는 어댑터만), 클래스 `{Pascal}DbJobBlackBoxTest`, `sql/{file_stem}-setup.sql`/`-teardown.sql`(공유 모드는 tid 범위 DELETE), `wiremock/{file_stem}-…json`, 데이터는 리터럴 JSON 텍스트 블록 또는 `JavaSerial.of(…)`.
 5. **D5** `check-test-code --profile dbjob --batch-map …`.
@@ -702,7 +740,8 @@ class DbschedulerNotifyUserDbJobBlackBoxTest {
 void injectSuccess_sendMail() throws Exception {
     String tid = BatchLauncher.nextTid();
     try (TestSchema s = TestSchema.create(tid)) {
-        WireMockStubs.register(tid, "wiremock/dbscheduler-send-mail-ok.json");
+        WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-send-mail-ok.json"))
+                .replace("${TID}", tid));                                                       // 2차 API: register(String mappingJson)
         InvokeLauncher.Result r = DbJobEnv.invoke(tid, "dbscheduler-send-mail", s,
                 """
                 {"mailId":"%s-m1","to":"a@example.com","template":"WELCOME"}""".formatted(tid), Duration.ofSeconds(90));
@@ -711,6 +750,8 @@ void injectSuccess_sendMail() throws Exception {
     }
 }
 ```
+
+위 세 발췌는 `tests/validate-fixtures/dbjob-valid/`에 컴파일 가능한 클래스로 그대로 두고, 하네스 `check-test-code(dbjob-valid)`와 E2E-D1의 컴파일 단계가 함께 검사한다(C-I10). 발췌가 실제 템플릿 API와 어긋나면 그 단계가 red가 된다.
 
 ## 9. 에러 처리
 
@@ -728,6 +769,8 @@ void injectSuccess_sendMail() throws Exception {
 | 완료 시한 초과 | `AssertionError("잡 미완료: … 마지막 행=…")` + 컨테이너 State |
 | `GONE`(행 삭제·DELETED) | `AssertionError("잡 행 소실: …")` |
 | 동거 가드 발동 | 컨테이너를 띄우지 않고 `AssertionError("동거 하드코딩 스케줄 … 발화")` |
+| `--probe-startup`인데 batch-map 없음 | exit 3("inspect-batch --dbjob 을 먼저", C-I6) |
+| 시각 컬럼 형이 datetime/timestamp가 아님 | 그 lib DB 경로 `unsupported`(C-I8) |
 | 주입 러너 오류(`TaskNotFound`/`SchedulerNotStarted`/`JacksonMissing`/데이터 바인딩) | `BBTG_INVOKE … result=ERROR exception=…` → exit 1 → 테스트는 `invoke().error()`로 진단 |
 | 공유 SUT 테스트 중 사망 | 테스트 결과와 무관하게 exit 1 + exit code·OOMKilled·로그 tail(3a M1) |
 | 정상 종료 후 컨테이너·스키마 잔존 | exit 4 + 목록(삭제 안 함) |
@@ -776,9 +819,10 @@ Spring Boot 3.5.16(JobRunr 9.0.1 starter의 빌드 기준과 일치 — plan에�
   - `check-test-code dbjob` valid/invalid
 - selftest 신설 2종으로 **21스위트**가 된다.
   - `run-dbjob-tests`: 가짜 docker, 게이트·주차 SQL 조립, 레지스트리·누수·SIGINT, precheck, `--dry-run`, **가짜 어댑터 실행기 케이스**(§4.5)
-  - `generate-dbjob-tests`: `DbJobEnv --dry-run`(DB 없음), `FakeAdapter` 컴파일·디스패치, `JavaSerial` JDK 제한, `DbJobInvokeRunner` 컴파일(db-scheduler jar 없이)
+  - `generate-dbjob-tests`: `DbJobEnv --dry-run`(DB 없음), `FakeAdapter` 컴파일·디스패치, `JavaSerial` JDK 제한, `DbJobInvokeRunner` 컴파일(db-scheduler jar 없이), `parseInvoke` 접두 필터(두 줄 stdout, C-I1), `InvokeLauncher` 2차 argv 불변 + dbjob argv(C-I2)
 - 기존 selftest 확장:
-  - `common_lib`: `dbjob_adapter_contract`(등록된 모든 어댑터 파라미터화), `dbjob_sql_parity`(Java `--dump-sql` ↔ Python, JDK 17 없으면 SKIP), 어댑터 격리 lint, `shared_sut` 단위
+  - `common_lib`: `dbjob_adapter_contract`(등록된 모든 어댑터 + `fake_v1`·`fake_v2` 파라미터화), `dbjob_sql_parity`(Java `--dump-sql` ↔ Python, 빈 keep 목록·`far_future` 변형·capabilities 포함, JDK 17 없으면 SKIP), 어댑터 격리 lint(red, L-I7), DDL 렌더(비기본 테이블 이름·잘못된 식별자 fail-closed, G-I4), `shared_sut` 단위(누수 접미사 `shr`/`dbj`, G-I5)
+  - 2차 `generate-scheduled-tests`: `bbtg.invoke.mode` 기본값에서 기존 기대값 불변, `block-only`에서 `BBTG_INVOKE` 미출력
   - `inspect-batch`: `dbjob_judge` §3.1 표 전 행, 가짜 어댑터 판정, `registry.select` 표
   - `check-test-code`: DB1~DB7 위반 각 1건 이상
   - `prepare-test-env`, `plan-tests`, `entry_point`
@@ -831,6 +875,8 @@ Spring Boot 3.5.16(JobRunr 9.0.1 starter의 빌드 기준과 일치 — plan에�
 - 주차할 수 없는 동거 잡(`recurringWithPersistentSchedule`, 동적 id)은 막지 못한다. 대상 테이블과 겹치면 공유 상관 모드를 쓰지 않는다.
 - 하드코딩 db-scheduler `FixedDelay`는 기동 즉시 실행된다. 대상이면서 지연이 관측 창 이하면 생성하지 않는다. 비대상이면서 대상 테이블을 쓰면 대상을 생성하지 않는다.
 - 하드코딩 짧은 one-time 재시도는 첫 실패 관측 전에 재시도가 돌았을 수 있다(요청 수 `≥ 1`로만 단언).
+- 주입 경로에서 대상 테이블과 겹치지 않는 비대상 `FixedDelay`는 기동 직후 러너의 주차보다 먼저 1회 실행될 수 있다(잔여 경쟁, 단언 영향 없음 — C-I11).
+- 정적 판정을 통과한 대상이라도 테스트 시각이 우연히 대상·동거 잡의 예정 시각과 겹치면 런타임 가드가 즉시 실패시킨다. 환경적 실패이므로 다른 시각에 재실행한다.
 - 멀티 노드 경쟁, heartbeat 회수, 우선순위 순서는 검증하지 않는다.
 - DB 규칙은 헬퍼 메서드 안 호출을 추적하지 않는다.
 - 설정 해석은 `application*`, 프로필, `--prop`까지다. 환경 변수·Config Server 값은 `--prop`으로 지정해야 한다.
@@ -839,22 +885,22 @@ Spring Boot 3.5.16(JobRunr 9.0.1 starter의 빌드 기준과 일치 — plan에�
 
 모든 항목은 미구현(계획)이다. 순서는 plan이 정한다. 단 #1(추출)은 3b 기능보다 먼저 별도 커밋으로 한다.
 
-| # | 항목 | 컴포넌트 | 검증 |
-|---|---|---|---|
-| 0 | `entry_point.py` kind `db_job`, `dbjob_file_stem`, `load_batch_map` 분기 | common_lib | selftest |
-| 1 | `shared_sut.py` 추출 + `run-listener-tests` import 전환 | common_lib, run-listener-tests | 3a selftest 불변, 하네스 리스너 10, E2E-D17 |
-| 2 | fixture `springboot-dbjob` + 정적 전용 소스 + 하네스 10케이스(red) | tests | run_tests |
-| 3 | E2E 스켈레톤 D1~D17(red) | tests/e2e/dbjob | — |
-| 4 | `dbjob_adapters/`(base·jobrunr_v9·dbscheduler_v16·registry·DDL) + 계약 selftest + 가짜 어댑터 + 격리 lint | common_lib | selftest |
-| 5 | `inspect-batch --dbjob`(`detect_dbjob.py`, `dbjob_judge.py`, `--dbjob-isolation`, `--adapter`) | inspect-batch | selftest + 하네스 |
-| 6 | `prepare-test-env` dbjob 섹션·서비스 2개·DDL·`INFRA_DDL_MARKERS` | prepare-test-env, common_lib | selftest + 하네스 |
-| 7 | `plan-tests`/`dependency-map`/`derive-test-data`/`scan-test-assets` kind 분기 | 각 스킬 | selftest + 하네스 |
-| 8 | `check-test-code --profile dbjob` DB1~DB7 | check-test-code | selftest + validate-fixtures |
-| 9 | 템플릿 `DbJobEnv`·`DbJobAdapter`+2구현·`JavaSerial`·`InvokeLauncher` 오버로드·`DbJobInvokeRunner` + SQL parity | generate-dbjob-tests | selftest(dry-run, 가짜 어댑터) |
-| 10 | `run-dbjob-tests`(게이트·주차·프로브·누수·SIGINT·build-override) | run-dbjob-tests | selftest(가짜 docker, 가짜 어댑터) |
-| 11 | 지시서 SKILL.md(어댑터 추가 가이드 포함) + 라우팅 + `generate-tests` 헬퍼 안내 | generate-dbjob-tests, commands | E2E-D16 |
-| 12 | 고정 산출물 + Docker E2E D1~D15 + `examples/dbjob/` | — | E2E |
-| 13 | README/plugin 1.5.0/CI + 최종 회귀 + 매트릭스 100% | docs | E2E-D16·D17 |
+| # | 항목 | 컴포넌트 | 선행(의존) | 검증 |
+|---|---|---|---|---|
+| 0 | `entry_point.py` kind `db_job`, `dbjob_file_stem`, `load_batch_map` 분기 | common_lib | — | selftest |
+| 1 | `shared_sut.py` 추출 + `run-listener-tests` import 전환(누수 접미사 매개변수화 포함) | common_lib, run-listener-tests | — (**3b 기능 커밋보다 먼저 별도 커밋**) | 3a selftest 불변, 하네스 리스너 10, E2E-D17 |
+| 2 | fixture `springboot-dbjob` + 정적 전용 소스 + `dbjob-valid` 발췌 + 하네스 10케이스(red) | tests | 0 | run_tests |
+| 3 | E2E 스켈레톤 D1~D17(red) | tests/e2e/dbjob | 2 | — |
+| 4 | `dbjob_adapters/`(base·capabilities·jobrunr_v9·dbscheduler_v16·registry·DDL 렌더) + 계약 selftest + 가짜 어댑터 2종 + 격리 lint | common_lib | 0 | selftest |
+| 5 | `inspect-batch --dbjob`(`detect_dbjob.py`, `dbjob_judge.py`, `--dbjob-isolation`, `--adapter`) | inspect-batch | 4 | selftest + 하네스 |
+| 6 | `prepare-test-env` dbjob 섹션·서비스 2개·DDL·PostgreSQL URL·`INFRA_DDL_MARKERS` | prepare-test-env, common_lib | 4 | selftest + 하네스 |
+| 7 | `plan-tests`/`dependency-map`/`derive-test-data`/`scan-test-assets` kind 분기 | 각 스킬 | 0, 5 | selftest + 하네스 |
+| 8 | `check-test-code --profile dbjob` DB1~DB7 | check-test-code | 5 | selftest + validate-fixtures |
+| 9 | 템플릿 `DbJobEnv`·`DbJobAdapter`+2구현·`JavaSerial`·`InvokeLauncher` `Spec` 매개변수화·`parseInvoke` 접두·`BbtgOverrideConfig` `block-only`·`DbJobInvokeRunner` + SQL parity | generate-dbjob-tests, generate-scheduled-tests | 4 | selftest(dry-run, 가짜 어댑터, 2차 argv 불변) |
+| 10 | `run-dbjob-tests`(게이트·주차·프로브·누수·SIGINT·build-override·PostgreSQL 분기) | run-dbjob-tests | 1, 4, 5, 9 | selftest(가짜 docker, 가짜 어댑터) |
+| 11 | 지시서 SKILL.md(어댑터 추가 가이드 포함) + 라우팅 + `generate-tests` 헬퍼 안내 | generate-dbjob-tests, commands | 5, 9, 10 | E2E-D16 |
+| 12 | 고정 산출물 + Docker E2E D1~D15 + `examples/dbjob/` | — | 2~11 | E2E |
+| 13 | README/plugin 1.5.0/CI + 최종 회귀 + 매트릭스 100% | docs | 12 | E2E-D16·D17 |
 
 ## 14. 리스크와 대응
 
@@ -870,3 +916,31 @@ Spring Boot 3.5.16(JobRunr 9.0.1 starter의 빌드 기준과 일치 — plan에�
 | Python·Java SQL 템플릿 불일치 | 게이트와 테스트가 다른 행을 봄 | `dbjob_sql_parity` selftest |
 | 세 실행기의 `override.jar` 덮어쓰기 | 3a 폴백·2차 주입 기동 실패 | 3b `--build-override`가 3a 소스까지 포함, `commands/run.md`에 "dbjob 빌드를 마지막에" 명시 |
 | db-scheduler `priority` 컬럼이 NOT NULL인 사용자 DDL | INSERT 실패 | 어댑터 `insertOneTime`은 `priority` 생략이 기본. 프로브 ②가 컬럼 nullability를 읽어 NOT NULL이면 `priority` 포함 템플릿 변형을 선택한다(어댑터 내부 분기) |
+
+## 15. 3-벤더 리뷰 반영 내역
+
+### 1라운드 (초안, 2026-10-19) — Claude Sonnet(`design-doc-reviewer`), GPT(kiro gpt-5.6-terra), Gemini 슬롯(agy 타임아웃 → kiro glm-5 폴백)
+
+| 지적 | 판정 | 반영 / 근거 |
+|---|---|---|
+| Sonnet C-I1 (critical) = GPT G-I1 — `BbtgOverrideConfig`가 `target=none`에서도 `BBTG_INVOKE … OK`를 찍고 `parseInvoke`가 첫 줄을 읽어 거짓 판정 | 반영 | `bbtg.invoke.mode=block-only`(기본 불변)로 출력 소유자를 `DbJobInvokeRunner` 하나로, 파서는 `dbscheduler:` 접두만 수용, 두 줄 stdout selftest(§2.3) |
+| Sonnet C-I2 — `InvokeLauncher.buildCommand`가 서비스·sources·target·exit을 하드코딩 | 반영 | `Spec` 매개변수화, 기존 시그니처 위임, 2차 argv 바이트 불변 selftest(§3.3) |
+| Sonnet C-I3 — db-scheduler nudge 대상의 재실행 가드 부재 | 반영 | 정적 `min_gap_s ≤ W` → `target_reexec`, 런타임 다음 발화 가드, 완료 뒤 `parkTarget` 재주차(§2.5) |
+| Sonnet C-I4 — 정적·런타임 가드 불일치(JobRunr interval은 경고만) | 반영 | 하드코딩 interval·cron 최소 간격 ≤ W → `unsupported`. 런타임 가드는 우연한 근접 발화 전용, "환경적" 메시지(§2.5) |
+| Sonnet C-I5 — kind 리터럴 분기로는 버전 지침을 지킬 수 없음 | 반영 | `capabilities(kind)`·`trigger_steps` 계약, 판정표를 능력값으로 재작성, 약속 범위 축소(같은 모양 변화만), 의미론이 다른 `fake_v2`, kind 리터럴 lint(§3.1·§4.1·§4.2·§4.4·§4.5) |
+| Sonnet C-I6 — 프로브가 batch-map을 필요로 하는데 Pre-Step 순서가 역전 | 반영 | 잠정 `--dbjob` → 프로브 → 재판정 확정, batch-map 없는 프로브 exit 3(§2.7·§7) |
+| Sonnet C-I7 — 빈 keep 목록 `NOT IN ()`, 이미 주차된 행 재집계 | 반영 | 빈 목록이면 절 생략, `<> far_future`로 집계, 연속 2회 0, parity 케이스(§2.5) |
+| Sonnet C-I8 — MySQL `TIMESTAMP` 컬럼은 2099 불가 | 반영 | 프로브 ②가 `DATA_TYPE` 실측 → `far_future` 2037-12-31 또는 미지원 형 `unsupported`(§2.5·§2.7) |
+| Sonnet C-I9 — one-time INSERT의 `consecutive_failures` NULL | 반영 | 0 명시, priority 생략 유지, 프로브 nullability 확인(§2.1·§2.7) |
+| Sonnet C-I10 — §8 예제가 없는 `WireMockStubs.register(tid, path)` API 사용 | 반영 | 실제 `register(String)` + 리소스 로드·`${TID}` 치환, 발췌를 `dbjob-valid`로 두고 E2E-D1·하네스가 컴파일(§8) |
+| Sonnet C-I11 — 주입 경로에 기동 전 가드·동거 충돌 규칙 누락 | 반영 | `invoke`에도 cron 가드, 겹치는 `FixedDelay`는 주입도 `coexisting_conflict`, 비중첩 잔여 경쟁 문서화(§2.3·§12) |
+| GPT G-I2 — PostgreSQL `serialized`의 구체 동작 부재 | 반영 | §3.2 방언 매트릭스(run 스키마 없음, URL·TZ, DDL 확인, psql 실행기, 권한·누수), §6.7 compose URL |
+| GPT G-I3 — `injection.supported` 정의와 `JacksonMissing` 런타임 오류 모순 | 반영 | 정의 = 로더 ∧ override 기동 ∧ JSON 바인딩(프로브 ⑤ 실측), `JacksonMissing`은 방어 코드(§2.3·§2.7) |
+| GPT G-I4 — 비기본 테이블 이름에서 고정 DDL 파일이 틀림 | 반영 | 어댑터 `ddl()`이 `meta`로 렌더링, 식별자 검증 실패 시 fail-closed(§4.1) |
+| GPT G-I5 — `dbj` 공유 스키마가 기존 누수 필터(tid 형식)에 안 잡힘 | 반영 | `leak_scan_base(st, shared_suffixes)` 정확 일치 합집합, 다른 run-id 배제 유지, 발견·크래시 회수 selftest(§6.5·§6.10) |
+| glm-5 L-I7 — lint가 경고로 끝날 수 있음 | 반영 | `run_selftests.py` 일반 케이스, 실패 = red(§4.5) |
+| glm-5 L-I8 — 상태 리터럴의 출처 불명확 | 반영 | 템플릿 리터럴은 `meta.states` 등에서 렌더링된다는 예시(§2.1) |
+| glm-5 L-I10 — 추적표에 의존 관계 없음 | 반영 | §13에 선행(의존) 열 |
+| glm-5 L-I6 — `shared_sut` 추출을 별도 선행 작업으로 | 부분 반영 | 별도 문서는 만들지 않고 §13 #1을 "3b 기능 커밋보다 먼저 별도 커밋" 선행 의존으로 명시 |
+| glm-5 L-I1·I3·I4·I5·I9 — 참조 파일(`dbjob_adapters/`, `shared_sut.py`, 템플릿, fixture 등)이 저장소에 없음 | 기각 | 이 spec이 정의하는 계획 산출물이다. §13 추적표가 이미 "미구현(계획)"으로 표시한다 |
+| glm-5 L-I2 | 기각 | 리뷰어가 스스로 철회했다 |
