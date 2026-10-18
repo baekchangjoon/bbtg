@@ -91,6 +91,10 @@ def test_class(lib, name):
 
 
 SETTLE, WEEKLY, CHAIN, PURGE, PSYNC, NOTIFY, MAIL, REBUILD = [test_class(l, n) for l, n, _ in ENTRIES]
+# REQ-377c: 같은 D8 에서 도는 isolated rebuild-cache 집계 테스트는 별도 클래스 + 메서드 aggregate_rebuildCache 로 못박는다
+# (batch-map 은 진입점당 isolation 이 하나라 serialized 판정 클래스와 isolated 판정 클래스가 따로 실행돼야 한다)
+REBUILD_ISOLATED = "DbschedulerRebuildCacheIsolated" + SUFFIX
+REBUILD_ISOLATED_TEST = "aggregate_rebuildCache"
 SUPPORT_CLASSES = ("DbJobEnv", "DbJobAdapter", "JobRunr9Adapter", "DbScheduler16Adapter", "JavaSerial", "BatchLauncher", "Db",
                    "SchemaDb", "TestSchema", "MiniJson", "WireMockStubs", "CronEval", "InvokeLauncher")
 DIAGNOSTICS = ("HeartbeatFirstRunDiagnosticTest", "GuardDiagnosticTest", "LeakSchemaDiagnosticTest", "SigintMarkerDiagnosticTest")
@@ -252,8 +256,8 @@ def now_utc():
     return datetime.now(timezone.utc)
 
 
-def apply_time_avoidance(now=None):
-    """--all/--regression 시작 시 호출. abort 면 exit 3. 판단과 대기 시간을 로그에 남긴다 (REQ-396a)."""
+def apply_time_avoidance(now=None, sleep=time.sleep):
+    """--all/--regression 시작 시 호출. abort 면 exit 3. 판단과 대기 시간을 로그에 남긴다 (REQ-396a). 대기한 초를 돌려준다."""
     now = now or now_utc()
     verdict, val = time_avoidance(now)
     nexts = ", ".join("%s %s" % (n, next_fire(k, hm, now).strftime("%a %H:%M")) for n, k, hm in FIXTURE_FIRES)
@@ -263,7 +267,10 @@ def apply_time_avoidance(now=None):
         sys.exit(3)
     if verdict == "wait":
         print("시각 회피: %d초 대기 후 시작" % val, flush=True)
-        time.sleep(val)
+        sleep(val)
+        log(["REQ-396b"], "E2E-ALL", "시각 회피 대기 %d초 (REQ-386 소요 시간에서 제외)" % val, "INFO")
+        return val
+    return 0
 
 
 # ---------------------------------------------------------------- 검증 대상 선택자 (G3)
@@ -566,11 +573,55 @@ def self_check():
         chk(["SELF"], "extract_json 은 앞뒤 안내문을 건너뛴다", extract_json('안내 {"a": {"b": 1}} 끝'), {"a": {"b": 1}})
     finally:
         shutil.rmtree(base, ignore_errors=True)
+    # 1: 시각 회피 대기는 주입한 sleep 으로 확인 (실제로 자지 않는다) — 대기한 초를 돌려주고 로그에 남긴다
+    slept = []
+    waited = apply_time_avoidance(at("2026-10-25T03:55:00"), sleep=slept.append)
+    chk(["REQ-396b"], "apply_time_avoidance: 일요일 03:55 -> 360초 대기를 반환·sleep 호출", (waited, slept), (360, [360]))
+    slept2 = []
+    chk(["REQ-396a"], "apply_time_avoidance: 수요일 12:00 -> 대기 0, sleep 미호출", (apply_time_avoidance(at("2026-10-21T12:00:00"), sleep=slept2.append), slept2), (0, []))
+    # 2: 가드 batch-map 사본의 cron6 는 리스트
+    gd = {"coexisting": [{"id": "weekly-report", "cron6": ["0 0 3 * * MON"]}, {"id": "heartbeat", "cron6": []}]}
+    chk(["REQ-337f"], "patch_guard_batch_map: weekly-report 항목만 cron6 를 [cron6] 리스트로 교체",
+        (patch_guard_batch_map(gd), gd["coexisting"][0]["cron6"], gd["coexisting"][1]["cron6"], len(GUARD_CRON6.split()) == 6), (1, [GUARD_CRON6], [], True))
+    # 3: block-only 실효 판정
+    chk(["REQ-376c"], "forbidden_invoke_lines: target=none 줄 검출 / 부재",
+        (len(forbidden_invoke_lines(["a\nBBTG_INVOKE target=none x\n"])), forbidden_invoke_lines(["BBTG_INVOKE target=notify-user\n"])), (1, []))
+    # 6: 부록 C 기준선 비교
+    ok_out = "".join("  ok %-24s %d/%d passed\n" % (n, b, b) for n, b in SELFTEST_BASELINE.items())
+    chk(["REQ-381e"], "parse_selftest_counts + baseline_problems: 기준선 이상·실패 0 -> 문제 없음", baseline_problems(parse_selftest_counts(ok_out)), [])
+    low = ok_out.replace("%-24s %d/%d passed" % ("inspect-batch", 378, 378), "%-24s %d/%d passed" % ("inspect-batch", 377, 377))
+    fail = ok_out.replace("%-24s %d/%d passed" % ("plan-tests", 163, 163), "%-24s %d/%d passed" % ("plan-tests", 160, 163))
+    chk(["REQ-381e"], "기준선 미달·실패·스위트 누락 검출", (baseline_problems(parse_selftest_counts(low)), baseline_problems(parse_selftest_counts(fail)),
+        baseline_problems({})[:1]), (["inspect-batch: 377 < 기준선 378"], ["plan-tests: 160 < 기준선 163", "plan-tests: 실패 3"], ["assess-coverage: 출력에 없음"]))
+    # 7: SIGTERM 핸들러
+    prev = signal.getsignal(signal.SIGTERM)
+    try:
+        install_signal_handlers()
+        installed = signal.getsignal(signal.SIGTERM) is _on_sigterm
+        try:
+            _on_sigterm(signal.SIGTERM, None)
+            code = None
+        except SystemExit as e:
+            code = e.code
+        chk(["REQ-385"], "SIGTERM 핸들러 설치 + 호출 시 SystemExit(143) (finally/teardown 경유)", (installed, code), (True, 143))
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+    # 8: isolated 집계 보조 클래스는 본 진입점 stem 과 짝지어진다
+    chk(["REQ-377c"], "stem_of_class_file: ...RebuildCacheIsolated -> dbscheduler-rebuild-cache",
+        (stem_of_class_file(REBUILD_ISOLATED + ".java"), stem_of_class_file(REBUILD + ".java")), ("dbscheduler-rebuild-cache", "dbscheduler-rebuild-cache"))
     print("self-check: %d 실패" % len(fails) if fails else "self-check: 전부 통과", flush=True)
     return 1 if fails else 0
 
 
 # ---------------------------------------------------------------- cases
+
+def stem_of_class_file(name):
+    """테스트 파일명 → batch-map stem. `...IsolatedDbJobBlackBoxTest`(REQ-377c 보조 클래스)는 본 진입점의 stem 을 쓴다 (순수 함수)."""
+    base = name[:-len(SUFFIX + ".java")]
+    if base.endswith("Isolated"):
+        base = base[:-len("Isolated")]
+    return kebab(base)
+
 
 def case_d1(ws):   # REQ-369a~d  (C13)
     frozen = ws / ".bbtg/artifacts/batch-map"
@@ -602,7 +653,7 @@ def case_d1(ws):   # REQ-369a~d  (C13)
     bad = []
     selected = blackbox_tests(ws)
     for tfile in selected:
-        s = kebab(tfile.name[:-len(SUFFIX + ".java")])
+        s = stem_of_class_file(tfile.name)
         p = sh([sys.executable, str(SKILLS / "check-test-code/cli.py"), "--profile", "dbjob", "--batch-map", str(frozen / (s + ".json")),
                 "--java-file", str(tfile), "--internal-package", BASE_PACKAGE], ws)
         if p.returncode != 0:
@@ -686,6 +737,9 @@ def case_d2b(ws):   # REQ-380 (C14)
             "--restart-cmd", "docker compose -f %s -p %s build dbjob dbjob-isolated" % (COMPOSE_FILE, COMPOSE_PROJECT),
             "--test-cmd", test_cmd, "--work-dir", "."], ws, timeout=3600, env=java_env())
     out = m.stdout + m.stderr
+    mdir = ws / ".bbtg/artifacts/mutation"
+    mrecs = sorted(f.name for f in mdir.rglob("*") if f.is_file()) if mdir.exists() else []
+    log(["REQ-380c"], "E2E-D2b", "assess-mutation 기록이 mutation/ 에 존재 (판정은 정보용): %s" % mrecs[:3], "PASS" if mrecs else "FAIL 기록 없음 rc=%s\n%s" % (m.returncode, out[-600:]))
     verdict = re.search(r"verdict[\"']?\s*[:=]\s*[\"']?(PASS|FAIL|UNDETERMINED)", out)
     log(["REQ-380"], "E2E-D2b", "assess-mutation(notify-user 핸들러) 판정 기록 — 정보용, 게이트 아님 (F-I14): verdict=%s rc=%s" % (verdict.group(1) if verdict else None, m.returncode), "INFO")
 
@@ -696,6 +750,18 @@ def heartbeat_probe(ws):
     out = p.stdout + p.stderr
     m = re.search(r"BBTG_E2E_HEARTBEAT original_scheduled_at=(\S+) started_at=(\S+)", out)
     return p.returncode, (m.group(1) if m else None), (m.group(2) if m else None), out
+
+
+def adapter_immediate_initial(adapter_id="jobrunr_v9", raw="PT30S"):
+    """Python 레지스트리 어댑터의 parse_schedule(raw).immediate_initial (REQ-372b). 조회 실패는 None."""
+    code = ("import sys, json; sys.path.insert(0, 'skills'); from common_lib.dbjob_adapters import registry; "
+            "a = registry.by_id(%r)(); r = a.parse_schedule(%r); "
+            "print(json.dumps(r.get('immediate_initial') if isinstance(r, dict) else getattr(r, 'immediate_initial')))" % (adapter_id, raw))
+    p = sh([sys.executable, "-c", code], REPO)
+    try:
+        return json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else None
+    except ValueError:
+        return None
 
 
 def case_d3(ws):   # REQ-330d, 331f, 336d, 371, 372, 404e (+ D15 REQ-343c)
@@ -720,6 +786,10 @@ def case_d3(ws):   # REQ-330d, 331f, 336d, 371, 372, 404e (+ D15 REQ-343c)
     lead = (_ts(original) - _ts(started)).total_seconds() if original and started else None
     log(["REQ-372b"], "E2E-D3", "heartbeat 원래 scheduledAt >= 컨테이너 기동 + 20초 (lead=%s)" % lead,
         "PASS" if rc == 0 and lead is not None and lead >= 20 else "FAIL rc=%s original=%s started=%s\n%s" % (rc, original, started, hout[-1200:]))
+    imm = adapter_immediate_initial()
+    measured_deferred = lead is not None and lead >= 20
+    log(["REQ-372b"], "E2E-D3", "실측(첫 실행 지연=%s)과 어댑터 parse_schedule('PT30S').immediate_initial=%s 일치 (immediate_initial=False 여야 한다)" % (measured_deferred, imm),
+        "PASS" if imm is False and measured_deferred else "FAIL immediate_initial=%s measured_deferred=%s" % (imm, measured_deferred))
 
 
 def case_d4(ws):   # REQ-332, 336d, 337d, 373, 404e
@@ -763,6 +833,16 @@ def case_d6(ws):   # REQ-316d, 375
             ib_dbjob(ws, name)
 
 
+def forbidden_invoke_lines(texts):
+    """REQ-376c: 텍스트들에서 `BBTG_INVOKE target=none` 줄을 모은다 (block-only 실효면 없어야 한다, 순수 함수)."""
+    return [ln for t in texts for ln in t.splitlines() if "BBTG_INVOKE target=none" in ln]
+
+
+def surefire_texts(ws):
+    d = ws / "target" / "surefire-reports"
+    return [f.read_text(errors="replace") for f in sorted(d.glob("*")) if f.is_file() and f.suffix in (".txt", ".xml")] if d.exists() else []
+
+
 def case_d7(ws):   # REQ-341d, 341f, 349, 376
     b = run_dbjob_tests(ws, "", ["--build-override"])
     jar = ws / "docker/bbtg-override/override.jar"
@@ -771,6 +851,8 @@ def case_d7(ws):   # REQ-341d, 341f, 349, 376
     miss = has_tests(ctx["results"], MAIL, ["injectSuccess_sendMail", "injectFailure_sendMail"])
     log(["REQ-341d", "REQ-341f", "REQ-376"], "E2E-D7", "주입 폴백: injectSuccess(MAIL_LOG SENT) + injectFailure(WireMock 5xx -> TaskFailed, exit 1) green, EXPIRING_ITEM 불변은 테스트 안에서 단언",
         "PASS" if ok and not miss else "FAIL missing=%s\n%s" % (miss, tail(ctx)))
+    bad = forbidden_invoke_lines([ctx["out"]] + surefire_texts(ws))
+    log(["REQ-376c"], "E2E-D7", "실행기 출력·surefire stdout 에 'BBTG_INVOKE target=none' 줄 없음 (block-only 실효)", "PASS" if not bad else "FAIL %s" % bad[:3])
 
 
 def case_d8(ws):   # REQ-319e, 377
@@ -780,10 +862,15 @@ def case_d8(ws):   # REQ-319e, 377
         ok, ctx = run_group(ws, "E2E-D8", [REBUILD], {REBUILD: 4})
         recs = records_with(ctx["records"], "rebuild-cache")
         pairs = overlapping_pairs(recs) if len(recs) >= 4 else -1
-        log(["REQ-377"], "E2E-D8", "serialized rebuild-cache 4개 테스트 green (차분 단언)", "PASS" if ok else "FAIL\n" + tail(ctx))
-        log(["REQ-377"], "E2E-D8", "run record %d개(>= 4) [started_at, ended_at] 비중첩 (WRITE 락)" % len(recs), "PASS" if len(recs) >= 4 and pairs == 0 else "FAIL records=%d overlapping_pairs=%d" % (len(recs), pairs))
+        log(["REQ-377b"], "E2E-D8", "serialized rebuild-cache 4개 테스트 green (차분 단언)", "PASS" if ok else "FAIL\n" + tail(ctx))
+        log(["REQ-377a"], "E2E-D8", "run record %d개(>= 4) [started_at, ended_at] 비중첩 (WRITE 락; isolated 집계 테스트의 tid 는 별도 호출이라 포함되지 않는다)" % len(recs),
+            "PASS" if len(recs) >= 4 and pairs == 0 else "FAIL records=%d overlapping_pairs=%d" % (len(recs), pairs))
     finally:
-        ib_dbjob(ws, "dbscheduler:rebuild-cache")
+        ib_dbjob(ws, "dbscheduler:rebuild-cache")                       # 기본(isolated) 판정으로 되돌린 뒤 isolated 집계 테스트를 돌린다
+    ok2, ctx2 = run_group(ws, "E2E-D8", [REBUILD_ISOLATED], {REBUILD_ISOLATED: 1})
+    miss2 = has_tests(ctx2["results"], REBUILD_ISOLATED, [REBUILD_ISOLATED_TEST])
+    log(["REQ-377c"], "E2E-D8", "isolated rebuild-cache %s.%s (집계값 정확 일치) green" % (REBUILD_ISOLATED, REBUILD_ISOLATED_TEST),
+        "PASS" if ok2 and not miss2 else "FAIL missing=%s\n%s" % (miss2, tail(ctx2)))
 
 
 def case_d9a(ws):   # REQ-313, 321, 322 (정적, Docker 불필요)
@@ -807,6 +894,19 @@ def case_d9a(ws):   # REQ-313, 321, 322 (정적, Docker 불필요)
             "PASS" if verdicts and all(g == "unsupported" and r.startswith(want) for _, g, r in verdicts) else "FAIL listed=%s verdicts=%s" % (names, verdicts))
 
 
+GUARD_CRON6 = "*/10 * * * * *"       # 10초마다 발화 — 기동~주차 구간(allowance + 2 x poll + 10초 >= 16초) 안에 항상 다음 발화가 든다
+
+
+def patch_guard_batch_map(d, cron6=GUARD_CRON6):
+    """batch-map dict 의 coexisting[] 중 weekly-report 항목의 cron6 를 리스트 [cron6] 로 바꾼다 (spec §6.1: cron6 는 리스트). 바꾼 항목 수."""
+    hit = 0
+    for c in d.get("coexisting") or []:
+        if "weekly-report" in json.dumps(c):
+            c["cron6"] = [cron6]
+            hit += 1
+    return hit
+
+
 def case_d9b(ws):   # REQ-337f
     src = ws / ".bbtg/artifacts/batch-map"
     guard = ws / ".bbtg/artifacts/batch-map-guard"
@@ -814,13 +914,9 @@ def case_d9b(ws):   # REQ-337f
     shutil.copytree(src, guard)
     f = guard / "jobrunr-settle-daily.json"
     d = json.loads(f.read_text(encoding="utf-8"))
-    fire = datetime.now(timezone.utc) + timedelta(seconds=20)
-    cron6 = "%d %d %d * * *" % (fire.second, fire.minute, fire.hour)
-    hit = 0
-    for c in d.get("coexisting") or []:
-        if "weekly-report" in json.dumps(c):
-            c["cron6"] = cron6
-            hit += 1
+    # 지금+20초 고정 시각은 mvn·실행기 기동(수십 초)이 지난 뒤라 가드 창을 놓친다 — 창 안에 항상 발화가 드는 10초 주기로 바꾼다
+    cron6 = GUARD_CRON6
+    hit = patch_guard_batch_map(d, cron6)
     f.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
     if not hit:
         return log(["REQ-337f"], "E2E-D9", "② batch-map 사본에 weekly-report 동거 항목 없음", "FAIL coexisting=%s" % d.get("coexisting"))
@@ -829,7 +925,7 @@ def case_d9b(ws):   # REQ-337f
     out = p.stdout + p.stderr
     started = sh(["docker", "ps", "-aq", "--filter", "label=bbtg.run=" + RUN_ID, "--filter", "name=^bbtg-%s-T" % RUN_ID], REPO).stdout.split()
     started_recs = [r for r in run_records(ws, exclude=rec_before) if r.get("container")]
-    log(["REQ-337f"], "E2E-D9", "② 사본 cron6=지금+20초(%s) -> '%s' AssertionError, 테스트별 인스턴스 컨테이너 미기동" % (cron6, GUARD_MSG),
+    log(["REQ-337f"], "E2E-D9", "② 사본 cron6=[%s] -> '%s' AssertionError, 테스트별 인스턴스 컨테이너 미기동" % (cron6, GUARD_MSG),
         "PASS" if p.returncode == 0 and GUARD_MSG in out and "BBTG_E2E_GUARD" in out and not started and not started_recs
         else "FAIL rc=%s msg=%s containers=%s records=%s\n%s" % (p.returncode, GUARD_MSG in out, started, len(started_recs), out[-1200:]))
 
@@ -1017,13 +1113,44 @@ def check_extract_first():
     return anc.returncode == 0, "shared_sut=%s cli=%s" % (shared[:8], cli[:8])
 
 
-def _d17_steps():
-    """D17 단계 목록: (REQ-ID, 설명, 실행 함수 -> (통과, 상세)). 순서가 곧 fail-fast 순서다."""
-    steps = []
+SELFTEST_BASELINE = {"assess-coverage": 55, "check-test-code": 203, "common_lib": 137, "dependency-map": 50, "derive-test-data": 55,
+                     "find-external-calls": 37, "generate-listener-tests": 108, "generate-scheduled-tests": 131, "inspect-batch": 378,
+                     "mutate-red-params": 54, "plan-tests": 163, "prepare-test-env": 107, "run-batch-job": 67, "run-listener-tests": 102,
+                     "run-scheduled-job": 87, "server-coverage": 38, "troubleshoot-failures": 33}      # 부록 C (3a HEAD 9401c69 실측)
 
-    def step(reqs, desc):
+
+def parse_selftest_counts(text):
+    """run_selftests 출력 → {스위트: (통과, 전체)} (순수 함수). 요약 줄 형식 `✅ name  N/M passed[, K skipped]`."""
+    out = {}
+    for m in re.finditer(r"^\s*\S+\s+([A-Za-z0-9_\-]+)\s+(\d+)/(\d+) passed", text, re.M):
+        out[m.group(1)] = (int(m.group(2)), int(m.group(3)))
+    return out
+
+
+def baseline_problems(counts, baseline=SELFTEST_BASELINE):
+    """부록 C 기준선 대비 문제 목록 (순수 함수): 스위트 누락, 통과 수 < 기준선, 실패(통과 != 전체)."""
+    probs = []
+    for name, base in baseline.items():
+        if name not in counts:
+            probs.append("%s: 출력에 없음" % name)
+            continue
+        passed, total = counts[name]
+        if passed < base:
+            probs.append("%s: %d < 기준선 %d" % (name, passed, base))
+        if passed != total:
+            probs.append("%s: 실패 %d" % (name, total - passed))
+    return probs
+
+
+def _d17_steps():
+    """D17 단계 목록: (REQ-ID, 설명, 실행 함수 -> (통과, 상세), JDK17 필요 여부). 독립 단계는 모두 실행한다 (fail-fast 없음).
+    진짜 선행 실패(JDK != 17)일 때만 JDK 가 필요한 단계를 건너뛴다."""
+    steps = []
+    cache = {}
+
+    def step(reqs, desc, needs_jdk=False):
         def deco(fn):
-            steps.append((reqs, desc, fn))
+            steps.append((reqs, desc, fn, needs_jdk))
             return fn
         return deco
 
@@ -1033,19 +1160,28 @@ def _d17_steps():
         text = (jv.stderr or jv.stdout).strip()
         first = text.splitlines()[0] if text else ""
         print("java -version: %s" % first, flush=True)
-        return bool(re.search(r'version "17\.', first)), first
+        cache["jdk17"] = bool(re.search(r'version "17\.', first))
+        return cache["jdk17"], first
 
     @step(["REQ-381a"], "run_tests 70/70")
     def _run_tests():
         p = sh([sys.executable, str(REPO / "tests" / "run_tests.py")], REPO, timeout=1800)
         return p.returncode == 0 and "70/70" in p.stdout, p.stdout[-600:]
 
-    @step(["REQ-381b"], "run_selftests 21/21")
+    @step(["REQ-381b"], "run_selftests 21/21", needs_jdk=True)
     def _selftests():
         p = sh([sys.executable, str(REPO / "tests" / "run_selftests.py")], REPO, timeout=3600, env=java_env())
+        cache["selftest_out"] = p.stdout
         return p.returncode == 0 and "21/21" in p.stdout, p.stdout[-600:]
 
-    @step(["REQ-395b"], "common_lib·generate-dbjob-tests·run-dbjob-tests 스위트 통과 + SKIP 0 (SKIP 은 green 이 아니다)")
+    @step(["REQ-381e"], "스위트별 check 수 >= 부록 C 기준선, 실패 0")
+    def _baseline():
+        if "selftest_out" not in cache:
+            return False, "run_selftests 출력 없음 (선행 단계 미실행)"
+        probs = baseline_problems(parse_selftest_counts(cache["selftest_out"]))
+        return not probs, "; ".join(probs)
+
+    @step(["REQ-395b"], "common_lib·generate-dbjob-tests·run-dbjob-tests 스위트 통과 + SKIP 0 (SKIP 은 green 이 아니다)", needs_jdk=True)
     def _skip_zero():
         bad = []
         for suite in ("common_lib", "generate-dbjob-tests", "run-dbjob-tests"):
@@ -1054,7 +1190,7 @@ def _d17_steps():
                 bad.append("%s rc=%s\n%s" % (suite, q.returncode, q.stdout[-400:]))
         return not bad, "\n".join(bad)
 
-    @step(["REQ-381c"], "tree-sitter 없는 venv 21/21")
+    @step(["REQ-381c"], "tree-sitter 없는 venv 21/21", needs_jdk=True)
     def _venv():
         venv = Path(tempfile.mkdtemp(prefix="bbtg-e2e-d17-venv-"))
         try:
@@ -1082,26 +1218,32 @@ def _d17_steps():
     def _extract_first():
         return check_extract_first()
 
-    env = {k: v for k, v in os.environ.items() if k != "BBTG_E2E_RUN_ID"}      # 하위 E2E 는 자기 RUN_ID 를 쓴다 (내 자원을 건드리지 않도록)
-    for name, args, reqs in (("listener", ["--case", "E2E-L1", "--case", "E2E-L3", "--case", "E2E-L12", "--case", "E2E-L13", "--case", "E2E-L19"], ["REQ-352d"]),
-                             ("scheduled", ["--case", "E2E-S1", "--case", "E2E-S11", "--case", "E2E-S12"], ["REQ-339a"]),
-                             ("batch", ["--case", "E2E-B8", "--case", "docs_check"], ["REQ-370e"])):
-        def run_sub(name=name, args=args):
+    for name, args, reqs, prefix in (("listener", ["--case", "E2E-L1", "--case", "E2E-L3", "--case", "E2E-L12", "--case", "E2E-L13", "--case", "E2E-L19"], ["REQ-352d"], "bbtg-e2e-l-"),
+                                     ("scheduled", ["--case", "E2E-S1", "--case", "E2E-S11", "--case", "E2E-S12"], ["REQ-339a"], "bbtg-e2e-s-"),
+                                     ("batch", ["--case", "E2E-B8", "--case", "docs_check"], ["REQ-370e"], "bbtg-e2e-")):
+        def run_sub(name=name, args=args, prefix=prefix):
+            rid = uuid.uuid4().hex[:6]                                   # 하위 E2E 마다 명시적 RUN_ID — 세션 집합에 넣어 REQ-385 누수 점검 범위에 포함한다
+            SESSION_RUN_IDS.add(rid)
+            SESSION_PROJECTS.add(prefix + rid)
+            DOCKER_USED["on"] = True
+            env = {**os.environ, "BBTG_E2E_RUN_ID": rid}
             r = subprocess.run([sys.executable, str(REPO / "tests/e2e" / name / "run_e2e.py")] + args, cwd=str(REPO), capture_output=True, text=True, timeout=3600, env=env)
-            return r.returncode == 0, "rc=%s\n%s" % (r.returncode, r.stdout[-1500:])
-        steps.append((reqs, "%s E2E %s" % (name, " ".join(a for a in args if a != "--case")), run_sub))
-    return steps
+            return r.returncode == 0, "rc=%s run_id=%s\n%s" % (r.returncode, rid, r.stdout[-1500:])
+        steps.append((reqs, "%s E2E %s" % (name, " ".join(a for a in args if a != "--case")), run_sub, True))
+    return steps, cache
 
 
-def case_d17():   # REQ-339a, 352c·d·e, 370e, 381, 395  — fail-fast: 첫 실패 뒤 단계는 실행하지 않고 FAIL 로 기록한다
-    halted = False
-    for reqs, desc, fn in _d17_steps():
-        if halted:
-            log(reqs, "E2E-D17", desc, "FAIL 선행 단계 실패로 미실행")
+def case_d17():   # REQ-339a, 352c·d·e, 370e, 381, 395
+    steps, cache = _d17_steps()
+    for reqs, desc, fn, needs_jdk in steps:
+        if needs_jdk and cache.get("jdk17") is False:                   # 진짜 선행 실패(JDK != 17)만 건너뛴다
+            log(reqs, "E2E-D17", desc, "FAIL 선행 조건 실패(JDK 17 아님)로 미실행")
             continue
-        ok, detail = fn()
+        try:
+            ok, detail = fn()
+        except Exception as exc:  # noqa: BLE001
+            ok, detail = False, "exception %s" % exc
         log(reqs, "E2E-D17", desc, "PASS" if ok else "FAIL " + str(detail))
-        halted = not ok
 
 
 STEPS = {"d1": case_d1, "d2a": case_d2a, "d2b": case_d2b, "d3": case_d3, "d4": case_d4, "d5": case_d5, "d6": case_d6, "d7": case_d7, "d8": case_d8,
@@ -1125,6 +1267,15 @@ def resolve_steps(case_ids):
         steps += CASE_IDS[c]
     uniq = sorted(set(steps), key=lambda s: (ORDER.index(s) if s in ORDER else 99, s))
     return uniq
+
+
+def _on_sigterm(signum, frame):
+    sys.exit(143)                                            # SystemExit 가 finally(teardown)를 거쳐 전파된다
+
+
+def install_signal_handlers():
+    """SIGTERM 으로 죽어도 finally/teardown 이 돌도록 한다 (SIGINT 는 KeyboardInterrupt 로 이미 그렇다)."""
+    signal.signal(signal.SIGTERM, _on_sigterm)
 
 
 def final_leak_check(ws, infra_alive):
@@ -1169,21 +1320,23 @@ def teardown(ws, keep):
     if ws is not None:
         subprocess.run(["docker", "compose", "-f", COMPOSE_FILE, "-p", COMPOSE_PROJECT, "down", "-v", "--remove-orphans"], cwd=str(ws), capture_output=True)
         INFRA["up"] = False
-        try:
-            left = final_leak_check(ws, False)                     # down 이후 컨테이너 재확인
-            problems += [x for x in left if x not in problems]
-            plist = project_leaks() if SESSION_PROJECTS else []
-            if plist:
-                problems.append("compose projects=%s" % plist)
-        except Exception as exc:  # noqa: BLE001
-            problems.append("project check %s" % exc)
-        if not keep:
-            shutil.rmtree(ws, ignore_errors=True)
+    try:                                                           # --regression(워크스페이스 없음)도 하위 E2E 의 세션 RUN_ID·프로젝트를 점검한다
+        left = final_leak_check(ws, False)                         # down 이후 컨테이너 재확인
+        problems += [x for x in left if x not in problems]
+        plist = project_leaks() if SESSION_PROJECTS else []
+        if plist:
+            problems.append("compose projects=%s" % plist)
+    except Exception as exc:  # noqa: BLE001
+        problems.append("project check %s" % exc)
+    if ws is not None and not keep:
+        shutil.rmtree(ws, ignore_errors=True)
     log(["REQ-385"], "teardown", "누수 점검 (RUN_ID %s / compose %s): 컨테이너·프로젝트·스키마 0" % (sorted(SESSION_RUN_IDS), sorted(SESSION_PROJECTS)),
         "PASS" if not problems else "FAIL %s" % problems)
 
 
 def main():
+    global START
+    install_signal_handlers()
     ap = argparse.ArgumentParser()
     ap.add_argument("--case", action="append", default=[])
     ap.add_argument("--all", action="store_true", help="E2E-D1~D16 (D17 제외)")
@@ -1207,6 +1360,7 @@ def main():
     steps = resolve_steps(ids)
     if a.all or a.regression:
         apply_time_avoidance()
+        START = time.time()                                  # 대기 시간은 REQ-386a 1500초 예산에 넣지 않는다
     need_docker = [s for s in steps if s in NEEDS_DOCKER]
     if need_docker and EXAMPLES.exists() and not docker_available():
         print("Docker 를 사용할 수 없습니다 (docker info 실패) — Docker 가 필요한 케이스를 실행할 수 없습니다: %s" % need_docker, file=sys.stderr)
