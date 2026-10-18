@@ -1107,6 +1107,11 @@ check("REQ-249a: ErrorHandlingDeserializer 없는 JSON Kafka → poisonMessage �
 check("REQ-248: 문자열 포맷 Kafka → poisonMessage 생성", "poisonMessage_onCoupon" in _plan_listener({**_BM_C, "serialization": {"format": "string"}})["by_name"], True)
 _lf = _plan_listener({**_BM_C, "fanout_peers": ["com.x.Peer#on"]})
 check("REQ-212a: fanout_peers → fanout_onCoupon (peer_effect)", ("fanout_onCoupon" in _lf["by_name"], "peer_effect" in _lf["by_name"].get("fanout_onCoupon", {}).get("expect", [])), (True, True))
+_lpn = _lis_bm("PaymentListener#onPayment")
+_lpn = {**_lpn, "error_handling": {**(_lpn.get("error_handling") or {}), "backoff": {"max_attempts": None}}}
+_lpn_out = _plan_listener(_lpn)
+check("D78: backoff.max_attempts = null → TypeError 없이 계획 생성 (retryRecovers 미생성)",
+      (_lpn_out["_rc"], "retryRecovers_onPayment_partner" in _lpn_out["by_name"], "happyPath_onPayment" in _lpn_out["by_name"]), (0, False, True))
 _lj = _plan_listener({**_BM_C, "broker": "jms", "generation": "unsupported", "generation_reasons": ["jms"], "runtime_verified": False})
 check("REQ-213b: JMS batch-map → 케이스 출력 + 전부 generation == unsupported",
       (len(_lj["test_cases"]) > 0, {c["generation"] for c in _lj["test_cases"]}), (True, {"unsupported"}))

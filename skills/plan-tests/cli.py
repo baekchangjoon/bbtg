@@ -2043,7 +2043,7 @@ def build_listener_plan(bm: dict) -> tuple:
     for ext in bm.get("external_calls") or []:
         if dlt_topic:
             add("retryThenDlt_%s_%s" % (m, ext), expect=["dlt_tid", "wiremock_count=max_attempts"], observe=["dlt", "wiremock"])
-        if (eh.get("backoff") or {}).get("max_attempts", 1) >= 2:
+        if ((eh.get("backoff") or {}).get("max_attempts") or 1) >= 2:              # null(미상) 이면 1 로 본다 (D78)
             add("retryRecovers_%s_%s" % (m, ext), expect=["db_row_tid", "wiremock_count=2"], observe=["db", "wiremock"])
     reply = bm.get("reply") or {}
     if reply.get("destination") and reply.get("observe") != "unsupported":
