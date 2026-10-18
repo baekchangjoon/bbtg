@@ -150,28 +150,41 @@ final class RabbitProbe implements AutoCloseable {
                 + (consumers == 0 ? " — 리스너 미기동 (큐 소비자 0)" : " — 예외 루프/ack 미호출/통계 지연 확인");
     }
 
-    /** 마지막 publish 의 confirm 후 최소 1초 → 200ms 마다 {수신 시각, ready(passive declare), unacked(management)} 표본 → drained 판정.
-     *  vhost 는 마지막 publish 의 route vhost(없으면 "/"). */
+    /** 완료 장벽. 실시간 소스(test.rabbit.ctl-argv → rabbitmqctl list_queues: ready·unacked 를 큐 프로세스에서 직접)가 있으면
+     *  200ms 마다 {시각, ready, unacked} 표본 → 0/0 이 연속 2회면 소진이다. 없으면(IDE 단독 실행) 마지막 publish confirm 후 최소 1초 →
+     *  ready(passive declare) + unacked(management, 통계 간격만큼 지연) 표본 → drained(interval) 판정.
+     *  management 의 messages_unacknowledged 는 5초 표본 집계라 collect_statistics_interval=500ms 여도 수 초 늦게 보인다 (Task 11 실측:
+     *  3초 처리 중인 메시지를 0 으로 보고 → E2E-L11 장벽 오판 7/10). vhost 는 마지막 publish 의 route vhost(없으면 "/"). */
     void awaitProcessed(String queue, Duration timeout) {
-        long interval = ListenerEnv.rabbitStatsIntervalMs();
-        long deadline = System.currentTimeMillis() + timeout.toMillis();
+        List<String> ctl = ctlArgv();
+        long interval = ctl != null ? 0 : ListenerEnv.rabbitStatsIntervalMs();
+        long started = System.currentTimeMillis();
+        long deadline = started + timeout.toMillis();
         String vhost = lastVhost;
         List<long[]> samples = new ArrayList<>();
         long t0 = -1, ready = -1, unacked = -1;
         int consumers = -1;
         try {
             long wait = lastConfirmAt + 1000 - System.currentTimeMillis();
-            if (wait > 0) Thread.sleep(Math.min(wait, Math.max(0, deadline - System.currentTimeMillis())));
+            if (ctl == null && wait > 0) Thread.sleep(Math.min(wait, Math.max(0, deadline - System.currentTimeMillis())));
             while (System.currentTimeMillis() < deadline) {
-                AMQP.Queue.DeclareOk ok = channel(vhost).queueDeclarePassive(queue);
-                ready = ok.getMessageCount();
-                consumers = ok.getConsumerCount();
-                unacked = managementUnacked(vhost, queue);
+                if (ctl != null) {
+                    long[] st = ctlQueueState(ctl, vhost, queue);
+                    ready = st[0];
+                    unacked = st[1];
+                    consumers = (int) st[2];
+                } else {
+                    AMQP.Queue.DeclareOk ok = channel(vhost).queueDeclarePassive(queue);
+                    ready = ok.getMessageCount();
+                    consumers = ok.getConsumerCount();
+                    unacked = managementUnacked(vhost, queue);
+                }
                 long now = System.currentTimeMillis();
                 if (t0 < 0 && ready == 0) t0 = now;
                 samples.add(new long[]{now, ready, unacked});
                 if (t0 >= 0 && drained(samples, t0, interval)) {
-                    System.out.printf("bbtg RabbitProbe 장벽 대기 %.1f초 queue=%s%n", (System.currentTimeMillis() - (deadline - timeout.toMillis())) / 1000.0, queue);   // E2E-L9 장벽 대기 최대값 근거 (진단 출력, 단언 대상 아님)
+                    System.out.printf("bbtg RabbitProbe 장벽 대기 %.1f초 queue=%s source=%s%n", (System.currentTimeMillis() - started) / 1000.0, queue,
+                            ctl != null ? "rabbitmqctl" : "management");   // E2E-L9 장벽 대기 최대값 근거 (진단 출력, 단언 대상 아님)
                     return;
                 }
                 Thread.sleep(200);
@@ -183,6 +196,41 @@ final class RabbitProbe implements AutoCloseable {
             throw new AssertionError("완료 장벽 인터럽트: queue=" + queue, e);
         }
         throw new AssertionError(timeoutMessage(queue, consumers, unacked) + " ready=" + ready + " timeout=" + timeout.toSeconds() + "s");
+    }
+
+    /** sys prop test.rabbit.ctl-argv(JSON 배열, 예: ["docker","compose","-f",…,"-p",…,"exec","-T","rabbitmq","rabbitmqctl"]). 없으면 null. */
+    static List<String> ctlArgv() {
+        String v = System.getProperty("test.rabbit.ctl-argv", "");
+        if (v.isBlank()) return null;
+        List<String> a = BatchLauncher.parseJsonArray(v);
+        return a.isEmpty() ? null : a;
+    }
+
+    /** rabbitmqctl list_queues 출력에서 queue 행 → {ready, unacked, consumers} (순수 함수). 행이 없으면 null. */
+    static long[] parseCtlQueue(String out, String queue) {
+        for (String line : out.split("\\R")) {
+            String[] t = line.trim().split("\\s+");
+            if (t.length >= 4 && t[0].equals(queue) && t[1].matches("\\d+") && t[2].matches("\\d+") && t[3].matches("\\d+"))
+                return new long[]{Long.parseLong(t[1]), Long.parseLong(t[2]), Long.parseLong(t[3])};
+        }
+        return null;
+    }
+
+    /** rabbitmqctl list_queues -q -p <vhost> name messages_ready messages_unacknowledged consumers — 큐 프로세스에서 직접 읽는다(통계 지연 없음). */
+    static long[] ctlQueueState(List<String> argv, String vhost, String queue) throws IOException, InterruptedException {
+        List<String> cmd = new ArrayList<>(argv);
+        cmd.addAll(List.of("list_queues", "-q", "-p", vhost == null || vhost.isEmpty() ? "/" : vhost, "name", "messages_ready", "messages_unacknowledged", "consumers"));
+        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        BatchLauncher.TailDrain out = BatchLauncher.TailDrain.start(p.getInputStream());
+        if (!p.waitFor(30, TimeUnit.SECONDS)) {
+            p.destroyForcibly();
+            throw new IOException("rabbitmqctl list_queues 30초 초과");
+        }
+        String text = out.joinTail();
+        if (p.exitValue() != 0) throw new IOException("rabbitmqctl list_queues 실패(exit " + p.exitValue() + "): " + text);
+        long[] st = parseCtlQueue(text, queue);
+        if (st == null) throw new IOException("rabbitmqctl list_queues 에 큐 없음: " + queue + " (vhost " + vhost + ")");
+        return st;
     }
 
     /** management GET /api/queues/<vhost>/<queue>?columns=messages_unacknowledged — 필드가 아직 없으면 -1 (소진으로 보지 않는다). */

@@ -345,6 +345,10 @@ check("REQ-230c: 값 — 공유 DB URL(호스트 기준 run 스키마)·컨테�
                             "test.listener.resources", "test.listener.startup-allowance")],
       ["jdbc:mysql://localhost:13307/orderdb_TR1shr?connectionTimeZone=UTC", "bbtg-R1-listener", "localhost:%d" % KPORT, "500",
        str(_reg(_p, "resources.txt")), "27"])
+_ctl = json.loads(_pv.get("test.rabbit.ctl-argv") or "[]")
+_launch = json.loads(_pv.get("test.batch.launch-argv") or "[]")
+check("REQ-223a: Rabbit 장벽 실시간 큐 상태 — test.rabbit.ctl-argv = compose 기본 명령 + exec -T rabbitmq rabbitmqctl (management 통계는 5초 표본)",
+      (_ctl[-4:], len(_launch) > 6 and _ctl[:6] == _launch[:6] and "-p" in _ctl), (["exec", "-T", "rabbitmq", "rabbitmqctl"], True))
 check("REQ-233e: 사전 생성 — 절대경로 kafka-topics.sh --create --if-not-exists (입력·DLT)",
       [t for t in ("orders", "orders.DLT", "page-views", "page-views.DLT")
        if not any("exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --create --if-not-exists --topic %s --partitions 1" % t in l for l in _l)], [])

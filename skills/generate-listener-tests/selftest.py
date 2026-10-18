@@ -336,6 +336,11 @@ def probe_checks(r):
           (rr.get("noDir"), rr.get("state"), rr.get("startedAt"), rr.get("keepExisting")), ("0", "true", "true", "true"))
     check("REQ-259: WireMockStubs.countBody(method, urlPath) — POST 재시도 횟수 조회 본문 (count(urlPath) 는 GET 유지)",
           (rr.get("wmPost"), rr.get("wmGet")), ('{"method":"POST","urlPath":"/t/T1/approve"}', '{"method":"GET","urlPath":"/t/T1/rates"}'))
+    check("REQ-223a: rabbitmqctl list_queues 파싱 — {ready, unacked, consumers}, 없는 큐 null (실시간 소스, management 5초 표본 지연 회피)",
+          (rr.get("ctl.slow"), rr.get("ctl.missing")), ("[0, 1, 1]", "null"))
+    check("REQ-223a: test.rabbit.ctl-argv 없으면 management 경로(null), 있으면 JSON 배열",
+          (rr.get("ctl.argvNone"), rr.get("ctl.argv")), ("null", "[docker, compose, -p, p1, exec, -T, rabbitmq, rabbitmqctl]"))
+    check("REQ-223a: 실시간 소스 drained(interval 0) — 0/0 연속 2회만 소진", (rr.get("ctl.drained2"), rr.get("ctl.drained1")), ("true", "false"))
     k = segs.get("kafkaMsg", ({}, []))[0]
     tm = k.get("timeout", "")
     check("REQ-220b: timeoutMessage — 처리 미완료·topic·partition·offset·committed·group·state·members·컨테이너 State",

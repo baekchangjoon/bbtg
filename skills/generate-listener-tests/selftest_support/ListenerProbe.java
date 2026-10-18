@@ -141,6 +141,17 @@ public class ListenerProbe {
         r("keepExisting", Files.readString(dir.resolve("TRR0002.json")).contains("STOPPED"));
         r("wmPost", WireMockStubs.countBody("POST", "/t/T1/approve"));
         r("wmGet", WireMockStubs.countBody("GET", "/t/T1/rates"));
+        String ctlOut = "Timeout: 60.0 seconds ...\nname\tmessages_ready\tmessages_unacknowledged\tconsumers\nslow.q\t0\t1\t1\nslow.q.dlq\t4\t0\t0\nbbtg-probe-T1-1\t0\t0\t1\n";
+        r("ctl.slow", java.util.Arrays.toString(RabbitProbe.parseCtlQueue(ctlOut, "slow.q")));
+        r("ctl.missing", java.util.Arrays.toString(RabbitProbe.parseCtlQueue(ctlOut, "nope.q")));
+        System.clearProperty("test.rabbit.ctl-argv");
+        r("ctl.argvNone", RabbitProbe.ctlArgv());
+        System.setProperty("test.rabbit.ctl-argv", "[\"docker\",\"compose\",\"-p\",\"p1\",\"exec\",\"-T\",\"rabbitmq\",\"rabbitmqctl\"]");
+        r("ctl.argv", RabbitProbe.ctlArgv());
+        System.clearProperty("test.rabbit.ctl-argv");
+        // 장벽 판정: 실시간 소스(interval 0)는 0/0 연속 2회면 소진, 중간 unacked 1 은 리셋
+        r("ctl.drained2", RabbitProbe.drained(s(new long[]{1000, 0, 1}, new long[]{1200, 0, 0}, new long[]{1400, 0, 0}), 1000, 0));
+        r("ctl.drained1", RabbitProbe.drained(s(new long[]{1000, 0, 1}, new long[]{1200, 0, 1}, new long[]{1400, 0, 0}), 1000, 0));
         System.clearProperty("test.batch.run-dir");
     }
 

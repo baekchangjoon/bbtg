@@ -870,6 +870,8 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
                              a.kafka_bootstrap, a.rabbit_url, a.rabbit_mgmt_url, a.rabbit_stats_interval_ms) \
         + schema_sys_props(a.db_url, a.db_admin_user, admin_password, schema_base or "", ddl_files, ddl_strategy, st.registry,
                            container_base_url, dialect if mysqlish else "mysql", launcher_class) \
+        + (["-Dtest.rabbit.ctl-argv=%s" % json.dumps(["docker", "compose", "-f", a.docker_compose, "-p", project_name, "exec", "-T", "rabbitmq",
+                                                     "rabbitmqctl"], ensure_ascii=False)] if "rabbitmq" in services else []) \
         + extras + tag_props(a.include_tags, build)
     cmd = build_test_command(project_dir, invocation, a.test_classes, props)
     if a.dry_run:
