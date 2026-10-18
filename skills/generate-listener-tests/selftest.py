@@ -218,6 +218,7 @@ def jvm_checks(jars_probe, jars_both, jars_k, jars_r, jars_spring):
         text = _read(_ROOT / "skills" / skill / "templates" / (n + ".java"))
         (src / (n + ".java")).write_text(text.replace("${PACKAGE}", PKG), encoding="utf-8")
         support_files.append(src / (n + ".java"))
+    env_files = [src / (n + ".java") for n in ("BatchLauncher", "Db", "SchemaDb", "MiniJson", "ListenerEnv")]
     harness_support = [SUPPORT / "ListenerProbe.java", SUPPORT / "RegistryStress.java"]
     cs, cb, ck, cr, c8 = (_WORK / x for x in ("classes-support", "classes-both", "classes-k", "classes-r", "classes-o8"))
     comp = run_parallel([
@@ -226,6 +227,8 @@ def jvm_checks(jars_probe, jars_both, jars_k, jars_r, jars_spring):
         ("kafka", javac(ck, _cp(jars_k), [OVERRIDE, SUPPORT / "IsolationKafka.java"])),
         ("rabbit", javac(cr, _cp(jars_r), [OVERRIDE, SUPPORT / "IsolationRabbit.java"])),
         ("o8", javac(c8, _cp(jars_spring), [OVERRIDE], release="8")),
+        ("envonly", javac(_WORK / "classes-envonly", "", env_files)),
+        ("kafkaonly", javac(_WORK / "classes-kafkaonly", _cp([j for j in jars_probe if "kafka-clients" in str(j)]), env_files + [src / "KafkaProbe.java"])),
     ], timeout=100)
 
     def ok(k):
@@ -237,6 +240,8 @@ def jvm_checks(jars_probe, jars_both, jars_k, jars_r, jars_spring):
     check("REQ-228c: Kafka 만 있는 classpath 컴파일", ok("kafka"), (0, ""))
     check("REQ-228c: Rabbit 만 있는 classpath 컴파일", ok("rabbit"), (0, ""))
     check("REQ-228c: ListenerIsolationConfig 단독 javac --release 8 (spring-context 만, Kafka·Rabbit 없음)", ok("o8"), (0, ""))
+    check("분리 컴파일: ListenerEnv + 1·2차 지원 클래스만 (클라이언트 jar 없음)", ok("envonly"), (0, ""))
+    check("분리 컴파일: KafkaProbe + ListenerEnv (kafka-clients 만, amqp-client 없음)", ok("kafkaonly"), (0, ""))
     print("  (컴파일 %.1fs)" % (time.time() - t0))
     if comp["support"][0] != 0:
         print("  ❌ 지원 클래스 컴파일 실패 — 이후 지원 클래스 케이스 중단\n" + comp["support"][2][-3000:])
@@ -258,7 +263,7 @@ def jvm_checks(jars_probe, jars_both, jars_k, jars_r, jars_spring):
         if maps_ok:
             for n, m in maps.items():
                 (bmdir / (m["file_stem"] + ".json")).write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
-        jobs.append(("probe", java_cmd(cp_s, [PKG + ".ListenerProbe", "drained", "numericId", "kafkaMsg", "rabbitPure", "awaitReady", "env", "registry", "END"], props)))
+        jobs.append(("probe", java_cmd(cp_s, [PKG + ".ListenerProbe", "drained", "numericId", "kafkaMsg", "rabbitPure", "awaitReady", "env", "registry", "awaitDb", "END"], props)))
         jobs.append(("send", java_cmd(cp_s, [PKG + ".KafkaProbe", "--dry-run-send", "T1", "orders", "k1", '{"orderId":"T1-1"}', "com.x.Evt", "x-user=1"])))
         jobs.append(("send0", java_cmd(cp_s, [PKG + ".KafkaProbe", "--dry-run-send", "T1", "orders", "k1", '{"orderId":"T1-1"}', "-"])))
         jobs.append(("pub", java_cmd(cp_s, [PKG + ".RabbitProbe", "--dry-run-publish", "T1", "inventory", "stock.updated", '{"sku":"T1-1"}', "x-user=1"])))
@@ -322,6 +327,10 @@ def probe_checks(r):
     check("REQ-225d: numericId 음수 hashCode 도 floorMod 로 양수", (n.get("negHash") == str((java_hash(n.get("negTid", "")) % 1_000_000_000) * 1000 + 7), n.get("negHashSign")), (True, "true"))
     check("REQ-225d: numericId n<0·n≥1000 → IllegalArgumentException", (n.get("errNeg"), n.get("err1000")), ("IllegalArgumentException", "IllegalArgumentException"))
     check("REQ-225d: numericId < 10^12", n.get("lt1e12"), "true")
+    a = segs.get("awaitDb", ({}, []))[0]
+    check("awaitDb: 함수형 폴링 — 3번째 조회에서 도달", a.get("reached"), "3")
+    check("awaitDb: 타임아웃 → AssertionError('DB 종단 상태 미도달: sql=… expected=5 last=2')",
+          all(x in a.get("timeout", "") for x in ("AssertionError", "DB 종단 상태 미도달", "sql=SELECT COUNT(*) FROM T", "expected=5", "last=2")), True)
     k = segs.get("kafkaMsg", ({}, []))[0]
     tm = k.get("timeout", "")
     check("REQ-220b: timeoutMessage — 처리 미완료·topic·partition·offset·committed·group·state·members·컨테이너 State",

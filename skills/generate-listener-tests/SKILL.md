@@ -26,7 +26,7 @@ description: "Generate black-box tests for @KafkaListener and @RabbitListener me
 5. **타임아웃은 모두 리터럴.** 대상 호출(`.send(`, `.publish(`, `.awaitProcessed(`, `.awaitRecord(`, `.awaitMessage(`, `ListenerLauncher.startIsolated(`)의 `Duration.ofX(N)` 은 정수 리터럴이고 10분을 넘기지 않는다 (LB3).
 6. **수명은 try-with-resources.** `KafkaProbe`/`RabbitProbe`/`ListenerLauncher`/`TestSchema` 는 try-with-resources 또는 `finally` 의 `close()` 안에서만 쓴다 (LB6).
 7. **로그 단언 금지 (LB8).** `docker logs`·`stdout()` 를 assert 인자로 쓰지 않는다. 진단 보조로만 쓴다.
-8. **지원 클래스는 직접 작성하지 않는다.** L4 의 복사 목록을 따른다.
+8. **지원 클래스는 직접 작성하지 않는다.** L4 의 복사 규칙(항상 / 브로커·모드별 조건부)을 따른다.
 9. **빌드 파일을 자동으로 수정하지 않는다.** L4 의 의존 검사만 하고, 없으면 안내 후 멈춘다.
 
 ## Pre-Step: 테스트 환경 구성 (프로젝트당 1회, 1·2차와 함께 쓰면 한 번만)
@@ -84,8 +84,8 @@ batch-map 에서 `broker`, `destination`, `group`, `serialization`, `error_handl
 | `completion.mode` | 지시서 동작 |
 |---|---|
 | `offset_commit` (기본) | `awaitProcessed` 뒤 DB 단언 (긍정·부정 모두). Kafka 는 커밋 오프셋 ≥ `sent.offset + 1`, Rabbit 은 큐 소진(management 통계 의존 휴리스틱) |
-| `terminal_topic` (`@RetryableTopic`) | `awaitProcessed` 는 1차 시도 완료만 뜻한다. DLT `awaitRecord` 또는 `awaitDb` 로 **종단 상태**를 기다린다. `awaitProcessed` 만 있으면 LB5 위반 |
-| `poll_only` (`@Async`·실행기 위임·비동기 ack·`enable.auto.commit=true`·Rabbit `NONE` ack) | `awaitDb` 긍정 단언만. **부정 단언 케이스는 생성하지 않는다** (경고) |
+| `terminal_topic` (`@RetryableTopic`) | `awaitProcessed` 는 1차 시도 완료만 뜻한다. DLT `awaitRecord` 또는 `ListenerEnv.awaitDb` 로 **종단 상태**를 기다린다. `awaitProcessed` 만 있으면 LB5 위반 |
+| `poll_only` (`@Async`·실행기 위임·비동기 ack·`enable.auto.commit=true`·Rabbit `NONE` ack) | `ListenerEnv.awaitDb` 긍정 단언만. **부정 단언 케이스는 생성하지 않는다** (경고) |
 
 `extra_timeout_ms` 가 있으면 타임아웃 리터럴에 더한다 (예: `AckMode.TIME` 의 `ackTime`).
 
@@ -149,23 +149,29 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind listener \
 | setup SQL | `sql/{file_stem}-setup.sql` (참조 데이터, tid 범위) |
 | teardown SQL | `sql/{file_stem}-teardown.sql` — **tid 범위 DELETE 만**. 공유 SUT 의 run 스키마는 실행이 끝나면 통째로 버려진다 |
 | WireMock 스텁 | `wiremock/{file_stem}-{external}-{scenario}.json` (`"urlPathPattern": "/t/${TID}/…"`) |
-| 지원 클래스 | 아래 10종 (프로젝트당 1회) |
+| 지원 클래스 | 아래 복사 규칙대로 (프로젝트당 1회) |
 
-### 지원 클래스 복사 (10종)
+### 지원 클래스 복사 (진입점에 따라 필요한 만큼)
 
-직접 작성하지 말고 테스트 소스 루트(테스트 클래스와 같은 패키지)에 복사한 뒤 첫 줄 `package ${PACKAGE};` 만 실제 패키지로 치환한다. 이미 있으면 재사용한다.
+직접 작성하지 말고 테스트 소스 루트(테스트 클래스와 같은 패키지)에 복사한 뒤 첫 줄 `package ${PACKAGE};` 만 실제 패키지로 치환한다. 이미 있으면 재사용한다. 전부 복사하면 쓰지 않는 브로커의 클라이언트 jar 가 없을 때 컴파일이 깨지므로, **필요한 것만** 복사한다.
 
-| 출처 | 파일 |
+| 항상 복사 (브로커 클라이언트 jar 불필요) | 파일 |
 |---|---|
 | `skills/generate-batch-tests/templates/` | `BatchLauncher.java`, `Db.java` |
 | `skills/generate-scheduled-tests/templates/` | `SchemaDb.java`, `TestSchema.java`, `MiniJson.java`, `WireMockStubs.java` |
-| `skills/generate-listener-tests/templates/` | `ListenerEnv.java`, `KafkaProbe.java`, `RabbitProbe.java`, `ListenerLauncher.java` |
+| `skills/generate-listener-tests/templates/` | `ListenerEnv.java` (Kafka/Rabbit 클래스를 참조하지 않는다. Rabbit `Route` 는 `RabbitProbe.route(…)` 가 맡는다) |
+
+| 조건부 복사 | 복사 조건 | 필요한 test classpath jar |
+|---|---|---|
+| `KafkaProbe.java` | 대상 중 Kafka 진입점이 하나라도 있을 때 | `kafka-clients` |
+| `RabbitProbe.java` | 대상 중 Rabbit 진입점이 하나라도 있을 때 | `amqp-client` |
+| `ListenerLauncher.java` | `isolation.mode == isolated_instance` 진입점이 있을 때만 | **`kafka-clients` 와 `amqp-client` 둘 다** (Kafka/Rabbit 정리 코드를 한 파일의 중첩 클래스로 갖고 있어 컴파일에 두 jar 가 모두 필요하다. 한쪽 브로커만 쓰는 SUT 라도 폴백을 쓰면 둘 다 필요하다) |
 
 `templates/override/io/bbtg/override/ListenerIsolationConfig.java`(패키지 `io.bbtg.override`)는 테스트에 복사하지 않는다. `run-listener-tests --build-override` 가 컴파일해 `override.jar` 에 넣는다.
 
-### 테스트 의존 검사 (생성 전, 필수)
+### 테스트 의존 검사 (생성 전, 필수, 브로커별)
 
-프로브는 `kafka-clients`(Kafka 진입점)와 `amqp-client`(Rabbit 진입점)를 쓴다. **test classpath** 에 있는지 검사한다 (`mvn -q dependency:build-classpath -Dmdep.outputFile=…` 또는 `./gradlew dependencies --configuration testRuntimeClasspath`). compile scope 로 직접 선언돼 있거나 `spring-kafka`/`spring-rabbit` 을 통해 전이로 들어와 있으면 충족이다. 없으면 **생성을 멈추고** 다음 문구를 사용자에게 출력한다. 이 생성기는 빌드 파일을 자동으로 수정하지 않는다.
+위 조건부 복사표의 jar 만 검사한다. Kafka 진입점만 있으면 `kafka-clients` 만, Rabbit 진입점만 있으면 `amqp-client` 만, `isolated_instance` 가 있으면 둘 다 본다. **test classpath** 에 있는지 검사한다 (`mvn -q dependency:build-classpath -Dmdep.outputFile=…` 또는 `./gradlew dependencies --configuration testRuntimeClasspath`). compile scope 로 직접 선언돼 있거나 `spring-kafka`/`spring-rabbit` 을 통해 전이로 들어와 있으면 충족이다. 없으면 **생성을 멈추고** 필요한 항목의 다음 문구를 사용자에게 출력한다. 이 생성기는 빌드 파일을 자동으로 수정하지 않는다.
 
 Maven:
 ```xml
@@ -192,9 +198,9 @@ testImplementation 'com.rabbitmq:amqp-client'
 1. 클래스에 `@Tag`(저장소 규약 우선), `@Execution(CONCURRENT)`, `@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)` 를 달고 격리 모드별 목적지 락(L0 표)을 단다 (LB7).
 2. 메서드마다 `String tid = BatchLauncher.nextTid();`. `isolated_instance` 는 `TestSchema.create(tid)` 와 `ListenerLauncher.startIsolated(` 를 같은 try-with-resources 에 둔다.
 3. **페이로드는 리터럴 텍스트 블록**에 `.formatted(tid)` 로 tid 를 넣는다. `serialization.format` 이 `string` 이면 문자열 그대로, `bytes` 면 UTF-8. `serialization.type_header` 가 있으면 `send(…, headers, typeHeader)` 5-인자 오버로드를 쓴다.
-4. **DLT/회신 구독은 발행 전에** `subscribe` 한다 (구독이 늦으면 메시지를 놓친다). Kafka 는 `kafka.subscribe("orders.DLT")`, Rabbit 은 `rabbit.subscribe(ListenerEnv.route(STEM, "dlq"|"reply"))`. 기본 exchange 로 나가는 Rabbit 출력은 `observe: unsupported` 라 관측 케이스를 생성하지 않는다.
+4. **DLT/회신 구독은 발행 전에** `subscribe` 한다 (구독이 늦으면 메시지를 놓친다). Kafka 는 `kafka.subscribe("orders.DLT")`, Rabbit 은 `rabbit.subscribe(RabbitProbe.route(STEM, "dlq"|"reply"))`. 기본 exchange 로 나가는 Rabbit 출력은 `observe: unsupported` 라 관측 케이스를 생성하지 않는다.
 5. 타임아웃·allowance 는 정수 리터럴. `startIsolated` 의 allowance 는 `recommended_allowance_seconds`.
-6. 부정 단언 앞에는 awaitProcessed 를 둔다 (`terminal_topic` 은 `awaitRecord`/`awaitDb` 로 종단 관측).
+6. 부정 단언 앞에는 awaitProcessed 를 둔다 (`terminal_topic` 은 `awaitRecord`/`ListenerEnv.awaitDb` 로 종단 관측, `poll_only` 는 `awaitDb` 긍정 단언만).
 7. 그룹/목적지는 batch-map 을 읽어 쓴다: `ListenerEnv.destination(STEM)`, `ListenerEnv.group(STEM)`. 문자열을 하드코딩하지 않는다. DLT 토픽 이름만 `error_handling.dlt.topic` 값을 리터럴로 쓴다.
 
 ### 코드 패턴
@@ -243,12 +249,29 @@ class OrderEventListenerOnOrderCreatedListenerBlackBoxTest {
 
 ```java
 try (RabbitProbe rabbit = RabbitProbe.open(tid)) {
-    RabbitProbe.Route in = ListenerEnv.route(STEM, "input");
+    RabbitProbe.Route in = RabbitProbe.route(STEM, "input");
     rabbit.publish(in, """
         {"sku":"%s-1","qty":3}""".formatted(tid), Map.of());
     rabbit.awaitProcessed(in.queue(), Duration.ofSeconds(30));
     assertEquals(3, ListenerEnv.sharedDb().count("SELECT qty FROM INVENTORY WHERE sku = ?", tid + "-1"));
 }
+```
+
+**terminal_topic / poll_only**: `ListenerEnv.awaitDb(SchemaDb db, String countSql, long expected, Duration timeout, Object... args)` 는 200ms 간격으로 폴링하고, 시한 안에 `expected` 가 안 되면 `AssertionError("DB 종단 상태 미도달: sql=… expected=… last=…")` 를 던진다. 타임아웃은 리터럴이다(LB3).
+
+```java
+// terminal_topic (@RetryableTopic): 재시도가 끝나 DLT 에 도착한 뒤에야 부정 단언 (awaitProcessed 만으로는 LB5 위반)
+try (KafkaProbe kafka = KafkaProbe.open(tid);
+     KafkaProbe.Subscription dlt = kafka.subscribe("orders-dlt")) {                              // 발행 전에 구독
+    kafka.send(ListenerEnv.destination(STEM), tid + "-1", """
+            {"orderId":"%s-1","amount":-5}""".formatted(tid), Map.of());
+    KafkaProbe.Rec dead = dlt.awaitRecord(r -> tid.equals(r.headers().get("bbtg-tid")), Duration.ofSeconds(60));
+    assertTrue(dead.value().contains(tid + "-1"));
+    assertEquals(0, ListenerEnv.sharedDb().count("SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1"));
+}
+// terminal_topic 성공 경로 / poll_only (긍정 단언만, 부정 단언 금지):
+ListenerEnv.awaitDb(ListenerEnv.sharedDb(), "SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", 1, Duration.ofSeconds(60), tid + "-1");
+assertEquals(1, ListenerEnv.sharedDb().count("SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ? AND amount = 1200.00", tid + "-1"));
 ```
 
 **serialized** (기준선 차분, LB4 ②): 클래스에 `@ResourceLock(value = "listener:<목적지>", mode = ResourceAccessMode.READ_WRITE)`.
@@ -316,7 +339,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-listener-tests/cli.py \
 - 실행기가 공유 SUT 기동·준비 게이트(Kafka group `Stable` + 파티션 할당(+ `latest` 면 커밋 오프셋), Rabbit `consumers ≥ 1`)·누수 검사(컨테이너 label, run 스키마, 브로커 토픽/큐/group)·중단 시 정리를 맡는다. `--no-shared` 는 폴백 전용 실행에서만 쓴다.
 - exit code 는 1차와 같다 (0 성공 / 1 테스트 실패 / 3 환경·게이트 실패 / 4 누수). **exit 4 이면 green 으로 주장하지 않는다.**
 - 커버리지: `assess-coverage` 로 판정하고 미달이면 테스트를 보강한다 (목표 70%+).
-- 뮤테이션: `assess-mutation` 에 `--restart-cmd "docker compose -f docker/docker-compose.yml build listener listener-isolated"`, `--test-cmd "python3 … run-listener-tests/cli.py … --no-coverage"` 를 넘긴다.
+- 뮤테이션: `assess-mutation run` 에 `--restart-cmd "docker compose -f docker/docker-compose.yml build listener listener-isolated"`, `--test-cmd "python3 … run-listener-tests/cli.py … --no-coverage"` 를 넘긴다.
 - 1·2차 테스트와 같은 스위트에서 돌릴 때는 `--server-dir` 을 공유해 JaCoCo exec 를 머지한다.
 
 ## 한계 (이번 릴리스)

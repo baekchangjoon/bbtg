@@ -40,6 +40,24 @@ final class RabbitProbe implements AutoCloseable {
     record Route(String vhost, String exchange, String exchangeType, String routingKey, String queue, Map<String, Object> bindingArguments) {}
     record Msg(String body, Map<String, String> headers) {}
 
+    /** `rabbit.routes.<which>` → Route. which ∈ input|dlq|reply. batch-map 에 그 route 가 없으면 AssertionError. */
+    static Route route(String entryStem, String which) throws IOException {
+        if (!"input".equals(which) && !"dlq".equals(which) && !"reply".equals(which))
+            throw new IllegalArgumentException("route which 는 input|dlq|reply: " + which);
+        Map<String, Object> r = MiniJson.map(MiniJson.map(MiniJson.map(ListenerEnv.entry(entryStem).get("rabbit")).get("routes")).get(which));
+        if (r.isEmpty()) throw new AssertionError("batch-map rabbit.routes." + which + " 없음: " + entryStem);
+        return routeOf(r);
+    }
+
+    static Route routeOf(Map<String, Object> r) {
+        Map<String, Object> args = new LinkedHashMap<>(MiniJson.map(r.get("binding_arguments")));
+        String vhost = MiniJson.str(r.get("vhost"));
+        return new Route(vhost == null ? "/" : vhost, nz(MiniJson.str(r.get("exchange"))), nz(MiniJson.str(r.get("exchange_type"))),
+                nz(MiniJson.str(r.get("routing_key"))), MiniJson.str(r.get("queue")), args);
+    }
+
+    private static String nz(String s) { return s == null ? "" : s; }
+
     private final String tid;
     private final Map<String, Connection> connections = new HashMap<>();
     private final Map<String, Channel> channels = new HashMap<>();

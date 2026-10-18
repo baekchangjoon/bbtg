@@ -41,6 +41,7 @@ public class ListenerProbe {
                 case "awaitReady": awaitReady(); break;
                 case "env": env(); break;
                 case "registry": registry(); break;
+                case "awaitDb": awaitDb(); break;
                 default: break;
             }
         }
@@ -122,6 +123,13 @@ public class ListenerProbe {
         r("eof", msg.replaceFirst("^AssertionError: ", ""));
     }
 
+    static void awaitDb() throws Exception {
+        int[] calls = {0};
+        ListenerEnv.awaitDb(() -> ++calls[0] >= 3 ? 5L : 0L, 5, Duration.ofSeconds(10), "SELECT 1");
+        r("reached", calls[0]);
+        r("timeout", err(() -> { try { ListenerEnv.awaitDb(() -> 2L, 5, Duration.ofMillis(300), "SELECT COUNT(*) FROM T"); } catch (Exception x) { throw new RuntimeException(x); } }));
+    }
+
     static void env() throws Exception {
         Path dir = Path.of(System.getProperty("test.listener.batch-map-dir", ""));
         if (!Files.exists(dir.resolve("stats-listener-on-page-view.json"))) {
@@ -132,10 +140,10 @@ public class ListenerProbe {
             r("group", ListenerEnv.group("stats-listener-on-page-view"));
             r("destination", ListenerEnv.destination("stats-listener-on-page-view"));
             r("typeHeader", ListenerEnv.typeHeader("stats-listener-on-page-view"));
-            r("route.input", ListenerEnv.route("inventory-listener-on-stock", "input"));
-            r("route.dlq", ListenerEnv.route("inventory-listener-on-stock", "dlq"));
-            r("route.reply", err(() -> { try { ListenerEnv.route("inventory-listener-on-stock", "reply"); } catch (java.io.IOException x) { throw new RuntimeException(x); } }));
-            r("route.bad", err(() -> { try { ListenerEnv.route("inventory-listener-on-stock", "output"); } catch (java.io.IOException x) { throw new RuntimeException(x); } }));
+            r("route.input", RabbitProbe.route("inventory-listener-on-stock", "input"));
+            r("route.dlq", RabbitProbe.route("inventory-listener-on-stock", "dlq"));
+            r("route.reply", err(() -> { try { RabbitProbe.route("inventory-listener-on-stock", "reply"); } catch (java.io.IOException x) { throw new RuntimeException(x); } }));
+            r("route.bad", err(() -> { try { RabbitProbe.route("inventory-listener-on-stock", "output"); } catch (java.io.IOException x) { throw new RuntimeException(x); } }));
         }
         System.clearProperty("test.listener.shared.db-url");
         r("sharedDb", err(ListenerEnv::sharedDb).replaceFirst("^AssertionError: ", ""));

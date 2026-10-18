@@ -4,11 +4,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
 import java.util.Map;
+import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
-/** sys prop·batch-map 접근 (bbtg generate-listener-tests 템플릿, spec §4.3, plan 부록 A.2). 내부 클래스 import 없음. */
+/** sys prop·batch-map 접근 (bbtg generate-listener-tests 템플릿, spec §4.3, plan 부록 A.2). 내부 클래스 import 없음. Kafka/Rabbit 클라이언트 jar 없이 컴파일된다(Rabbit route 는 RabbitProbe.route). */
 final class ListenerEnv {
     private ListenerEnv() {}
 
@@ -33,30 +33,32 @@ final class ListenerEnv {
         return MiniJson.str(MiniJson.map(entry(entryStem).get("serialization")).get("type_header"));
     }
 
-    /** `rabbit.routes.<which>` → Route. which ∈ input|dlq|reply. batch-map 에 그 route 가 없으면 AssertionError. */
-    static RabbitProbe.Route route(String entryStem, String which) throws IOException {
-        if (!"input".equals(which) && !"dlq".equals(which) && !"reply".equals(which))
-            throw new IllegalArgumentException("route which 는 input|dlq|reply: " + which);
-        Map<String, Object> r = MiniJson.map(MiniJson.map(MiniJson.map(entry(entryStem).get("rabbit")).get("routes")).get(which));
-        if (r.isEmpty()) throw new AssertionError("batch-map rabbit.routes." + which + " 없음: " + entryStem);
-        return routeOf(r);
-    }
-
-    static RabbitProbe.Route routeOf(Map<String, Object> r) {
-        Map<String, Object> args = new LinkedHashMap<>(MiniJson.map(r.get("binding_arguments")));
-        String vhost = MiniJson.str(r.get("vhost"));
-        return new RabbitProbe.Route(vhost == null ? "/" : vhost, nz(MiniJson.str(r.get("exchange"))), nz(MiniJson.str(r.get("exchange_type"))),
-                nz(MiniJson.str(r.get("routing_key"))), MiniJson.str(r.get("queue")), args);
-    }
-
-    private static String nz(String s) { return s == null ? "" : s; }
-
     /** 공유 SUT 의 run 스키마 (run-listener-tests 가 test.listener.shared.db-url 로 넘긴다). */
     static SchemaDb sharedDb() {
         String url = System.getProperty("test.listener.shared.db-url", "");
         if (url.isEmpty()) throw new AssertionError("공유 SUT 미기동 — run-listener-tests 로 실행 (sys prop test.listener.shared.db-url 없음)");
         return new SchemaDb(url, System.getProperty("test.db.user"), System.getProperty("test.db.password"));
     }
+
+    /** DB 종단 상태 폴링(200ms): `countSql` 결과가 expected 와 같아질 때까지. terminal_topic·poll_only 진입점의 종단 관측용. */
+    static void awaitDb(SchemaDb db, String countSql, long expected, Duration timeout, Object... args) throws Exception {
+        awaitDb(() -> db.count(countSql, args), expected, timeout, countSql);
+    }
+
+    /** 함수형 오버로드(SchemaDb 없이 검증 가능). 타임아웃이면 AssertionError("DB 종단 상태 미도달: sql=… expected=… last=…"). */
+    static void awaitDb(LongSupplierEx count, long expected, Duration timeout, String desc) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        long last = Long.MIN_VALUE;
+        while (true) {
+            last = count.getAsLong();
+            if (last == expected) return;
+            if (System.nanoTime() >= deadline) throw new AssertionError("DB 종단 상태 미도달: sql=" + desc + " expected=" + expected + " last=" + last);
+            Thread.sleep(200);
+        }
+    }
+
+    @FunctionalInterface
+    interface LongSupplierEx { long getAsLong() throws Exception; }
 
     /** 숫자 상관 (spec §2.4): floorMod(tid.hashCode(), 1e9) * 1000 + n, 0 ≤ n < 1000. 결과 < 10^12 (Long/BIGINT 전용). */
     static long numericId(String tid, int n) {
