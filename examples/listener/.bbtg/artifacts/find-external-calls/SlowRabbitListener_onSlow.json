@@ -1,0 +1,27 @@
+{
+  "class": "SlowRabbitListener",
+  "package": "com.example.order.listener",
+  "files_analyzed": [
+    {
+      "class": "SlowRabbitListener",
+      "file": "src/main/java/com/example/order/listener/SlowRabbitListener.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [
+    {
+      "annotation": "RabbitListener",
+      "topics": [
+        "slow.q"
+      ],
+      "attributes": "queues = \"slow.q\"",
+      "class": "SlowRabbitListener",
+      "file": "src/main/java/com/example/order/listener/SlowRabbitListener.java"
+    }
+  ],
+  "method_filter": "onSlow"
+}

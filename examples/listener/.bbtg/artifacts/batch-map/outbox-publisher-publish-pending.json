@@ -1,0 +1,82 @@
+{
+  "kind": "scheduled_method",
+  "name": "com.example.order.schedule.OutboxPublisher#publishPending",
+  "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/schedule/OutboxPublisher.java",
+  "file_stem": "outbox-publisher-publish-pending",
+  "pascal_name": "OutboxPublisherPublishPending",
+  "trigger": {
+    "kind": "scheduled.externalized",
+    "attribute": "cron",
+    "value": "${app.outbox.cron}",
+    "property": "app.outbox.cron",
+    "default": null,
+    "zone": null,
+    "zone_property": null,
+    "alternatives": [],
+    "prefer": "inject",
+    "paths": [
+      "inject",
+      "property"
+    ],
+    "property_path": "supported",
+    "unsupported_reason": null,
+    "extra_await_seconds": 0,
+    "overrides": [
+      "--app.outbox.cron=${FIRE_CRON}",
+      "--spring.batch.job.enabled=false",
+      "--spring.quartz.auto-startup=false"
+    ]
+  },
+  "start_method": {
+    "class": "com.example.order.schedule.OutboxPublisher",
+    "method": "publishPending",
+    "signature": "void publishPending()",
+    "async": false,
+    "transactional": false
+  },
+  "shedlock": null,
+  "injection": {
+    "supported": true,
+    "hint": "boot-maven-plugin",
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "boot_version": "3.2.5"
+  },
+  "isolation": {
+    "mode": "db_per_test",
+    "supported": true,
+    "reason": null,
+    "components": {
+      "primary": "spring.datasource",
+      "quartz": "none",
+      "shedlock": "none"
+    },
+    "ddl_strategy": "files",
+    "schema_template": "orderdb_${TID}",
+    "ddl": [
+      "docker/init-db/00-init-schema.sql"
+    ]
+  },
+  "coexisting": [],
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "OUTBOX",
+        "access": "read_write"
+      }
+    ],
+    "reasons": [
+      "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "override": null
+  },
+  "input_axes": [],
+  "external_isolation": {
+    "mode": "none",
+    "url_properties": [],
+    "source": ".bbtg/artifacts/find-external-calls/OutboxPublisher_publishPending.json"
+  },
+  "warnings": []
+}

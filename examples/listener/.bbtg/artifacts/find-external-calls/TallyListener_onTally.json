@@ -1,0 +1,27 @@
+{
+  "class": "TallyListener",
+  "package": "com.example.order.listener",
+  "files_analyzed": [
+    {
+      "class": "TallyListener",
+      "file": "src/main/java/com/example/order/listener/TallyListener.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [
+    {
+      "annotation": "RabbitListener",
+      "topics": [
+        "${app.rabbit.tally-queue}"
+      ],
+      "attributes": "queuesToDeclare = @Queue(\"${app.rabbit.tally-queue}\"",
+      "class": "TallyListener",
+      "file": "src/main/java/com/example/order/listener/TallyListener.java"
+    }
+  ],
+  "method_filter": "onTally"
+}

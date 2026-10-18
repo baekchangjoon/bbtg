@@ -1,0 +1,29 @@
+{
+  "class": "SlowListener",
+  "package": "com.example.order.listener",
+  "files_analyzed": [
+    {
+      "class": "SlowListener",
+      "file": "src/main/java/com/example/order/listener/SlowListener.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [
+    {
+      "annotation": "KafkaListener",
+      "topics": [
+        "slow",
+        "slow-svc",
+        "spring.json.value.default.type=com.example.order.listener.SlowEvent"
+      ],
+      "attributes": "topics = \"slow\", groupId = \"slow-svc\",\n            properties = \"spring.json.value.default.type=com.example.order.listener.SlowEvent\"",
+      "class": "SlowListener",
+      "file": "src/main/java/com/example/order/listener/SlowListener.java"
+    }
+  ],
+  "method_filter": "onSlow"
+}

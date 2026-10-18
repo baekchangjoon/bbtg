@@ -1,0 +1,170 @@
+{
+  "class": "OutboxPublisher",
+  "package": "com.example.order.schedule",
+  "files_analyzed": [
+    {
+      "class": "OutboxPublisher",
+      "file": "src/main/java/com/example/order/schedule/OutboxPublisher.java",
+      "depth": 0,
+      "external_calls_found": 1
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [
+    {
+      "type": "KafkaTemplate",
+      "fqn": "org.springframework.kafka.core.KafkaTemplate",
+      "pattern": "event_publish",
+      "variable_name": "kafka",
+      "methods_called": [
+        "send"
+      ],
+      "location": {
+        "method": "publishPending",
+        "line": 36,
+        "discovered_in": "OutboxPublisher",
+        "discovered_depth": 0
+      },
+      "url_source": "",
+      "mockable_with_di": true,
+      "recommendation": "KafkaTemplate publishes events/messages — this is usually the API's biggest side effect. Do NOT mock it in a black-box test. [REST Assured] Subscribe to the target topic/destination with a test-only consumer (embedded broker or Testcontainers) and assert the PAYLOAD fields after calling the API. For in-process ApplicationEvents, assert the observable outcome the listener produces (DB row, outbound call, downstream message). Coverage alone does not prove the event was correct.",
+      "wiremock_applicable": false,
+      "wiremock_strategy": "WireMock 비대상 — HTTP가 아닌 이벤트/메시지 발행입니다. 브로커(또는 리스너의 관측 가능한 결과)로 검증하세요.",
+      "deep_inspection": null,
+      "integration_kind": "event",
+      "event_channel": "outbox-events",
+      "event_channel_source": "literal",
+      "event_payload_type": "String",
+      "event_verification": "메시지 발행(outbox-events) 검증: 테스트에서 해당 토픽/목적지를 구독하는 **테스트 전용 컨슈머**를 띄우고(예: Testcontainers Kafka + KafkaConsumer, 또는 임베디드 브로커), API 호출 후 타임아웃 내 수신한 메시지의 페이로드 필드를 단언하라(payload=String). '발행됐다'만 확인하고 페이로드를 단언하지 않으면 회귀를 잡지 못한다."
+    }
+  ],
+  "event_publishes": [
+    {
+      "type": "KafkaTemplate",
+      "fqn": "org.springframework.kafka.core.KafkaTemplate",
+      "pattern": "event_publish",
+      "variable_name": "kafka",
+      "methods_called": [
+        "send"
+      ],
+      "location": {
+        "method": "publishPending",
+        "line": 36,
+        "discovered_in": "OutboxPublisher",
+        "discovered_depth": 0
+      },
+      "url_source": "",
+      "mockable_with_di": true,
+      "recommendation": "KafkaTemplate publishes events/messages — this is usually the API's biggest side effect. Do NOT mock it in a black-box test. [REST Assured] Subscribe to the target topic/destination with a test-only consumer (embedded broker or Testcontainers) and assert the PAYLOAD fields after calling the API. For in-process ApplicationEvents, assert the observable outcome the listener produces (DB row, outbound call, downstream message). Coverage alone does not prove the event was correct.",
+      "wiremock_applicable": false,
+      "wiremock_strategy": "WireMock 비대상 — HTTP가 아닌 이벤트/메시지 발행입니다. 브로커(또는 리스너의 관측 가능한 결과)로 검증하세요.",
+      "deep_inspection": null,
+      "integration_kind": "event",
+      "event_channel": "outbox-events",
+      "event_channel_source": "literal",
+      "event_payload_type": "String",
+      "event_verification": "메시지 발행(outbox-events) 검증: 테스트에서 해당 토픽/목적지를 구독하는 **테스트 전용 컨슈머**를 띄우고(예: Testcontainers Kafka + KafkaConsumer, 또는 임베디드 브로커), API 호출 후 타임아웃 내 수신한 메시지의 페이로드 필드를 단언하라(payload=String). '발행됐다'만 확인하고 페이로드를 단언하지 않으면 회귀를 잡지 못한다."
+    }
+  ],
+  "event_listeners": [
+    {
+      "annotation": "KafkaListener",
+      "topics": [
+        "coupons",
+        "coupon-svc",
+        "spring.json.value.default.type=com.example.order.listener.CouponUse"
+      ],
+      "attributes": "topics = \"coupons\", groupId = \"coupon-svc\",\n            properties = \"spring.json.value.default.type=com.example.order.listener.CouponUse\"",
+      "class": "CouponListener",
+      "file": "src/main/java/com/example/order/listener/CouponListener.java"
+    },
+    {
+      "annotation": "KafkaListener",
+      "topics": [
+        "${app.kafka.pageview-topic}",
+        "stats-svc",
+        "spring.json.value.default.type=com.example.order.listener.PageView"
+      ],
+      "attributes": "topics = \"${app.kafka.pageview-topic}\", groupId = \"stats-svc\",\n            properties = \"spring.json.value.default.type=com.example.order.listener.PageView\"",
+      "class": "StatsListener",
+      "file": "src/main/java/com/example/order/listener/StatsListener.java"
+    },
+    {
+      "annotation": "KafkaListener",
+      "topics": [
+        "audit",
+        "audit-svc",
+        "spring.json.value.default.type=com.example.order.listener.AuditEvent"
+      ],
+      "attributes": "topics = \"audit\", groupId = \"audit-svc\",\n            properties = \"spring.json.value.default.type=com.example.order.listener.AuditEvent\"",
+      "class": "AuditListener",
+      "file": "src/main/java/com/example/order/listener/AuditListener.java"
+    },
+    {
+      "annotation": "RabbitListener",
+      "topics": [
+        "slow.q"
+      ],
+      "attributes": "queues = \"slow.q\"",
+      "class": "SlowRabbitListener",
+      "file": "src/main/java/com/example/order/listener/SlowRabbitListener.java"
+    },
+    {
+      "annotation": "KafkaListener",
+      "topics": [
+        "payments",
+        "payment-svc",
+        "spring.json.value.default.type=com.example.order.listener.PaymentRequested"
+      ],
+      "attributes": "topics = \"payments\", groupId = \"payment-svc\",\n            properties = \"spring.json.value.default.type=com.example.order.listener.PaymentRequested\"",
+      "class": "PaymentListener",
+      "file": "src/main/java/com/example/order/listener/PaymentListener.java"
+    },
+    {
+      "annotation": "KafkaListener",
+      "topics": [
+        "slow",
+        "slow-svc",
+        "spring.json.value.default.type=com.example.order.listener.SlowEvent"
+      ],
+      "attributes": "topics = \"slow\", groupId = \"slow-svc\",\n            properties = \"spring.json.value.default.type=com.example.order.listener.SlowEvent\"",
+      "class": "SlowListener",
+      "file": "src/main/java/com/example/order/listener/SlowListener.java"
+    },
+    {
+      "annotation": "RabbitListener",
+      "topics": [
+        "${app.rabbit.tally-queue}"
+      ],
+      "attributes": "queuesToDeclare = @Queue(\"${app.rabbit.tally-queue}\"",
+      "class": "TallyListener",
+      "file": "src/main/java/com/example/order/listener/TallyListener.java"
+    },
+    {
+      "annotation": "KafkaListener",
+      "topics": [
+        "${app.kafka.order-topic}",
+        "order-svc",
+        "spring.json.value.default.type=com.example.order.listener.OrderCreated"
+      ],
+      "attributes": "topics = \"${app.kafka.order-topic}\", groupId = \"order-svc\",\n            properties = \"spring.json.value.default.type=com.example.order.listener.OrderCreated\"",
+      "class": "OrderEventListener",
+      "file": "src/main/java/com/example/order/listener/OrderEventListener.java"
+    },
+    {
+      "annotation": "RabbitListener",
+      "topics": [
+        "${app.rabbit.stock-queue}",
+        "true",
+        "x-dead-letter-exchange",
+        "inventory.dlx"
+      ],
+      "attributes": "bindings = @QueueBinding(\n            value = @Queue(value = \"${app.rabbit.stock-queue}\", durable = \"true\",\n                    arguments = {@Argument(name = \"x-dead-letter-exchange\", value = \"inventory.dlx\"",
+      "class": "InventoryListener",
+      "file": "src/main/java/com/example/order/listener/InventoryListener.java"
+    }
+  ],
+  "event_verification_required": true,
+  "event_note": "이벤트/메시지 발행이 탐지되었습니다. 이는 API의 관측 가능한 부수효과이므로 generate-tests의 '이벤트 발행 검증' 규칙에 따라 컨슈머로 페이로드를 단언하는 케이스를 반드시 생성하세요. 커버리지가 100%여도 페이로드 단언이 없으면 회귀를 잡지 못합니다.",
+  "method_filter": "publishPending"
+}

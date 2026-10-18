@@ -1,0 +1,29 @@
+{
+  "class": "CouponListener",
+  "package": "com.example.order.listener",
+  "files_analyzed": [
+    {
+      "class": "CouponListener",
+      "file": "src/main/java/com/example/order/listener/CouponListener.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [
+    {
+      "annotation": "KafkaListener",
+      "topics": [
+        "coupons",
+        "coupon-svc",
+        "spring.json.value.default.type=com.example.order.listener.CouponUse"
+      ],
+      "attributes": "topics = \"coupons\", groupId = \"coupon-svc\",\n            properties = \"spring.json.value.default.type=com.example.order.listener.CouponUse\"",
+      "class": "CouponListener",
+      "file": "src/main/java/com/example/order/listener/CouponListener.java"
+    }
+  ],
+  "method_filter": "onCoupon"
+}

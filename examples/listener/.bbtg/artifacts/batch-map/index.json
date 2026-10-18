@@ -1,0 +1,128 @@
+{
+  "entry_points": [
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.order.schedule.OutboxPublisher#publishPending",
+      "trigger_kind": "scheduled.externalized",
+      "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/schedule/OutboxPublisher.java"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.AuditListener#onAudit",
+      "broker": "kafka",
+      "destination": "audit",
+      "isolation.mode": "serialized",
+      "completion.mode": "offset_commit",
+      "runtime_verified": true,
+      "generation": "supported",
+      "generation_reasons": [],
+      "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/listener/AuditListener.java"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.CouponListener#onCoupon",
+      "broker": "kafka",
+      "destination": "coupons",
+      "isolation.mode": "shared_correlated",
+      "completion.mode": "terminal_topic",
+      "runtime_verified": true,
+      "generation": "supported",
+      "generation_reasons": [],
+      "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/listener/CouponListener.java"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.InventoryListener#onStock",
+      "broker": "rabbitmq",
+      "destination": "stock.q",
+      "isolation.mode": "shared_correlated",
+      "completion.mode": "offset_commit",
+      "runtime_verified": true,
+      "generation": "supported",
+      "generation_reasons": [],
+      "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/listener/InventoryListener.java"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.OrderEventListener#onOrderCreated",
+      "broker": "kafka",
+      "destination": "orders",
+      "isolation.mode": "shared_correlated",
+      "completion.mode": "offset_commit",
+      "runtime_verified": true,
+      "generation": "supported",
+      "generation_reasons": [],
+      "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/listener/OrderEventListener.java"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.PaymentListener#onPayment",
+      "broker": "kafka",
+      "destination": "payments",
+      "isolation.mode": "shared_correlated",
+      "completion.mode": "offset_commit",
+      "runtime_verified": true,
+      "generation": "supported",
+      "generation_reasons": [],
+      "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/listener/PaymentListener.java"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.SlowListener#onSlow",
+      "broker": "kafka",
+      "destination": "slow",
+      "isolation.mode": "shared_correlated",
+      "completion.mode": "offset_commit",
+      "runtime_verified": true,
+      "generation": "supported",
+      "generation_reasons": [],
+      "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/listener/SlowListener.java"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.SlowRabbitListener#onSlow",
+      "broker": "rabbitmq",
+      "destination": "slow.q",
+      "isolation.mode": "shared_correlated",
+      "completion.mode": "offset_commit",
+      "runtime_verified": true,
+      "generation": "supported",
+      "generation_reasons": [],
+      "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/listener/SlowRabbitListener.java"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.StatsListener#onPageView",
+      "broker": "kafka",
+      "destination": "page-views",
+      "isolation.mode": "serialized",
+      "completion.mode": "offset_commit",
+      "runtime_verified": true,
+      "generation": "supported",
+      "generation_reasons": [],
+      "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/listener/StatsListener.java"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.TallyListener#onTally",
+      "broker": "rabbitmq",
+      "destination": "tally.q",
+      "isolation.mode": "serialized",
+      "completion.mode": "offset_commit",
+      "runtime_verified": true,
+      "generation": "supported",
+      "generation_reasons": [],
+      "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/listener/TallyListener.java"
+    }
+  ],
+  "kinds": {
+    "batch_job": 0,
+    "runner": 0,
+    "scheduled_method": 1,
+    "quartz_job": 0,
+    "message_listener": 9
+  },
+  "warnings": [
+    "injection 미판정 — listener-startup.json 없음(`run-listener-tests --probe-startup` 필요) — 대상 9건: AuditListener#onAudit, CouponListener#onCoupon, InventoryListener#onStock, OrderEventListener#onOrderCreated, PaymentListener#onPayment, …"
+  ]
+}

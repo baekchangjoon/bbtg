@@ -1,0 +1,12 @@
+{
+  "injection_ok": true,
+  "isolation_ok": true,
+  "shared_ready_seconds": 32.2,
+  "isolated_ready_seconds": 5.0,
+  "grant_ok": true,
+  "recommended_allowance_seconds": 20,
+  "target": "com.example.order.listener.StatsListener#onPageView",
+  "probe_tid": "Taead23PRB00001",
+  "probe_group": "stats-svc.Taead23PRB00001",
+  "isolation_detail": "shared_members before={'audit-svc': 1, 'coupon-svc': 1, 'order-svc': 1, 'payment-svc': 1, 'slow-svc': 1} after={'audit-svc': 1, 'coupon-svc': 1, 'order-svc': 1, 'payment-svc': 1, 'slow-svc': 1}, group=stats-svc.Taead23PRB00001"
+}

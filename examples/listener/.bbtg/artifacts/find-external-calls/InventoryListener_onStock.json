@@ -1,0 +1,30 @@
+{
+  "class": "InventoryListener",
+  "package": "com.example.order.listener",
+  "files_analyzed": [
+    {
+      "class": "InventoryListener",
+      "file": "src/main/java/com/example/order/listener/InventoryListener.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [
+    {
+      "annotation": "RabbitListener",
+      "topics": [
+        "${app.rabbit.stock-queue}",
+        "true",
+        "x-dead-letter-exchange",
+        "inventory.dlx"
+      ],
+      "attributes": "bindings = @QueueBinding(\n            value = @Queue(value = \"${app.rabbit.stock-queue}\", durable = \"true\",\n                    arguments = {@Argument(name = \"x-dead-letter-exchange\", value = \"inventory.dlx\"",
+      "class": "InventoryListener",
+      "file": "src/main/java/com/example/order/listener/InventoryListener.java"
+    }
+  ],
+  "method_filter": "onStock"
+}

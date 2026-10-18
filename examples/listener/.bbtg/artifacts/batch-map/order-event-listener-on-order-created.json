@@ -1,0 +1,209 @@
+{
+  "kind": "message_listener",
+  "name": "com.example.order.listener.OrderEventListener#onOrderCreated",
+  "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/listener/OrderEventListener.java",
+  "file_stem": "order-event-listener-on-order-created",
+  "pascal_name": "OrderEventListenerOnOrderCreated",
+  "broker": "kafka",
+  "class_level": false,
+  "destination": {
+    "name": "orders",
+    "externalized": true,
+    "property": "app.kafka.order-topic",
+    "default": null,
+    "source": "application",
+    "extra_topics": []
+  },
+  "rabbit": null,
+  "group": {
+    "id": "order-svc",
+    "source": "groupId",
+    "auto_offset_reset": "latest"
+  },
+  "consumer_properties": {
+    "spring.json.value.default.type": "com.example.order.listener.OrderCreated"
+  },
+  "serialization": {
+    "format": "json",
+    "type_header": null,
+    "error_handling_deserializer": true,
+    "deserializer": "JsonDeserializer",
+    "default_type": "com.example.order.listener.OrderCreated",
+    "type_headers": false,
+    "trusted_packages": "com.example.order.listener"
+  },
+  "error_handling": {
+    "handler": "DefaultErrorHandler",
+    "source": "bean:kafkaErrorHandler",
+    "backoff": {
+      "kind": "fixed",
+      "interval_ms": 200,
+      "max_attempts": 3
+    },
+    "dlt": {
+      "topic": "orders.DLT"
+    },
+    "retryable_topic": null,
+    "non_retryable": [
+      "com.example.order.listener.InvalidOrderException"
+    ]
+  },
+  "container": {
+    "id": null,
+    "factory": "kafkaListenerContainerFactory",
+    "concurrency": null,
+    "auto_startup": null,
+    "ack_mode": "BATCH"
+  },
+  "start_method": {
+    "class": "com.example.order.listener.OrderEventListener",
+    "method": "onOrderCreated",
+    "signature": "void onOrderCreated(OrderCreated event)",
+    "async": false,
+    "transactional": true
+  },
+  "payload": {
+    "type": "com.example.order.listener.OrderCreated",
+    "param": "event",
+    "fields": [
+      {
+        "name": "orderId",
+        "java_type": "String"
+      },
+      {
+        "name": "amount",
+        "java_type": "BigDecimal"
+      }
+    ]
+  },
+  "reply": null,
+  "generation": "supported",
+  "generation_reasons": [],
+  "runtime_verified": true,
+  "warnings": [],
+  "correlation": {
+    "mode": "payload_field",
+    "field": "orderId",
+    "column": {
+      "table": "ORDER_LEDGER",
+      "name": "order_id"
+    },
+    "candidates": [
+      "orderId"
+    ],
+    "numeric_fields": [],
+    "reason": "orderId → ORDER_LEDGER.order_id"
+  },
+  "completion": {
+    "mode": "offset_commit",
+    "reason": null,
+    "extra_timeout_ms": 0
+  },
+  "isolation": {
+    "mode": "shared_correlated",
+    "forced": null,
+    "pending_choice": false,
+    "reason": "tid 상관 orderId → ORDER_LEDGER.order_id",
+    "supported_modes": [
+      "shared_correlated",
+      "isolated_instance",
+      "serialized"
+    ],
+    "run_schema": true,
+    "db": "mysql",
+    "schema_template": "orderdb_${TID}",
+    "ddl_strategy": "files",
+    "ddl": [
+      "docker/init-db/00-init-schema.sql"
+    ]
+  },
+  "competing_peers": [],
+  "fanout_peers": [],
+  "injection": {
+    "supported": true,
+    "isolation_ok": true,
+    "launcher_class": null,
+    "loader_path": null,
+    "grant_ok": true,
+    "recommended_allowance_seconds": 20
+  },
+  "parallel_safety": {
+    "verdict": "partitioned",
+    "partition_keys": [
+      "orderId"
+    ],
+    "tables": [
+      {
+        "name": "ORDER_LEDGER",
+        "access": "insert"
+      }
+    ],
+    "reasons": [
+      "tid 상관 필드 orderId 로 단언 범위 한정"
+    ],
+    "override": null
+  },
+  "validation_branch": true,
+  "idempotent": true,
+  "external_calls": [],
+  "shared_overrides": [
+    "--app.outbox.cron=-"
+  ],
+  "coexisting": [
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.AuditListener#onAudit",
+      "broker": "kafka"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.CouponListener#onCoupon",
+      "broker": "kafka"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.InventoryListener#onStock",
+      "broker": "rabbitmq"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.PaymentListener#onPayment",
+      "broker": "kafka"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.SlowListener#onSlow",
+      "broker": "kafka"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.SlowRabbitListener#onSlow",
+      "broker": "rabbitmq"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.StatsListener#onPageView",
+      "broker": "kafka"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.TallyListener#onTally",
+      "broker": "rabbitmq"
+    },
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.order.schedule.OutboxPublisher#publishPending",
+      "trigger": "scheduled.externalized",
+      "cron": null,
+      "zone": null,
+      "cron_dialect": "spring",
+      "attribute": "cron",
+      "value": "${app.outbox.cron}"
+    }
+  ],
+  "external_isolation": {
+    "mode": "none",
+    "url_properties": [],
+    "source": ".bbtg/artifacts/find-external-calls/OrderEventListener_onOrderCreated.json"
+  }
+}

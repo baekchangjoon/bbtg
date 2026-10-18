@@ -1,0 +1,71 @@
+{
+  "class": "PaymentListener",
+  "package": "com.example.order.listener",
+  "files_analyzed": [
+    {
+      "class": "PaymentListener",
+      "file": "src/main/java/com/example/order/listener/PaymentListener.java",
+      "depth": 0,
+      "external_calls_found": 1
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [
+    {
+      "type": "PartnerClient",
+      "fqn": "com.example.order.partner.PartnerClient",
+      "pattern": "di_component",
+      "variable_name": "partner",
+      "methods_called": [
+        "approve"
+      ],
+      "location": {
+        "method": "onPayment",
+        "line": 24,
+        "discovered_in": "PaymentListener",
+        "discovered_depth": 0
+      },
+      "url_source": "property",
+      "mockable_with_di": true,
+      "recommendation": "PartnerClient is a DI-injected component. [MockMvc] Use @MockBean PartnerClient to replace the bean. [REST Assured] Do NOT mock the bean — if PartnerClient makes HTTP calls internally (RestTemplate/WebClient/HttpClient), stub the external endpoint with WireMock: override its URL property (@Value key) to point to WireMock and add mapping JSON files under docker/wiremock/mappings/. If the URL is hardcoded, see wiremock_strategy.",
+      "wiremock_applicable": true,
+      "wiremock_strategy": "CONFIRMED HTTP via call chain: PartnerClient. url_source: property — override URL properties [app.partner.base-url] to point to WireMock server.",
+      "deep_inspection": {
+        "inspected": true,
+        "source_file": "src/main/java/com/example/order/partner/PartnerClient.java",
+        "uses_http": true,
+        "http_evidence": [
+          "code: .retrieve\\s*\\( found"
+        ],
+        "url_properties": [
+          "app.partner.base-url"
+        ],
+        "hardcoded_urls": [],
+        "url_source": "property",
+        "swallows_exceptions": false,
+        "bypass_patterns": [],
+        "call_chain": []
+      },
+      "integration_kind": "http",
+      "event_channel": "",
+      "event_channel_source": "",
+      "event_payload_type": "",
+      "event_verification": ""
+    }
+  ],
+  "event_publishes": [],
+  "event_listeners": [
+    {
+      "annotation": "KafkaListener",
+      "topics": [
+        "payments",
+        "payment-svc",
+        "spring.json.value.default.type=com.example.order.listener.PaymentRequested"
+      ],
+      "attributes": "topics = \"payments\", groupId = \"payment-svc\",\n            properties = \"spring.json.value.default.type=com.example.order.listener.PaymentRequested\"",
+      "class": "PaymentListener",
+      "file": "src/main/java/com/example/order/listener/PaymentListener.java"
+    }
+  ],
+  "method_filter": "onPayment"
+}

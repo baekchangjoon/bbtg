@@ -34,6 +34,8 @@ skills/.env
 !examples/scheduled/.bbtg/**
 !examples/scheduled/lock-mode/.bbtg/
 !examples/scheduled/lock-mode/.bbtg/**
+!examples/listener/.bbtg/
+!examples/listener/.bbtg/**
 # 2차 스케줄 fixture 의 프로브 파일(scheduled-startup.json)은 하네스 입력이므로 추적
 !tests/springboot-scheduled/.bbtg/
 tests/springboot-scheduled/.bbtg/**

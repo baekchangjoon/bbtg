@@ -1,0 +1,29 @@
+{
+  "class": "StatsListener",
+  "package": "com.example.order.listener",
+  "files_analyzed": [
+    {
+      "class": "StatsListener",
+      "file": "src/main/java/com/example/order/listener/StatsListener.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [
+    {
+      "annotation": "KafkaListener",
+      "topics": [
+        "${app.kafka.pageview-topic}",
+        "stats-svc",
+        "spring.json.value.default.type=com.example.order.listener.PageView"
+      ],
+      "attributes": "topics = \"${app.kafka.pageview-topic}\", groupId = \"stats-svc\",\n            properties = \"spring.json.value.default.type=com.example.order.listener.PageView\"",
+      "class": "StatsListener",
+      "file": "src/main/java/com/example/order/listener/StatsListener.java"
+    }
+  ],
+  "method_filter": "onPageView"
+}

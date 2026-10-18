@@ -1,0 +1,29 @@
+{
+  "class": "OrderEventListener",
+  "package": "com.example.order.listener",
+  "files_analyzed": [
+    {
+      "class": "OrderEventListener",
+      "file": "src/main/java/com/example/order/listener/OrderEventListener.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [
+    {
+      "annotation": "KafkaListener",
+      "topics": [
+        "${app.kafka.order-topic}",
+        "order-svc",
+        "spring.json.value.default.type=com.example.order.listener.OrderCreated"
+      ],
+      "attributes": "topics = \"${app.kafka.order-topic}\", groupId = \"order-svc\",\n            properties = \"spring.json.value.default.type=com.example.order.listener.OrderCreated\"",
+      "class": "OrderEventListener",
+      "file": "src/main/java/com/example/order/listener/OrderEventListener.java"
+    }
+  ],
+  "method_filter": "onOrderCreated"
+}

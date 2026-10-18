@@ -1,0 +1,199 @@
+{
+  "kind": "message_listener",
+  "name": "com.example.order.listener.StatsListener#onPageView",
+  "source_file": "${WORK_DIR}/gen/order-listener/src/main/java/com/example/order/listener/StatsListener.java",
+  "file_stem": "stats-listener-on-page-view",
+  "pascal_name": "StatsListenerOnPageView",
+  "broker": "kafka",
+  "class_level": false,
+  "destination": {
+    "name": "page-views",
+    "externalized": true,
+    "property": "app.kafka.pageview-topic",
+    "default": null,
+    "source": "application",
+    "extra_topics": []
+  },
+  "rabbit": null,
+  "group": {
+    "id": "stats-svc",
+    "source": "groupId",
+    "auto_offset_reset": "latest"
+  },
+  "consumer_properties": {
+    "spring.json.value.default.type": "com.example.order.listener.PageView"
+  },
+  "serialization": {
+    "format": "json",
+    "type_header": null,
+    "error_handling_deserializer": true,
+    "deserializer": "JsonDeserializer",
+    "default_type": "com.example.order.listener.PageView",
+    "type_headers": false,
+    "trusted_packages": "com.example.order.listener"
+  },
+  "error_handling": {
+    "handler": "DefaultErrorHandler",
+    "source": "bean:kafkaErrorHandler",
+    "backoff": {
+      "kind": "fixed",
+      "interval_ms": 200,
+      "max_attempts": 3
+    },
+    "dlt": {
+      "topic": "page-views.DLT"
+    },
+    "retryable_topic": null,
+    "non_retryable": [
+      "com.example.order.listener.InvalidOrderException"
+    ]
+  },
+  "container": {
+    "id": null,
+    "factory": "kafkaListenerContainerFactory",
+    "concurrency": null,
+    "auto_startup": null,
+    "ack_mode": "BATCH"
+  },
+  "start_method": {
+    "class": "com.example.order.listener.StatsListener",
+    "method": "onPageView",
+    "signature": "void onPageView(PageView view)",
+    "async": false,
+    "transactional": false
+  },
+  "payload": {
+    "type": "com.example.order.listener.PageView",
+    "param": "view",
+    "fields": [
+      {
+        "name": "day",
+        "java_type": "String"
+      }
+    ]
+  },
+  "reply": null,
+  "generation": "supported",
+  "generation_reasons": [],
+  "runtime_verified": true,
+  "warnings": [],
+  "correlation": {
+    "mode": "none",
+    "field": null,
+    "column": null,
+    "candidates": [
+      "day"
+    ],
+    "numeric_fields": [],
+    "reason": "집계형 — 같은 행을 증감(c = c ± …)하므로 단언 범위 한정 불가"
+  },
+  "completion": {
+    "mode": "offset_commit",
+    "reason": null,
+    "extra_timeout_ms": 0
+  },
+  "isolation": {
+    "mode": "isolated_instance",
+    "forced": null,
+    "pending_choice": false,
+    "reason": "상관 none + 목적지 외부화 + 주입·격리 확인",
+    "supported_modes": [
+      "isolated_instance",
+      "serialized"
+    ],
+    "run_schema": true,
+    "db": "mysql",
+    "schema_template": "orderdb_${TID}",
+    "ddl_strategy": "files",
+    "ddl": [
+      "docker/init-db/00-init-schema.sql"
+    ]
+  },
+  "competing_peers": [],
+  "fanout_peers": [],
+  "injection": {
+    "supported": true,
+    "isolation_ok": true,
+    "launcher_class": null,
+    "loader_path": null,
+    "grant_ok": true,
+    "recommended_allowance_seconds": 20
+  },
+  "parallel_safety": {
+    "verdict": "partitioned",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "PAGE_STATS",
+        "access": "insert"
+      }
+    ],
+    "reasons": [
+      "폴백 인스턴스 — 테스트별 스키마·목적지·group"
+    ],
+    "override": null
+  },
+  "validation_branch": false,
+  "idempotent": true,
+  "external_calls": [],
+  "shared_overrides": [
+    "--app.outbox.cron=-"
+  ],
+  "coexisting": [
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.AuditListener#onAudit",
+      "broker": "kafka"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.CouponListener#onCoupon",
+      "broker": "kafka"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.InventoryListener#onStock",
+      "broker": "rabbitmq"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.OrderEventListener#onOrderCreated",
+      "broker": "kafka"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.PaymentListener#onPayment",
+      "broker": "kafka"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.SlowListener#onSlow",
+      "broker": "kafka"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.SlowRabbitListener#onSlow",
+      "broker": "rabbitmq"
+    },
+    {
+      "kind": "message_listener",
+      "name": "com.example.order.listener.TallyListener#onTally",
+      "broker": "rabbitmq"
+    },
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.order.schedule.OutboxPublisher#publishPending",
+      "trigger": "scheduled.externalized",
+      "cron": null,
+      "zone": null,
+      "cron_dialect": "spring",
+      "attribute": "cron",
+      "value": "${app.outbox.cron}"
+    }
+  ],
+  "external_isolation": {
+    "mode": "none",
+    "url_properties": [],
+    "source": ".bbtg/artifacts/find-external-calls/StatsListener_onPageView.json"
+  }
+}
