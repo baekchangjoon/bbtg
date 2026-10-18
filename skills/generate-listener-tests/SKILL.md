@@ -276,6 +276,8 @@ ListenerEnv.awaitDb(ListenerEnv.sharedDb(), "SELECT COUNT(*) FROM ORDER_LEDGER W
 assertEquals(1, ListenerEnv.sharedDb().count("SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ? AND amount = 1200.00", tid + "-1"));
 ```
 
+DLT 레코드 값의 형식은 SUT 의 DLT 발행 템플릿이 정한다. 예: `@RetryableTopic` 의 DLT 는 기본 `KafkaTemplate`(JsonSerializer)으로 발행되므로 역직렬화 실패(독성) 원본 `byte[]` 가 JSON 문자열(base64)로 실린다(fixture 실측). 독성 케이스는 tid 헤더로 레코드를 찾고, 값은 실측 형식으로 단언한다.
+
 **serialized** (기준선 차분, LB4 ②): 클래스에 `@ResourceLock(value = "listener:<목적지>", mode = ResourceAccessMode.READ_WRITE)`.
 
 ```java
