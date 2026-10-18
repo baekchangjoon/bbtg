@@ -461,6 +461,17 @@ check("REQ-274b: run_schema=false → run 스키마 미생성, 공유 SUT 는 co
        "-Dtest.listener.shared.db-url=jdbc:postgresql://localhost:5432/orderdb" in _av, any("SHOW DATABASES" in l for l in _l)),
       (0, False, False, True, False))
 
+# Fix round 1 (#2): 공유 모드인데 --db-url 없음 → 정적 precheck exit 3 (docker 는 config 외 호출 0)
+_p = _proj()
+_noargs = _args()
+_i = _noargs.index("--db-url"); del _noargs[_i:_i + 2]
+_r = _cli(_p, _noargs)
+check("Fix2: 공유 전용 실행 + --db-url 없음 → exit 3 + --db-url 안내, config 외 docker 호출 없음",
+      (_r.returncode, "--db-url 이 필요합니다" in _r.stdout, "DB 종류" in _r.stdout, [l for l in _log(_p) if " config " not in " %s " % l]), (3, True, False, []))
+_p = _proj()
+_r = _cli(_p, [a if a != DB_URL else "orderdb" for a in _args()])
+check("Fix2: --db-url 형식 불명 → exit 3 (PostgreSQL 폴백으로 오인하지 않음)", (_r.returncode, "JDBC URL" in _r.stdout, "DB 종류" in _r.stdout), (3, True, False))
+
 # ================================================================ REQ-237a SIGINT / 타임아웃
 _p = _proj()
 _marker = _p / "hang.marker"
@@ -539,6 +550,15 @@ check("REQ-235c: Boot 인데 폴백 기동 실패 → exit 3 + error 기록 + �
 _p = _proj(startup=False, override=False)
 _r, _pj = _probe(_p)
 check("REQ-235: Boot + override.jar 없음 → exit 3 + --build-override", (_r.returncode, "--build-override" in _r.stdout), (3, True))
+
+# Fix round 1 (#1): 프로브 정리 중 SIGINT → 정리(down -v)·JSON 기록이 끊기지 않는다 (라벨 없는 프로브 프로젝트 누수 방지)
+_p = _proj(startup=False)
+_r, _pj = _probe(_p, FAKE_ISO_LOGS=_ISO_OK, FAKE_SIGNAL_ON="rm -f bbtg-P1-probe-shared")
+_pl = _log(_p)
+_sig = _idx(_pl, "rm -f bbtg-P1-probe-shared")
+check("Fix1: 프로브 teardown 중 SIGINT → 이후 정리 계속 (down -v --remove-orphans --rmi local + listener-startup.json 기록)",
+      (_sig >= 0, _idx(_pl, "down -v --remove-orphans --rmi local", max(_sig, 0)) > _sig, sorted(k for k in rlt.PROBE_FIELDS if k in _pj) == sorted(rlt.PROBE_FIELDS)),
+      (True, True, True))
 
 # ================================================================ REQ-234 --build-override
 _p = _proj(jar=None)

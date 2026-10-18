@@ -606,6 +606,10 @@ def run_probe(a, project_dir: Path, run_id: str) -> int:
     except KeyboardInterrupt as exc:
         failure = exc
     finally:
+        # 정리 중 SIGINT/SIGTERM 이 down -v·JSON 기록을 끊지 않게 한다 — 프로브 프로젝트 컨테이너는 bbtg.run 라벨 정리 대상이 아니다
+        prev_int, prev_term = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         teardown_err = None
         try:
             for n in names.values():
@@ -627,6 +631,8 @@ def run_probe(a, project_dir: Path, run_id: str) -> int:
             data["teardown_error"] = teardown_err
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
     if isinstance(failure, KeyboardInterrupt):
         raise failure
     if failure is not None:
@@ -784,12 +790,17 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
     st.dialect, st.schema_base = dialect, schema_base or ""
     mysqlish = dialect in ("mysql", "mariadb")
     run_schema = needs_shared and all((m.get("isolation") or {}).get("run_schema", True) is not False for m in shared)
-    if run_schema and not mysqlish:
-        print("⚠️  --db-url 의 DB 종류(%s)는 run 스키마를 지원하지 않습니다 — compose 기본 DB 로 공유 SUT 를 띄웁니다 (spec §3.1 DB 매트릭스)" % (dialect or "?"))
+    if (needs_shared or isolated) and not a.db_url:
+        errs.append("--db-url 이 필요합니다 — 호스트에서 접속하는 JDBC URL(예: jdbc:mysql://localhost:13307/orderdb). "
+                    "run 스키마·test.listener.shared.db-url·test.db.url 의 기준입니다")
         run_schema = False
-    if (run_schema or isolated) and not a.db_url:
-        errs.append("--db-url 이 필요합니다 — 호스트에서 접속하는 JDBC URL(예: jdbc:mysql://localhost:13307/orderdb)")
-    if isolated and a.db_url and not mysqlish:
+    elif (needs_shared or isolated) and dialect is None:
+        errs.append("--db-url 을 JDBC URL 로 읽을 수 없습니다 (jdbc:<db>://host:port/<db>, 받은 값 %s)" % a.db_url)
+        run_schema = False
+    elif run_schema and not mysqlish:                    # 실제로 읽은 DB 종류가 MySQL/MariaDB 가 아닐 때만 (예: PostgreSQL)
+        print("⚠️  --db-url 의 DB 종류(%s)는 run 스키마를 지원하지 않습니다 — compose 기본 DB 로 공유 SUT 를 띄웁니다 (spec §3.1 DB 매트릭스)" % dialect)
+        run_schema = False
+    if isolated and dialect is not None and not mysqlish:
         errs.append("폴백(isolated_instance) 테스트는 MySQL/MariaDB 에서만 실행됩니다 (현재 %s)" % (dialect or a.db_url))
     if (run_schema or isolated) and schema_base and not _SCHEMA_NAME_RX.match(schema_base):
         errs.append("--db-url 의 DB 이름이 스키마 이름 규칙을 벗어납니다: %s" % schema_base)

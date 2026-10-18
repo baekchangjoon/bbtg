@@ -20,6 +20,7 @@
                                              tests-done 뒤에는 FAKE_INSPECT_AFTER(있으면). 그 밖에 "running 0 false"
   logs [--tail N] <name>                   → probe-iso 면 FAKE_ISO_LOGS, 아니면 FAKE_LOGS
   ps -aq --filter …                        → FAKE_DOCKER_PS,  stop·rm → 0
+  FAKE_SIGNAL_ON=<부분 문자열>              → 그 호출에서 부모 프로세스(실행기)에 SIGINT
 """
 import json
 import os
@@ -170,6 +171,10 @@ def compose():
 
 def main():
     log()
+    trigger = os.environ.get("FAKE_SIGNAL_ON")
+    if trigger and trigger in JOINED:                    # 이 호출 시점에 실행기(부모)로 SIGINT — 정리 중 중단 모의
+        import signal
+        os.kill(os.getppid(), signal.SIGINT)
     cmd = ARGS[0] if ARGS else ""
     if cmd == "compose":
         return compose()
