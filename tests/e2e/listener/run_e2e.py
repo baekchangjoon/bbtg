@@ -293,11 +293,16 @@ def surefire_skipped(out):
 
 
 def class_results(ws, cls):
-    """surefire XML 에서 클래스 하나의 (메서드명, pass|fail|skipped) 목록."""
-    res = []
-    for f in (ws / "target/surefire-reports").glob("TEST-*.%s.xml" % cls):
+    """surefire XML 에서 클래스 하나의 (메서드명, pass|fail|skipped) 목록. 병렬(클래스 동시) 실행에서는 surefire 가 다른 클래스의
+    testcase 를 엉뚱한 TEST-<클래스>.xml 에 섞어 쓰므로 파일 이름이 아니라 testcase 의 classname 으로 고른다 (같은 이름은 1번만)."""
+    res, seen = [], set()
+    for f in sorted((ws / "target/surefire-reports").glob("TEST-*.xml")):
         for tc in xml.etree.ElementTree.parse(f).getroot().iter("testcase"):
-            res.append((tc.get("name", "").split("(")[0], "fail" if (tc.find("failure") is not None or tc.find("error") is not None)
+            name = tc.get("name", "").split("(")[0]
+            if tc.get("classname", "").rsplit(".", 1)[-1] != cls or name in seen:
+                continue
+            seen.add(name)
+            res.append((name, "fail" if (tc.find("failure") is not None or tc.find("error") is not None)
                         else ("skipped" if tc.find("skipped") is not None else "pass")))
     return res
 
