@@ -111,6 +111,8 @@ def prepare_workspace() -> Path:
     sh(g + ["init", "-q"], ws, check=True)
     sh(g + ["add", "-A"], ws, check=True)
     sh(g + ["commit", "-q", "-m", "fixture + frozen artifacts"], ws, check=True)
+    # SUT jar 는 소스가 바뀌지 않는 한 같으므로 1회만 만든다 (러너는 --skip-package; 뮤테이션은 --build-cmd 로 다시 패키징)
+    sh(["mvn", "-q", "-B", "-DskipTests", "package"], ws, timeout=1200, env=java_env(), check=True)
     return ws
 
 
@@ -134,7 +136,7 @@ def runner_cmd(ws, classes, extra=(), runner="run-listener-tests"):
             "--test-classes", classes, "--base-package", BASE_PACKAGE,
             "--db-url", DB_URL, "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS,
             "--kafka-bootstrap", KAFKA, "--rabbit-url", RABBIT, "--rabbit-mgmt-url", RABBIT_MGMT, "--wiremock-url", WIREMOCK,
-            "--run-id", RUN_ID, "--keep-infra"] + list(extra)
+            "--run-id", RUN_ID, "--keep-infra", "--skip-package"] + list(extra)    # 패키징은 prepare_workspace 가 1회 (소요 시간 REQ-268) — 이미지는 매번 빌드
 
 
 def run_listener_tests(ws, classes, extra=(), timeout=3600):
@@ -231,15 +233,19 @@ def broker_leaks(ws):
     return leaks
 
 
+# run 디렉터리의 run record 가 아닌 메타 파일 — summary.json(집계), shared.json(run-listener-tests 공유 SUT 메타: 컨테이너·스키마·shared_ready_seconds)
+RUN_META = frozenset({"summary.json", "shared.json"})
+
+
 def record_names(ws):
     d = ws / ".bbtg" / "artifacts" / "batch-runs" / RUN_ID
-    return {f.name for f in d.glob("*.json") if f.name != "summary.json"}
+    return {f.name for f in d.glob("*.json") if f.name not in RUN_META}
 
 
 def run_records(ws, exclude: Collection[str] = frozenset()):
     """run record 목록. exclude(호출 전 스냅샷)에 있던 파일은 제외해 이 호출이 만든 기록만 본다."""
     d = ws / ".bbtg" / "artifacts" / "batch-runs" / RUN_ID
-    return [json.loads(f.read_text()) for f in sorted(d.glob("*.json")) if f.name != "summary.json" and f.name not in exclude]
+    return [json.loads(f.read_text()) for f in sorted(d.glob("*.json")) if f.name not in RUN_META and f.name not in exclude]
 
 
 def max_concurrency(records):
@@ -468,7 +474,8 @@ def case_l6(ws):   # REQ-226, 227c, 228d, 229b, 261
     try:
         for i in range(3):
             t0 = time.time()
-            p = run_listener_tests(ws, STATS, ["--no-coverage", "--batch-parallelism", "4"])
+            # 공유 모드 클래스(ORDER)를 함께 넣어야 이 호출에 공유 SUT(stats-svc 멤버 1)가 뜬다 — 폴백 전용 호출은 공유 SUT 를 띄우지 않는다(spec §3.2)
+            p = run_listener_tests(ws, STATS + "," + ORDER, ["--no-coverage", "--batch-parallelism", "4"])
             windows.append((t0, time.time()))
             rcs.append(p.returncode)
             outs.append(p.stdout + p.stderr)
