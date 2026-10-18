@@ -271,6 +271,20 @@ check("REQ-144d: scheduled_file_stem / quartz_file_stem",
       (_ep.scheduled_file_stem("com.example.HTTPPoller", "run"), _ep.scheduled_file_stem("SettleScheduler", "settleDaily"),
        _ep.quartz_file_stem("my_group", "job"), _ep.quartz_file_stem("settle", "nightly")),
       ("http-poller-run", "settle-scheduler-settle-daily", "my-group-job", "settle-nightly"))
+# REQ-215c: message_listener 진입점
+with tempfile.TemporaryDirectory() as _ld:
+    _lp = Path(_ld) / "l.json"
+    _lp.write_text(_json.dumps({"kind": "message_listener", "name": "com.x.OrderEventListener#onOrderCreated",
+                                "source_file": "src/main/java/com/x/OrderEventListener.java",
+                                "file_stem": "order-event-listener-on-order-created", "pascal_name": "OrderEventListenerOnOrderCreated",
+                                "start_method": {"class": "com.x.OrderEventListener", "method": "onOrderCreated"}}), encoding="utf-8")
+    _lep = _lbm(_lp)
+    check("REQ-215c: message_listener -> StartMethod(role=listener) 1개",
+          [(s.class_fqn, s.method_name, s.role) for s in _lep.start_methods],
+          [("com.x.OrderEventListener", "onOrderCreated", "listener")])
+    check("REQ-215c: 저장된 file_stem/pascal_name 사용",
+          (_lep.file_stem(), _lep.pascal_name()), ("order-event-listener-on-order-created", "OrderEventListenerOnOrderCreated"))
+check("REQ-215c: listener_file_stem kebab", _ep.listener_file_stem("com.x.HTTPOrderListener", "onOrder"), "http-order-listener-on-order")
 # REQ-162: cron_eval — 런타임 가드와 inspect-batch 정적 판정이 공유하는 cron 평가기
 from common_lib import cron_eval as _ce  # noqa: E402
 from datetime import datetime as _dt, timezone as _tz  # noqa: E402
