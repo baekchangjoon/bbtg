@@ -292,42 +292,134 @@ def surefire_skipped(out):
     return int(ms[-1]) if ms else -1
 
 
-def class_results(ws, cls):
-    """surefire XML 에서 클래스 하나의 (메서드명, pass|fail|skipped) 목록. 병렬(클래스 동시) 실행에서는 surefire 가 다른 클래스의
-    testcase 를 엉뚱한 TEST-<클래스>.xml 에 섞어 쓰므로 파일 이름이 아니라 testcase 의 classname 으로 고른다 (같은 이름은 1번만)."""
-    res, seen = [], set()
-    for f in sorted((ws / "target/surefire-reports").glob("TEST-*.xml")):
+_RANK = {"pass": 0, "skipped": 1, "error": 2, "fail": 3}         # 같은 이름이 여러 번 보이면 가장 나쁜 결과 (fail > error > skipped > pass)
+
+
+def select_results(report_dir, cls, since=None):
+    """surefire XML 들에서 클래스 하나의 [(메서드명, pass|skipped|error|fail)] (순수 함수, --self-check 대상).
+    - 병렬(클래스 동시) 실행에서는 surefire 가 다른 클래스의 testcase 를 엉뚱한 TEST-<클래스>.xml 에 섞어 쓰므로
+      파일 이름이 아니라 testcase 의 classname 으로 고른다.
+    - since(epoch 초)가 있으면 그 시각 이후 수정된 파일만 읽는다 (이전 호출이 남긴 리포트 배제).
+    - 같은 메서드명이 여러 번 나오면 가장 나쁜 결과로 합친다."""
+    merged, order = {}, []
+    for f in sorted(Path(report_dir).glob("TEST-*.xml")):
+        if since is not None and f.stat().st_mtime < since:
+            continue
         for tc in xml.etree.ElementTree.parse(f).getroot().iter("testcase"):
-            name = tc.get("name", "").split("(")[0]
-            if tc.get("classname", "").rsplit(".", 1)[-1] != cls or name in seen:
+            if tc.get("classname", "").rsplit(".", 1)[-1] != cls:
                 continue
-            seen.add(name)
-            res.append((name, "fail" if (tc.find("failure") is not None or tc.find("error") is not None)
-                        else ("skipped" if tc.find("skipped") is not None else "pass")))
-    return res
+            name = tc.get("name", "").split("(")[0]
+            st = ("fail" if tc.find("failure") is not None else "error" if tc.find("error") is not None
+                  else "skipped" if tc.find("skipped") is not None else "pass")
+            if name not in merged:
+                order.append(name)
+                merged[name] = st
+            elif _RANK[st] > _RANK[merged[name]]:
+                merged[name] = st
+    return [(n, merged[n]) for n in order]
+
+
+def class_results(ws, cls, since=None):
+    return select_results(ws / "target/surefire-reports", cls, since)
+
+
+def clear_reports(ws):
+    """실행기 호출 직전에 surefire 리포트를 지운다 — 이전 케이스(L2 등)의 같은 클래스 리포트로 판정하지 않도록."""
+    shutil.rmtree(ws / "target" / "surefire-reports", ignore_errors=True)
+    return time.time() - 1                                           # mtime 해상도 여유
 
 
 SHARED_BUNDLE = (ORDER, PAYMENT, INVENTORY, COUPON)
+BUNDLE_MIN_TESTS = {ORDER: 5, PAYMENT: 5, INVENTORY: 3, COUPON: 3}  # 고정 산출물 실측 케이스 수
 _BUNDLE = {}
 ALL_MODE = {"on": False}
 
 
+def bundle_problems(rc, out, results, min_tests):
+    """묶음 실행 결과의 일관성 (순수 함수, --self-check 대상). 문제 목록 (비면 신뢰 가능).
+    rc 0/1 만 허용, 클래스마다 기대 테스트 수 이상, rc==1 이면 XML 의 fail+error 합 == 실행기 출력의 failures+errors 집계, rc==0 이면 둘 다 0."""
+    probs = []
+    if rc not in (0, 1):
+        probs.append("runner rc=%s (precheck/누수/중단)" % rc)
+    for cls, want in min_tests.items():
+        got = len(results.get(cls) or [])
+        if got < want:
+            probs.append("%s tests=%d < %d (실행되지 않은 클래스)" % (cls, got, want))
+    xml_bad = sum(1 for cls in min_tests for _, st in (results.get(cls) or []) if st in ("fail", "error"))
+    _n, agg_bad = surefire_counts(out)
+    if agg_bad < 0:
+        probs.append("surefire 집계 줄 없음")
+    elif xml_bad != agg_bad:
+        probs.append("XML fail+error=%d != 실행기 집계 failures+errors=%d" % (xml_bad, agg_bad))
+    elif rc == 1 and agg_bad == 0:
+        probs.append("rc=1 인데 테스트 실패 0 (컴파일 실패·타임아웃·0건)")
+    return probs
+
+
 def class_view(ws, cls):
     """(그 클래스 결과가 전부 pass 이고 1건 이상, 결과 목록, 출력). 단독 케이스는 그 클래스만 실행한다.
-    --all 이면 L3·L4·L5·L17 의 공유 모드 4클래스를 실행기 1회로 함께 돌리고 클래스별 surefire 결과로 판정한다 (REQ-268 소요 시간)."""
+    --all(또는 --bundle) 이면 L3·L4·L5·L17 의 공유 모드 4클래스를 실행기 1회로 함께 돌리고 클래스별 surefire 결과로 판정한다 (REQ-268).
+    두 경로 모두 호출 직전에 리포트를 지우고 호출 시각 이후 파일만 읽는다."""
     if ALL_MODE["on"] and cls in SHARED_BUNDLE:
         if not _BUNDLE:
+            since = clear_reports(ws)
             p = run_listener_tests(ws, ",".join(SHARED_BUNDLE), ["--no-coverage"])
-            _BUNDLE.update(out=p.stdout + p.stderr, rc=p.returncode, results={c: class_results(ws, c) for c in SHARED_BUNDLE})
+            out = p.stdout + p.stderr
+            results = {c: class_results(ws, c, since) for c in SHARED_BUNDLE}
+            _BUNDLE.update(out=out, rc=p.returncode, results=results, problems=bundle_problems(p.returncode, out, results, BUNDLE_MIN_TESTS))
         res, out = _BUNDLE["results"][cls], _BUNDLE["out"]
-        if _BUNDLE["rc"] not in (0, 1):                                  # 1 = 다른 클래스의 테스트 실패. 3(precheck)·4(누수)는 모든 클래스 FAIL
-            return False, res, out
+        if _BUNDLE["problems"]:                                          # 묶음 결과를 신뢰할 수 없으면 모든 클래스 FAIL
+            return False, res, "bundle problems=%s\n%s" % (_BUNDLE["problems"], out)
     else:
+        since = clear_reports(ws)
         p = run_listener_tests(ws, cls, ["--no-coverage"])
-        res, out = class_results(ws, cls), p.stdout + p.stderr
-        if p.returncode != 0 and all(x == "pass" for _, x in res):       # 실행기 실패(누수·precheck)를 클래스 green 으로 오인하지 않는다
+        res, out = class_results(ws, cls, since), p.stdout + p.stderr
+        if p.returncode != 0:                                            # 단독 실행은 그 클래스뿐 — rc != 0 이면 green 이 아니다
             return False, res, out
     return bool(res) and all(x == "pass" for _, x in res), res, out
+
+
+def self_check():
+    """--self-check: select_results·bundle_problems 순수 함수 단위 검사 (Docker 불필요). 실패 시 exit 1."""
+    import tempfile as _tf
+    d = Path(_tf.mkdtemp(prefix="bbtg-e2e-l-selfcheck-"))
+    pkg = "com.example.order.blackbox."
+    try:
+        def tc(cls, name, kind=None):
+            inner = {"fail": "<failure message='x'/>", "error": "<error message='y'/>", "skipped": "<skipped/>"}.get(kind, "")
+            return "<testcase name='%s' classname='%s%s'>%s</testcase>" % (name, pkg, cls, inner)
+        # 병렬 섞임: A 의 리포트 파일에 B 의 testcase, 같은 이름 중복(pass·fail)
+        (d / ("TEST-%sA.xml" % pkg)).write_text("<testsuite>%s%s%s</testsuite>" % (tc("A", "m1"), tc("B", "n1", "fail"), tc("A", "m2", "skipped")))
+        (d / ("TEST-%sB.xml" % pkg)).write_text("<testsuite>%s%s%s</testsuite>" % (tc("B", "n1"), tc("A", "m1", "error"), tc("B", "n2")))
+        old = d / ("TEST-%sC.xml" % pkg)
+        old.write_text("<testsuite>%s</testsuite>" % tc("C", "k1"))
+        import os as _os
+        _os.utime(old, (time.time() - 3600, time.time() - 3600))
+        checks = [
+            ("classname 기준 선택 + worst merge (A)", select_results(d, "A"), [("m1", "error"), ("m2", "skipped")]),
+            ("classname 기준 선택 + worst merge (B)", select_results(d, "B"), [("n1", "fail"), ("n2", "pass")]),
+            ("since 이전 파일 배제", select_results(d, "C", since=time.time() - 60), []),
+            ("since 없으면 포함", select_results(d, "C"), [("k1", "pass")]),
+        ]
+        ok_res = {"A": [("m1", "pass")], "B": [("n1", "pass"), ("n2", "pass")]}
+        mins = {"A": 1, "B": 2}
+        agg0 = "[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n"
+        agg1 = "[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0\n"
+        checks += [
+            ("rc 0 일관 → 문제 없음", bundle_problems(0, agg0, ok_res, mins), []),
+            ("rc 1 + 실패가 XML 과 집계에 같은 수 → 문제 없음", bundle_problems(1, agg1, {"A": [("m1", "fail")], "B": ok_res["B"]}, mins), []),
+            ("rc 1 + 클래스 미실행(테스트 수 부족) → 문제", bool(bundle_problems(1, agg1, {"A": [("m1", "fail")], "B": []}, mins)), True),
+            ("rc 1 + XML 은 전부 pass(낡은 리포트) → 집계 불일치 문제", bool(bundle_problems(1, agg1, ok_res, mins)), True),
+            ("rc 1 + 집계 줄 없음(컴파일 실패) → 문제", bool(bundle_problems(1, "BUILD FAILURE", ok_res, mins)), True),
+            ("rc 4(누수) → 문제", bool(bundle_problems(4, agg0, ok_res, mins)), True),
+        ]
+        bad = [(n, a, e) for n, a, e in checks if a != e]
+        for n, a, e in checks:
+            print("self-check: %s ... %s" % (n, "PASS" if a == e else "FAIL actual=%r expected=%r" % (a, e)))
+        print("self-check: %d/%d passed" % (len(checks) - len(bad), len(checks)))
+        return 0 if not bad else 1
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def view_prefixes(res, prefixes):
@@ -884,9 +976,13 @@ def main():
     ap.add_argument("--case", action="append", default=[])
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--keep", action="store_true", help="스크래치 저장소 보존")
+    ap.add_argument("--bundle", action="store_true", help="L3·L4·L5·L17 을 --all 처럼 실행기 1회 묶음으로 판정 (--all 은 자동)")
+    ap.add_argument("--self-check", action="store_true", help="리포트 선택·묶음 판정 순수 함수 단위 검사만 실행 (Docker 불필요)")
     a = ap.parse_args()
     cases = list(CASES) if a.all or not a.case else a.case
-    ALL_MODE["on"] = bool(a.all)
+    if a.self_check:
+        sys.exit(self_check())
+    ALL_MODE["on"] = bool(a.all or a.bundle)
     unknown = [c for c in cases if c not in CASES]
     if unknown:
         print("알 수 없는 케이스: %s" % unknown, file=sys.stderr)

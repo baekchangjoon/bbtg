@@ -8,7 +8,7 @@
 - 포트 13307(MySQL), 9091(WireMock), 19092(Kafka), 5673/15673(RabbitMQ)이 비어 있어야 한다.
 - `examples/listener/`(고정 산출물)가 있어야 한다. 없으면 워크스페이스가 필요한 케이스는 모두 FAIL로 기록하고 Docker는 호출하지 않는다.
 - E2E-L14, L15, L16, docs_check는 워크스페이스를 만들지 않는다. L16은 하위 E2E를 서브프로세스로 실행하므로 Docker가 필요하다.
-- 소요 시간 단축: L16 의 비-Docker 회귀(run_tests·run_selftests·compileall)는 실행 시작 때 백그라운드로 돌고 L16 에서 판정한다. `--all` 에서는 L3·L4·L5·L17 의 공유 모드 4클래스를 실행기 1회로 함께 돌리고 클래스별 surefire 결과로 판정한다(단독 케이스는 그 클래스만 실행).
+- 소요 시간 단축: L16 의 비-Docker 회귀(run_tests·run_selftests·compileall)는 실행 시작 때 백그라운드로 돌고 L16 에서 판정한다. `--all` 에서는 L3·L4·L5·L17 의 공유 모드 4클래스를 실행기 1회로 함께 돌리고 클래스별 surefire 결과로 판정한다(단독 케이스는 그 클래스만 실행). `--bundle` 을 주면 `--all` 이 아니어도 묶음으로 판정한다. 묶음·단독 모두 호출 직전에 surefire 리포트를 지우고, 묶음 결과는 클래스별 최소 테스트 수(5/5/3/3)와 실행기 실패 집계가 XML 과 맞을 때만 쓴다. 리포트 선택·병합 함수는 `python3 tests/e2e/listener/run_e2e.py --self-check`(Docker 불필요)로 검사한다.
 - 이 스크립트가 compose 인프라(`db wiremock kafka rabbitmq`)를 직접 올리고, 모든 종료 경로에서 `down -v --remove-orphans`로 내린다. 실행기는 항상 `--keep-infra`로 호출한다.
 
 ## 실행
