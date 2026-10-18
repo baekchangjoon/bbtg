@@ -12,7 +12,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-_PH = re.compile(r"\$\{([^}:]+)(?::([^}]*))?\}")
 _SPEL_WRAP = re.compile(r"^#\{\s*'(.*)'\s*\}$", re.S)
 _MAX_DEPTH = 8
 
@@ -170,6 +169,44 @@ def _load_file(path: Path) -> list:
     return [(_doc_profile(d), d) for d in parse_yaml(text)]
 
 
+def placeholders(text: str) -> list:
+    """최상위 `${key:default}` 목록 [(시작, 끝, key, default|None)] — 중첩 `${a:${b:c}}` 는 깊이를 세어 자른다.
+
+    key/default 는 최상위 `:` 에서 나눈다(중첩 플레이스홀더 안의 `:` 는 무시). 닫히지 않은 `${` 는 무시한다."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        begin = text.find("${", i)
+        if begin < 0:
+            break
+        depth, k, colon = 1, begin + 2, None
+        while k < n and depth:
+            if text.startswith("${", k):
+                depth += 1
+                k += 2
+                continue
+            if text[k] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif text[k] == ":" and depth == 1 and colon is None:
+                colon = k
+            k += 1
+        if depth:
+            break
+        inner_end = k
+        if colon is None:
+            key, default = text[begin + 2:inner_end], None
+        else:
+            key, default = text[begin + 2:colon], text[colon + 1:inner_end]
+        out.append((begin, inner_end + 1, key.strip(), default))
+        i = inner_end + 1
+    return out
+
+
+def _dedupe(items: list) -> list:
+    return list(dict.fromkeys(items))
+
+
 # ─── 해석기 ────────────────────────────────────────────────────────────────────
 
 class PropSource:
@@ -216,33 +253,39 @@ class PropSource:
             return None, None, [text]
         first_source = [None]
         missing = []
-
-        def repl(m):
-            key, default = m.group(1).strip(), m.group(2)
-            for source, data in self.layers:
+        out, pos = [], 0
+        for begin, finish, key, default in placeholders(text):
+            out.append(text[pos:begin])
+            pos = finish
+            original = text[begin:finish]
+            value, source = None, None
+            for layer, data in self.layers:
                 if key in data:
                     value, _s, sub_missing = self._expand(data[key], depth + 1)
                     if sub_missing:
                         missing.extend(sub_missing)
-                        return m.group(0)
-                    if first_source[0] is None:
-                        first_source[0] = source
-                    return value
-            if default is not None:
-                value, _s, sub_missing = self._expand(default, depth + 1)
-                if sub_missing:
-                    missing.extend(sub_missing)
-                    return m.group(0)
-                if first_source[0] is None:
-                    first_source[0] = "default"
-                return value
-            missing.append(key)
-            return m.group(0)
-
-        out = _PH.sub(repl, text)
+                        value = None
+                    source = layer
+                    break
+            else:
+                if default is not None:
+                    value, sub_source, sub_missing = self._expand(default, depth + 1)
+                    if sub_missing:
+                        missing.extend(sub_missing)
+                        value = None
+                    source = sub_source or "default"     # 기본값이 다시 플레이스홀더면 그 해석 출처
+                else:
+                    missing.append(key)
+            if value is None:
+                out.append(original)
+                continue
+            if first_source[0] is None:
+                first_source[0] = source
+            out.append(value)
+        out.append(text[pos:])
         if missing:
-            return None, first_source[0], missing
-        return out, first_source[0], []
+            return None, first_source[0], _dedupe(missing)
+        return "".join(out), first_source[0], []
 
 
 def resolve(root, profiles=None, cli_props=None) -> PropSource:

@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib import entry_point  # noqa: E402
+from common_lib.spring_props import placeholders  # noqa: E402
 
 LAST_WARNINGS: list = []
 
@@ -27,7 +28,24 @@ _DESER_FORMAT = {"JsonDeserializer": "json", "StringDeserializer": "string", "By
                  "BytesDeserializer": "bytes", "ByteBufferDeserializer": "bytes"}
 _STATIC_ONLY_REASON = "런타임 미검증 — 이번 릴리스는 정적 탐지만"
 _UNRESOLVED_REASON = "미해석 프로퍼티 %s — `--prop` 또는 `--spring-profile`로 지정"
-_PH = re.compile(r"\$\{([^}:]+)(?::([^}]*))?\}")
+_CONST_REASON = "상수 %s 미해석 — 리터럴 또는 `${…}` 프로퍼티로 지정"
+_CONST_SOURCES: dict = {}       # 단순 클래스명 → 소스 (다른 클래스 static final String 상수 1단계 해석용, _context 가 채운다)
+
+
+class Unresolved(str):
+    """정적으로 해석하지 못한 상수 참조(원문). 목적지·group 해석은 이 값을 받으면 fail-closed 한다."""
+
+
+def _other_class_const(raw: str):
+    """`Owner.NAME` → Owner 소스의 `static final String NAME = "…";` 값 (1단계). 못 찾으면 None."""
+    parts = raw.split(".")
+    if len(parts) < 2 or not re.fullmatch(r"[A-Z_][A-Z0-9_]*", parts[-1]):
+        return None
+    src = _CONST_SOURCES.get(parts[-2])
+    if src is None:
+        return None
+    m = re.search(r'\b(?:static\s+final|final\s+static)\s+String\s+%s\s*=\s*"((?:[^"\\]|\\.)*)"\s*;' % re.escape(parts[-1]), src)
+    return m.group(1) if m else None
 
 
 # ─── 어노테이션 값 파서 (배열·중첩 어노테이션·문자열 연결) ──────────────────────
@@ -59,7 +77,10 @@ def _value(raw: str, cls, sched):
         return [_value(p, cls, sched) for p in sched._split_top(inner, sched._mask(inner)) if p.strip()]
     pieces = _split_plus(raw, sched)
     if len(pieces) > 1:
-        return "".join(str(_value(p, cls, sched)) for p in pieces)
+        values = [_value(p, cls, sched) for p in pieces]
+        if any(isinstance(v, Unresolved) for v in values):
+            return Unresolved(raw)
+        return "".join(str(v) for v in values)
     if raw.startswith('"') and raw.endswith('"') and len(raw) >= 2:
         return raw[1:-1].replace('\\"', '"').replace("\\n", "\n")
     if raw in ("true", "false"):
@@ -69,7 +90,10 @@ def _value(raw: str, cls, sched):
     if raw.endswith(".class"):
         return raw[:-len(".class")]
     value, unresolved = sched._attr_value(raw, cls)
-    return raw if unresolved else value
+    if not unresolved:
+        return value
+    other = _other_class_const(raw)
+    return other if other is not None else Unresolved(raw)
 
 
 def _annot_dict(annot: str, cls, sched) -> dict:
@@ -96,7 +120,7 @@ def _strs(value) -> list:
         return out
     if isinstance(value, dict):
         return []
-    return [str(value)]
+    return [value if isinstance(value, str) else str(value)]          # Unresolved 표식 보존
 
 
 def _dicts(value) -> list:
@@ -160,21 +184,28 @@ def _beans(classes: list, sched) -> dict:
 
 def _resolve(raw: str, props, reasons: list):
     """플레이스홀더 해석 → (destination 형 사전). 미해석이면 name "unknown" + reasons 에 사유."""
+    if isinstance(raw, Unresolved):
+        reasons.append(_CONST_REASON % raw)
+        return {"name": "unknown", "externalized": False, "property": None, "default": None, "source": None}
     raw = raw or ""
-    ph = _PH.search(raw)
+    phs = placeholders(raw)
+    ph = phs[0] if phs else None
     externalized = bool(ph) or "#{" in raw
     value, source, missing = props.expand(raw)
     if missing:
         reasons.append(_UNRESOLVED_REASON % ", ".join(missing))
     return {"name": value if not missing else "unknown", "externalized": externalized,
-            "property": ph.group(1).strip() if ph else None, "default": ph.group(2) if ph else None,
+            "property": ph[2] if ph else None, "default": ph[3] if ph else None,
             "source": source if externalized else "literal"}
 
 
-def _kafka_properties(attrs: dict, props) -> dict:
+def _kafka_properties(attrs: dict, props, warnings: list) -> dict:
     """@KafkaListener(properties = {"k=v", …}) → 사전 (값의 플레이스홀더는 해석; 실패 시 원문)."""
     out = {}
     for item in _strs(attrs.get("properties")):
+        if isinstance(item, Unresolved):
+            warnings.append("@KafkaListener(properties) 상수 %s 미해석 — group.id·auto.offset.reset 등을 정적으로 확인하지 못함" % item)
+            continue
         for line in item.splitlines():
             line = line.strip()
             m = re.match(r"^([^=:\s]+)\s*[=:]\s*(.*)$", line)
@@ -201,6 +232,9 @@ def _group(attrs: dict, kprops: dict, props, reasons: list) -> dict:
         reasons.append("consumer group 미지정 — groupId/id/spring.kafka.consumer.group-id 가 없음")
         return {"id": "unknown", "source": None, "auto_offset_reset": reset}
     raw, source = cands[0]
+    if isinstance(raw, Unresolved):
+        reasons.append(_CONST_REASON % raw)
+        return {"id": "unknown", "source": source, "auto_offset_reset": reset}
     value, _s, missing = props.expand(raw)
     if missing:
         reasons.append(_UNRESOLVED_REASON % ", ".join(missing))
@@ -634,7 +668,7 @@ def _base_entry(item: tuple, ctx: dict) -> dict:
     payload = _payload(method, cls, broker, sched, src_root)
     reply, reply_route = _reply(method, cls, broker, props, sched, warnings)
     if broker == "kafka":
-        kprops = _kafka_properties(attrs, props)
+        kprops = _kafka_properties(attrs, props, warnings)
         if attrs.get("topicPattern") not in (None, ""):
             reasons.append("topicPattern 구독 — 이번 릴리스 미지원")
         if attrs.get("topicPartitions") not in (None, "", []):
@@ -691,6 +725,8 @@ def _defaults(entry: dict, isolation) -> dict:
 
 def _context(src_root: Path, parser, root, sched, props) -> dict:
     classes = sched._index(src_root, parser)
+    _CONST_SOURCES.clear()
+    _CONST_SOURCES.update({c.name: c.src for c in classes})
     beans = _beans(classes, sched)
     return {"classes": classes, "beans": beans, "sched": sched, "props": props, "src_root": src_root, "root": Path(root),
             "decls": _rabbit_decls(beans, props)}

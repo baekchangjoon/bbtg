@@ -1042,6 +1042,19 @@ _nt_root = _project({"com/example/k/N.java": _KIMP + """@Component public class 
 _nt = _lis(_nt_root, "com.example.k.N#a")
 check("REQ-203d: 미해석 목적지 → unsupported + 사유에 키", (_nt.get("generation"), any("no.such.topic" in r for r in _nt.get("generation_reasons") or []), _dig(_nt, "destination", "name")), ("unsupported", True, "unknown"))
 check("REQ-203d: --prop 으로 해석하면 supported", (_lis(_nt_root, "com.example.k.N#a", cli_props={"no.such.topic": "x"}).get("generation")), "supported")
+_CONST_L = {"com/example/k/C.java": _KIMP + """@Component public class C {
+    @KafkaListener(topics = Topics.ORDERS, groupId = Topics.G) public void a(String m) { }
+}"""}
+_cu = _lis(_project(dict(_CONST_L), app_yml=""), "com.example.k.C#a")
+check("REQ-203d: 다른 클래스 상수 미해석 → unknown + unsupported + 사유 '상수 … 미해석'",
+      (_dig(_cu, "destination", "name"), _dig(_cu, "group", "id"), _cu.get("generation"),
+       any("상수 Topics.ORDERS 미해석" in r for r in _cu.get("generation_reasons") or []), any("상수 Topics.G 미해석" in r for r in _cu.get("generation_reasons") or [])),
+      ("unknown", "unknown", "unsupported", True, True))
+_cr_files = dict(_CONST_L)
+_cr_files["com/example/k/Topics.java"] = 'package com.example.k;\npublic final class Topics { public static final String ORDERS = "orders"; public static final String G = "g-orders"; }'
+_cr = _lis(_project(_cr_files, app_yml=""), "com.example.k.C#a")
+check("REQ-203d: 다른 클래스 static final String 상수 1단계 해석", (_dig(_cr, "destination", "name"), _dig(_cr, "destination", "externalized"), _dig(_cr, "group", "id"), _cr.get("generation")),
+      ("orders", False, "g-orders", "supported"))
 _lgp = _lis(_LSTATIC, "com.example.stat.GroupPropListener#onAttr")
 check("REQ-203e: groupId 가 properties group.id 보다 우선", _sub(_lgp.get("group"), ("id", "source")), {"id": "g-attr", "source": "groupId"})
 _ao_root = _project({"com/example/k/A.java": _KIMP + """@Component public class A {

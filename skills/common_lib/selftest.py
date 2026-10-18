@@ -490,6 +490,12 @@ else:
           ("1", "two", "q", "#q"))
     check("REQ-204c: 부모와 같은 들여쓰기 리스트 + 맵 항목", _sprops.parse_yaml("a:\n  l:\n  - p\n  - name: n1\n    v: 2\n  k: z\n"),
           [{"a.l[0]": "p", "a.l[1].name": "n1", "a.l[1].v": "2", "a.k": "z"}])
+    _ps_nest = _sprops.PropSource([("application", {"app.t": "real", "b": "inner"})])
+    check("REQ-204c: 중첩 기본값 — 키가 있으면 키 값 (${app.t:${b}})", _ps_nest.expand("${app.t:${b}}"), ("real", "application", []))
+    check("REQ-204c: 중첩 기본값 해석 (${a:${b}} → inner)", _ps_nest.expand("${a:${b}}"), ("inner", "application", []))
+    check("REQ-204c: 중첩 기본값의 기본값 (${a:${c:lit}} → lit/default)", _ps_nest.expand("${a:${c:lit}}"), ("lit", "default", []))
+    check("REQ-204c: 중첩 기본값 미해석 → 안쪽 키 보고 (${a:${c}})", _ps_nest.expand("${a:${c}}"), (None, None, ["c"]))
+    check("REQ-204c: 문자열 안 여러 플레이스홀더", _ps_nest.expand("x-${app.t}-${b}"), ("x-real-inner", "application", []))
     check("REQ-204b: parse_cli_props", _sprops.parse_cli_props(["k=v=w", "x="]), {"k": "v=w", "x": ""})
 
 
