@@ -38,6 +38,8 @@ description: "Generate black-box tests for @KafkaListener and @RabbitListener me
      .bbtg/artifacts/test-env/<프로젝트>.json > docker/docker-compose.yml
    ```
    서비스명은 고정이다: `db`, `wiremock`, `kafka`, `rabbitmq`, `listener`(SUT 원래 entrypoint, 공유), `listener-isolated`(PropertiesLauncher + `/bbtg`, 폴백 전용). 호스트 포트는 MySQL 13307, WireMock 9091, Kafka 19092, Rabbit 5673/15673 이고 이미지는 `apache/kafka:3.8.0`·`rabbitmq:3.13-management` 이다. Rabbit 레시피는 management 통계 간격을 500ms 로 낮춘다.
+   - **2차 진입점(스케줄 발행 관측 `scheduledPublish`)도 같은 프로젝트에서 만들면** `compose_listener` 뒤에 `recipes.compose_scheduled` 의 `scheduled`·`scheduled-inject` 서비스 블록을 이어 붙인다(`run-scheduled-job` 이 두 서비스를 요구한다). 기반 서비스(db·wiremock·kafka·rabbitmq)는 `compose_listener` 의 것을 그대로 쓴다.
+   - **외부 HTTP 호출(`external_isolation.mode == url_prefix`)**: 공유 SUT 는 테스트별 인자를 받지 않으므로 `url_properties` 의 각 키를 `listener`·`listener-isolated` 서비스 `environment` 에 WireMock(`http://wiremock:8080`)으로 둔다(예: `APP_PARTNER_BASE_URL: "http://wiremock:8080"`, `generate-tests/SKILL.md` §외부 API URL 오버라이드와 같은 규칙). 스텁은 요청 경로·본문에 들어가는 상관값(tid)으로 범위를 한정한다. SUT 가 요청에 상관값을 싣지 않으면 공유 SUT 에서는 테스트별 스텁을 구분할 수 없다 — 이 한계를 사용자에게 알린다.
 2. `docker/Dockerfile` 은 1·2차와 같다 (fat JAR 전제).
 3. `src/test/resources/junit-platform.properties` 가 없을 때만 1차와 같은 병렬 설정으로 만든다.
 4. 빌드·오버라이드·프로브:
@@ -112,7 +114,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind listener \
 | `happyPath_<method>` | 항상 | 발행 → 장벽 → tid 범위 DB 결과 |
 | `invalidPayload_<method>` | 본문에 검증 분기 | 장벽 → DB 불변. DLT 가 있으면 `bbtg-tid` 레코드 1건 |
 | `poisonMessage_<method>` | `error_handling_deserializer == true` 또는 `format ∈ {string, bytes}` (Rabbit 은 변환 예외 처리 경로) | 역직렬화 불가 본문 → 장벽 → DB 불변 + DLT/DLQ 1건. **`ErrorHandlingDeserializer` 가 없는 JSON 리스너는 생성하지 않는다** (독성 메시지가 공유 SUT 컨슈머를 무한 재시도 루프에 빠뜨린다) |
-| `retryThenDlt_<method>_<external>` | 외부 호출 + DLT | WireMock 5xx(`/t/<tid>/…`) → 장벽 → DLT 1건(헤더 tid) + 요청 수 = `max_attempts` |
+| `retryThenDlt_<method>_<external>` | 외부 호출 + DLT | WireMock 5xx(`/t/<tid>/…`) → 장벽 → DLT 1건(헤더 tid) + 요청 수 = `max_attempts` (GET 이 아니면 `WireMockStubs.count("POST", path)` 처럼 메서드를 준다 — `count(path)` 는 GET 만 센다) |
 | `retryRecovers_<method>_<external>` | 외부 호출 + `max_attempts ≥ 2` | WireMock 시나리오(1회 5xx 후 200) → DB 결과 1건 + 요청 수 2 |
 | `reply_<method>` | `reply.destination` | `subscribe(reply)` 먼저 → 발행 → `awaitRecord`(tid 포함) 페이로드 단언 |
 | `duplicateDelivery_<method>` | 본문에 존재 확인(`existsBy…`/`FOR UPDATE`/`INSERT IGNORE`/`ON DUPLICATE KEY`) | 같은 메시지 2회 → 장벽 2회 → DB 1건 |
@@ -336,6 +338,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-listener-tests/cli.py \
   --wiremock-url http://localhost:9091 --batch-parallelism 2
 ```
 
+- 실행 구간 기록: `KafkaProbe`/`RabbitProbe` 는 `close()` 에서 run record(`state=PROBE`, 구간 = 프로브 open~close)를 남긴다(같은 tid 의 폴백 런처·2차 호출기 기록이 있으면 덮지 않는다). 공유 모드 테스트의 동시 실행 수·`serialized` 비중첩 확인 근거다.
 - 실행기가 공유 SUT 기동·준비 게이트(Kafka group `Stable` + 파티션 할당(+ `latest` 면 커밋 오프셋), Rabbit `consumers ≥ 1`)·누수 검사(컨테이너 label, run 스키마, 브로커 토픽/큐/group)·중단 시 정리를 맡는다. `--no-shared` 는 폴백 전용 실행에서만 쓴다.
 - exit code 는 1차와 같다 (0 성공 / 1 테스트 실패 / 3 환경·게이트 실패 / 4 누수). **exit 4 이면 green 으로 주장하지 않는다.**
 - 커버리지: `assess-coverage` 로 판정하고 미달이면 테스트를 보강한다 (목표 70%+).

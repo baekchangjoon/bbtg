@@ -42,6 +42,7 @@ public class ListenerProbe {
                 case "env": env(); break;
                 case "registry": registry(); break;
                 case "awaitDb": awaitDb(); break;
+                case "runRecord": runRecord(); break;
                 default: break;
             }
         }
@@ -121,6 +122,26 @@ public class ListenerProbe {
         msg = err(() -> ListenerLauncher.awaitReady(new BufferedReader(new StringReader("Started\nshutting down\n")), Duration.ofSeconds(30)));
         r("eofMs", (System.nanoTime() - t) / 1_000_000);
         r("eof", msg.replaceFirst("^AssertionError: ", ""));
+    }
+
+    /** recordProbeRun: run-dir 없으면 무기록, 있으면 state=PROBE 1건, 같은 tid 기록이 이미 있으면(폴백 런처·호출기) 덮지 않는다. */
+    static void runRecord() throws Exception {
+        System.clearProperty("test.batch.run-dir");
+        ListenerEnv.recordProbeRun("TRR0001", java.time.Instant.now());
+        Path dir = Files.createTempDirectory("bbtg-runrec");
+        r("noDir", Files.list(dir).count());
+        System.setProperty("test.batch.run-dir", dir.toString());
+        java.time.Instant opened = java.time.Instant.now().minusSeconds(3);
+        ListenerEnv.recordProbeRun("TRR0001", opened);
+        String rec = Files.readString(dir.resolve("TRR0001.json"));
+        r("state", rec.contains("\"state\":\"PROBE\""));
+        r("startedAt", rec.contains("\"started_at\":\"" + opened.truncatedTo(java.time.temporal.ChronoUnit.MILLIS) + "\""));
+        Files.writeString(dir.resolve("TRR0002.json"), "{\"tid\":\"TRR0002\",\"state\":\"STOPPED\"}");
+        ListenerEnv.recordProbeRun("TRR0002", opened);
+        r("keepExisting", Files.readString(dir.resolve("TRR0002.json")).contains("STOPPED"));
+        r("wmPost", WireMockStubs.countBody("POST", "/t/T1/approve"));
+        r("wmGet", WireMockStubs.countBody("GET", "/t/T1/rates"));
+        System.clearProperty("test.batch.run-dir");
     }
 
     static void awaitDb() throws Exception {

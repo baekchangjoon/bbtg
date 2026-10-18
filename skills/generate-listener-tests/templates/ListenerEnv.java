@@ -4,8 +4,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.TimeUnit;
 
 /** sys prop·batch-map 접근 (bbtg generate-listener-tests 템플릿, spec §4.3, plan 부록 A.2). 내부 클래스 import 없음. Kafka/Rabbit 클라이언트 jar 없이 컴파일된다(Rabbit route 는 RabbitProbe.route). */
@@ -59,6 +61,19 @@ final class ListenerEnv {
 
     @FunctionalInterface
     interface LongSupplierEx { long getAsLong() throws Exception; }
+
+    /** 공유 모드 테스트의 실행 구간 기록 (run record state=PROBE, 구간 = 프로브 open~close = 발행→장벽→단언).
+     *  KafkaProbe/RabbitProbe.close 가 부른다. 같은 tid 기록이 이미 있으면(폴백 ListenerLauncher·2차 호출기가 쓴 기록) 덮지 않는다.
+     *  run-dir(test.batch.run-dir)이 없으면(IDE 단독 실행) 기록하지 않는다. E2E-L8(serialized 비중첩)·L9(max_concurrency)의 근거. */
+    static void recordProbeRun(String tid, Instant opened) {
+        String dir = System.getProperty("test.batch.run-dir", "");
+        if (dir.isEmpty() || Files.exists(Path.of(dir, tid + ".json"))) return;
+        try {
+            BatchLauncher.writeRunRecord(tid, List.of(), 0, opened, Instant.now(), "", "PROBE");
+        } catch (IOException e) {
+            throw new AssertionError("run record 기록 실패: " + tid + " — " + e, e);
+        }
+    }
 
     /** 숫자 상관 (spec §2.4): floorMod(tid.hashCode(), 1e9) * 1000 + n, 0 ≤ n < 1000. 결과 < 10^12 (Long/BIGINT 전용). */
     static long numericId(String tid, int n) {

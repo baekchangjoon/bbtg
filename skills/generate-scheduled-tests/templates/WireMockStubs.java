@@ -49,7 +49,12 @@ final class WireMockStubs {
 
     /** GET urlPath 요청 수 (하한 단언처럼 정확한 건수를 정할 수 없을 때). */
     static int count(String urlPath) throws IOException, InterruptedException {
-        String body = "{\"method\":\"GET\",\"urlPath\":\"" + urlPath + "\"}";
+        return count("GET", urlPath);
+    }
+
+    /** method(GET·POST…) + urlPath 요청 수 — POST 로 호출하는 외부 API(예: 리스너의 파트너 승인)의 재시도 횟수 단언용. */
+    static int count(String method, String urlPath) throws IOException, InterruptedException {
+        String body = countBody(method, urlPath);
         HttpResponse<String> r = send(HttpRequest.newBuilder(URI.create(baseUrl() + "/__admin/requests/count"))
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)));
         Matcher m = COUNT.matcher(r.body());
@@ -57,6 +62,11 @@ final class WireMockStubs {
             throw new AssertionError("WireMock 요청 수 조회 실패 status=" + r.statusCode() + " body=" + r.body());
         }
         return Integer.parseInt(m.group(1));
+    }
+
+    /** /__admin/requests/count 요청 본문 (순수 함수). */
+    static String countBody(String method, String urlPath) {
+        return "{\"method\":\"" + method + "\",\"urlPath\":\"" + urlPath + "\"}";
     }
 
     private static HttpResponse<String> send(HttpRequest.Builder builder) throws IOException, InterruptedException {

@@ -263,7 +263,7 @@ def jvm_checks(jars_probe, jars_both, jars_k, jars_r, jars_spring):
         if maps_ok:
             for n, m in maps.items():
                 (bmdir / (m["file_stem"] + ".json")).write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8")
-        jobs.append(("probe", java_cmd(cp_s, [PKG + ".ListenerProbe", "drained", "numericId", "kafkaMsg", "rabbitPure", "awaitReady", "env", "registry", "awaitDb", "END"], props)))
+        jobs.append(("probe", java_cmd(cp_s, [PKG + ".ListenerProbe", "drained", "numericId", "kafkaMsg", "rabbitPure", "awaitReady", "env", "registry", "awaitDb", "runRecord", "END"], props)))
         jobs.append(("send", java_cmd(cp_s, [PKG + ".KafkaProbe", "--dry-run-send", "T1", "orders", "k1", '{"orderId":"T1-1"}', "com.x.Evt", "x-user=1"])))
         jobs.append(("send0", java_cmd(cp_s, [PKG + ".KafkaProbe", "--dry-run-send", "T1", "orders", "k1", '{"orderId":"T1-1"}', "-"])))
         jobs.append(("pub", java_cmd(cp_s, [PKG + ".RabbitProbe", "--dry-run-publish", "T1", "inventory", "stock.updated", '{"sku":"T1-1"}', "x-user=1"])))
@@ -331,6 +331,11 @@ def probe_checks(r):
     check("awaitDb: 함수형 폴링 — 3번째 조회에서 도달", a.get("reached"), "3")
     check("awaitDb: 타임아웃 → AssertionError('DB 종단 상태 미도달: sql=… expected=5 last=2')",
           all(x in a.get("timeout", "") for x in ("AssertionError", "DB 종단 상태 미도달", "sql=SELECT COUNT(*) FROM T", "expected=5", "last=2")), True)
+    rr = segs.get("runRecord", ({}, []))[0]
+    check("REQ-263a/264a 근거: recordProbeRun — run-dir 없으면 무기록 / 있으면 state=PROBE·started_at=open 시각 / 기존 기록(폴백·호출기) 보존",
+          (rr.get("noDir"), rr.get("state"), rr.get("startedAt"), rr.get("keepExisting")), ("0", "true", "true", "true"))
+    check("REQ-259: WireMockStubs.countBody(method, urlPath) — POST 재시도 횟수 조회 본문 (count(urlPath) 는 GET 유지)",
+          (rr.get("wmPost"), rr.get("wmGet")), ('{"method":"POST","urlPath":"/t/T1/approve"}', '{"method":"GET","urlPath":"/t/T1/rates"}'))
     k = segs.get("kafkaMsg", ({}, []))[0]
     tm = k.get("timeout", "")
     check("REQ-220b: timeoutMessage — 처리 미완료·topic·partition·offset·committed·group·state·members·컨테이너 State",

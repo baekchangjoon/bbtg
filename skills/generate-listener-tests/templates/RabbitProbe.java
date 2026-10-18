@@ -65,6 +65,7 @@ final class RabbitProbe implements AutoCloseable {
     private final AtomicInteger subSeq = new AtomicInteger();
     private volatile long lastConfirmAt;
     private volatile String lastVhost = "/";
+    private final java.time.Instant openedAt = java.time.Instant.now();
     private boolean closed;
 
     private RabbitProbe(String tid) { this.tid = tid; }
@@ -169,7 +170,10 @@ final class RabbitProbe implements AutoCloseable {
                 long now = System.currentTimeMillis();
                 if (t0 < 0 && ready == 0) t0 = now;
                 samples.add(new long[]{now, ready, unacked});
-                if (t0 >= 0 && drained(samples, t0, interval)) return;
+                if (t0 >= 0 && drained(samples, t0, interval)) {
+                    System.out.printf("bbtg RabbitProbe 장벽 대기 %.1f초 queue=%s%n", (System.currentTimeMillis() - (deadline - timeout.toMillis())) / 1000.0, queue);   // E2E-L9 장벽 대기 최대값 근거 (진단 출력, 단언 대상 아님)
+                    return;
+                }
                 Thread.sleep(200);
             }
         } catch (IOException e) {
@@ -319,9 +323,13 @@ final class RabbitProbe implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
-        for (Subscription s : subscriptions) s.close();
-        for (Connection c : connections.values()) {
-            try { if (c.isOpen()) c.close(5_000); } catch (IOException ignored) { /* 이미 닫힘 */ }
+        try {
+            for (Subscription s : subscriptions) s.close();
+            for (Connection c : connections.values()) {
+                try { if (c.isOpen()) c.close(5_000); } catch (IOException ignored) { /* 이미 닫힘 */ }
+            }
+        } finally {
+            ListenerEnv.recordProbeRun(tid, openedAt);                                  // 공유 모드 테스트 실행 구간 (L8·L9)
         }
     }
 

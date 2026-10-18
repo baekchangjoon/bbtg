@@ -48,6 +48,7 @@ final class KafkaProbe implements AutoCloseable {
     private final Admin admin;
     private final List<Subscription> subscriptions = new ArrayList<>();
     private final AtomicInteger subSeq = new AtomicInteger();
+    private final java.time.Instant openedAt = java.time.Instant.now();
     private boolean closed;
 
     private KafkaProbe(String tid, KafkaProducer<String, String> producer, Admin admin) { this.tid = tid; this.producer = producer; this.admin = admin; }
@@ -263,9 +264,13 @@ final class KafkaProbe implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
-        for (Subscription s : subscriptions) s.close();
-        producer.close(Duration.ofSeconds(5));
-        admin.close(Duration.ofSeconds(5));
+        try {
+            for (Subscription s : subscriptions) s.close();
+            producer.close(Duration.ofSeconds(5));
+            admin.close(Duration.ofSeconds(5));
+        } finally {
+            ListenerEnv.recordProbeRun(tid, openedAt);                                  // 공유 모드 테스트 실행 구간 (L8·L9)
+        }
     }
 
     /** selftest: --dry-run-send <tid> <topic> <key> <value> [typeHeader|-] [k=v…] — 조립된 ProducerRecord 의 토픽·키·값·헤더(브로커 미접속). */
