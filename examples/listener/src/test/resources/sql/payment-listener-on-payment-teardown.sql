@@ -1,0 +1,1 @@
+DELETE FROM PAYMENT WHERE payment_id LIKE CONCAT(${TID}, '%');
