@@ -294,6 +294,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-listener-tests/cli.py \
 |---|---|
 | `static Map<String,Object> entry(String entryStem)` | `test.listener.batch-map-dir`의 `<entryStem>.json` |
 | `static String group(String entryStem)` / `destination(entryStem)` | batch-map 값 |
+| `static void awaitDb(SchemaDb db, String countSql, long expected, Duration timeout, Object... args)` | 200ms 폴링, 시한 초과 시 `AssertionError("DB 종단 상태 미도달…")` — `terminal_topic`/`poll_only` 관측용(구현 중 추가) |
 | `static SchemaDb sharedDb()` | `test.listener.shared.db-url` 접속(공유 SUT의 run 스키마) |
 | `static long numericId(String tid, int n)` | §2.4 숫자 상관 |
 | `static String kafkaBootstrap()` / `rabbitUri()` / `rabbitMgmtUri()` | `test.kafka.bootstrap`·`test.broker.url`(기존 키 재사용)·`test.rabbit.mgmt-url` |
@@ -312,7 +313,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-listener-tests/cli.py \
 
 **`RabbitProbe`** (AutoCloseable): `open(tid)`, `publish(Route route, body, headers)`(mandatory + confirm, §2.3), `awaitProcessed(String queue, Duration)`(§2.3), `subscribe(Route route)` → 임시 `bbtg-probe-<tid>-<n>` 큐(`exclusive`, `autoDelete`)를 route의 **exchange에 원래 바인딩과 같은 routing key 패턴·바인딩 인자(headers exchange의 `x-match` 포함)로 바인딩**해 복제본을 받는다. 원본 큐의 경쟁 소비자가 되지 않기 위해서다. DLQ 관측도 DLX exchange + dead-letter routing key route로 같은 방식을 쓴다. **기본 exchange(`""`)로 큐 이름에 직접 보내는 출력**(예: `@SendTo("queueName")`)은 바인딩할 수 없으므로 이번 릴리스에서 관측 `unsupported`(경고, 🔵)다. `awaitMessage(Predicate, Duration)`, `messagesWithTid(Duration quiet)`, `close()`(임시 큐 삭제).
 
-`Route`는 batch-map의 `rabbit.routes` 객체(`{input|dlq|reply: {vhost, exchange, exchange_type, routing_key, queue, binding_arguments}}`)에서 만든다: `ListenerEnv.route(entryStem, "input"|"dlq"|"reply")`. 입력 route는 `@QueueBinding`이면 그 exchange·key를 쓴다. `queues`만 있으면 기본 exchange + 큐 이름을 쓴다(이 경우 큐 이름이 routing key이므로 발행은 가능하다).
+`Route`는 batch-map의 `rabbit.routes` 객체(`{input|dlq|reply: {vhost, exchange, exchange_type, routing_key, queue, binding_arguments}}`)에서 만든다: `RabbitProbe.route(entryStem, "input"|"dlq"|"reply")`. 입력 route는 `@QueueBinding`이면 그 exchange·key를 쓴다. `queues`만 있으면 기본 exchange + 큐 이름을 쓴다(이 경우 큐 이름이 routing key이므로 발행은 가능하다).
 
 **`ListenerLauncher`** (AutoCloseable, 폴백): `startIsolated(tid, entryStem, extraArgs, startupAllowance)`(§3.3), `destination()`(`<원래>.<tid>`), `group()`, `stop()`/`close()`. `--dry-run`(selftest용, docker 미호출)은 조립된 명령, 목적지 이름, 레지스트리 줄을 출력한다.
 

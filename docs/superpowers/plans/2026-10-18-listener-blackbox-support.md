@@ -1228,7 +1228,7 @@ fixture의 `retryingFactory`는 Boot `SimpleRabbitListenerContainerFactoryConfig
    빈 곳은 없다.
 2. **요구사항 커버리지**: 각 task 헤더 REQ-IDs의 합집합은 REQ-201~268과 REQ-274 전체다(REQ-269~273은 🔵). REQ-212는 Task 4(판정)와 Task 6(plan)이 나눠 맡는다. REQ-219b·221b·224a(런타임)·229b·235e·264·266a~c는 Task 11 E2E 라벨로 검증한다.
 3. **타입 일관성**
-   - `KafkaProbe.Sent`/`Rec`, `RabbitProbe.Route`/`Msg`, `ListenerEnv.route(stem, which)`는 Task 8에 정의돼 있다. Task 10·11은 이 이름을 그대로 쓴다.
+   - `KafkaProbe.Sent`/`Rec`, `RabbitProbe.Route`/`Msg`, `RabbitProbe.route(stem, which)`는 Task 8에 정의돼 있다. Task 10·11은 이 이름을 그대로 쓴다.
    - batch-map 필드 `validation_branch`/`idempotent`/`external_calls`/`shared_overrides`는 Task 4가 산출하고 Task 6·9가 소비한다.
 4. **Review Focus** 5건의 고정 테스트: `REQ-201d`(Task 3), `REQ-203e`(Task 3), `REQ-232f`(Task 9), `REQ-253c`(Task 9), `REQ-208f`(Task 4). 요구사항명세에 해당 하위 기준이 없으면 같은 REQ-ID 안에 추가한다(분모 불변).
 

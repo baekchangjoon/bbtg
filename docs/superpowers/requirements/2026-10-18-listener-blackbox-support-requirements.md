@@ -243,7 +243,7 @@
 ### REQ-225 — `ListenerEnv`
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) `entry/group/destination/route`는 `test.listener.batch-map-dir`의 `<stem>.json`에서 읽는다.
+  - (a) `ListenerEnv.entry/group/destination`과 `RabbitProbe.route`는 `test.listener.batch-map-dir`의 `<stem>.json`에서 읽는다. `ListenerEnv`는 Kafka·Rabbit 클라이언트 없이 컴파일된다(구현 중 Ruling — 브로커별 복사).
   - (b) `sharedDb()`는 `test.listener.shared.db-url`에 접속한다. 값이 없으면 `AssertionError("공유 SUT 미기동 — run-listener-tests 로 실행")`.
   - (c) `kafkaBootstrap()`은 `test.kafka.bootstrap`, `rabbitUri()`는 `test.broker.url`, `rabbitMgmtUri()`는 `test.rabbit.mgmt-url`을 읽는다(2차까지의 키 재사용).
   - (d) `numericId(tid, n)`은 `Math.floorMod(tid.hashCode(), 1_000_000_000L) * 1000 + n`과 같다. `0 ≤ n < 1000`이 아니면 `IllegalArgumentException`을 던진다.
