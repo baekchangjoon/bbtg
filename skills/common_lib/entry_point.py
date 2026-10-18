@@ -27,12 +27,12 @@ class InputAxis:
 class StartMethod:
     class_fqn: str
     method_name: str
-    role: str            # reader | processor | writer | tasklet | runner | handler | scheduled | quartz | listener
+    role: str            # reader | processor | writer | tasklet | runner | handler | scheduled | quartz | listener | dbjob
 
 
 @dataclass
 class EntryPoint:
-    kind: str            # http | batch_job | runner | scheduled_method | quartz_job | message_listener
+    kind: str            # http | batch_job | runner | scheduled_method | quartz_job | message_listener | db_job
     name: str
     source_file: str
     start_methods: list = field(default_factory=list)
@@ -71,6 +71,11 @@ def quartz_file_stem(group: str, name: str) -> str:
     return kebab("%s-%s" % (group, name))
 
 
+def dbjob_file_stem(lib: str, name: str) -> str:
+    """JobRunr recurring / db-scheduler task 진입점 file_stem: <lib>-<id> 의 kebab."""
+    return kebab("%s-%s" % (lib, name))
+
+
 def listener_file_stem(class_name: str, method: str) -> str:
     """@KafkaListener/@RabbitListener 진입점 file_stem: <단순 클래스명>-<메서드> 의 kebab."""
     return kebab("%s-%s" % (class_name.rsplit(".", 1)[-1], method))
@@ -95,6 +100,10 @@ def load_batch_map(path) -> EntryPoint:
         sm = data.get("start_method") or {}
         if sm.get("class") and sm.get("method"):
             starts.append(StartMethod(sm["class"], sm["method"], "listener"))
+    elif kind == "db_job":
+        sm = data.get("start_method") or {}
+        if sm.get("class") and sm.get("method"):
+            starts.append(StartMethod(sm["class"], sm["method"], "dbjob"))
     elif kind == "quartz_job":
         sm = data.get("start_method") or {}
         qz = data.get("quartz") or {}

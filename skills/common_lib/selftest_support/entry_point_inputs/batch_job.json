@@ -1,0 +1,139 @@
+{
+  "kind": "batch_job",
+  "name": "settlementJob",
+  "bean_method": "settlementJob",
+  "source_file": "/Users/changjoonbaek/workspace_claude-code/bbtg/.claude/worktrees/batch-dbjob-support/tests/springboot-batch/src/main/java/com/example/settle/batch/SettlementJobConfig.java",
+  "file_stem": "settlementJob",
+  "pascal_name": "SettlementJob",
+  "spring_batch_version": "unknown",
+  "launch": {
+    "property": "spring.batch.job.name",
+    "parameters_contract": {
+      "validator": "DefaultJobParametersValidator",
+      "required": [
+        "partnerId"
+      ],
+      "optional": [
+        "bbtg.tid"
+      ],
+      "rejects_unknown": true
+    },
+    "identity_param": {
+      "name": "bbtg.tid",
+      "injected": true,
+      "java_type": "String"
+    }
+  },
+  "steps": [
+    {
+      "name": "settleStep",
+      "type": "chunk",
+      "chunk_size": 100,
+      "reader": {
+        "class": "org.springframework.batch.item.database.JdbcCursorItemReader",
+        "start_method": null,
+        "bean_method": "paidOrderReader",
+        "source": "{\n        return new JdbcCursorItemReaderBuilder<Order>()\n                .name(\"paidOrderReader\")\n                .dataSource(dataSource)\n                .sql(\"SELECT ORDER_ID, PARTNER_ID, AMOUNT, CURRENCY, STATUS FROM ORDERS WHERE PARTNER_ID = ? AND STATUS = 'PAID' ORDER BY ORDER_ID\")\n                .preparedStatementSetter(ps -> ps.setString(1, partnerId))\n                .rowMapper(new BeanPropertyRowMapper<>(Order.class))\n                .build();\n    }",
+        "bean_signature": "DataSource dataSource @Value(\"#{jobParameters['partnerId']}\") String partnerId",
+        "sql": "SELECT ORDER_ID, PARTNER_ID, AMOUNT, CURRENCY, STATUS FROM ORDERS WHERE PARTNER_ID = ? AND STATUS = 'PAID' ORDER BY ORDER_ID",
+        "input_tables": [
+          {
+            "name": "ORDERS",
+            "where_columns": [
+              "PARTNER_ID",
+              "STATUS"
+            ]
+          }
+        ],
+        "where_bound_to": {
+          "PARTNER_ID": "jobParameters['partnerId']"
+        },
+        "static_sql": true,
+        "partition_bound_to": {
+          "PARTNER_ID": "jobParameters['partnerId']"
+        }
+      },
+      "processor": {
+        "class": "com.example.settle.batch.SettlementProcessor",
+        "start_method": "process",
+        "bean_method": null,
+        "source": "",
+        "bean_signature": ""
+      },
+      "writer": {
+        "class": "org.springframework.batch.item.database.JdbcBatchItemWriter",
+        "start_method": null,
+        "bean_method": "settlementWriter",
+        "source": "{\n        return new JdbcBatchItemWriterBuilder<Settlement>()\n                .dataSource(dataSource)\n                .sql(\"INSERT INTO SETTLEMENT (ORDER_ID, PARTNER_ID, AMOUNT_KRW, FEE_KRW, RATE) VALUES (:orderId, :partnerId, :amountKrw, :feeKrw, :rate)\")\n                .itemSqlParameterSourceProvider(new BeanPropertyItemSqlParameterSourceProvider<>())\n                .build();\n    }",
+        "bean_signature": "DataSource dataSource",
+        "sql": "INSERT INTO SETTLEMENT (ORDER_ID, PARTNER_ID, AMOUNT_KRW, FEE_KRW, RATE) VALUES (:orderId, :partnerId, :amountKrw, :feeKrw, :rate)",
+        "static_sql": true,
+        "output_tables": [
+          "SETTLEMENT"
+        ],
+        "write_mode": "insert"
+      },
+      "fault_tolerance": {
+        "skip": [
+          "com.example.settle.batch.RateUnavailableException"
+        ],
+        "skip_limit": 10,
+        "retry": []
+      }
+    }
+  ],
+  "parallel_hint": false,
+  "input_axes": [
+    {
+      "axis": "job_parameter",
+      "name": "partnerId",
+      "java_type": "String",
+      "evidence": "SettlementJobConfig.java:paidOrderReader @Value"
+    },
+    {
+      "axis": "input_table",
+      "name": "ORDERS.PARTNER_ID",
+      "java_type": "",
+      "evidence": "reader sql WHERE"
+    },
+    {
+      "axis": "input_table",
+      "name": "ORDERS.STATUS",
+      "java_type": "",
+      "evidence": "reader sql WHERE"
+    }
+  ],
+  "parallel_safety": {
+    "verdict": "partitioned",
+    "partition_keys": [
+      "partnerId"
+    ],
+    "tables": [
+      {
+        "name": "ORDERS",
+        "access": "read"
+      },
+      {
+        "name": "SETTLEMENT",
+        "access": "insert"
+      }
+    ],
+    "reasons": [
+      "reader WHERE PARTNER_ID 가 jobParameters['partnerId'] 에 바인딩",
+      "writer is insert-only"
+    ],
+    "override": null
+  },
+  "external_isolation": {
+    "mode": "url_prefix",
+    "url_properties": [
+      "settlement.rate-url"
+    ],
+    "source": "/Users/changjoonbaek/workspace_claude-code/bbtg/.claude/worktrees/batch-dbjob-support/tests/springboot-batch/.bbtg/artifacts/find-external-calls/SettlementProcessor_process.json"
+  },
+  "exit_code": {
+    "generator": "none",
+    "note": "Boot 기본: Job FAILED 여도 exit 0"
+  },
+  "warnings": []
+}

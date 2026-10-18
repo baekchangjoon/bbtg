@@ -24,6 +24,42 @@ def check(name, actual, expected):
     _results.append((name, actual == expected, actual, expected))
 
 
+import json, re  # noqa: E402  — 평문 json·re (헬퍼·이후 snippet 이 쓴다)
+import json as _json, os as _os, shutil as _shutil, subprocess, tempfile as _tf  # noqa: E402
+_HERE = Path(__file__).resolve().parent
+_REPO = _HERE.parent.parent
+_skips = []
+
+
+def skip(name, reason):
+    _skips.append((name, reason))
+
+
+def _find_jdk_tool(name):
+    jh = _os.environ.get("JAVA_HOME", "")
+    return str(Path(jh) / "bin" / name) if jh and (Path(jh) / "bin" / name).exists() else _shutil.which(name)
+
+
+JAVAC, JAVA = _find_jdk_tool("javac"), _find_jdk_tool("java")
+
+
+def _javac_major(javac):
+    try:
+        p = subprocess.run([javac, "-version"], capture_output=True, text=True)      # 1회만 실행
+        return int(re.search(r"(\d+)", p.stdout + p.stderr).group(1))
+    except (OSError, ValueError, AttributeError):                                   # NameError 등은 삼키지 않는다(조용한 SKIP 금지)
+        return 0
+
+
+_JDK17 = bool(JAVAC and JAVA) and _javac_major(JAVAC) >= 17
+
+
+def _tmp_registry(lines):
+    d = Path(_tf.mkdtemp(prefix="cl-reg-")); f = d / "schemas.txt"
+    f.write_text("".join(l + "\n" for l in lines), encoding="utf-8")
+    return f
+
+
 # REQ-038: 비밀번호/토큰류 -D 값 마스킹 (원본 불변)
 _orig = ["mvn", "-Dtest.db.password=s3cr3t", "-Dtest.db.user=app", "-DAPI_TOKEN=abc", "-Dmy.Secret.key=z", "bash -c x -Dtest.db.passwd=q y"]
 _red = redact_sys_props(_orig)
@@ -524,6 +560,25 @@ import inspect as _inspect  # noqa: E402
 check("REQ-234a: build_override(extra_sources=()) — 2차 호출 시그니처 호환", list(_inspect.signature(_rr.build_override).parameters),
       ["project_dir", "build", "release", "javac", "extra_sources"])
 
+# REQ-314c·403a: db_job 진입점 + 기존 kind 골든 불변
+from common_lib.entry_point import load_batch_map, dbjob_file_stem  # noqa: E402
+with _tf.TemporaryDirectory() as _d:
+    _p = Path(_d) / "d.json"
+    _p.write_text(_json.dumps({"kind": "db_job", "name": "dbscheduler:notify-user",
+                               "source_file": "src/main/java/com/example/dbjob/tasks/NotifyTaskConfig.java",
+                               "file_stem": "dbscheduler-notify-user", "pascal_name": "DbschedulerNotifyUser",
+                               "start_method": {"class": "com.example.dbjob.service.NotifyService", "method": "notify"}}), encoding="utf-8")
+    _ep = load_batch_map(_p)
+    check("REQ-314c: db_job → StartMethod(role=dbjob) 1개",
+          [(s.class_fqn, s.method_name, s.role) for s in _ep.start_methods], [("com.example.dbjob.service.NotifyService", "notify", "dbjob")])
+    check("REQ-314c: 저장된 file_stem 사용", _ep.file_stem(), "dbscheduler-notify-user")
+check("REQ-314c: dbjob_file_stem kebab", dbjob_file_stem("jobrunr", "Settle.Daily:v2"), "jobrunr-settle-daily-v2")
+_golden = _json.loads((_HERE / "selftest_support" / "entry_point_golden.json").read_text(encoding="utf-8"))
+for _name, _want in sorted(_golden.items()):
+    _got = [[s.class_fqn, s.method_name, s.role] for s in load_batch_map(_HERE / "selftest_support" / "entry_point_inputs" / _name).start_methods]
+    check("REQ-403a: 기존 kind 불변 %s" % _name, _got, _want)
+check("REQ-403a: 골든 입력 5종", sorted(_golden), ["batch_job.json", "message_listener.json", "quartz_job.json", "runner.json", "scheduled_method.json"])
+
 
 def main():
     failed = [r for r in _results if not r[1]]
@@ -531,7 +586,9 @@ def main():
         print(f"  {'PASS' if ok else 'FAIL'}  {name}")
         if not ok:
             print(f"        actual={actual!r}\n        expected={expected!r}")
-    print(f"\ncommon_lib selftest: {len(_results) - len(failed)}/{len(_results)} passed")
+    for name, reason in _skips:
+        print(f"  SKIP  {name}: {reason}")
+    print(f"\ncommon_lib selftest: {len(_results) - len(failed)}/{len(_results)} passed, {len(_skips)} skipped")
     return 1 if failed else 0
 
 
