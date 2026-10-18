@@ -142,10 +142,10 @@ RabbitMQ에는 메시지별 커밋 위치가 없다. 그래서 **큐 소진**으
    - Kafka: 공유 모드 진입점마다 consumer group이 `Stable`이고 구독 토픽의 모든 파티션이 할당돼 있어야 한다. 그 group의 실효 `auto.offset.reset`(`group.auto_offset_reset`, §4.1)이 `latest`이면 추가로 **모든 파티션에 커밋 오프셋이 존재**해야 한다. `earliest`이면 할당 전에 보낸 메시지도 처음부터 읽으므로 유실 위험이 없어 할당 확인으로 충분하다. 확인 방법: (`kafka-consumer-groups.sh --describe --group <g>`를 `docker exec`로 실행해 `CURRENT-OFFSET`이 `-`가 아닌지 본다). 할당만으로는 부족하다 — `latest` 정책에서 시작 위치는 할당 뒤 첫 poll에서 정해지므로, 할당과 위치 확정 사이에 보낸 메시지도 건너뛴다. spring-kafka의 기본 `ContainerProperties.assignmentCommitOption = LATEST_ONLY_NO_TX`는 `auto.offset.reset=latest`일 때 커밋 오프셋이 없는 파티션을 할당받으면 **확정된 현재 위치를 즉시 커밋**한다. 그래서 latest에서는 "커밋 오프셋 존재"가 "시작 위치 확정"과 같다(earliest에서는 커밋하지 않으므로 이 조건을 쓰면 게이트가 끝나지 않는다). `inspect-batch`가 `assignmentCommitOption`을 `NEVER`로 바꾼 설정을 탐지하면 경고하고, 게이트는 할당 확인 후 고정 5초를 더 기다린다(휴리스틱).
    - RabbitMQ: 대상 큐마다 `consumers ≥ 1`(management API).
    - 이유: Spring Boot의 Kafka consumer 기본값은 `auto-offset-reset=latest`다. 새 group에 파티션이 할당되기 전에 보낸 메시지는 **영영 소비되지 않는다**. 게이트가 없으면 첫 테스트들이 간헐적으로 실패한다.
-4. 테스트에 넘기는 sys prop: `test.listener.shared.db-url`(호스트 기준 run 스키마 URL), `test.listener.shared.container`(컨테이너 이름, 진단용).
+4. 테스트에 넘기는 sys prop: `test.listener.shared.db-url`(호스트 기준 run 스키마 URL), `test.listener.shared.container`(컨테이너 이름, 진단용). run 스키마가 있으면 1차 `test.db.url`도 같은 run 스키마 URL로 넘긴다(정적 `Db`와 `sharedDb()`가 같은 스키마를 보게 한다). run 스키마가 없으면(PostgreSQL 등) 둘 다 `--db-url` 기본 DB다 — 공유 SUT도 그 DB에 붙는다.
 5. 종료: `docker stop -t 10` → `docker rm`(JaCoCo `dumponexit`) → run 스키마 DROP → 레지스트리 `-`.
 
-**공유 SUT 안에서의 데이터 규칙**: 테스트는 공유 스키마에 tid 범위의 참조 데이터를 넣는다(1차 `Db.executeFile(..., Map.of("TID", tid))`). teardown SQL도 tid 범위로만 지운다. teardown이 실패해도 다른 테스트를 오염시키지 않는다(상관 범위가 다르므로). 실행이 끝나면 run 스키마째 버려진다.
+**공유 SUT 안에서의 데이터 규칙**: 테스트는 공유 스키마에 tid 범위의 참조 데이터를 넣는다(`ListenerEnv.sharedDb().executeFile(..., Map.of("TID", tid))` — 1차 정적 `Db` 는 쓰지 않는다, LB4 ③). teardown SQL도 tid 범위로만 지운다. teardown이 실패해도 다른 테스트를 오염시키지 않는다(상관 범위가 다르므로). 실행이 끝나면 run 스키마째 버려진다.
 
 ### 3.3 폴백 인스턴스 (`isolated_instance`)
 
@@ -331,8 +331,8 @@ Maven/Gradle 의존: 프로브는 `kafka-clients`와 `amqp-client`를 쓴다. SU
 | LB1 | 인프로세스·SUT 결합 금지: `@SpringBootTest`, `@EmbeddedKafka`, `@SpringRabbitTest`, `@KafkaListener`/`@RabbitListener`(테스트 코드), `SpringApplication.run`, 대상 리스너 클래스 `new`, SUT 패키지(`--base-package`)의 DTO import(지원 클래스 패키지는 제외) |
 | LB2 | 관측 단언 필수: `assert*` 인자가 DB 조회(`db().`, `sharedDb()`, `Db.`) 또는 프로브 수신 결과(`awaitRecord`/`awaitMessage`가 돌려준 값, `recordsWithTid`/`messagesWithTid`)를 포함해야 한다. `Sent`/`offset`만 단언하면 위반 |
 | LB3 | 타임아웃 리터럴: 대상 호출의 `Duration.ofX(N)` 리터럴이 모두 ≤ 10분 |
-| LB4 | 상관: `shared_correlated` 진입점 테스트는 ① `send`/`publish` 인자(또는 같은 메서드에서 만든 페이로드 문자열 변수)에 `tid`가 들어가야 하고 ② DB 단언 SQL 문자열이나 그 바인딩 인자에 `tid`/`TID`가 들어가야 한다. `serialized`는 ② 대신 기준선 변수(`before`)를 쓰는지 본다 |
-| LB5 | 완료 모드별 장벽 선행: 0·불변·`assertFalse`·`isEmpty`를 단언하는 부정 단언 앞에는 같은 메서드 안에서 장벽이 먼저 나와야 한다. `offset_commit`이면 `awaitProcessed(`가 필요하다. `terminal_topic`이면 **종단 관측**이 필요하다 — `awaitRecord(`로 DLT 레코드를 받거나 `awaitDb(`로 종단 상태를 확인해야 하고, `awaitProcessed(`만 있으면 위반이다. `poll_only` 진입점에는 부정 단언 자체가 위반이다 |
+| LB4 | 상관: `shared_correlated` 진입점 테스트는 ① `send`/`publish` 인자(또는 같은 메서드에서 만든 페이로드 문자열 변수)에 `tid`가 들어가야 하고 ② DB 단언 SQL 문자열이나 그 바인딩 인자에 `tid`/`TID`가 들어가야 한다(수신자가 `sharedDb()`/`db()`를 담은 별칭 변수여도 같다). `serialized`는 ② 대신 기준선 변수(`before`)를 쓰는지 본다. ③ 공유 모드(`shared_correlated`/`serialized`)는 1차 정적 `Db.count/string/decimal/execute/executeFile/update(`를 쓰지 않는다 — run 스키마는 `ListenerEnv.sharedDb()`로 접근한다(`isolated_instance`는 `TestSchema.db()`) |
+| LB5 | 완료 모드별 장벽 선행: 0·불변·`assertFalse`·`isEmpty`를 단언하는 부정 단언(`assertEquals(0, x)`/`assertEquals(x, 0)`·`assertTrue(x == 0)`·`assertNull`·AssertJ `isZero()`/`isEqualTo(0)`/`isEmpty()`/`hasSize(0)`/`isNull()`/`isFalse()` 포함) 앞에는 같은 메서드 안에서 장벽이 먼저 나와야 한다. `offset_commit`이면 `awaitProcessed(`가 필요하다. `terminal_topic`이면 **종단 관측**이 필요하다 — `awaitRecord(`로 DLT 레코드를 받거나 `awaitDb(`로 종단 상태를 확인해야 하고, `awaitProcessed(`만 있으면 위반이다. `poll_only` 진입점에는 부정 단언 자체가 위반이다 |
 | LB6 | 수명: `KafkaProbe`/`RabbitProbe`/`ListenerLauncher`/`TestSchema`는 try-with-resources 또는 `finally`의 `close()` 안에서만 쓴다 |
 | LB7 | 락: `isolation.mode`에 맞는 `@ResourceLock` 선언(§3.1 표) + `batch:global` READ |
 | LB8 | 로그 단언 금지(`docker logs`·`stdout()`를 assert 인자로 사용) |

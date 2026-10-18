@@ -169,8 +169,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile listener \
 | LB1 | 위반 | `@SpringBootTest`/`@EmbeddedKafka`/`@SpringRabbitTest`/`@KafkaListener`/`@RabbitListener`/`SpringApplication.run`, 대상 리스너 `new`, SUT 패키지 import(테스트 자신의 패키지 하위는 제외) |
 | LB2 | 위반 | `assert*` 인자에 DB 조회(`db()`/`sharedDb()`/`Db.`) 또는 프로브 수신값(`awaitRecord`/`awaitMessage`/`recordsWithTid`/`messagesWithTid` 결과)이 없음 |
 | LB3 | 위반 | `awaitProcessed`/`awaitRecord`/`awaitMessage`/`awaitDb`/`startIsolated` 에 리터럴 `Duration` 이 없거나 10분 초과 |
-| LB4 | 위반 | `shared_correlated`: `send`/`publish` 인자(또는 그 변수의 정의)와 DB 단언 SQL·바인딩에 `tid` 가 없음. `serialized`: 기준선 변수(`before = count(…)`) 대비 증분 단언이 없음 |
-| LB5 | 위반 | 부정 단언(`assertEquals(0,`·`assertFalse`·`isEmpty()`·`assertEquals(before,`) 앞의 장벽: `offset_commit` 은 `awaitProcessed(`, `terminal_topic` 은 종단 관측(`awaitRecord`/`awaitMessage`/`awaitDb`)이 필요하다(`awaitProcessed` 만으로는 부족). `poll_only` 는 부정 단언 자체가 위반 |
+| LB4 | 위반 | `shared_correlated`: `send`/`publish` 인자(또는 그 변수의 정의)와 DB 단언 SQL·바인딩에 `tid` 가 없음(`SchemaDb d = ListenerEnv.sharedDb();` 같은 별칭 수신자 포함). `serialized`: 기준선 변수(`before = count(…)`) 대비 증분 단언이 없음. 공유 모드(`shared_correlated`/`serialized`)에서 정적 `Db.count/string/decimal/execute/executeFile/update(` 사용(클래스 전체) — `ListenerEnv.sharedDb()` 를 쓴다(`isolated_instance` 는 `TestSchema.db()`) |
+| LB5 | 위반 | 부정 단언(`assertEquals(0,`·`assertEquals(<식>, 0)`·`assertEquals(before,`·`assertFalse`·`assertNull`·`assertTrue(<식> == 0)`·`isEmpty()`·AssertJ `isZero()`/`isEqualTo(0)`/`hasSize(0)`/`isNull()`/`isFalse()`) 앞의 장벽: `offset_commit` 은 `awaitProcessed(`, `terminal_topic` 은 종단 관측(`awaitRecord`/`awaitMessage`/`awaitDb`)이 필요하다(`awaitProcessed` 만으로는 부족). `poll_only` 는 부정 단언 자체가 위반 |
 | LB6 | 위반 | `KafkaProbe`/`RabbitProbe`/`ListenerLauncher`/`TestSchema` 를 try-with-resources 또는 `finally` 의 `close()`/`stop()`/`drop()` 밖에서 사용 |
 | LB7 | 위반 | `batch:global` READ 누락, `shared_correlated` 의 `listener:<목적지>` READ 누락, `serialized` 의 `listener:<목적지>` READ_WRITE 누락 |
 | LB8 | 위반 | `assert*` 값 인자에서 `stdout()`/`stderr()`/`awaitLog`/`docker logs` 단언(메시지 인자는 허용) |

@@ -1190,6 +1190,13 @@ _LB_TIMED = re.compile(r'\.\s*(awaitProcessed|awaitRecord|awaitMessage|awaitDb)\
 _LB_DB_ASSERT_CALL = re.compile(r'(?:sharedDb\s*\(\s*\)|\bdb\s*\(\s*\)|\bDb)\s*\.\s*(?:count|string|decimal)\s*\(')
 _LB_TID = re.compile(r'\b(?:tid|TID)\b|\$\{TID\}')
 _LB_NEG_INLINE = re.compile(r'\bisEmpty\s*\(\s*\)')
+# AssertJ 체인 부정형: assertThat(x).isZero() / isEqualTo(0|0L) / isEmpty() / hasSize(0) / isNull() / isFalse() (D84)
+_LB_NEG_CHAIN = re.compile(r'\.\s*(?:isZero\s*\(\s*\)|isEqualTo\s*\(\s*0[lL]?\s*\)|isEmpty\s*\(\s*\)|hasSize\s*\(\s*0\s*\)|isNull\s*\(\s*\)|isFalse\s*\(\s*\))')
+_LB_ZERO_CMP = re.compile(r'(?<![\w.])0[lL]?\s*==|==\s*0[lL]?(?![\w.])')
+# 공유 모드에서 금지하는 1차 정적 Db 의 DB 접근 (I1: Db 는 test.db.url 기준 — 공유 SUT run 스키마와 어긋날 수 있다)
+_LB_STATIC_DB = re.compile(r'(?<![\w.])Db\s*\.\s*(count|string|decimal|execute|executeFile|update)\s*\(')
+# DB 수신자 별칭: `SchemaDb x = ListenerEnv.sharedDb();` · `x = s.db();` · `x = TestSchema.db()` (D84 LB4(b))
+_LB_DB_RECEIVER_RHS = re.compile(r'\s*(?:\w+\s*\.\s*)*(?:sharedDb|db)\s*\(\s*\)\s*')
 _LB_LOG = re.compile(r'\.\s*(?:stdout|stderr|awaitLog|logs)\s*\(')
 _LB_DOCKER_LOGS = re.compile(r'docker\s+logs')
 _LB_BASELINE = re.compile(r'\b(\w+)\s*=(?!=)\s*[^;{}]*\bcount\s*\(')
@@ -1229,21 +1236,35 @@ def _lb_tid_in(raw: str, masked: str, tid_vars: set) -> bool:
 
 
 def _lb_asserts(m):
-    """(이름, 인자(마스킹), 인자(원본), assert 시작 오프셋) 목록."""
+    """(이름, 인자(마스킹), 인자(원본), assert 시작 오프셋, 체인 꼬리(마스킹, 닫는 괄호 뒤 `;` 까지)) 목록."""
     out = []
     for a in _BB_ASSERT.finditer(m.body_masked):
         end = _match_brace(m.body_masked, a.end() - 1)
-        out.append((a.group(1), m.body_masked[a.end():end], m.body[a.end():end], a.start()))
+        semi = m.body_masked.find(";", end)
+        tail = m.body_masked[end + 1:semi if semi >= 0 else len(m.body_masked)]
+        out.append((a.group(1), m.body_masked[a.end():end], m.body[a.end():end], a.start(), tail))
     return out
 
 
-def _lb_is_negative(name: str, args: str) -> bool:
-    first = (_split_top_level_args(args) or [""])[0].strip()
-    if name == "assertFalse" or _LB_NEG_INLINE.search(args):
+def _lb_is_negative(name: str, args: str, tail: str = "") -> bool:
+    """부정 단언(0·불변·없음) 여부. JUnit: assertFalse·assertNull·assertEquals(0, x)/(x, 0)·assertEquals(before, x)·assertTrue(x == 0),
+    인자 안 isEmpty(). AssertJ: assertThat(x) 뒤 체인 isZero()/isEqualTo(0)/isEmpty()/hasSize(0)/isNull()/isFalse()."""
+    parts = [x.strip() for x in (_split_top_level_args(args) or [""])]
+    if name in ("assertFalse", "assertNull") or _LB_NEG_INLINE.search(args):
         return True
+    if name == "assertThat":
+        return bool(_LB_NEG_CHAIN.search(tail))
     if name in ("assertEquals", "assertSame"):
-        return bool(re.fullmatch(r'0[lL]?', first) or re.fullmatch(r'(?:\w*Before|before)', first))
+        zero_or_before = lambda x: bool(re.fullmatch(r'0[lL]?', x) or re.fullmatch(r'(?:\w*Before|before)', x))
+        return zero_or_before(parts[0]) or (len(parts) >= 2 and bool(re.fullmatch(r'0[lL]?', parts[1])))
+    if name == "assertTrue":
+        return bool(_LB_ZERO_CMP.search(parts[0]))
     return False
+
+
+def _lb_db_aliases(body: str) -> set:
+    """DB 수신자(sharedDb()/db()/TestSchema.db())를 그대로 담은 변수 이름."""
+    return set(a.group(1) for a in _LB_ASSIGN.finditer(body) if _LB_DB_RECEIVER_RHS.fullmatch(a.group(2)))
 
 
 def analyze_listener_rules(java_code: str, masked: str, methods: list, batch_map, base_package=None):
@@ -1279,7 +1300,7 @@ def analyze_listener_rules(java_code: str, masked: str, methods: list, batch_map
         # LB2 — 관측 단언 필수
         dvars = _lb_derived_vars(body, lambda rhs: bool(_LB_DB.search(rhs) or _LB_PROBE_RECV.search(rhs)))
         observed = any(_LB_DB.search(am) or _LB_PROBE_RECV.search(am) or any(re.search(r'\b%s\b' % v, am) for v in dvars)
-                       for _n, am, _ar, _o in asserts)
+                       for _n, am, _ar, _o, _t in asserts)
         if not observed:
             violations.append("[LB2] %s(): DB 조회 결과나 프로브 수신값을 assert 인자로 단언하지 않습니다 — Sent/offset 만으로는 판정할 수 없습니다" % m.name)
         # LB3 — 타임아웃 리터럴
@@ -1300,19 +1321,22 @@ def analyze_listener_rules(java_code: str, masked: str, methods: list, batch_map
                 if not _lb_tid_in(m.body[o:_match_brace(body, o)], body[o:_match_brace(body, o)], tid_vars):
                     violations.append("[LB4] %s(): %s 인자에 tid 가 없습니다 — 상관 필드/키에 tid 를 담아야 합니다" % (m.name, s.group(1)))
                     break
-            for c in _LB_DB_ASSERT_CALL.finditer(body):
+            aliases = _lb_db_aliases(body)
+            alias_rx = re.compile(r'\b(?:%s)\s*\.\s*(?:count|string|decimal)\s*\(' % "|".join(re.escape(v) for v in sorted(aliases))) if aliases else None
+            calls = list(_LB_DB_ASSERT_CALL.finditer(body)) + (list(alias_rx.finditer(body)) if alias_rx else [])
+            for c in sorted(calls, key=lambda x: x.start()):
                 o = c.end() - 1
                 if not _lb_tid_in(m.body[o:_match_brace(body, o)], body[o:_match_brace(body, o)], tid_vars):
                     violations.append("[LB4] %s(): DB 단언 SQL/바인딩 인자에 tid 가 없습니다 — tid 로 범위를 한정해야 합니다" % m.name)
                     break
         elif iso_mode == "serialized":
             bases = set(a.group(1) for a in _LB_BASELINE.finditer(body))
-            used = any(re.search(r'-\s*%s\b|\b%s\s*\+' % (v, v), am) for v in bases for _n, am, _ar, _o in asserts)
+            used = any(re.search(r'-\s*%s\b|\b%s\s*\+' % (v, v), am) for v in bases for _n, am, _ar, _o, _t in asserts)
             if not used:
                 violations.append("[LB4] %s(): serialized 진입점은 기준선 변수(before = count(…)) 대비 증분을 단언해야 합니다" % m.name)
         # LB5 — 완료 모드별 장벽 선행
-        for name, am, _ar, off in asserts:
-            if not _lb_is_negative(name, am):
+        for name, am, _ar, off, tail in asserts:
+            if not _lb_is_negative(name, am, tail):
                 continue
             before = body[:off]
             if comp_mode == "poll_only":
@@ -1331,7 +1355,7 @@ def analyze_listener_rules(java_code: str, masked: str, methods: list, batch_map
                 if not in_try and not re.search(r'\.\s*(?:close|stop|drop)\s*\(\s*\)', finals):
                     violations.append("[LB6] %s(): %s 는 try-with-resources 또는 finally { close(); } 안에서만 사용합니다" % (m.name, cls))
         # LB8 — 로그 단언 금지
-        for name, am, ar, _o in asserts:
+        for name, am, ar, _o, _t in asserts:
             arity = _SB_ASSERT_ARITY.get(name)
             parts_m, parts_r = _split_top_level_args(am), _split_top_level_args(ar)
             if arity:
@@ -1339,6 +1363,13 @@ def analyze_listener_rules(java_code: str, masked: str, methods: list, batch_map
             if any(_LB_LOG.search(x) for x in parts_m) or any(_LB_DOCKER_LOGS.search(x) for x in parts_r):
                 violations.append("[LB8] %s(): 로그/출력(docker logs·stdout·stderr)을 단언합니다 — 메시지는 계약이 아닙니다" % m.name)
                 break
+
+    # LB4 — 공유 모드 DB 접근 경로 (I1): 1차 정적 Db 는 test.db.url 기준이라 공유 SUT run 스키마와 어긋날 수 있다.
+    # 클래스 전체(@BeforeEach·헬퍼 포함, 주석·문자열 제외)에서 찾는다. Db.resource(…) 같은 리소스 읽기는 허용한다.
+    if iso_mode in ("shared_correlated", "serialized") and (tests or _LB_ENTRY.search(masked)):
+        for meth in dict.fromkeys(h.group(1) for h in _LB_STATIC_DB.finditer(masked)):
+            violations.append("[LB4] %s 모드에서 Db.%s( 사용 금지 — 공유 SUT 의 run 스키마는 ListenerEnv.sharedDb().%s(…) 로 접근하세요 "
+                              "(isolated_instance 테스트는 TestSchema.db())" % (iso_mode, meth, meth))
 
     # LB7 — 락
     if tests or _LB_ENTRY.search(masked):

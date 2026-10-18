@@ -317,7 +317,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile listener \
 | LB1 | 인프로세스·SUT 결합 금지 (`@SpringBootTest`, `@EmbeddedKafka`, 리스너 `new`, SUT DTO import) |
 | LB2 | 관측 단언 필수 (`Sent`/`offset` 만 단언 금지) |
 | LB3 | 대상 호출 모두 `Duration.ofX(N)` 리터럴, 각 ≤ 10분 |
-| LB4 | `shared_correlated` 는 발행·DB 단언 모두에 tid, `serialized` 는 기준선 변수 |
+| LB4 | `shared_correlated` 는 발행·DB 단언 모두에 tid, `serialized` 는 기준선 변수. 공유 모드는 정적 `Db.*` 대신 `ListenerEnv.sharedDb()` |
 | LB5 | 부정 단언 앞 장벽 (`offset_commit` → `awaitProcessed`, `terminal_topic` → 종단 관측, `poll_only` → 부정 단언 금지) |
 | LB6 | 프로브·런처·`TestSchema` 는 try-with-resources/`finally close()` |
 | LB7 | 격리 모드에 맞는 `@ResourceLock` + `batch:global` READ |
@@ -358,5 +358,5 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-listener-tests/cli.py \
 - 경쟁 소비자가 있는 진입점은 폴백 인스턴스를 쓸 수 없으면 테스트를 생성하지 않는다.
 - 숫자 상관(`numeric_range`)은 해시 충돌 확률이 0이 아니다 (run 당 테스트 1,000개 기준 약 5×10⁻⁴).
 - 메시지 순서, 브로커 장애, exactly-once 원자성은 검증하지 않는다.
-- LB 규칙은 헬퍼 메서드 안의 호출을 추적하지 않는다.
+- LB 규칙은 헬퍼 메서드 안의 호출을 추적하지 않는다. LB5 부정 단언 인식은 문법 패턴(`assertEquals(0, …)`/`(…, 0)`, `assertTrue(… == 0)`, `assertNull`, `assertFalse`, AssertJ `isZero`/`isEqualTo(0)`/`isEmpty`/`hasSize(0)`/`isNull`/`isFalse`)까지다 — 상수 변수(`ZERO`)와 비교, `assertTrue(x.isEmpty())` 외의 사용자 정의 술어, Hamcrest `assertThat(x, is(0))` 는 놓친다. LB4 별칭 수신자는 `sharedDb()`/`db()` 를 그대로 대입한 변수 1단계만 추적한다.
 - 2차 `run-scheduled-job --build-override` 가 만든 `override.jar` 에는 `ListenerIsolationConfig` 가 없다. 두 러너를 함께 쓰면 `run-listener-tests --build-override` 를 마지막에 실행한다.

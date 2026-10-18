@@ -1263,6 +1263,45 @@ check("REQ-246a: isolated_instance 는 listener 락 불필요", _lhas("[LB7]", _
 check("REQ-247a: stdout() assert 인자 → LB8", _lhas("[LB8]", _LOK.replace("assertEquals(1, ListenerEnv", "assertTrue(app.stdout().contains(\"ok\"));\n            assertEquals(1, ListenerEnv")), True)
 check("REQ-247a: 메시지 인자 stderr() 는 허용", _lhas("[LB8]", _LOK.replace("assertEquals(1, ListenerEnv", "assertTrue(true, app.stderr());\n            assertEquals(1, ListenerEnv")), False)
 
+# 최종 리뷰 I1(b): 공유 모드(shared_correlated/serialized)에서 1차 정적 Db 는 base 스키마를 볼 수 있다 → ListenerEnv.sharedDb() 강제
+_LDB_SETUP = _LOK.replace("            String body", '            Db.execute(Db.resource("sql/order-setup.sql"), Map.of("TID", tid));\n            String body')
+check("I1b: shared_correlated + Db.execute(setup) → LB4 (sharedDb 안내)",
+      [v for v in _lb(_LDB_SETUP) if v.startswith("[LB4]") and "ListenerEnv.sharedDb()" in v and "Db.execute(" in v] != [], True)
+_LDB_COUNT = _LOK.replace("assertEquals(1, ListenerEnv.sharedDb().count(", "assertEquals(1, Db.count(")
+check("I1b: shared_correlated + Db.count 단언 → LB4", any(v.startswith("[LB4]") and "Db.count(" in v for v in _lb(_LDB_COUNT)), True)
+check("I1b: serialized + Db.update → LB4", any(v.startswith("[LB4]") and "Db.update(" in v for v in _lb(_LSER_OK.replace("            String body", '            Db.update("DELETE FROM ORDER_LEDGER WHERE order_id = ?", tid);\n            String body'), _BM_SER)), True)
+check("I1b: isolated_instance 는 Db.* 규칙 대상 아님 (TestSchema.db() 안내만 해당)", any("Db.execute(" in v for v in _lb(_LDB_SETUP, _BM_ISO)), False)
+check("I1b: Db.resource(...) 는 리소스 읽기 — 위반 아님", any("Db.resource" in v for v in _lb(_LDB_SETUP.replace('Db.execute(Db.resource("sql/order-setup.sql"), Map.of("TID", tid));', 'String sql = Db.resource("sql/order-setup.sql");'))), False)
+check("I1b: 주석·문자열 속 Db.count 는 무시", _lb(_LOK.replace("            String body", '            // Db.count("x") 대신 sharedDb()\n            String body')), [])
+
+# D84: LB5 부정 단언 형태 확장 (poll_only 면 어떤 부정 단언이든 LB5)
+_LCNT = 'ListenerEnv.sharedDb().count("SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1")'
+_LPOS = 'assertEquals(1, ListenerEnv.sharedDb().count(\n                    "SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1"));'
+_neg = lambda stmt: _lhas("[LB5]", _LOK.replace(_LPOS, stmt), _BM_PO)
+check("D84: assertThat(..).isZero() / isEqualTo(0) / isEqualTo(0L) / isEmpty() / hasSize(0) → 부정 단언",
+      [_neg("assertThat(%s).isZero();" % _LCNT), _neg("assertThat(%s).isEqualTo(0);" % _LCNT), _neg("assertThat(%s).isEqualTo(0L);" % _LCNT),
+       _neg('assertThat(ListenerEnv.sharedDb().list("SELECT order_id FROM ORDER_LEDGER WHERE order_id = ?", tid)).isEmpty();'),
+       _neg('assertThat(ListenerEnv.sharedDb().list("SELECT order_id FROM ORDER_LEDGER WHERE order_id = ?", tid)).hasSize(0);')],
+      [True, True, True, True, True])
+check("D84: 역순 assertEquals(<expr>, 0) / assertTrue(<expr> == 0) / assertNull(..) → 부정 단언",
+      [_neg("assertEquals(%s, 0);" % _LCNT), _neg("assertEquals(%s, 0L);" % _LCNT), _neg("assertTrue(%s == 0);" % _LCNT), _neg("assertTrue(0 == %s);" % _LCNT),
+       _neg('assertNull(ListenerEnv.sharedDb().string("SELECT order_id FROM ORDER_LEDGER WHERE order_id = ?", tid));')],
+      [True, True, True, True, True])
+check("D84: 긍정 대조 — isEqualTo(1)·isEqualTo(10)·assertEquals(<expr>, 10)·assertTrue(<expr> == 1)·assertEquals(1, <expr>, \"0\") 는 부정 아님",
+      [_neg("assertThat(%s).isEqualTo(1);" % _LCNT), _neg("assertThat(%s).isEqualTo(10);" % _LCNT), _neg("assertEquals(%s, 10);" % _LCNT),
+       _neg("assertTrue(%s == 1);" % _LCNT), _neg('assertEquals(1, %s, "0");' % _LCNT), _neg("assertTrue(%s == 0.5);" % _LCNT)],
+      [False, False, False, False, False, False])
+check("D84: offset_commit 에서 assertThat(..).isZero() 앞 장벽 없으면 LB5, 있으면 없음",
+      (_lhas("[LB5]", _LOK.replace(_LPOS, "assertThat(%s).isZero();" % _LCNT).replace("            kafka.awaitProcessed(sent, ListenerEnv.group(STEM), Duration.ofSeconds(30));\n", "")),
+       _lhas("[LB5]", _LOK.replace(_LPOS, "assertThat(%s).isZero();" % _LCNT))), (True, False))
+
+# D84: LB4(b) 별칭 DB 수신자 (sharedDb()/db()/TestSchema.db() 를 담은 변수)
+_LALIAS = _LOK.replace(_LPOS, 'SchemaDb sdb = ListenerEnv.sharedDb();\n            assertEquals(1, sdb.count("SELECT COUNT(*) FROM ORDER_LEDGER"));')
+check("D84: 별칭 sdb = sharedDb() 의 count SQL 에 tid 없음 → LB4", _lhas("[LB4]", _LALIAS), True)
+check("D84: 별칭 수신자 + tid 바인딩 → LB4 없음", _lhas("[LB4]", _LALIAS.replace('FROM ORDER_LEDGER"));', 'FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1"));')), False)
+check("D84: 별칭 d = s.db() (TestSchema) 의 string SQL 에 tid 없음 → LB4",
+      _lhas("[LB4]", _LOK.replace(_LPOS, 'SchemaDb d = s.db();\n            assertEquals("1", d.string("SELECT order_id FROM ORDER_LEDGER"));')), True)
+
 # REQ-252b/c: scheduled SB2/SB5 프로브 확장
 _SPUB = _SHEAD + """
     @Test
