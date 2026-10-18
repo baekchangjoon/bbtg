@@ -732,6 +732,15 @@ def schema_sys_props(db_url, admin_user, admin_password, schema_base, ddl_files,
             "-Dtest.scheduled.launcher-class=%s" % (launcher_class or "")]
 
 
+DIAG_PREFIX = "bbtg "                             # 지원 클래스(ListenerLauncher·RabbitProbe 등)의 진단 출력 접두어
+
+
+def diagnostic_lines(text: str, limit: int = 200) -> list:
+    """테스트 출력에서 지원 클래스 진단 줄('bbtg ' 시작)만 (최대 limit 줄, 마지막 것 우선)."""
+    lines = [ln.rstrip() for ln in (text or "").splitlines() if ln.startswith(DIAG_PREFIX)]
+    return lines[-limit:]
+
+
 def run_tests_interruptible(cmd, cwd: Path, timeout: int, st: State):
     """테스트 프로세스를 새 세션으로 실행. 타임아웃·중단이면 프로세스 그룹을 먼저 죽인다 (REQ-237a 첫 단계).
     Returns: (rc, out, err, timed_out). KeyboardInterrupt 는 그룹 kill 뒤 다시 던진다."""
@@ -988,6 +997,11 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
     rc, out, err, timed_out = run_tests_interruptible(cmd, project_dir, a.test_timeout, st)
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
+    diag = diagnostic_lines(out[:-6000] if len(out) > 6000 else "")
+    if diag:                                                         # tail 밖으로 밀린 지원 클래스 진단 줄 (kafka-clients 설정 덤프 등에 묻힌다)
+        print("  지원 클래스 진단 출력 %d줄 (로그 tail 밖):" % len(diag))
+        for line in diag:
+            print("    %s" % redact_text(line))
     if timed_out:
         st.timed_out = True
         print("❌ 테스트 타임아웃 (%ds) — 프로세스 그룹 종료, 중단 경로 정리(컨테이너·브로커 자원·레지스트리 스키마)" % a.test_timeout)

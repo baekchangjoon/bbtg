@@ -363,6 +363,8 @@ def probe_checks(r):
     check("REQ-223d: test.rabbit.stats-interval-ms 미지정 500, 1234 지정 1234", (rp.get("stats.default"), rp.get("stats.set")), ("500", "1234"))
     a = segs.get("awaitReady", ({}, []))[0]
     check("REQ-226d: awaitReady READY 줄 → 반환", a.get("ready"), "OK")
+    check("REQ-229b: awaitReady 가 매칭한 READY 줄을 stdout 에 남긴다 (실행기 출력·E2E-L6/L7 근거)",
+          any(x.startswith("bbtg ListenerLauncher BBTG_LISTENER_READY target=x.Y#on group=g.T1 assigned=1") for x in segs.get("awaitReady", ({}, []))[1]), True)
     check("REQ-226d: awaitReady ListenerNotFound → AssertionError('폴백 대상 미매칭: … candidates=…')",
           (a.get("notfound", "").startswith("폴백 대상 미매칭"), "candidates=[a(x.Y#on)]" in a.get("notfound", "")), (True, True))
     check("REQ-226d: awaitReady 시한 초과 → AssertionError('폴백 인스턴스 미준비: allowance=1s …'), 1~5초 안",

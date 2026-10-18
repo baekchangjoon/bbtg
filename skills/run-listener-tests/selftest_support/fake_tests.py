@@ -5,6 +5,7 @@
   pass    — surefire 요약 1건 통과
   fail    — 1건 실패
   zero    — "No tests matching pattern" (선택 0건)
+  noisy   — 'bbtg ' 진단 줄 2개 + 긴 로그(출력 tail 밖으로 밀림) 후 통과
   leakreg — resources.txt 에 `+kafka-group:stats-svc.T<run>AAAA0001` 만 쓰고 통과 (close 우회 모의)
   hang    — resources.txt 에 `+kafka-topic:page-views.T<run>AAAA0001`, schemas.txt 에 `+<base>_T<run>AAAA0001` 을 쓰고
             FAKE_TESTS_MARKER 를 만든 뒤 오래 잔다 (SIGINT/타임아웃 경로)
@@ -54,6 +55,11 @@ def main():
         append(prop("test.schema.registry"), "+%s_T%sAAAA0001" % (prop("test.schema.base", "orderdb")[:40], run))
         open(os.environ["FAKE_TESTS_MARKER"], "w").close()
         time.sleep(120)
+    if mode == "noisy":                                   # 지원 클래스 진단 줄 뒤에 kafka-clients 설정 덤프 같은 긴 로그
+        print("bbtg ListenerLauncher BBTG_LISTENER_READY target=com.example.order.listener.StatsListener#onPageView group=stats-svc.T1 assigned=1 (4s)")
+        print("bbtg RabbitProbe 장벽 대기 0.8초 queue=stock.q source=rabbitmqctl")
+        for i in range(400):
+            print("INFO org.apache.kafka.clients.producer.ProducerConfig - ProducerConfig values: key.serializer = StringSerializer %d" % i)
     done()
     if mode == "fail":
         print("[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0")

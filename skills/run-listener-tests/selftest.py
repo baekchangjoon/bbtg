@@ -481,6 +481,11 @@ check("REQ-239a: 종료 시 공유 group LAG > 0 → 경고(독성 메시지 루
 _p = _proj()
 _r = _cli(_p, _args(), FAKE_TESTS_MODE="zero")
 check("REQ-266d: 실행 건수 0 → exit 1 + '실행 건수 0'", (_r.returncode, "실행 건수 0" in _r.stdout), (1, True))
+_pn = _proj()
+_rn = _cli(_pn, _args(), FAKE_TESTS_MODE="noisy")
+check("REQ-229b·223a: 지원 클래스 진단 줄('bbtg ' 시작)은 로그 tail 밖으로 밀려도 실행기 출력에 따로 남는다",
+      (_rn.returncode, "BBTG_LISTENER_READY target=com.example.order.listener.StatsListener#onPageView" in _rn.stdout, "장벽 대기 0.8초" in _rn.stdout),
+      (0, True, True))
 _p = _proj()
 _r = _cli(_p, _args(), FAKE_TESTS_MODE="fail")
 check("REQ-230b: 테스트 실패 → exit 1 (정리는 수행)", (_r.returncode, _idx(_log(_p), "stop -t 10 bbtg-R1-listener") >= 0), (1, True))

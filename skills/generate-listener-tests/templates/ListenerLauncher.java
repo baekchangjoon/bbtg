@@ -233,7 +233,10 @@ final class ListenerLauncher implements AutoCloseable {
                 if (i < 0) continue;
                 String rest = line.substring(i + READY.length()).trim();
                 if (rest.contains("result=ERROR")) throw new AssertionError("폴백 대상 미매칭: " + rest);
-                if (rest.contains("assigned=")) return;
+                if (rest.contains("assigned=")) {
+                    System.out.println("bbtg ListenerLauncher " + line.substring(i).trim() + " (" + elapsed + "s)");   // 준비 근거를 실행기 출력에 남긴다 (진단, 단언 대상 아님)
+                    return;
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
