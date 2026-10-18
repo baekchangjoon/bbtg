@@ -31,6 +31,13 @@ from common_lib.run_resources import (  # noqa: E402
     schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command, drop_registered_schemas, schema_precheck,
     build_override, detect_java_release, find_javac, javac_major, merge_run_exec, OverrideBuildError, MIN_RELEASE, _SCHEMA_NAME_RX, _mysql,
     read_resources, filter_run_names, broker_cleanup_plan, parse_group_describe, group_ready, lagging_partitions, kafka_cli, rabbitmqctl)
+from common_lib.shared_sut import (  # noqa: E402  — 3a selftest 가 rlt.<이름> 으로 접근하는 지점 유지 (3b spec §6.10)
+    EXIT_INTERRUPTED, LOG_TAIL, READY_GATE_MSG, DIAG_PREFIX, option_key, merge_sut_args, rewrite_db, parse_db_url, compose_config,
+    service_env, literal, published_ports, host_port, port_open, load_json_artifact, SharedState, container_state, logs_tail,
+    diagnostic_lines, run_tests_interruptible, report_shared_exit, stop_shared, schema_sys_props, ddl_files_for,
+    up_base_services, create_run_schema, start_shared, merge_coverage, leak_scan_base, run_entry)
+from common_lib.shared_sut import teardown as _shared_teardown  # noqa: E402
+from common_lib.shared_sut import fail as _fail, run_cmd as _run, step as _step, interrupt_once as _interrupt_once  # noqa: E402,F401
 
 BOOT_LAUNCHERS = ("org.springframework.boot.loader.launch.JarLauncher", "org.springframework.boot.loader.launch.PropertiesLauncher",
                   "org.springframework.boot.loader.launch.WarLauncher", "org.springframework.boot.loader.JarLauncher",
@@ -43,9 +50,6 @@ BATCH_MAP_DIR = ".bbtg/artifacts/batch-map"
 TEST_SUFFIX = "ListenerBlackBoxTest"
 SHARED_MODES = ("shared_correlated", "serialized")
 BASE_SERVICES = ("db", "wiremock", "kafka", "rabbitmq")
-READY_GATE_MSG = "준비 게이트 시한 초과"          # E2E-L19 가 찾는 정본 문구 (REQ-232c)
-LOG_TAIL = 80
-EXIT_INTERRUPTED = 130
 SHARED_EXEC_TID = "SHRD0000"                     # 공유 SUT exec 이름 batch-T<runId>SHRD0000.exec — run_exec_files 의 tid 형식과 맞춘다
 DISABLE_ARGS = ["--spring.batch.job.enabled=false", "--spring.quartz.auto-startup=false"]   # 동거 작업 무력화 (2차 §2.2)
 
@@ -130,100 +134,10 @@ def precreate_topic_names(maps: list) -> list:
     return [t for t in dict.fromkeys(names) if re.fullmatch(r"[\w.\-]+", t)]
 
 
-def option_key(arg: str):
-    eq = arg.find("=") if arg else -1
-    return arg[:eq + 1] if arg and arg.startswith("--") and eq > 2 else None
-
-
 def shared_sut_args(maps: list, props) -> tuple:
-    """공유 SUT 인자 = 무력화 인자 + 공유 모드 batch-map shared_overrides[] 합집합 + --prop (REQ-231d).
-    같은 키·같은 값은 1개만, 다른 값이면 먼저 나온 값을 쓰고 경고. --prop 은 같은 키를 대체한다(경고). Returns: (args, warnings)"""
-    out, warns, by_key = [], [], {}
-
-    def add(arg, origin, replace=False):
-        key = option_key(arg)
-        if key is None:
-            if arg not in out:
-                out.append(arg)
-            return
-        if key in by_key:
-            prev = out[by_key[key]]
-            if prev == arg:
-                return
-            if not replace:
-                warns.append("공유 SUT 인자 충돌 %s: %s 유지, %s(%s) 무시" % (key, prev, arg, origin))
-                return
-            warns.append("공유 SUT 인자 %s 를 --prop 값으로 대체: %s → %s" % (key, prev, arg))
-            out[by_key[key]] = arg
-            return
-        by_key[key] = len(out)
-        out.append(arg)
-
-    for arg in DISABLE_ARGS:
-        add(arg, "기본")
-    for m in shared_maps_of(maps):
-        for arg in m.get("shared_overrides") or []:
-            add(str(arg), m.get("_stem") or m.get("name"))
-    for p in props or []:
-        add(p if p.startswith("--") else "--" + p, "--prop", replace=True)
-    return out, warns
-
-
-def rewrite_db(url: str, name: str) -> str:
-    """JDBC URL 의 DB 명을 바꾸고 세션 TZ 를 UTC 로 고정 (Java TestSchema.rewriteDb 와 같은 규칙)."""
-    new = re.sub(r"(jdbc:(?:mysql|mariadb)://[^/]+/)[^?]+", lambda mo: mo.group(1) + name, url or "", count=1)
-    if "connectionTimeZone=" not in new and "timezone=" not in new:
-        new += ("&" if "?" in new else "?") + "connectionTimeZone=UTC"
-    return new
-
-
-def parse_db_url(url: str):
-    m = re.match(r"jdbc:(\w+)://[^/]+/([^?;/]+)", url or "")
-    return (None, None) if not m else (("mariadb" if m.group(1) == "mariadb" else m.group(1)), m.group(2))
-
-
-def compose_config(compose_path: Path, docker_cmd=("docker",), extra_files=()) -> dict:
-    files = []
-    for f in [compose_path] + list(extra_files):
-        files += ["-f", str(f)]
-    try:
-        p = subprocess.run(list(docker_cmd) + ["compose"] + files + ["config", "--no-interpolate", "--format", "json"],
-                           capture_output=True, text=True, timeout=120)
-        return json.loads(p.stdout) if p.returncode == 0 else {}
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {}
-
-
-def service_env(cfg: dict, service: str) -> dict:
-    env = ((cfg.get("services") or {}).get(service) or {}).get("environment") or {}
-    if isinstance(env, list):
-        env = dict(e.split("=", 1) if "=" in e else (e, "") for e in env)
-    return env
-
-
-def literal(value) -> str:
-    return value if isinstance(value, str) and "${" not in value else ""
-
-
-def published_ports(cfg: dict, service: str) -> dict:
-    """{컨테이너 포트: 호스트 포트} (compose 정규화 모델의 long 문법)."""
-    out = {}
-    for p in ((cfg.get("services") or {}).get(service) or {}).get("ports") or []:
-        if isinstance(p, dict) and p.get("published"):
-            try:
-                out[int(p.get("target"))] = int(str(p["published"]).split("-")[0])
-            except (TypeError, ValueError):
-                continue
-    return out
-
-
-def host_port(addr: str, default_port: int):
-    addr = (addr or "").strip()
-    if "://" in addr:
-        u = urllib.parse.urlsplit(addr)
-        return u.hostname or "localhost", u.port or default_port
-    host, _, port = addr.rpartition(":")
-    return (host or "localhost"), int(port) if port.isdigit() else default_port
+    """공유 SUT 인자 = 무력화 인자 + 공유 모드 batch-map shared_overrides[] 합집합 + --prop (REQ-231d). 규칙은 shared_sut.merge_sut_args.
+    Returns: (args, warnings)"""
+    return merge_sut_args(DISABLE_ARGS, shared_maps_of(maps), props)
 
 
 def rabbit_ctl_applicable(rabbit_url: str, published):
@@ -241,22 +155,8 @@ def rabbit_ctl_applicable(rabbit_url: str, published):
     return True, ""
 
 
-def port_open(host: str, port: int, timeout: float = 3.0) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
 def load_startup(project_dir: Path):
-    f = project_dir / STARTUP_JSON
-    if not f.is_file():
-        return None
-    try:
-        return json.loads(f.read_text(encoding="utf-8"))
-    except ValueError:
-        return {"_invalid": True}
+    return load_json_artifact(project_dir, STARTUP_JSON)
 
 
 # ---------------------------------------------------------------- RabbitMQ management
@@ -302,66 +202,10 @@ def ctl_consumers(base: list):
 
 # ---------------------------------------------------------------- 실행 상태·출력
 
-class State:
+class State(SharedState):
     def __init__(self):
-        self.base = None                # compose 기본 명령
-        self.cwd = None
-        self.run_id = ""
-        self.registry = None            # schemas.txt
-        self.resources = None           # resources.txt
-        self.mysql_cmd = None
-        self.dialect = None
-        self.schema_base = ""
-        self.services = set()
-        self.owned = []                 # 실행기가 up 한 기반 서비스
-        self.keep_infra = False
-        self.shared = None              # {"name", "schema", "stopped", "dropped"}
-        self.shared_maps = []
-        self.precreated = []            # 이번 run 이 Created 한 토픽
-        self.infra_ready = False        # 런타임 precheck 통과 → 누수 검사 대상
-        self.interrupted = False
-        self.timed_out = False
-        self.aborted = False            # 예기치 않은 예외 → 중단 경로 정리 (D100)
-        self.label_leaks = []
-        self.leaks = []
-        self.mgmt = None
-        self.active = False             # 기반 서비스 단계 진입 — 이후 종료 경로는 컨테이너 정리·누수 검사를 거친다
-
-
-def _fail(msg: str, code: int = EXIT_PRECHECK) -> NoReturn:
-    print("❌ %s" % redact_text(msg))
-    sys.exit(code)
-
-
-def _interrupt_once(signum, frame):
-    """SIGINT/SIGTERM → 이후 시그널을 무시하고 KeyboardInterrupt 로 finally teardown 을 거치게 한다 (2차 run-scheduled-job 과 같은 패턴)."""
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    raise KeyboardInterrupt()
-
-
-def _run(cmd, cwd=None, timeout=300, input_text=None):
-    return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout, input=input_text)
-
-
-def container_state(name: str):
-    """(status, exit_code, oom_killed) — inspect 실패면 (None, None, None)."""
-    try:
-        p = _run(["docker", "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}", name], timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return None, None, None
-    parts = (p.stdout or "").split()
-    if p.returncode != 0 or len(parts) < 3:
-        return None, None, None
-    return parts[0], parts[1], parts[2]
-
-
-def logs_tail(name: str, n: int = LOG_TAIL) -> str:
-    try:
-        p = _run(["docker", "logs", "--tail", str(n), name], timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    return redact_text(tail_lines((p.stdout or "") + (p.stderr or ""), n))
+        super().__init__()
+        self.precreated, self.mgmt, self.shared_maps = [], None, []   # 이번 run 이 Created 한 토픽, management API, 공유 모드 batch-map
 
 
 # ---------------------------------------------------------------- 준비 게이트 (REQ-232)
@@ -693,16 +537,6 @@ def run_probe(a, project_dir: Path, run_id: str) -> int:
     return 0
 
 
-def ddl_files_for(maps: list, project_dir: Path, cdir: Path) -> list:
-    """run 스키마 DDL: batch-map isolation.ddl(프로젝트 기준), 없으면 init-db/*.sql. app_migration 이면 인프라 DDL 만."""
-    iso = next(((m.get("isolation") or {}) for m in maps if (m.get("isolation") or {}).get("ddl")), {})
-    files = [Path(f) if Path(f).is_absolute() else project_dir / f for f in iso.get("ddl") or []] or sorted((cdir / "init-db").glob("*.sql"))
-    if iso.get("ddl_strategy") == "app_migration":
-        from common_lib.startup_probe import is_infra_ddl
-        files = [f for f in files if is_infra_ddl(f.name)]
-    return files
-
-
 # ---------------------------------------------------------------- 기본 모드
 
 def parse_args(argv=None):
@@ -759,41 +593,6 @@ def listener_sys_props(batch_map_dir, shared_db_url, shared_container, resources
             "-Dtest.listener.shared.container=%s" % (shared_container or ""), "-Dtest.listener.resources=%s" % resources,
             "-Dtest.listener.startup-allowance=%d" % int(startup_allowance or 0), "-Dtest.kafka.bootstrap=%s" % kafka_bootstrap,
             "-Dtest.broker.url=%s" % broker_url, "-Dtest.rabbit.mgmt-url=%s" % mgmt_url, "-Dtest.rabbit.stats-interval-ms=%d" % int(stats_interval_ms)]
-
-
-def schema_sys_props(db_url, admin_user, admin_password, schema_base, ddl_files, ddl_strategy, registry, container_url, dialect, launcher_class) -> list:
-    """2차 부록 A.2 의 test.schema.*·test.db.admin.*·test.scheduled.launcher-class (TestSchema·ListenerLauncher 가 쓴다)."""
-    return ["-Dtest.db.admin.url=%s" % db_url, "-Dtest.db.admin.user=%s" % admin_user, "-Dtest.db.admin.password=%s" % admin_password,
-            "-Dtest.schema.base=%s" % schema_base, "-Dtest.schema.ddl=%s" % ",".join(str(f) for f in ddl_files),
-            "-Dtest.schema.ddl-strategy=%s" % (ddl_strategy or "files"), "-Dtest.schema.registry=%s" % registry,
-            "-Dtest.schema.container-url=%s" % container_url, "-Dtest.schema.dialect=%s" % (dialect or "mysql"), "-Dtest.schema.grant=true",
-            "-Dtest.scheduled.launcher-class=%s" % (launcher_class or "")]
-
-
-DIAG_PREFIX = "bbtg "                             # 지원 클래스(ListenerLauncher·RabbitProbe 등)의 진단 출력 접두어
-
-
-def diagnostic_lines(text: str, limit: int = 200) -> list:
-    """테스트 출력에서 지원 클래스 진단 줄('bbtg ' 시작)만 (최대 limit 줄, 마지막 것 우선)."""
-    lines = [ln.rstrip() for ln in (text or "").splitlines() if ln.startswith(DIAG_PREFIX)]
-    return lines[-limit:]
-
-
-def run_tests_interruptible(cmd, cwd: Path, timeout: int, st: State):
-    """테스트 프로세스를 새 세션으로 실행. 타임아웃·중단이면 프로세스 그룹을 먼저 죽인다 (REQ-237a 첫 단계).
-    Returns: (rc, out, err, timed_out). KeyboardInterrupt 는 그룹 kill 뒤 다시 던진다."""
-    proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-        return proc.returncode, out, err, False
-    except subprocess.TimeoutExpired:
-        kill_process_group(proc)
-        out, err = drain_after_kill(proc)
-        return proc.returncode, out, err, True
-    except KeyboardInterrupt:
-        kill_process_group(proc)
-        drain_after_kill(proc, 5)
-        raise
 
 
 def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
@@ -943,15 +742,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
         out_dir.mkdir(exist_ok=True)
         for old in run_exec_files(out_dir, run_id):
             old.unlink()
-    present = [s for s in BASE_SERVICES if s in services]
-    ps = _run(base + ["ps", "--services", "--status", "running"], project_dir, timeout=120)
-    running = set((ps.stdout or "").split()) if ps.returncode == 0 else set()
-    to_start = [s for s in present if s not in running]
-    if to_start:
-        st.owned = list(to_start)                                     # up 이 중간에 실패해도 정리 대상
-        run_step(base + ["up", "-d", "--wait"] + to_start, project_dir, "기반 서비스 기동(compose up --wait %s)" % " ".join(to_start))
-    else:
-        print("  기반 서비스 %s 이미 기동 중 — 실행기가 내리지 않습니다" % ", ".join(present))
+    up_base_services(st, [s for s in BASE_SERVICES if s in services], "기반 서비스")
 
     # ---- 런타임 precheck (REQ-233b·d) ----
     errs = []
@@ -1011,22 +802,8 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
         st.shared_maps = shared
         st.shared = {"name": shared_name, "schema": shr_schema, "stopped": False, "dropped": not shr_schema}
         if shr_schema:
-            append_registry(st.registry, "+" + shr_schema)                 # CREATE 보다 먼저 (REQ-130a 와 같은 규칙)
-            p = _mysql(st.mysql_cmd, "DROP DATABASE IF EXISTS `%s`; CREATE DATABASE `%s`; GRANT ALL ON `%s`.* TO '%s'@'%%'"
-                       % (shr_schema, shr_schema, shr_schema, db_user), project_dir)
-            if p.returncode != 0:
-                _fail("run 스키마 %s 생성 실패: %s" % (shr_schema, (p.stderr or "").strip()[-300:]))
-            for f in ddl_files:
-                if not f.is_file():
-                    _fail("DDL 파일 없음: %s" % f)
-                q = subprocess.run(list(st.mysql_cmd) + [shr_schema], cwd=str(project_dir), capture_output=True, text=True, timeout=300,
-                                   input=f.read_text(encoding="utf-8"))
-                if q.returncode != 0:
-                    _fail("run 스키마 DDL 적용 실패(%s): %s" % (f.name, (q.stderr or "").strip()[-300:]))
-        print("  공유 SUT: %s" % " ".join(redact_sys_props(shared_cmd)))
-        r = _run(shared_cmd, project_dir, timeout=600)
-        if r.returncode != 0:
-            _fail("공유 SUT 기동 실패 (rc=%d): %s" % (r.returncode, (r.stderr or r.stdout).strip()[-400:]))
+            create_run_schema(st, shr_schema, db_user, ddl_files)
+        start_shared(st, shared_cmd)
         rabbit_get = st.mgmt.consumers if st.mgmt else ctl_consumers(base)
         try:
             secs = Gate(base, project_dir, shared_name, shared, rabbit_get, a.ready_poll_seconds).wait(a.ready_timeout)
@@ -1061,45 +838,11 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
         report_shared_exit(st)
         lag_warnings(st)
         stop_shared(st, drop_schema=True)                                # dumponexit → exec 를 머지하려면 먼저 내린다
-        dest = server_dir / "server-coverage.exec"
-        server_dir.mkdir(parents=True, exist_ok=True)
-        inputs = run_exec_files(out_dir, run_id)
-        merged_ok, merge_msg = merge_run_exec(inputs, dest, cli_jar, include_previous=bool(a.server_dir)) if inputs else (False, "")
-        if not inputs:
-            print("❌ 머지할 exec 가 없습니다 (공유 SUT·폴백 인스턴스에 JAVA_TOOL_OPTIONS 주입 실패)"); exit_code = EXIT_TESTS
-        elif not merged_ok:
-            print("❌ %s — 커버리지 게이트를 통과로 보지 않습니다" % merge_msg); exit_code = EXIT_TESTS
-        else:
-            print("  %s" % merge_msg)
-            summary_cov = generate_report(project_dir, server_dir, cli_jar, a.base_package)
-            if summary_cov:
-                print_summary(summary_cov, a.base_package)
-            else:
-                print("❌ 커버리지 리포트 생성 실패 — 커버리지 게이트를 통과로 보지 않습니다"); exit_code = EXIT_TESTS
+        exit_code = merge_coverage(st, out_dir, server_dir, cli_jar, a.base_package, include_previous=bool(a.server_dir))
     return exit_code
 
 
 # ---------------------------------------------------------------- 종료 경로 (모든 exit 0/1/3/4/130 에서 같은 순서)
-
-def _step(label, fn, *args, **kw):
-    try:
-        return fn(*args, **kw)
-    except Exception as exc:                          # noqa: BLE001 — 앞 단계 실패가 뒤 단계를 막지 않게
-        print("⚠️  정리 단계 실패(%s): %s" % (label, redact_text(str(exc))), file=sys.stderr)
-        return None
-
-
-def report_shared_exit(st: State) -> None:
-    """REQ-231c: 공유 SUT 가 테스트 중 종료됐으면 exit code·OOMKilled 를 보고 (컨테이너 제거 전)."""
-    if not st.shared or st.shared.get("stopped") or st.shared.get("reported"):
-        return
-    st.shared["reported"] = True
-    status, code, oom = container_state(st.shared["name"])
-    if status and status != "running":
-        st.shared["died"] = True                       # M1: 테스트가 green 이어도 실패로 본다 (main 이 exit 1 로 올린다)
-        print("❌ 공유 SUT 컨테이너 %s 가 테스트 중 종료됨: status=%s exit=%s OOMKilled=%s\n%s"
-              % (st.shared["name"], status, code, oom, logs_tail(st.shared["name"])))
-
 
 def lag_warnings(st: State) -> None:
     """REQ-239a: 종료 시 공유 group LAG > 0 → 경고(독성 메시지 루프 가능성). exit code 에 영향 없음."""
@@ -1112,24 +855,6 @@ def lag_warnings(st: State) -> None:
         if lag:
             print("⚠️  공유 group %s 종료 시 LAG > 0 (%s) — 독성 메시지 루프 가능성(ErrorHandlingDeserializer·DLT 설정 확인)"
                   % (g, ", ".join("%s-%s lag=%s" % x for x in lag)))
-
-
-def stop_shared(st: State, drop_schema: bool) -> None:
-    """docker stop -t 10 → docker rm → (drop_schema 이면) run 스키마 DROP + 레지스트리 '-'. 중단 경로는 스키마를 레지스트리 DROP 단계에 맡긴다."""
-    if not st.shared:
-        return
-    name = st.shared["name"]
-    if not st.shared.get("stopped"):
-        _run(["docker", "stop", "-t", "10", name], timeout=120)
-        _run(["docker", "rm", "-f", name], timeout=120)
-        st.shared["stopped"] = True
-    if drop_schema and not st.shared.get("dropped") and st.shared.get("schema"):
-        p = _mysql(st.mysql_cmd, "DROP DATABASE IF EXISTS `%s`" % st.shared["schema"], st.cwd)
-        if p.returncode == 0:
-            append_registry(st.registry, "-" + st.shared["schema"])
-            st.shared["dropped"] = True
-        else:
-            print("⚠️  run 스키마 %s DROP 실패: %s" % (st.shared["schema"], redact_text((p.stderr or "").strip()[-200:])), file=sys.stderr)
 
 
 def delete_precreated(st: State) -> None:
@@ -1164,9 +889,9 @@ def list_broker_names(st: State) -> list:
     return found
 
 
-def cleanup_registered(st: State) -> None:
-    """REQ-237a 중단 경로: resources.txt 잔존 + `.T<runId>`·`bbtg-probe-T<runId>` 이름 필터(@RetryableTopic 파생 group·토픽 포함)
-    → 브로커 자원 삭제 → 레지스트리 스키마 DROP. 다른 run 의 자원은 건드리지 않는다."""
+def cleanup_registered_brokers(st: State) -> None:
+    """REQ-237a 중단 경로(브로커 부분): resources.txt 잔존 + `.T<runId>`·`bbtg-probe-T<runId>` 이름 필터(@RetryableTopic 파생 group·토픽 포함)
+    → 브로커 자원 삭제. 다른 run 의 자원은 건드리지 않는다. 레지스트리 스키마 DROP 은 이 뒤에 shared_sut.teardown 이 한다."""
     targets = set(read_resources(st.resources)) if st.resources else set()
     try:
         targets |= set(list_broker_names(st))
@@ -1181,66 +906,41 @@ def cleanup_registered(st: State) -> None:
         else:
             failed.append(res)
     print("⚠️  중단 경로 브로커 자원 삭제 %d건%s" % (len(deleted), (" (실패: %s)" % ", ".join(failed)) if failed else ""), file=sys.stderr)
-    if st.mysql_cmd is not None and st.registry is not None and st.dialect in ("mysql", "mariadb"):
-        res = drop_registered_schemas(st.mysql_cmd, st.registry, st.cwd)
-        print("⚠️  레지스트리 잔존 스키마 DROP %d건%s" % (len(res["dropped"]), (" (실패: %s)" % ", ".join(res["failed"])) if res["failed"] else ""),
-              file=sys.stderr)
 
 
-def leak_scan(st: State) -> list:
-    """REQ-236: 컨테이너(라벨 증거) + 스키마(레지스트리 ∪ SHOW DATABASES 이 run 범위) + 브로커 자원(레지스트리 ∪ 이름 필터). 삭제하지 않는다."""
-    leaks = ["container:%s" % c for c in st.label_leaks]
-    if st.registry is not None:
-        schemas = set(read_registry(st.registry))
-        if st.dialect in ("mysql", "mariadb"):
-            p = _mysql(st.mysql_cmd, show_databases_sql(st.schema_base, st.run_id), st.cwd)
-            if p.returncode != 0:
-                leaks.append("check-error:SHOW DATABASES 실패 rc=%d %s" % (p.returncode, redact_text((p.stderr or "").strip()[-200:])))
-            else:
-                rows = [r.strip() for r in p.stdout.splitlines()]
-                schemas |= set(filter_run_schemas(rows, st.schema_base, st.run_id))
-                schemas |= {r for r in rows if r == schema_prefix(st.schema_base, st.run_id) + "shr"}
-        leaks += ["schema:%s" % s for s in sorted(schemas)]
+def broker_leaks(st: State) -> list:
+    """누수 검사의 브로커 부분: 레지스트리 잔존 ∪ 이름 필터. 목록 조회 실패는 check-error 항목 ('누수 0' 으로 오인 금지)."""
+    out = []
     broker = set(read_resources(st.resources)) if st.resources is not None else set()
     try:
         broker |= set(list_broker_names(st))
     except RuntimeError as exc:
-        leaks.append("check-error:%s" % exc)
-    leaks += sorted(broker)
-    return leaks
+        out.append("check-error:%s" % exc)
+    return out + sorted(broker)
+
+
+def leak_scan(st: State) -> list:
+    """REQ-236: 컨테이너(라벨 증거) + 스키마(레지스트리 ∪ SHOW DATABASES 이 run 범위, 공유 스키마 `…shr`) + 브로커 자원. 삭제하지 않는다."""
+    return leak_scan_base(st, ("shr",)) + broker_leaks(st)
+
+
+HOOKS = {
+    "before_stop": lag_warnings,
+    "interrupt_cleanup": cleanup_registered_brokers,
+    "normal_cleanup": delete_precreated,
+    "extra_leaks": broker_leaks,
+    "shared_suffixes": ("shr",),
+    "leak_notice": "❌ 누수 검출 (이 run 의 잔존 자원 %d개 — 컨테이너는 정리했고 스키마·브로커 자원은 삭제하지 않음):",
+    "ok_message": lambda st: "  ✅ 누수 0 (label=bbtg.run=%s, 스키마 %s*, 브로커 자원 .T%s·bbtg-probe-T%s)"
+                             % (st.run_id, schema_prefix(st.schema_base, st.run_id), st.run_id, st.run_id),
+    "interrupt_notice": "⚠️  중단 — 프로세스 그룹 kill → 컨테이너 정리 → 브로커 자원 삭제 → 레지스트리 스키마 DROP",
+    "abort_notice": "❌ 예기치 않은 오류로 중단 (%s): %s — 중단 경로 정리(컨테이너·브로커 자원·레지스트리 스키마) 후 exit 3",
+}
 
 
 def teardown(st: State) -> None:
-    signal.signal(signal.SIGINT, signal.SIG_IGN)       # 정리 중 시그널이 정리를 끊지 않게
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    if st.base is None or not st.active:
-        return
-    interrupted = st.interrupted or st.timed_out or st.aborted
-    if st.shared:
-        _step("공유 SUT 종료 보고", report_shared_exit, st)
-        if not interrupted:
-            _step("LAG 경고", lag_warnings, st)
-        _step("공유 SUT 정지", stop_shared, st, not interrupted)
-    st.label_leaks = _step("라벨 컨테이너 정리", leak_check, st.run_id) or []
-    if interrupted and st.label_leaks:
-        print("⚠️  bbtg.run=%s 컨테이너 %d개 정리 (중단 경로)" % (st.run_id, len(st.label_leaks)), file=sys.stderr)
-    if interrupted:
-        _step("중단 경로 브로커 자원·스키마 정리", cleanup_registered, st)
-        st.label_leaks = []
-    else:
-        _step("사전 생성 토픽 삭제", delete_precreated, st)
-        if st.infra_ready:
-            st.leaks = _step("누수 검사", leak_scan, st) or []
-            if st.leaks:
-                print("❌ 누수 검출 (이 run 의 잔존 자원 %d개 — 컨테이너는 정리했고 스키마·브로커 자원은 삭제하지 않음):" % len(st.leaks))
-                for x in st.leaks:
-                    print("     %s" % x)
-            else:
-                print("  ✅ 누수 0 (label=bbtg.run=%s, 스키마 %s*, 브로커 자원 .T%s·bbtg-probe-T%s)"
-                      % (st.run_id, schema_prefix(st.schema_base, st.run_id), st.run_id, st.run_id))
-    if st.owned and not st.keep_infra:
-        _step("기반 서비스 정리", _run, st.base + ["rm", "-s", "-f", "-v"] + st.owned, st.cwd, 300)
-        print("  실행기가 띄운 기반 서비스 정리: %s" % ", ".join(st.owned))
+    """종료 경로 (모든 exit 0/1/3/4/130 에서 같은 순서) — shared_sut.teardown + 3a 훅(LAG 경고·브로커 자원·사전 생성 토픽)."""
+    _shared_teardown(st, HOOKS)
 
 
 def main(argv=None):
@@ -1249,38 +949,17 @@ def main(argv=None):
     if a.run_id and not valid_run_id(a.run_id):
         _fail("--run-id 는 영숫자 1~10자여야 합니다 (받은 값: %r)" % a.run_id)
     run_id = a.run_id or secrets.token_hex(3)
-    signal.signal(signal.SIGINT, _interrupt_once)
-    signal.signal(signal.SIGTERM, _interrupt_once)
-    st = State()
-    rc = EXIT_OK
-    try:
+
+    def run_main_dispatch(st: State) -> int:
         if a.build_override or a.probe_startup:
             if a.build_override:
                 run_build_override(a, project_dir)
             if a.probe_startup:
                 run_probe(a, project_dir, run_id)
-        else:
-            rc = run_main(a, project_dir, run_id, st)
-    except KeyboardInterrupt:
-        st.interrupted = True
-        print("\n⚠️  중단 — 프로세스 그룹 kill → 컨테이너 정리 → 브로커 자원 삭제 → 레지스트리 스키마 DROP", file=sys.stderr)
-    except SystemExit as exc:
-        rc = exc.code if isinstance(exc.code, int) else (EXIT_OK if exc.code is None else EXIT_TESTS)
-    except Exception as exc:                             # noqa: BLE001 — D100: 예기치 않은 예외(예: 게이트 호출 TimeoutExpired)도 정리 후 exit 3
-        st.aborted = True
-        rc = EXIT_PRECHECK
-        print("❌ 예기치 않은 오류로 중단 (%s): %s — 중단 경로 정리(컨테이너·브로커 자원·레지스트리 스키마) 후 exit 3"
-              % (type(exc).__name__, redact_text(str(exc))[-1500:]))
-    finally:
-        teardown(st)
-    if st.interrupted:
-        sys.exit(EXIT_INTERRUPTED)
-    if st.shared and st.shared.get("died") and rc == EXIT_OK:
-        print("❌ 공유 SUT 가 테스트 중 종료됐습니다 — 테스트 결과와 무관하게 실패(exit 1)로 봅니다")
-        rc = EXIT_TESTS
-    if st.leaks and rc == EXIT_OK:
-        sys.exit(EXIT_LEAK)
-    sys.exit(rc)
+            return EXIT_OK
+        return run_main(a, project_dir, run_id, st)
+
+    run_entry(run_main_dispatch, State(), HOOKS)
 
 
 if __name__ == "__main__":

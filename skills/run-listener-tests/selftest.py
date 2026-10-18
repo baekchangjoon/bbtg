@@ -659,6 +659,8 @@ def fake(cmd, cwd=None, timeout=300, input_text=None):
         raise subprocess.TimeoutExpired(cmd, timeout)
     return orig(cmd, cwd, timeout, input_text)
 m._run = fake
+import common_lib.shared_sut as ss                 # 공유 SUT 기동(start_shared)은 shared_sut.run_cmd 를 거친다 (3b §6.10 추출)
+ss.run_cmd = fake
 m.main(sys.argv[1:])
 """ % str(_SKILL / "cli.py"), encoding="utf-8")
 _p = _proj()
@@ -718,6 +720,17 @@ else:
     check("REQ-234a: javap major version 61 (--release 17)", "major version: 61" in (_jp.stdout if _jp else ""), True)
 
 check("REQ-230b: 관측된 종료 코드 집합 ⊇ {0,1,3,4}", {0, 1, 3, 4} <= _SEEN_RC, True)
+
+# ---------------------------------------------------------------- REQ-352a: shared_sut 추출 동일성 (3a 불변)
+from common_lib import shared_sut as _ss  # noqa: E402
+_MOVED = ["option_key", "rewrite_db", "parse_db_url", "compose_config", "service_env", "literal", "published_ports",
+          "host_port", "port_open", "container_state", "logs_tail", "diagnostic_lines", "run_tests_interruptible",
+          "report_shared_exit", "stop_shared", "schema_sys_props", "ddl_files_for"]
+for _n in _MOVED:
+    check("REQ-352a: rlt.%s is shared_sut.%s" % (_n, _n), getattr(rlt, _n) is getattr(_ss, _n), True)
+for _alias, _n in (("_fail", "fail"), ("_run", "run_cmd"), ("_step", "step"), ("_interrupt_once", "interrupt_once")):
+    check("REQ-352a: rlt.%s is shared_sut.%s" % (_alias, _n), getattr(rlt, _alias) is getattr(_ss, _n), True)
+check("REQ-352a: State ⊂ SharedState", issubclass(rlt.State, _ss.SharedState), True)
 
 # ---------------------------------------------------------------- 정리
 _HTTP.shutdown()

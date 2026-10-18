@@ -580,6 +580,26 @@ for _name, _want in sorted(_golden.items()):
 check("REQ-403a: 골든 입력 5종", sorted(_golden), ["batch_job.json", "message_listener.json", "quartz_job.json", "runner.json", "scheduled_method.json"])
 
 
+# REQ-352·353·354d·344d: shared_sut (3a 공유 SUT 수명주기 추출)
+from common_lib import shared_sut as _ss  # noqa: E402
+def _leak(names, registry_lines, suffixes):
+    st = _ss.SharedState(); st.run_id = "ab12"; st.schema_base = "orderdb"; st.dialect = "mysql"; st.label_leaks = []
+    st.registry = _tmp_registry(registry_lines)
+    return _ss.leak_scan_base(st, suffixes, show_databases=lambda: names)
+check("REQ-353a: dbj 발견", "schema:orderdb_Tab12dbj" in _leak(["orderdb_Tab12dbj"], [], ("dbj",)), True)
+check("REQ-353b: shr 발견(3a 불변)", "schema:orderdb_Tab12shr" in _leak(["orderdb_Tab12shr"], [], ("shr",)), True)
+check("REQ-353c: 다른 run-id·접두 겹침 무시",
+      _leak(["orderdb_Tzz99dbj", "orderdb_Tab12dbjx", "orderdb_Tzz99shr"], [], ("dbj", "shr")), [])
+check("REQ-353d: 레지스트리 잔존 DROP 대상", _ss.registered_schemas(_tmp_registry(["+orderdb_Tab12dbj"])), {"orderdb_Tab12dbj"})
+check("REQ-354d: db_exec_command postgresql 정본(C6)", _ss.db_exec_command(["docker", "compose", "-p", "p"], "postgresql", "postgres", "x", "dbjobdb"),
+      ["docker", "compose", "-p", "p", "exec", "-T", "db", "psql", "-U", "postgres", "-d", "dbjobdb", "-tA", "-c"])
+check("REQ-354d: db_exec_command mysql", _ss.db_exec_command(["docker", "compose", "-p", "p"], "mysql", "root", "pw", "dbjobdb")[-4:],
+      ["dbjobdb", "-N", "-B", "-e"])
+for args, want in [((0, False, False, False), 0), ((0, True, False, True), 130), ((1, False, False, True), 1), ((0, False, True, False), 1),
+                   ((3, False, True, False), 3), ((0, False, False, True), 4), ((3, False, False, True), 3), ((1, True, True, True), 130)]:
+    check("REQ-344d: exit_code%r" % (args,), _ss.exit_code(*args), want)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
