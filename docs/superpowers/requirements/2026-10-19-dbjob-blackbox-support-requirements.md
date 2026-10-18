@@ -19,7 +19,7 @@
 - 유형: Functional / 우선순위: Must
 - 설명: 버전별 사실은 `skills/common_lib/dbjob_adapters/`의 어댑터 클래스(`base.DbJobAdapter` 구현)에만 있다. 등록 어댑터는 `jobrunr_v9`, `dbscheduler_v16`이다.
 - 수용기준:
-  - (a) Given `registry.ADAPTERS`, When 계약 selftest가 각 어댑터를 순회, Then spec §4.1 표의 필드·메서드(`id`, `lib`, `java_class`, `artifacts`, `jar_pattern`, `supported`, `verified`, `runtime_boot_majors`, `trigger_kinds`, `signals`, `prop_keys`, `detect`, `parse_schedule`, `overrides`, `disable_server_args`, `disable_schedule_value`, `target_schedule_override`, `meta`, `required_tables`, `ddl`, `encoding`, `sql_templates`, `inject_runner`, `capabilities`)가 모두 존재하고 `None`이 아닌 정의된 타입을 돌려준다.
+  - (a) Given `registry.ADAPTERS`, When 계약 selftest가 각 어댑터를 순회, Then spec §4.1 표의 필드·메서드(`id`, `lib`, `java_class`, `artifacts`, `jar_pattern`, `supported`, `verified`, `runtime_boot_majors`, `trigger_kinds`, `signals`, `prop_keys`, `detect`, `parse_schedule`, `overrides`, `disable_server_args`, `disable_schedule_value`, `target_schedule_override`, `meta`, `required_tables`, `ddl`, `encoding`, `sql_templates`, `inject_runner`, `capabilities`, `startup_fires_immediately`, `trigger_steps`)가 모두 존재하고 `None`이 아닌 정의된 타입을 돌려준다.
   - (b) Given `jobrunr_v9.parse_schedule("0 3 * * MON")`, Then `kind == "cron"`, `cron6 == ["0 0 3 * * MON"]`. Given `"PT30S"`, Then `kind == "interval"`, `period_s == 30`.
   - (c) Given `dbscheduler_v16.parse_schedule("FIXED_DELAY|10s")`, Then `kind == "fixed_delay"`, `period_s == 10`, `immediate_initial == True`. Given `"DAILY|04:00"`, Then `cron6 == ["0 0 4 * * *"]`, `immediate_initial == False`. Given `"-"`, Then `kind == "disabled"`.
   - (d) Given props `jobrunr.database.table-prefix=x_`, Then `jobrunr_v9.meta(props)["tables"]["jobs"] == "x_jobrunr_jobs"`. Given props `db-scheduler.table-name=my_tasks`, Then `dbscheduler_v16.meta(props)["tables"]["tasks"] == "my_tasks"`.
@@ -320,9 +320,9 @@
 ### REQ-331 — JobRunr 완료 해석
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) `interpret({state:SUCCEEDED})` → `SUCCEEDED`.
-  - (b) `{state:FAILED}` → `FAILED`.
-  - (c) `{state:SCHEDULED, failed_once:1}` → `FAILED`.
+  - (a) `interpret({state:SUCCEEDED})` → `DONE_OK`(완료 열거는 중립 이름 `DONE_OK`·`DONE_ERR`·`PENDING`·`GONE`).
+  - (b) `{state:FAILED}` → `DONE_ERR`.
+  - (c) `{state:SCHEDULED, failed_once:1}` → `DONE_ERR`.
   - (d) `{state:SCHEDULED, failed_once:0}`·`ENQUEUED`·`PROCESSING` → `PENDING`.
   - (e) `{state:DELETED}`·행 없음 → `GONE`, `awaitCompletion`이 `AssertionError("잡 행 소실: …")`.
   - (f) 런타임: `@Job(retries=2)` 실패 잡이 (c) 경로로 `failed()`가 된다(E2E-D3).
@@ -333,7 +333,7 @@
 - 수용기준:
   - (a) 트리거 직전 `last_success`, `last_failure`, `consecutive_failures`를 기준선으로 저장한다.
   - (b) nudge 갱신 0행(`picked=1`)이면 1초 × 최대 5회 재시도.
-  - (c) `picked=0`이고 `last_success`가 기준선과 다르면(NULL → 값 포함) `SUCCEEDED`, `last_failure`가 다르면 `FAILED`, 그 밖은 `PENDING`(순수 함수 selftest 3건).
+  - (c) `picked=0`이고 `last_success`가 기준선과 다르면(NULL → 값 포함) `DONE_OK`, `last_failure`가 다르면 `DONE_ERR`, 그 밖은 `PENDING`(순수 함수 selftest 3건).
   - (d) `startup` 모드는 nudge 없이 기준선 NULL에서 같은 판정을 쓴다.
 - 검증 레벨: selftest + E2E-D4
 
@@ -342,7 +342,7 @@
 - 수용기준:
   - (a) `insertOneTime` SQL은 `consecutive_failures`를 0으로, `execution_time`을 `far_past`로, `picked=0`, `version=1`로 넣고 `priority`를 넣지 않는다(SQL 문자열 검사).
   - (b) Given 프로브 ②의 `column_flags`에서 `priority` NOT NULL, Then 어댑터가 `priority`를 포함한 변형을 쓴다.
-  - (c) 완료: 행 없음 → `SUCCEEDED`, `consecutive_failures ≥ 1` → `FAILED`, `picked=1` → `PENDING`.
+  - (c) 완료: 행 없음 → `DONE_OK`, `consecutive_failures ≥ 1` → `DONE_ERR`, `picked=1` → `PENDING`.
   - (d) `cleanup`은 `picked = 0`인 그 행만 지운다. recurring 핸들에는 no-op.
   - (e) 런타임: 실패 케이스 teardown 뒤 그 `task_instance` 행이 0건이다(E2E-D5).
 - 검증 레벨: selftest + E2E-D5
@@ -360,7 +360,7 @@
 ### REQ-335 — `far_future` 선택
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Given 시각 컬럼 `DATA_TYPE == "datetime"`, Then 프로브가 `far_future = TIMESTAMP '2099-01-01 00:00:00'`을 기록한다.
+  - (a) Given 시각 컬럼 `DATA_TYPE`이 `datetime` 또는 PostgreSQL `timestamp with time zone`/`timestamp without time zone`, Then 프로브가 `far_future = TIMESTAMP '2099-01-01 00:00:00'`을 기록한다.
   - (b) Given `"timestamp"`, Then `TIMESTAMP '2037-12-31 00:00:00'`.
   - (c) Given 그 밖의 형(예: `bigint`), Then `libs.<lib>.time_type`에 그 값을 기록하고 REQ-326d로 이어진다.
 - 검증 레벨: selftest(`run-dbjob-tests` 프로브 순수 함수)
@@ -544,7 +544,7 @@
 - 수용기준:
   - (a) `--db-url jdbc:postgresql:…`이면 run 스키마를 만들지 않고 공유 SUT에 `--spring.datasource.url`을 붙이지 않는다(compose 기본 URL 사용).
   - (b) 호스트 URL에 `options=-c TimeZone=UTC`가 없으면 경고 후 부착한다.
-  - (c) 런타임 precheck가 정확히 `docker compose -f <compose> -p <project> exec -T db psql -U <admin> -d <db> -tAc "SELECT 1 FROM information_schema.tables WHERE table_name = '<meta.tables.tasks>'"`를 실행하고(가짜 docker가 argv를 기록해 대조), 결과가 비면 exit 3 + "볼륨 재생성(`down -v`) 또는 DDL 수동 적용".
+  - (c) 런타임 precheck가 정확히 `docker compose -f <compose> -p <project> exec -T db psql -U <admin> -d <db> -tA -c "SELECT 1 FROM information_schema.tables WHERE table_name = '<meta.tables.tasks>'"`(`-tA`·`-c` 별도 인자, SQL은 마지막 인자 하나)를 실행하고(가짜 docker가 argv를 기록해 대조), 결과가 비면 exit 3 + "볼륨 재생성(`down -v`) 또는 DDL 수동 적용".
   - (d) 게이트·주차 SQL은 `db_exec_command("postgresql")`가 만든 `docker compose -f <compose> -p <project> exec -T db psql -U <admin> -d <db> -tA -c <sql>` 명령으로 실행된다(argv 대조).
   - (e) 스키마 권한 precheck를 생략하고, `isolated_instance` 테스트가 있으면 exit 3.
   - (f) 누수 검사는 컨테이너만 본다.
@@ -823,7 +823,7 @@
 - 유형: Non-functional / 우선순위: Must
 - 수용기준:
   - (a) PR 전 게이트 실행 로그에 `java -version`이 17.x로 기록된다.
-  - (b) 그 실행에서 REQ-302·349의 selftest가 SKIP 0건이다(SKIP은 green이 아니다).
+  - (b) 그 실행에서 `common_lib`·`generate-dbjob-tests`·`run-dbjob-tests` 스위트 출력의 SKIP이 0건이다(REQ-302·349 포함, SKIP은 green이 아니다).
 - 검증 레벨: E2E-D17 로그
 
 ### REQ-396 — E2E 시각 회피
@@ -831,7 +831,7 @@
 - 수용기준:
   - (a) 하네스는 시작 시 fixture 하드코딩 발화 시각(`purge-expired` 매일 04:00 UTC, `weekly-report` 월 03:00 UTC)과 [지금, 지금 + 2400초]의 겹침을 계산해 로그에 남긴다.
   - (b) 겹치는 시각까지 W(640초) 이하면 그 시각 + 60초까지 기다린 뒤 시작한다(`BBTG_NOW` 주입 단위 테스트로 대기 시간 계산 확인).
-  - (c) 겹치는 시각이 W보다 멀면 exit 3과 "fixture 하드코딩 발화 시각 HH:MM 과 겹침 — 이후 재실행"을 출력한다.
+  - (c) 겹치는 시각이 W보다 멀고 지평(2400초) 안이면(예: 일요일 03:30 UTC → 04:00까지 1800초) exit 3과 "fixture 하드코딩 발화 시각 HH:MM 과 겹침 — 이후 재실행"을 출력한다.
 - 검증 레벨: E2E 하네스 자체 점검(`run_e2e.py --self-check`)
 
 ### REQ-397 — 완료 시한 초과 메시지
@@ -961,9 +961,9 @@
 | REQ-335 | far_future 선택 | run-dbjob-tests selftest `REQ-335[a-c]` | selftest | 🔴 planned |
 | REQ-336 | 인스턴스 수명 | generate-dbjob-tests selftest `REQ-336[a-c]`, E2E-D3·D4(d) | selftest/E2E | 🔴 planned |
 | REQ-337 | 런타임 가드 | generate-dbjob-tests selftest `REQ-337[a-e]`, E2E-D4(d)·D9②(f) | selftest/E2E | 🔴 planned |
-| REQ-338 | InvokeLauncher Spec | generate-dbjob-tests·generate-scheduled-tests selftest `REQ-338[a-c]` | selftest | 🔴 planned |
+| REQ-338 | InvokeLauncher Spec | generate-scheduled-tests selftest `REQ-338[a,b]`, generate-dbjob-tests selftest `REQ-338c` | selftest | 🔴 planned |
 | REQ-339 | block-only 모드 | generate-scheduled-tests selftest `REQ-339[a-b]`, E2E-D17(2차 S1) | selftest/E2E | 🔴 planned |
-| REQ-340 | parseInvoke 접두 | generate-dbjob-tests selftest `REQ-340[a-c]` | selftest | 🔴 planned |
+| REQ-340 | parseInvoke 접두 | generate-scheduled-tests selftest `REQ-340[a-c]` | selftest | 🔴 planned |
 | REQ-341 | DbJobInvokeRunner | generate-dbjob-tests selftest `REQ-341[a,b,c,e,g,h]`(가짜 스텁), E2E-D7(d,f), E2E-D2a(g 실 SUT) | selftest/E2E | 🔴 planned |
 | REQ-342 | JavaSerial | generate-dbjob-tests selftest `REQ-342[a-b]` | selftest | 🔴 planned |
 | REQ-343 | awaitJobsDone | generate-dbjob-tests selftest `REQ-343[a-b]`, E2E-D15(c), E2E-D16(d) | selftest/E2E | 🔴 planned |
@@ -1072,13 +1072,13 @@ Coverage: 0/95 green (0%) — target 100% (대상: Must 94 + 미연기 Should 1(
 ## 부록 B. selftest 스위트 (신규 2 → 총 21)
 
 - `skills/run-dbjob-tests/selftest.py`(신규): REQ-305b·c, 334c·c2·d, 335, 344~351, 354~356, 399b.
-- `skills/generate-dbjob-tests/selftest.py`(신규): REQ-305d, 329~334, 336, 337a~e, 338a·c, 340, 341a·b·c·e·g·h(가짜 스텁), 342, 343a·b, 397, 398, 401, 402, 404a~d.
+- `skills/generate-dbjob-tests/selftest.py`(신규): REQ-305d, 329~334, 336, 337a~e, 338c, 341a·b·c·e·g·h(가짜 스텁), 342, 343a·b, 397, 398, 401, 402, 404a~d.
 - 확장 스위트별 담당:
   - `common_lib`: 301~303, 305a0, 309, 310, 314c, 328e(Python), 353, 403b
   - `inspect-batch`: 304, 305a, 306, 307, 311~326(하네스 겸용 항목 포함), 314a·b·d, 399a, 400
   - `prepare-test-env`: 327, 328a~d, 403d
   - `entry_point`(common_lib 내): 403a
-  - `generate-scheduled-tests`: 328e(Java `TestSchema`), 338b, 339
+  - `generate-scheduled-tests`: 328e(Java `TestSchema`), 338a·b, 339, 340(`InvokeLauncher` 정본 위치 — 단일 소유)
   - `check-test-code`: 357~363, 403c
   - `plan-tests`: 364
   - `derive-test-data`·`scan-test-assets`: 366
@@ -1152,3 +1152,4 @@ Claude Sonnet(C), GPT kiro gpt-5.6-terra(G), glm-5 체인 실패 → Claude Sonn
 
 - 2026-10-19: 최초 작성(spec 커밋 `3c7f180` 기준, 3-벤더 리뷰 반영본). REQ-301~394, 대상 85. REQ-379는 작성 중 REQ-306·307로 흡수해 폐기했다(번호 재사용 금지).
 - 2026-10-19 (3-슬롯 리뷰): 부록 D 전 건 반영. 신규 REQ-395~404(전부 Must), 하위 기준 추가(301e, 302a2·f, 305a0, 324c, 325d, 334c2, 341h, 344d~f, 348h~j, 349d, 357c, 358d·e, 360d, 361f, 362d, 363c·d, 370f, 372c, 380d, 382~384b, 386b·c). 기존 ID 재번호 없음. 분모 85 → 95. 부록 C에 3a HEAD 기준선을 기록했다. design spec §2.1·§2.3·§2.5·§2.7·§4.1·§4.2·§4.5·§6.2·§6.5·§6.6·§6.10·§9·§10.3·§11·§15를 같은 커밋에서 동기화했다.
+- 2026-10-19 (plan 3-벤더 리뷰 동기화): 완료 열거 이름을 `DONE_OK`/`DONE_ERR`/`PENDING`/`GONE`으로(REQ-331·332c·333c), REQ-301a 멤버에 `startup_fires_immediately`·`trigger_steps`, REQ-335a에 PostgreSQL 시각 형, REQ-354c psql `-tA`·`-c` 분리, REQ-395b SKIP 0 범위를 세 스위트로, REQ-396c 예시(03:30 일요일), REQ-340 소유 스위트를 `generate-scheduled-tests`로·REQ-338c를 `generate-dbjob-tests`로(매트릭스·부록 B). ID·분모 불변(95).

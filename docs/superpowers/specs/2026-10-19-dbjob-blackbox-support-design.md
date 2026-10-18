@@ -190,7 +190,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
          if streak < 2: sleep(1s)
      ```
      예: count 응답이 `[1, 0, 1, 0, 0]`이면 park는 5회 실행된다.
-   - `<far_future>`는 `meta.far_future`다. 기본 `TIMESTAMP '2099-01-01 00:00:00'`이다. 프로브 ②가 시각 컬럼의 `information_schema.COLUMNS.DATA_TYPE`을 읽어 `timestamp`이면(MySQL `TIMESTAMP`는 2038-01-19까지) `TIMESTAMP '2037-12-31 00:00:00'`으로 바꿔 기록한다(C-I8). `datetime`/`timestamp`가 아닌 형이면 그 lib의 DB 경로를 `unsupported`(사유 접두 `unsupported_time_type:`)로 둔다. `<far_past>`(`2000-01-01`)는 두 형 모두의 범위 안이다. JobRunr는 주차된 행이 SCHEDULED 상태로 남아 있으므로, 메모리상 예정 시각이 지나도 "이미 SCHEDULED 잡이 있음"으로 보고 새 행을 만들지 않는다(`hasJobInQueueOrProcessing`). db-scheduler는 2099가 될 때까지 due가 아니다.
+   - `<far_future>`는 `meta.far_future`다. 기본 `TIMESTAMP '2099-01-01 00:00:00'`이다. 프로브 ②가 시각 컬럼의 `information_schema.COLUMNS.DATA_TYPE`을 읽는다. `datetime`과 PostgreSQL `timestamp with time zone`/`timestamp without time zone`은 기본값을 쓰고, MySQL `timestamp`이면(MySQL `TIMESTAMP`는 2038-01-19까지) `TIMESTAMP '2037-12-31 00:00:00'`으로 바꿔 기록한다(C-I8). `datetime`/`timestamp`가 아닌 형이면 그 lib의 DB 경로를 `unsupported`(사유 접두 `unsupported_time_type:`)로 둔다. `<far_past>`(`2000-01-01`)는 두 형 모두의 범위 안이다. JobRunr는 주차된 행이 SCHEDULED 상태로 남아 있으므로, 메모리상 예정 시각이 지나도 "이미 SCHEDULED 잡이 있음"으로 보고 새 행을 만들지 않는다(`hasJobInQueueOrProcessing`). db-scheduler는 2099가 될 때까지 due가 아니다.
 3. **주차할 수 없는 것은 기록한다.** `RecurringTaskWithPersistentSchedule` 인스턴스, 런타임에 `scheduleRecurrently`로 동적 등록되는 id(정적 해석 불가)는 `coexisting[].parkable=false`로 둔다.
 4. **사후 검사(G-I3 — 주차 경쟁 검출).** 주차 쿼리와 라이브러리의 행 선점 사이에는 경쟁이 남는다(주차 UPDATE 직전에 이미 picked/ENQUEUED된 실행). 그래서 `unparkedCount`는 picked·진행 중 행도 센다(picked 조건 없음). 또 주차 완료 시각을 `park_epoch`로 기록하고, 테스트 종료 직전(`awaitCompletion` 뒤, `close()` 전)에 어댑터 `nonTargetActivity(keep, park_epoch)`를 실행한다. `jobrunr_v9`: `recurringJobId NOT IN (keep)`이고 `createdAt > park_epoch`이거나 상태가 `ENQUEUED`/`PROCESSING`/`SUCCEEDED`/`FAILED`인 잡 행 수. `dbscheduler_v16`: keep 외 recurring 행 중 `last_success`/`last_failure`가 주차 시 스냅샷과 달라진 행 수. 0이 아니면 `AssertionError("비대상 recurring <id> 이 테스트 중 실행됨 — 주차 경쟁; 대상 테이블 단언 신뢰 불가")`로 실패한다. 스냅샷 비교라서 시계와 무관하다. 어댑터가 이 검사를 제공할 수 없으면(`capabilities.non_target_probe == false`) 대상 테이블과 겹치는 하드코딩 동거 잡은 `coexisting_conflict`로 `unsupported`다.
 
@@ -298,7 +298,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 |---|---|---|
 | run 스키마 | `<base>_T<runId>dbj` 생성(`run_schema=true`) | 만들지 않음(`run_schema=false`, 3a `run-listener-tests`와 같은 규칙). 공유 SUT는 compose `dbjob`의 기본 `SPRING_DATASOURCE_URL`(기본 DB)에 붙는다 |
 | JDBC URL·TZ | `connectionTimeZone=UTC`(MariaDB `timezone=UTC`) | `prepare-test-env`가 `jdbc:postgresql://db:5432/<db>?options=-c%20TimeZone=UTC`로 쓰고, 호스트 `--db-url`에 이 파라미터가 없으면 실행기가 경고 후 부착한다 |
-| DDL | run 스키마에 `ddl_files` 적용 | `init-db/04-dbscheduler-postgresql.sql`이 볼륨 최초 초기화로 적용된다. 런타임 precheck가 `docker compose exec -T db psql -U <admin> -d <db> -tAc "SELECT 1 FROM information_schema.tables WHERE table_name = '<meta.tables.tasks>'"`로 존재를 확인하고, 없으면 exit 3("볼륨 재생성(`down -v`) 또는 DDL 수동 적용") |
+| DDL | run 스키마에 `ddl_files` 적용 | `init-db/04-dbscheduler-postgresql.sql`이 볼륨 최초 초기화로 적용된다. 런타임 precheck가 `docker compose exec -T db psql -U <admin> -d <db> -tA -c "SELECT 1 FROM information_schema.tables WHERE table_name = '<meta.tables.tasks>'"`(`-tA`·`-c`는 별도 인자, SQL은 마지막 인자 하나)로 존재를 확인하고, 없으면 exit 3("볼륨 재생성(`down -v`) 또는 DDL 수동 적용") |
 | 게이트·주차 SQL 실행 | `mysql_command`(2차) | `shared_sut.db_exec_command(dialect)`가 `psql -tA` 명령을 만든다 |
 | 스키마 권한 precheck | 실행 | 생략. `isolated_instance` 테스트가 있으면 exit 3(§3.1 — PostgreSQL은 `iso_ok=false`) |
 | 정리·누수 | run 스키마 DROP + 스키마 누수 검사 | tid 범위 teardown(테스트 책임). 누수 검사는 컨테이너만(기본 DB는 실행기 소유가 아니므로 지우지 않는다) |
@@ -360,7 +360,8 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 | `encoding(entry, beans, profiles)` | `void\|json\|java_builtin\|java_custom\|n/a` | `n/a` | §2.1 표 |
 | `sql_templates(meta)` | §2.1·§2.5 SQL 문자열(키: `targetRow`, `nudge`, `insertOneTime`, `park`, `unparkedCount`, `completionProbe`, `cleanupOneTime`, `recurringRows`, `drainProbe`) | | |
 | `inject_runner: str \| None` | 주입 러너 클래스 이름. 주입을 지원하지 않으면 `None`(계약에서 nullable인 멤버는 이것 하나다 — G-I1) | `None` | `DbJobInvokeRunner` |
-| `capabilities(kind)` (C-I5) | 판정기·실행기·`DbJobEnv`가 소비하는 능력 데이터: `schedule`(`recurring\|onetime`), `retriggerable_in_same_instance`, `startup_fires_immediately(sch)`, `supports_inject`, `data_writable(encoding)`, `trigger_steps`, `completion_baseline`(`row\|none`), `first_failure_marker` | recurring: `retriggerable=false`, steps `await_row → guard_original → nudge`, marker `FailedState` | recurring: `retriggerable=true`, steps `startup_wait` 또는 `nudge`, 이어서 `repark_after`; onetime: steps `insert`, `supports_inject=true`, `data_writable`: `void/json/java_builtin=true`, `java_custom=false` |
+| `capabilities(kind)` (C-I5) | 판정기·실행기·`DbJobEnv`가 소비하는 능력 데이터: `schedule`(`recurring\|onetime`), `retriggerable_in_same_instance`, `supports_inject`, `data_writable(encoding)`, `trigger_steps`, `completion_baseline`(`row\|none`), `first_failure_marker` | recurring: `retriggerable=false`, steps `await_row → guard_original → nudge`, marker `FailedState` | recurring: `retriggerable=true`, steps `startup_wait` 또는 `nudge`, 이어서 `repark_after`; onetime: steps `insert`, `supports_inject=true`, `data_writable`: `void/json/java_builtin=true`, `java_custom=false` |
+| `startup_fires_immediately(schedule)`, `trigger_steps(kind, schedule)` (plan 리뷰 G4) | 스케줄에 따라 달라지는 연산(능력 데이터가 아니라 메서드). 판정기의 `trigger.mode`와 `DbJobEnv` 단계 해석이 쓴다 | 항상 False, steps는 `capabilities` 값 | `fixed_delay`면 True → `startup_wait → repark_after`, 아니면 `nudge → repark_after` |
 
 - 상태 해석(`interpret`)은 Java 어댑터에만 있다(테스트 시점 판정). Python 쪽은 실행기의 게이트에 필요한 SQL만 쓴다.
 - `meta`에는 `far_past`, `far_future`(프로브 ② 결과로 덮어씀, C-I8), `states`, `instance_recurring`(db-scheduler `recurring`)도 들어간다. 템플릿의 모든 리터럴은 여기서 온다.
@@ -380,7 +381,9 @@ interface DbJobAdapter {
     Sql park(Meta m, Collection<String> keep);
     Sql unparkedCount(Meta m, Collection<String> keep);
     Sql completionProbe(Meta m, Entry e, Object rowKey);
-    Completion interpret(Map<String, Object> row, Map<String, Object> baseline);   // PENDING|SUCCEEDED|FAILED|GONE
+    Completion interpret(Map<String, Object> row, Map<String, Object> baseline);   // PENDING|DONE_OK|DONE_ERR|GONE — 중립 이름(어댑터 상태 값과 겹치지 않음)
+    boolean startupFiresImmediately(String rawSchedule);   // 스케줄별 연산
+    List<String> triggerSteps(String kind, String rawSchedule);
     Sql cleanupOneTime(Meta m, Entry e, String instance);
     Sql drainProbe(Meta m, String signatureContains);   // §6.4 헬퍼
     Sql parkTarget(Meta m, Entry e);                    // 완료 뒤 재주차 (trigger_steps 에 repark_after 가 있을 때)
@@ -1025,3 +1028,14 @@ Spring Boot 3.5.16(JobRunr 9.0.1 starter의 빌드 기준과 일치 — plan에�
 | F-I11 — 회귀 기준선 | 요구사항명세 부록 C(3a HEAD `9401c69` 실측 기준)와 REQ-403 |
 | F-I13 — PostgreSQL 런타임 미검증 | §10.3 명시 |
 | F-I14 — 뮤테이션은 정보용 | §10.3 D2b |
+
+### 3라운드 (plan 리뷰 동기화, 2026-10-19)
+
+plan 3-벤더 리뷰(GPT·glm-5·Claude Sonnet)가 spec 내용을 바꾼 항목만 적는다.
+
+| 지적 | spec 변경 |
+|---|---|
+| C5 — 완료 열거 이름이 어댑터 상태 값과 겹침 | §4.2 `PENDING\|DONE_OK\|DONE_ERR\|GONE` |
+| G4 — 즉시 실행 여부는 스케줄에 따라 다름 | §4.1 `startup_fires_immediately(schedule)`·`trigger_steps(kind, schedule)` 메서드 행, §4.2 Java 메서드 |
+| C6 — psql 인자 형태 | §3.2 `-tA`·`-c` 분리 |
+| C8(파생) — PostgreSQL 시각 형 | §2.5 `timestamp with/without time zone`은 기본 `far_future` |

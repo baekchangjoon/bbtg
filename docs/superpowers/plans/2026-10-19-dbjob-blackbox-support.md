@@ -34,8 +34,90 @@
 - **비밀값 마스킹**: `redact_sys_props`/`redact_text`(Python)·`BatchLauncher.redact`(Java).
 - **테스트 자원 정리**: 테스트가 띄운 compose 프로젝트·컨테이너·스키마는 모든 종료 경로에서 정리한다. 누수 점검은 이 세션 RUN_ID 집합과 기록한 compose 프로젝트로 한정한다. 누수가 0이 아니면 green으로 주장하지 않는다.
 - **언어·커밋**: 산문·주석은 한국어, 식별자·커밋 메시지는 영어. 커밋 트레일러 2줄 필수: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`, `Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU`(실행 세션이 다른 값을 주면 그것을 쓴다).
+- **selftest 실행 단위(C2)**: `tests/run_selftests.py --skill <name>`은 값 하나만 받는다. 여러 스위트는 `--skill`을 스위트마다 따로 호출하거나 전체(`python3 tests/run_selftests.py`)를 돌린다.
+- **어댑터 레지스트리 원소(C4)**: `registry.ADAPTERS`는 어댑터 **클래스** 목록이다. 사용처(계약 selftest, lint, `select`, 판정기, 실행기)는 `cls()`로 인스턴스를 만든다. `register(cls)`·`unregister(id)`·`by_id(id) -> cls|None`·`for_lib(lib) -> list[cls]`·`select(...) -> dict`(`adapter`는 id 문자열).
+- **완료 상태 이름(C5)**: 중립 열거값 `DONE_OK`, `DONE_ERR`, `PENDING`, `GONE`을 쓴다(어댑터 상태 값 `SUCCEEDED`/`FAILED` 등과 겹치지 않게). `Completion.succeeded()`/`failed()`는 `DONE_OK`/`DONE_ERR`를 본다.
+- **psql argv 정본(C6)**: `db_exec_command(base, "postgresql", user, password, db)` = `base + ["exec", "-T", "db", "psql", "-U", user, "-d", db, "-tA", "-c"]`이고 SQL은 마지막 인자 하나로 붙인다. `-tAc` 합친 형태는 쓰지 않는다.
+- **진단 테스트 위치(G3)**: diagnostic 테스트는 `src/test/java/<pkg>/blackbox/diagnostic/`(패키지 `<pkg>.blackbox.diagnostic`)에만 둔다. E2E-D1과 하네스의 DB1~DB7 검증 대상 선택자는 `blackbox/*DbJobBlackBoxTest.java`(하위 `diagnostic/` 제외)다. Task 3이 선택자 함수와 그 selftest를 만든다.
+- **JUnit 병렬 설정(G1)**: 생성 지시서와 fixture 산출물은 `src/test/resources/junit-platform.properties`(없을 때만 생성, 있으면 덮어쓰지 않음)에 `junit.jupiter.execution.parallel.enabled=true`, `junit.jupiter.execution.parallel.mode.default=concurrent`, `junit.jupiter.execution.parallel.mode.classes.default=concurrent`, `junit.jupiter.execution.parallel.config.strategy=fixed`, `junit.jupiter.execution.parallel.config.fixed.parallelism=4`를 둔다. E2E-D5는 중첩 판정 전에 이 설정이 실효인지 사전 단언한다.
+- **run record(G2)**: `DbJobEnv`·`DbJobInvokeRunner` 경로의 run record는 1차 `BatchLauncher.writeRunRecord(tid, appArgs, exitCode, started, ended, stdoutTail, state)`로만 쓴다. tid당 파일 1개(같은 tid의 후속 기록은 교체). 상태: 인스턴스 기동 `STARTED` → 정상 종료 `STOPPED`(컨테이너가 스스로 끝났으면 `EXITED`) / 시한 초과 `TIMEOUT`, 공유 SUT 경로(`insertOneTime`·`nudge`)는 트리거 시 `STARTED` → 완료 시 `STOPPED`, 주입(`invoke`)은 2차 `InvokeLauncher` 규칙 그대로.
+- **골든 입력(C16)**: REQ-403 골든의 **입력**은 커밋된 파일만 쓴다(gitignore된 `.bbtg/artifacts`를 읽지 않는다). CI의 `compat-py39` 잡은 `run_tests.py` 없이 `run_selftests.py`만 돌리므로, 3b가 추가하는 selftest는 필요한 batch-map을 스스로 만들거나 커밋된 사본을 읽는다. 기존 3개 스위트의 순서 의존은 이번 범위 밖이다(사용자 결정).
+- **DDL 출처(C8)**: `ddl/dbscheduler_v16-mysql.sql`·`-postgresql.sql`은 `curl -fsSL https://raw.githubusercontent.com/kagkarlsson/db-scheduler/v16.12.0/db-scheduler/src/test/resources/mysql_tables.sql`(sha256 `9d79190848a2d83f375d208078a955410abd7e6e1499bf105fa1e951c4d88e69`)과 `…/postgresql_tables.sql`(sha256 `250c9ce181b49dd0d0b51652c87473ff0fdc0dc8107614e5d9e00e4ea8bb9c15`)에서 받는다(2026-10-19 확인, HTTP 200). 원문을 `ddl/upstream/`에 그대로 커밋하고, 템플릿은 그것에서 테이블 이름 자리만 `{tasks}`로 바꾼다.
+- **외부 루프 산출 시점(C17)**: Task 3은 E2E 스크립트·케이스 판정·diagnostic 테스트 **명세**(클래스명·태그·출력 줄·단언)를 확정한다. diagnostic 테스트 **소스**와 고정 산출물은 Task 17이 만든다. Task 3~16 동안 D1~D16은 red가 정상이다.
 - **이중 루프**: 하네스 10케이스(Task 2)와 E2E D1~D17(Task 3)은 기능보다 먼저 red로 작성하고, 기능이 들어올 때까지 약화하지 않는다. 출력 형식 가정이 틀렸을 때만 매칭을 고치고, 동작이 틀리면 제품 코드를 재현 테스트와 함께 고친다.
 - **테스트 의존 정책**: 생성기는 빌드 파일을 자동 수정하지 않는다. fixture `pom.xml`은 test 의존을 미리 가진다.
+
+## 공통 selftest 헬퍼 (C3 — 각 스위트의 첫 task가 추가한다)
+
+모든 check는 `check(name, actual, expected)` 3인자다. 스위트마다 아래 헬퍼가 없으면 그 스위트를 처음 고치는 task의 Step 1에서 추가한다.
+
+`skills/common_lib/selftest.py`(Task 0 Step 1):
+
+```python
+import json as _json, os as _os, shutil as _shutil, subprocess, tempfile as _tf  # noqa: E402
+_HERE = Path(__file__).resolve().parent
+_REPO = _HERE.parent.parent
+_skips = []
+def skip(name, reason):
+    _skips.append((name, reason))
+def _find_jdk_tool(name):
+    jh = _os.environ.get("JAVA_HOME", "")
+    return str(Path(jh) / "bin" / name) if jh and (Path(jh) / "bin" / name).exists() else _shutil.which(name)
+JAVAC, JAVA = _find_jdk_tool("javac"), _find_jdk_tool("java")
+def _javac_major(javac):
+    try:
+        out = subprocess.run([javac, "-version"], capture_output=True, text=True).stdout + subprocess.run([javac, "-version"], capture_output=True, text=True).stderr
+        return int(re.search(r"(\d+)", out).group(1))
+    except Exception:  # noqa: BLE001
+        return 0
+_JDK17 = bool(JAVAC and JAVA) and _javac_major(JAVAC) >= 17
+def _tmp_registry(lines):
+    d = Path(_tf.mkdtemp(prefix="cl-reg-")); f = d / "schemas.txt"
+    f.write_text("".join(l + "\n" for l in lines), encoding="utf-8")
+    return f
+```
+
+  `main()`은 `_skips`를 `  SKIP  <name>: <reason>` 줄로 출력하고 요약에 `, N skipped`를 붙인다(`run_selftests.py`가 읽는 형식 — 3a `generate-listener-tests`와 같다).
+
+`skills/inspect-batch/selftest.py`(Task 6 Step 1):
+
+```python
+_FX = _REPO / "tests/springboot-dbjob"; _ST = _REPO / "tests/validate-fixtures/dbjob-static"
+_FIXTURE_STARTUP = json.loads((_FX / ".bbtg-fixture/dbjob-startup.json").read_text(encoding="utf-8"))
+def _ib(*args):
+    return subprocess.run([sys.executable, str(_SKILL / "cli.py")] + list(args), capture_output=True, text=True, timeout=300)
+def _copy_project(src):
+    d = Path(tempfile.mkdtemp(prefix="ib-dbjob-")); shutil.copytree(src, d / "p", ignore=shutil.ignore_patterns("target", ".bbtg"))
+    return d / "p"
+def _dbjob(path, name, profiles=(), startup=None, extra=()):
+    proj = _copy_project(path)
+    if startup is not None:
+        (proj / ".bbtg/artifacts/test-env").mkdir(parents=True, exist_ok=True)
+        (proj / ".bbtg/artifacts/test-env/dbjob-startup.json").write_text(json.dumps(startup), encoding="utf-8")
+    args = ["--path", str(proj), "--dbjob", name, "--no-save"] + sum((["--spring-profile", p] for p in profiles), []) + list(extra)
+    r = _ib(*args)
+    if r.returncode != 0:
+        raise AssertionError("inspect-batch rc=%d: %s" % (r.returncode, r.stderr[-400:]))
+    return json.loads(r.stdout)
+def _reasons(path, name, **kw):
+    return _dbjob(path, name, **kw)["generation_reasons"]
+_PG_FAKE = _REPO / "skills/common_lib/selftest_support/fake_dbjob"     # application.yml 의 datasource url 이 jdbc:postgresql
+import contextlib
+@contextlib.contextmanager
+def _registered(cls):
+    from common_lib.dbjob_adapters import registry
+    registry.register(cls)
+    try:
+        yield
+    finally:
+        registry.unregister(cls.id)
+```
+
+  `_dbjob`은 가짜 어댑터가 필요할 때 같은 프로세스에서 돌아야 하므로, `_registered` 안에서는 `cli.py`를 서브프로세스가 아니라 `importlib`로 불러 `main([...])`을 호출하는 `_ib_inproc`를 쓴다(Task 7 Step 1이 추가).
+
+`skills/generate-dbjob-tests/selftest.py`(Task 9 Step 1): `_compile()`(템플릿 + 1·2차 지원 클래스 + `selftest_support/FakeAdapter.java`를 패키지 `p`로 치환해 임시 디렉터리에 `javac`), `_env(*args) -> str`(stdout, exit 0 단언), `_env_err(*args) -> str`(stderr, exit ≠ 0 단언), `_plan(bm) -> list`(`--dry-run` 출력의 `step=` 줄), `_BM = _SKILL / "selftest_support/fake_batch_map"`. JDK17이 없으면 모든 Java check를 `skip(...)`로 표시한다.
+
+`skills/run-dbjob-tests/selftest.py`(Task 14 Step 1): 3a `run-listener-tests/selftest.py`의 가짜 docker 설치 블록(`_BIN`, PATH 앞 삽입, 실행 권한 확인)을 복사하고, `_run_scenario(name) -> Result(rc, out, argv_log)`(환경변수 `FAKE_SCENARIO=<name>`으로 `cli.py`를 서브프로세스 실행), `_seq(counts) -> (park, count, now, deadline, sleep)`를 둔다.
 
 ## Review Focus
 
@@ -90,7 +172,7 @@ spec이 명시하지 않았지만 사용자가 실제로 만날 입력과 조건
   - `load_batch_map(path)`: `kind == "db_job"`이면 `start_method {class, method}`에서 `StartMethod(cls, method, "dbjob")` 1개.
   - `EntryPoint.kind` 주석에 `db_job`, `StartMethod.role` 주석에 `dbjob`.
 
-- [ ] **Step 1: 골든 채취(REQ-403a)** — 변경 전에 1·2·3a fixture batch-map(하네스가 만든 `tests/springboot-*/.bbtg/artifacts/batch-map/*.json`)마다 `[(s.class_fqn, s.method_name, s.role) for s in load_batch_map(p).start_methods]`를 `skills/common_lib/selftest_support/entry_point_golden.json`에 저장하는 일회성 스크립트를 scratchpad에서 실행한다(`python3 tests/run_tests.py`를 먼저 돌려 batch-map을 만든다). 결과 파일을 커밋 대상에 넣는다.
+- [ ] **Step 1: 헬퍼 + 골든 채취(REQ-403a, C16)** — "공통 selftest 헬퍼"의 `common_lib` 블록을 추가한다. 변경 전에 `python3 tests/run_tests.py`를 돌려 생긴 1·2·3a batch-map 중 kind별 1개(`batch_job`, `runner`, `scheduled_method`, `quartz_job`, `message_listener` — 5개)를 `skills/common_lib/selftest_support/entry_point_inputs/<kind>.json`으로 **복사해 커밋**하고, 그 입력에 대한 `[[s.class_fqn, s.method_name, s.role] …]`를 `selftest_support/entry_point_golden.json`(키 = 입력 파일명)에 저장한다. 이후 selftest는 커밋된 입력만 읽으므로 하네스 실행 여부와 무관하다.
 - [ ] **Step 2: 실패하는 selftest** — `skills/common_lib/selftest.py` entry_point 블록 끝에 추가:
 
 ```python
@@ -103,16 +185,15 @@ with _tf.TemporaryDirectory() as _d:
                                "start_method": {"class": "com.example.dbjob.service.NotifyService", "method": "notify"}}), encoding="utf-8")
     _ep = load_batch_map(_p)
     check("REQ-314c: db_job → StartMethod(role=dbjob) 1개",
-          [(s.class_fqn, s.method_name, s.role) for s in _ep.start_methods] == [("com.example.dbjob.service.NotifyService", "notify", "dbjob")])
-    check("REQ-314c: 저장된 file_stem 사용", _ep.file_stem() == "dbscheduler-notify-user")
-check("REQ-314c: dbjob_file_stem kebab", dbjob_file_stem("jobrunr", "Settle.Daily:v2") == "jobrunr-settle-daily-v2")
+          [(s.class_fqn, s.method_name, s.role) for s in _ep.start_methods] == [("com.example.dbjob.service.NotifyService", "notify", "dbjob")], True)
+    check("REQ-314c: 저장된 file_stem 사용", _ep.file_stem() == "dbscheduler-notify-user", True)
+check("REQ-314c: dbjob_file_stem kebab", dbjob_file_stem("jobrunr", "Settle.Daily:v2") == "jobrunr-settle-daily-v2", True)
 _golden = _json.loads((_HERE / "selftest_support" / "entry_point_golden.json").read_text(encoding="utf-8"))
-for _path, _want in _golden.items():
-    _got = [[s.class_fqn, s.method_name, s.role] for s in load_batch_map(_REPO / _path).start_methods]
-    check("REQ-403a: 기존 kind 불변 %s" % _path, _got == _want)
+for _name, _want in sorted(_golden.items()):
+    _got = [[s.class_fqn, s.method_name, s.role] for s in load_batch_map(_HERE / "selftest_support" / "entry_point_inputs" / _name).start_methods]
+    check("REQ-403a: 기존 kind 불변 %s" % _name, _got, _want)
+check("REQ-403a: 골든 입력 5종", sorted(_golden), ["batch_job.json", "message_listener.json", "quartz_job.json", "runner.json", "scheduled_method.json"])
 ```
-
-  (골든 경로는 저장소 상대 경로이고, 파일이 없으면 — 하네스 전 — 그 케이스는 SKIP을 표시한다. 완료 판정 실행은 Global Constraints의 순서를 따르므로 SKIP되지 않는다.)
 - [ ] **Step 3: 실패 확인** — `python3 skills/common_lib/selftest.py` → `ImportError: dbjob_file_stem`.
 - [ ] **Step 4: 구현** — `entry_point.py`:
 
@@ -131,14 +212,14 @@ def dbjob_file_stem(lib: str, name: str) -> str:
             starts.append(StartMethod(sm["class"], sm["method"], "dbjob"))
 ```
 
-- [ ] **Step 5: 통과 확인** — `python3 tests/run_tests.py && python3 skills/common_lib/selftest.py` 전부 PASS, 기존 check 수 137 이상.
+- [ ] **Step 5: 통과 확인** — `python3 skills/common_lib/selftest.py` 전부 PASS, 결과 수 = 기준 137 + 이 task의 신규 check(L4).
 - [ ] **Step 6: 커밋** — `feat(common_lib): db_job entry kind`
 
 ---
 
 ### Task 1: `shared_sut.py` 추출 (별도 선행 커밋, 3a 불변) — opus
 
-**REQ-IDs:** REQ-352a, REQ-352b, REQ-352c, REQ-352e, REQ-353
+**REQ-IDs:** REQ-352a, REQ-352b, REQ-352c, REQ-352e, REQ-353, REQ-354d(`db_exec_command` 정본 단위)
 
 **Files:**
 - Create: `skills/common_lib/shared_sut.py`
@@ -151,15 +232,16 @@ def dbjob_file_stem(lib: str, name: str) -> str:
   - `option_key(arg) -> str|None`, `merge_sut_args(base_args: list, maps: list, props) -> (list, list)`(`maps`의 `shared_overrides[]` 합집합)
   - `rewrite_db`, `parse_db_url`, `compose_config`, `service_env`, `literal`, `published_ports`, `host_port`, `port_open`(현재 시그니처 그대로)
   - `load_json_artifact(project_dir: Path, rel: str) -> dict|None`(`{"_invalid": True}` 규칙 유지)
-  - `class SharedState`(spec §6.10 필드)
+  - `class SharedState` 필드(C19): `base, cwd, run_id, registry, resources, mysql_cmd, dialect, schema_base, services, owned, keep_infra, shared, infra_ready, interrupted, timed_out, aborted, label_leaks, leaks, active` — 기본값은 3a `State.__init__`과 같다(`None`/`""`/`set()`/`[]`/`False`)
   - `fail(msg, code=3)`, `interrupt_once(signum, frame)`, `run_cmd(cmd, cwd=None, timeout=300, input_text=None)`, `container_state(name)`, `logs_tail(name, n=LOG_TAIL)`, `diagnostic_lines(text, limit=200)`, `run_tests_interruptible(cmd, cwd, timeout, st)`, `step(label, fn, *a, **kw)`
   - `up_base_services(st, present: list, label: str)`, `create_run_schema(st, schema: str, db_user: str, ddl_files: list)`, `start_shared(st, cmd: list)`, `report_shared_exit(st)`, `stop_shared(st, drop_schema: bool)`
   - `merge_coverage(st, out_dir, server_dir, cli_jar, base_package, include_previous) -> int`(EXIT_OK/EXIT_TESTS)
   - `schema_sys_props(...)`, `ddl_files_for(maps, project_dir, cdir)`
-  - `leak_scan_base(st, shared_suffixes: tuple) -> list[str]`
+  - `leak_scan_base(st, shared_suffixes: tuple, show_databases=None) -> list[str]` — `show_databases`는 테스트 주입용 `callable() -> list[str]`, `None`이면 `st.mysql_cmd`로 `SHOW DATABASES` 실행
+  - `registered_schemas(registry_path) -> set[str]`(2차 `read_registry` 재노출, 중단 경로 DROP 대상)
   - `teardown(st, hooks: dict)` — 키 `before_stop`, `interrupt_cleanup`, `normal_cleanup`, `extra_leaks`, `ok_message`(모두 선택, `callable(st)`)
   - `run_entry(main_fn, st, hooks) -> NoReturn` — 3a `main`의 try/except/finally·종료 코드 매핑(우선순위 130 > 3·1 > 4, 사망 0→1)
-  - `db_exec_command(base: list, dialect: str, admin_user: str, admin_password: str, db: str) -> list` — mysql은 2차 `mysql_command`, postgresql은 `base + ["exec", "-T", "db", "psql", "-U", admin_user, "-d", db, "-tA", "-c"]`(Task 14가 SQL 인자를 붙인다)
+  - `db_exec_command(base: list, dialect: str, admin_user: str, admin_password: str, db: str) -> list` — mysql은 2차 `mysql_command(base, admin_user, admin_password, dialect) + [db]`, postgresql은 `base + ["exec", "-T", "db", "psql", "-U", admin_user, "-d", db, "-tA", "-c"]`(SQL은 호출자가 마지막 인자 하나로 붙인다 — 정본, C6)
   - 3a에는 `_fail = fail`, `_run = run_cmd`, `_step = step`, `_interrupt_once = interrupt_once`, `State(SharedState)` 별칭을 둔다.
 
 - [ ] **Step 1: 기준 기록** — `python3 tests/run_tests.py && python3 tests/run_selftests.py --skill run-listener-tests` 결과(102/102 +1 skip)를 커밋 메시지 본문용으로 적어 둔다.
@@ -187,11 +269,13 @@ def _leak(names, registry_lines, suffixes):
     st = _ss.SharedState(); st.run_id = "ab12"; st.schema_base = "orderdb"; st.dialect = "mysql"; st.label_leaks = []
     st.registry = _tmp_registry(registry_lines)
     return _ss.leak_scan_base(st, suffixes, show_databases=lambda: names)
-check("REQ-353a: dbj 발견", "schema:orderdb_Tab12dbj" in _leak(["orderdb_Tab12dbj"], [], ("dbj",)))
-check("REQ-353b: shr 발견(3a 불변)", "schema:orderdb_Tab12shr" in _leak(["orderdb_Tab12shr"], [], ("shr",)))
+check("REQ-353a: dbj 발견", "schema:orderdb_Tab12dbj" in _leak(["orderdb_Tab12dbj"], [], ("dbj",)), True)
+check("REQ-353b: shr 발견(3a 불변)", "schema:orderdb_Tab12shr" in _leak(["orderdb_Tab12shr"], [], ("shr",)), True)
 check("REQ-353c: 다른 run-id·접두 겹침 무시",
-      _leak(["orderdb_Tzz99dbj", "orderdb_Tab12dbjx", "orderdb_Tzz99shr"], [], ("dbj", "shr")) == [])
-check("REQ-353d: 레지스트리 잔존 DROP 대상", _ss.registered_schemas(_tmp_registry(["+orderdb_Tab12dbj"])) == {"orderdb_Tab12dbj"})
+      _leak(["orderdb_Tzz99dbj", "orderdb_Tab12dbjx", "orderdb_Tzz99shr"], [], ("dbj", "shr")), [])
+check("REQ-353d: 레지스트리 잔존 DROP 대상", _ss.registered_schemas(_tmp_registry(["+orderdb_Tab12dbj"])), {"orderdb_Tab12dbj"})
+check("REQ-354d: db_exec_command postgresql 정본(C6)", _ss.db_exec_command(["docker", "compose", "-p", "p"], "postgresql", "postgres", "x", "dbjobdb"),
+      ["docker", "compose", "-p", "p", "exec", "-T", "db", "psql", "-U", "postgres", "-d", "dbjobdb", "-tA", "-c"])
 ```
 
   (`leak_scan_base`는 테스트용으로 `show_databases` 콜러블을 주입받을 수 있다. 기본값은 `st.mysql_cmd`로 `SHOW DATABASES`를 실행한다. `registered_schemas`는 2차 `read_registry` 재노출.)
@@ -225,7 +309,7 @@ def leak_scan(st):
 ```
 
   `teardown(st)`은 `shared_sut.teardown(st, {"before_stop": lag_warnings, "interrupt_cleanup": cleanup_registered_brokers, "normal_cleanup": delete_precreated, "extra_leaks": …, "ok_message": …})` 호출로 바꾸고, `main`은 `run_entry(run_main_dispatch, State(), hooks)`로 바꾼다. 3a의 `leak_scan`이 정확 일치로 `…shr`를 더하던 줄은 `leak_scan_base`의 접미사 매개변수로 대체된다.
-- [ ] **Step 5: 회귀 확인** — `python3 tests/run_tests.py`(60/60) → `python3 tests/run_selftests.py`(19/19, run-listener-tests 102 + 신규 동일성 check, common_lib 137 + 신규). 이어서 Docker로 3a E2E 부분집합: `python3 tests/e2e/listener/run_e2e.py --case E2E-L1 --case E2E-L3 --case E2E-L12 --case E2E-L13 --case E2E-L19`(REQ-352d의 사전 확인 — 최종 판정은 Task 18). 실패하면 추출이 동작을 바꾼 것이다 — 이동 diff를 대조해 고친다.
+- [ ] **Step 5: 회귀 확인** — `python3 tests/run_tests.py`(60/60) → `python3 tests/run_selftests.py`(19/19, run-listener-tests 기준 102 + 신규 동일성 check, common_lib 기준 137 + 신규). 이어서 Docker로 3a E2E 부분집합: `python3 tests/e2e/listener/run_e2e.py --case E2E-L1 --case E2E-L3 --case E2E-L12 --case E2E-L13 --case E2E-L19`(REQ-352d의 사전 확인 — 최종 판정은 Task 18). 실패하면 추출이 동작을 바꾼 것이다 — 이동 diff를 대조해 고친다.
 - [ ] **Step 6: 커밋(단독)** — `refactor(common_lib): extract broker-agnostic shared SUT lifecycle to shared_sut.py` — 본문에 Step 1·5의 수치를 적는다. **이 커밋은 `skills/run-dbjob-tests/`를 포함하지 않는다**(REQ-352e).
 - [ ] **Step 7: 커밋 순서 검사 스크립트(REQ-352e)** — `tests/e2e/dbjob/run_e2e.py`의 `--regression`이 쓰는 함수 `check_extract_first()`를 Task 3에서 작성한다. 내용: `git log --diff-filter=A --format=%H --reverse -- skills/common_lib/shared_sut.py`의 첫 커밋이 `git log --diff-filter=A --format=%H --reverse -- skills/run-dbjob-tests/cli.py`의 첫 커밋의 조상(`git merge-base --is-ancestor`)인지 본다.
 
@@ -366,12 +450,29 @@ class JsonSerializerConfig { @Bean DbSchedulerCustomizer customizer() {
 - `dynamic/`: `jobScheduler.scheduleRecurrently("dyn-a", Cron.daily(), () -> svc.run())` (REQ-311c)
 - `prefix/`: `jobrunr.database.table-prefix: ops.` (Review Focus 1), `datasource-sep/`: `jobrunr.database.datasource: other` (REQ-315c)
 - `jobrunr-only/`: JobRunr만 있는 앱(Review Focus 5)
+- `persistent-coexist/`(C12): 대상 one-time `notify3`(상관 `payload_field`, `NOTIFY3` INSERT) + 동거 `Tasks.recurringWithPersistentSchedule("ps-sweep", …)`가 `NOTIFY3`를 지움 → REQ-318l·321d
+- `zone-seoul/`(C12): 대상 `@Recurring(id="z1", cron="${app.z1}")` + 동거 `@Recurring(id="z-hard", cron="0 3 * * *", zoneId="Asia/Seoul")` → REQ-337a zone 케이스(Review Focus 3). Task 9는 이 소스로 만든 batch-map 사본을 `selftest_support/fake_batch_map/zone-seoul.json`에 커밋한다
 
 DB fixture:
-- `dbjob-valid/`: spec §8 발췌 3종을 컴파일 가능한 클래스로(REQ-369d). `DbschedulerSendMailDbJobBlackBoxTest`는 spec §8의 `Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-send-mail-ok.json")).replace("${TID}", tid)`를 그대로 쓴다.
+- `dbjob-valid/`: spec §8 발췌 3종을 컴파일 가능한 클래스로(REQ-369d). 컴파일 확인은 템플릿이 생긴 뒤 Task 9 Step 5와 Task 11 Step 5가 한다(C13).
+- fixture에 `src/test/resources/junit-platform.properties`(Global Constraints G1 값)를 둔다. `DbschedulerSendMailDbJobBlackBoxTest`는 spec §8의 `Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-send-mail-ok.json")).replace("${TID}", tid)`를 그대로 쓴다.
 - `dbjob-invalid/BadDbJobBlackBoxTest.java`: DB1(`import com.example.dbjob.mail.MailRequest;`), DB2(완료 결과 단언 없음), DB3(장벽 없는 `assertEquals(0, …)`), DB4(트리거 뒤 setup), DB5(`table:NOTIFICATION` 락 없음), DB6(`"SELECT … FROM scheduled_tasks"` 리터럴), DB7(`Duration.ofSeconds(TIMEOUT)` 상수) 위반을 각 1개 이상.
 
-하네스(`tests/run_tests.py`): `FIXTURES["springboot-dbjob"]` 블록과 `_chk_d_*` 10개. 케이스 id·명령·단언은 요구사항명세 부록 A가 정본이다. #2·#5는 pre_case가 `.bbtg-fixture/dbjob-startup.json`을 `.bbtg/artifacts/test-env/`로 복사한다.
+하네스(`tests/run_tests.py`, L1): 기존 `FIXTURES["springboot-listener"]`와 같은 형식의 메타데이터 블록을 **먼저** 추가하고, 그다음 `pre_cases`·`extra_cases`를 붙인다.
+
+```python
+FIXTURES["springboot-dbjob"] = {
+    "path": "springboot-dbjob", "build": "maven",
+    "controller": "src/main/java/com/example/dbjob/tasks/NotifyTaskConfig.java", "controller_method": "notifyUser",
+    "service": "src/main/java/com/example/dbjob/service/NotifyService.java", "service_method": "notify",
+    "batch_map": ".bbtg/artifacts/batch-map/dbscheduler-notify-user.json", "entry_kind": "dbjob",
+    "expected_artifact_file": "dbjob-app-1.0.0-SNAPSHOT.jar",
+    "pre_cases": [_copy_dbjob_startup],          # .bbtg-fixture/dbjob-startup.json → .bbtg/artifacts/test-env/
+    "extra_cases": _DBJOB_CASES,                 # 부록 A #1~#10 (id·명령·단언은 요구사항명세 부록 A가 정본)
+}
+```
+
+  체크 함수 `_chk_d_list`, `_chk_d_settle`, `_chk_d_purge`, `_chk_d_notify`, `_chk_d_sendmail`, `_chk_d_depmap`, `_chk_d_env`, `_chk_d_plan`, `_chk_d_ctc_valid`, `_chk_d_ctc_invalid`(기존 `_chk_l_*`와 같은 시그니처 `(output, project_dir) -> list[str]`). 키 이름은 기존 블록과 같아야 하므로, 작성 전에 `grep -n 'FIXTURES\["springboot-listener"\]' -A12 tests/run_tests.py`로 키 목록을 확인하고 같은 키만 쓴다.
 
 - [ ] **Step 1**: fixture 작성 → `cd tests/springboot-dbjob && mvn -q -DskipTests package`(JDK17) 성공, `unzip -l target/dbjob-app-1.0.0-SNAPSHOT.jar | grep -E "BOOT-INF/lib/(jobrunr-9.0.1|db-scheduler-16.12.0).jar"` 2줄.
 - [ ] **Step 2**: 정적 전용 소스·DB fixture 작성. `dbjob-valid` 컴파일 확인은 Task 9 이후(템플릿 필요)이므로 여기서는 파일만 둔다.
@@ -390,7 +491,7 @@ DB fixture:
 **Interfaces:**
 - Consumes: `tests/e2e/listener/run_e2e.py`의 공통 헬퍼(`log`, `sh`, `java_env`, `prepare_workspace`, `compose`, `infra_up`, `infra_down`, `mysql`, `leaked_containers`, `run_records`, `max_concurrency`, `surefire_*`, `select_results`, `class_results`, `clear_reports`, `bundle_problems`)를 **복사**한다(모듈 간 import 금지).
 - 상수: `FIXTURE = REPO/"tests/springboot-dbjob"`, `EXAMPLES = REPO/"examples/dbjob"`, `COMPOSE_PROJECT = "bbtg-e2e-d-" + RUN_ID`, `DB_URL = "jdbc:mysql://localhost:13307/dbjobdb?connectionTimeZone=UTC"`, `BUDGET = 1500`, `REVISION_CAP = 2400`, `W = 640`.
-- Produces: `--case E2E-Dn`(반복), `--all`(D1~D16), `--regression`(D17), `--self-check`(REQ-396), `--keep`. 세션 RUN_ID 집합을 `SESSION_RUN_IDS`에 모으고, 만든 compose 프로젝트를 `SESSION_PROJECTS`에 모은다. 각 단언은 `log([REQ...], "E2E-Dn", msg, PASS|FAIL…)`.
+- Produces: `--case <id>`(반복; id = `E2E-D1`, `E2E-D2a`, `E2E-D2b`, `E2E-D3`~`E2E-D17`, `E2E-D2`는 D2a+D2b), `--all`(D1~D16), `--regression`(D17), `--self-check`(REQ-396), `--keep`. 세션 RUN_ID 집합을 `SESSION_RUN_IDS`에 모으고, 만든 compose 프로젝트를 `SESSION_PROJECTS`에 모은다. 각 단언은 `log([REQ...], "E2E-Dn", msg, PASS|FAIL…)`.
 
 시각 회피(REQ-396):
 
@@ -414,31 +515,36 @@ def time_avoidance(now, horizon=REVISION_CAP, w=W):
     gap = (hits[0] - now).total_seconds()
     if gap <= w:
         return "wait", int(gap) + 60
-    return "abort", hits[0].strftime("%H:%M")
+    return "abort", hits[0].strftime("%H:%M")       # W < gap ≤ horizon
 ```
 
-`--self-check`는 `BBTG_NOW` 3가지(겹침 없음, 03:55 일요일 → wait ≤ W, 02:00 월요일 → abort)로 `time_avoidance`를 검사하고 `log(["REQ-396a","REQ-396b","REQ-396c"], …)`. `--all`·`--regression`은 시작 시 `time_avoidance(datetime.now(timezone.utc))`를 호출해 결과를 로그에 남기고, `abort`면 exit 3 + "fixture 하드코딩 발화 시각 HH:MM 과 겹침 — 이후 재실행".
+`--self-check`(C1): `BBTG_NOW` 3가지로 `time_avoidance`를 검사한다 — ① 수요일 12:00 UTC → `("start", 0)`(REQ-396a), ② 일요일 03:55 UTC(매일 04:00까지 300초 ≤ W) → `("wait", 360)`(REQ-396b), ③ 일요일 03:30 UTC(04:00까지 1800초: W 640 < 1800 ≤ 지평 2400) → `("abort", "04:00")`(REQ-396c). 각각 `log([...], "SELF", …)`. `--all`·`--regression`은 시작 시 `time_avoidance(datetime.now(timezone.utc))`를 호출해 결과를 로그에 남기고, `abort`면 exit 3 + "fixture 하드코딩 발화 시각 HH:MM 과 겹침 — 이후 재실행".
 
 케이스(spec §10.3 표·예산이 정본, 실행 순서 D2a → D1 → D11 → D9① → D3(+D15) → D4 → D5 → D6 → D7 → D8 → D9② → D10 → D14 → D12 → D13 → D16 → D2b):
+- 검증 대상 선택자(G3): `def blackbox_tests(root) -> list[Path]: return sorted(p for p in (root / "src/test/java").rglob("*DbJobBlackBoxTest.java") if "diagnostic" not in p.relative_to(root).parts)`. `--self-check`가 `diagnostic/` 아래 파일이 선택되지 않음을 단언한다(`log(["G3"], "SELF", …)`).
+- D1(C13, REQ-369a~d): ① `examples/dbjob/`에 진입점 9개 각각의 `<Pascal>DbJobBlackBoxTest.java`·`sql/<stem>-setup.sql`·`-teardown.sql`이 있고 어떤 파일에도 `/Users/`·`C:\\` 절대경로가 없다(369a) ② `blackbox_tests(EXAMPLES)` 각각 `check-test-code --profile dbjob --batch-map <해당 batch-map>` exit 0(369b) ③ 지원 클래스+어댑터 2종+선택된 테스트를 `mvn -q dependency:build-classpath`로 얻은 fixture classpath에 `javac`(369c) ④ `tests/validate-fixtures/dbjob-valid/*.java` 3개를 같은 방식으로 컴파일 + `check-test-code` exit 0(369d).
+- D2a: 프로브 실행·`dbjob-startup.json` 필드 단언. D2b(C14): 사전 조건 — `<ws>/target/server` 아래 이 세션 RUN_ID의 exec가 D3~D8 각각에서 1개 이상 있어야 한다. 없으면 `FAIL 선행 케이스(D3~D8) 미실행` 후 판정하지 않는다.
+- diagnostic 명세(C17 — 소스는 Task 17): `HeartbeatFirstRunDiagnosticTest`(`@Tag("diagnostic")`, settle-daily 인스턴스에서 주차 전에 heartbeat 행의 원래 `scheduledAt`과 컨테이너 기동 시각을 읽어 `BBTG_E2E_HEARTBEAT original_scheduled_at=<iso> started_at=<iso>` 출력), `GuardDiagnosticTest`(`@Tag("diagnostic")`, `startInstance` 호출 → 가드 `AssertionError` 메시지를 stdout에 `BBTG_E2E_GUARD <메시지>`로 남기고 통과), `LeakSchemaDiagnosticTest`(`@Tag("diagnostic")`, `TestSchema.create` 후 `close()` 없이 종료), `SigintMarkerDiagnosticTest`(`@Tag("sigint-diagnostic")`, 인스턴스 running·스키마 생성 뒤 `BBTG_E2E_MARK ready` 출력 후 60초 대기).
+- 핵심 단언 고정(C17): D3 — 테스트 클래스가 `HEARTBEAT` 0행과 `nonTargetActivity` 0을 단언하는지는 하네스가 surefire 결과의 테스트 이름(`success_settleDaily`, `noTarget_settleDaily`, `failure_weeklyReport`, `externalDependencyError_weeklyReport_partner`) PASS로 보고, `HEARTBEAT` 0행 판정 창은 "주차 완료 ~ 테스트 종료"(테스트당 최소 30초 = heartbeat 간격 이상이 되도록 settle-daily 테스트는 완료 뒤 `Thread.sleep` 없이도 인스턴스 기동~종료가 30초를 넘는지 run record로 확인, 넘지 않으면 FAIL "관측 창 부족")이다. D5 — 사전 단언(G1): 실행 명령의 `-Djunit.jupiter.execution.parallel.enabled=true` 또는 `junit-platform.properties` 값이 `true`가 아니면 `FAIL 병렬 미설정`(중첩 판정 생략), 그다음 이 실행의 RUN_ID·`DbschedulerNotifyUser` 클래스로 거른 run record(G2) 중 `[started_at, finished_at]`이 겹치는 쌍 ≥ 1.
 - `run_dbjob_tests(ws, classes, extra)`는 `skills/run-dbjob-tests/cli.py`를 `--server-dir <ws>/target/server`로 호출한다(D3~D8이 같은 디렉터리를 공유해 D2b가 머지 결과로 판정).
 - D3: 각 테스트 종료 뒤 하네스가 `bbtg-<RUN>-T…` 스키마가 아직 있을 때가 아니라 **테스트 안에서** 단언한다(테스트 클래스가 `HEARTBEAT`·`CHAIN_LOG` 0행과 `nonTargetActivity` 0을 단언, Task 17이 산출). 하네스는 surefire 결과의 테스트 이름별 PASS와, heartbeat 실측 diagnostic 테스트(`HeartbeatFirstRunDiagnosticTest`)가 stdout에 남긴 `BBTG_E2E_HEARTBEAT original_scheduled_at=<iso> started_at=<iso>` 줄의 차이 ≥ 20초를 단언한다(REQ-372b).
 - D4: 테스트가 `execution_time` 양성 단언과 3초 관찰을 수행(REQ-373c·d).
-- D5: `run_records`의 `[started_at, finished_at]` 구간 쌍 중 겹치는 쌍 ≥ 1(REQ-374b), 3회 반복.
+- D5: 위 사전 단언 + 이 실행의 run record만(RUN_ID·테스트 클래스·tid 접두로 선택, G2) 대상으로 구간 쌍 중 겹치는 쌍 ≥ 1(REQ-374b), 3회 반복.
 - D6: `inspect-batch --spring-profile json`으로 재판정 후 `--prop spring.profiles.active=json`으로 실행.
-- D8: `inspect-batch --dbjob dbscheduler:rebuild-cache --dbjob-isolation serialized` 후 4개 테스트 구간 비중첩.
+- D8: `inspect-batch --dbjob dbscheduler:rebuild-cache --dbjob-isolation serialized` 후 이 실행의 run record(G2) 4개 구간 비중첩.
 - D9②: batch-map 사본(`<ws>/.bbtg/artifacts/batch-map-guard/`)의 `jobrunr-settle-daily.json` `coexisting[]` 중 `weekly-report`의 `cron6`를 지금+20초로 바꾸고 `-Dtest.dbjob.batch-map-dir=<사본>`으로 diagnostic `GuardDiagnosticTest` 실행 → stdout에 "동거 하드코딩 스케줄" + `docker ps --filter label=bbtg.run=<RUN>`에 그 tid 컨테이너가 없음.
 - D10: 별도 프로브 실행에 `--prop jobrunr.background-job-server.enabled=false`.
 - D12: `Popen`으로 `run-dbjob-tests --include-tags sigint-diagnostic` 실행, stdout에서 `BBTG_E2E_MARK ready`를 본 뒤 SIGINT → exit 130 + 잔존 0.
 - D13: diagnostic `LeakSchemaDiagnosticTest` → exit 4 + 스키마명 출력 + 미삭제 → `try/finally`로 하네스가 DROP.
 - D14: `--ready-timeout 1` → exit 3 + `준비 게이트 시한 초과` + 잔존 0.
 - D16: README KO/EN 문자열(29/6/20/3, `generate-dbjob-tests`, `run-dbjob-tests`), `plugin.json` 1.5.0, `ci.yml` "70케이스"·"21스위트", `commands/create.md`·`run.md` 문구, `skills/generate-dbjob-tests/SKILL.md`·`docs/dbjob-adapters.md`의 "어댑터 추가 가이드" 절·범위 문장, `skills/generate-tests/SKILL.md`의 `awaitJobsDone` 안내(REQ-308·343d·367·368·370a~d·f).
-- D17(`--regression`): `java -version` 17.x 기록(REQ-395a) → `run_tests.py` 70/70 → `run_selftests.py` 21/21이고 출력에서 REQ-302·349 check의 SKIP 0(REQ-395b) → tree-sitter 없는 venv 21/21 → compileall → `check_extract_first()`(REQ-352e) → 3a `--case E2E-L1 --case E2E-L3 --case E2E-L12 --case E2E-L13 --case E2E-L19` → 2차 `--case E2E-S1 --case E2E-S11 --case E2E-S12` → 1차 `--case E2E-B8 --case docs_check`.
+- D17(`--regression`): `java -version` 17.x 기록(REQ-395a) → `run_tests.py` 70/70 → `run_selftests.py` 21/21이고 `common_lib`·`generate-dbjob-tests`·`run-dbjob-tests` 스위트 출력의 SKIP 0(REQ-395b, C15) → tree-sitter 없는 venv 21/21 → compileall → `check_extract_first()`(REQ-352e) → 3a `--case E2E-L1 --case E2E-L3 --case E2E-L12 --case E2E-L13 --case E2E-L19` → 2차 `--case E2E-S1 --case E2E-S11 --case E2E-S12` → 1차 `--case E2E-B8 --case docs_check`.
 - 종료 직전 누수 점검(REQ-385): `SESSION_RUN_IDS` 각각 `docker ps -a --filter label=bbtg.run=<RUN>` 0, `SESSION_PROJECTS` 각각 `docker compose ls -a` 부재, `SHOW DATABASES LIKE '<base>\_T<RUN>%'` 0. 세션 전 자원은 보지 않는다.
 - 소요 시간: 케이스별 경과 초를 `log`에 남기고, `--all` 끝에 합계와 예산표를 함께 출력(REQ-386).
 - 모든 경로 `finally: sh(["docker","compose","-p",COMPOSE_PROJECT,"down","-v","--remove-orphans"])`.
 
 - [ ] **Step 1**: 위 구조로 `run_e2e.py` 작성(케이스 D1~D17, `--self-check`, `docs_check`는 D16).
-- [ ] **Step 2**: `python3 tests/e2e/dbjob/run_e2e.py --self-check` → REQ-396a~c PASS(이 task에서 green이 되는 유일한 항목).
+- [ ] **Step 2**: `python3 tests/e2e/dbjob/run_e2e.py --self-check` → REQ-396a~c·G3 선택자 PASS(이 task에서 green이 되는 항목).
 - [ ] **Step 3**: `python3 tests/e2e/dbjob/run_e2e.py --case E2E-D11` → FAIL(red, `--dbjob` 미지원).
 - [ ] **Step 4**: README(실행 방법, JDK17·직렬 전제, `--all`/`--regression`/`--self-check`, 예산표, 시각 회피 규칙, 케이스 표).
 - [ ] **Step 5: 커밋** — `test(dbjob): E2E outer loop D1-D17 + time-avoidance self-check (red)`
@@ -456,17 +562,17 @@ def time_avoidance(now, horizon=REVISION_CAP, w=W):
 
 **Interfaces:**
 - Produces:
-  - `base.Capabilities`(dataclass): `schedule: str`("recurring"|"onetime"), `retriggerable_in_same_instance: bool`, `startup_fires_immediately: bool`, `supports_inject: bool`, `data_writable: dict`(encoding → bool), `trigger_steps: list`, `completion_baseline: str`, `first_failure_marker: Optional[str]`, `non_target_probe: bool`. `to_json() -> dict`(키 정렬).
+  - `base.Capabilities`(dataclass): `schedule: str`("recurring"|"onetime"), `retriggerable_in_same_instance: bool`, `supports_inject: bool`, `data_writable: dict`(encoding → bool), `trigger_steps: list`, `completion_baseline: str`, `first_failure_marker: Optional[str]`, `non_target_probe: bool`. `to_json() -> dict`(키 정렬).
   - `base.Schedule`(dataclass): `kind`, `period_s: Optional[int]`, `cron6: list`, `zone: Optional[str]`, `immediate_initial: bool`, `min_gap_s: Optional[int]`.
-  - `base.DbJobAdapter`(ABC): 클래스 속성 `id, lib, java_class, artifacts, jar_pattern, supported(tuple 하한·상한), verified, runtime_boot_majors, trigger_kinds, signals, prop_keys, inject_runner: Optional[str]`. 메서드 `detect(classes, props, sched) -> list[dict]`, `parse_schedule(raw: str) -> Schedule`, `overrides(entry: dict, role: str) -> list[str]`(role ∈ `target|no_target|shared|inject`), `disable_server_args() -> list`, `disable_schedule_value(sch) -> Optional[str]`, `target_schedule_override(sch) -> Optional[str]`, `meta(props) -> dict`(`tables, states, instance_recurring, far_past, far_future, poll_seconds`), `required_tables(meta) -> list`, `ddl(dialect, props, migrations: list) -> dict`(`strategy, rendered`), `encoding(entry, beans, profiles) -> str`, `sql_templates(meta, keep: list) -> dict`(키 → `{"sql", "params": [{"type","value"}…]}`), `capabilities(kind) -> Capabilities`.
-  - `registry.ADAPTERS: list`, `registry.register(adapter_cls)`, `registry.unregister(id)`, `registry.by_id(id) -> adapter|None`, `registry.for_lib(lib) -> list`, `registry.select(lib, version: Optional[str], boot_major: Optional[int], forced_id=None, startup=None) -> dict`(`adapter, generation_reasons, warnings, confirmed`). (Task 6이 `select`를 소비)
-  - `dump.canonical_lines(adapter, meta, keeps: list[list]) -> list[str]`, `dump.parse_canonical(text) -> list[dict]`(형식 오류면 `ValueError`).
-  - `lint.TARGETS: list[str]`(저장소 상대 경로; 존재하는 파일만 검사, 이후 task가 파일을 만들면 자동 포함), `lint.scan(repo: Path, adapters) -> list[tuple[path, line, token]]`.
+  - `base.DbJobAdapter`(ABC): 클래스 속성 `id, lib, java_class, artifacts, jar_pattern, supported(tuple 하한·상한), verified, runtime_boot_majors, trigger_kinds, signals, prop_keys, inject_runner: Optional[str]`. 메서드 `detect(classes, props, sched) -> list[dict]`, `parse_schedule(raw: str) -> Schedule`, `startup_fires_immediately(schedule: Schedule) -> bool`(G4 — 스케줄별 연산; `dbscheduler_v16`은 `schedule.kind == "fixed_delay"`, `jobrunr_v9`는 항상 False), `trigger_steps(kind: str, schedule: Optional[Schedule]) -> list`(G4 — `startup_fires_immediately`이면 `["startup_wait", "repark_after"]`, 아니면 `capabilities(kind).trigger_steps`), `overrides(entry: dict, role: str) -> list[str]`(role ∈ `target|no_target|shared|inject`), `disable_server_args() -> list`, `disable_schedule_value(sch) -> Optional[str]`, `target_schedule_override(sch) -> Optional[str]`, `meta(props) -> dict`(`tables, states, instance_recurring, far_past, far_future, poll_seconds`), `required_tables(meta) -> list`, `ddl(dialect, props, migrations: list) -> dict`(`strategy, rendered`), `encoding(entry, beans, profiles) -> str`, `sql_templates(meta, keep: list) -> dict`(키 → `{"sql", "params": [{"type","value"}…]}`), `capabilities(kind) -> Capabilities`.
+  - `registry.ADAPTERS: list[type]`(클래스, C4), `registry.register(adapter_cls)`, `registry.unregister(id)`, `registry.by_id(id) -> type|None`, `registry.for_lib(lib) -> list[type]`, `registry.select(lib, version: Optional[str], boot_major: Optional[int], forced_id=None, startup=None) -> dict`(`adapter, generation_reasons, warnings, confirmed`). (Task 6이 `select`를 소비)
+  - `dump.canonical_lines(adapter, meta, keeps: list[list], schedules: list[str]) -> list[str]`(adapter는 인스턴스), `dump.parse_canonical(text) -> list[dict]`(형식 오류면 `ValueError`).
+  - `lint.TARGETS: list[str]`(저장소 상대 경로). **아직 없는 파일은 건너뛴다**(L5) — 이후 task가 파일을 만들면 자동으로 검사 대상이 되고, 최종 회귀(Task 18)에서는 5개 모두 존재해야 한다(`lint.missing_targets(repo) == []` check). `lint.scan(repo: Path, adapter_classes) -> list[tuple[path, line, token]]`, `lint.forbidden_tokens(adapter_classes) -> set[str]`.
 
 정규 덤프 형식(spec §4.1, REQ-302a):
 
 ```python
-def canonical_lines(adapter, meta, keeps):
+def canonical_lines(adapter, meta, keeps, schedules):
     out = []
     for keep in keeps:                                   # [[], ["keep-a", "keep-b"]] 두 변형
         variant = "keep0" if not keep else "keep%d" % len(keep)
@@ -475,6 +581,10 @@ def canonical_lines(adapter, meta, keeps):
             out.append(json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
     for kind in adapter.trigger_kinds:
         out.append(json.dumps({"key": "capabilities:" + kind, "value": adapter.capabilities(kind).to_json()},
+                              sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+    for raw in schedules:                                # G4: 스케줄별 연산 parity
+        sch = adapter.parse_schedule(raw)
+        out.append(json.dumps({"key": "startup:" + raw, "value": {"immediate": adapter.startup_fires_immediately(sch)}},
                               sort_keys=True, separators=(",", ":"), ensure_ascii=False))
     return out
 
@@ -524,15 +634,19 @@ lint(REQ-303):
 TARGETS = ["skills/inspect-batch/dbjob_judge.py", "skills/inspect-batch/detect_dbjob.py", "skills/run-dbjob-tests/cli.py",
            "skills/generate-dbjob-tests/templates/DbJobEnv.java", "skills/generate-dbjob-tests/SKILL.md"]
 
-def forbidden_tokens(adapters):
+def forbidden_tokens(adapter_classes):
     toks = set()
-    for a in adapters:
+    for cls in adapter_classes:
+        a = cls()
         m = a.meta({})
         toks |= set(m["tables"].values()) | set(m["states"].values()) | set(a.prop_keys.values()) | set(a.trigger_kinds)
     return {t for t in toks if len(t) >= 4}              # 'DONE' 같은 짧은 일반어 오탐 방지 하한
 
-def scan(repo, adapters):
-    hits, toks = [], forbidden_tokens(adapters)
+def missing_targets(repo):
+    return [rel for rel in TARGETS if not (repo / rel).is_file()]
+
+def scan(repo, adapter_classes):
+    hits, toks = [], forbidden_tokens(adapter_classes)
     for rel in TARGETS:
         p = repo / rel
         if not p.is_file():
@@ -556,7 +670,7 @@ import fake_v1, fake_v2
 _REQUIRED = ["id", "lib", "java_class", "artifacts", "jar_pattern", "supported", "verified", "runtime_boot_majors", "trigger_kinds",
              "signals", "prop_keys", "detect", "parse_schedule", "overrides", "disable_server_args", "disable_schedule_value",
              "target_schedule_override", "meta", "required_tables", "ddl", "encoding", "sql_templates", "capabilities"]
-for _A in registry.ADAPTERS + [fake_v1.FakeV1, fake_v2.FakeV2]:
+for _A in list(registry.ADAPTERS) + [fake_v1.FakeV1, fake_v2.FakeV2]:          # ADAPTERS 원소는 클래스(C4)
     _a = _A()
     check("REQ-301a: %s 계약 멤버" % _a.id, [n for n in _REQUIRED if getattr(_a, n, None) is None], [])
     check("REQ-301e: %s inject_runner 타입" % _a.id, _a.inject_runner is None or isinstance(_a.inject_runner, str), True)
@@ -586,7 +700,12 @@ check("REQ-334a: 빈 keep 이면 NOT IN 없음", any("NOT IN" in t["sql"] for a 
 check("REQ-305a0: fake 능력표", (fake_v1.FakeV1().capabilities("fakesched.recurring").retriggerable_in_same_instance,
                                  fake_v2.FakeV2().capabilities("fakesched.recurring").retriggerable_in_same_instance,
                                  fake_v2.FakeV2().capabilities("fakesched.onetime").supports_inject), (False, True, False))
-_lines = dump.canonical_lines(_ds, _ds.meta({}), [[], ["a", "b"]])
+check("REQ-301c/G4: startup_fires_immediately 스케줄별", (_ds.startup_fires_immediately(_ds.parse_schedule("FIXED_DELAY|10s")),
+      _ds.startup_fires_immediately(_ds.parse_schedule("DAILY|04:00")), _jr.startup_fires_immediately(_jr.parse_schedule("PT30S"))), (True, False, False))
+check("G4: trigger_steps 스케줄 의존", (_ds.trigger_steps("dbscheduler.recurring", _ds.parse_schedule("FIXED_DELAY|10s")),
+      _ds.trigger_steps("dbscheduler.recurring", _ds.parse_schedule("DAILY|04:00"))), (["startup_wait", "repark_after"], ["nudge", "repark_after"]))
+check("C5: 중립 완료 이름은 금지 토큰 아님", sorted({"DONE_OK", "DONE_ERR", "PENDING", "GONE"} & lint.forbidden_tokens(registry.ADAPTERS)), [])
+_lines = dump.canonical_lines(_ds, _ds.meta({}), [[], ["a", "b"]], ["FIXED_DELAY|10s", "DAILY|04:00"])
 check("REQ-302f: 정규 형식 왕복", len(dump.parse_canonical("\n".join(_lines))), len(_lines))
 for _bad in ('{"key":"x"', '{"key":"x","variant":"keep0","sql":"s","params":[],"extra":1}', '{"key":"x","variant":"keep0","sql":"s"}'):
     try:
@@ -598,11 +717,15 @@ with _tf.TemporaryDirectory() as _d:
     _fake_repo = Path(_d); (_fake_repo / "skills/inspect-batch").mkdir(parents=True)
     (_fake_repo / "skills/inspect-batch/dbjob_judge.py").write_text('T = "scheduled_tasks"\n', encoding="utf-8")
     check("REQ-303b: 위반 보고", lint.scan(_fake_repo, registry.ADAPTERS), [("skills/inspect-batch/dbjob_judge.py", 1, "scheduled_tasks")])
+    (_fake_repo / "skills/inspect-batch/dbjob_judge.py").write_text('S = Completion.DONE_OK\n', encoding="utf-8")
+    check("C5: 중립 완료 이름은 lint 통과(양성)", lint.scan(_fake_repo, registry.ADAPTERS), [])
+    check("L5: 없는 대상은 건너뜀", len(lint.missing_targets(_fake_repo)), 4)
 ```
 
   REQ-303c는 이 check들이 `common_lib` selftest의 일반 check라는 사실 자체로 충족된다(실패 → 스위트 실패).
 - [ ] **Step 2: 실패 확인** — `python3 skills/common_lib/selftest.py` → `ModuleNotFoundError: common_lib.dbjob_adapters`.
-- [ ] **Step 3: 구현** — 위 인터페이스대로 7개 모듈과 DDL 리소스 2개, 가짜 어댑터 2개를 작성한다. `ddl/dbscheduler_v16-mysql.sql`은 research `mysql_tables.sql`에서 `test.` 접두를 빼고 테이블 이름 자리를 `{tasks}`로 바꾼 템플릿이다(`ddl()`이 `meta`로 치환). PostgreSQL 파일은 db-scheduler 16.12.0 저장소의 `postgresql_tables.sql` 원문(`execution_time timestamp with time zone`)을 같은 방식으로 템플릿화한다. `jar_pattern`, `supported`, `verified`, `prop_keys`, `overrides`의 값은 spec §2.6·§4.1 표 그대로다.
+- [ ] **Step 0: DDL 원문 확보(C8)** — Global Constraints "DDL 출처"의 두 `curl` 명령으로 `skills/common_lib/dbjob_adapters/ddl/upstream/{mysql_tables.sql,postgresql_tables.sql}`을 받고 `shasum -a 256`이 기록된 값과 같은지 확인한다(다르면 중단하고 보고). 네트워크가 없으면 scratchpad `research-3b/dbs-ddl/mysql_tables.sql`(같은 sha256)을 쓴다. 이 두 원문을 커밋 대상에 넣는다.
+- [ ] **Step 3: 구현** — 위 인터페이스대로 7개 모듈과 DDL 템플릿 2개, 가짜 어댑터 2개를 작성한다. `ddl/dbscheduler_v16-mysql.sql`은 `upstream/mysql_tables.sql`에서 `test.` 접두를 빼고 테이블 이름 자리를 `{tasks}`로 바꾼 템플릿, `-postgresql.sql`은 `upstream/postgresql_tables.sql`(`execution_time timestamp with time zone`)을 같은 방식으로 바꾼 템플릿이다(`ddl()`이 `meta`로 치환). selftest에 `check("C8: upstream sha256", [sha256(f) for f in upstream], [<두 값>])`를 둔다. `jar_pattern`, `supported`, `verified`, `prop_keys`, `overrides`의 값은 spec §2.6·§4.1 표 그대로다.
 - [ ] **Step 4: 통과 확인** — `python3 skills/common_lib/selftest.py` 전부 PASS(137 + 신규). `python3 tests/run_selftests.py --skill common_lib`.
 - [ ] **Step 5: 커밋** — `feat(dbjob): version adapters (jobrunr_v9, dbscheduler_v16), registry, canonical dump, fakes, isolation lint`
 
@@ -626,10 +749,10 @@ interface DbJobAdapter {
     record Entry(String lib, String id, String kind, String mode) {}
     record Param(String type, Object value) {}
     record Sql(String text, List<Param> params) {}
-    record Capabilities(String schedule, boolean retriggerableInSameInstance, boolean startupFiresImmediately,
+    record Capabilities(String schedule, boolean retriggerableInSameInstance,
                         boolean supportsInject, Map<String, Boolean> dataWritable, List<String> triggerSteps,
                         String completionBaseline, String firstFailureMarker, boolean nonTargetProbe) {}
-    enum Completion { PENDING, SUCCEEDED, FAILED, GONE }
+    enum Completion { PENDING, DONE_OK, DONE_ERR, GONE }        // 중립 이름 — 어댑터 상태 값과 겹치지 않음(C5)
 
     String id();
     List<String> triggerKinds();
@@ -638,6 +761,8 @@ interface DbJobAdapter {
     Completion interpret(Map<String, Object> row, Map<String, Object> baseline);
     Optional<Instant> originalScheduledAt(Map<String, Object> row);
     Capabilities capabilities(String kind);
+    boolean startupFiresImmediately(String rawSchedule);            // G4 — 스케줄별 연산
+    List<String> triggerSteps(String kind, String rawSchedule);     // G4
 
     static Meta metaFrom(Map<String, Object> batchMapMeta) { /* MiniJson 결과에서 생성 */ }
     static List<String> canonicalLines(DbJobAdapter a, Meta m, List<List<String>> keeps) { /* Python dump 와 같은 형식 */ }
@@ -645,13 +770,13 @@ interface DbJobAdapter {
 ```
 
   spec §4.2의 이름별 메서드(`targetRow`, `nudge`, …, `nonTargetActivity`)는 `sqlTemplates(m, keep).get("<키>")`로 얻는다(한 곳에서 parity를 검사하기 위해 맵 하나로 통일 — spec §4.2 목록과 같은 키 집합).
-  - 각 구현에 `public static void main(String[] a)`: `--dump-sql <meta.json>` → `canonicalLines(this, meta, [[], ["keep-a","keep-b"]])`를 줄 단위 stdout.
+  - 각 구현에 `public static void main(String[] a)`: `--dump-sql <meta.json> [schedule…]` → `canonicalLines(this, meta, [[], ["keep-a","keep-b"]], schedules)`(G4 `startup:<raw>` 줄 포함)를 줄 단위 stdout.
   - JSON 직렬화는 정렬 키·`","`/`":"` 구분자·`ensure_ascii=false`와 같은 출력이 나오도록 `canonicalLines` 안의 작은 직렬화기(문자열 이스케이프는 `"`·`\`·제어문자만)를 쓴다.
 
 - [ ] **Step 1: 실패하는 selftest** — `common_lib/selftest.py`:
 
 ```python
-def _java_dump(cls, meta_json):
+def _java_dump(cls, meta_json, schedules=()):
     with _tf.TemporaryDirectory() as d:
         src = Path(d) / "src"; src.mkdir()
         for n in ("DbJobAdapter", "JobRunr9Adapter", "DbScheduler16Adapter", "MiniJson"):
@@ -660,13 +785,14 @@ def _java_dump(cls, meta_json):
         out = Path(d) / "out"
         subprocess.run([JAVAC, "-d", str(out)] + [str(f) for f in src.glob("*.java")], check=True, capture_output=True)
         mj = Path(d) / "meta.json"; mj.write_text(meta_json, encoding="utf-8")
-        return subprocess.run([JAVA, "-cp", str(out), "p." + cls, "--dump-sql", str(mj)], check=True, capture_output=True, text=True).stdout
+        return subprocess.run([JAVA, "-cp", str(out), "p." + cls, "--dump-sql", str(mj)] + list(schedules), check=True, capture_output=True, text=True).stdout
 if _JDK17:
     for _a, _cls in ((_jr, "JobRunr9Adapter"), (_ds, "DbScheduler16Adapter")):
         for _ff in ("TIMESTAMP '2099-01-01 00:00:00'", "TIMESTAMP '2037-12-31 00:00:00'"):
             _meta = dict(_a.meta({}), far_future=_ff)
-            _py = dump.parse_canonical("\n".join(dump.canonical_lines(_a, _meta, [[], ["keep-a", "keep-b"]])))
-            _jv = dump.parse_canonical(_java_dump(_cls, json.dumps(_meta)))
+            _sch = ["FIXED_DELAY|10s", "DAILY|04:00"] if _cls == "DbScheduler16Adapter" else ["PT30S", "0 3 * * MON"]
+            _py = dump.parse_canonical("\n".join(dump.canonical_lines(_a, _meta, [[], ["keep-a", "keep-b"]], _sch)))
+            _jv = dump.parse_canonical(_java_dump(_cls, json.dumps(_meta), _sch))
             check("REQ-302a: %s parity (%s)" % (_cls, _ff[11:15]), _jv, _py)
             check("REQ-302a2: %s 키 집합" % _cls, sorted({o["key"] for o in _jv}), sorted({o["key"] for o in _py}))
         check("REQ-302b: %s keep0·keep2 변형" % _cls, sorted({o.get("variant") for o in _py if "variant" in o}), ["keep0", "keep2"])
@@ -686,11 +812,11 @@ else:
 
 ### Task 6: `inspect-batch --dbjob` (1) — 탐지·버전·설정 해석·인코딩·`--list`
 
-**REQ-IDs:** REQ-306, REQ-307, REQ-311, REQ-312, REQ-313, REQ-314a, REQ-314b, REQ-314d, REQ-315, REQ-316, REQ-399a, REQ-400
+**REQ-IDs:** REQ-306, REQ-307, REQ-311, REQ-312, REQ-313, REQ-314a, REQ-314b, REQ-314d, REQ-315a, REQ-315b, REQ-316, REQ-399a, REQ-400
 
 **Files:**
 - Create: `skills/inspect-batch/detect_dbjob.py`
-- Modify: `skills/inspect-batch/cli.py`(상호배타 그룹에 `--dbjob`, 플래그 `--dbjob-isolation`, `--adapter` append), `skills/inspect-batch/render.py`
+- Modify: `skills/inspect-batch/cli.py`(상호배타 그룹에 `--dbjob`, 플래그 `--dbjob-isolation`, `--adapter` append), `skills/inspect-batch/render.py`, `skills/inspect-batch/detect_sched.py`(`_isolation`의 test-env 산출물 제외 목록에 `"dbjob-startup.json"` 추가 — C7. 저장소 전체에서 `scheduled-startup.json", "listener-startup.json"` 제외 목록은 이곳 하나뿐임을 `grep -rn 'listener-startup.json")' skills`로 확인했다)
 - Test: `skills/inspect-batch/selftest.py`
 
 **Interfaces:**
@@ -703,7 +829,7 @@ else:
   - `detect_dbjob.boot_major(build_text) -> Optional[int]`
   - 예외: 없는 id → `detect.JobNotFound`(exit 1). 등록되지 않은 `--adapter` id → `ap.error`(exit 2).
 
-- [ ] **Step 1: 실패하는 selftest** — `skills/inspect-batch/selftest.py`에 REQ-306a~d, 307a~g, 311a~d, 312a~d, 313a~c, 314a·b·d, 315a~c(+Review Focus 2 기본값 케이스), 316a~e, 399a, 400a·b check를 추가한다. 대표:
+- [ ] **Step 1: 실패하는 selftest** — "공통 selftest 헬퍼"의 `inspect-batch` 블록을 추가하고, REQ-306a~d, 307a~g, 311a~d, 312a~d, 313a~c, 314a·b·d, 315a·b(+Review Focus 2 기본값 케이스, 315c는 Task 7 — C9), 316a~e, 399a, 400a·b check와 C7 check(`test-env`에 `dbjob-startup.json`과 prepare-test-env 산출물이 함께 있어도 `_isolation`이 "여러 개" 경고 없이 산출물을 읽음)를 추가한다. 대표:
 
 ```python
 _FX = _REPO / "tests/springboot-dbjob"; _ST = _REPO / "tests/validate-fixtures/dbjob-static"
@@ -733,7 +859,7 @@ check("REQ-400b: 없는 adapter exit 2", _ib("--path", str(_FX), "--dbjob", "job
 
 ### Task 7: `inspect-batch --dbjob` (2) — 판정: 상관·격리·trigger.mode·동거·재실행·오버라이드 — opus
 
-**REQ-IDs:** REQ-304, REQ-305a, REQ-317, REQ-318, REQ-319, REQ-320, REQ-321, REQ-322, REQ-323, REQ-324, REQ-325, REQ-326, REQ-404d
+**REQ-IDs:** REQ-304, REQ-305a, REQ-315c, REQ-317, REQ-318, REQ-319, REQ-320, REQ-321, REQ-322, REQ-323, REQ-324, REQ-325, REQ-326, REQ-404d
 
 **Files:**
 - Create: `skills/inspect-batch/dbjob_judge.py`
@@ -765,8 +891,7 @@ def isolation_mode(entry, ctx, c, corr, iso_ok, inj):
     if not writable:
         if c.supports_inject and inj["supported"] is True and iso_ok:
             return "isolated_instance", "inject"             # 행 5
-        sub = "unprobed" if inj["supported"] == "unknown" else ("json" if inj.get("json_ok") is False else "loader")
-        reasons.append("injection_unavailable: %s" % sub); return None, "unsupported"            # 행 6
+        reasons.append("injection_unavailable: %s" % injection_sub_reason(c, inj)); return None, "unsupported"   # 행 6
     if corr["mode"] in ("payload_field", "numeric_range", "instance_id") and not ctx["unparkable_overlap"]:
         return "shared_correlated", "db"                     # 행 7
     if corr["mode"] == "uncertain":
@@ -774,15 +899,27 @@ def isolation_mode(entry, ctx, c, corr, iso_ok, inj):
     if iso_ok:
         return "isolated_instance", "db"                     # 행 9
     return "serialized", "db"                                # 행 10
+
+def injection_sub_reason(c, inj):
+    """C11: 하위 사유 결정 순서 — 프로브 전 → 어댑터 미지원·override 기동 실패 → 비-Boot → JSON 바인딩."""
+    if inj["supported"] == "unknown":
+        return "unprobed"
+    if not c.supports_inject or inj.get("override_ok") is False:
+        return "override"
+    if inj.get("loader_ok") is False:
+        return "loader"
+    return "json"                                            # injection_json_ok == False
 ```
+
+  `inj`는 `dbjob-startup.json`에서 만든다: `supported = injection_ok ∧ injection_json_ok`, `loader_ok`(MANIFEST 판정), `override_ok`(⑤ exit 0), `json_ok`(`injection_json_ok`).
 
 동거·재실행(spec §2.5): 각 `coexisting` 항목에 `parse_schedule` 결과를 붙인다. `window_risk = (not externalized) and (immediate_initial or (period_s is not None and period_s <= W) or (min_gap_s is not None and min_gap_s <= W))`. `window_risk`이면서 그 잡의 테이블 ∩ 대상 테이블 ≠ ∅이면 `coexisting_conflict:`. 대상 자신은 `immediate_initial`(대상 FixedDelay)이나 하드코딩 `period_s`/`min_gap_s` ≤ W면 `target_reexec:`(spec §2.5 표). `capabilities.non_target_probe == False`면 대상 테이블과 겹치는 하드코딩 동거 잡을 `coexisting_conflict:`(REQ-404d).
 
-`trigger.mode`: `cap.trigger_steps`에 `"startup_wait"`가 있고 대상 스케줄이 `immediate_initial`(외부화면 `target_schedule_override` 적용 결과로 판정)이면 `startup`, `cap.schedule == "onetime"`이면 path에 따라 `insert|inject`, 그 밖은 `nudge`. `serialized`면 항상 `nudge`.
+`trigger.mode`(G4): `adapter.trigger_steps(kind, schedule)`의 첫 단계가 `"startup_wait"`이면 `startup` — 여기서 `schedule`은 외부화면 `target_schedule_override` 적용 뒤의 스케줄이다, `cap.schedule == "onetime"`이면 path에 따라 `insert|inject`, 그 밖은 `nudge`. `serialized`면 항상 `nudge`.
 
 오버라이드(spec §2.6): `adapter.overrides(entry, role)`(대상 lib) + 같은 앱의 다른 lib 어댑터 `overrides(entry, "no_target")` + 2차 공통 인자 + 비대상 외부화 스케줄 `disable_schedule_value` + 대상 외부화 `target_schedule_override`.
 
-- [ ] **Step 1: 실패하는 selftest** — REQ-304a~c(가짜 어댑터 `fake_v1`/`fake_v2` + PostgreSQL URL 임시 프로젝트), REQ-305a(`registry.register(FakeV1)` 후 `--dbjob fakesched:f1`), REQ-317a~e, REQ-318a~l(각 행 1건), REQ-319a~e, REQ-320a~e, REQ-321a~e, REQ-322a~e, REQ-323a~f, REQ-324a~c(모든 사유 경로를 돌며 `REASON_PREFIXES` 밖 0건), REQ-325a~d, REQ-326a~d, REQ-404d check. 대표:
+- [ ] **Step 1: 실패하는 selftest** — 헬퍼 `_ib_inproc(*args) -> (rc, stdout)`(같은 프로세스에서 `cli.main(list(args))`를 부르고 `SystemExit`를 잡는다 — `_registered`가 넣은 가짜 어댑터를 보이게 하기 위해)를 추가한다. 그다음 REQ-304a~c(가짜 어댑터 `fake_v1`/`fake_v2` + PostgreSQL URL 임시 프로젝트), REQ-315c(`datasource-sep/`), C11 하위 사유 4종(`unprobed`: 프로브 없음, `override`: `fake_v2`(`supports_inject=false`)와 `override_ok=false` 각각, `loader`: `loader_ok=false`, `json`: `injection_json_ok=false` — 사유 문자열 정확 일치), G4(같은 어댑터 `dbscheduler_v16`의 `partner-sync`(FIXED_DELAY 외부화 → `startup`)와 `purge-expired`(DAILY → `nudge`)), REQ-305a(`registry.register(FakeV1)` 후 `--dbjob fakesched:f1`), REQ-317a~e, REQ-318a~l(각 행 1건), REQ-319a~e, REQ-320a~e, REQ-321a~e, REQ-322a~e, REQ-323a~f, REQ-324a~c(모든 사유 경로를 돌며 `REASON_PREFIXES` 밖 0건), REQ-325a~d, REQ-326a~d, REQ-404d check. 대표:
 
 ```python
 d = _dbjob(_FX, "jobrunr:settle-daily", startup=_FIXTURE_STARTUP)
@@ -811,7 +948,7 @@ check("REQ-319b: jobrunr serialized 강제 exit 2", _ib("--path", str(_FX), "--d
 
 ### Task 8: 2차 템플릿 변경 — `InvokeLauncher` `Spec`, `parseInvoke` 접두, `BbtgOverrideConfig` `block-only`, 인프라 DDL 표지
 
-**REQ-IDs:** REQ-328e, REQ-338, REQ-339, REQ-340, REQ-403b
+**REQ-IDs:** REQ-328e, REQ-338a, REQ-338b, REQ-339, REQ-340, REQ-403b
 
 **Files:**
 - Modify(2차 산출물 — 기존 기대값 불변이 수용 조건): `skills/generate-scheduled-tests/templates/InvokeLauncher.java`, `skills/generate-scheduled-tests/templates/TestSchema.java`, `skills/generate-scheduled-tests/templates/override/io/bbtg/override/BbtgOverrideConfig.java`, `skills/common_lib/startup_probe.py`
@@ -834,7 +971,7 @@ static Invoke parseInvoke(String stdout) { return parseInvoke(stdout, null); }
 ```
 
   - `BbtgOverrideConfig`: `@Value("${bbtg.invoke.mode:invoke}") String mode`. ready 리스너 첫 줄에 `if ("block-only".equals(mode)) return;`. SchedulingConfigurer 등록은 그대로.
-  - `TestSchema.isInfraDdl` / `startup_probe.INFRA_DDL_MARKERS`: `("shedlock", "quartz", "spring-batch", "dbscheduler")`.
+  - `TestSchema.isInfraDdl` / `startup_probe.INFRA_DDL_MARKERS`: 기존 세 항목 `("shedlock", "quartz", "spring-batch")`을 **그대로 두고** 끝에 `"dbscheduler"`를 덧붙인다(L2) → `("shedlock", "quartz", "spring-batch", "dbscheduler")`.
 
 - [ ] **Step 1: 2차 argv 골든 채취** — 변경 전 `InvokeLauncher --dry-run T00000000aaaa0001 com.x.A#run --x=1`과 `--dry-run T00000000aaaa0001 quartz:g.n`의 출력을 `skills/generate-scheduled-tests/selftest_support/invoke_argv_golden.txt`에 저장한다.
 - [ ] **Step 2: 실패하는 selftest** — `generate-scheduled-tests/selftest.py`:
@@ -851,15 +988,15 @@ check("REQ-328e/403b: Java isInfraDdl", _java_infra(["02-shedlock.sql", "03-quar
       [True, True, True, True, False])
 ```
 
-  `REQ-340b`(접두 일치 줄 없음 → `AssertionError("호출기 미기동 …")`)는 `InvokeLauncher.launch(…, Spec(prefix="dbscheduler:"))`의 결과 처리 경로로 `--dry-run-parse` 진입점에서 검사한다. `common_lib/selftest.py`: `check("REQ-403b: Python INFRA_DDL_MARKERS", startup_probe.INFRA_DDL_MARKERS, ("shedlock", "quartz", "spring-batch", "dbscheduler"))`.
-- [ ] **Step 3: 실패 확인** → 구현 → **Step 4: 통과 확인** — `python3 tests/run_tests.py && python3 tests/run_selftests.py --skill generate-scheduled-tests --skill common_lib --skill run-scheduled-job`(기존 131/87 이상, 신규 PASS).
+  `REQ-340b`(접두 일치 줄 없음 → `AssertionError("호출기 미기동 …")`)는 `InvokeLauncher.launch(…, Spec(prefix="dbscheduler:"))`의 결과 처리 경로로 `--dry-run-parse` 진입점에서 검사한다. REQ-340의 소유 스위트는 `generate-scheduled-tests`다(`InvokeLauncher`의 정본 위치 — 요구사항명세 부록 B를 같은 커밋에서 맞춘다, C10). REQ-338c(dbjob 주입 argv)는 `DbJobEnv`가 필요하므로 Task 9가 맡는다. `common_lib/selftest.py`: `check("REQ-403b: Python INFRA_DDL_MARKERS", startup_probe.INFRA_DDL_MARKERS, ("shedlock", "quartz", "spring-batch", "dbscheduler"))`.
+- [ ] **Step 3: 실패 확인** → 구현 → **Step 4: 통과 확인** — `python3 tests/run_tests.py` 후 스위트별로 따로(C2): `python3 tests/run_selftests.py --skill generate-scheduled-tests`(기준 131 + 신규), `python3 tests/run_selftests.py --skill common_lib`, `python3 tests/run_selftests.py --skill run-scheduled-job`(기준 87 + 1 skip 불변).
 - [ ] **Step 5: 커밋** — `feat(scheduled-templates): InvokeLauncher Spec + prefixed parseInvoke, BbtgOverrideConfig block-only, dbscheduler infra DDL marker`
 
 ---
 
 ### Task 9: `DbJobEnv` + `JavaSerial` + selftest — opus
 
-**REQ-IDs:** REQ-305d, REQ-329, REQ-330, REQ-331, REQ-332, REQ-333, REQ-334, REQ-336, REQ-337, REQ-342, REQ-343a, REQ-343b, REQ-397, REQ-401, REQ-402, REQ-404a, REQ-404b, REQ-404c
+**REQ-IDs:** REQ-305d, REQ-329, REQ-330, REQ-331, REQ-332, REQ-333, REQ-334, REQ-336, REQ-337, REQ-338c, REQ-342, REQ-343a, REQ-343b, REQ-369d(컴파일), REQ-397, REQ-401, REQ-402, REQ-404a, REQ-404b, REQ-404c
 
 **Files:**
 - Create: `skills/generate-dbjob-tests/templates/DbJobEnv.java`, `JavaSerial.java`
@@ -875,8 +1012,8 @@ final class DbJobEnv {
     record Handle(String stem, String kind, Object rowKey, Map<String, Object> baseline, Instant parkEpoch,
                   Map<String, Map<String, Object>> nonTargetSnapshot, String instance) {}
     record Completion(DbJobAdapter.Completion state, Map<String, Object> row) {
-        boolean succeeded() { return state == DbJobAdapter.Completion.SUCCEEDED; }
-        boolean failed()    { return state == DbJobAdapter.Completion.FAILED; } }
+        boolean succeeded() { return state == DbJobAdapter.Completion.DONE_OK; }
+        boolean failed()    { return state == DbJobAdapter.Completion.DONE_ERR; } }
     static Map<String, Object> entry(String stem);
     static DbJobAdapter adapter(String stem);                       // Class.forName(pkg + "." + adapter_java_class)
     static SchemaDb sharedDb();
@@ -919,6 +1056,7 @@ static int parkUntilConverged(Runnable park, IntSupplier count, LongSupplier now
 ```
 
   - `JavaSerial.of(Serializable o)`: 클래스명이 `java.`로 시작하지 않으면 `IllegalArgumentException("JavaSerial 은 JDK 타입만: …")`.
+  - run record(G2): `Instance` 기동 직후 `BatchLauncher.writeRunRecord(tid, appArgs, -1, started, null, "", "STARTED")`, `close()`에서 컨테이너 exit code·`ended`·로그 tail로 `STOPPED`(컨테이너가 이미 종료돼 있었으면 `EXITED`), 준비·완료 시한 초과 경로는 `TIMEOUT`. 공유 SUT 경로 `insertOneTime`·`nudge`는 핸들 tid(= `<tid>`)로 `STARTED`, `awaitCompletion` 반환 시 `STOPPED`(시한 초과 `TIMEOUT`). 같은 tid는 파일 1개를 교체한다(`writeRunRecord`의 파일명 = tid).
 
 - [ ] **Step 1: 실패하는 selftest** — `generate-dbjob-tests/selftest.py`(JDK17 필요, 없으면 SKIP 표시 — 완료 판정에서는 REQ-395가 막는다). 템플릿 + 1·2차 지원 클래스 + `selftest_support/FakeAdapter.java`를 임시 패키지로 컴파일한 뒤 `DbJobEnv main`의 진입점을 호출한다:
 
@@ -930,15 +1068,19 @@ check("REQ-329b: dbscheduler nudge 단계", _plan(_BM / "dbscheduler-purge-expir
 check("REQ-334c: park 수렴 [1,0,1,0,0] → 5", _env("--park-seq", "1", "0", "1", "0", "0").strip(), "executed=5")
 check("REQ-334c2: SQL 오류 [0,E,0,0] → 4", _env("--park-seq", "0", "E", "0", "0").strip(), "executed=4")
 check("REQ-334d: 시한 초과 park:<n>", "미충족=park:1" in _env_err("--park-seq-deadline", "1", "1", "1"), True)
-for row, base, want in [({"state": "SUCCEEDED"}, {}, "SUCCEEDED"), ({"state": "FAILED"}, {}, "FAILED"),
-                        ({"state": "SCHEDULED", "failed_once": 1}, {}, "FAILED"), ({"state": "SCHEDULED", "failed_once": 0}, {}, "PENDING"),
+for row, base, want in [({"state": "SUCCEEDED"}, {}, "DONE_OK"), ({"state": "FAILED"}, {}, "DONE_ERR"),
+                        ({"state": "SCHEDULED", "failed_once": 1}, {}, "DONE_ERR"), ({"state": "SCHEDULED", "failed_once": 0}, {}, "PENDING"),
                         ({"state": "PROCESSING"}, {}, "PENDING"), ({"state": "DELETED"}, {}, "GONE"), ({}, {}, "GONE")]:
     check("REQ-331: jobrunr %s" % row, _env("--interpret", "JobRunr9Adapter", json.dumps(row), json.dumps(base)).strip(), want)
-for row, base, want in [({"picked": 0, "last_success": "t1"}, {"last_success": None}, "SUCCEEDED"),
-                        ({"picked": 0, "last_failure": "t2"}, {"last_failure": None}, "FAILED"),
+for row, base, want in [({"picked": 0, "last_success": "t1"}, {"last_success": None}, "DONE_OK"),
+                        ({"picked": 0, "last_failure": "t2"}, {"last_failure": None}, "DONE_ERR"),
                         ({"picked": 1, "last_success": None}, {"last_success": None}, "PENDING")]:
     check("REQ-332c: dbscheduler recurring %s" % row, _env("--interpret", "DbScheduler16Adapter", json.dumps(row), json.dumps(base)).strip(), want)
-check("REQ-333c: one-time 행 없음 = SUCCEEDED", _env("--interpret-onetime", "{}").strip(), "SUCCEEDED")
+check("REQ-333c: one-time 행 없음 = DONE_OK", _env("--interpret-onetime", "{}").strip(), "DONE_OK")
+check("REQ-338c: dbjob 주입 argv(C10)", _inject_argv(_BM / "dbscheduler-send-mail.json"), _EXPECTED_INJECT_ARGV)
+check("G2: run record 상태 순서", _env("--record-seq", "start", "stop").split(), ["STARTED", "STOPPED"])
+check("G2: 시한 초과 TIMEOUT", _env("--record-seq", "start", "timeout").split(), ["STARTED", "TIMEOUT"])
+check("G2: tid 당 파일 1개(교체)", _env("--record-files", "T0000000000010001").strip(), "1")
 check("REQ-337a: 동거 cron 가드", "동거 하드코딩 스케줄 weekly-report" in _env_err("--guard", "2026-10-19T02:59:50Z", _BM / "jobrunr-settle-daily.json"), True)
 check("REQ-337a: zone 기준 (Review Focus 3)", "발화" in _env_err("--guard", "2026-10-18T17:59:50Z", _BM / "zone-seoul.json"), True)
 check("REQ-337b: original scheduledAt 가드", "환경적 — 다른 시각에 재실행" in _env_err("--guard-original", "2026-10-19T00:00:00Z", "2026-10-19T00:05:00Z"), True)
@@ -951,10 +1093,11 @@ check("REQ-342b: JavaSerial JDK 전용", "JDK 타입만" in _env_err("--javaseri
 check("REQ-305d: FakeAdapter 디스패치", _env("--dry-run", _BM / "fake-f1.json").splitlines()[0], "adapter=FakeAdapter")
 ```
 
-  (나머지 하위 기준 330a~c, 333a·b·d, 336a~c, 337c~e, 342a, 343a·b, 404a는 같은 진입점에 한 줄 check씩 둔다 — 각 check 이름이 REQ 하위 기준과 1:1이다.)
+  (나머지 하위 기준 330a~c, 333a·b·d, 336a~c, 337c~e, 342a, 343a·b, 404a는 같은 진입점에 3인자 check 한 줄씩 둔다 — 각 check 이름이 REQ 하위 기준과 1:1이다. `_inject_argv`·`_EXPECTED_INJECT_ARGV`는 spec §2.3·REQ-338c의 argv를 그대로 적은 상수와 `DbJobEnv --dry-run-invoke` 출력 파서다.)
 - [ ] **Step 2: 실패 확인** → **Step 3: 구현** — 위 인터페이스. `DbJobEnv`에는 테이블·컬럼·상태 문자열이 없다(lint 대상).
-- [ ] **Step 4: 통과 확인** — `python3 skills/generate-dbjob-tests/selftest.py`(JDK17) PASS, `common_lib` lint 0건.
-- [ ] **Step 5: 커밋** — `feat(generate-dbjob-tests): DbJobEnv trigger-step interpreter, park convergence, guards, JavaSerial`
+- [ ] **Step 4: 통과 확인** — `python3 skills/generate-dbjob-tests/selftest.py`(JDK17) PASS·SKIP 0, `python3 skills/common_lib/selftest.py`의 lint 0건.
+- [ ] **Step 5: `dbjob-valid` 컴파일(C13, REQ-369d)** — `selftest.py`에 check 추가: `tests/validate-fixtures/dbjob-valid/*.java` 3개 + 지원 클래스·어댑터를 `mvn -q -f tests/springboot-dbjob/pom.xml dependency:build-classpath -Dmdep.outputFile=<tmp>` classpath(+ junit-jupiter)에 `javac` → rc 0. Maven이 없으면 `skip`(완료 판정에서는 SKIP 금지).
+- [ ] **Step 6: 커밋** — `feat(generate-dbjob-tests): DbJobEnv trigger-step interpreter, park convergence, guards, run records, JavaSerial`
 
 ---
 
@@ -971,7 +1114,7 @@ check("REQ-305d: FakeAdapter 디스패치", _env("--dry-run", _BM / "fake-f1.jso
 - Produces: 프로퍼티 `bbtg.dbjob.task`, `bbtg.dbjob.instance`, `bbtg.dbjob.data-b64`, `bbtg.dbjob.timeout-ms`(기본 60000), `bbtg.dbjob.far-future`(기본 `2099-01-01T00:00:00Z`), `bbtg.dbjob.probe`(`json`이면 바인딩 능력만 보고). 출력 1줄 `BBTG_INVOKE target=dbscheduler:<name> result=OK|ERROR durationMs=<n> [exception=<FQN|코드> message=<1줄>] [json=bean|class]`. 종료 `System.exit(SpringApplication.exit(ctx, () -> code))`.
 - 흐름은 spec §2.3 1~7. 리플렉션 대상 메서드: `Scheduler.getSchedulerState().isStarted()`, `SchedulerClient.getScheduledExecutions()`, `.reschedule(TaskInstanceId, Instant)`, `.scheduleIfNotExists(TaskInstance, Instant)`, `.getScheduledExecution(TaskInstanceId)`, `ScheduledExecution.getConsecutiveFailures()`, `Task.getName()`, `.getDataClass()`, `.instance(String, Object)`, `TaskInstanceId.of(String, String)`.
 
-- [ ] **Step 1: 실패하는 selftest** — 스텁 + Spring 최소 컨텍스트(`~/.m2`의 spring-context·spring-boot 3.5.16, 없으면 SKIP)로 러너를 실행하고 stdout·exit code를 본다. 스텁은 시스템 프로퍼티 `stub.mode`(`started|never-start|no-task|fail|hang|bad-json|no-jackson`)로 행동을 바꾼다.
+- [ ] **Step 1: 실패하는 selftest** — 스텁 + Spring 최소 컨텍스트로 러너를 실행하고 stdout·exit code를 본다. classpath는 고정 `~/.m2` 경로가 아니라 `mvn -q -f tests/springboot-dbjob/pom.xml dependency:build-classpath -Dmdep.outputFile=<tmp>`(C15)로 얻고, 그 목록에서 `db-scheduler-*.jar`·`jackson-*.jar`를 **빼서**(스텁·`no-jackson` 시나리오용) 쓴다. Maven이 없으면 `skip`(완료 판정에서는 SKIP 금지). 스텁은 시스템 프로퍼티 `stub.mode`(`started|never-start|no-task|fail|hang|bad-json|no-jackson`)로 행동을 바꾼다.
 
 ```python
 check("REQ-341a: 스텁 없이 컴파일(리플렉션 전용)", _javac_runner_without_stub().returncode, 0)
@@ -1004,7 +1147,7 @@ check("REQ-341h: io.bbtg.override 빈 4개", _bean_names_with_runner(), ["BbtgOv
 - Consumes: 3a `_lb_is_negative`, `_lb_asserts`, `_BB_LOCK`, `_parse_methods`, `_mask_java`, `_split_top_level_args`.
 - Produces: 위반 메시지 접두 `[DB1]`~`[DB7]`. `--profile dbjob`인데 `--batch-map` 없음 → exit 2 + "dbjob 프로필은 --batch-map 필요". 판정 알고리즘은 spec §6.6 한 줄 정의 그대로.
 
-- [ ] **Step 1: 골든 채취(REQ-403c)** — 변경 전 기존 validate-fixtures(`http`·`batch`·`scheduled`·`listener` valid/invalid 전부)에 대해 `check-test-code` 출력(위반 목록 정렬 + exit code)을 `golden_profiles.json`에 저장.
+- [ ] **Step 1: 골든 채취(REQ-403c, C16)** — 변경 전 기존 validate-fixtures(`http`·`batch`·`scheduled`·`listener` valid/invalid 전부)에 대해 `check-test-code` 출력(위반 목록 정렬 + exit code)을 `golden_profiles.json`에 저장한다. `--batch-map`이 필요한 프로필은 하네스가 만든 batch-map을 이때 `skills/check-test-code/selftest_support/golden_batch_maps/`로 **복사해 커밋**하고, 골든과 이후 selftest 모두 그 사본을 쓴다(gitignore 산출물 비의존).
 - [ ] **Step 2: 실패하는 selftest** — DB1~DB7 각각 위반 1건 + 음성 1건(요구사항 하위 기준과 1:1 check 이름), REQ-362c(`meta.tables.tasks == "my_tasks"` batch-map), REQ-362d(exit 2), REQ-363c(대상 메서드 7개 각각), REQ-403c(골든 비교). 대표:
 
 ```python
@@ -1017,7 +1160,7 @@ check("REQ-362d: batch-map 없음 exit 2", _ctc_rc(["--profile", "dbjob", "--jav
 check("REQ-403c: 기존 프로필 골든", _all_profiles_now(), json.loads((_SUP / "golden_profiles.json").read_text(encoding="utf-8")))
 ```
 
-- [ ] **Step 3: 실패 확인** → **Step 4: 구현** → **Step 5: 통과 확인** — 하네스 #9(valid는 Task 9 이후 컴파일 가능)·#10 PASS, `check-test-code` selftest 203 + 신규.
+- [ ] **Step 3: 실패 확인** → **Step 4: 구현** → **Step 5: 통과 확인** — 하네스 #9·#10 PASS, `check-test-code` selftest 기준 203 + 신규. `dbjob-valid` 3개가 `--profile dbjob`에서 위반 0인지 확인(C13 — 컴파일은 Task 9 Step 5).
 - [ ] **Step 6: 커밋** — `feat(check-test-code): --profile dbjob DB1-DB7`
 
 ---
@@ -1034,7 +1177,7 @@ check("REQ-403c: 기존 프로필 골든", _all_profiles_now(), json.loads((_SUP
 - Consumes: `registry.ADAPTERS`의 `signals`·`ddl()`·`meta()`(Task 4).
 - Produces: 산출물 `dbjob: {present, libs: [{lib, version, adapter}], ddl: {strategy, file}, datasource_separate, compose_services: ["dbjob", "dbjob-isolated"], launcher_class}`, `recipes.compose_dbjob`. compose 블록은 spec §6.7 YAML 그대로(PostgreSQL이면 `dbjob-isolated` 생략 + URL `?options=-c%20TimeZone=UTC`).
 
-- [ ] **Step 1: 골든 채취(REQ-403d)** — 변경 전 1·2·3a fixture 각각의 `prepare-test-env --path …` 산출 JSON에서 `recipes`와 서비스 블록을 `golden_compose.json`에 저장.
+- [ ] **Step 1: 골든 채취(REQ-403d)** — 변경 전 1·2·3a fixture 각각의 `prepare-test-env --path …` 산출 JSON에서 `recipes`와 서비스 블록을 `golden_compose.json`에 저장한다. 입력은 커밋된 fixture 소스뿐이다(C16).
 - [ ] **Step 2: 실패하는 selftest** — REQ-327a~c(fixture + PostgreSQL 임시 프로젝트), REQ-328a~d(fixture `--write-ddl` 임시 디렉터리, 앱 마이그레이션 임시 사본, `ddl_files` 목록), REQ-403d(골든 비교 + dbjob 신호 없는 fixture에 `dbjob` 키 없음).
 - [ ] **Step 3: 실패 확인** → **Step 4: 구현** → **Step 5: 통과 확인** — 하네스 #7 PASS, `prepare-test-env` 107 + 신규.
 - [ ] **Step 6: 커밋** — `feat(prepare-test-env): dbjob compose services, rendered db-scheduler DDL`
@@ -1046,13 +1189,30 @@ check("REQ-403c: 기존 프로필 골든", _all_profiles_now(), json.loads((_SUP
 **REQ-IDs:** REQ-364, REQ-365, REQ-366
 
 **Files:**
-- Modify: `skills/plan-tests/cli.py`(`--entry-kind` choices에 `dbjob`, `build_dbjob_plan(batch_map, ext_calls) -> list[dict]`), `skills/dependency-map/cli.py`(`--entry-kind dbjob` → Runner 경로 재사용), `skills/derive-test-data/cli.py`, `skills/scan-test-assets/cli.py`(`--entry <lib>:<id>` 매칭: `dbjob_file_stem(*entry.split(":", 1)) == batch_map["file_stem"]`)
+- Modify(C18 — 파일별 변경점):
+  - `skills/plan-tests/cli.py`: `--entry-kind` choices `["http", "batch", "scheduled", "listener"]`에 `"dbjob"` 추가(2085행 근처), 사용법 문자열 갱신, `if args.entry_kind == "dbjob":` 분기 — `--batch-map` 필수, `kind != "db_job"`이면 `parser.error("--entry-kind dbjob 에는 kind 가 db_job 인 batch-map 이 필요합니다 (got %s)")`, `build_dbjob_plan(batch_map, ext_calls) -> list[dict]`
+  - `skills/dependency-map/cli.py`: `--entry-kind` choices에 `"dbjob"`(1571행), help 문자열 `batch|runner|scheduled|listener|dbjob`, `kind_label`에 `"dbjob": "[DbJob] DB 스케줄러 잡"`, 시작 메서드 1개 경로는 `listener`와 같은 분기에 `dbjob` 추가
+  - `skills/derive-test-data/cli.py`: `_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|quartz|listener|dbjob)\s+(\S+)$")`(574행), `parse_entry_arg`에 `if kind == "dbjob" and not re.match(r"^[a-z0-9_]+:[\w.:-]+$", name): raise ValueError('--entry 형식: "dbjob <lib>:<id>" (예: dbjob jobrunr:settle-daily)')`, 형식 안내 문자열에 `"dbjob <lib>:<id>"` 추가, `entry_artifact_stem`에 `if kind == "dbjob": lib, jid = name.split(":", 1); return dbjob_file_stem(lib, jid)`, `from common_lib.entry_point import dbjob_file_stem`, 상관 값 안내 함수가 `kind in ("listener", "dbjob")`이면 batch-map `correlation`을 읽도록 확장(REQ-366b, `instance_id`면 `<tid>-<n>`)
+  - `skills/scan-test-assets/cli.py`: `_ENTRY_RE`(1600행)에 `dbjob`, `class_name_match = kind in ("scheduled", "quartz", "listener", "dbjob")`, `dbjob` 분기 — `lib, jid = name.split(":", 1)`, 클래스명 패턴 `\b<Pascal(dbjob_file_stem(lib, jid))>DbJobBlackBoxTest\b`(Pascal = kebab 조각의 첫 글자 대문자 연결, 예 `jobrunr:settle-daily` → `JobrunrSettleDailyDbJobBlackBoxTest`), 형식 오류 메시지에 `"dbjob <lib>:<id>"`
 - Test: 각 스킬 `selftest.py`
 
 **Interfaces:**
 - Produces: 케이스 이름 규칙 spec §6.3 표(`success_<x>`, `failure_<x>`, `noTarget_<x>`, `externalDependencyError_<x>_<ext>`, `dataVariant_<x>_<variant>`, `injectSuccess_<x>`, `injectFailure_<x>`, `serializedDelta_<x>`), `<x>` = batch-map `pascal_name`의 첫 글자 소문자. `generation == "unsupported"`면 케이스 0개 + `note`.
 
-- [ ] **Step 1: 실패하는 selftest** — REQ-364a~h(fixture batch-map 각각 + 정적 unsupported), REQ-365a(dependency-map이 `NotificationMapper` 도달), REQ-366a·b.
+- [ ] **Step 1: 실패하는 selftest** — REQ-364a~h(커밋된 batch-map 사본 `skills/plan-tests/selftest_support/dbjob/*.json` 각각 + 정적 unsupported), REQ-365a(dependency-map이 `NotificationMapper` 도달), REQ-366a·b, 그리고 C18 양성·음성:
+
+```python
+check("C18: derive dbjob 양성", parse_entry_arg("dbjob jobrunr:settle-daily"), ("dbjob", "jobrunr:settle-daily"))
+check("C18: derive dbjob stem", entry_artifact_stem("dbjob", "jobrunr:settle-daily"), "jobrunr-settle-daily")
+for bad in ("dbjob settle-daily", "dbjob Jobrunr:x y", "dbjob :x"):
+    try:
+        parse_entry_arg(bad); check("C18: derive 음성 %s" % bad, "accepted", "ValueError")
+    except ValueError:
+        check("C18: derive 음성 %s" % bad, "ValueError", "ValueError")
+check("C18: scan 클래스 매칭", _scan_match("dbjob jobrunr:settle-daily", "JobrunrSettleDailyDbJobBlackBoxTest.java"), True)
+check("C18: scan 다른 클래스 불일치", _scan_match("dbjob jobrunr:settle-daily", "JobrunrSettleDailyXDbJobBlackBoxTest.java"), False)
+check("C18: plan-tests 잘못된 kind", _plan_rc(["--entry-kind", "dbjob", "--batch-map", str(_LISTENER_BM)]), 2)
+```
 - [ ] **Step 2: 실패 확인** → **Step 3: 구현** → **Step 4: 통과 확인** — 하네스 #6·#8 PASS, plan-tests 163·dependency-map 50·derive-test-data 55 이상.
 - [ ] **Step 5: 커밋** — `feat(plan): dbjob entry kind for plan-tests, dependency-map, derive-test-data, scan-test-assets`
 
@@ -1077,7 +1237,7 @@ check("REQ-403c: 기존 프로필 골든", _all_profiles_now(), json.loads((_SUP
   - `dbjob_sys_props(...) -> list[str]`(spec §6.5 6.)
   - `run_main(a, project_dir, run_id, st) -> int`, `main()`은 `shared_sut.run_entry`
 
-- [ ] **Step 1: 실패하는 selftest** — 가짜 docker(3a `fake_docker.py` 복사·확장: `exec -T db mysql|psql` 호출 argv 기록, 시나리오 환경변수로 테이블 존재·recurring 행·unparked 수열·컨테이너 사망 주입):
+- [ ] **Step 1: 실패하는 selftest** — "공통 selftest 헬퍼"의 `run-dbjob-tests` 블록을 추가한다. 가짜 docker(3a `fake_docker.py` 복사·확장: `exec -T db mysql|psql` 호출 argv 기록, 시나리오 환경변수로 테이블 존재·recurring 행·unparked 수열·컨테이너 사망 주입):
 
 ```python
 check("REQ-344b: green 0", _run_scenario("green").rc, 0)
@@ -1094,15 +1254,15 @@ check("REQ-346b: 공유 SUT 명령", _shared_cmd(_run_scenario("green"))[:6], ["
 check("REQ-347a: 미충족 항목 이름", _gate_missing(_run_scenario("gate-timeout")), ["tables:scheduled_tasks", "recurring:purge-expired", "park:2"])
 check("REQ-347a: JobRunr 단독 앱은 scheduled_tasks 미요구 (Review Focus 5)", "tables:scheduled_tasks" in _gate_missing(_run_scenario("jobrunr-only-gate-timeout")), False)
 check("REQ-334c: Python park 수렴 [1,0,1,0,0] → 5", rdt.park_until_converged(*_seq([1, 0, 1, 0, 0])), 5)
-check("REQ-354c: psql argv", _psql_argv(_run_scenario("pg")), ["docker", "compose", "-f", "docker/docker-compose.yml", "-p", "bbtgproj", "exec", "-T", "db", "psql",
-      "-U", "postgres", "-d", "dbjobdb", "-tAc", "SELECT 1 FROM information_schema.tables WHERE table_name = 'scheduled_tasks'"])
+check("REQ-354c: psql argv(C6 정본)", _psql_argv(_run_scenario("pg")), ["docker", "compose", "-f", "docker/docker-compose.yml", "-p", "bbtgproj", "exec", "-T", "db", "psql",
+      "-U", "postgres", "-d", "dbjobdb", "-tA", "-c", "SELECT 1 FROM information_schema.tables WHERE table_name = 'scheduled_tasks'"])
 with _registered(fake_v1.FakeV1):
     out = _run_scenario("fake-dry-run").out
     check("REQ-305b: 가짜 템플릿 SQL", "fake_runs" in out, True)
     check("REQ-305c: 실제 라이브러리 문자열 0", [t for t in ("jobrunr", "scheduled_tasks", "db-scheduler.") if t in out], [])
 ```
 
-  나머지 하위 기준(344a·c, 345a·b·d·e, 346c~f, 347b·c, 350a·b, 351a, 354a·b·d~f, 355a·b, 356a)도 각각 1 check.
+  나머지 하위 기준(344a·c, 345a·b·d·e, 346c~f, 347b·c, 350a·b, 351a, 354a·b·d~f, 355a·b, 356a)도 각각 3인자 check 1개. `rlt_like_exit`는 3a `run-listener-tests` `main`의 종료 코드 매핑을 같은 입력 튜플(`rc, interrupted, died, leaks`)로 재현한 표이고 `_CASES`는 그 입력 8가지다.
 - [ ] **Step 2: 실패 확인** → **Step 3: 구현** — 흐름은 spec §6.5 1~9, 공유 SUT는 spec §3.2(run 스키마 `dbj`, 게이트 ①~⑤), 누수는 `leak_scan_base(st, ("dbj",))`, PostgreSQL은 spec §3.2 매트릭스, 종료는 `run_entry`. 실행기 소스에는 테이블·상태·프로퍼티 리터럴이 없다(게이트·주차 SQL은 `registry.by_id(m["adapter"]).sql_templates(meta, keep)`).
 - [ ] **Step 4: 통과 확인** — `python3 skills/run-dbjob-tests/selftest.py` PASS, lint 0건, 3a selftest 불변.
 - [ ] **Step 5: 커밋** — `feat(run-dbjob-tests): precheck, shared SUT + readiness gate + parking, leak scan, exit precedence, PostgreSQL branch`
@@ -1127,6 +1287,8 @@ with _registered(fake_v1.FakeV1):
 check("REQ-335a: datetime → 2099", rdt.far_future_for("datetime"), "TIMESTAMP '2099-01-01 00:00:00'")
 check("REQ-335b: timestamp → 2037", rdt.far_future_for("timestamp"), "TIMESTAMP '2037-12-31 00:00:00'")
 check("REQ-335c: bigint → None", rdt.far_future_for("bigint"), None)
+check("REQ-335a: PostgreSQL timestamp 계열 → 2099", (rdt.far_future_for("timestamp with time zone"), rdt.far_future_for("timestamp without time zone")),
+      ("TIMESTAMP '2099-01-01 00:00:00'", "TIMESTAMP '2099-01-01 00:00:00'"))
 check("REQ-348a: batch-map 없음 exit 3", _probe("no-batch-map").rc, 3)
 check("REQ-348c: jar_pattern 버전", _probe("ok").json["libs"]["dbscheduler"]["version"], "16.12.0")
 check("REQ-348d: 발화 실패 exit 3 + nudge_ok false", (_probe("nudge-fail").rc, _probe("nudge-fail").json["libs"]["jobrunr"]["nudge_ok"]), (3, False))
@@ -1182,7 +1344,8 @@ else:
 
 **Files:**
 - Create: `examples/dbjob/`(fixture 위에 지시서를 실제로 수행한 산출물: `docker/`(compose, Dockerfile, init-db, bbtg-override/override.jar), `src/test/java/com/example/dbjob/blackbox/*DbJobBlackBoxTest.java` + 지원 클래스, `src/test/resources/{sql,wiremock}/*`, `.bbtg/artifacts/{batch-map,test-env,test-plan}`, `README.md`) — `.gitignore`가 `.bbtg`를 막지 않도록 `examples/dbjob/.gitignore`에 `!.bbtg` 예외(3a 교훈 5)
-- Create: diagnostic 테스트(`@Tag("diagnostic")`): `HeartbeatFirstRunDiagnosticTest`, `GuardDiagnosticTest`, `LeakSchemaDiagnosticTest`, `SigintMarkerDiagnosticTest`(`@Tag("sigint-diagnostic")`, 컨테이너 running·스키마 생성 뒤 `System.out.println("BBTG_E2E_MARK ready")` 후 60초 대기)
+- Create: diagnostic 테스트 4종을 `examples/dbjob/src/test/java/com/example/dbjob/blackbox/diagnostic/`(G3 — 검증 선택자에서 제외되는 위치)에 Task 3 명세 그대로: `HeartbeatFirstRunDiagnosticTest`, `GuardDiagnosticTest`, `LeakSchemaDiagnosticTest`, `SigintMarkerDiagnosticTest`
+- Create: `examples/dbjob/src/test/resources/junit-platform.properties`(G1 값)
 - Modify: `tests/e2e/dbjob/run_e2e.py`(실측 중 드러난 출력 형식 보정만 — 단언 약화 금지)
 
 **Interfaces:**
@@ -1192,7 +1355,7 @@ else:
 - [ ] **Step 1**: `generate-dbjob-tests` 지시서를 fixture 복사본에 수행해 산출물을 만들고 `examples/dbjob/`로 고정한다(D0~D6, LLM 단계). 생성 테스트가 DB1~DB7을 통과해야 한다.
 - [ ] **Step 2**: `run_e2e.py --case E2E-D2` 중 D2a(프로브)만 먼저 → PASS(REQ-348g, 341g). 실패하면 `systematic-debugging`으로 재현 selftest부터 만든다.
 - [ ] **Step 3**: 케이스를 하나씩: D1 → D11 → D9① → D3(+D15) → D4 → D5 → D6 → D7 → D8 → D9② → D10 → D14 → D12 → D13 → D2b. 근거: 정적·프로브를 먼저 굳히고, JobRunr·db-scheduler 기본 경로(D3·D4)에서 트리거·완료·주차를 확인한 뒤 공유 경로(D5·D6), 주입(D7), 직렬(D8), 가드·실패 경로, 정리, 마지막으로 머지 판정(D2b). **실측 대상 확인**: JobRunr nudge가 `version` 불변으로 실행되는지(D3), `FailedState` 마커(D3), interval 첫 실행(D3 heartbeat). 어긋나면 어댑터만 고치고 요구사항명세 변경 이력에 기록한다.
-- [ ] **Step 4**: `--all` 1회 실행 → 소요 시간·케이스별 실측을 기록(REQ-386, 1500초 초과 시 상한 2400초 안에서 1회 개정 + 변경 이력). 세션 RUN_ID 범위 누수 0 확인.
+- [ ] **Step 4**: `--all` 1회 실행 → 통과 기준은 **D1~D15 green**이다. D16은 README·버전 단언이 Task 18 전까지 red여도 된다(C14). 소요 시간·케이스별 실측을 기록(REQ-386, 1500초 초과 시 상한 2400초 안에서 1회 개정 + 변경 이력). 세션 RUN_ID 범위 누수 0 확인.
 - [ ] **Step 5: 커밋** — `test(dbjob): frozen artifacts and Docker E2E D1-D15 green`
 
 ---
@@ -1207,7 +1370,7 @@ else:
 - Modify: `docs/superpowers/requirements/2026-10-19-dbjob-blackbox-support-requirements.md`(매트릭스 🟢 + Coverage 근거)
 
 - [ ] **Step 1**: README KO/EN·plugin·CI 주석 반영 → `run_e2e.py --case E2E-D16` 전 단언 PASS.
-- [ ] **Step 2: 빠른 회귀** — JDK17로 `python3 tests/e2e/dbjob/run_e2e.py --regression`(D17: `java -version`, `run_tests` 70/70 → `run_selftests` 21/21 + REQ-302·349 SKIP 0, tree-sitter 없는 venv 21/21, compileall, 커밋 순서 검사, 3a·2차·1차 부분집합).
+- [ ] **Step 2: 빠른 회귀** — JDK17로 `python3 tests/e2e/dbjob/run_e2e.py --regression`(D17: `java -version`, `run_tests` 70/70 → `run_selftests` 21/21 + `common_lib`·`generate-dbjob-tests`·`run-dbjob-tests` SKIP 0(C15) + `lint.missing_targets == []`(L5), tree-sitter 없는 venv 21/21, compileall, 커밋 순서 검사, 3a·2차·1차 부분집합).
 - [ ] **Step 3: 정본 회귀 게이트(직렬, 각각 소요 시간 기록)** — `python3 tests/e2e/listener/run_e2e.py --all`(REQ-382) → `python3 tests/e2e/scheduled/run_e2e.py --all`(REQ-383) → `python3 tests/e2e/batch/run_e2e.py --all`(REQ-384) → `python3 tests/e2e/dbjob/run_e2e.py --all`(최종 REQ-386). 동시에 돌리지 않는다.
 - [ ] **Step 4: 누수 0(REQ-385)** — 위 실행들이 기록한 RUN_ID 집합과 compose 프로젝트에 대해 컨테이너·프로젝트·스키마 0.
 - [ ] **Step 5: 매트릭스** — 행을 실제 통과 테스트명과 대조(`grep -rn "REQ-3[0-9][0-9]\|REQ-40[0-4]" skills tests`)한 뒤 🟢로 바꾸고 Coverage 줄에 근거(수치·RUN_ID·소요 시간)를 적는다. 대상 95/95가 아니면 완료가 아니다.
@@ -1226,7 +1389,7 @@ else:
    - §6.1~6.10: Task 6·7(6.1·6.2), Task 9·10(6.3), Task 9(6.4), Task 14·15(6.5), Task 11(6.6), Task 12(6.7), Task 16(6.8), Task 13(6.9), Task 1(6.10)
    - §7: Task 16·17. §8: Task 2(`dbjob-valid`)·17. §9: 각 task 오류 경로 check(Task 9·10·14·15). §10: Task 2·3·17·18. §11: Task 16·18
    빈 곳은 없다.
-2. **요구사항 커버리지(대상 95)** — task 헤더 REQ-IDs 합집합 점검:
+2. **요구사항 커버리지(대상 95)** — task 헤더 REQ-IDs 합집합을 스크립트로 대조해 95/95 매핑을 확인했다(누락 0). 구현 중에는 Task 18 Step 5가 매트릭스를 실제 통과 테스트명과 다시 대조한다(L3):
    - 301~310: T4(301·303·305a0·309·310), T5(302), T7(304·305a), T9(305d), T14(305b·c), T6(306·307), T16(308)
    - 311~326: T6(311~316), T7(317~326), T2(311a·312a·314a·b 하네스 red)
    - 327~328: T12(327·328a~d), T8(328e)
@@ -1235,7 +1398,7 @@ else:
    - 357~366: T11(357~363), T13(364~366)
    - 367~386: T16(367·368), T17(369·371~378·380), T18(370·381~386)
    - 395~404: T18(395), T3(396), T9(397·401·402·404a~c), T10(398), T6(399a·400), T14(399b), T0·T8·T11·T12(403a·b·c·d), T7(404d), T17(404e)
-   고아 REQ 없음. 🔵(387~394 중 387·388·389·390·391·392·393·394)는 task가 없다.
+   고아 REQ 없음(스크립트 대조 결과). 🔵 REQ-387~394는 task가 없다.
 3. **타입 일관성** — `Capabilities` 필드명(Python snake_case ↔ Java camelCase)은 `to_json()` 키가 snake_case이고 Java 직렬화기가 같은 snake_case 키를 쓴다(Task 5 parity가 검사). `sql_templates(meta, keep)`(Python) ↔ `sqlTemplates(Meta, List<String>)`(Java) 키 집합 동일. `park_until_converged`(Python) ↔ `parkUntilConverged`(Java) 같은 의사코드·같은 기대값(5회). `InvokeLauncher.Spec`은 Task 8 정의, Task 9 `invoke`가 소비. `shared_sut` 이름은 Task 1 정의, Task 14 소비. `REASON_PREFIXES`는 Task 7 정의, Global Constraints와 같다.
 4. **Review Focus** 5건의 고정 테스트: `REQ-301d`(ops. 접두, Task 4), `REQ-315b`(기본값, Task 6), `REQ-337a` zone 케이스(Task 9), `REQ-314c` kebab(Task 0), `REQ-347a` JobRunr 단독(Task 14).
 
@@ -1270,3 +1433,38 @@ Plan complete and saved to `docs/superpowers/plans/2026-10-19-dbjob-blackbox-sup
 | `test.db.url` | run-dbjob-tests | 1차 Db | run 스키마(공유) / `--db-url` |
 | `test.schema.*`, `test.db.admin.*` | 2차와 동일 | TestSchema | 2차 부록 A.2 |
 | `test.batch.*` | 1차와 동일 | BatchLauncher·run record | 1차 |
+
+## 부록 B. 3-벤더 리뷰 반영 내역 (plan, 1라운드 — 2026-10-19)
+
+GPT(kiro gpt-5.6-terra), Gemini 슬롯(kiro glm-5), Claude Sonnet. 전 건 수용.
+
+| 지적 | 판정 | 반영 |
+|---|---|---|
+| G1 JUnit 병렬 설정 | 반영 | Global Constraints 값, Task 2 fixture·Task 17 examples 파일, Task 3 D5 사전 단언 |
+| G2 run record 쓰기 | 반영 | Global Constraints 상태 규칙, Task 9 구현·selftest(순서·TIMEOUT·tid 교체), Task 3 D5·D8이 이 실행의 record만 선택 |
+| G3 diagnostic 분리 | 반영 | `blackbox/diagnostic/` 패키지, Task 3 선택자 `blackbox_tests()` + self-check, Task 17 위치 |
+| G4 스케줄별 연산 | 반영 | `startup_fires_immediately(schedule)`·`trigger_steps(kind, schedule)`(Py·Java·parity `startup:` 줄·fake), Task 7 같은 어댑터의 즉시/비즉시 스케줄 테스트. 요구사항 REQ-301a 멤버 목록 동기화 |
+| L1 FIXTURES 메타 블록 | 반영 | Task 2 코드 블록 + 키 확인 절차 |
+| L2 INFRA_DDL_MARKERS | 반영 | Task 8 "기존 세 항목 유지 + 덧붙임" |
+| L3 자기검토 문구 | 반영 | 검증 진술(스크립트 대조) + 구현 중 매트릭스 재대조 |
+| L4 Task 0 수 표현 | 반영 | "기준 137 + 신규 check" |
+| L5 lint 미존재 파일 | 반영 | `missing_targets`, 건너뜀 명시, Task 18에서 0 요구 |
+| C1 시각 회피 예시 | 반영 | self-check 03:30 일요일(W < 1800 ≤ 2400)로 abort, 요구사항 REQ-396c 문구 동기화 |
+| C2 `--skill` 단일 값 | 반영 | Global Constraints, Task 8 스위트별 호출(다른 task에는 반복 `--skill` 없음 — 감사함) |
+| C3 3인자 check·헬퍼 | 반영 | "공통 selftest 헬퍼" 절, 모든 snippet 3인자, 골든 부재 시 커밋된 입력 사용 |
+| C4 레지스트리 원소 타입 | 반영 | 클래스로 통일, 시그니처 일괄 |
+| C5 완료 열거 이름 | 반영 | `DONE_OK/DONE_ERR/PENDING/GONE`, lint 양성 check. spec §4.2·요구사항 REQ-331~333 동기화 |
+| C6 psql argv | 반영 | `-tA`,`-c` 분리, Task 1 정본 단위 check, Task 14·요구사항 REQ-354c·spec §3.2 동기화 |
+| C7 `dbjob-startup.json` 제외 | 반영 | Task 6 `detect_sched._isolation` + check(다른 스킬에 같은 목록 없음 확인) |
+| C8 DDL 출처 | 반영 | URL 2개 HTTP 200·sha256 기록, upstream 원문 커밋 + 해시 check |
+| C9 REQ-315c 이동 | 반영 | Task 7 |
+| C10 REQ-338c·340 소유 | 반영 | 338c → Task 9, 340 소유 = generate-scheduled-tests(요구사항 부록 B·매트릭스 동기화) |
+| C11 `override` 하위 사유 | 반영 | `injection_sub_reason()`, 하위 사유별 selftest |
+| C12 정적 소스 추가 | 반영 | `persistent-coexist/`, `zone-seoul/` |
+| C13 발췌 컴파일·D1 구체화 | 반영 | Task 9 Step 5, Task 11 Step 5, Task 3 D1 ①~④ |
+| C14 D2a/D2b id·사전 조건·Task 17 기준 | 반영 | `--case` id 목록, D2b 선행 exec 확인, Task 17 Step 4 = D1~D15 |
+| C15 SKIP 0 범위·classpath | 반영 | D17·Task 18 세 스위트 SKIP 0(요구사항 REQ-395b 동기화), Task 9·10 `mvn dependency:build-classpath` |
+| C16 골든 입력 | 반영 | 커밋된 입력 사본, CI `compat-py39` 동작 명시 |
+| C17 외부 루프 명세 선행 | 반영 | Task 3 diagnostic 명세·핵심 단언, Global Constraints 산출 시점 |
+| C18 Task 13 변경점 | 반영 | 파일별 정규식·형식·stem·접미사 + 양성/음성 check |
+| C19 `shared_sut` 인터페이스 | 반영 | `show_databases=None`, `registered_schemas`, `SharedState` 필드 |
