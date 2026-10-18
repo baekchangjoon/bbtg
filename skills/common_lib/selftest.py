@@ -459,6 +459,40 @@ else:
 _pos.environ.pop("FAKE_COMPOSE_JSON", None)
 
 
+# REQ-204: 설정 해석 우선순위 (--prop > application-<p> > application > 플레이스홀더 기본값)
+try:
+    from common_lib import spring_props as _sprops  # noqa: E402
+except ImportError:
+    _sprops = None
+_sp_root = Path(tempfile.mkdtemp())
+(_sp_root / "src/main/resources").mkdir(parents=True)
+(_sp_root / "src/main/resources/application.yml").write_text(
+    "a:\n  t: base   # 주석\n  dup: first\n  dup: second\n  m: {x: 1, y: \"two\"}\n  l:\n    - p\n    - q\nb.c: \"#q\"\n---\nspring:\n  config:\n    activate:\n      on-profile: qa\na:\n  t: qa-doc\n",
+    encoding="utf-8")
+(_sp_root / "src/main/resources/application-dev.yml").write_text("a:\n  t: dev\n", encoding="utf-8")
+(_sp_root / "src/main/resources/application-ops.properties").write_text("a.t=ops\n", encoding="utf-8")
+if _sprops is None:
+    check("REQ-204a: common_lib.spring_props 모듈 존재", False, True)
+else:
+    _ps_dev = _sprops.resolve(_sp_root, ["dev"], {})
+    check("REQ-204a: --spring-profile dev → name dev, source profile:dev", _ps_dev.expand("${a.t}")[:2], ("dev", "profile:dev"))
+    check("REQ-204a: 프로필 없음 → application", _sprops.resolve(_sp_root, [], {}).get("a.t"), ("base", "application"))
+    check("REQ-204a: 뒤에 준 프로필 우선 (dev, ops → ops)", _sprops.resolve(_sp_root, ["dev", "ops"], {}).get("a.t"), ("ops", "profile:ops"))
+    check("REQ-204a: yml on-profile 문서는 그 프로필 계층", _sprops.resolve(_sp_root, ["qa"], {}).get("a.t"), ("qa-doc", "profile:qa"))
+    check("REQ-204b: --prop 최우선 (dev + a.t=cli → cli, prop)", _sprops.resolve(_sp_root, ["dev"], {"a.t": "cli"}).expand("${a.t}")[:2], ("cli", "prop"))
+    _ps_base = _sprops.resolve(_sp_root, [], {})
+    check("REQ-204c: ${a.none:fallback} → fallback, default", _ps_base.expand("${a.none:fallback}"), ("fallback", "default", []))
+    check("REQ-204c: 미해석 키 목록", _ps_base.expand("${missing.group}"), (None, None, ["missing.group"]))
+    check("REQ-204c: #{'${a.t}'} SpEL 감싸기 해석", _ps_base.expand("#{'${a.t}'}")[:2], ("base", "application"))
+    check("REQ-204c: 리터럴은 그대로 (출처 None)", _ps_base.expand("orders"), ("orders", None, []))
+    check("REQ-204c: 같은 파일 중복 키는 뒤의 값 (setdefault 아님)", _ps_base.get("a.dup")[0], "second")
+    check("REQ-204c: 인라인 맵·따옴표·리스트·따옴표 안 #", (_ps_base.get("a.m.x")[0], _ps_base.get("a.m.y")[0], _ps_base.get("a.l[1]")[0], _ps_base.get("b.c")[0]),
+          ("1", "two", "q", "#q"))
+    check("REQ-204c: 부모와 같은 들여쓰기 리스트 + 맵 항목", _sprops.parse_yaml("a:\n  l:\n  - p\n  - name: n1\n    v: 2\n  k: z\n"),
+          [{"a.l[0]": "p", "a.l[1].name": "n1", "a.l[1].v": "2", "a.k": "z"}])
+    check("REQ-204b: parse_cli_props", _sprops.parse_cli_props(["k=v=w", "x="]), {"k": "v=w", "x": ""})
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""inspect-batch CLI (spec §4.1) — Spring Batch Job / Runner + @Scheduled / Quartz 진입점."""
+"""inspect-batch CLI (spec §4.1) — Spring Batch Job / Runner + @Scheduled / Quartz + 메시지 리스너 진입점."""
 from __future__ import annotations
 import argparse, importlib.util, json, sys
 from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent))
 from common_lib.source_parser import JavaParser  # noqa: E402
+from common_lib import spring_props  # noqa: E402
 
 
 def _load(name):
@@ -18,10 +19,11 @@ def _load(name):
 
 safety, detect, render = _load("safety"), _load("detect"), _load("render")
 detect_sched = _load("detect_sched")
+detect_listener = _load("detect_listener")
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Spring Batch Job / Runner / @Scheduled / Quartz 정적 탐지")
+    ap = argparse.ArgumentParser(description="Spring Batch Job / Runner / @Scheduled / Quartz / 메시지 리스너 정적 탐지")
     ap.add_argument("--path", required=True)
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--list", action="store_true")
@@ -29,32 +31,51 @@ def main():
     g.add_argument("--runner")
     g.add_argument("--scheduled", help="@Scheduled 진입점 FQN#method")
     g.add_argument("--quartz", help="Quartz Job key group.name")
+    g.add_argument("--listener", help="@KafkaListener/@RabbitListener 진입점 FQN#method")
     ap.add_argument("--external-calls", help="find-external-calls 산출물 JSON — external_isolation 확정")
     ap.add_argument("--parallel-override", help="partitioned[:key] | shared_scan | unknown")
     ap.add_argument("--prefer-property", action="store_true", help="externalized 진입점의 주입 경로 테스트를 생성하지 않는다")
     ap.add_argument("--isolation", choices=["db-per-test", "lock"], help="병렬 격리 모드 강제 (기본: 판정값)")
+    ap.add_argument("--listener-isolation", choices=["shared_correlated", "isolated_instance", "serialized"],
+                    help="리스너 격리 모드 강제 (--listener 와 함께만)")
+    ap.add_argument("--spring-profile", action="append", default=[], help="설정 해석 프로필 (반복 가능, 뒤가 우선)")
+    ap.add_argument("--prop", action="append", default=[], help="설정 값 지정 key=value (반복 가능, 최우선)")
     ap.add_argument("--output", default=".bbtg/artifacts/batch-map")
     ap.add_argument("--no-save", action="store_true")
     a = ap.parse_args()
+    if a.listener_isolation and not a.listener:
+        ap.error("--listener-isolation 은 --listener 와 함께만 쓸 수 있습니다")
+    try:
+        cli_props = spring_props.parse_cli_props(a.prop)
+    except ValueError as exc:
+        ap.error(str(exc))
     root = Path(a.path).resolve()
+    props = spring_props.resolve(root, a.spring_profile, cli_props)
     src_root = root / "src" / "main" / "java"
     parser = JavaParser()
     build = "".join(p.read_text(encoding="utf-8", errors="replace") for p in (root / "pom.xml", root / "build.gradle", root / "build.gradle.kts") if p.exists())
     out_dir = root / a.output
     if a.list:
         eps = detect.scan_entry_points(src_root, parser) + detect_sched.scan_scheduled(src_root, parser, root)
+        eps += detect_listener.scan_listeners(src_root, parser, root, detect_sched, props)
         kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in ("batch_job", "runner", "scheduled_method", "quartz_job")}
-        result = {"entry_points": eps, "kinds": kinds, "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS)}
+        listeners = sum(1 for e in eps if e["kind"] == "message_listener")
+        if listeners:                                   # 1·2차 앱의 kinds 집계는 그대로 둔다 (REQ-215a)
+            kinds["message_listener"] = listeners
+        result = {"entry_points": eps, "kinds": kinds,
+                  "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS)}
         print(json.dumps(result, ensure_ascii=False, indent=2))
         if not eps:
-            print("배치 진입점 없음: %s 아래에 JobBuilder(5.x) Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈이 없습니다" % src_root, file=sys.stderr)
+            print("배치 진입점 없음: %s 아래에 JobBuilder(5.x) Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈, 메시지 리스너가 없습니다" % src_root, file=sys.stderr)
             sys.exit(2)
         if not a.no_save:
             out_dir.mkdir(parents=True, exist_ok=True)
             (out_dir / "index.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         return
     try:
-        if a.scheduled or a.quartz:
+        if a.listener:
+            job = detect_listener.analyze_listener(a.listener, src_root, parser, build, root, detect_sched, props, isolation=a.listener_isolation)
+        elif a.scheduled or a.quartz:
             fn = detect_sched.analyze_scheduled if a.scheduled else detect_sched.analyze_quartz
             job = fn(a.scheduled or a.quartz, src_root, parser, build, root, prefer_property=a.prefer_property, isolation=a.isolation)
         else:

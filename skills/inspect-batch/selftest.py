@@ -887,6 +887,268 @@ check("REQ-110a: CLI --parallel-override 적용", _json_of(_cov.stdout)["paralle
 _cfp = _cli(["--scheduled", _SETTLE], _lroot)
 check("REQ-110a: Fast path — 이전 override 보존", _json_of(_cfp.stdout)["parallel_safety"]["verdict"], "unknown")
 
+# ─── 메시지 리스너 탐지 (3a차 REQ-201~207, 213) ───────────────────────────────
+from common_lib import spring_props as _sprops  # noqa: E402
+try:
+    detect_listener = _load("detect_listener")
+except (FileNotFoundError, OSError):
+    detect_listener = None
+_REPO = _SKILL.parent.parent
+_LFIX = _REPO / "tests" / "springboot-listener"
+_LSTATIC = _REPO / "tests" / "validate-fixtures" / "listener-static"
+_LPKG = "com.example.order.listener."
+
+
+def _lis(root, name, profiles=(), cli_props=None, isolation=None):
+    if detect_listener is None:
+        return {}
+    root = Path(root)
+    build = (root / "pom.xml").read_text(encoding="utf-8") if (root / "pom.xml").exists() else ""
+    props = _sprops.resolve(root, list(profiles), cli_props or {})
+    try:
+        return detect_listener.analyze_listener(name, root / "src" / "main" / "java", PARSER, build, root, detect_sched, props, isolation=isolation)
+    except Exception as exc:                  # 미구현(red) 단계에서도 나머지 체크가 돌도록
+        return {"_error": repr(exc)}
+
+
+def _lscan(root, profiles=(), cli_props=None):
+    if detect_listener is None:
+        return []
+    root = Path(root)
+    try:
+        return detect_listener.scan_listeners(root / "src" / "main" / "java", PARSER, root, detect_sched, _sprops.resolve(root, list(profiles), cli_props or {}))
+    except Exception as exc:
+        return [{"_error": repr(exc)}]
+
+
+def _dig(d, *keys):
+    for k in keys:
+        if not isinstance(d, dict):
+            return None
+        d = d.get(k)
+    return d
+
+
+def _sub(d, keys):
+    return {k: d.get(k) for k in keys} if isinstance(d, dict) else None
+
+
+_KIMP = "package com.example.k;\nimport org.springframework.kafka.annotation.*; import org.springframework.stereotype.Component; import org.springframework.messaging.handler.annotation.*;\n"
+_RIMP = "package com.example.r;\nimport org.springframework.amqp.rabbit.annotation.*; import org.springframework.stereotype.Component;\n"
+
+# REQ-201 / REQ-202: --list 행 (fixture)
+_lrows = _lscan(_LFIX)
+_lk = sorted(r.get("name", "") for r in _lrows if r.get("kind") == "message_listener" and r.get("broker") == "kafka")
+check("REQ-201a: fixture Kafka 리스너 6건 message_listener/kafka", _lk, sorted(_LPKG + n for n in (
+    "OrderEventListener#onOrderCreated", "PaymentListener#onPayment", "StatsListener#onPageView",
+    "AuditListener#onAudit", "CouponListener#onCoupon", "SlowListener#onSlow")))
+_lrb = sorted(r.get("name", "") for r in _lrows if r.get("kind") == "message_listener" and r.get("broker") == "rabbitmq")
+check("REQ-202a: fixture Rabbit 리스너 3건 message_listener/rabbitmq", _lrb, sorted(_LPKG + n for n in (
+    "InventoryListener#onStock", "TallyListener#onTally", "SlowRabbitListener#onSlow")))
+check("REQ-201a: --list 행에 destination", next((r.get("destination") for r in _lrows if r.get("name") == _LPKG + "OrderEventListener#onOrderCreated"), None), "orders")
+
+# REQ-201b: 클래스 수준 @KafkaListener + @KafkaHandler 2개
+_mh_root = _project({"com/example/k/Multi.java": _KIMP + """@Component
+@KafkaListener(topics = "t", groupId = "g-multi")
+public class Multi {
+    @KafkaHandler public void onString(String message) { }
+    @KafkaHandler public void onInteger(Integer number) { }
+    public void helper() { }
+}"""}, app_yml="")
+_mh_rows = sorted(r.get("name", "") for r in _lscan(_mh_root))
+check("REQ-201b: 클래스 수준 리스너 + @KafkaHandler 2개 → 진입점 2건", _mh_rows, ["com.example.k.Multi#onInteger", "com.example.k.Multi#onString"])
+_mh_a, _mh_b = _lis(_mh_root, "com.example.k.Multi#onString"), _lis(_mh_root, "com.example.k.Multi#onInteger")
+check("REQ-201b: 두 진입점 모두 destination.name == t, group 상속, competing_peers 비어 있음",
+      (_dig(_mh_a, "destination", "name"), _dig(_mh_b, "destination", "name"), _dig(_mh_a, "group", "id"), _mh_a.get("competing_peers"), _mh_b.get("competing_peers")),
+      ("t", "t", "g-multi", [], []))
+check("REQ-201b: @KafkaHandler 페이로드 타입", (_dig(_mh_a, "payload", "type"), _dig(_mh_b, "payload", "type")), ("String", "Integer"))
+check("REQ-201b: 정적 MultiHandler 도 2건", sorted(n for n in (r.get("name", "") for r in _lscan(_LSTATIC)) if "MultiHandler" in n),
+      ["com.example.stat.MultiHandler#onInteger", "com.example.stat.MultiHandler#onString"])
+
+# REQ-201c: batch-map 이름 규칙 (fixture)
+_lo = _lis(_LFIX, _LPKG + "OrderEventListener#onOrderCreated")
+check("REQ-201c: kind/broker/name", (_lo.get("kind"), _lo.get("broker"), _lo.get("name")), ("message_listener", "kafka", _LPKG + "OrderEventListener#onOrderCreated"))
+check("REQ-201c: file_stem / pascal_name", (_lo.get("file_stem"), _lo.get("pascal_name")), ("order-event-listener-on-order-created", "OrderEventListenerOnOrderCreated"))
+check("REQ-201c: start_method.signature + transactional", (_dig(_lo, "start_method", "signature"), _dig(_lo, "start_method", "transactional"), _dig(_lo, "start_method", "async")),
+      ("void onOrderCreated(OrderCreated event)", True, False))
+check("REQ-201c: payload record 컴포넌트", (_dig(_lo, "payload", "type"), _dig(_lo, "payload", "fields")),
+      (_LPKG + "OrderCreated", [{"name": "orderId", "java_type": "String"}, {"name": "amount", "java_type": "BigDecimal"}]))
+check("REQ-201c: Task 4 판정 필드 기본값", (_dig(_lo, "correlation", "mode"), _dig(_lo, "completion", "mode"), _dig(_lo, "isolation", "mode"), _lo.get("competing_peers"), _lo.get("fanout_peers")),
+      ("uncertain", "offset_commit", "serialized", [], []))
+check("REQ-201c: container 기본 팩토리·ack_mode", (_dig(_lo, "container", "factory"), _dig(_lo, "container", "ack_mode")), ("kafkaListenerContainerFactory", "BATCH"))
+
+# REQ-201d: 다중 토픽 (정적 소스 MultiTopic)
+_lmt = _lis(_LSTATIC, "com.example.stat.MultiTopic#onMulti")
+check("REQ-201d: topics={m1,m2} → name m1, extra_topics [m2]", (_dig(_lmt, "destination", "name"), _dig(_lmt, "destination", "extra_topics")), ("m1", ["m2"]))
+
+# REQ-202b: @QueueBinding route + DLQ (fixture InventoryListener)
+_li = _lis(_LFIX, _LPKG + "InventoryListener#onStock")
+check("REQ-202b: broker rabbitmq, destination.name = 해석된 큐", (_li.get("broker"), _dig(_li, "destination", "name"), _dig(_li, "destination", "property")), ("rabbitmq", "stock.q", "app.rabbit.stock-queue"))
+check("REQ-202b: routes.input", _dig(_li, "rabbit", "routes", "input"),
+      {"vhost": "/", "exchange": "inventory", "exchange_type": "topic", "routing_key": "stock.updated", "queue": "stock.q", "binding_arguments": {}})
+check("REQ-202b: queue_arguments 에 x-dead-letter-exchange", _dig(_li, "rabbit", "queue_arguments"),
+      {"x-dead-letter-exchange": "inventory.dlx", "x-dead-letter-routing-key": "stock.dead"})
+check("REQ-202b: routes.dlq (Binding 빈으로 큐 대응)", _dig(_li, "rabbit", "routes", "dlq"),
+      {"vhost": "/", "exchange": "inventory.dlx", "exchange_type": "direct", "routing_key": "stock.dead", "queue": "stock.dlq", "binding_arguments": {}})
+check("REQ-202b: ack_mode 기본 AUTO, container.factory", (_dig(_li, "rabbit", "ack_mode"), _dig(_li, "container", "factory")), ("AUTO", "retryingFactory"))
+
+# REQ-202c: queuesToDeclare / queues → 기본 exchange
+_lt = _lis(_LFIX, _LPKG + "TallyListener#onTally")
+check("REQ-202c: queuesToDeclare=@Queue(${…}) → exchange '' + routing_key 큐", (_dig(_lt, "rabbit", "routes", "input", "exchange"), _dig(_lt, "rabbit", "routes", "input", "routing_key"), _dig(_lt, "destination", "name")),
+      ("", "tally.q", "tally.q"))
+_lsr = _lis(_LFIX, _LPKG + "SlowRabbitListener#onSlow")
+check("REQ-202c: queues=\"slow.q\" → exchange '' + routing_key slow.q", (_dig(_lsr, "rabbit", "routes", "input", "exchange"), _dig(_lsr, "rabbit", "routes", "input", "routing_key"), _dig(_lsr, "rabbit", "routes", "dlq")),
+      ("", "slow.q", None))
+
+# REQ-202d: @SendTo 기본 exchange 회신
+_ldr = _lis(_LSTATIC, "com.example.stat.DefaultExchangeReply#onRequest")
+check("REQ-202d: @SendTo(\"replyQueue\") → routes.reply.observe unsupported", (_dig(_ldr, "rabbit", "routes", "reply", "observe"), _dig(_ldr, "rabbit", "routes", "reply", "routing_key")), ("unsupported", "replyQueue"))
+check("REQ-202d: 기본 exchange 회신 경고", any("기본 exchange" in w for w in _ldr.get("warnings") or []), True)
+_rx_root = _project({"com/example/r/Rx.java": _RIMP + """import org.springframework.messaging.handler.annotation.SendTo;
+@Component public class Rx {
+    @RabbitListener(queues = {"in.q"}) @SendTo("out.ex/out.key") public String on(String s) { return s; }
+    @RabbitListener(queues = "plain.q") public void plain(org.springframework.amqp.core.Message m) { }
+}"""}, app_yml="")
+_rx = _lis(_rx_root, "com.example.r.Rx#on")
+check("REQ-202d: @SendTo(\"ex/key\") → reply route 분해 (observe 없음)", (_dig(_rx, "rabbit", "routes", "reply", "exchange"), _dig(_rx, "rabbit", "routes", "reply", "routing_key"), _dig(_rx, "rabbit", "routes", "reply", "observe")),
+      ("out.ex", "out.key", None))
+check("REQ-202c: queues = {\"in.q\"} 배열 + Rabbit Message 페이로드는 String", (_dig(_rx, "destination", "name"), _dig(_lis(_rx_root, "com.example.r.Rx#plain"), "payload", "type")), ("in.q", "String"))
+
+# REQ-203: 목적지·group 해석
+check("REQ-203a: ${app.kafka.order-topic} → orders, externalized, application", _sub(_lo.get("destination"), ("name", "externalized", "property", "source")),
+      {"name": "orders", "externalized": True, "property": "app.kafka.order-topic", "source": "application"})
+check("REQ-203a: group order-svc / groupId", (_dig(_lo, "group", "id"), _dig(_lo, "group", "source")), ("order-svc", "groupId"))
+_lp = _lis(_LFIX, _LPKG + "PaymentListener#onPayment")
+check("REQ-203b: topics=\"payments\" → externalized false", (_dig(_lp, "destination", "name"), _dig(_lp, "destination", "externalized")), ("payments", False))
+_gr_root = _project({"com/example/k/G.java": _KIMP + """@Component public class G {
+    @KafkaListener(topics = "g1", groupId = "by-attr", id = "by-id") public void a(String m) { }
+    @KafkaListener(topics = "g2", id = "by-id") public void b(String m) { }
+    @KafkaListener(topics = "g3") public void c(String m) { }
+    @KafkaListener(topics = "g4", properties = {"group.id=by-prop"}) public void d(String m) { }
+    @KafkaListener(topics = "g5", id = "not-group", idIsGroup = false) public void e(String m) { }
+}"""}, app_yml="spring:\n  kafka:\n    consumer:\n      group-id: by-default\n")
+check("REQ-203c: groupId 우선", _sub(_lis(_gr_root, "com.example.k.G#a").get("group"), ("id", "source")), {"id": "by-attr", "source": "groupId"})
+check("REQ-203c: id (idIsGroup 기본 true)", _sub(_lis(_gr_root, "com.example.k.G#b").get("group"), ("id", "source")), {"id": "by-id", "source": "id"})
+check("REQ-203c: spring.kafka.consumer.group-id", _sub(_lis(_gr_root, "com.example.k.G#c").get("group"), ("id", "source")), {"id": "by-default", "source": "consumer-group-id"})
+check("REQ-203c: properties group.id", _sub(_lis(_gr_root, "com.example.k.G#d").get("group"), ("id", "source")), {"id": "by-prop", "source": "properties"})
+check("REQ-203c: idIsGroup=false 면 id 를 건너뜀", _sub(_lis(_gr_root, "com.example.k.G#e").get("group"), ("id", "source")), {"id": "by-default", "source": "consumer-group-id"})
+check("REQ-203c: container.id 기록", _dig(_lis(_gr_root, "com.example.k.G#e"), "container", "id"), "not-group")
+_lmg = _lis(_LSTATIC, "com.example.stat.MissingGroupListener#onMissing")
+check("REQ-203d: groupId=${missing.group} 미해석 → unsupported + 사유에 키", (_lmg.get("generation"), any("missing.group" in r for r in _lmg.get("generation_reasons") or [])), ("unsupported", True))
+check("REQ-203d: 미해석 group.id 는 unknown", _dig(_lmg, "group", "id"), "unknown")
+_nt_root = _project({"com/example/k/N.java": _KIMP + """@Component public class N {
+    @KafkaListener(topics = "${no.such.topic}", groupId = "g") public void a(String m) { }
+}"""}, app_yml="")
+_nt = _lis(_nt_root, "com.example.k.N#a")
+check("REQ-203d: 미해석 목적지 → unsupported + 사유에 키", (_nt.get("generation"), any("no.such.topic" in r for r in _nt.get("generation_reasons") or []), _dig(_nt, "destination", "name")), ("unsupported", True, "unknown"))
+check("REQ-203d: --prop 으로 해석하면 supported", (_lis(_nt_root, "com.example.k.N#a", cli_props={"no.such.topic": "x"}).get("generation")), "supported")
+_lgp = _lis(_LSTATIC, "com.example.stat.GroupPropListener#onAttr")
+check("REQ-203e: groupId 가 properties group.id 보다 우선", _sub(_lgp.get("group"), ("id", "source")), {"id": "g-attr", "source": "groupId"})
+_ao_root = _project({"com/example/k/A.java": _KIMP + """@Component public class A {
+    @KafkaListener(topics = "ao1", groupId = "g1", properties = "auto.offset.reset=latest") public void a(String m) { }
+    @KafkaListener(topics = "ao2", groupId = "g2") public void b(String m) { }
+}"""}, app_yml="spring:\n  kafka:\n    consumer:\n      auto-offset-reset: earliest\n")
+_ao_none = _project({"com/example/k/A.java": _KIMP + """@Component public class A {
+    @KafkaListener(topics = "ao3", groupId = "g3") public void c(String m) { }
+}"""}, app_yml="")
+check("REQ-203f: auto.offset.reset 우선순위 (리스너 properties > consumer 프로퍼티 > latest)",
+      (_dig(_lis(_ao_root, "com.example.k.A#a"), "group", "auto_offset_reset"), _dig(_lis(_ao_root, "com.example.k.A#b"), "group", "auto_offset_reset"),
+       _dig(_lis(_ao_none, "com.example.k.A#c"), "group", "auto_offset_reset")), ("latest", "earliest", "latest"))
+check("REQ-203f: 정적 EarliestListener → earliest", _dig(_lis(_LSTATIC, "com.example.stat.EarliestListener#onEarly"), "group", "auto_offset_reset"), "earliest")
+
+# REQ-204a: --spring-profile 이 목적지 해석에 반영된다
+_pf_root = _project({"com/example/k/P.java": _KIMP + """@Component public class P {
+    @KafkaListener(topics = "${a.t}", groupId = "g") public void a(String m) { }
+    @KafkaListener(topics = "${a.none:fallback}", groupId = "g2") public void b(String m) { }
+}"""}, app_yml="a:\n  t: base\n")
+(_pf_root / "src/main/resources/application-dev.yml").write_text("a:\n  t: dev\n", encoding="utf-8")
+check("REQ-204a: --spring-profile dev → destination dev/profile:dev", _sub(_lis(_pf_root, "com.example.k.P#a", profiles=["dev"]).get("destination"), ("name", "source")), {"name": "dev", "source": "profile:dev"})
+check("REQ-204b: --prop a.t=cli → cli/prop", _sub(_lis(_pf_root, "com.example.k.P#a", profiles=["dev"], cli_props={"a.t": "cli"}).get("destination"), ("name", "source")), {"name": "cli", "source": "prop"})
+check("REQ-204c: ${a.none:fallback} → fallback/default", _sub(_lis(_pf_root, "com.example.k.P#b").get("destination"), ("name", "source", "default")), {"name": "fallback", "source": "default", "default": "fallback"})
+
+# REQ-205: 오류 처리
+check("REQ-205a: Order DefaultErrorHandler + FixedBackOff(200,2) → max_attempts 3 + orders.DLT",
+      (_dig(_lo, "error_handling", "handler"), _dig(_lo, "error_handling", "backoff"), _dig(_lo, "error_handling", "dlt", "topic")),
+      ("DefaultErrorHandler", {"kind": "fixed", "interval_ms": 200, "max_attempts": 3}, "orders.DLT"))
+check("REQ-205a: non_retryable 에 InvalidOrderException FQN", _dig(_lo, "error_handling", "non_retryable"), [_LPKG + "InvalidOrderException"])
+check("REQ-205a: Payment 도 같은 빈 → max_attempts 3, payments.DLT", (_dig(_lp, "error_handling", "backoff", "max_attempts"), _dig(_lp, "error_handling", "dlt", "topic")), (3, "payments.DLT"))
+_lam_root = _project({"com/example/k/L.java": _KIMP + """@Component public class L {
+    @KafkaListener(topics = "lam", groupId = "g") public void a(String m) { }
+}""", "com/example/k/Cfg.java": """package com.example.k;
+import org.springframework.context.annotation.*; import org.springframework.kafka.listener.*; import org.springframework.util.backoff.*;
+@Configuration public class Cfg {
+    @Bean public DefaultErrorHandler eh(org.springframework.kafka.core.KafkaTemplate<Object, Object> t) {
+        return new DefaultErrorHandler(new DeadLetterPublishingRecoverer(t, (rec, ex) -> new org.apache.kafka.common.TopicPartition(rec.topic() + ".bad", rec.partition())),
+                new ExponentialBackOff(100L, 2.0));
+    }
+}"""}, app_yml="")
+_lam = _lis(_lam_root, "com.example.k.L#a")
+check("REQ-205b: DLPR 목적지 리졸버 람다 → dlt.topic unknown + 경고", (_dig(_lam, "error_handling", "dlt", "topic"), any("리졸버" in w for w in _lam.get("warnings") or [])), ("unknown", True))
+check("REQ-205b: ExponentialBackOff → kind exponential", _sub(_dig(_lam, "error_handling", "backoff"), ("kind", "interval_ms")), {"kind": "exponential", "interval_ms": 100})
+check("REQ-205c: Inventory retry 3 + RejectAndDontRequeueRecoverer", _sub(_dig(_li, "error_handling", "retry"), ("max_attempts", "recoverer")), {"max_attempts": 3, "recoverer": "RejectAndDontRequeueRecoverer"})
+check("REQ-205c: Inventory error_handling.dlq 큐", _dig(_li, "error_handling", "dlq", "queue"), "stock.dlq")
+_rr_root = _project({"com/example/r/P.java": _RIMP + """@Component public class P {
+    @RabbitListener(queues = "p.q") public void on(String s) { }
+}"""}, app_yml="spring:\n  rabbitmq:\n    listener:\n      simple:\n        retry:\n          enabled: true\n          max-attempts: 4\n")
+check("REQ-205c: spring.rabbitmq.listener.simple.retry.* 프로퍼티", _sub(_dig(_lis(_rr_root, "com.example.r.P#on"), "error_handling", "retry"), ("max_attempts", "recoverer", "source")),
+      {"max_attempts": 4, "recoverer": "RejectAndDontRequeueRecoverer", "source": "properties"})
+_lc = _lis(_LFIX, _LPKG + "CouponListener#onCoupon")
+check("REQ-205a: @RetryableTopic → retryable_topic + dlt coupons-dlt", (_sub(_dig(_lc, "error_handling", "retryable_topic"), ("attempts", "backoff_ms", "dlt_topic_suffix")), _dig(_lc, "error_handling", "dlt", "topic")),
+      ({"attempts": 2, "backoff_ms": 200, "dlt_topic_suffix": "-dlt"}, "coupons-dlt"))
+
+# REQ-206a: 회신
+check("REQ-206a: Payment @SendTo → reply.destination payment-results", _dig(_lp, "reply", "destination"), "payment-results")
+check("REQ-206a: @SendTo 없으면 reply null", _lo.get("reply", "missing"), None)
+
+# REQ-207: 직렬화
+check("REQ-207a: ErrorHandlingDeserializer + delegate JsonDeserializer", _sub(_lo.get("serialization"), ("format", "error_handling_deserializer", "type_header")),
+      {"format": "json", "error_handling_deserializer": True, "type_header": None})
+_sd_root = _project({"com/example/k/S.java": _KIMP + """@Component public class S {
+    @KafkaListener(topics = "s", groupId = "g") public void a(String m) { }
+}"""}, app_yml="spring:\n  kafka:\n    consumer:\n      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer\n")
+check("REQ-207b: StringDeserializer → string", _sub(_lis(_sd_root, "com.example.k.S#a").get("serialization"), ("format", "error_handling_deserializer")), {"format": "string", "error_handling_deserializer": False})
+_th_root = _project({"com/example/k/T.java": _KIMP + """import org.apache.kafka.clients.consumer.ConsumerRecord;
+@Component public class T {
+    @KafkaListener(topics = "th", groupId = "g") public void a(ConsumerRecord<String, Evt> rec, @Header("x") String h) { }
+}""", "com/example/k/Evt.java": "package com.example.k;\npublic class Evt { private String code; private static final long X = 1; private Long count; }"},
+    app_yml="spring:\n  kafka:\n    consumer:\n      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer\n")
+_th = _lis(_th_root, "com.example.k.T#a")
+check("REQ-207c: JsonDeserializer + 기본 타입 없음 + type header → type_header DTO FQN", _sub(_th.get("serialization"), ("format", "type_header", "type_headers")),
+      {"format": "json", "type_header": "com.example.k.Evt", "type_headers": True})
+check("REQ-207c: ConsumerRecord<K,V> → V, @Header 제외, 클래스 필드(static 제외)", (_dig(_th, "payload", "type"), _dig(_th, "payload", "fields")),
+      ("com.example.k.Evt", [{"name": "code", "java_type": "String"}, {"name": "count", "java_type": "Long"}]))
+check("REQ-207d: Rabbit Jackson2JsonMessageConverter 빈 → json", _dig(_li, "serialization", "format"), "json")
+check("REQ-207d: 변환기 빈 없음 → string", _dig(_lis(_rr_root, "com.example.r.P#on"), "serialization", "format"), "string")
+
+# REQ-213a: JMS/SQS 정적 탐지
+_srows = {r.get("name"): r for r in _lscan(_LSTATIC)}
+_jr, _sr = _srows.get("com.example.stat.JmsLegacyListener#onLegacy") or {}, _srows.get("com.example.stat.SqsListenerX#onMessage") or {}
+check("REQ-213a: --list JMS 행", (_jr.get("broker"), _jr.get("destination"), _jr.get("runtime_verified"), _jr.get("generation")), ("jms", "legacy", False, "unsupported"))
+check("REQ-213a: --list SQS 행", (_sr.get("broker"), _sr.get("destination"), _sr.get("runtime_verified"), _sr.get("generation")), ("sqs", "q", False, "unsupported"))
+_lj = _lis(_LSTATIC, "com.example.stat.JmsLegacyListener#onLegacy")
+check("REQ-213a: JMS batch-map 사유", (_lj.get("broker"), _dig(_lj, "destination", "name"), _lj.get("runtime_verified"), _lj.get("generation"), any("런타임 미검증" in r for r in _lj.get("generation_reasons") or [])),
+      ("jms", "legacy", False, "unsupported", True))
+check("REQ-213a: Kafka 행은 runtime_verified true", next((r.get("runtime_verified") for r in _lrows if r.get("broker") == "kafka"), None), True)
+_lpat = _lis(_LSTATIC, "com.example.stat.PatternListener#onPattern")
+check("REQ-201a: topicPattern → unsupported 등재", (_lpat.get("generation"), any("topicPattern" in r for r in _lpat.get("generation_reasons") or [])), ("unsupported", True))
+check("REQ-201a: 없는 리스너 → JobNotFound", "not found" in _lis(_LFIX, _LPKG + "Nope#x").get("_error", ""), True)
+
+# CLI: --listener / --listener-isolation / --spring-profile / --prop / --list kinds
+_lcli = _cli(["--listener", _LPKG + "PaymentListener#onPayment", "--no-save"], _LFIX)
+check("REQ-201c: CLI --listener exit 0 + message_listener", (_lcli.returncode, _json_of(_lcli.stdout).get("kind") if _lcli.returncode == 0 else _lcli.stderr[-300:]), (0, "message_listener"))
+_li_cli = _cli(["--list", "--listener-isolation", "serialized", "--no-save"], _LFIX)
+check("REQ-204d: --listener-isolation 을 --listener 없이 → exit 2", _li_cli.returncode, 2)
+_pcli = _cli(["--listener", "com.example.k.P#a", "--spring-profile", "dev", "--prop", "a.t=cli", "--no-save"], _pf_root)
+check("REQ-204b: CLI --spring-profile + --prop", _dig(_json_of(_pcli.stdout), "destination", "source") if _pcli.returncode == 0 else _pcli.stderr[-300:], "prop")
+_bad_prop = _cli(["--listener", "com.example.k.P#a", "--prop", "noequals", "--no-save"], _pf_root)
+check("REQ-204b: --prop 형식 오류 → exit 2", _bad_prop.returncode, 2)
+_iso_cli = _cli(["--listener", "com.example.k.P#a", "--listener-isolation", "isolated_instance", "--no-save"], _pf_root)
+check("REQ-204d: --listener 와 --listener-isolation 함께 → exit 0", _iso_cli.returncode, 0)
+_lst = _cli(["--list", "--no-save"], _LFIX)
+check("REQ-201a: CLI --list kinds.message_listener 9 + exit 0", (_lst.returncode, _json_of(_lst.stdout).get("kinds", {}).get("message_listener") if _lst.returncode == 0 else None), (0, 9))
+_lonly = _cli(["--list", "--no-save"], _mh_root)
+check("REQ-201a: 리스너만 있는 앱도 --list exit 0", _lonly.returncode, 0)
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
