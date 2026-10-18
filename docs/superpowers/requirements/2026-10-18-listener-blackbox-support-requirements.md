@@ -293,7 +293,7 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) 2차 `run-scheduled-job`의 공통 인자를 받고, `--kafka-bootstrap --rabbit-url --rabbit-mgmt-url --ready-timeout --no-shared --allow-external-broker --precreate-topics/--no-precreate-topics --prop` 를 추가로 받는다.
-  - (b) exit code는 0(green)/1(테스트 실패)/3(precheck·준비 실패)/4(누수)이다.
+  - (b) exit code는 0(green)/1(테스트 실패, 실행 중 공유 SUT 종료 포함)/3(precheck·준비 실패, 예기치 않은 예외 — teardown 후)/4(누수)/130(중단)이다.
   - (c) 테스트 JVM에 sys prop `test.listener.batch-map-dir`, `test.listener.shared.db-url`, `test.listener.shared.container`, `test.kafka.bootstrap`, `test.broker.url`, `test.rabbit.mgmt-url`, `test.rabbit.stats-interval-ms`, `test.schema.*`, `test.listener.resources`를 넘긴다(selftest 명령 조립).
 - 검증 레벨: selftest
 
