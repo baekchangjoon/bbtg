@@ -1,0 +1,17 @@
+spring:
+  datasource:
+    url: jdbc:mysql://localhost:13307/dbjobdb?connectionTimeZone=UTC
+    username: dbjob_user
+    password: dbjob_pass
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+jobrunr:
+  background-job-server:
+    enabled: true
+app:
+  jobs:
+    settle-cron: "0 2 * * *"
+  dbs:
+    sync-schedule: "FIXED_DELAY|3600s"
+  partner:
+    base-url: http://localhost:9091

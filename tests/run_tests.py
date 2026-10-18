@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -968,6 +969,154 @@ FIXTURES["springboot-listener"] = {
     "expected_java_version": "17", "expected_boot_version": "3.2.5", "expected_rdbms": "mysql",
     "expected_artifact_file": "order-listener-1.0.0-SNAPSHOT.jar",
     "pre_cases": LISTENER_PRE_CASES, "extra_cases": [],
+}
+
+
+# ─── DB 저장 잡(3b차) fixture: springboot-dbjob ───
+# 정본: 요구사항명세 부록 A #1~#10. 이 케이스들은 구현 전 CLI 계약(--dbjob, --entry-kind dbjob,
+# --profile dbjob)에 맞춰 먼저 작성됐다(red 로 시작).
+
+_D = "jobrunr:"
+_S = "dbscheduler:"
+_D_NAMES = sorted((
+    "jobrunr:settle-daily", "jobrunr:weekly-report", "jobrunr:chain-kickoff", "jobrunr:heartbeat",
+    "dbscheduler:purge-expired", "dbscheduler:partner-sync", "dbscheduler:notify-user",
+    "dbscheduler:send-mail", "dbscheduler:rebuild-cache"))
+
+
+def _chk_d_list(output, fixture):            # #1 REQ-311a
+    d = _extract_json(output) or {}
+    names = sorted(e["name"] for e in d.get("entry_points", []) if e.get("kind") == "db_job")
+    errs = []
+    if names != _D_NAMES:
+        errs.append("REQ-311a db_job 행: %s" % names)
+    index_path = Path(fixture["_project_dir"]) / ".bbtg/artifacts/batch-map/index.json"
+    index = json.loads(index_path.read_text(encoding="utf-8")) if index_path.exists() else {}
+    kinds = index.get("kinds") or d.get("kinds") or {}
+    if kinds.get("db_job") != 9:
+        errs.append("index.json kinds.db_job: %s" % kinds)
+    return errs
+
+
+def _chk_d_settle(output, fixture):          # #2 REQ-312a, 314a
+    d = _extract_json(output) or {}; e = []
+    if d.get("adapter") != "jobrunr_v9": e.append("adapter: %s" % d.get("adapter"))
+    if _l_dig(d, "isolation", "mode") != "isolated_instance": e.append("isolation.mode: %s" % d.get("isolation"))
+    if _l_dig(d, "trigger", "mode") != "nudge": e.append("trigger.mode: %s" % d.get("trigger"))
+    overrides = _l_dig(d, "trigger", "overrides") or []
+    if not any(o.endswith("enabled=true") for o in overrides): e.append("trigger.overrides 에 enabled=true 없음: %s" % overrides)
+    if "--app.dbs.sync-schedule=-" not in overrides: e.append("trigger.overrides 에 --app.dbs.sync-schedule=- 없음: %s" % overrides)
+    return e
+
+
+def _chk_d_purge(output, fixture):           # #3 REQ-312a
+    d = _extract_json(output) or {}; e = []
+    if _l_dig(d, "trigger", "kind") != "dbscheduler.recurring": e.append("trigger.kind: %s" % d.get("trigger"))
+    if _l_dig(d, "trigger", "mode") != "nudge": e.append("trigger.mode: %s" % d.get("trigger"))
+    if _l_dig(d, "isolation", "mode") != "isolated_instance": e.append("isolation.mode: %s" % d.get("isolation"))
+    return e
+
+
+def _chk_d_notify(output, fixture):          # #4 REQ-314b
+    d = _extract_json(output) or {}; e = []
+    if _l_dig(d, "data", "encoding") != "java_builtin": e.append("data.encoding: %s" % d.get("data"))
+    if _l_dig(d, "correlation", "mode") != "payload_field": e.append("correlation.mode: %s" % d.get("correlation"))
+    if _l_dig(d, "isolation", "mode") != "shared_correlated": e.append("isolation.mode: %s" % d.get("isolation"))
+    return e
+
+
+def _chk_d_sendmail(output, fixture):        # #5 REQ-314b
+    d = _extract_json(output) or {}; e = []
+    if _l_dig(d, "data", "encoding") != "java_custom": e.append("data.encoding: %s" % d.get("data"))
+    if _l_dig(d, "trigger", "path") != "inject": e.append("trigger.path: %s" % d.get("trigger"))
+    return e
+
+
+def _chk_d_depmap(output, fixture):          # #6 REQ-312a
+    d = Path(fixture["_project_dir"]) / ".bbtg/artifacts/dependency-map"
+    files = sorted(d.glob("*.md"), key=lambda f: f.stat().st_mtime) if d.exists() else []
+    text = files[-1].read_text(encoding="utf-8") if files else ""
+    return [] if "NotificationMapper" in text else ["NotificationMapper 호출에 도달하지 못함"]
+
+
+def _chk_d_env(output, fixture):             # #7 REQ-312a
+    d = _extract_json(output) or {}; e = []
+    libs = sorted(x.get("lib") for x in _l_dig(d, "dbjob", "libs") or [] if isinstance(x, dict))
+    if libs != ["dbscheduler", "jobrunr"]: e.append("dbjob.libs: %s" % libs)
+    if not (_l_dig(d, "dbjob", "ddl", "strategy") or _l_dig(d, "ddl", "strategy")): e.append("ddl.strategy 기록 없음")
+    text = output + "\n" + output.replace("\\n", "\n")
+    for service in ("dbjob", "dbjob-isolated"):
+        if not re.search(r"(?m)^\s{2}%s:\s*$" % re.escape(service), text):
+            e.append("compose 서비스 키 누락: %s" % service)
+    return e
+
+
+def _chk_d_plan(output, fixture):            # #8 REQ-312a
+    d = _extract_json(output) or {}; ids = [tc["id"] for tc in d.get("test_cases", [])]
+    errs = ["%s_ 케이스 없음: %s" % (p, ids) for p in ("success", "failure", "dataVariant") if not any(i.startswith(p + "_") for i in ids)]
+    return errs
+
+
+def _chk_d_ctc_valid(output, fixture):       # #9 REQ-369d (valid)
+    return [] if '"valid": true' in output else ["dbjob-valid 가 통과하지 않음: %s" % output[-400:]]
+
+
+def _chk_d_ctc_invalid(output, fixture):     # #10 REQ-369d (invalid)
+    missing = [n for n in ("[DB1]", "[DB2]", "[DB3]", "[DB4]", "[DB5]", "[DB6]", "[DB7]") if n not in output]
+    return [] if not missing else ["dbjob-invalid 누락 규칙: %s" % missing]
+
+
+def _d_stage_startup(project_dir):
+    """#2·#5 입력: 커밋된 dbjob-startup.json 을 test-env 산출물 위치로 복사한다."""
+    target = Path(project_dir) / ".bbtg/artifacts/test-env"
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copy(Path(project_dir) / ".bbtg-fixture/dbjob-startup.json", target / "dbjob-startup.json")
+
+
+def _d_dbjob_cmd(name):
+    def cmd(skills_dir, project_dir, fixture):
+        _d_stage_startup(project_dir)
+        return _ib(skills_dir, "--path", str(project_dir), "--dbjob", name)
+    return cmd
+
+
+_D_VALID = [("JobrunrSettleDailyDbJobBlackBoxTest.java", "jobrunr-settle-daily"),
+            ("DbschedulerNotifyUserDbJobBlackBoxTest.java", "dbscheduler-notify-user"),
+            ("DbschedulerSendMailDbJobBlackBoxTest.java", "dbscheduler-send-mail")]
+
+
+def _d_ctc_valid_cmd(skills_dir, project_dir, fixture):
+    """#9(#6): dbjob-valid 각 파일을 자기 batch-map 과 짝지어 3회 호출 — 셸 && 로 묶어 한 케이스로 집계한다."""
+    parts = []
+    for java, stem in _D_VALID:
+        argv = _SP(skills_dir, "check-test-code") + ["--profile", "dbjob", "--batch-map", str(project_dir / (".bbtg/artifacts/batch-map/%s.json" % stem)),
+               "--java-file", str(TESTS / "validate-fixtures/dbjob-valid" / java), "--internal-package", "com.example.dbjob"]
+        parts.append(" ".join(shlex.quote(a) for a in argv))
+    return ["bash", "-c", " && ".join(parts)]
+
+
+DBJOB_PRE_CASES = [
+    {"id": "inspect-batch(dbjob-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_d_list},
+    {"id": "inspect-batch(settle-daily)", "cmd": _d_dbjob_cmd(_D + "settle-daily"), "check": _chk_d_settle},
+    {"id": "inspect-batch(purge-expired)", "cmd": _d_dbjob_cmd(_S + "purge-expired"), "check": _chk_d_purge},
+    {"id": "inspect-batch(notify-user)", "cmd": _d_dbjob_cmd(_S + "notify-user"), "check": _chk_d_notify},
+    {"id": "inspect-batch(send-mail)", "cmd": _d_dbjob_cmd(_S + "send-mail"), "check": _chk_d_sendmail},
+    {"id": "dependency-map(dbjob)", "cmd": lambda s, p, f: _SP(s, "dependency-map") + ["--entry-kind", "dbjob", "--batch-map", str(p / f["batch_map"]), "--src-root", str(p / "src/main/java")], "check": _chk_d_depmap},
+    {"id": "prepare-test-env(dbjob)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_d_env},
+    {"id": "plan-tests(dbjob)", "cmd": lambda s, p, f: _SP(s, "plan-tests") + ["--entry-kind", "dbjob", "--batch-map", str(p / f["batch_map"]), "--output", str(p / ".bbtg/artifacts/test-plan")], "check": _chk_d_plan},
+    {"id": "check-test-code(dbjob-valid)", "cmd": _d_ctc_valid_cmd, "check": _chk_d_ctc_valid},
+    {"id": "check-test-code(dbjob-invalid)", "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "dbjob", "--batch-map", str(p / f["batch_map"]), "--java-file", str(TESTS / "validate-fixtures/dbjob-invalid/BadDbJobBlackBoxTest.java"), "--internal-package", "com.example.dbjob"], "check": _chk_d_ctc_invalid, "expect_exit_nonzero": True},
+]
+FIXTURES["springboot-dbjob"] = {
+    "build_system": "maven", "framework": "spring-boot", "orm": "mybatis", "src_root": "src/main/java",
+    "base_package": "com.example.dbjob",
+    "skills": [],                       # 기존 스킬 루프를 돌리지 않는다 — 빠지면 SKILL_TESTS 전체가 이 fixture 에 돌아 70/70 이 깨진다
+    "controller": "src/main/java/com/example/dbjob/tasks/NotifyTaskConfig.java", "controller_method": "notifyUser",
+    "service": "src/main/java/com/example/dbjob/service/NotifyService.java", "service_method": "notify",
+    "batch_map": ".bbtg/artifacts/batch-map/dbscheduler-notify-user.json", "entry_kind": "dbjob",
+    "expected_java_version": "17", "expected_boot_version": "3.5.16", "expected_rdbms": "mysql",
+    "expected_artifact_file": "dbjob-app-1.0.0-SNAPSHOT.jar",
+    "pre_cases": DBJOB_PRE_CASES, "extra_cases": [],
 }
 
 

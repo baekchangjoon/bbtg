@@ -1,0 +1,8 @@
+spring:
+  datasource:
+    url: jdbc:mysql://localhost:13307/dbjobdb?connectionTimeZone=UTC
+    username: dbjob_user
+    password: dbjob_pass
+jobrunr:
+  database:
+    datasource: other

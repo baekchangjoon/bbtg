@@ -1,0 +1,5 @@
+{"startup_seconds": 6.0, "recommended_allowance_seconds": 18, "grant_ok": true, "tables_ok": true,
+ "injection_ok": true, "injection_json_ok": true, "injection_loader_ok": true, "injection_override_ok": true, "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+ "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+ "libs": {"jobrunr": {"version": "9.0.1", "adapter": "jobrunr_v9", "time_type": "datetime", "far_future": "TIMESTAMP '2099-01-01 00:00:00'", "column_flags": {}, "nudge_ok": true, "fire_seconds": 6.5},
+          "dbscheduler": {"version": "16.12.0", "adapter": "dbscheduler_v16", "time_type": "datetime", "far_future": "TIMESTAMP '2099-01-01 00:00:00'", "column_flags": {"priority_not_null": false}, "nudge_ok": true, "fire_seconds": 1.4}}}

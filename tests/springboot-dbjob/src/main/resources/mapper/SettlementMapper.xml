@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.dbjob.mapper.SettlementMapper">
+    <select id="selectPendingIds" resultType="string">SELECT id FROM SETTLE_REQ WHERE status = 'PENDING'</select>
+    <insert id="insertSettlement">INSERT INTO SETTLEMENT (id, req_id, status) VALUES (#{id}, #{reqId}, 'DONE')</insert>
+    <update id="markDone">UPDATE SETTLE_REQ SET status = 'DONE' WHERE id = #{id}</update>
+</mapper>
