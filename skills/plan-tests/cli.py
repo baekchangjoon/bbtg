@@ -1861,6 +1861,14 @@ def _external_names(ei: dict) -> list:
     return list(dict.fromkeys(names))
 
 
+def _event_callee(ev: dict) -> str:
+    """`callee`("KafkaTemplate.send") — 없으면 find-external-calls 실제 형식 `type` + `methods_called[0]` 로 만든다."""
+    if ev.get("callee"):
+        return str(ev["callee"])
+    methods = ev.get("methods_called") or []
+    return "%s.%s" % (ev.get("type") or "", methods[0]) if methods else str(ev.get("type") or "")
+
+
 def _event_publishes(external_calls) -> list:
     """find-external-calls 산출물에서 event_publish 항목을 모은다 (전체 출력 dict 또는 항목 리스트 모두 허용)."""
     if isinstance(external_calls, dict):
@@ -1870,7 +1878,7 @@ def _event_publishes(external_calls) -> list:
     seen, out = set(), []
     for it in items:
         if isinstance(it, dict) and it.get("pattern") == "event_publish":
-            key = (it.get("callee"), it.get("event_channel"))
+            key = (_event_callee(it), it.get("event_channel"))
             if key not in seen:
                 seen.add(key)
                 out.append(it)
@@ -1958,7 +1966,7 @@ def build_scheduled_plan(bm: dict, external_calls=None) -> tuple:
             {"invoke_ok": True, "coexisting_unchanged": ext, "note": "동거 작업이 쓰는 테이블 불변 (no-op 스케줄러·Quartz 일시정지 확인)"})
     pub_name = name if is_quartz else short
     for ev in _event_publishes(external_calls):
-        callee = str(ev.get("callee") or "")
+        callee = _event_callee(ev)
         channel = ev.get("event_channel") or "?"
         if callee.startswith("KafkaTemplate") and use_inject:
             add("scheduledPublish_%s" % pub_name, "happyPath", "inject",

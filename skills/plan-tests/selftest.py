@@ -1139,6 +1139,18 @@ _sr = _plan_sched_ext(_BM_OUT, {"external_calls": [{"pattern": "event_publish", 
 check("REQ-252d: RabbitTemplate → 케이스 없음 + note '관측 미지원 — DB 단언만'",
       ("scheduledPublish_publishPending" in _sr["by_id"], "관측 미지원 — DB 단언만" in _sr["note"]), (False, True))
 check("REQ-252a: Quartz 진입점도 scheduledPublish_<job>", "scheduledPublish_nightly" in _plan_sched_ext(_BM_Q, _EV_K)["by_id"], True)
+# 실제 find-external-calls 산출 형식: callee 키가 없고 type + methods_called 로 나온다 (Task 11 실측 — OutboxPublisher)
+_EV_REAL = {"event_publishes": [{"type": "KafkaTemplate", "fqn": "org.springframework.kafka.core.KafkaTemplate", "pattern": "event_publish",
+                                 "methods_called": ["send"], "integration_kind": "event", "event_channel": "outbox-events"}],
+            "external_calls": [{"type": "KafkaTemplate", "pattern": "event_publish", "methods_called": ["send"], "event_channel": "outbox-events"}]}
+_spr = _plan_sched_ext(_BM_OUT, _EV_REAL)
+check("REQ-252a: 실제 find-external-calls 형식(type+methods_called) → scheduledPublish_publishPending 1건 (outbox-events)",
+      ([c["id"] for c in _spr["test_cases"]].count("scheduledPublish_publishPending"),
+       _spr["by_id"].get("scheduledPublish_publishPending", {}).get("expected", {}).get("published_to")), (1, "outbox-events"))
+_srr = _plan_sched_ext(_BM_OUT, {"event_publishes": [{"type": "RabbitTemplate", "pattern": "event_publish", "methods_called": ["convertAndSend"],
+                                                      "event_channel": "q"}]})
+check("REQ-252d: 실제 형식 RabbitTemplate → 케이스 없음 + note", ("scheduledPublish_publishPending" in _srr["by_id"], "관측 미지원 — DB 단언만" in _srr["note"]),
+      (False, True))
 
 
 
