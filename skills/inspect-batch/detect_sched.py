@@ -740,7 +740,7 @@ def _isolation(root: Path, classes: list, props: dict, build: str, target_cls, s
                forced, warnings: list) -> dict:
     env_dir = root / ".bbtg" / "artifacts" / "test-env"
     # prepare-test-env 는 `{project-name}.json` 으로 저장한다 — 프로브 결과를 뺀 유일한 *.json 이 산출물이다
-    env_files = sorted(f for f in env_dir.glob("*.json") if f.name != "scheduled-startup.json") if env_dir.is_dir() else []
+    env_files = sorted(f for f in env_dir.glob("*.json") if f.name not in ("scheduled-startup.json", "listener-startup.json")) if env_dir.is_dir() else []
     test_env = {}
     if len(env_files) > 1:
         warnings.append("test-env 산출물이 여러 개 — 자체 탐지로 대체")

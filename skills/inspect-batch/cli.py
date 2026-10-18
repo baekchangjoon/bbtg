@@ -19,7 +19,16 @@ def _load(name):
 
 safety, detect, render = _load("safety"), _load("detect"), _load("render")
 detect_sched = _load("detect_sched")
+listener_judge = _load("listener_judge")
 detect_listener = _load("detect_listener")
+
+
+def _list_json(result: dict) -> str:
+    """`--list` stdout: entry_points 의 각 행을 한 줄 JSON 으로 쓴다(행 단위 grep 가능, 전체는 여전히 JSON 하나)."""
+    rows = ",\n".join("    " + json.dumps(e, ensure_ascii=False) for e in result["entry_points"])
+    rest = {k: v for k, v in result.items() if k != "entry_points"}
+    tail = json.dumps(rest, ensure_ascii=False, indent=2)[1:]
+    return '{\n  "entry_points": [\n%s\n  ],%s' % (rows, tail) if rows else '{\n  "entry_points": [],%s' % tail
 
 
 def main():
@@ -64,7 +73,7 @@ def main():
             kinds["message_listener"] = listeners
         result = {"entry_points": eps, "kinds": kinds,
                   "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS)}
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        print(_list_json(result))
         if not eps:
             print("배치 진입점 없음: %s 아래에 JobBuilder(5.x) Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈, 메시지 리스너가 없습니다" % src_root, file=sys.stderr)
             sys.exit(2)
@@ -80,6 +89,9 @@ def main():
             job = fn(a.scheduled or a.quartz, src_root, parser, build, root, prefer_property=a.prefer_property, isolation=a.isolation)
         else:
             job = detect.analyze_job(a.job, src_root, parser, build) if a.job else detect.analyze_runner(a.runner, src_root, parser)
+    except listener_judge.IsolationRejected as exc:      # REQ-210f: shared_correlated 강제 + 경쟁 소비자
+        print("ERROR: %s" % exc, file=sys.stderr)
+        sys.exit(2)
     except detect.JobNotFound as exc:            # IndexError 등 LookupError 하위 버그는 삼키지 않고 traceback 으로 드러낸다
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(1)

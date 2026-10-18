@@ -973,8 +973,6 @@ check("REQ-201c: start_method.signature + transactional", (_dig(_lo, "start_meth
       ("void onOrderCreated(OrderCreated event)", True, False))
 check("REQ-201c: payload record 컴포넌트", (_dig(_lo, "payload", "type"), _dig(_lo, "payload", "fields")),
       (_LPKG + "OrderCreated", [{"name": "orderId", "java_type": "String"}, {"name": "amount", "java_type": "BigDecimal"}]))
-check("REQ-201c: Task 4 판정 필드 기본값", (_dig(_lo, "correlation", "mode"), _dig(_lo, "completion", "mode"), _dig(_lo, "isolation", "mode"), _lo.get("competing_peers"), _lo.get("fanout_peers")),
-      ("uncertain", "offset_commit", "serialized", [], []))
 check("REQ-201c: container 기본 팩토리·ack_mode", (_dig(_lo, "container", "factory"), _dig(_lo, "container", "ack_mode")), ("kafkaListenerContainerFactory", "BATCH"))
 
 # REQ-201d: 다중 토픽 (정적 소스 MultiTopic)
@@ -1161,6 +1159,330 @@ _lst = _cli(["--list", "--no-save"], _LFIX)
 check("REQ-201a: CLI --list kinds.message_listener 9 + exit 0", (_lst.returncode, _json_of(_lst.stdout).get("kinds", {}).get("message_listener") if _lst.returncode == 0 else None), (0, 9))
 _lonly = _cli(["--list", "--no-save"], _mh_root)
 check("REQ-201a: 리스너만 있는 앱도 --list exit 0", _lonly.returncode, 0)
+
+# ─── 리스너 판정 (3a차 Task 4: REQ-208~216, 274) ──────────────────────────────
+import shutil as _shutil  # noqa: E402
+
+_STARTUP_OK = {"injection_ok": True, "isolation_ok": True, "grant_ok": True, "recommended_allowance_seconds": 27}
+_MYSQL_YML = "spring:\n  datasource:\n    url: jdbc:mysql://localhost:13307/appdb\n"
+
+
+def _stage_startup(root, startup):
+    d = Path(root) / ".bbtg" / "artifacts" / "test-env"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "listener-startup.json").write_text(_json.dumps(startup), encoding="utf-8")
+
+
+def _lcopy(startup=None):
+    """fixture 를 임시 디렉터리로 복사한다(.bbtg 산출물 제외) — 하네스가 남긴 listener-startup.json 에 영향받지 않게."""
+    dst = Path(tempfile.mkdtemp()) / "springboot-listener"
+    _shutil.copytree(_LFIX, dst, ignore=_shutil.ignore_patterns(".bbtg", "target"))
+    if startup is not None:
+        _stage_startup(dst, startup)
+    return dst
+
+
+def _lproj(java, app_yml="", ddl=None, startup=None):
+    root = _project(java, app_yml=app_yml)
+    if ddl is not None:
+        (root / "db").mkdir(parents=True, exist_ok=True)
+        (root / "db" / "schema.sql").write_text(ddl, encoding="utf-8")
+    if startup is not None:
+        _stage_startup(root, startup)
+    return root
+
+
+def _warned(entry, text):
+    return any(text in w for w in (entry or {}).get("warnings") or [])
+
+
+def _reasoned(entry, text):
+    return any(text in r for r in (entry or {}).get("generation_reasons") or [])
+
+
+def _peer_names(entry, key="competing_peers"):
+    return sorted((p.get("name") if isinstance(p, dict) else p) for p in (entry or {}).get(key) or [])
+
+
+_LF_S, _LF_N, _LF_BAD = _lcopy(_STARTUP_OK), _lcopy(), _lcopy({"injection_ok": True, "isolation_ok": False})
+
+# REQ-208a / 210a / 209a / 216 / batch-map 산출 필드 — OrderEventListener
+_jo = _lis(_LF_S, _LPKG + "OrderEventListener#onOrderCreated")
+check("REQ-208a: orderId 가 mapper insert 인자로 흐름 → payload_field orderId", (_dig(_jo, "correlation", "mode"), _dig(_jo, "correlation", "field")), ("payload_field", "orderId"))
+check("REQ-208a: candidates / numeric_fields", (_dig(_jo, "correlation", "candidates"), _dig(_jo, "correlation", "numeric_fields")), (["orderId"], []))
+check("REQ-208a: 상관 컬럼 ORDER_LEDGER.order_id 를 근거에 기록", "ORDER_LEDGER.order_id" in (_dig(_jo, "correlation", "reason") or ""), True)
+check("REQ-210a: payload_field + 경쟁 소비자 없음 → shared_correlated", (_dig(_jo, "isolation", "mode"), _dig(_jo, "isolation", "pending_choice")), ("shared_correlated", False))
+check("REQ-209a: 기본 설정 → offset_commit", (_dig(_jo, "completion", "mode"), _dig(_jo, "completion", "extra_timeout_ms")), ("offset_commit", 0))
+check("REQ-216b: shared_correlated → partitioned + partition_keys [orderId]", (_dig(_jo, "parallel_safety", "verdict"), _dig(_jo, "parallel_safety", "partition_keys")), ("partitioned", ["orderId"]))
+check("REQ-216b: parallel_safety.tables = _method_tables (ORDER_LEDGER)", [t.get("name") for t in _dig(_jo, "parallel_safety", "tables") or []], ["ORDER_LEDGER"])
+check("REQ-216a: coexisting 에 OutboxPublisher + shared_overrides 에 --app.outbox.cron=-",
+      (any(c.get("name", "").endswith("OutboxPublisher#publishPending") for c in _jo.get("coexisting") or []), "--app.outbox.cron=-" in (_jo.get("shared_overrides") or [])), (True, True))
+check("REQ-216a: run_schema true (MySQL) + schema_template", (_dig(_jo, "isolation", "run_schema"), _dig(_jo, "isolation", "schema_template")), (True, "orderdb_${TID}"))
+check("REQ-248a: batch-map validation_branch / idempotent (Order: throw + ON DUPLICATE KEY)", (_jo.get("validation_branch"), _jo.get("idempotent")), (True, True))
+check("REQ-248a: Order external_calls 없음", _jo.get("external_calls"), [])
+_jp = _lis(_LF_S, _LPKG + "PaymentListener#onPayment")
+check("REQ-248a: Payment external_calls [partner], validation_branch false", (_jp.get("external_calls"), _jp.get("validation_branch")), (["partner"], False))
+check("REQ-208a: Payment paymentId → payload_field, 하드코딩 목적지여도 shared_correlated", (_dig(_jp, "correlation", "field"), _dig(_jp, "isolation", "mode")), ("paymentId", "shared_correlated"))
+check("REQ-201c: 판정 필드 (judge 결과)", (_dig(_lo, "correlation", "mode"), _dig(_lo, "completion", "mode"), _lo.get("competing_peers"), _lo.get("fanout_peers")),
+      ("payload_field", "offset_commit", [], []))
+
+# REQ-208c / 210b~e — StatsListener, AuditListener, TallyListener
+_js = _lis(_LF_S, _LPKG + "StatsListener#onPageView")
+check("REQ-208c: 집계형 upsert(view_count = view_count + 1) → none", (_dig(_js, "correlation", "mode"), "집계" in (_dig(_js, "correlation", "reason") or "")), ("none", True))
+check("REQ-210b: none + 외부화 + injection_ok·isolation_ok → isolated_instance", (_dig(_js, "isolation", "mode"), _dig(_js, "injection", "supported"), _dig(_js, "injection", "isolation_ok")),
+      ("isolated_instance", True, True))
+check("REQ-216b: isolated_instance → partitioned", _dig(_js, "parallel_safety", "verdict"), "partitioned")
+_jsb = _lis(_LF_BAD, _LPKG + "StatsListener#onPageView")
+check("REQ-210c: isolation_ok == false → serialized", (_dig(_jsb, "isolation", "mode"), "isolation_ok" in (_dig(_jsb, "isolation", "reason") or "")), ("serialized", True))
+_jsn = _lis(_LF_N, _LPKG + "StatsListener#onPageView")
+check("REQ-210e: listener-startup.json 없음 → injection.supported unknown + 경고 + serialized",
+      (_dig(_jsn, "injection", "supported"), _warned(_jsn, "listener-startup.json"), _dig(_jsn, "isolation", "mode")), ("unknown", True, "serialized"))
+_ja = _lis(_LF_S, _LPKG + "AuditListener#onAudit")
+check("REQ-208c: Audit UPDATE … SET total = total + #{n} → none", _dig(_ja, "correlation", "mode"), "none")
+check("REQ-210d: none + 하드코딩 목적지 → serialized", (_dig(_ja, "isolation", "mode"), "하드코딩" in (_dig(_ja, "isolation", "reason") or "")), ("serialized", True))
+check("REQ-216b: serialized → shared_scan", _dig(_ja, "parallel_safety", "verdict"), "shared_scan")
+_jt = _lis(_LF_S, _LPKG + "TallyListener#onTally")
+check("REQ-210b: Rabbit queuesToDeclare 집계 + 외부화 → isolated_instance", (_dig(_jt, "correlation", "mode"), _dig(_jt, "isolation", "mode")), ("none", "isolated_instance"))
+_jinv = _lis(_LF_S, _LPKG + "InventoryListener#onStock")
+check("REQ-208a: Inventory sku → payload_field (Rabbit) + shared_correlated", (_dig(_jinv, "correlation", "field"), _dig(_jinv, "isolation", "mode")), ("sku", "shared_correlated"))
+check("REQ-209a: Rabbit AUTO → offset_commit(큐 소진 장벽)", (_dig(_jinv, "completion", "mode"), "큐 소진" in (_dig(_jinv, "completion", "reason") or "")), ("offset_commit", True))
+_jc = _lis(_LF_S, _LPKG + "CouponListener#onCoupon")
+check("REQ-209b: @RetryableTopic(dltTopicSuffix=-dlt) → terminal_topic + dlt coupons-dlt", (_dig(_jc, "completion", "mode"), _dig(_jc, "error_handling", "dlt", "topic")), ("terminal_topic", "coupons-dlt"))
+
+# REQ-208f / 209 / 211 / 214 — 정적 소스
+def _sx(name):
+    return _lis(_LSTATIC, "com.example.stat." + name)
+
+
+_jsc = _sx("ShortColListener#onShort")
+check("REQ-208f: 상관 후보 컬럼 VARCHAR(20) → 건너뛰고 경고, 다른 후보 없음 → none", (_dig(_jsc, "correlation", "mode"), _warned(_jsc, "컬럼 폭 20")), ("none", True))
+check("REQ-209c: @Async → poll_only", _dig(_sx("AsyncListener#onA1"), "completion", "mode"), "poll_only")
+check("REQ-209c: enable.auto.commit=true → poll_only", _dig(_sx("AutoCommitListener#onA2"), "completion", "mode"), "poll_only")
+check("REQ-209c: Acknowledgment 를 실행기에 넘김 → poll_only", _dig(_sx("AsyncAckListener#onAck"), "completion", "mode"), "poll_only")
+_jsm = _sx("SyncManualAck#onAck")
+check("REQ-209g: MANUAL + 동기 ack.acknowledge() → offset_commit + 경고 'ack 미호출 가능성'", (_dig(_jsm, "completion", "mode"), _warned(_jsm, "ack 미호출 가능성")), ("offset_commit", True))
+_jta = _sx("TimeAck#onTime")
+check("REQ-209h: AckMode.TIME → offset_commit + extra_timeout_ms 5000", (_dig(_jta, "completion", "mode"), _dig(_jta, "completion", "extra_timeout_ms")), ("offset_commit", 5000))
+check("REQ-209i: Rabbit MANUAL + basicAck 실행기 위임 → poll_only", _dig(_sx("RabbitAsyncAck#onAck"), "completion", "mode"), "poll_only")
+_jca, _jcb = _sx("CompetingA#onShared"), _sx("CompetingB#onShared")
+check("REQ-211a: 같은 토픽·같은 group 두 메서드 → 서로를 competing_peers 에 기록", (_peer_names(_jca), _peer_names(_jcb)),
+      (["com.example.stat.CompetingB#onShared"], ["com.example.stat.CompetingA#onShared"]))
+_jra, _jrb = _sx("RabbitCompetingA#onShared"), _sx("RabbitCompetingB#onShared")
+check("REQ-211b: 같은 큐 두 Rabbit 메서드 → competing_peers", (_peer_names(_jra), _peer_names(_jrb)),
+      (["com.example.stat.RabbitCompetingB#onShared"], ["com.example.stat.RabbitCompetingA#onShared"]))
+check("REQ-211c: 경쟁 소비자 + 폴백 불가(startup 없음·하드코딩) → unsupported + 사유 '경쟁 소비자'", (_jca.get("generation"), _reasoned(_jca, "경쟁 소비자"), _jra.get("generation")),
+      ("unsupported", True, "unsupported"))
+_jbl = _sx("BatchListener#onBatch")
+check("REQ-214a: 배치 리스너(List<…>) → unsupported + 사유", (_jbl.get("generation"), _reasoned(_jbl, "배치 리스너")), ("unsupported", True))
+check("REQ-214b: transaction-id-prefix → 'Kafka 트랜잭션 — 원자성은 검증하지 않음' 경고", _warned(_sx("MultiTopic#onMulti"), "Kafka 트랜잭션 — 원자성은 검증하지 않음"), True)
+_srows2 = _lscan(_LSTATIC)
+
+
+def _srow(fragment):
+    return next((r for r in _srows2 if fragment in (r.get("name") or "")), {})
+
+
+check("REQ-214a: Kafka Streams → --list 행 broker kafka-streams + unsupported", (_srow("StreamsConfig").get("kind"), _srow("StreamsConfig").get("broker"), _srow("StreamsConfig").get("generation")),
+      ("message_listener", "kafka-streams", "unsupported"))
+check("REQ-214a: topicPattern / 배치 리스너 --list 행 unsupported", (_srow("PatternListener").get("generation"), _srow("BatchListener").get("generation")), ("unsupported", "unsupported"))
+check("REQ-214b: Cloud Stream 함수형 바인딩 → --list 행 unsupported", (_srow("StreamFn").get("broker"), _srow("StreamFn").get("generation"), _srow("StreamFn").get("destination")), ("cloud-stream", "unsupported", "x"))
+check("REQ-214b: Reactor Kafka(KafkaReceiver) → --list 행 unsupported", (_srow("ReactorRx").get("broker"), _srow("ReactorRx").get("generation")), ("reactor-kafka", "unsupported"))
+check("REQ-215b: --list 리스너 행에 isolation.mode / completion.mode / runtime_verified 열",
+      (_srow("AsyncListener").get("completion.mode"), "isolation.mode" in _srow("AsyncListener"), _srow("JmsLegacyListener").get("runtime_verified")), ("poll_only", True, False))
+check("REQ-211c: --list 행에도 경쟁 소비자 unsupported", (_srow("CompetingA").get("generation"), _srow("RabbitCompetingB").get("generation")), ("unsupported", "unsupported"))
+check("REQ-215b: --list 경고(LAST_WARNINGS)에 리스너 경고 포함", any("DefaultExchangeReply" in w and "기본 exchange" in w for w in detect_listener.LAST_WARNINGS) if detect_listener else False, True)
+
+# REQ-208b: 숫자 상관
+_NUM_SRC = _KIMP + """import org.apache.ibatis.annotations.*;
+@Component public class Num {
+    public record NumEvt(Long orderId) { }
+    public record IntEvt(Integer id) { }
+    @Mapper public interface NumMapper {
+        @Insert("INSERT INTO NUM_T (order_id) VALUES (#{orderId})") void insert(@Param("orderId") Long orderId);
+        @Insert("INSERT INTO INT_T (id) VALUES (#{id})") void insertInt(@Param("id") Integer id);
+        @Insert("INSERT INTO NARROW_T (order_id) VALUES (#{orderId})") void insertNarrow(@Param("orderId") Long orderId);
+    }
+    private final NumMapper mapper;
+    public Num(NumMapper mapper) { this.mapper = mapper; }
+    @KafkaListener(topics = "n1", groupId = "g1") public void big(NumEvt e) { mapper.insert(e.orderId()); }
+    @KafkaListener(topics = "n2", groupId = "g2") public void small(IntEvt e) { mapper.insertInt(e.id()); }
+    @KafkaListener(topics = "n3", groupId = "g3") public void narrow(NumEvt e) { mapper.insertNarrow(e.orderId()); }
+}"""
+_num_root = _lproj({"com/example/k/Num.java": _NUM_SRC}, ddl="CREATE TABLE NUM_T (order_id BIGINT PRIMARY KEY);\nCREATE TABLE INT_T (id INT);\nCREATE TABLE NARROW_T (order_id INT);\n")
+_jnb = _lis(_num_root, "com.example.k.Num#big")
+check("REQ-208b: Long orderId + BIGINT 컬럼 → numeric_range", (_dig(_jnb, "correlation", "mode"), _dig(_jnb, "correlation", "field"), _dig(_jnb, "correlation", "numeric_fields")),
+      ("numeric_range", "orderId", ["orderId"]))
+check("REQ-210a: numeric_range → shared_correlated", _dig(_jnb, "isolation", "mode"), "shared_correlated")
+_jns = _lis(_num_root, "com.example.k.Num#small")
+check("REQ-208b: Integer id → none + 경고", (_dig(_jns, "correlation", "mode"), _warned(_jns, "Integer")), ("none", True))
+_jnn = _lis(_num_root, "com.example.k.Num#narrow")
+check("REQ-208b: Long 이지만 INT 컬럼 → none + 경고", (_dig(_jnn, "correlation", "mode"), _warned(_jnn, "INT")), ("none", True))
+
+# REQ-208d: String 페이로드 + objectMapper.readValue
+_rv_root = _lproj({"com/example/k/Rv.java": _KIMP + """import com.fasterxml.jackson.databind.ObjectMapper; import org.apache.ibatis.annotations.*;
+@Component public class Rv {
+    public record Evt(String code, int n) { }
+    @Mapper public interface RvMapper { @Insert("INSERT INTO RV_T (code) VALUES (#{code})") void save(@Param("code") String code); }
+    private final RvMapper mapper; private final ObjectMapper objectMapper = new ObjectMapper();
+    public Rv(RvMapper mapper) { this.mapper = mapper; }
+    @KafkaListener(topics = "rv", groupId = "g") public void on(String payload) throws Exception {
+        Evt evt = objectMapper.readValue(payload, Evt.class);
+        mapper.save(evt.code());
+    }
+}"""}, ddl="CREATE TABLE RV_T (code VARCHAR(64));")
+_jrv = _lis(_rv_root, "com.example.k.Rv#on")
+check("REQ-208d: String 페이로드 + readValue(payload, Evt.class) → Evt 필드에서 후보", (_dig(_jrv, "correlation", "mode"), _dig(_jrv, "correlation", "field")), ("payload_field", "code"))
+
+# REQ-209d/e/f/h/i: 완료 모드 (selftest 소스)
+_ACK_SRC = _KIMP + """import org.springframework.context.annotation.*; import org.springframework.kafka.config.*; import org.springframework.kafka.listener.ContainerProperties;
+@Configuration public class Ack {
+    @Bean public ConcurrentKafkaListenerContainerFactory<String, String> ctFactory() {
+        ConcurrentKafkaListenerContainerFactory<String, String> f = new ConcurrentKafkaListenerContainerFactory<>();
+        f.getContainerProperties().setAckMode(ContainerProperties.AckMode.COUNT_TIME); return f; }
+    @Bean public ConcurrentKafkaListenerContainerFactory<String, String> cFactory() {
+        ConcurrentKafkaListenerContainerFactory<String, String> f = new ConcurrentKafkaListenerContainerFactory<>();
+        f.getContainerProperties().setAckMode(ContainerProperties.AckMode.COUNT); return f; }
+    @Bean public ConcurrentKafkaListenerContainerFactory<String, String> tFactory() {
+        ConcurrentKafkaListenerContainerFactory<String, String> f = new ConcurrentKafkaListenerContainerFactory<>();
+        f.getContainerProperties().setAckMode(ContainerProperties.AckMode.TIME); f.getContainerProperties().setAckTime(3000); return f; }
+    @Bean public ConcurrentKafkaListenerContainerFactory<String, String> neverFactory() {
+        ConcurrentKafkaListenerContainerFactory<String, String> f = new ConcurrentKafkaListenerContainerFactory<>();
+        f.getContainerProperties().setAssignmentCommitOption(ContainerProperties.AssignmentCommitOption.NEVER); return f; }
+    @KafkaListener(topics = "ct", groupId = "g-ct", containerFactory = "ctFactory") public void ct(String m) { }
+    @KafkaListener(topics = "c", groupId = "g-c", containerFactory = "cFactory") public void c(String m) { }
+    @KafkaListener(topics = "t", groupId = "g-t", containerFactory = "tFactory") public void t(String m) { }
+    @KafkaListener(topics = "nv", groupId = "g-nv", containerFactory = "neverFactory") public void nv(String m) { }
+}"""
+_ack_root = _lproj({"com/example/k/Ack.java": _ACK_SRC})
+_jct = _lis(_ack_root, "com.example.k.Ack#ct")
+check("REQ-209d: AckMode.COUNT_TIME → offset_commit + extra_timeout_ms 5000", (_dig(_jct, "completion", "mode"), _dig(_jct, "completion", "extra_timeout_ms")), ("offset_commit", 5000))
+check("REQ-209h: AckMode.COUNT → offset_commit + extra_timeout_ms 5000", (_dig(_lis(_ack_root, "com.example.k.Ack#c"), "completion", "mode"), _dig(_lis(_ack_root, "com.example.k.Ack#c"), "completion", "extra_timeout_ms")), ("offset_commit", 5000))
+check("REQ-209h: AckMode.TIME + setAckTime(3000) → extra_timeout_ms 3000", _dig(_lis(_ack_root, "com.example.k.Ack#t"), "completion", "extra_timeout_ms"), 3000)
+check("REQ-209f: assignmentCommitOption NEVER → 경고 '준비 게이트 휴리스틱'", _warned(_lis(_ack_root, "com.example.k.Ack#nv"), "준비 게이트 휴리스틱"), True)
+check("REQ-209f: NEVER 가 없는 팩토리 리스너에는 경고 없음", _warned(_jct, "준비 게이트 휴리스틱"), False)
+_rack_root = _lproj({"com/example/r/Rk.java": _RIMP + """import org.springframework.scheduling.annotation.Async; import com.rabbitmq.client.Channel;
+@Component public class Rk {
+    @RabbitListener(queues = "none.q", ackMode = "NONE") public void none(String s) { }
+    @Async @RabbitListener(queues = "async.q", ackMode = "MANUAL") public void async(String s, Channel channel) throws Exception { channel.basicAck(1L, false); }
+    @RabbitListener(queues = "sync.q", ackMode = "MANUAL") public void sync(String s, Channel channel) throws Exception { channel.basicAck(1L, false); }
+}"""})
+check("REQ-209e: Rabbit ackMode NONE → poll_only", _dig(_lis(_rack_root, "com.example.r.Rk#none"), "completion", "mode"), "poll_only")
+check("REQ-209i: Rabbit MANUAL + @Async → poll_only", _dig(_lis(_rack_root, "com.example.r.Rk#async"), "completion", "mode"), "poll_only")
+_jrsync = _lis(_rack_root, "com.example.r.Rk#sync")
+check("REQ-209g: Rabbit MANUAL + 동기 basicAck → offset_commit + 'ack 미호출 가능성'", (_dig(_jrsync, "completion", "mode"), _warned(_jrsync, "ack 미호출 가능성")), ("offset_commit", True))
+
+# REQ-210g: uncertain → serialized + pending_choice
+_unc_root = _lproj({"com/example/k/U.java": _KIMP + """@Component public class U {
+    public record Evt(String code) { }
+    @KafkaListener(topics = "u", groupId = "g") public void on(Evt e) { System.out.println(e); }
+}"""})
+_ju = _lis(_unc_root, "com.example.k.U#on")
+check("REQ-210g: uncertain → serialized + pending_choice true", (_dig(_ju, "correlation", "mode"), _dig(_ju, "isolation", "mode"), _dig(_ju, "isolation", "pending_choice")), ("uncertain", "serialized", True))
+
+# REQ-210h: @QueueBinding Rabbit + 상관 none → serialized (공유 exchange 바인딩)
+_qb_root = _lproj({"com/example/r/Qb.java": _RIMP + """import org.apache.ibatis.annotations.*;
+@Component public class Qb {
+    public record Evt(String name) { }
+    @Mapper public interface QbMapper { @Insert("INSERT INTO QB_T (name, cnt) VALUES (#{name}, 1) ON DUPLICATE KEY UPDATE cnt = cnt + 1") void inc(@Param("name") String name); }
+    private final QbMapper mapper;
+    public Qb(QbMapper mapper) { this.mapper = mapper; }
+    @RabbitListener(bindings = @QueueBinding(value = @Queue("${app.q}"), exchange = @Exchange("ex"), key = "k")) public void on(Evt e) { mapper.inc(e.name()); }
+}"""}, app_yml=_MYSQL_YML + "app:\n  q: qb.q\n", ddl="CREATE TABLE QB_T (name VARCHAR(64) PRIMARY KEY, cnt INT);", startup=_STARTUP_OK)
+_jqb = _lis(_qb_root, "com.example.r.Qb#on")
+check("REQ-210h: @QueueBinding + 상관 none → serialized, 사유 '공유 exchange 바인딩'", (_dig(_jqb, "correlation", "mode"), _dig(_jqb, "isolation", "mode"), "공유 exchange 바인딩" in (_dig(_jqb, "isolation", "reason") or "")),
+      ("none", "serialized", True))
+
+# REQ-211c (폴백 가능) / REQ-212a
+_cmp_root = _lproj({"com/example/k/Cmp.java": _KIMP + """@Component public class Cmp {
+    @KafkaListener(topics = "${app.t}", groupId = "g-same") public void a(String m) { }
+    @KafkaListener(topics = "${app.t}", groupId = "g-same") public void b(String m) { }
+    @KafkaListener(topics = "${app.t}", groupId = "g-other") public void c(String m) { }
+}"""}, app_yml=_MYSQL_YML + "app:\n  t: shared\n", startup=_STARTUP_OK)
+_jcm = _lis(_cmp_root, "com.example.k.Cmp#a")
+check("REQ-211c: 경쟁 소비자 + 외부화 + isolation_ok → isolated_instance (generation supported)", (_peer_names(_jcm), _dig(_jcm, "isolation", "mode"), _jcm.get("generation")),
+      (["com.example.k.Cmp#b"], "isolated_instance", "supported"))
+check("REQ-212a: 같은 토픽·다른 group → fanout_peers", (_peer_names(_jcm, "fanout_peers"), _peer_names(_lis(_cmp_root, "com.example.k.Cmp#c"), "fanout_peers")),
+      (["com.example.k.Cmp#c"], ["com.example.k.Cmp#a", "com.example.k.Cmp#b"]))
+
+# REQ-274a: PostgreSQL
+_pg_root = _lproj({"com/example/k/Pg.java": _KIMP + """import org.apache.ibatis.annotations.*;
+@Component public class Pg {
+    public record Evt(String code) { }
+    @Mapper public interface PgMapper { @Insert("INSERT INTO PG_T (code) VALUES (#{code})") void save(@Param("code") String code);
+        @Update("UPDATE PG_CNT SET total = total + 1 WHERE id = 1") void inc(); }
+    private final PgMapper mapper;
+    public Pg(PgMapper mapper) { this.mapper = mapper; }
+    @KafkaListener(topics = "${app.c}", groupId = "g1") public void corr(Evt e) { mapper.save(e.code()); }
+    @KafkaListener(topics = "${app.n}", groupId = "g2") public void agg(Evt e) { mapper.inc(); }
+}"""}, app_yml="spring:\n  datasource:\n    url: jdbc:postgresql://localhost:5432/app\napp:\n  c: pc\n  n: pn\n", ddl="CREATE TABLE PG_T (code VARCHAR(64));", startup=_STARTUP_OK)
+_jpg = _lis(_pg_root, "com.example.k.Pg#corr")
+check("REQ-274a: PostgreSQL + payload_field → shared_correlated + run_schema false + 경고", (_dig(_jpg, "isolation", "mode"), _dig(_jpg, "isolation", "run_schema"), _warned(_jpg, "PostgreSQL")),
+      ("shared_correlated", False, True))
+check("REQ-274a: PostgreSQL + 상관 none + 외부화 → serialized (isolated_instance 불가)", (_dig(_lis(_pg_root, "com.example.k.Pg#agg"), "correlation", "mode"), _dig(_lis(_pg_root, "com.example.k.Pg#agg"), "isolation", "mode")),
+      ("none", "serialized"))
+
+# REQ-210f: 강제 표 (--listener-isolation)
+_ISO_WARN = ("강제", "조건 불충족", "거짓 실패")
+_f_ser_ok = _lis(_LF_S, _LPKG + "OrderEventListener#onOrderCreated", isolation="serialized")
+_f_ser_bad = _lis(_LF_S, _LPKG + "StatsListener#onPageView", isolation="serialized")
+check("REQ-210f: serialized 강제 · 조건 충족 → 적용, 경고 없음", (_dig(_f_ser_ok, "isolation", "mode"), _dig(_f_ser_ok, "isolation", "forced"), any(_warned(_f_ser_ok, t) for t in _ISO_WARN)), ("serialized", "serialized", False))
+check("REQ-210f: serialized 강제 · 조건 불충족 → 적용, 경고 없음", (_dig(_f_ser_bad, "isolation", "mode"), any(_warned(_f_ser_bad, t) for t in _ISO_WARN)), ("serialized", False))
+_f_ser_peer = _lis(_LSTATIC, "com.example.stat.CompetingA#onShared", isolation="serialized")
+check("REQ-210f: serialized 강제 + 경쟁 소비자 → generation unsupported 유지 + 경고", (_dig(_f_ser_peer, "isolation", "mode"), _f_ser_peer.get("generation"), _warned(_f_ser_peer, "경쟁 소비자")),
+      ("serialized", "unsupported", True))
+_f_iso_ok = _lis(_LF_S, _LPKG + "StatsListener#onPageView", isolation="isolated_instance")
+_f_iso_bad = _lis(_LF_S, _LPKG + "AuditListener#onAudit", isolation="isolated_instance")
+check("REQ-210f: isolated_instance 강제 · 조건 충족 → 적용, 경고 없음", (_dig(_f_iso_ok, "isolation", "mode"), _warned(_f_iso_ok, "조건 불충족")), ("isolated_instance", False))
+check("REQ-210f: isolated_instance 강제 · 조건 불충족 → 적용 + 경고 '조건 불충족(<사유>)'", (_dig(_f_iso_bad, "isolation", "mode"), _warned(_f_iso_bad, "조건 불충족("), _warned(_f_iso_bad, "하드코딩")),
+      ("isolated_instance", True, True))
+_f_sh_ok = _lis(_LF_S, _LPKG + "OrderEventListener#onOrderCreated", isolation="shared_correlated")
+_f_sh_bad = _lis(_LF_S, _LPKG + "AuditListener#onAudit", isolation="shared_correlated")
+check("REQ-210f: shared_correlated 강제 · 조건 충족 → 적용, 경고 없음", (_dig(_f_sh_ok, "isolation", "mode"), _warned(_f_sh_ok, "거짓 실패")), ("shared_correlated", False))
+check("REQ-210f: shared_correlated 강제 · 상관 none → 적용 + 경고 '상관 없음 — 거짓 실패 가능'", (_dig(_f_sh_bad, "isolation", "mode"), _warned(_f_sh_bad, "상관 없음 — 거짓 실패 가능")), ("shared_correlated", True))
+_f_sh_peer = _lis(_LSTATIC, "com.example.stat.CompetingA#onShared", isolation="shared_correlated")
+check("REQ-210f: shared_correlated 강제 + 경쟁 소비자 → 거부(IsolationRejected)", "IsolationRejected" in _f_sh_peer.get("_error", ""), True)
+_f_sh_cli = _cli(["--listener", "com.example.stat.CompetingA#onShared", "--listener-isolation", "shared_correlated", "--no-save"], _LSTATIC)
+check("REQ-210f: CLI shared_correlated 강제 + 경쟁 소비자 → exit 2", (_f_sh_cli.returncode, "경쟁 소비자" in _f_sh_cli.stderr), (2, True))
+
+# REQ-215a/b/d: --list 계약 (CLI)
+_ls_root = _lcopy(_STARTUP_OK)
+_ls_cli = _cli(["--list"], _ls_root)
+_ls_index = _json.loads((_ls_root / ".bbtg" / "artifacts" / "batch-map" / "index.json").read_text(encoding="utf-8")) if (_ls_root / ".bbtg" / "artifacts" / "batch-map" / "index.json").exists() else {}
+check("REQ-215a: index.json kinds message_listener 9 + 1·2차 kind 집계 그대로", _ls_index.get("kinds"),
+      {"batch_job": 0, "runner": 0, "scheduled_method": 1, "quartz_job": 0, "message_listener": 9})
+_ls_line = next((ln for ln in _ls_cli.stdout.splitlines() if "StatsListener#onPageView" in ln), "")
+check("REQ-215b: --list stdout 리스너 행은 한 줄 (kind·name·broker·destination·isolation.mode·completion.mode·runtime_verified)",
+      all(t in _ls_line for t in ('"kind": "message_listener"', '"broker": "kafka"', '"destination": "page-views"', '"isolation.mode": "isolated_instance"',
+                                  '"completion.mode": "offset_commit"', '"runtime_verified": true')), True)
+check("REQ-215b: --list stdout 은 여전히 JSON 하나", (_ls_cli.returncode, len(_json_of(_ls_cli.stdout).get("entry_points", [])) if _ls_cli.returncode == 0 else None), (0, 10))
+check("REQ-215d: 리스너만 있는 앱도 --list exit 0, 진입점 0건이면 exit 2", (_cli(["--list", "--no-save"], _mh_root).returncode, _cli(["--list", "--no-save"], _eroot).returncode), (0, 2))
+
+# Task 3 리뷰 이월: 미해석 값 침묵 금지
+_uv_root = _lproj({"com/example/k/Uv.java": _KIMP + """import org.springframework.messaging.handler.annotation.SendTo;
+@Component public class Uv {
+    @KafkaListener(topics = "uv1", groupId = "g1", properties = "auto.offset.reset=${no.reset}") public void a(String m) { }
+    @KafkaListener(topics = "uv2", groupId = "g2") @SendTo("${no.reply}") public String b(String m) { return m; }
+    @RetryableTopic(dltTopicSuffix = Consts.DLT, attempts = Consts.N)
+    @KafkaListener(topics = "uv3", groupId = "g3", concurrency = Consts.C, autoStartup = Consts.A) public void c(String m) { }
+}"""}, app_yml="")
+_uva, _uvb, _uvc = _lis(_uv_root, "com.example.k.Uv#a"), _lis(_uv_root, "com.example.k.Uv#b"), _lis(_uv_root, "com.example.k.Uv#c")
+check("REQ-203f: 미해석 auto.offset.reset → unknown + 경고", (_dig(_uva, "group", "auto_offset_reset"), _warned(_uva, "no.reset")), ("unknown", True))
+check("REQ-206a: 미해석 @SendTo → reply.observe unsupported + 경고", (_dig(_uvb, "reply", "observe"), _warned(_uvb, "no.reply")), ("unsupported", True))
+check("REQ-205a: 미해석 상수 dltTopicSuffix → dlt.topic unknown + 경고 (원문 문자열화 금지)", (_dig(_uvc, "error_handling", "dlt", "topic"), _warned(_uvc, "Consts.DLT"), "Consts" in _json.dumps(_dig(_uvc, "error_handling", "retryable_topic"))),
+      ("unknown", True, False))
+check("REQ-205a: 미해석 상수 concurrency/autoStartup → None + 경고", (_dig(_uvc, "container", "concurrency"), _dig(_uvc, "container", "auto_startup"), _warned(_uvc, "Consts.C"), _warned(_uvc, "Consts.A")),
+      (None, None, True, True))
+_udlq_root = _lproj({"com/example/r/Ud.java": _RIMP + """@Component public class Ud {
+    @RabbitListener(bindings = @QueueBinding(value = @Queue(value = "ud.q", arguments = @Argument(name = "x-dead-letter-exchange", value = "${no.dlx}")),
+            exchange = @Exchange("ud"), key = "k"), ackMode = Consts.ACK) public void on(String s) { }
+}"""}, app_yml="")
+_jud = _lis(_udlq_root, "com.example.r.Ud#on")
+check("REQ-202b: 미해석 DLX 이름 → routes.dlq.observe unsupported + 경고", (_dig(_jud, "rabbit", "routes", "dlq", "observe"), _warned(_jud, "no.dlx")), ("unsupported", True))
+check("REQ-209e: 미해석 상수 ackMode → 경고 + poll_only(보수적)", (_warned(_jud, "Consts.ACK"), _dig(_jud, "completion", "mode")), (True, "poll_only"))
+
+# render: 리스너 Markdown 섹션
+_md = render.to_markdown(_jo) if _jo.get("kind") else ""
+check("REQ-215b: render.to_markdown 리스너 섹션(목적지·group·격리·완료·상관)", all(h in _md for h in ("## 목적지", "## 격리", "## 완료 장벽", "## tid 상관", "orderId", "shared_correlated")), True)
 
 ok = sum(1 for r in _results if r[1])
 total = len(_results)

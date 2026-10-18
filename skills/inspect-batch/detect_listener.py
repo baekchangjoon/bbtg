@@ -123,6 +123,14 @@ def _strs(value) -> list:
     return [value if isinstance(value, str) else str(value)]          # Unresolved 표식 보존
 
 
+def _known(value, label: str, warnings: list):
+    """미해석 상수(Unresolved)를 원문 문자열로 쓰지 않는다 — 경고하고 None."""
+    if isinstance(value, Unresolved):
+        warnings.append("%s 상수 %s 미해석 — 값을 알 수 없음(unknown 으로 취급)" % (label, value))
+        return None
+    return value
+
+
 def _dicts(value) -> list:
     if isinstance(value, dict):
         return [value]
@@ -211,11 +219,11 @@ def _kafka_properties(attrs: dict, props, warnings: list) -> dict:
             m = re.match(r"^([^=:\s]+)\s*[=:]\s*(.*)$", line)
             if m:
                 value, _src, missing = props.expand(m.group(2).strip())
-                out[m.group(1)] = m.group(2).strip() if missing else value
+                out[m.group(1)] = m.group(2).strip() if missing else value     # 미해석 원문은 _group/판정이 경고한다
     return out
 
 
-def _group(attrs: dict, kprops: dict, props, reasons: list) -> dict:
+def _group(attrs: dict, kprops: dict, props, reasons: list, warnings: list) -> dict:
     cands = []
     if _strs(attrs.get("groupId")):
         cands.append((_strs(attrs["groupId"])[0], "groupId"))
@@ -227,7 +235,11 @@ def _group(attrs: dict, kprops: dict, props, reasons: list) -> dict:
     default_group, _src = props.get("spring.kafka.consumer.group-id")
     if default_group:
         cands.append((default_group, "consumer-group-id"))
-    reset = kprops.get("auto.offset.reset") or props.get("spring.kafka.consumer.auto-offset-reset")[0] or "latest"
+    reset_raw = kprops.get("auto.offset.reset") or props.get("spring.kafka.consumer.auto-offset-reset")[0] or "latest"
+    reset, _src, reset_missing = props.expand(reset_raw)
+    if reset_missing:
+        warnings.append("auto.offset.reset 미해석 프로퍼티 %s — auto_offset_reset=unknown(준비 게이트 판단 불가)" % ", ".join(reset_missing))
+        reset = "unknown"
     if not cands:
         reasons.append("consumer group 미지정 — groupId/id/spring.kafka.consumer.group-id 가 없음")
         return {"id": "unknown", "source": None, "auto_offset_reset": reset}
@@ -307,15 +319,18 @@ def _kafka_error_handling(method: dict, cls, topic: str, factory: str, beans: di
         (a for a in _annots_of(cls.annots, sched) if sched._annot_name(a) == "RetryableTopic"), None)
     if rt:
         attrs = _annot_dict(rt, cls, sched)
-        attempts = _num(str(attrs.get("attempts", "3"))) or 3
+        attempts_raw = _known(attrs.get("attempts", "3"), "@RetryableTopic(attempts)", warnings)
+        attempts = _num(str(attempts_raw)) if attempts_raw is not None else None
         bo = (_dicts(attrs.get("backoff")) or [{}])[0]
-        delay = _num(str(bo.get("delay", bo.get("value", "1000")))) or 0
-        dlt_suffix = str(attrs.get("dltTopicSuffix", "-dlt"))
+        delay_raw = _known(bo.get("delay", bo.get("value", "1000")), "@Backoff(delay)", warnings)
+        delay = (_num(str(delay_raw)) or 0) if delay_raw is not None else None
+        dlt_suffix = _known(attrs.get("dltTopicSuffix", "-dlt"), "@RetryableTopic(dltTopicSuffix)", warnings)
+        retry_suffix = _known(attrs.get("retryTopicSuffix", "-retry"), "@RetryableTopic(retryTopicSuffix)", warnings)
         eh.update({"handler": "RetryableTopic", "source": "annotation",
                    "backoff": {"kind": "exponential" if bo.get("multiplier") else "fixed", "interval_ms": delay, "max_attempts": attempts},
                    "retryable_topic": {"attempts": attempts, "backoff_ms": delay, "dlt_topic_suffix": dlt_suffix,
-                                       "retry_topic_suffix": str(attrs.get("retryTopicSuffix", "-retry"))},
-                   "dlt": {"topic": topic + dlt_suffix}})
+                                       "retry_topic_suffix": retry_suffix},
+                   "dlt": {"topic": topic + dlt_suffix if dlt_suffix is not None and topic != "unknown" else "unknown"}})
         return eh
     found = _handler_method(factory, beans)
     if not found:
@@ -448,7 +463,12 @@ def _rabbit_dlq(queue: str, qargs: dict, input_key: str, decls: tuple, warnings:
         warnings.append("DLX %s 의 DLQ 큐 바인딩을 찾지 못함 — routes.dlq.queue=null" % dlx)
     if ex_type is None:
         warnings.append("DLX %s 의 Exchange 빈을 찾지 못함 — exchange_type=direct 로 가정" % dlx)
-    return _route(dlx, ex_type or "direct", key, dlq_queue), args
+    route = _route(dlx, ex_type or "direct", key, dlq_queue)
+    unresolved = [v for v in (dlx, key, dlq_queue) if isinstance(v, str) and ("${" in v or "#{" in v)]
+    if unresolved:
+        warnings.append("DLQ route 미해석 값 %s — DLQ 관측 미지원(observe=unsupported)" % ", ".join(unresolved))
+        route["observe"] = "unsupported"
+    return route, args
 
 
 def _rabbit_retry(factory: str, beans: dict, props) -> dict:
@@ -554,16 +574,20 @@ def _payload(method: dict, cls, broker: str, sched, src_root: Path) -> dict:
         typ = args[0] if args else "String"           # AMQP Message·raw Message 는 본문 문자열로 취급
     if _type_args(typ) or typ.endswith("]"):
         return {"type": typ, "param": chosen["name"], "fields": []}   # List<…>·배열 등은 그대로 기록(판정 단계가 본다)
+    fqn, fields = fields_for(typ, cls, sched, src_root)
+    return {"type": fqn, "param": chosen["name"], "fields": fields}
+
+
+def fields_for(typ: str, cls, sched, src_root: Path) -> tuple:
+    """타입 이름 → (FQN, [{name, java_type}]). 소스 파일 또는 리스너 클래스 안의 중첩 타입에서 찾는다."""
     fqn = sched._detect._resolve_type(typ, cls.jc, src_root)
     simple = fqn.split(".")[-1]
-    fields = []
     path = src_root / (fqn.replace(".", "/") + ".java") if "." in fqn else None
     if path is not None and path.exists():
-        fields = _type_fields(simple, path.read_text(encoding="utf-8", errors="replace"), sched)
-    elif re.search(r"\b(?:record|class)\s+%s\b" % re.escape(simple), cls.src):
-        fqn = "%s.%s" % (cls.fqn, simple)            # 리스너 클래스 안의 중첩 타입
-        fields = _type_fields(simple, cls.src, sched)
-    return {"type": fqn, "param": chosen["name"], "fields": fields}
+        return fqn, _type_fields(simple, path.read_text(encoding="utf-8", errors="replace"), sched)
+    if re.search(r"\b(?:record|class)\s+%s\b" % re.escape(simple), cls.src):
+        return "%s.%s" % (cls.fqn, simple), _type_fields(simple, cls.src, sched)   # 리스너 클래스 안의 중첩 타입
+    return fqn, []
 
 
 def _kafka_serialization(kprops: dict, props, payload: dict, beans: dict) -> dict:
@@ -611,8 +635,17 @@ def _reply(method: dict, cls, broker: str, props, sched, warnings: list):
     if not values:
         warnings.append("@SendTo 값 없음 — 요청의 replyTo 헤더로 회신(관측 미지원)")
         return {"destination": None}, ({"observe": "unsupported"} if broker == "rabbitmq" else None)
+    if isinstance(values[0], Unresolved):
+        warnings.append("@SendTo 상수 %s 미해석 — 회신 관측 미지원" % values[0])
+        return {"destination": None, "observe": "unsupported"}, ({"observe": "unsupported"} if broker == "rabbitmq" else None)
     value, _s, missing = props.expand(values[0])
-    dest = values[0] if missing else value
+    if missing:
+        warnings.append("@SendTo 미해석 프로퍼티 %s — 회신 관측 미지원(observe=unsupported)" % ", ".join(missing))
+        route = _route("", None, values[0], None) if broker == "rabbitmq" else None
+        if route is not None:
+            route["observe"] = "unsupported"
+        return {"destination": values[0], "observe": "unsupported"}, route
+    dest = value
     if broker != "rabbitmq":
         return {"destination": dest}, None
     if "/" in dest and not dest.startswith("!{"):
@@ -660,11 +693,11 @@ def _base_entry(item: tuple, ctx: dict) -> dict:
     factory = (_strs(attrs.get("containerFactory")) or [_DEFAULT_FACTORY[broker]])[0]
     fac = beans.get(factory)
     fac_body = fac[1]["body"] if fac else ""
-    concurrency_raw = (_strs(attrs.get("concurrency")) or [None])[0]
+    concurrency_raw = _known((_strs(attrs.get("concurrency")) or [None])[0], "concurrency", warnings)
     concurrency = props.expand(concurrency_raw)[0] if concurrency_raw else None
     container = {"id": (_strs(attrs.get("id")) or [None])[0], "factory": factory,
                  "concurrency": _num(concurrency) if concurrency else None,
-                 "auto_startup": (_strs(attrs.get("autoStartup")) or [None])[0]}
+                 "auto_startup": _known((_strs(attrs.get("autoStartup")) or [None])[0], "autoStartup", warnings)}
     payload = _payload(method, cls, broker, sched, src_root)
     reply, reply_route = _reply(method, cls, broker, props, sched, warnings)
     if broker == "kafka":
@@ -683,7 +716,7 @@ def _base_entry(item: tuple, ctx: dict) -> dict:
             dest = {"name": "unknown", "externalized": False, "property": None, "default": None, "source": None, "extra_topics": []}
         ack = re.search(r"setAckMode\s*\(\s*(?:[\w.]*\.)?AckMode\.(\w+)", fac_body)
         container["ack_mode"] = ack.group(1) if ack else (str(props.get("spring.kafka.listener.ack-mode")[0] or "BATCH").upper())
-        entry.update({"destination": dest, "rabbit": None, "group": _group(attrs, kprops, props, reasons),
+        entry.update({"destination": dest, "rabbit": None, "group": _group(attrs, kprops, props, reasons, warnings),
                       "consumer_properties": kprops,
                       "serialization": _kafka_serialization(kprops, props, payload, beans),
                       "error_handling": _kafka_error_handling(method, cls, dest["name"], factory, beans, sched, src_root, warnings)})
@@ -694,6 +727,12 @@ def _base_entry(item: tuple, ctx: dict) -> dict:
         ack_fac = re.search(r"setAcknowledgeMode\s*\(\s*(?:[\w.]*\.)?AcknowledgeMode\.(\w+)", fac_body)
         ack_mode = (props.expand(ack_attr)[0] if ack_attr else None) or (ack_fac.group(1) if ack_fac else None) \
             or props.get("spring.rabbitmq.listener.simple.acknowledge-mode")[0] or "AUTO"
+        if isinstance(ack_attr, Unresolved):
+            _known(ack_attr, "@RabbitListener(ackMode)", warnings)
+            ack_mode = "UNKNOWN"
+        elif ack_attr and props.expand(ack_attr)[2]:
+            warnings.append("@RabbitListener(ackMode) 미해석 프로퍼티 %s — unknown" % ", ".join(props.expand(ack_attr)[2]))
+            ack_mode = "UNKNOWN"
         container["ack_mode"] = str(ack_mode).upper()
         retry = _rabbit_retry(factory, beans, props)
         entry.update({"destination": dest, "group": None,
@@ -723,47 +762,88 @@ def _defaults(entry: dict, isolation) -> dict:
     return entry
 
 
-def _context(src_root: Path, parser, root, sched, props) -> dict:
+def _judge_module():
+    """판정 모듈 — cli 가 `_load("listener_judge")` 로 먼저 올려 두면 그것을, 아니면 같은 디렉터리에서 읽는다."""
+    mod = sys.modules.get("ib_listener_judge")
+    if mod is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ib_listener_judge", Path(__file__).resolve().parent / "listener_judge.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["ib_listener_judge"] = mod
+        spec.loader.exec_module(mod)
+    return mod
+
+
+def _context(src_root: Path, parser, root, sched, props, build: str = "") -> dict:
     classes = sched._index(src_root, parser)
     _CONST_SOURCES.clear()
     _CONST_SOURCES.update({c.name: c.src for c in classes})
     beans = _beans(classes, sched)
     return {"classes": classes, "beans": beans, "sched": sched, "props": props, "src_root": src_root, "root": Path(root),
-            "decls": _rabbit_decls(beans, props)}
+            "decls": _rabbit_decls(beans, props), "build": build}
+
+
+def _judged(ctx: dict, forced=None, only=None) -> list:
+    """모든 리스너의 탐지 entry 를 만든 뒤 판정한다 → [(item, entry)]. only 가 있으면 그 item 만 판정."""
+    judge = _judge_module()
+    items = _collect(ctx["classes"], ctx["sched"])
+    bases = [(it, _base_entry(it, ctx)) for it in items]
+    jctx = dict(ctx, dl=sys.modules[__name__], all_listeners=[e for _it, e in bases], startup=judge.load_startup(ctx["root"]),
+                ddl_columns=judge.ddl_columns(ctx["root"]), forced=forced)
+    out = []
+    for it, entry in bases:
+        if only is not None and (it[0].fqn, it[1]["name"]) != (only[0].fqn, only[1]["name"]):
+            continue
+        _defaults(entry, forced)
+        out.append((it, judge.judge(entry, dict(jctx, cls=it[0], method=it[1]))))
+    return out
 
 
 def _row(entry: dict) -> dict:
     return {"kind": "message_listener", "name": entry["name"], "broker": entry["broker"],
-            "destination": (entry.get("destination") or {}).get("name"), "runtime_verified": entry["runtime_verified"],
-            "generation": entry["generation"], "generation_reasons": entry.get("generation_reasons", []),
-            "source_file": entry["source_file"]}
+            "destination": (entry.get("destination") or {}).get("name"),
+            "isolation.mode": (entry.get("isolation") or {}).get("mode"), "completion.mode": (entry.get("completion") or {}).get("mode"),
+            "runtime_verified": entry["runtime_verified"], "generation": entry["generation"],
+            "generation_reasons": entry.get("generation_reasons", []), "source_file": entry["source_file"]}
 
 
 # ─── 공개 API ──────────────────────────────────────────────────────────────────
 
 def scan_listeners(src_root: Path, parser, root, sched, props) -> list:
-    """`--list` 행: 메시지 리스너 진입점 (kind, name, broker, destination, runtime_verified, generation)."""
+    """`--list` 행: 메시지 리스너 진입점 (kind, name, broker, destination, isolation.mode, completion.mode, runtime_verified, generation).
+    리스너별 경고는 LAST_WARNINGS 에 `<Class#method>: <경고>` 로 모은다."""
     LAST_WARNINGS.clear()
     ctx = _context(src_root, parser, root, sched, props)
-    return [_row(_base_entry(item, ctx)) for item in _collect(ctx["classes"], sched)]
+    rows, by_text = [], {}
+    for _it, entry in _judged(ctx):
+        rows.append(_row(entry))
+        for w in entry.get("warnings") or []:
+            by_text.setdefault(w, []).append(entry["name"].split(".")[-1])
+    for text, names in by_text.items():                 # 같은 경고는 한 줄로 묶는다(진입점이 많으면 개수만)
+        names = _dedupe(names)
+        if len(names) == 1:
+            LAST_WARNINGS.append("%s: %s" % (names[0], text))
+        else:
+            LAST_WARNINGS.append("%s — 대상 %d건: %s" % (text, len(names), ", ".join(names) if len(names) <= 5 else ", ".join(names[:5]) + ", …"))
+    rows += _judge_module().extra_rows(ctx["classes"], props, sched)
+    return rows
 
 
 def analyze_listener(name: str, src_root: Path, parser, build: str, root, sched, props, isolation=None) -> dict:
-    """`--listener <FQN#method>` batch-map (spec §4.1)."""
+    """`--listener <FQN#method>` batch-map (spec §4.1). 강제 격리값을 받아들일 수 없으면 listener_judge.IsolationRejected."""
     fqn, _hash, method_name = name.partition("#")
-    ctx = _context(src_root, parser, root, sched, props)
+    ctx = _context(src_root, parser, root, sched, props, build)
     items = _collect(ctx["classes"], sched)
     item = next((it for it in items if (it[0].fqn == fqn or it[0].name == fqn) and it[1]["name"] == method_name), None)
     if item is None:
         raise sched._detect.JobNotFound("Message listener not found: %s" % name)
-    entry = _base_entry(item, ctx)
-    cls, method = item[0], item[1]
+    _it, entry = _judged(ctx, forced=isolation, only=item)[0]
     others = [it for it in items if it is not item]
     coexisting = [{"kind": "message_listener", "name": "%s#%s" % (it[0].fqn, it[1]["name"]), "broker": _BROKER[it[2]]} for it in others]
     sched_entries, _internals = sched._coexisting_scheduled(ctx["classes"], None)
     entry["coexisting"] = coexisting + sched_entries + sched._batch_job_entries(ctx["classes"])
-    tables = sched._method_tables(cls, method, ctx["classes"], src_root)
-    entry["parallel_safety"] = {"verdict": "shared_scan", "partition_keys": [], "tables": tables,
-                                "reasons": ["격리 판정 전 기본값 serialized → shared_scan"], "override": None}
     entry["external_isolation"] = {"mode": "pending", "url_properties": [], "source": None}
-    return _defaults(entry, isolation)
+    if "parallel_safety" not in entry:          # JMS/SQS: 판정 없음 — 테이블만 기록
+        entry["parallel_safety"] = {"verdict": "shared_scan", "partition_keys": [], "reasons": ["정적 탐지 전용 진입점"], "override": None,
+                                    "tables": sched._method_tables(item[0], item[1], ctx["classes"], src_root)}
+    return entry

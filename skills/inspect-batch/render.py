@@ -74,9 +74,64 @@ def _scheduled_markdown(job: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+def _listener_markdown(job: dict) -> str:
+    """메시지 리스너 진입점 (kind message_listener) 의 batch-map Markdown — 목적지·group·격리·완료·상관·경고."""
+    sm, d = job.get("start_method") or {}, job.get("destination") or {}
+    L = ["# %s Batch Map" % job.get("name"), "", "- kind: message_listener", "- broker: %s" % job.get("broker"),
+         "- source_file: %s" % job.get("source_file"), "- file_stem: %s" % job.get("file_stem"),
+         "- start_method: %s (async=%s, transactional=%s)" % (sm.get("signature"), sm.get("async"), sm.get("transactional")),
+         "- generation: %s%s" % (job.get("generation"), (" — " + "; ".join(job.get("generation_reasons") or [])) if job.get("generation_reasons") else ""),
+         "- runtime_verified: %s" % job.get("runtime_verified"), ""]
+    L += ["## 목적지", ""]
+    L += _table(["항목", "값"], [["name", d.get("name")], ["externalized", d.get("externalized")], ["property", d.get("property")],
+                               ["source", d.get("source")], ["extra_topics", ", ".join(d.get("extra_topics") or []) or "-"]])
+    g = job.get("group") or {}
+    if g:
+        L += ["", "- group: %s (source=%s, auto_offset_reset=%s)" % (g.get("id"), g.get("source"), g.get("auto_offset_reset"))]
+    routes = (job.get("rabbit") or {}).get("routes") or {}
+    for key in ("input", "dlq", "reply"):
+        r = routes.get(key)
+        if r:
+            L += ["- rabbit %s: exchange=%s type=%s key=%s queue=%s%s" % (key, r.get("exchange"), r.get("exchange_type"), r.get("routing_key"),
+                                                                         r.get("queue"), " (observe=%s)" % r["observe"] if r.get("observe") else "")]
+    L += [""]
+    iso, inj = job.get("isolation") or {}, job.get("injection") or {}
+    L += ["## 격리", "", "- mode: %s" % iso.get("mode"), "- forced: %s" % (iso.get("forced") or "-"),
+          "- pending_choice: %s" % iso.get("pending_choice"), "- reason: %s" % (iso.get("reason") or "-"),
+          "- supported_modes: %s" % (", ".join(iso.get("supported_modes") or []) or "-"),
+          "- run_schema: %s (db=%s, schema_template=%s)" % (iso.get("run_schema"), iso.get("db"), iso.get("schema_template") or "-"),
+          "- injection: supported=%s isolation_ok=%s" % (inj.get("supported"), inj.get("isolation_ok"))]
+    for key in ("competing_peers", "fanout_peers"):
+        for p in job.get(key) or []:
+            L += ["- %s: %s" % (key, p.get("name") if isinstance(p, dict) else p)]
+    L += [""]
+    comp = job.get("completion") or {}
+    L += ["## 완료 장벽", "", "- mode: %s" % comp.get("mode"), "- extra_timeout_ms: %s" % comp.get("extra_timeout_ms"),
+          "- reason: %s" % (comp.get("reason") or "-"), ""]
+    corr = job.get("correlation") or {}
+    L += ["## tid 상관", "", "- mode: %s" % corr.get("mode"), "- field: %s" % (corr.get("field") or "-"),
+          "- candidates: %s" % (", ".join(corr.get("candidates") or []) or "-"),
+          "- numeric_fields: %s" % (", ".join(corr.get("numeric_fields") or []) or "-"), "- reason: %s" % (corr.get("reason") or "-"), ""]
+    eh = job.get("error_handling") or {}
+    L += ["## 오류 처리", "", "- handler: %s (source=%s)" % (eh.get("handler"), eh.get("source")),
+          "- backoff: %s" % (eh.get("backoff") or "-"), "- dlt: %s" % ((eh.get("dlt") or {}).get("topic") or "-"), ""]
+    L += ["## 동거 작업", ""]
+    L += _table(["kind", "name"], [[c.get("kind"), c.get("name")] for c in job.get("coexisting", [])])
+    L += ["", "- shared_overrides: %s" % (" ".join(job.get("shared_overrides") or []) or "-"), ""]
+    ps = job.get("parallel_safety") or {}
+    L += ["## 병렬 격리 판정", "", "- verdict: %s" % ps.get("verdict"), "- partition_keys: %s" % (", ".join(ps.get("partition_keys", [])) or "-")]
+    for tb in ps.get("tables", []):
+        L += ["- 테이블 %s: %s" % (tb["name"], tb["access"])]
+    L += ["", "## 경고", ""]
+    L += ["- %s" % w for w in job.get("warnings", [])] or ["- 없음"]
+    return "\n".join(L) + "\n"
+
+
 def to_markdown(job: dict) -> str:
     if job.get("kind") in ("scheduled_method", "quartz_job"):
         return _scheduled_markdown(job)
+    if job.get("kind") == "message_listener":
+        return _listener_markdown(job)
     L = ["# %s Batch Map" % job.get("name"), ""]
     L += ["- kind: %s" % job.get("kind")]
     if job.get("bean_method"):
