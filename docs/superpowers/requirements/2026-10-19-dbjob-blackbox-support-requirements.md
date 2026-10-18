@@ -418,7 +418,7 @@
   - (e) `consecutive_failures ≥ 1`이면 `exception=TaskFailed` + exit 1. 시한 초과면 `exception=InvokeTimeout`.
   - (f) 호출 전에 비대상 recurring 실행을 `far_future`로 reschedule한다(E2E-D7에서 `EXPIRING_ITEM` 불변).
   - (g) `--bbtg.dbjob.probe=json`이면 호출 없이 `json=bean|class` 결과를 출력하고 exit 0, 바인딩 불가면 exit 1.
-  - (h) 주입 컨텍스트에 들어가는 `io.bbtg.override` 빈 정의는 4개(`BbtgOverrideConfig`, `bbtgLastSchedulingConfigurerRegistrar`, `LastSchedulingConfigurer`, `DbJobInvokeRunner`)다(최소 Spring 컨텍스트 selftest).
+  - (h) 주입 컨텍스트에 들어가는 `io.bbtg.override` 빈 정의는 4개이고 빈 이름은 `bbtgLastSchedulingConfigurer`, `bbtgLastSchedulingConfigurerRegistrar`, `bbtgOverrideConfig`, `dbJobInvokeRunner`다(예상값 — 구현 전에 2차 최소 컨텍스트로 실측해 고정, 다르면 실측값으로 이 문장을 고치고 변경 이력에 남긴다).
 - 검증 레벨: (a)(b)(c)(e)(g)(h)는 러너 단위 selftest — db-scheduler와 같은 리플렉션 이름을 가진 가짜 `Scheduler`·`SchedulerClient`·`Task` 스텁으로 실행(`TaskNotFound`, `SchedulerNotStarted`, `TaskFailed`, `InvokeTimeout`, `json=class`/바인딩 불가 각 1건). (d)(f)는 E2E-D7, (g)의 실제 SUT 경로는 E2E-D2a.
 
 ### REQ-342 — `JavaSerial`
@@ -484,7 +484,7 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) batch-map(kind `db_job`)이 없으면 exit 3("inspect-batch --dbjob 을 먼저").
-  - (b) 결과 파일에 `startup_seconds`, `recommended_allowance_seconds`, `grant_ok`, `tables_ok`, `libs.<lib>.{version, adapter, time_type, far_future, column_flags, nudge_ok, fire_seconds}`, `injection_ok`, `injection_json_ok`, `loader_path`, `launcher_class`가 있다.
+  - (b) 결과 파일에 `startup_seconds`, `recommended_allowance_seconds`, `grant_ok`, `tables_ok`, `libs.<lib>.{version, adapter, time_type, far_future, column_flags, nudge_ok, fire_seconds}`, `injection_ok`, `injection_json_ok`, `injection_loader_ok`, `injection_override_ok`, `loader_path`, `launcher_class`가 있다(`injection_ok` = loader ∧ override).
   - (c) 라이브러리 버전은 `BOOT-INF/lib`의 어댑터 `jar_pattern` 일치로 정한다.
   - (d) ④ 발화 실측이 실패하면 `nudge_ok=false`, `error`를 기록하고 exit 3.
   - (e) 비-Boot jar이면 ⑤를 건너뛰고 `injection_ok=false`로 exit 0.
@@ -677,7 +677,7 @@
 ### REQ-369 — 고정 산출물과 발췌 컴파일
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) `examples/dbjob/`에 fixture 진입점별 테스트 클래스·SQL·WireMock 스텁이 커밋돼 있다(절대경로 없음).
+  - (a) `examples/dbjob/`에 batch-map `generation == "supported"`인 fixture 진입점(8개 — `jobrunr:heartbeat`는 `target_reexec`로 제외) 각각의 테스트 클래스·SQL·WireMock 스텁이 커밋돼 있고(절대경로 없음), heartbeat batch-map은 `generation_reasons[0]`이 `target_reexec:`로 시작한다.
   - (b) 모든 고정 테스트 클래스가 `check-test-code --profile dbjob`에서 exit 0.
   - (c) 지원 클래스(어댑터 2종 포함)가 fixture classpath에서 컴파일된다.
   - (d) spec §8 발췌 3종이 `tests/validate-fixtures/dbjob-valid/`에 있고 컴파일·`check-test-code` exit 0이다.
@@ -1072,10 +1072,10 @@ Coverage: 0/95 green (0%) — target 100% (대상: Must 94 + 미연기 Should 1(
 ## 부록 B. selftest 스위트 (신규 2 → 총 21)
 
 - `skills/run-dbjob-tests/selftest.py`(신규): REQ-305b·c, 334c·c2·d, 335, 344~351, 354~356, 399b.
-- `skills/generate-dbjob-tests/selftest.py`(신규): REQ-305d, 329~334, 336, 337a~e, 338c, 341a·b·c·e·g·h(가짜 스텁), 342, 343a·b, 397, 398, 401, 402, 404a~d.
+- `skills/generate-dbjob-tests/selftest.py`(신규): REQ-305d, 329~334, 336, 337a~e, 338c, 341a·b·c·e·g·h(가짜 스텁), 342, 343a·b, 397, 398, 401, 402, 404a~c.
 - 확장 스위트별 담당:
   - `common_lib`: 301~303, 305a0, 309, 310, 314c, 328e(Python), 353, 403b
-  - `inspect-batch`: 304, 305a, 306, 307, 311~326(하네스 겸용 항목 포함), 314a·b·d, 399a, 400
+  - `inspect-batch`: 304, 305a, 306, 307, 311~326(하네스 겸용 항목 포함), 314a·b·d, 399a, 400, 404d(정적 판정)
   - `prepare-test-env`: 327, 328a~d, 403d
   - `entry_point`(common_lib 내): 403a
   - `generate-scheduled-tests`: 328e(Java `TestSchema`), 338a·b, 339, 340(`InvokeLauncher` 정본 위치 — 단일 소유)
@@ -1112,7 +1112,7 @@ REQ-381e·403의 기준값이다. 3b 구현 뒤 각 스위트의 check 수는 �
 | server-coverage | 38/38 |
 | troubleshoot-failures | 33/33 |
 
-주: 새 worktree에서 `run_selftests.py`를 먼저 돌리면 `plan-tests`·`derive-test-data`·`run-listener-tests`가 실패한다(16/19). 세 스위트가 `run_tests.py`가 만드는 fixture의 `.bbtg/artifacts/batch-map/*.json`(gitignore 대상)을 읽기 때문이다. 기존부터 있던 순서 의존이며, 기준선은 `run_tests.py` → `run_selftests.py` 순서로 잰 값이다. 3b의 회귀 실행(REQ-381)도 같은 순서를 쓴다. 이미 SKIP 1이던 두 스위트(`run-listener-tests`, `run-scheduled-job`)의 SKIP은 3b 범위 밖이다. REQ-395의 "SKIP 0"은 REQ-302·349 케이스에만 적용한다.
+주: 새 worktree에서 `run_selftests.py`를 먼저 돌리면 `plan-tests`·`derive-test-data`·`run-listener-tests`가 실패한다(16/19). 세 스위트가 `run_tests.py`가 만드는 fixture의 `.bbtg/artifacts/batch-map/*.json`(gitignore 대상)을 읽기 때문이다. 기존부터 있던 순서 의존이며, 기준선은 `run_tests.py` → `run_selftests.py` 순서로 잰 값이다. 3b의 회귀 실행(REQ-381)도 같은 순서를 쓴다. 이미 SKIP 1이던 두 스위트(`run-listener-tests`, `run-scheduled-job`)의 SKIP은 3b 범위 밖이다. REQ-395b의 "SKIP 0"은 `common_lib`·`generate-dbjob-tests`·`run-dbjob-tests` 세 스위트 출력 전체에 적용한다(REQ-302·349 포함, 사전 점검 #26).
 
 ## 부록 D. 요구사항명세 3-슬롯 리뷰 반영 (2026-10-19)
 
@@ -1153,3 +1153,4 @@ Claude Sonnet(C), GPT kiro gpt-5.6-terra(G), glm-5 체인 실패 → Claude Sonn
 - 2026-10-19: 최초 작성(spec 커밋 `3c7f180` 기준, 3-벤더 리뷰 반영본). REQ-301~394, 대상 85. REQ-379는 작성 중 REQ-306·307로 흡수해 폐기했다(번호 재사용 금지).
 - 2026-10-19 (3-슬롯 리뷰): 부록 D 전 건 반영. 신규 REQ-395~404(전부 Must), 하위 기준 추가(301e, 302a2·f, 305a0, 324c, 325d, 334c2, 341h, 344d~f, 348h~j, 349d, 357c, 358d·e, 360d, 361f, 362d, 363c·d, 370f, 372c, 380d, 382~384b, 386b·c). 기존 ID 재번호 없음. 분모 85 → 95. 부록 C에 3a HEAD 기준선을 기록했다. design spec §2.1·§2.3·§2.5·§2.7·§4.1·§4.2·§4.5·§6.2·§6.5·§6.6·§6.10·§9·§10.3·§11·§15를 같은 커밋에서 동기화했다.
 - 2026-10-19 (plan 3-벤더 리뷰 동기화): 완료 열거 이름을 `DONE_OK`/`DONE_ERR`/`PENDING`/`GONE`으로(REQ-331·332c·333c), REQ-301a 멤버에 `startup_fires_immediately`·`trigger_steps`, REQ-335a에 PostgreSQL 시각 형, REQ-354c psql `-tA`·`-c` 분리, REQ-395b SKIP 0 범위를 세 스위트로, REQ-396c 예시(03:30 일요일), REQ-340 소유 스위트를 `generate-scheduled-tests`로·REQ-338c를 `generate-dbjob-tests`로(매트릭스·부록 B). ID·분모 불변(95).
+- 2026-10-19 (SDD 사전 점검 동기화): REQ-341h 빈 이름(예상값, 구현 전 실측 고정), REQ-348b에 `injection_loader_ok`·`injection_override_ok`, REQ-369a 기대 집합을 `generation == supported`(8개)로, 부록 B REQ-404d 소유를 `inspect-batch`로, 부록 C 주석을 REQ-395b와 일치시켰다. ID·분모 불변(95).

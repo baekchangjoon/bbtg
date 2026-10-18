@@ -138,7 +138,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 `java_custom` 데이터의 one-time task 전용이다. 2차 오버라이드 jar 메커니즘(`spring.main.sources` + `PropertiesLauncher loader.path=/bbtg,…`)을 재사용한다.
 
 - 실행: compose `dbjob-isolated` 서비스(§6.7)를 테스트별 스키마로 1회 실행한다. 인자: `--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.DbJobInvokeRunner --bbtg.invoke.mode=block-only --bbtg.dbjob.task=<task_name> --bbtg.dbjob.instance=<tid>-1 --bbtg.dbjob.data-b64=<JSON의 Base64> --bbtg.dbjob.timeout-ms=<n>` + 공통 SUT 오버라이드(§2.6).
-- **완료·종료의 소유자는 `DbJobInvokeRunner` 하나다(리뷰 C-I1/G-I1).** 2차 `BbtgOverrideConfig`는 `target=none`이어도 ready 시점에 `BBTG_INVOKE target=none result=OK`를 찍는다(`BbtgOverrideConfig.java` 90~92행). `InvokeLauncher.parseInvoke`는 **첫** `BBTG_INVOKE` 줄을 읽으므로, 이 줄이 남으면 주입 결과와 무관한 거짓 OK가 된다. 그래서 `BbtgOverrideConfig`에 프로퍼티 `bbtg.invoke.mode`(기본 `invoke` = 2차 동작 그대로)를 추가한다. `block-only`이면 `@Scheduled` no-op 차단만 하고 ready 리스너는 아무것도 찍지 않고 반환한다. 2차 selftest·E2E는 기본값이라 불변이다. 추가로 `DbJobEnv.invoke`의 파서(`InvokeLauncher.parseInvoke(stdout, targetPrefix)` 오버로드)는 `target=dbscheduler:`로 시작하는 줄만 받는다. `generate-dbjob-tests` selftest는 `target=none … OK` 줄과 `target=dbscheduler:send-mail … ERROR` 줄이 함께 있는 stdout에서 ERROR가 선택되는지 확인한다.
+- **완료·종료의 소유자는 `DbJobInvokeRunner` 하나다(리뷰 C-I1/G-I1).** 2차 `BbtgOverrideConfig`의 ready 리스너는 항상 `BBTG_INVOKE` 줄을 찍는다 — `target=none`이면 `result=OK`(90~92행), dbjob 주입 argv처럼 `--bbtg.invoke.target`이 **없으면** `result=ERROR exception=InvalidTarget`을 찍고 종료한다(사전 점검 #26). `InvokeLauncher.parseInvoke`는 **첫** `BBTG_INVOKE` 줄을 읽으므로, 이 줄이 남으면 주입 결과와 무관한 거짓 OK가 된다. 그래서 `BbtgOverrideConfig`에 프로퍼티 `bbtg.invoke.mode`(기본 `invoke` = 2차 동작 그대로)를 추가한다. `block-only`이면 `@Scheduled` no-op 차단만 하고 ready 리스너는 아무것도 찍지 않고 반환한다. 2차 selftest·E2E는 기본값이라 불변이다. 추가로 `DbJobEnv.invoke`의 파서(`InvokeLauncher.parseInvoke(stdout, targetPrefix)` 오버로드)는 `target=dbscheduler:`로 시작하는 줄만 받는다. `generate-dbjob-tests` selftest는 `target=none … OK` 줄과 `target=dbscheduler:send-mail … ERROR` 줄이 함께 있는 stdout에서 ERROR가 선택되는지 확인한다.
 - `DbJobInvokeRunner`(`ApplicationListener<ApplicationReadyEvent>`, db-scheduler API는 **리플렉션으로만**):
   1. `com.github.kagkarlsson.scheduler.Scheduler` 빈을 얻고, `getSchedulerState().isStarted()`가 될 때까지 100ms 간격으로 최대 30초 기다린다(실패 시 `exception=SchedulerNotStarted`).
   2. 비대상 recurring 주차: `getScheduledExecutions()` 중 `task_instance == "recurring"`이고 `task_name ≠ 대상`인 것을 `reschedule(…, <far_future>)`한다(`--bbtg.dbjob.far-future`로 `meta.far_future`를 받는다). 주입 SUT에서는 테스트가 기동과 호출 사이에 끼어들 수 없으므로 러너가 직접 주차한다.
@@ -148,7 +148,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
   6. `getScheduledExecution(TaskInstanceId.of(name, instance))`을 200ms 간격으로 폴링한다. 비어 있으면 OK, `getConsecutiveFailures() ≥ 1`이면 ERROR `exception=TaskFailed`, 시한(`bbtg.dbjob.timeout-ms`)을 넘기면 ERROR `exception=InvokeTimeout`이다.
   7. stdout에 2차 형식 1줄 `BBTG_INVOKE target=dbscheduler:<name> result=OK|ERROR durationMs=<n> [exception=<FQN|코드> message=<1줄>]`을 찍고 `System.exit(SpringApplication.exit(ctx, () -> 0|1))`로 끝낸다.
 - 어댑터 연결: `dbscheduler_v16.inject_runner = "DbJobInvokeRunner"`. 리플렉션 대상 메서드 이름은 이 러너 안에 있다. 다른 버전이 다른 API를 쓰면 어댑터가 다른 러너 클래스를 지정한다(§4.1 `inject_runner`).
-- SUT 컨텍스트에 들어가는 bbtg 빈은 2차 3개 + `DbJobInvokeRunner` 1개, 총 **4개**다. 주입 테스트에서만 들어간다(그레이박스, README 한계 문단). 빈 4개는 `BbtgOverrideConfig`, `bbtgLastSchedulingConfigurerRegistrar`, `LastSchedulingConfigurer`, `DbJobInvokeRunner`다. 이와 별개로 `override.jar`의 **클래스** 목록(`jar tf`)은 2차 `BbtgOverrideConfig`·`NoopTaskScheduler`·`InvokeRunner`(+ Quartz가 classpath에 있으면 `QuartzTriggerRunner`) + `DbJobInvokeRunner`(+ 3a 소스가 있으면 `ListenerIsolationConfig`)다. 두 수는 서로 다른 단언이다(C-I3).
+- SUT 컨텍스트에 들어가는 bbtg 빈은 2차 3개 + `DbJobInvokeRunner` 1개, 총 **4개**다. 주입 테스트에서만 들어간다(그레이박스, README 한계 문단). 빈 4개의 **빈 이름**은 `bbtgOverrideConfig`, `bbtgLastSchedulingConfigurerRegistrar`, `bbtgLastSchedulingConfigurer`, `dbJobInvokeRunner`(예상값 — plan Task 10 Step 0이 2차 최소 컨텍스트로 구현 전에 실측해 고정하고, 다르면 이 목록을 고친다, 사전 점검 #23)다. 이와 별개로 `override.jar`의 **클래스** 목록(`jar tf`)은 2차 `BbtgOverrideConfig`·`NoopTaskScheduler`·`InvokeRunner`(+ Quartz가 classpath에 있으면 `QuartzTriggerRunner`) + `DbJobInvokeRunner`(+ 3a 소스가 있으면 `ListenerIsolationConfig`)다. 두 수는 서로 다른 단언이다(C-I3).
 - **주입 경로의 동거 가드(C-I11)**: `DbJobEnv.invoke`도 `startInstance`와 같은 기동 전 cron 가드(§2.5 런타임 열)를 거친다. 대상 테이블을 쓰는 비대상 하드코딩 `FixedDelay`(기동 즉시 실행)는 주입 경로에서도 `coexisting_conflict`로 대상을 `unsupported`로 만든다. 대상 테이블과 겹치지 않는 비대상의 기동 직후 실행은 러너의 주차(2.) 전에 일어날 수 있다. 업무 단언에 영향이 없으므로 잔여 경쟁으로 문서화한다(§12).
 
 ### 2.4 실패 케이스와 재시도 설정의 상호작용
@@ -235,7 +235,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 | ② | 앱 사용자 GRANT, DDL 전략 적용 후 어댑터 `required_tables` 존재. 시각 컬럼 `DATA_TYPE`(C-I8), db-scheduler `priority`·`consecutive_failures` nullability(C-I9) | `grant_ok`, `tables_ok`, `libs.<lib>.time_type`, `libs.<lib>.far_future`, `libs.<lib>.column_flags` |
 | ③ | 빌드 jar `BOOT-INF/lib/`에서 어댑터 `jar_pattern`으로 라이브러리 버전 확정 | `libs.<lib>.version`, `libs.<lib>.adapter` |
 | ④ | 라이브러리별 프로브 대상 1개(잠정 batch-map 중 외부 호출이 가장 적은 진입점)로 트리거 → 완료 판정까지. 결과가 SUCCEEDED든 FAILED든 "발화했다"로 본다 | `libs.<lib>.nudge_ok`, `libs.<lib>.fire_seconds` |
-| ⑤ | 주입 대상이 있으면 `dbjob-isolated`를 `--bbtg.invoke.mode=block-only --bbtg.dbjob.probe=json`으로 띄운다. `DbJobInvokeRunner`가 호출 없이 JSON 바인딩 능력(ObjectMapper 빈 또는 classpath 클래스)을 확인해 `BBTG_INVOKE target=dbscheduler:probe result=OK json=bean\|class`를 찍고 exit 0 | `injection_ok`, `injection_json_ok`, `loader_path`, `launcher_class` |
+| ⑤ | 주입 대상이 있으면 `dbjob-isolated`를 `--bbtg.invoke.mode=block-only --bbtg.dbjob.probe=json`으로 띄운다. `DbJobInvokeRunner`가 호출 없이 JSON 바인딩 능력(ObjectMapper 빈 또는 classpath 클래스)을 확인해 `BBTG_INVOKE target=dbscheduler:probe result=OK json=bean\|class`를 찍고 exit 0 | `injection_ok`(= `injection_loader_ok` ∧ `injection_override_ok`), `injection_loader_ok`(MANIFEST), `injection_override_ok`(⑤ exit 0), `injection_json_ok`, `loader_path`, `launcher_class` (사전 점검 #18) |
 
 - ④가 실패하면 그 라이브러리의 DB 경로를 `unsupported`로 기록(`nudge_ok=false`, `error`)하고 **exit 3**이다. `inspect-batch`는 이 파일을 읽어 해당 진입점을 `generation: unsupported`("DB 트리거 발화 실측 실패")로 내린다.
 - 비-Boot jar이면 ⑤를 건너뛰고 `injection_ok=false`, exit 0이다(2차 규칙). 이때 주입 대상은 `unsupported`다.
@@ -358,7 +358,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 | `required_tables(meta)` | 준비 판정용 | `jobs`, `recurring`, `servers` | `tasks` |
 | `ddl(dialect, props, migrations)` | `{"strategy": "library_auto"\|"files"\|"app_migration"\|"unknown", "rendered": DDL 문자열}` — 리소스 템플릿의 테이블 이름을 `meta(props)`로 치환해 **렌더링**한다(G-I4). 식별자는 `^[A-Za-z0-9_$.]+$`만 허용하고 아니면 `unknown`(fail-closed). `--write-ddl`·`ddl_files`·프로브가 모두 이 렌더 결과를 쓴다 | `library_auto`(시작 시 자동 마이그레이션). `skip-create=true`면 앱 마이그레이션에 `jobrunr_jobs`가 있을 때 `app_migration`, 없으면 `unknown` | 앱 마이그레이션에 `scheduled_tasks`가 있으면 `app_migration`, 아니면 `files` + `dbjob_adapters/ddl/dbscheduler_v16-<mysql\|postgresql>.sql`(MariaDB는 mysql 파일) |
 | `encoding(entry, beans, profiles)` | `void\|json\|java_builtin\|java_custom\|n/a` | `n/a` | §2.1 표 |
-| `sql_templates(meta)` | §2.1·§2.5 SQL 문자열(키: `targetRow`, `nudge`, `insertOneTime`, `park`, `unparkedCount`, `completionProbe`, `cleanupOneTime`, `recurringRows`, `drainProbe`) | | |
+| `sql_templates(meta, keep)` | §2.1·§2.5 SQL 문자열 맵 — 키 → `{"sql", "params": [{"type","value"}…]}`(키: `targetRow`, `nudge`, `insertOneTime`, `park`, `unparkedCount`, `completionProbe`, `cleanupOneTime`, `recurringRows`, `drainProbe`, `parkTarget`, `nonTargetActivity`; 해당 없는 키는 없음, 사전 점검 #12) | | |
 | `inject_runner: str \| None` | 주입 러너 클래스 이름. 주입을 지원하지 않으면 `None`(계약에서 nullable인 멤버는 이것 하나다 — G-I1) | `None` | `DbJobInvokeRunner` |
 | `capabilities(kind)` (C-I5) | 판정기·실행기·`DbJobEnv`가 소비하는 능력 데이터: `schedule`(`recurring\|onetime`), `retriggerable_in_same_instance`, `supports_inject`, `data_writable(encoding)`, `trigger_steps`, `completion_baseline`(`row\|none`), `first_failure_marker` | recurring: `retriggerable=false`, steps `await_row → guard_original → nudge`, marker `FailedState` | recurring: `retriggerable=true`, steps `startup_wait` 또는 `nudge`, 이어서 `repark_after`; onetime: steps `insert`, `supports_inject=true`, `data_writable`: `void/json/java_builtin=true`, `java_custom=false` |
 | `startup_fires_immediately(schedule)`, `trigger_steps(kind, schedule)` (plan 리뷰 G4) | 스케줄에 따라 달라지는 연산(능력 데이터가 아니라 메서드). 판정기의 `trigger.mode`와 `DbJobEnv` 단계 해석이 쓴다 | 항상 False, steps는 `capabilities` 값 | `fixed_delay`면 True → `startup_wait → repark_after`, 아니면 `nudge → repark_after` |
@@ -372,27 +372,27 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 
 ```java
 interface DbJobAdapter {
-    String id();                                        // batch-map adapter 와 같아야 함
+    record Meta(Map<String, String> tables, Map<String, String> states, String instanceRecurring,
+                String farPast, String farFuture, int pollSeconds, Map<String, Object> columnFlags) {}
+    record Entry(String lib, String id, String kind, String mode) {}
+    record Param(String type, Object value) {}
+    record Sql(String text, List<Param> params) {}
+    enum Completion { PENDING, DONE_OK, DONE_ERR, GONE }        // 중립 이름 — 어댑터 상태 값과 겹치지 않음
+    String id();                                                // batch-map adapter 와 같아야 함
+    List<String> triggerKinds();
     List<String> requiredTables(Meta m);
-    Sql targetRow(Meta m, Entry e);                     // jobrunr: SCHEDULED id, dbscheduler recurring: 상태 열
-    Sql nudge(Meta m, Entry e, Object rowKey);
-    Sql insertOneTime(Meta m, Entry e, String instance, byte[] data);
-    Sql recurringRows(Meta m);                          // 활성 recurring 키 목록
-    Sql park(Meta m, Collection<String> keep);
-    Sql unparkedCount(Meta m, Collection<String> keep);
-    Sql completionProbe(Meta m, Entry e, Object rowKey);
-    Completion interpret(Map<String, Object> row, Map<String, Object> baseline);   // PENDING|DONE_OK|DONE_ERR|GONE — 중립 이름(어댑터 상태 값과 겹치지 않음)
-    boolean startupFiresImmediately(String rawSchedule);   // 스케줄별 연산
-    List<String> triggerSteps(String kind, String rawSchedule);
-    Sql cleanupOneTime(Meta m, Entry e, String instance);
-    Sql drainProbe(Meta m, String signatureContains);   // §6.4 헬퍼
-    Sql parkTarget(Meta m, Entry e);                    // 완료 뒤 재주차 (trigger_steps 에 repark_after 가 있을 때)
+    Map<String, Sql> sqlTemplates(Meta m, List<String> keep);   // Python sql_templates(meta, keep) 와 같은 키·값(parity) — §4.1 키 목록
+    Completion interpret(Map<String, Object> row, Map<String, Object> baseline);
     Optional<Instant> originalScheduledAt(Map<String, Object> row);   // guard_original 단계 (없으면 empty)
-    Capabilities capabilities(String kind);             // Python capabilities 와 같은 값 (parity selftest)
-    Sql nonTargetActivity(Meta m, Collection<String> keep, Object parkEpoch);   // §2.5 4. 사후 검사
-    record Sql(String text, List<Object> args) {}
+    Capabilities capabilities(String kind);                     // Python capabilities 와 같은 값 (parity)
+    boolean startupFiresImmediately(String rawSchedule);        // 스케줄별 연산
+    List<String> triggerSteps(String kind, String rawSchedule);
+    Map<String, String> hints();                                // 진단 문구용 어댑터 고유 값(parity 대상 아님)
+    static List<String> canonicalLines(DbJobAdapter a, Meta m, List<List<String>> keeps, List<String> schedules);
 }
 ```
+
+이름별 SQL(`targetRow`, `nudge`, `park`, …)은 `sqlTemplates(m, keep).get("<키>")`로 얻는다. 한 맵으로 통일한 것은 parity를 키별로 한 곳에서 비교하기 위해서다(사전 점검 #12).
 
 - `Meta`·`Entry`는 batch-map(`meta`, `trigger`, 이름)에서 만든다. 어댑터는 테이블 이름을 상수로 갖지 않고 `Meta`에서 읽는다(접두·이름 프로퍼티).
 - `DbJobEnv`는 batch-map의 `adapter_java_class`로 `Class.forName("<같은 패키지>." + 이름)`을 호출해 어댑터를 얻는다. `DbJobEnv`에는 어댑터 이름도 라이브러리 이름도 없다.
@@ -531,7 +531,7 @@ batch-map 예시(공유 상관 one-time):
 }
 ```
 
-`jobrunr.recurring` 진입점은 `trigger: {"kind": "jobrunr.recurring", "path": "db", "mode": "nudge", "schedule": {"raw": "${app.jobs.settle-cron}", "externalized": true, "property": "app.jobs.settle-cron", "parsed": {"kind": "cron", "cron6": ["0 0 2 * * *"]}, "zone": null}, "job_retries": null, …}`, `meta: {"tables": {"jobs": "jobrunr_jobs", "recurring": "jobrunr_recurring_jobs", "servers": "jobrunr_backgroundjobservers", …}}`, `data: {"encoding": "n/a"}`을 가진다. `job_retries`는 `@Job(retries=N)` 리터럴이다(§2.4).
+`jobrunr.recurring` 진입점은 `trigger: {"kind": "jobrunr.recurring", "path": "db", "mode": "nudge", "schedule": {"raw": "${app.jobs.settle-cron}", "effective": "0 0 1 1 *", "externalized": true, "property": "app.jobs.settle-cron", "parsed": {"kind": "cron", "cron6": ["0 0 2 * * *"]}, "zone": null}, "job_retries": null, …}`, `meta: {"tables": {"jobs": "jobrunr_jobs", "recurring": "jobrunr_recurring_jobs", "servers": "jobrunr_backgroundjobservers", …}}`, `data: {"encoding": "n/a"}`을 가진다. `job_retries`는 `@Job(retries=N)` 리터럴이다(§2.4). `schedule.effective`는 대상 오버라이드(`target_schedule_override`)를 적용한 뒤의 원문이다(하드코딩이면 `raw`와 같다). 판정기의 `trigger.mode`와 `DbJobEnv`의 단계 해석은 모두 이 값을 쓴다(사전 점검 #14).
 
 ### 6.2 `dbjob_judge` 판정 결과 필드
 
@@ -1039,3 +1039,14 @@ plan 3-벤더 리뷰(GPT·glm-5·Claude Sonnet)가 spec 내용을 바꾼 항목�
 | G4 — 즉시 실행 여부는 스케줄에 따라 다름 | §4.1 `startup_fires_immediately(schedule)`·`trigger_steps(kind, schedule)` 메서드 행, §4.2 Java 메서드 |
 | C6 — psql 인자 형태 | §3.2 `-tA`·`-c` 분리 |
 | C8(파생) — PostgreSQL 시각 형 | §2.5 `timestamp with/without time zone`은 기본 `far_future` |
+
+### 4라운드 (SDD 사전 점검 동기화, 2026-10-19)
+
+| 판정 | spec 변경 |
+|---|---|
+| #12 | §4.1 `sql_templates(meta, keep)`·키 목록, §4.2 `sqlTemplates` 맵·`Sql(text, List<Param>)` |
+| #13 | §4.2 `hints()` |
+| #14 | §6.1 `trigger.schedule.effective` |
+| #18 | §2.7 ⑤ `injection_loader_ok`·`injection_override_ok` |
+| #23 | §2.3 빈 이름(예상값, 구현 전 실측 고정) |
+| #26 | §2.3 `BbtgOverrideConfig` 근거 서술(target 미지정 → InvalidTarget) |
