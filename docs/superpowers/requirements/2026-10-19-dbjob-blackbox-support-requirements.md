@@ -1,0 +1,970 @@
+# DB 기반 분산 스케줄러(JobRunr · db-scheduler) 블랙박스 테스트 지원 요구사항명세 (3b차)
+> 출처(design spec): docs/superpowers/specs/2026-10-19-dbjob-blackbox-support-design.md (3-벤더 리뷰 반영본, 커밋 `3c7f180`)
+> 완료 정의(DoD): 커버리지 대상 요구사항의 **모든 수용기준 항목(a, b, c…)**이 각각 1개 이상의 통과 수용 테스트를 가진다(대상 매트릭스 전부 green). 대상에는 1·2·3a 회귀(REQ-381~385)와 누수 0(REQ-385)이 포함된다.
+> 번호 규칙: 1차(REQ-001~053), 2차(REQ-101~171), 3a차(REQ-201~274)와 테스트명 grep이 충돌하지 않도록 3b차는 **REQ-301부터** 부여한다.
+> 산출 규모: 하네스 70케이스 = 3a까지 60 + 3b차 dbjob fixture 10(부록 A). selftest 21스위트 = 3a까지 19 + 3b차 2(부록 B).
+> 테스트명 규칙
+> - selftest `check(...)` 이름: `REQ-3xx[a-z]: <설명>`
+> - 하네스 케이스: 부록 A의 `id`(예: `inspect-batch(dbjob-list)`)와 번호(`#n`)
+> - E2E: `E2E-D<n>`의 단언 라벨에 REQ-ID를 포함한다
+> - 생성된 Java 테스트: `@DisplayName("REQ-3xx: …")`를 붙이지 않는다. 생성물은 사용자 SUT용 산출물이므로, 추적은 E2E 단언 라벨이 맡는다(3a와 같은 규칙)
+> 용어: W = 관측 창(2차 `OBS_WINDOW_SECONDS` = 640초). `far_past` = `TIMESTAMP '2000-01-01 00:00:00'`. `far_future` = 어댑터 `meta.far_future`(기본 `TIMESTAMP '2099-01-01 00:00:00'`).
+
+## 요구사항 목록
+
+### A. 버전 어댑터 (사용자 명시 요구 — spec §1.2 결정 5, §4)
+
+### REQ-301 — Python 어댑터 계약
+- 유형: Functional / 우선순위: Must
+- 설명: 버전별 사실은 `skills/common_lib/dbjob_adapters/`의 어댑터 클래스(`base.DbJobAdapter` 구현)에만 있다. 등록 어댑터는 `jobrunr_v9`, `dbscheduler_v16`이다.
+- 수용기준:
+  - (a) Given `registry.ADAPTERS`, When 계약 selftest가 각 어댑터를 순회, Then spec §4.1 표의 필드·메서드(`id`, `lib`, `java_class`, `artifacts`, `jar_pattern`, `supported`, `verified`, `runtime_boot_majors`, `trigger_kinds`, `signals`, `prop_keys`, `detect`, `parse_schedule`, `overrides`, `disable_server_args`, `disable_schedule_value`, `target_schedule_override`, `meta`, `required_tables`, `ddl`, `encoding`, `sql_templates`, `inject_runner`, `capabilities`)가 모두 존재하고 `None`이 아닌 정의된 타입을 돌려준다.
+  - (b) Given `jobrunr_v9.parse_schedule("0 3 * * MON")`, Then `kind == "cron"`, `cron6 == ["0 0 3 * * MON"]`. Given `"PT30S"`, Then `kind == "interval"`, `period_s == 30`.
+  - (c) Given `dbscheduler_v16.parse_schedule("FIXED_DELAY|10s")`, Then `kind == "fixed_delay"`, `period_s == 10`, `immediate_initial == True`. Given `"DAILY|04:00"`, Then `cron6 == ["0 0 4 * * *"]`, `immediate_initial == False`. Given `"-"`, Then `kind == "disabled"`.
+  - (d) Given props `jobrunr.database.table-prefix=x_`, Then `jobrunr_v9.meta(props)["tables"]["jobs"] == "x_jobrunr_jobs"`. Given props `db-scheduler.table-name=my_tasks`, Then `dbscheduler_v16.meta(props)["tables"]["tasks"] == "my_tasks"`.
+- 검증 레벨: selftest(`common_lib` `dbjob_adapter_contract`)
+
+### REQ-302 — Java 어댑터 계약과 SQL parity
+- 유형: Functional / 우선순위: Must
+- 설명: Java `DbJobAdapter` 인터페이스(spec §4.2)와 구현 `JobRunr9Adapter`·`DbScheduler16Adapter`가 Python `sql_templates`·`capabilities`와 문자열 단위로 같은 결과를 낸다.
+- 수용기준:
+  - (a) Given JDK 17, When `JobRunr9Adapter main --dump-sql <meta.json>`과 `DbScheduler16Adapter main --dump-sql <meta.json>`, Then 출력의 각 키(`targetRow`, `nudge`, `insertOneTime`, `park`, `unparkedCount`, `completionProbe`, `cleanupOneTime`, `recurringRows`, `drainProbe`, `parkTarget`)가 Python `sql_templates(meta)`의 같은 키와 바이트 단위로 같다.
+  - (b) Given 빈 keep 목록과 2개 keep 목록, Then `park`·`unparkedCount` 두 변형이 모두 parity를 통과한다.
+  - (c) Given `meta.far_future = TIMESTAMP '2037-12-31 00:00:00'`, Then 두 언어의 `park` 출력이 그 리터럴을 쓴다.
+  - (d) Given 각 어댑터·kind, Then Java `capabilities(kind)`와 Python `capabilities(kind)`의 직렬화가 같다.
+  - (e) JDK 17이 없으면 SKIP을 표시한다(실패 아님).
+- 검증 레벨: selftest(`common_lib` `dbjob_sql_parity`)
+
+### REQ-303 — 버전별 값 격리 lint
+- 유형: Non-functional / 우선순위: Must
+- 설명: 판정기·실행기·`DbJobEnv`·지시서 본문에 어댑터의 버전별 값이 나오지 않는다.
+- 수용기준:
+  - (a) Given 대상 파일 `dbjob_judge.py`, `detect_dbjob.py`, `run-dbjob-tests/cli.py`, `DbJobEnv.java`, `generate-dbjob-tests/SKILL.md`(지시 단계 본문), When 주석·문서 예시를 마스킹한 뒤 검사, Then 등록 어댑터의 `meta.tables` 값, `prop_keys` 값, `meta.states` 값, `trigger_kinds` 값이 0건이다.
+  - (b) Given 위 파일 중 하나에 `"scheduled_tasks"` 리터럴을 넣은 임시 사본, Then lint가 그 파일·줄을 보고하고 실패한다.
+  - (c) lint는 `run_selftests.py`가 도는 스위트의 일반 케이스다. 실패하면 그 스위트 결과가 실패이고 경고로 강등되지 않는다.
+- 검증 레벨: selftest(`common_lib`)
+
+### REQ-304 — 능력값 기반 판정
+- 유형: Functional / 우선순위: Must
+- 설명: `dbjob_judge`는 kind 문자열이 아니라 `adapter.capabilities(kind)`로 모드를 정한다(spec §3.1, C-I5).
+- 수용기준:
+  - (a) Given 가짜 어댑터 `fake_v1`(recurring `retriggerable_in_same_instance=false`)의 recurring 진입점과 `iso_ok=false`(PostgreSQL URL), Then `generation == "unsupported"`, `generation_reasons`에 `no_isolation:` 접두가 있다.
+  - (b) Given `fake_v2`(recurring `retriggerable_in_same_instance=true`)의 같은 조건, Then `isolation.mode == "serialized"`, `trigger.path == "db"`.
+  - (c) Given `fake_v2`(`supports_inject=false`)의 one-time 진입점 + `data_writable == false` 인코딩, Then `generation == "unsupported"`, 사유 접두 `injection_unavailable:`.
+- 검증 레벨: selftest(`inspect-batch`)
+
+### REQ-305 — 가짜 어댑터 수용 테스트
+- 유형: Functional / 우선순위: Must
+- 설명: 계약만 구현한 가짜 어댑터를 레지스트리에 런타임 주입해도 판정기·실행기·`DbJobEnv`가 수정 없이 동작한다.
+- 수용기준:
+  - (a) Given `registry.register(fake_v1)` + 정적 소스 `selftest_support/fake_dbjob/`, When `inspect-batch --dbjob fakesched:<id>`, Then batch-map의 `adapter == "fake_v1"`, `meta.tables`가 `fake_runs`를 담고, `trigger.overrides`가 `fake.` 접두 인자로 채워진다.
+  - (b) Given (a)의 batch-map, When `run-dbjob-tests --dry-run`, Then 게이트·주차 SQL이 `fake_runs`로 조립된다.
+  - (c) Given (a)·(b)의 stdout·batch-map, Then 문자열 `jobrunr`, `scheduled_tasks`, `db-scheduler.`가 0건이다.
+  - (d) Given Java `FakeAdapter implements DbJobAdapter`, When `DbJobEnv`와 함께 컴파일하고 `DbJobEnv --dry-run <batch-map>`, Then 가짜 어댑터 SQL로 트리거·대기·주차 계획을 출력하고 exit 0이다(DB 없음).
+- 검증 레벨: selftest(`inspect-batch`, `run-dbjob-tests`, `generate-dbjob-tests`)
+
+### REQ-306 — 라이브러리 버전 결정
+- 유형: Functional / 우선순위: Must
+- 설명: 정적 빌드 파일 버전을 쓰고, 프로브 실측이 있으면 그것을 정본으로 한다(spec §4.3).
+- 수용기준:
+  - (a) Given `pom.xml`에 `<jobrunr.version>9.0.1</jobrunr.version>` 프로퍼티 참조, Then `version == {value:"9.0.1", source:"build"}`.
+  - (b) Given `build.gradle`의 `implementation "com.github.kagkarlsson:db-scheduler-spring-boot-starter:16.12.0"`, Then `value == "16.12.0"`, `source == "build"`.
+  - (c) Given `gradle/libs.versions.toml`의 버전 카탈로그 항목, Then 같은 값이 해석된다.
+  - (d) Given 빌드 `9.0.0`과 `dbjob-startup.json`의 `libs.jobrunr.version == "9.0.1"`, Then `value == "9.0.1"`, `source == "probe"`, 경고에 "실측 우선"이 들어간다.
+- 검증 레벨: selftest(`inspect-batch`) + E2E-D11(d)
+
+### REQ-307 — `registry.select` 규칙
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given JobRunr 9.0.1(verified), Then 어댑터 `jobrunr_v9`, 경고 없음.
+  - (b) Given 9.1.0(같은 메이저, 미검증), Then `jobrunr_v9` + 경고 `adapter_unverified_minor`, `generation == "supported"`.
+  - (c) Given 10.0.0, Then `generation == "unsupported"`, `generation_reasons`에 `unsupported_version: jobrunr 10.0.0`.
+  - (d) Given 10.0.0 + `--adapter jobrunr=jobrunr_v9` + `dbjob-startup.json`에 같은 어댑터 id로 실측한 `nudge_ok=true`, Then 허용 + 경고.
+  - (e) Given (d)에서 실측 기록이 없음, Then `unsupported` 유지, 사유에 `--probe-startup --adapter` 안내.
+  - (f) Given Boot 4 starter(정적 소스 pom), Then `--list`에 등재되고 `generation == "unsupported"`, 사유 `unsupported_version: spring-boot 4`.
+  - (g) Given 빌드 파일에서 버전을 찾지 못하고 프로브 전, Then 최신 어댑터를 잠정 선택하고 `version.confirmed == false` + 경고.
+- 검증 레벨: selftest(`inspect-batch`) + E2E-D11
+
+### REQ-308 — 어댑터 추가 가이드 문서
+- 유형: Non-functional / 우선순위: Must
+- 수용기준:
+  - (a) Given `skills/generate-dbjob-tests/SKILL.md`, Then 제목 "어댑터 추가 가이드" 절이 있고 spec §4.4의 절차 1~6을 담는다.
+  - (b) Given `docs/` 개발 문서, Then 같은 절이 있다.
+  - (c) 두 문서 모두 "같은 모양의 버전 변화 = 어댑터 파일만, 새 트리거 의미론 = 계약 확장" 범위 문장을 담는다.
+- 검증 레벨: E2E-D16(문자열 grep)
+
+### REQ-309 — DDL 렌더링
+- 유형: Functional / 우선순위: Must
+- 설명: 어댑터 `ddl()`은 리소스 템플릿의 테이블 이름을 `meta(props)`로 치환한 DDL 문자열을 돌려준다(G-I4).
+- 수용기준:
+  - (a) Given `db-scheduler.table-name=my_tasks`, When `dbscheduler_v16.ddl("mysql", props, [])`, Then `strategy == "files"`, `rendered`에 `CREATE TABLE my_tasks`가 있고 `scheduled_tasks`가 없다.
+  - (b) Given 테이블 이름 `bad-name;`(식별자 규칙 위반), Then `strategy == "unknown"`이고, 해당 진입점의 `iso_ok`가 거짓이 된다.
+  - (c) Given 앱 마이그레이션 파일에 `CREATE TABLE scheduled_tasks`, Then `strategy == "app_migration"`.
+  - (d) Given JobRunr 기본, Then `strategy == "library_auto"`. Given `jobrunr.database.skip-create=true` + 마이그레이션에 `jobrunr_jobs` 없음, Then `strategy == "unknown"`.
+- 검증 레벨: selftest(`common_lib`)
+
+### REQ-310 — 템플릿 리터럴의 출처
+- 유형: Functional / 우선순위: Must
+- 설명: SQL 템플릿의 상태 리터럴·시각 상수는 `meta.states`·`meta.instance_recurring`·`meta.far_past`·`meta.far_future`에서 렌더링된다(L-I8).
+- 수용기준:
+  - (a) Given `meta.states.scheduled = "X_SCHED"`로 바꾼 meta, Then `jobrunr_v9.sql_templates(meta)["targetRow"]`에 `'X_SCHED'`가 들어가고 `'SCHEDULED'`가 없다.
+  - (b) Given `meta.instance_recurring = "rec"`, Then `dbscheduler_v16`의 `nudge`·`park`에 `'rec'`가 들어간다.
+- 검증 레벨: selftest(`common_lib`)
+
+### B. 탐지·판정 (`inspect-batch --dbjob`)
+
+### REQ-311 — JobRunr recurring 진입점 탐지
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given fixture `tests/springboot-dbjob`, When `inspect-batch --list`, Then `jobrunr:settle-daily`, `jobrunr:weekly-report`, `jobrunr:chain-kickoff`, `jobrunr:heartbeat`가 `kind == "db_job"`, `lib == "jobrunr"`로 출력된다.
+  - (b) Given `--dbjob jobrunr:settle-daily`, Then `file_stem == "jobrunr-settle-daily"`, `pascal_name == "JobrunrSettleDaily"`, `start_method.class`/`method`가 `@Recurring` 메서드다.
+  - (c) Given 정적 소스 `jobScheduler.scheduleRecurrently("dyn-a", Cron.daily(), () -> svc.run())`, Then `jobrunr:dyn-a`가 등재되고 `start_method == svc.run`, `start_method.lambda == true`.
+  - (d) Given `@Recurring(cron="${app.jobs.settle-cron}")`, Then `trigger.schedule.externalized == true`, `property == "app.jobs.settle-cron"`.
+- 검증 레벨: 하네스(#1, #2) + selftest
+
+### REQ-312 — db-scheduler 진입점 탐지
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given fixture, When `--list`, Then `dbscheduler:purge-expired`, `dbscheduler:partner-sync`(recurring), `dbscheduler:notify-user`, `dbscheduler:send-mail`, `dbscheduler:rebuild-cache`(one-time)가 `db_job`으로 출력된다.
+  - (b) Given `Tasks.oneTime("notify-user", String.class).execute((inst, ctx) -> notifyService.notify(inst.getData()))`, Then `start_method == NotifyService#notify`, `data.class == "java.lang.String"`.
+  - (c) Given `RecurringTask`/`OneTimeTask` 하위 클래스(정적 소스), Then 같은 kind로 등재되고 `start_method`는 `executeRecurringly`/`executeOnce` 재정의 메서드다.
+  - (d) Given 람다 본문이 메서드 호출 하나가 아님(정적 소스), Then `start_method`는 감싼 `@Bean` 메서드이고 경고가 기록된다.
+- 검증 레벨: 하네스(#1, #3, #4, #5) + selftest
+
+### REQ-313 — 미지원 형태 등재
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given `Tasks.recurringWithPersistentSchedule(…)`(정적 소스), Then 등재되고 `generation == "unsupported"`, 사유 접두 `persistent_schedule:`.
+  - (b) Given Mongo/InMemory `StorageProvider` 빈(정적 소스), Then JobRunr 진입점이 `unsupported`, 사유 접두 `non_sql_storage:`.
+  - (c) Given 대상 스케줄이 `-`(정적 소스), Then `unsupported`, 사유에 "스케줄 비활성".
+- 검증 레벨: selftest + E2E-D9①(정적 `--list`)
+
+### REQ-314 — `--list` 계약과 EntryPoint 모델
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given fixture `--list`, Then 각 `db_job` 행이 한 줄 JSON(3a Ruling 10)이고 열 `kind, name, lib, adapter, trigger.kind, trigger.path, isolation.mode, generation`을 가진다.
+  - (b) Given fixture, Then `index.json`의 `kinds.db_job == 9`. Given db_job 진입점이 없는 1·2·3a fixture, Then `kinds`에 `db_job` 키가 없다.
+  - (c) Given db_job batch-map, When `entry_point.load_batch_map`, Then `kind == "db_job"`, `start_methods == [StartMethod(<class>, <method>, "dbjob")]`, `file_stem()`이 저장값을 돌려준다.
+  - (d) `--dbjob-isolation`을 `--dbjob` 없이 주면 exit 2.
+- 검증 레벨: 하네스(#1) + selftest(`entry_point`, `inspect-batch`)
+
+### REQ-315 — 설정 해석 fail-closed
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given `@Recurring(cron="${missing.cron}")`이고 값이 없음(정적 소스), Then `generation == "unsupported"`, 사유 접두 `unresolved_property: missing.cron`. `plan-tests`가 케이스를 만들지 않는다.
+  - (b) Given 위 + `--prop missing.cron="0 0 1 * * *"`, Then `generation == "supported"`.
+  - (c) Given `jobrunr.database.datasource=other`, Then `iso_ok == false`이고 JobRunr recurring은 `unsupported`(사유 `no_isolation:`).
+- 검증 레벨: selftest
+
+### REQ-316 — 데이터 인코딩 판정
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given `Tasks.oneTime("rebuild-cache")`, Then `data.encoding == "void"`.
+  - (b) Given 기본 Java 직렬화 + `String.class`, Then `java_builtin`.
+  - (c) Given 기본 Java 직렬화 + SUT 고유 `MailRequest.class`, Then `java_custom`.
+  - (d) Given `@Profile("json")` `DbSchedulerCustomizer`가 `JacksonSerializer`를 반환하고 `--spring-profile json`, Then `send-mail`·`notify-user` 모두 `json`. 프로필 없이는 (b)(c) 결과.
+  - (e) Given JobRunr 진입점, Then `data.encoding == "n/a"`.
+- 검증 레벨: 하네스(#4, #5) + selftest + E2E-D6
+
+### REQ-317 — tid 상관 판정
+- 유형: Functional / 우선순위: Must
+- 설명: 3a 데이터 흐름 추적을 one-time 데이터에 적용하고, `instance_id` 모드를 추가한다.
+- 수용기준:
+  - (a) Given `notify-user`(String 데이터 → `NOTIFICATION.user_id` INSERT), Then `correlation.mode == "payload_field"`, `field == "$data"`.
+  - (b) Given 핸들러가 `inst.getId()`를 INSERT 값에 씀(정적 소스), Then `mode == "instance_id"`.
+  - (c) Given `rebuild-cache`(`rebuilds = rebuilds + 1`), Then `mode == "none"`.
+  - (d) Given 데이터 필드가 SELECT에만 쓰임(정적 소스), Then `mode == "uncertain"`.
+  - (e) Given `send-mail`(json 프로필, `mailId → MAIL_LOG.mail_id`), Then `mode == "payload_field"`, `field == "mailId"`.
+- 검증 레벨: selftest + 하네스(#4)
+
+### REQ-318 — 격리 모드 판정표
+- 유형: Functional / 우선순위: Must
+- 설명: spec §3.1 표 10행을 첫 일치 규칙으로 적용한다.
+- 수용기준:
+  - (a) 행 1: 어댑터 실패·`nudge_ok=false`·미해석·`coexisting_conflict`·`target_reexec` → `unsupported`(각 사유 1건씩 selftest).
+  - (b) 행 2: fixture `settle-daily`(MySQL) → `isolated_instance`, `path == "db"`.
+  - (c) 행 3: JobRunr recurring + PostgreSQL URL → `unsupported`.
+  - (d) 행 4: db-scheduler recurring + PostgreSQL → `serialized`, `trigger.mode == "nudge"`.
+  - (e) 행 5: `send-mail`(기본 프로필, `injection.supported=true`) → `isolated_instance`, `path == "inject"`.
+  - (f) 행 6: `java_custom` + `injection.supported=false` → `unsupported`.
+  - (g) 행 7: `notify-user` → `shared_correlated`.
+  - (h) 행 8: 상관 `uncertain` → `serialized`, `pending_choice == true`.
+  - (i) 행 9: `rebuild-cache`(MySQL) → `isolated_instance`, `path == "db"`.
+  - (j) 행 10: 상관 `none` one-time + PostgreSQL → `serialized`.
+  - (k) `parallel_safety.verdict`: `shared_correlated`·`isolated_instance` → `partitioned`, `serialized` → `shared_scan`.
+  - (l) Given 상관 `payload_field` one-time + 대상 테이블을 쓰는 `parkable == false` 동거 잡(정적 소스), Then `shared_correlated`가 아니고 MySQL이면 `isolated_instance`(행 9)다.
+- 검증 레벨: selftest(`inspect-batch`) + 하네스(#2~#5)
+
+### REQ-319 — 강제 플래그 `--dbjob-isolation`
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `shared_correlated`를 recurring에 강제 → exit 2, 메시지 "recurring 은 tid 상관 불가".
+  - (b) `serialized`를 `retriggerable_in_same_instance == false` 진입점(`jobrunr:settle-daily`)에 강제 → exit 2.
+  - (c) `isolated_instance`를 `iso_ok == false` 진입점에 강제 → 모드 유지 + 경고.
+  - (d) `shared_correlated`를 상관 `none` one-time에 강제 → 모드 유지 + 경고 "거짓 실패 가능".
+  - (e) `serialized`를 `rebuild-cache`에 강제 → `isolation.mode == "serialized"`, `forced == "serialized"`.
+- 검증 레벨: selftest + E2E-D8(e)
+
+### REQ-320 — `trigger.mode` 판정
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) JobRunr recurring → `nudge`.
+  - (b) db-scheduler 하드코딩 `DAILY`/cron(`purge-expired`) → `nudge`.
+  - (c) db-scheduler 외부화 스케줄(`partner-sync`) → `startup`, `trigger.overrides`에 `--app.dbs.sync-schedule=FIXED_DELAY|86400s`.
+  - (d) one-time DB 경로 → `insert`. one-time 주입 경로 → `inject`.
+  - (e) `serialized` db-scheduler recurring → 스케줄과 무관하게 `nudge`.
+- 검증 레벨: selftest + 하네스(#2, #3)
+
+### REQ-321 — 동거 잡 기록과 충돌 판정
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given fixture `--dbjob jobrunr:settle-daily`, Then `coexisting[]`에 나머지 recurring 진입점이 모두 있고 각각 `lib, id, schedule, externalized, parkable, window_risk, tables`를 가진다.
+  - (b) Given `heartbeat`(하드코딩 `PT30S`, `HEARTBEAT`만 씀), Then `window_risk == true`, 경고 1건, 대상 `generation == "supported"`.
+  - (c) Given 대상 테이블을 쓰는 비대상 하드코딩 `FixedDelay`(정적 소스), Then 대상 `generation == "unsupported"`, 사유 접두 `coexisting_conflict:`. 대상이 주입 경로여도 같다(C-I11).
+  - (d) Given `recurringWithPersistentSchedule` 동거 잡, Then `parkable == false`.
+  - (e) Given 하드코딩 cron 동거 잡, Then `cron6`와 `zone`이 기록된다.
+- 검증 레벨: selftest + E2E-D9①
+
+### REQ-322 — 대상 재실행 정적 판정 (`target_reexec`)
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given db-scheduler 대상 하드코딩 `FixedDelay.ofSeconds(10)`, Then `unsupported`, 사유 접두 `target_reexec:`.
+  - (b) Given db-scheduler 대상 하드코딩 cron, 최소 발화 간격 ≤ W(예: `0 */5 * * * *`), Then `target_reexec`.
+  - (c) Given JobRunr 대상 하드코딩 `interval="PT5M"`, Then `target_reexec`.
+  - (d) Given JobRunr 대상 하드코딩 cron 최소 간격 ≤ W(예: `*/10 * * * *`), Then `target_reexec`.
+  - (e) Given JobRunr 대상 `interval="PT6H"`(`chain-kickoff`), Then `supported`.
+- 검증 레벨: selftest + E2E-D9①
+
+### REQ-323 — SUT 오버라이드 기록
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given JobRunr 대상, Then `trigger.overrides`에 `--jobrunr.background-job-server.enabled=true`, `--jobrunr.background-job-server.poll-interval-in-seconds=5`, `--jobrunr.jobs.default-number-of-retries=0`, `--jobrunr.jobs.retry-back-off-time-seed=3600`, `--jobrunr.dashboard.enabled=false`, `--jobrunr.miscellaneous.allow-anonymous-data-usage=false`가 있다.
+  - (b) Given JobRunr 대상이 없는 db-scheduler 진입점(JobRunr도 앱에 있음), Then `--jobrunr.background-job-server.enabled=false`가 있다.
+  - (c) Given 모든 진입점, Then `--db-scheduler.polling-interval=1s`, `--db-scheduler.delay-startup-until-context-ready=true`, `--spring.batch.job.enabled=false`, `--spring.quartz.auto-startup=false`가 있다.
+  - (d) Given 외부화 비대상(`settle-cron`, `sync-schedule`), Then `--app.jobs.settle-cron=-`, `--app.dbs.sync-schedule=-`.
+  - (e) Given JobRunr 외부화 대상 cron, Then `--<key>=0 0 1 1 *`. interval이면 `P365D`.
+  - (f) 공유 모드 진입점에는 `shared_overrides[]`가 같은 규칙으로 채워진다.
+- 검증 레벨: selftest + 하네스(#2)
+
+### REQ-324 — 판정 결과 필드
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `generation_reasons`의 각 항목은 `unsupported_version:`, `nudge_failed:`, `unresolved_property:`, `no_isolation:`, `injection_unavailable:`, `coexisting_conflict:`, `target_reexec:`, `persistent_schedule:`, `non_sql_storage:` 중 하나로 시작한다(selftest가 모든 사유 경로를 순회).
+  - (b) batch-map에 `adapter`, `adapter_java_class`, `version{value, source, confirmed}`, `meta`가 있다.
+- 검증 레벨: selftest
+
+### REQ-325 — `injection.supported` 정의
+- 유형: Functional / 우선순위: Must
+- 설명: Boot 로더 레이아웃 ∧ override.jar 기동 ∧ JSON 바인딩 가능(G-I3).
+- 수용기준:
+  - (a) Given `dbjob-startup.json`의 `injection_ok=true`, `injection_json_ok=true`, Then `injection.supported == true`.
+  - (b) Given `injection_json_ok=false`, Then `false`이고 `java_custom` 진입점은 `injection_unavailable: json`.
+  - (c) Given `dbjob-startup.json` 없음, Then `injection.supported == "unknown"` + 경고 "`run-dbjob-tests --probe-startup` 필요".
+- 검증 레벨: selftest
+
+### REQ-326 — 프로브 결과 반영 재판정
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given `libs.jobrunr.nudge_ok=false`, When `--dbjob jobrunr:settle-daily` 재실행, Then `unsupported`, 사유 접두 `nudge_failed:`.
+  - (b) Given 프로브 기록이 있음, Then `version.confirmed == true`, `version.source == "probe"`.
+  - (c) Given `libs.dbscheduler.far_future == "TIMESTAMP '2037-12-31 00:00:00'"`, Then batch-map `meta.far_future`가 그 값이다.
+  - (d) Given `libs.<lib>.time_type`이 `datetime`/`timestamp`가 아님, Then 그 lib의 DB 경로 진입점이 `unsupported`.
+- 검증 레벨: selftest + E2E-D10(a)
+
+### C. 환경 (`prepare-test-env`)
+
+### REQ-327 — compose 서비스
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given fixture(MySQL), Then 산출 compose에 `dbjob`(profiles `[dbjob]`, entrypoint `java -jar /app/app.jar`, `TZ: UTC`, jacoco 볼륨)과 `dbjob-isolated`(`./bbtg-override:/bbtg:ro`, PropertiesLauncher entrypoint, `restart: "no"`)가 있다.
+  - (b) Given PostgreSQL 프로젝트(selftest 임시), Then `dbjob-isolated`가 없고 경고가 있으며, `SPRING_DATASOURCE_URL`이 `?options=-c%20TimeZone=UTC`를 포함한다.
+  - (c) 산출물에 `dbjob.present`, `libs[]`, `ddl`, `datasource_separate`가 있다.
+- 검증 레벨: 하네스(#7) + selftest
+
+### REQ-328 — DDL 산출
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given fixture + `--write-ddl docker/init-db`, Then `04-dbscheduler-mysql.sql`이 생성되고 어댑터 `ddl().rendered`와 같다.
+  - (b) Given 앱 마이그레이션에 `scheduled_tasks`, Then 파일을 쓰지 않고 `ddl.strategy == "app_migration"`.
+  - (c) JobRunr용 DDL 파일은 쓰지 않는다.
+  - (d) `isolation.db_per_test.ddl_files`에 업무 DDL과 `04-dbscheduler-<db>.sql`이 들어간다.
+  - (e) `INFRA_DDL_MARKERS`(Python `startup_probe`·Java `TestSchema`)에 `dbscheduler`가 있어 `app_migration` 전략에서도 `04-…` 파일이 적용된다(두 언어 selftest).
+- 검증 레벨: selftest + 하네스(#7)
+
+### D. 지원 클래스·오버라이드 (`generate-dbjob-tests/templates`)
+
+### REQ-329 — `DbJobEnv` 어댑터 디스패치와 단계 해석
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given batch-map `adapter_java_class == "DbScheduler16Adapter"`, Then `DbJobEnv`가 같은 패키지의 그 클래스를 `Class.forName`으로 얻는다. 없는 이름이면 `AssertionError("어댑터 클래스 없음: …")`.
+  - (b) `DbJobEnv`는 `capabilities().trigger_steps`를 순서대로 실행한다: `--dry-run`이 `jobrunr_v9` recurring에 대해 `await_row → guard_original → nudge`, `dbscheduler_v16` recurring nudge에 대해 `nudge → repark_after` 계획을 출력한다.
+  - (c) `DbJobEnv.json(literal)`은 UTF-8 바이트를 돌려준다.
+- 검증 레벨: selftest(`generate-dbjob-tests`)
+
+### REQ-330 — JobRunr 트리거
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `trigger()`는 `targetRow`가 1행을 돌려줄 때까지 500ms 간격으로 기다린다. 시한은 `max(allowance, test.dbjob.startup-allowance) + 2 × 5초 + 10초`이고, 넘기면 `AssertionError("JobRunr SCHEDULED 행 미생성: recurringJobId=… backgroundjobservers=<n>")`.
+  - (b) nudge SQL은 `version` 컬럼을 바꾸지 않는다(SQL 문자열 검사).
+  - (c) 갱신 0행이면 1초 간격으로 최대 5회 재시도하고, 끝내 0행이면 `AssertionError("nudge 0행 …")`.
+  - (d) 런타임: 당긴 행이 SUCCEEDED가 된다(E2E-D3).
+- 검증 레벨: selftest(가짜 DB 응답 순수 함수) + E2E-D3
+
+### REQ-331 — JobRunr 완료 해석
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `interpret({state:SUCCEEDED})` → `SUCCEEDED`.
+  - (b) `{state:FAILED}` → `FAILED`.
+  - (c) `{state:SCHEDULED, failed_once:1}` → `FAILED`.
+  - (d) `{state:SCHEDULED, failed_once:0}`·`ENQUEUED`·`PROCESSING` → `PENDING`.
+  - (e) `{state:DELETED}`·행 없음 → `GONE`, `awaitCompletion`이 `AssertionError("잡 행 소실: …")`.
+  - (f) 런타임: `@Job(retries=2)` 실패 잡이 (c) 경로로 `failed()`가 된다(E2E-D3).
+- 검증 레벨: selftest + E2E-D3
+
+### REQ-332 — db-scheduler recurring 트리거·완료
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 트리거 직전 `last_success`, `last_failure`, `consecutive_failures`를 기준선으로 저장한다.
+  - (b) nudge 갱신 0행(`picked=1`)이면 1초 × 최대 5회 재시도.
+  - (c) `picked=0`이고 `last_success`가 기준선과 다르면(NULL → 값 포함) `SUCCEEDED`, `last_failure`가 다르면 `FAILED`, 그 밖은 `PENDING`(순수 함수 selftest 3건).
+  - (d) `startup` 모드는 nudge 없이 기준선 NULL에서 같은 판정을 쓴다.
+- 검증 레벨: selftest + E2E-D4
+
+### REQ-333 — db-scheduler one-time INSERT·완료·정리
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `insertOneTime` SQL은 `consecutive_failures`를 0으로, `execution_time`을 `far_past`로, `picked=0`, `version=1`로 넣고 `priority`를 넣지 않는다(SQL 문자열 검사).
+  - (b) Given 프로브 ②의 `column_flags`에서 `priority` NOT NULL, Then 어댑터가 `priority`를 포함한 변형을 쓴다.
+  - (c) 완료: 행 없음 → `SUCCEEDED`, `consecutive_failures ≥ 1` → `FAILED`, `picked=1` → `PENDING`.
+  - (d) `cleanup`은 `picked = 0`인 그 행만 지운다. recurring 핸들에는 no-op.
+  - (e) 런타임: 실패 케이스 teardown 뒤 그 `task_instance` 행이 0건이다(E2E-D5).
+- 검증 레벨: selftest + E2E-D5
+
+### REQ-334 — 주차 SQL과 수렴 규칙
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) keep 목록이 비면 `park`·`unparkedCount`에 `NOT IN` 절이 없다(두 어댑터).
+  - (b) `unparkedCount`는 이미 `far_future`인 행을 세지 않는다(`<> far_future` 조건).
+  - (c) 주차 루프는 `unparkedCount`가 **연속 2회** 0일 때 끝난다: 가짜 응답 `[1, 0, 1, 0, 0]`에서 park 호출 횟수가 4회다(순수 함수 selftest).
+  - (d) 시한(준비 시한)을 넘기면 미준비 항목 `park:<n>`을 보고한다.
+- 검증 레벨: selftest(`generate-dbjob-tests`, `run-dbjob-tests`)
+
+### REQ-335 — `far_future` 선택
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given 시각 컬럼 `DATA_TYPE == "datetime"`, Then 프로브가 `far_future = TIMESTAMP '2099-01-01 00:00:00'`을 기록한다.
+  - (b) Given `"timestamp"`, Then `TIMESTAMP '2037-12-31 00:00:00'`.
+  - (c) Given 그 밖의 형(예: `bigint`), Then `libs.<lib>.time_type`에 그 값을 기록하고 REQ-326d로 이어진다.
+- 검증 레벨: selftest(`run-dbjob-tests` 프로브 순수 함수)
+
+### REQ-336 — 테스트별 인스턴스 수명 (`startInstance`)
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `--dry-run`이 조립하는 명령은 `docker compose … run -d --name bbtg-<RUN>-<tid> --label bbtg.run=<RUN> -e TZ=UTC -e JAVA_TOOL_OPTIONS=… dbjob --spring.datasource.url=<schema.containerJdbcUrl()> <trigger.overrides…> <extraArgs…>`다.
+  - (b) 준비 조건은 컨테이너 running + `required_tables` + 활성 recurring 행 전부 + 주차 수렴이다. 하나라도 시한을 넘기면 `AssertionError("인스턴스 미준비: 미충족=<항목> …")` 후 정리된다.
+  - (c) `close()`는 `docker stop -t 10` → `docker rm` → run record이고, 두 번 불러도 안전하다.
+  - (d) 런타임: E2E-D3·D4 종료 후 `bbtg-<RUN>-T…` 컨테이너 0건.
+- 검증 레벨: selftest + E2E-D3·D4
+
+### REQ-337 — 런타임 가드
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 동거 하드코딩 cron의 다음 발화가 "기동~주차" 구간(allowance + 2 × poll + 10초) 안이면 컨테이너를 띄우지 않고 `AssertionError("동거 하드코딩 스케줄 <id> 이 주차 전에 발화 …")`(`BBTG_NOW` 주입 dry-run selftest).
+  - (b) JobRunr 대상: 당기기 직전 `originalScheduledAt(row)`가 관측 창 안이면 당기지 않고 즉시 실패하며 메시지에 "환경적 — 다른 시각에 재실행"이 있다.
+  - (c) db-scheduler nudge 대상: 다음 발화가 관측 창 안이면 같은 방식으로 즉시 실패.
+  - (d) db-scheduler nudge 대상: 완료 뒤 `parkTarget`이 실행돼 대상 행 `execution_time == far_future`(selftest 순서 검사 + E2E-D4 행 조회).
+  - (e) `DbJobEnv.invoke`도 (a) 가드를 거친다(C-I11).
+  - (f) 런타임: 사본 batch-map의 `cron6`를 지금+20초로 바꾼 실행에서 컨테이너 미기동 + (a) 메시지(E2E-D9②).
+- 검증 레벨: selftest + E2E-D4·D9
+
+### REQ-338 — `InvokeLauncher` 매개변수화와 2차 불변
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `InvokeLauncher.buildCommand(tid, Spec, extraArgs)`와 `launch(tid, Spec, extraArgs, timeout)`가 있다.
+  - (b) 기존 `buildCommand(tid, target, extraArgs)`의 `--dry-run` 출력이 변경 전 2차 selftest 기대값과 바이트 단위로 같다(`@Scheduled`·Quartz 대상 각 1건).
+  - (c) dbjob 주입 argv는 서비스 `test.dbjob.inject-service`, `--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.DbJobInvokeRunner`, `--bbtg.invoke.mode=block-only`, `--bbtg.dbjob.task=…`, `--bbtg.dbjob.instance=<tid>-1`, `--bbtg.dbjob.data-b64=…`, `trigger.overrides[]`를 담고 `--bbtg.invoke.target`·`--bbtg.invoke.exit`을 담지 않는다.
+- 검증 레벨: selftest(`generate-dbjob-tests`, `generate-scheduled-tests`)
+
+### REQ-339 — `BbtgOverrideConfig` `block-only` 모드
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `bbtg.invoke.mode` 미지정(기본 `invoke`)이면 2차 동작과 출력이 그대로다(2차 selftest·E2E-S1 불변).
+  - (b) `block-only`이면 `@Scheduled` no-op 차단은 유지하고 ready 리스너가 `BBTG_INVOKE` 줄을 출력하지 않는다(최소 컨텍스트 selftest의 stdout에 `BBTG_INVOKE` 0건).
+- 검증 레벨: selftest(`generate-scheduled-tests`) + E2E-D17(2차 S1)
+
+### REQ-340 — `parseInvoke` 접두 필터
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given stdout에 `BBTG_INVOKE target=none result=OK`와 `BBTG_INVOKE target=dbscheduler:send-mail result=ERROR exception=TaskFailed`가 차례로 있음, When `parseInvoke(stdout, "dbscheduler:")`, Then `ok() == false`, `exceptionFqn() == "TaskFailed"`.
+  - (b) Given 접두 일치 줄이 없음, Then `AssertionError("호출기 미기동 …")`.
+  - (c) 기존 `parseInvoke(stdout)`(접두 없음)는 첫 줄을 고르는 2차 동작이 그대로다.
+- 검증 레벨: selftest(`generate-dbjob-tests`)
+
+### REQ-341 — `DbJobInvokeRunner`
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) db-scheduler jar 없이 컴파일된다(리플렉션 전용).
+  - (b) 대상 태스크가 없으면 `BBTG_INVOKE target=dbscheduler:<name> result=ERROR exception=TaskNotFound candidates=<…>` + exit 1.
+  - (c) 스케줄러가 30초 안에 시작하지 않으면 `exception=SchedulerNotStarted` + exit 1.
+  - (d) 성공 시 `result=OK` + exit 0, 실행 행이 사라진 뒤에만 출력한다.
+  - (e) `consecutive_failures ≥ 1`이면 `exception=TaskFailed` + exit 1. 시한 초과면 `exception=InvokeTimeout`.
+  - (f) 호출 전에 비대상 recurring 실행을 `far_future`로 reschedule한다(E2E-D7에서 `EXPIRING_ITEM` 불변).
+  - (g) `--bbtg.dbjob.probe=json`이면 호출 없이 `json=bean|class` 결과를 출력하고 exit 0, 바인딩 불가면 exit 1.
+- 검증 레벨: selftest(a) + E2E-D2(g)·D7(b~f, diagnostic 포함)
+
+### REQ-342 — `JavaSerial`
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `JavaSerial.of("abc")`를 `ObjectInputStream`으로 읽으면 `"abc"`.
+  - (b) `java.`로 시작하지 않는 클래스 인스턴스를 넘기면 `IllegalArgumentException`.
+- 검증 레벨: selftest
+
+### REQ-343 — 잡 완료 대기 헬퍼 (`awaitJobsDone`)
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 서명이 일치하는 비-recurring 잡이 1건 이상이고 모두 SUCCEEDED/FAILED가 되면 반환한다.
+  - (b) 시한까지 `ENQUEUED`에 머물면 `AssertionError`에 "서버 미기동 가능성(jobrunr.background-job-server.enabled)"이 들어간다(`--dry-run` 순수 함수).
+  - (c) 런타임: `chain-kickoff` 테스트가 후속 잡 완료 후 `CHAIN_LOG` 2행을 확인한다(E2E-D15).
+  - (d) `generate-tests` 지시서에 `enqueue` 탐지 시 이 헬퍼 안내 문장이 있다.
+- 검증 레벨: selftest + E2E-D15·D16
+
+### E. 실행기 (`run-dbjob-tests`)와 공유 SUT 골격
+
+### REQ-344 — CLI 계약과 종료 코드
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) spec §6.5의 인자를 받는다(`--help`에 전부 등장).
+  - (b) 종료 코드: 0 green, 1 테스트 실패(타임아웃·0건 포함), 3 precheck·준비·프로브 실패·예기치 않은 예외(정리 후), 4 누수, 130 중단(가짜 docker selftest 경로별 1건).
+  - (c) 실행 건수 0이면 exit 1 + "실행 건수 0".
+- 검증 레벨: selftest
+
+### REQ-345 — 정적 precheck
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) batch-map(kind `db_job`)이 없으면 exit 3.
+  - (b) compose에 `dbjob`이 없으면 exit 3. 주입 테스트가 있는데 `dbjob-isolated`·`/bbtg` 볼륨·PropertiesLauncher·`override.jar` 중 하나라도 없으면 exit 3.
+  - (c) `dbjob-startup.json`이 없으면 exit 3("`--probe-startup` 먼저").
+  - (d) 대상 진입점 중 `generation != "supported"`가 있으면 exit 3 + 사유.
+  - (e) batch-map `version.value` ≠ `dbjob-startup.json` 실측이면 exit 3("inspect-batch 재실행").
+- 검증 레벨: selftest
+
+### REQ-346 — 공유 SUT 수명주기
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 공유 모드 테스트가 있으면 run 스키마 `<base>_T<runId>dbj`를 만들기 전에 레지스트리에 `+`를 기록한다.
+  - (b) 공유 SUT 명령은 `… run -d --name bbtg-<RUN>-dbjob --label bbtg.run=<RUN> … dbjob --spring.datasource.url=<run 스키마> <shared_overrides 합집합> <--prop>`이다.
+  - (c) 테스트 JVM sys prop에 `test.dbjob.shared.db-url`, `test.dbjob.shared.container`, `test.db.url`(= run 스키마), `test.dbjob.batch-map-dir`, `test.dbjob.service`, `test.dbjob.inject-service`, `test.dbjob.startup-allowance`, `test.dbjob.launcher-class`가 있다.
+  - (d) 정상 종료 시 `docker stop -t 10` → `docker rm` → run 스키마 DROP → 레지스트리 `-`.
+  - (e) 공유 SUT exec 이름은 `batch-T<runId>DBJS0000.exec`이고 머지 대상에 포함된다.
+  - (f) `--no-shared`인데 공유 모드 테스트가 있으면 exit 3.
+- 검증 레벨: selftest + E2E-D5
+
+### REQ-347 — 준비 게이트
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 게이트는 ① 컨테이너 running ② `Started … in N seconds` ③ 공유 대상 lib의 `required_tables` ④ 활성 recurring 행 ⑤ 주차 수렴(REQ-334c)과 `serialized` recurring 대상 `picked=0`을 모두 확인한다(가짜 docker selftest가 각 항목 미충족 시 그 항목 이름을 보고).
+  - (b) 시한을 넘기면 "준비 게이트 시한 초과" + 미준비 항목 + 로그 tail, exit 3, 컨테이너·run 스키마 정리.
+  - (c) 게이트 중 컨테이너가 죽으면 즉시 exit 3 + 로그 tail.
+  - (d) 런타임: `--ready-timeout 1`에서 (b)와 잔존 0(E2E-D14).
+- 검증 레벨: selftest + E2E-D14
+
+### REQ-348 — `--probe-startup`
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) batch-map(kind `db_job`)이 없으면 exit 3("inspect-batch --dbjob 을 먼저").
+  - (b) 결과 파일에 `startup_seconds`, `recommended_allowance_seconds`, `grant_ok`, `tables_ok`, `libs.<lib>.{version, adapter, time_type, far_future, column_flags, nudge_ok, fire_seconds}`, `injection_ok`, `injection_json_ok`, `loader_path`, `launcher_class`가 있다.
+  - (c) 라이브러리 버전은 `BOOT-INF/lib`의 어댑터 `jar_pattern` 일치로 정한다.
+  - (d) ④ 발화 실측이 실패하면 `nudge_ok=false`, `error`를 기록하고 exit 3.
+  - (e) 비-Boot jar이면 ⑤를 건너뛰고 `injection_ok=false`로 exit 0.
+  - (f) 프로브 compose 프로젝트·컨테이너·`<base>_probe` 스키마는 종료 후 0건.
+  - (g) 런타임: fixture에서 `libs.jobrunr.version == "9.0.1"`, `libs.dbscheduler.version == "16.12.0"`, 두 `nudge_ok == true`, `injection_ok == true`, `injection_json_ok == true`(E2E-D2).
+- 검증 레벨: selftest + E2E-D2·D10
+
+### REQ-349 — `--build-override`
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 결과 `override.jar`에 2차 4종과 `DbJobInvokeRunner`가 들어간다.
+  - (b) 3a `ListenerIsolationConfig` 소스가 있으면 함께 들어간다.
+  - (c) db-scheduler jar가 SUT classpath에 없어도 컴파일된다.
+- 검증 레벨: selftest(JDK 17·fixture jar 없으면 SKIP) + E2E-D7
+
+### REQ-350 — 누수 검사 (exit 4)
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 정상 종료 후 라벨 `bbtg.run=<RUN>` 컨테이너, 레지스트리 잔존 스키마, tid 형식 스키마, 정확히 `<base>_T<runId>dbj`인 스키마를 누수로 보고 exit 4.
+  - (b) 누수는 삭제하지 않는다(컨테이너는 정리).
+  - (c) 런타임: `TestSchema.close()`를 우회한 diagnostic 테스트에서 exit 4 + 스키마 이름 출력 + 미삭제(E2E-D13).
+- 검증 레벨: selftest + E2E-D13
+
+### REQ-351 — 중단 시 정리
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) SIGINT/SIGTERM/테스트 타임아웃/예기치 않은 예외 시 순서: 프로세스 그룹 kill → 컨테이너 정리 → 레지스트리 스키마 DROP.
+  - (b) SIGINT면 exit 130, 예기치 않은 예외면 exit 3.
+  - (c) 런타임: 테스트 중 SIGINT 후 공유 SUT·인스턴스 컨테이너·스키마(`dbj` 포함) 잔존 0(E2E-D12).
+- 검증 레벨: selftest + E2E-D12
+
+### REQ-352 — `shared_sut.py` 추출과 3a 불변
+- 유형: Non-functional / 우선순위: Must
+- 수용기준:
+  - (a) spec §6.10 표의 함수·클래스가 `skills/common_lib/shared_sut.py`에 있고, `run-listener-tests/cli.py`는 같은 이름(밑줄 별칭 포함)으로 다시 import한다.
+  - (b) 추출 커밋 전후 `run-listener-tests` selftest 케이스 수와 통과 수가 같다.
+  - (c) 하네스 리스너 10케이스가 green이다.
+  - (d) 3a E2E 부분집합(`--case E2E-L1 --case E2E-L3 --case E2E-L12 --case E2E-L13 --case E2E-L19`)이 green이다.
+  - (e) 추출은 3b 기능 커밋보다 먼저 별도 커밋이다(git log 순서).
+- 검증 레벨: selftest + 하네스 + E2E-D17
+
+### REQ-353 — 공유 스키마 누수 접미사 매개변수화
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `leak_scan_base(st, ("dbj",))`는 `SHOW DATABASES` 결과의 `<base>_T<runId>dbj`를 보고한다.
+  - (b) `("shr",)`이면 `<base>_T<runId>shr`을 보고한다(3a 동작 불변).
+  - (c) 다른 run-id의 `…shr`/`…dbj`, 접두가 겹치는 `<base>_T<runId>dbjx`는 보고하지 않는다.
+  - (d) 레지스트리에 `+<base>_T<runId>dbj`만 남은 상태(크래시)에서 중단 경로가 그 스키마를 DROP한다.
+- 검증 레벨: selftest(`common_lib` `shared_sut`)
+
+### REQ-354 — DB 방언 분기 (PostgreSQL)
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `--db-url jdbc:postgresql:…`이면 run 스키마를 만들지 않고 공유 SUT에 `--spring.datasource.url`을 붙이지 않는다(compose 기본 URL 사용).
+  - (b) 호스트 URL에 `options=-c TimeZone=UTC`가 없으면 경고 후 부착한다.
+  - (c) 런타임 precheck가 `docker compose exec -T db psql … information_schema.tables …`로 `meta.tables.tasks` 존재를 확인하고, 없으면 exit 3 + "볼륨 재생성(`down -v`) 또는 DDL 수동 적용".
+  - (d) 게이트·주차 SQL은 `db_exec_command("postgresql")`의 `psql -tA` 명령으로 실행된다.
+  - (e) 스키마 권한 precheck를 생략하고, `isolated_instance` 테스트가 있으면 exit 3.
+  - (f) 누수 검사는 컨테이너만 본다.
+- 검증 레벨: selftest(가짜 docker)
+
+### REQ-355 — 스키마 권한 precheck
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) MySQL에서 공유 run 스키마 또는 `isolated_instance` 테스트가 있고 `CREATE DATABASE bbtg_precheck_<run>`이 실패하면 exit 3.
+  - (b) 메시지에 `inspect-batch --dbjob-isolation serialized` 안내와 "JobRunr recurring 은 대안 없음"이 있다.
+- 검증 레벨: selftest
+
+### REQ-356 — 공유 SUT 테스트 중 사망
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 테스트가 모두 통과해도 공유 SUT 컨테이너가 `running`이 아니면 exit 1이고, exit code·OOMKilled·로그 tail을 출력한다(가짜 docker selftest).
+- 검증 레벨: selftest
+
+### F. 정적 검사 (`check-test-code --profile dbjob`)
+
+### REQ-357 — DB1 인프로세스·SUT 결합 금지
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `@SpringBootTest`, `SpringApplication.run`, `@EnableScheduling`, `--base-package` 클래스 import(지원 클래스 패키지 제외), `org.jobrunr.`/`com.github.kagkarlsson.` import가 각각 `[DB1]` 위반.
+  - (b) `JavaSerial.of(new X(…))`에서 `X`가 `java.`로 시작하지 않으면 `[DB1]` 위반.
+- 검증 레벨: selftest + 하네스(#10)
+
+### REQ-358 — DB2 관측 단언
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 업무 DB 단언이 없는 테스트는 `[DB2]` 위반.
+  - (b) 완료 결과(`succeeded()`/`failed()` 또는 `invoke().ok()`/`error()`) 단언이 없는 테스트는 `[DB2]` 위반.
+  - (c) `stdout()`·`docker logs`를 assert 인자로 쓰면 `[DB2]` 위반.
+- 검증 레벨: selftest + 하네스(#10)
+
+### REQ-359 — DB3 완료 장벽 선행
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 부정 단언(3a LB5 판별 목록) 앞에 같은 메서드에서 `awaitCompletion(` 또는 `invoke(`가 없으면 `[DB3]` 위반.
+  - (b) 장벽 뒤 부정 단언은 위반이 아니다.
+- 검증 레벨: selftest + 하네스(#10)
+
+### REQ-360 — DB4 setup 선행·수명
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) setup 호출이 트리거 호출(`startInstance(`·`insertOneTime(`·`nudge(`·`invoke(`) 뒤에 오면 `[DB4]` 위반. `finally` 블록 안 호출은 제외한다.
+  - (b) `TestSchema`·`Instance`를 try-with-resources·`finally close()` 밖에서 쓰면 `[DB4]` 위반.
+  - (c) `insertOneTime` 핸들을 `finally`에서 `cleanup(`하지 않으면 `[DB4]` 위반.
+- 검증 레벨: selftest
+
+### REQ-361 — DB5 모드별 락·스코프
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `batch:global` READ가 없으면 위반.
+  - (b) `shared_correlated`: `dbjob:<lib>:<name>` READ와 `parallel_safety.tables`마다 `table:<T>` READ가 없으면 위반. `insertOneTime` 인스턴스 인자 또는 DB 단언 SQL·바인딩에 `tid`가 없으면 위반.
+  - (c) `serialized`: `dbjob:<lib>:<name>` READ_WRITE와 `table:<T>` READ_WRITE가 없으면 위반. 기준선 변수가 없으면 위반.
+  - (d) 공유 모드에서 1차 정적 `Db.` 호출은 위반.
+  - (e) `isolated_instance`에서 `TestSchema.create(`가 없으면 위반.
+- 검증 레벨: selftest + 하네스(#10)
+
+### REQ-362 — DB6 메타 SQL 직접 기재 금지
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 테스트 소스 문자열 리터럴(텍스트 블록 포함)에 batch-map `meta.tables` 값이 단어 경계·대소문자 무시로 나오면 `[DB6]` 위반.
+  - (b) 같은 진입점의 `sql/{file_stem}-*.sql`에 나와도 위반.
+  - (c) 금지 목록은 batch-map에서 읽는다: `meta.tables.tasks == "my_tasks"`인 batch-map이면 `my_tasks`는 위반이고 `scheduled_tasks`는 위반이 아니다.
+- 검증 레벨: selftest
+
+### REQ-363 — DB7 대기 시한 리터럴
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 대상 호출의 `Duration.ofX(N)`이 상수·계산식이면 `[DB7]` 위반.
+  - (b) 10분 초과 리터럴은 위반.
+- 검증 레벨: selftest
+
+### G. 계획·분석 스킬 확장
+
+### REQ-364 — `plan-tests --entry-kind dbjob` 케이스
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) 모든 진입점에 `success_<x>`.
+  - (b) throw·검증 실패 경로가 있으면 `failure_<x>`.
+  - (c) `parallel_safety.tables`에 read/read_write가 있으면 `noTarget_<x>`. insert 전용이면 만들지 않는다.
+  - (d) 외부 호출이 있으면 `externalDependencyError_<x>_<ext>`.
+  - (e) one-time + 데이터 필드(`json`/`java_builtin`)면 `dataVariant_<x>_<variant>` 최대 2개.
+  - (f) `path == "inject"`면 `injectSuccess_<x>`·`injectFailure_<x>`.
+  - (g) `serialized`면 `serializedDelta_<x>`.
+  - (h) `generation == "unsupported"`면 케이스 0개 + 사유 note.
+- 검증 레벨: 하네스(#8) + selftest
+
+### REQ-365 — `dependency-map --entry-kind dbjob`
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given `notify-user` batch-map, Then 호출 트리가 `NotifyService#notify`에서 시작해 `NotificationMapper` 호출에 도달한다.
+- 검증 레벨: 하네스(#6)
+
+### REQ-366 — `derive-test-data`·`scan-test-assets` 진입점 매칭
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `--entry dbscheduler:notify-user`가 batch-map `file_stem`과 매칭된다.
+  - (b) `derive-test-data`가 상관 필드 값을 `${TID}` 기반으로 만든다. `instance_id` 상관이면 `<tid>-<n>`.
+- 검증 레벨: selftest
+
+### H. 생성·라우팅·문서
+
+### REQ-367 — `generate-dbjob-tests` 지시서
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) SKILL.md에 Pre-Step 순서(`prepare-test-env` → `--list` + 잠정 `--dbjob` → 패키징 → `--build-override` → `--probe-startup` → `--dbjob` 재판정)와 D0~D6 단계가 있다.
+  - (b) 템플릿 복사 지시는 진입점들의 `adapter_java_class`에 해당하는 어댑터만 복사하라고 쓴다.
+  - (c) `pending_choice` 확인 질문과 무응답 시 `serialized` 규칙이 있다.
+  - (d) `generation: unsupported` 진입점은 사유만 보고한다는 문장이 있다.
+- 검증 레벨: E2E-D16(문자열 grep)
+
+### REQ-368 — 라우팅
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `commands/create.md`에 `db_job` → `generate-dbjob-tests` 행과 "배치 → 스케줄 → 리스너 → db_job" 순서 문구가 있다.
+  - (b) `commands/run.md`에 `*DbJobBlackBoxTest` → `run-dbjob-tests`와 4개 실행기 순서, "dbjob `--build-override`를 마지막에" 문구가 있다.
+- 검증 레벨: E2E-D16
+
+### REQ-369 — 고정 산출물과 발췌 컴파일
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `examples/dbjob/`에 fixture 진입점별 테스트 클래스·SQL·WireMock 스텁이 커밋돼 있다(절대경로 없음).
+  - (b) 모든 고정 테스트 클래스가 `check-test-code --profile dbjob`에서 exit 0.
+  - (c) 지원 클래스(어댑터 2종 포함)가 fixture classpath에서 컴파일된다.
+  - (d) spec §8 발췌 3종이 `tests/validate-fixtures/dbjob-valid/`에 있고 컴파일·`check-test-code` exit 0이다.
+- 검증 레벨: E2E-D1 + 하네스(#9)
+
+### REQ-370 — 문서·버전
+- 유형: Non-functional / 우선순위: Must
+- 수용기준:
+  - (a) README KO/EN에 지원 라이브러리·버전 표(어댑터 id), 격리 모드 3종 표, 그레이박스 한계 문단("bbtg 빈 4개")이 있다.
+  - (b) `.claude-plugin/plugin.json` `version == "1.5.0"`, keywords에 `jobrunr`, `db-scheduler`.
+  - (c) `ci.yml` 주석이 70케이스/21스위트다.
+  - (d) `tests/e2e/dbjob/README.md`가 있다.
+  - (e) 1·2·3a E2E의 docs_check 기대값이 1.5.0·70·21로 갱신돼 통과한다.
+- 검증 레벨: E2E-D16·D17
+
+### I. 런타임 행위 (Docker E2E)
+
+### REQ-371 — JobRunr 테스트별 인스턴스 경로
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `settle-daily` success·noTarget green.
+  - (b) `weekly-report` 첫 실패 관측(`@Job(retries=2)`) green.
+  - (c) `weekly-report` externalDependencyError green.
+- 검증 레벨: E2E-D3
+
+### REQ-372 — 주차 실효
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) E2E-D3 각 테스트 종료 시 비대상 테이블 `HEARTBEAT`, `CHAIN_LOG` 0행.
+  - (b) 이로써 JobRunr `interval` 비대상(`PT30S`)의 첫 실행이 주차보다 늦음을 실측한다. 기동 직후로 드러나면 어댑터 `immediate_initial`을 바꾸고 이 REQ를 다시 검증한다(변경 이력 기록).
+- 검증 레벨: E2E-D3
+
+### REQ-373 — db-scheduler recurring 경로
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `purge-expired`(`nudge`) success·noTarget green.
+  - (b) `partner-sync`(`startup`) success·failure green.
+  - (c) 완료 뒤 2초 관찰에서 `last_success` 재변화 0건(재실행 0).
+  - (d) `purge-expired` 완료 뒤 대상 행 `execution_time == far_future`(재주차).
+- 검증 레벨: E2E-D4
+
+### REQ-374 — one-time 공유 상관 경로와 병렬
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `notify-user` success·failure·dataVariant green(기본 프로필, `java_builtin`).
+  - (b) 병렬도 4로 3회 반복 green, run record 기준 `max_concurrency ≥ 3`.
+  - (c) 다른 tid 행 변경 0건(교차 오염 0).
+- 검증 레벨: E2E-D5
+
+### REQ-375 — json 인코딩 경로
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `--spring-profile json` 재판정에서 `send-mail`·`notify-user`가 `encoding == "json"`, `send-mail`이 `shared_correlated`.
+  - (b) `--prop spring.profiles.active=json` 실행에서 두 진입점 테스트 green.
+- 검증 레벨: E2E-D6
+
+### REQ-376 — 주입 폴백 경로
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `injectSuccess_sendMail` green(`invoke().ok()`, `MAIL_LOG` SENT).
+  - (b) `injectFailure_sendMail` green(WireMock 5xx → `exception=TaskFailed`, 프로세스 exit 1).
+  - (c) 두 테스트의 stdout에 `BBTG_INVOKE target=none` 줄이 없다(`block-only` 실효).
+- 검증 레벨: E2E-D7
+
+### REQ-377 — serialized 경로
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `rebuild-cache` serialized 강제 4개 테스트의 run record 구간이 서로 겹치지 않는다.
+  - (b) 차분 단언 green.
+  - (c) 같은 run의 isolated `rebuild-cache` 테스트는 집계값 정확 일치 green.
+- 검증 레벨: E2E-D8
+
+### REQ-378 — 프로브 발화 실패 경로
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) `--prop jobrunr.background-job-server.enabled=false` 강제 프로브 → exit 3, `libs.jobrunr.nudge_ok == false`.
+  - (b) 이어서 `inspect-batch --dbjob jobrunr:settle-daily` → `generation_reasons`에 `nudge_failed:`.
+- 검증 레벨: E2E-D10
+
+### J. 품질 게이트·회귀·비기능
+
+### REQ-380 — 커버리지·뮤테이션 게이트
+- 유형: Non-functional / 우선순위: Must
+- 수용기준:
+  - (a) `run-dbjob-tests` 전체 green(비-diagnostic 테스트 ≥ 20).
+  - (b) 커버리지 ≥ 70% PASS.
+  - (c) `assess-mutation`(notify-user 핸들러) 판정이 `mutation/`에 기록된다.
+- 검증 레벨: E2E-D2
+
+### REQ-381 — 하네스·selftest·컴파일 회귀
+- 유형: Non-functional / 우선순위: Must
+- 수용기준:
+  - (a) `tests/run_tests.py` 70/70.
+  - (b) `tests/run_selftests.py` 21/21(JDK 17).
+  - (c) tree-sitter 없는 venv에서도 21/21.
+  - (d) Python 3.9 `compileall -q skills tests` exit 0.
+  - (e) 1·2·3a selftest 기대값 불변(변경은 REQ-339·353처럼 이 명세가 정한 추가 케이스뿐).
+- 검증 레벨: E2E-D17
+
+### REQ-382 — 3a E2E 전체 회귀
+- 유형: Non-functional / 우선순위: Must
+- 수용기준:
+  - (a) PR 전 게이트에서 `tests/e2e/listener/run_e2e.py --all` 실패 0(공유 SUT 추출 후, docs_check 기대값 1.5.0 갱신).
+- 검증 레벨: E2E(3a 스크립트)
+
+### REQ-383 — 2차 E2E 전체 회귀
+- 유형: Non-functional / 우선순위: Must
+- 수용기준:
+  - (a) PR 전 게이트에서 `tests/e2e/scheduled/run_e2e.py --all` PASS(`InvokeLauncher`·`BbtgOverrideConfig` 변경 후).
+- 검증 레벨: E2E(2차 스크립트)
+
+### REQ-384 — 1차 E2E 전체 회귀
+- 유형: Non-functional / 우선순위: Must
+- 수용기준:
+  - (a) PR 전 게이트에서 `tests/e2e/batch/run_e2e.py --all` PASS.
+- 검증 레벨: E2E(1차 스크립트)
+
+### REQ-385 — 누수 0
+- 유형: Non-functional / 우선순위: Must
+- 수용기준:
+  - (a) 3b E2E `--all`과 REQ-382~384 실행이 끝난 뒤 `docker ps -a --filter label=bbtg.run`이 0건이다.
+  - (b) bbtg compose 프로젝트(`docker compose ls`의 `bbtg*`)가 0건이다.
+  - (c) 3b E2E 스크립트가 만든 스키마(`SHOW DATABASES LIKE '%\_T%'`, E2E RUN_ID 범위)가 0건이다.
+- 검증 레벨: E2E(실행 후 점검, D17 기록)
+
+### REQ-386 — 3b E2E 소요 시간
+- 유형: Non-functional / 우선순위: Should
+- 수용기준:
+  - (a) `tests/e2e/dbjob/run_e2e.py --all`(D1~D16) 소요 ≤ 1500초. 첫 측정 후 1회만 개정할 수 있고, 개정 근거를 변경 이력에 남긴다.
+- 검증 레벨: E2E(전체 실행 시간)
+
+### K. 연기·범위 제외 (🔵)
+
+### REQ-387 — PostgreSQL run 스키마·테스트별 스키마
+- 유형: Functional / 우선순위: Won't — 🔵 out-of-scope(2차·3a와 같은 한계. 현재 동작은 REQ-354)
+
+### REQ-388 — JobRunr `enqueue`/`schedule` 잡을 진입점으로 지원
+- 유형: Functional / 우선순위: Won't — 🔵 out-of-scope(사용자 결정 1. 대기 헬퍼만 REQ-343)
+
+### REQ-389 — `recurringWithPersistentSchedule` 진입점 지원
+- 유형: Functional / 우선순위: Could — 🔵 deferred(인스턴스별 영속 스케줄의 트리거·주차 모델 필요. 현재 동작은 REQ-313a)
+
+### REQ-390 — 멀티 노드 경쟁·heartbeat 회수·priority 순서 검증
+- 유형: Functional / 우선순위: Won't — 🔵 out-of-scope(spec §1.4)
+
+### REQ-391 — JobRunr 비-SQL 스토리지
+- 유형: Functional / 우선순위: Won't — 🔵 out-of-scope(현재 동작은 REQ-313b)
+
+### REQ-392 — JobRunr Pro 기능·대시보드 트리거
+- 유형: Functional / 우선순위: Won't — 🔵 out-of-scope(spec §1.4)
+
+### REQ-393 — JSON 직렬화기 `ObjectMapper` 사용자 설정 해석
+- 유형: Functional / 우선순위: Could — 🔵 deferred(명명 전략·타입 정보 해석. spec §12)
+
+### REQ-394 — PostgreSQL·MariaDB 런타임 E2E
+- 유형: Non-functional / 우선순위: Could — 🔵 deferred(분기 로직은 REQ-354·327b selftest로 검증)
+
+> REQ-379는 초안에서 정적 버전 E2E로 잡았다가 REQ-306·307의 E2E-D11 검증으로 흡수해 폐기했다. 번호는 재사용하지 않는다.
+
+## 추적 매트릭스
+
+| REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
+|--------|----------|-------------|-------|--------|
+| REQ-301 | Python 어댑터 계약 | common_lib selftest `REQ-301[a-d]` | selftest | 🔴 planned |
+| REQ-302 | Java 계약·SQL parity | common_lib selftest `REQ-302[a-e]` | selftest | 🔴 planned |
+| REQ-303 | 버전 값 격리 lint | common_lib selftest `REQ-303[a-c]` | selftest | 🔴 planned |
+| REQ-304 | 능력값 기반 판정 | inspect-batch selftest `REQ-304[a-c]` | selftest | 🔴 planned |
+| REQ-305 | 가짜 어댑터 수용 | inspect-batch·run-dbjob-tests·generate-dbjob-tests selftest `REQ-305[a-d]` | selftest | 🔴 planned |
+| REQ-306 | 버전 결정 | inspect-batch selftest `REQ-306[a-d]`, E2E-D11(d) | selftest/E2E | 🔴 planned |
+| REQ-307 | registry.select | inspect-batch selftest `REQ-307[a-g]`, E2E-D11 | selftest/E2E | 🔴 planned |
+| REQ-308 | 어댑터 추가 가이드 | E2E-D16 | E2E | 🔴 planned |
+| REQ-309 | DDL 렌더 | common_lib selftest `REQ-309[a-d]` | selftest | 🔴 planned |
+| REQ-310 | 템플릿 리터럴 출처 | common_lib selftest `REQ-310[a-b]` | selftest | 🔴 planned |
+| REQ-311 | JobRunr 탐지 | 하네스 #1·#2, selftest `REQ-311[a-d]` | 하네스/selftest | 🔴 planned |
+| REQ-312 | db-scheduler 탐지 | 하네스 #1·#3·#4·#5, selftest `REQ-312[a-d]` | 하네스/selftest | 🔴 planned |
+| REQ-313 | 미지원 등재 | selftest `REQ-313[a-c]`, E2E-D9① | selftest/E2E | 🔴 planned |
+| REQ-314 | --list·EntryPoint | 하네스 #1, entry_point·inspect-batch selftest `REQ-314[a-d]` | 하네스/selftest | 🔴 planned |
+| REQ-315 | fail-closed 해석 | selftest `REQ-315[a-c]` | selftest | 🔴 planned |
+| REQ-316 | 인코딩 판정 | 하네스 #4·#5, selftest `REQ-316[a-e]`, E2E-D6 | 하네스/selftest/E2E | 🔴 planned |
+| REQ-317 | 상관 판정 | selftest `REQ-317[a-e]`, 하네스 #4 | selftest/하네스 | 🔴 planned |
+| REQ-318 | 격리 판정표 | selftest `REQ-318[a-l]`, 하네스 #2~#5 | selftest/하네스 | 🔴 planned |
+| REQ-319 | 강제 플래그 | selftest `REQ-319[a-e]`, E2E-D8(e) | selftest/E2E | 🔴 planned |
+| REQ-320 | trigger.mode | selftest `REQ-320[a-e]`, 하네스 #2·#3 | selftest/하네스 | 🔴 planned |
+| REQ-321 | 동거 잡·충돌 | selftest `REQ-321[a-e]`, E2E-D9① | selftest/E2E | 🔴 planned |
+| REQ-322 | target_reexec | selftest `REQ-322[a-e]`, E2E-D9① | selftest/E2E | 🔴 planned |
+| REQ-323 | SUT 오버라이드 | selftest `REQ-323[a-f]`, 하네스 #2 | selftest/하네스 | 🔴 planned |
+| REQ-324 | 판정 결과 필드 | selftest `REQ-324[a-b]` | selftest | 🔴 planned |
+| REQ-325 | injection.supported | selftest `REQ-325[a-c]` | selftest | 🔴 planned |
+| REQ-326 | 프로브 반영 재판정 | selftest `REQ-326[a-d]`, E2E-D10 | selftest/E2E | 🔴 planned |
+| REQ-327 | compose 서비스 | 하네스 #7, prepare-test-env selftest `REQ-327[a-c]` | 하네스/selftest | 🔴 planned |
+| REQ-328 | DDL 산출 | prepare-test-env·common_lib·generate-scheduled-tests selftest `REQ-328[a-e]`, 하네스 #7 | selftest/하네스 | 🔴 planned |
+| REQ-329 | DbJobEnv 디스패치 | generate-dbjob-tests selftest `REQ-329[a-c]` | selftest | 🔴 planned |
+| REQ-330 | JobRunr 트리거 | generate-dbjob-tests selftest `REQ-330[a-c]`, E2E-D3(d) | selftest/E2E | 🔴 planned |
+| REQ-331 | JobRunr 완료 해석 | generate-dbjob-tests selftest `REQ-331[a-e]`, E2E-D3(f) | selftest/E2E | 🔴 planned |
+| REQ-332 | dbs recurring 트리거·완료 | generate-dbjob-tests selftest `REQ-332[a-d]`, E2E-D4 | selftest/E2E | 🔴 planned |
+| REQ-333 | one-time INSERT·완료·정리 | generate-dbjob-tests selftest `REQ-333[a-d]`, E2E-D5(e) | selftest/E2E | 🔴 planned |
+| REQ-334 | 주차 SQL·수렴 | generate-dbjob-tests·run-dbjob-tests selftest `REQ-334[a-d]` | selftest | 🔴 planned |
+| REQ-335 | far_future 선택 | run-dbjob-tests selftest `REQ-335[a-c]` | selftest | 🔴 planned |
+| REQ-336 | 인스턴스 수명 | generate-dbjob-tests selftest `REQ-336[a-c]`, E2E-D3·D4(d) | selftest/E2E | 🔴 planned |
+| REQ-337 | 런타임 가드 | generate-dbjob-tests selftest `REQ-337[a-e]`, E2E-D4(d)·D9②(f) | selftest/E2E | 🔴 planned |
+| REQ-338 | InvokeLauncher Spec | generate-dbjob-tests·generate-scheduled-tests selftest `REQ-338[a-c]` | selftest | 🔴 planned |
+| REQ-339 | block-only 모드 | generate-scheduled-tests selftest `REQ-339[a-b]`, E2E-D17(2차 S1) | selftest/E2E | 🔴 planned |
+| REQ-340 | parseInvoke 접두 | generate-dbjob-tests selftest `REQ-340[a-c]` | selftest | 🔴 planned |
+| REQ-341 | DbJobInvokeRunner | generate-dbjob-tests selftest `REQ-341a`, E2E-D2(g)·D7(b~f) | selftest/E2E | 🔴 planned |
+| REQ-342 | JavaSerial | generate-dbjob-tests selftest `REQ-342[a-b]` | selftest | 🔴 planned |
+| REQ-343 | awaitJobsDone | generate-dbjob-tests selftest `REQ-343[a-b]`, E2E-D15(c), E2E-D16(d) | selftest/E2E | 🔴 planned |
+| REQ-344 | CLI·종료 코드 | run-dbjob-tests selftest `REQ-344[a-c]` | selftest | 🔴 planned |
+| REQ-345 | 정적 precheck | run-dbjob-tests selftest `REQ-345[a-e]` | selftest | 🔴 planned |
+| REQ-346 | 공유 SUT 수명주기 | run-dbjob-tests selftest `REQ-346[a-f]`, E2E-D5 | selftest/E2E | 🔴 planned |
+| REQ-347 | 준비 게이트 | run-dbjob-tests selftest `REQ-347[a-c]`, E2E-D14(d) | selftest/E2E | 🔴 planned |
+| REQ-348 | --probe-startup | run-dbjob-tests selftest `REQ-348[a-f]`, E2E-D2(g)·D10 | selftest/E2E | 🔴 planned |
+| REQ-349 | --build-override | run-dbjob-tests selftest `REQ-349[a-c]`, E2E-D7 | selftest/E2E | 🔴 planned |
+| REQ-350 | 누수 검사 exit 4 | run-dbjob-tests selftest `REQ-350[a-b]`, E2E-D13(c) | selftest/E2E | 🔴 planned |
+| REQ-351 | 중단 정리 | run-dbjob-tests selftest `REQ-351[a-b]`, E2E-D12(c) | selftest/E2E | 🔴 planned |
+| REQ-352 | shared_sut 추출 3a 불변 | run-listener-tests selftest, 하네스 리스너 10, E2E-D17(d), git log(e) | selftest/하네스/E2E | 🔴 planned |
+| REQ-353 | 누수 접미사 매개변수화 | common_lib selftest `REQ-353[a-d]` | selftest | 🔴 planned |
+| REQ-354 | PostgreSQL 분기 | run-dbjob-tests selftest `REQ-354[a-f]` | selftest | 🔴 planned |
+| REQ-355 | 스키마 권한 precheck | run-dbjob-tests selftest `REQ-355[a-b]` | selftest | 🔴 planned |
+| REQ-356 | 공유 SUT 사망 | run-dbjob-tests selftest `REQ-356a` | selftest | 🔴 planned |
+| REQ-357 | DB1 | check-test-code selftest `REQ-357[a-b]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
+| REQ-358 | DB2 | check-test-code selftest `REQ-358[a-c]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
+| REQ-359 | DB3 | check-test-code selftest `REQ-359[a-b]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
+| REQ-360 | DB4 | check-test-code selftest `REQ-360[a-c]` | selftest | 🔴 planned |
+| REQ-361 | DB5 | check-test-code selftest `REQ-361[a-e]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
+| REQ-362 | DB6 | check-test-code selftest `REQ-362[a-c]` | selftest | 🔴 planned |
+| REQ-363 | DB7 | check-test-code selftest `REQ-363[a-b]` | selftest | 🔴 planned |
+| REQ-364 | plan-tests 케이스 | 하네스 #8, plan-tests selftest `REQ-364[a-h]` | 하네스/selftest | 🔴 planned |
+| REQ-365 | dependency-map | 하네스 #6 | 하네스 | 🔴 planned |
+| REQ-366 | 진입점 매칭 | derive-test-data·scan-test-assets selftest `REQ-366[a-b]` | selftest | 🔴 planned |
+| REQ-367 | 지시서 | E2E-D16 | E2E | 🔴 planned |
+| REQ-368 | 라우팅 | E2E-D16 | E2E | 🔴 planned |
+| REQ-369 | 고정 산출물·발췌 | E2E-D1, 하네스 #9 | E2E/하네스 | 🔴 planned |
+| REQ-370 | 문서·버전 | E2E-D16, E2E-D17(e) | E2E | 🔴 planned |
+| REQ-371 | JobRunr 인스턴스 경로 | E2E-D3 | E2E | 🔴 planned |
+| REQ-372 | 주차 실효 | E2E-D3 | E2E | 🔴 planned |
+| REQ-373 | dbs recurring 경로 | E2E-D4 | E2E | 🔴 planned |
+| REQ-374 | 공유 상관·병렬 | E2E-D5 | E2E | 🔴 planned |
+| REQ-375 | json 경로 | E2E-D6 | E2E | 🔴 planned |
+| REQ-376 | 주입 폴백 | E2E-D7 | E2E | 🔴 planned |
+| REQ-377 | serialized 경로 | E2E-D8 | E2E | 🔴 planned |
+| REQ-378 | 프로브 발화 실패 | E2E-D10 | E2E | 🔴 planned |
+| REQ-380 | 커버리지·뮤테이션 | E2E-D2 | E2E | 🔴 planned |
+| REQ-381 | 하네스·selftest 회귀 | E2E-D17 | E2E | 🔴 planned |
+| REQ-382 | 3a E2E --all | `tests/e2e/listener/run_e2e.py --all` | E2E | 🔴 planned |
+| REQ-383 | 2차 E2E --all | `tests/e2e/scheduled/run_e2e.py --all` | E2E | 🔴 planned |
+| REQ-384 | 1차 E2E --all | `tests/e2e/batch/run_e2e.py --all` | E2E | 🔴 planned |
+| REQ-385 | 누수 0 | 실행 후 점검(D17 로그) | E2E | 🔴 planned |
+| REQ-386 | E2E ≤ 1500초 | `tests/e2e/dbjob/run_e2e.py --all` 소요 | E2E | 🔴 planned |
+| REQ-387 | PostgreSQL 스키마 격리 | — | — | 🔵 out-of-scope |
+| REQ-388 | enqueue 잡 진입점 | — | — | 🔵 out-of-scope |
+| REQ-389 | persistent schedule | — | — | 🔵 deferred |
+| REQ-390 | 멀티 노드 등 | — | — | 🔵 out-of-scope |
+| REQ-391 | 비-SQL 스토리지 | — | — | 🔵 out-of-scope |
+| REQ-392 | Pro·대시보드 | — | — | 🔵 out-of-scope |
+| REQ-393 | ObjectMapper 설정 해석 | — | — | 🔵 deferred |
+| REQ-394 | PostgreSQL·MariaDB 런타임 E2E | — | — | 🔵 deferred |
+
+Coverage: 0/85 green (0%) — target 100% (대상: Must 84 + 미연기 Should 1(REQ-386) = 85; Could 3 deferred(🔵): REQ-389, 393, 394; Won't 5(🔵): REQ-387, 388, 390, 391, 392; 폐기 1: REQ-379).
+
+## E2E 케이스 ↔ REQ 색인
+
+| E2E | REQ |
+|---|---|
+| E2E-D1 | REQ-369a~d |
+| E2E-D2 | REQ-341g, REQ-348g, REQ-380 |
+| E2E-D3 | REQ-330d, REQ-331f, REQ-336d, REQ-371, REQ-372 |
+| E2E-D4 | REQ-332, REQ-336d, REQ-337d, REQ-373 |
+| E2E-D5 | REQ-333e, REQ-346, REQ-374 |
+| E2E-D6 | REQ-316d, REQ-375 |
+| E2E-D7 | REQ-341b~f, REQ-349, REQ-376 |
+| E2E-D8 | REQ-319e, REQ-377 |
+| E2E-D9 | ① REQ-313, REQ-321, REQ-322 / ② REQ-337f |
+| E2E-D10 | REQ-326a, REQ-348d, REQ-378 |
+| E2E-D11 | REQ-306d, REQ-307 |
+| E2E-D12 | REQ-351c |
+| E2E-D13 | REQ-350c |
+| E2E-D14 | REQ-347d |
+| E2E-D15 | REQ-343c |
+| E2E-D16 | REQ-308, REQ-343d, REQ-367, REQ-368, REQ-370a~d |
+| E2E-D17 | REQ-339a, REQ-352c·d, REQ-370e, REQ-381 |
+| 1·2·3a `--all` | REQ-382, REQ-383, REQ-384, REQ-385 |
+
+## 부록 A. 하네스 신규 케이스 (10건, 총 70 — **이 표가 정본**. spec §10.2는 요약)
+
+| # | id | 명령 | 단언 |
+|---|---|---|---|
+| 1 | `inspect-batch(dbjob-list)` | `inspect-batch --path tests/springboot-dbjob --list` | exit 0, `db_job` 9행, `index.json` `kinds.db_job == 9`, 각 행 한 줄 JSON |
+| 2 | `inspect-batch(settle-daily)` | `--dbjob jobrunr:settle-daily`(fixture `dbjob-startup.json` 사본) | `adapter == "jobrunr_v9"`, `isolation.mode == "isolated_instance"`, `trigger.mode == "nudge"`, `trigger.overrides`에 `enabled=true`·`--app.dbs.sync-schedule=-` |
+| 3 | `inspect-batch(purge-expired)` | `--dbjob dbscheduler:purge-expired` | `trigger.kind == "dbscheduler.recurring"`, `trigger.mode == "nudge"`, `isolation.mode == "isolated_instance"` |
+| 4 | `inspect-batch(notify-user)` | `--dbjob dbscheduler:notify-user` | `data.encoding == "java_builtin"`, `correlation.mode == "payload_field"`, `isolation.mode == "shared_correlated"` |
+| 5 | `inspect-batch(send-mail)` | `--dbjob dbscheduler:send-mail` | `data.encoding == "java_custom"`, `trigger.path == "inject"` |
+| 6 | `dependency-map(dbjob)` | `dependency-map --entry-kind dbjob --batch-map <notify-user>` | `NotificationMapper` 호출 도달 |
+| 7 | `prepare-test-env(dbjob)` | `prepare-test-env --path tests/springboot-dbjob` | compose 블록에 `dbjob`/`dbjob-isolated`, `dbjob.libs`에 두 lib, `ddl.strategy` 기록 |
+| 8 | `plan-tests(dbjob)` | `plan-tests --entry-kind dbjob --batch-map <notify-user>` | `success_`, `failure_`, `dataVariant_` 케이스 |
+| 9 | `check-test-code(dbjob-valid)` | `check-test-code --profile dbjob` valid fixture(`dbjob-valid/`) | exit 0 |
+| 10 | `check-test-code(dbjob-invalid)` | `check-test-code --profile dbjob` invalid fixture | exit 1, `[DB1]`·`[DB2]`·`[DB3]`·`[DB5]` 위반 각 1건 이상 |
+
+## 부록 B. selftest 스위트 (신규 2 → 총 21)
+
+- `skills/run-dbjob-tests/selftest.py`(신규): REQ-305b·c, 334c·d, 335, 344~351, 354~356.
+- `skills/generate-dbjob-tests/selftest.py`(신규): REQ-305d, 329~334, 336, 337a~e, 338a·c, 340~343a·b.
+- 확장 스위트별 담당:
+  - `common_lib`: 301~303, 309, 310, 314c, 328e(Python), 353
+  - `inspect-batch`: 304, 305a, 306, 307, 311~326(하네스 겸용 항목 포함), 314a·b·d
+  - `prepare-test-env`: 327, 328a~d
+  - `generate-scheduled-tests`: 328e(Java `TestSchema`), 338b, 339
+  - `check-test-code`: 357~363
+  - `plan-tests`: 364
+  - `derive-test-data`·`scan-test-assets`: 366
+  - `run-listener-tests`: 352b(기존 케이스 불변)
+
+## 변경 이력
+
+- 2026-10-19: 최초 작성(spec 커밋 `3c7f180` 기준, 3-벤더 리뷰 반영본). REQ-301~394, 대상 85. REQ-379는 작성 중 REQ-306·307로 흡수해 폐기했다(번호 재사용 금지).
