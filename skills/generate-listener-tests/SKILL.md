@@ -85,7 +85,7 @@ batch-map 에서 `broker`, `destination`, `group`, `serialization`, `error_handl
 
 | `completion.mode` | 지시서 동작 |
 |---|---|
-| `offset_commit` (기본) | `awaitProcessed` 뒤 DB 단언 (긍정·부정 모두). Kafka 는 커밋 오프셋 ≥ `sent.offset + 1`, Rabbit 은 큐 소진(management 통계 의존 휴리스틱) |
+| `offset_commit` (기본) | `awaitProcessed` 뒤 DB 단언 (긍정·부정 모두). Kafka 는 커밋 오프셋 ≥ `sent.offset + 1`, Rabbit 은 큐 소진(compose 브로커면 `rabbitmqctl` 실시간 ready·unacked, 그 밖에는 management 통계 휴리스틱) |
 | `terminal_topic` (`@RetryableTopic`) | `awaitProcessed` 는 1차 시도 완료만 뜻한다. DLT `awaitRecord` 또는 `ListenerEnv.awaitDb` 로 **종단 상태**를 기다린다. `awaitProcessed` 만 있으면 LB5 위반 |
 | `poll_only` (`@Async`·실행기 위임·비동기 ack·`enable.auto.commit=true`·Rabbit `NONE` ack) | `ListenerEnv.awaitDb` 긍정 단언만. **부정 단언 케이스는 생성하지 않는다** (경고) |
 
@@ -349,7 +349,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-listener-tests/cli.py \
 
 ## 한계 (이번 릴리스)
 
-- RabbitMQ 완료 장벽은 management 통계에 의존하는 휴리스틱이다. 통계 간격을 모르는 외부 브로커에서는 대기가 길어지고, 같은 큐에 병렬 테스트가 계속 발행하면 소진이 늦어져 타임아웃이 날 수 있다 (판정 자체는 틀리지 않는다).
+- RabbitMQ 완료 장벽은 두 경로다. `--rabbit-url` 이 compose `rabbitmq` 서비스(localhost + 게시 AMQP 포트)이면 실행기가 `-Dtest.rabbit.ctl-argv` 를 넘기고 `RabbitProbe` 가 `rabbitmqctl list_queues` 로 ready·unacked 를 큐 프로세스에서 직접 읽는다(0/0 연속 2회 = 소진, 표본당 약 0.6초). 그 밖의 브로커(외부 브로커, IDE 단독 실행)는 management 통계 휴리스틱으로 돌아가며 실행기가 경고를 낸다. management 의 `messages_unacknowledged` 는 통계 간격을 500ms 로 낮춰도 수 초 늦게 갱신되므로(실측 5초 이상) 처리 시간이 긴 리스너에서는 처리 전을 소진으로 오판할 수 있다. 같은 큐에 병렬 테스트가 계속 발행하면 소진이 늦어져 타임아웃이 날 수 있다.
 - `kafka-clients`/`amqp-client` 는 test classpath 에 있어야 하며 생성기는 빌드 파일을 자동으로 수정하지 않는다.
 - `completion.mode = poll_only` 진입점에서는 부정 단언을 생성하지 않는다. `@RetryableTopic` 경로는 DLT/DB 폴링으로만 관측한다.
 - 폴백 인스턴스(`isolated_instance`)는 목적지가 외부화돼 있고 Boot 로더 레이아웃일 때만 쓴다. 그 밖에는 `serialized` 로 처리하며 그만큼 느리다. 컨텍스트 refresh 이후 프로그램적으로 등록·기동되는 리스너 컨테이너는 `ListenerIsolationConfig` 가 막지 못한다.

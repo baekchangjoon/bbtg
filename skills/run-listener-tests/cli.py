@@ -225,6 +225,21 @@ def host_port(addr: str, default_port: int):
     return (host or "localhost"), int(port) if port.isdigit() else default_port
 
 
+def rabbit_ctl_applicable(rabbit_url: str, published):
+    """Rabbit 장벽의 실시간 소스(compose rabbitmq 의 rabbitmqctl)를 써도 되는가 — --rabbit-url 이 바로 그 브로커일 때만.
+    published: compose rabbitmq 의 {컨테이너 포트: 호스트 포트} (서비스 없으면 None). Returns: (bool, 사유).
+    다른 브로커로 발행하면서 compose 브로커의 같은 이름 큐(0/0)를 읽으면 처리 전인데 완료로 판정한다."""
+    if published is None:
+        return False, "compose 에 rabbitmq 서비스 없음"
+    host, port = host_port(rabbit_url, 5672)
+    amqp = published.get(5672)
+    if host not in ("localhost", "127.0.0.1"):
+        return False, "--rabbit-url 호스트 %s 가 compose rabbitmq(localhost) 가 아님" % host
+    if amqp is None or port != amqp:
+        return False, "--rabbit-url 포트 %s 가 compose rabbitmq AMQP 게시 포트(%s)와 다름" % (port, amqp if amqp is not None else "없음")
+    return True, ""
+
+
 def port_open(host: str, port: int, timeout: float = 3.0) -> bool:
     try:
         with socket.create_connection((host, port), timeout=timeout):
@@ -872,6 +887,9 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
     ddl_strategy = next(((m.get("isolation") or {}).get("ddl_strategy") for m in selected if (m.get("isolation") or {}).get("ddl_strategy")), "files")
     allowance = int((startup or {}).get("recommended_allowance_seconds") or 0)
     launcher_class = (startup or {}).get("launcher_class") or ""
+    use_ctl, ctl_why = rabbit_ctl_applicable(a.rabbit_url, published_ports(cfg, "rabbitmq") if "rabbitmq" in services else None)
+    if "rabbitmq" in brokers and not use_ctl:
+        print("⚠️  Rabbit 완료 장벽 실시간 소스(rabbitmqctl) 미사용: %s — management 통계 경로(수 초 지연)로 판정합니다" % ctl_why)
     props = build_sys_props("", a.db_url, db_user, db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
         + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % run_dir_path, "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
@@ -880,7 +898,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
         + schema_sys_props(a.db_url, a.db_admin_user, admin_password, schema_base or "", ddl_files, ddl_strategy, st.registry,
                            container_base_url, dialect if mysqlish else "mysql", launcher_class) \
         + (["-Dtest.rabbit.ctl-argv=%s" % json.dumps(["docker", "compose", "-f", a.docker_compose, "-p", project_name, "exec", "-T", "rabbitmq",
-                                                     "rabbitmqctl"], ensure_ascii=False)] if "rabbitmq" in services else []) \
+                                                     "rabbitmqctl"], ensure_ascii=False)] if use_ctl else []) \
         + extras + tag_props(a.include_tags, build)
     cmd = build_test_command(project_dir, invocation, a.test_classes, props)
     if a.dry_run:
