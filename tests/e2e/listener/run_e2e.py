@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -40,6 +41,7 @@ RABBIT = "amqp://guest:guest@localhost:5673"
 RABBIT_MGMT = "http://localhost:15673"
 WIREMOCK = "http://localhost:9091"
 BASE_PACKAGE = "com.example.order"
+READY_GATE_MSG = "준비 게이트 시한 초과"                    # run-listener-tests 가 --ready-timeout 초과 시 출력할 정본 문구 (REQ-232c)
 BB = "src/test/java/com/example/order/blackbox/"
 INFRA_SERVICES = ["db", "wiremock", "kafka", "rabbitmq"]
 JAVA_HOME_CANDIDATE = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"
@@ -205,6 +207,8 @@ def kafka_groups(ws):
 def kafka_group_members(ws, group):
     """`--describe --group g --members` 의 데이터 행 수 (헤더·빈 줄·안내문 제외)."""
     p = kafka_exec(ws, "kafka-consumer-groups.sh", ["--describe", "--group", group, "--members"])
+    if p.returncode != 0 and "does not exist" not in (p.stdout + p.stderr):     # group 부재(기동 전/종료 후)만 0 으로 본다
+        raise RuntimeError("kafka-consumer-groups --describe 실패 rc=%s: %s" % (p.returncode, (p.stderr or p.stdout)[-500:]))
     rows = [ln.split() for ln in p.stdout.splitlines() if ln.strip()]
     return len([r for r in rows if r[0] == group])
 
@@ -225,9 +229,37 @@ def broker_leaks(ws):
     return leaks
 
 
-def run_records(ws):
+def record_names(ws):
     d = ws / ".bbtg" / "artifacts" / "batch-runs" / RUN_ID
-    return [json.loads(f.read_text()) for f in sorted(d.glob("*.json")) if f.name != "summary.json"]
+    return {f.name for f in d.glob("*.json") if f.name != "summary.json"}
+
+
+def run_records(ws, exclude=frozenset()):
+    """run record 목록. exclude(호출 전 스냅샷)에 있던 파일은 제외해 이 호출이 만든 기록만 본다."""
+    d = ws / ".bbtg" / "artifacts" / "batch-runs" / RUN_ID
+    return [json.loads(f.read_text()) for f in sorted(d.glob("*.json")) if f.name != "summary.json" and f.name not in exclude]
+
+
+def max_concurrency(records):
+    """기록의 [started_at, ended_at] 구간에서 동시 실행 최대값."""
+    ev = []
+    for r in records:
+        ev += [(_ts(r["started_at"]).timestamp(), 1), (_ts(r["ended_at"]).timestamp(), -1)]
+    cur = peak = 0
+    for _, d in sorted(ev, key=lambda e: (e[0], e[1])):
+        cur += d
+        peak = max(peak, cur)
+    return peak
+
+
+INFRA = {"up": False}                                    # 이 스크립트의 compose 인프라 상태 (L16 이 포트 확보를 위해 내릴 수 있다)
+
+
+def shared_sut_running():
+    p = sh(["docker", "ps", "-q", "--filter", "label=bbtg.run=" + RUN_ID, "--filter", "name=^bbtg-%s-listener$" % RUN_ID, "--filter", "status=running"], REPO)
+    if p.returncode != 0:
+        raise RuntimeError("docker ps 실패 rc=%s" % p.returncode)
+    return bool(p.stdout.split())
 
 
 def run_summary(ws):
@@ -237,13 +269,19 @@ def run_summary(ws):
 
 def _ts(s):
     """ISO-8601 → datetime (Instant.toString() 은 밀리초가 0 이면 .000 을 생략하므로 문자열 비교는 틀린다)."""
-    return datetime.fromisoformat(s.replace("Z", "+00:00"))
+    s = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], s.replace("Z", "+00:00"))     # Python 3.9 은 소수부 3/6자리만 받는다 (나노초 절삭)
+    return datetime.fromisoformat(s)
 
 
 def surefire_counts(out):
     # 마지막 매치 = surefire "Results:" 집계 줄 (병렬 실행 시 클래스별 줄은 순서·건수가 섞여 첫 매치는 집계가 아니다)
     ms = re.findall(r"Tests run: (\d+), Failures: (\d+), Errors: (\d+)", out)
     return (int(ms[-1][0]), int(ms[-1][1]) + int(ms[-1][2])) if ms else (0, -1)
+
+
+def surefire_skipped(out):
+    ms = re.findall(r"Skipped: (\d+)", out)
+    return int(ms[-1]) if ms else -1
 
 
 def surefire_prefix_results(ws, cls, prefix):
@@ -278,16 +316,17 @@ def _read(rel):
 class Sampler(threading.Thread):
     """1초 간격으로 fn() 표본을 뜬다. 표본 실패는 None 으로 기록한다."""
 
-    def __init__(self, fn):
+    def __init__(self, fn, running_fn=None):
         super().__init__(daemon=True)
-        self.fn, self.samples, self._stop_evt = fn, [], threading.Event()
+        self.fn, self.running_fn, self.samples, self._stop_evt = fn, running_fn, [], threading.Event()
 
     def run(self):
         while not self._stop_evt.is_set():
             try:
-                self.samples.append(self.fn())
+                running = self.running_fn() if self.running_fn else None      # 표본 직전 공유 SUT 가동 여부
+                self.samples.append((self.fn(), running) if self.running_fn else self.fn())
             except Exception:  # noqa: BLE001
-                self.samples.append(None)
+                self.samples.append(None)                                     # 표본 실패 = None (판정에서 FAIL)
             self._stop_evt.wait(1.0)
 
     def finish(self):
@@ -321,16 +360,41 @@ def case_l1(ws):   # REQ-256
     log(["REQ-256c"], "E2E-L1", "support classes compile on fixture classpath", "PASS" if c.returncode == 0 else "FAIL\n" + (c.stdout + c.stderr)[-1500:])
 
 
+def mutation_verdict(ws):
+    """assess-mutation run (OrderEventListener.onOrderCreated) — 구조화된 verdict 필드를 파싱한다 (1차 E2E-B6 와 같은 호출 형태)."""
+    test_cmd = " ".join(shlex.quote(c) for c in runner_cmd(ws, ORDER, ["--no-coverage"]))
+    p = sh([sys.executable, str(SKILLS / "assess-mutation" / "cli.py"), "run",
+            "--file", "src/main/java/com/example/order/listener/OrderEventListener.java", "--method", "onOrderCreated", "--max-mutants", "8",
+            "--build-cmd", "mvn -q -DskipTests package",
+            "--restart-cmd", "docker compose -f %s -p %s build listener listener-isolated" % (COMPOSE_FILE, COMPOSE_PROJECT),
+            "--test-cmd", test_cmd, "--work-dir", "."], ws, timeout=3600, env=java_env())
+    out = p.stdout + p.stderr
+    verdict = re.search(r"verdict[\"']?\s*[:=]\s*[\"']?(PASS|FAIL|UNDETERMINED)", out)
+    executed = re.search(r"mutants_executed[\"']?\s*[:=]\s*(\d+)", out)
+    clean = sh(["git", "status", "--porcelain"], ws).stdout.strip() == ""
+    return p, out, (verdict.group(1) if verdict else None), (int(executed.group(1)) if executed else 0), clean
+
+
 def case_l2(ws):   # REQ-231, 235e, 266a~c
-    classes = ",".join(p + SUFFIX for _, p, _ in LISTENERS)
+    # pre-step: 신선한 기동 프로브 — 고정 산출물의 기존 값을 재사용하지 않는다
+    startup_f = ws / ".bbtg/artifacts/test-env/listener-startup.json"
+    startup_f.unlink(missing_ok=True)
+    pre = run_listener_tests(ws, ORDER, ["--build-override", "--probe-startup"])
+    startup = {}
+    if startup_f.exists():
+        try:
+            startup = json.loads(startup_f.read_text())
+        except ValueError:
+            startup = {}
+    keys = ("injection_ok", "isolation_ok", "shared_ready_seconds", "isolated_ready_seconds", "grant_ok", "recommended_allowance_seconds")
+    log(["REQ-235e"], "E2E-L2", "fresh --probe-startup: listener-startup.json 6 fields, isolation_ok true",
+        "PASS" if pre.returncode == 0 and all(k in startup for k in keys) and startup.get("isolation_ok") is True
+        else "FAIL rc=%s startup=%s\n%s" % (pre.returncode, startup, (pre.stdout + pre.stderr)[-1200:]))
+    classes = ",".join(c for c in (p + SUFFIX for _, p, _ in LISTENERS))
     p = run_listener_tests(ws, classes)
     out = p.stdout + p.stderr
     n, bad = surefire_counts(out)
     log(["REQ-266a", "REQ-231"], "E2E-L2", "all non-diagnostic listeners green, tests>=20", "PASS" if p.returncode == 0 and bad == 0 and n >= 20 else "FAIL rc=%s run=%s bad=%s\n%s" % (p.returncode, n, bad, out[-2500:]))
-    startup_f = ws / ".bbtg/artifacts/test-env/listener-startup.json"
-    startup = json.loads(startup_f.read_text()) if startup_f.exists() else {}
-    keys = ("injection_ok", "isolation_ok", "shared_ready_seconds", "isolated_ready_seconds", "grant_ok", "recommended_allowance_seconds")
-    log(["REQ-235e"], "E2E-L2", "listener-startup.json 6 fields, isolation_ok true", "PASS" if all(k in startup for k in keys) and startup.get("isolation_ok") is True else "FAIL %s" % startup)
     bad_cov = []
     for stem, _, targets in LISTENERS:
         q = sh([sys.executable, str(SKILLS / "assess-coverage/cli.py"), "--classes", targets,
@@ -338,11 +402,9 @@ def case_l2(ws):   # REQ-231, 235e, 266a~c
         if not (q.returncode == 0 and re.search(r"Overall: (\d+)/\1 PASS, 0/\1 FAIL", q.stdout)):
             bad_cov.append("%s rc=%s\n%s" % (stem, q.returncode, q.stdout[-600:]))
     log(["REQ-266b"], "E2E-L2", "assess-coverage >=70%% PASS (%d entries)" % len(LISTENERS), "PASS" if not bad_cov else "FAIL\n" + "\n".join(bad_cov))
-    mut_dir = ws / ".bbtg/artifacts/mutation"
-    mutation = [f for f in mut_dir.glob("*") if f.is_file() and "on-order-created" in f.name.lower().replace("oncreated", "on-created")] if mut_dir.exists() else []
-    mutation = mutation or ([f for f in mut_dir.glob("*") if f.is_file() and "OrderEventListener" in f.read_text(errors="replace")] if mut_dir.exists() else [])
-    mut_ok = bool(mutation) and any("PASS" in f.read_text(errors="replace") for f in mutation)
-    log(["REQ-266c"], "E2E-L2", "assess-mutation(OrderEventListener.onOrderCreated) PASS record", "PASS" if mut_ok else "FAIL mutation files=%s" % [f.name for f in mutation])
+    mp, mout, verdict, executed, clean = mutation_verdict(ws)
+    log(["REQ-266c"], "E2E-L2", "assess-mutation OrderEventListener.onOrderCreated verdict=%s mutants_executed=%d source restored=%s" % (verdict, executed, clean),
+        "PASS" if verdict == "PASS" and executed > 0 and clean else "FAIL rc=%s\n%s" % (mp.returncode, mout[-1500:]))
 
 
 def case_l3(ws):   # REQ-219b, 221d, 258
@@ -369,7 +431,7 @@ def case_l5(ws):   # REQ-224a, 224c, 260
 
 
 def case_l6(ws):   # REQ-226, 227c, 228d, 229b, 261
-    sampler = Sampler(lambda: kafka_group_members(ws, "stats-svc"))
+    sampler = Sampler(lambda: kafka_group_members(ws, "stats-svc"), shared_sut_running)
     sampler.start()
     outs, rcs = [], []
     try:
@@ -380,9 +442,12 @@ def case_l6(ws):   # REQ-226, 227c, 228d, 229b, 261
     finally:
         samples = sampler.finish()
     log(["REQ-261a"], "E2E-L6", "3 repeats at parallelism 4 green (aggregate exact)", "PASS" if rcs == [0, 0, 0] else "FAIL rcs=%s\n%s" % (rcs, "".join(o[-1200:] for o, r in zip(outs, rcs) if r != 0)))
-    live = [s for s in samples if s]                      # 0 = 공유 SUT 기동 전/종료 후, None = 표본 실패
-    log(["REQ-228d", "REQ-261c"], "E2E-L6", "stats-svc members never exceed baseline 1 during fallback run (samples=%d, max=%s)" % (len(samples), max(live) if live else None),
-        "PASS" if live and max(live) == 1 and all(s in (0, 1) for s in samples if s is not None) else "FAIL samples=%s" % samples)
+    failed = [i for i, smp in enumerate(samples) if smp is None]                       # 표본 실패 = FAIL
+    running = [smp[0] for smp in samples if smp is not None and smp[1]]               # 공유 SUT 가 떠 있는 동안의 표본
+    outside = [smp[0] for smp in samples if smp is not None and not smp[1]]           # 수명 밖은 0 만 허용
+    ok = not failed and bool(running) and all(m == 1 for m in running) and all(m == 0 for m in outside)
+    log(["REQ-228d", "REQ-261c"], "E2E-L6", "stats-svc members == baseline 1 for every sample while shared SUT ran (running=%d, outside=%d, failed=%d)" % (len(running), len(outside), len(failed)),
+        "PASS" if ok else "FAIL running=%s outside=%s failed=%s" % (running, outside, failed))
     log(["REQ-229b"], "E2E-L6", "BBTG_LISTENER_READY emitted by fallback instance", "PASS" if all("BBTG_LISTENER_READY" in o for o in outs) else "FAIL")
     leaks = broker_leaks(ws)
     log(["REQ-227c", "REQ-261b"], "E2E-L6", "no .T%s topics/groups left" % RUN_ID, "PASS" if not leaks else "FAIL %s" % leaks)
@@ -399,15 +464,10 @@ def case_l7(ws):   # REQ-226, 227c, 229b, 262
 
 
 def case_l8(ws):   # REQ-263
+    before = record_names(ws)                              # 이 호출이 만든 run record 만 본다
     p = run_listener_tests(ws, AUDIT, ["--no-coverage", "--batch-parallelism", "4"])
     log(["REQ-263b"], "E2E-L8", "serialized differential assertions green", "PASS" if p.returncode == 0 else "FAIL rc=%s\n%s" % (p.returncode, (p.stdout + p.stderr)[-1500:]))
-    recs = [r for r in run_records(ws) if "audit" in json.dumps(r).lower()]
-    spans = []
-    for r in recs:
-        s, e = r.get("started_at") or r.get("start"), r.get("finished_at") or r.get("end")
-        if s and e:
-            spans.append((_ts(s), _ts(e)))
-    spans.sort()
+    spans = sorted((_ts(r["started_at"]), _ts(r["ended_at"])) for r in run_records(ws, before) if r.get("started_at") and r.get("ended_at"))
     overlap = [(a, b) for a, b in zip(spans, spans[1:]) if b[0] < a[1]]
     log(["REQ-263a"], "E2E-L8", "AuditListener run record intervals do not overlap (n=%d)" % len(spans), "PASS" if len(spans) >= 4 and not overlap else "FAIL spans=%d overlap=%s" % (len(spans), overlap))
 
@@ -416,12 +476,13 @@ def case_l9(ws):   # REQ-232d, 264a, 264b
     classes = ",".join([ORDER, PAYMENT, COUPON])
     maxc, ready, failures = 0, [], []
     for i in range(5):
+        before = record_names(ws)
         p = run_listener_tests(ws, classes, ["--no-coverage", "--batch-parallelism", "4"])
         out = p.stdout + p.stderr
         if p.returncode != 0:
             failures.append("repeat %d rc=%s\n%s" % (i + 1, p.returncode, out[-1200:]))
             continue
-        maxc = max(maxc, run_summary(ws).get("max_concurrency", 0))
+        maxc = max(maxc, max_concurrency(run_records(ws, before)))          # 이 반복의 기록만으로 계산 (summary.json 은 run 전체 누적)
         ready += re.findall(r"shared_ready_seconds[\"=: ]+([0-9.]+)", out) or ([str(run_summary(ws)["shared_ready_seconds"])] if "shared_ready_seconds" in run_summary(ws) else [])
     log(["REQ-264a"], "E2E-L9", "5 repeats at parallelism 4 green, max_concurrency=%d" % maxc, "PASS" if not failures and maxc >= 3 else "FAIL %s" % failures)
     log(["REQ-232d"], "E2E-L9", "no lost first message across repeats; shared_ready_seconds=%s" % ready, "PASS" if not failures and ready else "FAIL failures=%s ready=%s" % (failures, ready))
@@ -435,25 +496,50 @@ def case_l9(ws):   # REQ-232d, 264a, 264b
     log(["REQ-264b"], "E2E-L9", "rabbit shared path 4 classes x 3 repeats green, barrier timeouts 0, max barrier wait=%s" % (max(waits) if waits else "n/a"), "PASS" if not rfail else "FAIL %s" % rfail)
 
 
-def case_l10(ws):   # REQ-253b
-    cons = Sampler(lambda: next((q.get("consumers", 0) for q in rabbit_queues() if q["name"] == "stock.q"), 0))
+STOCK_Q_BODY = json.dumps({"durable": True, "auto_delete": False,
+                           "arguments": {"x-dead-letter-exchange": "inventory.dlx", "x-dead-letter-routing-key": "stock.dead"}})
+
+
+def case_l10(ws):   # REQ-253b, 253c
+    # 공유 리스너 SUT 가 없으므로 stock.q 를 fixture 바인딩과 같은 인자로 멱등 선언한다 (인자가 다르면 PRECONDITION_FAILED)
+    d = subprocess.run(["curl", "-su", "guest:guest", "-o", "/dev/null", "-w", "%{http_code}", "-X", "PUT", "-H", "content-type: application/json",
+                        "-d", STOCK_Q_BODY, RABBIT_MGMT + "/api/queues/%2F/stock.q"], capture_output=True, text=True, timeout=60)
+    if d.stdout.strip() not in ("201", "204"):
+        return log(["REQ-253c"], "E2E-L10", "declare stock.q via management API", "FAIL http=%s %s" % (d.stdout, d.stderr[-300:]))
+
+    def stock_consumers():
+        for q in rabbit_queues():
+            if q["name"] == "stock.q":
+                return q.get("consumers", 0)
+        raise RuntimeError("stock.q 없음")                  # 큐 부재 = 표본 실패
+
+    cons = Sampler(stock_consumers)
     cons.start()
     try:
         p = run_scheduled_job(ws, OUTBOX_SCHEDULED, ["--no-coverage"])
     finally:
         samples = cons.finish()
     log(["REQ-253b"], "E2E-L10", "OutboxPublisher injection + KafkaProbe.awaitRecord green", "PASS" if p.returncode == 0 else "FAIL rc=%s\n%s" % (p.returncode, (p.stdout + p.stderr)[-1500:]))
-    log(["REQ-253c"], "E2E-L10", "stock.q consumers <= 1 during scheduled run (samples=%d)" % len(samples), "PASS" if samples and all(s is not None and s <= 1 for s in samples) else "FAIL samples=%s" % samples)
+    log(["REQ-253c"], "E2E-L10", "stock.q exists and max(consumers) == 0 during scheduled run (samples=%d)" % len(samples),
+        "PASS" if samples and all(smp is not None for smp in samples) and max(samples) == 0 else "FAIL samples=%s" % samples)
 
 
 def case_l11(ws):   # REQ-220c, 223c
     for cls, req in (("SlowListenerBarrierDiagnosticTest", "REQ-220c"), ("SlowRabbitBarrierDiagnosticTest", "REQ-223c")):
+        # 소스 전제: awaitProcessed 앞에 즉시 조회 0건 단언이 있어야 한다 ("장벽 없이는 0건" 선확인)
+        src_f = ws / (BB + cls + ".java")
+        src = src_f.read_text(encoding="utf-8") if src_f.exists() else ""
+        idx = src.find("awaitProcessed")
+        pre_ok = idx > 0 and re.search(r"assertEquals\(\s*0\s*,[^;]*count\(", src[:idx], re.S) is not None
+        log([req], "E2E-L11", "%s source: zero-count assertion before awaitProcessed" % cls, "PASS" if pre_ok else "FAIL idx=%s" % idx)
         passes, last = 0, ""
         for _ in range(10):
             p = run_listener_tests(ws, cls, ["--no-coverage", "--include-tags", "diagnostic"])
-            passes += p.returncode == 0
-            last = (p.stdout + p.stderr)[-800:]
-        log([req], "E2E-L11", "%s barrier misjudgement 0 (%d/10 green)" % (cls, passes), "PASS" if passes == 10 else "FAIL\n" + last)
+            out = p.stdout + p.stderr
+            n, bad = surefire_counts(out)
+            passes += p.returncode == 0 and n == 1 and bad == 0 and surefire_skipped(out) == 0        # 정확히 진단 테스트 1건만, 통과
+            last = out[-800:]
+        log([req], "E2E-L11", "%s barrier misjudgement 0 (%d/10 runs: tests=1 failures=0 skipped=0)" % (cls, passes), "PASS" if passes == 10 else "FAIL\n" + last)
 
 
 def case_l12(ws):   # REQ-237b
@@ -594,6 +680,9 @@ def case_docs(ws):
 
 
 def case_l16(ws):   # REQ-238b, 257e, 267
+    if ws is not None and INFRA["up"]:                    # 하위 E2E 가 같은 호스트 포트(13307·9091)를 쓰므로 내 인프라를 먼저 내린다
+        infra_down(ws)
+        INFRA["up"] = False
     env = {k: v for k, v in os.environ.items() if k != "BBTG_E2E_RUN_ID"}      # 하위 E2E 는 자기 RUN_ID 를 쓴다 (내 컨테이너를 건드리지 않도록)
     sched = subprocess.run([sys.executable, str(REPO / "tests/e2e/scheduled/run_e2e.py"), "--case", "E2E-S1", "--case", "E2E-S11", "--case", "E2E-S12"],
                            cwd=str(REPO), capture_output=True, text=True, timeout=3600, env=env)
@@ -627,9 +716,10 @@ def case_l18(ws):   # REQ-221c, 222b
 def case_l19(ws):   # REQ-232c, 233d
     p = run_listener_tests(ws, ORDER, ["--no-coverage", "--ready-timeout", "1"])
     out = p.stdout + p.stderr
-    cont, schemas = leaked_containers(), leaked_schemas(ws)
-    log(["REQ-232c"], "E2E-L19", "--ready-timeout 1 -> exit 3 + unready group list, containers/run schemas 0",
-        "PASS" if p.returncode == 3 and "order-svc" in out and not cont and not schemas else "FAIL rc=%s containers=%s schemas=%s\n%s" % (p.returncode, cont, schemas, out[-1200:]))
+    cont, schemas, resid, brokers = leaked_containers(), leaked_schemas(ws), registry_residual(ws), broker_leaks(ws)
+    log(["REQ-232c"], "E2E-L19", "--ready-timeout 1 -> exit 3 + '%s' + unready group order-svc, containers/schemas/registry/broker residue 0" % READY_GATE_MSG,
+        "PASS" if p.returncode == 3 and READY_GATE_MSG in out and "order-svc" in out and not cont and not schemas and not resid and not brokers
+        else "FAIL rc=%s gate_msg=%s containers=%s schemas=%s residual=%s broker=%s\n%s" % (p.returncode, READY_GATE_MSG in out, cont, schemas, sorted(resid), brokers, out[-1200:]))
     try:
         kafka_exec(ws, "kafka-topics.sh", ["--create", "--if-not-exists", "--topic", "orders", "--partitions", "1", "--replication-factor", "1"])
         kafka_exec(ws, "kafka-console-producer.sh", ["--topic", "orders"], input_text="bbtg-e2e-residual\n")
@@ -661,6 +751,11 @@ def teardown(ws, keep):
             log(["REQ-236"], "teardown", "leaked containers removed", "FAIL %d leaked" % len(leaked))
     except (RuntimeError, OSError) as exc:
         log(["REQ-236"], "teardown", "container leak check", "FAIL %s" % exc)
+    if not INFRA["up"]:
+        subprocess.run(["docker", "compose", "-f", COMPOSE_FILE, "-p", COMPOSE_PROJECT, "down", "-v", "--remove-orphans"], cwd=str(ws), capture_output=True)
+        if not keep:
+            shutil.rmtree(ws, ignore_errors=True)
+        return
     try:
         schemas = leaked_schemas(ws)
         for s in schemas:
@@ -696,6 +791,8 @@ def main():
     if need_ws and EXAMPLES.exists() and not docker_available():
         print("❌ Docker 를 사용할 수 없습니다 (docker info 실패) — Docker 가 필요한 케이스를 실행할 수 없습니다: %s" % need_ws, file=sys.stderr)
         sys.exit(2)
+    if "E2E-L16" in cases:                                 # L16 은 인프라를 내리므로 항상 마지막에 실행한다
+        cases = [c for c in cases if c != "E2E-L16"] + ["E2E-L16"]
     ws = None
     try:
         if need_ws:
@@ -709,6 +806,7 @@ def main():
                 if any(c != "E2E-L1" for c in need_ws):
                     try:
                         infra_up(ws)
+                        INFRA["up"] = True
                     except RuntimeError as exc:
                         for c in need_ws:
                             if c != "E2E-L1":
