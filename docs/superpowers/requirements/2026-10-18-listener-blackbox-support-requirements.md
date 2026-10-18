@@ -85,7 +85,7 @@
 - 수용기준:
   - (a) Given `OrderCreated{String orderId, BigDecimal amount}`이고 `orderId`가 mapper insert 인자로 흐름, Then `mode == "payload_field"`, `field == "orderId"`.
   - (b) Given `Long orderId`만 있고 컬럼이 `BIGINT`(selftest), Then `mode == "numeric_range"`. Given `Integer id` 또는 `INT` 컬럼, Then `mode == "none"`과 경고.
-  - (c) Given `UPDATE PAGE_STATS SET view_count = view_count + 1 WHERE day = ?`이고 키가 상관 필드에서 오지 않음(fixture `StatsListener`), Then `mode == "none"`.
+  - (c) Given `UPDATE PAGE_STATS SET view_count = view_count + 1 WHERE day = ?`이고 키가 상관 필드에서 오지 않음(fixture `StatsListener`), Then `mode == "none"`. Given upsert 증감 `INSERT … ON DUPLICATE KEY UPDATE cnt = cnt + 1`(fixture `TallyListener`), Then 키 출처와 무관하게 `mode == "none"`. Given 상관 후보 필드가 SELECT에만 쓰임, Then `mode == "uncertain"`.
   - (d) Given 페이로드가 `String`이고 본문에 `objectMapper.readValue(payload, X.class)`가 있음, Then X의 필드에서 후보를 찾는다.
   - (f) Given 상관 후보 필드의 DB 컬럼이 `VARCHAR(20)`(tid + 접미사 21자 미만 수용), Then 그 필드를 건너뛰고 경고하며, 다른 후보가 없으면 `none`이다.
 - 검증 레벨: selftest + 하네스(#2, #4)

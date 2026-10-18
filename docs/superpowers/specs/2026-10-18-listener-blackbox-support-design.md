@@ -103,7 +103,7 @@ RabbitMQ에는 메시지별 커밋 위치가 없다. 그래서 **큐 소진**으
   - 필드가 `Integer`/`int`이거나 DB 컬럼이 `INT`이면 범위가 넘친다. 이때는 `numeric_range`를 쓰지 않고 `none`으로 둔다(경고).
   - 이 값으로 단언 범위를 한정할 수 있으면 `shared_correlated`로 둔다.
 - 페이로드가 `String`·`byte[]`이고 내부 구조를 알 수 없으면 후보 없음 → 지시서가 본문의 JSON 파싱 코드(`objectMapper.readValue(payload, X.class)`)를 추적해 X에서 다시 찾는다. 그래도 없으면 `none`.
-- 집계형(같은 행을 증감: `UPDATE … SET count = count + 1 WHERE day = ?`)이거나, 상관 필드 값이 DB에 기록되지 않으면 단언 범위를 한정할 수 없다 → `none`. 판정에는 `dependency-map`의 SQL 접근 종류(`update` 중 키가 상관 필드에서 오지 않는 경우)를 쓴다. 정적으로 확신할 수 없으면 `uncertain`으로 두고, 지시서 B4 확인 질문에서 사용자에게 고르게 한다.
+- 집계형(같은 행을 증감: `UPDATE … SET count = count + 1 WHERE day = ?`)이거나, 상관 필드 값이 DB에 기록되지 않으면 단언 범위를 한정할 수 없다 → `none`. **upsert 증감**(`INSERT … ON DUPLICATE KEY UPDATE c = c ± n`)은 키가 페이로드 필드에서 오더라도 집계형으로 본다(구현 중 Ruling — 카운터 키는 대개 저카디널리티 범주라 상관 단언이 다른 테스트와 겹칠 위험이 크다. 오판 시 비용은 폴백/직렬화로 느려지는 것뿐이다). 상관 필드는 **DB 쓰기**(INSERT 값, UPDATE SET/WHERE 키, DELETE WHERE)에 쓰여야 하며 SELECT에만 쓰이면 `uncertain`이다. 판정에는 `dependency-map`의 SQL 접근 종류(`update` 중 키가 상관 필드에서 오지 않는 경우)를 쓴다. 정적으로 확신할 수 없으면 `uncertain`으로 두고, 지시서 B4 확인 질문에서 사용자에게 고르게 한다.
 
 `correlation`: `{"mode": "payload_field|numeric_range|none|uncertain", "field": "orderId", "candidates": [...], "numeric_fields": [...], "reason": "…"}`.
 
