@@ -1091,18 +1091,13 @@ check("REQ-248b: retryThenDlt 관측 dlt+wiremock, retryRecovers wiremock_count=
 _ls = _plan_listener(_lis_bm("StatsListener#onPageView"))
 check("REQ-248c: Stats(isolated_instance) → isolatedHappyPath, happyPath 없음",
       ("isolatedHappyPath_onPageView" in _ls["by_name"], "happyPath_onPageView" in _ls["by_name"], _ls["by_name"]["isolatedHappyPath_onPageView"]["isolation"]), (True, False, "isolated_instance"))
-_BM_L = {"kind": "message_listener", "name": "com.example.stat.AuditListener#onAudit", "file_stem": "audit-listener-on-audit", "broker": "kafka",
-         "start_method": {"class": "com.example.stat.AuditListener", "method": "onAudit"}, "generation": "supported", "completion": {"mode": "offset_commit"},
-         "isolation": {"mode": "serialized"}, "serialization": {"format": "json", "error_handling_deserializer": False}, "error_handling": {}, "external_calls": []}
-_la = _plan_listener(_BM_L)
-check("REQ-248c: Audit(serialized) → serializedDelta (기대 db_delta)", (sorted(_la["by_name"]), _la["by_name"]["serializedDelta_onAudit"]["expect"]), (["serializedDelta_onAudit"], ["db_delta"]))
-_BM_C = {**_BM_L, "name": "com.example.order.listener.CouponListener#onCoupon", "file_stem": "coupon-listener-on-coupon",
-         "start_method": {"class": "com.example.order.listener.CouponListener", "method": "onCoupon"}, "isolation": {"mode": "shared_correlated"},
-         "completion": {"mode": "terminal_topic"}, "validation_branch": True, "error_handling": {"dlt": {"topic": "coupons-dlt"}, "retryable_topic": {"attempts": 2}},
-         "serialization": {"format": "json", "error_handling_deserializer": True}}
+_la = _plan_listener(_lis_bm("AuditListener#onAudit"))
+check("REQ-248c: Audit(실 batch-map, serialized) → serializedDelta + poisonMessage (db_delta)",
+      (sorted(_la["by_name"]), _la["by_name"]["serializedDelta_onAudit"]["expect"]), (["poisonMessage_onAudit", "serializedDelta_onAudit"], ["db_delta"]))
+_BM_C = _lis_bm("CouponListener#onCoupon")   # 이하 변형(poll_only/EHD 없음/fanout/JMS)은 실 map 의 파생 오버라이드
 _lc = _plan_listener(_BM_C)
-check("REQ-248d: Coupon → happyPath/invalidPayload(+poison), 모두 barrier terminal_topic",
-      ({"happyPath_onCoupon", "invalidPayload_onCoupon"} <= set(_lc["by_name"]), {c["barrier"] for c in _lc["test_cases"]}), (True, {"terminal_topic"}))
+check("REQ-248d: Coupon(실 batch-map) → happyPath/invalidPayload/poisonMessage, 모두 barrier terminal_topic",
+      (sorted(_lc["by_name"]), {c["barrier"] for c in _lc["test_cases"]}), (["happyPath_onCoupon", "invalidPayload_onCoupon", "poisonMessage_onCoupon"], {"terminal_topic"}))
 check("REQ-248d: invalidPayload observe 에 dlt", "dlt" in _lc["by_name"]["invalidPayload_onCoupon"]["observe"], True)
 _lcp = _plan_listener({**_BM_C, "completion": {"mode": "poll_only"}})
 check("REQ-248: poll_only → invalidPayload/poisonMessage/duplicateDelivery 미생성", sorted(_lcp["by_name"]), ["happyPath_onCoupon"])
