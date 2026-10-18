@@ -20,9 +20,10 @@ BBTG(Black-Box Test Generator)는 Java/Spring API의 Black-Box Integration Test�
 - RestAssured로 순수 HTTP 요청/응답 검증
 - WireMock으로 외부 연동 스텁
 - 직접 JDBC로 DB 상태 검증
-- 스킬 25개(오케스트레이션 4, 분석·실행·운영 18, 부하 테스트 3)로 소스코드 분석부터 실행·검증까지 수행
+- 스킬 27개(오케스트레이션 5, 분석·실행·운영 19, 부하 테스트 3)로 소스코드 분석부터 실행·검증까지 수행
 - Spring Batch 5.x Job·단발 Runner(`CommandLineRunner`/`ApplicationRunner` 구현. Spring Cloud Task 는 이 인터페이스를 쓰는 경우) 블랙박스 테스트 (6.x 는 탐지만 지원, 실행 미검증). 지원 DB: MySQL/MariaDB/PostgreSQL
 - `@Scheduled`·Quartz 스케줄 배치 블랙박스 테스트 — 주입 호출기 또는 1회 발화 프로퍼티 오버라이드로 트리거하고, 테스트별 DB 스키마로 격리(MySQL/MariaDB)
+- `@KafkaListener`·`@RabbitListener` 메시지 리스너 블랙박스 테스트 — 실제 Kafka/RabbitMQ 브로커에 메시지를 발행하고 DB 상태·DLT/DLQ·회신 메시지만 관측합니다. 격리 모드는 `shared_correlated`·`isolated_instance`·`serialized` 3종이며, JMS/SQS 는 정적 탐지까지만 지원
 - JaCoCo 서버 사이드 커버리지 측정
 
 ---
@@ -37,7 +38,7 @@ bbtg/
 ├── README.md
 ├── README.en.md             # 영문판
 ├── docs/                    # 설계 문서(specs)·요구사항명세·구현 계획
-├── examples/                # 실제 실행 산출물 (HTTP 샘플, batch/, scheduled/)
+├── examples/                # 실제 실행 산출물 (HTTP 샘플, batch/, scheduled/, listener/)
 ├── tests/                   # fixture 프로젝트(springboot-*), 단위·E2E 러너(run_tests.py, e2e/)
 ├── tools/                   # 보조 스크립트 (예: sanitize_examples.py)
 ├── commands/                # 슬래시 커맨드
@@ -51,6 +52,8 @@ bbtg/
     ├── generate-batch-tests/    # 배치 테스트 생성 파이프라인 (+ templates/: BatchLauncher.java, BatchMeta.java)
     ├── run-scheduled-job/       # 스케줄 테스트 실행: 오버라이드 jar 빌드 + 기동 프로브 + 실행별 JaCoCo exec 머지
     ├── generate-scheduled-tests/    # 스케줄 배치 테스트 생성 파이프라인 (+ templates/: ScheduledLauncher, InvokeLauncher, QuartzMeta, TestSchema 등, templates/override/: 주입 호출기 빈)
+    ├── run-listener-tests/      # 리스너 테스트 실행: 공유 SUT 기동 + 준비 게이트 + 브로커 자원 레지스트리·누수 게이트 + 오버라이드 jar 빌드·기동 프로브
+    ├── generate-listener-tests/ # 리스너 테스트 생성 파이프라인 (+ templates/: ListenerEnv, KafkaProbe, RabbitProbe, ListenerLauncher, templates/override/: ListenerIsolationConfig)
     ├── common_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거 등)
     ├── inspect-stack/         # 프로젝트 기술 스택 탐지
     ├── dependency-map/          # Controller 의존성 트리 분석
@@ -109,9 +112,9 @@ Claude Code 세션에서 bbtg 디렉토리를 로컬 마켓플레이스로 등�
 /plugin install bbtg@bbtg
 ```
 
-현재 플러그인 버전은 **1.3.0** 입니다(`.claude-plugin/plugin.json`). 소스를 갱신한 뒤에는 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
+현재 플러그인 버전은 **1.4.0** 입니다(`.claude-plugin/plugin.json`). 소스를 갱신한 뒤에는 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
 
-설치하면 스킬 25개(`generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests` 오케스트레이션 4종 + 분석·실행·운영 18종 + 부하 테스트 3종)와
+설치하면 스킬 27개(`generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests`, `generate-listener-tests` 오케스트레이션 5종 + 분석·실행·운영 19종 + 부하 테스트 3종)와
 슬래시 커맨드(`/bbtg:create`, `/bbtg:run`)가 자동 등록됩니다.
 대상 프로젝트로 파일을 복사할 필요가 없습니다 — 스킬 안의 스크립트는 플러그인 경로(`${CLAUDE_PLUGIN_ROOT}`)에서 직접 실행됩니다.
 
@@ -175,7 +178,16 @@ src/main/java/com/example/settle/SettlementJobConfig.java 의 settlementJob 에 
 
 **사전 준비 (배치):** 호스트에 JDK 17(`run-batch-job` 이 호스트에서 `mvn`·`java` 를 호출합니다), Docker + compose v2, 전체 분석용 tree-sitter(`pip install -r requirements.txt`)가 필요하고, 대상 앱은 실행 가능한 jar(Spring Boot fat jar)로 빌드되어야 합니다.
 
-**라우팅:** `/bbtg:create` 는 대상 파일에 `@RestController`/`@Controller` 가 있으면 HTTP 파이프라인(`generate-tests`)을, 없으면 `inspect-batch --list` 를 실행해 진입점으로 등재된 Job/Runner 이면 배치 파이프라인을 씁니다. 어느 쪽도 아니거나 둘 다 해당하면 사용자에게 묻습니다. `@Scheduled` 메서드나 Quartz Job 은 `inspect-batch --list` 의 `scheduled_method`/`quartz_job` 진입점으로 등재되며 스케줄 파이프라인(`generate-scheduled-tests`)으로 라우팅됩니다. 라우팅 판정은 매번 `inspect-batch --list` 를 새로 실행해서 내립니다.
+**라우팅:** `/bbtg:create` 는 대상 파일에 `@RestController`/`@Controller` 가 있으면 HTTP 파이프라인(`generate-tests`)을, 없으면 `inspect-batch --list` 를 실행해 진입점으로 등재된 Job/Runner 이면 배치 파이프라인을 씁니다. 어느 쪽도 아니거나 둘 다 해당하면 사용자에게 묻습니다. `@Scheduled` 메서드나 Quartz Job 은 `inspect-batch --list` 의 `scheduled_method`/`quartz_job` 진입점으로 등재되며 스케줄 파이프라인(`generate-scheduled-tests`)으로 라우팅됩니다. 라우팅 판정은 매번 `inspect-batch --list` 를 새로 실행해서 내립니다. `@KafkaListener`/`@RabbitListener` 는 `message_listener` 진입점으로 등재되며 리스너 파이프라인(`generate-listener-tests`)으로 라우팅됩니다.
+
+| `inspect-batch --list` 등재 kind | 파이프라인 |
+|---|---|
+| `@RestController`/`@Controller` (등재 불필요) | `generate-tests` |
+| `batch_job` / `runner` | `generate-batch-tests` |
+| `scheduled_method` / `quartz_job` | `generate-scheduled-tests` |
+| `message_listener` | `generate-listener-tests` (JMS/SQS 는 `generation: unsupported` 로 보고만 함) |
+| 둘 이상 섞임 | 배치 → 스케줄 → 리스너 순서로 지시서를 수행하되 pre-step 은 1회 (배치와 스케줄이 둘 다 있으면 두 지시서 모두 수행) |
+| 어느 쪽도 아니거나 Controller 와 공존 | 사용자에게 확인 |
 
 생성된 배치 테스트 실행 예시 (`/bbtg:run`):
 
@@ -206,6 +218,25 @@ src/main/java/com/example/settle/SettleScheduler.java 의 settleDaily 에 대해
 
 ```
 /bbtg:run SettleSchedulerSettleDailyScheduledBlackBoxTest
+```
+
+### 메시지 리스너 테스트 생성: 프롬프트 예시
+
+`@KafkaListener`·`@RabbitListener` 는 HTTP 요청도 `main` 종료도 없이 브로커 메시지로 호출되므로 전용 파이프라인(`generate-listener-tests`)을 사용합니다:
+
+```
+src/main/java/com/example/order/listener/OrderEventListener.java 의 onOrderCreated 에 대해
+리스너 블랙박스 테스트를 생성해줘.
+```
+
+**사전 준비 (리스너):** Docker + Compose v2, 호스트 PATH 의 JDK 17(또는 `JAVA_HOME`)과 Maven, 전체 분석용 tree-sitter(`pip install -r requirements.txt`)가 필요하고 대상 앱은 fat jar 로 빌드되어야 합니다. 생성되는 compose 가 쓰는 이미지는 `apache/kafka:3.8.0`(Kafka)·`rabbitmq:3.13-management`(RabbitMQ)·`mysql:8`·`wiremock/wiremock:3.5.4` 이고, 호스트 포트는 Kafka `19092`, RabbitMQ `5673`(AMQP)·`15673`(management), MySQL `13307`, WireMock `9091` 이 비어 있어야 합니다. 대상 프로젝트의 test classpath 에 `kafka-clients`(Kafka 리스너)·`amqp-client`(Rabbit 리스너)가 있어야 합니다 — 생성기는 빌드 파일을 자동으로 수정하지 않고, 없으면 추가 방법만 안내합니다.
+
+산출물은 `{Class}{Method}ListenerBlackBoxTest.java`, 테스트별 setup SQL, WireMock 스텁, 지원 클래스(`ListenerEnv`·`KafkaProbe`·`RabbitProbe`·`ListenerLauncher`)입니다. `/bbtg:run` 은 `*ListenerBlackBoxTest` 를 `run-listener-tests` 로 보냅니다. 배치·스케줄 테스트와 섞여 있으면 `run-batch-job` → `run-scheduled-job` → `run-listener-tests` 순으로 순차 실행하며, 스케줄과 리스너를 함께 쓰면 `run-listener-tests --build-override` 를 마지막에 실행합니다(`run-scheduled-job` 의 override.jar 에는 `ListenerIsolationConfig` 가 없습니다). 자세한 내용은 아래 "메시지 리스너(Kafka·RabbitMQ) 테스트" 절을 참고하십시오.
+
+생성된 리스너 테스트 실행 예시 (`/bbtg:run`):
+
+```
+/bbtg:run OrderEventListenerOnOrderCreatedListenerBlackBoxTest
 ```
 
 ### 테스트 실행: 두 번째 프롬프트 예시
@@ -279,6 +310,13 @@ OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에
 |------|------|
 | `generate-scheduled-tests` | `inspect-batch --list`(`scheduled_method`·`quartz_job`) → 트리거 경로 결정(주입 호출기 / 프로퍼티 오버라이드) → `dependency-map`/`plan-tests`/`derive-test-data` → 코드 생성 → `check-test-code` → `run-scheduled-job` 오케스트레이션. `ScheduledLauncher`·`InvokeLauncher`·`QuartzMeta`·`TestSchema` 등 지원 클래스와 주입 호출기 오버라이드 소스를 대상 프로젝트에 복사 |
 | `run-scheduled-job` | 생성된 스케줄 테스트를 실행. 오버라이드 jar 빌드(`--build-override`), 기동 프로브(`--probe-startup`), 테스트별 DB 스키마 격리, 실행별 JaCoCo exec 머지, 라벨 스코프 누수 게이트·타임아웃 정리 포함 |
+
+### 메시지 리스너 테스트 스킬
+
+| 스킬 | 설명 |
+|------|------|
+| `generate-listener-tests` | `inspect-batch --list`(`message_listener`) → 격리 모드·완료 장벽 판정 → `dependency-map`/`plan-tests`/`find-external-calls`/`derive-test-data` → 코드 생성 → `check-test-code --profile listener` → `run-listener-tests` 오케스트레이션. `ListenerEnv`·`KafkaProbe`·`RabbitProbe`·`ListenerLauncher` 지원 클래스와 폴백 인스턴스용 오버라이드 소스(`ListenerIsolationConfig`)를 대상 프로젝트에 복사 |
+| `run-listener-tests` | 생성된 리스너 테스트를 실행. 공유 SUT 기동·준비 게이트(대상 group 의 파티션 할당 확인), 오버라이드 jar 빌드(`--build-override`), 기동 프로브(`--probe-startup`), 브로커 자원(토픽·group·큐) 레지스트리와 누수 게이트(exit 4), 중단 시 정리, 실행별 JaCoCo exec 머지 포함 |
 
 `dependency-map`(`--entry-kind batch|runner`), `plan-tests`(`--entry-kind batch`), `check-test-code`(`--profile batch`), `derive-test-data`, `scan-test-assets` 는 배치 입력을 받도록 확장되어 있습니다.
 
@@ -416,6 +454,37 @@ Spring 공식 방식인 인프로세스 `JobLauncherTestUtils` 테스트는 Job 
 
 ---
 
+## 메시지 리스너(Kafka·RabbitMQ) 테스트
+
+`@KafkaListener`·`@RabbitListener` 는 브로커 메시지가 도착해야 호출됩니다. BBTG 는 배포물(fat jar)을 Docker 컨테이너로 실제 실행하고, 테스트가 실제 Kafka/RabbitMQ 에 메시지를 발행(`KafkaProbe.send`/`RabbitProbe.publish`)한 뒤 처리 완료 장벽(Kafka 는 커밋 오프셋, RabbitMQ 는 큐 소진)을 기다려 DB 상태, DLT/DLQ 도착, 회신 메시지만 관측합니다. 같은 목적지를 여러 테스트가 공유하므로 격리 모드가 중요합니다. 모드는 `inspect-batch` 가 리스너별로 판정합니다.
+
+| 격리 모드 | 조건 | 실행 모델 |
+|---|---|---|
+| `shared_correlated` (기본) | 메시지 페이로드에 상관 필드(주문 ID 등)가 있어 테스트별 tid 를 심을 수 있음 | run 당 공유 SUT 1개(`listener` 서비스, 원래 entrypoint)를 run 스키마로 띄우고 모든 테스트가 공유. 병렬 실행 가능. 참 블랙박스 |
+| `isolated_instance` (폴백) | 상관 필드가 없고 목적지가 외부화돼 있으며 기동 프로브가 `isolation_ok=true` | 테스트마다 `listener-isolated` 인스턴스를 띄우고 목적지·group 을 `<원래>.<tid>` 로 바꿔 격리. 테스트별 DB 스키마 사용(MySQL/MariaDB). 그레이박스 |
+| `serialized` (최후) | 상관 필드가 없고 위 조건도 못 채움 | 공유 SUT 에서 `@ResourceLock` 으로 같은 목적지 테스트를 직렬화하고 기준선 차분으로 단언 |
+
+> **그레이박스 한계.** 기본 경로(`shared_correlated`·`serialized`)는 대상 앱 컨텍스트에 아무것도 넣지 않는 참 블랙박스입니다. 폴백 인스턴스(`isolated_instance`)에만 `run-listener-tests --build-override` 로 만든 오버라이드 jar 의 `ListenerIsolationConfig` 가 들어가며, 폴백 인스턴스의 SUT 컨텍스트에는 bbtg 빈이 모두 4개 들어갑니다(스케줄 주입 경로와 같은 `BbtgOverrideConfig`·`bbtgLastSchedulingConfigurerRegistrar`·`LastSchedulingConfigurer` 3개 + `ListenerIsolationConfig`). `ListenerIsolationConfig` 는 비대상 리스너 컨테이너의 기동을 막고, 대상 group 을 고유하게 만들고, 준비 신호를 출력합니다. 따라서 폴백 경로로 검증한 결과는 순수한 블랙박스 결과가 아닙니다. 오버라이드 소스의 Kafka·Rabbit 클래스는 리플렉션으로만 참조하므로 대상 앱의 의존성에 영향을 주지 않습니다.
+
+- **RabbitMQ 완료 장벽**: `--rabbit-url` 이 compose `rabbitmq` 서비스(localhost + 게시 AMQP 포트)이면 `rabbitmqctl list_queues` 로 ready·unacked 를 실시간으로 읽습니다(표본당 약 0.6초). 그 밖의 브로커(외부 브로커, IDE 단독 실행)는 management 통계 휴리스틱으로 돌아가며 실행기가 경고를 냅니다. management 의 unacked 통계는 수 초 늦게 갱신되므로 처리 시간이 긴 리스너에서는 오판할 수 있습니다.
+- **JMS/SQS**: `inspect-batch --list` 가 정적 탐지와 케이스 제안까지만 하며 테스트 코드는 생성하지 않습니다(런타임 미검증).
+- **테스트 의존**: `kafka-clients`/`amqp-client` 는 대상 프로젝트의 test classpath 에 있어야 하며 생성기가 빌드 파일을 자동 수정하지 않습니다.
+- **측정 결과**: `examples/listener/README.md` 에 샘플 프로젝트 `tests/springboot-listener`(Spring Boot 3.2.5, spring-kafka, spring-boot-starter-amqp, MyBatis, MySQL 8)에 파이프라인을 실행한 고정 산출물과 E2E 실측(전체 2058초, 공유 SUT 준비 약 5초, Rabbit 장벽 대기 최대 1.4초, 뮤테이션 6/6 killed)이 있습니다.
+
+### 한계 / 알려진 제약
+
+- 지원하지 않는 것: `topicPattern`/`topicPartitions`, 배치 리스너, Kafka Streams, Spring Cloud Stream 함수형, Reactor Kafka, 기본 exchange 로 나가는 Rabbit 출력의 관측.
+- `completion.mode = poll_only`(`@Async`·비동기 ack·auto-commit 등) 진입점에서는 부정 단언(처리되지 않았음) 케이스를 생성하지 않습니다. `@RetryableTopic` 경로는 DLT/DB 폴링으로 종단 상태를 관측합니다.
+- 경쟁 소비자(같은 큐/group 을 읽는 다른 리스너)가 있고 폴백 인스턴스도 쓸 수 없으면 테스트를 생성하지 않습니다.
+- 테스트별 스키마 격리는 MySQL/MariaDB 만 지원합니다. PostgreSQL 에서는 run 스키마를 만들지 않으며 `isolated_instance` 를 쓸 수 없습니다.
+- 메시지 순서, 브로커 장애, exactly-once 원자성은 검증하지 않습니다. 전체 목록은 `skills/generate-listener-tests/SKILL.md` 의 한계 절과 설계 문서를 참고하십시오.
+
+> **변경 사항 (1.4.0):** `inspect-batch --list` 의 stdout 은 진입점마다 한 줄짜리 JSON 행입니다(1·2차 진입점 행 포함). 이전의 여러 줄 형식을 줄 단위로 파싱하던 스크립트가 있다면 출력 전체를 JSON 으로 읽도록 바꾸십시오.
+
+설계 문서: [`docs/superpowers/specs/2026-10-18-listener-blackbox-support-design.md`](docs/superpowers/specs/2026-10-18-listener-blackbox-support-design.md) · 요구사항명세: [`docs/superpowers/requirements/2026-10-18-listener-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-18-listener-blackbox-support-requirements.md)
+
+---
+
 ## 스킬 검증 테스트
 
 `tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 4개 fixture 프로젝트에 대해 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
@@ -443,7 +512,7 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### 스킬 셀프테스트 (fixture 독립)
 
-픽스처 통합 검증과 별개로, 셀프테스트 17스위트(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, run-scheduled-job, generate-scheduled-tests, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
+픽스처 통합 검증과 별개로, 셀프테스트 19스위트(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, run-scheduled-job, generate-scheduled-tests, run-listener-tests, generate-listener-tests, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
 대부분은 외부 의존성(tree-sitter, Docker, DB) 없이 어디서나 바로 실행됩니다.
 
 inspect-stack·inspect-auth 는 위 픽스처 테스트로만 검증되며, `triage-ci-failures` 와 부하 테스트 3종(k6/locust/jmeter)은 이 저장소 안에 자동 회귀 테스트가 없습니다.
@@ -480,6 +549,7 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | spring-mybatis | Spring Framework | MyBatis | Maven |
 | springboot-batch | Spring Boot + Spring Batch | MyBatis | Maven |
 | springboot-scheduled | Spring Boot + @Scheduled/Quartz/ShedLock | MyBatis | Maven |
+| springboot-listener | Spring Boot + @KafkaListener/@RabbitListener | MyBatis | Maven |
 | validate-fixtures | — | — | — |
 
 ### 검증 대상 스킬
@@ -495,13 +565,13 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | derive-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
 | check-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
 
-main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(50케이스)와 스킬 selftest(17스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
+main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(60케이스)와 스킬 selftest(19스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
 
 ---
 
 ## 샘플 산출물
 
-`examples/` 폴더에 bbtg v1.1.0(이 샘플을 생성한 당시 버전. 현재는 1.3.0) 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
+`examples/` 폴더에 bbtg v1.1.0(이 샘플을 생성한 당시 버전. 현재는 1.4.0) 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
 
 ```
 examples/
@@ -533,6 +603,10 @@ examples/
 ### 스케줄 배치 샘플: `examples/scheduled/`
 
 `examples/scheduled/` 에는 스케줄 파이프라인(`generate-scheduled-tests` → `run-scheduled-job`)을 `tests/springboot-scheduled` fixture(Spring Boot 3.2.5, Quartz JDBC JobStore, ShedLock, MyBatis, MySQL 8)의 진입점 6개 전부에 실행한 고정 산출물이 있습니다 (batch-map, 생성된 테스트·SQL·WireMock 스텁, 오버라이드 jar 소스, 실행 기록, 커버리지, 뮤테이션 결과). 이 파일들은 고정 산출물이 설계 계약을 만족함을 보일 뿐, LLM 코드 생성 단계가 항상 같은 결과를 낸다는 증명은 아닙니다. 실행한 명령은 `examples/scheduled/README.md` 에 있습니다. 이 README 와 SKILL.md 는 한국어입니다.
+
+### 메시지 리스너 샘플: `examples/listener/`
+
+`examples/listener/` 에는 리스너 파이프라인(`generate-listener-tests` → `run-listener-tests`)을 `tests/springboot-listener` fixture(Spring Boot 3.2.5, spring-kafka, spring-boot-starter-amqp, MyBatis, MySQL 8)에 실행한 고정 산출물이 있습니다 (batch-map, 생성된 테스트·SQL·WireMock 스텁, 지원 클래스, docker 산출물, `.bbtg/artifacts`). 이 파일들은 고정 산출물이 설계 계약을 만족함을 보일 뿐, LLM 코드 생성 단계가 항상 같은 결과를 낸다는 증명은 아닙니다. 실행한 명령과 E2E 실측은 `examples/listener/README.md` 에 있고, 전체 E2E 는 `python3 tests/e2e/listener/run_e2e.py --all`(Docker 필요)입니다. 이 README 와 SKILL.md 는 한국어입니다.
 
 JaCoCo 커버리지 리포트는 파이프라인 실행 시 대상 프로젝트에서 생성됩니다 (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`). `tests/` 폴더의 각 픽스처 프로젝트(`tests/<fixture>/.bbtg/artifacts/`)에도 분석 스킬 산출물 예시가 있습니다.
 

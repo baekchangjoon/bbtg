@@ -629,82 +629,82 @@
 
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
 |--------|----------|-------------|-------|--------|
-| REQ-201 | Kafka 리스너 탐지 | 하네스 #1·#2, inspect-batch selftest `REQ-201[a-d]` | 하네스/selftest | 🔴 planned |
-| REQ-202 | Rabbit 탐지·route | 하네스 #5, selftest `REQ-202[a-d]`, E2E-L14(d) | 하네스/selftest/E2E | 🔴 planned |
-| REQ-203 | 목적지·group 해석 | selftest `REQ-203[a-f]`, 하네스 #2·#3, E2E-L14(d) | selftest/하네스/E2E | 🔴 planned |
-| REQ-204 | 설정 해석 우선순위 | selftest `REQ-204[a-d]` | selftest | 🔴 planned |
-| REQ-205 | 오류 처리 탐지 | selftest `REQ-205[a-c]`, 하네스 #2·#5 | selftest/하네스 | 🔴 planned |
-| REQ-206 | 회신 탐지 | 하네스 #3 | 하네스 | 🔴 planned |
-| REQ-207 | 직렬화 탐지 | selftest `REQ-207[a-d]`, 하네스 #2 | selftest/하네스 | 🔴 planned |
-| REQ-208 | 상관 판정 | inspect-batch selftest `REQ-208[a-d,f]`, 하네스 #2·#4 | selftest/하네스 | 🔴 planned |
-| REQ-209 | 완료 모드 판정 | inspect-batch selftest `REQ-209[a-i]`, E2E-L14(b·c) | selftest/E2E | 🔴 planned |
-| REQ-210 | 격리 모드 선택 | inspect-batch selftest `REQ-210[a-h]`, 하네스 #2·#4 | selftest/하네스 | 🔴 planned |
-| REQ-211 | 경쟁 소비자 | selftest `REQ-211[a-c]`, E2E-L14 | selftest/E2E | 🔴 planned |
-| REQ-212 | fanout | selftest `REQ-212a` | selftest | 🔴 planned |
-| REQ-213 | JMS/SQS 정적 | selftest `REQ-213[a-b]`, E2E-L14 | selftest/E2E | 🔴 planned |
-| REQ-214 | 미지원 형태 | selftest `REQ-214[a-b]`, E2E-L14 | selftest/E2E | 🔴 planned |
-| REQ-215 | `--list`·EntryPoint | selftest `REQ-215[a-d]`, 하네스 #1 | selftest/하네스 | 🔴 planned |
-| REQ-216 | 동거·verdict | inspect-batch selftest `REQ-216[a-b]`, 하네스 #2 | selftest/하네스 | 🔴 planned |
-| REQ-217 | 브로커 서비스 | prepare-test-env selftest `REQ-217[a-c]`, 하네스 #7 | selftest/하네스 | 🔴 planned |
-| REQ-218 | 리스너 서비스 env | selftest `REQ-218[a-d]`, 하네스 #7 | selftest/하네스 | 🔴 planned |
-| REQ-219 | KafkaProbe.send | generate-listener-tests selftest `REQ-219[a,c]`, E2E-L3 `REQ-219b` | selftest/E2E | 🔴 planned |
-| REQ-220 | Kafka 장벽 | selftest `REQ-220[a-b]`, E2E-L11 `REQ-220c` | selftest/E2E | 🔴 planned |
-| REQ-221 | Kafka subscribe | selftest `REQ-221[a,c,d]`, E2E-L4 `REQ-221b`, E2E-L18 `REQ-221c`, E2E-L3 `REQ-221d` | selftest/E2E | 🔴 planned |
-| REQ-222 | Rabbit publish | selftest `REQ-222[a,c]`, E2E-L18 `REQ-222b` | selftest/E2E | 🔴 planned |
-| REQ-223 | Rabbit 장벽 | generate-listener-tests selftest `REQ-223[a0,a,b,d]`, run-listener-tests selftest `REQ-223e`, E2E-L11 `REQ-223c` | selftest/E2E | 🔴 planned |
-| REQ-224 | Rabbit subscribe | selftest `REQ-224[a-b]`, E2E-L5 `REQ-224a`·`REQ-224c` | selftest/E2E | 🔴 planned |
-| REQ-225 | ListenerEnv | selftest `REQ-225[a-d]` | selftest | 🔴 planned |
-| REQ-226 | startIsolated | selftest `REQ-226[a-e]`, E2E-L6·L7 | selftest/E2E | 🔴 planned |
-| REQ-227 | ListenerLauncher.close | selftest `REQ-227[a,b,d]`, E2E-L6·L7 `REQ-227c` | selftest/E2E | 🔴 planned |
-| REQ-228 | 비대상 기동 차단 | selftest `REQ-228[a-c]`, E2E-L6 `REQ-228d` | selftest/E2E | 🔴 planned |
-| REQ-229 | 대상 group·준비 신호 | selftest `REQ-229[a,c]`, E2E-L6·L7 `REQ-229b` | selftest/E2E | 🔴 planned |
-| REQ-230 | 실행기 CLI | run-listener-tests selftest `REQ-230[a-c]` | selftest | 🔴 planned |
-| REQ-231 | 공유 SUT 수명주기 | run-listener-tests selftest `REQ-231[a-d]`, E2E-L2 | selftest/E2E | 🔴 planned |
-| REQ-232 | 준비 게이트 | selftest `REQ-232[a-c,e,f]`, E2E-L9 `REQ-232d`, E2E-L19 `REQ-232c` | selftest/E2E | 🔴 planned |
-| REQ-233 | precheck | selftest `REQ-233[a-e]`, E2E-L19 | selftest/E2E | 🔴 planned |
-| REQ-234 | build-override | selftest `REQ-234[a-b]` | selftest | 🔴 planned |
-| REQ-235 | probe-startup | selftest `REQ-235[a-d]`, E2E-L2 `REQ-235e` | selftest/E2E | 🔴 planned |
-| REQ-236 | 누수 exit 4 | selftest `REQ-236[a-b]`, E2E-L13 `REQ-236c` | selftest/E2E | 🔴 planned |
-| REQ-237 | 중단 시 정리 | selftest `REQ-237a`, E2E-L12 `REQ-237b` | selftest/E2E | 🔴 planned |
-| REQ-238 | 공통 코드 이동·2차 불변 | run-scheduled-job·generate-scheduled-tests selftest 기존 체크 전부, E2E-L16 `REQ-238b` | selftest/E2E | 🔴 planned |
-| REQ-239 | LAG 경고 | selftest `REQ-239a` | selftest | 🔴 planned |
-| REQ-240 | LB1 | check-test-code selftest `REQ-240[a-b]`, 하네스 #9·#10 | selftest/하네스 | 🔴 planned |
-| REQ-241 | LB2 | selftest `REQ-241a` | selftest | 🔴 planned |
-| REQ-242 | LB3 | selftest `REQ-242a` | selftest | 🔴 planned |
-| REQ-243 | LB4 | selftest `REQ-243[a-c]` | selftest | 🔴 planned |
-| REQ-244 | LB5 | selftest `REQ-244[a-c]` | selftest | 🔴 planned |
-| REQ-245 | LB6 | selftest `REQ-245a` | selftest | 🔴 planned |
-| REQ-246 | LB7 | selftest `REQ-246a`, 하네스 #9 | selftest/하네스 | 🔴 planned |
-| REQ-247 | LB8 | selftest `REQ-247a` | selftest | 🔴 planned |
-| REQ-248 | plan-tests 케이스 | plan-tests selftest `REQ-248[a-d]`, 하네스 #8 | selftest/하네스 | 🔴 planned |
-| REQ-249 | 독성 케이스 제한 | selftest `REQ-249a` | selftest | 🔴 planned |
-| REQ-250 | dependency-map | selftest `REQ-250a`, 하네스 #6 | selftest/하네스 | 🔴 planned |
-| REQ-251 | derive/scan 매칭 | selftest `REQ-251[a-b]` | selftest | 🔴 planned |
-| REQ-252 | 스케줄 발행: 계획·검사 | selftest `REQ-252[a-d]` | selftest | 🔴 planned |
-| REQ-253 | 스케줄 발행: 런타임 | run-scheduled-job selftest `REQ-253[a,c]`, generate-scheduled-tests selftest `REQ-253c`, E2E-L10 `REQ-253b` | selftest/E2E | 🔴 planned |
-| REQ-254 | 지시서 | E2E-L15 `REQ-254[a-c]` | E2E(정적) | 🔴 planned |
-| REQ-255 | 라우팅 | E2E-L15 | E2E(정적) | 🔴 planned |
-| REQ-256 | 고정 산출물 | E2E-L1 | E2E | 🔴 planned |
-| REQ-257 | 문서·버전 | E2E-L15 `REQ-257[a-d]`, E2E-L16 `REQ-257e` | E2E(정적) | 🔴 planned |
-| REQ-258 | Kafka 공유 경로 | E2E-L3 | E2E | 🔴 planned |
-| REQ-259 | Kafka 재시도·회신 | E2E-L4 | E2E | 🔴 planned |
-| REQ-260 | Rabbit 공유 경로 | E2E-L5 | E2E | 🔴 planned |
-| REQ-261 | Kafka 폴백 병렬 | E2E-L6 | E2E | 🔴 planned |
-| REQ-262 | Rabbit 폴백 | E2E-L7 | E2E | 🔴 planned |
-| REQ-263 | serialized | E2E-L8 | E2E | 🔴 planned |
-| REQ-264 | 공유 병렬 안정성 | E2E-L9 `REQ-264[a-b]` | E2E | 🔴 planned |
-| REQ-265 | terminal_topic | E2E-L17 | E2E | 🔴 planned |
-| REQ-266 | 커버리지·뮤테이션 | E2E-L2 `REQ-266[a-c]`, run-listener-tests selftest `REQ-266d` | E2E/selftest | 🔴 planned |
-| REQ-267 | 회귀·호환 | E2E-L16 | E2E | 🔴 planned |
-| REQ-268 | E2E 소요 시간 | `run_e2e.py --all` 소요 | E2E | 🔴 planned |
-| REQ-274 | PostgreSQL 분기 | inspect-batch selftest `REQ-274a`, run-listener-tests selftest `REQ-274b` | selftest | 🔴 planned |
+| REQ-201 | Kafka 리스너 탐지 | 하네스 #1·#2, inspect-batch selftest `REQ-201[a-d]` | 하네스/selftest | 🟢 green |
+| REQ-202 | Rabbit 탐지·route | 하네스 #5, selftest `REQ-202[a-d]`, E2E-L14(d) | 하네스/selftest/E2E | 🟢 green |
+| REQ-203 | 목적지·group 해석 | selftest `REQ-203[a-f]`, 하네스 #2·#3, E2E-L14(d) | selftest/하네스/E2E | 🟢 green |
+| REQ-204 | 설정 해석 우선순위 | selftest `REQ-204[a-d]` | selftest | 🟢 green |
+| REQ-205 | 오류 처리 탐지 | selftest `REQ-205[a-c]`, 하네스 #2·#5 | selftest/하네스 | 🟢 green |
+| REQ-206 | 회신 탐지 | 하네스 #3 | 하네스 | 🟢 green |
+| REQ-207 | 직렬화 탐지 | selftest `REQ-207[a-d]`, 하네스 #2 | selftest/하네스 | 🟢 green |
+| REQ-208 | 상관 판정 | inspect-batch selftest `REQ-208[a-d,f]`, 하네스 #2·#4 | selftest/하네스 | 🟢 green |
+| REQ-209 | 완료 모드 판정 | inspect-batch selftest `REQ-209[a-i]`, E2E-L14(b·c) | selftest/E2E | 🟢 green |
+| REQ-210 | 격리 모드 선택 | inspect-batch selftest `REQ-210[a-h]`, 하네스 #2·#4 | selftest/하네스 | 🟢 green |
+| REQ-211 | 경쟁 소비자 | selftest `REQ-211[a-c]`, E2E-L14 | selftest/E2E | 🟢 green |
+| REQ-212 | fanout | selftest `REQ-212a` | selftest | 🟢 green |
+| REQ-213 | JMS/SQS 정적 | selftest `REQ-213[a-b]`, E2E-L14 | selftest/E2E | 🟢 green |
+| REQ-214 | 미지원 형태 | selftest `REQ-214[a-b]`, E2E-L14 | selftest/E2E | 🟢 green |
+| REQ-215 | `--list`·EntryPoint | selftest `REQ-215[a-d]`, 하네스 #1 | selftest/하네스 | 🟢 green |
+| REQ-216 | 동거·verdict | inspect-batch selftest `REQ-216[a-b]`, 하네스 #2 | selftest/하네스 | 🟢 green |
+| REQ-217 | 브로커 서비스 | prepare-test-env selftest `REQ-217[a-c]`, 하네스 #7 | selftest/하네스 | 🟢 green |
+| REQ-218 | 리스너 서비스 env | selftest `REQ-218[a-d]`, 하네스 #7 | selftest/하네스 | 🟢 green |
+| REQ-219 | KafkaProbe.send | generate-listener-tests selftest `REQ-219[a,c]`, E2E-L3 `REQ-219b` | selftest/E2E | 🟢 green |
+| REQ-220 | Kafka 장벽 | selftest `REQ-220[a-b]`, E2E-L11 `REQ-220c` | selftest/E2E | 🟢 green |
+| REQ-221 | Kafka subscribe | selftest `REQ-221[a,c,d]`, E2E-L4 `REQ-221b`, E2E-L18 `REQ-221c`, E2E-L3 `REQ-221d` | selftest/E2E | 🟢 green |
+| REQ-222 | Rabbit publish | selftest `REQ-222[a,c]`, E2E-L18 `REQ-222b` | selftest/E2E | 🟢 green |
+| REQ-223 | Rabbit 장벽 | generate-listener-tests selftest `REQ-223[a,b,d]`, run-listener-tests selftest `REQ-223a`(실시간 소스 적용 조건 — 명세의 a0·e), E2E-L11 `REQ-223c` | selftest/E2E | 🟢 green |
+| REQ-224 | Rabbit subscribe | selftest `REQ-224[a-b]`, E2E-L5 `REQ-224a`·`REQ-224c` | selftest/E2E | 🟢 green |
+| REQ-225 | ListenerEnv | selftest `REQ-225[a-d]` | selftest | 🟢 green |
+| REQ-226 | startIsolated | selftest `REQ-226[a-e]`, E2E-L6·L7 | selftest/E2E | 🟢 green |
+| REQ-227 | ListenerLauncher.close | selftest `REQ-227[a,b,d]`, E2E-L6·L7 `REQ-227c` | selftest/E2E | 🟢 green |
+| REQ-228 | 비대상 기동 차단 | selftest `REQ-228[a-c]`, E2E-L6 `REQ-228d` | selftest/E2E | 🟢 green |
+| REQ-229 | 대상 group·준비 신호 | selftest `REQ-229[a,c]`, E2E-L6·L7 `REQ-229b` | selftest/E2E | 🟢 green |
+| REQ-230 | 실행기 CLI | run-listener-tests selftest `REQ-230[a-c]` | selftest | 🟢 green |
+| REQ-231 | 공유 SUT 수명주기 | run-listener-tests selftest `REQ-231[a-d]`, E2E-L2 | selftest/E2E | 🟢 green |
+| REQ-232 | 준비 게이트 | selftest `REQ-232[a-c,e,f]`, E2E-L9 `REQ-232d`, E2E-L19 `REQ-232c` | selftest/E2E | 🟢 green |
+| REQ-233 | precheck | selftest `REQ-233[a-e]`, E2E-L19 | selftest/E2E | 🟢 green |
+| REQ-234 | build-override | selftest `REQ-234[a-b]` | selftest | 🟢 green |
+| REQ-235 | probe-startup | selftest `REQ-235[a-d]`, E2E-L2 `REQ-235e` | selftest/E2E | 🟢 green |
+| REQ-236 | 누수 exit 4 | selftest `REQ-236[a-b]`, E2E-L13 `REQ-236c` | selftest/E2E | 🟢 green |
+| REQ-237 | 중단 시 정리 | selftest `REQ-237a`, E2E-L12 `REQ-237b` | selftest/E2E | 🟢 green |
+| REQ-238 | 공통 코드 이동·2차 불변 | run-scheduled-job·generate-scheduled-tests selftest 기존 체크 전부, E2E-L16 `REQ-238b` | selftest/E2E | 🟢 green |
+| REQ-239 | LAG 경고 | selftest `REQ-239a` | selftest | 🟢 green |
+| REQ-240 | LB1 | check-test-code selftest `REQ-240[a-b]`, 하네스 #9·#10 | selftest/하네스 | 🟢 green |
+| REQ-241 | LB2 | selftest `REQ-241a` | selftest | 🟢 green |
+| REQ-242 | LB3 | selftest `REQ-242a` | selftest | 🟢 green |
+| REQ-243 | LB4 | selftest `REQ-243[a-c]` | selftest | 🟢 green |
+| REQ-244 | LB5 | selftest `REQ-244[a-c]` | selftest | 🟢 green |
+| REQ-245 | LB6 | selftest `REQ-245a` | selftest | 🟢 green |
+| REQ-246 | LB7 | selftest `REQ-246a`, 하네스 #9 | selftest/하네스 | 🟢 green |
+| REQ-247 | LB8 | selftest `REQ-247a` | selftest | 🟢 green |
+| REQ-248 | plan-tests 케이스 | plan-tests selftest `REQ-248[a-d]`, 하네스 #8 | selftest/하네스 | 🟢 green |
+| REQ-249 | 독성 케이스 제한 | selftest `REQ-249a` | selftest | 🟢 green |
+| REQ-250 | dependency-map | selftest `REQ-250a`, 하네스 #6 | selftest/하네스 | 🟢 green |
+| REQ-251 | derive/scan 매칭 | selftest `REQ-251[a-b]` | selftest | 🟢 green |
+| REQ-252 | 스케줄 발행: 계획·검사 | selftest `REQ-252[a-d]` | selftest | 🟢 green |
+| REQ-253 | 스케줄 발행: 런타임 | run-scheduled-job selftest `REQ-253[a,c]`, generate-scheduled-tests selftest `REQ-253c`, E2E-L10 `REQ-253b` | selftest/E2E | 🟢 green |
+| REQ-254 | 지시서 | E2E-L15 `REQ-254[a-c]` | E2E(정적) | 🟢 green |
+| REQ-255 | 라우팅 | E2E-L15 | E2E(정적) | 🟢 green |
+| REQ-256 | 고정 산출물 | E2E-L1 | E2E | 🟢 green |
+| REQ-257 | 문서·버전 | E2E-L15 `REQ-257[a-d]`, E2E-L16 `REQ-257e` | E2E(정적) | 🟢 green |
+| REQ-258 | Kafka 공유 경로 | E2E-L3 | E2E | 🟢 green |
+| REQ-259 | Kafka 재시도·회신 | E2E-L4 | E2E | 🟢 green |
+| REQ-260 | Rabbit 공유 경로 | E2E-L5 | E2E | 🟢 green |
+| REQ-261 | Kafka 폴백 병렬 | E2E-L6 | E2E | 🟢 green |
+| REQ-262 | Rabbit 폴백 | E2E-L7 | E2E | 🟢 green |
+| REQ-263 | serialized | E2E-L8 | E2E | 🟢 green |
+| REQ-264 | 공유 병렬 안정성 | E2E-L9 `REQ-264[a-b]` | E2E | 🟢 green |
+| REQ-265 | terminal_topic | E2E-L17 | E2E | 🟢 green |
+| REQ-266 | 커버리지·뮤테이션 | E2E-L2 `REQ-266[a-c]`, run-listener-tests selftest `REQ-266d` | E2E/selftest | 🟢 green |
+| REQ-267 | 회귀·호환 | E2E-L16 | E2E | 🟢 green |
+| REQ-268 | E2E 소요 시간 | `run_e2e.py --all` 소요 | E2E | 🟢 green |
+| REQ-274 | PostgreSQL 분기 | inspect-batch selftest `REQ-274a`, run-listener-tests selftest `REQ-274b` | selftest | 🟢 green |
 | REQ-269 | JMS/SQS 생성 | — | — | 🔵 deferred |
 | REQ-270 | Rabbit scheduledPublish | — | — | 🔵 deferred |
 | REQ-271 | 기본 exchange 출력 관측 | — | — | 🔵 deferred |
 | REQ-272 | 배치 리스너 런타임 | — | — | 🔵 deferred |
 | REQ-273 | 수동 ack·fanout·사망 런타임 fixture | — | — | 🔵 deferred |
 
-Coverage: 0/69 green (0%) — target 100% (대상: Must 66 + 미연기 Should 3(REQ-212, REQ-239, REQ-268) = 69; Could 5 deferred(🔵): REQ-269~273)
+Coverage: 69/69 green (100%) — target 100% (대상: Must 66 + 미연기 Should 3(REQ-212, REQ-239, REQ-268) = 69; Could 5 deferred(🔵): REQ-269~273). 근거(Task 12, 2026-10-18): tests/run_tests.py 60/60; tests/run_selftests.py 19/19 (JDK17) 및 tree-sitter 없는 venv 19/19; compileall -q skills tests 0; 정적 E2E --case E2E-L15 --case E2E-L16 --case docs_check PASS(L16 = 2차 S1·S11·S12, 1차 B8·docs_check, run_tests 60/60, run_selftests 19/19, compileall). run_e2e.py --all (Fix round 1 후 RUN_ID fc22f6, 2058초 ≤ 2400초 → REQ-268 green): L1~L14·L17~L19 PASS. 실측: shared_ready_seconds 4.8~5.1초, isolated_ready_seconds 5.1초, L6 멤버 수 표본 74개(구간 밖 0·2 이상 0), L9 Kafka max_concurrency 11(≥3), Rabbit 장벽 대기 최대 1.4초·타임아웃 0, L10 stock.q consumers 표본 24개 전부 0, L11 Kafka·Rabbit 각 10/10, 뮤테이션 OrderEventListener.onOrderCreated 6/6 killed(등가 뮤턴트 `@Transactional` 제거 1건 제외), 커버리지 비-diagnostic 리스너 7개 INSTRUCTION 100%. selftest·하네스 행은 위 스위트 통과와 REQ-NNNx 이름 check 존재(`grep -rn "REQ-2[0-9][0-9]" skills tests` 대조)로 🟢. 예외 표기: 명세의 REQ-223a0·223e 는 실제 check 라벨이 `REQ-223a`(rabbitmqctl 실시간 소스·적용 조건)로 통합돼 있다. 남은 한계: REQ-268 은 fc22f6 실행에서 2058초이며, 단일 실행 편차가 있다(첫 측정 3296초 → 병렬화·묶음 후 2058초).
 
 ## E2E 케이스 ↔ REQ 색인
 
@@ -803,3 +803,4 @@ Claude Sonnet 19건(approved_with_conditions), GPT(kiro gpt-5.6-terra) 5건(appr
 - 2026-10-18 (Task 11 실측): REQ-223에 (a0) 실시간 `rabbitmqctl` 경로와 (e) 실행기 가드를 추가하고, 기존 (a)를 management 폴백으로 재정의했다. 근거: E2E-L11 Rabbit 진단 3/10(통계 표본 지연) → 실시간 경로 10/10. 분모 불변.
 - 2026-10-18 (Task 4): REQ-208c에 upsert 증감 집계·SELECT 전용 `uncertain` 규칙을 추가했다(구현 중 Ruling 역전파).
 - 2026-10-18 (Task 10): REQ-225a — `route()`를 `RabbitProbe.route`로 옮기고 `ListenerEnv`를 브로커 중립으로 만들었다. `ListenerEnv.awaitDb`를 추가했다.
+- 2026-10-18 (Task 12): 매트릭스 69/69 green 로 갱신(근거는 Coverage 줄). README KO/EN·plugin.json 1.4.0·ci.yml 주석을 갱신했고, 1·2차 E2E(B8·docs_check, S11·S12·docs_check)의 기대값을 1.4.0/60/19로 바꿨다. `commands/create.md` 라우팅 행에 '둘 다' 문구를 복원했다(2차 E2E-S11 유지). 2차 E2E 스크립트는 정적 케이스만 돌 때 teardown 스키마 누수 검사를 건너뛴다. 분모 불변.

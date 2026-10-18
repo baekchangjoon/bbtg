@@ -22,9 +22,10 @@ It verifies the actual server without internal mocking, and runs the entire proc
 - Pure HTTP request/response verification with RestAssured
 - External integration stubbing with WireMock
 - DB state verification via direct JDBC
-- 25 skills (4 orchestration, 18 analysis/execution/operations, 3 load testing) covering everything from source code analysis to execution and verification
+- 27 skills (5 orchestration, 19 analysis/execution/operations, 3 load testing) covering everything from source code analysis to execution and verification
 - Black-box tests for Spring Batch 5.x Jobs and one-shot Runners (`CommandLineRunner`/`ApplicationRunner` implementations; Spring Cloud Task apps count when they use these interfaces) — 6.x is detection-only, execution unverified. Supported DBs: MySQL/MariaDB/PostgreSQL
 - Black-box tests for `@Scheduled` and Quartz scheduled jobs — triggered by an injected invoker or a one-shot property override, isolated by a per-test DB schema (MySQL/MariaDB)
+- Black-box tests for `@KafkaListener` and `@RabbitListener` message listeners — messages are published to a real Kafka/RabbitMQ broker and only DB state, DLT/DLQ arrivals and reply messages are observed. Three isolation modes (`shared_correlated`, `isolated_instance`, `serialized`); JMS/SQS are static detection only
 - JaCoCo server-side coverage measurement
 
 ---
@@ -39,7 +40,7 @@ bbtg/
 ├── README.md
 ├── README.en.md             # English edition
 ├── docs/                    # design docs (specs), requirements specs, implementation plans
-├── examples/                # frozen artifacts from real runs (HTTP sample, batch/, scheduled/)
+├── examples/                # frozen artifacts from real runs (HTTP sample, batch/, scheduled/, listener/)
 ├── tests/                   # fixture projects (springboot-*), unit and E2E runners (run_tests.py, e2e/)
 ├── tools/                   # helper scripts (e.g. sanitize_examples.py)
 ├── commands/                # slash commands
@@ -53,6 +54,8 @@ bbtg/
     ├── generate-batch-tests/    # batch test generation pipeline (+ templates/: BatchLauncher.java, BatchMeta.java)
     ├── run-scheduled-job/       # runs scheduled tests: override jar build + startup probe + merges per-run JaCoCo exec files
     ├── generate-scheduled-tests/    # scheduled test generation pipeline (+ templates/: ScheduledLauncher, InvokeLauncher, QuartzMeta, TestSchema, etc.; templates/override/: injected invoker beans)
+    ├── run-listener-tests/      # runs listener tests: shared SUT startup + readiness gate + broker resource registry/leak gate + override jar build and startup probe
+    ├── generate-listener-tests/ # listener test generation pipeline (+ templates/: ListenerEnv, KafkaProbe, RabbitProbe, ListenerLauncher; templates/override/: ListenerIsolationConfig)
     ├── common_lib/               # common library (Java parser, ER graph, logger, etc.)
     ├── inspect-stack/         # project technology stack detection
     ├── dependency-map/          # Controller dependency tree analysis
@@ -111,9 +114,9 @@ In a Claude Code session, register the bbtg directory as a local marketplace and
 /plugin install bbtg@bbtg
 ```
 
-The current plugin version is **1.3.0** (`.claude-plugin/plugin.json`). After updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
+The current plugin version is **1.4.0** (`.claude-plugin/plugin.json`). After updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
 
-Installing automatically registers 25 skills (the 4 orchestration skills `generate-tests`, `run-tests`, `generate-batch-tests` and `generate-scheduled-tests` + 18 analysis/execution/operations skills + 3 load testing skills) and
+Installing automatically registers 27 skills (the 5 orchestration skills `generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests` and `generate-listener-tests` + 19 analysis/execution/operations skills + 3 load testing skills) and
 the slash commands (`/bbtg:create`, `/bbtg:run`).
 There is no need to copy files into the target project — the scripts inside the skills run directly from the plugin path (`${CLAUDE_PLUGIN_ROOT}`).
 
@@ -177,7 +180,16 @@ The outputs are `{Job}BatchBlackBoxTest.java`, per-Job setup/teardown SQL, and W
 
 **Prerequisites (batch):** JDK 17 on the host (`run-batch-job` calls `mvn`/`java` on the host), Docker + compose v2, tree-sitter for full analysis (`pip install -r requirements.txt`), and the target app must build a runnable jar (Spring Boot fat jar).
 
-**Routing:** `/bbtg:create` uses the HTTP pipeline (`generate-tests`) when the target file has `@RestController`/`@Controller`; otherwise it runs `inspect-batch --list` and uses the batch pipeline when the Job/Runner is listed as an entry point. If neither or both apply, it asks the user. A `@Scheduled` method or a Quartz Job is listed by `inspect-batch --list` as a `scheduled_method`/`quartz_job` entry point and is routed to the scheduled pipeline (`generate-scheduled-tests`); the routing decision always runs a fresh `inspect-batch --list`.
+**Routing:** `/bbtg:create` uses the HTTP pipeline (`generate-tests`) when the target file has `@RestController`/`@Controller`; otherwise it runs `inspect-batch --list` and uses the batch pipeline when the Job/Runner is listed as an entry point. If neither or both apply, it asks the user. A `@Scheduled` method or a Quartz Job is listed by `inspect-batch --list` as a `scheduled_method`/`quartz_job` entry point and is routed to the scheduled pipeline (`generate-scheduled-tests`); the routing decision always runs a fresh `inspect-batch --list`. A `@KafkaListener`/`@RabbitListener` is listed as a `message_listener` entry point and is routed to the listener pipeline (`generate-listener-tests`).
+
+| Kind listed by `inspect-batch --list` | Pipeline |
+|---|---|
+| `@RestController`/`@Controller` (no listing needed) | `generate-tests` |
+| `batch_job` / `runner` | `generate-batch-tests` |
+| `scheduled_method` / `quartz_job` | `generate-scheduled-tests` |
+| `message_listener` | `generate-listener-tests` (JMS/SQS are only reported as `generation: unsupported`) |
+| Several kinds mixed | the instruction files run in the order batch → scheduled → listener, with the pre-step done once (when both batch and scheduled are present, both instruction files run) |
+| None of the above, or coexists with a Controller | ask the user |
 
 Running generated batch tests (`/bbtg:run`):
 
@@ -208,6 +220,25 @@ Running a generated scheduled test (`/bbtg:run`):
 
 ```
 /bbtg:run SettleSchedulerSettleDailyScheduledBlackBoxTest
+```
+
+### Message listener test generation: prompt example
+
+A `@KafkaListener` or `@RabbitListener` is invoked by a broker message, with no HTTP request and no process exit, so it uses a dedicated pipeline (`generate-listener-tests`):
+
+```
+Generate a listener black-box test for onOrderCreated in
+src/main/java/com/example/order/listener/OrderEventListener.java.
+```
+
+**Prerequisites (listener):** Docker + Compose v2; JDK 17 on the host `PATH` (or `JAVA_HOME`) and Maven; tree-sitter for full analysis (`pip install -r requirements.txt`); and the target app must build a fat jar. The generated compose file uses the images `apache/kafka:3.8.0` (Kafka), `rabbitmq:3.13-management` (RabbitMQ), `mysql:8` and `wiremock/wiremock:3.5.4`, and these host ports must be free: Kafka `19092`, RabbitMQ `5673` (AMQP) and `15673` (management), MySQL `13307`, WireMock `9091`. The target project's test classpath must contain `kafka-clients` (Kafka listeners) and `amqp-client` (Rabbit listeners) — the generator does not edit build files automatically; when they are missing it only tells you how to add them.
+
+The outputs are `{Class}{Method}ListenerBlackBoxTest.java`, per-test setup SQL, WireMock stubs, and the support classes (`ListenerEnv`, `KafkaProbe`, `RabbitProbe`, `ListenerLauncher`). `/bbtg:run` sends `*ListenerBlackBoxTest` to `run-listener-tests`. When mixed with batch or scheduled tests it runs `run-batch-job` → `run-scheduled-job` → `run-listener-tests` in sequence; when scheduled and listener tests are used together, run `run-listener-tests --build-override` last (the override.jar from `run-scheduled-job` has no `ListenerIsolationConfig`). See the "Message listener (Kafka / RabbitMQ) testing" section below.
+
+Running a generated listener test (`/bbtg:run`):
+
+```
+/bbtg:run OrderEventListenerOnOrderCreatedListenerBlackBoxTest
 ```
 
 ### Test execution: second prompt example
@@ -283,6 +314,13 @@ When running tests, BBTG performs the following loop:
 | `run-scheduled-job` | Runs the generated scheduled tests. Includes the override jar build (`--build-override`), the startup probe (`--probe-startup`), per-test DB schema isolation, per-run JaCoCo exec merging, a label-scoped leak gate and timeout cleanup |
 
 `dependency-map` (`--entry-kind batch|runner`), `plan-tests` (`--entry-kind batch`), `check-test-code` (`--profile batch`), `derive-test-data`, and `scan-test-assets` are extended to accept batch input.
+
+### Message listener testing skills
+
+| Skill | Description |
+|------|------|
+| `generate-listener-tests` | Orchestrates `inspect-batch --list` (`message_listener`) → isolation mode and completion barrier decision → `dependency-map`/`plan-tests`/`find-external-calls`/`derive-test-data` → code generation → `check-test-code --profile listener` → `run-listener-tests`. Copies the support classes `ListenerEnv`, `KafkaProbe`, `RabbitProbe`, `ListenerLauncher` and the fallback-instance override source (`ListenerIsolationConfig`) into the target project |
+| `run-listener-tests` | Runs the generated listener tests. Includes shared SUT startup and the readiness gate (target group partition assignment), the override jar build (`--build-override`), the startup probe (`--probe-startup`), a broker resource (topic / group / queue) registry with a leak gate (exit 4), cleanup on interrupt, and per-run JaCoCo exec merging |
 
 ### Test execution and coverage skills
 
@@ -419,6 +457,38 @@ Design document: [`docs/superpowers/specs/2026-10-17-scheduled-blackbox-support-
 
 ---
 
+## Message listener (Kafka / RabbitMQ) testing
+
+A `@KafkaListener` or `@RabbitListener` runs only when a broker message arrives. BBTG runs the deployable artifact (fat jar) as a Docker container; the test publishes a message to a real Kafka/RabbitMQ broker (`KafkaProbe.send` / `RabbitProbe.publish`), waits for a processing-complete barrier (committed offset for Kafka, drained queue for RabbitMQ), and observes only DB state, DLT/DLQ arrivals and reply messages. Because several tests share one destination, isolation matters. `inspect-batch` decides the mode per listener.
+
+| Isolation mode | Condition | Execution model |
+|---|---|---|
+| `shared_correlated` (default) | The payload has a correlation field (e.g. an order ID) so each test can embed its own tid | One shared SUT per run (the `listener` service, original entrypoint) on a run schema, shared by all tests. Parallel-safe. True black-box |
+| `isolated_instance` (fallback) | No correlation field, the destination is externalized, and the startup probe recorded `isolation_ok=true` | A `listener-isolated` instance per test, with destination and group renamed to `<original>.<tid>`. Per-test DB schema (MySQL/MariaDB). Gray-box |
+| `serialized` (last resort) | No correlation field and the conditions above are not met | Shared SUT; tests on the same destination are serialized with `@ResourceLock` and assert on baseline differences |
+
+> **Gray-box limitation.** The default paths (`shared_correlated`, `serialized`) are true black-box: nothing is added to the target app's context. Only the fallback instance (`isolated_instance`) loads `ListenerIsolationConfig` from the override jar built by `run-listener-tests --build-override`, and the fallback instance's SUT context ends up with 4 bbtg beans in total (the 3 beans of the scheduled injection path — `BbtgOverrideConfig`, `bbtgLastSchedulingConfigurerRegistrar`, `LastSchedulingConfigurer` — plus `ListenerIsolationConfig`). `ListenerIsolationConfig` blocks non-target listener containers from starting, makes the target group unique, and prints the readiness signal. A result verified through the fallback path is therefore not a pure black-box result. The Kafka and Rabbit classes in the override source are referenced by reflection only, so it adds no dependency requirements to the target app.
+
+- **RabbitMQ completion barrier**: when `--rabbit-url` points at the compose `rabbitmq` service (localhost + the published AMQP port), ready/unacked counts are read live through `rabbitmqctl list_queues` (about 0.6 s per sample). For any other broker (an external broker, a standalone IDE run) it falls back to the management-statistics heuristic and the runner prints a warning. The management unacked statistic updates several seconds late, so a listener with a long processing time can be misjudged.
+- **JMS/SQS**: `inspect-batch --list` does static detection and case suggestions only; no test code is generated (runtime-unverified).
+- **Test dependencies**: `kafka-clients`/`amqp-client` must already be on the target project's test classpath; the generator never edits build files.
+- **Measured results**: `examples/listener/README.md` holds the frozen artifacts from running the pipeline on the `tests/springboot-listener` sample (Spring Boot 3.2.5, spring-kafka, spring-boot-starter-amqp, MyBatis, MySQL 8) and the E2E measurements (2058 s total, shared SUT ready in about 5 s, longest Rabbit barrier wait 1.4 s, mutation 6/6 killed).
+
+### Limitations / known constraints
+
+- Not supported: `topicPattern`/`topicPartitions`, batch listeners, Kafka Streams, Spring Cloud Stream functional style, Reactor Kafka, and observing Rabbit output sent to the default exchange.
+- For `completion.mode = poll_only` entry points (`@Async`, asynchronous ack, auto-commit, and similar), negative assertion cases ("was not processed") are not generated. The `@RetryableTopic` path observes its terminal state by DLT/DB polling.
+- When a competing consumer exists (another listener reading the same queue/group) and the fallback instance cannot be used, no test is generated.
+- Per-test schema isolation supports MySQL/MariaDB only. On PostgreSQL no run schema is created and `isolated_instance` is unavailable.
+- Message ordering, broker failure and exactly-once atomicity are not verified. See the limitations section of `skills/generate-listener-tests/SKILL.md` and the design document for the full list.
+- `examples/listener/README.md` and the SKILL.md files are written in Korean.
+
+> **Change (1.4.0):** the stdout of `inspect-batch --list` is now one JSON row per entry point (including batch and scheduled rows). A script that parsed the earlier multi-line layout line by line should read the whole output as JSON instead.
+
+Design document: [`docs/superpowers/specs/2026-10-18-listener-blackbox-support-design.md`](docs/superpowers/specs/2026-10-18-listener-blackbox-support-design.md) · Requirements specification: [`docs/superpowers/requirements/2026-10-18-listener-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-18-listener-blackbox-support-requirements.md)
+
+---
+
 ## Skill verification tests
 
 The `tests/` folder contains automated verification tests for the bbtg skills. Skills are verified against 4 fixture projects, and check-test-code is verified with a separate fixture.
@@ -442,7 +512,7 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### Skill selftests (fixture-independent)
 
-Separately from the fixture integration verification, regressions for 17 selftest suites (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, run-scheduled-job, generate-scheduled-tests, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
+Separately from the fixture integration verification, regressions for 19 selftest suites (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, run-scheduled-job, generate-scheduled-tests, run-listener-tests, generate-listener-tests, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
 Most run anywhere immediately, without external dependencies (tree-sitter, Docker, DB).
 
 inspect-stack and inspect-auth are verified only by the fixture tests above; `triage-ci-failures` and the 3 load testing skills (k6/locust/jmeter) have no automated regression tests in this repository.
@@ -481,6 +551,7 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | spring-mybatis | Spring Framework | MyBatis | Maven |
 | springboot-batch | Spring Boot + Spring Batch | MyBatis | Maven |
 | springboot-scheduled | Spring Boot + @Scheduled/Quartz/ShedLock | MyBatis | Maven |
+| springboot-listener | Spring Boot + @KafkaListener/@RabbitListener | MyBatis | Maven |
 | validate-fixtures | — | — | — |
 
 ### Verified skills
@@ -496,13 +567,13 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | derive-test-data | Verifies table/column extraction in the JSON output (MyBatis/JPA modes) |
 | check-test-code | Verifies correct test → PASS, violating test → FAIL + the specific violation items |
 
-On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (50 cases) and skill selftests (17 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
+On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (60 cases) and skill selftests (19 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
 
 ---
 
 ## Sample artifacts
 
-The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline (the version current when this sample was generated; now 1.3.0) against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
+The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline (the version current when this sample was generated; now 1.4.0) against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
 
 ```
 examples/
@@ -534,6 +605,10 @@ The skill/documentation defects revealed by this run (e.g. `plan-tests` misjudgi
 ### Scheduled job sample: `examples/scheduled/`
 
 `examples/scheduled/` holds frozen artifacts from running the scheduled pipeline (`generate-scheduled-tests` → `run-scheduled-job`) against all 6 entry points of the `tests/springboot-scheduled` fixture (Spring Boot 3.2.5, Quartz JDBC JobStore, ShedLock, MyBatis, MySQL 8): batch-maps, the generated tests/SQL/WireMock stubs, the override jar sources, run records, coverage, and mutation results. They show that the frozen artifacts satisfy the design contract; they do not prove that the LLM code-generation step always produces the same result. The commands that were run are in `examples/scheduled/README.md`, which is written in Korean.
+
+### Message listener sample: `examples/listener/`
+
+`examples/listener/` holds frozen artifacts from running the listener pipeline (`generate-listener-tests` → `run-listener-tests`) against the `tests/springboot-listener` fixture (Spring Boot 3.2.5, spring-kafka, spring-boot-starter-amqp, MyBatis, MySQL 8): batch-maps, the generated tests/SQL/WireMock stubs, support classes, docker artifacts, and `.bbtg/artifacts`. They show that the frozen artifacts satisfy the design contract; they do not prove that the LLM code-generation step always produces the same result. The commands that were run and the E2E measurements are in `examples/listener/README.md`, which is written in Korean; the full E2E is `python3 tests/e2e/listener/run_e2e.py --all` (Docker required).
 
 The JaCoCo coverage report is generated in the target project when the pipeline runs (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`). Each fixture project in the `tests/` folder (`tests/<fixture>/.bbtg/artifacts/`) also contains example analysis-skill artifacts.
 
