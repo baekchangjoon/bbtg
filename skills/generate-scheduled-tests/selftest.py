@@ -313,6 +313,20 @@ def run_checks():
                                                                               any(t.startswith("--bbtg.invoke.target") for t in iq)), (True, True, False))
     check("REQ-124a: quartz-on-classpath=false → auto-startup 인자 없음", "--spring.quartz.auto-startup=false" in inv_dry("com.x.Y#m", ["-Dtest.scheduled.quartz-on-classpath=false"]), False)
 
+    # ---------- REQ-253c (3a): test.scheduled.extra-args → 두 런처가 인자 조립 끝, 사용자 extraArgs 앞에 덧붙인다 ----------
+    _xa = "-Dtest.scheduled.extra-args=--spring.kafka.listener.auto-startup=false, --spring.rabbitmq.listener.simple.auto-startup=false,,"
+    ix = inv_dry("com.x.Y#m", [_xa])
+    i_exit = ix.index("--bbtg.invoke.exit=true") if "--bbtg.invoke.exit=true" in ix else -1
+    check("REQ-253c: InvokeLauncher --dry-run — extra-args(쉼표 구분·공백 trim·빈 항목 무시)가 사용자 extraArgs 앞에 붙음",
+          ix[i_exit:] if i_exit >= 0 else None,
+          ["--bbtg.invoke.exit=true", "--spring.kafka.listener.auto-startup=false", "--spring.rabbitmq.listener.simple.auto-startup=false", "--extra=1"])
+    check("REQ-253c: InvokeLauncher — extra-args 미지정이면 추가 인자 없음", [t for t in inv_dry("com.x.Y#m") if "listener.auto-startup" in t], [])
+    sx, _ = dry_run(bm, 20, ["--user=1"], props=[_xa])
+    i_user = sx.index("--user=1") if "--user=1" in sx else -1
+    check("REQ-253c: ScheduledLauncher --dry-run — extra-args 가 overrides 뒤·사용자 extraArgs 앞",
+          sx[i_user - 2:i_user + 1] if i_user >= 2 else sx,
+          ["--spring.kafka.listener.auto-startup=false", "--spring.rabbitmq.listener.simple.auto-startup=false", "--user=1"])
+
     # ---------- REQ-127b·c: InvokeLauncher --launch ----------
     runs = _WORK / "runs"
     dlog = _WORK / "docker.log"

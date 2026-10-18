@@ -31,7 +31,8 @@ from common_lib.startup_probe import (  # noqa: E402,F401 — 계약 함수 재�
 from common_lib.run_resources import (  # noqa: E402,F401 — 3a Task 9 에서 옮긴 정의를 같은 이름으로 재노출 (2차 selftest 가 cli.<name> 으로 참조)
     schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command, leaked_schemas,
     drop_registered_schemas, schema_precheck, build_override, detect_java_release, find_javac, merge_run_exec,
-    javac_major, OverrideBuildError, OVERRIDE_SOURCES, OVERRIDE_TEMPLATES, MIN_RELEASE, _SCHEMA_NAME_RX, _CONNECT_ERR_RX, _mysql)
+    javac_major, OverrideBuildError, OVERRIDE_SOURCES, OVERRIDE_TEMPLATES, MIN_RELEASE, _SCHEMA_NAME_RX, _CONNECT_ERR_RX, _mysql,
+    filter_run_names, rabbitmqctl)
 
 LAUNCH_TAIL_LINES = 200
 BOOT_LAUNCHERS = ("org.springframework.boot.loader.launch.JarLauncher", "org.springframework.boot.loader.launch.PropertiesLauncher",
@@ -39,6 +40,9 @@ BOOT_LAUNCHERS = ("org.springframework.boot.loader.launch.JarLauncher", "org.spr
                   "org.springframework.boot.loader.PropertiesLauncher", "org.springframework.boot.loader.WarLauncher")
 STARTUP_JSON = ".bbtg/artifacts/test-env/scheduled-startup.json"
 RUNS_DIR = ".bbtg/artifacts/batch-runs"
+# 3a REQ-253c: 브로커가 compose 에 있으면 스케줄 테스트 SUT 의 리스너 컨테이너가 기동하지 않게 한다 (공유 SUT 의 경쟁 소비자 방지)
+LISTENER_AUTOSTART_OFF = ("--spring.kafka.listener.auto-startup=false", "--spring.rabbitmq.listener.simple.auto-startup=false",
+                          "--spring.rabbitmq.listener.direct.auto-startup=false")
 
 
 # ---------------------------------------------------------------- allowance (산식 단일 정의는 startup_probe.recommended_allowance)
@@ -157,6 +161,42 @@ def _interrupt_once(signum, frame):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise KeyboardInterrupt()
+
+
+# ---------------------------------------------------------------- 3a 브로커 연동 (REQ-253a·c)
+
+def _published(cfg: dict, service: str, target: int, default: int) -> int:
+    for p in ((cfg.get("services") or {}).get(service) or {}).get("ports") or []:
+        if isinstance(p, dict) and str(p.get("target")) == str(target) and p.get("published"):
+            try:
+                return int(str(p["published"]).split("-")[0])
+            except ValueError:
+                break
+    return default
+
+
+def broker_sys_props(cfg: dict, extras) -> list:
+    """compose 에 kafka/rabbitmq 가 있으면 test.kafka.bootstrap·test.broker.url·test.rabbit.mgmt-url(호스트 포트 기준)과
+    test.scheduled.extra-args(리스너 자동 기동 차단 3종)를 만든다. --extra-sys-prop 로 이미 준 키는 건너뛴다. 브로커가 없으면 []."""
+    services = cfg.get("services") or {}
+    out = []
+    if "kafka" in services:
+        out.append("-Dtest.kafka.bootstrap=localhost:%d" % _published(cfg, "kafka", 19092, 19092))
+    if "rabbitmq" in services:
+        out.append("-Dtest.broker.url=amqp://guest:guest@localhost:%d" % _published(cfg, "rabbitmq", 5672, 5673))
+        out.append("-Dtest.rabbit.mgmt-url=http://localhost:%d" % _published(cfg, "rabbitmq", 15672, 15673))
+    if out:
+        out.append("-Dtest.scheduled.extra-args=%s" % ",".join(LISTENER_AUTOSTART_OFF))
+    given = {e.split("=", 1)[0] for e in extras or ()}
+    return [p for p in out if p.split("=", 1)[0] not in given]
+
+
+def leaked_probe_queues(base_cmd: list, run_id: str, cwd: Path) -> list:
+    """이 run 의 RabbitProbe 임시 큐(`bbtg-probe-T<runId>…`) 잔존 (REQ-253a). 삭제하지 않는다. 조회 실패는 RuntimeError."""
+    p = subprocess.run(rabbitmqctl(base_cmd, "-q", "list_queues", "--no-table-headers", "name"), cwd=str(cwd), capture_output=True, text=True, timeout=120)
+    if p.returncode != 0:
+        raise RuntimeError("rabbitmqctl list_queues 실패 rc=%d: %s" % (p.returncode, redact_text((p.stderr or p.stdout).strip()[-300:])))
+    return [n for n in filter_run_names(p.stdout.splitlines(), run_id) if n.startswith("bbtg-probe-")]
 
 
 # ---------------------------------------------------------------- 모드별 실행
@@ -400,7 +440,7 @@ def main():
         + build_scheduled_sys_props(a.db_url, a.db_admin_user, admin_password, launcher_class, allowance, a.max_await_seconds,
                                     project_dir / ".bbtg/artifacts/batch-map", quartz_on_classpath(test_env, project_dir), schema_base or "",
                                     ddl_files, iso.get("ddl_strategy") or "files", registry, container_url, dialect or "mysql", extras) \
-        + tag_props(a.include_tags, build)
+        + broker_sys_props(cfg, extras) + tag_props(a.include_tags, build)
     cmd = build_test_command(project_dir, invocation, a.test_classes, props)
     if a.dry_run:
         print("  [dry-run] isolation=%s, allowance=%d초 (startup %.1f초 × 병렬도 %d)" % (isolation, allowance, float(startup.get("startup_seconds") or 0),
@@ -478,7 +518,19 @@ def main():
             print("     %s" % s)
     if schema_err:
         print("❌ 스키마 누수 검사 실패 — 누수 0 으로 보지 않습니다: %s" % schema_err)
-    if leaked or schemas or schema_err:
+    probe_queues, probe_err = [], None
+    if "rabbitmq" in (cfg.get("services") or {}):                # 3a REQ-253a: RabbitProbe 를 쓰는 테스트의 임시 큐
+        try:
+            probe_queues = leaked_probe_queues(base, run_id, project_dir)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            probe_err = str(exc)
+    if probe_queues:
+        print("❌ 프로브 큐 누수 검출 (bbtg-probe-T%s* %d개 — 삭제하지 않음, RabbitProbe.close() 경로를 확인하세요):" % (run_id, len(probe_queues)))
+        for q in probe_queues:
+            print("     %s" % q)
+    if probe_err:
+        print("❌ 프로브 큐 누수 검사 실패 — 누수 0 으로 보지 않습니다: %s" % probe_err)
+    if leaked or schemas or schema_err or probe_queues or probe_err:
         exit_code = EXIT_LEAK if exit_code == EXIT_OK else exit_code
     else:
         print("  ✅ 누수 0 (label=bbtg.run=%s, 스키마 %s*)" % (run_id, schema_prefix(schema_base or "", run_id)))

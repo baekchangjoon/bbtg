@@ -422,6 +422,41 @@ else:
           (_r.returncode, any("QuartzTriggerRunner" in n for n in _qn), "io/bbtg/override/BbtgOverrideConfig.class" in _qn,
            (_q / "docker/bbtg-override/src/io/bbtg/override/QuartzTriggerRunner.java").exists()), (0, False, True, False))
 
+# ---------------------------------------------------------------- 3a REQ-253a·c: 브로커 sys prop·리스너 자동 기동 차단·프로브 큐 누수, REQ-238a 이동
+from common_lib import run_resources as _rr  # noqa: E402
+_MOVED = ["schema_prefix", "show_databases_sql", "filter_run_schemas", "read_registry", "mysql_command", "leaked_schemas", "drop_registered_schemas",
+          "schema_precheck", "build_override", "detect_java_release", "find_javac", "merge_run_exec"]
+check("REQ-238a: 옮긴 12종을 cli.<name> 으로 재노출 (common_lib.run_resources 와 같은 객체)", [n for n in _MOVED if getattr(rsj, n, None) is not getattr(_rr, n)], [])
+def _broker_services():
+    s = _services()
+    s["kafka"] = {"image": "apache/kafka:3.8.0", "ports": [{"target": 19092, "published": "19092"}]}
+    s["rabbitmq"] = {"image": "rabbitmq:3.13-management", "ports": [{"target": 5672, "published": "5673"}, {"target": 15672, "published": "15673"}]}
+    return s
+_XARGS = "-Dtest.scheduled.extra-args=--spring.kafka.listener.auto-startup=false,--spring.rabbitmq.listener.simple.auto-startup=false," \
+         "--spring.rabbitmq.listener.direct.auto-startup=false"
+_p = _proj(services=_broker_services())
+_r = _cli(_p, TEST_ARGS + ["--dry-run"])
+check("REQ-253a: compose 에 브로커 → test.kafka.bootstrap·test.broker.url·test.rabbit.mgmt-url (compose 호스트 포트 기준)",
+      (_r.returncode, "-Dtest.kafka.bootstrap=localhost:19092" in _r.stdout, "-Dtest.broker.url=amqp://guest:***@localhost:5673" in _r.stdout,
+       "-Dtest.rabbit.mgmt-url=http://localhost:15673" in _r.stdout), (0, True, True, True))
+check("REQ-253c: 브로커 → test.scheduled.extra-args 로 리스너 자동 기동 차단 3종 전달", _XARGS in _r.stdout, True)
+_p = _proj()
+_r = _cli(_p, TEST_ARGS + ["--dry-run"])
+check("REQ-253a·c: 브로커 없는 compose 는 브로커 sys prop·extra-args 없음 (2차 동작 불변)",
+      [k for k in ("test.kafka.bootstrap", "test.broker.url", "test.rabbit.mgmt-url", "test.scheduled.extra-args") if "-D%s=" % k in _r.stdout], [])
+_p = _proj(services=_broker_services())
+_r = _cli(_p, TEST_ARGS + ["--dry-run", "--extra-sys-prop", "test.kafka.bootstrap=host.docker.internal:29092"])
+check("REQ-253a: --extra-sys-prop 로 준 브로커 키는 사용자 값 1개만", [l.strip() for l in _r.stdout.splitlines() if l.strip().startswith("-Dtest.kafka.bootstrap=")],
+      ["-Dtest.kafka.bootstrap=host.docker.internal:29092"])
+_p = _proj(services=_broker_services())
+_r = _cli(_p, TEST_ARGS, FAKE_TESTS_MODE="pass", FAKE_MYSQL_ROWS="bbtg-probe-TR1AB120001-1\nbbtg-probe-TR12AB120001-1\n")
+check("REQ-253a: 누수 검사에 bbtg-probe-T<runId> 큐 포함 → exit 4 + 이름 (다른 run 제외, 삭제 안 함)",
+      (_r.returncode, "bbtg-probe-TR1AB120001-1" in _r.stdout, "bbtg-probe-TR12AB120001-1" in _r.stdout, "delete_queue" in _log(_p),
+       "rabbitmqctl -q list_queues" in _log(_p)), (4, True, False, False, True))
+_p = _proj(services=_broker_services())
+_r = _cli(_p, TEST_ARGS, FAKE_TESTS_MODE="pass")
+check("REQ-253a: 프로브 큐 없음 → exit 0 + 누수 0", (_r.returncode, "누수 0" in _r.stdout), (0, True))
+
 # ---------------------------------------------------------------- REQ-131c Java 가 쓴 레지스트리 → Python 리더 (상호 계약)
 if not _JDK17:
     skip("REQ-131c (Java 상호 계약)", "JDK 17+ 없음")

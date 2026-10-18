@@ -499,6 +499,32 @@ else:
     check("REQ-204b: parse_cli_props", _sprops.parse_cli_props(["k=v=w", "x="]), {"k": "v=w", "x": ""})
 
 
+# 3a REQ-236·237·238a: run_resources (run-scheduled-job 에서 옮긴 함수 + 브로커 자원 레지스트리·이름 필터·준비 판정)
+from common_lib import run_resources as _rr  # noqa: E402
+check("REQ-238a: run_resources 에 2차 함수 12종", [n for n in ("schema_prefix", "show_databases_sql", "filter_run_schemas", "read_registry", "mysql_command",
+      "leaked_schemas", "drop_registered_schemas", "schema_precheck", "build_override", "detect_java_release", "find_javac", "merge_run_exec")
+      if not callable(getattr(_rr, n, None))], [])
+check("REQ-238a: 2차 규칙 그대로 — 스키마 접두사·tid 형식 필터", (_rr.schema_prefix("orderdb", "R1"),
+      _rr.filter_run_schemas(["orderdb_TR1AB120001", "orderdb_TR12AB120001", "orderdb_TR1shr"], "orderdb", "R1")), ("orderdb_TR1", ["orderdb_TR1AB120001"]))
+_rtmp = Path(tempfile.mkdtemp()) / "resources.txt"
+_rtmp.write_text("+kafka-topic:t.TR1AB120001\n+rabbit-queue:bbtg-probe-TR1AB120001-1\n-kafka-topic:t.TR1AB120001\n+other:x\n", encoding="utf-8")
+check("REQ-237a: read_resources — +/- 상쇄 + 종류 접두사 3종만", _rr.read_resources(_rtmp), {"rabbit-queue:bbtg-probe-TR1AB120001-1"})
+check("REQ-236b: filter_run_names — tid 길이 고정으로 R1/R12 접두 충돌 배제",
+      _rr.filter_run_names(["a.TR1AB120001", "a.TR12AB120001", "bbtg-probe-TR1AB120001-2", "a.TR1AB120001-retry-0", "a"], "R1"),
+      ["a.TR1AB120001", "a.TR1AB120001-retry-0", "bbtg-probe-TR1AB120001-2"])
+check("REQ-237a: broker_cleanup_commands — compose 기본 명령 그대로 사용 가능",
+      _rr.broker_cleanup_commands(["kafka-group:g.TR1AB120001"], ["docker", "compose", "-p", "p", "-f", "c.yml"]),
+      [["docker", "compose", "-p", "p", "-f", "c.yml", "exec", "-T", "kafka", "/opt/kafka/bin/kafka-consumer-groups.sh", "--bootstrap-server",
+        "localhost:9092", "--delete", "--group", "g.TR1AB120001"]])
+_gd = _rr.parse_group_describe("GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID\n"
+                               "g t 0 4 9 5 c1 /h cl\n\nGROUP COORDINATOR (ID) ASSIGNMENT-STRATEGY STATE #MEMBERS\ng localhost:9092 (1) range Stable 1\n")
+check("REQ-232a·233d: parse_group_describe + group_ready + lagging_partitions",
+      (_gd["state"], _gd["members"], _rr.group_ready(_gd, ["t"], "latest"), _rr.lagging_partitions(_gd)), ("Stable", 1, (True, ""), [("t", 0, 5)]))
+import inspect as _inspect  # noqa: E402
+check("REQ-234a: build_override(extra_sources=()) — 2차 호출 시그니처 호환", list(_inspect.signature(_rr.build_override).parameters),
+      ["project_dir", "build", "release", "javac", "extra_sources"])
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

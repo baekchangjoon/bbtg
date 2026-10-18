@@ -17,7 +17,7 @@ metadata:
 스케줄 배치 블랙박스 테스트 실행기입니다. 테스트 코드가 `ScheduledLauncher`(프로퍼티 경로: SUT 원래 entrypoint 를 1회 발화 값으로 띄움)와
 `InvokeLauncher`(주입 경로: `scheduled-inject` 서비스로 대상 메서드를 1회 호출)로 컨테이너를 실행하고, 이 스킬은 그 주변의
 pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 의 인자와 동작을 그대로 상속하며, 공통 로직은
-`common_lib.coverage_tools` 와 `common_lib.startup_probe` 를 재사용합니다.
+`common_lib.coverage_tools`, `common_lib.startup_probe`, `common_lib.run_resources`(스키마 레지스트리·누수·override 빌드 — 3a `run-listener-tests` 와 공유)를 재사용합니다.
 
 **프로퍼티 경로는 best-effort, 주입 경로가 기본**입니다. 프로퍼티 경로는 SUT 를 바꾸지 않는 참 블랙박스지만 기동 시간·하드코딩된
 동거 작업에 따라 결과가 흔들릴 수 있고, 주입 경로는 bbtg 빈 3개(`BbtgOverrideConfig`, BeanDefinitionRegistryPostProcessor `bbtgLastSchedulingConfigurerRegistrar`, `LastSchedulingConfigurer`)가 SUT 컨텍스트에 들어가는 그레이박스입니다.
@@ -148,6 +148,11 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 | `test.schema.registry` | `<프로젝트>/.bbtg/artifacts/batch-runs/<RUN_ID>/schemas.txt` |
 | `test.schema.container-url` | compose `scheduled` 의 `SPRING_DATASOURCE_URL` (컨테이너에서 본 JDBC URL) |
 | `test.schema.dialect`, `test.schema.grant` | `mysql`\|`mariadb`, `true` |
+| `test.kafka.bootstrap` | compose 에 `kafka` 서비스가 있을 때만: `localhost:<컨테이너 19092 의 호스트 포트>` (기본 19092) |
+| `test.broker.url`, `test.rabbit.mgmt-url` | compose 에 `rabbitmq` 서비스가 있을 때만: `amqp://guest:guest@localhost:<5672 의 호스트 포트>`, `http://localhost:<15672 의 호스트 포트>` |
+| `test.scheduled.extra-args` | 브로커 서비스가 있을 때만: `--spring.kafka.listener.auto-startup=false,--spring.rabbitmq.listener.simple.auto-startup=false,--spring.rabbitmq.listener.direct.auto-startup=false`. `InvokeLauncher`·`ScheduledLauncher` 가 SUT 인자 끝(테스트의 extraArgs 앞)에 붙여, 스케줄 테스트 SUT 가 리스너 공유 SUT 의 경쟁 소비자가 되지 않게 합니다 |
+
+브로커 프로퍼티 4종은 `--extra-sys-prop` 로 같은 키를 주면 그 값만 씁니다.
 
 ## 누수 검사
 
@@ -156,7 +161,7 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 
 | 경로 | 동작 |
 |---|---|
-| 정상 종료 | 라벨 컨테이너 잔존 → 제거 후 종료 코드 4. 스키마는 레지스트리 잔존 ∪ `SHOW DATABASES LIKE '<base>\_T<RUN_ID>%'`(tid 형식만) 을 **목록으로 출력하고 삭제하지 않은 채** 종료 코드 4 — `TestSchema.close()`/`drop()` 누락 같은 teardown 결함 신호입니다. 스키마 질의가 실패해도 누수 0 으로 보지 않고 종료 코드 4 |
+| 정상 종료 | compose 에 `rabbitmq` 가 있으면 `rabbitmqctl list_queues` 로 이 run 의 프로브 큐(`bbtg-probe-T<RUN_ID>…`)도 봅니다 — 남아 있으면 목록을 출력하고 삭제하지 않은 채 종료 코드 4(조회 실패도 4). 라벨 컨테이너 잔존 → 제거 후 종료 코드 4. 스키마는 레지스트리 잔존 ∪ `SHOW DATABASES LIKE '<base>\_T<RUN_ID>%'`(tid 형식만) 을 **목록으로 출력하고 삭제하지 않은 채** 종료 코드 4 — `TestSchema.close()`/`drop()` 누락 같은 teardown 결함 신호입니다. 스키마 질의가 실패해도 누수 0 으로 보지 않고 종료 코드 4 |
 | 중단(SIGINT/SIGTERM/타임아웃) | 프로세스 그룹 종료 → 컨테이너 제거 → **레지스트리에 남은 이름만** `DROP DATABASE IF EXISTS`(예약만 되고 생성 전에 중단된 이름도 오류 없음) 후 `-` 줄을 이어 써서 레지스트리 잔존을 비웁니다 |
 
 레지스트리는 append-only(`+name`/`-name`)이고 Java(`FileChannel.lock`)와 Python(`fcntl.lockf`)이 같은 POSIX 레코드 락으로 씁니다.

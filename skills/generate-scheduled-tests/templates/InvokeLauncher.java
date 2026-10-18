@@ -35,6 +35,8 @@ final class InvokeLauncher {
         if (target.startsWith("quartz:")) cmd.add("--bbtg.quartz.trigger=" + target.substring(7));
         else cmd.add("--bbtg.invoke.target=" + target);
         cmd.add("--bbtg.invoke.exit=true");
+        String extra = System.getProperty("test.scheduled.extra-args", "");                            // 3a REQ-253c: 실행기가 넘기는 공통 인자(리스너 자동 기동 차단)
+        if (!extra.isBlank()) for (String x : extra.split(",")) if (!x.isBlank()) cmd.add(x.trim());
         cmd.addAll(extraArgs);
         return cmd;
     }

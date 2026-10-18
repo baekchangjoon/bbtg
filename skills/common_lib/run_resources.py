@@ -73,9 +73,10 @@ def detect_java_release(project_dir: Path, build: str) -> int:
     return MIN_RELEASE
 
 
-def build_override(project_dir: Path, build: str, release: int, javac: str = "javac") -> Path:
+def build_override(project_dir: Path, build: str, release: int, javac: str = "javac", extra_sources=()) -> Path:
     """템플릿 override 소스 → docker/bbtg-override/override.jar (REQ-118). jar 를 풀어 BOOT-INF/lib/*.jar + BOOT-INF/classes 를 classpath 로 쓴다.
-    Quartz(`quartz-<버전>.jar`)가 BOOT-INF/lib 에 없으면 QuartzTriggerRunner 는 소스 복사·컴파일에서 뺀다."""
+    Quartz(`quartz-<버전>.jar`)가 BOOT-INF/lib 에 없으면 QuartzTriggerRunner 는 소스 복사·컴파일에서 뺀다.
+    extra_sources: 같은 패키지(io.bbtg.override)에 함께 넣을 추가 소스 경로(3a run-listener-tests 의 ListenerIsolationConfig.java)."""
     project_dir = Path(project_dir)
     jar = find_app_jar(project_dir)
     if jar is None:
@@ -85,7 +86,7 @@ def build_override(project_dir: Path, build: str, release: int, javac: str = "ja
         raise OverrideBuildError("%s 는 Boot 로더 레이아웃이 아님(%s) — 주입 경로 불가, 프로퍼티 경로만 생성하세요" % (jar.name, why))
     work = Path(tempfile.mkdtemp(prefix="bbtg-override-"))
     try:
-        return _build_override_in(project_dir, jar, work, release, javac)
+        return _build_override_in(project_dir, jar, work, release, javac, [Path(s) for s in extra_sources])
     except zipfile.BadZipFile as exc:
         raise OverrideBuildError("%s 를 jar(zip)로 읽을 수 없습니다 (%s) — 다시 패키징하세요" % (jar.name, exc))
     except subprocess.TimeoutExpired:
@@ -96,7 +97,7 @@ def build_override(project_dir: Path, build: str, release: int, javac: str = "ja
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _build_override_in(project_dir: Path, jar: Path, work: Path, release: int, javac: str) -> Path:
+def _build_override_in(project_dir: Path, jar: Path, work: Path, release: int, javac: str, extra_sources=()) -> Path:
     """build_override 본체 — 예외 변환·임시 디렉터리 정리는 호출자가 맡는다."""
     with zipfile.ZipFile(jar) as z:
         members = [n for n in z.namelist() if n.startswith("BOOT-INF/")]
@@ -106,13 +107,15 @@ def _build_override_in(project_dir: Path, jar: Path, work: Path, release: int, j
     has_quartz = any(re.fullmatch(r"quartz-\d[\w.\-]*\.jar", p.name) for p in libs)   # quartz-<버전>.jar 만 (starter·quartz-jobs 제외)
     src_dir = project_dir / "docker" / "bbtg-override" / "src" / "io" / "bbtg" / "override"
     src_dir.mkdir(parents=True, exist_ok=True)
-    wanted = [n for n in OVERRIDE_SOURCES if has_quartz or n != "QuartzTriggerRunner.java"]
+    origin = {n: OVERRIDE_TEMPLATES / n for n in OVERRIDE_SOURCES if has_quartz or n != "QuartzTriggerRunner.java"}
+    origin.update({Path(s).name: Path(s) for s in extra_sources})
+    wanted = list(origin)
     for stale in src_dir.glob("*.java"):                                       # 이전 빌드의 묵은 소스(예: Quartz 제거 후 QuartzTriggerRunner)
         if stale.name not in wanted:
             stale.unlink()
     sources = []
     for name in wanted:
-        shutil.copy2(OVERRIDE_TEMPLATES / name, src_dir / name)
+        shutil.copy2(origin[name], src_dir / name)
         sources.append(str(src_dir / name))
     classes = work / "classes"
     classes.mkdir()
@@ -264,3 +267,137 @@ def merge_run_exec(inputs: list, dest: Path, cli_jar, include_previous: bool):
     finally:
         if prev_dir is not None:
             shutil.rmtree(prev_dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- 브로커 자원 레지스트리·이름 필터·정리 (3a REQ-236·237, spec §4.2)
+
+KAFKA_BIN = "/opt/kafka/bin"                     # apache/kafka 이미지는 PATH 에 없다 — 절대경로 + 컨테이너 내부 리스너
+KAFKA_INTERNAL_BOOTSTRAP = "localhost:9092"
+RESOURCE_KINDS = ("kafka-topic", "kafka-group", "rabbit-queue")
+_STATES = ("Stable", "Empty", "PreparingRebalance", "CompletingRebalance", "Dead", "Assigning", "Reconciling", "Unknown")
+
+
+def read_resources(path) -> set:
+    """브로커 자원 레지스트리 `resources.txt`(`+kafka-topic:<n>`/`-…`, Java ListenerLauncher.registry 와 같은 규칙)의 잔존 집합.
+    원소는 `"kafka-topic:<n>"|"kafka-group:<n>"|"rabbit-queue:<n>"` — 종류 접두사가 없는 줄은 버린다."""
+    return {r for r in read_registry(path) if r.split(":", 1)[0] in RESOURCE_KINDS and len(r.split(":", 1)) == 2 and r.split(":", 1)[1]}
+
+
+def run_name_rx(run_id: str):
+    """이 run 이 만든 브로커 자원 이름: `.T<runId><nonce 4><seq 4>`(폴백 목적지·group·파생 토픽) 또는 `bbtg-probe-T<runId>…`(프로브 큐).
+    tid 길이가 고정이라 `T<runId>` 뒤 8자를 강제하면 접두 충돌(R1 vs R12)이 생기지 않는다 (REQ-236b)."""
+    return re.compile(r"(?:\.|bbtg-probe-)T%s[0-9A-Z]{4}\d{4}(?![0-9A-Za-z])" % re.escape(run_id))
+
+
+def filter_run_names(names, run_id: str) -> list:
+    """목록 중 이 run 의 자원 이름만 (정렬·중복 제거). 다른 run-id·공유 자원(`orders`, `order-svc`)은 버린다."""
+    rx = run_name_rx(run_id)
+    return sorted({n.strip() for n in names if n and n.strip() and rx.search(n.strip())})
+
+
+def kafka_cli(compose_base: list, tool: str, *args) -> list:
+    """`docker compose … exec -T kafka /opt/kafka/bin/<tool> --bootstrap-server localhost:9092 …`."""
+    return list(compose_base) + ["exec", "-T", "kafka", "%s/%s" % (KAFKA_BIN, tool), "--bootstrap-server", KAFKA_INTERNAL_BOOTSTRAP] + list(args)
+
+
+def rabbitmqctl(compose_base: list, *args) -> list:
+    return list(compose_base) + ["exec", "-T", "rabbitmq", "rabbitmqctl"] + list(args)
+
+
+def _compose_base(project, docker_cmd, compose_file=None) -> list:
+    if isinstance(project, (list, tuple)):                       # 이미 조립된 compose 기본 명령
+        return list(project)
+    base = [docker_cmd] if isinstance(docker_cmd, str) else list(docker_cmd)
+    return base + ["compose", "-p", project] + (["-f", str(compose_file)] if compose_file else [])
+
+
+def broker_cleanup_plan(resources, project, docker_cmd=("docker",), compose_file=None) -> list:
+    """[(자원, 삭제 명령)] — 토픽 → group → 큐 순(정렬). 이름이 안전 문자 규칙을 벗어나면 명령을 만들지 않는다."""
+    base = _compose_base(project, docker_cmd, compose_file)
+    order = {k: i for i, k in enumerate(RESOURCE_KINDS)}
+    plan = []
+    for res in sorted(set(resources), key=lambda r: (order.get(r.split(":", 1)[0], 9), r)):
+        kind, _, name = res.partition(":")
+        if not re.fullmatch(r"[\w.\-]+", name or ""):
+            continue
+        if kind == "kafka-topic":
+            plan.append((res, kafka_cli(base, "kafka-topics.sh", "--delete", "--topic", name)))
+        elif kind == "kafka-group":
+            plan.append((res, kafka_cli(base, "kafka-consumer-groups.sh", "--delete", "--group", name)))
+        elif kind == "rabbit-queue":
+            plan.append((res, rabbitmqctl(base, "delete_queue", name)))
+    return plan
+
+
+def broker_cleanup_commands(resources, project, docker_cmd=("docker",), compose_file=None) -> list:
+    """중단 경로의 브로커 자원 삭제 명령 목록 (spec §4.2 SIGINT/SIGTERM/타임아웃). project 는 compose 프로젝트 이름 또는 조립된 compose 기본 명령."""
+    return [cmd for _, cmd in broker_cleanup_plan(resources, project, docker_cmd, compose_file)]
+
+
+def _dash(v):
+    return None if v in (None, "", "-") else v
+
+
+def parse_group_describe(text: str) -> dict:
+    """`kafka-consumer-groups.sh --describe --group g` (+ `--state`) 출력 → {"group","state","members","exists","partitions": [
+    {"topic","partition","current","lag","consumer"}]}. `-` 는 None, 숫자는 int. 헤더(GROUP …) 기준으로 표를 읽는다."""
+    out = {"group": None, "state": None, "members": None, "exists": True, "partitions": []}
+    if re.search(r"does not exist", text or ""):
+        out["exists"] = False
+    mode = None
+    for line in (text or "").splitlines():
+        toks = line.split()
+        if not toks:
+            mode = None
+            continue
+        if toks[0] == "GROUP":
+            mode = "partitions" if "TOPIC" in toks else ("state" if "STATE" in toks else None)
+            continue
+        if mode == "partitions" and len(toks) >= 6:
+            def num(v):
+                v = _dash(v)
+                return int(v) if v is not None and re.fullmatch(r"-?\d+", v) else None
+            out["group"] = out["group"] or toks[0]
+            out["partitions"].append({"topic": toks[1], "partition": num(toks[2]), "current": num(toks[3]), "lag": num(toks[5]),
+                                      "consumer": _dash(toks[6]) if len(toks) > 6 else None})
+        elif mode == "state":
+            out["group"] = out["group"] or toks[0]
+            st = next((t for t in toks if t in _STATES), None)
+            out["state"] = st or out["state"]
+            if re.fullmatch(r"\d+", toks[-1]):
+                out["members"] = int(toks[-1])
+    if not (text or "").strip():
+        out["exists"] = False
+    return out
+
+
+def group_ready(parsed: dict, topics, auto_offset_reset, partition_counts=None):
+    """공유 SUT 준비 게이트의 Kafka 판정 (REQ-232a·e). Stable + 구독 토픽(destination.name + extra_topics) 모든 파티션이 멤버에게 할당,
+    auto_offset_reset == "latest" 일 때만 모든 파티션 CURRENT-OFFSET 존재(spring-kafka LATEST_ONLY_NO_TX 가 할당 시 위치를 커밋).
+    partition_counts({topic: n})가 있으면 파티션 수까지 대조한다. Returns: (ready, 미준비 사유)."""
+    if not parsed or parsed.get("exists") is False:
+        return False, "group 없음"
+    if parsed.get("state") != "Stable":
+        return False, "state=%s" % (parsed.get("state") or "?")
+    rows = parsed.get("partitions") or []
+    for topic in [t for t in topics if t]:
+        mine = [r for r in rows if r.get("topic") == topic]
+        if not mine:
+            return False, "%s 파티션 할당 없음" % topic
+        want = (partition_counts or {}).get(topic)
+        if want and len({r.get("partition") for r in mine}) < want:
+            return False, "%s 파티션 %d/%d 할당" % (topic, len({r.get("partition") for r in mine}), want)
+        unassigned = [r for r in mine if not r.get("consumer")]
+        if unassigned:
+            return False, "%s 미할당 파티션 %s" % (topic, ",".join(str(r.get("partition")) for r in unassigned))
+        if (auto_offset_reset or "latest") == "latest":
+            uncommitted = [r for r in mine if r.get("current") is None]
+            if uncommitted:
+                return False, "%s 커밋 오프셋 없음(latest) 파티션 %s" % (topic, ",".join(str(r.get("partition")) for r in uncommitted))
+    return True, ""
+
+
+def lagging_partitions(parsed: dict) -> list:
+    """LAG > 0 인 (topic, partition, lag) 목록 (precheck 이전 메시지 잔존 REQ-233d, 종료 시 경고 REQ-239a)."""
+    return [(r["topic"], r["partition"], r["lag"]) for r in (parsed or {}).get("partitions") or [] if isinstance(r.get("lag"), int) and r["lag"] > 0]
+

@@ -130,6 +130,8 @@ final class ScheduledLauncher implements AutoCloseable {
             throw new AssertionError("동거 무력화 인자 " + key + " 를 테스트가 덮어씀 (batch-map " + ov + " ← 테스트 " + ex
                     + ") — 동거 작업이 테스트 스키마를 건드릴 수 있다. 이 인자를 빼거나 batch-map 값을 그대로 쓴다");
         }
+        String extra = System.getProperty("test.scheduled.extra-args", "");                            // 3a REQ-253c: 실행기가 넘기는 공통 인자(리스너 자동 기동 차단)
+        if (!extra.isBlank()) for (String x : extra.split(",")) if (!x.isBlank()) out.add(x.trim());
         for (String e : extraArgs) if (!dropExtra.contains(e)) out.add(e);
         String initial = "PT" + allowance.toSeconds() + "S";
         for (int i = 0; i < out.size(); i++)
