@@ -14,7 +14,9 @@ import org.springframework.core.env.Environment;
 
 /** bbtg 폴백 인스턴스 전용 (spec §3.4): 비대상 리스너 컨테이너 기동 차단 + 대상 group 고유화 + 준비 신호.
  *  레지스트리(Kafka MAX-100, Rabbit MAX)보다 먼저 시작하는 SmartLifecycle. Kafka/Rabbit 은 리플렉션으로만 참조한다.
- *  javac --release <SUT java.version>(8 이상)으로 컴파일되므로 Java 8 문법만 쓴다(패턴 매칭 instanceof·record·var 금지). */
+ *  --build-override 는 2차 오버라이드와 함께 javac --release <SUT java.version>(MIN_RELEASE 17 이상 — 2차 오버라이드의 Spring 6/Boot 3 전제)로
+ *  묶어 컴파일한다. 이 파일 자체는 Java 8 문법만 써서(패턴 매칭 instanceof·record·var 금지) --release 8 단독 컴파일도 되게 둔다
+ *  (selftest REQ-228c o8 — 이식성 여유이며 Boot 2 지원을 뜻하지 않는다). */
 @Configuration
 public class ListenerIsolationConfig implements SmartLifecycle, ApplicationContextAware {
     static final int PHASE = Integer.MAX_VALUE - 1000;
