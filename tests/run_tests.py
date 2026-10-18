@@ -12,6 +12,7 @@ exit code와 stdout의 핵심 키워드로 정상 동작을 검증합니다.
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -908,8 +909,13 @@ def _chk_l_env(output, fixture):             # #7 REQ-217, 218
     d = _extract_json(output) or {}; e = []
     types = {b.get("type") for b in d.get("brokers") or []}
     if not {"kafka", "rabbitmq"} <= types: e.append("brokers[]: %s" % sorted(t for t in types if t))
-    for need in ("apache/kafka:3.8.0", "rabbitmq:3.13-management", "listener-isolated", "listener:", "kafka:", "rabbitmq:"):
-        if need not in output: e.append("compose 블록 누락: %s" % need)
+    for need in ("apache/kafka:3.8.0", "rabbitmq:3.13-management"):
+        if need not in output: e.append("compose 이미지 누락: %s" % need)
+    # compose 서비스 키는 앵커 정규식으로 검사한다(이미지 태그의 `kafka:` 등과 구분). JSON 문자열에 박힌 \n 도 풀어서 본다.
+    text = output + "\n" + output.replace("\\n", "\n")
+    for service in ("kafka", "rabbitmq", "listener", "listener-isolated"):
+        if not re.search(r"(?m)^\s{2}%s:\s*$" % re.escape(service), text):
+            e.append("compose 서비스 키 누락: %s" % service)
     return e
 
 
