@@ -107,8 +107,25 @@ def _first_table(sql: str):
     return m.group(1).upper() if m else None
 
 
+WRITE_ACCESS = ("insert", "update_set", "update_where", "delete_where")
+
+
+def _access(sql: str, pos: int) -> str:
+    """바인딩 위치의 접근 종류: insert | update_set | update_where | delete_where | select."""
+    vm = re.match(r"\s*(\w+)", sql)
+    verb = vm.group(1).upper() if vm else ""
+    if verb in ("INSERT", "REPLACE", "MERGE"):
+        return "insert"                                   # VALUES 와 ON DUPLICATE KEY UPDATE SET 모두 쓰기
+    if verb == "UPDATE":
+        where = re.search(r"(?i)\bWHERE\b", sql)
+        return "update_where" if where and pos > where.start() else "update_set"
+    if verb == "DELETE":
+        return "delete_where"
+    return "select"
+
+
 def _bindings(sql: str) -> list:
-    """SQL 의 파라미터 → [(table, column, param)]. MyBatis `#{p}` 와 JDBC `?`(→ "?0", "?1" …) 를 모두 본다."""
+    """SQL 의 파라미터 → [(table, column, param, access)]. MyBatis `#{p}` 와 JDBC `?`(→ "?0", "?1" …) 를 모두 본다."""
     counter = iter(range(1000))
     sql = re.sub(r"\?", lambda _m: "#{?%d}" % next(counter), sql)
     table = _first_table(sql)
@@ -123,9 +140,9 @@ def _bindings(sql: str) -> list:
         for col, val in zip(cols, _split_commas(sql[ins.end():k - 1])):
             pm = re.search(r"#\{\s*([\w.?]+)", val)
             if pm:
-                out.append((table, col, pm.group(1)))
+                out.append((table, col, pm.group(1), "insert"))
     for m in re.finditer(r"(?:\w+\.)?(\w+)\s*=\s*#\{\s*([\w.?]+)", sql):
-        out.append((table, m.group(1).lower(), m.group(2)))
+        out.append((table, m.group(1).lower(), m.group(2), _access(sql, m.start())))
     return out
 
 
@@ -188,7 +205,7 @@ def _arg_field(arg: str, vars_: dict, fields: set):
 
 class _Flow:
     def __init__(self):
-        self.flows: dict = {}          # field → [(table, column, sql)]
+        self.flows: dict = {}          # field → [(table, column, sql, access)]
         self.writes: list = []         # [(sql, [(table, column, field|None)])]
         self.sqls: list = []
 
@@ -196,11 +213,11 @@ class _Flow:
         sql = " ".join(sql.split())
         self.sqls.append(sql)
         mapped = []
-        for table, col, param in binds:
+        for table, col, param, access in binds:
             field = param_field(param)
             mapped.append((table, col, field))
             if field and field != "*" and table:
-                self.flows.setdefault(field, []).append((table, col, sql))
+                self.flows.setdefault(field, []).append((table, col, sql, access))
         if _WRITE.match(sql):
             self.writes.append((sql, mapped))
 
@@ -319,7 +336,10 @@ def correlation(entry: dict, ctx: dict, flow: _Flow, fields: list, warnings: lis
            "numeric_fields": [f["name"] for f in num_c], "reason": None}
 
     def kinds(name):
-        return [(t, c, _col_kind((ddl.get(t) or {}).get(c))) for t, c, _s in flows.get(name, [])]
+        """쓰기 접근(insert 값·UPDATE SET/WHERE 키·DELETE WHERE 키) 흐름만 — SELECT 로만 흐르면 범위를 한정할 수 없다."""
+        return [(t, c, _col_kind((ddl.get(t) or {}).get(c))) for t, c, _s, a in flows.get(name, []) if a in WRITE_ACCESS]
+
+    read_only = [f["name"] for f in str_c + num_c if flows.get(f["name"]) and not kinds(f["name"])]
 
     usable = set()
     for f in str_c:
@@ -357,6 +377,9 @@ def correlation(entry: dict, ctx: dict, flow: _Flow, fields: list, warnings: lis
             break
     if rejected:
         out["reason"] = "상관 후보가 컬럼 폭·타입 조건을 만족하지 않음"
+    elif read_only:
+        out["mode"] = "uncertain"
+        out["reason"] = "상관 필드가 DB 쓰기에 쓰이지 않음(%s 는 SELECT 로만 흐름) — 지시서 B4 확인 질문" % ", ".join(read_only)
     elif str_c or num_c:
         out["mode"] = "uncertain"
         out["reason"] = "상관 후보 필드가 DB 에 기록되는지 정적으로 확인하지 못함 — 지시서 B4 확인 질문"

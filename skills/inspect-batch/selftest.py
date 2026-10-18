@@ -1318,6 +1318,30 @@ check("REQ-208b: Integer id → none + 경고", (_dig(_jns, "correlation", "mode
 _jnn = _lis(_num_root, "com.example.k.Num#narrow")
 check("REQ-208b: Long 이지만 INT 컬럼 → none + 경고", (_dig(_jnn, "correlation", "mode"), _warned(_jnn, "INT")), ("none", True))
 
+# REQ-208a: 상관 필드가 SELECT 로만 흐르고 쓰기에는 쓰이지 않음 → payload_field 금지 (fix round 1)
+_sel_root = _lproj({"com/example/k/Sel.java": _KIMP + """import org.apache.ibatis.annotations.*;
+@Component public class Sel {
+    public record Evt(String orderId) { }
+    @Mapper public interface SelMapper {
+        @Select("SELECT msg FROM AUDIT_LOG WHERE order_id = #{orderId}") String find(@Param("orderId") String orderId);
+        @Insert("INSERT INTO AUDIT_LOG (msg) VALUES ('seen')") void log();
+        @Delete("DELETE FROM AUDIT_LOG WHERE order_id = #{orderId}") void purge(@Param("orderId") String orderId);
+    }
+    private final SelMapper mapper;
+    public Sel(SelMapper mapper) { this.mapper = mapper; }
+    @KafkaListener(topics = "sel", groupId = "g1") public void on(Evt e) { mapper.find(e.orderId()); mapper.log(); }
+    @KafkaListener(topics = "del", groupId = "g2") public void del(Evt e) { mapper.purge(e.orderId()); }
+}"""}, ddl="CREATE TABLE AUDIT_LOG (order_id VARCHAR(64), msg VARCHAR(64));")
+_jsel = _lis(_sel_root, "com.example.k.Sel#on")
+check("REQ-208a: 상관 후보가 SELECT 로만 흐름(쓰기 없음) → uncertain + 사유 '상관 필드가 DB 쓰기에 쓰이지 않음'",
+      (_dig(_jsel, "correlation", "mode"), "상관 필드가 DB 쓰기에 쓰이지 않음" in (_dig(_jsel, "correlation", "reason") or ""), _dig(_jsel, "isolation", "mode")),
+      ("uncertain", True, "serialized"))
+check("REQ-208a: DELETE WHERE 키로 쓰이면 쓰기 접근 → payload_field", (_dig(_lis(_sel_root, "com.example.k.Sel#del"), "correlation", "mode")), "payload_field")
+check("REQ-208a: fixture 판정 유지 (Order/Payment/Inventory/Coupon payload_field, Stats/Audit/Tally none)",
+      [_dig(_lis(_LF_S, _LPKG + n), "correlation", "mode") for n in ("OrderEventListener#onOrderCreated", "PaymentListener#onPayment", "InventoryListener#onStock",
+                                                                     "CouponListener#onCoupon", "StatsListener#onPageView", "AuditListener#onAudit", "TallyListener#onTally")],
+      ["payload_field"] * 4 + ["none"] * 3)
+
 # REQ-208d: String 페이로드 + objectMapper.readValue
 _rv_root = _lproj({"com/example/k/Rv.java": _KIMP + """import com.fasterxml.jackson.databind.ObjectMapper; import org.apache.ibatis.annotations.*;
 @Component public class Rv {
