@@ -151,7 +151,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py --classes PaymentLis
 
 | 클래스 | 내용 |
 |---|---|
-| `SlowListenerBarrierDiagnosticTest` / `SlowRabbitBarrierDiagnosticTest` | 3초 처리 리스너: 발행 직후 0건 → 장벽 직후 1건 (E2E-L11) |
+| `SlowListenerBarrierDiagnosticTest` / `SlowRabbitBarrierDiagnosticTest` | 3초 처리 리스너: 발행 직후 0건 → 장벽 직후 1건, `@RepeatedTest(10)` 순차(반복마다 새 tid) (E2E-L11) |
 | `LeakTopicDiagnosticTest` | 폴백 인스턴스의 `close()` 를 건너뛰어 토픽·group 을 남김 → 실행기 exit 4 (E2E-L13) |
 | `UnroutableDiagnosticTest` | 없는 routing key 발행 → `AssertionError("unroutable: …")` (E2E-L18) |
 | `KafkaMissDiagnosticTest` | 오지 않는 레코드를 2초 대기 → `AssertionError("메시지 미수신: …")` (E2E-L18) |
@@ -172,19 +172,20 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py --classes PaymentLis
 
 ## E2E 결과
 
-`python3 tests/e2e/listener/run_e2e.py --all` (2026-10-18, RUN_ID `a047c4`, 전체 3296초 — 2400초 목표 초과, 아래 참고).
-E2E-L1~L14·L17~L19 PASS. E2E-L15·L16·docs_check 는 문서·버전 갱신(별도 작업) 전이라 FAIL 이다.
+`python3 tests/e2e/listener/run_e2e.py --all` (2026-10-18, RUN_ID `fc22f6`, 전체 2058초 ≤ 2400초).
+E2E-L1~L14·L17~L19 PASS. E2E-L15·L16·docs_check 는 루트 README·plugin.json·ci.yml·1·2차 E2E 기대값 갱신(별도 작업) 전이라 FAIL 이다.
 
 | 항목 | 값 |
 |---|---|
-| 공유 SUT 준비(`shared_ready_seconds`) | 4.8~5.1초 (L9 5회), 기동 프로브 8.3초 |
-| 폴백 인스턴스 준비(`isolated_ready_seconds`) | 5.1초 → 권장 allowance 16초 (테스트 리터럴 20초) |
-| L6 `stats-svc` 멤버 수 표본 | 72개 — 공유 SUT 준비 구간 안 전부 1, 구간 밖 0, 2 이상 0 |
-| L9 Kafka 공유 병렬 | 5회 green, `max_concurrency` 9 |
-| L9 Rabbit 공유 병렬 (같은 큐 4클래스) | 3회 green, 장벽 타임아웃 0, 장벽 대기 최대 1.3초 |
-| L11 장벽 정확성 | Kafka 10/10, Rabbit 10/10 |
+| 공유 SUT 준비(`shared_ready_seconds`) | 4.8~5.1초 (L9 5회), 기동 프로브 8.3초 (RUN a047c4) |
+| 폴백 인스턴스 준비(`isolated_ready_seconds`) | 5.1초 → 권장 allowance 16초, 테스트 리터럴 20초 (RUN a047c4) |
+| L6 `stats-svc` 멤버 수 표본 | 74개 — 공유 SUT 준비 구간 안 전부 1, 구간 밖 0, 2 이상 0 |
+| L9 Kafka 공유 병렬 | 5회 green, `max_concurrency` 11, `shared_ready_seconds` 4.8~5.1초 |
+| L9 Rabbit 공유 병렬 (같은 큐 4클래스) | 3회 green, 장벽 타임아웃 0, 장벽 대기 최대 1.4초 |
+| L11 장벽 정확성 | Kafka 10/10, Rabbit 10/10 (`@RepeatedTest(10)`, 클래스마다 실행기 1회) |
 | 커버리지 (INSTRUCTION) | 리스너 7개 모두 100% (`PartnerClient` 93.8%) |
 | 뮤테이션 (`OrderEventListener.onOrderCreated`) | KILLED 6 / SURVIVED 0 (100%) — `@Transactional` 제거는 등가 뮤턴트로 제외(쓰기 1문장, 그 뒤 예외 없음) |
 
-소요 시간의 대부분은 실행기 호출 수다. 호출 1회는 이미지 빌드·공유 SUT 기동·테스트 JVM·정리로 약 45~60초이고,
-L11 이 20회로 가장 많고, L2 뮤테이션이 7회(기준선 포함), L16 이 1·2차 E2E 와 전체 selftest 를 다시 돈다.
+소요 시간의 대부분은 실행기 호출 수다(호출 1회 약 45~60초: 이미지 빌드·공유 SUT 기동·테스트 JVM·정리).
+그래서 E2E 는 L11 을 클래스당 1회 호출로 돌리고, `--all` 에서 L3·L4·L5·L17 의 공유 모드 4클래스를 한 호출로 묶어 클래스별로 판정하며,
+L16 의 비-Docker 회귀(run_tests·run_selftests·compileall)를 시작 때 백그라운드로 돌린다(첫 측정 3296초 → 2058초).
