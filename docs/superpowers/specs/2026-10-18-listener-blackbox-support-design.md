@@ -86,9 +86,10 @@
 RabbitMQ에는 메시지별 커밋 위치가 없다. 그래서 **큐 소진**으로 판정한다.
 
 1. `publish`는 **`mandatory=true`**로 발행하고 `ReturnListener`를 등록한 채 publisher confirm(`confirmSelect` + `waitForConfirmsOrDie(10s)`)을 기다린다. confirm은 "브로커가 받았다"는 뜻일 뿐 "큐로 라우팅됐다"는 뜻이 아니다. 바인딩이 없는 exchange·routing key로 보낸 메시지도 confirm을 받고 버려진다. `mandatory`이면 라우팅되지 않은 메시지가 confirm **전에** `basic.return`으로 돌아온다. 반환을 받으면 `AssertionError("unroutable: exchange=… routingKey=… replyText=…")`로 즉시 실패한다. 반환 없이 confirm을 받았다면 메시지는 적어도 하나의 큐에 들어가 있다.
-2. `awaitProcessed(queue, Duration)`은 confirm 후 최소 1초를 기다린 뒤 두 신호를 함께 본다. ① AMQP **passive `queueDeclare`**의 `messageCount`(ready, 지연 없음)와 `consumerCount`. ② management HTTP API `GET /api/queues/<vhost>/<queue>`의 `messages_unacknowledged`(AMQP로는 얻을 수 없고 통계 지연이 있다). management 응답에는 표본 갱신 시각 필드가 없으므로, 표본 시각은 **클라이언트 수신 시각**으로 정의한다. ①이 처음 0이 된 클라이언트 시각을 t₀라 하자. 클라이언트 시각이 t₀ + 통계 간격 이상이면, 그 ② 표본은 t₀ 이후 최소 한 번 갱신된 통계를 반영한다. 그런 표본에서 ①·②가 모두 0인 경우가 통계 간격 이상 떨어져 두 번 연속 나오면 반환한다(판정 함수 `RabbitProbe.drained`).
+2. **실시간 경로(기본, Task 11 실측으로 개정)**: 브로커가 bbtg compose의 `rabbitmq` 서비스이면 실행기가 sys prop `test.rabbit.ctl-argv`(= `docker compose -f … -p … exec -T rabbitmq rabbitmqctl`)를 넘긴다. 실행기는 `--rabbit-url`이 localhost이고 포트가 그 서비스의 published AMQP 포트와 같을 때만 넘긴다. 장벽은 표본마다 `rabbitmqctl list_queues -q -p <vhost> name messages_ready messages_unacknowledged consumers`로 큐 프로세스 상태를 직접 읽고, confirm 뒤 0/0 표본이 연속 2회면 반환한다. 통계 지연이 없으므로 confirm 후 대기를 두지 않는다. 실측 근거: management `messages_unacknowledged`는 `collect_statistics_interval`을 500ms로 낮춰도 약 5초 단위로 표본되어, 진단 10회 중 3회만 맞았다. 실시간 경로로는 10/10이었다(E2E-L11).
+   **management 폴백 경로**(외부 브로커 등 ctl을 쓸 수 없을 때, 경고와 함께): `awaitProcessed(queue, Duration)`은 confirm 후 최소 1초를 기다린 뒤 두 신호를 함께 본다. ① AMQP **passive `queueDeclare`**의 `messageCount`(ready, 지연 없음)와 `consumerCount`. ② management HTTP API `GET /api/queues/<vhost>/<queue>`의 `messages_unacknowledged`(AMQP로는 얻을 수 없고 통계 지연이 있다). management 응답에는 표본 갱신 시각 필드가 없으므로, 표본 시각은 **클라이언트 수신 시각**으로 정의한다. ①이 처음 0이 된 클라이언트 시각을 t₀라 하자. 클라이언트 시각이 t₀ + 통계 간격 이상이면, 그 ② 표본은 t₀ 이후 최소 한 번 갱신된 통계를 반영한다. 그런 표본에서 ①·②가 모두 0인 경우가 통계 간격 이상 떨어져 두 번 연속 나오면 반환한다(판정 함수 `RabbitProbe.drained`).
 3. 의미: confirm 이후 큐가 비었다면, 우리 메시지는 ack(처리 완료)되었거나 reject/dead-letter되었다. Spring AMQP 기본 `AcknowledgeMode.AUTO`는 리스너가 반환한 뒤 ack하고, 예외가 나면 재시도 인터셉터가 끝난 뒤 reject한다. 병렬 테스트의 메시지가 계속 들어오면 소진이 늦어질 뿐 판정은 틀리지 않는다. 이 장벽은 "적어도 우리 메시지는 끝났다"를 보장한다.
-4. 통계 지연: management 통계는 `collect_statistics_interval`(기본 5000ms)마다 갱신된다. bbtg compose 레시피는 이 값을 **500ms**로 낮춘다(`RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-rabbit collect_statistics_interval 500`). 장벽은 confirm 후 최소 1초를 기다린 다음 표본을 뜨기 시작한다. 갱신 주기는 sys prop `test.rabbit.stats-interval-ms`(기본 500)로 받는다. 사용자가 자기 브로커를 쓰면서 이 값을 모르면 5000으로 둔다. 이 방식은 **통계에 의존하는 휴리스틱**이다. 오판 가능성은 E2E-L11(지연 리스너)로 실측한다.
+4. 통계 지연: management 통계는 `collect_statistics_interval`(기본 5000ms)마다 갱신된다. bbtg compose 레시피는 이 값을 **500ms**로 낮춘다(`RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS=-rabbit collect_statistics_interval 500`). 장벽은 confirm 후 최소 1초를 기다린 다음 표본을 뜨기 시작한다. 갱신 주기는 sys prop `test.rabbit.stats-interval-ms`(기본 500)로 받는다. 사용자가 자기 브로커를 쓰면서 이 값을 모르면 5000으로 둔다. 폴백 경로는 **통계에 의존하는 휴리스틱**이다. 오판 가능성이 실측으로 확인됐으므로(위 2.) 기본 경로가 아니다.
 5. `AcknowledgeMode.MANUAL`이면서 ack가 비동기이거나 `@Async`인 경우는 Kafka와 같은 규칙으로 `completion.mode`를 정한다. `NONE`(자동 ack)이면 수신 즉시 ack되므로 장벽이 거짓 완료를 낸다 → `poll_only`.
 6. 타임아웃 메시지에 `consumers` 수와 `messages_unacknowledged`를 포함한다(소비자 0 → "리스너 미기동").
 
@@ -575,7 +576,7 @@ E2E 전체 소요 상한은 ≤ 2400초다(잠정 — 첫 측정 후 1회 개정
 
 ## 11. 한계 (이번 릴리스)
 
-- RabbitMQ 완료 장벽은 management 통계에 의존하는 휴리스틱이다(§2.3). 통계 간격을 모르는 외부 브로커에서는 기다리는 시간이 늘어난다. 같은 큐에 병렬 테스트가 계속 발행하면 큐가 비는 순간이 늦어져 장벽 대기가 길어진다. 판정은 틀리지 않지만 타임아웃이 날 수 있다(E2E-L9이 병렬도 4에서 실측).
+- RabbitMQ 완료 장벽의 실시간 경로는 bbtg compose 브로커에서만 동작한다(`docker compose exec rabbitmqctl`). 외부 브로커는 management 통계 폴백을 쓰며 이 경로는 통계 지연에 따른 오판 가능성이 있다(§2.3). 통계 간격을 모르는 외부 브로커에서는 기다리는 시간이 늘어난다. 같은 큐에 병렬 테스트가 계속 발행하면 큐가 비는 순간이 늦어져 장벽 대기가 길어진다. 판정은 틀리지 않지만 타임아웃이 날 수 있다(E2E-L9이 병렬도 4에서 실측).
 - 테스트 의존(`kafka-clients`/`amqp-client`)은 생성기가 빌드 파일에 자동으로 추가하지 않는다. 지시서가 검사하고 안내한다(README 전역 정책과 같다).
 - `completion.mode = poll_only` 진입점(`@Async`·실행기 위임·Rabbit `NONE` ack)에서는 부정 단언을 생성하지 않는다.
 - `@RetryableTopic`의 재시도 토픽 경유 경로는 DLT/DB 폴링으로만 관측한다.
@@ -614,7 +615,7 @@ E2E 전체 소요 상한은 ≤ 2400초다(잠정 — 첫 측정 후 1회 개정
 | 리스크 | 영향 | 대응 |
 |---|---|---|
 | `ListenerIsolationConfig`의 phase·group 변경 가정이 Spring Kafka/AMQP 버전마다 다름 | 폴백이 공유 SUT의 파티션을 빼앗음 → 다른 테스트 간헐 실패 | `--probe-startup` ④⑤로 실측(멤버 수 불변·group 이름). 실패하면 `isolation_ok=false` → `serialized` 자동 강등. E2E-L6이 멤버 수 불변을 단언 |
-| Rabbit 통계 지연으로 장벽 거짓 완료 | 부정 단언 거짓 통과 | 통계 간격 500ms + confirm 후 1초 대기 + 2회 연속 표본. E2E-L11에서 10회 오판 0 |
+| Rabbit 통계 지연으로 장벽 거짓 완료 | 부정 단언 거짓 통과 | 실측으로 확인됨(management 경로 3/10). 기본 경로를 `rabbitmqctl list_queues` 실시간 조회로 바꿨다(E2E-L11 10/10). 실행기는 `--rabbit-url`이 compose 브로커일 때만 ctl 경로를 켠다. 그 밖에는 경고 후 management 폴백 |
 | `auto-offset-reset=latest` + 할당 전 발행 | 첫 메시지 유실 | 준비 게이트(§3.2). 폴백은 `BBTG_LISTENER_READY` 이후 발행 |
 | 독성 메시지 무한 루프 | 공유 SUT 컨슈머 정지 → 같은 목적지의 모든 테스트 실패 | `ErrorHandlingDeserializer` 없으면 poison 케이스 미생성. 종료 시 LAG 경고 |
 | 공유 SUT 하나가 죽음(OOM 등) | 이후 테스트 전부 실패 | 장벽 타임아웃 메시지에 컨테이너 상태(`docker inspect` State) 포함. 실행기가 종료 시 컨테이너 exit code 보고 |

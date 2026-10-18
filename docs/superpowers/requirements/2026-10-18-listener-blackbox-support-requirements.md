@@ -226,10 +226,12 @@
 ### REQ-223 — Rabbit 완료 장벽 `awaitProcessed`
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) confirm 후 최소 1초를 기다린 뒤 표본을 모은다. 표본은 `{clientTimeMs, ready(passive declare), unacked(management)}`다. ready가 처음 0이 된 클라이언트 시각을 t0라 한다. **`clientTimeMs ≥ t0 + 통계 간격`**이고 `ready == 0 && unacked == 0`인 표본이, 서로 통계 간격 이상 떨어져 2회 연속 나오면 반환한다. management 응답에는 통계 갱신 시각 필드가 없으므로, 표본 시각은 클라이언트 수신 시각으로 정의한다. 판정 함수 `RabbitProbe.drained(samples, t0, intervalMs)` selftest 표 5건: 지연 표본 무시, 연속 2회, 중간 비0 리셋, t0 이전 무시, 간격 미달 연속.
+  - (a0) **실시간 경로(기본, 구현 중 개정 — E2E 실측에서 management `messages_unacknowledged`가 약 5초 단위 표본 집계라 진단 10회 중 3회만 맞음)**: 브로커가 compose `rabbitmq` 서비스이면(실행기가 `--rabbit-url` 호스트가 localhost/127.0.0.1이고 포트가 그 서비스의 published AMQP 포트와 같을 때만 sys prop `test.rabbit.ctl-argv`를 넘긴다) 장벽은 표본마다 `docker compose … exec -T rabbitmq rabbitmqctl list_queues -q -p <vhost> name messages_ready messages_unacknowledged consumers`로 큐 프로세스 상태를 직접 읽는다. confirm 뒤 `ready == 0 && unacked == 0`인 표본이 연속 2회 나오면 반환한다(`drained(samples, t0, 0)`). 지연 통계가 없으므로 confirm 후 대기는 두지 않는다. 판정 selftest: `parseCtlQueue` 파서와 interval 0 판정. 조건이 맞지 않으면 sys prop을 넘기지 않고 경고하며, 아래 (a) 폴백 경로를 쓴다.
+  - (a) **management 폴백 경로**: confirm 후 최소 1초를 기다린 뒤 표본을 모은다. 표본은 `{clientTimeMs, ready(passive declare), unacked(management)}`다. ready가 처음 0이 된 클라이언트 시각을 t0라 한다. **`clientTimeMs ≥ t0 + 통계 간격`**이고 `ready == 0 && unacked == 0`인 표본이, 서로 통계 간격 이상 떨어져 2회 연속 나오면 반환한다. management 응답에는 통계 갱신 시각 필드가 없으므로, 표본 시각은 클라이언트 수신 시각으로 정의한다. 판정 함수 `RabbitProbe.drained(samples, t0, intervalMs)` selftest 표 5건: 지연 표본 무시, 연속 2회, 중간 비0 리셋, t0 이전 무시, 간격 미달 연속.
   - (b) 타임아웃 메시지에 `consumers`와 `messages_unacknowledged`가 들어간다. 소비자가 0이면 "리스너 미기동"이 들어간다.
   - (c) 런타임: SlowRabbitListener에서 REQ-220(c)와 같은 10회 오판 0.
-  - (d) 통계 간격은 sys prop `test.rabbit.stats-interval-ms`(기본 500)로 받는다.
+  - (d) 통계 간격은 sys prop `test.rabbit.stats-interval-ms`(기본 500)로 받는다(폴백 경로 전용).
+  - (e) 실행기는 `--rabbit-url`이 compose rabbitmq를 가리키지 않으면 `test.rabbit.ctl-argv`를 넘기지 않고 경고한다(run-listener-tests selftest 두 분기).
 - 검증 레벨: selftest + E2E-L11
 
 ### REQ-224 — `RabbitProbe.subscribe(Route)`
@@ -649,7 +651,7 @@
 | REQ-220 | Kafka 장벽 | selftest `REQ-220[a-b]`, E2E-L11 `REQ-220c` | selftest/E2E | 🔴 planned |
 | REQ-221 | Kafka subscribe | selftest `REQ-221[a,c,d]`, E2E-L4 `REQ-221b`, E2E-L18 `REQ-221c`, E2E-L3 `REQ-221d` | selftest/E2E | 🔴 planned |
 | REQ-222 | Rabbit publish | selftest `REQ-222[a,c]`, E2E-L18 `REQ-222b` | selftest/E2E | 🔴 planned |
-| REQ-223 | Rabbit 장벽 | selftest `REQ-223[a,b,d]`, E2E-L11 `REQ-223c` | selftest/E2E | 🔴 planned |
+| REQ-223 | Rabbit 장벽 | generate-listener-tests selftest `REQ-223[a0,a,b,d]`, run-listener-tests selftest `REQ-223e`, E2E-L11 `REQ-223c` | selftest/E2E | 🔴 planned |
 | REQ-224 | Rabbit subscribe | selftest `REQ-224[a-b]`, E2E-L5 `REQ-224a`·`REQ-224c` | selftest/E2E | 🔴 planned |
 | REQ-225 | ListenerEnv | selftest `REQ-225[a-d]` | selftest | 🔴 planned |
 | REQ-226 | startIsolated | selftest `REQ-226[a-e]`, E2E-L6·L7 | selftest/E2E | 🔴 planned |
@@ -795,3 +797,9 @@ Claude Sonnet 19건(approved_with_conditions), GPT(kiro gpt-5.6-terra) 5건(appr
 | glm I14 표기 | 수용 | REQ-225d `0 ≤ n < 1000` |
 | glm I15 번호 재배열 | 반려 | ID 안정성(재번호 금지) 원칙 |
 | glm I16 추출 함수 목록 | 수용 | plan Task 9 Interfaces에 목록, REQ-238a에서 참조 |
+
+## 변경 이력
+
+- 2026-10-18 (Task 11 실측): REQ-223에 (a0) 실시간 `rabbitmqctl` 경로와 (e) 실행기 가드를 추가하고, 기존 (a)를 management 폴백으로 재정의했다. 근거: E2E-L11 Rabbit 진단 3/10(통계 표본 지연) → 실시간 경로 10/10. 분모 불변.
+- 2026-10-18 (Task 4): REQ-208c에 upsert 증감 집계·SELECT 전용 `uncertain` 규칙을 추가했다(구현 중 Ruling 역전파).
+- 2026-10-18 (Task 10): REQ-225a — `route()`를 `RabbitProbe.route`로 옮기고 `ListenerEnv`를 브로커 중립으로 만들었다. `ListenerEnv.awaitDb`를 추가했다.

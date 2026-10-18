@@ -1260,7 +1260,8 @@ fixture의 `retryingFactory`는 Boot `SimpleRabbitListenerContainerFactoryConfig
 | `test.kafka.bootstrap` | run-listener-tests / run-scheduled-job | KafkaProbe | `localhost:19092` |
 | `test.broker.url` | 동일 | RabbitProbe | `amqp://guest:guest@localhost:5673` |
 | `test.rabbit.mgmt-url` | 동일 | RabbitProbe | `http://localhost:15673` |
-| `test.rabbit.stats-interval-ms` | 동일 | RabbitProbe | `500` |
+| `test.rabbit.stats-interval-ms` | 동일 | RabbitProbe(management 폴백 경로) | `500` |
+| `test.rabbit.ctl-argv` | run-listener-tests(`--rabbit-url`이 compose rabbitmq일 때만) | RabbitProbe(실시간 경로) | 미설정 → management 폴백 |
 | `test.scheduled.extra-args` | run-scheduled-job | 2차 InvokeLauncher/ScheduledLauncher | 빈 값 |
 | `test.schema.*`, `test.db.admin.*`, `test.scheduled.launcher-class` | 2차와 동일 | TestSchema, ListenerLauncher | 2차 부록 A.2 |
 
