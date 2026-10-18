@@ -16,6 +16,7 @@
 from __future__ import annotations
 import argparse, base64, json, os, re, secrets, shutil, signal, socket, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid, zipfile
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from typing import NoReturn
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib.coverage_tools import (  # noqa: E402
@@ -370,8 +371,11 @@ class Gate:
         self.partition_counts = {}
 
     def describe(self, group: str) -> dict:
-        d = _run(kafka_cli(self.base, "kafka-consumer-groups.sh", "--describe", "--group", group), self.cwd, timeout=120)
-        s = _run(kafka_cli(self.base, "kafka-consumer-groups.sh", "--describe", "--group", group, "--state"), self.cwd, timeout=120)
+        """파티션 표 + --state 를 동시에 조회한다 (docker exec 마다 Kafka CLI JVM 기동 1~3초)."""
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fd = ex.submit(_run, kafka_cli(self.base, "kafka-consumer-groups.sh", "--describe", "--group", group), self.cwd, 120)
+            fs = ex.submit(_run, kafka_cli(self.base, "kafka-consumer-groups.sh", "--describe", "--group", group, "--state"), self.cwd, 120)
+            d, s = fd.result(), fs.result()
         return parse_group_describe("%s\n%s\n\n%s\n%s" % (d.stdout, d.stderr, s.stdout, s.stderr))
 
     def _counts(self, topics):
@@ -385,9 +389,15 @@ class Gate:
         return self.partition_counts
 
     def pending(self) -> list:
+        """group 별 describe 를 병렬로 돌린다 (직렬이면 group 6개 × 2회 × 1~3초 = 한 바퀴 ~20초). 판정·순서는 직렬과 같다."""
         out = []
-        for g, info in self.groups.items():
-            ok, why = group_ready(self.describe(g), info["topics"], info["reset"], self._counts(info["topics"]))
+        groups = list(self.groups.items())
+        for _g, info in groups:
+            self._counts(info["topics"])                                  # 파티션 수는 한 번만 (캐시)
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(groups)))) as ex:
+            described = list(ex.map(lambda gi: self.describe(gi[0]), groups))
+        for (g, info), parsed in zip(groups, described):
+            ok, why = group_ready(parsed, info["topics"], info["reset"], self._counts(info["topics"]))
             if not ok:
                 out.append("group %s (%s)" % (g, why))
         for (vhost, q) in self.queues:

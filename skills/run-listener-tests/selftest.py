@@ -244,6 +244,36 @@ check("REQ-232e: 다중 토픽 — extra_topics 의 파티션 미할당이면 �
       (False, True, True))
 _m2 = copy.deepcopy(ORDER); _m2["destination"]["extra_topics"] = ["orders-v2"]
 check("REQ-232e: 게이트 대상 토픽 = destination.name + extra_topics", rlt.Gate(["docker"], ".", "c", [_m2], None, 1).groups, {"order-svc": {"topics": ["orders", "orders-v2"], "reset": "latest"}})
+# 게이트 조회 병렬화 (Task 11 실측: group 6개 × describe 2회를 직렬로 docker exec 하면 한 바퀴 ~20초 → shared_ready_seconds 30초대)
+def _gate_parallel_case():
+    groups = ["g%d" % i for i in range(6)]
+    maps = [{"broker": "kafka", "group": {"id": g, "auto_offset_reset": "earliest"}, "destination": {"name": "t" + g}} for g in groups]
+    calls, orig = [], rlt._run
+
+    def fake_run(cmd, cwd=None, timeout=300, input_text=None):
+        time.sleep(0.3)
+        calls.append(cmd)
+        g = cmd[cmd.index("--group") + 1] if "--group" in cmd else None
+        if "--state" in cmd:
+            out = "GROUP COORDINATOR (ID) ASSIGNMENT-STRATEGY STATE #MEMBERS\n%s kafka:9092 (1) range Stable 1\n" % g
+        elif g:
+            out = "GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID\n%s t%s 0 - 0 - c1 /h c\n" % (g, g)
+        else:
+            out = "Topic: x PartitionCount: 1\n"
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+    rlt._run = fake_run
+    try:
+        gate = rlt.Gate(["docker"], ".", "c", maps, None, 1)
+        gate.partition_counts = {"t" + g: 1 for g in groups}
+        t0 = time.time()
+        pend = gate.pending()
+        return pend, time.time() - t0, len(calls)
+    finally:
+        rlt._run = orig
+
+
+_gp, _gt, _gn = _gate_parallel_case()
+check("REQ-232a(성능): 게이트 group describe 12회를 병렬 조회 — 결과 동일(전부 준비)·한 바퀴 < 직렬 합의 절반", (_gp, _gn, _gt < 0.3 * 12 / 2), ([], 12, True))
 check("REQ-236b·237a: filter_run_names — .T<run>·bbtg-probe-T<run> 만 (다른 runId·접두 충돌·공유 이름 제외)",
       run_resources.filter_run_names(["page-views.TR1AB120001", "page-views.TR1AB120001.DLT", "stats-svc-retry-0.TR1AB120001", "stats-svc-dlt.TR1AB120001",
                                       "bbtg-probe-TR1AB120001-3", "page-views.TR12AB120001", "bbtg-probe-TR12AB120001-1", "orders", "order-svc", "x.TR1AB12000"], "R1"),
