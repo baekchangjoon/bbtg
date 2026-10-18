@@ -334,6 +334,7 @@ def render_compose_listener(db_type, launcher_class, db_name, db_user, db_passwo
     """spec §4.5: db + wiremock + 브로커 + listener + listener-isolated 전체 compose 레시피."""
     if db_type == "postgresql":
         head = ("services:\n  db:\n    image: %s\n    environment: { POSTGRES_DB: %s, POSTGRES_USER: %s, POSTGRES_PASSWORD: %s }\n%s"
+                "    volumes: [\"./init-db:/docker-entrypoint-initdb.d:ro\"]\n"
                 "    healthcheck: { test: [\"CMD-SHELL\", %s], interval: 3s, timeout: 3s, retries: 60 }\n"
                 "  wiremock:\n    image: wiremock/wiremock:3.5.4\n%s"
                 % (DB_MATRIX["postgresql"]["image"], _yaml_str(db_name), _yaml_str(db_user), _yaml_str(db_password),

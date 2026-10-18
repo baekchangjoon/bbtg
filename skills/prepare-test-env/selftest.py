@@ -416,13 +416,16 @@ _lpge = pte.TestEnvDetector(_lpg_root).analyze()
 check("REQ-218a / REQ-274: PostgreSQL → listener 있음(postgresql URL), listener-isolated 없음, 경고 있음",
       ("jdbc:postgresql://db:5432/appdb" in _l_svc(_lpge, "listener"), "listener-isolated" in _lpge["compose_recipe"]["services"],
        "PostgreSQL — isolated_instance 미지원(listener-isolated 생략)" in _lpge["listener"].get("warnings", []),
-       "listener-isolated" in _lpge["recipes"]["compose_listener"], "postgres:16" in _lpge["recipes"]["compose_listener"]),
-      (True, False, True, False, True))
+       "listener-isolated" in _lpge["recipes"]["compose_listener"], "postgres:16" in _lpge["recipes"]["compose_listener"],
+       '"./init-db:/docker-entrypoint-initdb.d:ro"' in _lpge["recipes"]["compose_listener"]),
+      (True, False, True, False, True, True))
 if _sh.which("docker"):
     with tempfile.TemporaryDirectory() as _cd4:
         (Path(_cd4) / "c.yml").write_text(_lpge["recipes"]["compose_listener"], encoding="utf-8")
         _cfg4 = _spr.run(["docker", "compose", "-f", str(Path(_cd4) / "c.yml"), "--profile", "listener", "config", "--no-interpolate", "--format", "json"], capture_output=True, text=True)
         check("REQ-274: PostgreSQL compose_listener docker 파싱", sorted(_js.loads(_cfg4.stdout)["services"]) if _cfg4.returncode == 0 else _cfg4.stderr[-300:], ["db", "kafka", "listener", "wiremock"])
+        _vols = [v.get("target") for v in _js.loads(_cfg4.stdout)["services"]["db"].get("volumes", [])] if _cfg4.returncode == 0 else []
+        check("REQ-274: PostgreSQL db 에 init-db bind 마운트", _vols, ["/docker-entrypoint-initdb.d"])
 
 def main():
     failed = [r for r in _results if not r[1]]
