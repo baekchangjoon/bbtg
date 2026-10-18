@@ -1,11 +1,11 @@
 # 리스너(Kafka/RabbitMQ) 블랙박스 E2E 수용 테스트
 
-`run_e2e.py`는 리스너 블랙박스 지원 기능(3차 3a)의 외부 루프 수용 테스트다. 각 단언은 `REQ-ID: 케이스 설명 ... PASS|FAIL` 형식으로 출력하며, REQ-ID는 하위 기준 단위(예: `REQ-219b`)다. 요구 기능이 구현되기 전에는 FAIL(red)이 정상이며, 단언을 약화해 통과시키지 않는다.
+`run_e2e.py`는 리스너(Kafka/RabbitMQ) 블랙박스 지원 기능의 외부 루프 수용 테스트다. 각 단언은 `REQ-ID: 케이스 설명 ... PASS|FAIL` 형식으로 출력하며, REQ-ID는 하위 기준 단위(예: `REQ-219b`)다. 요구 기능이 구현되기 전에는 FAIL(red)이 정상이며, 단언을 약화해 통과시키지 않는다.
 
 ## 전제
 
 - Docker, JDK 17, Maven이 설치되어 있어야 한다. JDK는 `BBTG_E2E_JAVA_HOME`으로 지정할 수 있다.
-- 포트 13307(MySQL), 9091(WireMock), 19092(Kafka), 5673/15673(RabbitMQ)이 비어 있어야 한다.
+- 포트 13307(MySQL), 9091(WireMock), 19092(Kafka), 5673/15673(RabbitMQ)이 비어 있어야 한다. 하나라도 사용 중이면 스크립트가 실패한다.
 - `examples/listener/`(고정 산출물)가 있어야 한다. 없으면 워크스페이스가 필요한 케이스는 모두 FAIL로 기록하고 Docker는 호출하지 않는다.
 - E2E-L14, L15, L16, docs_check는 워크스페이스를 만들지 않는다. L16은 하위 E2E를 서브프로세스로 실행하므로 Docker가 필요하다.
 - 소요 시간 단축: L16 의 비-Docker 회귀(run_tests·run_selftests·compileall)는 실행 시작 때 백그라운드로 돌고 L16 에서 판정한다. `--all` 에서는 L3·L4·L5·L17 의 공유 모드 4클래스를 실행기 1회로 함께 돌리고 클래스별 surefire 결과로 판정한다(단독 케이스는 그 클래스만 실행). `--bundle` 을 주면 `--all` 이 아니어도 묶음으로 판정한다. 묶음·단독 모두 호출 직전에 surefire 리포트를 지우고, 묶음 결과는 클래스별 최소 테스트 수(5/5/3/3)와 실행기 실패 집계가 XML 과 맞을 때만 쓴다. 리포트 선택·병합 함수는 `python3 tests/e2e/listener/run_e2e.py --self-check`(Docker 불필요)로 검사한다.

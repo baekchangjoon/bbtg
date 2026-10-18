@@ -172,8 +172,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/assess-coverage/cli.py --classes PaymentLis
 
 ## E2E 결과
 
-`python3 tests/e2e/listener/run_e2e.py --all` (2026-10-18, RUN_ID `fc22f6`, 전체 2058초 ≤ 2400초).
-E2E-L1~L14·L17~L19 PASS. E2E-L15·L16·docs_check 는 루트 README·plugin.json·ci.yml·1·2차 E2E 기대값 갱신(별도 작업) 전이라 FAIL 이다.
+`python3 tests/e2e/listener/run_e2e.py --all` (2026-10-18, RUN_ID `63d1b4`, 전체 2080초 ≤ 2400초).
+모든 케이스(E2E-L1~L19, L15·L16·docs_check 포함) PASS, 누수 0건.
 
 | 항목 | 값 |
 |---|---|
@@ -188,4 +188,4 @@ E2E-L1~L14·L17~L19 PASS. E2E-L15·L16·docs_check 는 루트 README·plugin.jso
 
 소요 시간의 대부분은 실행기 호출 수다(호출 1회 약 45~60초: 이미지 빌드·공유 SUT 기동·테스트 JVM·정리).
 그래서 E2E 는 L11 을 클래스당 1회 호출로 돌리고, `--all` 에서 L3·L4·L5·L17 의 공유 모드 4클래스를 한 호출로 묶어 클래스별로 판정하며,
-L16 의 비-Docker 회귀(run_tests·run_selftests·compileall)를 시작 때 백그라운드로 돌린다(첫 측정 3296초 → 2058초).
+L16 의 비-Docker 회귀(run_tests·run_selftests·compileall)를 시작 때 백그라운드로 돌린다(첫 측정 3296초 → 2080초).

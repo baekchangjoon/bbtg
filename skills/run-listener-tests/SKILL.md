@@ -48,7 +48,7 @@ metadata:
    python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-listener-tests/cli.py \
      --project-dir . --docker-compose docker/docker-compose.yml --project-name myapp \
      --test-classes OrderEventListenerOnOrderCreatedListenerBlackBoxTest --base-package com.example.order \
-     --db-url jdbc:mysql://localhost:13307/orderdb --db-admin-user root --db-admin-password … \
+     --db-url jdbc:mysql://localhost:13307/orderdb --db-admin-user root --db-admin-password <password> \
      --kafka-bootstrap localhost:19092 --rabbit-url amqp://guest:guest@localhost:5673 --rabbit-mgmt-url http://localhost:15673 \
      --wiremock-url http://localhost:9091
    ```
@@ -142,7 +142,7 @@ SUT fat jar 의 `BOOT-INF/lib/*.jar` + `BOOT-INF/classes` 를 classpath 로 `jav
 | `--no-shared` | 공유 SUT 를 띄우지 않음(공유 모드 테스트가 있으면 종료 코드 3) |
 | `--allow-external-broker` | compose 밖 브로커 허용(경고는 출력) |
 | `--precreate-topics` / `--no-precreate-topics` | 토픽 사전 생성 on(기본)/off |
-| `--prop --KEY=VALUE` | 공유 SUT 기동 인자 추가(반복 가능, `--prop=--app.x=1` 또는 `--prop app.x=1`). 같은 키의 `shared_overrides` 를 대체(경고) |
+| `--prop KEY=VALUE` | 공유 SUT 기동 인자 추가(반복 가능, 예: `--prop app.x=1`; 값이 `--` 로 시작하는 `--prop=--app.x=1` 형태도 받으며 앞의 `--` 는 없으면 자동으로 붙는다). 같은 키의 `shared_overrides` 를 대체(경고) |
 | `--keep-infra` | 실행기가 띄운 기반 서비스도 남김 |
 | `--batch-map-dir` | batch-map 디렉터리 (기본 `.bbtg/artifacts/batch-map`) |
 

@@ -736,7 +736,7 @@ def parse_args(argv=None):
     ap.add_argument("--precreate-topics", dest="precreate_topics", action="store_true", default=True,
                     help="입력·DLT·회신 토픽을 --if-not-exists 로 멱등 생성 (기본 on, 새로 만든 토픽만 종료 시 삭제)")
     ap.add_argument("--no-precreate-topics", dest="precreate_topics", action="store_false")
-    ap.add_argument("--prop", action="append", default=[], metavar="--KEY=VALUE", help="공유 SUT 기동 인자 추가 (반복 가능, 예: --prop=--app.x=1)")
+    ap.add_argument("--prop", action="append", default=[], metavar="KEY=VALUE", help="공유 SUT 기동 인자 추가 (반복 가능, 예: --prop app.x=1 또는 --prop=--app.x=1)")
     ap.add_argument("--keep-infra", action="store_true", help="실행기가 띄운 기반 서비스(db·wiremock·kafka·rabbitmq)도 종료 시 남긴다")
     ap.add_argument("--batch-map-dir", default=BATCH_MAP_DIR, help="batch-map 디렉터리 (기본 .bbtg/artifacts/batch-map)")
     return ap.parse_args(argv)
