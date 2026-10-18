@@ -277,6 +277,30 @@ class SettleSchedulerSettleDailyScheduledBlackBoxTest {
 }
 ```
 
+## scheduledPublish: 스케줄 작업이 발행하는 메시지의 관측 (Kafka 만)
+
+`plan-tests --entry-kind scheduled` 가 `scheduledPublish_<method>` 케이스를 계획에 넣은 경우(진입점 호출 트리에 `KafkaTemplate.send` 등 `find-external-calls` 의 `event_publish` 가 있을 때)에만 만든다. 계획에 없으면 만들지 않는다.
+
+1. 지원 클래스 `KafkaProbe`, `ListenerEnv` 를 `skills/generate-listener-tests/templates/` 에서 같은 패키지로 복사한다(`package ${PACKAGE};` 치환). `kafka-clients` 가 test classpath 에 있는지 검사하고, 없으면 `generate-listener-tests/SKILL.md` §테스트 의존 검사의 Maven/Gradle 문구를 안내한 뒤 멈춘다. 빌드 파일을 자동으로 수정하지 않는다.
+2. 순서는 `TestSchema` → setup(tid 값 포함) → `kafka.subscribe(topic)` → `InvokeLauncher.launch(…)` → `invoke().ok()` → `awaitRecord(r -> r.value().contains(tid), Duration.ofSeconds(N))` 로 페이로드 단언 + 업무 DB 상태 단언(SB2: DB 단언은 여전히 1개 이상 필요). `subscribe` 는 런처보다 먼저 와야 한다(SB5).
+3. 브로커 sys prop `test.kafka.bootstrap`(기본 `localhost:19092`)은 `run-scheduled-job` 이 전달한다. 프로브 자원(`bbtg-probe-T<runId>`)은 누수 검사 대상이다.
+4. **Rabbit 발행**(`RabbitTemplate.convertAndSend`)은 exchange·routing key 를 `find-external-calls` 가 보존하지 않아 관측하지 않는다. "관측 미지원 — DB 단언만" note 를 남기고 DB 단언만 만든다.
+
+```java
+try (TestSchema s = TestSchema.create(tid);
+     KafkaProbe kafka = KafkaProbe.open(tid)) {
+    s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", Map.of("TID", tid));
+    try (KafkaProbe.Subscription out = kafka.subscribe("settle.completed")) {          // 호출 전에 구독
+        InvokeLauncher.Result r = InvokeLauncher.launch(tid, "com.example.settle.schedule.SettleScheduler#settleDaily",
+                List.of("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
+        assertTrue(r.invoke().ok(), r.stderr());
+        KafkaProbe.Rec rec = out.awaitRecord(x -> x.value().contains(tid), Duration.ofSeconds(30));
+        assertTrue(rec.value().contains("\"status\":\"DONE\""));
+        assertEquals(3, s.db().count("SELECT COUNT(*) FROM SETTLEMENT WHERE status = 'DONE'"));
+    }
+}
+```
+
 ## B5: 정적 검증
 
 ```bash
