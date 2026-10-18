@@ -376,6 +376,9 @@ def mutation_verdict(ws):
     test_cmd = " ".join(shlex.quote(c) for c in runner_cmd(ws, ORDER, ["--no-coverage"]))
     p = sh([sys.executable, str(SKILLS / "assess-mutation" / "cli.py"), "run",
             "--file", "src/main/java/com/example/order/listener/OrderEventListener.java", "--method", "onOrderCreated", "--max-mutants", "8",
+            # 등가 뮤턴트 제외: @Transactional(L19) 제거는 관측 불가 — 쓰기는 upsert 1문장이고 그 뒤에 예외가 없어 롤백할 것이 없다
+            # (KafkaTransactionManager 도 없음). assess-mutation 의 --exclude 는 등가 뮤턴트 제외용이다 (Task 11 실측: 유일한 생존 최고위험 뮤턴트)
+            "--exclude", "REMOVE_ANNOTATION:19",
             "--build-cmd", "mvn -q -DskipTests package",
             "--restart-cmd", "docker compose -f %s -p %s build listener listener-isolated" % (COMPOSE_FILE, COMPOSE_PROJECT),
             "--test-cmd", test_cmd, "--work-dir", "."], ws, timeout=3600, env=java_env())
