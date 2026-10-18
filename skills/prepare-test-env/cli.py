@@ -177,10 +177,116 @@ def _yaml_str(value) -> str:
     return re.sub("[\x7f-\x9f\u2028\u2029\ufeff]", lambda m: "\\u%04x" % ord(m.group()), text)
 
 
-def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_password, publish_ports=True) -> str:
+DEFAULT_KAFKA_HOST_PORT = 19092
+DEFAULT_RABBIT_HOST_PORT = 5673
+DEFAULT_RABBIT_MGMT_HOST_PORT = 15673
+
+
+def _spring_env_name(config_key: str) -> str:
+    """spring.kafka.consumer.bootstrap-servers -> SPRING_KAFKA_CONSUMER_BOOTSTRAP_SERVERS"""
+    return re.sub(r"[.\-]", "_", config_key).upper()
+
+
+def render_kafka_block(host_port=DEFAULT_KAFKA_HOST_PORT, publish_ports=True) -> str:
+    """spec §4.5 kafka 서비스 블록 (KRaft 단일 노드)."""
+    ports = '    ports: ["%d:%d"]\n' % (host_port, host_port) if publish_ports else ""
+    return (
+        "  kafka:\n    image: apache/kafka:3.8.0\n    environment:\n"
+        "      KAFKA_NODE_ID: 1\n"
+        "      KAFKA_PROCESS_ROLES: broker,controller\n"
+        "      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:%d,CONTROLLER://:9093\n"
+        "      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:%d\n"
+        "      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT\n"
+        "      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL\n"
+        "      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER\n"
+        "      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093\n"
+        "      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1\n"
+        "      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1\n"
+        "      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1\n"
+        "      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0\n"
+        "      KAFKA_AUTO_CREATE_TOPICS_ENABLE: \"true\"\n%s"
+        "    healthcheck: { test: [\"CMD-SHELL\", \"/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list\"], interval: 5s, retries: 24 }\n"
+        % (host_port, host_port, ports))
+
+
+def render_rabbit_block(host_port=DEFAULT_RABBIT_HOST_PORT, mgmt_host_port=DEFAULT_RABBIT_MGMT_HOST_PORT, publish_ports=True) -> str:
+    """spec §4.5 rabbitmq 서비스 블록 (통계 수집 주기 500ms)."""
+    ports = '    ports: ["%d:5672", "%d:15672"]\n' % (host_port, mgmt_host_port) if publish_ports else ""
+    return (
+        "  rabbitmq:\n    image: rabbitmq:3.13-management\n    environment:\n"
+        "      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: \"-rabbit collect_statistics_interval 500\"\n%s"
+        "    healthcheck: { test: [\"CMD\", \"rabbitmq-diagnostics\", \"-q\", \"ping\"], interval: 5s, retries: 24 }\n" % ports)
+
+
+def _broker_env_lines(broker) -> str:
+    """앱 컨테이너용 브로커 접속 env. broker = {"kafka": [config_keys]|None, "rabbitmq": [config_keys]|None}."""
+    if not broker:
+        return ""
+    lines = []
+    kafka_keys = broker.get("kafka")
+    if kafka_keys is not None:
+        names = ["SPRING_KAFKA_BOOTSTRAP_SERVERS"]
+        for key in kafka_keys:                      # consumer/producer 로 나뉜 키도 모두 덮는다
+            name = _spring_env_name(key)
+            if name not in names:
+                names.append(name)
+        lines += ["      %s: %s\n" % (name, _yaml_str("kafka:9092")) for name in names]
+    rabbit_keys = broker.get("rabbitmq")
+    if rabbit_keys is not None:
+        if "spring.rabbitmq.addresses" in rabbit_keys:
+            lines.append("      SPRING_RABBITMQ_ADDRESSES: %s\n" % _yaml_str("rabbitmq:5672"))
+        else:
+            lines.append("      SPRING_RABBITMQ_HOST: %s\n      SPRING_RABBITMQ_PORT: %s\n" % (_yaml_str("rabbitmq"), _yaml_str("5672")))
+    return "".join(lines)
+
+
+def _depends_on(broker) -> str:
+    items = ["db: { condition: service_healthy }"]
+    if broker and broker.get("kafka") is not None:
+        items.append("kafka: { condition: service_healthy }")
+    if broker and broker.get("rabbitmq") is not None:
+        items.append("rabbitmq: { condition: service_healthy }")
+    return "{ " + ", ".join(items) + " }"
+
+
+def render_broker_blocks(broker, host_ports=None, publish_ports=True) -> str:
+    host_ports = host_ports or {}
+    text = ""
+    if broker and broker.get("kafka") is not None:
+        text += render_kafka_block(host_ports.get("kafka", DEFAULT_KAFKA_HOST_PORT), publish_ports)
+    if broker and broker.get("rabbitmq") is not None:
+        text += render_rabbit_block(host_ports.get("rabbit", DEFAULT_RABBIT_HOST_PORT),
+                                    host_ports.get("rabbit_mgmt", DEFAULT_RABBIT_MGMT_HOST_PORT), publish_ports)
+    return text
+
+
+def _app_env(db_type, db_name, db_user, db_password) -> str:
+    tz_param = "timezone=UTC" if db_type == "mariadb" else "connectionTimeZone=UTC"
+    return ("      TZ: UTC\n      SPRING_DATASOURCE_URL: %s\n      SPRING_DATASOURCE_USERNAME: %s\n"
+            "      SPRING_DATASOURCE_PASSWORD: %s\n"
+            % (_yaml_str("jdbc:%s://db:3306/%s?%s" % (db_type, db_name, tz_param)), _yaml_str(db_user), _yaml_str(db_password)))
+
+
+def render_listener_blocks(db_type, launcher_class, db_name, db_user, db_password, broker) -> dict:
+    """spec §4.5: listener(원 entrypoint) + listener-isolated(PropertiesLauncher). 이름 -> YAML 블록."""
+    env = _app_env(db_type, db_name, db_user, db_password) + _broker_env_lines(broker) + "      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n"
+    head = ("    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [listener]\n    restart: \"no\"\n"
+            "    depends_on: %s\n    environment:\n%s" % (_depends_on(broker), env))
+    return {
+        "listener": ("  listener:\n" + head + "    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\"]\n"
+                     "    entrypoint: [\"java\", \"-jar\", \"/app/app.jar\"]\n"),
+        "listener-isolated": ("  listener-isolated:\n" + head +
+                              "    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\", \"./bbtg-override:/bbtg:ro\"]\n"
+                              "    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=%s\", \"%s\"]\n" % (LOADER_PATH, launcher_class)),
+    }
+
+
+def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_password, publish_ports=True,
+                             broker=None, host_ports=None) -> str:
     """spec §4.5: db + wiremock + scheduled(원 entrypoint) + scheduled-inject(PropertiesLauncher) compose 레시피.
 
     publish_ports=False 는 --probe-startup 이 호스트 포트(13307/9091)와 충돌하지 않도록 쓴다.
+    broker 가 주어지면(브로커 탐지) 두 서비스에 브로커 env·depends_on 을 붙이고 브로커 서비스 블록도 함께 낸다.
     """
     image = DB_MATRIX.get(db_type, DB_MATRIX["mysql"])["image"]
     if db_type == "mariadb":                       # MariaDB 11: healthcheck.sh, collation 이름·TZ 파라미터가 다르다
@@ -195,6 +301,9 @@ def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_passw
     env = ("      TZ: UTC\n      SPRING_DATASOURCE_URL: %s\n      SPRING_DATASOURCE_USERNAME: %s\n"
            "      SPRING_DATASOURCE_PASSWORD: %s\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n"
            % (_yaml_str("jdbc:%s://db:3306/%s?%s" % (db_type, db_name, tz_param)), _yaml_str(db_user), _yaml_str(db_password)))
+    if broker:   # env 의 JAVA_TOOL_OPTIONS 앞에 끼워 넣어 순서를 유지한다
+        env = env.replace("      JAVA_TOOL_OPTIONS:", _broker_env_lines(broker) + "      JAVA_TOOL_OPTIONS:", 1)
+    depends = _depends_on(broker) if broker else "{ db: { condition: service_healthy } }"
     db_ports = '    ports: ["13307:3306"]\n' if publish_ports else ""
     wm_ports = '    ports: ["9091:8080"]\n' if publish_ports else ""
     return (
@@ -204,14 +313,23 @@ def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_passw
         "    healthcheck: %s\n"
         "  wiremock:\n    image: wiremock/wiremock:3.5.4\n%s"
         "  scheduled:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [scheduled]\n    restart: \"no\"\n"
-        "    depends_on: { db: { condition: service_healthy } }\n    environment:\n%s"
+        "    depends_on: %s\n    environment:\n%s"
         "    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\"]\n"
         "    entrypoint: [\"java\", \"-jar\", \"/app/app.jar\"]\n"
         "  scheduled-inject:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [scheduled]\n    restart: \"no\"\n"
-        "    depends_on: { db: { condition: service_healthy } }\n    environment:\n%s"
+        "    depends_on: %s\n    environment:\n%s"
         "    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\", \"./bbtg-override:/bbtg:ro\"]\n"
-        "    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=%s\", \"%s\"]\n"
-        % (image, db_cmd, _yaml_str(db_name), _yaml_str(db_user), _yaml_str(db_password), db_ports, health, wm_ports, env, env, LOADER_PATH, launcher_class))
+        "    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=%s\", \"%s\"]\n%s"
+        % (image, db_cmd, _yaml_str(db_name), _yaml_str(db_user), _yaml_str(db_password), db_ports, health, wm_ports,
+           depends, env, depends, env, LOADER_PATH, launcher_class, render_broker_blocks(broker, host_ports, publish_ports)))
+
+
+def render_compose_listener(db_type, launcher_class, db_name, db_user, db_password, broker, host_ports=None, publish_ports=True) -> str:
+    """spec §4.5: db + wiremock + 브로커 + listener + listener-isolated 전체 compose 레시피."""
+    base = render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_password, publish_ports)
+    head = base[:base.index("  scheduled:\n")]            # services: + db + wiremock
+    blocks = render_listener_blocks(db_type, launcher_class, db_name, db_user, db_password, broker)
+    return head + render_broker_blocks(broker, host_ports, publish_ports) + blocks["listener"] + blocks["listener-isolated"]
 
 
 def quartz_jar_candidates(version=None) -> list:
@@ -318,8 +436,10 @@ def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None) -
 
 
 class TestEnvDetector:
-    def __init__(self, project_root: Path):
+    def __init__(self, project_root: Path, kafka_host_port: int = DEFAULT_KAFKA_HOST_PORT,
+                 rabbit_host_port: int = DEFAULT_RABBIT_HOST_PORT, rabbit_mgmt_host_port: int = DEFAULT_RABBIT_MGMT_HOST_PORT):
         self.root = project_root
+        self.host_ports = {"kafka": kafka_host_port, "rabbit": rabbit_host_port, "rabbit_mgmt": rabbit_mgmt_host_port}
         self.build_system = "unknown"
         self.build_content = ""
         self.pom_content = ""  # root pom only (no parent)
@@ -679,6 +799,7 @@ class TestEnvDetector:
                 "detected_by": "build" if in_build else "config",
                 "app_config_key": next((k for k in spec["config_keys"]
                                         if self._config_get(k)), spec["config_keys"][0]),
+                "app_config_keys": [k for k in spec["config_keys"] if self._config_get(k)] or [spec["config_keys"][0]],
                 "app_config_value": configured,
                 "compose_service": spec["compose_service"],
                 "default_port": spec["default_port"],
@@ -806,7 +927,42 @@ class TestEnvDetector:
                 found.append({"bean": m.group(2), "qualifier": q.group(1) if q else None})
         return found
 
-    def detect_scheduling(self, db: dict, batch=None):
+    _LISTENER_RE = re.compile(r"@(?:KafkaListener|RabbitListener)\b")
+
+    def detect_listener(self, brokers: list, db: dict, sources: dict, launcher_class: str):
+        """Kafka/RabbitMQ 브로커 compose 블록과 listener 서비스 레시피. 지원 브로커가 없으면 (None, None)."""
+        broker = {}
+        for b in brokers:
+            if b["type"] in ("kafka", "rabbitmq"):
+                broker[b["type"]] = list(b["app_config_keys"])
+        if not broker:
+            return None, None
+        present = any(self._LISTENER_RE.search(text) for text in sources.values())
+        services = {}
+        blocks = render_broker_blocks(broker, self.host_ports)
+        for name in ("kafka", "rabbitmq"):
+            if name in broker:
+                start = blocks.index("  %s:\n" % name)
+                nxt = [blocks.index("  %s:\n" % other) for other in ("kafka", "rabbitmq") if other != name and other in broker and blocks.index("  %s:\n" % other) > start]
+                services[name] = blocks[start:(min(nxt) if nxt else len(blocks))]
+        warnings = []
+        recipes = {}
+        db_type = db.get("type")
+        if present and db_type in ("mysql", "mariadb"):
+            url = db.get("url") or ""
+            name = re.search(r"jdbc:\w+://[^/]+/(\w+)", url)
+            args = (db_type, launcher_class, name.group(1) if name else "appdb", db.get("username") or "app_user", db.get("password") or "app_pass")
+            services.update(render_listener_blocks(*args, broker))
+            recipes["compose_listener"] = render_compose_listener(*args, broker, self.host_ports)
+        elif present:
+            warnings.append("listener 서비스 레시피는 MySQL/MariaDB 만 생성 — %s 는 사용자가 채운다" % (db_type or "unknown"))
+        listener = {"present": present, "brokers": [t for t in ("kafka", "rabbitmq") if t in broker],
+                    "launcher_class": launcher_class, "compose_services": [n for n in ("listener", "listener-isolated") if n in services]}
+        if warnings:
+            listener["warnings"] = warnings
+        return listener, {"services": services, "recipes": recipes, "broker": broker}
+
+    def detect_scheduling(self, db: dict, batch=None, broker=None):
         """스케줄 관련 섹션 묶음. 스케줄 신호가 전혀 없으면 None (1차 산출물을 바꾸지 않는다)."""
         sources = self._java_sources()
         classes, rows, warnings = [], [], []
@@ -856,7 +1012,8 @@ class TestEnvDetector:
             name = re.search(r"jdbc:\w+://[^/]+/(\w+)", url)
             recipes["compose_scheduled"] = render_compose_scheduled(
                 db_type, scheduled["launcher_class"], name.group(1) if name else "appdb",
-                db.get("username") or "app_user", db.get("password") or "app_pass")
+                db.get("username") or "app_user", db.get("password") or "app_pass",
+                broker=broker, host_ports=self.host_ports)
         else:
             scheduled["warnings"].append("compose 레시피는 MySQL/MariaDB 만 생성 — %s 는 사용자가 채운다(lock 모드)" % (db_type or "unknown"))
         return {
@@ -883,7 +1040,11 @@ class TestEnvDetector:
         db = self.detect_database()
         brokers = self.detect_brokers()
         batch = self.detect_batch(db)
-        sched = self.detect_scheduling(db, batch)
+        broker = {b["type"]: list(b["app_config_keys"]) for b in brokers if b["type"] in ("kafka", "rabbitmq")} or None
+        sched = self.detect_scheduling(db, batch, broker)
+        _, ds_mod = self._load_inspect_modules()
+        boot_version = ds_mod._boot_version(self.build_content) if ds_mod is not None else "unknown"
+        listener, listener_recipe = self.detect_listener(brokers, db, self._java_sources(), scheduled_launcher_class(boot_version))
 
         # Base package from source tree
         base_package = self._detect_base_package()
@@ -955,6 +1116,11 @@ class TestEnvDetector:
                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
         }
+        if listener is not None:
+            # 지원 브로커(Kafka/RabbitMQ)가 있을 때만 새 키를 넣는다 — 브로커 없는 프로젝트의 산출물은 불변
+            result["listener"] = listener
+            result["compose_recipe"] = {"services": listener_recipe["services"]}
+            result["docker_compose"]["services"].extend(listener["compose_services"])
         if sched is not None:
             # 스케줄 신호가 있을 때만 새 키를 넣는다 — 1차(배치) 산출물은 바이트 단위로 불변
             recipes = sched.pop("recipes")
@@ -968,6 +1134,8 @@ class TestEnvDetector:
                 "(profiles: [scheduled], 장기 실행·restart no)와 db --default-time-zone=+00:00 을 반영한다.")
             if recipes:
                 result["recipes"] = recipes
+        if listener is not None and listener_recipe["recipes"]:
+            result.setdefault("recipes", {}).update(listener_recipe["recipes"])
         return result
 
     def _detect_base_package(self) -> str:
@@ -1002,6 +1170,9 @@ if __name__ == "__main__":
     parser.add_argument("--path", required=True, help="Project root path")
     parser.add_argument("--write-ddl", metavar="DIR", help="02-shedlock.sql 과 (jdbc job store) 03-quartz-<db>.sql 을 DIR 에 쓴다")
     parser.add_argument("--quartz-version", help="quartz jar 버전 고정(미지정 시 빌드 파일에서 해석, 실패하면 최신 jar)")
+    parser.add_argument("--kafka-host-port", type=int, default=DEFAULT_KAFKA_HOST_PORT, help="Kafka EXTERNAL 호스트 포트 (기본 19092)")
+    parser.add_argument("--rabbit-host-port", type=int, default=DEFAULT_RABBIT_HOST_PORT, help="RabbitMQ AMQP 호스트 포트 (기본 5673)")
+    parser.add_argument("--rabbit-mgmt-host-port", type=int, default=DEFAULT_RABBIT_MGMT_HOST_PORT, help="RabbitMQ management 호스트 포트 (기본 15673)")
     args = parser.parse_args()
 
     root = Path(args.path).resolve()
@@ -1009,7 +1180,7 @@ if __name__ == "__main__":
         print(json.dumps({"error": f"Invalid path: {args.path}"}))
         sys.exit(1)
 
-    detector = TestEnvDetector(root)
+    detector = TestEnvDetector(root, args.kafka_host_port, args.rabbit_host_port, args.rabbit_mgmt_host_port)
     result = detector.analyze()
     print(json.dumps(result, indent=2, ensure_ascii=False))
     save_artifact(result, root)

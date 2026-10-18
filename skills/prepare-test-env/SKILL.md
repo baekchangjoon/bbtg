@@ -118,6 +118,24 @@ batch:
   entrypoint: ["java", "-jar", "/app/app.jar"]
 ```
 
+## 리스너 섹션 (Kafka / RabbitMQ)
+
+`brokers[]`에 `kafka` 또는 `rabbitmq`가 있으면 산출물에 아래 키가 생깁니다. 지원 브로커가 없으면 키를 추가하지 않습니다.
+
+| 키 | 내용 |
+|---|---|
+| `brokers[].app_config_keys[]` | 앱에 실제 설정된 접속 키 전부(기존 `app_config_key`는 유지). 설정이 없으면 기본 키 1개 |
+| `listener` | `present`(`@KafkaListener`/`@RabbitListener` 존재), `brokers`, `launcher_class`(2차 값), `compose_services` |
+| `compose_recipe.services` | 서비스명 -> YAML 블록 텍스트: `kafka`, `rabbitmq`, (리스너가 있고 MySQL/MariaDB면) `listener`, `listener-isolated` |
+| `recipes.compose_listener` | db + wiremock + 브로커 + 리스너 서비스를 합친 전체 compose 레시피 |
+
+- `kafka`: `apache/kafka:3.8.0` KRaft 단일 노드, `INTERNAL://kafka:9092`·`EXTERNAL://localhost:<kafka-host-port>`, `KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0`.
+- `rabbitmq`: `rabbitmq:3.13-management`, `collect_statistics_interval 500`.
+- `listener`: 원래 entrypoint(`java -jar /app/app.jar`), `profiles: [listener]`. `listener-isolated`: 2차 `scheduled-inject`와 같은 PropertiesLauncher entrypoint와 `./bbtg-override:/bbtg:ro`.
+- 두 서비스 env: `SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092`(consumer/producer로 나뉜 키는 해당 `SPRING_KAFKA_*_BOOTSTRAP_SERVERS`도 추가), `SPRING_RABBITMQ_HOST: rabbitmq`·`SPRING_RABBITMQ_PORT: "5672"`. 앱이 `spring.rabbitmq.addresses`를 쓰면 `SPRING_RABBITMQ_ADDRESSES: rabbitmq:5672`로 바꾼다.
+- 브로커가 탐지되면 `recipes.compose_scheduled`의 `scheduled`/`scheduled-inject`에도 같은 env와 브로커 `depends_on`이 붙고 브로커 블록이 함께 나온다. 브로커가 없으면 2차 레시피는 그대로다.
+- 호스트 포트 인자: `--kafka-host-port`(19092), `--rabbit-host-port`(5673), `--rabbit-mgmt-host-port`(15673).
+
 ## 스케줄 섹션 (`@Scheduled` / Quartz / ShedLock)
 
 `@EnableScheduling`, `@Scheduled` 메서드·Quartz JobDetail 빈(`inspect-batch/detect_sched.py`의 `scan_scheduled` 재사용),

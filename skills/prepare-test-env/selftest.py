@@ -331,6 +331,80 @@ _bm = Path.home() / ".m2/repository/org/springframework/boot/spring-boot-depende
 if _bm.is_file():
     check("Quartz 버전: Boot 3.2.5 관리값", pte.resolve_quartz_version("", "3.2.5"), "2.3.2")
 
+# ---- Task 5: 브로커 compose 블록 · 리스너 서비스 · 스케줄 서비스 브로커 env (REQ-217, REQ-218) ----
+_L_POM = ("<project><artifactId>l</artifactId><parent><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent><dependencies>"
+          "<dependency><artifactId>mysql-connector-j</artifactId></dependency>%s</dependencies></project>")
+_L_KAFKA_DEP = "<dependency><artifactId>spring-kafka</artifactId></dependency>"
+_L_RABBIT_DEP = "<dependency><artifactId>spring-boot-starter-amqp</artifactId></dependency>"
+_L_SRC_KAFKA = "package a; import org.springframework.kafka.annotation.KafkaListener; public class K { @KafkaListener(topics = \"t\") public void on(String m) {} }"
+_L_SRC_RABBIT = "package a; import org.springframework.amqp.rabbit.annotation.RabbitListener; public class R { @RabbitListener(queues = \"q\") public void on(String m) {} }"
+_L_SRC_SCHED = "package a; @EnableScheduling public class S { @Scheduled(fixedDelay = 1000) public void t() {} }"
+def _l_project(deps, props, sources, **kw):
+    root = Path(tempfile.mkdtemp())
+    (root / "pom.xml").write_text(_L_POM % deps, encoding="utf-8")
+    (root / "src/main/resources").mkdir(parents=True)
+    (root / "src/main/resources/application.properties").write_text("spring.datasource.url=jdbc:mysql://localhost:3306/appdb\n" + props, encoding="utf-8")
+    (root / "src/main/java/a").mkdir(parents=True)
+    for name, text in sources.items():
+        (root / "src/main/java/a" / name).write_text(text, encoding="utf-8")
+    return pte.TestEnvDetector(root, **kw).analyze()
+def _l_svc(env, name):
+    return env["compose_recipe"]["services"].get(name, "")
+_lk = _l_project(_L_KAFKA_DEP, "spring.kafka.bootstrap-servers=localhost:19092\n", {"K.java": _L_SRC_KAFKA})
+check("REQ-217a: Kafka만 → kafka 서비스(KRaft·INTERNAL/EXTERNAL·rebalance 0·healthcheck), rabbitmq 없음",
+      (all(x in _l_svc(_lk, "kafka") for x in ("image: apache/kafka:3.8.0", "KAFKA_PROCESS_ROLES: broker,controller", "INTERNAL://kafka:9092,EXTERNAL://localhost:19092",
+                                               "KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0", "healthcheck:", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list")),
+       "rabbitmq" in _lk["compose_recipe"]["services"]), (True, False))
+check("REQ-217a: kafka 블록은 2칸 들여쓴 서비스 키로 시작", _l_svc(_lk, "kafka").startswith("  kafka:\n"), True)
+_lr = _l_project(_L_RABBIT_DEP, "spring.rabbitmq.host=localhost\n", {"R.java": _L_SRC_RABBIT})
+check("REQ-217b: Rabbit만 → rabbitmq:3.13-management, stats interval 500, 포트 5673·15673, kafka 없음",
+      (all(x in _l_svc(_lr, "rabbitmq") for x in ("image: rabbitmq:3.13-management", "collect_statistics_interval 500", '"5673:5672"', '"15673:15672"', "rabbitmq-diagnostics")),
+       "kafka" in _lr["compose_recipe"]["services"]), (True, False))
+_lb = _l_project(_L_KAFKA_DEP + _L_RABBIT_DEP, "spring.kafka.bootstrap-servers=localhost:19092\nspring.rabbitmq.host=localhost\n",
+                 {"K.java": _L_SRC_KAFKA, "R.java": _L_SRC_RABBIT, "S.java": _L_SRC_SCHED},
+                 kafka_host_port=29092, rabbit_host_port=25673, rabbit_mgmt_host_port=35673)
+check("REQ-217c: 포트 치환(Kafka EXTERNAL·ports, Rabbit 두 포트)",
+      (all(x in _l_svc(_lb, "kafka") for x in ("EXTERNAL://:29092", "EXTERNAL://localhost:29092", '["29092:29092"]')),
+       all(x in _l_svc(_lb, "rabbitmq") for x in ('"25673:5672"', '"35673:15672"')), "19092" in _l_svc(_lb, "kafka")), (True, True, False))
+check("REQ-217c: 기본 포트 19092/5673/15673", (pte.DEFAULT_KAFKA_HOST_PORT, pte.DEFAULT_RABBIT_HOST_PORT, pte.DEFAULT_RABBIT_MGMT_HOST_PORT), (19092, 5673, 15673))
+check("REQ-218: listener 섹션(present·brokers·launcher_class)",
+      (_lb["listener"]["present"], _lb["listener"]["brokers"], _lb["listener"]["launcher_class"]),
+      (True, ["kafka", "rabbitmq"], "org.springframework.boot.loader.launch.PropertiesLauncher"))
+_ll = _l_svc(_lb, "listener")
+check("REQ-218a: listener = 원래 entrypoint·profiles [listener]·브로커 depends_on·브로커 env·TZ·jacoco",
+      all(x in _ll for x in ("profiles: [listener]", 'entrypoint: ["java", "-jar", "/app/app.jar"]', "kafka: { condition: service_healthy }", "rabbitmq: { condition: service_healthy }",
+                             "SPRING_KAFKA_BOOTSTRAP_SERVERS: \"kafka:9092\"", "SPRING_RABBITMQ_HOST: \"rabbitmq\"", 'SPRING_RABBITMQ_PORT: "5672"', "TZ: UTC",
+                             "SPRING_DATASOURCE_URL:", "JAVA_TOOL_OPTIONS:", "./jacoco-agent:/jacoco")) and "bbtg-override" not in _ll, True)
+_li = _l_svc(_lb, "listener-isolated")
+check("REQ-218b: listener-isolated = PropertiesLauncher entrypoint + ./bbtg-override:/bbtg:ro + profiles [listener]",
+      all(x in _li for x in ("profiles: [listener]", "./bbtg-override:/bbtg:ro", "-Dloader.path=" + pte.LOADER_PATH, "org.springframework.boot.loader.launch.PropertiesLauncher", "SPRING_KAFKA_BOOTSTRAP_SERVERS")), True)
+check("REQ-218c: 스케줄 레시피(브로커 탐지) → scheduled·scheduled-inject 둘 다 브로커 env + depends_on",
+      (lambda r: all(r.count(x) >= 2 for x in ("SPRING_KAFKA_BOOTSTRAP_SERVERS", "SPRING_RABBITMQ_HOST", "kafka: { condition: service_healthy }")))(_lb["recipes"]["compose_scheduled"]), True)
+_ls = _l_project("", "", {"S.java": _L_SRC_SCHED})
+check("REQ-218c: 브로커 없음 → 스케줄 레시피에 브로커 env·depends_on 없음, listener·compose_recipe 키 없음",
+      (any(x in _ls["recipes"]["compose_scheduled"] for x in ("KAFKA", "RABBIT", "kafka")), "listener" in _ls, "compose_recipe" in _ls), (False, False, False))
+check("REQ-218c: 브로커 없는 스케줄 레시피는 기존 렌더와 동일",
+      _ls["recipes"]["compose_scheduled"], pte.render_compose_scheduled("mysql", "org.springframework.boot.loader.launch.PropertiesLauncher", "appdb", "app_user", "app_pass"))
+_la = _l_project(_L_RABBIT_DEP, "spring.rabbitmq.addresses=h1:5672,h2:5672\n", {"R.java": _L_SRC_RABBIT})
+_lad = _l_svc(_la, "listener")
+check("REQ-218d: spring.rabbitmq.addresses → SPRING_RABBITMQ_ADDRESSES(HOST/PORT 미사용)",
+      ("SPRING_RABBITMQ_ADDRESSES: \"rabbitmq:5672\"" in _lad, "SPRING_RABBITMQ_HOST" in _lad, _la["brokers"][0]["app_config_keys"]), (True, False, ["spring.rabbitmq.addresses"]))
+_lsplit = _l_project(_L_KAFKA_DEP, "spring.kafka.consumer.bootstrap-servers=a:9092\nspring.kafka.producer.bootstrap-servers=a:9092\n", {"K.java": _L_SRC_KAFKA})
+_lsd = _l_svc(_lsplit, "listener")
+check("REQ-218d: Kafka consumer/producer 분리 키 → app_config_keys 모두 + 환경변수로 모두 덮음(기존 app_config_key 유지)",
+      (_lsplit["brokers"][0]["app_config_keys"], _lsplit["brokers"][0]["app_config_key"],
+       all(x in _lsd for x in ("SPRING_KAFKA_BOOTSTRAP_SERVERS:", "SPRING_KAFKA_CONSUMER_BOOTSTRAP_SERVERS:", "SPRING_KAFKA_PRODUCER_BOOTSTRAP_SERVERS:"))),
+      (["spring.kafka.producer.bootstrap-servers", "spring.kafka.consumer.bootstrap-servers"], "spring.kafka.producer.bootstrap-servers", True))
+_lnl = _l_project(_L_KAFKA_DEP, "spring.kafka.bootstrap-servers=localhost:19092\n", {"S.java": _L_SRC_SCHED})
+check("REQ-218: 리스너 어노테이션 없음 → listener.present false, listener 서비스 없음, kafka 블록은 유지",
+      (_lnl["listener"]["present"], "listener" in _lnl["compose_recipe"]["services"], "kafka" in _lnl["compose_recipe"]["services"]), (False, False, True))
+if _sh.which("docker"):
+    with tempfile.TemporaryDirectory() as _cd3:
+        (Path(_cd3) / "c.yml").write_text(_lb["recipes"]["compose_listener"], encoding="utf-8")
+        _cfg3 = _spr.run(["docker", "compose", "-f", str(Path(_cd3) / "c.yml"), "--profile", "listener", "config", "--no-interpolate", "--format", "json"], capture_output=True, text=True)
+        _svcs = sorted(_js.loads(_cfg3.stdout)["services"]) if _cfg3.returncode == 0 else _cfg3.stderr[-300:]
+        check("REQ-217/218: compose_listener 레시피 docker compose config 파싱", _svcs, ["db", "kafka", "listener", "listener-isolated", "rabbitmq", "wiremock"])
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
