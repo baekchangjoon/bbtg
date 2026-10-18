@@ -7,7 +7,8 @@
                     → 패키징·이미지 빌드 → 토픽 사전 생성 → 공유 SUT(run 스키마 + `listener`) + 준비 게이트 → JUnit
                     → (finally) 공유 SUT 종료 보고·LAG 경고·정지 → 라벨 컨테이너 정리 → [중단이면 브로커 자원·스키마 정리]
                     → 누수 검사(컨테이너·스키마·브로커 자원, exit 4 — 삭제하지 않음) → 실행기가 띄운 기반 서비스만 내림
-  종료 코드: 0 green, 1 테스트 실패(타임아웃·0건 포함), 3 precheck·준비 실패, 4 누수, 130 중단(SIGINT/SIGTERM).
+  종료 코드: 0 green, 1 테스트 실패(타임아웃·0건·공유 SUT 테스트 중 종료 포함), 3 precheck·준비 실패·예기치 않은 예외, 4 누수,
+  130 중단(SIGINT/SIGTERM).
 
 정리 소유권: 실행기는 자기가 띄운 것(공유 SUT, 라벨 컨테이너, run 스키마, 레지스트리 브로커 자원, 직접 `up` 한 기반 서비스)만 내린다.
 기반 서비스가 이미 떠 있었다면(E2E 하네스·사용자) 내리지 않는다. `--keep-infra` 는 실행기가 띄운 기반 서비스도 남긴다.
@@ -320,6 +321,7 @@ class State:
         self.infra_ready = False        # 런타임 precheck 통과 → 누수 검사 대상
         self.interrupted = False
         self.timed_out = False
+        self.aborted = False            # 예기치 않은 예외 → 중단 경로 정리 (D100)
         self.label_leaks = []
         self.leaks = []
         self.mgmt = None
@@ -569,7 +571,8 @@ def run_probe(a, project_dir: Path, run_id: str) -> int:
         r1 = _run(base + ["run", "-d", "--name", names["shared"]] + label + ["listener", "--spring.datasource.url=" + url] + sargs, cdir)
         if r1.returncode != 0:
             raise ProbeError("공유 SUT 기동 실패: %s" % (r1.stderr or r1.stdout)[-300:])
-        gate = Gate(base, cdir, names["shared"], shared_maps_of(maps), ctl_consumers(base), a.ready_poll_seconds)
+        rabbit_get = ctl_consumers(base)
+        gate = Gate(base, cdir, names["shared"], shared_maps_of(maps), rabbit_get, a.ready_poll_seconds)
         result["shared_ready_seconds"] = round(gate.wait(a.probe_timeout), 1)
         if not boot:
             extra["error"] = not_boot
@@ -580,6 +583,10 @@ def run_probe(a, project_dir: Path, run_id: str) -> int:
         tid = "T%sPRB00001" % run_id
         orig_group = kafka_group(target)
         before = {g: gate.describe(g).get("members") for g in gate.groups}
+        # Rabbit 증거 (I2): 공유 큐 consumers + 대상의 원래 큐 consumers (폴백이 원래 큐를 소비하면 늘어난다)
+        t_vhost, t_queue = rabbit_queue_of(target) if target.get("broker") == "rabbitmq" else ("/", None)
+        qkeys = list(gate.queues) + ([(t_vhost, t_queue)] if t_queue and (t_vhost, t_queue) not in gate.queues else [])
+        before_q = {k: rabbit_get(*k) for k in qkeys}
         iso_args = ["--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.ListenerIsolationConfig",
                     "--bbtg.invoke.target=none", "--bbtg.invoke.exit=false", "--bbtg.listener.target=%s" % target["name"],
                     "--bbtg.listener.group-suffix=.%s" % tid, "--spring.datasource.url=" + url, "--spring.kafka.consumer.auto-offset-reset=earliest"]
@@ -612,19 +619,35 @@ def run_probe(a, project_dir: Path, run_id: str) -> int:
             raise ProbeError("폴백 대상 미매칭: %s" % " ".join("%s=%s" % kv for kv in ready.items()))
         result["isolated_ready_seconds"] = round(time.time() - t0, 1)
         result["injection_ok"] = True
-        # ④ 비대상 컨테이너가 공유 group 에 참여하지 않았는가 — 공유 group 멤버 수 전후 비교
+        # ④ 비대상 컨테이너가 공유 group·큐에 참여하지 않았는가 — 공유 group 멤버 수·공유 큐 consumers 전후 비교.
+        #    비교할 공유 group·큐가 하나도 없으면 증거가 없으므로 false (공허한 true 금지, I2)
         after = {g: gate.describe(g).get("members") for g in gate.groups}
-        ok4 = all(before[g] is not None and before[g] == after[g] for g in gate.groups)
-        # ⑤ 대상 group 이 정식 표기 <원래>.<tid> 인가 (Kafka)
+        after_q = {k: rabbit_get(*k) for k in qkeys}
+        kafka_same = all(before[g] is not None and before[g] == after[g] for g in gate.groups)
+        rabbit_same = all(before_q[k] is not None and before_q[k] == after_q[k] for k in gate.queues)
+        ok4 = bool(gate.groups or gate.queues) and kafka_same and rabbit_same
+        # ⑤ 대상이 정식 표기 <원래>.<tid> 로 소비하는가 — Kafka: group <원래>.<tid> 멤버 ≥ 1,
+        #    Rabbit: 큐 <원래>.<tid> consumers ≥ 1 이고 원래 큐 consumers 가 늘지 않음
+        iso_queue = None
         if orig_group:
             want = "%s.%s" % (orig_group, tid)
             desc = gate.describe(want)
             ok5 = ready.get("group") == want and desc.get("exists") is not False and (desc.get("members") or 0) >= 1
             extra["probe_group"] = ready.get("group")
+        elif t_queue:
+            iso_queue = "%s.%s" % (t_queue, tid)
+            n_iso = rabbit_get(t_vhost, iso_queue)
+            ob, oa = before_q.get((t_vhost, t_queue)), after_q.get((t_vhost, t_queue))
+            ok5 = (n_iso or 0) >= 1 and ob is not None and oa is not None and oa <= ob
+            extra["probe_queue"] = iso_queue
+            extra["probe_queue_consumers"] = n_iso
         else:
-            ok5 = True
+            ok5 = False                                            # 대상 목적지 증거 없음
         result["isolation_ok"] = bool(ok4 and ok5)
-        extra["isolation_detail"] = "shared_members before=%s after=%s, group=%s" % (before, after, ready.get("group"))
+        extra["isolation_detail"] = "shared_members before=%s after=%s, queue_consumers before=%s after=%s, group=%s%s" % (
+            before, after, {"%s%s" % (v if v != "/" else "", q): n for (v, q), n in before_q.items()},
+            {"%s%s" % (v if v != "/" else "", q): n for (v, q), n in after_q.items()}, ready.get("group"),
+            (", iso_queue=%s" % iso_queue) if iso_queue else "")
         result["recommended_allowance_seconds"] = probe_allowance(result["isolated_ready_seconds"], parallelism)
     except (ProbeError, OSError, ValueError, subprocess.SubprocessError) as exc:
         failure = exc
@@ -890,7 +913,9 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
     use_ctl, ctl_why = rabbit_ctl_applicable(a.rabbit_url, published_ports(cfg, "rabbitmq") if "rabbitmq" in services else None)
     if "rabbitmq" in brokers and not use_ctl:
         print("⚠️  Rabbit 완료 장벽 실시간 소스(rabbitmqctl) 미사용: %s — management 통계 경로(수 초 지연)로 판정합니다" % ctl_why)
-    props = build_sys_props("", a.db_url, db_user, db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
+    # 1차 Db(test.db.url)도 공유 SUT 가 쓰는 스키마를 보게 한다: run 스키마가 있으면 그 호스트 URL, 없으면(PostgreSQL 등) 기본 DB (I1)
+    test_db_url = rewrite_db(a.db_url, shr_schema) if shr_schema else a.db_url
+    props = build_sys_props("", test_db_url, db_user, db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
         + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % run_dir_path, "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + listener_sys_props(project_dir / a.batch_map_dir, shared_host_url, shared_name if needs_shared else "", st.resources, allowance,
@@ -1071,6 +1096,7 @@ def report_shared_exit(st: State) -> None:
     st.shared["reported"] = True
     status, code, oom = container_state(st.shared["name"])
     if status and status != "running":
+        st.shared["died"] = True                       # M1: 테스트가 green 이어도 실패로 본다 (main 이 exit 1 로 올린다)
         print("❌ 공유 SUT 컨테이너 %s 가 테스트 중 종료됨: status=%s exit=%s OOMKilled=%s\n%s"
               % (st.shared["name"], status, code, oom, logs_tail(st.shared["name"])))
 
@@ -1189,7 +1215,7 @@ def teardown(st: State) -> None:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     if st.base is None or not st.active:
         return
-    interrupted = st.interrupted or st.timed_out
+    interrupted = st.interrupted or st.timed_out or st.aborted
     if st.shared:
         _step("공유 SUT 종료 보고", report_shared_exit, st)
         if not interrupted:
@@ -1240,10 +1266,18 @@ def main(argv=None):
         print("\n⚠️  중단 — 프로세스 그룹 kill → 컨테이너 정리 → 브로커 자원 삭제 → 레지스트리 스키마 DROP", file=sys.stderr)
     except SystemExit as exc:
         rc = exc.code if isinstance(exc.code, int) else (EXIT_OK if exc.code is None else EXIT_TESTS)
+    except Exception as exc:                             # noqa: BLE001 — D100: 예기치 않은 예외(예: 게이트 호출 TimeoutExpired)도 정리 후 exit 3
+        st.aborted = True
+        rc = EXIT_PRECHECK
+        print("❌ 예기치 않은 오류로 중단 (%s): %s — 중단 경로 정리(컨테이너·브로커 자원·레지스트리 스키마) 후 exit 3"
+              % (type(exc).__name__, redact_text(str(exc))[-1500:]))
     finally:
         teardown(st)
     if st.interrupted:
         sys.exit(EXIT_INTERRUPTED)
+    if st.shared and st.shared.get("died") and rc == EXIT_OK:
+        print("❌ 공유 SUT 가 테스트 중 종료됐습니다 — 테스트 결과와 무관하게 실패(exit 1)로 봅니다")
+        rc = EXIT_TESTS
     if st.leaks and rc == EXIT_OK:
         sys.exit(EXIT_LEAK)
     sys.exit(rc)

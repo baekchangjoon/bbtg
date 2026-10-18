@@ -17,7 +17,7 @@ from .startup_probe import manifest_is_boot_loader, find_app_jar, append_registr
 
 OVERRIDE_SOURCES = ("BbtgOverrideConfig.java", "NoopTaskScheduler.java", "InvokeRunner.java", "QuartzTriggerRunner.java")
 OVERRIDE_TEMPLATES = Path(__file__).resolve().parent.parent / "generate-scheduled-tests" / "templates" / "override" / "io" / "bbtg" / "override"
-MIN_RELEASE = 17                                  # Spring Framework 6 / Boot 3 전제 (부록 A.1 지원 범위)
+MIN_RELEASE = 17                                  # Spring Framework 6 / Boot 3 전제 (부록 A.1 지원 범위). 3a --build-override 도 2차 소스를 함께 묶으므로 같은 하한
 _SCHEMA_NAME_RX = re.compile(r"^[A-Za-z0-9_$]+$")
 _CONNECT_ERR_RX = re.compile(r"ERROR 200[23]|Can't connect|Lost connection|is not running|No such service|service \"?db\"? is not running", re.I)
 
@@ -373,7 +373,8 @@ def parse_group_describe(text: str) -> dict:
 
 def group_ready(parsed: dict, topics, auto_offset_reset, partition_counts=None):
     """공유 SUT 준비 게이트의 Kafka 판정 (REQ-232a·e). Stable + 구독 토픽(destination.name + extra_topics) 모든 파티션이 멤버에게 할당,
-    auto_offset_reset == "latest" 일 때만 모든 파티션 CURRENT-OFFSET 존재(spring-kafka LATEST_ONLY_NO_TX 가 할당 시 위치를 커밋).
+    auto_offset_reset 이 "latest"·"unknown"·없음이면 모든 파티션 CURRENT-OFFSET 존재(spring-kafka LATEST_ONLY_NO_TX 가 할당 시 위치를 커밋).
+    "unknown"(정적 분석으로 못 정함)은 보수적으로 latest 로 본다 — earliest 로 보면 할당만으로 준비 판정해 첫 메시지를 잃을 수 있다.
     partition_counts({topic: n})가 있으면 파티션 수까지 대조한다. Returns: (ready, 미준비 사유)."""
     if not parsed or parsed.get("exists") is False:
         return False, "group 없음"
@@ -390,7 +391,7 @@ def group_ready(parsed: dict, topics, auto_offset_reset, partition_counts=None):
         unassigned = [r for r in mine if not r.get("consumer")]
         if unassigned:
             return False, "%s 미할당 파티션 %s" % (topic, ",".join(str(r.get("partition")) for r in unassigned))
-        if (auto_offset_reset or "latest") == "latest":
+        if (auto_offset_reset or "latest") in ("latest", "unknown"):
             uncommitted = [r for r in mine if r.get("current") is None]
             if uncommitted:
                 return False, "%s 커밋 오프셋 없음(latest) 파티션 %s" % (topic, ",".join(str(r.get("partition")) for r in uncommitted))

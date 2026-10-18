@@ -73,8 +73,8 @@ SUT fat jar 의 `BOOT-INF/lib/*.jar` + `BOOT-INF/classes` 를 classpath 로 `jav
 | ① | 공유 SUT(`listener`)를 프로브 스키마 `<base>_probe` 로 띄워 준비 게이트 통과까지 | `shared_ready_seconds` |
 | ② | `listener-isolated` 로 대상 1개(폴백 Kafka 진입점 우선)를 띄워 `BBTG_LISTENER_READY` 까지 | `isolated_ready_seconds`, `injection_ok` |
 | ③ | 앱 사용자로 프로브 스키마 접속 | `grant_ok` |
-| ④ | 공유 group 멤버 수가 ② 전후로 같은가(비대상 컨테이너 미참여) | `isolation_ok` |
-| ⑤ | 대상 group 이 `<원래>.<프로브 tid>` 인가(READY 줄 + describe) | `isolation_ok` |
+| ④ | 공유 group 멤버 수와 공유 Rabbit 큐 consumers 수가 ② 전후로 같은가(비대상 컨테이너 미참여). 비교할 공유 group·큐가 없으면 false | `isolation_ok` |
+| ⑤ | Kafka: 대상 group 이 `<원래>.<프로브 tid>` 인가(READY 줄 + describe). Rabbit: 큐 `<원래>.<프로브 tid>` consumers ≥ 1 이고 원래 큐 consumers 가 늘지 않았는가 | `isolation_ok` |
 | 계산 | `clamp(ceil(isolated_ready_seconds × 2 × (1 + 병렬도/4)), 10, 120)` (병렬도 = `--batch-parallelism`, 기본 2) | `recommended_allowance_seconds` |
 
 - ④⑤ 가 모두 성립해야 `isolation_ok: true` 입니다. false 면 `isolated_instance` 진입점은 `serialized` 로 내려갑니다.
@@ -99,7 +99,7 @@ SUT fat jar 의 `BOOT-INF/lib/*.jar` + `BOOT-INF/classes` 를 classpath 로 `jav
 7. **공유 SUT** — 공유 모드 테스트가 있으면:
    1. run 스키마 `<base>_T<RUN_ID>shr` 를 레지스트리 `+` 후 만들고 GRANT·DDL 을 적용합니다(batch-map `isolation.run_schema: false`, 예: PostgreSQL 이면 만들지 않고 compose 기본 DB 를 씁니다)
    2. `docker compose run -d --name bbtg-<RUN_ID>-listener --label bbtg.run=<RUN_ID> -e JAVA_TOOL_OPTIONS=<jacoco> listener --spring.datasource.url=<run 스키마> --spring.batch.job.enabled=false --spring.quartz.auto-startup=false <shared_overrides 합집합> <--prop 값>`
-   3. **준비 게이트**(`--ready-timeout`, 기본 120초, `--ready-poll-seconds` 간격): Kafka 는 진입점 group 마다 `kafka-consumer-groups.sh --describe`(+`--state`)로 `Stable` + 구독 토픽(`destination.name` + `extra_topics`) 모든 파티션 할당, `auto_offset_reset == latest` 면 모든 파티션 `CURRENT-OFFSET` 존재까지. Rabbit 은 management `GET /api/queues/<vhost>/<queue>` 의 `consumers ≥ 1`. 매 루프 컨테이너가 `exited` 면 시한을 기다리지 않고 exit code·로그 tail 과 함께 종료 코드 3. 시한을 넘기면 "**준비 게이트 시한 초과**" + 미준비 group/큐 + 로그 tail 80줄과 함께 종료 코드 3(컨테이너·run 스키마는 정리)
+   3. **준비 게이트**(`--ready-timeout`, 기본 120초, `--ready-poll-seconds` 간격): Kafka 는 진입점 group 마다 `kafka-consumer-groups.sh --describe`(+`--state`)로 `Stable` + 구독 토픽(`destination.name` + `extra_topics`) 모든 파티션 할당, `auto_offset_reset` 이 `latest`(또는 `unknown` — 보수적으로 latest 취급)면 모든 파티션 `CURRENT-OFFSET` 존재까지. Rabbit 은 management `GET /api/queues/<vhost>/<queue>` 의 `consumers ≥ 1`. 매 루프 컨테이너가 `exited` 면 시한을 기다리지 않고 exit code·로그 tail 과 함께 종료 코드 3. 시한을 넘기면 "**준비 게이트 시한 초과**" + 미준비 group/큐 + 로그 tail 80줄과 함께 종료 코드 3(컨테이너·run 스키마는 정리)
 8. **테스트 실행** — 새 프로세스 그룹, `--test-timeout`, 결과 건수 파싱(0건·파싱 불가는 실패). 타임아웃은 중단 경로 정리 후 종료 코드 1.
 9. **커버리지** — 공유 SUT 를 내린 뒤(JaCoCo dumponexit) 이 run 의 `batch-T<RUN_ID>*.exec`(공유 SUT 는 `batch-T<RUN_ID>SHRD0000.exec`)를 머지하고 리포트를 만듭니다.
 10. **종료 경로** — 아래 "정리와 누수 검사".
@@ -108,7 +108,7 @@ SUT fat jar 의 `BOOT-INF/lib/*.jar` + `BOOT-INF/classes` 를 classpath 로 `jav
 
 모든 종료 경로(0/1/3/4/130)에서 같은 순서로 정리합니다. 단계마다 예외를 잡아 앞 단계 실패가 뒤 단계를 막지 않습니다.
 
-1. 공유 SUT 가 테스트 중 종료됐으면 exit code·`OOMKilled` 보고(컨테이너 제거 전)
+1. 공유 SUT 가 테스트 중 종료됐으면 exit code·`OOMKilled` 보고(컨테이너 제거 전). 테스트가 green 이어도 종료 코드 1
 2. (중단이 아니면) 공유 group LAG > 0 경고 — "독성 메시지 루프 가능성". 종료 코드에는 영향 없음
 3. 공유 SUT `docker stop -t 10` → `docker rm` → (중단이 아니면) run 스키마 DROP + 레지스트리 `-`
 4. `bbtg.run=<RUN_ID>` 라벨 컨테이너 제거(정상 경로에서는 남은 것 자체가 누수 증거)
@@ -117,7 +117,7 @@ SUT fat jar 의 `BOOT-INF/lib/*.jar` + `BOOT-INF/classes` 를 classpath 로 `jav
 | 경로 | 동작 |
 |---|---|
 | 정상(0/1/3/4) | 사전 생성 토픽 삭제 → **누수 검사**: 라벨 컨테이너 증거, 스키마(레지스트리 잔존 ∪ `SHOW DATABASES` 이 run 범위), 브로커 자원(`resources.txt` 잔존 ∪ 이름에 `.T<RUN_ID><nonce><seq>`·`bbtg-probe-T<RUN_ID>…` 가 든 토픽·group·큐). 남은 것이 있으면 목록을 출력하고 **삭제하지 않은 채** 종료 코드 4(다른 실패 코드가 있으면 그 코드 유지). 조회 실패도 누수 0 으로 보지 않습니다 |
-| 중단(SIGINT/SIGTERM/타임아웃) | 프로세스 그룹 kill → 컨테이너 정리 → `resources.txt` 잔존 + 이름 필터(`@RetryableTopic` 파생 `<g>-retry-<n>.<tid>`·`<g>-dlt.<tid>` group 과 파생 토픽 포함)로 찾은 브로커 자원 삭제(`/opt/kafka/bin/kafka-topics.sh … --delete`, `kafka-consumer-groups.sh … --delete`, `rabbitmqctl delete_queue`) → 레지스트리 스키마 `DROP DATABASE IF EXISTS` → 종료 코드 130(타임아웃은 1) |
+| 중단(SIGINT/SIGTERM/타임아웃/예기치 않은 예외) | 프로세스 그룹 kill → 컨테이너 정리 → `resources.txt` 잔존 + 이름 필터(`@RetryableTopic` 파생 `<g>-retry-<n>.<tid>`·`<g>-dlt.<tid>` group 과 파생 토픽 포함)로 찾은 브로커 자원 삭제(`/opt/kafka/bin/kafka-topics.sh … --delete`, `kafka-consumer-groups.sh … --delete`, `rabbitmqctl delete_queue`) → 레지스트리 스키마 `DROP DATABASE IF EXISTS` → 종료 코드 130(타임아웃은 1, 예기치 않은 예외 — 예: 게이트 호출 `TimeoutExpired` — 는 오류를 출력하고 3) |
 
 6. 실행기가 직접 `up` 한 기반 서비스만 `docker compose rm -s -f -v` 로 내립니다(`--keep-infra` 면 남김). 누수 검사는 이보다 먼저 합니다.
 
@@ -148,7 +148,7 @@ SUT fat jar 의 `BOOT-INF/lib/*.jar` + `BOOT-INF/classes` 를 classpath 로 `jav
 
 ## 테스트 JVM 시스템 프로퍼티
 
-1차의 `test.db.*`, `test.wiremock.url`, `test.run.id`, `test.batch.*`, 병렬도·태그 프로퍼티에 더해 다음을 전달합니다(부록 A.2).
+1차의 `test.db.*`(run 스키마가 있으면 `test.db.url` 도 `test.listener.shared.db-url` 과 같은 run 스키마 URL — 정적 `Db` 와 `sharedDb()` 가 같은 스키마를 본다. 그래도 공유 모드 테스트는 `ListenerEnv.sharedDb()` 를 쓴다, LB4), `test.wiremock.url`, `test.run.id`, `test.batch.*`, 병렬도·태그 프로퍼티에 더해 다음을 전달합니다(부록 A.2).
 
 | 프로퍼티 | 값 |
 |---|---|

@@ -171,7 +171,8 @@ def _proj(maps=(ORDER, INV, STATS), services=None, override=True, startup=True, 
 
 _FAKE_KEYS = ("FAKE_SCENARIO", "FAKE_MYSQL_ROWS", "FAKE_MYSQL_EXIT", "FAKE_MYSQL_ERR", "FAKE_DOCKER_PS", "FAKE_TESTS_MODE", "FAKE_COMPOSE_RUNNING",
               "FAKE_INSPECT", "FAKE_INSPECT_AFTER", "FAKE_TOPICS", "FAKE_GROUPS", "FAKE_EXISTING_TOPICS", "FAKE_GROUP_TOPICS", "FAKE_ISO_LOGS",
-              "FAKE_MEMBERS", "FAKE_MEMBERS_AFTER_ISO", "FAKE_RABBITMQCTL_QUEUES", "FAKE_TESTS_ARGV", "FAKE_ISO_INSPECT")
+              "FAKE_MEMBERS", "FAKE_MEMBERS_AFTER_ISO", "FAKE_RABBITMQCTL_QUEUES", "FAKE_TESTS_ARGV", "FAKE_ISO_INSPECT",
+              "FAKE_RABBITMQCTL_QUEUES_AFTER_ISO")
 
 
 def _env(proj, **extra):
@@ -234,6 +235,9 @@ check("REQ-232a: 판정 5건 — 미할당 / latest+'-' / latest+숫자 / earlie
       [run_resources.group_ready(_unassigned, ["orders"], "latest")[0], run_resources.group_ready(_dash, ["orders"], "latest")[0],
        run_resources.group_ready(_nums, ["orders"], "latest")[0], run_resources.group_ready(_dash, ["orders"], "earliest")[0],
        run_resources.group_ready(_missing, ["orders"], "latest")[0]], [False, False, True, True, False])
+check("REQ-232a·M2: auto_offset_reset unknown 은 latest 로 본다 (커밋 오프셋 필요), earliest 만 할당으로 충분",
+      [run_resources.group_ready(_dash, ["orders"], "unknown")[0], run_resources.group_ready(_nums, ["orders"], "unknown")[0],
+       run_resources.group_ready(_dash, ["orders"], None)[0], run_resources.group_ready(_dash, ["orders"], "earliest")[0]], [False, True, False, True])
 check("REQ-232a: 사유 문구 (미준비 원인 노출)", [run_resources.group_ready(x, ["orders"], "latest")[1] for x in (_unassigned, _dash, _missing)],
       ["state=Empty", "orders 커밋 오프셋 없음(latest) 파티션 0", "group 없음"])
 check("REQ-232a: PartitionCount 대조 — 2 중 1 만 할당이면 미준비", run_resources.group_ready(run_resources.parse_group_describe(_desc([("orders", "0", "3", "c")])), ["orders"], "latest", {"orders": 2})[0], False)
@@ -345,6 +349,9 @@ check("REQ-230c: 값 — 공유 DB URL(호스트 기준 run 스키마)·컨테�
                             "test.listener.resources", "test.listener.startup-allowance")],
       ["jdbc:mysql://localhost:13307/orderdb_TR1shr?connectionTimeZone=UTC", "bbtg-R1-listener", "localhost:%d" % KPORT, "500",
        str(_reg(_p, "resources.txt")), "27"])
+check("REQ-230c·I1a: run 스키마가 있으면 test.db.url(1차 Db) = shared.db-url(run 스키마), admin URL 은 base",
+      (_pv.get("test.db.url"), _pv.get("test.db.url") == _pv.get("test.listener.shared.db-url"), _pv.get("test.db.admin.url")),
+      ("jdbc:mysql://localhost:13307/orderdb_TR1shr?connectionTimeZone=UTC", True, DB_URL))
 _ctl = json.loads(_pv.get("test.rabbit.ctl-argv") or "[]")
 _launch = json.loads(_pv.get("test.batch.launch-argv") or "[]")
 check("REQ-223a0: Rabbit 장벽 실시간 큐 상태 — test.rabbit.ctl-argv = compose 기본 명령 + exec -T rabbitmq rabbitmqctl (management 통계는 5초 표본)",
@@ -425,6 +432,9 @@ check("REQ-231b: --no-shared + 폴백 전용 → 공유 SUT 없이 진행 (exit 
 _p = _proj()
 _r = _cli(_p, _args(), FAKE_INSPECT_AFTER="exited 137 true")
 check("REQ-231c: 공유 SUT 가 테스트 중 종료 → 종료 시 exit code·OOMKilled 보고", ("exit=137" in _r.stdout, "OOMKilled=true" in _r.stdout), (True, True))
+check("REQ-231c·M1: 공유 SUT 가 테스트 중 종료되면 테스트가 green 이어도 exit 1 (정리는 수행)",
+      (_r.returncode, _idx(_log(_p), "rm -f bbtg-R1-listener") >= 0), (1, True))
+
 
 # ================================================================ REQ-233 precheck
 _p = _proj(services=_services(listener=False))
@@ -514,6 +524,7 @@ check("REQ-274b: run_schema=false → run 스키마 미생성, 공유 SUT 는 co
       (_r.returncode, any("CREATE DATABASE" in l for l in _l), any("run -d" in l and "--spring.datasource.url" in l for l in _l),
        "-Dtest.listener.shared.db-url=jdbc:postgresql://localhost:5432/orderdb" in _av, any("SHOW DATABASES" in l for l in _l)),
       (0, False, False, True, False))
+check("REQ-230c·I1a: run 스키마 없음(PostgreSQL) → test.db.url = 기본 DB (공유 SUT 와 같은 DB)", "-Dtest.db.url=jdbc:postgresql://localhost:5432/orderdb" in _av, True)
 
 # Fix round 1 (#2): 공유 모드인데 --db-url 없음 → 정적 precheck exit 3 (docker 는 config 외 호출 0)
 _p = _proj()
@@ -604,6 +615,62 @@ check("REQ-235c: Boot 인데 폴백 기동 실패 → exit 3 + error 기록 + �
 _p = _proj(startup=False, override=False)
 _r, _pj = _probe(_p)
 check("REQ-235: Boot + override.jar 없음 → exit 3 + --build-override", (_r.returncode, "--build-override" in _r.stdout), (3, True))
+
+# 최종 리뷰 I2: Rabbit 전용 프로젝트도 격리 증거가 있어야 isolation_ok true (빈 증거 = false, 공허한 true 금지)
+_RISO = copy.deepcopy(INV)
+_RISO.update(name="com.example.order.listener.RestockListener#onRestock", file_stem="restock-listener-on-restock", pascal_name="RestockListenerOnRestock")
+_RISO["destination"].update(name="restock.q", property="app.rabbit.restock-queue")
+_RISO["rabbit"]["routes"]["input"]["queue"] = "restock.q"
+_RISO["isolation"]["mode"] = "isolated_instance"
+_R_ISO_LOGS = "BBTG_LISTENER_READY target=com.example.order.listener.RestockListener#onRestock group=- assigned=1"
+_RQ_BEFORE = "stock.q\t1\nrestock.q\t1\n"
+def _rprobe(after, maps=(INV, _RISO), before=_RQ_BEFORE):
+    p = _proj(maps=maps, startup=False)
+    r = _cli(p, ["--run-id", "P1", "--probe-startup", "--probe-timeout", "3", "--ready-poll-seconds", "0.05"],
+             FAKE_RABBITMQCTL_QUEUES=before, FAKE_RABBITMQCTL_QUEUES_AFTER_ISO=after, FAKE_ISO_LOGS=_R_ISO_LOGS)
+    f = p / ".bbtg/artifacts/test-env/listener-startup.json"
+    return r, (json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}), _log(p)
+_r, _pj, _pl = _rprobe("stock.q\t1\nrestock.q\t1\nrestock.q.TP1PRB00001\t1\n")
+check("REQ-235b·I2: Rabbit 전용 — 공유 큐 consumers 불변 + 대상 <큐>.<tid> consumers ≥ 1 + 원래 큐 불증가 → isolation_ok true",
+      (_r.returncode, _pj.get("injection_ok"), _pj.get("isolation_ok"), _pj.get("probe_queue"),
+       any("listener-isolated" in l and "--app.rabbit.restock-queue=restock.q.TP1PRB00001" in l for l in _pl)), (0, True, True, "restock.q.TP1PRB00001", True))
+_r, _pj, _pl = _rprobe("stock.q\t2\nrestock.q\t1\nrestock.q.TP1PRB00001\t1\n")
+check("REQ-235b·I2: Rabbit 전용 — 비대상 컨테이너가 공유 큐 소비(stock.q 1→2) → isolation_ok false (exit 0)", (_r.returncode, _pj.get("isolation_ok")), (0, False))
+_r, _pj, _pl = _rprobe("stock.q\t1\nrestock.q\t2\n")
+check("REQ-235b·I2: Rabbit 전용 — 대상이 원래 큐를 소비(<큐>.<tid> 없음, restock.q 1→2) → isolation_ok false", (_r.returncode, _pj.get("isolation_ok")), (0, False))
+_r, _pj, _pl = _rprobe("stock.q\t1\nrestock.q\t1\nrestock.q.TP1PRB00001\t0\n")
+check("REQ-235b·I2: Rabbit 전용 — <큐>.<tid> consumers 0 → isolation_ok false", _pj.get("isolation_ok"), False)
+_r, _pj, _pl = _rprobe("restock.q\t1\nrestock.q.TP1PRB00001\t1\n", maps=(_RISO,), before="restock.q\t1\n")
+check("REQ-235b·I2: 공유 group·큐 증거가 하나도 없으면 isolation_ok false (공허한 true 금지)", (_r.returncode, _pj.get("isolation_ok")), (0, False))
+_p = _proj(maps=(STATS,), startup=False)
+_r, _pj = _probe(_p, FAKE_ISO_LOGS=_ISO_OK)
+check("REQ-235b·I2: Kafka 폴백 전용(공유 group 없음) → isolation_ok false", (_r.returncode, _pj.get("injection_ok"), _pj.get("isolation_ok")), (0, True, False))
+
+# 최종 리뷰 D100: 예기치 않은 예외(게이트 호출 TimeoutExpired)도 정리 후 exit 3 (traceback exit 1 아님)
+_DRIVER = _TMP / "d100_driver.py"
+_DRIVER.write_text("""import importlib.util, subprocess, sys
+spec = importlib.util.spec_from_file_location("rlt_cli_d100", %r)
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+orig, seen = m._run, {"shared": False}
+def fake(cmd, cwd=None, timeout=300, input_text=None):
+    if "run" in cmd and "-d" in cmd:
+        seen["shared"] = True
+    if seen["shared"] and "/opt/kafka/bin/kafka-consumer-groups.sh" in cmd and "--describe" in cmd:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    return orig(cmd, cwd, timeout, input_text)
+m._run = fake
+m.main(sys.argv[1:])
+""" % str(_SKILL / "cli.py"), encoding="utf-8")
+_p = _proj()
+_r = subprocess.run([sys.executable, str(_DRIVER), "--project-dir", str(_p), "--docker-compose", "docker/docker-compose.yml"] + _args(),
+                    capture_output=True, text=True, env=_env(_p), timeout=110)
+_l = _log(_p)
+check("REQ-230b·D100: 게이트 중 TimeoutExpired → exit 3 + 오류 출력 + traceback 없음",
+      (_r.returncode, "TimeoutExpired" in _r.stdout, "Traceback" in _r.stderr), (3, True, False))
+check("REQ-230b·D100: 예외 경로도 정리 — 공유 SUT stop/rm → 라벨 정리 → 레지스트리 스키마 DROP, 잔존 ∅",
+      (_idx(_l, "stop -t 10 bbtg-R1-listener") >= 0, _idx(_l, "ps -aq --filter label=bbtg.run=R1") > _idx(_l, "stop -t 10 bbtg-R1-listener"),
+       any("DROP DATABASE IF EXISTS `orderdb_TR1shr`" in l and "CREATE" not in l for l in _l), run_resources.read_registry(_reg(_p, "schemas.txt")),
+       _idx(_l, "TESTS-START")), (True, True, True, set(), -1))
 
 # Fix round 1 (#1): 프로브 정리 중 SIGINT → 정리(down -v)·JSON 기록이 끊기지 않는다 (라벨 없는 프로브 프로젝트 누수 방지)
 _p = _proj(startup=False)

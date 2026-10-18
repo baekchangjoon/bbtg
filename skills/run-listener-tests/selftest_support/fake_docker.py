@@ -15,7 +15,7 @@
   … kafka-topics.sh --create --if-not-exists --topic T → FAKE_EXISTING_TOPICS(쉼표) 에 있으면 출력 없음, 아니면 "Created topic T."
   … kafka-topics.sh --describe --topic T   → PartitionCount 1
   … --delete / rabbitmqctl delete_queue    → exit 0 (FAKE_DELETE_EXIT)
-  … rabbitmqctl list_queues                → FAKE_RABBITMQCTL_QUEUES
+  … rabbitmqctl list_queues                → FAKE_RABBITMQCTL_QUEUES (iso-started 뒤에는 FAKE_RABBITMQCTL_QUEUES_AFTER_ISO 가 있으면 그것)
   inspect -f …Status… <name>               → <name> 이 -listener 로 끝나면 FAKE_INSPECT(기본 "running 0 false"),
                                              tests-done 뒤에는 FAKE_INSPECT_AFTER(있으면). 그 밖에 "running 0 false"
   logs [--tail N] <name>                   → probe-iso 면 FAKE_ISO_LOGS, 아니면 FAKE_LOGS
@@ -149,7 +149,8 @@ def compose():
             return kafka()
         if "rabbitmqctl" in ARGS:
             if "list_queues" in ARGS:
-                sys.stdout.write(os.environ.get("FAKE_RABBITMQCTL_QUEUES", ""))
+                after = os.environ.get("FAKE_RABBITMQCTL_QUEUES_AFTER_ISO")
+                sys.stdout.write(after if after is not None and marker("iso-started") else os.environ.get("FAKE_RABBITMQCTL_QUEUES", ""))
                 return 0
             return int(os.environ.get("FAKE_DELETE_EXIT", "0"))
         if os.environ.get("FAKE_MYSQL_ERR"):

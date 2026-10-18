@@ -139,7 +139,7 @@ RabbitMQ에는 메시지별 커밋 위치가 없다. 그래서 **큐 소진**으
 1. run 스키마 `<base>_T<runId>shr`을 만든다. `TestSchema`와 같은 레지스트리와 DDL 전략을 쓴다(2차 §5.1, `app_migration`/`files`). 실행기가 Python에서 admin 접속으로 직접 실행한다.
 2. `docker compose run -d --name bbtg-<RUN>-listener --label bbtg.run=<RUN> -e JAVA_TOOL_OPTIONS=<jacoco> listener --spring.datasource.url=<run 스키마> <동거 작업 무력화 인자>`로 띄운다. 무력화 인자는 2차 §2.2와 같다: `--spring.batch.job.enabled=false`, 외부화된 `@Scheduled` cron에 `-`, `--spring.quartz.auto-startup=false`. 하드코딩 스케줄 작업은 경고만 낸다.
 3. **준비 게이트**(필수). 전부 성립해야 테스트를 시작한다. 하나라도 시한(`--ready-timeout`, 기본 120초)을 넘기면 exit 3과 로그 tail을 낸다.
-   - Kafka: 공유 모드 진입점마다 consumer group이 `Stable`이고 구독 토픽의 모든 파티션이 할당돼 있어야 한다. 그 group의 실효 `auto.offset.reset`(`group.auto_offset_reset`, §4.1)이 `latest`이면 추가로 **모든 파티션에 커밋 오프셋이 존재**해야 한다. `earliest`이면 할당 전에 보낸 메시지도 처음부터 읽으므로 유실 위험이 없어 할당 확인으로 충분하다. 확인 방법: (`kafka-consumer-groups.sh --describe --group <g>`를 `docker exec`로 실행해 `CURRENT-OFFSET`이 `-`가 아닌지 본다). 할당만으로는 부족하다 — `latest` 정책에서 시작 위치는 할당 뒤 첫 poll에서 정해지므로, 할당과 위치 확정 사이에 보낸 메시지도 건너뛴다. spring-kafka의 기본 `ContainerProperties.assignmentCommitOption = LATEST_ONLY_NO_TX`는 `auto.offset.reset=latest`일 때 커밋 오프셋이 없는 파티션을 할당받으면 **확정된 현재 위치를 즉시 커밋**한다. 그래서 latest에서는 "커밋 오프셋 존재"가 "시작 위치 확정"과 같다(earliest에서는 커밋하지 않으므로 이 조건을 쓰면 게이트가 끝나지 않는다). `inspect-batch`가 `assignmentCommitOption`을 `NEVER`로 바꾼 설정을 탐지하면 경고하고, 게이트는 할당 확인 후 고정 5초를 더 기다린다(휴리스틱).
+   - Kafka: 공유 모드 진입점마다 consumer group이 `Stable`이고 구독 토픽의 모든 파티션이 할당돼 있어야 한다. 그 group의 실효 `auto.offset.reset`(`group.auto_offset_reset`, §4.1)이 `latest`(또는 `unknown` — 보수적으로 latest로 본다)이면 추가로 **모든 파티션에 커밋 오프셋이 존재**해야 한다. `earliest`이면 할당 전에 보낸 메시지도 처음부터 읽으므로 유실 위험이 없어 할당 확인으로 충분하다. 확인 방법: (`kafka-consumer-groups.sh --describe --group <g>`를 `docker exec`로 실행해 `CURRENT-OFFSET`이 `-`가 아닌지 본다). 할당만으로는 부족하다 — `latest` 정책에서 시작 위치는 할당 뒤 첫 poll에서 정해지므로, 할당과 위치 확정 사이에 보낸 메시지도 건너뛴다. spring-kafka의 기본 `ContainerProperties.assignmentCommitOption = LATEST_ONLY_NO_TX`는 `auto.offset.reset=latest`일 때 커밋 오프셋이 없는 파티션을 할당받으면 **확정된 현재 위치를 즉시 커밋**한다. 그래서 latest에서는 "커밋 오프셋 존재"가 "시작 위치 확정"과 같다(earliest에서는 커밋하지 않으므로 이 조건을 쓰면 게이트가 끝나지 않는다). `inspect-batch`가 `assignmentCommitOption`을 `NEVER`로 바꾼 설정을 탐지하면 경고하고, 게이트는 할당 확인 후 고정 5초를 더 기다린다(휴리스틱).
    - RabbitMQ: 대상 큐마다 `consumers ≥ 1`(management API).
    - 이유: Spring Boot의 Kafka consumer 기본값은 `auto-offset-reset=latest`다. 새 group에 파티션이 할당되기 전에 보낸 메시지는 **영영 소비되지 않는다**. 게이트가 없으면 첫 테스트들이 간헐적으로 실패한다.
 4. 테스트에 넘기는 sys prop: `test.listener.shared.db-url`(호스트 기준 run 스키마 URL), `test.listener.shared.container`(컨테이너 이름, 진단용). run 스키마가 있으면 1차 `test.db.url`도 같은 run 스키마 URL로 넘긴다(정적 `Db`와 `sharedDb()`가 같은 스키마를 보게 한다). run 스키마가 없으면(PostgreSQL 등) 둘 다 `--db-url` 기본 DB다 — 공유 SUT도 그 DB에 붙는다.
@@ -271,8 +271,8 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-listener-tests/cli.py \
   1. 공유 SUT 기동 → 준비 게이트 통과까지 걸린 시간(`shared_ready_seconds`)
   2. `listener-isolated`로 fixture 대상 1개를 지정해 `BBTG_LISTENER_READY`가 나올 때까지 걸린 시간(`isolated_ready_seconds`)
   3. GRANT 유효
-  4. 비대상 컨테이너가 group에 참여하지 않았는지: 공유 group의 멤버 수가 프로브 전후로 같아야 한다.
-  5. 대상 group이 정식 표기 `<원래>.<프로브 tid>`인지: `describeConsumerGroups`(인자 `--bbtg.listener.group-suffix=.<tid>`를 그대로 이어 붙인 값)
+  4. 비대상 컨테이너가 group·큐에 참여하지 않았는지: 공유 group의 멤버 수와 공유 Rabbit 큐의 consumers 수(`rabbitmqctl list_queues`)가 프로브 전후로 같아야 한다. 비교할 공유 group·큐가 하나도 없으면 증거가 없으므로 실패로 본다.
+  5. 대상이 정식 표기로 소비하는지: Kafka는 group이 `<원래>.<프로브 tid>`인지 `describeConsumerGroups`로 본다(인자 `--bbtg.listener.group-suffix=.<tid>`를 그대로 이어 붙인 값). Rabbit은 큐 `<원래>.<프로브 tid>`의 consumers ≥ 1이고 원래 큐의 consumers가 늘지 않았는지 본다.
 
   ④⑤가 성립하면 `isolation_ok=true`다. 비-Boot jar이면 `injection_ok=false`, `isolation_ok=false`로 두고 exit 0이다. 이 경우 `isolated_instance`는 쓸 수 없어 `serialized`로 내려간다. Boot 레이아웃인데 ②가 실패하면 exit 3이다. 권장 allowance는 `ceil(isolated_ready_seconds × 2 × (1 + 병렬도/4))`를 `[10, 120]` 범위로 자른 값이다.
 - 실행 흐름:

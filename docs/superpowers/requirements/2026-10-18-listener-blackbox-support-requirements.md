@@ -302,14 +302,14 @@
 - 수용기준:
   - (a) 순서: run 스키마 `<base>_T<runId>shr` 생성(레지스트리 `+`) → `docker compose run -d --name bbtg-<RUN>-listener --label bbtg.run=<RUN> … listener --spring.datasource.url=<run 스키마> <무력화 인자> <--prop 값>` → 준비 게이트 → 테스트 → `docker stop -t 10` → `docker rm` → 스키마 DROP(`-`). 가짜 docker selftest로 순서를 확인한다.
   - (b) `--no-shared`인데 공유 모드 테스트 클래스가 있으면 exit 3.
-  - (c) 공유 SUT 컨테이너가 테스트 중 종료되면, 실행기가 종료 시 컨테이너 exit code와 `OOMKilled` 상태를 보고한다(selftest).
+  - (c) 공유 SUT 컨테이너가 테스트 중 종료되면, 실행기가 종료 시 컨테이너 exit code와 `OOMKilled` 상태를 보고하고, 테스트가 green이어도 exit 1로 끝낸다(selftest).
   - (d) 공유 SUT 기동 인자는 모든 공유 모드 batch-map의 `shared_overrides[]` 합집합(중복 제거)과 `--prop` 값을 포함한다(fixture: `--app.outbox.cron=-`).
 - 검증 레벨: selftest + E2E-L2
 
 ### REQ-232 — 준비 게이트
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Kafka: group 상태가 `Stable`이고 구독 토픽의 모든 파티션이 멤버에게 할당돼 있어야 한다. 추가로 `group.auto_offset_reset == "latest"`이면 모든 파티션의 `CURRENT-OFFSET != "-"`까지 요구한다(spring-kafka `LATEST_ONLY_NO_TX`는 latest일 때만 할당 시 위치를 커밋한다). `earliest`면 할당까지만 본다(유실 위험 없음). 파서·판정 selftest 5건: 미할당, latest + `-` 존재, latest + 모두 숫자, earliest + `-`, group 없음.
+  - (a) Kafka: group 상태가 `Stable`이고 구독 토픽의 모든 파티션이 멤버에게 할당돼 있어야 한다. 추가로 `group.auto_offset_reset`이 `"latest"`(또는 정적으로 정하지 못한 `"unknown"` — 보수적으로 latest로 본다)이면 모든 파티션의 `CURRENT-OFFSET != "-"`까지 요구한다(spring-kafka `LATEST_ONLY_NO_TX`는 latest일 때만 할당 시 위치를 커밋한다). `earliest`면 할당까지만 본다(유실 위험 없음). 파서·판정 selftest 5건: 미할당, latest + `-` 존재, latest + 모두 숫자, earliest + `-`, group 없음.
   - (b) Rabbit: 대상 큐마다 `consumers ≥ 1`.
   - (c) `--ready-timeout` 초과 시 exit 3, 미준비 group/큐 목록, 로그 tail, 컨테이너·run 스키마 정리(잔존 0).
   - (d) 런타임: 병렬 5회 반복에서 각 run의 첫 테스트 메시지 유실이 0이다. `shared_ready_seconds`를 기록한다.
@@ -338,7 +338,7 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) `listener-startup.json`에 `injection_ok`, `isolation_ok`, `shared_ready_seconds`, `isolated_ready_seconds`, `grant_ok`, `recommended_allowance_seconds`를 기록한다.
-  - (b) `isolation_ok`는 프로브 전후 공유 group 멤버 수가 같고, 대상 group 이름이 `<원래>.<프로브 tid>`일 때만 true다.
+  - (b) `isolation_ok`는 프로브 전후 공유 group 멤버 수와 공유 Rabbit 큐 consumers 수가 같고, 대상이 정식 표기로 소비할 때만 true다 — Kafka는 대상 group 이름이 `<원래>.<프로브 tid>`(멤버 ≥ 1), Rabbit은 큐 `<원래>.<프로브 tid>`의 consumers ≥ 1이고 원래 큐 consumers가 늘지 않아야 한다. 비교할 공유 group·큐가 하나도 없으면(증거 없음) false다.
   - (e) 런타임: E2E-L2 pre-step 산출 `listener-startup.json`에 (a)의 6개 필드가 있고 `isolation_ok == true`다(라벨 `REQ-235e`).
   - (c) 비-Boot jar이면 `injection_ok=false, isolation_ok=false`, exit 0. Boot인데 폴백 기동이 실패하면 exit 3.
   - (d) `recommended_allowance_seconds = clamp(ceil(isolated_ready_seconds × 2 × (1 + 병렬도/4)), 10, 120)`.
