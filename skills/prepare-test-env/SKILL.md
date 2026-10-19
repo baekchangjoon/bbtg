@@ -136,6 +136,22 @@ batch:
 - 브로커가 탐지되면 `recipes.compose_scheduled`의 `scheduled`/`scheduled-inject`에도 같은 env와 브로커 `depends_on`이 붙고 브로커 블록이 함께 나온다. 브로커가 없으면 2차 레시피는 그대로다.
 - 호스트 포트 인자: `--kafka-host-port`(19092), `--rabbit-host-port`(5673), `--rabbit-mgmt-host-port`(15673).
 
+## DB 저장 잡 섹션 (JobRunr / db-scheduler)
+
+어댑터 레지스트리(`common_lib/dbjob_adapters`)의 신호(빌드 파일 의존성·import 접두)로 JobRunr 또는 db-scheduler 가 탐지될 때만 아래 키가 생깁니다. 신호가 없으면 키를 추가하지 않습니다(1·2·3a 산출물 불변).
+
+| 키 | 내용 |
+|---|---|
+| `dbjob` | `present`, `libs[]`(`lib`, `version`, `adapter`), `ddl`(`strategy`, `file`, `files`, `per_lib`), `datasource_separate`, `compose_services`, `launcher_class`, `warnings` |
+| `compose_recipe.services` | `dbjob`, (MySQL/MariaDB면) `dbjob-isolated` YAML 블록 |
+| `recipes.compose_dbjob` | db + wiremock + `dbjob` + `dbjob-isolated` 전체 compose 레시피 |
+| `isolation.db_per_test.ddl_files` | 업무 DDL(`00-init-schema.sql`)과 `04-<lib>-<db>.sql`. 2차 스케줄 섹션이 있으면 그 목록에 덧붙인다 |
+
+- `dbjob`: 공유 SUT, 원래 entrypoint(`java -jar /app/app.jar`), `profiles: [dbjob]`, `TZ: UTC`. `dbjob-isolated`: 주입 대상 전용 PropertiesLauncher entrypoint, `./bbtg-override:/bbtg:ro`, `restart: "no"`.
+- PostgreSQL 이면 `dbjob-isolated` 를 만들지 않고 경고하며, `SPRING_DATASOURCE_URL` 에 `?options=-c%20TimeZone=UTC` 를 붙입니다.
+- `ddl.strategy`: 어댑터 `ddl()` 결과 — `files`(db-scheduler 테이블을 앱이 만들지 않음), `app_migration`(`db/migration/**/*.sql`·Liquibase `db/changelog/**`가 이미 만듦), `library_auto`(JobRunr), `unknown`.
+- `--write-ddl <dir>` 은 `files` 인 라이브러리에 한해 어댑터가 실제 테이블 이름(`db-scheduler.table-name`)으로 렌더한 `04-dbscheduler-<db>.sql` 을 씁니다. JobRunr 는 라이브러리가 만들므로 파일이 없습니다.
+
 ## 스케줄 섹션 (`@Scheduled` / Quartz / ShedLock)
 
 `@EnableScheduling`, `@Scheduled` 메서드·Quartz JobDetail 빈(`inspect-batch/detect_sched.py`의 `scan_scheduled` 재사용),
@@ -184,7 +200,7 @@ batch:
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --write-ddl docker/init-db
 ```
 
-`02-shedlock.sql`(ShedLock 공식 MySQL DDL)과, JDBC job store 면 `03-quartz-<db>.sql`을 씁니다.
+`02-shedlock.sql`(ShedLock 공식 MySQL DDL)과, JDBC job store 면 `03-quartz-<db>.sql`을 씁니다. DB 저장 잡(db-scheduler)이 있으면 `04-dbscheduler-<db>.sql` 도 씁니다.
 Quartz DDL 은 `~/.m2`·Gradle 캐시의 `quartz-<version>.jar`(`quartz-jobs` 제외)에서 `org/quartz/impl/jdbcjobstore/tables_mysql_innodb.sql` 을
 꺼내며(`table_prefix`가 기본이 아니면 치환), 버전은 빌드 파일(`quartz` 의존성, 또는 Boot 가 관리하는 값 — 로컬 `~/.m2`의 `spring-boot-dependencies` pom)에서 해석하고, 해석에 실패하면 로컬 캐시의 가장 최신 jar 를 쓰며 경고합니다(`--quartz-version`으로 고정 가능).
 jar 를 못 찾으면 경고와 함께 `unzip -p <jar> <resource> > <out>` 명령을 안내합니다.

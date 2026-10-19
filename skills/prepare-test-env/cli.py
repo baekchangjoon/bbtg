@@ -330,8 +330,8 @@ def render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_passw
            depends, env, depends, env, LOADER_PATH, launcher_class, render_broker_blocks(broker, host_ports, publish_ports)))
 
 
-def render_compose_listener(db_type, launcher_class, db_name, db_user, db_password, broker, host_ports=None, publish_ports=True) -> str:
-    """spec §4.5: db + wiremock + 브로커 + listener + listener-isolated 전체 compose 레시피."""
+def _compose_head(db_type, launcher_class, db_name, db_user, db_password, publish_ports=True) -> str:
+    """`services:` + db + wiremock 머리. PostgreSQL 은 별도 블록, MySQL/MariaDB 는 2차 레시피의 머리를 재사용한다."""
     if db_type == "postgresql":
         head = ("services:\n  db:\n    image: %s\n    environment: { POSTGRES_DB: %s, POSTGRES_USER: %s, POSTGRES_PASSWORD: %s }\n%s"
                 "    volumes: [\"./init-db:/docker-entrypoint-initdb.d:ro\"]\n"
@@ -344,8 +344,50 @@ def render_compose_listener(db_type, launcher_class, db_name, db_user, db_passwo
     else:
         base = render_compose_scheduled(db_type, launcher_class, db_name, db_user, db_password, publish_ports)
         head = base[:base.index("  scheduled:\n")]            # services: + db + wiremock
+    return head
+
+
+def render_compose_listener(db_type, launcher_class, db_name, db_user, db_password, broker, host_ports=None, publish_ports=True) -> str:
+    """spec §4.5: db + wiremock + 브로커 + listener + listener-isolated 전체 compose 레시피."""
+    head = _compose_head(db_type, launcher_class, db_name, db_user, db_password, publish_ports)
     blocks = render_listener_blocks(db_type, launcher_class, db_name, db_user, db_password, broker)
     return head + render_broker_blocks(broker, host_ports, publish_ports) + blocks["listener"] + blocks.get("listener-isolated", "")
+
+
+def _dbjob_url(db_type, db_name) -> str:
+    """spec §6.7·§3.2: PostgreSQL 은 `options=-c%20TimeZone=UTC`(세션 TZ), MariaDB 는 timezone=UTC, MySQL 은 connectionTimeZone=UTC."""
+    if db_type == "postgresql":
+        return "jdbc:postgresql://db:5432/%s?options=-c%%20TimeZone=UTC" % db_name
+    return "jdbc:%s://db:3306/%s?%s" % (db_type, db_name, "timezone=UTC" if db_type == "mariadb" else "connectionTimeZone=UTC")
+
+
+def render_dbjob_blocks(db_type, launcher_class, db_name, db_user, db_password) -> dict:
+    """spec §6.7: dbjob(공유 SUT, 원 entrypoint) + dbjob-isolated(PropertiesLauncher, /bbtg 오버라이드). 이름 -> YAML 블록.
+
+    PostgreSQL 은 테스트별 스키마 격리가 없으므로 dbjob-isolated 를 만들지 않는다."""
+    head = ("    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [dbjob]\n"
+            "    depends_on: { db: { condition: service_healthy } }\n")
+    env = ("    environment: { TZ: UTC, SPRING_DATASOURCE_URL: %s, SPRING_DATASOURCE_USERNAME: %s, SPRING_DATASOURCE_PASSWORD: %s, "
+           "JAVA_TOOL_OPTIONS: \"${JAVA_TOOL_OPTIONS:-}\" }\n"
+           % (_yaml_str(_dbjob_url(db_type, db_name)), _yaml_str(db_user), _yaml_str(db_password)))
+    blocks = {
+        "dbjob": ("  dbjob:                 # 공유 SUT + 테스트별 DB 경로 인스턴스 - 원래 entrypoint (참 블랙박스)\n" + head + env +
+                  "    volumes: [ \"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\" ]\n"
+                  "    entrypoint: [\"java\", \"-jar\", \"/app/app.jar\"]\n"),
+        "dbjob-isolated": ("  dbjob-isolated:        # 주입 대상 전용 - PropertiesLauncher + /bbtg 오버라이드 (그레이박스)\n" + head + "    restart: \"no\"\n" + env +
+                           "    volumes: [ \"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\", \"./bbtg-override:/bbtg:ro\" ]\n"
+                           "    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=%s\", \"%s\"]\n" % (LOADER_PATH, launcher_class)),
+    }
+    if db_type not in ("mysql", "mariadb"):
+        del blocks["dbjob-isolated"]
+    return blocks
+
+
+def render_compose_dbjob(db_type, launcher_class, db_name, db_user, db_password, publish_ports=True) -> str:
+    """spec §6.7: db + wiremock + dbjob (+ dbjob-isolated) 전체 compose 레시피."""
+    head = _compose_head(db_type, launcher_class, db_name, db_user, db_password, publish_ports)
+    blocks = render_dbjob_blocks(db_type, launcher_class, db_name, db_user, db_password)
+    return head + blocks["dbjob"] + blocks.get("dbjob-isolated", "")
 
 
 def quartz_jar_candidates(version=None) -> list:
@@ -448,6 +490,72 @@ def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None) -
                     target = out_dir / ("03-quartz-%s.sql" % db_type)
                     target.write_text(sql, encoding="utf-8")
                     written.append(str(target))
+    return {"written": written, "warnings": warnings}
+
+
+def db_per_test_section(supported, reason, ddl_strategy, ddl_files) -> dict:
+    return {"supported": supported, "reason": reason,
+            "create_sql": "CREATE DATABASE `{name}`",
+            "grant_sql": "GRANT ALL ON `{name}`.* TO '{user}'@'%'",
+            "ddl_strategy": ddl_strategy, "ddl_files": ddl_files}
+
+
+_MIGRATION_DIRS = (("db/migration", (".sql",)), ("db/changelog", (".sql", ".xml", ".yaml", ".yml", ".json")))
+_LIQUIBASE_TABLES = (re.compile(r"<createTable\b[^>]*?\btableName\s*=\s*[\"']([^\"']+)[\"']"),
+                     re.compile(r"createTable\s*:\s*(?:\n|\r\n)(?:[^\n]*\n)*?\s*tableName\s*:\s*['\"]?([\w$.]+)"),
+                     re.compile(r"[\"']createTable[\"']\s*:\s*\{[^{}]*?[\"']tableName[\"']\s*:\s*[\"']([^\"']+)[\"']"))
+
+
+def migration_texts(root: Path) -> list:
+    """앱 마이그레이션 파일 **내용 문자열** 목록(preflight #25): Flyway `db/migration/**/*.sql`, Liquibase `db/changelog/**`.
+    Liquibase xml/yaml/json 의 createTable 은 어댑터가 읽는 `CREATE TABLE <이름>` 줄로 덧붙여 같은 규칙으로 비교한다."""
+    out = []
+    for rel, suffixes in _MIGRATION_DIRS:
+        base = Path(root) / "src" / "main" / "resources" / rel
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.suffix.lower() not in suffixes:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if path.suffix.lower() != ".sql":
+                text += "".join("\nCREATE TABLE %s (\n" % name for rx in _LIQUIBASE_TABLES for name in rx.findall(text))
+            out.append(text)
+    return out
+
+
+def _dbjob_ddl_results(root: Path, db_type: str, adapter_ids: list) -> list:
+    """[(adapter_cls, lib, ddl 결과)] — 어댑터 ddl(dialect, props, migrations)을 실제 프로젝트 설정으로 평가한다."""
+    from common_lib import spring_props
+    from common_lib.dbjob_adapters import registry
+    props = spring_props.resolve(root)
+    migrations = migration_texts(root)
+    out = []
+    for adapter_id in adapter_ids:
+        cls = registry.by_id(adapter_id)
+        if cls is not None:
+            out.append((cls, cls.lib, cls().ddl(db_type or "", props, migrations)))
+    return out
+
+
+def dbjob_ddl_file_name(lib: str, db_type: str) -> str:
+    return "04-%s-%s.sql" % (lib, db_type)
+
+
+def write_dbjob_ddl(env: dict, root: Path, out_dir: Path) -> dict:
+    """어댑터 ddl().strategy == files 인 라이브러리의 렌더 결과를 `04-<lib>-<db>.sql` 로 쓴다(app_migration·library_auto 는 쓰지 않는다)."""
+    written, warnings = [], []
+    dbjob = env.get("dbjob") or {}
+    db_type = (env.get("database") or {}).get("type") or "mysql"
+    for _cls, lib, result in _dbjob_ddl_results(Path(root), db_type, [x["adapter"] for x in dbjob.get("libs", [])]):
+        if result["strategy"] == "files" and result["rendered"]:
+            out_dir = Path(out_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            target = out_dir / dbjob_ddl_file_name(lib, db_type)
+            target.write_text(result["rendered"], encoding="utf-8")
+            written.append(str(target))
+        elif result["strategy"] == "unknown":
+            warnings.append("%s DDL 을 렌더하지 못함(방언 %s 미지원 또는 잘못된 테이블 이름) — 사용자가 직접 마련" % (lib, db_type))
     return {"written": written, "warnings": warnings}
 
 
@@ -980,6 +1088,101 @@ class TestEnvDetector:
             listener["warnings"] = warnings
         return listener, {"services": services, "recipes": recipes, "broker": broker}
 
+    def _load_dbjob_detect(self):
+        """inspect-batch/detect_dbjob.py (build_version·boot_major) 를 경로로 로드한다 — 재구현 금지. 없으면 None."""
+        path = Path(__file__).resolve().parent.parent / "inspect-batch" / "detect_dbjob.py"
+        if not path.exists():
+            return None
+        import importlib.util
+        if "ib_detect_dbjob" not in sys.modules:
+            spec = importlib.util.spec_from_file_location("ib_detect_dbjob", path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["ib_detect_dbjob"] = mod
+            spec.loader.exec_module(mod)
+        return sys.modules["ib_detect_dbjob"]
+
+    @staticmethod
+    def _datasource_separate(adapter_cls, props, sources: dict) -> bool:
+        """어댑터 신호(prop_keys.datasource 지정, 커스터마이저의 DataSource 재정의)로 별도 DataSource 사용 여부."""
+        key = (adapter_cls.prop_keys or {}).get("datasource")
+        if key and props.has(key):
+            return True
+        signals = adapter_cls.signals or {}
+        customizer, method = signals.get("customizer"), signals.get("customizer_datasource")
+        if customizer and method:
+            rx = re.compile(r"\b%s\s*\(" % re.escape(method))
+            return any(customizer in text and rx.search(text) for text in sources.values())
+        return False
+
+    def detect_dbjob(self, db: dict):
+        """DB 저장 잡 라이브러리(어댑터 registry signals) 탐지 → (dbjob 섹션, compose 조각). 신호가 없으면 (None, None).
+
+        compose = {"services": {이름: YAML}, "recipes": {...}, "extra_ddl_files": [...]}. 버전별 사실은 어댑터에만 있다."""
+        from common_lib import spring_props
+        from common_lib.dbjob_adapters import registry
+        sources = self._java_sources()
+        detect_mod = self._load_dbjob_detect()
+        major = detect_mod.boot_major(self.build_content) if detect_mod else None
+        props = spring_props.resolve(self.root)
+        by_lib = {}
+        for cls in registry.ADAPTERS:
+            by_lib.setdefault(cls.lib, []).append(cls)
+        libs, warnings, chosen = [], [], []
+        for lib, classes in by_lib.items():
+            artifacts = [a for cls in classes for a in cls.artifacts]
+            prefixes = [p for cls in classes for p in (cls.signals or {}).get("imports", [])]
+            in_build = any(re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(a.partition(":")[2]), self.build_content) for a in artifacts)
+            in_source = any(re.search(r"(?m)^\s*import\s+(?:static\s+)?%s" % re.escape(p), text) for p in prefixes for text in sources.values())
+            if not (in_build or in_source):
+                continue
+            version = detect_mod.build_version(self.build_content, self.root, artifacts) if detect_mod else None
+            sel = registry.select(lib, version, major)
+            warnings.extend(sel["generation_reasons"] + sel["warnings"])
+            adapter = registry.by_id(sel["adapter"]) if sel["adapter"] else None
+            if adapter is None:
+                continue
+            libs.append({"lib": lib, "version": version, "adapter": adapter.id})
+            chosen.append(adapter)
+        if not libs:
+            return None, None
+        db_type = db.get("type")
+        results = _dbjob_ddl_results(self.root, db_type, [c.id for c in chosen])
+        per_lib = {lib: res["strategy"] for _c, lib, res in results}
+        files = [dbjob_ddl_file_name(lib, db_type or "mysql") for _c, lib, res in results if res["strategy"] == "files" and res["rendered"]]
+        for strategy in ("files", "unknown", "app_migration", "library_auto"):
+            if strategy in per_lib.values():
+                overall = strategy
+                break
+        else:
+            overall = "unknown"
+        if "unknown" in per_lib.values():
+            warnings.append("DDL 렌더 불가(%s) — 방언 %s 미지원 또는 잘못된 테이블 이름" % (
+                ", ".join(l for l, st in per_lib.items() if st == "unknown"), db_type or "unknown"))
+        separate = any(self._datasource_separate(c, props, sources) for c in chosen)
+        if separate:
+            warnings.append("별도 DataSource 사용 — 테스트별 스키마 격리(isolated_instance) 불가, 공유 SUT 만")
+        _, ds_mod = self._load_inspect_modules()
+        boot_version = ds_mod._boot_version(self.build_content) if ds_mod is not None else "unknown"
+        launcher_class = scheduled_launcher_class(boot_version)
+        services, recipes = {}, {}
+        if db_type in ("mysql", "mariadb", "postgresql"):
+            name = re.search(r"jdbc:\w+://[^/]+/(\w+)", db.get("url") or "")
+            args = (db_type, launcher_class, name.group(1) if name else "appdb", db.get("username") or "app_user", db.get("password") or "app_pass")
+            services.update(render_dbjob_blocks(*args))
+            recipes["compose_dbjob"] = render_compose_dbjob(*args)
+            if db_type == "postgresql":
+                warnings.append("PostgreSQL — isolated_instance 미지원(dbjob-isolated 생략)")
+        else:
+            warnings.append("dbjob 서비스 레시피는 MySQL/MariaDB/PostgreSQL 만 생성 — %s 는 사용자가 채운다" % (db_type or "unknown"))
+        section = {"present": True, "libs": libs,
+                   "ddl": {"strategy": overall, "file": ("docker/init-db/" + files[0]) if files else None,
+                           "files": ["docker/init-db/" + f for f in files], "per_lib": per_lib},
+                   "datasource_separate": separate, "compose_services": [n for n in ("dbjob", "dbjob-isolated") if n in services],
+                   "launcher_class": launcher_class}
+        if warnings:
+            section["warnings"] = warnings
+        return section, {"services": services, "recipes": recipes, "extra_ddl_files": section["ddl"]["files"]}
+
     def detect_scheduling(self, db: dict, batch=None, broker=None):
         """스케줄 관련 섹션 묶음. 스케줄 신호가 전혀 없으면 None (1차 산출물을 바꾸지 않는다)."""
         sources = self._java_sources()
@@ -1037,11 +1240,7 @@ class TestEnvDetector:
         return {
             "scheduling": {"enabled": enabled, "entry_points": len(rows)},
             "quartz": quartz, "shedlock": shedlock, "datasources": datasources,
-            "isolation": {"db_per_test": {
-                "supported": supported, "reason": reason,
-                "create_sql": "CREATE DATABASE `{name}`",
-                "grant_sql": "GRANT ALL ON `{name}`.* TO '{user}'@'%'",
-                "ddl_strategy": ddl_strategy, "ddl_files": ddl_files}},
+            "isolation": {"db_per_test": db_per_test_section(supported, reason, ddl_strategy, ddl_files)},
             "scheduled": scheduled, "recipes": recipes,
         }
 
@@ -1063,6 +1262,8 @@ class TestEnvDetector:
         _, ds_mod = self._load_inspect_modules()
         boot_version = ds_mod._boot_version(self.build_content) if ds_mod is not None else "unknown"
         listener, listener_recipe = self.detect_listener(brokers, db, self._java_sources(), scheduled_launcher_class(boot_version))
+        dbjob, dbjob_recipe = self.detect_dbjob(db)
+        dbjob_isolation = self._merge_dbjob_isolation(db, sched, dbjob, dbjob_recipe)
 
         # Base package from source tree
         base_package = self._detect_base_package()
@@ -1154,7 +1355,40 @@ class TestEnvDetector:
                 result["recipes"] = recipes
         if listener is not None and listener_recipe["recipes"]:
             result.setdefault("recipes", {}).update(listener_recipe["recipes"])
+        if dbjob is not None:
+            # DB 저장 잡 라이브러리 신호가 있을 때만 새 키를 넣는다 — 1·2·3a 산출물은 바이트 단위로 불변
+            result["dbjob"] = dbjob
+            result.setdefault("compose_recipe", {"services": {}})["services"].update(dbjob_recipe["services"])
+            result["docker_compose"]["services"].extend(dbjob["compose_services"])
+            if dbjob_recipe["recipes"]:
+                result.setdefault("recipes", {}).update(dbjob_recipe["recipes"])
+            if dbjob_isolation is not None:
+                result["isolation"] = dbjob_isolation
         return result
+
+    def _merge_dbjob_isolation(self, db, sched, dbjob, dbjob_recipe):
+        """spec §6.7: isolation.db_per_test.ddl_files 에 업무 DDL 과 04-<lib>-<db>.sql 을 넣는다.
+        2차 스케줄 섹션이 있으면 그 db_per_test 에 덧붙이고(None 반환), 없으면 새 isolation 섹션을 돌려준다."""
+        if dbjob is None:
+            return None
+        extra = dbjob_recipe["extra_ddl_files"]
+        separate = dbjob["datasource_separate"]
+        reason = "DbScheduler/JobRunr 가 별도 DataSource 사용 — 스키마 URL 오버라이드가 미치지 않음"
+        if sched is not None:
+            section = sched["isolation"]["db_per_test"]
+            section["ddl_files"] += [f for f in extra if f not in section["ddl_files"]]
+            if separate and section["supported"]:
+                section["supported"], section["reason"] = False, reason
+            return None
+        deps = {"flyway-core": self._has("flyway-core"), "liquibase-core": self._has("liquibase-core")}
+        custom_init = any("DataSourceInitializer" in s for s in self._java_sources().values())
+        ddl_strategy = compute_ddl_strategy(deps, self.props_flat, custom_init=custom_init)
+        supported, why = db_per_test_support(db.get("type"), not separate)
+        if ddl_strategy is None:
+            supported = False
+            why = "; ".join(x for x in (why, "초기화 전략 판정 불가 — DataSourceInitializer 커스텀 초기화 코드") if x)
+        ddl_files = (["docker/init-db/00-init-schema.sql"] if ddl_strategy == "files" else []) + list(extra)
+        return {"db_per_test": db_per_test_section(supported, why, ddl_strategy, ddl_files)}
 
     def _detect_base_package(self) -> str:
         """src/main/java 하위의 최상위 패키지 경로 탐지."""
@@ -1186,7 +1420,7 @@ def save_artifact(result: dict, project_root: Path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Detect test environment requirements")
     parser.add_argument("--path", required=True, help="Project root path")
-    parser.add_argument("--write-ddl", metavar="DIR", help="02-shedlock.sql 과 (jdbc job store) 03-quartz-<db>.sql 을 DIR 에 쓴다")
+    parser.add_argument("--write-ddl", metavar="DIR", help="02-shedlock.sql 과 (jdbc job store) 03-quartz-<db>.sql, (db-scheduler) 04-dbscheduler-<db>.sql 을 DIR 에 쓴다")
     parser.add_argument("--quartz-version", help="quartz jar 버전 고정(미지정 시 빌드 파일에서 해석, 실패하면 최신 jar)")
     parser.add_argument("--kafka-host-port", type=int, default=DEFAULT_KAFKA_HOST_PORT, help="Kafka EXTERNAL 호스트 포트 (기본 19092)")
     parser.add_argument("--rabbit-host-port", type=int, default=DEFAULT_RABBIT_HOST_PORT, help="RabbitMQ AMQP 호스트 포트 (기본 5673)")
@@ -1203,10 +1437,16 @@ if __name__ == "__main__":
     print(json.dumps(result, indent=2, ensure_ascii=False))
     save_artifact(result, root)
     if args.write_ddl:
-        if "scheduled" not in result:
-            print("[write-ddl] 스케줄/ShedLock/Quartz 없음 — 쓸 DDL 없음", file=sys.stderr)
-        else:
+        if "scheduled" not in result and "dbjob" not in result:
+            print("[write-ddl] 스케줄/ShedLock/Quartz/DB 저장 잡 없음 — 쓸 DDL 없음", file=sys.stderr)
+        if "scheduled" in result:
             ddl = write_sched_ddl(result, root, Path(args.write_ddl), args.quartz_version)
+            for path in ddl["written"]:
+                print("[ddl written] %s" % path)
+            for warning in ddl["warnings"]:
+                print("[ddl warning] %s" % warning, file=sys.stderr)
+        if "dbjob" in result:
+            ddl = write_dbjob_ddl(result, root, Path(args.write_ddl))
             for path in ddl["written"]:
                 print("[ddl written] %s" % path)
             for warning in ddl["warnings"]:

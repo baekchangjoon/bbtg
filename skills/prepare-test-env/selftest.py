@@ -427,6 +427,199 @@ if _sh.which("docker"):
         _vols = [v.get("target") for v in _js.loads(_cfg4.stdout)["services"]["db"].get("volumes", [])] if _cfg4.returncode == 0 else []
         check("REQ-274: PostgreSQL db 에 init-db bind 마운트", _vols, ["/docker-entrypoint-initdb.d"])
 
+# ---- Task 12: dbjob 섹션 · compose 서비스 2개 · db-scheduler DDL · PostgreSQL URL (REQ-327, 328, 403d) ----
+import json as _djs
+import re as _dre
+import shutil as _dsh
+import subprocess as _dspr
+_D_REPO = Path(__file__).resolve().parents[2]
+_D_FIX = _D_REPO / "tests" / "springboot-dbjob"
+_D_IGNORE = _dsh.ignore_patterns("target", ".bbtg", "build", ".git", "node_modules")
+sys.path.insert(0, str(_D_REPO / "skills"))
+from common_lib.dbjob_adapters import registry as _dreg  # noqa: E402
+
+
+def _d_copy(src, name=None):
+    dst = Path(tempfile.mkdtemp()) / (name or Path(src).name)
+    _dsh.copytree(str(src), str(dst), ignore=_D_IGNORE)
+    return dst
+
+
+# REQ-403d: 골든 — 변경 전 1·2·3a fixture 산출물(analysis_meta 제외)과 같다. 입력은 커밋된 fixture 소스뿐(C16).
+_golden = _djs.loads((_SKILL_DIR / "selftest_support" / "golden_compose.json").read_text(encoding="utf-8"))
+for _gname, _gexp in sorted(_golden.items()):
+    _groot = _d_copy(_D_REPO / "tests" / _gname)
+    _gres = _djs.loads(_djs.dumps(pte.TestEnvDetector(_groot).analyze(), ensure_ascii=False).replace(_djs.dumps(str(_groot))[1:-1], "<ROOT>"))
+    _gres.pop("analysis_meta", None)
+    check("REQ-403d: %s 산출물이 골든과 같다(recipes·서비스 블록 포함)" % _gname,
+          _djs.dumps(_gres, sort_keys=True, ensure_ascii=False), _djs.dumps(_gexp, sort_keys=True, ensure_ascii=False))
+    check("REQ-403d: %s 에 dbjob 키 없음" % _gname, "dbjob" in _gres, False)
+
+_denv = pte.TestEnvDetector(_d_copy(_D_FIX)).analyze()
+_dsec = _denv.get("dbjob") or {}
+_dyaml = _denv.get("recipes", {}).get("compose_dbjob", "")
+_dsvc = _denv.get("compose_recipe", {}).get("services", {})
+check("REQ-327c: dbjob.present · libs[] · ddl · datasource_separate · compose_services · launcher_class",
+      (_dsec.get("present"), sorted(x["lib"] for x in _dsec.get("libs", [])), sorted(x["adapter"] for x in _dsec.get("libs", [])),
+       _dsec.get("ddl", {}).get("strategy"), _dsec.get("datasource_separate"), _dsec.get("compose_services"),
+       _dsec.get("launcher_class")),
+      (True, ["dbscheduler", "jobrunr"], ["dbscheduler_v16", "jobrunr_v9"], "files", False, ["dbjob", "dbjob-isolated"],
+       "org.springframework.boot.loader.launch.PropertiesLauncher"))
+check("REQ-327c: libs[].version 은 빌드 파일 값", {x["lib"]: x["version"] for x in _dsec.get("libs", [])}, {"jobrunr": "9.0.1", "dbscheduler": "16.12.0"})
+_dshared, _diso = _dsvc.get("dbjob", ""), _dsvc.get("dbjob-isolated", "")
+check("REQ-327a: dbjob — profiles·entrypoint·TZ·jacoco 볼륨, isolated 전용 항목 없음",
+      ("profiles: [dbjob]" in _dshared, 'entrypoint: ["java", "-jar", "/app/app.jar"]' in _dshared, "TZ: UTC" in _dshared,
+       '"./jacoco-agent:/jacoco"' in _dshared and '"./jacoco-output:/jacoco-output"' in _dshared,
+       "bbtg-override" in _dshared, "PropertiesLauncher" in _dshared, "jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC" in _dshared),
+      (True, True, True, True, False, False, True))
+check("REQ-327a: dbjob-isolated — /bbtg 오버라이드 ro·PropertiesLauncher·restart no·profiles",
+      ("./bbtg-override:/bbtg:ro" in _diso, "PropertiesLauncher" in _diso, '-Dloader.path=' in _diso, 'restart: "no"' in _diso,
+       "profiles: [dbjob]" in _diso, '"-jar", "/app/app.jar"' in _diso),
+      (True, True, True, True, True, False))
+check("REQ-327a: compose_dbjob 레시피 — db·wiremock·dbjob·dbjob-isolated 순서, 서비스 키가 줄 머리에 있다",
+      [_dm.group(1) for _dm in _dre.finditer(r"(?m)^  ([\w-]+):", _dyaml)], ["db", "wiremock", "dbjob", "dbjob-isolated"])
+check("REQ-327a: docker_compose.services 에 dbjob 서비스 포함", [s for s in _denv["docker_compose"]["services"] if s.startswith("dbjob")], ["dbjob", "dbjob-isolated"])
+
+_PG_POM = ("<project><artifactId>pgj</artifactId><parent><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent><dependencies>"
+           "<dependency><artifactId>postgresql</artifactId></dependency>"
+           "<dependency><groupId>com.github.kagkarlsson</groupId><artifactId>db-scheduler-spring-boot-starter</artifactId><version>16.12.0</version></dependency>"
+           "</dependencies></project>")
+_PG_URL = "spring.datasource.url=jdbc:postgresql://localhost:5432/appdb\n"
+_MY_POM = _PG_POM.replace("<artifactId>postgresql</artifactId>", "<artifactId>mysql-connector-j</artifactId>")
+_MY_URL = "spring.datasource.url=jdbc:mysql://localhost:3306/appdb\n"
+
+
+def _d_project(pom, props="", sources=None, extra=None):
+    root = Path(tempfile.mkdtemp())
+    (root / "pom.xml").write_text(pom, encoding="utf-8")
+    (root / "src/main/resources").mkdir(parents=True)
+    (root / "src/main/resources/application.properties").write_text(props, encoding="utf-8")
+    (root / "src/main/java/a").mkdir(parents=True)
+    for fname, text in (sources or {"T.java": "package a; import com.github.kagkarlsson.scheduler.task.helper.Tasks; public class T {}"}).items():
+        (root / "src/main/java/a" / fname).write_text(text, encoding="utf-8")
+    for rel, text in (extra or {}).items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    return root
+
+
+_dpg = pte.TestEnvDetector(_d_project(_PG_POM, _PG_URL + "spring.datasource.username=u\nspring.datasource.password=p\n")).analyze()
+_dpgy = _dpg.get("recipes", {}).get("compose_dbjob", "")
+check("REQ-327b: PostgreSQL — dbjob-isolated 생략 · 경고 · URL ?options=-c%20TimeZone=UTC",
+      ("dbjob-isolated" in _dpg["compose_recipe"]["services"], "dbjob-isolated" in _dpgy, _dpg["dbjob"]["compose_services"],
+       any("isolated" in w for w in _dpg["dbjob"].get("warnings", [])),
+       "jdbc:postgresql://db:5432/appdb?options=-c%20TimeZone=UTC" in _dpg["compose_recipe"]["services"]["dbjob"],
+       "postgres:16" in _dpgy),
+      (False, False, ["dbjob"], True, True, True))
+check("REQ-327b: PostgreSQL DDL 은 postgresql 렌더 결과", (_dpg["dbjob"]["ddl"]["strategy"], _dpg["dbjob"]["ddl"]["file"]),
+      ("files", "docker/init-db/04-dbscheduler-postgresql.sql"))
+_dpgd = Path(tempfile.mkdtemp())
+_dpg_root = _d_project(_PG_POM, _PG_URL)
+_dpgenv = pte.TestEnvDetector(_dpg_root).analyze()
+_dpgw = pte.write_dbjob_ddl(_dpgenv, _dpg_root, _dpgd)
+check("REQ-327b: PostgreSQL --write-ddl → 04-dbscheduler-postgresql.sql (create table scheduled_tasks)",
+      (sorted(p.name for p in _dpgd.iterdir()), "create table scheduled_tasks" in (_dpgd / "04-dbscheduler-postgresql.sql").read_text(encoding="utf-8")),
+      (["04-dbscheduler-postgresql.sql"], True))
+
+# REQ-328a: fixture + --write-ddl → 04-dbscheduler-mysql.sql 가 어댑터 ddl().rendered 와 같다 (CLI 전체 경로)
+_dfx = _d_copy(_D_FIX)
+_dout = Path(tempfile.mkdtemp()) / "init-db"
+_dproc = _dspr.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--path", str(_dfx), "--write-ddl", str(_dout)], capture_output=True, text=True)
+_dexp = _dreg.by_id("dbscheduler_v16")().ddl("mysql", None, [])["rendered"]
+check("REQ-328a: --write-ddl → 04-dbscheduler-mysql.sql == 어댑터 ddl().rendered (CLI 종료 0)",
+      (_dproc.returncode, (_dout / "04-dbscheduler-mysql.sql").read_text(encoding="utf-8") if (_dout / "04-dbscheduler-mysql.sql").exists() else None), (0, _dexp))
+check("REQ-328c: JobRunr 용 DDL 파일은 쓰지 않는다 — 04-dbscheduler-mysql.sql 만", sorted(p.name for p in _dout.iterdir()) if _dout.exists() else None, ["04-dbscheduler-mysql.sql"])
+check("REQ-328a: 렌더 결과에 자리표시자 {tasks} 가 남지 않고 실제 이름", ("{tasks}" in _dexp, "scheduled_tasks" in _dexp), (False, True))
+_dmarenv = pte.TestEnvDetector(_d_project(_PG_POM.replace("<artifactId>postgresql</artifactId>", "<artifactId>mariadb-java-client</artifactId>"),
+                                          "spring.datasource.url=jdbc:mariadb://localhost:3306/appdb\n")).analyze()
+check("REQ-328a: MariaDB → 04-dbscheduler-mariadb.sql 파일명", _dmarenv["dbjob"]["ddl"]["file"], "docker/init-db/04-dbscheduler-mariadb.sql")
+check("REQ-327a: MariaDB URL 은 timezone=UTC", "jdbc:mariadb://db:3306/appdb?timezone=UTC" in _dmarenv["compose_recipe"]["services"]["dbjob"], True)
+
+# REQ-328b: 앱 마이그레이션이 테이블을 만들면 app_migration, 파일을 쓰지 않는다
+_dmig_cases = {
+    "Flyway SQL": {"src/main/resources/db/migration/V1__init.sql": "CREATE TABLE IF NOT EXISTS `scheduled_tasks` (task_name varchar(100));"},
+    "Liquibase XML": {"src/main/resources/db/changelog/db.changelog-master.xml": '<databaseChangeLog><changeSet id="1" author="a"><createTable tableName="scheduled_tasks"><column name="x" type="int"/></createTable></changeSet></databaseChangeLog>'},
+    "Liquibase YAML": {"src/main/resources/db/changelog/db.changelog-master.yaml": "databaseChangeLog:\n  - changeSet:\n      id: 1\n      author: a\n      changes:\n        - createTable:\n            tableName: scheduled_tasks\n            columns: []\n"},
+}
+for _dlabel, _dextra in _dmig_cases.items():
+    _dr = _d_project(_PG_POM, _PG_URL, extra=_dextra)
+    _de = pte.TestEnvDetector(_dr).analyze()
+    _dd2 = Path(tempfile.mkdtemp())
+    _dw = pte.write_dbjob_ddl(_de, _dr, _dd2)
+    check("REQ-328b: %s 가 scheduled_tasks 를 만들면 app_migration · 파일 없음" % _dlabel,
+          (_de["dbjob"]["ddl"]["strategy"], _de["dbjob"]["ddl"]["file"], list(_dd2.iterdir()), _dw["written"]), ("app_migration", None, [], []))
+check("REQ-328b: 무관한 마이그레이션이면 files 유지",
+      pte.TestEnvDetector(_d_project(_PG_POM, _PG_URL, extra={"src/main/resources/db/migration/V1__init.sql": "CREATE TABLE orders (id int);"})).analyze()["dbjob"]["ddl"]["strategy"], "files")
+_dmig_prefix = _d_project(_PG_POM, _PG_URL + "db-scheduler.table-name=my_tasks\n",
+                          extra={"src/main/resources/db/migration/V1__init.sql": "CREATE TABLE scheduled_tasks (id int);"})
+check("REQ-328b: 마이그레이션 테이블 비교는 meta 의 실제 이름(db-scheduler.table-name)으로 한다",
+      pte.TestEnvDetector(_dmig_prefix).analyze()["dbjob"]["ddl"]["strategy"], "files")
+_dren = Path(tempfile.mkdtemp())
+_dpfx_root = _d_project(_PG_POM, _PG_URL + "db-scheduler.table-name=my_tasks\n")
+pte.write_dbjob_ddl(pte.TestEnvDetector(_dpfx_root).analyze(), _dpfx_root, _dren)
+check("REQ-328a: 렌더 결과는 실제 테이블 이름 사용", "create table my_tasks" in (_dren / "04-dbscheduler-postgresql.sql").read_text(encoding="utf-8"), True)
+
+# REQ-328d: isolation.db_per_test.ddl_files 에 업무 DDL 과 04-dbscheduler-<db>.sql
+_ddp = _denv.get("isolation", {}).get("db_per_test", {})
+check("REQ-328d: ddl_files = 업무 DDL + 04-dbscheduler-mysql.sql, ddl_strategy files",
+      (_ddp.get("ddl_files"), _ddp.get("ddl_strategy"), _ddp.get("supported")),
+      (["docker/init-db/00-init-schema.sql", "docker/init-db/04-dbscheduler-mysql.sql"], "files", True))
+_FLY_POM = _PG_POM.replace("</dependencies>", "<dependency><artifactId>flyway-core</artifactId></dependency></dependencies>")
+_dappm = pte.TestEnvDetector(_d_project(_FLY_POM, _PG_URL, extra={"src/main/resources/db/migration/V1__init.sql": "CREATE TABLE x (id int);"})).analyze()
+check("REQ-328d: 업무가 app_migration 이어도 04-… 는 ddl_files 에 포함(인프라 DDL)",
+      _dappm["isolation"]["db_per_test"]["ddl_files"], ["docker/init-db/04-dbscheduler-postgresql.sql"])
+check("REQ-328d: 이미 마이그레이션이 만들면 04-… 제외",
+      pte.TestEnvDetector(_d_project(_FLY_POM, _PG_URL, extra={"src/main/resources/db/migration/V1__init.sql": "CREATE TABLE scheduled_tasks (id int);"})).analyze()["isolation"]["db_per_test"]["ddl_files"], [])
+
+# datasource_separate → 격리 불가
+_dsep = pte.TestEnvDetector(_d_project(
+    _MY_POM.replace("com.github.kagkarlsson", "org.jobrunr").replace("db-scheduler-spring-boot-starter", "jobrunr-spring-boot-3-starter").replace("16.12.0", "9.0.1"),
+    _MY_URL + "jobrunr.database.datasource=jobDs\n",
+    sources={"T.java": "package a; import org.jobrunr.jobs.annotations.Recurring; public class T {}"})).analyze()
+check("REQ-327c: jobrunr.database.datasource 지정 → datasource_separate true · db_per_test 미지원",
+      (_dsep["dbjob"]["datasource_separate"], _dsep["isolation"]["db_per_test"]["supported"]), (True, False))
+_dsep2 = pte.TestEnvDetector(_d_project(
+    _MY_POM, _MY_URL,
+    sources={"T.java": "package a; import com.github.kagkarlsson.scheduler.boot.config.DbSchedulerCustomizer; public class T implements DbSchedulerCustomizer { public java.util.Optional<javax.sql.DataSource> dataSource() { return null; } }"})).analyze()
+check("REQ-327c: DbSchedulerCustomizer.dataSource() 재정의 → datasource_separate true", _dsep2["dbjob"]["datasource_separate"], True)
+
+# 신호 없는 프로젝트 · 라이브러리 하나만 있는 프로젝트
+_dnone = pte.TestEnvDetector(_d_project(_PG_POM.replace("db-scheduler-spring-boot-starter", "spring-boot-starter-web"), "", sources={"T.java": "package a; public class T {}"})).analyze()
+check("REQ-403d: dbjob 신호 없으면 dbjob 키와 compose_dbjob 레시피 없음", ("dbjob" in _dnone, "compose_dbjob" in _dnone.get("recipes", {}), "isolation" in _dnone), (False, False, False))
+_djr_root = _d_project(
+    _PG_POM.replace("com.github.kagkarlsson", "org.jobrunr").replace("db-scheduler-spring-boot-starter", "jobrunr-spring-boot-3-starter").replace("16.12.0", "9.0.1"),
+    _PG_URL, sources={"T.java": "package a; public class T {}"})
+_djr = pte.TestEnvDetector(_djr_root).analyze()
+_djrd = Path(tempfile.mkdtemp())
+_djrw = pte.write_dbjob_ddl(_djr, _djr_root, _djrd)
+check("REQ-328c: JobRunr 만 → ddl.strategy library_auto · 파일 없음 · ddl_files 에 04 없음",
+      (_djr["dbjob"]["ddl"]["strategy"], _djr["dbjob"]["ddl"]["file"], _djrw["written"], list(_djrd.iterdir()),
+       any("04-" in f for f in _djr["isolation"]["db_per_test"]["ddl_files"])), ("library_auto", None, [], [], False))
+# 스케줄과 공존 시 기존 isolation 에 04 만 덧붙인다
+_dco = pte.TestEnvDetector(_d_project(
+    _MY_POM, _MY_URL,
+    sources={"T.java": "package a; import com.github.kagkarlsson.scheduler.task.helper.Tasks; @EnableScheduling public class T { @Scheduled(fixedDelay = 1000) public void t() {} }"})).analyze()
+check("REQ-328d: 2차 스케줄과 공존 — ddl_files 에 업무 DDL·04 한 번씩, scheduled 서비스도 유지",
+      (_dco["isolation"]["db_per_test"]["ddl_files"], "scheduled" in _dco, sorted(_dco["recipes"])),
+      (["docker/init-db/00-init-schema.sql", "docker/init-db/04-dbscheduler-mysql.sql"], True, ["compose_dbjob", "compose_scheduled"]))
+_dweird = pte.TestEnvDetector(_d_project(_PG_POM.replace("<artifactId>postgresql</artifactId>", "<artifactId>ojdbc8</artifactId>"),
+                                         "spring.datasource.url=jdbc:oracle:thin:@//h:1521/x\n")).analyze()
+check("REQ-327b: 미지원 DB(oracle) — compose 레시피 없음 + 경고",
+      ("compose_dbjob" in _dweird.get("recipes", {}), any("MySQL" in w for w in _dweird["dbjob"].get("warnings", []))), (False, True))
+_dq = pte.render_dbjob_blocks("mysql", "L", "d", "u", "p$x")["dbjob"]
+check("REQ-327a: render_dbjob_blocks — 특수문자 비밀번호 JSON 인용 + $$", (pte._yaml_str("p$x") in _dq, "p$x" in _dq), (True, False))
+
+
+if _sh.which("docker"):
+    for _dlbl, _dyml, _dexpect in (("MySQL", _dyaml, ["db", "dbjob", "dbjob-isolated", "wiremock"]), ("PostgreSQL", _dpgy, ["db", "dbjob", "wiremock"])):
+        with tempfile.TemporaryDirectory() as _dcd:
+            (Path(_dcd) / "c.yml").write_text(_dyml, encoding="utf-8")
+            _dcfg = _spr.run(["docker", "compose", "-f", str(Path(_dcd) / "c.yml"), "--profile", "dbjob", "config", "--no-interpolate", "--format", "json"], capture_output=True, text=True)
+            check("REQ-327: %s compose_dbjob docker 파싱 · 서비스 집합" % _dlbl, sorted(_js.loads(_dcfg.stdout)["services"]) if _dcfg.returncode == 0 else _dcfg.stderr[-300:], _dexpect)
+    check("REQ-327b: PostgreSQL URL 이 docker 파싱 후에도 %20 원문 유지",
+          _js.loads(_spr.run(["docker", "compose", "-f", "/dev/stdin", "--profile", "dbjob", "config", "--no-interpolate", "--format", "json"], input=_dpgy, capture_output=True, text=True).stdout)
+          ["services"]["dbjob"]["environment"]["SPRING_DATASOURCE_URL"], "jdbc:postgresql://db:5432/appdb?options=-c%20TimeZone=UTC")
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
