@@ -13,7 +13,7 @@
 **Tech Stack:** Python 3.9+(스킬), Java 17(템플릿·fixture), Spring Boot 3.5.16, JobRunr 9.0.1(`jobrunr-spring-boot-3-starter`), db-scheduler 16.12.0(`db-scheduler-spring-boot-starter`), MyBatis(`mybatis-spring-boot-starter` 3.0.4), MySQL 8, Docker compose v2, JUnit 5 병렬, JaCoCo 0.8.12, WireMock 3.5.4.
 
 **Spec:** `docs/superpowers/specs/2026-10-19-dbjob-blackbox-support-design.md`
-**요구사항명세:** `docs/superpowers/requirements/2026-10-19-dbjob-blackbox-support-requirements.md` (REQ-301~404, 대상 95)
+**요구사항명세:** `docs/superpowers/requirements/2026-10-19-dbjob-blackbox-support-requirements.md` (REQ-301~405, 대상 96)
 
 ## Global Constraints
 
@@ -960,7 +960,7 @@ def _ib_inproc(*args):
 
 ### Task 7: `inspect-batch --dbjob` (2) — 판정: 상관·격리·trigger.mode·동거·재실행·오버라이드 — opus
 
-**REQ-IDs:** REQ-304, REQ-305a, REQ-315c, REQ-317, REQ-318, REQ-319, REQ-320, REQ-321, REQ-322, REQ-323, REQ-324, REQ-325, REQ-326, REQ-404d
+**REQ-IDs:** REQ-304, REQ-305a, REQ-315c, REQ-317, REQ-318, REQ-319, REQ-320, REQ-321, REQ-322, REQ-323, REQ-324, REQ-325, REQ-326, REQ-404d, REQ-405
 
 **Files:**
 - Create: `skills/inspect-batch/dbjob_judge.py`
@@ -970,7 +970,7 @@ def _ib_inproc(*args):
 **Interfaces:**
 - Consumes: `listener_judge._walk/_Flow/correlation/ddl_columns`(상관 추적 재사용 — 페이로드 자리에 데이터 필드, `$data`·`$instance` 시드), `detect_sched._isolation`(iso_ok 근거), `detect_sched.OBS_WINDOW_SECONDS`, `cron_eval`.
 - Produces:
-  - `dbjob_judge.judge(entry: dict, ctx: dict) -> dict` — `entry`에 `correlation`, `isolation{mode, forced, pending_choice, reason, supported_modes, run_schema, db, schema_template, ddl_strategy, ddl}`, `trigger{path, mode, overrides}`, `shared_overrides`, `coexisting[]`, `injection{supported, …}`, `parallel_safety`, `generation`, `generation_reasons`, `warnings`를 채운다.
+  - `dbjob_judge.judge(entry: dict, ctx: dict) -> dict` — `entry`에 `correlation`, `isolation{mode, forced, pending_choice, reason, supported_modes, run_schema, db, schema_template, ddl_strategy, ddl}`, `trigger{path, mode, overrides}`, `shared_overrides`, `shared_schedule_overrides[]`(Task 7 리뷰 판정 — REQ-323f), `external_isolation`(REQ-405), `coexisting[]`, `injection{supported, …}`, `parallel_safety`, `generation`, `generation_reasons`, `warnings`를 채운다.
   - `dbjob_judge.IsolationRejected(Exception)`
   - `dbjob_judge.REASON_PREFIXES: tuple`(닫힌 집합, Global Constraints)
   - `dbjob_judge.cap(entry, ctx) -> Capabilities`(= `registry.by_id(entry["adapter"]).capabilities(entry["trigger"]["kind"])`)
@@ -1387,8 +1387,9 @@ with _registered(fake_v1.FakeV1):
     check("REQ-305c: 실제 라이브러리 문자열 0", [t for t in ("jobrunr", "scheduled_tasks", "db-scheduler.") if t in out], [])
 ```
 
+  - 공유 SUT 스케줄 합성(REQ-323f, Task 7 리뷰 판정): 외부화 recurring 2개가 모두 `serialized`인 batch-map 세트와 `isolated_instance` 맵 1개를 함께 두고 `check("REQ-323f: 공유 SUT 스케줄 합성", <공유 SUT 명령의 해당 인자>, ["--app.dbs.sync-schedule=FIXED_DELAY|86400s", "--app.dbs.other-schedule=FIXED_DELAY|86400s", "--app.jobs.settle-cron=-"])` — isolated 맵의 기록은 결과에 영향을 주지 않는다.
   나머지 하위 기준(344a·c, 345a·b·d·e, 346c~f, 347b·c, 350a·b, 351a, 354a·b·d~f, 355a·b, 356a)도 각각 3인자 check 1개. 종료 코드 8케이스 표는 Task 1의 `shared_sut.exit_code` check가 정본이다(#3).
-- [ ] **Step 2: 실패 확인** → **Step 3: 구현** — 흐름은 spec §6.5 1~9, 공유 SUT는 spec §3.2(run 스키마 `dbj`, 게이트 ①~⑤), 누수는 `leak_scan_base(st, ("dbj",))`, PostgreSQL은 spec §3.2 매트릭스, 종료는 `run_entry`. 실행기 소스에는 테이블·상태·프로퍼티 리터럴이 없다(게이트·주차 SQL은 `registry.by_id(m["adapter"]).sql_templates(meta, keep)`).
+- [ ] **Step 2: 실패 확인** → **Step 3: 구현** — 흐름은 spec §6.5 1~9, 공유 SUT는 spec §3.2(run 스키마 `dbj`, 게이트 ①~⑤), 누수는 `leak_scan_base(st, ("dbj",))`, PostgreSQL은 spec §3.2 매트릭스, 종료는 `run_entry`. **공유 SUT 인자 = `merge_sut_args` 출력 + `shared_sut.compose_schedule_overrides`(공유 모드 맵만) 출력 — isolated 맵은 넘기지 않는다**(spec §2.6 합성 규칙: 공유 대상 자신의 `target_value`가 다른 진입점의 `disable_value`를 이긴다). 실행기 소스에는 테이블·상태·프로퍼티 리터럴이 없다(게이트·주차 SQL은 `registry.by_id(m["adapter"]).sql_templates(meta, keep)`).
 - [ ] **Step 4: 통과 확인** — `python3 skills/run-dbjob-tests/selftest.py` PASS, lint 0건, 3a selftest 불변.
 **사전 점검 판정(이 task 적용, 앞 서술보다 우선)**
 - #20 가짜 어댑터 케이스(REQ-305b·c)는 같은 프로세스에서 돈다. 헬퍼:
@@ -1534,8 +1535,8 @@ else:
 - [ ] **Step 2: 빠른 회귀** — JDK17로 `python3 tests/e2e/dbjob/run_e2e.py --regression`(D17: `java -version`, `run_tests` 70/70 → `run_selftests` 21/21 + `common_lib`·`generate-dbjob-tests`·`run-dbjob-tests` SKIP 0(C15) + `lint.missing_targets == []`(L5), tree-sitter 없는 venv 21/21, compileall, 커밋 순서 검사, 3a·2차·1차 부분집합).
 - [ ] **Step 3: 정본 회귀 게이트(직렬, 각각 소요 시간 기록)** — `python3 tests/e2e/listener/run_e2e.py --all`(REQ-382) → `python3 tests/e2e/scheduled/run_e2e.py --all`(REQ-383) → `python3 tests/e2e/batch/run_e2e.py --all`(REQ-384) → `python3 tests/e2e/dbjob/run_e2e.py --all`(최종 REQ-386). 동시에 돌리지 않는다.
 - [ ] **Step 4: 누수 0(REQ-385)** — 위 실행들이 기록한 RUN_ID 집합과 compose 프로젝트에 대해 컨테이너·프로젝트·스키마 0.
-- [ ] **Step 5: 매트릭스** — 행을 실제 통과 테스트명과 대조(`grep -rn "REQ-3[0-9][0-9]\|REQ-40[0-4]" skills tests`)한 뒤 🟢로 바꾸고 Coverage 줄에 근거(수치·RUN_ID·소요 시간)를 적는다. 대상 95/95가 아니면 완료가 아니다.
-- [ ] **Step 6: 커밋** — `docs: dbjob support README, plugin 1.5.0, CI notes; requirements matrix 95/95`
+- [ ] **Step 5: 매트릭스** — 행을 실제 통과 테스트명과 대조(`grep -rn "REQ-3[0-9][0-9]\|REQ-40[0-5]" skills tests`)한 뒤 🟢로 바꾸고 Coverage 줄에 근거(수치·RUN_ID·소요 시간)를 적는다. 대상 96/96이 아니면 완료가 아니다.
+- [ ] **Step 6: 커밋** — `docs: dbjob support README, plugin 1.5.0, CI notes; requirements matrix 96/96`
 
 ---
 
@@ -1550,7 +1551,7 @@ else:
    - §6.1~6.10: Task 6·7(6.1·6.2), Task 9·10(6.3), Task 9(6.4), Task 14·15(6.5), Task 11(6.6), Task 12(6.7), Task 16(6.8), Task 13(6.9), Task 1(6.10)
    - §7: Task 16·17. §8: Task 2(`dbjob-valid`)·17. §9: 각 task 오류 경로 check(Task 9·10·14·15). §10: Task 2·3·17·18. §11: Task 16·18
    빈 곳은 없다.
-2. **요구사항 커버리지(대상 95)** — task 헤더 REQ-IDs 합집합을 스크립트로 대조해 95/95 매핑을 확인했다(누락 0). 구현 중에는 Task 18 Step 5가 매트릭스를 실제 통과 테스트명과 다시 대조한다(L3):
+2. **요구사항 커버리지(대상 96)** — task 헤더 REQ-IDs 합집합을 스크립트로 대조해 96/96 매핑을 확인했다(누락 0, 2026-10-20 Task 7 리뷰로 REQ-405 추가). 구현 중에는 Task 18 Step 5가 매트릭스를 실제 통과 테스트명과 다시 대조한다(L3):
    - 301~310: T4(301·303·305a0·309·310), T5(302), T7(304·305a), T9(305d), T14(305b·c), T6(306·307), T16(308)
    - 311~326: T6(311~316), T7(317~326), T2(311a·312a·314a·b 하네스 red)
    - 327~328: T12(327·328a~d), T8(328e)
@@ -1558,7 +1559,7 @@ else:
    - 344~356: T14(344~347c·350a·b·351a·b·354~356), T15(348·349), T17(347d·350c·351c), T1(352a·b·c·e·353), T18(352d)
    - 357~366: T11(357~363), T13(364~366)
    - 367~386: T16(367·368), T17(369·371~378·380), T18(370·381~386)
-   - 395~404: T18(395), T3(396), T9(397·401·402·404a~c), T10(398), T6(399a·400), T14(399b), T0·T8·T11·T12(403a·b·c·d), T7(404d), T17(404e)
+   - 395~404: T18(395), T3(396), T9(397·401·402·404a~c), T10(398), T6(399a·400), T14(399b), T0·T8·T11·T12(403a·b·c·d), T7(404d·405), T17(404e)
    고아 REQ 없음(스크립트 대조 결과). 🔵 REQ-387~394는 task가 없다.
 3. **타입 일관성** — `Capabilities` 필드명(Python snake_case ↔ Java camelCase)은 `to_json()` 키가 snake_case이고 Java 직렬화기가 같은 snake_case 키를 쓴다(Task 5 parity가 검사). `sql_templates(meta, keep)`(Python) ↔ `sqlTemplates(Meta, List<String>)`(Java) 키 집합 동일. `park_until_converged`(Python) ↔ `parkUntilConverged`(Java) 같은 의사코드·같은 기대값(5회). `InvokeLauncher.Spec`은 Task 8 정의, Task 9 `invoke`가 소비. `shared_sut` 이름은 Task 1 정의, Task 14 소비. `REASON_PREFIXES`는 Task 7 정의, Global Constraints와 같다.
 4. **Review Focus** 5건의 고정 테스트: `REQ-301d`(ops. 접두, Task 4), `REQ-315b`(기본값, Task 6), `REQ-337a` zone 케이스(Task 9), `REQ-314c` kebab(Task 0), `REQ-347a` JobRunr 단독(Task 14).
