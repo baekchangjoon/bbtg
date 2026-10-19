@@ -485,6 +485,140 @@ def jvm_checks():
     _valid_compile()
 
 
+# ─── DbJobInvokeRunner (오버라이드, Task 10) — 스텁 db-scheduler + 최소 Spring 컨텍스트 ──────────────────────────
+
+_OVERRIDE_SRC = _REPO / "skills/generate-scheduled-tests/templates/override/io/bbtg/override"
+_RUNNER_SRC = TEMPLATES / "override/io/bbtg/override/DbJobInvokeRunner.java"
+_STUB_DIR = SUPPORT / "stub"
+_RUNNER_STATE = {}
+
+
+def _fixture_cp_entries():
+    """tests/springboot-dbjob 의 mvn dependency:build-classpath 결과 (C15 — 고정 ~/.m2 경로 금지). 실패 시 None."""
+    mvn = shutil.which("mvn")
+    if not mvn:
+        return None
+    cpf = _WORK / "runner.cp"
+    pom = str(_REPO / "tests/springboot-dbjob/pom.xml")
+    for offline in (["-o"], []):
+        r = subprocess.run([mvn, "-q"] + offline + ["-f", pom, "dependency:build-classpath", "-Dmdep.outputFile=" + str(cpf)],
+                           capture_output=True, text=True, timeout=600)
+        if r.returncode == 0 and cpf.exists() and cpf.read_text(encoding="utf-8").strip():
+            return cpf.read_text(encoding="utf-8").strip().split(os.pathsep)
+    return None
+
+
+def _cp(entries, drop=()):
+    return os.pathsep.join(e for e in entries if not any(Path(e).name.startswith(d) for d in drop))
+
+
+def _javac_cp(cp, out, files):
+    out.mkdir(parents=True, exist_ok=True)
+    return subprocess.run([JAVAC, "--release", "17", "-encoding", "UTF-8", "-cp", cp, "-d", str(out)] + [str(f) for f in files],
+                          capture_output=True, text=True, timeout=300)
+
+
+def _run_runner(mode, timeout_ms=60000, probe=None, mapper=None, far_future="TIMESTAMP '2099-01-01 00:00:00'", extra=(), data=None, instance=TID + "-1"):
+    """스텁 시나리오 1회 실행 → (result, exception|json 값, exit, 전체 stdout 줄). data 기본은 {"mailId":"m1"} (bad-json 은 모르는 필드 포함)."""
+    st = _RUNNER_STATE
+    payload = data if data is not None else ('{"mailId":"m1","extra":1}' if mode == "bad-json" else '{"mailId":"m1"}')
+    args = ["--bbtg.dbjob.task=send-mail", "--bbtg.dbjob.instance=" + instance, "--bbtg.dbjob.data-b64=" + base64.b64encode(payload.encode()).decode(),
+            "--bbtg.dbjob.timeout-ms=" + str(timeout_ms)]
+    if far_future is not None:
+        args.append("--bbtg.dbjob.far-future=" + far_future)
+    if probe:
+        args.append("--bbtg.dbjob.probe=" + probe)
+    args += list(extra)
+    cp = st["cp_nojackson"] if mode == "no-jackson" else st["cp"]
+    props = ["-Dstub.mode=" + ("started" if mode in ("no-jackson", "bad-json") else mode)] + (["-Dstub.mapper=bean"] if mapper else [])
+    e = dict(os.environ)
+    e.pop("JAVA_TOOL_OPTIONS", None)
+    r = subprocess.run([JAVA, "-XX:TieredStopAtLevel=1", "-Dfile.encoding=UTF-8"] + props + ["-cp", cp, "bbtg.selftest.DbJobRunnerHarness"] + args,
+                       capture_output=True, text=True, timeout=120, env=e)
+    lines = r.stdout.splitlines()
+    inv = [l for l in lines if l.startswith("BBTG_INVOKE ")]
+    exit_code = next((int(l[7:]) for l in lines if l.startswith("R exit=")), None)
+    if len(inv) != 1:
+        return ("NOLINE x%d" % len(inv), (r.stdout + r.stderr)[-1500:], exit_code, lines)
+    kv = dict(re.findall(r"(\w+)=(\S+)", inv[0].split(" message=")[0]))
+    return (kv.get("result"), kv.get("exception") or ("json=" + kv["json"] if "json" in kv else ""), exit_code, lines)
+
+
+def _logs(res):
+    return [l[6:] for l in res[3] if l.startswith("R log=")]
+
+
+def _bean_names_with_runner():
+    """4빈 컨텍스트(2차 BbtgOverrideConfig + DbJobInvokeRunner)의 io.bbtg.override 빈 이름 (정렬)."""
+    r = subprocess.run([JAVA, "-cp", _RUNNER_STATE["cp"], "bbtg.selftest.BeansProbe",
+                        "--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.DbJobInvokeRunner", "--bbtg.invoke.mode=block-only"],
+                       capture_output=True, text=True, timeout=120)
+    return sorted(l[5:] for l in r.stdout.splitlines() if l.startswith("BEAN "))
+
+
+def runner_checks():
+    entries = _fixture_cp_entries()
+    if entries is None:
+        skip("DbJobInvokeRunner selftest 전체", "mvn 없음 또는 fixture classpath 해석 실패 (완료 판정에서는 SKIP 금지)")
+        return
+    cp_nojackson = _cp(entries, drop=("db-scheduler", "jackson-"))
+    # REQ-341a: db-scheduler·Jackson jar 가 classpath 에 없어도 러너 단독 컴파일 (리플렉션 전용)
+    r = _javac_cp(cp_nojackson, _WORK / "runner-only", [_RUNNER_SRC])
+    check("REQ-341a: 스텁·db-scheduler·Jackson 없이 러너 단독 컴파일(리플렉션 전용)", (r.returncode, r.stderr[-800:] if r.returncode else ""), (0, ""))
+    if r.returncode != 0:
+        return
+    # 하니스: 러너 + 2차 override + 스텁 + BeansProbe + 하니스 (db-scheduler 실제 jar 는 뺀다 — 스텁이 그 이름을 대신)
+    full = _WORK / "harness-classes"
+    files = [_OVERRIDE_SRC / (n + ".java") for n in ("BbtgOverrideConfig", "NoopTaskScheduler", "InvokeRunner")] + [_RUNNER_SRC] + sorted(_STUB_DIR.rglob("*.java")) \
+        + [SUPPORT / "BeansProbe.java", SUPPORT / "DbJobRunnerHarness.java"]
+    cp_full = _cp(entries, drop=("db-scheduler",))
+    r = _javac_cp(cp_full, full, files)
+    check("selftest 하니스(스텁 + override 3종 + 러너) 컴파일", (r.returncode, r.stderr[-1200:] if r.returncode else ""), (0, ""))
+    if r.returncode != 0:
+        return
+    _RUNNER_STATE.update(cp=str(full) + os.pathsep + cp_full, cp_nojackson=str(full) + os.pathsep + cp_nojackson)
+
+    # 정상·오류 코드 (spec §2.3 1~7)
+    ok = _run_runner("started")
+    check("정상: OK + exit 0 (json=class 표기)", ok[:3], ("OK", "json=class", 0))
+    inv_lines = [l for l in ok[3] if l.startswith("BBTG_INVOKE ")]
+    check("정상: BBTG_INVOKE 정확히 1줄 (block-only 2차 설정이 줄을 찍지 않음)", len(inv_lines), 1)
+    check("정상: 줄 형식 BBTG_INVOKE target=dbscheduler:send-mail result=OK durationMs=<n> json=class",
+          bool(re.fullmatch(r"BBTG_INVOKE target=dbscheduler:send-mail result=OK durationMs=\d+ json=class", inv_lines[0] if inv_lines else "")), True)
+    check("스펙 §2.3-2: 비대상 recurring(heartbeat·purge-expired)만 far_future(SQL 리터럴 → UTC)로 reschedule, 대상 recurring·일회성 비대상은 제외",
+          sorted(l for l in _logs(ok) if l.startswith("reschedule=")),
+          ["reschedule=heartbeat/recurring@2099-01-01T00:00:00Z", "reschedule=purge-expired/recurring@2099-01-01T00:00:00Z"])
+    check("스펙 §2.3-4·5: JSON 이 task 데이터 클래스로 바인딩되어 task.instance(<instance>, data) 로 스케줄",
+          [l for l in _logs(ok) if l.startswith("schedule=")], ["schedule=send-mail/" + TID + "-1 data=MailData[mailId=m1]"])
+    default_ff = _run_runner("started", far_future=None)
+    check("far-future 미지정 → 기본값 ISO 2099-01-01T00:00:00Z", ("reschedule=heartbeat/recurring@2099-01-01T00:00:00Z" in _logs(default_ff), default_ff[0]), (True, "OK"))
+    check("far-future ISO 지정값 사용", "reschedule=heartbeat/recurring@2037-12-31T00:00:00Z" in _logs(_run_runner("started", far_future="2037-12-31T00:00:00Z")), True)
+    check("far-future SQL 리터럴 소수초 허용", "reschedule=heartbeat/recurring@2099-01-01T00:00:00.500Z" in _logs(_run_runner("started", far_future="TIMESTAMP '2099-01-01 00:00:00.5'")), True)
+    check("far-future 해석 불가 → ERROR InvalidFarFuture exit 1", _run_runner("started", far_future="NOW() + INTERVAL 1 DAY")[:3], ("ERROR", "InvalidFarFuture", 1))
+    no_task = _run_runner("no-task")
+    check("REQ-341b: TaskNotFound", no_task[:3], ("ERROR", "TaskNotFound", 1))
+    check("REQ-341b: 메시지에 candidates 목록(heartbeat, unrelated-task)", any("candidates: [heartbeat, unrelated-task]" in l for l in no_task[3]), True)
+    check("REQ-341c: SchedulerNotStarted", _run_runner("never-start", timeout_ms=500)[:3], ("ERROR", "SchedulerNotStarted", 1))
+    check("REQ-341e: TaskFailed", _run_runner("fail")[:3], ("ERROR", "TaskFailed", 1))
+    check("REQ-341e: InvokeTimeout", _run_runner("hang", timeout_ms=300)[:3], ("ERROR", "InvokeTimeout", 1))
+    check("REQ-341g: probe=json class", _run_runner("started", probe="json")[:3], ("OK", "json=class", 0))
+    check("REQ-341g: probe=json ObjectMapper 빈 → json=bean", _run_runner("started", probe="json", mapper=True)[:3], ("OK", "json=bean", 0))
+    check("REQ-341g: probe=json 은 스케줄러를 건드리지 않음(스텁 호출 기록 없음)", _logs(_run_runner("started", probe="json")), [])
+    check("REQ-341g: probe=json 불가(Jackson 없음) → exit 1", _run_runner("no-jackson", probe="json")[2], 1)
+    bad = _run_runner("bad-json")
+    check("REQ-398a: 바인딩 오류 FQN 은 Jackson 예외", bad[1].startswith("com.fasterxml.jackson."), True)
+    check("REQ-398a: 바인딩 실패 시 스케줄하지 않음", [l for l in _logs(bad) if l.startswith("schedule=")], [])
+    check("REQ-398b: JacksonMissing", _run_runner("no-jackson")[:3], ("ERROR", "JacksonMissing", 1))
+    check("필수 인자 누락 → InvalidArgument", _run_runner("started", instance="")[:3], ("ERROR", "InvalidArgument", 1))
+    check("timeout-ms 비정수 → InvalidTimeout", _run_runner("started", extra=["--bbtg.dbjob.timeout-ms=abc"])[:3], ("ERROR", "InvalidTimeout", 1))
+
+    # REQ-341h: 빈 이름 — 2차 기준 3개는 구현 전에 실측해 커밋(expected_beans.json base), 러너 추가분은 규칙 예상값
+    expected = json.loads((SUPPORT / "expected_beans.json").read_text(encoding="utf-8"))
+    check("REQ-341h: base 빈 3개 이름(Step 0 실측 정본)", sorted(expected["base"]),
+          ["bbtgLastSchedulingConfigurer", "bbtgLastSchedulingConfigurerRegistrar", "bbtgOverrideConfig"])
+    check("REQ-341h: io.bbtg.override 빈 4개 (2차 3개 + dbJobInvokeRunner)", _bean_names_with_runner(), sorted(expected["with_runner"]))
+
+
 def _valid_compile():
     mvn = shutil.which("mvn")
     if not mvn:
@@ -517,6 +651,7 @@ def main():
             skip("generate-dbjob-tests JVM 케이스 전체", "JDK 17+ 없음 (JAVA_HOME 을 JDK 17 로 지정)")
         else:
             jvm_checks()
+            runner_checks()
     finally:
         shutil.rmtree(_WORK, ignore_errors=True)
     ok = sum(1 for r in _results if r[1])

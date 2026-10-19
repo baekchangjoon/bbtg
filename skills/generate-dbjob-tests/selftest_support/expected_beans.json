@@ -1,0 +1,5 @@
+{
+  "_comment": "REQ-341h: io.bbtg.override 패키지 클래스의 빈 이름. base 는 Task 10 Step 0 에서 DbJobInvokeRunner 구현 전에 2차 BbtgOverrideConfig 만 spring.main.sources 로 등록한 최소 컨텍스트(Spring Boot 3.5.16)에서 실측한 값. with_runner 는 AnnotationBeanNameGenerator 규칙(dbJobInvokeRunner)을 더한 예상값 — selftest 가 실제 4빈 컨텍스트와 대조한다.",
+  "base": ["bbtgLastSchedulingConfigurer", "bbtgLastSchedulingConfigurerRegistrar", "bbtgOverrideConfig"],
+  "with_runner": ["bbtgLastSchedulingConfigurer", "bbtgLastSchedulingConfigurerRegistrar", "bbtgOverrideConfig", "dbJobInvokeRunner"]
+}
