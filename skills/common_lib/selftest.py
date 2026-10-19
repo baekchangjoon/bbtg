@@ -923,6 +923,145 @@ check("fix2: 제네릭 인자 재귀 판정", [_ds.encoding({"kind": _ot, "data_
       ["java_builtin", "java_custom", "java_builtin", "java_custom", "java_custom", "java_builtin"])
 
 
+# ─── Java 어댑터 계약 parity (Task 5, REQ-302) ────────────────────────────────
+_DBJOB_JAVA = ("DbJobAdapter", "JobRunr9Adapter", "DbScheduler16Adapter", "MiniJson")
+
+
+def _java_build(d):
+    src = Path(d) / "src"; src.mkdir()
+    for n in _DBJOB_JAVA + ("DbJobProbe",):
+        if n == "MiniJson":
+            base_dir = _REPO / "skills/generate-scheduled-tests/templates"
+        elif n == "DbJobProbe":
+            base_dir = _REPO / "skills/common_lib/selftest_support/dbjob_java"
+        else:
+            base_dir = _REPO / "skills/generate-dbjob-tests/templates"
+        (src / (n + ".java")).write_text((base_dir / (n + ".java")).read_text(encoding="utf-8").replace("${PACKAGE}", "p"), encoding="utf-8")
+    out = Path(d) / "out"
+    r = subprocess.run([JAVAC, "-d", str(out)] + [str(f) for f in src.glob("*.java")], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr)
+    return out
+
+
+def _java_dump(cls, meta_json, schedules=()):
+    with _tf.TemporaryDirectory() as d:
+        out = _java_build(d)
+        mj = Path(d) / "meta.json"; mj.write_text(meta_json, encoding="utf-8")
+        return subprocess.run([JAVA, "-cp", str(out), "p." + cls, "--dump-sql", str(mj)] + list(schedules),
+                              check=True, capture_output=True, text=True, encoding="utf-8").stdout
+
+
+if _JDK17:
+    for _a, _cls in ((_jr, "JobRunr9Adapter"), (_ds, "DbScheduler16Adapter")):
+        for _ff in ("TIMESTAMP '2099-01-01 00:00:00'", "TIMESTAMP '2037-12-31 00:00:00'"):
+            _meta = dict(_a.meta({}), far_future=_ff)
+            _sch = ["FIXED_DELAY|10s", "DAILY|04:00"] if _cls == "DbScheduler16Adapter" else ["PT30S", "0 3 * * MON"]
+            _py = dump.parse_canonical("\n".join(dump.canonical_lines(_a, _meta, [[], ["keep-a", "keep-b"]], _sch)))
+            try:
+                _jv = dump.parse_canonical(_java_dump(_cls, json.dumps(_meta), _sch))
+            except Exception as _e:                      # 컴파일·실행 실패도 FAIL 로 기록(조용한 통과 금지)
+                _jv = ["JAVA ERROR: %s" % str(_e)[:300]]
+            check("REQ-302a: %s parity (%s)" % (_cls, _ff[11:15]), _jv, _py)
+            check("REQ-302a2: %s 키 집합" % _cls, sorted({o["key"] for o in _jv if isinstance(o, dict)}), sorted({o["key"] for o in _py}))
+        check("REQ-302b: %s keep0·keep2 변형" % _cls, sorted({o.get("variant") for o in _py if "variant" in o}), ["keep0", "keep2"])
+        try:
+            _j37 = dump.parse_canonical(_java_dump(_cls, json.dumps(dict(_a.meta({}), far_future="TIMESTAMP '2037-12-31 00:00:00'"))))
+        except Exception as _e:
+            _j37 = []
+        check("REQ-302c: %s far_future 2037 사용" % _cls, any("2037-12-31" in o.get("sql", "") for o in _j37 if o.get("key") == "park"), True)
+        check("REQ-302d: %s capabilities parity" % _cls, [o for o in _jv if isinstance(o, dict) and o["key"].startswith("capabilities:")],
+              [o for o in _py if o["key"].startswith("capabilities:")])
+    _meta_p = dict(_ds.meta({}), column_flags={"priority_not_null": True})
+    try:
+        _jp = dump.parse_canonical(_java_dump("DbScheduler16Adapter", json.dumps(_meta_p)))
+    except Exception as _e:
+        _jp = ["JAVA ERROR: %s" % str(_e)[:300]]
+    check("REQ-302a: priority 변형 parity", _jp, dump.parse_canonical("\n".join(dump.canonical_lines(_ds, _meta_p, [[], ["keep-a", "keep-b"]], []))))
+    for _a, _cls in ((_jr, "JobRunr9Adapter"), (_ds, "DbScheduler16Adapter")):             # 바이트 단위 동일(정규 덤프 원문)
+        _sch = ["FIXED_DELAY|10s", "DAILY|04:00"] if _cls == "DbScheduler16Adapter" else ["PT30S", "0 3 * * MON"]
+        try:
+            _raw_java = _java_dump(_cls, json.dumps(_a.meta({})), _sch)
+        except Exception as _e:
+            _raw_java = "JAVA ERROR: %s" % str(_e)[:300]
+        check("REQ-302a: %s 덤프 원문 바이트 동일" % _cls, _raw_java.encode("utf-8"),
+              ("\n".join(dump.canonical_lines(_a, _a.meta({}), [[], ["keep-a", "keep-b"]], _sch)) + "\n").encode("utf-8"))
+    # 비ASCII 테이블 식별자는 거부, 스키마 한정 이름·키 값 이스케이프는 parity
+    _meta_q = dict(_jr.meta({}), tables=dict(_jr.meta({})["tables"], jobs="ops.jobrunr_jobs"))
+    try:
+        _jq = dump.parse_canonical(_java_dump("JobRunr9Adapter", json.dumps(_meta_q)))
+    except Exception as _e:
+        _jq = ["JAVA ERROR: %s" % str(_e)[:300]]
+    check("REQ-302a: 스키마 한정 테이블 parity", _jq, dump.parse_canonical("\n".join(dump.canonical_lines(_jr, _meta_q, [[], ["keep-a", "keep-b"]], []))))
+    _bad = dict(_jr.meta({}), tables=dict(_jr.meta({})["tables"], jobs="x'; DROP TABLE y"))
+    try:
+        _java_dump("JobRunr9Adapter", json.dumps(_bad)); _rej = False
+    except subprocess.CalledProcessError as _e:
+        _rej = "IllegalArgumentException" in (_e.stderr or "")
+    check("REQ-302e: 잘못된 식별자는 IllegalArgumentException", _rej, True)
+    # 행위(interpret·originalScheduledAt·startup·triggerSteps·hints·requiredTables) — DbJobProbe 가 케이스를 평가
+    _JR, _DS = "JobRunr9Adapter", "DbScheduler16Adapter"
+    _base = {"last_success": None, "last_failure": None, "picked": False, "consecutive_failures": 0}
+    _cases = [
+        ("jr SUCCEEDED", {"adapter": _JR, "op": "interpret", "row": {"state": "SUCCEEDED", "failed_once": 0}}, "DONE_OK"),
+        ("jr FAILED", {"adapter": _JR, "op": "interpret", "row": {"state": "FAILED", "failed_once": 1}}, "DONE_ERR"),
+        ("jr SCHEDULED+failed_once=1", {"adapter": _JR, "op": "interpret", "row": {"state": "SCHEDULED", "failed_once": 1}}, "DONE_ERR"),
+        ("jr SCHEDULED+failed_once='1'(문자열)", {"adapter": _JR, "op": "interpret", "row": {"state": "SCHEDULED", "failed_once": "1"}}, "DONE_ERR"),
+        ("jr SCHEDULED+failed_once=0", {"adapter": _JR, "op": "interpret", "row": {"state": "SCHEDULED", "failed_once": 0}}, "PENDING"),
+        ("jr ENQUEUED", {"adapter": _JR, "op": "interpret", "row": {"state": "ENQUEUED", "failed_once": 0}}, "PENDING"),
+        ("jr PROCESSING", {"adapter": _JR, "op": "interpret", "row": {"state": "PROCESSING", "failed_once": 0}}, "PENDING"),
+        ("jr DELETED", {"adapter": _JR, "op": "interpret", "row": {"state": "DELETED", "failed_once": 0}}, "GONE"),
+        ("jr 행 없음", {"adapter": _JR, "op": "interpret", "row": None}, "GONE"),
+        ("jr 대문자 컬럼명", {"adapter": _JR, "op": "interpret", "row": {"STATE": "SUCCEEDED"}}, "DONE_OK"),
+        ("jr originalScheduledAt 문자열(UTC)", {"adapter": _JR, "op": "originalScheduledAt", "row": {"scheduledAt": "2026-01-02 03:04:05"}}, "2026-01-02T03:04:05Z"),
+        ("jr originalScheduledAt 소문자 컬럼·Timestamp", {"adapter": _JR, "op": "originalScheduledAt", "row": {"scheduledat": {"$ts": 0}}}, "1970-01-01T00:00:00Z"),
+        ("jr originalScheduledAt 없음", {"adapter": _JR, "op": "originalScheduledAt", "row": {"id": "x"}}, None),
+        ("ds originalScheduledAt 항상 empty", {"adapter": _DS, "op": "originalScheduledAt", "row": {"scheduledAt": "2026-01-02 03:04:05"}}, None),
+        ("ds onetime 행 없음 = DONE_OK", {"adapter": _DS, "op": "interpret", "row": None, "baseline": None}, "DONE_OK"),
+        ("ds onetime 미선점 실패 0 = PENDING", {"adapter": _DS, "op": "interpret", "row": {"picked": "f", "consecutive_failures": 0}}, "PENDING"),
+        ("ds onetime 실패>0 = DONE_ERR", {"adapter": _DS, "op": "interpret", "row": {"picked": "f", "consecutive_failures": 1}}, "DONE_ERR"),
+        ("ds onetime 실행 중(t) = PENDING", {"adapter": _DS, "op": "interpret", "row": {"picked": "t", "consecutive_failures": 1}}, "PENDING"),
+        ("ds picked 해석 불가 값", {"adapter": _DS, "op": "interpret", "row": {"picked": "maybe", "consecutive_failures": 0}}, "IAE"),
+        ("ds recurring 행 없음 = GONE", {"adapter": _DS, "op": "interpret", "row": None, "baseline": _base}, "GONE"),
+        ("ds recurring 실행 중 = PENDING", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked=True, last_success="x"), "baseline": _base}, "PENDING"),
+        ("ds recurring last_success 변화 = DONE_OK", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked=0, last_success="2026-01-01 00:00:00"), "baseline": _base}, "DONE_OK"),
+        ("ds recurring last_failure 변화 = DONE_ERR", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked="false", last_failure="2026-01-01 00:00:00"), "baseline": _base}, "DONE_ERR"),
+        ("ds recurring 변화 없음 = PENDING", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked=0), "baseline": _base}, "PENDING"),
+        ("ds recurring 동일 값 = PENDING", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked="f", last_success="S"), "baseline": dict(_base, last_success="S")}, "PENDING"),
+        ("ds recurring Boolean/숫자 picked", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked=False, last_success="S"), "baseline": _base}, "DONE_OK"),
+        ("jr hints", {"adapter": _JR, "op": "hints"}, {"lib_label": "JobRunr", "row_state": "SCHEDULED", "server_flag": "jobrunr.background-job-server.enabled"}),
+        ("ds hints", {"adapter": _DS, "op": "hints"}, {"lib_label": "db-scheduler", "row_state": "picked=0", "server_flag": "db-scheduler.enabled"}),
+        ("jr requiredTables", {"adapter": _JR, "op": "requiredTables", "meta": _jr.meta({})}, _jr.required_tables(_jr.meta({}))),
+        ("ds requiredTables", {"adapter": _DS, "op": "requiredTables", "meta": _ds.meta({})}, _ds.required_tables(_ds.meta({}))),
+        ("jr 미지원 kind", {"adapter": _JR, "op": "capabilities", "kind": "dbscheduler.recurring"}, "IAE"),
+        ("ds 미지원 kind", {"adapter": _DS, "op": "capabilities", "kind": "jobrunr.recurring"}, "IAE"),
+    ]
+    for _raw in ("FIXED_DELAY|10s", "DAILY|04:00", "-", "Schedules.fixedDelay(Duration.ofSeconds(30))", "Schedules.fixedDelay(Duration.ofMillis(1))",
+                 'Schedules.parseSchedule("FIXED_DELAY|5s")', "  FIXED_DELAY|10s ", "garbage"):
+        _cases.append(("ds startup " + _raw, {"adapter": _DS, "op": "startup", "schedule": _raw}, _ds.startup_fires_immediately(_ds.parse_schedule(_raw))))
+        for _k in _ds.trigger_kinds:
+            _cases.append(("ds triggerSteps %s %s" % (_k, _raw), {"adapter": _DS, "op": "triggerSteps", "kind": _k, "schedule": _raw},
+                           _ds.trigger_steps(_k, _ds.parse_schedule(_raw))))
+    for _raw in ("PT30S", "0 3 * * MON"):
+        _cases.append(("jr startup " + _raw, {"adapter": _JR, "op": "startup", "schedule": _raw}, _jr.startup_fires_immediately(_jr.parse_schedule(_raw))))
+        _cases.append(("jr triggerSteps " + _raw, {"adapter": _JR, "op": "triggerSteps", "kind": "jobrunr.recurring", "schedule": _raw},
+                       _jr.trigger_steps("jobrunr.recurring", _jr.parse_schedule(_raw))))
+    with _tf.TemporaryDirectory() as _d:
+        try:
+            _out = _java_build(_d)
+            _cj = Path(_d) / "cases.json"; _cj.write_text(json.dumps({"cases": [c[1] for c in _cases]}), encoding="utf-8")
+            _r = subprocess.run([JAVA, "-cp", str(_out), "p.DbJobProbe", str(_cj)], capture_output=True, text=True, encoding="utf-8")
+            _got = [json.loads(l) for l in _r.stdout.splitlines()] if _r.returncode == 0 else ["PROBE ERROR: " + _r.stderr[:300]]
+        except Exception as _e:
+            _got = ["PROBE BUILD ERROR: " + str(_e)[:300]]
+    check("REQ-302f: 프로브 케이스 수", len(_got), len(_cases))
+    for _c, _g in zip(_cases, _got):
+        check("REQ-302f: " + _c[0], _g, _c[2])
+else:
+    skip("REQ-302a~d", "JDK 17 없음 — 완료 판정 실행에서는 SKIP 금지(REQ-395)")
+
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
