@@ -1589,6 +1589,7 @@ def analyze_dbjob_rules(java_code: str, masked: str, methods: list, batch_map, b
             violations.append("[DB5] isolated_instance 모드: TestSchema.create( 로 테스트별 스키마를 만들어야 합니다")
 
     # DB6 — 메타 SQL 은 어댑터 경유만: batch-map meta.tables 값이 문자열 리터럴·진입점 SQL 파일에 나오면 위반
+    # batch-map meta.tables 값을 가공 없이(접두 포함) 단어 경계·대소문자 무시로 맞춘다 — 어댑터 이름을 검사기에 두지 않는다
     forbidden = _db_meta_tables(bm)
     if forbidden and in_scope:
         literals = _db_string_literals(java_code)

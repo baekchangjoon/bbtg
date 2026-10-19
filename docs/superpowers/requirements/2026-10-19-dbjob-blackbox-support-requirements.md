@@ -570,7 +570,7 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) `@SpringBootTest`, `SpringApplication.run`, `@EnableScheduling`, `--base-package` 클래스 import(지원 클래스 패키지 제외), `org.jobrunr.`/`com.github.kagkarlsson.` import가 각각 `[DB1]` 위반.
-  - (b) `JavaSerial.of(new X(…))`에서 `X`가 `java.`로 시작하지 않으면 `[DB1]` 위반.
+  - (b) `JavaSerial.of(new X(…))`에서 `X`가 `java.`로 시작하지 않으면 `[DB1]` 위반(`java.*` import 또는 `java.lang` 단순 이름은 JDK 타입으로 본다).
   - (c) 음성: 지원 클래스 패키지 import와 `JavaSerial.of("x")`만 쓰는 테스트는 DB1 위반 0건.
 - 검증 레벨: selftest + 하네스(#10)
 
@@ -587,7 +587,7 @@
 ### REQ-359 — DB3 완료 장벽 선행
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) 부정 단언(3a LB5 판별 목록) 앞에 같은 메서드에서 `awaitCompletion(` 또는 `invoke(`가 없으면 `[DB3]` 위반.
+  - (a) 부정 단언(3a LB5 판별 목록) 앞에 같은 메서드에서 `awaitCompletion(`, `invoke(`, `awaitJobsDone(` 중 어느 것도 없으면 `[DB3]` 위반(`awaitJobsDone`은 일치 잡 ≥1건이어야 반환하므로 장벽으로 인정).
   - (b) 음성: 장벽 뒤 부정 단언은 위반이 아니다.
 - 검증 레벨: selftest + 하네스(#10)
 
@@ -618,6 +618,7 @@
   - (b) 같은 진입점의 `sql/{file_stem}-*.sql`에 나와도 위반.
   - (c) 금지 목록은 batch-map에서 읽는다: `meta.tables.tasks == "my_tasks"`인 batch-map이면 `my_tasks`는 위반이고 `scheduled_tasks`는 위반이 아니다(음성).
   - (d) `--profile dbjob`인데 `--batch-map`이 없거나 읽을 수 없으면 exit 2와 "dbjob 프로필은 --batch-map 필요".
+  - (e) `--sql-dir`을 줄 때 `isolation.mode == isolated_instance`면 teardown SQL 부재는 위반이 아니다(테스트별 스키마째 폐기, 스케줄 `db_per_test`와 같은 취급). 공유 모드는 teardown을 요구한다.
 - 검증 레벨: selftest + 하네스(#10)
 
 ### REQ-363 — DB7 대기 시한 리터럴
@@ -996,7 +997,7 @@
 | REQ-359 | DB3 | check-test-code selftest `REQ-359[a-b]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
 | REQ-360 | DB4 | check-test-code selftest `REQ-360[a-d]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
 | REQ-361 | DB5 | check-test-code selftest `REQ-361[a-f]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
-| REQ-362 | DB6 | check-test-code selftest `REQ-362[a-d]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
+| REQ-362 | DB6 | check-test-code selftest `REQ-362[a-e]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
 | REQ-363 | DB7 | check-test-code selftest `REQ-363[a-d]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
 | REQ-364 | plan-tests 케이스 | 하네스 #8, plan-tests selftest `REQ-364[a-h]` | 하네스/selftest | 🔴 planned |
 | REQ-365 | dependency-map | 하네스 #6 | 하네스 | 🔴 planned |
@@ -1168,3 +1169,4 @@ Claude Sonnet(C), GPT kiro gpt-5.6-terra(G), glm-5 체인 실패 → Claude Sonn
 - 2026-10-19 (SDD 사전 점검 동기화): REQ-341h 빈 이름(예상값, 구현 전 실측 고정), REQ-348b에 `injection_loader_ok`·`injection_override_ok`, REQ-369a 기대 집합을 `generation == supported`(8개)로, 부록 B REQ-404d 소유를 `inspect-batch`로, 부록 C 주석을 REQ-395b와 일치시켰다. ID·분모 불변(95).
 - 2026-10-20 (Task 9 리뷰 역전파): REQ-404b·c — JobRunr `nonTargetActivity`를 개수에서 행 목록으로 바꿔 두 어댑터 모두 스냅샷 비교(주차 전에 끝난 비대상 행은 위반 아님). 주입 러너 이름은 어댑터 hints `inject_runner`(REQ-338c argv 불변). 분모 변화 없음. design spec §2.3·§2.5·§15 동기화.
 - 2026-10-20 (Task 7 리뷰 역전파): REQ-319f(쓰기 불가 데이터에 shared_correlated·serialized 강제 exit 2), REQ-323f를 `shared_schedule_overrides[]` 구조화 기록 + `compose_schedule_overrides` 합성 규칙으로 구체화, 신규 REQ-405(Must, `--dbjob`의 `--external-calls`·`--parallel-override`). 분모 95 → 96. design spec §2.6·§3.1·§3.2·§6.1·§7·§15를 같은 커밋에서 동기화했다.
+- 2026-10-20 (Task 11 리뷰 동기화): REQ-359a 장벽에 `awaitJobsDone(` 추가, REQ-357b JDK 단순 이름 해석, 신규 하위 기준 REQ-362e(isolated_instance teardown 면제). 구현이 먼저 들어간 동작을 문서에 맞춘 것이며 ID·분모 불변(96). design spec §6.6 동기화.

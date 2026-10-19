@@ -632,12 +632,12 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py \
 
 | 규칙 | 내용 |
 |---|---|
-| DB1 | 인프로세스·SUT 결합 금지: `@SpringBootTest`, `SpringApplication.run`, `@EnableScheduling`, `--base-package`(지원 클래스 패키지 제외)의 클래스 import, `org.jobrunr.`/`com.github.kagkarlsson.` import. 데이터는 리터럴 JSON(`DbJobEnv.json(`)·`JavaSerial.of(`(JDK 타입)·`null`만 쓴다. `JavaSerial.of(new X(…))`에서 `X`가 `java.`로 시작하지 않으면 위반 |
+| DB1 | 인프로세스·SUT 결합 금지: `@SpringBootTest`, `SpringApplication.run`, `@EnableScheduling`, `--base-package`(지원 클래스 패키지 제외)의 클래스 import, `org.jobrunr.`/`com.github.kagkarlsson.` import. 데이터는 리터럴 JSON(`DbJobEnv.json(`)·`JavaSerial.of(`(JDK 타입)·`null`만 쓴다. `JavaSerial.of(new X(…))`에서 `X`가 `java.`로 시작하지 않으면 위반(단, `java.*` import로 들어왔거나 `java.lang` 단순 이름인 `X`는 JDK 타입으로 본다) |
 | DB2 | 관측 단언: 각 테스트는 ① 업무 DB 단언(`assert*` 인자에 `sharedDb()`/`db().`/`TestSchema`·`SchemaDb` 별칭 조회)과 ② 완료 결과 단언(`awaitCompletion`이 돌려준 값의 `succeeded()`/`failed()`, 주입은 `invoke().ok()`/`error()`)을 모두 가진다. 로그 단언(`stdout()`, `docker logs`)은 위반 |
-| DB3 | 완료 장벽 선행: 부정 단언(3a LB5와 같은 판별 — `assertEquals(0, x)`, `isZero()`, `isEmpty()`, `assertFalse`, `assertNull` 등) 앞에 같은 메서드에서 `awaitCompletion(` 또는 `invoke(`가 먼저 나와야 한다 |
+| DB3 | 완료 장벽 선행: 부정 단언(3a LB5와 같은 판별 — `assertEquals(0, x)`, `isZero()`, `isEmpty()`, `assertFalse`, `assertNull` 등) 앞에 같은 메서드에서 `awaitCompletion(`, `invoke(` 또는 `awaitJobsDone(`가 먼저 나와야 한다(`awaitJobsDone`은 일치하는 잡이 1건 이상이어야 반환하므로 "아무것도 안 돌았다"를 가리지 못하는 완료 장벽이다) |
 | DB4 | setup 선행·수명: setup 호출(`executeFile`/`execute`/`update`/`WireMockStubs.register`)은 모두 `startInstance(`·`insertOneTime(`·`nudge(`·`invoke(`보다 앞에 온다(`finally` 블록 안의 teardown 호출은 제외). `TestSchema`·`Instance`는 try-with-resources 또는 `finally`의 `close()` 안에서만 쓴다. `insertOneTime` 핸들은 `finally`에서 `cleanup(`한다 |
 | DB5 | 모드별 락·스코프: 모든 클래스에 `batch:global` READ. `shared_correlated`: `dbjob:<lib>:<name>` READ + `table:<T>` READ(`parallel_safety.tables` 각각), `insertOneTime` 인스턴스 인자와 DB 단언 SQL·바인딩에 `tid` 포함. `serialized`: `dbjob:<lib>:<name>` READ_WRITE + `table:<T>` READ_WRITE, 기준선 변수 사용. 공유 모드는 1차 정적 `Db.` 금지. `isolated_instance`: `TestSchema.create(` 사용 |
-| DB6 | 메타 SQL은 어댑터 경유만: 테스트 소스의 문자열 리터럴(텍스트 블록 포함)에 batch-map `meta.tables`의 값(접두 포함, 대소문자 무시, 단어 경계)이 나오면 위반. 금지 목록은 batch-map에서 읽는다(검사기에 라이브러리 이름이 없다 — 버전 지침 강제). 같은 진입점의 `sql/{file_stem}-*.sql`에도 같은 규칙을 적용한다 |
+| DB6 | 메타 SQL은 어댑터 경유만: 테스트 소스의 문자열 리터럴(텍스트 블록 포함)에 batch-map `meta.tables`의 값(접두 포함, 대소문자 무시, 단어 경계)이 나오면 위반. 금지 목록은 batch-map에서 읽는다(검사기에 라이브러리 이름이 없다 — 버전 지침 강제). 같은 진입점의 `sql/{file_stem}-*.sql`에도 같은 규칙을 적용한다. `--sql-dir`의 teardown SQL 요구는 `isolated_instance`에서 면제한다(테스트별 스키마째 폐기되므로 — 스케줄 `db_per_test`와 같은 취급). 공유 모드는 그대로 요구한다 |
 | DB7 | 대기 시한: 대상 호출의 `Duration.ofX(N)`은 리터럴이고 각각 ≤ 10분. 상수·계산식은 위반 |
 
 판정 한 줄 알고리즘(F-I10):
