@@ -28,12 +28,21 @@ DB 기반 분산 스케줄러 블랙박스 테스트 실행기입니다. 테스�
 
 ## 사용 순서
 
+순서를 바꾸지 않는다. 프로브는 잠정 batch-map이 필요하고, 확정 판정은 프로브 결과가 필요하다.
+
 1. `prepare-test-env --write-ddl docker/init-db` → compose `dbjob`(+ 주입 대상이 있으면 `dbjob-isolated`)와 `04-dbscheduler-<db>.sql`
-2. `inspect-batch --dbjob <lib>:<id>` (잠정) → `run-dbjob-tests --build-override`(주입 대상이 있을 때) → `run-dbjob-tests --probe-startup`
-   → `inspect-batch --dbjob <lib>:<id>` 재실행(확정). `--build-override`·`--probe-startup` 은 후속 작업에서 구현됩니다.
-3. 테스트 실행:
+2. `inspect-batch --list` + 진입점마다 잠정 `inspect-batch --dbjob <lib>:<id>` → 패키징 → `--build-override`(주입 대상이 있거나 혼합 실행일 때) → `--probe-startup` → `inspect-batch --dbjob <lib>:<id>` 재판정(확정)
+3. 테스트 실행
 
 ```bash
+# (2) 오버라이드 jar 빌드 — 주입 대상이 있거나 1·2·3a 실행기와 함께 쓸 때
+python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py --project-dir . --docker-compose docker/docker-compose.yml \
+  --project-name <p> --db-url jdbc:mysql://localhost:13307/dbjobdb --db-admin-user root --db-admin-password … --build-override
+
+# (2) 발화 실측 — dbjob-startup.json 을 만든다
+python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py … --probe-startup [--adapter <lib>=<id>]
+
+# (3) 테스트 실행
 python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py \
   --project-dir . --docker-compose docker/docker-compose.yml --project-name <p> \
   --test-classes <A,B> --base-package com.example \
@@ -42,6 +51,36 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py \
   [--ready-timeout SEC] [--ready-poll-seconds S] [--skip-package] [--test-timeout SEC] \
   [--no-shared] [--keep-infra] [--prop k=v]… [--extra-sys-prop K=V]… [--server-dir D] [--test-task T | --test-cmd C] [--batch-map-dir D] [--dry-run]
 ```
+
+## 사전 작업 플래그
+
+| 플래그 | 하는 일 |
+|---|---|
+| `--build-override` | 2차 오버라이드 4종 + `DbJobInvokeRunner` + (3a 소스가 있으면) `ListenerIsolationConfig`를 SUT classpath로 `javac --release <SUT Java>` 컴파일해 `docker/bbtg-override/override.jar`를 만든다. `javac` 실패는 로그 마지막 40줄 + exit 3. **1·2·3a 실행기와 함께 쓰면 이 실행기를 마지막에 돌린다** — 마지막으로 빌드한 실행기의 jar가 남는다. `--javac`, `--java-release`로 컴파일러와 릴리스를 바꿀 수 있다. |
+| `--probe-startup` | 별도 compose 프로젝트에서 한 번 실측하고 `.bbtg/artifacts/test-env/dbjob-startup.json`을 쓴다. batch-map(kind `db_job`)이 없으면 exit 3. 실패해도 프로브용 컨테이너·스키마는 정리한다. 프로브 중 SIGINT/SIGTERM이면 정리 후 exit 130이고, 중단된 프로브는 파일을 쓰지 않는다(이전 기록 유지). |
+| `--adapter <lib>=<id>` | 강제 어댑터로 프로브한다(반복 가능). 등록되지 않은 id나 형식 오류는 exit 2. |
+
+두 플래그를 함께 주면 빌드 뒤에 프로브를 실행한다.
+
+### `dbjob-startup.json`
+
+`--probe-startup`이 쓰는 파일이다. 실행기 precheck와 `inspect-batch --dbjob`이 읽는다.
+
+| 필드 | 의미 |
+|---|---|
+| `startup_seconds`, `recommended_allowance_seconds` | 기동 시간, 테스트 코드에 리터럴로 쓸 allowance |
+| `grant_ok`, `tables_ok` | 앱 사용자 권한, 어댑터가 요구하는 테이블 존재 |
+| `failed_step` | 첫 실패 단계(`null`, `startup`, `grant`, `jar`, `inject`, `tables`, `nudge`) |
+| `probe_fatal` | `startup`·`grant`·`jar`·`inject` 실패에만 true. true이면 파일을 쓰더라도 precheck가 "--probe-startup 재실행"으로 거부한다 |
+| `injection_ok`, `injection_loader_ok`, `injection_override_ok`, `injection_json_ok` | 주입 폴백의 로더 레이아웃, override.jar 기동, JSON 바인딩. 실측하지 않은 항목은 `null`(`injection_skipped`에 사유)이고 `false`는 실측 실패만이다 |
+| `loader_path`, `launcher_class` | 주입용 로더 설정 |
+| `libs.<lib>.version`, `.adapter`, `.version_source` | jar에서 실측한 버전과 어댑터 id. 비-Boot jar면 batch-map 버전을 대신 쓰고 `version_source`에 표시 |
+| `libs.<lib>.nudge_ok` | 트리거 발화 실측. `true`/`false`/`null`(미측정: `startup` 모드만 있어 발화를 가를 수 없는 경우, `nudge_skipped`에 사유) |
+| `libs.<lib>.time_type`, `.far_future`, `.column_flags` | 시각 컬럼 형, 그에 맞는 먼 미래 리터럴, NOT NULL 컬럼 플래그 |
+| `libs.<lib>.fire_seconds`, `.target` | 트리거부터 종단까지 걸린 시간, 프로브 대상 진입점 |
+| `error`, `warning`, `teardown_error` | 실패 사유, 경고(예: 종료 코드 137), 정리 중 오류 |
+
+`nudge_ok=false`인 라이브러리의 DB 경로 진입점은 재판정에서 `nudge_failed:` 사유의 `generation: unsupported`가 된다.
 
 ## 흐름
 
@@ -88,6 +127,6 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py \
 
 ## 종료 코드
 
-0 green, 1 테스트 실패(타임아웃·실행 건수 0·공유 SUT 테스트 중 사망 포함), 3 precheck·준비 실패·예기치 않은 예외(정리 후), 4 누수, 130 중단.
+0 green, 1 테스트 실패(타임아웃·실행 건수 0·공유 SUT 테스트 중 사망 포함), 3 precheck·준비 게이트·프로브·`--build-override` 실패·예기치 않은 예외(정리 후), 4 누수, 130 중단.
 우선순위는 130 > 3·1(먼저 정해진 값) > 4 이며 `common_lib.shared_sut.exit_code` 하나로 정합니다(`run-listener-tests` 와 같음).
 등록되지 않은 `--adapter` id 는 exit 2.

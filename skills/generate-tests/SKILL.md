@@ -1042,6 +1042,8 @@ Bean Validation 실패 응답이 Spring 기본 `ProblemDetail`(`"type":"about:bl
   `group.id`** 를 쓰고, 구독 직후 `poll(0)` → `seekToEnd(assignment())` 로 오프셋을 끝으로 옮긴
   **다음에** API를 호출한다. 특히 "수신 0건" 음성 단언에서 이 순서를 지키지 않으면 결과가 무의미하다.
 
+- **JobRunr 작업 enqueue 후 완료 대기**: find-external-calls가 `JobScheduler.enqueue`/`BackgroundJob.enqueue`를 찾으면 `generate-dbjob-tests/templates/DbJobEnv.java`의 `awaitJobsDone` 헬퍼를 복사해 쓴다(서버 활성화는 사용자 compose 설정). 복사할 지원 클래스와 사용법은 `generate-dbjob-tests/SKILL.md` D4를 따른다.
+
 **(8-B) 음성 단언(부수효과 부재·이벤트 미발행)에는 생존성 센티널을 반드시 짝지운다 (CRITICAL)**
 
 "수신 0건"은 두 가지를 구분하지 못한다 — **(a) 이벤트가 정말 발행되지 않았다**와
