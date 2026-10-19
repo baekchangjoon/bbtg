@@ -25,8 +25,12 @@ interface DbJobAdapter {
     List<String> requiredTables(Meta m);
     /** Python sql_templates 와 같은 키·값. 잘못된 테이블 식별자는 IllegalArgumentException. */
     Map<String, Sql> sqlTemplates(Meta m, List<String> keep);
-    /** @param baseline 트리거 직전 targetRow 결과(없으면 null/빈 맵). 행이 없으면(row null/빈 맵) 어댑터 규칙으로 GONE 또는 DONE_OK. */
-    Completion interpret(Map<String, Object> row, Map<String, Object> baseline);
+    /**
+     * @param kind batch-map 의 trigger.kind 문자열(DbJobEnv 가 그대로 전달). 종류별 해석은 어댑터가 capabilities(kind) 데이터로 가른다.
+     * @param baseline 트리거 직전 targetRow 결과. startup 모드 recurring 은 null/빈 맵(새 스키마 — 모든 컬럼이 NULL 이던 것으로 본다).
+     *                 행이 없으면(row null/빈 맵) 어댑터 규칙으로 GONE 또는 DONE_OK.
+     */
+    Completion interpret(String kind, Map<String, Object> row, Map<String, Object> baseline);
     Optional<Instant> originalScheduledAt(Map<String, Object> row);
     Capabilities capabilities(String kind);
     Map<String, String> hints();

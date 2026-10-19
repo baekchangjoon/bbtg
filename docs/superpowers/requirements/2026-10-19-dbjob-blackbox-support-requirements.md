@@ -320,7 +320,7 @@
 ### REQ-331 — JobRunr 완료 해석
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) `interpret({state:SUCCEEDED})` → `DONE_OK`(완료 열거는 중립 이름 `DONE_OK`·`DONE_ERR`·`PENDING`·`GONE`).
+  - (a) `interpret("jobrunr.recurring", {state:SUCCEEDED}, null)` → `DONE_OK`(완료 열거는 중립 이름 `DONE_OK`·`DONE_ERR`·`PENDING`·`GONE`).
   - (b) `{state:FAILED}` → `DONE_ERR`.
   - (c) `{state:SCHEDULED, failed_once:1}` → `DONE_ERR`.
   - (d) `{state:SCHEDULED, failed_once:0}`·`ENQUEUED`·`PROCESSING` → `PENDING`.

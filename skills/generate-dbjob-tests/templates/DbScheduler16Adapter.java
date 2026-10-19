@@ -56,12 +56,13 @@ public final class DbScheduler16Adapter implements DbJobAdapter {
     }
 
     /**
-     * 같은 completionProbe 행을 종류별로 해석한다. baseline 이 비어 있으면 one-time(행 없음 = 실행 후 삭제 = DONE_OK,
-     * consecutive_failures &gt; 0 = DONE_ERR), 있으면 recurring(행 없음 = GONE, picked 해제 후 last_success 변화 = DONE_OK,
-     * last_failure 변화 = DONE_ERR; 값 동일성 비교만 하고 시각 대소는 보지 않는다).
+     * 같은 completionProbe 행을 종류(capabilities(kind).schedule)별로 해석한다.
+     * recurring: 행 없음 = GONE, picked 해제 후 last_success 가 기준선과 다르면 DONE_OK(기준선이 없으면 NULL 로 본다 — NULL → 값 포함),
+     * last_failure 가 다르면 DONE_ERR; 값 동일성만 비교하고 시각 대소는 보지 않는다.
+     * onetime: 행 없음 = 실행 후 삭제 = DONE_OK, consecutive_failures &gt; 0 = DONE_ERR, 그 밖 = PENDING.
      */
-    @Override public Completion interpret(Map<String, Object> row, Map<String, Object> baseline) {
-        boolean recurring = !DbJobAdapter.isEmpty(baseline);
+    @Override public Completion interpret(String kind, Map<String, Object> row, Map<String, Object> baseline) {
+        boolean recurring = "recurring".equals(capabilities(kind).schedule());
         if (DbJobAdapter.isEmpty(row)) return recurring ? Completion.GONE : Completion.DONE_OK;
         if (DbJobAdapter.truthy(DbJobAdapter.lookup(row, "picked"))) return Completion.PENDING;
         if (recurring) {
@@ -112,7 +113,7 @@ public final class DbScheduler16Adapter implements DbJobAdapter {
 
     private static long durationSeconds(String unit, long amount) {
         switch (unit) {
-            case "Millis": return (long) (amount * 0.001);
+            case "Millis": return amount / 1000;
             case "Seconds": return amount;
             case "Minutes": return amount * 60;
             case "Hours": return amount * 3600;

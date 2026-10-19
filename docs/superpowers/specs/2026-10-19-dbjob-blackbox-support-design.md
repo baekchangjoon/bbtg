@@ -96,7 +96,7 @@ UPDATE <tasks> SET execution_time = TIMESTAMP '2000-01-01 00:00:00' WHERE task_n
 
 1. 기준선: 트리거 직전 `targetRow` 결과(`last_success`, `last_failure`, `consecutive_failures`)를 핸들에 저장한다.
 2. 당기기: 갱신 0행(`picked=1`, 실행 중)이면 1초 간격으로 최대 5회 재시도한다.
-3. 완료: `picked=0`이고 `last_success`가 기준선과 다르면(NULL → 값 포함) 성공, `last_failure`가 기준선과 다르면 실패다. 비교는 값 동일성으로만 하고 시각 대소는 보지 않는다(R2).
+3. 완료(`interpret("dbscheduler.recurring", row, baseline)`): 행이 없으면 `GONE`. `picked=0`이고 `last_success`가 기준선과 다르면(NULL → 값 포함) 성공, `last_failure`가 기준선과 다르면 실패다. 비교는 값 동일성으로만 하고 시각 대소는 보지 않는다(R2).
 
 #### `dbscheduler.onetime`
 
@@ -104,13 +104,13 @@ UPDATE <tasks> SET execution_time = TIMESTAMP '2000-01-01 00:00:00' WHERE task_n
 -- insertOneTime (priority 컬럼은 생략 → NULL, consecutive_failures 는 라이브러리 INSERT 와 같게 0 명시;
 -- picked 는 FALSE 리터럴 — PostgreSQL BOOLEAN 컬럼과 MySQL tinyint(1) 모두에서 동작, version·consecutive_failures 는 정수)
 INSERT INTO <tasks> (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures) VALUES (?, ?, ?, TIMESTAMP '2000-01-01 00:00:00', FALSE, 1, 0)
--- completionProbe
-SELECT picked, consecutive_failures FROM <tasks> WHERE task_name = ? AND task_instance = ?
+-- completionProbe (recurring 과 같은 문 — 어댑터 키 하나, 종류별 해석은 interpret(kind, …))
+SELECT picked, last_success, last_failure, consecutive_failures FROM <tasks> WHERE task_name = ? AND task_instance = ?
 -- cleanupOneTime (teardown — 실패한 one-time 은 OnFailureRetryLater 로 행이 남는다)
 DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = FALSE
 ```
 
-- `task_instance`는 tid 기반이다(`<tid>-<n>`). one-time의 기본 완료 처리(`OnCompleteRemove`)는 성공 시 행을 지운다. 그래서 "행 없음"이 성공이다. `consecutive_failures ≥ 1`이면 실패다(기본 `OnFailureRetryLater(5분)`이라 행이 남는다). `picked=1`은 대기다.
+- `task_instance`는 tid 기반이다(`<tid>-<n>`). one-time의 기본 완료 처리(`OnCompleteRemove`)는 성공 시 행을 지운다. 그래서 "행 없음"이 성공이다. `consecutive_failures ≥ 1`이면 실패다(기본 `OnFailureRetryLater(5분)`이라 행이 남는다). `picked=1`은 대기다. 해석은 `interpret("dbscheduler.onetime", row, baseline)`이며 baseline 은 쓰지 않는다. `picked` 는 `0/1/t/f/true/false`·Boolean·Number 를 모두 받는다(MySQL `0/1`, PostgreSQL `t/f`).
 - `task_data` 인코딩(`data.encoding`):
 
   | 값 | 조건 | 테스트가 넣는 바이트 |
@@ -130,7 +130,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = FALSE
 | 외부화 `Schedules.parseSchedule("${…}")` | 문법에 따름 | `startup` | `--<키>=FIXED_DELAY\|86400s` — 기동 즉시 1회 실행 후 24시간 뒤까지 재실행 없음 |
 | `DAILY\|hh:mm`·`Schedules.daily(…)`·`Schedules.cron(…)` 하드코딩 | 다음 일치 시각 | `nudge` | 없음 |
 
-- `startup` 모드는 setup이 SUT 기동보다 먼저 끝나야 한다(DB4). 완료 판정은 `nudge`와 같고 기준선은 NULL이다(새 스키마).
+- `startup` 모드는 setup이 SUT 기동보다 먼저 끝나야 한다(DB4). 완료 판정은 `nudge`와 같되 `interpret("dbscheduler.recurring", row, baseline)`의 baseline 이 NULL이다(새 스키마 — `last_success`·`last_failure` 가 NULL이던 것으로 본다). 그래서 `last_success` 가 값으로 바뀌면 `DONE_OK`, 행이 사라지면 `GONE`이다. 종류는 baseline 유무가 아니라 넘겨받은 `kind`로 가른다.
 - `serialized`(공유 SUT)에서는 항상 `nudge`다. 기동 즉시 실행분은 준비 게이트가 끝나기를 기다린다(§3.2 ⑤).
 - `-`(비활성) 스케줄은 행을 만들지 않으므로 대상이 될 수 없다. `generation: unsupported`(사유 접두 `schedule_disabled:`)다.
 
@@ -383,7 +383,7 @@ interface DbJobAdapter {
     List<String> triggerKinds();
     List<String> requiredTables(Meta m);
     Map<String, Sql> sqlTemplates(Meta m, List<String> keep);   // Python sql_templates(meta, keep) 와 같은 키·값(parity) — §4.1 키 목록
-    Completion interpret(Map<String, Object> row, Map<String, Object> baseline);
+    Completion interpret(String kind, Map<String, Object> row, Map<String, Object> baseline);   // kind = batch-map trigger.kind(DbJobEnv 가 전달). 종류별 해석은 capabilities(kind) 데이터로 가른다. baseline 은 startup 모드 recurring 에서 null(= 모든 컬럼 NULL)
     Optional<Instant> originalScheduledAt(Map<String, Object> row);   // guard_original 단계 (없으면 empty)
     Capabilities capabilities(String kind);                     // Python capabilities 와 같은 값 (parity)
     boolean startupFiresImmediately(String rawSchedule);        // 스케줄별 연산

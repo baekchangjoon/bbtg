@@ -28,7 +28,7 @@ public final class DbJobProbe {
     private static Object evaluate(DbJobAdapter adapter, Map<String, Object> c) {
         switch (String.valueOf(c.get("op"))) {
             case "interpret":
-                return adapter.interpret(row(c.get("row")), row(c.get("baseline"))).name();
+                return adapter.interpret(MiniJson.str(c.get("kind")), row(c.get("row")), row(c.get("baseline"))).name();
             case "originalScheduledAt":
                 return adapter.originalScheduledAt(row(c.get("row"))).map(Object::toString).orElse(null);
             case "startup":

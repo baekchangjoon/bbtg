@@ -50,7 +50,8 @@ public final class JobRunr9Adapter implements DbJobAdapter {
     }
 
     /** SUCCEEDED → DONE_OK, FAILED → DONE_ERR, SCHEDULED + failed_once=1 → DONE_ERR(재시도 대기), DELETED·행 없음 → GONE, 그 밖 → PENDING. */
-    @Override public Completion interpret(Map<String, Object> row, Map<String, Object> baseline) {
+    @Override public Completion interpret(String kind, Map<String, Object> row, Map<String, Object> baseline) {
+        capabilities(kind);                                  // 지원하지 않는 kind 는 IllegalArgumentException
         if (DbJobAdapter.isEmpty(row)) return Completion.GONE;
         String state = String.valueOf(DbJobAdapter.lookup(row, "state"));
         switch (state) {

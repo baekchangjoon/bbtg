@@ -963,13 +963,16 @@ if _JDK17:
             except Exception as _e:                      # 컴파일·실행 실패도 FAIL 로 기록(조용한 통과 금지)
                 _jv = ["JAVA ERROR: %s" % str(_e)[:300]]
             check("REQ-302a: %s parity (%s)" % (_cls, _ff[11:15]), _jv, _py)
+            # 주의: 이 루프가 끝난 뒤의 _jv·_py 는 마지막(2037) 변형이다.
             check("REQ-302a2: %s 키 집합" % _cls, sorted({o["key"] for o in _jv if isinstance(o, dict)}), sorted({o["key"] for o in _py}))
         check("REQ-302b: %s keep0·keep2 변형" % _cls, sorted({o.get("variant") for o in _py if "variant" in o}), ["keep0", "keep2"])
         try:
             _j37 = dump.parse_canonical(_java_dump(_cls, json.dumps(dict(_a.meta({}), far_future="TIMESTAMP '2037-12-31 00:00:00'"))))
         except Exception as _e:
-            _j37 = []
-        check("REQ-302c: %s far_future 2037 사용" % _cls, any("2037-12-31" in o.get("sql", "") for o in _j37 if o.get("key") == "park"), True)
+            _j37 = [{"key": "JAVA ERROR", "sql": str(_e)[:300]}]
+        check("REQ-302c: %s far_future 2037 사용%s" % (_cls, (" — " + _j37[0]["sql"]) if _j37 and _j37[0].get("key") == "JAVA ERROR" else ""),
+              any("2037-12-31" in o.get("sql", "") for o in _j37 if o.get("key") == "park"), True)
+        # 주의: _jv·_py 는 위 루프의 마지막(2037) 변형이다 — capabilities 는 far_future 와 무관해 변형 간 차이가 없다.
         check("REQ-302d: %s capabilities parity" % _cls, [o for o in _jv if isinstance(o, dict) and o["key"].startswith("capabilities:")],
               [o for o in _py if o["key"].startswith("capabilities:")])
     _meta_p = dict(_ds.meta({}), column_flags={"priority_not_null": True})
@@ -999,36 +1002,53 @@ if _JDK17:
     except subprocess.CalledProcessError as _e:
         _rej = "IllegalArgumentException" in (_e.stderr or "")
     check("REQ-302e: 잘못된 식별자는 IllegalArgumentException", _rej, True)
+    _nl = dict(_jr.meta({}), tables=dict(_jr.meta({})["tables"], jobs="jobrunr_jobs\n"))
+    try:
+        _java_dump("JobRunr9Adapter", json.dumps(_nl)); _rej_nl = False
+    except subprocess.CalledProcessError as _e:
+        _rej_nl = "IllegalArgumentException" in (_e.stderr or "")
+    try:
+        _jr.sql_templates(_nl, []); _py_nl = False
+    except ValueError:
+        _py_nl = True
+    check("REQ-302e: 후행 개행 식별자 — Java·Python 모두 거부", (_rej_nl, _py_nl), (True, True))
     # 행위(interpret·originalScheduledAt·startup·triggerSteps·hints·requiredTables) — DbJobProbe 가 케이스를 평가
     _JR, _DS = "JobRunr9Adapter", "DbScheduler16Adapter"
     _base = {"last_success": None, "last_failure": None, "picked": False, "consecutive_failures": 0}
     _cases = [
-        ("jr SUCCEEDED", {"adapter": _JR, "op": "interpret", "row": {"state": "SUCCEEDED", "failed_once": 0}}, "DONE_OK"),
-        ("jr FAILED", {"adapter": _JR, "op": "interpret", "row": {"state": "FAILED", "failed_once": 1}}, "DONE_ERR"),
-        ("jr SCHEDULED+failed_once=1", {"adapter": _JR, "op": "interpret", "row": {"state": "SCHEDULED", "failed_once": 1}}, "DONE_ERR"),
-        ("jr SCHEDULED+failed_once='1'(문자열)", {"adapter": _JR, "op": "interpret", "row": {"state": "SCHEDULED", "failed_once": "1"}}, "DONE_ERR"),
-        ("jr SCHEDULED+failed_once=0", {"adapter": _JR, "op": "interpret", "row": {"state": "SCHEDULED", "failed_once": 0}}, "PENDING"),
-        ("jr ENQUEUED", {"adapter": _JR, "op": "interpret", "row": {"state": "ENQUEUED", "failed_once": 0}}, "PENDING"),
-        ("jr PROCESSING", {"adapter": _JR, "op": "interpret", "row": {"state": "PROCESSING", "failed_once": 0}}, "PENDING"),
-        ("jr DELETED", {"adapter": _JR, "op": "interpret", "row": {"state": "DELETED", "failed_once": 0}}, "GONE"),
-        ("jr 행 없음", {"adapter": _JR, "op": "interpret", "row": None}, "GONE"),
-        ("jr 대문자 컬럼명", {"adapter": _JR, "op": "interpret", "row": {"STATE": "SUCCEEDED"}}, "DONE_OK"),
+        ("jr SUCCEEDED", {"adapter": _JR, "op": "interpret", "kind": "jobrunr.recurring", "row": {"state": "SUCCEEDED", "failed_once": 0}}, "DONE_OK"),
+        ("jr FAILED", {"adapter": _JR, "op": "interpret", "kind": "jobrunr.recurring", "row": {"state": "FAILED", "failed_once": 1}}, "DONE_ERR"),
+        ("jr SCHEDULED+failed_once=1", {"adapter": _JR, "op": "interpret", "kind": "jobrunr.recurring", "row": {"state": "SCHEDULED", "failed_once": 1}}, "DONE_ERR"),
+        ("jr SCHEDULED+failed_once='1'(문자열)", {"adapter": _JR, "op": "interpret", "kind": "jobrunr.recurring", "row": {"state": "SCHEDULED", "failed_once": "1"}}, "DONE_ERR"),
+        ("jr SCHEDULED+failed_once=0", {"adapter": _JR, "op": "interpret", "kind": "jobrunr.recurring", "row": {"state": "SCHEDULED", "failed_once": 0}}, "PENDING"),
+        ("jr ENQUEUED", {"adapter": _JR, "op": "interpret", "kind": "jobrunr.recurring", "row": {"state": "ENQUEUED", "failed_once": 0}}, "PENDING"),
+        ("jr PROCESSING", {"adapter": _JR, "op": "interpret", "kind": "jobrunr.recurring", "row": {"state": "PROCESSING", "failed_once": 0}}, "PENDING"),
+        ("jr DELETED", {"adapter": _JR, "op": "interpret", "kind": "jobrunr.recurring", "row": {"state": "DELETED", "failed_once": 0}}, "GONE"),
+        ("jr 행 없음", {"adapter": _JR, "op": "interpret", "kind": "jobrunr.recurring", "row": None}, "GONE"),
+        ("jr 대문자 컬럼명", {"adapter": _JR, "op": "interpret", "kind": "jobrunr.recurring", "row": {"STATE": "SUCCEEDED"}}, "DONE_OK"),
         ("jr originalScheduledAt 문자열(UTC)", {"adapter": _JR, "op": "originalScheduledAt", "row": {"scheduledAt": "2026-01-02 03:04:05"}}, "2026-01-02T03:04:05Z"),
         ("jr originalScheduledAt 소문자 컬럼·Timestamp", {"adapter": _JR, "op": "originalScheduledAt", "row": {"scheduledat": {"$ts": 0}}}, "1970-01-01T00:00:00Z"),
         ("jr originalScheduledAt 없음", {"adapter": _JR, "op": "originalScheduledAt", "row": {"id": "x"}}, None),
         ("ds originalScheduledAt 항상 empty", {"adapter": _DS, "op": "originalScheduledAt", "row": {"scheduledAt": "2026-01-02 03:04:05"}}, None),
-        ("ds onetime 행 없음 = DONE_OK", {"adapter": _DS, "op": "interpret", "row": None, "baseline": None}, "DONE_OK"),
-        ("ds onetime 미선점 실패 0 = PENDING", {"adapter": _DS, "op": "interpret", "row": {"picked": "f", "consecutive_failures": 0}}, "PENDING"),
-        ("ds onetime 실패>0 = DONE_ERR", {"adapter": _DS, "op": "interpret", "row": {"picked": "f", "consecutive_failures": 1}}, "DONE_ERR"),
-        ("ds onetime 실행 중(t) = PENDING", {"adapter": _DS, "op": "interpret", "row": {"picked": "t", "consecutive_failures": 1}}, "PENDING"),
-        ("ds picked 해석 불가 값", {"adapter": _DS, "op": "interpret", "row": {"picked": "maybe", "consecutive_failures": 0}}, "IAE"),
-        ("ds recurring 행 없음 = GONE", {"adapter": _DS, "op": "interpret", "row": None, "baseline": _base}, "GONE"),
-        ("ds recurring 실행 중 = PENDING", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked=True, last_success="x"), "baseline": _base}, "PENDING"),
-        ("ds recurring last_success 변화 = DONE_OK", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked=0, last_success="2026-01-01 00:00:00"), "baseline": _base}, "DONE_OK"),
-        ("ds recurring last_failure 변화 = DONE_ERR", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked="false", last_failure="2026-01-01 00:00:00"), "baseline": _base}, "DONE_ERR"),
-        ("ds recurring 변화 없음 = PENDING", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked=0), "baseline": _base}, "PENDING"),
-        ("ds recurring 동일 값 = PENDING", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked="f", last_success="S"), "baseline": dict(_base, last_success="S")}, "PENDING"),
-        ("ds recurring Boolean/숫자 picked", {"adapter": _DS, "op": "interpret", "row": dict(_base, picked=False, last_success="S"), "baseline": _base}, "DONE_OK"),
+        ("ds onetime 행 없음 = DONE_OK", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.onetime", "row": None, "baseline": None}, "DONE_OK"),
+        ("ds onetime 미선점 실패 0 = PENDING", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.onetime", "row": {"picked": "f", "consecutive_failures": 0}}, "PENDING"),
+        ("ds onetime 실패>0 = DONE_ERR", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.onetime", "row": {"picked": "f", "consecutive_failures": 1}}, "DONE_ERR"),
+        ("ds onetime 실행 중(t) = PENDING", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.onetime", "row": {"picked": "t", "consecutive_failures": 1}}, "PENDING"),
+        ("ds picked 해석 불가 값", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.onetime", "row": {"picked": "maybe", "consecutive_failures": 0}}, "IAE"),
+        ("ds recurring 행 없음 = GONE", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.recurring", "row": None, "baseline": _base}, "GONE"),
+        ("ds recurring 실행 중 = PENDING", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.recurring", "row": dict(_base, picked=True, last_success="x"), "baseline": _base}, "PENDING"),
+        ("ds recurring last_success 변화 = DONE_OK", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.recurring", "row": dict(_base, picked=0, last_success="2026-01-01 00:00:00"), "baseline": _base}, "DONE_OK"),
+        ("ds recurring last_failure 변화 = DONE_ERR", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.recurring", "row": dict(_base, picked="false", last_failure="2026-01-01 00:00:00"), "baseline": _base}, "DONE_ERR"),
+        ("ds recurring 변화 없음 = PENDING", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.recurring", "row": dict(_base, picked=0), "baseline": _base}, "PENDING"),
+        ("ds recurring 동일 값 = PENDING", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.recurring", "row": dict(_base, picked="f", last_success="S"), "baseline": dict(_base, last_success="S")}, "PENDING"),
+        ("ds recurring Boolean/숫자 picked", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.recurring", "row": dict(_base, picked=False, last_success="S"), "baseline": _base}, "DONE_OK"),
+        ("ds recurring NULL 기준선 + last_success 설정 = DONE_OK", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.recurring", "row": dict(_base, picked=False, last_success="S"), "baseline": None}, "DONE_OK"),
+        ("ds recurring NULL 기준선 + last_failure 설정 = DONE_ERR", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.recurring", "row": dict(_base, picked=False, last_failure="F"), "baseline": None}, "DONE_ERR"),
+        ("ds recurring NULL 기준선 + 변화 없음 = PENDING", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.recurring", "row": dict(_base, picked=False), "baseline": None}, "PENDING"),
+        ("ds recurring 행 삭제(NULL 기준선) = GONE", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.recurring", "row": None, "baseline": None}, "GONE"),
+        ("ds onetime 행 없음(baseline 이 있어도) = DONE_OK", {"adapter": _DS, "op": "interpret", "kind": "dbscheduler.onetime", "row": None, "baseline": _base}, "DONE_OK"),
+        ("ds interpret 미지원 kind", {"adapter": _DS, "op": "interpret", "kind": "jobrunr.recurring", "row": None}, "IAE"),
+        ("jr interpret 미지원 kind", {"adapter": _JR, "op": "interpret", "kind": "dbscheduler.onetime", "row": {"state": "SUCCEEDED"}}, "IAE"),
         ("jr hints", {"adapter": _JR, "op": "hints"}, {"lib_label": "JobRunr", "row_state": "SCHEDULED", "server_flag": "jobrunr.background-job-server.enabled"}),
         ("ds hints", {"adapter": _DS, "op": "hints"}, {"lib_label": "db-scheduler", "row_state": "picked=0", "server_flag": "db-scheduler.enabled"}),
         ("jr requiredTables", {"adapter": _JR, "op": "requiredTables", "meta": _jr.meta({})}, _jr.required_tables(_jr.meta({}))),

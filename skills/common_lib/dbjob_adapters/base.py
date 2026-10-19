@@ -19,7 +19,7 @@ from common_lib import cron_eval
 FAR_PAST = "TIMESTAMP '2000-01-01 00:00:00'"
 FAR_FUTURE = "TIMESTAMP '2099-01-01 00:00:00'"
 ROLES = ("target", "no_target", "shared", "inject")
-_IDENT = re.compile(r"^[A-Za-z0-9_$.]+$")
+_IDENT = re.compile(r"[A-Za-z0-9_$.]+")
 _PLACEHOLDER = re.compile(r"^\$\{([^}:]+)(?::(.*))?\}$", re.S)
 
 
@@ -68,7 +68,7 @@ def not_in(col: str, keep: list):
 
 
 def valid_identifier(name: str) -> bool:
-    return bool(name) and bool(_IDENT.match(name))
+    return bool(name) and bool(_IDENT.fullmatch(name))
 
 
 def check_tables(meta: dict):
