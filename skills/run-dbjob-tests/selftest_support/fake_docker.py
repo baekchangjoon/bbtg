@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""가짜 docker CLI (run-dbjob-tests selftest 전용). 3a run-listener-tests/selftest_support/fake_docker.py 를 복사해 DB 잡 게이트용으로 바꿨다.
+
+모든 호출 argv 를 FAKE_DOCKER_LOG 에 JSON 한 줄(["docker", …])로 남긴다(argv 대조용). 상태(호출 횟수·마커)는 FAKE_STATE_DIR 에 둔다.
+  compose … config                         → FAKE_COMPOSE_JSON 파일 내용
+  compose … ps --services --status running → FAKE_COMPOSE_RUNNING (공백·쉼표 구분)
+  compose … up|build|rm|down               → exit 0 (up 은 FAKE_UP_EXIT)
+  compose … run -d …                       → 컨테이너 id, exit FAKE_RUN_D_EXIT
+  compose … exec -T db mysql|mariadb|psql … <-e|-c> <sql>
+        FAKE_SQL_RULES(JSON 목록 [[needle, 응답], …]) 중 SQL 에 needle 이 든 첫 규칙의 응답. 응답 형식:
+          "문자열"                 → stdout, exit 0
+          {"rc": n, "err": "…"}    → stderr, exit n
+          {"seq": [r1, r2, …]}     → 그 규칙의 n 번째 호출에 rn (마지막 값 반복). 원소 "E" 는 exit 1 (SQL 오류)
+        일치 규칙이 없으면 stdout 빈 문자열, exit 0. SQL 인자가 없으면(DDL 을 stdin 으로) stdin 을 읽고 exit 0.
+        SQL 에 "CREATE DATABASE" 가 있으면 그 시점의 FAKE_REGISTRY 파일 내용을 ["REGISTRY-AT-CREATE", 내용] 줄로 남긴다(순서 단언용).
+  inspect -f …Status… <name>               → <name> 이 -dbjob 으로 끝나면 FAKE_INSPECT(기본 "running 0 false"),
+                                             tests-done 뒤에는 FAKE_INSPECT_AFTER(있으면). 그 밖에 "running 0 false"
+  logs [--tail N] <name>                   → FAKE_LOGS
+  ps -aq --filter …                        → FAKE_DOCKER_PS,  stop·rm → 0
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+ARGS = sys.argv[1:]
+STATE = Path(os.environ.get("FAKE_STATE_DIR") or "/nonexistent")
+
+
+def log(entry):
+    path = os.environ.get("FAKE_DOCKER_LOG")
+    if path:
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def marker(name):
+    return STATE.is_dir() and (STATE / name).exists()
+
+
+def bump(key):
+    if not STATE.is_dir():
+        return 1
+    f = STATE / ("count-" + key)
+    n = int(f.read_text() or "0") + 1 if f.exists() else 1
+    f.write_text(str(n), encoding="utf-8")
+    return n
+
+
+def respond(resp, n):
+    if isinstance(resp, dict) and "seq" in resp:
+        seq = resp["seq"] or [""]
+        resp = seq[min(n, len(seq)) - 1]
+    if resp == "E":
+        sys.stderr.write("ERROR 1146 (42S02): fake SQL error\n")
+        return 1
+    if isinstance(resp, dict):
+        if resp.get("err"):
+            sys.stderr.write(resp["err"] + "\n")
+        sys.stdout.write(resp.get("out", ""))
+        return int(resp.get("rc", 0))
+    sys.stdout.write(str(resp))
+    return 0
+
+
+def sql_exec():
+    sql = ARGS[-1] if len(ARGS) >= 2 and ARGS[-2] in ("-e", "-c") else None
+    if sql is None:
+        sys.stdin.read()
+        return 0
+    if "CREATE DATABASE" in sql and os.environ.get("FAKE_REGISTRY"):
+        reg = Path(os.environ["FAKE_REGISTRY"])
+        log(["REGISTRY-AT-CREATE", reg.read_text(encoding="utf-8") if reg.exists() else ""])
+    rules = json.loads(os.environ.get("FAKE_SQL_RULES") or "[]")
+    for i, (needle, resp) in enumerate(rules):
+        if needle in sql:
+            return respond(resp, bump("rule%d" % i))
+    return 0
+
+
+def compose():
+    if "config" in ARGS:
+        p = os.environ.get("FAKE_COMPOSE_JSON")
+        if p and Path(p).is_file():
+            sys.stdout.write(Path(p).read_text(encoding="utf-8"))
+            return 0
+        sys.stderr.write("fake compose: no config\n")
+        return 14
+    if "exec" in ARGS:
+        return sql_exec()
+    if "ps" in ARGS:
+        sys.stdout.write(os.environ.get("FAKE_COMPOSE_RUNNING", "").replace(",", "\n"))
+        return 0
+    if "run" in ARGS:
+        print("fakecid0001")
+        return int(os.environ.get("FAKE_RUN_D_EXIT", "0"))
+    if "up" in ARGS:
+        return int(os.environ.get("FAKE_UP_EXIT", "0"))
+    return 0
+
+
+def main():
+    log(["docker"] + ARGS)
+    cmd = ARGS[0] if ARGS else ""
+    if cmd == "compose":
+        return compose()
+    if cmd == "ps":
+        sys.stdout.write(os.environ.get("FAKE_DOCKER_PS", ""))
+        return 0
+    if cmd == "inspect":
+        name = ARGS[-1]
+        if "Status" in " ".join(ARGS) and name.endswith("-dbjob"):
+            val = os.environ.get("FAKE_INSPECT", "running 0 false")
+            if marker("tests-done") and os.environ.get("FAKE_INSPECT_AFTER"):
+                val = os.environ["FAKE_INSPECT_AFTER"]
+            print(val)
+        elif "Status" in " ".join(ARGS):
+            print("running 0 false")
+        else:
+            print("false")
+        return 0
+    if cmd == "logs":
+        print(os.environ.get("FAKE_LOGS", "app log password=hunter2\nStarted DbJobApp in 3.1 seconds (process running for 4.0)"))
+        return 0
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
