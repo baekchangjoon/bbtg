@@ -67,6 +67,34 @@ def not_in(col: str, keep: list):
     return " AND %s NOT IN (%s)" % (col, ",".join("?" * len(keep))), [{"type": "string", "value": k} for k in keep]
 
 
+def select_columns(sql: str) -> list:
+    """`SELECT a, b AS c, CASE … END AS d FROM …` → 결과 컬럼 이름 목록(별칭 우선, 소문자). 최상위 쉼표로만 나눈다.
+    SELECT … FROM 꼴이 아니면 ValueError."""
+    m = re.match(r"^\s*SELECT\s+(?:DISTINCT\s+)?(.*?)\s+FROM\s", sql or "", re.I | re.S)
+    if not m:
+        raise ValueError("SELECT … FROM 꼴이 아님: %r" % sql)
+    cols, depth, cur, quote = [], 0, "", None
+    for ch in m.group(1) + ",":
+        if quote:
+            cur += ch
+            quote = None if ch == quote else quote
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            text = cur.strip()
+            alias = re.search(r"\s+AS\s+([A-Za-z0-9_$]+)$", text, re.I)
+            cols.append((alias.group(1) if alias else text.split(".")[-1]).lower())
+            cur = ""
+        else:
+            cur += ch
+    return cols
+
+
 def valid_identifier(name: str) -> bool:
     return bool(name) and bool(_IDENT.fullmatch(name))
 
@@ -385,7 +413,8 @@ def entry(adapter, jf: JavaFile, pos: int, **kw) -> dict:
 # ─── 어댑터 기반 클래스 ────────────────────────────────────────────────────────
 
 class DbJobAdapter(abc.ABC):
-    """버전 어댑터 계약. 클래스 속성은 하위 클래스가 모두 채운다(계약에서 nullable 은 inject_runner 하나, REQ-301e)."""
+    """버전 어댑터 계약. 클래스 속성은 하위 클래스가 모두 채운다(계약에서 nullable 은 inject_runner 하나, REQ-301e).
+    선택 멤버 stuck_column(기본 None)은 Task 14 리뷰 판정 I1 로 추가했다 — 아래 주석 참조."""
 
     id: str = None
     lib: str = None
@@ -399,6 +428,9 @@ class DbJobAdapter(abc.ABC):
     signals: dict = None
     prop_keys: dict = None
     inject_runner: Optional[str] = None
+    # 선택(Task 14 리뷰 I1): targetRow SELECT 목록의 "실행 중" 불리언 컬럼 이름(Java hints().stuck_column 과 같은 값).
+    # 실행기 게이트의 picked 확인은 이 값이 있을 때만 하고, 컬럼 위치는 targetRow SELECT 목록에서 이름으로 찾는다.
+    stuck_column: Optional[str] = None
 
     # 탐지 ─────────────────────────────────────────────────────────────
     @abc.abstractmethod

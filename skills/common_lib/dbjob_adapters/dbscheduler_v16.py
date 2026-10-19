@@ -52,6 +52,7 @@ class DbSchedulerV16(base.DbJobAdapter):
         "enabled": "db-scheduler.enabled",
     }
     inject_runner = "DbJobInvokeRunner"
+    stuck_column = "picked"                        # Java DbScheduler16Adapter.hints().stuck_column 과 같은 값(parity selftest)
     POLL_SECONDS = 1
 
     _CAPS = {

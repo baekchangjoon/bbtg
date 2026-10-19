@@ -210,6 +210,14 @@ def _scenario(name):
     if name == "pg-notables":
         p = _proj(maps=(NOTIFY_PG,), services=_services(db="pg", isolated=False))
         return _cli(p, _args(db_url=PG_URL, admin="postgres", project="bbtgproj"), [["table_name = 'scheduled_tasks'", ""]])
+    if name == "pg-dry-run":
+        p = _proj(maps=(NOTIFY_PG,), services=_services(db="pg", isolated=False))
+        return _cli(p, _args(db_url=PG_URL, admin="postgres", project="bbtgproj") + ["--dry-run"])
+    if name in ("pg-perlib-auto", "pg-perlib-files"):
+        strategy = "library_auto" if name.endswith("auto") else "files"
+        p = _proj(maps=(NOTIFY_PG,), services=_services(db="pg", isolated=False),
+                  test_env={"dbjob": {"present": True, "libs": [{"lib": "dbscheduler"}], "ddl": {"per_lib": {"dbscheduler": strategy}}}})
+        return _cli(p, _args(db_url=PG_URL, admin="postgres", project="bbtgproj") + ["--ready-timeout", "1"], [["table_name = 'scheduled_tasks'", ""]])
     if name == "pg-isolated":
         p = _proj(maps=(NOTIFY_PG, PURGE), services=_services(db="pg", isolated=False))
         return _cli(p, _args(classes=PURGE_T, db_url=PG_URL, admin="postgres", project="bbtgproj"))
@@ -465,6 +473,61 @@ with _fake(FAKE_INSPECT="exited 137 true", FAKE_LOGS="OOM"):
         _died = str(exc)
 check("REQ-347c: 게이트 중 컨테이너 사망 → 즉시 예외(로그 tail·exit code 포함)", bool(_died) and "137" in _died and "OOM" in _died, True)
 
+# ---- Task 14 리뷰 I2: 주차 연속 0 은 ①~④ 충족 뒤에만 센다 (행이 늦게 생기면 그 뒤 연속 2회 0 이 다시 필요)
+_st = _gate_state([NOTIFY], _SHARED_ARGS_NOTIFY)
+_NO_ROWS = [("information_schema", [["1"]]), ("SELECT task_name FROM", []), ("COUNT(*)", [["0"]])]
+_seq_i2 = [rdt.gate_pending(_st, [NOTIFY], _sql_from(t)) for t in (_NO_ROWS, _NO_ROWS, _OK_SQL, _OK_SQL)]
+check("I2: 행 미생성 중 count 0 두 번 → 행 생긴 뒤에도 연속 0 두 번 더 필요",
+      _seq_i2, [["recurring:purge-expired", "park:0"], ["recurring:purge-expired", "park:0"], ["park:0"], []])
+with _fake(FAKE_LOGS="booting…"):
+    _st = _gate_state([NOTIFY], _SHARED_ARGS_NOTIFY)
+    _a1 = [rdt.gate_pending(_st, [NOTIFY], _sql_from(_OK_SQL)) for _ in range(3)]
+check("I2: Started 전에는 count 0 이 계속돼도 준비로 보지 않음 (streak 0 유지)", (_a1[-1], _st.park_streak), (["started", "park:0"], {"dbscheduler": 0}))
+
+# ---- Task 14 리뷰 I1: picked 확인은 어댑터 stuck_column(이름)으로, 위치는 targetRow SELECT 목록에서
+from common_lib.dbjob_adapters.dbscheduler_v16 import DbSchedulerV16 as _DS16   # noqa: E402
+class _NoStuck(_DS16):
+    id = "ds_nostuck"; stuck_column = None
+class _BadStuck(_DS16):
+    id = "ds_badstuck"; stuck_column = "nope"
+class _Reordered(_DS16):
+    id = "ds_reordered"
+    def sql_templates(self, meta, keep):
+        t = super().sql_templates(meta, keep)
+        t["targetRow"] = dict(t["targetRow"], sql=t["targetRow"]["sql"].replace("SELECT picked, last_success", "SELECT last_success, picked"))
+        return t
+def _ser(adapter_id):
+    return _variant(PURGE_SER, adapter=adapter_id)
+with _registered(_NoStuck), _registered(_BadStuck), _registered(_Reordered):
+    _pn = rdt.gate_plan([_ser("ds_nostuck")], [], [_ser("ds_nostuck")], STARTUP)
+    try:
+        rdt.gate_plan([_ser("ds_badstuck")], [], [_ser("ds_badstuck")], STARTUP); _bad = None
+    except ValueError as exc:
+        _bad = str(exc)
+    _m = _ser("ds_reordered")
+    _pr = rdt.gate_plan([_m], [], [_m], STARTUP)
+    _rows = lambda v: _sql_from([("SELECT last_success, picked", [["2026-01-01", v, "NULL", "0"]])] + _OK_SQL)
+    _rr = [rdt.gate_pending(_gate_state([_m], rdt.shared_sut_args([_m], [])[0]), [_m], _rows(v))[-1:] for v in ("1", "0")]
+check("I1: stuck_column 없는 어댑터 → picked 확인 없음 (재트리거 가능 여부를 대리로 쓰지 않음)", _pn["dbscheduler"]["picked"], [])
+check("I1: stuck_column 이 targetRow 에 없으면 ValueError(어댑터 id 포함, fail-closed)", bool(_bad) and "ds_badstuck" in _bad and "nope" in _bad, True)
+check("I1: picked 컬럼 위치는 이름으로 (targetRow 2번째 컬럼) — 1 이면 picked:<id>, 0 이면 통과",
+      (_pr["dbscheduler"]["stuck_index"], _rr), (1, [["picked:purge-expired"], ["park:0"]]))
+
+# ---- M6: lib 어댑터를 레지스트리 단일 후보로 정하면 경고
+_m6 = _variant(NOTIFY, coexisting=[dict(NOTIFY["coexisting"][0], server_disabled=False)])      # jobrunr 동거 recurring, batch-map·프로브에 jobrunr 없음
+_buf = io.StringIO()
+with contextlib.redirect_stdout(_buf):
+    _p6 = rdt.gate_plan([_m6], [], [_m6], dict(STARTUP, libs={}))          # 공유 인자에 jobrunr 서버 끄기 없음 → 계획에 포함
+check("M6: 레지스트리 단일 후보 대체 시 경고 (lib·어댑터 id 표시) + 계획에 포함", ("jobrunr" in _buf.getvalue() and "jobrunr_v9" in _buf.getvalue() and "⚠️" in _buf.getvalue(),
+      "jobrunr" in _p6), (True, True))
+
+# ---- M5: PostgreSQL 테이블 precheck 는 DDL 전략 files 인 lib 만 (prepare-test-env ddl.per_lib 우선, 없으면 어댑터 ddl)
+from common_lib.dbjob_adapters.jobrunr_v9 import JobRunrV9 as _JR9   # noqa: E402
+check("M5: ddl_strategy_of — per_lib 우선, 없으면 어댑터 ddl(postgresql)",
+      [rdt.ddl_strategy_of("dbscheduler", _DS16(), {"ddl": {"per_lib": {"dbscheduler": "library_auto"}}}, "postgresql"),
+       rdt.ddl_strategy_of("dbscheduler", _DS16(), None, "postgresql"), rdt.ddl_strategy_of("jobrunr", _JR9(), {"ddl": {"per_lib": {}}}, "postgresql")],
+      ["library_auto", "files", "library_auto"])
+
 # ================================================================ REQ-344a --help
 _h = subprocess.run([sys.executable, str(_SKILL / "cli.py"), "--help"], capture_output=True, text=True)
 _FLAGS = ["--project-dir", "--docker-compose", "--project-name", "--test-classes", "--base-package", "--db-url", "--db-admin-user", "--db-admin-password",
@@ -596,6 +659,17 @@ check("REQ-354c: 테이블 조회 결과 비면 exit 3 + 볼륨 재생성 안내
 check("REQ-354d: 게이트·주차 SQL 은 psql -tA -c <sql> (argv 대조)",
       next((e[:16] for e in _pl if "UPDATE scheduled_tasks" in _joined(e)), None),
       ["docker", "compose", "-f", "docker/docker-compose.yml", "-p", "bbtgproj", "exec", "-T", "db", "psql", "-U", "postgres", "-d", "dbjobdb", "-tA", "-c"])
+_pd = _run_scenario("pg-dry-run")
+check("M4: PostgreSQL dry-run 게이트 SQL 은 실제 방언 (table_schema = DATABASE() 없음)",
+      (_pd.rc, "tables: SELECT 1 FROM information_schema.tables WHERE table_name = 'scheduled_tasks'" in _pd.out, "DATABASE()" in _pd.out), (0, True, False))
+def _psql_before_shared(r):
+    run_i = next((i for i, e in enumerate(r.argv_log) if e[0] == "docker" and "run" in e and "-d" in e), len(r.argv_log))
+    return [e[-1] for e in r.argv_log[:run_i] if e[0] == "docker" and "psql" in e]
+_pa, _pf = _run_scenario("pg-perlib-auto"), _run_scenario("pg-perlib-files")
+check("M5: per_lib library_auto → psql 테이블 precheck 없음 (빈 결과여도 precheck 통과, 게이트에서 판정)",
+      (_psql_before_shared(_pa), "볼륨 재생성" in _pa.out), ([], False))
+check("M5: per_lib files → psql 테이블 precheck 실행, 빈 결과면 exit 3",
+      (_psql_before_shared(_pf), _pf.rc, "볼륨 재생성" in _pf.out), (["SELECT 1 FROM information_schema.tables WHERE table_name = 'scheduled_tasks'"], 3, True))
 _pi = _run_scenario("pg-isolated")
 check("REQ-354e: PostgreSQL + isolated_instance → exit 3, 스키마 권한 precheck 생략", (_pi.rc, any("bbtg_precheck" in _joined(e) for e in _pi.argv_log)), (3, False))
 check("REQ-354f: PostgreSQL 누수 검사는 컨테이너만 (SHOW DATABASES 0, 라벨 ps 1+)",

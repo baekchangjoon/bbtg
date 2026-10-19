@@ -364,10 +364,30 @@ def overlapping_pairs(records):
     return sum(1 for i in range(len(iv)) for j in range(i + 1, len(iv)) if iv[i][0] < iv[j][1] and iv[j][0] < iv[i][1])
 
 
+def exec_snapshot_dirs(jacoco_dir, server_dir, run_id):
+    """실행기(run-dbjob-tests)의 실제 exec 배치 (Task 14 리뷰 I3 — 순수 함수, --self-check 대상) → {경로 키: (mtime_ns, size)}.
+      · `<jacoco_dir>/batch-T<run_id>….exec` — 실행별 exec(공유 SUT `…DBJS0000`·인스턴스 tid). 실행기는 run 시작 때 같은 run-id 의 이전 파일을 지운다
+      · `<server_dir>/server-coverage.exec` — 머지 결과(--server-dir 공유, 케이스마다 갱신)
+    케이스 기여 = 실행 전후 스냅샷에서 새로 생기거나 바뀐 키 수."""
+    out = {}
+    jd, sd = Path(jacoco_dir), Path(server_dir)
+    if jd.is_dir():
+        for f in jd.glob("batch-T%s*.exec" % run_id):
+            out["jacoco-output/" + f.name] = (f.stat().st_mtime_ns, f.stat().st_size)
+    merged = sd / "server-coverage.exec"
+    if merged.is_file():
+        out["server/server-coverage.exec"] = (merged.stat().st_mtime_ns, merged.stat().st_size)
+    return out
+
+
+def exec_changes(before, after):
+    """스냅샷 차이: 새로 생기거나 (mtime, size) 가 바뀐 키 목록 (순수 함수)."""
+    return sorted(k for k, v in after.items() if before.get(k) != v)
+
+
 def exec_snapshot(ws):
-    """`<ws>/target/server` 아래 이 세션 RUN_ID 의 *.exec → {상대경로: (mtime_ns, size)} (D2b 사전 조건 판정용)."""
-    d = ws / "target" / "server"
-    return {str(f.relative_to(d)): (f.stat().st_mtime_ns, f.stat().st_size) for f in d.rglob("*.exec") if RUN_ID in f.name} if d.exists() else {}
+    """D2b 사전 조건 판정용 — `<ws>/docker/jacoco-output` 의 이 세션 RUN_ID exec + `<ws>/target/server/server-coverage.exec`."""
+    return exec_snapshot_dirs(ws / "docker" / "jacoco-output", ws / "target" / "server", RUN_ID)
 
 
 def surefire_counts(out):
@@ -452,7 +472,7 @@ def run_group(ws, case, classes, min_tests, extra=(), timeout=1800):
     for c, r in results.items():
         TEST_TALLY[c] = r
     exec_after = exec_snapshot(ws)
-    EXEC_BY_CASE[case] = EXEC_BY_CASE.get(case, 0) + len([k for k, v in exec_after.items() if exec_before.get(k) != v])
+    EXEC_BY_CASE[case] = EXEC_BY_CASE.get(case, 0) + len(exec_changes(exec_before, exec_after))
     problems = bundle_problems(p.returncode, out, results, min_tests)
     all_pass = all(results[c] and all(st == "pass" for _, st in results[c]) for c in classes)
     try:
@@ -606,6 +626,20 @@ def self_check():
         chk(["REQ-385"], "SIGTERM 핸들러 설치 + 호출 시 SystemExit(143) (finally/teardown 경유)", (installed, code), (True, 143))
     finally:
         signal.signal(signal.SIGTERM, prev)
+    # 9: D2b 사전 조건 — 실행기 exec 배치(Task 14 리뷰 I3): jacoco-output 의 batch-T<run>…exec + server-coverage.exec 변화로 케이스 기여를 센다
+    with tempfile.TemporaryDirectory() as td:
+        jd, sd = Path(td) / "docker" / "jacoco-output", Path(td) / "target" / "server"
+        jd.mkdir(parents=True); sd.mkdir(parents=True)
+        (jd / "batch-TzzOTHER0001.exec").write_bytes(b"o")                  # 다른 run-id 는 세지 않는다
+        s0 = exec_snapshot_dirs(jd, sd, "e2e1")
+        (jd / "batch-Te2e1DBJS0000.exec").write_bytes(b"shared")
+        (sd / "server-coverage.exec").write_bytes(b"merged")
+        s1 = exec_snapshot_dirs(jd, sd, "e2e1")
+        (sd / "server-coverage.exec").write_bytes(b"merged-more")
+        s2 = exec_snapshot_dirs(jd, sd, "e2e1")
+        chk(["REQ-380"], "exec_snapshot_dirs/exec_changes: 공유 SUT exec + 머지 exec 생성 = 2, 머지만 갱신 = 1, 변화 없음 = 0, 다른 run-id 무시",
+            (s0, exec_changes(s0, s1), exec_changes(s1, s2), exec_changes(s2, s2)),
+            ({}, ["jacoco-output/batch-Te2e1DBJS0000.exec", "server/server-coverage.exec"], ["server/server-coverage.exec"], []))
     # 8: isolated 집계 보조 클래스는 본 진입점 stem 과 짝지어진다
     chk(["REQ-377c"], "stem_of_class_file: ...RebuildCacheIsolated -> dbscheduler-rebuild-cache",
         (stem_of_class_file(REBUILD_ISOLATED + ".java"), stem_of_class_file(REBUILD + ".java")), ("dbscheduler-rebuild-cache", "dbscheduler-rebuild-cache"))

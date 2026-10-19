@@ -31,7 +31,7 @@ from common_lib.shared_sut import (  # noqa: E402
     schema_sys_props, ddl_files_for, db_exec_command, up_base_services, create_run_schema, start_shared, merge_coverage, run_entry, exit_code,
     fail, run_cmd)
 from common_lib.dbjob_adapters import registry  # noqa: E402
-from common_lib.dbjob_adapters.base import valid_identifier  # noqa: E402
+from common_lib.dbjob_adapters.base import valid_identifier, select_columns  # noqa: E402
 
 BOOT_LAUNCHERS = ("org.springframework.boot.loader.launch.JarLauncher", "org.springframework.boot.loader.launch.PropertiesLauncher",
                   "org.springframework.boot.loader.launch.WarLauncher", "org.springframework.boot.loader.JarLauncher",
@@ -308,8 +308,11 @@ def gate_plan(shared: list, shared_args: list, maps_all=(), startup=None) -> "Or
     """공유 SUT 게이트 계획 {lib: {adapter, meta, tables, expect, keep, picked, server_off}}.
       tables  — 공유 모드 대상이 있는 lib 만 required_tables 를 본다(Review Focus 5: 앱에 없는 lib 의 테이블을 기다리지 않는다)
       expect  — 활성 recurring 행: 공유 recurring 대상 + coexisting[] 의 recurring. 서버를 끈 lib·프로퍼티로 비활성화한 것은 제외
-      keep    — 주차 제외(공유 recurring 대상), picked — serialized 재트리거 가능 recurring 대상(picked=0 확인)
-    서버를 끈 lib(어댑터 disable_server_args 가 모두 공유 인자에 있음)는 계획에 넣지 않는다(행 생성·실행 없음)."""
+      keep    — 주차 제외(공유 recurring 대상)
+      picked  — 어댑터 stuck_column 이 있는 serialized recurring 대상(그 컬럼이 거짓이어야 준비). 컬럼 위치는 targetRow SELECT 목록에서
+                이름으로 찾고(stuck_index), 없으면 ValueError(fail-closed, Task 14 리뷰 I1)
+    서버를 끈 lib(어댑터 disable_server_args 가 모두 공유 인자에 있음)는 계획에 넣지 않는다(행 생성·실행 없음).
+    lib 의 어댑터는 batch-map → 프로브 결과(startup.libs.<lib>.adapter) → 레지스트리 단일 후보(경고) 순으로 정한다."""
     args = set(shared_args)
     disabled_props = set()
     for m in shared:
@@ -318,28 +321,51 @@ def gate_plan(shared: list, shared_args: list, maps_all=(), startup=None) -> "Or
                 disabled_props.add(rec["property"])
     sources = list(shared) + [m for m in maps_all if m not in shared]
     plan = OrderedDict()
-    off = {}
+    off, resolved = {}, {}
+
+    def resolve(lib, adapter_id=None):
+        """lib → 어댑터 id (못 정하면 None). 레지스트리 단일 후보로 떨어지면 경고(M6)."""
+        if adapter_id:
+            return adapter_id
+        if lib not in resolved:
+            src = next((m for m in sources if m.get("lib") == lib), None)
+            aid = (src or {}).get("adapter") or ((((startup or {}).get("libs") or {}).get(lib) or {}).get("adapter"))
+            if not aid:
+                cands = registry.for_lib(lib)
+                if len(cands) == 1:
+                    aid = cands[0].id
+                    print("⚠️  lib %s 의 어댑터를 batch-map·프로브 결과에서 정하지 못해 레지스트리 단일 후보 %s 를 씁니다 — "
+                          "inspect-batch --dbjob / --probe-startup 재실행 권장" % (lib, aid))
+            resolved[lib] = aid
+        return resolved[lib]
 
     def lib_entry(lib, adapter_id=None):
         if lib in plan:
             return plan[lib]
-        src = next((m for m in sources if m.get("lib") == lib), None)
-        aid = adapter_id or (src or {}).get("adapter") or ((((startup or {}).get("libs") or {}).get(lib) or {}).get("adapter"))
-        if not aid and len(registry.for_lib(lib)) == 1:
-            aid = registry.for_lib(lib)[0].id
+        aid = resolve(lib, adapter_id)
         adapter = adapter_of(aid)
         if adapter is None:
             raise ValueError("lib %s 의 어댑터를 정할 수 없습니다 (adapter=%s) — inspect-batch --dbjob 재실행" % (lib, aid))
-        meta = (src or {}).get("meta") if (src or {}).get("adapter") == adapter.id else None
-        plan[lib] = {"adapter": adapter, "meta": meta or adapter.meta(None), "tables": False, "expect": [], "keep": [], "picked": []}
+        src = next((m for m in sources if m.get("lib") == lib and m.get("adapter") == adapter.id), None)
+        plan[lib] = {"adapter": adapter, "meta": (src or {}).get("meta") or adapter.meta(None), "tables": False, "expect": [], "keep": [],
+                     "picked": [], "stuck_index": None}
         return plan[lib]
 
     def server_off(lib, adapter_id=None):
         if lib not in off:
-            adapter = adapter_of(adapter_id) or (adapter_of(registry.for_lib(lib)[0].id) if registry.for_lib(lib) else None)
+            adapter = adapter_of(resolve(lib, adapter_id))
             dis = list(adapter.disable_server_args()) if adapter else []
             off[lib] = bool(dis) and all(a in args for a in dis)
         return off[lib]
+
+    def stuck_index(e):
+        col = (e["adapter"].stuck_column or "").lower()
+        sql = e["adapter"].sql_templates(e["meta"], e["keep"])["targetRow"]["sql"]
+        cols = select_columns(sql)
+        if col not in cols:
+            raise ValueError("어댑터 %s 의 stuck_column %r 이 targetRow SELECT 목록 %s 에 없습니다 (계약 위반 — 게이트 picked 확인 불가)"
+                             % (e["adapter"].id, e["adapter"].stuck_column, cols))
+        return cols.index(col)
 
     for m in shared:
         e = lib_entry(m.get("lib"), m.get("adapter"))
@@ -350,7 +376,7 @@ def gate_plan(shared: list, shared_args: list, maps_all=(), startup=None) -> "Or
             for key in ("expect", "keep"):
                 if ident not in e[key]:
                     e[key].append(ident)
-            if cap.retriggerable_in_same_instance and mode_of(m) == "serialized" and ident not in e["picked"]:
+            if e["adapter"].stuck_column and mode_of(m) == "serialized" and ident not in e["picked"]:
                 e["picked"].append(ident)
     for m in shared:
         for c in m.get("coexisting") or []:
@@ -365,17 +391,20 @@ def gate_plan(shared: list, shared_args: list, maps_all=(), startup=None) -> "Or
                 continue
             if c.get("id") and c["id"] not in e["expect"]:
                 e["expect"].append(c["id"])
+    for e in plan.values():
+        if e["picked"]:
+            e["stuck_index"] = stuck_index(e)
     return plan
 
 
-def render_gate_sql(plan) -> dict:
-    """dry-run·진단용: lib 별 게이트·주차 SQL (어댑터 템플릿을 바인딩한 결과)."""
+def render_gate_sql(plan, dialect: str = "mysql") -> dict:
+    """dry-run·진단용: lib 별 게이트·주차 SQL (어댑터 템플릿을 바인딩한 결과, 테이블 확인 SQL 은 실제 방언)."""
     out = OrderedDict()
     for lib, e in plan.items():
         t = e["adapter"].sql_templates(e["meta"], e["keep"])
         sqls = OrderedDict()
         if e["tables"]:
-            sqls["tables"] = [tables_sql(x, "mysql") for x in e["adapter"].required_tables(e["meta"])]
+            sqls["tables"] = [tables_sql(x, dialect) for x in e["adapter"].required_tables(e["meta"])]
         if e["expect"] and "recurringRows" in t:
             sqls["recurringRows"] = bind(t["recurringRows"], {})
         sqls["park"] = bind(t["park"], {})
@@ -399,6 +428,7 @@ def gate_pending(st, maps: list, sql_exec) -> list:
         raise ProbeError("공유 SUT 컨테이너 %s 가 준비 전에 종료됨: exit=%s OOMKilled=%s — 준비 게이트를 기다리지 않고 중단\n%s"
                          % (name, code, oom, logs_tail(name)))
     if status != "running":
+        st.park_streak = {}                                               # I2: 앞 항목 미준비 → 주차 연속 0 횟수 초기화
         return ["container"]
     if st.gate_plan is None:
         st.gate_plan = gate_plan(maps, st.shared_args, st.maps_all, st.startup)
@@ -429,10 +459,11 @@ def gate_pending(st, maps: list, sql_exec) -> list:
         except (RuntimeError, KeyError):
             have = set()
         pend += ["recurring:%s" % i for i in e["expect"] if i not in have]
-    for lib, e in plan.items():                                           # ⑤ 주차
+    earlier_ready = not pend                                              # ①~④ 충족 여부 (I2)
+    for lib, e in plan.items():                                           # ⑤ 주차 — 매 회 실행하되, 연속 0 은 ①~④ 가 충족된 폴링에서만 센다
         t = templates[lib]
         n = park_step(lambda: sql_exec(bind(t["park"], {})), lambda: _count_of(sql_exec(bind(t["unparkedCount"], {}))))
-        st.park_streak[lib] = st.park_streak.get(lib, 0) + 1 if n == 0 else 0
+        st.park_streak[lib] = st.park_streak.get(lib, 0) + 1 if (n == 0 and earlier_ready) else 0
         if st.park_streak[lib] < 2:
             pend.append("park:%d" % n)
     for lib, e in plan.items():                                           # ⑤ serialized recurring 대상 picked=0
@@ -441,7 +472,8 @@ def gate_pending(st, maps: list, sql_exec) -> list:
                 rows = sql_exec(bind(templates[lib]["targetRow"], {"name": ident, "id": ident}))
             except RuntimeError:
                 rows = []
-            if not rows or truthy(rows[0][0]) is not False:
+            idx = e["stuck_index"]
+            if not rows or len(rows[0]) <= idx or truthy(rows[0][idx]) is not False:
                 pend.append("picked:%s" % ident)
     return pend
 
@@ -670,7 +702,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
         if needs_shared:
             print("  공유 SUT: %s" % " ".join(redact_sys_props(shared_cmd)))
             print("  준비 게이트 SQL (어댑터 템플릿):")
-            for lib, sqls in render_gate_sql(plan).items():
+            for lib, sqls in render_gate_sql(plan, "postgresql" if pg else "mysql").items():
                 for key, sql in sqls.items():
                     for one in (sql if isinstance(sql, list) else [sql]):
                         print("    [%s] %s: %s" % (lib, key, one))

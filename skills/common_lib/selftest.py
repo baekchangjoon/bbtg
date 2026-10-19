@@ -605,6 +605,7 @@ for args, want in [((0, False, False, False), 0), ((0, True, False, True), 130),
 import hashlib as _hashlib  # noqa: E402
 from types import SimpleNamespace as _NS  # noqa: E402
 from common_lib.dbjob_adapters import registry, dump, lint, jobrunr_v9, dbscheduler_v16  # noqa: E402
+from common_lib.dbjob_adapters import base as _dbase_sc  # noqa: E402
 sys.path.insert(0, str(_HERE / "selftest_support" / "fake_dbjob"))
 import fake_v1, fake_v2, fake_v3  # noqa: E402
 _REQUIRED = ["id", "lib", "java_class", "artifacts", "jar_pattern", "supported", "verified", "runtime_boot_majors", "trigger_kinds",
@@ -627,6 +628,17 @@ for _A in list(registry.ADAPTERS) + [fake_v1.FakeV1, fake_v2.FakeV2]:          #
         all(isinstance(_a.capabilities(k).to_json(), dict) for k in _a.trigger_kinds)], [True] * 16)
 check("REQ-301e: jobrunr_v9.inject_runner is None", jobrunr_v9.JobRunrV9.inject_runner, None)
 check("REQ-301e: dbscheduler_v16.inject_runner", dbscheduler_v16.DbSchedulerV16.inject_runner, "DbJobInvokeRunner")
+# Task 14 리뷰 I1: 선택 멤버 stuck_column — targetRow SELECT 목록에 그 이름이 있어야 한다(실행기 게이트가 이름으로 찾는다).
+# Java hints().stuck_column 과의 동일성은 아래 REQ-302f "ds hints"(Python 값으로 기대) / "jr hints"(키 없음 ↔ None) 케이스가 본다.
+check("I1: stuck_column 값 (jobrunr None, dbscheduler picked)", (jobrunr_v9.JobRunrV9.stuck_column, dbscheduler_v16.DbSchedulerV16.stuck_column), (None, "picked"))
+for _A in registry.ADAPTERS:
+    if _A.stuck_column is not None:
+        _a = _A()
+        check("I1: %s stuck_column 이 targetRow SELECT 목록에 있음" % _a.id,
+              _a.stuck_column.lower() in _dbase_sc.select_columns(_a.sql_templates(_a.meta({}), [])["targetRow"]["sql"]), True)
+check("I1: select_columns 별칭·CASE·DISTINCT", (_dbase_sc.select_columns("SELECT picked, t.last_success FROM x"),
+      _dbase_sc.select_columns("SELECT state, CASE WHEN a LIKE '%,%' THEN 1 ELSE 0 END AS failed_once FROM j WHERE id = ?"),
+      _dbase_sc.select_columns("SELECT DISTINCT run_name FROM r")), (["picked", "last_success"], ["state", "failed_once"], ["run_name"]))
 _jr, _ds = jobrunr_v9.JobRunrV9(), dbscheduler_v16.DbSchedulerV16()
 _s = _jr.parse_schedule("0 3 * * MON");  check("REQ-301b: jobrunr cron", (_s.kind, _s.cron6), ("cron", ["0 0 3 * * MON"]))
 _s = _jr.parse_schedule("PT30S");        check("REQ-301b: jobrunr interval", (_s.kind, _s.period_s, _s.immediate_initial), ("interval", 30, False))
@@ -1065,7 +1077,7 @@ if _JDK17:
         ("jr hints", {"adapter": _JR, "op": "hints"}, {"lib_label": "JobRunr", "row_state": "SCHEDULED", "server_flag": "jobrunr.background-job-server.enabled",
                                                      "activity_name_column": "recurringJobId"}),
         ("ds hints", {"adapter": _DS, "op": "hints"}, {"lib_label": "db-scheduler", "row_state": "picked=0", "server_flag": "db-scheduler.enabled",
-                                                     "stuck_column": "picked", "stuck_state": "picked=1", "inject_runner": dbscheduler_v16.DbSchedulerV16.inject_runner}),   # Task 9: REQ-402·I-2
+                                                     "stuck_column": dbscheduler_v16.DbSchedulerV16.stuck_column, "stuck_state": "picked=1", "inject_runner": dbscheduler_v16.DbSchedulerV16.inject_runner}),   # Task 9: REQ-402·I-2
         ("jr requiredTables", {"adapter": _JR, "op": "requiredTables", "meta": _jr.meta({})}, _jr.required_tables(_jr.meta({}))),
         ("ds requiredTables", {"adapter": _DS, "op": "requiredTables", "meta": _ds.meta({})}, _ds.required_tables(_ds.meta({}))),
         ("jr 미지원 kind", {"adapter": _JR, "op": "capabilities", "kind": "dbscheduler.recurring"}, "IAE"),
