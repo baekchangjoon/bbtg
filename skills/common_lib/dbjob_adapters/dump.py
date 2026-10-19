@@ -26,6 +26,7 @@ def canonical_lines(adapter, meta, keeps, schedules):
 
 
 _FIELDS_SQL, _FIELDS_CAP = {"key", "variant", "sql", "params"}, {"key", "value"}
+_FIELDS_PARAM = {"type", "value"}
 
 
 def parse_canonical(text):
@@ -38,7 +39,11 @@ def parse_canonical(text):
         fields = set(obj)
         if fields not in (_FIELDS_SQL, _FIELDS_CAP):
             raise ValueError("line %d: 알 수 없는/누락 필드 %s" % (n, sorted(fields)))
-        if fields == _FIELDS_SQL and not isinstance(obj["params"], list):
-            raise ValueError("line %d: params 는 목록이어야 함" % n)
+        if fields == _FIELDS_SQL:
+            if not isinstance(obj["params"], list):
+                raise ValueError("line %d: params 는 목록이어야 함" % n)
+            for k, p in enumerate(obj["params"]):
+                if not isinstance(p, dict) or set(p) != _FIELDS_PARAM:
+                    raise ValueError("line %d: params[%d] 필드는 정확히 type·value 여야 함: %r" % (n, k, p))
         objs.append(obj)
     return objs

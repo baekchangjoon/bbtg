@@ -715,14 +715,14 @@ check("REQ-301: dbscheduler_v16 템플릿 키", sorted(_t), ["cleanupOneTime", "
 check("REQ-301: dbscheduler_v16 SQL", (_t["targetRow"]["sql"], _t["nudge"]["sql"], _t["insertOneTime"]["sql"], _t["park"]["sql"], _t["unparkedCount"]["sql"],
                                      _t["cleanupOneTime"]["sql"]),
       ("SELECT picked, last_success, last_failure, consecutive_failures FROM scheduled_tasks WHERE task_name = ? AND task_instance = 'recurring'",
-       "UPDATE scheduled_tasks SET execution_time = %s WHERE task_name = ? AND task_instance = 'recurring' AND picked = 0" % _FP,
-       "INSERT INTO scheduled_tasks (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures) VALUES (?, ?, ?, %s, 0, 1, 0)" % _FP,
-       "UPDATE scheduled_tasks SET execution_time = %s WHERE task_instance = 'recurring' AND task_name NOT IN (?) AND picked = 0" % _FF,
+       "UPDATE scheduled_tasks SET execution_time = %s WHERE task_name = ? AND task_instance = 'recurring' AND picked = FALSE" % _FP,
+       "INSERT INTO scheduled_tasks (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures) VALUES (?, ?, ?, %s, FALSE, 1, 0)" % _FP,
+       "UPDATE scheduled_tasks SET execution_time = %s WHERE task_instance = 'recurring' AND task_name NOT IN (?) AND picked = FALSE" % _FF,
        "SELECT COUNT(*) FROM scheduled_tasks WHERE task_instance = 'recurring' AND task_name NOT IN (?) AND execution_time <> %s" % _FF,
-       "DELETE FROM scheduled_tasks WHERE task_name = ? AND task_instance = ? AND picked = 0"))
+       "DELETE FROM scheduled_tasks WHERE task_name = ? AND task_instance = ? AND picked = FALSE"))
 _mp = dict(_ds.meta({}), column_flags={"priority_not_null": True})
 check("#10: priority_not_null 이면 insertOneTime 에 priority 0", _ds.sql_templates(_mp, [])["insertOneTime"]["sql"],
-      "INSERT INTO scheduled_tasks (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures, priority) VALUES (?, ?, ?, %s, 0, 1, 0, 0)" % _FP)
+      "INSERT INTO scheduled_tasks (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures, priority) VALUES (?, ?, ?, %s, FALSE, 1, 0, 0)" % _FP)
 _mf = dict(_ds.meta({}), far_future="TIMESTAMP '2037-12-31 00:00:00'")
 check("REQ-302c 기준: far_future 2037 은 park 에 그대로", "TIMESTAMP '2037-12-31 00:00:00'" in _ds.sql_templates(_mf, [])["park"]["sql"], True)
 
@@ -875,6 +875,35 @@ check("REQ-311·312 기준: 한 파일 여러 클래스", sorted((e["id"], e["cl
 _e = fake_v1.FakeV1().detect(_cls_index(_FD), {}, None)
 check("REQ-305a 기준: fake detect", sorted((e["id"], e["kind"]) for e in _e), [("f1", "fakesched.recurring"), ("o1", "fakesched.onetime")])
 check("REQ-372b 호환: E2E 가 쓰는 by_id(id)().parse_schedule", registry.by_id("jobrunr_v9")().parse_schedule("PT30S").immediate_initial, False)
+
+# Task 4 fix round 1 — 식별자 fail-closed · verified 버전 정규 비교 · 중첩 제네릭 하위 클래스 · params 원소 필드
+for _a, _bad_meta in ((_jr, dict(_jr.meta({}), tables=dict(_jr.meta({})["tables"], jobs="x'; DROP"))),
+                      (_ds, _ds.meta({"db-scheduler.table-name": "x'; DROP"})),
+                      (fake_v1.FakeV1(), fake_v1.FakeV1().meta({"fake.table-name": "a b"}))):
+    try:
+        _a.sql_templates(_bad_meta, []); check("fix1: %s sql_templates 잘못된 식별자 거부" % _a.id, "accepted", "ValueError")
+    except ValueError:
+        check("fix1: %s sql_templates 잘못된 식별자 거부" % _a.id, "ValueError", "ValueError")
+check("fix1: 정상 스키마 한정 이름은 허용", "ops.jobrunr_jobs" in _jr.sql_templates(_jr.meta({"jobrunr.database.table-prefix": "ops."}), [])["targetRow"]["sql"], True)
+_sel = registry.select("dbscheduler", "16.12", 3)
+check("fix1: verified 비교는 버전 정규화(16.12 == 16.12.0)", (_sel["adapter"], _sel["warnings"]), ("dbscheduler_v16", []))
+with _tf.TemporaryDirectory() as _d:
+    _gp = Path(_d) / "src/main/java/com/example/g"; _gp.mkdir(parents=True)
+    (_gp / "GenTasks.java").write_text(
+        "package com.example.g;\nimport com.github.kagkarlsson.scheduler.task.helper.OneTimeTask;\nimport java.util.Map;\n"
+        "class MapOnce extends OneTimeTask<Map<String, String>> {\n    MapOnce() { super(\"map-once\", (Class) Map.class); }\n"
+        "    @Override\n    public void executeOnce(TaskInstance<Map<String, String>> inst, ExecutionContext ctx) { }\n}\n", encoding="utf-8")
+    _e = _ds.detect(_cls_index(Path(_d)), {}, None)
+    check("fix1: 중첩 제네릭 하위 클래스 등재", [(e["id"], e["kind"], e["data_class"], e["start"]["method"]) for e in _e],
+          [("map-once", "dbscheduler.onetime", "Map", "executeOnce")])
+    check("fix1: Map 데이터는 java_builtin", _ds.encoding(_e[0] if _e else {}, [], ()), "java_builtin")
+for _bad in ('{"key":"x","variant":"keep0","sql":"s","params":[{"type":"string"}]}',
+             '{"key":"x","variant":"keep0","sql":"s","params":[{"type":"string","value":"a","extra":1}]}',
+             '{"key":"x","variant":"keep0","sql":"s","params":["a"]}'):
+    try:
+        dump.parse_canonical(_bad); check("fix1: params 원소 음성 %s" % _bad[44:70], "accepted", "ValueError")
+    except ValueError:
+        check("fix1: params 원소 음성 %s" % _bad[44:70], "ValueError", "ValueError")
 
 
 def main():

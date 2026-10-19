@@ -94,7 +94,8 @@ class FakeV1(base.DbJobAdapter):
         return entry.get("data_class") or "void"
 
     def sql_templates(self, meta: dict, keep: list) -> dict:
-        t, s, fp, ff = meta["tables"]["runs"], meta["states"], meta["far_past"], meta["far_future"]
+        base.check_tables(meta)
+        t, s,fp, ff = meta["tables"]["runs"], meta["states"], meta["far_past"], meta["far_future"]
         ni, ni_p = base.not_in("run_name", keep)
         name, inst = {"type": "string", "value": "$name"}, {"type": "string", "value": "$instance"}
         return {

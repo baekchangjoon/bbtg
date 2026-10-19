@@ -66,7 +66,7 @@ def select(lib: str, version: Optional[str], boot_major: Optional[int], forced_i
         inrange = [c for c in cands if in_range(version, c.supported)]
         chosen = forced or (inrange[0] if inrange else latest)
         if in_range(version, chosen.supported):
-            if version not in chosen.verified:
+            if version_tuple(version) not in {version_tuple(v) for v in chosen.verified}:
                 warnings.append("adapter_unverified_minor: %s %s (검증 %s)" % (lib, version, ", ".join(chosen.verified)))
         else:
             reason = "unsupported_version: %s %s (지원 %s)" % (lib, version, _range_text(chosen))

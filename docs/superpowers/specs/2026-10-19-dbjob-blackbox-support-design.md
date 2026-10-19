@@ -91,7 +91,7 @@ SELECT state, CASE WHEN jobAsJson LIKE '%FailedState%' THEN 1 ELSE 0 END AS fail
 -- targetRow / completionProbe (같은 문)
 SELECT picked, last_success, last_failure, consecutive_failures FROM <tasks> WHERE task_name = ? AND task_instance = 'recurring'
 -- nudge
-UPDATE <tasks> SET execution_time = TIMESTAMP '2000-01-01 00:00:00' WHERE task_name = ? AND task_instance = 'recurring' AND picked = 0
+UPDATE <tasks> SET execution_time = TIMESTAMP '2000-01-01 00:00:00' WHERE task_name = ? AND task_instance = 'recurring' AND picked = FALSE
 ```
 
 1. 기준선: 트리거 직전 `targetRow` 결과(`last_success`, `last_failure`, `consecutive_failures`)를 핸들에 저장한다.
@@ -101,12 +101,13 @@ UPDATE <tasks> SET execution_time = TIMESTAMP '2000-01-01 00:00:00' WHERE task_n
 #### `dbscheduler.onetime`
 
 ```sql
--- insertOneTime (priority 컬럼은 생략 → NULL, consecutive_failures 는 라이브러리 INSERT 와 같게 0 명시)
-INSERT INTO <tasks> (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures) VALUES (?, ?, ?, TIMESTAMP '2000-01-01 00:00:00', 0, 1, 0)
+-- insertOneTime (priority 컬럼은 생략 → NULL, consecutive_failures 는 라이브러리 INSERT 와 같게 0 명시;
+-- picked 는 FALSE 리터럴 — PostgreSQL BOOLEAN 컬럼과 MySQL tinyint(1) 모두에서 동작, version·consecutive_failures 는 정수)
+INSERT INTO <tasks> (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures) VALUES (?, ?, ?, TIMESTAMP '2000-01-01 00:00:00', FALSE, 1, 0)
 -- completionProbe
 SELECT picked, consecutive_failures FROM <tasks> WHERE task_name = ? AND task_instance = ?
 -- cleanupOneTime (teardown — 실패한 one-time 은 OnFailureRetryLater 로 행이 남는다)
-DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
+DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = FALSE
 ```
 
 - `task_instance`는 tid 기반이다(`<tid>-<n>`). one-time의 기본 완료 처리(`OnCompleteRemove`)는 성공 시 행을 지운다. 그래서 "행 없음"이 성공이다. `consecutive_failures ≥ 1`이면 실패다(기본 `OnFailureRetryLater(5분)`이라 행이 남는다). `picked=1`은 대기다.
@@ -157,7 +158,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
 |---|---|---|
 | JobRunr, `@Job(retries)` 없음 | `jobrunr.jobs.default-number-of-retries=0` | 첫 실패에 `FAILED`(종단) |
 | JobRunr, `@Job(retries=N)` 하드코딩(N ≥ 1) | 위 + `jobrunr.jobs.retry-back-off-time-seed=3600`(R6) | `FAILED → SCHEDULED` 전이 직후 `state=SCHEDULED` + `jobAsJson`에 `FailedState` → "첫 실패". 다음 재시도는 3600초 뒤라 관측 창 밖. 격리 SUT는 테스트가 끝나면 내려간다 |
-| db-scheduler one-time, 기본 `OnFailureRetryLater(5분)` | 없음 | `consecutive_failures = 1` → 실패. teardown이 `cleanupOneTime`(picked=0)으로 행을 지워 공유 SUT에서 재시도가 일어나지 않게 한다 |
+| db-scheduler one-time, 기본 `OnFailureRetryLater(5분)` | 없음 | `consecutive_failures = 1` → 실패. teardown이 `cleanupOneTime`(`picked = FALSE`)으로 행을 지워 공유 SUT에서 재시도가 일어나지 않게 한다 |
 | db-scheduler one-time, 하드코딩 짧은 재시도(`onFailureRetryLater(Duration.ofSeconds(n))`, n < 관측 창) | 없음(코드 값) | 첫 실패 관측은 같다. 관측 전에 재시도가 이미 돌았을 수 있다 → `inspect-batch` 경고. 지시서는 실패 케이스의 WireMock 요청 수를 `≥ 1`로 단언한다 |
 | db-scheduler recurring, `OnFailureReschedule`(기본) | 없음 | `last_failure` 변화 → 실패. 다음 시각은 스케줄을 따른다(대상 외부화 `FIXED_DELAY\|86400s`, 하드코딩 FixedDelay는 §2.5 규칙) |
 
@@ -173,7 +174,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = 0
    -- jobrunr_v9 (대상 외 recurring 의 미리 만든 행)
    UPDATE <jobs> SET scheduledAt = <far_future> WHERE state = 'SCHEDULED' AND recurringJobId IS NOT NULL [AND recurringJobId NOT IN (?…)]
    -- dbscheduler_v16
-   UPDATE <tasks> SET execution_time = <far_future> WHERE task_instance = 'recurring' [AND task_name NOT IN (?…)] AND picked = 0
+   UPDATE <tasks> SET execution_time = <far_future> WHERE task_instance = 'recurring' [AND task_name NOT IN (?…)] AND picked = FALSE
    -- unparkedCount (이미 주차된 행은 세지 않는다; picked 조건 없음)
    SELECT COUNT(*) FROM <tasks> WHERE task_instance = 'recurring' [AND task_name NOT IN (?…)] AND execution_time <> <far_future>
    ```

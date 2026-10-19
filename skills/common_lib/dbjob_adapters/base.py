@@ -71,6 +71,13 @@ def valid_identifier(name: str) -> bool:
     return bool(name) and bool(_IDENT.match(name))
 
 
+def check_tables(meta: dict):
+    """SQL 템플릿에 들어갈 테이블 식별자가 규칙 밖이면 ValueError(fail-closed — 주입 방지)."""
+    bad = [t for t in (meta.get("tables") or {}).values() if not valid_identifier(t)]
+    if bad:
+        raise ValueError("잘못된 테이블 식별자 %r (허용 ^[A-Za-z0-9_$.]+$)" % bad)
+
+
 def placeholder(raw: Optional[str]):
     """`${key[:default]}` → (key, default) | None."""
     if raw is None:

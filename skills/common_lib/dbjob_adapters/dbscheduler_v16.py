@@ -17,7 +17,7 @@ _DDL_DIR = Path(__file__).resolve().parent / "ddl"
 _DDL_FILES = {"mysql": "dbscheduler_v16-mysql.sql", "mariadb": "dbscheduler_v16-mysql.sql", "postgresql": "dbscheduler_v16-postgresql.sql"}
 _BUILTIN = {"String", "Integer", "Long", "Short", "Byte", "Double", "Float", "Boolean", "Character", "BigDecimal", "BigInteger", "UUID",
             "Instant", "LocalDate", "LocalDateTime", "LocalTime", "OffsetDateTime", "ZonedDateTime", "Duration", "Period",
-            "HashMap", "LinkedHashMap", "TreeMap", "ArrayList", "LinkedList", "HashSet", "LinkedHashSet", "TreeSet"}
+            "Map", "List", "Set", "Collection", "HashMap", "LinkedHashMap", "TreeMap", "ArrayList", "LinkedList", "HashSet", "LinkedHashSet", "TreeSet"}
 _DAILY = re.compile(r"^DAILY\|((\d{2}:\d{2})(,\d{2}:\d{2})*)(\|(.+))?$")
 _FIXED = re.compile(r"^FIXED_DELAY\|(\d+)s$")
 _LOCALTIME = re.compile(r"(?:java\.time\.)?LocalTime\s*\.\s*of\s*\(\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*\d+\s*)?\)")
@@ -91,9 +91,15 @@ class DbSchedulerV16(base.DbJobAdapter):
     def _subclasses(self, jf) -> list:
         out = []
         for cls in jf.classes:
-            ext = re.search(r"\bextends\s+(?:[\w.]+\.)?(RecurringTask|OneTimeTask)\s*<\s*([\w.]+)\s*>", jf.masked[cls[1] + 0:cls[2]])
+            ext = re.search(r"\bextends\s+(?:[\w.]+\.)?(RecurringTask|OneTimeTask)\s*(<)?", jf.masked[cls[1]:cls[2]])
             if not ext:
                 continue
+            data_class = None                        # 제네릭 인자 바깥 타입의 단순 이름(중첩 제네릭은 괄호 짝으로, 예 Map<String,String> → Map)
+            if ext.group(2):
+                lt = cls[1] + ext.start(2)
+                generic = jf.src[lt + 1:base.match_close(jf.masked, lt, "<", ">")].strip()
+                outer = re.match(r"^([\w.]+)", generic)
+                data_class = outer.group(1).split(".")[-1] if outer else None
             sup = re.search(r"\bsuper\s*\(", jf.masked[cls[2]:cls[3]])
             if not sup:
                 continue
@@ -104,7 +110,7 @@ class DbSchedulerV16(base.DbJobAdapter):
             base_cls = ext.group(1)
             mname = self.signals["subclass_methods"][base_cls]
             meth = next((m for m in jf.methods if m["name"] == mname and cls[2] <= m["body_start"] <= cls[3]), None)
-            kw = {"id": name, "form": "subclass", "method": mname, "data_class": ext.group(2).split(".")[-1],
+            kw = {"id": name, "form": "subclass", "method": mname, "data_class": data_class,
                   "start": {"kind": "method", "method": mname, "params": [], "body": meth["body"] if meth else ""}}
             if base_cls == "RecurringTask":
                 kw.update(kind=self.trigger_kinds[0], schedule=self._schedule_of(jf, None, args[1]) if len(args) > 1 else None)
@@ -268,25 +274,26 @@ class DbSchedulerV16(base.DbJobAdapter):
         return False
 
     def sql_templates(self, meta: dict, keep: list) -> dict:
-        t, r, fp, ff = meta["tables"]["tasks"], meta["instance_recurring"], meta["far_past"], meta["far_future"]
+        base.check_tables(meta)
+        t, r,fp, ff = meta["tables"]["tasks"], meta["instance_recurring"], meta["far_past"], meta["far_future"]
         ni, ni_p = base.not_in("task_name", keep)
         name = {"type": "string", "value": "$name"}
         inst = {"type": "string", "value": "$instance"}
-        cols, vals = "task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures", "?, ?, ?, %s, 0, 1, 0" % fp
+        cols, vals = "task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures", "?, ?, ?, %s, FALSE, 1, 0" % fp
         if (meta.get("column_flags") or {}).get("priority_not_null"):
             cols, vals = cols + ", priority", vals + ", 0"
         return {
             "targetRow": {"sql": "SELECT picked, last_success, last_failure, consecutive_failures FROM %s WHERE task_name = ? AND task_instance = '%s'" % (t, r),
                           "params": [name]},
-            "nudge": {"sql": "UPDATE %s SET execution_time = %s WHERE task_name = ? AND task_instance = '%s' AND picked = 0" % (t, fp, r), "params": [name]},
+            "nudge": {"sql": "UPDATE %s SET execution_time = %s WHERE task_name = ? AND task_instance = '%s' AND picked = FALSE" % (t, fp, r), "params": [name]},
             "insertOneTime": {"sql": "INSERT INTO %s (%s) VALUES (%s)" % (t, cols, vals),
                               "params": [name, inst, {"type": "bytes", "value": "$data"}]},
-            "park": {"sql": "UPDATE %s SET execution_time = %s WHERE task_instance = '%s'%s AND picked = 0" % (t, ff, r, ni), "params": ni_p},
+            "park": {"sql": "UPDATE %s SET execution_time = %s WHERE task_instance = '%s'%s AND picked = FALSE" % (t, ff, r, ni), "params": ni_p},
             "unparkedCount": {"sql": "SELECT COUNT(*) FROM %s WHERE task_instance = '%s'%s AND execution_time <> %s" % (t, r, ni, ff), "params": ni_p},
-            "parkTarget": {"sql": "UPDATE %s SET execution_time = %s WHERE task_name = ? AND task_instance = '%s' AND picked = 0" % (t, ff, r), "params": [name]},
+            "parkTarget": {"sql": "UPDATE %s SET execution_time = %s WHERE task_name = ? AND task_instance = '%s' AND picked = FALSE" % (t, ff, r), "params": [name]},
             "completionProbe": {"sql": "SELECT picked, last_success, last_failure, consecutive_failures FROM %s WHERE task_name = ? AND task_instance = ?" % t,
                                 "params": [name, inst]},
-            "cleanupOneTime": {"sql": "DELETE FROM %s WHERE task_name = ? AND task_instance = ? AND picked = 0" % t, "params": [name, inst]},
+            "cleanupOneTime": {"sql": "DELETE FROM %s WHERE task_name = ? AND task_instance = ? AND picked = FALSE" % t, "params": [name, inst]},
             "recurringRows": {"sql": "SELECT task_name FROM %s WHERE task_instance = '%s'" % (t, r), "params": []},
             "nonTargetActivity": {"sql": "SELECT task_name, last_success, last_failure FROM %s WHERE task_instance = '%s'%s" % (t, r, ni), "params": ni_p},
         }
