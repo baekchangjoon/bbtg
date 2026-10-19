@@ -1061,7 +1061,8 @@ if _JDK17:
         ("ds interpret 미지원 kind", {"adapter": _DS, "op": "interpret", "kind": "jobrunr.recurring", "row": None}, "IAE"),
         ("jr interpret 미지원 kind", {"adapter": _JR, "op": "interpret", "kind": "dbscheduler.onetime", "row": {"state": "SUCCEEDED"}}, "IAE"),
         ("jr hints", {"adapter": _JR, "op": "hints"}, {"lib_label": "JobRunr", "row_state": "SCHEDULED", "server_flag": "jobrunr.background-job-server.enabled"}),
-        ("ds hints", {"adapter": _DS, "op": "hints"}, {"lib_label": "db-scheduler", "row_state": "picked=0", "server_flag": "db-scheduler.enabled"}),
+        ("ds hints", {"adapter": _DS, "op": "hints"}, {"lib_label": "db-scheduler", "row_state": "picked=0", "server_flag": "db-scheduler.enabled",
+                                                     "stuck_column": "picked", "stuck_state": "picked=1"}),   # Task 9: REQ-402 고착 진단
         ("jr requiredTables", {"adapter": _JR, "op": "requiredTables", "meta": _jr.meta({})}, _jr.required_tables(_jr.meta({}))),
         ("ds requiredTables", {"adapter": _DS, "op": "requiredTables", "meta": _ds.meta({})}, _ds.required_tables(_ds.meta({}))),
         ("jr 미지원 kind", {"adapter": _JR, "op": "capabilities", "kind": "dbscheduler.recurring"}, "IAE"),

@@ -130,6 +130,8 @@ public final class DbScheduler16Adapter implements DbJobAdapter {
     }
 
     @Override public Map<String, String> hints() {
-        return Map.of("server_flag", "db-scheduler.enabled", "row_state", "picked=0", "lib_label", "db-scheduler");
+        // stuck_column/stuck_state: one-time 이 시한까지 실행 중 표시를 유지할 때의 진단(DbJobEnv REQ-402 — 컬럼 이름은 어댑터만 안다)
+        return Map.of("server_flag", "db-scheduler.enabled", "row_state", "picked=0", "lib_label", "db-scheduler",
+                "stuck_column", "picked", "stuck_state", "picked=1");
     }
 }
