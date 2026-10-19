@@ -595,6 +595,17 @@ def runner_checks():
     check("far-future ISO 지정값 사용", "reschedule=heartbeat/recurring@2037-12-31T00:00:00Z" in _logs(_run_runner("started", far_future="2037-12-31T00:00:00Z")), True)
     check("far-future SQL 리터럴 소수초 허용", "reschedule=heartbeat/recurring@2099-01-01T00:00:00.500Z" in _logs(_run_runner("started", far_future="TIMESTAMP '2099-01-01 00:00:00.5'")), True)
     check("far-future 해석 불가 → ERROR InvalidFarFuture exit 1", _run_runner("started", far_future="NOW() + INTERVAL 1 DAY")[:3], ("ERROR", "InvalidFarFuture", 1))
+    pf = _run_runner("park-fail")
+    check("park 수렴: 첫 reschedule 1회 실패 → 재시도로 OK, 비대상 2건 모두 주차 + 실패 1건 기록",
+          (pf[:3], sorted(l for l in _logs(pf) if l.startswith("reschedule="))),
+          (("OK", "json=class", 0), ["reschedule=heartbeat/recurring@2099-01-01T00:00:00Z", "reschedule=purge-expired/recurring@2099-01-01T00:00:00Z"]))
+    check("park 수렴: 실패 기록 1건", len([l for l in _logs(pf) if l.startswith("reschedule-failed=")]), 1)
+    pa = _run_runner("park-fail-always", extra=["--bbtg.dbjob.park-timeout-ms=300"])
+    check("park 끝내 실패 → ERROR ParkFailed exit 1, 스케줄하지 않음", (pa[:3], [l for l in _logs(pa) if l.startswith("schedule=")]), (("ERROR", "ParkFailed", 1), []))
+    check("park 실패 메시지에 대상 이름과 원인 FQN", any("[heartbeat]" in l and "java.lang.IllegalStateException" in l for l in pa[3]), True)
+    check("far-future 오프셋 붙은 리터럴 거부", [_run_runner("started", far_future=f)[:3] for f in ("TIMESTAMP '2099-01-01 00:00:00+09:00'", "2099-01-01 00:00:00 Asia/Seoul", "TIMESTAMP '2099-01-01 00:00:00' + INTERVAL 1 DAY")],
+          [("ERROR", "InvalidFarFuture", 1)] * 3)
+    check("far-future 따옴표 없는 날짜시각·DATE 허용", [_run_runner("started", far_future=f)[0] for f in ("2099-01-01 00:00:00", "2099-01-01")], ["OK", "OK"])
     no_task = _run_runner("no-task")
     check("REQ-341b: TaskNotFound", no_task[:3], ("ERROR", "TaskNotFound", 1))
     check("REQ-341b: 메시지에 candidates 목록(heartbeat, unrelated-task)", any("candidates: [heartbeat, unrelated-task]" in l for l in no_task[3]), True)

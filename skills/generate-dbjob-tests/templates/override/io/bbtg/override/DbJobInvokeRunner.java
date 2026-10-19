@@ -35,9 +35,12 @@ public class DbJobInvokeRunner implements ApplicationListener<ApplicationReadyEv
     static final long START_WAIT_MAX_MS = 30_000;
     static final long START_POLL_MS = 100;
     static final long DONE_POLL_MS = 200;
+    static final long PARK_MAX_MS = 5_000;
+    static final long PARK_POLL_MS = 100;
     static final String DEFAULT_FAR_FUTURE = "2099-01-01T00:00:00Z";
     /** DbJobEnv 는 meta.far_future 의 SQL 리터럴(예: TIMESTAMP '2099-01-01 00:00:00')을 그대로 넘긴다. 세션 TZ 는 -e TZ=UTC 로 고정돼 UTC 로 해석한다. */
-    static final Pattern SQL_TIMESTAMP = Pattern.compile("(\\d{4})-(\\d{2})-(\\d{2})(?:[ T](\\d{2}):(\\d{2})(?::(\\d{2})(?:\\.(\\d{1,9}))?)?)?");
+    static final Pattern SQL_TIMESTAMP = Pattern.compile("(?:(?:TIMESTAMP|DATETIME|DATE)\\s*)?'?(\\d{4})-(\\d{2})-(\\d{2})(?:[ T](\\d{2}):(\\d{2})(?::(\\d{2})(?:\\.(\\d{1,9}))?)?)?'?",
+            Pattern.CASE_INSENSITIVE);                                                      // matches() 로 전체 일치만 — +09:00·Z·Asia/Seoul 같은 오프셋·존이 붙은 리터럴은 거부
 
     private final AtomicBoolean done = new AtomicBoolean();
 
@@ -57,7 +60,14 @@ public class DbJobInvokeRunner implements ApplicationListener<ApplicationReadyEv
         System.out.println(r.line(task, System.currentTimeMillis() - t0));
         System.out.flush();
         int code = r.ok ? 0 : 1;
-        EXIT_HOOK.accept(SpringApplication.exit(ctx, () -> code));
+        int exitCode = code;
+        try {
+            exitCode = SpringApplication.exit(ctx, () -> code);                              // 컨텍스트 close 가 던져도
+        } catch (Throwable t) {
+            System.err.println("DbJobInvokeRunner: SpringApplication.exit 실패: " + t);
+        } finally {
+            EXIT_HOOK.accept(exitCode);                                                      // 줄을 찍은 뒤에는 반드시 프로세스를 끝낸다
+        }
     }
 
     static final class Result {
@@ -116,15 +126,42 @@ public class DbJobInvokeRunner implements ApplicationListener<ApplicationReadyEv
             Thread.sleep(START_POLL_MS);
         }
 
-        // 2. 비대상 recurring 주차 (task_instance == "recurring" 이고 task_name != 대상)
+        // 2. 비대상 recurring 주차 (task_instance == "recurring" 이고 task_name != 대상). reschedule 은 행이 picked 이거나 동시에 지워지면 던진다
+        //    (예: 기동 직후 실행되는 비대상 FixedDelay) → 행마다 잡고 패스를 반복해 모두 주차되거나 행이 사라질 때까지 수렴시킨다 (spec §2.5 수렴 취지).
         Method getExecutions = clientClass.getMethod("getScheduledExecutions");
         Method reschedule = clientClass.getMethod("reschedule", instanceIdClass, Instant.class);
         Method idOf = instanceIdClass.getMethod("of", String.class, String.class);
-        for (Object exec : (List<?>) call(getExecutions, scheduler)) {
-            Object ti = call(exec.getClass().getMethod("getTaskInstance"), exec);
-            String name = (String) call(instanceIdClass.getMethod("getTaskName"), ti);
-            String id = (String) call(instanceIdClass.getMethod("getId"), ti);
-            if ("recurring".equals(id) && !task.equals(name)) call(reschedule, scheduler, call(idOf, null, name, id), farFuture);
+        Method getTaskInstance = Class.forName(PKG + "ScheduledExecution", false, cl).getMethod("getTaskInstance");
+        Method getTaskName = instanceIdClass.getMethod("getTaskName");
+        Method getId = instanceIdClass.getMethod("getId");
+        long parkBudget;
+        try {
+            parkBudget = Long.parseLong(env.getProperty("bbtg.dbjob.park-timeout-ms", String.valueOf(PARK_MAX_MS)).trim());
+        } catch (NumberFormatException e) {
+            return Result.error("InvalidTimeout", "bbtg.dbjob.park-timeout-ms 가 정수가 아님: " + e.getMessage(), null);
+        }
+        long parkDeadline = System.currentTimeMillis() + parkBudget;
+        java.util.Set<String> parked = new java.util.HashSet<>();
+        while (true) {
+            List<String> failed = new ArrayList<>();
+            Throwable lastCause = null;
+            for (Object exec : (List<?>) call(getExecutions, scheduler)) {
+                Object ti = call(getTaskInstance, exec);
+                String name = (String) call(getTaskName, ti);
+                String id = (String) call(getId, ti);
+                if (!"recurring".equals(id) || task.equals(name) || parked.contains(name)) continue;   // 이미 주차한 이름은 건너뜀
+                try {
+                    call(reschedule, scheduler, call(idOf, null, name, id), farFuture);
+                    parked.add(name);
+                } catch (Throwable t) {
+                    failed.add(name);
+                    lastCause = t;
+                }
+            }
+            if (failed.isEmpty()) break;
+            if (System.currentTimeMillis() >= parkDeadline)
+                return Result.error("ParkFailed", "비대상 recurring 주차 실패 " + failed + " (" + parkBudget + "ms 재시도 후) 마지막 원인: " + lastCause.getClass().getName() + " " + lastCause.getMessage(), null);
+            Thread.sleep(PARK_POLL_MS);
         }
 
         // 3. 대상 Task 빈
@@ -202,7 +239,7 @@ public class DbJobInvokeRunner implements ApplicationListener<ApplicationReadyEv
             return Instant.parse(s);
         } catch (RuntimeException ignored) { /* SQL 리터럴 경로 */ }
         Matcher m = SQL_TIMESTAMP.matcher(s);
-        if (!m.find()) return null;
+        if (!m.matches()) return null;
         try {
             int nanos = m.group(7) == null ? 0 : Integer.parseInt((m.group(7) + "000000000").substring(0, 9));
             return LocalDateTime.of(Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)), Integer.parseInt(m.group(3)),

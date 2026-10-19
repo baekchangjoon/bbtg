@@ -413,11 +413,11 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) db-scheduler jar 없이 컴파일된다(리플렉션 전용).
-  - (b) 대상 태스크가 없으면 `BBTG_INVOKE target=dbscheduler:<name> result=ERROR exception=TaskNotFound candidates=<…>` + exit 1.
+  - (b) 대상 태스크가 없으면 `BBTG_INVOKE target=dbscheduler:<name> result=ERROR exception=TaskNotFound`(message 에 `candidates: [<…>]`) + exit 1. 이미 같은 인스턴스 행이 있으면 `exception=InstanceExists` + exit 1.
   - (c) 스케줄러가 30초 안에 시작하지 않으면 `exception=SchedulerNotStarted` + exit 1.
   - (d) 성공 시 `result=OK` + exit 0, 실행 행이 사라진 뒤에만 출력한다.
   - (e) `consecutive_failures ≥ 1`이면 `exception=TaskFailed` + exit 1. 시한 초과면 `exception=InvokeTimeout`.
-  - (f) 호출 전에 비대상 recurring 실행을 `far_future`로 reschedule한다(E2E-D7에서 `EXPIRING_ITEM` 불변).
+  - (f) 호출 전에 비대상 recurring 실행을 `far_future`로 reschedule한다(E2E-D7에서 `EXPIRING_ITEM` 불변). reschedule 이 던지면(picked·동시 삭제) 행마다 재시도해 수렴시키고, 시한(`bbtg.dbjob.park-timeout-ms`) 후에도 남으면 `exception=ParkFailed` + exit 1. 기동 대기(`min(30s, timeout-ms)`)·주차 수렴·`InvokeTimeout`은 서로 별도 예산이다.
   - (g) `--bbtg.dbjob.probe=json`이면 호출 없이 `json=bean|class` 결과를 출력하고 exit 0, 바인딩 불가면 exit 1.
   - (h) 주입 컨텍스트에 들어가는 `io.bbtg.override` 빈 정의는 4개이고 빈 이름은 `bbtgLastSchedulingConfigurer`, `bbtgLastSchedulingConfigurerRegistrar`, `bbtgOverrideConfig`, `dbJobInvokeRunner`다(예상값 — 구현 전에 2차 최소 컨텍스트로 실측해 고정, 다르면 실측값으로 이 문장을 고치고 변경 이력에 남긴다).
 - 검증 레벨: (a)(b)(c)(e)(g)(h)는 러너 단위 selftest — db-scheduler와 같은 리플렉션 이름을 가진 가짜 `Scheduler`·`SchedulerClient`·`Task` 스텁으로 실행(`TaskNotFound`, `SchedulerNotStarted`, `TaskFailed`, `InvokeTimeout`, `json=class`/바인딩 불가 각 1건). (d)(f)는 E2E-D7, (g)의 실제 SUT 경로는 E2E-D2a.
