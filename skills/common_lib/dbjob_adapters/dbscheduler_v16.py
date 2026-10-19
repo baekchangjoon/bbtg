@@ -249,6 +249,26 @@ class DbSchedulerV16(base.DbJobAdapter):
             return {"strategy": "unknown", "rendered": ""}
         return {"strategy": "files", "rendered": (_DDL_DIR / fname).read_text(encoding="utf-8").replace("{tasks}", tasks)}
 
+    def completion_state(self, kind: str, row, baseline, meta: dict = None) -> str:
+        """completionProbe 행 (picked, last_success, last_failure, consecutive_failures). recurring: picked 가 거짓이고 last_success/last_failure 가
+        기준선에서 바뀌면 종단(실패 변화가 우선). one-time: 행 없음 = 성공(GONE), picked 거짓이고 consecutive_failures >= 1 이면 실패."""
+        if row is None:
+            return "GONE"
+
+        def cell(r, i):
+            return str(r[i]).strip() if r is not None and len(r) > i else None
+        picked = (cell(row, 0) or "").lower() in ("1", "t", "true")
+        if picked:
+            return "PENDING"
+        if self.capabilities(kind).schedule == "recurring":
+            if cell(row, 2) != cell(baseline, 2):
+                return "DONE_ERR"
+            return "DONE_OK" if cell(row, 1) != cell(baseline, 1) else "PENDING"
+        try:
+            return "DONE_ERR" if int(cell(row, 3) or 0) >= 1 else "PENDING"
+        except ValueError:
+            return "PENDING"
+
     def encoding(self, entry: dict, beans, profiles) -> str:
         if entry.get("kind") != self.trigger_kinds[1]:
             return "n/a"

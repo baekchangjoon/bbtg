@@ -485,7 +485,7 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) batch-map(kind `db_job`)이 없으면 exit 3("inspect-batch --dbjob 을 먼저").
-  - (b) 결과 파일에 `startup_seconds`, `recommended_allowance_seconds`, `grant_ok`, `tables_ok`, `libs.<lib>.{version, adapter, time_type, far_future, column_flags, nudge_ok, fire_seconds}`, `injection_ok`, `injection_json_ok`, `injection_loader_ok`, `injection_override_ok`, `loader_path`, `launcher_class`가 있다(`injection_ok` = loader ∧ override).
+  - (b) 결과 파일에 `startup_seconds`, `recommended_allowance_seconds`, `grant_ok`, `tables_ok`, `libs.<lib>.{version, adapter, time_type, far_future, column_flags, nudge_ok, fire_seconds}`, `injection_ok`, `injection_json_ok`, `injection_loader_ok`, `injection_override_ok`, `loader_path`, `launcher_class`가 있다(`injection_ok` = loader ∧ override)). 실행하지 않은 ⑤의 `injection_override_ok`·`injection_json_ok`는 `null`(사유 `injection_skipped`), `false`는 실측 실패다. `JacksonMissing`은 `override_ok=true`·`json_ok=false`·exit 0. `failed_step`(null|startup|grant|jar|inject|tables|nudge)·`probe_fatal`(startup·grant·jar·inject만 true)을 가지며 소비자는 fatal 파일만 프로브 없음으로 본다. 프로브 대상은 `trigger.mode`가 nudge/insert인 진입점이고, nudge는 영향 행 0이면 최대 5번 재시도하고 어댑터 완료 해석의 종단 상태까지 본다.
   - (c) 라이브러리 버전은 `BOOT-INF/lib`의 어댑터 `jar_pattern` 일치로 정한다.
   - (d) ④ 발화 실측이 실패하면 `nudge_ok=false`, `error`를 기록하고 exit 3.
   - (e) 비-Boot jar이면 ⑤를 건너뛰고 `injection_ok=false`로 exit 0.
@@ -1170,3 +1170,4 @@ Claude Sonnet(C), GPT kiro gpt-5.6-terra(G), glm-5 체인 실패 → Claude Sonn
 - 2026-10-20 (Task 9 리뷰 역전파): REQ-404b·c — JobRunr `nonTargetActivity`를 개수에서 행 목록으로 바꿔 두 어댑터 모두 스냅샷 비교(주차 전에 끝난 비대상 행은 위반 아님). 주입 러너 이름은 어댑터 hints `inject_runner`(REQ-338c argv 불변). 분모 변화 없음. design spec §2.3·§2.5·§15 동기화.
 - 2026-10-20 (Task 7 리뷰 역전파): REQ-319f(쓰기 불가 데이터에 shared_correlated·serialized 강제 exit 2), REQ-323f를 `shared_schedule_overrides[]` 구조화 기록 + `compose_schedule_overrides` 합성 규칙으로 구체화, 신규 REQ-405(Must, `--dbjob`의 `--external-calls`·`--parallel-override`). 분모 95 → 96. design spec §2.6·§3.1·§3.2·§6.1·§7·§15를 같은 커밋에서 동기화했다.
 - 2026-10-20 (Task 11 리뷰 동기화): REQ-359a 장벽에 `awaitJobsDone(` 추가, REQ-357b JDK 단순 이름 해석, 신규 하위 기준 REQ-362e(isolated_instance teardown 면제). 구현이 먼저 들어간 동작을 문서에 맞춘 것이며 ID·분모 불변(96). design spec §6.6 동기화.
+- 2026-10-20 (Task 15 리뷰 반영): REQ-348b에 `failed_step`·`probe_fatal`, 미실행 ⑤의 `null`, `JacksonMissing` 처리, 프로브 대상 모드·재시도·종단 판정을 추가했다(spec §2.7 동기화). ID·분모 불변.

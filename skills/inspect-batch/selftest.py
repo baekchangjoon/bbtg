@@ -1946,6 +1946,16 @@ check("C11: loader_ok=false → loader", _dj(_FX, "dbscheduler:send-mail", start
       ["injection_unavailable: loader"])
 check("C11: override_ok=false → override", _dj(_FX, "dbscheduler:send-mail", startup=_st(injection_override_ok=False, injection_ok=False)).get("generation_reasons"),
       ["injection_unavailable: override"])
+check("I1: ⑤ 미실행(override_ok·json_ok None, loader_ok true) → unprobed", _dj(_FX, "dbscheduler:send-mail", startup=_st(injection_ok=False, injection_override_ok=None, injection_json_ok=None)).get("generation_reasons"),
+      ["injection_unavailable: unprobed"])
+check("I1: 비-Boot (loader_ok false, override·json None) → loader", _dj(_FX, "dbscheduler:send-mail", startup=_st(injection_ok=False, injection_loader_ok=False, injection_override_ok=None, injection_json_ok=None)).get("generation_reasons"),
+      ["injection_unavailable: loader"])
+_d_fatal = _dbjob(_FX, "dbscheduler:send-mail", startup=_st(failed_step="grant", probe_fatal=True, error="x"))
+check("I2: probe_fatal 기록 → 프로브 없음 + 경고 (confirmed false, unprobed)",
+      (any("치명 실패" in w for w in _d_fatal.get("warnings", [])), (_d_fatal.get("version") or {}).get("confirmed"), _d_fatal.get("generation_reasons")),
+      (True, False, ["injection_unavailable: unprobed"]))
+_d_nonfatal = _dbjob(_FX, "jobrunr:settle-daily", startup=_startup_with("jobrunr", nudge_ok=False, error="e") | {"failed_step": "nudge", "probe_fatal": False})
+check("I2: 비치명(nudge) 기록은 정상 소비 → 그 lib 만 nudge_failed", (_d_nonfatal.get("generation"), [r.split(":")[0] for r in _d_nonfatal.get("generation_reasons", [])]), ("unsupported", ["nudge_failed"]))
 check("C11/#18: injection 근거 필드", {k: (_mail.get("injection") or {}).get(k) for k in ("loader_ok", "override_ok", "json_ok")},
       {"loader_ok": True, "override_ok": True, "json_ok": True})
 check("REQ-325: 주입 가능 + PostgreSQL → no_isolation (거짓 json 사유 아님)",

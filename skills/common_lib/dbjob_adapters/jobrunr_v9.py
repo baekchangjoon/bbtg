@@ -155,6 +155,18 @@ class JobRunrV9(base.DbJobAdapter):
             return {"strategy": "app_migration" if any(pat.search(t or "") for t in migrations or []) else "unknown", "rendered": ""}
         return {"strategy": "library_auto", "rendered": ""}
 
+    def completion_state(self, kind: str, row, baseline, meta: dict = None) -> str:
+        """completionProbe 행 (state, failed_once). 종단 상태 SUCCEEDED/FAILED 또는 FailedState 마커(재시도 대기로 돌아간 첫 실패)면 종단."""
+        if row is None:
+            return "GONE"
+        states = (meta or self.meta(None))["states"]
+        state = str(row[0]).strip()
+        if state == states["succeeded"]:
+            return "DONE_OK"
+        if state == states["failed"] or (len(row) > 1 and str(row[1]).strip() == "1"):
+            return "DONE_ERR"
+        return "GONE" if state == states["deleted"] else "PENDING"
+
     def encoding(self, entry: dict, beans, profiles) -> str:
         return "n/a"
 

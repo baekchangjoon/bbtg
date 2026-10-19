@@ -178,6 +178,10 @@ def load_startup(root):
     if missing or not isinstance(data.get("libs"), dict):
         LAST_WARNINGS.append("dbjob-startup.json 손상(필수 필드 누락: %s) — `run-dbjob-tests --probe-startup` 재실행 필요" % ", ".join(missing or ["libs"]))
         return None
+    if data.get("probe_fatal"):
+        LAST_WARNINGS.append("dbjob-startup.json 은 치명 실패 기록(failed_step=%s) — 프로브 없음으로 판정합니다. `run-dbjob-tests --probe-startup` 재실행 필요"
+                             % data.get("failed_step"))
+        return None
     return data
 
 

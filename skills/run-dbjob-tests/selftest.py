@@ -733,11 +733,12 @@ def _probe_jar(path, libs=LIB_JARS, shaded=False):
 def _probe_rules(**over):
     """프로브 ok 시나리오의 SQL 응답. over 로 규칙 이름별 대체(없던 이름은 앞에 추가)."""
     rules = {
+        "rowcount": ["ROW_COUNT", "1\n"],                       # nudge UPDATE 영향 행 수 (MySQL; PostgreSQL 은 명령 태그)
         "tables": ["information_schema.tables", "1\n"],
         "dtype": ["DATA_TYPE", "datetime\n"],
         "nullable": ["IS_NULLABLE", ""],
         "dbs_target": ["FROM scheduled_tasks WHERE task_name = 'purge-expired'", {"seq": ["0\tNULL\tNULL\t0\n", "0\tNULL\tNULL\t0\n", "0\t2026-10-20 00:00:01\tNULL\t0\n"]}],
-        "dbs_onetime": ["FROM scheduled_tasks WHERE task_name = 'notify-user'", {"seq": ["0\tNULL\tNULL\t0\n", "0\tNULL\tNULL\t0\n", "0\t2026-10-20 00:00:01\tNULL\t0\n"]}],
+        "dbs_onetime": ["FROM scheduled_tasks WHERE task_name = 'notify-user'", {"seq": ["0\tNULL\tNULL\t0\n", "0\tNULL\tNULL\t0\n", ""]}],   # 행 소실 = 성공
         "jr_row": ["FROM jobrunr_jobs WHERE recurringJobId = 'settle-daily'", "job-1\t2026-10-21 03:00:00\n"],
         "jr_done": ["FROM jobrunr_jobs WHERE id = 'job-1'", {"seq": ["SCHEDULED\t0\n", "SCHEDULED\t0\n", "SUCCEEDED\t0\n"]}],
     }
@@ -817,9 +818,24 @@ def _probe(name):
         args = ["--adapter", "jobrunr=jobrunr_v9"]
     elif name == "onetime-target":
         maps = (NOTIFY,)
+    elif name == "startup-mode-only":
+        maps = (_variant(PURGE, trigger=dict(PURGE["trigger"], mode="startup")), SETTLE)
+    elif name == "nudge-zero-rows":
+        rules = _probe_rules(rowcount=["ROW_COUNT", "0\n"])
+    elif name == "nudge-retry":
+        _a = "0\tNULL\tNULL\t0\n"                              # 재시도는 targetRow·기준선을 다시 읽는다 → 변화 행은 5번째 조회부터
+        rules = _probe_rules(rowcount=["ROW_COUNT", {"seq": ["0\n", "1\n"]}],
+                             dbs_target=["FROM scheduled_tasks WHERE task_name = 'purge-expired'", {"seq": [_a] * 4 + ["0\t2026\tNULL\t0\n"]}])
+    elif name == "stop-sigkill":
+        env = dict(FAKE_STOP_CODE="137")
+    elif name == "dbs-recurring-failure":
+        rules = _probe_rules(dbs_target=["FROM scheduled_tasks WHERE task_name = 'purge-expired'",
+                                         {"seq": ["0\tNULL\tNULL\t0\n", "0\tNULL\tNULL\t0\n", "1\tNULL\tNULL\t0\n", "0\tNULL\t2026-10-20 00:00:02\t1\n"]}])
+    elif name == "jr-failed-marker":
+        rules = _probe_rules(jr_done=["FROM jobrunr_jobs WHERE id = 'job-1'", {"seq": ["SCHEDULED\t0\n", "SCHEDULED\t0\n", "SCHEDULED\t1\n"]}])
     elif name == "pg":
         maps, services, args = (NOTIFY_PG,), _services(db="pg"), ["--db-admin-user", "postgres"]
-        rules = _probe_rules(dtype=["DATA_TYPE", "timestamp with time zone\n"])
+        rules = _probe_rules(dtype=["DATA_TYPE", "timestamp with time zone\n"], rowcount=["UPDATE scheduled_tasks", "UPDATE 1\n"])
     elif name != "ok":
         raise KeyError(name)
     p = _pproj(maps=maps, jar=jar, services=services)
@@ -881,7 +897,7 @@ check("REQ-348b: libs.<lib> 필드 집합", {l: sorted(k for k in _LIBF if k in 
       {l: sorted(_LIBF) for l in ("jobrunr", "dbscheduler")})
 check("REQ-348b: 값 — 기동 3.1초 → allowance clamp(ceil(3.1×2×1.5),10,120)=10, grant/tables/loader/launcher",
       (_okj.get("startup_seconds"), _okj.get("recommended_allowance_seconds"), _okj.get("grant_ok"), _okj.get("tables_ok"), _okj.get("loader_path"), _okj.get("launcher_class"),
-       _okj.get("probe_ok")), (3.1, 10, True, True, "/bbtg,BOOT-INF/classes,BOOT-INF/lib", LOADER, True))
+       (_okj.get("failed_step"), _okj.get("probe_fatal"))), (3.1, 10, True, True, "/bbtg,BOOT-INF/classes,BOOT-INF/lib", LOADER, (None, False)))
 check("REQ-348b: libs 값 — adapter·time_type·far_future·nudge_ok·fire_seconds(숫자)",
       {l: (v.get("adapter"), v.get("time_type"), v.get("far_future"), v.get("nudge_ok"), isinstance(v.get("fire_seconds"), (int, float)))
        for l, v in (_okj.get("libs") or {}).items()},
@@ -924,13 +940,14 @@ _fa = _probe("forced-adapter")
 check("--adapter lib=id: 그 어댑터로 실측하고 libs.<lib>.adapter 에 기록", (_fa.rc, ((_fa.json or {}).get("libs") or {}).get("jobrunr", {}).get("adapter")), (0, "jobrunr_v9"))
 _nd = _probe("nudge-fail")
 check("REQ-348d: 발화 실패 exit 3 + nudge_ok false + error",
-      (_nd.rc, _nd.json["libs"]["jobrunr"]["nudge_ok"], bool(_nd.json["libs"]["jobrunr"].get("error")), _nd.json["libs"]["dbscheduler"]["nudge_ok"], _nd.json["probe_ok"]),
-      (3, False, True, True, False))
+      (_nd.rc, _nd.json["libs"]["jobrunr"]["nudge_ok"], bool(_nd.json["libs"]["jobrunr"].get("error")), _nd.json["libs"]["dbscheduler"]["nudge_ok"],
+       _nd.json["failed_step"], _nd.json["probe_fatal"]), (3, False, True, True, "nudge", False))
 check("REQ-348d/i: 발화 실패 뒤에도 정리 0", _probe_leftovers("nudge-fail"), [])
 _nb = _probe("non-boot")
-check("REQ-348e: 비-Boot jar exit 0 + injection_ok false (⑤ 건너뜀, 사유 error)",
-      (_nb.rc, _nb.json["injection_ok"], _nb.json["injection_loader_ok"], _nb.json["injection_override_ok"], bool(_nb.json.get("error")),
-       any("dbjob-isolated" in _joined(e) and "run" in e for e in _nb.argv_log)), (0, False, False, False, True, False))
+check("REQ-348e/I1: 비-Boot jar exit 0 + injection_ok false, ⑤ 미실행이라 override·json 은 None, 사유는 injection_skipped (error 아님)",
+      (_nb.rc, _nb.json["injection_ok"], _nb.json["injection_loader_ok"], _nb.json["injection_override_ok"], _nb.json["injection_json_ok"],
+       bool(_nb.json.get("injection_skipped")), "error" in _nb.json, any("dbjob-isolated" in _joined(e) and "run" in e for e in _nb.argv_log)),
+      (0, False, False, None, None, True, False, False))
 check("REQ-348e: 비-Boot 도 startup_seconds·nudge 는 실측", (_nb.json["startup_seconds"], _nb.json["libs"]["dbscheduler"]["nudge_ok"]), (3.1, True))
 check("REQ-348f: 비-Boot 잔존 0", _probe_leftovers("non-boot"), [])
 for _step in ("startup", "grant", "jar", "inject", "tables"):
@@ -943,14 +960,57 @@ check("REQ-348h: 단계별 필드 false + error 기록 (startup null / grant / j
            for s in ("startup", "grant", "jar", "inject", "tables"))),
       (None, False, None, False, False, False, True))
 check("REQ-348h: 실패 기록은 비밀값 마스킹", "hunter2" in json.dumps(_probe("fail-startup").json), False)
-check("REQ-348h: probe_ok=false 인 기록은 실행기 precheck 가 거부 (--probe-startup 재실행)",
-      (lambda p: (rdt.load_startup(p)[0], "프로브 실패" in (rdt.load_startup(p)[1] or "")))(_probe("fail-grant").proj), (None, True))
+check("I2: failed_step·probe_fatal — startup/grant/jar/inject 는 fatal, tables/nudge 는 아님",
+      {s: (_probe("fail-" + s).json["failed_step"], _probe("fail-" + s).json["probe_fatal"]) for s in ("startup", "grant", "jar", "inject", "tables")} | {"nudge": (_nd.json["failed_step"], _nd.json["probe_fatal"])},
+      {"startup": ("startup", True), "grant": ("grant", True), "jar": ("jar", True), "inject": ("inject", True), "tables": ("tables", False), "nudge": ("nudge", False)})
+check("I2: probe_ok 필드는 더 이상 없다", "probe_ok" in _okj, False)
+check("I2: 실행기 precheck 는 fatal 기록만 거부 (--probe-startup 재실행), tables·nudge 실패 기록은 소비",
+      ([(rdt.load_startup(_probe("fail-" + s).proj)[0] is None, "프로브 실패" in (rdt.load_startup(_probe("fail-" + s).proj)[1] or "")) for s in ("startup", "grant", "jar", "inject")],
+       [rdt.load_startup(_probe(n).proj)[0] is not None for n in ("fail-tables", "nudge-fail")]), ([(True, True)] * 4, [True, True]))
 _jm = _probe("json-missing")
 check("REQ-348: JacksonMissing 은 실패가 아니라 실측 결과 — override_ok true, json_ok false, injection_ok true, exit 0",
       (_jm.rc, _jm.json["injection_override_ok"], _jm.json["injection_json_ok"], _jm.json["injection_ok"]), (0, True, False, True))
+check("REQ-348: ⑤ 실패(exit≠0, JacksonMissing 아님)는 override_ok false(실측 실패), json_ok 는 None(미측정)",
+      (_probe("fail-inject").json["injection_override_ok"], _probe("fail-inject").json["injection_json_ok"]), (False, None))
 check("REQ-348: 주입 대상 있는데 dbjob-isolated 서비스 없음 → exit 3 + 정리 0", (_probe("inject-needs-service").rc, _probe_leftovers("inject-needs-service")), (3, []))
 _ni = _probe("no-isolated-service")
-check("REQ-348: 주입 대상이 없고 dbjob-isolated 도 없으면 ⑤ 건너뜀 (exit 0, injection_ok false)", (_ni.rc, _ni.json["injection_ok"], _ni.json["injection_override_ok"]), (0, False, False))
+check("REQ-348: 주입 대상이 없고 dbjob-isolated 도 없으면 ⑤ 건너뜀 (exit 0, injection_ok false, override_ok None)",
+      (_ni.rc, _ni.json["injection_ok"], _ni.json["injection_override_ok"], bool(_ni.json.get("injection_skipped"))), (0, False, None, True))
+# I3a: startup 모드 대상 제외
+_sm = _probe("startup-mode-only")
+check("I3a: lib 에 startup 모드 대상뿐이면 nudge_ok null + 사유(미측정), 실패 아님 (exit 0)",
+      (_sm.rc, _sm.json["libs"]["dbscheduler"]["nudge_ok"], "미측정" in (_sm.json["libs"]["dbscheduler"].get("nudge_skipped") or ""), _sm.json["failed_step"]), (0, None, True, None))
+check("I3a: 프로브 대상은 nudge/insert 모드만 (startup·inject 모드 제외, one-time 은 insert)",
+      (rdt.probe_targets([_variant(PURGE, trigger=dict(PURGE["trigger"], mode="startup"))]), rdt.probe_targets([MAIL]).get("dbscheduler"),
+       rdt.probe_targets([NOTIFY])["dbscheduler"]["name"], rdt.probe_targets([_variant(PURGE, name="dbscheduler:aaa", trigger=dict(PURGE["trigger"], mode="startup")), PURGE])["dbscheduler"]["name"]),
+      ({}, None, "dbscheduler:notify-user", "dbscheduler:purge-expired"))
+# I3b: 영향 행 0 → 재시도
+_z = _probe("nudge-zero-rows")
+_z_upd = [e for e in _z.argv_log if "UPDATE scheduled_tasks SET execution_time = TIMESTAMP '2000" in _joined(e)]
+_z_sel = [e for e in _z.argv_log if "FROM scheduled_tasks WHERE task_name = 'purge-expired'" in _joined(e)]
+check("I3b: nudge 0행 → targetRow 재조회 + 최대 5회 재시도 뒤 nudge 실패 (exit 3, failed_step nudge)",
+      (_z.rc, len(_z_upd), len(_z_sel) >= 5 + 4, _z.json["libs"]["dbscheduler"]["nudge_ok"], _z.json["failed_step"], "0행" in _z.json["libs"]["dbscheduler"]["error"]),
+      (3, 5, True, False, "nudge", True))
+check("I3b: 영향 행 0 직후 재시도에서 1행이면 성공 (UPDATE 2회)",
+      (_probe("nudge-retry").rc, len([e for e in _probe("nudge-retry").argv_log if "UPDATE scheduled_tasks SET execution_time = TIMESTAMP '2000" in _joined(e)])), (0, 2))
+check("I3b: nudge SQL 은 ROW_COUNT 로 영향 행 수를 읽는다 (MySQL)", any("UPDATE scheduled_tasks SET execution_time" in _joined(e) and e[-1].endswith("SELECT ROW_COUNT()") for e in _ok.argv_log), True)
+# I3c: 종단 완료 해석
+check("I3c: 완료 = 어댑터 해석 종단 — db-scheduler picked 참이면 대기, last_failure 변화는 DONE_ERR 로 종단 (발화 성공)",
+      (_probe("dbs-recurring-failure").rc, _probe("dbs-recurring-failure").json["libs"]["dbscheduler"]["nudge_ok"]), (0, True))
+check("I3c: JobRunr FailedState 마커(failed_once=1)도 종단", (_probe("jr-failed-marker").rc, _probe("jr-failed-marker").json["libs"]["jobrunr"]["nudge_ok"]), (0, True))
+_ad = registry.by_id("dbscheduler_v16")(); _jr = registry.by_id("jobrunr_v9")()
+_base_row = ["0", "NULL", "NULL", "0"]
+check("I3c: completion_state — db-scheduler recurring (picked 참=PENDING, 변화 없음=PENDING, success 변화=DONE_OK, failure 변화=DONE_ERR) / one-time (행 없음=GONE, 실패 ≥1=DONE_ERR)",
+      (_ad.completion_state("dbscheduler.recurring", ["1", "NULL", "NULL", "0"], _base_row), _ad.completion_state("dbscheduler.recurring", _base_row, _base_row),
+       _ad.completion_state("dbscheduler.recurring", ["0", "2026", "NULL", "0"], _base_row), _ad.completion_state("dbscheduler.recurring", ["0", "NULL", "2026", "1"], _base_row),
+       _ad.completion_state("dbscheduler.onetime", None, None), _ad.completion_state("dbscheduler.onetime", ["0", "NULL", "NULL", "1"], None),
+       _ad.completion_state("dbscheduler.onetime", ["0", "NULL", "NULL", "0"], None)),
+      ("PENDING", "PENDING", "DONE_OK", "DONE_ERR", "GONE", "DONE_ERR", "PENDING"))
+check("I3c: completion_state — JobRunr (SCHEDULED=PENDING, SUCCEEDED=DONE_OK, FAILED·FailedState 마커=DONE_ERR, 행 없음=GONE)",
+      tuple(_jr.completion_state("jobrunr.recurring", r, None) for r in (["SCHEDULED", "0"], ["SUCCEEDED", "0"], ["FAILED", "0"], ["SCHEDULED", "1"], None)),
+      ("PENDING", "DONE_OK", "DONE_ERR", "DONE_ERR", "GONE"))
+# 정상 종료 확인
+check("Minor: docker stop 뒤 종료 코드 137(SIGKILL)이면 warning, 0 이면 없음", ("137" in (_probe("stop-sigkill").json.get("warning") or ""), _probe("stop-sigkill").rc, "warning" in _okj), (True, 0, False))
 check("REQ-348j: 프로브 SIGINT 130 + 정리", (_probe("sigint").rc, _probe_leftovers("sigint")), (130, []))
 check("REQ-348j: 프로브 SIGTERM 130 + 정리", (_probe("sigterm").rc, _probe_leftovers("sigterm")), (130, []))
 check("REQ-348j: 정리 중 SIGINT 도 정리를 끊지 않음 (130, 잔존 0)", (_probe("sigint-in-cleanup").rc, _probe_leftovers("sigint-in-cleanup")), (130, []))
@@ -974,6 +1034,31 @@ check("REQ-348 PostgreSQL: 프로브 DB 생성(CREATE DATABASE … OWNER)·psql 
        (_pg.json or {}).get("libs", {}).get("dbscheduler", {}).get("time_type"), (_pg.json or {}).get("libs", {}).get("dbscheduler", {}).get("nudge_ok"),
        _probe_leftovers("pg")), (0, True, "timestamp with time zone", True, []))
 check("REQ-348: 정상 시 column_flags 는 빈 dict", {l: v["column_flags"] for l, v in _okj["libs"].items()}, {"jobrunr": {}, "dbscheduler": {}})
+
+# ---- I1 교차 검증: 실제 프로브 출력을 inspect-batch 판정기에 먹인다
+def _judge_with(startup_json, name="dbscheduler:send-mail"):
+    d = Path(tempfile.mkdtemp(prefix="rdt-ib-", dir=_TMP)) / "p"
+    shutil.copytree(_REPO / "tests/springboot-dbjob", d, ignore=shutil.ignore_patterns("target", ".bbtg"))
+    env_dir = d / ".bbtg/artifacts/test-env"; env_dir.mkdir(parents=True)
+    (env_dir / "dbjob-startup.json").write_text(json.dumps(startup_json), encoding="utf-8")
+    r = subprocess.run([sys.executable, str(_REPO / "skills/inspect-batch/cli.py"), "--path", str(d), "--dbjob", name, "--no-save"], capture_output=True, text=True, timeout=300)
+    return json.loads(r.stdout) if r.returncode == 0 else {"_error": r.stderr[-300:]}
+
+
+_jb = _judge_with(_nb.json)
+check("I1 교차: 비-Boot 실제 프로브 출력 → inspect-batch 주입 대상은 injection_unavailable: loader",
+      (_jb.get("generation"), _jb.get("generation_reasons")), ("unsupported", ["injection_unavailable: loader"]))
+_unp = dict(_ni.json)                                                   # Boot 인데 ⑤ 를 실행하지 않은 기록(override·json None)
+_ju = _judge_with(_unp)
+check("I1 교차: ⑤ 미실행 기록(override·json None) → injection_unavailable: unprobed (json 으로 오분류 금지)",
+      (_ju.get("generation"), _ju.get("generation_reasons")), ("unsupported", ["injection_unavailable: unprobed"]))
+_jf = _judge_with(_probe("fail-grant").json)
+check("I2 교차: fatal 프로브 기록 → inspect-batch 는 프로브 없음 + 경고 (unprobed)",
+      (_jf.get("generation_reasons"), any("치명 실패" in w for w in _jf.get("warnings", [])), (_jf.get("version") or {}).get("confirmed")),
+      (["injection_unavailable: unprobed"], True, False))
+_jn = _judge_with(_nd.json, "jobrunr:settle-daily")
+check("I2 교차: nudge 실패 기록(비치명) → inspect-batch 가 그 lib 만 nudge_failed 로 소비", (_jn.get("generation"), [r.split(":")[0] for r in _jn.get("generation_reasons", [])]),
+      ("unsupported", ["nudge_failed"]))
 
 # ---- bind: bytes 바인딩은 값이 None(NULL) 일 때만
 check("bind: bytes 파라미터 $data=None → NULL 리터럴",

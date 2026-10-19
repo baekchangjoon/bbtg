@@ -232,6 +232,8 @@ def injection_sub_reason(c: Capabilities, inj: dict) -> str:
         return "override"
     if inj.get("loader_ok") is False:
         return "loader"
+    if inj.get("override_ok") is None or inj.get("json_ok") is None:
+        return "unprobed"                                    # 주입 실측(⑤)을 실행하지 않았다 (None = 미실측, False 는 실측 실패)
     return "json"                                            # injection_json_ok == False
 
 

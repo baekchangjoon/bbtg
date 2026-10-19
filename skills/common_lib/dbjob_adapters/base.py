@@ -488,6 +488,14 @@ class DbJobAdapter(abc.ABC):
     def sql_templates(self, meta: dict, keep: list) -> dict:
         ...
 
+    # 완료 해석 (run-dbjob-tests --probe-startup ④ 가 쓴다 — Python 쪽 최소 해석, Java interpret 와 별개) ─────────
+    def completion_state(self, kind: str, row, baseline, meta: dict = None) -> str:
+        """completionProbe 결과 1행(없으면 None)과 트리거 직후 기준선 → "PENDING" | "DONE_OK" | "DONE_ERR" | "GONE".
+        기본 구현은 어댑터 중립: 행이 없으면 GONE, 기준선과 다르면 DONE_OK, 같으면 PENDING. 어댑터가 종단 판정을 재정의한다."""
+        if row is None:
+            return "GONE"
+        return "DONE_OK" if row != baseline else "PENDING"
+
     # 능력 ─────────────────────────────────────────────────────────────
     _CAPS: dict = {}
 

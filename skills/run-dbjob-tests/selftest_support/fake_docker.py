@@ -143,6 +143,10 @@ def main():
     if cmd == "ps":
         sys.stdout.write(os.environ.get("FAKE_DOCKER_PS", ""))
         return 0
+    if cmd == "stop":
+        if STATE.is_dir():
+            (STATE / "stopped").write_text("1")
+        return 0
     if cmd == "rm" and ARGS:
         track("containers", "-" + ARGS[-1])
         return 0
@@ -150,6 +154,8 @@ def main():
         name = ARGS[-1]
         if "Status" in " ".join(ARGS) and name.endswith("-dbjob"):
             val = os.environ.get("FAKE_INSPECT", "running 0 false")
+            if marker("stopped") and os.environ.get("FAKE_STOP_CODE"):
+                val = "exited %s false" % os.environ["FAKE_STOP_CODE"]
             if marker("tests-done") and os.environ.get("FAKE_INSPECT_AFTER"):
                 val = os.environ["FAKE_INSPECT_AFTER"]
             print(val)
