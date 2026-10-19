@@ -108,6 +108,6 @@ class FakeV1(base.DbJobAdapter):
                               "params": [name, inst, {"type": "bytes", "value": "$data"}]},
             "cleanupOneTime": {"sql": "DELETE FROM %s WHERE run_name = ? AND run_instance = ?" % t, "params": [name, inst]},
             "recurringRows": {"sql": "SELECT DISTINCT run_name FROM %s WHERE state = '%s'" % (t, s["scheduled"]), "params": []},
-            "nonTargetActivity": {"sql": "SELECT COUNT(*) FROM %s WHERE state IN ('%s','%s')%s AND run_at > ?" % (t, s["done"], s["err"], ni),
-                                  "params": ni_p + [{"type": "timestamp", "value": "$epoch"}]},
+            "nonTargetActivity": {"sql": "SELECT run_name, run_instance, state FROM %s WHERE state IN ('%s','%s')%s" % (t, s["done"], s["err"], ni),
+                                  "params": ni_p},
         }

@@ -185,7 +185,8 @@ def _jr(**over):
          "q": {"recurringRows": [[{"rid": n} for n in _JR_NAMES]], "unparkedCount": [[{"c": 1}], [{"c": 0}], [{"c": 0}]],
                "targetRow": [[{"id": "r1", "scheduledAt": "2027-01-01T00:00:00Z"}]],
                "completionProbe": [[{"state": "PROCESSING", "failed_once": 0}], [{"state": "SUCCEEDED", "failed_once": 0}]],
-               "nonTargetActivity": [[{"c": 0}]]},
+               "JobRunr9Adapter.nonTargetActivity": [[{"id": "j0", "recurringJobId": "heartbeat", "state": "SUCCEEDED"}]],
+               "nonTargetActivity": [[]]},
          "u": {"park": [1], "nudge": [1]}}
     for k, v in over.items():
         if k in ("q", "u"):
@@ -392,6 +393,9 @@ def jvm_checks():
     inj = _java(["--dry-run-invoke", _BM / "dbscheduler-send-mail.json"], props=["-Dtest.dbjob.inject-service=custom-iso"]).stdout.splitlines()
     check("REQ-338c: 서비스는 test.dbjob.inject-service", "custom-iso" in inj and "dbjob-isolated" not in inj, True)
     check("REQ-338c: 주입 불가(supports_inject=false) 진입점은 거부", "주입" in _env_err("--dry-run-invoke", _BM / "jobrunr-settle-daily.json"), True)
+    check("I-2: 러너 이름은 어댑터 hints inject_runner — 없으면 '주입 러너 미지정'", "주입 러너 미지정" in _env_err("--dry-run-invoke", _BM / "fake-onetime.json"), True)
+    src_env = (TEMPLATES / "DbJobEnv.java").read_text(encoding="utf-8")
+    check("I-2: DbJobEnv 에 러너 클래스 이름 리터럴 없음", "DbJobInvokeRunner\"" in src_env or "DbJobInvokeRunner;" in src_env, False)
 
     # ── REQ-342 JavaSerial ──
     check("REQ-342a: JavaSerial.of(\"abc\") → ObjectInputStream 으로 \"abc\"", _env("--javaserial", "abc").strip(), "abc")
@@ -414,9 +418,11 @@ def jvm_checks():
     check("REQ-397a: awaitCompletion 시한 초과(simulate) → 메시지 + TIMEOUT 기록",
           (rc, "잡 미완료: jobrunr:settle-daily 시한=3s" in err, "state=PROCESSING" in err, "컨테이너=running/0" in err, _records(trace)),
           (1, True, True, True, ["STARTED", "TIMEOUT"]))
-    check("REQ-401a: 중복 키 감쌈", "one-time 인스턴스 중복: notify-user/" in _env("--dup", "23000", "notify-user", TID + "-1"), True)
-    check("REQ-401a: 23 이외 SQL 상태는 감싸지 않음", _env("--dup", "42000", "notify-user", TID + "-1").strip(), "not-duplicate")
-    rc, trace, err = _sim(_BM / "dbscheduler-notify-user.json", _shared(e={"insertOneTime": "23000"}))
+    check("REQ-401a: 중복 키 감쌈", "one-time 인스턴스 중복: notify-user/" in _env("--dup", "23000", "1062", "notify-user", TID + "-1"), True)
+    check("REQ-401a: PostgreSQL 23505 도 중복", "one-time 인스턴스 중복: notify-user/" in _env("--dup", "23505", "0", "notify-user", TID + "-1"), True)
+    check("M-4: MySQL 23000 이지만 1062 아님(NOT NULL 위반 1048)·42000 은 감싸지 않음",
+          [_env("--dup", s, c, "notify-user", TID + "-1").strip() for s, c in (("23000", "1048"), ("42000", "0"))], ["not-duplicate", "not-duplicate"])
+    rc, trace, err = _sim(_BM / "dbscheduler-notify-user.json", _shared(e={"insertOneTime": "23000:1062"}))
     check("REQ-401a: insertOneTime 기본키 중복(simulate) → AssertionError", (rc, "one-time 인스턴스 중복: notify-user/T0000000000020001-1" in err), (1, True))
     check("REQ-402a: picked 고착", "picked=1 고착: notify-user/" in _env_err("--stuck", "DbScheduler16Adapter", "notify-user", TID + "-1", "running/0"), True)
     rc, trace, err = _sim(_BM / "dbscheduler-notify-user.json", _shared(timeout_s=2, q={"completionProbe": [[{"picked": 1, "consecutive_failures": 0}]]}))
@@ -441,14 +447,26 @@ def jvm_checks():
     rc, trace, err = _sim(_BM / "dbscheduler-purge-expired.json",
                           _ds(q={"nonTargetActivity": [[{"task_name": "partner-sync", "last_success": None}], [{"task_name": "partner-sync", "last_success": "x"}]]}))
     check("REQ-404c: 사후 검사 위반(simulate) → AssertionError", (rc, "비대상 recurring partner-sync 이 테스트 중 실행됨 — 주차 경쟁" in err), (1, True))
-    rc, trace, err = _sim(_BM / "jobrunr-settle-daily.json", _jr(q={"nonTargetActivity": [[{"c": 0}], [{"c": 2}]]}))
-    check("REQ-404c: 개수형(JobRunr) 위반(simulate) → 비대상 id 목록", (rc, "비대상 recurring chain-kickoff,heartbeat,weekly-report 이 테스트 중 실행됨" in err), (1, True))
+    _hb = {"id": "j0", "recurringJobId": "heartbeat", "state": "SUCCEEDED"}
+    rc, trace, err = _sim(_BM / "jobrunr-settle-daily.json", _jr(q={"JobRunr9Adapter.nonTargetActivity": [[_hb], [_hb]]}))
+    check("REQ-404c: JobRunr 주차 전 SUCCEEDED 행(변화 없음) → 위반 아님 (리뷰 I-1)", (rc, trace[-1:]), (0, ["result=DONE_OK"]))
+    rc, trace, err = _sim(_BM / "jobrunr-settle-daily.json", _jr(q={"JobRunr9Adapter.nonTargetActivity": [[dict(_hb, state="ENQUEUED")], [_hb]]}))
+    check("REQ-404c: JobRunr 주차 전 ENQUEUED → 뒤에 SUCCEEDED → 위반(recurringJobId 로 보고)",
+          (rc, "비대상 recurring heartbeat 이 테스트 중 실행됨 — 주차 경쟁" in err, "state=ENQUEUED" in err), (1, True, True))
+    rc, trace, err = _sim(_BM / "jobrunr-settle-daily.json",
+                          _jr(q={"JobRunr9Adapter.nonTargetActivity": [[_hb], [_hb, {"id": "j9", "recurringJobId": "chain-kickoff", "state": "ENQUEUED"}]]}))
+    check("REQ-404c: JobRunr 주차 뒤 새 행 → 위반", (rc, "비대상 recurring chain-kickoff 이 테스트 중 실행됨" in err, "주차 뒤 생성" in err), (1, True, True))
+    check("REQ-404c: --nta-snapshot 이름 컬럼 지정", "비대상 recurring hb 이 테스트 중 실행됨" in _env_err(
+          "--nta-snapshot", "[]", json.dumps([{"id": "j1", "rid": "hb", "state": "ENQUEUED"}]), "rid"), True)
+    check("M-1: 공유 경로 핸들의 사후 검사는 거부", "공유 경로 사후 검사는 실행기 게이트 소유" in _env_err("--nta-shared-handle", "dbscheduler-notify-user"), True)
 
     # ── G2 run record ──
     check("G2: run record 상태 순서", _env("--record-seq", "start", "stop").split(), ["STARTED", "STOPPED"])
     check("G2: 시한 초과 TIMEOUT", _env("--record-seq", "start", "timeout").split(), ["STARTED", "TIMEOUT"])
     check("G2: 컨테이너 자체 종료 EXITED", _env("--record-seq", "start", "exited").split(), ["STARTED", "EXITED"])
     check("G2: tid 당 파일 1개(교체)", _env("--record-files", "T0000000000010001").strip(), "1")
+    rc, trace, err = _sim(_BM / "dbscheduler-notify-user.json", _shared(e={"completionProbe": "08S01"}))
+    check("M-2: 공유 awaitCompletion 이 SQL 오류로 끝나도 종단 STOPPED 기록", (rc, _records(trace)), (1, ["STARTED", "STOPPED"]))
     rc, trace, err = _sim(_BM / "dbscheduler-notify-user.json", _shared())
     rec = json.loads((_RUNS / "T0000000000020001.json").read_text(encoding="utf-8")) if (_RUNS / "T0000000000020001.json").exists() else {}
     check("G2: 공유 SUT insertOneTime → STARTED, awaitCompletion → STOPPED (tid = 인스턴스 접두, args 에 stem)",

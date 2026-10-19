@@ -1,0 +1,81 @@
+{
+  "kind": "db_job",
+  "name": "fakesched:o1",
+  "file_stem": "fake-onetime",
+  "pascal_name": "FakeschedO1",
+  "lib": "fakesched",
+  "adapter": "fake_v1",
+  "adapter_java_class": "FakeAdapter",
+  "version": {
+    "value": "1.0.0",
+    "source": "probe",
+    "confirmed": true
+  },
+  "trigger": {
+    "kind": "fakesched.onetime",
+    "path": "inject",
+    "mode": "inject",
+    "schedule": null,
+    "overrides": [
+      "--fake.scheduler.enabled=true",
+      "--fake.poll-interval=1s"
+    ],
+    "job_retries": null
+  },
+  "shared_overrides": [],
+  "shared_schedule_overrides": [],
+  "data": {
+    "encoding": "custom",
+    "class": "com.example.fake.Payload",
+    "fields": [],
+    "serializer": "java"
+  },
+  "meta": {
+    "tables": {
+      "runs": "fake_runs"
+    },
+    "states": {
+      "done": "DONE",
+      "err": "ERR",
+      "scheduled": "SCHED"
+    },
+    "instance_recurring": null,
+    "far_past": "TIMESTAMP '2000-01-01 00:00:00'",
+    "far_future": "TIMESTAMP '2099-01-01 00:00:00'",
+    "poll_seconds": 1,
+    "column_flags": {}
+  },
+  "isolation": {
+    "mode": "isolated_instance"
+  },
+  "injection": {
+    "supported": false
+  },
+  "coexisting": [
+    {
+      "lib": "fakesched",
+      "id": "f2",
+      "name": "fakesched:f2",
+      "kind": "recurring",
+      "trigger_kind": "fakesched.recurring",
+      "schedule": "7200",
+      "externalized": false,
+      "property": null,
+      "disabled_by_override": false,
+      "parkable": true,
+      "server_disabled": false,
+      "cron6": [],
+      "zone": null,
+      "period_s": 7200,
+      "immediate_initial": false,
+      "min_gap_s": 7200,
+      "window_risk": false,
+      "tables": [
+        "F2_LOG"
+      ]
+    }
+  ],
+  "generation": "supported",
+  "generation_reasons": [],
+  "warnings": []
+}

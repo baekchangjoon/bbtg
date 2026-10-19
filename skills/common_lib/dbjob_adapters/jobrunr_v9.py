@@ -177,7 +177,7 @@ class JobRunrV9(base.DbJobAdapter):
                               "params": []},
             "drainProbe": {"sql": "SELECT state, COUNT(*) FROM %s WHERE jobSignature LIKE ? AND recurringJobId IS NULL GROUP BY state" % j,
                            "params": [{"type": "string", "value": "$sig"}]},
-            "nonTargetActivity": {"sql": "SELECT COUNT(*) FROM %s WHERE recurringJobId IS NOT NULL%s AND (createdAt > ? OR state IN ('%s','%s','%s','%s'))"
-                                         % (j, ni, s["enqueued"], s["processing"], s["succeeded"], s["failed"]),
-                                  "params": ni_p + [{"type": "timestamp", "value": "$epoch"}]},
+            # 행 목록(id, recurringJobId, state) — DbJobEnv 가 주차 시 스냅샷과 비교한다: 새 행(주차 뒤 생성)·상태가 바뀐 행 = 위반,
+            # 주차 전에 이미 끝난 행(변화 없음)은 위반 아님(Task 9 리뷰 판정 I-1)
+            "nonTargetActivity": {"sql": "SELECT id, recurringJobId, state FROM %s WHERE recurringJobId IS NOT NULL%s" % (j, ni), "params": ni_p},
         }

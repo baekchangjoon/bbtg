@@ -27,8 +27,6 @@ public final class JobRunr9Adapter implements DbJobAdapter {
         Object[] notIn = DbJobAdapter.notIn("recurringJobId", keep);
         String ni = (String) notIn[0];
         @SuppressWarnings("unchecked") List<Param> niParams = (List<Param>) notIn[1];
-        List<Param> niPlusEpoch = new ArrayList<>(niParams);
-        niPlusEpoch.add(new Param("timestamp", "$epoch"));
         Map<String, Sql> sql = new TreeMap<>();
         sql.put("targetRow", new Sql("SELECT id, scheduledAt FROM " + jobs + " WHERE recurringJobId = ? AND state = '" + s.get("scheduled") + "'",
                 List.of(new Param("string", "$id"))));
@@ -44,8 +42,8 @@ public final class JobRunr9Adapter implements DbJobAdapter {
                 List.of()));
         sql.put("drainProbe", new Sql("SELECT state, COUNT(*) FROM " + jobs + " WHERE jobSignature LIKE ? AND recurringJobId IS NULL GROUP BY state",
                 List.of(new Param("string", "$sig"))));
-        sql.put("nonTargetActivity", new Sql("SELECT COUNT(*) FROM " + jobs + " WHERE recurringJobId IS NOT NULL" + ni + " AND (createdAt > ? OR state IN ('"
-                + s.get("enqueued") + "','" + s.get("processing") + "','" + s.get("succeeded") + "','" + s.get("failed") + "'))", niPlusEpoch));
+        // 행 목록(id, recurringJobId, state) — DbJobEnv 가 주차 시 스냅샷과 비교(새 행·상태 변화 = 위반, Task 9 리뷰 판정 I-1)
+        sql.put("nonTargetActivity", new Sql("SELECT id, recurringJobId, state FROM " + jobs + " WHERE recurringJobId IS NOT NULL" + ni, niParams));
         return sql;
     }
 
@@ -87,6 +85,8 @@ public final class JobRunr9Adapter implements DbJobAdapter {
     }
 
     @Override public Map<String, String> hints() {
-        return Map.of("server_flag", "jobrunr.background-job-server.enabled", "row_state", "SCHEDULED", "lib_label", "JobRunr");
+        // activity_name_column: nonTargetActivity 행에서 보고할 recurring 이름 컬럼(첫 컬럼은 행 id)
+        return Map.of("server_flag", "jobrunr.background-job-server.enabled", "row_state", "SCHEDULED", "lib_label", "JobRunr",
+                "activity_name_column", "recurringJobId");
     }
 }

@@ -42,7 +42,7 @@ final class DbJobEnv {
     static final long RETRY_MS = 1_000;
     static final long READY_POLL_MS = 1_000;
     static final int NUDGE_RETRIES = 5;
-    static final String RUNNER_SOURCES = "io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.DbJobInvokeRunner";
+    static final String OVERRIDE_PKG = "io.bbtg.override.";
     private static final Map<String, Map<String, Object>> ENTRIES = new ConcurrentHashMap<>();
 
     private DbJobEnv() {}
@@ -124,8 +124,8 @@ final class DbJobEnv {
         }
     }
 
-    /** 주차 단위 — 한 라이브러리의 어댑터·meta·keep(주차하지 않을 대상 이름)·준비 판정에 기대하는 recurring 이름·비대상 이름. */
-    record Unit(DbJobAdapter adapter, DbJobAdapter.Meta meta, List<String> keep, List<String> expected, List<String> nonTargetIds) {
+    /** 주차 단위 — 한 라이브러리의 어댑터·meta·keep(주차하지 않을 대상 이름)·준비 판정에 기대하는 recurring 이름. */
+    record Unit(DbJobAdapter adapter, DbJobAdapter.Meta meta, List<String> keep, List<String> expected) {
         Map<String, DbJobAdapter.Sql> sql() { return adapter.sqlTemplates(meta, keep); }
         String label() { return adapter.getClass().getSimpleName(); }
     }
@@ -165,7 +165,7 @@ final class DbJobEnv {
         List<Unit> units = new ArrayList<>();
         List<String> expected = new ArrayList<>(recurring ? List.of(id) : List.of());
         expected.addAll(ids(active, lib, true));
-        units.add(new Unit(a, meta, recurring ? List.of(id) : List.of(), expected, ids(active, lib, false)));
+        units.add(new Unit(a, meta, recurring ? List.of(id) : List.of(), expected));
         List<String> warnings = new ArrayList<>();
         Set<String> others = new TreeSet<>();
         for (Map<String, Object> c : active) {
@@ -179,7 +179,7 @@ final class DbJobEnv {
                 continue;
             }
             units.add(new Unit(newAdapter(MiniJson.str(sibling.get("adapter_java_class"))), DbJobAdapter.metaFrom(MiniJson.map(sibling.get("meta"))),
-                    List.of(), ids(active, l, true), ids(active, l, false)));
+                    List.of(), ids(active, l, true)));
         }
         return new Ctx(stem, e, lib, id, kind, cap, effective, List.copyOf(units), List.copyOf(warnings));
     }
@@ -315,35 +315,38 @@ final class DbJobEnv {
         return null;
     }
 
-    static boolean isDuplicate(SQLException e) { return e.getSQLState() != null && e.getSQLState().startsWith("23"); }
+    /** 기본키 중복만: PostgreSQL unique_violation 23505, MySQL/MariaDB ER_DUP_ENTRY 1062(SQLState 23000 은 NOT NULL 위반 등도 포함하므로 코드로 가른다). */
+    static boolean isDuplicate(SQLException e) { return "23505".equals(e.getSQLState()) || e.getErrorCode() == 1062; }
 
-    /** REQ-401: one-time 기본키 중복(SQL 상태 23xxx)을 감싼다. */
+    /** REQ-401: one-time 기본키 중복(isDuplicate)을 감싼다. */
     static AssertionError duplicateInstance(String task, String instance, SQLException e) {
         return new AssertionError("one-time 인스턴스 중복: " + task + "/" + instance + " — tid 재사용 또는 이전 행 미정리 (SQLState "
                 + e.getSQLState() + ": " + e.getMessage() + ")", e);
     }
 
-    static String nonTargetMessage(String id) {
-        return "비대상 recurring " + id + " 이 테스트 중 실행됨 — 주차 경쟁; 대상 테이블 단언 신뢰 불가";
+    static String nonTargetMessage(String idAndDetail) {
+        int sp = idAndDetail.indexOf(" (");
+        String id = sp < 0 ? idAndDetail : idAndDetail.substring(0, sp);
+        String detail = sp < 0 ? "" : idAndDetail.substring(sp);
+        return "비대상 recurring " + id + " 이 테스트 중 실행됨 — 주차 경쟁; 대상 테이블 단언 신뢰 불가" + detail;
     }
 
-    /** spec §2.5 4. 사후 검사. 결과가 개수 1칸이면 0 아님 = 위반(ids 로 보고), 행 목록이면 첫 컬럼(이름)별로 주차 시 스냅샷과 값이 달라진 행 = 위반. */
-    static String nonTargetCheck(List<String> ids, List<Map<String, Object>> rows, Map<String, Map<String, Object>> snapshot, String prefix) {
-        if (countShape(rows)) {
-            long n = number(rows.get(0).values().iterator().next());
-            return n > 0 ? nonTargetMessage(ids.isEmpty() ? "(id 미상)" : String.join(",", ids)) : null;
-        }
+    /** spec §2.5 4. 사후 검사(스냅샷 비교 단일 경로, Task 9 리뷰 I-1). 행의 첫 컬럼이 행 식별자다. 주차 시 스냅샷에 없던 행(주차 뒤 생성)
+     *  또는 값이 달라진 행(예: 주차 전 진행 중 → 종료) = 위반. 주차 전에 이미 끝나 변화가 없는 행은 위반이 아니다.
+     *  보고 이름은 어댑터 hints 의 activity_name_column 컬럼(없으면 첫 컬럼). */
+    static String nonTargetCheck(List<Map<String, Object>> rows, Map<String, Map<String, Object>> snapshot, String prefix, String nameColumn) {
         for (Map<String, Object> row : rows) {
-            String name = String.valueOf(first(row));
-            Map<String, Object> before = snapshot.get(prefix + "|" + name);
-            if (before == null || !sameRow(before, row)) return nonTargetMessage(name);
+            Map<String, Object> before = snapshot.get(prefix + "|" + first(row));
+            if (before == null || !sameRow(before, row)) {
+                Object name = nameColumn == null ? null : DbJobAdapter.lookup(row, nameColumn);
+                return nonTargetMessage(String.valueOf(name != null ? name : first(row)) + " (행 " + rowText(row) + (before == null ? ", 주차 뒤 생성" : ", 주차 시 " + rowText(before)) + ")");
+            }
         }
         return null;
     }
 
     static Map<String, Map<String, Object>> snapshotOf(List<Map<String, Object>> rows, String prefix) {
         Map<String, Map<String, Object>> out = new LinkedHashMap<>();
-        if (countShape(rows)) return out;
         for (Map<String, Object> row : rows) out.put(prefix + "|" + first(row), new LinkedHashMap<>(row));
         return out;
     }
@@ -364,12 +367,6 @@ final class DbJobEnv {
         StringBuilder sb = new StringBuilder();
         for (Map<String, Object> r : rows) sb.append(sb.length() == 0 ? "" : ", ").append(rowText(r));
         return "잡 완료 대기 시한 초과: 서명 '" + signature + "' 상태=[" + sb + "] — 서버 미기동 가능성(" + hints.get("server_flag") + ")";
-    }
-
-    private static boolean countShape(List<Map<String, Object>> rows) {
-        if (rows.size() != 1 || rows.get(0).size() != 1) return false;
-        Object v = rows.get(0).values().iterator().next();
-        return v instanceof Number || (v != null && String.valueOf(v).matches("\\d+"));
     }
 
     private static long number(Object v) { return v instanceof Number n ? n.longValue() : Long.parseLong(String.valueOf(v).trim()); }
@@ -717,7 +714,8 @@ final class DbJobEnv {
     private static void assertNoNonTarget(Store st, Ctx c, Handle h) throws SQLException, InterruptedException {
         for (Unit u : c.units()) {
             if (!u.sql().containsKey("nonTargetActivity")) continue;
-            String v = nonTargetCheck(u.nonTargetIds(), q(st, u, "nonTargetActivity", binds(c, null, null, null, h.parkEpoch())), h.nonTargetSnapshot(), u.label());
+            String v = nonTargetCheck(q(st, u, "nonTargetActivity", binds(c, null, null, null, h.parkEpoch())), h.nonTargetSnapshot(), u.label(),
+                    u.adapter().hints().get("activity_name_column"));
             if (v != null) throw new AssertionError(v);
         }
     }
@@ -858,8 +856,8 @@ final class DbJobEnv {
             inst.closed = true;
             throw e;
         }
-        record(rt, tid, recordArgs(c.stem(), cmd), -1, inst.started, inst.started, "", "STARTED");
         try {
+            record(rt, tid, recordArgs(c.stem(), cmd), -1, inst.started, inst.started, "", "STARTED");
             awaitReady(rt, st, c, inst.name, inst.started.plus(window), eff);
             inst.parkEpoch = rt.now();
             rt.trace().accept("park_epoch=" + inst.parkEpoch);
@@ -1023,8 +1021,8 @@ final class DbJobEnv {
         } catch (DeadlineError e) {
             try { record(rt, h.tid(), args, -1, h.started(), rt.now(), e.getMessage(), "TIMEOUT"); } catch (IOException | RuntimeException f) { e.addSuppressed(f); }
             throw e;
-        } catch (AssertionError e) {
-            try { record(rt, h.tid(), args, -1, h.started(), rt.now(), e.getMessage(), "STOPPED"); } catch (IOException | RuntimeException f) { e.addSuppressed(f); }
+        } catch (Exception | Error e) {                                       // 어떤 실패든 종단 기록을 남긴다(STARTED 로 남지 않게)
+            try { record(rt, h.tid(), args, -1, h.started(), rt.now(), String.valueOf(e.getMessage()), "STOPPED"); } catch (IOException | RuntimeException f) { e.addSuppressed(f); }
             throw e;
         }
     }
@@ -1040,6 +1038,7 @@ final class DbJobEnv {
     }
 
     static void assertNoNonTargetActivity(SchemaDb db, Handle h) throws Exception {
+        if (h.parkEpoch() == null) throw new AssertionError("공유 경로 사후 검사는 실행기 게이트 소유 — 이 핸들(" + h.stem() + ")에는 주차 epoch 가 없다");
         assertNoNonTarget(new JdbcStore(db), context(h.stem()), h);
     }
 
@@ -1050,7 +1049,7 @@ final class DbJobEnv {
         return InvokeLauncher.launch(tid, spec, List.of(), timeout);
     }
 
-    /** 주입 명세: 동거 가드(기동 전, C-I11) → dbjob-isolated 서비스, sources = BbtgOverrideConfig + DbJobInvokeRunner, block-only, 결과 접두 "<lib>:". */
+    /** 주입 명세: 동거 가드(기동 전, C-I11) → dbjob-isolated 서비스, sources = BbtgOverrideConfig + 어댑터 hints inject_runner, block-only, 결과 접두 "<lib>:". */
     static InvokeLauncher.Spec invokeSpec(Ctx c, String tid, String containerJdbcUrl, String dataJson, Duration timeout, Instant now) {
         if (!c.cap().supportsInject()) throw new AssertionError("주입 불가: " + c.label() + " — 어댑터 capabilities.supports_inject=false");
         Duration eff = effectiveAllowance(Duration.ZERO);
@@ -1063,7 +1062,10 @@ final class DbJobEnv {
         List<String> target = List.of("--bbtg.invoke.mode=block-only", "--bbtg.dbjob.task=" + c.id(), "--bbtg.dbjob.instance=" + tid + "-1",
                 "--bbtg.dbjob.data-b64=" + Base64.getEncoder().encodeToString(json(dataJson)), "--bbtg.dbjob.timeout-ms=" + runnerMs,
                 "--bbtg.dbjob.far-future=" + c.meta().farFuture());
-        return new InvokeLauncher.Spec(System.getProperty("test.dbjob.inject-service", "dbjob-isolated"), RUNNER_SOURCES, target, common, c.lib() + ":");
+        String runner = c.hints().get("inject_runner");
+        if (runner == null || runner.isBlank()) throw new AssertionError("주입 러너 미지정: 어댑터 " + c.adapter().id() + " hints 에 inject_runner 없음");
+        String sources = OVERRIDE_PKG + "BbtgOverrideConfig," + OVERRIDE_PKG + runner;
+        return new InvokeLauncher.Spec(System.getProperty("test.dbjob.inject-service", "dbjob-isolated"), sources, target, common, c.lib() + ":");
     }
 
     // ------------------------------------------------------------------ 잡 완료 대기 헬퍼 (spec §6.4)
@@ -1091,7 +1093,7 @@ final class DbJobEnv {
     /** --dry-run <bm> [allowanceSec] | --dry-run-start <bm> <tid> <url> [extra…] | --dry-run-invoke <bm> [now] | --park-seq <counts…>
      *  | --park-seq-deadline <counts…> | --interpret <adapter> <row> <baseline> | --interpret-onetime <adapter> <row> | --guard <now> <bm> [allowanceSec]
      *  | --guard-original <now> <scheduledAt> | --timeout-msg <lib> <id> <sec> <row> <state> | --record-seq <events…> | --record-files <tid>
-     *  | --dup <sqlstate> <task> <instance> | --stuck <adapter> <task> <instance> <state> | --nta <id> <count> | --nta-snapshot <before> <after>
+     *  | --dup <sqlstate> <errorCode> <task> <instance> | --stuck <adapter> <task> <instance> <state> | --nta <id> <count> | --nta-snapshot <before> <after> [nameColumn]
      *  | --javaserial <text> | --javaserial-custom | --javaserial-custom-element | --json <literal> | --dump-template <adapter> <key> [--bm f] [--keep a,b]
      *  | --drain <adapter> <rows> | --drain-timeout <adapter> <sig> <rows> | --simulate <bm> <scenario>. 실패는 stderr + exit 1. */
     public static void main(String[] a) throws Exception {
@@ -1218,22 +1220,30 @@ final class DbJobEnv {
                 return 0;
             }
             case "--dup": {
-                SQLException e = new SQLException("Duplicate entry", a[1]);
-                out.println(isDuplicate(e) ? duplicateInstance(a[2], a[3], e).getMessage() : "not-duplicate");
+                SQLException e = new SQLException("Duplicate entry", a[1], Integer.parseInt(a[2]));
+                out.println(isDuplicate(e) ? duplicateInstance(a[3], a[4], e).getMessage() : "not-duplicate");
                 return 0;
             }
             case "--stuck":
                 throw new AssertionError(stuckMessage(newAdapter(a[1]).hints(), a[2], a[3], a[4]));
             case "--nta": {
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("count", Long.parseLong(a[2]));
-                String v = nonTargetCheck(List.of(a[1]), List.of(row), Map.of(), "x");
+                List<Map<String, Object>> rows = new ArrayList<>();                 // 주차 뒤 생긴 <count> 개 행(스냅샷 비어 있음)
+                for (int i = 0; i < Integer.parseInt(a[2]); i++) {
+                    Map<String, Object> row = new LinkedHashMap<>();
+                    row.put("id", "r" + i);
+                    row.put("name", a[1]);
+                    rows.add(row);
+                }
+                String v = nonTargetCheck(rows, Map.of(), "x", "name");
                 if (v != null) throw new AssertionError(v);
                 out.println("nta=ok");
                 return 0;
             }
+            case "--nta-shared-handle":                                        // 공유 경로 핸들(주차 epoch 없음)
+                assertNoNonTargetActivity(null, new Handle(a[1], null, null, Map.of(), null, Map.of(), a[1] + "-1", a[1], Instant.now()));
+                return 0;
             case "--nta-snapshot": {
-                String v = nonTargetCheck(List.of(), rowsOf(a[2]), snapshotOf(rowsOf(a[1]), "x"), "x");
+                String v = nonTargetCheck(rowsOf(a[2]), snapshotOf(rowsOf(a[1]), "x"), "x", a.length > 3 ? a[3] : null);
                 if (v != null) throw new AssertionError(v);
                 out.println("nta=ok");
                 return 0;
@@ -1396,7 +1406,10 @@ final class DbJobEnv {
 
         private void fail(String label, String key) throws SQLException {
             Object state = e.containsKey(label + "." + key) ? e.get(label + "." + key) : e.get(key);
-            if (state != null) throw new SQLException("fake SQL 오류 " + key, MiniJson.str(state));
+            if (state != null) {                                              // "SQLState" 또는 "SQLState:errorCode"
+                String[] s = MiniJson.str(state).split(":");
+                throw new SQLException("fake SQL 오류 " + key, s[0], s.length > 1 ? Integer.parseInt(s[1]) : 0);
+            }
         }
 
         @Override public List<Map<String, Object>> query(String label, String key, DbJobAdapter.Sql sql, Map<String, Object> binds) throws SQLException {

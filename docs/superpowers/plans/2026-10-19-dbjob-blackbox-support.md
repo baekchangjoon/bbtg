@@ -680,6 +680,7 @@ def sql_templates(self, meta, keep):
                                    % (self.FIRST_FAILURE_MARKER, j), "params": [{"type": "string", "value": "$row"}]},
         "recurringRows": {"sql": "SELECT DISTINCT recurringJobId FROM %s WHERE recurringJobId IS NOT NULL AND state = '%s'" % (j, s["scheduled"]), "params": []},
         "drainProbe": {"sql": "SELECT state, COUNT(*) FROM %s WHERE jobSignature LIKE ? AND recurringJobId IS NULL GROUP BY state" % j, "params": [{"type": "string", "value": "$sig"}]},
+        # Task 9 리뷰 I-1: 개수 대신 행 목록 — "SELECT id, recurringJobId, state FROM %s WHERE recurringJobId IS NOT NULL%s", params ni_p (DbJobEnv 스냅샷 비교)
         "nonTargetActivity": {"sql": "SELECT COUNT(*) FROM %s WHERE recurringJobId IS NOT NULL%s AND (createdAt > ? OR state IN ('%s','%s','%s','%s'))"
                                      % (j, ni, s["enqueued"], s["processing"], s["succeeded"], s["failed"]), "params": ni_p + [{"type": "timestamp", "value": "$epoch"}]},
     }

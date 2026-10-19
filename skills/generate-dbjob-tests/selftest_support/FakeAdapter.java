@@ -22,8 +22,6 @@ public final class FakeAdapter implements DbJobAdapter {
         @SuppressWarnings("unchecked") List<Param> niParams = (List<Param>) notIn[1];
         Param name = new Param("string", "$name");
         Param inst = new Param("string", "$instance");
-        List<Param> niEpoch = new ArrayList<>(niParams);
-        niEpoch.add(new Param("timestamp", "$epoch"));
         Map<String, Sql> sql = new TreeMap<>();
         sql.put("targetRow", new Sql("SELECT run_instance, run_at FROM " + t + " WHERE run_name = ? AND state = '" + s.get("scheduled") + "'", List.of(name)));
         sql.put("nudge", new Sql("UPDATE " + t + " SET run_at = " + m.farPast() + " WHERE run_name = ? AND state = '" + s.get("scheduled") + "'", List.of(name)));
@@ -34,8 +32,8 @@ public final class FakeAdapter implements DbJobAdapter {
                 + s.get("scheduled") + "')", List.of(name, inst, new Param("bytes", "$data"))));
         sql.put("cleanupOneTime", new Sql("DELETE FROM " + t + " WHERE run_name = ? AND run_instance = ?", List.of(name, inst)));
         sql.put("recurringRows", new Sql("SELECT DISTINCT run_name FROM " + t + " WHERE state = '" + s.get("scheduled") + "'", List.of()));
-        sql.put("nonTargetActivity", new Sql("SELECT COUNT(*) FROM " + t + " WHERE state IN ('" + s.get("done") + "','" + s.get("err") + "')" + ni
-                + " AND run_at > ?", niEpoch));
+        sql.put("nonTargetActivity", new Sql("SELECT run_name, run_instance, state FROM " + t + " WHERE state IN ('" + s.get("done") + "','" + s.get("err") + "')" + ni,
+                niParams));
         return sql;
     }
 

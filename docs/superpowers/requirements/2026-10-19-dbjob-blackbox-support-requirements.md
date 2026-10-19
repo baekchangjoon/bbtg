@@ -887,8 +887,8 @@
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) `unparkedCount`는 picked·진행 중 행도 센다(SQL에 `picked` 조건 없음).
-  - (b) 주차 완료 시각 `park_epoch`와 비대상 스냅샷을 기록하고, 테스트 종료 전 `nonTargetActivity(keep, park_epoch)`를 실행한다(`DbJobEnv --dry-run` 순서 검사).
-  - (c) 결과가 0이 아니면 `AssertionError("비대상 recurring <id> 이 테스트 중 실행됨 — 주차 경쟁 …")`(순수 함수 selftest).
+  - (b) 주차 완료 시각 `park_epoch`와 비대상 스냅샷(`nonTargetActivity` 행 목록)을 기록하고, 테스트 종료 전 `nonTargetActivity(keep)`를 다시 실행해 스냅샷과 비교한다(`DbJobEnv --dry-run` 순서 검사). 두 어댑터 모두 행 목록을 돌려준다 — `jobrunr_v9` `(id, recurringJobId, state)`, `dbscheduler_v16` `(task_name, last_success, last_failure)`.
+  - (c) 스냅샷에 없던 행(주차 뒤 생성)이나 값이 달라진 행(예: 주차 전 `ENQUEUED` → `SUCCEEDED`)이 있으면 `AssertionError("비대상 recurring <id> 이 테스트 중 실행됨 — 주차 경쟁 …")`. 주차 전에 이미 끝나 변화가 없는 행은 위반이 아니다(순수 함수·simulate selftest: 주차 전 SUCCEEDED 유지 → 통과, ENQUEUED → SUCCEEDED → 위반, 새 행 → 위반).
   - (d) 어댑터 `capabilities.non_target_probe == false`면 대상 테이블과 겹치는 하드코딩 동거 잡은 `coexisting_conflict`로 `unsupported`다(`fake` 어댑터 변형 selftest).
   - (e) 런타임: E2E-D3·D4 각 테스트에서 0건.
 - 검증 레벨: selftest + E2E-D3·D4
@@ -1166,4 +1166,5 @@ Claude Sonnet(C), GPT kiro gpt-5.6-terra(G), glm-5 체인 실패 → Claude Sonn
 - 2026-10-19 (3-슬롯 리뷰): 부록 D 전 건 반영. 신규 REQ-395~404(전부 Must), 하위 기준 추가(301e, 302a2·f, 305a0, 324c, 325d, 334c2, 341h, 344d~f, 348h~j, 349d, 357c, 358d·e, 360d, 361f, 362d, 363c·d, 370f, 372c, 380d, 382~384b, 386b·c). 기존 ID 재번호 없음. 분모 85 → 95. 부록 C에 3a HEAD 기준선을 기록했다. design spec §2.1·§2.3·§2.5·§2.7·§4.1·§4.2·§4.5·§6.2·§6.5·§6.6·§6.10·§9·§10.3·§11·§15를 같은 커밋에서 동기화했다.
 - 2026-10-19 (plan 3-벤더 리뷰 동기화): 완료 열거 이름을 `DONE_OK`/`DONE_ERR`/`PENDING`/`GONE`으로(REQ-331·332c·333c), REQ-301a 멤버에 `startup_fires_immediately`·`trigger_steps`, REQ-335a에 PostgreSQL 시각 형, REQ-354c psql `-tA`·`-c` 분리, REQ-395b SKIP 0 범위를 세 스위트로, REQ-396c 예시(03:30 일요일), REQ-340 소유 스위트를 `generate-scheduled-tests`로·REQ-338c를 `generate-dbjob-tests`로(매트릭스·부록 B). ID·분모 불변(95).
 - 2026-10-19 (SDD 사전 점검 동기화): REQ-341h 빈 이름(예상값, 구현 전 실측 고정), REQ-348b에 `injection_loader_ok`·`injection_override_ok`, REQ-369a 기대 집합을 `generation == supported`(8개)로, 부록 B REQ-404d 소유를 `inspect-batch`로, 부록 C 주석을 REQ-395b와 일치시켰다. ID·분모 불변(95).
+- 2026-10-20 (Task 9 리뷰 역전파): REQ-404b·c — JobRunr `nonTargetActivity`를 개수에서 행 목록으로 바꿔 두 어댑터 모두 스냅샷 비교(주차 전에 끝난 비대상 행은 위반 아님). 주입 러너 이름은 어댑터 hints `inject_runner`(REQ-338c argv 불변). 분모 변화 없음. design spec §2.3·§2.5·§15 동기화.
 - 2026-10-20 (Task 7 리뷰 역전파): REQ-319f(쓰기 불가 데이터에 shared_correlated·serialized 강제 exit 2), REQ-323f를 `shared_schedule_overrides[]` 구조화 기록 + `compose_schedule_overrides` 합성 규칙으로 구체화, 신규 REQ-405(Must, `--dbjob`의 `--external-calls`·`--parallel-override`). 분모 95 → 96. design spec §2.6·§3.1·§3.2·§6.1·§7·§15를 같은 커밋에서 동기화했다.

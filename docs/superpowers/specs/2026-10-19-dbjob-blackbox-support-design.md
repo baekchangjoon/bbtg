@@ -148,7 +148,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = FALSE
   5. `task.instance(<instance>, data)` → `SchedulerClient.scheduleIfNotExists(instance, Instant.now())`.
   6. `getScheduledExecution(TaskInstanceId.of(name, instance))`을 200ms 간격으로 폴링한다. 비어 있으면 OK, `getConsecutiveFailures() ≥ 1`이면 ERROR `exception=TaskFailed`, 시한(`bbtg.dbjob.timeout-ms`)을 넘기면 ERROR `exception=InvokeTimeout`이다.
   7. stdout에 2차 형식 1줄 `BBTG_INVOKE target=dbscheduler:<name> result=OK|ERROR durationMs=<n> [exception=<FQN|코드> message=<1줄>]`을 찍고 `System.exit(SpringApplication.exit(ctx, () -> 0|1))`로 끝낸다.
-- 어댑터 연결: `dbscheduler_v16.inject_runner = "DbJobInvokeRunner"`. 리플렉션 대상 메서드 이름은 이 러너 안에 있다. 다른 버전이 다른 API를 쓰면 어댑터가 다른 러너 클래스를 지정한다(§4.1 `inject_runner`).
+- 어댑터 연결: `dbscheduler_v16.inject_runner = "DbJobInvokeRunner"`(Java `DbScheduler16Adapter.hints().inject_runner` 같은 값 — `DbJobEnv`가 `io.bbtg.override.<값>`으로 sources 를 조립하고, 없으면 `AssertionError("주입 러너 미지정 …")`). 리플렉션 대상 메서드 이름은 이 러너 안에 있다. 다른 버전이 다른 API를 쓰면 어댑터가 다른 러너 클래스를 지정한다(§4.1 `inject_runner`).
 - SUT 컨텍스트에 들어가는 bbtg 빈은 2차 3개 + `DbJobInvokeRunner` 1개, 총 **4개**다. 주입 테스트에서만 들어간다(그레이박스, README 한계 문단). 빈 4개의 **빈 이름**은 `bbtgOverrideConfig`, `bbtgLastSchedulingConfigurerRegistrar`, `bbtgLastSchedulingConfigurer`, `dbJobInvokeRunner`(예상값 — plan Task 10 Step 0이 2차 최소 컨텍스트로 구현 전에 실측해 고정하고, 다르면 이 목록을 고친다, 사전 점검 #23)다. 이와 별개로 `override.jar`의 **클래스** 목록(`jar tf`)은 2차 `BbtgOverrideConfig`·`NoopTaskScheduler`·`InvokeRunner`(+ Quartz가 classpath에 있으면 `QuartzTriggerRunner`) + `DbJobInvokeRunner`(+ 3a 소스가 있으면 `ListenerIsolationConfig`)다. 두 수는 서로 다른 단언이다(C-I3).
 - **주입 경로의 동거 가드(C-I11)**: `DbJobEnv.invoke`도 `startInstance`와 같은 기동 전 cron 가드(§2.5 런타임 열)를 거친다. 대상 테이블을 쓰는 비대상 하드코딩 `FixedDelay`(기동 즉시 실행)는 주입 경로에서도 `coexisting_conflict`로 대상을 `unsupported`로 만든다. 대상 테이블과 겹치지 않는 비대상의 기동 직후 실행은 러너의 주차(2.) 전에 일어날 수 있다. 업무 단언에 영향이 없으므로 잔여 경쟁으로 문서화한다(§12).
 
@@ -193,7 +193,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = FALSE
      예: count 응답이 `[1, 0, 1, 0, 0]`이면 park는 5회 실행된다.
    - `<far_future>`는 `meta.far_future`다. 기본 `TIMESTAMP '2099-01-01 00:00:00'`이다. 프로브 ②가 시각 컬럼의 `information_schema.COLUMNS.DATA_TYPE`을 읽는다. `datetime`과 PostgreSQL `timestamp with time zone`/`timestamp without time zone`은 기본값을 쓰고, MySQL `timestamp`이면(MySQL `TIMESTAMP`는 2038-01-19까지) `TIMESTAMP '2037-12-31 00:00:00'`으로 바꿔 기록한다(C-I8). `datetime`/`timestamp`가 아닌 형이면 그 lib의 DB 경로를 `unsupported`(사유 접두 `unsupported_time_type:`)로 둔다. `<far_past>`(`2000-01-01`)는 두 형 모두의 범위 안이다. JobRunr는 주차된 행이 SCHEDULED 상태로 남아 있으므로, 메모리상 예정 시각이 지나도 "이미 SCHEDULED 잡이 있음"으로 보고 새 행을 만들지 않는다(`hasJobInQueueOrProcessing`). db-scheduler는 2099가 될 때까지 due가 아니다.
 3. **주차할 수 없는 것은 기록한다.** `RecurringTaskWithPersistentSchedule` 인스턴스, 런타임에 `scheduleRecurrently`로 동적 등록되는 id(정적 해석 불가)는 `coexisting[].parkable=false`로 둔다.
-4. **사후 검사(G-I3 — 주차 경쟁 검출).** 주차 쿼리와 라이브러리의 행 선점 사이에는 경쟁이 남는다(주차 UPDATE 직전에 이미 picked/ENQUEUED된 실행). 그래서 `unparkedCount`는 picked·진행 중 행도 센다(picked 조건 없음). 또 주차 완료 시각을 `park_epoch`로 기록하고, 테스트 종료 직전(`awaitCompletion` 뒤, `close()` 전)에 어댑터 `nonTargetActivity(keep, park_epoch)`를 실행한다. `jobrunr_v9`: `recurringJobId NOT IN (keep)`이고 `createdAt > park_epoch`이거나 상태가 `ENQUEUED`/`PROCESSING`/`SUCCEEDED`/`FAILED`인 잡 행 수. `dbscheduler_v16`: keep 외 recurring 행 중 `last_success`/`last_failure`가 주차 시 스냅샷과 달라진 행 수. 0이 아니면 `AssertionError("비대상 recurring <id> 이 테스트 중 실행됨 — 주차 경쟁; 대상 테이블 단언 신뢰 불가")`로 실패한다. 스냅샷 비교라서 시계와 무관하다. 어댑터가 이 검사를 제공할 수 없으면(`capabilities.non_target_probe == false`) 대상 테이블과 겹치는 하드코딩 동거 잡은 `coexisting_conflict`로 `unsupported`다.
+4. **사후 검사(G-I3 — 주차 경쟁 검출).** 주차 쿼리와 라이브러리의 행 선점 사이에는 경쟁이 남는다(주차 UPDATE 직전에 이미 picked/ENQUEUED된 실행). 그래서 `unparkedCount`는 picked·진행 중 행도 센다(picked 조건 없음). 또 주차 완료 시각을 `park_epoch`로 기록하고, 테스트 종료 직전(`awaitCompletion` 뒤, `close()` 전)에 어댑터 `nonTargetActivity(keep, park_epoch)`를 실행한다. 두 어댑터 모두 **행 목록**을 돌려주고 `DbJobEnv`가 주차 시 스냅샷과 비교한다(첫 컬럼 = 행 식별자, Task 9 리뷰 판정 I-1). `jobrunr_v9`: `recurringJobId NOT IN (keep)`인 잡 행의 `(id, recurringJobId, state)` — 스냅샷에 없던 행(주차 뒤 생성)이나 상태가 바뀐 행(예: 주차 전 `ENQUEUED` → `SUCCEEDED`)이 위반이고, 주차 전에 이미 끝나 변화가 없는 행(예: 주차 전에 한 번 돈 `heartbeat`의 `SUCCEEDED` 행)은 위반이 아니다. `dbscheduler_v16`: keep 외 recurring 행의 `(task_name, last_success, last_failure)` — 값이 달라진 행이 위반. 보고 이름은 어댑터 `hints().activity_name_column`(없으면 첫 컬럼). 0이 아니면 `AssertionError("비대상 recurring <id> 이 테스트 중 실행됨 — 주차 경쟁; 대상 테이블 단언 신뢰 불가")`로 실패한다. 스냅샷 비교라서 시계와 무관하다. 어댑터가 이 검사를 제공할 수 없으면(`capabilities.non_target_probe == false`) 대상 테이블과 겹치는 하드코딩 동거 잡은 `coexisting_conflict`로 `unsupported`다.
 
 **동거 가드.** 주차 전에 발화하거나, 대상 실행 뒤 관측 창 안에 다시 발화하는 잡을 다룬다. 관측 창 W는 2차 `OBS_WINDOW_SECONDS`(= 10 + 600 + 30 = 640초)를 그대로 쓴다.
 
@@ -1065,3 +1065,10 @@ plan 3-벤더 리뷰(GPT·glm-5·Claude Sonnet)가 spec 내용을 바꾼 항목�
 | 쓰기 불가 데이터 강제 거부 | §3.1 강제 플래그 — `java_custom`에 `shared_correlated`·`serialized` 강제 exit 2 (REQ-319f) |
 | `--external-calls`·`--parallel-override` 소유 | §7 D1~D3 — `--dbjob`에도 병합·보존 (REQ-405) |
 | 공유 SUT 스케줄 합성 | §2.6 `shared_schedule_overrides[]` 구조화 기록 + 합성 규칙, §3.2 ②, §6.1 예시 (REQ-323f) |
+
+### 6라운드 (Task 9 리뷰 역전파, 2026-10-20)
+
+| 판정 | spec 변경 |
+|---|---|
+| I-1 JobRunr 사후 검사 | §2.5 ④ — `jobrunr_v9.nonTargetActivity`를 개수에서 행 목록 `(id, recurringJobId, state)`로 바꿔 스냅샷 비교 단일 경로(주차 전 끝난 행은 위반 아님) (REQ-404b·c) |
+| I-2 주입 러너 이름 | §2.3 — `DbJobEnv`는 러너 클래스를 어댑터 `hints().inject_runner`(Python `inject_runner`와 같은 값)에서 얻고 없으면 `주입 러너 미지정` |
