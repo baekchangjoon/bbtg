@@ -195,7 +195,7 @@ def iso_base(entry: dict, ctx: dict, adapter, warnings: list) -> dict:
     reasons = []
     if not base.get("supported") and base.get("reason"):
         reasons.append(base["reason"])
-    if scheme not in ("mysql", "mariadb") and not any("postgresql" in r for r in reasons):
+    if scheme not in ("mysql", "mariadb") and scheme != "postgresql":     # PostgreSQL 은 _isolation 이 이미 사유를 냈다
         reasons.append("%s — 테스트별 스키마 불가" % (scheme or "datasource URL 미발견"))
     ds_key = (adapter.prop_keys or {}).get("datasource")
     if ds_key and props.has(ds_key):
@@ -204,7 +204,7 @@ def iso_base(entry: dict, ctx: dict, adapter, warnings: list) -> dict:
     if customizer and ds_method:
         for cls in ctx["classes"] or []:
             if customizer in cls.src and re.search(r"\b%s\s*\(\s*\)\s*\{" % re.escape(ds_method), cls.masked):
-                reasons.append("%s.%s() 재정의 — 스케줄러가 별도 DataSource 사용" % (customizer, ds_method))
+                reasons.append("%s.%s() 재정의(%s) — 스케줄러가 별도 DataSource 사용" % (customizer, ds_method, cls.fqn))
                 break
     if scheme in ("mysql", "mariadb"):
         strategy = adapter.ddl(scheme, props, _migrations(ctx["root"])).get("strategy")
@@ -394,7 +394,7 @@ def overrides(entry: dict, ctx: dict, adapter, path, shared: bool) -> list:
 
     add(adapter.overrides(entry, "shared" if shared else ("inject" if path == "inject" else "target")))
     sch = (entry.get("trigger") or {}).get("schedule") or {}
-    if sch.get("externalized") and sch.get("property"):
+    if not shared and sch.get("externalized") and sch.get("property"):
         target_value = adapter.target_schedule_override(_sched_obj(sch.get("parsed")))
         if target_value is not None:
             add(["--%s=%s" % (sch["property"], target_value)])
@@ -402,7 +402,7 @@ def overrides(entry: dict, ctx: dict, adapter, path, shared: bool) -> list:
         cls = registry.by_id(adapter_id) if lib != entry["lib"] and adapter_id else None
         if cls is not None:
             add(cls().overrides(entry, "shared" if shared else "no_target"))
-    for other in ctx.get("entries") or []:                   # 비대상 외부화 스케줄 비활성
+    for other in [] if shared else ctx.get("entries") or []:   # 비대상 외부화 스케줄 비활성 (공유 SUT 는 구조화 기록 — shared_schedules)
         osch = (other.get("trigger") or {}).get("schedule") or {}
         if other["name"] == entry["name"] or not osch.get("externalized") or not osch.get("property"):
             continue
@@ -416,6 +416,32 @@ def overrides(entry: dict, ctx: dict, adapter, path, shared: bool) -> list:
         pub, internal = item["triggers"][0]
         add(sched._disable_overrides(pub, internal))
     return list(store.values())
+
+
+def shared_schedules(entry: dict, ctx: dict, adapter, c: Capabilities, mode) -> list:
+    """공유 SUT 용 외부화 dbjob 스케줄 기록 `{property, entry, disable_value, target_value}` (spec §2.6·§3.2, REQ-323f).
+
+    앱의 외부화 recurring 진입점마다 1건. `target_value` 는 이 진입점 자신이 공유 SUT 에서 트리거되는 recurring 대상
+    (serialized)일 때만 채운다 — 다른 진입점이 공유 대상인지는 이 진입점이 알 수 없으므로, 실행기가 run 의 공유 진입점 기록을
+    모아 `shared_sut.compose_schedule_overrides` 규칙(공유 대상의 자기 값 > 비활성 값)으로 합친다."""
+    out = []
+    for other in ctx.get("entries") or []:
+        osch = (other.get("trigger") or {}).get("schedule") or {}
+        if not osch.get("externalized") or not osch.get("property"):
+            continue
+        oad = adapter if other["name"] == entry["name"] else _adapter_of(other)
+        if oad is None:
+            continue
+        try:
+            if oad.capabilities(other["trigger"]["kind"]).schedule != "recurring":
+                continue
+        except ValueError:
+            continue
+        parsed = _sched_obj(osch.get("parsed"))
+        own = other["name"] == entry["name"] and c.schedule == "recurring" and mode == "serialized"
+        out.append({"property": osch["property"], "entry": other["name"], "disable_value": oad.disable_schedule_value(parsed),
+                    "target_value": oad.target_schedule_override(parsed) if own else None})
+    return out
 
 
 # ─── 공개 API ──────────────────────────────────────────────────────────────────
@@ -440,7 +466,7 @@ def judge(entry: dict, ctx: dict) -> dict:
         entry["generation_reasons"] = list(dict.fromkeys(reasons))
         entry["trigger"].update({"path": "unsupported", "mode": None})
         entry["isolation"] = dict(entry.get("isolation") or {}, mode=None, reason="판정 없음 — 어댑터 능력 없음")
-        entry.update({"generation": "unsupported", "warnings": warnings,
+        entry.update({"generation": "unsupported", "warnings": warnings, "shared_overrides": [], "shared_schedule_overrides": [],
                       "correlation": {"mode": "none", "field": None, "column": None, "candidates": [], "numeric_fields": [], "reason": None},
                       "parallel_safety": {"verdict": "unknown", "partition_keys": [], "tables": [], "reasons": ["판정 없음"], "override": None}})
         return entry
@@ -493,7 +519,9 @@ def judge(entry: dict, ctx: dict) -> dict:
     trig["path"] = path
     trig["mode"] = trigger_mode(entry, adapter, c, mode, path)
     trig["overrides"] = overrides(entry, ctx, adapter, path, shared=False)
-    entry["shared_overrides"] = overrides(entry, ctx, adapter, path, shared=True) if mode in ("shared_correlated", "serialized") else []
+    shared_mode = mode in ("shared_correlated", "serialized")
+    entry["shared_overrides"] = overrides(entry, ctx, adapter, path, shared=True) if shared_mode else []
+    entry["shared_schedule_overrides"] = shared_schedules(entry, ctx, adapter, c, mode) if shared_mode else []
     entry["correlation"] = corr
     entry["coexisting"] = co
     verdict = {"shared_correlated": "partitioned", "isolated_instance": "partitioned", "serialized": "shared_scan"}.get(mode, "unknown")

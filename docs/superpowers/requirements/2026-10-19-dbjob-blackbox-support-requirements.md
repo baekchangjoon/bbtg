@@ -208,6 +208,7 @@
   - (c) `isolated_instance`를 `iso_ok == false` 진입점에 강제 → 모드 유지 + 경고.
   - (d) `shared_correlated`를 상관 `none` one-time에 강제 → 모드 유지 + 경고 "거짓 실패 가능".
   - (e) `serialized`를 `rebuild-cache`에 강제 → `isolation.mode == "serialized"`, `forced == "serialized"`.
+  - (f) `shared_correlated`·`serialized`를 쓰기 불가 데이터(`java_custom`) one-time(`send-mail`)에 강제 → exit 2, 메시지 "주입 경로는 isolated_instance 만".
 - 검증 레벨: selftest + E2E-D8(e)
 
 ### REQ-320 — `trigger.mode` 판정
@@ -248,7 +249,7 @@
   - (c) Given 모든 진입점, Then `--db-scheduler.polling-interval=1s`, `--db-scheduler.delay-startup-until-context-ready=true`, `--spring.batch.job.enabled=false`, `--spring.quartz.auto-startup=false`가 있다.
   - (d) Given 외부화 비대상(`settle-cron`, `sync-schedule`), Then `--app.jobs.settle-cron=-`, `--app.dbs.sync-schedule=-`.
   - (e) Given JobRunr 외부화 대상 cron, Then `--<key>=0 0 1 1 *`. interval이면 `P365D`.
-  - (f) 공유 모드 진입점에는 `shared_overrides[]`가 같은 규칙으로 채워진다.
+  - (f) 공유 모드 진입점에는 `shared_overrides[]`가 같은 규칙으로 채워지되 외부화 dbjob 스케줄 인자는 넣지 않는다. 대신 `shared_schedule_overrides[]`에 앱의 외부화 recurring마다 `{property, entry, disable_value, target_value}`를 기록하고, `target_value`는 자신이 `serialized` recurring 대상일 때만 채운다. 합성 `shared_sut.compose_schedule_overrides(maps)`: 같은 property에서 run의 공유 진입점 자신의 `target_value`가 다른 진입점의 `disable_value`를 이기고, 그 밖은 `disable_value`다(외부화 recurring 2개가 모두 `serialized`인 selftest — 둘 다 자기 값, run에 없는 진입점은 `-`).
 - 검증 레벨: selftest + 하네스(#2)
 
 ### REQ-324 — 판정 결과 필드
@@ -892,6 +893,16 @@
   - (e) 런타임: E2E-D3·D4 각 테스트에서 0건.
 - 검증 레벨: selftest + E2E-D3·D4
 
+### REQ-405 — `--dbjob`의 외부 연동·병렬 판정 재지정
+- 유형: Functional / 우선순위: Must
+- 설명: spec §7 D1~D3의 `find-external-calls` → `inspect-batch --external-calls`와 `--parallel-override`를 `--dbjob`에도 1·2·3a와 같은 규칙으로 적용한다(Task 7 리뷰 판정 — 소유 `inspect-batch`).
+- 수용기준:
+  - (a) Given `--external-calls` 없음, Then batch-map `external_isolation == {"mode": "pending", …}`.
+  - (b) Given fixture `partner-sync` + find-external-calls JSON(`RestClient` `stub_via_wiremock`, `url_properties: ["app.partner.base-url"]`), Then `external_isolation.mode == "url_prefix"`, `url_properties == ["app.partner.base-url"]`, "아직 적용되지 않음" 경고 0건.
+  - (c) Given `--parallel-override shared_scan`, Then `parallel_safety.verdict == "shared_scan"`, `override.by == "user"`.
+  - (d) Given (b)·(c)를 저장한 뒤 인자 없이 재실행, Then 이전 override와 `external_isolation`이 보존된다.
+- 검증 레벨: selftest(`inspect-batch`)
+
 ### K. 연기·범위 제외 (🔵)
 
 ### REQ-387 — PostgreSQL run 스키마·테스트별 스키마
@@ -942,7 +953,7 @@
 | REQ-316 | 인코딩 판정 | 하네스 #4·#5, selftest `REQ-316[a-e]`, E2E-D6 | 하네스/selftest/E2E | 🔴 planned |
 | REQ-317 | 상관 판정 | selftest `REQ-317[a-e]`, 하네스 #4 | selftest/하네스 | 🔴 planned |
 | REQ-318 | 격리 판정표 | selftest `REQ-318[a-l]`, 하네스 #2~#5 | selftest/하네스 | 🔴 planned |
-| REQ-319 | 강제 플래그 | selftest `REQ-319[a-e]`, E2E-D8(e) | selftest/E2E | 🔴 planned |
+| REQ-319 | 강제 플래그 | selftest `REQ-319[a-f]`, E2E-D8(e) | selftest/E2E | 🔴 planned |
 | REQ-320 | trigger.mode | selftest `REQ-320[a-e]`, 하네스 #2·#3 | selftest/하네스 | 🔴 planned |
 | REQ-321 | 동거 잡·충돌 | selftest `REQ-321[a-e]`, E2E-D9① | selftest/E2E | 🔴 planned |
 | REQ-322 | target_reexec | selftest `REQ-322[a-e]`, E2E-D9① | selftest/E2E | 🔴 planned |
@@ -1019,6 +1030,7 @@
 | REQ-402 | picked 고착 메시지 | generate-dbjob-tests selftest `REQ-402a` | selftest | 🔴 planned |
 | REQ-403 | 영역별 기존 동작 불변 | entry_point·common_lib·check-test-code·prepare-test-env selftest `REQ-403[a-d]`(골든) | selftest | 🔴 planned |
 | REQ-404 | 주차 경쟁 사후 검사 | generate-dbjob-tests selftest `REQ-404[a-d]`, E2E-D3·D4(e) | selftest/E2E | 🔴 planned |
+| REQ-405 | --dbjob 외부 연동·병렬 재지정 | inspect-batch selftest `REQ-405[a-d]` | selftest | 🔴 planned |
 | REQ-387 | PostgreSQL 스키마 격리 | — | — | 🔵 out-of-scope |
 | REQ-388 | enqueue 잡 진입점 | — | — | 🔵 out-of-scope |
 | REQ-389 | persistent schedule | — | — | 🔵 deferred |
@@ -1028,7 +1040,7 @@
 | REQ-393 | ObjectMapper 설정 해석 | — | — | 🔵 deferred |
 | REQ-394 | PostgreSQL·MariaDB 런타임 E2E | — | — | 🔵 deferred |
 
-Coverage: 0/95 green (0%) — target 100% (대상: Must 94 + 미연기 Should 1(REQ-386) = 95; Could 3 deferred(🔵): REQ-389, 393, 394; Won't 5(🔵): REQ-387, 388, 390, 391, 392; 폐기 1: REQ-379). 완료 판정 실행은 JDK 17이며 SKIP은 green이 아니다(REQ-395).
+Coverage: 0/96 green (0%) — target 100% (대상: Must 95 + 미연기 Should 1(REQ-386) = 96; Could 3 deferred(🔵): REQ-389, 393, 394; Won't 5(🔵): REQ-387, 388, 390, 391, 392; 폐기 1: REQ-379). 완료 판정 실행은 JDK 17이며 SKIP은 green이 아니다(REQ-395).
 
 ## E2E 케이스 ↔ REQ 색인
 
@@ -1075,7 +1087,7 @@ Coverage: 0/95 green (0%) — target 100% (대상: Must 94 + 미연기 Should 1(
 - `skills/generate-dbjob-tests/selftest.py`(신규): REQ-305d, 329~334, 336, 337a~e, 338c, 341a·b·c·e·g·h(가짜 스텁), 342, 343a·b, 397, 398, 401, 402, 404a~c.
 - 확장 스위트별 담당:
   - `common_lib`: 301~303, 305a0, 309, 310, 314c, 328e(Python), 353, 403b
-  - `inspect-batch`: 304, 305a, 306, 307, 311~326(하네스 겸용 항목 포함), 314a·b·d, 399a, 400, 404d(정적 판정)
+  - `inspect-batch`: 304, 305a, 306, 307, 311~326(하네스 겸용 항목 포함), 314a·b·d, 399a, 400, 404d(정적 판정), 405
   - `prepare-test-env`: 327, 328a~d, 403d
   - `entry_point`(common_lib 내): 403a
   - `generate-scheduled-tests`: 328e(Java `TestSchema`), 338a·b, 339, 340(`InvokeLauncher` 정본 위치 — 단일 소유)
@@ -1154,3 +1166,4 @@ Claude Sonnet(C), GPT kiro gpt-5.6-terra(G), glm-5 체인 실패 → Claude Sonn
 - 2026-10-19 (3-슬롯 리뷰): 부록 D 전 건 반영. 신규 REQ-395~404(전부 Must), 하위 기준 추가(301e, 302a2·f, 305a0, 324c, 325d, 334c2, 341h, 344d~f, 348h~j, 349d, 357c, 358d·e, 360d, 361f, 362d, 363c·d, 370f, 372c, 380d, 382~384b, 386b·c). 기존 ID 재번호 없음. 분모 85 → 95. 부록 C에 3a HEAD 기준선을 기록했다. design spec §2.1·§2.3·§2.5·§2.7·§4.1·§4.2·§4.5·§6.2·§6.5·§6.6·§6.10·§9·§10.3·§11·§15를 같은 커밋에서 동기화했다.
 - 2026-10-19 (plan 3-벤더 리뷰 동기화): 완료 열거 이름을 `DONE_OK`/`DONE_ERR`/`PENDING`/`GONE`으로(REQ-331·332c·333c), REQ-301a 멤버에 `startup_fires_immediately`·`trigger_steps`, REQ-335a에 PostgreSQL 시각 형, REQ-354c psql `-tA`·`-c` 분리, REQ-395b SKIP 0 범위를 세 스위트로, REQ-396c 예시(03:30 일요일), REQ-340 소유 스위트를 `generate-scheduled-tests`로·REQ-338c를 `generate-dbjob-tests`로(매트릭스·부록 B). ID·분모 불변(95).
 - 2026-10-19 (SDD 사전 점검 동기화): REQ-341h 빈 이름(예상값, 구현 전 실측 고정), REQ-348b에 `injection_loader_ok`·`injection_override_ok`, REQ-369a 기대 집합을 `generation == supported`(8개)로, 부록 B REQ-404d 소유를 `inspect-batch`로, 부록 C 주석을 REQ-395b와 일치시켰다. ID·분모 불변(95).
+- 2026-10-20 (Task 7 리뷰 역전파): REQ-319f(쓰기 불가 데이터에 shared_correlated·serialized 강제 exit 2), REQ-323f를 `shared_schedule_overrides[]` 구조화 기록 + `compose_schedule_overrides` 합성 규칙으로 구체화, 신규 REQ-405(Must, `--dbjob`의 `--external-calls`·`--parallel-override`). 분모 95 → 96. design spec §2.6·§3.1·§3.2·§6.1·§7·§15를 같은 커밋에서 동기화했다.

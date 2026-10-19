@@ -2020,11 +2020,74 @@ _ivy = _ivp / "src/main/resources/application.yml"
 _ivy.write_text(_ivy.read_text(encoding="utf-8") + "app:\n  only:\n    every: PT1H\n", encoding="utf-8")
 check("REQ-323e: JobRunr 외부화 대상 interval → P365D", "--app.only.every=P365D" in _ov(_dj(None, "jobrunr:only", proj=_ivp, startup=_FIXTURE_STARTUP)), True)
 check("REQ-323: 앱에 없는 라이브러리 인자는 붙이지 않음", [o for o in _ov(_dj(_ST / "jobrunr-only", "jobrunr:only", startup=_FIXTURE_STARTUP)) if o.startswith("--db-scheduler.")], [])
-check("REQ-323f: 공유 모드 진입점 shared_overrides", (_COMMON | {"--jobrunr.background-job-server.enabled=false", "--app.jobs.settle-cron=-"}) <= set(_notify.get("shared_overrides") or []),
+check("REQ-323f: 공유 모드 진입점 shared_overrides(평탄 인자)", (_COMMON | {"--jobrunr.background-job-server.enabled=false"}) <= set(_notify.get("shared_overrides") or []),
       True)
+check("REQ-323f: shared_overrides 에 dbjob 외부화 스케줄 인자 없음(구조화 기록으로 분리)", [o for o in _notify.get("shared_overrides") or [] if o.startswith("--app.")], [])
+check("REQ-323f: shared_schedule_overrides 구조화 기록", sorted((r.get("property"), r.get("entry"), r.get("disable_value"), r.get("target_value"))
+                                                           for r in _notify.get("shared_schedule_overrides") or []),
+      [("app.dbs.sync-schedule", "dbscheduler:partner-sync", "-", None), ("app.jobs.settle-cron", "jobrunr:settle-daily", "-", None)])
+check("REQ-323f: 테스트별 인스턴스 진입점 shared_schedule_overrides 비어 있음", _settle.get("shared_schedule_overrides"), [])
 check("REQ-323f: 공유 SUT 에 JobRunr 서버를 켜지 않음", "--jobrunr.background-job-server.enabled=true" in (_notify.get("shared_overrides") or []), False)
 check("REQ-323f: 테스트별 인스턴스 진입점 shared_overrides 비어 있음", _settle.get("shared_overrides"), [])
 check("REQ-323: 오버라이드 키 중복 없음", [n for n in _NAMES9 if len({o.split("=", 1)[0] for o in _ov(_J[n])}) != len(_ov(_J[n]))], [])
+
+# REQ-323f 합성 규칙: 공유 대상의 자기 값이 다른 진입점의 비활성 값을 이긴다 (외부화 recurring 2개 모두 serialized)
+from common_lib import shared_sut  # noqa: E402
+_two = _pg_copy(_FX)
+(_two / "src/main/java/com/example/dbjob/tasks/OtherSyncTaskConfig.java").write_text(
+    (_two / "src/main/java/com/example/dbjob/tasks/PartnerSyncTaskConfig.java").read_text(encoding="utf-8")
+    .replace("PartnerSyncTaskConfig", "OtherSyncTaskConfig").replace("partnerSync(", "otherSync(").replace('"partner-sync"', '"other-sync"')
+    .replace("app.dbs.sync-schedule", "app.dbs.other-schedule"), encoding="utf-8")
+_twy = _two / "src/main/resources/application.yml"
+_twy.write_text(_twy.read_text(encoding="utf-8").replace('  dbs:\n', '  dbs:\n    other-schedule: "FIXED_DELAY|7200s"\n'), encoding="utf-8")
+_ps2 = _dj(None, "dbscheduler:partner-sync", proj=_two, startup=_FIXTURE_STARTUP)
+_os2 = _dj(None, "dbscheduler:other-sync", proj=_two, startup=_FIXTURE_STARTUP)
+check("REQ-323f: 외부화 recurring 2개 모두 serialized", (_iso(_ps2), _iso(_os2)), (("serialized", "db"), ("serialized", "db")))
+check("REQ-323f: 자기 기록에만 target_value", sorted((r["entry"], r["target_value"]) for r in _ps2.get("shared_schedule_overrides") or []),
+      [("dbscheduler:other-sync", None), ("dbscheduler:partner-sync", "FIXED_DELAY|86400s"), ("jobrunr:settle-daily", None)])
+_m2 = [dict(_ps2, name="dbscheduler:partner-sync"), dict(_os2, name="dbscheduler:other-sync")]
+_args2, _warn2 = shared_sut.compose_schedule_overrides(_m2)
+check("REQ-323f: 합성 — 두 공유 대상 모두 자기 값, 비대상은 비활성", (sorted(_args2), _warn2),
+      (sorted(["--app.dbs.sync-schedule=FIXED_DELAY|86400s", "--app.dbs.other-schedule=FIXED_DELAY|86400s", "--app.jobs.settle-cron=-"]), []))
+_args1, _ = shared_sut.compose_schedule_overrides(_m2[:1])
+check("REQ-323f: 합성 — run 에 없는 진입점의 스케줄은 비활성", sorted(_args1),
+      sorted(["--app.dbs.sync-schedule=FIXED_DELAY|86400s", "--app.dbs.other-schedule=-", "--app.jobs.settle-cron=-"]))
+check("REQ-323f: 합성 — 공유 one-time 만 있으면 전부 비활성", sorted(shared_sut.compose_schedule_overrides([_notify])[0]),
+      ["--app.dbs.sync-schedule=-", "--app.jobs.settle-cron=-"])
+check("REQ-323f: 합성 — 같은 키 다른 target_value 는 첫 값 + 경고",
+      (lambda r: (r[0], len(r[1])))(shared_sut.compose_schedule_overrides([
+          {"name": "a", "shared_schedule_overrides": [{"property": "k", "entry": "a", "disable_value": "-", "target_value": "X"}]},
+          {"name": "b", "shared_schedule_overrides": [{"property": "k", "entry": "b", "disable_value": "-", "target_value": "Y"}]}])),
+      (["--k=X"], 1))
+
+# REQ-319f: 쓰기 불가 데이터(주입 경로)에 shared_correlated·serialized 강제 → exit 2
+for _fm in ("shared_correlated", "serialized"):
+    _p319f = _copy_project(_FX)
+    _stage_dbjob_startup(_p319f, _FIXTURE_STARTUP)
+    _r319f = _ib("--path", str(_p319f), "--dbjob", "dbscheduler:send-mail", "--dbjob-isolation", _fm, "--no-save")
+    check("REQ-319f: java_custom 에 %s 강제 → exit 2" % _fm, (_r319f.returncode, "주입 경로는 isolated_instance 만" in _r319f.stderr), (2, True))
+
+# REQ-405: --external-calls·--parallel-override 를 --dbjob 에도 적용 (spec §7 D3)
+_FEC = {"class": "PartnerClient", "external_calls": [],
+        "di_dependencies": [{"type": "RestClient", "class": "RestClient", "fqn": "org.springframework.web.client.RestClient", "field_name": "client",
+                             "test_strategy": "stub_via_wiremock", "url_properties": ["app.partner.base-url"]}]}
+_fec_path = Path(tempfile.mkdtemp(prefix="ib-fec-")) / "fec-partner-sync.json"
+_fec_path.write_text(json.dumps(_FEC), encoding="utf-8")
+check("REQ-405a: 기본 external_isolation pending", (_psync.get("external_isolation") or {}).get("mode"), "pending")
+_d405 = _dj(_FX, "dbscheduler:partner-sync", startup=_FIXTURE_STARTUP, extra=["--external-calls", str(_fec_path)])
+check("REQ-405b: --external-calls 병합(url_prefix)", ((_d405.get("external_isolation") or {}).get("mode"), (_d405.get("external_isolation") or {}).get("url_properties")),
+      ("url_prefix", ["app.partner.base-url"]))
+check("REQ-405b: 미적용 경고 없음", any("아직 적용되지 않음" in w for w in _d405.get("warnings", [])), False)
+_d405c = _dj(_FX, "dbscheduler:notify-user", startup=_FIXTURE_STARTUP, extra=["--parallel-override", "shared_scan"])
+check("REQ-405c: --parallel-override 적용", ((_d405c.get("parallel_safety") or {}).get("verdict"), ((_d405c.get("parallel_safety") or {}).get("override") or {}).get("by")),
+      ("shared_scan", "user"))
+_p405 = _copy_project(_FX)
+_stage_dbjob_startup(_p405, _FIXTURE_STARTUP)
+_ib("--path", str(_p405), "--dbjob", "dbscheduler:partner-sync", "--parallel-override", "shared_scan", "--external-calls", str(_fec_path))
+_r405d = _ib("--path", str(_p405), "--dbjob", "dbscheduler:partner-sync", "--no-save")
+_d405d = json.loads(_r405d.stdout) if _r405d.returncode == 0 else {}
+check("REQ-405d: 재실행 시 이전 override·external_isolation 보존", ((_d405d.get("parallel_safety") or {}).get("verdict"), (_d405d.get("external_isolation") or {}).get("mode")),
+      ("shared_scan", "url_prefix"))
 
 # REQ-326 프로브 반영 재판정
 _d326a = _dj(_FX, "jobrunr:settle-daily", startup=_startup_with("jobrunr", nudge_ok=False))

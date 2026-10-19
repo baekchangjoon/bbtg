@@ -126,18 +126,16 @@ def main(argv=None):
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(1)
     prev = out_dir / (job["file_stem"] + ".json")
-    if prev.exists() and not a.dbjob:                                   # Fast path: 이전 override / external_isolation 보존
+    if prev.exists():                                                   # Fast path: 이전 override / external_isolation 보존 (dbjob 포함, REQ-405d)
         old = json.loads(prev.read_text(encoding="utf-8"))
         ov = (old.get("parallel_safety") or {}).get("override")
         if ov and not a.parallel_override:
             job["parallel_safety"] = safety.apply_override(job["parallel_safety"], ov["verdict"] + (":" + ov["key"] if ov.get("key") else ""))
         if (old.get("external_isolation") or {}).get("mode") not in (None, "pending") and not a.external_calls:
             job["external_isolation"] = old["external_isolation"]
-    if a.dbjob and (a.parallel_override or a.external_calls):          # 병렬 판정·외부 연동 병합은 Task 7(dbjob_judge) 범위 — 1부는 무시하고 알린다
-        job["warnings"].append("--parallel-override / --external-calls 는 --dbjob 에 아직 적용되지 않음 (무시)")
-    elif a.parallel_override:
+    if a.parallel_override:                                             # 모든 kind 공통 (dbjob 포함, REQ-405c)
         job["parallel_safety"] = safety.apply_override(job["parallel_safety"], a.parallel_override)
-    if a.external_calls and not a.dbjob:
+    if a.external_calls:                                                # find-external-calls 산출물 병합 (dbjob 포함, spec §7 D3·REQ-405b)
         fec = json.loads(Path(a.external_calls).read_text(encoding="utf-8"))
         job["external_isolation"] = safety.merge_external_isolation(job, fec, a.external_calls)
     print(json.dumps(job, ensure_ascii=False, indent=2))

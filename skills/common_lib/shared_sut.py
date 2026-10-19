@@ -5,7 +5,7 @@ run-listener-tests(3a)와 run-dbjob-tests(3b)가 함께 쓴다. 3a 는 같은 �
 가짜 docker(PATH) 방식이 그대로 동작한다. 브로커·리스너 고유 단계(LAG 경고, 토픽 사전 생성, 브로커 자원 정리·목록)는 실행기에 남고,
 `teardown(st, hooks)`·`run_entry(main_fn, st, hooks)` 의 훅으로 끼어든다.
 
-  · 입력 해석: option_key, merge_sut_args, rewrite_db, parse_db_url, compose_config, service_env, literal, published_ports, host_port,
+  · 입력 해석: option_key, merge_sut_args, compose_schedule_overrides, rewrite_db, parse_db_url, compose_config, service_env, literal, published_ports, host_port,
     port_open, load_json_artifact, schema_sys_props, ddl_files_for, db_exec_command
   · 실행 상태·출력: SharedState, fail, interrupt_once, run_cmd, container_state, logs_tail, diagnostic_lines, run_tests_interruptible, step
   · 공유 SUT: up_base_services, create_run_schema, start_shared, report_shared_exit, stop_shared, merge_coverage
@@ -67,6 +67,41 @@ def merge_sut_args(base_args: list, maps: list, props) -> tuple:
     for p in props or []:
         add(p if p.startswith("--") else "--" + p, "--prop", replace=True)
     return out, warns
+
+
+def compose_schedule_overrides(maps: list) -> tuple:
+    """공유 SUT 의 외부화 스케줄 인자(3b spec §2.6·§3.2 합성 규칙, REQ-323f). maps 의 `shared_schedule_overrides[]`
+    `{property, entry, disable_value, target_value}` 를 property 별로 모은다.
+
+    1. 그 property 의 기록 중 `target_value` 가 있고 `entry` 가 이 run 의 공유 진입점(maps 의 name)이면 → `--<property>=<target_value>`
+       (공유 대상의 자기 값이 다른 진입점의 비활성 값을 이긴다). 서로 다른 target_value 가 둘 이상이면 먼저 나온 값 + 경고.
+    2. 그 밖은 `disable_value` 가 있으면 → `--<property>=<disable_value>`, 없으면 인자 없음.
+    출력 순서는 property 첫 등장 순. Returns: (args, warnings)"""
+    names = {m.get("name") for m in maps}
+    order, records = [], {}
+    for m in maps:
+        for rec in m.get("shared_schedule_overrides") or []:
+            prop = rec.get("property")
+            if not prop:
+                continue
+            if prop not in records:
+                order.append(prop)
+                records[prop] = []
+            records[prop].append(rec)
+    args, warns = [], []
+    for prop in order:
+        recs = records[prop]
+        owners = [r for r in recs if r.get("target_value") is not None and r.get("entry") in names]
+        if owners:
+            values = list(dict.fromkeys(r["target_value"] for r in owners))
+            if len(values) > 1:
+                warns.append("공유 SUT 스케줄 %s: 대상 값 충돌 %s — %s 사용" % (prop, values, values[0]))
+            args.append("--%s=%s" % (prop, values[0]))
+            continue
+        disable = next((r.get("disable_value") for r in recs if r.get("disable_value") is not None), None)
+        if disable is not None:
+            args.append("--%s=%s" % (prop, disable))
+    return args, warns
 
 
 def rewrite_db(url: str, name: str) -> str:

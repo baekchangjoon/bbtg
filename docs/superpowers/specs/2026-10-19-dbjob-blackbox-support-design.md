@@ -213,6 +213,8 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = FALSE
 ### 2.6 SUT 프로퍼티 오버라이드
 
 어댑터가 역할(대상·공유·주입)별로 만들고, `inspect-batch`가 batch-map `trigger.overrides[]`(테스트별 SUT)와 `shared_overrides[]`(공유 SUT)에 기록한다. 실행기와 `DbJobEnv`는 이 목록을 그대로 붙인다.
+- **공유 SUT의 외부화 dbjob 스케줄은 평탄 인자가 아니라 구조화 기록이다(Task 7 리뷰 판정).** 한 진입점은 다른 진입점이 공유 대상인지 모르므로, `shared_overrides[]`에는 외부화 dbjob 스케줄 인자를 넣지 않고 batch-map `shared_schedule_overrides[]`에 앱의 외부화 recurring마다 `{property, entry, disable_value, target_value}`를 1건씩 기록한다. `target_value`는 그 진입점 **자신**이 공유 SUT에서 트리거되는 recurring 대상(`serialized`)일 때만 채우고(`target_schedule_override`), 그 밖은 `null`이다.
+- **합성 규칙**(`common_lib/shared_sut.compose_schedule_overrides(maps)`, 실행기 Task 14가 공유 SUT 인자에 붙인다): property별로 ① `target_value`가 있고 `entry`가 이번 run의 공유 진입점이면 `--<property>=<target_value>`(공유 대상의 자기 값이 다른 진입점의 비활성 값을 이긴다 — 서로 다른 값이 둘 이상이면 먼저 나온 값 + 경고), ② 그 밖은 `disable_value`가 있으면 `--<property>=<disable_value>`, ③ 없으면 인자 없음. 나머지 공유 인자는 `shared_overrides[]` 합집합(`merge_sut_args`)이다.
 
 | 어댑터 | 역할 | 인자 |
 |---|---|---|
@@ -269,6 +271,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = FALSE
 - 강제 플래그 `inspect-batch --dbjob-isolation shared_correlated|isolated_instance|serialized`(3a처럼 별도 플래그, `--dbjob` 없이 주면 exit 2):
   - `shared_correlated`를 recurring에 강제하면 거부(exit 2, "recurring 은 tid 상관 불가")다.
   - `serialized`를 `cap.retriggerable_in_same_instance == false`인 진입점(현재 `jobrunr.recurring`)에 강제하면 거부(exit 2, R1)다.
+  - `shared_correlated`·`serialized`를 쓰기 불가 데이터(`cap.data_writable(data.encoding) == false`, 현재 `java_custom`) one-time에 강제하면 거부(exit 2, "주입 경로는 isolated_instance 만 가능")다. DB 경로로 행을 만들 수 없다(Task 7 리뷰 판정, REQ-319f).
   - `isolated_instance`를 `!iso_ok`에 강제하면 경고와 함께 유지한다.
   - `shared_correlated`를 상관 `none`에 강제하면 "거짓 실패 가능" 경고와 함께 유지한다.
 - 런타임 스키마 권한은 실행기 precheck가 확인한다. 권한이 없으면 `isolated_instance` 테스트가 있는 run은 exit 3이다. 이때 `inspect-batch --dbjob-isolation serialized`로 다시 판정하라고 안내한다(`jobrunr.recurring`은 대안 없음).
@@ -281,7 +284,7 @@ DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = FALSE
 `run-dbjob-tests`가 테스트 JVM보다 먼저 1개를 띄우고 마지막에 내린다. 수명주기 코드는 `common_lib/shared_sut.py`(§6.10)를 쓴다.
 
 1. run 스키마 `<base>_T<runId>dbj`를 만든다(R5). 레지스트리 `+`를 CREATE보다 먼저 쓰고, GRANT를 한 뒤 DDL을 적용한다(§6.7 DDL 전략).
-2. `docker compose run -d --name bbtg-<RUN>-dbjob --label bbtg.run=<RUN> -e JAVA_TOOL_OPTIONS=<jacoco> dbjob --spring.datasource.url=<run 스키마> <shared_overrides 합집합> <--prop>`으로 띄운다.
+2. `docker compose run -d --name bbtg-<RUN>-dbjob --label bbtg.run=<RUN> -e JAVA_TOOL_OPTIONS=<jacoco> dbjob --spring.datasource.url=<run 스키마> <shared_overrides 합집합> <compose_schedule_overrides 결과(§2.6 합성 규칙)> <--prop>`으로 띄운다.
 3. **준비 게이트**(필수, 시한 `--ready-timeout` 기본 120초, 폴링 1초). 전부 성립해야 테스트를 시작한다.
    - ① 컨테이너 `running`(매 루프 확인 — 죽으면 즉시 exit 3 + 로그 tail)
    - ② 로그에 `Started … in N seconds`(2차 `parse_started_seconds`)
@@ -510,7 +513,10 @@ batch-map 예시(공유 상관 one-time):
               "schedule": null, "overrides": ["--db-scheduler.polling-interval=1s", "--db-scheduler.delay-startup-until-context-ready=true",
               "--jobrunr.background-job-server.enabled=false", "--jobrunr.dashboard.enabled=false", "--jobrunr.miscellaneous.allow-anonymous-data-usage=false",
               "--spring.batch.job.enabled=false", "--spring.quartz.auto-startup=false", "--app.dbs.sync-schedule=-", "--app.jobs.settle-cron=-"]},
-  "shared_overrides": ["…(trigger.overrides 와 같은 규칙, 공유 SUT 용)"],
+  "shared_overrides": ["…(trigger.overrides 와 같은 규칙, 공유 SUT 용 — 외부화 dbjob 스케줄 인자 제외)"],
+  "shared_schedule_overrides": [{"property": "app.dbs.sync-schedule", "entry": "dbscheduler:partner-sync", "disable_value": "-", "target_value": null},
+                                {"property": "app.jobs.settle-cron", "entry": "jobrunr:settle-daily", "disable_value": "-", "target_value": null}],
+  "external_isolation": {"mode": "pending", "url_properties": [], "source": null},
   "start_method": {"class": "com.example.dbjob.service.NotifyService", "method": "notify", "signature": "void notify(String)", "lambda": true, "async": false, "transactional": true},
   "data": {"encoding": "java_builtin", "class": "java.lang.String", "fields": [], "serializer": "java"},
   "failure_handler": {"kind": "retry_later", "delay_seconds": 300, "source": "default"},
@@ -703,7 +709,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py \
 
 1. **Pre-Step**(C-I6 순서): `prepare-test-env --write-ddl docker/init-db`(`dbjob`/`dbjob-isolated`, `04-dbscheduler-<db>.sql`) → `inspect-batch --list` + 진입점마다 잠정 `inspect-batch --dbjob <lib>:<id>`(`version.confirmed=false`) → 패키징 → `run-dbjob-tests --build-override`(주입 대상이 있거나 혼합 실행이면) → `run-dbjob-tests --probe-startup`(잠정 batch-map에서 프로브 대상 선택).
 2. **D0** 진입점마다 `inspect-batch --dbjob <lib>:<id>`를 **다시** 실행해 확정한다(프로브의 버전·`nudge_ok`·`injection_*`·`far_future` 반영, `version.confirmed=true`). `generation: unsupported`면 사유를 보고하고 그 진입점은 건너뛴다. `pending_choice`면 확인 질문(무응답이면 `serialized`).
-3. **D1~D3** 1·2·3a와 같다: `scan-test-assets --entry`, `inspect-stack`, `plan-tests --entry-kind dbjob`, `dependency-map --entry-kind dbjob`, `find-external-calls` → `inspect-batch --external-calls`, `derive-test-data`.
+3. **D1~D3** 1·2·3a와 같다: `scan-test-assets --entry`, `inspect-stack`, `plan-tests --entry-kind dbjob`, `dependency-map --entry-kind dbjob`, `find-external-calls` → `inspect-batch --external-calls`, `derive-test-data`. `--dbjob`에서도 `--external-calls`는 `external_isolation`을, `--parallel-override`는 `parallel_safety`를 1·2·3a와 같은 규칙으로 병합하고, 재실행 시 이전 값을 보존한다(REQ-405).
 4. **D4** 코드 생성: 템플릿 복사(진입점들의 `adapter_java_class`에 해당하는 어댑터만), 클래스 `{Pascal}DbJobBlackBoxTest`, `sql/{file_stem}-setup.sql`/`-teardown.sql`(공유 모드는 tid 범위 DELETE), `wiremock/{file_stem}-…json`, 데이터는 리터럴 JSON 텍스트 블록 또는 `JavaSerial.of(…)`.
 5. **D5** `check-test-code --profile dbjob --batch-map …`.
 6. **D6** `run-dbjob-tests …` → `assess-coverage` → `assess-mutation`(`--restart-cmd "docker compose … build dbjob dbjob-isolated"`, `--test-cmd "… run-dbjob-tests … --no-coverage"`).
@@ -1051,3 +1057,11 @@ plan 3-벤더 리뷰(GPT·glm-5·Claude Sonnet)가 spec 내용을 바꾼 항목�
 | #18 | §2.7 ⑤ `injection_loader_ok`·`injection_override_ok` |
 | #23 | §2.3 빈 이름(예상값, 구현 전 실측 고정) |
 | #26 | §2.3 `BbtgOverrideConfig` 근거 서술(target 미지정 → InvalidTarget) |
+
+### 5라운드 (Task 7 리뷰 역전파, 2026-10-20)
+
+| 판정 | spec 변경 |
+|---|---|
+| 쓰기 불가 데이터 강제 거부 | §3.1 강제 플래그 — `java_custom`에 `shared_correlated`·`serialized` 강제 exit 2 (REQ-319f) |
+| `--external-calls`·`--parallel-override` 소유 | §7 D1~D3 — `--dbjob`에도 병합·보존 (REQ-405) |
+| 공유 SUT 스케줄 합성 | §2.6 `shared_schedule_overrides[]` 구조화 기록 + 합성 규칙, §3.2 ②, §6.1 예시 (REQ-323f) |
