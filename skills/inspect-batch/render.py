@@ -127,7 +127,39 @@ def _listener_markdown(job: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+def _dbjob_markdown(job: dict) -> str:
+    """DB 저장 잡 진입점 (kind db_job) 의 batch-map Markdown — 어댑터·버전·트리거·시작 메서드·데이터·격리·경고."""
+    t, sm, d = job.get("trigger") or {}, job.get("start_method") or {}, job.get("data") or {}
+    v, iso, inj = job.get("version") or {}, job.get("isolation") or {}, job.get("injection") or {}
+    L = ["# %s Batch Map" % job.get("name"), "", "- kind: db_job", "- lib: %s" % job.get("lib"),
+         "- adapter: %s (%s)" % (job.get("adapter"), job.get("adapter_java_class")),
+         "- version: %s (source=%s, confirmed=%s)" % (v.get("value"), v.get("source"), v.get("confirmed")),
+         "- source_file: %s" % job.get("source_file"), "- file_stem: %s" % job.get("file_stem"),
+         "- start_method: %s.%s (lambda=%s, async=%s, transactional=%s)" % (sm.get("class"), sm.get("method"), sm.get("lambda"), sm.get("async"), sm.get("transactional")),
+         "- generation: %s%s" % (job.get("generation"), (" — " + "; ".join(job.get("generation_reasons") or [])) if job.get("generation_reasons") else ""), ""]
+    sch = t.get("schedule") or {}
+    L += ["## 트리거", ""]
+    L += _table(["항목", "값"], [["kind", t.get("kind")], ["path", t.get("path")], ["mode", t.get("mode")], ["job_retries", t.get("job_retries")],
+                               ["schedule.raw", sch.get("raw")], ["schedule.resolved", sch.get("resolved")], ["schedule.effective", sch.get("effective")],
+                               ["externalized", sch.get("externalized")], ["property", sch.get("property")],
+                               ["parsed.kind", (sch.get("parsed") or {}).get("kind")], ["zone", sch.get("zone")]])
+    if t.get("overrides"):
+        L += ["", "SUT 오버라이드:", ""] + ["- `%s`" % o for o in t["overrides"]]
+    L += ["", "## 데이터", ""]
+    L += _table(["항목", "값"], [["encoding", d.get("encoding")], ["class", d.get("class")], ["type", d.get("type")], ["serializer", d.get("serializer")]])
+    L += ["", "## 저장소 meta", ""]
+    L += _table(["항목", "값"], [["tables", ", ".join("%s=%s" % kv for kv in ((job.get("meta") or {}).get("tables") or {}).items())],
+                               ["far_future", (job.get("meta") or {}).get("far_future")]])
+    L += ["", "## 격리", "", "- mode: %s" % iso.get("mode"), "- forced: %s" % (iso.get("forced") or "-"),
+          "- injection: supported=%s launcher_class=%s" % (inj.get("supported"), inj.get("launcher_class") or "-"), ""]
+    L += ["## 경고", ""]
+    L += ["- %s" % w for w in job.get("warnings", [])] or ["- 없음"]
+    return "\n".join(L) + "\n"
+
+
 def to_markdown(job: dict) -> str:
+    if job.get("kind") == "db_job":
+        return _dbjob_markdown(job)
     if job.get("kind") in ("scheduled_method", "quartz_job"):
         return _scheduled_markdown(job)
     if job.get("kind") == "message_listener":

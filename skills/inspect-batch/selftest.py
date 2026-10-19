@@ -1508,6 +1508,305 @@ check("REQ-209e: 미해석 상수 ackMode → 경고 + poll_only(보수적)", (_
 _md = render.to_markdown(_jo) if _jo.get("kind") else ""
 check("REQ-215b: render.to_markdown 리스너 섹션(목적지·group·격리·완료·상관)", all(h in _md for h in ("## 목적지", "## 격리", "## 완료 장벽", "## tid 상관", "orderId", "shared_correlated")), True)
 
+# -*- coding: utf-8 -*-
+# ─── DB 저장 잡(3b차) 탐지·버전·설정 해석·인코딩 (REQ-306~316, 399, 400) ─────────────────
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import json  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+_FX = _REPO / "tests/springboot-dbjob"
+_ST = _REPO / "tests/validate-fixtures/dbjob-static"
+_FIXTURE_STARTUP = json.loads((_FX / ".bbtg-fixture/dbjob-startup.json").read_text(encoding="utf-8"))
+_PG_FAKE = _REPO / "skills/common_lib/selftest_support/fake_dbjob"          # application.yml 의 datasource url 이 jdbc:postgresql
+sys.path.insert(0, str(_REPO / "skills/common_lib/selftest_support/fake_dbjob"))
+
+
+def _ib(*args):
+    return subprocess.run([sys.executable, str(_SKILL / "cli.py")] + list(args), capture_output=True, text=True, timeout=300)
+
+
+def _ib_inproc(*args):
+    spec = importlib.util.spec_from_file_location("ib_cli_inproc", _SKILL / "cli.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            mod.main(list(args))
+            rc = 0
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def _copy_project(src):
+    d = Path(tempfile.mkdtemp(prefix="ib-dbjob-"))
+    shutil.copytree(src, d / "p", ignore=shutil.ignore_patterns("target", ".bbtg"))
+    return d / "p"
+
+
+def _stage_dbjob_startup(proj, startup):
+    env = Path(proj) / ".bbtg/artifacts/test-env"
+    env.mkdir(parents=True, exist_ok=True)
+    text = startup if isinstance(startup, str) else json.dumps(startup)
+    (env / "dbjob-startup.json").write_text(text, encoding="utf-8")
+
+
+def _dbjob(path, name, profiles=(), startup=None, extra=(), inproc=False, proj=None):
+    """임시 사본에 dbjob-startup.json 을 놓고 --dbjob 을 실행해 JSON 을 돌려준다(실패하면 {"_error": …} — 나머지 check 가 돌도록)."""
+    proj = proj or _copy_project(path)
+    if startup is not None:
+        _stage_dbjob_startup(proj, startup)
+    args = ["--path", str(proj), "--dbjob", name, "--no-save"] + sum((["--spring-profile", p] for p in profiles), []) + list(extra)
+    if inproc:
+        rc, out, err = _ib_inproc(*args)
+    else:
+        r = _ib(*args)
+        rc, out, err = r.returncode, r.stdout, r.stderr
+    if rc != 0:
+        return {"_error": "inspect-batch rc=%d: %s" % (rc, err[-400:])}
+    return json.loads(out)
+
+
+def _reasons(path, name, **kw):
+    d = _dbjob(path, name, **kw)
+    return d.get("generation_reasons", [d.get("_error")])
+
+
+@contextlib.contextmanager
+def _registered(cls):
+    from common_lib.dbjob_adapters import registry
+    registry.register(cls)
+    try:
+        yield
+    finally:
+        registry.unregister(cls.id)
+
+
+def _startup_with(lib, **changes):
+    libs = dict(_FIXTURE_STARTUP["libs"])
+    libs[lib] = dict(libs[lib], **changes)
+    return dict(_FIXTURE_STARTUP, libs=libs)
+
+
+def _list_rows(path, extra=()):
+    r = _ib("--path", str(path), "--list", "--no-save", *extra)
+    return r, [json.loads(l.strip().rstrip(",")) for l in r.stdout.splitlines() if '"kind": "db_job"' in l]
+
+
+def _by_name(rows):
+    return {x["name"]: x for x in rows}
+
+
+_r, _rows = _list_rows(_FX)
+check("REQ-311a/312a: db_job 9행", sorted(x["name"] for x in _rows), sorted([
+    "jobrunr:settle-daily", "jobrunr:weekly-report", "jobrunr:chain-kickoff", "jobrunr:heartbeat",
+    "dbscheduler:purge-expired", "dbscheduler:partner-sync", "dbscheduler:notify-user", "dbscheduler:send-mail", "dbscheduler:rebuild-cache"]))
+check("REQ-314a: --list 열", all(set(x) >= {"kind", "name", "lib", "adapter", "trigger.kind", "trigger.path", "isolation.mode", "generation"} for x in _rows) and bool(_rows), True)
+_rb = _by_name(_rows)
+check("REQ-314a: 행 값(lib·adapter·trigger.kind·generation)",
+      [(_rb.get(n, {}).get("lib"), _rb.get(n, {}).get("adapter"), _rb.get(n, {}).get("trigger.kind"), _rb.get(n, {}).get("generation"))
+       for n in ("jobrunr:settle-daily", "dbscheduler:notify-user", "dbscheduler:purge-expired")],
+      [("jobrunr", "jobrunr_v9", "jobrunr.recurring", "supported"), ("dbscheduler", "dbscheduler_v16", "dbscheduler.onetime", "supported"),
+       ("dbscheduler", "dbscheduler_v16", "dbscheduler.recurring", "supported")])
+check("REQ-314b: kinds.db_job == 9 (fixture)", json.loads(_r.stdout).get("kinds", {}).get("db_job") if _r.returncode == 0 else None, 9)
+check("REQ-314b: 3a fixture 에 db_job 키 없음", "db_job" in json.loads(_ib("--path", str(_REPO / "tests/springboot-listener"), "--list", "--no-save").stdout)["kinds"], False)
+check("REQ-314b: 1차 fixture 에도 db_job 키 없음",
+      "db_job" in json.loads(_ib("--path", str(_REPO / "tests/springboot-batch"), "--list", "--no-save").stdout)["kinds"] if (_REPO / "tests/springboot-batch").exists() else False, False)
+check("REQ-314d: --dbjob-isolation 단독 exit 2", _ib("--path", str(_FX), "--list", "--dbjob-isolation", "serialized").returncode, 2)
+check("REQ-314d: --dbjob-isolation 은 --dbjob 과 함께면 허용", _dbjob(_FX, "jobrunr:settle-daily", extra=["--dbjob-isolation", "serialized"]).get("kind"), "db_job")
+
+# REQ-306 버전 결정
+_v = _dbjob(_FX, "jobrunr:settle-daily").get("version")
+check("REQ-306a: pom 프로퍼티 참조 → build", _v, {"value": "9.0.1", "source": "build", "confirmed": False})
+_gr = _copy_project(_ST / "gradle-catalog")
+(_gr / "gradle/libs.versions.toml").unlink()
+(_gr / "build.gradle").write_text("plugins {\n    id 'java'\n    id 'org.springframework.boot' version '3.5.16'\n}\ndependencies {\n"
+                                  "    implementation \"com.github.kagkarlsson:db-scheduler-spring-boot-starter:16.12.0\"\n}\n", encoding="utf-8")
+check("REQ-306b: build.gradle 좌표", _dbjob(None, "dbscheduler:catalog", proj=_gr).get("version"), {"value": "16.12.0", "source": "build", "confirmed": False})
+check("REQ-306c: libs.versions.toml 카탈로그", _dbjob(_ST / "gradle-catalog", "dbscheduler:catalog").get("version"), {"value": "16.12.0", "source": "build", "confirmed": False})
+_p901 = _startup_with("jobrunr", version="9.0.1")
+_d306 = _dbjob(_ST / "jr900", "jobrunr:ver", startup=_p901)
+check("REQ-306d: 빌드 9.0.0 vs 프로브 9.0.1", _d306.get("version"), {"value": "9.0.1", "source": "probe", "confirmed": True})
+check("REQ-306d: 경고 '실측 우선'", any("실측 우선" in w for w in _d306.get("warnings", [])), True)
+
+# REQ-307 registry.select
+_d307a = _dbjob(_FX, "jobrunr:settle-daily")
+check("REQ-307a: 9.0.1 → jobrunr_v9 + unverified 경고 없음", (_d307a.get("adapter"), any("adapter_unverified_minor" in w for w in _d307a.get("warnings", []))), ("jobrunr_v9", False))
+_d307b = _dbjob(_ST / "jr91", "jobrunr:ver")
+check("REQ-307b: 9.1.0 → jobrunr_v9 + 경고 + supported", (_d307b.get("adapter"), any("adapter_unverified_minor" in w for w in _d307b.get("warnings", [])), _d307b.get("generation")),
+      ("jobrunr_v9", True, "supported"))
+_d307c = _dbjob(_ST / "jr10", "jobrunr:ver")
+check("REQ-307c: 10.0.0 → unsupported_version", (_d307c.get("generation"), (_d307c.get("generation_reasons") or [""])[0].startswith("unsupported_version: jobrunr 10.0.0")), ("unsupported", True))
+_p10 = _startup_with("jobrunr", version="10.0.0", adapter="jobrunr_v9", nudge_ok=True)
+_d307d = _dbjob(_ST / "jr10", "jobrunr:ver", startup=_p10, extra=["--adapter", "jobrunr=jobrunr_v9"])
+check("REQ-307d: 범위 밖 + 강제 + 같은 id 실측 nudge_ok → 허용 + 경고",
+      (_d307d.get("generation"), any("forced_adapter" in w for w in _d307d.get("warnings", []))), ("supported", True))
+_d307e = _dbjob(_ST / "jr10", "jobrunr:ver", extra=["--adapter", "jobrunr=jobrunr_v9"])
+check("REQ-307e: 실측 기록 없음 → unsupported + --probe-startup --adapter 안내",
+      (_d307e.get("generation"), any("--probe-startup --adapter" in r for r in _d307e.get("generation_reasons", []))), ("unsupported", True))
+_d307f = _dbjob(_ST / "boot4", "jobrunr:b4")
+_r307f, _rows307f = _list_rows(_ST / "boot4")
+check("REQ-307f: Boot 4 → --list 등재 + unsupported_version: spring-boot 4",
+      (_by_name(_rows307f).get("jobrunr:b4", {}).get("generation"), (_d307f.get("generation_reasons") or [""])[0].startswith("unsupported_version: spring-boot 4")), ("unsupported", True))
+_nov = _copy_project(_ST / "jr900")
+(_nov / "pom.xml").write_text("<project><parent><artifactId>spring-boot-starter-parent</artifactId><version>3.5.16</version></parent></project>", encoding="utf-8")
+_d307g = _dbjob(None, "jobrunr:ver", proj=_nov)
+check("REQ-307g: 버전 미상 → 잠정 최신 어댑터 + confirmed false + 경고",
+      (_d307g.get("adapter"), (_d307g.get("version") or {}).get("confirmed"), any("version_unknown" in w for w in _d307g.get("warnings", []))), ("jobrunr_v9", False, True))
+
+# REQ-311 JobRunr 탐지
+_d311 = _dbjob(_FX, "jobrunr:settle-daily")
+check("REQ-311b: file_stem·pascal_name·start_method",
+      (_d311.get("file_stem"), _d311.get("pascal_name"), _d311.get("kind"), _d311.get("lib"), _d311.get("adapter_java_class"),
+       (_d311.get("start_method") or {}).get("class"), (_d311.get("start_method") or {}).get("method")),
+      ("jobrunr-settle-daily", "JobrunrSettleDaily", "db_job", "jobrunr", "JobRunr9Adapter", "com.example.dbjob.jobs.SettlementJobs", "settleDaily"))
+_d311c = _dbjob(_ST / "dynamic", "jobrunr:dyn-a")
+check("REQ-311c: scheduleRecurrently 람다 → svc.run, lambda true",
+      ((_d311c.get("start_method") or {}).get("class"), (_d311c.get("start_method") or {}).get("method"), (_d311c.get("start_method") or {}).get("lambda")),
+      ("com.example.stat.DynService", "run", True))
+_sch311 = (_d311.get("trigger") or {}).get("schedule") or {}
+check("REQ-311d: 외부화 cron 기록", (_sch311.get("externalized"), _sch311.get("property"), _sch311.get("raw")), (True, "app.jobs.settle-cron", "${app.jobs.settle-cron}"))
+check("REQ-311d: schedule.effective(대상 오버라이드)·parsed", (_sch311.get("effective"), (_sch311.get("parsed") or {}).get("kind"), (_sch311.get("parsed") or {}).get("cron6")),
+      ("0 0 1 1 *", "cron", ["0 0 2 * * *"]))
+check("REQ-311d: 하드코딩은 effective == raw", ((_dbjob(_FX, "jobrunr:weekly-report").get("trigger") or {}).get("schedule") or {}).get("effective"), "0 3 * * MON")
+check("REQ-311: job_retries 리터럴(@Job(retries=2))", (_dbjob(_FX, "jobrunr:weekly-report").get("trigger") or {}).get("job_retries"), 2)
+check("REQ-311: 5필드 cron 이 아닌 interval 도 parsed", ((_dbjob(_FX, "jobrunr:chain-kickoff").get("trigger") or {}).get("schedule") or {}).get("parsed", {}).get("period_s"), 21600)
+
+# REQ-312 db-scheduler 탐지
+_d312b = _dbjob(_FX, "dbscheduler:notify-user")
+check("REQ-312b: oneTime 람다 → NotifyService#notify, data.class String",
+      ((_d312b.get("start_method") or {}).get("class"), (_d312b.get("start_method") or {}).get("method"), (_d312b.get("start_method") or {}).get("lambda"),
+       (_d312b.get("data") or {}).get("class"), (_d312b.get("trigger") or {}).get("kind")),
+      ("com.example.dbjob.service.NotifyService", "notify", True, "java.lang.String", "dbscheduler.onetime"))
+check("REQ-312a: recurring 시작 메서드(매퍼)", ((_dbjob(_FX, "dbscheduler:purge-expired").get("start_method") or {}).get("class"),
+                                        (_dbjob(_FX, "dbscheduler:purge-expired").get("start_method") or {}).get("method")),
+      ("com.example.dbjob.mapper.ExpiringMapper", "deleteExpired"))
+check("REQ-312a: 외부화 recurring 의 @Value 파라미터", ((_dbjob(_FX, "dbscheduler:partner-sync").get("trigger") or {}).get("schedule") or {}).get("property"), "app.dbs.sync-schedule")
+_d312n, _d312o = _dbjob(_ST / "subclass", "dbscheduler:nightly"), _dbjob(_ST / "subclass", "dbscheduler:once")
+check("REQ-312c: 하위 클래스 → executeRecurringly / executeOnce",
+      [((x.get("trigger") or {}).get("kind"), (x.get("start_method") or {}).get("class"), (x.get("start_method") or {}).get("method")) for x in (_d312n, _d312o)],
+      [("dbscheduler.recurring", "com.example.stat.Nightly", "executeRecurringly"), ("dbscheduler.onetime", "com.example.stat.Once", "executeOnce")])
+_d312d = _dbjob(_ST / "complex-lambda", "dbscheduler:complex")
+check("REQ-312d: 복합 람다 → 감싼 @Bean 메서드 + 경고",
+      ((_d312d.get("start_method") or {}).get("class"), (_d312d.get("start_method") or {}).get("method"), bool(_d312d.get("warnings"))),
+      ("com.example.stat.ComplexTasks", "complex", True))
+
+# REQ-313 미지원 등재
+check("REQ-313a: recurringWithPersistentSchedule", (_by_name(_list_rows(_ST / "persistent")[1]).get("dbscheduler:ps", {}).get("generation"),
+                                                  (_reasons(_ST / "persistent", "dbscheduler:ps") or [""])[0].startswith("persistent_schedule:")), ("unsupported", True))
+check("REQ-313b: 비-SQL StorageProvider", (_reasons(_ST / "mongo", "jobrunr:m1") or [""])[0].startswith("non_sql_storage:"), True)
+check("REQ-313c: '-' 스케줄", (_reasons(_ST / "disabled", "jobrunr:off") or [""])[0].startswith("schedule_disabled:"), True)
+
+# REQ-315 설정 해석 fail-closed
+_r315 = _reasons(_ST / "missing", "jobrunr:mc")
+check("REQ-315a: 미해석 ${missing.cron} → unsupported", (_dbjob(_ST / "missing", "jobrunr:mc").get("generation"), any(r.startswith("unresolved_property: missing.cron") for r in _r315)), ("unsupported", True))
+check("REQ-315a: --list 행도 unsupported", _by_name(_list_rows(_ST / "missing")[1]).get("jobrunr:mc", {}).get("generation"), "unsupported")
+_d315b = _dbjob(_ST / "missing", "jobrunr:mc", extra=["--prop", "missing.cron=0 0 1 * * *"])
+check("REQ-315b: --prop 으로 해석 → supported", (_d315b.get("generation"), _d315b.get("generation_reasons")), ("supported", []))
+check("REQ-315a: 플레이스홀더 기본값은 해석(@Value 기본)", _dbjob(_ST / "missing", "dbscheduler:dflt").get("generation"), "supported")
+check("REQ-315: --prop 최우선 → schedule.resolved", _dbjob(_FX, "jobrunr:settle-daily", extra=["--prop", "app.jobs.settle-cron=0 5 * * *"]).get("trigger", {}).get("schedule", {}).get("resolved"), "0 5 * * *")
+_pref = _copy_project(_ST / "prefix")
+check("REQ-315: table-prefix 가 meta 에 반영", _dbjob(None, "jobrunr:pfx", proj=_pref).get("meta", {}).get("tables", {}).get("jobs"), "ops.jobrunr_jobs")
+_unres = _copy_project(_ST / "prefix")
+_yml = _unres / "src/main/resources/application.yml"
+_yml.write_text(_yml.read_text(encoding="utf-8").replace("ops.", "${no.prefix}"), encoding="utf-8")
+check("REQ-315: 미해석 테이블 접두 → unresolved_property", any(r.startswith("unresolved_property: no.prefix") for r in _reasons(None, "jobrunr:pfx", proj=_unres)), True)
+_d315def = _dbjob(_FX, "jobrunr:weekly-report")
+check("REQ-315: Review Focus 2 — 하드코딩 + 해석할 프로퍼티 없음 → supported", (_d315def.get("generation"), _d315def.get("generation_reasons")), ("supported", []))
+
+# REQ-316 데이터 인코딩
+check("REQ-316a: void", (_dbjob(_FX, "dbscheduler:rebuild-cache").get("data") or {}).get("encoding"), "void")
+check("REQ-316b: java_builtin", (_d312b.get("data") or {}).get("encoding"), "java_builtin")
+_d316c = _dbjob(_FX, "dbscheduler:send-mail")
+check("REQ-316c: java_custom", ((_d316c.get("data") or {}).get("encoding"), (_d316c.get("data") or {}).get("class")), ("java_custom", "com.example.dbjob.mail.MailRequest"))
+check("REQ-316d: json 프로필", [(_dbjob(_FX, n, profiles=["json"]).get("data") or {}).get("encoding") for n in ("dbscheduler:send-mail", "dbscheduler:notify-user")], ["json", "json"])
+check("REQ-316e: JobRunr 는 n/a", (_d311.get("data") or {}).get("encoding"), "n/a")
+check("REQ-312c/316: 하위 클래스 data.class", (_dbjob(_ST / "subclass", "dbscheduler:once").get("data") or {}).get("class"), "java.lang.String")
+_GEN_SRC = """package com.example.g;
+import com.github.kagkarlsson.scheduler.task.helper.OneTimeTask;
+import org.springframework.stereotype.Component;
+@Component
+class GenA extends OneTimeTask<java.util.Map<String, String>> {
+    GenA() { super("gen-a", java.util.Map.class); }
+    public void executeOnce(TaskInstance<java.util.Map<String, String>> i, ExecutionContext c) { }
+}
+@Component
+class GenB extends OneTimeTask<java.util.Map<String, OrderDto>> {
+    GenB() { super("gen-b", java.util.Map.class); }
+    public void executeOnce(TaskInstance<java.util.Map<String, OrderDto>> i, ExecutionContext c) { }
+}
+class OrderDto implements java.io.Serializable { }
+"""
+_genp = _project({"com/example/g/Gen.java": _GEN_SRC}, app_yml=APP_YML)
+_ga, _gb = _dbjob(None, "dbscheduler:gen-a", proj=_genp), _dbjob(None, "dbscheduler:gen-b", proj=_genp)
+check("REQ-316: 제네릭 data.type 기록 + 인자까지 JDK 타입일 때만 java_builtin",
+      [((x.get("data") or {}).get("encoding"), (x.get("data") or {}).get("type")) for x in (_ga, _gb)],
+      [("java_builtin", "java.util.Map<String, String>"), ("java_custom", "java.util.Map<String, OrderDto>")])
+
+# REQ-399 dbjob-startup.json 손상·누락 필드
+for _label, _bad in (("JSON 파싱 실패", "{not json"), ("필수 필드 누락", dict((k, v) for k, v in _FIXTURE_STARTUP.items() if k != "tables_ok"))):
+    _d399 = _dbjob(_FX, "jobrunr:settle-daily", startup=_bad)
+    check("REQ-399a: %s → 경고 + confirmed false" % _label,
+          (any("dbjob-startup.json" in w for w in _d399.get("warnings", [])), (_d399.get("version") or {}).get("confirmed"), (_d399.get("version") or {}).get("source")),
+          (True, False, "build"))
+
+# REQ-400 종료 코드
+_r400a = _ib("--path", str(_FX), "--dbjob", "jobrunr:nope", "--no-save")
+check("REQ-400a: 없는 id exit 1 + ERROR:", (_r400a.returncode, "ERROR:" in _r400a.stderr), (1, True))
+check("REQ-400a: lib 접두 없는 id 도 exit 1", _ib("--path", str(_FX), "--dbjob", "settle-daily", "--no-save").returncode, 1)
+check("REQ-400b: 없는 adapter exit 2", _ib("--path", str(_FX), "--dbjob", "jobrunr:settle-daily", "--adapter", "jobrunr=nope_v1", "--no-save").returncode, 2)
+check("REQ-400b: lib 불일치 adapter exit 2", _ib("--path", str(_FX), "--dbjob", "jobrunr:settle-daily", "--adapter", "jobrunr=dbscheduler_v16", "--no-save").returncode, 2)
+check("REQ-400b: 형식 오류 adapter exit 2", _ib("--path", str(_FX), "--dbjob", "jobrunr:settle-daily", "--adapter", "jobrunr", "--no-save").returncode, 2)
+check("REQ-314: --list 와 --dbjob 상호배타", _ib("--path", str(_FX), "--list", "--dbjob", "jobrunr:settle-daily").returncode, 2)
+
+def _load_ep(path):
+    from common_lib import entry_point as _ep
+    try:
+        ep = _ep.load_batch_map(path)
+        return ep.kind, [(s.class_fqn, s.method_name) for s in ep.start_methods]
+    except (OSError, ValueError) as exc:
+        return "_error", repr(exc)
+
+
+def _read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+# 저장 산출물: .json/.md (file_stem)
+_sv = _copy_project(_FX)
+_rs = _ib("--path", str(_sv), "--dbjob", "dbscheduler:notify-user")
+_bm = _sv / ".bbtg/artifacts/batch-map"
+check("REQ-311b: 저장 산출물 .json/.md", (_rs.returncode, (_bm / "dbscheduler-notify-user.json").exists(), (_bm / "dbscheduler-notify-user.md").exists()), (0, True, True))
+check("REQ-314c: entry_point.load_batch_map 이 db_job 을 읽는다",
+      _load_ep(_bm / "dbscheduler-notify-user.json"),
+      ("db_job", [("com.example.dbjob.service.NotifyService", "notify")]))
+check("render: db_job Markdown 섹션", all(h in _read_text(_bm / "dbscheduler-notify-user.md") for h in ("## 트리거", "## 데이터", "dbscheduler_v16")), True)
+
+# 어댑터 확장성: 레지스트리에 주입된 가짜 어댑터도 탐지된다 (REQ-305 연계)
+import fake_v1  # noqa: E402
+with _registered(fake_v1.FakeV1):
+    _rc, _out, _err = _ib_inproc("--path", str(_PG_FAKE), "--list", "--no-save")
+    _fnames = sorted(l.split('"name": "')[1].split('"')[0] for l in _out.splitlines() if '"kind": "db_job"' in l)
+    _fd = _dbjob(_PG_FAKE, "fakesched:f1", inproc=True, extra=["--adapter", "fakesched=fake_v1"])
+check("가짜 어댑터: --list 에 f1·o1 등재", (_rc, _fnames), (0, ["fakesched:f1", "fakesched:o1"]))
+check("가짜 어댑터: --dbjob 판독", (_fd.get("adapter"), _fd.get("adapter_java_class"), (_fd.get("trigger") or {}).get("kind")), ("fake_v1", "FakeAdapter", "fakesched.recurring"))
+check("가짜 어댑터: 등록 해제 후에는 --adapter exit 2", _ib("--path", str(_PG_FAKE), "--dbjob", "fakesched:f1", "--adapter", "fakesched=fake_v1", "--no-save").returncode, 2)
+
+# C7: test-env 에 dbjob-startup.json 이 prepare-test-env 산출물과 함께 있어도 _isolation 이 '여러 개' 경고 없이 산출물을 읽는다
+_c7 = _project({"com/example/s/Foo.java": "package com.example.s;\nimport org.springframework.scheduling.annotation.*; import org.springframework.stereotype.Component;\n"
+                "@Component public class Foo { @Scheduled(cron = \"0 0 3 * * *\") public void run() { } }"},
+               app_yml=APP_YML, test_env={"isolation": {"db_per_test": {"supported": True, "ddl_strategy": "files"}}})
+_stage_dbjob_startup(_c7, _FIXTURE_STARTUP)
+_c7r = detect_sched.analyze_scheduled("com.example.s.Foo#run", _c7 / "src/main/java", PARSER, (_c7 / "pom.xml").read_text(encoding="utf-8"), _c7)
+check("C7: test-env 에 dbjob-startup.json 공존 시 '여러 개' 경고 없음 + 산출물 사용",
+      (any("여러 개" in w for w in _c7r.get("warnings", [])), _c7r["isolation"]["ddl_strategy"]), (False, "files"))
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
