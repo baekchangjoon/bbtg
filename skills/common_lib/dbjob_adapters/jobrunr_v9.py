@@ -160,7 +160,7 @@ class JobRunrV9(base.DbJobAdapter):
 
     def sql_templates(self, meta: dict, keep: list) -> dict:
         base.check_tables(meta)
-        j, s =meta["tables"]["jobs"], meta["states"]
+        j, s = meta["tables"]["jobs"], meta["states"]
         ni, ni_p = base.not_in("recurringJobId", keep)
         return {
             "targetRow": {"sql": "SELECT id, scheduledAt FROM %s WHERE recurringJobId = ? AND state = '%s'" % (j, s["scheduled"]),

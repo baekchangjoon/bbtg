@@ -375,7 +375,7 @@ def entry(adapter, jf: JavaFile, pos: int, **kw) -> dict:
     meth = jf.method_at(pos)
     out = {"lib": adapter.lib, "adapter": adapter.id, "id": None, "kind": None, "class": jf.fqn(cls) if cls else jf.package,
            "source_file": str(jf.path) if jf.path is not None else None, "method": meth["name"] if meth else None, "form": None,
-           "schedule": None, "start": None, "data_class": None, "job_retries": None, "unsupported": None, "parkable": True}
+           "schedule": None, "start": None, "data_class": None, "data_type": None, "job_retries": None, "unsupported": None, "parkable": True}
     out.update(kw)
     return out
 

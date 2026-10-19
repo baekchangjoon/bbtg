@@ -905,6 +905,23 @@ for _bad in ('{"key":"x","variant":"keep0","sql":"s","params":[{"type":"string"}
     except ValueError:
         check("fix1: params 원소 음성 %s" % _bad[44:70], "ValueError", "ValueError")
 
+# Task 4 fix round 2 — 하위 클래스 기반 이름 경계 · 제네릭 인자까지 재귀 판정
+with _tf.TemporaryDirectory() as _d:
+    _gp = Path(_d) / "src/main/java/com/example/g"; _gp.mkdir(parents=True)
+    (_gp / "Lookalike.java").write_text(
+        "package com.example.g;\nimport com.github.kagkarlsson.scheduler.task.helper.OneTimeTask;\n"
+        "class Look extends OneTimeTaskBase<String> {\n    Look() { super(\"look\", String.class); }\n}\n"
+        "class Look2 extends RecurringTaskSupport {\n    Look2() { super(\"look2\", null); }\n}\n"
+        "class Real extends OneTimeTask<Map<String, OrderDto>> {\n    Real() { super(\"real\", (Class) Map.class); }\n}\n", encoding="utf-8")
+    _e = _ds.detect(_cls_index(Path(_d)), {}, None)
+    check("fix2: 다른 이름 기반 클래스는 등재 안 함 · 제네릭 원문 보존", [(e["id"], e["data_class"], e.get("data_type")) for e in _e],
+          [("real", "Map", "Map<String, OrderDto>")])
+    check("fix2: Map<String,OrderDto> → java_custom", _ds.encoding(_e[0] if _e else {}, [], ()), "java_custom")
+_ot = _ds.trigger_kinds[1]
+check("fix2: 제네릭 인자 재귀 판정", [_ds.encoding({"kind": _ot, "data_class": t.split("<")[0], "data_type": t}, [], ()) for t in
+      ("Map<String, String>", "List<Foo>", "Map<String, List<Long>>", "java.util.Map<java.lang.String, com.x.Foo>", "List<?>", "String")],
+      ["java_builtin", "java_custom", "java_builtin", "java_custom", "java_custom", "java_builtin"])
+
 
 def main():
     failed = [r for r in _results if not r[1]]

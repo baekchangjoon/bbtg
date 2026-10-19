@@ -91,14 +91,14 @@ class DbSchedulerV16(base.DbJobAdapter):
     def _subclasses(self, jf) -> list:
         out = []
         for cls in jf.classes:
-            ext = re.search(r"\bextends\s+(?:[\w.]+\.)?(RecurringTask|OneTimeTask)\s*(<)?", jf.masked[cls[1]:cls[2]])
+            ext = re.search(r"\bextends\s+(?:[\w.]+\.)?(RecurringTask|OneTimeTask)\b\s*(<)?", jf.masked[cls[1]:cls[2]])
             if not ext:
                 continue
-            data_class = None                        # 제네릭 인자 바깥 타입의 단순 이름(중첩 제네릭은 괄호 짝으로, 예 Map<String,String> → Map)
+            data_class, data_type = None, None       # 바깥 타입 단순 이름 + 제네릭 인자 원문(중첩은 괄호 짝, 예 Map<String, Foo>)
             if ext.group(2):
                 lt = cls[1] + ext.start(2)
-                generic = jf.src[lt + 1:base.match_close(jf.masked, lt, "<", ">")].strip()
-                outer = re.match(r"^([\w.]+)", generic)
+                data_type = re.sub(r"\s+", " ", jf.src[lt + 1:base.match_close(jf.masked, lt, "<", ">")].strip())
+                outer = re.match(r"^([\w.]+)", data_type)
                 data_class = outer.group(1).split(".")[-1] if outer else None
             sup = re.search(r"\bsuper\s*\(", jf.masked[cls[2]:cls[3]])
             if not sup:
@@ -110,7 +110,7 @@ class DbSchedulerV16(base.DbJobAdapter):
             base_cls = ext.group(1)
             mname = self.signals["subclass_methods"][base_cls]
             meth = next((m for m in jf.methods if m["name"] == mname and cls[2] <= m["body_start"] <= cls[3]), None)
-            kw = {"id": name, "form": "subclass", "method": mname, "data_class": data_class,
+            kw = {"id": name, "form": "subclass", "method": mname, "data_class": data_class, "data_type": data_type,
                   "start": {"kind": "method", "method": mname, "params": [], "body": meth["body"] if meth else ""}}
             if base_cls == "RecurringTask":
                 kw.update(kind=self.trigger_kinds[0], schedule=self._schedule_of(jf, None, args[1]) if len(args) > 1 else None)
@@ -254,9 +254,15 @@ class DbSchedulerV16(base.DbJobAdapter):
             return "void"
         if self._json_serializer(beans, profiles):
             return "json"
-        if data in _BUILTIN or (entry.get("data_class") or "").startswith("java."):
-            return "java_builtin"
-        return "java_custom"
+        return "java_builtin" if self._builtin_type(entry.get("data_type") or entry.get("data_class") or "") else "java_custom"
+
+    @staticmethod
+    def _builtin_type(type_text: str) -> bool:
+        """바깥 타입과 모든 제네릭 인자(재귀)가 JDK 직렬화 타입일 때만 참. 와일드카드 `?`·SUT 클래스 → 거짓(만들 수 없음)."""
+        if not type_text or "?" in type_text:
+            return False
+        names = re.findall(r"[A-Za-z_$][\w$.]*", type_text)
+        return bool(names) and all(n.startswith("java.") or (("." not in n) and n in _BUILTIN) for n in names)
 
     def _json_serializer(self, beans, profiles) -> bool:
         """활성 프로필의 DbSchedulerCustomizer 가 JSON 직렬화기를 돌려주는가(클래스·@Bean 메서드의 @Profile 평가)."""
@@ -275,7 +281,7 @@ class DbSchedulerV16(base.DbJobAdapter):
 
     def sql_templates(self, meta: dict, keep: list) -> dict:
         base.check_tables(meta)
-        t, r,fp, ff = meta["tables"]["tasks"], meta["instance_recurring"], meta["far_past"], meta["far_future"]
+        t, r, fp, ff =meta["tables"]["tasks"], meta["instance_recurring"], meta["far_past"], meta["far_future"]
         ni, ni_p = base.not_in("task_name", keep)
         name = {"type": "string", "value": "$name"}
         inst = {"type": "string", "value": "$instance"}
