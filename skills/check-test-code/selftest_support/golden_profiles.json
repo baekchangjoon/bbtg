@@ -1,0 +1,77 @@
+{
+ "batch-invalid": {
+  "exit": 1,
+  "violations": [
+   "[BB1] 인프로세스 배치 실행(화이트박스) 금지: JobLauncher",
+   "[BB1] 인프로세스 배치 실행(화이트박스) 금지: JobLauncherTestUtils",
+   "[BB1] 인프로세스 배치 실행(화이트박스) 금지: org.springframework.batch.test.",
+   "[BB2] exitCodeOnly(): BatchMeta(STATUS/step counts) 또는 업무 테이블 조회 결과를 assert 인자로 단언하지 않습니다 — exit code·셋업 SQL 만으로는 판정할 수 없습니다 (Boot 기본은 Job FAILED 여도 exit 0)",
+   "[BB3] noTimeout(): BatchLauncher.launch 에 Duration 타임아웃이 없습니다",
+   "[BB4] @ResourceLock(\"batch:global\", mode=READ) 가 없습니다 — 모든 배치 테스트 클래스는 전역 락을 선언해야 합니다 (기본 READ)",
+   "[BB4] @ResourceLock(\"table:ORDERS\", mode=READ_WRITE) 가 없습니다 (parallel_safety.verdict=shared_scan)",
+   "[BB5] bad-rate.json: WireMock 스텁 경로가 /t/${TID}/ 프리픽스로 시작하지 않습니다 (external_isolation=url_prefix)"
+  ],
+  "warnings": [
+   "[BB6] logTextAssertion(): 로그 문구를 단언합니다 — 메시지는 계약이 아니므로 마커 존재 여부만 확인하세요",
+   "[BB7] nonZeroExitWithoutGenerator(): generator 없는 Runner/Job 에 비0 exit code 를 기대합니다 — Boot 기본은 항상 0"
+  ]
+ },
+ "batch-valid": {
+  "exit": 0,
+  "violations": [],
+  "warnings": []
+ },
+ "http-invalid": {
+  "exit": 1,
+  "violations": [
+   "금지 키워드 발견: @Autowired",
+   "금지 키워드 발견: @Mock",
+   "금지 키워드 발견: @SpringBootTest",
+   "금지 키워드 발견: org.mockito.",
+   "내부 클래스 import 금지: import com.example.order.service.OrderService;"
+  ],
+  "warnings": []
+ },
+ "http-valid": {
+  "exit": 0,
+  "violations": [],
+  "warnings": []
+ },
+ "listener-invalid": {
+  "exit": 1,
+  "violations": [
+   "[LB1] SUT 패키지 DTO/클래스 import 금지: com.example.order.listener.OrderCreated",
+   "[LB4] lb4_noTidInPayload(): DB 단언 SQL/바인딩 인자에 tid 가 없습니다 — tid 로 범위를 한정해야 합니다",
+   "[LB4] lb4_noTidInPayload(): send 인자에 tid 가 없습니다 — 상관 필드/키에 tid 를 담아야 합니다",
+   "[LB5] lb5_negativeWithoutBarrier(): 부정 단언 앞에 awaitProcessed( 장벽이 없습니다",
+   "[LB7] @ResourceLock(\"batch:global\", mode=READ) 가 없습니다 — listener 테스트 클래스는 전역 READ 락을 선언해야 합니다",
+   "[LB7] shared_correlated 모드: @ResourceLock(\"listener:orders\", mode=READ) 가 없습니다",
+   "내부 클래스 import 금지: import com.example.order.listener.OrderCreated;"
+  ],
+  "warnings": []
+ },
+ "listener-valid": {
+  "exit": 0,
+  "violations": [],
+  "warnings": []
+ },
+ "scheduled-invalid": {
+  "exit": 1,
+  "violations": [
+   "[SB1] 인프로세스 실행(화이트박스) 금지: @SpringBootTest",
+   "[SB2] sb2_onlyInvokeOk(): TestSchema/Db 조회 결과를 assert 인자로 단언하지 않습니다 — exitCode()/invoke().ok() 만으로는 판정할 수 없습니다",
+   "[SB3] sb2_onlyInvokeOk(): InvokeLauncher.launch 에 Duration 타임아웃 리터럴이 없습니다",
+   "[SB4] sb4_noTestSchema(): db_per_test 격리인데 TestSchema.create 없이 DB 에 접근합니다",
+   "[SB5] sb5_setupAfterStart(): setup(executeFile/execute/WireMockStubs.register)이 런처 호출 뒤에 있습니다 — 발화 시점에 대상 행이 없습니다",
+   "[SB6] sb6_assertsStdout(): 로그/출력(stdout·stderr·awaitLog)을 단언합니다 — 메시지는 계약이 아닙니다",
+   "[SB7] @ResourceLock(\"batch:global\", mode=READ) 가 없습니다 — 스케줄 테스트 클래스는 전역 락을 선언해야 합니다",
+   "금지 키워드 발견: @SpringBootTest"
+  ],
+  "warnings": []
+ },
+ "scheduled-valid": {
+  "exit": 0,
+  "violations": [],
+  "warnings": []
+ }
+}

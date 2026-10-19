@@ -1329,6 +1329,291 @@ _SPUB_LATE = _SPUB.replace('             KafkaProbe.Subscription out = kafka.sub
 check("REQ-252c: subscribe 가 런처 start 뒤 → SB5", _has("[SB5]", _SPUB_LATE), True)
 
 
+# ---------------------------------------------------------------------------
+# REQ-403c: 기존 프로필(http·batch·scheduled·listener) 출력 골든 — dbjob 추가가 기존 출력을 바꾸지 않는다.
+# 입력은 커밋된 파일만 쓴다(tests/validate-fixtures + selftest_support/golden_batch_maps 사본).
+# 골든 재생성: python3 skills/check-test-code/selftest.py --write-golden (기존 프로필 동작을 일부러 바꿀 때만)
+# ---------------------------------------------------------------------------
+import json
+import subprocess
+
+_SUP = _SKILL_DIR / "selftest_support"
+_ROOT = _SKILL_DIR.parent.parent
+_VF = _ROOT / "tests" / "validate-fixtures"
+_GBM = _SUP / "golden_batch_maps"
+
+
+def _golden_cases() -> dict:
+    return {
+        "http-valid": ["--java-file", str(_VF / "valid-test/OrderBlackBoxTest.java"), "--sql-dir", str(_VF / "valid-test/sql"),
+                       "--internal-package", "com.example.order"],
+        "http-invalid": ["--java-file", str(_VF / "invalid-test/BadBlackBoxTest.java"), "--internal-package", "com.example.order"],
+        "batch-valid": ["--profile", "batch", "--batch-map", str(_VF / "batch-valid/batch-map.json"),
+                        "--java-file", str(_VF / "batch-valid/SettlementJobBatchBlackBoxTest.java"),
+                        "--wiremock-dir", str(_VF / "batch-valid/wiremock"), "--sql-dir", str(_VF / "batch-valid/sql"),
+                        "--internal-package", "com.example.settle"],
+        "batch-invalid": ["--profile", "batch", "--batch-map", str(_VF / "batch-invalid/batch-map.json"),
+                          "--java-file", str(_VF / "batch-invalid/BadBatchBlackBoxTest.java"),
+                          "--wiremock-dir", str(_VF / "batch-invalid/wiremock"), "--internal-package", "com.example.settle"],
+        "scheduled-valid": ["--profile", "scheduled", "--batch-map", str(_GBM / "settle-scheduler-settle-daily.json"),
+                            "--java-file", str(_VF / "scheduled-valid/SettleSchedulerSettleDailyScheduledBlackBoxTest.java"),
+                            "--internal-package", "com.example.settle"],
+        "scheduled-invalid": ["--profile", "scheduled", "--batch-map", str(_GBM / "settle-scheduler-settle-daily.json"),
+                              "--java-file", str(_VF / "scheduled-invalid/BadScheduledBlackBoxTest.java"),
+                              "--internal-package", "com.example.settle"],
+        "listener-valid": ["--profile", "listener", "--batch-map", str(_GBM / "order-event-listener-on-order-created.json"),
+                           "--java-file", str(_VF / "listener-valid/OrderEventListenerOnOrderCreatedListenerBlackBoxTest.java"),
+                           "--internal-package", "com.example.order"],
+        "listener-invalid": ["--profile", "listener", "--batch-map", str(_GBM / "order-event-listener-on-order-created.json"),
+                             "--java-file", str(_VF / "listener-invalid/BadListenerBlackBoxTest.java"),
+                             "--internal-package", "com.example.order"],
+    }
+
+
+def _ctc_run(argv: list):
+    r = subprocess.run([sys.executable, str(_SKILL_DIR / "cli.py")] + argv, capture_output=True, text=True, timeout=60)
+    return r
+
+
+def _all_profiles_now() -> dict:
+    """기존 프로필 케이스의 (위반 정렬, 경고 정렬, exit code). java 경로는 저장소 상대 경로가 아니라 케이스 이름으로 키잉한다."""
+    out = {}
+    for name, argv in _golden_cases().items():
+        r = _ctc_run(argv)
+        data = json.loads(r.stdout[:r.stdout.rindex("}") + 1])
+        out[name] = {"exit": r.returncode, "violations": sorted(data["violations"]), "warnings": sorted(data["warnings"])}
+    return out
+
+
+def _strip_paths(obj):
+    """위반 메시지에 절대 경로가 섞이면 저장소 루트를 떼어 환경 무관하게 만든다."""
+    return json.loads(json.dumps(obj, ensure_ascii=False).replace(str(_ROOT) + os.sep, ""))
+
+
+if "--write-golden" in sys.argv:
+    (_SUP / "golden_profiles.json").write_text(json.dumps(_strip_paths(_all_profiles_now()), ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    print("golden_profiles.json 갱신")
+check("REQ-403c: 기존 프로필(http·batch·scheduled·listener) 출력 골든 동일",
+      _strip_paths(_all_profiles_now()), json.loads((_SUP / "golden_profiles.json").read_text(encoding="utf-8")))
+
+
+# ---------------------------------------------------------------------------
+# REQ-357~363: dbjob 프로필 규칙 DB1~DB7 (3b차, 정본: 설계 spec §6.6)
+# ---------------------------------------------------------------------------
+def _gbm(stem):
+    return json.loads((_GBM / (stem + ".json")).read_text(encoding="utf-8"))
+
+
+_BM_NOTIFY, _BM_SETTLE, _BM_MAIL = _gbm("dbscheduler-notify-user"), _gbm("jobrunr-settle-daily"), _gbm("dbscheduler-send-mail")
+_DV = _VF / "dbjob-valid"
+_DOK = (_DV / "DbschedulerNotifyUserDbJobBlackBoxTest.java").read_text(encoding="utf-8")
+_DSET = (_DV / "JobrunrSettleDailyDbJobBlackBoxTest.java").read_text(encoding="utf-8")
+_DMAIL = (_DV / "DbschedulerSendMailDbJobBlackBoxTest.java").read_text(encoding="utf-8")
+
+
+def _db(code, bm=None, base="com.example.dbjob", sql_dir=None):
+    return ctc.analyze_dbjob_rules(code, ctc._mask_java(code), ctc._parse_methods(code), bm, base, sql_dir)[0]
+
+
+def _dhas(rule, code, bm=_BM_NOTIFY, **kw):
+    return any(x.startswith(rule) for x in _db(ctc.strip_java_comments(code), bm, **kw))
+
+
+def _bm_with_tasks(name):
+    bm = json.loads(json.dumps(_BM_NOTIFY))
+    bm["meta"]["tables"]["tasks"] = name
+    return bm
+
+
+def _ctc_parse(r):
+    return json.loads(r.stdout[:r.stdout.rindex("}") + 1])
+
+
+def _ctc_src(src, bm, name="XDbJobBlackBoxTest.java"):
+    """소스를 임시 파일로 쓰고 CLI(--profile dbjob)를 돌려 JSON 결과를 돌려준다."""
+    with tempfile.TemporaryDirectory() as d:
+        jf, bf = Path(d) / name, Path(d) / "bm.json"
+        jf.write_text(src, encoding="utf-8")
+        bf.write_text(json.dumps(bm), encoding="utf-8")
+        return _ctc_parse(_ctc_run(["--profile", "dbjob", "--batch-map", str(bf), "--java-file", str(jf), "--internal-package", "com.example.dbjob"]))
+
+
+def _ctc_dbjob(rel, bm):
+    with tempfile.TemporaryDirectory() as d:
+        bf = Path(d) / "bm.json"
+        bf.write_text(json.dumps(bm), encoding="utf-8")
+        return _ctc_parse(_ctc_run(["--profile", "dbjob", "--batch-map", str(bf), "--java-file", str(_VF / rel), "--internal-package", "com.example.dbjob"]))
+
+
+def _ctc_rc(argv):
+    return _ctc_run(argv).returncode
+
+
+_AW = "DbJobEnv.Completion c = DbJobEnv.awaitCompletion(db, h, Duration.ofSeconds(30));"
+_AS_C = "assertTrue(c.succeeded(), c.toString());"
+_AS_DB = 'assertEquals(1, db.count("SELECT COUNT(*) FROM NOTIFICATION WHERE user_id = ?", tid + "-u1"));'
+_INS = 'DbJobEnv.Handle h = DbJobEnv.insertOneTime(db, STEM, tid + "-1", JavaSerial.of(tid + "-u1"));'
+
+for _frag in (_AW, _AS_C, _AS_DB, _INS):
+    assert _frag in _DOK, _frag
+
+# 전체 fixture: 3개 valid 통과, invalid 는 7규칙 모두 (하네스 #9·#10)
+for _name, _bm, _src in (("notify", _BM_NOTIFY, _DOK), ("settle", _BM_SETTLE, _DSET), ("mail", _BM_MAIL, _DMAIL)):
+    check("dbjob-valid(%s): 위반 0" % _name, _db(ctc.strip_java_comments(_src), _bm), [])
+_v = _ctc_dbjob("dbjob-invalid/BadDbJobBlackBoxTest.java", _BM_NOTIFY)
+for _rule in ("DB1", "DB2", "DB3", "DB4", "DB5", "DB6", "DB7"):
+    check("REQ-3%02d: [%s] 위반 검출 (dbjob-invalid)" % (56 + int(_rule[2]), _rule), any(x.startswith("[%s]" % _rule) for x in _v["violations"]), True)
+
+# DB1 — 인프로세스·SUT 결합 금지 (REQ-357)
+check("REQ-357: @SpringBootTest → DB1", _dhas("[DB1]", _DOK.replace("class Dbscheduler", "@SpringBootTest\nclass Dbscheduler")), True)
+check("REQ-357: SpringApplication.run → DB1", _dhas("[DB1]", _DOK.replace(_INS, "SpringApplication.run(Object.class);\n        " + _INS)), True)
+check("REQ-357: @EnableScheduling → DB1", _dhas("[DB1]", _DOK.replace("class Dbscheduler", "@EnableScheduling\nclass Dbscheduler")), True)
+check("REQ-357: SUT 패키지 import → DB1", _dhas("[DB1]", _DOK.replace("import java.time.Duration;", "import com.example.dbjob.mail.MailRequest;\nimport java.time.Duration;")), True)
+check("REQ-357: org.jobrunr. import → DB1", _dhas("[DB1]", _DOK.replace("import java.time.Duration;", "import org.jobrunr.jobs.Job;\nimport java.time.Duration;")), True)
+check("REQ-357: com.github.kagkarlsson. import → DB1", _dhas("[DB1]", _DOK.replace("import java.time.Duration;", "import com.github.kagkarlsson.scheduler.Scheduler;\nimport java.time.Duration;")), True)
+check("REQ-357: JavaSerial.of(new SUT타입) → DB1", _dhas("[DB1]", _DOK.replace('JavaSerial.of(tid + "-u1")', 'JavaSerial.of(new MailRequest(tid))')), True)
+check("REQ-357: JavaSerial.of(new java.util.ArrayList) → 통과", _dhas("[DB1]", _DOK.replace('JavaSerial.of(tid + "-u1")', 'JavaSerial.of(new java.util.ArrayList<String>())')), False)
+check("REQ-357: JavaSerial.of(new ArrayList) + java.util import → 통과",
+      _dhas("[DB1]", _DOK.replace("import java.time.Duration;", "import java.time.Duration;\nimport java.util.ArrayList;").replace('JavaSerial.of(tid + "-u1")', 'JavaSerial.of(new ArrayList<String>())')), False)
+check("REQ-357: 같은 패키지(지원 클래스)·리터럴 데이터 → DB1 없음", _dhas("[DB1]", _DOK), False)
+check("REQ-357: 테스트 패키지 하위 import 는 SUT 가 아님", _dhas("[DB1]", _DOK.replace("import java.time.Duration;", "import com.example.dbjob.blackbox.Support;\nimport java.time.Duration;")), False)
+
+# DB2 — 관측 단언 (REQ-358)
+check("REQ-358: 완료 결과 단언 없음 → DB2", _dhas("[DB2]", _DOK.replace(_AS_C, "")), True)
+check("REQ-358: 업무 DB 단언 없음 → DB2", _dhas("[DB2]", _DOK.replace(_AS_DB, "")), True)
+check("REQ-358: 둘 다 있음 → DB2 없음", _dhas("[DB2]", _DOK), False)
+check("REQ-358: 로그 단언(stdout) → DB2", _dhas("[DB2]", _DOK.replace(_AS_C, _AS_C + '\n            assertTrue(app.stdout().contains("done"));')), True)
+check("REQ-358: docker logs 문자열 단언 → DB2", _dhas("[DB2]", _DOK.replace(_AS_C, _AS_C + '\n            assertTrue(sh("docker logs x").contains("ok"));')), True)
+check("REQ-358: 주입 invoke().ok() + DB 단언 → DB2 없음", _dhas("[DB2]", _DMAIL, _BM_MAIL), False)
+check("REQ-358: 주입 invoke().ok() 없음 → DB2", _dhas("[DB2]", _DMAIL.replace("assertTrue(r.invoke().ok(), r.invoke().toString());", ""), _BM_MAIL), True)
+check("REQ-358: 변수 경유 DB 값 단언 → DB2 없음", _dhas("[DB2]", _DOK.replace(_AS_DB, 'int n = db.count("SELECT COUNT(*) FROM NOTIFICATION WHERE user_id = ?", tid + "-u1");\n            assertEquals(1, n);')), False)
+check("REQ-358: 인라인 awaitCompletion(...).succeeded() 단언 → DB2 없음",
+      _dhas("[DB2]", _DOK.replace(_AW, "").replace(_AS_C, "assertTrue(DbJobEnv.awaitCompletion(db, h, Duration.ofSeconds(30)).succeeded());")), False)
+
+# DB3 — 완료 장벽 선행 (REQ-359)
+_NEG = 'assertEquals(0, db.count("SELECT COUNT(*) FROM NOTIFICATION WHERE user_id = ?", tid + "-x"));'
+_D3_BAD = _DOK.replace("        try {\n            " + _AW, "        " + _NEG + "\n        try {\n            " + _AW)
+check("REQ-359: 장벽 없는 부정 단언 → DB3", _dhas("[DB3]", _D3_BAD), True)
+check("REQ-359: awaitCompletion 뒤 부정 단언 → DB3 없음", _dhas("[DB3]", _DOK.replace(_AS_DB, _NEG + "\n            " + _AS_DB)), False)
+check("REQ-359: AssertJ isZero() 체인도 부정 → DB3", _dhas("[DB3]", _D3_BAD.replace(_NEG, 'assertThat(db.count("SELECT COUNT(*) FROM NOTIFICATION WHERE user_id = ?", tid + "-x")).isZero();')), True)
+check("REQ-359: assertFalse 도 부정 → DB3", _dhas("[DB3]", _D3_BAD.replace(_NEG, "assertFalse(db.count(\"SELECT COUNT(*) FROM NOTIFICATION\") > 0);")), True)
+check("REQ-359: invoke 뒤 부정 단언 → DB3 없음",
+      _dhas("[DB3]", _DMAIL.replace("assertTrue(r.invoke().ok()", 'assertEquals(0, s.db().count("SELECT COUNT(*) FROM MAIL_LOG WHERE status = \'FAILED\'"));\n            assertTrue(r.invoke().ok()'), _BM_MAIL), False)
+check("REQ-359: invoke 앞 부정 단언 → DB3",
+      _dhas("[DB3]", _DMAIL.replace("InvokeLauncher.Result r", 'assertEquals(0, s.db().count("SELECT COUNT(*) FROM MAIL_LOG"));\n            InvokeLauncher.Result r'), _BM_MAIL), True)
+
+# DB4 — setup 선행·수명 (REQ-360)
+_SETUP = 's.db().executeFile("sql/dbscheduler-send-mail-setup.sql", Map.of("TID", tid));'
+check("REQ-360: 트리거 뒤 setup(sharedDb update) → DB4", _dhas("[DB4]", _DOK.replace("        try {\n            " + _AW, "        try {\n            " + _AW + '\n            db.update("INSERT INTO NOTIFICATION_SEED VALUES (1)");')), True)
+check("REQ-360: finally 안 teardown update → DB4 없음", _dhas("[DB4]", _DOK), False)
+check("REQ-360: invoke 뒤 executeFile → DB4",
+      _dhas("[DB4]", _DMAIL.replace("assertTrue(r.invoke().ok()", _SETUP + "\n            assertTrue(r.invoke().ok()"), _BM_MAIL), True)
+check("REQ-360: WireMockStubs.register 가 invoke 앞 → DB4 없음", _dhas("[DB4]", _DMAIL, _BM_MAIL), False)
+check("REQ-360: startInstance 뒤 execute → DB4", _dhas("[DB4]", _DSET.replace("DbJobEnv.Handle h = app.trigger();", 'DbJobEnv.Handle h = app.trigger();\n                s.db().execute("DELETE FROM X");'), _BM_SETTLE), True)
+check("REQ-360: startInstance 앞 executeFile → DB4 없음", _dhas("[DB4]", _DSET, _BM_SETTLE), False)
+check("REQ-360: TestSchema 를 try 밖에서 생성·close 없음 → DB4",
+      _dhas("[DB4]", _DSET.replace("try (TestSchema s = TestSchema.create(tid)) {", "TestSchema s = TestSchema.create(tid);\n        {"), _BM_SETTLE), True)
+_FIN = _DSET.replace("try (TestSchema s = TestSchema.create(tid)) {", "TestSchema s = TestSchema.create(tid);\n        try {").replace(
+    "                assertEquals(3, s.db().count(\"SELECT COUNT(*) FROM SETTLEMENT WHERE status = 'DONE'\"));\n            }\n        }",
+    "                assertEquals(3, s.db().count(\"SELECT COUNT(*) FROM SETTLEMENT WHERE status = 'DONE'\"));\n            }\n        } finally { s.close(); }")
+check("REQ-360: TestSchema finally close → DB4 없음", _dhas("[DB4]", _FIN, _BM_SETTLE), False)
+check("REQ-360: Instance 를 try 밖 startInstance·close 없음 → DB4",
+      _dhas("[DB4]", _DSET.replace("try (DbJobEnv.Instance app = DbJobEnv.startInstance(tid, STEM, s, List.of(), Duration.ofSeconds(40))) {",
+                                   "DbJobEnv.Instance app = DbJobEnv.startInstance(tid, STEM, s, List.of(), Duration.ofSeconds(40));\n            {"), _BM_SETTLE), True)
+check("REQ-360: insertOneTime 핸들 cleanup 없음 → DB4", _dhas("[DB4]", _DOK.replace("DbJobEnv.cleanup(db, h);", "")), True)
+check("REQ-360: insertOneTime 핸들 finally cleanup → DB4 없음", _dhas("[DB4]", _DOK), False)
+
+# DB5 — 모드별 락·스코프 (REQ-361)
+_L_GLOBAL = '@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)\n'
+_L_JOB = '@ResourceLock(value = "dbjob:dbscheduler:notify-user", mode = ResourceAccessMode.READ)\n'
+_L_TBL = '@ResourceLock(value = "table:NOTIFICATION", mode = ResourceAccessMode.READ)\n'
+_RW = lambda x: x.replace("READ)", "READ_WRITE)")
+check("REQ-361: batch:global 없음 → DB5", _dhas("[DB5]", _DOK.replace(_L_GLOBAL, "")), True)
+check("REQ-361: dbjob 락 없음(shared) → DB5", _dhas("[DB5]", _DOK.replace(_L_JOB, "")), True)
+check("REQ-361: table 락 없음(shared) → DB5", _dhas("[DB5]", _DOK.replace(_L_TBL, "")), True)
+check("REQ-361: dbjob 락이 READ_WRITE(shared 는 READ) → DB5", _dhas("[DB5]", _DOK.replace(_L_JOB, _RW(_L_JOB))), True)
+check("REQ-361: shared 정상 락 → DB5 없음", _dhas("[DB5]", _DOK), False)
+check("REQ-361: insertOneTime 인스턴스 인자에 tid 없음 → DB5", _dhas("[DB5]", _DOK.replace('tid + "-1"', '"fixed-1"')), True)
+check("REQ-361: DB 단언 SQL·바인딩에 tid 없음 → DB5", _dhas("[DB5]", _DOK.replace(_AS_DB, 'assertEquals(1, db.count("SELECT COUNT(*) FROM NOTIFICATION"));')), True)
+check("REQ-361: 공유 모드 정적 Db. 사용 → DB5", _dhas("[DB5]", _DOK.replace(_AS_DB, 'assertEquals(1, Db.count("SELECT COUNT(*) FROM NOTIFICATION WHERE user_id = ?", tid));')), True)
+_BM_SER = json.loads(json.dumps(_BM_NOTIFY))
+_BM_SER["isolation"]["mode"] = "serialized"
+_SER = _DOK.replace(_L_JOB, _RW(_L_JOB)).replace(_L_TBL, _RW(_L_TBL)).replace(
+    "        SchemaDb db = DbJobEnv.sharedDb();\n", "        SchemaDb db = DbJobEnv.sharedDb();\n        int before = db.count(\"SELECT COUNT(*) FROM NOTIFICATION\");\n").replace(
+    _AS_DB, 'assertEquals(1, db.count("SELECT COUNT(*) FROM NOTIFICATION") - before);')
+check("REQ-361: serialized 정상(READ_WRITE 락 + 기준선) → DB5 없음", _dhas("[DB5]", _SER, _BM_SER), False)
+check("REQ-361: serialized 인데 dbjob 락 READ → DB5", _dhas("[DB5]", _SER.replace(_RW(_L_JOB), _L_JOB), _BM_SER), True)
+check("REQ-361: serialized 인데 table 락 READ → DB5", _dhas("[DB5]", _SER.replace(_RW(_L_TBL), _L_TBL), _BM_SER), True)
+check("REQ-361: serialized 기준선 변수 없음 → DB5", _dhas("[DB5]", _SER.replace(" - before", ""), _BM_SER), True)
+check("REQ-361: isolated_instance TestSchema.create 없음 → DB5", _dhas("[DB5]", _DSET.replace("TestSchema.create(tid)", "TestSchema.open(tid)"), _BM_SETTLE), True)
+check("REQ-361: isolated_instance 정상(batch:global + TestSchema.create) → DB5 없음", _dhas("[DB5]", _DSET, _BM_SETTLE), False)
+
+# DB6 — 메타 SQL 은 어댑터 경유만 (REQ-362)
+_Q = 'String q = "SELECT * FROM scheduled_tasks";'
+check("REQ-362: 메타 테이블 리터럴 → DB6", _dhas("[DB6]", _DOK.replace(_INS, _Q + "\n        " + _INS)), True)
+check("REQ-362: 대소문자 무시", _dhas("[DB6]", _DOK.replace(_INS, 'String q = "select * from SCHEDULED_TASKS";\n        ' + _INS)), True)
+check("REQ-362: 텍스트 블록 안 리터럴 → DB6", _dhas("[DB6]", _DOK.replace(_INS, 'String q = """\n            SELECT * FROM scheduled_tasks\n            """;\n        ' + _INS)), True)
+check("REQ-362: 단어 경계 — scheduled_tasks_archive 는 다른 이름 → 통과", _dhas("[DB6]", _DOK.replace(_INS, 'String q = "SELECT * FROM scheduled_tasks_archive";\n        ' + _INS)), False)
+check("REQ-362: 식별자(문자열 아님)에 이름 → 통과", _dhas("[DB6]", _DOK.replace(_INS, "int scheduled_tasks = 0;\n        " + _INS)), False)
+check("REQ-362c: my_tasks 위반", any("[DB6]" in x for x in _ctc_src(_DOK.replace(_INS, 'String q = "SELECT * FROM my_tasks";\n        ' + _INS), _bm_with_tasks("my_tasks"))["violations"]), True)
+check("REQ-362c: scheduled_tasks 는 이 batch-map 에선 통과", any("[DB6]" in x for x in _ctc_src(_DOK.replace(_INS, _Q + "\n        " + _INS), _bm_with_tasks("my_tasks"))["violations"]), False)
+check("REQ-362: JobRunr 계열 테이블도 batch-map 에서 읽는다", _dhas("[DB6]", _DSET.replace("String tid", 'String q = "SELECT * FROM jobrunr_jobs";\n        String tid', 1), _BM_SETTLE), True)
+with tempfile.TemporaryDirectory() as _sd:
+    Path(_sd, "dbscheduler-notify-user-setup.sql").write_text("-- seed\nINSERT INTO scheduled_tasks VALUES (1);\n", encoding="utf-8")
+    Path(_sd, "other-setup.sql").write_text("INSERT INTO scheduled_tasks VALUES (1);\n", encoding="utf-8")
+    check("REQ-362: 같은 진입점 sql/{file_stem}-*.sql 의 메타 테이블 → DB6", _dhas("[DB6]", _DOK, sql_dir=_sd), True)
+with tempfile.TemporaryDirectory() as _sd:
+    Path(_sd, "other-setup.sql").write_text("INSERT INTO scheduled_tasks VALUES (1);\n", encoding="utf-8")
+    Path(_sd, "dbscheduler-notify-user-setup.sql").write_text("INSERT INTO NOTIFICATION VALUES (1);\n", encoding="utf-8")
+    check("REQ-362: 다른 진입점 SQL 이나 업무 테이블만 → DB6 없음", _dhas("[DB6]", _DOK, sql_dir=_sd), False)
+check("REQ-362d: batch-map 없음 exit 2", _ctc_rc(["--profile", "dbjob", "--java-file", str(_DV / "DbschedulerNotifyUserDbJobBlackBoxTest.java")]), 2)
+check("REQ-362d: batch-map 읽기 실패 exit 2", _ctc_rc(["--profile", "dbjob", "--batch-map", "/nonexistent/bm.json", "--java-file", str(_DV / "DbschedulerNotifyUserDbJobBlackBoxTest.java")]), 2)
+
+# DB7 — 대기 시한 리터럴·상한 (REQ-363)
+check("REQ-363: 상수 Duration → DB7", _dhas("[DB7]", _DOK.replace("Duration.ofSeconds(30)", "Duration.ofSeconds(TIMEOUT)")), True)
+check("REQ-363: 계산식 → DB7", _dhas("[DB7]", _DOK.replace("Duration.ofSeconds(30)", "Duration.ofSeconds(10 * 6)")), True)
+check("REQ-363: 변수 Duration → DB7", _dhas("[DB7]", _DOK.replace("Duration.ofSeconds(30)", "limit")), True)
+check("REQ-363: 11분 → DB7", _dhas("[DB7]", _DOK.replace("Duration.ofSeconds(30)", "Duration.ofMinutes(11)")), True)
+check("REQ-363: 601초 → DB7", _dhas("[DB7]", _DOK.replace("Duration.ofSeconds(30)", "Duration.ofSeconds(601)")), True)
+check("REQ-363: 10분 정확히 → 통과", _dhas("[DB7]", _DOK.replace("Duration.ofSeconds(30)", "Duration.ofMinutes(10)")), False)
+check("REQ-363: Millis 리터럴 → 통과", _dhas("[DB7]", _DOK.replace("Duration.ofSeconds(30)", "Duration.ofMillis(5000)")), False)
+check("REQ-363: ofHours → DB7", _dhas("[DB7]", _DOK.replace("Duration.ofSeconds(30)", "Duration.ofHours(1)")), True)
+check("REQ-363: 리터럴 → DB7 없음", _dhas("[DB7]", _DOK), False)
+_BAD_D = "Duration.ofSeconds(TIMEOUT)"
+_GOOD_D = "Duration.ofSeconds(20)"
+_D7 = {
+    "startInstance": "DbJobEnv.Instance app = DbJobEnv.startInstance(tid, STEM, s, List.of(), %s);",
+    "trigger": "app.trigger(null, %s);",
+    "awaitCompletion(static)": "DbJobEnv.awaitCompletion(db, h, %s);",
+    "awaitCompletion(instance)": "app.awaitCompletion(h, %s);",
+    "insertOneTime": 'DbJobEnv.insertOneTime(db, STEM, tid + "-9", JavaSerial.of(tid), %s);',
+    "nudge": "DbJobEnv.nudge(db, STEM, %s);",
+    "invoke": 'DbJobEnv.invoke(tid, "x", s, "{}", %s);',
+    "awaitJobsDone": 'DbJobEnv.awaitJobsDone(db, STEM, "sig", %s);',
+}
+for _m, _tpl in _D7.items():
+    _wrap = lambda d, t=_tpl: ("package p;\nclass T {\n @Test void t() throws Exception {\n String tid = BatchLauncher.nextTid();\n  %s\n }\n}\n" % (t % d))
+    check("REQ-363c: %s 상수 Duration → DB7" % _m, any(x.startswith("[DB7]") for x in _db(_wrap(_BAD_D), _BM_NOTIFY)), True)
+    check("REQ-363c: %s 리터럴 Duration → DB7 없음" % _m, any(x.startswith("[DB7]") for x in _db(_wrap(_GOOD_D), _BM_NOTIFY)), False)
+check("REQ-363c: r.invoke().ok() 접근자는 대상 호출이 아니다", any(x.startswith("[DB7]") for x in _db(_DMAIL, _BM_MAIL)), False)
+
+# SQL 디렉터리: isolated_instance 는 스키마째 버려지므로 teardown 면제, 공유 모드는 요구
+def _dsql_teardown_required(java_name, stem, bm):
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, stem + "-setup.sql").write_text("INSERT INTO T_X VALUES (1);\n", encoding="utf-8")
+        bf = Path(d, "bm.json")
+        bf.write_text(json.dumps(bm), encoding="utf-8")
+        r = _ctc_run(["--profile", "dbjob", "--batch-map", str(bf), "--java-file", str(_DV / java_name), "--sql-dir", d, "--internal-package", "com.example.dbjob"])
+        return "teardown SQL 파일이 없습니다" in _ctc_parse(r)["violations"]
+check("REQ-362: SQL 디렉터리 — isolated_instance 는 teardown 면제, shared 는 요구",
+      (_dsql_teardown_required("JobrunrSettleDailyDbJobBlackBoxTest.java", "jobrunr-settle-daily", _BM_SETTLE),
+       _dsql_teardown_required("DbschedulerNotifyUserDbJobBlackBoxTest.java", "dbscheduler-notify-user", _BM_NOTIFY)), (False, True))
+
+# 기존 프로필 비교란
+check("REQ-403c: dbjob 규칙은 http 프로필에서 실행되지 않는다",
+      any(x.startswith("[DB") for x in ctc.validate_java_file(str(_DV / "DbschedulerNotifyUserDbJobBlackBoxTest.java"), profile="http")[1]), False)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

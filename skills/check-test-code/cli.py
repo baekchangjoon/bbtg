@@ -124,7 +124,7 @@ def strip_java_comments(source: str) -> str:
     return "".join(out)
 
 
-def validate_java_file(java_path, internal_pattern=None, profile="http", batch_map=None, wiremock_dir=None, base_package=None):
+def validate_java_file(java_path, internal_pattern=None, profile="http", batch_map=None, wiremock_dir=None, base_package=None, sql_dir=None):
     """Java 테스트 파일을 정적 검증합니다.
 
     Returns:
@@ -178,6 +178,12 @@ def validate_java_file(java_path, internal_pattern=None, profile="http", batch_m
             java_code, _mask_java(java_code), _parse_methods(java_code), batch_map, base_package=base_package)
         violations.extend(lb_violations)
         warnings.extend(lb_warnings)
+
+    if profile == "dbjob":
+        db_violations, db_warnings = analyze_dbjob_rules(
+            java_code, _mask_java(java_code), _parse_methods(java_code), batch_map, base_package, sql_dir)
+        violations.extend(db_violations)
+        warnings.extend(db_warnings)
 
     if profile == "batch":
         bb_violations, bb_warnings = analyze_batch_rules(
@@ -1384,6 +1390,225 @@ def analyze_listener_rules(java_code: str, masked: str, methods: list, batch_map
     return violations, warnings
 
 
+# ---------------------------------------------------------------------------
+# dbjob 프로파일 규칙 DB1~DB7 (정본: 설계 spec §6.6). 메시지는 `[DBn] …` 로 시작한다.
+# 대상 메서드는 테스트 어노테이션(@Test 등)이 붙은 메서드다. 헬퍼 메서드 안의 호출은 추적하지 않는다(1·2·3a와 같은 한계).
+# 어댑터(JobRunr·db-scheduler)의 테이블 이름은 검사기에 두지 않고 batch-map `meta.tables` 에서 읽는다.
+# ---------------------------------------------------------------------------
+_DB1_FORBIDDEN = (re.compile(r'@(?:[\w.]+\.)?SpringBootTest\b'), re.compile(r'@(?:[\w.]+\.)?EnableScheduling\b'),
+                  re.compile(r'\bSpringApplication\s*\.\s*run\s*\('))
+_DB1_LIB_IMPORT = ("org.jobrunr.", "com.github.kagkarlsson.")
+_DB1_JAVA_LANG = frozenset(("String", "Integer", "Long", "Double", "Float", "Short", "Byte", "Boolean", "Character", "Object", "StringBuilder"))
+_DB_SERIAL_NEW = re.compile(r'\bJavaSerial\s*\.\s*of\s*\(')
+_DB_BARRIER = re.compile(r'\.\s*awaitCompletion\s*\(|\bDbJobEnv\s*\.\s*(?:invoke|awaitJobsDone)\s*\(')
+_DB_TRIGGER = re.compile(r'\bDbJobEnv\s*\.\s*(?:startInstance|insertOneTime|nudge|invoke)\s*\(')
+_DB_SETUP = re.compile(r'\.\s*(?:executeFile|execute|update)\s*\(|\bWireMockStubs\s*\.\s*register\s*\(')
+_DB_RECEIVER = r'(?:sharedDb\s*\(\s*\)|\bdb\s*\(\s*\)%s)'
+_DB_QUERY_METHOD = r'\s*\.\s*(?:count|string|decimal|query\w*|select\w*|list\w*)\s*\('
+_DB_COMPLETION_RHS = re.compile(r'\bawaitCompletion\s*\(|\bDbJobEnv\s*\.\s*invoke\s*\(')
+_DB_COMPLETION_USE = re.compile(r'\.\s*(?:succeeded|failed)\s*\(\s*\)|\.\s*invoke\s*\(\s*\)\s*\.\s*(?:ok|error)\s*\(\s*\)|\bDONE_(?:OK|ERR)\b')
+_DB_TARGET_CALL = re.compile(r'\bDbJobEnv\s*\.\s*(startInstance|insertOneTime|nudge|awaitCompletion|invoke|awaitJobsDone)\s*\(|\.\s*(trigger|awaitCompletion)\s*\(')
+_DB_DURATION_REQUIRED = frozenset(("startInstance", "awaitCompletion", "invoke", "awaitJobsDone"))   # 마지막 인자가 Duration 자리
+_DB_DURATION_LITERAL = re.compile(r'Duration\s*\.\s*of(Seconds|Minutes|Millis)\s*\(\s*(\d[\d_]*)\s*\)')
+_DB_STRING_LITERAL = re.compile(r'"""(.*?)"""|"((?:[^"\\\n]|\\.)*)"', re.S)
+_DB_CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\])'")
+
+
+def _db_without_finally(body: str) -> str:
+    """finally { … } 블록 내용을 공백으로 지운다(오프셋 유지) — teardown 호출을 setup 순서 판정에서 제외한다."""
+    out = list(body)
+    for m in _SB_FINALLY_OPEN.finditer(body):
+        for i in range(m.end(), _match_brace(body, m.end() - 1)):
+            if out[i] != "\n":
+                out[i] = " "
+    return "".join(out)
+
+
+def _db_string_literals(java_code: str) -> list:
+    """문자열 리터럴(텍스트 블록 포함)의 내용 목록. 주석은 호출자가 이미 제거했다."""
+    code = _DB_CHAR_LITERAL.sub("''", java_code)
+    return [(m.group(1) if m.group(1) is not None else m.group(2)) for m in _DB_STRING_LITERAL.finditer(code)]
+
+
+def _db_meta_tables(batch_map) -> list:
+    tables = (((batch_map or {}).get("meta") or {}).get("tables")) or {}
+    return sorted(set(v for v in tables.values() if isinstance(v, str) and v))
+
+
+def _db_job_lock_key(batch_map):
+    name, lib = (batch_map or {}).get("name") or "", (batch_map or {}).get("lib") or ""
+    if not name:
+        return None
+    return "dbjob:" + (name if (not lib or name.startswith(lib + ":")) else lib + ":" + name)
+
+
+def _db_java_type(type_name: str, imports: list) -> bool:
+    """`JavaSerial.of(new X(…))` 의 X 가 JDK 타입이면 True. 점이 있으면 `java.` 접두, 단순 이름이면 java.* import 또는 java.lang 이름."""
+    if "." in type_name:
+        return type_name.startswith("java.")
+    if type_name in _DB1_JAVA_LANG:
+        return True
+    return any(i.startswith("java.") and (i.endswith("." + type_name) or i.endswith(".*")) for i in imports) or \
+        any(i.startswith("java.") and i.rsplit(".", 1)[-1] == type_name for i in imports)
+
+
+def analyze_dbjob_rules(java_code: str, masked: str, methods: list, batch_map, base_package=None, sql_dir=None):
+    """dbjob 프로파일 DB1~DB7. `(violations, warnings)` — 경고는 없다."""
+    violations, warnings = [], []
+    bm = batch_map or {}
+    iso_mode = (bm.get("isolation") or {}).get("mode", "shared_correlated")
+    start_cls = (bm.get("start_method") or {}).get("class", "")
+    tests = [m for m in methods if _BB_TEST_ANN & m.annotations]
+    in_scope = bool(tests) or bool(re.search(r'\bDbJobEnv\b', masked))
+    imports = _LB_IMPORT.findall(java_code)
+
+    # DB1 — 인프로세스·SUT 결합 금지
+    for pat in _DB1_FORBIDDEN:
+        hit = pat.search(masked)
+        if hit:
+            violations.append("[DB1] 인프로세스 결합 금지: %s" % hit.group(0).strip())
+    own = _LB_PACKAGE.search(java_code)
+    own_pkg = own.group(1) if own else ""
+    sut_pkg = base_package or (start_cls.rsplit(".", 1)[0] if "." in start_cls else "")
+    for imp in imports:
+        in_own = own_pkg and (imp == own_pkg or imp.startswith(own_pkg + "."))
+        if imp.startswith(_DB1_LIB_IMPORT):
+            violations.append("[DB1] 스케줄러 라이브러리 import 금지: %s" % imp)
+        elif sut_pkg and imp.startswith(sut_pkg + ".") and not in_own:
+            violations.append("[DB1] SUT 패키지 클래스 import 금지: %s" % imp)
+    for call in _DB_SERIAL_NEW.finditer(masked):
+        args = _paren_content(masked, call.end() - 1)
+        for new in re.finditer(r'\bnew\s+([\w.]+)', args):
+            if not _db_java_type(new.group(1), imports):
+                violations.append("[DB1] JavaSerial.of(new %s(…)): SUT/비JDK 타입 데이터 금지 — 리터럴 JSON 이나 JDK 타입만 씁니다" % new.group(1))
+
+    for m in tests:
+        body = m.body_masked
+        asserts = _lb_asserts(m)
+        db_alias = _lb_db_aliases(body)
+        receiver = re.compile(_DB_RECEIVER % ("|\\b(?:%s)" % "|".join(re.escape(v) for v in sorted(db_alias)) if db_alias else "") + _DB_QUERY_METHOD)
+        # DB2 — 관측 단언: 업무 DB 단언 + 완료 결과 단언, 로그 단언 금지
+        dvars = _lb_derived_vars(body, lambda rhs: bool(receiver.search(rhs)))
+        cvars = _lb_derived_vars(body, lambda rhs: bool(_DB_COMPLETION_RHS.search(rhs)))
+        saw_db = saw_completion = False
+        for _n, am, _ar, _o, tail in asserts:
+            full = am + tail
+            saw_db = saw_db or bool(receiver.search(full)) or any(re.search(r'\b%s\b' % v, full) for v in dvars)
+            saw_completion = saw_completion or bool(_DB_COMPLETION_USE.search(full) and (
+                _DB_COMPLETION_RHS.search(full) or any(re.search(r'\b%s\b' % v, full) for v in cvars)))
+        if not saw_db:
+            violations.append("[DB2] %s(): 업무 DB 조회 결과를 assert 인자로 단언하지 않습니다" % m.name)
+        if not saw_completion:
+            violations.append("[DB2] %s(): 완료 결과(awaitCompletion 반환의 succeeded()/failed(), 주입의 invoke().ok()/error())를 단언하지 않습니다" % m.name)
+        for name, am, ar, _o, _t in asserts:
+            arity = _SB_ASSERT_ARITY.get(name)
+            parts_m, parts_r = _split_top_level_args(am), _split_top_level_args(ar)
+            if arity:
+                parts_m, parts_r = parts_m[:arity], parts_r[:arity]
+            if any(_LB_LOG.search(x) for x in parts_m) or any(_LB_DOCKER_LOGS.search(x) for x in parts_r):
+                violations.append("[DB2] %s(): 로그/출력(docker logs·stdout·stderr)을 단언합니다 — 메시지는 계약이 아닙니다" % m.name)
+                break
+        # DB3 — 부정 단언 앞 완료 장벽
+        for name, am, _ar, off, tail in asserts:
+            if _lb_is_negative(name, am, tail):
+                if not _DB_BARRIER.search(body[:off]):
+                    violations.append("[DB3] %s(): 부정 단언(0·불변·assertFalse·isEmpty) 앞에 awaitCompletion(/invoke( 장벽이 없습니다" % m.name)
+                break
+        # DB4 — setup 선행·수명
+        eff = _db_without_finally(body)
+        trig = _DB_TRIGGER.search(eff)
+        if trig:
+            late = [s for s in _DB_SETUP.finditer(eff) if s.start() > trig.start()]
+            if late:
+                violations.append("[DB4] %s(): setup 호출(%s)이 트리거(startInstance/insertOneTime/nudge/invoke) 뒤에 있습니다 — setup 은 트리거 앞에서 끝내야 합니다"
+                                  % (m.name, re.sub(r'\W', '', late[0].group(0)) or "register"))
+        resources, finals = _sb_try_resources(body), _sb_finally_bodies(body)
+        for label, create, in_res in (
+                ("TestSchema", r'\bTestSchema\s*\.\s*create\s*\(', r'\bTestSchema\s+\w+\s*=\s*TestSchema\s*\.\s*create'),
+                ("DbJobEnv.Instance", r'\bDbJobEnv\s*\.\s*startInstance\s*\(', r'\bDbJobEnv\s*\.\s*startInstance')):
+            if re.search(create, body) and not re.search(in_res, resources) and not re.search(r'\.\s*(?:close|stop|drop)\s*\(\s*\)', finals):
+                violations.append("[DB4] %s(): %s 는 try-with-resources 또는 finally { close(); } 안에서만 사용합니다" % (m.name, label))
+        if re.search(r'\bDbJobEnv\s*\.\s*insertOneTime\s*\(', body) and not re.search(r'\bcleanup\s*\(', finals):
+            violations.append("[DB4] %s(): insertOneTime 핸들은 finally 에서 cleanup( 해야 합니다" % m.name)
+        # DB5 — 공유 모드 상관(tid)
+        if iso_mode == "shared_correlated":
+            tid_vars = set(a.group(1) for a in _LB_ASSIGN.finditer(body) if _LB_TID.search(m.body[a.start(2):a.end(2)]))
+            for call in re.finditer(r'\bDbJobEnv\s*\.\s*insertOneTime\s*\(', body):
+                o = call.end() - 1
+                parts_m = _split_top_level_args(body[o + 1:_match_brace(body, o)])
+                parts_r = _split_top_level_args(m.body[o + 1:_match_brace(body, o)])
+                if len(parts_m) >= 3 and not _lb_tid_in(parts_r[2], parts_m[2], tid_vars):
+                    violations.append("[DB5] %s(): insertOneTime 인스턴스 인자에 tid 가 없습니다 — 인스턴스 이름에 tid 를 담아야 합니다" % m.name)
+                    break
+            for c in sorted(receiver.finditer(body), key=lambda x: x.start()):
+                o = c.end() - 1
+                if not _lb_tid_in(m.body[o:_match_brace(body, o)], body[o:_match_brace(body, o)], tid_vars):
+                    violations.append("[DB5] %s(): DB 조회 SQL/바인딩 인자에 tid 가 없습니다 — tid 로 범위를 한정해야 합니다" % m.name)
+                    break
+        elif iso_mode == "serialized":
+            bases = set(a.group(1) for a in _LB_BASELINE.finditer(body))
+            used = any(re.search(r'-\s*%s\b|\b%s\s*\+' % (v, v), am) for v in bases for _n, am, _ar, _o, _t in asserts)
+            if not used:
+                violations.append("[DB5] %s(): serialized 진입점은 기준선 변수(before = count(…)) 대비 증분을 단언해야 합니다" % m.name)
+        # DB7 — 대기 시한은 Duration 리터럴, 각각 10분 이하
+        for call in _DB_TARGET_CALL.finditer(body):
+            label = call.group(1) or call.group(2)
+            o = call.end() - 1
+            args = [a.strip() for a in _split_top_level_args(body[o + 1:_match_brace(body, o)])]
+            if not args:
+                continue
+            slots = [a for a in args if "Duration" in a]
+            if label in _DB_DURATION_REQUIRED and args[-1] not in slots:
+                slots.append(args[-1])
+            for slot in slots:
+                lit = _DB_DURATION_LITERAL.fullmatch(slot)
+                if not lit:
+                    violations.append("[DB7] %s(): %s 의 대기 시한 `%s` 이(가) Duration.ofSeconds/ofMinutes/ofMillis(정수 리터럴)이 아닙니다 — 상수·계산식 금지" % (m.name, label, slot))
+                    continue
+                n = int(lit.group(2).replace("_", ""))
+                millis = n * 60000 if lit.group(1) == "Minutes" else n * 1000 if lit.group(1) == "Seconds" else n
+                if millis > 600000:
+                    violations.append("[DB7] %s(): %s 의 대기 시한 %ds 가 10분을 넘습니다" % (m.name, label, millis // 1000))
+
+    # DB5 — 락 (클래스 수준) + 공유 모드 정적 Db 금지 + isolated_instance 의 TestSchema.create
+    if in_scope:
+        locks = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(masked_class_header(java_code))}
+        if locks.get("batch:global") != "READ":
+            violations.append("[DB5] @ResourceLock(\"batch:global\", mode=READ) 가 없습니다 — dbjob 테스트 클래스는 전역 READ 락을 선언해야 합니다")
+        want = {"shared_correlated": "READ", "serialized": "READ_WRITE"}.get(iso_mode)
+        if want:
+            key = _db_job_lock_key(bm)
+            keys = [key] if key else [k for k in locks if k.startswith("dbjob:")] or ["dbjob:<lib>:<name>"]
+            tables = ["table:" + t["name"] for t in ((bm.get("parallel_safety") or {}).get("tables") or []) if isinstance(t, dict) and t.get("name")]
+            for k in keys + tables:
+                if locks.get(k) != want:
+                    violations.append("[DB5] %s 모드: @ResourceLock(\"%s\", mode=%s) 가 없습니다" % (iso_mode, k, want))
+            for meth in dict.fromkeys(h.group(1) for h in _LB_STATIC_DB.finditer(masked)):
+                violations.append("[DB5] %s 모드에서 Db.%s( 사용 금지 — 공유 SUT 의 run 스키마는 DbJobEnv.sharedDb() 로 접근하세요" % (iso_mode, meth))
+        elif iso_mode == "isolated_instance" and not re.search(r'\bTestSchema\s*\.\s*create\s*\(', masked):
+            violations.append("[DB5] isolated_instance 모드: TestSchema.create( 로 테스트별 스키마를 만들어야 합니다")
+
+    # DB6 — 메타 SQL 은 어댑터 경유만: batch-map meta.tables 값이 문자열 리터럴·진입점 SQL 파일에 나오면 위반
+    forbidden = _db_meta_tables(bm)
+    if forbidden and in_scope:
+        literals = _db_string_literals(java_code)
+        for table in forbidden:
+            pat = re.compile(r'(?<!\w)%s(?!\w)' % re.escape(table), re.I)
+            if any(pat.search(lit) for lit in literals):
+                violations.append("[DB6] 메타 테이블 `%s` 이(가) 문자열 리터럴에 있습니다 — 어댑터 경유(DbJobEnv)로만 접근하세요" % table)
+        stem = bm.get("file_stem")
+        if sql_dir and stem and os.path.isdir(sql_dir):
+            for fname in sorted(os.listdir(sql_dir)):
+                if not (fname.startswith(stem + "-") and fname.endswith(".sql")):
+                    continue
+                with open(os.path.join(sql_dir, fname), encoding="utf-8") as f:
+                    text = _strip_sql_comments(f.read())
+                for table in forbidden:
+                    if re.search(r'(?<!\w)%s(?!\w)' % re.escape(table), text, re.I):
+                        violations.append("[DB6] %s: 메타 테이블 `%s` 을(를) SQL 파일에서 직접 다룹니다 — 어댑터 경유로만 접근하세요" % (fname, table))
+    return violations, warnings
+
+
 def masked_class_header(java_code: str) -> str:
     """클래스 선언 직전까지의 어노테이션 영역 (클래스 수준 @ResourceLock 만 본다)."""
     stripped = strip_java_comments(java_code)
@@ -1406,7 +1631,7 @@ def analyze_test_quality(java_code: str, profile: str = "http") -> tuple:
     warnings = []
 
     violations.extend(_check_negative_event_sentinel(java_code, masked, methods))
-    is_http = profile not in ("batch", "scheduled", "listener")
+    is_http = profile not in ("batch", "scheduled", "listener", "dbjob")
     if is_http:
         b2_violations, b2_warnings = _check_side_effect_keys(methods, by_name)
         violations.extend(b2_violations)
@@ -1652,13 +1877,21 @@ def main():
     parser.add_argument("--internal-package", default=None,
                         help="Internal package prefix to forbid importing (e.g. 'com.example.myapp'). "
                              "Auto-detected from project if omitted.")
-    parser.add_argument("--profile", choices=["http", "batch", "scheduled", "listener"], default="http",
-                        help="검증 프로파일 (기본 http). batch 는 BB1~BB7, scheduled 는 SB1~SB7, listener 는 LB1~LB8 규칙을 추가한다.")
+    parser.add_argument("--profile", choices=["http", "batch", "scheduled", "listener", "dbjob"], default="http",
+                        help="검증 프로파일 (기본 http). batch 는 BB1~BB7, scheduled 는 SB1~SB7, listener 는 LB1~LB8, dbjob 은 DB1~DB7 규칙을 추가한다 (dbjob 은 --batch-map 필수).")
     parser.add_argument("--batch-map", default=None,
                         help="batch-map JSON (선택). 없으면 BB4/BB5/BB7 은 건너뛴다.")
     args = parser.parse_args()
     batch_map = None
-    if args.batch_map:
+    if args.profile == "dbjob":
+        # DB5(락)·DB6(금지 테이블 목록)의 판정 근거가 batch-map 이다 — 없거나 읽을 수 없으면 판정하지 않고 exit 2
+        try:
+            with open(args.batch_map, encoding="utf-8") as f:
+                batch_map = json.load(f)
+        except (TypeError, OSError, ValueError):
+            print("dbjob 프로필은 --batch-map 필요(DB5·DB6 판정 근거): 없거나 읽을 수 없는 JSON 입니다 (%s)" % args.batch_map, file=sys.stderr)
+            sys.exit(2)
+    elif args.batch_map:
         with open(args.batch_map, encoding="utf-8") as f:
             batch_map = json.load(f)
 
@@ -1676,7 +1909,7 @@ def main():
     is_valid, java_violations, java_warnings = validate_java_file(
         args.java_file, internal_pattern, profile=args.profile,
         batch_map=batch_map, wiremock_dir=args.wiremock_dir,
-        base_package=args.internal_package)
+        base_package=args.internal_package, sql_dir=args.sql_dir)
     all_warnings.extend(java_warnings)
     if not is_valid:
         all_issues.extend(java_violations)
@@ -1692,7 +1925,8 @@ def main():
     # SQL 검증 (존재 여부 + 스코프/내용)
     if args.sql_dir:
         # 면제는 batch-map 이 db_per_test 를 명시할 때만 — 모드를 모르면(batch-map 없음) 보수적으로 teardown 을 요구한다
-        schema_dropped = args.profile == "scheduled" and ((batch_map or {}).get("isolation") or {}).get("mode") == "db_per_test"
+        schema_dropped = ((args.profile == "scheduled" and ((batch_map or {}).get("isolation") or {}).get("mode") == "db_per_test")
+                          or (args.profile == "dbjob" and ((batch_map or {}).get("isolation") or {}).get("mode") == "isolated_instance"))
         sql_issues = validate_sql_files(args.sql_dir, require_teardown=not schema_dropped)
         sql_issues.extend(validate_sql_scope(args.sql_dir))
         if sql_issues:
