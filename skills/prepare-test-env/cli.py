@@ -506,22 +506,97 @@ _LIQUIBASE_TABLES = (re.compile(r"<createTable\b[^>]*?\btableName\s*=\s*[\"']([^
                      re.compile(r"[\"']createTable[\"']\s*:\s*\{[^{}]*?[\"']tableName[\"']\s*:\s*[\"']([^\"']+)[\"']"))
 
 
-def migration_texts(root: Path) -> list:
-    """앱 마이그레이션 파일 **내용 문자열** 목록(preflight #25): Flyway `db/migration/**/*.sql`, Liquibase `db/changelog/**`.
-    Liquibase xml/yaml/json 의 createTable 은 어댑터가 읽는 `CREATE TABLE <이름>` 줄로 덧붙여 같은 규칙으로 비교한다."""
+def _prop_value(props, key):
+    """PropSource 에서 키 값(플레이스홀더 해석). (값|None, 미해석 여부)."""
+    if props is None or not props.has(key):
+        return None, False
+    value, _src, missing = props.expand("${%s}" % key)
+    return (None, True) if value is None or missing else (str(value).strip(), False)
+
+
+def _build_text(root: Path) -> str:
+    return "".join((Path(root) / n).read_text(encoding="utf-8", errors="replace")
+                   for n in ("pom.xml", "build.gradle", "build.gradle.kts") if (Path(root) / n).is_file())
+
+
+def _configured_paths(root: Path, raw: str, warnings: list, label: str) -> list:
+    """`classpath:`·`filesystem:`·접두 없음(classpath) 위치 목록 -> 프로젝트 안의 존재하는 경로. 못 읽으면 경고."""
+    root = Path(root).resolve()
     out = []
-    for rel, suffixes in _MIGRATION_DIRS:
-        base = Path(root) / "src" / "main" / "resources" / rel
-        if not base.is_dir():
+    for loc in [x.strip() for x in raw.split(",") if x.strip()]:
+        if "${" in loc or "*" in loc:
+            warnings.append("%s 위치 %r 를 해석하지 못함(플레이스홀더/와일드카드)" % (label, loc))
             continue
-        for path in sorted(base.rglob("*")):
-            if not path.is_file() or path.suffix.lower() not in suffixes:
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if path.suffix.lower() != ".sql":
-                text += "".join("\nCREATE TABLE %s (\n" % name for rx in _LIQUIBASE_TABLES for name in rx.findall(text))
-            out.append(text)
+        kind, _sep, rest = loc.partition(":") if loc.split(":")[0] in ("classpath", "filesystem") else ("classpath", "", loc)
+        rest = rest.lstrip("/") if kind == "classpath" else rest
+        path = (root / "src" / "main" / "resources" / rest) if kind == "classpath" else (root / rest)
+        path = path.resolve()
+        if root not in path.parents and path != root or not path.exists():
+            warnings.append("%s 위치 %r 를 프로젝트 안에서 읽지 못함" % (label, loc))
+            continue
+        out.append(path)
     return out
+
+
+def migration_scan(root: Path, props=None):
+    """앱 마이그레이션 파일 **내용 문자열** 목록(preflight #25) + 경고.
+
+    기본 위치 Flyway `db/migration/**/*.sql`, Liquibase `db/changelog/**` 에 더해 `spring.flyway.locations`·`spring.liquibase.change-log`
+    (spring_props 해석)가 가리키는 프로젝트 내 위치를 읽는다. 위치를 못 읽거나 Java 기반 Flyway 마이그레이션이 있으면
+    04-db-scheduler DDL 이 앱이 만든 테이블과 중복될 수 있다는 경고를 낸다(자동 override 플래그는 없다 — SKILL.md 참조).
+    Liquibase xml/yaml/json 의 createTable 은 어댑터가 읽는 `CREATE TABLE <이름>` 줄로 덧붙인다."""
+    root = Path(root)
+    build = _build_text(root)
+    flyway, liquibase = "flyway-core" in build, "liquibase-core" in build
+    warnings, files, seen = [], [], set()
+
+    def add(path: Path, suffixes):
+        if path.is_dir():
+            for f in sorted(path.rglob("*")):
+                if f.is_file() and f.suffix.lower() in suffixes and f.resolve() not in seen:
+                    seen.add(f.resolve())
+                    files.append(f)
+        elif path.is_file() and path.resolve() not in seen:
+            seen.add(path.resolve())
+            files.append(path)
+
+    for rel, suffixes in _MIGRATION_DIRS:
+        base = root / "src" / "main" / "resources" / rel
+        if base.is_dir():
+            add(base, suffixes)
+    custom = ((flyway, "spring.flyway.locations", "Flyway", (".sql",)),
+              (liquibase, "spring.liquibase.change-log", "Liquibase", _MIGRATION_DIRS[1][1]))
+    for present, key, label, suffixes in custom:
+        if not present:
+            continue
+        raw, unresolved = _prop_value(props, key)
+        if unresolved:
+            warnings.append("%s 설정 %s 를 해석하지 못함" % (label, key))
+        if not raw:
+            continue
+        paths = _configured_paths(root, raw, warnings, label)
+        for path in paths:
+            add(path.parent if path.is_file() and label == "Liquibase" else path, suffixes)
+            if path.is_file():
+                add(path, suffixes)
+    if flyway:
+        java = root / "src" / "main" / "java"
+        if java.is_dir() and any(re.search(r"\b(?:BaseJavaMigration|JavaMigration)\b", f.read_text(encoding="utf-8", errors="replace"))
+                                 for f in java.rglob("*.java")):
+            warnings.append("Java 기반 Flyway 마이그레이션이 있음 - 코드가 만드는 테이블은 읽지 못한다")
+    if warnings:
+        warnings.append("04-dbscheduler DDL 이 앱이 만든 테이블과 중복될 수 있음 - 앱이 테이블을 만들면 init-db 에서 04-*.sql 을 제거하세요(자동 override 플래그 없음)")
+    texts = []
+    for path in files:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if path.suffix.lower() != ".sql":
+            text += "".join("\nCREATE TABLE %s (\n" % name for rx in _LIQUIBASE_TABLES for name in rx.findall(text))
+        texts.append(text)
+    return texts, warnings
+
+
+def migration_texts(root: Path) -> list:
+    return migration_scan(root)[0]
 
 
 def _dbjob_ddl_results(root: Path, db_type: str, adapter_ids: list) -> list:
@@ -529,13 +604,13 @@ def _dbjob_ddl_results(root: Path, db_type: str, adapter_ids: list) -> list:
     from common_lib import spring_props
     from common_lib.dbjob_adapters import registry
     props = spring_props.resolve(root)
-    migrations = migration_texts(root)
+    migrations, scan_warnings = migration_scan(root, props)
     out = []
     for adapter_id in adapter_ids:
         cls = registry.by_id(adapter_id)
         if cls is not None:
             out.append((cls, cls.lib, cls().ddl(db_type or "", props, migrations)))
-    return out
+    return out, scan_warnings
 
 
 def dbjob_ddl_file_name(lib: str, db_type: str) -> str:
@@ -547,7 +622,9 @@ def write_dbjob_ddl(env: dict, root: Path, out_dir: Path) -> dict:
     written, warnings = [], []
     dbjob = env.get("dbjob") or {}
     db_type = (env.get("database") or {}).get("type") or "mysql"
-    for _cls, lib, result in _dbjob_ddl_results(Path(root), db_type, [x["adapter"] for x in dbjob.get("libs", [])]):
+    results, scan_warnings = _dbjob_ddl_results(Path(root), db_type, [x["adapter"] for x in dbjob.get("libs", [])])
+    warnings.extend(scan_warnings)
+    for _cls, lib, result in results:
         if result["strategy"] == "files" and result["rendered"]:
             out_dir = Path(out_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -1127,7 +1204,7 @@ class TestEnvDetector:
         by_lib = {}
         for cls in registry.ADAPTERS:
             by_lib.setdefault(cls.lib, []).append(cls)
-        libs, warnings, chosen = [], [], []
+        libs, warnings, chosen, detected = [], [], [], False
         for lib, classes in by_lib.items():
             artifacts = [a for cls in classes for a in cls.artifacts]
             prefixes = [p for cls in classes for p in (cls.signals or {}).get("imports", [])]
@@ -1136,17 +1213,24 @@ class TestEnvDetector:
             if not (in_build or in_source):
                 continue
             version = detect_mod.build_version(self.build_content, self.root, artifacts) if detect_mod else None
+            detected = True
             sel = registry.select(lib, version, major)
             warnings.extend(sel["generation_reasons"] + sel["warnings"])
             adapter = registry.by_id(sel["adapter"]) if sel["adapter"] else None
             if adapter is None:
+                warnings.append("unsupported_version: %s 등록 어댑터 없음 (버전 %s)" % (lib, version or "미확인"))
                 continue
             libs.append({"lib": lib, "version": version, "adapter": adapter.id})
             chosen.append(adapter)
-        if not libs:
+        if not detected:
             return None, None
         db_type = db.get("type")
-        results = _dbjob_ddl_results(self.root, db_type, [c.id for c in chosen])
+        if not libs:
+            return ({"present": True, "libs": [], "ddl": {"strategy": "unknown", "file": None, "files": [], "per_lib": {}},
+                     "datasource_separate": False, "compose_services": [], "launcher_class": None, "warnings": warnings},
+                    {"services": {}, "recipes": {}, "extra_ddl_files": []})
+        results, scan_warnings = _dbjob_ddl_results(self.root, db_type, [c.id for c in chosen])
+        warnings.extend(scan_warnings)
         per_lib = {lib: res["strategy"] for _c, lib, res in results}
         files = [dbjob_ddl_file_name(lib, db_type or "mysql") for _c, lib, res in results if res["strategy"] == "files" and res["rendered"]]
         for strategy in ("files", "unknown", "app_migration", "library_auto"):
@@ -1373,17 +1457,28 @@ class TestEnvDetector:
             return None
         extra = dbjob_recipe["extra_ddl_files"]
         separate = dbjob["datasource_separate"]
-        reason = "DbScheduler/JobRunr 가 별도 DataSource 사용 — 스키마 URL 오버라이드가 미치지 않음"
+        reasons = []
+        if separate:
+            reasons.append("DbScheduler/JobRunr 가 별도 DataSource 사용 — 스키마 URL 오버라이드가 미치지 않음")
+        unknown = [lib for lib, st in dbjob["ddl"]["per_lib"].items() if st == "unknown"]
+        if unknown or not dbjob["libs"]:
+            reasons.append("DDL 렌더 불가(%s) — 테스트 스키마에 인프라 테이블을 만들 수 없음" % (", ".join(unknown) or "어댑터 없음"))
+        reason = "; ".join(reasons)
+        ddl_reason = "; ".join(r for r in reasons if r.startswith("DDL"))
         if sched is not None:
             section = sched["isolation"]["db_per_test"]
             section["ddl_files"] += [f for f in extra if f not in section["ddl_files"]]
-            if separate and section["supported"]:
+            if reasons and section["supported"]:
                 section["supported"], section["reason"] = False, reason
+            elif reasons:
+                section["reason"] = "; ".join(x for x in (section["reason"], reason) if x)
             return None
         deps = {"flyway-core": self._has("flyway-core"), "liquibase-core": self._has("liquibase-core")}
         custom_init = any("DataSourceInitializer" in s for s in self._java_sources().values())
         ddl_strategy = compute_ddl_strategy(deps, self.props_flat, custom_init=custom_init)
         supported, why = db_per_test_support(db.get("type"), not separate)
+        if ddl_reason:
+            supported, why = False, "; ".join(x for x in (why, ddl_reason) if x)
         if ddl_strategy is None:
             supported = False
             why = "; ".join(x for x in (why, "초기화 전략 판정 불가 — DataSourceInitializer 커스텀 초기화 코드") if x)

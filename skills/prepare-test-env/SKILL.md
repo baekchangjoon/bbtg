@@ -150,6 +150,9 @@ batch:
 - `dbjob`: 공유 SUT, 원래 entrypoint(`java -jar /app/app.jar`), `profiles: [dbjob]`, `TZ: UTC`. `dbjob-isolated`: 주입 대상 전용 PropertiesLauncher entrypoint, `./bbtg-override:/bbtg:ro`, `restart: "no"`.
 - PostgreSQL 이면 `dbjob-isolated` 를 만들지 않고 경고하며, `SPRING_DATASOURCE_URL` 에 `?options=-c%20TimeZone=UTC` 를 붙입니다.
 - `ddl.strategy`: 어댑터 `ddl()` 결과 — `files`(db-scheduler 테이블을 앱이 만들지 않음), `app_migration`(`db/migration/**/*.sql`·Liquibase `db/changelog/**`가 이미 만듦), `library_auto`(JobRunr), `unknown`.
+- 앱 마이그레이션 탐지 범위: 기본 위치(`db/migration/**/*.sql`, `db/changelog/**`)와, Flyway/Liquibase 의존성이 있을 때 `spring.flyway.locations`·`spring.liquibase.change-log`(spring_props 해석)가 가리키는 **프로젝트 안**의 `classpath:`/`filesystem:` 위치. 위치를 읽지 못하거나(프로젝트 밖·없는 경로·플레이스홀더) Java 기반 Flyway 마이그레이션이 있으면 `dbjob.warnings` 에 "04-dbscheduler DDL 이 앱이 만든 테이블과 중복될 수 있음"이 나온다. 자동 override 플래그는 없다: 앱이 테이블을 만든다면 `init-db` 에서 `04-*.sql` 을 제거한다.
+- **소비자(run-dbjob-tests 등)는 라이브러리별 동작에 `ddl.per_lib` 를 읽어야 하며 `ddl.strategy`(합성 값, 우선순위 files > unknown > app_migration > library_auto)로 라이브러리별 판단을 하지 않는다.** `per_lib` 에 `unknown` 이 있으면 `isolation.db_per_test.supported` 는 false 다.
+- 라이브러리는 탐지됐지만 어댑터를 고르지 못하면 `dbjob` 는 `present: true`, `libs: []`, `warnings`(사유)로 나오고 compose 서비스는 만들지 않으며 `db_per_test` 는 미지원이다.
 - `--write-ddl <dir>` 은 `files` 인 라이브러리에 한해 어댑터가 실제 테이블 이름(`db-scheduler.table-name`)으로 렌더한 `04-dbscheduler-<db>.sql` 을 씁니다. JobRunr 는 라이브러리가 만들므로 파일이 없습니다.
 
 ## 스케줄 섹션 (`@Scheduled` / Quartz / ShedLock)

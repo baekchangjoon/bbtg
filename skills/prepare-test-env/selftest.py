@@ -620,6 +620,49 @@ if _sh.which("docker"):
           _js.loads(_spr.run(["docker", "compose", "-f", "/dev/stdin", "--profile", "dbjob", "config", "--no-interpolate", "--format", "json"], input=_dpgy, capture_output=True, text=True).stdout)
           ["services"]["dbjob"]["environment"]["SPRING_DATASOURCE_URL"], "jdbc:postgresql://db:5432/appdb?options=-c%20TimeZone=UTC")
 
+# ---- Task 12 fix round 1: 사용자 지정 마이그레이션 위치(I1) · unknown DDL 격리 불가(I2) · 어댑터 없는 탐지(M2) ----
+_MIG_SQL = "CREATE TABLE scheduled_tasks (id int);"
+_dcus = pte.TestEnvDetector(_d_project(_FLY_POM, _PG_URL + "spring.flyway.locations=classpath:db/custom\n",
+                                       extra={"src/main/resources/db/custom/V1__t.sql": _MIG_SQL})).analyze()["dbjob"]
+check("I1: spring.flyway.locations 사용자 위치를 읽어 app_migration, 경고 없음", (_dcus["ddl"]["strategy"], [w for w in _dcus.get("warnings", []) if "중복" in w or "읽지" in w]), ("app_migration", []))
+_dfs = _d_project(_FLY_POM, _PG_URL + "spring.flyway.locations=filesystem:sql/mig\n", extra={"sql/mig/V1__t.sql": _MIG_SQL})
+check("I1: filesystem: 위치(프로젝트 안)도 읽는다", pte.TestEnvDetector(_dfs).analyze()["dbjob"]["ddl"]["strategy"], "app_migration")
+_dlq = pte.TestEnvDetector(_d_project(
+    _PG_POM.replace("</dependencies>", "<dependency><artifactId>liquibase-core</artifactId></dependency></dependencies>"),
+    _PG_URL + "spring.liquibase.change-log=classpath:cfg/master.yaml\n",
+    extra={"src/main/resources/cfg/master.yaml": "databaseChangeLog:\n  - changeSet:\n      id: 1\n      changes:\n        - createTable:\n            tableName: scheduled_tasks\n"})).analyze()["dbjob"]
+check("I1: spring.liquibase.change-log 사용자 위치를 읽는다", _dlq["ddl"]["strategy"], "app_migration")
+_dbad = pte.TestEnvDetector(_d_project(_FLY_POM, _PG_URL + "spring.flyway.locations=classpath:db/nope\n")).analyze()["dbjob"]
+check("I1: 읽을 수 없는 위치 -> files 유지 + 중복 가능 경고",
+      (_dbad["ddl"]["strategy"], any("읽지 못함" in w for w in _dbad["warnings"]), any("중복될 수 있음" in w for w in _dbad["warnings"])), ("files", True, True))
+_dout2 = pte.TestEnvDetector(_d_project(_FLY_POM, _PG_URL + "spring.flyway.locations=../outside\n")).analyze()["dbjob"]
+check("I1: 프로젝트 밖 위치는 읽지 않고 경고", any("읽지 못함" in w for w in _dout2["warnings"]), True)
+_djm = pte.TestEnvDetector(_d_project(_FLY_POM, _PG_URL, sources={
+    "T.java": "package a; import com.github.kagkarlsson.scheduler.task.helper.Tasks; public class T {}",
+    "V2__J.java": "package a; public class V2__J extends org.flywaydb.core.api.migration.BaseJavaMigration {}"})).analyze()["dbjob"]
+check("I1: Java 기반 Flyway 마이그레이션 -> 경고", any("Java 기반" in w for w in _djm["warnings"]) and any("중복될 수 있음" in w for w in _djm["warnings"]), True)
+check("I1: Flyway/Liquibase 없는 프로젝트는 중복 경고 없음",
+      any("중복" in w for w in pte.TestEnvDetector(_d_project(_PG_POM, _PG_URL)).analyze()["dbjob"].get("warnings", [])), False)
+
+_dunk = pte.TestEnvDetector(_d_project(_PG_POM, _PG_URL + "db-scheduler.table-name=bad name;\n")).analyze()
+_dq2 = _dunk["isolation"]["db_per_test"]
+check("I2: ddl.per_lib unknown -> db_per_test supported false + reason (새 섹션)",
+      (_dunk["dbjob"]["ddl"]["per_lib"]["dbscheduler"], _dq2["supported"], "DDL 렌더 불가" in (_dq2["reason"] or "")), ("unknown", False, True))
+_dunk2 = pte.TestEnvDetector(_d_project(_MY_POM, _MY_URL + "db-scheduler.table-name=bad name;\n", sources={
+    "T.java": "package a; import com.github.kagkarlsson.scheduler.task.helper.Tasks; @EnableScheduling public class T { @Scheduled(fixedDelay = 1000) public void t() {} }"})).analyze()
+check("I2: 2차 스케줄과 공존 시에도 supported false + reason (병합 분기)",
+      (_dunk2["isolation"]["db_per_test"]["supported"], "DDL 렌더 불가" in (_dunk2["isolation"]["db_per_test"]["reason"] or "")), (False, True))
+
+_orig_select = _dreg.select
+_dreg.select = lambda lib, version, boot_major, forced_id=None, startup=None: {"adapter": None, "generation_reasons": ["unsupported_version: %s 등록 어댑터 없음" % lib], "warnings": [], "confirmed": False}
+try:
+    _dm2 = pte.TestEnvDetector(_d_project(_PG_POM, _PG_URL)).analyze()
+finally:
+    _dreg.select = _orig_select
+check("M2: 어댑터 선택 실패여도 dbjob 섹션(present true, libs [], 경고) + 격리 불가",
+      (_dm2["dbjob"]["present"], _dm2["dbjob"]["libs"], any("unsupported_version" in w for w in _dm2["dbjob"]["warnings"]),
+       _dm2["dbjob"]["compose_services"], _dm2["isolation"]["db_per_test"]["supported"]), (True, [], True, [], False))
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
