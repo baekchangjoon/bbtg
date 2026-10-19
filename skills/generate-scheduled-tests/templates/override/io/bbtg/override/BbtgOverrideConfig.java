@@ -25,6 +25,10 @@ public class BbtgOverrideConfig implements SchedulingConfigurer, ApplicationList
     /** selftest 가 System.exit 대신 코드만 캡처하도록 바꿀 수 있는 종료 훅 (부록 B.7). */
     public static volatile java.util.function.IntConsumer EXIT_HOOK = System::exit;
 
+    /** bbtg.invoke.mode: invoke(기본, 2차 동작) | block-only (3b — 스케줄러 차단만, BBTG_INVOKE 라인·종료는 다른 빈(DbJobInvokeRunner)이 단독 소유). */
+    @org.springframework.beans.factory.annotation.Value("${bbtg.invoke.mode:invoke}")
+    String mode;
+
     static final String LAST_CONFIGURER_BEAN = "bbtgLastSchedulingConfigurer";
 
     @Override
@@ -60,6 +64,7 @@ public class BbtgOverrideConfig implements SchedulingConfigurer, ApplicationList
 
     @Override
     public void onApplicationEvent(ApplicationReadyEvent event) {
+        if ("block-only".equals(mode)) return;                                              // 완료 라인·종료는 DbJobInvokeRunner 가 단독 소유
         ConfigurableApplicationContext ctx = event.getApplicationContext();
         Environment env = ctx.getEnvironment();
         String target = env.getProperty("bbtg.invoke.target", "");

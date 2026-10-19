@@ -313,6 +313,33 @@ def run_checks():
                                                                               any(t.startswith("--bbtg.invoke.target") for t in iq)), (True, True, False))
     check("REQ-124a: quartz-on-classpath=false → auto-startup 인자 없음", "--spring.quartz.auto-startup=false" in inv_dry("com.x.Y#m", ["-Dtest.scheduled.quartz-on-classpath=false"]), False)
 
+    # ---------- 3b 템플릿 변경 (Task 8): REQ-338b / 339 / 340 / 328e ----------
+    def _dry_run_invoke(a):
+        return java([PKG + ".InvokeLauncher", "--dry-run"] + a, props=["-Dtest.run.id=R1"]).stdout
+
+    def _parse_invoke_prefixed(stdout, prefix):
+        rr = subprocess.run([JAVA, "-Dfile.encoding=UTF-8", "-cp", CP, PKG + ".InvokeLauncher", "--parse-invoke", prefix or "-"], input=stdout,
+                            capture_output=True, text=True, timeout=60)
+        return rr.stdout.strip() if rr.returncode == 0 else "exit=%d %s" % (rr.returncode, rr.stderr.strip())
+
+    def _min_ctx_stdout(a):
+        return java([PKG + ".MinimalApp", "args"] + a, timeout=120).stdout
+
+    def _java_infra(names):
+        return [l.strip() == "true" for l in java([PKG + ".TestSchema", "--infra"] + names).stdout.splitlines()]
+
+    check("REQ-338b: 2차 argv 바이트 불변", _dry_run_invoke(["T00000000aaaa0001", "com.x.A#run", "--x=1"]) + _dry_run_invoke(["T00000000aaaa0001", "quartz:g.n"]),
+          (SUPPORT / "invoke_argv_golden.txt").read_text(encoding="utf-8"))
+    check("REQ-340a: 접두 필터", _parse_invoke_prefixed("BBTG_INVOKE target=none result=OK durationMs=1\nBBTG_INVOKE target=dbscheduler:send-mail result=ERROR durationMs=9 exception=TaskFailed\n", "dbscheduler:"),
+          "ok=false exception=TaskFailed")
+    check("REQ-340c: 접두 없음 = 첫 줄", _parse_invoke_prefixed("BBTG_INVOKE target=none result=OK durationMs=1\nBBTG_INVOKE target=x result=ERROR durationMs=2\n", None), "ok=true exception=null")
+    _nm = _parse_invoke_prefixed("BBTG_INVOKE target=none result=OK durationMs=1\n", "dbscheduler:")
+    check("REQ-340b: 접두 일치 줄 없음 → 호출기 미기동 + exit 1", (_nm.startswith("exit=1 "), "호출기 미기동" in _nm), (True, True))
+    check("REQ-339b: block-only 출력 없음", "BBTG_INVOKE" in _min_ctx_stdout(["--bbtg.invoke.mode=block-only", "--bbtg.invoke.target=none"]), False)
+    check("REQ-339a: 기본 모드 기존 출력", "BBTG_INVOKE target=none result=OK" in _min_ctx_stdout(["--bbtg.invoke.target=none", "--bbtg.invoke.exit=false"]), True)
+    check("REQ-328e/403b: Java isInfraDdl", _java_infra(["02-shedlock.sql", "03-quartz-mysql.sql", "01-spring-batch-schema.sql", "04-dbscheduler-mysql.sql", "00-init-schema.sql"]),
+          [True, True, True, True, False])
+
     # ---------- REQ-253c (3a): test.scheduled.extra-args → 두 런처가 인자 조립 끝, 사용자 extraArgs 앞에 덧붙인다 ----------
     _xa = "-Dtest.scheduled.extra-args=--spring.kafka.listener.auto-startup=false, --spring.rabbitmq.listener.simple.auto-startup=false,,"
     ix = inv_dry("com.x.Y#m", [_xa])

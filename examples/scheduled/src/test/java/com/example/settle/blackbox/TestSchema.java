@@ -95,11 +95,11 @@ final class TestSchema implements AutoCloseable {
         }
     }
 
-    /** 앱 마이그레이션이 만들지 않는 인프라 DDL(ShedLock·QRTZ_*·Spring Batch 메타)인가 — 파일 이름만 본다(상위 디렉터리 이름 무관,
+    /** 앱 마이그레이션이 만들지 않는 인프라 DDL(ShedLock·QRTZ_*·Spring Batch 메타·db-scheduler)인가 — 파일 이름만 본다(상위 디렉터리 이름 무관,
      *  Python startup_probe.is_infra_ddl 과 같은 규칙). */
     static boolean isInfraDdl(String file) {
         String n = Path.of(file.trim()).getFileName().toString();
-        return n.contains("shedlock") || n.contains("quartz") || n.contains("spring-batch");
+        return n.contains("shedlock") || n.contains("quartz") || n.contains("spring-batch") || n.contains("dbscheduler");
     }
 
     /** JDBC URL 의 DB 명을 스키마로 바꾸고 세션 TZ 를 UTC 로 고정한다 (spec §2.3 시계 규칙). H2 는 ;SCHEMA= 부착. */
@@ -178,4 +178,9 @@ final class TestSchema implements AutoCloseable {
     }
 
     @Override public void close() throws SQLException, IOException, InterruptedException { drop(); }
+
+    /** selftest: --infra <file…> — 파일마다 isInfraDdl 결과(true|false)를 한 줄씩 출력한다 (REQ-328e). */
+    public static void main(String[] a) {
+        if (a.length >= 1 && "--infra".equals(a[0])) for (int i = 1; i < a.length; i++) System.out.println(isInfraDdl(a[i]));
+    }
 }

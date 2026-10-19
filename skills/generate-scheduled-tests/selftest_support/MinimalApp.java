@@ -119,6 +119,14 @@ public class MinimalApp {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length >= 1 && "args".equals(args[0])) {                // 임의 --인자로 최소 컨텍스트 1회 기동 (REQ-339: mode 별 stdout)
+            BbtgOverrideConfig.EXIT_HOOK = EXIT::set;
+            header("args");
+            ConfigurableApplicationContext ctx = boot("args", List.of(), Arrays.copyOfRange(args, 1, args.length));
+            Thread.sleep(500);
+            closeQuietly(ctx);
+            return;
+        }
         BbtgOverrideConfig.EXIT_HOOK = EXIT::set;                       // System.exit 대신 코드만 캡처 (부록 B.7)
         List<String> want = Arrays.asList(args);
         boolean all = want.contains("all");

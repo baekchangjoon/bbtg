@@ -94,7 +94,7 @@ def append_registry(registry_path, line: str) -> None:
             fcntl.lockf(fh, fcntl.LOCK_UN)
 
 
-INFRA_DDL_MARKERS = ("shedlock", "quartz", "spring-batch")
+INFRA_DDL_MARKERS = ("shedlock", "quartz", "spring-batch", "dbscheduler")
 
 
 def is_infra_ddl(file_name: str) -> bool:

@@ -367,6 +367,7 @@ check("REQ-162f: quartz 요일 MON,7 → MON,SAT / */2 → SUN,TUE,THU,SAT / 2/2
 
 
 # REQ-117 / REQ-126: 기동 프로브의 순수 함수 (Docker 경로는 E2E 에서 검증)
+check("REQ-403b: Python INFRA_DDL_MARKERS", _probe_mod.INFRA_DDL_MARKERS, ("shedlock", "quartz", "spring-batch", "dbscheduler"))
 check("REQ-117a: 4.2s·병렬4 → 17", _probe_mod.recommended_allowance(4.2, 4), 17)
 check("REQ-117b: 2.0s·병렬1 → 10(최소)", _probe_mod.recommended_allowance(2.0, 1), 10)
 check("REQ-117c: 40s·병렬4 → 120(최대)", _probe_mod.recommended_allowance(40, 4), 120)
