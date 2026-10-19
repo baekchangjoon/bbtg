@@ -17,9 +17,15 @@
                                              tests-done 뒤에는 FAKE_INSPECT_AFTER(있으면). 그 밖에 "running 0 false"
   logs [--tail N] <name>                   → FAKE_LOGS
   ps -aq --filter …                        → FAKE_DOCKER_PS,  stop·rm → 0
+Task 15(--probe-startup) 확장:
+  compose … run --name N … (-d 아님)       → stdout FAKE_INJECT_OUT(기본 프로브 OK 줄), exit FAKE_INJECT_EXIT (주입 실측 ⑤)
+  자원 추적(FAKE_STATE_DIR): compose run --name → containers.log `+N@프로젝트`, docker rm → `-N`, compose up → projects.log `+P`,
+        compose down → `-P`(그 프로젝트 컨테이너 전부 제거), SQL 의 CREATE|DROP DATABASE → schemas.log `+x`/`-x` (순서대로)
+  FAKE_SIGNAL_ON=<부분 문자열>              → 그 호출에서 부모 프로세스(실행기)에 시그널 (FAKE_SIGNAL_NAME=TERM 이면 SIGTERM, 기본 SIGINT)
 """
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -47,6 +53,16 @@ def bump(key):
     return n
 
 
+def track(kind, entry):
+    if STATE.is_dir():
+        with open(STATE / (kind + ".log"), "a", encoding="utf-8") as fh:
+            fh.write(entry + "\n")
+
+
+def arg_after(flag):
+    return ARGS[ARGS.index(flag) + 1] if flag in ARGS and ARGS.index(flag) + 1 < len(ARGS) else None
+
+
 def respond(resp, n):
     if isinstance(resp, dict) and "seq" in resp:
         seq = resp["seq"] or [""]
@@ -68,6 +84,8 @@ def sql_exec():
     if sql is None:
         sys.stdin.read()
         return 0
+    for verb, schema in re.findall(r"(CREATE|DROP) DATABASE (?:IF (?:NOT )?EXISTS )?[`\"]?(\w+)", sql):
+        track("schemas", ("+" if verb == "CREATE" else "-") + schema)
     if "CREATE DATABASE" in sql and os.environ.get("FAKE_REGISTRY"):
         reg = Path(os.environ["FAKE_REGISTRY"])
         log(["REGISTRY-AT-CREATE", reg.read_text(encoding="utf-8") if reg.exists() else ""])
@@ -91,21 +109,42 @@ def compose():
     if "ps" in ARGS:
         sys.stdout.write(os.environ.get("FAKE_COMPOSE_RUNNING", "").replace(",", "\n"))
         return 0
+    project = arg_after("-p") or ""
     if "run" in ARGS:
+        name = arg_after("--name")
+        if name:
+            track("containers", "+%s@%s" % (name, project))
+            if "--rm" in ARGS and "-d" not in ARGS:
+                track("containers", "-" + name)
+        if "-d" not in ARGS and name:                       # 블록 실행(주입 프로브 ⑤)
+            sys.stdout.write(os.environ.get("FAKE_INJECT_OUT", "BBTG_INVOKE target=dbscheduler:probe result=OK durationMs=7 json=bean\n"))
+            return int(os.environ.get("FAKE_INJECT_EXIT", "0"))
         print("fakecid0001")
         return int(os.environ.get("FAKE_RUN_D_EXIT", "0"))
     if "up" in ARGS:
+        track("projects", "+" + project)
         return int(os.environ.get("FAKE_UP_EXIT", "0"))
+    if "down" in ARGS:
+        track("projects", "-" + project)
+        track("containers", "-@" + project)
+        return 0
     return 0
 
 
 def main():
     log(["docker"] + ARGS)
+    trigger = os.environ.get("FAKE_SIGNAL_ON")
+    if trigger and trigger in " ".join(ARGS):               # 이 호출 시점에 실행기(부모)로 시그널 — 프로브 중단 경로
+        import signal
+        os.kill(os.getppid(), signal.SIGTERM if os.environ.get("FAKE_SIGNAL_NAME") == "TERM" else signal.SIGINT)
     cmd = ARGS[0] if ARGS else ""
     if cmd == "compose":
         return compose()
     if cmd == "ps":
         sys.stdout.write(os.environ.get("FAKE_DOCKER_PS", ""))
+        return 0
+    if cmd == "rm" and ARGS:
+        track("containers", "-" + ARGS[-1])
         return 0
     if cmd == "inspect":
         name = ARGS[-1]

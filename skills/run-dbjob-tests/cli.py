@@ -5,7 +5,9 @@
                     → 패키징·이미지 빌드 → 공유 SUT(run 스키마 `<base>_T<runId>dbj` + `dbjob`) + 준비 게이트 ①~⑤ → JUnit
                     → (finally) 공유 SUT 종료 보고·정지 → JaCoCo 머지 → 라벨 컨테이너 정리 → [중단이면 레지스트리 스키마 DROP]
                     → 누수 검사(컨테이너·스키마, exit 4 — 삭제하지 않음) → 실행기가 띄운 기반 서비스만 내림
-  --build-override / --probe-startup  pre-step (Task 15 — 이 버전에서는 안내 후 exit 3)
+  --build-override  pre-step: 2차 오버라이드 + DbJobInvokeRunner + 3a ListenerIsolationConfig → docker/bbtg-override/override.jar (javac --release <SUT Java>, 실패 시 로그 마지막 40줄 + exit 3)
+  --probe-startup   pre-step: 별도 compose 프로젝트에서 ①기동 시간 ②GRANT·테이블·시각 컬럼 형 ③jar 라이브러리 버전 ④lib 별 발화(nudge) ⑤주입(override.jar) 실측
+                    → .bbtg/artifacts/test-env/dbjob-startup.json (잠정 batch-map 필요 — 없으면 exit 3). 프로브 자원은 모든 종료 경로에서 정리한다.
   종료 코드: 0 green, 1 테스트 실패(타임아웃·0건·공유 SUT 테스트 중 종료 포함), 3 precheck·준비 실패·예기치 않은 예외, 4 누수, 130 중단.
   우선순위·매핑은 common_lib.shared_sut.exit_code 하나만 쓴다(사본 없음).
 
@@ -14,7 +16,7 @@
 정리 소유권: 실행기는 자기가 띄운 것(공유 SUT, 라벨 컨테이너, run 스키마, 직접 `up` 한 기반 서비스)만 내린다.
 """
 from __future__ import annotations
-import argparse, json, os, re, secrets, shutil, sys, time
+import argparse, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, time, uuid, zipfile
 from collections import OrderedDict
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -23,8 +25,11 @@ from common_lib.coverage_tools import (  # noqa: E402
     build_sys_props, build_test_command, parse_test_counts, redact_sys_props, redact_text, precheck_compose, EXIT_OK, EXIT_TESTS,
     EXIT_PRECHECK, normalize_project_name, valid_run_id, parallelism_props, tag_props, package_command, prepare_run_dir, run_exec_files,
     build_batch_sys_props, run_step)
-from common_lib.startup_probe import ProbeError, parse_started_seconds  # noqa: E402
-from common_lib.run_resources import schema_prefix, mysql_command, schema_precheck, _SCHEMA_NAME_RX  # noqa: E402
+from common_lib.startup_probe import (  # noqa: E402
+    ProbeError, parse_started_seconds, recommended_allowance, manifest_is_boot_loader, find_app_jar, append_registry, LOADER_PATH)
+from common_lib.run_resources import (  # noqa: E402
+    schema_prefix, mysql_command, schema_precheck, _SCHEMA_NAME_RX, OverrideBuildError, build_override, detect_java_release, find_javac, javac_major,
+    MIN_RELEASE)
 from common_lib.shared_sut import (  # noqa: E402
     READY_GATE_MSG, merge_sut_args, compose_schedule_overrides, rewrite_db, parse_db_url, compose_config, service_env, literal,
     load_json_artifact, SharedState, container_state, logs_tail, diagnostic_lines, run_tests_interruptible, report_shared_exit, stop_shared,
@@ -145,6 +150,8 @@ def load_startup(project_dir: Path):
         return None, None
     if data.get("_invalid"):
         return None, "JSON 으로 읽을 수 없음"
+    if data.get("probe_ok") is False:
+        return None, "프로브 실패 기록(error: %s)" % redact_text(str(data.get("error") or "")[:200])
     missing = [k for k in STARTUP_REQUIRED if k not in data]
     if missing or not isinstance(data.get("libs"), dict):
         return None, "필수 필드 누락: %s" % ", ".join(missing or ["libs"])
@@ -201,9 +208,15 @@ def bind(tmpl: dict, values: dict) -> str:
             if i >= len(params):
                 raise ValueError("SQL 바인딩 인자 부족: %s" % tmpl["sql"])
             p = params[i]
+            v = p.get("value")
+            if p.get("type") == "bytes":                        # 프로브 전용: 데이터 없음(NULL)만 — 실제 바이트는 테스트 JVM 이 넣는다
+                if not (isinstance(v, str) and v.startswith("$") and values.get(v[1:], "") is None):
+                    raise ValueError("실행기는 bytes 바인딩을 NULL($키=None)로만 지원합니다")
+                out.append("NULL")
+                i += 1
+                continue
             if p.get("type") != "string":
                 raise ValueError("실행기는 문자열 바인딩만 지원합니다 (type=%s)" % p.get("type"))
-            v = p.get("value")
             if isinstance(v, str) and v.startswith("$"):
                 if v[1:] not in values:
                     raise ValueError("바인딩 값 %s 없음" % v)
@@ -796,6 +809,518 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
     return result
 
 
+# ---------------------------------------------------------------- --build-override / --probe-startup (Task 15, spec §2.7·§6.5)
+
+TIME_2099 = "TIMESTAMP '2099-01-01 00:00:00'"
+TIME_2037 = "TIMESTAMP '2037-12-31 00:00:00'"
+_TIME_2099_TYPES = ("datetime", "timestamp with time zone", "timestamp without time zone")
+_SKILLS_DIR = Path(__file__).resolve().parent.parent
+OVERRIDE_PKG_DIR = Path("templates") / "override" / "io" / "bbtg" / "override"
+DBJOB_OVERRIDE_SOURCES = (_SKILLS_DIR / "generate-dbjob-tests" / OVERRIDE_PKG_DIR / "DbJobInvokeRunner.java",
+                          _SKILLS_DIR / "generate-listener-tests" / OVERRIDE_PKG_DIR / "ListenerIsolationConfig.java")
+BUILD_LOG_LINES = 40
+_INVOKE_RX = re.compile(r"BBTG_INVOKE target=dbscheduler:\S* result=(OK|ERROR)\b(.*)")
+_JSON_KIND_RX = re.compile(r"\bjson=(bean|class)\b")
+_EXC_RX = re.compile(r"\bexception=(\S+)")
+_UPDATE_RX = re.compile(r"^\s*UPDATE\s+(\S+)\s+SET\s+(\w+)\s*=", re.I)
+_INSERT_COLS_RX = re.compile(r"INSERT\s+INTO\s+\S+\s*\(([^)]*)\)", re.I)
+
+
+def far_future_for(time_type):
+    """시각 컬럼 DATA_TYPE → meta.far_future 리터럴 (REQ-335). datetime·PostgreSQL timestamp 계열은 2099, MySQL `timestamp` 는 2037(범위 상한), 그 밖은 None."""
+    t = (time_type or "").strip().lower()
+    if t in _TIME_2099_TYPES:
+        return TIME_2099
+    if t == "timestamp":
+        return TIME_2037
+    return None
+
+
+def _probe_eligible(m: dict) -> bool:
+    """프로브 대상 후보: generation == supported, 또는 잠정 판정(version.confirmed=false)이고 사유가 `injection_unavailable: unprobed` 뿐인 것."""
+    if m.get("generation") == "supported":
+        return True
+    reasons = m.get("generation_reasons") or []
+    return (m.get("version") or {}).get("confirmed") is False and all(str(r).startswith("injection_unavailable: unprobed") for r in reasons)
+
+
+def _probe_sort_key(m: dict) -> tuple:
+    """external_calls 수 최소 우선, 동률은 start_method `<class>#<method>` 문자열 순(없으면 이름)."""
+    sm = m.get("start_method") or {}
+    ident = "%s#%s" % (sm.get("class") or "", sm.get("method") or "") if sm else (m.get("name") or "")
+    return (len(m.get("external_calls") or []), ident, m.get("name") or "")
+
+
+def probe_targets(maps: list) -> dict:
+    """lib → 발화 실측 대상 batch-map 1개 (사전 점검 #19). 후보가 없는 lib 는 빠진다."""
+    out = {}
+    for lib in dict.fromkeys(m.get("lib") for m in maps if m.get("lib")):
+        cands = [m for m in maps if m.get("lib") == lib and _probe_eligible(m)]
+        if cands:
+            out[lib] = min(cands, key=_probe_sort_key)
+    return out
+
+
+def jar_libs(jar_path) -> dict:
+    """BOOT-INF/lib/*.jar 이름 × 등록 어댑터 `jar_pattern` → {lib: 버전} (REQ-348c)."""
+    with zipfile.ZipFile(jar_path) as z:
+        names = [n.rsplit("/", 1)[-1] for n in z.namelist() if n.startswith("BOOT-INF/lib/") and n.endswith(".jar")]
+    out = {}
+    for cls in registry.ADAPTERS:
+        if cls.lib in out or not cls.jar_pattern:
+            continue
+        for n in names:
+            hit = re.match(cls.jar_pattern, n)
+            if hit:
+                out[cls.lib] = hit.group(1)
+                break
+    return out
+
+
+def run_build_override(a, project_dir: Path) -> None:
+    """2차 오버라이드 4종 + DbJobInvokeRunner + 3a ListenerIsolationConfig → docker/bbtg-override/override.jar (REQ-349).
+    DbJobInvokeRunner 는 db-scheduler·Jackson 을 리플렉션으로만 쓰므로 classpath 에 없어도 컴파일된다. javac 실패는 로그 마지막 40줄 + exit 3."""
+    build = detect_build_system(project_dir)
+    if find_app_jar(project_dir) is None:
+        fail("빌드 산출물 jar 없음(target/*.jar 또는 build/libs/*.jar) — 먼저 패키징하세요: %s" % " ".join(package_command(build)))
+    javac = find_javac(a.javac)
+    major = javac_major(javac) if javac else 0
+    if major < MIN_RELEASE:
+        fail("호스트 JDK %d+ 의 javac 가 필요합니다 (현재 %s) — JAVA_HOME 을 JDK 17+ 로 지정하거나 --javac 로 경로를 주세요"
+             % (MIN_RELEASE, ("javac %d" % major) if major else "javac 없음"))
+    release = a.java_release or detect_java_release(project_dir, build)
+    if release < MIN_RELEASE:
+        fail("SUT 대상 Java %d < %d — 오버라이드 소스는 Spring Framework 6/Boot 3(JDK 17+) 전제입니다" % (release, MIN_RELEASE))
+    if release > major:
+        fail("--release %d 이 호스트 javac %d 보다 높습니다 — 더 새 JDK 를 지정하세요" % (release, major))
+    try:
+        out = build_override(project_dir, build, release, javac, extra_sources=DBJOB_OVERRIDE_SOURCES)
+    except OverrideBuildError as exc:
+        fail("\n".join(str(exc).splitlines()[-BUILD_LOG_LINES:]))
+    with zipfile.ZipFile(out) as z:
+        classes = sorted(n for n in z.namelist() if n.endswith(".class") and "$" not in n)
+    print("  ✅ override.jar (javac --release %d, 2차 오버라이드 + DbJobInvokeRunner + ListenerIsolationConfig): %s" % (release, out))
+    for n in classes:
+        print("     %s" % n)
+
+
+class _NudgeError(Exception):
+    """lib 하나의 발화(nudge) 실측 실패 — 다른 lib·주입 실측은 계속한다."""
+
+
+def _first_cell(rows) -> str:
+    return str(rows[0][0]).strip() if rows and rows[0] else ""
+
+
+class _ProbeRun:
+    """`--probe-startup` 한 번의 실행. measure() 가 ①~⑤ 를 실측하고 cleanup() 이 모든 종료 경로에서 프로브 자원을 정리한다."""
+
+    def __init__(self, a, project_dir: Path, run_id: str, maps: list):
+        self.a, self.project_dir, self.run_id, self.maps = a, project_dir, run_id, maps
+        self.cdir = compose_dir(a.docker_compose, project_dir)
+        self.compose_path = project_dir / a.docker_compose
+        self.out_path = project_dir / STARTUP_JSON
+        self.registry_path = prepare_run_dir(project_dir / RUNS_DIR / run_id, launch_mode=True) / "schemas.txt"
+        self.forced = dict(item.partition("=")[::2] for item in (a.adapter or []))
+        self.project = "bbtgprobe%s" % uuid.uuid4().hex[:8]
+        self.names = {"app": "bbtg-%s-probe-%s" % (run_id, SERVICE), "iso": "bbtg-%s-probe-iso" % run_id}
+        self.tmp = Path(tempfile.mkdtemp(prefix="bbtg-dprobe-"))
+        self.poll = a.ready_poll_seconds
+        self.result = {"startup_seconds": None, "recommended_allowance_seconds": None, "grant_ok": False, "tables_ok": False, "injection_ok": False,
+                       "injection_json_ok": False, "injection_loader_ok": False, "injection_override_ok": False, "loader_path": LOADER_PATH,
+                       "launcher_class": None}
+        self.libs = OrderedDict()
+        self.extra = {}
+        self.failures = []                 # 실측은 끝까지 가되 exit 3 이 되는 실패 (tables·nudge·inject)
+        self.failure = None                # 즉시 중단한 실패 (기동·GRANT·jar·전제)
+        self.interrupted = False
+        self.base = None
+        self.dialect = None
+        self.adm = None                    # admin SQL 1개 실행기(CompletedProcess)
+        self.probe_db = None
+        self.reserved = False
+
+    # ---- 명령 헬퍼
+    def run(self, cmd, timeout=300, input_text=None):
+        return run_cmd(cmd, self.cdir, timeout=timeout, input_text=input_text)
+
+    def need(self, proc, what: str) -> None:
+        if proc.returncode != 0:
+            raise ProbeError("%s 실패 (rc=%d): %s" % (what, proc.returncode, redact_text((proc.stderr or proc.stdout or "").strip()[-400:])))
+
+    # ---- 실측 ①~⑤
+    def measure(self) -> None:
+        a, r = self.a, self.result
+        jar = find_app_jar(self.project_dir)
+        if jar is None:
+            raise ProbeError("빌드 산출물 jar 없음(target/*.jar 또는 build/libs/*.jar) — 먼저 패키징하세요: %s" % " ".join(package_command(detect_build_system(self.project_dir))))
+        boot, not_boot = manifest_is_boot_loader(jar)
+        r["injection_loader_ok"] = bool(boot)
+        if not boot:
+            self.extra["error"] = not_boot
+            print("  ⚠️  비-Boot jar (%s) — ⑤ 주입 실측을 건너뜁니다 (injection_ok=false)" % not_boot)
+        targets = probe_targets(self.maps)
+        lib_order = list(dict.fromkeys([m.get("lib") for m in self.maps if m.get("lib")] + list(self.forced)))
+
+        # ③ jar 에서 라이브러리 버전·어댑터 확정
+        versions = jar_libs(jar) if boot else {}
+        if not boot:                                                                # 비-Boot jar 는 BOOT-INF/lib 가 없다 — batch-map 의 빌드 파일 버전을 쓴다
+            for m in self.maps:
+                value = (m.get("version") or {}).get("value")
+                if m.get("lib") and value:
+                    versions.setdefault(m["lib"], value)
+        adapters, missing = {}, []
+        for lib in lib_order:
+            sel = registry.select(lib, versions.get(lib), None, forced_id=self.forced.get(lib))
+            adapters[lib] = adapter_of(sel["adapter"])
+            self.libs[lib] = {"version": versions.get(lib), "adapter": sel["adapter"], "time_type": None, "far_future": None, "column_flags": {},
+                              "nudge_ok": None, "fire_seconds": None}
+            if not boot and versions.get(lib):
+                self.libs[lib]["version_source"] = "batch-map (비-Boot jar — BOOT-INF/lib 없음)"
+            if lib in targets:
+                self.libs[lib]["target"] = targets[lib].get("name")
+            if adapters[lib] is None or versions.get(lib) is None:
+                missing.append(lib)
+                self.libs[lib]["error"] = "BOOT-INF/lib 에서 %s 라이브러리 jar(어댑터 jar_pattern)를 찾지 못함" % lib
+        if missing:
+            raise ProbeError("라이브러리 버전 확정 실패(jar): %s — 빌드 jar 에 포함돼 있는지, 지원 어댑터(%s)가 있는지 확인하세요"
+                             % (", ".join(missing), ", ".join(c.id for c in registry.ADAPTERS)))
+
+        # 전제: compose 서비스·override.jar
+        cfg = compose_config(self.compose_path)
+        services = cfg.get("services") or {}
+        absent = [s for s in ("db", SERVICE) if s not in services]
+        if absent:
+            raise ProbeError("compose 에 서비스 %s 없음 (%s)" % (", ".join(absent), self.compose_path))
+        inject_needed = bool(inject_maps_of(self.maps))
+        run_inject = False
+        if boot:
+            has_service, has_jar = INJECT_SERVICE in services, (self.cdir / "bbtg-override" / "override.jar").is_file()
+            if inject_needed and not (has_service and has_jar):
+                raise ProbeError("주입 대상이 있는데 %s 서비스 또는 %s 가 없음 — prepare-test-env 로 서비스를, run-dbjob-tests --build-override 로 jar 를 준비하세요"
+                                 % (INJECT_SERVICE, self.cdir / "bbtg-override" / "override.jar"))
+            run_inject = has_service and has_jar
+            if not run_inject:
+                self.extra["injection_skipped"] = "주입 대상이 없고 %s 서비스 또는 override.jar 가 없음" % INJECT_SERVICE
+        env = service_env(cfg, SERVICE)
+        url_m = re.match(r"jdbc:(\w+)://[^/]+/(\w+)", literal(env.get("SPRING_DATASOURCE_URL")))
+        if not url_m or url_m.group(1) not in ("mysql", "mariadb", "postgresql"):
+            raise ProbeError("%s 서비스에 SPRING_DATASOURCE_URL(리터럴, mysql/mariadb/postgresql)이 없음" % SERVICE)
+        self.dialect, db_name = url_m.group(1), url_m.group(2)
+        user = a.db_user or literal(env.get("SPRING_DATASOURCE_USERNAME"))
+        password = a.db_password or literal(env.get("SPRING_DATASOURCE_PASSWORD"))
+        if not re.fullmatch(r"[\w.@-]+", user or ""):
+            raise ProbeError("앱 DB 사용자명이 없거나 허용되지 않는 문자가 있음: %r" % user)
+        denv = service_env(cfg, "db")
+        admin_pw = a.db_admin_password or literal(denv.get("MYSQL_ROOT_PASSWORD") or denv.get("POSTGRES_PASSWORD"))
+        self.probe_db = "%s_probe" % db_name
+        if not _SCHEMA_NAME_RX.match(self.probe_db):
+            raise ProbeError("DB 이름이 스키마 이름 규칙을 벗어남: %s" % db_name)
+        off = [s for s in BASE_SERVICES if s in services]
+        override = self.tmp / "ports-off.yml"
+        override.write_text("services:\n" + "".join("  %s:\n    ports: !reset []\n" % s for s in off), encoding="utf-8")
+        self.base = ["docker", "compose", "-f", str(self.compose_path), "-f", str(override), "--project-directory", str(self.cdir), "-p", self.project,
+                     "--profile", SERVICE]
+        dialect = self.dialect
+        self.adm = lambda sql, db=None: self.run(db_exec_command(self.base, dialect, a.db_admin_user, admin_pw, db or db_name) + [sql], timeout=120)
+        print("  DB 잡 기동 프로브: run-id=%s, compose 프로젝트 %s, 프로브 스키마 %s" % (self.run_id, self.project, self.probe_db))
+
+        self.need(self.run(self.base + ["build", SERVICE] + ([INJECT_SERVICE] if run_inject else []), timeout=900), "이미지 빌드")
+        self.need(self.run(self.base + ["up", "-d", "--wait", "db"], timeout=600), "기반 서비스(db) 기동")
+        # ② 프로브 스키마 + GRANT + DDL
+        append_registry(self.registry_path, "+" + self.probe_db)                 # CREATE 보다 먼저 (REQ-130a 와 같은 규칙)
+        self.reserved = True
+        self.need(self.adm("DROP DATABASE IF EXISTS %s" % self._q(self.probe_db)), "프로브 스키마 DROP")
+        if dialect == "postgresql":
+            self.need(self.adm("CREATE DATABASE %s OWNER %s" % (self._q(self.probe_db), self._q(user))), "프로브 DB 생성")
+        else:
+            self.need(self.adm("CREATE DATABASE %s" % self._q(self.probe_db)), "프로브 스키마 생성")
+            self.need(self.adm("GRANT ALL ON %s.* TO '%s'@'%%'" % (self._q(self.probe_db), user)), "프로브 스키마 GRANT")
+        for f in ddl_files_for(self.maps, self.project_dir, self.cdir):
+            if not f.is_file():
+                raise ProbeError("DDL 파일 없음: %s" % f)
+            cmd = (self.base + ["exec", "-T", "db", "psql", "-U", a.db_admin_user, "-d", self.probe_db, "-v", "ON_ERROR_STOP=1", "-q"]) \
+                if dialect == "postgresql" else (mysql_command(self.base, a.db_admin_user, admin_pw, dialect) + [self.probe_db])
+            self.need(self.run(cmd, timeout=300, input_text=f.read_text(encoding="utf-8")), "DDL 적용(%s)" % f.name)
+        r["grant_ok"] = self.run(db_exec_command(self.base, dialect, user, password, self.probe_db) + ["SELECT 1 AS grant_probe"], timeout=60).returncode == 0
+        if not r["grant_ok"]:
+            raise ProbeError("앱 사용자 %s 가 프로브 스키마 %s 에 접속할 수 없음 (GRANT 확인)" % (user, self.probe_db))
+        if dialect == "postgresql":
+            self.need(self.adm("GRANT ALL ON ALL TABLES IN SCHEMA public TO %s" % self._q(user), self.probe_db), "프로브 DB 테이블 GRANT")
+
+        # ① 앱(원래 entrypoint) 기동 시간 + 정상 종료
+        probe_url = rewrite_db(literal(env.get("SPRING_DATASOURCE_URL")), self.probe_db)
+        args = list(DISABLE_ARGS)
+        for lib in lib_order:
+            args += adapters[lib].overrides(targets[lib] if lib in targets else {}, "target" if lib in targets else "no_target")
+        sargs, warns = merge_sut_args(args, [], a.prop)
+        for w in warns:
+            print("⚠️  %s" % w)
+        self.need(self.run(self.base + ["run", "-d", "--name", self.names["app"], "--label", "bbtg.run=%s" % self.run_id, SERVICE,
+                                        "--spring.datasource.url=" + probe_url] + sargs, timeout=600), "%s 기동" % SERVICE)
+        r["startup_seconds"] = self._wait_started()
+        r["recommended_allowance_seconds"] = recommended_allowance(r["startup_seconds"], a.batch_parallelism or 2)
+        print("  ① 기동 %.1f초 → 권장 allowance %d초" % (r["startup_seconds"], r["recommended_allowance_seconds"]))
+
+        # ② 테이블·시각 컬럼 형 + ④ 발화 (앱이 떠 있는 동안)
+        st = State()
+        st.base, st.cwd, st.dialect = self.base, self.cdir, dialect
+        sqlx = make_sql_exec(st, a.db_admin_user, admin_pw, self.probe_db)
+        tables_ok = True
+        for lib in lib_order:
+            tables_ok = self._measure_lib(lib, adapters[lib], targets.get(lib), sqlx) and tables_ok
+        r["tables_ok"] = tables_ok
+        stop = run_cmd(["docker", "stop", "-t", "10", self.names["app"]], timeout=60)
+        if stop.returncode != 0:
+            self.extra["warning"] = "docker stop -t 10 정상 종료 확인 실패 (rc=%d)" % stop.returncode
+
+        # ⑤ 주입 (Boot 레이아웃 + override.jar)
+        if boot and run_inject:
+            entry = services[INJECT_SERVICE].get("entrypoint") or []
+            r["launcher_class"] = entry[-1] if entry else None
+            self._probe_inject(probe_url, sargs, a.ready_timeout + 60)
+
+    @staticmethod
+    def _q_for(dialect: str, name: str) -> str:
+        return '"%s"' % name if dialect == "postgresql" else "`%s`" % name
+
+    def _q(self, name: str) -> str:
+        if not re.fullmatch(r"[\w.@-]+", name or ""):
+            raise ProbeError("식별자에 허용되지 않는 문자가 있음: %r" % name)
+        return self._q_for(self.dialect, name)
+
+    def _wait_started(self) -> float:
+        name, deadline = self.names["app"], time.time() + self.a.ready_timeout
+        while True:
+            p = run_cmd(["docker", "logs", name], timeout=60)
+            secs = parse_started_seconds((p.stdout or "") + (p.stderr or ""))
+            if secs is not None:
+                return secs
+            status, code, oom = container_state(name)
+            if status in ("exited", "dead"):
+                raise ProbeError("%s 가 'Started … seconds' 전에 종료됨: exit=%s OOMKilled=%s\n%s" % (name, code, oom, logs_tail(name)))
+            if time.time() >= deadline:
+                raise ProbeError("기동 시간 측정 실패 — %ds 안에 'Started … seconds' 가 없음\n%s" % (self.a.ready_timeout, logs_tail(name)))
+            time.sleep(self.poll)
+
+    def _measure_lib(self, lib: str, adapter, target, sqlx) -> bool:
+        """② 테이블·시각 컬럼 형·nullable → ④ 발화. Returns: 이 lib 의 필수 테이블이 모두 있는가."""
+        info = self.libs[lib]
+        src = target or next((m for m in self.maps if m.get("lib") == lib and m.get("meta")), None)
+        meta = json.loads(json.dumps(src["meta"])) if src and src.get("meta") and src.get("adapter") == info["adapter"] else adapter.meta(None)
+        dialect, deadline = self.dialect, time.time() + self.a.ready_timeout
+        while True:
+            missing = []
+            for t in adapter.required_tables(meta):
+                try:
+                    rows = sqlx(tables_sql(t, dialect))
+                except RuntimeError:
+                    rows = []
+                if not rows:
+                    missing.append(t)
+            if not missing or time.time() >= deadline:
+                break
+            time.sleep(self.poll)
+        if missing:
+            info["error"] = "필수 테이블 없음: %s (DDL 전략·프로브 스키마 확인)" % ", ".join(missing)
+            self.failures.append("%s: %s" % (lib, info["error"]))
+            return False
+        templates = adapter.sql_templates(meta, [])
+        hit = _UPDATE_RX.match(templates.get("park", {}).get("sql", ""))
+        info["time_type"] = None
+        if hit:
+            table, column = hit.group(1), hit.group(2)
+            try:
+                info["time_type"] = _first_cell(sqlx(self._column_sql("DATA_TYPE", table, "AND LOWER(column_name) = LOWER('%s')" % column))).lower() or None
+            except (RuntimeError, ValueError) as exc:
+                info["error"] = "시각 컬럼 형 조회 실패: %s" % exc
+        if info["time_type"] is None:
+            info.setdefault("error", "시각 컬럼 형을 알 수 없음 (park 템플릿에서 시각 컬럼을 찾지 못했거나 information_schema 결과가 비어 있음)")
+            self.failures.append("%s: %s" % (lib, info["error"]))
+            return True
+        info["far_future"] = far_future_for(info["time_type"])
+        flags = {}
+        ins = _INSERT_COLS_RX.search(templates.get("insertOneTime", {}).get("sql", ""))
+        if ins:                                                                     # 생략하는 NOT NULL·기본값 없는 컬럼 → <col>_not_null (C-I9)
+            given = {c.strip().lower() for c in ins.group(1).split(",")}
+            try:
+                rows = sqlx(self._column_sql("column_name", table, "AND IS_NULLABLE = 'NO' AND column_default IS NULL"))
+            except (RuntimeError, ValueError):
+                rows = []
+            flags = {"%s_not_null" % row[0].strip().lower(): True for row in rows if row and row[0].strip().lower() not in given}
+        info["column_flags"] = flags
+        if info["far_future"] is None:
+            info["nudge_skipped"] = "unsupported_time_type: %s" % info["time_type"]
+            print("  ⚠️  %s 시각 컬럼 형 %s — 발화 실측 건너뜀 (inspect-batch 가 unsupported_time_type 으로 내림)" % (lib, info["time_type"]))
+            return True
+        if target is None:
+            info["nudge_skipped"] = "프로브 대상 후보 없음 (generation == supported 진입점 없음)"
+            return True
+        meta["far_future"], meta["column_flags"] = info["far_future"], flags
+        try:
+            info["fire_seconds"] = round(self._fire(adapter, meta, target, sqlx), 1)
+            info["nudge_ok"] = True
+            print("  ④ %s 발화 확인 (%s, %.1f초)" % (lib, target.get("name"), info["fire_seconds"]))
+        except (_NudgeError, RuntimeError, ValueError, KeyError) as exc:
+            info["nudge_ok"] = False
+            info["error"] = redact_text("발화 실측 실패 (%s): %s" % (target.get("name"), exc))[-800:]
+            self.failures.append("%s: %s" % (lib, info["error"]))
+        return True
+
+    def _column_sql(self, select: str, table: str, tail: str) -> str:
+        name = table.split(".")[-1]
+        if not valid_identifier(name):
+            raise ValueError("잘못된 테이블 식별자 %r" % table)
+        scope = "" if self.dialect == "postgresql" else "table_schema = DATABASE() AND "
+        return "SELECT %s FROM information_schema.columns WHERE %stable_name = '%s' %s" % (select, scope, name, tail)
+
+    def _fire(self, adapter, meta: dict, target: dict, sqlx) -> float:
+        """대상 1개를 트리거하고 완료 판정 행이 바뀔 때까지(= 발화) 기다린다. 결과가 성공이든 실패든 발화로 본다. Returns: 발화까지 초."""
+        kind = (target.get("trigger") or {}).get("kind")
+        caps = adapter.capabilities(kind)
+        t = adapter.sql_templates(meta, [])
+        ident = entry_id(target)
+        vals = {"name": ident, "id": ident, "instance": meta.get("instance_recurring") or "", "data": None}
+        deadline = time.time() + self.a.ready_timeout
+        if caps.schedule == "recurring":
+            while True:                                                             # 앱이 recurring 행을 등록할 때까지
+                try:
+                    rows = sqlx(bind(t["targetRow"], vals))
+                except RuntimeError:
+                    rows = []
+                if rows:
+                    break
+                if time.time() >= deadline:
+                    raise _NudgeError("대상 recurring 행이 시한 안에 생기지 않음 (targetRow 빈 결과)")
+                time.sleep(self.poll)
+            vals["row"] = rows[0][0].strip()
+            baseline = sqlx(bind(t["completionProbe"], vals))
+            started = time.time()
+            sqlx(bind(t["nudge"], vals))
+        else:
+            vals["instance"] = "bbtg-probe-%s-1" % self.run_id
+            sqlx(bind(t["insertOneTime"], vals))                                    # 데이터 NULL — 실행 결과(성공·실패)와 무관하게 발화만 본다
+            started = time.time()
+            baseline = sqlx(bind(t["completionProbe"], vals))
+            if not baseline:                                                        # 삽입 직후 이미 처리돼 행이 사라짐 = 발화
+                return time.time() - started
+        while time.time() < deadline:
+            time.sleep(self.poll)
+            if sqlx(bind(t["completionProbe"], vals)) != baseline:
+                return time.time() - started
+        raise _NudgeError("%ds 안에 완료 판정 행이 바뀌지 않음 (트리거 SQL 이 먹지 않았거나 스케줄러가 대상을 집지 못함)" % self.a.ready_timeout)
+
+    def _probe_inject(self, probe_url: str, sargs: list, timeout: int) -> None:
+        """⑤ dbjob-isolated 를 block-only + probe=json 으로 기동 → BBTG_INVOKE 줄·exit 0 (injection_override_ok), json=bean|class (injection_json_ok)."""
+        r = self.result
+        cmd = self.base + ["run", "--name", self.names["iso"], "--label", "bbtg.run=%s" % self.run_id, INJECT_SERVICE,
+                           "--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.DbJobInvokeRunner",
+                           "--bbtg.invoke.mode=block-only", "--bbtg.dbjob.probe=json", "--bbtg.dbjob.task=probe",
+                           "--spring.datasource.url=" + probe_url] + sargs
+        p = self.run(cmd, timeout=timeout)
+        out = (p.stdout or "") + (p.stderr or "")
+        line = _INVOKE_RX.search(out)
+        exc = _EXC_RX.search(line.group(2)) if line else None
+        json_kind = _JSON_KIND_RX.search(line.group(2)) if line else None
+        if line and line.group(1) == "OK" and p.returncode == 0:
+            r["injection_override_ok"], r["injection_json_ok"] = True, bool(json_kind)
+        elif line and exc and exc.group(1) == "JacksonMissing":                    # override 는 떴고 JSON 바인딩만 불가 — 실패가 아니라 실측 결과(G-I3)
+            r["injection_override_ok"], r["injection_json_ok"] = True, False
+        else:
+            r["injection_override_ok"], r["injection_json_ok"] = False, False
+            msg = "주입 실측(⑤) 실패: %s exit=%d, BBTG_INVOKE %s\n%s" % (INJECT_SERVICE, p.returncode, "줄 없음" if not line else line.group(0)[:200],
+                                                                      redact_text(out[-600:]))
+            self.failures.append(msg)
+            self.extra["injection_error"] = redact_text(msg)[-1000:]
+        r["injection_ok"] = bool(r["injection_loader_ok"] and r["injection_override_ok"])
+        print("  ⑤ injection_override_ok=%s injection_json_ok=%s" % (r["injection_override_ok"], r["injection_json_ok"]))
+
+    # ---- 정리 (모든 종료 경로, 정리 중 시그널은 기록만 하고 정리를 끊지 않는다)
+    def cleanup(self) -> None:
+        prev = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+
+        def note(signum, frame):
+            self.interrupted = True
+        signal.signal(signal.SIGINT, note)
+        signal.signal(signal.SIGTERM, note)
+        errors = []
+        try:
+            for n in self.names.values():
+                try:
+                    run_cmd(["docker", "rm", "-f", n], timeout=60)
+                except (OSError, subprocess.SubprocessError) as exc:
+                    errors.append("컨테이너 %s 제거 실패(%s)" % (n, exc))
+            dropped = False
+            if self.reserved and self.adm is not None:
+                try:
+                    dropped = self.adm("DROP DATABASE IF EXISTS %s" % self._q_for(self.dialect, self.probe_db)).returncode == 0
+                except (OSError, subprocess.SubprocessError) as exc:
+                    errors.append("프로브 스키마 %s DROP 실패(%s)" % (self.probe_db, exc))
+            down_ok = False
+            if self.base is not None:
+                try:
+                    down_ok = self.run(self.base + ["down", "-v", "--remove-orphans", "--rmi", "local"], timeout=300).returncode == 0
+                except (OSError, subprocess.SubprocessError) as exc:
+                    errors.append("compose down 실패(%s)" % exc)
+            if self.reserved and (dropped or down_ok):                              # 볼륨째 내려갔으면 스키마도 사라졌다
+                append_registry(self.registry_path, "-" + self.probe_db)
+            elif self.reserved:
+                errors.append("프로브 스키마 %s 가 남았을 수 있음 — 레지스트리(%s)로 정리하세요" % (self.probe_db, self.registry_path))
+        finally:
+            shutil.rmtree(self.tmp, ignore_errors=True)
+            if errors:
+                self.extra["teardown_error"] = "정리 실패(%s) — compose 프로젝트 %s 를 수동 확인하세요" % ("; ".join(errors), self.project)
+            if not self.interrupted:
+                self.write_result()
+            signal.signal(signal.SIGINT, prev[0])
+            signal.signal(signal.SIGTERM, prev[1])
+
+    def write_result(self) -> None:
+        data = dict(self.result)
+        data["libs"] = self.libs
+        data.update(self.extra)
+        problems = ([redact_text(str(self.failure))] if self.failure else []) + [redact_text(f) for f in self.failures]
+        data["probe_ok"] = not problems
+        if problems:
+            data["error"] = " | ".join(problems)[-1500:]
+        for key in ("error", "injection_error", "teardown_error", "warning"):
+            if isinstance(data.get(key), str):
+                data[key] = redact_text(data[key])
+        self.out_path.parent.mkdir(parents=True, exist_ok=True)
+        self.out_path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def run_probe(a, project_dir: Path, run_id: str) -> int:
+    """`--probe-startup` (spec §2.7). 잠정 batch-map 이 필요하다 — 없으면 exit 3 (REQ-348a). 실측 실패는 기록 후 exit 3, SIGINT/SIGTERM 은 정리 후 KeyboardInterrupt."""
+    maps = load_dbjob_maps(project_dir / a.batch_map_dir)
+    if not maps:
+        fail("batch-map(kind=%s) 없음: %s — 먼저 inspect-batch --dbjob <lib>:<id> 를 실행하세요 (프로브는 잠정 batch-map 에서 대상을 고릅니다)"
+             % (MAP_KIND, project_dir / a.batch_map_dir))
+    probe = _ProbeRun(a, project_dir, run_id, maps)
+    try:
+        probe.measure()
+    except (ProbeError, OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        probe.failure = exc
+    except KeyboardInterrupt:
+        probe.interrupted = True
+    finally:
+        probe.cleanup()
+    if probe.interrupted:
+        raise KeyboardInterrupt()
+    problems = ([str(probe.failure)] if probe.failure else []) + probe.failures
+    if problems:
+        for p in problems:
+            print("❌ 기동 프로브 실패: %s" % redact_text(p))
+        print("   기록: %s" % probe.out_path)
+        sys.exit(EXIT_PRECHECK)
+    r = probe.result
+    print("  ✅ 기동 프로브 완료: startup=%.1f초 allowance=%d초 injection_ok=%s json_ok=%s (기록: %s)"
+          % (r["startup_seconds"], r["recommended_allowance_seconds"], r["injection_ok"], r["injection_json_ok"], probe.out_path))
+    for lib, info in probe.libs.items():
+        print("     %s %s (%s) time_type=%s far_future=%s nudge_ok=%s" % (lib, info["version"], info["adapter"], info["time_type"], info["far_future"], info["nudge_ok"]))
+    return EXIT_OK
+
+
 # ---------------------------------------------------------------- 종료 경로 (shared_sut.teardown·run_entry 훅)
 
 HOOKS = {
@@ -827,8 +1352,10 @@ def main(argv=None):
     run_id = a.run_id or secrets.token_hex(3)
 
     def run_main_dispatch(st: State) -> int:
-        if a.build_override or a.probe_startup:
-            fail("--build-override/--probe-startup pre-step 은 아직 이 실행기에 구현되지 않았습니다")
+        if a.build_override or a.probe_startup:                  # pre-step (둘 다면 빌드 → 프로브)
+            if a.build_override:
+                run_build_override(a, project_dir)
+            return run_probe(a, project_dir, run_id) if a.probe_startup else EXIT_OK
         return run_main(a, project_dir, run_id, st)
 
     run_entry(run_main_dispatch, State(), HOOKS)

@@ -692,13 +692,370 @@ with _registered(fake_v1.FakeV1):
 _fu = _run_scenario("fake-unregistered")
 check("REQ-305: 등록되지 않은 어댑터(서브프로세스엔 주입 안 보임) → exit 3 (조용히 진행 금지)", (_fu.rc, "fake_v1" in _fu.out), (3, True))
 
+# ================================================================ --probe-startup / --build-override (Task 15: REQ-335, 348, 349)
+import zipfile                                                  # noqa: E402
+sys.path.insert(0, str(_REPO / "skills/run-scheduled-job/selftest_support/FakeJar"))
+import fake_jar                                                  # noqa: E402
+
+
+def _find_jdk_tool(name):
+    jh = os.environ.get("JAVA_HOME", "")
+    if jh and (Path(jh) / "bin" / name).exists():
+        return str(Path(jh) / "bin" / name)
+    return shutil.which(name)
+
+
+JAVAC = _find_jdk_tool("javac")
+_JDK17 = bool(JAVAC) and run_resources.javac_major(JAVAC) >= 17
+FIXTURE_JAR = [j for j in sorted((_REPO / "tests/springboot-dbjob/target").glob("dbjob-app-*.jar")) if not j.name.endswith(("-plain.jar", ".original"))]
+LIB_JARS = ("jobrunr-9.0.1.jar", "db-scheduler-16.12.0.jar", "db-scheduler-spring-boot-starter-16.12.0.jar")
+PROBE_RUN = "pr12"
+PROBE_DB = "dbjobdb_probe"
+
+check("REQ-335a: datetime → 2099", rdt.far_future_for("datetime"), "TIMESTAMP '2099-01-01 00:00:00'")
+check("REQ-335b: timestamp → 2037", rdt.far_future_for("timestamp"), "TIMESTAMP '2037-12-31 00:00:00'")
+check("REQ-335c: bigint → None", rdt.far_future_for("bigint"), None)
+check("REQ-335a: PostgreSQL timestamp 계열 → 2099", (rdt.far_future_for("timestamp with time zone"), rdt.far_future_for("timestamp without time zone")),
+      ("TIMESTAMP '2099-01-01 00:00:00'", "TIMESTAMP '2099-01-01 00:00:00'"))
+check("REQ-335: 대소문자·공백 무시, None/빈 문자열 → None", (rdt.far_future_for(" DATETIME "), rdt.far_future_for(None), rdt.far_future_for("")),
+      ("TIMESTAMP '2099-01-01 00:00:00'", None, None))
+
+
+def _probe_jar(path, libs=LIB_JARS, shaded=False):
+    (fake_jar.shaded_jar if shaded else fake_jar.boot_jar)(path)
+    if not shaded:
+        with zipfile.ZipFile(path, "a") as z:
+            for lib in libs:
+                z.writestr("BOOT-INF/lib/" + lib, b"x")
+    return path
+
+
+def _probe_rules(**over):
+    """프로브 ok 시나리오의 SQL 응답. over 로 규칙 이름별 대체(없던 이름은 앞에 추가)."""
+    rules = {
+        "tables": ["information_schema.tables", "1\n"],
+        "dtype": ["DATA_TYPE", "datetime\n"],
+        "nullable": ["IS_NULLABLE", ""],
+        "dbs_target": ["FROM scheduled_tasks WHERE task_name = 'purge-expired'", {"seq": ["0\tNULL\tNULL\t0\n", "0\tNULL\tNULL\t0\n", "0\t2026-10-20 00:00:01\tNULL\t0\n"]}],
+        "dbs_onetime": ["FROM scheduled_tasks WHERE task_name = 'notify-user'", {"seq": ["0\tNULL\tNULL\t0\n", "0\tNULL\tNULL\t0\n", "0\t2026-10-20 00:00:01\tNULL\t0\n"]}],
+        "jr_row": ["FROM jobrunr_jobs WHERE recurringJobId = 'settle-daily'", "job-1\t2026-10-21 03:00:00\n"],
+        "jr_done": ["FROM jobrunr_jobs WHERE id = 'job-1'", {"seq": ["SCHEDULED\t0\n", "SCHEDULED\t0\n", "SUCCEEDED\t0\n"]}],
+    }
+    extra = [v for k, v in over.items() if k not in rules]
+    rules.update({k: v for k, v in over.items() if k in rules})
+    return extra + list(rules.values())
+
+
+def _pproj(maps=(NOTIFY, PURGE, MAIL, SETTLE), jar="boot", services=None, override=True):
+    p = _proj(maps=maps, services=services, override=override, startup=None)
+    if jar == "boot":
+        _probe_jar(p / "target" / "app.jar")
+    elif jar == "shaded":
+        _probe_jar(p / "target" / "app.jar", shaded=True)
+    elif jar == "nodbs":
+        _probe_jar(p / "target" / "app.jar", libs=("jobrunr-9.0.1.jar",))
+    return p
+
+
+def _pargs(*extra):
+    return ["--project-name", "p", "--run-id", PROBE_RUN, "--db-url", DB_URL, "--db-admin-user", "root", "--db-admin-password", "hunter2",
+            "--ready-timeout", "3", "--ready-poll-seconds", "0.05", "--probe-startup"] + list(extra)
+
+
+ProbeResult = collections.namedtuple("ProbeResult", "rc out json argv_log proj")
+_PROBE_CACHE = {}
+
+
+def _probe(name):
+    """시나리오 이름 → ProbeResult (캐시 — 같은 시나리오를 여러 check 가 읽는다). json = dbjob-startup.json 내용(없으면 None)."""
+    if name in _PROBE_CACHE:
+        return _PROBE_CACHE[name]
+    env, rules, args, sig = {}, _probe_rules(), [], None
+    maps, jar, services = (NOTIFY, PURGE, MAIL, SETTLE), "boot", None
+    if name == "no-batch-map":
+        maps = ()
+    elif name == "nudge-fail":
+        rules = _probe_rules(jr_done=["FROM jobrunr_jobs WHERE id = 'job-1'", "SCHEDULED\t0\n"])
+    elif name == "non-boot":
+        jar = "shaded"
+    elif name == "fail-startup":
+        env = dict(FAKE_INSPECT="exited 1 false", FAKE_LOGS="boot failed password=hunter2\nCaused by: ConnectException")
+    elif name == "fail-grant":
+        rules = _probe_rules(grant=["grant_probe", {"rc": 1, "err": "ERROR 1044 (42000): Access denied"}])
+    elif name == "fail-jar":
+        jar = "nodbs"
+    elif name == "fail-inject":
+        env = dict(FAKE_INJECT_EXIT="1", FAKE_INJECT_OUT="BBTG_INVOKE target=dbscheduler:probe result=ERROR durationMs=3 exception=ClassNotFoundException message=x\n")
+    elif name == "fail-tables":
+        rules = _probe_rules(tables=["information_schema.tables", ""])
+    elif name == "json-missing":
+        env = dict(FAKE_INJECT_EXIT="1", FAKE_INJECT_OUT="BBTG_INVOKE target=dbscheduler:probe result=ERROR durationMs=3 exception=JacksonMissing message=none\n")
+    elif name == "sigint":
+        sig = "logs bbtg-%s-probe-dbjob" % PROBE_RUN
+    elif name == "sigterm":
+        sig, env = "logs bbtg-%s-probe-dbjob" % PROBE_RUN, dict(FAKE_SIGNAL_NAME="TERM")
+    elif name == "sigint-in-cleanup":
+        sig = "rm -f bbtg-%s-probe-iso" % PROBE_RUN
+    elif name == "timestamp":
+        rules = _probe_rules(dtype=["DATA_TYPE", "timestamp\n"])
+    elif name == "bigint":
+        rules = _probe_rules(dtype=["DATA_TYPE", "bigint\n"])
+    elif name == "not-null-flag":
+        rules = _probe_rules(nullable=["IS_NULLABLE", "priority\nversion\n"])
+    elif name == "no-isolated-service":
+        maps, services = (NOTIFY, PURGE, SETTLE), _services(isolated=False)
+    elif name == "inject-needs-service":
+        services = _services(isolated=False)
+    elif name == "target-sort":
+        a_map = _variant(PURGE, name="dbscheduler:aaa", file_stem="dbscheduler-aaa", pascal_name="DbschedulerAaa",
+                         start_method=dict(PURGE["start_method"], **{"class": "com.a.A", "method": "run"}))
+        b_map = _variant(PURGE, name="dbscheduler:bbb", file_stem="dbscheduler-bbb", pascal_name="DbschedulerBbb",
+                         start_method=dict(PURGE["start_method"], **{"class": "com.b.B", "method": "run"}))
+        maps = (b_map, a_map, SETTLE)
+        rules = _probe_rules(dbs_a=["FROM scheduled_tasks WHERE task_name = 'aaa'", {"seq": ["0\tNULL\tNULL\t0\n", "0\tNULL\tNULL\t0\n", "0\t2026\tNULL\t0\n"]}])
+    elif name == "forced-adapter":
+        args = ["--adapter", "jobrunr=jobrunr_v9"]
+    elif name == "onetime-target":
+        maps = (NOTIFY,)
+    elif name == "pg":
+        maps, services, args = (NOTIFY_PG,), _services(db="pg"), ["--db-admin-user", "postgres"]
+        rules = _probe_rules(dtype=["DATA_TYPE", "timestamp with time zone\n"])
+    elif name != "ok":
+        raise KeyError(name)
+    p = _pproj(maps=maps, jar=jar, services=services)
+    run_env = _env(p, rules, run=PROBE_RUN, **env)
+    if sig:
+        run_env["FAKE_SIGNAL_ON"] = sig
+    cmd = [sys.executable, str(_SKILL / "cli.py"), "--project-dir", str(p), "--docker-compose", "docker/docker-compose.yml"] + _pargs(*args)
+    r = subprocess.run(cmd, capture_output=True, text=True, env=run_env, timeout=120)
+    f = p / ".bbtg/artifacts/test-env/dbjob-startup.json"
+    res = ProbeResult(r.returncode, r.stdout + r.stderr, json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None, _log(p), p)
+    _PROBE_CACHE[name] = res
+    return res
+
+
+def _tracked(proj, kind):
+    f = proj / (kind + ".log")
+    return [l.strip() for l in f.read_text(encoding="utf-8").splitlines() if l.strip()] if f.is_file() else []
+
+
+def _probe_leftovers(name):
+    """가짜 docker 가 추적한 생성-미삭제 자원: 컨테이너·compose 프로젝트·스키마(CREATE/DROP 순서 적용) + 레지스트리 잔존."""
+    proj = _probe(name).proj
+    left, live, down = [], {}, set()
+    for line in _tracked(proj, "containers"):
+        if line.startswith("+"):
+            n, _, pj = line[1:].partition("@")
+            live[n] = pj
+        elif line.startswith("-@"):
+            down.add(line[2:])
+        else:
+            live.pop(line[1:], None)
+    left += ["container:%s" % n for n, pj in live.items() if pj not in down]
+    pj_state = set()
+    for line in _tracked(proj, "projects"):
+        (pj_state.add if line[0] == "+" else pj_state.discard)(line[1:])
+    left += ["project:%s" % x for x in sorted(pj_state)]
+    sch = set()
+    for line in _tracked(proj, "schemas"):
+        (sch.add if line[0] == "+" else sch.discard)(line[1:])
+    left += ["schema:%s" % x for x in sorted(sch)]
+    left += ["registry:%s" % x for x in sorted(run_resources.read_registry(proj / ".bbtg/artifacts/batch-runs" / PROBE_RUN / "schemas.txt"))]
+    return left
+
+
+_ok = _probe("ok")
+_okj = _ok.json or {}
+check("sanity: 프로브 ok 는 컨테이너·프로젝트·스키마를 실제로 만들었다(추적기 작동)",
+      (any(l.startswith("+") for l in _tracked(_ok.proj, "containers")), _tracked(_ok.proj, "projects")[:1] != [], "+%s" % PROBE_DB in _tracked(_ok.proj, "schemas")),
+      (True, True, True))
+_nb0 = _probe("no-batch-map")
+check("REQ-348a: batch-map 없음 exit 3 + 안내 + docker 기동 0", (_nb0.rc, "inspect-batch --dbjob" in _nb0.out, [e for e in _nb0.argv_log if "config" not in e]), (3, True, []))
+check("REQ-348: ok exit 0", _ok.rc, 0)
+check("REQ-348c: jar_pattern 버전", {l: (_okj.get("libs") or {}).get(l, {}).get("version") for l in ("jobrunr", "dbscheduler")}, {"jobrunr": "9.0.1", "dbscheduler": "16.12.0"})
+_TOP = ("startup_seconds", "recommended_allowance_seconds", "grant_ok", "tables_ok", "injection_ok", "injection_json_ok", "injection_loader_ok",
+        "injection_override_ok", "loader_path", "launcher_class", "libs")
+_LIBF = ("version", "adapter", "time_type", "far_future", "column_flags", "nudge_ok", "fire_seconds")
+check("REQ-348b: 최상위 필드 집합", sorted(k for k in _TOP if k in _okj), sorted(_TOP))
+check("REQ-348b: libs.<lib> 필드 집합", {l: sorted(k for k in _LIBF if k in (_okj.get("libs") or {}).get(l, {})) for l in ("jobrunr", "dbscheduler")},
+      {l: sorted(_LIBF) for l in ("jobrunr", "dbscheduler")})
+check("REQ-348b: 값 — 기동 3.1초 → allowance clamp(ceil(3.1×2×1.5),10,120)=10, grant/tables/loader/launcher",
+      (_okj.get("startup_seconds"), _okj.get("recommended_allowance_seconds"), _okj.get("grant_ok"), _okj.get("tables_ok"), _okj.get("loader_path"), _okj.get("launcher_class"),
+       _okj.get("probe_ok")), (3.1, 10, True, True, "/bbtg,BOOT-INF/classes,BOOT-INF/lib", LOADER, True))
+check("REQ-348b: libs 값 — adapter·time_type·far_future·nudge_ok·fire_seconds(숫자)",
+      {l: (v.get("adapter"), v.get("time_type"), v.get("far_future"), v.get("nudge_ok"), isinstance(v.get("fire_seconds"), (int, float)))
+       for l, v in (_okj.get("libs") or {}).items()},
+      {"jobrunr": ("jobrunr_v9", "datetime", "TIMESTAMP '2099-01-01 00:00:00'", True, True),
+       "dbscheduler": ("dbscheduler_v16", "datetime", "TIMESTAMP '2099-01-01 00:00:00'", True, True)})
+check("REQ-348b/#18: loader·override 필드", {k: _ok.json[k] for k in ("injection_loader_ok", "injection_override_ok")}, {"injection_loader_ok": True, "injection_override_ok": True})
+check("REQ-348b: injection_ok = loader ∧ override, json_ok", (_okj.get("injection_ok"), _okj.get("injection_json_ok")), (True, True))
+check("REQ-348f: ok 잔존 0 (컨테이너·프로젝트·<base>_probe 스키마·레지스트리)", _probe_leftovers("ok"), [])
+check("REQ-348b: 프로브 compose 프로젝트(bbtgprobe*) + bbtg.run 라벨 + down -v --remove-orphans",
+      (all(("-p" in e and e[e.index("-p") + 1].startswith("bbtgprobe")) for e in _ok.argv_log if e[:2] == ["docker", "compose"] and "config" not in e),
+       any("--label bbtg.run=%s" % PROBE_RUN in _joined(e) for e in _ok.argv_log), _idx(_ok.argv_log, "down -v --remove-orphans") > 0), (True, True, True))
+check("REQ-348: 레지스트리 + 가 CREATE 보다 먼저", (next((e[1] for e in _ok.argv_log if e[0] == "REGISTRY-AT-CREATE"), "") or "").startswith("+%s" % PROBE_DB), True)
+_iso_cmd = next((e for e in _ok.argv_log if "dbjob-isolated" in e and "run" in e), [])
+check("REQ-348: 주입 실측 ⑤ 인자 (block-only·probe=json·main.sources·probe 스키마 URL)",
+      ("--bbtg.invoke.mode=block-only" in _iso_cmd, "--bbtg.dbjob.probe=json" in _iso_cmd,
+       "--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.DbJobInvokeRunner" in _iso_cmd,
+       "--spring.datasource.url=jdbc:mysql://db:3306/%s?connectionTimeZone=UTC" % PROBE_DB in _iso_cmd), (True, True, True, True))
+check("REQ-348: 앱 기동 ① 은 probe 스키마 URL + 라벨",
+      any("run -d --name bbtg-%s-probe-dbjob --label bbtg.run=%s dbjob --spring.datasource.url=jdbc:mysql://db:3306/%s" % (PROBE_RUN, PROBE_RUN, PROBE_DB) in _joined(e) for e in _ok.argv_log), True)
+check("REQ-348: 앱 정상 종료 확인 docker stop -t 10", _idx(_ok.argv_log, "stop -t 10 bbtg-%s-probe-dbjob" % PROBE_RUN) > 0, True)
+check("REQ-348: nudge SQL 실행 (dbscheduler recurring 대상 UPDATE, JobRunr id 바인딩)",
+      (any("UPDATE scheduled_tasks SET execution_time = TIMESTAMP '2000-01-01 00:00:00' WHERE task_name = 'purge-expired'" in _joined(e) for e in _ok.argv_log),
+       any("UPDATE jobrunr_jobs SET scheduledAt" in _joined(e) and "id = 'job-1'" in _joined(e) for e in _ok.argv_log)), (True, True))
+_ts = _probe("target-sort")
+check("#19: 같은 lib 두 진입점(정렬 순 A<B, external_calls 없음) → 선택 A", ((_ts.json or {}).get("libs") or {}).get("dbscheduler", {}).get("target"), "dbscheduler:aaa")
+check("#19: ok 의 대상 = start_method 정렬 첫 번째 (ExpiringMapper#deleteExpired < MailService#send < NotifyService#notify)",
+      {l: v.get("target") for l, v in _okj["libs"].items()}, {"jobrunr": "jobrunr:settle-daily", "dbscheduler": "dbscheduler:purge-expired"})
+_few = _variant(PURGE, name="dbscheduler:zzz", external_calls=[{"x": 1}])
+_many = _variant(PURGE, name="dbscheduler:aaa", external_calls=[{"x": 1}, {"x": 2}])
+check("#19: external_calls 가 있으면 수가 최소인 것 우선, 동률은 정렬 순",
+      (rdt.probe_targets([_many, _few])["dbscheduler"]["name"], rdt.probe_targets([_variant(_many, name="dbscheduler:bbb"), _many])["dbscheduler"]["name"]),
+      ("dbscheduler:zzz", "dbscheduler:aaa"))
+check("#19: 잠정 판정(version.confirmed=false, 사유 unprobed 뿐)도 대상이 되고 unsupported_version 같은 사유는 제외",
+      (rdt.probe_targets([_variant(PURGE, generation="unsupported", generation_reasons=["injection_unavailable: unprobed"],
+                                   version={"value": "16.12.0", "confirmed": False})]).get("dbscheduler", {}).get("name"),
+       rdt.probe_targets([_variant(PURGE, generation="unsupported", generation_reasons=["unsupported_version: x"],
+                                   version={"value": "1", "confirmed": False})]).get("dbscheduler")),
+      ("dbscheduler:purge-expired", None))
+_fa = _probe("forced-adapter")
+check("--adapter lib=id: 그 어댑터로 실측하고 libs.<lib>.adapter 에 기록", (_fa.rc, ((_fa.json or {}).get("libs") or {}).get("jobrunr", {}).get("adapter")), (0, "jobrunr_v9"))
+_nd = _probe("nudge-fail")
+check("REQ-348d: 발화 실패 exit 3 + nudge_ok false + error",
+      (_nd.rc, _nd.json["libs"]["jobrunr"]["nudge_ok"], bool(_nd.json["libs"]["jobrunr"].get("error")), _nd.json["libs"]["dbscheduler"]["nudge_ok"], _nd.json["probe_ok"]),
+      (3, False, True, True, False))
+check("REQ-348d/i: 발화 실패 뒤에도 정리 0", _probe_leftovers("nudge-fail"), [])
+_nb = _probe("non-boot")
+check("REQ-348e: 비-Boot jar exit 0 + injection_ok false (⑤ 건너뜀, 사유 error)",
+      (_nb.rc, _nb.json["injection_ok"], _nb.json["injection_loader_ok"], _nb.json["injection_override_ok"], bool(_nb.json.get("error")),
+       any("dbjob-isolated" in _joined(e) and "run" in e for e in _nb.argv_log)), (0, False, False, False, True, False))
+check("REQ-348e: 비-Boot 도 startup_seconds·nudge 는 실측", (_nb.json["startup_seconds"], _nb.json["libs"]["dbscheduler"]["nudge_ok"]), (3.1, True))
+check("REQ-348f: 비-Boot 잔존 0", _probe_leftovers("non-boot"), [])
+for _step in ("startup", "grant", "jar", "inject", "tables"):
+    check("REQ-348h: %s 실패 exit 3" % _step, _probe("fail-" + _step).rc, 3)
+    check("REQ-348i: %s 실패 후 정리 0" % _step, _probe_leftovers("fail-" + _step), [])
+check("REQ-348h: 단계별 필드 false + error 기록 (startup null / grant / jar version null / injection_override / tables)",
+      (_probe("fail-startup").json["startup_seconds"], _probe("fail-grant").json["grant_ok"], _probe("fail-jar").json["libs"]["dbscheduler"]["version"],
+       _probe("fail-inject").json["injection_override_ok"], _probe("fail-inject").json["injection_ok"], _probe("fail-tables").json["tables_ok"],
+       all(bool(_probe("fail-" + s).json.get("error") or any(v.get("error") for v in _probe("fail-" + s).json["libs"].values()))
+           for s in ("startup", "grant", "jar", "inject", "tables"))),
+      (None, False, None, False, False, False, True))
+check("REQ-348h: 실패 기록은 비밀값 마스킹", "hunter2" in json.dumps(_probe("fail-startup").json), False)
+check("REQ-348h: probe_ok=false 인 기록은 실행기 precheck 가 거부 (--probe-startup 재실행)",
+      (lambda p: (rdt.load_startup(p)[0], "프로브 실패" in (rdt.load_startup(p)[1] or "")))(_probe("fail-grant").proj), (None, True))
+_jm = _probe("json-missing")
+check("REQ-348: JacksonMissing 은 실패가 아니라 실측 결과 — override_ok true, json_ok false, injection_ok true, exit 0",
+      (_jm.rc, _jm.json["injection_override_ok"], _jm.json["injection_json_ok"], _jm.json["injection_ok"]), (0, True, False, True))
+check("REQ-348: 주입 대상 있는데 dbjob-isolated 서비스 없음 → exit 3 + 정리 0", (_probe("inject-needs-service").rc, _probe_leftovers("inject-needs-service")), (3, []))
+_ni = _probe("no-isolated-service")
+check("REQ-348: 주입 대상이 없고 dbjob-isolated 도 없으면 ⑤ 건너뜀 (exit 0, injection_ok false)", (_ni.rc, _ni.json["injection_ok"], _ni.json["injection_override_ok"]), (0, False, False))
+check("REQ-348j: 프로브 SIGINT 130 + 정리", (_probe("sigint").rc, _probe_leftovers("sigint")), (130, []))
+check("REQ-348j: 프로브 SIGTERM 130 + 정리", (_probe("sigterm").rc, _probe_leftovers("sigterm")), (130, []))
+check("REQ-348j: 정리 중 SIGINT 도 정리를 끊지 않음 (130, 잔존 0)", (_probe("sigint-in-cleanup").rc, _probe_leftovers("sigint-in-cleanup")), (130, []))
+check("REQ-348j: 중단된 프로브는 dbjob-startup.json 을 쓰지 않는다 (이전 기록을 가짜 실패로 덮지 않음)", (_probe("sigint").json, _probe("sigterm").json), (None, None))
+check("REQ-335: timestamp 컬럼 → far_future 2037 이 기록되고 nudge 는 계속",
+      (_probe("timestamp").rc, _probe("timestamp").json["libs"]["dbscheduler"]["far_future"], _probe("timestamp").json["libs"]["dbscheduler"]["time_type"]),
+      (0, "TIMESTAMP '2037-12-31 00:00:00'", "timestamp"))
+_bg = _probe("bigint")
+check("REQ-335c: bigint → time_type 기록 + far_future null, nudge 건너뜀(nudge_ok null), exit 0 (inspect-batch 가 unsupported_time_type)",
+      (_bg.rc, _bg.json["libs"]["dbscheduler"]["time_type"], _bg.json["libs"]["dbscheduler"]["far_future"], _bg.json["libs"]["dbscheduler"]["nudge_ok"]),
+      (0, "bigint", None, None))
+check("REQ-348: NOT NULL 기본값 없는 생략 컬럼 → column_flags <col>_not_null (insertOneTime 템플릿 컬럼 제외)",
+      _probe("not-null-flag").json["libs"]["dbscheduler"]["column_flags"], {"priority_not_null": True})
+_ot = _probe("onetime-target")
+check("REQ-348d: one-time 대상 — NULL 데이터 INSERT 후 완료 판정 행 변화 = 발화", (_ot.rc, _ot.json["libs"]["dbscheduler"]["nudge_ok"], _ot.json["libs"]["dbscheduler"]["target"],
+      any("INSERT INTO scheduled_tasks" in _joined(e) and "NULL" in _joined(e) and "'bbtg-probe-%s-1'" % PROBE_RUN in _joined(e) for e in _ot.argv_log)),
+      (0, True, "dbscheduler:notify-user", True))
+_pg = _probe("pg")
+check("REQ-348 PostgreSQL: 프로브 DB 생성(CREATE DATABASE … OWNER)·psql argv·시각 컬럼 형·정리 0",
+      (_pg.rc, any('CREATE DATABASE "dbjobdb_probe" OWNER "dbjob_user"' in _joined(e) and "psql" in e for e in _pg.argv_log),
+       (_pg.json or {}).get("libs", {}).get("dbscheduler", {}).get("time_type"), (_pg.json or {}).get("libs", {}).get("dbscheduler", {}).get("nudge_ok"),
+       _probe_leftovers("pg")), (0, True, "timestamp with time zone", True, []))
+check("REQ-348: 정상 시 column_flags 는 빈 dict", {l: v["column_flags"] for l, v in _okj["libs"].items()}, {"jobrunr": {}, "dbscheduler": {}})
+
+# ---- bind: bytes 바인딩은 값이 None(NULL) 일 때만
+check("bind: bytes 파라미터 $data=None → NULL 리터럴",
+      rdt.bind({"sql": "INSERT INTO t (a, b) VALUES (?, ?)", "params": [{"type": "string", "value": "$n"}, {"type": "bytes", "value": "$data"}]}, {"n": "x", "data": None}),
+      "INSERT INTO t (a, b) VALUES ('x', NULL)")
+try:
+    rdt.bind({"sql": "SELECT ?", "params": [{"type": "bytes", "value": "$data"}]}, {"data": b"x"})
+    _bad = "no-error"
+except ValueError:
+    _bad = "ValueError"
+check("bind: bytes 파라미터에 실제 값은 거부", _bad, "ValueError")
+
+
+# ---- --build-override (REQ-349)
+BuildResult = collections.namedtuple("BuildResult", "rc out jar proj")
+
+
+def _build_override(name):
+    """시나리오 → BuildResult. 프로젝트에 픽스처 jar(또는 변형)를 복사해 --build-override 서브프로세스를 실행한다."""
+    p = _proj(startup=None)
+    (p / "target").mkdir(exist_ok=True)
+    javac = JAVAC or "javac"
+    if name == "no-dbs-on-classpath":
+        with zipfile.ZipFile(FIXTURE_JAR[-1]) as zin, zipfile.ZipFile(p / "target" / "app.jar", "w") as zout:
+            for info in zin.infolist():
+                if not info.filename.startswith("BOOT-INF/lib/db-scheduler-"):
+                    zout.writestr(info, zin.read(info.filename))
+    else:
+        shutil.copy2(FIXTURE_JAR[-1], p / "target" / "app.jar")
+    if name == "javac-fail":
+        fake = p / "fakejavac.sh"
+        fake.write_text('#!/bin/sh\nif [ "$1" = "-version" ]; then echo "javac 17.0.1"; exit 0; fi\n'
+                        'i=0; while [ $i -lt 60 ]; do echo "Foo.java:$i: error: boom $i"; i=$((i+1)); done >&2\nexit 1\n', encoding="utf-8")
+        fake.chmod(0o755)
+        javac = str(fake)
+    r = subprocess.run([sys.executable, str(_SKILL / "cli.py"), "--project-dir", str(p), "--docker-compose", "docker/docker-compose.yml",
+                        "--build-override", "--javac", javac], capture_output=True, text=True, env=_env(p), timeout=180)
+    jar = p / "docker" / "bbtg-override" / "override.jar"
+    return BuildResult(r.returncode, r.stdout + r.stderr, jar if jar.is_file() and jar.stat().st_size > 10 else None, p)
+
+
+def _jar_tf(jar):
+    return zipfile.ZipFile(jar).namelist() if jar else []
+
+
+_p = _proj(startup=None)
+_r = _cli(_p, ["--build-override"] + (["--javac", JAVAC] if JAVAC else []))
+check("REQ-349: 빌드 산출물 jar 없음 → exit 3 + 패키징 안내", (_r.rc, "jar" in _r.out), (3, True))
+if not _JDK17:
+    skip("REQ-349a~d", "JDK 17 없음 — 완료 판정 실행에서는 SKIP 금지(REQ-395)")
+elif not FIXTURE_JAR:
+    skip("REQ-349a~d", "픽스처 jar 없음 — mvn -q -f tests/springboot-dbjob/pom.xml -DskipTests package")
+else:
+    _bo = _build_override("ok")
+    names = _jar_tf(_bo.jar)
+    check("REQ-349a: build exit 0", _bo.rc, 0)
+    check("REQ-349a: 클래스 목록", {"io/bbtg/override/BbtgOverrideConfig.class", "io/bbtg/override/NoopTaskScheduler.class",
+                                    "io/bbtg/override/InvokeRunner.class", "io/bbtg/override/DbJobInvokeRunner.class"} <= set(names), True)
+    check("REQ-349b: 3a 소스 포함", "io/bbtg/override/ListenerIsolationConfig.class" in names, True)
+    check("REQ-349a: 소스 docker/bbtg-override/src 복사 (DbJobInvokeRunner·ListenerIsolationConfig 포함)",
+          {"DbJobInvokeRunner.java", "ListenerIsolationConfig.java", "BbtgOverrideConfig.java"} <= {x.name for x in (_bo.proj / "docker/bbtg-override/src/io/bbtg/override").glob("*.java")}, True)
+    _nd2 = _build_override("no-dbs-on-classpath")
+    check("REQ-349c: db-scheduler jar 없이 컴파일", (_nd2.rc, "io/bbtg/override/DbJobInvokeRunner.class" in _jar_tf(_nd2.jar)), (0, True))
+    _jf = _build_override("javac-fail")
+    _err_lines = [l for l in _jf.out.splitlines() if "error:" in l]
+    check("REQ-349d: javac 실패 exit 3 + 로그 tail", (_jf.rc, "error:" in _jf.out), (3, True))
+    check("REQ-349d: 컴파일 로그 마지막 40줄만 출력 (마지막 줄 있음, 첫 줄 없음, 40줄 이하)",
+          (any(l.endswith("boom 59") for l in _err_lines), any(l.endswith("boom 0") for l in _err_lines), len(_err_lines) <= 40), (True, False, True))
+    _jp = _find_jdk_tool("javap")
+    if _jp and _bo.jar:
+        _v = subprocess.run([_jp, "-v", "-cp", str(_bo.jar), "io.bbtg.override.DbJobInvokeRunner"], capture_output=True, text=True)
+        check("REQ-349: javap major version 61 (--release 17)", "major version: 61" in _v.stdout, True)
+
+
 # ================================================================ 격리 lint (REQ-303 — 실행기 소스에 어댑터 리터럴 0)
 from common_lib.dbjob_adapters import lint as _lint   # noqa: E402
 check("REQ-303: run-dbjob-tests/cli.py 격리 lint 0건", [h for h in _lint.scan(_REPO, registry.ADAPTERS) if h[0] == "skills/run-dbjob-tests/cli.py"], [])
 
 # ---------------------------------------------------------------- 정리 (RDT_DUMP=<시나리오,…> 이면 그 출력을 덤프 — 디버깅용)
 for _name in [x for x in os.environ.get("RDT_DUMP", "").split(",") if x]:
-    print("===== %s (rc=%s)\n%s" % (_name, _run_scenario(_name).rc, _run_scenario(_name).out))
+    _d = _probe(_name[len("probe:"):]) if _name.startswith("probe:") else _run_scenario(_name)
+    print("===== %s (rc=%s)\n%s" % (_name, _d.rc, _d.out))
 shutil.rmtree(_TMP, ignore_errors=True)
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
