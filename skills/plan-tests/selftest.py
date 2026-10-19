@@ -1159,6 +1159,80 @@ check("REQ-252d: 실제 형식 RabbitTemplate → 케이스 없음 + note", ("sc
 
 
 
+# ---------------------------------------------------------------------------
+# 3b차: --entry-kind dbjob (REQ-364a~h, C18) — Task 0 이 커밋한 batch-map 사본을 쓴다 (gitignore 산출물 비의존)
+# ---------------------------------------------------------------------------
+_DBJ_DIR = _SKILL_DIR / "selftest_support" / "dbjob"
+_DBJ_SRC = _SKILL_DIR.parent.parent / "tests" / "springboot-dbjob" / "src" / "main" / "java"
+_REPO = _SKILL_DIR.parent.parent
+
+
+def _dbj_bm(stem: str) -> dict:
+    return _json.loads((_DBJ_DIR / (stem + ".json")).read_text(encoding="utf-8"))
+
+
+def _plan_rc(argv: list) -> int:
+    r = _subprocess.run([sys.executable, str(_SKILL_DIR / "cli.py")] + argv + ["--output", str(Path(_tempfile.mkdtemp()) / "tp")],
+                        capture_output=True, text=True)
+    return r.returncode
+
+
+def _plan_dbjob(bm: dict, ext_calls=None, with_src: bool = True) -> dict:
+    d = Path(_tempfile.mkdtemp())
+    (d / "bm.json").write_text(_json.dumps(bm), encoding="utf-8")
+    argv = [sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "dbjob", "--batch-map", str(d / "bm.json"), "--output", str(d / "test-plan")]
+    if with_src:
+        argv += ["--src-root", str(_DBJ_SRC)]
+    if ext_calls is not None:
+        (d / "ext.json").write_text(_json.dumps(ext_calls), encoding="utf-8")
+        argv += ["--external-calls", str(d / "ext.json")]
+    r = _subprocess.run(argv, capture_output=True, text=True)
+    try:
+        out = _json.loads(r.stdout)
+    except _json.JSONDecodeError:
+        out = {"test_cases": [], "notes": [], "_stderr": r.stderr}
+    out["ids"] = [tc["id"] for tc in out.get("test_cases", [])]
+    out["_rc"] = r.returncode
+    out["_dir"] = str(d / "test-plan")
+    return out
+
+
+_dn = _plan_dbjob(_dbj_bm("dbscheduler-notify-user"))
+check("REQ-364a: notify-user success_ 항상", "success_dbschedulerNotifyUser" in _dn["ids"], True)
+check("REQ-364b: notify-user — 본문 throw 분기 → failure_", "failure_dbschedulerNotifyUser" in _dn["ids"], True)
+check("REQ-364b: 소스 없으면(--src-root 없고 batch-map 위치 추론 불가) failure_ 미생성 + note",
+      ("failure_dbschedulerNotifyUser" in _plan_dbjob(_dbj_bm("dbscheduler-notify-user"), with_src=False)["ids"],
+       any("failure_" in n for n in _plan_dbjob(_dbj_bm("dbscheduler-notify-user"), with_src=False)["notes"])), (False, True))
+check("REQ-364c: insert 전용 테이블이면 noTarget_ 없음", "noTarget_dbschedulerNotifyUser" in _dn["ids"], False)
+_dv = [i for i in _dn["ids"] if i.startswith("dataVariant_dbschedulerNotifyUser_")]
+check("REQ-364e: one-time + java_builtin → dataVariant_ 1~2개", 1 <= len(_dv) <= 2, True)
+check("REQ-364f/g: notify-user 는 inject/serialized 케이스 없음",
+      [i for i in _dn["ids"] if i.startswith(("injectSuccess_", "injectFailure_", "serializedDelta_"))], [])
+_ds = _plan_dbjob(_dbj_bm("jobrunr-settle-daily"))
+check("REQ-364c: settle-daily read_write 테이블 → noTarget_", "noTarget_jobrunrSettleDaily" in _ds["ids"], True)
+check("REQ-364e: recurring 은 dataVariant_ 없음", any(i.startswith("dataVariant_") for i in _ds["ids"]), False)
+check("REQ-364b: throw 없는 settle-daily 는 failure_ 없음", "failure_jobrunrSettleDaily" in _ds["ids"], False)
+_dm = _plan_dbjob(_dbj_bm("dbscheduler-send-mail"))
+check("REQ-364f: trigger.path=inject → injectSuccess_/injectFailure_", ("injectSuccess_dbschedulerSendMail" in _dm["ids"], "injectFailure_dbschedulerSendMail" in _dm["ids"]), (True, True))
+check("REQ-364e: java_custom 은 dataVariant_ 없음", any(i.startswith("dataVariant_") for i in _dm["ids"]), False)
+_bm_ser = _dbj_bm("dbscheduler-purge-expired")
+_bm_ser["isolation"] = dict(_bm_ser["isolation"], mode="serialized")
+check("REQ-364g: serialized → serializedDelta_", "serializedDelta_dbschedulerPurgeExpired" in _plan_dbjob(_bm_ser)["ids"], True)
+_bm_ext = _dbj_bm("dbscheduler-notify-user")
+_bm_ext["external_isolation"] = {"mode": "lock", "externals": ["com.example.dbjob.service.PartnerClient"], "url_properties": [], "source": "x"}
+check("REQ-364d: 외부 호출 → externalDependencyError_<x>_<ext>", "externalDependencyError_dbschedulerNotifyUser_partner" in _plan_dbjob(_bm_ext)["ids"], True)
+check("REQ-364d: 외부 호출 없으면 externalDependencyError_ 없음", any(i.startswith("externalDependencyError_") for i in _dn["ids"]), False)
+_bm_uns = _dbj_bm("dbscheduler-notify-user")
+_bm_uns["generation"] = "unsupported"
+_bm_uns["generation_reasons"] = ["unsupported_version: db-scheduler 15"]
+_du = _plan_dbjob(_bm_uns)
+check("REQ-364h: unsupported → 케이스 0개 + 사유 note", (_du["ids"], any("unsupported_version" in n for n in _du["notes"])), ([], True))
+check("REQ-364: 산출 md 파일 저장 (file_stem)", (Path(_dn["_dir"]) / "dbscheduler-notify-user.md").is_file(), True)
+_LISTENER_BM = _REPO / "skills/common_lib/selftest_support/entry_point_inputs/message_listener.json"   # #25: Task 0 이 커밋한 사본(gitignore 산출물 비의존)
+check("C18: plan-tests 잘못된 kind", _plan_rc(["--entry-kind", "dbjob", "--batch-map", str(_LISTENER_BM)]), 2)
+check("C18: plan-tests dbjob 은 --batch-map 필수", _plan_rc(["--entry-kind", "dbjob"]), 2)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

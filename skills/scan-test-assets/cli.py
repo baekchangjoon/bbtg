@@ -25,6 +25,7 @@ _plugin_root = Path(__file__).resolve().parent.parent.parent  # bbtg plugin root
 sys.path.append(str(_plugin_root / "skills"))
 
 from common_lib.source_parser import JavaParser, TREE_SITTER_AVAILABLE  # noqa: E402
+from common_lib.entry_point import dbjob_file_stem  # noqa: E402  (inspect-batch 와 같은 file_stem 단일 정의)
 
 SCHEMA_VERSION = "1.0"
 
@@ -1597,7 +1598,7 @@ def parse_endpoint_arg(value: str) -> tuple:
     return None, canonical_path(value)
 
 
-_ENTRY_RE = re.compile(r"^(batch|runner|scheduled|quartz|listener)\s+(\S+)$")
+_ENTRY_RE = re.compile(r"^(batch|runner|scheduled|quartz|listener|dbjob)\s+(\S+)$")
 
 
 def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
@@ -1608,9 +1609,9 @@ def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
     """
     m = _ENTRY_RE.match(entry_arg.strip())
     if not m:
-        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>" | "listener <FQN#method>"')
+        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>" | "listener <FQN#method>" | "dbjob <lib>:<id>"')
     kind, name = m.group(1), m.group(2)
-    class_name_match = kind in ("scheduled", "quartz", "listener")
+    class_name_match = kind in ("scheduled", "quartz", "listener", "dbjob")
     if kind in ("scheduled", "listener"):    # "scheduled|listener com.example.X#method"
         if "#" not in name:
             raise ValueError('--entry 형식: "%s <FQN#method>" (예: %s com.example.SettleScheduler#settleDaily)' % (kind, kind))
@@ -1618,6 +1619,12 @@ def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
         simple = cls.rsplit(".", 1)[-1]
         suffix = "ScheduledBlackBoxTest" if kind == "scheduled" else "ListenerBlackBoxTest"
         patterns = [re.compile(r"\b%s\b" % re.escape(simple + method[:1].upper() + method[1:] + suffix))]
+    elif kind == "dbjob":                # "dbjob <lib>:<id>" → <Pascal(file_stem)>DbJobBlackBoxTest
+        if not re.match(r"^[a-z0-9_]+:[\w.:-]+$", name):
+            raise ValueError('--entry 형식: "dbjob <lib>:<id>" (예: dbjob jobrunr:settle-daily)')
+        lib, job_id = name.split(":", 1)
+        pascal = "".join(piece[:1].upper() + piece[1:] for piece in dbjob_file_stem(lib, job_id).split("-") if piece)
+        patterns = [re.compile(r"\b%sDbJobBlackBoxTest\b" % re.escape(pascal))]
     elif kind == "quartz":               # "quartz group.name"
         if "." not in name:
             raise ValueError('--entry 형식: "quartz <group.name>" (예: quartz settle.nightly)')
@@ -1950,7 +1957,8 @@ def main():
     grp.add_argument("--endpoint", help='질의할 엔드포인트 (예: "POST /api/owners")')
     grp.add_argument("--entry", help='질의할 배치 진입점 (예: "batch settlementJob", "runner PurgeRunner", '
                                       '"scheduled com.example.SettleScheduler#settleDaily", "quartz settle.nightly", '
-                                      '"listener com.example.order.listener.OrderEventListener#onOrderCreated")')
+                                      '"listener com.example.order.listener.OrderEventListener#onOrderCreated", '
+                                      '"dbjob jobrunr:settle-daily")')
     ap.add_argument("--verify-selection", metavar="CLASS",
                     help="이 클래스(FQN/클래스명/경로)가 빌드 태스크에서 선택되는지 검증 후 exit code 반환")
     ap.add_argument("--task", help="--verify-selection 대상 빌드 태스크 (기본: 추론된 블랙박스 태스크)")

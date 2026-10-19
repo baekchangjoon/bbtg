@@ -257,6 +257,20 @@ check("REQ-250a: 루트 OrderEventListener.onOrderCreated → OrderLedgerMapper.
 check("REQ-250a: 루트 라벨 [Listener] (≠ [Scheduled])", ("[Listener]" in _dml_text, "[Scheduled]" in _dml_text), (True, False))
 
 
+# 3b차 REQ-365a: --entry-kind dbjob — notify-user 시작 메서드(NotifyService#notify)에서 NotificationMapper 까지
+# 입력은 plan-tests 가 커밋한 batch-map 사본(gitignore 산출물 비의존, C16)
+_FIX_D = _SKILL_DIR.parent.parent / "tests" / "springboot-dbjob"
+_BM_D = _SKILL_DIR.parent / "plan-tests" / "selftest_support" / "dbjob" / "dbscheduler-notify-user.json"
+_d_out = Path(_tf.mkdtemp())
+_dmd = _sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "dbjob", "--batch-map", str(_BM_D),
+                "--src-root", str(_FIX_D / "src/main/java"), "--output", str(_d_out / "dm")], capture_output=True, text=True)
+_dmd_files = sorted((_d_out / "dm").glob("*.md"))
+_dmd_text = _dmd_files[0].read_text(encoding="utf-8") if _dmd_files else ""
+check("REQ-365a: dbjob rc 0 + 산출 .md (file_stem 단일 정의)", (_dmd.returncode, [f.name for f in _dmd_files]), (0, ["dbscheduler-notify-user.md"]))
+check("REQ-365a: NotifyService.notify → NotificationMapper 도달", ("NotifyService.notify" in _dmd_text, "NotificationMapper" in _dmd_text), (True, True))
+check("REQ-365a: 루트 라벨 [DbJob] (≠ [Listener]/[Scheduled])", ("[DbJob]" in _dmd_text, "[Listener]" in _dmd_text, "[Scheduled]" in _dmd_text), (True, False, False))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

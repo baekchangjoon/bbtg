@@ -394,6 +394,41 @@ check("REQ-251b: CLI 출력 listener_correlation.example == ${TID}-1", (_l_proc.
 
 
 
+# 3b차 REQ-366a/b + C18: --entry "dbjob <lib>:<id>" — 파서·file_stem 단일 정의·${TID} 상관 값 규칙
+_DBJ = "dbjob jobrunr:settle-daily"
+check("C18: derive dbjob 양성", dtd.parse_entry_arg(_DBJ), ("dbjob", "jobrunr:settle-daily"))
+check("C18: derive dbjob stem", dtd.entry_artifact_stem("dbjob", "jobrunr:settle-daily"), "jobrunr-settle-daily")
+check("REQ-366a: dbscheduler:notify-user stem 은 batch-map file_stem 과 같다", dtd.entry_artifact_stem("dbjob", "dbscheduler:notify-user"), "dbscheduler-notify-user")
+for _bad in ("dbjob settle-daily", "dbjob Jobrunr:x y", "dbjob :x", "dbjob Jobrunr:x"):
+    try:
+        dtd.parse_entry_arg(_bad)
+        check("C18: derive 음성 %s" % _bad, "accepted", "ValueError")
+    except ValueError:
+        check("C18: derive 음성 %s" % _bad, "ValueError", "ValueError")
+_DBJ_BMS = _SKILL_DIR.parent / "plan-tests" / "selftest_support" / "dbjob"
+_dj_root = Path(tempfile.mkdtemp())
+(_dj_root / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+(_dj_root / ".bbtg/artifacts/dependency-map").mkdir(parents=True)
+shutil.copy(_DBJ_BMS / "dbscheduler-notify-user.json", _dj_root / ".bbtg/artifacts/batch-map/")
+(_dj_root / ".bbtg/artifacts/dependency-map/dbscheduler-notify-user.md").write_text("# x\n", encoding="utf-8")
+check("REQ-366a: --entry dbjob 로 산출물 경로 해석", Path(dtd.resolve_entry_artifact("dbjob dbscheduler:notify-user", str(_dj_root))).name, "dbscheduler-notify-user.md")
+_gd = dtd.listener_correlation_guidance("dbjob dbscheduler:notify-user", str(_dj_root))
+check("REQ-366b: payload_field($data) → \"${TID}-1\"", (_gd.get("mode"), _gd.get("field"), _gd.get("example"), _gd.get("numeric")), ("payload_field", "$data", "${TID}-1", False))
+_bm_inst = _json.loads((_DBJ_BMS / "dbscheduler-notify-user.json").read_text(encoding="utf-8"))
+_bm_inst["correlation"] = {"mode": "instance_id", "field": "$instance", "column": {"table": "NOTIFICATION", "name": "user_id"}, "candidates": ["$instance"], "numeric_fields": []}
+(_dj_root / ".bbtg/artifacts/batch-map/dbscheduler-notify-user.json").write_text(_json.dumps(_bm_inst), encoding="utf-8")
+_gi = dtd.listener_correlation_guidance("dbjob dbscheduler:notify-user", str(_dj_root))
+check("REQ-366b: instance_id 상관 → 인스턴스 이름 <tid>-<n>", (_gi.get("mode"), _gi.get("example"), "<tid>-<n>" in (_gi.get("instruction") or "")), ("instance_id", "${TID}-1", True))
+_dj_proc = subprocess.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry", "dbjob dbscheduler:notify-user", "--project-root", str(_dj_root), "--format", "json"],
+                          capture_output=True, text=True, env=_mi_env)
+try:
+    _dj_res = _json.loads(_dj_proc.stdout[_dj_proc.stdout.index("{"):])
+except (ValueError, _json.JSONDecodeError):
+    _dj_res = {}
+check("REQ-366b: CLI 출력 dbjob_correlation.mode == instance_id", (_dj_proc.returncode, (_dj_res.get("dbjob_correlation") or {}).get("mode")), (0, "instance_id"))
+
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

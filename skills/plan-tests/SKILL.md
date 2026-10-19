@@ -30,9 +30,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --file <SERVICE_FILE> --m
 
 - `--file` (`--entry-kind http`일 때 필수): Service Java 파일 경로
 - `--method` (`--entry-kind http`일 때 필수): 분석 대상 메서드명
-- `--entry-kind` (선택): `http`(기본) | `batch` | `scheduled` | `listener`. `batch`는 아래 "배치 모드", `scheduled`는 "스케줄 모드", `listener`는 "리스너 모드" 참조.
+- `--entry-kind` (선택): `http`(기본) | `batch` | `scheduled` | `listener` | `dbjob`. `batch`는 아래 "배치 모드", `scheduled`는 "스케줄 모드", `listener`는 "리스너 모드", `dbjob`은 "DB 저장 잡 모드" 참조.
 - `--external-calls` (선택, `--entry-kind scheduled`): `find-external-calls` 산출물 JSON — `event_publish` 항목으로 `scheduledPublish_<method>` 를 결정
-- `--batch-map` (`--entry-kind batch|scheduled|listener`일 때 필수): `inspect-batch`가 만든 batch-map JSON 경로
+- `--batch-map` (`--entry-kind batch|scheduled|listener|dbjob`일 때 필수): `inspect-batch`가 만든 batch-map JSON 경로
 - `--http-method` (선택): HTTP 메서드 오버라이드 (GET, POST, PUT, DELETE).
   생략 시 **대상 핸들러에 붙은** 매핑 어노테이션(`@GetMapping` 등,
   `@RequestMapping(method=...)` 포함)에서 자동 감지한다. Service 파일이면 그 메서드를
@@ -147,6 +147,25 @@ DTO 타입(및 `@Valid`로 연결된 중첩 DTO)을 찾아 필드 제약을 읽�
 
 - **독성 메시지 제한**: Kafka JSON 리스너에 `ErrorHandlingDeserializer` 가 없으면 `poisonMessage` 를 만들지 않고 `notes` 에 사유를 남긴다(공유 SUT 컨슈머 무한 재시도 방지).
 - 출력 JSON: `test_cases[]`, `notes[]`, `generation`, `summary.total`. 산출물은 `test-plan/{file_stem}.md`.
+
+## DB 저장 잡 모드 (`--entry-kind dbjob --batch-map <json>`)
+
+`inspect-batch --dbjob <lib>:<id>` 가 만든 batch-map(`kind == db_job`, 아니면 exit 2)으로 케이스를 도출한다. `<x>` 는 batch-map `pascal_name` 의 첫 글자를 소문자로 한 것이다
+(예: `dbschedulerNotifyUser`). 소스는 `failure_` 판정(시작 메서드 본문의 `throw`)에만 쓴다 — `--src-root <dir>` 로 지정하고, 생략하면 batch-map 위치
+(`<root>/.bbtg/artifacts/batch-map/`)에서 `<root>/src/main/java` 를 추론한다. 소스를 못 찾으면 `failure_` 를 만들지 않고 `notes` 에 사유를 남긴다.
+
+| 케이스 | 조건 | expect |
+|---|---|---|
+| `success_<x>` | 항상 | `succeeded`, `db_result` |
+| `failure_<x>` | 시작 메서드 본문에 `throw` 분기 | `failed`, `db_unchanged` |
+| `noTarget_<x>` | `parallel_safety.tables` 에 `insert` 가 아닌 접근(read/read_write)이 있음 | `succeeded`, `db_unchanged` |
+| `externalDependencyError_<x>_<ext>` | 외부 호출(`external_isolation` 의 externals/url_properties, 없으면 `--external-calls` 의 비 event_publish 항목) | `failed`, `db_unchanged`, `wiremock_count` |
+| `dataVariant_<x>_<variant>` | `trigger.kind` 가 one-time 이고 `data.encoding` 이 `java_builtin`(`empty`, `maxLength`) 또는 필드 있는 `json`(`nullField`, `maxLength`) — 최대 2개, 값은 `derive-test-data` 가 고른다 | `defined_result` |
+| `injectSuccess_<x>` / `injectFailure_<x>` | `trigger.path == inject` | `invoke_ok`, `db_result` / `invoke_error`, `exception_fqn`, `db_unchanged` |
+| `serializedDelta_<x>` | `isolation.mode == serialized` | `db_delta` |
+
+- `generation == unsupported` 이면 케이스 0개 + `notes` 에 사유(`generation_reasons`).
+- 출력 JSON: `test_cases[]`(`id`, `prefix`, `isolation`, `path`, `generation`, `expect`), `notes[]`, `generation`, `summary.total`. 산출물은 `test-plan/{file_stem}.md`.
 
 ## 배치 모드 (`--entry-kind batch --batch-map <json>`)
 

@@ -33,7 +33,7 @@ MYBATIS_SCRIPT = SKILL_DIR / "mapper_inspector.py"
 sys.path.insert(0, str(SKILL_DIR))
 sys.path.insert(0, str(SKILL_DIR.parent))
 from ddl_parser import discover_ddl_paths, load_ddl_files  # noqa: E402
-from common_lib.entry_point import listener_file_stem, quartz_file_stem, scheduled_file_stem  # noqa: E402  (inspect-batch 와 같은 file_stem 단일 정의)
+from common_lib.entry_point import dbjob_file_stem, listener_file_stem, quartz_file_stem, scheduled_file_stem  # noqa: E402  (inspect-batch 와 같은 file_stem 단일 정의)
 
 # Default locations (can be overridden)
 DEFAULT_ARTIFACT_DIR = ".bbtg/artifacts/dependency-map"
@@ -571,17 +571,19 @@ def run_scan(directory: str, extra_args: list, save_artifact: bool = False,
     sys.exit(result.returncode)
 
 
-_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|quartz|listener)\s+(\S+)$")
+_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|quartz|listener|dbjob)\s+(\S+)$")
 
 
 def parse_entry_arg(entry: str) -> tuple:
     """--entry "<kind> <name>" → (kind, name). scheduled 는 FQN#method, quartz 는 group.name 형식을 검증한다."""
     m = _ENTRY_ARG_RE.match((entry or "").strip())
     if not m:
-        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>" | "listener <FQN#method>"')
+        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>" | "listener <FQN#method>" | "dbjob <lib>:<id>"')
     kind, name = m.group(1), m.group(2)
     if kind in ("scheduled", "listener") and not re.match(r"^[\w.$]+#\w+$", name):
         raise ValueError('--entry 형식: "%s <FQN#method>" (예: %s com.example.SettleScheduler#settleDaily)' % (kind, kind))
+    if kind == "dbjob" and not re.match(r"^[a-z0-9_]+:[\w.:-]+$", name):
+        raise ValueError('--entry 형식: "dbjob <lib>:<id>" (예: dbjob jobrunr:settle-daily)')
     if kind == "quartz" and not re.match(r"^[\w-]+\.[\w.-]+$", name):
         raise ValueError('--entry 형식: "quartz <group.name>" (예: quartz settle.nightly)')
     return kind, name
@@ -598,17 +600,20 @@ def entry_artifact_stem(kind: str, name: str) -> str:
     if kind == "quartz":
         group, job = name.split(".", 1)
         return quartz_file_stem(group, job)
+    if kind == "dbjob":
+        lib, job_id = name.split(":", 1)
+        return dbjob_file_stem(lib, job_id)
     return re.sub(r"[^A-Za-z0-9_.-]", "_", name)
 
 
 def listener_correlation_guidance(entry: str, project_root: str) -> dict:
-    """listener 진입점의 상관 필드 값 규칙 (spec §2.4, REQ-251b).
+    """listener·dbjob 진입점의 상관 필드 값 규칙 (spec §2.4, REQ-251b / REQ-366b).
 
     batch-map(.bbtg/artifacts/batch-map/<file_stem>.json)의 correlation 을 읽어 setup/페이로드 값 규칙을 만든다.
     문자열 상관 필드는 "${TID}-<n>", 숫자 필드는 ListenerEnv.numericId(tid, n) 로 만든다.
     """
     kind, name = parse_entry_arg(entry)
-    if kind != "listener":
+    if kind not in ("listener", "dbjob"):
         return {}
     stem = entry_artifact_stem(kind, name)
     path = Path(project_root) / ".bbtg" / "artifacts" / "batch-map" / (stem + ".json")
@@ -621,7 +626,7 @@ def listener_correlation_guidance(entry: str, project_root: str) -> dict:
         except (ValueError, OSError):
             corr = {}
     else:
-        guidance["warning"] = "batch-map 없음 — inspect-batch --listener %s 를 먼저 실행하세요 (상관 필드를 알 수 없음)" % name
+        guidance["warning"] = "batch-map 없음 — inspect-batch --%s %s 를 먼저 실행하세요 (상관 필드를 알 수 없음)" % (kind, name)
     mode = corr.get("mode")
     guidance["mode"] = mode
     if mode == "payload_field":
@@ -634,6 +639,10 @@ def listener_correlation_guidance(entry: str, project_root: str) -> dict:
         else:
             guidance["instruction"] = ('상관 필드 %s 값은 "${TID}-<n>" (예: "${TID}-1") — setup SQL·페이로드·teardown 의 tid 범위 DELETE 가 같은 값을 쓴다'
                                        % field)
+    elif mode == "instance_id":
+        guidance.update({"field": corr.get("field"), "column": corr.get("column")})
+        guidance["instruction"] = ('상관은 taskInstance id(= tid) — 인스턴스 이름은 "<tid>-<n>" (예: "${TID}-1") 으로 만들고, '
+                                   'setup SQL·insertOneTime 인스턴스·teardown 의 tid 범위 DELETE 가 같은 값을 쓴다')
     elif mode == "none":
         guidance["instruction"] = "상관 필드 없음(집계형) — 격리 모드(isolated_instance|serialized)의 데이터 규칙을 따른다 (tid 값 생성 불필요)"
     elif mode in ("header", "key"):
@@ -731,8 +740,8 @@ def main():
     if args.entry:
         try:
             entry_kind_name = parse_entry_arg(args.entry)
-            if entry_kind_name[0] == "listener":
-                entry_extra = {"listener_correlation": listener_correlation_guidance(args.entry, os.path.abspath(args.project_root))}
+            if entry_kind_name[0] in ("listener", "dbjob"):
+                entry_extra = {"%s_correlation" % entry_kind_name[0]: listener_correlation_guidance(args.entry, os.path.abspath(args.project_root))}
             if not args.dependency_map:
                 args.dependency_map = resolve_entry_artifact(args.entry, os.path.abspath(args.project_root))
         except ValueError as exc:

@@ -2078,14 +2078,140 @@ def _emit_listener_plan(bm: dict, args) -> None:
                       "summary": {"total": len(plan["cases"])}}, ensure_ascii=False, indent=2))
 
 
+def _lower_first(text: str) -> str:
+    return text[:1].lower() + text[1:] if text else text
+
+
+def _dbjob_method_body(bm: dict, src_root) -> str:
+    """시작 메서드 본문을 소스에서 읽는다. 소스를 못 찾으면 빈 문자열(= throw 분기 판정 불가)."""
+    sm = bm.get("start_method") or {}
+    cls, method = sm.get("class"), sm.get("method")
+    if not cls or not method or src_root is None:
+        return ""
+    path = Path(src_root) / (cls.replace(".", "/") + ".java")
+    if not path.is_file():
+        return ""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    m = re.search(r"\b%s\s*\([^)]*\)\s*(?:throws\s+[\w.,\s]+)?\{" % re.escape(method), text)
+    if not m:
+        return ""
+    depth, i = 1, m.end()
+    while i < len(text) and depth:
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        i += 1
+    return text[m.end():i]
+
+
+def _dbjob_src_root(args_src_root, batch_map_path):
+    """--src-root > batch-map 위치(<root>/.bbtg/artifacts/batch-map/x.json)에서 추론한 <root>/src/main/java > None."""
+    if args_src_root:
+        return Path(args_src_root)
+    if batch_map_path:
+        parts = Path(batch_map_path).resolve().parents
+        if len(parts) >= 4 and parts[0].name == "batch-map" and parts[2].name == ".bbtg":
+            cand = parts[3] / "src" / "main" / "java"
+            if cand.is_dir():
+                return cand
+    return None
+
+
+def _dbjob_data_variants(bm: dict) -> list:
+    """one-time + 데이터 필드(json|java_builtin) 경계값 이름 최대 2개 (값은 derive-test-data 가 고른다)."""
+    if not str((bm.get("trigger") or {}).get("kind") or "").endswith("onetime"):
+        return []
+    data = bm.get("data") or {}
+    enc = data.get("encoding")
+    if enc == "java_builtin":
+        return ["empty", "maxLength"]
+    if enc == "json" and data.get("fields"):
+        return ["nullField", "maxLength"]
+    return []
+
+
+def build_dbjob_plan(bm: dict, ext_calls=None, src_root=None) -> tuple:
+    """DB 저장 잡(db_job) 진입점 케이스 (spec §6.3). 반환 (cases, notes). 소스는 throw 분기 판정에만 쓴다."""
+    cases, notes = [], []
+    gen = bm.get("generation", "supported")
+    if gen == "unsupported":
+        notes.append("generation=unsupported (%s) — 케이스 0개, 테스트를 생성하지 않는다" % ", ".join(bm.get("generation_reasons") or ["?"]))
+        return cases, notes
+    x = _lower_first(bm.get("pascal_name") or "")
+    if not x:
+        x = _lower_first("".join(w[:1].upper() + w[1:] for w in re.split(r"[^A-Za-z0-9]+", bm.get("file_stem") or bm.get("name") or "dbjob")))
+    iso = (bm.get("isolation") or {}).get("mode", "shared_correlated")
+    trig = bm.get("trigger") or {}
+    path = trig.get("path") or "db"
+
+    def add(case_id, expect, **kw):
+        cases.append(dict(id=case_id, name=case_id, prefix=case_id.split("_", 1)[0], isolation=iso, path=path,
+                          generation=gen, expect=expect, **kw))
+
+    add("success_" + x, ["succeeded", "db_result"])
+    body = _dbjob_method_body(bm, src_root)
+    if re.search(r"\bthrow\b", body):
+        add("failure_" + x, ["failed", "db_unchanged"])
+    elif not body:
+        notes.append("failure_%s 미생성: 시작 메서드 소스를 찾지 못해 throw 분기를 판정할 수 없다 (--src-root 지정 권장)" % x)
+    ps_tables = (bm.get("parallel_safety") or {}).get("tables")
+    if ps_tables is None:
+        notes.append("noTarget_%s 미생성: batch-map parallel_safety.tables 없음 — 입력 테이블을 읽는지 판정할 수 없다" % x)
+    elif any((t.get("access") or "") != "insert" for t in ps_tables):
+        add("noTarget_" + x, ["succeeded", "db_unchanged"])
+    names = _external_names(bm.get("external_isolation") or {})
+    if not names and ext_calls:
+        items = ext_calls.get("external_calls") if isinstance(ext_calls, dict) else ext_calls
+        for it in items or []:
+            if isinstance(it, dict) and it.get("pattern") != "event_publish" and it.get("type"):
+                names.append(_short_external(str(it["type"]).rsplit(".", 1)[-1]))
+        names = list(dict.fromkeys(names))
+    for ext in names:
+        add("externalDependencyError_%s_%s" % (x, ext), ["failed", "db_unchanged", "wiremock_count"])
+    for variant in _dbjob_data_variants(bm):
+        add("dataVariant_%s_%s" % (x, variant), ["defined_result"])
+    if path == "inject":
+        add("injectSuccess_" + x, ["invoke_ok", "db_result"])
+        add("injectFailure_" + x, ["invoke_error", "exception_fqn", "db_unchanged"])
+    if iso == "serialized":
+        add("serializedDelta_" + x, ["db_delta"])
+    return cases, notes
+
+
+def _emit_dbjob_plan(bm: dict, args) -> None:
+    ext_calls = None
+    if getattr(args, "external_calls", None):
+        ext_calls = json.loads(Path(args.external_calls).read_text(encoding="utf-8"))
+    src_root = _dbjob_src_root(getattr(args, "src_root", None), args.batch_map)
+    cases, notes = build_dbjob_plan(bm, ext_calls, src_root)
+    stem = bm.get("file_stem") or bm.get("name") or "dbjob"
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lines = ["# %s Test Plan (dbjob)\n" % bm.get("name"),
+             "- lib: `%s` / trigger: `%s` (%s) / 격리: `%s` / generation: `%s`"
+             % (bm.get("lib"), (bm.get("trigger") or {}).get("kind"), (bm.get("trigger") or {}).get("path"),
+                (bm.get("isolation") or {}).get("mode"), bm.get("generation", "supported")), "",
+             "## 필수 테스트 케이스\n", "| 케이스 | 기대 |", "|---|---|"]
+    for c in cases:
+        lines.append("| `%s` | %s |" % (c["id"], ", ".join(c["expect"])))
+    if notes:
+        lines += ["", "## 비고\n"] + ["- %s" % n for n in notes]
+    output_file = out_dir / ("%s.md" % stem)
+    output_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("[OK] Artifact saved: %s" % output_file, file=sys.stderr)
+    print(json.dumps({"entry": bm.get("name"), "artifact_path": str(output_file), "test_cases": cases, "notes": notes,
+                      "generation": bm.get("generation", "supported"), "summary": {"total": len(cases)}},
+                     ensure_ascii=False, indent=2))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generate required test case mapping from param analysis + test scenarios")
     parser.add_argument("--file", required=False, help="Service Java file path (--entry-kind http)")
     parser.add_argument("--method", required=False, help="Method name to analyze (--entry-kind http)")
-    parser.add_argument("--entry-kind", choices=["http", "batch", "scheduled", "listener"], default="http",
+    parser.add_argument("--entry-kind", choices=["http", "batch", "scheduled", "listener", "dbjob"], default="http",
                         help="batch: --batch-map 의 시작 메서드를 대상으로 JobParameters/args taint + Skip Path 도출; "
                              "scheduled: @Scheduled/Quartz batch-map 기반 케이스 도출 (소스 분석 없음); "
-                             "listener: @KafkaListener/@RabbitListener batch-map 기반 케이스 도출 (소스 분석 없음)")
+                             "listener: @KafkaListener/@RabbitListener batch-map 기반 케이스 도출 (소스 분석 없음); "
+                             "dbjob: JobRunr/db-scheduler(db_job) batch-map 기반 케이스 도출 (소스는 throw 분기 판정에만 사용)")
+    parser.add_argument("--src-root", help="Java 소스 루트 (--entry-kind dbjob: throw 분기 판정; 생략 시 batch-map 위치에서 추론)")
     parser.add_argument("--external-calls", help="find-external-calls 산출물 JSON (--entry-kind scheduled: event_publish → scheduledPublish)")
     parser.add_argument("--batch-map", help="inspect-batch 산출물(batch-map JSON) 경로 (--entry-kind batch)")
     parser.add_argument("--http-method", default=None, help="HTTP method (GET, POST, PUT, DELETE). Auto-detected from Controller if omitted.")
@@ -2097,6 +2223,14 @@ def main():
     args = parser.parse_args()
 
     batch_map = None
+    if args.entry_kind == "dbjob":
+        if not args.batch_map:
+            parser.error("--entry-kind dbjob 에는 --batch-map 이 필요합니다")
+        dbjob_map = json.loads(Path(args.batch_map).read_text(encoding="utf-8"))
+        if dbjob_map.get("kind") != "db_job":
+            parser.error("--entry-kind dbjob 에는 kind 가 db_job 인 batch-map 이 필요합니다 (got %s)" % dbjob_map.get("kind"))
+        _emit_dbjob_plan(dbjob_map, args)
+        return
     if args.entry_kind == "listener":
         if not args.batch_map:
             parser.error("--entry-kind listener 에는 --batch-map 이 필요합니다")

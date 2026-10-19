@@ -1397,7 +1397,8 @@ def generate_markdown(class_name: str, package: str, fqn: str,
     # Basic info
     lines.append("## 기본 정보\n")
     if is_batch:
-        kind_label = {"runner": "단발 Runner", "listener": "[Listener] 메시지 리스너"}.get(entry_kind, "배치 Job")
+        kind_label = {"runner": "단발 Runner", "listener": "[Listener] 메시지 리스너",
+                      "dbjob": "[DbJob] DB 스케줄러 잡"}.get(entry_kind, "배치 Job")
         if entry_kind == "scheduled":    # 2차: 루트 라벨 [Scheduled]/[Quartz]
             kind_label = "[Quartz] Quartz Job" if (batch_map or {}).get("kind") == "quartz_job" else "[Scheduled] @Scheduled 메서드"
         lines.append(f"- 진입점: **{kind_label} `{class_name}`** (Step: {_batch_step_summary(batch_map)})")
@@ -1568,9 +1569,9 @@ def _main_batch(args):
 def main():
     arg_parser = argparse.ArgumentParser(description="Generate dependency tree for a Java Controller")
     arg_parser.add_argument("--file", required=False, help="Path to Controller Java file (--entry-kind http)")
-    arg_parser.add_argument("--entry-kind", choices=["http", "batch", "runner", "scheduled", "listener"], default="http",
-                            help="진입점 종류 (default: http). scheduled: @Scheduled/Quartz batch-map, listener: Kafka/Rabbit 리스너 batch-map (호출 트리는 batch 와 동일, 시작 메서드 1개)")
-    arg_parser.add_argument("--batch-map", help="inspect-batch 산출물 JSON (--entry-kind batch|runner|scheduled|listener)")
+    arg_parser.add_argument("--entry-kind", choices=["http", "batch", "runner", "scheduled", "listener", "dbjob"], default="http",
+                            help="진입점 종류 (default: http). scheduled: @Scheduled/Quartz batch-map, listener: Kafka/Rabbit 리스너 batch-map, dbjob: JobRunr/db-scheduler db_job batch-map (호출 트리는 batch 와 동일, 시작 메서드 1개)")
+    arg_parser.add_argument("--batch-map", help="inspect-batch 산출물 JSON (--entry-kind batch|runner|scheduled|listener|dbjob)")
     arg_parser.add_argument("--method", help="Filter to a single handler method (API endpoint)")
     arg_parser.add_argument("--src-root", help="Java source root (auto-detected if omitted)")
     arg_parser.add_argument("--mapper-root", help="MyBatis XML mapper root")

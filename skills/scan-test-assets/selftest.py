@@ -527,6 +527,33 @@ def test_req251a_listener_entry_fixture():
     check("REQ-251a", "fixture(테스트 없음) → no_existing_coverage", v["verdict"] == "no_existing_coverage", str(v))
 
 
+def _scan_match(entry: str, file_name: str) -> bool:
+    """tmp 프로젝트에 file_name 테스트 클래스 1개를 두고 --entry 질의가 기존 커버리지로 판정하는지 반환."""
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "src/test/java/x").mkdir(parents=True)
+    cls = file_name[:-len(".java")]
+    (tmp / "src/test/java/x" / file_name).write_text("package x;\nclass %s { void a() {} }" % cls, encoding="utf-8")
+    (tmp / "pom.xml").write_text("<project><artifactId>t</artifactId></project>", encoding="utf-8")
+    recs = cli.collect_classes(cli.find_test_roots(tmp, []), tmp, cli.JavaParser())
+    return cli.build_entry_query(entry, recs, {"blackbox": None})["verdict"] == "existing_coverage_found"
+
+
+def test_req366a_dbjob_entry_query():
+    """REQ-366a / C18: dbjob <lib>:<id> 는 <Pascal(file_stem)>DbJobBlackBoxTest 클래스명 경계 일치로 판정"""
+    check("C18", "scan 클래스 매칭 (jobrunr:settle-daily)", _scan_match("dbjob jobrunr:settle-daily", "JobrunrSettleDailyDbJobBlackBoxTest.java"))
+    check("C18", "scan 다른 클래스 불일치", not _scan_match("dbjob jobrunr:settle-daily", "JobrunrSettleDailyXDbJobBlackBoxTest.java"))
+    check("REQ-366a", "dbscheduler:notify-user ↔ DbschedulerNotifyUserDbJobBlackBoxTest", _scan_match("dbjob dbscheduler:notify-user", "DbschedulerNotifyUserDbJobBlackBoxTest.java"))
+    check("REQ-366a", "listener 접미 클래스는 dbjob 질의에 불일치", not _scan_match("dbjob jobrunr:settle-daily", "JobrunrSettleDailyListenerBlackBoxTest.java"))
+    check("REQ-366a", "scheduled 질의는 DbJobBlackBoxTest 에 불일치", not _scan_match("scheduled com.example.JobrunrSettle#daily", "JobrunrSettleDailyDbJobBlackBoxTest.java"))
+    for bad in ("dbjob settle-daily", "dbjob Jobrunr:x", "dbjob :x", "dbjob jobrunr:"):
+        try:
+            _scan_match(bad, "XDbJobBlackBoxTest.java")
+            raised = False
+        except ValueError:
+            raised = True
+        check("C18", "scan 음성 %s → ValueError" % bad, raised)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:
