@@ -39,20 +39,6 @@ _JDK_FQN = {simple: pkg + "." + simple for pkg, names in _JDK_TYPES.items() for 
 _CALL = re.compile(r"^(?:return\s+)?([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)\s*\(")
 
 
-class _PropView:
-    """어댑터가 기대하는 `get(key) -> 값|None` 모양으로 PropSource 를 감싼다.
-
-    PropSource.get 은 (값, 출처) 튜플을 돌려주므로 그대로 넘기면 어댑터 `_prop` 이 튜플 문자열을 읽는다.
-    미해석 플레이스홀더는 None(없음)으로 본다 — 해석 실패는 호출자가 `unresolved_property:` 사유로 기록한다."""
-
-    def __init__(self, props):
-        self._props = props
-
-    def get(self, key, default=None):
-        value, _src, missing = self._props.expand("${%s}" % key)
-        return default if value is None or missing else value
-
-
 # ─── 빌드 파일: 버전·Boot 메이저 ────────────────────────────────────────────────
 
 def _strip_xml_comments(text: str) -> str:
@@ -380,16 +366,34 @@ def _universe(src_root) -> list:
 
 def _context(src_root, parser, root, sched, props, build, profiles, forced_adapters, isolation):
     LAST_WARNINGS.clear()
-    classes = sched._index(src_root, parser)
-    return {"classes": classes, "universe": _universe(src_root), "src_root": Path(src_root), "root": Path(root), "sched": sched, "props": props, "view": _PropView(props),
+    return {"classes": None, "universe": None, "parser": parser, "src_root": Path(src_root), "root": Path(root), "sched": sched, "props": props,
             "build": build or "", "profiles": list(profiles or []), "startup": load_startup(root), "boot_major": boot_major(build),
             "forced": dict(forced_adapters or {}), "forced_isolation": isolation}
 
 
+def _has_candidates(src_root) -> bool:
+    """등록 어댑터의 import 접두 신호가 하나라도 소스에 있는가(신호가 없는 어댑터는 항상 후보)."""
+    prefixes = []
+    for cls in registry.ADAPTERS:
+        sig = (cls.signals or {}).get("imports") or []
+        if not sig:
+            return True
+        prefixes += sig
+    for path in Path(src_root).rglob("*.java"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if any(p in text for p in prefixes):
+            return True
+    return False
+
+
 def _entries(ctx: dict) -> list:
     """모든 등록 어댑터로 탐지해 batch-map 모양(판정 전)의 진입점 목록을 만든다."""
-    classes, props, sched = ctx["classes"], ctx["props"], ctx["sched"]
+    props, sched = ctx["props"], ctx["sched"]
     out, seen = [], {}
+    if not _has_candidates(ctx["src_root"]):             # 후보 소스가 없으면 인덱싱·전체 스캔을 하지 않는다 (비-dbjob 앱 비용 0)
+        return out
+    ctx["classes"] = classes = sched._index(ctx["src_root"], ctx["parser"])
+    ctx["universe"] = _universe(ctx["src_root"])
     for lib in _libs():
         cands = registry.for_lib(lib)
         probe_raw = cands[0]().detect(classes, props, sched)
@@ -415,7 +419,7 @@ def _entries(ctx: dict) -> list:
 
 
 def _build_entry(name: str, raw: dict, adapter, sel: dict, ctx: dict) -> dict:
-    classes, view, root = ctx["classes"], ctx["view"], ctx["root"]
+    classes, root = ctx["classes"], ctx["root"]
     reasons = list(sel["reasons"])
     warnings = list(sel["warnings"])
     if raw.get("unsupported"):
@@ -426,7 +430,7 @@ def _build_entry(name: str, raw: dict, adapter, sel: dict, ctx: dict) -> dict:
             reasons += ["unresolved_property: %s — `--prop` 또는 `--spring-profile`로 지정" % m for m in missing]
     schedule = _schedule(raw, adapter, ctx["props"], reasons)
     start = _start_method(raw, classes, ctx["universe"], warnings)
-    meta = adapter.meta(view)
+    meta = adapter.meta(ctx["props"])
     probe_lib = ((ctx["startup"] or {}).get("libs") or {}).get(raw["lib"]) or {}
     if probe_lib.get("far_future"):
         meta["far_future"] = probe_lib["far_future"]

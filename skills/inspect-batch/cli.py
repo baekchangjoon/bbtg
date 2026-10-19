@@ -62,6 +62,8 @@ def main(argv=None):
         ap.error("--listener-isolation 은 --listener 와 함께만 쓸 수 있습니다")
     if a.dbjob_isolation and not a.dbjob:
         ap.error("--dbjob-isolation 은 --dbjob 과 함께만 쓸 수 있습니다")
+    if a.adapter and not a.dbjob:
+        ap.error("--adapter 는 --dbjob 과 함께만 쓸 수 있습니다")
     forced_adapters = {}
     for item in a.adapter:
         lib, sep, adapter_id = item.partition("=")

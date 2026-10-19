@@ -1760,6 +1760,7 @@ check("REQ-400a: lib 접두 없는 id 도 exit 1", _ib("--path", str(_FX), "--db
 check("REQ-400b: 없는 adapter exit 2", _ib("--path", str(_FX), "--dbjob", "jobrunr:settle-daily", "--adapter", "jobrunr=nope_v1", "--no-save").returncode, 2)
 check("REQ-400b: lib 불일치 adapter exit 2", _ib("--path", str(_FX), "--dbjob", "jobrunr:settle-daily", "--adapter", "jobrunr=dbscheduler_v16", "--no-save").returncode, 2)
 check("REQ-400b: 형식 오류 adapter exit 2", _ib("--path", str(_FX), "--dbjob", "jobrunr:settle-daily", "--adapter", "jobrunr", "--no-save").returncode, 2)
+check("fix: --adapter 단독(--list) exit 2", _ib("--path", str(_FX), "--list", "--adapter", "jobrunr=jobrunr_v9").returncode, 2)
 check("REQ-314: --list 와 --dbjob 상호배타", _ib("--path", str(_FX), "--list", "--dbjob", "jobrunr:settle-daily").returncode, 2)
 
 def _load_ep(path):

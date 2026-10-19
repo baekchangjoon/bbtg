@@ -475,6 +475,9 @@ class DbJobAdapter(abc.ABC):
     def _prop(props, key: str):
         if props is None:
             return None
+        if hasattr(props, "expand"):                    # spring_props.PropSource: get() 은 (값, 출처) 튜플이라 expand 로 읽는다. 미해석은 없음(None)
+            value, _src, missing = props.expand("${%s}" % key)
+            return None if value is None or missing else str(value).strip()
         value = props.get(key) if hasattr(props, "get") else None
         return None if value is None else str(value).strip()
 

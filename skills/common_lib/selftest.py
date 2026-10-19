@@ -638,6 +638,16 @@ check("REQ-301d: dbscheduler table-name", _ds.meta({"db-scheduler.table-name": "
 _m = _ds.meta({"db-scheduler.table-name": "my_tasks"})
 _r = _ds.ddl("mysql", {"db-scheduler.table-name": "my_tasks"}, [])
 check("REQ-309a: DDL 렌더", (_r["strategy"], "create table my_tasks" in _r["rendered"].lower(), "scheduled_tasks" in _r["rendered"]), ("files", True, False))
+from common_lib import spring_props as _sp_props  # noqa: E402
+_pr = _tf.mkdtemp()
+(Path(_pr) / "src/main/resources").mkdir(parents=True)
+(Path(_pr) / "src/main/resources/application.yml").write_text(
+    "jobrunr:\n  database:\n    table-prefix: ops.\n    skip-create: true\ndb-scheduler:\n  table-name: my_tasks\nbad:\n  x: ${no.such}\n", encoding="utf-8")
+_ps = _sp_props.resolve(_pr, [], {})
+check("fix: 실제 PropSource — jobrunr table-prefix", registry.by_id("jobrunr_v9")().meta(_ps)["tables"]["jobs"], "ops.jobrunr_jobs")
+check("fix: 실제 PropSource — db-scheduler table-name", registry.by_id("dbscheduler_v16")().meta(_ps)["tables"]["tasks"], "my_tasks")
+check("fix: 실제 PropSource — skip-create 해석(app_migration 없음 → unknown)", registry.by_id("jobrunr_v9")().ddl("mysql", _ps, [])["strategy"], "unknown")
+check("fix: 실제 PropSource — 미해석 값은 없음 취급", registry.by_id("jobrunr_v9")._prop(_sp_props.resolve(_pr, [], {"jobrunr.database.table-prefix": "${no.such}"}), "jobrunr.database.table-prefix"), None)
 check("REQ-309b: 잘못된 식별자 fail-closed", _ds.ddl("mysql", {"db-scheduler.table-name": "bad-name;"}, [])["strategy"], "unknown")
 check("REQ-309c: app_migration", _ds.ddl("mysql", {}, ["CREATE TABLE scheduled_tasks (task_name varchar(100))"])["strategy"], "app_migration")
 check("REQ-309d: jobrunr library_auto", _jr.ddl("mysql", {}, [])["strategy"], "library_auto")
