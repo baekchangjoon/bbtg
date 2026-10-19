@@ -1616,7 +1616,8 @@ check("REQ-314b: 3a fixture 에 db_job 키 없음", "db_job" in json.loads(_ib("
 check("REQ-314b: 1차 fixture 에도 db_job 키 없음",
       "db_job" in json.loads(_ib("--path", str(_REPO / "tests/springboot-batch"), "--list", "--no-save").stdout)["kinds"] if (_REPO / "tests/springboot-batch").exists() else False, False)
 check("REQ-314d: --dbjob-isolation 단독 exit 2", _ib("--path", str(_FX), "--list", "--dbjob-isolation", "serialized").returncode, 2)
-check("REQ-314d: --dbjob-isolation 은 --dbjob 과 함께면 허용", _dbjob(_FX, "jobrunr:settle-daily", extra=["--dbjob-isolation", "serialized"]).get("kind"), "db_job")
+# (Task 7) jobrunr recurring 에 serialized 강제는 REQ-319b 로 exit 2 가 됐다 — 허용 여부는 재트리거 가능한 진입점으로 본다
+check("REQ-314d: --dbjob-isolation 은 --dbjob 과 함께면 허용", _dbjob(_FX, "dbscheduler:rebuild-cache", extra=["--dbjob-isolation", "serialized"]).get("kind"), "db_job")
 
 # REQ-306 버전 결정
 _v = _dbjob(_FX, "jobrunr:settle-daily").get("version")
@@ -1807,6 +1808,288 @@ _stage_dbjob_startup(_c7, _FIXTURE_STARTUP)
 _c7r = detect_sched.analyze_scheduled("com.example.s.Foo#run", _c7 / "src/main/java", PARSER, (_c7 / "pom.xml").read_text(encoding="utf-8"), _c7)
 check("C7: test-env 에 dbjob-startup.json 공존 시 '여러 개' 경고 없음 + 산출물 사용",
       (any("여러 개" in w for w in _c7r.get("warnings", [])), _c7r["isolation"]["ddl_strategy"]), (False, "files"))
+
+# ─── Task 7: dbjob 판정 — 상관·격리·trigger.mode·동거·재실행·오버라이드 (REQ-304·305a·315c·317~326·404d) ─────
+import re as _re  # noqa: E402
+import fake_v2  # noqa: E402
+import fake_v3  # noqa: E402
+
+try:
+    dbjob_judge = _load("dbjob_judge")
+except (FileNotFoundError, OSError):                 # RED 단계: 판정기 파일이 아직 없음
+    dbjob_judge = None
+_PREFIXES = ("unsupported_version:", "nudge_failed:", "unresolved_property:", "no_isolation:", "injection_unavailable:", "coexisting_conflict:",
+             "target_reexec:", "persistent_schedule:", "non_sql_storage:", "schedule_disabled:", "unsupported_time_type:")
+_ALL_RESULTS = []                                    # REQ-324a: 사유 경로를 도는 모든 판정 결과
+
+
+def _dj(path, name, **kw):
+    d = _dbjob(path, name, **kw)
+    _ALL_RESULTS.append((name, d))
+    return d
+
+
+def _pg_copy(src):
+    """datasource URL 만 PostgreSQL 로 바꾼 사본(iso_ok=false)."""
+    p = _copy_project(src)
+    yml = p / "src/main/resources/application.yml"
+    yml.write_text(_re.sub(r"jdbc:mysql://\S+", "jdbc:postgresql://localhost:5432/dbjobdb", yml.read_text(encoding="utf-8")), encoding="utf-8")
+    return p
+
+
+def _iso(d):
+    return ((d.get("isolation") or {}).get("mode"), (d.get("trigger") or {}).get("path"))
+
+
+def _tmode(d):
+    return (d.get("trigger") or {}).get("mode")
+
+
+def _ov(d):
+    return (d.get("trigger") or {}).get("overrides") or []
+
+
+def _gen(d):
+    return d.get("generation"), [r.split(":")[0] for r in d.get("generation_reasons", [d.get("_error")]) or []]
+
+
+def _corr(d):
+    return ((d.get("correlation") or {}).get("mode"), (d.get("correlation") or {}).get("field"))
+
+
+def _co(d, cid):
+    return next((c for c in d.get("coexisting") or [] if c.get("id") == cid), {})
+
+
+def _st(**changes):
+    return dict(_FIXTURE_STARTUP, **changes)
+
+
+check("REQ-324a: REASON_PREFIXES 닫힌 집합", tuple(getattr(dbjob_judge, "REASON_PREFIXES", ())), _PREFIXES)
+check("REQ-319: IsolationRejected 는 Exception", isinstance(getattr(dbjob_judge, "IsolationRejected", None), type)
+      and issubclass(dbjob_judge.IsolationRejected, Exception), True)
+
+# fixture 9 진입점 (프로브 결과 있음)
+_NAMES9 = ["jobrunr:settle-daily", "jobrunr:weekly-report", "jobrunr:chain-kickoff", "jobrunr:heartbeat", "dbscheduler:purge-expired",
+           "dbscheduler:partner-sync", "dbscheduler:notify-user", "dbscheduler:send-mail", "dbscheduler:rebuild-cache"]
+_J = {n: _dj(_FX, n, startup=_FIXTURE_STARTUP) for n in _NAMES9}
+_settle, _purge, _psync = _J["jobrunr:settle-daily"], _J["dbscheduler:purge-expired"], _J["dbscheduler:partner-sync"]
+_notify, _mail, _rebuild = _J["dbscheduler:notify-user"], _J["dbscheduler:send-mail"], _J["dbscheduler:rebuild-cache"]
+check("REQ-318b: settle-daily isolated", _iso(_settle), ("isolated_instance", "db"))
+check("REQ-318b: settle-daily supported", _gen(_settle), ("supported", []))
+check("REQ-320a: JobRunr recurring → nudge", _tmode(_settle), "nudge")
+check("REQ-320b/G4: purge-expired(DAILY) → nudge + isolated db", (_tmode(_purge), _iso(_purge)), ("nudge", ("isolated_instance", "db")))
+check("REQ-320c/G4: partner-sync(FIXED_DELAY 외부화) → startup", _tmode(_psync), "startup")
+check("REQ-320c: 대상 외부화 오버라이드", "--app.dbs.sync-schedule=FIXED_DELAY|86400s" in _ov(_psync), True)
+check("REQ-320c/#14: effective", (((_dj(_FX, "dbscheduler:partner-sync", startup=_FIXTURE_STARTUP).get("trigger") or {}).get("schedule")) or {}).get("effective"),
+      "FIXED_DELAY|86400s")
+check("REQ-320d: one-time DB → insert, 주입 → inject", (_tmode(_notify), _tmode(_mail)), ("insert", "inject"))
+check("REQ-318e: send-mail(java_custom, injection.supported) → isolated inject", _iso(_mail), ("isolated_instance", "inject"))
+check("REQ-318g: notify-user → shared_correlated", _iso(_notify), ("shared_correlated", "db"))
+check("REQ-318i: rebuild-cache(MySQL) → isolated db", _iso(_rebuild), ("isolated_instance", "db"))
+check("REQ-318k: parallel_safety.verdict partitioned (shared·isolated)",
+      [(_J[n].get("parallel_safety") or {}).get("verdict") for n in ("dbscheduler:notify-user", "dbscheduler:rebuild-cache", "jobrunr:settle-daily")],
+      ["partitioned", "partitioned", "partitioned"])
+check("REQ-318k: shared_correlated partition_keys = 상관 컬럼", (_notify.get("parallel_safety") or {}).get("partition_keys"), ["user_id"])
+check("REQ-318: 대상 테이블 기록", sorted(t["name"] for t in (_notify.get("parallel_safety") or {}).get("tables") or []), ["NOTIFICATION"])
+check("REQ-317a: notify-user payload_field $data", _corr(_notify), ("payload_field", "$data"))
+check("REQ-317a: 상관 컬럼", (_notify.get("correlation") or {}).get("column"), {"table": "NOTIFICATION", "name": "user_id"})
+check("REQ-317c: rebuild-cache(집계형) → none", _corr(_rebuild)[0], "none")
+_mail_json = _dj(_FX, "dbscheduler:send-mail", profiles=["json"], startup=_FIXTURE_STARTUP)
+check("REQ-317e: send-mail json → payload_field mailId", _corr(_mail_json), ("payload_field", "mailId"))
+check("REQ-317e: json 이면 쓰기 가능 → shared_correlated db + insert", (_iso(_mail_json), _tmode(_mail_json)), (("shared_correlated", "db"), "insert"))
+check("REQ-317e: data.fields 에 데이터 클래스 필드", [f.get("name") for f in (_mail_json.get("data") or {}).get("fields") or []], ["mailId", "to", "template"])
+check("REQ-317b: inst.getId() INSERT → instance_id", _corr(_dj(_ST / "instance-id", "dbscheduler:byid", startup=_FIXTURE_STARTUP)), ("instance_id", "$instance"))
+_sel = _dj(_ST / "selectonly", "dbscheduler:sel-only", startup=_FIXTURE_STARTUP)
+check("REQ-317d: SELECT 전용 → uncertain", _corr(_sel)[0], "uncertain")
+check("REQ-318h: uncertain → serialized + pending_choice", (_iso(_sel), (_sel.get("isolation") or {}).get("pending_choice")), (("serialized", "db"), True))
+check("REQ-318k: serialized → shared_scan", (_sel.get("parallel_safety") or {}).get("verdict"), "shared_scan")
+check("REQ-318: isolation 필드 집합", set(_notify.get("isolation") or {}) >= {"mode", "forced", "pending_choice", "reason", "supported_modes", "run_schema", "db",
+                                                                      "schema_template", "ddl_strategy", "ddl"}, True)
+check("REQ-318: supported_modes(notify-user)", (_notify.get("isolation") or {}).get("supported_modes"), ["shared_correlated", "isolated_instance", "serialized"])
+check("REQ-318: run_schema·db(MySQL)", ((_notify.get("isolation") or {}).get("run_schema"), (_notify.get("isolation") or {}).get("db")), (True, "mysql"))
+
+# 행 1: 앞 단계 사유·프로브·정적 가드 → 판정 없음
+for _lbl, _d in (("어댑터 실패(unsupported_version)", _dj(_ST / "jr10", "jobrunr:ver")),
+                 ("nudge_ok=false", _dj(_FX, "jobrunr:settle-daily", startup=_startup_with("jobrunr", nudge_ok=False))),
+                 ("미해석 프로퍼티", _dj(_ST / "missing", "jobrunr:mc")),
+                 ("coexisting_conflict", _dj(_ST / "conflict", "dbscheduler:notify2", startup=_FIXTURE_STARTUP)),
+                 ("target_reexec", _dj(_ST / "fixed-target", "dbscheduler:fast", startup=_FIXTURE_STARTUP))):
+    check("REQ-318a: 행 1 %s → unsupported, 모드 없음" % _lbl, (_d.get("generation"), _iso(_d), _tmode(_d)), ("unsupported", (None, "unsupported"), None))
+
+# PostgreSQL(iso_ok=false)
+_pg = {n: _dj(None, n, proj=_pg_copy(_FX), startup=_FIXTURE_STARTUP) for n in ("jobrunr:settle-daily", "dbscheduler:purge-expired",
+                                                                                   "dbscheduler:partner-sync", "dbscheduler:rebuild-cache")}
+check("REQ-318c: JobRunr recurring + PostgreSQL → unsupported no_isolation", _gen(_pg["jobrunr:settle-daily"]), ("unsupported", ["no_isolation"]))
+check("REQ-318d: db-scheduler recurring + PostgreSQL → serialized nudge", (_iso(_pg["dbscheduler:purge-expired"]), _tmode(_pg["dbscheduler:purge-expired"])),
+      (("serialized", "db"), "nudge"))
+check("REQ-320e: serialized 외부화 FIXED_DELAY 도 nudge", (_iso(_pg["dbscheduler:partner-sync"]), _tmode(_pg["dbscheduler:partner-sync"])), (("serialized", "db"), "nudge"))
+check("REQ-318j: 상관 none one-time + PostgreSQL → serialized", (_iso(_pg["dbscheduler:rebuild-cache"]), _tmode(_pg["dbscheduler:rebuild-cache"])),
+      (("serialized", "db"), "insert"))
+check("REQ-318k: PostgreSQL serialized → shared_scan", (_pg["dbscheduler:purge-expired"].get("parallel_safety") or {}).get("verdict"), "shared_scan")
+check("REQ-318: PostgreSQL run_schema=false", ((_pg["dbscheduler:rebuild-cache"].get("isolation") or {}).get("run_schema"),
+                                              (_pg["dbscheduler:rebuild-cache"].get("isolation") or {}).get("db")), (False, "postgresql"))
+check("REQ-315c: jobrunr.database.datasource 별도 → iso_ok false + no_isolation",
+      (lambda d: ((d.get("isolation") or {}).get("iso_ok"), _gen(d)))(_dj(_ST / "datasource-sep", "jobrunr:sep", startup=_FIXTURE_STARTUP)),
+      (False, ("unsupported", ["no_isolation"])))
+
+# REQ-318e/f·325 주입 가능성 + C11 하위 사유
+check("REQ-325a: injection_ok ∧ json_ok → supported true", (_mail.get("injection") or {}).get("supported"), True)
+_m_json = _dj(_FX, "dbscheduler:send-mail", startup=_st(injection_json_ok=False))
+check("REQ-325b/318f: json 바인딩 불가 → unsupported json", ((_m_json.get("injection") or {}).get("supported"), _m_json.get("generation"), _m_json.get("generation_reasons")),
+      (False, "unsupported", ["injection_unavailable: json"]))
+_m_none = _dj(_FX, "dbscheduler:send-mail")
+check("REQ-325c: 프로브 없음 → unknown + 경고", ((_m_none.get("injection") or {}).get("supported"), any("--probe-startup" in w for w in _m_none.get("warnings", []))),
+      ("unknown", True))
+check("REQ-325d: 잠정 java_custom", (_m_none.get("generation"), _m_none.get("generation_reasons")), ("unsupported", ["injection_unavailable: unprobed"]))
+check("C11: loader_ok=false → loader", _dj(_FX, "dbscheduler:send-mail", startup=_st(injection_loader_ok=False, injection_ok=False)).get("generation_reasons"),
+      ["injection_unavailable: loader"])
+check("C11: override_ok=false → override", _dj(_FX, "dbscheduler:send-mail", startup=_st(injection_override_ok=False, injection_ok=False)).get("generation_reasons"),
+      ["injection_unavailable: override"])
+check("C11/#18: injection 근거 필드", {k: (_mail.get("injection") or {}).get(k) for k in ("loader_ok", "override_ok", "json_ok")},
+      {"loader_ok": True, "override_ok": True, "json_ok": True})
+check("REQ-325: 주입 가능 + PostgreSQL → no_isolation (거짓 json 사유 아님)",
+      _gen(_dj(None, "dbscheduler:send-mail", proj=_pg_copy(_FX), startup=_FIXTURE_STARTUP)), ("unsupported", ["no_isolation"]))
+
+# REQ-319 강제 플래그
+_r319a = _ib("--path", str(_FX), "--dbjob", "jobrunr:settle-daily", "--dbjob-isolation", "shared_correlated", "--no-save")
+check("REQ-319a: recurring 에 shared_correlated 강제 → exit 2", (_r319a.returncode, "recurring 은 tid 상관 불가" in _r319a.stderr), (2, True))
+check("REQ-319a: db-scheduler recurring 도 거부", _ib("--path", str(_FX), "--dbjob", "dbscheduler:purge-expired", "--dbjob-isolation", "shared_correlated", "--no-save").returncode, 2)
+check("REQ-319b: jobrunr serialized 강제 exit 2", _ib("--path", str(_FX), "--dbjob", "jobrunr:settle-daily", "--dbjob-isolation", "serialized", "--no-save").returncode, 2)
+_d319c = _dj(None, "dbscheduler:rebuild-cache", proj=_pg_copy(_FX), startup=_FIXTURE_STARTUP, extra=["--dbjob-isolation", "isolated_instance"])
+check("REQ-319c: !iso_ok 에 isolated_instance 강제 → 유지 + 경고", (_iso(_d319c), any("isolated_instance 강제" in w for w in _d319c.get("warnings", []))),
+      (("isolated_instance", "db"), True))
+_d319d = _dj(_FX, "dbscheduler:rebuild-cache", startup=_FIXTURE_STARTUP, extra=["--dbjob-isolation", "shared_correlated"])
+check("REQ-319d: 상관 none 에 shared_correlated 강제 → 유지 + 경고", (_iso(_d319d), any("거짓 실패 가능" in w for w in _d319d.get("warnings", []))),
+      (("shared_correlated", "db"), True))
+_d319e = _dj(_FX, "dbscheduler:rebuild-cache", startup=_FIXTURE_STARTUP, extra=["--dbjob-isolation", "serialized"])
+check("REQ-319e: rebuild-cache serialized 강제", ((_d319e.get("isolation") or {}).get("mode"), (_d319e.get("isolation") or {}).get("forced")), ("serialized", "serialized"))
+check("REQ-319: 강제는 대상 진입점에만 적용(--list 비영향)", (_notify.get("isolation") or {}).get("forced"), None)
+
+# REQ-321 동거 잡
+_co_names = sorted("%s:%s" % (c.get("lib"), c.get("id")) for c in _settle.get("coexisting") or [])
+check("REQ-321a: settle-daily coexisting = 나머지 recurring 전부", _co_names,
+      sorted(["jobrunr:weekly-report", "jobrunr:chain-kickoff", "jobrunr:heartbeat", "dbscheduler:purge-expired", "dbscheduler:partner-sync"]))
+check("REQ-321a: coexisting 항목 필드", all(set(c) >= {"lib", "id", "schedule", "externalized", "parkable", "window_risk", "tables"} for c in _settle.get("coexisting") or [])
+      and bool(_settle.get("coexisting")), True)
+_hb = _co(_settle, "heartbeat")
+check("REQ-321b: heartbeat window_risk + 경고 1건 + 대상 supported",
+      (_hb.get("window_risk"), _hb.get("tables"), sum(1 for w in _settle.get("warnings", []) if "heartbeat" in w), _settle.get("generation")),
+      (True, ["HEARTBEAT"], 1, "supported"))
+check("REQ-321: 외부화 동거는 오버라이드로 비활성", (_co(_settle, "partner-sync").get("disabled_by_override"), _co(_settle, "partner-sync").get("window_risk")), (True, False))
+check("REQ-321: 서버를 끈 JobRunr 동거 기록", _co(_notify, "heartbeat").get("server_disabled"), True)
+_d321c = _dj(_ST / "conflict", "dbscheduler:notify2", startup=_FIXTURE_STARTUP)
+check("REQ-321c: 대상 테이블을 쓰는 동거 FixedDelay → coexisting_conflict", (_gen(_d321c), _co(_d321c, "sweeper").get("window_risk")),
+      (("unsupported", ["coexisting_conflict"]), True))
+_cinj = _copy_project(_ST / "conflict")
+_cf = next(_cinj.rglob("ConflictTasks.java"))
+_cf.write_text(_cf.read_text(encoding="utf-8").replace("OneTimeTask<String>", "OneTimeTask<Req>").replace('"notify2", String.class', '"notify2", Req.class')
+               + "\nrecord Req(String userId) implements java.io.Serializable { }\n", encoding="utf-8")
+_d321ci = _dj(None, "dbscheduler:notify2", proj=_cinj, startup=_FIXTURE_STARTUP)
+check("REQ-321c/C-I11: 주입 경로 대상도 같다", ((_d321ci.get("data") or {}).get("encoding"), _gen(_d321ci)), ("java_custom", ("unsupported", ["coexisting_conflict"])))
+_d318l = _dj(_ST / "persistent-coexist", "dbscheduler:notify3", startup=_FIXTURE_STARTUP)
+check("REQ-321d: recurringWithPersistentSchedule 동거 → parkable false", _co(_d318l, "ps-sweep").get("parkable"), False)
+check("REQ-318l: 주차 불가 동거와 테이블 중첩 → shared 아님, MySQL → isolated", (_corr(_d318l)[0], _iso(_d318l)), ("payload_field", ("isolated_instance", "db")))
+_zh = _co(_dj(_ST / "zone-seoul", "jobrunr:z1", startup=_FIXTURE_STARTUP), "z-hard")
+check("REQ-321e: 하드코딩 cron 동거 cron6·zone", (_zh.get("cron6"), _zh.get("zone")), (["0 0 3 * * *"], "Asia/Seoul"))
+
+# REQ-322 target_reexec
+check("REQ-322a: db-scheduler FixedDelay 10s 대상", _gen(_dj(_ST / "fixed-target", "dbscheduler:fast", startup=_FIXTURE_STARTUP)), ("unsupported", ["target_reexec"]))
+check("REQ-322b: db-scheduler cron */5 대상", _gen(_dj(_ST / "cron-fast", "dbscheduler:cronfast", startup=_FIXTURE_STARTUP)), ("unsupported", ["target_reexec"]))
+check("REQ-322c: JobRunr interval PT5M 대상", _gen(_dj(_ST / "cron-fast", "jobrunr:jrint", startup=_FIXTURE_STARTUP)), ("unsupported", ["target_reexec"]))
+check("REQ-322d: JobRunr cron */10 대상", _gen(_dj(_ST / "cron-fast", "jobrunr:jrfast", startup=_FIXTURE_STARTUP)), ("unsupported", ["target_reexec"]))
+check("REQ-322e: chain-kickoff PT6H → supported", _gen(_J["jobrunr:chain-kickoff"]), ("supported", []))
+
+# REQ-323 오버라이드
+check("REQ-323a: jobrunr 대상 인자", set(["--jobrunr.background-job-server.enabled=true", "--jobrunr.background-job-server.poll-interval-in-seconds=5",
+      "--jobrunr.jobs.default-number-of-retries=0", "--jobrunr.jobs.retry-back-off-time-seed=3600", "--jobrunr.dashboard.enabled=false",
+      "--jobrunr.miscellaneous.allow-anonymous-data-usage=false"]) <= set(_ov(_settle)), True)
+check("REQ-323b: JobRunr 대상 없는 SUT", set(["--jobrunr.background-job-server.enabled=false", "--jobrunr.dashboard.enabled=false",
+      "--jobrunr.miscellaneous.allow-anonymous-data-usage=false"]) <= set(_ov(_notify)), True)
+check("REQ-323b: 대상 없는 SUT 에 enabled=true 없음", "--jobrunr.background-job-server.enabled=true" in _ov(_notify), False)
+_COMMON = {"--db-scheduler.polling-interval=1s", "--db-scheduler.delay-startup-until-context-ready=true", "--spring.batch.job.enabled=false",
+           "--spring.quartz.auto-startup=false"}
+check("REQ-323c: 모든 진입점 공통 인자", [n for n in _NAMES9 if not _COMMON <= set(_ov(_J[n]))], [])
+check("REQ-323d: 비대상 외부화 '-'", ("--app.dbs.sync-schedule=-" in _ov(_settle), "--app.jobs.settle-cron=-" in _ov(_notify), "--app.dbs.sync-schedule=-" in _ov(_notify)),
+      (True, True, True))
+check("REQ-323e: JobRunr 외부화 대상 cron", "--app.jobs.settle-cron=0 0 1 1 *" in _ov(_settle), True)
+_ivp = _copy_project(_ST / "jobrunr-only")
+_ivj = next(_ivp.rglob("OnlyJobs.java"))
+_ivj.write_text(_ivj.read_text(encoding="utf-8").replace('cron = "0 2 * * *"', 'interval = "${app.only.every}"'), encoding="utf-8")
+_ivy = _ivp / "src/main/resources/application.yml"
+_ivy.write_text(_ivy.read_text(encoding="utf-8") + "app:\n  only:\n    every: PT1H\n", encoding="utf-8")
+check("REQ-323e: JobRunr 외부화 대상 interval → P365D", "--app.only.every=P365D" in _ov(_dj(None, "jobrunr:only", proj=_ivp, startup=_FIXTURE_STARTUP)), True)
+check("REQ-323: 앱에 없는 라이브러리 인자는 붙이지 않음", [o for o in _ov(_dj(_ST / "jobrunr-only", "jobrunr:only", startup=_FIXTURE_STARTUP)) if o.startswith("--db-scheduler.")], [])
+check("REQ-323f: 공유 모드 진입점 shared_overrides", (_COMMON | {"--jobrunr.background-job-server.enabled=false", "--app.jobs.settle-cron=-"}) <= set(_notify.get("shared_overrides") or []),
+      True)
+check("REQ-323f: 공유 SUT 에 JobRunr 서버를 켜지 않음", "--jobrunr.background-job-server.enabled=true" in (_notify.get("shared_overrides") or []), False)
+check("REQ-323f: 테스트별 인스턴스 진입점 shared_overrides 비어 있음", _settle.get("shared_overrides"), [])
+check("REQ-323: 오버라이드 키 중복 없음", [n for n in _NAMES9 if len({o.split("=", 1)[0] for o in _ov(_J[n])}) != len(_ov(_J[n]))], [])
+
+# REQ-326 프로브 반영 재판정
+_d326a = _dj(_FX, "jobrunr:settle-daily", startup=_startup_with("jobrunr", nudge_ok=False))
+check("REQ-326a: nudge_ok=false → nudge_failed", _gen(_d326a), ("unsupported", ["nudge_failed"]))
+check("REQ-326b: 프로브 기록 → confirmed·probe", ((_settle.get("version") or {}).get("confirmed"), (_settle.get("version") or {}).get("source")), (True, "probe"))
+check("REQ-326c: far_future 프로브 값", (_dj(_FX, "dbscheduler:notify-user", startup=_startup_with("dbscheduler", far_future="TIMESTAMP '2037-12-31 00:00:00'")).get("meta") or {})
+      .get("far_future"), "TIMESTAMP '2037-12-31 00:00:00'")
+_d326d = _dj(_FX, "dbscheduler:notify-user", startup=_startup_with("dbscheduler", time_type="bigint"))
+check("REQ-326d: time_type bigint → unsupported_time_type", _gen(_d326d), ("unsupported", ["unsupported_time_type"]))
+check("REQ-326d: timestamp(PostgreSQL 형 포함)은 허용", _gen(_dj(_FX, "dbscheduler:notify-user", startup=_startup_with("dbscheduler", time_type="timestamp with time zone"))),
+      ("supported", []))
+
+# REQ-324b 필드
+check("REQ-324b: adapter·adapter_java_class·version·meta", all(k in _settle for k in ("adapter", "adapter_java_class", "version", "meta"))
+      and set(_settle.get("version") or {}) == {"value", "source", "confirmed"}, True)
+check("REQ-324: 판정 필드 존재", all(k in _notify for k in ("correlation", "isolation", "trigger", "shared_overrides", "coexisting", "injection", "parallel_safety",
+                                                           "generation", "generation_reasons", "warnings")), True)
+
+# REQ-304·305a 가짜 어댑터 (런타임 등록 → inproc)
+with _registered(fake_v1.FakeV1):
+    _f1 = _dbjob(_PG_FAKE, "fakesched:f1", inproc=True)
+    _ALL_RESULTS.append(("f1/v1", _f1))
+check("REQ-304a: fake_v1 + PG → unsupported", (_f1.get("generation"), (_f1.get("generation_reasons") or [""])[0].split(":")[0]), ("unsupported", "no_isolation"))
+check("REQ-305a: adapter·meta·overrides 가 가짜 어댑터 값", (_f1.get("adapter"), "fake_runs" in ((_f1.get("meta") or {}).get("tables") or {}).values(),
+                                                    any(o.startswith("--fake.") for o in _ov(_f1))), ("fake_v1", True, True))
+check("REQ-305c: 가짜 batch-map 에 실 라이브러리 문자열 0건", [t for t in ("jobrunr", "scheduled_tasks", "db-scheduler.") if t in json.dumps(_f1)], [])
+with _registered(fake_v2.FakeV2):
+    _f2 = _dbjob(_PG_FAKE, "fakesched:f1", inproc=True)
+    _o2 = _dbjob(_PG_FAKE, "fakesched:o1", inproc=True)
+    _o2p = _dbjob(_PG_FAKE, "fakesched:o1", inproc=True, startup=_FIXTURE_STARTUP)
+    _ALL_RESULTS.extend([("f1/v2", _f2), ("o1/v2", _o2), ("o1/v2p", _o2p)])
+check("REQ-304b: fake_v2 + PG → serialized", _iso(_f2), ("serialized", "db"))
+check("REQ-304b: fake_v2 serialized → nudge", _tmode(_f2), "nudge")
+check("REQ-304c: fake_v2 one-time 쓰기 불가 데이터 → injection_unavailable", (_o2.get("generation"), (_o2.get("generation_reasons") or [""])[0].split(":")[0]),
+      ("unsupported", "injection_unavailable"))
+check("C11: fake_v2(supports_inject=false) + 프로브 → override", _o2p.get("generation_reasons"), ["injection_unavailable: override"])
+
+# REQ-404d: non_target_probe=false 어댑터의 하드코딩 동거 잡이 대상 테이블을 씀
+_PG_FAKE_HARD_COEXIST = _copy_project(_PG_FAKE)
+_fkj = next(_PG_FAKE_HARD_COEXIST.rglob("FakeJobs.java"))
+_fkt = _fkj.read_text(encoding="utf-8")
+_fkj.write_text(_fkt[:_fkt.rstrip().rfind("}")] + '\n    @FakeRecurring("sweep")\n    public void sweep() {\n        jdbc.update("DELETE FROM FAKE_T");\n    }\n}\n', encoding="utf-8")
+with _registered(fake_v3.FakeV3):
+    _f3 = _dbjob(None, "fakesched:f1", inproc=True, proj=_PG_FAKE_HARD_COEXIST)
+    _ALL_RESULTS.append(("f1/v3", _f3))
+check("REQ-404d: non_target_probe=false + 대상 테이블 동거 → coexisting_conflict", (_f3.get("generation_reasons") or [""])[0].startswith("coexisting_conflict:"), True)
+with _registered(fake_v1.FakeV1):
+    _f1h = _dbjob(None, "fakesched:f1", inproc=True, proj=_PG_FAKE_HARD_COEXIST)
+check("REQ-404d: non_target_probe=true 면 같은 동거는 충돌 아님", any(r.startswith("coexisting_conflict:") for r in _f1h.get("generation_reasons", [])), False)
+
+# 방어: 미등록 어댑터·어댑터가 모르는 kind → 크래시 대신 unsupported_version
+for _lbl, _ad, _kd in (("미등록 어댑터", "nope_v0", "x.recurring"), ("모르는 kind", "jobrunr_v9", "x.unknown")):
+    _gd = dbjob_judge.judge({"name": "x:y", "lib": "x", "adapter": _ad, "trigger": {"kind": _kd}, "generation_reasons": [], "warnings": []}, {}) if dbjob_judge else {}
+    _ALL_RESULTS.append((_lbl, _gd))
+    check("방어: %s → unsupported_version" % _lbl, (_gd.get("generation"), _gen(_gd)[1], (_gd.get("trigger") or {}).get("path")),
+          ("unsupported", ["unsupported_version"], "unsupported"))
+
+# REQ-324a·c: 모든 사유 경로에서 닫힌 집합 밖 접두 0건
+_reasons_all = [(n, r) for n, d in _ALL_RESULTS for r in (d["generation_reasons"] if "generation_reasons" in d else ["_error: %s" % d.get("_error")])]
+check("REQ-324a: 닫힌 집합 밖 접두 0건", [x for x in _reasons_all if not x[1].startswith(_PREFIXES)], [])
+check("REQ-324a: 순회한 사유 접두 종류(≥ 8)", len({r.split(":")[0] for _n, r in _reasons_all}) >= 8, True)
+check("REQ-324c: injection_unavailable 하위 사유", sorted({r.split(": ", 1)[1] for _n, r in _reasons_all if r.startswith("injection_unavailable:")}),
+      ["json", "loader", "override", "unprobed"])
+check("lint: dbjob_judge.py 격리 lint 0건", [h for h in __import__("common_lib.dbjob_adapters.lint", fromlist=["scan"]).scan(_REPO, __import__(
+    "common_lib.dbjob_adapters.registry", fromlist=["ADAPTERS"]).ADAPTERS) if h[0].endswith(("dbjob_judge.py", "detect_dbjob.py"))], [])
 
 ok = sum(1 for r in _results if r[1])
 total = len(_results)

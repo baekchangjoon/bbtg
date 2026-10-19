@@ -1090,6 +1090,14 @@ if _JDK17:
 else:
     skip("REQ-302a~d", "JDK 17 없음 — 완료 판정 실행에서는 SKIP 금지(REQ-395)")
 
+# Task 7 재현: 람다 화살표 `->` 의 '>' 는 괄호 닫힘이 아니다 — 람다 본문 안 호출의 쉼표에서 인자를 자르면 안 된다
+from common_lib.dbjob_adapters import base as _dbase  # noqa: E402
+_la = '(inst, ctx) -> jdbc.update("INSERT INTO T (a) VALUES (?)", inst.getData())'
+check("split_args: 람다 인자 하나(-> 뒤 쉼표 무시)", _dbase.split_args(_la, _dbase.mask_java(_la)), [_la])
+check("split_args: 제네릭 쉼표는 그대로 무시", _dbase.split_args("Map<String, Integer> m, x", _dbase.mask_java("Map<String, Integer> m, x")),
+      ["Map<String, Integer> m", "x"])
+check("lambda_start: 본문 전체", _dbase.lambda_start(_la)["body"], 'jdbc.update("INSERT INTO T (a) VALUES (?)", inst.getData())')
+
 
 
 def main():

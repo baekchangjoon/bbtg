@@ -206,6 +206,8 @@ def split_args(src: str, masked: str) -> list:
     for k, ch in enumerate(masked):
         if ch in "(<{[":
             depth += 1
+        elif ch == ">" and k > 0 and masked[k - 1] == "-":
+            continue                                       # 람다 화살표 `->` — 괄호 닫힘이 아니다
         elif ch in ")>}]":
             depth -= 1
         elif ch == "," and depth == 0:

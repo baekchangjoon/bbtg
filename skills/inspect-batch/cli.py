@@ -25,6 +25,12 @@ detect_listener = _load("detect_listener")
 detect_dbjob = _load("detect_dbjob")
 
 
+def _dbjob_rejected() -> tuple:
+    """dbjob_judge.IsolationRejected (판정기 파일이 없으면 빈 튜플 — except 가 아무것도 잡지 않는다)."""
+    judge = detect_dbjob._judge_module()
+    return (judge.IsolationRejected,) if judge is not None else ()
+
+
 def _list_json(result: dict) -> str:
     """`--list` stdout: entry_points 의 각 행을 한 줄 JSON 으로 쓴다(행 단위 grep 가능, 전체는 여전히 JSON 하나)."""
     rows = ",\n".join("    " + json.dumps(e, ensure_ascii=False) for e in result["entry_points"])
@@ -113,7 +119,7 @@ def main(argv=None):
             job = fn(a.scheduled or a.quartz, src_root, parser, build, root, prefer_property=a.prefer_property, isolation=a.isolation)
         else:
             job = detect.analyze_job(a.job, src_root, parser, build) if a.job else detect.analyze_runner(a.runner, src_root, parser)
-    except listener_judge.IsolationRejected as exc:      # REQ-210f: shared_correlated 강제 + 경쟁 소비자
+    except (listener_judge.IsolationRejected,) + _dbjob_rejected() as exc:   # REQ-210f·REQ-319a·b: 받아들일 수 없는 격리 강제값
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(2)
     except detect.JobNotFound as exc:            # IndexError 등 LookupError 하위 버그는 삼키지 않고 traceback 으로 드러낸다

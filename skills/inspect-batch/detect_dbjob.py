@@ -394,14 +394,18 @@ def _entries(ctx: dict) -> list:
         return out
     ctx["classes"] = classes = sched._index(ctx["src_root"], ctx["parser"])
     ctx["universe"] = _universe(ctx["src_root"])
+    raw_by_name, lib_adapters = {}, {}
     for lib in _libs():
         cands = registry.for_lib(lib)
         probe_raw = cands[0]().detect(classes, props, sched)
         if not probe_raw:
+            if build_version(ctx["build"], ctx["root"], [a for c in cands for a in c.artifacts]):
+                lib_adapters[lib] = _select_lib(lib, ctx)["adapter"]       # 진입점은 없지만 의존이 있는 라이브러리(오버라이드 대상)
             continue
         sel = _select_lib(lib, ctx)
         chosen = registry.by_id(sel["adapter"]) if sel["adapter"] else cands[0]
         adapter = chosen()
+        lib_adapters[lib] = adapter.id
         raws = probe_raw if chosen is cands[0] else adapter.detect(classes, props, sched)
         for raw in raws:
             name = "%s:%s" % (raw["lib"], raw["id"])
@@ -409,12 +413,15 @@ def _entries(ctx: dict) -> list:
                 LAST_WARNINGS.append("%s: 같은 이름의 진입점이 둘 이상 — 첫 번째만 사용 (%s)" % (name, _rel(raw.get("source_file"), ctx["root"])))
                 continue
             seen[name] = True
+            raw_by_name[name] = raw
             out.append(_build_entry(name, raw, adapter, sel, ctx))
     judge = _judge_module()
     if judge is not None:
-        jctx = dict(ctx, entries=out)
+        jctx = dict(ctx, entries=out, raw_by_name=raw_by_name, lib_adapters=lib_adapters, cache={})
+        target = ctx.get("target_name")
         for entry in out:
-            judge.judge(entry, jctx)
+            if target is None or entry["name"] == target:        # --dbjob 은 대상 하나만 판정(나머지는 동거 정보로만 쓴다)
+                judge.judge(entry, jctx)
     return out
 
 
@@ -449,7 +456,7 @@ def _build_entry(name: str, raw: dict, adapter, sel: dict, ctx: dict) -> dict:
         "isolation": {"mode": None, "forced": ctx["forced_isolation"], "pending_choice": False, "supported_modes": []},
         "injection": {"supported": startup["injection_ok"] if startup else "unknown", "launcher_class": startup.get("launcher_class"),
                       "loader_path": startup.get("loader_path"), "boot_version": ctx["sched"]._boot_version(ctx["build"])},
-        "coexisting": [], "parallel_safety": None,
+        "coexisting": [], "parallel_safety": None, "parkable": bool(raw.get("parkable", True)),
         "generation": "unsupported" if reasons else "supported", "generation_reasons": reasons,
         "warnings": list(dict.fromkeys(warnings)),
     }
@@ -477,6 +484,7 @@ def scan_dbjobs(src_root, parser, root, sched, props, build, profiles) -> list:
 def analyze_dbjob(name, src_root, parser, build, root, sched, props, profiles, isolation=None, forced_adapters=None) -> dict:
     """`--dbjob <lib>:<id>` batch-map. 없는 id 는 JobNotFound(exit 1)."""
     ctx = _context(src_root, parser, root, sched, props, build, profiles, forced_adapters, isolation)
+    ctx["target_name"] = name
     entries = _entries(ctx)
     entry = next((e for e in entries if e["name"] == name), None)
     if entry is None:

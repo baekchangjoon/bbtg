@@ -42,6 +42,8 @@ class DbSchedulerV16(base.DbJobAdapter):
         "imports": ["com.github.kagkarlsson."],
         "customizer": "DbSchedulerCustomizer",
         "json_serializers": ["JacksonSerializer", "GsonSerializer"],
+        "instance_accessors": {"data": "getData", "id": "getId"},     # TaskInstance — 상관 시드(판정기가 소비, spec §3.1)
+        "customizer_datasource": "dataSource",                      # DbSchedulerCustomizer.dataSource() 재정의 = 별도 DataSource(iso_ok=false)
     }
     prop_keys = {
         "polling_interval": "db-scheduler.polling-interval",
