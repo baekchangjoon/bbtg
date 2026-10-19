@@ -600,6 +600,283 @@ for args, want in [((0, False, False, False), 0), ((0, True, False, True), 130),
     check("REQ-344d: exit_code%r" % (args,), _ss.exit_code(*args), want)
 
 
+# ─── Task 4: dbjob 버전 어댑터 계약·레지스트리·정규 덤프·격리 lint (REQ-301·302f·303·305a0·309·310·334a·b) ───
+import hashlib as _hashlib  # noqa: E402
+from types import SimpleNamespace as _NS  # noqa: E402
+from common_lib.dbjob_adapters import registry, dump, lint, jobrunr_v9, dbscheduler_v16  # noqa: E402
+sys.path.insert(0, str(_HERE / "selftest_support" / "fake_dbjob"))
+import fake_v1, fake_v2, fake_v3  # noqa: E402
+_REQUIRED = ["id", "lib", "java_class", "artifacts", "jar_pattern", "supported", "verified", "runtime_boot_majors", "trigger_kinds",
+             "signals", "prop_keys", "detect", "parse_schedule", "overrides", "disable_server_args", "disable_schedule_value",
+             "target_schedule_override", "meta", "required_tables", "ddl", "encoding", "sql_templates", "capabilities",
+             "startup_fires_immediately", "trigger_steps"]
+for _A in list(registry.ADAPTERS) + [fake_v1.FakeV1, fake_v2.FakeV2]:          # ADAPTERS 원소는 클래스(C4)
+    _a = _A()
+    check("REQ-301a: %s 계약 멤버" % _a.id, [n for n in _REQUIRED if getattr(_a, n, None) is None], [])
+    check("REQ-301e: %s inject_runner 타입" % _a.id, _a.inject_runner is None or isinstance(_a.inject_runner, str), True)
+    _m = _a.meta({})                                                             # 멤버별 타입 표(REQ-301e — nullable 은 inject_runner 하나)
+    check("REQ-301a: %s 멤버 타입" % _a.id, [
+        isinstance(_a.id, str), isinstance(_a.lib, str), isinstance(_a.java_class, str), isinstance(_a.artifacts, tuple),
+        isinstance(_a.jar_pattern, str), isinstance(_a.supported, tuple) and len(_a.supported) == 2, isinstance(_a.verified, tuple),
+        isinstance(_a.runtime_boot_majors, tuple), isinstance(_a.trigger_kinds, tuple) and len(_a.trigger_kinds) > 0,
+        isinstance(_a.signals, dict), isinstance(_a.prop_keys, dict),
+        sorted(_m) == ["column_flags", "far_future", "far_past", "instance_recurring", "poll_seconds", "states", "tables"],
+        all(isinstance(t, str) for t in _a.required_tables(_m)), isinstance(_a.disable_server_args(), list),
+        all(isinstance(_a.sql_templates(_m, k), dict) for k in ([], ["x"])),
+        all(isinstance(_a.capabilities(k).to_json(), dict) for k in _a.trigger_kinds)], [True] * 16)
+check("REQ-301e: jobrunr_v9.inject_runner is None", jobrunr_v9.JobRunrV9.inject_runner, None)
+check("REQ-301e: dbscheduler_v16.inject_runner", dbscheduler_v16.DbSchedulerV16.inject_runner, "DbJobInvokeRunner")
+_jr, _ds = jobrunr_v9.JobRunrV9(), dbscheduler_v16.DbSchedulerV16()
+_s = _jr.parse_schedule("0 3 * * MON");  check("REQ-301b: jobrunr cron", (_s.kind, _s.cron6), ("cron", ["0 0 3 * * MON"]))
+_s = _jr.parse_schedule("PT30S");        check("REQ-301b: jobrunr interval", (_s.kind, _s.period_s, _s.immediate_initial), ("interval", 30, False))
+_s = _ds.parse_schedule("FIXED_DELAY|10s"); check("REQ-301c: fixed_delay", (_s.kind, _s.period_s, _s.immediate_initial), ("fixed_delay", 10, True))
+_s = _ds.parse_schedule("DAILY|04:00");  check("REQ-301c: daily", (_s.cron6, _s.immediate_initial), (["0 0 4 * * *"], False))
+check("REQ-301c: disabled", _ds.parse_schedule("-").kind, "disabled")
+check("REQ-301d: jobrunr prefix", _jr.meta({"jobrunr.database.table-prefix": "x_"})["tables"]["jobs"], "x_jobrunr_jobs")
+check("REQ-301d: jobrunr schema prefix (Review Focus 1)", _jr.meta({"jobrunr.database.table-prefix": "ops."})["tables"]["jobs"], "ops.jobrunr_jobs")
+check("REQ-301d: dbscheduler table-name", _ds.meta({"db-scheduler.table-name": "my_tasks"})["tables"]["tasks"], "my_tasks")
+_m = _ds.meta({"db-scheduler.table-name": "my_tasks"})
+_r = _ds.ddl("mysql", {"db-scheduler.table-name": "my_tasks"}, [])
+check("REQ-309a: DDL 렌더", (_r["strategy"], "create table my_tasks" in _r["rendered"].lower(), "scheduled_tasks" in _r["rendered"]), ("files", True, False))
+check("REQ-309b: 잘못된 식별자 fail-closed", _ds.ddl("mysql", {"db-scheduler.table-name": "bad-name;"}, [])["strategy"], "unknown")
+check("REQ-309c: app_migration", _ds.ddl("mysql", {}, ["CREATE TABLE scheduled_tasks (task_name varchar(100))"])["strategy"], "app_migration")
+check("REQ-309d: jobrunr library_auto", _jr.ddl("mysql", {}, [])["strategy"], "library_auto")
+check("REQ-309d: skip-create + 없음 → unknown", _jr.ddl("mysql", {"jobrunr.database.skip-create": "true"}, [])["strategy"], "unknown")
+_mm = dict(_jr.meta({})); _mm["states"] = dict(_mm["states"], scheduled="X_SCHED")
+check("REQ-310a: 상태 리터럴 출처", ("'X_SCHED'" in _jr.sql_templates(_mm, [])["targetRow"]["sql"], "'SCHEDULED'" in _jr.sql_templates(_mm, [])["targetRow"]["sql"]), (True, False))
+_mm = dict(_ds.meta({}), instance_recurring="rec")
+check("REQ-310b: instance_recurring", all("'rec'" in _ds.sql_templates(_mm, [])[k]["sql"] for k in ("nudge", "park")), True)
+check("REQ-334a: 빈 keep 이면 NOT IN 없음", any("NOT IN" in t["sql"] for a in (_jr, _ds) for t in a.sql_templates(a.meta({}), []).values()), False)
+check("REQ-334b: unparkedCount 는 far_future 제외", all(("<> " + a.meta({})["far_future"]) in a.sql_templates(a.meta({}), [])["unparkedCount"]["sql"] for a in (_jr, _ds)), True)
+check("REQ-305a0: fake 능력표", (fake_v1.FakeV1().capabilities("fakesched.recurring").retriggerable_in_same_instance,
+                                 fake_v2.FakeV2().capabilities("fakesched.recurring").retriggerable_in_same_instance,
+                                 fake_v2.FakeV2().capabilities("fakesched.onetime").supports_inject), (False, True, False))
+check("REQ-301c/G4: startup_fires_immediately 스케줄별", (_ds.startup_fires_immediately(_ds.parse_schedule("FIXED_DELAY|10s")),
+      _ds.startup_fires_immediately(_ds.parse_schedule("DAILY|04:00")), _jr.startup_fires_immediately(_jr.parse_schedule("PT30S"))), (True, False, False))
+check("G4: trigger_steps 스케줄 의존", (_ds.trigger_steps("dbscheduler.recurring", _ds.parse_schedule("FIXED_DELAY|10s")),
+      _ds.trigger_steps("dbscheduler.recurring", _ds.parse_schedule("DAILY|04:00"))), (["startup_wait", "repark_after"], ["nudge", "repark_after"]))
+check("C5: 중립 완료 이름은 금지 토큰 아님", sorted({"DONE_OK", "DONE_ERR", "PENDING", "GONE"} & lint.forbidden_tokens(registry.ADAPTERS)), [])
+_lines = dump.canonical_lines(_ds, _ds.meta({}), [[], ["a", "b"]], ["FIXED_DELAY|10s", "DAILY|04:00"])
+check("REQ-302f: 정규 형식 왕복", len(dump.parse_canonical("\n".join(_lines))), len(_lines))
+for _bad in ('{"key":"x"', '{"key":"x","variant":"keep0","sql":"s","params":[],"extra":1}', '{"key":"x","variant":"keep0","sql":"s"}'):
+    try:
+        dump.parse_canonical(_bad); check("REQ-302f: 음성 %s" % _bad[:20], "accepted", "ValueError")
+    except ValueError:
+        check("REQ-302f: 음성 %s" % _bad[:20], "ValueError", "ValueError")
+check("REQ-303a: 격리 lint 0건", lint.scan(_REPO, registry.ADAPTERS), [])
+with _tf.TemporaryDirectory() as _d:
+    _fake_repo = Path(_d); (_fake_repo / "skills/inspect-batch").mkdir(parents=True)
+    (_fake_repo / "skills/inspect-batch/dbjob_judge.py").write_text('T = "scheduled_tasks"\n', encoding="utf-8")
+    check("REQ-303b: 위반 보고", lint.scan(_fake_repo, registry.ADAPTERS), [("skills/inspect-batch/dbjob_judge.py", 1, "scheduled_tasks")])
+    (_fake_repo / "skills/inspect-batch/dbjob_judge.py").write_text('S = Completion.DONE_OK\n', encoding="utf-8")
+    check("C5: 중립 완료 이름은 lint 통과(양성)", lint.scan(_fake_repo, registry.ADAPTERS), [])
+    check("L5: 없는 대상은 건너뜀", len(lint.missing_targets(_fake_repo)), 4)
+    # 마스킹: .py 주석·.java 주석·.md ```text 펜스 안 예시는 통과, 본문은 위반
+    (_fake_repo / "skills/inspect-batch/dbjob_judge.py").write_text('x = 1  # 예: scheduled_tasks\ny = "#"  # SCHEDULED\n', encoding="utf-8")
+    (_fake_repo / "skills/generate-dbjob-tests/templates").mkdir(parents=True)
+    (_fake_repo / "skills/generate-dbjob-tests/templates/DbJobEnv.java").write_text(
+        '// jobrunr_jobs\n/* SCHEDULED\n */ String s = "//x"; // ok\nString k = "jobrunr.recurring";\n', encoding="utf-8")
+    (_fake_repo / "skills/generate-dbjob-tests/SKILL.md").write_text("단계 1\n```text\nscheduled_tasks\n```\n본문 db-scheduler.table-name\n", encoding="utf-8")
+    check("REQ-303a: 주석·예시 마스킹 후 본문만 보고", sorted(lint.scan(_fake_repo, registry.ADAPTERS)),
+          [("skills/generate-dbjob-tests/SKILL.md", 5, "db-scheduler.table-name"),
+           ("skills/generate-dbjob-tests/templates/DbJobEnv.java", 4, "jobrunr.recurring")])
+
+# C8: DDL 원문 sha256 + 템플릿은 원문에서 테이블 이름 자리만 바뀜
+_UP = _HERE / "dbjob_adapters" / "ddl" / "upstream"
+check("C8: upstream sha256", [_hashlib.sha256((_UP / f).read_bytes()).hexdigest() for f in ("mysql_tables.sql", "postgresql_tables.sql")],
+      ["9d79190848a2d83f375d208078a955410abd7e6e1499bf105fa1e951c4d88e69", "250c9ce181b49dd0d0b51652c87473ff0fdc0dc8107614e5d9e00e4ea8bb9c15"])
+check("C8: 템플릿 = 원문에서 테이블 이름 자리만 {tasks}", [
+    (_HERE / "dbjob_adapters/ddl/dbscheduler_v16-mysql.sql").read_text(encoding="utf-8")
+    == (_UP / "mysql_tables.sql").read_text(encoding="utf-8").replace("test.scheduled_tasks", "{tasks}").replace("scheduled_tasks", "{tasks}"),
+    (_HERE / "dbjob_adapters/ddl/dbscheduler_v16-postgresql.sql").read_text(encoding="utf-8")
+    == (_UP / "postgresql_tables.sql").read_text(encoding="utf-8").replace("scheduled_tasks", "{tasks}")], [True, True])
+_r = _ds.ddl("postgresql", {}, [])
+check("REQ-309a: postgresql 렌더(timestamptz) · mariadb 는 mysql 파일", (_r["strategy"], "execution_time timestamp with time zone" in _r["rendered"],
+      _ds.ddl("mariadb", {}, [])["rendered"] == _ds.ddl("mysql", {}, [])["rendered"], _ds.ddl("oracle", {}, [])["strategy"]),
+      ("files", True, True, "unknown"))
+check("REQ-309d: skip-create + 앱 마이그레이션에 jobs → app_migration",
+      _jr.ddl("mysql", {"jobrunr.database.skip-create": "true"}, ["create table if not exists `jobrunr_jobs` (id char(36))"])["strategy"], "app_migration")
+check("REQ-309b: jobrunr 잘못된 접두 fail-closed", _jr.ddl("mysql", {"jobrunr.database.table-prefix": "a b"}, [])["strategy"], "unknown")
+
+# 정확한 SQL 문자열(spec §2.1·§2.5) — Task 5 Java parity 의 기준값
+_FP, _FF = "TIMESTAMP '2000-01-01 00:00:00'", "TIMESTAMP '2099-01-01 00:00:00'"
+_t = _jr.sql_templates(_jr.meta({}), ["k1", "k2"])
+check("REQ-301: jobrunr_v9 템플릿 키", sorted(_t), ["completionProbe", "drainProbe", "nonTargetActivity", "nudge", "park", "recurringRows", "targetRow", "unparkedCount"])
+check("REQ-301: jobrunr_v9 nudge/park", (_t["nudge"]["sql"], _t["park"]["sql"], _t["park"]["params"]),
+      ("UPDATE jobrunr_jobs SET scheduledAt = %s WHERE id = ? AND state = 'SCHEDULED'" % _FP,
+       "UPDATE jobrunr_jobs SET scheduledAt = %s WHERE state = 'SCHEDULED' AND recurringJobId IS NOT NULL AND recurringJobId NOT IN (?,?)" % _FF,
+       [{"type": "string", "value": "k1"}, {"type": "string", "value": "k2"}]))
+check("REQ-301: jobrunr_v9 completionProbe", _t["completionProbe"]["sql"],
+      "SELECT state, CASE WHEN jobAsJson LIKE '%FailedState%' THEN 1 ELSE 0 END AS failed_once FROM jobrunr_jobs WHERE id = ?")
+check("REQ-301: jobrunr_v9 nonTargetActivity 바인딩 순서", [p["value"] for p in _t["nonTargetActivity"]["params"]], ["k1", "k2", "$epoch"])
+_t = _ds.sql_templates(_ds.meta({}), ["k1"])
+check("REQ-301: dbscheduler_v16 템플릿 키", sorted(_t), ["cleanupOneTime", "completionProbe", "insertOneTime", "nonTargetActivity", "nudge", "park",
+                                                      "parkTarget", "recurringRows", "targetRow", "unparkedCount"])
+check("REQ-301: dbscheduler_v16 SQL", (_t["targetRow"]["sql"], _t["nudge"]["sql"], _t["insertOneTime"]["sql"], _t["park"]["sql"], _t["unparkedCount"]["sql"],
+                                     _t["cleanupOneTime"]["sql"]),
+      ("SELECT picked, last_success, last_failure, consecutive_failures FROM scheduled_tasks WHERE task_name = ? AND task_instance = 'recurring'",
+       "UPDATE scheduled_tasks SET execution_time = %s WHERE task_name = ? AND task_instance = 'recurring' AND picked = 0" % _FP,
+       "INSERT INTO scheduled_tasks (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures) VALUES (?, ?, ?, %s, 0, 1, 0)" % _FP,
+       "UPDATE scheduled_tasks SET execution_time = %s WHERE task_instance = 'recurring' AND task_name NOT IN (?) AND picked = 0" % _FF,
+       "SELECT COUNT(*) FROM scheduled_tasks WHERE task_instance = 'recurring' AND task_name NOT IN (?) AND execution_time <> %s" % _FF,
+       "DELETE FROM scheduled_tasks WHERE task_name = ? AND task_instance = ? AND picked = 0"))
+_mp = dict(_ds.meta({}), column_flags={"priority_not_null": True})
+check("#10: priority_not_null 이면 insertOneTime 에 priority 0", _ds.sql_templates(_mp, [])["insertOneTime"]["sql"],
+      "INSERT INTO scheduled_tasks (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures, priority) VALUES (?, ?, ?, %s, 0, 1, 0, 0)" % _FP)
+_mf = dict(_ds.meta({}), far_future="TIMESTAMP '2037-12-31 00:00:00'")
+check("REQ-302c 기준: far_future 2037 은 park 에 그대로", "TIMESTAMP '2037-12-31 00:00:00'" in _ds.sql_templates(_mf, [])["park"]["sql"], True)
+
+# 오버라이드·스케줄 값(spec §2.6·§2.5)
+check("REQ-301: jobrunr_v9 overrides target", _jr.overrides({}, "target"), [
+    "--jobrunr.background-job-server.enabled=true", "--jobrunr.background-job-server.poll-interval-in-seconds=5",
+    "--jobrunr.jobs.default-number-of-retries=0", "--jobrunr.jobs.retry-back-off-time-seed=3600", "--jobrunr.dashboard.enabled=false",
+    "--jobrunr.miscellaneous.allow-anonymous-data-usage=false"])
+check("REQ-301: jobrunr_v9 overrides no_target", _jr.overrides({}, "no_target"), [
+    "--jobrunr.background-job-server.enabled=false", "--jobrunr.dashboard.enabled=false", "--jobrunr.miscellaneous.allow-anonymous-data-usage=false"])
+check("REQ-301: dbscheduler_v16 overrides (모든 역할)", [_ds.overrides({}, r) for r in ("target", "no_target", "shared", "inject")],
+      [["--db-scheduler.polling-interval=1s", "--db-scheduler.delay-startup-until-context-ready=true"]] * 4)
+check("REQ-301: disable_server_args", (_jr.disable_server_args(), _ds.disable_server_args()), (["--jobrunr.background-job-server.enabled=false"], []))
+check("REQ-301: 외부화 스케줄 값", (_jr.disable_schedule_value(_jr.parse_schedule("0 2 * * *")), _jr.target_schedule_override(_jr.parse_schedule("0 2 * * *")),
+      _jr.target_schedule_override(_jr.parse_schedule("PT30S")), _ds.disable_schedule_value(_ds.parse_schedule("FIXED_DELAY|60s")),
+      _ds.target_schedule_override(_ds.parse_schedule("FIXED_DELAY|60s"))), ("-", "0 0 1 1 *", "P365D", "-", "FIXED_DELAY|86400s"))
+try:
+    _jr.overrides({}, "bogus"); check("REQ-301: overrides 알 수 없는 역할", "accepted", "ValueError")
+except ValueError:
+    check("REQ-301: overrides 알 수 없는 역할", "ValueError", "ValueError")
+check("REQ-301: jar_pattern·supported·verified (spec §4.1)", [(a.jar_pattern, a.supported, a.verified, a.runtime_boot_majors) for a in (_jr, _ds)],
+      [(r"^jobrunr-(\d+\.\d+\.\d+)\.jar$", ("9.0", "10.0"), ("9.0.1",), (3,)), (r"^db-scheduler-(\d+\.\d+\.\d+)\.jar$", ("16.0", "17.0"), ("16.12.0",), (3,))])
+
+# 스케줄 해석 — 리터럴 형식·최소 간격
+_cases = [(_jr, "0 0 3 * * MON"), (_jr, "Cron.daily()"), (_jr, "P1D"), (_jr, "-"), (_ds, "Schedules.daily(LocalTime.of(4, 0))"),
+          (_ds, "Schedules.fixedDelay(Duration.ofSeconds(30))"), (_ds, 'Schedules.cron("0 */5 * * * *")'), (_ds, "DAILY|04:00,12:30|Europe/Rome")]
+check("REQ-301b·c: 스케줄 리터럴", [(lambda s: (s.kind, s.period_s, s.cron6, s.zone, s.immediate_initial, s.min_gap_s))(a.parse_schedule(r)) for a, r in _cases], [
+    ("cron", None, ["0 0 3 * * MON"], None, False, 604800), ("cron", None, ["0 0 0 * * *"], None, False, 86400),
+    ("interval", 86400, [], None, False, 86400), ("disabled", None, [], None, False, None),
+    ("daily", None, ["0 0 4 * * *"], None, False, 86400), ("fixed_delay", 30, [], None, True, 30),
+    ("cron", None, ["0 */5 * * * *"], None, False, 300), ("daily", None, ["0 0 4 * * *", "0 30 12 * * *"], "Europe/Rome", False, 30600)])
+check("REQ-301: 해석 불가 스케줄은 unknown(보수 — min_gap 0)", [(a.parse_schedule("whatever(").kind, a.parse_schedule("whatever(").min_gap_s) for a in (_jr, _ds)],
+      [("unknown", 0), ("unknown", 0)])
+check("REQ-301: 미지원 cron 토큰(L)은 min_gap 0(발화 가능 보수)", _jr.parse_schedule("0 0 L * *").min_gap_s, 0)
+
+# 레지스트리(C4) · select(spec §4.3)
+check("C4: ADAPTERS 는 클래스 · by_id · for_lib", ([isinstance(c, type) for c in registry.ADAPTERS], registry.by_id("jobrunr_v9"), registry.by_id("nope"),
+      [c.id for c in registry.for_lib("dbscheduler")]), ([True, True], jobrunr_v9.JobRunrV9, None, ["dbscheduler_v16"]))
+registry.register(fake_v1.FakeV1)
+check("C4: register/unregister", (registry.by_id("fake_v1"), [c.id for c in registry.for_lib("fakesched")]), (fake_v1.FakeV1, ["fake_v1"]))
+registry.unregister("fake_v1")
+check("C4: unregister 뒤 없음", (registry.by_id("fake_v1"), [c.id for c in registry.ADAPTERS]), (None, ["jobrunr_v9", "dbscheduler_v16"]))
+_sel = registry.select("jobrunr", "9.0.1", 3, startup={"libs": {"jobrunr": {"version": "9.0.1", "adapter": "jobrunr_v9", "nudge_ok": True}}})
+check("select: verified", _sel, {"adapter": "jobrunr_v9", "generation_reasons": [], "warnings": [], "confirmed": True})
+_sel = registry.select("jobrunr", "9.1.0", 3)
+check("select: 미검증 마이너", (_sel["adapter"], _sel["generation_reasons"], [w.split(":")[0] for w in _sel["warnings"]], _sel["confirmed"]),
+      ("jobrunr_v9", [], ["adapter_unverified_minor"], False))
+_sel = registry.select("jobrunr", "10.0.0", 3)
+check("select: 범위 밖", (_sel["adapter"], _sel["generation_reasons"]), ("jobrunr_v9", ["unsupported_version: jobrunr 10.0.0 (지원 >=9.0,<10.0)"]))
+_sel = registry.select("jobrunr", "10.0.0", 3, forced_id="jobrunr_v9",
+                       startup={"libs": {"jobrunr": {"version": "10.0.0", "adapter": "jobrunr_v9", "nudge_ok": True}}})
+check("select: 범위 밖 + 강제 + 같은 id 실측 통과", (_sel["adapter"], _sel["generation_reasons"], len(_sel["warnings"])), ("jobrunr_v9", [], 1))
+_sel = registry.select("jobrunr", "10.0.0", 3, forced_id="jobrunr_v9")
+check("select: 범위 밖 + 강제 + 실측 없음", (_sel["generation_reasons"][0].startswith("unsupported_version: jobrunr 10.0.0"),
+      "--probe-startup --adapter jobrunr=jobrunr_v9" in _sel["generation_reasons"][0]), (True, True))
+_sel = registry.select("jobrunr", "9.0.1", 4)
+check("select: Boot 4 런타임", _sel["generation_reasons"], ["unsupported_version: spring-boot 4 런타임 미지원"])
+_sel = registry.select("dbscheduler", None, 3)
+check("select: 버전 미상 → 최신 잠정", (_sel["adapter"], _sel["generation_reasons"], _sel["confirmed"], len(_sel["warnings"])), ("dbscheduler_v16", [], False, 1))
+for _bad_args in (("jobrunr", "9.0.1", 3, "nope_v1"), ("jobrunr", "9.0.1", 3, "dbscheduler_v16")):
+    try:
+        registry.select(*_bad_args); check("select: 잘못된 강제 id %s" % _bad_args[3], "accepted", "ValueError")
+    except ValueError:
+        check("select: 잘못된 강제 id %s" % _bad_args[3], "ValueError", "ValueError")
+
+# 정규 덤프 내용(spec §4.1) — capabilities·startup 줄
+_objs = dump.parse_canonical("\n".join(_lines))
+check("REQ-302a 기준: 덤프 키·변형", (sorted({(o["key"], o.get("variant")) for o in _objs if "variant" in o and o["key"] == "park"}),
+      [o["value"] for o in _objs if o["key"] == "startup:FIXED_DELAY|10s"], [o["key"] for o in _objs if o["key"].startswith("capabilities:")]),
+      ([("park", "keep0"), ("park", "keep2")], [{"immediate": True}], ["capabilities:dbscheduler.recurring", "capabilities:dbscheduler.onetime"]))
+check("REQ-302a 기준: 줄 정규성(키 정렬·구분자)", all(l == json.dumps(json.loads(l), sort_keys=True, separators=(",", ":"), ensure_ascii=False) for l in _lines), True)
+check("REQ-301: capabilities to_json", _jr.capabilities("jobrunr.recurring").to_json(), {
+    "completion_baseline": "none", "data_writable": {}, "first_failure_marker": "FailedState", "non_target_probe": True,
+    "retriggerable_in_same_instance": False, "schedule": "recurring", "supports_inject": False, "trigger_steps": ["await_row", "guard_original", "nudge"]})
+check("REQ-301: dbscheduler onetime capabilities", _ds.capabilities("dbscheduler.onetime").to_json(), {
+    "completion_baseline": "none", "data_writable": {"java_builtin": True, "java_custom": False, "json": True, "void": True}, "first_failure_marker": None,
+    "non_target_probe": True, "retriggerable_in_same_instance": True, "schedule": "onetime", "supports_inject": True, "trigger_steps": ["insert"]})
+try:
+    _ds.capabilities("jobrunr.recurring"); check("REQ-301: 다른 어댑터 kind 거부", "accepted", "ValueError")
+except ValueError:
+    check("REQ-301: 다른 어댑터 kind 거부", "ValueError", "ValueError")
+check("#17: fake_v3 는 non_target_probe 만 다름", (fake_v3.FakeV3.id, fake_v3.FakeV3().capabilities("fakesched.recurring").non_target_probe,
+      dict(fake_v3.FakeV3().capabilities("fakesched.recurring").to_json(), non_target_probe=True) == fake_v1.FakeV1().capabilities("fakesched.recurring").to_json()),
+      ("fake_v3", False, True))
+check("REQ-305a0: fake 표(spec §4.5)", [(a.trigger_kinds, a.capabilities("fakesched.recurring").trigger_steps, a.capabilities("fakesched.onetime").data_writable,
+      a.startup_fires_immediately(a.parse_schedule("3600")), a.capabilities("fakesched.recurring").non_target_probe) for a in (fake_v1.FakeV1(), fake_v2.FakeV2())], [
+    (("fakesched.recurring", "fakesched.onetime"), ["await_row", "guard_original", "nudge"], {"void": True, "json": True, "custom": False}, False, True),
+    (("fakesched.recurring", "fakesched.onetime"), ["nudge", "repark_after"], {"void": True, "json": True, "custom": False}, False, True)])
+_fk = fake_v1.FakeV1()
+check("REQ-305a0: fake 값에 실 라이브러리 문자열 없음", [s for s in ("jobrunr", "scheduled_tasks", "db-scheduler.")
+      if s in json.dumps([_fk.meta({}), _fk.sql_templates(_fk.meta({}), ["x"]), _fk.overrides({}, "target"), _fk.overrides({}, "no_target"),
+                          _fk.ddl("postgresql", {}, []), _fk.prop_keys, _fk.signals])], [])
+_FD = _HERE / "selftest_support" / "fake_dbjob"
+check("#17: fake_dbjob 정적 프로젝트", ("jdbc:postgresql://localhost:5432/fakedb" in (_FD / "src/main/resources/application.yml").read_text(encoding="utf-8"),
+      "<artifactId>fake-app</artifactId>" in (_FD / "pom.xml").read_text(encoding="utf-8"), (_FD / "src/main/java/com/example/fake/FakeJobs.java").is_file()),
+      (True, True, True))
+
+
+# detect — 진입점 원본(Task 6 detect_dbjob 이 소비). 클래스 인덱스 대용: src·path·name·fqn 만 쓰는 최소 객체
+def _cls_index(root):
+    out = []
+    for _f in sorted((root / "src/main/java").rglob("*.java")):
+        _src = _f.read_text(encoding="utf-8")
+        _pkg = re.search(r"^package\s+([\w.]+);", _src, re.M)
+        _nm = re.search(r"\b(?:class|interface|enum|record)\s+(\w+)", _src)
+        out.append(_NS(path=_f, src=_src, name=_nm.group(1), package=_pkg.group(1) if _pkg else "",
+                       fqn=(_pkg.group(1) + "." if _pkg else "") + _nm.group(1)))
+    return out
+
+
+_FXC = _cls_index(_REPO / "tests/springboot-dbjob")
+_dj = {e["id"]: e for e in _jr.detect(_FXC, {}, None)}
+_dd = {e["id"]: e for e in _ds.detect(_FXC, {}, None)}
+check("REQ-311a·312a 기준: fixture 탐지 id", (sorted(_dj), sorted(_dd)), (["chain-kickoff", "heartbeat", "settle-daily", "weekly-report"],
+      ["notify-user", "partner-sync", "purge-expired", "rebuild-cache", "send-mail"]))
+check("REQ-311b·d 기준: settle-daily 원본", {k: _dj["settle-daily"][k] for k in ("lib", "kind", "class", "method", "form", "schedule", "job_retries")},
+      {"lib": "jobrunr", "kind": "jobrunr.recurring", "class": "com.example.dbjob.jobs.SettlementJobs", "method": "settleDaily", "form": "annotation",
+       "schedule": {"raw": "${app.jobs.settle-cron}", "externalized": True, "property": "app.jobs.settle-cron", "default": None, "zone": None}, "job_retries": None})
+check("REQ-311: weekly-report @Job(retries)·heartbeat interval", (_dj["weekly-report"]["job_retries"], _dj["heartbeat"]["schedule"]["raw"]), (2, "PT30S"))
+check("REQ-312b 기준: notify-user 원본", {k: _dd["notify-user"][k] for k in ("kind", "class", "method", "form", "data_class", "schedule")},
+      {"kind": "dbscheduler.onetime", "class": "com.example.dbjob.tasks.NotifyTaskConfig", "method": "notifyUser", "form": "builder",
+       "data_class": "String", "schedule": None})
+check("REQ-312b 기준: 람다 시작점", (_dd["notify-user"]["start"]["kind"], _dd["notify-user"]["start"]["params"],
+      _dd["notify-user"]["start"]["body"].strip()), ("lambda", ["inst", "ctx"], "notifyService.notify(inst.getData())"))
+check("REQ-312 기준: partner-sync 외부화·purge 하드코딩·rebuild void", (_dd["partner-sync"]["schedule"], _dd["purge-expired"]["schedule"]["raw"],
+      _dd["rebuild-cache"]["data_class"]), ({"raw": "${app.dbs.sync-schedule}", "externalized": True, "property": "app.dbs.sync-schedule", "default": None,
+                                             "zone": None}, "Schedules.daily(LocalTime.of(4, 0))", None))
+check("REQ-316 기준: encoding", [_ds.encoding(_dd[n], _FXC, p) for n, p in (("rebuild-cache", ()), ("notify-user", ()), ("send-mail", ()),
+      ("send-mail", ("json",)), ("notify-user", ("json",)), ("purge-expired", ()))] + [_jr.encoding(_dj["heartbeat"], _FXC, ())],
+      ["void", "java_builtin", "java_custom", "json", "json", "n/a", "n/a"])
+_ST = _REPO / "tests/validate-fixtures/dbjob-static"
+_e = _jr.detect(_cls_index(_ST / "dynamic"), {}, None)
+check("REQ-311c 기준: scheduleRecurrently 동적", [(e["id"], e["form"], e["schedule"]["raw"], e["start"]["kind"], e["start"]["body"].strip(), e["parkable"]) for e in _e],
+      [("dyn-a", "dynamic", "Cron.daily()", "lambda", "svc.run()", True)])          # 리터럴 id 는 정적 해석 가능 → 주차 가능
+_e = _ds.detect(_cls_index(_ST / "subclass"), {}, None)
+check("REQ-312c 기준: 하위 클래스", sorted((e["id"], e["kind"], e["form"], e["start"]["kind"], e["start"]["method"], e["data_class"], (e["schedule"] or {}).get("raw"))
+      for e in _e), [("nightly", "dbscheduler.recurring", "subclass", "method", "executeRecurringly", "Void", "Schedules.daily(java.time.LocalTime.of(1, 0))"),
+                     ("once", "dbscheduler.onetime", "subclass", "method", "executeOnce", "String", None)])
+_e = _ds.detect(_cls_index(_ST / "persistent"), {}, None)
+check("REQ-313a 기준: persistent_schedule", [(e["id"], e["unsupported"].split(":")[0], e["parkable"]) for e in _e], [("ps", "persistent_schedule", False)])
+_e = _jr.detect(_cls_index(_ST / "mongo"), {}, None)
+check("REQ-313b 기준: non_sql_storage", [(e["id"], e["unsupported"].split(":")[0]) for e in _e], [("m1", "non_sql_storage")])
+_e = _jr.detect(_cls_index(_ST / "zone-seoul"), {}, None)
+check("REQ-311 기준: zoneId", sorted((e["id"], e["schedule"]["zone"]) for e in _e), [("z-hard", "Asia/Seoul"), ("z1", None)])
+_e = _ds.detect(_cls_index(_ST / "missing"), {}, None)
+check("REQ-315 기준: @Value 기본값", [(e["id"], e["schedule"]["property"], e["schedule"]["default"]) for e in _e], [("dflt", "app.x", "FIXED_DELAY|60s")])
+_e = _jr.detect(_cls_index(_ST / "cron-fast"), {}, None) + _ds.detect(_cls_index(_ST / "cron-fast"), {}, None)
+check("REQ-311·312 기준: 한 파일 여러 클래스", sorted((e["id"], e["class"]) for e in _e), [("cronfast", "com.example.stat.CronFastTasks"),
+      ("jrfast", "com.example.stat.JobrunrFast"), ("jrint", "com.example.stat.JobrunrFast")])
+_e = fake_v1.FakeV1().detect(_cls_index(_FD), {}, None)
+check("REQ-305a 기준: fake detect", sorted((e["id"], e["kind"]) for e in _e), [("f1", "fakesched.recurring"), ("o1", "fakesched.onetime")])
+check("REQ-372b 호환: E2E 가 쓰는 by_id(id)().parse_schedule", registry.by_id("jobrunr_v9")().parse_schedule("PT30S").immediate_initial, False)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

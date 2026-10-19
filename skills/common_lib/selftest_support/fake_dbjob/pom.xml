@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 가짜 어댑터 정적 프로젝트(빌드하지 않음). 의존 없음 — 버전 미상 경로로 가짜 어댑터를 잠정 선택한다. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.example</groupId>
+    <artifactId>fake-app</artifactId>
+    <version>0.0.1</version>
+    <packaging>jar</packaging>
+</project>
