@@ -52,3 +52,80 @@ RESIDENT_KINDS = ("scheduled_method", "quartz_job", "resident_loop")
 
 def signal(code: str, key: str):
     return FORMS[code].signals[key]
+REASON_PREFIXES_FORMS = ("runtime_unknown:", "form_unknown:", "config_source_dynamic:", "override_unverified:",
+                         "trigger_unavailable:", "jdbc_url_hardcoded:", "quartz_sched_ambiguous:", "readiness_unknown:",
+                         "build_unsupported:", "dialect_unsupported:", "external_url_hardcoded:")   # 마지막 3개: 4a 범위(Maven·MySQL/MariaDB·base URL 프로퍼티)
+_DBJOB_JUDGE = Path(__file__).resolve().parent.parent / "inspect-batch" / "dbjob_judge.py"
+
+
+def dbjob_prefixes() -> tuple:
+    """3b dbjob_judge.REASON_PREFIXES — 모듈을 import 하지 않고 소스의 튜플 리터럴을 읽는다(부작용·순환 없음)."""
+    tree = ast.parse(_DBJOB_JUDGE.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "REASON_PREFIXES" for t in node.targets):
+            return tuple(ast.literal_eval(node.value))
+    raise RuntimeError("dbjob_judge.REASON_PREFIXES 를 찾지 못함")
+
+
+def all_prefixes() -> tuple:
+    return REASON_PREFIXES_FORMS + dbjob_prefixes()
+
+
+def check_reason(reason: str) -> str:
+    if not isinstance(reason, str) or not reason.startswith(all_prefixes()):
+        raise ValueError("닫힌 집합 밖의 사유 접두: %r" % (reason,))
+    return reason
+
+
+def add_reason(entry: dict, reason: str) -> dict:
+    check_reason(reason)
+    reasons = entry.setdefault("generation_reasons", [])
+    if reason not in reasons:
+        reasons.append(reason)
+    entry["generation"] = "unsupported"
+    return entry
+
+
+SUPPORTED_DIALECTS = ("mysql", "mariadb")             # 4a F2 프로브·실행 범위 (spec E-7)
+SUPPORTED_BUILDS = ("maven",)
+
+
+def scope_reasons(build, dialect) -> list:
+    """4a 범위 밖 사유 — 문구의 정본(inspect-batch·prepare-test-env·run-batch-job·--probe-forms 공용, #15). None 이면 그 축은 보지 않는다."""
+    out = []
+    if build is not None and build not in SUPPORTED_BUILDS:
+        out.append("build_unsupported: %s build (4a F2 supports Maven only)" % build)
+    if dialect is not None and dialect not in SUPPORTED_DIALECTS:
+        out.append("dialect_unsupported: %s (4a F2 probe supports MySQL/MariaDB only)" % dialect)
+    return out
+
+
+def form_of(entry: dict, runtime) -> str:
+    kind = entry.get("kind")
+    if kind in EXT_KINDS:
+        return "ext"
+    if runtime is None:
+        return "unknown"
+    if kind == "scheduled_method":
+        tk = entry.get("trigger_kind") or (entry.get("trigger") or {}).get("kind")
+        code = "F6b" if tk == "scheduled.externalized" else "F6c"
+        return code if runtime in FORMS[code].runtimes else "unknown"
+    return next((c for c, f in FORMS.items() if f.kind == kind and runtime in f.runtimes), "unknown")
+
+
+def annotate(entry: dict, rt: dict) -> dict:
+    """runtime·runtime_evidence·form·lifecycle 을 기록한다(REQ-501·502). 판정 필드는 바꾸지 않는다(REQ-594)."""
+    runtime = rt.get("runtime")
+    entry["runtime"] = runtime or "unknown"
+    entry["runtime_evidence"] = {"adapter": rt.get("adapter"), "score": rt.get("score", 0), "reasons": list(rt.get("reasons") or [])}
+    form = form_of(entry, runtime)
+    entry["form"] = form
+    if form in FORMS:
+        entry["lifecycle"] = FORMS[form].lifecycle
+    else:
+        entry["lifecycle"] = "resident" if form == "ext" or entry.get("kind") in RESIDENT_KINDS else "terminating"
+    if rt.get("reason"):
+        add_reason(entry, rt["reason"])
+    elif form == "unknown":
+        add_reason(entry, "form_unknown: kind %s is not supported on runtime %s" % (entry.get("kind"), runtime))
+    return entry

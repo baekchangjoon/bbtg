@@ -1495,6 +1495,107 @@ check("REQ-581a: missing_targets — 없는 대상과 표식 없는 SKILL.md 를
       "skills/generate-scheduled-tests/SKILL.md" in _rlint.missing_targets(_lr), "skills/generate-batch-tests/SKILL.md" in _rlint.missing_targets(_lr)), (True, True, False))
 
 
+# ─── 4a 형태 레지스트리·설정 출처 (REQ-502~504, 521, 540c, 580b) ───
+from common_lib import forms as _forms, config_sources as _cfg  # noqa: E402
+
+check("REQ-503b: 4차 사유 접두 닫힌 집합", _forms.REASON_PREFIXES_FORMS,
+      ("runtime_unknown:", "form_unknown:", "config_source_dynamic:", "override_unverified:", "trigger_unavailable:", "jdbc_url_hardcoded:",
+       "quartz_sched_ambiguous:", "readiness_unknown:", "build_unsupported:", "dialect_unsupported:", "external_url_hardcoded:"))
+check("REQ-503b: 4차 집합과 3b 집합은 서로소, coexisting_conflict: 는 3b 것",
+      (set(_forms.REASON_PREFIXES_FORMS) & set(_forms.dbjob_prefixes()), "coexisting_conflict:" in _forms.dbjob_prefixes()), (set(), True))
+
+
+def _raises(fn, *a):
+    try:
+        fn(*a)
+        return False
+    except ValueError:
+        return True
+
+
+check("REQ-503b: 표에 없는 접두 → ValueError, 표에 있으면 통과", (_raises(_forms.check_reason, "made_up: x"), _raises(_forms.check_reason, "trigger_unavailable: x"),
+      _raises(_forms.check_reason, "coexisting_conflict: x")), (True, False, False))
+_e = {"kind": "batch_job"}
+_forms.add_reason(_e, "form_unknown: x")
+_forms.add_reason(_e, "form_unknown: x")
+check("REQ-503a: add_reason → generation unsupported, 중복 없음", (_e["generation"], _e["generation_reasons"]), ("unsupported", ["form_unknown: x"]))
+check("REQ-503a: 범위 사유 문구 정본 — Maven·MySQL/MariaDB 밖만 (#15)",
+      (_forms.scope_reasons("maven", "mysql"), [r.split(":")[0] for r in _forms.scope_reasons("gradle", "postgresql")], _forms.SUPPORTED_DIALECTS),
+      ([], ["build_unsupported", "dialect_unsupported"], ("mysql", "mariadb")))
+_BOOT = {"runtime": "boot", "adapter": "boot3", "score": 10, "reasons": ["r"], "reason": None}
+_SPR = dict(_BOOT, runtime="spring", adapter="spring6")
+_cases = [({"kind": "batch_job"}, _BOOT, ("F1", "terminating")), ({"kind": "runner"}, _BOOT, ("F1r", "terminating")),
+          ({"kind": "batch_job"}, _SPR, ("F2", "terminating")), ({"kind": "quartz_job"}, _BOOT, ("F4", "resident")),
+          ({"kind": "resident_loop"}, _BOOT, ("F6a", "resident")),
+          ({"kind": "scheduled_method", "trigger_kind": "scheduled.externalized"}, _BOOT, ("F6b", "resident")),
+          ({"kind": "scheduled_method", "trigger": {"kind": "scheduled.hardcoded"}}, _BOOT, ("F6c", "resident")),
+          ({"kind": "message_listener"}, _BOOT, ("ext", "resident")), ({"kind": "db_job"}, _BOOT, ("ext", "resident"))]
+check("REQ-502a·REQ-513b: form/lifecycle 매핑 9종", [(lambda d: (d["form"], d["lifecycle"]))(_forms.annotate(dict(e), rt)) for e, rt, _w in _cases],
+      [w for _e2, _r2, w in _cases])
+_ps = _forms.annotate({"kind": "scheduled_method", "trigger_kind": "scheduled.externalized"}, dict(_BOOT, runtime="plain", adapter="plain_java17"))
+check("REQ-502c: 지원 목록 밖(plain 런타임의 @Scheduled) → unknown + form_unknown:", (_ps["form"], _ps["generation_reasons"][0].startswith("form_unknown:")), ("unknown", True))
+_unk = _forms.annotate({"kind": "batch_job"}, {"runtime": None, "adapter": None, "score": 10, "reasons": [], "reason": "runtime_unknown: tie between boot3, spring6"})
+check("REQ-501d: runtime 미정 → runtime=unknown + runtime_unknown: 만 (form_unknown 중복 없음)", (_unk["runtime"], _unk["form"], _unk["generation_reasons"]),
+      ("unknown", "unknown", ["runtime_unknown: tie between boot3, spring6"]))
+_ok = _forms.annotate({"kind": "batch_job", "name": "x"}, _BOOT)
+check("REQ-594a: 지원 진입점에 generation·family 키를 붙이지 않는다", sorted(k for k in _ok if k not in ("kind", "name")), ["form", "lifecycle", "runtime", "runtime_evidence"])
+check("REQ-580b: 레지스트리 7형태 + 신호 정본", (sorted(_forms.FORMS), _forms.signal("F2", "launcher_main"), _forms.signal("F6a", "ready_event")),
+      (["F1", "F1r", "F2", "F4", "F6a", "F6b", "F6c"], "org.springframework.batch.core.launch.support.CommandLineJobRunner", "ApplicationReadyEvent"))
+_fr = Path(_tf.mkdtemp())
+(_fr / "skills/run-batch-job").mkdir(parents=True)
+(_fr / "skills/run-batch-job/cli.py").write_text("X = 'CommandLineJobRunner'\nY = 'ok'  # ApplicationReadyEvent in comment\n", encoding="utf-8")
+check("REQ-580b: 형태 lint — 실행기의 형태 리터럴 검출, 주석은 무시", [(h[1], h[2]) for h in _rlint.scan_forms(_fr)], [(1, "CommandLineJobRunner")])
+_cfg_app = _tmp_app({
+    "src/main/resources/a.properties": "a.db.url=jdbc:mysql://localhost:3306/x\na.db.user=u\na.db.password=p\npartner.base-url=https://p\n",
+    "src/main/resources/b.properties": "b.db.url=jdbc:mysql://localhost:3306/y\n",
+    "src/main/resources/c.properties": "c.db.url=jdbc:mysql://localhost:3306/z\n",
+    "src/main/resources/ctx.xml": '<beans><context:property-placeholder location="classpath:b.properties"/><bean><property name="url" value="${b.db.url}"/></bean></beans>',
+    "src/main/java/a/A.java": 'package a;\n@PropertySource("classpath:a.properties")\npublic class A { @Value("${a.db.url}") String u; }\n',
+    "src/main/java/a/S.java": 'package a;\npublic class S { String u = System.getProperty("s.db.url", "jdbc:mysql://localhost/s"); }\n',
+    "src/main/java/a/C.java": 'package a;\npublic class C { void m() throws Exception { java.util.Properties p = new java.util.Properties(); '
+                              'p.load(C.class.getClassLoader().getResourceAsStream("c.properties")); } }\n',
+    "src/main/java/a/F.java": 'package a;\npublic class F { void m() throws Exception { new java.util.Properties().load(new java.io.FileInputStream("/etc/f.properties")); } }\n',
+    "src/main/java/a/R.java": 'package a;\npublic class R { org.springframework.cloud.config.client.ConfigServicePropertySourceLocator l; }\n',
+    "src/main/java/a/H.java": 'package a;\npublic class H { String u = "jdbc:mysql://prod:3306/app"; }\n',
+    "src/main/java/a/U.java": 'package a;\npublic class U { String u = "https://partner.example.com/api"; String d = System.getProperty("u.base-url", "http://default"); }\n'})
+_idx = _cfg.scan(_scan(_cfg_app))
+_all = _cfg.all_origins(_idx)
+_src = lambda k: (_cfg.resolve(_idx, k, _all) or {}).get("source")  # noqa: E731
+check("REQ-504a: @PropertySource 파일 키", _src("a.db.url"), {"kind": "property_source", "file": "a.properties"})
+check("REQ-504b: XML property-placeholder 파일 키", _src("b.db.url"), {"kind": "placeholder", "file": "b.properties"})
+check("REQ-504d1: classpath getResourceAsStream + load → classpath_file", _src("c.db.url"), {"kind": "classpath_file", "file": "c.properties"})
+check("REQ-504e1: System.getProperty 키·기본값", (_src("s.db.url"), (_cfg.resolve(_idx, "s.db.url", _all) or {}).get("value")),
+      ({"kind": "sysprop", "default": "jdbc:mysql://localhost/s"}, "jdbc:mysql://localhost/s"))
+check("REQ-504c: 파일 시스템 경로·원격 설정 → config_source_dynamic: 2건", sorted(d["reason"].split(":")[0] for d in _idx["dynamic"]),
+      ["config_source_dynamic", "config_source_dynamic"])
+check("REQ-540c: JDBC URL 리터럴 탐지 (System.getProperty 기본값은 제외)", [h["url"] for h in _idx["hardcoded_jdbc"]], ["jdbc:mysql://prod:3306/app"])
+check("REQ-521a: role_of", [_cfg.role_of(k) for k in ("batch.db.url", "batch.db.user", "batch.db.password", "partner.base-url", "app.cleanup.cron", "spring.datasource.url")],
+      ["db_url", "db_user", "db_password", "base_url", None, "db_url"])
+check("REQ-521a: via 표 (spring 어댑터)", [o["via"] for o in _cfg.overrides(_idx, ["a.db.url", "b.db.url", "c.db.url", "s.db.url"], _sp6, _all)],
+      ["jvm_sysprop", "jvm_sysprop", "overlay_file", "jvm_sysprop"])
+check("REQ-504c: entry_reasons — 진입점 범위(origin)의 동적 출처만", [r.split(":")[0] for r in _cfg.entry_reasons(_idx, {str(_cfg_app / "src/main/java/a/F.java")}, [])],
+      ["config_source_dynamic"])
+check("REQ-540c: db_url 재정의 없음 + 범위 안 리터럴 → jdbc_url_hardcoded:", _cfg.entry_reasons(_idx, {str(_cfg_app / "src/main/java/a/H.java")}, [])[0].split(":")[0],
+      "jdbc_url_hardcoded")
+check("REQ-503a: HTTP URL 리터럴 탐지 (System.getProperty 기본값은 제외)", [h["url"] for h in _idx["hardcoded_http"]], ["https://partner.example.com/api"])
+check("REQ-503a: base_url 재정의 없음 + 범위 안 HTTP 리터럴 → external_url_hardcoded:",
+      [r.split(":")[0] for r in _cfg.entry_reasons(_idx, {str(_cfg_app / "src/main/java/a/U.java")}, [{"key": "u.db.url", "role": "db_url", "via": "jvm_sysprop"}])],
+      ["external_url_hardcoded"])
+check("REQ-541a: base_url 재정의가 있으면 HTTP 리터럴은 사유가 아니다",
+      _cfg.entry_reasons(_idx, {str(_cfg_app / "src/main/java/a/U.java")}, [{"key": "u.db.url", "role": "db_url", "via": "jvm_sysprop"},
+                                                                       {"key": "u.base-url", "role": "base_url", "via": "jvm_sysprop"}]), [])
+check("REQ-504c: 재정의 수단 없는 출처(via None) → config_source_dynamic:",
+      _cfg.entry_reasons(_idx, set(), [{"key": "k.db.url", "source": {"kind": "fs_file"}, "via": None, "role": "db_url"}]),
+      ["config_source_dynamic: no override path for k.db.url (source fs_file)"])
+check("REQ-524a: overlay 내용 — 주석 줄 보존, 키 값 교체, 없는 키는 끝에 추가 (#9)",
+      _cfg.overlay_content("# a.db.url=old\na.db.url=old\nx=1\n", {"a.db.url": "new", "a.db.user": "u"}), "# a.db.url=old\na.db.url=new\nx=1\na.db.user=u\n")
+check("REQ-524a: overlay_files — overlay_file 만, 진입점 하나", sorted(_cfg.overlay_files([{"key": "c.db.url", "via": "overlay_file", "role": "db_url", "source": {"file": "c.properties"}},
+      {"key": "a.db.url", "via": "jvm_sysprop", "role": "db_url", "source": {"file": "a.properties"}}], {"db_url": "jdbc:mysql://db:3306/x"}, _cfg_app)), ["c.properties"])
+
+check("REQ-503b: annotate 의 runtime 사유도 check_reason 을 거친다 — 집합 밖이면 ValueError",
+      _raises(_forms.annotate, {"kind": "batch_job"}, {"runtime": None, "adapter": None, "score": 0, "reasons": [], "reason": "made_up: x"}), True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
