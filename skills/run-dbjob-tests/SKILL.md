@@ -56,7 +56,7 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py \
 
 | 플래그 | 하는 일 |
 |---|---|
-| `--build-override` | 2차 오버라이드 4종 + `DbJobInvokeRunner` + (3a 소스가 있으면) `ListenerIsolationConfig`를 SUT classpath로 `javac --release <SUT Java>` 컴파일해 `docker/bbtg-override/override.jar`를 만든다. `javac` 실패는 로그 마지막 40줄 + exit 3. **1·2·3a 실행기와 함께 쓰면 이 실행기를 마지막에 돌린다** — 마지막으로 빌드한 실행기의 jar가 남는다. `--javac`, `--java-release`로 컴파일러와 릴리스를 바꿀 수 있다. |
+| `--build-override` | 2차 오버라이드 4종 + 등록 어댑터가 지정한 주입 러너(`inject_runner`, 현재 db-scheduler 16의 `DbJobInvokeRunner`) + (3a 소스가 있으면) `ListenerIsolationConfig`를 SUT classpath로 `javac --release <SUT Java>` 컴파일해 `docker/bbtg-override/override.jar`를 만든다. `javac` 실패는 로그 마지막 40줄 + exit 3. **1·2·3a 실행기와 함께 쓰면 이 실행기를 마지막에 돌린다** — 마지막으로 빌드한 실행기의 jar가 남는다. `--javac`, `--java-release`로 컴파일러와 릴리스를 바꿀 수 있다. |
 | `--probe-startup` | 별도 compose 프로젝트에서 한 번 실측하고 `.bbtg/artifacts/test-env/dbjob-startup.json`을 쓴다. batch-map(kind `db_job`)이 없으면 exit 3. 실패해도 프로브용 컨테이너·스키마는 정리한다. 프로브 중 SIGINT/SIGTERM이면 정리 후 exit 130이고, 중단된 프로브는 파일을 쓰지 않는다(이전 기록 유지). |
 | `--adapter <lib>=<id>` | 강제 어댑터로 프로브한다(반복 가능). 등록되지 않은 id나 형식 오류는 exit 2. |
 

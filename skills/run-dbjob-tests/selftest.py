@@ -379,10 +379,12 @@ def _park_timeout_message(seq):
 check("REQ-334c: Python park 수렴 [1,0,1,0,0] → 5", rdt.park_until_converged(*_seq([1, 0, 1, 0, 0])), 5)
 check("REQ-334c2: Python SQL 오류 [0,E,0,0] → 4", rdt.park_until_converged(*_seq([0, "E", 0, 0])), 4)
 check("REQ-334d: 시한 초과 park:<n>", _park_timeout_message(_seq([1, 1, 1], deadline_after=2)), "park:1")
-check("REQ-344f: 공유 매핑(사본 없음, #3)", rdt.exit_code is __import__("common_lib.shared_sut", fromlist=["exit_code"]).exit_code, True)
+check("REQ-344f: 공유 매핑(사본 없음, #3) — 종료는 shared_sut.run_entry 가 shared_sut.exit_code 로 정하고 cli 는 자체 매핑이 없다",
+      (rdt.run_entry is shared_sut.run_entry, "def exit_code" in (_SKILL / "cli.py").read_text(encoding="utf-8"), hasattr(rdt, "exit_code")),
+      (True, False, False))
 check("REQ-350a: HOOKS shared_suffixes == ('dbj',) (키 누락이면 공유 스키마 정확 일치 누수 검사가 조용히 꺼진다)", rdt.HOOKS.get("shared_suffixes"), ("dbj",))
 check("REQ-344f: 같은 입력에서 run-listener-tests 와 같은 종료 코드 (130>3·1>4, 사망 0→1)",
-      [rdt.exit_code(*x) for x in ((0, True, False, True), (1, False, False, True), (0, False, True, False), (3, False, True, False), (0, False, False, True))],
+      [shared_sut.exit_code(*x) for x in ((0, True, False, True), (1, False, False, True), (0, False, True, False), (3, False, True, False), (0, False, False, True))],
       [130, 1, 1, 3, 4])
 check("공유 SUT 기동 인자 picked 해석: 0/1/t/f/true/false 모두 받음", [rdt.truthy(v) for v in ("0", "1", "t", "f", "true", "false", "TRUE", "x")],
       [False, True, True, False, True, False, True, None])
@@ -1011,6 +1013,65 @@ check("I3c: completion_state — db-scheduler recurring (picked 참=PENDING, 변
 check("I3c: completion_state — JobRunr (SCHEDULED=PENDING, SUCCEEDED=DONE_OK, FAILED·FailedState 마커=DONE_ERR, 행 없음=GONE)",
       tuple(_jr.completion_state("jobrunr.recurring", r, None) for r in (["SCHEDULED", "0"], ["SUCCEEDED", "0"], ["FAILED", "0"], ["SCHEDULED", "1"], None)),
       ("PENDING", "DONE_OK", "DONE_ERR", "DONE_ERR", "GONE"))
+# ---- 최종 리뷰 #1: 주입 러너는 어댑터 inject_runner 에서 온다 (실행기에 러너 클래스·lib 하드코딩 없음)
+class _InjectOnlyFake(fake_v1.FakeV1):
+    """fakesched 와 다른 lib·다른 러너 이름을 선언하는 가짜 어댑터(실 라이브러리 문자열 없음)."""
+    id, lib, inject_runner = "fake_inject", "fakeinject", "FakeAltInvokeRunner"
+    trigger_kinds = ("fakeinject.recurring", "fakeinject.onetime")
+    jar_pattern = r"^fakeinject-(\d+\.\d+\.\d+)\.jar$"
+
+
+with _registered(_InjectOnlyFake):
+    _srcs = [p.name for p in rdt.dbjob_override_sources()]
+    check("#1: --build-override 소스 목록은 registry.ADAPTERS 의 inject_runner 에서 (가짜 러너 포함, 3a 소스 유지)",
+          ("FakeAltInvokeRunner.java" in _srcs, _DS16.inject_runner + ".java" in _srcs, _srcs[-1], len(_srcs) == len(set(_srcs))),
+          (True, True, "ListenerIsolationConfig.java", True))
+    _plan_adapters = {"jobrunr": _JR9(), "fakeinject": _InjectOnlyFake()}
+    check("#1: 주입 프로브 대상 = inject_runner 를 가진 어댑터 (lib, 러너)",
+          rdt.inject_probe_plan(["jobrunr", "fakeinject"], _plan_adapters, []), ("fakeinject", "FakeAltInvokeRunner"))
+check("#1: 등록 해제 후 소스 목록에 가짜 러너 없음", "FakeAltInvokeRunner.java" in [p.name for p in rdt.dbjob_override_sources()], False)
+check("#1: inject_runner 가진 어댑터가 없으면 프로브 계획 None", rdt.inject_probe_plan(["jobrunr"], {"jobrunr": _JR9()}, []), None)
+check("#1: 주입 대상 map 의 lib 를 먼저 고른다",
+      rdt.inject_probe_plan(["dbscheduler", "fakeinject"], {"dbscheduler": _DS16(), "fakeinject": _InjectOnlyFake()},
+                            [{"lib": "fakeinject", "trigger": {"path": "inject"}}]), ("fakeinject", "FakeAltInvokeRunner"))
+_rx = rdt.invoke_rx("fakeinject")
+check("#1: 결과 줄 정규식은 대상 lib 접두 (다른 lib 줄은 무시)",
+      (bool(_rx.search("BBTG_INVOKE target=fakeinject:probe result=OK durationMs=1 json=bean")),
+       bool(_rx.search("BBTG_INVOKE target=dbscheduler:probe result=OK durationMs=1"))), (True, False))
+for _bad in ("Bad Runner", "../x", "", "a;b"):
+    try:
+        rdt.inject_probe_sources(_bad); _ok_bad = False
+    except ValueError:
+        _ok_bad = True
+    check("#1: 러너 이름 규칙 밖 → ValueError (%r)" % _bad, _ok_bad, True)
+
+
+def _inject_probe_with(lib, runner, out, rc=0):
+    """_ProbeRun._probe_inject 를 가짜 run 으로 직접 부른다 → (result, argv)."""
+    pr = rdt._ProbeRun.__new__(rdt._ProbeRun)
+    pr.base, pr.names, pr.run_id, pr.failures, pr.extra = ["docker", "compose"], {"iso": "iso"}, "r1", [], {}
+    pr.result = {"injection_loader_ok": True}
+    seen = []
+
+    def _fake_run(cmd, timeout=300, input_text=None):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, rc, out, "")
+    pr.run = _fake_run
+    with contextlib.redirect_stdout(io.StringIO()):
+        pr._probe_inject("jdbc:mysql://db:3306/x_probe", [], 10, lib, runner)
+    return pr.result, seen[0]
+
+
+_res, _argv = _inject_probe_with("fakeinject", "FakeAltInvokeRunner", "BBTG_INVOKE target=fakeinject:probe result=OK durationMs=1 json=bean\n")
+check("#1: ⑤ 주입 프로브 — sources·결과 줄이 가짜 어댑터 러너·lib 를 따른다",
+      (_res["injection_override_ok"], _res["injection_json_ok"],
+       "--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.FakeAltInvokeRunner" in _argv,
+       any(_DS16.inject_runner in a for a in _argv)), (True, True, True, False))
+_res2, _ = _inject_probe_with("fakeinject", "FakeAltInvokeRunner", "BBTG_INVOKE target=dbscheduler:probe result=OK durationMs=1\n")
+check("#1: ⑤ 다른 lib 의 결과 줄은 성공으로 세지 않는다", _res2["injection_override_ok"], False)
+check("#1: run-dbjob-tests/cli.py 는 exit_code 를 import 하지 않는다(미사용)",
+      "exit_code," in (_SKILL / "cli.py").read_text(encoding="utf-8").split("from common_lib.dbjob_adapters import registry")[0], False)
+
 # 정상 종료 확인
 check("Minor: docker stop 뒤 종료 코드 137(SIGKILL)이면 warning, 0 이면 없음", ("137" in (_probe("stop-sigkill").json.get("warning") or ""), _probe("stop-sigkill").rc, "warning" in _okj), (True, 0, False))
 check("REQ-348j: 프로브 SIGINT 130 + 정리", (_probe("sigint").rc, _probe_leftovers("sigint")), (130, []))

@@ -5,11 +5,11 @@
                     → 패키징·이미지 빌드 → 공유 SUT(run 스키마 `<base>_T<runId>dbj` + `dbjob`) + 준비 게이트 ①~⑤ → JUnit
                     → (finally) 공유 SUT 종료 보고·정지 → JaCoCo 머지 → 라벨 컨테이너 정리 → [중단이면 레지스트리 스키마 DROP]
                     → 누수 검사(컨테이너·스키마, exit 4 — 삭제하지 않음) → 실행기가 띄운 기반 서비스만 내림
-  --build-override  pre-step: 2차 오버라이드 + DbJobInvokeRunner + 3a ListenerIsolationConfig → docker/bbtg-override/override.jar (javac --release <SUT Java>, 실패 시 로그 마지막 40줄 + exit 3)
+  --build-override  pre-step: 2차 오버라이드 + 등록 어댑터의 주입 러너(inject_runner) + 3a ListenerIsolationConfig → docker/bbtg-override/override.jar (javac --release <SUT Java>, 실패 시 로그 마지막 40줄 + exit 3)
   --probe-startup   pre-step: 별도 compose 프로젝트에서 ①기동 시간 ②GRANT·테이블·시각 컬럼 형 ③jar 라이브러리 버전 ④lib 별 발화(nudge) ⑤주입(override.jar) 실측
                     → .bbtg/artifacts/test-env/dbjob-startup.json (잠정 batch-map 필요 — 없으면 exit 3). 프로브 자원은 모든 종료 경로에서 정리한다.
   종료 코드: 0 green, 1 테스트 실패(타임아웃·0건·공유 SUT 테스트 중 종료 포함), 3 precheck·준비 실패·예기치 않은 예외, 4 누수, 130 중단.
-  우선순위·매핑은 common_lib.shared_sut.exit_code 하나만 쓴다(사본 없음).
+  우선순위·매핑은 common_lib.shared_sut.exit_code 하나만 쓴다(run_entry 가 부른다 — 사본 없음).
 
 버전 지침(격리 lint, REQ-303): 이 파일에는 어댑터의 테이블 이름·프로퍼티 키·상태 값·trigger kind 리터럴이 없다. 게이트·주차 SQL 은
 `registry.by_id(m["adapter"])().sql_templates(meta, keep)` 에서 받고, 분기는 `capabilities(kind)` 값으로만 한다.
@@ -33,7 +33,7 @@ from common_lib.run_resources import (  # noqa: E402
 from common_lib.shared_sut import (  # noqa: E402
     READY_GATE_MSG, merge_sut_args, compose_schedule_overrides, rewrite_db, parse_db_url, compose_config, service_env, literal,
     load_json_artifact, SharedState, container_state, logs_tail, run_tests_interruptible, report_shared_exit, stop_shared,
-    schema_sys_props, ddl_files_for, db_exec_command, up_base_services, create_run_schema, start_shared, merge_coverage, run_entry, exit_code,
+    schema_sys_props, ddl_files_for, db_exec_command, up_base_services, create_run_schema, start_shared, merge_coverage, run_entry,
     fail, run_cmd)
 from common_lib.dbjob_adapters import registry  # noqa: E402
 from common_lib.dbjob_adapters.base import valid_identifier, select_columns  # noqa: E402
@@ -515,7 +515,7 @@ def parse_args(argv=None):
     ap.add_argument("--db-admin-password", default="", help="admin 비밀번호 (기본: compose db 의 MYSQL_ROOT_PASSWORD)")
     ap.add_argument("--wiremock-url", default=""); ap.add_argument("--batch-parallelism", type=int, default=None); ap.add_argument("--run-id", default="")
     ap.add_argument("--no-coverage", action="store_true"); ap.add_argument("--include-tags", default="")
-    ap.add_argument("--build-override", action="store_true", help="pre-step: 2차 오버라이드 + DbJobInvokeRunner → docker/bbtg-override/override.jar")
+    ap.add_argument("--build-override", action="store_true", help="pre-step: 2차 오버라이드 + 등록 어댑터의 주입 러너(inject_runner) → docker/bbtg-override/override.jar")
     ap.add_argument("--javac", default=""); ap.add_argument("--java-release", type=int, default=None)
     ap.add_argument("--probe-startup", action="store_true", help="pre-step: 별도 compose 프로젝트 실측 → .bbtg/artifacts/test-env/dbjob-startup.json")
     ap.add_argument("--adapter", action="append", default=[], metavar="LIB=ID", help="--probe-startup 강제 어댑터 (등록되지 않은 id 면 exit 2)")
@@ -813,13 +813,12 @@ TIME_2037 = "TIMESTAMP '2037-12-31 00:00:00'"
 _TIME_2099_TYPES = ("datetime", "timestamp with time zone", "timestamp without time zone")
 _SKILLS_DIR = Path(__file__).resolve().parent.parent
 OVERRIDE_PKG_DIR = Path("templates") / "override" / "io" / "bbtg" / "override"
-DBJOB_OVERRIDE_SOURCES = (_SKILLS_DIR / "generate-dbjob-tests" / OVERRIDE_PKG_DIR / "DbJobInvokeRunner.java",
-                          _SKILLS_DIR / "generate-listener-tests" / OVERRIDE_PKG_DIR / "ListenerIsolationConfig.java")
+LISTENER_OVERRIDE_SOURCE = _SKILLS_DIR / "generate-listener-tests" / OVERRIDE_PKG_DIR / "ListenerIsolationConfig.java"
+_RUNNER_NAME_RX = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 BUILD_LOG_LINES = 40
 PROBE_MODES = ("nudge", "insert")
 FATAL_STEPS = ("startup", "grant", "jar", "inject")          # 이 단계 실패 기록은 소비자(실행기·inspect-batch)가 프로브 없음으로 본다
 NUDGE_RETRIES = 5                                             # nudge UPDATE 0행이면 targetRow 를 다시 읽고 재시도 (spec §2.1 2단계)
-_INVOKE_RX = re.compile(r"BBTG_INVOKE target=dbscheduler:\S* result=(OK|ERROR)\b(.*)")
 _JSON_KIND_RX = re.compile(r"\bjson=(bean|class)\b")
 _EXC_RX = re.compile(r"\bexception=(\S+)")
 _UPDATE_RX = re.compile(r"^\s*UPDATE\s+(\S+)\s+SET\s+(\w+)\s*=", re.I)
@@ -880,9 +879,42 @@ def jar_libs(jar_path) -> dict:
     return out
 
 
+def _runner_name(runner: str) -> str:
+    """주입 러너 클래스 이름(어댑터 inject_runner)은 Java 단순 이름이어야 한다 — 경로·argv 에 들어가므로 규칙 밖이면 ValueError."""
+    if not isinstance(runner, str) or not _RUNNER_NAME_RX.fullmatch(runner):
+        raise ValueError("잘못된 inject_runner %r (허용 [A-Za-z_][A-Za-z0-9_]*)" % (runner,))
+    return runner
+
+
+def dbjob_override_sources() -> tuple:
+    """--build-override 추가 소스: registry.ADAPTERS 의 inject_runner(중복 제거, 등록 순) → generate-dbjob-tests/templates/override/…/<러너>.java,
+    마지막에 3a ListenerIsolationConfig. 러너 이름은 어댑터만 안다(버전 확장 시 실행기를 고치지 않는다)."""
+    runners = dict.fromkeys(_runner_name(cls.inject_runner) for cls in registry.ADAPTERS if cls.inject_runner)
+    return tuple(_SKILLS_DIR / "generate-dbjob-tests" / OVERRIDE_PKG_DIR / (r + ".java") for r in runners) + (LISTENER_OVERRIDE_SOURCE,)
+
+
+def inject_probe_plan(lib_order: list, adapters: dict, maps: list):
+    """⑤ 주입 실측 대상 (lib, 러너) — 주입 대상 map 의 lib 를 먼저, 그다음 lib_order 순으로 inject_runner 를 가진 첫 어댑터. 없으면 None."""
+    first = [m.get("lib") for m in inject_maps_of(maps) if m.get("lib")]
+    for lib in dict.fromkeys(first + list(lib_order)):
+        adapter = adapters.get(lib)
+        if adapter is not None and adapter.inject_runner:
+            return lib, _runner_name(adapter.inject_runner)
+    return None
+
+
+def inject_probe_sources(runner: str) -> str:
+    return "--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.%s" % _runner_name(runner)
+
+
+def invoke_rx(lib: str):
+    """주입 러너 완료 줄 `BBTG_INVOKE target=<lib>:<task> result=OK|ERROR …` (접두는 대상 lib — DbJobEnv.invokeSpec 과 같은 규칙)."""
+    return re.compile(r"BBTG_INVOKE target=%s:\S* result=(OK|ERROR)\b(.*)" % re.escape(lib))
+
+
 def run_build_override(a, project_dir: Path) -> None:
-    """2차 오버라이드 4종 + DbJobInvokeRunner + 3a ListenerIsolationConfig → docker/bbtg-override/override.jar (REQ-349).
-    DbJobInvokeRunner 는 db-scheduler·Jackson 을 리플렉션으로만 쓰므로 classpath 에 없어도 컴파일된다. javac 실패는 로그 마지막 40줄 + exit 3."""
+    """2차 오버라이드 4종 + 등록 어댑터의 주입 러너(inject_runner) + 3a ListenerIsolationConfig → docker/bbtg-override/override.jar (REQ-349).
+    주입 러너는 스케줄러·Jackson 을 리플렉션으로만 쓰므로 classpath 에 없어도 컴파일된다. javac 실패는 로그 마지막 40줄 + exit 3."""
     build = detect_build_system(project_dir)
     if find_app_jar(project_dir) is None:
         fail("빌드 산출물 jar 없음(target/*.jar 또는 build/libs/*.jar) — 먼저 패키징하세요: %s" % " ".join(package_command(build)))
@@ -897,12 +929,12 @@ def run_build_override(a, project_dir: Path) -> None:
     if release > major:
         fail("--release %d 이 호스트 javac %d 보다 높습니다 — 더 새 JDK 를 지정하세요" % (release, major))
     try:
-        out = build_override(project_dir, build, release, javac, extra_sources=DBJOB_OVERRIDE_SOURCES)
+        out = build_override(project_dir, build, release, javac, extra_sources=dbjob_override_sources())
     except OverrideBuildError as exc:
         fail("\n".join(str(exc).splitlines()[-BUILD_LOG_LINES:]))
     with zipfile.ZipFile(out) as z:
         classes = sorted(n for n in z.namelist() if n.endswith(".class") and "$" not in n)
-    print("  ✅ override.jar (javac --release %d, 2차 오버라이드 + DbJobInvokeRunner + ListenerIsolationConfig): %s" % (release, out))
+    print("  ✅ override.jar (javac --release %d, 2차 오버라이드 + 주입 러너 + ListenerIsolationConfig): %s" % (release, out))
     for n in classes:
         print("     %s" % n)
 
@@ -1090,9 +1122,15 @@ class _ProbeRun:
 
         # ⑤ 주입 (Boot 레이아웃 + override.jar)
         if boot and run_inject:
-            entry = services[INJECT_SERVICE].get("entrypoint") or []
-            r["launcher_class"] = entry[-1] if entry else None
-            self._probe_inject(probe_url, sargs, a.ready_timeout + 60)
+            plan = inject_probe_plan(lib_order, adapters, self.maps)
+            if plan is None:
+                if inject_needed:
+                    raise _StepError("inject", "주입 대상이 있는데 inject_runner 를 가진 어댑터가 없음 (%s)" % ", ".join(lib_order))
+                self.extra["injection_skipped"] = "inject_runner 를 가진 어댑터 없음 (%s)" % ", ".join(lib_order)
+            else:
+                entry = services[INJECT_SERVICE].get("entrypoint") or []
+                r["launcher_class"] = entry[-1] if entry else None
+                self._probe_inject(probe_url, sargs, a.ready_timeout + 60, *plan)
 
     @staticmethod
     def _q_for(dialect: str, name: str) -> str:
@@ -1240,16 +1278,17 @@ class _ProbeRun:
                 raise _NudgeError("%ds 안에 종단 상태에 이르지 않음 (트리거 SQL 이 먹지 않았거나 스케줄러가 대상을 집지 못함)" % self.a.ready_timeout)
             time.sleep(self.poll)
 
-    def _probe_inject(self, probe_url: str, sargs: list, timeout: int) -> None:
-        """⑤ dbjob-isolated 를 block-only + probe=json 으로 기동 → BBTG_INVOKE 줄·exit 0 (injection_override_ok), json=bean|class (injection_json_ok)."""
+    def _probe_inject(self, probe_url: str, sargs: list, timeout: int, lib: str, runner: str) -> None:
+        """⑤ dbjob-isolated 를 block-only + probe=json 으로 기동 → BBTG_INVOKE 줄·exit 0 (injection_override_ok), json=bean|class (injection_json_ok).
+        sources 의 러너와 결과 줄 접두는 대상 어댑터의 inject_runner·lib 에서 온다(inject_probe_plan)."""
         r = self.result
         cmd = self.base + ["run", "--name", self.names["iso"], "--label", "bbtg.run=%s" % self.run_id, INJECT_SERVICE,
-                           "--spring.main.sources=io.bbtg.override.BbtgOverrideConfig,io.bbtg.override.DbJobInvokeRunner",
+                           inject_probe_sources(runner),
                            "--bbtg.invoke.mode=block-only", "--bbtg.dbjob.probe=json", "--bbtg.dbjob.task=probe",
                            "--spring.datasource.url=" + probe_url] + sargs
         p = self.run(cmd, timeout=timeout)
         out = (p.stdout or "") + (p.stderr or "")
-        line = _INVOKE_RX.search(out)
+        line = invoke_rx(lib).search(out)
         exc = _EXC_RX.search(line.group(2)) if line else None
         json_kind = _JSON_KIND_RX.search(line.group(2)) if line else None
         if line and line.group(1) == "OK" and p.returncode == 0:

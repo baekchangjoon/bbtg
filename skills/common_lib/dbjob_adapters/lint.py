@@ -1,6 +1,7 @@
 """어댑터 격리 lint(REQ-303, spec §4.5).
 
-판정기·실행기·DbJobEnv·지시서 본문에 어댑터의 테이블 이름, prop_keys 값, 상태 값, trigger_kinds 값이 나오면 위반이다.
+판정기·실행기·DbJobEnv·지시서 본문에 어댑터의 테이블 이름, prop_keys 값, 상태 값, trigger_kinds 값, inject_runner(주입 러너 클래스 이름)가
+나오면 위반이다.
 마스킹: .py·.java 는 주석, .md 는 ```text 펜스 블록(예시)만 지운다. 아직 없는 대상 파일은 건너뛴다(L5).
 """
 from __future__ import annotations
@@ -20,6 +21,8 @@ def forbidden_tokens(adapter_classes):
         a = cls()
         m = a.meta({})
         toks |= set(m["tables"].values()) | set(m["states"].values()) | set(a.prop_keys.values()) | set(a.trigger_kinds)
+        if a.inject_runner:                              # 구체 주입 러너 클래스 이름 — 실행기·DbJobEnv 는 어댑터 inject_runner 로만 얻는다
+            toks.add(a.inject_runner)
     return {t for t in toks if len(t) >= 4}              # 'DONE' 같은 짧은 일반어 오탐 방지 하한
 
 

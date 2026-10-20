@@ -53,7 +53,7 @@ prepare-test-env → inspect-batch --list + 잠정 --dbjob → 패키징 → run
    python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --dbjob <lib>:<id>
    ```
 3. **패키징**: `mvn -q -DskipTests package`(Gradle이면 `bootJar`). 실행기는 `docker/Dockerfile`의 fat JAR를 전제한다.
-4. **run-dbjob-tests --build-override**: 주입 대상(`trigger.path == inject`)이 있거나 1·2·3a 실행기와 함께 쓰는 혼합 실행이면 실행한다. `docker/bbtg-override/override.jar`를 만든다(2차 4종과 `DbJobInvokeRunner`, 3a 소스가 있으면 `ListenerIsolationConfig` 포함). `javac`가 실패하면 로그 마지막 40줄과 함께 exit 3이다.
+4. **run-dbjob-tests --build-override**: 주입 대상(`trigger.path == inject`)이 있거나 1·2·3a 실행기와 함께 쓰는 혼합 실행이면 실행한다. `docker/bbtg-override/override.jar`를 만든다(2차 4종과 등록 어댑터가 지정한 주입 러너(`inject_runner`), 3a 소스가 있으면 `ListenerIsolationConfig` 포함). 러너 목록은 어댑터 레지스트리에서 오므로 실행기는 러너 이름을 모른다. `javac`가 실패하면 로그 마지막 40줄과 함께 exit 3이다.
    ```bash
    python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-dbjob-tests/cli.py \
      --project-dir . --docker-compose docker/docker-compose.yml --project-name bbtg-gen-dbjob \
@@ -74,7 +74,7 @@ prepare-test-env → inspect-batch --list + 잠정 --dbjob → 패키징 → run
    junit.jupiter.execution.parallel.config.strategy=fixed
    junit.jupiter.execution.parallel.config.fixed.parallelism=4
    ```
-8. 1·2·3a와 함께 쓰는 프로젝트면 **`run-dbjob-tests --build-override`를 가장 마지막에** 실행한다. 앞선 실행기의 `override.jar`에는 `DbJobInvokeRunner`가 없다.
+8. 1·2·3a와 함께 쓰는 프로젝트면 **`run-dbjob-tests --build-override`를 가장 마지막에** 실행한다. 앞선 실행기의 `override.jar`에는 주입 러너(`inject_runner`)가 없다.
 
 ## D0: inspect-batch 재판정
 
@@ -197,7 +197,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind dbjob \
 | `skills/generate-dbjob-tests/templates/` | `DbJobEnv.java`, `DbJobAdapter.java`, `JavaSerial.java` | 항상 |
 | `skills/generate-dbjob-tests/templates/` | 어댑터 `.java` | **진입점들의 `adapter_java_class`에 해당하는 어댑터만 복사한다.** 대상 진입점들의 batch-map에서 `adapter_java_class` 값을 모아 중복을 없애고, 이름이 같은 `<값>.java` 파일만 복사한다. 쓰지 않는 어댑터를 복사하지 않는다 |
 
-`skills/generate-dbjob-tests/templates/override/io/bbtg/override/DbJobInvokeRunner.java`(패키지 `io.bbtg.override`)는 테스트에 복사하지 않는다. `run-dbjob-tests --build-override`가 컴파일해 `override.jar`에 넣는다. `selftest_support` 아래 파일(진단·가짜 어댑터용)은 복사하지 않는다. 진단 테스트가 필요한 경우를 빼고 `blackbox/diagnostic/`을 만들지 않는다.
+주입 러너 소스 `skills/generate-dbjob-tests/templates/override/io/bbtg/override/<inject_runner>.java`(패키지 `io.bbtg.override`, 이름은 어댑터 `inject_runner` 값)는 테스트에 복사하지 않는다. `run-dbjob-tests --build-override`가 컴파일해 `override.jar`에 넣는다. `selftest_support` 아래 파일(진단·가짜 어댑터용)은 복사하지 않는다. 진단 테스트가 필요한 경우를 빼고 `blackbox/diagnostic/`을 만들지 않는다.
 
 batch-map 디렉터리는 한 곳으로 유지한다. 다른 라이브러리의 동거 잡을 주차할 때 `DbJobEnv`가 같은 디렉터리의 그 라이브러리 batch-map을 읽는다(`test.dbjob.batch-map-dir`, 기본 `.bbtg/artifacts/batch-map`).
 
@@ -311,7 +311,7 @@ void injectSuccess_sendMail() throws Exception {
 }
 ```
 
-주입은 SUT 컨텍스트에 bbtg 빈 4개(2차 3개 + `DbJobInvokeRunner`)를 넣는 그레이박스 경로다. 이 사실을 사용자에게 알린다.
+주입은 SUT 컨텍스트에 bbtg 빈 4개(2차 3개 + 어댑터가 지정한 주입 러너 `inject_runner`)를 넣는 그레이박스 경로다. 이 사실을 사용자에게 알린다.
 
 **비진입점 잡 완료 대기(`awaitJobsDone`)**: 진입점이 아닌 잡(다른 코드가 enqueue한 잡)을 호출자 테스트가 기다려야 하면 `DbJobEnv.awaitJobsDone(db, stem, signatureContains, timeout)`을 쓴다. 서명이 일치하는 잡이 1건 이상 있고 모두 끝날 때까지 기다린다. 시한 안에 못 끝나고 서버가 꺼져 있을 가능성이 있으면 메시지에 해당 설정 이름이 붙는다. 서버 활성화는 사용자 compose 설정 몫이고 자동으로 바꾸지 않는다.
 

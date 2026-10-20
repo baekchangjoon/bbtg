@@ -770,6 +770,13 @@ for _bad in ('{"key":"x"', '{"key":"x","variant":"keep0","sql":"s","params":[],"
     except ValueError:
         check("REQ-302f: 음성 %s" % _bad[:20], "ValueError", "ValueError")
 check("REQ-303a: 격리 lint 0건", lint.scan(_REPO, registry.ADAPTERS), [])
+# 최종 리뷰 #1: 구체 주입 러너 클래스 이름도 금지 토큰 — 실행기·DbJobEnv·지시서가 러너를 하드코딩하면 lint 가 잡는다
+check("#1: inject_runner 값은 금지 토큰", ("DbJobInvokeRunner" in lint.forbidden_tokens(registry.ADAPTERS),
+      "FakeInvokeRunner" in lint.forbidden_tokens([fake_v1.FakeV1]), None in lint.forbidden_tokens(registry.ADAPTERS)), (True, True, False))
+with _tf.TemporaryDirectory() as _d:
+    _rr_repo = Path(_d); (_rr_repo / "skills/run-dbjob-tests").mkdir(parents=True)
+    (_rr_repo / "skills/run-dbjob-tests/cli.py").write_text('S = "io.bbtg.override.DbJobInvokeRunner"\n# DbJobInvokeRunner 주석은 통과\n', encoding="utf-8")
+    check("#1: 실행기의 러너 하드코딩은 lint 위반", lint.scan(_rr_repo, registry.ADAPTERS), [("skills/run-dbjob-tests/cli.py", 1, "DbJobInvokeRunner")])
 with _tf.TemporaryDirectory() as _d:
     _fake_repo = Path(_d); (_fake_repo / "skills/inspect-batch").mkdir(parents=True)
     (_fake_repo / "skills/inspect-batch/dbjob_judge.py").write_text('T = "scheduled_tasks"\n', encoding="utf-8")

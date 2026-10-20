@@ -7,7 +7,7 @@
 - 어댑터는 두 벌이다. 정적 분석과 실행기는 Python 어댑터(`skills/common_lib/dbjob_adapters/`)를, 테스트 JVM은 Java 어댑터(`skills/generate-dbjob-tests/templates/`)를 쓴다. 둘은 같은 SQL을 만들어야 하고, selftest가 이를 비교한다. 이 문서에서는 두 쪽 출력이 같다는 성질을 **parity**(일치)라고 부른다.
 - 용어: **nudge**(당기기)는 recurring 행의 다음 실행 시각을 고정 과거 시각으로 바꿔 스케줄러가 곧바로 가져가게 하는 트리거다. **주차**(parking)는 대상이 아닌 recurring 행의 다음 실행 시각을 먼 미래로 미뤄 테스트 중에 돌지 않게 하는 조작이다. **고착**(stuck)은 one-time 행이 실행 중 표시(`stuck_column`, db-scheduler의 `picked`)를 단 채 시한까지 풀리지 않는 상태다.
 - 현재 등록된 어댑터는 `jobrunr_v9`(JobRunr 9.x)와 `dbscheduler_v16`(db-scheduler 16.x)이다.
-- 판정기(`skills/inspect-batch/dbjob_judge.py`, `detect_dbjob.py`), 실행기(`skills/run-dbjob-tests/cli.py`), `DbJobEnv.java`, 생성 지시서(`skills/generate-dbjob-tests/SKILL.md`)에는 어댑터 값을 쓰지 않는다. 어댑터 값은 테이블 이름, 프로퍼티 키, 상태 값, 트리거 kind 문자열이다. `common_lib` selftest의 격리 lint가 이를 검사한다.
+- 판정기(`skills/inspect-batch/dbjob_judge.py`, `detect_dbjob.py`), 실행기(`skills/run-dbjob-tests/cli.py`), `DbJobEnv.java`, 생성 지시서(`skills/generate-dbjob-tests/SKILL.md`)에는 어댑터 값을 쓰지 않는다. 어댑터 값은 테이블 이름, 프로퍼티 키, 상태 값, 트리거 kind 문자열, 주입 러너 클래스 이름(`inject_runner`)이다. `common_lib` selftest의 격리 lint가 이를 검사한다.
 
 ## 어댑터 추가 가이드
 
@@ -21,6 +21,7 @@
 4. **(선택) 버전 변형 fixture를 추가한다.** `tests/validate-fixtures/dbjob-static/<짧은 이름>/pom.xml`처럼 버전만 다른 빌드 파일을 두고 `registry.select`의 정적 판정 케이스를 추가한다. 디렉터리 이름은 라이브러리 약어 + 버전 숫자다. 기존 예: `jr10/`(JobRunr 10.0.0, 범위 밖), `jr91/`(9.1.0, 미검증 마이너), `jr900/`(9.0.0, 빌드 값과 프로브 값 불일치). 케이스는 `skills/inspect-batch/selftest.py`의 `_dbjob(_ST / "jr10", "jobrunr:ver")` 호출처럼 추가한다.
 5. **런타임을 주장하려면 실측한다.** 실제 그 버전을 쓰는 앱으로 `run-dbjob-tests --probe-startup`을 통과시키고, 통과한 버전을 어댑터의 `verified`에 넣는다. 범위 밖 버전을 먼저 시험해 보려면 `inspect-batch --dbjob <lib>:<id> --adapter <lib>=<id>`와 `run-dbjob-tests --probe-startup --adapter <lib>=<id>`를 함께 쓴다.
 6. **고치지 않는 것**: `dbjob_judge.py`와 `detect_dbjob.py`의 판정 흐름, `run-dbjob-tests/cli.py`, `DbJobEnv.java`, `generate-dbjob-tests/SKILL.md`의 지시 단계. 이 파일들에 어댑터 값이 필요해 보이면, 그 값을 어댑터의 필드나 능력값으로 옮기라는 신호다.
+   새 버전이 다른 주입 API를 써서 러너가 바뀌어도 마찬가지다. 러너 소스를 `skills/generate-dbjob-tests/templates/override/io/bbtg/override/<러너>.java`로 두고 어댑터의 `inject_runner`(Java `hints().inject_runner`)에 그 이름을 쓰면 된다. 실행기는 `--build-override` 소스 목록을 `registry.ADAPTERS`의 `inject_runner`에서 모으고, 기동 프로브 ⑤는 대상 어댑터의 `inject_runner`로 `--spring.main.sources`를 만들며 결과 줄을 `BBTG_INVOKE target=<lib>:`로 읽는다. `DbJobEnv`도 같은 값으로 sources를 조립한다. 러너는 결과 줄 접두로 자기 어댑터의 `lib`를 써야 한다.
 
 ### 약속의 범위
 
@@ -60,9 +61,9 @@
 | `stuck_column` | one-time이 실행 중 상태에서 멈췄는지(고착) 볼 불리언 컬럼(선택) | `None` | 있음 |
 | `capabilities(kind)` | 판정기·실행기·`DbJobEnv`가 쓰는 능력 데이터(아래) | | |
 | `startup_fires_immediately(schedule)`, `trigger_steps(kind, schedule)` | 스케줄에 따라 달라지는 연산 | | |
-| `completion_state(kind, row, baseline, meta)` | 프로브가 쓰는 Python 쪽 최소 완료 해석 | | |
+| `completion_state(kind, row, baseline, meta)` | 프로브가 쓰는 Python 쪽 완료 해석. Java `interpret`와 같은 규칙이고, `common_lib` selftest가 같은 interpret 표를 두 쪽에 돌린다(미지원 kind·해석할 수 없는 값은 `ValueError`) | | |
 
-`meta`에는 `far_past`, `far_future`(프로브가 시각 컬럼 형을 보고 덮어쓴다), `states`, `instance_recurring`도 들어간다. 템플릿의 시각·상태 리터럴은 모두 여기서 온다.
+`meta`에는 `far_past`, `far_future`(프로브가 시각 컬럼 형을 보고 덮어쓴다), `states`, `instance_recurring`도 들어간다. 템플릿의 시각·상태 리터럴은 모두 여기서 온다. 이 값들은 SQL 문자열에 그대로 이어 붙으므로 `base.check_tables(meta)`가 테이블 이름과 함께 검사한다. 시각 리터럴은 `TIMESTAMP 'yyyy-mm-dd hh:mm:ss'` 꼴이어야 하고, 상태 값과 `instance_recurring`(`None` 허용)은 `^[A-Za-z0-9_]+$`여야 한다. 규칙 밖이면 `ValueError`다.
 
 `Capabilities`(`base.Capabilities`, `capabilities(kind)`의 반환값. Java 쪽은 같은 이름의 record이고 `to_json()` 키는 snake_case로 같다):
 
@@ -107,7 +108,7 @@ interface DbJobAdapter {
 
 - `Capabilities`는 `record Capabilities(String schedule, boolean retriggerableInSameInstance, boolean supportsInject, Map<String, Boolean> dataWritable, List<String> triggerSteps, String completionBaseline, String firstFailureMarker, boolean nonTargetProbe)`이다. 필드 뜻은 위 Python 표와 같다.
 - `startupFiresImmediately`·`triggerSteps`는 **default 메서드**다. 기동 즉시 발화하는 스케줄이 없는 어댑터는 구현하지 않아도 된다. 있는 어댑터(예: db-scheduler 고정 지연)는 `startupFiresImmediately`만 덮어쓰면 `triggerSteps`가 따라 바뀐다.
-- `IDENTIFIER`는 SQL에 넣을 테이블 식별자 규칙이다. `DbJobAdapter.checkTables(meta)`가 이 규칙 밖의 이름을 `IllegalArgumentException`으로 거부한다(fail-closed). Python 쪽은 `base.valid_identifier`가 같은 규칙이다. 새 어댑터의 `sqlTemplates`는 문자열을 만들기 전에 `checkTables`를 부른다.
+- `IDENTIFIER`는 SQL에 넣을 테이블 식별자 규칙이다. `DbJobAdapter.checkTables(meta)`가 이 규칙 밖의 이름을 `IllegalArgumentException`으로 거부한다(fail-closed). 같은 메서드가 `farPast`·`farFuture`(`TIMESTAMP_LITERAL`), 상태 값·`instanceRecurring`(`TOKEN`, `^[A-Za-z0-9_]+$`, `instanceRecurring`은 null 허용)도 검사한다. Python 쪽은 `base.check_tables`가 같은 규칙이다. 새 어댑터의 `sqlTemplates`는 문자열을 만들기 전에 `checkTables`를 부른다.
 
 - `Meta`는 batch-map의 `meta`에서 만든다. 어댑터는 테이블 이름을 상수로 갖지 않고 `Meta`에서 읽는다.
 - `DbJobEnv`는 batch-map의 `adapter_java_class`로 같은 패키지의 클래스를 찾아 쓴다. `DbJobEnv`에는 어댑터 이름도 라이브러리 이름도 없다.
@@ -146,7 +147,7 @@ interface DbJobAdapter {
 
 - **가짜 어댑터**: `skills/common_lib/selftest_support/fake_dbjob/`의 `fake_v1.py`, `fake_v2.py`, `fake_v3.py`. 가상 라이브러리 `fakesched`를 쓴다. selftest는 레지스트리에 이들을 런타임에 등록(`registry.register`)한 뒤 판정기(`inspect-batch --dbjob`)와 실행기(`run-dbjob-tests --dry-run`)가 가짜 어댑터의 값만으로 batch-map과 SQL을 만드는지, 실제 라이브러리 문자열이 한 번도 나오지 않는지 확인한다.
 - **의미론이 다른 가짜 어댑터**: `fake_v1`은 같은 인스턴스에서 recurring을 다시 당길 수 없고, `fake_v2`는 당길 수 있다. 같은 조건(스키마 격리 불가)에서 `fake_v1`은 `unsupported`, `fake_v2`는 `serialized`가 나온다. 판정 차이가 kind 이름이 아니라 능력값에서 온다는 증거다.
-- **격리 lint**(`skills/common_lib/dbjob_adapters/lint.py`): `dbjob_judge.py`, `detect_dbjob.py`, `run-dbjob-tests/cli.py`, `DbJobEnv.java`, `generate-dbjob-tests/SKILL.md`에서 등록된 모든 어댑터의 테이블 이름, `prop_keys` 값, 상태 값, `trigger_kinds` 값이 나오면 실패한다. `.py`·`.java`는 주석을, `.md`는 ` ```text ` 펜스 블록(예시)을 지운 뒤 검사한다. 지시서에 예시 값을 적어야 하면 ` ```text ` 블록 안에만 둔다.
+- **격리 lint**(`skills/common_lib/dbjob_adapters/lint.py`): `dbjob_judge.py`, `detect_dbjob.py`, `run-dbjob-tests/cli.py`, `DbJobEnv.java`, `generate-dbjob-tests/SKILL.md`에서 등록된 모든 어댑터의 테이블 이름, `prop_keys` 값, 상태 값, `trigger_kinds` 값, `inject_runner` 값이 나오면 실패한다. `.py`·`.java`는 주석을, `.md`는 ` ```text ` 펜스 블록(예시)을 지운 뒤 검사한다. 지시서에 예시 값을 적어야 하면 ` ```text ` 블록 안에만 둔다.
 
 ## 새 어댑터 확인 목록
 
