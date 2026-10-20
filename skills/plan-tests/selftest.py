@@ -1278,6 +1278,12 @@ check("REQ-532b: 기본 주기 ≤ 관측 창이면 주기 축소 케이스를 �
 _unit = pt.build_scheduled_plan(dict(_rbm, loop={"period": {"source": {"key": "app.heartbeat.period", "default": "120", "unit": "SECONDS"}, "literal_ms": None}}))
 check("REQ-532b: 주기 단위가 ms 가 아니면 주기 축소 케이스를 만들지 않는다 (Task 9 note)",
       ([c["id"] for c in _unit[0]], "periodShrink 생략" in _unit[1]), (["happyPath_run_observed"], True))
+_unit2 = pt.build_scheduled_plan(dict(_rbm, loop={"period": {"source": {"key": "app.heartbeat.period", "default": "300", "unit": "SECONDS"}, "literal_ms": None}}))
+check("REQ-532b: unit=SECONDS, default 300 → periodShrink 없음 + note 에 단위 명시",
+      ([c["id"] for c in _unit2[0]], "SECONDS" in _unit2[1]), (["happyPath_run_observed"], True))
+_unk = pt.build_scheduled_plan(dict(_rbm, loop={"period": {"source": {"key": "app.heartbeat.period-ms", "default": None}, "literal_ms": None}}))
+check("REQ-532b: 기본 주기를 모르면 note 가 None ms 대신 '기본 주기를 알 수 없음'",
+      ("기본 주기를 알 수 없음" in _unk[1], "None" in _unk[1]), (True, False))
 check("REQ-532b: 축소 값 < 기본 주기", int(_rc[1]["expected"]["period_override"].split("=")[1]) < 120000, True)
 _xml_bm = {"kind": "batch_job", "name": "archiveJob",
            "source_file": str(_SKILL_DIR.parent.parent / "tests/spring-batch-plain/src/main/resources/jobs/archive-job.xml"),

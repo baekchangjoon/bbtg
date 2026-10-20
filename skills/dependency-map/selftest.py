@@ -280,7 +280,7 @@ _r_maps = sorted((_r_out / "bm").glob("*.json"))
 _dmr2 = _sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "scheduled", "--batch-map", str(_r_maps[0]),
                  "--src-root", str(_FIX_R / "src/main/java"), "--output", str(_r_out / "dm")], capture_output=True, text=True) if _r_maps else None
 _r_text = "".join(f.read_text(encoding="utf-8") for f in sorted((_r_out / "dm").glob("*.md")))
-check("REQ-505b: resident 루트 라벨·테이블 노드", (_ibr.returncode, _dmr2.returncode if _dmr2 else None, "[Resident]" in _r_text, "[Table] HEARTBEAT" in _r_text),
+check("REQ-505b: resident 루트 라벨·테이블 노드", (_ibr.returncode, _dmr2.returncode if _dmr2 else None, "[Resident] 시작 시 루프" in _r_text, "[Table] HEARTBEAT" in _r_text),
       (0, 0, True, True))
 
 

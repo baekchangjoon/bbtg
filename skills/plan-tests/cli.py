@@ -1917,7 +1917,8 @@ def build_resident_plan(bm: dict) -> tuple:
         if period.get("unit") and str(period["unit"]).upper() != "MILLISECONDS":
             skip_note = "; periodShrink 생략: 주기 단위 %s 가 ms 가 아니라 축소 값을 ms 로 줄 수 없음" % period["unit"]
         elif default_ms is None or default_ms <= window * 1000:   # S-I3: 재정의 없이도 2회가 나오면 이 케이스는 실패할 수 없다
-            skip_note = "; periodShrink 생략: 기본 주기 %s ms 가 관측 창 %d ms 이하이거나 알 수 없음" % (default_ms, window * 1000)
+            skip_note = ("; periodShrink 생략: 기본 주기를 알 수 없음" if default_ms is None else
+                         "; periodShrink 생략: 기본 주기 %d ms 가 관측 창 %d ms 이하" % (default_ms, window * 1000))
         else:
             shrink = "--%s=%d" % (period["key"], window * 1000 // 4)
             cases.append({"id": "periodShrink_%s_twice" % short, "prefix": "periodShrink", "path": "property", "param": None,

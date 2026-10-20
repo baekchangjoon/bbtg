@@ -438,6 +438,13 @@ _rgd = Path(tempfile.mkdtemp())
 (_rgd / ".bbtg/artifacts/batch-map/heartbeat-runner-run.json").write_text(json.dumps({"kind": "resident_loop", "observe": {
     "target": {"kind": "db_write", "table": "outbox", "access": "update", "predicate": "status = 'SENT'"}}}), encoding="utf-8")
 _rg = dtd.resident_observe_guidance("resident com.example.resident.loop.HeartbeatRunner#run", str(_rgd))
+(_rgd / ".bbtg/artifacts/batch-map/heartbeat-runner-run.json").write_text(json.dumps({"kind": "resident_loop", "observe": {
+    "target": {"kind": "db_write", "table": "outbox", "access": "insert+update", "predicate": None}}}), encoding="utf-8")
+_rg2 = dtd.resident_observe_guidance("resident com.example.resident.loop.HeartbeatRunner#run", str(_rgd))
+check("REQ-505b: 결합 access(insert+update)·predicate 없음 → 'None' 미출력, update 규칙",
+      ("None" in _rg2["rule"], "갱신" in _rg2["rule"]), (False, True))
+(_rgd / ".bbtg/artifacts/batch-map/heartbeat-runner-run.json").write_text(json.dumps({"kind": "resident_loop", "observe": {
+    "target": {"kind": "db_write", "table": "outbox", "access": "update", "predicate": "status = 'SENT'"}}}), encoding="utf-8")
 check("REQ-505b: resident 관측 대상 테이블에 기준 데이터 규칙", (_rg["target"]["table"], "status = 'SENT'" in _rg["rule"]), ("outbox", True))
 
 

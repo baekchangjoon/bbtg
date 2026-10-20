@@ -617,8 +617,9 @@ def resident_observe_guidance(entry: str, project_root: str) -> dict:
             target = (json.loads(path.read_text(encoding="utf-8")).get("observe") or {}).get("target") or {}
         except (OSError, ValueError):
             target = {}
-    if target.get("kind") == "db_write" and target.get("access") == "update":
-        rule = "%s 에 갱신 대상 행을 setup 으로 넣되 '%s' 를 만족하지 않게 둔다 (효과 = 그 조건을 만족하는 행 수 증가)" % (target.get("table"), target.get("predicate"))
+    if target.get("kind") == "db_write" and "update" in (target.get("access") or ""):
+        cond = ("'%s' 를 만족하지 않게" % target["predicate"]) if target.get("predicate") else "갱신 후 상태가 아닌 값으로"
+        rule = "%s 에 갱신 대상 행을 setup 으로 넣되 %s 둔다 (효과 = 갱신된 행 수 증가)" % (target.get("table"), cond)
     elif target.get("kind") == "db_write":
         rule = "%s 는 비워 두거나 기준 행만 둔다 (효과 = INSERT 행 수 증가, 기동 직전 기준값과 비교)" % target.get("table")
     else:
