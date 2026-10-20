@@ -1,0 +1,23 @@
+{
+  "class": "ChainJobs",
+  "package": "com.example.dbjob.jobs",
+  "files_analyzed": [
+    {
+      "class": "ChainJobs",
+      "file": "src/main/java/com/example/dbjob/jobs/ChainJobs.java",
+      "depth": 0,
+      "external_calls_found": 0
+    },
+    {
+      "class": "ChainService",
+      "file": "src/main/java/com/example/dbjob/service/ChainService.java",
+      "depth": 1,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 1,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [],
+  "method_filter": "kickoff"
+}

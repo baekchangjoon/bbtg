@@ -88,7 +88,7 @@ SELECT state, CASE WHEN jobAsJson LIKE '%FailedState%' THEN 1 ELSE 0 END AS fail
 `RecurringTask`는 스케줄러 시작 시 `task_instance='recurring'` 행이 없으면 넣는다. 성공하면 `execution_time`을 다음 시각으로, `last_success`를 지금으로, `consecutive_failures`를 0으로 갱신한다. 실패하면(`OnFailureReschedule`) `last_failure`와 `consecutive_failures + 1`을 쓰고 다음 시각으로 미룬다.
 
 ```sql
--- targetRow / completionProbe (같은 문)
+-- targetRow (completionProbe 는 아래 one-time 절의 문 — task_instance 바인딩, execution_time 열 추가, Task 17)
 SELECT picked, last_success, last_failure, consecutive_failures FROM <tasks> WHERE task_name = ? AND task_instance = 'recurring'
 -- nudge
 UPDATE <tasks> SET execution_time = TIMESTAMP '2000-01-01 00:00:00' WHERE task_name = ? AND task_instance = 'recurring' AND picked = FALSE
@@ -105,7 +105,8 @@ UPDATE <tasks> SET execution_time = TIMESTAMP '2000-01-01 00:00:00' WHERE task_n
 -- picked 는 FALSE 리터럴 — PostgreSQL BOOLEAN 컬럼과 MySQL tinyint(1) 모두에서 동작, version·consecutive_failures 는 정수)
 INSERT INTO <tasks> (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures) VALUES (?, ?, ?, TIMESTAMP '2000-01-01 00:00:00', FALSE, 1, 0)
 -- completionProbe (recurring 과 같은 문 — 어댑터 키 하나, 종류별 해석은 interpret(kind, …))
-SELECT picked, last_success, last_failure, consecutive_failures FROM <tasks> WHERE task_name = ? AND task_instance = ?
+SELECT picked, last_success, last_failure, consecutive_failures, execution_time FROM <tasks> WHERE task_name = ? AND task_instance = ?
+-- execution_time 은 판정에 쓰지 않는다 — 테스트가 완료 결과 행(Completion.row())으로 재주차·다음 실행 시각을 양성 단언한다(REQ-373c·d, Task 17)
 -- cleanupOneTime (teardown — 실패한 one-time 은 OnFailureRetryLater 로 행이 남는다)
 DELETE FROM <tasks> WHERE task_name = ? AND task_instance = ? AND picked = FALSE
 ```
@@ -579,6 +580,7 @@ batch-map 예시(공유 상관 one-time):
 | `static InvokeLauncher.Result invoke(String tid, String stem, TestSchema s, String dataJson, Duration timeout)` | §2.3 |
 | `static void awaitJobsDone(SchemaDb db, String stem, String signatureContains, Duration timeout)` | §6.4 헬퍼 |
 | `static byte[] json(String literal)` | UTF-8 |
+| `static byte[] data(String stem, String jsonLiteral, Serializable jdkValue)` | batch-map `data.encoding`에 따라 `json` → JSON 리터럴 UTF-8, `java_builtin` → `JavaSerial.of`, `void` → `null`. 직렬화기가 프로필에 묶인 진입점의 고정 테스트가 기본·json 프로필 모두에서 돌게 한다(E2E-D5·D6, Task 17) |
 | `Completion`: `succeeded()`, `failed()`, `state()`, `row()` | |
 
 **케이스 목록**(`plan-tests --entry-kind dbjob`):

@@ -1,0 +1,7 @@
+# 고정 산출물의 .bbtg/(batch-map·test-env·test-plan 등)는 E2E 입력이라 추적한다 — 루트 .gitignore 의 .bbtg/ 를 되돌린다(3a 교훈: clean clone 에서 D1 이 깨지지 않게)
+!.bbtg/
+!.bbtg/**
+# 실행 산출물은 추적하지 않는다
+.bbtg/artifacts/batch-runs/
+docker/jacoco-agent/
+docker/jacoco-output/

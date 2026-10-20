@@ -1,0 +1,23 @@
+{
+  "class": "SettlementJobs",
+  "package": "com.example.dbjob.jobs",
+  "files_analyzed": [
+    {
+      "class": "SettlementJobs",
+      "file": "src/main/java/com/example/dbjob/jobs/SettlementJobs.java",
+      "depth": 0,
+      "external_calls_found": 0
+    },
+    {
+      "class": "SettlementService",
+      "file": "src/main/java/com/example/dbjob/service/SettlementService.java",
+      "depth": 1,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 1,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [],
+  "method_filter": "settleDaily"
+}

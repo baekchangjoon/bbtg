@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "project_root": "${WORK_DIR}/gen/dbjob-app",
+  "base_package": "com.example.dbjob",
+  "test_roots": [],
+  "build": {
+    "system": "maven",
+    "systems": [
+      "maven"
+    ],
+    "tasks": [
+      {
+        "name": "test",
+        "kind": "surefire",
+        "profile": null,
+        "source": "pom.xml",
+        "include_tags": [],
+        "exclude_tags": [],
+        "include_patterns": [],
+        "exclude_patterns": [],
+        "id": "maven:test"
+      }
+    ],
+    "warnings": []
+  },
+  "conventions": {
+    "class_suffixes": {},
+    "tags": {},
+    "blackbox": null
+  },
+  "support_classes": [],
+  "test_classes": [],
+  "endpoint_coverage": {},
+  "environment_warnings": [],
+  "warnings": [],
+  "query": {
+    "requested": "dbjob dbscheduler:rebuild-cache",
+    "canonical": "dbjob dbscheduler:rebuild-cache",
+    "existing": [],
+    "covered_signatures": [],
+    "support_class_recommendation": null,
+    "support_class_note": null,
+    "convention_requirement": null,
+    "verdict": "no_existing_coverage"
+  }
+}

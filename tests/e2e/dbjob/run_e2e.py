@@ -799,16 +799,16 @@ def adapter_immediate_initial(adapter_id="jobrunr_v9", raw="PT30S"):
 
 
 def case_d3(ws):   # REQ-330d, 331f, 336d, 371, 372, 404e (+ D15 REQ-343c)
-    mins = {SETTLE: 2, WEEKLY: 2, CHAIN: 1}
+    mins = {SETTLE: 2, WEEKLY: 3, CHAIN: 1}
     ok, ctx = run_group(ws, "E2E-D3", [SETTLE, WEEKLY, CHAIN], mins)
     r = ctx["results"]
-    miss_s = has_tests(r, SETTLE, ["success_settleDaily", "noTarget_settleDaily"])
+    miss_s = has_tests(r, SETTLE, ["success_jobrunrSettleDaily", "noTarget_jobrunrSettleDaily"])
     log(["REQ-371", "REQ-330d", "REQ-336d", "REQ-404e"], "E2E-D3", "settle-daily success + noTarget green (HEARTBEAT/CHAIN_LOG 0행, nonTargetActivity 0 은 테스트 안에서 단언)",
         "PASS" if ok and not miss_s else "FAIL missing=%s\n%s" % (miss_s, tail(ctx)))
-    miss_w = has_tests(r, WEEKLY, ["failure_weeklyReport", "externalDependencyError_weeklyReport_partner"])
-    log(["REQ-331f", "REQ-371"], "E2E-D3", "weekly-report 첫 실패 관측(@Job retries=2: SCHEDULED + FailedState) + externalDependencyError green",
+    miss_w = has_tests(r, WEEKLY, ["success_jobrunrWeeklyReport", "noTarget_jobrunrWeeklyReport", "externalDependencyError_jobrunrWeeklyReport_partner"])
+    log(["REQ-331f", "REQ-371"], "E2E-D3", "weekly-report success·noTarget + 첫 실패 관측(@Job retries=2: SCHEDULED + FailedState — externalDependencyError 테스트가 state=SCHEDULED 단언) green",
         "PASS" if ok and not miss_w else "FAIL missing=%s\n%s" % (miss_w, tail(ctx)))
-    miss_c = has_tests(r, CHAIN, ["success_chainKickoff"])
+    miss_c = has_tests(r, CHAIN, ["success_jobrunrChainKickoff"])
     log(["REQ-343c"], "E2E-D15", "chain-kickoff: awaitJobsDone(follow) SUCCEEDED 후 CHAIN_LOG 2행 green (D3 와 묶음 실행)",
         "PASS" if ok and not miss_c else "FAIL missing=%s\n%s" % (miss_c, tail(ctx)))
     short = [(x.get("tid"), (_ts(x["ended_at"]) - _ts(x["started_at"])).total_seconds()) for x in records_with(ctx["records"], "settle-daily")
@@ -827,13 +827,13 @@ def case_d3(ws):   # REQ-330d, 331f, 336d, 371, 372, 404e (+ D15 REQ-343c)
 
 
 def case_d4(ws):   # REQ-332, 336d, 337d, 373, 404e
-    ok, ctx = run_group(ws, "E2E-D4", [PURGE, PSYNC], {PURGE: 2, PSYNC: 2})
+    ok, ctx = run_group(ws, "E2E-D4", [PURGE, PSYNC], {PURGE: 2, PSYNC: 3})
     r = ctx["results"]
-    miss_p = has_tests(r, PURGE, ["success_purgeExpired", "noTarget_purgeExpired"])
+    miss_p = has_tests(r, PURGE, ["success_dbschedulerPurgeExpired", "noTarget_dbschedulerPurgeExpired"])
     log(["REQ-332", "REQ-373", "REQ-337d"], "E2E-D4", "purge-expired(nudge) success + noTarget green; execution_time == far_future 양성 + 3 x 3초 관찰은 테스트 안에서 단언",
         "PASS" if ok and not miss_p else "FAIL missing=%s\n%s" % (miss_p, tail(ctx)))
-    miss_s = has_tests(r, PSYNC, ["success_partnerSync", "failure_partnerSync"])
-    log(["REQ-332", "REQ-373", "REQ-404e"], "E2E-D4", "partner-sync(startup) success + failure green; execution_time >= 완료 시각 + 86400초 양성 단언",
+    miss_s = has_tests(r, PSYNC, ["success_dbschedulerPartnerSync", "noTarget_dbschedulerPartnerSync", "externalDependencyError_dbschedulerPartnerSync_rest"])
+    log(["REQ-332", "REQ-373", "REQ-404e"], "E2E-D4", "partner-sync(startup) success·noTarget + failure(externalDependencyError_rest, 파트너 5xx) green; execution_time >= 완료 시각 + 86400초 양성 단언",
         "PASS" if ok and not miss_s else "FAIL missing=%s\n%s" % (miss_s, tail(ctx)))
 
 
@@ -843,8 +843,8 @@ def case_d5(ws):   # REQ-333e, 346, 374
         log(["REQ-374"], "E2E-D5", "JUnit 병렬 사전 단언 (G1)", "FAIL 병렬 미설정 (junit.jupiter.execution.parallel.enabled != true) — 중첩 판정 생략")
         return
     for rep in (1, 2, 3):
-        ok, ctx = run_group(ws, "E2E-D5", [NOTIFY], {NOTIFY: 3})
-        miss = has_tests(ctx["results"], NOTIFY, ["success_notifyUser", "failure_notifyUser"])
+        ok, ctx = run_group(ws, "E2E-D5", [NOTIFY], {NOTIFY: 4})
+        miss = has_tests(ctx["results"], NOTIFY, ["success_dbschedulerNotifyUser", "failure_dbschedulerNotifyUser", "dataVariant_dbschedulerNotifyUser_empty", "dataVariant_dbschedulerNotifyUser_maxLength"])
         pairs = overlapping_pairs(records_with(ctx["records"], "notify-user"))
         log(["REQ-333e", "REQ-346", "REQ-374"], "E2E-D5", "rep %d/3: notify-user success/failure/dataVariant green (failure 의 consecutive_failures=1, teardown 뒤 행 0, 교차 오염 0 은 테스트 안에서 단언)" % rep,
             "PASS" if ok and not miss else "FAIL missing=%s\n%s" % (miss, tail(ctx)))
@@ -881,8 +881,8 @@ def case_d7(ws):   # REQ-341d, 341f, 349, 376
     b = run_dbjob_tests(ws, "", ["--build-override"])
     jar = ws / "docker/bbtg-override/override.jar"
     log(["REQ-349"], "E2E-D7", "--build-override: override.jar 생성", "PASS" if b.returncode == 0 and jar.exists() else "FAIL rc=%s\n%s" % (b.returncode, (b.stdout + b.stderr)[-1200:]))
-    ok, ctx = run_group(ws, "E2E-D7", [MAIL], {MAIL: 2})
-    miss = has_tests(ctx["results"], MAIL, ["injectSuccess_sendMail", "injectFailure_sendMail"])
+    ok, ctx = run_group(ws, "E2E-D7", [MAIL], {MAIL: 4})
+    miss = has_tests(ctx["results"], MAIL, ["injectSuccess_dbschedulerSendMail", "injectFailure_dbschedulerSendMail"])
     log(["REQ-341d", "REQ-341f", "REQ-376"], "E2E-D7", "주입 폴백: injectSuccess(MAIL_LOG SENT) + injectFailure(WireMock 5xx -> TaskFailed, exit 1) green, EXPIRING_ITEM 불변은 테스트 안에서 단언",
         "PASS" if ok and not miss else "FAIL missing=%s\n%s" % (miss, tail(ctx)))
     bad = forbidden_invoke_lines([ctx["out"]] + surefire_texts(ws))

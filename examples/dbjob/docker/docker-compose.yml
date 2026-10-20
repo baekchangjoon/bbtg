@@ -1,0 +1,26 @@
+services:
+  db:
+    image: mysql:8
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--max-connections=300", "--default-time-zone=+00:00"]
+    environment: { MYSQL_ROOT_PASSWORD: root_pass, MYSQL_DATABASE: "dbjobdb", MYSQL_USER: "dbjob_user", MYSQL_PASSWORD: "dbjob_pass" }
+    ports: ["13307:3306"]
+    volumes: ["./init-db:/docker-entrypoint-initdb.d:ro"]
+    healthcheck: { test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-udbjob_user", "-pdbjob_pass"], interval: 3s, timeout: 3s, retries: 60 }
+  wiremock:
+    image: wiremock/wiremock:3.5.4
+    ports: ["9091:8080"]
+  dbjob:                 # 공유 SUT + 테스트별 DB 경로 인스턴스 - 원래 entrypoint (참 블랙박스)
+    build: { context: .., dockerfile: docker/Dockerfile }
+    profiles: [dbjob]
+    depends_on: { db: { condition: service_healthy } }
+    environment: { TZ: UTC, SPRING_DATASOURCE_URL: "jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC", SPRING_DATASOURCE_USERNAME: "dbjob_user", SPRING_DATASOURCE_PASSWORD: "dbjob_pass", APP_PARTNER_BASE_URL: "http://wiremock:8080", JAVA_TOOL_OPTIONS: "${JAVA_TOOL_OPTIONS:-}" }
+    volumes: [ "./jacoco-agent:/jacoco", "./jacoco-output:/jacoco-output" ]
+    entrypoint: ["java", "-jar", "/app/app.jar"]
+  dbjob-isolated:        # 주입 대상 전용 - PropertiesLauncher + /bbtg 오버라이드 (그레이박스)
+    build: { context: .., dockerfile: docker/Dockerfile }
+    profiles: [dbjob]
+    depends_on: { db: { condition: service_healthy } }
+    restart: "no"
+    environment: { TZ: UTC, SPRING_DATASOURCE_URL: "jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC", SPRING_DATASOURCE_USERNAME: "dbjob_user", SPRING_DATASOURCE_PASSWORD: "dbjob_pass", APP_PARTNER_BASE_URL: "http://wiremock:8080", JAVA_TOOL_OPTIONS: "${JAVA_TOOL_OPTIONS:-}" }
+    volumes: [ "./jacoco-agent:/jacoco", "./jacoco-output:/jacoco-output", "./bbtg-override:/bbtg:ro" ]
+    entrypoint: ["java", "-cp", "/app/app.jar", "-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib", "org.springframework.boot.loader.launch.PropertiesLauncher"]

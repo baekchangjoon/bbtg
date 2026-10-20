@@ -1,0 +1,105 @@
+{
+  "entry_points": [
+    {
+      "kind": "db_job",
+      "name": "jobrunr:chain-kickoff",
+      "lib": "jobrunr",
+      "adapter": "jobrunr_v9",
+      "trigger.kind": "jobrunr.recurring",
+      "trigger.path": "db",
+      "isolation.mode": "isolated_instance",
+      "generation": "supported"
+    },
+    {
+      "kind": "db_job",
+      "name": "jobrunr:heartbeat",
+      "lib": "jobrunr",
+      "adapter": "jobrunr_v9",
+      "trigger.kind": "jobrunr.recurring",
+      "trigger.path": "unsupported",
+      "isolation.mode": null,
+      "generation": "unsupported"
+    },
+    {
+      "kind": "db_job",
+      "name": "jobrunr:weekly-report",
+      "lib": "jobrunr",
+      "adapter": "jobrunr_v9",
+      "trigger.kind": "jobrunr.recurring",
+      "trigger.path": "db",
+      "isolation.mode": "isolated_instance",
+      "generation": "supported"
+    },
+    {
+      "kind": "db_job",
+      "name": "jobrunr:settle-daily",
+      "lib": "jobrunr",
+      "adapter": "jobrunr_v9",
+      "trigger.kind": "jobrunr.recurring",
+      "trigger.path": "db",
+      "isolation.mode": "isolated_instance",
+      "generation": "supported"
+    },
+    {
+      "kind": "db_job",
+      "name": "dbscheduler:notify-user",
+      "lib": "dbscheduler",
+      "adapter": "dbscheduler_v16",
+      "trigger.kind": "dbscheduler.onetime",
+      "trigger.path": "db",
+      "isolation.mode": "shared_correlated",
+      "generation": "supported"
+    },
+    {
+      "kind": "db_job",
+      "name": "dbscheduler:partner-sync",
+      "lib": "dbscheduler",
+      "adapter": "dbscheduler_v16",
+      "trigger.kind": "dbscheduler.recurring",
+      "trigger.path": "db",
+      "isolation.mode": "isolated_instance",
+      "generation": "supported"
+    },
+    {
+      "kind": "db_job",
+      "name": "dbscheduler:purge-expired",
+      "lib": "dbscheduler",
+      "adapter": "dbscheduler_v16",
+      "trigger.kind": "dbscheduler.recurring",
+      "trigger.path": "db",
+      "isolation.mode": "isolated_instance",
+      "generation": "supported"
+    },
+    {
+      "kind": "db_job",
+      "name": "dbscheduler:rebuild-cache",
+      "lib": "dbscheduler",
+      "adapter": "dbscheduler_v16",
+      "trigger.kind": "dbscheduler.onetime",
+      "trigger.path": "db",
+      "isolation.mode": "isolated_instance",
+      "generation": "supported"
+    },
+    {
+      "kind": "db_job",
+      "name": "dbscheduler:send-mail",
+      "lib": "dbscheduler",
+      "adapter": "dbscheduler_v16",
+      "trigger.kind": "dbscheduler.onetime",
+      "trigger.path": "unsupported",
+      "isolation.mode": null,
+      "generation": "unsupported"
+    }
+  ],
+  "kinds": {
+    "batch_job": 0,
+    "runner": 0,
+    "scheduled_method": 0,
+    "quartz_job": 0,
+    "db_job": 9
+  },
+  "warnings": [
+    "동거 하드코딩 잡 jobrunr:heartbeat 이 관측 창(640s) 안에 발화할 수 있음(window_risk) — 대상 테이블과 겹치지 않아 진행",
+    "injection 미판정 — dbjob-startup.json 없음(`run-dbjob-tests --probe-startup` 필요)"
+  ]
+}

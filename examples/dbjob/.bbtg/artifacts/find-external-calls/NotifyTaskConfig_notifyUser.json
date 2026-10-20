@@ -1,0 +1,17 @@
+{
+  "class": "NotifyTaskConfig",
+  "package": "com.example.dbjob.tasks",
+  "files_analyzed": [
+    {
+      "class": "NotifyTaskConfig",
+      "file": "src/main/java/com/example/dbjob/tasks/NotifyTaskConfig.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [],
+  "method_filter": "notifyUser"
+}

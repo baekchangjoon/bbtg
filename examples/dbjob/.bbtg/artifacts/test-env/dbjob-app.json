@@ -1,0 +1,140 @@
+{
+  "project": {
+    "name": "dbjob-app",
+    "build_system": "maven",
+    "java_version": "17",
+    "packaging": "jar",
+    "final_name": "dbjob-app",
+    "version": "1.0.0-SNAPSHOT",
+    "artifact_file": "dbjob-app-1.0.0-SNAPSHOT.jar",
+    "artifact_dir": "target"
+  },
+  "framework": {
+    "core": "spring-boot"
+  },
+  "server": {
+    "start_cmd": "mvn spring-boot:run",
+    "type": "spring-boot",
+    "port": 8080,
+    "url": "http://localhost:8080"
+  },
+  "context_path": null,
+  "database": {
+    "type": "mysql",
+    "url": "jdbc:mysql://localhost:13307/dbjobdb?connectionTimeZone=UTC",
+    "username": "dbjob_user",
+    "password": "dbjob_pass",
+    "driver_class_name": null,
+    "ddl_files": [
+      "db/04-dbscheduler-mysql.sql",
+      "db/init-schema.sql"
+    ]
+  },
+  "brokers": [],
+  "batch": {
+    "present": false
+  },
+  "wiremock_ports": [],
+  "existing_infra": {
+    "docker_compose": null,
+    "dockerfile": null,
+    "init_db_dir": "docker/init-db"
+  },
+  "jacoco": {
+    "base_package": "com.example.dbjob",
+    "includes": "com.example.dbjob.*",
+    "exec_path": "jacoco-output/jacoco.exec",
+    "agent_mount": "/jacoco/jacocoagent.jar",
+    "output_mount": "/jacoco-output",
+    "env_var": "JAVA_TOOL_OPTIONS",
+    "note": "docker-compose에서 app 서비스에 JAVA_TOOL_OPTIONS로 agent 주입, volume으로 exec 파일 추출"
+  },
+  "otel": {
+    "purpose": "병렬 테스트 시 WireMock stub을 W3C baggage(tid)로 격리하기 위한 OTEL Java Agent",
+    "agent_version": "2.12.0",
+    "agent_source": "https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.12.0/opentelemetry-javaagent.jar",
+    "agent_target_path": "target/otel-agent/opentelemetry-javaagent.jar",
+    "container_path": "/app/opentelemetry-javaagent.jar",
+    "javaagent_option": "-javaagent:/app/opentelemetry-javaagent.jar",
+    "env": {
+      "OTEL_TRACES_EXPORTER": "none",
+      "OTEL_METRICS_EXPORTER": "none",
+      "OTEL_LOGS_EXPORTER": "none",
+      "OTEL_PROPAGATORS": "tracecontext,baggage"
+    },
+    "note": "Dockerfile에서 COPY로 이미지에 포함하고, docker-compose app 서비스 JAVA_TOOL_OPTIONS에 -javaagent로 주입한다. exporter는 none(테스트 전용), baggage propagator로 tid를 외부 연동 호출에 전파한다(generate-tests.md Step 3-C 참조)."
+  },
+  "docker_compose": {
+    "files_to_generate": [
+      "docker/Dockerfile",
+      "docker/docker-compose.yml",
+      "docker/docker-compose.coverage.yml",
+      "docker/init-db/"
+    ],
+    "services": [
+      "app",
+      "mysql",
+      "wiremock",
+      "dbjob",
+      "dbjob-isolated"
+    ],
+    "note": "모든 서비스를 docker-compose로 관리. app은 Dockerfile로 빌드한다. app 서비스에는 OTEL Java Agent(-javaagent) + OTEL_* env를 포함하고, coverage override(docker-compose.coverage.yml)에서는 OTEL + JaCoCo 이중 agent를 주입한다."
+  },
+  "analysis_meta": {
+    "timestamp": "2026-10-19T23:47:55Z"
+  },
+  "dbjob": {
+    "present": true,
+    "libs": [
+      {
+        "lib": "jobrunr",
+        "version": "9.0.1",
+        "adapter": "jobrunr_v9"
+      },
+      {
+        "lib": "dbscheduler",
+        "version": "16.12.0",
+        "adapter": "dbscheduler_v16"
+      }
+    ],
+    "ddl": {
+      "strategy": "files",
+      "file": "docker/init-db/04-dbscheduler-mysql.sql",
+      "files": [
+        "docker/init-db/04-dbscheduler-mysql.sql"
+      ],
+      "per_lib": {
+        "jobrunr": "library_auto",
+        "dbscheduler": "files"
+      }
+    },
+    "datasource_separate": false,
+    "compose_services": [
+      "dbjob",
+      "dbjob-isolated"
+    ],
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher"
+  },
+  "compose_recipe": {
+    "services": {
+      "dbjob": "  dbjob:                 # 공유 SUT + 테스트별 DB 경로 인스턴스 - 원래 entrypoint (참 블랙박스)\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [dbjob]\n    depends_on: { db: { condition: service_healthy } }\n    environment: { TZ: UTC, SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC\", SPRING_DATASOURCE_USERNAME: \"dbjob_user\", SPRING_DATASOURCE_PASSWORD: \"dbjob_pass\", JAVA_TOOL_OPTIONS: \"${JAVA_TOOL_OPTIONS:-}\" }\n    volumes: [ \"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\" ]\n    entrypoint: [\"java\", \"-jar\", \"/app/app.jar\"]\n",
+      "dbjob-isolated": "  dbjob-isolated:        # 주입 대상 전용 - PropertiesLauncher + /bbtg 오버라이드 (그레이박스)\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [dbjob]\n    depends_on: { db: { condition: service_healthy } }\n    restart: \"no\"\n    environment: { TZ: UTC, SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC\", SPRING_DATASOURCE_USERNAME: \"dbjob_user\", SPRING_DATASOURCE_PASSWORD: \"dbjob_pass\", JAVA_TOOL_OPTIONS: \"${JAVA_TOOL_OPTIONS:-}\" }\n    volumes: [ \"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\", \"./bbtg-override:/bbtg:ro\" ]\n    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib\", \"org.springframework.boot.loader.launch.PropertiesLauncher\"]\n"
+    }
+  },
+  "recipes": {
+    "compose_dbjob": "services:\n  db:\n    image: mysql:8\n    command: [\"--character-set-server=utf8mb4\", \"--collation-server=utf8mb4_0900_ai_ci\", \"--max-connections=300\", \"--default-time-zone=+00:00\"]\n    environment: { MYSQL_ROOT_PASSWORD: root_pass, MYSQL_DATABASE: \"dbjobdb\", MYSQL_USER: \"dbjob_user\", MYSQL_PASSWORD: \"dbjob_pass\" }\n    ports: [\"13307:3306\"]\n    volumes: [\"./init-db:/docker-entrypoint-initdb.d:ro\"]\n    healthcheck: { test: [\"CMD\", \"mysqladmin\", \"ping\", \"-h\", \"127.0.0.1\", \"-udbjob_user\", \"-pdbjob_pass\"], interval: 3s, timeout: 3s, retries: 60 }\n  wiremock:\n    image: wiremock/wiremock:3.5.4\n    ports: [\"9091:8080\"]\n  dbjob:                 # 공유 SUT + 테스트별 DB 경로 인스턴스 - 원래 entrypoint (참 블랙박스)\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [dbjob]\n    depends_on: { db: { condition: service_healthy } }\n    environment: { TZ: UTC, SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC\", SPRING_DATASOURCE_USERNAME: \"dbjob_user\", SPRING_DATASOURCE_PASSWORD: \"dbjob_pass\", JAVA_TOOL_OPTIONS: \"${JAVA_TOOL_OPTIONS:-}\" }\n    volumes: [ \"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\" ]\n    entrypoint: [\"java\", \"-jar\", \"/app/app.jar\"]\n  dbjob-isolated:        # 주입 대상 전용 - PropertiesLauncher + /bbtg 오버라이드 (그레이박스)\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [dbjob]\n    depends_on: { db: { condition: service_healthy } }\n    restart: \"no\"\n    environment: { TZ: UTC, SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC\", SPRING_DATASOURCE_USERNAME: \"dbjob_user\", SPRING_DATASOURCE_PASSWORD: \"dbjob_pass\", JAVA_TOOL_OPTIONS: \"${JAVA_TOOL_OPTIONS:-}\" }\n    volumes: [ \"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\", \"./bbtg-override:/bbtg:ro\" ]\n    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib\", \"org.springframework.boot.loader.launch.PropertiesLauncher\"]\n"
+  },
+  "isolation": {
+    "db_per_test": {
+      "supported": true,
+      "reason": null,
+      "create_sql": "CREATE DATABASE `{name}`",
+      "grant_sql": "GRANT ALL ON `{name}`.* TO '{user}'@'%'",
+      "ddl_strategy": "files",
+      "ddl_files": [
+        "docker/init-db/00-init-schema.sql",
+        "docker/init-db/04-dbscheduler-mysql.sql"
+      ]
+    }
+  }
+}

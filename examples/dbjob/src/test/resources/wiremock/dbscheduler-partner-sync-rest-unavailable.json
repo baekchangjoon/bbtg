@@ -1,0 +1,13 @@
+{
+  "request": {
+    "method": "POST",
+    "urlPathPattern": "/t/${TID}/sync"
+  },
+  "response": {
+    "status": 503,
+    "headers": {
+      "Content-Type": "text/plain"
+    },
+    "body": "partner unavailable"
+  }
+}
