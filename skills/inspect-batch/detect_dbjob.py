@@ -451,7 +451,7 @@ def _build_entry(name: str, raw: dict, adapter, sel: dict, ctx: dict) -> dict:
     reasons = list(dict.fromkeys(reasons))
     return {
         "kind": "db_job", "name": name, "source_file": _rel(raw.get("source_file"), root),
-        "file_stem": entry_point.dbjob_file_stem(raw["lib"], raw["id"]), "pascal_name": ctx["sched"]._pascal("%s-%s" % (raw["lib"], raw["id"])),
+        "file_stem": entry_point.dbjob_file_stem(raw["lib"], raw["id"]), "pascal_name": entry_point.dbjob_pascal_name(raw["lib"], raw["id"]),
         "lib": raw["lib"], "adapter": adapter.id, "adapter_java_class": adapter.java_class, "version": dict(sel["version"]),
         "form": raw.get("form"),
         "trigger": {"kind": raw["kind"], "path": None, "mode": None, "schedule": schedule, "overrides": [], "job_retries": raw.get("job_retries")},

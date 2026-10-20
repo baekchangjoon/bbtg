@@ -76,6 +76,13 @@ def dbjob_file_stem(lib: str, name: str) -> str:
     return kebab("%s-%s" % (lib, name))
 
 
+def dbjob_pascal_name(lib: str, name: str) -> str:
+    """DB 저장 잡 진입점 pascal_name(테스트 클래스 `<pascal_name>DbJobBlackBoxTest`)의 단일 정의. 원본 `<lib>-<id>` 를 비영숫자로 나눠
+    조각마다 첫 글자만 대문자로 바꾼다(`dbscheduler-SEND_MAIL` → `DbschedulerSENDMAIL`). inspect-batch 가 batch-map 에 저장하고
+    scan-test-assets 가 `--entry dbjob <lib>:<id>` 질의에 같은 함수로 유도한다."""
+    return "".join(p[0].upper() + p[1:] for p in re.split(r"[^A-Za-z0-9]+", "%s-%s" % (lib, name)) if p)
+
+
 def listener_file_stem(class_name: str, method: str) -> str:
     """@KafkaListener/@RabbitListener 진입점 file_stem: <단순 클래스명>-<메서드> 의 kebab."""
     return kebab("%s-%s" % (class_name.rsplit(".", 1)[-1], method))

@@ -1664,6 +1664,11 @@ check("REQ-311b: file_stem·pascal_name·start_method",
       (_d311.get("file_stem"), _d311.get("pascal_name"), _d311.get("kind"), _d311.get("lib"), _d311.get("adapter_java_class"),
        (_d311.get("start_method") or {}).get("class"), (_d311.get("start_method") or {}).get("method")),
       ("jobrunr-settle-daily", "JobrunrSettleDaily", "db_job", "jobrunr", "JobRunr9Adapter", "com.example.dbjob.jobs.SettlementJobs", "settleDaily"))
+check("#4: pascal_name 은 scan-test-assets 와 같은 단일 정의(entry_point.dbjob_pascal_name, 대문자 스네이크 id 포함)",
+      (_d311.get("pascal_name") == __import__("common_lib.entry_point", fromlist=["x"]).dbjob_pascal_name("jobrunr", "settle-daily"),
+       'entry_point.dbjob_pascal_name(raw["lib"], raw["id"])' in (Path(__file__).resolve().parent / "detect_dbjob.py").read_text(encoding="utf-8"),
+       __import__("common_lib.entry_point", fromlist=["x"]).dbjob_pascal_name("dbscheduler", "SEND_MAIL")),
+      (True, True, "DbschedulerSENDMAIL"))
 _d311c = _dbjob(_ST / "dynamic", "jobrunr:dyn-a")
 check("REQ-311c: scheduleRecurrently 람다 → svc.run, lambda true",
       ((_d311c.get("start_method") or {}).get("class"), (_d311c.get("start_method") or {}).get("method"), (_d311c.get("start_method") or {}).get("lambda")),

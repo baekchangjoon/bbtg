@@ -545,6 +545,11 @@ def test_req366a_dbjob_entry_query():
     check("REQ-366a", "dbscheduler:notify-user ↔ DbschedulerNotifyUserDbJobBlackBoxTest", _scan_match("dbjob dbscheduler:notify-user", "DbschedulerNotifyUserDbJobBlackBoxTest.java"))
     check("REQ-366a", "listener 접미 클래스는 dbjob 질의에 불일치", not _scan_match("dbjob jobrunr:settle-daily", "JobrunrSettleDailyListenerBlackBoxTest.java"))
     check("REQ-366a", "scheduled 질의는 DbJobBlackBoxTest 에 불일치", not _scan_match("scheduled com.example.JobrunrSettle#daily", "JobrunrSettleDailyDbJobBlackBoxTest.java"))
+    # 최종 리뷰 #4: 대문자 스네이크 id — 생성 클래스 이름(inspect-batch pascal_name)과 같은 규칙으로 찾는다
+    check("#4", "dbscheduler:SEND_MAIL ↔ DbschedulerSENDMAILDbJobBlackBoxTest (생성 이름)",
+          _scan_match("dbjob dbscheduler:SEND_MAIL", "DbschedulerSENDMAILDbJobBlackBoxTest.java"))
+    check("#4", "dbscheduler:SEND_MAIL 은 DbschedulerSendMailDbJobBlackBoxTest 와 불일치",
+          not _scan_match("dbjob dbscheduler:SEND_MAIL", "DbschedulerSendMailDbJobBlackBoxTest.java"))
     for bad in ("dbjob settle-daily", "dbjob Jobrunr:x", "dbjob :x", "dbjob jobrunr:"):
         try:
             _scan_match(bad, "XDbJobBlackBoxTest.java")

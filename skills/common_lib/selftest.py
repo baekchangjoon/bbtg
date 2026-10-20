@@ -574,6 +574,10 @@ with _tf.TemporaryDirectory() as _d:
           [(s.class_fqn, s.method_name, s.role) for s in _ep.start_methods], [("com.example.dbjob.service.NotifyService", "notify", "dbjob")])
     check("REQ-314c: 저장된 file_stem 사용", _ep.file_stem(), "dbscheduler-notify-user")
 check("REQ-314c: dbjob_file_stem kebab", dbjob_file_stem("jobrunr", "Settle.Daily:v2"), "jobrunr-settle-daily-v2")
+from common_lib.entry_point import dbjob_pascal_name  # noqa: E402
+check("#4: dbjob_pascal_name — 원본 id 를 비영숫자로 나눠 첫 글자만 대문자 (SEND_MAIL·camel·kebab)",
+      [dbjob_pascal_name("dbscheduler", "SEND_MAIL"), dbjob_pascal_name("jobrunr", "settle-daily"), dbjob_pascal_name("dbscheduler", "sendMail")],
+      ["DbschedulerSENDMAIL", "JobrunrSettleDaily", "DbschedulerSendMail"])
 _golden = _json.loads((_HERE / "selftest_support" / "entry_point_golden.json").read_text(encoding="utf-8"))
 for _name, _want in sorted(_golden.items()):
     _got = [[s.class_fqn, s.method_name, s.role] for s in load_batch_map(_HERE / "selftest_support" / "entry_point_inputs" / _name).start_methods]

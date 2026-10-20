@@ -25,7 +25,7 @@ _plugin_root = Path(__file__).resolve().parent.parent.parent  # bbtg plugin root
 sys.path.append(str(_plugin_root / "skills"))
 
 from common_lib.source_parser import JavaParser, TREE_SITTER_AVAILABLE  # noqa: E402
-from common_lib.entry_point import dbjob_file_stem  # noqa: E402  (inspect-batch 와 같은 file_stem 단일 정의)
+from common_lib.entry_point import dbjob_pascal_name  # noqa: E402  (inspect-batch 와 같은 pascal_name 단일 정의)
 
 SCHEMA_VERSION = "1.0"
 
@@ -1619,11 +1619,11 @@ def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
         simple = cls.rsplit(".", 1)[-1]
         suffix = "ScheduledBlackBoxTest" if kind == "scheduled" else "ListenerBlackBoxTest"
         patterns = [re.compile(r"\b%s\b" % re.escape(simple + method[:1].upper() + method[1:] + suffix))]
-    elif kind == "dbjob":                # "dbjob <lib>:<id>" → <Pascal(file_stem)>DbJobBlackBoxTest
+    elif kind == "dbjob":                # "dbjob <lib>:<id>" → <pascal_name>DbJobBlackBoxTest (inspect-batch 와 같은 dbjob_pascal_name)
         if not re.match(r"^[a-z0-9_]+:[\w.:-]+$", name):
             raise ValueError('--entry 형식: "dbjob <lib>:<id>" (예: dbjob jobrunr:settle-daily)')
         lib, job_id = name.split(":", 1)
-        pascal = "".join(piece[:1].upper() + piece[1:] for piece in dbjob_file_stem(lib, job_id).split("-") if piece)
+        pascal = dbjob_pascal_name(lib, job_id)
         patterns = [re.compile(r"\b%sDbJobBlackBoxTest\b" % re.escape(pascal))]
     elif kind == "quartz":               # "quartz group.name"
         if "." not in name:
