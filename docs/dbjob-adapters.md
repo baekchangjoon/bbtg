@@ -4,7 +4,8 @@
 
 ## 읽기 전에
 
-- 어댑터는 두 벌이다. 정적 분석과 실행기는 Python 어댑터(`skills/common_lib/dbjob_adapters/`)를, 테스트 JVM은 Java 어댑터(`skills/generate-dbjob-tests/templates/`)를 쓴다. 둘은 같은 SQL을 만들어야 하고, selftest가 이를 비교한다.
+- 어댑터는 두 벌이다. 정적 분석과 실행기는 Python 어댑터(`skills/common_lib/dbjob_adapters/`)를, 테스트 JVM은 Java 어댑터(`skills/generate-dbjob-tests/templates/`)를 쓴다. 둘은 같은 SQL을 만들어야 하고, selftest가 이를 비교한다. 이 문서에서는 두 쪽 출력이 같다는 성질을 **parity**(일치)라고 부른다.
+- 용어: **nudge**(당기기)는 recurring 행의 다음 실행 시각을 고정 과거 시각으로 바꿔 스케줄러가 곧바로 가져가게 하는 트리거다. **주차**(parking)는 대상이 아닌 recurring 행의 다음 실행 시각을 먼 미래로 미뤄 테스트 중에 돌지 않게 하는 조작이다. **고착**(stuck)은 one-time 행이 실행 중 표시(`stuck_column`, db-scheduler의 `picked`)를 단 채 시한까지 풀리지 않는 상태다.
 - 현재 등록된 어댑터는 `jobrunr_v9`(JobRunr 9.x)와 `dbscheduler_v16`(db-scheduler 16.x)이다.
 - 판정기(`skills/inspect-batch/dbjob_judge.py`, `detect_dbjob.py`), 실행기(`skills/run-dbjob-tests/cli.py`), `DbJobEnv.java`, 생성 지시서(`skills/generate-dbjob-tests/SKILL.md`)에는 어댑터 값을 쓰지 않는다. 어댑터 값은 테이블 이름, 프로퍼티 키, 상태 값, 트리거 kind 문자열이다. `common_lib` selftest의 격리 lint가 이를 검사한다.
 
@@ -17,7 +18,7 @@
 1. **Python 어댑터를 만든다.** `skills/common_lib/dbjob_adapters/jobrunr_v10.py`처럼 새 모듈을 만들고 `base.DbJobAdapter`의 필드와 추상 메서드를 모두 채운다. 이전 어댑터를 상속해 바뀐 것만 덮어써도 된다. `registry.py`의 `ADAPTERS` 목록(어댑터 **클래스**의 목록)에 한 줄을 추가한다.
 2. **Java 어댑터를 만든다.** `skills/generate-dbjob-tests/templates/JobRunr10Adapter.java`처럼 `DbJobAdapter`를 구현하고 `main --dump-sql <meta.json>`을 둔다. Python 어댑터의 `java_class`가 이 클래스 이름이다. 생성기는 batch-map의 `adapter_java_class`와 같은 이름의 파일만 복사한다.
 3. **계약 selftest에 기대값을 추가한다.** `skills/common_lib/selftest.py`의 어댑터 계약 케이스는 등록된 모든 어댑터에 적용된다. 새 어댑터의 기대값 케이스를 추가한다: `parse_schedule` 표, `meta` 이름 해석, `overrides`, `sql_templates`의 Python·Java parity.
-4. **(선택) 버전 변형 fixture를 추가한다.** `tests/validate-fixtures/dbjob-static/<lib>-<ver>/pom.xml`처럼 버전만 다른 빌드 파일을 두고 `registry.select`의 정적 판정 케이스를 추가한다.
+4. **(선택) 버전 변형 fixture를 추가한다.** `tests/validate-fixtures/dbjob-static/<짧은 이름>/pom.xml`처럼 버전만 다른 빌드 파일을 두고 `registry.select`의 정적 판정 케이스를 추가한다. 디렉터리 이름은 라이브러리 약어 + 버전 숫자다. 기존 예: `jr10/`(JobRunr 10.0.0, 범위 밖), `jr91/`(9.1.0, 미검증 마이너), `jr900/`(9.0.0, 빌드 값과 프로브 값 불일치). 케이스는 `skills/inspect-batch/selftest.py`의 `_dbjob(_ST / "jr10", "jobrunr:ver")` 호출처럼 추가한다.
 5. **런타임을 주장하려면 실측한다.** 실제 그 버전을 쓰는 앱으로 `run-dbjob-tests --probe-startup`을 통과시키고, 통과한 버전을 어댑터의 `verified`에 넣는다. 범위 밖 버전을 먼저 시험해 보려면 `inspect-batch --dbjob <lib>:<id> --adapter <lib>=<id>`와 `run-dbjob-tests --probe-startup --adapter <lib>=<id>`를 함께 쓴다.
 6. **고치지 않는 것**: `dbjob_judge.py`와 `detect_dbjob.py`의 판정 흐름, `run-dbjob-tests/cli.py`, `DbJobEnv.java`, `generate-dbjob-tests/SKILL.md`의 지시 단계. 이 파일들에 어댑터 값이 필요해 보이면, 그 값을 어댑터의 필드나 능력값으로 옮기라는 신호다.
 
@@ -56,14 +57,14 @@
 | `encoding(entry, beans, profiles)` | 데이터 인코딩 `void\|json\|java_builtin\|java_custom\|n/a` | | |
 | `sql_templates(meta, keep)` | 트리거·완료·주차·정리 SQL 문자열 맵(키 → `{"sql", "params"}`) | | |
 | `inject_runner` | 주입 러너 클래스 이름. 주입을 지원하지 않으면 `None` | `None` | 러너 있음 |
-| `stuck_column` | one-time이 실행 중 상태에서 멈췄는지 볼 불리언 컬럼(선택) | `None` | 있음 |
+| `stuck_column` | one-time이 실행 중 상태에서 멈췄는지(고착) 볼 불리언 컬럼(선택) | `None` | 있음 |
 | `capabilities(kind)` | 판정기·실행기·`DbJobEnv`가 쓰는 능력 데이터(아래) | | |
 | `startup_fires_immediately(schedule)`, `trigger_steps(kind, schedule)` | 스케줄에 따라 달라지는 연산 | | |
 | `completion_state(kind, row, baseline, meta)` | 프로브가 쓰는 Python 쪽 최소 완료 해석 | | |
 
 `meta`에는 `far_past`, `far_future`(프로브가 시각 컬럼 형을 보고 덮어쓴다), `states`, `instance_recurring`도 들어간다. 템플릿의 시각·상태 리터럴은 모두 여기서 온다.
 
-`Capabilities`(`capabilities(kind)`의 반환값):
+`Capabilities`(`base.Capabilities`, `capabilities(kind)`의 반환값. Java 쪽은 같은 이름의 record이고 `to_json()` 키는 snake_case로 같다):
 
 | 필드 | 의미 |
 |---|---|
@@ -95,13 +96,18 @@ interface DbJobAdapter {
     Completion interpret(String kind, Map<String, Object> row, Map<String, Object> baseline);
     Optional<Instant> originalScheduledAt(Map<String, Object> row);
     Capabilities capabilities(String kind);
-    boolean startupFiresImmediately(String rawSchedule);
-    List<String> triggerSteps(String kind, String rawSchedule);
     Map<String, String> hints();
+    default boolean startupFiresImmediately(String rawSchedule) { return false; }
+    default List<String> triggerSteps(String kind, String rawSchedule) { /* 기동 즉시 발화 recurring 이면 startup_wait → repark_after, 아니면 capabilities(kind).triggerSteps() */ }
+    Pattern IDENTIFIER = Pattern.compile("^[A-Za-z0-9_$.]+$");
 }
 ```
 
 (발췌. 전체 정의는 파일을 본다.)
+
+- `Capabilities`는 `record Capabilities(String schedule, boolean retriggerableInSameInstance, boolean supportsInject, Map<String, Boolean> dataWritable, List<String> triggerSteps, String completionBaseline, String firstFailureMarker, boolean nonTargetProbe)`이다. 필드 뜻은 위 Python 표와 같다.
+- `startupFiresImmediately`·`triggerSteps`는 **default 메서드**다. 기동 즉시 발화하는 스케줄이 없는 어댑터는 구현하지 않아도 된다. 있는 어댑터(예: db-scheduler 고정 지연)는 `startupFiresImmediately`만 덮어쓰면 `triggerSteps`가 따라 바뀐다.
+- `IDENTIFIER`는 SQL에 넣을 테이블 식별자 규칙이다. `DbJobAdapter.checkTables(meta)`가 이 규칙 밖의 이름을 `IllegalArgumentException`으로 거부한다(fail-closed). Python 쪽은 `base.valid_identifier`가 같은 규칙이다. 새 어댑터의 `sqlTemplates`는 문자열을 만들기 전에 `checkTables`를 부른다.
 
 - `Meta`는 batch-map의 `meta`에서 만든다. 어댑터는 테이블 이름을 상수로 갖지 않고 `Meta`에서 읽는다.
 - `DbJobEnv`는 batch-map의 `adapter_java_class`로 같은 패키지의 클래스를 찾아 쓴다. `DbJobEnv`에는 어댑터 이름도 라이브러리 이름도 없다.
@@ -147,6 +153,6 @@ interface DbJobAdapter {
 - [ ] Python 어댑터의 모든 추상 메서드를 채웠고, `registry.ADAPTERS`에 클래스를 등록했다.
 - [ ] Java 어댑터를 만들었고 `main --dump-sql`이 Python 덤프와 같다(parity selftest 통과).
 - [ ] 계약 selftest에 새 어댑터의 기대값을 추가했다.
-- [ ] `python3 tests/run_selftests.py`에서 `common_lib` 스위트의 격리 lint가 0건이다.
+- [ ] `python3 tests/run_selftests.py --skill common_lib`(계약·parity·격리 lint), `--skill inspect-batch`(정적 판정), `--skill generate-dbjob-tests`(Java 템플릿)가 통과한다. JDK 17이 없으면 parity check가 SKIP되며, SKIP은 통과가 아니다.
 - [ ] 실제 그 버전의 앱으로 `run-dbjob-tests --probe-startup`이 통과했고, 통과한 버전만 `verified`에 넣었다.
 - [ ] 새 트리거 의미론이 필요했다면 위 "약속의 범위" 절차(계약 확장)대로 모든 어댑터를 함께 갱신했다.

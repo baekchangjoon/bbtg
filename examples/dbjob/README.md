@@ -180,8 +180,11 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-dbjob-tests/cli.py --project-dir . --do
 
 ## E2E 결과
 
-`tests/e2e/dbjob/run_e2e.py --all` 결과와 케이스별 소요 시간은 `.superpowers` 작업 보고(Task 17)와 요구사항명세 변경 이력에 기록했다.
-D16(README·버전 문서 단언)은 문서 갱신 단계(Task 18) 전까지 red 다.
+`tests/e2e/dbjob/run_e2e.py --all` 최종 실행(2026-10-20, JDK 17, RUN_ID `b385ac`): D1~D16 전부 PASS(실패 0), 총 850초(상한 1500초).
+케이스별 실측/예산(초): D2a 34/90, D1 6/40, D11 1/10, D9① 1/20, D3(+D15) 90/220, D4 28/160, D5 38/140, D6 24/120, D7 17/110,
+D8 33/110, D9② 10/30, D10 144/80, D14 6/30, D12 17/50, D13 10/50, D16 0/10, D2b 386/200(assess-mutation 포함). 케이스별 예산은 정보용이고
+게이트는 총 소요 상한이다. D2b 의 머지 exec 기준 비-diagnostic 테스트는 28건 전부 green, 커버리지 8개 진입점 모두 70% 이상이다.
+요구사항 매트릭스의 Coverage 줄에 같은 근거가 있다.
 
 ## 한계
 

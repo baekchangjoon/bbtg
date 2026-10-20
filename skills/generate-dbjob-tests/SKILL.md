@@ -374,6 +374,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-dbjob-tests/cli.py \
 4. **(선택) 버전 변형 fixture를 추가한다.** `tests/validate-fixtures/dbjob-static/` 아래에 버전만 다른 빌드 파일을 두고 `registry.select`의 정적 판정 케이스를 추가한다.
 5. **런타임을 주장하려면 실측한다.** 실제 그 버전을 쓰는 앱으로 `run-dbjob-tests --probe-startup`(필요하면 `--adapter <lib>=<id>`로 강제)을 통과시키고, 통과한 버전만 어댑터의 `verified`에 넣는다. 실측 전에는 지원 범위(`supported`) 안이라도 "미검증 마이너" 경고가 붙는다.
 6. **고치지 않는 것**: `skills/inspect-batch/dbjob_judge.py`, `skills/inspect-batch/detect_dbjob.py`의 판정 흐름, `skills/run-dbjob-tests/cli.py`, `skills/generate-dbjob-tests/templates/DbJobEnv.java`, 이 지시서의 지시 단계. 이 파일들에 테이블 이름·프로퍼티 키·상태 값·트리거 kind 문자열을 쓰면 `common_lib` selftest의 격리 lint가 실패한다. 분기가 필요하면 어댑터의 능력값(`capabilities`)으로 한다.
+7. **검증한다.** JDK 17에서 `python3 tests/run_selftests.py --skill common_lib`(계약·Python·Java SQL 일치·격리 lint), `python3 tests/run_selftests.py --skill inspect-batch`(정적 판정), `python3 tests/run_selftests.py --skill generate-dbjob-tests`(Java 템플릿)를 차례로 실행해 모두 통과하고 SKIP이 0인지 확인한다.
 
 예: JobRunr 10 어댑터를 추가할 때 만드는 파일.
 

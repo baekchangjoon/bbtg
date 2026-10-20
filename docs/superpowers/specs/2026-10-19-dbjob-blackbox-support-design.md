@@ -582,6 +582,7 @@ batch-map 예시(공유 상관 one-time):
 | `static byte[] json(String literal)` | UTF-8 |
 | `static byte[] data(String stem, String jsonLiteral, Serializable jdkValue)` | batch-map `data.encoding`에 따라 `json` → JSON 리터럴 UTF-8, `java_builtin` → `JavaSerial.of`, `void` → `null`. 직렬화기가 프로필에 묶인 진입점의 고정 테스트가 기본·json 프로필 모두에서 돌게 한다(E2E-D5·D6, Task 17) |
 | `Completion`: `succeeded()`, `failed()`, `state()`, `row()` | |
+| `Handle`: `stem`, `kind`, `rowKey`, `baseline`, `parkEpoch`, `nonTargetSnapshot`, `instance`, `tid`, `started` | 트리거 결과. `baseline`은 완료 판정 기준선, `nonTargetSnapshot`은 비대상 활동 비교용이다. `tid`·`started`는 공유 SUT 경로(`insertOneTime`·`nudge`)의 run record 기록용이다 — 트리거 때 `STARTED`, `awaitCompletion` 종료 때 같은 tid·시작 시각으로 `STOPPED`/`TIMEOUT`을 쓴다(G2) |
 
 **케이스 목록**(`plan-tests --entry-kind dbjob`):
 
@@ -902,8 +903,8 @@ Spring Boot 3.5.16(JobRunr 9.0.1 starter의 빌드 기준과 일치 — plan에�
 | E2E-D5 | one-time shared_correlated(기본 프로필): notify-user success·failure(`consecutive_failures=1`, teardown 뒤 행 0)·dataVariant. 병렬도 4로 3회 반복 green, run record 시작·종료 구간이 겹치는 테스트 쌍이 1개 이상(결정적 중첩 판정, `max_concurrency ≥ 2`), 교차 오염 0(다른 tid 행 미변경) |
 | E2E-D6 | json 패스: `--spring-profile json`으로 재판정 → send-mail·notify-user `encoding=json`, `shared_correlated` → `--prop spring.profiles.active=json`으로 실행 green |
 | E2E-D7 | 주입 폴백(기본 프로필 send-mail `java_custom`): `injectSuccess`(OK, MAIL_LOG SENT) + `injectFailure`(WireMock 5xx → `exception=TaskFailed`, exit 1) green. 주입 SUT에서 비대상 recurring 미실행(`EXPIRING_ITEM` 불변) |
-| E2E-D8 | serialized 강제(rebuild-cache, `--dbjob-isolation serialized`) 4개 테스트가 WRITE 락으로 겹치지 않음(run record 구간 비중첩) + 차분 단언 green. 같은 run의 isolated rebuild-cache 테스트는 집계값 정확 일치 |
-| E2E-D9 | 동거 가드: ① 정적 — fixture `--list`에서 heartbeat `window_risk=true` 경고 + 대상 generation supported, 정적 소스 coexisting_conflict·target_reexec → `unsupported`. ② 런타임 — batch-map 사본의 weekly-report `cron6`를 지금+20초로 바꿔 settle-daily 테스트 실행 → 컨테이너 미기동 + `AssertionError("동거 하드코딩 스케줄 …")`(diagnostic) |
+| E2E-D8 | serialized 강제(rebuild-cache, `--dbjob-isolation serialized`) 4개 테스트가 WRITE 락으로 겹치지 않음(run record 구간 비중첩) + 차분 단언 green. 이어서 기본(isolated) 재판정 후 별도 클래스 `DbschedulerRebuildCacheIsolatedDbJobBlackBoxTest#aggregate_rebuildCache`가 집계값 정확 일치 |
+| E2E-D9 | 동거 가드: ① 정적 — fixture `--list`에서 heartbeat `window_risk=true` 경고 + 대상 generation supported, 정적 소스 coexisting_conflict·target_reexec → `unsupported`. ② 런타임 — batch-map 사본의 weekly-report `cron6`를 리스트 `["*/10 * * * * *"]`(10초마다 발화)로 바꿔 settle-daily 테스트 실행(고정 오프셋 "지금+20초"는 mvn·실행기 기동 지연 뒤 가드 창 W를 벗어날 수 있어 바꿨다) → 컨테이너 미기동 + `AssertionError("동거 하드코딩 스케줄 …")`(diagnostic) |
 | E2E-D10 | 프로브 발화 실패: `--prop jobrunr.background-job-server.enabled=false`를 강제한 프로브 → exit 3 + `libs.jobrunr.nudge_ok=false` → `inspect-batch` settle-daily `generation_reasons`에 `nudge_failed` |
 | E2E-D11 | 버전 어댑터(정적, Docker 불필요): 9.1.0 → 경고 + supported, 10.0.0 → `unsupported_version`, `--adapter jobrunr=jobrunr_v9` 강제 + 실측 없음 → unsupported 유지, Boot 4 starter → 정적 등재 + 런타임 unsupported, 빌드 9.0.0 vs 프로브 9.0.1 → 실측 우선 경고 |
 | E2E-D12 | SIGINT 중 정리(diagnostic 테스트가 컨테이너 running·스키마 생성 뒤 stdout에 `BBTG_E2E_MARK ready`를 찍고, 하네스는 그 줄을 본 뒤 SIGINT — F-I8): 공유 SUT·인스턴스 컨테이너·스키마(`dbj` 포함) 잔존 0, exit 130 |
@@ -945,6 +946,7 @@ Spring Boot 3.5.16(JobRunr 9.0.1 starter의 빌드 기준과 일치 — plan에�
 - 주입 경로에서 대상 테이블과 겹치지 않는 비대상 `FixedDelay`는 기동 직후 러너의 주차보다 먼저 1회 실행될 수 있다(잔여 경쟁, 단언 영향 없음 — C-I11).
 - 정적 판정을 통과한 대상이라도 테스트 시각이 우연히 대상·동거 잡의 예정 시각과 겹치면 런타임 가드가 즉시 실패시킨다. 환경적 실패이므로 다른 시각에 재실행한다.
 - 멀티 노드 경쟁, heartbeat 회수, 우선순위 순서는 검증하지 않는다.
+- 정적 동거 판정의 연속 발화 최소 간격(`cron_min_gap`)은 고정 기준 시각에서 계산하므로, zone이 있는 cron의 일광 절약 시간(DST) 전환으로 생기는 간격 변화(건너뛰거나 겹치는 시각)를 반영하지 않는다.
 - DB 규칙은 헬퍼 메서드 안 호출을 추적하지 않는다.
 - 설정 해석은 `application*`, 프로필, `--prop`까지다. 환경 변수·Config Server 값은 `--prop`으로 지정해야 한다.
 

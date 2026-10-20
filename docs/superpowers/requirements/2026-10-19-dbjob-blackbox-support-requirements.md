@@ -383,7 +383,7 @@
   - (c) db-scheduler nudge 대상: 다음 발화가 관측 창 안이면 같은 방식으로 즉시 실패.
   - (d) db-scheduler nudge 대상: 완료 뒤 `parkTarget`이 실행돼 대상 행 `execution_time == far_future`(selftest 순서 검사 + E2E-D4 행 조회).
   - (e) `DbJobEnv.invoke`도 (a) 가드를 거친다(C-I11).
-  - (f) 런타임: 사본 batch-map의 `cron6`를 지금+20초로 바꾼 실행에서 컨테이너 미기동 + (a) 메시지(E2E-D9②).
+  - (f) 런타임: 사본 batch-map의 `cron6`를 리스트 `["*/10 * * * * *"]`(10초마다 발화)로 바꾼 실행에서 컨테이너 미기동 + (a) 메시지(E2E-D9②). 고정 오프셋(지금+20초)은 mvn·실행기 기동 지연 뒤 가드 창을 벗어날 수 있어 쓰지 않는다.
 - 검증 레벨: selftest + E2E-D4·D9
 
 ### REQ-338 — `InvokeLauncher` 매개변수화와 2차 불변
@@ -407,7 +407,7 @@
   - (a) Given stdout에 `BBTG_INVOKE target=none result=OK`와 `BBTG_INVOKE target=dbscheduler:send-mail result=ERROR exception=TaskFailed`가 차례로 있음, When `parseInvoke(stdout, "dbscheduler:")`, Then `ok() == false`, `exceptionFqn() == "TaskFailed"`.
   - (b) Given 접두 일치 줄이 없음, Then `AssertionError("호출기 미기동 …")`.
   - (c) 기존 `parseInvoke(stdout)`(접두 없음)는 첫 줄을 고르는 2차 동작이 그대로다.
-- 검증 레벨: selftest(`generate-dbjob-tests`)
+- 검증 레벨: selftest(`generate-scheduled-tests`)
 
 ### REQ-341 — `DbJobInvokeRunner`
 - 유형: Functional / 우선순위: Must
@@ -936,102 +936,102 @@
 
 | REQ-ID | 요구사항 | 수용 테스트 | Level | Status |
 |--------|----------|-------------|-------|--------|
-| REQ-301 | Python 어댑터 계약 | common_lib selftest `REQ-301[a-e]` | selftest | 🔴 planned |
-| REQ-302 | Java 계약·SQL parity | common_lib selftest `REQ-302[a,a2,b-f]` | selftest | 🔴 planned |
-| REQ-303 | 버전 값 격리 lint | common_lib selftest `REQ-303[a-c]` | selftest | 🔴 planned |
-| REQ-304 | 능력값 기반 판정 | inspect-batch selftest `REQ-304[a-c]` | selftest | 🔴 planned |
-| REQ-305 | 가짜 어댑터 수용 | common_lib·inspect-batch·run-dbjob-tests·generate-dbjob-tests selftest `REQ-305[a0,a-d]` | selftest | 🔴 planned |
-| REQ-306 | 버전 결정 | inspect-batch selftest `REQ-306[a-d]`, E2E-D11(d) | selftest/E2E | 🔴 planned |
-| REQ-307 | registry.select | inspect-batch selftest `REQ-307[a-g]`, E2E-D11 | selftest/E2E | 🔴 planned |
-| REQ-308 | 어댑터 추가 가이드 | E2E-D16 | E2E | 🔴 planned |
-| REQ-309 | DDL 렌더 | common_lib selftest `REQ-309[a-d]` | selftest | 🔴 planned |
-| REQ-310 | 템플릿 리터럴 출처 | common_lib selftest `REQ-310[a-b]` | selftest | 🔴 planned |
-| REQ-311 | JobRunr 탐지 | 하네스 #1·#2, selftest `REQ-311[a-d]` | 하네스/selftest | 🔴 planned |
-| REQ-312 | db-scheduler 탐지 | 하네스 #1·#3·#4·#5, selftest `REQ-312[a-d]` | 하네스/selftest | 🔴 planned |
-| REQ-313 | 미지원 등재 | selftest `REQ-313[a-c]`, E2E-D9① | selftest/E2E | 🔴 planned |
-| REQ-314 | --list·EntryPoint | 하네스 #1, entry_point·inspect-batch selftest `REQ-314[a-d]` | 하네스/selftest | 🔴 planned |
-| REQ-315 | fail-closed 해석 | selftest `REQ-315[a-c]` | selftest | 🔴 planned |
-| REQ-316 | 인코딩 판정 | 하네스 #4·#5, selftest `REQ-316[a-e]`, E2E-D6 | 하네스/selftest/E2E | 🔴 planned |
-| REQ-317 | 상관 판정 | selftest `REQ-317[a-e]`, 하네스 #4 | selftest/하네스 | 🔴 planned |
-| REQ-318 | 격리 판정표 | selftest `REQ-318[a-l]`, 하네스 #2~#5 | selftest/하네스 | 🔴 planned |
-| REQ-319 | 강제 플래그 | selftest `REQ-319[a-f]`, E2E-D8(e) | selftest/E2E | 🔴 planned |
-| REQ-320 | trigger.mode | selftest `REQ-320[a-e]`, 하네스 #2·#3 | selftest/하네스 | 🔴 planned |
-| REQ-321 | 동거 잡·충돌 | selftest `REQ-321[a-e]`, E2E-D9① | selftest/E2E | 🔴 planned |
-| REQ-322 | target_reexec | selftest `REQ-322[a-e]`, E2E-D9① | selftest/E2E | 🔴 planned |
-| REQ-323 | SUT 오버라이드 | selftest `REQ-323[a-f]`, 하네스 #2 | selftest/하네스 | 🔴 planned |
-| REQ-324 | 판정 결과 필드 | selftest `REQ-324[a-c]` | selftest | 🔴 planned |
-| REQ-325 | injection.supported | selftest `REQ-325[a-d]` | selftest | 🔴 planned |
-| REQ-326 | 프로브 반영 재판정 | selftest `REQ-326[a-d]`, E2E-D10 | selftest/E2E | 🔴 planned |
-| REQ-327 | compose 서비스 | 하네스 #7, prepare-test-env selftest `REQ-327[a-c]` | 하네스/selftest | 🔴 planned |
-| REQ-328 | DDL 산출 | prepare-test-env·common_lib·generate-scheduled-tests selftest `REQ-328[a-e]`, 하네스 #7 | selftest/하네스 | 🔴 planned |
-| REQ-329 | DbJobEnv 디스패치 | generate-dbjob-tests selftest `REQ-329[a-c]` | selftest | 🔴 planned |
-| REQ-330 | JobRunr 트리거 | generate-dbjob-tests selftest `REQ-330[a-c]`, E2E-D3(d) | selftest/E2E | 🔴 planned |
-| REQ-331 | JobRunr 완료 해석 | generate-dbjob-tests selftest `REQ-331[a-e]`, E2E-D3(f) | selftest/E2E | 🔴 planned |
-| REQ-332 | dbs recurring 트리거·완료 | generate-dbjob-tests selftest `REQ-332[a-d]`, E2E-D4 | selftest/E2E | 🔴 planned |
-| REQ-333 | one-time INSERT·완료·정리 | generate-dbjob-tests selftest `REQ-333[a-d]`, E2E-D5(e) | selftest/E2E | 🔴 planned |
-| REQ-334 | 주차 SQL·수렴 | generate-dbjob-tests·run-dbjob-tests selftest `REQ-334[a,b,c,c2,d]` | selftest | 🔴 planned |
-| REQ-335 | far_future 선택 | run-dbjob-tests selftest `REQ-335[a-c]` | selftest | 🔴 planned |
-| REQ-336 | 인스턴스 수명 | generate-dbjob-tests selftest `REQ-336[a-c]`, E2E-D3·D4(d) | selftest/E2E | 🔴 planned |
-| REQ-337 | 런타임 가드 | generate-dbjob-tests selftest `REQ-337[a-e]`, E2E-D4(d)·D9②(f) | selftest/E2E | 🔴 planned |
-| REQ-338 | InvokeLauncher Spec | generate-scheduled-tests selftest `REQ-338[a,b]`, generate-dbjob-tests selftest `REQ-338c` | selftest | 🔴 planned |
-| REQ-339 | block-only 모드 | generate-scheduled-tests selftest `REQ-339[a-b]`, E2E-D17(2차 S1) | selftest/E2E | 🔴 planned |
-| REQ-340 | parseInvoke 접두 | generate-scheduled-tests selftest `REQ-340[a-c]` | selftest | 🔴 planned |
-| REQ-341 | DbJobInvokeRunner | generate-dbjob-tests selftest `REQ-341[a,b,c,e,g,h]`(가짜 스텁), E2E-D7(d,f), E2E-D2a(g 실 SUT) | selftest/E2E | 🔴 planned |
-| REQ-342 | JavaSerial | generate-dbjob-tests selftest `REQ-342[a-b]` | selftest | 🔴 planned |
-| REQ-343 | awaitJobsDone | generate-dbjob-tests selftest `REQ-343[a-b]`, E2E-D15(c), E2E-D16(d) | selftest/E2E | 🔴 planned |
-| REQ-344 | CLI·종료 코드 | run-dbjob-tests selftest `REQ-344[a-f]` | selftest | 🔴 planned |
-| REQ-345 | 정적 precheck | run-dbjob-tests selftest `REQ-345[a-e]` | selftest | 🔴 planned |
-| REQ-346 | 공유 SUT 수명주기 | run-dbjob-tests selftest `REQ-346[a-f]`, E2E-D5 | selftest/E2E | 🔴 planned |
-| REQ-347 | 준비 게이트 | run-dbjob-tests selftest `REQ-347[a-c]`, E2E-D14(d) | selftest/E2E | 🔴 planned |
-| REQ-348 | --probe-startup | run-dbjob-tests selftest `REQ-348[a-f,h-j]`, E2E-D2a(g), E2E-D10(d) | selftest/E2E | 🔴 planned |
-| REQ-349 | --build-override | run-dbjob-tests selftest `REQ-349[a-d]`(JDK 17 필수), E2E-D7 | selftest/E2E | 🔴 planned |
-| REQ-350 | 누수 검사 exit 4 | run-dbjob-tests selftest `REQ-350[a-b]`, E2E-D13(c) | selftest/E2E | 🔴 planned |
-| REQ-351 | 중단 정리 | run-dbjob-tests selftest `REQ-351[a-b]`, E2E-D12(c) | selftest/E2E | 🔴 planned |
-| REQ-352 | shared_sut 추출 3a 불변 | run-listener-tests selftest `REQ-352a`(동일성)·(b), 하네스 리스너 10(c), E2E-D17(d), 커밋 순서 스크립트(e) | selftest/하네스/E2E | 🔴 planned |
-| REQ-353 | 누수 접미사 매개변수화 | common_lib selftest `REQ-353[a-d]` | selftest | 🔴 planned |
-| REQ-354 | PostgreSQL 분기(런타임 미검증) | run-dbjob-tests selftest `REQ-354[a-f]`(가짜 docker argv) | selftest | 🔴 planned |
-| REQ-355 | 스키마 권한 precheck | run-dbjob-tests selftest `REQ-355[a-b]` | selftest | 🔴 planned |
-| REQ-356 | 공유 SUT 사망 | run-dbjob-tests selftest `REQ-356a` | selftest | 🔴 planned |
-| REQ-357 | DB1 | check-test-code selftest `REQ-357[a-c]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
-| REQ-358 | DB2 | check-test-code selftest `REQ-358[a-e]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
-| REQ-359 | DB3 | check-test-code selftest `REQ-359[a-b]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
-| REQ-360 | DB4 | check-test-code selftest `REQ-360[a-d]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
-| REQ-361 | DB5 | check-test-code selftest `REQ-361[a-f]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
-| REQ-362 | DB6 | check-test-code selftest `REQ-362[a-e]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
-| REQ-363 | DB7 | check-test-code selftest `REQ-363[a-d]`, 하네스 #10 | selftest/하네스 | 🔴 planned |
-| REQ-364 | plan-tests 케이스 | 하네스 #8, plan-tests selftest `REQ-364[a-h]` | 하네스/selftest | 🔴 planned |
-| REQ-365 | dependency-map | 하네스 #6 | 하네스 | 🔴 planned |
-| REQ-366 | 진입점 매칭 | derive-test-data·scan-test-assets selftest `REQ-366[a-b]` | selftest | 🔴 planned |
-| REQ-367 | 지시서 | E2E-D16 | E2E | 🔴 planned |
-| REQ-368 | 라우팅 | E2E-D16 | E2E | 🔴 planned |
-| REQ-369 | 고정 산출물·발췌 | E2E-D1, 하네스 #9 | E2E/하네스 | 🔴 planned |
-| REQ-370 | 문서·버전 | E2E-D16(a-d,f), E2E-D17(e) | E2E | 🔴 planned |
-| REQ-371 | JobRunr 인스턴스 경로 | E2E-D3 | E2E | 🔴 planned |
-| REQ-372 | 주차 실효·heartbeat 실측 | E2E-D3 | E2E | 🔴 planned |
-| REQ-373 | dbs recurring 경로 | E2E-D4 | E2E | 🔴 planned |
-| REQ-374 | 공유 상관·병렬 | E2E-D5 | E2E | 🔴 planned |
-| REQ-375 | json 경로 | E2E-D6 | E2E | 🔴 planned |
-| REQ-376 | 주입 폴백 | E2E-D7 | E2E | 🔴 planned |
-| REQ-377 | serialized 경로 | E2E-D8 | E2E | 🔴 planned |
-| REQ-378 | 프로브 발화 실패 | E2E-D10 | E2E | 🔴 planned |
-| REQ-380 | 커버리지·뮤테이션(뮤테이션은 정보용) | E2E-D2b | E2E | 🔴 planned |
-| REQ-381 | 하네스·selftest 회귀 | E2E-D17(`--regression`) | E2E | 🔴 planned |
-| REQ-382 | 3a E2E --all | `tests/e2e/listener/run_e2e.py --all` | E2E | 🔴 planned |
-| REQ-383 | 2차 E2E --all | `tests/e2e/scheduled/run_e2e.py --all` | E2E | 🔴 planned |
-| REQ-384 | 1차 E2E --all | `tests/e2e/batch/run_e2e.py --all` | E2E | 🔴 planned |
-| REQ-385 | 누수 0(세션 RUN_ID 범위) | 실행 후 점검(D17 로그) | E2E | 🔴 planned |
-| REQ-386 | E2E ≤ 1500초(개정 상한 2400) | `tests/e2e/dbjob/run_e2e.py --all` 소요 + 케이스별 실측 | E2E | 🔴 planned |
-| REQ-395 | JDK 17 전제 | E2E-D17 로그(`java -version`, SKIP 0) | E2E | 🔴 planned |
-| REQ-396 | E2E 시각 회피 | `run_e2e.py --self-check` `REQ-396[a-c]` | E2E 하네스 | 🔴 planned |
-| REQ-397 | 완료 시한 메시지 | generate-dbjob-tests selftest `REQ-397a` | selftest | 🔴 planned |
-| REQ-398 | 바인딩 오류 보고 | generate-dbjob-tests selftest `REQ-398[a-b]` | selftest | 🔴 planned |
-| REQ-399 | startup.json 손상 | inspect-batch·run-dbjob-tests selftest `REQ-399[a-b]` | selftest | 🔴 planned |
-| REQ-400 | 알 수 없는 id | inspect-batch selftest `REQ-400[a-b]` | selftest | 🔴 planned |
-| REQ-401 | 인스턴스 중복 | generate-dbjob-tests selftest `REQ-401a` | selftest | 🔴 planned |
-| REQ-402 | picked 고착 메시지 | generate-dbjob-tests selftest `REQ-402a` | selftest | 🔴 planned |
-| REQ-403 | 영역별 기존 동작 불변 | entry_point·common_lib·check-test-code·prepare-test-env selftest `REQ-403[a-d]`(골든) | selftest | 🔴 planned |
-| REQ-404 | 주차 경쟁 사후 검사 | generate-dbjob-tests selftest `REQ-404[a-d]`, E2E-D3·D4(e) | selftest/E2E | 🔴 planned |
-| REQ-405 | --dbjob 외부 연동·병렬 재지정 | inspect-batch selftest `REQ-405[a-d]` | selftest | 🔴 planned |
+| REQ-301 | Python 어댑터 계약 | common_lib selftest `REQ-301[a-e]` | selftest | 🟢 green |
+| REQ-302 | Java 계약·SQL parity | common_lib selftest `REQ-302[a,a2,b-f]` | selftest | 🟢 green |
+| REQ-303 | 버전 값 격리 lint | common_lib selftest `REQ-303[a-c]` | selftest | 🟢 green |
+| REQ-304 | 능력값 기반 판정 | inspect-batch selftest `REQ-304[a-c]` | selftest | 🟢 green |
+| REQ-305 | 가짜 어댑터 수용 | common_lib·inspect-batch·run-dbjob-tests·generate-dbjob-tests selftest `REQ-305[a0,a-d]` | selftest | 🟢 green |
+| REQ-306 | 버전 결정 | inspect-batch selftest `REQ-306[a-d]`, E2E-D11(d) | selftest/E2E | 🟢 green |
+| REQ-307 | registry.select | inspect-batch selftest `REQ-307[a-g]`, E2E-D11 | selftest/E2E | 🟢 green |
+| REQ-308 | 어댑터 추가 가이드 | E2E-D16 | E2E | 🟢 green |
+| REQ-309 | DDL 렌더 | common_lib selftest `REQ-309[a-d]` | selftest | 🟢 green |
+| REQ-310 | 템플릿 리터럴 출처 | common_lib selftest `REQ-310[a-b]` | selftest | 🟢 green |
+| REQ-311 | JobRunr 탐지 | 하네스 #1·#2, selftest `REQ-311[a-d]` | 하네스/selftest | 🟢 green |
+| REQ-312 | db-scheduler 탐지 | 하네스 #1·#3·#4·#5, selftest `REQ-312[a-d]` | 하네스/selftest | 🟢 green |
+| REQ-313 | 미지원 등재 | selftest `REQ-313[a-c]`, E2E-D9① | selftest/E2E | 🟢 green |
+| REQ-314 | --list·EntryPoint | 하네스 #1, entry_point·inspect-batch selftest `REQ-314[a-d]` | 하네스/selftest | 🟢 green |
+| REQ-315 | fail-closed 해석 | selftest `REQ-315[a-c]` | selftest | 🟢 green |
+| REQ-316 | 인코딩 판정 | 하네스 #4·#5, selftest `REQ-316[a-e]`, E2E-D6 | 하네스/selftest/E2E | 🟢 green |
+| REQ-317 | 상관 판정 | selftest `REQ-317[a-e]`, 하네스 #4 | selftest/하네스 | 🟢 green |
+| REQ-318 | 격리 판정표 | selftest `REQ-318[a-l]`, 하네스 #2~#5 | selftest/하네스 | 🟢 green |
+| REQ-319 | 강제 플래그 | selftest `REQ-319[a-f]`, E2E-D8(e) | selftest/E2E | 🟢 green |
+| REQ-320 | trigger.mode | selftest `REQ-320[a-e]`, 하네스 #2·#3 | selftest/하네스 | 🟢 green |
+| REQ-321 | 동거 잡·충돌 | selftest `REQ-321[a-e]`, E2E-D9① | selftest/E2E | 🟢 green |
+| REQ-322 | target_reexec | selftest `REQ-322[a-e]`, E2E-D9① | selftest/E2E | 🟢 green |
+| REQ-323 | SUT 오버라이드 | selftest `REQ-323[a-f]`, 하네스 #2 | selftest/하네스 | 🟢 green |
+| REQ-324 | 판정 결과 필드 | selftest `REQ-324[a-c]` | selftest | 🟢 green |
+| REQ-325 | injection.supported | selftest `REQ-325[a-d]` | selftest | 🟢 green |
+| REQ-326 | 프로브 반영 재판정 | selftest `REQ-326[a-d]`, E2E-D10 | selftest/E2E | 🟢 green |
+| REQ-327 | compose 서비스 | 하네스 #7, prepare-test-env selftest `REQ-327[a-c]` | 하네스/selftest | 🟢 green |
+| REQ-328 | DDL 산출 | prepare-test-env·common_lib·generate-scheduled-tests selftest `REQ-328[a-e]`, 하네스 #7 | selftest/하네스 | 🟢 green |
+| REQ-329 | DbJobEnv 디스패치 | generate-dbjob-tests selftest `REQ-329[a-c]` | selftest | 🟢 green |
+| REQ-330 | JobRunr 트리거 | generate-dbjob-tests selftest `REQ-330[a-c]`, E2E-D3(d) | selftest/E2E | 🟢 green |
+| REQ-331 | JobRunr 완료 해석 | generate-dbjob-tests selftest `REQ-331[a-e]`, E2E-D3(f) | selftest/E2E | 🟢 green |
+| REQ-332 | dbs recurring 트리거·완료 | generate-dbjob-tests selftest `REQ-332[a-d]`, E2E-D4 | selftest/E2E | 🟢 green |
+| REQ-333 | one-time INSERT·완료·정리 | generate-dbjob-tests selftest `REQ-333[a-d]`, E2E-D5(e) | selftest/E2E | 🟢 green |
+| REQ-334 | 주차 SQL·수렴 | generate-dbjob-tests·run-dbjob-tests selftest `REQ-334[a,b,c,c2,d]` | selftest | 🟢 green |
+| REQ-335 | far_future 선택 | run-dbjob-tests selftest `REQ-335[a-c]` | selftest | 🟢 green |
+| REQ-336 | 인스턴스 수명 | generate-dbjob-tests selftest `REQ-336[a-c]`, E2E-D3·D4(d) | selftest/E2E | 🟢 green |
+| REQ-337 | 런타임 가드 | generate-dbjob-tests selftest `REQ-337[a-e]`, E2E-D4(d)·D9②(f) | selftest/E2E | 🟢 green |
+| REQ-338 | InvokeLauncher Spec | generate-scheduled-tests selftest `REQ-338[a,b]`, generate-dbjob-tests selftest `REQ-338c` | selftest | 🟢 green |
+| REQ-339 | block-only 모드 | generate-scheduled-tests selftest `REQ-339[a-b]`, E2E-D17(2차 S1) | selftest/E2E | 🟢 green |
+| REQ-340 | parseInvoke 접두 | generate-scheduled-tests selftest `REQ-340[a-c]` | selftest | 🟢 green |
+| REQ-341 | DbJobInvokeRunner | generate-dbjob-tests selftest `REQ-341[a,b,c,e,g,h]`(가짜 스텁), E2E-D7(d,f), E2E-D2a(g 실 SUT) | selftest/E2E | 🟢 green |
+| REQ-342 | JavaSerial | generate-dbjob-tests selftest `REQ-342[a-b]` | selftest | 🟢 green |
+| REQ-343 | awaitJobsDone | generate-dbjob-tests selftest `REQ-343[a-b]`, E2E-D15(c), E2E-D16(d) | selftest/E2E | 🟢 green |
+| REQ-344 | CLI·종료 코드 | run-dbjob-tests selftest `REQ-344[a-f]` | selftest | 🟢 green |
+| REQ-345 | 정적 precheck | run-dbjob-tests selftest `REQ-345[a-e]` | selftest | 🟢 green |
+| REQ-346 | 공유 SUT 수명주기 | run-dbjob-tests selftest `REQ-346[a-f]`, E2E-D5 | selftest/E2E | 🟢 green |
+| REQ-347 | 준비 게이트 | run-dbjob-tests selftest `REQ-347[a-c]`, E2E-D14(d) | selftest/E2E | 🟢 green |
+| REQ-348 | --probe-startup | run-dbjob-tests selftest `REQ-348[a-f,h-j]`, E2E-D2a(g), E2E-D10(d) | selftest/E2E | 🟢 green |
+| REQ-349 | --build-override | run-dbjob-tests selftest `REQ-349[a-d]`(JDK 17 필수), E2E-D7 | selftest/E2E | 🟢 green |
+| REQ-350 | 누수 검사 exit 4 | run-dbjob-tests selftest `REQ-350[a-b]`, E2E-D13(c) | selftest/E2E | 🟢 green |
+| REQ-351 | 중단 정리 | run-dbjob-tests selftest `REQ-351[a-b]`, E2E-D12(c) | selftest/E2E | 🟢 green |
+| REQ-352 | shared_sut 추출 3a 불변 | run-listener-tests selftest `REQ-352a`(동일성)·(b), 하네스 리스너 10(c), E2E-D17(d), 커밋 순서 스크립트(e) | selftest/하네스/E2E | 🟢 green |
+| REQ-353 | 누수 접미사 매개변수화 | common_lib selftest `REQ-353[a-d]` | selftest | 🟢 green |
+| REQ-354 | PostgreSQL 분기(런타임 미검증) | run-dbjob-tests selftest `REQ-354[a-f]`(가짜 docker argv) | selftest | 🟢 green |
+| REQ-355 | 스키마 권한 precheck | run-dbjob-tests selftest `REQ-355[a-b]` | selftest | 🟢 green |
+| REQ-356 | 공유 SUT 사망 | run-dbjob-tests selftest `REQ-356a` | selftest | 🟢 green |
+| REQ-357 | DB1 | check-test-code selftest `REQ-357[a-c]`, 하네스 #10 | selftest/하네스 | 🟢 green |
+| REQ-358 | DB2 | check-test-code selftest `REQ-358[a-e]`, 하네스 #10 | selftest/하네스 | 🟢 green |
+| REQ-359 | DB3 | check-test-code selftest `REQ-359[a-b]`, 하네스 #10 | selftest/하네스 | 🟢 green |
+| REQ-360 | DB4 | check-test-code selftest `REQ-360[a-d]`, 하네스 #10 | selftest/하네스 | 🟢 green |
+| REQ-361 | DB5 | check-test-code selftest `REQ-361[a-f]`, 하네스 #10 | selftest/하네스 | 🟢 green |
+| REQ-362 | DB6 | check-test-code selftest `REQ-362[a-e]`, 하네스 #10 | selftest/하네스 | 🟢 green |
+| REQ-363 | DB7 | check-test-code selftest `REQ-363[a-d]`, 하네스 #10 | selftest/하네스 | 🟢 green |
+| REQ-364 | plan-tests 케이스 | 하네스 #8, plan-tests selftest `REQ-364[a-h]` | 하네스/selftest | 🟢 green |
+| REQ-365 | dependency-map | 하네스 #6 | 하네스 | 🟢 green |
+| REQ-366 | 진입점 매칭 | derive-test-data·scan-test-assets selftest `REQ-366[a-b]` | selftest | 🟢 green |
+| REQ-367 | 지시서 | E2E-D16 | E2E | 🟢 green |
+| REQ-368 | 라우팅 | E2E-D16 | E2E | 🟢 green |
+| REQ-369 | 고정 산출물·발췌 | E2E-D1, 하네스 #9 | E2E/하네스 | 🟢 green |
+| REQ-370 | 문서·버전 | E2E-D16(a-d,f), E2E-D17(e) | E2E | 🟢 green |
+| REQ-371 | JobRunr 인스턴스 경로 | E2E-D3 | E2E | 🟢 green |
+| REQ-372 | 주차 실효·heartbeat 실측 | E2E-D3 | E2E | 🟢 green |
+| REQ-373 | dbs recurring 경로 | E2E-D4 | E2E | 🟢 green |
+| REQ-374 | 공유 상관·병렬 | E2E-D5 | E2E | 🟢 green |
+| REQ-375 | json 경로 | E2E-D6 | E2E | 🟢 green |
+| REQ-376 | 주입 폴백 | E2E-D7 | E2E | 🟢 green |
+| REQ-377 | serialized 경로 | E2E-D8 | E2E | 🟢 green |
+| REQ-378 | 프로브 발화 실패 | E2E-D10 | E2E | 🟢 green |
+| REQ-380 | 커버리지·뮤테이션(뮤테이션은 정보용) | E2E-D2b | E2E | 🟢 green |
+| REQ-381 | 하네스·selftest 회귀 | E2E-D17(`--regression`) | E2E | 🟢 green |
+| REQ-382 | 3a E2E --all | `tests/e2e/listener/run_e2e.py --all` | E2E | 🟢 green |
+| REQ-383 | 2차 E2E --all | `tests/e2e/scheduled/run_e2e.py --all` | E2E | 🟢 green |
+| REQ-384 | 1차 E2E --all | `tests/e2e/batch/run_e2e.py --all` | E2E | 🟢 green |
+| REQ-385 | 누수 0(세션 RUN_ID 범위) | 실행 후 점검(D17 로그) | E2E | 🟢 green |
+| REQ-386 | E2E ≤ 1500초(개정 상한 2400) | `tests/e2e/dbjob/run_e2e.py --all` 소요 + 케이스별 실측 | E2E | 🟢 green |
+| REQ-395 | JDK 17 전제 | E2E-D17 로그(`java -version`, SKIP 0) | E2E | 🟢 green |
+| REQ-396 | E2E 시각 회피 | `run_e2e.py --self-check` `REQ-396[a-c]` | E2E 하네스 | 🟢 green |
+| REQ-397 | 완료 시한 메시지 | generate-dbjob-tests selftest `REQ-397a` | selftest | 🟢 green |
+| REQ-398 | 바인딩 오류 보고 | generate-dbjob-tests selftest `REQ-398[a-b]` | selftest | 🟢 green |
+| REQ-399 | startup.json 손상 | inspect-batch·run-dbjob-tests selftest `REQ-399[a-b]` | selftest | 🟢 green |
+| REQ-400 | 알 수 없는 id | inspect-batch selftest `REQ-400[a-b]` | selftest | 🟢 green |
+| REQ-401 | 인스턴스 중복 | generate-dbjob-tests selftest `REQ-401a` | selftest | 🟢 green |
+| REQ-402 | picked 고착 메시지 | generate-dbjob-tests selftest `REQ-402a` | selftest | 🟢 green |
+| REQ-403 | 영역별 기존 동작 불변 | entry_point·common_lib·check-test-code·prepare-test-env selftest `REQ-403[a-d]`(골든) | selftest | 🟢 green |
+| REQ-404 | 주차 경쟁 사후 검사 | generate-dbjob-tests selftest `REQ-404[a-d]`, E2E-D3·D4(e) | selftest/E2E | 🟢 green |
+| REQ-405 | --dbjob 외부 연동·병렬 재지정 | inspect-batch selftest `REQ-405[a-d]` | selftest | 🟢 green |
 | REQ-387 | PostgreSQL 스키마 격리 | — | — | 🔵 out-of-scope |
 | REQ-388 | enqueue 잡 진입점 | — | — | 🔵 out-of-scope |
 | REQ-389 | persistent schedule | — | — | 🔵 deferred |
@@ -1041,7 +1041,7 @@
 | REQ-393 | ObjectMapper 설정 해석 | — | — | 🔵 deferred |
 | REQ-394 | PostgreSQL·MariaDB 런타임 E2E | — | — | 🔵 deferred |
 
-Coverage: 0/96 green (0%) — target 100% (대상: Must 95 + 미연기 Should 1(REQ-386) = 96; Could 3 deferred(🔵): REQ-389, 393, 394; Won't 5(🔵): REQ-387, 388, 390, 391, 392; 폐기 1: REQ-379). 완료 판정 실행은 JDK 17이며 SKIP은 green이 아니다(REQ-395).
+Coverage: 96/96 green (100%) — target 100% (대상: Must 95 + 미연기 Should 1(REQ-386) = 96; Could 3 deferred(🔵): REQ-389, 393, 394; Won't 5(🔵): REQ-387, 388, 390, 391, 392; 폐기 1: REQ-379). 완료 판정 실행은 JDK 17이며 SKIP은 green이 아니다(REQ-395). 근거(2026-10-20, JDK corretto-17.0.18, Task 18 최종 게이트, 직렬 실행): ① `run_tests.py` 70/70, 스위트별 selftest 직접 실행 21스위트 실패 0(common_lib 381, inspect-batch 569, run-dbjob-tests 174, generate-dbjob-tests 143, generate-scheduled-tests 138, check-test-code 305, prepare-test-env 156, plan-tests 181 등. SKIP은 3b 밖의 기준선 2건 — run-listener-tests REQ-234·run-scheduled-job 픽스처 jar — 뿐이고 3b 세 스위트는 0). ② `tests/e2e/listener/run_e2e.py --all` 실패 0, 2326초, RUN_ID `334f83`(REQ-382, `shared_sut` live-echo 변경 후 `echo=None` 3a 경로 포함). ③ `tests/e2e/scheduled/run_e2e.py --all` 실패 0, 936초, RUN_ID `ee6a67`(REQ-383). ④ `tests/e2e/batch/run_e2e.py --all` 실패 0, 1001초, RUN_ID `cef67d`(REQ-384). ⑤ `tests/e2e/dbjob/run_e2e.py --all` D1~D16 실패 0(PASS 59줄), 850초(상한 1500초), RUN_ID `b385ac`; 케이스별 실측/예산 D2a 34/90, D1 6/40, D11 1/10, D9① 1/20, D3(+D15) 90/220, D4 28/160, D5 38/140, D6 24/120, D7 17/110, D8 33/110, D9② 10/30, D10 144/80, D14 6/30, D12 17/50, D13 10/50, D16 0/10, D2b 386/200(케이스 예산은 정보용, REQ-386 게이트는 총 소요). D2b 비-diagnostic 테스트 28건 green, 커버리지 8개 진입점 70% 이상, 뮤테이션 기록 존재(판정 FAIL — 정보용). ⑥ `--regression`(E2E-D17) 전 단계 PASS, 1551초, 하위 RUN_ID `019892`·`86e2a7`·`aaacc1`·`bfa0d1`(java 17.0.18, run_tests 70/70, run_selftests 21/21, 세 스위트 SKIP 0, venv 21/21, compileall, lint.missing_targets [], 추출 커밋 순서, 3a·2차·1차 부분집합). ⑦ `--self-check` 32건 PASS(REQ-396 포함). ⑧ 누수(REQ-385): 이 세션 RUN_ID 12개(위 + 첫 `--regression` `2bd1af`·`577637`·`bd867a`·`dd2ed2`)에 대해 라벨·이름 컨테이너 0, compose 프로젝트 0, 볼륨·네트워크 0, E2E/SUT 프로세스 0. 각 행은 selftest check 이름·E2E 로그 줄의 REQ-ID와 대조했다(근거 1125건, 근거 없는 행 0, 실패 근거 0).
 
 ## E2E 케이스 ↔ REQ 색인
 
@@ -1173,3 +1173,4 @@ Claude Sonnet(C), GPT kiro gpt-5.6-terra(G), glm-5 체인 실패 → Claude Sonn
 - 2026-10-20 (Task 15 리뷰 반영): REQ-348b에 `failed_step`·`probe_fatal`, 미실행 ⑤의 `null`, `JacksonMissing` 처리, 프로브 대상 모드·재시도·종단 판정을 추가했다(spec §2.7 동기화). ID·분모 불변.
 - 2026-10-20 (Task 17 고정 산출물·E2E 실측 역전파): `examples/dbjob/` 고정 산출물로 `run_e2e.py --all`을 처음 측정했다 — D1~D15 green, D16은 문서 단계(Task 18) 전이라 REQ-370a·b·c·f red, 총 878초(REQ-386a 상한 1500초 이내, 개정 없음). 케이스별 실측/예산: D2a 37/90, D1 6/40, D11 1/10, D9① 1/20, D3(+D15) 95/220, D4 30/160, D5 41/140, D6 28/120, D7 20/110, D8 35/110, D9② 10/30, D10 144/80, D14 6/30, D12 17/50, D13 10/50, D16 0/10, D2b 392/200(assess-mutation 포함). 실측 대상 확인(어댑터 변경 없음): JobRunr nudge는 `version` 불변으로 SUCCEEDED, `@Job(retries=2)` 첫 실패는 `state=SCHEDULED` + `FailedState`, heartbeat(PT30S) 원래 `scheduledAt` − 컨테이너 기동 ≈ 32~33초(`immediate_initial=False` 일치), db-scheduler `picked=0` ∧ `last_success` 변화 판정 일치. 계약 보강 3건(ID·분모 불변): ① REQ-373c·d — 테스트가 스케줄러 테이블 SQL 없이(DB6) 재주차·다음 실행 시각을 양성 단언하도록 `dbscheduler_v16` `completionProbe`에 `execution_time` 열을 더했다(Python·Java parity 동일, 판정에는 쓰지 않음). ② REQ-375b — 직렬화기가 프로필에 묶인 one-time 진입점의 같은 고정 테스트가 기본(java_builtin)·json 프로필 모두에서 돌도록 `DbJobEnv.data(stem, jsonLiteral, jdkValue)`(batch-map `data.encoding`으로 선택)를 추가했다. ③ REQ-351c — 하네스가 진단 표지 줄을 실행 중에 보려면 실행기가 테스트 stdout을 실시간으로 흘려야 해서 `shared_sut.run_tests_interruptible(echo=…)`를 추가하고 `run-dbjob-tests`만 켰다(3a 호출은 기본값 그대로). E2E 단언 이름은 `plan-tests` 계획 이름(`success_jobrunrSettleDaily` 등)으로 맞췄고, weekly-report 첫 실패 관측은 계획 케이스 `externalDependencyError_jobrunrWeeklyReport_partner`가 `state=SCHEDULED`까지 단언한다(요구 테스트 수는 늘었다). `rebuild-cache` 고정 batch-map은 serialized 강제 판정이며, D8 비중첩 판정용 4번째 테스트(`serializedDelta_…_burst`)는 계획 3케이스에 더한 E2E 사례다. design spec §2.1·§6.3 동기화.
 - 2026-10-20 (Task 17 리뷰 수정 1회차): ① REQ-375b — E2E-D6의 send-mail green이 주입 경로 재실행이 아니라 json 경로에서 오도록, json 프로필 판정(`--spring-profile json` → `encoding=json`, `shared_correlated`)의 계획 4케이스를 별도 클래스 `DbschedulerSendMailJsonDbJobBlackBoxTest`(insertOneTime + `DbJobEnv.data`, `@DisplayName("REQ-375b: …")`)로 생성했다. `run_e2e.py` D6은 이 클래스의 4케이스가 실제로 돌아 green이어야 통과하고(notify-user 성공·실패 케이스 포함, 강화만), D1은 이 클래스를 json 판정으로 검사한다. `DbJobEnv.invoke`가 `trigger.path`와 무관하게 주입하는 것은 결함으로 보지 않았다 — 주입 가능 여부는 어댑터 능력값(`supports_inject`)이 정하고 경로 선택은 생성 단계 몫이다(spec §2.3·§6.3에 거부 규칙 없음). ② weekly-report·partner-sync·send-mail의 `external_isolation`을 `url_prefix`로 재판정했다 — `find-external-calls`가 생성자 `@Value("${app.partner.base-url}")`를 놓쳐 `lock`이 나왔으므로 그 산출물에 `url_properties`를 보정한 입력(`*.url-corrected.json`)으로 `inspect-batch --external-calls`를 다시 실행했다(락 없음). 이 판정에서 partner-sync 외부 케이스 이름이 `externalDependencyError_dbschedulerPartnerSync_partner`로 바뀌어 테스트·스텁·E2E 이름을 맞췄다. `find-external-calls` 탐지 보강은 후속 과제다. ③ 경미 수정: notify-user 빈 문자열 변형의 범위 불변식·`DELETE … LIMIT 1`, WireMock 스텁 `remove`를 `finally`에, `_run_echoing` 시한 초과 selftest와 스냅샷 join, heartbeat 진단의 시한 처리. 재실행: D1·D3·D4·D5·D6·D7 PASS(RUN_ID 65b0b1, 누수 0). ID·분모 불변.
+- 2026-10-20 (Task 18 최종 게이트·문서): 매트릭스 96/96 🟢(Coverage 줄에 근거). 문구 정정(ID·분모 불변): REQ-337f D9② 가드를 고정 오프셋 "지금+20초"에서 cron6 `"*/10 * * * * *"` 리스트로(기동 지연 뒤 가드 창 이탈 방지, 하네스는 Task 17부터 이 값), REQ-340 검증 레벨을 매트릭스와 같은 `generate-scheduled-tests` selftest로. E2E-D17의 REQ-395b SKIP 판정이 요약 줄 `0 skipped`를 SKIP으로 오인하던 매칭을 `skip_problems()`(양수 skipped·SKIP 줄·⏭만 검출)로 고쳤다(출력 형식 가정 오류, 단언 강도 불변 — self-check 추가). design spec §6.3(`Handle` 필드), §10.3(D8 클래스 이름·D9② 문구), §12(`cron_min_gap` DST 한계) 동기화.

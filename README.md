@@ -20,10 +20,11 @@ BBTG(Black-Box Test Generator)는 Java/Spring API의 Black-Box Integration Test�
 - RestAssured로 순수 HTTP 요청/응답 검증
 - WireMock으로 외부 연동 스텁
 - 직접 JDBC로 DB 상태 검증
-- 스킬 27개(오케스트레이션 5, 분석·실행·운영 19, 부하 테스트 3)로 소스코드 분석부터 실행·검증까지 수행
+- 스킬 29개(오케스트레이션 6, 분석·실행·운영 20, 부하 테스트 3)로 소스코드 분석부터 실행·검증까지 수행
 - Spring Batch 5.x Job·단발 Runner(`CommandLineRunner`/`ApplicationRunner` 구현. Spring Cloud Task 는 이 인터페이스를 쓰는 경우) 블랙박스 테스트 (6.x 는 탐지만 지원, 실행 미검증). 지원 DB: MySQL/MariaDB/PostgreSQL
 - `@Scheduled`·Quartz 스케줄 배치 블랙박스 테스트 — 주입 호출기 또는 1회 발화 프로퍼티 오버라이드로 트리거하고, 테스트별 DB 스키마로 격리(MySQL/MariaDB)
 - `@KafkaListener`·`@RabbitListener` 메시지 리스너 블랙박스 테스트 — 실제 Kafka/RabbitMQ 브로커에 메시지를 발행하고 DB 상태·DLT/DLQ·회신 메시지만 관측합니다. 격리 모드는 `shared_correlated`·`isolated_instance`·`serialized` 3종이며, JMS/SQS 는 정적 탐지까지만 지원
+- JobRunr 9.x recurring 잡·db-scheduler 16.x RecurringTask/OneTimeTask(DB 저장 잡) 블랙박스 테스트 — 스케줄러 테이블의 행을 당기거나 넣어서 트리거하고, 행의 완료 신호를 기다린 뒤 업무 DB·WireMock 으로 결과를 단언합니다. 버전별 값은 버전 어댑터(`jobrunr_v9`·`dbscheduler_v16`)에만 둡니다
 - JaCoCo 서버 사이드 커버리지 측정
 
 ---
@@ -38,7 +39,7 @@ bbtg/
 ├── README.md
 ├── README.en.md             # 영문판
 ├── docs/                    # 설계 문서(specs)·요구사항명세·구현 계획
-├── examples/                # 실제 실행 산출물 (HTTP 샘플, batch/, scheduled/, listener/)
+├── examples/                # 실제 실행 산출물 (HTTP 샘플, batch/, scheduled/, listener/, dbjob/)
 ├── tests/                   # fixture 프로젝트(springboot-*), 단위·E2E 러너(run_tests.py, e2e/)
 ├── tools/                   # 보조 스크립트 (예: sanitize_examples.py)
 ├── commands/                # 슬래시 커맨드
@@ -54,7 +55,9 @@ bbtg/
     ├── generate-scheduled-tests/    # 스케줄 배치 테스트 생성 파이프라인 (+ templates/: ScheduledLauncher, InvokeLauncher, QuartzMeta, TestSchema 등, templates/override/: 주입 호출기 빈)
     ├── run-listener-tests/      # 리스너 테스트 실행: 공유 SUT 기동 + 준비 게이트 + 브로커 자원 레지스트리·누수 게이트 + 오버라이드 jar 빌드·기동 프로브
     ├── generate-listener-tests/ # 리스너 테스트 생성 파이프라인 (+ templates/: ListenerEnv, KafkaProbe, RabbitProbe, ListenerLauncher, templates/override/: ListenerIsolationConfig)
-    ├── common_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거 등)
+    ├── run-dbjob-tests/         # DB 저장 잡 테스트 실행: 공유 SUT 기동 + 준비 게이트(주차 포함) + 스키마 레지스트리·누수 게이트 + 오버라이드 jar 빌드·기동 프로브
+    ├── generate-dbjob-tests/    # DB 저장 잡 테스트 생성 파이프라인 (+ templates/: DbJobEnv, DbJobAdapter, JobRunr9Adapter, DbScheduler16Adapter, JavaSerial, templates/override/: DbJobInvokeRunner)
+    ├── common_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거, 공유 SUT 수명주기 shared_sut.py, 버전 어댑터 dbjob_adapters/ 등)
     ├── inspect-stack/         # 프로젝트 기술 스택 탐지
     ├── dependency-map/          # Controller 의존성 트리 분석
     ├── scan-test-assets/      # 기존 테스트 자산 스캔 (중복/지원클래스/태그규약/빌드필터)
@@ -85,7 +88,7 @@ BBTG가 실행되는 환경에 아래 프로그램이 필수적으로 설치되�
 |---------|------|------------|
 | Python 3.9+ | 정적 분석 스킬 실행 (최소 3.9 — CI 가 3.9 문법 게이트를 돌립니다. 3.12/3.13 은 CI 테스트 매트릭스) | [python.org](https://www.python.org/downloads/) |
 | Docker Desktop 또는 Docker Engine + Compose | 테스트 서버/DB/WireMock 환경 구성 | [docker.com](https://www.docker.com/products/docker-desktop/) |
-| Java (JDK) | 테스트 빌드 및 실행. 대상 프로젝트의 Java 버전에 맞춰 설치. **배치·스케줄·리스너 파이프라인은 호스트 JDK 17 필수** | [adoptium.net](https://adoptium.net/) |
+| Java (JDK) | 테스트 빌드 및 실행. 대상 프로젝트의 Java 버전에 맞춰 설치. **배치·스케줄·리스너·DB 저장 잡 파이프라인은 호스트 JDK 17 필수** | [adoptium.net](https://adoptium.net/) |
 | Gradle 또는 Maven | 프로젝트 빌드 시스템. 의존성 검사는 Maven·Gradle 모두 지원하고, 샘플 fixture 와 E2E 는 Maven 을 씁니다 | 대상 프로젝트에 포함 |
 | (선택) `skills/.env` | `triage-ci-failures` 전용. `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_TOKEN`, `GITHUB_TOKEN` | 이 스킬은 Jira 이슈에 댓글을 달고 상태를 전이하는 **쓰기** 작업을 수행하므로, 사용하지 않으면 파일을 만들지 않습니다 |
 
@@ -112,9 +115,9 @@ Claude Code 세션에서 bbtg 디렉토리를 로컬 마켓플레이스로 등�
 /plugin install bbtg@bbtg
 ```
 
-현재 플러그인 버전은 **1.4.0** 입니다(`.claude-plugin/plugin.json`). 플러그인 개발자는 소스를 갱신한 뒤 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
+현재 플러그인 버전은 **1.5.0** 입니다(`.claude-plugin/plugin.json`). 플러그인 개발자는 소스를 갱신한 뒤 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
 
-설치하면 스킬 27개(`generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests`, `generate-listener-tests` 오케스트레이션 5종 + 분석·실행·운영 19종 + 부하 테스트 3종)와
+설치하면 스킬 29개(`generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests`, `generate-listener-tests`, `generate-dbjob-tests` 오케스트레이션 6종 + `run-dbjob-tests` 를 포함한 분석·실행·운영 20종 + 부하 테스트 3종)와
 슬래시 커맨드(`/bbtg:create`, `/bbtg:run`)가 자동 등록됩니다.
 대상 프로젝트로 파일을 복사할 필요가 없습니다 — 스킬 안의 스크립트는 플러그인 경로(`${CLAUDE_PLUGIN_ROOT}`)에서 직접 실행됩니다.
 
@@ -178,7 +181,7 @@ src/main/java/com/example/settle/SettlementJobConfig.java 의 settlementJob 에 
 
 **사전 준비 (배치):** 호스트에 JDK 17(`run-batch-job` 이 호스트에서 `mvn`·`java` 를 호출합니다), Docker + compose v2, 전체 분석용 tree-sitter(`pip install -r requirements.txt`)가 필요하고, 대상 앱은 실행 가능한 jar(Spring Boot fat jar)로 빌드되어야 합니다.
 
-**라우팅:** `/bbtg:create` 는 대상 파일에 `@RestController`/`@Controller` 가 있으면 HTTP 파이프라인(`generate-tests`)을, 없으면 `inspect-batch --list` 를 실행해 진입점으로 등재된 Job/Runner 이면 배치 파이프라인을 씁니다. 어느 쪽도 아니거나 둘 다 해당하면 사용자에게 묻습니다. `@Scheduled` 메서드나 Quartz Job 은 `inspect-batch --list` 의 `scheduled_method`/`quartz_job` 진입점으로 등재되며 스케줄 파이프라인(`generate-scheduled-tests`)으로 라우팅됩니다. 라우팅 판정은 매번 `inspect-batch --list` 를 새로 실행해서 내립니다. `@KafkaListener`/`@RabbitListener` 는 `message_listener` 진입점으로 등재되며 리스너 파이프라인(`generate-listener-tests`)으로 라우팅됩니다.
+**라우팅:** `/bbtg:create` 는 대상 파일에 `@RestController`/`@Controller` 가 있으면 HTTP 파이프라인(`generate-tests`)을, 없으면 `inspect-batch --list` 를 실행해 진입점으로 등재된 Job/Runner 이면 배치 파이프라인을 씁니다. 어느 쪽도 아니거나 둘 다 해당하면 사용자에게 묻습니다. `@Scheduled` 메서드나 Quartz Job 은 `inspect-batch --list` 의 `scheduled_method`/`quartz_job` 진입점으로 등재되며 스케줄 파이프라인(`generate-scheduled-tests`)으로 라우팅됩니다. 라우팅 판정은 매번 `inspect-batch --list` 를 새로 실행해서 내립니다. `@KafkaListener`/`@RabbitListener` 는 `message_listener` 진입점으로 등재되며 리스너 파이프라인(`generate-listener-tests`)으로 라우팅됩니다. JobRunr `@Recurring`/`scheduleRecurrently`, db-scheduler `RecurringTask`·`OneTimeTask` 는 `db_job` 진입점으로 등재되며 DB 저장 잡 파이프라인(`generate-dbjob-tests`)으로 라우팅됩니다.
 
 | `inspect-batch --list` 등재 kind | 파이프라인 |
 |---|---|
@@ -186,7 +189,8 @@ src/main/java/com/example/settle/SettlementJobConfig.java 의 settlementJob 에 
 | `batch_job` / `runner` | `generate-batch-tests` |
 | `scheduled_method` / `quartz_job` | `generate-scheduled-tests` |
 | `message_listener` | `generate-listener-tests` (JMS/SQS 는 `generation: unsupported` 로 보고만 함) |
-| 둘 이상 섞임 | 배치 → 스케줄 → 리스너 순서로 지시서를 수행하되 pre-step 은 1회 (배치와 스케줄이 둘 다 있으면 두 지시서 모두 수행) |
+| `db_job` | `generate-dbjob-tests` (지원 범위 밖 버전·판정 불가 진입점은 `generation: unsupported` 로 보고만 함) |
+| 둘 이상 섞임 | 배치 → 스케줄 → 리스너 → db_job 순서로 지시서를 수행하되 pre-step 은 1회 (배치와 스케줄이 둘 다 있으면 두 지시서 모두 수행) |
 | 어느 쪽도 아니거나 Controller 와 공존 | 사용자에게 확인 |
 
 생성된 배치 테스트 실행 예시 (`/bbtg:run`):
@@ -195,7 +199,7 @@ src/main/java/com/example/settle/SettlementJobConfig.java 의 settlementJob 에 
 /bbtg:run SettlementJobBatchBlackBoxTest
 ```
 
-`/bbtg:run` 은 클래스 이름으로 실행기를 고릅니다 — `*BatchBlackBoxTest`/`*RunBlackBoxTest` 는 `run-batch-job`, `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` 는 `run-scheduled-job`, `*ListenerBlackBoxTest` 는 `run-listener-tests`, 그 외는 `run-tests`. 배치 파이프라인 전체를 샘플 프로젝트로 검증하는 E2E 는 `python3 tests/e2e/batch/run_e2e.py` 입니다(`--case E2E-B1` 처럼 케이스 지정, Docker 필요).
+`/bbtg:run` 은 클래스 이름으로 실행기를 고릅니다 — `*BatchBlackBoxTest`/`*RunBlackBoxTest` 는 `run-batch-job`, `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` 는 `run-scheduled-job`, `*ListenerBlackBoxTest` 는 `run-listener-tests`, `*DbJobBlackBoxTest` 는 `run-dbjob-tests`, 그 외는 `run-tests`. 배치 파이프라인 전체를 샘플 프로젝트로 검증하는 E2E 는 `python3 tests/e2e/batch/run_e2e.py` 입니다(`--case E2E-B1` 처럼 케이스 지정, Docker 필요).
 
 > 문서의 `$CLAUDE_PLUGIN_ROOT/skills/<x>/cli.py` 는 플러그인 설치 경로입니다. 저장소를 clone 해 직접 실행할 때는 clone 루트에서 `python3 skills/<x>/cli.py` 와 같습니다.
 
@@ -241,6 +245,27 @@ src/main/java/com/example/order/listener/OrderEventListener.java 의 onOrderCrea
 
 ```
 /bbtg:run OrderEventListenerOnOrderCreatedListenerBlackBoxTest
+```
+
+### DB 저장 잡 테스트 생성: 프롬프트 예시
+
+JobRunr·db-scheduler 잡은 다음 실행 시각과 완료 상태를 DB 테이블의 행으로 관리하므로 전용 파이프라인(`generate-dbjob-tests`)을 사용합니다:
+
+```
+src/main/java/com/example/dbjob/tasks/NotifyTaskConfig.java 의 notify-user 태스크에 대해
+DB 저장 잡 블랙박스 테스트를 생성해줘.
+```
+
+**사전 준비 (DB 저장 잡):** Docker + Compose v2, 호스트 PATH 의 JDK 17(또는 `JAVA_HOME`)과 Maven, 전체 분석용 tree-sitter(`pip install -r requirements.txt`)가 필요하고 대상 앱은 fat jar 로 빌드되어야 합니다. 생성되는 compose 는 `mysql:8`·`wiremock/wiremock:3.5.4` 를 쓰고, 기본 호스트 포트는 MySQL `13307`, WireMock `9091`(1·2·3a 와 같음)입니다. 테스트별 스키마(`isolated_instance`)는 MySQL/MariaDB 에서만 쓸 수 있고, DB 계정에 스키마 생성·GRANT 권한이 있어야 합니다.
+
+**환경 준비:** Pre-Step 이 `prepare-test-env --path . --write-ddl docker/init-db` 로 compose 레시피(`recipes.compose_dbjob`, 서비스 `dbjob`·`dbjob-isolated`)와 db-scheduler DDL(`docker/init-db/04-dbscheduler-<db>.sql`, 앱이 스스로 만들지 않을 때만)을 만들고, 주입 대상이 있으면 `run-dbjob-tests --build-override` 로 오버라이드 jar 를 빌드합니다. 이어서 `run-dbjob-tests --probe-startup` 이 SUT 를 한 번 띄워 라이브러리 버전·기동 시간·발화(당기기) 가능 여부를 실측해 `.bbtg/artifacts/test-env/dbjob-startup.json` 에 쓰고, `inspect-batch --dbjob <lib>:<id>` 가 이 실측으로 진입점을 다시 판정합니다. 1·2·3a 실행기와 함께 쓰면 `run-dbjob-tests --build-override` 를 가장 마지막에 실행합니다. 자세한 절차는 `skills/generate-dbjob-tests/SKILL.md` 의 Pre-Step 을 따르십시오.
+
+산출물은 `{Lib}{Name}DbJobBlackBoxTest.java`, 진입점별 setup/teardown SQL, WireMock 스텁, 지원 클래스(`DbJobEnv`·`DbJobAdapter`·버전 어댑터 구현·`JavaSerial` 과 1·2차 지원 클래스)입니다. `/bbtg:run` 은 `*DbJobBlackBoxTest` 를 `run-dbjob-tests` 로 보냅니다. 다른 테스트와 섞여 있으면 `run-batch-job` → `run-scheduled-job` → `run-listener-tests` → `run-dbjob-tests` 순으로 실행하고 `--server-dir` 을 공유합니다. 자세한 내용은 아래 "DB 저장 잡(JobRunr·db-scheduler) 테스트" 절을 참고하십시오.
+
+생성된 DB 저장 잡 테스트 실행 예시 (`/bbtg:run`):
+
+```
+/bbtg:run DbschedulerNotifyUserDbJobBlackBoxTest
 ```
 
 ### 테스트 실행: 두 번째 프롬프트 예시
@@ -298,7 +323,7 @@ OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에
 | `find-external-calls` | Controller DI 체인을 재귀 탐색하여 non-DI 외부 연동(new, static, HTTP)과 이벤트/메시지 발행(Kafka, ApplicationEventPublisher 등)을 수집 + WireMock/컨슈머 검증 전략 판단 |
 | `derive-test-data` | JPA Entity/MyBatis Mapper를 분석하여 테스트용 DB 셋업/티어다운 SQL 자동 생성 |
 | `check-test-code` | 생성된 테스트 코드의 금지 키워드(@MockBean 등), 내부 import, WireMock JSON 유효성, 항상 참인 단언·teardown SQL 과대범위 삭제 정적 검증 |
-| `prepare-test-env` | 프로젝트 분석 기반 테스트 환경(서버 타입, DB, 빌드 시스템) 구성 정보 생성. 배치 프로젝트는 `batch` 섹션(메타 스키마 provisioning 필요 여부 등)을 함께 산출. 리스너: 브로커 포함 compose 레시피(`recipes.compose_listener`) |
+| `prepare-test-env` | 프로젝트 분석 기반 테스트 환경(서버 타입, DB, 빌드 시스템) 구성 정보 생성. 배치 프로젝트는 `batch` 섹션(메타 스키마 provisioning 필요 여부 등)을 함께 산출. 리스너: 브로커 포함 compose 레시피(`recipes.compose_listener`). DB 저장 잡: `dbjob` 섹션, compose 레시피(`recipes.compose_dbjob`), 스케줄러 DDL |
 
 ### 배치 테스트 스킬
 
@@ -322,7 +347,14 @@ OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에
 | `generate-listener-tests` | `inspect-batch --list`(`message_listener`) → 격리 모드·완료 장벽 판정 → `dependency-map`/`plan-tests`/`find-external-calls`/`derive-test-data` → 코드 생성 → `check-test-code --profile listener` → `run-listener-tests` 오케스트레이션. `ListenerEnv`·`KafkaProbe`·`RabbitProbe`·`ListenerLauncher` 지원 클래스와 폴백 인스턴스용 오버라이드 소스(`ListenerIsolationConfig`)를 대상 프로젝트에 복사 |
 | `run-listener-tests` | 생성된 리스너 테스트를 실행. 공유 SUT 기동·준비 게이트(대상 group 의 파티션 할당 확인), 오버라이드 jar 빌드(`--build-override`), 기동 프로브(`--probe-startup`), 브로커 자원(토픽·group·큐) 레지스트리와 누수 게이트(exit 4), 중단 시 정리, 실행별 JaCoCo exec 머지 포함 |
 
-`dependency-map`(`--entry-kind batch|runner|scheduled|listener`), `plan-tests`(`--entry-kind batch|scheduled|listener`), `check-test-code`(`--profile {http,batch,scheduled,listener}`), `derive-test-data`, `scan-test-assets` 는 배치·스케줄·리스너 입력을 받도록 확장되어 있습니다.
+### DB 저장 잡 테스트 스킬
+
+| 스킬 | 설명 |
+|------|------|
+| `generate-dbjob-tests` | `inspect-batch --list`(`db_job`) → `inspect-batch --dbjob` 재판정(버전 어댑터 선택·격리 모드·트리거 경로) → `dependency-map`/`plan-tests`/`find-external-calls`/`derive-test-data` → 코드 생성 → `check-test-code --profile dbjob` → `run-dbjob-tests` 오케스트레이션. `DbJobEnv`·`DbJobAdapter`·버전 어댑터 구현(batch-map `adapter_java_class` 에 해당하는 것만)·`JavaSerial` 지원 클래스를 대상 프로젝트에 복사. 어댑터 추가 가이드 포함 |
+| `run-dbjob-tests` | 생성된 DB 저장 잡 테스트를 실행. 공유 SUT 기동·준비 게이트(스케줄러 테이블·활성 recurring 행·비대상 주차 확인), 오버라이드 jar 빌드(`--build-override`), 기동 프로브(`--probe-startup`), run 스키마·테스트별 스키마 레지스트리와 누수 게이트(exit 4), 중단 시 정리, 실행별 JaCoCo exec 머지 포함 |
+
+`dependency-map`(`--entry-kind batch|runner|scheduled|listener|dbjob`), `plan-tests`(`--entry-kind batch|scheduled|listener|dbjob`), `check-test-code`(`--profile {http,batch,scheduled,listener,dbjob}`), `derive-test-data`, `scan-test-assets` 는 배치·스케줄·리스너·DB 저장 잡 입력을 받도록 확장되어 있습니다.
 
 ### 테스트 실행 및 커버리지 스킬
 
@@ -358,6 +390,8 @@ OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에
 | `common_lib/entity_graph.py` | ER 관계 그래프 |
 | `common_lib/log_util.py` | 스킬 공통 로거 |
 | `common_lib/build_meta.py` | Maven/Gradle 빌드 메타데이터·Java 버전 탐지 (inspect-stack, prepare-test-env 공용) |
+| `common_lib/shared_sut.py` | 브로커와 무관한 공유 SUT 수명주기(기동·준비 게이트 골격·중단 정리·종료 코드). `run-listener-tests`·`run-dbjob-tests` 공용 |
+| `common_lib/dbjob_adapters/` | DB 저장 잡 버전 어댑터(`jobrunr_v9`·`dbscheduler_v16`)와 레지스트리·DDL·격리 lint. 버전별 테이블·컬럼·상태 값·설정 키는 여기에만 둡니다 |
 
 ---
 
@@ -391,7 +425,8 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 │   ├── docker-compose.yml                   # 테스트 환경 (app + DB + WireMock[+ LocalStack])
 │   ├── docker-compose.coverage.yml          # 커버리지 실행 override (JaCoCo agent 만; OTEL 은 docker-compose.yml 의 JDK_JAVA_OPTIONS)
 │   ├── init-db/                             # DDL 초기화 스크립트
-│   │   └── 01-spring-batch-schema.sql       #   Spring Batch 메타 스키마 (배치 프로젝트, provisioning 대상일 때)
+│   │   ├── 01-spring-batch-schema.sql       #   Spring Batch 메타 스키마 (배치 프로젝트, provisioning 대상일 때)
+│   │   └── 04-dbscheduler-<db>.sql          #   db-scheduler 테이블 DDL (DB 저장 잡 프로젝트, 앱이 스스로 만들지 않을 때)
 │   ├── batch-output/                        # 배치 컨테이너 출력·실행별 JaCoCo exec (배치 프로젝트)
 │   ├── jacoco-agent/                        # JaCoCo agent JAR
 │   ├── jacoco-output/                       # 커버리지 exec 파일
@@ -402,6 +437,7 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 └── src/test/
     ├── java/.../{PathPascal}{Method}BlackBoxTest.java  # 테스트 코드 (예: OrderCreatePostBlackBoxTest)
     ├── java/.../{Job}BatchBlackBoxTest.java            # 배치 테스트 코드 (예: SettlementJobBatchBlackBoxTest)
+    ├── java/.../{Lib}{Name}DbJobBlackBoxTest.java      # DB 저장 잡 테스트 코드 (예: DbschedulerNotifyUserDbJobBlackBoxTest)
     └── resources/
         ├── junit-platform.properties        # 병렬 실행 설정 (@Execution(CONCURRENT) 사용 시)
         ├── sql/{path-kebab}-{method}-setup.sql     # 테스트 데이터 삽입 (예: order-create-post-setup.sql)
@@ -491,11 +527,53 @@ Spring 공식 방식인 인프로세스 `JobLauncherTestUtils` 테스트는 Job 
 
 설계 문서: [`docs/superpowers/specs/2026-10-18-listener-blackbox-support-design.md`](docs/superpowers/specs/2026-10-18-listener-blackbox-support-design.md) · 요구사항명세: [`docs/superpowers/requirements/2026-10-18-listener-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-18-listener-blackbox-support-requirements.md)
 
+## DB 저장 잡(JobRunr·db-scheduler) 테스트
+
+JobRunr·db-scheduler 는 다음 실행 시각과 완료 상태를 DB 테이블의 행으로 관리하고, 여러 노드가 그 행을 폴링해 잡을 가져갑니다. BBTG 는 배포물(fat jar)을 Docker 컨테이너로 실제 실행하고, 테스트가 스케줄러 테이블의 행을 고정 과거 시각으로 **당기거나**(nudge) one-time 행을 **넣어서**(insert) 잡을 트리거합니다. 이어서 행의 완료 신호(JobRunr `state`, db-scheduler `last_success`/`last_failure`/행 삭제)를 트리거 직전 기준선과 비교해 기다린 뒤, 업무 DB 상태와 WireMock 요청만 단언합니다. 대상이 아닌 recurring 잡은 실행 시각을 먼 미래로 밀어 두고(주차, parking), 정적·런타임 동거 가드가 겹치는 잡을 막습니다.
+
+**지원 라이브러리·버전.** 버전마다 다른 테이블 이름·컬럼·상태 값·설정 키·스케줄 문법은 버전 어댑터에만 있습니다. 판정기·지시서·실행기는 어댑터의 능력값(`capabilities`)으로만 분기합니다.
+
+| 라이브러리 | 어댑터 id | 진입점 | 지원 범위 | 실측 버전 |
+|---|---|---|---|---|
+| JobRunr (`jobrunr-spring-boot-3-starter`) | `jobrunr_v9` | `@Recurring`, `scheduleRecurrently` | 9.x (`>= 9.0, < 10.0`) | 9.0.1 |
+| db-scheduler (`db-scheduler-spring-boot-starter`) | `dbscheduler_v16` | `RecurringTask`, `OneTimeTask` | 16.x (`>= 16.0, < 17.0`) | 16.12.0 |
+
+범위 밖 버전과 Boot 4 starter 는 정적 탐지만 하고 `unsupported_version:` 으로 보고합니다. `inspect-batch --dbjob <lib>:<id> --adapter <lib>=<어댑터 id>` 로 어댑터를 강제할 수 있지만, 런타임 지원은 `--probe-startup` 실측을 통과해야 합니다. 새 버전은 어댑터 파일과 계약 selftest 케이스를 추가해 지원합니다 — `docs/dbjob-adapters.md` 의 "어댑터 추가 가이드" 를 참고하십시오. 런타임 기준 조합은 Spring Boot 3 + MySQL 8 이고, MariaDB 는 SQL 구문 selftest 까지, PostgreSQL 은 run 스키마·테스트별 스키마 없이 공유 SUT 로만 지원합니다.
+
+**격리 모드.** `inspect-batch --dbjob` 이 진입점별로 판정합니다.
+
+| 모드 | 조건 | 동작 |
+|---|---|---|
+| `shared_correlated` | one-time 태스크이고 데이터 필드나 인스턴스 id 로 테스트별 tid 를 심을 수 있음 | run 당 공유 SUT 1개(`dbjob` 서비스, 원래 entrypoint)를 run 스키마 `<base>_T<runId>dbj` 로 띄우고 모든 테스트가 공유. 병렬 실행 가능. 참 블랙박스 |
+| `isolated_instance` | recurring 잡이거나 상관이 없는 one-time 이고 테스트별 스키마를 쓸 수 있음(MySQL/MariaDB) | 테스트마다 스키마와 SUT 컨테이너를 따로 띄움. DB 경로는 원래 entrypoint(참 블랙박스), 주입 폴백만 `dbjob-isolated`(그레이박스) |
+| `serialized` | 테스트별 스키마를 쓸 수 없거나 상관을 판정할 수 없음 | 공유 SUT 에서 락(`dbjob:<lib>:<name>`)으로 직렬 실행하고 기준선 차분으로 단언 |
+
+- JobRunr recurring 은 같은 SUT 안에서 두 번 트리거할 수 없으므로(마스터가 실행 이력을 메모리에 기억) `isolated_instance` 만 쓰고, 테스트별 스키마를 쓸 수 없으면 생성하지 않습니다.
+- 상관을 판정할 수 없으면(`correlation.mode == uncertain`) batch-map 에 `serialized` 와 `isolation.pending_choice=true` 가 기록되고, `generate-dbjob-tests` 가 사용자에게 모드를 묻습니다. 직접 지정하려면 `inspect-batch --dbjob <lib>:<id> --dbjob-isolation <모드>` 로 다시 판정하십시오.
+- one-time 데이터가 SUT 고유 클래스의 Java 직렬화(`java_custom`)여서 테스트가 행을 만들 수 없으면 주입 폴백(`trigger.path = inject`)을 씁니다. 주입이 불가능하면 생성하지 않습니다.
+
+> **그레이박스 한계.** DB 경로(행 당기기·넣기)는 대상 앱 컨텍스트에 아무것도 넣지 않는 참 블랙박스입니다. 주입 폴백 테스트에만 `run-dbjob-tests --build-override` 로 만든 오버라이드 jar 가 들어가며, 그 SUT 컨텍스트에는 bbtg 빈 4개(스케줄 주입 경로와 같은 `bbtgOverrideConfig`·`bbtgLastSchedulingConfigurerRegistrar`·`bbtgLastSchedulingConfigurer` 3개 + `dbJobInvokeRunner`)가 들어갑니다. `DbJobInvokeRunner` 는 대상 태스크를 직접 실행하므로, 주입 경로로 검증한 결과는 순수한 블랙박스 결과가 아닙니다. db-scheduler·Jackson 클래스는 리플렉션으로만 참조하므로 대상 앱의 의존성에 영향을 주지 않습니다.
+
+- **잡 완료 대기 헬퍼:** 코드에서 `enqueue`/`schedule` 하는 JobRunr 잡은 진입점이 아닙니다. 그 호출자(HTTP 등)의 테스트가 잡이 끝날 때까지 기다리도록 `DbJobEnv.awaitJobsDone` 헬퍼를 제공합니다(`generate-tests/SKILL.md` 참고).
+- **측정 결과**: `examples/dbjob/README.md` 에 샘플 프로젝트 `tests/springboot-dbjob`(Spring Boot 3.5.16, JobRunr 9.0.1, db-scheduler 16.12.0, MyBatis, MySQL 8)에 파이프라인을 실행한 고정 산출물이 있습니다.
+
+### 한계 / 알려진 제약
+
+- 런타임 검증 조합은 Boot 3 + JobRunr 9.x + db-scheduler 16.x + MySQL 8 입니다. 다른 버전은 어댑터가 추가되기 전에는 정적 탐지만 합니다.
+- JobRunr 비-SQL 스토리지(MongoDB 등), JobRunr Pro 기능, db-scheduler `RecurringTaskWithPersistentSchedule` 은 진입점으로 다루지 않습니다(`unsupported` 로 보고).
+- `json` 인코딩은 직렬화기의 `ObjectMapper` 사용자 설정(명명 전략, 타입 정보)을 해석하지 않습니다. `java_builtin` 은 JDK 타입만 지원합니다.
+- 주차할 수 없는 동거 잡은 막지 못합니다. 대상 테이블과 겹치면 공유 상관 모드를 쓰지 않습니다. 테스트 시각이 우연히 하드코딩된 발화 시각과 겹치면 런타임 가드가 즉시 실패시키므로 다른 시각에 재실행합니다.
+- 멀티 노드 경쟁, heartbeat 회수, 우선순위 순서는 검증하지 않습니다. 전체 목록은 `skills/generate-dbjob-tests/SKILL.md` 의 한계 절과 설계 문서를 참고하십시오.
+
+> **변경 사항 (1.5.0):** JobRunr·db-scheduler DB 저장 잡 블랙박스 신규 지원(`generate-dbjob-tests`·`run-dbjob-tests`, 진입점 kind `db_job`, 버전 어댑터 `jobrunr_v9`·`dbscheduler_v16`). `run-listener-tests` 의 공유 SUT 수명주기를 `common_lib/shared_sut.py` 로 옮겼습니다(리스너 실행기의 외부 동작은 같습니다).
+
+설계 문서: [`docs/superpowers/specs/2026-10-19-dbjob-blackbox-support-design.md`](docs/superpowers/specs/2026-10-19-dbjob-blackbox-support-design.md) · 요구사항명세: [`docs/superpowers/requirements/2026-10-19-dbjob-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-19-dbjob-blackbox-support-requirements.md) · 어댑터 개발 문서: [`docs/dbjob-adapters.md`](docs/dbjob-adapters.md)
+
 ---
 
 ## 스킬 검증 테스트
 
-`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 6개 fixture 프로젝트(아래 표)에 대해 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
+`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 7개 fixture 프로젝트(아래 표)에 대해 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
 
 ```bash
 # 전체 테스트 실행
@@ -520,7 +598,7 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### 스킬 셀프테스트 (fixture 독립)
 
-픽스처 통합 검증과 별개로, 셀프테스트 19스위트(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, run-scheduled-job, generate-scheduled-tests, run-listener-tests, generate-listener-tests, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
+픽스처 통합 검증과 별개로, 셀프테스트 21스위트(assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, run-scheduled-job, generate-scheduled-tests, run-listener-tests, generate-listener-tests, run-dbjob-tests, generate-dbjob-tests, scan-test-assets, server-coverage, troubleshoot-failures)의 회귀는 `skills/<name>/selftest.py`가 고정합니다.
 대부분은 외부 의존성(tree-sitter, Docker, DB) 없이 어디서나 바로 실행됩니다.
 
 inspect-stack·inspect-auth 는 위 픽스처 테스트로만 검증되며, `triage-ci-failures` 와 부하 테스트 3종(k6/locust/jmeter)은 이 저장소 안에 자동 회귀 테스트가 없습니다.
@@ -558,6 +636,7 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | springboot-batch | Spring Boot + Spring Batch | MyBatis | Maven |
 | springboot-scheduled | Spring Boot + @Scheduled/Quartz/ShedLock | MyBatis | Maven |
 | springboot-listener | Spring Boot + @KafkaListener/@RabbitListener | MyBatis | Maven |
+| springboot-dbjob | Spring Boot 3 + JobRunr 9 / db-scheduler 16 | MyBatis | Maven |
 | validate-fixtures | — | — | — |
 
 ### 검증 대상 스킬
@@ -573,13 +652,13 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | derive-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
 | check-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
 
-main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(60케이스)와 스킬 selftest(19스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
+main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(70케이스)와 스킬 selftest(21스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
 
 ---
 
 ## 샘플 산출물
 
-`examples/` 폴더에 bbtg v1.1.0(이 샘플을 생성한 당시 버전. 현재는 1.4.0) 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
+`examples/` 폴더에 bbtg v1.1.0(이 샘플을 생성한 당시 버전. 현재는 1.5.0) 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
 
 ```
 examples/
@@ -615,6 +694,10 @@ examples/
 ### 메시지 리스너 샘플: `examples/listener/`
 
 `examples/listener/` 에는 리스너 파이프라인(`generate-listener-tests` → `run-listener-tests`)을 `tests/springboot-listener` fixture(Spring Boot 3.2.5, spring-kafka, spring-boot-starter-amqp, MyBatis, MySQL 8)에 실행한 고정 산출물이 있습니다 (batch-map, 생성된 테스트·SQL·WireMock 스텁, 지원 클래스, docker 산출물, `.bbtg/artifacts`). 이 파일들은 고정 산출물이 설계 계약을 만족함을 보일 뿐, LLM 코드 생성 단계가 항상 같은 결과를 낸다는 증명은 아닙니다. 실행한 명령과 E2E 실측은 `examples/listener/README.md` 에 있고, 전체 E2E 는 `python3 tests/e2e/listener/run_e2e.py --all`(Docker 필요)입니다. 이 README 와 SKILL.md 는 한국어입니다.
+
+### DB 저장 잡 샘플: `examples/dbjob/`
+
+`examples/dbjob/` 에는 DB 저장 잡 파이프라인(`generate-dbjob-tests` → `run-dbjob-tests`)을 `tests/springboot-dbjob` fixture(Spring Boot 3.5.16, JobRunr 9.0.1, db-scheduler 16.12.0, MyBatis, MySQL 8)의 진입점 9개(생성 대상 8개, `jobrunr:heartbeat` 는 `target_reexec:` 로 제외)에 실행한 고정 산출물이 있습니다 (batch-map, `dbjob-startup.json`, 생성된 테스트·SQL·WireMock 스텁, 지원 클래스, 오버라이드 jar 소스, docker 산출물). 이 파일들은 고정 산출물이 설계 계약을 만족함을 보일 뿐, LLM 코드 생성 단계가 항상 같은 결과를 낸다는 증명은 아닙니다. 실행한 명령은 `examples/dbjob/README.md` 에 있고, 전체 E2E 는 `python3 tests/e2e/dbjob/run_e2e.py --all`(Docker 필요, 설명은 `tests/e2e/dbjob/README.md`)입니다.
 
 JaCoCo 커버리지 리포트는 파이프라인 실행 시 대상 프로젝트에서 생성됩니다 (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`). `tests/` 폴더의 각 픽스처 프로젝트(`tests/<fixture>/.bbtg/artifacts/`)에도 분석 스킬 산출물 예시가 있습니다.
 

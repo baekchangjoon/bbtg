@@ -820,9 +820,9 @@ def _docs(case):
            ("REQ-255a", missing(create, ["message_listener", "generate-listener-tests", "배치 → 스케줄 → 리스너"], "commands/create.md")),
            ("REQ-255b", missing(run, ["*ListenerBlackBoxTest", "run-listener-tests"], "commands/run.md")),
            ("REQ-257a", missing(ko, common, "README.md") + missing(en, common, "README.en.md")),
-           ("REQ-257b", ([] if plugin.get("version") == "1.4.0" else ["version=%s" % plugin.get("version")])
+           ("REQ-257b", ([] if plugin.get("version") == "1.5.0" else ["version=%s" % plugin.get("version")])
             + ([] if {"kafka", "rabbitmq", "listener"} <= set(plugin.get("keywords", [])) else ["keywords"])),
-           ("REQ-257c", ["ci.yml " + n for n in ("60케이스", "19스위트") if n not in ci]),
+           ("REQ-257c", ["ci.yml " + n for n in ("70케이스", "21스위트") if n not in ci]),
            ("REQ-257d", [] if (REPO / "tests/e2e/listener/README.md").exists() else ["tests/e2e/listener/README.md 없음"])]
     for req, errs in sub:
         log([req], case, "%s docs criterion" % req, verdict(errs))
@@ -881,10 +881,10 @@ def case_l16(ws):   # REQ-238b, 257e, 267
     batch = subprocess.run([sys.executable, str(REPO / "tests/e2e/batch/run_e2e.py"), "--case", "E2E-B8", "--case", "docs_check"],
                            cwd=str(REPO), capture_output=True, text=True, timeout=3600, env=env)
     log(["REQ-238b", "REQ-257e"], "E2E-L16", "scheduled E2E S1/S11/S12 regression", "PASS" if sched.returncode == 0 else "FAIL rc=%s\n%s" % (sched.returncode, sched.stdout[-1500:]))
-    log(["REQ-257e"], "E2E-L16", "batch E2E B8/docs_check with 1.4.0/60/19 expectations", "PASS" if batch.returncode == 0 else "FAIL rc=%s\n%s" % (batch.returncode, batch.stdout[-1500:]))
+    log(["REQ-257e"], "E2E-L16", "batch E2E B8/docs_check with 1.5.0/70/21 expectations", "PASS" if batch.returncode == 0 else "FAIL rc=%s\n%s" % (batch.returncode, batch.stdout[-1500:]))
     p1, p2, p3 = NON_DOCKER.result()                      # --all 시작 때 백그라운드로 돌린 비-Docker 회귀 (단독 실행이면 여기서 시작)
-    log(["REQ-267a"], "E2E-L16", "run_tests 60/60", "PASS" if p1.returncode == 0 and "60/60" in p1.stdout else "FAIL\n" + p1.stdout[-600:])
-    log(["REQ-267b"], "E2E-L16", "run_selftests 19/19", "PASS" if p2.returncode == 0 and "19/19" in p2.stdout else "FAIL\n" + p2.stdout[-600:])
+    log(["REQ-267a"], "E2E-L16", "run_tests 70/70", "PASS" if p1.returncode == 0 and "70/70" in p1.stdout else "FAIL\n" + p1.stdout[-600:])
+    log(["REQ-267b"], "E2E-L16", "run_selftests 21/21", "PASS" if p2.returncode == 0 and "21/21" in p2.stdout else "FAIL\n" + p2.stdout[-600:])
     log(["REQ-267c"], "E2E-L16", "compileall", "PASS" if p3.returncode == 0 else "FAIL\n" + (p3.stdout + p3.stderr)[-600:])
 
 

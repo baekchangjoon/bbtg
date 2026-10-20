@@ -22,10 +22,11 @@ It verifies the actual server without internal mocking, and runs the entire proc
 - Pure HTTP request/response verification with RestAssured
 - External integration stubbing with WireMock
 - DB state verification via direct JDBC
-- 27 skills (5 orchestration, 19 analysis/execution/operations, 3 load testing) covering everything from source code analysis to execution and verification
+- 29 skills (6 orchestration, 20 analysis/execution/operations, 3 load testing) covering everything from source code analysis to execution and verification
 - Black-box tests for Spring Batch 5.x Jobs and one-shot Runners (`CommandLineRunner`/`ApplicationRunner` implementations; Spring Cloud Task apps count when they use these interfaces) — 6.x is detection-only, execution unverified. Supported DBs: MySQL/MariaDB/PostgreSQL
 - Black-box tests for `@Scheduled` and Quartz scheduled jobs — triggered by an injected invoker or a one-shot property override, isolated by a per-test DB schema (MySQL/MariaDB)
 - Black-box tests for `@KafkaListener` and `@RabbitListener` message listeners — messages are published to a real Kafka/RabbitMQ broker and only DB state, DLT/DLQ arrivals and reply messages are observed. Three isolation modes (`shared_correlated`, `isolated_instance`, `serialized`); JMS/SQS are static detection only
+- Black-box tests for JobRunr 9.x recurring jobs and db-scheduler 16.x RecurringTask/OneTimeTask (DB-backed jobs) — a job is triggered by pulling a scheduler-table row forward or inserting one, the test waits for the row's completion signal, and then asserts only on business DB state and WireMock. Version-specific values live only in version adapters (`jobrunr_v9`, `dbscheduler_v16`)
 - JaCoCo server-side coverage measurement
 
 ---
@@ -40,7 +41,7 @@ bbtg/
 ├── README.md
 ├── README.en.md             # English edition
 ├── docs/                    # design docs (specs), requirements specs, implementation plans
-├── examples/                # frozen artifacts from real runs (HTTP sample, batch/, scheduled/, listener/)
+├── examples/                # frozen artifacts from real runs (HTTP sample, batch/, scheduled/, listener/, dbjob/)
 ├── tests/                   # fixture projects (springboot-*), unit and E2E runners (run_tests.py, e2e/)
 ├── tools/                   # helper scripts (e.g. sanitize_examples.py)
 ├── commands/                # slash commands
@@ -56,7 +57,9 @@ bbtg/
     ├── generate-scheduled-tests/    # scheduled test generation pipeline (+ templates/: ScheduledLauncher, InvokeLauncher, QuartzMeta, TestSchema, etc.; templates/override/: injected invoker beans)
     ├── run-listener-tests/      # runs listener tests: shared SUT startup + readiness gate + broker resource registry/leak gate + override jar build and startup probe
     ├── generate-listener-tests/ # listener test generation pipeline (+ templates/: ListenerEnv, KafkaProbe, RabbitProbe, ListenerLauncher; templates/override/: ListenerIsolationConfig)
-    ├── common_lib/               # common library (Java parser, ER graph, logger, etc.)
+    ├── run-dbjob-tests/         # runs DB-backed job tests: shared SUT startup + readiness gate (incl. parking) + schema registry/leak gate + override jar build and startup probe
+    ├── generate-dbjob-tests/    # DB-backed job test generation pipeline (+ templates/: DbJobEnv, DbJobAdapter, JobRunr9Adapter, DbScheduler16Adapter, JavaSerial; templates/override/: DbJobInvokeRunner)
+    ├── common_lib/               # common library (Java parser, ER graph, logger, shared SUT lifecycle shared_sut.py, version adapters dbjob_adapters/, etc.)
     ├── inspect-stack/         # project technology stack detection
     ├── dependency-map/          # Controller dependency tree analysis
     ├── scan-test-assets/      # scans existing test assets (duplicates/support classes/tag conventions/build filters)
@@ -87,7 +90,7 @@ The following programs must be installed in the environment where BBTG runs.
 |---------|------|------------|
 | Python 3.9+ | Runs the static analysis skills (minimum 3.9 — CI runs a 3.9 syntax gate; 3.12/3.13 is the CI test matrix) | [python.org](https://www.python.org/downloads/) |
 | Docker Desktop or Docker Engine + Compose | Builds the test server/DB/WireMock environment | [docker.com](https://www.docker.com/products/docker-desktop/) |
-| Java (JDK) | Builds and runs the tests. Install a version matching the target project's Java version. **The batch, scheduled and listener pipelines require JDK 17 on the host** | [adoptium.net](https://adoptium.net/) |
+| Java (JDK) | Builds and runs the tests. Install a version matching the target project's Java version. **The batch, scheduled, listener and DB-backed job pipelines require JDK 17 on the host** | [adoptium.net](https://adoptium.net/) |
 | Gradle or Maven | Project build system. The dependency check supports both Maven and Gradle; the sample fixtures and E2E use Maven | Included in the target project |
 | (Optional) `skills/.env` | For `triage-ci-failures` only. `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_TOKEN`, `GITHUB_TOKEN` | This skill performs **write** operations — commenting on Jira issues and transitioning their status — so do not create this file if you do not use it |
 
@@ -114,9 +117,9 @@ In a Claude Code session, register the bbtg directory as a local marketplace and
 /plugin install bbtg@bbtg
 ```
 
-The current plugin version is **1.4.0** (`.claude-plugin/plugin.json`). Plugin developers: after updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
+The current plugin version is **1.5.0** (`.claude-plugin/plugin.json`). Plugin developers: after updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
 
-Installing automatically registers 27 skills (the 5 orchestration skills `generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests` and `generate-listener-tests` + 19 analysis/execution/operations skills + 3 load testing skills) and
+Installing automatically registers 29 skills (the 6 orchestration skills `generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests`, `generate-listener-tests` and `generate-dbjob-tests` + 20 analysis/execution/operations skills including `run-dbjob-tests` + 3 load testing skills) and
 the slash commands (`/bbtg:create`, `/bbtg:run`).
 There is no need to copy files into the target project — the scripts inside the skills run directly from the plugin path (`${CLAUDE_PLUGIN_ROOT}`).
 
@@ -180,7 +183,7 @@ The outputs are `{Job}BatchBlackBoxTest.java`, per-Job setup/teardown SQL, and W
 
 **Prerequisites (batch):** JDK 17 on the host (`run-batch-job` calls `mvn`/`java` on the host), Docker + compose v2, tree-sitter for full analysis (`pip install -r requirements.txt`), and the target app must build a runnable jar (Spring Boot fat jar).
 
-**Routing:** `/bbtg:create` uses the HTTP pipeline (`generate-tests`) when the target file has `@RestController`/`@Controller`; otherwise it runs `inspect-batch --list` and uses the batch pipeline when the Job/Runner is listed as an entry point. If neither or both apply, it asks the user. A `@Scheduled` method or a Quartz Job is listed by `inspect-batch --list` as a `scheduled_method`/`quartz_job` entry point and is routed to the scheduled pipeline (`generate-scheduled-tests`); the routing decision always runs a fresh `inspect-batch --list`. A `@KafkaListener`/`@RabbitListener` is listed as a `message_listener` entry point and is routed to the listener pipeline (`generate-listener-tests`).
+**Routing:** `/bbtg:create` uses the HTTP pipeline (`generate-tests`) when the target file has `@RestController`/`@Controller`; otherwise it runs `inspect-batch --list` and uses the batch pipeline when the Job/Runner is listed as an entry point. If neither or both apply, it asks the user. A `@Scheduled` method or a Quartz Job is listed by `inspect-batch --list` as a `scheduled_method`/`quartz_job` entry point and is routed to the scheduled pipeline (`generate-scheduled-tests`); the routing decision always runs a fresh `inspect-batch --list`. A `@KafkaListener`/`@RabbitListener` is listed as a `message_listener` entry point and is routed to the listener pipeline (`generate-listener-tests`). JobRunr `@Recurring`/`scheduleRecurrently` and db-scheduler `RecurringTask`/`OneTimeTask` are listed as `db_job` entry points and are routed to the DB-backed job pipeline (`generate-dbjob-tests`).
 
 | Kind listed by `inspect-batch --list` | Pipeline |
 |---|---|
@@ -188,7 +191,8 @@ The outputs are `{Job}BatchBlackBoxTest.java`, per-Job setup/teardown SQL, and W
 | `batch_job` / `runner` | `generate-batch-tests` |
 | `scheduled_method` / `quartz_job` | `generate-scheduled-tests` |
 | `message_listener` | `generate-listener-tests` (JMS/SQS are only reported as `generation: unsupported`) |
-| Several kinds mixed | the instruction files run in the order batch → scheduled → listener, with the pre-step done once (when both batch and scheduled are present, both instruction files run) |
+| `db_job` | `generate-dbjob-tests` (out-of-range versions and undecidable entry points are only reported as `generation: unsupported`) |
+| Several kinds mixed | the instruction files run in the order batch → scheduled → listener → db_job, with the pre-step done once (when both batch and scheduled are present, both instruction files run) |
 | None of the above, or coexists with a Controller | ask the user |
 
 Running generated batch tests (`/bbtg:run`):
@@ -197,7 +201,7 @@ Running generated batch tests (`/bbtg:run`):
 /bbtg:run SettlementJobBatchBlackBoxTest
 ```
 
-`/bbtg:run` picks the runner by class name — `*BatchBlackBoxTest`/`*RunBlackBoxTest` go to `run-batch-job`, `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` to `run-scheduled-job`, `*ListenerBlackBoxTest` to `run-listener-tests`, and everything else to `run-tests`. The E2E suite that checks the whole batch pipeline against the sample project is `python3 tests/e2e/batch/run_e2e.py` (select cases with e.g. `--case E2E-B1`; Docker required).
+`/bbtg:run` picks the runner by class name — `*BatchBlackBoxTest`/`*RunBlackBoxTest` go to `run-batch-job`, `*ScheduledBlackBoxTest`/`*QuartzBlackBoxTest` to `run-scheduled-job`, `*ListenerBlackBoxTest` to `run-listener-tests`, `*DbJobBlackBoxTest` to `run-dbjob-tests`, and everything else to `run-tests`. The E2E suite that checks the whole batch pipeline against the sample project is `python3 tests/e2e/batch/run_e2e.py` (select cases with e.g. `--case E2E-B1`; Docker required).
 
 > `$CLAUDE_PLUGIN_ROOT/skills/<x>/cli.py` in the docs is the installed plugin path. When running from a clone of this repository, it is the same as `python3 skills/<x>/cli.py` from the clone root.
 
@@ -243,6 +247,27 @@ Running a generated listener test (`/bbtg:run`):
 
 ```
 /bbtg:run OrderEventListenerOnOrderCreatedListenerBlackBoxTest
+```
+
+### Generating DB-backed job tests: example prompt
+
+JobRunr and db-scheduler keep the next run time and the completion state as rows in DB tables, so they use a dedicated pipeline (`generate-dbjob-tests`):
+
+```
+Generate a DB-backed job black-box test for the notify-user task in
+src/main/java/com/example/dbjob/tasks/NotifyTaskConfig.java.
+```
+
+**Prerequisites (DB-backed jobs):** Docker + Compose v2; JDK 17 on the host `PATH` (or `JAVA_HOME`) and Maven; tree-sitter for full analysis (`pip install -r requirements.txt`); and the target app must build a fat jar. The generated compose file uses `mysql:8` and `wiremock/wiremock:3.5.4`, and the default host ports MySQL `13307` and WireMock `9091` (same as the batch, scheduled and listener pipelines) must be free. Per-test schemas (`isolated_instance`) are available on MySQL/MariaDB only, and the DB account needs schema creation and GRANT privileges.
+
+**Environment setup:** The Pre-Step runs `prepare-test-env --path . --write-ddl docker/init-db`, which produces the compose recipe (`recipes.compose_dbjob`, services `dbjob` and `dbjob-isolated`) and the db-scheduler DDL (`docker/init-db/04-dbscheduler-<db>.sql`, only when the app does not create the table itself); when there is an injection target it builds the override jar with `run-dbjob-tests --build-override`. Then `run-dbjob-tests --probe-startup` starts the SUT once, measures the library versions, the startup time and whether a row can be pulled forward, writes `.bbtg/artifacts/test-env/dbjob-startup.json`, and `inspect-batch --dbjob <lib>:<id>` re-judges the entry point with that measurement. When used together with the batch, scheduled or listener runners, run `run-dbjob-tests --build-override` last. For the full procedure follow the Pre-Step of `skills/generate-dbjob-tests/SKILL.md`.
+
+The outputs are `{Lib}{Name}DbJobBlackBoxTest.java`, per-entry-point setup/teardown SQL, WireMock stubs, and the support classes (`DbJobEnv`, `DbJobAdapter`, the version adapter implementation, `JavaSerial`, plus the batch and scheduled support classes). `/bbtg:run` sends `*DbJobBlackBoxTest` to `run-dbjob-tests`. When mixed with other tests it runs `run-batch-job` → `run-scheduled-job` → `run-listener-tests` → `run-dbjob-tests` and shares `--server-dir`. See the "DB-backed job (JobRunr / db-scheduler) testing" section below.
+
+Running generated DB-backed job tests (`/bbtg:run`):
+
+```
+/bbtg:run DbschedulerNotifyUserDbJobBlackBoxTest
 ```
 
 ### Test execution: second prompt example
@@ -300,7 +325,7 @@ When running tests, BBTG performs the following loop:
 | `find-external-calls` | Recursively walks the Controller DI chain to collect non-DI external integrations (new, static, HTTP) and event/message publication (Kafka, ApplicationEventPublisher, etc.) + decides the WireMock/consumer verification strategy |
 | `derive-test-data` | Analyzes JPA Entities/MyBatis Mappers to automatically generate DB setup/teardown SQL for tests |
 | `check-test-code` | Statically verifies the generated test code for forbidden keywords (@MockBean, etc.), internal imports, WireMock JSON validity, always-true assertions, and over-broad teardown SQL deletes |
-| `prepare-test-env` | Generates test environment configuration information (server type, DB, build system) based on project analysis. For batch projects it also emits a `batch` section (e.g. whether the metadata schema must be provisioned). For listeners: a compose recipe that includes the brokers (`recipes.compose_listener`) |
+| `prepare-test-env` | Generates test environment configuration information (server type, DB, build system) based on project analysis. For batch projects it also emits a `batch` section (e.g. whether the metadata schema must be provisioned). For listeners: a compose recipe that includes the brokers (`recipes.compose_listener`). For DB-backed jobs: a `dbjob` section, a compose recipe (`recipes.compose_dbjob`) and the scheduler DDL |
 
 ### Batch testing skills
 
@@ -325,6 +350,15 @@ When running tests, BBTG performs the following loop:
 |------|------|
 | `generate-listener-tests` | Orchestrates `inspect-batch --list` (`message_listener`) → isolation mode and completion barrier decision → `dependency-map`/`plan-tests`/`find-external-calls`/`derive-test-data` → code generation → `check-test-code --profile listener` → `run-listener-tests`. Copies the support classes `ListenerEnv`, `KafkaProbe`, `RabbitProbe`, `ListenerLauncher` and the fallback-instance override source (`ListenerIsolationConfig`) into the target project |
 | `run-listener-tests` | Runs the generated listener tests. Includes shared SUT startup and the readiness gate (target group partition assignment), the override jar build (`--build-override`), the startup probe (`--probe-startup`), a broker resource (topic / group / queue) registry with a leak gate (exit 4), cleanup on interrupt, and per-run JaCoCo exec merging |
+
+### DB-backed job testing skills
+
+| Skill | Description |
+|------|------|
+| `generate-dbjob-tests` | Orchestrates `inspect-batch --list` (`db_job`) → `inspect-batch --dbjob` re-judgement (version adapter selection, isolation mode, trigger path) → `dependency-map`/`plan-tests`/`find-external-calls`/`derive-test-data` → code generation → `check-test-code --profile dbjob` → `run-dbjob-tests`. Copies the support classes `DbJobEnv`, `DbJobAdapter`, the version adapter implementation (only the one named by the batch-map's `adapter_java_class`) and `JavaSerial` into the target project. Includes the adapter addition guide |
+| `run-dbjob-tests` | Runs the generated DB-backed job tests. Includes shared SUT startup and the readiness gate (scheduler tables, active recurring rows, parking of non-target jobs), the override jar build (`--build-override`), the startup probe (`--probe-startup`), a run-schema / per-test-schema registry with a leak gate (exit 4), cleanup on interrupt, and per-run JaCoCo exec merging |
+
+`dependency-map` (`--entry-kind dbjob`), `plan-tests` (`--entry-kind dbjob`) and `check-test-code` (`--profile dbjob`) also accept DB-backed job input.
 
 ### Test execution and coverage skills
 
@@ -360,6 +394,8 @@ These operate separately from the functional test pipeline and generate script p
 | `common_lib/entity_graph.py` | ER relationship graph |
 | `common_lib/log_util.py` | Shared logger for the skills |
 | `common_lib/build_meta.py` | Maven/Gradle build metadata and Java version detection (shared by inspect-stack and prepare-test-env) |
+| `common_lib/shared_sut.py` | Broker-independent shared SUT lifecycle (startup, readiness gate skeleton, interrupt cleanup, exit codes), shared by `run-listener-tests` and `run-dbjob-tests` |
+| `common_lib/dbjob_adapters/` | DB-backed job version adapters (`jobrunr_v9`, `dbscheduler_v16`) with the registry, DDL and isolation lint. Version-specific tables, columns, state values and property keys live only here |
 
 ---
 
@@ -393,7 +429,8 @@ target-project/
 │   ├── docker-compose.yml                   # test environment (app + DB + WireMock[+ LocalStack])
 │   ├── docker-compose.coverage.yml          # override for coverage runs (JaCoCo agent only; OTEL via JDK_JAVA_OPTIONS in docker-compose.yml)
 │   ├── init-db/                             # DDL initialization scripts
-│   │   └── 01-spring-batch-schema.sql       #   Spring Batch metadata schema (batch projects, when provisioning is required)
+│   │   ├── 01-spring-batch-schema.sql       #   Spring Batch metadata schema (batch projects, when provisioning is required)
+│   │   └── 04-dbscheduler-<db>.sql          #   db-scheduler table DDL (DB-backed job projects, when the app does not create it)
 │   ├── batch-output/                        # batch container output and per-run JaCoCo exec files (batch projects)
 │   ├── jacoco-agent/                        # JaCoCo agent JAR
 │   ├── jacoco-output/                       # coverage exec files
@@ -404,6 +441,7 @@ target-project/
 └── src/test/
     ├── java/.../{PathPascal}{Method}BlackBoxTest.java  # test code (e.g. OrderCreatePostBlackBoxTest)
     ├── java/.../{Job}BatchBlackBoxTest.java            # batch test code (e.g. SettlementJobBatchBlackBoxTest)
+    ├── java/.../{Lib}{Name}DbJobBlackBoxTest.java      # DB-backed job test code (e.g. DbschedulerNotifyUserDbJobBlackBoxTest)
     └── resources/
         ├── junit-platform.properties        # parallel execution setting (when @Execution(CONCURRENT) is used)
         ├── sql/{path-kebab}-{method}-setup.sql     # test data insertion (e.g. order-create-post-setup.sql)
@@ -495,11 +533,54 @@ A `@KafkaListener` or `@RabbitListener` runs only when a broker message arrives.
 
 Design document: [`docs/superpowers/specs/2026-10-18-listener-blackbox-support-design.md`](docs/superpowers/specs/2026-10-18-listener-blackbox-support-design.md) · Requirements specification: [`docs/superpowers/requirements/2026-10-18-listener-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-18-listener-blackbox-support-requirements.md)
 
+## DB-backed job (JobRunr / db-scheduler) testing
+
+JobRunr and db-scheduler keep the next run time and the completion state as rows in DB tables, and several nodes poll those rows to pick up jobs. BBTG actually runs the deliverable (fat jar) in a Docker container, and the test triggers the job by **pulling** a scheduler-table row forward to a fixed past time (nudge) or by **inserting** a one-time row (insert). It then waits for the row's completion signal (JobRunr `state`; db-scheduler `last_success`/`last_failure`/row deletion), compared against a baseline taken just before the trigger, and asserts only on business DB state and WireMock requests. Non-target recurring jobs are pushed to a far-future run time (parking), and static and runtime coexistence guards block overlapping jobs.
+
+**Supported libraries and versions.** Table names, columns, state values, property keys and schedule syntax that differ between versions live only in version adapters. The judge, the instruction file and the runner branch only on the adapter's `capabilities`.
+
+| Library | Adapter id | Entry points | Supported range | Verified version |
+|---|---|---|---|---|
+| JobRunr (`jobrunr-spring-boot-3-starter`) | `jobrunr_v9` | `@Recurring`, `scheduleRecurrently` | 9.x (`>= 9.0, < 10.0`) | 9.0.1 |
+| db-scheduler (`db-scheduler-spring-boot-starter`) | `dbscheduler_v16` | `RecurringTask`, `OneTimeTask` | 16.x (`>= 16.0, < 17.0`) | 16.12.0 |
+
+Out-of-range versions and the Boot 4 starter are detected statically only and reported as `unsupported_version:`. `inspect-batch --dbjob <lib>:<id> --adapter <lib>=<adapter id>` forces an adapter, but runtime support requires passing the `--probe-startup` measurement. A new version is supported by adding adapter files and contract selftest cases — see "어댑터 추가 가이드" (adapter addition guide) in `docs/dbjob-adapters.md`. The runtime baseline is Spring Boot 3 + MySQL 8; MariaDB is covered up to SQL syntax selftests, and PostgreSQL only through the shared SUT, without run schemas or per-test schemas.
+
+**Isolation modes.** `inspect-batch --dbjob` decides the mode per entry point.
+
+| Mode | Condition | Behaviour |
+|---|---|---|
+| `shared_correlated` | one-time task whose data field or instance id can carry a per-test tid | one shared SUT per run (`dbjob` service, original entrypoint) on run schema `<base>_T<runId>dbj`, shared by all tests; parallel execution possible; true black box |
+| `isolated_instance` | recurring job, or one-time task without correlation, and per-test schemas are available (MySQL/MariaDB) | a separate schema and SUT container per test; the DB path uses the original entrypoint (true black box), only the injection fallback uses `dbjob-isolated` (grey box) |
+| `serialized` | per-test schemas unavailable, or correlation cannot be decided | runs serially on the shared SUT under a lock (`dbjob:<lib>:<name>`) and asserts on baseline deltas |
+
+- A JobRunr recurring job cannot be triggered twice in the same SUT (the master remembers the run in memory), so it only uses `isolated_instance` and is not generated when per-test schemas are unavailable.
+- When correlation cannot be decided (`correlation.mode == uncertain`), the batch-map records `serialized` with `isolation.pending_choice=true`, and `generate-dbjob-tests` asks the user for the mode. To set it yourself, re-judge with `inspect-batch --dbjob <lib>:<id> --dbjob-isolation <mode>`.
+- When the one-time data is Java serialization of an SUT-specific class (`java_custom`) so the test cannot create the row, the injection fallback (`trigger.path = inject`) is used. If injection is not possible, no test is generated.
+
+> **Grey-box limitation.** The DB path (pulling rows forward / inserting rows) is a true black box that adds nothing to the target app context. Only injection-fallback tests get the override jar built by `run-dbjob-tests --build-override`, and that SUT context receives 4 bbtg beans (the 3 from the scheduled injection path — `bbtgOverrideConfig`, `bbtgLastSchedulingConfigurerRegistrar`, `bbtgLastSchedulingConfigurer` — plus `dbJobInvokeRunner`). `DbJobInvokeRunner` runs the target task directly, so results verified on the injection path are not pure black-box results. db-scheduler and Jackson classes are referenced only via reflection, so the target app's dependencies are unaffected.
+
+- **Job completion wait helper:** JobRunr jobs that code `enqueue`s or `schedule`s are not entry points. `DbJobEnv.awaitJobsDone` lets the tests of their callers (HTTP and so on) wait until the jobs finish (see `generate-tests/SKILL.md`).
+- **Measurements**: `examples/dbjob/README.md` has frozen artifacts from running the pipeline against the sample project `tests/springboot-dbjob` (Spring Boot 3.5.16, JobRunr 9.0.1, db-scheduler 16.12.0, MyBatis, MySQL 8).
+
+### Limitations / known constraints
+
+- The runtime-verified combination is Boot 3 + JobRunr 9.x + db-scheduler 16.x + MySQL 8. Other versions are detected statically only until an adapter is added.
+- JobRunr non-SQL storage (MongoDB and others), JobRunr Pro features and db-scheduler `RecurringTaskWithPersistentSchedule` are not handled as entry points (reported as `unsupported`).
+- The `json` encoding does not interpret custom `ObjectMapper` settings of the serializer (naming strategy, type info). `java_builtin` supports JDK types only.
+- Coexisting jobs that cannot be parked cannot be blocked; when they overlap the target tables, the shared correlated mode is not used. If the test time happens to coincide with a hard-coded fire time, the runtime guard fails the test immediately; re-run at another time.
+- Multi-node contention, heartbeat recovery and priority ordering are not verified. See the limitations section of `skills/generate-dbjob-tests/SKILL.md` and the design document for the full list.
+- `examples/dbjob/README.md` and the SKILL.md files are written in Korean.
+
+> **Change (1.5.0):** new JobRunr / db-scheduler DB-backed job black-box support (`generate-dbjob-tests`, `run-dbjob-tests`, entry point kind `db_job`, version adapters `jobrunr_v9` and `dbscheduler_v16`). The shared SUT lifecycle of `run-listener-tests` moved to `common_lib/shared_sut.py` (the listener runner's external behaviour is unchanged).
+
+Design document: [`docs/superpowers/specs/2026-10-19-dbjob-blackbox-support-design.md`](docs/superpowers/specs/2026-10-19-dbjob-blackbox-support-design.md) · Requirements specification: [`docs/superpowers/requirements/2026-10-19-dbjob-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-19-dbjob-blackbox-support-requirements.md) · Adapter developer guide: [`docs/dbjob-adapters.md`](docs/dbjob-adapters.md)
+
 ---
 
 ## Skill verification tests
 
-The `tests/` folder contains automated verification tests for the bbtg skills. Skills are verified against 6 fixture projects (see the table below), and check-test-code is verified with a separate fixture.
+The `tests/` folder contains automated verification tests for the bbtg skills. Skills are verified against 7 fixture projects (see the table below), and check-test-code is verified with a separate fixture.
 
 ```bash
 # 전체 테스트 실행
@@ -520,7 +601,7 @@ python3 tests/run_tests.py --skill inspect-stack
 
 ### Skill selftests (fixture-independent)
 
-Separately from the fixture integration verification, regressions for 19 selftest suites (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, run-scheduled-job, generate-scheduled-tests, run-listener-tests, generate-listener-tests, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
+Separately from the fixture integration verification, regressions for 21 selftest suites (assess-coverage, assess-mutation, check-test-code, common_lib, dependency-map, derive-test-data, find-external-calls, inspect-batch, mutate-red-params, plan-tests, prepare-test-env, run-batch-job, run-scheduled-job, generate-scheduled-tests, run-listener-tests, generate-listener-tests, run-dbjob-tests, generate-dbjob-tests, scan-test-assets, server-coverage, troubleshoot-failures) are pinned by `skills/<name>/selftest.py`.
 Most run anywhere immediately, without external dependencies (tree-sitter, Docker, DB).
 
 inspect-stack and inspect-auth are verified only by the fixture tests above; `triage-ci-failures` and the 3 load testing skills (k6/locust/jmeter) have no automated regression tests in this repository.
@@ -560,6 +641,7 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | springboot-batch | Spring Boot + Spring Batch | MyBatis | Maven |
 | springboot-scheduled | Spring Boot + @Scheduled/Quartz/ShedLock | MyBatis | Maven |
 | springboot-listener | Spring Boot + @KafkaListener/@RabbitListener | MyBatis | Maven |
+| springboot-dbjob | Spring Boot 3 + JobRunr 9 / db-scheduler 16 | MyBatis | Maven |
 | validate-fixtures | — | — | — |
 
 ### Verified skills
@@ -575,13 +657,13 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | derive-test-data | Verifies table/column extraction in the JSON output (MyBatis/JPA modes) |
 | check-test-code | Verifies correct test → PASS, violating test → FAIL + the specific violation items |
 
-On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (60 cases) and skill selftests (19 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
+On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (70 cases) and skill selftests (21 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
 
 ---
 
 ## Sample artifacts
 
-The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline (the version current when this sample was generated; now 1.4.0) against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
+The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline (the version current when this sample was generated; now 1.5.0) against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
 
 ```
 examples/
@@ -617,6 +699,10 @@ The skill/documentation defects revealed by this run (e.g. `plan-tests` misjudgi
 ### Message listener sample: `examples/listener/`
 
 `examples/listener/` holds frozen artifacts from running the listener pipeline (`generate-listener-tests` → `run-listener-tests`) against the `tests/springboot-listener` fixture (Spring Boot 3.2.5, spring-kafka, spring-boot-starter-amqp, MyBatis, MySQL 8): batch-maps, the generated tests/SQL/WireMock stubs, support classes, docker artifacts, and `.bbtg/artifacts`. They show that the frozen artifacts satisfy the design contract; they do not prove that the LLM code-generation step always produces the same result. The commands that were run and the E2E measurements are in `examples/listener/README.md`, which is written in Korean; the full E2E is `python3 tests/e2e/listener/run_e2e.py --all` (Docker required).
+
+### DB-backed job sample: `examples/dbjob/`
+
+`examples/dbjob/` holds frozen artifacts from running the DB-backed job pipeline (`generate-dbjob-tests` → `run-dbjob-tests`) against the 9 entry points of the `tests/springboot-dbjob` fixture (Spring Boot 3.5.16, JobRunr 9.0.1, db-scheduler 16.12.0, MyBatis, MySQL 8; 8 generated, `jobrunr:heartbeat` excluded as `target_reexec:`): batch-maps, `dbjob-startup.json`, the generated tests/SQL/WireMock stubs, support classes, the override jar sources, and docker artifacts. They show that the frozen artifacts satisfy the design contract; they do not prove that the LLM code-generation step always produces the same result. The commands that were run are in `examples/dbjob/README.md`, which is written in Korean; the full E2E is `python3 tests/e2e/dbjob/run_e2e.py --all` (Docker required, described in `tests/e2e/dbjob/README.md`).
 
 The JaCoCo coverage report is generated in the target project when the pipeline runs (Gradle: `build/reports/server-coverage/`, Maven: `target/site/server-coverage/`). Each fixture project in the `tests/` folder (`tests/<fixture>/.bbtg/artifacts/`) also contains example analysis-skill artifacts.
 
