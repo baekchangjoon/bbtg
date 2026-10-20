@@ -117,12 +117,13 @@ def parse_db_url(url: str):
     return (None, None) if not m else (("mariadb" if m.group(1) == "mariadb" else m.group(1)), m.group(2))
 
 
-def compose_config(compose_path: Path, docker_cmd=("docker",), extra_files=()) -> dict:
+def compose_config(compose_path: Path, docker_cmd=("docker",), extra_files=(), profiles=()) -> dict:
     files = []
     for f in [compose_path] + list(extra_files):
         files += ["-f", str(f)]
+    prof = [x for p in profiles for x in ("--profile", p)]          # 버전에 따라 빠질 수 있는 프로필 서비스를 확실히 모델에 넣는다 (4a I1)
     try:
-        p = subprocess.run(list(docker_cmd) + ["compose"] + files + ["config", "--no-interpolate", "--format", "json"],
+        p = subprocess.run(list(docker_cmd) + ["compose"] + files + prof + ["config", "--no-interpolate", "--format", "json"],
                            capture_output=True, text=True, timeout=120)
         return json.loads(p.stdout) if p.returncode == 0 else {}
     except (OSError, ValueError, subprocess.TimeoutExpired):

@@ -5,7 +5,7 @@
 → 실행별 exec 머지 → 리포트 → 누수 검사. coverage_tools 의 함수를 재사용한다 (복제 금지).
 """
 from __future__ import annotations
-import argparse, json, os, secrets, shutil, sys
+import argparse, json, os, re, secrets, shutil, sys
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -16,9 +16,155 @@ from common_lib.coverage_tools import (  # noqa: E402
     EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK, _ACTIVE, DRAIN_TIMEOUT, RUN_ID_RE,
     normalize_project_name, valid_run_id, parallelism_props, tag_props, package_command, prepare_run_dir, run_exec_files,
     tail_lines, kill_process_group, drain_after_kill, run_test_process, build_batch_sys_props, leak_check,
-    install_signal_cleanup, write_run_record, summarize_runs, merge_exec, run_step)
+    install_signal_cleanup, write_run_record, summarize_runs, merge_exec, run_step, validate_jvm_props)
+from common_lib import config_sources, forms  # noqa: E402
+from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, artifact_sha256  # noqa: E402
+from common_lib.shared_sut import compose_config  # noqa: E402
 
 LAUNCH_TAIL_LINES = 200                       # spec §4.2: 실행 기록 stdout_tail 은 200줄
+
+WIREMOCK_TID = "http://wiremock:8080/t/${TID}"
+
+
+def load_runtime(project_dir: Path) -> dict:
+    p = project_dir / RUNTIME_JSON
+    try:
+        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def nonboot_maps(project_dir: Path) -> list:
+    out = []
+    d = project_dir / ".bbtg/artifacts/batch-map"
+    for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
+        if f.name == "index.json":
+            continue
+        try:
+            m = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if m.get("kind") == "batch_job" and m.get("runtime") in ("spring", "plain") and m.get("generation") != "unsupported":
+            out.append(m)
+    return out
+
+
+def role_values(runtime: dict) -> dict:
+    db = runtime.get("container_db") or {}
+    return {"db_url": db.get("url"), "db_user": db.get("user"), "db_password": db.get("password"), "base_url": WIREMOCK_TID}
+
+
+def jvm_props_for(maps: list, values: dict, extra: dict) -> dict:
+    props = {}
+    for m in maps:
+        for o in m.get("overrides") or []:
+            if o.get("via") == "jvm_sysprop" and values.get(o.get("role")):
+                props.setdefault(o["key"], values[o["role"]])
+    props.update(extra)
+    return props
+
+
+def overlay_files_for(maps: list, values: dict, project_dir: Path) -> dict:
+    """overlay_file overrides → {classpath 파일: 내용} (spec §9.2) — 규칙은 config_sources.overlay_files 하나(프로브와 공용, #9). 먼저 나온 진입점이 이긴다."""
+    files = {}
+    for m in maps:
+        for rel, content in config_sources.overlay_files(m.get("overrides"), values, project_dir).items():
+            files.setdefault(rel, content)
+    return files
+
+
+def probe_stale(project_dir: Path) -> str:
+    """forms-probe.json 의 jar 해시가 지금 jar 와 다르면 사유 (S-I5) — 프로브 결과가 없으면 ''."""
+    p = project_dir / PROBE_JSON
+    try:
+        data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict) and data.get("jar_sha256") != artifact_sha256(project_dir):
+        return "forms-probe.json 이 지금 jar 와 다른 빌드의 결과입니다(sha256 불일치) — run-batch-job --probe-forms 와 inspect-batch --job 을 다시 실행하세요"
+    return ""
+
+
+def sandbox_yaml_errors(text: str) -> list:
+    """렌더된 compose YAML 원문 검사 — compose 모델 검사와 별개의 두 번째 확인. 레시피 형식(render_plain)을 그대로 쓴다는 전제:
+    batch 블록의 `networks: [bbtg-sandbox]` 한 항목, 최상위 `networks:` 아래 `bbtg-sandbox: { internal: true }`."""
+    m = re.search(r"(?m)^  batch:\n((?:    .*\n|[ \t]*\n)*)", text)
+    if not m:
+        return ["compose YAML: batch 서비스 블록이 없습니다"]
+    nets = re.findall(r"(?m)^    networks:\s*\[([^\]]*)\]", m.group(1))
+    errs = []
+    if [n.strip() for n in (nets[0].split(",") if nets else [])] != ["bbtg-sandbox"]:
+        errs.append("compose YAML: batch networks=%s (bbtg-sandbox 하나여야 함)" % (nets[0] if nets else None))
+    top = re.search(r"(?m)^networks:\n((?:  .*\n?)*)", text)
+    if not top or not re.search(r"(?m)^  bbtg-sandbox:\s*\{\s*internal:\s*true\s*\}", top.group(1)):
+        errs.append("compose YAML: 최상위 networks 에 bbtg-sandbox: { internal: true } 가 없습니다")
+    return errs
+
+
+def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd=("docker",)) -> list:
+    """비 Boot(F2) 실행 사전 검사 (G-I1·G-I2·S-I5) → 오류 목록(비면 통과). Boot 프로젝트면 [] (docker 호출 없음)."""
+    runtime, maps = load_runtime(project_dir), nonboot_maps(project_dir)
+    if runtime.get("runtime") not in ("spring", "plain") and not maps:
+        return []
+    errs = list(runtime.get("unsupported") or [])
+    have = {e.split(":")[0] for e in errs}
+    errs += [r for r in forms.scope_reasons(build, runtime.get("db_type") or "mysql") if r.split(":")[0] not in have]   # 문구 정본은 forms (#15)
+    errs += ["%s: probe.verified != true — run-batch-job --probe-forms 뒤 inspect-batch --job %s 를 다시 실행하세요" % (m.get("name"), m.get("name"))
+             for m in maps if (m.get("probe") or {}).get("required") and (m.get("probe") or {}).get("verified") is not True]
+    stale = probe_stale(project_dir)
+    if stale:
+        errs.append(stale)
+    cfg = compose_config(compose_path, docker_cmd=docker_cmd, profiles=("batch",))   # compose `config` 는 버전에 따라 프로필 서비스를 빼기도 하므로 명시한다(v5.6.0 은 포함 — 실측, #16)
+    errs += sandbox_yaml_errors(compose_path.read_text(encoding="utf-8")) if compose_path.is_file() else ["compose 파일 없음: %s" % compose_path]
+    nets = ((cfg.get("services") or {}).get("batch") or {}).get("networks") or {}
+    names = sorted(nets) if isinstance(nets, (dict, list)) else []
+    if names != ["bbtg-sandbox"] or ((cfg.get("networks") or {}).get("bbtg-sandbox") or {}).get("internal") is not True:
+        errs.append("batch 서비스가 internal bbtg-sandbox 네트워크에만 붙어 있지 않습니다(networks=%s) — prepare-test-env 레시피를 그대로 쓰세요" % names)
+    return errs
+
+
+def forms_sys_props(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list) -> tuple:
+    """비 Boot(F2) 실행용 sys props → (props, errors). Boot 프로젝트면 ([], [])."""
+    runtime, maps = load_runtime(project_dir), nonboot_maps(project_dir)
+    if runtime.get("runtime") not in ("spring", "plain") and not maps:
+        return [], []
+    extra, errs = {}, []
+    for item in jvm_prop_args or []:
+        k, sep, v = item.partition("=")
+        if not sep:
+            errs.append("--jvm-prop 는 KEY=VALUE 형식: %r" % item)
+            continue
+        extra[k] = v
+    values = role_values(runtime)
+    props = jvm_props_for(maps, values, extra)
+    errs += validate_jvm_props(props, "T%sAAAA0001" % run_id)
+    out = ["-Dtest.batch.jvm-props=%s" % json.dumps(props, ensure_ascii=False, sort_keys=True)]
+    try:
+        files = overlay_files_for(maps, values, project_dir)
+    except ValueError as e:                                   # override_unverified: 원본 리소스 없음 → 사전 검사 실패(exit 3) — 일부 키만 든 overlay 로 원본을 가리지 않는다
+        errs.append(str(e))
+        files = {}
+    if files:
+        out += ["-Dtest.batch.overlay-dir=%s" % (cdir / "bbtg-overlay"), "-Dtest.batch.overlay-files=%s" % json.dumps(files, ensure_ascii=False, sort_keys=True)]
+    return out, errs
+
+
+def overlay_leaks(cdir: Path, run_id: str) -> list:
+    d = cdir / "bbtg-overlay"
+    found = list(d.glob("T%s*" % run_id)) + list(d.glob("PROBE-*")) if d.is_dir() else []      # S-I15: 프로브 overlay 잔존도 누수
+    return sorted(str(p) for p in found if p.is_dir())
+
+
+def record_leaks(run_dir: Path) -> list:
+    out = []
+    for f in (sorted(run_dir.glob("*.json")) if run_dir.is_dir() else []):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("leak") is True:
+            out.append(d.get("tid") or f.stem)
+    return out
 
 
 def main():
@@ -29,6 +175,7 @@ def main():
     ap.add_argument("--wiremock-url", default=""); ap.add_argument("--batch-parallelism", type=int, default=None); ap.add_argument("--run-id", default="")
     ap.add_argument("--no-coverage", action="store_true"); ap.add_argument("--include-tags", default="")
     ap.add_argument("--launch", action="store_true", help="배치 1회 실행: --launch -- <args>"); ap.add_argument("--server-dir", default=""); ap.add_argument("--test-timeout", type=int, default=1800)
+    ap.add_argument("--jvm-prop", action="append", default=[], metavar="KEY=VALUE", help="비 Boot 실행에 -DKEY=VALUE 를 JAVA_TOOL_OPTIONS 로 추가 (허용 문자 검사)")
     ap.add_argument("--skip-package", action="store_true", help="compose build 전 mvn package/gradle bootJar 를 생략 (jar 가 이미 최신일 때)")
     ap.add_argument("launch_args", nargs="*")
     a = ap.parse_args()
@@ -85,9 +232,17 @@ def main():
         + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % (project_dir / ".bbtg/artifacts/batch-runs" / run_id), "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + tag_props(a.include_tags, build)
+    ferrs = forms_precheck(project_dir, compose_path, build)           # --probe-forms 분기는 이보다 앞(install_signal_cleanup 보다도 앞)에서 끝난다(Task 12, #7)
+    fprops, ferrs2 = forms_sys_props(project_dir, cdir, run_id, a.jvm_prop)
+    ferrs += ferrs2
+    if ferrs:
+        for e in ferrs:
+            print("❌ %s" % e)
+        sys.exit(EXIT_PRECHECK)
+    props += fprops
     run_step(base + ["up", "-d"], project_dir, "인프라 기동(compose up)")                         # 인프라 (profiles 밖의 batch 는 뜨지 않음)
     if not a.skip_package:                                                                       # Dockerfile 이 COPY 할 jar 를 먼저 만든다 (E2E 스크래치에는 target/ 이 없다)
-        pk = package_command(build)
+        pk = package_command(build, load_runtime(project_dir).get("runtime") or "boot")
         print("  패키징: %s" % " ".join(pk))
         run_step(pk, project_dir, "패키징", env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
     run_step(base + ["build", "batch"], project_dir, "batch 이미지 빌드")
@@ -118,6 +273,10 @@ def main():
                 print_summary(summary_cov, a.base_package)
             else:
                 print("❌ 커버리지 리포트 생성 실패 (classes 디렉터리 없음 또는 jacoco report 오류) — 커버리지 게이트를 통과로 보지 않습니다"); exit_code = EXIT_TESTS
+    ov_left, rec_left = overlay_leaks(cdir, run_id), record_leaks(run_dir)
+    if ov_left or rec_left:
+        print("❌ 누수 검출: overlay 디렉터리 %s, leak 기록 %s — 테스트의 finally/@AfterEach 에서 BatchLauncher.removeOverlay 를 확인하세요" % (ov_left, rec_left))
+        exit_code = EXIT_LEAK if exit_code == EXIT_OK else exit_code
     leaked = leak_check(run_id)
     if leaked:
         print("❌ 누수 검출: bbtg.run=%s 컨테이너 %d개 잔존 → 정리함. 테스트의 타임아웃/정리 경로를 확인하세요" % (run_id, len(leaked)))

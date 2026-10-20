@@ -46,7 +46,11 @@ final class BatchLauncher {
         List<String> cmd = new ArrayList<>(parseJsonArray(System.getProperty("test.batch.launch-argv",
                 "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\",\"--rm\"]")));
         String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
-        cmd.addAll(List.of("--name", containerName(tid), "--label", "bbtg.run=" + runId(), "-e", "JAVA_TOOL_OPTIONS=" + jacoco, "batch"));
+        String toolOptions = (jacoco + jvmProps(tid)).trim();                     // -D 는 JVM 옵션 자리 — 앱 인자에 넣지 않는다 (REQ-523a)
+        cmd.addAll(List.of("--name", containerName(tid), "--label", "bbtg.run=" + runId(), "-e", "JAVA_TOOL_OPTIONS=" + toolOptions));
+        java.nio.file.Path ov = overlayDir(tid);
+        if (ov != null && java.nio.file.Files.isDirectory(ov)) cmd.addAll(List.of("-v", ov + ":/bbtg-overlay:ro"));
+        cmd.add("batch");
         cmd.addAll(appArgs);
         return cmd;
     }
@@ -74,7 +78,7 @@ final class BatchLauncher {
                 timeoutError.addSuppressed(new IOException(rmProblem));   // 정리 실패를 숨기지 않는다 — 누수 게이트가 잔존을 다시 확인한다
             }
             try {
-                writeRunRecord(tid, appArgs, -1, started, Instant.now(), out.joinTail(), "TIMEOUT");
+                writeRunRecord(tid, appArgs, -1, started, Instant.now(), out.joinTail(), "TIMEOUT", true, false);   // forced: 타임아웃으로 강제 종료
             } catch (IOException | RuntimeException recordFailure) {
                 timeoutError.addSuppressed(recordFailure);        // 기록 실패가 타임아웃 원인을 가리지 않는다
             }
@@ -85,6 +89,79 @@ final class BatchLauncher {
         return r;
     }
 
+    private static final java.util.regex.Pattern JVM_KEY = java.util.regex.Pattern.compile("[A-Za-z0-9._-]+");
+    private static final java.util.regex.Pattern JVM_VALUE = java.util.regex.Pattern.compile("[A-Za-z0-9._:/?&=%@+,-]+");
+    private static final java.util.regex.Pattern SECRET_KEY = java.util.regex.Pattern.compile("(?i).*(password|passwd|secret|token).*");
+
+    /** 마지막 실행 기록 — removeOverlay 실패 시 같은 기록을 leak:true 로 다시 쓴다 (spec §11). */
+    private record Rec(List<String> args, int exitCode, Instant started, Instant ended, String tail, String state, boolean forced) {}
+    private static final java.util.concurrent.ConcurrentHashMap<String, Rec> LAST = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** JSON 객체(문자열 값만) → 삽입 순서 Map. parseJsonArray 의 문자열 토큰을 키·값 짝으로 읽는다. */
+    static java.util.Map<String, String> parseJsonObject(String json) {
+        List<String> toks = parseJsonArray(json == null ? "" : json);
+        if (toks.size() % 2 != 0) throw new IllegalArgumentException("JSON 객체(문자열 값) 형식 오류");
+        java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < toks.size(); i += 2) out.put(toks.get(i), toks.get(i + 1));
+        return out;
+    }
+
+    /** test.batch.jvm-props → " -Dk=v…" (${TID} 치환 후 허용 문자 검사 — 밖이면 IllegalArgumentException, fail closed, spec §9.2). */
+    static String jvmProps(String tid) {
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : parseJsonObject(System.getProperty("test.batch.jvm-props", "{}")).entrySet()) {
+            String key = e.getKey(), value = e.getValue().replace("${TID}", tid);
+            if (!JVM_KEY.matcher(key).matches()) throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 키 허용 문자 밖: " + key);
+            if (!JVM_VALUE.matcher(value).matches())
+                throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 값 허용 문자 밖: " + key + "=" + (SECRET_KEY.matcher(key).matches() ? "***" : value));
+            sb.append(" -D").append(key).append('=').append(value);
+        }
+        return sb.toString();
+    }
+
+    /** overlay_file 주입 디렉터리 <test.batch.overlay-dir>/<tid> (미설정이면 null). */
+    static java.nio.file.Path overlayDir(String tid) {
+        String base = System.getProperty("test.batch.overlay-dir", "");
+        return base.isEmpty() ? null : java.nio.file.Paths.get(base, tid).toAbsolutePath();
+    }
+
+    /** test.batch.overlay-files 의 file 내용(${TID} 치환)을 overlay 디렉터리에 쓴다 — launch 가 /bbtg-overlay 로 마운트한다(classpath 맨 앞). */
+    static java.nio.file.Path writeOverlay(String tid, String file) throws IOException {
+        java.nio.file.Path dir = overlayDir(tid);
+        if (dir == null) throw new IllegalStateException("test.batch.overlay-dir 미설정 — run-batch-job 으로 실행하세요");
+        String content = parseJsonObject(System.getProperty("test.batch.overlay-files", "{}")).get(file);
+        if (content == null) throw new IllegalStateException("test.batch.overlay-files 에 " + file + " 없음");
+        java.nio.file.Path target = dir.resolve(file).normalize();
+        if (!target.startsWith(dir)) throw new IllegalArgumentException("overlay 경로가 디렉터리 밖: " + file);
+        java.nio.file.Files.createDirectories(target.getParent());
+        java.nio.file.Files.writeString(target, content.replace("${TID}", tid), StandardCharsets.UTF_8);
+        return target;
+    }
+
+    /** overlay 디렉터리 삭제. 실패하면 경고 + run record leak:true 를 남기고 false — 누수 게이트가 잔존을 다시 본다 (spec §11, REQ-524a). */
+    static boolean removeOverlay(String tid) {
+        java.nio.file.Path dir = overlayDir(tid);
+        if (dir == null || !java.nio.file.Files.exists(dir)) return true;
+        try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(dir)) {
+            for (java.nio.file.Path p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) java.nio.file.Files.delete(p);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            System.err.println("WARN overlay 삭제 실패 " + dir + ": " + e);
+            try {
+                markLeak(tid);
+            } catch (IOException recordFailure) {
+                System.err.println("WARN leak 기록 실패: " + recordFailure);
+            }
+            return false;
+        }
+    }
+
+    static void markLeak(String tid) throws IOException {
+        Rec r = LAST.get(tid);
+        if (r == null) writeRunRecord(tid, List.of(), -1, Instant.now(), Instant.now(), "", "LEAK", false, true);
+        else writeRunRecord(tid, r.args(), r.exitCode(), r.started(), r.ended(), r.tail(), r.state(), r.forced(), true);
+    }
+
     private static final java.util.regex.Pattern SECRET = java.util.regex.Pattern.compile("(?i)(password|passwd|secret|token)=\\S+");
 
     /** 실행 기록·메시지에 남기기 전 비밀값 마스킹 ({@code password=x} → {@code password=***}). 테스트에 돌려주는 Result 는 원문 그대로. */
@@ -92,6 +169,13 @@ final class BatchLauncher {
 
     /** 실행 기록 — run-batch-job 이 summary.json(실행 수·시간·max_concurrency) 을 집계한다. 기록 실패는 조용히 넘기지 않는다. */
     static void writeRunRecord(String tid, List<String> appArgs, int exitCode, Instant started, Instant ended, String stdoutTail, String state) throws IOException {
+        writeRunRecord(tid, appArgs, exitCode, started, ended, stdoutTail, state, false, false);
+    }
+
+    /** forced = 강제 종료(타임아웃 등)한 실행, leak = overlay 디렉터리 삭제 실패 등 잔존이 남은 실행 (spec §11). */
+    static void writeRunRecord(String tid, List<String> appArgs, int exitCode, Instant started, Instant ended, String stdoutTail, String state,
+                               boolean forced, boolean leak) throws IOException {
+        LAST.put(tid, new Rec(List.copyOf(appArgs), exitCode, started, ended, stdoutTail, state, forced));
         String dir = System.getProperty("test.batch.run-dir", "");
         if (dir.isEmpty()) return;                            // run-batch-job 밖(IDE 단독 실행)에서는 기록하지 않는다
         java.nio.file.Path d = java.nio.file.Paths.get(dir);
@@ -109,7 +193,8 @@ final class BatchLauncher {
           .append(",\"started_at\":").append(jsonStr(started.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()))   // 밀리초로 고정 — Python 3.9 fromisoformat 은 9자리 나노초를 거부
           .append(",\"ended_at\":").append(jsonStr(ended.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()))
           .append(",\"stdout_tail\":").append(jsonStr(redact(stdoutTail))).append(",\"exec_bytes\":").append(execBytes)
-          .append(",\"container\":").append(jsonStr(containerName(tid))).append(",\"state\":").append(jsonStr(state)).append('}');
+          .append(",\"container\":").append(jsonStr(containerName(tid))).append(",\"state\":").append(jsonStr(state))
+          .append(",\"forced\":").append(forced).append(",\"leak\":").append(leak).append('}');
         java.nio.file.Path tmp = d.resolve(tid + ".json.tmp");
         java.nio.file.Files.writeString(tmp, sb.toString(), StandardCharsets.UTF_8);
         java.nio.file.Files.move(tmp, d.resolve(tid + ".json"), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -220,6 +305,14 @@ final class BatchLauncher {
     public static void main(String[] args) throws Exception {
         if (args.length == 1 && "--next-tid".equals(args[0])) {
             System.out.println(nextTid());
+            return;
+        }
+        if (args.length == 3 && "--overlay".equals(args[0])) {
+            System.out.println(writeOverlay(args[1], args[2]));
+            return;
+        }
+        if (args.length == 2 && "--remove-overlay".equals(args[0])) {
+            System.out.println("REMOVED=" + removeOverlay(args[1]));
             return;
         }
         if (args.length > 1 && "--dry-run".equals(args[0])) {

@@ -234,7 +234,7 @@ else:
     r = subprocess.run([JAVA, "-Dtest.batch.launch-argv=" + noisy_argv, "-Dtest.batch.run-dir=" + str(_runs), "-cp", str(_cls), "BatchLauncher", "--launch", "T1", "60"], capture_output=True, text=True, timeout=120)
     check("REQ-052: 대용량 stdout 드레인 — 교착 없이 종료", "EXIT=0" in r.stdout, True)
     _rec = json.loads((_runs / "T1.json").read_text(encoding="utf-8")) if (_runs / "T1.json").exists() else {}
-    check("REQ-031: BatchLauncher 실행 기록 JSON 키", set(_rec), {"tid", "args", "exit_code", "started_at", "ended_at", "stdout_tail", "exec_bytes", "container", "state"})
+    check("REQ-031: BatchLauncher 실행 기록 JSON 키", set(_rec), {"tid", "args", "exit_code", "started_at", "ended_at", "stdout_tail", "exec_bytes", "container", "state", "forced", "leak"})
     check("REQ-031: Java 기록을 summarize_runs 가 집계", rbj.summarize_runs(_runs)["runs"] if _rec else -1, 1)
     # REQ-028: 타임아웃 → 가짜 docker 로 rm -f 호출 검증
     subprocess.run([JAVAC, "-d", str(_cls), str(SUPPORT / "SlowMain.java")], check=True)
@@ -269,6 +269,57 @@ else:
     _srec = json.loads((_sruns / "T5.json").read_text(encoding="utf-8")) if (_sruns / "T5.json").exists() else {}
     check("REQ-031: H7 Java 기록 stdout_tail 마스킹", ("hunter2" in _srec.get("stdout_tail", "x hunter2"), "password=***" in _srec.get("stdout_tail", ""), "TOKEN=***" in _srec.get("stdout_tail", "")), (False, True, True))
     check("REQ-031: H7 Java 기록 args 마스킹", _srec.get("args"), ["--db.password=***"])
+    def _dry(props: dict, tid: str, *app_args) -> list:
+        """BatchLauncher --dry-run 을 -D 프로퍼티와 함께 실행 → 토큰 목록 (stderr 가 있으면 끝에 'ERR:<첫 줄>')."""
+        argv = [JAVA, "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"] + ["-D%s=%s" % (k, v) for k, v in props.items()] + ["-cp", str(_cls), "BatchLauncher", "--dry-run", tid] + list(app_args)
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+        toks = [t for t in r.stdout.split("\n") if t]
+        return toks + (["ERR:" + r.stderr.strip().splitlines()[0]] if r.returncode != 0 and r.stderr.strip() else [])
+
+    # ─── 4a: JAVA_TOOL_OPTIONS 병합·허용 문자·overlay·leak (REQ-523, 524a) ───
+    _props = {"test.run.id": "R1", "test.batch.jacoco-opts": "-javaagent:/j.jar=destfile=/o/batch-${TID}.exec",
+              "test.batch.jvm-props": json.dumps({"batch.db.url": "jdbc:mysql://db:3306/plaindb?connectionTimeZone=UTC&useSSL=false",
+                                                  "batch.db.password": "p@ss%1", "partner.base-url": "http://wiremock:8080/t/${TID}"})}
+    _t = _dry(_props, "T9", "com.example.plain.SettleMain", "settle", "bbtg.tid=T9")
+    check("REQ-523a·b: -D 는 JaCoCo 뒤 JAVA_TOOL_OPTIONS 로 병합, & ? 포함 URL 통과 (Review Focus 1)", next((x for x in _t if x.startswith("JAVA_TOOL_OPTIONS=")), ""),
+          "JAVA_TOOL_OPTIONS=-javaagent:/j.jar=destfile=/o/batch-T9.exec -Dbatch.db.url=jdbc:mysql://db:3306/plaindb?connectionTimeZone=UTC&useSSL=false"
+          " -Dbatch.db.password=p@ss%1 -Dpartner.base-url=http://wiremock:8080/t/T9")
+    _after = _t[_t.index("batch") + 1:] if "batch" in _t else []
+    check("REQ-523a: 앱 인자 첫 항목 = main FQN, -D 는 앱 인자에 없다", (_after, any(x.startswith("-D") for x in _after)),
+          (["com.example.plain.SettleMain", "settle", "bbtg.tid=T9"], False))
+    check("REQ-526c: jvm-props 없을 때 기존 출력 불변", next((x for x in _dry({"test.batch.jacoco-opts": "-javaagent:/j.jar"}, "T9", "x") if x.startswith("JAVA_TOOL_OPTIONS=")), ""),
+          "JAVA_TOOL_OPTIONS=-javaagent:/j.jar")
+    _bad = _dry({"test.batch.jvm-props": json.dumps({"batch.db.password": "has space"})}, "T9", "x")
+    check("REQ-523a: 공백 값 → IllegalArgumentException, 메시지에 비밀 값 없음 (Review Focus 1)",
+          (bool(_bad) and _bad[-1].startswith("ERR:") and "허용 문자 밖" in _bad[-1], "has space" in " ".join(_bad)), (True, False))
+    check("REQ-523a: 키 허용 문자 밖 → 거부", "키 허용 문자 밖" in (_dry({"test.batch.jvm-props": json.dumps({"bad key": "v"})}, "T9", "x") or ["ERR:"])[-1], True)
+    _ov = Path(tempfile.mkdtemp())
+    _ovp = {"test.batch.overlay-dir": str(_ov), "test.batch.overlay-files": json.dumps({"legacy-db.properties": "legacy.db.url=jdbc:mysql://db:3306/plaindb\nlegacy.db.base=http://wiremock:8080/t/${TID}\n"})}
+
+    def _jrun(props, *args, run_dir=None):
+        extra = ["-Dtest.batch.run-dir=" + str(run_dir)] if run_dir else []
+        return subprocess.run([JAVA] + ["-D%s=%s" % kv for kv in props.items()] + extra + ["-cp", str(_cls), "BatchLauncher"] + list(args),
+                              capture_output=True, text=True, timeout=60)
+
+    _w = _jrun(_ovp, "--overlay", "T7", "legacy-db.properties")
+    _ovf = _ov / "T7" / "legacy-db.properties"
+    check("REQ-524a: overlay 파일을 <overlay-dir>/<tid>/ 에 ${TID} 치환해 쓴다", (_w.returncode, _ovf.read_text(encoding="utf-8") if _ovf.exists() else None),
+          (0, "legacy.db.url=jdbc:mysql://db:3306/plaindb\nlegacy.db.base=http://wiremock:8080/t/T7\n"))
+    _t7 = _dry(_ovp, "T7", "com.example.plain.LegacyMain")
+    check("REQ-524a: overlay 디렉터리가 있으면 batch 앞에 -v <abs>:/bbtg-overlay:ro", _t7[_t7.index("batch") - 2:_t7.index("batch")] if "batch" in _t7 else _t7,
+          ["-v", "%s:/bbtg-overlay:ro" % (_ov / "T7")])
+    _rm = _jrun(_ovp, "--remove-overlay", "T7")
+    check("REQ-524a: removeOverlay 성공 → 디렉터리 없음", ("REMOVED=true" in _rm.stdout, (_ov / "T7").exists()), (True, False))
+    _lruns = Path(tempfile.mkdtemp())
+    _jrun(_ovp, "--overlay", "T8", "legacy-db.properties")
+    os.chmod(_ov / "T8", 0o555)
+    try:
+        _rm8 = _jrun(_ovp, "--remove-overlay", "T8", run_dir=_lruns)
+    finally:
+        os.chmod(_ov / "T8", 0o755)
+    _lrec = json.loads((_lruns / "T8.json").read_text(encoding="utf-8")) if (_lruns / "T8.json").exists() else {}
+    check("REQ-524a: overlay 삭제 실패 → false + run record leak:true (Review Focus 3)", ("REMOVED=false" in _rm8.stdout, _lrec.get("leak"), _lrec.get("state")), (True, True, "LEAK"))
+    shutil.rmtree(_ov, ignore_errors=True)
     # REQ-026: exec 머지 (JaCoCo agent/cli 가 로컬 캐시에 있을 때만)
     ver = find_jacoco_common_version(); agent = find_jacoco_jar("org.jacoco.agent", ver); cli = find_jacoco_jar("org.jacoco.cli", ver)
     if not (agent and cli):
@@ -297,6 +348,106 @@ else:
         check("REQ-047: 6.x 합성 스키마 1건 식별", "V6:OK" in r.stdout, True)
         check("REQ-039: 0건 → 메타 미기록 (polling 후)", "NONE:메타 미기록" in r.stdout, True)
         check("REQ-047: 메타 스키마 부재 → 메타 미기록", "EMPTY:메타 미기록" in r.stdout, True)
+
+# ─── 4a forms_precheck (G-I1·G-I2·S-I5) — Java 불필요(모듈 수준, #12). 가짜 docker 의 FAKE_COMPOSE_JSON 으로 compose 모델을 준다 ───
+import hashlib as _hl
+_fp = Path(tempfile.mkdtemp())
+for _sub in (".bbtg/artifacts/test-env", ".bbtg/artifacts/batch-map", "target"):
+    (_fp / _sub).mkdir(parents=True)
+(_fp / "target/app.jar").write_bytes(b"jar-v1")
+_rtp, _fpp, _smp = _fp / ".bbtg/artifacts/test-env/runtime.json", _fp / ".bbtg/artifacts/test-env/forms-probe.json", _fp / ".bbtg/artifacts/batch-map/settle.json"
+_rtp.write_text(json.dumps({"runtime": "spring", "jar": "target/app.jar", "db_type": "mysql"}), encoding="utf-8")
+_fpp.write_text(json.dumps({"jar_sha256": _hl.sha256(b"jar-v1").hexdigest(), "resources": {}, "entries": {}}), encoding="utf-8")
+_smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": True}}), encoding="utf-8")
+(_fp / ".bbtg/artifacts/batch-map/fixed.json").write_text(json.dumps({"kind": "batch_job", "name": "fixedMain", "runtime": "spring", "generation": "unsupported",
+                                                                   "probe": {"required": True, "verified": None}}), encoding="utf-8")
+_YML = ('services:\n  db:\n    networks: [default, bbtg-sandbox]\n    image: mysql:8\n  wiremock:\n    networks: [default, bbtg-sandbox]\n'
+        '    image: wiremock/wiremock:3.5.4\n  batch:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [batch]\n'
+        '    networks: [bbtg-sandbox]\n    entrypoint: ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]\n'
+        'networks:\n  bbtg-sandbox: { internal: true }\n')       # render_plain.render_compose 의 출력 모양
+(_fp / "c.yml").write_text(_YML, encoding="utf-8")
+_cfgf = Path(tempfile.mkdtemp()) / "cfg.json"
+_SAND = {"services": {"batch": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}}
+
+def _pre(cfg=_SAND, build="maven"):
+    _cfgf.write_text(json.dumps(cfg), encoding="utf-8")
+    os.environ["FAKE_COMPOSE_JSON"] = str(_cfgf)
+    try:
+        return rbj.forms_precheck(_fp, _fp / "c.yml", build, docker_cmd=(_fake,))
+    finally:
+        os.environ.pop("FAKE_COMPOSE_JSON", None)
+
+check("REQ-526d: 비 Boot 사전 검사 통과 — verified·jar 해시 일치·batch 는 internal 샌드박스만 (미지원 batch-map 은 제외)", _pre(), [])
+os.environ["FAKE_DOCKER_LOG"] = str(Path(tempfile.mkdtemp()) / "profile.log")
+_pre()
+check("REQ-526d: compose 모델은 --profile batch 로 읽는다 (batch 는 profiles: [batch])",
+      "--profile batch" in Path(os.environ["FAKE_DOCKER_LOG"]).read_text(encoding="utf-8"), True)
+(_fp / "c.yml").write_text(_YML.replace("    networks: [bbtg-sandbox]\n", "    networks: [default, bbtg-sandbox]\n"), encoding="utf-8")
+check("REQ-526d: YAML 원문 검사 — batch 가 default 에도 붙으면 거부 (모델이 통과해도)", [e.split(":")[0] for e in _pre()], ["compose YAML"])
+(_fp / "c.yml").write_text(_YML.replace("  bbtg-sandbox: { internal: true }\n", "  bbtg-sandbox: {}\n"), encoding="utf-8")
+check("REQ-526d: YAML 원문 검사 — internal 없으면 거부", [e.split(":")[0] for e in _pre()], ["compose YAML"])
+(_fp / "c.yml").write_text(_YML, encoding="utf-8")
+check("REQ-526d: batch 가 default 네트워크에도 붙거나 샌드박스가 internal 이 아니면 거부 (S-I5)",
+      (len(_pre({"services": {"batch": {"networks": {"default": None, "bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}})),
+       len(_pre({"services": {"batch": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {}}}))), (1, 1))
+check("REQ-503a: Gradle 빌드 → build_unsupported: (G-I1)", [e.split(":")[0] for e in _pre(build="gradle")], ["build_unsupported"])
+_rtp.write_text(json.dumps({"runtime": "spring", "jar": "target/app.jar", "db_type": "postgresql"}), encoding="utf-8")
+check("REQ-503a: 방언 밖 → dialect_unsupported: (G-I2)", [e.split(":")[0] for e in _pre()], ["dialect_unsupported"])
+_rtp.write_text(json.dumps({"runtime": "spring", "jar": "target/app.jar", "db_type": "mysql"}), encoding="utf-8")
+_smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": None}}), encoding="utf-8")
+check("REQ-525d: probe.verified != true 인 F2 batch-map → 실행 거부 (S-I5)", any("probe.verified != true" in e for e in _pre()), True)
+_smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": True}}), encoding="utf-8")
+(_fp / "target/app.jar").write_bytes(b"jar-v2")
+check("REQ-525d: 프로브 뒤 jar 재빌드(sha256 불일치) → 실행 거부 (S-I5)", any("sha256 불일치" in e for e in _pre()), True)
+check("REQ-526c: Boot 프로젝트(runtime.json·비 Boot batch-map 없음) → 검사 없음", rbj.forms_precheck(Path(tempfile.mkdtemp()), Path("c.yml"), "gradle"), [])
+
+# ─── 4a: run-batch-job forms sys props·누수 (REQ-521a, 523, 524a, 595a) ───
+_fp = Path(tempfile.mkdtemp())
+for _rel in (".bbtg/artifacts/test-env", ".bbtg/artifacts/batch-map", "src/main/resources"):
+    (_fp / _rel).mkdir(parents=True)
+(_fp / "src/main/resources/legacy-db.properties").write_text("# legacy\nlegacy.db.url=jdbc:mysql://localhost:3306/plaindb\nlegacy.db.user=plain_user\n", encoding="utf-8")
+(_fp / ".bbtg/artifacts/test-env/runtime.json").write_text(json.dumps({"runtime": "spring", "container_db": {
+    "url": "jdbc:mysql://db:3306/plaindb?connectionTimeZone=UTC", "user": "plain_user", "password": "plain_pass"}}), encoding="utf-8")
+(_fp / ".bbtg/artifacts/batch-map/settle.json").write_text(json.dumps({"kind": "batch_job", "runtime": "spring", "overrides": [
+    {"key": "batch.db.url", "via": "jvm_sysprop", "role": "db_url", "source": {"kind": "property_source"}},
+    {"key": "batch.db.password", "via": "jvm_sysprop", "role": "db_password", "source": {"kind": "property_source"}},
+    {"key": "partner.base-url", "via": "jvm_sysprop", "role": "base_url", "source": {"kind": "property_source"}}]}), encoding="utf-8")
+(_fp / ".bbtg/artifacts/batch-map/legacyExport.json").write_text(json.dumps({"kind": "batch_job", "runtime": "spring", "overrides": [
+    {"key": "legacy.db.url", "via": "overlay_file", "role": "db_url", "source": {"kind": "classpath_file", "file": "legacy-db.properties"}},
+    {"key": "legacy.db.password", "via": "overlay_file", "role": "db_password", "source": {"kind": "classpath_file", "file": "legacy-db.properties"}}]}), encoding="utf-8")
+_fprops, _ferrs = rbj.forms_sys_props(_fp, _fp / "docker", "R1", [])
+_fd = {p.split("=", 1)[0]: p.split("=", 1)[1] for p in _fprops}
+check("REQ-521a: jvm_sysprop overrides → test.batch.jvm-props", (json.loads(_fd.get("-Dtest.batch.jvm-props", "{}")), _ferrs),
+      ({"batch.db.password": "plain_pass", "batch.db.url": "jdbc:mysql://db:3306/plaindb?connectionTimeZone=UTC", "partner.base-url": "http://wiremock:8080/t/${TID}"}, []))
+check("REQ-524a: overlay_file overrides → 원본의 해당 키만 바꾼 내용", json.loads(_fd.get("-Dtest.batch.overlay-files", "{}")),
+      {"legacy-db.properties": "# legacy\nlegacy.db.url=jdbc\\:mysql\\://db\\:3306/plaindb?connectionTimeZone\\=UTC\nlegacy.db.user=plain_user\nlegacy.db.password=plain_pass\n"})   # Properties.store 이스케이프(\: \=) — overlay_content 규칙(fix#10), load 결과는 동일
+check("REQ-524a: overlay-dir = <compose dir>/bbtg-overlay", _fd.get("-Dtest.batch.overlay-dir"), str(_fp / "docker" / "bbtg-overlay"))
+check("REQ-523a: --jvm-prop 허용 문자 밖 → 사전 검사 오류", rbj.forms_sys_props(_fp, _fp / "docker", "R1", ["x.y=has space"])[1], ["JAVA_TOOL_OPTIONS 값 허용 문자 밖: x.y=has space"])
+check("REQ-523a: 비밀 키 값은 오류 메시지에서 가린다", rbj.validate_jvm_props({"db.password": "a b"}, "T"), ["JAVA_TOOL_OPTIONS 값 허용 문자 밖: db.password=***"])
+check("REQ-526c: Boot 프로젝트(runtime.json·비 Boot batch-map 없음) → 추가 sys prop 없음", rbj.forms_sys_props(Path(tempfile.mkdtemp()), Path("/x"), "R1", []), ([], []))
+_cmd2 = ["mvn", "test", '-Dtest.batch.jvm-props={"batch.db.password":"p@ss%1","batch.db.url":"jdbc:mysql://db:3306/x"}',
+         '-Dtest.batch.overlay-files={"legacy-db.properties":"legacy.db.password=s3cr3t\\n"}']
+_red = " ".join(rbj.redact_sys_props(_cmd2))
+check("REQ-523a: jvm-props JSON 비밀 키 값 마스킹, overlay-files 는 불투명 (Review Focus 2)",
+      ("p@ss%1" in _red, "s3cr3t" in _red, '"batch.db.password":"***"' in _red, "-Dtest.batch.overlay-files=***" in _red, "jdbc:mysql://db:3306/x" in _red), (False, False, True, True, True))
+check("REQ-523a: bash -c 원문 안의 overlay-files 도 불투명", "s3cr3t" in rbj.redact_text("bash -c 'mvn test' '-Dtest.batch.overlay-files={\"a\":\"legacy.db.password=s3cr3t\"}'"), False)
+check("REQ-523a: 'Picked up JAVA_TOOL_OPTIONS' 줄 마스킹 (Review Focus 2)",
+      rbj.redact_text("Picked up JAVA_TOOL_OPTIONS: -javaagent:/j.jar -Dbatch.db.password=p@ss%1 -Dx=1"), "Picked up JAVA_TOOL_OPTIONS: -javaagent:/j.jar -Dbatch.db.password=*** -Dx=1")
+_cd = Path(tempfile.mkdtemp())
+(_cd / "bbtg-overlay" / "TR1AAAA0001").mkdir(parents=True)
+(_cd / "bbtg-overlay" / "TR2AAAA0001").mkdir(parents=True)
+check("REQ-595a: overlay_leaks 는 이 RUN_ID 의 디렉터리만", [Path(x).name for x in rbj.overlay_leaks(_cd, "R1")], ["TR1AAAA0001"])
+_rd2 = Path(tempfile.mkdtemp())
+(_rd2 / "T1.json").write_text(json.dumps({"tid": "T1", "leak": True}), encoding="utf-8")
+(_rd2 / "T2.json").write_text(json.dumps({"tid": "T2", "leak": False}), encoding="utf-8")
+check("REQ-595a: record_leaks 는 leak:true 기록만", rbj.record_leaks(_rd2), ["T1"])
+
+# 4a: 원본 리소스가 없으면 override_unverified → 사전 검사 오류(exit 3 경로), 공백 든 overlay-files 도 build_test_command 의 shlex 인용 형태에서 불투명
+(_fp / "src/main/resources/legacy-db.properties").unlink()
+check("REQ-524a: 원본 리소스 없음 → override_unverified 사전 검사 오류 (부분 overlay 로 원본을 가리지 않음)",
+      [e.split(":")[0] for e in rbj.forms_sys_props(_fp, _fp / "docker", "R1", [])[1]], ["override_unverified"])
+_q = rbj.build_test_command(Path("."), {"mode": "raw", "raw_cmd": "mvn test"}, "", ['-Dtest.batch.overlay-files={"a":"x.password=s3 cr3t it\'s"}', "-Dk=v"])
+check("REQ-523a: shlex 인용된 overlay-files(공백·작은따옴표 포함) 도 redact_text 에서 전체 불투명", ("s3 cr3t" in rbj.redact_text(_q[-1]), "cr3t" in rbj.redact_text(_q[-1]), "-Dk=v" in rbj.redact_text(_q[-1])), (False, False, True))
 
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:

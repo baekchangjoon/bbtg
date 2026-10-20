@@ -556,11 +556,18 @@ _SECRET_EMBEDDED = re.compile(r"(" + _SECRET_KEY + r")[^\s'\"]*", re.I)       # 
 _SECRET_QUOTED = re.compile(r"'(" + _SECRET_KEY + r")[^']*'", re.I)            # shlex.quote 된 '-Dk=v w' — 따옴표 안 값 전체(공백 포함)
 _SECRET_QUERY = re.compile(r"((?:[?&;]|(?<![\w.\-]))(?:password|passwd|pwd|secret|token)=)[^&;\s'\"]*", re.I)   # URL 쿼리 password=/pwd=, 로그의 맨 password=/token=
 _SECRET_AUTHORITY = re.compile(r"(://[^/\s:@'\"]+:)[^@\s/'\"]+@")              # scheme://user:pass@host
+_SECRET_JSON = re.compile(r'("[^"\\]*(?:password|passwd|secret|token)[^"\\]*"\s*:\s*")((?:[^"\\]|\\.)*)(")', re.I)   # jvm-props JSON 의 비밀 키 값
+_OPAQUE_PROPS = ("-Dtest.batch.overlay-files=",)                                                                     # overlay 파일 내용은 로그에 남기지 않는다
+_OPAQUE_QUOTED = re.compile(r"'(-Dtest\.batch\.overlay-files=)(?:[^']|'\"'\"')*'")                                     # shlex.quote 된 형태 — 값 안의 공백·작은따옴표까지 전체
+_OPAQUE_EMBEDDED = re.compile(r"(-Dtest\.batch\.overlay-files=)('[^']*'|\S+)")
 
 
 def redact_text(text: str) -> str:
     """문자열 안의 비밀값을 ***로 가린다: 비밀번호/토큰류 -D 프로퍼티 값(따옴표로 감싼 값은 전체, 아니면 공백/따옴표 전까지),
     URL 쿼리 `password=`/`pwd=` 값, `user:pass@` authority 의 비밀번호."""
+    text = _OPAQUE_QUOTED.sub(r"'\1***'", text)
+    text = _OPAQUE_EMBEDDED.sub(r"\1***", text)
+    text = _SECRET_JSON.sub(r"\1***\3", text)
     text = _SECRET_QUOTED.sub(r"'\1***'", text)
     text = _SECRET_EMBEDDED.sub(r"\1***", text)
     text = _SECRET_QUERY.sub(r"\1***", text)
@@ -568,12 +575,16 @@ def redact_text(text: str) -> str:
 
 
 def redact_sys_props(cmd: list) -> list:
-    """로그 출력용 사본: 비밀번호/토큰류 -D 프로퍼티 값을 ***로 가린다. 실제 실행 argv 는 바꾸지 않는다.
-
-    list 형 argv 의 `-Dk=v` 토큰은 값 전체(공백 포함)를, bash -c "<raw> -Dk=v ..." 처럼
-    한 토큰에 이어진 경우는 다음 공백/따옴표 전까지를 가린다.
-    """
-    return [_SECRET_TOKEN.sub(r"\1***", tok) if _SECRET_TOKEN.match(tok) else redact_text(tok) for tok in cmd]
+    """로그 출력용 사본: 비밀번호/토큰류 -D 값, jvm-props JSON 의 비밀 키 값, overlay 파일 내용(전체)을 *** 로 가린다. 실제 argv 는 바꾸지 않는다."""
+    out = []
+    for tok in cmd:
+        if tok.startswith(_OPAQUE_PROPS):
+            out.append(tok.split("=", 1)[0] + "=***")
+        elif _SECRET_TOKEN.match(tok):
+            out.append(_SECRET_TOKEN.sub(r"\1***", tok))
+        else:
+            out.append(redact_text(tok))
+    return out
 
 
 def build_test_command(project_dir: Path, invocation: dict, test_classes: str,
@@ -851,6 +862,23 @@ def print_summary(packages: dict, base_package: str):
 # 배치·스케줄 실행기 공용 함수 (run-batch-job → 이동, run-scheduled-job 공유; 1차 동작 불변)
 # ---------------------------------------------------------------------------
 EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK = 0, 1, 3, 4
+
+
+JVM_KEY_RX = re.compile(r"[A-Za-z0-9._-]+\Z")
+JVM_VALUE_RX = re.compile(r"[A-Za-z0-9._:/?&=%@+,-]+\Z")
+SECRET_KEY_RX = re.compile(r"(?i)password|passwd|secret|token")
+
+
+def validate_jvm_props(props: dict, sample_tid: str) -> list:
+    """JAVA_TOOL_OPTIONS -D 키·값 허용 문자 검사 (spec §9.2) — 공백 등은 JVM 이 옵션을 쪼갠다. 비밀 키의 값은 메시지에 넣지 않는다."""
+    errs = []
+    for k, v in props.items():
+        value = str(v).replace("${TID}", sample_tid)
+        if not JVM_KEY_RX.match(k):
+            errs.append("JAVA_TOOL_OPTIONS 키 허용 문자 밖: %r" % k)
+        elif not JVM_VALUE_RX.match(value):
+            errs.append("JAVA_TOOL_OPTIONS 값 허용 문자 밖: %s=%s" % (k, "***" if SECRET_KEY_RX.search(k) else value))
+    return errs
 _ACTIVE = {"proc": None}                      # 실행 중인 테스트 프로세스 (시그널 시 프로세스 그룹째 종료)
 
 
