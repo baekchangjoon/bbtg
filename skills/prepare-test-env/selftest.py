@@ -674,6 +674,59 @@ with _warn.catch_warnings():
 check("T12: selftest 소스에 잘못된 이스케이프 없음 (경고=오류로 컴파일)", _clean_compile, True)
 
 
+# ─── 4a 비 Boot 컨테이너화 (REQ-526) ───
+import importlib.util as _ilu  # noqa: E402
+_rp_spec = _ilu.spec_from_file_location("pte_render_plain", Path(__file__).resolve().parent / "render_plain.py")
+render_plain = _ilu.module_from_spec(_rp_spec)
+_rp_spec.loader.exec_module(render_plain)
+_REPO = Path(__file__).resolve().parents[2]
+_head = pte._compose_head("mysql", "", "plaindb", "plain_user", "plain_pass")
+_cmp = render_plain.render_compose(_head, ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"])
+check("REQ-526d: db·wiremock 은 default + bbtg-sandbox, batch 는 bbtg-sandbox 만, 네트워크는 internal",
+      (_cmp.count("    networks: [default, bbtg-sandbox]\n"), "    networks: [bbtg-sandbox]\n" in _cmp, _cmp.endswith("networks:\n  bbtg-sandbox: { internal: true }\n")), (2, True, True))
+check("REQ-526a: 엔트리포인트·JaCoCo 볼륨·JAVA_TOOL_OPTIONS 치환", ('entrypoint: ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]' in _cmp,
+      '"./jacoco-agent:/jacoco"' in _cmp, "JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}" in _cmp, "profiles: [batch]" in _cmp), (True, True, True, True))
+check("REQ-526a: E-2 기본 overlay 볼륨 없음", "bbtg-overlay:/bbtg-overlay" in _cmp, False)
+try:
+    render_plain.attach_sandbox("services:\n  other:\n    image: x\n")
+    _sb_err = False
+except ValueError:
+    _sb_err = True
+check("REQ-526d: db·wiremock 없는 머리 → ValueError", _sb_err, True)
+check("REQ-526a: Dockerfile — copy_dependencies 는 lib 복사, runnable_jar 는 jar 만",
+      (render_plain.render_dockerfile({"strategy": "copy_dependencies"}, "plain-batch-1.0.0-SNAPSHOT.jar"), render_plain.render_dockerfile({"strategy": "runnable_jar"}, "p.jar")),
+      ("FROM eclipse-temurin:17-jre\nCOPY target/plain-batch-1.0.0-SNAPSHOT.jar /app/app.jar\nCOPY target/bbtg-lib /app/lib\n", "FROM eclipse-temurin:17-jre\nCOPY target/p.jar /app/app.jar\n"))
+_pdet = pte.TestEnvDetector(_REPO / "tests" / "spring-batch-plain")
+_pout = _pdet.analyze()
+check("REQ-526a: spring-batch-plain → runtime 섹션(정적 예측)", ((_pout.get("runtime") or {}).get("runtime"), (_pout.get("runtime") or {}).get("strategy"),
+      ((_pout.get("runtime") or {}).get("checks") or {}).get("resolved"), (_pout.get("runtime") or {}).get("container_db")),
+      ("spring", "copy_dependencies", False, {"url": "jdbc:mysql://db:3306/plaindb?connectionTimeZone=UTC", "user": "plain_user", "password": "plain_pass"}))
+check("REQ-526a: recipes.compose_batch_plain·dockerfile_batch_plain", ("bbtg-sandbox" in ((_pout.get("recipes") or {}).get("compose_batch_plain") or ""),
+      (_pout.get("recipes") or {}).get("dockerfile_batch_plain")), (True, "FROM eclipse-temurin:17-jre\nCOPY target/plain-batch-1.0.0-SNAPSHOT.jar /app/app.jar\nCOPY target/bbtg-lib /app/lib\n"))
+check("REQ-526c: Boot fixture 출력에 runtime 키 없음", "runtime" in pte.TestEnvDetector(_REPO / "tests" / "springboot-batch").analyze(), False)
+_gdet = pte.TestEnvDetector(_REPO / "tests" / "spring-batch-plain")
+_gdet.build_system = "gradle"
+_gsec = _gdet.detect_runtime({"type": "mysql"})
+check("REQ-526a: Gradle 비 Boot → unsupported build_unsupported:, classpath 판정 없음 (G-I1)",
+      ([u.split(":")[0] for u in _gsec.get("unsupported", [])], "strategy" in _gsec), (["build_unsupported"], False))
+_psec = pte.TestEnvDetector(_REPO / "tests" / "spring-batch-plain").detect_runtime({"type": "postgresql"})
+check("REQ-526a: PostgreSQL 비 Boot → unsupported dialect_unsupported: (G-I2)",
+      ([u.split(":")[0] for u in _psec.get("unsupported", [])], _psec.get("db_type")), (["dialect_unsupported"], "postgresql"))
+_calls = []
+
+
+def _fake_cp_runner(cmd, cwd, timeout=900):
+    _calls.append(cmd)
+    return 0, ""
+
+
+_pres = pte.TestEnvDetector(_REPO / "tests" / "spring-batch-plain", resolve_classpath=True)
+_pres.cp_runner = _fake_cp_runner
+_rsec = _pres.detect_runtime({"type": "mysql"})
+check("REQ-526a: --resolve-classpath — jar 없음 → copy-dependencies 실행, resolved=true", (_rsec["strategy"], _rsec["checks"]["resolved"], _calls[-1][:2]),
+      ("copy_dependencies", True, ["mvn", "-q"]))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

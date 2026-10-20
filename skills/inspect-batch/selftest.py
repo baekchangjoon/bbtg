@@ -2683,6 +2683,19 @@ check("REQ-513e(리뷰 #11): 조건을 정할 수 없는 UPDATE 는 그 원인�
       [g for g in _ct.get("generation_reasons", []) if g.startswith("trigger_unavailable:")],
       ["trigger_unavailable: update in loop a.Counter#run has no constant or timestamp SET assignment to observe (hits)"])
 
+# Task 10: runtime.json·forms-probe.json 은 test-env 산출물로 세지 않는다 (_isolation 의 "여러 개" 경고 오탐 방지)
+_ds_spec = importlib.util.spec_from_file_location("ib_detect_sched_t10", Path(__file__).resolve().parent / "detect_sched.py")
+_ds_t10 = importlib.util.module_from_spec(_ds_spec)
+_ds_spec.loader.exec_module(_ds_t10)
+_t10_root = Path(tempfile.mkdtemp(prefix="ib-t10-"))
+_t10_env = _t10_root / ".bbtg" / "artifacts" / "test-env"
+_t10_env.mkdir(parents=True)
+for _n in ("plain-batch.json", "runtime.json", "forms-probe.json"):
+    (_t10_env / _n).write_text("{}", encoding="utf-8")
+_t10_warn = []
+_ds_t10._isolation(_t10_root, [], {}, "", None, None, False, None, _t10_warn)
+check("REQ-526b: runtime.json·forms-probe.json 은 test-env 산출물 개수에 안 든다", [w for w in _t10_warn if "여러 개" in w], [])
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:

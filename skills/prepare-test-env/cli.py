@@ -34,6 +34,22 @@ from common_lib.build_meta import (
     detect_maven_project_version as _detect_maven_project_version,
     detect_gradle_project_version as _detect_gradle_project_version,
 )
+from common_lib import config_sources, forms  # noqa: E402
+from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
+from common_lib.runtime_adapters.base import RUNTIME_JSON, ClasspathError, scan_project  # noqa: E402
+from common_lib.startup_probe import find_app_jar  # noqa: E402
+import importlib.util as _ilu  # noqa: E402
+_rp_spec = _ilu.spec_from_file_location("pte_render_plain", Path(__file__).resolve().parent / "render_plain.py")
+render_plain = _ilu.module_from_spec(_rp_spec)
+_rp_spec.loader.exec_module(render_plain)
+
+
+def container_url(url: str) -> str:
+    """원래 JDBC URL 의 host:port 를 compose db 서비스로 바꾼다 (DB 이름·쿼리는 유지)."""
+    m = re.match(r"(jdbc:(\w+)://)[^/]+(/.*)$", url or "")
+    if not m:
+        return url or ""
+    return "%s%s%s" % (m.group(1), "db:5432" if m.group(2) == "postgresql" else "db:3306", m.group(3))
 
 
 DB_MATRIX = {
@@ -638,8 +654,11 @@ def write_dbjob_ddl(env: dict, root: Path, out_dir: Path) -> dict:
 
 class TestEnvDetector:
     def __init__(self, project_root: Path, kafka_host_port: int = DEFAULT_KAFKA_HOST_PORT,
-                 rabbit_host_port: int = DEFAULT_RABBIT_HOST_PORT, rabbit_mgmt_host_port: int = DEFAULT_RABBIT_MGMT_HOST_PORT):
+                 rabbit_host_port: int = DEFAULT_RABBIT_HOST_PORT, rabbit_mgmt_host_port: int = DEFAULT_RABBIT_MGMT_HOST_PORT,
+                 resolve_classpath: bool = False):
         self.root = project_root
+        self.resolve_classpath = resolve_classpath
+        self.cp_runner = None
         self.host_ports = {"kafka": kafka_host_port, "rabbit": rabbit_host_port, "rabbit_mgmt": rabbit_mgmt_host_port}
         self.build_system = "unknown"
         self.build_content = ""
@@ -1066,6 +1085,40 @@ class TestEnvDetector:
                 "output_volume": "./batch-output:/batch-output", "jacoco_output_pattern": "batch-*.exec",
                 "isolation_level_for_create": matrix["isolation"] if matrix else None, "warnings": warnings}
 
+    def detect_runtime(self, db: dict):
+        """비 Boot 앱의 runtime 섹션 (spec §7.1·§7.3). Boot·미정이면 None (Boot 산출물은 바뀌지 않는다, REQ-526c).
+        resolve_classpath=False 는 빌드 전 정적 예측, True 는 실제 jar 판정 + copy-dependencies (실패 시 ClasspathError)."""
+        if self.build_system == "unknown":            # __init__ 기본값 — load() 전에 직접 불려도 실제 빌드 판정을 쓴다. 바깥에서 정한 값은 유지
+            self.load()
+        project = scan_project(self.root)
+        rt = runtime_registry.classify(project)
+        if rt["runtime"] in (None, "boot"):
+            return None
+        adapter = runtime_registry.by_id(rt["adapter"])()
+        roles = {}
+        for source in config_sources.scan(project)["sources"]:
+            for key, value in source["values"].items():
+                role = config_sources.role_of(key)
+                if role in ("db_url", "db_user", "db_password") and role not in roles and value:
+                    roles[role] = value
+        m = re.match(r"jdbc:(\w+):", roles.get("db_url") or db.get("url") or "")
+        dialect = db.get("type") or (m.group(1) if m else "mysql")
+        section = {"runtime": rt["runtime"], "adapter": rt["adapter"], "build": self.build_system, "db_type": dialect}
+        unsupported = forms.scope_reasons(self.build_system, dialect)   # G-I1·G-I2 — 범위·문구 정본은 forms
+        if unsupported:
+            section["unsupported"] = unsupported           # 레시피·classpath 판정(mvn 실행)을 하지 않는다
+            return section
+        kw = {"resolve": self.resolve_classpath}
+        if self.cp_runner is not None:
+            kw["runner"] = self.cp_runner
+        cp = adapter.classpath_strategy(project, find_app_jar(self.root), **kw)
+        section.update(cp.to_json())
+        section.update({"container_db": {"url": container_url(db.get("url") or roles.get("db_url") or ""),
+                                         "user": db.get("username") or roles.get("db_user"),
+                                         "password": db.get("password") or roles.get("db_password")},
+                        "wiremock_url": "http://wiremock:8080", "entrypoint": adapter.compose_entrypoint(cp)})
+        return section
+
     # -----------------------------------------------------------------------
     # 2차: 스케줄(@Scheduled / Quartz / ShedLock) 탐지 (REQ-107, 119, 145)
     #
@@ -1448,6 +1501,17 @@ class TestEnvDetector:
                 result.setdefault("recipes", {}).update(dbjob_recipe["recipes"])
             if dbjob_isolation is not None:
                 result["isolation"] = dbjob_isolation
+        runtime = self.detect_runtime(db) if (result.get("batch") or {}).get("present") else None   # F2(배치가 있는 비 Boot 앱)에만
+        if runtime is not None:          # 비 Boot 앱에만 새 키 — Boot 산출물은 바이트 단위로 불변 (REQ-526c)
+            result["runtime"] = runtime
+            result["batch"].setdefault("schema_init", {})["provision_required"] = True   # 비 Boot 는 메타 스키마 자동 초기화가 없다 (spec §6.2)
+        if runtime is not None and not runtime.get("unsupported"):     # 범위 밖이면 비 Boot 레시피를 만들지 않는다 (G-I1·G-I2)
+            name = re.search(r"jdbc:\w+://[^/]+/(\w+)", runtime["container_db"]["url"] or "")
+            head = _compose_head(db.get("type") or "mysql", "", name.group(1) if name else "appdb",
+                                 runtime["container_db"]["user"] or "app_user", runtime["container_db"]["password"] or "app_pass")
+            result.setdefault("recipes", {}).update({
+                "compose_batch_plain": render_plain.render_compose(head, runtime["entrypoint"]),
+                "dockerfile_batch_plain": render_plain.render_dockerfile(runtime, result["project"]["artifact_file"])})
         return result
 
     def _merge_dbjob_isolation(self, db, sched, dbjob, dbjob_recipe):
@@ -1512,6 +1576,15 @@ def save_artifact(result: dict, project_root: Path):
     print(f"\n[Artifact saved] {path}")
 
 
+def save_runtime(result: dict, project_root: Path):
+    """비 Boot 앱이면 runtime.json (run-batch-job·inspect-batch 가 읽는다). 경로 상수 정본은 runtime_adapters.base."""
+    if "runtime" in result:
+        path = project_root / RUNTIME_JSON
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result["runtime"], indent=2, ensure_ascii=False), encoding="utf-8")
+        print("[Runtime saved] %s" % path)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Detect test environment requirements")
     parser.add_argument("--path", required=True, help="Project root path")
@@ -1520,6 +1593,7 @@ if __name__ == "__main__":
     parser.add_argument("--kafka-host-port", type=int, default=DEFAULT_KAFKA_HOST_PORT, help="Kafka EXTERNAL 호스트 포트 (기본 19092)")
     parser.add_argument("--rabbit-host-port", type=int, default=DEFAULT_RABBIT_HOST_PORT, help="RabbitMQ AMQP 호스트 포트 (기본 5673)")
     parser.add_argument("--rabbit-mgmt-host-port", type=int, default=DEFAULT_RABBIT_MGMT_HOST_PORT, help="RabbitMQ management 호스트 포트 (기본 15673)")
+    parser.add_argument("--resolve-classpath", action="store_true", help="비 Boot 앱: 빌드된 jar 로 실행 jar 판정 + copy-dependencies 폴백 (먼저 mvn package)")
     args = parser.parse_args()
 
     root = Path(args.path).resolve()
@@ -1527,10 +1601,18 @@ if __name__ == "__main__":
         print(json.dumps({"error": f"Invalid path: {args.path}"}))
         sys.exit(1)
 
-    detector = TestEnvDetector(root, args.kafka_host_port, args.rabbit_host_port, args.rabbit_mgmt_host_port)
-    result = detector.analyze()
+    detector = TestEnvDetector(root, args.kafka_host_port, args.rabbit_host_port, args.rabbit_mgmt_host_port, resolve_classpath=args.resolve_classpath)
+    try:
+        result = detector.analyze()
+    except (ClasspathError, ValueError) as exc:          # copy-dependencies 실패·샌드박스 렌더링 불가 → 비 Boot 서비스를 만들지 않는다 (spec §7.3·§11)
+        print("ERROR: %s" % exc, file=sys.stderr)
+        sys.exit(2)
     print(json.dumps(result, indent=2, ensure_ascii=False))
     save_artifact(result, root)
+    save_runtime(result, root)
+    if args.resolve_classpath and (result.get("runtime") or {}).get("unsupported"):
+        print("ERROR: %s" % "; ".join(result["runtime"]["unsupported"]), file=sys.stderr)
+        sys.exit(2)
     if args.write_ddl:
         if "scheduled" not in result and "dbjob" not in result:
             print("[write-ddl] 스케줄/ShedLock/Quartz/DB 저장 잡 없음 — 쓸 DDL 없음", file=sys.stderr)
