@@ -28,6 +28,7 @@ detect_sched = _load("detect_sched")
 listener_judge = _load("listener_judge")
 detect_listener = _load("detect_listener")
 detect_dbjob = _load("detect_dbjob")
+detect_plain_batch = _load("detect_plain_batch")
 
 
 def _dbjob_rejected() -> tuple:
@@ -129,6 +130,12 @@ def main(argv=None):
         eps = detect.scan_entry_points(src_root, parser) + detect_sched.scan_scheduled(src_root, parser, root)
         eps += detect_listener.scan_listeners(src_root, parser, root, detect_sched, props)
         eps += detect_dbjob.scan_dbjobs(src_root, parser, root, detect_sched, props, build, a.spring_profile)
+        if rt.get("runtime") == "spring":          # F2: JavaConfig Job 행을 F2 판정 행으로 바꾸고 XML Job 행을 더한다 (Boot 출력은 그대로)
+            rows = [detect_plain_batch.list_row(detect_plain_batch.analyze_plain_job(e["name"], src_root, parser, build, root, rt))
+                    if e["kind"] == "batch_job" else e for e in eps]
+            rows += [detect_plain_batch.list_row(detect_plain_batch.analyze_plain_job(x["name"], src_root, parser, build, root, rt))
+                     for x in detect_plain_batch.xml_rows(scan_project(root))]
+            eps = rows
         eps = [_finish(e, rt, probe) for e in eps]
         kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in ("batch_job", "runner", "scheduled_method", "quartz_job")}
         listeners = sum(1 for e in eps if e["kind"] == "message_listener")
@@ -138,7 +145,8 @@ def main(argv=None):
         if dbjobs:                                      # 1·2·3a차 앱에는 db_job 키가 없다 (REQ-314b)
             kinds["db_job"] = dbjobs
         result = {"entry_points": eps, "kinds": kinds,
-                  "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS) + list(detect_dbjob.LAST_WARNINGS)}
+                  "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS) + list(detect_dbjob.LAST_WARNINGS)
+                  + list(detect_plain_batch.LAST_WARNINGS)}
         print(_list_json(result))
         if not eps:
             print("배치 진입점 없음 (runtime=%s): %s 아래에 JobBuilder(5.x) Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈, 메시지 리스너, JobRunr @Recurring / db-scheduler Tasks 가 없습니다"
@@ -157,6 +165,8 @@ def main(argv=None):
         elif a.scheduled or a.quartz:
             fn = detect_sched.analyze_scheduled if a.scheduled else detect_sched.analyze_quartz
             job = fn(a.scheduled or a.quartz, src_root, parser, build, root, prefer_property=a.prefer_property, isolation=a.isolation)
+        elif a.job and rt.get("runtime") == "spring":
+            job = detect_plain_batch.analyze_plain_job(a.job, src_root, parser, build, root, rt)
         else:
             job = detect.analyze_job(a.job, src_root, parser, build) if a.job else detect.analyze_runner(a.runner, src_root, parser)
     except (listener_judge.IsolationRejected,) + _dbjob_rejected() as exc:   # REQ-210f·REQ-319a·b: 받아들일 수 없는 격리 강제값

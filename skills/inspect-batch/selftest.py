@@ -2259,6 +2259,85 @@ check("REQ-525d: forms-probe.json 이 깨졌으면 {}", _cli._load_probe(_probe_
 check("REQ-525d: forms-probe.json 이 없으면 {}", _cli._load_probe(_probe_app()), {})
 
 
+# ─── 4a F2 탐지 (REQ-510, 503, 504, 521, 525d, 540c, 541a, 594) ───
+_pl = _copy_fx(_FX_PLAIN)
+_rc, _settle, _e = _ib("--path", str(_pl), "--job", "settle", "--no-save")
+check("REQ-510a: settle — main·인자 형식·job_arg", (_settle.get("launch") or {}).get("runtime_main"),
+      {"main": "com.example.plain.SettleMain", "style": "annotation_context", "args_format": "<jobName> k=v...", "job_arg": "settle"})
+check("REQ-510c: settle — Job 파라미터 이름 목록", (_settle.get("launch") or {}).get("job_parameters"), ["batchKey"])
+check("REQ-510a: settle — 종료 코드 매핑·식별 파라미터·스텝", ((_settle.get("exit_code") or {}).get("mapping"), ((_settle.get("launch") or {}).get("identity_param") or {}).get("name"),
+      [s["name"] for s in _settle.get("steps", [])]), ({"COMPLETED": 0, "otherwise": 1}, "bbtg.tid", ["settleStep"]))
+check("REQ-541a: settle — partner.base-url 재정의 → url_prefix", ((_settle.get("external_isolation") or {}).get("mode"), (_settle.get("external_isolation") or {}).get("url_properties")),
+      ("url_prefix", ["partner.base-url"]))
+check("REQ-540a: F2 는 1차 공유 DB + bbtg.tid 모델 (db_per_test 필드 없음)", ("isolation" in _settle, (_settle.get("parallel_safety") or {}).get("verdict")), (False, "unknown"))
+_rc, _arch, _e = _ib("--path", str(_pl), "--job", "archiveJob", "--no-save")
+_arm = (_arch.get("launch") or {}).get("runtime_main") or {}
+check("REQ-510b: archiveJob — XML·CommandLineJobRunner·이름 규칙", (_arm.get("style"), _arm.get("xml"), _arch.get("file_stem"), _arch.get("pascal_name")),
+      ("command_line_job_runner", "jobs/archive-job.xml", "archiveJob", "ArchiveJob"))
+check("REQ-510b: archiveJob — tasklet 클래스·테이블", ([(s.get("tasklet") or {}).get("class") for s in _arch.get("steps", [])],
+      sorted(t["name"] for t in (_arch.get("parallel_safety") or {}).get("tables", []))), (["com.example.plain.tasklet.ArchiveTasklet"], ["ARCHIVE_SOURCE", "ARCHIVE_TARGET"]))
+check("REQ-510b: archiveJob — 종료 코드는 매퍼 문서값을 기록하되 2 를 단언하지 말라고 적는다 (실측: 없는 Job → exit 1)",
+      ((_arch.get("exit_code") or {}).get("generator"), (_arch.get("exit_code") or {}).get("mapping"), "exit 2 를 단언하지 않는다" in (_arch.get("exit_code") or {}).get("note", "")),
+      ("CommandLineJobRunner", {"COMPLETED": 0, "FAILED": 1, "JOB_NOT_PROVIDED": 2, "NO_SUCH_JOB": 2, "default": 1}, True))
+_rc, _leg, _e = _ib("--path", str(_pl), "--job", "legacyExport", "--no-save")
+check("REQ-521a: legacyExport — classpath 파일 → overlay_file", sorted((o["key"], o["via"], o["role"]) for o in _leg.get("overrides", [])),
+      [("legacy.db.password", "overlay_file", "db_password"), ("legacy.db.url", "overlay_file", "db_url"), ("legacy.db.user", "overlay_file", "db_user")])
+_rc, _fix, _e = _ib("--path", str(_pl), "--job", "fixedMain", "--no-save")
+check("REQ-510a: fixedMain — 고정 키만 → trigger_unavailable:", (_fix.get("generation"), [r.split(":")[0] for r in _fix.get("generation_reasons", [])]),
+      ("unsupported", ["trigger_unavailable"]))
+_rc, _none, _e = _ib("--path", str(_pl), "--job", "noSuchJob", "--no-save")
+check("REQ-510a: 없는 Job → exit 1", _rc, 1)
+(_pl / ".bbtg/artifacts/test-env").mkdir(parents=True, exist_ok=True)
+(_pl / ".bbtg/artifacts/test-env/forms-probe.json").write_text(_json.dumps({"jar_sha256": None, "resources": {},   # runtime.json·jar 없음 → 지금 해시도 None (stale 아님)
+                                                                            "entries": {"settle": {"verified": True, "exit_code": 0},
+                                                                                        "strictExport": {"verified": False, "exit_code": 1}}}), encoding="utf-8")
+_rc, _s2, _e = _ib("--path", str(_pl), "--job", "settle", "--no-save")
+_rc, _x2, _e = _ib("--path", str(_pl), "--job", "strictExport", "--no-save")
+check("REQ-525d: forms-probe 소비 — verified true 는 유지, false 는 override_unverified:",
+      (_s2.get("probe"), _s2.get("generation"), _x2.get("probe"), [r.split(":")[0] for r in _x2.get("generation_reasons", [])]),
+      ({"required": True, "verified": True}, "supported", {"required": True, "verified": False}, ["override_unverified"]))
+check("REQ-525d: --list 도 프로브를 반영", _rows(_pl)["strictExport"].get("generation"), "unsupported")
+_st = _copy_fx(_FX_PLAIN)
+(_st / ".bbtg/artifacts/test-env").mkdir(parents=True, exist_ok=True)
+(_st / "target").mkdir(exist_ok=True)
+(_st / "target/app.jar").write_bytes(b"rebuilt")
+(_st / ".bbtg/artifacts/test-env/runtime.json").write_text(_json.dumps({"runtime": "spring", "jar": "target/app.jar"}), encoding="utf-8")
+(_st / ".bbtg/artifacts/test-env/forms-probe.json").write_text(_json.dumps({"jar_sha256": "0" * 64, "resources": {},
+                                                                            "entries": {"settle": {"verified": True, "exit_code": 0}}}), encoding="utf-8")
+_rc, _s3, _e = _ib("--path", str(_st), "--job", "settle", "--no-save")
+check("REQ-525d: 프로브 뒤 jar 가 바뀌면(sha256 불일치) verified=false + override_unverified: (S-I5)",
+      ((_s3.get("probe") or {}).get("verified"), any("jar changed since forms-probe" in r for r in _s3.get("generation_reasons", []))), (False, True))
+_gr = _copy_fx(_FX_PLAIN)
+(_gr / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+_rc, _gj, _e = _ib("--path", str(_gr), "--job", "settle", "--no-save")
+check("REQ-503a: Gradle 빌드 F2 → build_unsupported: (G-I1)", [r.split(":")[0] for r in _gj.get("generation_reasons", []) if r.startswith("build_")], ["build_unsupported"])
+_pd = _copy_fx(_FX_PLAIN)
+_bp = _pd / "src/main/resources/batch.properties"
+_bp.write_text(_bp.read_text(encoding="utf-8").replace("jdbc:mysql://localhost:3306/plaindb?connectionTimeZone=UTC", "jdbc:postgresql://localhost:5432/plaindb"), encoding="utf-8")
+_rc, _pj, _e = _ib("--path", str(_pd), "--job", "settle", "--no-save")
+check("REQ-503a: PostgreSQL F2 → dialect_unsupported: (G-I2)", [r.split(":")[0] for r in _pj.get("generation_reasons", []) if r.startswith("dialect_")], ["dialect_unsupported"])
+for _app, _prefix in (("job-operator", "form_unknown"), ("hardcoded-jdbc", "jdbc_url_hardcoded"), ("fs-config", "config_source_dynamic"),
+                      ("remote-config", "config_source_dynamic"), ("runtime-conflict", "runtime_unknown")):
+    _r = list(_rows(_FX_STATIC / _app).values())
+    check("REQ-503a: %s → %s:" % (_app, _prefix), sorted({(x.get("generation"), any(g.startswith(_prefix + ":") for g in x.get("generation_reasons", []))) for x in _r}),
+          [("unsupported", True)])
+_amb = Path(tempfile.mkdtemp()) / "amb"
+_main_t = ("package a;\nimport org.springframework.context.annotation.AnnotationConfigApplicationContext;\n"
+           "public class %s { public static void main(String[] args) throws Exception { AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext(Cfg.class); "
+           "ctx.getBean(args[0], Job.class); for (int i = 1; i < args.length; i++) { b.addString(args[i], args[i]); } } }\n")
+for _rel, _body in {"pom.xml": "<project><properties><spring.version>6.1.14</spring.version></properties><dependencies><dependency><artifactId>spring-context</artifactId>"
+                               "</dependency><dependency><artifactId>spring-batch-core</artifactId></dependency></dependencies></project>",
+                    "src/main/java/a/Cfg.java": "package a;\nimport org.springframework.context.annotation.*;\n@Configuration\npublic class Cfg {\n"
+                                                "  @Bean(name = \"j\")\n  public Job j(JobRepository r) { return new JobBuilder(\"j\", r).build(); }\n}\n",
+                    "src/main/java/a/M1.java": _main_t % "M1", "src/main/java/a/M2.java": _main_t % "M2"}.items():
+    (_amb / _rel).parent.mkdir(parents=True, exist_ok=True)
+    (_amb / _rel).write_text(_body, encoding="utf-8")
+_rc, _ambj, _e = _ib("--path", str(_amb), "--job", "j", "--no-save")
+check("REQ-501d: 같은 Job 을 실행하는 main 2개 → 그 진입점만 runtime_unknown:", [r.split(":")[0] for r in _ambj.get("generation_reasons", [])], ["runtime_unknown"])
+_rc, _sj, _e = _ib("--path", str(_REPO / "tests/springboot-batch"), "--job", "settlementJob", "--no-save")
+check("REQ-594a: Boot Job 은 F2 필드를 갖지 않고 launch.property 불변", ("runtime_main" in (_sj.get("launch") or {}), "overrides" in _sj, "probe" in _sj,
+      (_sj.get("launch") or {}).get("property")), (False, False, False, "spring.batch.job.name"))
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
