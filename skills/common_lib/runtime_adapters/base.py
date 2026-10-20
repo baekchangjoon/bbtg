@@ -1,0 +1,322 @@
+"""런타임 어댑터 계약과 런타임 중립 헬퍼 (spec §4.1·§7.1).
+
+런타임별 사실(기동 근거, 패키징 명령, classpath 전략, 엔트리포인트, 설정 주입 수단)은 이 패키지의 어댑터 클래스에만 둔다.
+판정기·실행기는 계약 메서드만 부른다(REQ-581). Python 3.9 호환.
+"""
+from __future__ import annotations
+
+import abc
+import os
+import re
+import shutil
+import subprocess
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from common_lib.dbjob_adapters.base import mask_java
+
+
+@dataclass(frozen=True)
+class Evidence:
+    score: int
+    reasons: tuple
+
+
+@dataclass(frozen=True)
+class MainInfo:
+    main: str
+    style: str               # spring_application | annotation_context | xml_context | command_line_job_runner | plain
+    args_format: str
+    job_arg: Optional[str] = None
+    xml: Optional[str] = None
+
+    def to_json(self) -> dict:
+        out = {"main": self.main, "style": self.style, "args_format": self.args_format}
+        if self.job_arg is not None:
+            out["job_arg"] = self.job_arg
+        if self.xml is not None:
+            out["xml"] = self.xml
+        return out
+
+
+class AmbiguousMain(Exception):
+    """한 Job 을 실행하는 main 이 둘 이상 — 그 진입점만 runtime_unknown: (spec §4.2)."""
+
+    def __init__(self, candidates):
+        self.candidates = sorted(candidates)
+        super().__init__("main 후보 %d개: %s" % (len(self.candidates), ", ".join(self.candidates)))
+
+
+class ClasspathError(Exception):
+    """copy-dependencies 실패 — prepare-test-env 는 exit 2 + 출력 마지막 30줄 (spec §11)."""
+
+
+@dataclass
+class Classpath:
+    strategy: str            # boot_fat_jar | runnable_jar | copy_dependencies
+    jar: Optional[str]
+    lib_dir: Optional[str]
+    runtime_path: str
+    checks: dict = field(default_factory=dict)
+
+    def to_json(self) -> dict:
+        return {"strategy": self.strategy, "jar": self.jar, "lib_dir": self.lib_dir, "runtime_path": self.runtime_path, "checks": dict(self.checks)}
+
+
+@dataclass
+class JavaMain:
+    fqn: str
+    path: Path
+    body: str
+
+
+@dataclass
+class Project:
+    root: Path
+    build_text: str
+    classes: dict = field(default_factory=dict)   # FQN -> 주석을 지운 소스(문자열은 유지)
+    files: dict = field(default_factory=dict)     # FQN -> 파일 Path
+    xml: dict = field(default_factory=dict)       # classpath 상대 경로 -> 주석을 지운 XML
+    mains: list = field(default_factory=list)     # [JavaMain]
+
+    def resolve(self, simple: str, context_fqn: str) -> Optional[str]:
+        """단순명(또는 FQN) → 이 프로젝트의 FQN (context 파일 import → 같은 패키지 순). 없으면 None."""
+        if simple in self.classes:
+            return simple
+        text = self.classes.get(context_fqn, "")
+        imp = re.search(r"^\s*import\s+([\w.]+\.%s)\s*;" % re.escape(simple), text, re.M)
+        if imp and imp.group(1) in self.classes:
+            return imp.group(1)
+        pkg = context_fqn.rsplit(".", 1)[0] if "." in context_fqn else ""
+        cand = ("%s.%s" % (pkg, simple)) if pkg else simple
+        return cand if cand in self.classes else None
+
+
+def match_brace(text: str, open_idx: int) -> int:
+    """text[open_idx] 의 `{` 또는 `(` 에 맞는 닫는 위치. 문자열·문자 리터럴 안은 건너뛴다. 없으면 len(text)."""
+    opening = text[open_idx]
+    closing = {"{": "}", "(": ")"}[opening]
+    depth, i, n = 0, open_idx, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "\"'":
+            j = i + 1
+            while j < n and text[j] != ch:
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+            continue
+        if ch == opening:
+            depth += 1
+        elif ch == closing:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
+_PKG = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.M)
+_TYPE = re.compile(r"\b(?:class|interface|enum|record)\s+([A-Z]\w*)")
+_MAIN = re.compile(r"\bpublic\s+static\s+void\s+main\s*\(\s*(?:final\s+)?String\s*(?:\[\s*\]\s*\w+|\.\.\.\s*\w+|\w+\s*\[\s*\])\s*\)[^{;]*\{")
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def build_text(root: Path) -> str:
+    return "".join(re.sub(r"<!--.*?-->", "", _read(root / n), flags=re.S)
+                   for n in ("pom.xml", "build.gradle", "build.gradle.kts") if (root / n).exists())
+
+
+def scan_project(root) -> Project:
+    root = Path(root)
+    proj = Project(root=root, build_text=build_text(root))
+    src = root / "src" / "main" / "java"
+    for f in (sorted(src.rglob("*.java")) if src.is_dir() else []):
+        text = mask_java(_read(f), strings=False)
+        pkg, typ = _PKG.search(text), _TYPE.search(text)
+        if not typ:
+            continue
+        fqn = ("%s.%s" % (pkg.group(1), typ.group(1))) if pkg else typ.group(1)
+        proj.classes[fqn], proj.files[fqn] = text, f
+        m = _MAIN.search(text)
+        if m:
+            proj.mains.append(JavaMain(fqn, f, text[m.end():match_brace(text, m.end() - 1)]))
+    res = root / "src" / "main" / "resources"
+    for f in (sorted(res.rglob("*.xml")) if res.is_dir() else []):
+        proj.xml[f.relative_to(res).as_posix()] = re.sub(r"<!--.*?-->", "", _read(f), flags=re.S)
+    return proj
+
+
+def base_package(project: Project) -> str:
+    pkgs = [m.fqn.rsplit(".", 1)[0].split(".") for m in project.mains if "." in m.fqn] or \
+           [f.rsplit(".", 1)[0].split(".") for f in project.classes if "." in f]
+    if not pkgs:
+        return ""
+    common = pkgs[0]
+    for p in pkgs[1:]:
+        n = 0
+        while n < min(len(common), len(p)) and common[n] == p[n]:
+            n += 1
+        common = common[:n]
+    return ".".join(common)
+
+
+def default_runner(cmd: list, cwd: Path, timeout: int = 900) -> tuple:
+    p = subprocess.run([str(c) for c in cmd], cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
+    return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def find_jdeps() -> Optional[str]:
+    home = os.environ.get("JAVA_HOME", "")
+    cand = Path(home) / "bin" / "jdeps" if home else None
+    return str(cand) if cand is not None and cand.exists() else shutil.which("jdeps")
+
+
+_XML_JOB_ANY = re.compile(r"<(?:batch:)?job\s+[^>]*\bid\s*=\s*\"[^\"]+\"")
+
+
+def jar_checks(project: Project, jar, runner=default_runner, jdeps="auto") -> dict:
+    """실행 jar 판정 근거 (spec §7.1): 패키저, Main-Class, XML 네임스페이스 항목, jdeps 폐포."""
+    jar = Path(jar) if jar else None
+    checks = {"packager": None, "jar": jar.name if jar else None, "main_class": None, "xml_namespaces": None, "jdeps": None}
+    b = project.build_text
+    if "maven-shade-plugin" in b:
+        checks["packager"] = "shade"
+    elif "maven-assembly-plugin" in b and "jar-with-dependencies" in b:
+        checks["packager"] = "assembly"
+    if jar is None or not jar.is_file():
+        return checks
+    try:
+        with zipfile.ZipFile(jar) as zf:
+            names = set(zf.namelist())
+
+            def read(n):
+                return zf.read(n).decode("utf-8", "replace") if n in names else ""
+            manifest, handlers, schemas = read("META-INF/MANIFEST.MF"), read("META-INF/spring.handlers"), read("META-INF/spring.schemas")
+    except (OSError, zipfile.BadZipFile) as exc:
+        checks["error"] = str(exc)
+        return checks
+    mc = re.search(r"^Main-Class:\s*(\S+)", manifest, re.M)
+    checks["main_class"] = mc.group(1) if mc else None
+    if any(_XML_JOB_ANY.search(t) for t in project.xml.values()):
+        flat = lambda s: s.replace("\\", "")  # noqa: E731
+        checks["xml_namespaces"] = ("www.springframework.org/schema/batch=" in flat(handlers)
+                                    and "www.springframework.org/schema/batch/" in flat(schemas))
+    tool = find_jdeps() if jdeps == "auto" else jdeps
+    if not tool:
+        checks["jdeps"] = "unavailable"
+    else:
+        pkg = base_package(project)
+        cmd = [tool, "--multi-release", "17", "-summary"] + (["-include", re.escape(pkg) + r"\..*"] if pkg else []) + [str(jar)]
+        rc, out = runner(cmd, project.root, 300)
+        checks["jdeps"] = "ok" if rc == 0 and "not found" not in out else "not_found"
+    return checks
+
+
+def runnable(checks: dict) -> bool:
+    return bool(checks.get("packager") and checks.get("jar") and not str(checks["jar"]).startswith("original-")
+                and checks.get("main_class") and checks.get("xml_namespaces") in (None, True) and checks.get("jdeps") == "ok")
+
+
+COPY_DEPS = ["mvn", "-q", "dependency:copy-dependencies", "-DincludeScope=runtime", "-DoutputDirectory=target/bbtg-lib"]
+
+
+def resolve_nonboot_classpath(project: Project, jar, resolve=True, force=None, runner=default_runner, jdeps="auto") -> Classpath:
+    """비 Boot classpath 전략 (spec §7.1). resolve=False 는 빌드 전 정적 예측(copy_dependencies, resolved=false).
+    force="copy_dependencies" 는 프로브가 NoClassDefFoundError 를 본 뒤의 폴백(runtime_fallback=true)."""
+    jar = Path(jar) if jar else None
+    rel = None
+    if jar is not None:
+        try:
+            rel = jar.resolve().relative_to(project.root.resolve()).as_posix()
+        except ValueError:
+            rel = str(jar)
+    if not resolve:
+        checks = jar_checks(project, None)
+        checks.update({"resolved": False, "jar": jar.name if jar else None})
+        return Classpath("copy_dependencies", rel, "target/bbtg-lib", "/app/app.jar:/app/lib/*", checks)
+    checks = jar_checks(project, jar, runner, jdeps) if force is None else {"forced": force}
+    checks["resolved"] = True
+    if force is None and runnable(checks):
+        return Classpath("runnable_jar", rel, None, "/app/app.jar", checks)
+    rc, out = runner(COPY_DEPS, project.root, 900)
+    if rc != 0:
+        raise ClasspathError("\n".join(out.splitlines()[-30:]))
+    if force is not None:
+        checks["runtime_fallback"] = True
+    return Classpath("copy_dependencies", rel, "target/bbtg-lib", "/app/app.jar:/app/lib/*", checks)
+
+
+class RuntimeAdapter(abc.ABC):
+    """런타임 어댑터 계약 (spec §4.1). 판정기·실행기는 이 메서드만 부른다."""
+    id = ""
+    runtime = ""
+
+    @abc.abstractmethod
+    def matches(self, project: Project) -> Optional[Evidence]:
+        """앱이 이 런타임이라는 근거. 점수는 근거 가중치의 최댓값."""
+
+    def entry_main(self, project: Project, entry: dict) -> Optional[MainInfo]:
+        return None
+
+    @abc.abstractmethod
+    def package_command(self, build: str) -> list:
+        """compose build 전 실행 jar 를 만드는 명령."""
+
+    @abc.abstractmethod
+    def classpath_strategy(self, project: Project, jar, **kw) -> Classpath:
+        """§7.1 classpath 전략."""
+
+    @abc.abstractmethod
+    def compose_entrypoint(self, cp) -> list:
+        """compose 서비스 entrypoint — main 을 넣지 않는다(실행기가 앱 인자 맨 앞에 둔다)."""
+
+    @abc.abstractmethod
+    def override_via(self, source: dict) -> Optional[str]:
+        """설정 출처 → 주입 수단 (요구사항 REQ-521 표). None = 재정의 수단 없음."""
+
+    def job_launch_args(self, entry: dict) -> list:
+        return []
+
+    @abc.abstractmethod
+    def startup_signal(self) -> str:
+        """started_log | none (4b 에서 확장)."""
+
+
+_VIA_NONBOOT = {"property_source": "jvm_sysprop", "placeholder": "jvm_sysprop", "sysprop": "jvm_sysprop", "classpath_file": "overlay_file"}
+
+
+class NonBootAdapter(RuntimeAdapter):
+    """spring·plain 공통: `java -cp /bbtg-overlay:<classpath>` 엔트리포인트, -D·overlay 주입, §7.1 classpath 전략."""
+
+    def package_command(self, build):
+        return ["./gradlew", "-q", "jar"] if build == "gradle" else ["mvn", "-q", "-DskipTests", "package"]
+
+    def classpath_strategy(self, project, jar, **kw):
+        return resolve_nonboot_classpath(project, jar, **kw)
+
+    def compose_entrypoint(self, cp):
+        return ["java", "-cp", "/bbtg-overlay:" + cp.runtime_path]
+
+    def override_via(self, source):
+        return _VIA_NONBOOT.get((source or {}).get("kind"))
+
+    def job_launch_args(self, entry):
+        rm = ((entry.get("launch") or {}).get("runtime_main")) or {}
+        if not rm.get("main"):
+            return []
+        if rm.get("style") == "command_line_job_runner":
+            return [rm["main"], rm.get("xml") or "", rm.get("job_arg") or entry.get("name", "")]
+        if str(rm.get("args_format", "")).startswith("<jobName>"):
+            return [rm["main"], rm.get("job_arg") or entry.get("name", "")]
+        return [rm["main"]]
+
+    def startup_signal(self):
+        return "none"

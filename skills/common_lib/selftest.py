@@ -1266,6 +1266,186 @@ check("lambda_start: 본문 전체", _dbase.lambda_start(_la)["body"], 'jdbc.upd
 
 
 
+_FX_PLAIN = _REPO / "tests" / "spring-batch-plain"
+_FX_RES = _REPO / "tests" / "springboot-resident"
+_FX_STATIC = _REPO / "tests" / "forms-static"
+
+
+def _tmp_app(files: dict) -> Path:
+    """{상대경로: 내용} → 임시 프로젝트 루트. pom.xml 이 없으면 빈 pom 을 둔다."""
+    root = Path(_tf.mkdtemp(prefix="cl-forms-"))
+    for rel, body in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+    if not (root / "pom.xml").exists():
+        (root / "pom.xml").write_text("<project></project>", encoding="utf-8")
+    return root
+
+
+# ─── 4a 런타임 어댑터 (REQ-501, REQ-526, REQ-581) ───
+import time as _time  # noqa: E402
+import zipfile as _zip  # noqa: E402
+from common_lib.runtime_adapters import registry as _rreg, lint as _rlint  # noqa: E402
+from common_lib.runtime_adapters.base import (scan_project as _scan, resolve_nonboot_classpath as _resolve_cp, AmbiguousMain as _Amb,  # noqa: E402
+                                               ClasspathError as _CpErr, RuntimeAdapter as _RA, Evidence as _Ev, Classpath as _Cp)
+from common_lib.startup_probe import find_app_jar as _find_jar  # noqa: E402
+from common_lib.coverage_tools import package_command as _pkg_cmd  # noqa: E402
+
+
+def _rt(path):
+    return _rreg.classify(_scan(path))
+
+
+check("REQ-501a: springboot-batch → boot (boot3)", (_rt(_REPO / "tests/springboot-batch")["runtime"], _rt(_REPO / "tests/springboot-batch")["adapter"]), ("boot", "boot3"))
+check("REQ-501a: springboot-resident → boot", _rt(_FX_RES)["runtime"], "boot")
+check("REQ-501b: spring-batch-plain → spring (spring6)", (_rt(_FX_PLAIN)["runtime"], _rt(_FX_PLAIN)["adapter"]), ("spring", "spring6"))
+check("REQ-501c: plain-java → plain", _rt(_FX_STATIC / "plain-java")["runtime"], "plain")
+_conf = _rt(_FX_STATIC / "runtime-conflict")
+check("REQ-501d: 서로 다른 런타임의 main 동점 → runtime_unknown:", (_conf["runtime"], (_conf["reason"] or "").startswith("runtime_unknown:"),
+      sorted(c["adapter"] for c in _conf["candidates"])), (None, True, ["boot3", "spring6"]))
+_bootdep = _tmp_app({
+    "pom.xml": "<project><parent><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent>"
+               "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build></project>",
+    "src/main/java/a/M.java": "package a;\nimport org.springframework.context.support.ClassPathXmlApplicationContext;\n"
+                              "public class M { public static void main(String[] args) { new ClassPathXmlApplicationContext(\"x.xml\"); } }\n"})
+check("REQ-501d: Boot 의존성이 있어도 main 이 ClassPathXmlApplicationContext → spring + 근거 기록",
+      (_rt(_bootdep)["runtime"], any("ClassPathXmlApplicationContext" in r for r in _rt(_bootdep)["reasons"])), ("spring", True))
+_m_src = ("package a;\nimport org.springframework.context.annotation.AnnotationConfigApplicationContext;\n"
+          "public class %s { public static void main(String[] args) { AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext(Cfg.class); "
+          "ctx.getBean(args[0], Job.class); } }\n")
+_amb = _tmp_app({"src/main/java/a/Cfg.java": "package a;\n@Configuration\npublic class Cfg { @Bean(name = \"j\") public Job j(JobRepository r) { return new JobBuilder(\"j\", r).build(); } }\n",
+                 "src/main/java/a/M1.java": _m_src % "M1", "src/main/java/a/M2.java": _m_src % "M2"})
+_sp6 = _rreg.by_id("spring6")()
+try:
+    _sp6.entry_main(_scan(_amb), {"name": "j", "job_arg": "j", "config_class": "a.Cfg"})
+    _amb_r = None
+except _Amb as _exc:
+    _amb_r = _exc.candidates
+check("REQ-501d: 한 Job 을 실행하는 main 2개 → AmbiguousMain(후보)", _amb_r, ["a.M1", "a.M2"])
+check("REQ-510a: entry_main — JavaConfig getBean(args[0])", _sp6.entry_main(_scan(_FX_PLAIN), {"name": "settle", "job_arg": "settle", "config_class": "com.example.plain.config.SettleJobConfig"}).to_json(),
+      {"main": "com.example.plain.SettleMain", "style": "annotation_context", "args_format": "<jobName> k=v...", "job_arg": "settle"})
+check("REQ-510a: entry_main — 리터럴 getBean", _sp6.entry_main(_scan(_FX_PLAIN), {"name": "legacyExport", "job_arg": "legacyExport", "config_class": "com.example.plain.config.LegacyJobConfig"}).to_json(),
+      {"main": "com.example.plain.LegacyMain", "style": "annotation_context", "args_format": "k=v...", "job_arg": "legacyExport"})
+check("REQ-510b: entry_main — XML → CommandLineJobRunner", _sp6.entry_main(_scan(_FX_PLAIN), {"name": "archiveJob", "job_arg": "archiveJob", "xml": "jobs/archive-job.xml"}).to_json(),
+      {"main": "org.springframework.batch.core.launch.support.CommandLineJobRunner", "style": "command_line_job_runner", "args_format": "<xml> <jobId> k=v...",
+       "job_arg": "archiveJob", "xml": "jobs/archive-job.xml"})
+check("REQ-510b: job_launch_args(XML)", _sp6.job_launch_args({"launch": {"runtime_main": {"main": "C", "style": "command_line_job_runner", "args_format": "<xml> <jobId> k=v...", "job_arg": "archiveJob", "xml": "jobs/a.xml"}}}),
+      ["C", "jobs/a.xml", "archiveJob"])
+check("REQ-510a: job_launch_args(args[0]·리터럴)", ([_sp6.job_launch_args({"launch": {"runtime_main": {"main": "S", "style": "annotation_context", "args_format": f, "job_arg": "settle"}}})
+                                                 for f in ("<jobName> k=v...", "k=v...")]), [["S", "settle"], ["S"]])
+
+
+class _FakeRt(_RA):
+    id, runtime = "fake_rt", "fake"
+
+    def matches(self, project):
+        return _Ev(99, ("marker",)) if (project.root / "FAKE_RUNTIME").exists() else None
+
+    def package_command(self, build):
+        return ["true"]
+
+    def classpath_strategy(self, project, jar, **kw):
+        return _Cp("fake", None, None, "/x", {})
+
+    def compose_entrypoint(self, cp):
+        return ["fake"]
+
+    def override_via(self, source):
+        return "fake_via"
+
+    def startup_signal(self):
+        return "none"
+
+
+_fk = _tmp_app({"FAKE_RUNTIME": "", "src/main/java/a/M.java": "package a;\npublic class M { public static void main(String[] a) {} }\n"})
+_rreg.register(_FakeRt)
+try:
+    _fk_r = _rt(_fk)
+finally:
+    _rreg.unregister("fake_rt")
+check("REQ-581b: 가짜 런타임 어댑터 등록만으로 선택 (판정 코드 수정 없음)", (_fk_r["runtime"], _fk_r["adapter"], _rreg.by_id("fake_rt")), ("fake", "fake_rt", None))
+for _cls in _rreg.ADAPTERS:
+    _a = _cls()
+    check("REQ-581b: 계약 %s" % _a.id, (bool(_a.id), _a.runtime in ("boot", "spring", "plain"), isinstance(_a.package_command("maven"), list),
+                                     _a.startup_signal() in ("started_log", "none")), (True, True, True, True))
+check("REQ-526a: 비 Boot 엔트리포인트 = java -cp /bbtg-overlay:<classpath> (main 없음)",
+      _sp6.compose_entrypoint(_Cp("copy_dependencies", None, "target/bbtg-lib", "/app/app.jar:/app/lib/*")), ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"])
+check("REQ-526c: Boot 엔트리포인트 불변", _rreg.by_id("boot3")().compose_entrypoint(None), ["java", "-jar", "/app/app.jar"])
+check("REQ-521b: Boot via = cli_arg, 비 Boot via 표", (_rreg.by_id("boot3")().override_via({"kind": "boot_property"}),
+      [_sp6.override_via({"kind": k}) for k in ("property_source", "placeholder", "sysprop", "classpath_file", "fs_file")]),
+      ("cli_arg", ["jvm_sysprop", "jvm_sysprop", "jvm_sysprop", "overlay_file", None]))
+
+
+def _jar(path, main=None, handlers=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _zip.ZipFile(path, "w") as z:
+        z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n" + ("Main-Class: %s\n" % main if main else ""))
+        if handlers:
+            z.writestr("META-INF/spring.handlers", handlers)
+            z.writestr("META-INF/spring.schemas", handlers.replace("=", "/spring-batch.xsd="))
+    return path
+
+
+_cp_calls = []
+
+
+def _cp_runner(rc_jdeps=0, out_jdeps="", rc_mvn=0):
+    def run(cmd, cwd, timeout=900):
+        _cp_calls.append(list(cmd))
+        if str(cmd[0]).endswith("jdeps"):
+            return rc_jdeps, out_jdeps
+        return rc_mvn, ("[ERROR] BUILD FAILURE\n" if rc_mvn else "")
+    return run
+
+
+_plainp = _scan(_FX_PLAIN)
+_HANDLERS = "http\\://www.springframework.org/schema/batch=org.example.Handler\n"
+_j1 = _jar(Path(_tf.mkdtemp()) / "target" / "plain-batch-1.0.0-SNAPSHOT.jar")
+_c1 = _resolve_cp(_plainp, _j1, runner=_cp_runner(), jdeps="jdeps")
+check("REQ-526a: Main-Class 없는 일반 jar → copy_dependencies + mvn dependency:copy-dependencies",
+      (_c1.strategy, _c1.runtime_path, _c1.lib_dir, _cp_calls[-1]),
+      ("copy_dependencies", "/app/app.jar:/app/lib/*", "target/bbtg-lib", ["mvn", "-q", "dependency:copy-dependencies", "-DincludeScope=runtime", "-DoutputDirectory=target/bbtg-lib"]))
+_j2 = _jar(Path(_tf.mkdtemp()) / "target" / "plain-batch-1.0.0-SNAPSHOT.jar", "com.example.plain.SettleMain", _HANDLERS)
+_c2 = _resolve_cp(_plainp, _j2, runner=_cp_runner(), jdeps="jdeps")
+check("REQ-526a: shade + Main-Class + batch 네임스페이스 + jdeps ok → runnable_jar", (_c2.strategy, _c2.runtime_path, _c2.checks["jdeps"]), ("runnable_jar", "/app/app.jar", "ok"))
+check("REQ-526a: jdeps 는 앱 패키지만 검사(-include) — Spring 선택 의존성의 not found 를 피한다",
+      next(c for c in _cp_calls if c[0] == "jdeps")[:6], ["jdeps", "--multi-release", "17", "-summary", "-include", "com\\.example\\.plain\\..*"])
+_j3 = _jar(Path(_tf.mkdtemp()) / "target" / "plain-batch-1.0.0-SNAPSHOT.jar", "com.example.plain.SettleMain", "http\\://www.springframework.org/schema/context=x\n")
+check("REQ-526a: XML Job 이 있는데 jar 에 batch 네임스페이스 없음 → 폴백", (lambda c: (c.strategy, c.checks["xml_namespaces"]))(_resolve_cp(_plainp, _j3, runner=_cp_runner(), jdeps="jdeps")),
+      ("copy_dependencies", False))
+check("REQ-526a: jdeps 출력에 not found → 폴백", _resolve_cp(_plainp, _j2, runner=_cp_runner(out_jdeps="plain.jar -> not found"), jdeps="jdeps").strategy, "copy_dependencies")
+check("REQ-526a: jdeps 없음(JRE) → 폴백", _resolve_cp(_plainp, _j2, runner=_cp_runner(), jdeps=None).checks["jdeps"], "unavailable")
+_j4 = _jar(Path(_tf.mkdtemp()) / "target" / "original-plain-batch-1.0.0-SNAPSHOT.jar", "com.example.plain.SettleMain", _HANDLERS)
+check("REQ-526a: original-*.jar 는 실행 jar 가 아니다", _resolve_cp(_plainp, _j4, runner=_cp_runner(), jdeps="jdeps").strategy, "copy_dependencies")
+try:
+    _resolve_cp(_plainp, _j1, runner=_cp_runner(rc_mvn=1), jdeps="jdeps")
+    _cp_err = None
+except _CpErr as _exc:
+    _cp_err = str(_exc)
+check("REQ-526a: copy-dependencies 실패 → ClasspathError(출력 꼬리)", _cp_err, "[ERROR] BUILD FAILURE")
+check("REQ-526a: 프로브 폴백 강제 → runtime_fallback", _resolve_cp(_plainp, _j2, runner=_cp_runner(), jdeps="jdeps", force="copy_dependencies").checks.get("runtime_fallback"), True)
+_st = _resolve_cp(_plainp, None, resolve=False)
+check("REQ-526a: 빌드 전 정적 예측 = copy_dependencies, resolved=false", (_st.strategy, _st.checks["resolved"], _st.checks["packager"]), ("copy_dependencies", False, "shade"))
+_aj = Path(_tf.mkdtemp())
+_jar(_aj / "target" / "x-1.0.jar")
+_time.sleep(0.05)
+_jar(_aj / "target" / "original-x-1.0.jar")
+check("REQ-526a: find_app_jar 는 더 최근이어도 original-*.jar 를 고르지 않는다", _find_jar(_aj).name, "x-1.0.jar")
+check("REQ-526c: package_command 기본(boot) 불변", (_pkg_cmd("maven"), _pkg_cmd("gradle")), (["mvn", "-q", "-DskipTests", "package"], ["./gradlew", "-q", "bootJar"]))
+check("REQ-526a: package_command(runtime=spring) = 어댑터 명령", (_pkg_cmd("maven", "spring"), _pkg_cmd("gradle", "spring")), (["mvn", "-q", "-DskipTests", "package"], ["./gradlew", "-q", "jar"]))
+_lr = Path(_tf.mkdtemp())
+(_lr / "skills/common_lib").mkdir(parents=True)
+(_lr / "skills/common_lib/forms.py").write_text("X = 'BOOT-INF/classes'\n# BOOT-INF in comment\nimport jakarta.x\n", encoding="utf-8")
+(_lr / "skills/generate-batch-tests").mkdir(parents=True)
+(_lr / "skills/generate-batch-tests/SKILL.md").write_text("BOOT-INF outside\n<!-- forms:begin -->\nuse PropertiesLauncher\n```text\nBOOT-INF example\n```\n<!-- forms:end -->\n", encoding="utf-8")
+check("REQ-581a: 런타임 lint — 코드의 Boot 리터럴·jakarta. 접두 검출, 주석·표식 밖·text 펜스는 무시",
+      sorted((h[0].rsplit("/", 1)[-1], h[1], h[2]) for h in _rlint.scan_runtime(_lr)),
+      [("SKILL.md", 3, "PropertiesLauncher"), ("forms.py", 1, "BOOT-INF"), ("forms.py", 3, "jakarta.")])
+check("REQ-581a: missing_targets — 없는 대상과 표식 없는 SKILL.md 를 보고", ("skills/inspect-batch/detect_plain_batch.py" in _rlint.missing_targets(_lr),
+      "skills/generate-scheduled-tests/SKILL.md" in _rlint.missing_targets(_lr), "skills/generate-batch-tests/SKILL.md" in _rlint.missing_targets(_lr)), (True, True, False))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

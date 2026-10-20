@@ -64,10 +64,10 @@ def manifest_is_boot_loader(jar_path) -> tuple:
 
 
 def find_app_jar(project_root):
-    """target/(Maven) 또는 build/libs/(Gradle) 의 실행 가능 jar 중 가장 최근에 수정된 1개(-plain·-sources·-javadoc·.original 제외). 없으면 None."""
+    """target/(Maven) 또는 build/libs/(Gradle) 의 실행 가능 jar 중 가장 최근에 수정된 1개(-plain·-sources·-javadoc·original-*(shade 원본) 제외). 없으면 None."""
     for sub in ("target", "build/libs"):
         jars = [j for j in (Path(project_root) / sub).glob("*.jar")
-                if not j.name.endswith(("-plain.jar", "-sources.jar", "-javadoc.jar"))]
+                if not j.name.endswith(("-plain.jar", "-sources.jar", "-javadoc.jar")) and not j.name.startswith("original-")]
         if jars:
             return max(jars, key=lambda j: (j.stat().st_mtime, j.name))
     return None

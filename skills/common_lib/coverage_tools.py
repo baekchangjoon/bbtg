@@ -888,11 +888,11 @@ def tag_props(include_tags: str, build: str = "maven") -> list:
     return ["-DexcludedGroups=diagnostic"]
 
 
-def package_command(build: str) -> list:
-    """compose build 전에 Dockerfile 이 COPY 할 실행 가능 jar 를 만드는 명령 (Maven: repackage 포함, Gradle: bootJar)."""
-    if build == "gradle":
-        return ["./gradlew", "-q", "bootJar"]
-    return ["mvn", "-q", "-DskipTests", "package"]
+def package_command(build: str, runtime: str = "boot") -> list:
+    """compose build 전에 Dockerfile 이 COPY 할 jar 를 만드는 명령 — 런타임 어댑터의 package_command (기본 boot: 현행 그대로)."""
+    from common_lib.runtime_adapters import registry          # 지연 import: coverage_tools 는 여러 실행기가 먼저 불러온다
+    cls = registry.by_runtime(runtime) or registry.by_runtime("boot")
+    return cls().package_command(build)
 
 
 def prepare_run_dir(run_dir: Path, launch_mode: bool) -> Path:
