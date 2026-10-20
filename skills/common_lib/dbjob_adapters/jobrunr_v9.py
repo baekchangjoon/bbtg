@@ -156,8 +156,10 @@ class JobRunrV9(base.DbJobAdapter):
         return {"strategy": "library_auto", "rendered": ""}
 
     def completion_state(self, kind: str, row, baseline, meta: dict = None) -> str:
-        """completionProbe 행 (state, failed_once). 종단 상태 SUCCEEDED/FAILED 또는 FailedState 마커(재시도 대기로 돌아간 첫 실패)면 종단."""
-        if row is None:
+        """completionProbe 행 (state, failed_once). 종단 상태 SUCCEEDED/FAILED 또는 FailedState 마커(재시도 대기로 돌아간 첫 실패)면 종단.
+        미지원 kind 는 행보다 먼저 ValueError(Java interpret 와 같다)."""
+        self.capabilities(kind)
+        if not row:
             return "GONE"
         states = (meta or self.meta(None))["states"]
         state = str(row[0]).strip()

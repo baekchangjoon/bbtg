@@ -681,6 +681,23 @@ check("I1: select_columns 별칭·CASE·DISTINCT", (_dbase_sc.select_columns("SE
       _dbase_sc.select_columns("SELECT state, CASE WHEN a LIKE '%,%' THEN 1 ELSE 0 END AS failed_once FROM j WHERE id = ?"),
       _dbase_sc.select_columns("SELECT DISTINCT run_name FROM r")), (["picked", "last_success"], ["state", "failed_once"], ["run_name"]))
 _jr, _ds = jobrunr_v9.JobRunrV9(), dbscheduler_v16.DbSchedulerV16()
+
+
+def _py_interpret(case: dict):
+    """DbJobProbe interpret 케이스(행·기준선 = 컬럼 이름 맵) → Python completion_state 결과. 행 맵은 completionProbe SELECT 열 순서의
+    위치 행으로 바꾼다(실행기 sqlx 결과와 같은 꼴). ValueError 는 Java IAE 와 같은 "IAE" 로 본다."""
+    _a = _jr if case["adapter"] == "JobRunr9Adapter" else _ds
+    _cols = dbscheduler_v16.base.select_columns(_a.sql_templates(_a.meta({}), [])["completionProbe"]["sql"])
+
+    def _row(m):
+        if not m:
+            return None
+        low = {str(k).lower(): v for k, v in m.items()}
+        return [low.get(c) for c in _cols]
+    try:
+        return _a.completion_state(case["kind"], _row(case.get("row")), _row(case.get("baseline")), _a.meta({}))
+    except ValueError:
+        return "IAE"
 _s = _jr.parse_schedule("0 3 * * MON");  check("REQ-301b: jobrunr cron", (_s.kind, _s.cron6), ("cron", ["0 0 3 * * MON"]))
 _s = _jr.parse_schedule("PT30S");        check("REQ-301b: jobrunr interval", (_s.kind, _s.period_s, _s.immediate_initial), ("interval", 30, False))
 _s = _ds.parse_schedule("FIXED_DELAY|10s"); check("REQ-301c: fixed_delay", (_s.kind, _s.period_s, _s.immediate_initial), ("fixed_delay", 10, True))
@@ -1148,8 +1165,24 @@ if _JDK17:
     check("REQ-302f: 프로브 케이스 수", len(_got), len(_cases))
     for _c, _g in zip(_cases, _got):
         check("REQ-302f: " + _c[0], _g, _c[2])
+    # 같은 interpret 표를 Python completion_state 에도 돌린다(최종 리뷰 #2 — Java·spec 과 같은 완료 계약)
+    for _c in _cases:
+        if _c[1]["op"] == "interpret":
+            check("REQ-302f(Python): " + _c[0], _py_interpret(_c[1]), _c[2])
 else:
     skip("REQ-302a~d", "JDK 17 없음 — 완료 판정 실행에서는 SKIP 금지(REQ-395)")
+
+# 최종 리뷰 #2: Python completion_state 는 spec §2.1·Java interpret 와 같다 (JDK 없이도 도는 핵심 3건)
+check("parity: ds onetime 행 없음 = DONE_OK", _py_interpret({"adapter": "DbScheduler16Adapter", "kind": "dbscheduler.onetime", "row": None}), "DONE_OK")
+check("parity: ds recurring success·failure 둘 다 변화 → 성공 먼저",
+      _py_interpret({"adapter": "DbScheduler16Adapter", "kind": "dbscheduler.recurring", "row": {"picked": "0", "last_success": "S", "last_failure": "F"},
+                     "baseline": {"picked": "0", "last_success": None, "last_failure": None}}), "DONE_OK")
+check("parity: ds picked 해석 불가 → fail-closed(ValueError)",
+      _py_interpret({"adapter": "DbScheduler16Adapter", "kind": "dbscheduler.recurring", "row": {"picked": "maybe"}, "baseline": None}), "IAE")
+check("parity: ds consecutive_failures 해석 불가 → fail-closed(ValueError)",
+      _py_interpret({"adapter": "DbScheduler16Adapter", "kind": "dbscheduler.onetime", "row": {"picked": "0", "consecutive_failures": "x"}}), "IAE")
+check("parity: ds 미지원 kind 는 행 없음보다 먼저 거부", _py_interpret({"adapter": "DbScheduler16Adapter", "kind": "jobrunr.recurring", "row": None}), "IAE")
+check("parity: ds NULL 셀(MySQL 'NULL')은 null 로 본다", _ds.completion_state("dbscheduler.recurring", ["0", "NULL", "NULL", "0"], None), "PENDING")
 
 # Task 7 재현: 람다 화살표 `->` 의 '>' 는 괄호 닫힘이 아니다 — 람다 본문 안 호출의 쉼표에서 인자를 자르면 안 된다
 from common_lib.dbjob_adapters import base as _dbase  # noqa: E402

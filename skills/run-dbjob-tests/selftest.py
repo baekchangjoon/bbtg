@@ -835,7 +835,9 @@ def _probe(name):
         rules = _probe_rules(jr_done=["FROM jobrunr_jobs WHERE id = 'job-1'", {"seq": ["SCHEDULED\t0\n", "SCHEDULED\t0\n", "SCHEDULED\t1\n"]}])
     elif name == "pg":
         maps, services, args = (NOTIFY_PG,), _services(db="pg"), ["--db-admin-user", "postgres"]
-        rules = _probe_rules(dtype=["DATA_TYPE", "timestamp with time zone\n"], rowcount=["UPDATE scheduled_tasks", "UPDATE 1\n"])
+        rules = _probe_rules(dtype=["DATA_TYPE", "timestamp with time zone\n"], rowcount=["UPDATE scheduled_tasks", "UPDATE 1\n"],
+                             # psql -tA 는 '|' 구분·NULL 빈 칸·불리언 t/f 다(완료 해석이 fail-closed 라 MySQL 탭 행을 쓰면 안 된다)
+                             dbs_onetime=["FROM scheduled_tasks WHERE task_name = 'notify-user'", {"seq": ["f|||0\n", "f|||0\n", ""]}])
     elif name != "ok":
         raise KeyError(name)
     p = _pproj(maps=maps, jar=jar, services=services)
@@ -1000,12 +1002,12 @@ check("I3c: 완료 = 어댑터 해석 종단 — db-scheduler picked 참이면 �
 check("I3c: JobRunr FailedState 마커(failed_once=1)도 종단", (_probe("jr-failed-marker").rc, _probe("jr-failed-marker").json["libs"]["jobrunr"]["nudge_ok"]), (0, True))
 _ad = registry.by_id("dbscheduler_v16")(); _jr = registry.by_id("jobrunr_v9")()
 _base_row = ["0", "NULL", "NULL", "0"]
-check("I3c: completion_state — db-scheduler recurring (picked 참=PENDING, 변화 없음=PENDING, success 변화=DONE_OK, failure 변화=DONE_ERR) / one-time (행 없음=GONE, 실패 ≥1=DONE_ERR)",
+check("I3c: completion_state — db-scheduler recurring (picked 참=PENDING, 변화 없음=PENDING, success 변화=DONE_OK, failure 변화=DONE_ERR) / one-time (행 없음=DONE_OK — spec §2.1·Java interpret, 실패 ≥1=DONE_ERR)",
       (_ad.completion_state("dbscheduler.recurring", ["1", "NULL", "NULL", "0"], _base_row), _ad.completion_state("dbscheduler.recurring", _base_row, _base_row),
        _ad.completion_state("dbscheduler.recurring", ["0", "2026", "NULL", "0"], _base_row), _ad.completion_state("dbscheduler.recurring", ["0", "NULL", "2026", "1"], _base_row),
        _ad.completion_state("dbscheduler.onetime", None, None), _ad.completion_state("dbscheduler.onetime", ["0", "NULL", "NULL", "1"], None),
        _ad.completion_state("dbscheduler.onetime", ["0", "NULL", "NULL", "0"], None)),
-      ("PENDING", "PENDING", "DONE_OK", "DONE_ERR", "GONE", "DONE_ERR", "PENDING"))
+      ("PENDING", "PENDING", "DONE_OK", "DONE_ERR", "DONE_OK", "DONE_ERR", "PENDING"))
 check("I3c: completion_state — JobRunr (SCHEDULED=PENDING, SUCCEEDED=DONE_OK, FAILED·FailedState 마커=DONE_ERR, 행 없음=GONE)",
       tuple(_jr.completion_state("jobrunr.recurring", r, None) for r in (["SCHEDULED", "0"], ["SUCCEEDED", "0"], ["FAILED", "0"], ["SCHEDULED", "1"], None)),
       ("PENDING", "DONE_OK", "DONE_ERR", "DONE_ERR", "GONE"))

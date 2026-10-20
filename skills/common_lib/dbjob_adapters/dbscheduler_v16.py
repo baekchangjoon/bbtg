@@ -23,6 +23,26 @@ _FIXED = re.compile(r"^FIXED_DELAY\|(\d+)s$")
 _LOCALTIME = re.compile(r"(?:java\.time\.)?LocalTime\s*\.\s*of\s*\(\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*\d+\s*)?\)")
 
 
+def _cell(row, i):
+    """위치 행의 i번째 값. 행·열이 없거나 None·MySQL `NULL` 이면 None, 그 밖은 앞뒤 공백을 뺀 문자열."""
+    if not row or len(row) <= i or row[i] is None:
+        return None
+    text = str(row[i]).strip()
+    return None if text == "NULL" else text
+
+
+def _truthy(text) -> bool:
+    """Java `DbJobAdapter.truthy` 와 같은 규칙: 0/1/t/f/true/false(대소문자 무시)·빈 값·null. 그 밖은 ValueError(fail-closed)."""
+    if text is None:
+        return False
+    low = text.lower()
+    if low in ("1", "t", "true"):
+        return True
+    if low in ("0", "f", "false", ""):
+        return False
+    raise ValueError("불리언으로 해석할 수 없는 picked 값: %r" % text)
+
+
 class DbSchedulerV16(base.DbJobAdapter):
     id = "dbscheduler_v16"
     lib = "dbscheduler"
@@ -250,24 +270,30 @@ class DbSchedulerV16(base.DbJobAdapter):
         return {"strategy": "files", "rendered": (_DDL_DIR / fname).read_text(encoding="utf-8").replace("{tasks}", tasks)}
 
     def completion_state(self, kind: str, row, baseline, meta: dict = None) -> str:
-        """completionProbe 행 (picked, last_success, last_failure, consecutive_failures, execution_time — 마지막 열은 판정에 쓰지 않는다). recurring: picked 가 거짓이고 last_success/last_failure 가
-        기준선에서 바뀌면 종단(실패 변화가 우선). one-time: 행 없음 = 성공(GONE), picked 거짓이고 consecutive_failures >= 1 이면 실패."""
-        if row is None:
-            return "GONE"
-
-        def cell(r, i):
-            return str(r[i]).strip() if r is not None and len(r) > i else None
-        picked = (cell(row, 0) or "").lower() in ("1", "t", "true")
-        if picked:
+        """completionProbe 행 (picked, last_success, last_failure, consecutive_failures, execution_time — 마지막 열은 판정에 쓰지 않는다).
+        spec §2.1·Java `DbScheduler16Adapter.interpret` 와 같은 규칙이다(parity selftest 가 같은 표를 두 쪽에 돌린다).
+        - 미지원 kind 는 행보다 먼저 ValueError.
+        - recurring: 행 없음 = GONE. picked 가 거짓이고 last_success 가 기준선과 다르면 DONE_OK(성공을 먼저 본다), last_failure 가 다르면 DONE_ERR.
+          기준선이 없으면 모든 컬럼이 NULL 이던 것으로 본다.
+        - one-time: 행 없음 = 실행 후 삭제 = DONE_OK. picked 거짓이고 consecutive_failures > 0 이면 DONE_ERR.
+        - picked·consecutive_failures 를 해석할 수 없으면 ValueError(fail-closed, Java IAE 와 같다). MySQL 의 `NULL` 셀은 null 이다."""
+        recurring = self.capabilities(kind).schedule == "recurring"
+        if not row:
+            return "GONE" if recurring else "DONE_OK"
+        if _truthy(_cell(row, 0)):
             return "PENDING"
-        if self.capabilities(kind).schedule == "recurring":
-            if cell(row, 2) != cell(baseline, 2):
-                return "DONE_ERR"
-            return "DONE_OK" if cell(row, 1) != cell(baseline, 1) else "PENDING"
+        if recurring:
+            if _cell(row, 1) != _cell(baseline, 1):
+                return "DONE_OK"
+            return "DONE_ERR" if _cell(row, 2) != _cell(baseline, 2) else "PENDING"
+        failures = _cell(row, 3)
+        if failures is None or failures == "":
+            return "PENDING"
         try:
-            return "DONE_ERR" if int(cell(row, 3) or 0) >= 1 else "PENDING"
+            count = float(failures)
         except ValueError:
-            return "PENDING"
+            raise ValueError("consecutive_failures 를 숫자로 해석할 수 없음: %r" % failures)
+        return "DONE_ERR" if count > 0 else "PENDING"
 
     def encoding(self, entry: dict, beans, profiles) -> str:
         if entry.get("kind") != self.trigger_kinds[1]:
