@@ -49,9 +49,10 @@ _APP_LISTENER = re.compile(r"\b%s\s*<\s*(?:[\w.]+\.)?%s\s*>" % (re.escape(_SIG["
 _ORDER = re.compile(r"@(?:[\w.]+\.)?%s\s*\(\s*(?:value\s*=\s*)?(-?\d+)\s*\)" % re.escape(_SIG["order"]))
 _LOOP = re.compile(r"\bwhile\s*\(\s*true\s*\)|\bfor\s*\(\s*;\s*;\s*\)"
                    r"|\bwhile\s*\(\s*!\s*Thread\s*\.\s*currentThread\s*\(\s*\)\s*\.\s*isInterrupted\s*\(\s*\)\s*\)|\bwhile\s*\(\s*(?:this\s*\.\s*)?(\w+)\s*\)")
-_HANDOFF = re.compile(r"\bnew\s+Thread\s*\(|\.\s*(?:submit|execute)\s*\(|\bCompletableFuture\s*\.\s*runAsync\s*\(")
-_EXECUTOR_TYPE = re.compile(r"^\w*Executor(?:Service)?$")      # Executor·ExecutorService·ScheduledExecutorService·TaskExecutor·ThreadPoolTaskExecutor …
-_EXECUTORS_CHAIN = re.compile(r"\bExecutors\s*\.\s*new\w*\s*$")
+_HANDOFF = re.compile(r"\bnew\s+Thread\s*\(|\.\s*(?:submit|execute)\s*\(|\bCompletableFuture\s*\.\s*runAsync\s*\("
+                      r"|\bThread\s*\.\s*startVirtualThread\s*\("
+                      r"|\bThread\s*\.\s*of(?:Virtual|Platform)\s*\(\s*\)(?:\s*\.\s*\w+\s*\([^()]*\))*?\s*\.\s*start\s*\(")
+_NON_EXECUTOR_TYPE = re.compile(r"^\w*Template$")             # TransactionTemplate·JdbcTemplate·RestTemplate … — 콜백을 호출 스레드에서 실행한다
 _ANON_CLASS = re.compile(r"\bnew\s+[\w.]+(?:\s*<[^>]*>)?\s*\(")
 _ANON_RUN = re.compile(r"\b(?:run|call)\s*\(\s*\)\s*(?:throws\s+[\w.,\s]+)?\{")
 _SLEEP = re.compile(r"(?:\bThread\s*\.\s*sleep|\bTimeUnit\s*\.\s*(\w+)\s*\.\s*sleep|\b(\w+)\s*\.\s*sleep)\s*\(\s*([^()]+?)\s*\)")
@@ -179,11 +180,11 @@ def _hook_spans(masked_body: str) -> list:
 
 
 def _running_flag(var: str, cls) -> bool:
-    """while(<var>) 가 종료 조건 없는 루프인가: <var> 가 boolean 필드이고, 모든 대입이 종료 훅(소멸 콜백 메서드 _SIG["pre_destroy"] 또는
+    """while(<var>) 가 종료 조건 없는 루프인가: <var> 가 boolean 필드이고, `= true` 를 뺀 모든 대입이 종료 훅(소멸 콜백 메서드 _SIG["pre_destroy"] 또는
     shutdown 훅 인자) 안에 있다 (spec §6.3)."""
     if not re.search(r"\b(?:boolean|Boolean)\s+%s\s*[;=]" % re.escape(var), _class_level(cls)):
         return False
-    assign = re.compile(r"(?<![.\w])(?:this\s*\.\s*)?%s\s*=(?!=)" % re.escape(var))
+    assign = re.compile(r"(?<![.\w])(?:this\s*\.\s*)?%s\s*=(?!=)(?!\s*true\b)" % re.escape(var))   # = true 는 루프를 끝내지 않는다
     for mm in cls.methods:
         masked = _ds._mask(mm["body"])
         hits = [a.start() for a in assign.finditer(masked)]
@@ -241,16 +242,17 @@ def _back_paren(masked: str, close: int) -> int:
 
 
 def _executor_receiver(masked_body: str, dot: int, cls) -> bool:
-    """`.submit(`/`.execute(` 의 수신자가 Executor 계열 변수·필드이거나 Executors.newXxx(…) 인가."""
+    """`.submit(`/`.execute(` 를 스레드 인계로 볼 것인가. 수신자가 확실히 비 Executor 타입(`*Template`)일 때만 False 다 —
+    getter 호출·상속 필드·미상 타입처럼 해석하지 못하면 인계로 본다(inline 오분류는 다른 진입점을 잘못 막는다)."""
     pre = masked_body[:dot].rstrip()
-    if pre.endswith(")"):
-        open_idx = _back_paren(pre, len(pre) - 1)
-        return open_idx >= 0 and bool(_EXECUTORS_CHAIN.search(pre[:open_idx]))
     var = re.search(r"(?:\bthis\s*\.\s*)?(\w+)$", pre)
-    if not var:
-        return False
-    types = [t for t, v in _ds._FIELD_TYPE.findall(cls.masked) if v == var.group(1)]
-    return any(_EXECUTOR_TYPE.match(t) for t in types)
+    if pre.endswith(")") or not var:
+        return True
+    name = var.group(1)
+    types = [t for t, v in _ds._FIELD_TYPE.findall(cls.masked) if v == name]
+    for init in re.findall(r"\bvar\s+%s\s*=\s*new\s+([\w.]+)" % re.escape(name), cls.masked):   # var x = new …(…)
+        types.append(init.split(".")[-1])
+    return not types or not all(_NON_EXECUTOR_TYPE.match(t) for t in types)
 
 
 def _handoff_spans(body: str, cls) -> list:
@@ -292,30 +294,44 @@ def _handoff_spans(body: str, cls) -> list:
     return out
 
 
-def _find_loop(cls, m):
-    """(threading, loop_method, scope, pattern, loop_body) 또는 None — 인계된 코드·본문과 그 1단계 같은 클래스 호출까지만 본다(spec §14).
-    inline 검색은 인계 호출 구간을 지운 본문에서 한다(인계된 코드가 inline 으로 잡히지 않게)."""
+def _threaded_in(m, cls, exclude):
+    """m 본문의 인계 호출 → (threaded 결과|None, 인계 구간을 지운 본문)."""
     spans = _handoff_spans(m["body"], cls)
+    hit = None
     for _a, _b, scope, label in spans:
-        if scope is None:
+        if scope is None or hit:
             continue
         found = _loop_pattern(scope, cls)
         if found:
-            return "threaded", label or m["name"], scope, found[0], found[1]
-        for callee in _same_class_calls(scope, cls, m):
+            hit = ("threaded", label or m["name"], scope, found[0], found[1])
+            continue
+        for callee in _same_class_calls(scope, cls, exclude):
             found = _loop_pattern(callee["body"], cls)
             if found:
-                return "threaded", callee["name"], callee["body"], found[0], found[1]
+                hit = ("threaded", callee["name"], callee["body"], found[0], found[1])
+                break
     body = m["body"]
     for a, b, _s, _l in spans:
         body = _blank(body, a, b)
+    return hit, body
+
+
+def _find_loop(cls, m):
+    """(threading, loop_method, scope, pattern, loop_body) 또는 None — 인계된 코드·본문과 그 1단계 같은 클래스 호출까지만 본다(spec §14).
+    inline 검색은 인계 호출 구간을 지운 본문에서 한다(인계된 코드가 inline 으로 잡히지 않게). 1단계 호출 안의 인계도 threaded 다."""
+    hit, body = _threaded_in(m, cls, m)
+    if hit:
+        return hit
     found = _loop_pattern(body, cls)
     if found:
         return "inline", m["name"], body, found[0], found[1]
     for callee in _same_class_calls(body, cls, m):
-        found = _loop_pattern(callee["body"], cls)
+        chit, cbody = _threaded_in(callee, cls, m)
+        if chit:
+            return chit
+        found = _loop_pattern(cbody, cls)
         if found:
-            return "inline", callee["name"], callee["body"], found[0], found[1]
+            return "inline", callee["name"], cbody, found[0], found[1]
     return None
 
 

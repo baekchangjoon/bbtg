@@ -2696,6 +2696,49 @@ _t10_warn = []
 _ds_t10._isolation(_t10_root, [], {}, "", None, None, False, None, _t10_warn)
 check("REQ-526b: runtime.json·forms-probe.json 은 test-env 산출물 개수에 안 든다", [w for w in _t10_warn if "여러 개" in w], [])
 
+# ─── 4a F6a 재리뷰 (Task 9 N1·N2) ───
+_PLOOP = '  private void loop() { while (true) { %s try { Thread.sleep(1000); } catch (InterruptedException e) { return; } } }\n' % _INS
+
+
+def _pc_src(name: str, pre: str, call: str) -> str:
+    """@PostConstruct start() 가 call 로 loop() 를 넘기는 a.<name>."""
+    return _cls_src(name, pre + "  @PostConstruct void start() {\n    %s\n  }\n" % call + _PLOOP, extra="")
+
+
+_N2 = {"VarExecs": _pc_src("VarExecs", "", "var ex = Executors.newSingleThreadExecutor();\n    ex.submit(() -> loop());"),
+       "VarNewExec": _pc_src("VarNewExec", "", "var pool = new ThreadPoolTaskExecutor();\n    pool.execute(this::loop);"),
+       "FjField": _pc_src("FjField", "  private final ForkJoinPool fj = new ForkJoinPool();\n", "fj.submit(() -> loop());"),
+       "FjCommon": _pc_src("FjCommon", "", "ForkJoinPool.commonPool().execute(() -> loop());"),
+       "Getter": _pc_src("Getter", "  private ExecutorService ex() { return Executors.newCachedThreadPool(); }\n", "ex().submit(() -> loop());"),
+       "Inherited": _pc_src("Inherited", "", "executor.submit(() -> loop());").replace("public class Inherited ", "public class Inherited extends BaseWorker "),
+       "UnknownType": _pc_src("UnknownType", "  private final WorkerPool workers = null;\n", "workers.execute(() -> loop());"),
+       "Virtual": _pc_src("Virtual", "", "Thread.startVirtualThread(() -> loop());"),
+       "OfVirtual": _pc_src("OfVirtual", "", "Thread.ofVirtual().name(\"v\").start(this::loop);"),
+       "BaseWorker": "package a;\npublic abstract class BaseWorker { protected ExecutorService executor = Executors.newCachedThreadPool(); }\n",
+       "Other": _OTHER}
+_rn2 = _res_rows(_N2)
+check("REQ-513a(재리뷰 N2): var 로컬·ForkJoinPool·getter·상속 필드·미상 타입 수신자·가상 스레드 → 인계(threaded), 앱 전체를 막지 않는다",
+      ({n: _loop_of(_rn2, "a.%s#start" % n)[1] for n in _N2 if n not in ("BaseWorker", "Other")}, (_rn2.get("Other") or {}).get("generation", "supported")),
+      ({n: "threaded" for n in _N2 if n not in ("BaseWorker", "Other")}, "supported"))
+_rtp = _res_rows({"VarTx": _cls_src("VarTx", "  @Override public void run(ApplicationArguments a) {\n    var tt = new TransactionTemplate(null);\n"
+                                    "    tt.execute(status -> { while (true) { %s } });\n  }\n" % _INS, ann="@Order(-1)"),
+                  "JdbcCb": _cls_src("JdbcCb", "  @Override public void run(ApplicationArguments a) { jdbcTemplate.execute((java.sql.Connection c) -> { while (true) { %s } }); }\n" % _INS,
+                                     ann="@Order(-2)"),
+                  "Other": _OTHER})
+check("REQ-513a(재리뷰 N2): *Template 수신자(var 로컬 포함)만 inline 유지 — 뒤 Runner 를 막는다",
+      (_loop_of(_rtp, "a.VarTx#run")[1], _loop_of(_rtp, "a.JdbcCb#run")[1], (_rtp.get("Other") or {}).get("generation")), ("inline", "inline", "unsupported"))
+_rn1 = _res_rows({"FlagRun": _cls_src("FlagRun", "  private volatile boolean running;\n"
+                                      "  @Override public void run(ApplicationArguments a) { running = true; while (running) { %s } }\n" % _INS
+                                      + "  @PreDestroy void stop() { running = false; }\n", ann="@Order(-1)"),
+                  "FlagStart": _cls_src("FlagStart", "  private volatile boolean running;\n  @Override public void run(ApplicationArguments a) { start(); }\n"
+                                        "  void start() { running = true; new Thread(() -> { while (running) { %s } }).start(); }\n" % _INS
+                                        + "  @PreDestroy void stop() { running = false; }\n"),
+                  "Other": _OTHER})
+check("REQ-513a(재리뷰 N1): = true 대입은 무시 — run() 에서 running = true 후 while(running) 은 inline 상주 루프(뒤 Runner 차단)",
+      (_loop_of(_rn1, "a.FlagRun#run"), (_rn1.get("Other") or {}).get("generation")), (("resident_loop", "inline", "while_flag"), "unsupported"))
+check("REQ-513a(재리뷰 N1): start() 에서 running = true 후 new Thread(…while(running)…) 는 threaded 상주 루프",
+      _loop_of(_rn1, "a.FlagStart#run"), ("resident_loop", "threaded", "while_flag"))
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
