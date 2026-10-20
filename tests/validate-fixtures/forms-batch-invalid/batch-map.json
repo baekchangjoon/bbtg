@@ -1,0 +1,8 @@
+{"kind": "batch_job", "name": "legacyExport", "runtime": "spring", "form": "F2", "lifecycle": "terminating",
+ "file_stem": "legacyExport", "pascal_name": "LegacyExport",
+ "launch": {"property": null, "identity_param": {"name": "bbtg.tid", "injected": true, "java_type": "String"},
+            "runtime_main": {"main": "com.example.plain.LegacyMain", "style": "annotation_context", "args_format": "k=v...", "job_arg": "legacyExport"}},
+ "overrides": [{"key": "legacy.db.url", "source": {"kind": "classpath_file", "file": "legacy-db.properties"}, "via": "overlay_file", "role": "db_url"}],
+ "parallel_safety": {"verdict": "unknown", "partition_keys": [], "tables": [{"name": "LEGACY_EXPORT", "access": "read_write"}, {"name": "LEGACY_SOURCE", "access": "read_write"}], "reasons": [], "override": null},
+ "external_isolation": {"mode": "none", "url_properties": [], "source": null},
+ "exit_code": {"generator": "System.exit", "mapping": {"COMPLETED": 0, "otherwise": 1}}, "steps": [], "input_axes": [], "warnings": []}

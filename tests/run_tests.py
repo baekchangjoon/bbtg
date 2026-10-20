@@ -1383,6 +1383,63 @@ FIXTURES["springboot-resident"] = {
 }
 
 
+# ─── 배치 실행 형태 4a: forms-static (정적 음성 앱 10 + plain-java) + R-F2 ───
+_STATIC_EXPECT = {
+    "runtime-conflict": ("*", "runtime_unknown:"), "remote-config": ("*", "config_source_dynamic:"),
+    "overlap-loops": ("*", "coexisting_conflict:"), "runner-inline": ("com.example.st.TickerListener#onReady", "trigger_unavailable:"),
+    "postconstruct-inline": ("*", "trigger_unavailable:"), "ready-ready-unordered": ("*", "trigger_unavailable:"),
+    "job-operator": ("*", "form_unknown:"), "hardcoded-jdbc": ("*", "jdbc_url_hardcoded:"),
+    "fs-config": ("*", "config_source_dynamic:"), "read-only-loop": ("*", "trigger_unavailable:"),
+}
+
+
+def _static_cmd(skills_dir, project_dir, fixture):
+    """앱마다 `--list --no-save` 를 차례로 실행 — 구분선 `@@APP <name> rc=<rc>` 앞이 그 앱의 출력이다."""
+    parts = []
+    for app in sorted(_STATIC_EXPECT) + ["plain-java"]:
+        argv = _ib(skills_dir, "--path", str(project_dir / app), "--list", "--no-save")
+        parts.append("%s 2>&1; echo \"@@APP %s rc=$?\"" % (" ".join(shlex.quote(a) for a in argv), app))
+    return ["bash", "-c", "; ".join(parts)]
+
+
+def _chk_static(output, fixture):            # REQ-501c·d, 502c, 503a, 504c, 510d, 540c, 542b
+    errs, seg, start = [], {}, 0
+    for m in re.finditer(r"@@APP (\S+) rc=(\d+)", output):
+        seg[m.group(1)] = (int(m.group(2)), output[start:m.start()])
+        start = m.end()
+    for app, (target, prefix) in _STATIC_EXPECT.items():
+        rc, text = seg.get(app, (None, ""))
+        rows = (_extract_json(text) or {}).get("entry_points", [])
+        pick = rows if target == "*" else [r for r in rows if r.get("name") == target]
+        if rc != 0 or not pick or any(r.get("generation") != "unsupported"
+                                     or not any(x.startswith(prefix) for x in r.get("generation_reasons") or []) for r in pick):
+            errs.append("%s rc=%s: %s" % (app, rc, [(r.get("name"), r.get("generation_reasons")) for r in rows]))
+    rc, text = seg.get("plain-java", (None, ""))
+    if rc != 2 or "runtime=plain" not in text:
+        errs.append("plain-java rc=%s: %s" % (rc, text[-200:]))
+    return errs
+
+
+def _chk_fb_valid(output, fixture):          # REQ-552b (valid)
+    return [] if '"valid": true' in output else ["forms-batch-valid 가 통과하지 않음: %s" % output[-400:]]
+
+
+def _chk_fb_invalid(output, fixture):        # REQ-552b (invalid)
+    return [] if "[R-F2]" in output else ["R-F2 위반 미검출: %s" % output[-400:]]
+
+
+_FBV, _FBI = TESTS / "validate-fixtures/forms-batch-valid", TESTS / "validate-fixtures/forms-batch-invalid"
+STATIC_PRE_CASES = [
+    {"id": "inspect-batch(forms-static)", "cmd": _static_cmd, "check": _chk_static},
+    {"id": "check-test-code(forms-batch-valid)", "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "batch", "--batch-map", str(_FBV / "batch-map.json"), "--java-file", str(_FBV / "LegacyExportBatchBlackBoxTest.java"), "--internal-package", "com.example.plain"], "check": _chk_fb_valid},
+    {"id": "check-test-code(forms-batch-invalid)", "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "batch", "--batch-map", str(_FBI / "batch-map.json"), "--java-file", str(_FBI / "BadOverlayBatchBlackBoxTest.java"), "--internal-package", "com.example.plain"], "check": _chk_fb_invalid, "expect_exit_nonzero": True},
+]
+FIXTURES["forms-static"] = {
+    "build_system": "maven", "framework": "static negative apps (4a)", "orm": "-", "src_root": "-",
+    "skills": [], "pre_cases": STATIC_PRE_CASES, "extra_cases": [],
+}
+
+
 # ─────────────────────────────────────────────
 # 테스트 러너
 # ─────────────────────────────────────────────
