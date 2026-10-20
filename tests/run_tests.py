@@ -1332,6 +1332,8 @@ def _chk_r_outbox(output, fixture):          # REQ-513e, 541a
         e.append("effects/external: %s %s" % (d.get("effects"), d.get("external_isolation")))
     if (_l_dig(d, "loop", "hook"), _l_dig(d, "loop", "threading")) != ("post_construct", "threaded"):
         e.append("loop: %s" % d.get("loop"))
+    if _l_dig(d, "loop", "period", "literal_ms") != 2000:
+        e.append("loop.period.literal_ms: %s" % _l_dig(d, "loop", "period", "literal_ms"))
     return e
 
 
@@ -1360,7 +1362,7 @@ def _chk_r_ctc_valid(output, fixture):       # REQ-552a (valid)
 
 
 def _chk_r_ctc_invalid(output, fixture):     # REQ-552a (invalid)
-    return [] if "[R-F1]" in output else ["R-F1 위반 미검출: %s" % output[-400:]]
+    return [] if "[R-F1]" in output and "[SB" not in output else ["R-F1 위반 미검출 또는 [SB 규칙 혼입: %s" % output[-400:]]
 
 
 RESIDENT_PRE_CASES = [
