@@ -402,6 +402,14 @@ def jvm_checks():
     check("REQ-342b: JavaSerial JDK 전용", "JDK 타입만" in _env_err("--javaserial-custom"), True)
     check("REQ-342b: JDK 컬렉션 안의 비 JDK 원소도 거부", "JDK 타입만" in _env_err("--javaserial-custom-element"), True)
 
+    # ── REQ-375b: 프로필로 인코딩이 바뀌는 one-time 데이터 — batch-map data.encoding 으로 고른다(Task 17, E2E-D5·D6) ──
+    check("REQ-375b: DbJobEnv.data — encoding json 이면 JSON 리터럴의 UTF-8, java_builtin 이면 JavaSerial, void 면 null",
+          [_env("--data-enc", enc, '"a"', "a").strip() for enc in ("json", "java_builtin", "void")], ["json:226122", "java:a", "null"])
+    check("REQ-375b: DbJobEnv.data — 테스트가 만들 수 없는 인코딩(java_custom 등)은 거부(주입 경로 안내)",
+          ["주입" in _env_err("--data-enc", enc, "{}", "a") for enc in ("java_custom", "n/a")], [True, True])
+    check("REQ-375b: DbJobEnv.data(stem, …) 은 batch-map data.encoding 을 읽는다(java_builtin 사본)",
+          _env("--data", _BM / "dbscheduler-notify-user.json", '"a"', "a").strip(), "java:a")
+
     # ── REQ-343 awaitJobsDone ──
     check("REQ-343a: 서명 일치 잡이 모두 SUCCEEDED/FAILED 면 완료",
           [_env("--drain", "JobRunr9Adapter", json.dumps(rows)).strip() for rows in

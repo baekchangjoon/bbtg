@@ -391,6 +391,21 @@ final class DbJobEnv {
 
     static byte[] json(String literal) { return literal.getBytes(StandardCharsets.UTF_8); }
 
+    /**
+     * 직렬화기가 프로필로 바뀌는 one-time 진입점의 데이터(REQ-375b): batch-map data.encoding 이 json 이면 jsonLiteral 의 UTF-8,
+     * java_builtin 이면 JavaSerial.of(jdkValue), void 면 null. 같은 고정 테스트가 기본 프로필(java)과 json 프로필에서 모두 돈다.
+     */
+    static byte[] data(String stem, String jsonLiteral, Serializable jdkValue) {
+        return dataFor(MiniJson.str(MiniJson.map(entry(stem).get("data")).get("encoding")), jsonLiteral, jdkValue);
+    }
+
+    static byte[] dataFor(String encoding, String jsonLiteral, Serializable jdkValue) {
+        if ("json".equals(encoding)) return json(jsonLiteral);
+        if ("java_builtin".equals(encoding)) return JavaSerial.of(jdkValue);
+        if ("void".equals(encoding)) return null;
+        throw new AssertionError("테스트가 만들 수 없는 데이터 인코딩 '" + encoding + "' — 주입 경로(DbJobEnv.invoke)를 쓰거나 inspect-batch 재판정");
+    }
+
     // ------------------------------------------------------------------ SQL 실행 헬퍼
 
     private static Map<String, Object> binds(Ctx c, Object rowKey, String instance, byte[] data, Instant epoch) {
@@ -1094,7 +1109,8 @@ final class DbJobEnv {
      *  | --park-seq-deadline <counts…> | --interpret <adapter> <row> <baseline> | --interpret-onetime <adapter> <row> | --guard <now> <bm> [allowanceSec]
      *  | --guard-original <now> <scheduledAt> | --timeout-msg <lib> <id> <sec> <row> <state> | --record-seq <events…> | --record-files <tid>
      *  | --dup <sqlstate> <errorCode> <task> <instance> | --stuck <adapter> <task> <instance> <state> | --nta <id> <count> | --nta-snapshot <before> <after> [nameColumn]
-     *  | --javaserial <text> | --javaserial-custom | --javaserial-custom-element | --json <literal> | --dump-template <adapter> <key> [--bm f] [--keep a,b]
+     *  | --javaserial <text> | --javaserial-custom | --javaserial-custom-element | --json <literal>
+     *  | --data <bm> <json> <text> | --data-enc <encoding> <json> <text> | --dump-template <adapter> <key> [--bm f] [--keep a,b]
      *  | --drain <adapter> <rows> | --drain-timeout <adapter> <sig> <rows> | --simulate <bm> <scenario>. 실패는 stderr + exit 1. */
     public static void main(String[] a) throws Exception {
         PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
@@ -1260,6 +1276,24 @@ final class DbJobEnv {
             case "--javaserial-custom-element":
                 JavaSerial.of(new ArrayList<>(List.of(new Custom())));
                 return 0;
+            case "--data-enc":
+            case "--data": {
+                byte[] d = "--data".equals(a[0])
+                        ? dataFor(MiniJson.str(MiniJson.map(load(Path.of(a[1])).get("data")).get("encoding")), a[2], a[3])
+                        : dataFor(a[1], a[2], a[3]);
+                if (d == null) {
+                    out.println("null");
+                } else if (d.length > 1 && (d[0] & 0xff) == 0xac && (d[1] & 0xff) == 0xed) {
+                    try (ObjectInputStream in = new ObjectInputStream(new java.io.ByteArrayInputStream(d))) {
+                        out.println("java:" + in.readObject());
+                    }
+                } else {
+                    StringBuilder hex = new StringBuilder("json:");
+                    for (byte b : d) hex.append(String.format("%02x", b));
+                    out.println(hex);
+                }
+                return 0;
+            }
             case "--json": {
                 StringBuilder hex = new StringBuilder();
                 for (byte b : json(a[1])) hex.append(String.format("%02x", b));

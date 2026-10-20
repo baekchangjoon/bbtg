@@ -209,6 +209,7 @@ batch-map 디렉터리는 한 곳으로 유지한다. 다른 라이브러리의 
 4. `STEM`은 batch-map의 `file_stem`이다. 문자열 리터럴로 한 번만 쓰고, 스케줄러 테이블 이름은 쓰지 않는다(DB6).
 5. 대기 시한은 정수 리터럴. `startInstance`의 allowance는 프로브의 `recommended_allowance_seconds`다.
 6. **데이터**: `data.encoding`이 `void`이면 `null`, `json`이면 `DbJobEnv.json("""…""")` 텍스트 블록, `java_builtin`이면 `JavaSerial.of(…)`(JDK 타입만, 사용자 정의 클래스 금지). 그 밖의 인코딩은 `trigger.path == inject`이고 JSON 문자열을 `DbJobEnv.invoke`에 넘긴다.
+   - 직렬화기가 프로필에 묶여 있으면(`--spring-profile`로 재판정하면 `data.encoding`이 바뀌는 진입점) 같은 테스트가 두 프로필에서 돌도록 `DbJobEnv.data(STEM, <JSON 리터럴>, <JDK 값>)`을 쓴다. 실행 시 batch-map `data.encoding`을 읽어 `json`이면 JSON 리터럴의 UTF-8, `java_builtin`이면 `JavaSerial.of(<JDK 값>)`, `void`면 `null`을 돌려준다(그 밖은 `AssertionError`).
 7. **공유 모드 정리**: `finally`에서 `DbJobEnv.cleanup(db, handle)`과 tid 범위 업무 DELETE를 한다.
 8. **외부 호출 5xx 케이스**: 재시도가 있는 잡은 `warnings`를 보고 WireMock 요청 수를 정확히 1이 아니라 1 이상으로 단언한다. 재시도 없음이 보장될 때만 정확히 1이다.
 9. **고착 진단**: one-time이 실행 중 상태에서 멈춘 메시지가 나오면 잡 본문이 막혀 있는 것이다. 테스트 시한을 늘리지 말고 원인(외부 호출 블로킹 등)을 보고한다.
