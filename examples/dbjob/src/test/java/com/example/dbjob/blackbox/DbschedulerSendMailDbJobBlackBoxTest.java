@@ -31,13 +31,17 @@ class DbschedulerSendMailDbJobBlackBoxTest {
     void success_dbschedulerSendMail() throws Exception {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {
-            WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-send-mail-partner-ok.json")).replace("${TID}", tid));
-            InvokeLauncher.Result r = DbJobEnv.invoke(tid, STEM, s,
-                    """
-                    {"mailId":"%s-m1","to":"a@example.com","template":"WELCOME"}""".formatted(tid), Duration.ofSeconds(90));
-            assertTrue(r.invoke().ok(), r.invoke().toString());
-            assertEquals(1, s.db().count("SELECT COUNT(*) FROM MAIL_LOG WHERE mail_id = ? AND status = 'SENT'", tid + "-m1"));
-            assertEquals(1, WireMockStubs.count("POST", "/t/" + tid + "/mail"));
+            String stub = WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-send-mail-partner-ok.json")).replace("${TID}", tid));
+            try {
+                InvokeLauncher.Result r = DbJobEnv.invoke(tid, STEM, s,
+                        """
+                        {"mailId":"%s-m1","to":"a@example.com","template":"WELCOME"}""".formatted(tid), Duration.ofSeconds(90));
+                assertTrue(r.invoke().ok(), r.invoke().toString());
+                assertEquals(1, s.db().count("SELECT COUNT(*) FROM MAIL_LOG WHERE mail_id = ? AND status = 'SENT'", tid + "-m1"));
+                assertEquals(1, WireMockStubs.count("POST", "/t/" + tid + "/mail"));
+            } finally {
+                WireMockStubs.remove(stub);
+            }
         }
     }
 
@@ -45,14 +49,18 @@ class DbschedulerSendMailDbJobBlackBoxTest {
     void externalDependencyError_dbschedulerSendMail_partner() throws Exception {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {
-            WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-send-mail-partner-unavailable.json")).replace("${TID}", tid));
-            InvokeLauncher.Result r = DbJobEnv.invoke(tid, STEM, s,
-                    """
-                    {"mailId":"%s-m2","to":"b@example.com","template":"WELCOME"}""".formatted(tid), Duration.ofSeconds(90));
-            assertTrue(r.invoke().error(), r.invoke().toString());
-            assertEquals("TaskFailed", r.invoke().exceptionFqn(), r.invoke().toString());
-            assertEquals(0, s.db().count("SELECT COUNT(*) FROM MAIL_LOG WHERE mail_id = ?", tid + "-m2"));
-            assertTrue(WireMockStubs.count("POST", "/t/" + tid + "/mail") >= 1, "파트너 호출 1회 이상");
+            String stub = WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-send-mail-partner-unavailable.json")).replace("${TID}", tid));
+            try {
+                InvokeLauncher.Result r = DbJobEnv.invoke(tid, STEM, s,
+                        """
+                        {"mailId":"%s-m2","to":"b@example.com","template":"WELCOME"}""".formatted(tid), Duration.ofSeconds(90));
+                assertTrue(r.invoke().error(), r.invoke().toString());
+                assertEquals("TaskFailed", r.invoke().exceptionFqn(), r.invoke().toString());
+                assertEquals(0, s.db().count("SELECT COUNT(*) FROM MAIL_LOG WHERE mail_id = ?", tid + "-m2"));
+                assertTrue(WireMockStubs.count("POST", "/t/" + tid + "/mail") >= 1, "파트너 호출 1회 이상");
+            } finally {
+                WireMockStubs.remove(stub);
+            }
         }
     }
 
@@ -61,14 +69,18 @@ class DbschedulerSendMailDbJobBlackBoxTest {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {
             s.db().executeFile("sql/dbscheduler-send-mail-setup.sql", Map.of("TID", tid));               // 비대상 purge-expired 가 지울 만료 행
-            WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-send-mail-partner-ok.json")).replace("${TID}", tid));
-            InvokeLauncher.Result r = DbJobEnv.invoke(tid, STEM, s,
-                    """
-                    {"mailId":"%s-m3","to":"c@example.com","template":"RESET"}""".formatted(tid), Duration.ofSeconds(90));
-            assertTrue(r.invoke().ok(), r.invoke().toString());
-            assertEquals(0, r.exitCode(), r.stdout());
-            assertEquals(1, s.db().count("SELECT COUNT(*) FROM MAIL_LOG WHERE mail_id = ? AND status = 'SENT'", tid + "-m3"));
-            assertEquals(1, s.db().count("SELECT COUNT(*) FROM EXPIRING_ITEM WHERE id = ?", tid + "-e1"), "주입 SUT 에서 비대상 recurring(purge-expired)이 실행됨");
+            String stub = WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-send-mail-partner-ok.json")).replace("${TID}", tid));
+            try {
+                InvokeLauncher.Result r = DbJobEnv.invoke(tid, STEM, s,
+                        """
+                        {"mailId":"%s-m3","to":"c@example.com","template":"RESET"}""".formatted(tid), Duration.ofSeconds(90));
+                assertTrue(r.invoke().ok(), r.invoke().toString());
+                assertEquals(0, r.exitCode(), r.stdout());
+                assertEquals(1, s.db().count("SELECT COUNT(*) FROM MAIL_LOG WHERE mail_id = ? AND status = 'SENT'", tid + "-m3"));
+                assertEquals(1, s.db().count("SELECT COUNT(*) FROM EXPIRING_ITEM WHERE id = ?", tid + "-e1"), "주입 SUT 에서 비대상 recurring(purge-expired)이 실행됨");
+            } finally {
+                WireMockStubs.remove(stub);
+            }
         }
     }
 
@@ -76,14 +88,18 @@ class DbschedulerSendMailDbJobBlackBoxTest {
     void injectFailure_dbschedulerSendMail() throws Exception {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {
-            WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-send-mail-partner-error.json")).replace("${TID}", tid));
-            InvokeLauncher.Result r = DbJobEnv.invoke(tid, STEM, s,
-                    """
-                    {"mailId":"%s-m4","to":"d@example.com","template":"WELCOME"}""".formatted(tid), Duration.ofSeconds(90));
-            assertTrue(r.invoke().error(), r.invoke().toString());
-            assertEquals("TaskFailed", r.invoke().exceptionFqn(), r.invoke().toString());
-            assertEquals(1, r.exitCode(), "주입 러너는 실패 시 exit 1");
-            assertEquals(0, s.db().count("SELECT COUNT(*) FROM MAIL_LOG WHERE mail_id = ?", tid + "-m4"));
+            String stub = WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-send-mail-partner-error.json")).replace("${TID}", tid));
+            try {
+                InvokeLauncher.Result r = DbJobEnv.invoke(tid, STEM, s,
+                        """
+                        {"mailId":"%s-m4","to":"d@example.com","template":"WELCOME"}""".formatted(tid), Duration.ofSeconds(90));
+                assertTrue(r.invoke().error(), r.invoke().toString());
+                assertEquals("TaskFailed", r.invoke().exceptionFqn(), r.invoke().toString());
+                assertEquals(1, r.exitCode(), "주입 러너는 실패 시 exit 1");
+                assertEquals(0, s.db().count("SELECT COUNT(*) FROM MAIL_LOG WHERE mail_id = ?", tid + "-m4"));
+            } finally {
+                WireMockStubs.remove(stub);
+            }
         }
     }
 }

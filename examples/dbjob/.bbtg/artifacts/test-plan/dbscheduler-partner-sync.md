@@ -8,4 +8,4 @@
 |---|---|
 | `success_dbschedulerPartnerSync` | succeeded, db_result |
 | `noTarget_dbschedulerPartnerSync` | succeeded, db_unchanged |
-| `externalDependencyError_dbschedulerPartnerSync_rest` | failed, db_unchanged, wiremock_count |
+| `externalDependencyError_dbschedulerPartnerSync_partner` | failed, db_unchanged, wiremock_count |

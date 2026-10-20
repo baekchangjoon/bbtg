@@ -34,12 +34,11 @@
   "shared_overrides": [],
   "shared_schedule_overrides": [],
   "external_isolation": {
-    "mode": "lock",
-    "url_properties": [],
-    "source": ".bbtg/artifacts/find-external-calls/MailService.json",
-    "externals": [
-      "PartnerClient"
-    ]
+    "mode": "url_prefix",
+    "url_properties": [
+      "app.partner.base-url"
+    ],
+    "source": ".bbtg/artifacts/find-external-calls/MailService.url-corrected.json"
   },
   "start_method": {
     "class": "com.example.dbjob.service.MailService",

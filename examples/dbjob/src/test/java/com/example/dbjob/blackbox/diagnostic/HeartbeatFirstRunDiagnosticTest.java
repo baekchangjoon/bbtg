@@ -2,9 +2,12 @@ package com.example.dbjob.blackbox.diagnostic;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import com.example.dbjob.blackbox.DiagnosticSupport;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -36,10 +39,17 @@ class HeartbeatFirstRunDiagnosticTest {
             List<String> cmd = DiagnosticSupport.rawStartCommand(tid, STEM, schema);
             String name = DiagnosticSupport.containerName(tid);
             try {
-                Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-                String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                if (!p.waitFor(180, TimeUnit.SECONDS)) p.destroyForcibly();
-                assertEquals(0, p.exitValue(), "compose run -d 실패: " + out);
+                Path log = Files.createTempFile("bbtg-heartbeat-run-", ".log");                              // 출력은 파일로 — 읽기가 waitFor 를 막지 않게
+                try {
+                    Process p = new ProcessBuilder(cmd).redirectErrorStream(true).redirectOutput(log.toFile()).start();
+                    if (!p.waitFor(180, TimeUnit.SECONDS)) {
+                        p.destroyForcibly().waitFor();
+                        fail("compose run -d 시한 초과(180초): " + Files.readString(log, StandardCharsets.UTF_8));
+                    }
+                    assertEquals(0, p.exitValue(), "compose run -d 실패: " + Files.readString(log, StandardCharsets.UTF_8));
+                } finally {
+                    Files.deleteIfExists(log);
+                }
                 Instant original = awaitHeartbeatRow(schema, Instant.now().plusSeconds(120));
                 assertNotNull(original, "heartbeat SCHEDULED 행이 120초 안에 생기지 않음");
                 Instant started = Instant.parse(startedAt(name));

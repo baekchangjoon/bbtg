@@ -50,12 +50,11 @@
   "shared_overrides": [],
   "shared_schedule_overrides": [],
   "external_isolation": {
-    "mode": "lock",
-    "url_properties": [],
-    "source": ".bbtg/artifacts/find-external-calls/PartnerClient.json",
-    "externals": [
-      "RestClient"
-    ]
+    "mode": "url_prefix",
+    "url_properties": [
+      "app.partner.base-url"
+    ],
+    "source": ".bbtg/artifacts/find-external-calls/PartnerClient.url-corrected.json"
   },
   "start_method": {
     "class": "com.example.dbjob.service.PartnerClient",

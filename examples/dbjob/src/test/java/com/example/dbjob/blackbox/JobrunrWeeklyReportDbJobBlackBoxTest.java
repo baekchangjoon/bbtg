@@ -32,14 +32,18 @@ class JobrunrWeeklyReportDbJobBlackBoxTest {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {
             s.db().executeFile("sql/jobrunr-weekly-report-setup.sql", Map.of("TID", tid));
-            WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/jobrunr-weekly-report-partner-ok.json")).replace("${TID}", tid));
-            try (DbJobEnv.Instance app = DbJobEnv.startInstance(tid, STEM, s, List.of(), Duration.ofSeconds(10))) {
-                DbJobEnv.Completion c = app.awaitCompletion(app.trigger(), Duration.ofSeconds(60));
-                assertTrue(c.succeeded(), c.toString());
-                assertEquals("WREF-" + tid, s.db().string("SELECT partner_ref FROM REPORT_LOG WHERE id = ?", tid + "-w1"));
-                assertEquals(1, WireMockStubs.count("POST", "/t/" + tid + "/report"));
-                assertEquals(0, s.db().count("SELECT COUNT(*) FROM HEARTBEAT"), "비대상 heartbeat 이 주차 뒤 실행됨");
-                assertEquals(0, s.db().count("SELECT COUNT(*) FROM CHAIN_LOG"), "비대상 chain-kickoff 이 주차 뒤 실행됨");
+            String stub = WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/jobrunr-weekly-report-partner-ok.json")).replace("${TID}", tid));
+            try {
+                try (DbJobEnv.Instance app = DbJobEnv.startInstance(tid, STEM, s, List.of(), Duration.ofSeconds(10))) {
+                    DbJobEnv.Completion c = app.awaitCompletion(app.trigger(), Duration.ofSeconds(60));
+                    assertTrue(c.succeeded(), c.toString());
+                    assertEquals("WREF-" + tid, s.db().string("SELECT partner_ref FROM REPORT_LOG WHERE id = ?", tid + "-w1"));
+                    assertEquals(1, WireMockStubs.count("POST", "/t/" + tid + "/report"));
+                    assertEquals(0, s.db().count("SELECT COUNT(*) FROM HEARTBEAT"), "비대상 heartbeat 이 주차 뒤 실행됨");
+                    assertEquals(0, s.db().count("SELECT COUNT(*) FROM CHAIN_LOG"), "비대상 chain-kickoff 이 주차 뒤 실행됨");
+                }
+            } finally {
+                WireMockStubs.remove(stub);
             }
         }
     }
@@ -65,15 +69,19 @@ class JobrunrWeeklyReportDbJobBlackBoxTest {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {
             s.db().executeFile("sql/jobrunr-weekly-report-setup.sql", Map.of("TID", tid));
-            WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/jobrunr-weekly-report-partner-unavailable.json")).replace("${TID}", tid));
-            try (DbJobEnv.Instance app = DbJobEnv.startInstance(tid, STEM, s, List.of(), Duration.ofSeconds(10))) {
-                DbJobEnv.Completion c = app.awaitCompletion(app.trigger(), Duration.ofSeconds(60));
-                assertTrue(c.failed(), c.toString());
-                // 첫 실패 관측(@Job(retries=2)): 종단 FAILED 가 아니라 재시도 대기 SCHEDULED + 히스토리 FailedState (REQ-331f)
-                assertEquals("SCHEDULED", String.valueOf(c.row().get("state")), "첫 실패 뒤 재시도 대기 상태여야 한다: " + c);
-                assertEquals(1, s.db().count("SELECT COUNT(*) FROM REPORT_LOG WHERE id = ? AND partner_ref IS NULL", tid + "-w1"), "실패한 보고는 미완료로 남는다");
-                assertTrue(WireMockStubs.count("POST", "/t/" + tid + "/report") >= 1, "파트너 호출 1회 이상(재시도 잡 — 정확한 수는 단언하지 않는다)");
-                assertEquals(0, s.db().count("SELECT COUNT(*) FROM HEARTBEAT"), "비대상 heartbeat 이 주차 뒤 실행됨");
+            String stub = WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/jobrunr-weekly-report-partner-unavailable.json")).replace("${TID}", tid));
+            try {
+                try (DbJobEnv.Instance app = DbJobEnv.startInstance(tid, STEM, s, List.of(), Duration.ofSeconds(10))) {
+                    DbJobEnv.Completion c = app.awaitCompletion(app.trigger(), Duration.ofSeconds(60));
+                    assertTrue(c.failed(), c.toString());
+                    // 첫 실패 관측(@Job(retries=2)): 종단 FAILED 가 아니라 재시도 대기 SCHEDULED + 히스토리 FailedState (REQ-331f)
+                    assertEquals("SCHEDULED", String.valueOf(c.row().get("state")), "첫 실패 뒤 재시도 대기 상태여야 한다: " + c);
+                    assertEquals(1, s.db().count("SELECT COUNT(*) FROM REPORT_LOG WHERE id = ? AND partner_ref IS NULL", tid + "-w1"), "실패한 보고는 미완료로 남는다");
+                    assertTrue(WireMockStubs.count("POST", "/t/" + tid + "/report") >= 1, "파트너 호출 1회 이상(재시도 잡 — 정확한 수는 단언하지 않는다)");
+                    assertEquals(0, s.db().count("SELECT COUNT(*) FROM HEARTBEAT"), "비대상 heartbeat 이 주차 뒤 실행됨");
+                }
+            } finally {
+                WireMockStubs.remove(stub);
             }
         }
     }

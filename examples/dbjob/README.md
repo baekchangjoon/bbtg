@@ -51,12 +51,15 @@ cd "$WORK" && git init -q && git add -A && git commit -q -m init
 | `dbscheduler:purge-expired` | `Schedules.daily(04:00)` | `isolated_instance` / `nudge` | `DbschedulerPurgeExpiredDbJobBlackBoxTest` |
 | `dbscheduler:partner-sync` | `Schedules.parseSchedule("${app.dbs.sync-schedule}")`, 파트너 HTTP | `isolated_instance` / `startup` | `DbschedulerPartnerSyncDbJobBlackBoxTest` |
 | `dbscheduler:notify-user` | `Tasks.oneTime(…, String.class)` | `shared_correlated` / `insert` (`java_builtin`, json 프로필이면 `json`) | `DbschedulerNotifyUserDbJobBlackBoxTest` |
-| `dbscheduler:send-mail` | `Tasks.oneTime(…, MailRequest.class)`, 파트너 HTTP | `isolated_instance` / `inject` (`java_custom`) | `DbschedulerSendMailDbJobBlackBoxTest` |
+| `dbscheduler:send-mail` | `Tasks.oneTime(…, MailRequest.class)`, 파트너 HTTP | `isolated_instance` / `inject` (`java_custom`); json 프로필이면 `shared_correlated` / `insert` (`json`) | `DbschedulerSendMailDbJobBlackBoxTest`(주입) + json 프로필 판정용 `DbschedulerSendMailJsonDbJobBlackBoxTest` |
 | `dbscheduler:rebuild-cache` | `Tasks.oneTime("rebuild-cache")`(void), 집계 UPDATE | `serialized`(강제) / `insert` | `DbschedulerRebuildCacheDbJobBlackBoxTest` + 기본 판정(`isolated_instance`)용 `DbschedulerRebuildCacheIsolatedDbJobBlackBoxTest` |
 
 - `rebuild-cache` 의 기본 판정은 `isolated_instance` 다(상관 없음 + 스키마 격리 가능). 고정 batch-map 은 `inspect-batch --dbjob-isolation serialized` 로 강제한 판정이다.
   batch-map 은 진입점당 isolation 이 하나이므로 집계 정확값 테스트는 별도 클래스로 나누고, 실행기 호출도 나눈다(E2E-D8).
-- `send-mail` 은 데이터가 SUT 고유 클래스라 테스트가 행을 만들 수 없다. 주입 경로는 SUT 컨텍스트에 bbtg 빈 4개(2차 3개 + `DbJobInvokeRunner`)를 넣는 그레이박스다.
+- `send-mail` 은 기본 프로필에서 데이터가 SUT 고유 클래스라 테스트가 행을 만들 수 없다. 주입 경로는 SUT 컨텍스트에 bbtg 빈 4개(2차 3개 + `DbJobInvokeRunner`)를 넣는 그레이박스다.
+  json 프로필(`inspect-batch --spring-profile json`)에서는 `encoding=json`, `shared_correlated` 로 판정되므로 그 판정의 계획(`test-plan/dbscheduler-send-mail-json.md`)을
+  `DbschedulerSendMailJsonDbJobBlackBoxTest` 로 따로 생성했다(MailRequest 필드 이름 그대로의 JSON 리터럴로 one-time 행 INSERT). 이 클래스는 json 판정 +
+  공유 SUT `--prop spring.profiles.active=json` 실행에서만 의미가 있다(E2E-D6). 기본 판정에서 돌리면 `DbJobEnv.data` 가 `java_custom` 을 거부한다.
 
 ## 디렉토리 구성
 
@@ -65,7 +68,7 @@ cd "$WORK" && git init -q && git add -A && git commit -q -m init
 | `.bbtg/references/` | `init-schema.sql` |
 | `.bbtg/artifacts/` | batch-map(db_job 9 + index), dependency-map, test-plan, find-external-calls, test-assets, dev-stack, test-env(`dbjob-app.json`, `dbjob-startup.json`) |
 | `docker/` | `Dockerfile`(eclipse-temurin:17-jre + fat jar), `docker-compose.yml`, `init-db/00-init-schema.sql`, `init-db/04-dbscheduler-mysql.sql`, `bbtg-override/override.jar` + `src/` |
-| `src/test/java/com/example/dbjob/blackbox/` | 테스트 9클래스, 지원 클래스 템플릿 13종(첫 줄 package 만 치환), 진단 다리 `DiagnosticSupport` |
+| `src/test/java/com/example/dbjob/blackbox/` | 테스트 10클래스, 지원 클래스 템플릿 13종(첫 줄 package 만 치환), 진단 다리 `DiagnosticSupport` |
 | `src/test/java/com/example/dbjob/blackbox/diagnostic/` | 진단 4클래스(E2E 전용, DB1~DB7 검증 대상 아님) |
 | `src/test/resources/sql/` | 진입점마다 setup(+ noTarget 변형)·teardown |
 | `src/test/resources/wiremock/` | 파트너 스텁 7종(`/t/${TID}/report`·`/sync`·`/mail`, 200 / 503 / 500) |
@@ -73,7 +76,10 @@ cd "$WORK" && git init -q && git add -A && git commit -q -m init
 
 `docker-compose.yml` 은 `recipes.compose_dbjob` 에 `dbjob`·`dbjob-isolated` 의 `APP_PARTNER_BASE_URL: "http://wiremock:8080"` 를 더한 것이다.
 `PartnerClient` 가 행 id 의 tid 부분으로 `/t/{tid}/…` 를 부르므로 스텁이 테스트별로 나뉜다.
-`find-external-calls` 가 URL 프로퍼티를 찾지 못해 `external_isolation.mode` 는 `lock` 으로 기록됐지만, 스텁이 tid 경로로 나뉘므로 WireMock 락은 달지 않았다.
+`find-external-calls` 는 `PartnerClient` 생성자의 `@Value("${app.partner.base-url}")` 를 URL 프로퍼티로 잡지 못한다. 그래서 그 산출물에 `url_properties: ["app.partner.base-url"]`
+를 보정한 입력(`find-external-calls/*.url-corrected.json`)으로 `inspect-batch --dbjob … --external-calls` 를 다시 판정해 weekly-report·partner-sync·send-mail 의
+`external_isolation.mode` 를 `url_prefix` 로 확정했다(락 없음, 스텁은 `/t/${TID}/…`). partner-sync 의 외부 케이스 이름은 이 판정에서 `_partner` 가 된다.
+**후속 과제**: `find-external-calls` 가 생성자 주입 `@Value` 의 URL 프로퍼티를 탐지하도록 고친다(이번 범위 밖).
 
 ## 사전 요구사항
 
@@ -145,11 +151,12 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-dbjob-tests/cli.py --project-dir . --do
 | `JobrunrWeeklyReport…` | success, noTarget, externalDependencyError_…_partner | 파트너 5xx → `failed()` + 행 `state=SCHEDULED`(첫 실패 뒤 재시도 대기, `@Job(retries=2)`) + 보고 미완료 + 요청 ≥ 1 |
 | `JobrunrChainKickoff…` | success | `awaitJobsDone(…, "follow")` 뒤 START·FOLLOW 각 1행, 대조군 행 불변 |
 | `DbschedulerPurgeExpired…` | success, noTarget | 만료 행 삭제, 완료 뒤 완료 결과 행 `execution_time == 2099-01-01`(재주차) + 3 × 3초 `last_success` 불변 |
-| `DbschedulerPartnerSync…` | success, noTarget, externalDependencyError_…_rest | `execution_time ≥ last_success + 86400초`, 3 × 3초 재실행 없음, 5xx → `failed()` |
+| `DbschedulerPartnerSync…` | success, noTarget, externalDependencyError_…_partner | `execution_time ≥ last_success + 86400초`, 3 × 3초 재실행 없음, 5xx → `failed()` |
 | `DbschedulerNotifyUser…` | success, failure, dataVariant_empty, dataVariant_maxLength | 공유 SUT, `DbJobEnv.data(STEM, JSON, JDK 값)`(프로필별 인코딩), 실패는 `consecutive_failures=1` + cleanup 뒤 행 없음, 대조군 행 불변 |
 | `DbschedulerSendMail…` | success, externalDependencyError_…_partner, injectSuccess, injectFailure | 주입(`DbJobEnv.invoke`), `TaskFailed` + exit 1, 주입 SUT 의 비대상 recurring 미실행(`EXPIRING_ITEM` 불변) |
 | `DbschedulerRebuildCache…` | success, noTarget, serializedDelta, serializedDelta_…_burst | `serialized`(READ_WRITE 락), 기준선 차분 1·0·2·3. `_burst` 는 계획 3케이스에 더한 E2E-D8 용 사례(4개 테스트 비중첩 판정) |
-| `DbschedulerRebuildCacheIsolated…` | aggregate_rebuildCache | 테스트별 스키마에서 3회 실행 → 집계값 정확히 3 |
+| `DbschedulerRebuildCacheIsolated…` | aggregate_rebuildCache | 테스트별 스키마에서 3회 실행 → 집계값 정확히 3. 기본 판정으로 되돌린 뒤(`inspect-batch --dbjob dbscheduler:rebuild-cache`) 따로 실행한다 — 고정 batch-map(serialized)으로 단독 실행하면 E2E-D8 의 의미와 다르다 |
+| `DbschedulerSendMailJson…` | success, externalDependencyError_…_partner, dataVariant_nullField, dataVariant_maxLength | json 프로필 판정(`--spring-profile json` 재판정 + 공유 SUT `--prop spring.profiles.active=json`)에서 shared_correlated INSERT 경로. `@DisplayName("REQ-375b: …")` |
 
 진단 4클래스(`diagnostic/`, 태그 `diagnostic`, `SigintMarker…` 는 `sigint-diagnostic` 도)는 E2E 전용 수작성이다.
 지원 클래스가 package-private 이라 하위 패키지에서 쓰도록 `DiagnosticSupport`(공개 다리)를 둔다.
@@ -180,4 +187,3 @@ D16(README·버전 문서 단언)은 문서 갱신 단계(Task 18) 전까지 red
 
 - 고정 산출물이 계약을 만족하는지 검증한다. LLM 이 테스트를 생성하는 과정 자체는 검증하지 않는다.
 - PostgreSQL 런타임은 검증하지 않는다.
-- `send-mail` json 프로필 판정(`shared_correlated`)용 테스트는 따로 두지 않았다 — E2E-D6 은 같은 주입 테스트를 json 프로필 공유 SUT 와 함께 돌린다.

@@ -55,12 +55,11 @@
   "shared_overrides": [],
   "shared_schedule_overrides": [],
   "external_isolation": {
-    "mode": "lock",
-    "url_properties": [],
-    "source": ".bbtg/artifacts/find-external-calls/ReportJobs.json",
-    "externals": [
-      "PartnerClient"
-    ]
+    "mode": "url_prefix",
+    "url_properties": [
+      "app.partner.base-url"
+    ],
+    "source": ".bbtg/artifacts/find-external-calls/ReportJobs.url-corrected.json"
   },
   "start_method": {
     "class": "com.example.dbjob.jobs.ReportJobs",

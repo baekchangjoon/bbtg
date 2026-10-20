@@ -1,0 +1,64 @@
+{
+  "class": "ReportJobs",
+  "package": "com.example.dbjob.jobs",
+  "files_analyzed": [
+    {
+      "class": "ReportJobs",
+      "file": "src/main/java/com/example/dbjob/jobs/ReportJobs.java",
+      "depth": 0,
+      "external_calls_found": 0
+    },
+    {
+      "class": "ReportService",
+      "file": "src/main/java/com/example/dbjob/service/ReportService.java",
+      "depth": 1,
+      "external_calls_found": 1
+    }
+  ],
+  "max_depth_traversed": 1,
+  "external_calls": [
+    {
+      "type": "PartnerClient",
+      "fqn": null,
+      "pattern": "di_component",
+      "variable_name": "partnerClient",
+      "methods_called": [
+        "post"
+      ],
+      "location": {
+        "method": "publish",
+        "line": 20,
+        "discovered_in": "ReportService",
+        "discovered_depth": 1
+      },
+      "url_source": "",
+      "mockable_with_di": true,
+      "recommendation": "PartnerClient is a DI-injected component. [MockMvc] Use @MockBean PartnerClient to replace the bean. [REST Assured] Do NOT mock the bean — if PartnerClient makes HTTP calls internally (RestTemplate/WebClient/HttpClient), stub the external endpoint with WireMock: override its URL property (@Value key) to point to WireMock and add mapping JSON files under docker/wiremock/mappings/. If the URL is hardcoded, see wiremock_strategy.",
+      "wiremock_applicable": true,
+      "wiremock_strategy": "DI component PartnerClient — deep inspection follows to confirm HTTP usage and locate the target URL source (@Value property or hardcoded literal).",
+      "deep_inspection": {
+        "inspected": false,
+        "source_file": null,
+        "uses_http": false,
+        "http_evidence": [],
+        "url_properties": [],
+        "hardcoded_urls": [],
+        "url_source": "",
+        "swallows_exceptions": false,
+        "bypass_patterns": [],
+        "call_chain": []
+      },
+      "integration_kind": "http",
+      "event_channel": "",
+      "event_channel_source": "",
+      "event_payload_type": "",
+      "event_verification": "",
+      "url_properties": [
+        "app.partner.base-url"
+      ]
+    }
+  ],
+  "event_publishes": [],
+  "event_listeners": [],
+  "bbtg_manual_correction": "find-external-calls 가 PartnerClient 생성자 @Value(\"${app.partner.base-url}\") 를 URL 프로퍼티로 잡지 못해 url_properties 를 수동 보정했다(후속 과제)"
+}

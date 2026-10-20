@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.parallel.ExecutionMode.CONCURRENT;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -78,12 +79,15 @@ class DbschedulerNotifyUserDbJobBlackBoxTest {
         try {
             DbJobEnv.Completion c = DbJobEnv.awaitCompletion(db, h, Duration.ofSeconds(30));
             assertTrue(c.succeeded(), c.toString());                                                     // 빈 문자열은 FAIL- 접두가 아니므로 정상 처리
-            assertEquals(2, db.count("SELECT COUNT(*) FROM NOTIFICATION WHERE user_id = '' OR user_id LIKE ?", tid + "-%"),
-                    "빈 사용자 id 행 1건 + 대조군 1건");
+            // 불변식: 빈 user_id('') 행은 tid 를 담을 수 없어 tid 범위 밖이다 — 이 run(공유 run 스키마는 실행기 호출마다 새로 만든다)에서
+            // '' 를 쓰는 테스트는 이 메서드 하나뿐이므로 '' 행 1건은 이 테스트의 결과다. tid 범위 행(대조군)은 따로 센다.
+            assertEquals(List.of("", tid + "-ctl"),
+                    db.strings("SELECT user_id FROM NOTIFICATION WHERE user_id = '' OR user_id LIKE ? ORDER BY user_id", tid + "-%"),
+                    "빈 사용자 id 행 정확히 1건(이 테스트만 만든다) + 이 tid 범위에는 대조군 1건뿐");
             assertEquals(1, db.count("SELECT COUNT(*) FROM NOTIFICATION WHERE user_id = ?", tid + "-ctl"), "대조군 행 불변(교차 오염 0)");
         } finally {
             DbJobEnv.cleanup(db, h);
-            db.update("DELETE FROM NOTIFICATION WHERE user_id = ''");
+            db.update("DELETE FROM NOTIFICATION WHERE user_id = '' LIMIT 1");                          // tid 범위 밖 — 이 테스트가 만든 1건만(위 불변식)
             db.executeFile("sql/dbscheduler-notify-user-teardown.sql", Map.of("TID", tid));
         }
     }

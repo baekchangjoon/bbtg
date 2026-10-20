@@ -37,22 +37,26 @@ class DbschedulerPartnerSyncDbJobBlackBoxTest {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {
             s.db().executeFile("sql/dbscheduler-partner-sync-setup.sql", Map.of("TID", tid));
-            WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-partner-sync-rest-ok.json")).replace("${TID}", tid));
-            try (DbJobEnv.Instance app = DbJobEnv.startInstance(tid, STEM, s, List.of(), Duration.ofSeconds(10))) {
-                DbJobEnv.Handle h = app.trigger();                                                      // startup 모드: 기동 즉시 실행분을 기다리는 핸들
-                DbJobEnv.Completion c = app.awaitCompletion(h, Duration.ofSeconds(60));
-                assertTrue(c.succeeded(), c.toString());
-                assertEquals(2, s.db().count("SELECT COUNT(*) FROM PARTNER_SYNC WHERE partner_ref = ?", "PREF-" + tid));
-                assertEquals(2, WireMockStubs.count("POST", "/t/" + tid + "/sync"));
-                Instant done = utc(c.row().get("last_success"));
-                Instant next = utc(c.row().get("execution_time"));
-                assertFalse(next.isBefore(done.plusSeconds(86_400)), "다음 실행 " + next + " ≥ 완료 " + done + " + 86400초");
-                for (int i = 1; i <= 3; i++) {                                                           // 3 × 3초 관찰
-                    Thread.sleep(3_000);
-                    DbJobEnv.Completion again = app.awaitCompletion(h, Duration.ofSeconds(10));
-                    assertEquals(c.row().get("last_success"), again.row().get("last_success"), "관찰 " + i + "회차: last_success 재변화(재실행)");
+            String stub = WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-partner-sync-partner-ok.json")).replace("${TID}", tid));
+            try {
+                try (DbJobEnv.Instance app = DbJobEnv.startInstance(tid, STEM, s, List.of(), Duration.ofSeconds(10))) {
+                    DbJobEnv.Handle h = app.trigger();                                                      // startup 모드: 기동 즉시 실행분을 기다리는 핸들
+                    DbJobEnv.Completion c = app.awaitCompletion(h, Duration.ofSeconds(60));
+                    assertTrue(c.succeeded(), c.toString());
+                    assertEquals(2, s.db().count("SELECT COUNT(*) FROM PARTNER_SYNC WHERE partner_ref = ?", "PREF-" + tid));
+                    assertEquals(2, WireMockStubs.count("POST", "/t/" + tid + "/sync"));
+                    Instant done = utc(c.row().get("last_success"));
+                    Instant next = utc(c.row().get("execution_time"));
+                    assertFalse(next.isBefore(done.plusSeconds(86_400)), "다음 실행 " + next + " ≥ 완료 " + done + " + 86400초");
+                    for (int i = 1; i <= 3; i++) {                                                           // 3 × 3초 관찰
+                        Thread.sleep(3_000);
+                        DbJobEnv.Completion again = app.awaitCompletion(h, Duration.ofSeconds(10));
+                        assertEquals(c.row().get("last_success"), again.row().get("last_success"), "관찰 " + i + "회차: last_success 재변화(재실행)");
+                    }
+                    assertEquals(2, WireMockStubs.count("POST", "/t/" + tid + "/sync"));
                 }
-                assertEquals(2, WireMockStubs.count("POST", "/t/" + tid + "/sync"));
+            } finally {
+                WireMockStubs.remove(stub);
             }
         }
     }
@@ -73,16 +77,20 @@ class DbschedulerPartnerSyncDbJobBlackBoxTest {
     }
 
     @Test
-    void externalDependencyError_dbschedulerPartnerSync_rest() throws Exception {
+    void externalDependencyError_dbschedulerPartnerSync_partner() throws Exception {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {
             s.db().executeFile("sql/dbscheduler-partner-sync-setup.sql", Map.of("TID", tid));
-            WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-partner-sync-rest-unavailable.json")).replace("${TID}", tid));
-            try (DbJobEnv.Instance app = DbJobEnv.startInstance(tid, STEM, s, List.of(), Duration.ofSeconds(10))) {
-                DbJobEnv.Completion c = app.awaitCompletion(app.trigger(), Duration.ofSeconds(60));
-                assertTrue(c.failed(), c.toString());                                                    // OnFailureReschedule: last_failure 변화
-                assertEquals(2, s.db().count("SELECT COUNT(*) FROM PARTNER_SYNC WHERE partner_ref IS NULL"), "실패한 동기화는 미완료로 남는다");
-                assertTrue(WireMockStubs.count("POST", "/t/" + tid + "/sync") >= 1, "파트너 호출 1회 이상");
+            String stub = WireMockStubs.register(Files.readString(Path.of("src/test/resources/wiremock/dbscheduler-partner-sync-partner-unavailable.json")).replace("${TID}", tid));
+            try {
+                try (DbJobEnv.Instance app = DbJobEnv.startInstance(tid, STEM, s, List.of(), Duration.ofSeconds(10))) {
+                    DbJobEnv.Completion c = app.awaitCompletion(app.trigger(), Duration.ofSeconds(60));
+                    assertTrue(c.failed(), c.toString());                                                    // OnFailureReschedule: last_failure 변화
+                    assertEquals(2, s.db().count("SELECT COUNT(*) FROM PARTNER_SYNC WHERE partner_ref IS NULL"), "실패한 동기화는 미완료로 남는다");
+                    assertTrue(WireMockStubs.count("POST", "/t/" + tid + "/sync") >= 1, "파트너 호출 1회 이상");
+                }
+            } finally {
+                WireMockStubs.remove(stub);
             }
         }
     }

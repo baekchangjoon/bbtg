@@ -95,6 +95,12 @@ SETTLE, WEEKLY, CHAIN, PURGE, PSYNC, NOTIFY, MAIL, REBUILD = [test_class(l, n) f
 # (batch-map 은 진입점당 isolation 이 하나라 serialized 판정 클래스와 isolated 판정 클래스가 따로 실행돼야 한다)
 REBUILD_ISOLATED = "DbschedulerRebuildCacheIsolated" + SUFFIX
 REBUILD_ISOLATED_TEST = "aggregate_rebuildCache"
+# REQ-375b: send-mail 의 json 프로필 판정(shared_correlated INSERT) 테스트는 별도 클래스 — 기본 판정은 주입 경로(MAIL)다.
+# D1 은 이 클래스를 `--spring-profile json` 판정으로 검사하고, D6 은 이 클래스의 json 계획 케이스가 실제로 돌아 green 이어야 통과한다
+MAIL_JSON = "DbschedulerSendMailJson" + SUFFIX
+MAIL_JSON_TESTS = ("success_dbschedulerSendMail", "externalDependencyError_dbschedulerSendMail_partner",
+                   "dataVariant_dbschedulerSendMail_nullField", "dataVariant_dbschedulerSendMail_maxLength")
+JSON_PROFILE_SUFFIX = "Json"
 SUPPORT_CLASSES = ("DbJobEnv", "DbJobAdapter", "JobRunr9Adapter", "DbScheduler16Adapter", "JavaSerial", "BatchLauncher", "Db",
                    "SchemaDb", "TestSchema", "MiniJson", "WireMockStubs", "CronEval", "InvokeLauncher")
 DIAGNOSTICS = ("HeartbeatFirstRunDiagnosticTest", "GuardDiagnosticTest", "LeakSchemaDiagnosticTest", "SigintMarkerDiagnosticTest")
@@ -643,6 +649,7 @@ def self_check():
     # 8: isolated 집계 보조 클래스는 본 진입점 stem 과 짝지어진다
     chk(["REQ-377c"], "stem_of_class_file: ...RebuildCacheIsolated -> dbscheduler-rebuild-cache",
         (stem_of_class_file(REBUILD_ISOLATED + ".java"), stem_of_class_file(REBUILD + ".java")), ("dbscheduler-rebuild-cache", "dbscheduler-rebuild-cache"))
+    chk(["REQ-375b"], "stem_of_class_file: ...SendMailJson -> dbscheduler-send-mail", stem_of_class_file(MAIL_JSON + ".java"), "dbscheduler-send-mail")
     print("self-check: %d 실패" % len(fails) if fails else "self-check: 전부 통과", flush=True)
     return 1 if fails else 0
 
@@ -650,10 +657,12 @@ def self_check():
 # ---------------------------------------------------------------- cases
 
 def stem_of_class_file(name):
-    """테스트 파일명 → batch-map stem. `...IsolatedDbJobBlackBoxTest`(REQ-377c 보조 클래스)는 본 진입점의 stem 을 쓴다 (순수 함수)."""
+    """테스트 파일명 → batch-map stem. `...IsolatedDbJobBlackBoxTest`(REQ-377c 보조 클래스)와 `...JsonDbJobBlackBoxTest`(REQ-375b json 프로필
+    판정 클래스)는 본 진입점의 stem 을 쓴다 (순수 함수)."""
     base = name[:-len(SUFFIX + ".java")]
-    if base.endswith("Isolated"):
-        base = base[:-len("Isolated")]
+    for extra in ("Isolated", JSON_PROFILE_SUFFIX):
+        if base.endswith(extra):
+            base = base[:-len(extra)]
     return kebab(base)
 
 
@@ -686,12 +695,19 @@ def case_d1(ws):   # REQ-369a~d  (C13)
         "PASS" if not missing and not absolute else "FAIL missing=%s abs=%s" % (missing, absolute))
     bad = []
     selected = blackbox_tests(ws)
+    json_maps = Path(tempfile.mkdtemp(prefix="bbtg-e2e-d1-json-"))
     for tfile in selected:
         s = stem_of_class_file(tfile.name)
-        p = sh([sys.executable, str(SKILLS / "check-test-code/cli.py"), "--profile", "dbjob", "--batch-map", str(frozen / (s + ".json")),
+        bm = frozen / (s + ".json")
+        if tfile.name[:-len(SUFFIX + ".java")].endswith(JSON_PROFILE_SUFFIX):       # json 프로필 판정 클래스는 그 판정으로 검사한다(저장하지 않음)
+            _rc, jd, _out = ib_dbjob(ws, s.replace("-", ":", 1), ["--spring-profile", "json"], save=False)
+            bm = json_maps / (s + ".json")
+            bm.write_text(json.dumps(jd, ensure_ascii=False), encoding="utf-8")
+        p = sh([sys.executable, str(SKILLS / "check-test-code/cli.py"), "--profile", "dbjob", "--batch-map", str(bm),
                 "--java-file", str(tfile), "--internal-package", BASE_PACKAGE], ws)
         if p.returncode != 0:
             bad.append("%s rc=%s\n%s" % (tfile.name, p.returncode, (p.stdout + p.stderr)[-800:]))
+    shutil.rmtree(json_maps, ignore_errors=True)
     log(["REQ-369b"], "E2E-D1", "check-test-code --profile dbjob exit 0 for %d classes (diagnostic/ 제외)" % len(selected),
         "PASS" if selected and not bad else "FAIL selected=%d\n%s" % (len(selected), "\n".join(bad)))
     tmp = Path(tempfile.mkdtemp(prefix="bbtg-e2e-d1-"))
@@ -832,8 +848,8 @@ def case_d4(ws):   # REQ-332, 336d, 337d, 373, 404e
     miss_p = has_tests(r, PURGE, ["success_dbschedulerPurgeExpired", "noTarget_dbschedulerPurgeExpired"])
     log(["REQ-332", "REQ-373", "REQ-337d"], "E2E-D4", "purge-expired(nudge) success + noTarget green; execution_time == far_future 양성 + 3 x 3초 관찰은 테스트 안에서 단언",
         "PASS" if ok and not miss_p else "FAIL missing=%s\n%s" % (miss_p, tail(ctx)))
-    miss_s = has_tests(r, PSYNC, ["success_dbschedulerPartnerSync", "noTarget_dbschedulerPartnerSync", "externalDependencyError_dbschedulerPartnerSync_rest"])
-    log(["REQ-332", "REQ-373", "REQ-404e"], "E2E-D4", "partner-sync(startup) success·noTarget + failure(externalDependencyError_rest, 파트너 5xx) green; execution_time >= 완료 시각 + 86400초 양성 단언",
+    miss_s = has_tests(r, PSYNC, ["success_dbschedulerPartnerSync", "noTarget_dbschedulerPartnerSync", "externalDependencyError_dbschedulerPartnerSync_partner"])
+    log(["REQ-332", "REQ-373", "REQ-404e"], "E2E-D4", "partner-sync(startup) success·noTarget + failure(externalDependencyError_partner, 파트너 5xx) green; execution_time >= 완료 시각 + 86400초 양성 단언",
         "PASS" if ok and not miss_s else "FAIL missing=%s\n%s" % (miss_s, tail(ctx)))
 
 
@@ -860,8 +876,13 @@ def case_d6(ws):   # REQ-316d, 375
         want = {"dbscheduler:send-mail": (0, "json", "shared_correlated"), "dbscheduler:notify-user": (0, "json", "shared_correlated")}
         log(["REQ-316d"], "E2E-D6", "inspect-batch --spring-profile json: send-mail/notify-user encoding=json, shared_correlated",
             "PASS" if enc == want else "FAIL actual=%s" % enc)
-        ok, ctx = run_group(ws, "E2E-D6", [MAIL, NOTIFY], {MAIL: 1, NOTIFY: 1}, ["--prop", "spring.profiles.active=json"])
-        log(["REQ-375"], "E2E-D6", "--prop spring.profiles.active=json 실행 green (send-mail/notify-user)", "PASS" if ok else "FAIL\n" + tail(ctx))
+        ok, ctx = run_group(ws, "E2E-D6", [MAIL, MAIL_JSON, NOTIFY], {MAIL: 1, MAIL_JSON: len(MAIL_JSON_TESTS), NOTIFY: 4},
+                            ["--prop", "spring.profiles.active=json"])
+        log(["REQ-375"], "E2E-D6", "--prop spring.profiles.active=json 실행 green (send-mail 주입·json, notify-user)", "PASS" if ok else "FAIL\n" + tail(ctx))
+        miss_j = has_tests(ctx["results"], MAIL_JSON, list(MAIL_JSON_TESTS))
+        miss_n = has_tests(ctx["results"], NOTIFY, ["success_dbschedulerNotifyUser", "failure_dbschedulerNotifyUser"])
+        log(["REQ-375b"], "E2E-D6", "send-mail json 경로(%s: shared_correlated INSERT, json 데이터) + notify-user json 데이터 테스트가 실제로 돌아 green" % MAIL_JSON,
+            "PASS" if ok and not miss_j and not miss_n else "FAIL missing=%s\n%s" % (miss_j + miss_n, tail(ctx)))
     finally:                                                # 이후 케이스를 위해 기본 프로필 판정으로 되돌린다
         for name in ("dbscheduler:send-mail", "dbscheduler:notify-user"):
             ib_dbjob(ws, name)
