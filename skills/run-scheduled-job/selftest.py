@@ -475,6 +475,25 @@ else:
     check("REQ-131c: Java TestSchema.registry 파일 → read_registry 잔존 집합",
           (_c.returncode, _w.returncode if _w else -1, rsj.read_registry(_reg)), (0, 0, {"settledb_TR1AB120002"}))
 
+# ─── 4a: 상주형(F6a)만 고르면 주입 precheck 생략 (REQ-532a) ───
+_bmd = Path(tempfile.mkdtemp())
+(_bmd / "heartbeat-runner-run.json").write_text(json.dumps({"kind": "resident_loop", "pascal_name": "HeartbeatRunnerRun", "trigger": {"service": "scheduled"}}), encoding="utf-8")
+(_bmd / "inj-loop-run.json").write_text(json.dumps({"kind": "resident_loop", "pascal_name": "InjLoopRun", "trigger": {"service": "scheduled-inject"}}), encoding="utf-8")
+(_bmd / "settle-scheduler-settle-daily.json").write_text(json.dumps({"kind": "scheduled_method", "pascal_name": "SettleSchedulerSettleDaily"}), encoding="utf-8")
+check("REQ-532a: resident_only — 상주형만 true, 섞이거나 비었거나 주입 기동이면 false",
+      [rsj.resident_only(c, _bmd) for c in ("HeartbeatRunnerRunScheduledBlackBoxTest", "HeartbeatRunnerRunScheduledBlackBoxTest,SettleSchedulerSettleDailyScheduledBlackBoxTest",
+                                            "", "InjLoopRunScheduledBlackBoxTest")], [True, False, False, False])
+
+# ─── 4a: 상주 SUT 정리 경로 — 라벨 범위 stop -t 10 → rm -f (REQ-522b, S-I6) ───
+from common_lib.coverage_tools import leak_check as _lc  # noqa: E402
+os.environ["FAKE_DOCKER_LOG"] = str(Path(tempfile.mkdtemp()) / "graceful.log")
+os.environ["FAKE_DOCKER_PS"] = "c1\nc2\n"
+_left = _lc("R6", docker_cmd=(FAKE,), graceful=True)
+check("REQ-522b: 시그널·시한 초과 정리 — 라벨 범위 stop -t 10 뒤 rm -f", (_left, Path(os.environ["FAKE_DOCKER_LOG"]).read_text().splitlines()),
+      (["c1", "c2"], ["ps -aq --filter label=bbtg.run=R6", "stop -t 10 c1 c2", "rm -f c1 c2"]))
+os.environ["FAKE_DOCKER_PS"] = ""
+check("REQ-522b: run-scheduled-job 의 정리 호출 5곳이 graceful=True", (Path(__file__).resolve().parent / "cli.py").read_text(encoding="utf-8").count("graceful=True"), 5)
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))

@@ -60,6 +60,22 @@ def needs_inject_precheck(test_classes: str) -> bool:
     return not names or any(n.endswith(("ScheduledBlackBoxTest", "QuartzBlackBoxTest")) for n in names)
 
 
+def resident_only(test_classes: str, batch_map_dir: Path) -> bool:
+    """선택한 클래스가 모두 상주형(F6a resident_loop, 원래 진입점 기동) 테스트면 True — scheduled-inject·override.jar 를 요구하지 않는다."""
+    names = [c.strip().split("#")[0].split(".")[-1] for c in (test_classes or "").split(",") if c.strip()]
+    if not names:
+        return False
+    resident = set()
+    for f in (batch_map_dir.glob("*.json") if batch_map_dir.is_dir() else []):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(d, dict) and d.get("kind") == "resident_loop" and d.get("pascal_name") and (d.get("trigger") or {}).get("service") != "scheduled-inject":
+            resident.add(d["pascal_name"] + "ScheduledBlackBoxTest")
+    return all(n in resident for n in names)
+
+
 def extra_props(items) -> list:
     """--extra-sys-prop KEY=VALUE → -DKEY=VALUE. 형식이 틀리면 None."""
     out = []
@@ -338,12 +354,12 @@ def main():
             sys.exit(EXIT_PRECHECK)
         if not override_jar.is_file():
             _fail("%s 없음 — 먼저 run-scheduled-job --build-override 를 실행하세요" % override_jar)
-        install_signal_cleanup(run_id)
+        install_signal_cleanup(run_id, graceful=True)
         run_dir = prepare_run_dir(project_dir / RUNS_DIR / run_id, True)
         name = "bbtg-%s-launch" % run_id
         cmd = base + ["run", "--rm", "--name", name, "--label", "bbtg.run=" + run_id, "scheduled-inject"] + a.launch_args
         t0 = datetime.now(timezone.utc).isoformat()
-        rc, out, err, timed_out, _leaked = run_test_process(cmd, project_dir, a.test_timeout, run_id)
+        rc, out, err, timed_out, _leaked = run_test_process(cmd, project_dir, a.test_timeout, run_id, graceful=True)
         tail = tail_lines(out, LAUNCH_TAIL_LINES)
         write_run_record(run_dir, "launch", a.launch_args, -1 if timed_out else rc, t0, datetime.now(timezone.utc).isoformat(), tail, 0, name)
         print(redact_text(tail))
@@ -364,7 +380,9 @@ def main():
     errs = precheck_compose(compose_path, service="scheduled", require_profiles=("scheduled",), require_tz=True)
     # 주입 precheck·override.jar 는 프로브가 주입 가능(injection_ok=true)이라 판정했거나 아직 판정 전(파일 없음)일 때만 요구한다 —
     # 비-Boot(shaded) jar 의 프로퍼티 경로 전용 흐름은 scheduled-inject·override.jar 없이 실행된다
-    if needs_inject_precheck(a.test_classes) and (startup is None or startup.get("injection_ok") is True):
+    # 상주형(F6a)만 고른 실행은 원래 진입점(scheduled)만 띄우므로 주입 precheck 를 요구하지 않는다 (REQ-532a)
+    need_inject = needs_inject_precheck(a.test_classes) and not resident_only(a.test_classes, project_dir / ".bbtg/artifacts/batch-map")
+    if need_inject and (startup is None or startup.get("injection_ok") is True):
         errs += precheck_compose(compose_path, service="scheduled-inject", require_profiles=("scheduled",), require_bbtg_volume=True,
                                  require_tz=True, launcher_classes=BOOT_LAUNCHERS)
         if not errs and not override_jar.is_file():
@@ -405,7 +423,7 @@ def main():
     if isolation == "db-per-test" and not db_user:
         _fail("db_per_test 실행에 앱 DB 사용자가 필요합니다 — --db-user 를 주거나 compose scheduled 서비스에 SPRING_DATASOURCE_USERNAME(리터럴)을 두세요 "
               "(스키마별 GRANT 대상)")
-    if not startup.get("injection_ok") and needs_inject_precheck(a.test_classes):
+    if not startup.get("injection_ok") and need_inject:
         print("⚠️  scheduled-startup.json injection_ok=false — 주입 경로 테스트는 실패합니다 (%s)" % redact_text(str(startup.get("error"))))
     admin_password = a.db_admin_password or _literal(_service_env(cfg, "db").get("MYSQL_ROOT_PASSWORD"))
     mysql_cmd = mysql_command(base, a.db_admin_user, admin_password, dialect or "mysql")
@@ -452,7 +470,7 @@ def main():
 
     # ---- 실행 ----
     db_per_test = isolation == "db-per-test"
-    install_signal_cleanup(run_id, extra_cleanup=_schema_cleanup(mysql_cmd, registry, project_dir) if db_per_test else None)
+    install_signal_cleanup(run_id, extra_cleanup=_schema_cleanup(mysql_cmd, registry, project_dir) if db_per_test else None, graceful=True)
     server_dir.mkdir(parents=True, exist_ok=True)
     out_dir = cdir / "jacoco-output"
     if not a.no_coverage:
@@ -472,7 +490,7 @@ def main():
         run_step(pk, project_dir, "패키징", env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
     run_step(base + ["build", "scheduled", "scheduled-inject"], project_dir, "scheduled/scheduled-inject 이미지 빌드")
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
-    rc, out, err, timed_out, leaked_on_timeout = run_test_process(cmd, project_dir, a.test_timeout, run_id)
+    rc, out, err, timed_out, leaked_on_timeout = run_test_process(cmd, project_dir, a.test_timeout, run_id, graceful=True)
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:
         dropped = _schema_cleanup(mysql_cmd, registry, project_dir)() if db_per_test else {"dropped": []}
@@ -504,7 +522,7 @@ def main():
             else:
                 print("❌ 커버리지 리포트 생성 실패 (classes 디렉터리 없음 또는 jacoco report 오류) — 커버리지 게이트를 통과로 보지 않습니다"); exit_code = EXIT_TESTS
     # ---- 누수 검사: 컨테이너(1차) + 이 run 의 스키마 (정상 경로는 보고만, 삭제하지 않음) ----
-    leaked = leak_check(run_id)
+    leaked = leak_check(run_id, graceful=True)
     try:
         schemas = leaked_schemas(mysql_cmd, schema_base or "", run_id, registry, project_dir, query_db=db_per_test)
         schema_err = None

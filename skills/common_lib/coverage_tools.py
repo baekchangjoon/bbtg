@@ -1039,8 +1039,9 @@ def drain_after_kill(proc, timeout: int = DRAIN_TIMEOUT):
         return "", note
 
 
-def run_test_process(cmd: list, cwd: Path, timeout: int, run_id: str, docker_cmd=("docker",), drain_timeout: int = DRAIN_TIMEOUT):
+def run_test_process(cmd: list, cwd: Path, timeout: int, run_id: str, docker_cmd=("docker",), drain_timeout: int = DRAIN_TIMEOUT, graceful: bool = False):
     """테스트 프로세스를 새 세션(프로세스 그룹)으로 실행한다. 타임아웃이면 그룹 kill → 유계 출력 회수 → 누수 정리 후 timed_out=True.
+    graceful: 누수 정리를 leak_check(graceful) 로 — 상주 SUT 에 종료 유예를 준다 (S-I6).
     Returns: (returncode, stdout, stderr, timed_out, leaked)"""
     proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     _ACTIVE["proc"] = proc
@@ -1050,7 +1051,7 @@ def run_test_process(cmd: list, cwd: Path, timeout: int, run_id: str, docker_cmd
     except subprocess.TimeoutExpired:
         kill_process_group(proc)
         out, err = drain_after_kill(proc, drain_timeout)
-        return proc.returncode, out, err, True, leak_check(run_id, docker_cmd)
+        return proc.returncode, out, err, True, leak_check(run_id, docker_cmd, graceful)
     finally:
         _ACTIVE["proc"] = None
 
@@ -1062,15 +1063,20 @@ def build_batch_sys_props(run_id, compose_file, project_name, jacoco_opts, no_co
             "-Dtest.batch.jacoco-opts=%s" % ("" if no_coverage else jacoco_opts)]
 
 
-def leak_check(run_id: str, docker_cmd=("docker",)) -> list:
+def leak_check(run_id: str, docker_cmd=("docker",), graceful: bool = False) -> list:
     ps = subprocess.run(list(docker_cmd) + ["ps", "-aq", "--filter", "label=bbtg.run=%s" % run_id], capture_output=True, text=True)
     ids = ps.stdout.split()
     if ids:
+        if graceful:                   # 상주 SUT(2차·F6a): 종료 훅이 돌 시간을 준 뒤 지운다 — 라벨 범위만 (S-I6)
+            try:
+                subprocess.run(list(docker_cmd) + ["stop", "-t", "10"] + ids, capture_output=True, timeout=120)
+            except subprocess.TimeoutExpired:   # stop 이 멈춰도 아래 rm -f 로 반드시 지운다
+                pass
         subprocess.run(list(docker_cmd) + ["rm", "-f"] + ids, capture_output=True)
     return ids
 
 
-def install_signal_cleanup(run_id: str, docker_cmd=("docker",), extra_cleanup=None):
+def install_signal_cleanup(run_id: str, docker_cmd=("docker",), extra_cleanup=None, graceful: bool = False):
     """SIGINT/SIGTERM → 테스트 프로세스 그룹 kill → 라벨 범위 컨테이너 정리 → extra_cleanup()(예: 2차 레지스트리 스키마 DROP) → exit 128+n.
     extra_cleanup 은 시그널 경로에서만 부른다 (정상 종료 경로의 atexit 는 컨테이너만 정리 — 스키마 누수는 보고 대상이지 삭제 대상이 아니다)."""
     def _cleanup(signum=None, frame=None):
@@ -1078,7 +1084,7 @@ def install_signal_cleanup(run_id: str, docker_cmd=("docker",), extra_cleanup=No
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         kill_process_group(_ACTIVE["proc"])          # 먼저 테스트 프로세스 그룹을 죽여 새 컨테이너가 더 생기지 않게 한 뒤
-        leaked = leak_check(run_id, docker_cmd)       # 라벨 범위로 남은 컨테이너를 정리한다
+        leaked = leak_check(run_id, docker_cmd, graceful)   # 라벨 범위로 남은 컨테이너를 정리한다 (graceful: stop -t 10 → rm -f)
         if signum is not None and extra_cleanup is not None:
             try:
                 extra_cleanup()
@@ -1090,7 +1096,7 @@ def install_signal_cleanup(run_id: str, docker_cmd=("docker",), extra_cleanup=No
         return leaked
     signal.signal(signal.SIGINT, _cleanup)
     signal.signal(signal.SIGTERM, _cleanup)
-    atexit.register(lambda: leak_check(run_id, docker_cmd))
+    atexit.register(lambda: leak_check(run_id, docker_cmd, graceful))
     return _cleanup
 
 

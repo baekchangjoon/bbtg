@@ -404,7 +404,7 @@ def run_checks():
           ("스케줄 미발화" in msg, "fireAt=" in msg, "allowance=5s" in msg, "timeout=1s" in msg), (True, True, True, True))
     check("REQ-115c: 실측 기동 3.2s + allowance 를 ≥ 7s 로", ("실측 기동 3.2s" in msg, "allowance 를 ≥ 7s 로" in msg), (True, True))
     tmo = between("timeout", "after-timeout")
-    check("REQ-115b: 타임아웃 시 stop() 호출(logs → stop → rm)", [l.split()[0] for l in tmo if not l.startswith("compose")], ["logs", "stop", "rm"])
+    check("REQ-115b: 타임아웃 시 stop() 호출(logs → stop → inspect → rm)", [l.split()[0] for l in tmo if not l.startswith("compose")], ["logs", "stop", "inspect", "rm"])
     check("REQ-116c: stop 뒤 close() → docker 0회", between("after-timeout", "end-timeout"), [])
     check("REQ-123: InvokeLauncher.awaitDb(정적) 1초 뒤 카운트 변화 통과", 700 <= int(pv.get("asyncAwait.elapsedMs", "0")) < 5000, True)
     check("REQ-123: InvokeLauncher.awaitDb 타임아웃 → 비동기 미완료 + docker 0회",
@@ -433,6 +433,47 @@ def run_checks():
     check("REQ-162f: 교차 표 기대값 = 실제 Spring/Quartz CronExpression (UNSUPPORTED 행 제외)",
           [(c, d, n, e, ov.get("oracle.%d" % k)) for k, (c, d, n, z, e) in enumerate(cron_cases)
            if e != "UNSUPPORTED" and (ov.get("oracle.%d" % k) or "").replace(".000Z", "Z") != e], [])
+
+    # ---------- 4a F6a: startResident / awaitEffect (REQ-522, 532, 542a, 553) ----------
+    bm_resident = write_json("heartbeat-runner-run.json", {"kind": "resident_loop", "trigger": {"kind": "resident.loop", "overrides": ["--app.cleanup.cron=-"]},
+                                                          "observe": {"window_s": 60}, "coexisting": []})
+    props_res = base_props + ["-Dtest.batch.launch-argv=" + json.dumps([FAKE, "compose", "-f", "x.yml", "run", "--rm"])]
+
+    def _resident(scenario, extra_env=None, bm=None):
+        """ResidentProbe <scenario> <batch-map.json> 를 가짜 docker 로 실행 → (rc, stdout, stderr, docker 로그 줄)."""
+        plog = Path(tempfile.mkdtemp()) / "docker.log"
+        env = {"FAKE_DOCKER_LOG": str(plog), **(extra_env or {})}
+        rr = java([PKG + ".ResidentProbe", scenario, str(bm or bm_resident)], env=env, timeout=120, props=props_res)
+        return rr.returncode, rr.stdout, rr.stderr, (plog.read_text(encoding="utf-8").splitlines() if plog.exists() else [])
+
+    rc_o, out_o, err_o, log_o = _resident("observed")
+    rv = rvals(out_o)
+    check("REQ-532a: 상주형 fireAt 은 null (발화 시각 없음 — S-I14)", rv.get("fireAt"), "null")
+    rec = json.loads((runs / "T1.json").read_text()) if (runs / "T1.json").exists() else {}
+    runl = next((l for l in log_o if l.startswith("compose") and " run -d " in l), "")
+    check("REQ-532a: 기준값은 기동 직전 값, 증가분이 보이면 반환", (rv.get("baseline"), rv.get("seen"), rv.get("end"), err_o[-300:] if rc_o else ""), ("1", "2", "ok", ""))
+    check("REQ-532a: 실행 인자 — batch-map 무력화 인자 + 테스트 스키마 URL, 발화 시각 치환 없음",
+          ((runl + " ").count(" --app.cleanup.cron=- "), "--spring.datasource.url=jdbc:h2:mem:x" in runl, "${FIRE" in runl, " --rm" in runl), (1, True, False, False))
+    check("REQ-522a: 정지 = stop -t 10 → rm -f, 기록 STOPPED·forced=false·leak=false",
+          ("stop -t 10 bbtg-R1-T1" in log_o, rec.get("state"), rec.get("forced"), rec.get("leak")), (True, "STOPPED", False, False))
+    rc_e, out_e, err_e, log_e = _resident("exited", {"FAKE_DOCKER_INSPECT": "exited 1"})
+    rv = rvals(out_e)
+    check("REQ-553a: SUT 가 먼저 죽으면 첫 폴링에서 'SUT exited before effect' (Review Focus 4)",
+          (rv.get("error", "").startswith("SUT exited before effect (exit 1)"), int(rv.get("elapsed_ms", "99999")) < 5000), (True, True))
+    rc_t, out_t, err_t, log_t = _resident("timeout")
+    check("REQ-532c: 창 안에 효과 없음 → 'resident effect not observed within'",
+          bool(re.fullmatch(r"resident effect not observed within 2s \(allowance \d+s\): observed=0", rvals(out_t).get("error", ""))), True)
+    check("REQ-522b: 실패 경로에서도 정지(stop → rm)", ("stop -t 10 bbtg-R1-T1" in log_t, "rm -f bbtg-R1-T1" in log_t), (True, True))
+    _resident("observed", {"FAKE_DOCKER_INSPECT_AFTER_STOP": "exited 137"})
+    rec = json.loads((runs / "T1.json").read_text()) if (runs / "T1.json").exists() else {}
+    check("REQ-522a: SIGTERM 유예(10초) 안에 안 끝나 SIGKILL(137) → forced=true", rec.get("forced"), True)
+    rv = rvals(_resident("awaitdb")[1])
+    check("REQ-532a: fireAt == null 소비처(awaitDb 미발화 메시지)가 NPE 없이 n/a(resident) 표기 (S-I14)",
+          (rv.get("error", "").startswith("스케줄 미발화: fireAt=n/a(resident) "), rv.get("end")), (True, "ok"))
+    bm_guard = write_json("guard-resident.json", {"kind": "resident_loop", "trigger": {"kind": "resident.loop", "overrides": []}, "observe": {"window_s": 60},
+                                                  "coexisting": [{"name": "a.X#m", "cron": "*/10 * * * * *", "zone": "UTC", "cron_dialect": "spring", "trigger": "scheduled.hardcoded"}]})
+    rc_g, out_g, err_g, log_g = _resident("observed", bm=bm_guard)
+    check("REQ-542a: 동거 하드코딩 cron 이 창 안이면 기동 전에 실패 (docker run 0회)", ("동거 하드코딩 cron" in (out_g + err_g), any(" run -d " in l for l in log_g)), (True, False))
 
     # ---------- 최종 리뷰 #11: SchemaDb·TestSchema 는 1차 Db 없이 자립 (프로젝트 고유 Db 재사용과 무관) ----------
     solo = _WORK / "solo-src"

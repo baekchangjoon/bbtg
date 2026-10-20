@@ -25,6 +25,16 @@ final class ScheduledLauncher implements AutoCloseable {
     private final Duration allowance;
     private final List<String> args;
     private boolean stopped;
+    private SchemaDb effectDb;
+    private long baseline;
+    private boolean forced;
+
+    /** 상주형(F6a) 관측 대상 — batch-map observe.target 을 옮긴다 (spec §6.3·§8.2). */
+    record Effect(String kind, String table, String predicate, String method, String pathSuffix) {
+        static Effect dbWrite(String table, String predicate) { return new Effect("db_write", table, predicate, null, null); }
+        static Effect wiremock(String method, String pathSuffix) { return new Effect("wiremock", null, null, method, pathSuffix); }
+        String countSql() { return "SELECT COUNT(*) FROM " + table + (predicate == null || predicate.isBlank() ? "" : " WHERE " + predicate); }
+    }
 
     private ScheduledLauncher(String tid, Instant started, Instant fireAt, Duration allowance, List<String> args) {
         this.tid = tid; this.name = BatchLauncher.containerName(tid); this.started = started; this.fireAt = fireAt; this.allowance = allowance; this.args = args;
@@ -152,12 +162,16 @@ final class ScheduledLauncher implements AutoCloseable {
     }
 
     static List<String> dockerCommand(String tid, List<String> appArgs) {
+        return dockerCommand(tid, appArgs, System.getProperty("test.scheduled.service", "scheduled"));
+    }
+
+    static List<String> dockerCommand(String tid, List<String> appArgs, String service) {
         List<String> cmd = new ArrayList<>(BatchLauncher.parseJsonArray(System.getProperty("test.batch.launch-argv",
                 "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\"]")));
         cmd.remove("--rm");                                                                    // 장기 실행: 명시 stop/rm (REQ-116a)
         String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
         cmd.addAll(List.of("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
-                "-e", "JAVA_TOOL_OPTIONS=" + jacoco, System.getProperty("test.scheduled.service", "scheduled")));
+                "-e", "JAVA_TOOL_OPTIONS=" + jacoco, service));
         cmd.addAll(appArgs);
         return cmd;
     }
@@ -178,8 +192,13 @@ final class ScheduledLauncher implements AutoCloseable {
         guardCoexisting(entry, now, allowance.toSeconds() + maxAwait + 30);                    // 실패 시 docker 호출 0회
         Instant fireAt = now.plus(allowance);
         List<String> appArgs = buildArgs(entry, extraArgs, fireAt, allowance);
+        return launch(tid, appArgs, fireAt, allowance, System.getProperty("test.scheduled.service", "scheduled"));
+    }
+
+    /** 컨테이너 기동 + STARTED 기록 (기록 실패 시 정리 후 전파) — start·startResident 공용. 상주형은 fireAt == null. */
+    private static ScheduledLauncher launch(String tid, List<String> appArgs, Instant fireAt, Duration allowance, String service) throws IOException, InterruptedException {
         Instant startedAt = Instant.now();
-        Process p = new ProcessBuilder(dockerCommand(tid, appArgs)).redirectErrorStream(true).start();
+        Process p = new ProcessBuilder(dockerCommand(tid, appArgs, service)).redirectErrorStream(true).start();
         BatchLauncher.TailDrain out = BatchLauncher.TailDrain.start(p.getInputStream());
         boolean exited = p.waitFor(60, TimeUnit.SECONDS);
         if (!exited || p.exitValue() != 0) {
@@ -212,6 +231,87 @@ final class ScheduledLauncher implements AutoCloseable {
     Instant fireAt() { return fireAt; }
     String containerName() { return name; }
 
+    static ScheduledLauncher startResident(String tid, String entryStem, TestSchema schema, Effect target, List<String> extraArgs) throws Exception {
+        return startResident(tid, entryStem, schema.db(), schema.containerJdbcUrl(), target, extraArgs);
+    }
+
+    /** 상주형 기동 (spec §8.1·§8.2): 가드 → 기동 직전 기준값 → 원래 진입점 + 테스트 스키마 URL + batch-map 무력화 인자. 발화 시각 없음. */
+    static ScheduledLauncher startResident(String tid, String entryStem, SchemaDb db, String containerJdbcUrl, Effect target, List<String> extraArgs) throws Exception {
+        Map<String, Object> entry = entry(entryStem);
+        Duration allowance = effectiveAllowance(Duration.ofSeconds(10));
+        Instant now = now();
+        guardCoexisting(entry, now, allowance.toSeconds() + residentWindow(entry) + 30);    // 실패 시 docker 호출 0회
+        long base = countEffect(db, target, tid);
+        List<String> extra = new ArrayList<>(extraArgs);
+        extra.add("--spring.datasource.url=" + containerJdbcUrl);
+        Object svc = MiniJson.map(entry.get("trigger")).get("service");
+        ScheduledLauncher l = launch(tid, buildArgs(entry, extra, now, allowance), null, allowance,
+                svc == null ? System.getProperty("test.scheduled.service", "scheduled") : MiniJson.str(svc));
+        l.effectDb = db;
+        l.baseline = base;
+        return l;
+    }
+
+    static long residentWindow(Map<String, Object> entry) {
+        Object w = MiniJson.map(entry.get("observe")).get("window_s");
+        return w == null ? 60 : (long) Double.parseDouble(MiniJson.str(w));
+    }
+
+    long baseline() { return baseline; }
+
+    long effectCount(Effect target) throws Exception { return countEffect(effectDb, target, tid); }
+
+    static long countEffect(SchemaDb db, Effect t, String tid) throws Exception {
+        return "wiremock".equals(t.kind()) ? wiremockCount(t.method() == null ? "ANY" : t.method(), "/t/" + tid + "/.*") : db.count(t.countSql());
+    }
+
+    /** WireMock /__admin/requests/count (urlPathPattern) — 생성 테스트의 WireMockStubs 에 기대지 않는 자체 구현. */
+    static long wiremockCount(String method, String urlPathPattern) throws IOException, InterruptedException {
+        String body = "{\"method\":\"" + method + "\",\"urlPathPattern\":\"" + urlPathPattern + "\"}";
+        java.net.http.HttpResponse<String> r = java.net.http.HttpClient.newHttpClient().send(
+                java.net.http.HttpRequest.newBuilder(java.net.URI.create(System.getProperty("test.wiremock.url", "http://localhost:9091") + "/__admin/requests/count"))
+                        .header("Content-Type", "application/json").POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString());
+        Matcher m = Pattern.compile("\"count\"\\s*:\\s*(\\d+)").matcher(r.body());
+        if (r.statusCode() != 200 || !m.find()) throw new AssertionError("WireMock 요청 수 조회 실패 status=" + r.statusCode());
+        return Long.parseLong(m.group(1));
+    }
+
+    /** 500ms 마다 컨테이너 상태 → 효과 수. 기준값 + n 이상이면 반환, 컨테이너가 먼저 끝나면 즉시 실패, 시한(allowance + window) 초과도 실패 (spec §8.2). */
+    long awaitEffect(Effect target, long minEffects, Duration window) throws Exception {
+        Instant deadline = Instant.now().plus(allowance).plus(window);
+        long seen = baseline;
+        while (Instant.now().isBefore(deadline)) {
+            String state = containerState();
+            if (!state.startsWith("running")) {
+                String code = state.contains(" ") ? state.substring(state.lastIndexOf(' ') + 1) : "?";
+                String tail = logTail(50);
+                stop();
+                throw new AssertionError("SUT exited before effect (exit " + code + "): " + BatchLauncher.redact(tail));
+            }
+            seen = countEffect(effectDb, target, tid);
+            if (seen >= baseline + minEffects) return seen;
+            Thread.sleep(500);
+        }
+        stop();
+        throw new AssertionError("resident effect not observed within " + window.toSeconds() + "s (allowance " + allowance.toSeconds() + "s): observed=" + (seen - baseline));
+    }
+
+    /** docker inspect → "<Status> <ExitCode>" (예: "running 0", "exited 137"). 조회 실패면 그 출력 그대로. */
+    String containerState() throws IOException, InterruptedException {
+        Process p = new ProcessBuilder(BatchLauncher.dockerBinary(), "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", name).redirectErrorStream(true).start();
+        BatchLauncher.TailDrain d = BatchLauncher.TailDrain.start(p.getInputStream());
+        if (!p.waitFor(30, TimeUnit.SECONDS)) p.destroyForcibly();
+        return d.joinTail().trim();
+    }
+
+    String logTail(int lines) throws IOException, InterruptedException {
+        Process p = new ProcessBuilder(BatchLauncher.dockerBinary(), "logs", "--tail", String.valueOf(lines), name).redirectErrorStream(true).start();
+        BatchLauncher.TailDrain d = BatchLauncher.TailDrain.start(p.getInputStream());
+        if (!p.waitFor(30, TimeUnit.SECONDS)) p.destroyForcibly();
+        return d.joinTail();
+    }
+
     /** countSql 결과가 expected 가 될 때까지 500ms 폴링. 타임아웃이면 stop() 후 미발화 진단 메시지로 실패 (REQ-115). */
     void awaitDb(SchemaDb db, String countSql, long expected, Duration timeout) throws Exception {
         Instant deadline = Instant.now().plus(timeout);
@@ -221,7 +321,7 @@ final class ScheduledLauncher implements AutoCloseable {
         }
         String startedLine = startedSeconds();
         stop();
-        throw new AssertionError("스케줄 미발화: fireAt=" + fireAt + " allowance=" + allowance.toSeconds() + "s timeout=" + timeout.toSeconds() + "s"
+        throw new AssertionError("스케줄 미발화: fireAt=" + (fireAt == null ? "n/a(resident)" : fireAt) + " allowance=" + allowance.toSeconds() + "s timeout=" + timeout.toSeconds() + "s"
                 + (startedLine == null ? " (기동 로그 없음 — 컨테이너 로그 확인)"
                         : " — 실측 기동 " + startedLine + "s > allowance 이면 allowance 를 ≥ " + (long) Math.ceil(Double.parseDouble(startedLine) * 2) + "s 로")
                 + " — 또는 주입 경로를 사용");
@@ -257,7 +357,7 @@ final class ScheduledLauncher implements AutoCloseable {
         }
     }
 
-    /** docker stop -t 10 → rm -f. 두 번째 호출은 아무것도 하지 않는다 (REQ-116c). */
+    /** docker stop -t 10 → inspect(forced 판정) → rm -f(실패 시 1회 재시도, 그래도 남으면 leak). 두 번째 호출은 아무것도 하지 않는다 (REQ-116c). */
     void stop() throws IOException, InterruptedException {
         if (stopped) return;
         stopped = true;
@@ -265,8 +365,10 @@ final class ScheduledLauncher implements AutoCloseable {
         BatchLauncher.TailDrain sd = BatchLauncher.TailDrain.start(s.getInputStream());
         if (!s.waitFor(40, TimeUnit.SECONDS)) s.destroyForcibly();
         sd.joinTail();
+        forced = containerState().endsWith(" 137");                                             // SIGTERM 유예 초과 → SIGKILL (spec §11)
         String rm = BatchLauncher.dockerRemove(name);
-        BatchLauncher.writeRunRecord(tid, args, 0, started, Instant.now(), BatchLauncher.redact(rm == null ? "" : rm), rm == null ? "STOPPED" : "TIMEOUT");   // rm 실패는 기록 — 누수 게이트가 잔존을 다시 확인
+        if (rm != null) rm = BatchLauncher.dockerRemove(name);                                  // 1회 재시도 — 그래도 남으면 leak
+        BatchLauncher.writeRunRecord(tid, args, 0, started, Instant.now(), BatchLauncher.redact(rm == null ? "" : rm), rm == null ? "STOPPED" : "TIMEOUT", forced, rm != null);   // rm 실패는 기록 — 누수 게이트가 잔존을 다시 확인
     }
 
     @Override public void close() throws IOException, InterruptedException { stop(); }
