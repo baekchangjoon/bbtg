@@ -1,0 +1,37 @@
+services:
+  db:
+    image: mysql:8
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--max-connections=300", "--default-time-zone=+00:00"]
+    environment: { MYSQL_ROOT_PASSWORD: root_pass, MYSQL_DATABASE: "residentdb", MYSQL_USER: "resident_user", MYSQL_PASSWORD: "resident_pass" }
+    ports: ["13307:3306"]
+    volumes: ["./init-db:/docker-entrypoint-initdb.d:ro"]
+    healthcheck: { test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uresident_user", "-president_pass"], interval: 3s, timeout: 3s, retries: 60 }
+  wiremock:
+    image: wiremock/wiremock:3.5.4
+    ports: ["9091:8080"]
+  scheduled:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    profiles: [scheduled]
+    restart: "no"
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      TZ: UTC
+      SPRING_DATASOURCE_URL: "jdbc:mysql://db:3306/residentdb?connectionTimeZone=UTC"
+      SPRING_DATASOURCE_USERNAME: "resident_user"
+      SPRING_DATASOURCE_PASSWORD: "resident_pass"
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}
+    volumes: ["./jacoco-agent:/jacoco", "./jacoco-output:/jacoco-output"]
+    entrypoint: ["java", "-jar", "/app/app.jar"]
+  scheduled-inject:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    profiles: [scheduled]
+    restart: "no"
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      TZ: UTC
+      SPRING_DATASOURCE_URL: "jdbc:mysql://db:3306/residentdb?connectionTimeZone=UTC"
+      SPRING_DATASOURCE_USERNAME: "resident_user"
+      SPRING_DATASOURCE_PASSWORD: "resident_pass"
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}
+    volumes: ["./jacoco-agent:/jacoco", "./jacoco-output:/jacoco-output", "./bbtg-override:/bbtg:ro"]
+    entrypoint: ["java", "-cp", "/app/app.jar", "-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib", "org.springframework.boot.loader.launch.PropertiesLauncher"]
