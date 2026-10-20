@@ -1695,6 +1695,8 @@ check("REQ-502c(fix#9): trigger 없음·알 수 없는 trigger 의 scheduled_met
        for e in ({"kind": "scheduled_method"}, {"kind": "scheduled_method", "trigger_kind": "quartz.ram"})], [("unknown", "form_unknown")] * 2)
 check("REQ-524a(fix#10): overlay_content — 값 이스케이프(\\ # = : 개행)와 비 ASCII 는 \\uXXXX",
       _cfg.overlay_content("k=old\n", {"k": "a\\b #c=d:e\nf", "n": "é"}), "k=a\\\\b \\#c\\=d\\:e\\nf\nn=\\u00e9\n")
+check("REQ-524a(N1): 비 BMP 문자는 UTF-16 서로게이트 쌍 \\ud83d\\ude00 로 쓴다",
+      _cfg.overlay_content("k=old\n", {"k": "\U0001F600"}), "k=\\ud83d\\ude00\n")
 check("REQ-524a(fix#10): overlay_content — 선두 공백 이스케이프, 원본 연속 줄 제거, ':' 구분자 키 교체",
       _cfg.overlay_content("k : old \\\n  more\nz=1\n", {"k": " v"}), "k=\\ v\nz=1\n")
 _ov = _tmp_app({"src/main/resources/keep.txt": ""})

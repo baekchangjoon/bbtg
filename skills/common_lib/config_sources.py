@@ -183,6 +183,15 @@ def entry_reasons(index: dict, origins, ovs: list) -> list:
     return out
 
 
+def _uescape(ch: str) -> str:
+    """한 문자를 \\uXXXX 로 — BMP 밖은 UTF-16 서로게이트 쌍 두 개(Properties.load 가 읽는 형태)."""
+    cp = ord(ch)
+    if cp > 0xFFFF:
+        cp -= 0x10000
+        return "\\u%04x\\u%04x" % (0xD800 + (cp >> 10), 0xDC00 + (cp & 0x3FF))
+    return "\\u%04x" % cp
+
+
 def _escape(text: str, key: bool = False) -> str:
     r"""Properties.store 규칙: \ 와 제어 문자, # ! = : 를 이스케이프하고 비 ASCII 는 \uXXXX. 선두 공백(키는 모든 공백)은 \ 로 이스케이프."""
     out = []
@@ -196,7 +205,7 @@ def _escape(text: str, key: bool = False) -> str:
         elif ch == " " and (key or i == 0):
             out.append("\\ ")
         elif ord(ch) > 126 or ord(ch) < 32:
-            out.append("\\u%04x" % ord(ch))
+            out.append(_uescape(ch))
         else:
             out.append(ch)
     return "".join(out)
@@ -230,7 +239,7 @@ def overlay_content(src_text: str, kv: dict) -> str:
                 out.append(line)
         i += 1
     out += ["%s=%s" % (_escape(k, True), _escape(v)) for k, v in kv.items() if k not in seen]
-    return re.sub(r"[^\x00-\x7e]", lambda c: "\\u%04x" % ord(c.group(0)), "\n".join(out) + "\n")
+    return re.sub(r"[^\x00-\x7e]", lambda c: _uescape(c.group(0)), "\n".join(out) + "\n")
 
 
 def overlay_files(overrides, values: dict, project_dir) -> dict:
