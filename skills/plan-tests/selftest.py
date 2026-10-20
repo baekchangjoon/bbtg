@@ -1263,6 +1263,47 @@ check("C18: plan-tests 잘못된 kind", _plan_rc(["--entry-kind", "dbjob", "--ba
 check("C18: plan-tests dbjob 은 --batch-map 필수", _plan_rc(["--entry-kind", "dbjob"]), 2)
 
 
+# ─── 4a resident_loop 계획 (REQ-505b, 532b) + 미지원 건너뜀 (REQ-503c) ───
+_rbm = {"kind": "resident_loop", "name": "a.HeartbeatRunner#run", "start_method": {"class": "a.HeartbeatRunner", "method": "run"},
+        "observe": {"target": {"kind": "db_write", "table": "heartbeat", "access": "insert", "predicate": None}, "window_s": 60, "min_effects": 1},
+        "loop": {"period": {"source": {"key": "app.heartbeat.period-ms", "default": "120000"}, "literal_ms": None}},
+        "cohabitants": [{"name": "a.Cleanup#purge", "controllable": True}], "cohabitants_uncontrolled": ["a.Outbox#start"]}
+_rc, _rn = pt.build_scheduled_plan(_rbm)
+check("REQ-505b: resident_loop → happyPath_<m>_observed + periodShrink_<m>_twice", [c["id"] for c in _rc], ["happyPath_run_observed", "periodShrink_run_twice"])
+check("REQ-532b: 관측 대상·주기 축소 값·동거 무력화 사후 단언", (_rc[0]["expected"]["await_effect"]["table"], _rc[1]["expected"]["period_override"],
+      _rc[1]["expected"]["min_effects"], _rc[0]["expected"]["coexisting_effect_zero"]), ("heartbeat", "--app.heartbeat.period-ms=15000", 2, ["a.Cleanup#purge"]))
+_short = pt.build_scheduled_plan(dict(_rbm, loop={"period": {"source": {"key": "app.heartbeat.period-ms", "default": "5000"}, "literal_ms": None}}))
+check("REQ-532b: 기본 주기 ≤ 관측 창이면 주기 축소 케이스를 만들지 않는다 — 재정의 없이도 2회라 실패할 수 없음 (S-I3)",
+      ([c["id"] for c in _short[0]], "periodShrink 생략" in _short[1]), (["happyPath_run_observed"], True))
+_unit = pt.build_scheduled_plan(dict(_rbm, loop={"period": {"source": {"key": "app.heartbeat.period", "default": "120", "unit": "SECONDS"}, "literal_ms": None}}))
+check("REQ-532b: 주기 단위가 ms 가 아니면 주기 축소 케이스를 만들지 않는다 (Task 9 note)",
+      ([c["id"] for c in _unit[0]], "periodShrink 생략" in _unit[1]), (["happyPath_run_observed"], True))
+check("REQ-532b: 축소 값 < 기본 주기", int(_rc[1]["expected"]["period_override"].split("=")[1]) < 120000, True)
+_xml_bm = {"kind": "batch_job", "name": "archiveJob",
+           "source_file": str(_SKILL_DIR.parent.parent / "tests/spring-batch-plain/src/main/resources/jobs/archive-job.xml"),
+           "steps": [{"name": "archiveStep", "type": "tasklet", "tasklet": {"class": "com.example.plain.tasklet.ArchiveTasklet", "start_method": "execute"}}]}
+check("REQ-510b: XML Job(F2) source_file → 형제 src/main/java 의 tasklet 을 focal 로 (sys.exit 없음 — S-I1)", pt._batch_focal(_xml_bm),
+      (str(_SKILL_DIR.parent.parent / "tests/spring-batch-plain/src/main/java/com/example/plain/tasklet/ArchiveTasklet.java"), "execute"))
+check("REQ-505b: 주기 하드코딩 → 주기 축소 케이스 없음", [c["id"] for c in pt.build_scheduled_plan(dict(_rbm, loop={"period": {"source": None, "literal_ms": 2000}}))[0]],
+      ["happyPath_run_observed"])
+import json as _pj, subprocess as _psp  # noqa: E402
+_ud = Path(tempfile.mkdtemp())
+(_ud / "fixed.json").write_text(_pj.dumps({"kind": "batch_job", "name": "fixedMain", "generation": "unsupported", "generation_reasons": ["trigger_unavailable: x"]}), encoding="utf-8")
+_up = _psp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "batch", "--batch-map", str(_ud / "fixed.json"), "--output", str(_ud / "plan")], capture_output=True, text=True)
+_uj = _pj.loads(_up.stdout) if _up.stdout.strip().startswith("{") else {}
+check("REQ-503c: unsupported 진입점 → 케이스 없이 건너뜀 목록·사유 출력 (exit 0)", (_up.returncode, _uj.get("test_cases"), _uj.get("skipped")),
+      (0, [], [{"name": "fixedMain", "reasons": ["trigger_unavailable: x"]}]))
+# S-I1: 실제 F2 archiveJob batch-map 으로 CLI 경로 (sys.exit 없이 focal 해석)
+_ab = Path(tempfile.mkdtemp())
+_ibp = _psp.run([sys.executable, str(_SKILL_DIR.parent / "inspect-batch" / "cli.py"), "--path", str(_SKILL_DIR.parent.parent / "tests/spring-batch-plain"),
+                 "--job", "archiveJob", "--output", str(_ab / "bm")], capture_output=True, text=True)
+_abm = sorted((_ab / "bm").glob("*.json"))
+_ap = _psp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "batch", "--batch-map", str(_abm[0]), "--output", str(_ab / "plan")],
+               capture_output=True, text=True) if _abm else None
+check("REQ-510b: plan-tests --entry-kind batch 가 F2 archiveJob batch-map 에서 종료하지 않는다 (S-I1)",
+      (_ibp.returncode, _ap.returncode if _ap else None, "src/main/java 를 찾을 수 없습니다" in (_ap.stderr if _ap else "")), (0, 0, False))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

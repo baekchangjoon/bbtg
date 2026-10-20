@@ -429,6 +429,18 @@ check("REQ-366b: CLI 출력 dbjob_correlation.mode == instance_id", (_dj_proc.re
 
 
 
+import json  # noqa: E402
+check("REQ-505b: resident 파싱·stem", (dtd.parse_entry_arg("resident com.example.resident.loop.HeartbeatRunner#run"),
+      dtd.entry_artifact_stem("resident", "com.example.resident.loop.HeartbeatRunner#run")),
+      (("resident", "com.example.resident.loop.HeartbeatRunner#run"), "heartbeat-runner-run"))
+_rgd = Path(tempfile.mkdtemp())
+(_rgd / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+(_rgd / ".bbtg/artifacts/batch-map/heartbeat-runner-run.json").write_text(json.dumps({"kind": "resident_loop", "observe": {
+    "target": {"kind": "db_write", "table": "outbox", "access": "update", "predicate": "status = 'SENT'"}}}), encoding="utf-8")
+_rg = dtd.resident_observe_guidance("resident com.example.resident.loop.HeartbeatRunner#run", str(_rgd))
+check("REQ-505b: resident 관측 대상 테이블에 기준 데이터 규칙", (_rg["target"]["table"], "status = 'SENT'" in _rg["rule"]), ("outbox", True))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

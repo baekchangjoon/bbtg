@@ -559,6 +559,16 @@ def test_req366a_dbjob_entry_query():
         check("C18", "scan 음성 %s → ValueError" % bad, raised)
 
 
+_rrecs = [{"java_class": type("C", (), {"name": "HeartbeatRunnerRunScheduledBlackBoxTest"})(), "path": "x", "source": ""}]
+_rq = cli.build_entry_query("resident com.example.resident.loop.HeartbeatRunner#run", _rrecs, {"blackbox": None})
+check("REQ-505b", "resident 질의 → <Class><Method>ScheduledBlackBoxTest 일치", [x["class"] for x in _rq["existing"]] == ["HeartbeatRunnerRunScheduledBlackBoxTest"],
+      str(_rq["existing"]))
+_brecs = [{"java_class": type("C", (), {"name": "SettleBatchBlackBoxTest"})(), "path": "x",
+           "source": 'BatchLauncher.launch(tid, List.of("com.example.plain.SettleMain", "settle", "bbtg.tid=" + tid), Duration.ofMinutes(3));'}]
+_bq = cli.build_entry_query("batch settle", _brecs, {"blackbox": None})
+check("REQ-551a", "F2 batch 질의 → <Name>BatchBlackBoxTest 클래스명 일치 (#19)", [x["class"] for x in _bq["existing"]] == ["SettleBatchBlackBoxTest"], str(_bq["existing"]))
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:

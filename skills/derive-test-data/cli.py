@@ -571,7 +571,7 @@ def run_scan(directory: str, extra_args: list, save_artifact: bool = False,
     sys.exit(result.returncode)
 
 
-_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|quartz|listener|dbjob)\s+(\S+)$")
+_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|resident|quartz|listener|dbjob)\s+(\S+)$")
 
 
 def parse_entry_arg(entry: str) -> tuple:
@@ -580,7 +580,7 @@ def parse_entry_arg(entry: str) -> tuple:
     if not m:
         raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>" | "listener <FQN#method>" | "dbjob <lib>:<id>"')
     kind, name = m.group(1), m.group(2)
-    if kind in ("scheduled", "listener") and not re.match(r"^[\w.$]+#\w+$", name):
+    if kind in ("scheduled", "resident", "listener") and not re.match(r"^[\w.$]+#\w+$", name):
         raise ValueError('--entry 형식: "%s <FQN#method>" (예: %s com.example.SettleScheduler#settleDaily)' % (kind, kind))
     if kind == "dbjob" and not re.match(r"^[a-z0-9_]+:[\w.:-]+$", name):
         raise ValueError('--entry 형식: "dbjob <lib>:<id>" (예: dbjob jobrunr:settle-daily)')
@@ -591,7 +591,7 @@ def parse_entry_arg(entry: str) -> tuple:
 
 def entry_artifact_stem(kind: str, name: str) -> str:
     """inspect-batch 가 저장하는 file_stem 규칙으로 dependency-map 산출물 파일명을 유도한다 (scheduled/quartz)."""
-    if kind == "scheduled":
+    if kind in ("scheduled", "resident"):
         cls, method = name.rsplit("#", 1)
         return scheduled_file_stem(cls, method)
     if kind == "listener":
@@ -604,6 +604,26 @@ def entry_artifact_stem(kind: str, name: str) -> str:
         lib, job_id = name.split(":", 1)
         return dbjob_file_stem(lib, job_id)
     return re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+
+
+def resident_observe_guidance(entry: str, project_root: str) -> dict:
+    """상주형(F6a) 관측 대상 테이블의 기준 데이터 규칙 (spec §5.2): 기동 직전 기준값과 비교하므로 setup 은 대상 조건을 만족하지 않는 상태로 둔다."""
+    kind, name = parse_entry_arg(entry)
+    stem = entry_artifact_stem(kind, name)
+    path = Path(project_root) / ".bbtg" / "artifacts" / "batch-map" / (stem + ".json")
+    target = {}
+    if path.is_file():
+        try:
+            target = (json.loads(path.read_text(encoding="utf-8")).get("observe") or {}).get("target") or {}
+        except (OSError, ValueError):
+            target = {}
+    if target.get("kind") == "db_write" and target.get("access") == "update":
+        rule = "%s 에 갱신 대상 행을 setup 으로 넣되 '%s' 를 만족하지 않게 둔다 (효과 = 그 조건을 만족하는 행 수 증가)" % (target.get("table"), target.get("predicate"))
+    elif target.get("kind") == "db_write":
+        rule = "%s 는 비워 두거나 기준 행만 둔다 (효과 = INSERT 행 수 증가, 기동 직전 기준값과 비교)" % target.get("table")
+    else:
+        rule = "WireMock /t/<tid>/ 스텁만 등록한다 (효과 = 요청 수 증가)"
+    return {"entry": name, "batch_map": str(path), "target": target, "rule": rule}
 
 
 def listener_correlation_guidance(entry: str, project_root: str) -> dict:
@@ -742,6 +762,8 @@ def main():
             entry_kind_name = parse_entry_arg(args.entry)
             if entry_kind_name[0] in ("listener", "dbjob"):
                 entry_extra = {"%s_correlation" % entry_kind_name[0]: listener_correlation_guidance(args.entry, os.path.abspath(args.project_root))}
+            if entry_kind_name[0] == "resident":
+                entry_extra = {"resident_observe": resident_observe_guidance(args.entry, os.path.abspath(args.project_root))}
             if not args.dependency_map:
                 args.dependency_map = resolve_entry_artifact(args.entry, os.path.abspath(args.project_root))
         except ValueError as exc:

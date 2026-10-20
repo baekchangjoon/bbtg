@@ -1598,7 +1598,7 @@ def parse_endpoint_arg(value: str) -> tuple:
     return None, canonical_path(value)
 
 
-_ENTRY_RE = re.compile(r"^(batch|runner|scheduled|quartz|listener|dbjob)\s+(\S+)$")
+_ENTRY_RE = re.compile(r"^(batch|runner|scheduled|resident|quartz|listener|dbjob)\s+(\S+)$")
 
 
 def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
@@ -1609,15 +1609,16 @@ def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
     """
     m = _ENTRY_RE.match(entry_arg.strip())
     if not m:
-        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>" | "listener <FQN#method>" | "dbjob <lib>:<id>"')
+        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "resident <FQN#method>" | "quartz <group.name>" | "listener <FQN#method>" | "dbjob <lib>:<id>"')
     kind, name = m.group(1), m.group(2)
-    class_name_match = kind in ("scheduled", "quartz", "listener", "dbjob")
-    if kind in ("scheduled", "listener"):    # "scheduled|listener com.example.X#method"
+    class_name_match = kind in ("scheduled", "resident", "quartz", "listener", "dbjob")
+    batch_class = None
+    if kind in ("scheduled", "resident", "listener"):    # "scheduled|listener com.example.X#method"
         if "#" not in name:
             raise ValueError('--entry 형식: "%s <FQN#method>" (예: %s com.example.SettleScheduler#settleDaily)' % (kind, kind))
         cls, method = name.rsplit("#", 1)
         simple = cls.rsplit(".", 1)[-1]
-        suffix = "ScheduledBlackBoxTest" if kind == "scheduled" else "ListenerBlackBoxTest"
+        suffix = "ListenerBlackBoxTest" if kind == "listener" else "ScheduledBlackBoxTest"
         patterns = [re.compile(r"\b%s\b" % re.escape(simple + method[:1].upper() + method[1:] + suffix))]
     elif kind == "dbjob":                # "dbjob <lib>:<id>" → <pascal_name>DbJobBlackBoxTest (inspect-batch 와 같은 dbjob_pascal_name)
         if not re.match(r"^[a-z0-9_]+:[\w.:-]+$", name):
@@ -1632,6 +1633,8 @@ def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
         patterns = [re.compile(r"\b%s%sQuartzBlackBoxTest\b" % (group[:1].upper() + group[1:], jname[:1].upper() + jname[1:]))]
     elif kind == "batch":                # Job 이름 뒤에 식별자 문자가 이어지면 다른 Job (settle ≠ settlementJob)
         patterns = [re.compile(r'spring\.batch\.job\.name=%s(?![\w.-])' % re.escape(name))]
+        # 4a F2: 테스트에 --spring.batch.job.name 이 없으므로 클래스명 <Name>BatchBlackBoxTest 도 인정한다 (#19)
+        batch_class = re.compile(r"\b%sBatchBlackBoxTest\b" % re.escape(name[:1].upper() + name[1:]))
     else:                                # Runner 는 단어 경계 일치 (Purge ≠ PurgeRunner). FQN 이면 FQN 과 단순 이름 둘 다
         names = [name] + ([name.rsplit(".", 1)[1]] if "." in name else [])
         patterns = [re.compile(r'\b%s\b' % re.escape(n)) for n in names]
@@ -1643,7 +1646,7 @@ def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
                 continue
         elif "BatchLauncher.launch(" not in src:
             continue
-        if class_name_match or any(p.search(src) for p in patterns):
+        if class_name_match or any(p.search(src) for p in patterns) or (batch_class is not None and batch_class.search(rec["java_class"].name)):
             existing.append({"class": rec["java_class"].name, "path": rec["path"], "entry": entry_arg.strip(),
                              "signatures": sorted(set(re.findall(r'"(--?[\w.]+=[^"]*)"', src)))})
     bb = conventions.get("blackbox")

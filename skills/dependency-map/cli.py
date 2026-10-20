@@ -1307,7 +1307,7 @@ def _render_scheduled_io(lines: list, batch_map: dict):
     tabs = ((batch_map or {}).get("parallel_safety") or {}).get("tables") or []
     if not tabs:
         return
-    label = "Quartz" if (batch_map or {}).get("kind") == "quartz_job" else "Scheduled"
+    label = {"quartz_job": "Quartz", "resident_loop": "Resident"}.get((batch_map or {}).get("kind"), "Scheduled")
     lines.append(f"**[{label}] 접근 테이블 (batch-map parallel_safety)**\n")
     lines.append("```")
     lines.append(f"[{label}] {(batch_map or {}).get('name', '?')}")
@@ -1400,7 +1400,8 @@ def generate_markdown(class_name: str, package: str, fqn: str,
         kind_label = {"runner": "단발 Runner", "listener": "[Listener] 메시지 리스너",
                       "dbjob": "[DbJob] DB 스케줄러 잡"}.get(entry_kind, "배치 Job")
         if entry_kind == "scheduled":    # 2차: 루트 라벨 [Scheduled]/[Quartz]
-            kind_label = "[Quartz] Quartz Job" if (batch_map or {}).get("kind") == "quartz_job" else "[Scheduled] @Scheduled 메서드"
+            bkind = (batch_map or {}).get("kind")
+            kind_label = {"quartz_job": "[Quartz] Quartz Job", "resident_loop": "[Resident] 시작 시 루프"}.get(bkind, "[Scheduled] @Scheduled 메서드")
         lines.append(f"- 진입점: **{kind_label} `{class_name}`** (Step: {_batch_step_summary(batch_map)})")
         lines.append(f"- 시작 클래스: `{fqn}`")
         lines.append("")

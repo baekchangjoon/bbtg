@@ -1246,11 +1246,9 @@ def _batch_focal(bm: dict):
 
     소스 파일은 FQN 으로 src/main/java 아래에서 찾는다.
     """
-    src_root = Path(bm["source_file"]).resolve()
-    while src_root.name != "java" or src_root.parent.name != "main":
-        if src_root.parent == src_root:
-            sys.exit("[plan-tests] batch-map source_file 에서 src/main/java 를 찾을 수 없습니다: %s" % bm["source_file"])
-        src_root = src_root.parent
+    src_root = _src_java_root(bm["source_file"])
+    if src_root is None:
+        sys.exit("[plan-tests] batch-map source_file 에서 src/main/java 를 찾을 수 없습니다: %s" % bm["source_file"])
     cands = []
     if bm.get("kind") == "runner":
         runner = bm.get("runner") or {}
@@ -1810,7 +1808,7 @@ def _emit_framework_only_plan(bm: dict, args) -> None:
         "cross_check_warnings": warnings}, ensure_ascii=False, indent=2))
 
 
-SCHEDULED_KINDS = ("scheduled_method", "quartz_job")
+SCHEDULED_KINDS = ("scheduled_method", "quartz_job", "resident_loop")
 
 
 _EXTERNAL_SUFFIX_RE = re.compile(r"(Client|Gateway|Api|Adapter)$")
@@ -1885,12 +1883,81 @@ def _event_publishes(external_calls) -> list:
     return out
 
 
+def _target_text(t: dict) -> str:
+    if (t or {}).get("kind") == "wiremock":
+        return "wiremock %s %s%s" % (t.get("method"), t.get("url_property"), t.get("path_suffix") or "")
+    return "%s%s" % ((t or {}).get("table"), (" WHERE " + t["predicate"]) if (t or {}).get("predicate") else "")
+
+
+def _ms(value):
+    try:
+        return int(str(value).strip().rstrip("Ll"))
+    except (TypeError, ValueError):
+        return None
+
+
+def build_resident_plan(bm: dict) -> tuple:
+    """상주형(F6a) 진입점 (spec §5.2·§8.2): 발화 시각 대신 observe.target·min_effects 축. 주기 키가 있으면 주기 축소 케이스."""
+    obs = bm.get("observe") or {}
+    target = obs.get("target") or {}
+    window, need = int(obs.get("window_s") or 60), int(obs.get("min_effects") or 1)
+    method = (bm.get("start_method") or {}).get("method") or "run"
+    short = re.sub(r"\W+", "_", method).strip("_")
+    disabled = [c["name"] for c in bm.get("cohabitants") or [] if c.get("controllable")]
+    uncontrolled = list(bm.get("cohabitants_uncontrolled") or [])
+    cases = [{"id": "happyPath_%s_observed" % short, "prefix": "happyPath", "path": "property", "param": None,
+              "condition": "TestSchema → startResident → awaitEffect(%s ≥ %d, %ds)" % (_target_text(target), need, window),
+              "expected": {"await_effect": target, "min_effects": need, "window_s": window, "base_schema_unchanged": True,
+                           "coexisting_effect_zero": disabled, "uncontrolled": uncontrolled},
+              "source": "batch-map (resident_loop)"}]
+    period = ((bm.get("loop") or {}).get("period") or {}).get("source")
+    skip_note = ""
+    if period:
+        default_ms = _ms(period.get("default"))
+        if period.get("unit") and str(period["unit"]).upper() != "MILLISECONDS":
+            skip_note = "; periodShrink 생략: 주기 단위 %s 가 ms 가 아니라 축소 값을 ms 로 줄 수 없음" % period["unit"]
+        elif default_ms is None or default_ms <= window * 1000:   # S-I3: 재정의 없이도 2회가 나오면 이 케이스는 실패할 수 없다
+            skip_note = "; periodShrink 생략: 기본 주기 %s ms 가 관측 창 %d ms 이하이거나 알 수 없음" % (default_ms, window * 1000)
+        else:
+            shrink = "--%s=%d" % (period["key"], window * 1000 // 4)
+            cases.append({"id": "periodShrink_%s_twice" % short, "prefix": "periodShrink", "path": "property", "param": None,
+                          "condition": "%s → awaitEffect(%s ≥ 2, %ds)" % (shrink, _target_text(target), window),
+                          "expected": {"await_effect": target, "min_effects": 2, "window_s": window, "period_override": shrink,
+                                       "coexisting_effect_zero": disabled},
+                          "source": "batch-map (resident_loop)"})
+    note = "resident_loop: observe.target=%s; 무력화 불가 동거=%s%s" % (_target_text(target), ", ".join(uncontrolled) or "없음", skip_note)
+    return cases, note
+
+
+def _src_java_root(source_file: str):
+    """source_file 의 조상에서 src/main/java 를 찾는다. XML Job(F2)은 source_file 이 src/main/resources/… 이므로 형제 java 디렉터리를 쓴다 (S-I1)."""
+    p = Path(source_file).resolve()
+    for anc in [p] + list(p.parents):
+        if anc.name == "java" and anc.parent.name == "main":
+            return anc
+        if anc.name == "main" and anc.parent.name == "src" and (anc / "java").is_dir():
+            return anc / "java"
+    return None
+
+
+def _skip_unsupported(bm: dict) -> bool:
+    """REQ-503c: generation=unsupported 진입점은 케이스를 만들지 않고 건너뜀 목록·사유를 출력한다."""
+    if bm.get("generation") != "unsupported":
+        return False
+    print(json.dumps({"class": bm.get("pascal_name") or bm.get("name"), "test_cases": [],
+                      "skipped": [{"name": bm.get("name"), "reasons": list(bm.get("generation_reasons") or [])}],
+                      "summary": {"total": 0}, "note": "generation=unsupported — 테스트를 생성하지 않는다"}, ensure_ascii=False, indent=2))
+    return True
+
+
 def build_scheduled_plan(bm: dict, external_calls=None) -> tuple:
     """스케줄/Quartz 진입점 케이스 (spec §4.6). 반환 (test_cases, note).
 
     external_calls: find-external-calls 산출물(선택). KafkaTemplate event_publish 가 있으면 scheduledPublish_<method> 를 만들고,
     RabbitTemplate 이면 케이스 없이 note "관측 미지원 — DB 단언만" 을 남긴다 (spec §6, REQ-252a/d).
     """
+    if bm.get("kind") == "resident_loop":
+        return build_resident_plan(bm)
     t = bm.get("trigger") or {}
     paths = list(t.get("paths") or [])
     if not paths:
@@ -2263,14 +2330,18 @@ def main():
             parser.error("--entry-kind scheduled 에는 --batch-map 이 필요합니다")
         scheduled_map = json.loads(Path(args.batch_map).read_text(encoding="utf-8"))
         if scheduled_map.get("kind") not in SCHEDULED_KINDS:
-            parser.error("--entry-kind scheduled 에는 kind 가 scheduled_method|quartz_job 인 batch-map 이 필요합니다 (got %s)"
+            parser.error("--entry-kind scheduled 에는 kind 가 scheduled_method|quartz_job|resident_loop 인 batch-map 이 필요합니다 (got %s)"
                          % scheduled_map.get("kind"))
+        if _skip_unsupported(scheduled_map):
+            return
         _emit_scheduled_plan(scheduled_map, args)
         return
     if args.entry_kind == "batch":
         if not args.batch_map:
             parser.error("--entry-kind batch 에는 --batch-map 이 필요합니다")
         batch_map = json.loads(Path(args.batch_map).read_text(encoding="utf-8"))
+        if _skip_unsupported(batch_map):
+            return
         file_path, method_name = _batch_focal(batch_map)
         if file_path is None:
             _emit_framework_only_plan(batch_map, args)

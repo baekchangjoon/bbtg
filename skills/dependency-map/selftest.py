@@ -271,6 +271,19 @@ check("REQ-365a: NotifyService.notify → NotificationMapper 도달", ("NotifySe
 check("REQ-365a: 루트 라벨 [DbJob] (≠ [Listener]/[Scheduled])", ("[DbJob]" in _dmd_text, "[Listener]" in _dmd_text, "[Scheduled]" in _dmd_text), (True, False, False))
 
 
+# 4a REQ-505b: --entry-kind scheduled 가 resident_loop batch-map 을 [Resident] 로 렌더
+_FIX_R = _SKILL_DIR.parent.parent / "tests" / "springboot-resident"
+_r_out = Path(_tf.mkdtemp())
+_ibr = _sp.run([sys.executable, str(_SKILL_DIR.parent / "inspect-batch" / "cli.py"), "--resident", "com.example.resident.loop.HeartbeatRunner#run",
+                "--path", str(_FIX_R), "--output", str(_r_out / "bm")], capture_output=True, text=True)
+_r_maps = sorted((_r_out / "bm").glob("*.json"))
+_dmr2 = _sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "scheduled", "--batch-map", str(_r_maps[0]),
+                 "--src-root", str(_FIX_R / "src/main/java"), "--output", str(_r_out / "dm")], capture_output=True, text=True) if _r_maps else None
+_r_text = "".join(f.read_text(encoding="utf-8") for f in sorted((_r_out / "dm").glob("*.md")))
+check("REQ-505b: resident 루트 라벨·테이블 노드", (_ibr.returncode, _dmr2.returncode if _dmr2 else None, "[Resident]" in _r_text, "[Table] HEARTBEAT" in _r_text),
+      (0, 0, True, True))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
