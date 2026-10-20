@@ -60,9 +60,19 @@ _HOME_PREFIX = re.compile(r'/Users/[A-Za-z0-9._-]+')
 # (d) 임시 디렉터리 — (b) 이후에 적용하므로 스크래치패드 경로는 이미 `${WORK_DIR}` 이다.
 _TMP_PATH = re.compile(r'(?:/private/tmp|/var/folders)/[^\s"\'<>:]*')
 
+# 컨테이너 이미지 안의 경로 — bbtg 레시피(비 Boot batch entrypoint `-cp /bbtg-overlay:/app/app.jar:/app/lib/*` 등)가
+# 렌더링하는 고정 경로다. 모든 항목이 이 루트 아래면 로컬 classpath 덤프가 아니다(치환하면 레시피가 깨진다).
+_CONTAINER_ROOTS = ("/app/", "/bbtg-overlay", "/bbtg/", "/jacoco/", "/jacoco-output/")
+
+
+def _is_container_only(listing: str) -> bool:
+    items = [x for x in listing.split(":") if x]
+    return bool(items) and all(x.startswith(_CONTAINER_ROOTS) or x in ("/bbtg", "/jacoco") for x in items)
+
+
 def _jar_only(match: re.Match) -> bool:
-    """`_elide_jar_list` 와 동일한 조건 — .jar 가 포함된 목록만 잔존으로 본다."""
-    return ".jar" in match.group(0)
+    """`_elide_jar_list` 와 동일한 조건 — .jar 가 포함되고 컨테이너 내부 경로만으로 이뤄지지 않은 목록만 잔존으로 본다."""
+    return ".jar" in match.group(0) and not _is_container_only(match.group(0))
 
 
 # --check 잔존 판정 패턴 (치환 규칙과 반드시 동일한 집합이어야 한다 —
@@ -92,7 +102,7 @@ def sanitize_text(text: str, is_xml: bool = False) -> tuple:
     counts["classpath"] += n
 
     def _elide_jar_list(match):
-        if ".jar" not in match.group(0):
+        if not _jar_only(match):
             return match.group(0)
         counts["classpath"] += 1
         return elided
@@ -208,6 +218,15 @@ def _selftest() -> int:
            "/var/folders" not in sanitized5 and "/private/tmp" not in sanitized5
            and counts5["tmp"] == 2)
     expect("apply: 임시 디렉터리 치환 멱등", sanitize_text(sanitized5)[0] == sanitized5)
+
+    # 6) 컨테이너 내부 classpath(비 Boot batch 레시피 entrypoint)는 로컬 덤프가 아니다 — 치환·잔존 모두 아님
+    container_cp = 'entrypoint: ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]'
+    expect("apply: 컨테이너 내부 classpath 는 보존", sanitize_text(container_cp)[0] == container_cp)
+    with tempfile.TemporaryDirectory() as td:
+        (Path(td) / "docker-compose.yml").write_text(container_cp, encoding="utf-8")
+        expect("check: 컨테이너 내부 classpath 는 잔존 아님", check(Path(td)) == 0)
+        (Path(td) / "docker-compose.yml").write_text('"/app/app.jar:/opt/m2/x.jar:/app/lib/*"', encoding="utf-8")
+        expect("check: 호스트 경로가 섞인 목록은 잔존", check(Path(td)) == 1)
 
     print(f"\nsanitize_examples selftest: "
           f"{'FAIL' if failures else 'PASS'} ({len(failures)} failures)")
