@@ -619,6 +619,9 @@ def self_check():
     fail = ok_out.replace("%-24s %d/%d passed" % ("plan-tests", 163, 163), "%-24s %d/%d passed" % ("plan-tests", 160, 163))
     chk(["REQ-381e"], "기준선 미달·실패·스위트 누락 검출", (baseline_problems(parse_selftest_counts(low)), baseline_problems(parse_selftest_counts(fail)),
         baseline_problems({})[:1]), (["inspect-batch: 377 < 기준선 378"], ["plan-tests: 160 < 기준선 163", "plan-tests: 실패 3"], ["assess-coverage: 출력에 없음"]))
+    chk(["REQ-395b"], "skip_problems: '0 skipped' 는 통과, N>0·SKIP 줄·⏭ 는 검출",
+        (skip_problems("  ✅ common_lib  381/381 passed, 0 skipped\n"), skip_problems("  ✅ common_lib  380/380 passed, 1 skipped\n"),
+         len(skip_problems("  SKIP  REQ-302a~d: JDK 17 없음\n")), len(skip_problems("⏭ x\n"))), ([], ["1 skipped"], 1, 1))
     # 7: SIGTERM 핸들러
     prev = signal.getsignal(signal.SIGTERM)
     try:
@@ -1182,6 +1185,14 @@ def parse_selftest_counts(text):
     return out
 
 
+def skip_problems(text):
+    """REQ-395b: selftest 출력에서 SKIP 흔적 목록 (순수 함수). 요약의 `N skipped`(N > 0), `SKIP` 로 시작하는 줄, `⏭` 를 잡는다.
+    요약 줄의 `0 skipped` 는 SKIP 이 없다는 뜻이므로 문제로 세지 않는다."""
+    probs = ["%s skipped" % n for n in re.findall(r"(\d+) skipped", text or "") if int(n) > 0]
+    probs += [ln.strip()[:120] for ln in (text or "").splitlines() if re.match(r"(?i)^\s*(SKIP\b|⏭)", ln)]
+    return probs
+
+
 def baseline_problems(counts, baseline=SELFTEST_BASELINE):
     """부록 C 기준선 대비 문제 목록 (순수 함수): 스위트 누락, 통과 수 < 기준선, 실패(통과 != 전체)."""
     probs = []
@@ -1241,8 +1252,9 @@ def _d17_steps():
         bad = []
         for suite in ("common_lib", "generate-dbjob-tests", "run-dbjob-tests"):
             q = sh([sys.executable, str(REPO / "tests" / "run_selftests.py"), "--skill", suite], REPO, timeout=1200, env=java_env())
-            if q.returncode != 0 or "1/1" not in q.stdout or re.search(r"(?i)\bskip", q.stdout):
-                bad.append("%s rc=%s\n%s" % (suite, q.returncode, q.stdout[-400:]))
+            skips = skip_problems(q.stdout)
+            if q.returncode != 0 or "1/1" not in q.stdout or skips:
+                bad.append("%s rc=%s skips=%s\n%s" % (suite, q.returncode, skips, q.stdout[-400:]))
         return not bad, "\n".join(bad)
 
     @step(["REQ-381c"], "tree-sitter 없는 venv 21/21", needs_jdk=True)
