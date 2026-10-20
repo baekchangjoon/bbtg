@@ -7,7 +7,7 @@
     "class": "com.example.settle.runner.PurgeRunner",
     "start_method": "run"
   },
-  "source_file": "/Users/changjoonbaek/workspace_claude-code/bbtg/.claude/worktrees/batch-dbjob-support/tests/springboot-batch/src/main/java/com/example/settle/runner/PurgeRunner.java",
+  "source_file": "tests/springboot-batch/src/main/java/com/example/settle/runner/PurgeRunner.java",
   "input_axes": [
     {
       "axis": "program_arg",

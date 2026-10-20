@@ -1,7 +1,7 @@
 {
   "kind": "quartz_job",
   "name": "settle.nightly",
-  "source_file": "/Users/changjoonbaek/workspace_claude-code/bbtg/.claude/worktrees/batch-dbjob-support/tests/springboot-scheduled/src/main/java/com/example/settle/quartz/QuartzConfig.java",
+  "source_file": "tests/springboot-scheduled/src/main/java/com/example/settle/quartz/QuartzConfig.java",
   "file_stem": "settle-nightly",
   "pascal_name": "SettleNightly",
   "trigger": {

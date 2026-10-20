@@ -2,7 +2,7 @@
   "kind": "batch_job",
   "name": "settlementJob",
   "bean_method": "settlementJob",
-  "source_file": "/Users/changjoonbaek/workspace_claude-code/bbtg/.claude/worktrees/batch-dbjob-support/tests/springboot-batch/src/main/java/com/example/settle/batch/SettlementJobConfig.java",
+  "source_file": "tests/springboot-batch/src/main/java/com/example/settle/batch/SettlementJobConfig.java",
   "file_stem": "settlementJob",
   "pascal_name": "SettlementJob",
   "spring_batch_version": "unknown",
@@ -129,7 +129,7 @@
     "url_properties": [
       "settlement.rate-url"
     ],
-    "source": "/Users/changjoonbaek/workspace_claude-code/bbtg/.claude/worktrees/batch-dbjob-support/tests/springboot-batch/.bbtg/artifacts/find-external-calls/SettlementProcessor_process.json"
+    "source": "tests/springboot-batch/.bbtg/artifacts/find-external-calls/SettlementProcessor_process.json"
   },
   "exit_code": {
     "generator": "none",

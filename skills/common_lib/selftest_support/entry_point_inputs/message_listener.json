@@ -1,7 +1,7 @@
 {
   "kind": "message_listener",
   "name": "com.example.order.listener.PaymentListener#onPayment",
-  "source_file": "/Users/changjoonbaek/workspace_claude-code/bbtg/.claude/worktrees/batch-dbjob-support/tests/springboot-listener/src/main/java/com/example/order/listener/PaymentListener.java",
+  "source_file": "tests/springboot-listener/src/main/java/com/example/order/listener/PaymentListener.java",
   "file_stem": "payment-listener-on-payment",
   "pascal_name": "PaymentListenerOnPayment",
   "broker": "kafka",
