@@ -50,6 +50,9 @@ EXISTING_FORMS = {"springboot-batch": {"batch_job": ("F1", "terminating"), "runn
                   "springboot-listener": {"message_listener": ("ext", "resident"),
                                           "scheduled_method": (("F6b", "F6c"), "resident")},     # OutboxPublisher#publishPending
                   "springboot-dbjob": {"db_job": ("ext", "resident")}}
+# 실제 --list 에 반드시 나타나야 하는 kind (2026-10-20 실측). EXISTING_FORMS 는 허용 상한, 이것은 하한 — scheduled 에는 batch_job·runner 행이 없다.
+EXISTING_REQUIRED_KINDS = {"springboot-batch": {"batch_job", "runner"}, "springboot-scheduled": {"scheduled_method", "quartz_job"},
+                           "springboot-listener": {"message_listener", "scheduled_method"}, "springboot-dbjob": {"db_job"}}
 PL = "com.example.plain."
 CLJR = "org.springframework.batch.core.launch.support.CommandLineJobRunner"
 F2_EXPECT = {   # 진입점 → (form, launch.runtime_main.main, args_format, via 집합, generation, 사유 접두)
@@ -142,6 +145,15 @@ def reasons_of(row):
 
 
 def prepare_workspace(kind: str) -> Path:
+    ws = Path(tempfile.gettempdir()) / ("bbtg-e2e-%s-%s" % (kind, RUN_ID))
+    try:
+        return _prepare_workspace(kind)
+    except BaseException:
+        shutil.rmtree(ws, ignore_errors=True)             # 실패한 준비의 작업공간을 남기지 않는다 (#7)
+        raise
+
+
+def _prepare_workspace(kind: str) -> Path:
     """fixture + 고정 산출물 → 스크래치 git 저장소 (clean). kind = 'f2' | 'f6'."""
     fixture, example = (PLAIN, EX_F2) if kind == "f2" else (RESIDENT, EX_F6A)
     ws = Path(tempfile.gettempdir()) / ("bbtg-e2e-%s-%s" % (kind, RUN_ID))
@@ -173,14 +185,33 @@ def down(ws, kind):
     return sh(["docker", "compose", "-f", COMPOSE_FILE, "-p", PROJECT[kind], "down", "-v", "--remove-orphans"], ws, timeout=300)
 
 
+TMP_DIRS = []
+
+
+def mk_tmp(prefix="bbtg-e2e-"):
+    """mkdtemp + 등록 — main 의 finally(teardown_all)·self_check 끝에서 cleanup_tmp() 가 지운다 (#7)."""
+    d = tempfile.mkdtemp(prefix=prefix)
+    TMP_DIRS.append(d)
+    return d
+
+
+def cleanup_tmp():
+    while TMP_DIRS:
+        shutil.rmtree(TMP_DIRS.pop(), ignore_errors=True)
+
+
 def leaked_containers(rid):
     p = subprocess.run(["docker", "ps", "-aq", "--filter", "label=bbtg.run=%s" % rid], capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:                                 # docker 실패를 '누수 0' 으로 읽지 않는다 (#4)
+        raise RuntimeError("docker ps rc=%s %s" % (p.returncode, p.stderr[-200:]))
     return p.stdout.split()
 
 
 def project_leaks():
     p = subprocess.run(["docker", "compose", "ls", "-a", "--format", "json"], capture_output=True, text=True, timeout=120)
-    names = [x.get("Name", "") for x in json.loads(p.stdout or "[]")] if p.returncode == 0 else []
+    if p.returncode != 0:
+        raise RuntimeError("docker compose ls rc=%s %s" % (p.returncode, p.stderr[-200:]))
+    names = [x.get("Name", "") for x in json.loads(p.stdout or "[]")]
     return [n for n in names if n in SESSION_PROJECTS]
 
 
@@ -242,8 +273,10 @@ def case_f1(_ws=None):
     g = sh([sys.executable, REPO / "tests" / "forms_golden.py", "--compare", "inspect"], REPO, timeout=600)
     log(["REQ-594a", "REQ-594b"], "E2E-F1", "existing 4 fixtures golden (new fields stripped)", verdict([] if g.returncode == 0 else [g.stdout[-800:]]))
     for name in EXISTING:
-        _rc, d, _out = ib(REPO / "tests" / name, "--list", "--no-save")
-        errs = []
+        rc_l, d, _out = ib(REPO / "tests" / name, "--list", "--no-save")
+        errs = [] if rc_l == 0 else ["--list rc=%s" % rc_l]
+        seen_kinds = {r.get("kind") for r in d.get("entry_points", [])}
+        errs += ["kind never listed: %s" % k for k in sorted(EXISTING_REQUIRED_KINDS[name] - seen_kinds)]
         for row in d.get("entry_points", []):
             want = EXISTING_FORMS[name].get(row["kind"])
             if want is None:
@@ -352,10 +385,12 @@ def case_f2(ws):
     rec_errs = [] if records and all({"tid", "exit_code", "started_at", "ended_at", "state", "forced", "leak"} <= set(x) for x in records) else ["records=%d" % len(records)]
     log(["REQ-551b"], "E2E-F2", "run records keep 1~3b format + forced/leak", verdict(rec_errs))
     blob = "\n".join(f.read_text(encoding="utf-8") for f in run_dir.glob("*.json")) + r.stdout + r.stderr if run_dir.is_dir() else r.stdout
-    log(["REQ-523a"], "E2E-F2", "test DB password never in plain text (run records + runner output)", verdict([] if PLAIN_DB[2] not in blob else ["plain_pass leaked"]))
+    pw_evidence = [] if records and r.stdout.strip() else ["no evidence the run executed (records=%d stdout_len=%d)" % (len(records), len(r.stdout.strip()))]
+    log(["REQ-523a"], "E2E-F2", "test DB password never in plain text (run records + runner output)", verdict(pw_evidence + ([] if PLAIN_DB[2] not in blob else ["plain_pass leaked"])))
     execs = list((ws / "docker/jacoco-output").glob("batch-T%s*.exec" % RUN_ID))
     log(["REQ-523b"], "E2E-F2", "JaCoCo exec created alongside -D props", verdict([] if execs else ["no exec"]))
-    log(["REQ-524a", "REQ-552b"], "E2E-F2", "legacyExport overlay dir removed", verdict(overlay_residue(ws)))
+    ov_evidence = [] if (ws / "docker" / "bbtg-overlay").is_dir() else ["overlay root never created — no evidence overlay was used"]
+    log(["REQ-524a", "REQ-552b"], "E2E-F2", "legacyExport overlay dir removed", verdict(ov_evidence + overlay_residue(ws)))
     wm = subprocess.run(["curl", "-s", WIREMOCK + "/__admin/requests"], capture_output=True, text=True, timeout=60)
     urls = [x.get("request", {}).get("url", "") for x in (extract_json(wm.stdout).get("requests") or [])]
     log(["REQ-541a", "REQ-525c"], "E2E-F2", "all WireMock requests under /t/<tid>/",
@@ -491,7 +526,7 @@ def case_f6(ws):
 
 
 def _fresh_maps(src: Path, flag: str, names) -> Path:
-    tmp = Path(tempfile.mkdtemp(prefix="bbtg-e2e-f11-")) / src.name
+    tmp = Path(mk_tmp("bbtg-e2e-f11-")) / src.name
     shutil.copytree(src, tmp, ignore=shutil.ignore_patterns("target", ".bbtg"))
     for n in names:
         ib(tmp, flag, n)
@@ -500,7 +535,8 @@ def _fresh_maps(src: Path, flag: str, names) -> Path:
 
 def _test_methods(java: Path) -> set:
     text = java.read_text(encoding="utf-8")
-    return set(re.findall(r"@Test\s+(?:@\w+(?:\([^)]*\))?\s+)*void\s+(\w+)\s*\(", text))
+    arg = r'\((?:[^()"]|"(?:[^"\\]|\\.)*")*\)'                # 괄호 인자 — 문자열 리터럴 안의 ')' 허용
+    return set(re.findall(r"@Test\b(?:\s*" + arg + r")?\s*(?:@\w+(?:" + arg + r")?\s*)*(?:(?:public|protected|private)\s+)?void\s+(\w+)\s*\(", text))
 
 
 def case_f11(_ws=None):
@@ -516,8 +552,10 @@ def case_f11(_ws=None):
         if c.returncode != 0:
             errs.append("%s: %s" % (java.name, c.stdout[-400:]))
         plan = extract_json(sh([sys.executable, SKILLS / "plan-tests" / "cli.py", "--entry-kind", "batch", "--batch-map", bm2 / (stem + ".json"),
-                                "--output", tempfile.mkdtemp()], REPO, timeout=300).stdout)
+                                "--output", mk_tmp()], REPO, timeout=300).stdout)
         prefixes = {tc.get("prefix") for tc in plan.get("test_cases", [])}
+        if not _test_methods(java):
+            errs.append("%s: no @Test methods parsed" % java.stem)
         errs += ["%s#%s prefix not in plan %s" % (java.stem, m, sorted(prefixes)) for m in _test_methods(java) if m.split("_")[0] not in prefixes]
     bm6 = _fresh_maps(RESIDENT, "--resident", F6A_EXPECT)
     for java in sorted((EX_F6A / "src/test/java").rglob("*ScheduledBlackBoxTest.java")):
@@ -531,7 +569,7 @@ def case_f11(_ws=None):
         if c.returncode != 0:
             errs.append("%s: %s" % (java.name, c.stdout[-400:]))
         plan = extract_json(sh([sys.executable, SKILLS / "plan-tests" / "cli.py", "--entry-kind", "scheduled", "--batch-map", bm6 / (stem + ".json"),
-                                "--output", tempfile.mkdtemp()], REPO, timeout=300).stdout)
+                                "--output", mk_tmp()], REPO, timeout=300).stdout)
         ids = {tc["id"] for tc in plan.get("test_cases", [])}
         if _test_methods(java) != ids or ids != F6A_METHODS[java.stem]:
             errs.append("%s methods=%s plan=%s" % (java.stem, sorted(_test_methods(java)), sorted(ids)))
@@ -590,6 +628,7 @@ def case_f12(_ws=None):
 
 
 def case_f13():
+    DOCKER_USED["on"] = True                                  # 자식 E2E 의 RUN_ID 누수 검사를 켠다 (#4)
     p1 = sh([sys.executable, REPO / "tests" / "run_tests.py"], REPO, timeout=1800)
     log(["REQ-594a"], "E2E-F13", "run_tests 90/90", verdict([] if p1.returncode == 0 and "90/90" in p1.stdout else [p1.stdout[-600:]]))
     p2 = sh([sys.executable, REPO / "tests" / "run_selftests.py"], REPO, timeout=3600, env=java_env())
@@ -608,7 +647,7 @@ def self_check():
     """Docker 없이 도는 순수 함수 검사."""
     sample = ('<testsuite><testcase classname="a.b.X" name="ok"/><testcase classname="a.b.X" name="bad">'
               '<failure message="resident effect not observed within 20s (allowance 12s): observed=0"/></testcase></testsuite>')
-    d = Path(tempfile.mkdtemp()) / "target" / "surefire-reports"
+    d = Path(mk_tmp()) / "target" / "surefire-reports"
     d.mkdir(parents=True)
     (d / "TEST-a.b.X.xml").write_text(sample, encoding="utf-8")
     res = surefire(d.parent.parent)
@@ -618,11 +657,63 @@ def self_check():
     for name in EXISTING:                              # S-I2: 기대표가 실제 --list 의 kind 를 모두 덮는가 (Docker 불필요)
         rc, d, _o = ib(REPO / "tests" / name, "--list", "--no-save")
         extra = sorted({e["kind"] for e in d.get("entry_points", [])} - set(EXISTING_FORMS[name]))
+        extra += ["missing:" + k for k in sorted(EXISTING_REQUIRED_KINDS[name] - {e["kind"] for e in d.get("entry_points", [])})]
         if rc != 0 or extra:
             kind_errs.append("%s rc=%s kinds not in EXISTING_FORMS: %s" % (name, rc, extra))
     log(["SELF"], "SELF", "EXISTING_FORMS covers every kind of the 4 existing fixtures (real --list)", verdict(kind_errs))
     table = "## 지원 배치 형태\n| 형태 | 내용 | runtime | 트리거 | 격리 | 상태 | 한계 |\n|---|---|---|---|---|---|---|\n| F2 | x | spring | y | 공유 DB + tid | 지원(4a) | z |\n"
     log(["SELF"], "SELF", "README table parser", verdict([] if _table_rows(table, "지원 배치 형태") == {"F2": ["F2", "x", "spring", "y", "공유 DB + tid", "지원(4a)", "z"]} else ["parser"]))
+    log(["SELF"], "SELF", "EXITED_RX", verdict([] if EXITED_RX.search("x SUT exited before effect (exit 137) y") and not EXITED_RX.search("SUT exited before effect") else ["rx"]))
+    java = Path(mk_tmp()) / "T.java"
+    java.write_text('class T {\n @Test void a_one() {}\n @Test public void b_two() {}\n'
+                    ' @Test @DisplayName("x (y) z") void c_three() {}\n @Test\n @DisplayName("p)q") public void d_four() {}\n void notTest() {}\n}\n', encoding="utf-8")
+    got = _test_methods(java)
+    log(["SELF"], "SELF", "_test_methods: plain, public, DisplayName with ')'", verdict([] if got == {"a_one", "b_two", "c_three", "d_four"} else [sorted(got)]))
+    ws = Path(mk_tmp())
+    for n in ("T%sA" % RUN_ID, "PROBE-x-1", "Tother", "keep"):
+        (ws / "docker" / "bbtg-overlay" / n).mkdir(parents=True)
+    (ws / "docker" / "bbtg-overlay" / ("T%sFILE" % RUN_ID)).write_text("", encoding="utf-8")
+    log(["SELF"], "SELF", "overlay_residue filter (dirs T<RUN_ID>*/PROBE-* only)", verdict([] if overlay_residue(ws) == sorted(["T%sA" % RUN_ID, "PROBE-x-1"]) else [overlay_residue(ws)]))
+    real_run, calls = subprocess.run, []
+    FAKE = {"rc": 0, "out": "a\nb\n"}
+
+    class _P:
+        def __init__(self, rc, out):
+            self.returncode, self.stdout, self.stderr = rc, out, ""
+
+    def fake(cmd, **kw):
+        calls.append((list(cmd), kw))
+        return _P(FAKE["rc"], FAKE["out"])
+
+    subprocess.run = fake
+    try:
+        ids = leaked_containers("zz")
+        filt = "label=bbtg.run=zz" in calls[-1][0]
+        FAKE["rc"] = 1
+        try:
+            leaked_containers("zz")
+            raised = False
+        except RuntimeError:
+            raised = True
+        CURRENT["case"] = "f12"
+        sh(["x"], ".", timeout=1000)
+        capped = calls[-1][1]["timeout"]
+        CURRENT["case"] = "f13"
+        sh(["x"], ".", timeout=1000)
+        uncapped = calls[-1][1]["timeout"]
+    finally:
+        subprocess.run = real_run
+        CURRENT["case"] = None
+    log(["SELF"], "SELF", "leaked_containers filter + docker failure raises", verdict([] if ids == ["a", "b"] and filt and raised else [ids, filt, raised]))
+    log(["SELF"], "SELF", "sh() trims timeout to case cap (f12=60), uncapped case untouched", verdict([] if (capped, uncapped) == (CASE_BUDGET["f12"], 1000) else [capped, uncapped]))
+    cons = [] if all(s in STEPS for v in CASE_IDS.values() for s in v) and set(ORDER) <= set(STEPS) and set(NEEDS_WS) <= set(STEPS) else ["CASE_IDS/ORDER/NEEDS_WS vs STEPS"]
+    cons += [] if set(F6A_METHODS) == set(F6A_CLASSES) else ["F6A_METHODS keys != F6A_CLASSES"]
+    cons += [] if set(CASE_BUDGET) == set(ORDER) else ["CASE_BUDGET keys != ORDER"]
+    apps = {"runtime-conflict", "remote-config", "overlap-loops", "runner-inline", "postconstruct-inline", "ready-ready-unordered",
+            "job-operator", "hardcoded-jdbc", "fs-config", "read-only-loop"}
+    cons += [] if set(STATIC_EXPECT) == apps else ["STATIC_EXPECT keys %s" % sorted(set(STATIC_EXPECT) ^ apps)]
+    log(["SELF"], "SELF", "table consistency (CASE_IDS/STEPS/ORDER, F6A_METHODS, CASE_BUDGET, STATIC_EXPECT app names)", verdict(cons))
+    cleanup_tmp()
     return 1 if any(not r["status"].startswith("PASS") for r in RESULTS) else 0
 
 
@@ -633,20 +724,28 @@ NEEDS_WS = {"f2": "f2", "f6": "f6"}
 
 
 def teardown_all(workspaces: dict, keep: bool):
+    CURRENT["case"] = None                                    # 마지막 케이스의 시한 상한이 정리를 자르지 않게 한다 (#3)
     problems = []
     for kind, ws in workspaces.items():
         problems += ["overlay[%s]=%s" % (kind, x) for x in overlay_residue(ws)]
         problems += ["probe-registry[%s]=%s" % (kind, p.name) for p in sorted((ws / ".bbtg/artifacts/test-env/probe-resources").glob("*.json"))]   # (#11)
-        down(ws, kind)
+        try:
+            down(ws, kind)
+        except Exception as exc:  # noqa: BLE001
+            problems.append("down[%s] failed: %s" % (kind, exc))
         if not keep:
             shutil.rmtree(ws, ignore_errors=True)
+    cleanup_tmp()
     if DOCKER_USED["on"]:
-        for rid in sorted(SESSION_RUN_IDS):
-            left = leaked_containers(rid)
-            if left:
-                problems.append("containers[%s]=%s" % (rid, left))
-                subprocess.run(["docker", "rm", "-f"] + left, capture_output=True)
-        problems += ["project=%s" % p for p in project_leaks()]
+        try:
+            for rid in sorted(SESSION_RUN_IDS):
+                left = leaked_containers(rid)
+                if left:
+                    problems.append("containers[%s]=%s" % (rid, left))
+                    subprocess.run(["docker", "rm", "-f"] + left, capture_output=True)
+            problems += ["project=%s" % p for p in project_leaks()]
+        except Exception as exc:  # noqa: BLE001
+            problems.append("leak check could not run: %s" % exc)
     log(["REQ-595a"], "teardown", "leak check (RUN_ID %s / projects %s): containers·projects·overlay·probe registry 0" % (sorted(SESSION_RUN_IDS), sorted(SESSION_PROJECTS)),
         verdict(problems))
 
