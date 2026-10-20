@@ -1228,6 +1228,36 @@ _bm_uns["generation_reasons"] = ["unsupported_version: db-scheduler 15"]
 _du = _plan_dbjob(_bm_uns)
 check("REQ-364h: unsupported → 케이스 0개 + 사유 note", (_du["ids"], any("unsupported_version" in n for n in _du["notes"])), ([], True))
 check("REQ-364: 산출 md 파일 저장 (file_stem)", (Path(_dn["_dir"]) / "dbscheduler-notify-user.md").is_file(), True)
+# 최종 리뷰 #3: one-time 판정은 kind 이름 접미가 아니라 어댑터 capabilities(kind).schedule
+sys.path.insert(0, str(_REPO / "skills"))
+sys.path.insert(0, str(_REPO / "skills/common_lib/selftest_support/fake_dbjob"))
+from common_lib.dbjob_adapters import registry as _dreg  # noqa: E402
+import fake_v1 as _fake_v1  # noqa: E402
+
+
+class _OddKindFake(_fake_v1.FakeV1):
+    """one-time kind 이름이 'onetime' 으로 끝나지 않고, recurring kind 가 'onetime' 으로 끝나는 가짜 어댑터."""
+    id, lib = "fake_oddkind", "fakeodd"
+    trigger_kinds = ("fakeodd.not_onetime", "fakeodd.single")
+    _CAPS = {"fakeodd.not_onetime": _fake_v1.FakeV1._CAPS["fakesched.recurring"], "fakeodd.single": _fake_v1.FakeV1._CAPS["fakesched.onetime"]}
+
+
+def _odd_bm(kind, enc="java_builtin", adapter="fake_oddkind"):
+    return {"adapter": adapter, "lib": "fakeodd", "trigger": {"kind": kind}, "data": {"encoding": enc}}
+
+
+_dreg.register(_OddKindFake)
+try:
+    _odd_notes = []
+    check("#3: 접미가 'onetime' 이 아닌 one-time kind 도 dataVariant_ (capabilities.schedule)",
+          pt._dbjob_data_variants(_odd_bm("fakeodd.single"), _odd_notes), ["empty", "maxLength"])
+    check("#3: 'onetime' 으로 끝나는 recurring kind 는 dataVariant_ 없음", pt._dbjob_data_variants(_odd_bm("fakeodd.not_onetime"), _odd_notes), [])
+    check("#3: 정상 경로는 note 없음", _odd_notes, [])
+finally:
+    _dreg.unregister(_OddKindFake.id)
+_odd_notes = []
+check("#3: 어댑터를 못 찾으면 dataVariant_ 없음 + note", (pt._dbjob_data_variants(_odd_bm("fakeodd.single", adapter="nope_v1"), _odd_notes),
+      any("nope_v1" in n for n in _odd_notes)), ([], True))
 _LISTENER_BM = _REPO / "skills/common_lib/selftest_support/entry_point_inputs/message_listener.json"   # #25: Task 0 이 커밋한 사본(gitignore 산출물 비의존)
 check("C18: plan-tests 잘못된 kind", _plan_rc(["--entry-kind", "dbjob", "--batch-map", str(_LISTENER_BM)]), 2)
 check("C18: plan-tests dbjob 은 --batch-map 필수", _plan_rc(["--entry-kind", "dbjob"]), 2)

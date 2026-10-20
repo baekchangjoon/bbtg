@@ -2115,9 +2115,28 @@ def _dbjob_src_root(args_src_root, batch_map_path):
     return None
 
 
-def _dbjob_data_variants(bm: dict) -> list:
-    """one-time + 데이터 필드(json|java_builtin) 경계값 이름 최대 2개 (값은 derive-test-data 가 고른다)."""
-    if not str((bm.get("trigger") or {}).get("kind") or "").endswith("onetime"):
+def _dbjob_schedule(bm: dict, notes: list):
+    """batch-map 의 어댑터 capabilities(trigger.kind).schedule ("recurring"|"onetime"). kind 이름 규칙에 기대지 않는다(최종 리뷰 #3).
+    어댑터를 못 찾거나 kind 를 지원하지 않으면 note 를 남기고 None."""
+    skills_dir = str(Path(__file__).resolve().parent.parent)
+    if skills_dir not in sys.path:
+        sys.path.insert(0, skills_dir)
+    from common_lib.dbjob_adapters import registry
+    adapter_id, kind = bm.get("adapter"), (bm.get("trigger") or {}).get("kind")
+    cls = registry.by_id(adapter_id) if adapter_id else None
+    if cls is None:
+        notes.append("어댑터 %r 를 찾지 못해 one-time 여부를 판정할 수 없음 — dataVariant_ 케이스를 만들지 않는다" % (adapter_id,))
+        return None
+    try:
+        return cls().capabilities(kind).schedule
+    except ValueError as exc:
+        notes.append("%s — dataVariant_ 케이스를 만들지 않는다" % exc)
+        return None
+
+
+def _dbjob_data_variants(bm: dict, notes: list = None) -> list:
+    """one-time(어댑터 capabilities.schedule) + 데이터 필드(json|java_builtin) 경계값 이름 최대 2개 (값은 derive-test-data 가 고른다)."""
+    if _dbjob_schedule(bm, notes if notes is not None else []) != "onetime":
         return []
     data = bm.get("data") or {}
     enc = data.get("encoding")
@@ -2166,7 +2185,7 @@ def build_dbjob_plan(bm: dict, ext_calls=None, src_root=None) -> tuple:
         names = list(dict.fromkeys(names))
     for ext in names:
         add("externalDependencyError_%s_%s" % (x, ext), ["failed", "db_unchanged", "wiremock_count"])
-    for variant in _dbjob_data_variants(bm):
+    for variant in _dbjob_data_variants(bm, notes):
         add("dataVariant_%s_%s" % (x, variant), ["defined_result"])
     if path == "inject":
         add("injectSuccess_" + x, ["invoke_ok", "db_result"])
