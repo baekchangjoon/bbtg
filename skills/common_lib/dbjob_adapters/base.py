@@ -20,6 +20,8 @@ FAR_PAST = "TIMESTAMP '2000-01-01 00:00:00'"
 FAR_FUTURE = "TIMESTAMP '2099-01-01 00:00:00'"
 ROLES = ("target", "no_target", "shared", "inject")
 _IDENT = re.compile(r"[A-Za-z0-9_$.]+")
+_TOKEN = re.compile(r"[A-Za-z0-9_]+")
+_TIMESTAMP_LITERAL = re.compile(r"TIMESTAMP '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}'")
 _PLACEHOLDER = re.compile(r"^\$\{([^}:]+)(?::(.*))?\}$", re.S)
 
 
@@ -100,10 +102,22 @@ def valid_identifier(name: str) -> bool:
 
 
 def check_tables(meta: dict):
-    """SQL 템플릿에 들어갈 테이블 식별자가 규칙 밖이면 ValueError(fail-closed — 주입 방지)."""
+    """SQL 템플릿에 이어 붙는 meta 값이 규칙 밖이면 ValueError(fail-closed — 주입 방지). Java `DbJobAdapter.checkTables` 와 같은 규칙.
+    - tables 값: `^[A-Za-z0-9_$.]+$`
+    - far_past·far_future: `^TIMESTAMP 'yyyy-mm-dd hh:mm:ss'$`
+    - states 값·instance_recurring(None 허용): `^[A-Za-z0-9_]+$`"""
     bad = [t for t in (meta.get("tables") or {}).values() if not valid_identifier(t)]
     if bad:
         raise ValueError("잘못된 테이블 식별자 %r (허용 ^[A-Za-z0-9_$.]+$)" % bad)
+    for key in ("far_past", "far_future"):
+        if not isinstance(meta.get(key), str) or not _TIMESTAMP_LITERAL.fullmatch(meta[key]):
+            raise ValueError("잘못된 %s 리터럴 %r (허용 TIMESTAMP 'yyyy-mm-dd hh:mm:ss')" % (key, meta.get(key)))
+    bad = [v for v in (meta.get("states") or {}).values() if not isinstance(v, str) or not _TOKEN.fullmatch(v)]
+    if bad:
+        raise ValueError("잘못된 상태 값 %r (허용 ^[A-Za-z0-9_]+$)" % bad)
+    inst = meta.get("instance_recurring")
+    if inst is not None and (not isinstance(inst, str) or not _TOKEN.fullmatch(inst)):
+        raise ValueError("잘못된 instance_recurring %r (허용 ^[A-Za-z0-9_]+$)" % inst)
 
 
 def placeholder(raw: Optional[str]):

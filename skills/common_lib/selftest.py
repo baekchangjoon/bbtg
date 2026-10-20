@@ -683,6 +683,31 @@ check("I1: select_columns 별칭·CASE·DISTINCT", (_dbase_sc.select_columns("SE
 _jr, _ds = jobrunr_v9.JobRunrV9(), dbscheduler_v16.DbSchedulerV16()
 
 
+def _py_rejects(adapter, meta: dict) -> bool:
+    try:
+        adapter.sql_templates(meta, [])
+        return False
+    except ValueError:
+        return True
+
+
+_BAD_META_CASES = [
+    ("far_future 주입", _ds, "DbScheduler16Adapter", dict(_ds.meta({}), far_future="TIMESTAMP '2099-01-01 00:00:00'; DROP TABLE x; --")),
+    ("far_future 형식 밖(날짜만)", _ds, "DbScheduler16Adapter", dict(_ds.meta({}), far_future="TIMESTAMP '2099-01-01'")),
+    ("far_past 주입", _jr, "JobRunr9Adapter", dict(_jr.meta({}), far_past="NOW() OR 1=1")),
+    ("far_past 후행 개행", _jr, "JobRunr9Adapter", dict(_jr.meta({}), far_past="TIMESTAMP '2000-01-01 00:00:00'\n")),
+    ("states 따옴표", _jr, "JobRunr9Adapter", dict(_jr.meta({}), states=dict(_jr.meta({})["states"], scheduled="SCHEDULED' OR '1'='1"))),
+    ("states 공백", _jr, "JobRunr9Adapter", dict(_jr.meta({}), states=dict(_jr.meta({})["states"], succeeded="SUCC EEDED"))),
+    ("instance_recurring 따옴표", _ds, "DbScheduler16Adapter", dict(_ds.meta({}), instance_recurring="recurring' OR '1'='1")),
+    ("instance_recurring 점", _ds, "DbScheduler16Adapter", dict(_ds.meta({}), instance_recurring="a.b")),
+]
+for _lbl, _a, _cls, _bm in _BAD_META_CASES:
+    check("#5 fail-closed(Python): %s" % _lbl, _py_rejects(_a, _bm), True)
+check("#5: 기본 meta·2037 리터럴·instance_recurring None 은 통과",
+      (_py_rejects(_ds, _ds.meta({})), _py_rejects(_jr, _jr.meta({})), _py_rejects(_ds, dict(_ds.meta({}), far_future="TIMESTAMP '2037-12-31 00:00:00'")),
+       _jr.meta({})["instance_recurring"]), (False, False, False, None))
+
+
 def _py_interpret(case: dict):
     """DbJobProbe interpret 케이스(행·기준선 = 컬럼 이름 맵) → Python completion_state 결과. 행 맵은 completionProbe SELECT 열 순서의
     위치 행으로 바꾼다(실행기 sqlx 결과와 같은 꼴). ValueError 는 Java IAE 와 같은 "IAE" 로 본다."""
@@ -1098,6 +1123,19 @@ if _JDK17:
     except ValueError:
         _py_nl = True
     check("REQ-302e: 후행 개행 식별자 — Java·Python 모두 거부", (_rej_nl, _py_nl), (True, True))
+    # 최종 리뷰 #5: 테이블 밖 meta 리터럴(far_*·states·instance_recurring)도 SQL 에 들어가기 전에 양쪽이 같은 규칙으로 거부
+    for _lbl, _a, _cls, _bm in _BAD_META_CASES:
+        try:
+            _java_dump(_cls, json.dumps(_bm)); _jrej = False
+        except subprocess.CalledProcessError as _e:
+            _jrej = "IllegalArgumentException" in (_e.stderr or "")
+        check("parity(#5): %s — Java·Python 모두 거부" % _lbl, (_jrej, _py_rejects(_a, _bm)), (True, True))
+    _ok_meta = dict(_ds.meta({}), far_future="TIMESTAMP '2037-12-31 00:00:00'")
+    try:
+        _jok = dump.parse_canonical(_java_dump("DbScheduler16Adapter", json.dumps(_ok_meta)))
+    except Exception as _e:
+        _jok = ["JAVA ERROR: %s" % str(_e)[:300]]
+    check("parity(#5): 정상 리터럴(2037)은 양쪽 통과·같은 덤프", _jok, dump.parse_canonical("\n".join(dump.canonical_lines(_ds, _ok_meta, [[], ["keep-a", "keep-b"]], []))))
     # 행위(interpret·originalScheduledAt·startup·triggerSteps·hints·requiredTables) — DbJobProbe 가 케이스를 평가
     _JR, _DS = "JobRunr9Adapter", "DbScheduler16Adapter"
     _base = {"last_success": None, "last_failure": None, "picked": False, "consecutive_failures": 0}

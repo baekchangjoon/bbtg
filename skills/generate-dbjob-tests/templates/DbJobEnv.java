@@ -1341,7 +1341,8 @@ final class DbJobEnv {
         return rows;
     }
 
-    /** 테이블·상태 자리를 기호로 둔 meta(--dump-template 기본). 시각 리터럴은 전역 기본값(far_past 2000, far_future 2099). */
+    /** 테이블·상태 자리를 기호로 둔 meta(--dump-template 기본). 시각 리터럴은 전역 기본값(far_past 2000, far_future 2099).
+     *  instance_recurring 기호는 checkTables 토큰 규칙(^[A-Za-z0-9_]+$)을 지키는 INSTANCE_RECURRING 이다. */
     private static DbJobAdapter.Meta symbolicMeta() {
         Map<String, String> tables = new HashMap<>() {
             @Override public String get(Object k) { return "t_" + k; }
@@ -1349,7 +1350,7 @@ final class DbJobEnv {
         Map<String, String> states = new HashMap<>() {
             @Override public String get(Object k) { return "{states." + k + "}"; }
         };
-        return new DbJobAdapter.Meta(tables, states, "{instance_recurring}", "TIMESTAMP '2000-01-01 00:00:00'", "TIMESTAMP '2099-01-01 00:00:00'",
+        return new DbJobAdapter.Meta(tables, states, "INSTANCE_RECURRING", "TIMESTAMP '2000-01-01 00:00:00'", "TIMESTAMP '2099-01-01 00:00:00'",
                 1, new HashMap<>());
     }
 

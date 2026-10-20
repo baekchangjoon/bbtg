@@ -50,13 +50,32 @@ interface DbJobAdapter {
     // ─── 공용 헬퍼 ──────────────────────────────────────────────────────────
 
     Pattern IDENTIFIER = Pattern.compile("^[A-Za-z0-9_$.]+$");
+    Pattern TOKEN = Pattern.compile("^[A-Za-z0-9_]+$");
+    Pattern TIMESTAMP_LITERAL = Pattern.compile("^TIMESTAMP '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}'$");
 
-    /** SQL 에 들어갈 테이블 식별자가 규칙 밖이면 IllegalArgumentException(fail-closed). */
+    /**
+     * SQL 에 이어 붙는 meta 값이 규칙 밖이면 IllegalArgumentException(fail-closed). Python base.check_tables 와 같은 규칙:
+     * 테이블 ^[A-Za-z0-9_$.]+$, far_past·far_future TIMESTAMP 'yyyy-mm-dd hh:mm:ss', 상태 값·instanceRecurring(null 허용) ^[A-Za-z0-9_]+$.
+     * Pattern.matches 는 전체 일치라 후행 개행도 거부한다($ 가 개행 앞에서 끝나지 않는다).
+     */
     static void checkTables(Meta m) {
         for (String table : m.tables().values()) {
             if (table == null || !IDENTIFIER.matcher(table).matches()) {
                 throw new IllegalArgumentException("잘못된 테이블 식별자 '" + table + "' (허용 ^[A-Za-z0-9_$.]+$)");
             }
+        }
+        for (String literal : new String[]{m.farPast(), m.farFuture()}) {
+            if (literal == null || !TIMESTAMP_LITERAL.matcher(literal).matches()) {
+                throw new IllegalArgumentException("잘못된 시각 리터럴 '" + literal + "' (허용 TIMESTAMP 'yyyy-mm-dd hh:mm:ss')");
+            }
+        }
+        for (String state : m.states().values()) {
+            if (state == null || !TOKEN.matcher(state).matches()) {
+                throw new IllegalArgumentException("잘못된 상태 값 '" + state + "' (허용 ^[A-Za-z0-9_]+$)");
+            }
+        }
+        if (m.instanceRecurring() != null && !TOKEN.matcher(m.instanceRecurring()).matches()) {
+            throw new IllegalArgumentException("잘못된 instance_recurring '" + m.instanceRecurring() + "' (허용 ^[A-Za-z0-9_]+$)");
         }
     }
 
