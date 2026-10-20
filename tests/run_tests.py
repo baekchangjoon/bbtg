@@ -17,6 +17,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
@@ -1131,6 +1132,146 @@ GOLDEN_PRE_CASES = [
 FIXTURES["golden"] = {
     "build_system": "-", "framework": "golden(4a 전후 비교)", "orm": "-", "src_root": "-",
     "skills": [], "pre_cases": GOLDEN_PRE_CASES, "extra_cases": [],
+}
+
+
+# ─── 배치 실행 형태 4a: spring-batch-plain (F2) — 구현 전 CLI 계약으로 먼저 작성(red) ───
+_PL = "com.example.plain."
+_CLJR = "org.springframework.batch.core.launch.support.CommandLineJobRunner"
+_P_NAMES = ["archiveJob", "fixedMain", "legacyExport", "settle", "strictExport"]
+_BATCH_KEYS = {"batch.db.url": "jvm_sysprop", "batch.db.user": "jvm_sysprop", "batch.db.password": "jvm_sysprop"}
+
+
+def _vias(d):
+    return {o.get("key"): o.get("via") for o in d.get("overrides") or []}
+
+
+def _chk_p_list(output, fixture):            # REQ-501b, 502a·b, 505a, 510a·b
+    d = _extract_json(output) or {}
+    rows = {e["name"]: e for e in d.get("entry_points", [])}
+    errs = [] if sorted(rows) == _P_NAMES else ["entries: %s" % sorted(rows)]
+    for name in _P_NAMES:
+        e = rows.get(name) or {}
+        got = (e.get("runtime"), e.get("form"), e.get("kind"), e.get("lifecycle"))
+        if got != ("spring", "F2", "batch_job", "terminating"):
+            errs.append("%s: %s" % (name, got))
+    if (rows.get("fixedMain") or {}).get("generation") != "unsupported":
+        errs.append("fixedMain generation: %s" % (rows.get("fixedMain") or {}).get("generation"))
+    return errs
+
+
+def _chk_p_settle(output, fixture):          # REQ-510a·c, 504a, 521a
+    d = _extract_json(output) or {}
+    e = []
+    rm = _l_dig(d, "launch", "runtime_main") or {}
+    if rm != {"main": _PL + "SettleMain", "style": "annotation_context", "args_format": "<jobName> k=v...", "job_arg": "settle"}:
+        e.append("runtime_main: %s" % rm)
+    if _vias(d) != dict(_BATCH_KEYS, **{"partner.base-url": "jvm_sysprop"}):
+        e.append("overrides: %s" % d.get("overrides"))
+    if {(o.get("source") or {}).get("kind") for o in d.get("overrides") or []} != {"property_source"}:
+        e.append("source kinds: %s" % d.get("overrides"))
+    if "batchKey" not in (_l_dig(d, "launch", "job_parameters") or []):
+        e.append("job_parameters: %s" % _l_dig(d, "launch", "job_parameters"))
+    if (d.get("generation"), d.get("probe")) != ("supported", {"required": True, "verified": None}):
+        e.append("generation/probe: %s %s" % (d.get("generation"), d.get("probe")))
+    if _l_dig(d, "exit_code", "mapping") != {"COMPLETED": 0, "otherwise": 1}:
+        e.append("exit_code: %s" % d.get("exit_code"))
+    if (d.get("runtime"), d.get("form"), _l_dig(d, "launch", "identity_param", "name")) != ("spring", "F2", "bbtg.tid"):
+        e.append("runtime/form/identity: %s %s %s" % (d.get("runtime"), d.get("form"), _l_dig(d, "launch", "identity_param")))
+    return e
+
+
+def _chk_p_archive(output, fixture):         # REQ-510b·c, 504b
+    d = _extract_json(output) or {}
+    e = []
+    rm = _l_dig(d, "launch", "runtime_main") or {}
+    if rm != {"main": _CLJR, "style": "command_line_job_runner", "args_format": "<xml> <jobId> k=v...", "job_arg": "archiveJob", "xml": "jobs/archive-job.xml"}:
+        e.append("runtime_main: %s" % rm)
+    if _vias(d) != _BATCH_KEYS or {(o.get("source") or {}).get("kind") for o in d.get("overrides") or []} != {"placeholder"}:
+        e.append("overrides: %s" % d.get("overrides"))
+    if _l_dig(d, "exit_code", "mapping") != {"COMPLETED": 0, "FAILED": 1, "JOB_NOT_PROVIDED": 2, "NO_SUCH_JOB": 2, "default": 1}:
+        e.append("exit_code: %s" % d.get("exit_code"))
+    if "batchKey" not in (_l_dig(d, "launch", "job_parameters") or []):
+        e.append("job_parameters: %s" % _l_dig(d, "launch", "job_parameters"))
+    if [s.get("name") for s in d.get("steps", [])] != ["archiveStep"]:
+        e.append("steps: %s" % d.get("steps"))
+    return e
+
+
+def _chk_p_legacy(output, fixture):          # REQ-504d1, 521a(classpath 파일 → overlay_file)
+    d = _extract_json(output) or {}
+    e = []
+    if _vias(d) != {"legacy.db.url": "overlay_file", "legacy.db.user": "overlay_file", "legacy.db.password": "overlay_file"}:
+        e.append("overrides: %s" % d.get("overrides"))
+    if {(o.get("source") or {}).get("file") for o in d.get("overrides") or []} != {"legacy-db.properties"}:
+        e.append("source files: %s" % d.get("overrides"))
+    if _l_dig(d, "launch", "runtime_main", "main") != _PL + "LegacyMain" or _l_dig(d, "launch", "runtime_main", "args_format") != "k=v...":
+        e.append("runtime_main: %s" % _l_dig(d, "launch", "runtime_main"))
+    return e
+
+
+def _chk_p_strict(output, fixture):          # REQ-525d (프로브 결과 소비)
+    d = _extract_json(output) or {}
+    e = []
+    if _vias(d) != {"strict.db.url": "jvm_sysprop", "strict.db.user": "jvm_sysprop", "strict.db.password": "jvm_sysprop"}:
+        e.append("static vias: %s" % d.get("overrides"))
+    if d.get("generation") != "unsupported" or not any(r.startswith("override_unverified:") for r in d.get("generation_reasons") or []):
+        e.append("generation: %s %s" % (d.get("generation"), d.get("generation_reasons")))
+    if d.get("probe") != {"required": True, "verified": False}:
+        e.append("probe: %s" % d.get("probe"))
+    return e
+
+
+def _chk_p_fixed(output, fixture):           # REQ-510a(고정 키 → bbtg.tid 를 실을 수 없음)
+    d = _extract_json(output) or {}
+    ok = d.get("generation") == "unsupported" and any(r.startswith("trigger_unavailable:") for r in d.get("generation_reasons") or [])
+    return [] if ok else ["fixedMain: %s %s" % (d.get("generation"), d.get("generation_reasons"))]
+
+
+def _chk_p_env(output, fixture):             # REQ-526a·b·d
+    d = _extract_json(output) or {}
+    rt = d.get("runtime") or {}
+    compose = (d.get("recipes") or {}).get("compose_batch_plain") or ""
+    docker = (d.get("recipes") or {}).get("dockerfile_batch_plain") or ""
+    e = []
+    if (rt.get("runtime"), rt.get("adapter"), rt.get("strategy"), (rt.get("checks") or {}).get("resolved")) != ("spring", "spring6", "copy_dependencies", False):
+        e.append("runtime: %s" % rt)
+    if rt.get("container_db") != {"url": "jdbc:mysql://db:3306/plaindb?connectionTimeZone=UTC", "user": "plain_user", "password": "plain_pass"}:
+        e.append("container_db: %s" % rt.get("container_db"))
+    need = ['entrypoint: ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]', "    networks: [bbtg-sandbox]\n",
+            "  bbtg-sandbox: { internal: true }", "JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}", "profiles: [batch]",
+            '"./jacoco-agent:/jacoco"', '"./jacoco-output:/jacoco-output"']
+    e += ["compose missing %r" % n for n in need if n not in compose]
+    if compose.count("    networks: [default, bbtg-sandbox]\n") != 2:
+        e.append("db/wiremock must join default + bbtg-sandbox")
+    if any(t in compose for t in ("BOOT-INF", "-jar", "PropertiesLauncher")):
+        e.append("Boot loader literal in non-Boot compose")
+    if docker != "FROM eclipse-temurin:17-jre\nCOPY target/plain-batch-1.0.0-SNAPSHOT.jar /app/app.jar\nCOPY target/bbtg-lib /app/lib\n":
+        e.append("Dockerfile: %r" % docker)
+    return e
+
+
+def _p_strict_cmd(skills_dir, project_dir, fixture):
+    """커밋된 forms-probe.json 을 임시 사본의 test-env 로 복사해 판정한다 (fixture 디렉터리를 오염시키지 않는다)."""
+    tmp = Path(tempfile.mkdtemp(prefix="rt-forms-")) / "p"
+    shutil.copytree(project_dir, tmp, ignore=shutil.ignore_patterns("target", ".bbtg"))
+    (tmp / ".bbtg/artifacts/test-env").mkdir(parents=True)
+    shutil.copy(project_dir / ".bbtg-fixture/forms-probe.json", tmp / ".bbtg/artifacts/test-env/forms-probe.json")
+    return _ib(skills_dir, "--path", str(tmp), "--job", "strictExport", "--no-save")
+
+
+PLAIN_PRE_CASES = [
+    {"id": "inspect-batch(forms-plain-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_p_list},
+    {"id": "inspect-batch(forms-settle)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "settle"), "check": _chk_p_settle},
+    {"id": "inspect-batch(forms-archive)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "archiveJob"), "check": _chk_p_archive},
+    {"id": "inspect-batch(forms-legacy)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "legacyExport"), "check": _chk_p_legacy},
+    {"id": "inspect-batch(forms-strict-probe)", "cmd": _p_strict_cmd, "check": _chk_p_strict},
+    {"id": "inspect-batch(forms-fixed)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--job", "fixedMain"), "check": _chk_p_fixed},
+    {"id": "prepare-test-env(forms-plain)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_p_env},
+]
+FIXTURES["spring-batch-plain"] = {
+    "build_system": "maven", "framework": "spring-framework + spring-batch (F2)", "orm": "jdbc", "src_root": "src/main/java",
+    "base_package": "com.example.plain", "skills": [], "pre_cases": PLAIN_PRE_CASES, "extra_cases": [],
 }
 
 

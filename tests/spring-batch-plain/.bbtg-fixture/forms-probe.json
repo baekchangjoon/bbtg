@@ -1,0 +1,10 @@
+{
+  "jar_sha256": null,
+  "resources": {"schema": "bbtg_probe_fixture_000000", "user": "bbtg_probe_fixture_000000", "nonce": "000000"},
+  "entries": {
+    "settle": {"verified": true, "exit_code": 0, "external_checked": false, "class_error": false, "tid_requests": 0, "log_tail": "", "classpath_strategy": "copy_dependencies"},
+    "archiveJob": {"verified": true, "exit_code": 0, "external_checked": false, "class_error": false, "tid_requests": 0, "log_tail": "", "classpath_strategy": "copy_dependencies"},
+    "legacyExport": {"verified": true, "exit_code": 0, "external_checked": false, "class_error": false, "tid_requests": 0, "log_tail": "", "classpath_strategy": "copy_dependencies"},
+    "strictExport": {"verified": false, "exit_code": 1, "external_checked": false, "class_error": false, "tid_requests": 0, "log_tail": "Communications link failure", "classpath_strategy": "copy_dependencies"}
+  }
+}
