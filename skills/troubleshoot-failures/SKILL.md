@@ -1,15 +1,15 @@
 ---
 name: troubleshoot-failures
-description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based 진단 힌트를 생성합니다. 16개 진단 카테고리(로그 정규식 15개 + 소스 구성 검사 1개: AUTH, DB, WireMock, FK, 시퀀스 경쟁, 병렬 미활성 등)를 자동 매칭하고, 동일 에러 반복 시 BLOCKED 처리합니다.
+description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based 진단 힌트를 생성합니다. 20개 진단 카테고리(로그 정규식 19개 + 소스 구성 검사 1개: AUTH, DB, WireMock, FK, 시퀀스 경쟁, 병렬 미활성 등)를 자동 매칭하고, 동일 에러 반복 시 BLOCKED 처리합니다.
 ---
 
 # troubleshoot-failures
 
 테스트 실패 → 에러 분석 → 수정 방향 제시의 자가 치유(Self-Healing) 루프 핵심 스킬입니다.
 
-## 진단 규칙 (16개 카테고리)
+## 진단 규칙 (20개 카테고리)
 
-로그 정규식 규칙 15개와 소스 구성 검사 1개(`PARALLEL_NOT_ENABLED`)로 구성됩니다. 소스 구성 검사는 로그에 흔적이 남지 않는 무음 실패 유형이라 `--java-file` 로 전달된 테스트 소스와 `junit-platform.properties` 를 직접 읽어 판정합니다.
+로그 정규식 규칙 19개와 소스 구성 검사 1개(`PARALLEL_NOT_ENABLED`)로 구성됩니다. 소스 구성 검사는 로그에 흔적이 남지 않는 무음 실패 유형이라 `--java-file` 로 전달된 테스트 소스와 `junit-platform.properties` 를 직접 읽어 판정합니다.
 
 | 카테고리 | 매칭 패턴 | 진단 방향 |
 |---------|----------|----------|
@@ -29,6 +29,26 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 | FK_VIOLATION | foreign key constraint | INSERT/DELETE 순서 확인 |
 | SEQUENCE_LAZY_INIT_RACE | 키 이름에 `SEQUENCE`/`SEQ_`/`_SEQ` 가 포함된 PRIMARY 중복 (`for key 'TB_SEQUENCES.PRIMARY'`, `'SEQ_MASTER.PRIMARY'`), 값이 `SEQ_*` 인 PRIMARY 중복 (`Duplicate entry 'SEQ_ORDER_NO' for key 'PRIMARY'`), `FUN_NEXT_SEQ_VAL` | 시퀀스 행 lazy 생성 경쟁 → 해당 `SEQ_*` 행을 init-db에 사전 시드 |
 | PARALLEL_NOT_ENABLED | (소스 구성 검사) `--java-file` 에 `@Execution(CONCURRENT)` 존재 + `src/test/resources/junit-platform.properties` 부재 또는 `junit.jupiter.execution.parallel.enabled=true` 없음 | 병렬 미활성 → `junit-platform.properties`에 `parallel.enabled=true` 추가. properties 위치가 관례와 다르면 `--junit-properties` 로 지정 |
+| RESIDENT_EFFECT_NOT_OBSERVED | `resident effect not observed within` (4a F6a, 분류 `시한 초과`) | 효과 조건을 만족하는 setup 행·테스트 스키마 DDL·주기/관측 창 확인 |
+| SUT_EXITED_BEFORE_EFFECT | `SUT exited before effect` (4a F6a, 분류 `환경`) | 메시지의 마지막 로그 50줄 확인 — DB 접속·필수 프로퍼티·Ready 리스너 예외 |
+| OVERRIDE_NOT_EFFECTIVE | `DB override may not be effective` / `override not effective` (4a F2·F6a, 분류 `환경`) | `forms-probe.json` 의 verified·log_tail, 기본 스키마 행 수 변화, inspect-batch overrides 확인 |
+| F2_LAUNCH_ENVIRONMENT | `JOB_NOT_PROVIDED`·`NO_SUCH_JOB`·`No job configuration with the name` (4a F2 exit 2, 분류 `환경`) | Job 이름·XML 경로가 batch-map `launch.runtime_main` 과 같은지 확인 |
+
+### 4a 형태별 실패 분류 (spec §10.4, REQ-553)
+
+`bucket` 키는 4a 형태 규칙(위 표의 4개)만 결과에 붙습니다. 나머지 규칙의 결과 모양은 그대로입니다.
+
+| 상황 | 분류 |
+|---|---|
+| F2 exit 1 + 상관 행 있음 + `STATUS=FAILED` | SUT 결함 (1차와 같음) |
+| F2 exit 1 + 상관 행 없음 | 환경 (컨텍스트 로드·설정 주입·DB 접속) — `forms-probe.json` 확인 |
+| F2 exit 2 | 환경 (Job 이름·XML 경로) |
+| F2 시한 초과 | 시한 초과 (`TIMEOUT`) |
+| F6a `resident effect not observed` | 시한 초과 |
+| F6a `SUT exited before effect` | 환경 |
+| F6a `override not effective` | 환경 |
+
+exit 1 의 상관 행 유무는 로그만으로는 알 수 없어 정규식 규칙이 아니라 이 표로 판정합니다.
 
 ## 사용법
 

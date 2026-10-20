@@ -25,6 +25,35 @@ import sys
 # ---------------------------------------------------------------------------
 DIAGNOSTIC_RULES = [
     {
+        "pattern": r"resident effect not observed within",
+        "category": "RESIDENT_EFFECT_NOT_OBSERVED",
+        "bucket": "시한 초과",
+        "hint": ("상주형(F6a) 루프의 효과가 관측 창 안에 보이지 않았습니다. 다음을 확인하세요:\n"
+                 "1. setup 이 효과 조건을 만족하지 않는 상태로 대상 행을 넣었는지 (UPDATE 대상이면 대상 행이 있어야 한다)\n"
+                 "2. 루프가 쓰는 테이블이 테스트 스키마 DDL(test.schema.ddl)에 있는지\n"
+                 "3. 주기가 창보다 길면 주기 키를 줄이는 periodShrink 케이스를 쓰거나 observe.window_s 를 늘린다"),
+    },
+    {
+        "pattern": r"SUT exited before effect",
+        "category": "SUT_EXITED_BEFORE_EFFECT",
+        "bucket": "환경",
+        "hint": ("상주형 SUT 가 효과를 내기 전에 종료됐습니다 — 메시지의 마지막 로그 50줄을 보세요. DB 접속(테스트 스키마 URL·자격),\n"
+                 "필수 프로퍼티 누락, Ready 리스너 예외가 흔한 원인입니다."),
+    },
+    {
+        "pattern": r"DB override may not be effective|override not effective",
+        "category": "OVERRIDE_NOT_EFFECTIVE",
+        "bucket": "환경",
+        "hint": ("설정 주입이 SUT 에 먹지 않았을 수 있습니다. F2 는 .bbtg/artifacts/test-env/forms-probe.json 의 verified·log_tail 을,\n"
+                 "F6a 는 기본 스키마 행 수 변화(효과가 원래 DB 로 감)를 확인하고 inspect-batch 의 overrides 를 다시 보세요."),
+    },
+    {
+        "pattern": r"(?:JOB_NOT_PROVIDED|NO_SUCH_JOB|No job configuration with the name|Cannot load job)",
+        "category": "F2_LAUNCH_ENVIRONMENT",
+        "bucket": "환경",
+        "hint": "CommandLineJobRunner exit 2 — Job 이름이나 XML 경로가 batch-map launch.runtime_main 과 다릅니다.",
+    },
+    {
         "pattern": r"(?:401|Unauthorized|AUTH\.ERROR|AuthException|authentication.*fail)",
         "category": "AUTH",
         "hint": (
@@ -251,7 +280,10 @@ def diagnose_by_rules(filtered_logs, app_error_summary=""):
             cat = rule["category"]
             if cat not in seen_categories:
                 seen_categories.add(cat)
-                matched.append({"category": cat, "hint": rule["hint"]})
+                item = {"category": cat, "hint": rule["hint"]}
+                if rule.get("bucket"):
+                    item["bucket"] = rule["bucket"]        # 4a 형태 규칙만 범주(SUT 결함/환경/시한 초과)를 함께 준다 — 기존 결과 모양 불변
+                matched.append(item)
 
     return matched
 

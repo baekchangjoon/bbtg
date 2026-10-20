@@ -1062,6 +1062,12 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
                 pat = req.get("urlPathPattern") or req.get("urlPath") or req.get("url") or ""
                 if not pat.startswith("/t/${TID}/"):
                     violations.append("[BB5] %s: WireMock 스텁 경로가 /t/${TID}/ 프리픽스로 시작하지 않습니다 (external_isolation=url_prefix)" % fn)
+    overlay_users = [m for m in methods if (_BB_TEST_ANN & m.annotations) and (_BB_OVERLAY_WRITE.search(m.body_masked) or "test.batch.overlay-dir" in m.body)]
+    after_each = any("AfterEach" in m.annotations and _BB_OVERLAY_REMOVE.search(m.body_masked) for m in methods)
+    for m in overlay_users:
+        if not after_each and not _BB_OVERLAY_REMOVE.search(_sb_finally_bodies(m.body_masked)):
+            violations.append("[R-F2] %s(): overlay 파일(BatchLauncher.writeOverlay)을 쓰는 테스트는 finally 또는 @AfterEach 에서 "
+                              "BatchLauncher.removeOverlay(tid) 를 호출해야 합니다 (REQ-552b)" % m.name)
     return violations, warnings
 
 
@@ -1069,7 +1075,10 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
 # scheduled 프로파일 규칙 SB1~SB7 (spec §6)
 # ---------------------------------------------------------------------------
 _SB1_FORBIDDEN = ("@SpringBootTest", "SpringApplication.run(", "@EnableScheduling", "@EnableAsync", "SchedulerFactoryBean")
-_SB_LAUNCH = re.compile(r'(InvokeLauncher\.launch|ScheduledLauncher\.start|\.awaitDb)\s*\(')
+_SB_LAUNCH = re.compile(r'(InvokeLauncher\.launch|ScheduledLauncher\.startResident|ScheduledLauncher\.start|\.awaitDb|\.awaitEffect)\s*\(')
+_SB_RESIDENT = re.compile(r'ScheduledLauncher\.startResident\s*\(')
+_BB_OVERLAY_WRITE = re.compile(r'BatchLauncher\s*\.\s*writeOverlay\s*\(')
+_BB_OVERLAY_REMOVE = re.compile(r'BatchLauncher\s*\.\s*removeOverlay\s*\(')
 _SB_SETUP = re.compile(r'\.(executeFile|execute|subscribe)\s*\(|WireMockStubs\.register\s*\(')
 _SB_LOG_ASSERT = re.compile(r'\.(stdout|stderr|awaitLog)\s*\(')
 _SB_SCHEMA_CREATE = re.compile(r'TestSchema\.create\s*\(')
@@ -1147,6 +1156,8 @@ def analyze_scheduled_rules(java_code: str, masked: str, methods: list, batch_ma
             else:
                 violations.append("[SB2] %s(): TestSchema/Db 조회 결과를 assert 인자로 단언하지 않습니다 — exitCode()/invoke().ok() 만으로는 판정할 수 없습니다" % m.name)
         for nth, call in enumerate(launches, 1):
+            if call.group(1) == "ScheduledLauncher.startResident":
+                continue                                   # Duration 은 awaitEffect 가 갖는다
             d = _BB_DURATION.search(_paren_content(body, call.end() - 1))
             label = "%s%s" % (call.group(1).lstrip("."), "" if nth == 1 else " (%d번째 호출)" % nth)
             if not d:
@@ -1162,11 +1173,14 @@ def analyze_scheduled_rules(java_code: str, masked: str, methods: list, batch_ma
             if any(_SB_LOG_ASSERT.search(x) for x in checked):
                 violations.append("[SB6] %s(): 로그/출력(stdout·stderr·awaitLog)을 단언합니다 — 메시지는 계약이 아닙니다" % m.name)
                 break
-        starts = [c.start() for c in launches if c.group(1) != ".awaitDb"]
+        starts = [c.start() for c in launches if c.group(1) not in (".awaitDb", ".awaitEffect")]
         if starts and any(s.start() > min(starts) for s in _SB_SETUP.finditer(body)):
             violations.append("[SB5] %s(): setup(executeFile/execute/WireMockStubs.register)이 런처 호출 뒤에 있습니다 — 발화 시점에 대상 행이 없습니다" % m.name)
         resources, finals = _sb_try_resources(body), _sb_finally_bodies(body)
-        if _SB_LAUNCHER_VAR.search(body) and not _SB_LAUNCHER_TRY.search(resources) and not re.search(r'\.stop\s*\(\s*\)', finals):
+        if _SB_RESIDENT.search(body) and not _SB_RESIDENT.search(resources) and not re.search(r'\.(?:stop|close)\s*\(\s*\)', finals):
+            violations.append("[R-F1] %s(): ScheduledLauncher.startResident(...) 결과는 try-with-resources 자원이거나 finally 에서 stop()/close() 해야 합니다 — "
+                              "정지(SIGTERM→SIGKILL·rm)가 실패·예외·타임아웃 경로에서도 실행되게 (REQ-552a)" % m.name)
+        if not _SB_RESIDENT.search(body) and _SB_LAUNCHER_VAR.search(body) and not _SB_LAUNCHER_TRY.search(resources) and not re.search(r'\.stop\s*\(\s*\)', finals):
             violations.append("[SB5] %s(): ScheduledLauncher 는 try-with-resources 또는 finally { stop(); } 안에서만 사용합니다" % m.name)
         if iso_mode == "db_per_test":
             if not _SB_SCHEMA_CREATE.search(body) and _SB_DB_ACCESS.search(body):

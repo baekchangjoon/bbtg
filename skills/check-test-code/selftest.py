@@ -1613,6 +1613,33 @@ check("REQ-362: SQL 디렉터리 — isolated_instance 는 teardown 면제, shar
 check("REQ-403c: dbjob 규칙은 http 프로필에서 실행되지 않는다",
       any(x.startswith("[DB") for x in ctc.validate_java_file(str(_DV / "DbschedulerNotifyUserDbJobBlackBoxTest.java"), profile="http")[1]), False)
 
+# ─── 4a R-F1·R-F2 (REQ-552) ───
+import json as _cj  # noqa: E402
+_RES_BM = {"kind": "resident_loop", "isolation": {"mode": "db_per_test"}, "parallel_safety": {"tables": []},
+           "start_method": {"class": "com.example.resident.loop.HeartbeatRunner", "method": "run"}}
+_ok, _vio, _w = ctc.validate_java_file(str(_VF / "resident-valid/HeartbeatRunnerRunScheduledBlackBoxTest.java"), profile="scheduled", batch_map=_RES_BM)
+check("REQ-552a: R-F1 양성 — startResident 가 try-with-resources 자원 (SB 위반도 없음)", (_ok, [v for v in _vio if v.startswith(("[R-F1]", "[SB"))]), (True, []))
+_ok, _vio, _w = ctc.validate_java_file(str(_VF / "resident-invalid/BadResidentScheduledBlackBoxTest.java"), profile="scheduled", batch_map=_RES_BM)
+check("REQ-552a: R-F1 음성 — 지역 변수 + finally 밖 stop() 은 R-F1 만 위반 (S-I13)", (_ok, sorted({v.split("]")[0] + "]" for v in _vio})), (False, ["[R-F1]"]))
+_fin = Path(tempfile.mkdtemp()) / "FinallyResidentScheduledBlackBoxTest.java"
+_fin.write_text((_VF / "resident-invalid/BadResidentScheduledBlackBoxTest.java").read_text(encoding="utf-8")
+                .replace("class BadResidentScheduledBlackBoxTest", "class FinallyResidentScheduledBlackBoxTest")
+                .replace("            long seen = sut.awaitEffect", "            try {\n            long seen = sut.awaitEffect")
+                .replace("            sut.stop();\n", "            } finally {\n                sut.close();\n            }\n"), encoding="utf-8")
+_ok, _vio, _w = ctc.validate_java_file(str(_fin), profile="scheduled", batch_map=_RES_BM)
+check("REQ-552a: R-F1 양성 — finally { sut.close(); } 도 인정, SB 위반 없음", (_ok, [v for v in _vio if v.startswith(("[R-F1]", "[SB"))]), (True, []))
+_FB_BM = _cj.loads((_VF / "forms-batch-valid/batch-map.json").read_text(encoding="utf-8"))
+_ok, _vio, _w = ctc.validate_java_file(str(_VF / "forms-batch-valid/LegacyExportBatchBlackBoxTest.java"), profile="batch", batch_map=_FB_BM)
+check("REQ-552b: R-F2 양성 — finally 에서 removeOverlay", (_ok, [v for v in _vio if v.startswith(("[R-F2]", "[BB"))]), (True, []))
+_ok, _vio, _w = ctc.validate_java_file(str(_VF / "forms-batch-invalid/BadOverlayBatchBlackBoxTest.java"), profile="batch", batch_map=_FB_BM)
+check("REQ-552b: R-F2 음성 — removeOverlay 없음", (_ok, any(v.startswith("[R-F2]") for v in _vio)), (False, True))
+_aft = Path(tempfile.mkdtemp()) / "AfterEachOverlayBatchBlackBoxTest.java"
+_aft.write_text((_VF / "forms-batch-invalid/BadOverlayBatchBlackBoxTest.java").read_text(encoding="utf-8").replace(
+    "class BadOverlayBatchBlackBoxTest {", "class AfterEachOverlayBatchBlackBoxTest {\n    private String tid;\n"
+    "    @AfterEach\n    void cleanup() { BatchLauncher.removeOverlay(tid); }\n"), encoding="utf-8")
+_ok, _vio, _w = ctc.validate_java_file(str(_aft), profile="batch", batch_map=_FB_BM)
+check("REQ-552b: R-F2 — @AfterEach 정리도 인정", any(v.startswith("[R-F2]") for v in _vio), False)
+
 
 def main():
     failed = [r for r in _results if not r[1]]

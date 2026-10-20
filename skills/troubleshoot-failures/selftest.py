@@ -51,10 +51,10 @@ _cats = [r["category"] for r in tf.DIAGNOSTIC_RULES]
 check("규칙 테이블: 카테고리 중복 없음", len(_cats), len(set(_cats)))
 # SKILL.md 표의 카테고리 행(| CATEGORY | ... |)을 파싱해 코드와 대조 — 문서/코드 드리프트 차단
 _skill_md = (_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-_doc_cats = set(re.findall(r"^\| *([A-Z][A-Z_]+) *\|", _skill_md, re.MULTILINE))
-check("SKILL.md 표 카테고리 == 코드 카테고리(정규식 15 + PARALLEL_NOT_ENABLED)",
+_doc_cats = set(re.findall(r"^\| *([A-Z][A-Z0-9_]+) *\|", _skill_md, re.MULTILINE))
+check("SKILL.md 표 카테고리 == 코드 카테고리(정규식 19 + PARALLEL_NOT_ENABLED)",
       _doc_cats, set(_cats) | {"PARALLEL_NOT_ENABLED"})
-check("SKILL.md 가 선언한 개수(16개) 와 일치", "16개" in _skill_md and len(_doc_cats) == 16, True)
+check("SKILL.md 가 선언한 개수(20개) 와 일치", "20개" in _skill_md and len(_doc_cats) == 20, True)
 check("규칙 테이블: SEQUENCE_LAZY_INIT_RACE 포함", "SEQUENCE_LAZY_INIT_RACE" in _cats, True)
 check("규칙 테이블: SEQUENCE 규칙이 DUPLICATE_KEY 보다 앞",
       _cats.index("SEQUENCE_LAZY_INIT_RACE") < _cats.index("DUPLICATE_KEY"), True)
@@ -212,6 +212,18 @@ with tempfile.TemporaryDirectory() as d:
         cwd=d, capture_output=True, text=True,
     )
     check("CLI/SUCCESS: 결함 없는 통과는 종전대로 exit 0", proc2.returncode, 0)
+
+# ─── 4a 형태별 실패 분류 (REQ-553a) ───
+_cases553 = [
+    ("java.lang.AssertionError: resident effect not observed within 60s (allowance 12s): observed=0", "RESIDENT_EFFECT_NOT_OBSERVED", "시한 초과"),
+    ("java.lang.AssertionError: SUT exited before effect (exit 1): Caused by: java.sql.SQLException", "SUT_EXITED_BEFORE_EFFECT", "환경"),
+    ("AssertionError: 메타 미기록 — DB override may not be effective (see forms-probe.json)", "OVERRIDE_NOT_EFFECTIVE", "환경"),
+    ("AssertionError: override not effective: base schema heartbeat 3 -> 4", "OVERRIDE_NOT_EFFECTIVE", "환경"),
+]
+for _txt, _cat, _bucket in _cases553:
+    _m = tf.diagnose_by_rules(_txt)
+    check("REQ-553a: %s → %s" % (_cat, _bucket), [(x["category"], x.get("bucket")) for x in _m][:1], [(_cat, _bucket)])
+check("REQ-553a: 기존 규칙 결과에는 bucket 키를 붙이지 않는다", "bucket" in (tf.diagnose_by_rules("Connection refused")[0]), False)
 
 
 def main():
