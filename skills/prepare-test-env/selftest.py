@@ -727,6 +727,25 @@ check("REQ-526a: --resolve-classpath — jar 없음 → copy-dependencies 실행
       ("copy_dependencies", True, ["mvn", "-q"]))
 
 
+# ─── Task 10 fix round 1 ───
+try:
+    render_plain.attach_sandbox("services:\n  other:\n    image: x\n")
+    _se_cls = None
+except Exception as _e:  # noqa: BLE001
+    _se_cls = (type(_e).__name__, isinstance(_e, ValueError))
+check("REQ-526d: 샌드박스 렌더링 실패는 전용 SandboxError(ValueError)", _se_cls, ("SandboxError", True))
+_stale_root = Path(tempfile.mkdtemp())
+_stale_path = _stale_root / ".bbtg" / "artifacts" / "test-env" / "runtime.json"
+_stale_path.parent.mkdir(parents=True)
+_stale_path.write_text("{}", encoding="utf-8")
+pte.save_runtime({"project": {"name": "x"}}, _stale_root)
+check("REQ-526b: runtime 섹션이 없는 분석은 이전 runtime.json 을 지운다", _stale_path.exists(), False)
+pte.save_runtime({"runtime": {"runtime": "spring"}}, _stale_root)
+check("REQ-526b: runtime 섹션이 있으면 runtime.json 을 쓴다", _stale_path.is_file(), True)
+check("REQ-526a: __main__ 은 SandboxError·ClasspathError 만 잡는다 (소스 확인)",
+      ("except (ClasspathError, render_plain.SandboxError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8"), "except (ClasspathError, ValueError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8")), (True, False))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

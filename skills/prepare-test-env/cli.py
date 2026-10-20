@@ -1578,11 +1578,13 @@ def save_artifact(result: dict, project_root: Path):
 
 def save_runtime(result: dict, project_root: Path):
     """비 Boot 앱이면 runtime.json (run-batch-job·inspect-batch 가 읽는다). 경로 상수 정본은 runtime_adapters.base."""
-    if "runtime" in result:
-        path = project_root / RUNTIME_JSON
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(result["runtime"], indent=2, ensure_ascii=False), encoding="utf-8")
-        print("[Runtime saved] %s" % path)
+    path = project_root / RUNTIME_JSON
+    if "runtime" not in result:
+        path.unlink(missing_ok=True)       # 앱이 Boot 로 바뀌었거나 배치가 없어졌으면 이전 비 Boot runtime.json 이 이후 실행을 이끌지 않게 한다
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(result["runtime"], indent=2, ensure_ascii=False), encoding="utf-8")
+    print("[Runtime saved] %s" % path)
 
 
 if __name__ == "__main__":
@@ -1604,7 +1606,7 @@ if __name__ == "__main__":
     detector = TestEnvDetector(root, args.kafka_host_port, args.rabbit_host_port, args.rabbit_mgmt_host_port, resolve_classpath=args.resolve_classpath)
     try:
         result = detector.analyze()
-    except (ClasspathError, ValueError) as exc:          # copy-dependencies 실패·샌드박스 렌더링 불가 → 비 Boot 서비스를 만들지 않는다 (spec §7.3·§11)
+    except (ClasspathError, render_plain.SandboxError) as exc:          # copy-dependencies 실패·샌드박스 렌더링 불가 → 비 Boot 서비스를 만들지 않는다 (spec §7.3·§11)
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(2)
     print(json.dumps(result, indent=2, ensure_ascii=False))

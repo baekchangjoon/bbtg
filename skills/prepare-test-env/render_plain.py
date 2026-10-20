@@ -9,6 +9,10 @@ from __future__ import annotations
 SANDBOX = "bbtg-sandbox"
 
 
+class SandboxError(ValueError):
+    """샌드박스 네트워크를 붙일 수 없을 때 — 호출자가 이것만 골라 잡는다(무관한 ValueError 는 그대로 전파)."""
+
+
 def render_dockerfile(runtime: dict, artifact_file: str) -> str:
     lines = ["FROM eclipse-temurin:17-jre", "COPY target/%s /app/app.jar" % artifact_file]
     if runtime.get("strategy") == "copy_dependencies":
@@ -42,7 +46,7 @@ def attach_sandbox(head: str) -> str:
             out.append("    networks: [default, %s]\n" % SANDBOX)
     text = "".join(out)
     if text.count("    networks: [default, %s]\n" % SANDBOX) != 2:
-        raise ValueError("compose 머리에서 db·wiremock 서비스를 찾지 못함 — 샌드박스 네트워크를 붙일 수 없어 비 Boot 서비스를 만들지 않는다")
+        raise SandboxError("compose 머리에서 db·wiremock 서비스를 찾지 못함 — 샌드박스 네트워크를 붙일 수 없어 비 Boot 서비스를 만들지 않는다")
     return text
 
 
