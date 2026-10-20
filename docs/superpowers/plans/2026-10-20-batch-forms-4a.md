@@ -488,7 +488,9 @@ PLAIN_DB = ("jdbc:mysql://localhost:13307/plaindb?connectionTimeZone=UTC", "plai
 RES_DB = ("jdbc:mysql://localhost:13307/residentdb?connectionTimeZone=UTC", "resident_user", "resident_pass", "residentdb")
 JAVA_HOME_CANDIDATE = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"
 BUDGET = 1800                                                 # REQ-596a: --all(F1 F2 F6 F11 F12) 상한
-CASE_BUDGET = {"f1": 60, "f2": 800, "f6": 760, "f11": 120, "f12": 30}       # 합계 1770 ≤ 1800 (F2b 재프로브·F6 독립 관측 포함)
+CASE_BUDGET = {"f1": 300, "f2": 800, "f6": 760, "f11": 300, "f12": 60}
+# ↑ 케이스별 참고 상한 — 강제하지 않는다(3b 와 같음, 결과는 INFO 줄). 강제는 BUDGET(REQ-596, --all 합계) 하나뿐.
+#   부분 단계 시한은 sh() 가 자기 케이스 상한으로 자른다. Task 17 Step 5b 가 첫 green --all 실측의 약 1.5배로 다시 정한다.
 EXISTING = ("springboot-batch", "springboot-scheduled", "springboot-listener", "springboot-dbjob")
 EXISTING_FORMS = {"springboot-batch": {"batch_job": ("F1", "terminating"), "runner": ("F1r", "terminating")},
                   "springboot-scheduled": {"quartz_job": ("F4", "resident"), "scheduled_method": (("F6b", "F6c"), "resident"),
@@ -532,6 +534,7 @@ STATIC_EXPECT = {   # forms-static 앱 → (대상 진입점 이름 또는 "*"(�
 NOT_OBSERVED_RX = re.compile(r"resident effect not observed within \d+s")
 EXITED_RX = re.compile(r"SUT exited before effect \(exit \d+\)")
 RESULTS = []
+CURRENT = {"case": None}                                   # sh() 시한 상한용 — main 루프가 케이스마다 바꾼다
 SESSION_RUN_IDS = {RUN_ID}
 SESSION_PROJECTS = set()
 CASE_TIMES = {}
@@ -549,6 +552,7 @@ def verdict(errs):
 
 
 def sh(cmd, cwd, timeout=1800, env=None, input_text=None):
+    timeout = min(timeout, CASE_BUDGET.get(CURRENT["case"], timeout))   # 부분 단계 시한 ≤ 케이스 상한 (F13 등 상한 없는 케이스는 그대로)
     return subprocess.run([str(c) for c in cmd], cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
                           env={**os.environ, **(env or {})}, input=input_text)
 
@@ -828,6 +832,12 @@ def case_f2(ws):
         return compose(ws, "f2", "run", "--rm", "--no-deps", "--label", "bbtg.run=" + RUN_ID, "--entrypoint", "bash", "batch", "-c",
                        "timeout 5 bash -c '</dev/tcp/%s'" % target, timeout=120).returncode
     egress, control = tcp("1.1.1.1/443"), tcp("db/3306")
+    cfgp = sh(["docker", "compose", "-f", COMPOSE_FILE, "--profile", "batch", "config", "--format", "json"], ws, timeout=120)   # 실제 compose 모델 (I1)
+    model = extract_json(cfgp.stdout)
+    bnets = sorted(dig(model, "services", "batch", "networks") or {})
+    log(["REQ-526d"], "E2E-F2", "real `docker compose --profile batch config`: batch only on internal bbtg-sandbox",
+        verdict([] if cfgp.returncode == 0 and bnets == ["bbtg-sandbox"] and dig(model, "networks", "bbtg-sandbox", "internal") is True
+                else ["rc=%s nets=%s %s" % (cfgp.returncode, bnets, cfgp.stderr[-300:])]))
     log(["REQ-526d"], "E2E-F2", "sandbox internal; TCP 1.1.1.1:443 fails (rc 1|124) while db:3306 connects (control); DNS not judged",
         verdict([] if net.stdout.strip() == "true" and egress in (1, 124) and control == 0 else ["internal=%s egress_rc=%s control_rc=%s" % (net.stdout.strip(), egress, control)]))
     log(["REQ-535a"], "E2E-F2", "fixture source untouched", verdict(source_unchanged(ws)))
@@ -1126,6 +1136,7 @@ def main():
     try:
         for s in steps:
             t0 = time.time()
+            CURRENT["case"] = s
             try:
                 if s in NEEDS_WS:
                     if not (EX_F2 if s == "f2" else EX_F6A).exists():
@@ -1160,7 +1171,7 @@ if __name__ == "__main__":
 
 - [ ] **Step 6: self-check green 확인** — `python3 tests/e2e/forms/run_e2e.py --self-check` → SELF 4줄 PASS, exit 0(4번째 줄은 기존 4 fixture의 실제 `--list` kind가 `EXISTING_FORMS`에 모두 있는지 본다 — 구현 전에도 green).
 - [ ] **Step 7: red 확인** — `python3 tests/e2e/forms/run_e2e.py --case E2E-F1` → 골든은 PASS, 나머지 FAIL(새 fixture·필드 없음 — red가 정상). `--case E2E-F12` → FAIL(문서·lint 없음).
-- [ ] **Step 8: README** — `tests/e2e/forms/README.md`(한국어): 전제(Docker·JDK17·Maven, 호스트 포트 13307·9091, 다른 E2E와 동시 실행 금지), 실행 명령(`--all`, `--regression`, `--case`, `--self-check`, `--keep`), 케이스 표(F1·F2(F2b 포함)·F6·F11·F12·F13 ↔ REQ), 예산표(`CASE_BUDGET`, 합계 1770초 ≤ 상한 1800초), 정리 범위(RUN_ID 라벨·이 세션 compose 프로젝트·`bbtg_probe_<run12>_<nonce>`와 정리 레지스트리·overlay 디렉터리 `T<RUN_ID>*`·`PROBE-*`·독립 관측 스키마 `bbtg_e2e_obs_<RUN_ID>`), 실패 판정 방법(surefire 보고서의 실패 메시지 정규식).
+- [ ] **Step 8: README** — `tests/e2e/forms/README.md`(한국어): 전제(Docker·JDK17·Maven, 호스트 포트 13307·9091, 다른 E2E와 동시 실행 금지), 실행 명령(`--all`, `--regression`, `--case`, `--self-check`, `--keep`), 케이스 표(F1·F2(F2b 포함)·F6·F11·F12·F13 ↔ REQ), 예산표(`CASE_BUDGET`은 참고값이고 강제는 `--all` 합계 1800초뿐, Task 17 Step 5b의 실측 소요 표), 정리 범위(RUN_ID 라벨·이 세션 compose 프로젝트·`bbtg_probe_<run12>_<nonce>`와 정리 레지스트리·overlay 디렉터리 `T<RUN_ID>*`·`PROBE-*`·독립 관측 스키마 `bbtg_e2e_obs_<RUN_ID>`), 실패 판정 방법(surefire 보고서의 실패 메시지 정규식).
 - [ ] **Step 9: 커밋**
 
 ```bash
@@ -5995,6 +6006,7 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
 **Files:**
 - Modify: `skills/generate-batch-tests/templates/BatchLauncher.java`(`buildCommand`, `writeRunRecord` 9인자 + 7인자 위임, `parseJsonObject`, `jvmProps`, `overlayDir`/`writeOverlay`/`removeOverlay`/`markLeak`, `main`의 `--overlay`·`--remove-overlay`)
 - Modify: `skills/common_lib/coverage_tools.py`(`redact_text`·`redact_sys_props`(약 553~576행): JSON 비밀 키 값, `test.batch.overlay-files` 불투명. 공용 허용 문자 검사 `JVM_KEY_RX`·`JVM_VALUE_RX`·`SECRET_KEY_RX`·`validate_jvm_props` — `--probe-forms`도 쓴다, S-I15)
+- Modify: `skills/common_lib/shared_sut.py`(`compose_config`에 `profiles=()` — `--profile <p>`)
 - Modify: `skills/run-batch-job/cli.py`(forms 헬퍼, `--jvm-prop`, forms sys props 병합·사전 검사, `package_command(build, runtime)`, overlay·run record 누수 검사)
 - Test: `skills/run-batch-job/selftest.py`
 
@@ -6003,7 +6015,8 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
 - Produces:
   - Java: sys prop `test.batch.jvm-props`(JSON 객체), `test.batch.overlay-dir`(절대 경로 — `<tid>` 하위 디렉터리를 붙인다), `test.batch.overlay-files`(JSON 객체 파일명 → 내용). `BatchLauncher.writeOverlay(String tid, String file) -> Path`, `removeOverlay(String tid) -> boolean`, `overlayDir(String tid) -> Path|null`, `writeRunRecord(tid, appArgs, exitCode, started, ended, stdoutTail, state, boolean forced, boolean leak)`(7인자 판은 `false, false`로 위임). run record JSON 키 = 기존 9개 + `forced`, `leak`.
   - Python(`coverage_tools`, 공용): `JVM_KEY_RX`, `JVM_VALUE_RX`, `SECRET_KEY_RX`, `validate_jvm_props(props, sample_tid) -> list`.
-  - Python(run-batch-job): `load_runtime(project_dir) -> dict`, `nonboot_maps(project_dir) -> list`(`generation: unsupported` 제외), `role_values(runtime) -> dict`, `jvm_props_for(maps, values, extra) -> dict`, `overlay_files_for(maps, values, project_dir) -> dict`, `probe_stale(project_dir) -> str`, `forms_precheck(project_dir, compose_path, build, docker_cmd=("docker",)) -> list`(G-I1·G-I2·S-I5: `runtime.unsupported`·Gradle·방언 밖·`probe.verified != true`·jar 해시 불일치·batch 서비스가 internal `bbtg-sandbox`에만 붙지 않음 → 오류), `forms_sys_props(project_dir, cdir, run_id, jvm_prop_args) -> (props, errors)`, `overlay_leaks(cdir, run_id) -> list`(`T<run>*`와 `PROBE-*`), `record_leaks(run_dir) -> list`.
+  - Python(`shared_sut`): `compose_config(compose_path, docker_cmd=("docker",), extra_files=(), profiles=())` — `profiles`의 각 값마다 `--profile <p>`를 `config` 앞에 붙인다. 기본값 없음이라 3a·3b 호출은 그대로(I1).
+  - Python(run-batch-job): `sandbox_yaml_errors(text) -> list`(렌더된 compose YAML 원문의 두 번째 확인), `load_runtime(project_dir) -> dict`, `nonboot_maps(project_dir) -> list`(`generation: unsupported` 제외), `role_values(runtime) -> dict`, `jvm_props_for(maps, values, extra) -> dict`, `overlay_files_for(maps, values, project_dir) -> dict`, `probe_stale(project_dir) -> str`, `forms_precheck(project_dir, compose_path, build, docker_cmd=("docker",)) -> list`(G-I1·G-I2·S-I5: `runtime.unsupported`·Gradle·방언 밖·`probe.verified != true`·jar 해시 불일치·batch 서비스가 internal `bbtg-sandbox`에만 붙지 않음 → 오류), `forms_sys_props(project_dir, cdir, run_id, jvm_prop_args) -> (props, errors)`, `overlay_leaks(cdir, run_id) -> list`(`T<run>*`와 `PROBE-*`), `record_leaks(run_dir) -> list`.
 
 - [ ] **Step 1: 공통 헬퍼 + 실패하는 selftest** — "공통 selftest 헬퍼"의 run-batch-job `_dry`를 추가하되 인코딩을 고정한다(`argv = [JAVA, "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"] + …`). 기존 `check("REQ-031: BatchLauncher 실행 기록 JSON 키", set(_rec), {…})`의 기대 집합에 `"forced", "leak"`을 더한다(spec §11: 기존 필드 불변 + 새 불리언 2개). 그리고 Java 블록(`_cls` 컴파일 뒤) 안에:
 
@@ -6038,6 +6051,11 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
     _smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": True}}), encoding="utf-8")
     (_fp / ".bbtg/artifacts/batch-map/fixed.json").write_text(json.dumps({"kind": "batch_job", "name": "fixedMain", "runtime": "spring", "generation": "unsupported",
                                                                        "probe": {"required": True, "verified": None}}), encoding="utf-8")
+    _YML = ('services:\n  db:\n    networks: [default, bbtg-sandbox]\n    image: mysql:8\n  wiremock:\n    networks: [default, bbtg-sandbox]\n'
+            '    image: wiremock/wiremock:3.5.4\n  batch:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [batch]\n'
+            '    networks: [bbtg-sandbox]\n    entrypoint: ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]\n'
+            'networks:\n  bbtg-sandbox: { internal: true }\n')       # render_plain.render_compose 의 출력 모양
+    (_fp / "c.yml").write_text(_YML, encoding="utf-8")
     _cfgf = Path(tempfile.mkdtemp()) / "cfg.json"
     _SAND = {"services": {"batch": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}}
 
@@ -6050,6 +6068,15 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
             os.environ.pop("FAKE_COMPOSE_JSON", None)
 
     check("REQ-526d: 비 Boot 사전 검사 통과 — verified·jar 해시 일치·batch 는 internal 샌드박스만 (미지원 batch-map 은 제외)", _pre(), [])
+    os.environ["FAKE_DOCKER_LOG"] = str(Path(tempfile.mkdtemp()) / "profile.log")
+    _pre()
+    check("REQ-526d: compose 모델은 --profile batch 로 읽는다 (batch 는 profiles: [batch])",
+          "--profile batch" in Path(os.environ["FAKE_DOCKER_LOG"]).read_text(encoding="utf-8"), True)
+    (_fp / "c.yml").write_text(_YML.replace("    networks: [bbtg-sandbox]\n", "    networks: [default, bbtg-sandbox]\n"), encoding="utf-8")
+    check("REQ-526d: YAML 원문 검사 — batch 가 default 에도 붙으면 거부 (모델이 통과해도)", [e.split(":")[0] for e in _pre()], ["compose YAML"])
+    (_fp / "c.yml").write_text(_YML.replace("  bbtg-sandbox: { internal: true }\n", "  bbtg-sandbox: {}\n"), encoding="utf-8")
+    check("REQ-526d: YAML 원문 검사 — internal 없으면 거부", [e.split(":")[0] for e in _pre()], ["compose YAML"])
+    (_fp / "c.yml").write_text(_YML, encoding="utf-8")
     check("REQ-526d: batch 가 default 네트워크에도 붙거나 샌드박스가 internal 이 아니면 거부 (S-I5)",
           (len(_pre({"services": {"batch": {"networks": {"default": None, "bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}})),
            len(_pre({"services": {"batch": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {}}}))), (1, 1))
@@ -6282,6 +6309,22 @@ def validate_jvm_props(props: dict, sample_tid: str) -> list:
     return errs
 ```
 
+  `common_lib/shared_sut.py`의 `compose_config`를 다음으로 바꾼다(기본값은 기존 호출과 같은 명령):
+
+```python
+def compose_config(compose_path: Path, docker_cmd=("docker",), extra_files=(), profiles=()) -> dict:
+    files = []
+    for f in [compose_path] + list(extra_files):
+        files += ["-f", str(f)]
+    prof = [x for p in profiles for x in ("--profile", p)]          # profiles: [batch] 같은 서비스를 모델에 넣는다 (4a I1)
+    try:
+        p = subprocess.run(list(docker_cmd) + ["compose"] + files + prof + ["config", "--no-interpolate", "--format", "json"],
+                           capture_output=True, text=True, timeout=120)
+        return json.loads(p.stdout) if p.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+```
+
   `run-batch-job/cli.py` — import에 `re`와 `from common_lib.coverage_tools import validate_jvm_props`, `from common_lib.runtime_adapters.base import artifact_sha256`, `from common_lib.shared_sut import compose_config`를 더하고 상수·헬퍼(모듈 수준):
 
 ```python
@@ -6367,6 +6410,22 @@ def probe_stale(project_dir: Path) -> str:
     return ""
 
 
+def sandbox_yaml_errors(text: str) -> list:
+    """렌더된 compose YAML 원문 검사 — compose 모델 검사와 별개의 두 번째 확인. 레시피 형식(render_plain)을 그대로 쓴다는 전제:
+    batch 블록의 `networks: [bbtg-sandbox]` 한 항목, 최상위 `networks:` 아래 `bbtg-sandbox: { internal: true }`."""
+    m = re.search(r"(?m)^  batch:\n((?:    .*\n|[ \t]*\n)*)", text)
+    if not m:
+        return ["compose YAML: batch 서비스 블록이 없습니다"]
+    nets = re.findall(r"(?m)^    networks:\s*\[([^\]]*)\]", m.group(1))
+    errs = []
+    if [n.strip() for n in (nets[0].split(",") if nets else [])] != ["bbtg-sandbox"]:
+        errs.append("compose YAML: batch networks=%s (bbtg-sandbox 하나여야 함)" % (nets[0] if nets else None))
+    top = re.search(r"(?m)^networks:\n((?:  .*\n?)*)", text)
+    if not top or not re.search(r"(?m)^  bbtg-sandbox:\s*\{\s*internal:\s*true\s*\}", top.group(1)):
+        errs.append("compose YAML: 최상위 networks 에 bbtg-sandbox: { internal: true } 가 없습니다")
+    return errs
+
+
 def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd=("docker",)) -> list:
     """비 Boot(F2) 실행 사전 검사 (G-I1·G-I2·S-I5) → 오류 목록(비면 통과). Boot 프로젝트면 [] (docker 호출 없음)."""
     runtime, maps = load_runtime(project_dir), nonboot_maps(project_dir)
@@ -6383,7 +6442,8 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
     stale = probe_stale(project_dir)
     if stale:
         errs.append(stale)
-    cfg = compose_config(compose_path, docker_cmd=docker_cmd)
+    cfg = compose_config(compose_path, docker_cmd=docker_cmd, profiles=("batch",))   # 레시피의 batch 는 profiles: [batch] — 프로필 없이 읽으면 모델에서 빠진다
+    errs += sandbox_yaml_errors(compose_path.read_text(encoding="utf-8")) if compose_path.is_file() else ["compose 파일 없음: %s" % compose_path]
     nets = ((cfg.get("services") or {}).get("batch") or {}).get("networks") or {}
     names = sorted(nets) if isinstance(nets, (dict, list)) else []
     if names != ["bbtg-sandbox"] or ((cfg.get("networks") or {}).get("bbtg-sandbox") or {}).get("internal") is not True:
@@ -6456,7 +6516,7 @@ def record_leaks(run_dir: Path) -> list:
 - [ ] **Step 7: 커밋**
 
 ```bash
-git add skills/generate-batch-tests/templates/BatchLauncher.java skills/common_lib/coverage_tools.py skills/run-batch-job/cli.py skills/run-batch-job/selftest.py
+git add skills/generate-batch-tests/templates/BatchLauncher.java skills/common_lib/coverage_tools.py skills/common_lib/shared_sut.py skills/run-batch-job/cli.py skills/run-batch-job/selftest.py
 git commit -m "feat(run-batch-job): JAVA_TOOL_OPTIONS jvm-props, overlay injection, secret masking, forced/leak records
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -7535,7 +7595,8 @@ def _skip_unsupported(bm: dict) -> bool:
     return True
 ```
 
-  `_batch_focal`의 소스 루트 탐색 루프(`src_root = Path(bm["source_file"]).resolve()`부터 `src_root = src_root.parent`까지 5줄)를 다음으로 바꾼다(오류 문구는 그대로):
+  `_batch_focal`의 소스 루트 탐색 루프를 다음으로 바꾼다(오류 문구는 그대로). 바꿀 범위는 docstring 바로 뒤 첫 줄
+  `    src_root = Path(bm["source_file"]).resolve()`부터 그 `while` 블록의 마지막 줄 `        src_root = src_root.parent`까지(둘 다 포함)이며, 그다음 줄 `    cands = []`는 남긴다:
 
 ```python
     src_root = _src_java_root(bm["source_file"])
@@ -8266,6 +8327,7 @@ INSERT INTO outbox (payload, status) VALUES ('{"id":"${TID}-1"}', 'PENDING'), ('
   (`wiremock/outbox-poller-start-notify-ok.json`.)
 - [ ] **Step 4: 정적 확인** — 각 고정 테스트에 `check-test-code`(F2 `--profile batch --batch-map <scratch batch-map> --wiremock-dir examples/forms/f2/src/test/resources/wiremock`, F6a `--profile scheduled`) → `"valid": true`. `python3 tests/e2e/forms/run_e2e.py --case E2E-F11` → PASS(F2 메서드 접두가 plan-tests 출력 접두에 없으면 고정 테스트 메서드 이름을 그 접두에 맞춘다 — 기대값은 E2E가 아니라 plan-tests가 정본). `python3 tools/sanitize_examples.py --check` → exit 0(절대경로 잔존 없음).
 - [ ] **Step 5: E2E green (직렬)** — JDK17 접두로 하나씩: `python3 tests/e2e/forms/run_e2e.py --case E2E-F1` → PASS. `… --case E2E-F2` → 전 단언 PASS(F2b 포함). `… --case E2E-F6` → 전 단언 PASS. 실패하면 `superpowers:systematic-debugging`대로 재현 테스트(해당 selftest·하네스)를 먼저 만들고 제품 코드를 고친다 — E2E 단언을 약화하지 않는다. 각 실행 뒤 `docker ps -a --filter label=bbtg.run=<그 실행의 RUN_ID>`와 `docker compose ls -a`에 이 세션 프로젝트가 없음을 확인한다.
+- [ ] **Step 5b: 시간 예산 실측·재설정 (I2)** — 처음으로 green이 된 `python3 tests/e2e/forms/run_e2e.py --all`의 결과 JSON(`.bbtg/artifacts/e2e/forms-*.json`)에서 케이스별 `elapsed` INFO 줄과 `E2E-ALL total`을 읽어 실측표(f1·f2·f6·f11·f12·합계)를 Task 보고와 `tests/e2e/forms/README.md` 예산표에 적는다. `CASE_BUDGET`을 각 실측의 약 1.5배(10초 단위 올림)로 바꾼다. **실측 합계가 1500초를 넘으면 `BUDGET`을 올리지 말고 멈춰서 실측표와 함께 보고한다** — REQ-596 역전파 여부는 컨트롤러가 정한다. 1500초 이하면 `BUDGET = 1800`(REQ-596a)은 그대로 둔다.
 - [ ] **Step 6: README** — `examples/forms/README.md`(한국어): 두 예제가 무엇인지(F2 = `tests/spring-batch-plain`, F6a = `tests/springboot-resident`), 생성 절차(Task 16 지시서·prepare-test-env·`--probe-forms`), 파일 목록, E2E가 이 파일을 쓰는 방식(스크래치 사본에 덮어씀), 다시 만들 때의 명령.
 - [ ] **Step 7: 커밋**
 

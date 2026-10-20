@@ -625,6 +625,10 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), Z = Gemini 슬롯(agy 10분 �
 
 구현 계획(`docs/superpowers/plans/2026-10-20-batch-forms-4a.md`)을 쓰면서, 그리고 계획 3-벤더 리뷰 1라운드(GPT G-I*, glm Z-I*, Sonnet S-I*)를 반영하면서 이 spec과 달라진 결정이다. **아래가 본문보다 우선한다.** 본문은 이력 보존을 위해 그대로 두고, 바뀐 절에는 이 정오표 번호를 단다. 계획의 부록 A(A1~A30)·부록 B(리뷰 반영)가 근거 표다.
 
+### E-0. E2E 시간 예산 (계획 재리뷰 I2)
+
+케이스별 상한(`CASE_BUDGET`)은 참고값이며 강제하지 않는다(3b와 같음). 강제는 REQ-596의 `--all` 합계 1800초 하나다. 부분 단계 시한은 자기 케이스 상한을 넘지 않는다. 첫 green `--all` 실측의 약 1.5배로 상한을 다시 정하고, 실측 합계가 1500초를 넘으면 상한을 올리지 않고 보고해 REQ-596 역전파 여부를 판정받는다.
+
 ### E-1. E2E·런처 세부 (계획 A15~A19, 리뷰 S-I7)
 
 | spec 위치 | 원문 | 정정 |
@@ -694,7 +698,7 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), Z = Gemini 슬롯(agy 10분 �
 ### E-9. §10.3·실행 사전 검사 (리뷰 S-I5·S-I13)
 
 - **R-F1**: `ScheduledLauncher.startResident(` 결과가 try-with-resources 자원이거나 `finally`에서 `.stop()`/`.close()`를 부르면 통과한다(REQ-552a). `startResident`를 쓰는 메서드의 정지 경로는 R-F1만 보고, 2차 SB5의 런처 범위 검사는 그 메서드에서 생략한다(같은 결함 중복 보고 방지). SB5의 setup 순서 검사는 그대로다. 음성 사본은 R-F1만 위반한다. 생성 패턴은 try-with-resources 하나로 쓴다.
-- **run-batch-job 비 Boot 사전 검사**(`forms_precheck`, exit 3): `runtime.unsupported`·Gradle·방언 밖, `probe.required`인데 `probe.verified != true`인 batch-map(`generation: unsupported`는 제외), `forms-probe.json`의 jar 해시 불일치, `docker compose config`에서 `batch` 서비스가 internal `bbtg-sandbox` 네트워크에만 붙어 있지 않음.
+- **run-batch-job 비 Boot 사전 검사**(`forms_precheck`, exit 3): `runtime.unsupported`·Gradle·방언 밖, `probe.required`인데 `probe.verified != true`인 batch-map(`generation: unsupported`는 제외), `forms-probe.json`의 jar 해시 불일치, `docker compose --profile batch config` 모델(레시피의 `batch`는 `profiles: [batch]`라 프로필 없이 읽으면 빠진다 — `shared_sut.compose_config(..., profiles=("batch",))`)과 렌더된 compose YAML 원문 두 곳 모두에서 `batch` 서비스가 internal `bbtg-sandbox` 네트워크에만 붙어 있지 않음. E2E-F2는 실제 `docker compose --profile batch config`로 같은 것을 확인한다.
 
 ### E-10. §11 상주 SUT 정리 (리뷰 S-I6)
 
