@@ -24,7 +24,7 @@
 - **최종 수치**: `run_tests.py` **90/90**(기존 70 + 4a 20), `run_selftests.py` **21/21**(새 스위트 없음 — BatchLauncher 검증은 기존 `run-batch-job` 스위트에 둔다), `python3 -m compileall -q skills tests` 0, 스킬 29개 유지, plugin **1.6.0**.
 - **Python 3.9 문법**: `from __future__ import annotations` 아래에서만 `list[str]`·`X | None` 어노테이션. `match`, 런타임 평가 위치의 `X | Y` 금지. CI `compat-py39` 잡은 tree-sitter 없이 `run_selftests.py`만 돌리므로 새 selftest는 batch-map을 스스로 만들거나 커밋된 입력만 읽는다.
 - **E2E 직렬**: `tests/e2e/*/run_e2e.py`는 한 번에 하나만 실행한다. 모두 호스트 포트 MySQL 13307·WireMock 9091을 쓴다. forms E2E 안에서도 F2와 F6은 각자 compose를 올리고 내린 뒤 다음 케이스로 넘어간다.
-- **정리 범위**: Docker 정리는 RUN_ID 라벨(`--filter label=bbtg.run=<RUN_ID>`) 또는 이 세션이 만든 compose 프로젝트(`docker compose -p <project> down -v --remove-orphans`)로만 한다. `docker rm $(docker ps -aq)`, `docker system prune`, 넓은 `pkill`은 금지다. 프로브 스키마·계정(실제 이름은 `forms-probe.json`의 `resources`와 정리 레지스트리 `.bbtg/artifacts/test-env/probe-resources/<name>.json`에 기록)과 overlay 디렉터리(`docker/bbtg-overlay/<tid>`, 프로브는 `PROBE-<nonce>-<n>`)도 자기 것만 지운다. 상주 SUT의 시그널·시한 초과 정리는 라벨 범위로 `docker stop -t 10` 뒤 `rm -f`다.
+- **정리 범위**: (`--probe-forms`는 RUN_ID 전체 라벨 정리 — `install_signal_cleanup`·atexit `leak_check` — 를 걸지 않고 자기 자원 라벨 `bbtg.probe=<schema>`만 정리한다, 사전 점검 #7.) Docker 정리는 RUN_ID 라벨(`--filter label=bbtg.run=<RUN_ID>`) 또는 이 세션이 만든 compose 프로젝트(`docker compose -p <project> down -v --remove-orphans`)로만 한다. `docker rm $(docker ps -aq)`, `docker system prune`, 넓은 `pkill`은 금지다. 프로브 스키마·계정(실제 이름은 `forms-probe.json`의 `resources`와 정리 레지스트리 `.bbtg/artifacts/test-env/probe-resources/<name>.json`에 기록)과 overlay 디렉터리(`docker/bbtg-overlay/<tid>`, 프로브는 `PROBE-<nonce>-<n>`)도 자기 것만 지운다. 상주 SUT의 시그널·시한 초과 정리는 라벨 범위로 `docker stop -t 10` 뒤 `rm -f`다.
 - **사유 접두 닫힌 집합**: 4a가 만드는 `generation_reasons[]` 항목은 모두 `forms.add_reason()`(→ `forms.check_reason()`)을 거친다. 허용 접두 = `forms.REASON_PREFIXES_FORMS` = `runtime_unknown:`, `form_unknown:`, `config_source_dynamic:`, `override_unverified:`, `trigger_unavailable:`, `jdbc_url_hardcoded:`, `quartz_sched_ambiguous:`, `readiness_unknown:`, `build_unsupported:`, `dialect_unsupported:`, `external_url_hardcoded:`(마지막 3개는 리뷰 1라운드 G-I1·G-I2·S-I10으로 추가) ∪ 3b `dbjob_judge.REASON_PREFIXES`(`coexisting_conflict:`는 3b 것을 같은 의미로 재사용). 두 집합은 서로소다.
 - **`JAVA_TOOL_OPTIONS` 허용 문자**: 키 `[A-Za-z0-9._-]+`, 값(`${TID}` 치환 후) `[A-Za-z0-9._:/?&=%@+,-]+`. 밖이면 Java `BatchLauncher`는 `IllegalArgumentException`, `run-batch-job`과 `--probe-forms`는 사전 검사 실패(exit 3). 오류 메시지에 비밀 키의 값을 넣지 않는다.
 - **4a F2 지원 범위**: Maven 빌드 + MySQL/MariaDB만. Gradle은 `build_unsupported:`, 그 밖 DB 방언은 `dialect_unsupported:`(inspect-batch 사유). prepare-test-env는 범위 밖이면 비 Boot 레시피를 만들지 않고 `runtime.unsupported`에 사유를 남기며 `--resolve-classpath`는 exit 2, run-batch-job·`--probe-forms`는 사전 검사 exit 3. F2 외부 base URL이 코드 리터럴이면 `external_url_hardcoded:`. F6a의 Boot `scheduled` 서비스는 샌드박스에 넣지 않는다(2차 서비스 공유·REQ-594 — spec 정오표의 §14 한계).
@@ -124,7 +124,7 @@ def _rows(path: Path) -> dict:
 spec이 명시하지 않았지만 사용자가 실제로 만날 입력과 조건, 그리고 그것을 고정하는 테스트다.
 
 1. **`&`·`?`가 든 JDBC URL**(`jdbc:mysql://db:3306/plaindb?connectionTimeZone=UTC&useSSL=false`)과 **공백이 든 값** — 사용자는 앞의 것이 그대로 SUT에 전달되고, 뒤의 것은 JVM이 공백으로 쪼개 다른 옵션으로 오인하기 전에 거부되길 기대한다 → Task 11 selftest `REQ-523a`(`&` URL 통과, 공백 값 거부, 거부 메시지에 비밀 값 없음).
-2. **`@`·`%`가 든 테스트 DB 비밀번호** — 허용 문자 안이라 전달은 되지만 run record·실행 명령 로그·`Picked up JAVA_TOOL_OPTIONS` 줄 어디에도 평문이 남으면 안 된다 → Task 11 selftest `REQ-523c`(JSON `jvm-props` 마스킹, `Picked up` 줄 마스킹, `overlay-files` 불투명 처리).
+2. **`@`·`%`가 든 테스트 DB 비밀번호** — 허용 문자 안이라 전달은 되지만 run record·실행 명령 로그·`Picked up JAVA_TOOL_OPTIONS` 줄 어디에도 평문이 남으면 안 된다 → Task 11 selftest `REQ-523a … (Review Focus 2)`(JSON `jvm-props` 마스킹, `Picked up` 줄 마스킹, `overlay-files` 불투명 처리).
 3. **overlay 디렉터리 삭제 실패**(상위 디렉터리 읽기 전용) — 사용자는 조용히 넘어가지 않고 누수로 드러나길 기대한다 → Task 11 selftest `REQ-524a`(`removeOverlay`가 false + run record `leak:true`, `run-batch-job`의 `overlay_leaks`가 그 디렉터리를 보고).
 4. **기동 직후 바로 죽는 상주 SUT**(DB 자격 오류) — 사용자는 관측 창(60초)을 다 기다리지 않고 "SUT exited before effect"로 즉시 실패하길 기대한다 → Task 13 selftest `REQ-553a`(가짜 `docker inspect`가 `exited 1`이면 첫 폴링에서 실패, 경과 < 5초).
 5. **루프가 2단계 깊은 헬퍼에 있는 Runner** — 사용자는 잘못된 F6a 테스트가 생기지 않고 기존 종료형 Runner(F1r)로 남길 기대한다(spec §14) → Task 9 selftest `REQ-513c`(깊은 헬퍼 Runner는 `kind=runner`, `form=F1r`, `lifecycle=terminating`, `resident_loop` 행 없음).
@@ -309,7 +309,10 @@ def excluded_present(snap: dict) -> list:
     """기준선에 이미 있는 제외 키 — 있으면 제외가 기존 데이터의 변화를 가린다(채취 거부)."""
     hits = []
     for label, d in [("list[%d]" % i, r) for i, r in enumerate(snap["list"]["entry_points"])] + list(snap["entries"].items()):
-        hits += ["%s.%s" % (label, k) for k in EXCLUDED_TOP if k in d]
+        # 3b db_job 의 기존 최상위 form(선언 형식 annotation/builder/subclass)은 4a form 과 이름만 같다 — 히트로 세지 않는다 (spec E-11)
+        hits += ["%s.%s" % (label, k) for k in EXCLUDED_TOP if k in d and not (k == "form" and d.get("kind") == "db_job")]
+        if d.get("kind") == "db_job" and d.get("form") not in ("annotation", "builder", "subclass", None):
+            hits.append("%s.form=%r (3b 선언 형식 값이 아님)" % (label, d.get("form")))
         hits += ["%s.%s.%s" % (label, p, c) for p, c in EXCLUDED_NESTED if isinstance(d.get(p), dict) and c in d[p]]
     return hits
 
@@ -741,8 +744,6 @@ def case_f1(_ws=None):
         pick = rows if target == "*" else [r for r in rows if r["name"] == target]
         if not pick or any(r.get("generation") != "unsupported" or not any(x.startswith(prefix) for x in reasons_of(r)) for r in pick):
             errs.append("%s: %s" % (app, [(r["name"], r.get("generation"), reasons_of(r)) for r in rows]))
-        if any(prefix in json.dumps(r) for r in pick) and prefix not in out:
-            errs.append("%s: --list 출력에 사유가 보이지 않음" % app)
     log(["REQ-503a"], "E2E-F1", "forms-static unsupported reasons", verdict(errs))
     rc, _d, out = ib(STATIC / "plain-java", "--list", "--no-save")
     log(["REQ-501c"], "E2E-F1", "plain-java runtime=plain (no entry point)", verdict([] if rc == 2 and "runtime=plain" in out else ["rc=%s %s" % (rc, out[-300:])]))
@@ -846,6 +847,7 @@ def case_f2(ws):
     p2 = sh([sys.executable, SKILLS / "prepare-test-env" / "cli.py", "--path", ".", "--resolve-classpath"], ws, timeout=900, env=java_env())
     rt2 = json.loads((ws / ".bbtg/artifacts/test-env/runtime.json").read_text(encoding="utf-8"))
     (ws / "docker/Dockerfile").write_text(dig(extract_json(p2.stdout), "recipes", "dockerfile_batch_plain") or "", encoding="utf-8")
+    (ws / COMPOSE_FILE).write_text(dig(extract_json(p2.stdout), "recipes", "compose_batch_plain") or "", encoding="utf-8")   # runnable_jar 엔트리포인트로 실제 실행 (#21)
     compose(ws, "f2", "build", "batch", timeout=900)
     stale = run_batch_job(ws, "SettleBatchBlackBoxTest")              # 재빌드로 jar 해시가 바뀜 → 이전 프로브 결과로는 실행하지 않는다 (S-I5)
     log(["REQ-525d"], "E2E-F2", "after rebuild, run-batch-job refuses stale forms-probe (exit 3, sha256 mismatch)",
@@ -855,7 +857,7 @@ def case_f2(ws):
         ib(ws, "--job", name)
     clear_reports(ws)
     r2 = run_batch_job(ws, "SettleBatchBlackBoxTest")
-    ok = b.returncode == 0 and pr2.returncode == 1 and rt2.get("strategy") == "runnable_jar" and surefire(ws).get(("SettleBatchBlackBoxTest", "happyPath_settle_completes"), ("x",))[0] == "pass"
+    ok = b.returncode == 0 and pr2.returncode == 1 and rt2.get("strategy") == "runnable_jar" and rt2.get("entrypoint") == ["java", "-cp", "/bbtg-overlay:/app/app.jar"] and surefire(ws).get(("SettleBatchBlackBoxTest", "happyPath_settle_completes"), ("x",))[0] == "pass"
     log(["REQ-526a"], "E2E-F2", "F2b -Pshaded → runnable_jar, settle green", verdict([] if ok else ["strategy=%s rc=%s %s" % (rt2.get("strategy"), r2.returncode, r2.stdout[-800:])]))
 ```
 
@@ -1099,6 +1101,7 @@ def teardown_all(workspaces: dict, keep: bool):
     problems = []
     for kind, ws in workspaces.items():
         problems += ["overlay[%s]=%s" % (kind, x) for x in overlay_residue(ws)]
+        problems += ["probe-registry[%s]=%s" % (kind, p.name) for p in sorted((ws / ".bbtg/artifacts/test-env/probe-resources").glob("*.json"))]   # (#11)
         down(ws, kind)
         if not keep:
             shutil.rmtree(ws, ignore_errors=True)
@@ -1109,7 +1112,7 @@ def teardown_all(workspaces: dict, keep: bool):
                 problems.append("containers[%s]=%s" % (rid, left))
                 subprocess.run(["docker", "rm", "-f"] + left, capture_output=True)
         problems += ["project=%s" % p for p in project_leaks()]
-    log(["REQ-595a"], "teardown", "leak check (RUN_ID %s / projects %s): containers·projects·overlay·probe accounts 0" % (sorted(SESSION_RUN_IDS), sorted(SESSION_PROJECTS)),
+    log(["REQ-595a"], "teardown", "leak check (RUN_ID %s / projects %s): containers·projects·overlay·probe registry 0" % (sorted(SESSION_RUN_IDS), sorted(SESSION_PROJECTS)),
         verdict(problems))
 
 
@@ -4241,7 +4244,7 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
 
 ### Task 6: 형태 레지스트리 `forms.py` + 비 Boot 설정 출처 `config_sources.py`
 
-**REQ-IDs:** REQ-502a, REQ-502c, REQ-503a, REQ-503b, REQ-504a, REQ-504b, REQ-504c, REQ-504d1, REQ-504e1, REQ-513b, REQ-521a, REQ-540c, REQ-541a, REQ-580b
+**REQ-IDs:** REQ-502a, REQ-502c, REQ-503a, REQ-503b, REQ-504a, REQ-504b, REQ-504c, REQ-504d1, REQ-504e1, REQ-513b, REQ-521a, REQ-524a, REQ-540c, REQ-541a, REQ-580b
 
 **Files:**
 - Modify: `skills/common_lib/forms.py`(Task 5 골격에 사유·`form_of`·`annotate` 추가)
@@ -4252,7 +4255,8 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
 **Interfaces:**
 - Consumes: `forms` 레지스트리 골격·`runtime_adapters.base.Project`(Task 5), `skills/inspect-batch/dbjob_judge.py`의 `REASON_PREFIXES` 리터럴(ast로 읽는다 — import하지 않는다).
 - Produces:
-  - `forms`: `Form(kind, lifecycle, family, runtimes, signals)`, `FORMS`(`F1`·`F1r`·`F2`·`F4`·`F6a`·`F6b`·`F6c`), `EXT_KINDS`, `RESIDENT_KINDS`, `REASON_PREFIXES_FORMS`, `dbjob_prefixes() -> tuple`, `all_prefixes() -> tuple`, `check_reason(reason) -> str`(밖이면 `ValueError`), `add_reason(entry, reason) -> entry`(`generation="unsupported"`, 중복 없음), `signal(code, key)`, `form_of(entry, runtime) -> str`, `annotate(entry, rt) -> entry`(`runtime`·`runtime_evidence`·`form`·`lifecycle`만 쓴다. 사유가 생길 때만 `generation`·`generation_reasons`).
+  - `forms`: `SUPPORTED_DIALECTS`, `SUPPORTED_BUILDS`, `scope_reasons(build, dialect) -> list`(범위 사유 문구 정본, #15), `Form(kind, lifecycle, family, runtimes, signals)`, `FORMS`(`F1`·`F1r`·`F2`·`F4`·`F6a`·`F6b`·`F6c`), `EXT_KINDS`, `RESIDENT_KINDS`, `REASON_PREFIXES_FORMS`, `dbjob_prefixes() -> tuple`, `all_prefixes() -> tuple`, `check_reason(reason) -> str`(밖이면 `ValueError`), `add_reason(entry, reason) -> entry`(`generation="unsupported"`, 중복 없음), `signal(code, key)`, `form_of(entry, runtime) -> str`, `annotate(entry, rt) -> entry`(`runtime`·`runtime_evidence`·`form`·`lifecycle`만 쓴다. 사유가 생길 때만 `generation`·`generation_reasons`).
+  - `config_sources.overlay_content(src_text, kv) -> str`, `overlay_files(overrides, values, project_dir) -> {파일: 내용}` — overlay 내용 규칙의 정본(run-batch-job·`--probe-forms` 공용, #9).
   - `config_sources`: `scan(project) -> {"sources": [...], "dynamic": [...], "hardcoded_jdbc": [...], "hardcoded_http": [...]}`, `all_origins(index) -> set`, `resolve(index, key, origins) -> {"key","value","source"}|None`, `keys_used(texts) -> list`, `role_of(key) -> "db_url"|"db_user"|"db_password"|"base_url"|None`, `overrides(index, keys, adapter, origins) -> [{"key","source","via","role"}]`, `entry_reasons(index, origins, overrides) -> [reason]`. origin은 Java 파일 경로 문자열 또는 `"xml:<classpath 상대 경로>"`.
 
 - [ ] **Step 1: 실패하는 selftest** — `skills/common_lib/selftest.py`의 Task 5 블록 뒤에:
@@ -4282,6 +4286,9 @@ _e = {"kind": "batch_job"}
 _forms.add_reason(_e, "form_unknown: x")
 _forms.add_reason(_e, "form_unknown: x")
 check("REQ-503a: add_reason → generation unsupported, 중복 없음", (_e["generation"], _e["generation_reasons"]), ("unsupported", ["form_unknown: x"]))
+check("REQ-503a: 범위 사유 문구 정본 — Maven·MySQL/MariaDB 밖만 (#15)",
+      (_forms.scope_reasons("maven", "mysql"), [r.split(":")[0] for r in _forms.scope_reasons("gradle", "postgresql")], _forms.SUPPORTED_DIALECTS),
+      ([], ["build_unsupported", "dialect_unsupported"], ("mysql", "mariadb")))
 _BOOT = {"runtime": "boot", "adapter": "boot3", "score": 10, "reasons": ["r"], "reason": None}
 _SPR = dict(_BOOT, runtime="spring", adapter="spring6")
 _cases = [({"kind": "batch_job"}, _BOOT, ("F1", "terminating")), ({"kind": "runner"}, _BOOT, ("F1r", "terminating")),
@@ -4347,6 +4354,10 @@ check("REQ-541a: base_url 재정의가 있으면 HTTP 리터럴은 사유가 아
 check("REQ-504c: 재정의 수단 없는 출처(via None) → config_source_dynamic:",
       _cfg.entry_reasons(_idx, set(), [{"key": "k.db.url", "source": {"kind": "fs_file"}, "via": None, "role": "db_url"}]),
       ["config_source_dynamic: no override path for k.db.url (source fs_file)"])
+check("REQ-524a: overlay 내용 — 주석 줄 보존, 키 값 교체, 없는 키는 끝에 추가 (#9)",
+      _cfg.overlay_content("# a.db.url=old\na.db.url=old\nx=1\n", {"a.db.url": "new", "a.db.user": "u"}), "# a.db.url=old\na.db.url=new\nx=1\na.db.user=u\n")
+check("REQ-524a: overlay_files — overlay_file 만, 진입점 하나", sorted(_cfg.overlay_files([{"key": "c.db.url", "via": "overlay_file", "role": "db_url", "source": {"file": "c.properties"}},
+      {"key": "a.db.url", "via": "jvm_sysprop", "role": "db_url", "source": {"file": "a.properties"}}], {"db_url": "jdbc:mysql://db:3306/x"}, _cfg_app)), ["c.properties"])
 ```
 
 - [ ] **Step 2: 실패 확인** — `python3 skills/common_lib/selftest.py` → `ImportError`(forms·config_sources 없음).
@@ -4385,6 +4396,20 @@ def add_reason(entry: dict, reason: str) -> dict:
         reasons.append(reason)
     entry["generation"] = "unsupported"
     return entry
+
+
+SUPPORTED_DIALECTS = ("mysql", "mariadb")             # 4a F2 프로브·실행 범위 (spec E-7)
+SUPPORTED_BUILDS = ("maven",)
+
+
+def scope_reasons(build, dialect) -> list:
+    """4a 범위 밖 사유 — 문구의 정본(inspect-batch·prepare-test-env·run-batch-job·--probe-forms 공용, #15). None 이면 그 축은 보지 않는다."""
+    out = []
+    if build is not None and build not in SUPPORTED_BUILDS:
+        out.append("build_unsupported: %s build (4a F2 supports Maven only)" % build)
+    if dialect is not None and dialect not in SUPPORTED_DIALECTS:
+        out.append("dialect_unsupported: %s (4a F2 probe supports MySQL/MariaDB only)" % dialect)
+    return out
 
 
 def form_of(entry: dict, runtime) -> str:
@@ -4437,7 +4462,7 @@ _PROP_SOURCE = re.compile(r'@PropertySource\s*\(\s*(?:value\s*=\s*)?\{?\s*"class
 _PLACEHOLDER_XML = re.compile(r'<context:property-placeholder\s+[^>]*\blocation\s*=\s*"classpath:([^"]+)"')
 _SYSPROP = re.compile(r'System\s*\.\s*getProperty\s*\(\s*"([^"]+)"\s*(?:,\s*"([^"]*)")?\s*\)')
 _RES_STREAM = re.compile(r'getResourceAsStream\s*\(\s*"/?([^"]+\.properties)"\s*\)')
-_FS_STREAM = re.compile(r'new\s+(?:FileInputStream|FileReader)\s*\(\s*"([^"]+)"|Files\s*\.\s*new(?:InputStream|BufferedReader)\s*\(\s*(?:Path\s*\.\s*of|Paths\s*\.\s*get)\s*\(\s*"([^"]+)"')
+_FS_STREAM = re.compile(r'new\s+(?:[\w.]+\.)?(?:FileInputStream|FileReader)\s*\(\s*"([^"]+)"|(?:[\w.]+\.)?Files\s*\.\s*new(?:InputStream|BufferedReader)\s*\(\s*(?:[\w.]+\.)?(?:Path\s*\.\s*of|Paths\s*\.\s*get)\s*\(\s*"([^"]+)"')   # 패키지 한정 이름 허용 (#2)
 _LOAD = re.compile(r'\.\s*load\s*\(')
 _DYNAMIC = re.compile(r'\b(ConfigServicePropertySourceLocator|ConfigClientProperties)\b|\.\s*load\s*\(\s*new\s+URL\s*\(')
 _VALUE_KEY = re.compile(r'\$\{([^}:]+)(?::([^}]*))?\}')
@@ -4569,6 +4594,33 @@ def entry_reasons(index: dict, origins, ovs: list) -> list:
             out.append("external_url_hardcoded: HTTP URL literal in %s (no overridable base URL property)" % ", ".join(https))
     out += ["config_source_dynamic: no override path for %s (source %s)" % (o["key"], (o.get("source") or {}).get("kind")) for o in ovs if o.get("via") is None]
     return out
+
+def overlay_content(src_text: str, kv: dict) -> str:
+    """overlay 파일 내용 (spec §9.2) — 원본 줄을 보존하고 kv 키 줄만 값 교체(주석 줄은 그대로), 원본에 없는 키는 끝에 덧붙인다."""
+    out, seen = [], set()
+    for line in (src_text or "").splitlines():
+        key = line.split("=", 1)[0].strip()
+        if key in kv and not line.lstrip().startswith(("#", "!")):
+            out.append("%s=%s" % (key, kv[key]))
+            seen.add(key)
+        else:
+            out.append(line)
+    out += ["%s=%s" % (k, v) for k, v in kv.items() if k not in seen]
+    return "\n".join(out) + "\n"
+
+
+def overlay_files(overrides, values: dict, project_dir) -> dict:
+    """진입점 하나의 overlay_file overrides → {classpath 파일: 내용}. run-batch-job 실행기와 --probe-forms 가 함께 쓰는 규칙의 정본 (사전 점검 #9)."""
+    by_file = {}
+    for o in overrides or []:
+        rel = (o.get("source") or {}).get("file")
+        if o.get("via") == "overlay_file" and rel and values.get(o.get("role")):
+            by_file.setdefault(rel, {})[o["key"]] = values[o["role"]]
+    files = {}
+    for rel, kv in by_file.items():
+        src = Path(project_dir) / "src/main/resources" / rel
+        files[rel] = overlay_content(src.read_text(encoding="utf-8") if src.is_file() else "", kv)
+    return files
 ```
 
 - [ ] **Step 5: 통과 확인** — `python3 skills/common_lib/selftest.py` 전부 PASS. `python3 tests/forms_golden.py --compare inspect` → OK(아직 inspect-batch가 이 모듈을 쓰지 않는다).
@@ -4598,7 +4650,7 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
 - Consumes: `forms.annotate`, `forms.add_reason`, `runtime_adapters.registry.classify`, `runtime_adapters.base.scan_project`.
 - Produces:
   - `entry_point.load_batch_map`: `kind == "resident_loop"`이면 `StartMethod(start_method.class, start_method.method, "resident")` + (`start_method.loop_method`가 다르면) `StartMethod(class, loop_method, "resident")`.
-  - `runtime_adapters.base.artifact_sha256(root) -> str|None`: `runtime.json`의 `jar` 파일 sha256(없으면 None).
+  - `runtime_adapters.base.RUNTIME_JSON`·`PROBE_JSON`(경로 상수 정본, #15), `artifact_sha256(root) -> str|None`: `runtime.json`의 `jar` 파일 sha256(없으면 None).
   - `inspect-batch/cli.py`: `PROBE_JSON = Path(".bbtg/artifacts/test-env/forms-probe.json")`, `_runtime_info(root) -> dict`, `_load_probe(root) -> {"entries": {...}, "stale": bool}`(forms-probe.json 형식 = `{"jar_sha256", "resources", "entries": {이름: 결과}}`, Task 12), `_finish(entry, rt, probe) -> entry`(annotate → 진입점에 `probe` dict가 있을 때만 `probe.verified` 채움. 결과가 `verified: false`이거나 `stale`(프로브 뒤 jar가 바뀜)이면 `verified=false` + `override_unverified:`). `--list`에 진입점이 없으면 stderr 첫 줄에 `(runtime=<runtime>)`.
 
 - [ ] **Step 1: 공통 헬퍼 + 실패하는 selftest** — `skills/inspect-batch/selftest.py`에 "공통 selftest 헬퍼"의 inspect-batch 블록을 추가하고:
@@ -4618,6 +4670,8 @@ check("REQ-513b: @Scheduled·Quartz 는 resident (form 불변)",
       [("quartz_job", "resident"), ("scheduled_method", "resident")])
 _rows_d = _rows(_REPO / "tests" / "springboot-dbjob")
 check("REQ-502a: 3b 진입점은 form=ext, lifecycle=resident", sorted({(r.get("form"), r.get("lifecycle")) for r in _rows_d.values()}), [("ext", "resident")])
+_rc, _dj, _e = _ib("--path", str(_REPO / "tests/springboot-dbjob"), "--dbjob", next(iter(_rows_d.values()))["name"], "--no-save")
+check("REQ-502a: --dbjob 진입점 분석도 3b 선언 형식 form 을 4a form=ext 로 덮는다 (spec E-11)", _dj.get("form"), "ext")
 _rc, _d, _err = _ib("--path", str(_FX_STATIC / "plain-java"), "--list", "--no-save")
 check("REQ-501c: 진입점 없는 plain 앱 → exit 2 + runtime=plain", (_rc, "runtime=plain" in _err), (2, True))
 ```
@@ -4642,9 +4696,13 @@ with _tf.TemporaryDirectory() as _d:
 - [ ] **Step 3: `entry_point.py`·`runtime_adapters/base.py`** — `runtime_adapters/base.py` 끝에(상단 import에 `hashlib`·`json`이 없으면 더한다):
 
 ```python
+RUNTIME_JSON = ".bbtg/artifacts/test-env/runtime.json"      # 경로 상수 정본 — inspect-batch·run-batch-job·--probe-forms 가 import 한다 (#15)
+PROBE_JSON = ".bbtg/artifacts/test-env/forms-probe.json"
+
+
 def artifact_sha256(root):
     """runtime.json 의 jar 파일 sha256 — runtime.json·jar 가 없으면 None. forms-probe 결과가 지금 jar 에 대한 것인지 가른다(S-I5)."""
-    p = Path(root) / ".bbtg" / "artifacts" / "test-env" / "runtime.json"
+    p = Path(root) / RUNTIME_JSON
     try:
         jar = json.loads(p.read_text(encoding="utf-8")).get("jar") if p.is_file() else None
     except (OSError, ValueError):
@@ -4669,9 +4727,9 @@ def artifact_sha256(root):
 ```python
 from common_lib import forms  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
-from common_lib.runtime_adapters.base import artifact_sha256, scan_project  # noqa: E402
+from common_lib.runtime_adapters.base import PROBE_JSON as _PROBE_REL, artifact_sha256, scan_project  # noqa: E402
 
-PROBE_JSON = Path(".bbtg") / "artifacts" / "test-env" / "forms-probe.json"
+PROBE_JSON = Path(_PROBE_REL)                                  # 경로 상수 정본은 runtime_adapters.base (#15)
 
 
 def _runtime_info(root: Path) -> dict:
@@ -4878,7 +4936,6 @@ _TABLE_PREFIX = re.compile(r"setTablePrefix\s*\(|table-prefix\s*=")
 _STARTERS = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(s) for s in _SIG["unsupported_starters"]))
 _CLJR_EXIT = {"COMPLETED": 0, "FAILED": 1, "JOB_NOT_PROVIDED": 2, "NO_SUCH_JOB": 2, "default": 1}
 _LIST_KEYS = ("kind", "name", "bean_method", "source_file", "launch", "overrides", "probe", "generation", "generation_reasons")
-SUPPORTED_DIALECTS = ("mysql", "mariadb")          # 4a F2 프로브·격리 범위 (G-I2)
 
 
 def xml_jobs(project) -> dict:
@@ -5029,9 +5086,8 @@ def analyze_plain_job(name: str, src_root: Path, parser, build: str, root, rt: d
     job["probe"] = {"required": True, "verified": None}
     job["exit_code"] = {"generator": "none", "note": "main 이 종료 코드를 BatchStatus 에 매핑하지 않음 — 비0 exit 를 기대하지 않는다"}
     job["classpath"] = _classpath(root)
-    build_kind = detect_build_system(Path(root))
-    if build_kind != "maven":                     # G-I1: 4a 의 classpath 수집(copy-dependencies)·패키징은 Maven 전용
-        forms.add_reason(job, "build_unsupported: %s build (4a F2 supports Maven only)" % build_kind)
+    for reason in forms.scope_reasons(detect_build_system(Path(root)), None):   # G-I1: 4a 의 classpath 수집·패키징은 Maven 전용 (문구 정본 forms, #15)
+        forms.add_reason(job, reason)
     try:
         main = adapter.entry_main(project, entry)
     except AmbiguousMain as exc:
@@ -5059,9 +5115,8 @@ def analyze_plain_job(name: str, src_root: Path, parser, build: str, root, rt: d
     job["overrides"] = ovs
     for reason in config_sources.entry_reasons(index, origins, ovs):
         forms.add_reason(job, reason)
-    dialect = _dialect(index, ovs, origins)
-    if dialect and dialect not in SUPPORTED_DIALECTS:   # G-I2: 프로브(계정·스키마 SQL)와 메타 DDL 이 MySQL 계열 전용
-        forms.add_reason(job, "dialect_unsupported: %s (4a F2 probe supports MySQL/MariaDB only)" % dialect)
+    for reason in forms.scope_reasons(None, _dialect(index, ovs, origins)):   # G-I2: 프로브·메타 DDL 이 MySQL 계열 전용
+        forms.add_reason(job, reason)
     urls = [o["key"] for o in ovs if o["role"] == "base_url"]
     if urls:
         job["external_isolation"] = {"mode": "url_prefix", "url_properties": urls, "source": "config_sources"}
@@ -5206,18 +5261,26 @@ check("REQ-503a: 진입점 분석(--job)도 같은 차단 사유", any("blocked 
 _bl = _copy_fx(_REPO / "tests/springboot-batch")
 (_bl / "src/main/java/com/example/settle/BlockerRunner.java").write_text(_BLK % "", encoding="utf-8")
 check("REQ-513a: @Order 없는(최저 순서) inline Runner 루프는 순서 0 Batch 자동 실행을 막지 않는다",
-      sorted({r.get("generation") for r in _rows(_bl).values() if r["kind"] == "batch_job"}), ["supported"])
-_pcq = _copy_fx(_REPO / "tests/springboot-scheduled")
-_pcq_pkg = next(p for p in (_pcq / "src/main/java").rglob("*.java")).parent
-(_pcq_pkg / "InitLoop.java").write_text(
-    'package %s;\nimport jakarta.annotation.PostConstruct;\nimport org.springframework.jdbc.core.JdbcTemplate;\nimport org.springframework.stereotype.Component;\n'
-    '@Component\npublic class InitLoop {\n  private final JdbcTemplate jdbcTemplate;\n  public InitLoop(JdbcTemplate j) { this.jdbcTemplate = j; }\n'
-    '  @PostConstruct void init() { while (true) { jdbcTemplate.update("INSERT INTO init_log (x) VALUES (1)"); } }\n}\n'
-    % _pcq_pkg.relative_to(_pcq / "src/main/java").as_posix().replace("/", "."), encoding="utf-8")
-_pcr = _rows(_pcq)
-check("REQ-503a: inline 초기화 메서드 루프 → batch_job·quartz_job·scheduled_method·runner 전부 trigger_unavailable: (S-I4)",
-      sorted({(r["kind"], r.get("generation")) for r in _pcr.values() if r["kind"] in ("batch_job", "quartz_job", "scheduled_method", "runner")}),
-      [("batch_job", "unsupported"), ("quartz_job", "unsupported"), ("runner", "unsupported"), ("scheduled_method", "unsupported")])
+      sorted({r.get("generation", "supported") for r in _rows(_bl).values() if r["kind"] == "batch_job"}), ["supported"])   # 지원 행에는 generation 키가 없다 (T7 규칙, #3)
+_INIT = ('package %s;\nimport jakarta.annotation.PostConstruct;\nimport org.springframework.jdbc.core.JdbcTemplate;\nimport org.springframework.stereotype.Component;\n'
+         '@Component\npublic class InitLoop {\n  private final JdbcTemplate jdbcTemplate;\n  public InitLoop(JdbcTemplate j) { this.jdbcTemplate = j; }\n'
+         '  @PostConstruct void init() { while (true) { jdbcTemplate.update("INSERT INTO init_log (x) VALUES (1)"); } }\n}\n')
+
+
+def _with_init_loop(fixture: str) -> dict:
+    """기존 fixture 사본 + inline 초기화 메서드 루프 클래스 하나 → --list 행 (원본 fixture·골든은 그대로)."""
+    d = _copy_fx(_REPO / "tests" / fixture)
+    pkg_dir = next(p for p in (d / "src/main/java").rglob("*.java")).parent
+    (pkg_dir / "InitLoop.java").write_text(_INIT % pkg_dir.relative_to(d / "src/main/java").as_posix().replace("/", "."), encoding="utf-8")
+    return _rows(d)
+
+
+check("REQ-503a: inline 초기화 메서드 루프 → quartz_job·scheduled_method 전부 trigger_unavailable: (S-I4, 사전 점검 #4)",
+      sorted({(r["kind"], r.get("generation")) for r in _with_init_loop("springboot-scheduled").values() if r["kind"] in ("quartz_job", "scheduled_method")}),
+      [("quartz_job", "unsupported"), ("scheduled_method", "unsupported")])
+check("REQ-503a: inline 초기화 메서드 루프 → batch_job·runner(F1·F1r)도 trigger_unavailable: (spec E-4)",
+      sorted({(r["kind"], r.get("generation")) for r in _with_init_loop("springboot-batch").values() if r["kind"] in ("batch_job", "runner")}),
+      [("batch_job", "unsupported"), ("runner", "unsupported")])
 _rc, _b0, _e = _ib("--path", str(_REPO / "tests/springboot-batch"), "--list", "--no-save")
 check("REQ-594a: 기존 Boot fixture 에 resident_loop 키·행 없음", ("resident_loop" in (_b0.get("kinds") or {}), any(r["kind"] == "resident_loop" for r in _b0.get("entry_points", []))), (False, False))
 ```
@@ -5876,7 +5939,7 @@ def render_compose(head: str, entrypoint: list) -> str:
 - [ ] **Step 4: `cli.py` 변경** — 파일 상단 import 뒤에:
 
 ```python
-from common_lib import config_sources  # noqa: E402
+from common_lib import config_sources, forms  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
 from common_lib.runtime_adapters.base import ClasspathError, scan_project  # noqa: E402
 from common_lib.startup_probe import find_app_jar  # noqa: E402
@@ -5900,6 +5963,8 @@ def container_url(url: str) -> str:
     def detect_runtime(self, db: dict):
         """비 Boot 앱의 runtime 섹션 (spec §7.1·§7.3). Boot·미정이면 None (Boot 산출물은 바뀌지 않는다, REQ-526c).
         resolve_classpath=False 는 빌드 전 정적 예측, True 는 실제 jar 판정 + copy-dependencies (실패 시 ClasspathError)."""
+        if self.build_system == "unknown":            # __init__ 기본값 — load() 전에 직접 불려도 실제 빌드 판정을 쓴다 (#5). 바깥에서 정한 값은 유지
+            self.load()
         project = scan_project(self.root)
         rt = runtime_registry.classify(project)
         if rt["runtime"] in (None, "boot"):
@@ -5914,11 +5979,7 @@ def container_url(url: str) -> str:
         m = re.match(r"jdbc:(\w+):", roles.get("db_url") or db.get("url") or "")
         dialect = db.get("type") or (m.group(1) if m else "mysql")
         section = {"runtime": rt["runtime"], "adapter": rt["adapter"], "build": self.build_system, "db_type": dialect}
-        unsupported = []
-        if self.build_system != "maven":                 # G-I1: copy-dependencies·패키징이 Maven 전용
-            unsupported.append("build_unsupported: %s build (4a F2 supports Maven only)" % self.build_system)
-        if dialect not in ("mysql", "mariadb"):          # G-I2: 프로브 계정·스키마 SQL·메타 DDL 이 MySQL 계열 전용
-            unsupported.append("dialect_unsupported: %s (4a F2 probe supports MySQL/MariaDB only)" % dialect)
+        unsupported = forms.scope_reasons(self.build_system, dialect)   # G-I1·G-I2 — 범위·문구 정본은 forms (#15)
         if unsupported:
             section["unsupported"] = unsupported           # 레시피·classpath 판정(mvn 실행)을 하지 않는다
             return section
@@ -5937,7 +5998,7 @@ def container_url(url: str) -> str:
   `analyze()`의 `return result` 바로 앞에:
 
 ```python
-        runtime = self.detect_runtime(db)
+        runtime = self.detect_runtime(db) if (result.get("batch") or {}).get("present") else None   # F2(배치가 있는 비 Boot 앱)에만 (#20)
         if runtime is not None:          # 비 Boot 앱에만 새 키 — Boot 산출물은 바이트 단위로 불변 (REQ-526c)
             result["runtime"] = runtime
         if runtime is not None and not runtime.get("unsupported"):     # 범위 밖이면 비 Boot 레시피를 만들지 않는다 (G-I1·G-I2)
@@ -6039,57 +6100,6 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
           (bool(_bad) and _bad[-1].startswith("ERR:") and "허용 문자 밖" in _bad[-1], "has space" in " ".join(_bad)), (True, False))
     check("REQ-523a: 키 허용 문자 밖 → 거부", "키 허용 문자 밖" in (_dry({"test.batch.jvm-props": json.dumps({"bad key": "v"})}, "T9", "x") or ["ERR:"])[-1], True)
     _ov = Path(tempfile.mkdtemp())
-    # ─── 4a forms_precheck (G-I1·G-I2·S-I5) — 가짜 docker 의 FAKE_COMPOSE_JSON 으로 compose 모델을 준다 ───
-    import hashlib as _hl
-    _fp = Path(tempfile.mkdtemp())
-    for _sub in (".bbtg/artifacts/test-env", ".bbtg/artifacts/batch-map", "target"):
-        (_fp / _sub).mkdir(parents=True)
-    (_fp / "target/app.jar").write_bytes(b"jar-v1")
-    _rtp, _fpp, _smp = _fp / ".bbtg/artifacts/test-env/runtime.json", _fp / ".bbtg/artifacts/test-env/forms-probe.json", _fp / ".bbtg/artifacts/batch-map/settle.json"
-    _rtp.write_text(json.dumps({"runtime": "spring", "jar": "target/app.jar", "db_type": "mysql"}), encoding="utf-8")
-    _fpp.write_text(json.dumps({"jar_sha256": _hl.sha256(b"jar-v1").hexdigest(), "resources": {}, "entries": {}}), encoding="utf-8")
-    _smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": True}}), encoding="utf-8")
-    (_fp / ".bbtg/artifacts/batch-map/fixed.json").write_text(json.dumps({"kind": "batch_job", "name": "fixedMain", "runtime": "spring", "generation": "unsupported",
-                                                                       "probe": {"required": True, "verified": None}}), encoding="utf-8")
-    _YML = ('services:\n  db:\n    networks: [default, bbtg-sandbox]\n    image: mysql:8\n  wiremock:\n    networks: [default, bbtg-sandbox]\n'
-            '    image: wiremock/wiremock:3.5.4\n  batch:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [batch]\n'
-            '    networks: [bbtg-sandbox]\n    entrypoint: ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]\n'
-            'networks:\n  bbtg-sandbox: { internal: true }\n')       # render_plain.render_compose 의 출력 모양
-    (_fp / "c.yml").write_text(_YML, encoding="utf-8")
-    _cfgf = Path(tempfile.mkdtemp()) / "cfg.json"
-    _SAND = {"services": {"batch": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}}
-
-    def _pre(cfg=_SAND, build="maven"):
-        _cfgf.write_text(json.dumps(cfg), encoding="utf-8")
-        os.environ["FAKE_COMPOSE_JSON"] = str(_cfgf)
-        try:
-            return rbj.forms_precheck(_fp, _fp / "c.yml", build, docker_cmd=(_fake,))
-        finally:
-            os.environ.pop("FAKE_COMPOSE_JSON", None)
-
-    check("REQ-526d: 비 Boot 사전 검사 통과 — verified·jar 해시 일치·batch 는 internal 샌드박스만 (미지원 batch-map 은 제외)", _pre(), [])
-    os.environ["FAKE_DOCKER_LOG"] = str(Path(tempfile.mkdtemp()) / "profile.log")
-    _pre()
-    check("REQ-526d: compose 모델은 --profile batch 로 읽는다 (batch 는 profiles: [batch])",
-          "--profile batch" in Path(os.environ["FAKE_DOCKER_LOG"]).read_text(encoding="utf-8"), True)
-    (_fp / "c.yml").write_text(_YML.replace("    networks: [bbtg-sandbox]\n", "    networks: [default, bbtg-sandbox]\n"), encoding="utf-8")
-    check("REQ-526d: YAML 원문 검사 — batch 가 default 에도 붙으면 거부 (모델이 통과해도)", [e.split(":")[0] for e in _pre()], ["compose YAML"])
-    (_fp / "c.yml").write_text(_YML.replace("  bbtg-sandbox: { internal: true }\n", "  bbtg-sandbox: {}\n"), encoding="utf-8")
-    check("REQ-526d: YAML 원문 검사 — internal 없으면 거부", [e.split(":")[0] for e in _pre()], ["compose YAML"])
-    (_fp / "c.yml").write_text(_YML, encoding="utf-8")
-    check("REQ-526d: batch 가 default 네트워크에도 붙거나 샌드박스가 internal 이 아니면 거부 (S-I5)",
-          (len(_pre({"services": {"batch": {"networks": {"default": None, "bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}})),
-           len(_pre({"services": {"batch": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {}}}))), (1, 1))
-    check("REQ-503a: Gradle 빌드 → build_unsupported: (G-I1)", [e.split(":")[0] for e in _pre(build="gradle")], ["build_unsupported"])
-    _rtp.write_text(json.dumps({"runtime": "spring", "jar": "target/app.jar", "db_type": "postgresql"}), encoding="utf-8")
-    check("REQ-503a: 방언 밖 → dialect_unsupported: (G-I2)", [e.split(":")[0] for e in _pre()], ["dialect_unsupported"])
-    _rtp.write_text(json.dumps({"runtime": "spring", "jar": "target/app.jar", "db_type": "mysql"}), encoding="utf-8")
-    _smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": None}}), encoding="utf-8")
-    check("REQ-525d: probe.verified != true 인 F2 batch-map → 실행 거부 (S-I5)", any("probe.verified != true" in e for e in _pre()), True)
-    _smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": True}}), encoding="utf-8")
-    (_fp / "target/app.jar").write_bytes(b"jar-v2")
-    check("REQ-525d: 프로브 뒤 jar 재빌드(sha256 불일치) → 실행 거부 (S-I5)", any("sha256 불일치" in e for e in _pre()), True)
-    check("REQ-526c: Boot 프로젝트(runtime.json·비 Boot batch-map 없음) → 검사 없음", rbj.forms_precheck(Path(tempfile.mkdtemp()), Path("c.yml"), "gradle"), [])
     _ovp = {"test.batch.overlay-dir": str(_ov), "test.batch.overlay-files": json.dumps({"legacy-db.properties": "legacy.db.url=jdbc:mysql://db:3306/plaindb\nlegacy.db.base=http://wiremock:8080/t/${TID}\n"})}
 
     def _jrun(props, *args, run_dir=None):
@@ -6116,6 +6126,62 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
     _lrec = json.loads((_lruns / "T8.json").read_text(encoding="utf-8")) if (_lruns / "T8.json").exists() else {}
     check("REQ-524a: overlay 삭제 실패 → false + run record leak:true (Review Focus 3)", ("REMOVED=false" in _rm8.stdout, _lrec.get("leak"), _lrec.get("state")), (True, True, "LEAK"))
     shutil.rmtree(_ov, ignore_errors=True)
+```
+
+  다음 블록은 Java 블록 **밖**(파일 끝 요약 앞, 모듈 수준)에 둔다 — JDK가 없는 CI(`compat-py39`)에서도 돌게 한다(사전 점검 #12):
+
+```python
+# ─── 4a forms_precheck (G-I1·G-I2·S-I5) — Java 불필요(모듈 수준, #12). 가짜 docker 의 FAKE_COMPOSE_JSON 으로 compose 모델을 준다 ───
+import hashlib as _hl
+_fp = Path(tempfile.mkdtemp())
+for _sub in (".bbtg/artifacts/test-env", ".bbtg/artifacts/batch-map", "target"):
+    (_fp / _sub).mkdir(parents=True)
+(_fp / "target/app.jar").write_bytes(b"jar-v1")
+_rtp, _fpp, _smp = _fp / ".bbtg/artifacts/test-env/runtime.json", _fp / ".bbtg/artifacts/test-env/forms-probe.json", _fp / ".bbtg/artifacts/batch-map/settle.json"
+_rtp.write_text(json.dumps({"runtime": "spring", "jar": "target/app.jar", "db_type": "mysql"}), encoding="utf-8")
+_fpp.write_text(json.dumps({"jar_sha256": _hl.sha256(b"jar-v1").hexdigest(), "resources": {}, "entries": {}}), encoding="utf-8")
+_smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": True}}), encoding="utf-8")
+(_fp / ".bbtg/artifacts/batch-map/fixed.json").write_text(json.dumps({"kind": "batch_job", "name": "fixedMain", "runtime": "spring", "generation": "unsupported",
+                                                                   "probe": {"required": True, "verified": None}}), encoding="utf-8")
+_YML = ('services:\n  db:\n    networks: [default, bbtg-sandbox]\n    image: mysql:8\n  wiremock:\n    networks: [default, bbtg-sandbox]\n'
+        '    image: wiremock/wiremock:3.5.4\n  batch:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [batch]\n'
+        '    networks: [bbtg-sandbox]\n    entrypoint: ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]\n'
+        'networks:\n  bbtg-sandbox: { internal: true }\n')       # render_plain.render_compose 의 출력 모양
+(_fp / "c.yml").write_text(_YML, encoding="utf-8")
+_cfgf = Path(tempfile.mkdtemp()) / "cfg.json"
+_SAND = {"services": {"batch": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}}
+
+def _pre(cfg=_SAND, build="maven"):
+    _cfgf.write_text(json.dumps(cfg), encoding="utf-8")
+    os.environ["FAKE_COMPOSE_JSON"] = str(_cfgf)
+    try:
+        return rbj.forms_precheck(_fp, _fp / "c.yml", build, docker_cmd=(_fake,))
+    finally:
+        os.environ.pop("FAKE_COMPOSE_JSON", None)
+
+check("REQ-526d: 비 Boot 사전 검사 통과 — verified·jar 해시 일치·batch 는 internal 샌드박스만 (미지원 batch-map 은 제외)", _pre(), [])
+os.environ["FAKE_DOCKER_LOG"] = str(Path(tempfile.mkdtemp()) / "profile.log")
+_pre()
+check("REQ-526d: compose 모델은 --profile batch 로 읽는다 (batch 는 profiles: [batch])",
+      "--profile batch" in Path(os.environ["FAKE_DOCKER_LOG"]).read_text(encoding="utf-8"), True)
+(_fp / "c.yml").write_text(_YML.replace("    networks: [bbtg-sandbox]\n", "    networks: [default, bbtg-sandbox]\n"), encoding="utf-8")
+check("REQ-526d: YAML 원문 검사 — batch 가 default 에도 붙으면 거부 (모델이 통과해도)", [e.split(":")[0] for e in _pre()], ["compose YAML"])
+(_fp / "c.yml").write_text(_YML.replace("  bbtg-sandbox: { internal: true }\n", "  bbtg-sandbox: {}\n"), encoding="utf-8")
+check("REQ-526d: YAML 원문 검사 — internal 없으면 거부", [e.split(":")[0] for e in _pre()], ["compose YAML"])
+(_fp / "c.yml").write_text(_YML, encoding="utf-8")
+check("REQ-526d: batch 가 default 네트워크에도 붙거나 샌드박스가 internal 이 아니면 거부 (S-I5)",
+      (len(_pre({"services": {"batch": {"networks": {"default": None, "bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}})),
+       len(_pre({"services": {"batch": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {}}}))), (1, 1))
+check("REQ-503a: Gradle 빌드 → build_unsupported: (G-I1)", [e.split(":")[0] for e in _pre(build="gradle")], ["build_unsupported"])
+_rtp.write_text(json.dumps({"runtime": "spring", "jar": "target/app.jar", "db_type": "postgresql"}), encoding="utf-8")
+check("REQ-503a: 방언 밖 → dialect_unsupported: (G-I2)", [e.split(":")[0] for e in _pre()], ["dialect_unsupported"])
+_rtp.write_text(json.dumps({"runtime": "spring", "jar": "target/app.jar", "db_type": "mysql"}), encoding="utf-8")
+_smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": None}}), encoding="utf-8")
+check("REQ-525d: probe.verified != true 인 F2 batch-map → 실행 거부 (S-I5)", any("probe.verified != true" in e for e in _pre()), True)
+_smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": True}}), encoding="utf-8")
+(_fp / "target/app.jar").write_bytes(b"jar-v2")
+check("REQ-525d: 프로브 뒤 jar 재빌드(sha256 불일치) → 실행 거부 (S-I5)", any("sha256 불일치" in e for e in _pre()), True)
+check("REQ-526c: Boot 프로젝트(runtime.json·비 Boot batch-map 없음) → 검사 없음", rbj.forms_precheck(Path(tempfile.mkdtemp()), Path("c.yml"), "gradle"), [])
 ```
 
   Java 블록 밖(Python 단위) 끝에:
@@ -6316,7 +6382,7 @@ def compose_config(compose_path: Path, docker_cmd=("docker",), extra_files=(), p
     files = []
     for f in [compose_path] + list(extra_files):
         files += ["-f", str(f)]
-    prof = [x for p in profiles for x in ("--profile", p)]          # profiles: [batch] 같은 서비스를 모델에 넣는다 (4a I1)
+    prof = [x for p in profiles for x in ("--profile", p)]          # 버전에 따라 빠질 수 있는 프로필 서비스를 확실히 모델에 넣는다 (4a I1)
     try:
         p = subprocess.run(list(docker_cmd) + ["compose"] + files + prof + ["config", "--no-interpolate", "--format", "json"],
                            capture_output=True, text=True, timeout=120)
@@ -6325,12 +6391,9 @@ def compose_config(compose_path: Path, docker_cmd=("docker",), extra_files=(), p
         return {}
 ```
 
-  `run-batch-job/cli.py` — import에 `re`와 `from common_lib.coverage_tools import validate_jvm_props`, `from common_lib.runtime_adapters.base import artifact_sha256`, `from common_lib.shared_sut import compose_config`를 더하고 상수·헬퍼(모듈 수준):
+  `run-batch-job/cli.py` — import에 `re`와 `from common_lib import config_sources, forms`, `from common_lib.coverage_tools import validate_jvm_props`, `from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, artifact_sha256`, `from common_lib.shared_sut import compose_config`를 더하고(경로·범위 상수는 정의하지 않고 import한다 — #15) 상수·헬퍼(모듈 수준):
 
 ```python
-RUNTIME_JSON = ".bbtg/artifacts/test-env/runtime.json"
-PROBE_JSON = ".bbtg/artifacts/test-env/forms-probe.json"
-SUPPORTED_DIALECTS = ("mysql", "mariadb")
 WIREMOCK_TID = "http://wiremock:8080/t/${TID}"
 
 
@@ -6373,28 +6436,11 @@ def jvm_props_for(maps: list, values: dict, extra: dict) -> dict:
 
 
 def overlay_files_for(maps: list, values: dict, project_dir: Path) -> dict:
-    """overlay_file overrides → {classpath 파일: 원본에서 역할 키만 바꾼 내용} (spec §9.2). 원본에 없는 키는 끝에 덧붙인다."""
+    """overlay_file overrides → {classpath 파일: 내용} (spec §9.2) — 규칙은 config_sources.overlay_files 하나(프로브와 공용, #9). 먼저 나온 진입점이 이긴다."""
     files = {}
     for m in maps:
-        by_file = {}
-        for o in m.get("overrides") or []:
-            if o.get("via") == "overlay_file" and values.get(o.get("role")):
-                by_file.setdefault((o.get("source") or {}).get("file"), {})[o["key"]] = values[o["role"]]
-        for rel, kv in by_file.items():
-            if not rel or rel in files:
-                continue
-            src = project_dir / "src/main/resources" / rel
-            lines = src.read_text(encoding="utf-8").splitlines() if src.is_file() else []
-            out, seen = [], set()
-            for line in lines:
-                key = line.split("=", 1)[0].strip()
-                if key in kv and not line.lstrip().startswith(("#", "!")):
-                    out.append("%s=%s" % (key, kv[key]))
-                    seen.add(key)
-                else:
-                    out.append(line)
-            out += ["%s=%s" % (k, v) for k, v in kv.items() if k not in seen]
-            files[rel] = "\n".join(out) + "\n"
+        for rel, content in config_sources.overlay_files(m.get("overrides"), values, project_dir).items():
+            files.setdefault(rel, content)
     return files
 
 
@@ -6432,17 +6478,14 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
     if runtime.get("runtime") not in ("spring", "plain") and not maps:
         return []
     errs = list(runtime.get("unsupported") or [])
-    if build != "maven" and not any(e.startswith("build_unsupported:") for e in errs):
-        errs.append("build_unsupported: %s build (4a F2 supports Maven only)" % build)
-    dialect = runtime.get("db_type") or "mysql"
-    if dialect not in SUPPORTED_DIALECTS and not any(e.startswith("dialect_unsupported:") for e in errs):
-        errs.append("dialect_unsupported: %s (4a F2 probe supports MySQL/MariaDB only)" % dialect)
+    have = {e.split(":")[0] for e in errs}
+    errs += [r for r in forms.scope_reasons(build, runtime.get("db_type") or "mysql") if r.split(":")[0] not in have]   # 문구 정본은 forms (#15)
     errs += ["%s: probe.verified != true — run-batch-job --probe-forms 뒤 inspect-batch --job %s 를 다시 실행하세요" % (m.get("name"), m.get("name"))
              for m in maps if (m.get("probe") or {}).get("required") and (m.get("probe") or {}).get("verified") is not True]
     stale = probe_stale(project_dir)
     if stale:
         errs.append(stale)
-    cfg = compose_config(compose_path, docker_cmd=docker_cmd, profiles=("batch",))   # 레시피의 batch 는 profiles: [batch] — 프로필 없이 읽으면 모델에서 빠진다
+    cfg = compose_config(compose_path, docker_cmd=docker_cmd, profiles=("batch",))   # compose `config` 는 버전에 따라 프로필 서비스를 빼기도 하므로 명시한다(v5.6.0 은 포함 — 실측, #16)
     errs += sandbox_yaml_errors(compose_path.read_text(encoding="utf-8")) if compose_path.is_file() else ["compose 파일 없음: %s" % compose_path]
     nets = ((cfg.get("services") or {}).get("batch") or {}).get("networks") or {}
     names = sorted(nets) if isinstance(nets, (dict, list)) else []
@@ -6494,7 +6537,7 @@ def record_leaks(run_dir: Path) -> list:
   `main()`: `ap.add_argument("--jvm-prop", action="append", default=[], metavar="KEY=VALUE", help="비 Boot 실행에 -DKEY=VALUE 를 JAVA_TOOL_OPTIONS 로 추가 (허용 문자 검사)")`. `props = …` 조립 직후:
 
 ```python
-    ferrs = forms_precheck(project_dir, compose_path, build)           # --probe-forms 분기는 이보다 앞에서 끝난다(Task 12)
+    ferrs = forms_precheck(project_dir, compose_path, build)           # --probe-forms 분기는 이보다 앞(install_signal_cleanup 보다도 앞)에서 끝난다(Task 12, #7)
     fprops, ferrs2 = forms_sys_props(project_dir, cdir, run_id, a.jvm_prop)
     ferrs += ferrs2
     if ferrs:
@@ -6512,7 +6555,7 @@ def record_leaks(run_dir: Path) -> list:
         exit_code = EXIT_LEAK if exit_code == EXIT_OK else exit_code
 ```
 
-- [ ] **Step 6: 통과 확인** — JDK17 접두로 `python3 tests/run_selftests.py --skill run-batch-job` → 67 + 신규 PASS, SKIP 0. `python3 tests/run_selftests.py --skill common_lib` → PASS(마스킹 기존 단언 불변). `python3 tests/run_selftests.py --skill generate-scheduled-tests` → PASS(ScheduledLauncher가 7인자 `writeRunRecord`를 그대로 쓴다). `python3 tests/run_tests.py --fixture forms-static` → `check-test-code(forms-batch-valid)` PASS 유지.
+- [ ] **Step 6: 통과 확인** — JDK17 접두로 `python3 tests/run_selftests.py --skill run-batch-job` → 67 + 신규 PASS, SKIP 0. `python3 tests/run_selftests.py --skill common_lib` → PASS(마스킹 기존 단언 불변). `python3 tests/run_selftests.py --skill generate-scheduled-tests` → PASS(ScheduledLauncher가 7인자 `writeRunRecord`를 그대로 쓴다). 7인자 `writeRunRecord`의 다른 호출자(`ListenerEnv`·`ListenerLauncher`·`DbJobEnv`) 기록에도 `forced`·`leak`이 붙으므로 `python3 tests/run_selftests.py --skill generate-listener-tests`, `--skill run-listener-tests`, `--skill generate-dbjob-tests`, `--skill run-dbjob-tests`를 각각 따로 돌려 PASS를 확인한다(#13). `python3 tests/run_tests.py --fixture forms-static` → `check-test-code(forms-batch-valid)` PASS 유지.
 - [ ] **Step 7: 커밋**
 
 ```bash
@@ -6535,14 +6578,14 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
 - Test: `skills/run-batch-job/selftest.py`
 
 **Interfaces:**
-- Consumes: Task 11 `coverage_tools.validate_jvm_props`(같은 허용 문자 검사 — S-I15), Task 7 `runtime_adapters.base.artifact_sha256`, `runtime_adapters.registry.by_runtime(...).job_launch_args(entry)`, `runtime_adapters.base.scan_project`·`classpath_strategy(..., force="copy_dependencies")`, `prepare-test-env/render_plain.render_dockerfile`(경로 로드), `common_lib.shared_sut.compose_config/service_env/literal`(기존 — db의 `MYSQL_ROOT_PASSWORD`), `coverage_tools.redact_text`·`EXIT_*`. `probe_forms`는 `rbj`를 import하지 않는다(overlay 내용 규칙은 같은 함수를 아래에 둔다 — 순환 import 회피).
+- Consumes: Task 11 `coverage_tools.validate_jvm_props`(같은 허용 문자 검사 — S-I15), Task 7 `runtime_adapters.base.artifact_sha256`, `runtime_adapters.registry.by_runtime(...).job_launch_args(entry)`, `runtime_adapters.base.scan_project`·`classpath_strategy(..., force="copy_dependencies")`, `prepare-test-env/render_plain.render_dockerfile`(경로 로드), `common_lib.shared_sut.compose_config/service_env/literal`(기존 — db의 `MYSQL_ROOT_PASSWORD`), `coverage_tools.redact_text`·`EXIT_*`, Task 6 `config_sources.overlay_files`(overlay 내용 규칙 정본 — #9). `probe_forms`는 `rbj`를 import하지 않는다(순환 import 회피 — 공용 규칙은 `common_lib`에 있다).
 - Produces:
-  - `probe_forms.PROBE_JSON = ".bbtg/artifacts/test-env/forms-probe.json"`, `REGISTRY_DIR = ".bbtg/artifacts/test-env/probe-resources"`.
+  - `probe_forms.REGISTRY_DIR = ".bbtg/artifacts/test-env/probe-resources"`(경로 상수 `PROBE_JSON`·`RUNTIME_JSON`은 `runtime_adapters.base`, 범위 문구는 `forms.scope_reasons` — #15).
   - `probe_names(run_id, nonce) -> (schema, user)`(= `bbtg_probe_<run 영숫자 소문자 앞 12자>_<nonce>`, 둘 다 같은 값, 32자 이하 — G-I4), `probe_tid(nonce, n) -> "PROBE-<nonce>-<n>"`.
   - `setup_sql(schema, user, password) -> list`, `teardown_sql(schema, user) -> list`, `params_sql(schema, tid) -> str`, `container_url(url, schema) -> str`.
   - `judge(params_count, exit_code, tid_requests, log_text, has_base_url) -> {verified, external_checked, class_error, tid_requests}`.
   - `class Ops`(`compose(*args, input_text=None, timeout=900) -> (rc, out)`, `mysql(sql, db="", input_text=None)`, `wiremock_count(path_prefix) -> int`(`/__admin/requests/count` + `urlPathPattern` — 요청 기록을 읽기만 하고 지우지 않는다), `rm_label(selector)`).
-  - `run_probe(ops, project_dir, maps, runtime, run_id, rebuild, nonce=None) -> {"resources": {schema, user, nonce}, "entries": {이름: 결과}, "leaks": [...]}`, `eligible(maps) -> list`, `exit_code_for(entries, leaks) -> int`, `main_from_cli(a, project_dir, base, cdir, run_id) -> int`.
+  - `run_probe(ops, project_dir, maps, runtime, run_id, rebuild, nonce=None, cdir=None) -> {"resources": {schema, user, nonce}, "entries": {이름: 결과}, "leaks": [...]}`(`cdir` = compose 디렉터리 — overlay·`init-db`·`Dockerfile` 기준, 기본 `<project>/docker`, #14), `eligible(maps) -> list`, `exit_code_for(entries, leaks) -> int`, `main_from_cli(a, project_dir, base, cdir, run_id) -> int`.
   - 결과 파일 `forms-probe.json` = `{"jar_sha256": <runtime.json jar 의 sha256>, "resources": {...}, "entries": {이름: {verified, exit_code, external_checked, class_error, tid_requests, log_tail, classpath_strategy[, runtime_fallback]}}}`. Task 7 `_load_probe`가 이 형식을 읽고, jar 해시가 다르면 stale로 본다(S-I5).
   - 종료 코드(S-I9, run-batch-job 관례): `EXIT_OK` 0 = 대상 전부 verified, `EXIT_TESTS` 1 = 하나 이상 미검증(결과 파일은 쓴다), `EXIT_PRECHECK` 3 = 사전 조건(runtime.json 없음·`runtime.unsupported`·방언 밖·관리자 접속 실패·자원 생성 실패·허용 문자 밖 값), `EXIT_LEAK` 4 = 자기 자원 정리 실패, 130 = 중단.
 
@@ -6628,7 +6671,7 @@ check("REQ-525a: 프로브 실행 — -D 는 프로브 스키마·계정, 앱 �
            and "-Dpartner.base-url=http://wiremock:8080/t/PROBE-n1-1" in x for x in _runs[0]), list(_runs[0][-3:]), "bbtg.probe=bbtg_probe_r1_n1" in _runs[0]),
       (True, ["com.example.plain.SettleMain", "settle", "bbtg.tid=PROBE-n1-1"], True))
 check("REQ-525c: WireMock 은 /t/PROBE-<nonce>-<n>/ 요청 수만 조회 — 요청 기록 초기화 없음 (S-I15)",
-      ([c[1] for c in _ops.calls if c[0] == "wm-count"], any(c[0] == "wm-reset" for c in _ops.calls)), (["/t/PROBE-n1-1/", "/t/PROBE-n1-2/"], False))
+      ([c[1] for c in _ops.calls if c[0] == "wm-count"], any(c[0] == "wm-reset" for c in _ops.calls)), (["/t/PROBE-n1-1/"], False))   # legacy 는 base_url 없음 → 조회 안 함 (#6)
 check("REQ-524a: overlay 진입점은 -v <dir>:/bbtg-overlay:ro + 끝나면 디렉터리 삭제", (any(str(x).endswith(":/bbtg-overlay:ro") for x in _runs[1]),
       (_pp / "docker/bbtg-overlay/PROBE-n1-2").exists()), (True, False))
 _sqls = [c[1] for c in _ops.calls if c[0] == "mysql"]
@@ -6697,6 +6740,10 @@ check("REQ-525d: runtime.json 없음 → exit 3 (S-I9)", pf.main_from_cli(_A(), 
 (_np / ".bbtg/artifacts/test-env").mkdir(parents=True)
 (_np / ".bbtg/artifacts/test-env/runtime.json").write_text(json.dumps({"runtime": "spring", "unsupported": ["build_unsupported: gradle build"]}), encoding="utf-8")
 check("REQ-503a: runtime.unsupported(Gradle) → exit 3, 사유 출력 (G-I1)", pf.main_from_cli(_A(), _np, ["docker"], _np / "docker", "R8"), 3)
+_cli_src = (_SKILL / "cli.py").read_text(encoding="utf-8")
+check("REQ-595a: --probe-forms 는 RUN_ID 전체 라벨 정리 앞에서 분기하고 leak_check 를 쓰지 않는다 (#7)",
+      (_cli_src.index("if a.probe_forms:") < _cli_src.index("install_signal_cleanup(run_id"), "leak_check" in (_SKILL / "probe_forms.py").read_text(encoding="utf-8")),
+      (True, False))
 ```
 
   (`selftest.py`가 `json`을 import하지 않았다면 블록 머리에 둔다.)
@@ -6728,15 +6775,13 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common_lib import config_sources, forms  # noqa: E402
 from common_lib.coverage_tools import EXIT_LEAK, EXIT_OK, EXIT_PRECHECK, EXIT_TESTS, redact_text, validate_jvm_props  # noqa: E402
 from common_lib.runtime_adapters import registry  # noqa: E402
-from common_lib.runtime_adapters.base import artifact_sha256, scan_project  # noqa: E402
+from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, artifact_sha256, scan_project  # noqa: E402  — 경로 상수 정본 (#15)
 
-PROBE_JSON = ".bbtg/artifacts/test-env/forms-probe.json"
-RUNTIME_JSON = ".bbtg/artifacts/test-env/runtime.json"
 REGISTRY_DIR = ".bbtg/artifacts/test-env/probe-resources"
 CLASS_ERR = re.compile(r"NoClassDefFoundError|ClassNotFoundException")
-SUPPORTED_DIALECTS = ("mysql", "mariadb")
 EXIT_INTERRUPTED = 130
 LOG_TAIL = 40
 
@@ -6794,26 +6839,8 @@ def exit_code_for(entries: dict, leaks: list) -> int:
 
 
 def _overlay_files(entry: dict, values: dict, project_dir: Path) -> dict:
-    """run-batch-job.overlay_files_for 와 같은 규칙(진입점 하나)."""
-    by_file = {}
-    for o in entry.get("overrides") or []:
-        if o.get("via") == "overlay_file" and values.get(o.get("role")):
-            by_file.setdefault((o.get("source") or {}).get("file"), {})[o["key"]] = values[o["role"]]
-    files = {}
-    for rel, kv in by_file.items():
-        src = project_dir / "src/main/resources" / rel
-        lines = src.read_text(encoding="utf-8").splitlines() if src.is_file() else []
-        out, seen = [], set()
-        for line in lines:
-            key = line.split("=", 1)[0].strip()
-            if key in kv and not line.lstrip().startswith(("#", "!")):
-                out.append("%s=%s" % (key, kv[key]))
-                seen.add(key)
-            else:
-                out.append(line)
-        out += ["%s=%s" % (k, v) for k, v in kv.items() if k not in seen]
-        files[rel] = "\n".join(out) + "\n"
-    return files
+    """진입점 하나 — 규칙은 config_sources.overlay_files (run-batch-job 과 공용, #9)."""
+    return config_sources.overlay_files(entry.get("overrides"), values, project_dir)
 
 
 class Ops:
@@ -6849,7 +6876,7 @@ def _last_int(out: str) -> int:
     return next((int(l.strip()) for l in reversed((out or "").splitlines()) if l.strip().isdigit()), 0)
 
 
-def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_id: str, schema: str, overlays: list) -> dict:
+def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_id: str, schema: str, overlays: list, cdir: Path) -> dict:
     props = {o["key"]: values[o["role"]] for o in entry.get("overrides") or [] if o.get("via") == "jvm_sysprop" and values.get(o.get("role"))}
     errs = validate_jvm_props(props, tid)                        # run-batch-job 과 같은 허용 문자 검사 — 공백 등은 JVM 이 옵션을 쪼갠다
     if errs:
@@ -6858,7 +6885,7 @@ def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_
            "-e", "JAVA_TOOL_OPTIONS=" + " ".join("-D%s=%s" % kv for kv in sorted(props.items()))]
     files = _overlay_files(entry, values, project_dir)
     if files:
-        d = project_dir / "docker" / "bbtg-overlay" / tid
+        d = cdir / "bbtg-overlay" / tid                               # run-batch-job overlay_leaks(cdir, …)와 같은 기준 (#14)
         overlays.append(d)
         for rel, content in files.items():
             (d / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -6873,17 +6900,18 @@ def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_
     return res
 
 
-def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, rebuild, nonce=None) -> dict:
+def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, rebuild, nonce=None, cdir=None) -> dict:
     nonce = nonce or secrets.token_hex(3)
+    cdir = Path(cdir) if cdir else project_dir / "docker"            # compose 파일 디렉터리 (#14)
     schema, user = probe_names(run_id, nonce)
     reg = project_dir / REGISTRY_DIR / (schema + ".json")
     password = secrets.token_hex(12)
     out = {"resources": {"schema": schema, "user": user, "nonce": nonce}, "entries": {}, "leaks": []}
     created, overlays = False, []
     try:
-        dialect = runtime.get("db_type") or "mysql"
-        if dialect not in SUPPORTED_DIALECTS:
-            raise ProbeAbort("dialect_unsupported: %s (4a F2 probe supports MySQL/MariaDB only)" % dialect)
+        scope = forms.scope_reasons(None, runtime.get("db_type") or "mysql")   # 문구 정본은 forms (#15)
+        if scope:
+            raise ProbeAbort(scope[0])
         rc, text = ops.compose("up", "-d", "--wait", "db", "wiremock")
         if rc != 0:
             raise ProbeAbort("인프라 기동 실패: %s" % text[-400:])
@@ -6898,7 +6926,7 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
             rc, text = ops.mysql(sql)
             if rc != 0:
                 raise ProbeAbort("프로브 스키마·계정 생성 실패: %s" % text[-300:])
-        for ddl in sorted((project_dir / "docker" / "init-db").glob("*.sql")):
+        for ddl in sorted((cdir / "init-db").glob("*.sql")):
             rc, text = ops.mysql("", db=schema, input_text=ddl.read_text(encoding="utf-8"))
             if rc != 0:
                 raise ProbeAbort("init DDL %s 적용 실패: %s" % (ddl.name, text[-300:]))
@@ -6910,11 +6938,11 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
         for n, entry in enumerate(maps, 1):
             tid = probe_tid(nonce, n)
             values["base_url"] = "http://wiremock:8080/t/%s" % tid
-            res = _probe_one(ops, project_dir, entry, values, tid, run_id, schema, overlays)
+            res = _probe_one(ops, project_dir, entry, values, tid, run_id, schema, overlays, cdir)
             if res["class_error"] and runtime.get("strategy") == "runnable_jar" and not retried:
                 retried = True                                        # spec §7.1-3: 실행 jar 판정이 틀렸다 → copy-dependencies 로 바꾸고 1회 재시도
                 runtime = rebuild()
-                res = _probe_one(ops, project_dir, entry, values, tid, run_id, schema, overlays)
+                res = _probe_one(ops, project_dir, entry, values, tid, run_id, schema, overlays, cdir)
                 res["runtime_fallback"] = True
             res["classpath_strategy"] = runtime.get("strategy")
             out["entries"][entry["name"]] = res
@@ -6947,7 +6975,7 @@ def _render_plain():
     return mod
 
 
-def _default_rebuild(project_dir: Path, ops, artifact_file: str):
+def _default_rebuild(project_dir: Path, ops, artifact_file: str, cdir: Path):
     def rebuild() -> dict:
         project = scan_project(project_dir)
         rt = json.loads((project_dir / RUNTIME_JSON).read_text(encoding="utf-8"))
@@ -6955,7 +6983,7 @@ def _default_rebuild(project_dir: Path, ops, artifact_file: str):
         cp = cls().classpath_strategy(project, project_dir / (rt.get("jar") or ("target/" + artifact_file)), force="copy_dependencies")
         rt.update(cp.to_json())
         (project_dir / RUNTIME_JSON).write_text(json.dumps(rt, indent=2, ensure_ascii=False), encoding="utf-8")
-        (project_dir / "docker" / "Dockerfile").write_text(_render_plain().render_dockerfile(rt, Path(rt.get("jar") or artifact_file).name), encoding="utf-8")
+        (cdir / "Dockerfile").write_text(_render_plain().render_dockerfile(rt, Path(rt.get("jar") or artifact_file).name), encoding="utf-8")
         ops.compose("build", "batch")
         return rt
     return rebuild
@@ -6989,9 +7017,16 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str) -> 
     if not admin_password:
         print("❌ 프로브 관리자 비밀번호를 알 수 없습니다(--db-admin-password 또는 compose db MYSQL_ROOT_PASSWORD) — fail closed")
         return EXIT_PRECHECK
+    import signal as _signal
+
+    def _interrupt(signum, frame):                         # 자체 핸들러 — RUN_ID 전체 라벨 정리(install_signal_cleanup)를 쓰지 않는다 (#7)
+        raise KeyboardInterrupt()
+
+    _signal.signal(_signal.SIGINT, _interrupt)
+    _signal.signal(_signal.SIGTERM, _interrupt)
     ops = Ops(base, project_dir, a.db_admin_user, admin_password, a.wiremock_url or "http://localhost:9091")
     try:
-        res = run_probe(ops, project_dir, targets, runtime, run_id, _default_rebuild(project_dir, ops, runtime.get("jar") or ""))
+        res = run_probe(ops, project_dir, targets, runtime, run_id, _default_rebuild(project_dir, ops, runtime.get("jar") or "", cdir), cdir=cdir)
     except ProbeAbort as exc:
         print("❌ %s" % redact_text(str(exc)))
         return EXIT_PRECHECK
@@ -7020,7 +7055,7 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str) -> 
     ap.add_argument("--db-admin-password", default="", help="--probe-forms: 관리자 비밀번호 (기본 compose db 의 MYSQL_ROOT_PASSWORD)")
 ```
 
-  `install_signal_cleanup(run_id)` 바로 뒤에(Task 11의 `forms_precheck`보다 **앞** — 프로브가 `probe.verified`를 만드는 단계이므로 그 검사를 받지 않는다):
+  `install_signal_cleanup(run_id)` **앞**에 둔다(사전 점검 #7). 프로브에는 RUN_ID 전체 라벨 정리(시그널 핸들러·atexit `leak_check(run_id)`)를 걸지 않는다 — 같은 RUN_ID의 다른 실행 컨테이너를 지우지 않게. `main_from_cli`가 자체 SIGINT·SIGTERM 핸들러(KeyboardInterrupt → `run_probe`의 `finally` 정리 → exit 130)를 두고 컨테이너는 `bbtg.probe=<schema>` 라벨만 정리한다. Task 11 `forms_precheck`보다도 앞이다(프로브가 `probe.verified`를 만드는 단계):
 
 ```python
     if a.probe_forms:
@@ -7122,6 +7157,7 @@ check("REQ-532a: resident_only — 상주형만 true, 섞이거나 비었거나 
 
   (이 파일은 `json`·`tempfile`·`Path`를 이미 import한다 — 없으면 블록 머리에 둔다.)
 
+  기존 단언 수정(같은 파일, 사전 점검 #8): `check("REQ-115b: 타임아웃 시 stop() 호출(logs → stop → rm)", …, ["logs", "stop", "rm"])`의 이름을 `…(logs → stop → inspect → rm)`, 기대값을 `["logs", "stop", "inspect", "rm"]`로 바꾼다 — spec §11의 `forced` 판정이 정지 뒤 상태 조회(`inspect`)를 하기 때문이다.
 - [ ] **Step 2: 실패 확인** — JDK17 접두로 `python3 skills/generate-scheduled-tests/selftest.py` → `ResidentProbe` 없음(컴파일 대상 없음)으로 FAIL. `python3 skills/run-scheduled-job/selftest.py` → `resident_only` 없음.
 - [ ] **Step 3: `FakeDocker.sh`·`ResidentProbe.java`** — `FakeDocker.sh`의 `case`에 `logs)` 줄 뒤:
 
@@ -7420,7 +7456,7 @@ def resident_only(test_classes: str, batch_map_dir: Path) -> bool:
 ```
 
   `main()`의 precheck 두 곳의 `needs_inject_precheck(a.test_classes)`를 `(needs_inject_precheck(a.test_classes) and not resident_only(a.test_classes, project_dir / ".bbtg/artifacts/batch-map"))`로 바꾼다(변수 `need_inject`로 한 번 계산해 두 곳에 쓴다).
-- [ ] **Step 6: 통과 확인** — JDK17 접두로 `python3 tests/run_selftests.py --skill generate-scheduled-tests` → 138 + 신규 PASS, SKIP 0(기존 REQ-116 단언 불변 — 다르면 `inspect` 호출이 끼어든 위치 때문인지 확인하고 단언이 아니라 코드를 맞춘다). `python3 tests/run_selftests.py --skill run-scheduled-job` → PASS(기존 1 skip 유지). `python3 tests/run_selftests.py --skill generate-dbjob-tests` → PASS(`ScheduledLauncher` 공유 템플릿 회귀).
+- [ ] **Step 6: 통과 확인** — JDK17 접두로 `python3 tests/run_selftests.py --skill generate-scheduled-tests` → 138 + 신규 PASS, SKIP 0(REQ-116b·116c 단언은 바꾸지 않는다. REQ-115b만 Step 1대로 `inspect`를 포함하게 갱신한다 — 그 밖의 기존 단언이 깨지면 단언이 아니라 코드를 맞춘다). `python3 tests/run_selftests.py --skill run-scheduled-job` → PASS(기존 1 skip 유지). `python3 tests/run_selftests.py --skill generate-dbjob-tests` → PASS(`ScheduledLauncher` 공유 템플릿 회귀).
 - [ ] **Step 7: 커밋**
 
 ```bash
@@ -7435,7 +7471,7 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
 
 ### Task 14: `resident_loop` 하류 소비자 — `plan-tests`·`dependency-map`·`scan-test-assets`·`derive-test-data` + 미지원 건너뜀
 
-**REQ-IDs:** REQ-503c, REQ-505b, REQ-510b, REQ-532b
+**REQ-IDs:** REQ-503c, REQ-505b, REQ-510b, REQ-532b, REQ-551a
 
 **Files:**
 - Modify: `skills/plan-tests/cli.py`(`SCHEDULED_KINDS`(약 1813행), `build_scheduled_plan`(resident 분기), `build_resident_plan`, `_target_text`, `_skip_unsupported`, `_src_java_root`·`_batch_focal`(약 1244행), `main()`의 kind 오류 문구·건너뜀 호출)
@@ -7510,6 +7546,10 @@ _rrecs = [{"java_class": type("C", (), {"name": "HeartbeatRunnerRunScheduledBlac
 _rq = cli.build_entry_query("resident com.example.resident.loop.HeartbeatRunner#run", _rrecs, {"blackbox": None})
 check("REQ-505b", "resident 질의 → <Class><Method>ScheduledBlackBoxTest 일치", [x["class"] for x in _rq["existing"]] == ["HeartbeatRunnerRunScheduledBlackBoxTest"],
       str(_rq["existing"]))
+_brecs = [{"java_class": type("C", (), {"name": "SettleBatchBlackBoxTest"})(), "path": "x",
+           "source": 'BatchLauncher.launch(tid, List.of("com.example.plain.SettleMain", "settle", "bbtg.tid=" + tid), Duration.ofMinutes(3));'}]
+_bq = cli.build_entry_query("batch settle", _brecs, {"blackbox": None})
+check("REQ-551a", "F2 batch 질의 → <Name>BatchBlackBoxTest 클래스명 일치 (#19)", [x["class"] for x in _bq["existing"]] == ["SettleBatchBlackBoxTest"], str(_bq["existing"]))
 ```
 
   `skills/derive-test-data/selftest.py` 끝(요약 앞):
@@ -7621,7 +7661,15 @@ def _skip_unsupported(bm: dict) -> bool:
     label = {"quartz_job": "Quartz", "resident_loop": "Resident"}.get((batch_map or {}).get("kind"), "Scheduled")
 ```
 
-- [ ] **Step 5: `scan-test-assets/cli.py`** — `_ENTRY_RE = re.compile(r"^(batch|runner|scheduled|resident|quartz|listener|dbjob)\s+(\S+)$")`, `class_name_match = kind in ("scheduled", "resident", "quartz", "listener", "dbjob")`, `if kind in ("scheduled", "resident", "listener"):`, 접미사 `"ListenerBlackBoxTest" if kind == "listener" else "ScheduledBlackBoxTest"`, 오류 문구에 `"resident <FQN#method>"`를 더한다.
+- [ ] **Step 5: `scan-test-assets/cli.py`** — `_ENTRY_RE = re.compile(r"^(batch|runner|scheduled|resident|quartz|listener|dbjob)\s+(\S+)$")`, `class_name_match = kind in ("scheduled", "resident", "quartz", "listener", "dbjob")`, `if kind in ("scheduled", "resident", "listener"):`, 접미사 `"ListenerBlackBoxTest" if kind == "listener" else "ScheduledBlackBoxTest"`, 오류 문구에 `"resident <FQN#method>"`를 더한다. 그리고 `batch` 질의는 기존 `spring.batch.job.name=<name>` 패턴에 더해 테스트 클래스명 `\b<Name>BatchBlackBoxTest\b`(이름 첫 글자 대문자 — F2 `pascal_name` 규칙) 경계 일치도 인정한다 — F2 테스트에는 `--spring.batch.job.name`이 없다(#19):
+
+```python
+    elif kind == "batch":                # 1차: 실행 프로퍼티 / 4a F2: 테스트 클래스명 (F2 는 --spring.batch.job.name 이 없다)
+        patterns = [re.compile(r'spring\.batch\.job\.name=%s(?![\w.-])' % re.escape(name))]
+        batch_class = re.compile(r"\b%sBatchBlackBoxTest\b" % re.escape(name[:1].upper() + name[1:]))
+```
+
+  루프 앞에 `batch_class = None`을 두고(다른 kind), 마지막 판정을 `if class_name_match or any(p.search(src) for p in patterns) or (batch_class is not None and batch_class.search(rec["java_class"].name)):`로 바꾼다(`BatchLauncher.launch(` 필터는 그대로).
 - [ ] **Step 6: `derive-test-data/cli.py`** — `_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|resident|quartz|listener|dbjob)\s+(\S+)$")`. `parse_entry_arg`의 `if kind in ("scheduled", "listener")`를 `("scheduled", "resident", "listener")`로, `entry_artifact_stem`의 `if kind == "scheduled":`를 `if kind in ("scheduled", "resident"):`로. 그리고:
 
 ```python
@@ -8325,7 +8373,7 @@ INSERT INTO outbox (payload, status) VALUES ('{"id":"${TID}-1"}', 'PENDING'), ('
 ```
 
   (`wiremock/outbox-poller-start-notify-ok.json`.)
-- [ ] **Step 4: 정적 확인** — 각 고정 테스트에 `check-test-code`(F2 `--profile batch --batch-map <scratch batch-map> --wiremock-dir examples/forms/f2/src/test/resources/wiremock`, F6a `--profile scheduled`) → `"valid": true`. `python3 tests/e2e/forms/run_e2e.py --case E2E-F11` → PASS(F2 메서드 접두가 plan-tests 출력 접두에 없으면 고정 테스트 메서드 이름을 그 접두에 맞춘다 — 기대값은 E2E가 아니라 plan-tests가 정본). `python3 tools/sanitize_examples.py --check` → exit 0(절대경로 잔존 없음).
+- [ ] **Step 4: 정적 확인** — 각 고정 테스트에 `check-test-code`(F2 `--profile batch --batch-map <scratch batch-map> --wiremock-dir examples/forms/f2/src/test/resources/wiremock`, F6a `--profile scheduled`) → `"valid": true`. `python3 tests/e2e/forms/run_e2e.py --case E2E-F11` → PASS(F2 메서드 접두가 plan-tests 출력 접두에 없으면 고정 테스트 메서드 이름을 그 접두에 맞춘다 — 기대값은 E2E가 아니라 plan-tests가 정본. 이름을 바꾸면 Task 1 `case_f2`의 `expect` 집합도 같은 커밋에서 고친다. `errorPath`가 plan-tests 출력에 없으면 이름을 바꾸기 전에 보고한다 — #18). `python3 tools/sanitize_examples.py --check` → exit 0(절대경로 잔존 없음).
 - [ ] **Step 5: E2E green (직렬)** — JDK17 접두로 하나씩: `python3 tests/e2e/forms/run_e2e.py --case E2E-F1` → PASS. `… --case E2E-F2` → 전 단언 PASS(F2b 포함). `… --case E2E-F6` → 전 단언 PASS. 실패하면 `superpowers:systematic-debugging`대로 재현 테스트(해당 selftest·하네스)를 먼저 만들고 제품 코드를 고친다 — E2E 단언을 약화하지 않는다. 각 실행 뒤 `docker ps -a --filter label=bbtg.run=<그 실행의 RUN_ID>`와 `docker compose ls -a`에 이 세션 프로젝트가 없음을 확인한다.
 - [ ] **Step 5b: 시간 예산 실측·재설정 (I2)** — 처음으로 green이 된 `python3 tests/e2e/forms/run_e2e.py --all`의 결과 JSON(`.bbtg/artifacts/e2e/forms-*.json`)에서 케이스별 `elapsed` INFO 줄과 `E2E-ALL total`을 읽어 실측표(f1·f2·f6·f11·f12·합계)를 Task 보고와 `tests/e2e/forms/README.md` 예산표에 적는다. `CASE_BUDGET`을 각 실측의 약 1.5배(10초 단위 올림)로 바꾼다. **실측 합계가 1500초를 넘으면 `BUDGET`을 올리지 말고 멈춰서 실측표와 함께 보고한다** — REQ-596 역전파 여부는 컨트롤러가 정한다. 1500초 이하면 `BUDGET = 1800`(REQ-596a)은 그대로 둔다.
 - [ ] **Step 6: README** — `examples/forms/README.md`(한국어): 두 예제가 무엇인지(F2 = `tests/spring-batch-plain`, F6a = `tests/springboot-resident`), 생성 절차(Task 16 지시서·prepare-test-env·`--probe-forms`), 파일 목록, E2E가 이 파일을 쓰는 방식(스크래치 사본에 덮어씀), 다시 만들 때의 명령.
@@ -8446,7 +8494,7 @@ Claude-Session: https://claude.ai/code/session_01GXX3jXsHfbKpYAwDqtjUNU"
 
 **3. Type consistency** — (리뷰 1라운드 후 다시 대조) 추가·변경된 이름: `runtime_adapters.base.artifact_sha256`(7→11·12), `coverage_tools.validate_jvm_props`·`JVM_KEY_RX`·`JVM_VALUE_RX`(11→12), `coverage_tools.leak_check/install_signal_cleanup/run_test_process(..., graceful)`(13), run-batch-job `forms_precheck/probe_stale`(11), `probe_forms.probe_names(run_id, nonce)/probe_tid/judge(params, exit, tid_requests, log, has_base)/exit_code_for/run_probe(..., nonce)`(12 — 반환 `{resources, entries, leaks}`, 파일 `{jar_sha256, resources, entries}`를 7·11이 읽음), `detect_resident.blocking/scan_resident(..., batch_jobs)`(9), `plan-tests._src_java_root/_ms`(14), 사유 접두 `build_unsupported:`·`dialect_unsupported:`·`external_url_hardcoded:`(6→8·10·11·12). 그 밖은 1차 대조와 같다: `forms.annotate/add_reason/check_reason/signal/FORMS`(5·6→7·8·9), `registry.classify/by_id/by_runtime`(5→7·8·10·12), `scan_project`·`Project.resolve`·`match_brace`·`AmbiguousMain`·`ClasspathError`·`resolve_nonboot_classpath`(5→8·9·10·12), `spring.import_closure`(5→8), `config_sources.scan/resolve/keys_used/role_of/overrides/entry_reasons/all_origins`(6→8·10), `detect_plain_batch.analyze_plain_job/list_row/xml_rows`(8→cli), `detect_resident.analyze_resident/scan_resident/apply_blocking`(9→cli), `render_plain.render_compose/render_dockerfile/attach_sandbox`(10→12), `BatchLauncher.writeOverlay/removeOverlay/overlayDir/writeRunRecord(9인자)`(11→13·17), run-batch-job `forms_sys_props/overlay_leaks/record_leaks/load_runtime`(11→12), `probe_forms.run_probe/judge/eligible/main_from_cli`(12), `ScheduledLauncher.Effect/startResident/awaitEffect/baseline`(13→16·17), `plan-tests.build_resident_plan/_skip_unsupported`(14), 위반 태그 `[R-F1]`·`[R-F2]`(15→3·4·17), batch-map 키 `launch.runtime_main.{main,style,args_format,job_arg,xml}`·`overrides[].{key,source,via,role}`·`probe.{required,verified}`·`observe.{target,window_s,min_effects}`·`loop.{hook,threading,period}`·`cohabitants_uncontrolled`(8·9→1·2·3·11·12·13·14). E2E 상수(`F2_EXPECT`·`F6A_EXPECT`·`F6A_METHODS`·`STATIC_EXPECT`)는 하네스 기대값·fixture 코드·고정 예제와 같은 값이다. 한 곳을 고쳤다: run-scheduled-job run record 위치는 `RUNS_DIR = ".bbtg/artifacts/batch-runs"`(Task 1 반영).
 
-**4. Review Focus** — 다섯 항목 모두 담당 task에 테스트가 있다: 1(`&`·공백 값) Task 11 `REQ-523a·b`/`REQ-523a 공백`, 2(비밀 마스킹) Task 11 `REQ-523a … (Review Focus 2)` 3건, 3(overlay 삭제 실패) Task 11 `REQ-524a … (Review Focus 3)`, 4(즉시 종료 SUT) Task 13 `REQ-553a … (Review Focus 4)`, 5(깊은 헬퍼 Runner) Task 9 `REQ-513c … (Review Focus 5)`.
+**4. Review Focus** — 여섯 항목 모두 담당 task에 테스트가 있다: 1(`&`·공백 값) Task 11 `REQ-523a·b`/`REQ-523a 공백`, 2(비밀 마스킹) Task 11 `REQ-523a … (Review Focus 2)` 3건, 3(overlay 삭제 실패) Task 11 `REQ-524a … (Review Focus 3)`, 4(즉시 종료 SUT) Task 13 `REQ-553a … (Review Focus 4)`, 5(깊은 헬퍼 Runner) Task 9 `REQ-513c … (Review Focus 5)`, 6(같은 RUN_ID 프로브 2회) Task 12 `REQ-595a … (Review Focus 6)`.
 
 **5. REQ 커버리지 스크립트** — scratchpad의 `req_coverage.py`가 이 문서의 `**REQ-IDs:**` 줄을 모아 요구사항명세의 "단계"에 4a가 들어간 REQ와 그 4a 수용기준 항목에 대조한다. 결과(2026-10-20): 아래 "REQ 커버리지 검사 결과" 절.
 
@@ -8548,3 +8596,32 @@ Plan complete and saved to `docs/superpowers/plans/2026-10-20-batch-forms-4a.md`
 | B3 | S-I4의 "Batch 자동 실행" 노드는 `spring.batch.job.enabled: false`인 앱에도 넣나 | 넣는다. 1차 F1 테스트는 실행 시 `--spring.batch.job.enabled=true`로 켜므로(예: `tests/springboot-batch`) 설정 파일 값으로 생략하면 막힘을 놓친다. |
 | B4 | periodShrink를 만들지 않는 조건 | 기본 주기를 모르거나(리터럴이 아닌 기본값) 관측 창 이하이면 만들지 않고 `note`에 이유를 남긴다. |
 | B5 | `validate_jvm_props`의 위치 | 프로브와 실행기가 같은 함수를 써야 하므로 `common_lib/coverage_tools.py`(공용). run-batch-job은 import만 한다. |
+
+
+## 부록 C. 사전 점검 판정 반영 (SDD preflight, 2026-10-20)
+
+출처: `.superpowers/sdd/2026-10-20-batch-forms-4a/preflight-scan.md` §5. 컨트롤러 판정: #1~#21 전부 원안대로 수용(#9 overlay 규칙은 `common_lib` 함수 하나로, #15 상수 단일화, #16은 문구만 — 코드 불변).
+
+| # | 내용 | 반영 위치 |
+|---|---|---|
+| 1 | 3b `form` 키 충돌(차단) | Task 0 `excluded_present`(db_job의 선언 형식 `form`은 히트 아님 + 값 단언), Task 7 selftest `--dbjob` 진입점 `form == "ext"`, spec 정오표 E-11 |
+| 2 | `_FS_STREAM` 패키지 한정 이름 | Task 6 `config_sources` 정규식 |
+| 3 | `_bl` 단언의 generation 기본값 | Task 9 selftest `r.get("generation", "supported")` |
+| 4 | `_pcr` 기대값 | Task 9 selftest — springboot-scheduled 사본은 quartz_job·scheduled_method, springboot-batch 사본(`_with_init_loop`)은 batch_job·runner |
+| 5 | `detect_runtime`의 `build_system` 미정 | Task 10 `detect_runtime` 첫 줄 `if self.build_system == "unknown": self.load()` |
+| 6 | `wm-count` 기대값 | Task 12 selftest `["/t/PROBE-n1-1/"]` |
+| 7 | 프로브 정리 범위 | Task 12 Step 4(분기를 `install_signal_cleanup` 앞으로), `main_from_cli` 자체 SIGINT·SIGTERM 핸들러, selftest(분기 순서·`leak_check` 미사용), Global Constraints "정리 범위", Task 11 주석, spec 정오표 E-6 |
+| 8 | 기존 REQ-115b와 `inspect` | Task 13 Step 1(기존 단언 갱신)·Step 6 문구 |
+| 9 | overlay 규칙 중복 | Task 6 `config_sources.overlay_content`·`overlay_files` + selftest, Task 11 `overlay_files_for`·Task 12 `_overlay_files`는 감싸기만 |
+| 10 | 실패할 수 없는 단언 | Task 1 `case_f1` 두 줄 삭제 |
+| 11 | teardown 라벨 | Task 1 `teardown_all`에 정리 레지스트리 0건 검사, 라벨 "probe registry" |
+| 12 | Task 11 selftest 위치 | `forms_precheck` 블록을 Java 블록 밖 모듈 수준으로 |
+| 13 | Task 11 회귀 범위 | Step 6에 listener·dbjob 4개 스위트 |
+| 14 | 프로브의 compose 디렉터리 | Task 12 `run_probe(..., cdir)`·`_probe_one`·`_default_rebuild` |
+| 15 | 범위 상수·문구 단일화 | `forms.SUPPORTED_DIALECTS`·`scope_reasons`(Task 6), `runtime_adapters.base.RUNTIME_JSON`·`PROBE_JSON`(Task 7), Task 8·10·11·12는 import |
+| 16 | profile 근거 문구 | Task 11 `forms_precheck`·`shared_sut` 주석, spec 정오표 E-9(코드 불변) |
+| 17 | 참조 정정 | Review Focus 2, Self-Review §4(여섯 항목) |
+| 18 | Task 17 메서드 이름 변경 규칙 | Task 17 Step 4 |
+| 19 | scan-test-assets의 F2 | Task 14 Step 5 `batch_class` + selftest `REQ-551a`, spec 정오표 E-12 |
+| 20 | runtime 섹션 적용 범위 | Task 10 `analyze()` — 배치가 있는 비 Boot 앱만, spec 정오표 E-12 |
+| 21 | E2E-F2b 검증 강화 | Task 1 `case_f2` F2b — compose 레시피도 쓰고 `entrypoint` 단언 |

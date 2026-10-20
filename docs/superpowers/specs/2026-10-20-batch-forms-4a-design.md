@@ -675,6 +675,7 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), Z = Gemini 슬롯(agy 10분 �
 - **허용 문자**: 프로브의 `-D` 값도 `run-batch-job`과 같은 `validate_jvm_props`(공용, `coverage_tools`)로 검사한다.
 - **결과 파일**: `forms-probe.json = {"jar_sha256", "resources", "entries": {이름: {verified, exit_code, external_checked, class_error, tid_requests, log_tail, classpath_strategy[, runtime_fallback]}}}`. `jar_sha256`은 `runtime.json`의 jar 해시다. `inspect-batch`는 지금 jar 해시와 다르면(프로브 뒤 재빌드) 해당 진입점을 `verified=false` + `override_unverified:`로 바꾼다.
 - 누수 검사는 테스트 overlay(`T<run>*`)와 함께 프로브 overlay(`PROBE-*`)도 본다.
+- **정리 범위**(사전 점검 #7): `--probe-forms`는 RUN_ID 전체 라벨 정리(`install_signal_cleanup`·atexit `leak_check`)보다 앞에서 분기하고, 자체 SIGINT·SIGTERM 핸들러로 `finally` 정리 뒤 exit 130 한다. 컨테이너는 `bbtg.probe=<schema>` 라벨만 지운다. overlay·`init-db`·`Dockerfile`은 compose 디렉터리 기준이다(#14).
 
 ### E-7. 4a 범위와 새 사유 접두 (리뷰 G-I1·G-I2·S-I10)
 
@@ -698,8 +699,17 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), Z = Gemini 슬롯(agy 10분 �
 ### E-9. §10.3·실행 사전 검사 (리뷰 S-I5·S-I13)
 
 - **R-F1**: `ScheduledLauncher.startResident(` 결과가 try-with-resources 자원이거나 `finally`에서 `.stop()`/`.close()`를 부르면 통과한다(REQ-552a). `startResident`를 쓰는 메서드의 정지 경로는 R-F1만 보고, 2차 SB5의 런처 범위 검사는 그 메서드에서 생략한다(같은 결함 중복 보고 방지). SB5의 setup 순서 검사는 그대로다. 음성 사본은 R-F1만 위반한다. 생성 패턴은 try-with-resources 하나로 쓴다.
-- **run-batch-job 비 Boot 사전 검사**(`forms_precheck`, exit 3): `runtime.unsupported`·Gradle·방언 밖, `probe.required`인데 `probe.verified != true`인 batch-map(`generation: unsupported`는 제외), `forms-probe.json`의 jar 해시 불일치, `docker compose --profile batch config` 모델(레시피의 `batch`는 `profiles: [batch]`라 프로필 없이 읽으면 빠진다 — `shared_sut.compose_config(..., profiles=("batch",))`)과 렌더된 compose YAML 원문 두 곳 모두에서 `batch` 서비스가 internal `bbtg-sandbox` 네트워크에만 붙어 있지 않음. E2E-F2는 실제 `docker compose --profile batch config`로 같은 것을 확인한다.
+- **run-batch-job 비 Boot 사전 검사**(`forms_precheck`, exit 3): `runtime.unsupported`·Gradle·방언 밖, `probe.required`인데 `probe.verified != true`인 batch-map(`generation: unsupported`는 제외), `forms-probe.json`의 jar 해시 불일치, `docker compose --profile batch config` 모델(`config`는 버전에 따라 프로필 서비스를 빼기도 하므로 `--profile batch`를 명시한다 — compose v5.6.0은 포함, 실측. `shared_sut.compose_config(..., profiles=("batch",))`)과 렌더된 compose YAML 원문 두 곳 모두에서 `batch` 서비스가 internal `bbtg-sandbox` 네트워크에만 붙어 있지 않음. E2E-F2는 실제 `docker compose --profile batch config`로 같은 것을 확인한다.
 
 ### E-10. §11 상주 SUT 정리 (리뷰 S-I6)
 
 `run-scheduled-job`의 시그널·시한 초과 정리 경로는 라벨 범위(`bbtg.run=<RUN_ID>`) 컨테이너에 `docker stop -t 10`(SIGTERM → 10초 → SIGKILL) 뒤 `rm -f`를 한다(`coverage_tools.leak_check(..., graceful=True)`). 1차·3a·3b 실행기의 기존 동작(`rm -f`)은 바꾸지 않는다.
+
+### E-11. 3b `form` 키와의 이름 충돌 (사전 점검 #1)
+
+3b dbjob batch-map의 최상위 `form`(선언 형식 `annotation`/`builder`/`subclass`)은 4a `form`과 이름이 같다. 소비자가 없으므로(생산자는 `detect_dbjob.py`, 그 밖에는 `generate-dbjob-tests`의 가짜 batch-map 입력뿐) §5.1대로 `form="ext"`가 덮어쓴다. REQ-594a 제외 필드로 다루며, 골든 채취의 "기준선에 제외 키 존재" 검사는 `kind == "db_job"`의 기존 `form`을 히트로 세지 않고 그 값이 선언 형식 집합 안인지만 따로 단언한다. inspect-batch selftest가 `--dbjob` 진입점의 `form == "ext"`를 고정한다.
+
+### E-12. 적용 범위 정정 (사전 점검 #19·#20)
+
+- prepare-test-env의 `runtime` 섹션·비 Boot 레시피는 **배치가 있는**(`batch.present`) 비 Boot 앱에만 만든다(Spring 6 비 Boot 웹 앱에 batch 레시피를 만들지 않는다).
+- `scan-test-assets`의 `batch <name>` 질의는 1차 `spring.batch.job.name=<name>` 패턴에 더해 F2 테스트 클래스명 `<Name>BatchBlackBoxTest` 경계 일치도 인정한다(F2 테스트에는 `--spring.batch.job.name`이 없다).
