@@ -40,10 +40,13 @@ PLAIN_DB = ("jdbc:mysql://localhost:13307/plaindb?connectionTimeZone=UTC", "plai
 RES_DB = ("jdbc:mysql://localhost:13307/residentdb?connectionTimeZone=UTC", "resident_user", "resident_pass", "residentdb")
 JAVA_HOME_CANDIDATE = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"
 BUDGET = 1800                                                 # REQ-596a: --all(F1 F2 F6 F11 F12) 상한
-CASE_BUDGET = {"f1": 10, "f2": 90, "f6": 210, "f11": 10, "f12": 10}     # 2026-10-21 첫 --all 실측 f1 5·f2 59·f6 136·f11 2·f12 0초의 1.5배(10초 올림)
+CASE_BUDGET = {"f1": 10, "f2": 90, "f6": 210, "f11": 10, "f12": 10}     # 참고값(INFO) — 2026-10-21 첫 --all 실측 f1 5·f2 59·f6 136·f11 2·f12 0초의 1.5배(10초 올림)
 # ↑ 케이스별 참고 상한 — 강제하지 않는다(3b 와 같음, 결과는 INFO 줄). 강제는 BUDGET(REQ-596, --all 합계) 하나뿐.
-#   부분 단계 시한은 sh() 가 자기 케이스 상한으로 자른다. 값은 Task 17 Step 5b 에서 첫 green --all 실측의 약 1.5배로 정했다
-#   (Docker 이미지·Maven 의존성이 캐시된 로컬 기준 — 콜드 캐시에서는 부분 단계가 이 상한에 잘릴 수 있다, README 예산 절).
+#   값은 Task 17 Step 5b 에서 첫 green --all 실측의 약 1.5배로 정했다. 부분 단계 시한은 케이스 상한이 아니라
+#   남은 전체 예산(BUDGET - 경과, 하한 SH_MIN_TIMEOUT)으로 자른다 (Task 17 fix round 1).
+SH_MIN_TIMEOUT = 30                                           # 남은 전체 예산이 이보다 작아도 부분 단계에 최소 이만큼 준다
+DOWN_TIMEOUT = 300                                            # compose down — 예산과 무관한 고정 시한 (정리가 잘리지 않게)
+RUN_START = {"t": None}                                       # main 이 케이스 루프 시작 시각을 넣는다
 EXISTING = ("springboot-batch", "springboot-scheduled", "springboot-listener", "springboot-dbjob")
 EXISTING_FORMS = {"springboot-batch": {"batch_job": ("F1", "terminating"), "runner": ("F1r", "terminating")},
                   "springboot-scheduled": {"quartz_job": ("F4", "resident"), "scheduled_method": (("F6b", "F6c"), "resident")},
@@ -106,8 +109,11 @@ def verdict(errs):
     return "PASS" if not errs else "FAIL %s" % errs
 
 
-def sh(cmd, cwd, timeout=1800, env=None, input_text=None):
-    timeout = min(timeout, CASE_BUDGET.get(CURRENT["case"], timeout))   # 부분 단계 시한 ≤ 케이스 상한 (F13 등 상한 없는 케이스는 그대로)
+def sh(cmd, cwd, timeout=1800, env=None, input_text=None, budgeted=True):
+    """부분 단계 실행. budgeted 이고 --all 예산 대상 케이스(CASE_BUDGET 키)이면 시한 ≤ max(SH_MIN_TIMEOUT, BUDGET - 경과).
+    케이스 상한(CASE_BUDGET)으로는 자르지 않는다 — 그 값은 INFO 참고값이다 (spec §634). F13 등 예산 밖 케이스는 그대로."""
+    if budgeted and CURRENT["case"] in CASE_BUDGET and RUN_START["t"] is not None:
+        timeout = min(timeout, max(SH_MIN_TIMEOUT, int(BUDGET - (time.time() - RUN_START["t"]))))
     return subprocess.run([str(c) for c in cmd], cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
                           env={**os.environ, **(env or {})}, input=input_text)
 
@@ -182,7 +188,7 @@ def compose(ws, kind, *args, timeout=900, input_text=None):
 
 
 def down(ws, kind):
-    return sh(["docker", "compose", "-f", COMPOSE_FILE, "-p", PROJECT[kind], "down", "-v", "--remove-orphans"], ws, timeout=300)
+    return sh(["docker", "compose", "-f", COMPOSE_FILE, "-p", PROJECT[kind], "down", "-v", "--remove-orphans"], ws, timeout=DOWN_TIMEOUT, budgeted=False)
 
 
 TMP_DIRS = []
@@ -720,19 +726,34 @@ def self_check():
             probe_raised = False
         except RuntimeError:
             probe_raised = True
+        saved_start = RUN_START["t"]
         CURRENT["case"] = "f12"
+        RUN_START["t"] = time.time()                       # 남은 전체 예산 ≈ BUDGET — 케이스 상한(f12)에 잘리면 안 된다
         sh(["x"], ".", timeout=1000)
-        capped = calls[-1][1]["timeout"]
+        not_case_capped = calls[-1][1]["timeout"]
+        RUN_START["t"] = time.time() - (BUDGET - 100)      # 남은 전체 예산 ≈ 100초 → 그 값으로 잘린다
+        sh(["x"], ".", timeout=1000)
+        remaining_capped = calls[-1][1]["timeout"]
+        RUN_START["t"] = time.time() - (BUDGET + 500)      # 예산 소진 → 하한 SH_MIN_TIMEOUT
+        sh(["x"], ".", timeout=1000)
+        floor_capped = calls[-1][1]["timeout"]
+        down(Path("."), "f2")                              # finally 정리는 예산과 무관한 고정 시한
+        down_timeout = calls[-1][1]["timeout"]
         CURRENT["case"] = "f13"
         sh(["x"], ".", timeout=1000)
         uncapped = calls[-1][1]["timeout"]
     finally:
         subprocess.run = real_run
         CURRENT["case"] = None
+        RUN_START["t"] = saved_start
     log(["SELF"], "SELF", "leaked_containers filter + docker failure raises", verdict([] if ids == ["a", "b"] and filt and raised else [ids, filt, raised]))
     log(["SELF"], "SELF", "probe_leaks: label=bbtg.probe, own RUN_ID/schema prefix only, docker failure raises",
         verdict([] if probes == ["c1", "c3"] and probe_filt and probe_raised else [probes, probe_filt, probe_raised]))
-    log(["SELF"], "SELF", "sh() trims timeout to case cap (f12=60), uncapped case untouched", verdict([] if (capped, uncapped) == (CASE_BUDGET["f12"], 1000) else [capped, uncapped]))
+    budget_ok = (not_case_capped > CASE_BUDGET["f12"] and not_case_capped == 1000 and 95 <= remaining_capped <= 100
+                 and floor_capped == SH_MIN_TIMEOUT and down_timeout == DOWN_TIMEOUT and uncapped == 1000)
+    log(["SELF"], "SELF", "sh(): not cut at case cap (f12=%s); cut at remaining total budget (BUDGET %ss, floor %ss); down() fixed %ss; f13 untouched"
+        % (CASE_BUDGET["f12"], BUDGET, SH_MIN_TIMEOUT, DOWN_TIMEOUT),
+        verdict([] if budget_ok else [not_case_capped, remaining_capped, floor_capped, down_timeout, uncapped]))
     cons = [] if all(s in STEPS for v in CASE_IDS.values() for s in v) and set(ORDER) <= set(STEPS) and set(NEEDS_WS) <= set(STEPS) else ["CASE_IDS/ORDER/NEEDS_WS vs STEPS"]
     cons += [] if set(F6A_METHODS) == set(F6A_CLASSES) else ["F6A_METHODS keys != F6A_CLASSES"]
     cons += [] if set(CASE_BUDGET) == set(ORDER) else ["CASE_BUDGET keys != ORDER"]
@@ -801,6 +822,7 @@ def main():
         sys.exit(2)
     steps = sorted({s for c in ids for s in CASE_IDS[c]}, key=lambda s: ORDER.index(s) if s in ORDER else 99)
     start, workspaces = time.time(), {}
+    RUN_START["t"] = start
     try:
         for s in steps:
             t0 = time.time()
