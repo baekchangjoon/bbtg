@@ -1384,13 +1384,20 @@ FIXTURES["springboot-resident"] = {
 
 
 # ─── 배치 실행 형태 4a: forms-static (정적 음성 앱 10 + plain-java) + R-F2 ───
+# 앱 → (대상 진입점 이름 또는 "*", 사유 접두, 반드시 포함돼야 할 진입점 이름 집합)
 _STATIC_EXPECT = {
-    "runtime-conflict": ("*", "runtime_unknown:"), "remote-config": ("*", "config_source_dynamic:"),
-    "overlap-loops": ("*", "coexisting_conflict:"), "runner-inline": ("com.example.st.TickerListener#onReady", "trigger_unavailable:"),
-    "postconstruct-inline": ("*", "trigger_unavailable:"), "ready-ready-unordered": ("*", "trigger_unavailable:"),
-    "job-operator": ("*", "form_unknown:"), "hardcoded-jdbc": ("*", "jdbc_url_hardcoded:"),
-    "fs-config": ("*", "config_source_dynamic:"), "read-only-loop": ("*", "trigger_unavailable:"),
+    "runtime-conflict": ("*", "runtime_unknown:", {"conflictJob"}),
+    "remote-config": ("*", "config_source_dynamic:", {"remoteJob"}),
+    "overlap-loops": ("*", "coexisting_conflict:", {"LedgerRunnerA", "LedgerRunnerB"}),
+    "runner-inline": ("com.example.st.TickerListener#onReady", "trigger_unavailable:", {"com.example.st.TickerListener#onReady"}),
+    "postconstruct-inline": ("*", "trigger_unavailable:", {"com.example.st.BootLogger#init", "com.example.st.TickScheduler#tick"}),
+    "ready-ready-unordered": ("*", "trigger_unavailable:", {"com.example.st.AlphaListener#onReady", "com.example.st.BetaListener#onReady"}),
+    "job-operator": ("*", "form_unknown:", {"opJob"}),
+    "hardcoded-jdbc": ("*", "jdbc_url_hardcoded:", {"hardJob"}),
+    "fs-config": ("*", "config_source_dynamic:", {"fsJob"}),
+    "read-only-loop": ("*", "trigger_unavailable:", {"WatchRunner"}),
 }
+# 참고(Task 9): postconstruct-inline 의 ${app.delay} 미정의로 unresolved_property: 가 함께 나와도 @PostConstruct 차단 사유(trigger_unavailable:)는 붙어야 한다.
 
 
 def _static_cmd(skills_dir, project_dir, fixture):
@@ -1407,11 +1414,11 @@ def _chk_static(output, fixture):            # REQ-501c·d, 502c, 503a, 504c, 51
     for m in re.finditer(r"@@APP (\S+) rc=(\d+)", output):
         seg[m.group(1)] = (int(m.group(2)), output[start:m.start()])
         start = m.end()
-    for app, (target, prefix) in _STATIC_EXPECT.items():
+    for app, (target, prefix, names) in _STATIC_EXPECT.items():
         rc, text = seg.get(app, (None, ""))
         rows = (_extract_json(text) or {}).get("entry_points", [])
         pick = rows if target == "*" else [r for r in rows if r.get("name") == target]
-        if rc != 0 or not pick or any(r.get("generation") != "unsupported"
+        if rc != 0 or not pick or not names <= {r.get("name") for r in pick} or any(r.get("generation") != "unsupported"
                                      or not any(x.startswith(prefix) for x in r.get("generation_reasons") or []) for r in pick):
             errs.append("%s rc=%s: %s" % (app, rc, [(r.get("name"), r.get("generation_reasons")) for r in rows]))
     rc, text = seg.get("plain-java", (None, ""))
@@ -1425,7 +1432,7 @@ def _chk_fb_valid(output, fixture):          # REQ-552b (valid)
 
 
 def _chk_fb_invalid(output, fixture):        # REQ-552b (invalid)
-    return [] if "[R-F2]" in output else ["R-F2 위반 미검출: %s" % output[-400:]]
+    return [] if "[R-F2]" in output and "[BB" not in output and "[SB" not in output else ["R-F2 위반 미검출 또는 다른 규칙 혼입: %s" % output[-400:]]
 
 
 _FBV, _FBI = TESTS / "validate-fixtures/forms-batch-valid", TESTS / "validate-fixtures/forms-batch-invalid"
