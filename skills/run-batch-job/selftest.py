@@ -182,6 +182,70 @@ check("REQ-045: D3 시그널 → 프로세스 그룹 kill 후 leak_check, exit 1
       (_sp.poll() is not None, "label=bbtg.run=R4" in Path(os.environ["FAKE_DOCKER_LOG"]).read_text(), _exit), (True, True, 128 + int(signal.SIGTERM)))
 signal.signal(signal.SIGINT, signal.default_int_handler)
 signal.signal(signal.SIGTERM, signal.SIG_DFL)
+# D3b (Task 18 회귀 게이트 E2E-B10 간헐 누수 재현): 그룹 리더(mvn 역할)는 SIGTERM 에 바로 끝나지만 같은 그룹의 자식(surefire fork 역할)은
+# 종료 훅 동안 살아 있으며 새 컨테이너를 만들 수 있다. 정리는 그룹 전체가 사라진 뒤에 leak_check 해야 한다.
+_d3b = Path(tempfile.mkdtemp())
+_child_py = ("import signal, sys, time, pathlib\n"
+             "d = pathlib.Path(sys.argv[1])\n"
+             "def h(n, f):\n"
+             "    time.sleep(1.5); (d / 'late-create').write_text('x'); sys.exit(0)\n"
+             "signal.signal(signal.SIGTERM, h)\n"
+             "(d / 'ready').write_text('x')\n"
+             "time.sleep(30)\n")
+(_d3b / "child.py").write_text(_child_py, encoding="utf-8")
+_sp2 = subprocess.Popen(["bash", "-c", '"$1" "$2" "$3" & wait', "_", sys.executable, str(_d3b / "child.py"), str(_d3b)], start_new_session=True)
+for _ in range(100):
+    if (_d3b / "ready").exists():
+        break
+    time.sleep(0.1)
+_cl2 = rbj.install_signal_cleanup("R4b", docker_cmd=(_fake,))
+rbj._ACTIVE["proc"] = _sp2
+open(os.environ["FAKE_DOCKER_LOG"], "w").close()
+try:
+    _cl2(signal.SIGTERM, None)
+except SystemExit:
+    pass
+rbj._ACTIVE["proc"] = None
+try:
+    os.killpg(_sp2.pid, 0)
+    _group_alive = True
+except ProcessLookupError:
+    _group_alive = False
+except PermissionError:
+    _group_alive = True
+_late = (_d3b / "late-create").exists()
+_dlog = Path(os.environ["FAKE_DOCKER_LOG"])
+_ordered = _late and "label=bbtg.run=R4b" in _dlog.read_text() and (_d3b / "late-create").stat().st_mtime <= _dlog.stat().st_mtime
+if _group_alive:
+    try:
+        os.killpg(_sp2.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+check("REQ-045: D3b 시그널 정리 — 리더가 먼저 끝나도 그룹 전체 종료를 기다린 뒤 leak_check (자식의 종료 중 생성분까지)",
+      (_group_alive, _late, _ordered), (False, True, True))
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+# D3c (Task 18 E2E-B10 간헐 실패의 docker events 실측): compose `run --rm` 이 같은 컨테이너를 지우는 중이면 `docker rm -f` 는
+# "removal already in progress" 로 실패하고 컨테이너는 잠시 ps -a 에 남는다. rm 이 실패하면 라벨 범위 ps 가 빌 때까지(유계) 기다린다.
+_d3c = Path(tempfile.mkdtemp())
+(_d3c / "docker").write_text("#!/bin/sh\necho \"$@\" >> \"$D3C_LOG\"\n"
+                             "case \"$1\" in\n"
+                             "  ps) n=$(grep -c '^ps' \"$D3C_LOG\"); [ \"$n\" -le \"${D3C_PS_LEFT:-0}\" ] && printf 'c1\\n'; exit 0;;\n"
+                             "  rm) exit 1;;\nesac\nexit 0\n", encoding="utf-8")
+(_d3c / "docker").chmod(0o755)
+os.environ["D3C_LOG"] = str(_d3c / "log")
+os.environ["D3C_PS_LEFT"] = "3"                    # ps 1~3번째 호출까지 c1 이 남아 있다 (제거 진행 중)
+_t0 = time.time()
+_ids = rbj.leak_check("R4c", docker_cmd=(str(_d3c / "docker"),))
+_calls = (_d3c / "log").read_text().splitlines()
+check("REQ-045: D3c rm -f 실패(제거 진행 중) → 라벨 범위 ps 가 빌 때까지 기다린 뒤 반환",
+      (_ids, sum(1 for c in _calls if c.startswith("ps")) >= 4, time.time() - _t0 < 10), (["c1"], True, True))
+(_d3c / "log").write_text("")
+os.environ["D3C_PS_LEFT"] = "1000"                 # 끝내 사라지지 않음 → 유계 시간 뒤 반환
+_t0 = time.time()
+_ids = rbj.leak_check("R4c", docker_cmd=(str(_d3c / "docker"),), settle_timeout=1)
+check("REQ-045: D3c 끝내 남는 컨테이너 → settle_timeout 안에서 반환 (무한 대기 없음)", (_ids, time.time() - _t0 < 5), (["c1"], True))
+del os.environ["D3C_LOG"], os.environ["D3C_PS_LEFT"]
 # D4: --launch 모드 (PATH 앞의 가짜 docker) — exit code 전파, launch.json 1건, stdout_tail 200줄·마스킹
 _bin = Path(tempfile.mkdtemp())
 (_bin / "docker").symlink_to(_fake)

@@ -1005,6 +1005,28 @@ def kill_process_group(proc) -> None:
             proc.wait(timeout=10)
     except ProcessLookupError:
         pass
+    # 리더(mvn)가 먼저 끝나도 같은 그룹의 자식(surefire fork 의 종료 훅 동안 실행 중인 테스트 스레드)이 새 docker compose run 을
+    # 띄울 수 있다 — 그룹 전체가 사라질 때까지 기다리고, 남으면 SIGKILL 한다. 그래야 뒤이은 leak_check 가 그 컨테이너까지 본다 (Task 18 E2E-B10).
+    if not _wait_group_gone(proc.pid, 10):
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        _wait_group_gone(proc.pid, 10)
+
+
+def _wait_group_gone(pgid: int, timeout: float) -> bool:
+    deadline = time.time() + timeout
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:                       # 그룹 id 가 다른 사용자 프로세스로 재사용됨 — 우리 그룹은 이미 없다
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.1)
 
 
 DRAIN_TIMEOUT = 10
@@ -1063,16 +1085,29 @@ def build_batch_sys_props(run_id, compose_file, project_name, jacoco_opts, no_co
             "-Dtest.batch.jacoco-opts=%s" % ("" if no_coverage else jacoco_opts)]
 
 
-def leak_check(run_id: str, docker_cmd=("docker",), graceful: bool = False) -> list:
-    ps = subprocess.run(list(docker_cmd) + ["ps", "-aq", "--filter", "label=bbtg.run=%s" % run_id], capture_output=True, text=True)
-    ids = ps.stdout.split()
+LEAK_SETTLE_TIMEOUT = 15
+
+
+def leak_check(run_id: str, docker_cmd=("docker",), graceful: bool = False, settle_timeout: float = LEAK_SETTLE_TIMEOUT) -> list:
+    """라벨 범위 컨테이너를 지우고 지운 id 를 반환한다.
+    rm -f 가 실패하면(compose `run --rm` 이 같은 컨테이너를 지우는 중이면 "removal already in progress") 라벨 범위 ps 가 빌 때까지
+    settle_timeout 안에서 다시 확인·재시도한다 — 반환 직후 누수 점검이 '제거 진행 중' 컨테이너를 잔존으로 보지 않게 (Task 18 E2E-B10)."""
+    ps_cmd = list(docker_cmd) + ["ps", "-aq", "--filter", "label=bbtg.run=%s" % run_id]
+    ids = subprocess.run(ps_cmd, capture_output=True, text=True).stdout.split()
     if ids:
         if graceful:                   # 상주 SUT(2차·F6a): 종료 훅이 돌 시간을 준 뒤 지운다 — 라벨 범위만 (S-I6)
             try:
                 subprocess.run(list(docker_cmd) + ["stop", "-t", "10"] + ids, capture_output=True, timeout=120)
             except subprocess.TimeoutExpired:   # stop 이 멈춰도 아래 rm -f 로 반드시 지운다
                 pass
-        subprocess.run(list(docker_cmd) + ["rm", "-f"] + ids, capture_output=True)
+        rm = subprocess.run(list(docker_cmd) + ["rm", "-f"] + ids, capture_output=True)
+        deadline = time.time() + settle_timeout
+        while rm.returncode != 0 and time.time() < deadline:
+            time.sleep(0.5)
+            left = subprocess.run(ps_cmd, capture_output=True, text=True).stdout.split()
+            if not left:
+                break
+            rm = subprocess.run(list(docker_cmd) + ["rm", "-f"] + left, capture_output=True)
     return ids
 
 
