@@ -8,6 +8,11 @@ sys.path.insert(0, str(_HERE.parent))
 from common_lib.source_parser import JavaParser  # noqa: E402
 from common_lib import spring_props  # noqa: E402
 from common_lib.dbjob_adapters import registry as dbjob_registry  # noqa: E402
+from common_lib import forms  # noqa: E402
+from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
+from common_lib.runtime_adapters.base import PROBE_JSON as _PROBE_REL, artifact_sha256, scan_project  # noqa: E402
+
+PROBE_JSON = Path(_PROBE_REL)                                  # 경로 상수 정본은 runtime_adapters.base (#15)
 
 
 def _load(name):
@@ -29,6 +34,38 @@ def _dbjob_rejected() -> tuple:
     """dbjob_judge.IsolationRejected (판정기 파일이 없으면 빈 튜플 — except 가 아무것도 잡지 않는다)."""
     judge = detect_dbjob._judge_module()
     return (judge.IsolationRejected,) if judge is not None else ()
+
+
+def _runtime_info(root: Path) -> dict:
+    """앱 단위 런타임 분류 (spec §4) — 모든 진입점에 같은 값을 복사한다."""
+    return runtime_registry.classify(scan_project(root))
+
+
+def _load_probe(root: Path) -> dict:
+    """forms-probe.json → {"entries": {...}, "stale": bool}. 기록된 jar 해시가 지금 jar 와 다르면 stale (S-I5: 프로브 뒤 재빌드)."""
+    p = root / PROBE_JSON
+    try:
+        data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
+        return {}
+    return {"entries": data["entries"], "stale": data.get("jar_sha256") != artifact_sha256(root)}
+
+
+def _finish(entry: dict, rt: dict, probe: dict) -> dict:
+    """runtime·form·lifecycle 주석(REQ-501·502) + forms-probe 결과 소비(REQ-525d)."""
+    forms.annotate(entry, rt)
+    result = (probe.get("entries") or {}).get(entry.get("name"))
+    if isinstance(entry.get("probe"), dict) and isinstance(result, dict) and probe.get("stale"):
+        entry["probe"]["verified"] = False
+        forms.add_reason(entry, "override_unverified: application jar changed since forms-probe — re-run run-batch-job --probe-forms")
+    elif isinstance(entry.get("probe"), dict) and isinstance(result, dict):
+        entry["probe"]["verified"] = bool(result.get("verified"))
+        if not result.get("verified"):
+            forms.add_reason(entry, "override_unverified: forms-probe did not confirm overrides (exit %s, external_checked=%s)"
+                             % (result.get("exit_code"), result.get("external_checked")))
+    return entry
 
 
 def _list_json(result: dict) -> str:
@@ -82,6 +119,7 @@ def main(argv=None):
     except ValueError as exc:
         ap.error(str(exc))
     root = Path(a.path).resolve()
+    rt, probe = _runtime_info(root), _load_probe(root)
     props = spring_props.resolve(root, a.spring_profile, cli_props)
     src_root = root / "src" / "main" / "java"
     parser = JavaParser()
@@ -91,6 +129,7 @@ def main(argv=None):
         eps = detect.scan_entry_points(src_root, parser) + detect_sched.scan_scheduled(src_root, parser, root)
         eps += detect_listener.scan_listeners(src_root, parser, root, detect_sched, props)
         eps += detect_dbjob.scan_dbjobs(src_root, parser, root, detect_sched, props, build, a.spring_profile)
+        eps = [_finish(e, rt, probe) for e in eps]
         kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in ("batch_job", "runner", "scheduled_method", "quartz_job")}
         listeners = sum(1 for e in eps if e["kind"] == "message_listener")
         if listeners:                                   # 1·2차 앱의 kinds 집계는 그대로 둔다 (REQ-215a)
@@ -102,7 +141,8 @@ def main(argv=None):
                   "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS) + list(detect_dbjob.LAST_WARNINGS)}
         print(_list_json(result))
         if not eps:
-            print("배치 진입점 없음: %s 아래에 JobBuilder(5.x) Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈, 메시지 리스너, JobRunr @Recurring / db-scheduler Tasks 가 없습니다" % src_root, file=sys.stderr)
+            print("배치 진입점 없음 (runtime=%s): %s 아래에 JobBuilder(5.x) Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈, 메시지 리스너, JobRunr @Recurring / db-scheduler Tasks 가 없습니다"
+                  % (rt.get("runtime") or "unknown", src_root), file=sys.stderr)
             sys.exit(2)
         if not a.no_save:
             out_dir.mkdir(parents=True, exist_ok=True)
@@ -125,6 +165,7 @@ def main(argv=None):
     except detect.JobNotFound as exc:            # IndexError 등 LookupError 하위 버그는 삼키지 않고 traceback 으로 드러낸다
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(1)
+    _finish(job, rt, probe)
     prev = out_dir / (job["file_stem"] + ".json")
     if prev.exists():                                                   # Fast path: 이전 override / external_isolation 보존 (dbjob 포함, REQ-405d)
         old = json.loads(prev.read_text(encoding="utf-8"))

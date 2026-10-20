@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import abc
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -344,3 +346,18 @@ class NonBootAdapter(RuntimeAdapter):
 
     def startup_signal(self):
         return "none"
+
+
+RUNTIME_JSON = ".bbtg/artifacts/test-env/runtime.json"      # 경로 상수 정본 — inspect-batch·run-batch-job·--probe-forms 가 import 한다 (#15)
+PROBE_JSON = ".bbtg/artifacts/test-env/forms-probe.json"
+
+
+def artifact_sha256(root):
+    """runtime.json 의 jar 파일 sha256 — runtime.json·jar 가 없으면 None. forms-probe 결과가 지금 jar 에 대한 것인지 가른다(S-I5)."""
+    p = Path(root) / RUNTIME_JSON
+    try:
+        jar = json.loads(p.read_text(encoding="utf-8")).get("jar") if p.is_file() else None
+    except (OSError, ValueError):
+        return None
+    f = Path(root) / jar if jar else None
+    return hashlib.sha256(f.read_bytes()).hexdigest() if f is not None and f.is_file() else None

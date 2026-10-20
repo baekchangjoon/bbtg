@@ -27,12 +27,12 @@ class InputAxis:
 class StartMethod:
     class_fqn: str
     method_name: str
-    role: str            # reader | processor | writer | tasklet | runner | handler | scheduled | quartz | listener | dbjob
+    role: str            # reader | processor | writer | tasklet | runner | handler | scheduled | quartz | listener | dbjob | resident
 
 
 @dataclass
 class EntryPoint:
-    kind: str            # http | batch_job | runner | scheduled_method | quartz_job | message_listener | db_job
+    kind: str            # http | batch_job | runner | scheduled_method | quartz_job | message_listener | db_job | resident_loop
     name: str
     source_file: str
     start_methods: list = field(default_factory=list)
@@ -111,6 +111,12 @@ def load_batch_map(path) -> EntryPoint:
         sm = data.get("start_method") or {}
         if sm.get("class") and sm.get("method"):
             starts.append(StartMethod(sm["class"], sm["method"], "dbjob"))
+    elif kind == "resident_loop":
+        sm = data.get("start_method") or {}
+        if sm.get("class") and sm.get("method"):
+            starts.append(StartMethod(sm["class"], sm["method"], "resident"))
+            if sm.get("loop_method") and sm["loop_method"] != sm["method"]:
+                starts.append(StartMethod(sm["class"], sm["loop_method"], "resident"))
     elif kind == "quartz_job":
         sm = data.get("start_method") or {}
         qz = data.get("quartz") or {}

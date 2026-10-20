@@ -2169,6 +2169,54 @@ check("REQ-324c: injection_unavailable 하위 사유", sorted({r.split(": ", 1)[
 check("lint: dbjob_judge.py 격리 lint 0건", [h for h in __import__("common_lib.dbjob_adapters.lint", fromlist=["scan"]).scan(_REPO, __import__(
     "common_lib.dbjob_adapters.registry", fromlist=["ADAPTERS"]).ADAPTERS) if h[0].endswith(("dbjob_judge.py", "detect_dbjob.py"))], [])
 
+# ─── 4a: runtime·form 주석 (REQ-501·502·513b·c·594) ───
+import json as _json, shutil as _shutil, subprocess as _subprocess  # noqa: E402
+_FX_PLAIN = _REPO / "tests" / "spring-batch-plain"
+_FX_RES = _REPO / "tests" / "springboot-resident"
+_FX_STATIC = _REPO / "tests" / "forms-static"
+
+
+def _copy_fx(src: Path) -> Path:
+    d = Path(tempfile.mkdtemp(prefix="ib-forms-")) / src.name
+    _shutil.copytree(src, d, ignore=_shutil.ignore_patterns("target", ".bbtg"))
+    return d
+
+
+def _ib(*args) -> tuple:
+    """inspect-batch CLI 서브프로세스 → (rc, stdout JSON 또는 {}, stderr)."""
+    p = _subprocess.run([sys.executable, str(_SKILL / "cli.py")] + list(args), capture_output=True, text=True, timeout=300)
+    try:
+        data = _json.JSONDecoder().raw_decode(p.stdout.lstrip())[0] if p.stdout.strip() else {}
+    except ValueError:
+        data = {}
+    return p.returncode, data, p.stderr
+
+
+def _rows(path: Path) -> dict:
+    """--list 행을 이름 → 행 dict 로."""
+    _rc, data, _err = _ib("--path", str(path), "--list", "--no-save")
+    return {e["name"]: e for e in data.get("entry_points", [])}
+
+
+_rows_b = _rows(_REPO / "tests" / "springboot-batch")
+check("REQ-502a: 1차 fixture 행에 runtime/form/lifecycle", sorted({(r["kind"], r.get("runtime"), r.get("form"), r.get("lifecycle")) for r in _rows_b.values()}),
+      [("batch_job", "boot", "F1", "terminating"), ("runner", "boot", "F1r", "terminating")])
+check("REQ-513c: 종료형 Runner(PurgeRunner)는 terminating", _rows_b["PurgeRunner"].get("lifecycle"), "terminating")
+check("REQ-594a: 기존 행에 generation 키를 붙이지 않는다", any("generation" in r for r in _rows_b.values()), False)
+_rc, _purge, _e = _ib("--path", str(_REPO / "tests/springboot-batch"), "--runner", "com.example.settle.runner.PurgeRunner", "--no-save")
+check("REQ-502a: 진입점 분석에도 form/runtime (generation 없음)", (_purge.get("form"), _purge.get("runtime"), "generation" in _purge), ("F1r", "boot", False))
+_rows_s = _rows(_REPO / "tests" / "springboot-scheduled")
+check("REQ-513b: @Scheduled·Quartz 는 resident (form 불변)",
+      sorted({(r["kind"], r.get("lifecycle")) for r in _rows_s.values() if r["kind"] in ("scheduled_method", "quartz_job")}),
+      [("quartz_job", "resident"), ("scheduled_method", "resident")])
+_rows_d = _rows(_REPO / "tests" / "springboot-dbjob")
+check("REQ-502a: 3b 진입점은 form=ext, lifecycle=resident", sorted({(r.get("form"), r.get("lifecycle")) for r in _rows_d.values()}), [("ext", "resident")])
+_rc, _dj, _e = _ib("--path", str(_REPO / "tests/springboot-dbjob"), "--dbjob", next(iter(_rows_d.values()))["name"], "--no-save")
+check("REQ-502a: --dbjob 진입점 분석도 3b 선언 형식 form 을 4a form=ext 로 덮는다 (spec E-11)", _dj.get("form"), "ext")
+_rc, _d, _err = _ib("--path", str(_FX_STATIC / "plain-java"), "--list", "--no-save")
+check("REQ-501c: 진입점 없는 plain 앱 → exit 2 + runtime=plain", (_rc, "runtime=plain" in _err), (2, True))
+
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:

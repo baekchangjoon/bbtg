@@ -321,6 +321,16 @@ with tempfile.TemporaryDirectory() as _ld:
     check("REQ-215c: 저장된 file_stem/pascal_name 사용",
           (_lep.file_stem(), _lep.pascal_name()), ("order-event-listener-on-order-created", "OrderEventListenerOnOrderCreated"))
 check("REQ-215c: listener_file_stem kebab", _ep.listener_file_stem("com.x.HTTPOrderListener", "onOrder"), "http-order-listener-on-order")
+
+with tempfile.TemporaryDirectory() as _d:
+    _p = Path(_d) / "r.json"
+    _p.write_text(_json.dumps({"kind": "resident_loop", "name": "a.HeartbeatRunner#run", "source_file": "x", "file_stem": "heartbeat-runner-run",
+                               "pascal_name": "HeartbeatRunnerRun", "start_method": {"class": "a.HeartbeatRunner", "method": "run", "loop_method": "beat"}}), encoding="utf-8")
+    _rep = _lbm(_p)
+    check("REQ-505b: resident_loop → StartMethod(role=resident) 훅 + 루프 메서드",
+          [(s.class_fqn, s.method_name, s.role) for s in _rep.start_methods], [("a.HeartbeatRunner", "run", "resident"), ("a.HeartbeatRunner", "beat", "resident")])
+    check("REQ-505b: resident_loop file_stem 은 scheduled_file_stem 규칙", (_rep.file_stem(), _ep.scheduled_file_stem("a.HeartbeatRunner", "run")),
+          ("heartbeat-runner-run", "heartbeat-runner-run"))
 # REQ-162: cron_eval — 런타임 가드와 inspect-batch 정적 판정이 공유하는 cron 평가기
 from common_lib import cron_eval as _ce  # noqa: E402
 from datetime import datetime as _dt, timezone as _tz  # noqa: E402
