@@ -51,7 +51,7 @@ DIAGNOSTIC_RULES = [
         "pattern": r"(?:JOB_NOT_PROVIDED|NO_SUCH_JOB|No job configuration with the name|Cannot load job)",
         "category": "F2_LAUNCH_ENVIRONMENT",
         "bucket": "환경",
-        "hint": "CommandLineJobRunner exit 2 — Job 이름이나 XML 경로가 batch-map launch.runtime_main 과 다릅니다.",
+        "hint": "CommandLineJobRunner exit 1 또는 2 — Job 이름이나 XML 경로가 batch-map launch.runtime_main 과 다릅니다 (Spring Batch 5.1 은 미등록 Job 에도 exit 1 을 줄 수 있어 종료 코드가 아니라 로그로 판정합니다).",
     },
     {
         "pattern": r"(?:401|Unauthorized|AUTH\.ERROR|AuthException|authentication.*fail)",
@@ -352,6 +352,11 @@ def diagnose_parallel_config(java_code, java_file_path, properties_path=None):
     }]
 
 
+def diagnostic_buckets(diagnostics):
+    """bucket 이 있는 진단(4a 형태 규칙)만 category -> bucket 으로 모은다. 없으면 빈 dict."""
+    return {d["category"]: d["bucket"] for d in diagnostics if d.get("bucket")}
+
+
 def build_re_prompt(status, filtered_logs, app_error_summary, diagnostics,
                     java_code="", sql_code="", wiremock_files=None, sql_files=None):
     """진단 결과를 기반으로 재시도 프롬프트를 생성합니다."""
@@ -370,7 +375,7 @@ def build_re_prompt(status, filtered_logs, app_error_summary, diagnostics,
         parts.append("")
         parts.append("--- 자동 진단 힌트 ---")
         for d in diagnostics:
-            parts.append(f"\n[{d['category']}]")
+            parts.append(f"\n[{d['category']}]" + (f" ({d['bucket']})" if d.get("bucket") else ""))
             parts.append(d["hint"])
 
     if java_code:
@@ -526,6 +531,7 @@ def main():
         "status": status,
         "diagnostics": diagnostics,
         "diagnostic_categories": [d["category"] for d in diagnostics],
+        "diagnostic_buckets": diagnostic_buckets(diagnostics),
         "filtered_logs": filtered_logs,
         "re_prompt": re_prompt,
     }

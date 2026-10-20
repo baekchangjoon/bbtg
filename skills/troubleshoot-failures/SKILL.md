@@ -32,7 +32,7 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 | RESIDENT_EFFECT_NOT_OBSERVED | `resident effect not observed within` (4a F6a, 분류 `시한 초과`) | 효과 조건을 만족하는 setup 행·테스트 스키마 DDL·주기/관측 창 확인 |
 | SUT_EXITED_BEFORE_EFFECT | `SUT exited before effect` (4a F6a, 분류 `환경`) | 메시지의 마지막 로그 50줄 확인 — DB 접속·필수 프로퍼티·Ready 리스너 예외 |
 | OVERRIDE_NOT_EFFECTIVE | `DB override may not be effective` / `override not effective` (4a F2·F6a, 분류 `환경`) | `forms-probe.json` 의 verified·log_tail, 기본 스키마 행 수 변화, inspect-batch overrides 확인 |
-| F2_LAUNCH_ENVIRONMENT | `JOB_NOT_PROVIDED`·`NO_SUCH_JOB`·`No job configuration with the name` (4a F2 exit 2, 분류 `환경`) | Job 이름·XML 경로가 batch-map `launch.runtime_main` 과 같은지 확인 |
+| F2_LAUNCH_ENVIRONMENT | `JOB_NOT_PROVIDED`·`NO_SUCH_JOB`·`No job configuration with the name` (4a F2 exit 1 또는 2, 분류 `환경`) | Job 이름·XML 경로가 batch-map `launch.runtime_main` 과 같은지 확인 |
 
 ### 4a 형태별 실패 분류 (spec §10.4, REQ-553)
 
@@ -42,7 +42,7 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 |---|---|
 | F2 exit 1 + 상관 행 있음 + `STATUS=FAILED` | SUT 결함 (1차와 같음) |
 | F2 exit 1 + 상관 행 없음 | 환경 (컨텍스트 로드·설정 주입·DB 접속) — `forms-probe.json` 확인 |
-| F2 exit 2 | 환경 (Job 이름·XML 경로) |
+| F2 exit 1 또는 2 + 미등록 Job 로그 | 환경 (Job 이름·XML 경로 — 5.1 은 미등록 Job 에도 exit 1 을 줄 수 있어 로그로 판정) |
 | F2 시한 초과 | 시한 초과 (`TIMEOUT`) |
 | F6a `resident effect not observed` | 시한 초과 |
 | F6a `SUT exited before effect` | 환경 |

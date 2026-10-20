@@ -225,6 +225,19 @@ for _txt, _cat, _bucket in _cases553:
     check("REQ-553a: %s → %s" % (_cat, _bucket), [(x["category"], x.get("bucket")) for x in _m][:1], [(_cat, _bucket)])
 check("REQ-553a: 기존 규칙 결과에는 bucket 키를 붙이지 않는다", "bucket" in (tf.diagnose_by_rules("Connection refused")[0]), False)
 
+# ─── 4a Fix round 1 ───
+_m = tf.diagnose_by_rules("org.springframework.batch.core.launch.NoSuchJobException: No job configuration with the name [x] was registered")
+check("REQ-553a: 미등록 Job → F2_LAUNCH_ENVIRONMENT/환경", [(x["category"], x.get("bucket")) for x in _m][:1], [("F2_LAUNCH_ENVIRONMENT", "환경")])
+check("REQ-553a: F2_LAUNCH_ENVIRONMENT 힌트는 exit 1 또는 2 를 말한다", "exit 1 또는 2" in _m[0]["hint"], True)
+check("REQ-553a: SKILL.md 의 F2_LAUNCH_ENVIRONMENT 행도 exit 1 또는 2", "exit 1 또는 2" in _skill_md, True)
+_dg = tf.diagnose_by_rules("AssertionError: SUT exited before effect (exit 1)")
+_rp = tf.build_re_prompt("TEST_FAILED", "x", "", _dg)
+check("REQ-553a: re_prompt 에 [CATEGORY] (bucket) 이 출력된다", "[SUT_EXITED_BEFORE_EFFECT] (환경)" in _rp, True)
+_rp2 = tf.build_re_prompt("TEST_FAILED", "x", "", tf.diagnose_by_rules("Connection refused"))
+check("REQ-553a: bucket 없는 기존 규칙의 re_prompt 헤더는 그대로", "[DB_CONNECTION]\n" in _rp2 and "[DB_CONNECTION] (" not in _rp2, True)
+check("REQ-553a: diagnostic_buckets 가 category→bucket 으로 만들어진다", tf.diagnostic_buckets(_dg), {"SUT_EXITED_BEFORE_EFFECT": "환경"})
+check("REQ-553a: bucket 이 없으면 diagnostic_buckets 는 빈 dict", tf.diagnostic_buckets(tf.diagnose_by_rules("Connection refused")), {})
+
 
 def main():
     failed = [r for r in _results if not r[1]]

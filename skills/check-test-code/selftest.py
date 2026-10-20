@@ -1640,6 +1640,56 @@ _aft.write_text((_VF / "forms-batch-invalid/BadOverlayBatchBlackBoxTest.java").r
 _ok, _vio, _w = ctc.validate_java_file(str(_aft), profile="batch", batch_map=_FB_BM)
 check("REQ-552b: R-F2 — @AfterEach 정리도 인정", any(v.startswith("[R-F2]") for v in _vio), False)
 
+# ─── 4a Fix round 1: R-F1 변수 바인딩, SB5/R-F2 변이 사살 ───
+_RES_SRC = (_VF / "resident-valid/HeartbeatRunnerRunScheduledBlackBoxTest.java").read_text(encoding="utf-8")
+
+
+def _res_variant(name, body):
+    """resident-valid 의 테스트 메서드 본문을 body 로 바꾼 임시 파일을 검증해 위반 목록을 돌려준다."""
+    head = _RES_SRC[:_RES_SRC.index("    @Test")]
+    src = head.replace("HeartbeatRunnerRunScheduledBlackBoxTest", name) + "    @Test\n    void happyPath_run_observed() throws Exception {\n" + body + "    }\n}\n"
+    path = Path(tempfile.mkdtemp()) / (name + ".java")
+    path.write_text(src, encoding="utf-8")
+    return ctc.validate_java_file(str(path), profile="scheduled", batch_map=_RES_BM)[1]
+
+
+_RES_ASSERT = ('            assertTrue(sut.awaitEffect(TARGET, 1, Duration.ofSeconds(60)) - sut.baseline() >= 1, "증가분");\n'
+               '            assertTrue(schema.db().count("SELECT COUNT(*) FROM heartbeat") >= 1, "행");\n')
+_RES_OPEN = ('        String tid = BatchLauncher.nextTid();\n        try (TestSchema schema = TestSchema.create(tid)) {\n'
+             '            schema.db().executeFile("sql/a.sql", Map.of("TID", tid));\n')
+_two_bare = _res_variant("TwoLauncherBadScheduledBlackBoxTest", _RES_OPEN
+    + '            try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET, List.of())) {\n' + _RES_ASSERT + '            }\n'
+    + '            ScheduledLauncher second = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET, List.of());\n'
+    + '            assertTrue(second.awaitEffect(TARGET, 1, Duration.ofSeconds(60)) >= 1, "두번째");\n        }\n')
+check("REQ-552a: R-F1 — 두 번째 launcher 가 정지되지 않는 지역 변수면 위반", any(v.startswith("[R-F1]") for v in _two_bare), True)
+_wrong_recv = _res_variant("WrongReceiverScheduledBlackBoxTest", _RES_OPEN
+    + '            ScheduledLauncher sut = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET, List.of());\n'
+    + '            try {\n' + _RES_ASSERT + '            } finally {\n                schema.close();\n            }\n        }\n')
+check("REQ-552a: R-F1 — finally 에서 schema.close() 만 부르면 sut 는 미정지로 위반", any(v.startswith("[R-F1]") for v in _wrong_recv), True)
+_both_ok = _res_variant("BothStoppedScheduledBlackBoxTest", _RES_OPEN
+    + '            try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET, List.of())) {\n' + _RES_ASSERT + '            }\n'
+    + '            ScheduledLauncher second = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET, List.of());\n'
+    + '            try {\n                assertTrue(second.awaitEffect(TARGET, 1, Duration.ofSeconds(60)) >= 1, "두번째");\n'
+    + '            } finally {\n                second.stop();\n            }\n        }\n')
+check("REQ-552a: R-F1 — 두 launcher 모두 정지되면 R-F1·SB 위반 없음", [v for v in _both_ok if v.startswith(("[R-F1]", "[SB"))], [])
+_sb5_after = _res_variant("AfterEffectSetupScheduledBlackBoxTest",
+    '        String tid = BatchLauncher.nextTid();\n        try (TestSchema schema = TestSchema.create(tid)) {\n'
+    '            ScheduledLauncher sut = helperStart(tid, schema);\n'
+    '            assertTrue(sut.awaitEffect(TARGET, 1, Duration.ofSeconds(60)) >= 1, "증가분");\n'
+    '            schema.db().executeFile("sql/a.sql", Map.of("TID", tid));\n'
+    '            assertTrue(schema.db().count("SELECT COUNT(*) FROM heartbeat") >= 1, "행");\n        }\n')
+check("REQ-552a: SB5 — awaitEffect 는 launch 시작이 아니다 (뒤의 executeFile 은 SB5 아님)", [v for v in _sb5_after if v.startswith("[SB5]")], [])
+_od = Path(tempfile.mkdtemp()) / "OverlayDirOnlyBatchBlackBoxTest.java"
+_od.write_text((_VF / "forms-batch-invalid/BadOverlayBatchBlackBoxTest.java").read_text(encoding="utf-8")
+               .replace("class BadOverlayBatchBlackBoxTest", "class OverlayDirOnlyBatchBlackBoxTest")
+               .replace('BatchLauncher.writeOverlay(tid, "legacy-db.properties");', 'System.setProperty("test.batch.overlay-dir", tid);'), encoding="utf-8")
+_ok, _vio, _w = ctc.validate_java_file(str(_od), profile="batch", batch_map=_FB_BM)
+check("REQ-552b: R-F2 — test.batch.overlay-dir 만 쓰고 removeOverlay 없으면 위반", any(v.startswith("[R-F2]") for v in _vio), True)
+_v1 = [v for v in ctc.validate_java_file(str(_VF / "resident-invalid/BadResidentScheduledBlackBoxTest.java"), profile="scheduled", batch_map=_RES_BM)[1] if v.startswith("[R-F1]")]
+check("REQ-552a: R-F1 메시지는 호출이 finally 안에 직접 있어야 함을 알린다", ("직접" in _v1[0]) if _v1 else None, True)
+_v2 = [v for v in ctc.validate_java_file(str(_VF / "forms-batch-invalid/BadOverlayBatchBlackBoxTest.java"), profile="batch", batch_map=_FB_BM)[1] if v.startswith("[R-F2]")]
+check("REQ-552b: R-F2 메시지는 호출이 finally/@AfterEach 안에 직접 있어야 함을 알린다", ("직접" in _v2[0]) if _v2 else None, True)
+
 
 def main():
     failed = [r for r in _results if not r[1]]

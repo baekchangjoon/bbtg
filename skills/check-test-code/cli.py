@@ -1067,7 +1067,7 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
     for m in overlay_users:
         if not after_each and not _BB_OVERLAY_REMOVE.search(_sb_finally_bodies(m.body_masked)):
             violations.append("[R-F2] %s(): overlay 파일(BatchLauncher.writeOverlay)을 쓰는 테스트는 finally 또는 @AfterEach 에서 "
-                              "BatchLauncher.removeOverlay(tid) 를 호출해야 합니다 (REQ-552b)" % m.name)
+                              "BatchLauncher.removeOverlay(tid) 를 직접 호출해야 합니다 — 호출이 finally/@AfterEach 안에 인라인이어야 하며 헬퍼 메서드 안의 호출은 인식하지 않습니다 (REQ-552b)" % m.name)
     return violations, warnings
 
 
@@ -1177,9 +1177,18 @@ def analyze_scheduled_rules(java_code: str, masked: str, methods: list, batch_ma
         if starts and any(s.start() > min(starts) for s in _SB_SETUP.finditer(body)):
             violations.append("[SB5] %s(): setup(executeFile/execute/WireMockStubs.register)이 런처 호출 뒤에 있습니다 — 발화 시점에 대상 행이 없습니다" % m.name)
         resources, finals = _sb_try_resources(body), _sb_finally_bodies(body)
-        if _SB_RESIDENT.search(body) and not _SB_RESIDENT.search(resources) and not re.search(r'\.(?:stop|close)\s*\(\s*\)', finals):
-            violations.append("[R-F1] %s(): ScheduledLauncher.startResident(...) 결과는 try-with-resources 자원이거나 finally 에서 stop()/close() 해야 합니다 — "
-                              "정지(SIGTERM→SIGKILL·rm)가 실패·예외·타임아웃 경로에서도 실행되게 (REQ-552a)" % m.name)
+        twr_ranges = [(t.end(), t.end() + len(_paren_content(body, t.end() - 1))) for t in _SB_TRY_OPEN.finditer(body)]
+        for nth_res, res in enumerate(_SB_RESIDENT.finditer(body), 1):
+            if any(a <= res.start() < b for a, b in twr_ranges):
+                continue                                    # try-with-resources 자원 — close() 가 보장된다
+            assigned = re.search(r'(\w+)\s*=\s*$', body[:res.start()])
+            var = assigned.group(1) if assigned else None
+            if var and re.search(r'\b%s\s*\.\s*(?:stop|close)\s*\(\s*\)' % re.escape(var), finals):
+                continue
+            violations.append("[R-F1] %s(): ScheduledLauncher.startResident(...)%s 결과%s는 try-with-resources 자원이거나 그 변수의 stop()/close() 가 "
+                              "finally 블록 안에 직접 있어야 합니다(헬퍼 메서드 안의 정지는 인식하지 않습니다) — "
+                              "정지(SIGTERM→SIGKILL·rm)가 실패·예외·타임아웃 경로에서도 실행되게 (REQ-552a)"
+                              % (m.name, "" if nth_res == 1 else " (%d번째)" % nth_res, " '%s'" % var if var else ""))
         if not _SB_RESIDENT.search(body) and _SB_LAUNCHER_VAR.search(body) and not _SB_LAUNCHER_TRY.search(resources) and not re.search(r'\.stop\s*\(\s*\)', finals):
             violations.append("[SB5] %s(): ScheduledLauncher 는 try-with-resources 또는 finally { stop(); } 안에서만 사용합니다" % m.name)
         if iso_mode == "db_per_test":
