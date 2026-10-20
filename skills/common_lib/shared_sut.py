@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import NoReturn
 from .coverage_tools import (
     redact_text, redact_sys_props, tail_lines, kill_process_group, drain_after_kill, run_step, run_exec_files, generate_report, print_summary,
-    leak_check, EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK)
+    leak_check, EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK, DRAIN_TIMEOUT)
 from .run_resources import (
     schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command, drop_registered_schemas, merge_run_exec, _mysql)
 from .startup_probe import append_registry
@@ -276,10 +276,13 @@ def diagnostic_lines(text: str, limit: int = 200) -> list:
     return lines[-limit:]
 
 
-def run_tests_interruptible(cmd, cwd: Path, timeout: int, st: SharedState):
+def run_tests_interruptible(cmd, cwd: Path, timeout: int, st: SharedState, echo=None):
     """테스트 프로세스를 새 세션으로 실행. 타임아웃·중단이면 프로세스 그룹을 먼저 죽인다 (REQ-237a 첫 단계).
+    echo(line) 를 주면 stdout 을 줄 단위로 읽으며 그때그때 넘긴다(실시간 진행·진단 마커 관측, REQ-351c). 기본(None)은 3a 와 같은 communicate.
     Returns: (rc, out, err, timed_out). KeyboardInterrupt 는 그룹 kill 뒤 다시 던진다."""
     proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    if echo is not None:
+        return _run_echoing(proc, timeout, echo)
     try:
         out, err = proc.communicate(timeout=timeout)
         return proc.returncode, out, err, False
@@ -292,6 +295,46 @@ def run_tests_interruptible(cmd, cwd: Path, timeout: int, st: SharedState):
         drain_after_kill(proc, 5)
         raise
 
+
+
+def _run_echoing(proc, timeout: int, echo):
+    """stdout 은 줄마다 echo + 수집, stderr 는 수집만(각각 스레드). 그룹 kill 뒤 파이프를 쥔 손자가 있어도 유계 시간에 끝낸다."""
+    import threading
+    out, err = [], []
+
+    def pump(stream, sink, cb):
+        try:
+            for line in iter(stream.readline, ""):
+                sink.append(line)
+                if cb is not None:
+                    try:
+                        cb(line)
+                    except Exception:                 # noqa: BLE001 — echo 실패가 테스트 실행을 막지 않게
+                        pass
+        except (ValueError, OSError):                 # 파이프가 닫힘
+            pass
+
+    threads = [threading.Thread(target=pump, args=(proc.stdout, out, echo), daemon=True),
+               threading.Thread(target=pump, args=(proc.stderr, err, None), daemon=True)]
+    for th in threads:
+        th.start()
+
+    def finish(join_timeout):
+        for th in threads:
+            th.join(join_timeout)
+        return "".join(out), "".join(err)
+    try:
+        proc.wait(timeout=timeout)
+        o, e = finish(DRAIN_TIMEOUT)
+        return proc.returncode, o, e, False
+    except subprocess.TimeoutExpired:
+        kill_process_group(proc)
+        o, e = finish(DRAIN_TIMEOUT)
+        return proc.returncode, o, e, True
+    except KeyboardInterrupt:
+        kill_process_group(proc)
+        finish(5)
+        raise
 
 def step(label, fn, *args, **kw):
     try:

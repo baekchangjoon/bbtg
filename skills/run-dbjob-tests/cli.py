@@ -32,7 +32,7 @@ from common_lib.run_resources import (  # noqa: E402
     MIN_RELEASE)
 from common_lib.shared_sut import (  # noqa: E402
     READY_GATE_MSG, merge_sut_args, compose_schedule_overrides, rewrite_db, parse_db_url, compose_config, service_env, literal,
-    load_json_artifact, SharedState, container_state, logs_tail, diagnostic_lines, run_tests_interruptible, report_shared_exit, stop_shared,
+    load_json_artifact, SharedState, container_state, logs_tail, run_tests_interruptible, report_shared_exit, stop_shared,
     schema_sys_props, ddl_files_for, db_exec_command, up_base_services, create_run_schema, start_shared, merge_coverage, run_entry, exit_code,
     fail, run_cmd)
 from common_lib.dbjob_adapters import registry  # noqa: E402
@@ -783,13 +783,10 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
 
     # ---- 테스트 ----
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
-    rc, out, err, timed_out = run_tests_interruptible(cmd, project_dir, a.test_timeout, st)
-    print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
-    diag = diagnostic_lines(out[:-6000] if len(out) > 6000 else "")
-    if diag:
-        print("  지원 클래스 진단 출력 %d줄 (로그 tail 밖):" % len(diag))
-        for line in diag:
-            print("    %s" % redact_text(line))
+    # 테스트 stdout 을 실시간으로 흘린다(비밀값 마스킹) — 긴 실행의 진행과 진단 마커(BBTG_E2E_MARK 등)를 종료 전에 볼 수 있다(REQ-351c)
+    rc, out, err, timed_out = run_tests_interruptible(cmd, project_dir, a.test_timeout, st,
+                                                      echo=lambda line: print(redact_text(line), end="" if line.endswith("\n") else "\n", flush=True))
+    print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:
         st.timed_out = True
         print("❌ 테스트 타임아웃 (%ds) — 프로세스 그룹 종료, 중단 경로 정리(컨테이너·레지스트리 스키마)" % a.test_timeout)

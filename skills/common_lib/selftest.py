@@ -592,6 +592,33 @@ check("REQ-353b: shr 발견(3a 불변)", "schema:orderdb_Tab12shr" in _leak(["or
 check("REQ-353c: 다른 run-id·접두 겹침 무시",
       _leak(["orderdb_Tzz99dbj", "orderdb_Tab12dbjx", "orderdb_Tzz99shr"], [], ("dbj", "shr")), [])
 check("REQ-353d: 레지스트리 잔존 DROP 대상", _ss.registered_schemas(_tmp_registry(["+orderdb_Tab12dbj"])), {"orderdb_Tab12dbj"})
+
+
+def _live_echo_case():
+    """REQ-351c(E2E-D12 전제): echo 를 주면 테스트 프로세스 stdout 줄이 끝나기 전에 흘러나온다.
+    자식은 READY 를 찍고 go 파일이 생길 때까지(최대 15초) 기다린다 — echo 콜백이 READY 를 보고 go 파일을 만들어야만 exit 0."""
+    d = Path(_tf.mkdtemp(prefix="bbtg-echo-"))
+    go = d / "go"
+    child = ("import os, sys, time\nprint('READY', flush=True)\nend = time.time() + 15\n"
+             "while time.time() < end and not os.path.exists(%r):\n    time.sleep(0.1)\n"
+             "print('DONE' if os.path.exists(%r) else 'NOGO', flush=True)\nsys.exit(0 if os.path.exists(%r) else 3)\n") % (str(go), str(go), str(go))
+    seen = []
+
+    def echo(line):
+        seen.append(line)
+        if line.strip() == "READY":
+            go.write_text("x")
+    try:
+        rc, out, err, timed_out = _ss.run_tests_interruptible([sys.executable, "-c", child], d, 30, _ss.SharedState(), echo=echo)
+        return rc, timed_out, [s.strip() for s in seen], out.split()
+    finally:
+        _shutil.rmtree(d, ignore_errors=True)
+
+
+check("REQ-351c: run_tests_interruptible(echo=…) 는 테스트 stdout 을 실시간으로 흘리고 전체 출력도 돌려준다(E2E-D12 마커 관측)",
+      _live_echo_case(), (0, False, ["READY", "DONE"], ["READY", "DONE"]))
+check("REQ-351c: echo 기본값 없음 — 3a 호출(run-listener-tests)은 그대로 communicate",
+      _inspect.signature(_ss.run_tests_interruptible).parameters["echo"].default, None)
 check("REQ-354d: db_exec_command postgresql 정본(C6)", _ss.db_exec_command(["docker", "compose", "-p", "p"], "postgresql", "postgres", "x", "dbjobdb"),
       ["docker", "compose", "-p", "p", "exec", "-T", "db", "psql", "-U", "postgres", "-d", "dbjobdb", "-tA", "-c"])
 check("REQ-354d: db_exec_command mysql", _ss.db_exec_command(["docker", "compose", "-p", "p"], "mysql", "root", "pw", "dbjobdb")[-4:],
@@ -745,6 +772,9 @@ check("REQ-301: dbscheduler_v16 SQL", (_t["targetRow"]["sql"], _t["nudge"]["sql"
        "UPDATE scheduled_tasks SET execution_time = %s WHERE task_instance = 'recurring' AND task_name NOT IN (?) AND picked = FALSE" % _FF,
        "SELECT COUNT(*) FROM scheduled_tasks WHERE task_instance = 'recurring' AND task_name NOT IN (?) AND execution_time <> %s" % _FF,
        "DELETE FROM scheduled_tasks WHERE task_name = ? AND task_instance = ? AND picked = FALSE"))
+check("REQ-373c: dbscheduler_v16 completionProbe 는 execution_time 을 함께 돌려준다(완료 뒤 재주차·다음 시각 양성 단언, Task 17)",
+      _t["completionProbe"]["sql"],
+      "SELECT picked, last_success, last_failure, consecutive_failures, execution_time FROM scheduled_tasks WHERE task_name = ? AND task_instance = ?")
 _mp = dict(_ds.meta({}), column_flags={"priority_not_null": True})
 check("#10: priority_not_null 이면 insertOneTime 에 priority 0", _ds.sql_templates(_mp, [])["insertOneTime"]["sql"],
       "INSERT INTO scheduled_tasks (task_name, task_instance, task_data, execution_time, picked, version, consecutive_failures, priority) VALUES (?, ?, ?, %s, FALSE, 1, 0, 0)" % _FP)

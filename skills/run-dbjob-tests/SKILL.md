@@ -125,6 +125,10 @@ python3 $CLAUDE_PLUGIN_ROOT/skills/run-dbjob-tests/cli.py \
 | `isolated_instance` | 지원 | exit 3 |
 | 누수 검사 | 컨테이너 + 스키마 | 컨테이너만 |
 
+## 테스트 출력
+
+테스트 JVM의 stdout은 줄 단위로 실시간 출력된다(비밀값 마스킹). 긴 실행의 진행과 진단 테스트가 찍는 표지 줄(예: E2E-D12의 `BBTG_E2E_MARK ready`)을 실행이 끝나기 전에 볼 수 있다. stderr는 끝난 뒤 마지막 2000자를 출력한다.
+
 ## 종료 코드
 
 0 green, 1 테스트 실패(타임아웃·실행 건수 0·공유 SUT 테스트 중 사망 포함), 3 precheck·준비 게이트·프로브·`--build-override` 실패·예기치 않은 예외(정리 후), 4 누수, 130 중단.
