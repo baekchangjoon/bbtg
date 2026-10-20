@@ -250,7 +250,7 @@ class DbSchedulerV16(base.DbJobAdapter):
         return {"strategy": "files", "rendered": (_DDL_DIR / fname).read_text(encoding="utf-8").replace("{tasks}", tasks)}
 
     def completion_state(self, kind: str, row, baseline, meta: dict = None) -> str:
-        """completionProbe 행 (picked, last_success, last_failure, consecutive_failures). recurring: picked 가 거짓이고 last_success/last_failure 가
+        """completionProbe 행 (picked, last_success, last_failure, consecutive_failures, execution_time — 마지막 열은 판정에 쓰지 않는다). recurring: picked 가 거짓이고 last_success/last_failure 가
         기준선에서 바뀌면 종단(실패 변화가 우선). one-time: 행 없음 = 성공(GONE), picked 거짓이고 consecutive_failures >= 1 이면 실패."""
         if row is None:
             return "GONE"
@@ -320,7 +320,7 @@ class DbSchedulerV16(base.DbJobAdapter):
             "park": {"sql": "UPDATE %s SET execution_time = %s WHERE task_instance = '%s'%s AND picked = FALSE" % (t, ff, r, ni), "params": ni_p},
             "unparkedCount": {"sql": "SELECT COUNT(*) FROM %s WHERE task_instance = '%s'%s AND execution_time <> %s" % (t, r, ni, ff), "params": ni_p},
             "parkTarget": {"sql": "UPDATE %s SET execution_time = %s WHERE task_name = ? AND task_instance = '%s' AND picked = FALSE" % (t, ff, r), "params": [name]},
-            "completionProbe": {"sql": "SELECT picked, last_success, last_failure, consecutive_failures FROM %s WHERE task_name = ? AND task_instance = ?" % t,
+            "completionProbe": {"sql": "SELECT picked, last_success, last_failure, consecutive_failures, execution_time FROM %s WHERE task_name = ? AND task_instance = ?" % t,
                                 "params": [name, inst]},
             "cleanupOneTime": {"sql": "DELETE FROM %s WHERE task_name = ? AND task_instance = ? AND picked = FALSE" % t, "params": [name, inst]},
             "recurringRows": {"sql": "SELECT task_name FROM %s WHERE task_instance = '%s'" % (t, r), "params": []},

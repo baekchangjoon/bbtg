@@ -46,7 +46,7 @@ public final class DbScheduler16Adapter implements DbJobAdapter {
         sql.put("unparkedCount", new Sql("SELECT COUNT(*) FROM " + tasks + " WHERE task_instance = '" + recurring + "'" + ni
                 + " AND execution_time <> " + m.farFuture(), niParams));
         sql.put("parkTarget", new Sql("UPDATE " + tasks + " SET execution_time = " + m.farFuture() + recurringKey + " AND picked = FALSE", List.of(name)));
-        sql.put("completionProbe", new Sql("SELECT picked, last_success, last_failure, consecutive_failures FROM " + tasks
+        sql.put("completionProbe", new Sql("SELECT picked, last_success, last_failure, consecutive_failures, execution_time FROM " + tasks
                 + " WHERE task_name = ? AND task_instance = ?", List.of(name, instance)));
         sql.put("cleanupOneTime", new Sql("DELETE FROM " + tasks + " WHERE task_name = ? AND task_instance = ? AND picked = FALSE", List.of(name, instance)));
         sql.put("recurringRows", new Sql("SELECT task_name FROM " + tasks + " WHERE task_instance = '" + recurring + "'", List.of()));
