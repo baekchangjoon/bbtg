@@ -83,7 +83,7 @@ _RESIDUE_PATTERNS = [
     ("scratch-path", re.compile(r'(?:/private)?/tmp/claude-'), None),
     ("tmp-path", _TMP_PATH, None),
     # apply 의 _CLASSPATH_FLAG 는 2경로부터 무조건 치환하므로 check 도 동일하게 본다
-    ("classpath-flag", _CLASSPATH_FLAG, None),
+    ("classpath-flag", _CLASSPATH_FLAG, lambda m: not _is_container_only(m.group(0)[len(m.group(1)):])),
     # apply 의 _elide_jar_list 는 .jar 포함 목록만 치환하므로 check 도 같은 필터를 쓴다
     ("classpath-dump", _CLASSPATH_LIST, _jar_only),
 ]
@@ -98,8 +98,13 @@ def sanitize_text(text: str, is_xml: bool = False) -> tuple:
     counts = {"classpath": 0, "workdir": 0, "home": 0, "tmp": 0}
     elided = "&lt;classpath elided&gt;" if is_xml else "<classpath elided>"
 
-    text, n = _CLASSPATH_FLAG.subn(r"\1" + elided, text)
-    counts["classpath"] += n
+    def _elide_flag(match):
+        if _is_container_only(match.group(0)[len(match.group(1)):]):
+            return match.group(0)
+        counts["classpath"] += 1
+        return match.group(1) + elided
+
+    text = _CLASSPATH_FLAG.sub(_elide_flag, text)
 
     def _elide_jar_list(match):
         if not _jar_only(match):
@@ -227,6 +232,17 @@ def _selftest() -> int:
         expect("check: 컨테이너 내부 classpath 는 잔존 아님", check(Path(td)) == 0)
         (Path(td) / "docker-compose.yml").write_text('"/app/app.jar:/opt/m2/x.jar:/app/lib/*"', encoding="utf-8")
         expect("check: 호스트 경로가 섞인 목록은 잔존", check(Path(td)) == 1)
+
+    # 7) -cp 플래그 형태(셸 형식 ENTRYPOINT)의 컨테이너 내부 classpath 도 보존, 호스트 경로가 섞이면 치환·잔존
+    flag_cp = "ENTRYPOINT java -cp /app/app.jar:/app/lib/* com.example.Main"
+    expect("apply: -cp 컨테이너 내부 classpath 는 보존", sanitize_text(flag_cp)[0] == flag_cp)
+    mixed_flag = "java -cp /app/app.jar:/opt/m2/x.jar Main"
+    expect("apply: -cp 에 호스트 경로가 섞이면 치환", "<classpath elided>" in sanitize_text(mixed_flag)[0])
+    with tempfile.TemporaryDirectory() as td:
+        (Path(td) / "Dockerfile").write_text(flag_cp, encoding="utf-8")
+        expect("check: -cp 컨테이너 내부 classpath 는 잔존 아님", check(Path(td)) == 0)
+        (Path(td) / "Dockerfile").write_text(mixed_flag, encoding="utf-8")
+        expect("check: -cp 호스트 경로 혼합은 잔존", check(Path(td)) == 1)
 
     print(f"\nsanitize_examples selftest: "
           f"{'FAIL' if failures else 'PASS'} ({len(failures)} failures)")
