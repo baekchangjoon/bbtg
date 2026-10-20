@@ -2217,6 +2217,48 @@ _rc, _d, _err = _ib("--path", str(_FX_STATIC / "plain-java"), "--list", "--no-sa
 check("REQ-501c: 진입점 없는 plain 앱 → exit 2 + runtime=plain", (_rc, "runtime=plain" in _err), (2, True))
 
 
+# ─── 4a: forms-probe 소비기 (REQ-525d, S-I5 fail-closed) ───
+import hashlib as _hashlib  # noqa: E402
+_spec_cli = importlib.util.spec_from_file_location("ib_cli_probe", _SKILL / "cli.py")
+_cli = importlib.util.module_from_spec(_spec_cli)
+_spec_cli.loader.exec_module(_cli)
+
+
+def _probe_app(jar_bytes=b"jar-v1", probe=None, raw=None) -> Path:
+    root = Path(tempfile.mkdtemp(prefix="ib-probe-"))
+    env = root / ".bbtg" / "artifacts" / "test-env"
+    env.mkdir(parents=True)
+    (root / "app.jar").write_bytes(jar_bytes)
+    (env / "runtime.json").write_text(_json.dumps({"jar": "app.jar"}), encoding="utf-8")
+    if raw is not None:
+        (env / "forms-probe.json").write_text(raw, encoding="utf-8")
+    elif probe is not None:
+        (env / "forms-probe.json").write_text(_json.dumps(probe), encoding="utf-8")
+    return root
+
+
+_SHA_V1 = _hashlib.sha256(b"jar-v1").hexdigest()
+_RT_BOOT = {"runtime": "boot", "adapter": "boot3", "score": 10, "reasons": ["r"], "reason": None}
+
+
+def _probe_run(root: Path) -> dict:
+    return _cli._finish({"kind": "runner", "name": "A", "probe": {"verified": None}}, _RT_BOOT, _cli._load_probe(root))
+
+
+_pr = _probe_run(_probe_app(probe={"jar_sha256": _SHA_V1, "entries": {"A": {"verified": True, "exit_code": 0}}}))
+check("REQ-525d: verified:true → probe.verified True, 사유 없음", (_pr["probe"]["verified"], [r for r in _pr.get("generation_reasons", []) if r.startswith("override_unverified:")]), (True, []))
+_pr = _probe_run(_probe_app(probe={"jar_sha256": _SHA_V1, "entries": {"A": {"verified": False, "exit_code": 3, "external_checked": False}}}))
+check("REQ-525d: verified:false → False + override_unverified: 사유", (_pr["probe"]["verified"], [r[:20] for r in _pr.get("generation_reasons", []) if r.startswith("override_unverified:")]),
+      (False, ["override_unverified:"]))
+_pr = _probe_run(_probe_app(jar_bytes=b"jar-v2", probe={"jar_sha256": _SHA_V1, "entries": {"A": {"verified": True}}}))
+check("REQ-525d(S-I5): jar 해시 불일치(프로브 뒤 재빌드) → verified False + stale 사유",
+      (_pr["probe"]["verified"], any("application jar changed since forms-probe" in r for r in _pr.get("generation_reasons", []))), (False, True))
+_pr = _probe_run(_probe_app(probe={"jar_sha256": _SHA_V1, "entries": {"B": {"verified": True}}}))
+check("REQ-525d: 프로브에 없는 진입점 → verified 그대로 None, 사유 없음", (_pr["probe"]["verified"], [r for r in _pr.get("generation_reasons", []) if r.startswith("override_unverified:")]), (None, []))
+check("REQ-525d: forms-probe.json 이 깨졌으면 {}", _cli._load_probe(_probe_app(raw="{not json")), {})
+check("REQ-525d: forms-probe.json 이 없으면 {}", _cli._load_probe(_probe_app()), {})
+
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
