@@ -185,6 +185,9 @@ def validate_java_file(java_path, internal_pattern=None, profile="http", batch_m
         violations.extend(db_violations)
         warnings.extend(db_warnings)
 
+    if profile in ("batch", "scheduled"):
+        violations.extend(_sql1_java(java_code))
+
     if profile == "batch":
         bb_violations, bb_warnings = analyze_batch_rules(
             java_code, _mask_java(java_code), _parse_methods(java_code), batch_map, wiremock_dir)
@@ -1858,6 +1861,76 @@ def validate_wiremock_files(wiremock_dir):
     return issues
 
 
+# SQL1 (batch·scheduled): Db.execute·SchemaDb.executeFile 템플릿은 `${KEY}` 를 문자열 치환하지 않고 PreparedStatement `?` 로
+# 바인딩한다. 따옴표 안의 `?` 는 리터럴이라 "Parameter index out of range" 로 실패한다 (Task 17 실측).
+# API 파이프라인(http)의 문자열 치환 헬퍼 관례(`'${KEY}'`)와 다르므로 http 프로필에는 적용하지 않는다.
+_SQL1_PLACEHOLDER = re.compile(r"\$\{[A-Z_]+\}")
+_JAVA_STRING = re.compile(r'"(?:[^"\\\n]|\\.)*"')
+_SQL1_HINT = ("${KEY} 는 PreparedStatement ? 로 바인딩되므로 따옴표로 감싸지 않는다 — "
+              "문자열 조합은 CONCAT('…', ${KEY}, '…')")
+
+
+def _quoted_placeholders(sql):
+    """SQL 텍스트의 작은따옴표 문자열 리터럴(`''`·`\\'` 이스케이프 인지) 중 `${KEY}` 를 담은 것 목록.
+    `--` 줄 주석과 `/* */` 블록 주석 안은 보지 않는다. 닫히지 않은 리터럴은 판정하지 않는다."""
+    out, i, n = [], 0, len(sql)
+    while i < n:
+        c = sql[i]
+        if c == "-" and sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        if c == "/" and sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if c == "'":
+            j = i + 1
+            while j < n:
+                if sql[j] == "\\":
+                    j += 2
+                    continue
+                if sql[j] == "'":
+                    if sql.startswith("''", j):
+                        j += 2
+                        continue
+                    break
+                j += 1
+            if j >= n:
+                return out
+            lit = sql[i:j + 1]
+            if _SQL1_PLACEHOLDER.search(lit):
+                out.append(lit)
+            i = j + 1
+            continue
+        i += 1
+    return out
+
+
+def validate_sql_placeholders(sql_dir):
+    """[SQL1] sql_dir 의 *.sql 에서 따옴표 안 `${KEY}` 를 파일마다 하나의 위반으로 낸다 (주석 제외)."""
+    issues = []
+    if not sql_dir or not os.path.isdir(sql_dir):
+        return issues
+    for fname in sorted(os.listdir(sql_dir)):
+        if not fname.endswith(".sql"):
+            continue
+        try:
+            with open(os.path.join(sql_dir, fname), encoding="utf-8") as f:
+                hits = _quoted_placeholders(f.read())
+        except OSError:
+            continue
+        if hits:
+            issues.append("[SQL1] %s: 따옴표 안 플레이스홀더 %s — %s" % (fname, ", ".join(hits[:3]), _SQL1_HINT))
+    return issues
+
+
+def _sql1_java(java_code):
+    """[SQL1] 테스트 소스(주석 제거본)의 Java 문자열 리터럴 안에서 따옴표로 감싼 `${KEY}`."""
+    hits = [h for s in _JAVA_STRING.finditer(java_code) for h in _quoted_placeholders(s.group(0)[1:-1].replace('\\"', '"'))]
+    return ["[SQL1] 테스트 소스 SQL 문자열의 따옴표 안 플레이스홀더 %s — %s" % (", ".join(hits[:3]), _SQL1_HINT)] if hits else []
+
+
 def validate_sql_files(sql_dir, prefix=None, require_teardown=True):
     """SQL setup/teardown 파일 존재 여부를 확인합니다.
 
@@ -1953,6 +2026,8 @@ def main():
                           or (args.profile == "dbjob" and ((batch_map or {}).get("isolation") or {}).get("mode") == "isolated_instance"))
         sql_issues = validate_sql_files(args.sql_dir, require_teardown=not schema_dropped)
         sql_issues.extend(validate_sql_scope(args.sql_dir))
+        if args.profile in ("batch", "scheduled"):
+            sql_issues.extend(validate_sql_placeholders(args.sql_dir))
         if sql_issues:
             all_issues.extend(sql_issues)
             exit_code = 1

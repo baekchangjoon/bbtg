@@ -129,6 +129,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile batch \
 | BB5 | 위반 | `external_isolation.mode=url_prefix`인데 **이 Job 의 매핑**(`{job-kebab}-*.json`, job-kebab 은 batch-map `file_stem` 의 kebab-case — `settlementJob` → `settlement-job`)의 스텁 경로가 `/t/${TID}/`로 시작하지 않음. 디렉터리의 다른 JSON 은 JSON 유효성만 본다. `file_stem` 이 없으면 전체 JSON 을 검사 |
 | BB6 | 경고 | 로그 문구(stdout/stderr에 예외명 등) 단언 — 메시지는 계약이 아님 |
 | BB7 | 경고 | `exit_code.generator=none`인 Runner/Job에 비0 exit code 기대 (Boot 기본은 항상 0) |
+| SQL1 | 위반 | (batch·scheduled 공통) `--sql-dir` 의 `*.sql` 과 테스트 소스의 Java 문자열 리터럴 안에서 플레이스홀더 `${KEY}` 가 작은따옴표 문자열 리터럴 안에 있음(`'${KEY}'`, `'{"id":"${TID}"}'`). batch·scheduled 의 `Db`/`SchemaDb` 는 `${KEY}` 를 PreparedStatement `?` 로 바인딩하므로 따옴표 안의 `?` 는 리터럴이 되어 실행 시 실패한다 — 따옴표 없이 쓰고 문자열 조합은 `CONCAT('…', ${KEY}, '…')`. 주석(`--`, `/* */`)은 보지 않는다. http 프로필은 문자열 치환 관례라 대상이 아니다 |
 
 한계: BB2/BB3 는 테스트 메서드 본문에 `BatchLauncher.launch(` 가 직접 보일 때만 적용한다. launch 를 감싼 헬퍼 메서드를 거치는 테스트는 추적하지 않는다(헬퍼 내부 launch 미지원).
 
@@ -152,6 +153,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile scheduled 
 | SB5 | 위반 | setup(`executeFile`/`execute`/`subscribe`/`WireMockStubs.register`)이 런처 호출 뒤에 있음, 또는 `ScheduledLauncher` 를 try-with-resources / `finally { stop(); }` 밖에서 사용 |
 | SB6 | 위반 | `assert*` 인자에서 `stdout()`/`stderr()`/`awaitLog` 를 단언(값 인자 개수를 넘는 뒤쪽 인자, 즉 assertTrue 의 2번째·assertEquals 의 3번째 메시지 인자는 허용) — 로그는 계약이 아님 |
 | SB7 | 위반 | 클래스 수준 `@ResourceLock("batch:global", mode = READ)` 누락(READ_WRITE 는 허용) |
+| SQL1 | 위반 | batch 프로파일의 SQL1 과 같다 |
 
 한계: SB2~SB6 은 테스트 메서드 본문에 런처 호출이 직접 보일 때만 적용한다. 런처를 감싼 헬퍼 메서드는 추적하지 않는다(조회 헬퍼는 SB2 에서만 추적).
 

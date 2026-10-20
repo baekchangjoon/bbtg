@@ -345,6 +345,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 - **F2-4 종료 코드는 `exit_code.mapping`을 따른다.** `CommandLineJobRunner`는 `COMPLETED → 0`, `FAILED → 1`. 실패 시나리오는 exit 1과 `STATUS = 'FAILED'`를 함께 단언한다.
 - **F2-5 진단.** 메타 조회가 "메타 미기록"으로 실패하고 exit ≠ 0이면 메시지에 `DB override may not be effective (see forms-probe.json)`를 덧붙인다(아래 `findOrDiagnose`).
 - **F2-6 격리는 1차와 같다**(공유 DB + `bbtg.tid` 상관 + `parallel_safety` 락). `db_per_test`를 쓰지 않는다.
+- **F2-7 SQL 플레이스홀더.** SQL 플레이스홀더 `${KEY}`는 `?`로 바인딩되므로 따옴표로 감싸지 않는다; 문자열 조합은 `CONCAT('…', ${KEY}, '…')`. (`Db.execute`는 문자열 치환이 아니다 — `'${KEY}'`는 "Parameter index out of range"로 실패한다. check-test-code `[SQL1]`)
 
 ### F2 테스트 코드 패턴 (발췌)
 

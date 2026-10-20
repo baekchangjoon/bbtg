@@ -408,6 +408,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
 - **R6 동거 작업**: `cohabitants[].controllable == true`(batch-map `trigger.overrides`로 자동 무력화) 작업의 효과 테이블은 테스트 끝에 변화가 없음을 사후 단언한다. `cohabitants_uncontrolled` 작업은 대상과 효과가 겹치지 않는다 — 대상 효과만 증가분으로 단언한다.
 - **R7 주기 축소**(`periodShrink_…`): plan-tests가 이 케이스를 낸 경우(기본 주기 > 관측 창 — 재정의가 먹지 않으면 실패해야 하므로)에만 쓴다. 케이스의 `expected.period_override`(`--<loop.period.source.key>=<window_s*1000/4>`)를 extraArgs로 주고 `min_effects = 2`.
 - **R8** 클래스 락은 `@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)`(SB7). 테스트별 스키마라 테이블 락은 필요 없다(`isolation.mode == lock`이면 2차 lock 규칙).
+- **R9** SQL 플레이스홀더 `${KEY}`는 `?`로 바인딩되므로 따옴표로 감싸지 않는다; 문자열 조합은 `CONCAT('…', ${KEY}, '…')`. (`SchemaDb.executeFile`은 문자열 치환이 아니다 — `'${KEY}'`는 "Parameter index out of range"로 실패한다. check-test-code `[SQL1]`)
 
 ### F6a 테스트 코드 패턴 (발췌)
 

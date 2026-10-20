@@ -1691,6 +1691,34 @@ _v2 = [v for v in ctc.validate_java_file(str(_VF / "forms-batch-invalid/BadOverl
 check("REQ-552b: R-F2 메시지는 호출이 finally/@AfterEach 안에 직접 있어야 함을 알린다", ("직접" in _v2[0]) if _v2 else None, True)
 
 
+# ─── SQL1: 바인딩 플레이스홀더를 따옴표로 감싸지 않는다 (batch·scheduled, Task 17 fix round 1) ───
+_sq = Path(tempfile.mkdtemp())
+(_sq / "settle-setup.sql").write_text("INSERT INTO settle_source (batch_key, amount) VALUES ('${BATCH_KEY}', 1.00);\n", encoding="utf-8")
+(_sq / "outbox-setup.sql").write_text("-- 주석의 '${TID}' 는 무시\nINSERT INTO outbox (payload) VALUES ('{\"id\":\"${TID}-1\"}');\n", encoding="utf-8")
+(_sq / "ok-setup.sql").write_text("INSERT INTO t (k, p) VALUES (${BATCH_KEY}, CONCAT('{\"id\":\"', ${TID}, '-1\"}'));\n-- '${TID}' 주석\n", encoding="utf-8")
+_s1 = ctc.validate_sql_placeholders(str(_sq))
+check("SQL1 음성 — sql/*.sql 의 '${KEY}'·'…${KEY}…' 는 파일마다 위반 (주석 줄 제외)",
+      sorted(v.split(":")[0] for v in _s1), ["[SQL1] outbox-setup.sql", "[SQL1] settle-setup.sql"])
+check("SQL1 메시지는 ? 바인딩과 CONCAT 조합을 안내한다", all("CONCAT(" in v and "?" in v for v in _s1), True)
+_bad = Path(tempfile.mkdtemp()) / "QuotedSqlBatchBlackBoxTest.java"
+_bad.write_text('package x;\nclass QuotedSqlBatchBlackBoxTest {\n  void a() throws Exception {\n'
+                '    Db.execute("DELETE FROM t WHERE k = \'${BATCH_KEY}\'", Map.of("BATCH_KEY", "b"));\n  }\n}\n', encoding="utf-8")
+for _prof in ("batch", "scheduled"):
+    _v = [v for v in ctc.validate_java_file(str(_bad), profile=_prof)[1] if v.startswith("[SQL1]")]
+    check("SQL1 음성 — %s 프로필: 테스트 소스 문자열 리터럴의 '${KEY}' 위반" % _prof, len(_v), 1)
+_v = [v for v in ctc.validate_java_file(str(_bad), profile="http")[1] if v.startswith("[SQL1]")]
+check("SQL1 — http 프로필은 대상 아님 (API 파이프라인은 문자열 치환 헬퍼)", _v, [])
+_good = Path(tempfile.mkdtemp()) / "BoundSqlBatchBlackBoxTest.java"
+_good.write_text('package x;\nclass BoundSqlBatchBlackBoxTest {\n  void a() throws Exception {\n'
+                 '    Db.execute("DELETE FROM t WHERE k = ${BATCH_KEY}", Map.of("BATCH_KEY", "b"));\n'
+                 '    String s = stub.replace("${TID}", tid); char c = \'$\';\n  }\n}\n', encoding="utf-8")
+check("SQL1 양성 — 따옴표 없는 ${KEY}·replace(\"${TID}\")·char 리터럴은 위반 아님",
+      [v for v in ctc.validate_java_file(str(_good), profile="batch")[1] if v.startswith("[SQL1]")], [])
+_ex = _ROOT / "examples" / "forms"
+check("SQL1 양성 — 고정 예제 examples/forms/{f2,f6a} sql 위반 0",
+      ctc.validate_sql_placeholders(str(_ex / "f2/src/test/resources/sql")) + ctc.validate_sql_placeholders(str(_ex / "f6a/src/test/resources/sql")), [])
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
