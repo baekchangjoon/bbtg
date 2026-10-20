@@ -2319,7 +2319,7 @@ check("REQ-503a: PostgreSQL F2 → dialect_unsupported: (G-I2)", [r.split(":")[0
 for _app, _prefix in (("job-operator", "form_unknown"), ("hardcoded-jdbc", "jdbc_url_hardcoded"), ("fs-config", "config_source_dynamic"),
                       ("remote-config", "config_source_dynamic"), ("runtime-conflict", "runtime_unknown")):
     _r = list(_rows(_FX_STATIC / _app).values())
-    check("REQ-503a: %s → %s:" % (_app, _prefix), sorted({(x.get("generation"), any(g.startswith(_prefix + ":") for g in x.get("generation_reasons", []))) for x in _r}),
+    check("REQ-503a: %s → %s:" % (_app, _prefix), sorted({(str(x.get("generation")), any(g.startswith(_prefix + ":") for g in x.get("generation_reasons", []))) for x in _r}),
           [("unsupported", True)])
 _amb = Path(tempfile.mkdtemp()) / "amb"
 _main_t = ("package a;\nimport org.springframework.context.annotation.AnnotationConfigApplicationContext;\n"
@@ -2445,7 +2445,7 @@ check("REQ-513e: OutboxPoller — @PostConstruct+submit, UPDATE 상수 조건, �
 check("REQ-541a: F6a 외부 URL → url_prefix + cli_arg 재정의", ((_ob.get("external_isolation") or {}).get("mode"),
       sorted((o["key"], o["via"]) for o in _ob.get("overrides", []))), ("url_prefix", [("partner.base-url", "cli_arg"), ("spring.datasource.url", "cli_arg")]))
 _rc, _mr, _e = _ib("--path", str(_res), "--resident", _RP + "MetricsReporter#onReady", "--no-save")
-check("REQ-513a: MetricsReporter — Ready inline 루프", ((_mr.get("loop") or {}).get("hook"), (_mr.get("loop") or {}).get("threading"), (_mr.get("observe") or {}).get("target", {}).get("table")),
+check("REQ-513a: MetricsReporter — Ready inline 루프", ((_mr.get("loop") or {}).get("hook"), (_mr.get("loop") or {}).get("threading"), ((_mr.get("observe") or {}).get("target") or {}).get("table")),
       ("ready", "inline", "metrics_snapshot"))
 _rr = _rows(_res)
 check("REQ-505a·REQ-502b: --list — F6a 3 + F6b 1, runner 행 없음", sorted((r["kind"], r.get("form")) for r in _rr.values()),
@@ -2457,7 +2457,7 @@ for _app, _target, _prefix in (("overlap-loops", "*", "coexisting_conflict"), ("
                                ("read-only-loop", "*", "trigger_unavailable")):
     _r = _rows(_FX_STATIC / _app)
     _pick = list(_r.values()) if _target == "*" else [_r.get(_target, {})]
-    check("REQ-503a·REQ-542b: %s → %s:" % (_app, _prefix), sorted({(x.get("generation"), any(g.startswith(_prefix + ":") for g in x.get("generation_reasons", []))) for x in _pick}),
+    check("REQ-503a·REQ-542b: %s → %s:" % (_app, _prefix), sorted({(str(x.get("generation")), any(g.startswith(_prefix + ":") for g in x.get("generation_reasons", []))) for x in _pick}),
           [("unsupported", True)])
 check("REQ-513a: runner-inline — 앞선 inline Runner 자신은 지원", _rows(_FX_STATIC / "runner-inline").get("com.example.st.PumpRunner#run", {}).get("generation"), "supported")
 _deep = Path(tempfile.mkdtemp()) / "deep"
@@ -2560,14 +2560,128 @@ check("REQ-513e: DB 쓰기 없이 외부 호출만 하는 루프 → observe.tar
       ({"kind": "wiremock", "url_property": "partner.base-url", "method": "POST", "path_suffix": "/notify"}, "supported"))
 _upd = _f6a_app({"src/main/java/a/Counter.java": _LOOP_SRC % ("Counter", "Counter", 'jdbcTemplate.update("UPDATE hits SET n = n + 1");')})
 _rc, _ct, _e = _ib("--path", str(_upd), "--resident", "a.Counter#run", "--no-save")
-check("REQ-513e: 상수·시각 SET 없는 UPDATE + 외부 호출 → DB 쓰기가 있으므로 wiremock 으로 대체하지 않고 trigger_unavailable: no observable effect",
+check("REQ-513e: 상수·시각 SET 없는 UPDATE + 외부 호출 → DB 쓰기가 있으므로 wiremock 으로 대체하지 않고 trigger_unavailable:",
       ((_ct.get("observe") or {}).get("target"), _ct.get("generation"),
-       any(g.startswith("trigger_unavailable: no observable effect") for g in _ct.get("generation_reasons", []))),
+       any(g.startswith("trigger_unavailable:") for g in _ct.get("generation_reasons", []))),
       (None, "unsupported", True))
 _rc, _ts, _e = _ib("--path", str(_FX_STATIC / "postconstruct-inline"), "--scheduled", "com.example.st.TickScheduler#tick", "--no-save")
 check("REQ-503a: 진입점 분석(--scheduled)도 inline 초기화 메서드 루프 차단 사유 (${app.delay} 미정의여도)",
       (_ts.get("generation"), any("blocks context refresh" in g and g.startswith("trigger_unavailable:") for g in _ts.get("generation_reasons", []))),
       ("unsupported", True))
+
+# ─── 4a F6a 리뷰 1라운드 (Task 9 #1~#11) ───
+def _cls_src(name: str, body: str, extra: str = "implements ApplicationRunner", ann: str = "") -> str:
+    """JdbcTemplate 생성자 주입을 가진 a.<name> 컴포넌트 소스."""
+    return ("package a;\n@Component\n%s\npublic class %s %s {\n  private final JdbcTemplate jdbcTemplate;\n  public %s(JdbcTemplate j) { this.jdbcTemplate = j; }\n%s\n}\n"
+            % (ann, name, extra, name, body))
+
+
+def _res_rows(files: dict) -> dict:
+    """_f6a_app(최소 Boot 앱) + {클래스 이름: 소스} → --list 행."""
+    return _rows(_f6a_app({"src/main/java/a/%s.java" % k: v for k, v in files.items()}))
+
+
+_OTHER = _cls_src("Other", '  @Override public void run(ApplicationArguments a) { jdbcTemplate.update("INSERT INTO o (x) VALUES (1)"); }\n')
+_INS = 'jdbcTemplate.update("INSERT INTO t (x) VALUES (1)");'
+
+
+def _loop_of(rows: dict, name: str) -> tuple:
+    r = rows.get(name) or {}
+    return (r.get("kind"), (r.get("loop") or {}).get("threading"), (r.get("loop") or {}).get("pattern"))
+
+
+_r1 = _res_rows({"Poller": _cls_src("Poller", "  private final ExecutorService ex = Executors.newSingleThreadExecutor();\n"
+                                    "  @PostConstruct void start() {\n    ex.submit(() ->\n        pollForever());\n  }\n"
+                                    "  private void pollForever() { while (true) { %s } }\n" % _INS, extra=""),
+                 "Other": _OTHER})
+check("REQ-513a(리뷰 #1): 식 람다 인계(submit(() -> m())) → threaded, 앱 전체를 막지 않는다",
+      (_loop_of(_r1, "a.Poller#start"), ((_r1.get("a.Poller#start") or {}).get("loop") or {}).get("hook"), (_r1.get("Other") or {}).get("generation", "supported")),
+      (("resident_loop", "threaded", "while_true"), "post_construct", "supported"))
+_r2 = _res_rows({"Anon": _cls_src("Anon", "  @Override public void run(ApplicationArguments a) {\n    new Thread(new Runnable() {\n      @Override public void run() {\n"
+                                  "        while (true) { %s }\n      }\n    }).start();\n  }\n" % _INS, ann="@Order(-5)"),
+                 "AnonT": _cls_src("AnonT", "  @Override public void run(ApplicationArguments a) {\n    new Thread() {\n      public void run() { for (;;) { %s } }\n    }.start();\n  }\n" % _INS,
+                                   ann="@Order(-4)"),
+                 "Other": _OTHER})
+check("REQ-513a(리뷰 #2): 익명 Runnable·Thread 하위 클래스의 run 본문 → threaded, 뒤 Runner 를 막지 않는다",
+      (_loop_of(_r2, "a.Anon#run"), _loop_of(_r2, "a.AnonT#run"), (_r2.get("Other") or {}).get("generation", "supported")),
+      (("resident_loop", "threaded", "while_true"), ("resident_loop", "threaded", "for_ever"), "supported"))
+_r3 = _res_rows({"Pager": _cls_src("Pager", '  @Override public void run(ApplicationArguments a) {\n    while (true) {\n      int n = jdbcTemplate.update("UPDATE item SET done = 1 WHERE done = 0 LIMIT 100");\n'
+                                   "      if (n == 0) break;\n    }\n  }\n"),
+                 "Pager2": _cls_src("Pager2", '  @Override public void run(ApplicationArguments a) {\n    for (;;) {\n      int n = jdbcTemplate.update("UPDATE item SET done = 1 WHERE done = 0 LIMIT 100");\n'
+                                    "      if (n == 0) { return; }\n    }\n  }\n"),
+                 "Waiter": _cls_src("Waiter", "  @Override public void run(ApplicationArguments a) { new Thread(this::loop).start(); }\n"
+                                    "  private void loop() { while (true) { %s for (int i = 0; i < 3; i++) { if (i == 1) break; }\n"
+                                    "    switch (1) { case 1: break; default: break; }\n"
+                                    "    try { Thread.sleep(10); } catch (InterruptedException e) { return; } } }\n" % _INS)})
+check("REQ-513c(리뷰 #3): 루프 최상위 break·return → 종료형 F1r. 중첩 루프·switch 의 break, InterruptedException catch 의 return 은 상주형 유지",
+      ([(_r3.get(n) or {}).get("form") for n in ("Pager", "Pager2")], "a.Pager#run" in _r3, "a.Pager2#run" in _r3, _loop_of(_r3, "a.Waiter#run")),
+      (["F1r", "F1r"], False, False, ("resident_loop", "threaded", "while_true")))
+_FLAG_LOOP = "  @Override public void run(ApplicationArguments a) { new Thread(() -> { while (running) { %s } }).start(); }\n" % _INS
+_r4 = _res_rows({"FlagOk": _cls_src("FlagOk", "  private volatile boolean running = true;\n" + _FLAG_LOOP + "  @PreDestroy void stop() { running = false; }\n"),
+                 "FlagHook": _cls_src("FlagHook", "  private volatile boolean running = true;\n"
+                                      "  @Override public void run(ApplicationArguments a) {\n    Runtime.getRuntime().addShutdownHook(new Thread(() -> running = false));\n"
+                                      "    new Thread(this::loop).start();\n  }\n  private void loop() { while (running) { %s } }\n" % _INS),
+                 "FlagHalt": _cls_src("FlagHalt", "  private volatile boolean running = true;\n" + _FLAG_LOOP + "  public void halt() { running = false; }\n"),
+                 "FlagLocal": _cls_src("FlagLocal", "  @Override public void run(ApplicationArguments a) {\n    boolean hasMore = true;\n    while (hasMore) {\n"
+                                       '      int n = jdbcTemplate.update("UPDATE item SET done = 1 WHERE done = 0 LIMIT 100");\n      hasMore = n > 0;\n    }\n  }\n'),
+                 "FlagInLoop": _cls_src("FlagInLoop", "  private boolean more = true;\n  @Override public void run(ApplicationArguments a) {\n    while (more) {\n"
+                                        '      int n = jdbcTemplate.update("UPDATE item SET done = 1 WHERE done = 0 LIMIT 100");\n      more = n > 0;\n    }\n  }\n')})
+check("REQ-513a(리뷰 #4): while(flag) — 필드 + @PreDestroy·shutdown 훅에서만 대입 → while_flag 상주형",
+      (_loop_of(_r4, "a.FlagOk#run"), _loop_of(_r4, "a.FlagHook#run")),
+      (("resident_loop", "threaded", "while_flag"), ("resident_loop", "threaded", "while_flag")))
+check("REQ-513c(리뷰 #4): while(flag) — 일반 메서드 대입·지역 변수·루프 안 대입 → 상주형 아님(F1r)",
+      [((_r4.get(n) or {}).get("form"), "a.%s#run" % n in _r4) for n in ("FlagHalt", "FlagLocal", "FlagInLoop")], [("F1r", False)] * 3)
+_rc, _hr, _e = _ib("--path", str(_FX_RES), "--runner", _RP + "HeartbeatRunner", "--no-save")
+check("REQ-503a(리뷰 #5): --runner <루프 Runner> → fail closed (kind runner 유지, unsupported + --resident 안내, exit 0)",
+      (_rc, _hr.get("kind"), _hr.get("generation"), _hr.get("generation_reasons")),
+      (0, "runner", "unsupported", ["trigger_unavailable: runner %sHeartbeatRunner starts a resident loop; analyze with --resident %sHeartbeatRunner#run" % (_RP, _RP)]))
+_r6 = _res_rows({"Tx": _cls_src("Tx", "  private final TransactionTemplate tt = null;\n"
+                                "  @Override public void run(ApplicationArguments a) { tt.execute(status -> { while (true) { %s } }); }\n" % _INS, ann="@Order(-1)"),
+                 "Exe": _cls_src("Exe", "  private final TaskExecutor taskExecutor = null;\n"
+                                 "  @Override public void run(ApplicationArguments a) { taskExecutor.execute(() -> { while (true) { %s } }); }\n" % _INS, ann="@Order(-2)"),
+                 "Other": _OTHER})
+check("REQ-513a(리뷰 #6): execute(…) 는 수신자가 Executor 계열일 때만 인계 — TransactionTemplate 콜백 루프는 inline 이라 뒤 Runner 를 막는다",
+      (_loop_of(_r6, "a.Tx#run")[1], _loop_of(_r6, "a.Exe#run")[1], (_r6.get("Other") or {}).get("generation"),
+       any("blocked by inline runner loop a.Tx#run" in g for g in (_r6.get("Other") or {}).get("generation_reasons", []))),
+      ("inline", "threaded", "unsupported", True))
+_r7 = _res_rows({"ReadyParam": _cls_src("ReadyParam", "  @EventListener\n  public void onReady(ApplicationReadyEvent event) { while (true) { %s } }\n" % _INS, extra="")})
+check("REQ-513a(리뷰 #7): @EventListener + ApplicationReadyEvent 파라미터 → ready 후보",
+      (_loop_of(_r7, "a.ReadyParam#onReady"), ((_r7.get("a.ReadyParam#onReady") or {}).get("loop") or {}).get("hook")),
+      (("resident_loop", "inline", "while_true"), "ready"))
+_r8 = _res_rows({"PreSleep": _cls_src("PreSleep", "  @Override public void run(ApplicationArguments a) { new Thread(this::loop).start(); }\n"
+                                      "  private void loop() { try { Thread.sleep(5000); } catch (InterruptedException e) { return; }\n"
+                                      "    while (true) { %s try { Thread.sleep(1000); } catch (InterruptedException e) { return; } } }\n" % _INS),
+                 "Sec": _cls_src("Sec", "  @Override public void run(ApplicationArguments a) { new Thread(this::loop).start(); }\n"
+                                 "  private void loop() { while (true) { %s try { TimeUnit.SECONDS.sleep(3); } catch (InterruptedException e) { return; } } }\n" % _INS),
+                 "SecProp": _cls_src("SecProp", '  @Value("${app.tick-seconds:5}")\n  private long tickSeconds;\n'
+                                     "  @Override public void run(ApplicationArguments a) { new Thread(this::loop).start(); }\n"
+                                     "  private void loop() { while (true) { %s try { TimeUnit.SECONDS.sleep(tickSeconds); } catch (InterruptedException e) { return; } } }\n" % _INS),
+                 "AnyUnit": _cls_src("AnyUnit", '  @Value("${app.tick:5}")\n  private long tick;\n  private final TimeUnit unit = TimeUnit.SECONDS;\n'
+                                     "  @Override public void run(ApplicationArguments a) { new Thread(this::loop).start(); }\n"
+                                     "  private void loop() { while (true) { %s try { unit.sleep(tick); } catch (InterruptedException e) { return; } } }\n" % _INS)})
+_p8 = {n: ((_r8.get("a.%s#run" % n) or {}).get("loop") or {}).get("period") for n in ("PreSleep", "Sec", "SecProp", "AnyUnit")}
+check("REQ-513d(리뷰 #8): sleep 은 루프 본문 안에서만, TimeUnit 단위 → ms 환산, 프로퍼티 키는 단위 기록, 단위를 모르면 source None",
+      _p8, {"PreSleep": {"source": None, "literal_ms": 1000}, "Sec": {"source": None, "literal_ms": 3000},
+            "SecProp": {"source": {"key": "app.tick-seconds", "default": "5", "unit": "SECONDS"}, "literal_ms": None},
+            "AnyUnit": {"source": None, "literal_ms": None}})
+_rc, _sp, _e = _ib("--path", str(_f6a_app({"src/main/java/a/SecProp.java": _cls_src("SecProp", '  @Value("${app.tick-seconds:5}")\n  private long tickSeconds;\n'
+                                          "  @Override public void run(ApplicationArguments a) { new Thread(this::loop).start(); }\n"
+                                          "  private void loop() { while (true) { %s try { TimeUnit.SECONDS.sleep(tickSeconds); } catch (InterruptedException e) { return; } } }\n" % _INS)})),
+                   "--resident", "a.SecProp#run", "--no-save")
+check("REQ-513d(리뷰 #8): ms 가 아닌 단위의 주기 키에는 ms 재정의(period_override)를 만들지 않는다",
+      ((_sp.get("trigger") or {}).get("period_override", "missing"), [o["key"] for o in _sp.get("overrides", []) if o.get("role") == "period"]), (None, []))
+_SCHED_HTTP = ("package a;\n@Component\npublic class Pinger {\n  private final JdbcTemplate jdbcTemplate;\n  private final PartnerClient partnerClient;\n"
+               "  public Pinger(JdbcTemplate j, PartnerClient c) { this.jdbcTemplate = j; this.partnerClient = c; }\n"
+               '  @Scheduled(fixedDelay = 1000)\n  public void ping() { jdbcTemplate.update("INSERT INTO ping_log (x) VALUES (1)"); partnerClient.notify("p"); }\n}\n')
+_rc, _wm, _e = _ib("--path", str(_f6a_app({"src/main/java/a/Notifier.java": _LOOP_SRC % ("Notifier", "Notifier", ""), "src/main/java/a/Pinger.java": _SCHED_HTTP})),
+                   "--resident", "a.Notifier#run", "--no-save")
+check("REQ-542b(리뷰 #9): 무력화 불가 @Scheduled 동거가 같은 base URL 을 호출 → url_properties 기록 + coexisting_conflict:",
+      ([c.get("effects", {}).get("url_properties") for c in _wm.get("cohabitants", []) if c["name"] == "a.Pinger#ping"],
+       any(g.startswith("coexisting_conflict: a.Pinger#ping") for g in _wm.get("generation_reasons", []))),
+      ([["partner.base-url"]], True))
+check("REQ-513e(리뷰 #11): 조건을 정할 수 없는 UPDATE 는 그 원인을 사유에 쓴다",
+      [g for g in _ct.get("generation_reasons", []) if g.startswith("trigger_unavailable:")],
+      ["trigger_unavailable: update in loop a.Counter#run has no constant or timestamp SET assignment to observe (hits)"])
 
 ok = sum(1 for r in _results if r[1])
 total = len(_results)

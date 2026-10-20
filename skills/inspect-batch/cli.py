@@ -189,7 +189,11 @@ def main(argv=None):
     _finish(job, rt, probe)
     if rt.get("runtime") == "boot" and job.get("kind") in ("runner", "scheduled_method", "batch_job", "quartz_job"):
         jobs = [job["name"]] if job.get("kind") == "batch_job" else []
-        detect_resident.apply_blocking([job], detect_resident.scan_resident(src_root, parser, root, build, batch_jobs=jobs)["blocked"])
+        res = detect_resident.scan_resident(src_root, parser, root, build, batch_jobs=jobs)
+        detect_resident.apply_blocking([job], res["blocked"])
+        runner_fqn = (job.get("runner") or {}).get("class")
+        if job.get("kind") == "runner" and runner_fqn in res["runner_fqns"]:     # 루프 Runner 는 F1r 로 분석하지 않는다 (fail closed — --list 는 resident_loop 행)
+            forms.add_reason(job, "trigger_unavailable: runner %s starts a resident loop; analyze with --resident %s#run" % (runner_fqn, runner_fqn))
     prev = out_dir / (job["file_stem"] + ".json")
     if prev.exists():                                                   # Fast path: 이전 override / external_isolation 보존 (dbjob 포함, REQ-405d)
         old = json.loads(prev.read_text(encoding="utf-8"))

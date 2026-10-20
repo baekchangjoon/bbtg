@@ -42,14 +42,21 @@ def _ann(name: str):
 
 _POST = _ann(_SIG["post_construct"])
 _PRE_DESTROY = _ann(_SIG["pre_destroy"])
+_EVENT_ANN = _ann(_SIG["event_listener"])
 _EVENT = re.compile(r"@(?:[\w.]+\.)?%s\s*\(\s*(?:classes\s*=\s*|value\s*=\s*)?\{?\s*(?:[\w.]+\.)?%s\s*\.\s*class"
                     % (re.escape(_SIG["event_listener"]), re.escape(_SIG["ready_event"])))
 _APP_LISTENER = re.compile(r"\b%s\s*<\s*(?:[\w.]+\.)?%s\s*>" % (re.escape(_SIG["app_listener"]), re.escape(_SIG["ready_event"])))
 _ORDER = re.compile(r"@(?:[\w.]+\.)?%s\s*\(\s*(?:value\s*=\s*)?(-?\d+)\s*\)" % re.escape(_SIG["order"]))
 _LOOP = re.compile(r"\bwhile\s*\(\s*true\s*\)|\bfor\s*\(\s*;\s*;\s*\)"
-                   r"|\bwhile\s*\(\s*!\s*Thread\s*\.\s*currentThread\s*\(\s*\)\s*\.\s*isInterrupted\s*\(\s*\)\s*\)|\bwhile\s*\(\s*(\w+)\s*\)")
+                   r"|\bwhile\s*\(\s*!\s*Thread\s*\.\s*currentThread\s*\(\s*\)\s*\.\s*isInterrupted\s*\(\s*\)\s*\)|\bwhile\s*\(\s*(?:this\s*\.\s*)?(\w+)\s*\)")
 _HANDOFF = re.compile(r"\bnew\s+Thread\s*\(|\.\s*(?:submit|execute)\s*\(|\bCompletableFuture\s*\.\s*runAsync\s*\(")
-_SLEEP = re.compile(r"(?:Thread\s*\.\s*sleep|TimeUnit\s*\.\s*(\w+)\s*\.\s*sleep)\s*\(\s*([^()]+?)\s*\)")
+_EXECUTOR_TYPE = re.compile(r"^\w*Executor(?:Service)?$")      # Executor·ExecutorService·ScheduledExecutorService·TaskExecutor·ThreadPoolTaskExecutor …
+_EXECUTORS_CHAIN = re.compile(r"\bExecutors\s*\.\s*new\w*\s*$")
+_ANON_CLASS = re.compile(r"\bnew\s+[\w.]+(?:\s*<[^>]*>)?\s*\(")
+_ANON_RUN = re.compile(r"\b(?:run|call)\s*\(\s*\)\s*(?:throws\s+[\w.,\s]+)?\{")
+_SLEEP = re.compile(r"(?:\bThread\s*\.\s*sleep|\bTimeUnit\s*\.\s*(\w+)\s*\.\s*sleep|\b(\w+)\s*\.\s*sleep)\s*\(\s*([^()]+?)\s*\)")
+_CATCH_INTERRUPTED = re.compile(r"\bcatch\s*\(([^)]*)\)\s*\{")
+_SHUTDOWN_HOOK = re.compile(r"\baddShutdownHook\s*\(")
 _VALUE_FIELD = re.compile(r"@Value\s*\(\s*\"\$\{([^}:]+)(?::([^}]*))?\}\"\s*\)\s*(?:private\s+|protected\s+|public\s+)?(?:final\s+)?[\w<>]+\s+(\w+)")
 _SQL_INSERT = re.compile(r"\bINSERT\s+(?:IGNORE\s+)?INTO\s+[`\"]?(\w+)", re.I)
 _SQL_UPDATE = re.compile(r"\bUPDATE\s+[`\"]?(\w+)[`\"]?\s+SET\s+(.*?)(?:\bWHERE\b|$)", re.I | re.S)
@@ -67,6 +74,10 @@ def _order(text: str):
     return int(m.group(1)) if m else None
 
 
+def _ready_param(m: dict) -> bool:
+    return any(re.search(r"(?:^|\.)%s$" % re.escape(_SIG["ready_event"]), (p.get("type") or "").strip()) for p in m.get("params") or [])
+
+
 def _candidates(classes) -> list:
     """(hook, cls, method, order): 초기화 메서드 · Runner.run · Ready 리스너 (spec §6.3). 어노테이션·인터페이스 이름은 _SIG 에서만 읽는다."""
     out = []
@@ -79,73 +90,232 @@ def _candidates(classes) -> list:
                 out.append(("post_construct", cls, m, cls_order))
             elif runner and m["name"] == "run":
                 out.append(("runner", cls, m, cls_order))
-            elif _EVENT.search(ann):
+            elif _EVENT.search(ann) or (_EVENT_ANN.search(ann) and _ready_param(m)):
                 out.append(("ready", cls, m, _order(ann) if _order(ann) is not None else cls_order))
             elif m["name"] == "onApplicationEvent" and _APP_LISTENER.search(cls.src):
                 out.append(("ready", cls, m, cls_order))
     return out
 
 
+# ─── 구조 헬퍼 (주석·문자열을 지운 같은 길이 텍스트 위에서 위치를 구하고 원문을 자른다) ───
+
+def _blank(text: str, a: int, b: int) -> str:
+    return text[:a] + "".join("\n" if ch == "\n" else " " for ch in text[a:b]) + text[b:]
+
+
+def _block_after(masked: str, pos: int):
+    """pos 뒤 첫 비공백이 `{` 이면 (여는 위치, 닫는 위치), 아니면 None."""
+    j = pos
+    while j < len(masked) and masked[j].isspace():
+        j += 1
+    if j < len(masked) and masked[j] == "{":
+        return j, _ds._match(masked, j, "{", "}")
+    return None
+
+
+def _blank_blocks(masked: str, rx, after_paren: bool, keep=None) -> str:
+    """rx 매치(괄호 인자가 있으면 그 뒤) 바로 다음 `{…}` 블록을 지운다. keep(match) 가 False 인 매치는 건너뛴다."""
+    pos = 0
+    while True:
+        m = rx.search(masked, pos)
+        if m is None:
+            return masked
+        pos = m.end()
+        if keep is not None and not keep(m):
+            continue
+        end = _ds._match(masked, m.end() - 1, "(", ")") + 1 if after_paren else m.end()
+        blk = _block_after(masked, end) if not masked[m.end() - 1:m.end()] == "{" else (m.end() - 1, _ds._match(masked, m.end() - 1, "{", "}"))
+        if blk:
+            masked = _blank(masked, blk[0], blk[1] + 1)
+
+
+_NESTED_LOOP = re.compile(r"\b(?:while|for|switch)\s*\(")
+_DO = re.compile(r"\bdo\s*\{")
+_LAMBDA_BLOCK = re.compile(r"->\s*\{")
+
+
+def _local_scopes_blanked(masked: str, for_break: bool) -> str:
+    """루프 본문에서 그 루프를 끝내지 않는 break/return 위치를 지운다: 람다·익명 클래스 본문, InterruptedException catch,
+    (break 만) 중첩 루프·switch."""
+    masked = _blank_blocks(masked, _LAMBDA_BLOCK, False)
+    masked = _blank_blocks(masked, _ANON_CLASS, True)
+    masked = _blank_blocks(masked, _CATCH_INTERRUPTED, False, keep=lambda m: "InterruptedException" in m.group(1))
+    if for_break:
+        masked = _blank_blocks(masked, _NESTED_LOOP, True)
+        masked = _blank_blocks(masked, _DO, False)
+    return masked
+
+
+def _exits(masked_body: str) -> bool:
+    """루프 본문에 그 루프를 끝내는 최상위 break 또는 return 이 있는가 (spec §6.3 '종료 조건 없는 루프')."""
+    return bool(re.search(r"\bbreak\b", _local_scopes_blanked(masked_body, True))
+                or re.search(r"\breturn\b", _local_scopes_blanked(masked_body, False)))
+
+
+def _class_level(cls) -> str:
+    """클래스 본문 중 멤버 선언 수준(깊이 1)만 남긴 마스크 텍스트 — 필드 선언 판정용."""
+    masked = cls.masked
+    m = re.search(r"\b(?:class|interface|enum|record)\s+%s\b" % re.escape(cls.name), masked)
+    start = masked.find("{", m.end()) if m else -1
+    if start < 0:
+        return ""
+    out, depth = [], 0
+    for ch in masked[start:]:
+        if ch == "{":
+            depth += 1
+            out.append(" ")
+        elif ch == "}":
+            depth -= 1
+            out.append(" ")
+            if depth == 0:
+                break
+        else:
+            out.append(ch if depth == 1 else " ")
+    return "".join(out)
+
+
+def _hook_spans(masked_body: str) -> list:
+    return [(h.end() - 1, _ds._match(masked_body, h.end() - 1, "(", ")")) for h in _SHUTDOWN_HOOK.finditer(masked_body)]
+
+
 def _running_flag(var: str, cls) -> bool:
-    if not re.search(r"\bboolean\s+%s\b" % re.escape(var), cls.masked):
+    """while(<var>) 가 종료 조건 없는 루프인가: <var> 가 boolean 필드이고, 모든 대입이 종료 훅(소멸 콜백 메서드 _SIG["pre_destroy"] 또는
+    shutdown 훅 인자) 안에 있다 (spec §6.3)."""
+    if not re.search(r"\b(?:boolean|Boolean)\s+%s\s*[;=]" % re.escape(var), _class_level(cls)):
         return False
-    writers = [mm for mm in cls.methods if re.search(r"\b%s\s*=\s*false\b" % re.escape(var), mm["body"])]
-    return all(_PRE_DESTROY.search(" ".join(mm["annotations"])) for mm in writers)
+    assign = re.compile(r"(?<![.\w])(?:this\s*\.\s*)?%s\s*=(?!=)" % re.escape(var))
+    for mm in cls.methods:
+        masked = _ds._mask(mm["body"])
+        hits = [a.start() for a in assign.finditer(masked)]
+        if not hits or _PRE_DESTROY.search(" ".join(mm["annotations"])):
+            continue
+        spans = _hook_spans(masked)
+        if not all(any(a < pos < b for a, b in spans) for pos in hits):
+            return False
+    return True
 
 
 def _loop_pattern(text: str, cls):
-    for m in _LOOP.finditer(text or ""):
+    """첫 종료 조건 없는 루프 → (pattern, 루프 본문 원문) 또는 None."""
+    masked = _ds._mask(text or "")
+    for m in _LOOP.finditer(masked):
         if m.group(1) is None:
             s = m.group(0)
-            return "while_true" if "true" in s else ("for_ever" if s.startswith("for") else "while_not_interrupted")
-        if _running_flag(m.group(1), cls):
-            return "while_flag"
+            pat = "while_true" if "true" in s else ("for_ever" if s.startswith("for") else "while_not_interrupted")
+        elif _running_flag(m.group(1), cls):
+            pat = "while_flag"
+        else:
+            continue
+        blk = _block_after(masked, m.end())
+        if blk:
+            body, mbody = text[blk[0] + 1:blk[1]], masked[blk[0] + 1:blk[1]]
+        else:
+            semi = masked.find(";", m.end())
+            semi = len(masked) if semi < 0 else semi + 1
+            body, mbody = text[m.end():semi], masked[m.end():semi]
+        if _exits(mbody):
+            continue
+        return pat, body
     return None
 
 
 def _same_class_calls(text: str, cls, exclude) -> list:
     out = []
-    for name in dict.fromkeys(re.findall(r"(?<![.\w])(\w+)\s*\(", text or "")):
+    for name in dict.fromkeys(re.findall(r"(?<![.\w])(\w+)\s*\(", _ds._mask(text or ""))):
         mm = cls.method(name)
         if mm is not None and mm is not exclude:
             out.append(mm)
     return out
 
 
-def _handoffs(body: str, cls) -> list:
-    """후보 본문의 스레드 인계 → [(인계된 코드, 루프 메서드 이름|None)]: 람다 본문 또는 this::m / X::m 메서드 본문."""
+def _back_paren(masked: str, close: int) -> int:
+    depth = 0
+    for k in range(close, -1, -1):
+        if masked[k] == ")":
+            depth += 1
+        elif masked[k] == "(":
+            depth -= 1
+            if depth == 0:
+                return k
+    return -1
+
+
+def _executor_receiver(masked_body: str, dot: int, cls) -> bool:
+    """`.submit(`/`.execute(` 의 수신자가 Executor 계열 변수·필드이거나 Executors.newXxx(…) 인가."""
+    pre = masked_body[:dot].rstrip()
+    if pre.endswith(")"):
+        open_idx = _back_paren(pre, len(pre) - 1)
+        return open_idx >= 0 and bool(_EXECUTORS_CHAIN.search(pre[:open_idx]))
+    var = re.search(r"(?:\bthis\s*\.\s*)?(\w+)$", pre)
+    if not var:
+        return False
+    types = [t for t, v in _ds._FIELD_TYPE.findall(cls.masked) if v == var.group(1)]
+    return any(_EXECUTOR_TYPE.match(t) for t in types)
+
+
+def _handoff_spans(body: str, cls) -> list:
+    """후보 본문의 스레드 인계 호출 → [(시작, 끝, 인계된 코드 원문|None, 루프 메서드 이름|None)].
+    인계 = new Thread(…)(익명 하위 클래스 포함), CompletableFuture.runAsync(…), Executor 계열 수신자의 submit/execute(…)."""
+    masked = _ds._mask(body)
     out = []
-    for h in _HANDOFF.finditer(body):
-        open_idx = h.end() - 1
-        args = body[open_idx + 1:match_brace(body, open_idx)]
-        lam = re.search(r"->\s*\{", args)
-        if lam:
-            b = args.index("{", lam.start())
-            out.append((args[b + 1:match_brace(args, b)], None))
+    for h in _HANDOFF.finditer(masked):
+        if h.group(0).startswith(".") and not _executor_receiver(masked, h.start(), cls):
             continue
-        ref = re.search(r"\b\w+\s*::\s*(\w+)", args)
-        if ref and cls.method(ref.group(1)) is not None:
-            out.append((cls.method(ref.group(1))["body"], ref.group(1)))
+        open_idx = h.end() - 1
+        close = _ds._match(masked, open_idx, "(", ")")
+        end = close + 1
+        sub = h.group(0).startswith("new") and _block_after(masked, end)          # new Thread(…) { public void run() {…} }
+        if sub:
+            end = sub[1] + 1
+        a, b = open_idx + 1, end
+        margs = masked[a:b]
+        code, label = None, None
+        lam, anon = re.search(r"->\s*", margs), _ANON_CLASS.search(margs)
+        if lam and anon:                                                       # 먼저 나오는 쪽이 인계 대상 (익명 클래스 안의 람다·람다 안의 new 는 무시)
+            lam, anon = (None, anon) if anon.start() < lam.start() else (lam, None)
+        if sub or anon:
+            run = _ANON_RUN.search(margs)
+            if run:
+                ob = a + run.end() - 1
+                code = body[ob + 1:_ds._match(masked, ob, "{", "}")]
+        elif lam:
+            lb = a + lam.end()
+            if masked[lb:lb + 1] == "{":
+                code = body[lb + 1:_ds._match(masked, lb, "{", "}")]
+            else:
+                code = body[lb:close]                                         # 식 람다: () -> m() — m 은 1단계 호출로 따라간다
+        else:
+            ref = re.search(r"\b\w+\s*::\s*(\w+)", margs)
+            if ref and cls.method(ref.group(1)) is not None:
+                code, label = cls.method(ref.group(1))["body"], ref.group(1)
+        out.append((h.start(), end, code, label))
     return out
 
 
 def _find_loop(cls, m):
-    """(threading, loop_method, scope, pattern) 또는 None — 인계된 코드·본문과 그 1단계 같은 클래스 호출까지만 본다(spec §14)."""
-    for scope, label in _handoffs(m["body"], cls):
-        pat = _loop_pattern(scope, cls)
-        if pat:
-            return "threaded", label or m["name"], scope, pat
+    """(threading, loop_method, scope, pattern, loop_body) 또는 None — 인계된 코드·본문과 그 1단계 같은 클래스 호출까지만 본다(spec §14).
+    inline 검색은 인계 호출 구간을 지운 본문에서 한다(인계된 코드가 inline 으로 잡히지 않게)."""
+    spans = _handoff_spans(m["body"], cls)
+    for _a, _b, scope, label in spans:
+        if scope is None:
+            continue
+        found = _loop_pattern(scope, cls)
+        if found:
+            return "threaded", label or m["name"], scope, found[0], found[1]
         for callee in _same_class_calls(scope, cls, m):
-            pat = _loop_pattern(callee["body"], cls)
-            if pat:
-                return "threaded", callee["name"], callee["body"], pat
-    pat = _loop_pattern(m["body"], cls)
-    if pat:
-        return "inline", m["name"], m["body"], pat
-    for callee in _same_class_calls(m["body"], cls, m):
-        pat = _loop_pattern(callee["body"], cls)
-        if pat:
-            return "inline", callee["name"], callee["body"], pat
+            found = _loop_pattern(callee["body"], cls)
+            if found:
+                return "threaded", callee["name"], callee["body"], found[0], found[1]
+    body = m["body"]
+    for a, b, _s, _l in spans:
+        body = _blank(body, a, b)
+    found = _loop_pattern(body, cls)
+    if found:
+        return "inline", m["name"], body, found[0], found[1]
+    for callee in _same_class_calls(body, cls, m):
+        found = _loop_pattern(callee["body"], cls)
+        if found:
+            return "inline", callee["name"], callee["body"], found[0], found[1]
     return None
 
 
@@ -155,9 +325,9 @@ def _loops(classes) -> list:
         found = _find_loop(cls, m)
         if found is None:
             continue
-        threading, loop_method, scope, pattern = found
+        threading, loop_method, scope, pattern, loop_body = found
         out.append({"name": "%s#%s" % (cls.fqn, m["name"]), "cls": cls, "method": m, "hook": hook, "order": order,
-                    "threading": threading, "loop_method": loop_method, "scope": scope, "pattern": pattern})
+                    "threading": threading, "loop_method": loop_method, "scope": scope, "pattern": pattern, "loop_body": loop_body})
     return out
 
 
@@ -252,17 +422,32 @@ def _target(eff: dict, urls: list, url_call):
     return None, writes
 
 
-def _period(scope: str, cls) -> dict:
-    s = _SLEEP.search(scope or "")
-    if not s:
-        return {"source": None, "literal_ms": None}
-    unit, expr = s.group(1), s.group(2).strip()
+def _period(loop_body: str, cls) -> dict:
+    """루프 본문 안 첫 sleep 의 주기. 리터럴은 ms 로 환산하고, @Value 필드는 키·기본값(ms 가 아니면 unit)을 기록한다.
+    단위를 정적으로 알 수 없으면(TimeUnit 변수 등) source·literal_ms 모두 None."""
+    none = {"source": None, "literal_ms": None}
+    s = _SLEEP.search(loop_body or "")
+    if not s or (s.group(2) and not s.group(1)):
+        return none
+    unit = s.group(1) or "MILLISECONDS"
+    unit_ms, expr = _ds._UNIT_MS.get(unit), s.group(3).strip()
+    if unit_ms is None:
+        return none
     if re.fullmatch(r"\d+L?", expr):
-        return {"source": None, "literal_ms": int(expr.rstrip("L")) * _ds._UNIT_MS.get(unit or "MILLISECONDS", 1)}
+        return {"source": None, "literal_ms": int(expr.rstrip("L")) * unit_ms}
     for k, d, f in _VALUE_FIELD.findall(cls.src):
         if f == expr:
-            return {"source": {"key": k, "default": d or None}, "literal_ms": None}
-    return {"source": None, "literal_ms": None}
+            src = {"key": k, "default": d or None}
+            if unit != "MILLISECONDS":
+                src["unit"] = unit
+            return {"source": src, "literal_ms": None}
+    return none
+
+
+def _ms_period_key(period: dict):
+    """ms 단위 주기 키 — 재정의(`--<key>=${PERIOD_MS}`)를 만들 수 있을 때만."""
+    src = period.get("source")
+    return src["key"] if src and "unit" not in src else None
 
 
 def _effects_json(eff: dict, urls: list) -> dict:
@@ -350,16 +535,17 @@ def _cohabitants(me, loops, classes, src_root, sched_internals, quartz_jobs, inj
         fqn, _h, mname = item["name"].partition("#")
         c = by_fqn.get(fqn)
         tables = _ds._method_tables(c, c.method(mname), classes, src_root) if c is not None and c.method(mname) is not None else []
+        urls = _url_props(_scope_texts(c.method(mname)["body"], c, classes, src_root)) if c is not None and c.method(mname) is not None else []
         pub = item["triggers"][0][0]
         if pub["kind"] == "scheduled.externalized":
             args = list(dict.fromkeys(a for p, i in item["triggers"] for a in _ds._disable_overrides(p, i)))
             coh.append({"name": item["name"], "form": "F6b", "controllable": True, "disable_args": args,
-                        "effects": {"tables": tables, "url_properties": []}, "blocked_by": None})
+                        "effects": {"tables": tables, "url_properties": urls}, "blocked_by": None})
             disable += args
         else:
             ok = injection.get("supported") is True
-            coh.append({"name": item["name"], "form": "F6c", "controllable": ok, "effects": {"tables": tables, "url_properties": []}, "blocked_by": None,
-                        "_unknown": not tables})
+            coh.append({"name": item["name"], "form": "F6c", "controllable": ok, "effects": {"tables": tables, "url_properties": urls}, "blocked_by": None,
+                        "_unknown": not tables and not urls})
             if ok:
                 service = "scheduled-inject"
     for job in quartz_jobs:
@@ -382,7 +568,7 @@ def _build(me, loops, classes, src_root, build, root, isolation, blocked) -> dic
     texts = _scope_texts(me["scope"], cls, classes, src_root)
     eff, urls = _effects(texts, src_root), _url_props(texts)
     target, others = _target(eff, urls, _url_call(texts))
-    period = _period(me["scope"], cls)
+    period = _period(me["loop_body"], cls)
     props = _ds._load_props(root)
     quartz_jobs = _ds._quartz_jobs(classes, src_root)
     injection = _ds._injection(root, build, warnings)
@@ -391,12 +577,12 @@ def _build(me, loops, classes, src_root, build, root, isolation, blocked) -> dic
     coh, disable, service = _cohabitants(me, loops, classes, src_root, sched_internals, quartz_jobs, injection, blocked)
     overrides = [{"key": "spring.datasource.url", "source": {"kind": "boot_property"}, "via": "cli_arg", "role": "db_url"}]
     overrides += [{"key": u, "source": {"kind": "boot_property"}, "via": "cli_arg", "role": "base_url"} for u in urls]
-    if period.get("source"):
-        overrides.append({"key": period["source"]["key"], "source": {"kind": "boot_property"}, "via": "cli_arg", "role": "period"})
+    if _ms_period_key(period):
+        overrides.append({"key": _ms_period_key(period), "source": {"kind": "boot_property"}, "via": "cli_arg", "role": "period"})
     trigger = {"kind": "resident.loop", "attribute": None, "value": None, "property": None, "default": None, "zone": None, "zone_property": None,
                "prefer": "property", "paths": ["property"], "property_path": "supported", "unsupported_reason": None, "alternatives": [],
                "extra_await_seconds": 0, "overrides": list(dict.fromkeys(disable + ["--spring.batch.job.enabled=false", "--spring.quartz.auto-startup=false"])),
-               "service": service, "period_override": ("--%s=${PERIOD_MS}" % period["source"]["key"]) if period.get("source") else None}
+               "service": service, "period_override": ("--%s=${PERIOD_MS}" % _ms_period_key(period)) if _ms_period_key(period) else None}
     ps_tables = [{"name": t.upper(), "access": _ps_access(eff["kinds"][t])} for t in eff["order"]]
     job = {"kind": "resident_loop", "name": me["name"], "source_file": str(cls.path),
            "file_stem": entry_point.scheduled_file_stem(cls.name, m["name"]), "pascal_name": _ds._pascal(cls.name) + _ds._pascal(m["name"]),
@@ -414,7 +600,10 @@ def _build(me, loops, classes, src_root, build, root, isolation, blocked) -> dic
     reason = blocked.get(me["name"]) or blocked.get("*")
     if reason:
         forms.add_reason(job, reason)
-    if target is None:
+    unobservable = [t for t in eff["order"] if eff["kinds"][t] & {"update"} and not eff["kinds"][t] & {"insert"}]
+    if target is None and unobservable:
+        forms.add_reason(job, "trigger_unavailable: update in loop %s has no constant or timestamp SET assignment to observe (%s)" % (me["name"], ", ".join(unobservable)))
+    elif target is None:
         forms.add_reason(job, "trigger_unavailable: no observable effect in loop %s (reads only, or no DB/HTTP write within 1 call level)" % me["name"])
     else:
         for c in coh:
