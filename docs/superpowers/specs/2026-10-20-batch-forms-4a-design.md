@@ -173,7 +173,8 @@ FORMS = {
 }
 REASON_PREFIXES_FORMS = ("runtime_unknown:", "form_unknown:", "config_source_dynamic:",
                          "override_unverified:", "trigger_unavailable:", "jdbc_url_hardcoded:",
-                         "quartz_sched_ambiguous:", "readiness_unknown:")
+                         "quartz_sched_ambiguous:", "readiness_unknown:",
+                         "build_unsupported:", "dialect_unsupported:", "external_url_hardcoded:")   # 마지막 3개: §18 정오표 E-7
 ```
 
 - 종료형 Runner(기존 `kind=runner`, 예: `PurgeRunner`)는 사용자 9분류에 없다. `form="F1r"`로 기록한다.
@@ -247,7 +248,7 @@ REQ-594 골든 비교는 위 필드를 뺀 나머지가 4a 전후 같음을 단�
 
 **후보와 루프.** 후보 메서드: ① `@PostConstruct` ② `ApplicationRunner.run`/`CommandLineRunner.run` ③ `@EventListener(ApplicationReadyEvent.class)`/`ApplicationListener<ApplicationReadyEvent>`. 메서드 본문, 또는 그 안에서 `new Thread(…)`·`executor.submit(…)`·`CompletableFuture.runAsync(…)`로 넘기는 람다·메서드 참조의 본문(1단계 호출까지)에서 **종료 조건 없는 루프**를 찾는다: `while (true)`, `for (;;)`, `while (!Thread.currentThread().isInterrupted())`, `while (running)`(필드 `running`을 `false`로 바꾸는 곳이 shutdown 훅·`@PreDestroy`뿐). 루프가 스레드로 넘겨졌는지(`threaded`) 메인 스레드에서 직접 도는지(`inline`)를 기록한다. 주기: 루프 안 `Thread.sleep(<expr>)`·`TimeUnit.X.sleep(<expr>)`의 `<expr>`가 `@Value("${k:def}")` 필드면 `period.source={"key":k}`, 리터럴이면 `period.literal_ms`.
 
-**기동 차단 그래프.** Boot 3 순서는 컨텍스트 refresh(`@PostConstruct` 포함) → `Started … in N seconds` 로그 → Runner 호출(`@Order` 순, 순차) → `ApplicationReadyEvent` 리스너(순서대로, 동기)다. `inline` 루프는 자기 뒤의 모든 것을 막는다.
+**기동 차단 그래프.** (§18 정오표 E-4: Batch 자동 실행 노드와 inline 초기화 루프의 차단 범위를 정정한다.) Boot 3 순서는 컨텍스트 refresh(`@PostConstruct` 포함) → `Started … in N seconds` 로그 → Runner 호출(`@Order` 순, 순차) → `ApplicationReadyEvent` 리스너(순서대로, 동기)다. `inline` 루프는 자기 뒤의 모든 것을 막는다.
 
 | `inline` 루프 위치 | 막히는 것 | 처리 |
 |---|---|---|
@@ -305,6 +306,8 @@ REQ-594 골든 비교는 위 필드를 뺀 나머지가 4a 전후 같음을 단�
 
 ### 7.2 compose 서비스
 
+> §18 정오표 E-2: 기본 overlay 볼륨을 두지 않는다.
+
 - F2: 1차 `batch` 서비스 레시피(현재 SKILL.md 산문)를 cli 렌더링 함수로 옮긴다. Boot면 현행 YAML과 바이트 단위로 같고(REQ-526c 골든), spring·plain이면 `render_plain.render_batch_plain(runtime_info)`가 `entrypoint: ["java","-cp","/bbtg-overlay:<runtime_path>"]`, 볼륨 `./bbtg-overlay/empty:/bbtg-overlay:ro`(기본 빈 디렉터리), 네트워크 `bbtg-sandbox`(§7.3)를 렌더링한다. JaCoCo 볼륨·`JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}`는 현행과 같다.
 - F6a: 2차 `scheduled` 서비스 그대로(Boot). 변경 없음.
 - `docker/Dockerfile`: `copy_dependencies`면 `COPY target/bbtg-lib /app/lib` 한 줄이 추가된다. SKILL.md 지시서에 runtime별 두 변형을 싣는다.
@@ -327,6 +330,8 @@ F6a는 2차 **프로퍼티 경로**의 장기 실행 컨테이너를 쓴다: 원
 격리: 테스트별 스키마(2차와 같은 `db_per_test`, MySQL/MariaDB). PostgreSQL이면 2차 규칙대로 `lock`.
 
 ### 8.2 테스트 흐름(생성 패턴)
+
+> §18 정오표 E-1(시그니처·기준값)·E-3(주기 축소 조건)이 이 절을 정정한다.
 
 ```java
 try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, schema, overrides)) {   // fireAt 없음
@@ -384,6 +389,8 @@ try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, schema, overri
 
 ### 9.3 주입 실효 프로브 (`run-batch-job --probe-forms`, F2 생성 전 필수)
 
+> §18 정오표 E-6(자원 이름·판정·결과 파일)이 이 절을 정정한다.
+
 목적: 정적 판정(§6.2·§6.4)이 틀린 경우(앱이 `-D`를 무시, `bbtg.tid`를 옮기지 않음, jar 의존성 누락)를 테스트 생성 전에 잡는다(REQ-525d). 2차 `--probe-startup`과 같은 사전 단계이며, `generate-batch-tests` 지시서는 `runtime != "boot"`인 진입점에 대해 프로브 결과 `verified: true`가 없으면 생성하지 않는다.
 
 1. 프로브 스키마 `bbtg_probe_<run>`과 전용 계정(§7.3)을 만들고 init DDL을 적용한다.
@@ -414,6 +421,8 @@ kind별 라우팅 표에 `form`·`runtime` 열을 더한다. `batch_job`(F1·F2)
 
 ### 10.3 check-test-code 규칙
 
+> §18 정오표 E-9: R-F1은 `finally`의 `stop()`/`close()`도 인정하고, SB5와의 경계를 둔다.
+
 | 규칙 | 프로파일 | 검사 |
 |---|---|---|
 | R-F1 | scheduled | `ScheduledLauncher.startResident(` 결과가 try-with-resources 자원이다(REQ-552a) |
@@ -434,6 +443,8 @@ kind별 라우팅 표에 `form`·`runtime` 열을 더한다. `batch_job`(F1·F2)
 | F6a "override not effective" | 환경 |
 
 ## 11. 오류 처리
+
+> §18 정오표 E-5(종료 코드)·E-10(상주 SUT 정리)이 이 절을 정정한다.
 
 | 상황 | 처리 |
 |---|---|
@@ -540,6 +551,8 @@ run record(`BatchLauncher.writeRunRecord`, `ScheduledLauncher` STOPPED 기록)�
 
 ## 14. 한계 (4a)
 
+> §18 정오표 E-8이 한계 4개(Maven 전용 F2, MySQL/MariaDB 전용 프로브, F6a SUT는 샌드박스 밖, F2 하드코딩 외부 URL 미지원)를 더한다.
+
 - F2의 Job 선택은 `main`의 리터럴·`args[0]` 두 패턴뿐이다. 그 밖은 `form_unknown:`.
 - F6a 루프 탐지는 1단계 호출까지만 따라간다. 루프가 더 깊은 헬퍼에 있으면 그 Runner·리스너는 F6a 진입점으로 등재되지 않는다(Runner면 기존처럼 F1r 종료형으로 남고, 그 테스트는 기동 후 종료를 기다리다 시한 초과로 실패해 드러난다). 잘못된 F6a 테스트를 만들지는 않는다.
 - overlay 주입은 classpath 리소스로 읽는 파일만 다룬다. 파일 시스템 경로로 읽는 설정은 `config_source_dynamic:`이다.
@@ -606,3 +619,83 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), Z = Gemini 슬롯(agy 10분 �
 | Z-I5 3b 접두 목록 | 수용 | §5.3에 목록 |
 | Z-I6 getenv 자리표시 | 기각 | 4a에 쓰지 않는 코드를 두지 않는다(YAGNI). 4b가 추가 |
 | Z-I7 깊은 위임 시 결과 | 수용 | §14 |
+
+
+## 18. 구현 단계 정오표 (4a plan, 2026-10-20)
+
+구현 계획(`docs/superpowers/plans/2026-10-20-batch-forms-4a.md`)을 쓰면서, 그리고 계획 3-벤더 리뷰 1라운드(GPT G-I*, glm Z-I*, Sonnet S-I*)를 반영하면서 이 spec과 달라진 결정이다. **아래가 본문보다 우선한다.** 본문은 이력 보존을 위해 그대로 두고, 바뀐 절에는 이 정오표 번호를 단다. 계획의 부록 A(A1~A30)·부록 B(리뷰 반영)가 근거 표다.
+
+### E-1. E2E·런처 세부 (계획 A15~A19, 리뷰 S-I7)
+
+| spec 위치 | 원문 | 정정 |
+|---|---|---|
+| §8.2 | `startResident(tid, schema, overrides)`, 기준값 `sut.effectCount(TARGET)` | `startResident(tid, entryStem, schema, target, extraArgs)` — batch-map의 무력화 인자·`observe.target`이 필요하다. 기준값은 기동 직전에 재서 `baseline()`으로 읽는다(A15). |
+| §12.3 E2E-F2 | "`/proc/1/cmdline`에 `-D` 없음" | 배치가 몇 초 만에 끝나 `exec`할 틈이 없다. `run-batch-job`의 `forms_sys_props`가 만든 sys props 그대로 `BatchLauncher --dry-run`을 실행해 **실제로 조립된 명령**에서 `-D`가 `JAVA_TOOL_OPTIONS=` 토큰 안에만 있고 `batch` 뒤 앱 인자는 `main`·Job·`bbtg.tid`뿐임을 단언한다(A16, S-I7). |
+| §12.3 E2E-F6 음성 2 | 잘못된 DB URL | Boot는 같은 옵션이 두 번 오면 값을 쉼표로 합친다. 잘못된 DB **자격**(`--spring.datasource.username=no_such_user`)으로 같은 경로(첫 INSERT 실패 → 종료)를 만든다(A17). |
+| §12.3 E2E-F6 음성 1 | 관측 대상 테이블 DROP | DROP하면 효과 COUNT 자체가 SQL 오류다. 같은 이름의 호환되지 않는 테이블로 바꿔 SUT의 INSERT만 실패하게 한다(A18). |
+| §12.3 E2E-F11 | 생성 지시서를 다시 적용한 결과와 클래스·메서드 목록 일치 | 생성은 LLM 단계라 E2E가 재생성할 수 없다. 새 batch-map으로 `plan-tests`를 다시 돌려 F6a는 메서드 집합 = 계획 id, F2는 클래스 집합 일치 + 메서드 접두 ∈ 계획 접두로 판정한다(A19). |
+| §12.3 (추가) | — | E2E-F6에 생성 테스트와 독립된 관측을 더한다: E2E가 직접 스키마를 만들고 batch-map 인자로 SUT를 띄워 동거 작업 효과(`purge_queue` 불변, REQ-542a)와 외부 호출 접두(WireMock `/t/<tid>/` 요청 수, REQ-525c·541a)를 DB·WireMock에서 직접 센다(S-I8). E2E-F2의 샌드박스 확인은 DNS가 아니라 `1.1.1.1:443` TCP 연결 실패 + `db:3306` 연결 성공(대조군)으로 한다(G-I3). |
+
+### E-2. §7.2 overlay 볼륨 (계획 A10, 리뷰 G-I5)
+
+`./bbtg-overlay/empty:/bbtg-overlay:ro` 기본 볼륨을 **두지 않는다**. 실행기가 `run -v <dir>:/bbtg-overlay:ro`로 테스트별 디렉터리를 붙이면 같은 마운트 지점이 두 번 생긴다. 엔트리포인트 `java -cp /bbtg-overlay:<classpath>`는 그대로이며, JVM은 없는 classpath 항목을 무시한다. 렌더러(`render_plain.py`) 모듈 설명과 selftest가 이 계약을 고정한다. 실행기는 `test.batch.overlay-dir = <compose dir>/bbtg-overlay`만 넘기고 `BatchLauncher`가 `<tid>`를 붙인다(A11).
+
+### E-3. §8.2 주기 축소 공식 (리뷰 S-I3)
+
+원문 "주기 키가 있으면 `--<key>=<window_s*1000/4>`로 줄이고 `MIN_EFFECTS=2`"를 다음으로 바꾼다.
+
+- `periodShrink` 케이스는 `loop.period.source.default`(ms)가 관측 창 `window_s*1000`보다 **길 때만** 만든다. 재정의가 먹지 않으면 창 안에 2회가 불가능해야 이 케이스가 실패할 수 있기 때문이다. 기본값을 모르거나 창 이하이면 만들지 않고 `plan-tests` note에 이유를 남긴다.
+- 축소 값은 `window_s*1000/4`(창 60초 → 15000ms)이며 기본 주기보다 작다. `MIN_EFFECTS=2`.
+- fixture `tests/springboot-resident`의 `app.heartbeat.period-ms` 기본값은 120000ms다(창 60초보다 길다).
+
+### E-4. §6.3 기동 차단 그래프 (계획 A25, 리뷰 S-I4 옵션 (a))
+
+- Runner 행의 "`@Order`가 뒤인 Runner(Batch 자동 실행 `JobLauncherApplicationRunner`, F1r 포함)"를 구현한다: 앱의 Batch Job마다 **순서 0의 `batch_job:<이름>` 노드**를 그래프에 넣어, 순서가 그 이하(≤ 0)인 inline Runner 루프가 그 F1 진입점을 `trigger_unavailable:`("blocked by inline runner loop <name>")로 막는다. 설정 파일의 `spring.batch.job.enabled: false`로 노드를 빼지 않는다 — 1차 F1 테스트는 실행 시 자동 실행을 켠다.
+- `@PostConstruct` 행의 "앱 전체 F6a·F1r·F6b·F6c"를 **F1(`batch_job`)·F4(`quartz_job`)까지** 넓힌다(refresh가 끝나지 않으므로 어떤 진입점도 실행되지 않는다).
+- 기존 fixture에는 inline 루프가 없으므로 REQ-594 골든은 바뀌지 않는다. 검증은 기존 fixture 사본에 루프 클래스를 하나 더한 임시 앱으로만 한다.
+
+### E-5. §11 종료 코드 (리뷰 S-I9)
+
+| 상황 | 원문 | 정정 |
+|---|---|---|
+| `run-batch-job --probe-forms` | 관리자 접속 없음 → exit 2, Ctrl-C → 130 | run-batch-job 관례(`coverage_tools.EXIT_*`)를 따른다: 0 = 대상 전부 verified, **1** = 하나 이상 미검증(결과 파일은 쓴다), **3** = 사전 조건(`runtime.json` 없음, `runtime.unsupported`, 방언 밖, 관리자 접속 실패, 자원 생성 실패, 허용 문자 밖 값), **4** = 프로브 자원 정리 누수, 130 = 중단. |
+| `run-batch-job`(테스트 실행) | — | 비 Boot 사전 검사(`forms_precheck`, E-9) 실패는 exit 3. |
+| `prepare-test-env` | `copy-dependencies` 실패·샌드박스 렌더링 불가 → exit 2 | 그대로 두고, 4a 범위 밖(E-7)이면 `--resolve-classpath`도 exit 2(`runtime.json`에는 `unsupported` 사유를 남긴다). |
+
+### E-6. §9.3 주입 실효 프로브 (리뷰 G-I4·S-I5·S-I15)
+
+- **자원 이름**: `bbtg_probe_<run 영숫자 소문자 앞 12자>_<nonce 6 hex>`(스키마 = 계정, 32자 이하). 생성 **전에** 정리 레지스트리 `.bbtg/artifacts/test-env/probe-resources/<name>.json`에 이름을 기록하고, 정리가 끝난 자원만 지운다. 컨테이너는 `bbtg.probe=<name>` 라벨로만 정리한다. 같은 RUN_ID로 겹친 프로브가 서로의 자원을 지우지 않는다.
+- **프로브 tid**: `PROBE-<nonce>-<n>`(WireMock 접두·overlay 디렉터리도 nonce로 갈린다).
+- **WireMock**: 요청 기록을 지우거나 전체를 읽지 않고 `/__admin/requests/count`로 `/t/<tid>/` 접두 요청 수만 센다.
+- **판정**(§9.3-3 정정): 상관 행 1건 + 클래스 로딩 오류 없음 + (외부 URL 프로퍼티가 있으면) `/t/<tid>/` 요청 1건 이상 **또는** exit 0. 샌드박스가 원래 외부 주소를 막으므로 base URL 주입이 실패한 호출은 연결 오류 → 비0 exit로 드러난다. 요청이 접두로 왔으면 WireMock 404로 인한 비0 exit는 무관하다.
+- **허용 문자**: 프로브의 `-D` 값도 `run-batch-job`과 같은 `validate_jvm_props`(공용, `coverage_tools`)로 검사한다.
+- **결과 파일**: `forms-probe.json = {"jar_sha256", "resources", "entries": {이름: {verified, exit_code, external_checked, class_error, tid_requests, log_tail, classpath_strategy[, runtime_fallback]}}}`. `jar_sha256`은 `runtime.json`의 jar 해시다. `inspect-batch`는 지금 jar 해시와 다르면(프로브 뒤 재빌드) 해당 진입점을 `verified=false` + `override_unverified:`로 바꾼다.
+- 누수 검사는 테스트 overlay(`T<run>*`)와 함께 프로브 overlay(`PROBE-*`)도 본다.
+
+### E-7. 4a 범위와 새 사유 접두 (리뷰 G-I1·G-I2·S-I10)
+
+§5.1 닫힌 집합에 세 접두를 더했다(본문 코드 블록 갱신).
+
+| 접두 | 조건 | 처리 |
+|---|---|---|
+| `build_unsupported:` | 비 Boot(F2) 앱의 빌드가 Maven이 아님(Gradle 등) | inspect-batch 사유, prepare-test-env는 비 Boot 레시피·classpath 판정을 하지 않고 `runtime.unsupported`에 기록(`--resolve-classpath` exit 2), run-batch-job·`--probe-forms` exit 3 |
+| `dialect_unsupported:` | 비 Boot 앱 DB 방언이 MySQL/MariaDB가 아님 | 위와 같음(프로브 계정·스키마 SQL과 메타 DDL이 MySQL 계열 전용) |
+| `external_url_hardcoded:` | F2 진입점 범위의 코드(또는 XML `<property value>`)에 `http(s)://` 리터럴이 있고 재정의할 base URL 프로퍼티가 없음 | inspect-batch 사유(`config_sources.entry_reasons`) — 외부 호출을 WireMock 접두로 돌릴 수 없어 격리 불가 |
+
+세 접두 모두 `REASON_PREFIXES_FORMS`의 구성원이며 3b 집합과 서로소다.
+
+### E-8. §14 한계 추가
+
+- F2는 **Maven 단일 모듈**만 지원한다(Gradle → `build_unsupported:`). 요구사항 REQ-587(Gradle, Could)은 연기 상태 그대로다.
+- F2 주입 실효 프로브와 테스트 실행은 **MySQL/MariaDB**만 지원한다(그 밖 → `dialect_unsupported:`).
+- F6a의 SUT는 2차 `scheduled` 서비스를 그대로 쓰므로 **샌드박스 네트워크에 넣지 않는다**. 2차 서비스와 기존 판정(REQ-594)을 바꾸지 않기 위해서이며, F6a의 주입 확인은 §8.3(기본 스키마 불변·`/t/<tid>/` 요청)으로 한다.
+- F2에서 외부 base URL이 코드에 박혀 있으면(프로퍼티가 아니면) 지원하지 않는다(`external_url_hardcoded:`).
+
+### E-9. §10.3·실행 사전 검사 (리뷰 S-I5·S-I13)
+
+- **R-F1**: `ScheduledLauncher.startResident(` 결과가 try-with-resources 자원이거나 `finally`에서 `.stop()`/`.close()`를 부르면 통과한다(REQ-552a). `startResident`를 쓰는 메서드의 정지 경로는 R-F1만 보고, 2차 SB5의 런처 범위 검사는 그 메서드에서 생략한다(같은 결함 중복 보고 방지). SB5의 setup 순서 검사는 그대로다. 음성 사본은 R-F1만 위반한다. 생성 패턴은 try-with-resources 하나로 쓴다.
+- **run-batch-job 비 Boot 사전 검사**(`forms_precheck`, exit 3): `runtime.unsupported`·Gradle·방언 밖, `probe.required`인데 `probe.verified != true`인 batch-map(`generation: unsupported`는 제외), `forms-probe.json`의 jar 해시 불일치, `docker compose config`에서 `batch` 서비스가 internal `bbtg-sandbox` 네트워크에만 붙어 있지 않음.
+
+### E-10. §11 상주 SUT 정리 (리뷰 S-I6)
+
+`run-scheduled-job`의 시그널·시한 초과 정리 경로는 라벨 범위(`bbtg.run=<RUN_ID>`) 컨테이너에 `docker stop -t 10`(SIGTERM → 10초 → SIGKILL) 뒤 `rm -f`를 한다(`coverage_tools.leak_check(..., graceful=True)`). 1차·3a·3b 실행기의 기존 동작(`rm -f`)은 바꾸지 않는다.
