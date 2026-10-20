@@ -1596,6 +1596,106 @@ check("REQ-503b: annotate 의 runtime 사유도 check_reason 을 거친다 — �
       _raises(_forms.annotate, {"kind": "batch_job"}, {"runtime": None, "adapter": None, "score": 0, "reasons": [], "reason": "made_up: x"}), True)
 
 
+# ─── Task 6 fix round 1: 리뷰 #1~#11 ───
+_fx = _tmp_app({
+    "src/main/resources/a.properties": "a.db.url=jdbc:mysql://localhost:3306/x\n",
+    "src/main/resources/p1.properties": "multi.one=1\n",
+    "src/main/resources/p2.properties": "multi.two=2\n",
+    "src/main/resources/p3.properties": "named.key=3\n",
+    "src/main/resources/p4.properties": "slash.key=4\n",
+    "src/main/resources/x1.properties": "x.one=1\n",
+    "src/main/resources/x2.properties": "x.two=2\n",
+    "src/main/resources/both.properties": "both.key=file\n",
+    "src/main/resources/ctx.xml": '<beans xmlns="http://www.springframework.org/schema/beans" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+                                  '<context:property-placeholder location="classpath:/x1.properties, classpath:x2.properties, file:/etc/x3.properties"/>'
+                                  '<bean><property name="url" value="jdbc:mysql://xml-host:3306/z"/><property name="ep" value="https://xml.partner.example.com/api"/></bean></beans>',
+    "src/main/java/f/M.java": 'package f;\n@PropertySource({"classpath:p1.properties", "classpath:p2.properties"})\n'
+                              'public class M { @Value("${multi.one}") String o; }\n',
+    "src/main/java/f/N.java": 'package f;\n@PropertySource(name = "n", value = "classpath:p3.properties")\npublic class N { }\n',
+    "src/main/java/f/S.java": 'package f;\n@PropertySource("classpath:/p4.properties")\npublic class S { }\n',
+    "src/main/java/f/FP.java": 'package f;\n@PropertySource("file:/etc/y.properties")\npublic class FP { }\n',
+    "src/main/java/f/G.java": 'package f;\npublic class G { void m() throws Exception { java.util.Properties p = new java.util.Properties(); '
+                              'p.load(G.class.getClassLoader().getResourceAsStream("a.properties")); String u = p.getProperty("a.db.url"); } }\n',
+    "src/main/java/f/D.java": 'package f;\npublic class D { static final String DEF = "x"; String v = System.getProperty("d.key", DEF); '
+                              'String w = System.getProperty("d.cat", "a" + "b"); String z = System.getProperty("d.lit", "lit"); }\n',
+    "src/main/java/f/FS.java": 'package f;\npublic class FS { void m() throws Exception { new java.util.Properties().load(new java.io.FileInputStream(new java.io.File("/etc/g.properties"))); '
+                               'new java.util.Properties().load(new java.io.FileInputStream(System.getProperty("cfg.path"))); } }\n',
+    "src/main/java/f/NS.java": 'package f;\npublic class NS { String a = "http://www.springframework.org/schema/beans"; String b = "http://www.w3.org/2001/XMLSchema"; '
+                               'String c = "http://java.sun.com/xml/ns/javaee"; String d = "http://maven.apache.org/POM/4.0.0"; String e = "http://xmlns.jcp.org/xml/ns/javaee"; }\n',
+    "src/main/java/f/Clean.java": 'package f;\npublic class Clean { int x = 1; }\n',
+    "src/main/java/f/Both.java": 'package f;\n@PropertySource("classpath:both.properties")\npublic class Both { String v = System.getProperty("both.key", "sysdefault"); }\n'})
+_fidx = _cfg.scan(_scan(_fx))
+_fall = _cfg.all_origins(_fidx)
+_fsrc = lambda k: (_cfg.resolve(_fidx, k, _fall) or {}).get("source")  # noqa: E731
+_fjava = lambda n: str(_fx / "src/main/java/f" / n)  # noqa: E731
+_fdyn = lambda suffix: sorted(d["reason"] for d in _fidx["dynamic"] if d["origin"].endswith(suffix))  # noqa: E731
+
+
+def _safe(fn, *a):
+    try:
+        return fn(*a)
+    except Exception as exc:  # noqa: BLE001 — 실패를 값으로 돌려 단언이 보고하게 한다
+        return "%s: %s" % (type(exc).__name__, exc)
+
+
+def _raise_msg(fn, *a):
+    try:
+        fn(*a)
+        return None
+    except ValueError as exc:
+        return str(exc)
+
+
+check("REQ-504a(fix#1): getProperty(\"k\")·System.getProperty·${} 키 모두 발견", sorted(_cfg.keys_used(['p.getProperty("a.db.url"); System.getProperty("s.k", "d"); @Value("${v.k:def}")'])),
+      ["a.db.url", "s.k", "v.k"])
+check("REQ-504d1(fix#1): classpath_file 은 getProperty 키로 해석된다", [_cfg.resolve(_fidx, k, _fall)["value"] for k in _cfg.keys_used([_scan(_fx).classes["f.G"]]) if _cfg.resolve(_fidx, k, _fall)],
+      ["jdbc:mysql://localhost:3306/x"])
+check("REQ-504a(fix#2): @PropertySource 배열의 모든 classpath 항목", (_fsrc("multi.one"), _fsrc("multi.two")),
+      ({"kind": "property_source", "file": "p1.properties"}, {"kind": "property_source", "file": "p2.properties"}))
+check("REQ-504a(fix#2): name= 이 앞서도 value 의 classpath 를 찾는다", _fsrc("named.key"), {"kind": "property_source", "file": "p3.properties"})
+check("REQ-504a(fix#2): classpath:/ 선행 슬래시 제거", _fsrc("slash.key"), {"kind": "property_source", "file": "p4.properties"})
+check("REQ-504b(fix#2): XML location 의 쉼표 목록·선행 슬래시", (_fsrc("x.one"), _fsrc("x.two")),
+      ({"kind": "placeholder", "file": "x1.properties"}, {"kind": "placeholder", "file": "x2.properties"}))
+check("REQ-504c(fix#2): file: 접두(@PropertySource) → config_source_dynamic:", [r.split(":")[0] for r in _fdyn("FP.java")], ["config_source_dynamic"])
+check("REQ-504c(fix#2): file: 접두(XML location) → config_source_dynamic:", [(d["origin"], d["reason"].split(":")[0]) for d in _fidx["dynamic"] if d["origin"] == "xml:ctx.xml"],
+      [("xml:ctx.xml", "config_source_dynamic")])
+check("REQ-503a(fix#3): 스키마·네임스페이스 호스트 리터럴은 외부 URL 이 아니다 (Java)", [h["url"] for h in _fidx["hardcoded_http"] if h["origin"].endswith("NS.java")], [])
+check("REQ-503a(fix#3): XML 의 실제 외부 URL 만 탐지 (xmlns 제외)", [h["url"] for h in _fidx["hardcoded_http"] if h["origin"] == "xml:ctx.xml"], ["https://xml.partner.example.com/api"])
+check("REQ-503a(fix#3): 스키마 리터럴만 있는 진입점은 external_url_hardcoded: 사유가 없다",
+      _cfg.entry_reasons(_fidx, {_fjava("NS.java")}, [{"key": "k.db.url", "role": "db_url", "via": "jvm_sysprop"}]), [])
+check("REQ-540c(fix#11): XML property value 의 JDBC URL 하드코딩 탐지", [h["url"] for h in _fidx["hardcoded_jdbc"] if h["origin"] == "xml:ctx.xml"], ["jdbc:mysql://xml-host:3306/z"])
+check("REQ-521a(fix#5): role_of 토큰 경계·camelCase·passwd·user-name",
+      [_cfg.role_of(k) for k in ("feedback.url", "app.dbUrl", "my.dbuser", "db.passwd", "x.db.user-name", "app.jdbcUrl", "mydb.url")],
+      ["base_url", "db_url", "db_user", "db_password", "db_user", "db_url", "base_url"])
+check("REQ-504e1(fix#6): 상수·연결 기본값에서도 키를 찾고 리터럴일 때만 default",
+      (sorted(_cfg.keys_used([_scan(_fx).classes["f.D"]])), _fsrc("d.key"), _fsrc("d.cat"), _fsrc("d.lit")),
+      (["d.cat", "d.key", "d.lit"], {"kind": "sysprop", "default": None}, {"kind": "sysprop", "default": None}, {"kind": "sysprop", "default": "lit"}))
+check("REQ-504a(fix#7): ${a:${b}} 중첩 기본값의 키와 ${ a.b } 공백 키", sorted(_cfg.keys_used(['"${a.k:${b.k}}" "${ c.k }"'])), ["a.k", "b.k", "c.k"])
+check("REQ-504c(fix#8): FileInputStream(new File(..))·계산된 경로도 dynamic", len(_fdyn("FS.java")), 2)
+check("REQ-504a(fix#11): resolve 는 origin 범위 밖 출처를 보지 않는다",
+      (_cfg.resolve(_fidx, "multi.one", {_fjava("Clean.java")}), (_cfg.resolve(_fidx, "multi.one", {_fjava("M.java")}) or {}).get("value")), (None, "1"))
+check("REQ-504a(fix#11): 우선순위 — property_source 가 sysprop 기본값보다 앞선다", _fsrc("both.key"), {"kind": "property_source", "file": "both.properties"})
+check("REQ-504c(fix#11): 해석 안 되고 하드코딩도 없는 범위 → DB URL source not resolved statically",
+      _cfg.entry_reasons(_fidx, {_fjava("Clean.java")}, []), ["config_source_dynamic: DB URL source not resolved statically"])
+_ext = _forms.annotate({"kind": "message_listener"}, {"runtime": None, "adapter": None, "score": 0, "reasons": [], "reason": "runtime_unknown: none"})
+check("REQ-594(fix#4): ext 진입점은 runtime 미정이어도 generation·generation_reasons 를 만들지 않는다",
+      (_ext["form"], "generation" in _ext, "generation_reasons" in _ext), ("ext", False, False))
+check("REQ-502c(fix#9): trigger 없음·알 수 없는 trigger 의 scheduled_method → unknown + form_unknown:",
+      [(lambda a: (a["form"], (a.get("generation_reasons") or ["none"])[0].split(":")[0]))(_forms.annotate(dict(e), _BOOT))
+       for e in ({"kind": "scheduled_method"}, {"kind": "scheduled_method", "trigger_kind": "quartz.ram"})], [("unknown", "form_unknown")] * 2)
+check("REQ-524a(fix#10): overlay_content — 값 이스케이프(\\ # = : 개행)와 비 ASCII 는 \\uXXXX",
+      _cfg.overlay_content("k=old\n", {"k": "a\\b #c=d:e\nf", "n": "é"}), "k=a\\\\b \\#c\\=d\\:e\\nf\nn=\\u00e9\n")
+check("REQ-524a(fix#10): overlay_content — 선두 공백 이스케이프, 원본 연속 줄 제거, ':' 구분자 키 교체",
+      _cfg.overlay_content("k : old \\\n  more\nz=1\n", {"k": " v"}), "k=\\ v\nz=1\n")
+_ov = _tmp_app({"src/main/resources/keep.txt": ""})
+(_ov / "src/main/resources/lat.properties").write_bytes(b"keep=caf\xe9\ndb.url=old\n")
+check("REQ-524a(fix#10): overlay_files — Latin-1 원본의 전 키 보존, 대상 키만 교체",
+      _safe(_cfg.overlay_files, [{"key": "db.url", "via": "overlay_file", "role": "db_url", "source": {"file": "lat.properties"}}], {"db_url": "jdbc:mysql://h/x"}, _ov),
+      {"lat.properties": "keep=caf\\u00e9\ndb.url=jdbc\\:mysql\\://h/x\n"})
+check("REQ-524a(fix#10): 원본이 없으면 override_unverified: 로 거부",
+      (_raise_msg(_cfg.overlay_files, [{"key": "k", "via": "overlay_file", "role": "db_url", "source": {"file": "nope.properties"}}], {"db_url": "v"}, _ov) or "")[:20], "override_unverified:")
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

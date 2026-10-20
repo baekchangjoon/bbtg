@@ -52,6 +52,8 @@ RESIDENT_KINDS = ("scheduled_method", "quartz_job", "resident_loop")
 
 def signal(code: str, key: str):
     return FORMS[code].signals[key]
+
+
 REASON_PREFIXES_FORMS = ("runtime_unknown:", "form_unknown:", "config_source_dynamic:", "override_unverified:",
                          "trigger_unavailable:", "jdbc_url_hardcoded:", "quartz_sched_ambiguous:", "readiness_unknown:",
                          "build_unsupported:", "dialect_unsupported:", "external_url_hardcoded:")   # 마지막 3개: 4a 범위(Maven·MySQL/MariaDB·base URL 프로퍼티)
@@ -108,8 +110,8 @@ def form_of(entry: dict, runtime) -> str:
         return "unknown"
     if kind == "scheduled_method":
         tk = entry.get("trigger_kind") or (entry.get("trigger") or {}).get("kind")
-        code = "F6b" if tk == "scheduled.externalized" else "F6c"
-        return code if runtime in FORMS[code].runtimes else "unknown"
+        code = {"scheduled.externalized": "F6b", "scheduled.hardcoded": "F6c"}.get(tk)   # trigger 없음·그 밖의 값은 조용히 F6c 로 보내지 않는다
+        return code if code and runtime in FORMS[code].runtimes else "unknown"
     return next((c for c, f in FORMS.items() if f.kind == kind and runtime in f.runtimes), "unknown")
 
 
@@ -124,6 +126,8 @@ def annotate(entry: dict, rt: dict) -> dict:
         entry["lifecycle"] = FORMS[form].lifecycle
     else:
         entry["lifecycle"] = "resident" if form == "ext" or entry.get("kind") in RESIDENT_KINDS else "terminating"
+    if form == "ext":                  # 3a/3b 진입점의 판정은 바꾸지 않는다(REQ-594) — runtime 미정이어도 사유를 붙이지 않는다
+        return entry
     if rt.get("reason"):
         add_reason(entry, rt["reason"])
     elif form == "unknown":

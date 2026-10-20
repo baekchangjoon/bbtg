@@ -725,3 +725,9 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), Z = Gemini 슬롯(agy 10분 �
 | §4.2 `boot3` | 어떤 `main`이 `SpringApplication.run`/`SpringApplicationBuilder`를 호출(10) | 어떤 `main`이 `SpringApplication.run(…)`, `new SpringApplicationBuilder(…)`, **`new SpringApplication(…)`**(뒤이어 `app.run(args)`) 중 하나를 호출(10). 원문대로면 이 관용구를 쓰는 Boot 앱은 `@SpringBootApplication`(5)만 남는다. 그 앱에 `@ImportResource` XML Job과 `spring-batch-core`가 있으면 spring6(8)가 이겨 Boot 앱이 비 Boot로 분류된다. 기존 fixture는 모두 `SpringApplication.run`을 써서 REQ-594 골든으로는 드러나지 않는다. |
 | §7.1-1 jdeps | `jdeps --multi-release 17 -summary <jar>` | 계획 A9대로 `-include <앱 공통 패키지>\..*`를 붙인다. 공통 패키지는 `main`만이 아니라 `src/main/java`의 **모든 클래스**의 공통 접두다(Job·Step이 `main`과 다른 하위 패키지에 있어도 검사한다). jdeps가 시한 초과나 실행 오류(`TimeoutExpired`·`OSError`)를 내면 `checks.jdeps = "error"`로 남기고 폴백한다. |
 | §7.1 `checks` | — | 패키저 플러그인이 `<profiles>` 안에만 있으면 `checks.packager_profile = <프로파일 id>`를 함께 기록한다. 판정은 바꾸지 않는다. 비 Boot `package_command`는 프로파일을 켜지 않으므로 기본 빌드 jar는 Main-Class나 jdeps 조건에서 폴백한다. 이 값은 그렇게 폴백한 이유를 `runtime.json`에서 읽을 수 있게 하는 근거 기록이다. |
+
+### E-14. `annotate`의 family 기록 (Task 6 리뷰 #12)
+
+| spec 위치 | 원문 | 정정 |
+|---|---|---|
+| §3·§5.1 `annotate` | `runtime`·`runtime_evidence`·`form`·`lifecycle`에 더해 `family`를 채운다 | `annotate`는 `family`를 batch-map에 쓰지 않는다. `family`는 `forms.FORMS`의 레지스트리 속성이다(REQ-594a: 기존 판정 골든 불변). `form="ext"`(3a/3b) 진입점에는 `runtime_unknown:` 같은 사유도 붙이지 않는다(REQ-594). trigger가 없거나 알 수 없는 `scheduled_method`는 F6c가 아니라 `form="unknown"` + `form_unknown:`이다. |
