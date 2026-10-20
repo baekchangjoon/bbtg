@@ -10,6 +10,7 @@ exit code와 stdout의 핵심 키워드로 정상 동작을 검증합니다.
 """
 
 import argparse
+import atexit
 import json
 import os
 import re
@@ -1253,7 +1254,9 @@ def _chk_p_env(output, fixture):             # REQ-526a·b·d
 
 def _p_strict_cmd(skills_dir, project_dir, fixture):
     """커밋된 forms-probe.json 을 임시 사본의 test-env 로 복사해 판정한다 (fixture 디렉터리를 오염시키지 않는다)."""
-    tmp = Path(tempfile.mkdtemp(prefix="rt-forms-")) / "p"
+    tmp_root = Path(tempfile.mkdtemp(prefix="rt-forms-"))
+    atexit.register(shutil.rmtree, str(tmp_root), ignore_errors=True)   # 명령은 호출 뒤에 실행되므로 종료 시 정리
+    tmp = tmp_root / "p"
     shutil.copytree(project_dir, tmp, ignore=shutil.ignore_patterns("target", ".bbtg"))
     (tmp / ".bbtg/artifacts/test-env").mkdir(parents=True)
     shutil.copy(project_dir / ".bbtg-fixture/forms-probe.json", tmp / ".bbtg/artifacts/test-env/forms-probe.json")
