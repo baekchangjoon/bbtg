@@ -5,7 +5,8 @@ import re
 
 from common_lib.runtime_adapters.base import Classpath, Evidence, RuntimeAdapter
 
-_RUN = re.compile(r"\bSpringApplication\s*\.\s*run\s*\(|\bnew\s+SpringApplicationBuilder\s*\(")
+# SpringApplication.run(..) / new SpringApplicationBuilder(..) / new SpringApplication(..) (뒤에 app.run(args) — spec §18 E-13)
+_RUN = re.compile(r"\bSpringApplication\s*\.\s*run\s*\(|\bnew\s+SpringApplicationBuilder\s*\(|\bnew\s+SpringApplication\s*\(")
 
 
 class Boot3Adapter(RuntimeAdapter):

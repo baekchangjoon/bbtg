@@ -140,6 +140,8 @@ check-test-code --profile batch|scheduled (R-F1·R-F2)                     (§10
 
 ### 4.2 판정 근거(`matches`)
 
+> §18 정오표 E-13: boot3의 10점 근거에 `new SpringApplication(…)`(뒤이어 `app.run(args)`)을 더한다.
+
 | 어댑터 | 근거(점수) |
 |---|---|
 | `boot3` | 어떤 `main`이 `SpringApplication.run`/`SpringApplicationBuilder`를 호출(10), `@SpringBootApplication`(5), `spring-boot-maven-plugin`(2), Boot parent/BOM 3.x(1) |
@@ -290,6 +292,8 @@ REQ-594 골든 비교는 위 필드를 뺀 나머지가 4a 전후 같음을 단�
 ## 7. 컨테이너화 (`prepare-test-env`)
 
 ### 7.1 classpath 전략
+
+> §18 정오표 E-13: `checks`에 `packager_profile`과 `jdeps: "error"`를 더하고, jdeps `-include` 범위를 정한다(판정 조건 네 개는 그대로다).
 
 `runtime_adapters.{spring,plain}.classpath_strategy(project, jar)`:
 
@@ -713,3 +717,11 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), Z = Gemini 슬롯(agy 10분 �
 
 - prepare-test-env의 `runtime` 섹션·비 Boot 레시피는 **배치가 있는**(`batch.present`) 비 Boot 앱에만 만든다(Spring 6 비 Boot 웹 앱에 batch 레시피를 만들지 않는다).
 - `scan-test-assets`의 `batch <name>` 질의는 1차 `spring.batch.job.name=<name>` 패턴에 더해 F2 테스트 클래스명 `<Name>BatchBlackBoxTest` 경계 일치도 인정한다(F2 테스트에는 `--spring.batch.job.name`이 없다).
+
+### E-13. 런타임 판정·classpath 근거 (Task 5 리뷰 #2~#5)
+
+| spec 위치 | 원문 | 정정 |
+|---|---|---|
+| §4.2 `boot3` | 어떤 `main`이 `SpringApplication.run`/`SpringApplicationBuilder`를 호출(10) | 어떤 `main`이 `SpringApplication.run(…)`, `new SpringApplicationBuilder(…)`, **`new SpringApplication(…)`**(뒤이어 `app.run(args)`) 중 하나를 호출(10). 원문대로면 이 관용구를 쓰는 Boot 앱은 `@SpringBootApplication`(5)만 남는다. 그 앱에 `@ImportResource` XML Job과 `spring-batch-core`가 있으면 spring6(8)가 이겨 Boot 앱이 비 Boot로 분류된다. 기존 fixture는 모두 `SpringApplication.run`을 써서 REQ-594 골든으로는 드러나지 않는다. |
+| §7.1-1 jdeps | `jdeps --multi-release 17 -summary <jar>` | 계획 A9대로 `-include <앱 공통 패키지>\..*`를 붙인다. 공통 패키지는 `main`만이 아니라 `src/main/java`의 **모든 클래스**의 공통 접두다(Job·Step이 `main`과 다른 하위 패키지에 있어도 검사한다). jdeps가 시한 초과나 실행 오류(`TimeoutExpired`·`OSError`)를 내면 `checks.jdeps = "error"`로 남기고 폴백한다. |
+| §7.1 `checks` | — | 패키저 플러그인이 `<profiles>` 안에만 있으면 `checks.packager_profile = <프로파일 id>`를 함께 기록한다. 판정은 바꾸지 않는다. 비 Boot `package_command`는 프로파일을 켜지 않으므로 기본 빌드 jar는 Main-Class나 jdeps 조건에서 폴백한다. 이 값은 그렇게 폴백한 이유를 `runtime.json`에서 읽을 수 있게 하는 근거 기록이다. |

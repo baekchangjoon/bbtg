@@ -1311,6 +1311,16 @@ _bootdep = _tmp_app({
                               "public class M { public static void main(String[] args) { new ClassPathXmlApplicationContext(\"x.xml\"); } }\n"})
 check("REQ-501d: Boot 의존성이 있어도 main 이 ClassPathXmlApplicationContext → spring + 근거 기록",
       (_rt(_bootdep)["runtime"], any("ClassPathXmlApplicationContext" in r for r in _rt(_bootdep)["reasons"])), ("spring", True))
+_bootnew = _tmp_app({
+    "pom.xml": "<project><parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent>"
+               "<dependencies><dependency><groupId>org.springframework.batch</groupId><artifactId>spring-batch-core</artifactId></dependency></dependencies></project>",
+    "src/main/java/a/App.java": "package a;\nimport org.springframework.boot.SpringApplication;\nimport org.springframework.boot.autoconfigure.SpringBootApplication;\n"
+                                "import org.springframework.context.annotation.ImportResource;\n@SpringBootApplication\n@ImportResource(\"classpath:jobs/j.xml\")\n"
+                                "public class App { public static void main(String[] args) { SpringApplication app = new SpringApplication(App.class); "
+                                "app.setBannerMode(Banner.Mode.OFF); app.run(args); } }\n",
+    "src/main/resources/jobs/j.xml": "<beans><batch:job id=\"j\"><batch:step id=\"s\"/></batch:job></beans>\n"})
+check("REQ-501a: new SpringApplication(..).run(args) 관용구 + @ImportResource XML Job + spring-batch-core → boot3 (리뷰 #2)",
+      (lambda r: (r["runtime"], r["adapter"], r["score"]))(_rt(_bootnew)), ("boot", "boot3", 10))
 _m_src = ("package a;\nimport org.springframework.context.annotation.AnnotationConfigApplicationContext;\n"
           "public class %s { public static void main(String[] args) { AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext(Cfg.class); "
           "ctx.getBean(args[0], Job.class); } }\n")
@@ -1401,11 +1411,17 @@ def _cp_runner(rc_jdeps=0, out_jdeps="", rc_mvn=0):
 
 _plainp = _scan(_FX_PLAIN)
 _HANDLERS = "http\\://www.springframework.org/schema/batch=org.example.Handler\n"
-_j1 = _jar(Path(_tf.mkdtemp()) / "target" / "plain-batch-1.0.0-SNAPSHOT.jar")
+_j1 = _jar(Path(_tf.mkdtemp()) / "target" / "plain-batch-1.0.0-SNAPSHOT.jar", None, _HANDLERS)
 _c1 = _resolve_cp(_plainp, _j1, runner=_cp_runner(), jdeps="jdeps")
 check("REQ-526a: Main-Class 없는 일반 jar → copy_dependencies + mvn dependency:copy-dependencies",
       (_c1.strategy, _c1.runtime_path, _c1.lib_dir, _cp_calls[-1]),
       ("copy_dependencies", "/app/app.jar:/app/lib/*", "target/bbtg-lib", ["mvn", "-q", "dependency:copy-dependencies", "-DincludeScope=runtime", "-DoutputDirectory=target/bbtg-lib"]))
+check("REQ-526a: Main-Class 결여만으로 폴백(나머지 세 조건은 충족 — 리뷰 #1)",
+      (_c1.checks["packager"], _c1.checks["main_class"], _c1.checks["xml_namespaces"], _c1.checks["jdeps"]), ("shade", None, True, "ok"))
+_nopk = _tmp_app({"src/main/java/a/M.java": "package a;\npublic class M { public static void main(String[] a) {} }\n"})
+_nopk_c = _resolve_cp(_scan(_nopk), _jar(_nopk / "target" / "x-1.0.jar", "a.M", _HANDLERS), runner=_cp_runner(), jdeps="jdeps")
+check("REQ-526a: shade·assembly 없는 빌드 → Main-Class·jdeps ok 여도 copy_dependencies (리뷰 #1)",
+      (_nopk_c.strategy, _nopk_c.checks["packager"], _nopk_c.checks["main_class"], _nopk_c.checks["jdeps"]), ("copy_dependencies", None, "a.M", "ok"))
 _j2 = _jar(Path(_tf.mkdtemp()) / "target" / "plain-batch-1.0.0-SNAPSHOT.jar", "com.example.plain.SettleMain", _HANDLERS)
 _c2 = _resolve_cp(_plainp, _j2, runner=_cp_runner(), jdeps="jdeps")
 check("REQ-526a: shade + Main-Class + batch 네임스페이스 + jdeps ok → runnable_jar", (_c2.strategy, _c2.runtime_path, _c2.checks["jdeps"]), ("runnable_jar", "/app/app.jar", "ok"))
@@ -1427,6 +1443,39 @@ check("REQ-526a: copy-dependencies 실패 → ClasspathError(출력 꼬리)", _c
 check("REQ-526a: 프로브 폴백 강제 → runtime_fallback", _resolve_cp(_plainp, _j2, runner=_cp_runner(), jdeps="jdeps", force="copy_dependencies").checks.get("runtime_fallback"), True)
 _st = _resolve_cp(_plainp, None, resolve=False)
 check("REQ-526a: 빌드 전 정적 예측 = copy_dependencies, resolved=false", (_st.strategy, _st.checks["resolved"], _st.checks["packager"]), ("copy_dependencies", False, "shade"))
+check("REQ-526a: shade 가 <profiles> 안에만 있으면 packager_profile 기록 (리뷰 #3)", _st.checks.get("packager_profile"), "shaded")
+_shd = _tmp_app({"pom.xml": "<project><build><plugins><plugin><artifactId>maven-shade-plugin</artifactId></plugin></plugins></build>"
+                            "<profiles><profile><id>other</id></profile></profiles></project>",
+                 "src/main/java/a/M.java": "package a;\npublic class M { public static void main(String[] a) {} }\n"})
+_shd_c = _resolve_cp(_scan(_shd), _jar(_shd / "target" / "x-1.0.jar", "a.M"), runner=_cp_runner(), jdeps="jdeps")
+check("REQ-526a: 기본 빌드의 shade → packager_profile 없음, runnable_jar 판정 불변 (리뷰 #3)",
+      (_shd_c.strategy, _shd_c.checks["packager"], "packager_profile" in _shd_c.checks), ("runnable_jar", "shade", False))
+_asm = _tmp_app({"pom.xml": "<project><profiles><profile><id>fat</id><build><plugins><plugin><artifactId>maven-assembly-plugin</artifactId>"
+                            "<configuration><descriptorRefs><descriptorRef>jar-with-dependencies</descriptorRef></descriptorRefs></configuration>"
+                            "</plugin></plugins></build></profile></profiles></project>"})
+check("REQ-526a: assembly 가 프로파일 안 → packager=assembly, packager_profile=fat (리뷰 #3)",
+      (lambda c: (c["packager"], c.get("packager_profile")))(_resolve_cp(_scan(_asm), None, resolve=False).checks), ("assembly", "fat"))
+
+
+def _raising_runner(exc):
+    def run(cmd, cwd, timeout=900):
+        _cp_calls.append(list(cmd))
+        if str(cmd[0]).endswith("jdeps"):
+            raise exc
+        return 0, ""
+    return run
+
+
+check("REQ-526a: jdeps TimeoutExpired/OSError → jdeps=error + 폴백 (리뷰 #4)",
+      [(lambda c: (c.strategy, c.checks["jdeps"]))(_resolve_cp(_plainp, _j2, runner=_raising_runner(e), jdeps="jdeps"))
+       for e in (subprocess.TimeoutExpired(["jdeps"], 300), OSError("broken jdeps"))],
+      [("copy_dependencies", "error"), ("copy_dependencies", "error")])
+_bp = _tmp_app({"src/main/java/com/x/app/Main.java": "package com.x.app;\npublic class Main { public static void main(String[] a) {} }\n",
+                "src/main/java/com/x/batch/SettleJob.java": "package com.x.batch;\npublic class SettleJob {}\n"})
+del _cp_calls[:]
+_resolve_cp(_scan(_bp), _jar(_bp / "target" / "x-1.0.jar", "com.x.app.Main"), runner=_cp_runner(), jdeps="jdeps")
+check("REQ-526a: jdeps -include 는 main 이 아니라 전체 클래스의 공통 패키지 (리뷰 #5)",
+      next(c for c in _cp_calls if c[0] == "jdeps")[4:6], ["-include", "com\\.x\\..*"])
 _aj = Path(_tf.mkdtemp())
 _jar(_aj / "target" / "x-1.0.jar")
 _time.sleep(0.05)

@@ -155,8 +155,8 @@ def scan_project(root) -> Project:
 
 
 def base_package(project: Project) -> str:
-    pkgs = [m.fqn.rsplit(".", 1)[0].split(".") for m in project.mains if "." in m.fqn] or \
-           [f.rsplit(".", 1)[0].split(".") for f in project.classes if "." in f]
+    """프로젝트 전체 클래스(main 만이 아니라 Job·Step 등 포함)의 공통 패키지 — jdeps -include 범위."""
+    pkgs = [f.rsplit(".", 1)[0].split(".") for f in project.classes if "." in f]
     if not pkgs:
         return ""
     common = pkgs[0]
@@ -179,6 +179,21 @@ def find_jdeps() -> Optional[str]:
     return str(cand) if cand is not None and cand.exists() else shutil.which("jdeps")
 
 
+_PROFILE = re.compile(r"<profile>(.*?)</profile>", re.S)
+
+
+def _packager_profile(build: str, plugin: str) -> Optional[str]:
+    """패키저 플러그인이 <profile> 안에만 있으면 그 프로파일 id ("" = id 없음). 기본 빌드에도 있으면 None.
+    판정에는 쓰지 않는다 — 기본 package_command 는 프로파일을 켜지 않으므로 근거 기록용이다."""
+    if plugin in _PROFILE.sub("", build):
+        return None
+    for body in _PROFILE.findall(build):
+        if plugin in body:
+            pid = re.search(r"<id>\s*([^<]*?)\s*</id>", body)
+            return pid.group(1) if pid else ""
+    return None
+
+
 _XML_JOB_ANY = re.compile(r"<(?:batch:)?job\s+[^>]*\bid\s*=\s*\"[^\"]+\"")
 
 
@@ -191,6 +206,10 @@ def jar_checks(project: Project, jar, runner=default_runner, jdeps="auto") -> di
         checks["packager"] = "shade"
     elif "maven-assembly-plugin" in b and "jar-with-dependencies" in b:
         checks["packager"] = "assembly"
+    if checks["packager"]:
+        prof = _packager_profile(b, "maven-%s-plugin" % checks["packager"])
+        if prof is not None:
+            checks["packager_profile"] = prof
     if jar is None or not jar.is_file():
         return checks
     try:
@@ -215,7 +234,12 @@ def jar_checks(project: Project, jar, runner=default_runner, jdeps="auto") -> di
     else:
         pkg = base_package(project)
         cmd = [tool, "--multi-release", "17", "-summary"] + (["-include", re.escape(pkg) + r"\..*"] if pkg else []) + [str(jar)]
-        rc, out = runner(cmd, project.root, 300)
+        try:
+            rc, out = runner(cmd, project.root, 300)
+        except (subprocess.TimeoutExpired, OSError) as exc:   # 시한 초과·깨진 jdeps → 판정 불가, 폴백
+            checks["jdeps"] = "error"
+            checks["jdeps_error"] = "%s: %s" % (type(exc).__name__, exc)
+            return checks
         checks["jdeps"] = "ok" if rc == 0 and "not found" not in out else "not_found"
     return checks
 
