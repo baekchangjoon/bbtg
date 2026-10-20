@@ -617,6 +617,20 @@ def _live_echo_case():
 
 check("REQ-351c: run_tests_interruptible(echo=…) 는 테스트 stdout 을 실시간으로 흘리고 전체 출력도 돌려준다(E2E-D12 마커 관측)",
       _live_echo_case(), (0, False, ["READY", "DONE"], ["READY", "DONE"]))
+def _live_echo_timeout_case():
+    """시한 초과 경로: 프로세스 그룹 kill → (rc ≠ 0, timed_out=True), 그때까지의 출력은 보존."""
+    d = Path(_tf.mkdtemp(prefix="bbtg-echo-to-"))
+    seen = []
+    try:
+        rc, out, err, timed_out = _ss.run_tests_interruptible(
+            [sys.executable, "-c", "import time\nprint('START', flush=True)\ntime.sleep(60)\n"], d, 2, _ss.SharedState(), echo=seen.append)
+        return rc != 0, timed_out, out.split(), [s.strip() for s in seen]
+    finally:
+        _shutil.rmtree(d, ignore_errors=True)
+
+
+check("REQ-351c: run_tests_interruptible(echo=…) 시한 초과 → 그룹 kill, timed_out=True, 그때까지 출력 보존",
+      _live_echo_timeout_case(), (True, True, ["START"], ["START"]))
 check("REQ-351c: echo 기본값 없음 — 3a 호출(run-listener-tests)은 그대로 communicate",
       _inspect.signature(_ss.run_tests_interruptible).parameters["echo"].default, None)
 check("REQ-354d: db_exec_command postgresql 정본(C6)", _ss.db_exec_command(["docker", "compose", "-p", "p"], "postgresql", "postgres", "x", "dbjobdb"),

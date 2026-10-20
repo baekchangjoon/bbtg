@@ -322,7 +322,7 @@ def _run_echoing(proc, timeout: int, echo):
     def finish(join_timeout):
         for th in threads:
             th.join(join_timeout)
-        return "".join(out), "".join(err)
+        return "".join(list(out)), "".join(list(err))      # 시한 안에 못 끝난 pump 가 append 중이어도 스냅샷을 잇는다
     try:
         proc.wait(timeout=timeout)
         o, e = finish(DRAIN_TIMEOUT)
