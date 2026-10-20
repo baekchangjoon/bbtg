@@ -40,13 +40,13 @@ PLAIN_DB = ("jdbc:mysql://localhost:13307/plaindb?connectionTimeZone=UTC", "plai
 RES_DB = ("jdbc:mysql://localhost:13307/residentdb?connectionTimeZone=UTC", "resident_user", "resident_pass", "residentdb")
 JAVA_HOME_CANDIDATE = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"
 BUDGET = 1800                                                 # REQ-596a: --all(F1 F2 F6 F11 F12) 상한
-CASE_BUDGET = {"f1": 300, "f2": 800, "f6": 760, "f11": 300, "f12": 60}
+CASE_BUDGET = {"f1": 10, "f2": 90, "f6": 210, "f11": 10, "f12": 10}     # 2026-10-21 첫 --all 실측 f1 5·f2 59·f6 136·f11 2·f12 0초의 1.5배(10초 올림)
 # ↑ 케이스별 참고 상한 — 강제하지 않는다(3b 와 같음, 결과는 INFO 줄). 강제는 BUDGET(REQ-596, --all 합계) 하나뿐.
-#   부분 단계 시한은 sh() 가 자기 케이스 상한으로 자른다. Task 17 Step 5b 가 첫 green --all 실측의 약 1.5배로 다시 정한다.
+#   부분 단계 시한은 sh() 가 자기 케이스 상한으로 자른다. 값은 Task 17 Step 5b 에서 첫 green --all 실측의 약 1.5배로 정했다
+#   (Docker 이미지·Maven 의존성이 캐시된 로컬 기준 — 콜드 캐시에서는 부분 단계가 이 상한에 잘릴 수 있다, README 예산 절).
 EXISTING = ("springboot-batch", "springboot-scheduled", "springboot-listener", "springboot-dbjob")
 EXISTING_FORMS = {"springboot-batch": {"batch_job": ("F1", "terminating"), "runner": ("F1r", "terminating")},
-                  "springboot-scheduled": {"quartz_job": ("F4", "resident"), "scheduled_method": (("F6b", "F6c"), "resident"),
-                                           "batch_job": ("F1", "terminating"), "runner": ("F1r", "terminating")},
+                  "springboot-scheduled": {"quartz_job": ("F4", "resident"), "scheduled_method": (("F6b", "F6c"), "resident")},
                   "springboot-listener": {"message_listener": ("ext", "resident"),
                                           "scheduled_method": (("F6b", "F6c"), "resident")},     # OutboxPublisher#publishPending
                   "springboot-dbjob": {"db_job": ("ext", "resident")}}
@@ -205,6 +205,22 @@ def leaked_containers(rid):
     if p.returncode != 0:                                 # docker 실패를 '누수 0' 으로 읽지 않는다 (#4)
         raise RuntimeError("docker ps rc=%s %s" % (p.returncode, p.stderr[-200:]))
     return p.stdout.split()
+
+
+def probe_leaks(rids):
+    """`--probe-forms` 컨테이너는 bbtg.run 이 아니라 bbtg.probe=<schema>·bbtg.probe.run=<RUN_ID> 라벨을 단다 (Task 12).
+    label=bbtg.probe 전체를 조회하고, 이 세션 RUN_ID 의 것(bbtg.probe.run ∈ rids 또는 스키마 접두 bbtg_probe_<run12>_)만 누수로 본다."""
+    p = subprocess.run(["docker", "ps", "-a", "--filter", "label=bbtg.probe", "--format", '{{.ID}} {{.Label "bbtg.probe"}} {{.Label "bbtg.probe.run"}}'],
+                       capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:                                 # docker 실패를 '누수 0' 으로 읽지 않는다 (#4)
+        raise RuntimeError("docker ps (bbtg.probe) rc=%s %s" % (p.returncode, p.stderr[-200:]))
+    prefixes = tuple("bbtg_probe_%s_" % re.sub(r"[^a-z0-9]", "", r.lower())[:12] for r in rids)
+    out = []
+    for line in p.stdout.splitlines():
+        cid, schema, run = (line.split(" ") + ["", "", ""])[:3]
+        if cid and (run in rids or schema.startswith(prefixes)):
+            out.append(cid)
+    return out
 
 
 def project_leaks():
@@ -695,6 +711,15 @@ def self_check():
             raised = False
         except RuntimeError:
             raised = True
+        FAKE["rc"], FAKE["out"] = 0, "c1 bbtg_probe_zz_abc123 zz\nc2 bbtg_probe_other_def456 other\nc3 bbtg_probe_zz_0a0a0a \n"
+        probes = probe_leaks(["zz"])
+        probe_filt = "label=bbtg.probe" in calls[-1][0]
+        FAKE["rc"], FAKE["out"] = 1, ""
+        try:
+            probe_leaks(["zz"])
+            probe_raised = False
+        except RuntimeError:
+            probe_raised = True
         CURRENT["case"] = "f12"
         sh(["x"], ".", timeout=1000)
         capped = calls[-1][1]["timeout"]
@@ -705,6 +730,8 @@ def self_check():
         subprocess.run = real_run
         CURRENT["case"] = None
     log(["SELF"], "SELF", "leaked_containers filter + docker failure raises", verdict([] if ids == ["a", "b"] and filt and raised else [ids, filt, raised]))
+    log(["SELF"], "SELF", "probe_leaks: label=bbtg.probe, own RUN_ID/schema prefix only, docker failure raises",
+        verdict([] if probes == ["c1", "c3"] and probe_filt and probe_raised else [probes, probe_filt, probe_raised]))
     log(["SELF"], "SELF", "sh() trims timeout to case cap (f12=60), uncapped case untouched", verdict([] if (capped, uncapped) == (CASE_BUDGET["f12"], 1000) else [capped, uncapped]))
     cons = [] if all(s in STEPS for v in CASE_IDS.values() for s in v) and set(ORDER) <= set(STEPS) and set(NEEDS_WS) <= set(STEPS) else ["CASE_IDS/ORDER/NEEDS_WS vs STEPS"]
     cons += [] if set(F6A_METHODS) == set(F6A_CLASSES) else ["F6A_METHODS keys != F6A_CLASSES"]
@@ -743,10 +770,14 @@ def teardown_all(workspaces: dict, keep: bool):
                 if left:
                     problems.append("containers[%s]=%s" % (rid, left))
                     subprocess.run(["docker", "rm", "-f"] + left, capture_output=True)
+            probe_left = probe_leaks(sorted(SESSION_RUN_IDS))
+            if probe_left:
+                problems.append("probe-containers(label bbtg.probe)=%s" % probe_left)
+                subprocess.run(["docker", "rm", "-f"] + probe_left, capture_output=True)
             problems += ["project=%s" % p for p in project_leaks()]
         except Exception as exc:  # noqa: BLE001
             problems.append("leak check could not run: %s" % exc)
-    log(["REQ-595a"], "teardown", "leak check (RUN_ID %s / projects %s): containers·projects·overlay·probe registry 0" % (sorted(SESSION_RUN_IDS), sorted(SESSION_PROJECTS)),
+    log(["REQ-595a"], "teardown", "leak check (RUN_ID %s / projects %s): containers(bbtg.run + bbtg.probe)·projects·overlay·probe registry 0" % (sorted(SESSION_RUN_IDS), sorted(SESSION_PROJECTS)),
         verdict(problems))
 
 

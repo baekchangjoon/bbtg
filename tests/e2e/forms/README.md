@@ -33,21 +33,23 @@ python3 tests/e2e/forms/run_e2e.py --all --keep          # 스크래치 작업�
 
 ## 예산
 
-`--all` 합계 1800초만 강제한다(REQ-596a). 케이스별 `CASE_BUDGET`(f1 300, f2 800, f6 760, f11 300, f12 60초)은 참고값이며 결과에 INFO 줄로만 남지만, 부분 단계 시한(`sh()`)은 자기 케이스 상한으로 잘린다. Task 17 Step 5b에서 첫 green `--all` 실측의 약 1.5배로 다시 정하고 아래 표를 채운다.
+`--all` 합계 1800초만 강제한다(REQ-596a). 케이스별 `CASE_BUDGET`(f1 10, f2 90, f6 210, f11 10, f12 10초)은 참고값이며 결과에 INFO 줄로만 남지만, 부분 단계 시한(`sh()`)은 자기 케이스 상한으로 잘린다. 값은 아래 첫 `--all` 실측(2026-10-21, macOS·Docker Desktop, 이미지·Maven 의존성 캐시됨)의 약 1.5배를 10초 단위로 올린 것이다. 이미지를 처음 받거나 Maven 의존성을 처음 내려받는 콜드 캐시 환경에서는 부분 단계가 이 상한에 잘려 실패할 수 있다 — 그때는 `docker compose pull`·`mvn dependency:go-offline`으로 캐시를 먼저 채운 뒤 실행한다.
 
-| 케이스 | 실측(초) |
-|---|---|
-| f1 | (Task 17에서 기록) |
-| f2 | (Task 17에서 기록) |
-| f6 | (Task 17에서 기록) |
-| f11 | (Task 17에서 기록) |
-| f12 | (Task 17에서 기록) |
+| 케이스 | 실측(초) | `CASE_BUDGET`(초) |
+|---|---|---|
+| f1 | 5 | 10 |
+| f2 | 59 | 90 |
+| f6 | 136 | 210 |
+| f11 | 2 | 10 |
+| f12 | 0 | 10 |
+| 합계(`E2E-ALL total`) | 202 | 1800 (REQ-596a, 강제) |
 
 ## 정리 범위
 
 모든 종료 경로(예외·시그널 포함)에서 아래 자기 자원만 정리하고, 마지막에 누수 0을 검사한다.
 
 - RUN_ID 라벨(`bbtg.run=<RUN_ID>`) 컨테이너와 이 세션이 만든 compose 프로젝트(`down -v --remove-orphans`)
+- 프로브 컨테이너(`bbtg.run`이 아니라 `bbtg.probe=<schema>`·`bbtg.probe.run=<RUN_ID>` 라벨) — `label=bbtg.probe`를 조회해 이 세션 RUN_ID 것만 누수로 센다
 - 프로브 스키마·계정 `bbtg_probe_<run12>_<nonce>`와 정리 레지스트리 `.bbtg/artifacts/test-env/probe-resources/`
 - overlay 디렉터리 `docker/bbtg-overlay/T<RUN_ID>*`, `PROBE-*`
 - 독립 관측 스키마 `bbtg_e2e_obs_<RUN_ID>`와 컨테이너 `bbtg-<RUN_ID>-obs`
