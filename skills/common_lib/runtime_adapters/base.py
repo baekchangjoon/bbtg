@@ -353,11 +353,14 @@ PROBE_JSON = ".bbtg/artifacts/test-env/forms-probe.json"
 
 
 def artifact_sha256(root):
-    """runtime.json 의 jar 파일 sha256 — runtime.json·jar 가 없으면 None. forms-probe 결과가 지금 jar 에 대한 것인지 가른다(S-I5)."""
+    """runtime.json 의 jar 내용 다이제스트(coverage_tools.jar_content_digest) — runtime.json·jar 가 없으면 None. forms-probe 결과가 지금 jar 에 대한 것인지 가른다(S-I5)."""
     p = Path(root) / RUNTIME_JSON
     try:
         jar = json.loads(p.read_text(encoding="utf-8")).get("jar") if p.is_file() else None
     except (OSError, ValueError):
         return None
     f = Path(root) / jar if jar else None
-    return hashlib.sha256(f.read_bytes()).hexdigest() if f is not None and f.is_file() else None
+    if f is None:
+        return None
+    from common_lib.coverage_tools import jar_content_digest      # 지연 import — 비교 함수의 정본은 하나 (타임스탬프를 무시하는 내용 다이제스트)
+    return jar_content_digest(f)

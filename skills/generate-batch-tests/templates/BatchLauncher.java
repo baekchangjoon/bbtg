@@ -91,19 +91,75 @@ final class BatchLauncher {
 
     private static final java.util.regex.Pattern JVM_KEY = java.util.regex.Pattern.compile("[A-Za-z0-9._-]+");
     private static final java.util.regex.Pattern JVM_VALUE = java.util.regex.Pattern.compile("[A-Za-z0-9._:/?&=%@+,-]+");
-    private static final java.util.regex.Pattern SECRET_KEY = java.util.regex.Pattern.compile("(?i).*(password|passwd|secret|token).*");
+    private static final java.util.regex.Pattern SECRET_KEY = java.util.regex.Pattern.compile("(?i).*(password|passwd|pwd|secret|token|credential).*");
 
     /** 마지막 실행 기록 — removeOverlay 실패 시 같은 기록을 leak:true 로 다시 쓴다 (spec §11). */
     private record Rec(List<String> args, int exitCode, Instant started, Instant ended, String tail, String state, boolean forced) {}
     private static final java.util.concurrent.ConcurrentHashMap<String, Rec> LAST = new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** JSON 객체(문자열 값만) → 삽입 순서 Map. parseJsonArray 의 문자열 토큰을 키·값 짝으로 읽는다. */
+    /** JSON 객체(문자열 값만) → 삽입 순서 Map. 엄격하다: 최상위가 {…} 가 아니거나, 구분자(: ,)가 틀리거나, 값이 문자열이 아니면 IllegalArgumentException (fail closed, 오파싱 금지). */
     static java.util.Map<String, String> parseJsonObject(String json) {
-        List<String> toks = parseJsonArray(json == null ? "" : json);
-        if (toks.size() % 2 != 0) throw new IllegalArgumentException("JSON 객체(문자열 값) 형식 오류");
+        String s = json == null ? "" : json.trim();
+        if (s.length() < 2 || s.charAt(0) != '{' || s.charAt(s.length() - 1) != '}') throw new IllegalArgumentException("JSON 객체 형식 오류: {…} 가 아님");
         java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
-        for (int i = 0; i < toks.size(); i += 2) out.put(toks.get(i), toks.get(i + 1));
+        int[] pos = {1};
+        skipWs(s, pos);
+        if (s.charAt(pos[0]) == '}') return out;
+        while (true) {
+            skipWs(s, pos);
+            String key = readJsonString(s, pos);
+            skipWs(s, pos);
+            if (pos[0] >= s.length() || s.charAt(pos[0]++) != ':') throw new IllegalArgumentException("JSON 객체 형식 오류: ':' 필요");
+            skipWs(s, pos);
+            String value = readJsonString(s, pos);
+            out.put(key, value);
+            skipWs(s, pos);
+            if (pos[0] >= s.length()) throw new IllegalArgumentException("JSON 객체 형식 오류: 끝 없음");
+            char c = s.charAt(pos[0]++);
+            if (c == '}') break;
+            if (c != ',') throw new IllegalArgumentException("JSON 객체 형식 오류: ',' 또는 '}' 필요");
+        }
+        skipWs(s, pos);
+        if (pos[0] != s.length()) throw new IllegalArgumentException("JSON 객체 형식 오류: 뒤에 남은 내용");
         return out;
+    }
+
+    private static void skipWs(String s, int[] pos) {
+        while (pos[0] < s.length() && Character.isWhitespace(s.charAt(pos[0]))) pos[0]++;
+    }
+
+    /** pos 의 JSON 문자열 하나를 읽는다 (문자열이 아니면 — 숫자·true·객체 등 — IllegalArgumentException). */
+    private static String readJsonString(String s, int[] pos) {
+        if (pos[0] >= s.length() || s.charAt(pos[0]) != '"') throw new IllegalArgumentException("JSON 객체 형식 오류: 문자열 값만 허용");
+        StringBuilder cur = new StringBuilder();
+        for (int i = pos[0] + 1; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"') { pos[0] = i + 1; return cur.toString(); }
+            if (c == '\\' && i + 1 < s.length()) {
+                char e = s.charAt(++i);
+                switch (e) {
+                    case 'u':
+                        if (i + 4 >= s.length()) throw new IllegalArgumentException("JSON 객체 형식 오류: \\u 이스케이프");
+                        cur.append((char) Integer.parseInt(s.substring(i + 1, i + 5), 16));
+                        i += 4;
+                        break;
+                    case 'b': cur.append('\b'); break;
+                    case 'f': cur.append('\f'); break;
+                    case 'n': cur.append('\n'); break;
+                    case 'r': cur.append('\r'); break;
+                    case 't': cur.append('\t'); break;
+                    default: cur.append(e);
+                }
+                continue;
+            }
+            cur.append(c);
+        }
+        throw new IllegalArgumentException("JSON 객체 형식 오류: 닫히지 않은 문자열");
+    }
+
+    /** test.batch.secret-keys(JSON 배열) — role=db_password 등 키 이름 패턴 밖의 비밀 키. 거부 메시지에서 값을 가린다. */
+    private static boolean secretKey(String key) {
+        return SECRET_KEY.matcher(key).matches() || parseJsonArray(System.getProperty("test.batch.secret-keys", "[]")).contains(key);
     }
 
     /** test.batch.jvm-props → " -Dk=v…" (${TID} 치환 후 허용 문자 검사 — 밖이면 IllegalArgumentException, fail closed, spec §9.2). */
@@ -113,7 +169,7 @@ final class BatchLauncher {
             String key = e.getKey(), value = e.getValue().replace("${TID}", tid);
             if (!JVM_KEY.matcher(key).matches()) throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 키 허용 문자 밖: " + key);
             if (!JVM_VALUE.matcher(value).matches())
-                throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 값 허용 문자 밖: " + key + "=" + (SECRET_KEY.matcher(key).matches() ? "***" : value));
+                throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 값 허용 문자 밖: " + key + "=" + (secretKey(key) ? "***" : value));
             sb.append(" -D").append(key).append('=').append(value);
         }
         return sb.toString();
@@ -162,10 +218,17 @@ final class BatchLauncher {
         else writeRunRecord(tid, r.args(), r.exitCode(), r.started(), r.ended(), r.tail(), r.state(), r.forced(), true);
     }
 
-    private static final java.util.regex.Pattern SECRET = java.util.regex.Pattern.compile("(?i)(password|passwd|secret|token)=\\S+");
+    private static final java.util.regex.Pattern SECRET = java.util.regex.Pattern.compile("(?i)(password|passwd|pwd|secret|token|credential)=\\S+");
 
     /** 실행 기록·메시지에 남기기 전 비밀값 마스킹 ({@code password=x} → {@code password=***}). 테스트에 돌려주는 Result 는 원문 그대로. */
-    static String redact(String text) { return text == null ? null : SECRET.matcher(text).replaceAll("$1=***"); }
+    static String redact(String text) {
+        if (text == null) return null;
+        String masked = text;
+        for (String secret : parseJsonArray(System.getProperty("test.batch.secret-values", "[]"))) {   // container_db.password 같은 비밀 리터럴 — 키 이름과 무관하게 어디서든 (spec §18)
+            if (!secret.isEmpty()) masked = masked.replace(secret, "***");
+        }
+        return SECRET.matcher(masked).replaceAll("$1=***");
+    }
 
     /** 실행 기록 — run-batch-job 이 summary.json(실행 수·시간·max_concurrency) 을 집계한다. 기록 실패는 조용히 넘기지 않는다. */
     static void writeRunRecord(String tid, List<String> appArgs, int exitCode, Instant started, Instant ended, String stdoutTail, String state) throws IOException {

@@ -242,6 +242,14 @@ def overlay_content(src_text: str, kv: dict) -> str:
     return re.sub(r"[^\x00-\x7e]", lambda c: _uescape(c.group(0)), "\n".join(out) + "\n")
 
 
+def unresolved_overrides(overrides, values: dict, name: str = "") -> list:
+    """jvm_sysprop·overlay_file override 인데 role 값이 비어 있거나 알 수 없는 것 → override_unverified: 사유 목록 (fail closed — 조용히 버리면 batch 가 앱 원래 설정으로 돈다).
+    run-batch-job 사전 검사와 --probe-forms 가 함께 쓴다."""
+    return ["override_unverified: %s%s has no value for role %r (runtime.json container_db / wiremock base URL) — re-run prepare-test-env"
+            % ((name + " ") if name else "", o.get("key"), o.get("role"))
+            for o in overrides or [] if o.get("via") in ("jvm_sysprop", "overlay_file") and not values.get(o.get("role"))]
+
+
 def overlay_files(overrides, values: dict, project_dir) -> dict:
     """진입점 하나의 overlay_file overrides → {classpath 파일: 내용}. run-batch-job 실행기와 --probe-forms 가 함께 쓰는 규칙의 정본 (사전 점검 #9).
     원본(classpath 리소스)이 없으면 일부 키만 든 overlay 가 원본을 가리게 되므로 override_unverified: 로 거부한다. 원본은 ISO-8859-1 로 읽는다."""

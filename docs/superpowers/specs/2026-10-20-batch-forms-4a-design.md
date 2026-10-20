@@ -731,3 +731,15 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), Z = Gemini 슬롯(agy 10분 �
 | spec 위치 | 원문 | 정정 |
 |---|---|---|
 | §3·§5.1 `annotate` | `runtime`·`runtime_evidence`·`form`·`lifecycle`에 더해 `family`를 채운다 | `annotate`는 `family`를 batch-map에 쓰지 않는다. `family`는 `forms.FORMS`의 레지스트리 속성이다(REQ-594a: 기존 판정 골든 불변). `form="ext"`(3a/3b) 진입점에는 `runtime_unknown:` 같은 사유도 붙이지 않는다(REQ-594). trigger가 없거나 알 수 없는 `scheduled_method`는 F6c가 아니라 `form="unknown"` + `form_unknown:`이다. |
+
+### E-15. jar 일치 검사는 내용 다이제스트 (Task 11 리뷰 #2)
+
+| spec 위치 | 원문 | 정정 |
+|---|---|---|
+| §12 forms-probe `jar_sha256` | `runtime.json`의 jar 해시(바이트 sha256) | 필드 이름 `jar_sha256`은 그대로 두고 값은 `coverage_tools.jar_content_digest(jar)`다: zip 중앙 디렉터리의 (엔트리 이름, CRC32, 비압축 크기) 정렬 목록의 sha256이며 타임스탬프를 보지 않는다(Maven jar는 바이트 재현이 안 된다). `META-INF/maven/**/pom.properties`와 디렉터리 엔트리는 뺀다. zip이 아니면 바이트 sha256으로 대체한다. `--probe-forms`가 기록하고, `inspect-batch`(`artifact_sha256`)와 `run-batch-job`이 같은 함수로 비교한다. `run-batch-job`은 사전 검사에서 한 번, **패키징 뒤 `compose build` 전**에 한 번 더 확인한다(실제로 돌 jar가 프로브한 jar인지). |
+
+### E-16. 비밀 마스킹은 role + 값 + 키 패턴 (Task 11 리뷰 #3)
+
+| spec 위치 | 원문 | 정정 |
+|---|---|---|
+| §9.2·REQ-523a·REQ-524a 마스킹 | 키 이름이 password/passwd/secret/token인 값을 가린다 | 세 가지를 함께 쓴다. (1) 키 이름 패턴: `password\|passwd\|pwd\|secret\|token\|credential`. (2) role: batch-map override 중 `role=db_password`(또는 role 이름에 password/secret/token 포함)인 키는 이름과 무관하게 비밀 키이며, `-Dtest.batch.secret-keys`(JSON 배열)로 Java `BatchLauncher`에도 전달한다. (3) 값: `container_db.password` 리터럴은 출력 어디에 나와도 가리고(`register_secrets`, Java는 `-Dtest.batch.secret-values`), 이 두 sys prop도 로그에서 불투명 처리한다. 값이 비었거나 모르는 role의 `jvm_sysprop`·`overlay_file` override는 조용히 버리지 않고 `override_unverified:`로 사전 검사 exit 3이다. |

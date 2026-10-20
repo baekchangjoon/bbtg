@@ -5,7 +5,7 @@
 → 실행별 exec 머지 → 리포트 → 누수 검사. coverage_tools 의 함수를 재사용한다 (복제 금지).
 """
 from __future__ import annotations
-import argparse, json, os, re, secrets, shutil, sys
+import argparse, atexit, json, os, re, secrets, shutil, stat, sys
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -16,7 +16,7 @@ from common_lib.coverage_tools import (  # noqa: E402
     EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK, _ACTIVE, DRAIN_TIMEOUT, RUN_ID_RE,
     normalize_project_name, valid_run_id, parallelism_props, tag_props, package_command, prepare_run_dir, run_exec_files,
     tail_lines, kill_process_group, drain_after_kill, run_test_process, build_batch_sys_props, leak_check,
-    install_signal_cleanup, write_run_record, summarize_runs, merge_exec, run_step, validate_jvm_props)
+    install_signal_cleanup, write_run_record, summarize_runs, merge_exec, run_step, validate_jvm_props, register_secrets, SECRET_KEY_RX)
 from common_lib import config_sources, forms  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, artifact_sha256  # noqa: E402
 from common_lib.shared_sut import compose_config  # noqa: E402
@@ -46,6 +46,21 @@ def nonboot_maps(project_dir: Path) -> list:
             continue
         if m.get("kind") == "batch_job" and m.get("runtime") in ("spring", "plain") and m.get("generation") != "unsupported":
             out.append(m)
+    return out
+
+
+def corrupt_maps(project_dir: Path) -> list:
+    """읽을 수 없거나 JSON 이 깨진 batch-map 파일 이름 (#9) — nonboot_maps 가 조용히 건너뛰는 파일을 사전 검사가 드러낸다."""
+    out = []
+    d = project_dir / ".bbtg/artifacts/batch-map"
+    for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
+        if f.name == "index.json":
+            continue
+        try:
+            if not isinstance(json.loads(f.read_text(encoding="utf-8")), dict):
+                out.append(f.name)
+        except (OSError, ValueError):
+            out.append(f.name)
     return out
 
 
@@ -111,6 +126,15 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
     errs += [r for r in forms.scope_reasons(build, runtime.get("db_type") or "mysql") if r.split(":")[0] not in have]   # 문구 정본은 forms (#15)
     errs += ["%s: probe.verified != true — run-batch-job --probe-forms 뒤 inspect-batch --job %s 를 다시 실행하세요" % (m.get("name"), m.get("name"))
              for m in maps if (m.get("probe") or {}).get("required") and (m.get("probe") or {}).get("verified") is not True]
+    errs += ["batch-map 파일을 읽을 수 없습니다: %s — inspect-batch --job 을 다시 실행하세요" % n for n in corrupt_maps(project_dir)]
+    if any((m.get("probe") or {}).get("required") for m in maps):
+        pf = project_dir / PROBE_JSON
+        try:
+            ok = isinstance(json.loads(pf.read_text(encoding="utf-8")), dict) if pf.is_file() else False
+        except (OSError, ValueError):
+            ok = False
+        if not ok:
+            errs.append("forms-probe.json 이 없거나 깨졌습니다(probe.required 인 batch-map 이 있음) — run-batch-job --probe-forms 를 먼저 실행하세요")
     stale = probe_stale(project_dir)
     if stale:
         errs.append(stale)
@@ -124,7 +148,8 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
 
 
 def forms_sys_props(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list) -> tuple:
-    """비 Boot(F2) 실행용 sys props → (props, errors). Boot 프로젝트면 ([], [])."""
+    """비 Boot(F2) 실행용 sys props → (props, errors). Boot 프로젝트면 ([], []). 비밀 마스킹 등록(role + 값 + 키 패턴, spec §18)도 여기서 한다."""
+    register_secrets((), ())                                  # 이전 호출의 등록을 비운다
     runtime, maps = load_runtime(project_dir), nonboot_maps(project_dir)
     if runtime.get("runtime") not in ("spring", "plain") and not maps:
         return [], []
@@ -136,23 +161,65 @@ def forms_sys_props(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: l
             continue
         extra[k] = v
     values = role_values(runtime)
+    for m in maps:                                            # 값이 비었거나 모르는 role → fail closed (#4)
+        errs += config_sources.unresolved_overrides(m.get("overrides"), values, m.get("name") or "")
+    secret_keys = {o["key"] for m in maps for o in m.get("overrides") or []
+                   if o.get("key") and (o.get("role") == "db_password" or SECRET_KEY_RX.search(str(o.get("role") or "")) or SECRET_KEY_RX.search(o["key"]))}
+    secret_keys |= {k for k in extra if SECRET_KEY_RX.search(k)}
+    secret_values = {str(values["db_password"])} if values.get("db_password") else set()
+    secret_values |= {v for k, v in extra.items() if k in secret_keys and v}
+    register_secrets(secret_keys, secret_values)
     props = jvm_props_for(maps, values, extra)
-    errs += validate_jvm_props(props, "T%sAAAA0001" % run_id)
-    out = ["-Dtest.batch.jvm-props=%s" % json.dumps(props, ensure_ascii=False, sort_keys=True)]
+    errs += validate_jvm_props(props, "T%sAAAA0001" % run_id, secret_keys)
+    out = ["-Dtest.batch.jvm-props=%s" % json.dumps(props, ensure_ascii=False, sort_keys=True, separators=(",", ":"))]
+    if secret_keys:
+        out.append("-Dtest.batch.secret-keys=%s" % json.dumps(sorted(secret_keys), ensure_ascii=False, separators=(",", ":")))
+    if secret_values:
+        out.append("-Dtest.batch.secret-values=%s" % json.dumps(sorted(secret_values), ensure_ascii=False, separators=(",", ":")))
     try:
-        files = overlay_files_for(maps, values, project_dir)
-    except ValueError as e:                                   # override_unverified: 원본 리소스 없음 → 사전 검사 실패(exit 3) — 일부 키만 든 overlay 로 원본을 가리지 않는다
-        errs.append(str(e))
+        files = overlay_files_for(maps, values, project_dir) if not errs else {}
+    except ValueError as exc:                                 # override_unverified: 원본 리소스 없음 → 사전 검사 실패(exit 3) — 일부 키만 든 overlay 로 원본을 가리지 않는다
+        errs.append(str(exc))
         files = {}
     if files:
-        out += ["-Dtest.batch.overlay-dir=%s" % (cdir / "bbtg-overlay"), "-Dtest.batch.overlay-files=%s" % json.dumps(files, ensure_ascii=False, sort_keys=True)]
+        out += ["-Dtest.batch.overlay-dir=%s" % (cdir / "bbtg-overlay"),
+                "-Dtest.batch.overlay-files=%s" % json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":"))]
     return out, errs
+
+
+def _tid_rx(run_id: str):
+    return re.compile(r"^T%s[0-9A-Z]{4}\d{4}\Z" % re.escape(run_id))        # run_exec_files 와 같은 모양 — R1 이 R12 의 tid 를 자기 것으로 잡지 않는다
 
 
 def overlay_leaks(cdir: Path, run_id: str) -> list:
     d = cdir / "bbtg-overlay"
-    found = list(d.glob("T%s*" % run_id)) + list(d.glob("PROBE-*")) if d.is_dir() else []      # S-I15: 프로브 overlay 잔존도 누수
+    rx = _tid_rx(run_id)
+    found = [p for p in (sorted(d.iterdir()) if d.is_dir() else []) if rx.match(p.name) or p.name.startswith("PROBE-")]   # S-I15: 프로브 overlay 잔존도 누수
     return sorted(str(p) for p in found if p.is_dir())
+
+
+def _force_rmtree(path: Path) -> bool:
+    def _writable(func, p, _exc):
+        try:
+            os.chmod(os.path.dirname(p), stat.S_IRWXU)
+            os.chmod(p, stat.S_IRWXU)
+            func(p)
+        except OSError:
+            pass
+    shutil.rmtree(path, onerror=_writable)
+    return not path.exists()
+
+
+def sweep_overlays(cdir: Path, run_id: str) -> tuple:
+    """이 RUN_ID 의 per-tid overlay 디렉터리를 지운다 (모든 종료 경로 — 정상·타임아웃·시그널). 루트 bbtg-overlay/ 와 PROBE-*(프로브 소유)는 두고,
+    지우기 전에 본 잔존(누수 보고용)과 지우지 못한 것을 (found, failed) 로 돌려준다. 멱등."""
+    found = overlay_leaks(cdir, run_id)
+    rx = _tid_rx(run_id)
+    failed = []
+    for p in found:
+        if rx.match(Path(p).name) and not _force_rmtree(Path(p)):
+            failed.append(p)
+    return found, failed
 
 
 def record_leaks(run_dir: Path) -> list:
@@ -191,8 +258,9 @@ def main():
     if errs:
         for e in errs: print("❌ %s" % e)
         sys.exit(EXIT_PRECHECK)
-    install_signal_cleanup(run_id)
     cdir = compose_dir(a.docker_compose, project_dir)
+    install_signal_cleanup(run_id, extra_cleanup=lambda: sweep_overlays(cdir, run_id))     # 시그널 경로: 컨테이너 정리 뒤 overlay 도 (#1)
+    atexit.register(lambda: sweep_overlays(cdir, run_id))                                # 어떤 종료 경로에서도 마지막 안전망 (멱등)
     base = compose_cmd(a.docker_compose, project_name)
     run_dir = prepare_run_dir(project_dir / ".bbtg/artifacts/batch-runs" / run_id, a.launch)
     if a.launch:
@@ -245,6 +313,10 @@ def main():
         pk = package_command(build, load_runtime(project_dir).get("runtime") or "boot")
         print("  패키징: %s" % " ".join(pk))
         run_step(pk, project_dir, "패키징", env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
+    stale = probe_stale(project_dir)                                                             # 실제로 돌 jar(패키징 뒤)가 프로브한 jar 인지 compose build 전에 다시 확인 (#2, S-I5)
+    if stale:
+        print("❌ %s" % stale)
+        sys.exit(EXIT_PRECHECK)
     run_step(base + ["build", "batch"], project_dir, "batch 이미지 빌드")
     cmd = build_test_command(project_dir, invocation, a.test_classes, props)
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
@@ -252,6 +324,9 @@ def main():
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:
         print("❌ 테스트 타임아웃 (%ds) — 프로세스 그룹 종료, bbtg.run=%s 컨테이너 %d개 정리" % (a.test_timeout, run_id, len(leaked_on_timeout)))
+        found, failed = sweep_overlays(cdir, run_id)                                       # 정리 먼저, 그다음 보고 (#1)
+        if found or failed:
+            print("⚠️  overlay 디렉터리 %s 정리 (지우지 못한 것: %s) — 프로세스 그룹 kill 로 removeOverlay 가 돌지 못했습니다" % (found, failed))
         sys.exit(EXIT_TESTS)
     ran, failures, errors, skipped = parse_test_counts(out + err, project_dir, invocation)   # 4-튜플 (coverage_tools 계약)
     summary = summarize_runs(run_dir) if any(run_dir.glob("*.json")) else {"runs": 0}
@@ -273,9 +348,10 @@ def main():
                 print_summary(summary_cov, a.base_package)
             else:
                 print("❌ 커버리지 리포트 생성 실패 (classes 디렉터리 없음 또는 jacoco report 오류) — 커버리지 게이트를 통과로 보지 않습니다"); exit_code = EXIT_TESTS
-    ov_left, rec_left = overlay_leaks(cdir, run_id), record_leaks(run_dir)
+    ov_left, ov_failed = sweep_overlays(cdir, run_id)                                          # 정리 먼저(잔존 overlay 에는 테스트 DB 비밀번호가 있다), 그다음 보고
+    rec_left = record_leaks(run_dir)
     if ov_left or rec_left:
-        print("❌ 누수 검출: overlay 디렉터리 %s, leak 기록 %s — 테스트의 finally/@AfterEach 에서 BatchLauncher.removeOverlay 를 확인하세요" % (ov_left, rec_left))
+        print("❌ 누수 검출: overlay 디렉터리 %s(정리함, 지우지 못한 것 %s), leak 기록 %s — 테스트의 finally/@AfterEach 에서 BatchLauncher.removeOverlay 를 확인하세요" % (ov_left, ov_failed, rec_left))
         exit_code = EXIT_LEAK if exit_code == EXIT_OK else exit_code
     leaked = leak_check(run_id)
     if leaked:

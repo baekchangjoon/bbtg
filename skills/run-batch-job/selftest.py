@@ -320,6 +320,34 @@ else:
     _lrec = json.loads((_lruns / "T8.json").read_text(encoding="utf-8")) if (_lruns / "T8.json").exists() else {}
     check("REQ-524a: overlay 삭제 실패 → false + run record leak:true (Review Focus 3)", ("REMOVED=false" in _rm8.stdout, _lrec.get("leak"), _lrec.get("state")), (True, True, "LEAK"))
     shutil.rmtree(_ov, ignore_errors=True)
+    # ─── 4a fix round 1: 엄격 JSON·비밀 값/키·forced·루트 유지 (#3, #7, #8) ───
+    check("REQ-523a(#8): 값이 문자열이 아닌 jvm-props → 거부 (-Da=b 로 오파싱 금지)", "JSON" in (_dry({"test.batch.jvm-props": '{"a":1,"b":2}'}, "T9", "x") or ["ERR:"])[-1], True)
+    check("REQ-523a(#8): JSON 객체가 아닌 jvm-props → 거부 (빈 맵으로 통과 금지)", "JSON" in (_dry({"test.batch.jvm-props": "not json"}, "T9", "x") or ["ERR:"])[-1], True)
+    check("REQ-523a(#8): 구분자 오류 jvm-props → 거부", "JSON" in (_dry({"test.batch.jvm-props": '{"a" "b"}'}, "T9", "x") or ["ERR:"])[-1], True)
+    check("REQ-523a(#8): 빈 객체는 허용", [x for x in _dry({"test.batch.jvm-props": "{}", "test.batch.jacoco-opts": "-javaagent:/j.jar"}, "T9", "x") if x.startswith("JAVA_TOOL_OPTIONS=")], ["JAVA_TOOL_OPTIONS=-javaagent:/j.jar"])
+    for _k in ("db.pass", "datasource.pwd", "db.credential"):
+        _e = _dry({"test.batch.jvm-props": json.dumps({_k: "bad value9"}), "test.batch.secret-keys": json.dumps([_k])}, "T9", "x")
+        check("REQ-523a(#3): 비밀 키 목록의 %s 값은 거부 메시지에 없다" % _k, (_e[-1].startswith("ERR:"), "bad value9" in " ".join(_e), _k + "=***" in _e[-1]), (True, False, True))
+    _e2 = _dry({"test.batch.jvm-props": json.dumps({"datasource.pwd": "bad value9"})}, "T9", "x")
+    check("REQ-523a(#3): 키 패턴(pwd)만으로도 거부 메시지에서 가린다", "bad value9" in " ".join(_e2), False)
+    _sec_runs = Path(tempfile.mkdtemp())
+    subprocess.run([JAVA, "-Dtest.batch.launch-argv=" + json.dumps([JAVA, "-cp", str(_cls), "SecretMain"]), "-Dtest.batch.run-dir=" + str(_sec_runs),
+                    '-Dtest.batch.secret-values=["plainpw9"]', "-cp", str(_cls), "BatchLauncher", "--launch", "T6", "60", "--db.pass=plainpw9"], capture_output=True, text=True, timeout=60)
+    _sec_rec = json.loads((_sec_runs / "T6.json").read_text(encoding="utf-8")) if (_sec_runs / "T6.json").exists() else {}
+    check("REQ-523a(#3): container_db.password 리터럴은 키 이름과 무관하게 run record args 에서 가린다", _sec_rec.get("args"), ["--db.pass=***"])
+    _fr = Path(tempfile.mkdtemp())
+    subprocess.run([JAVA, "-Dtest.run.id=R1", "-Dtest.batch.launch-argv=" + slow_argv, "-Dtest.batch.docker-bin=" + _fake, "-Dtest.batch.run-dir=" + str(_fr),
+                    "-cp", str(_cls), "BatchLauncher", "--launch", "T11", "1"], capture_output=True, text=True, timeout=60)
+    _frec = json.loads((_fr / "T11.json").read_text(encoding="utf-8")) if (_fr / "T11.json").exists() else {}
+    check("REQ-524a(#7): 타임아웃 기록은 forced:true, leak:false", (_frec.get("state"), _frec.get("forced"), _frec.get("leak")), ("TIMEOUT", True, False))
+    _ok_rec = json.loads((_runs / "T1.json").read_text(encoding="utf-8")) if (_runs / "T1.json").exists() else {}
+    check("REQ-524a(#7): 정상 종료 기록은 forced:false, leak:false", (_ok_rec.get("forced"), _ok_rec.get("leak")), (False, False))
+    _ov2 = Path(tempfile.mkdtemp())
+    _ovp2 = {"test.batch.overlay-dir": str(_ov2), "test.batch.overlay-files": json.dumps({"a.properties": "k=v\n"})}
+    subprocess.run([JAVA] + ["-D%s=%s" % kv for kv in _ovp2.items()] + ["-cp", str(_cls), "BatchLauncher", "--overlay", "T12", "a.properties"], capture_output=True, text=True, timeout=60)
+    subprocess.run([JAVA] + ["-D%s=%s" % kv for kv in _ovp2.items()] + ["-cp", str(_cls), "BatchLauncher", "--remove-overlay", "T12"], capture_output=True, text=True, timeout=60)
+    check("REQ-524a(#7): removeOverlay 는 tid 디렉터리만 지우고 루트 bbtg-overlay 는 남긴다", (_ov2.is_dir(), (_ov2 / "T12").exists()), (True, False))
+    shutil.rmtree(_ov2, ignore_errors=True)
     # REQ-026: exec 머지 (JaCoCo agent/cli 가 로컬 캐시에 있을 때만)
     ver = find_jacoco_common_version(); agent = find_jacoco_jar("org.jacoco.agent", ver); cli = find_jacoco_jar("org.jacoco.cli", ver)
     if not (agent and cli):
@@ -448,6 +476,172 @@ check("REQ-524a: 원본 리소스 없음 → override_unverified 사전 검사 �
       [e.split(":")[0] for e in rbj.forms_sys_props(_fp, _fp / "docker", "R1", [])[1]], ["override_unverified"])
 _q = rbj.build_test_command(Path("."), {"mode": "raw", "raw_cmd": "mvn test"}, "", ['-Dtest.batch.overlay-files={"a":"x.password=s3 cr3t it\'s"}', "-Dk=v"])
 check("REQ-523a: shlex 인용된 overlay-files(공백·작은따옴표 포함) 도 redact_text 에서 전체 불투명", ("s3 cr3t" in rbj.redact_text(_q[-1]), "cr3t" in rbj.redact_text(_q[-1]), "-Dk=v" in rbj.redact_text(_q[-1])), (False, False, True))
+
+
+# ─── 4a fix round 1 (리뷰 #1~#9) ───
+import zipfile as _zf
+from common_lib.coverage_tools import jar_content_digest as _jcd, validate_jvm_props as _vjp, redact_text as _rt, redact_sys_props as _rsp
+
+
+def _mkzip(path, entries, date=(2024, 1, 1, 0, 0, 0)):
+    with _zf.ZipFile(path, "w") as z:
+        for n, b in entries.items():
+            z.writestr(_zf.ZipInfo(n, date_time=date), b)
+    return path
+
+
+_zd = Path(tempfile.mkdtemp())
+_A = {"a/Main.class": b"\xca\xfe v1", "META-INF/MANIFEST.MF": b"Manifest-Version: 1.0\n", "META-INF/maven/g/a/pom.properties": b"#Mon Jan 01 00:00:00 UTC 2024\nversion=1\n"}
+_za = _mkzip(_zd / "a.jar", _A)
+_zb = _mkzip(_zd / "b.jar", {**_A, "META-INF/maven/g/a/pom.properties": b"#Tue Feb 02 00:00:00 UTC 2030\nversion=1\n"}, (2031, 5, 5, 5, 5, 4))
+_zc = _mkzip(_zd / "c.jar", {**_A, "a/Main.class": b"\xca\xfe v2"})
+check("REQ-525d(#2): 같은 내용·다른 타임스탬프 jar → 같은 내용 다이제스트", _jcd(_za) == _jcd(_zb) and len(_jcd(_za)) == 64, True)
+check("REQ-525d(#2): 클래스가 바뀐 jar → 다른 다이제스트", _jcd(_za) != _jcd(_zc), True)
+_zn = _mkzip(_zd / "n.jar", {**_A, "a/Extra.class": b"x"})
+check("REQ-525d(#2): 엔트리가 늘면 다른 다이제스트", _jcd(_za) != _jcd(_zn), True)
+(_zd / "raw.jar").write_bytes(b"not a zip")
+check("REQ-525d(#2): zip 이 아니면 원본 바이트 sha256 으로 대체", _jcd(_zd / "raw.jar"), __import__("hashlib").sha256(b"not a zip").hexdigest())
+check("REQ-525d(#2): 없는 파일 → None", _jcd(_zd / "none.jar"), None)
+
+_YML2 = _YML
+_SAND2 = _SAND
+
+
+def _mk_proj(jar_entries=None, verified=True, overrides=None, container_db=True, probe_file=True, extra_map=None):
+    p = Path(tempfile.mkdtemp())
+    for sub in (".bbtg/artifacts/test-env", ".bbtg/artifacts/batch-map", "docker", "target", "src/main/resources"):
+        (p / sub).mkdir(parents=True)
+    (p / "pom.xml").write_text("<project></project>", encoding="utf-8")
+    _mkzip(p / "target/app.jar", jar_entries or _A)
+    rt = {"runtime": "spring", "jar": "target/app.jar", "db_type": "mysql"}
+    if container_db:
+        rt["container_db"] = {"url": "jdbc:mysql://db:3306/plaindb", "user": "plain_user", "password": "plain_pass"}
+    (p / ".bbtg/artifacts/test-env/runtime.json").write_text(json.dumps(rt), encoding="utf-8")
+    if probe_file:
+        (p / ".bbtg/artifacts/test-env/forms-probe.json").write_text(json.dumps({"jar_sha256": _jcd(p / "target/app.jar"), "resources": {}, "entries": {}}), encoding="utf-8")
+    (p / ".bbtg/artifacts/batch-map/settle.json").write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "overrides": overrides or [],
+                                                                          "probe": {"required": True, "verified": verified}}), encoding="utf-8")
+    if extra_map is not None:
+        (p / ".bbtg/artifacts/batch-map/broken.json").write_text(extra_map, encoding="utf-8")
+    (p / "docker/docker-compose.yml").write_text(_YML2, encoding="utf-8")
+    return p
+
+
+_sandf = Path(tempfile.mkdtemp()) / "sand.json"
+_sandf.write_text(json.dumps({"services": {"batch": {"profiles": ["batch"], "environment": {"JAVA_TOOL_OPTIONS": "${JAVA_TOOL_OPTIONS:-}"}, "networks": {"bbtg-sandbox": None}}},
+                              "networks": {"bbtg-sandbox": {"internal": True}}}), encoding="utf-8")
+
+
+def _pre2(proj, build="maven"):
+    os.environ["FAKE_COMPOSE_JSON"] = str(_sandf)
+    try:
+        return rbj.forms_precheck(proj, proj / "docker/docker-compose.yml", build, docker_cmd=(_fake,))
+    finally:
+        os.environ.pop("FAKE_COMPOSE_JSON", None)
+
+
+check("REQ-525d(#2): 같은 내용으로 재패키징된 jar(타임스탬프만 다름) 는 사전 검사를 통과", _pre2(_mk_proj()), [])
+_pj = _mk_proj()
+_mkzip(_pj / "target/app.jar", _A, (2035, 1, 1, 1, 1, 2))
+check("REQ-525d(#2): 재패키징(타임스탬프만 변경) 후에도 probe_stale 은 빈 문자열", rbj.probe_stale(_pj), "")
+_mkzip(_pj / "target/app.jar", {**_A, "a/Main.class": b"changed"})
+check("REQ-525d(#2): 클래스가 바뀌면 probe_stale 사유", "sha256 불일치" in rbj.probe_stale(_pj), True)
+# #9 — 프로브 결과·batch-map 이 없거나 깨지면 fail closed
+check("REQ-525d(#9): probe.required 인 map 이 있는데 forms-probe.json 이 없으면 오류", any("forms-probe.json" in e for e in _pre2(_mk_proj(probe_file=False))), True)
+_pc = _mk_proj()
+(_pc / ".bbtg/artifacts/test-env/forms-probe.json").write_text("{not json", encoding="utf-8")
+check("REQ-525d(#9): forms-probe.json 이 깨졌으면 오류", any("forms-probe.json" in e for e in _pre2(_pc)), True)
+check("REQ-525d(#9): 깨진 batch-map 파일이 있으면 오류", any("broken.json" in e for e in _pre2(_mk_proj(extra_map="{oops"))), True)
+
+# #4 — 값이 비었거나 알 수 없는 role 은 fail closed
+_ovr = [{"key": "batch.db.url", "via": "jvm_sysprop", "role": "db_url", "source": {"kind": "property_source"}}]
+_pnc = _mk_proj(overrides=_ovr, container_db=False)
+check("REQ-521a(#4): container_db 없음 → override_unverified: (조용히 버리지 않는다)", [e.split(":")[0] for e in rbj.forms_sys_props(_pnc, _pnc / "docker", "R1", [])[1]], ["override_unverified"])
+_pe = _mk_proj(overrides=_ovr)
+(_pe / ".bbtg/artifacts/test-env/runtime.json").write_text(json.dumps({"runtime": "spring", "container_db": {"url": "", "user": "u", "password": ""}}), encoding="utf-8")
+check("REQ-521a(#4): 빈 문자열 url → override_unverified:", [e.split(":")[0] for e in rbj.forms_sys_props(_pe, _pe / "docker", "R1", [])[1]], ["override_unverified"])
+_pw = _mk_proj(overrides=[{"key": "x.y", "via": "jvm_sysprop", "role": "weird", "source": {}}])
+check("REQ-521a(#4): 알 수 없는 role → override_unverified:", [e.split(":")[0] for e in rbj.forms_sys_props(_pw, _pw / "docker", "R1", [])[1]], ["override_unverified"])
+_po = _mk_proj(overrides=[{"key": "legacy.db.url", "via": "overlay_file", "role": "db_url", "source": {"kind": "classpath_file", "file": "l.properties"}}], container_db=False)
+(_po / "src/main/resources/l.properties").write_text("legacy.db.url=x\n", encoding="utf-8")
+check("REQ-524a(#4): overlay_file 의 빈 role 값도 override_unverified:", [e.split(":")[0] for e in rbj.forms_sys_props(_po, _po / "docker", "R1", [])[1]], ["override_unverified"])
+check("REQ-521a(#4): 이상 없으면 오류 없음", rbj.forms_sys_props(_mk_proj(overrides=_ovr), Path("/x"), "R1", [])[1], [])
+
+# #3 — 마스킹은 role + 값 + 키 패턴
+_sk = [{"key": "db.pass", "via": "jvm_sysprop", "role": "db_password", "source": {"kind": "property_source"}},
+       {"key": "datasource.pwd", "via": "jvm_sysprop", "role": "other_secret", "source": {"kind": "property_source"}},
+       {"key": "db.credential", "via": "jvm_sysprop", "role": "db_user", "source": {"kind": "property_source"}}]
+_ps = _mk_proj(overrides=_sk)
+_pp, _pe3 = rbj.forms_sys_props(_ps, _ps / "docker", "R1", [])
+_ppd = {p.split("=", 1)[0]: p.split("=", 1)[1] for p in _pp}
+check("REQ-523a(#3): secret-keys 에 role=db_password 키와 키 패턴 키가 든다", sorted(json.loads(_ppd.get("-Dtest.batch.secret-keys", "[]"))), ["datasource.pwd", "db.credential", "db.pass"])
+check("REQ-523a(#3): role=db_password 키(db.pass) 가 secret-keys 에 있다", "db.pass" in json.loads(_ppd.get("-Dtest.batch.secret-keys", "[]")), True)
+check("REQ-523a(#3): container_db.password 리터럴이 secret-values 에 있다", json.loads(_ppd.get("-Dtest.batch.secret-values", "[]")), ["plain_pass"])
+_line = "-Ddb.pass=plain_pass -Ddatasource.pwd=abc12 -Ddb.credential=xyz78 -Dother=plain_pass-suffix"
+check("REQ-523a(#3): db.pass(role)·datasource.pwd·db.credential(키 패턴) 값 마스킹", _rt("Picked up JAVA_TOOL_OPTIONS: " + _line),
+      "Picked up JAVA_TOOL_OPTIONS: -Ddb.pass=*** -Ddatasource.pwd=*** -Ddb.credential=*** -Dother=***-suffix")
+check("REQ-523a(#3): argv 토큰의 비밀 리터럴도 어디서든 가린다", _rsp(["mvn", "-Dfoo=plain_pass", "-Dtest.batch.secret-values=[\"plain_pass\"]"]), ["mvn", "-Dfoo=***", "-Dtest.batch.secret-values=***"])
+check("REQ-523a(#3): 거부 메시지도 secret_keys 인 키 값은 가린다", _vjp({"db.pass": "a b"}, "T", ["db.pass"]), ["JAVA_TOOL_OPTIONS 값 허용 문자 밖: db.pass=***"])
+check("REQ-523a(#3): 키 패턴 pwd/credential 도 거부 메시지에서 가린다", _vjp({"x.pwd": "a b", "x.credential": "c d"}, "T"), ["JAVA_TOOL_OPTIONS 값 허용 문자 밖: x.pwd=***", "JAVA_TOOL_OPTIONS 값 허용 문자 밖: x.credential=***"])
+rbj.forms_sys_props(Path(tempfile.mkdtemp()), Path("/x"), "R1", [])         # Boot 프로젝트 호출은 등록을 비운다
+check("REQ-523a(#3): Boot 프로젝트 호출이 이전 등록 리터럴을 지운다", _rt("v=plain_pass"), "v=plain_pass")
+
+# #5 — 인용 없이 박힌 overlay-files 도 공백 뒤까지 전체를 가린다
+_oj = json.dumps({"legacy-db.properties": "# c\nlegacy.db.password=plain_pass2\n"})
+check("REQ-523a(#5): 따옴표 없는 overlay-files (공백 포함 JSON) 전체 불투명 + 뒤의 -D 는 유지",
+      _rt("x -Dtest.batch.overlay-files=" + _oj.replace(":", ": ") + " -Dk=v"), "x -Dtest.batch.overlay-files=*** -Dk=v")
+_pk = _mk_proj(overrides=_ovr)
+_pk2 = rbj.forms_sys_props(_pk, _pk / "docker", "R1", [])[0]
+check("REQ-523a(#5): jvm-props JSON 은 공백 없는 구분자", [x for x in _pk2 if x.startswith("-Dtest.batch.jvm-props=")][0].count(", ") + [x for x in _pk2 if x.startswith("-Dtest.batch.jvm-props=")][0].count('": '), 0)
+
+# #6 — overlay_leaks 는 RUN_ID 를 정확히 고정, PROBE-* 포함 (#7)
+_cd2 = Path(tempfile.mkdtemp())
+for _n in ("TR1AAAA0001", "TR12AAAA0001", "TR1AAAA0001x", "PROBE-abc-1"):
+    (_cd2 / "bbtg-overlay" / _n).mkdir(parents=True)
+check("REQ-595a(#6): overlay_leaks 는 RUN_ID R1 의 정확한 tid 디렉터리와 PROBE-* 만 (R12·접미사 제외)",
+      sorted(Path(x).name for x in rbj.overlay_leaks(_cd2, "R1")), ["PROBE-abc-1", "TR1AAAA0001"])
+
+# #1 — 정리: 이 RUN_ID 의 tid 디렉터리만 지우고 루트·PROBE-*·다른 RUN_ID 는 둔다
+_found, _failed = rbj.sweep_overlays(_cd2, "R1")
+check("REQ-595a(#1): sweep_overlays 는 지우기 전 발견 목록을 돌려주고 tid 디렉터리만 지운다",
+      (sorted(Path(x).name for x in _found), _failed, sorted(p.name for p in (_cd2 / "bbtg-overlay").iterdir())), (["PROBE-abc-1", "TR1AAAA0001"], [], ["PROBE-abc-1", "TR12AAAA0001", "TR1AAAA0001x"]))
+check("REQ-595a(#1): 루트 bbtg-overlay 는 유지", (_cd2 / "bbtg-overlay").is_dir(), True)
+
+# main() 연결 — 가짜 docker/mvn 으로 run-batch-job 전체 경로 (#1, #2, #7)
+_mbin = Path(tempfile.mkdtemp())
+(_mbin / "docker").symlink_to(_fake)
+(_mbin / "mvn").write_text("#!/bin/sh\nprintf 'repackaged' > target/app.jar\n", encoding="utf-8")
+(_mbin / "mvn").chmod(0o755)
+_OKCMD = "echo 'Tests run: 1, Failures: 0, Errors: 0, Skipped: 0'"
+
+
+def _main(proj, *extra, timeout=90):
+    log = Path(tempfile.mkdtemp()) / "docker.log"
+    env = dict(os.environ, PATH=str(_mbin) + os.pathsep + os.environ["PATH"], FAKE_COMPOSE_JSON=str(_sandf), FAKE_DOCKER_LOG=str(log))
+    r = subprocess.run([sys.executable, str(_SKILL / "cli.py"), "--project-dir", str(proj), "--docker-compose", "docker/docker-compose.yml", "--run-id", "R9",
+                        "--no-coverage", "--base-package", "x"] + list(extra), capture_output=True, text=True, env=env, timeout=timeout)
+    return r, (log.read_text(encoding="utf-8") if log.exists() else "")
+
+
+_mp = _mk_proj(verified=None)
+_r, _l = _main(_mp, "--test-cmd", _OKCMD, "--skip-package")
+check("REQ-525d(#7): main() 이 forms_precheck 를 부른다 — verified 아님 → exit 3, 인프라 기동 전", (_r.returncode, "probe.verified != true" in _r.stdout, " up " in _l), (3, True, False))
+_mp = _mk_proj()
+_ovd = _mp / "docker/bbtg-overlay"
+(_ovd / "TR9AAAA0001").mkdir(parents=True)
+(_ovd / "TR9AAAA0001/legacy-db.properties").write_text("secret\n", encoding="utf-8")
+(_ovd / "TR99AAAA0001").mkdir()
+_r, _l = _main(_mp, "--test-cmd", _OKCMD, "--skip-package")
+check("REQ-595a(#7): main() 정상 경로 — 남은 overlay 는 누수로 보고(exit 4)한 뒤 정리, 다른 RUN_ID 와 루트는 유지",
+      (_r.returncode, "누수 검출" in _r.stdout and "TR9AAAA0001" in _r.stdout, (_ovd / "TR9AAAA0001").exists(), (_ovd / "TR99AAAA0001").exists(), _ovd.is_dir()), (4, True, False, True, True))
+_mp = _mk_proj()
+_ovd = _mp / "docker/bbtg-overlay"
+(_ovd / "TR9AAAA0002").mkdir(parents=True)
+_r, _l = _main(_mp, "--test-cmd", "sleep 30 #", "--skip-package", "--test-timeout", "2")
+check("REQ-595a(#1): main() 타임아웃 경로에서도 overlay 정리·보고 (exit 1 유지)", (_r.returncode, "테스트 타임아웃" in _r.stdout, (_ovd / "TR9AAAA0002").exists(), "TR9AAAA0002" in _r.stdout, _ovd.is_dir()), (1, True, False, True, True))
+_mp = _mk_proj()
+_r, _l = _main(_mp, "--test-cmd", _OKCMD)
+check("REQ-525d(#2): 패키징이 jar 내용을 바꾸면 compose build 전에 거부 (exit 3)", (_r.returncode, "sha256 불일치" in _r.stdout, " build " in _l), (3, True, False))
 
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:

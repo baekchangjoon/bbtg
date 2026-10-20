@@ -2259,6 +2259,31 @@ check("REQ-525d: forms-probe.json 이 깨졌으면 {}", _cli._load_probe(_probe_
 check("REQ-525d: forms-probe.json 이 없으면 {}", _cli._load_probe(_probe_app()), {})
 
 
+# 내용 다이제스트 (fix round 1 #2): 타임스탬프만 다른 재빌드는 stale 이 아니고, 클래스가 바뀌면 stale 이다
+import io as _io, zipfile as _zipfile  # noqa: E402
+from common_lib.coverage_tools import jar_content_digest as _jcd  # noqa: E402
+
+
+def _zip_bytes(entries: dict, date=(2024, 1, 1, 0, 0, 0)) -> bytes:
+    buf = _io.BytesIO()
+    with _zipfile.ZipFile(buf, "w") as z:
+        for n, b in entries.items():
+            z.writestr(_zipfile.ZipInfo(n, date_time=date), b)
+    return buf.getvalue()
+
+
+_Z1 = _zip_bytes({"a/Main.class": b"v1", "META-INF/MANIFEST.MF": b"m"})
+_zroot = _probe_app(jar_bytes=_Z1, probe={"entries": {"A": {"verified": True}}})
+_zdig = _jcd(_zroot / "app.jar")
+(_zroot / ".bbtg/artifacts/test-env/forms-probe.json").write_text(_json.dumps({"jar_sha256": _zdig, "entries": {"A": {"verified": True}}}), encoding="utf-8")
+check("REQ-525d(#2): 프로브가 기록한 내용 다이제스트와 같으면 stale 아님", _probe_run(_zroot)["probe"]["verified"], True)
+(_zroot / "app.jar").write_bytes(_zip_bytes({"a/Main.class": b"v1", "META-INF/MANIFEST.MF": b"m"}, (2033, 3, 3, 3, 3, 2)))
+check("REQ-525d(#2): 타임스탬프만 다른 재빌드 → stale 아님", _probe_run(_zroot)["probe"]["verified"], True)
+(_zroot / "app.jar").write_bytes(_zip_bytes({"a/Main.class": b"v2", "META-INF/MANIFEST.MF": b"m"}))
+_zr = _probe_run(_zroot)
+check("REQ-525d(#2): 클래스 내용이 바뀌면 stale → verified False + 사유", (_zr["probe"]["verified"], any("jar changed since forms-probe" in r for r in _zr.get("generation_reasons", []))), (False, True))
+
+
 # ─── 4a F2 탐지 (REQ-510, 503, 504, 521, 525d, 540c, 541a, 594) ───
 _pl = _copy_fx(_FX_PLAIN)
 _rc, _settle, _e = _ib("--path", str(_pl), "--job", "settle", "--no-save")

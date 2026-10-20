@@ -550,38 +550,65 @@ def build_sys_props(server_url: str, db_url: str, db_user: str, db_password: str
     return props
 
 
-_SECRET_KEY = r"-D[^=\s]*(?:password|passwd|secret|token)[^=\s]*="
-_SECRET_TOKEN = re.compile(r"^(" + _SECRET_KEY + r").*$", re.I | re.S)     # argv 토큰 자체가 -D 프로퍼티: 값 전체(공백 포함)
-_SECRET_EMBEDDED = re.compile(r"(" + _SECRET_KEY + r")[^\s'\"]*", re.I)       # 문자열 내부(bash -c 등): 다음 공백/따옴표 전까지
-_SECRET_QUOTED = re.compile(r"'(" + _SECRET_KEY + r")[^']*'", re.I)            # shlex.quote 된 '-Dk=v w' — 따옴표 안 값 전체(공백 포함)
+_SECRET_WORDS = r"password|passwd|pwd|secret|token|credential"                    # 키 이름 패턴 — role/값 마스킹(register_secrets)과 합쳐 쓴다 (spec §18 정오표: role + 값 + 키 패턴)
 _SECRET_QUERY = re.compile(r"((?:[?&;]|(?<![\w.\-]))(?:password|passwd|pwd|secret|token)=)[^&;\s'\"]*", re.I)   # URL 쿼리 password=/pwd=, 로그의 맨 password=/token=
 _SECRET_AUTHORITY = re.compile(r"(://[^/\s:@'\"]+:)[^@\s/'\"]+@")              # scheme://user:pass@host
-_SECRET_JSON = re.compile(r'("[^"\\]*(?:password|passwd|secret|token)[^"\\]*"\s*:\s*")((?:[^"\\]|\\.)*)(")', re.I)   # jvm-props JSON 의 비밀 키 값
-_OPAQUE_PROPS = ("-Dtest.batch.overlay-files=",)                                                                     # overlay 파일 내용은 로그에 남기지 않는다
-_OPAQUE_QUOTED = re.compile(r"'(-Dtest\.batch\.overlay-files=)(?:[^']|'\"'\"')*'")                                     # shlex.quote 된 형태 — 값 안의 공백·작은따옴표까지 전체
-_OPAQUE_EMBEDDED = re.compile(r"(-Dtest\.batch\.overlay-files=)('[^']*'|\S+)")
+_OPAQUE_PROPS = ("-Dtest.batch.overlay-files=", "-Dtest.batch.secret-values=")   # overlay 파일 내용·비밀 리터럴 목록은 로그에 남기지 않는다
+_OPAQUE_QUOTED = re.compile(r"'(-Dtest\.batch\.(?:overlay-files|secret-values)=)(?:[^']|'\"'\"')*'")      # shlex.quote 된 형태 — 값 안의 공백·작은따옴표까지 전체
+_OPAQUE_EMBEDDED = re.compile(r"(-Dtest\.batch\.(?:overlay-files|secret-values)=)(?:\*\*\*|'[^']*'|.*?(?=\s'?-D|$))", re.M)   # 따옴표 없이 박힌 JSON — 공백이 있어도 다음 -D 나 줄 끝까지
+
+_EXTRA = {"keys": (), "values": ()}
+_RX: dict = {}
+
+
+def _rebuild_secret_regexes() -> None:
+    alt = "|".join(re.escape(k) for k in sorted(_EXTRA["keys"], key=len, reverse=True))
+    key_src = r"[^=\s]*(?:%s)[^=\s]*" % _SECRET_WORDS + (r"|%s" % alt if alt else "")
+    json_src = r'[^"\\]*(?:%s)[^"\\]*' % _SECRET_WORDS + (r"|%s" % alt if alt else "")
+    prefix = r"-D(?:%s)=" % key_src
+    _RX["token"] = re.compile(r"^(" + prefix + r").*$", re.I | re.S)             # argv 토큰 자체가 -D 프로퍼티: 값 전체(공백 포함)
+    _RX["embedded"] = re.compile(r"(" + prefix + r")[^\s'\"]*", re.I)          # 문자열 내부(bash -c 등): 다음 공백/따옴표 전까지
+    _RX["quoted"] = re.compile(r"'(" + prefix + r")[^']*'", re.I)               # shlex.quote 된 '-Dk=v w' — 따옴표 안 값 전체(공백 포함)
+    _RX["json"] = re.compile(r'("(?:' + json_src + r')"\s*:\s*")((?:[^"\\]|\\.)*)(")', re.I)   # jvm-props JSON 의 비밀 키 값
+
+
+def register_secrets(keys=(), values=()) -> None:
+    """이 프로세스의 출력 마스킹에 (1) role=db_password 등 키 이름 패턴 밖의 비밀 키, (2) container_db.password 같은 비밀 리터럴을 더한다. 호출마다 교체(누적 아님)."""
+    _EXTRA["keys"] = tuple(sorted({k for k in keys if k}))
+    _EXTRA["values"] = tuple(sorted({v for v in values if v}, key=len, reverse=True))
+    _rebuild_secret_regexes()
+
+
+def _mask_literals(text: str) -> str:
+    for v in _EXTRA["values"]:
+        text = text.replace(v, "***")
+    return text
+
+
+_rebuild_secret_regexes()
 
 
 def redact_text(text: str) -> str:
-    """문자열 안의 비밀값을 ***로 가린다: 비밀번호/토큰류 -D 프로퍼티 값(따옴표로 감싼 값은 전체, 아니면 공백/따옴표 전까지),
-    URL 쿼리 `password=`/`pwd=` 값, `user:pass@` authority 의 비밀번호."""
+    """문자열 안의 비밀값을 ***로 가린다: 등록된 비밀 리터럴(어디서든), 비밀번호/토큰류·등록된 비밀 키의 -D 프로퍼티 값(따옴표로 감싼 값은 전체, 아니면 공백/따옴표 전까지),
+    jvm-props JSON 의 비밀 키 값, overlay-files 내용(전체), URL 쿼리 `password=`/`pwd=` 값, `user:pass@` authority 의 비밀번호."""
+    text = _mask_literals(text)
     text = _OPAQUE_QUOTED.sub(r"'\1***'", text)
     text = _OPAQUE_EMBEDDED.sub(r"\1***", text)
-    text = _SECRET_JSON.sub(r"\1***\3", text)
-    text = _SECRET_QUOTED.sub(r"'\1***'", text)
-    text = _SECRET_EMBEDDED.sub(r"\1***", text)
+    text = _RX["json"].sub(r"\1***\3", text)
+    text = _RX["quoted"].sub(r"'\1***'", text)
+    text = _RX["embedded"].sub(r"\1***", text)
     text = _SECRET_QUERY.sub(r"\1***", text)
     return _SECRET_AUTHORITY.sub(r"\1***@", text)
 
 
 def redact_sys_props(cmd: list) -> list:
-    """로그 출력용 사본: 비밀번호/토큰류 -D 값, jvm-props JSON 의 비밀 키 값, overlay 파일 내용(전체)을 *** 로 가린다. 실제 argv 는 바꾸지 않는다."""
+    """로그 출력용 사본: 비밀번호/토큰류 -D 값, jvm-props JSON 의 비밀 키 값, 등록된 비밀 리터럴, overlay 파일 내용(전체)을 *** 로 가린다. 실제 argv 는 바꾸지 않는다."""
     out = []
     for tok in cmd:
         if tok.startswith(_OPAQUE_PROPS):
             out.append(tok.split("=", 1)[0] + "=***")
-        elif _SECRET_TOKEN.match(tok):
-            out.append(_SECRET_TOKEN.sub(r"\1***", tok))
+        elif _RX["token"].match(tok):
+            out.append(_mask_literals(_RX["token"].sub(r"\1***", tok)))
         else:
             out.append(redact_text(tok))
     return out
@@ -866,19 +893,42 @@ EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK = 0, 1, 3, 4
 
 JVM_KEY_RX = re.compile(r"[A-Za-z0-9._-]+\Z")
 JVM_VALUE_RX = re.compile(r"[A-Za-z0-9._:/?&=%@+,-]+\Z")
-SECRET_KEY_RX = re.compile(r"(?i)password|passwd|secret|token")
+SECRET_KEY_RX = re.compile(r"(?i)" + _SECRET_WORDS)
 
 
-def validate_jvm_props(props: dict, sample_tid: str) -> list:
-    """JAVA_TOOL_OPTIONS -D 키·값 허용 문자 검사 (spec §9.2) — 공백 등은 JVM 이 옵션을 쪼갠다. 비밀 키의 값은 메시지에 넣지 않는다."""
+def validate_jvm_props(props: dict, sample_tid: str, secret_keys=()) -> list:
+    """JAVA_TOOL_OPTIONS -D 키·값 허용 문자 검사 (spec §9.2) — 공백 등은 JVM 이 옵션을 쪼갠다. 비밀 키(이름 패턴 또는 secret_keys)의 값은 메시지에 넣지 않는다."""
     errs = []
     for k, v in props.items():
         value = str(v).replace("${TID}", sample_tid)
         if not JVM_KEY_RX.match(k):
             errs.append("JAVA_TOOL_OPTIONS 키 허용 문자 밖: %r" % k)
         elif not JVM_VALUE_RX.match(value):
-            errs.append("JAVA_TOOL_OPTIONS 값 허용 문자 밖: %s=%s" % (k, "***" if SECRET_KEY_RX.search(k) else value))
+            errs.append("JAVA_TOOL_OPTIONS 값 허용 문자 밖: %s=%s" % (k, "***" if (SECRET_KEY_RX.search(k) or k in secret_keys) else value))
     return errs
+
+
+def jar_content_digest(path):
+    """jar 의 내용 다이제스트 — zip 중앙 디렉터리의 (엔트리 이름, CRC32, 비압축 크기) 정렬 목록의 sha256. 엔트리 타임스탬프는 보지 않는다(Maven jar 는 바이트 재현이 안 된다).
+    META-INF/maven/**/pom.properties 는 빌드 시각 주석이 들어갈 수 있어 뺀다. 디렉터리 엔트리도 뺀다. zip 이 아니면 파일 바이트의 sha256, 파일이 없으면 None.
+    forms-probe.json 의 `jar_sha256` 필드(이름은 유지)에 이 값을 기록하고, run-batch-job·inspect-batch 가 같은 함수로 비교한다(S-I5)."""
+    import hashlib
+    import zipfile
+    p = Path(path)
+    if not p.is_file():
+        return None
+    try:
+        with zipfile.ZipFile(p) as z:
+            rows = sorted((i.filename, i.CRC, i.file_size) for i in z.infolist()
+                          if not i.filename.endswith("/") and not re.match(r"META-INF/maven/.+/pom\.properties\Z", i.filename))
+    except (zipfile.BadZipFile, OSError):
+        try:
+            return hashlib.sha256(p.read_bytes()).hexdigest()
+        except OSError:
+            return None
+    return hashlib.sha256("".join("%s\t%d\t%d\n" % r for r in rows).encode("utf-8")).hexdigest()
+
+
 _ACTIVE = {"proc": None}                      # 실행 중인 테스트 프로세스 (시그널 시 프로세스 그룹째 종료)
 
 
