@@ -177,7 +177,7 @@ check("R10 Gradle: war 플러그인 없으면 jar 유지", d.detect_packaging(),
 # ---------------------------------------------------------------------------
 d = _detector({"pom.xml": _MAVEN_POM.replace(
     "<version>1.0.0-SNAPSHOT</version>", "<version>${revision}</version>")})
-check("R11 미해석 \${} version → artifact_file 없음(None)",
+check(r"R11 미해석 \${} version → artifact_file 없음(None)",
       d.detect_artifact_file(), None)
 _r11_project = d.analyze()["project"]
 check("R11 미해석 version이어도 final_name 등 기존 필드 유지",
@@ -662,6 +662,17 @@ finally:
 check("M2: 어댑터 선택 실패여도 dbjob 섹션(present true, libs [], 경고) + 격리 불가",
       (_dm2["dbjob"]["present"], _dm2["dbjob"]["libs"], any("unsupported_version" in w for w in _dm2["dbjob"]["warnings"]),
        _dm2["dbjob"]["compose_services"], _dm2["isolation"]["db_per_test"]["supported"]), (True, [], True, [], False))
+
+# 최종 리뷰 T12: 이 selftest 소스 자체가 잘못된 이스케이프(SyntaxWarning) 없이 컴파일된다
+import warnings as _warn  # noqa: E402
+with _warn.catch_warnings():
+    _warn.simplefilter("error")
+    try:
+        compile(Path(__file__).read_text(encoding="utf-8"), str(__file__), "exec"); _clean_compile = True
+    except SyntaxError:
+        _clean_compile = False
+check("T12: selftest 소스에 잘못된 이스케이프 없음 (경고=오류로 컴파일)", _clean_compile, True)
+
 
 def main():
     failed = [r for r in _results if not r[1]]

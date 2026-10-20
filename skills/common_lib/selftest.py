@@ -587,6 +587,7 @@ check("REQ-403a: 골든 입력 5종", sorted(_golden), ["batch_job.json", "messa
 
 # REQ-352·353·354d·344d: shared_sut (3a 공유 SUT 수명주기 추출)
 from common_lib import shared_sut as _ss  # noqa: E402
+import contextlib, io  # noqa: E402
 def _leak(names, registry_lines, suffixes):
     st = _ss.SharedState(); st.run_id = "ab12"; st.schema_base = "orderdb"; st.dialect = "mysql"; st.label_leaks = []
     st.registry = _tmp_registry(registry_lines)
@@ -596,6 +597,28 @@ check("REQ-353b: shr 발견(3a 불변)", "schema:orderdb_Tab12shr" in _leak(["or
 check("REQ-353c: 다른 run-id·접두 겹침 무시",
       _leak(["orderdb_Tzz99dbj", "orderdb_Tab12dbjx", "orderdb_Tzz99shr"], [], ("dbj", "shr")), [])
 check("REQ-353d: 레지스트리 잔존 DROP 대상", _ss.registered_schemas(_tmp_registry(["+orderdb_Tab12dbj"])), {"orderdb_Tab12dbj"})
+
+
+def _run_schema_case(db_user):
+    """create_run_schema 를 가짜 mysql(인자·stdin 을 로그에 남기고 exit 0)로 부른다 → (SystemExit 코드|None, 레지스트리, mysql 로그)."""
+    d = Path(_tf.mkdtemp(prefix="cl-rs-")); log = d / "mysql.log"
+    st = _ss.SharedState(); st.cwd = d; st.registry = _tmp_registry([])
+    st.mysql_cmd = [sys.executable, "-c", "import sys; open(%r, 'a').write(repr(sys.argv[1:]) + sys.stdin.read() + '\\n')" % str(log)]
+    code = None
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            _ss.create_run_schema(st, "orderdb_Tab12dbj", db_user, [])
+    except SystemExit as exc:
+        code = exc.code
+    return code, st.registry.read_text(encoding="utf-8"), (log.read_text(encoding="utf-8") if log.exists() else "")
+
+
+_rs_ok = _run_schema_case("app_user")
+check("shared_sut: 정상 db_user 는 기존 동작 그대로 (레지스트리 + → GRANT 'app_user'@'%')",
+      (_rs_ok[0], _rs_ok[1], "GRANT ALL ON `orderdb_Tab12dbj`.* TO 'app_user'@'%'" in _rs_ok[2]), (None, "+orderdb_Tab12dbj\n", True))
+for _bad_user in ("app'@'%'; DROP DATABASE x; --", "", "a b"):
+    _rs_bad = _run_schema_case(_bad_user)
+    check("shared_sut: GRANT 전 db_user 검증 [\\w.@-]+ — 위반 %r 은 exit 3, SQL·레지스트리 기록 없음" % _bad_user, _rs_bad, (3, "", ""))
 
 
 def _live_echo_case():

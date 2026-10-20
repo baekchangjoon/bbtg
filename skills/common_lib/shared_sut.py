@@ -360,7 +360,10 @@ def up_base_services(st: SharedState, present: list, label: str) -> None:
 
 
 def create_run_schema(st: SharedState, schema: str, db_user: str, ddl_files: list) -> None:
-    """run 스키마: 레지스트리 '+' → DROP/CREATE/GRANT → DDL 적용. 실패는 exit 3."""
+    """run 스키마: 레지스트리 '+' → DROP/CREATE/GRANT → DDL 적용. 실패는 exit 3.
+    db_user 는 GRANT 문자열 리터럴에 들어가므로 먼저 `[\\w.@-]+`(기동 프로브와 같은 규칙)로 검사한다 — 위반이면 아무것도 하지 않고 exit 3."""
+    if not re.fullmatch(r"[\w.@-]+", db_user or ""):
+        fail("앱 DB 사용자명이 없거나 허용되지 않는 문자가 있음: %r (허용 [\\w.@-]+)" % (db_user,))
     append_registry(st.registry, "+" + schema)                        # CREATE 보다 먼저 (REQ-130a 와 같은 규칙)
     p = _mysql(st.mysql_cmd, "DROP DATABASE IF EXISTS `%s`; CREATE DATABASE `%s`; GRANT ALL ON `%s`.* TO '%s'@'%%'"
                % (schema, schema, schema, db_user), st.cwd)
