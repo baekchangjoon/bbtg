@@ -1278,6 +1278,109 @@ FIXTURES["spring-batch-plain"] = {
 }
 
 
+# ─── 배치 실행 형태 4a: springboot-resident (F6a) — 구현 전 CLI 계약(--resident)으로 먼저 작성(red) ───
+_RP = "com.example.resident.loop."
+_R_LOOPS = [_RP + "HeartbeatRunner#run", _RP + "MetricsReporter#onReady", _RP + "OutboxPoller#start"]
+_R_CLEANUP = "com.example.resident.schedule.CleanupScheduler#purge"
+
+
+def _chk_r_list(output, fixture):            # REQ-501a, 502b, 505a, 513a·b
+    d = _extract_json(output) or {}
+    rows = {e["name"]: e for e in d.get("entry_points", [])}
+    errs = [] if sorted(rows) == sorted(_R_LOOPS + [_R_CLEANUP]) else ["entries: %s" % sorted(rows)]
+    for name in _R_LOOPS:
+        e = rows.get(name) or {}
+        if (e.get("runtime"), e.get("form"), e.get("kind"), e.get("lifecycle")) != ("boot", "F6a", "resident_loop", "resident"):
+            errs.append("%s: %s" % (name, {k: e.get(k) for k in ("runtime", "form", "kind", "lifecycle")}))
+    c = rows.get(_R_CLEANUP) or {}
+    if (c.get("form"), c.get("lifecycle"), c.get("kind")) != ("F6b", "resident", "scheduled_method"):
+        errs.append("cleanup: %s" % {k: c.get(k) for k in ("form", "lifecycle", "kind")})
+    index_path = Path(fixture["_project_dir"]) / ".bbtg/artifacts/batch-map/index.json"
+    kinds = (json.loads(index_path.read_text(encoding="utf-8")) if index_path.exists() else d).get("kinds") or {}
+    if kinds.get("resident_loop") != 3 or kinds.get("runner") != 0:
+        errs.append("kinds: %s" % kinds)
+    return errs
+
+
+def _chk_r_heartbeat(output, fixture):       # REQ-513a·d·e, 542c
+    d = _extract_json(output) or {}
+    e = []
+    if _l_dig(d, "observe", "target") != {"kind": "db_write", "table": "heartbeat", "access": "insert", "predicate": None}:
+        e.append("target: %s" % _l_dig(d, "observe", "target"))
+    if (_l_dig(d, "observe", "window_s"), _l_dig(d, "observe", "min_effects")) != (60, 1):
+        e.append("observe: %s" % d.get("observe"))
+    if (_l_dig(d, "loop", "hook"), _l_dig(d, "loop", "threading"), _l_dig(d, "loop", "period", "source", "key")) != ("runner", "threaded", "app.heartbeat.period-ms"):
+        e.append("loop: %s" % d.get("loop"))
+    if sorted(d.get("cohabitants_uncontrolled") or []) != [_RP + "MetricsReporter#onReady", _RP + "OutboxPoller#start"]:
+        e.append("uncontrolled: %s" % d.get("cohabitants_uncontrolled"))
+    cleanup = next((c for c in d.get("cohabitants") or [] if c.get("name") == _R_CLEANUP), {})
+    if (cleanup.get("controllable"), cleanup.get("disable_args")) != (True, ["--app.cleanup.cron=-"]):
+        e.append("cleanup cohabitant: %s" % cleanup)
+    if "--app.cleanup.cron=-" not in (_l_dig(d, "trigger", "overrides") or []):
+        e.append("trigger.overrides: %s" % _l_dig(d, "trigger", "overrides"))
+    if (d.get("file_stem"), d.get("pascal_name"), d.get("generation"), _l_dig(d, "isolation", "mode")) != ("heartbeat-runner-run", "HeartbeatRunnerRun", "supported", "db_per_test"):
+        e.append("stem/gen/iso: %s %s %s %s" % (d.get("file_stem"), d.get("pascal_name"), d.get("generation"), _l_dig(d, "isolation", "mode")))
+    return e
+
+
+def _chk_r_outbox(output, fixture):          # REQ-513e, 541a
+    d = _extract_json(output) or {}
+    e = []
+    if _l_dig(d, "observe", "target") != {"kind": "db_write", "table": "outbox", "access": "update", "predicate": "status = 'SENT'"}:
+        e.append("target: %s" % _l_dig(d, "observe", "target"))
+    if _l_dig(d, "effects", "url_properties") != ["partner.base-url"] or _l_dig(d, "external_isolation", "mode") != "url_prefix":
+        e.append("effects/external: %s %s" % (d.get("effects"), d.get("external_isolation")))
+    if (_l_dig(d, "loop", "hook"), _l_dig(d, "loop", "threading")) != ("post_construct", "threaded"):
+        e.append("loop: %s" % d.get("loop"))
+    return e
+
+
+def _chk_r_metrics(output, fixture):         # REQ-513a (Ready inline)
+    d = _extract_json(output) or {}
+    ok = (_l_dig(d, "loop", "hook"), _l_dig(d, "loop", "threading"), _l_dig(d, "observe", "target", "table"), d.get("generation")) == \
+        ("ready", "inline", "metrics_snapshot", "supported")
+    return [] if ok else ["metrics: %s %s %s" % (d.get("loop"), d.get("observe"), d.get("generation"))]
+
+
+def _chk_r_plan(output, fixture):            # REQ-505b (주기 키 → 주기 축소 케이스)
+    d = _extract_json(output) or {}
+    ids = sorted(tc["id"] for tc in d.get("test_cases", []))
+    return [] if ids == ["happyPath_run_observed", "periodShrink_run_twice"] else ["plan ids: %s" % ids]
+
+
+def _chk_r_depmap(output, fixture):          # REQ-505b
+    d = Path(fixture["_project_dir"]) / ".bbtg/artifacts/dependency-map"
+    files = sorted(d.glob("*.md"), key=lambda f: f.stat().st_mtime) if d.exists() else []
+    text = files[-1].read_text(encoding="utf-8") if files else ""
+    return [] if "[Resident]" in text and "[Table] HEARTBEAT" in text else ["dependency-map: %s" % text[:300]]
+
+
+def _chk_r_ctc_valid(output, fixture):       # REQ-552a (valid)
+    return [] if '"valid": true' in output else ["resident-valid 가 통과하지 않음: %s" % output[-400:]]
+
+
+def _chk_r_ctc_invalid(output, fixture):     # REQ-552a (invalid)
+    return [] if "[R-F1]" in output else ["R-F1 위반 미검출: %s" % output[-400:]]
+
+
+RESIDENT_PRE_CASES = [
+    {"id": "inspect-batch(resident-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_r_list},
+    {"id": "inspect-batch(resident-heartbeat)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--resident", _RP + "HeartbeatRunner#run"), "check": _chk_r_heartbeat},
+    {"id": "inspect-batch(resident-outbox)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--resident", _RP + "OutboxPoller#start"), "check": _chk_r_outbox},
+    {"id": "inspect-batch(resident-metrics)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--resident", _RP + "MetricsReporter#onReady"), "check": _chk_r_metrics},
+    {"id": "plan-tests(resident)", "cmd": lambda s, p, f: _SP(s, "plan-tests") + ["--entry-kind", "scheduled", "--batch-map", str(p / f["batch_map"]), "--output", str(p / ".bbtg/artifacts/test-plan")], "check": _chk_r_plan},
+    {"id": "dependency-map(resident)", "cmd": lambda s, p, f: _SP(s, "dependency-map") + ["--entry-kind", "scheduled", "--batch-map", str(p / f["batch_map"]), "--src-root", str(p / "src/main/java")], "check": _chk_r_depmap},
+    {"id": "check-test-code(resident-valid)", "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "scheduled", "--batch-map", str(p / f["batch_map"]), "--java-file", str(TESTS / "validate-fixtures/resident-valid/HeartbeatRunnerRunScheduledBlackBoxTest.java"), "--internal-package", "com.example.resident"], "check": _chk_r_ctc_valid},
+    {"id": "check-test-code(resident-invalid)", "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "scheduled", "--batch-map", str(p / f["batch_map"]), "--java-file", str(TESTS / "validate-fixtures/resident-invalid/BadResidentScheduledBlackBoxTest.java"), "--internal-package", "com.example.resident"], "check": _chk_r_ctc_invalid, "expect_exit_nonzero": True},
+]
+FIXTURES["springboot-resident"] = {
+    "build_system": "maven", "framework": "spring-boot (F6a resident loops)", "orm": "jdbc", "src_root": "src/main/java",
+    "base_package": "com.example.resident", "skills": [],
+    "batch_map": ".bbtg/artifacts/batch-map/heartbeat-runner-run.json", "entry_kind": "scheduled",
+    "pre_cases": RESIDENT_PRE_CASES, "extra_cases": [],
+}
+
+
 # ─────────────────────────────────────────────
 # 테스트 러너
 # ─────────────────────────────────────────────

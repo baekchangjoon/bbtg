@@ -1,0 +1,13 @@
+spring:
+  datasource:
+    url: jdbc:mysql://localhost:3306/residentdb?connectionTimeZone=UTC
+    username: resident_user
+    password: resident_pass
+app:
+  node-name: node-1
+  heartbeat:
+    period-ms: 120000      # 관측 창(60초)보다 길다 — 재정의 없이는 창 안에 2회가 불가능해 periodShrink 가 실패할 수 있다 (S-I3)
+  cleanup:
+    cron: "*/5 * * * * *"
+partner:
+  base-url: https://partner.example.com
