@@ -1,5 +1,12 @@
 #!/bin/sh
 echo "$@" >> "${FAKE_DOCKER_LOG:-/dev/null}"
+if [ -n "$FAKE_DOCKER_ENV_LOG" ]; then   # 비밀이 argv 가 아니라 env 로 왔는지 보는 selftest 용
+  [ -n "$MYSQL_PWD" ] && echo "MYSQL_PWD=$MYSQL_PWD" >> "$FAKE_DOCKER_ENV_LOG"
+  [ -n "$JAVA_TOOL_OPTIONS" ] && echo "JAVA_TOOL_OPTIONS=$JAVA_TOOL_OPTIONS" >> "$FAKE_DOCKER_ENV_LOG"
+fi
+if [ -n "$FAKE_DOCKER_STDIN_LOG" ] && [ "$1" = "compose" ]; then
+  for a in "$@"; do [ "$a" = "exec" ] && { cat >> "$FAKE_DOCKER_STDIN_LOG"; echo >> "$FAKE_DOCKER_STDIN_LOG"; break; }; done
+fi
 case "$1" in
   ps) printf '%s' "$FAKE_DOCKER_PS";;
   rm) exit "${FAKE_DOCKER_RM_EXIT:-0}";;

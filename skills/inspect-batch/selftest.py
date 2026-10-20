@@ -2282,6 +2282,18 @@ check("REQ-525d(#2): 타임스탬프만 다른 재빌드 → stale 아님", _pro
 (_zroot / "app.jar").write_bytes(_zip_bytes({"a/Main.class": b"v2", "META-INF/MANIFEST.MF": b"m"}))
 _zr = _probe_run(_zroot)
 check("REQ-525d(#2): 클래스 내용이 바뀌면 stale → verified False + 사유", (_zr["probe"]["verified"], any("jar changed since forms-probe" in r for r in _zr.get("generation_reasons", []))), (False, True))
+# Task 12 fix round 1 (리뷰 §B ii): 폴백(copy_dependencies)으로 verified 된 결과는, 뒤에 runnable_jar 로 재판정된 runtime.json 과 함께 쓰지 않는다
+_cs = _probe_app(probe={"jar_sha256": _SHA_V1, "entries": {"A": {"verified": True, "classpath_strategy": "copy_dependencies"}}})
+(_cs / ".bbtg/artifacts/test-env/runtime.json").write_text(_json.dumps({"jar": "app.jar", "strategy": "runnable_jar"}), encoding="utf-8")
+_csr = _probe_run(_cs)
+check("REQ-525d: forms-probe classpath_strategy ≠ runtime.json strategy → verified False + override_unverified: 사유",
+      (_csr["probe"]["verified"], any(r.startswith("override_unverified:") and "classpath" in r for r in _csr.get("generation_reasons", []))), (False, True))
+(_cs / ".bbtg/artifacts/test-env/runtime.json").write_text(_json.dumps({"jar": "app.jar", "strategy": "copy_dependencies"}), encoding="utf-8")
+check("REQ-525d: classpath_strategy 가 같으면 verified 유지", _probe_run(_cs)["probe"]["verified"], True)
+_cs2 = _probe_app(probe={"jar_sha256": _SHA_V1, "entries": {"A": {"verified": True, "classpath_strategy": "copy_dependencies"}, "B": {"verified": True}}})
+(_cs2 / ".bbtg/artifacts/test-env/runtime.json").write_text(_json.dumps({"jar": "app.jar", "strategy": "runnable_jar"}), encoding="utf-8")
+check("REQ-525d: classpath_strategy 를 기록하지 않은 entry 는 이 검사로 바꾸지 않는다(커밋된 이전 형식 호환)",
+      _cli._finish({"kind": "runner", "name": "B", "probe": {"verified": None}}, _RT_BOOT, _cli._load_probe(_cs2))["probe"]["verified"], True)
 
 
 # ─── 4a F2 탐지 (REQ-510, 503, 504, 521, 525d, 540c, 541a, 594) ───

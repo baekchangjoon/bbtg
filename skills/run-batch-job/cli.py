@@ -97,6 +97,13 @@ def probe_stale(project_dir: Path) -> str:
         data = None
     if isinstance(data, dict) and data.get("jar_sha256") != artifact_sha256(project_dir):
         return "forms-probe.json 이 지금 jar 와 다른 빌드의 결과입니다(sha256 불일치) — run-batch-job --probe-forms 와 inspect-batch --job 을 다시 실행하세요"
+    strategy = load_runtime(project_dir).get("strategy")       # 폴백(copy_dependencies)으로 verified 된 결과를 뒤에 재판정된 runnable_jar 와 섞지 않는다 (Task 12 리뷰 §B)
+    entries = data.get("entries") if isinstance(data, dict) else None
+    bad = sorted(n for n, e in (entries.items() if isinstance(entries, dict) else []) if isinstance(e, dict) and strategy
+                 and e.get("classpath_strategy") and e["classpath_strategy"] != strategy)
+    if bad:
+        return ("forms-probe.json 의 classpath 전략이 지금 runtime.json strategy=%s 와 다릅니다(%s) — run-batch-job --probe-forms 와 inspect-batch --job 을 다시 실행하세요"
+                % (strategy, ", ".join(bad)))
     return ""
 
 

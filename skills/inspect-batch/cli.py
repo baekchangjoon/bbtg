@@ -10,7 +10,7 @@ from common_lib import spring_props  # noqa: E402
 from common_lib.dbjob_adapters import registry as dbjob_registry  # noqa: E402
 from common_lib import forms  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
-from common_lib.runtime_adapters.base import PROBE_JSON as _PROBE_REL, artifact_sha256, scan_project  # noqa: E402
+from common_lib.runtime_adapters.base import PROBE_JSON as _PROBE_REL, RUNTIME_JSON, artifact_sha256, scan_project  # noqa: E402
 
 PROBE_JSON = Path(_PROBE_REL)                                  # 경로 상수 정본은 runtime_adapters.base (#15)
 
@@ -52,7 +52,12 @@ def _load_probe(root: Path) -> dict:
         return {}
     if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
         return {}
-    return {"entries": data["entries"], "stale": data.get("jar_sha256") != artifact_sha256(root)}
+    try:                                              # 프로브가 검증한 classpath 전략과 지금 runtime.json 의 전략 (Task 12 리뷰 §B: 폴백 뒤 재판정으로 되돌아간 경우)
+        rt = json.loads((root / RUNTIME_JSON).read_text(encoding="utf-8")) if (root / RUNTIME_JSON).is_file() else {}
+    except (OSError, ValueError):
+        rt = {}
+    return {"entries": data["entries"], "stale": data.get("jar_sha256") != artifact_sha256(root),
+            "strategy": rt.get("strategy") if isinstance(rt, dict) else None}
 
 
 def _finish(entry: dict, rt: dict, probe: dict) -> dict:
@@ -62,6 +67,11 @@ def _finish(entry: dict, rt: dict, probe: dict) -> dict:
     if isinstance(entry.get("probe"), dict) and isinstance(result, dict) and probe.get("stale"):
         entry["probe"]["verified"] = False
         forms.add_reason(entry, "override_unverified: application jar changed since forms-probe — re-run run-batch-job --probe-forms")
+    elif (isinstance(entry.get("probe"), dict) and isinstance(result, dict) and result.get("classpath_strategy") and probe.get("strategy")
+          and result["classpath_strategy"] != probe["strategy"]):
+        entry["probe"]["verified"] = False
+        forms.add_reason(entry, "override_unverified: forms-probe verified classpath %s but runtime.json now uses %s — re-run run-batch-job --probe-forms"
+                         % (result["classpath_strategy"], probe["strategy"]))
     elif isinstance(entry.get("probe"), dict) and isinstance(result, dict):
         entry["probe"]["verified"] = bool(result.get("verified"))
         if not result.get("verified"):

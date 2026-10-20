@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -116,23 +118,28 @@ def _overlay_files(entry: dict, values: dict, project_dir: Path) -> dict:
 
 
 class Ops:
-    """docker compose·mysql(db 컨테이너 안)·WireMock 관리 API 호출 — selftest 는 같은 메서드를 가진 가짜로 바꾼다."""
+    """docker compose·DB 클라이언트(db 컨테이너 안)·WireMock 관리 API 호출 — selftest 는 같은 메서드를 가진 가짜로 바꾼다.
+    비밀번호는 argv 에 싣지 않는다(ruling #10): DB 비밀번호는 `exec -e MYSQL_PWD`(이름만)로 넘기고 값은 subprocess env 로, SQL 은 stdin 으로 보낸다."""
 
-    def __init__(self, base: list, cwd: Path, admin_user: str, admin_password: str, wiremock_url: str):
+    def __init__(self, base: list, cwd: Path, admin_user: str, admin_password: str, wiremock_url: str, db_type: str = "mysql"):
         self.base, self.cwd = list(base), cwd
         self.admin_user, self.admin_password, self.wiremock_url = admin_user, admin_password, wiremock_url.rstrip("/")
+        self.client = "mariadb" if db_type == "mariadb" else "mysql"     # mariadb:11 이미지에는 mysql 실행 파일이 없다 (run-listener-tests 와 같은 규칙)
 
-    def compose(self, *args, input_text=None, timeout=900):
+    def compose(self, *args, input_text=None, timeout=900, env=None):
         try:
-            p = subprocess.run(self.base + [str(a) for a in args], cwd=str(self.cwd), capture_output=True, text=True, timeout=timeout, input=input_text)
-        except subprocess.TimeoutExpired as exc:                   # 시한 초과 = 실패한 실행(124) — 남은 컨테이너는 finally 의 라벨 정리가 지운다
+            p = subprocess.run(self.base + [str(a) for a in args], cwd=str(self.cwd), capture_output=True, text=True, timeout=timeout, input=input_text,
+                               env={**os.environ, **env} if env else None)
+        except subprocess.TimeoutExpired as exc:                   # 시한 초과 = 실패한 실행(124) — 남은 컨테이너는 라벨 정리가 지운다
             out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             return 124, out + "\n(timeout %ds)" % timeout
         return p.returncode, (p.stdout or "") + (p.stderr or "")
 
-    def mysql(self, sql, db="", input_text=None):
-        cmd = ["exec", "-T", "db", "mysql", "-u" + self.admin_user, "-p" + self.admin_password, "-N", "-B"] + ([db] if db else []) + (["-e", sql] if sql else [])
-        return self.compose(*cmd, input_text=input_text, timeout=300)
+    def mysql(self, sql, db="", input_text=None, user=None, password=None):
+        """user·password 를 주면 그 계정으로(프로브 계정), 아니면 관리자로. SQL(또는 input_text 스크립트)은 stdin 으로 보낸다."""
+        cmd = ["exec", "-T", "-e", "MYSQL_PWD", "db", self.client, "-u" + (user or self.admin_user), "-N", "-B"] + ([db] if db else [])
+        return self.compose(*cmd, input_text=sql if sql else (input_text or ""), timeout=300,
+                            env={"MYSQL_PWD": password if password is not None else self.admin_password})
 
     def wiremock_count(self, path_prefix):
         """이 프로브 tid 접두의 요청 수만 센다 — 요청 기록 전체를 읽거나 지우지 않는다(다른 실행의 기록 보존, S-I15)."""
@@ -141,11 +148,22 @@ class Ops:
         with urllib.request.urlopen(req, timeout=30) as r:
             return int(json.loads(r.read().decode("utf-8") or "{}").get("count", 0))
 
+    def _docker(self, args):
+        try:
+            p = subprocess.run(["docker"] + list(args), capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return 1, str(exc)
+        return p.returncode, p.stdout or ""
+
     def rm_label(self, selector):
-        p = subprocess.run(["docker", "ps", "-aq", "--filter", "label=%s" % selector], capture_output=True, text=True, timeout=60)
-        ids = p.stdout.split()
+        """라벨 범위 컨테이너를 지우고 같은 라벨을 다시 조회해 남은 id 를 돌려준다(빈 목록 = 정리 확인). 재조회가 실패하면 확인 불가로 남은 것으로 본다."""
+        query = ["ps", "-aq", "--filter", "label=%s" % selector]
+        _rc, out = self._docker(query)
+        ids = out.split() if _rc == 0 else []
         if ids:
-            subprocess.run(["docker", "rm", "-f"] + ids, capture_output=True, timeout=120)
+            self._docker(["rm", "-f"] + ids)
+        rc, out = self._docker(query)
+        return out.split() if rc == 0 else ["<docker ps 실패: %s>" % out.strip()[:120]]
 
 
 def _last_int(out: str) -> int:
@@ -166,8 +184,9 @@ def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_
     errs = validate_jvm_props(props, tid, _secret_keys(entry))         # run-batch-job 과 같은 허용 문자 검사 — 공백 등은 JVM 이 옵션을 쪼갠다
     if errs:
         raise ProbeAbort("; ".join(errs))
-    cmd = ["run", "--rm", "--name", "bbtg-%s-probe-%s" % (run_id, tid.lower()), "--label", "bbtg.run=" + run_id, "--label", "bbtg.probe=" + schema,
-           "-e", "JAVA_TOOL_OPTIONS=" + " ".join("-D%s=%s" % kv for kv in sorted(props.items()))]
+    # 라벨: bbtg.probe=<schema>(정리 범위) + bbtg.probe.run=<RUN_ID>(기록용). bbtg.run 은 붙이지 않는다 — 같은 RUN_ID 실행의 leak 정리가 프로브를 지우지 않게 (#9)
+    cmd = ["run", "--rm", "--name", "bbtg-%s-probe-%s" % (run_id, tid.lower()), "--label", "bbtg.probe=" + schema, "--label", "bbtg.probe.run=" + run_id,
+           "-e", "JAVA_TOOL_OPTIONS"]                                  # 값은 env 로만 (비밀번호가 argv 에 실리지 않게, ruling #10)
     files = _overlay_files(entry, values, project_dir)
     if files:
         d = cdir / "bbtg-overlay" / tid                               # run-batch-job overlay_leaks(cdir, …)와 같은 기준 (#14)
@@ -177,7 +196,10 @@ def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_
             (d / rel).write_text(content, encoding="utf-8")
         cmd += ["-v", "%s:/bbtg-overlay:ro" % d.resolve()]
     adapter = (registry.by_runtime(entry.get("runtime") or "spring") or registry.by_runtime("spring"))()
-    rc, out = ops.compose(*(cmd + ["batch"] + adapter.job_launch_args(entry) + ["bbtg.tid=%s" % tid]), timeout=600)
+    rc, out = ops.compose(*(cmd + ["batch"] + adapter.job_launch_args(entry) + ["bbtg.tid=%s" % tid]), timeout=600,
+                          env={"JAVA_TOOL_OPTIONS": " ".join("-D%s=%s" % kv for kv in sorted(props.items()))})
+    if rc == 124:                                                      # 클라이언트만 죽고 컨테이너는 돈다 — 다음 진입점·DROP 전에 바로 지운다 (#2)
+        ops.rm_label("bbtg.probe=" + schema)
     q_rc, q_out = ops.mysql(params_sql(schema, tid))
     has_base = any(o.get("role") == "base_url" for o in entry.get("overrides") or [])
     try:
@@ -190,6 +212,8 @@ def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_
 
 
 def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, rebuild, nonce=None, cdir=None) -> dict:
+    """정리 순서(#2): 프로브 라벨 컨테이너 → 스키마·계정 DROP → overlay. 무엇이든 남으면 leaks 에 넣고 레지스트리를 유지한다.
+    예외(ProbeAbort·KeyboardInterrupt)로 끝나도 정리 결과는 예외의 probe_leaks 속성으로 전달된다(#5)."""
     nonce = nonce or secrets.token_hex(3)
     cdir = Path(cdir) if cdir else project_dir / "docker"            # compose 파일 디렉터리 (#14)
     schema, user = probe_names(run_id, nonce)
@@ -220,34 +244,53 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
             rc, text = ops.mysql(sql)
             if rc != 0:
                 raise ProbeAbort("프로브 스키마·계정 생성 실패: %s" % text[-300:])
-        for ddl in sorted((cdir / "init-db").glob("*.sql")):
-            rc, text = ops.mysql("", db=schema, input_text=ddl.read_text(encoding="utf-8"))
+        for ddl in sorted((cdir / "init-db").glob("*.sql")):         # 프로브 계정으로 적용 — 스크립트가 다른 스키마를 건드리면 권한 오류로 멈춘다 (#6)
+            rc, text = ops.mysql("", db=schema, input_text=ddl.read_text(encoding="utf-8"), user=user, password=password)
             if rc != 0:
                 raise ProbeAbort("init DDL %s 적용 실패: %s" % (ddl.name, text[-300:]))
         rc, text = ops.compose("build", "batch")
         if rc != 0:
             raise ProbeAbort("batch 이미지 빌드 실패: %s" % text[-400:])
         values = {"db_url": container_url((runtime.get("container_db") or {}).get("url") or "", schema), "db_user": user, "db_password": password}
-        retried = False
-        for n, entry in enumerate(maps, 1):
-            tid = probe_tid(nonce, n)
+        state = {"runtime": runtime, "seq": 0, "fallback": False}
+
+        def probe(entry: dict) -> dict:
+            state["seq"] += 1                                         # 실행마다 새 tid — 같은 식별 파라미터로 다시 실행하면 상관 행이 2건이 된다
+            tid = probe_tid(nonce, state["seq"])
             values["base_url"] = "http://wiremock:8080/t/%s" % tid
             res = _probe_one(ops, project_dir, entry, values, tid, run_id, schema, overlays, cdir)
-            if res["class_error"] and runtime.get("strategy") == "runnable_jar" and not retried:
-                retried = True                                        # spec §7.1-3: 실행 jar 판정이 틀렸다 → copy-dependencies 로 바꾸고 1회 재시도
-                runtime = rebuild()
-                res = _probe_one(ops, project_dir, entry, values, tid, run_id, schema, overlays, cdir)
+            res["classpath_strategy"] = state["runtime"].get("strategy")
+            return res
+
+        by_name = {m["name"]: m for m in maps}
+        for entry in maps:
+            res = probe(entry)
+            if res["class_error"] and state["runtime"].get("strategy") == "runnable_jar" and not state["fallback"]:
+                state["fallback"] = True                              # spec §7.1-3: 실행 jar 판정이 틀렸다 → copy-dependencies 로 바꾸고 1회만 재시도
+                state["runtime"] = rebuild()
+                res = probe(entry)
                 res["runtime_fallback"] = True
-            res["classpath_strategy"] = runtime.get("strategy")
+                for name, prev in list(out["entries"].items()):       # 앞서 verified 였던 진입점도 바뀐 classpath 로 다시 확인한다 (#7)
+                    if prev.get("verified"):
+                        again = probe(by_name[name])
+                        again["runtime_fallback"] = True
+                        out["entries"][name] = again
             out["entries"][entry["name"]] = res
         return out
     finally:
         clean = True
         if created:
+            try:                                                      # 컨테이너 먼저 — 살아 있는 배치가 메타데이터 락을 잡으면 DROP 이 멈춘다 (#2)
+                left = ops.rm_label("bbtg.probe=" + schema) or []
+            except Exception as exc:                                  # noqa: BLE001 — 정리 하나가 실패해도 나머지 정리를 이어 간다
+                left = ["<rm_label 실패: %s>" % exc]
+            if left:
+                clean = False
+                out["leaks"] += ["container %s (label bbtg.probe=%s)" % (i, schema) for i in left]
             for sql in teardown_sql(schema, user):
                 try:
                     rc, _t = ops.mysql(sql)
-                except Exception:                                     # noqa: BLE001 — 정리 하나가 실패해도 나머지 정리를 이어 간다
+                except Exception:                                     # noqa: BLE001
                     rc = 1
                 clean = clean and rc == 0
         for d in overlays:
@@ -255,16 +298,14 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
             if d.exists():
                 clean = False
                 out["leaks"].append(str(d))
-        if created:
-            try:
-                ops.rm_label("bbtg.probe=" + schema)                  # 자기 자원 라벨만 — 같은 RUN_ID 의 다른 프로브 컨테이너는 건드리지 않는다
-            except Exception:                                         # noqa: BLE001
-                clean = False
         if created and clean:
             reg.unlink()
         elif created:
             out["leaks"].append("%s (registry %s)" % (schema, reg))
             print("⚠️  프로브 자원 정리 실패: %s — 레지스트리 %s 를 남긴다" % (schema, reg), file=sys.stderr)
+        exc_now = sys.exc_info()[1]
+        if exc_now is not None:                                       # 중단·사전 조건 경로에서도 누수 결과를 호출자에게 넘긴다 (#5)
+            exc_now.probe_leaks = list(out["leaks"])
 
 
 def _render_plain():
@@ -273,6 +314,25 @@ def _render_plain():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def _replace_all(writes: list) -> None:
+    """[(경로, 내용)] 을 모두 임시 파일에 쓴 뒤에만 os.replace 한다 — 쓰기 실패 시 기존 파일은 하나도 바뀌지 않는다 (#8)."""
+    tmps = []
+    try:
+        for path, text in writes:
+            tmp = path.with_name(path.name + ".bbtg-tmp")
+            tmps.append(tmp)
+            tmp.write_text(text, encoding="utf-8")
+        for (path, _text), tmp in zip(writes, tmps):
+            os.replace(tmp, path)
+    except OSError as exc:
+        for tmp in tmps:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise ProbeAbort("copy-dependencies 폴백 파일 쓰기 실패: %s" % exc)
 
 
 def _default_rebuild(project_dir: Path, ops, artifact_file: str, cdir: Path, compose_path: Path):
@@ -292,9 +352,9 @@ def _default_rebuild(project_dir: Path, ops, artifact_file: str, cdir: Path, com
         compose_text = set_batch_entrypoint(compose_path.read_text(encoding="utf-8") if compose_path.is_file() else "", rt["entrypoint"])
         if compose_text is None:
             raise ProbeAbort("compose 파일 %s 에서 batch 서비스 entrypoint 줄을 찾지 못해 copy-dependencies 폴백을 적용할 수 없습니다" % compose_path)
-        (project_dir / RUNTIME_JSON).write_text(json.dumps(rt, indent=2, ensure_ascii=False), encoding="utf-8")
-        (cdir / "Dockerfile").write_text(_render_plain().render_dockerfile(rt, Path(rt.get("jar") or artifact_file).name), encoding="utf-8")
-        compose_path.write_text(compose_text, encoding="utf-8")
+        _replace_all([(project_dir / RUNTIME_JSON, json.dumps(rt, indent=2, ensure_ascii=False)),
+                      (cdir / "Dockerfile", _render_plain().render_dockerfile(rt, Path(rt.get("jar") or artifact_file).name)),
+                      (compose_path, compose_text)])
         rc, text = ops.compose("build", "batch")
         if rc != 0:
             raise ProbeAbort("폴백 batch 이미지 빌드 실패: %s" % text[-400:])
@@ -302,8 +362,20 @@ def _default_rebuild(project_dir: Path, ops, artifact_file: str, cdir: Path, com
     return rebuild
 
 
-def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str) -> int:
-    from common_lib.shared_sut import compose_config, service_env, literal
+def install_signal_handlers() -> None:
+    """자체 SIGINT·SIGTERM 핸들러 — RUN_ID 전체 라벨 정리(install_signal_cleanup)를 쓰지 않는다 (#7). 첫 시그널은 KeyboardInterrupt 로
+    run_probe 의 finally 정리를 타고, 그 뒤 시그널은 무시해 정리가 끊기지 않게 한다."""
+    def _interrupt(signum, frame):
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise KeyboardInterrupt()
+
+    signal.signal(signal.SIGINT, _interrupt)
+    signal.signal(signal.SIGTERM, _interrupt)
+
+
+def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str, ops_factory=None) -> int:
+    from common_lib import shared_sut
     runtime_path = project_dir / RUNTIME_JSON
     if not runtime_path.is_file():
         print("❌ %s 없음 — 먼저 prepare-test-env --path . --resolve-classpath 를 실행하세요" % RUNTIME_JSON)
@@ -335,32 +407,33 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str) -> 
         print("❌ runtime.json 의 jar(%s)가 없습니다 — mvn package 뒤 다시 실행하세요" % runtime.get("jar"))
         return EXIT_PRECHECK
     compose_path = project_dir / a.docker_compose
-    cfg = compose_config(compose_path, profiles=("batch",))
+    cfg = shared_sut.compose_config(compose_path, profiles=("batch",))
     serrs = sandbox_errors(cfg) if cfg else ["docker compose --profile batch config 실패: %s" % compose_path]
     if serrs:
         for e in serrs:
             print("❌ %s" % e)
         return EXIT_PRECHECK
-    admin_password = a.db_admin_password or literal(service_env(cfg, "db").get("MYSQL_ROOT_PASSWORD"))
+    admin_password = a.db_admin_password or shared_sut.literal(shared_sut.service_env(cfg, "db").get("MYSQL_ROOT_PASSWORD"))
     if not admin_password:
         print("❌ 프로브 관리자 비밀번호를 알 수 없습니다(--db-admin-password 또는 compose db MYSQL_ROOT_PASSWORD) — fail closed")
         return EXIT_PRECHECK
-    import signal as _signal
-
-    def _interrupt(signum, frame):                         # 자체 핸들러 — RUN_ID 전체 라벨 정리(install_signal_cleanup)를 쓰지 않는다 (#7)
-        _signal.signal(_signal.SIGINT, _signal.SIG_IGN)    # 정리(finally) 중 두 번째 시그널이 정리를 끊지 않게
-        _signal.signal(_signal.SIGTERM, _signal.SIG_IGN)
-        raise KeyboardInterrupt()
-
-    _signal.signal(_signal.SIGINT, _interrupt)
-    _signal.signal(_signal.SIGTERM, _interrupt)
-    ops = Ops(base, project_dir, a.db_admin_user, admin_password, a.wiremock_url or "http://localhost:9091")
+    install_signal_handlers()
+    ops = (ops_factory or Ops)(base, project_dir, a.db_admin_user, admin_password, a.wiremock_url or "http://localhost:9091",
+                               db_type=runtime.get("db_type") or "mysql")
     try:
         res = run_probe(ops, project_dir, targets, runtime, run_id, _default_rebuild(project_dir, ops, runtime.get("jar") or "", cdir, compose_path), cdir=cdir)
     except ProbeAbort as exc:
         print("❌ %s" % redact_text(str(exc)))
+        leaks = getattr(exc, "probe_leaks", [])
+        if leaks:
+            print("❌ 프로브 자원 정리 누수: %s" % leaks)
+            return EXIT_LEAK
         return EXIT_PRECHECK
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as exc:
+        leaks = getattr(exc, "probe_leaks", [])
+        if leaks:
+            print("❌ 프로브 중단 — 정리 실패(남은 자원·레지스트리): %s" % leaks)
+            return EXIT_LEAK
         print("⚠️  프로브 중단 — 스키마·계정·컨테이너 정리 완료")
         return EXIT_INTERRUPTED
     out = project_dir / PROBE_JSON
