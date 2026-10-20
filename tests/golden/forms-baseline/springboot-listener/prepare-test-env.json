@@ -1,0 +1,178 @@
+{
+ "batch": {
+  "present": false
+ },
+ "brokers": [
+  {
+   "app_bootstrap": "kafka:9092",
+   "app_config_key": "spring.kafka.bootstrap-servers",
+   "app_config_keys": [
+    "spring.kafka.bootstrap-servers"
+   ],
+   "app_config_value": "localhost:19092",
+   "compose_service": "kafka",
+   "default_port": 9092,
+   "detected_by": "build",
+   "host_bootstrap": "localhost:9092",
+   "note": "이벤트 발행은 API의 관측 가능한 부수효과다. docker-compose에 'kafka' 서비스를 추가하고, 앱에는 'kafka:9092'를, 테스트에는 '-Dtest.kafka.bootstrap=localhost:9092'를 전달하라(server-coverage cli가 이 시스템 프로퍼티를 넘긴다). 재실행 시 이전 실행이 남긴 메시지를 집지 않도록 컨슈머는 실행마다 고유한 group.id를 쓰고 구독 직후 seekToEnd()로 오프셋을 끝으로 옮긴다.",
+   "server_coverage_flag": "--kafka-bootstrap localhost:9092",
+   "test_property": "test.kafka.bootstrap",
+   "type": "kafka"
+  },
+  {
+   "app_bootstrap": "rabbitmq:5672",
+   "app_config_key": "spring.rabbitmq.host",
+   "app_config_keys": [
+    "spring.rabbitmq.host"
+   ],
+   "app_config_value": "localhost",
+   "compose_service": "rabbitmq",
+   "default_port": 5672,
+   "detected_by": "build",
+   "host_bootstrap": "localhost:5672",
+   "note": "이벤트 발행은 API의 관측 가능한 부수효과다. docker-compose에 'rabbitmq' 서비스를 추가하고, 앱에는 'rabbitmq:5672'를, 테스트에는 '-Dtest.broker.url=localhost:5672'를 전달하라(server-coverage cli가 이 시스템 프로퍼티를 넘긴다). 재실행 시 이전 실행이 남긴 메시지를 집지 않도록 컨슈머는 실행마다 고유한 group.id를 쓰고 구독 직후 seekToEnd()로 오프셋을 끝으로 옮긴다.",
+   "server_coverage_flag": "--broker-url localhost:5672",
+   "test_property": "test.broker.url",
+   "type": "rabbitmq"
+  }
+ ],
+ "compose_recipe": {
+  "services": {
+   "kafka": "  kafka:\n    image: apache/kafka:3.8.0\n    environment:\n      KAFKA_NODE_ID: 1\n      KAFKA_PROCESS_ROLES: broker,controller\n      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:19092,CONTROLLER://:9093\n      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:19092\n      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT\n      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL\n      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER\n      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093\n      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1\n      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1\n      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1\n      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0\n      KAFKA_AUTO_CREATE_TOPICS_ENABLE: \"true\"\n    ports: [\"19092:19092\"]\n    healthcheck: { test: [\"CMD-SHELL\", \"/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list\"], interval: 5s, retries: 24 }\n",
+   "listener": "  listener:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [listener]\n    restart: \"no\"\n    depends_on: { db: { condition: service_healthy }, kafka: { condition: service_healthy }, rabbitmq: { condition: service_healthy } }\n    environment:\n      TZ: UTC\n      SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC\"\n      SPRING_DATASOURCE_USERNAME: \"order_user\"\n      SPRING_DATASOURCE_PASSWORD: \"order_pass\"\n      SPRING_KAFKA_BOOTSTRAP_SERVERS: \"kafka:9092\"\n      SPRING_RABBITMQ_HOST: \"rabbitmq\"\n      SPRING_RABBITMQ_PORT: \"5672\"\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\"]\n    entrypoint: [\"java\", \"-jar\", \"/app/app.jar\"]\n",
+   "listener-isolated": "  listener-isolated:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [listener]\n    restart: \"no\"\n    depends_on: { db: { condition: service_healthy }, kafka: { condition: service_healthy }, rabbitmq: { condition: service_healthy } }\n    environment:\n      TZ: UTC\n      SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC\"\n      SPRING_DATASOURCE_USERNAME: \"order_user\"\n      SPRING_DATASOURCE_PASSWORD: \"order_pass\"\n      SPRING_KAFKA_BOOTSTRAP_SERVERS: \"kafka:9092\"\n      SPRING_RABBITMQ_HOST: \"rabbitmq\"\n      SPRING_RABBITMQ_PORT: \"5672\"\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\", \"./bbtg-override:/bbtg:ro\"]\n    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib\", \"org.springframework.boot.loader.launch.PropertiesLauncher\"]\n",
+   "rabbitmq": "  rabbitmq:\n    image: rabbitmq:3.13-management\n    environment:\n      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: \"-rabbit collect_statistics_interval 500\"\n    ports: [\"5673:5672\", \"15673:15672\"]\n    healthcheck: { test: [\"CMD\", \"rabbitmq-diagnostics\", \"-q\", \"ping\"], interval: 5s, retries: 24 }\n"
+  }
+ },
+ "context_path": null,
+ "database": {
+  "ddl_files": [
+   "db/init-schema.sql"
+  ],
+  "driver_class_name": null,
+  "password": "order_pass",
+  "type": "mysql",
+  "url": "jdbc:mysql://localhost:13307/orderdb?connectionTimeZone=UTC",
+  "username": "order_user"
+ },
+ "datasources": [],
+ "docker_compose": {
+  "files_to_generate": [
+   "docker/Dockerfile",
+   "docker/docker-compose.yml",
+   "docker/docker-compose.coverage.yml",
+   "docker/init-db/"
+  ],
+  "note": "모든 서비스를 docker-compose로 관리. app은 Dockerfile로 빌드한다. app 서비스에는 OTEL Java Agent(-javaagent) + OTEL_* env를 포함하고, coverage override(docker-compose.coverage.yml)에서는 OTEL + JaCoCo 이중 agent를 주입한다. 메시지 브로커가 탐지되었으므로 brokers[] 항목의 compose_service를 함께 기동하고, 접속 정보를 앱(컨테이너명:포트)과 테스트(localhost:포트, -D 시스템 프로퍼티) 양쪽에 전달한다. 스케줄 진입점이 있으므로 recipes.compose_scheduled 의 scheduled/scheduled-inject 서비스(profiles: [scheduled], 장기 실행·restart no)와 db --default-time-zone=+00:00 을 반영한다.",
+  "services": [
+   "app",
+   "mysql",
+   "wiremock",
+   "kafka",
+   "rabbitmq",
+   "listener",
+   "listener-isolated",
+   "scheduled",
+   "scheduled-inject"
+  ]
+ },
+ "existing_infra": {
+  "docker_compose": null,
+  "dockerfile": null,
+  "init_db_dir": "db"
+ },
+ "framework": {
+  "core": "spring-boot"
+ },
+ "isolation": {
+  "db_per_test": {
+   "create_sql": "CREATE DATABASE `{name}`",
+   "ddl_files": [
+    "docker/init-db/00-init-schema.sql"
+   ],
+   "ddl_strategy": "files",
+   "grant_sql": "GRANT ALL ON `{name}`.* TO '{user}'@'%'",
+   "reason": null,
+   "supported": true
+  }
+ },
+ "jacoco": {
+  "agent_mount": "/jacoco/jacocoagent.jar",
+  "base_package": "com.example.order",
+  "env_var": "JAVA_TOOL_OPTIONS",
+  "exec_path": "jacoco-output/jacoco.exec",
+  "includes": "com.example.order.*",
+  "note": "docker-compose에서 app 서비스에 JAVA_TOOL_OPTIONS로 agent 주입, volume으로 exec 파일 추출",
+  "output_mount": "/jacoco-output"
+ },
+ "listener": {
+  "brokers": [
+   "kafka",
+   "rabbitmq"
+  ],
+  "compose_services": [
+   "listener",
+   "listener-isolated"
+  ],
+  "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+  "present": true
+ },
+ "otel": {
+  "agent_source": "https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.12.0/opentelemetry-javaagent.jar",
+  "agent_target_path": "target/otel-agent/opentelemetry-javaagent.jar",
+  "agent_version": "2.12.0",
+  "container_path": "/app/opentelemetry-javaagent.jar",
+  "env": {
+   "OTEL_LOGS_EXPORTER": "none",
+   "OTEL_METRICS_EXPORTER": "none",
+   "OTEL_PROPAGATORS": "tracecontext,baggage",
+   "OTEL_TRACES_EXPORTER": "none"
+  },
+  "javaagent_option": "-javaagent:/app/opentelemetry-javaagent.jar",
+  "note": "Dockerfile에서 COPY로 이미지에 포함하고, docker-compose app 서비스 JAVA_TOOL_OPTIONS에 -javaagent로 주입한다. exporter는 none(테스트 전용), baggage propagator로 tid를 외부 연동 호출에 전파한다(generate-tests.md Step 3-C 참조).",
+  "purpose": "병렬 테스트 시 WireMock stub을 W3C baggage(tid)로 격리하기 위한 OTEL Java Agent"
+ },
+ "project": {
+  "artifact_dir": "target",
+  "artifact_file": "order-listener-1.0.0-SNAPSHOT.jar",
+  "build_system": "maven",
+  "final_name": "order-listener",
+  "java_version": "17",
+  "name": "order-listener",
+  "packaging": "jar",
+  "version": "1.0.0-SNAPSHOT"
+ },
+ "quartz": {
+  "present": false
+ },
+ "recipes": {
+  "compose_listener": "services:\n  db:\n    image: mysql:8\n    command: [\"--character-set-server=utf8mb4\", \"--collation-server=utf8mb4_0900_ai_ci\", \"--max-connections=300\", \"--default-time-zone=+00:00\"]\n    environment: { MYSQL_ROOT_PASSWORD: root_pass, MYSQL_DATABASE: \"orderdb\", MYSQL_USER: \"order_user\", MYSQL_PASSWORD: \"order_pass\" }\n    ports: [\"13307:3306\"]\n    volumes: [\"./init-db:/docker-entrypoint-initdb.d:ro\"]\n    healthcheck: { test: [\"CMD\", \"mysqladmin\", \"ping\", \"-h\", \"127.0.0.1\", \"-uorder_user\", \"-porder_pass\"], interval: 3s, timeout: 3s, retries: 60 }\n  wiremock:\n    image: wiremock/wiremock:3.5.4\n    ports: [\"9091:8080\"]\n  kafka:\n    image: apache/kafka:3.8.0\n    environment:\n      KAFKA_NODE_ID: 1\n      KAFKA_PROCESS_ROLES: broker,controller\n      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:19092,CONTROLLER://:9093\n      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:19092\n      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT\n      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL\n      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER\n      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093\n      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1\n      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1\n      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1\n      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0\n      KAFKA_AUTO_CREATE_TOPICS_ENABLE: \"true\"\n    ports: [\"19092:19092\"]\n    healthcheck: { test: [\"CMD-SHELL\", \"/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list\"], interval: 5s, retries: 24 }\n  rabbitmq:\n    image: rabbitmq:3.13-management\n    environment:\n      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: \"-rabbit collect_statistics_interval 500\"\n    ports: [\"5673:5672\", \"15673:15672\"]\n    healthcheck: { test: [\"CMD\", \"rabbitmq-diagnostics\", \"-q\", \"ping\"], interval: 5s, retries: 24 }\n  listener:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [listener]\n    restart: \"no\"\n    depends_on: { db: { condition: service_healthy }, kafka: { condition: service_healthy }, rabbitmq: { condition: service_healthy } }\n    environment:\n      TZ: UTC\n      SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC\"\n      SPRING_DATASOURCE_USERNAME: \"order_user\"\n      SPRING_DATASOURCE_PASSWORD: \"order_pass\"\n      SPRING_KAFKA_BOOTSTRAP_SERVERS: \"kafka:9092\"\n      SPRING_RABBITMQ_HOST: \"rabbitmq\"\n      SPRING_RABBITMQ_PORT: \"5672\"\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\"]\n    entrypoint: [\"java\", \"-jar\", \"/app/app.jar\"]\n  listener-isolated:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [listener]\n    restart: \"no\"\n    depends_on: { db: { condition: service_healthy }, kafka: { condition: service_healthy }, rabbitmq: { condition: service_healthy } }\n    environment:\n      TZ: UTC\n      SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC\"\n      SPRING_DATASOURCE_USERNAME: \"order_user\"\n      SPRING_DATASOURCE_PASSWORD: \"order_pass\"\n      SPRING_KAFKA_BOOTSTRAP_SERVERS: \"kafka:9092\"\n      SPRING_RABBITMQ_HOST: \"rabbitmq\"\n      SPRING_RABBITMQ_PORT: \"5672\"\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\", \"./bbtg-override:/bbtg:ro\"]\n    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib\", \"org.springframework.boot.loader.launch.PropertiesLauncher\"]\n",
+  "compose_scheduled": "services:\n  db:\n    image: mysql:8\n    command: [\"--character-set-server=utf8mb4\", \"--collation-server=utf8mb4_0900_ai_ci\", \"--max-connections=300\", \"--default-time-zone=+00:00\"]\n    environment: { MYSQL_ROOT_PASSWORD: root_pass, MYSQL_DATABASE: \"orderdb\", MYSQL_USER: \"order_user\", MYSQL_PASSWORD: \"order_pass\" }\n    ports: [\"13307:3306\"]\n    volumes: [\"./init-db:/docker-entrypoint-initdb.d:ro\"]\n    healthcheck: { test: [\"CMD\", \"mysqladmin\", \"ping\", \"-h\", \"127.0.0.1\", \"-uorder_user\", \"-porder_pass\"], interval: 3s, timeout: 3s, retries: 60 }\n  wiremock:\n    image: wiremock/wiremock:3.5.4\n    ports: [\"9091:8080\"]\n  scheduled:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [scheduled]\n    restart: \"no\"\n    depends_on: { db: { condition: service_healthy }, kafka: { condition: service_healthy }, rabbitmq: { condition: service_healthy } }\n    environment:\n      TZ: UTC\n      SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC\"\n      SPRING_DATASOURCE_USERNAME: \"order_user\"\n      SPRING_DATASOURCE_PASSWORD: \"order_pass\"\n      SPRING_KAFKA_BOOTSTRAP_SERVERS: \"kafka:9092\"\n      SPRING_RABBITMQ_HOST: \"rabbitmq\"\n      SPRING_RABBITMQ_PORT: \"5672\"\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\"]\n    entrypoint: [\"java\", \"-jar\", \"/app/app.jar\"]\n  scheduled-inject:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [scheduled]\n    restart: \"no\"\n    depends_on: { db: { condition: service_healthy }, kafka: { condition: service_healthy }, rabbitmq: { condition: service_healthy } }\n    environment:\n      TZ: UTC\n      SPRING_DATASOURCE_URL: \"jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC\"\n      SPRING_DATASOURCE_USERNAME: \"order_user\"\n      SPRING_DATASOURCE_PASSWORD: \"order_pass\"\n      SPRING_KAFKA_BOOTSTRAP_SERVERS: \"kafka:9092\"\n      SPRING_RABBITMQ_HOST: \"rabbitmq\"\n      SPRING_RABBITMQ_PORT: \"5672\"\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\", \"./bbtg-override:/bbtg:ro\"]\n    entrypoint: [\"java\", \"-cp\", \"/app/app.jar\", \"-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib\", \"org.springframework.boot.loader.launch.PropertiesLauncher\"]\n  kafka:\n    image: apache/kafka:3.8.0\n    environment:\n      KAFKA_NODE_ID: 1\n      KAFKA_PROCESS_ROLES: broker,controller\n      KAFKA_LISTENERS: INTERNAL://:9092,EXTERNAL://:19092,CONTROLLER://:9093\n      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:19092\n      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT\n      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL\n      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER\n      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093\n      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1\n      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1\n      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1\n      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0\n      KAFKA_AUTO_CREATE_TOPICS_ENABLE: \"true\"\n    ports: [\"19092:19092\"]\n    healthcheck: { test: [\"CMD-SHELL\", \"/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list\"], interval: 5s, retries: 24 }\n  rabbitmq:\n    image: rabbitmq:3.13-management\n    environment:\n      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: \"-rabbit collect_statistics_interval 500\"\n    ports: [\"5673:5672\", \"15673:15672\"]\n    healthcheck: { test: [\"CMD\", \"rabbitmq-diagnostics\", \"-q\", \"ping\"], interval: 5s, retries: 24 }\n"
+ },
+ "scheduled": {
+  "boot_version": "3.2.5",
+  "compose_services": [
+   "scheduled",
+   "scheduled-inject"
+  ],
+  "inject_service": "scheduled-inject",
+  "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+  "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+  "service": "scheduled",
+  "warnings": []
+ },
+ "scheduling": {
+  "enabled": true,
+  "entry_points": 1
+ },
+ "server": {
+  "port": 8080,
+  "start_cmd": "mvn spring-boot:run",
+  "type": "spring-boot",
+  "url": "http://localhost:8080"
+ },
+ "shedlock": {
+  "present": false
+ },
+ "wiremock_ports": []
+}

@@ -1,0 +1,547 @@
+{
+ "entries": {
+  "--job fullScanJob": {
+   "bean_method": "fullScanJob",
+   "exit_code": {
+    "generator": "none",
+    "note": "Boot 기본: Job FAILED 여도 exit 0"
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "fullScanJob",
+   "input_axes": [
+    {
+     "axis": "input_table",
+     "evidence": "reader sql WHERE",
+     "java_type": "",
+     "name": "ORDERS.STATUS"
+    }
+   ],
+   "kind": "batch_job",
+   "launch": {
+    "identity_param": {
+     "injected": true,
+     "java_type": "String",
+     "name": "bbtg.tid"
+    },
+    "parameters_contract": {
+     "optional": [],
+     "rejects_unknown": false,
+     "required": [],
+     "validator": null
+    },
+    "property": "spring.batch.job.name"
+   },
+   "name": "fullScanJob",
+   "parallel_hint": false,
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "reader ORDERS 의 WHERE 에 JobParameter 바인딩 없음 (리터럴/전체 스캔)",
+     "writer ORDERS 가 파티션 키 없이 UPDATE/DELETE — WHERE 에 파티션 컬럼 (없음) 의 `=`/`IN` 술어 없음"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "ORDERS"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "FullScanJob",
+   "source_file": "<ROOT>/src/main/java/com/example/settle/batch/FullScanJobConfig.java",
+   "spring_batch_version": "unknown",
+   "steps": [
+    {
+     "chunk_size": 50,
+     "fault_tolerance": {
+      "retry": [],
+      "skip": [],
+      "skip_limit": null
+     },
+     "name": "expireStep",
+     "reader": {
+      "bean_method": "pendingOrderReader",
+      "bean_signature": "DataSource dataSource",
+      "class": "org.springframework.batch.item.database.JdbcCursorItemReader",
+      "input_tables": [
+       {
+        "name": "ORDERS",
+        "where_columns": [
+         "STATUS"
+        ]
+       }
+      ],
+      "partition_bound_to": {},
+      "source": "{\n        return new JdbcCursorItemReaderBuilder<Order>()\n                .name(\"pendingOrderReader\")\n                .dataSource(dataSource)\n                .sql(\"SELECT ORDER_ID, PARTNER_ID, AMOUNT, CURRENCY, STATUS FROM ORDERS WHERE STATUS = 'PENDING'\")\n                .rowMapper(new BeanPropertyRowMapper<>(Order.class))\n                .build();\n    }",
+      "sql": "SELECT ORDER_ID, PARTNER_ID, AMOUNT, CURRENCY, STATUS FROM ORDERS WHERE STATUS = 'PENDING'",
+      "start_method": null,
+      "static_sql": true,
+      "where_bound_to": {}
+     },
+     "type": "chunk",
+     "writer": {
+      "bean_method": "expireWriter",
+      "bean_signature": "DataSource dataSource",
+      "class": "org.springframework.batch.item.database.JdbcBatchItemWriter",
+      "output_tables": [
+       "ORDERS"
+      ],
+      "source": "{\n        return new JdbcBatchItemWriterBuilder<Order>()\n                .dataSource(dataSource)\n                .sql(\"UPDATE ORDERS SET STATUS = 'EXPIRED' WHERE ORDER_ID = :orderId\")\n                .beanMapped()\n                .build();\n    }",
+      "sql": "UPDATE ORDERS SET STATUS = 'EXPIRED' WHERE ORDER_ID = :orderId",
+      "start_method": null,
+      "static_sql": true,
+      "write_mode": "update"
+     }
+    }
+   ],
+   "warnings": []
+  },
+  "--job legacyJob": {
+   "bean_method": "legacyJob",
+   "exit_code": {
+    "generator": "none",
+    "note": "Boot 기본: Job FAILED 여도 exit 0"
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "legacyJob",
+   "input_axes": [],
+   "kind": "batch_job",
+   "launch": {
+    "identity_param": {
+     "injected": true,
+     "java_type": "String",
+     "name": "bbtg.tid"
+    },
+    "parameters_contract": {
+     "optional": [],
+     "rejects_unknown": false,
+     "required": [],
+     "validator": null
+    },
+    "property": "spring.batch.job.name"
+   },
+   "name": "legacyJob",
+   "parallel_hint": false,
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "Reader com.example.settle.batch.LegacyOrderReader 의 SQL 정적 추출 불가 (커스텀 ItemReader)",
+     "writer ORDERS 가 파티션 키 없이 UPDATE/DELETE — WHERE 에 파티션 컬럼 (없음) 의 `=`/`IN` 술어 없음"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "ORDERS"
+     }
+    ],
+    "verdict": "unknown"
+   },
+   "pascal_name": "LegacyJob",
+   "source_file": "<ROOT>/src/main/java/com/example/settle/batch/LegacyJobConfig.java",
+   "spring_batch_version": "unknown",
+   "steps": [
+    {
+     "chunk_size": 50,
+     "fault_tolerance": {
+      "retry": [],
+      "skip": [],
+      "skip_limit": null
+     },
+     "name": "migrateStep",
+     "reader": {
+      "bean_method": "legacyOrderReader",
+      "bean_signature": "JdbcTemplate jdbcTemplate",
+      "class": "com.example.settle.batch.LegacyOrderReader",
+      "input_tables": [],
+      "source": "{ return new LegacyOrderReader(jdbcTemplate); }",
+      "source_tables": [
+       "ORDERS"
+      ],
+      "sql": null,
+      "start_method": "read",
+      "static_sql": false,
+      "where_bound_to": {}
+     },
+     "type": "chunk",
+     "writer": {
+      "bean_method": "migrateWriter",
+      "bean_signature": "DataSource dataSource",
+      "class": "org.springframework.batch.item.database.JdbcBatchItemWriter",
+      "output_tables": [
+       "ORDERS"
+      ],
+      "source": "{\n        return new JdbcBatchItemWriterBuilder<Order>()\n                .dataSource(dataSource)\n                .sql(\"UPDATE ORDERS SET STATUS = 'MIGRATED' WHERE ORDER_ID = :orderId\")\n                .beanMapped()\n                .build();\n    }",
+      "sql": "UPDATE ORDERS SET STATUS = 'MIGRATED' WHERE ORDER_ID = :orderId",
+      "start_method": null,
+      "static_sql": true,
+      "write_mode": "update"
+     }
+    }
+   ],
+   "warnings": []
+  },
+  "--job settlementJob": {
+   "bean_method": "settlementJob",
+   "exit_code": {
+    "generator": "none",
+    "note": "Boot 기본: Job FAILED 여도 exit 0"
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "settlementJob",
+   "input_axes": [
+    {
+     "axis": "job_parameter",
+     "evidence": "SettlementJobConfig.java:paidOrderReader @Value",
+     "java_type": "String",
+     "name": "partnerId"
+    },
+    {
+     "axis": "input_table",
+     "evidence": "reader sql WHERE",
+     "java_type": "",
+     "name": "ORDERS.PARTNER_ID"
+    },
+    {
+     "axis": "input_table",
+     "evidence": "reader sql WHERE",
+     "java_type": "",
+     "name": "ORDERS.STATUS"
+    }
+   ],
+   "kind": "batch_job",
+   "launch": {
+    "identity_param": {
+     "injected": true,
+     "java_type": "String",
+     "name": "bbtg.tid"
+    },
+    "parameters_contract": {
+     "optional": [
+      "bbtg.tid"
+     ],
+     "rejects_unknown": true,
+     "required": [
+      "partnerId"
+     ],
+     "validator": "DefaultJobParametersValidator"
+    },
+    "property": "spring.batch.job.name"
+   },
+   "name": "settlementJob",
+   "parallel_hint": false,
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [
+     "partnerId"
+    ],
+    "reasons": [
+     "reader WHERE PARTNER_ID 가 jobParameters['partnerId'] 에 바인딩",
+     "writer is insert-only"
+    ],
+    "tables": [
+     {
+      "access": "read",
+      "name": "ORDERS"
+     },
+     {
+      "access": "insert",
+      "name": "SETTLEMENT"
+     }
+    ],
+    "verdict": "partitioned"
+   },
+   "pascal_name": "SettlementJob",
+   "source_file": "<ROOT>/src/main/java/com/example/settle/batch/SettlementJobConfig.java",
+   "spring_batch_version": "unknown",
+   "steps": [
+    {
+     "chunk_size": 100,
+     "fault_tolerance": {
+      "retry": [],
+      "skip": [
+       "com.example.settle.batch.RateUnavailableException"
+      ],
+      "skip_limit": 10
+     },
+     "name": "settleStep",
+     "processor": {
+      "bean_method": null,
+      "bean_signature": "",
+      "class": "com.example.settle.batch.SettlementProcessor",
+      "source": "",
+      "start_method": "process"
+     },
+     "reader": {
+      "bean_method": "paidOrderReader",
+      "bean_signature": "DataSource dataSource @Value(\"#{jobParameters['partnerId']}\") String partnerId",
+      "class": "org.springframework.batch.item.database.JdbcCursorItemReader",
+      "input_tables": [
+       {
+        "name": "ORDERS",
+        "where_columns": [
+         "PARTNER_ID",
+         "STATUS"
+        ]
+       }
+      ],
+      "partition_bound_to": {
+       "PARTNER_ID": "jobParameters['partnerId']"
+      },
+      "source": "{\n        return new JdbcCursorItemReaderBuilder<Order>()\n                .name(\"paidOrderReader\")\n                .dataSource(dataSource)\n                .sql(\"SELECT ORDER_ID, PARTNER_ID, AMOUNT, CURRENCY, STATUS FROM ORDERS WHERE PARTNER_ID = ? AND STATUS = 'PAID' ORDER BY ORDER_ID\")\n                .preparedStatementSetter(ps -> ps.setString(1, partnerId))\n                .rowMapper(new BeanPropertyRowMapper<>(Order.class))\n                .build();\n    }",
+      "sql": "SELECT ORDER_ID, PARTNER_ID, AMOUNT, CURRENCY, STATUS FROM ORDERS WHERE PARTNER_ID = ? AND STATUS = 'PAID' ORDER BY ORDER_ID",
+      "start_method": null,
+      "static_sql": true,
+      "where_bound_to": {
+       "PARTNER_ID": "jobParameters['partnerId']"
+      }
+     },
+     "type": "chunk",
+     "writer": {
+      "bean_method": "settlementWriter",
+      "bean_signature": "DataSource dataSource",
+      "class": "org.springframework.batch.item.database.JdbcBatchItemWriter",
+      "output_tables": [
+       "SETTLEMENT"
+      ],
+      "source": "{\n        return new JdbcBatchItemWriterBuilder<Settlement>()\n                .dataSource(dataSource)\n                .sql(\"INSERT INTO SETTLEMENT (ORDER_ID, PARTNER_ID, AMOUNT_KRW, FEE_KRW, RATE) VALUES (:orderId, :partnerId, :amountKrw, :feeKrw, :rate)\")\n                .itemSqlParameterSourceProvider(new BeanPropertyItemSqlParameterSourceProvider<>())\n                .build();\n    }",
+      "sql": "INSERT INTO SETTLEMENT (ORDER_ID, PARTNER_ID, AMOUNT_KRW, FEE_KRW, RATE) VALUES (:orderId, :partnerId, :amountKrw, :feeKrw, :rate)",
+      "start_method": null,
+      "static_sql": true,
+      "write_mode": "insert"
+     }
+    }
+   ],
+   "warnings": []
+  },
+  "--job strictJob": {
+   "bean_method": "strictJob",
+   "exit_code": {
+    "generator": "none",
+    "note": "Boot 기본: Job FAILED 여도 exit 0"
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "strictJob",
+   "input_axes": [
+    {
+     "axis": "job_parameter",
+     "evidence": "StrictJobConfig.java:ledgerReader @Value",
+     "java_type": "String",
+     "name": "asOfDate"
+    },
+    {
+     "axis": "input_table",
+     "evidence": "reader sql WHERE",
+     "java_type": "",
+     "name": "LEDGER.AS_OF"
+    },
+    {
+     "axis": "input_table",
+     "evidence": "reader sql WHERE",
+     "java_type": "",
+     "name": "LEDGER.CLOSED"
+    }
+   ],
+   "kind": "batch_job",
+   "launch": {
+    "identity_param": {
+     "injected": false,
+     "java_type": "String",
+     "name": "asOfDate"
+    },
+    "parameters_contract": {
+     "optional": [
+      "dryRun"
+     ],
+     "rejects_unknown": true,
+     "required": [
+      "asOfDate"
+     ],
+     "validator": "DefaultJobParametersValidator"
+    },
+    "property": "spring.batch.job.name"
+   },
+   "name": "strictJob",
+   "parallel_hint": false,
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "reader WHERE AS_OF 가 jobParameters['asOfDate'] 에 바인딩",
+     "writer LEDGER 가 파티션 키 없이 UPDATE/DELETE — WHERE 에 파티션 컬럼 AS_OF 의 `=`/`IN` 술어 없음"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "LEDGER"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "StrictJob",
+   "source_file": "<ROOT>/src/main/java/com/example/settle/batch/StrictJobConfig.java",
+   "spring_batch_version": "unknown",
+   "steps": [
+    {
+     "chunk_size": 100,
+     "fault_tolerance": {
+      "retry": [],
+      "skip": [],
+      "skip_limit": null
+     },
+     "name": "closeLedgerStep",
+     "processor": {
+      "bean_method": "negativeBalanceGuard",
+      "bean_signature": "",
+      "class": "com.example.settle.batch.StrictJobConfig",
+      "source": "{\n        return item -> {\n            BigDecimal balance = (BigDecimal) item.get(\"BALANCE\");\n            if (balance.signum() < 0) {\n                throw new IllegalStateException(\"negative balance: \" + item.get(\"LEDGER_ID\"));\n            }\n            return item;\n        };\n    }",
+      "start_method": "negativeBalanceGuard"
+     },
+     "reader": {
+      "bean_method": "ledgerReader",
+      "bean_signature": "DataSource dataSource @Value(\"#{jobParameters['asOfDate']}\") String asOfDate",
+      "class": "org.springframework.batch.item.database.JdbcCursorItemReader",
+      "input_tables": [
+       {
+        "name": "LEDGER",
+        "where_columns": [
+         "AS_OF",
+         "CLOSED"
+        ]
+       }
+      ],
+      "partition_bound_to": {
+       "AS_OF": "jobParameters['asOfDate']"
+      },
+      "source": "{\n        return new JdbcCursorItemReaderBuilder<Map<String, Object>>()\n                .name(\"ledgerReader\")\n                .dataSource(dataSource)\n                .sql(\"SELECT LEDGER_ID, AS_OF, ACCOUNT, BALANCE FROM LEDGER WHERE AS_OF = ? AND CLOSED = 'N'\")\n                .preparedStatementSetter(ps -> ps.setString(1, asOfDate))\n                .rowMapper(new ColumnMapRowMapper())\n                .build();\n    }",
+      "sql": "SELECT LEDGER_ID, AS_OF, ACCOUNT, BALANCE FROM LEDGER WHERE AS_OF = ? AND CLOSED = 'N'",
+      "start_method": null,
+      "static_sql": true,
+      "where_bound_to": {
+       "AS_OF": "jobParameters['asOfDate']"
+      }
+     },
+     "type": "chunk",
+     "writer": {
+      "bean_method": "ledgerCloseWriter",
+      "bean_signature": "DataSource dataSource",
+      "class": "org.springframework.batch.item.database.JdbcBatchItemWriter",
+      "output_tables": [
+       "LEDGER"
+      ],
+      "source": "{\n        return new JdbcBatchItemWriterBuilder<Map<String, Object>>()\n                .dataSource(dataSource)\n                .sql(\"UPDATE LEDGER SET CLOSED = 'Y' WHERE LEDGER_ID = :LEDGER_ID\")\n                .columnMapped()\n                .build();\n    }",
+      "sql": "UPDATE LEDGER SET CLOSED = 'Y' WHERE LEDGER_ID = :LEDGER_ID",
+      "start_method": null,
+      "static_sql": true,
+      "write_mode": "update"
+     }
+    }
+   ],
+   "warnings": []
+  },
+  "--runner com.example.settle.runner.PurgeRunner": {
+   "exit_code": {
+    "generator": "ExitCodeGenerator",
+    "note": "generator 가 none 이면 실패해도 exit 0 — 비0 exit 를 기대하지 않는다"
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "extra": {
+    "cloud_task": false
+   },
+   "file_stem": "PurgeRunner",
+   "input_axes": [
+    {
+     "axis": "program_arg",
+     "evidence": "PurgeRunner.java:run ApplicationArguments",
+     "java_type": "String",
+     "name": "--mode"
+    }
+   ],
+   "kind": "runner",
+   "launch": {
+    "identity_param": null,
+    "parameters_contract": null,
+    "property": null
+   },
+   "name": "PurgeRunner",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "runner: 테이블 접근을 정적으로 판정하지 않음 — 보수적으로 직렬화"
+    ],
+    "tables": [],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "PurgeRunner",
+   "runner": {
+    "class": "com.example.settle.runner.PurgeRunner",
+    "start_method": "run"
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/settle/runner/PurgeRunner.java",
+   "warnings": []
+  }
+ },
+ "list": {
+  "entry_points": [
+   {
+    "bean_method": "fullScanJob",
+    "kind": "batch_job",
+    "name": "fullScanJob",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/batch/FullScanJobConfig.java"
+   },
+   {
+    "bean_method": "legacyJob",
+    "kind": "batch_job",
+    "name": "legacyJob",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/batch/LegacyJobConfig.java"
+   },
+   {
+    "bean_method": "settlementJob",
+    "kind": "batch_job",
+    "name": "settlementJob",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/batch/SettlementJobConfig.java"
+   },
+   {
+    "bean_method": "strictJob",
+    "kind": "batch_job",
+    "name": "strictJob",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/batch/StrictJobConfig.java"
+   },
+   {
+    "fqn": "com.example.settle.runner.PurgeRunner",
+    "kind": "runner",
+    "name": "PurgeRunner",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/runner/PurgeRunner.java"
+   }
+  ],
+  "kinds": {
+   "batch_job": 4,
+   "quartz_job": 0,
+   "runner": 1,
+   "scheduled_method": 0
+  },
+  "warnings": []
+ }
+}

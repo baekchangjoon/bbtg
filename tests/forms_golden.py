@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""REQ-594·REQ-526c 골든: 기존 4 fixture 의 inspect-batch 산출(--list + 진입점별 분석)과 prepare-test-env 산출을
+4a 변경 전후로 비교한다. 입력은 커밋된 fixture 만 쓴다(임시 사본, .bbtg-fixture/*-startup.json 은 test-env 로 복사).
+
+  python3 tests/forms_golden.py --capture [--force]   기준선 채취(Task 0, 결과 커밋)
+  python3 tests/forms_golden.py --compare inspect      REQ-594a·b
+  python3 tests/forms_golden.py --compare env          REQ-526c (Boot 산출 불변)
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+TESTS = Path(__file__).resolve().parent
+REPO = TESTS.parent
+SKILLS = REPO / "skills"
+GOLDEN = TESTS / "golden" / "forms-baseline"
+FIXTURES = ("springboot-batch", "springboot-scheduled", "springboot-listener", "springboot-dbjob")
+# 4차가 추가하는 필드 — 진입점·--list 행의 최상위에서만 뺀다 (REQ-594a 목록 ∪ spec §6.1)
+EXCLUDED_TOP = ("runtime", "runtime_evidence", "form", "lifecycle", "effects", "readiness", "overrides", "observe",
+                "cohabitants", "cohabitants_uncontrolled", "classpath", "probe")
+EXCLUDED_NESTED = (("launch", "runtime_main"),)
+# REQ-594b: 판정 필드는 따로 단언한다 (점 경로)
+VERDICT_PATHS = ("trigger.kind", "trigger.mode", "trigger.unsupported_reason", "isolation.mode", "parallel_safety.verdict",
+                 "external_isolation.mode", "generation", "generation_reasons")
+FLAG_BY_KIND = {"batch_job": "--job", "runner": "--runner", "scheduled_method": "--scheduled", "quartz_job": "--quartz",
+                "message_listener": "--listener", "db_job": "--dbjob"}
+
+
+def _copy(name: str) -> Path:
+    d = Path(tempfile.mkdtemp(prefix="bbtg-golden-")) / name
+    shutil.copytree(TESTS / name, d, ignore=shutil.ignore_patterns("target", ".bbtg"))
+    fx = d / ".bbtg-fixture"
+    if fx.is_dir():
+        env = d / ".bbtg" / "artifacts" / "test-env"
+        env.mkdir(parents=True, exist_ok=True)
+        for f in sorted(fx.glob("*-startup.json")):
+            shutil.copy(f, env / f.name)
+    return d
+
+
+def _norm(obj, root: Path):
+    text = json.dumps(obj, ensure_ascii=False, sort_keys=True)
+    for needle, token in ((str(root.resolve()), "<ROOT>"), (str(root), "<ROOT>"), (str(Path.home()), "<HOME>")):
+        text = text.replace(needle, token)
+    return json.loads(text)
+
+
+def _run(cmd: list) -> str:
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        raise RuntimeError("rc=%d %s\n%s" % (p.returncode, " ".join(cmd[1:4]), (p.stderr or p.stdout)[-800:]))
+    return p.stdout
+
+
+def _ib(root: Path, *args) -> dict:
+    out = _run([sys.executable, str(SKILLS / "inspect-batch" / "cli.py"), "--path", str(root), "--no-save"] + list(args))
+    return json.JSONDecoder().raw_decode(out.lstrip())[0]
+
+
+def snapshot_inspect(name: str) -> dict:
+    root = _copy(name)
+    try:
+        lst = _ib(root, "--list")
+        jobs = []
+        for row in lst["entry_points"]:
+            flag = FLAG_BY_KIND.get(row["kind"])
+            if flag is None:
+                continue                      # 기존 fixture 에 새 kind 가 생기면 --list 비교에서 드러난다
+            key = row.get("fqn") if row["kind"] == "runner" else row["name"]
+            jobs.append(("%s %s" % (flag, key), flag, key))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda j: (j[0], _ib(root, j[1], j[2])), jobs))
+        return {"list": _norm(lst, root), "entries": _norm(dict(results), root)}
+    finally:
+        shutil.rmtree(root.parent, ignore_errors=True)
+
+
+def snapshot_env(name: str) -> dict:
+    root = _copy(name)
+    try:
+        out = _run([sys.executable, str(SKILLS / "prepare-test-env" / "cli.py"), "--path", str(root)])
+        data = json.JSONDecoder().raw_decode(out.lstrip())[0]
+        data.pop("analysis_meta", None)
+        return _norm(data, root)
+    finally:
+        shutil.rmtree(root.parent, ignore_errors=True)
+
+
+def strip_entry(d: dict) -> dict:
+    out = {k: v for k, v in d.items() if k not in EXCLUDED_TOP}
+    for parent, child in EXCLUDED_NESTED:
+        if isinstance(out.get(parent), dict):
+            out[parent] = {k: v for k, v in out[parent].items() if k != child}
+    return out
+
+
+def strip_inspect(snap: dict) -> dict:
+    lst = dict(snap["list"])
+    lst["entry_points"] = [strip_entry(r) for r in lst["entry_points"]]
+    return {"list": lst, "entries": {k: strip_entry(v) for k, v in snap["entries"].items()}}
+
+
+def _dig(d, path: str):
+    cur = d
+    for part in path.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return "<absent>"
+        cur = cur[part]
+    return cur
+
+
+def verdicts(snap: dict) -> dict:
+    return {k: {p: _dig(v, p) for p in VERDICT_PATHS} for k, v in snap["entries"].items()}
+
+
+def excluded_present(snap: dict) -> list:
+    """기준선에 이미 있는 제외 키 — 있으면 제외가 기존 데이터의 변화를 가린다(채취 거부)."""
+    hits = []
+    for label, d in [("list[%d]" % i, r) for i, r in enumerate(snap["list"]["entry_points"])] + list(snap["entries"].items()):
+        # 3b db_job 의 기존 최상위 form(선언 형식 annotation/builder/subclass)은 4a form 과 이름만 같다 — 히트로 세지 않는다 (spec E-11)
+        hits += ["%s.%s" % (label, k) for k in EXCLUDED_TOP if k in d and not (k == "form" and d.get("kind") == "db_job")]
+        if d.get("kind") == "db_job" and d.get("form") not in ("annotation", "builder", "subclass", None):
+            hits.append("%s.form=%r (3b 선언 형식 값이 아님)" % (label, d.get("form")))
+        hits += ["%s.%s.%s" % (label, p, c) for p, c in EXCLUDED_NESTED if isinstance(d.get(p), dict) and c in d[p]]
+    return hits
+
+
+def diff(a, b, path="$", out=None, limit=6) -> list:
+    out = [] if out is None else out
+    if len(out) >= limit:
+        return out
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in sorted(set(a) | set(b)):
+            if k not in a or k not in b:
+                out.append("%s.%s: %s" % (path, k, "added" if k not in a else "removed"))
+            else:
+                diff(a[k], b[k], "%s.%s" % (path, k), out, limit)
+    elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        for i, (x, y) in enumerate(zip(a, b)):
+            diff(x, y, "%s[%d]" % (path, i), out, limit)
+    elif a != b:
+        out.append("%s: %r -> %r" % (path, a if not isinstance(a, (dict, list)) else "…", b if not isinstance(b, (dict, list)) else "…"))
+    return out
+
+
+def capture(force: bool) -> int:
+    for name in FIXTURES:
+        target = GOLDEN / name
+        if (target / "inspect.json").exists() and not force:
+            print("GOLDEN FAIL %s 기준선이 이미 있음 (--force 로만 덮는다)" % name)
+            return 1
+        first, second = snapshot_inspect(name), snapshot_inspect(name)
+        if first != second:
+            print("GOLDEN FAIL %s inspect 산출이 비결정적: %s" % (name, diff(first, second)))
+            return 1
+        hits = excluded_present(first)
+        if hits:
+            print("GOLDEN FAIL %s 기준선에 제외 키 존재: %s" % (name, hits))
+            return 1
+        env = snapshot_env(name)
+        if env != snapshot_env(name):
+            print("GOLDEN FAIL %s prepare-test-env 산출이 비결정적" % name)
+            return 1
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "inspect.json").write_text(json.dumps(first, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        (target / "prepare-test-env.json").write_text(json.dumps(env, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        print("captured %s: %d entries" % (name, len(first["entries"])))
+    print("GOLDEN OK capture")
+    return 0
+
+
+def compare(mode: str) -> int:
+    errs = []
+    for name in FIXTURES:
+        base_path = GOLDEN / name / ("inspect.json" if mode == "inspect" else "prepare-test-env.json")
+        base = json.loads(base_path.read_text(encoding="utf-8"))
+        if mode == "inspect":
+            now = snapshot_inspect(name)
+            if verdicts(now) != verdicts(base):
+                errs.append("REQ-594b %s 판정 필드 변경: %s" % (name, diff(verdicts(base), verdicts(now))))
+            if strip_inspect(now) != strip_inspect(base):
+                errs.append("REQ-594a %s: %s" % (name, diff(strip_inspect(base), strip_inspect(now))))
+        else:
+            now = snapshot_env(name)
+            if now != base:
+                errs.append("REQ-526c %s prepare-test-env 산출 변경: %s" % (name, diff(base, now)))
+    if errs:
+        print("GOLDEN FAIL %s\n%s" % (mode, "\n".join(errs)))
+        return 1
+    print("GOLDEN OK %s" % mode)
+    return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--capture", action="store_true")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--compare", choices=["inspect", "env"])
+    a = ap.parse_args(argv)
+    if a.capture:
+        return capture(a.force)
+    if a.compare:
+        return compare(a.compare)
+    ap.error("--capture 또는 --compare 가 필요합니다")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

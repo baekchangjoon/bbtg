@@ -1,0 +1,882 @@
+{
+ "entries": {
+  "--quartz health.ping": {
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": "0 0 3 * * *",
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.CleanupScheduler#purgeExpired",
+     "trigger": "scheduled.hardcoded",
+     "value": "0 0 3 * * *",
+     "zone": null
+    },
+    {
+     "attribute": "fixedDelay",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.RateRefresher#refresh",
+     "trigger": "scheduled.externalized",
+     "value": "${app.rate.delay}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.ReportMailer#sendAsync",
+     "trigger": "scheduled.externalized",
+     "value": "${app.report.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.SettleScheduler#settleDaily",
+     "trigger": "scheduled.externalized",
+     "value": "${app.settle.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "quartz",
+     "kind": "quartz_job",
+     "name": "settle.nightly",
+     "trigger": "quartz.jdbc",
+     "value": "${app.quartz.cron}",
+     "zone": null
+    }
+   ],
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "health-ping",
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "primary",
+     "shedlock": "primary"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "settledb_${TID}",
+    "supported": true
+   },
+   "kind": "quartz_job",
+   "name": "health.ping",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "RATE_CACHE"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "HealthPing",
+   "quartz": {
+    "clustered": false,
+    "cron": "0 0 4 * * ?",
+    "cron_property": null,
+    "datasource": "primary",
+    "job_class": "com.example.settle.quartz.HealthPingJob",
+    "job_class_kind": "Job",
+    "job_key": "health.ping",
+    "job_store_type": "jdbc",
+    "table_prefix": "QRTZ_",
+    "trigger_key": "health.pingTrigger"
+   },
+   "shedlock": null,
+   "source_file": "<ROOT>/src/main/java/com/example/settle/quartz/QuartzConfig.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.settle.quartz.HealthPingJob",
+    "method": "execute",
+    "signature": "void execute(JobExecutionContext ctx)",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": "cron",
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "quartz.jdbc",
+    "overrides": [],
+    "paths": [
+     "jdbc_nudge"
+    ],
+    "prefer": "inject",
+    "property": null,
+    "property_path": "unsupported",
+    "unsupported_reason": "트리거 cron 하드코딩(0 0 4 * * ?)",
+    "value": "0 0 4 * * ?",
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--quartz settle.nightly": {
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": "0 0 3 * * *",
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.CleanupScheduler#purgeExpired",
+     "trigger": "scheduled.hardcoded",
+     "value": "0 0 3 * * *",
+     "zone": null
+    },
+    {
+     "attribute": "fixedDelay",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.RateRefresher#refresh",
+     "trigger": "scheduled.externalized",
+     "value": "${app.rate.delay}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.ReportMailer#sendAsync",
+     "trigger": "scheduled.externalized",
+     "value": "${app.report.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.SettleScheduler#settleDaily",
+     "trigger": "scheduled.externalized",
+     "value": "${app.settle.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": "0 0 4 * * ?",
+     "cron_dialect": "quartz",
+     "kind": "quartz_job",
+     "name": "health.ping",
+     "trigger": "quartz.jdbc",
+     "value": "0 0 4 * * ?",
+     "zone": null
+    }
+   ],
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "settle-nightly",
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "primary",
+     "shedlock": "primary"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "settledb_${TID}",
+    "supported": true
+   },
+   "kind": "quartz_job",
+   "name": "settle.nightly",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "REPORT"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "SettleNightly",
+   "quartz": {
+    "clustered": false,
+    "cron": "${app.quartz.cron}",
+    "cron_property": "app.quartz.cron",
+    "datasource": "primary",
+    "job_class": "com.example.settle.quartz.NightlyReportJob",
+    "job_class_kind": "QuartzJobBean",
+    "job_key": "settle.nightly",
+    "job_store_type": "jdbc",
+    "table_prefix": "QRTZ_",
+    "trigger_key": "settle.nightlyTrigger"
+   },
+   "shedlock": null,
+   "source_file": "<ROOT>/src/main/java/com/example/settle/quartz/QuartzConfig.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.settle.quartz.NightlyReportJob",
+    "method": "executeInternal",
+    "signature": "void executeInternal(JobExecutionContext ctx)",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": "cron",
+    "default": "",
+    "extra_await_seconds": 0,
+    "kind": "quartz.jdbc",
+    "overrides": [
+     "--app.quartz.cron=${FIRE_CRON_QUARTZ}",
+     "--spring.batch.job.enabled=false",
+     "--app.rate.delay=PT24H",
+     "--app.rate.initial=PT24H",
+     "--app.report.cron=-",
+     "--app.settle.cron=-"
+    ],
+    "paths": [
+     "property",
+     "jdbc_nudge"
+    ],
+    "prefer": "inject",
+    "property": "app.quartz.cron",
+    "property_path": "supported",
+    "unsupported_reason": null,
+    "value": "${app.quartz.cron}",
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--scheduled com.example.settle.schedule.CleanupScheduler#purgeExpired": {
+   "coexisting": [
+    {
+     "attribute": "fixedDelay",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.RateRefresher#refresh",
+     "trigger": "scheduled.externalized",
+     "value": "${app.rate.delay}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.ReportMailer#sendAsync",
+     "trigger": "scheduled.externalized",
+     "value": "${app.report.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.SettleScheduler#settleDaily",
+     "trigger": "scheduled.externalized",
+     "value": "${app.settle.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "quartz",
+     "kind": "quartz_job",
+     "name": "settle.nightly",
+     "trigger": "quartz.jdbc",
+     "value": "${app.quartz.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": "0 0 4 * * ?",
+     "cron_dialect": "quartz",
+     "kind": "quartz_job",
+     "name": "health.ping",
+     "trigger": "quartz.jdbc",
+     "value": "0 0 4 * * ?",
+     "zone": null
+    }
+   ],
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "cleanup-scheduler-purge-expired",
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "primary",
+     "shedlock": "primary"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "settledb_${TID}",
+    "supported": true
+   },
+   "kind": "scheduled_method",
+   "name": "com.example.settle.schedule.CleanupScheduler#purgeExpired",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "ORDERS"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "CleanupSchedulerPurgeExpired",
+   "shedlock": null,
+   "source_file": "<ROOT>/src/main/java/com/example/settle/schedule/CleanupScheduler.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.settle.schedule.CleanupScheduler",
+    "method": "purgeExpired",
+    "signature": "void purgeExpired()",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": "cron",
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "scheduled.hardcoded",
+    "overrides": [],
+    "paths": [],
+    "prefer": "inject",
+    "property": null,
+    "property_path": "unsupported",
+    "unsupported_reason": "하드코딩 + 주입 불가 (주입 판정 불가 — probe 필요)",
+    "value": "0 0 3 * * *",
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요",
+    "외부화 가이드: @Scheduled(cron = \"${app.purge-expired.cron:0 0 3 * * *}\") 형태로 외부화하면 프로퍼티 경로를 쓸 수 있다"
+   ]
+  },
+  "--scheduled com.example.settle.schedule.RateRefresher#refresh": {
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": "0 0 3 * * *",
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.CleanupScheduler#purgeExpired",
+     "trigger": "scheduled.hardcoded",
+     "value": "0 0 3 * * *",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.ReportMailer#sendAsync",
+     "trigger": "scheduled.externalized",
+     "value": "${app.report.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.SettleScheduler#settleDaily",
+     "trigger": "scheduled.externalized",
+     "value": "${app.settle.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "quartz",
+     "kind": "quartz_job",
+     "name": "settle.nightly",
+     "trigger": "quartz.jdbc",
+     "value": "${app.quartz.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": "0 0 4 * * ?",
+     "cron_dialect": "quartz",
+     "kind": "quartz_job",
+     "name": "health.ping",
+     "trigger": "quartz.jdbc",
+     "value": "0 0 4 * * ?",
+     "zone": null
+    }
+   ],
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "rate-refresher-refresh",
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "primary",
+     "shedlock": "primary"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "settledb_${TID}",
+    "supported": true
+   },
+   "kind": "scheduled_method",
+   "name": "com.example.settle.schedule.RateRefresher#refresh",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "RATE_CACHE"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "RateRefresherRefresh",
+   "shedlock": null,
+   "source_file": "<ROOT>/src/main/java/com/example/settle/schedule/RateRefresher.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.settle.schedule.RateRefresher",
+    "method": "refresh",
+    "signature": "void refresh()",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": "fixedDelay",
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "scheduled.externalized",
+    "overrides": [
+     "--app.rate.delay=PT1H",
+     "--app.rate.initial=${FIRE_INITIAL_DELAY}",
+     "--spring.batch.job.enabled=false",
+     "--app.report.cron=-",
+     "--app.settle.cron=-",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "property"
+    ],
+    "prefer": "inject",
+    "property": "app.rate.delay",
+    "property_path": "supported",
+    "unsupported_reason": null,
+    "value": "${app.rate.delay}",
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--scheduled com.example.settle.schedule.ReportMailer#sendAsync": {
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": "0 0 3 * * *",
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.CleanupScheduler#purgeExpired",
+     "trigger": "scheduled.hardcoded",
+     "value": "0 0 3 * * *",
+     "zone": null
+    },
+    {
+     "attribute": "fixedDelay",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.RateRefresher#refresh",
+     "trigger": "scheduled.externalized",
+     "value": "${app.rate.delay}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.SettleScheduler#settleDaily",
+     "trigger": "scheduled.externalized",
+     "value": "${app.settle.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "quartz",
+     "kind": "quartz_job",
+     "name": "settle.nightly",
+     "trigger": "quartz.jdbc",
+     "value": "${app.quartz.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": "0 0 4 * * ?",
+     "cron_dialect": "quartz",
+     "kind": "quartz_job",
+     "name": "health.ping",
+     "trigger": "quartz.jdbc",
+     "value": "0 0 4 * * ?",
+     "zone": null
+    }
+   ],
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "report-mailer-send-async",
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "primary",
+     "shedlock": "primary"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "settledb_${TID}",
+    "supported": true
+   },
+   "kind": "scheduled_method",
+   "name": "com.example.settle.schedule.ReportMailer#sendAsync",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "REPORT"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "ReportMailerSendAsync",
+   "shedlock": null,
+   "source_file": "<ROOT>/src/main/java/com/example/settle/schedule/ReportMailer.java",
+   "start_method": {
+    "async": true,
+    "class": "com.example.settle.schedule.ReportMailer",
+    "method": "sendAsync",
+    "signature": "void sendAsync()",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": "cron",
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "scheduled.externalized",
+    "overrides": [
+     "--app.report.cron=${FIRE_CRON}",
+     "--spring.batch.job.enabled=false",
+     "--app.rate.delay=PT24H",
+     "--app.rate.initial=PT24H",
+     "--app.settle.cron=-",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "property"
+    ],
+    "prefer": "inject",
+    "property": "app.report.cron",
+    "property_path": "supported",
+    "unsupported_reason": null,
+    "value": "${app.report.cron}",
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--scheduled com.example.settle.schedule.SettleScheduler#settleDaily": {
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": "0 0 3 * * *",
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.CleanupScheduler#purgeExpired",
+     "trigger": "scheduled.hardcoded",
+     "value": "0 0 3 * * *",
+     "zone": null
+    },
+    {
+     "attribute": "fixedDelay",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.RateRefresher#refresh",
+     "trigger": "scheduled.externalized",
+     "value": "${app.rate.delay}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.settle.schedule.ReportMailer#sendAsync",
+     "trigger": "scheduled.externalized",
+     "value": "${app.report.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "quartz",
+     "kind": "quartz_job",
+     "name": "settle.nightly",
+     "trigger": "quartz.jdbc",
+     "value": "${app.quartz.cron}",
+     "zone": null
+    },
+    {
+     "attribute": "cron",
+     "cron": "0 0 4 * * ?",
+     "cron_dialect": "quartz",
+     "kind": "quartz_job",
+     "name": "health.ping",
+     "trigger": "quartz.jdbc",
+     "value": "0 0 4 * * ?",
+     "zone": null
+    }
+   ],
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "settle-scheduler-settle-daily",
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "primary",
+     "shedlock": "primary"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "settledb_${TID}",
+    "supported": true
+   },
+   "kind": "scheduled_method",
+   "name": "com.example.settle.schedule.SettleScheduler#settleDaily",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "SETTLEMENT"
+     },
+     {
+      "access": "read_write",
+      "name": "ORDERS"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "SettleSchedulerSettleDaily",
+   "shedlock": {
+    "datasource": "primary",
+    "lock_at_least_for": "PT0S",
+    "lock_at_most_for": "PT10M",
+    "name": "settleDaily",
+    "provider": "JdbcTemplateLockProvider",
+    "using_db_time": false
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.settle.schedule.SettleScheduler",
+    "method": "settleDaily",
+    "signature": "void settleDaily()",
+    "transactional": true
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": "cron",
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "scheduled.externalized",
+    "overrides": [
+     "--app.settle.cron=${FIRE_CRON}",
+     "--spring.batch.job.enabled=false",
+     "--app.rate.delay=PT24H",
+     "--app.rate.initial=PT24H",
+     "--app.report.cron=-",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "property"
+    ],
+    "prefer": "inject",
+    "property": "app.settle.cron",
+    "property_path": "supported",
+    "unsupported_reason": null,
+    "value": "${app.settle.cron}",
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  }
+ },
+ "list": {
+  "entry_points": [
+   {
+    "kind": "scheduled_method",
+    "name": "com.example.settle.schedule.CleanupScheduler#purgeExpired",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/schedule/CleanupScheduler.java",
+    "trigger_kind": "scheduled.hardcoded"
+   },
+   {
+    "kind": "scheduled_method",
+    "name": "com.example.settle.schedule.RateRefresher#refresh",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/schedule/RateRefresher.java",
+    "trigger_kind": "scheduled.externalized"
+   },
+   {
+    "kind": "scheduled_method",
+    "name": "com.example.settle.schedule.ReportMailer#sendAsync",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/schedule/ReportMailer.java",
+    "trigger_kind": "scheduled.externalized"
+   },
+   {
+    "kind": "scheduled_method",
+    "name": "com.example.settle.schedule.SettleScheduler#settleDaily",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+    "trigger_kind": "scheduled.externalized"
+   },
+   {
+    "kind": "quartz_job",
+    "name": "settle.nightly",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/quartz/QuartzConfig.java",
+    "trigger_kind": "quartz.jdbc"
+   },
+   {
+    "kind": "quartz_job",
+    "name": "health.ping",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/quartz/QuartzConfig.java",
+    "trigger_kind": "quartz.jdbc"
+   }
+  ],
+  "kinds": {
+   "batch_job": 0,
+   "quartz_job": 2,
+   "runner": 0,
+   "scheduled_method": 4
+  },
+  "warnings": []
+ }
+}

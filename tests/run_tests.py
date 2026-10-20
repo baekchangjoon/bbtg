@@ -1119,6 +1119,20 @@ FIXTURES["springboot-dbjob"] = {
     "pre_cases": DBJOB_PRE_CASES, "extra_cases": [],
 }
 
+# ─── 배치 실행 형태 4a: 기존 4 fixture 골든 (REQ-594, REQ-526c) ───
+def _chk_golden(output, fixture):
+    return [] if "GOLDEN OK" in output else [output[-1200:]]
+
+
+GOLDEN_PRE_CASES = [
+    {"id": "inspect-batch(forms-golden)", "cmd": lambda s, p, f: [sys.executable, str(TESTS / "forms_golden.py"), "--compare", "inspect"], "check": _chk_golden},
+    {"id": "prepare-test-env(forms-golden)", "cmd": lambda s, p, f: [sys.executable, str(TESTS / "forms_golden.py"), "--compare", "env"], "check": _chk_golden},
+]
+FIXTURES["golden"] = {
+    "build_system": "-", "framework": "golden(4a 전후 비교)", "orm": "-", "src_root": "-",
+    "skills": [], "pre_cases": GOLDEN_PRE_CASES, "extra_cases": [],
+}
+
 
 # ─────────────────────────────────────────────
 # 테스트 러너

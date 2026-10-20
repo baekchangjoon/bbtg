@@ -1,0 +1,127 @@
+{
+ "batch": {
+  "compose_image": "mysql:8",
+  "compose_service": "batch",
+  "entry_points": [
+   {
+    "bean_method": "fullScanJob",
+    "kind": "batch_job",
+    "name": "fullScanJob",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/batch/FullScanJobConfig.java"
+   },
+   {
+    "bean_method": "legacyJob",
+    "kind": "batch_job",
+    "name": "legacyJob",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/batch/LegacyJobConfig.java"
+   },
+   {
+    "bean_method": "settlementJob",
+    "kind": "batch_job",
+    "name": "settlementJob",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/batch/SettlementJobConfig.java"
+   },
+   {
+    "bean_method": "strictJob",
+    "kind": "batch_job",
+    "name": "strictJob",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/batch/StrictJobConfig.java"
+   },
+   {
+    "fqn": "com.example.settle.runner.PurgeRunner",
+    "kind": "runner",
+    "name": "PurgeRunner",
+    "source_file": "<ROOT>/src/main/java/com/example/settle/runner/PurgeRunner.java"
+   }
+  ],
+  "isolation_level_for_create": "READ_COMMITTED",
+  "jacoco_output_pattern": "batch-*.exec",
+  "output_volume": "./batch-output:/batch-output",
+  "present": true,
+  "schema_init": {
+   "configured": null,
+   "db_type": "mysql",
+   "effective": "embedded",
+   "provision_required": true,
+   "schema_resource": "schema-mysql.sql"
+  },
+  "supported": true,
+  "warnings": []
+ },
+ "brokers": [],
+ "context_path": null,
+ "database": {
+  "ddl_files": [
+   "db/init-schema.sql"
+  ],
+  "driver_class_name": "com.mysql.cj.jdbc.Driver",
+  "password": "settle_pass",
+  "type": "mysql",
+  "url": "jdbc:mysql://localhost:3306/settledb",
+  "username": "settle_user"
+ },
+ "docker_compose": {
+  "files_to_generate": [
+   "docker/Dockerfile",
+   "docker/docker-compose.yml",
+   "docker/docker-compose.coverage.yml",
+   "docker/init-db/"
+  ],
+  "note": "모든 서비스를 docker-compose로 관리. app은 Dockerfile로 빌드한다. app 서비스에는 OTEL Java Agent(-javaagent) + OTEL_* env를 포함하고, coverage override(docker-compose.coverage.yml)에서는 OTEL + JaCoCo 이중 agent를 주입한다. batch 서비스는 profiles: [batch] 로 두어 up 에서 기동하지 않는다.",
+  "services": [
+   "app",
+   "mysql",
+   "wiremock",
+   "batch"
+  ]
+ },
+ "existing_infra": {
+  "docker_compose": null,
+  "dockerfile": null,
+  "init_db_dir": "db"
+ },
+ "framework": {
+  "core": "spring-boot"
+ },
+ "jacoco": {
+  "agent_mount": "/jacoco/jacocoagent.jar",
+  "base_package": "com.example.settle",
+  "env_var": "JAVA_TOOL_OPTIONS",
+  "exec_path": "jacoco-output/jacoco.exec",
+  "includes": "com.example.settle.*",
+  "note": "docker-compose에서 app 서비스에 JAVA_TOOL_OPTIONS로 agent 주입, volume으로 exec 파일 추출",
+  "output_mount": "/jacoco-output"
+ },
+ "otel": {
+  "agent_source": "https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.12.0/opentelemetry-javaagent.jar",
+  "agent_target_path": "target/otel-agent/opentelemetry-javaagent.jar",
+  "agent_version": "2.12.0",
+  "container_path": "/app/opentelemetry-javaagent.jar",
+  "env": {
+   "OTEL_LOGS_EXPORTER": "none",
+   "OTEL_METRICS_EXPORTER": "none",
+   "OTEL_PROPAGATORS": "tracecontext,baggage",
+   "OTEL_TRACES_EXPORTER": "none"
+  },
+  "javaagent_option": "-javaagent:/app/opentelemetry-javaagent.jar",
+  "note": "Dockerfile에서 COPY로 이미지에 포함하고, docker-compose app 서비스 JAVA_TOOL_OPTIONS에 -javaagent로 주입한다. exporter는 none(테스트 전용), baggage propagator로 tid를 외부 연동 호출에 전파한다(generate-tests.md Step 3-C 참조).",
+  "purpose": "병렬 테스트 시 WireMock stub을 W3C baggage(tid)로 격리하기 위한 OTEL Java Agent"
+ },
+ "project": {
+  "artifact_dir": "target",
+  "artifact_file": "settle-batch-1.0.0-SNAPSHOT.jar",
+  "build_system": "maven",
+  "final_name": "settle-batch",
+  "java_version": "17",
+  "name": "settle-batch",
+  "packaging": "jar",
+  "version": "1.0.0-SNAPSHOT"
+ },
+ "server": {
+  "port": 8080,
+  "start_cmd": "mvn spring-boot:run",
+  "type": "spring-boot",
+  "url": "http://localhost:8080"
+ },
+ "wiremock_ports": []
+}

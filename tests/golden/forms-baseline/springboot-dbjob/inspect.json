@@ -1,0 +1,2524 @@
+{
+ "entries": {
+  "--dbjob dbscheduler:notify-user": {
+   "adapter": "dbscheduler_v16",
+   "adapter_java_class": "DbScheduler16Adapter",
+   "coexisting": [
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "chain-kickoff",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 21600,
+     "name": "jobrunr:chain-kickoff",
+     "parkable": true,
+     "period_s": 21600,
+     "property": null,
+     "schedule": "PT6H",
+     "server_disabled": true,
+     "tables": [
+      "CHAIN_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "heartbeat",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 30,
+     "name": "jobrunr:heartbeat",
+     "parkable": true,
+     "period_s": 30,
+     "property": null,
+     "schedule": "PT30S",
+     "server_disabled": true,
+     "tables": [
+      "HEARTBEAT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": true,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 3 * * MON"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "weekly-report",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 604800,
+     "name": "jobrunr:weekly-report",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "0 3 * * MON",
+     "server_disabled": true,
+     "tables": [
+      "REPORT_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 2 * * *"
+     ],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "settle-daily",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 86400,
+     "name": "jobrunr:settle-daily",
+     "parkable": true,
+     "period_s": null,
+     "property": "app.jobs.settle-cron",
+     "schedule": "0 2 * * *",
+     "server_disabled": true,
+     "tables": [
+      "SETTLE_REQ",
+      "SETTLEMENT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "partner-sync",
+     "immediate_initial": true,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 3600,
+     "name": "dbscheduler:partner-sync",
+     "parkable": true,
+     "period_s": 3600,
+     "property": "app.dbs.sync-schedule",
+     "schedule": "FIXED_DELAY|3600s",
+     "server_disabled": false,
+     "tables": [
+      "PARTNER_SYNC"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 4 * * *"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "purge-expired",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 86400,
+     "name": "dbscheduler:purge-expired",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "Schedules.daily(LocalTime.of(4, 0))",
+     "server_disabled": false,
+     "tables": [
+      "EXPIRING_ITEM"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    }
+   ],
+   "correlation": {
+    "candidates": [
+     "$data"
+    ],
+    "column": {
+     "name": "user_id",
+     "table": "NOTIFICATION"
+    },
+    "field": "$data",
+    "mode": "payload_field",
+    "numeric_fields": [],
+    "reason": "$data → NOTIFICATION.user_id"
+   },
+   "data": {
+    "class": "java.lang.String",
+    "encoding": "java_builtin",
+    "fields": [],
+    "serializer": "java"
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "dbscheduler-notify-user",
+   "form": "builder",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.5.16",
+    "json_ok": true,
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "loader_ok": true,
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "override_ok": true,
+    "supported": true
+   },
+   "isolation": {
+    "db": "mysql",
+    "ddl": [],
+    "ddl_strategy": "files",
+    "forced": null,
+    "iso_ok": true,
+    "iso_reason": null,
+    "mode": "shared_correlated",
+    "pending_choice": false,
+    "reason": "tid 상관 $data → NOTIFICATION.user_id",
+    "run_schema": true,
+    "schema_template": "dbjobdb_${TID}",
+    "supported_modes": [
+     "shared_correlated",
+     "isolated_instance",
+     "serialized"
+    ]
+   },
+   "kind": "db_job",
+   "lib": "dbscheduler",
+   "meta": {
+    "column_flags": {
+     "priority_not_null": false
+    },
+    "far_future": "TIMESTAMP '2099-01-01 00:00:00'",
+    "far_past": "TIMESTAMP '2000-01-01 00:00:00'",
+    "instance_recurring": "recurring",
+    "poll_seconds": 1,
+    "states": {},
+    "tables": {
+     "tasks": "scheduled_tasks"
+    }
+   },
+   "name": "dbscheduler:notify-user",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [
+     "user_id"
+    ],
+    "reasons": [
+     "tid 상관 $data → NOTIFICATION.user_id → 단언 범위 한정"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "NOTIFICATION"
+     }
+    ],
+    "verdict": "partitioned"
+   },
+   "parkable": true,
+   "pascal_name": "DbschedulerNotifyUser",
+   "shared_overrides": [
+    "--db-scheduler.polling-interval=1s",
+    "--db-scheduler.delay-startup-until-context-ready=true",
+    "--jobrunr.background-job-server.enabled=false",
+    "--jobrunr.dashboard.enabled=false",
+    "--jobrunr.miscellaneous.allow-anonymous-data-usage=false",
+    "--spring.batch.job.enabled=false",
+    "--spring.quartz.auto-startup=false"
+   ],
+   "shared_schedule_overrides": [
+    {
+     "disable_value": "-",
+     "entry": "jobrunr:settle-daily",
+     "property": "app.jobs.settle-cron",
+     "target_value": null
+    },
+    {
+     "disable_value": "-",
+     "entry": "dbscheduler:partner-sync",
+     "property": "app.dbs.sync-schedule",
+     "target_value": null
+    }
+   ],
+   "source_file": "src/main/java/com/example/dbjob/tasks/NotifyTaskConfig.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.dbjob.service.NotifyService",
+    "lambda": true,
+    "method": "notify",
+    "signature": "void notify(String userId)",
+    "transactional": true
+   },
+   "trigger": {
+    "job_retries": null,
+    "kind": "dbscheduler.onetime",
+    "mode": "insert",
+    "overrides": [
+     "--db-scheduler.polling-interval=1s",
+     "--db-scheduler.delay-startup-until-context-ready=true",
+     "--jobrunr.background-job-server.enabled=false",
+     "--jobrunr.dashboard.enabled=false",
+     "--jobrunr.miscellaneous.allow-anonymous-data-usage=false",
+     "--app.jobs.settle-cron=-",
+     "--app.dbs.sync-schedule=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "path": "db",
+    "schedule": null
+   },
+   "version": {
+    "confirmed": true,
+    "source": "probe",
+    "value": "16.12.0"
+   },
+   "warnings": []
+  },
+  "--dbjob dbscheduler:partner-sync": {
+   "adapter": "dbscheduler_v16",
+   "adapter_java_class": "DbScheduler16Adapter",
+   "coexisting": [
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "chain-kickoff",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 21600,
+     "name": "jobrunr:chain-kickoff",
+     "parkable": true,
+     "period_s": 21600,
+     "property": null,
+     "schedule": "PT6H",
+     "server_disabled": true,
+     "tables": [
+      "CHAIN_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "heartbeat",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 30,
+     "name": "jobrunr:heartbeat",
+     "parkable": true,
+     "period_s": 30,
+     "property": null,
+     "schedule": "PT30S",
+     "server_disabled": true,
+     "tables": [
+      "HEARTBEAT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": true,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 3 * * MON"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "weekly-report",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 604800,
+     "name": "jobrunr:weekly-report",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "0 3 * * MON",
+     "server_disabled": true,
+     "tables": [
+      "REPORT_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 2 * * *"
+     ],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "settle-daily",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 86400,
+     "name": "jobrunr:settle-daily",
+     "parkable": true,
+     "period_s": null,
+     "property": "app.jobs.settle-cron",
+     "schedule": "0 2 * * *",
+     "server_disabled": true,
+     "tables": [
+      "SETTLE_REQ",
+      "SETTLEMENT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 4 * * *"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "purge-expired",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 86400,
+     "name": "dbscheduler:purge-expired",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "Schedules.daily(LocalTime.of(4, 0))",
+     "server_disabled": false,
+     "tables": [
+      "EXPIRING_ITEM"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    }
+   ],
+   "correlation": {
+    "candidates": [],
+    "column": null,
+    "field": null,
+    "mode": "none",
+    "numeric_fields": [],
+    "reason": "recurring — 실행마다 데이터가 없어 tid 상관 대상 아님"
+   },
+   "data": {
+    "class": null,
+    "encoding": "n/a",
+    "fields": [],
+    "serializer": null
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "dbscheduler-partner-sync",
+   "form": "builder",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.5.16",
+    "json_ok": true,
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "loader_ok": true,
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "override_ok": true,
+    "supported": true
+   },
+   "isolation": {
+    "db": "mysql",
+    "ddl": [],
+    "ddl_strategy": "files",
+    "forced": null,
+    "iso_ok": true,
+    "iso_reason": null,
+    "mode": "isolated_instance",
+    "pending_choice": false,
+    "reason": "테스트별 인스턴스(스키마 격리 가능)",
+    "run_schema": true,
+    "schema_template": "dbjobdb_${TID}",
+    "supported_modes": [
+     "isolated_instance",
+     "serialized"
+    ]
+   },
+   "kind": "db_job",
+   "lib": "dbscheduler",
+   "meta": {
+    "column_flags": {
+     "priority_not_null": false
+    },
+    "far_future": "TIMESTAMP '2099-01-01 00:00:00'",
+    "far_past": "TIMESTAMP '2000-01-01 00:00:00'",
+    "instance_recurring": "recurring",
+    "poll_seconds": 1,
+    "states": {},
+    "tables": {
+     "tasks": "scheduled_tasks"
+    }
+   },
+   "name": "dbscheduler:partner-sync",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "테스트별 인스턴스 — 테스트별 스키마"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "PARTNER_SYNC"
+     }
+    ],
+    "verdict": "partitioned"
+   },
+   "parkable": true,
+   "pascal_name": "DbschedulerPartnerSync",
+   "shared_overrides": [],
+   "shared_schedule_overrides": [],
+   "source_file": "src/main/java/com/example/dbjob/tasks/PartnerSyncTaskConfig.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.dbjob.service.PartnerClient",
+    "lambda": true,
+    "method": "sync",
+    "signature": "void sync(PartnerSyncMapper partnerSyncMapper)",
+    "transactional": false
+   },
+   "trigger": {
+    "job_retries": null,
+    "kind": "dbscheduler.recurring",
+    "mode": "startup",
+    "overrides": [
+     "--db-scheduler.polling-interval=1s",
+     "--db-scheduler.delay-startup-until-context-ready=true",
+     "--app.dbs.sync-schedule=FIXED_DELAY|86400s",
+     "--jobrunr.background-job-server.enabled=false",
+     "--jobrunr.dashboard.enabled=false",
+     "--jobrunr.miscellaneous.allow-anonymous-data-usage=false",
+     "--app.jobs.settle-cron=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "path": "db",
+    "schedule": {
+     "default": null,
+     "effective": "FIXED_DELAY|86400s",
+     "externalized": true,
+     "parsed": {
+      "cron6": [],
+      "immediate_initial": true,
+      "kind": "fixed_delay",
+      "min_gap_s": 3600,
+      "period_s": 3600,
+      "zone": null
+     },
+     "property": "app.dbs.sync-schedule",
+     "raw": "${app.dbs.sync-schedule}",
+     "resolved": "FIXED_DELAY|3600s",
+     "zone": null
+    }
+   },
+   "version": {
+    "confirmed": true,
+    "source": "probe",
+    "value": "16.12.0"
+   },
+   "warnings": []
+  },
+  "--dbjob dbscheduler:purge-expired": {
+   "adapter": "dbscheduler_v16",
+   "adapter_java_class": "DbScheduler16Adapter",
+   "coexisting": [
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "chain-kickoff",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 21600,
+     "name": "jobrunr:chain-kickoff",
+     "parkable": true,
+     "period_s": 21600,
+     "property": null,
+     "schedule": "PT6H",
+     "server_disabled": true,
+     "tables": [
+      "CHAIN_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "heartbeat",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 30,
+     "name": "jobrunr:heartbeat",
+     "parkable": true,
+     "period_s": 30,
+     "property": null,
+     "schedule": "PT30S",
+     "server_disabled": true,
+     "tables": [
+      "HEARTBEAT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": true,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 3 * * MON"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "weekly-report",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 604800,
+     "name": "jobrunr:weekly-report",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "0 3 * * MON",
+     "server_disabled": true,
+     "tables": [
+      "REPORT_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 2 * * *"
+     ],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "settle-daily",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 86400,
+     "name": "jobrunr:settle-daily",
+     "parkable": true,
+     "period_s": null,
+     "property": "app.jobs.settle-cron",
+     "schedule": "0 2 * * *",
+     "server_disabled": true,
+     "tables": [
+      "SETTLE_REQ",
+      "SETTLEMENT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "partner-sync",
+     "immediate_initial": true,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 3600,
+     "name": "dbscheduler:partner-sync",
+     "parkable": true,
+     "period_s": 3600,
+     "property": "app.dbs.sync-schedule",
+     "schedule": "FIXED_DELAY|3600s",
+     "server_disabled": false,
+     "tables": [
+      "PARTNER_SYNC"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    }
+   ],
+   "correlation": {
+    "candidates": [],
+    "column": null,
+    "field": null,
+    "mode": "none",
+    "numeric_fields": [],
+    "reason": "recurring — 실행마다 데이터가 없어 tid 상관 대상 아님"
+   },
+   "data": {
+    "class": null,
+    "encoding": "n/a",
+    "fields": [],
+    "serializer": null
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "dbscheduler-purge-expired",
+   "form": "builder",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.5.16",
+    "json_ok": true,
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "loader_ok": true,
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "override_ok": true,
+    "supported": true
+   },
+   "isolation": {
+    "db": "mysql",
+    "ddl": [],
+    "ddl_strategy": "files",
+    "forced": null,
+    "iso_ok": true,
+    "iso_reason": null,
+    "mode": "isolated_instance",
+    "pending_choice": false,
+    "reason": "테스트별 인스턴스(스키마 격리 가능)",
+    "run_schema": true,
+    "schema_template": "dbjobdb_${TID}",
+    "supported_modes": [
+     "isolated_instance",
+     "serialized"
+    ]
+   },
+   "kind": "db_job",
+   "lib": "dbscheduler",
+   "meta": {
+    "column_flags": {
+     "priority_not_null": false
+    },
+    "far_future": "TIMESTAMP '2099-01-01 00:00:00'",
+    "far_past": "TIMESTAMP '2000-01-01 00:00:00'",
+    "instance_recurring": "recurring",
+    "poll_seconds": 1,
+    "states": {},
+    "tables": {
+     "tasks": "scheduled_tasks"
+    }
+   },
+   "name": "dbscheduler:purge-expired",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "테스트별 인스턴스 — 테스트별 스키마"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "EXPIRING_ITEM"
+     }
+    ],
+    "verdict": "partitioned"
+   },
+   "parkable": true,
+   "pascal_name": "DbschedulerPurgeExpired",
+   "shared_overrides": [],
+   "shared_schedule_overrides": [],
+   "source_file": "src/main/java/com/example/dbjob/tasks/PurgeTaskConfig.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.dbjob.mapper.ExpiringMapper",
+    "lambda": true,
+    "method": "deleteExpired",
+    "signature": null,
+    "transactional": false
+   },
+   "trigger": {
+    "job_retries": null,
+    "kind": "dbscheduler.recurring",
+    "mode": "nudge",
+    "overrides": [
+     "--db-scheduler.polling-interval=1s",
+     "--db-scheduler.delay-startup-until-context-ready=true",
+     "--jobrunr.background-job-server.enabled=false",
+     "--jobrunr.dashboard.enabled=false",
+     "--jobrunr.miscellaneous.allow-anonymous-data-usage=false",
+     "--app.jobs.settle-cron=-",
+     "--app.dbs.sync-schedule=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "path": "db",
+    "schedule": {
+     "default": null,
+     "effective": "Schedules.daily(LocalTime.of(4, 0))",
+     "externalized": false,
+     "parsed": {
+      "cron6": [
+       "0 0 4 * * *"
+      ],
+      "immediate_initial": false,
+      "kind": "daily",
+      "min_gap_s": 86400,
+      "period_s": null,
+      "zone": null
+     },
+     "property": null,
+     "raw": "Schedules.daily(LocalTime.of(4, 0))",
+     "resolved": "Schedules.daily(LocalTime.of(4, 0))",
+     "zone": null
+    }
+   },
+   "version": {
+    "confirmed": true,
+    "source": "probe",
+    "value": "16.12.0"
+   },
+   "warnings": []
+  },
+  "--dbjob dbscheduler:rebuild-cache": {
+   "adapter": "dbscheduler_v16",
+   "adapter_java_class": "DbScheduler16Adapter",
+   "coexisting": [
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "chain-kickoff",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 21600,
+     "name": "jobrunr:chain-kickoff",
+     "parkable": true,
+     "period_s": 21600,
+     "property": null,
+     "schedule": "PT6H",
+     "server_disabled": true,
+     "tables": [
+      "CHAIN_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "heartbeat",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 30,
+     "name": "jobrunr:heartbeat",
+     "parkable": true,
+     "period_s": 30,
+     "property": null,
+     "schedule": "PT30S",
+     "server_disabled": true,
+     "tables": [
+      "HEARTBEAT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": true,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 3 * * MON"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "weekly-report",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 604800,
+     "name": "jobrunr:weekly-report",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "0 3 * * MON",
+     "server_disabled": true,
+     "tables": [
+      "REPORT_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 2 * * *"
+     ],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "settle-daily",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 86400,
+     "name": "jobrunr:settle-daily",
+     "parkable": true,
+     "period_s": null,
+     "property": "app.jobs.settle-cron",
+     "schedule": "0 2 * * *",
+     "server_disabled": true,
+     "tables": [
+      "SETTLE_REQ",
+      "SETTLEMENT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "partner-sync",
+     "immediate_initial": true,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 3600,
+     "name": "dbscheduler:partner-sync",
+     "parkable": true,
+     "period_s": 3600,
+     "property": "app.dbs.sync-schedule",
+     "schedule": "FIXED_DELAY|3600s",
+     "server_disabled": false,
+     "tables": [
+      "PARTNER_SYNC"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 4 * * *"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "purge-expired",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 86400,
+     "name": "dbscheduler:purge-expired",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "Schedules.daily(LocalTime.of(4, 0))",
+     "server_disabled": false,
+     "tables": [
+      "EXPIRING_ITEM"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    }
+   ],
+   "correlation": {
+    "candidates": [],
+    "column": null,
+    "field": null,
+    "mode": "none",
+    "numeric_fields": [],
+    "reason": "데이터 없음(void) + 인스턴스 id 미사용 — 상관 후보 없음"
+   },
+   "data": {
+    "class": null,
+    "encoding": "void",
+    "fields": [],
+    "serializer": null
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "dbscheduler-rebuild-cache",
+   "form": "builder",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.5.16",
+    "json_ok": true,
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "loader_ok": true,
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "override_ok": true,
+    "supported": true
+   },
+   "isolation": {
+    "db": "mysql",
+    "ddl": [],
+    "ddl_strategy": "files",
+    "forced": null,
+    "iso_ok": true,
+    "iso_reason": null,
+    "mode": "isolated_instance",
+    "pending_choice": false,
+    "reason": "테스트별 인스턴스(스키마 격리 가능)",
+    "run_schema": true,
+    "schema_template": "dbjobdb_${TID}",
+    "supported_modes": [
+     "isolated_instance",
+     "serialized"
+    ]
+   },
+   "kind": "db_job",
+   "lib": "dbscheduler",
+   "meta": {
+    "column_flags": {
+     "priority_not_null": false
+    },
+    "far_future": "TIMESTAMP '2099-01-01 00:00:00'",
+    "far_past": "TIMESTAMP '2000-01-01 00:00:00'",
+    "instance_recurring": "recurring",
+    "poll_seconds": 1,
+    "states": {},
+    "tables": {
+     "tasks": "scheduled_tasks"
+    }
+   },
+   "name": "dbscheduler:rebuild-cache",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "테스트별 인스턴스 — 테스트별 스키마"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "CACHE_STATS"
+     }
+    ],
+    "verdict": "partitioned"
+   },
+   "parkable": true,
+   "pascal_name": "DbschedulerRebuildCache",
+   "shared_overrides": [],
+   "shared_schedule_overrides": [],
+   "source_file": "src/main/java/com/example/dbjob/tasks/RebuildCacheTaskConfig.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.dbjob.mapper.CacheStatsMapper",
+    "lambda": true,
+    "method": "increment",
+    "signature": null,
+    "transactional": false
+   },
+   "trigger": {
+    "job_retries": null,
+    "kind": "dbscheduler.onetime",
+    "mode": "insert",
+    "overrides": [
+     "--db-scheduler.polling-interval=1s",
+     "--db-scheduler.delay-startup-until-context-ready=true",
+     "--jobrunr.background-job-server.enabled=false",
+     "--jobrunr.dashboard.enabled=false",
+     "--jobrunr.miscellaneous.allow-anonymous-data-usage=false",
+     "--app.jobs.settle-cron=-",
+     "--app.dbs.sync-schedule=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "path": "db",
+    "schedule": null
+   },
+   "version": {
+    "confirmed": true,
+    "source": "probe",
+    "value": "16.12.0"
+   },
+   "warnings": []
+  },
+  "--dbjob dbscheduler:send-mail": {
+   "adapter": "dbscheduler_v16",
+   "adapter_java_class": "DbScheduler16Adapter",
+   "coexisting": [
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "chain-kickoff",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 21600,
+     "name": "jobrunr:chain-kickoff",
+     "parkable": true,
+     "period_s": 21600,
+     "property": null,
+     "schedule": "PT6H",
+     "server_disabled": true,
+     "tables": [
+      "CHAIN_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "heartbeat",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 30,
+     "name": "jobrunr:heartbeat",
+     "parkable": true,
+     "period_s": 30,
+     "property": null,
+     "schedule": "PT30S",
+     "server_disabled": true,
+     "tables": [
+      "HEARTBEAT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": true,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 3 * * MON"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "weekly-report",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 604800,
+     "name": "jobrunr:weekly-report",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "0 3 * * MON",
+     "server_disabled": true,
+     "tables": [
+      "REPORT_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 2 * * *"
+     ],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "settle-daily",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 86400,
+     "name": "jobrunr:settle-daily",
+     "parkable": true,
+     "period_s": null,
+     "property": "app.jobs.settle-cron",
+     "schedule": "0 2 * * *",
+     "server_disabled": true,
+     "tables": [
+      "SETTLE_REQ",
+      "SETTLEMENT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "partner-sync",
+     "immediate_initial": true,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 3600,
+     "name": "dbscheduler:partner-sync",
+     "parkable": true,
+     "period_s": 3600,
+     "property": "app.dbs.sync-schedule",
+     "schedule": "FIXED_DELAY|3600s",
+     "server_disabled": false,
+     "tables": [
+      "PARTNER_SYNC"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 4 * * *"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "purge-expired",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 86400,
+     "name": "dbscheduler:purge-expired",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "Schedules.daily(LocalTime.of(4, 0))",
+     "server_disabled": false,
+     "tables": [
+      "EXPIRING_ITEM"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    }
+   ],
+   "correlation": {
+    "candidates": [
+     "mailId",
+     "to",
+     "template"
+    ],
+    "column": {
+     "name": "mail_id",
+     "table": "MAIL_LOG"
+    },
+    "field": "mailId",
+    "mode": "payload_field",
+    "numeric_fields": [],
+    "reason": "mailId → MAIL_LOG.mail_id"
+   },
+   "data": {
+    "class": "com.example.dbjob.mail.MailRequest",
+    "encoding": "java_custom",
+    "fields": [
+     {
+      "java_type": "String",
+      "name": "mailId"
+     },
+     {
+      "java_type": "String",
+      "name": "to"
+     },
+     {
+      "java_type": "String",
+      "name": "template"
+     }
+    ],
+    "serializer": "java"
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "dbscheduler-send-mail",
+   "form": "builder",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.5.16",
+    "json_ok": true,
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "loader_ok": true,
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "override_ok": true,
+    "supported": true
+   },
+   "isolation": {
+    "db": "mysql",
+    "ddl": [],
+    "ddl_strategy": "files",
+    "forced": null,
+    "iso_ok": true,
+    "iso_reason": null,
+    "mode": "isolated_instance",
+    "pending_choice": false,
+    "reason": "테스트별 인스턴스(스키마 격리 가능) — 주입 경로",
+    "run_schema": true,
+    "schema_template": "dbjobdb_${TID}",
+    "supported_modes": [
+     "isolated_instance"
+    ]
+   },
+   "kind": "db_job",
+   "lib": "dbscheduler",
+   "meta": {
+    "column_flags": {
+     "priority_not_null": false
+    },
+    "far_future": "TIMESTAMP '2099-01-01 00:00:00'",
+    "far_past": "TIMESTAMP '2000-01-01 00:00:00'",
+    "instance_recurring": "recurring",
+    "poll_seconds": 1,
+    "states": {},
+    "tables": {
+     "tasks": "scheduled_tasks"
+    }
+   },
+   "name": "dbscheduler:send-mail",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "테스트별 인스턴스 — 테스트별 스키마"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "MAIL_LOG"
+     }
+    ],
+    "verdict": "partitioned"
+   },
+   "parkable": true,
+   "pascal_name": "DbschedulerSendMail",
+   "shared_overrides": [],
+   "shared_schedule_overrides": [],
+   "source_file": "src/main/java/com/example/dbjob/tasks/SendMailTaskConfig.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.dbjob.service.MailService",
+    "lambda": true,
+    "method": "send",
+    "signature": "void send(MailRequest request)",
+    "transactional": false
+   },
+   "trigger": {
+    "job_retries": null,
+    "kind": "dbscheduler.onetime",
+    "mode": "inject",
+    "overrides": [
+     "--db-scheduler.polling-interval=1s",
+     "--db-scheduler.delay-startup-until-context-ready=true",
+     "--jobrunr.background-job-server.enabled=false",
+     "--jobrunr.dashboard.enabled=false",
+     "--jobrunr.miscellaneous.allow-anonymous-data-usage=false",
+     "--app.jobs.settle-cron=-",
+     "--app.dbs.sync-schedule=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "path": "inject",
+    "schedule": null
+   },
+   "version": {
+    "confirmed": true,
+    "source": "probe",
+    "value": "16.12.0"
+   },
+   "warnings": []
+  },
+  "--dbjob jobrunr:chain-kickoff": {
+   "adapter": "jobrunr_v9",
+   "adapter_java_class": "JobRunr9Adapter",
+   "coexisting": [
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "heartbeat",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 30,
+     "name": "jobrunr:heartbeat",
+     "parkable": true,
+     "period_s": 30,
+     "property": null,
+     "schedule": "PT30S",
+     "server_disabled": false,
+     "tables": [
+      "HEARTBEAT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": true,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 3 * * MON"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "weekly-report",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 604800,
+     "name": "jobrunr:weekly-report",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "0 3 * * MON",
+     "server_disabled": false,
+     "tables": [
+      "REPORT_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 2 * * *"
+     ],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "settle-daily",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 86400,
+     "name": "jobrunr:settle-daily",
+     "parkable": true,
+     "period_s": null,
+     "property": "app.jobs.settle-cron",
+     "schedule": "0 2 * * *",
+     "server_disabled": false,
+     "tables": [
+      "SETTLE_REQ",
+      "SETTLEMENT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "partner-sync",
+     "immediate_initial": true,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 3600,
+     "name": "dbscheduler:partner-sync",
+     "parkable": true,
+     "period_s": 3600,
+     "property": "app.dbs.sync-schedule",
+     "schedule": "FIXED_DELAY|3600s",
+     "server_disabled": false,
+     "tables": [
+      "PARTNER_SYNC"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 4 * * *"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "purge-expired",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 86400,
+     "name": "dbscheduler:purge-expired",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "Schedules.daily(LocalTime.of(4, 0))",
+     "server_disabled": false,
+     "tables": [
+      "EXPIRING_ITEM"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    }
+   ],
+   "correlation": {
+    "candidates": [],
+    "column": null,
+    "field": null,
+    "mode": "none",
+    "numeric_fields": [],
+    "reason": "recurring — 실행마다 데이터가 없어 tid 상관 대상 아님"
+   },
+   "data": {
+    "class": null,
+    "encoding": "n/a",
+    "fields": [],
+    "serializer": null
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "jobrunr-chain-kickoff",
+   "form": "annotation",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.5.16",
+    "json_ok": true,
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "loader_ok": true,
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "override_ok": true,
+    "supported": true
+   },
+   "isolation": {
+    "db": "mysql",
+    "ddl": [],
+    "ddl_strategy": "files",
+    "forced": null,
+    "iso_ok": true,
+    "iso_reason": null,
+    "mode": "isolated_instance",
+    "pending_choice": false,
+    "reason": "테스트별 인스턴스(스키마 격리 가능)",
+    "run_schema": true,
+    "schema_template": "dbjobdb_${TID}",
+    "supported_modes": [
+     "isolated_instance"
+    ]
+   },
+   "kind": "db_job",
+   "lib": "jobrunr",
+   "meta": {
+    "column_flags": {},
+    "far_future": "TIMESTAMP '2099-01-01 00:00:00'",
+    "far_past": "TIMESTAMP '2000-01-01 00:00:00'",
+    "instance_recurring": null,
+    "poll_seconds": 5,
+    "states": {
+     "deleted": "DELETED",
+     "enqueued": "ENQUEUED",
+     "failed": "FAILED",
+     "processing": "PROCESSING",
+     "scheduled": "SCHEDULED",
+     "succeeded": "SUCCEEDED"
+    },
+    "tables": {
+     "jobs": "jobrunr_jobs",
+     "metadata": "jobrunr_metadata",
+     "migrations": "jobrunr_migrations",
+     "recurring": "jobrunr_recurring_jobs",
+     "servers": "jobrunr_backgroundjobservers"
+    }
+   },
+   "name": "jobrunr:chain-kickoff",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "테스트별 인스턴스 — 테스트별 스키마"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "CHAIN_LOG"
+     }
+    ],
+    "verdict": "partitioned"
+   },
+   "parkable": true,
+   "pascal_name": "JobrunrChainKickoff",
+   "shared_overrides": [],
+   "shared_schedule_overrides": [],
+   "source_file": "src/main/java/com/example/dbjob/jobs/ChainJobs.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.dbjob.jobs.ChainJobs",
+    "lambda": false,
+    "method": "kickoff",
+    "signature": "void kickoff()",
+    "transactional": false
+   },
+   "trigger": {
+    "job_retries": null,
+    "kind": "jobrunr.recurring",
+    "mode": "nudge",
+    "overrides": [
+     "--jobrunr.background-job-server.enabled=true",
+     "--jobrunr.background-job-server.poll-interval-in-seconds=5",
+     "--jobrunr.jobs.default-number-of-retries=0",
+     "--jobrunr.jobs.retry-back-off-time-seed=3600",
+     "--jobrunr.dashboard.enabled=false",
+     "--jobrunr.miscellaneous.allow-anonymous-data-usage=false",
+     "--db-scheduler.polling-interval=1s",
+     "--db-scheduler.delay-startup-until-context-ready=true",
+     "--app.jobs.settle-cron=-",
+     "--app.dbs.sync-schedule=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "path": "db",
+    "schedule": {
+     "default": null,
+     "effective": "PT6H",
+     "externalized": false,
+     "parsed": {
+      "cron6": [],
+      "immediate_initial": false,
+      "kind": "interval",
+      "min_gap_s": 21600,
+      "period_s": 21600,
+      "zone": null
+     },
+     "property": null,
+     "raw": "PT6H",
+     "resolved": "PT6H",
+     "zone": null
+    }
+   },
+   "version": {
+    "confirmed": true,
+    "source": "probe",
+    "value": "9.0.1"
+   },
+   "warnings": [
+    "동거 하드코딩 잡 jobrunr:heartbeat 이 관측 창(640s) 안에 발화할 수 있음(window_risk) — 대상 테이블과 겹치지 않아 진행"
+   ]
+  },
+  "--dbjob jobrunr:heartbeat": {
+   "adapter": "jobrunr_v9",
+   "adapter_java_class": "JobRunr9Adapter",
+   "coexisting": [
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "chain-kickoff",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 21600,
+     "name": "jobrunr:chain-kickoff",
+     "parkable": true,
+     "period_s": 21600,
+     "property": null,
+     "schedule": "PT6H",
+     "server_disabled": false,
+     "tables": [
+      "CHAIN_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 3 * * MON"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "weekly-report",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 604800,
+     "name": "jobrunr:weekly-report",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "0 3 * * MON",
+     "server_disabled": false,
+     "tables": [
+      "REPORT_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 2 * * *"
+     ],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "settle-daily",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 86400,
+     "name": "jobrunr:settle-daily",
+     "parkable": true,
+     "period_s": null,
+     "property": "app.jobs.settle-cron",
+     "schedule": "0 2 * * *",
+     "server_disabled": false,
+     "tables": [
+      "SETTLE_REQ",
+      "SETTLEMENT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "partner-sync",
+     "immediate_initial": true,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 3600,
+     "name": "dbscheduler:partner-sync",
+     "parkable": true,
+     "period_s": 3600,
+     "property": "app.dbs.sync-schedule",
+     "schedule": "FIXED_DELAY|3600s",
+     "server_disabled": false,
+     "tables": [
+      "PARTNER_SYNC"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 4 * * *"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "purge-expired",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 86400,
+     "name": "dbscheduler:purge-expired",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "Schedules.daily(LocalTime.of(4, 0))",
+     "server_disabled": false,
+     "tables": [
+      "EXPIRING_ITEM"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    }
+   ],
+   "correlation": {
+    "candidates": [],
+    "column": null,
+    "field": null,
+    "mode": "none",
+    "numeric_fields": [],
+    "reason": "recurring — 실행마다 데이터가 없어 tid 상관 대상 아님"
+   },
+   "data": {
+    "class": null,
+    "encoding": "n/a",
+    "fields": [],
+    "serializer": null
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "jobrunr-heartbeat",
+   "form": "annotation",
+   "generation": "unsupported",
+   "generation_reasons": [
+    "target_reexec: 하드코딩 스케줄 PT30S(interval) 주기 30s ≤ 관측 창 640s — 대상이 관측 중 재실행"
+   ],
+   "injection": {
+    "boot_version": "3.5.16",
+    "json_ok": true,
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "loader_ok": true,
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "override_ok": true,
+    "supported": true
+   },
+   "isolation": {
+    "db": "mysql",
+    "ddl": [],
+    "ddl_strategy": "files",
+    "forced": null,
+    "iso_ok": true,
+    "iso_reason": null,
+    "mode": null,
+    "pending_choice": false,
+    "reason": "판정 없음 — generation_reasons 참조",
+    "run_schema": true,
+    "schema_template": "dbjobdb_${TID}",
+    "supported_modes": [
+     "isolated_instance"
+    ]
+   },
+   "kind": "db_job",
+   "lib": "jobrunr",
+   "meta": {
+    "column_flags": {},
+    "far_future": "TIMESTAMP '2099-01-01 00:00:00'",
+    "far_past": "TIMESTAMP '2000-01-01 00:00:00'",
+    "instance_recurring": null,
+    "poll_seconds": 5,
+    "states": {
+     "deleted": "DELETED",
+     "enqueued": "ENQUEUED",
+     "failed": "FAILED",
+     "processing": "PROCESSING",
+     "scheduled": "SCHEDULED",
+     "succeeded": "SUCCEEDED"
+    },
+    "tables": {
+     "jobs": "jobrunr_jobs",
+     "metadata": "jobrunr_metadata",
+     "migrations": "jobrunr_migrations",
+     "recurring": "jobrunr_recurring_jobs",
+     "servers": "jobrunr_backgroundjobservers"
+    }
+   },
+   "name": "jobrunr:heartbeat",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "판정 없음"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "HEARTBEAT"
+     }
+    ],
+    "verdict": "unknown"
+   },
+   "parkable": true,
+   "pascal_name": "JobrunrHeartbeat",
+   "shared_overrides": [],
+   "shared_schedule_overrides": [],
+   "source_file": "src/main/java/com/example/dbjob/jobs/HeartbeatJobs.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.dbjob.jobs.HeartbeatJobs",
+    "lambda": false,
+    "method": "ping",
+    "signature": "void ping()",
+    "transactional": false
+   },
+   "trigger": {
+    "job_retries": null,
+    "kind": "jobrunr.recurring",
+    "mode": null,
+    "overrides": [
+     "--jobrunr.background-job-server.enabled=true",
+     "--jobrunr.background-job-server.poll-interval-in-seconds=5",
+     "--jobrunr.jobs.default-number-of-retries=0",
+     "--jobrunr.jobs.retry-back-off-time-seed=3600",
+     "--jobrunr.dashboard.enabled=false",
+     "--jobrunr.miscellaneous.allow-anonymous-data-usage=false",
+     "--db-scheduler.polling-interval=1s",
+     "--db-scheduler.delay-startup-until-context-ready=true",
+     "--app.jobs.settle-cron=-",
+     "--app.dbs.sync-schedule=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "path": "unsupported",
+    "schedule": {
+     "default": null,
+     "effective": "PT30S",
+     "externalized": false,
+     "parsed": {
+      "cron6": [],
+      "immediate_initial": false,
+      "kind": "interval",
+      "min_gap_s": 30,
+      "period_s": 30,
+      "zone": null
+     },
+     "property": null,
+     "raw": "PT30S",
+     "resolved": "PT30S",
+     "zone": null
+    }
+   },
+   "version": {
+    "confirmed": true,
+    "source": "probe",
+    "value": "9.0.1"
+   },
+   "warnings": []
+  },
+  "--dbjob jobrunr:settle-daily": {
+   "adapter": "jobrunr_v9",
+   "adapter_java_class": "JobRunr9Adapter",
+   "coexisting": [
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "chain-kickoff",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 21600,
+     "name": "jobrunr:chain-kickoff",
+     "parkable": true,
+     "period_s": 21600,
+     "property": null,
+     "schedule": "PT6H",
+     "server_disabled": false,
+     "tables": [
+      "CHAIN_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "heartbeat",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 30,
+     "name": "jobrunr:heartbeat",
+     "parkable": true,
+     "period_s": 30,
+     "property": null,
+     "schedule": "PT30S",
+     "server_disabled": false,
+     "tables": [
+      "HEARTBEAT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": true,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 3 * * MON"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "weekly-report",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 604800,
+     "name": "jobrunr:weekly-report",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "0 3 * * MON",
+     "server_disabled": false,
+     "tables": [
+      "REPORT_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "partner-sync",
+     "immediate_initial": true,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 3600,
+     "name": "dbscheduler:partner-sync",
+     "parkable": true,
+     "period_s": 3600,
+     "property": "app.dbs.sync-schedule",
+     "schedule": "FIXED_DELAY|3600s",
+     "server_disabled": false,
+     "tables": [
+      "PARTNER_SYNC"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 4 * * *"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "purge-expired",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 86400,
+     "name": "dbscheduler:purge-expired",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "Schedules.daily(LocalTime.of(4, 0))",
+     "server_disabled": false,
+     "tables": [
+      "EXPIRING_ITEM"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    }
+   ],
+   "correlation": {
+    "candidates": [],
+    "column": null,
+    "field": null,
+    "mode": "none",
+    "numeric_fields": [],
+    "reason": "recurring — 실행마다 데이터가 없어 tid 상관 대상 아님"
+   },
+   "data": {
+    "class": null,
+    "encoding": "n/a",
+    "fields": [],
+    "serializer": null
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "jobrunr-settle-daily",
+   "form": "annotation",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.5.16",
+    "json_ok": true,
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "loader_ok": true,
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "override_ok": true,
+    "supported": true
+   },
+   "isolation": {
+    "db": "mysql",
+    "ddl": [],
+    "ddl_strategy": "files",
+    "forced": null,
+    "iso_ok": true,
+    "iso_reason": null,
+    "mode": "isolated_instance",
+    "pending_choice": false,
+    "reason": "테스트별 인스턴스(스키마 격리 가능)",
+    "run_schema": true,
+    "schema_template": "dbjobdb_${TID}",
+    "supported_modes": [
+     "isolated_instance"
+    ]
+   },
+   "kind": "db_job",
+   "lib": "jobrunr",
+   "meta": {
+    "column_flags": {},
+    "far_future": "TIMESTAMP '2099-01-01 00:00:00'",
+    "far_past": "TIMESTAMP '2000-01-01 00:00:00'",
+    "instance_recurring": null,
+    "poll_seconds": 5,
+    "states": {
+     "deleted": "DELETED",
+     "enqueued": "ENQUEUED",
+     "failed": "FAILED",
+     "processing": "PROCESSING",
+     "scheduled": "SCHEDULED",
+     "succeeded": "SUCCEEDED"
+    },
+    "tables": {
+     "jobs": "jobrunr_jobs",
+     "metadata": "jobrunr_metadata",
+     "migrations": "jobrunr_migrations",
+     "recurring": "jobrunr_recurring_jobs",
+     "servers": "jobrunr_backgroundjobservers"
+    }
+   },
+   "name": "jobrunr:settle-daily",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "테스트별 인스턴스 — 테스트별 스키마"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "SETTLE_REQ"
+     },
+     {
+      "access": "insert",
+      "name": "SETTLEMENT"
+     }
+    ],
+    "verdict": "partitioned"
+   },
+   "parkable": true,
+   "pascal_name": "JobrunrSettleDaily",
+   "shared_overrides": [],
+   "shared_schedule_overrides": [],
+   "source_file": "src/main/java/com/example/dbjob/jobs/SettlementJobs.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.dbjob.jobs.SettlementJobs",
+    "lambda": false,
+    "method": "settleDaily",
+    "signature": "void settleDaily()",
+    "transactional": false
+   },
+   "trigger": {
+    "job_retries": null,
+    "kind": "jobrunr.recurring",
+    "mode": "nudge",
+    "overrides": [
+     "--jobrunr.background-job-server.enabled=true",
+     "--jobrunr.background-job-server.poll-interval-in-seconds=5",
+     "--jobrunr.jobs.default-number-of-retries=0",
+     "--jobrunr.jobs.retry-back-off-time-seed=3600",
+     "--jobrunr.dashboard.enabled=false",
+     "--jobrunr.miscellaneous.allow-anonymous-data-usage=false",
+     "--app.jobs.settle-cron=0 0 1 1 *",
+     "--db-scheduler.polling-interval=1s",
+     "--db-scheduler.delay-startup-until-context-ready=true",
+     "--app.dbs.sync-schedule=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "path": "db",
+    "schedule": {
+     "default": null,
+     "effective": "0 0 1 1 *",
+     "externalized": true,
+     "parsed": {
+      "cron6": [
+       "0 0 2 * * *"
+      ],
+      "immediate_initial": false,
+      "kind": "cron",
+      "min_gap_s": 86400,
+      "period_s": null,
+      "zone": null
+     },
+     "property": "app.jobs.settle-cron",
+     "raw": "${app.jobs.settle-cron}",
+     "resolved": "0 2 * * *",
+     "zone": null
+    }
+   },
+   "version": {
+    "confirmed": true,
+    "source": "probe",
+    "value": "9.0.1"
+   },
+   "warnings": [
+    "동거 하드코딩 잡 jobrunr:heartbeat 이 관측 창(640s) 안에 발화할 수 있음(window_risk) — 대상 테이블과 겹치지 않아 진행"
+   ]
+  },
+  "--dbjob jobrunr:weekly-report": {
+   "adapter": "jobrunr_v9",
+   "adapter_java_class": "JobRunr9Adapter",
+   "coexisting": [
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "chain-kickoff",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 21600,
+     "name": "jobrunr:chain-kickoff",
+     "parkable": true,
+     "period_s": 21600,
+     "property": null,
+     "schedule": "PT6H",
+     "server_disabled": false,
+     "tables": [
+      "CHAIN_LOG"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "heartbeat",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 30,
+     "name": "jobrunr:heartbeat",
+     "parkable": true,
+     "period_s": 30,
+     "property": null,
+     "schedule": "PT30S",
+     "server_disabled": false,
+     "tables": [
+      "HEARTBEAT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": true,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 2 * * *"
+     ],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "settle-daily",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "jobrunr",
+     "min_gap_s": 86400,
+     "name": "jobrunr:settle-daily",
+     "parkable": true,
+     "period_s": null,
+     "property": "app.jobs.settle-cron",
+     "schedule": "0 2 * * *",
+     "server_disabled": false,
+     "tables": [
+      "SETTLE_REQ",
+      "SETTLEMENT"
+     ],
+     "trigger_kind": "jobrunr.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [],
+     "disabled_by_override": true,
+     "externalized": true,
+     "id": "partner-sync",
+     "immediate_initial": true,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 3600,
+     "name": "dbscheduler:partner-sync",
+     "parkable": true,
+     "period_s": 3600,
+     "property": "app.dbs.sync-schedule",
+     "schedule": "FIXED_DELAY|3600s",
+     "server_disabled": false,
+     "tables": [
+      "PARTNER_SYNC"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    },
+    {
+     "cron6": [
+      "0 0 4 * * *"
+     ],
+     "disabled_by_override": false,
+     "externalized": false,
+     "id": "purge-expired",
+     "immediate_initial": false,
+     "kind": "recurring",
+     "lib": "dbscheduler",
+     "min_gap_s": 86400,
+     "name": "dbscheduler:purge-expired",
+     "parkable": true,
+     "period_s": null,
+     "property": null,
+     "schedule": "Schedules.daily(LocalTime.of(4, 0))",
+     "server_disabled": false,
+     "tables": [
+      "EXPIRING_ITEM"
+     ],
+     "trigger_kind": "dbscheduler.recurring",
+     "window_risk": false,
+     "zone": null
+    }
+   ],
+   "correlation": {
+    "candidates": [],
+    "column": null,
+    "field": null,
+    "mode": "none",
+    "numeric_fields": [],
+    "reason": "recurring — 실행마다 데이터가 없어 tid 상관 대상 아님"
+   },
+   "data": {
+    "class": null,
+    "encoding": "n/a",
+    "fields": [],
+    "serializer": null
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "jobrunr-weekly-report",
+   "form": "annotation",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.5.16",
+    "json_ok": true,
+    "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher",
+    "loader_ok": true,
+    "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+    "override_ok": true,
+    "supported": true
+   },
+   "isolation": {
+    "db": "mysql",
+    "ddl": [],
+    "ddl_strategy": "files",
+    "forced": null,
+    "iso_ok": true,
+    "iso_reason": null,
+    "mode": "isolated_instance",
+    "pending_choice": false,
+    "reason": "테스트별 인스턴스(스키마 격리 가능)",
+    "run_schema": true,
+    "schema_template": "dbjobdb_${TID}",
+    "supported_modes": [
+     "isolated_instance"
+    ]
+   },
+   "kind": "db_job",
+   "lib": "jobrunr",
+   "meta": {
+    "column_flags": {},
+    "far_future": "TIMESTAMP '2099-01-01 00:00:00'",
+    "far_past": "TIMESTAMP '2000-01-01 00:00:00'",
+    "instance_recurring": null,
+    "poll_seconds": 5,
+    "states": {
+     "deleted": "DELETED",
+     "enqueued": "ENQUEUED",
+     "failed": "FAILED",
+     "processing": "PROCESSING",
+     "scheduled": "SCHEDULED",
+     "succeeded": "SUCCEEDED"
+    },
+    "tables": {
+     "jobs": "jobrunr_jobs",
+     "metadata": "jobrunr_metadata",
+     "migrations": "jobrunr_migrations",
+     "recurring": "jobrunr_recurring_jobs",
+     "servers": "jobrunr_backgroundjobservers"
+    }
+   },
+   "name": "jobrunr:weekly-report",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "테스트별 인스턴스 — 테스트별 스키마"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "REPORT_LOG"
+     }
+    ],
+    "verdict": "partitioned"
+   },
+   "parkable": true,
+   "pascal_name": "JobrunrWeeklyReport",
+   "shared_overrides": [],
+   "shared_schedule_overrides": [],
+   "source_file": "src/main/java/com/example/dbjob/jobs/ReportJobs.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.dbjob.jobs.ReportJobs",
+    "lambda": false,
+    "method": "weeklyReport",
+    "signature": "void weeklyReport()",
+    "transactional": false
+   },
+   "trigger": {
+    "job_retries": 2,
+    "kind": "jobrunr.recurring",
+    "mode": "nudge",
+    "overrides": [
+     "--jobrunr.background-job-server.enabled=true",
+     "--jobrunr.background-job-server.poll-interval-in-seconds=5",
+     "--jobrunr.jobs.default-number-of-retries=0",
+     "--jobrunr.jobs.retry-back-off-time-seed=3600",
+     "--jobrunr.dashboard.enabled=false",
+     "--jobrunr.miscellaneous.allow-anonymous-data-usage=false",
+     "--db-scheduler.polling-interval=1s",
+     "--db-scheduler.delay-startup-until-context-ready=true",
+     "--app.jobs.settle-cron=-",
+     "--app.dbs.sync-schedule=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "path": "db",
+    "schedule": {
+     "default": null,
+     "effective": "0 3 * * MON",
+     "externalized": false,
+     "parsed": {
+      "cron6": [
+       "0 0 3 * * MON"
+      ],
+      "immediate_initial": false,
+      "kind": "cron",
+      "min_gap_s": 604800,
+      "period_s": null,
+      "zone": null
+     },
+     "property": null,
+     "raw": "0 3 * * MON",
+     "resolved": "0 3 * * MON",
+     "zone": null
+    }
+   },
+   "version": {
+    "confirmed": true,
+    "source": "probe",
+    "value": "9.0.1"
+   },
+   "warnings": [
+    "동거 하드코딩 잡 jobrunr:heartbeat 이 관측 창(640s) 안에 발화할 수 있음(window_risk) — 대상 테이블과 겹치지 않아 진행"
+   ]
+  }
+ },
+ "list": {
+  "entry_points": [
+   {
+    "adapter": "jobrunr_v9",
+    "generation": "supported",
+    "isolation.mode": "isolated_instance",
+    "kind": "db_job",
+    "lib": "jobrunr",
+    "name": "jobrunr:chain-kickoff",
+    "trigger.kind": "jobrunr.recurring",
+    "trigger.path": "db"
+   },
+   {
+    "adapter": "jobrunr_v9",
+    "generation": "unsupported",
+    "isolation.mode": null,
+    "kind": "db_job",
+    "lib": "jobrunr",
+    "name": "jobrunr:heartbeat",
+    "trigger.kind": "jobrunr.recurring",
+    "trigger.path": "unsupported"
+   },
+   {
+    "adapter": "jobrunr_v9",
+    "generation": "supported",
+    "isolation.mode": "isolated_instance",
+    "kind": "db_job",
+    "lib": "jobrunr",
+    "name": "jobrunr:weekly-report",
+    "trigger.kind": "jobrunr.recurring",
+    "trigger.path": "db"
+   },
+   {
+    "adapter": "jobrunr_v9",
+    "generation": "supported",
+    "isolation.mode": "isolated_instance",
+    "kind": "db_job",
+    "lib": "jobrunr",
+    "name": "jobrunr:settle-daily",
+    "trigger.kind": "jobrunr.recurring",
+    "trigger.path": "db"
+   },
+   {
+    "adapter": "dbscheduler_v16",
+    "generation": "supported",
+    "isolation.mode": "shared_correlated",
+    "kind": "db_job",
+    "lib": "dbscheduler",
+    "name": "dbscheduler:notify-user",
+    "trigger.kind": "dbscheduler.onetime",
+    "trigger.path": "db"
+   },
+   {
+    "adapter": "dbscheduler_v16",
+    "generation": "supported",
+    "isolation.mode": "isolated_instance",
+    "kind": "db_job",
+    "lib": "dbscheduler",
+    "name": "dbscheduler:partner-sync",
+    "trigger.kind": "dbscheduler.recurring",
+    "trigger.path": "db"
+   },
+   {
+    "adapter": "dbscheduler_v16",
+    "generation": "supported",
+    "isolation.mode": "isolated_instance",
+    "kind": "db_job",
+    "lib": "dbscheduler",
+    "name": "dbscheduler:purge-expired",
+    "trigger.kind": "dbscheduler.recurring",
+    "trigger.path": "db"
+   },
+   {
+    "adapter": "dbscheduler_v16",
+    "generation": "supported",
+    "isolation.mode": "isolated_instance",
+    "kind": "db_job",
+    "lib": "dbscheduler",
+    "name": "dbscheduler:rebuild-cache",
+    "trigger.kind": "dbscheduler.onetime",
+    "trigger.path": "db"
+   },
+   {
+    "adapter": "dbscheduler_v16",
+    "generation": "supported",
+    "isolation.mode": "isolated_instance",
+    "kind": "db_job",
+    "lib": "dbscheduler",
+    "name": "dbscheduler:send-mail",
+    "trigger.kind": "dbscheduler.onetime",
+    "trigger.path": "inject"
+   }
+  ],
+  "kinds": {
+   "batch_job": 0,
+   "db_job": 9,
+   "quartz_job": 0,
+   "runner": 0,
+   "scheduled_method": 0
+  },
+  "warnings": [
+   "동거 하드코딩 잡 jobrunr:heartbeat 이 관측 창(640s) 안에 발화할 수 있음(window_risk) — 대상 테이블과 겹치지 않아 진행"
+  ]
+ }
+}
