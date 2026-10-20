@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""run-batch-job --probe-forms (spec §9.3 + 구현 단계 정오표) — 비 Boot(F2) 진입점마다 설정 주입이 실제로 먹는지 프로브 전용 스키마·계정으로 확인한다.
+
+1) 프로브 스키마·계정 bbtg_probe_<run12>_<nonce> — 이름을 정리 레지스트리에 먼저 기록한 뒤 생성 + init DDL
+2) 진입점마다 샌드박스 batch 서비스로 1회 실행(-D 는 프로브 스키마·계정, 외부 base URL 은 /t/PROBE-<nonce>-<n>; 값은 run-batch-job 과 같은 허용 문자 검사)
+3) BATCH_JOB_EXECUTION_PARAMS 의 bbtg.tid 식별 파라미터 · 종료 코드 · 클래스 로딩 오류 · WireMock /t/<tid>/ 요청 수로 판정 (요청 기록은 지우지 않는다)
+4) 모든 경로(성공·실패·Ctrl-C)에서 자기 스키마·계정·overlay·컨테이너만 정리하고, 정리가 끝난 자원만 레지스트리에서 지운다.
+결과: .bbtg/artifacts/test-env/forms-probe.json = {"jar_sha256", "resources", "entries"}. 종료 코드: 0 / 1 미검증 / 3 사전 조건 / 4 정리 누수 / 130 중단.
+이 모듈은 런타임 lint 대상이다(Boot 로더·패키징 리터럴 금지) — 런타임별 사실은 어댑터에서 얻는다.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common_lib import config_sources, forms  # noqa: E402
+from common_lib.coverage_tools import (  # noqa: E402
+    EXIT_LEAK, EXIT_OK, EXIT_PRECHECK, EXIT_TESTS, SECRET_KEY_RX, redact_text, register_secrets, validate_jvm_props)
+from common_lib.runtime_adapters import registry  # noqa: E402
+from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, ClasspathError, artifact_sha256, scan_project  # noqa: E402  — 경로 상수 정본 (#15)
+
+REGISTRY_DIR = ".bbtg/artifacts/test-env/probe-resources"
+CLASS_ERR = re.compile(r"NoClassDefFoundError|ClassNotFoundException")
+EXIT_INTERRUPTED = 130
+LOG_TAIL = 40
+SANDBOX = "bbtg-sandbox"
+
+
+class ProbeAbort(Exception):
+    """사전 조건 미충족 — exit 3(EXIT_PRECHECK), F2 생성 불가."""
+
+
+def probe_names(run_id: str, nonce: str) -> tuple:
+    """같은 RUN_ID 로 겹친 프로브가 서로의 자원을 지우지 않게 nonce 를 붙인다 (G-I4). MySQL 계정 이름 32자 이하."""
+    name = "bbtg_probe_%s_%s" % (re.sub(r"[^a-z0-9]", "", run_id.lower())[:12], nonce)
+    return name, name
+
+
+def probe_tid(nonce: str, n: int) -> str:
+    return "PROBE-%s-%d" % (nonce, n)
+
+
+def setup_sql(schema: str, user: str, password: str) -> list:
+    return ["CREATE DATABASE `%s`" % schema, "CREATE USER '%s'@'%%' IDENTIFIED BY '%s'" % (user, password),
+            "GRANT ALL ON `%s`.* TO '%s'@'%%'" % (schema, user)]
+
+
+def teardown_sql(schema: str, user: str) -> list:
+    return ["DROP DATABASE IF EXISTS `%s`" % schema, "DROP USER IF EXISTS '%s'@'%%'" % user]
+
+
+def params_sql(schema: str, tid: str) -> str:
+    return ("SELECT COUNT(*) FROM `%s`.BATCH_JOB_EXECUTION_PARAMS WHERE PARAMETER_NAME = 'bbtg.tid' AND PARAMETER_VALUE = '%s' "
+            "AND IDENTIFYING = 'Y'" % (schema, tid))
+
+
+def container_url(url: str, schema: str) -> str:
+    return re.sub(r"(jdbc:\w+://[^/]+/)[^?]*", lambda m: m.group(1) + schema, url or "", count=1)
+
+
+def judge(params_count: int, exit_code: int, tid_requests: int, log_text: str, has_base_url: bool) -> dict:
+    """상관 행 1건 + 클래스 로딩 오류 없음 + (base URL 이 있으면) /t/<tid>/ 요청이 왔거나 exit 0.
+    샌드박스가 원래 외부 주소를 막으므로, base URL 주입이 실패한 호출은 연결 오류 → 비0 exit 로 드러난다(정오표 E-6)."""
+    class_error = bool(CLASS_ERR.search(log_text or ""))
+    external_ok = (not has_base_url) or tid_requests > 0 or exit_code == 0
+    return {"verified": params_count == 1 and not class_error and external_ok, "external_checked": bool(has_base_url and tid_requests > 0),
+            "class_error": class_error, "tid_requests": tid_requests}
+
+
+def eligible(maps: list) -> list:
+    return [m for m in maps if (m.get("probe") or {}).get("required")
+            and all(str(r).startswith("override_unverified:") for r in m.get("generation_reasons") or [])]
+
+
+def exit_code_for(entries: dict, leaks: list) -> int:
+    if leaks:
+        return EXIT_LEAK
+    return EXIT_OK if entries and all(v.get("verified") for v in entries.values()) else EXIT_TESTS
+
+
+def sandbox_errors(cfg: dict) -> list:
+    """compose 모델(`--profile batch config`)에서 batch 가 internal bbtg-sandbox 에만 붙어 있는지 (G-I2) — 아니면 주입이 실패한 프로브가 원래 DB·외부에 닿는다."""
+    nets = ((cfg.get("services") or {}).get("batch") or {}).get("networks") or {}
+    names = sorted(nets) if isinstance(nets, (dict, list)) else []
+    if names != [SANDBOX] or ((cfg.get("networks") or {}).get(SANDBOX) or {}).get("internal") is not True:
+        return ["batch 서비스가 internal %s 네트워크에만 붙어 있지 않습니다(networks=%s) — prepare-test-env 레시피를 그대로 쓰세요" % (SANDBOX, names)]
+    return []
+
+
+def set_batch_entrypoint(text: str, entrypoint: list):
+    """compose YAML 원문의 batch 서비스 `entrypoint:` 한 줄을 바꾼다(레시피 형식 render_plain 전제). 그 줄이 없으면 None."""
+    m = re.search(r"(?m)^  batch:\n((?:    .*\n|[ \t]*\n)*)", text or "")
+    if not m:
+        return None
+    block, n = re.subn(r"(?m)^    entrypoint:.*$", lambda _m: "    entrypoint: " + _render_plain()._yaml_list(entrypoint), m.group(1), count=1)
+    if n != 1:
+        return None
+    return text[:m.start(1)] + block + text[m.end(1):]
+
+
+def _overlay_files(entry: dict, values: dict, project_dir: Path) -> dict:
+    """진입점 하나 — 규칙은 config_sources.overlay_files (run-batch-job 과 공용, #9). 원본 없음은 사전 조건 실패."""
+    try:
+        return config_sources.overlay_files(entry.get("overrides"), values, project_dir)
+    except ValueError as exc:
+        raise ProbeAbort(str(exc))
+
+
+class Ops:
+    """docker compose·mysql(db 컨테이너 안)·WireMock 관리 API 호출 — selftest 는 같은 메서드를 가진 가짜로 바꾼다."""
+
+    def __init__(self, base: list, cwd: Path, admin_user: str, admin_password: str, wiremock_url: str):
+        self.base, self.cwd = list(base), cwd
+        self.admin_user, self.admin_password, self.wiremock_url = admin_user, admin_password, wiremock_url.rstrip("/")
+
+    def compose(self, *args, input_text=None, timeout=900):
+        try:
+            p = subprocess.run(self.base + [str(a) for a in args], cwd=str(self.cwd), capture_output=True, text=True, timeout=timeout, input=input_text)
+        except subprocess.TimeoutExpired as exc:                   # 시한 초과 = 실패한 실행(124) — 남은 컨테이너는 finally 의 라벨 정리가 지운다
+            out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            return 124, out + "\n(timeout %ds)" % timeout
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+    def mysql(self, sql, db="", input_text=None):
+        cmd = ["exec", "-T", "db", "mysql", "-u" + self.admin_user, "-p" + self.admin_password, "-N", "-B"] + ([db] if db else []) + (["-e", sql] if sql else [])
+        return self.compose(*cmd, input_text=input_text, timeout=300)
+
+    def wiremock_count(self, path_prefix):
+        """이 프로브 tid 접두의 요청 수만 센다 — 요청 기록 전체를 읽거나 지우지 않는다(다른 실행의 기록 보존, S-I15)."""
+        body = json.dumps({"urlPathPattern": re.escape(path_prefix) + ".*"}).encode("utf-8")
+        req = urllib.request.Request(self.wiremock_url + "/__admin/requests/count", data=body, method="POST", headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return int(json.loads(r.read().decode("utf-8") or "{}").get("count", 0))
+
+    def rm_label(self, selector):
+        p = subprocess.run(["docker", "ps", "-aq", "--filter", "label=%s" % selector], capture_output=True, text=True, timeout=60)
+        ids = p.stdout.split()
+        if ids:
+            subprocess.run(["docker", "rm", "-f"] + ids, capture_output=True, timeout=120)
+
+
+def _last_int(out: str) -> int:
+    return next((int(l.strip()) for l in reversed((out or "").splitlines()) if l.strip().isdigit()), 0)
+
+
+def _secret_keys(entry: dict) -> set:
+    """role=db_password(또는 role·키 이름이 비밀 패턴)인 override 키 — 키 이름과 무관하게 비밀 (spec E-16)."""
+    return {o["key"] for o in entry.get("overrides") or []
+            if o.get("key") and (o.get("role") == "db_password" or SECRET_KEY_RX.search(str(o.get("role") or "")) or SECRET_KEY_RX.search(o["key"]))}
+
+
+def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_id: str, schema: str, overlays: list, cdir: Path) -> dict:
+    unresolved = config_sources.unresolved_overrides(entry.get("overrides"), values, entry.get("name") or "")
+    if unresolved:                                                     # 값이 빈 override 를 조용히 버리면 batch 가 앱 원래 설정으로 돈다 (fail closed)
+        raise ProbeAbort("; ".join(unresolved))
+    props = {o["key"]: values[o["role"]] for o in entry.get("overrides") or [] if o.get("via") == "jvm_sysprop" and values.get(o.get("role"))}
+    errs = validate_jvm_props(props, tid, _secret_keys(entry))         # run-batch-job 과 같은 허용 문자 검사 — 공백 등은 JVM 이 옵션을 쪼갠다
+    if errs:
+        raise ProbeAbort("; ".join(errs))
+    cmd = ["run", "--rm", "--name", "bbtg-%s-probe-%s" % (run_id, tid.lower()), "--label", "bbtg.run=" + run_id, "--label", "bbtg.probe=" + schema,
+           "-e", "JAVA_TOOL_OPTIONS=" + " ".join("-D%s=%s" % kv for kv in sorted(props.items()))]
+    files = _overlay_files(entry, values, project_dir)
+    if files:
+        d = cdir / "bbtg-overlay" / tid                               # run-batch-job overlay_leaks(cdir, …)와 같은 기준 (#14)
+        overlays.append(d)
+        for rel, content in files.items():
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text(content, encoding="utf-8")
+        cmd += ["-v", "%s:/bbtg-overlay:ro" % d.resolve()]
+    adapter = (registry.by_runtime(entry.get("runtime") or "spring") or registry.by_runtime("spring"))()
+    rc, out = ops.compose(*(cmd + ["batch"] + adapter.job_launch_args(entry) + ["bbtg.tid=%s" % tid]), timeout=600)
+    q_rc, q_out = ops.mysql(params_sql(schema, tid))
+    has_base = any(o.get("role") == "base_url" for o in entry.get("overrides") or [])
+    try:
+        tid_requests = ops.wiremock_count("/t/%s/" % tid) if has_base else 0
+    except (OSError, ValueError) as exc:                              # 조회 실패를 0건으로 보면 판정이 조용히 바뀐다 — 판정 불가(exit 3)
+        raise ProbeAbort("WireMock 요청 수 조회 실패(--wiremock-url 확인): %s" % exc)
+    res = judge(_last_int(q_out) if q_rc == 0 else 0, rc, tid_requests, out, has_base)
+    res.update({"exit_code": rc, "log_tail": redact_text("\n".join((out or "").splitlines()[-LOG_TAIL:]))})
+    return res
+
+
+def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, rebuild, nonce=None, cdir=None) -> dict:
+    nonce = nonce or secrets.token_hex(3)
+    cdir = Path(cdir) if cdir else project_dir / "docker"            # compose 파일 디렉터리 (#14)
+    schema, user = probe_names(run_id, nonce)
+    reg = project_dir / REGISTRY_DIR / (schema + ".json")
+    password = secrets.token_hex(12)
+    register_secrets(set().union(*[_secret_keys(m) for m in maps]) if maps else (),
+                     {password, getattr(ops, "admin_password", "") or ""})   # 프로브 계정·관리자 비밀번호는 출력 어디에서도 가린다 (E-16)
+    out = {"resources": {"schema": schema, "user": user, "nonce": nonce}, "entries": {}, "leaks": []}
+    created, overlays = False, []
+    try:
+        scope = forms.scope_reasons(None, runtime.get("db_type") or "mysql")   # 문구 정본은 forms (#15)
+        if scope:
+            raise ProbeAbort(scope[0])
+        rc, text = ops.compose("up", "-d", "--wait", "db", "wiremock")
+        if rc != 0:
+            raise ProbeAbort("인프라 기동 실패: %s" % text[-400:])
+        rc, text = ops.mysql("SELECT 1")
+        if rc != 0:
+            raise ProbeAbort("프로브 관리자 접속 실패(--db-admin-user/--db-admin-password) — 프로브를 실행하지 않는다: %s" % text[-300:])
+        try:                                                          # 생성 전에 이름을 기록 — 중간에 죽어도 무엇을 지울지 남는다
+            reg.parent.mkdir(parents=True, exist_ok=True)
+            reg.write_text(json.dumps({"schema": schema, "user": user, "run_id": run_id, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}),
+                           encoding="utf-8")
+        except OSError as exc:
+            raise ProbeAbort("정리 레지스트리 기록 실패(%s): %s — 자원을 만들지 않는다" % (reg, exc))
+        created = True                                                # DROP … IF EXISTS 는 부분 생성에도 안전하다
+        for sql in setup_sql(schema, user, password):
+            rc, text = ops.mysql(sql)
+            if rc != 0:
+                raise ProbeAbort("프로브 스키마·계정 생성 실패: %s" % text[-300:])
+        for ddl in sorted((cdir / "init-db").glob("*.sql")):
+            rc, text = ops.mysql("", db=schema, input_text=ddl.read_text(encoding="utf-8"))
+            if rc != 0:
+                raise ProbeAbort("init DDL %s 적용 실패: %s" % (ddl.name, text[-300:]))
+        rc, text = ops.compose("build", "batch")
+        if rc != 0:
+            raise ProbeAbort("batch 이미지 빌드 실패: %s" % text[-400:])
+        values = {"db_url": container_url((runtime.get("container_db") or {}).get("url") or "", schema), "db_user": user, "db_password": password}
+        retried = False
+        for n, entry in enumerate(maps, 1):
+            tid = probe_tid(nonce, n)
+            values["base_url"] = "http://wiremock:8080/t/%s" % tid
+            res = _probe_one(ops, project_dir, entry, values, tid, run_id, schema, overlays, cdir)
+            if res["class_error"] and runtime.get("strategy") == "runnable_jar" and not retried:
+                retried = True                                        # spec §7.1-3: 실행 jar 판정이 틀렸다 → copy-dependencies 로 바꾸고 1회 재시도
+                runtime = rebuild()
+                res = _probe_one(ops, project_dir, entry, values, tid, run_id, schema, overlays, cdir)
+                res["runtime_fallback"] = True
+            res["classpath_strategy"] = runtime.get("strategy")
+            out["entries"][entry["name"]] = res
+        return out
+    finally:
+        clean = True
+        if created:
+            for sql in teardown_sql(schema, user):
+                try:
+                    rc, _t = ops.mysql(sql)
+                except Exception:                                     # noqa: BLE001 — 정리 하나가 실패해도 나머지 정리를 이어 간다
+                    rc = 1
+                clean = clean and rc == 0
+        for d in overlays:
+            shutil.rmtree(d, ignore_errors=True)
+            if d.exists():
+                clean = False
+                out["leaks"].append(str(d))
+        if created:
+            try:
+                ops.rm_label("bbtg.probe=" + schema)                  # 자기 자원 라벨만 — 같은 RUN_ID 의 다른 프로브 컨테이너는 건드리지 않는다
+            except Exception:                                         # noqa: BLE001
+                clean = False
+        if created and clean:
+            reg.unlink()
+        elif created:
+            out["leaks"].append("%s (registry %s)" % (schema, reg))
+            print("⚠️  프로브 자원 정리 실패: %s — 레지스트리 %s 를 남긴다" % (schema, reg), file=sys.stderr)
+
+
+def _render_plain():
+    path = Path(__file__).resolve().parent.parent / "prepare-test-env" / "render_plain.py"
+    spec = importlib.util.spec_from_file_location("pte_render_plain", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _default_rebuild(project_dir: Path, ops, artifact_file: str, cdir: Path, compose_path: Path):
+    """runnable_jar 판정이 틀렸을 때(클래스 로딩 오류) copy-dependencies 로 바꾼다: runtime.json · Dockerfile · compose batch 엔트리포인트를 함께 갱신하고 이미지를 다시 빌드한다.
+    엔트리포인트를 그대로 두면 /app/lib 가 classpath 에 없어 재시도와 이후 테스트 실행이 같은 오류로 끝난다."""
+    def rebuild() -> dict:
+        project = scan_project(project_dir)
+        rt = json.loads((project_dir / RUNTIME_JSON).read_text(encoding="utf-8"))
+        cls = registry.by_id(rt.get("adapter")) or registry.by_runtime(rt.get("runtime") or "spring")
+        adapter = cls()
+        try:
+            cp = adapter.classpath_strategy(project, project_dir / (rt.get("jar") or ("target/" + artifact_file)), force="copy_dependencies")
+        except ClasspathError as exc:
+            raise ProbeAbort("copy-dependencies 폴백 실패:\n%s" % exc)
+        rt.update(cp.to_json())
+        rt["entrypoint"] = adapter.compose_entrypoint(cp)
+        compose_text = set_batch_entrypoint(compose_path.read_text(encoding="utf-8") if compose_path.is_file() else "", rt["entrypoint"])
+        if compose_text is None:
+            raise ProbeAbort("compose 파일 %s 에서 batch 서비스 entrypoint 줄을 찾지 못해 copy-dependencies 폴백을 적용할 수 없습니다" % compose_path)
+        (project_dir / RUNTIME_JSON).write_text(json.dumps(rt, indent=2, ensure_ascii=False), encoding="utf-8")
+        (cdir / "Dockerfile").write_text(_render_plain().render_dockerfile(rt, Path(rt.get("jar") or artifact_file).name), encoding="utf-8")
+        compose_path.write_text(compose_text, encoding="utf-8")
+        rc, text = ops.compose("build", "batch")
+        if rc != 0:
+            raise ProbeAbort("폴백 batch 이미지 빌드 실패: %s" % text[-400:])
+        return rt
+    return rebuild
+
+
+def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str) -> int:
+    from common_lib.shared_sut import compose_config, service_env, literal
+    runtime_path = project_dir / RUNTIME_JSON
+    if not runtime_path.is_file():
+        print("❌ %s 없음 — 먼저 prepare-test-env --path . --resolve-classpath 를 실행하세요" % RUNTIME_JSON)
+        return EXIT_PRECHECK
+    try:
+        runtime = json.loads(runtime_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print("❌ %s 를 읽을 수 없습니다: %s — prepare-test-env --resolve-classpath 를 다시 실행하세요" % (RUNTIME_JSON, exc))
+        return EXIT_PRECHECK
+    if runtime.get("unsupported"):
+        for r in runtime["unsupported"]:
+            print("❌ %s" % r)
+        return EXIT_PRECHECK
+    maps = []
+    d = project_dir / ".bbtg/artifacts/batch-map"
+    for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
+        try:
+            m = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(m, dict) and m.get("kind") == "batch_job" and m.get("runtime") in ("spring", "plain"):
+            maps.append(m)
+    targets = eligible(maps)
+    if not targets:
+        print("❌ 프로브할 비 Boot 진입점이 없습니다 — inspect-batch --job <name> 으로 batch-map 을 먼저 만드세요")
+        return EXIT_PRECHECK
+    jar_digest = artifact_sha256(project_dir)                 # 프로브하는 jar 의 내용 다이제스트(coverage_tools.jar_content_digest, E-15) — 이미지 빌드 전에 고정
+    if not jar_digest:
+        print("❌ runtime.json 의 jar(%s)가 없습니다 — mvn package 뒤 다시 실행하세요" % runtime.get("jar"))
+        return EXIT_PRECHECK
+    compose_path = project_dir / a.docker_compose
+    cfg = compose_config(compose_path, profiles=("batch",))
+    serrs = sandbox_errors(cfg) if cfg else ["docker compose --profile batch config 실패: %s" % compose_path]
+    if serrs:
+        for e in serrs:
+            print("❌ %s" % e)
+        return EXIT_PRECHECK
+    admin_password = a.db_admin_password or literal(service_env(cfg, "db").get("MYSQL_ROOT_PASSWORD"))
+    if not admin_password:
+        print("❌ 프로브 관리자 비밀번호를 알 수 없습니다(--db-admin-password 또는 compose db MYSQL_ROOT_PASSWORD) — fail closed")
+        return EXIT_PRECHECK
+    import signal as _signal
+
+    def _interrupt(signum, frame):                         # 자체 핸들러 — RUN_ID 전체 라벨 정리(install_signal_cleanup)를 쓰지 않는다 (#7)
+        _signal.signal(_signal.SIGINT, _signal.SIG_IGN)    # 정리(finally) 중 두 번째 시그널이 정리를 끊지 않게
+        _signal.signal(_signal.SIGTERM, _signal.SIG_IGN)
+        raise KeyboardInterrupt()
+
+    _signal.signal(_signal.SIGINT, _interrupt)
+    _signal.signal(_signal.SIGTERM, _interrupt)
+    ops = Ops(base, project_dir, a.db_admin_user, admin_password, a.wiremock_url or "http://localhost:9091")
+    try:
+        res = run_probe(ops, project_dir, targets, runtime, run_id, _default_rebuild(project_dir, ops, runtime.get("jar") or "", cdir, compose_path), cdir=cdir)
+    except ProbeAbort as exc:
+        print("❌ %s" % redact_text(str(exc)))
+        return EXIT_PRECHECK
+    except KeyboardInterrupt:
+        print("⚠️  프로브 중단 — 스키마·계정·컨테이너 정리 완료")
+        return EXIT_INTERRUPTED
+    out = project_dir / PROBE_JSON
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"jar_sha256": jar_digest, "resources": res["resources"], "entries": res["entries"]},
+                              indent=2, ensure_ascii=False), encoding="utf-8")
+    for name, r in res["entries"].items():
+        print("  %s %s (exit %s, external_checked=%s, /t/<tid>/ requests=%s)" % ("✅" if r["verified"] else "❌", name, r["exit_code"],
+                                                                              r["external_checked"], r["tid_requests"]))
+    print("  결과: %s — inspect-batch --job <이름> 을 다시 실행하면 verified=false 진입점이 override_unverified: 로 바뀐다" % out)
+    if res["leaks"]:
+        print("❌ 프로브 자원 정리 누수: %s" % res["leaks"])
+    return exit_code_for(res["entries"], res["leaks"])

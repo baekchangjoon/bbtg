@@ -643,6 +643,219 @@ _mp = _mk_proj()
 _r, _l = _main(_mp, "--test-cmd", _OKCMD)
 check("REQ-525d(#2): 패키징이 jar 내용을 바꾸면 compose build 전에 거부 (exit 3)", (_r.returncode, "sha256 불일치" in _r.stdout, " build " in _l), (3, True, False))
 
+# ─── 4a: --probe-forms (REQ-525, 526d, 540d, 595a) ───
+_pf_spec = importlib.util.spec_from_file_location("rbj_probe_forms", _SKILL / "probe_forms.py")
+pf = importlib.util.module_from_spec(_pf_spec)
+sys.modules["rbj_probe_forms"] = pf
+_pf_spec.loader.exec_module(pf)
+
+
+class _FakeOps:
+    def __init__(self, params=1, tid_requests=0, log="", class_error_first=False, admin_ok=True, interrupt_on_run=False, run_exit=0, drop_fail=False):
+        self.calls, self.params, self.tid_requests, self.log = [], params, tid_requests, log
+        self.cef, self.admin_ok, self.interrupt, self.runs = class_error_first, admin_ok, interrupt_on_run, 0
+        self.run_exit, self.drop_fail = run_exit, drop_fail
+
+    def compose(self, *args, input_text=None, timeout=900):
+        self.calls.append(("compose",) + tuple(args))
+        if args and args[0] == "run":
+            self.runs += 1
+            if self.interrupt:
+                raise KeyboardInterrupt()
+            if self.cef and self.runs == 1:
+                return 1, "Exception in thread main java.lang.NoClassDefFoundError: org/x/Y"
+            return self.run_exit, self.log
+        return 0, ""
+
+    def mysql(self, sql, db="", input_text=None):
+        self.calls.append(("mysql", sql, db, bool(input_text)))
+        if sql == "SELECT 1" and not self.admin_ok:
+            return 1, "ERROR 1045 (28000): Access denied"
+        if self.drop_fail and sql.startswith("DROP DATABASE"):
+            return 1, "ERROR 2013: Lost connection"
+        if "BATCH_JOB_EXECUTION_PARAMS" in sql:
+            return 0, "mysql: [Warning] Using a password\n%d\n" % self.params
+        return 0, ""
+
+    def wiremock_count(self, path_prefix):
+        self.calls.append(("wm-count", path_prefix))
+        return self.tid_requests
+
+    def rm_label(self, selector):
+        self.calls.append(("rm-label", selector))
+
+
+check("REQ-525a: judge — 상관 행 1건·exit 0·클래스 오류 없음 → verified", pf.judge(1, 0, 0, "", True),
+      {"verified": True, "external_checked": False, "class_error": False, "tid_requests": 0})
+check("REQ-525a: judge — 상관 행 0건 → 실패", pf.judge(0, 0, 0, "", False)["verified"], False)
+check("REQ-525c: judge — base URL 이 있고 /t/<tid>/ 요청 0건에 exit≠0 → 실패(샌드박스가 원래 주소를 막아 주입 실패가 연결 오류로 드러남)",
+      (pf.judge(1, 1, 0, "", True)["verified"], pf.judge(1, 1, 2, "", True)["verified"], pf.judge(1, 1, 2, "", True)["external_checked"]), (False, True, True))
+check("REQ-526a: judge — NoClassDefFoundError → 실패 + class_error", pf.judge(1, 0, 0, "java.lang.NoClassDefFoundError: a/B", False)["class_error"], True)
+check("REQ-525a: 프로브 URL·이름(nonce, 32자 이하)", (pf.container_url("jdbc:mysql://db:3306/plaindb?connectionTimeZone=UTC", "bbtg_probe_r1_n1"),
+      pf.probe_names("R1", "n1"), len(pf.probe_names("A" * 40, "abc123")[0]) <= 32, pf.probe_tid("n1", 2)),
+      ("jdbc:mysql://db:3306/bbtg_probe_r1_n1?connectionTimeZone=UTC", ("bbtg_probe_r1_n1", "bbtg_probe_r1_n1"), True, "PROBE-n1-2"))
+check("REQ-526d: 프로브 계정은 프로브 스키마에만 권한", pf.setup_sql("bbtg_probe_r1_n1", "bbtg_probe_r1_n1", "pw")[2],
+      "GRANT ALL ON `bbtg_probe_r1_n1`.* TO 'bbtg_probe_r1_n1'@'%'")
+_pp = Path(tempfile.mkdtemp())
+(_pp / "docker/init-db").mkdir(parents=True)
+(_pp / "docker/init-db/00-a.sql").write_text("CREATE TABLE a (x INT);\n", encoding="utf-8")
+(_pp / "src/main/resources").mkdir(parents=True)
+(_pp / "src/main/resources/legacy-db.properties").write_text("legacy.db.url=jdbc:mysql://localhost:3306/plaindb\n", encoding="utf-8")
+_settle_map = {"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": None},
+               "launch": {"runtime_main": {"main": "com.example.plain.SettleMain", "style": "annotation_context", "args_format": "<jobName> k=v...", "job_arg": "settle"}},
+               "overrides": [{"key": "batch.db.url", "via": "jvm_sysprop", "role": "db_url", "source": {"kind": "property_source"}},
+                             {"key": "partner.base-url", "via": "jvm_sysprop", "role": "base_url", "source": {"kind": "property_source"}}]}
+_legacy_map = {"kind": "batch_job", "name": "legacyExport", "runtime": "spring", "probe": {"required": True, "verified": None},
+               "launch": {"runtime_main": {"main": "com.example.plain.LegacyMain", "style": "annotation_context", "args_format": "k=v...", "job_arg": "legacyExport"}},
+               "overrides": [{"key": "legacy.db.url", "via": "overlay_file", "role": "db_url", "source": {"kind": "classpath_file", "file": "legacy-db.properties"}}]}
+_fixed_map = dict(_settle_map, name="fixedMain", generation="unsupported", generation_reasons=["trigger_unavailable: x"])
+_strict_map = dict(_settle_map, name="strictExport", generation="unsupported", generation_reasons=["override_unverified: x"])
+check("REQ-525d: 프로브 대상 = 필요 + (사유 없음 | override_unverified 만)", [m["name"] for m in pf.eligible([_settle_map, _fixed_map, _strict_map])], ["settle", "strictExport"])
+_RT = {"runtime": "spring", "strategy": "copy_dependencies", "db_type": "mysql", "container_db": {"url": "jdbc:mysql://db:3306/plaindb?connectionTimeZone=UTC"}}
+_ops = _FakeOps()
+_out = pf.run_probe(_ops, _pp, [_settle_map, _legacy_map], dict(_RT), "R1", rebuild=lambda: dict(_RT), nonce="n1")
+check("REQ-525a: 두 진입점 verified, 자원 이름 기록", ({k: v["verified"] for k, v in _out["entries"].items()}, _out["resources"]),
+      ({"settle": True, "legacyExport": True}, {"schema": "bbtg_probe_r1_n1", "user": "bbtg_probe_r1_n1", "nonce": "n1"}))
+_runs = [c for c in _ops.calls if c[0] == "compose" and c[1] == "run"]
+check("REQ-525a: 프로브 실행 — -D 는 프로브 스키마·계정, 앱 인자 = main + job + bbtg.tid=PROBE-<nonce>-<n>, 자원 라벨",
+      (any(x.startswith("JAVA_TOOL_OPTIONS=") and "-Dbatch.db.url=jdbc:mysql://db:3306/bbtg_probe_r1_n1?connectionTimeZone=UTC" in x
+           and "-Dpartner.base-url=http://wiremock:8080/t/PROBE-n1-1" in x for x in _runs[0]), list(_runs[0][-3:]), "bbtg.probe=bbtg_probe_r1_n1" in _runs[0]),
+      (True, ["com.example.plain.SettleMain", "settle", "bbtg.tid=PROBE-n1-1"], True))
+check("REQ-525c: WireMock 은 /t/PROBE-<nonce>-<n>/ 요청 수만 조회 — 요청 기록 초기화 없음 (S-I15)",
+      ([c[1] for c in _ops.calls if c[0] == "wm-count"], any(c[0] == "wm-reset" for c in _ops.calls)), (["/t/PROBE-n1-1/"], False))   # legacy 는 base_url 없음 → 조회 안 함 (#6)
+check("REQ-524a: overlay 진입점은 -v <dir>:/bbtg-overlay:ro + 끝나면 디렉터리 삭제", (any(str(x).endswith(":/bbtg-overlay:ro") for x in _runs[1]),
+      (_pp / "docker/bbtg-overlay/PROBE-n1-2").exists()), (True, False))
+_sqls = [c[1] for c in _ops.calls if c[0] == "mysql"]
+check("REQ-595a: 정리 — 프로브 스키마·계정 DROP + 자원 라벨 컨테이너 정리 + 레지스트리 비움", ("DROP DATABASE IF EXISTS `bbtg_probe_r1_n1`" in _sqls,
+      "DROP USER IF EXISTS 'bbtg_probe_r1_n1'@'%'" in _sqls, ("rm-label", "bbtg.probe=bbtg_probe_r1_n1") in _ops.calls,
+      sorted(p.name for p in (_pp / pf.REGISTRY_DIR).glob("*.json")), _out["leaks"]), (True, True, True, [], []))
+check("REQ-525a: init DDL 을 프로브 스키마에 적용", any(c[0] == "mysql" and c[2] == "bbtg_probe_r1_n1" and c[3] for c in _ops.calls), True)
+_o2a, _o2b = _FakeOps(), _FakeOps()
+_r2a = pf.run_probe(_o2a, _pp, [_settle_map], dict(_RT), "R9", rebuild=lambda: dict(_RT), nonce="aa1")
+_r2b = pf.run_probe(_o2b, _pp, [_settle_map], dict(_RT), "R9", rebuild=lambda: dict(_RT), nonce="bb2")
+check("REQ-595a: 같은 RUN_ID 프로브 2회 → 서로 다른 자원, 각자 자기 것만 정리 (Review Focus 6)",
+      (_r2a["resources"]["schema"] != _r2b["resources"]["schema"], any("bbtg_probe_r9_bb2" in str(c) for c in _o2a.calls),
+       any("bbtg_probe_r9_aa1" in str(c) for c in _o2b.calls)), (True, False, False))
+_df = _FakeOps(drop_fail=True)
+_rdf = pf.run_probe(_df, _pp, [_settle_map], dict(_RT), "R7", rebuild=lambda: dict(_RT), nonce="cc3")
+check("REQ-595a: DROP 실패 → 레지스트리 항목 유지 + leaks 보고 + exit 4",
+      ((_pp / pf.REGISTRY_DIR / "bbtg_probe_r7_cc3.json").exists(), bool(_rdf["leaks"]), pf.exit_code_for(_rdf["entries"], _rdf["leaks"])), (True, True, 4))
+(_pp / pf.REGISTRY_DIR / "bbtg_probe_r7_cc3.json").unlink()
+check("REQ-525d: 종료 코드 — 전부 verified 0, 미검증 있으면 1 (S-I9)",
+      (pf.exit_code_for({"a": {"verified": True}}, []), pf.exit_code_for({"a": {"verified": True}, "b": {"verified": False}}, [])), (0, 1))
+check("REQ-525a: 상관 행 0건 → verified false",
+      pf.run_probe(_FakeOps(params=0), _pp, [_settle_map], dict(_RT), "R2", rebuild=lambda: dict(_RT), nonce="n2")["entries"]["settle"]["verified"], False)
+
+
+def _abort(ops, runtime, nonce):
+    try:
+        pf.run_probe(ops, _pp, [_settle_map], runtime, "R3", rebuild=lambda: dict(_RT), nonce=nonce)
+        return None
+    except pf.ProbeAbort as exc:
+        return str(exc)
+
+
+_ad = _FakeOps(admin_ok=False)
+_m = _abort(_ad, dict(_RT), "n3")
+check("REQ-526d: 관리자 접속 없음 → ProbeAbort(fail closed), 계정 생성 시도 없음", (bool(_m) and "관리자" in _m,
+      any("CREATE" in (c[1] or "") for c in _ad.calls if c[0] == "mysql")), (True, False))
+_pg = _FakeOps()
+_m = _abort(_pg, dict(_RT, db_type="postgresql"), "n4")
+check("REQ-503a: 방언 밖(postgresql) → dialect_unsupported: ProbeAbort, 인프라·계정 호출 0 (G-I2)",
+      ((_m or "").startswith("dialect_unsupported:"), len(_pg.calls)), (True, 0))
+_sp = _FakeOps()
+_m = _abort(_sp, dict(_RT, container_db={"url": "jdbc:mysql://db:3306/plaindb?a=b c"}), "n5")
+check("REQ-523a: 허용 문자 밖 -D 값 → ProbeAbort + 정리, 메시지에 비밀번호 없음 (S-I15)",
+      ("허용 문자 밖" in (_m or ""), "DROP DATABASE IF EXISTS `bbtg_probe_r3_n5`" in [c[1] for c in _sp.calls if c[0] == "mysql"],
+       any(c[1] == "run" for c in _sp.calls if c[0] == "compose")), (True, True, False))
+_rb_calls = []
+_cf = _FakeOps(class_error_first=True)
+_rres = pf.run_probe(_cf, _pp, [_settle_map], dict(_RT, strategy="runnable_jar"), "R4", rebuild=lambda: (_rb_calls.append(1), dict(_RT))[1], nonce="n6")
+check("REQ-526a: runnable_jar 에서 NoClassDefFoundError → 폴백 1회 후 재시도",
+      (len(_rb_calls), _rres["entries"]["settle"]["verified"], _rres["entries"]["settle"].get("runtime_fallback")), (1, True, True))
+_ki = _FakeOps(interrupt_on_run=True)
+try:
+    pf.run_probe(_ki, _pp, [_settle_map], dict(_RT), "R5", rebuild=lambda: dict(_RT), nonce="n7")
+    _int = False
+except KeyboardInterrupt:
+    _int = True
+check("REQ-595a: 중단(Ctrl-C) 경로에서도 스키마·계정 DROP", (_int, "DROP DATABASE IF EXISTS `bbtg_probe_r5_n7`" in [c[1] for c in _ki.calls if c[0] == "mysql"]), (True, True))
+
+
+class _PfArgs:          # 이름 _A 는 위의 jar 엔트리 dict(_mk_proj 기본값)와 겹친다
+    docker_compose, db_admin_user, db_admin_password, wiremock_url = "docker/docker-compose.yml", "root", "x", None
+
+
+_np = Path(tempfile.mkdtemp())
+check("REQ-525d: runtime.json 없음 → exit 3 (S-I9)", pf.main_from_cli(_PfArgs(), _np, ["docker"], _np / "docker", "R8"), 3)
+(_np / ".bbtg/artifacts/test-env").mkdir(parents=True)
+(_np / ".bbtg/artifacts/test-env/runtime.json").write_text(json.dumps({"runtime": "spring", "unsupported": ["build_unsupported: gradle build"]}), encoding="utf-8")
+check("REQ-503a: runtime.unsupported(Gradle) → exit 3, 사유 출력 (G-I1)", pf.main_from_cli(_PfArgs(), _np, ["docker"], _np / "docker", "R8"), 3)
+_cli_src = (_SKILL / "cli.py").read_text(encoding="utf-8")
+check("REQ-595a: --probe-forms 는 RUN_ID 전체 라벨 정리 앞에서 분기하고 leak_check 를 쓰지 않는다 (#7)",
+      (_cli_src.index("if a.probe_forms:") < _cli_src.index("install_signal_cleanup(run_id"), "leak_check" in (_SKILL / "probe_forms.py").read_text(encoding="utf-8")),
+      (True, False))
+
+
+# ─── 4a: --probe-forms 보강 (구현 중 드러난 경로 — 비밀 마스킹·WireMock 조회 실패·샌드박스·폴백 엔트리포인트) ───
+class _EchoOps(_FakeOps):
+    """JVM 처럼 'Picked up JAVA_TOOL_OPTIONS: …' 를 로그에 찍는다 — 프로브 계정 비밀번호가 log_tail 로 새는지 본다."""
+
+    def compose(self, *args, input_text=None, timeout=900):
+        if args and args[0] == "run":
+            self.calls.append(("compose",) + tuple(args))
+            jto = next((x for x in args if str(x).startswith("JAVA_TOOL_OPTIONS=")), "")
+            return 0, "Picked up %s\n" % jto.replace("=", ": ", 1)
+        return super().compose(*args, input_text=input_text, timeout=timeout)
+
+
+_pw_map = dict(_settle_map, name="pwJob", overrides=_settle_map["overrides"] + [{"key": "batch.db.pass", "via": "jvm_sysprop", "role": "db_password", "source": {"kind": "property_source"}}])
+_eo = _EchoOps()
+_ro = pf.run_probe(_eo, _pp, [_pw_map], dict(_RT), "R10", rebuild=lambda: dict(_RT), nonce="dd4")
+_jto = next(x for c in _eo.calls if c[0] == "compose" and c[1] == "run" for x in c if str(x).startswith("JAVA_TOOL_OPTIONS="))
+_pw = _jto.split("-Dbatch.db.pass=", 1)[1].split()[0]
+check("REQ-523a: 프로브 계정 비밀번호(role=db_password, 키 이름 패턴 밖)는 log_tail 에 평문으로 남지 않는다 (spec E-16)",
+      (len(_pw) >= 16, _pw in _ro["entries"]["pwJob"]["log_tail"], "batch.db.pass" in _ro["entries"]["pwJob"]["log_tail"]), (True, False, True))
+
+
+class _WmDownOps(_FakeOps):
+    def wiremock_count(self, path_prefix):
+        raise OSError("connection refused")
+
+
+_wd = _WmDownOps()
+_m = _abort(_wd, dict(_RT), "ee5")
+check("REQ-525c: WireMock 요청 수 조회 실패 → ProbeAbort(판정 불가, exit 3) + 스키마·계정 DROP",
+      ("WireMock" in (_m or ""), "DROP DATABASE IF EXISTS `bbtg_probe_r3_ee5`" in [c[1] for c in _wd.calls if c[0] == "mysql"]), (True, True))
+_o_un = _FakeOps()
+_m = _abort(_o_un, dict(_RT, container_db={}), "ff6")
+check("REQ-523a: container_db.url 이 없어 db_url override 값이 비면 ProbeAbort(override_unverified:) — 실행하지 않는다 (fail closed)",
+      ((_m or "").startswith("override_unverified:"), any(c[1] == "run" for c in _o_un.calls if c[0] == "compose")), (True, False))
+_good_cfg = {"services": {"batch": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}}
+check("REQ-526d: 프로브 샌드박스 검사 — batch 가 internal bbtg-sandbox 에만 붙어야 통과",
+      (pf.sandbox_errors(_good_cfg), bool(pf.sandbox_errors({"services": {"batch": {"networks": {"default": None, "bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}})),
+       bool(pf.sandbox_errors({"services": {"batch": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {}}})), bool(pf.sandbox_errors({}))),
+      ([], True, True, True))
+_cy = ("services:\n  db:\n    image: mysql\n    entrypoint: [\"keep\"]\n  batch:\n    build: { context: .., dockerfile: docker/Dockerfile }\n"
+       "    entrypoint: [\"java\", \"-cp\", \"/bbtg-overlay:/app/app.jar\"]\nnetworks:\n  bbtg-sandbox: { internal: true }\n")
+_cy2 = pf.set_batch_entrypoint(_cy, ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"])
+check("REQ-526a: 폴백 뒤 compose batch 엔트리포인트를 copy_dependencies classpath 로 바꾼다 (다른 서비스는 그대로)",
+      ("    entrypoint: [\"java\", \"-cp\", \"/bbtg-overlay:/app/app.jar:/app/lib/*\"]\n" in _cy2, "    entrypoint: [\"keep\"]\n" in _cy2, _cy2.count("entrypoint:")),
+      (True, True, 2))
+check("REQ-526a: compose batch 엔트리포인트 줄이 없으면 None (폴백을 조용히 반쯤 하지 않는다)", pf.set_batch_entrypoint("services:\n  db:\n    image: x\n", ["java"]), None)
+_mp = _mk_proj(verified=None)
+_r, _l = _main(_mp, "--probe-forms")
+check("REQ-526d: --probe-forms CLI — 관리자 비밀번호를 알 수 없으면 exit 3, 인프라·계정 호출 없음 (fake docker)", (_r.returncode, "fail closed" in _r.stdout, " up " in _l, "exec" in _l), (3, True, False, False))
+_mp = _mk_proj(verified=None)
+_r, _l = _main(_mp, "--probe-forms", "--db-admin-password", "adm1n")
+_fpj = json.loads((_mp / ".bbtg/artifacts/test-env/forms-probe.json").read_text(encoding="utf-8")) if (_mp / ".bbtg/artifacts/test-env/forms-probe.json").exists() else {}
+check("REQ-525d: --probe-forms CLI 끝까지(fake docker) — 상관 행 0 → exit 1, forms-probe.json(jar 내용 다이제스트·자원 이름·entries) 기록, 레지스트리 비움",
+      (_r.returncode, _fpj.get("jar_sha256") == _jcd(_mp / "target/app.jar"), (_fpj.get("resources") or {}).get("schema", "").startswith("bbtg_probe_r9_"),
+       (_fpj.get("entries") or {}).get("settle", {}).get("verified"), sorted(p.name for p in (_mp / pf.REGISTRY_DIR).glob("*.json"))),
+      (1, True, True, False, []))
+check("REQ-595a(#7): --probe-forms CLI 는 bbtg.run=<RUN_ID> 전체 정리를 하지 않고 bbtg.probe=<schema> 라벨만 정리한다",
+      ("label=bbtg.run=R9" in _l, "label=bbtg.probe=bbtg_probe_r9_" in _l, "bbtg.tid=PROBE-" in _l, "adm1n" in _r.stdout + _r.stderr), (False, True, True, False))
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))
