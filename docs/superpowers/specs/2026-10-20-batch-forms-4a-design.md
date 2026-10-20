@@ -743,3 +743,13 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), Z = Gemini 슬롯(agy 10분 �
 | spec 위치 | 원문 | 정정 |
 |---|---|---|
 | §9.2·REQ-523a·REQ-524a 마스킹 | 키 이름이 password/passwd/secret/token인 값을 가린다 | 세 가지를 함께 쓴다. (1) 키 이름 패턴: `password\|passwd\|pwd\|secret\|token\|credential`. (2) role: batch-map override 중 `role=db_password`(또는 role 이름에 password/secret/token 포함)인 키는 이름과 무관하게 비밀 키이며, `-Dtest.batch.secret-keys`(JSON 배열)로 Java `BatchLauncher`에도 전달한다. (3) 값: `container_db.password` 리터럴은 출력 어디에 나와도 가리고(`register_secrets`, Java는 `-Dtest.batch.secret-values`), 이 두 sys prop도 로그에서 불투명 처리한다. 값이 비었거나 모르는 role의 `jvm_sysprop`·`overlay_file` override는 조용히 버리지 않고 `override_unverified:`로 사전 검사 exit 3이다. |
+
+### E-17. F6a 관측·정지 세부 (Task 13 리뷰 #3~#8)
+
+| spec 위치 | 원문 | 정정 |
+|---|---|---|
+| §8.2 wiremock COUNT | `urlPathPattern=/t/<tid>/.*` | `path_suffix`가 없으면 그대로다. 있으면 `"/t/<tid>(/.*)?" + <접미>`로 접미까지 거르고 `method`도 함께 건다. 접미의 리터럴은 정규식 이스케이프하고 `{var}`는 `[^/]+`로 바꾼다. 같은 `url_property`로 부르는 다른 엔드포인트(헬스 핑 등)가 거짓 green을 만들지 않게 하려는 것이다. §8.3③의 `/t/<tid>/` 접두 단언은 그대로다. |
+| §8.2 db_write COUNT | `SELECT COUNT(*) FROM <table> [WHERE <predicate>]` | `Effect` 생성 시 `table`이 `^[A-Za-z_][A-Za-z0-9_$.]*$`가 아니거나 `predicate`에 `;`·`--`·`/*`가 있으면 `IllegalArgumentException`(fail closed). |
+| §8.2 `awaitEffect(target, n, window)` | — | `window`가 batch-map `observe.window_s`보다 길면 `IllegalArgumentException`. 동거 cron 가드 창(allowance + `observe.window_s` + 30)이 언제나 관측 창을 덮게 하려는 것이다. |
+| §8.2 `startResident` | 테스트 스키마 URL을 준다 | 런처가 `--spring.datasource.url=<containerJdbcUrl>`을 한 번만 붙인다. 호출자 `extraArgs`에 같은 키가 있으면 `IllegalArgumentException`(Boot가 중복 옵션을 `a,b`로 합친다). |
+| §11 `forced` | 정지 후 SIGKILL이면 `forced:true` | 정지 전 상태가 `running`이고 다음 중 하나면 `forced:true`다: `docker stop` 대기(40초)를 넘김, 정지 뒤에도 `running`(이후 `rm -f`가 죽임), 정지 뒤 exit 137. 정지 전에 이미 끝난 SUT(스스로 137로 죽은 OOM 등)는 `forced:false`다. `stop()`의 docker 호출 순서는 `inspect → stop -t 10 → inspect → rm -f`(실패 시 1회 재시도)다. |

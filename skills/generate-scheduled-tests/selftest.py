@@ -404,7 +404,7 @@ def run_checks():
           ("스케줄 미발화" in msg, "fireAt=" in msg, "allowance=5s" in msg, "timeout=1s" in msg), (True, True, True, True))
     check("REQ-115c: 실측 기동 3.2s + allowance 를 ≥ 7s 로", ("실측 기동 3.2s" in msg, "allowance 를 ≥ 7s 로" in msg), (True, True))
     tmo = between("timeout", "after-timeout")
-    check("REQ-115b: 타임아웃 시 stop() 호출(logs → stop → inspect → rm)", [l.split()[0] for l in tmo if not l.startswith("compose")], ["logs", "stop", "inspect", "rm"])
+    check("REQ-115b: 타임아웃 시 stop() 호출(logs → inspect → stop → inspect → rm)", [l.split()[0] for l in tmo if not l.startswith("compose")], ["logs", "inspect", "stop", "inspect", "rm"])
     check("REQ-116c: stop 뒤 close() → docker 0회", between("after-timeout", "end-timeout"), [])
     check("REQ-123: InvokeLauncher.awaitDb(정적) 1초 뒤 카운트 변화 통과", 700 <= int(pv.get("asyncAwait.elapsedMs", "0")) < 5000, True)
     check("REQ-123: InvokeLauncher.awaitDb 타임아웃 → 비동기 미완료 + docker 0회",
@@ -458,15 +458,47 @@ def run_checks():
           ("stop -t 10 bbtg-R1-T1" in log_o, rec.get("state"), rec.get("forced"), rec.get("leak")), (True, "STOPPED", False, False))
     rc_e, out_e, err_e, log_e = _resident("exited", {"FAKE_DOCKER_INSPECT": "exited 1"})
     rv = rvals(out_e)
+    check("REQ-522b: SUT 조기 종료 경로 — close() 전에 awaitEffect 가 스스로 stop (리뷰 #2)", rv.get("stoppedBeforeClose"), "true")
     check("REQ-553a: SUT 가 먼저 죽으면 첫 폴링에서 'SUT exited before effect' (Review Focus 4)",
           (rv.get("error", "").startswith("SUT exited before effect (exit 1)"), int(rv.get("elapsed_ms", "99999")) < 5000), (True, True))
     rc_t, out_t, err_t, log_t = _resident("timeout")
     check("REQ-532c: 창 안에 효과 없음 → 'resident effect not observed within'",
           bool(re.fullmatch(r"resident effect not observed within 2s \(allowance \d+s\): observed=0", rvals(out_t).get("error", ""))), True)
     check("REQ-522b: 실패 경로에서도 정지(stop → rm)", ("stop -t 10 bbtg-R1-T1" in log_t, "rm -f bbtg-R1-T1" in log_t), (True, True))
+    check("REQ-522b: 시한 초과 경로 — close() 전에 awaitEffect 가 스스로 stop (리뷰 #2)", rvals(out_t).get("stoppedBeforeClose"), "true")
     _resident("observed", {"FAKE_DOCKER_INSPECT_AFTER_STOP": "exited 137"})
     rec = json.loads((runs / "T1.json").read_text()) if (runs / "T1.json").exists() else {}
     check("REQ-522a: SIGTERM 유예(10초) 안에 안 끝나 SIGKILL(137) → forced=true", rec.get("forced"), True)
+    # 리뷰 #4: forced = 정지 전 running 이었고 (stop 대기 초과 또는 정지 후에도 running 또는 정지 후 137)
+    _resident("observed", {"FAKE_DOCKER_INSPECT_AFTER_STOP": "running 0"})
+    rec = json.loads((runs / "T1.json").read_text()) if (runs / "T1.json").exists() else {}
+    check("REQ-522a: docker stop 뒤에도 running(rm -f 가 SIGKILL) → forced=true (리뷰 #4)", rec.get("forced"), True)
+    _resident("exited", {"FAKE_DOCKER_INSPECT": "exited 137"})
+    rec = json.loads((runs / "T1.json").read_text()) if (runs / "T1.json").exists() else {}
+    check("REQ-522a: SUT 가 스스로 137(OOM 등)로 끝남 — 정지 전 이미 exited → forced=false (리뷰 #4)", (rec.get("state"), rec.get("forced")), ("STOPPED", False))
+    # 리뷰 #1: rm -f 실패 → 1회 재시도 → 그래도 실패면 TIMEOUT + leak=true
+    _rc_l, _out_l, _err_l, log_l = _resident("observed", {"FAKE_DOCKER_RM_EXIT": "1"})
+    rec = json.loads((runs / "T1.json").read_text()) if (runs / "T1.json").exists() else {}
+    check("REQ-522a: rm -f 2회(1회 재시도) 모두 실패 → state=TIMEOUT·leak=true (리뷰 #1)",
+          (log_l.count("rm -f bbtg-R1-T1"), rec.get("state"), rec.get("leak")), (2, "TIMEOUT", True))
+    # 리뷰 #7: 호출자 extraArgs 의 datasource URL 은 거부 (Boot 가 중복 옵션을 'a,b' 로 합친다)
+    _rc_d, out_d, _err_d, log_d = _resident("dupurl")
+    check("REQ-532a: extraArgs 의 --spring.datasource.url= 거부, docker run 0회 (리뷰 #7)",
+          ("--spring.datasource.url=" in rvals(out_d).get("error", ""), any(" run -d " in l for l in log_d)), (True, False))
+    # 리뷰 #8: 관측 창이 batch-map observe.window_s 를 넘으면 거부 (가드 창이 관측을 덮도록)
+    rv = rvals(_resident("longwindow")[1])
+    check("REQ-542a: awaitEffect window(61s) > observe.window_s(60s) → IllegalArgumentException (리뷰 #8)",
+          ("observe.window_s" in rv.get("error", ""), int(rv.get("elapsed_ms", "99999")) < 5000), (True, True))
+    # 리뷰 #3: wiremock 효과 수 — path_suffix 가 있으면 접미까지 거른다 ({var} → [^/]+, 나머지는 리터럴)
+    rv = rvals(java([PKG + ".ResidentProbe", "wiremock", "-"], timeout=60).stdout)
+    check("REQ-532a: wiremock 수 — 접미 일치·{var}·불일치·정규식 이스케이프·접미 없음(접두만) (리뷰 #3)",
+          (rv.get("wm.suffix"), rv.get("wm.var"), rv.get("wm.nomatch"), rv.get("wm.escaped"), rv.get("wm.prefixPost"), rv.get("wm.prefixAny"), rv.get("end")),
+          ("2", "1", "0", "0", "3", "4", "ok"))
+    # 리뷰 #5: Effect 표 식별자·predicate 형식 검사 (fail closed)
+    rv = rvals(java([PKG + ".ResidentProbe", "effects", "-"], timeout=60).stdout)
+    check("REQ-532a: Effect.dbWrite — 식별자 형식·';' '--' '/*' 거부 (리뷰 #5)",
+          [rv.get("ef." + k) for k in ("plain", "qualified", "space", "inject", "nulltable", "semi", "dash", "block")],
+          ["ok:SELECT COUNT(*) FROM heartbeat", "ok:SELECT COUNT(*) FROM app.heartbeat WHERE id > 0"] + ["IllegalArgumentException"] * 6)
     rv = rvals(_resident("awaitdb")[1])
     check("REQ-532a: fireAt == null 소비처(awaitDb 미발화 메시지)가 NPE 없이 n/a(resident) 표기 (S-I14)",
           (rv.get("error", "").startswith("스케줄 미발화: fireAt=n/a(resident) "), rv.get("end")), (True, "ok"))

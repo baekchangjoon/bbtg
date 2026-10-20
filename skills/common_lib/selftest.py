@@ -1706,6 +1706,30 @@ check("REQ-524a(fix#10): 원본이 없으면 override_unverified: 로 거부",
       (_raise_msg(_cfg.overlay_files, [{"key": "k", "via": "overlay_file", "role": "db_url", "source": {"file": "nope.properties"}}], {"db_url": "v"}, _ov) or "")[:20], "override_unverified:")
 
 
+# ─── 4a Task 13 리뷰 #6: leak_check(graceful) — stop 이 시한 초과여도 rm -f 는 반드시 (S-I6) ───
+import common_lib.coverage_tools as _ct13  # noqa: E402
+_calls13 = []
+_orig_run13 = _ct13.subprocess.run
+
+
+def _fake_run13(cmd, *args, **kwargs):
+    _calls13.append(list(cmd)[1:])
+    if list(cmd)[1:2] == ["ps"]:
+        return _ct13.subprocess.CompletedProcess(cmd, 0, "c1\nc2\n", "")
+    if list(cmd)[1:2] == ["stop"]:
+        raise _ct13.subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+    return _ct13.subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+_ct13.subprocess.run = _fake_run13
+try:
+    _left13 = _ct13.leak_check("R9", docker_cmd=("dk",), graceful=True)
+finally:
+    _ct13.subprocess.run = _orig_run13
+check("REQ-522b: leak_check(graceful) — stop 시한 초과(TimeoutExpired)여도 rm -f 실행",
+      (_left13, _calls13), (["c1", "c2"], [["ps", "-aq", "--filter", "label=bbtg.run=R9"], ["stop", "-t", "10", "c1", "c2"], ["rm", "-f", "c1", "c2"]]))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
