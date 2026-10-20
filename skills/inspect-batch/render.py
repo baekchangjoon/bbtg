@@ -157,7 +157,27 @@ def _dbjob_markdown(job: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+def _resident_markdown(job: dict) -> str:
+    """시작 시 무한루프 진입점 (kind resident_loop, F6a) — 트리거 대신 관측 대상·동거 작업을 보여 준다."""
+    lp, ob, sm = job.get("loop") or {}, job.get("observe") or {}, job.get("start_method") or {}
+    t = ob.get("target") or {}
+    L = ["# %s Batch Map" % job.get("name"), "", "- kind: resident_loop (F6a)", "- source_file: %s" % job.get("source_file"),
+         "- file_stem: %s" % job.get("file_stem"), "- start_method: %s.%s (loop %s)" % (sm.get("class"), sm.get("method"), sm.get("loop_method")),
+         "- loop: hook=%s, threading=%s, pattern=%s, period=%s" % (lp.get("hook"), lp.get("threading"), lp.get("pattern"), lp.get("period")),
+         "- generation: %s%s" % (job.get("generation"), (" — " + "; ".join(job.get("generation_reasons") or [])) if job.get("generation_reasons") else ""), ""]
+    L += ["## 관측 대상", ""]
+    L += _table(["항목", "값"], [["kind", t.get("kind")], ["table", t.get("table")], ["access", t.get("access")], ["predicate", t.get("predicate")],
+                               ["url_property", t.get("url_property")], ["window_s", ob.get("window_s")], ["min_effects", ob.get("min_effects")]])
+    L += ["", "## 동거 작업", ""]
+    L += _table(["name", "form", "controllable", "disable_args", "blocked_by"],
+                [[c.get("name"), c.get("form"), c.get("controllable"), ", ".join(c.get("disable_args") or []), c.get("blocked_by")] for c in job.get("cohabitants", [])])
+    L += ["", "프로퍼티 경로 overrides:", ""] + ["- `%s`" % o for o in (job.get("trigger") or {}).get("overrides", [])] + [""]
+    return "\n".join(L) + "\n"
+
+
 def to_markdown(job: dict) -> str:
+    if job.get("kind") == "resident_loop":
+        return _resident_markdown(job)
     if job.get("kind") == "db_job":
         return _dbjob_markdown(job)
     if job.get("kind") in ("scheduled_method", "quartz_job"):

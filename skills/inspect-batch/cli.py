@@ -29,6 +29,7 @@ listener_judge = _load("listener_judge")
 detect_listener = _load("detect_listener")
 detect_dbjob = _load("detect_dbjob")
 detect_plain_batch = _load("detect_plain_batch")
+detect_resident = _load("detect_resident")
 
 
 def _dbjob_rejected() -> tuple:
@@ -87,6 +88,7 @@ def main(argv=None):
     g.add_argument("--scheduled", help="@Scheduled 진입점 FQN#method")
     g.add_argument("--quartz", help="Quartz Job key group.name")
     g.add_argument("--listener", help="@KafkaListener/@RabbitListener 진입점 FQN#method")
+    g.add_argument("--resident", help="시작 시 무한루프 진입점 FQN#method (F6a)")
     g.add_argument("--dbjob", help="DB 저장 잡 진입점 <lib>:<id> (JobRunr recurring / db-scheduler task)")
     ap.add_argument("--external-calls", help="find-external-calls 산출물 JSON — external_isolation 확정")
     ap.add_argument("--parallel-override", help="partitioned[:key] | shared_scan | unknown")
@@ -136,6 +138,10 @@ def main(argv=None):
             rows += [detect_plain_batch.list_row(detect_plain_batch.analyze_plain_job(x["name"], src_root, parser, build, root, rt))
                      for x in detect_plain_batch.xml_rows(scan_project(root))]
             eps = rows
+        if rt.get("runtime") == "boot":            # F6a: 루프 Runner 는 resident_loop 행으로 바꾸고, inline 루프가 막는 진입점에 사유를 단다
+            res = detect_resident.scan_resident(src_root, parser, root, build, batch_jobs=[e["name"] for e in eps if e["kind"] == "batch_job"])
+            eps = [e for e in eps if not (e["kind"] == "runner" and e.get("fqn") in res["runner_fqns"])] + res["rows"]
+            detect_resident.apply_blocking(eps, res["blocked"])
         eps = [_finish(e, rt, probe) for e in eps]
         kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in ("batch_job", "runner", "scheduled_method", "quartz_job")}
         listeners = sum(1 for e in eps if e["kind"] == "message_listener")
@@ -144,9 +150,12 @@ def main(argv=None):
         dbjobs = sum(1 for e in eps if e["kind"] == "db_job")
         if dbjobs:                                      # 1·2·3a차 앱에는 db_job 키가 없다 (REQ-314b)
             kinds["db_job"] = dbjobs
+        residents = sum(1 for e in eps if e["kind"] == "resident_loop")
+        if residents:                                   # 기존 fixture 의 kinds 에는 키가 없다 (REQ-594)
+            kinds["resident_loop"] = residents
         result = {"entry_points": eps, "kinds": kinds,
                   "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS) + list(detect_dbjob.LAST_WARNINGS)
-                  + list(detect_plain_batch.LAST_WARNINGS)}
+                  + list(detect_plain_batch.LAST_WARNINGS) + list(detect_resident.LAST_WARNINGS)}
         print(_list_json(result))
         if not eps:
             print("배치 진입점 없음 (runtime=%s): %s 아래에 JobBuilder(5.x) Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈, 메시지 리스너, JobRunr @Recurring / db-scheduler Tasks 가 없습니다"
@@ -157,7 +166,9 @@ def main(argv=None):
             (out_dir / "index.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         return
     try:
-        if a.dbjob:
+        if a.resident:
+            job = detect_resident.analyze_resident(a.resident, src_root, parser, build, root, isolation=a.isolation)
+        elif a.dbjob:
             job = detect_dbjob.analyze_dbjob(a.dbjob, src_root, parser, build, root, detect_sched, props, a.spring_profile,
                                              isolation=a.dbjob_isolation, forced_adapters=forced_adapters)
         elif a.listener:
@@ -176,6 +187,9 @@ def main(argv=None):
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(1)
     _finish(job, rt, probe)
+    if rt.get("runtime") == "boot" and job.get("kind") in ("runner", "scheduled_method", "batch_job", "quartz_job"):
+        jobs = [job["name"]] if job.get("kind") == "batch_job" else []
+        detect_resident.apply_blocking([job], detect_resident.scan_resident(src_root, parser, root, build, batch_jobs=jobs)["blocked"])
     prev = out_dir / (job["file_stem"] + ".json")
     if prev.exists():                                                   # Fast path: 이전 override / external_isolation 보존 (dbjob 포함, REQ-405d)
         old = json.loads(prev.read_text(encoding="utf-8"))

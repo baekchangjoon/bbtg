@@ -1388,14 +1388,14 @@ FIXTURES["springboot-resident"] = {
 _STATIC_EXPECT = {
     "runtime-conflict": ("*", "runtime_unknown:", {"conflictJob"}),
     "remote-config": ("*", "config_source_dynamic:", {"remoteJob"}),
-    "overlap-loops": ("*", "coexisting_conflict:", {"LedgerRunnerA", "LedgerRunnerB"}),
+    "overlap-loops": ("*", "coexisting_conflict:", {"com.example.st.LedgerRunnerA#run", "com.example.st.LedgerRunnerB#run"}),   # 루프 Runner 는 resident_loop 행(FQN#method)으로 바뀐다 (REQ-505a)
     "runner-inline": ("com.example.st.TickerListener#onReady", "trigger_unavailable:", {"com.example.st.TickerListener#onReady"}),
     "postconstruct-inline": ("*", "trigger_unavailable:", {"com.example.st.BootLogger#init", "com.example.st.TickScheduler#tick"}),
     "ready-ready-unordered": ("*", "trigger_unavailable:", {"com.example.st.AlphaListener#onReady", "com.example.st.BetaListener#onReady"}),
     "job-operator": ("*", "form_unknown:", {"opJob"}),
     "hardcoded-jdbc": ("*", "jdbc_url_hardcoded:", {"hardJob"}),
     "fs-config": ("*", "config_source_dynamic:", {"fsJob"}),
-    "read-only-loop": ("*", "trigger_unavailable:", {"WatchRunner"}),
+    "read-only-loop": ("*", "trigger_unavailable:", {"com.example.st.WatchRunner#run"}),
 }
 # 참고(Task 9): postconstruct-inline 의 ${app.delay} 미정의로 unresolved_property: 가 함께 나와도 @PostConstruct 차단 사유(trigger_unavailable:)는 붙어야 한다.
 

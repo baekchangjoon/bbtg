@@ -2424,6 +2424,151 @@ check("REQ-510b(리뷰 #2 fail-closed): 스텝 빈 클래스를 끝내 못 풀�
       (_uj.get("generation"), [r.split(":")[0] for r in _uj.get("generation_reasons", []) if "step bean class not resolved" in r]),
       ("unsupported", ["trigger_unavailable"]))
 
+# ─── 4a F6a 탐지 (REQ-513, 540, 541a, 542) ───
+_RP = "com.example.resident.loop."
+_res = _copy_fx(_FX_RES)
+_rc, _hb, _e = _ib("--path", str(_res), "--resident", _RP + "HeartbeatRunner#run", "--no-save")
+check("REQ-513a: HeartbeatRunner — Runner threaded 루프, heartbeat INSERT", ((_hb.get("loop") or {}).get("hook"), (_hb.get("loop") or {}).get("threading"),
+      (_hb.get("start_method") or {}).get("loop_method"), (_hb.get("observe") or {}).get("target")),
+      ("runner", "threaded", "beat", {"kind": "db_write", "table": "heartbeat", "access": "insert", "predicate": None}))
+check("REQ-513d: 주기 = @Value 키", ((_hb.get("loop") or {}).get("period") or {}).get("source"), {"key": "app.heartbeat.period-ms", "default": "120000"})
+check("REQ-542c: 무력화 불가·효과 안 겹침 → cohabitants_uncontrolled 기록, generation supported",
+      (sorted(_hb.get("cohabitants_uncontrolled") or []), _hb.get("generation")), ([_RP + "MetricsReporter#onReady", _RP + "OutboxPoller#start"], "supported"))
+check("REQ-542a: 외부화 @Scheduled 동거 → 무력화 인자 + trigger.overrides", ([(c.get("controllable"), c.get("disable_args")) for c in _hb.get("cohabitants", [])
+      if c["name"].endswith("CleanupScheduler#purge")], "--app.cleanup.cron=-" in ((_hb.get("trigger") or {}).get("overrides") or [])), ([(True, ["--app.cleanup.cron=-"])], True))
+check("REQ-540a: 상주형 = 테스트별 스키마(db_per_test)", ((_hb.get("isolation") or {}).get("mode"), _hb.get("file_stem"), _hb.get("pascal_name")),
+      ("db_per_test", "heartbeat-runner-run", "HeartbeatRunnerRun"))
+_rc, _ob, _e = _ib("--path", str(_res), "--resident", _RP + "OutboxPoller#start", "--no-save")
+check("REQ-513e: OutboxPoller — @PostConstruct+submit, UPDATE 상수 조건, 외부 URL 프로퍼티",
+      ((_ob.get("loop") or {}).get("hook"), (_ob.get("loop") or {}).get("threading"), (_ob.get("observe") or {}).get("target"), (_ob.get("effects") or {}).get("url_properties")),
+      ("post_construct", "threaded", {"kind": "db_write", "table": "outbox", "access": "update", "predicate": "status = 'SENT'"}, ["partner.base-url"]))
+check("REQ-541a: F6a 외부 URL → url_prefix + cli_arg 재정의", ((_ob.get("external_isolation") or {}).get("mode"),
+      sorted((o["key"], o["via"]) for o in _ob.get("overrides", []))), ("url_prefix", [("partner.base-url", "cli_arg"), ("spring.datasource.url", "cli_arg")]))
+_rc, _mr, _e = _ib("--path", str(_res), "--resident", _RP + "MetricsReporter#onReady", "--no-save")
+check("REQ-513a: MetricsReporter — Ready inline 루프", ((_mr.get("loop") or {}).get("hook"), (_mr.get("loop") or {}).get("threading"), (_mr.get("observe") or {}).get("target", {}).get("table")),
+      ("ready", "inline", "metrics_snapshot"))
+_rr = _rows(_res)
+check("REQ-505a·REQ-502b: --list — F6a 3 + F6b 1, runner 행 없음", sorted((r["kind"], r.get("form")) for r in _rr.values()),
+      [("resident_loop", "F6a"), ("resident_loop", "F6a"), ("resident_loop", "F6a"), ("scheduled_method", "F6b")])
+_rc, _rl, _e = _ib("--path", str(_res), "--list", "--no-save")
+check("REQ-505a: kinds.resident_loop = 3, runner = 0", ((_rl.get("kinds") or {}).get("resident_loop"), (_rl.get("kinds") or {}).get("runner")), (3, 0))
+for _app, _target, _prefix in (("overlap-loops", "*", "coexisting_conflict"), ("runner-inline", "com.example.st.TickerListener#onReady", "trigger_unavailable"),
+                               ("postconstruct-inline", "*", "trigger_unavailable"), ("ready-ready-unordered", "*", "trigger_unavailable"),
+                               ("read-only-loop", "*", "trigger_unavailable")):
+    _r = _rows(_FX_STATIC / _app)
+    _pick = list(_r.values()) if _target == "*" else [_r.get(_target, {})]
+    check("REQ-503a·REQ-542b: %s → %s:" % (_app, _prefix), sorted({(x.get("generation"), any(g.startswith(_prefix + ":") for g in x.get("generation_reasons", []))) for x in _pick}),
+          [("unsupported", True)])
+check("REQ-513a: runner-inline — 앞선 inline Runner 자신은 지원", _rows(_FX_STATIC / "runner-inline").get("com.example.st.PumpRunner#run", {}).get("generation"), "supported")
+_deep = Path(tempfile.mkdtemp()) / "deep"
+for _rel, _body in {"pom.xml": "<project><parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent></project>",   # groupId 없으면 plain_java17 과 동점(runtime_unknown) — 실제 Maven pom 형태로
+                    "src/main/java/a/App.java": "package a;\n@SpringBootApplication\npublic class App { public static void main(String[] args) { SpringApplication.run(App.class, args); } }\n",
+                    "src/main/java/a/DeepRunner.java": "package a;\n@Component\npublic class DeepRunner implements ApplicationRunner {\n"
+                    "  private final JdbcTemplate jdbcTemplate;\n  public DeepRunner(JdbcTemplate j) { this.jdbcTemplate = j; }\n"
+                    "  @Override public void run(ApplicationArguments args) { helper(); }\n  private void helper() { deeper(); }\n"
+                    "  private void deeper() { while (true) { jdbcTemplate.update(\"INSERT INTO t (x) VALUES (1)\"); } }\n}\n",
+                    "src/main/java/a/Ticker.java": "package a;\n@Component\npublic class Ticker implements ApplicationRunner {\n"
+                    "  private final JdbcTemplate jdbcTemplate;\n  public Ticker(JdbcTemplate j) { this.jdbcTemplate = j; }\n"
+                    "  @Override public void run(ApplicationArguments args) { new Thread(this::tick).start(); }\n"
+                    "  private void tick() { while (true) { jdbcTemplate.update(\"INSERT INTO tick_log (x) VALUES (1)\"); try { Thread.sleep(2000); } catch (InterruptedException e) { return; } } }\n}\n"}.items():
+    (_deep / _rel).parent.mkdir(parents=True, exist_ok=True)
+    (_deep / _rel).write_text(_body, encoding="utf-8")
+_dr = _rows(_deep)
+check("REQ-513c: 루프가 2단계 깊은 헬퍼에 있는 Runner 는 종료형 F1r 로 남는다 (Review Focus 5)",
+      ((_dr.get("DeepRunner") or {}).get("kind"), (_dr.get("DeepRunner") or {}).get("form"), (_dr.get("DeepRunner") or {}).get("lifecycle"), "a.DeepRunner#run" in _dr),
+      ("runner", "F1r", "terminating", False))
+_rc, _tk, _e = _ib("--path", str(_deep), "--resident", "a.Ticker#run", "--no-save")
+check("REQ-513d: 주기 하드코딩 → literal_ms", ((_tk.get("loop") or {}).get("period") or {}), {"source": None, "literal_ms": 2000})
+_pg = _copy_fx(_FX_RES)
+_yml = _pg / "src/main/resources/application.yml"
+_yml.write_text(_yml.read_text(encoding="utf-8").replace("jdbc:mysql://localhost:3306/residentdb?connectionTimeZone=UTC", "jdbc:postgresql://localhost:5432/residentdb"), encoding="utf-8")
+_rc, _pgj, _e = _ib("--path", str(_pg), "--resident", _RP + "HeartbeatRunner#run", "--no-save")
+check("REQ-540b: PostgreSQL → lock 격리 + 사유 기록", ((_pgj.get("isolation") or {}).get("mode"), "postgresql" in ((_pgj.get("isolation") or {}).get("reason") or "")), ("lock", True))
+_inj = _copy_fx(_FX_RES)
+_cs = _inj / "src/main/java/com/example/resident/schedule/CleanupScheduler.java"
+_cs.write_text(_cs.read_text(encoding="utf-8").replace('@Scheduled(cron = "${app.cleanup.cron}")', '@Scheduled(cron = "0 0 3 * * *")'), encoding="utf-8")
+(_inj / ".bbtg/artifacts/test-env").mkdir(parents=True, exist_ok=True)
+(_inj / ".bbtg/artifacts/test-env/scheduled-startup.json").write_text(_json.dumps({"injection_ok": True, "launcher_class": "x.L", "loader_path": "/bbtg"}), encoding="utf-8")
+_rc, _ij, _e = _ib("--path", str(_inj), "--resident", _RP + "HeartbeatRunner#run", "--no-save")
+check("REQ-542a: 하드코딩 @Scheduled 동거 + 주입 가능 → controllable, scheduled-inject 로 기동",
+      ([c.get("controllable") for c in _ij.get("cohabitants", []) if c["name"].endswith("CleanupScheduler#purge")], (_ij.get("trigger") or {}).get("service")), ([True], "scheduled-inject"))
+_BLK = ('package com.example.settle;\nimport org.springframework.boot.ApplicationArguments;\nimport org.springframework.boot.ApplicationRunner;\n'
+        'import org.springframework.core.annotation.Order;\nimport org.springframework.jdbc.core.JdbcTemplate;\nimport org.springframework.stereotype.Component;\n'
+        '@Component\n%s\npublic class BlockerRunner implements ApplicationRunner {\n  private final JdbcTemplate jdbcTemplate;\n'
+        '  public BlockerRunner(JdbcTemplate j) { this.jdbcTemplate = j; }\n'
+        '  @Override public void run(ApplicationArguments args) { while (true) { jdbcTemplate.update("INSERT INTO blocker_log (x) VALUES (1)"); } }\n}\n')
+_bo = _copy_fx(_REPO / "tests/springboot-batch")
+(_bo / "src/main/java/com/example/settle/BlockerRunner.java").write_text(_BLK % "@Order(-1)", encoding="utf-8")
+_bor = [r for r in _rows(_bo).values() if r["kind"] == "batch_job"]
+check("REQ-513a·REQ-503a: 순서 -1 inline Runner 루프 → 순서 0 Batch 자동 실행이 막혀 batch_job 전부 trigger_unavailable: (S-I4)",
+      (bool(_bor), all(r.get("generation") == "unsupported" and any("blocked by inline runner loop" in g for g in r.get("generation_reasons", [])) for r in _bor)),
+      (True, True))
+_rc, _boj, _e = _ib("--path", str(_bo), "--job", _bor[0]["name"] if _bor else "x", "--no-save")
+check("REQ-503a: 진입점 분석(--job)도 같은 차단 사유", any("blocked by inline runner loop" in g for g in _boj.get("generation_reasons", [])), True)
+_bl = _copy_fx(_REPO / "tests/springboot-batch")
+(_bl / "src/main/java/com/example/settle/BlockerRunner.java").write_text(_BLK % "", encoding="utf-8")
+check("REQ-513a: @Order 없는(최저 순서) inline Runner 루프는 순서 0 Batch 자동 실행을 막지 않는다",
+      sorted({r.get("generation", "supported") for r in _rows(_bl).values() if r["kind"] == "batch_job"}), ["supported"])   # 지원 행에는 generation 키가 없다 (T7 규칙, #3)
+_INIT = ('package %s;\nimport jakarta.annotation.PostConstruct;\nimport org.springframework.jdbc.core.JdbcTemplate;\nimport org.springframework.stereotype.Component;\n'
+         '@Component\npublic class InitLoop {\n  private final JdbcTemplate jdbcTemplate;\n  public InitLoop(JdbcTemplate j) { this.jdbcTemplate = j; }\n'
+         '  @PostConstruct void init() { while (true) { jdbcTemplate.update("INSERT INTO init_log (x) VALUES (1)"); } }\n}\n')
+
+
+def _with_init_loop(fixture: str) -> dict:
+    """기존 fixture 사본 + inline 초기화 메서드 루프 클래스 하나 → --list 행 (원본 fixture·골든은 그대로)."""
+    d = _copy_fx(_REPO / "tests" / fixture)
+    pkg_dir = next(p for p in (d / "src/main/java").rglob("*.java")).parent
+    (pkg_dir / "InitLoop.java").write_text(_INIT % pkg_dir.relative_to(d / "src/main/java").as_posix().replace("/", "."), encoding="utf-8")
+    return _rows(d)
+
+
+check("REQ-503a: inline 초기화 메서드 루프 → quartz_job·scheduled_method 전부 trigger_unavailable: (S-I4, 사전 점검 #4)",
+      sorted({(r["kind"], r.get("generation")) for r in _with_init_loop("springboot-scheduled").values() if r["kind"] in ("quartz_job", "scheduled_method")}),
+      [("quartz_job", "unsupported"), ("scheduled_method", "unsupported")])
+check("REQ-503a: inline 초기화 메서드 루프 → batch_job·runner(F1·F1r)도 trigger_unavailable: (spec E-4)",
+      sorted({(r["kind"], r.get("generation")) for r in _with_init_loop("springboot-batch").values() if r["kind"] in ("batch_job", "runner")}),
+      [("batch_job", "unsupported"), ("runner", "unsupported")])
+_rc, _b0, _e = _ib("--path", str(_REPO / "tests/springboot-batch"), "--list", "--no-save")
+check("REQ-594a: 기존 Boot fixture 에 resident_loop 키·행 없음", ("resident_loop" in (_b0.get("kinds") or {}), any(r["kind"] == "resident_loop" for r in _b0.get("entry_points", []))), (False, False))
+
+
+# ─── 4a F6a 관측 대상 규칙 보강 (Task 9 판정: wiremock 은 DB 쓰기가 없을 때만) ───
+_PC_SRC = ('package a;\n@Component\npublic class PartnerClient {\n  @Value("${partner.base-url}")\n  private String baseUrl;\n'
+           '  public boolean notify(String p) { return http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/notify")).POST(null).build(), null) != null; }\n}\n')
+_LOOP_SRC = ('package a;\n@Component\npublic class %s implements ApplicationRunner {\n  private final JdbcTemplate jdbcTemplate;\n  private final PartnerClient partnerClient;\n'
+             '  public %s(JdbcTemplate j, PartnerClient c) { this.jdbcTemplate = j; this.partnerClient = c; }\n'
+             '  @Override public void run(ApplicationArguments args) { new Thread(this::loop).start(); }\n'
+             '  private void loop() { while (true) { %s partnerClient.notify("x"); } }\n}\n')
+
+
+def _f6a_app(files: dict) -> Path:
+    """최소 Boot 앱(App + PartnerClient) + files → 임시 프로젝트 루트."""
+    d = Path(tempfile.mkdtemp()) / "f6a"
+    base = {"pom.xml": "<project><parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent></project>",
+            "src/main/java/a/App.java": "package a;\n@SpringBootApplication\npublic class App { public static void main(String[] args) { SpringApplication.run(App.class, args); } }\n",
+            "src/main/java/a/PartnerClient.java": _PC_SRC}
+    for rel, body in {**base, **files}.items():
+        (d / rel).parent.mkdir(parents=True, exist_ok=True)
+        (d / rel).write_text(body, encoding="utf-8")
+    return d
+
+
+_ext = _f6a_app({"src/main/java/a/Notifier.java": _LOOP_SRC % ("Notifier", "Notifier", "")})
+_rc, _nt, _e = _ib("--path", str(_ext), "--resident", "a.Notifier#run", "--no-save")
+check("REQ-513e: DB 쓰기 없이 외부 호출만 하는 루프 → observe.target = wiremock (url_property·method·path_suffix)",
+      ((_nt.get("observe") or {}).get("target"), _nt.get("generation")),
+      ({"kind": "wiremock", "url_property": "partner.base-url", "method": "POST", "path_suffix": "/notify"}, "supported"))
+_upd = _f6a_app({"src/main/java/a/Counter.java": _LOOP_SRC % ("Counter", "Counter", 'jdbcTemplate.update("UPDATE hits SET n = n + 1");')})
+_rc, _ct, _e = _ib("--path", str(_upd), "--resident", "a.Counter#run", "--no-save")
+check("REQ-513e: 상수·시각 SET 없는 UPDATE + 외부 호출 → DB 쓰기가 있으므로 wiremock 으로 대체하지 않고 trigger_unavailable: no observable effect",
+      ((_ct.get("observe") or {}).get("target"), _ct.get("generation"),
+       any(g.startswith("trigger_unavailable: no observable effect") for g in _ct.get("generation_reasons", []))),
+      (None, "unsupported", True))
+_rc, _ts, _e = _ib("--path", str(_FX_STATIC / "postconstruct-inline"), "--scheduled", "com.example.st.TickScheduler#tick", "--no-save")
+check("REQ-503a: 진입점 분석(--scheduled)도 inline 초기화 메서드 루프 차단 사유 (${app.delay} 미정의여도)",
+      (_ts.get("generation"), any("blocks context refresh" in g and g.startswith("trigger_unavailable:") for g in _ts.get("generation_reasons", []))),
+      ("unsupported", True))
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
