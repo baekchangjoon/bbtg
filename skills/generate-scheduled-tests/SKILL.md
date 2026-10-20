@@ -1,11 +1,11 @@
 ---
 name: generate-scheduled-tests
-description: "Generate black-box tests for @Scheduled methods and Quartz jobs in Spring Boot apps: detect schedule entry points, trigger them via an injected one-shot invoker or one-shot cron property override, isolate each test in its own DB schema, and verify through business DB state. Use when the target app has @Scheduled/@EnableScheduling/Quartz JobDetail beans and no HTTP controllers or Spring Batch jobs for the requested target."
+description: "Generate black-box tests for @Scheduled methods, Quartz jobs and start-up resident loops (Runner/init/Ready-listener infinite loops) in Spring Boot apps: detect schedule entry points, trigger them via an injected one-shot invoker or one-shot cron property override, isolate each test in its own DB schema, and verify through business DB state. Use when the target app has @Scheduled/@EnableScheduling/Quartz JobDetail beans and no HTTP controllers or Spring Batch jobs for the requested target."
 ---
 
 ## 사전 확인 (파이프라인 시작 전 필수)
 
-1. `python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --list` 결과 `entry_points`에 `scheduled_method` 또는 `quartz_job` 행이 있어야 한다. 없으면 이 지시서를 쓰지 않는다.
+1. `python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --list` 결과 `entry_points`에 `scheduled_method`, `quartz_job` 또는 `resident_loop`(F6a) 행이 있어야 한다. 없으면 이 지시서를 쓰지 않는다.
 2. 호스트에 Docker, JDK 17(`mvn`/`java`/`javac`, `JAVA_HOME` 또는 PATH), `pip install -r requirements.txt` (tree-sitter, tree-sitter-java) 가 있어야 한다. 없으면 사용자에게 안내한다.
 3. `mkdir -p .bbtg/references .bbtg/artifacts`. `.bbtg/references/`의 DDL(`*.sql`)은 `derive-test-data`·setup SQL 작성의 근거다 (→ `generate-tests/SKILL.md` §Reference Documents).
 4. 지원 DB: 테스트별 스키마 격리는 MySQL/MariaDB 만이다. PostgreSQL 은 `--isolation lock`(1차 락 모델)으로만 쓴다. 그 외는 "한계" 절을 사용자에게 알린다.
@@ -162,7 +162,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind scheduled \
 | 산출물 | 이름 |
 |---|---|
 | 테스트 클래스 | `@Scheduled`: `{Pascal}ScheduledBlackBoxTest`, Quartz: `{Pascal}QuartzBlackBoxTest` (`pascal_name` 사용) |
-| setup SQL | `sql/{file_stem}-setup.sql` (teardown 불필요 — 스키마 `DROP` 이 대신한다) |
+| 테스트 클래스(F6a resident) | `{Pascal}ScheduledBlackBoxTest` (`pascal_name` 사용) |
+| setup SQL | `sql/{file_stem}-setup.sql` (teardown 불필요 — 스키마 `DROP` 이 대신한다. F6a resident도 같다) |
 | WireMock 스텁 | `wiremock/{file_stem}-{external}-{scenario}.json` (`"urlPathPattern": "/t/${TID}/…"`) |
 | 지원 클래스 | 위 10종 (프로젝트당 1회) |
 
@@ -395,7 +396,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
 
 1. Pre-Step·`run-scheduled-job --build-override`·`--probe-startup`은 2차와 같다(기동 allowance 실측).
 2. `python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --resident <FQN#method>`로 batch-map을 만든다. 루프 Runner를 `--runner`로 분석하면 fail closed로 거부되고(`trigger_unavailable:`) `--resident <FQN>#run`을 쓰라는 힌트가 나온다. `generation: unsupported` 진입점(`trigger_unavailable:` — 초기화 메서드의 inline 루프·다른 inline 루프에 막힘·관측할 효과 없음, `coexisting_conflict:` — 무력화할 수 없는 동거 작업과 효과가 겹침)은 건너뛰고 목록·사유를 보고한다.
-3. `plan-tests --entry-kind scheduled --batch-map <F6a batch-map>` — 케이스는 `happyPath_<method>_observed`, 주기 키가 있으면 `periodShrink_<method>_twice`.
+3. `plan-tests --entry-kind scheduled --batch-map <F6a batch-map>` — 케이스는 `happyPath_<method>_observed`이고, 기본 주기(`loop.period.source.default`, ms 단위)가 관측 창 `window_s*1000`보다 **길 때만** `periodShrink_<method>_twice`가 추가된다(기본값을 모르거나 창 이하이면 만들지 않고 plan-tests note에 이유가 남는다).
 
 ### F6a 생성 규칙 (생성 규칙 1~13에 더한다)
 
@@ -403,9 +404,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
 - **R2** `TARGET`은 batch-map `observe.target` 그대로: `db_write`면 `ScheduledLauncher.Effect.dbWrite("<table>", <predicate 문자열 또는 null>)`, `wiremock`이면 `ScheduledLauncher.Effect.wiremock("<method>", "<path_suffix>")`. wiremock 효과는 `/t/<tid>` 접두에 더해 method와 path_suffix로 요청을 걸러 센다(같은 base URL의 헬스 핑 등이 효과로 잡히지 않는다). 테이블 이름은 batch-map의 대소문자 그대로이며 식별자 형식이 아니거나 predicate에 `;`·`--`·`/*`가 있으면 `Effect` 생성이 `IllegalArgumentException`으로 거부된다.
 - **R3** `TestSchema.create(tid)`를 try-with-resources로 열고, setup(`schema.db().executeFile(…)`, `WireMockStubs.register`)은 **`startResident` 앞**에 둔다. UPDATE 대상이면 setup 행은 대상 조건을 만족하지 않는 상태로 넣는다.
 - **R4** `long seen = sut.awaitEffect(TARGET, <min_effects>, Duration.ofSeconds(<window_s>))` 뒤 `assertTrue(seen - sut.baseline() >= <min_effects>)` — 절대 개수가 아니라 기동 직전 기준값 대비 증가분이다. 관측 창은 batch-map `observe.window_s`를 넘을 수 없다(넘으면 `IllegalArgumentException`). 효과 행의 내용(또는 WireMock 요청 수)을 업무 단언으로 하나 더 둔다.
-- **R5 주입 실효**: 기동 전후 `Db.count(…)`(기본 스키마) 행 수가 같음을 단언하고 메시지에 `override not effective`를 넣는다. `effects.url_properties`와 `cohabitants_uncontrolled`의 URL 프로퍼티마다 `--<key>=http://wiremock:8080/t/` + tid를 extraArgs로 넘기고, 외부 호출이 대상이면 `/t/<tid>/` 요청 수를 단언한다.
+- **R5 주입 실효**: 기동 전후 `Db.count(…)`(기본 스키마) 행 수가 같음을 단언하고 메시지에 `override not effective`를 넣는다. 대상의 `effects.url_properties`와, `cohabitants[]` 중 `controllable == false`인 항목(`cohabitants_uncontrolled`는 그 이름 목록일 뿐이다)의 `effects.url_properties`를 찾아 URL 프로퍼티마다 `--<key>=http://wiremock:8080/t/` + tid를 extraArgs로 넘기고(F6a SUT는 샌드박스 밖이라 override를 빠뜨리면 실제 외부 호출이 나간다), 외부 호출이 대상이면 `/t/<tid>/` 요청 수를 단언한다.
 - **R6 동거 작업**: `cohabitants[].controllable == true`(batch-map `trigger.overrides`로 자동 무력화) 작업의 효과 테이블은 테스트 끝에 변화가 없음을 사후 단언한다. `cohabitants_uncontrolled` 작업은 대상과 효과가 겹치지 않는다 — 대상 효과만 증가분으로 단언한다.
-- **R7 주기 축소**(`periodShrink_…`): plan-tests가 이 케이스를 낸 경우(기본 주기 > 관측 창 — 재정의가 먹지 않으면 실패해야 하므로)에만 쓴다. 케이스의 `period_override`(`--<loop.period.source.key>=<window_s*1000/4>`)를 extraArgs로 주고 `min_effects = 2`.
+- **R7 주기 축소**(`periodShrink_…`): plan-tests가 이 케이스를 낸 경우(기본 주기 > 관측 창 — 재정의가 먹지 않으면 실패해야 하므로)에만 쓴다. 케이스의 `expected.period_override`(`--<loop.period.source.key>=<window_s*1000/4>`)를 extraArgs로 주고 `min_effects = 2`.
 - **R8** 클래스 락은 `@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)`(SB7). 테스트별 스키마라 테이블 락은 필요 없다(`isolation.mode == lock`이면 2차 lock 규칙).
 
 ### F6a 테스트 코드 패턴 (발췌)

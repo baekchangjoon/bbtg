@@ -327,7 +327,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 
 1. `mvn -q -DskipTests package`로 앱 jar를 만든다.
 2. `python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --resolve-classpath` — 실행 jar 판정(shade/assembly 산출물·`Main-Class`·XML 네임스페이스 항목·`jdeps` 폐포) 또는 `mvn dependency:copy-dependencies` 폴백을 정하고 `.bbtg/artifacts/test-env/runtime.json`을 쓴다. exit 2면 출력의 사유(Maven 출력 꼬리, 샌드박스 렌더링 불가, 4a 범위 밖)를 사용자에게 보고하고 멈춘다. 범위 밖 사유는 Gradle 빌드(`build_unsupported:`)와 MySQL/MariaDB가 아닌 DB 방언(`dialect_unsupported:`)이며, 이때는 비 Boot 레시피를 만들지 않고 `runtime.unsupported`에 사유만 남긴다.
-3. 산출물의 `recipes.compose_batch_plain`을 `docker/docker-compose.yml`로, `recipes.dockerfile_batch_plain`을 `docker/Dockerfile`로 **그대로** 쓴다(손으로 고치지 않는다). `batch` 서비스는 외부 송신이 막힌 `bbtg-sandbox`(`internal: true`) 네트워크에만 붙는다.
+3. (일반 Pre-Step 2~3의 Boot용 Dockerfile·compose `batch` 서비스를 **대체한다**.) 산출물의 `recipes.compose_batch_plain`을 `docker/docker-compose.yml`로, `recipes.dockerfile_batch_plain`을 `docker/Dockerfile`로 **그대로** 쓴다(손으로 고치지 않는다). `batch` 서비스는 외부 송신이 막힌 `bbtg-sandbox`(`internal: true`) 네트워크에만 붙는다.
 4. 비 Boot 앱은 메타 스키마 자동 초기화가 없다 — Pre-Step 4(메타 스키마 provisioning)를 항상 한다. 업무 DDL은 `docker/init-db/00-init-schema.sql`.
 5. 진입점마다 `inspect-batch --path . --job <이름>`으로 batch-map을 만든 뒤 **주입 실효 프로브**를 돌린다:
    ```bash
@@ -340,8 +340,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 ### F2 생성 규칙 (생성 규칙 1~8에 더한다)
 
 - **F2-1 앱 인자 = `launch.runtime_main`.** 첫 항목은 `main` FQN이다. `args_format`이 `<jobName> k=v...`면 둘째가 `job_arg`, `<xml> <jobId> k=v...`면 `xml`·`job_arg`가 이어진다. 그 뒤에 Job 파라미터 `k=v`와 `bbtg.tid=<tid>`. `--spring.batch.job.name=`은 쓰지 않는다.
-- **F2-2 설정은 앱 인자로 넘기지 않는다.** DB URL·자격·외부 base URL은 `run-batch-job`이 `test.batch.jvm-props`로 넘기고 `BatchLauncher`가 `JAVA_TOOL_OPTIONS`(-D)에 합친다. 테스트 코드에 `-D`나 `--<url_property>=`를 쓰지 않는다. 비밀 값(키 이름 패턴 `password|passwd|pwd|secret|token|credential`, 비밀 role 키, 컨테이너 DB 비밀번호 리터럴)은 로그·기록에서 가려진다. WireMock 스텁은 `/t/${TID}/…`(외부 base URL = `http://wiremock:8080/t/${TID}`).
-- **F2-3 overlay.** `overrides[].via == "overlay_file"`인 진입점은 `launch` 전에 `BatchLauncher.writeOverlay(tid, "<file>")`, `finally`(또는 `@AfterEach`)에서 `BatchLauncher.removeOverlay(tid)`를 **인라인으로** 부른다(check-test-code R-F2). `removeOverlay`는 `docker/bbtg-overlay/<tid>`만 지우고 루트 `docker/bbtg-overlay/`는 남긴다.
+- **F2-2 설정은 앱 인자로 넘기지 않는다(F2에서는 생성 규칙 4의 `--<key>=<url_prefix>` 앱 인자를 대체한다).** DB URL·자격·외부 base URL은 `run-batch-job`이 `test.batch.jvm-props`로 넘기고 `BatchLauncher`가 `JAVA_TOOL_OPTIONS`(-D)에 합친다. 테스트 코드에 `-D`나 `--<url_property>=`를 쓰지 않는다. 비밀 값(키 이름 패턴 `password|passwd|pwd|secret|token|credential`, 비밀 role 키, 컨테이너 DB 비밀번호 리터럴)은 로그·기록에서 가려진다. WireMock 스텁은 `/t/${TID}/…`(외부 base URL = `http://wiremock:8080/t/${TID}`).
+- **F2-3 overlay.** `overrides[].via == "overlay_file"`인 진입점은 `launch` 전에 `BatchLauncher.writeOverlay(tid, "<file>")`(`<file>`은 batch-map `overrides[].source.file`), `finally`(또는 `@AfterEach`)에서 `BatchLauncher.removeOverlay(tid)`를 **인라인으로** 부른다(check-test-code R-F2). `removeOverlay`는 `docker/bbtg-overlay/<tid>`만 지우고 루트 `docker/bbtg-overlay/`는 남긴다.
 - **F2-4 종료 코드는 `exit_code.mapping`을 따른다.** `CommandLineJobRunner`는 `COMPLETED → 0`, `FAILED → 1`. 실패 시나리오는 exit 1과 `STATUS = 'FAILED'`를 함께 단언한다.
 - **F2-5 진단.** 메타 조회가 "메타 미기록"으로 실패하고 exit ≠ 0이면 메시지에 `DB override may not be effective (see forms-probe.json)`를 덧붙인다(아래 `findOrDiagnose`).
 - **F2-6 격리는 1차와 같다**(공유 DB + `bbtg.tid` 상관 + `parallel_safety` 락). `db_per_test`를 쓰지 않는다.
