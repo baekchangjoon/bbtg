@@ -103,3 +103,28 @@ JAVA_HOME=<JDK17+> PATH="$JAVA_HOME/bin:$PATH" python3 skills/run-batch-job/self
 ```
 
 Docker 없이 실행됩니다 (가짜 `docker` 스크립트 사용). JDK 17 미만이면 Java 케이스, JaCoCo/H2 JAR 가 없으면 해당 케이스만 SKIP 됩니다.
+
+## 비 Boot (F2, 4a)
+
+### `--probe-forms` (사전 단계)
+
+비 Boot(F2) 진입점의 설정 주입이 실제로 먹는지 한 번씩 실행해 확인한다. 결과는 `.bbtg/artifacts/test-env/forms-probe.json` = `{jar_sha256, resources, entries}`.
+
+- **프로브 자원**: 스키마·계정 `bbtg_probe_<run12>_<nonce>`. 생성 전에 정리 레지스트리 `.bbtg/artifacts/test-env/probe-resources/<name>.json`에 이름을 먼저 기록하고, 정리가 끝난 자원만 지운다. 관리자 계정은 `--db-admin-user`/`--db-admin-password`(기본 root, compose `db`의 `MYSQL_ROOT_PASSWORD`).
+- **비밀 보호**: 프로브 비밀번호는 argv에 나타나지 않는다(`MYSQL_PWD` 환경 변수, SQL은 stdin).
+- **라벨**: 프로브 컨테이너는 `bbtg.probe=<스키마>`·`bbtg.probe.run=<RUN_ID>`를 달고 `bbtg.run`은 달지 않는다. 정리는 `bbtg.probe` 라벨만 대상으로 하며 같은 RUN_ID의 테스트 정리와 섞이지 않는다.
+- **WireMock**: `/t/PROBE-<nonce>-<n>/` 접두 요청 수만 `/__admin/requests/count`로 센다. 요청 기록을 지우거나 전체를 읽지 않는다.
+- **모든 종료 경로에서 정리**: 성공·실패·시그널(SIGINT/SIGTERM) 모두 `finally`에서 정리한다.
+- **종료 코드**: 0 = 대상 전부 verified, 1 = 일부 미검증(결과 파일은 씀), 3 = 사전 조건(`runtime.json` 없음, 범위 밖 빌드·방언, 관리자 접속 실패, 자원 생성 실패, 허용 문자 밖 값), 4 = 프로브 자원 정리 누수, 130 = 중단.
+
+### 테스트 실행 시 사전 검사 (`forms_precheck`, 실패 시 exit 3)
+
+Maven·MySQL/MariaDB 범위, `probe.verified == true`, `forms-probe.json`의 `jar_sha256`(jar 내용 다이제스트, 타임스탬프 무관)와 현재 jar 일치(패키징 뒤 `compose build` 전에 한 번 더), 프로브 때의 `classpath_strategy`와 현재 일치, `batch` 서비스가 internal `bbtg-sandbox`에만 붙어 있음(`docker compose --profile batch config`와 렌더된 YAML 양쪽). 어느 하나라도 어긋나면(`override_unverified:` 포함) exit 3으로 거부한다.
+
+### 실행 시 주입
+
+`runtime.json`·batch-map을 읽어 `-Dtest.batch.jvm-props`·`-Dtest.batch.overlay-dir`·`-Dtest.batch.overlay-files`를 테스트 JVM에 붙이고, `BatchLauncher`가 이를 `JAVA_TOOL_OPTIONS`(-D)로 합친다. `--jvm-prop KEY=VALUE`(반복 가능)로 값을 더할 수 있다. 허용 문자는 키 `[A-Za-z0-9._-]+`, 값 `[A-Za-z0-9._:/?&=%@+,-]+`이며 밖이면 exit 3이다. 비밀 값은 키 이름 패턴(`password|passwd|pwd|secret|token|credential`), 비밀 role 키, 컨테이너 DB 비밀번호 리터럴로 가려진다.
+
+### overlay 누수
+
+`overlay_file` override는 `docker/bbtg-overlay/<tid>/`(프로브는 `PROBE-<nonce>-<n>`)를 만든다. 누수 검사는 이 디렉터리와 `leak:true` 기록을 함께 본다. 테스트가 `finally`에서 `removeOverlay`를 못 불렀으면 정리하고 exit 4로 보고한다. 정리는 per-tid 디렉터리만 지우고 루트 `docker/bbtg-overlay/`는 남긴다.

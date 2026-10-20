@@ -317,3 +317,80 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 - `parallel_safety` 는 정적 판정이다. 거짓 `partitioned` 가 가장 위험하므로 의심스러우면 `shared_scan` 으로 내린다.
 - 시퀀스 테이블(`BATCH_JOB_SEQ` 등) 경합은 `@ResourceLock` 으로 직렬화되지 않는다.
 - `check-test-code` BB2/BB3 는 테스트 메서드 본문의 `BatchLauncher.launch(` 만 본다. launch 를 헬퍼 메서드로 감싸면 추적하지 않으므로 테스트 본문에서 직접 호출한다.
+
+<!-- forms:begin -->
+## F2: Boot 없이 Spring 컨텍스트를 직접 띄우는 Spring Batch (4a)
+
+`inspect-batch --list` 행의 `runtime == "spring"`(또는 `plain`)·`form == "F2"`인 진입점은 이 절을 따른다. B0~B6의 규칙은 그대로 적용하고 아래만 다르다. 4a의 F2는 **Maven 빌드 + MySQL/MariaDB**만 지원한다.
+
+### F2 Pre-Step (프로젝트당 1회, 빌드 후)
+
+1. `mvn -q -DskipTests package`로 앱 jar를 만든다.
+2. `python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --resolve-classpath` — 실행 jar 판정(shade/assembly 산출물·`Main-Class`·XML 네임스페이스 항목·`jdeps` 폐포) 또는 `mvn dependency:copy-dependencies` 폴백을 정하고 `.bbtg/artifacts/test-env/runtime.json`을 쓴다. exit 2면 출력의 사유(Maven 출력 꼬리, 샌드박스 렌더링 불가, 4a 범위 밖)를 사용자에게 보고하고 멈춘다. 범위 밖 사유는 Gradle 빌드(`build_unsupported:`)와 MySQL/MariaDB가 아닌 DB 방언(`dialect_unsupported:`)이며, 이때는 비 Boot 레시피를 만들지 않고 `runtime.unsupported`에 사유만 남긴다.
+3. 산출물의 `recipes.compose_batch_plain`을 `docker/docker-compose.yml`로, `recipes.dockerfile_batch_plain`을 `docker/Dockerfile`로 **그대로** 쓴다(손으로 고치지 않는다). `batch` 서비스는 외부 송신이 막힌 `bbtg-sandbox`(`internal: true`) 네트워크에만 붙는다.
+4. 비 Boot 앱은 메타 스키마 자동 초기화가 없다 — Pre-Step 4(메타 스키마 provisioning)를 항상 한다. 업무 DDL은 `docker/init-db/00-init-schema.sql`.
+5. 진입점마다 `inspect-batch --path . --job <이름>`으로 batch-map을 만든 뒤 **주입 실효 프로브**를 돌린다:
+   ```bash
+   python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py --project-dir . --docker-compose docker/docker-compose.yml \
+     --project-name <compose-project> --wiremock-url http://localhost:9091 --probe-forms
+   ```
+   프로브는 관리자 계정(`--db-admin-user`/`--db-admin-password`, 기본 root)으로 프로브 전용 스키마·계정을 만들어 진입점을 한 번씩 실행하고 설정 주입이 실제로 먹는지 본다. 비밀번호는 argv에 나타나지 않는다(`MYSQL_PWD` 환경 변수, SQL은 stdin). 프로브 컨테이너는 `bbtg.probe`·`bbtg.probe.run` 라벨을 달며(`bbtg.run`이 아니다) 자기 라벨만 정리한다. 종료 코드: 0 = 대상 전부 verified, 1 = 일부 미검증(그 진입점은 다음 `inspect-batch`에서 `override_unverified:`), 3 = 사전 조건(`runtime.json` 없음, 범위 밖 빌드·방언, 관리자 접속 실패, 자원 생성 실패, 허용 문자 밖 값 — 출력 사유를 보고하고 멈춘다), 4 = 프로브 자원 정리 누수(`.bbtg/artifacts/test-env/probe-resources/`), 130 = 중단.
+   그다음 `inspect-batch --job <이름>`을 다시 실행한다. `probe.verified == true`인 진입점만 생성한다. 프로브 뒤 앱을 다시 빌드해 jar **내용 다이제스트**(`forms-probe.json`의 `jar_sha256`)가 달라지거나 `classpath_strategy`가 프로브 때와 다르면 `override_unverified:`가 되고 `run-batch-job`도 exit 3으로 거부하므로 프로브부터 다시 한다. `generation: unsupported` 진입점(사유 접두 `override_unverified:`·`trigger_unavailable:`·`form_unknown:`·`jdbc_url_hardcoded:`·`external_url_hardcoded:`·`config_source_dynamic:`·`build_unsupported:`·`dialect_unsupported:`·`runtime_unknown:`)은 건너뛰고 목록과 사유를 사용자에게 보고한다(`plan-tests`도 `skipped`로 같은 정보를 낸다). 외부 base URL이 프로퍼티가 아니라 코드 리터럴로 박혀 있으면(`external_url_hardcoded:`) 4a는 격리할 수 없으므로 생성하지 않는다.
+
+### F2 생성 규칙 (생성 규칙 1~8에 더한다)
+
+- **F2-1 앱 인자 = `launch.runtime_main`.** 첫 항목은 `main` FQN이다. `args_format`이 `<jobName> k=v...`면 둘째가 `job_arg`, `<xml> <jobId> k=v...`면 `xml`·`job_arg`가 이어진다. 그 뒤에 Job 파라미터 `k=v`와 `bbtg.tid=<tid>`. `--spring.batch.job.name=`은 쓰지 않는다.
+- **F2-2 설정은 앱 인자로 넘기지 않는다.** DB URL·자격·외부 base URL은 `run-batch-job`이 `test.batch.jvm-props`로 넘기고 `BatchLauncher`가 `JAVA_TOOL_OPTIONS`(-D)에 합친다. 테스트 코드에 `-D`나 `--<url_property>=`를 쓰지 않는다. 비밀 값(키 이름 패턴 `password|passwd|pwd|secret|token|credential`, 비밀 role 키, 컨테이너 DB 비밀번호 리터럴)은 로그·기록에서 가려진다. WireMock 스텁은 `/t/${TID}/…`(외부 base URL = `http://wiremock:8080/t/${TID}`).
+- **F2-3 overlay.** `overrides[].via == "overlay_file"`인 진입점은 `launch` 전에 `BatchLauncher.writeOverlay(tid, "<file>")`, `finally`(또는 `@AfterEach`)에서 `BatchLauncher.removeOverlay(tid)`를 **인라인으로** 부른다(check-test-code R-F2). `removeOverlay`는 `docker/bbtg-overlay/<tid>`만 지우고 루트 `docker/bbtg-overlay/`는 남긴다.
+- **F2-4 종료 코드는 `exit_code.mapping`을 따른다.** `CommandLineJobRunner`는 `COMPLETED → 0`, `FAILED → 1`. 실패 시나리오는 exit 1과 `STATUS = 'FAILED'`를 함께 단언한다.
+- **F2-5 진단.** 메타 조회가 "메타 미기록"으로 실패하고 exit ≠ 0이면 메시지에 `DB override may not be effective (see forms-probe.json)`를 덧붙인다(아래 `findOrDiagnose`).
+- **F2-6 격리는 1차와 같다**(공유 DB + `bbtg.tid` 상관 + `parallel_safety` 락). `db_per_test`를 쓰지 않는다.
+
+### F2 테스트 코드 패턴 (발췌)
+
+```java
+@Tag("blackbox")
+@Execution(ExecutionMode.CONCURRENT)
+@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)
+@ResourceLock(value = "table:SETTLE_RESULT", mode = ResourceAccessMode.READ_WRITE)
+@ResourceLock(value = "table:SETTLE_SOURCE", mode = ResourceAccessMode.READ_WRITE)
+class SettleBatchBlackBoxTest {
+    @Test
+    void happyPath_settle_completes() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        String batchKey = "B" + tid;
+        Db.execute(Db.resource("sql/settle-setup.sql"), Map.of("BATCH_KEY", batchKey));
+        String stubId = WireMockStubs.register(Db.resource("wiremock/settle-partner-notify-ok.json").replace("${TID}", tid));
+        try {
+            BatchLauncher.Result r = BatchLauncher.launch(tid, List.of("com.example.plain.SettleMain", "settle", "batchKey=" + batchKey, "bbtg.tid=" + tid),
+                    Duration.ofMinutes(3));
+            BatchMeta.Execution exec = findOrDiagnose("settle", tid, r);
+            assertEquals("COMPLETED", exec.status());
+            assertEquals(0, r.exitCode());
+            assertEquals(2, Db.count("SELECT COUNT(*) FROM settle_result WHERE batch_key = ?", batchKey));
+        } finally {
+            WireMockStubs.remove(stubId);
+            Db.execute(Db.resource("sql/settle-teardown.sql"), Map.of("BATCH_KEY", batchKey));
+        }
+    }
+
+    static BatchMeta.Execution findOrDiagnose(String job, String tid, BatchLauncher.Result r) throws Exception {
+        try {
+            return BatchMeta.findExecutionByParam(job, "bbtg.tid", tid);
+        } catch (AssertionError e) {
+            if (r.exitCode() != 0) throw new AssertionError(e.getMessage() + " — DB override may not be effective (see forms-probe.json)", e);
+            throw e;
+        }
+    }
+}
+```
+
+### F2 실패 분류
+
+| 상황 | 분류 |
+|---|---|
+| exit 1 + 상관 행 있음 + `STATUS=FAILED` | SUT 결함 |
+| exit 1 + 상관 행 없음 | 환경(컨텍스트 로드·설정 주입·DB 접속) — `forms-probe.json` 확인 |
+| exit 2, 또는 알 수 없는 Job 이름·XML 경로로 인한 exit 1(Spring Batch 5.1은 알 수 없는 Job에 exit 1을 낸다) | 환경(Job 이름·XML 경로) — exit 1 또는 2 모두 가능하다 |
+| 시한 초과 | 시한 초과 |
+<!-- forms:end -->

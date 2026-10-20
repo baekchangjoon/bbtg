@@ -385,3 +385,63 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
 - 호출기의 `@Async` 드레인은 컨텍스트의 Spring 풀 **빈**만 본다. `TaskExecutor` 빈이 둘 이상인데 `taskExecutor` 이름·`@Primary`·`@Async("<qualifier>")` 가 없으면(예: `@EnableScheduling` 의 `taskScheduler` + 사용자 `applicationTaskExecutor`) Spring 은 `SimpleAsyncTaskExecutor` 로 폴백하고, 이 실행기·`AsyncConfigurer` 가 빈 없이 만든 실행기는 드레인되지 않는다 — 주입 경로는 비동기 작업이 끝나기 전에 JVM 을 종료하므로 `awaitDb` 로도 복구되지 않는다. 컨테이너 로그의 "More than one TaskExecutor bean found" 가 신호다(실행기를 고정하거나 프로퍼티 경로를 쓴다).
 - `check-test-code` SB 규칙은 헬퍼 메서드 안의 런처 호출을 추적하지 않는다 — 테스트 본문에서 직접 호출한다.
 - 같은 run-id 의 동시 실행은 지원하지 않는다.
+
+<!-- forms:begin -->
+## F6a: 시작 시 무한루프 (Boot, 4a)
+
+`inspect-batch --list`의 `kind == "resident_loop"`·`form == "F6a"` 진입점(Runner·초기화 메서드·Ready 리스너 안의 종료 조건 없는 루프)은 이 절을 따른다. 발화 시각이 없다 — 루프는 기동 직후 스스로 돈다. 테스트는 "기동 → 효과 관측 → 정지"다.
+
+### F6a 사전 단계
+
+1. Pre-Step·`run-scheduled-job --build-override`·`--probe-startup`은 2차와 같다(기동 allowance 실측).
+2. `python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --resident <FQN#method>`로 batch-map을 만든다. 루프 Runner를 `--runner`로 분석하면 fail closed로 거부되고(`trigger_unavailable:`) `--resident <FQN>#run`을 쓰라는 힌트가 나온다. `generation: unsupported` 진입점(`trigger_unavailable:` — 초기화 메서드의 inline 루프·다른 inline 루프에 막힘·관측할 효과 없음, `coexisting_conflict:` — 무력화할 수 없는 동거 작업과 효과가 겹침)은 건너뛰고 목록·사유를 보고한다.
+3. `plan-tests --entry-kind scheduled --batch-map <F6a batch-map>` — 케이스는 `happyPath_<method>_observed`, 주기 키가 있으면 `periodShrink_<method>_twice`.
+
+### F6a 생성 규칙 (생성 규칙 1~13에 더한다)
+
+- **R1** `ScheduledLauncher.startResident(tid, "<file_stem>", schema, TARGET, extraArgs)` 결과는 **try-with-resources** 자원으로 받는다. check-test-code R-F1은 런처 변수마다 따로 판정하며, try-with-resources 자원이거나 `finally`에서 그 변수의 `stop()`/`close()`를 인라인으로 부르면 통과하지만 생성 패턴은 try-with-resources 하나로 쓴다. `close()` = `docker stop -t 10`(SIGTERM→SIGKILL) → `rm -f` → STOPPED 기록. `extraArgs`에 `--spring.datasource.url=`을 넣지 않는다 — 런처가 한 번만 붙이며 중복이면 `IllegalArgumentException`이다.
+- **R2** `TARGET`은 batch-map `observe.target` 그대로: `db_write`면 `ScheduledLauncher.Effect.dbWrite("<table>", <predicate 문자열 또는 null>)`, `wiremock`이면 `ScheduledLauncher.Effect.wiremock("<method>", "<path_suffix>")`. wiremock 효과는 `/t/<tid>` 접두에 더해 method와 path_suffix로 요청을 걸러 센다(같은 base URL의 헬스 핑 등이 효과로 잡히지 않는다). 테이블 이름은 batch-map의 대소문자 그대로이며 식별자 형식이 아니거나 predicate에 `;`·`--`·`/*`가 있으면 `Effect` 생성이 `IllegalArgumentException`으로 거부된다.
+- **R3** `TestSchema.create(tid)`를 try-with-resources로 열고, setup(`schema.db().executeFile(…)`, `WireMockStubs.register`)은 **`startResident` 앞**에 둔다. UPDATE 대상이면 setup 행은 대상 조건을 만족하지 않는 상태로 넣는다.
+- **R4** `long seen = sut.awaitEffect(TARGET, <min_effects>, Duration.ofSeconds(<window_s>))` 뒤 `assertTrue(seen - sut.baseline() >= <min_effects>)` — 절대 개수가 아니라 기동 직전 기준값 대비 증가분이다. 관측 창은 batch-map `observe.window_s`를 넘을 수 없다(넘으면 `IllegalArgumentException`). 효과 행의 내용(또는 WireMock 요청 수)을 업무 단언으로 하나 더 둔다.
+- **R5 주입 실효**: 기동 전후 `Db.count(…)`(기본 스키마) 행 수가 같음을 단언하고 메시지에 `override not effective`를 넣는다. `effects.url_properties`와 `cohabitants_uncontrolled`의 URL 프로퍼티마다 `--<key>=http://wiremock:8080/t/` + tid를 extraArgs로 넘기고, 외부 호출이 대상이면 `/t/<tid>/` 요청 수를 단언한다.
+- **R6 동거 작업**: `cohabitants[].controllable == true`(batch-map `trigger.overrides`로 자동 무력화) 작업의 효과 테이블은 테스트 끝에 변화가 없음을 사후 단언한다. `cohabitants_uncontrolled` 작업은 대상과 효과가 겹치지 않는다 — 대상 효과만 증가분으로 단언한다.
+- **R7 주기 축소**(`periodShrink_…`): plan-tests가 이 케이스를 낸 경우(기본 주기 > 관측 창 — 재정의가 먹지 않으면 실패해야 하므로)에만 쓴다. 케이스의 `period_override`(`--<loop.period.source.key>=<window_s*1000/4>`)를 extraArgs로 주고 `min_effects = 2`.
+- **R8** 클래스 락은 `@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)`(SB7). 테스트별 스키마라 테이블 락은 필요 없다(`isolation.mode == lock`이면 2차 lock 규칙).
+
+### F6a 테스트 코드 패턴 (발췌)
+
+```java
+@Tag("blackbox")
+@Execution(ExecutionMode.CONCURRENT)
+@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)
+class HeartbeatRunnerRunScheduledBlackBoxTest {
+    private static final String ENTRY = "heartbeat-runner-run";
+    private static final ScheduledLauncher.Effect TARGET = ScheduledLauncher.Effect.dbWrite("heartbeat", null);
+
+    @Test
+    void happyPath_run_observed() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        long baseSchemaBefore = Db.count("SELECT COUNT(*) FROM heartbeat");
+        try (TestSchema schema = TestSchema.create(tid)) {
+            schema.db().executeFile("sql/heartbeat-runner-run-setup.sql", Map.of("TID", tid));
+            try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET,
+                    List.of("--partner.base-url=http://wiremock:8080/t/" + tid))) {
+                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(60));
+                assertTrue(seen - sut.baseline() >= 1, "heartbeat 증가분");
+                assertTrue(schema.db().count("SELECT COUNT(*) FROM heartbeat WHERE node_name = 'node-1'") >= 1, "효과 행 내용");
+            }
+            assertEquals(2, schema.db().count("SELECT COUNT(*) FROM purge_queue"), "CleanupScheduler 무력화");
+        }
+        assertEquals(baseSchemaBefore, Db.count("SELECT COUNT(*) FROM heartbeat"), "override not effective: 기본 스키마 행 수 변화");
+    }
+}
+```
+
+### F6a 실패 분류
+
+| 메시지 | 분류 |
+|---|---|
+| `resident effect not observed within <w>s (allowance <a>s): observed=<n>` | 시한 초과 |
+| `SUT exited before effect (exit <code>): <로그 50줄>` | 환경 |
+| `override not effective: …` | 환경 |
+<!-- forms:end -->

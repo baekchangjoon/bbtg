@@ -131,3 +131,11 @@ stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,f
 - `@Scheduled(scheduler = "…")` 는 no-op 차단 대상이 아니라 경고만 낸다. 같은 이름의 메서드 오버로드는 첫 번째만 본다.
 - 어노테이션·메서드는 파서 대신 자체 소스 스캐너(주석·문자열 마스킹 + 중괄호 매칭)로 읽는다 — tree-sitter 유무와 무관하다. 파일당 최상위 클래스 하나만 본다.
 - `--job`/`--runner`/`--scheduled`/`--quartz` 대상이 없으면 `ERROR: Job not found …`(rc 1). 그 외 예외는 숨기지 않고 traceback 으로 드러낸다.
+
+## 배치 실행 형태 (4a)
+
+모든 진입점 행에 `runtime`(`boot`/`spring`/`plain`)·`runtime_evidence`·`form`(F1·F1r·F2·F4·F6a·F6b·F6c·ext)·`lifecycle`(`terminating`/`resident`)이 더해진다. 기존 Boot fixture의 판정 필드는 바뀌지 않는다.
+
+- **F2 (`--job`)**: 대상이 `runtime == spring`이면 F2로 판정한다. `launch.runtime_main`(main FQN·`args_format`·`job_arg`/`xml`), `overrides`(`via`: `jvm_sysprop`/`overlay_file`), `probe`(`required`·`verified`), `classpath`가 더해진다. `forms-probe.json`을 읽어 `jar_sha256`(jar 내용 다이제스트)이나 `classpath_strategy`가 다르면 `verified=false` + `override_unverified:`가 된다.
+- **F6a (`--resident FQN#method`)**: `loop`(종류·주기 `period.source`), `observe`(`target`·`others`·`window_s`·`min_effects`), `effects`, `cohabitants`, `cohabitants_uncontrolled`가 더해진다. 루프 Runner를 `--runner`로 분석하면 `trigger_unavailable:`로 거부되며(fail closed) `--resident <FQN>#run`을 쓰라는 힌트가 나온다.
+- **사유 접두 닫힌 집합**(`generation_reasons`): `runtime_unknown:`, `form_unknown:`, `config_source_dynamic:`, `override_unverified:`, `trigger_unavailable:`, `jdbc_url_hardcoded:`, `quartz_sched_ambiguous:`, `readiness_unknown:`, `build_unsupported:`(Maven 아닌 F2), `dialect_unsupported:`(MySQL/MariaDB 아닌 F2), `external_url_hardcoded:`(F2 코드의 base URL 리터럴), 그리고 3b의 `coexisting_conflict:` 등.

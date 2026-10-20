@@ -248,3 +248,13 @@ END IF;
   ]
 }
 ```
+
+## 비 Boot 앱 (4a, `--resolve-classpath`)
+
+Spring Boot가 아닌 Spring Batch 앱(F2)은 빌드한 뒤 `python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --resolve-classpath`를 실행한다(먼저 `mvn -q -DskipTests package`). 배치가 있는(`batch.present`) 비 Boot 앱에만 적용되며 Boot 앱 출력은 바뀌지 않는다.
+
+- **실행 jar 판정**: shade/assembly 산출물 여부, `Main-Class`, XML 네임스페이스 항목, `jdeps` 폐포를 보고 실행 jar로 쓸 수 있으면 그대로, 아니면 `mvn dependency:copy-dependencies` 폴백(명령행 인자만, 빌드 파일은 수정하지 않는다)을 쓴다. 근거는 `checks`에 기록된다(`packager_profile`, `jdeps: "error"` 포함).
+- **산출물**: 출력 JSON의 `runtime`(판정)·`recipes.compose_batch_plain`·`recipes.dockerfile_batch_plain`, 그리고 `.bbtg/artifacts/test-env/runtime.json`.
+- **샌드박스 네트워크**: `bbtg-sandbox`(`internal: true`). `db`·`wiremock`은 default와 샌드박스 둘 다, `batch`는 샌드박스에만 붙는다.
+- **4a 범위 밖**: Gradle 빌드(`build_unsupported:`)나 MySQL/MariaDB 밖 방언(`dialect_unsupported:`)이면 비 Boot 레시피를 만들지 않고 `runtime.unsupported`에 사유를 남기며 exit 2다. `run-batch-job`·`--probe-forms`는 이를 사전 검사에서 exit 3으로 거부한다.
+- 다음 단계는 `run-batch-job --probe-forms`다.

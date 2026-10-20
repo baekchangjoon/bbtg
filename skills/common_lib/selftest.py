@@ -1553,6 +1553,8 @@ _fr = Path(_tf.mkdtemp())
 (_fr / "skills/run-batch-job").mkdir(parents=True)
 (_fr / "skills/run-batch-job/cli.py").write_text("X = 'CommandLineJobRunner'\nY = 'ok'  # ApplicationReadyEvent in comment\n", encoding="utf-8")
 check("REQ-580b: 형태 lint — 실행기의 형태 리터럴 검출, 주석은 무시", [(h[1], h[2]) for h in _rlint.scan_forms(_fr)], [(1, "CommandLineJobRunner")])
+check("REQ-581a·REQ-580b: 실제 저장소 — lint 대상 누락 없음, 런타임·형태 리터럴 0건",
+      (_rlint.missing_targets(_REPO), _rlint.scan_runtime(_REPO), _rlint.scan_forms(_REPO)), ([], [], []))
 _cfg_app = _tmp_app({
     "src/main/resources/a.properties": "a.db.url=jdbc:mysql://localhost:3306/x\na.db.user=u\na.db.password=p\npartner.base-url=https://p\n",
     "src/main/resources/b.properties": "b.db.url=jdbc:mysql://localhost:3306/y\n",
