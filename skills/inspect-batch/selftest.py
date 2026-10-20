@@ -2338,6 +2338,92 @@ _rc, _sj, _e = _ib("--path", str(_REPO / "tests/springboot-batch"), "--job", "se
 check("REQ-594a: Boot Job 은 F2 필드를 갖지 않고 launch.property 불변", ("runtime_main" in (_sj.get("launch") or {}), "overrides" in _sj, "probe" in _sj,
       (_sj.get("launch") or {}).get("property")), (False, False, False, "spring.batch.job.name"))
 
+# ─── 4a F2 리뷰 1라운드 (Task 8 #1~#7) ───
+_F2_POM = ("<project><properties><spring.version>6.1.14</spring.version></properties><dependencies><dependency><artifactId>spring-context</artifactId>"
+           "</dependency><dependency><artifactId>spring-batch-core</artifactId></dependency></dependencies></project>")
+_F2_CFG = ("package a;\nimport org.springframework.context.annotation.*;\n@Configuration\npublic class Cfg {\n"
+           "  @Bean(name = \"%s\")\n  public Job %s(JobRepository r) { return new JobBuilder(\"%s\", r).build(); }\n}\n")
+
+
+def _f2_app(files: dict) -> Path:
+    """{상대경로: 내용} → 임시 F2 앱 (pom 은 Spring 6 + spring-batch-core)."""
+    root = Path(tempfile.mkdtemp(prefix="ib-f2r1-")) / "app"
+    for rel, body in dict({"pom.xml": _F2_POM}, **files).items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(body, encoding="utf-8")
+    return root
+
+
+def _f2_main(body: str) -> str:
+    return ("package a;\nimport org.springframework.context.annotation.AnnotationConfigApplicationContext;\n"
+            "public class M { public static void main(String[] args) throws Exception { AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext(Cfg.class); "
+            "%s JobParametersBuilder b = new JobParametersBuilder(); for (int i = 1; i < args.length; i++) { b.addString(args[i], args[i]); } } }\n" % body)
+
+
+def _pfx(job: dict) -> list:
+    return [r.split(":")[0] for r in job.get("generation_reasons", [])]
+
+
+_cond = _f2_app({"src/main/java/a/Cfg.java": _F2_CFG % ("j", "j", "j"),
+                 "src/main/java/a/M.java": _f2_main('Job job = args[0].equals("x") ? ctx.getBean("j", Job.class) : ctx.getBean("k", Job.class);')})
+_rc, _cj, _e = _ib("--path", str(_cond), "--job", "j", "--no-save")
+check("REQ-510a(리뷰 #1): 조건 분기로 Job 을 고르는 main → 고정 Job 으로 보지 않고 form_unknown:",
+      ((_cj.get("launch") or {}).get("runtime_main"), _pfx(_cj)), (None, ["form_unknown"]))
+_bn = _f2_app({"src/main/java/a/Cfg.java": _F2_CFG % ("nightlyBean", "nightly", "nightly"),
+               "src/main/java/a/M.java": _f2_main('Job job = ctx.getBean("nightlyBean", Job.class);')})
+_rc, _bj, _e = _ib("--path", str(_bn), "--job", "nightly", "--no-save")
+check("REQ-510a(리뷰 #5): @Bean(name) 이 Job 이름과 다르면 job_arg 는 빈 이름",
+      ((_bj.get("launch") or {}).get("runtime_main"), "form_unknown" in _pfx(_bj)),
+      ({"main": "a.M", "style": "annotation_context", "args_format": "k=v...", "job_arg": "nightlyBean"}, False))
+_fq = _f2_app({"src/main/java/a/Cfg.java": _F2_CFG % ("j", "j", "j"),
+               "src/main/java/a/M.java": _f2_main("Job job = ctx.getBean(args[0], org.springframework.batch.core.Job.class);")})
+_rc, _fj, _e = _ib("--path", str(_fq), "--job", "j", "--no-save")
+check("REQ-510a(리뷰 #6): FQN Job.class 도 getBean 으로 인식",
+      (((_fj.get("launch") or {}).get("runtime_main") or {}).get("args_format"), "form_unknown" in _pfx(_fj)), ("<jobName> k=v...", False))
+
+
+def _f2_fwd(loop: str) -> list:
+    app = _f2_app({"src/main/java/a/Cfg.java": _F2_CFG % ("j", "j", "j"),
+                   "src/main/java/a/M.java": ("package a;\nimport org.springframework.context.annotation.AnnotationConfigApplicationContext;\n"
+                                              "public class M { public static void main(String[] args) throws Exception { AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext(Cfg.class); "
+                                              "Job job = ctx.getBean(\"j\", Job.class); JobParametersBuilder b = new JobParametersBuilder(); %s } }\n" % loop)})
+    return [r for r in _pfx(_ib("--path", str(app), "--job", "j", "--no-save")[1]) if r == "trigger_unavailable"]
+
+
+check("REQ-510a(리뷰 #3): 중괄호 없는 for 전달 루프 → 전달로 인정",
+      _f2_fwd('for (String a : args) b.addString(a.split("=")[0], a.split("=")[1]);'), [])
+check("REQ-510a(리뷰 #3): 중괄호 없는 무관 for 루프 뒤 블록의 고정 addString 은 전달이 아님",
+      _f2_fwd('for (String a : args) System.out.println(a); if (true) { b.addString("runDate", "2026-01-01"); }'), ["trigger_unavailable"])
+check("REQ-510a(리뷰 #4): DefaultJobParametersConverter().getJobParameters(…args…) → 전달로 인정",
+      _f2_fwd('JobParameters p = new DefaultJobParametersConverter().getJobParameters(StringUtils.splitArrayElementsIntoProperties(args, "="));'), [])
+_ex = _f2_app({"src/main/java/a/Cfg.java": _F2_CFG % ("j", "j", "j"),
+               "src/main/java/a/M.java": _f2_main('Job job = ctx.getBean("j", Job.class); System.exit(e.getStatus().isUnsuccessful() ? 1 : 0);')})
+_exj = _ib("--path", str(_ex), "--job", "j", "--no-save")[1].get("exit_code") or {}
+check("REQ-510a(리뷰 #7): 인식하지 못한 종료 코드 식 → generator none + '정적으로 확인하지 못함'",
+      (_exj.get("generator"), "정적으로 확인하지 못함" in (_exj.get("note") or "")), ("none", True))
+_TASKLET_SRC = "package a;\npublic class T { public RepeatStatus execute(StepContribution c, ChunkContext x) { return null; } }\n"
+_XML_HEAD = ('<?xml version="1.0"?>\n<beans:beans xmlns="http://www.springframework.org/schema/batch" '
+             'xmlns:beans="http://www.springframework.org/schema/beans">\n')
+_xd = _f2_app({"src/main/java/a/T.java": _TASKLET_SRC,
+               "src/main/resources/jobs/d.xml": _XML_HEAD + '  <beans:bean id="t" class="a.T"/>\n'
+                                                '  <job id="dJob"><step id="s1"><tasklet ref="t"/></step></job>\n</beans:beans>\n'})
+_rc, _dj, _e = _ib("--path", str(_xd), "--job", "dJob", "--no-save")
+check("REQ-510b(리뷰 #2): 기본 네임스페이스 <job> + <beans:bean> → tasklet 클래스 해석",
+      ([(s.get("tasklet") or {}).get("class") for s in _dj.get("steps", [])], [r for r in _dj.get("generation_reasons", []) if "step bean class not resolved" in r]),
+      (["a.T"], []))
+_xi = _f2_app({"src/main/java/a/T.java": _TASKLET_SRC,
+               "src/main/resources/jobs/beans.xml": _XML_HEAD + '  <beans:bean id="t" class="a.T"/>\n</beans:beans>\n',
+               "src/main/resources/jobs/i.xml": _XML_HEAD + '  <beans:import resource="beans.xml"/>\n'
+                                                '  <job id="iJob"><step id="s1"><tasklet ref="t"/></step></job>\n</beans:beans>\n'})
+_rc, _ij, _e = _ib("--path", str(_xi), "--job", "iJob", "--no-save")
+check("REQ-510b(리뷰 #2): tasklet 빈이 import 한 다른 XML 에 있어도 해석",
+      [(s.get("tasklet") or {}).get("class") for s in _ij.get("steps", [])], ["a.T"])
+_xu = _f2_app({"src/main/resources/jobs/u.xml": _XML_HEAD + '  <job id="uJob"><step id="s1"><tasklet ref="missing"/></step></job>\n</beans:beans>\n'})
+_rc, _uj, _e = _ib("--path", str(_xu), "--job", "uJob", "--no-save")
+check("REQ-510b(리뷰 #2 fail-closed): 스텝 빈 클래스를 끝내 못 풀면 supported 로 두지 않고 trigger_unavailable:",
+      (_uj.get("generation"), [r.split(":")[0] for r in _uj.get("generation_reasons", []) if "step bean class not resolved" in r]),
+      ("unsupported", ["trigger_unavailable"]))
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:

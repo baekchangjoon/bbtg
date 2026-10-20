@@ -10,8 +10,15 @@ _CTX_NEW = re.compile(r"\bnew\s+(AnnotationConfigApplicationContext|ClassPathXml
 _CTX_ARGS = re.compile(r"\bnew\s+AnnotationConfigApplicationContext\s*\(|\.\s*register\s*\(")
 _CLASS_LIT = re.compile(r"([\w.]+)\s*\.\s*class\b")
 _IMPORT_ANN = re.compile(r"@Import\s*\(\s*(?:value\s*=\s*)?\{?([^)}]*)\}?\s*\)")
-_GETBEAN_LIT = re.compile(r"getBean\s*\(\s*\"([^\"]+)\"\s*,\s*Job\s*\.\s*class\s*\)")
-_GETBEAN_ARG0 = re.compile(r"getBean\s*\(\s*args\s*\[\s*0\s*\]\s*,\s*Job\s*\.\s*class\s*\)")
+_JOB_CLASS = r"(?:[\w.]+\.)?Job\s*\.\s*class"                     # Job.class 또는 FQN …core.Job.class
+_GETBEAN_LIT = re.compile(r"getBean\s*\(\s*\"([^\"]+)\"\s*,\s*%s\s*\)" % _JOB_CLASS)
+_GETBEAN_ARG0 = re.compile(r"getBean\s*\(\s*args\s*\[\s*0\s*\]\s*,\s*%s\s*\)" % _JOB_CLASS)
+_GETBEAN_ANY = re.compile(r"getBean\s*\([^;]*?,\s*%s\s*\)" % _JOB_CLASS)   # 첫 인자 종류와 무관한 getBean(…, Job.class) 호출
+
+
+def job_getbean_calls(body: str) -> int:
+    """main 본문의 getBean(…, Job.class) 호출 수 — 1 이 아니면 그 main 은 Job 을 정적으로 정하지 않는다."""
+    return len(_GETBEAN_ANY.findall(body))
 
 
 def xml_job_ids(project) -> dict:
@@ -75,13 +82,17 @@ class Spring6Adapter(NonBootAdapter):
 
     def entry_main(self, project, entry):
         """F2 진입점의 실행 main (spec §6.2). XML → CommandLineJobRunner. JavaConfig → 그 설정을 컨텍스트에 올리고
-        getBean("<이름>"|args[0], Job.class) 로 Job 을 꺼내는 main. 둘 이상이면 AmbiguousMain, 없으면 None."""
+        getBean("<이름>"|args[0], Job.class) 로 Job 을 꺼내는 main. 둘 이상이면 AmbiguousMain, 없으면 None.
+        getBean(…, Job.class) 호출이 정확히 1개인 main 만 후보다 — 2개 이상이면 조건 분기로 Job 을 고르는 것이므로
+        어느 Job 이 실행될지 정적으로 정할 수 없다(spec §6.2 "그 밖 → form_unknown:")."""
         job_arg = entry.get("job_arg") or entry["name"]
         if entry.get("xml"):
             return MainInfo(forms.signal("F2", "launcher_main"), "command_line_job_runner", "<xml> <jobId> k=v...", job_arg, entry["xml"])
         cands = []
         for m in project.mains:
             if entry.get("config_class") not in context_closure(project, m):
+                continue
+            if job_getbean_calls(m.body) != 1:
                 continue
             lits = _GETBEAN_LIT.findall(m.body)
             if job_arg in lits:
