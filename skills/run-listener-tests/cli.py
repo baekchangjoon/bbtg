@@ -231,34 +231,38 @@ class Gate:
                     self.queues[(vhost, q)] = True
         self.partition_counts = {}
 
-    def describe(self, group: str) -> dict:
-        """파티션 표 + --state 를 동시에 조회한다 (docker exec 마다 Kafka CLI JVM 기동 1~3초)."""
+    def describe(self, group: str, timeout: float = 120) -> dict:
+        """파티션 표 + --state 를 동시에 조회한다 (docker exec 마다 Kafka CLI JVM 기동 1~3초). timeout 초과면 TimeoutExpired."""
         with ThreadPoolExecutor(max_workers=2) as ex:
-            fd = ex.submit(_run, kafka_cli(self.base, "kafka-consumer-groups.sh", "--describe", "--group", group), self.cwd, 120)
-            fs = ex.submit(_run, kafka_cli(self.base, "kafka-consumer-groups.sh", "--describe", "--group", group, "--state"), self.cwd, 120)
+            fd = ex.submit(_run, kafka_cli(self.base, "kafka-consumer-groups.sh", "--describe", "--group", group), self.cwd, timeout)
+            fs = ex.submit(_run, kafka_cli(self.base, "kafka-consumer-groups.sh", "--describe", "--group", group, "--state"), self.cwd, timeout)
             d, s = fd.result(), fs.result()
         return parse_group_describe("%s\n%s\n\n%s\n%s" % (d.stdout, d.stderr, s.stdout, s.stderr))
 
-    def _counts(self, topics):
+    def _counts(self, topics, timeout: float = 120):
         for t in topics:
             if t in self.partition_counts:
                 continue
-            p = _run(kafka_cli(self.base, "kafka-topics.sh", "--describe", "--topic", t), self.cwd, timeout=120)
+            p = _run(kafka_cli(self.base, "kafka-topics.sh", "--describe", "--topic", t), self.cwd, timeout=timeout)
             m = re.search(r"PartitionCount:\s*(\d+)", p.stdout or "")
             if m:
                 self.partition_counts[t] = int(m.group(1))
         return self.partition_counts
 
-    def pending(self) -> list:
-        """group 별 describe 를 병렬로 돌린다 (직렬이면 group 6개 × 2회 × 1~3초 = 한 바퀴 ~20초). 판정·순서는 직렬과 같다."""
+    def targets(self) -> list:
+        return ["group %s" % g for g in self.groups] + ["queue %s" % q for (_v, q) in self.queues]
+
+    def pending(self, timeout: float = 120) -> list:
+        """group 별 describe 를 병렬로 돌린다 (직렬이면 group 6개 × 2회 × 1~3초 = 한 바퀴 ~20초). 판정·순서는 직렬과 같다.
+        timeout: 이 바퀴의 각 조회 시한(초, 기본 120) — wait() 가 남은 시간으로 제한한다. 조회 시한 초과는 TimeoutExpired 로 올린다."""
         out = []
         groups = list(self.groups.items())
         for _g, info in groups:
-            self._counts(info["topics"])                                  # 파티션 수는 한 번만 (캐시)
+            self._counts(info["topics"], timeout)                         # 파티션 수는 한 번만 (캐시)
         with ThreadPoolExecutor(max_workers=max(1, min(8, len(groups)))) as ex:
-            described = list(ex.map(lambda gi: self.describe(gi[0]), groups))
+            described = list(ex.map(lambda gi: self.describe(gi[0], timeout), groups))
         for (g, info), parsed in zip(groups, described):
-            ok, why = group_ready(parsed, info["topics"], info["reset"], self._counts(info["topics"]))
+            ok, why = group_ready(parsed, info["topics"], info["reset"], self._counts(info["topics"], timeout))
             if not ok:
                 out.append("group %s (%s)" % (g, why))
         for (vhost, q) in self.queues:
@@ -276,12 +280,19 @@ class Gate:
             if status in ("exited", "dead"):
                 raise ProbeError("공유 SUT 컨테이너 %s 가 준비 전에 종료됨: exit=%s OOMKilled=%s — 준비 게이트를 기다리지 않고 중단\n%s"
                                  % (self.container, code, oom, logs_tail(self.container)))
-            pend = self.pending()
-            if not pend:
-                return time.time() - t0
-            if time.time() >= deadline:
+            try:
+                pend = self.pending(max(1.0, min(120.0, deadline - time.time())))   # 조회 시한도 남은 시간으로 (최소 1초, 최대 기존 120초)
+            except subprocess.TimeoutExpired:
+                if time.time() <= deadline:       # 시한 안의 조회 시한 초과는 기존처럼 호출자에게 (REQ-230b·D100)
+                    raise
+                pend = ["%s (조회가 시한을 넘김)" % x for x in self.targets()]
+            now = time.time()
+            if now > deadline:                    # 시한을 넘긴 뒤 얻은 '준비'는 시한 초과다 (Task 18 fix round 2, E2E-L19 간헐 rc=0)
+                pend = pend or ["%s (시한 안에 확인 안 됨)" % x for x in self.targets()]
                 raise ProbeError("%s (%ds): 미준비 %s\n%s" % (READY_GATE_MSG, int(timeout), ", ".join(pend), logs_tail(self.container)))
-            time.sleep(self.interval)
+            if not pend:
+                return now - t0
+            time.sleep(max(0.0, min(self.interval, deadline - now)))
 
 
 # ---------------------------------------------------------------- --build-override (REQ-234)
@@ -447,10 +458,14 @@ def run_probe(a, project_dir: Path, run_id: str) -> int:
         if r2.returncode != 0:
             raise ProbeError("폴백 인스턴스(listener-isolated) 기동 실패: %s" % (r2.stderr or r2.stdout)[-300:])
         ready = None
-        while time.time() - t0 < a.probe_timeout:
-            logs = _run(["docker", "logs", names["iso"]], timeout=60)
+        iso_deadline = t0 + a.probe_timeout
+        while time.time() < iso_deadline:
+            try:
+                logs = _run(["docker", "logs", names["iso"]], timeout=max(1.0, min(60.0, iso_deadline - time.time())))
+            except subprocess.TimeoutExpired:
+                continue
             m = _READY_RX.search((logs.stdout or "") + (logs.stderr or ""))
-            if m:
+            if m and time.time() <= iso_deadline:      # 시한을 넘긴 뒤 읽은 준비 마커는 시한 초과 (게이트와 같은 규칙)
                 ready = _ready_fields(m.group(1))
                 break
             status, code, _oom = container_state(names["iso"])

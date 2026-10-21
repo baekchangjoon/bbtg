@@ -276,6 +276,48 @@ def _gate_parallel_case():
         rlt._run = orig
 
 
+def _gate_deadline_case(poll_delay, timeout, ready=True):
+    """Task 18 fix round 2 재현: 조회 한 바퀴가 시한보다 오래 걸린 뒤 '준비'를 보고하는 가짜 _run.
+    → (반환값 또는 ('ProbeError', 메시지), 소요 초, 각 _run 호출에 넘긴 timeout 목록)."""
+    maps = [{"broker": "kafka", "group": {"id": "order-svc", "auto_offset_reset": "earliest"}, "destination": {"name": "orders"}}]
+    seen, orig = [], (rlt._run, rlt.container_state, rlt.logs_tail)
+
+    def fake_run(cmd, cwd=None, timeout=300, input_text=None):
+        seen.append(timeout)
+        time.sleep(min(poll_delay, timeout))
+        if poll_delay > timeout:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        if "--state" in cmd:
+            out = "GROUP COORDINATOR (ID) ASSIGNMENT-STRATEGY STATE #MEMBERS\norder-svc kafka:9092 (1) range %s 1\n" % ("Stable" if ready else "Empty")
+        else:
+            out = "GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID\norder-svc orders 0 - 0 - c1 /h c\n"
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+    rlt._run, rlt.container_state, rlt.logs_tail = fake_run, (lambda name: ("running", "0", "false")), (lambda name, n=0: "")
+    try:
+        gate = rlt.Gate(["docker"], ".", "c", maps, None, 0.1)
+        gate.partition_counts = {"orders": 1}
+        t0 = time.time()
+        try:
+            res = gate.wait(timeout)
+        except rlt.ProbeError as exc:
+            res = ("ProbeError", str(exc))
+        return res, time.time() - t0, seen
+    finally:
+        rlt._run, rlt.container_state, rlt.logs_tail = orig
+
+
+# 조회가 이미 시작된 뒤 시한을 넘기면, 그 조회가 '준비'를 보고해도 시한 초과다 (E2E-L19 --ready-timeout 1 간헐 rc=0)
+_dr, _dt, _ds = _gate_deadline_case(1.5, 1)
+check("REQ-232c: 시한(1s)보다 오래 걸린 조회가 준비를 보고해도 시한 초과 → ProbeError '%s' + 미준비 group order-svc" % rlt.READY_GATE_MSG,
+      (isinstance(_dr, tuple) and _dr[0] == "ProbeError", rlt.READY_GATE_MSG in str(_dr), "order-svc" in str(_dr)), (True, True, True))
+check("REQ-232c: 조회마다 timeout 을 남은 시간으로 제한 (≤ 시한, 고정 120초 아님) + 시한 근처에서 반환",
+      (bool(_ds) and max(_ds) <= 1, _dt < 3), (True, True))
+_dr, _dt, _ds = _gate_deadline_case(0.4, 1)              # 조회 0.4초 + 시한 1초 → 그 조회가 시한 안에 끝나면 이전과 같이 성공
+check("REQ-232a: 시한 안에서 확인된 준비는 이전과 같이 성공(소요 초 반환)", (isinstance(_dr, float), _dt < 1), (True, True))
+_dr, _dt, _ds = _gate_deadline_case(0.1, 1, ready=False)
+check("REQ-232c: 끝내 미준비 → 시한 초과 ProbeError (기존 경로 유지)", (isinstance(_dr, tuple), rlt.READY_GATE_MSG in str(_dr), "state=Empty" in str(_dr), _dt < 2.5), (True, True, True, True))
+
+
 _gp, _gt, _gn = _gate_parallel_case()
 check("REQ-232a(성능): 게이트 group describe 12회를 병렬 조회 — 결과 동일(전부 준비)·한 바퀴 < 직렬 합의 절반", (_gp, _gn, _gt < 0.3 * 12 / 2), ([], 12, True))
 check("REQ-236b·237a: filter_run_names — .T<run>·bbtg-probe-T<run> 만 (다른 runId·접두 충돌·공유 이름 제외)",
