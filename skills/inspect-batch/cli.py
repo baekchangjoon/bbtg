@@ -43,6 +43,18 @@ def _runtime_info(root: Path) -> dict:
     return runtime_registry.classify(scan_project(root))
 
 
+def _scan_resident_safe(src_root: Path, parser, root: Path, build: str, batch_jobs) -> dict:
+    """detect_resident.scan_resident — 예외가 나면 경고(detect_resident.LAST_WARNINGS)를 남기고 상주 루프 없음으로 본다.
+    Boot 앱의 1·2단계 inspect(--list·--job·--runner·--scheduled·--quartz)가 F6a 탐지기 결함으로 traceback 이 되지 않게 한다 (최종 리뷰 후속 F10)."""
+    try:
+        return detect_resident.scan_resident(src_root, parser, root, build, batch_jobs=batch_jobs)
+    except Exception as exc:                                     # noqa: BLE001 — 탐지기 결함은 경고로 드러내고 기존 진입점 판정은 그대로 둔다
+        msg = "resident-loop detection failed (%s: %s) — treated as no resident loops; F6a/inline-loop blocking not evaluated" % (type(exc).__name__, exc)
+        detect_resident.LAST_WARNINGS.append(msg)
+        print("WARNING: %s" % msg, file=sys.stderr)
+        return {"rows": [], "blocked": {}, "runner_fqns": set()}
+
+
 def _load_probe(root: Path) -> dict:
     """forms-probe.json → {"entries": {...}, "stale": bool}. 기록된 jar 해시가 지금 jar 와 다르면 stale (S-I5: 프로브 뒤 재빌드)."""
     p = root / PROBE_JSON
@@ -149,7 +161,7 @@ def main(argv=None):
                      for x in detect_plain_batch.xml_rows(scan_project(root))]
             eps = rows
         if rt.get("runtime") == "boot":            # F6a: 루프 Runner 는 resident_loop 행으로 바꾸고, inline 루프가 막는 진입점에 사유를 단다
-            res = detect_resident.scan_resident(src_root, parser, root, build, batch_jobs=[e["name"] for e in eps if e["kind"] == "batch_job"])
+            res = _scan_resident_safe(src_root, parser, root, build, [e["name"] for e in eps if e["kind"] == "batch_job"])
             eps = [e for e in eps if not (e["kind"] == "runner" and e.get("fqn") in res["runner_fqns"])] + res["rows"]
             detect_resident.apply_blocking(eps, res["blocked"])
         eps = [_finish(e, rt, probe) for e in eps]
@@ -199,7 +211,7 @@ def main(argv=None):
     _finish(job, rt, probe)
     if rt.get("runtime") == "boot" and job.get("kind") in ("runner", "scheduled_method", "batch_job", "quartz_job"):
         jobs = [job["name"]] if job.get("kind") == "batch_job" else []
-        res = detect_resident.scan_resident(src_root, parser, root, build, batch_jobs=jobs)
+        res = _scan_resident_safe(src_root, parser, root, build, jobs)
         detect_resident.apply_blocking([job], res["blocked"])
         runner_fqn = (job.get("runner") or {}).get("class")
         if job.get("kind") == "runner" and runner_fqn in res["runner_fqns"]:     # 루프 Runner 는 F1r 로 분석하지 않는다 (fail closed — --list 는 resident_loop 행)

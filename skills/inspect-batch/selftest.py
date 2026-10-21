@@ -2776,6 +2776,36 @@ check("REQ-513a(재리뷰 N1): = true 대입은 무시 — run() 에서 running 
 check("REQ-513a(재리뷰 N1): start() 에서 running = true 후 new Thread(…while(running)…) 는 threaded 상주 루프",
       _loop_of(_rn1, "a.FlagStart#run"), ("resident_loop", "threaded", "while_flag"))
 
+# ─── 최종 수정 F10: detect_resident.scan_resident 예외가 1·2단계 inspect 를 깨지 않는다 (경고 + 상주 루프 없음으로 처리) ───
+def _ib_boom(*args):
+    spec = importlib.util.spec_from_file_location("ib_cli_boom", _SKILL / "cli.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("detector exploded")
+    mod.detect_resident.scan_resident = _boom
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            mod.main(list(args))
+            rc = 0
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        except Exception as exc:                # noqa: BLE001 — 수정 전에는 traceback 으로 끝난다(red)
+            rc = "raised %s" % type(exc).__name__
+    return rc, out.getvalue(), err.getvalue()
+
+
+_brc, _bout, _berr = _ib_boom("--path", str(_REPO / "tests/springboot-batch"), "--list", "--no-save")
+_bj = json.JSONDecoder().raw_decode(_bout.lstrip())[0] if _brc == 0 and _bout.strip() else {}
+check("REQ-594(F10): --list — scan_resident 예외 → exit 0, 기존 진입점 유지, warnings 에 상주 탐지 실패 경고",
+      (_brc, "settlementJob" in {e.get("name") for e in _bj.get("entry_points", [])}, any("resident" in w and "detector exploded" in w for w in _bj.get("warnings", []))),
+      (0, True, True))
+_brc, _bout, _berr = _ib_boom("--path", str(_REPO / "tests/springboot-batch"), "--job", "settlementJob", "--no-save")
+check("REQ-594(F10): --job — scan_resident 예외 → exit 0, 진입점 JSON 출력, stderr 경고",
+      (_brc, '"name": "settlementJob"' in _bout, "detector exploded" in _berr), (0, True, True))
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
