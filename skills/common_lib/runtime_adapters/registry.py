@@ -1,7 +1,9 @@
 """런타임 어댑터 레지스트리와 앱 단위 분류 (spec §4.1). ADAPTERS 는 클래스 목록이고 제자리에서 바뀐다(selftest 가 가짜를 끼운다)."""
 from __future__ import annotations
 
-from common_lib.runtime_adapters.boot import Boot3Adapter
+import re
+
+from common_lib.runtime_adapters.boot import _RUN as _BOOT_RUN, Boot3Adapter
 from common_lib.runtime_adapters.plain import PlainJava17Adapter
 from common_lib.runtime_adapters.spring import Spring6Adapter
 
@@ -29,6 +31,23 @@ def by_runtime(runtime: str):
     return next((c for c in ADAPTERS if c.runtime == runtime), None)
 
 
+_NONBOOT_CTX = re.compile(r"\bnew\s+(?:AnnotationConfigApplicationContext|ClassPathXmlApplicationContext|GenericXmlApplicationContext|GenericApplicationContext)\s*\(")
+
+
+def _boot_priority(project, best):
+    """F9 판정(spec §18 E-19): 어떤 main 이 Boot 기동(SpringApplication.run / new SpringApplication(Builder)(…))만 하면 앱은 boot 다.
+    다른 비 Boot main(보조 도구 등)은 동점 사유가 아니라 runtime_evidence.reasons 의 경고로 남긴다. Boot 기동 main 이 같은 본문에서
+    비 Boot 컨텍스트도 만들면(분기) 정적으로 정할 수 없으므로 우선하지 않는다 → 기존 동점 규칙(runtime_unknown:)."""
+    boot = next((e for c, e in best if c is Boot3Adapter), None)
+    if boot is None:
+        return None
+    boot_mains = [m for m in project.mains if _BOOT_RUN.search(m.body)]
+    if not boot_mains or any(_NONBOOT_CTX.search(m.body) for m in boot_mains):
+        return None
+    aux = [m.fqn for m in project.mains if not _BOOT_RUN.search(m.body)]
+    return list(boot.reasons) + ["warning: auxiliary non-Boot main %s ignored for runtime (Boot main %s wins)" % (fqn, boot_mains[0].fqn) for fqn in aux]
+
+
 def classify(project) -> dict:
     """최고 점수 어댑터 하나. 동점이 둘 이상이거나 근거가 없으면 runtime=None + reason=runtime_unknown:… (REQ-501d)."""
     scored = []
@@ -42,6 +61,10 @@ def classify(project) -> dict:
     top = max(s for s, _c, _e in scored)
     best = [(c, e) for s, c, e in scored if s == top]
     if len(best) > 1:
+        reasons = _boot_priority(project, best)
+        if reasons is not None:
+            score = next(e.score for c, e in best if c is Boot3Adapter)
+            return {"runtime": Boot3Adapter.runtime, "adapter": Boot3Adapter.id, "score": score, "reasons": reasons, "candidates": cands, "reason": None}
         return {"runtime": None, "adapter": None, "score": top, "reasons": [r for _c, e in best for r in e.reasons], "candidates": cands,
                 "reason": "runtime_unknown: tie between %s" % ", ".join(sorted(c.id for c, _e in best))}
     cls, ev = best[0]

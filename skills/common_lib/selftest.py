@@ -1312,6 +1312,23 @@ check("REQ-501c: plain-java → plain", _rt(_FX_STATIC / "plain-java")["runtime"
 _conf = _rt(_FX_STATIC / "runtime-conflict")
 check("REQ-501d: 서로 다른 런타임의 main 동점 → runtime_unknown:", (_conf["runtime"], (_conf["reason"] or "").startswith("runtime_unknown:"),
       sorted(c["adapter"] for c in _conf["candidates"])), (None, True, ["boot3", "spring6"]))
+# F9 판정(정오표 E-19): Boot 기동 main 이 하나라도 있으면 boot — 보조 비 Boot main 은 runtime_evidence.reasons 의 경고로만 남긴다
+_BOOT_POM = ("<project><parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent>"
+             "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build></project>")
+_BOOT_MAIN = ("package a;\nimport org.springframework.boot.SpringApplication;\nimport org.springframework.boot.autoconfigure.SpringBootApplication;\n"
+              "@SpringBootApplication\npublic class App { public static void main(String[] args) { SpringApplication.run(App.class, args); } }\n")
+_bootaux = _tmp_app({"pom.xml": _BOOT_POM, "src/main/java/a/App.java": _BOOT_MAIN,
+                     "src/main/java/a/Tool.java": "package a;\nimport org.springframework.context.annotation.AnnotationConfigApplicationContext;\n"
+                                                  "public class Tool { public static void main(String[] args) { new AnnotationConfigApplicationContext(App.class).close(); } }\n"})
+_ba = _rt(_bootaux)
+check("REQ-501d(F9): Boot main + 보조 비 Boot main → boot(boot3), 보조 main 은 경고 근거로 기록 (동점 runtime_unknown 아님)",
+      (_ba["runtime"], _ba["adapter"], _ba["reason"], any(r.startswith("warning:") and "a.Tool" in r for r in _ba["reasons"])), ("boot", "boot3", None, True))
+_branch = _tmp_app({"pom.xml": _BOOT_POM, "src/main/java/a/App.java":
+                    "package a;\nimport org.springframework.boot.SpringApplication;\nimport org.springframework.context.support.ClassPathXmlApplicationContext;\n"
+                    "public class App { public static void main(String[] args) { if (args.length > 0) { new ClassPathXmlApplicationContext(\"ctx.xml\"); } "
+                    "else { SpringApplication.run(App.class, args); } } }\n"})
+check("REQ-501d(F9): 한 main 이 Boot 와 비 Boot 컨텍스트로 분기 → 여전히 runtime_unknown: (진짜 충돌)",
+      (_rt(_branch)["runtime"], (_rt(_branch)["reason"] or "").startswith("runtime_unknown:")), (None, True))
 _bootdep = _tmp_app({
     "pom.xml": "<project><parent><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent>"
                "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build></project>",
