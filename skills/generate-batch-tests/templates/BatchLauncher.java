@@ -41,13 +41,27 @@ final class BatchLauncher {
 
     static String containerName(String tid) { return "bbtg-" + runId() + "-" + tid; }
 
-    /** 명령 조립 (순수 함수). argv 는 JSON 배열 문자열 — 공백 포함 경로 안전. */
+    /** 설정값: -D{name} sys prop, 없으면 env BBTG_BATCH_{NAME}(test.batch. 뒤를 대문자·'_'로) — 비밀이 든 값(jvm-props·overlay-files·secret-values)은
+     *  run-batch-job 이 호스트 argv 대신 env 로 넘긴다 (spec §18 E-20). */
+    static String setting(String name, String def) {
+        String v = System.getProperty(name);
+        if (v != null) return v;
+        String env = System.getenv("BBTG_BATCH_" + name.substring(name.lastIndexOf('.') + 1).toUpperCase().replace('-', '_'));
+        return env != null ? env : def;
+    }
+
+    /** 자식 프로세스 env — JAVA_TOOL_OPTIONS 값은 argv 가 아니라 여기로 (compose 는 -e JAVA_TOOL_OPTIONS 이름만 받는다). */
+    static java.util.Map<String, String> buildEnv(String tid) {
+        String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
+        return java.util.Map.of("JAVA_TOOL_OPTIONS", (jacoco + jvmProps(tid)).trim());      // -D 는 JVM 옵션 자리 — 앱 인자에 넣지 않는다 (REQ-523a)
+    }
+
+    /** 명령 조립 (순수 함수). argv 는 JSON 배열 문자열 — 공백 포함 경로 안전. JAVA_TOOL_OPTIONS 는 이름만(값은 buildEnv). */
     static List<String> buildCommand(String tid, List<String> appArgs) {
         List<String> cmd = new ArrayList<>(parseJsonArray(System.getProperty("test.batch.launch-argv",
                 "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\",\"--rm\"]")));
-        String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
-        String toolOptions = (jacoco + jvmProps(tid)).trim();                     // -D 는 JVM 옵션 자리 — 앱 인자에 넣지 않는다 (REQ-523a)
-        cmd.addAll(List.of("--name", containerName(tid), "--label", "bbtg.run=" + runId(), "-e", "JAVA_TOOL_OPTIONS=" + toolOptions));
+        buildEnv(tid);                                                            // 허용 문자 검사(fail closed)는 명령 조립 시점에 한다
+        cmd.addAll(List.of("--name", containerName(tid), "--label", "bbtg.run=" + runId(), "-e", "JAVA_TOOL_OPTIONS"));
         java.nio.file.Path ov = overlayDir(tid);
         if (ov != null && java.nio.file.Files.isDirectory(ov)) cmd.addAll(List.of("-v", ov + ":/bbtg-overlay:ro"));
         cmd.add("batch");
@@ -58,7 +72,9 @@ final class BatchLauncher {
     static Result launch(String tid, List<String> appArgs, Duration timeout) throws IOException, InterruptedException {
         List<String> cmd = buildCommand(tid, appArgs);
         Instant started = Instant.now();
-        Process p = new ProcessBuilder(cmd).start();
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.environment().putAll(buildEnv(tid));
+        Process p = pb.start();
         TailDrain out = TailDrain.start(p.getInputStream());
         TailDrain err = TailDrain.start(p.getErrorStream());
         boolean exited = false;
@@ -159,13 +175,13 @@ final class BatchLauncher {
 
     /** test.batch.secret-keys(JSON 배열) — role=db_password 등 키 이름 패턴 밖의 비밀 키. 거부 메시지에서 값을 가린다. */
     private static boolean secretKey(String key) {
-        return SECRET_KEY.matcher(key).matches() || parseJsonArray(System.getProperty("test.batch.secret-keys", "[]")).contains(key);
+        return SECRET_KEY.matcher(key).matches() || parseJsonArray(setting("test.batch.secret-keys", "[]")).contains(key);
     }
 
     /** test.batch.jvm-props → " -Dk=v…" (${TID} 치환 후 허용 문자 검사 — 밖이면 IllegalArgumentException, fail closed, spec §9.2). */
     static String jvmProps(String tid) {
         StringBuilder sb = new StringBuilder();
-        for (java.util.Map.Entry<String, String> e : parseJsonObject(System.getProperty("test.batch.jvm-props", "{}")).entrySet()) {
+        for (java.util.Map.Entry<String, String> e : parseJsonObject(setting("test.batch.jvm-props", "{}")).entrySet()) {
             String key = e.getKey(), value = e.getValue().replace("${TID}", tid);
             if (!JVM_KEY.matcher(key).matches()) throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 키 허용 문자 밖: " + key);
             if (!JVM_VALUE.matcher(value).matches())
@@ -185,7 +201,7 @@ final class BatchLauncher {
     static java.nio.file.Path writeOverlay(String tid, String file) throws IOException {
         java.nio.file.Path dir = overlayDir(tid);
         if (dir == null) throw new IllegalStateException("test.batch.overlay-dir 미설정 — run-batch-job 으로 실행하세요");
-        String content = parseJsonObject(System.getProperty("test.batch.overlay-files", "{}")).get(file);
+        String content = parseJsonObject(setting("test.batch.overlay-files", "{}")).get(file);
         if (content == null) throw new IllegalStateException("test.batch.overlay-files 에 " + file + " 없음");
         java.nio.file.Path target = dir.resolve(file).normalize();
         if (!target.startsWith(dir)) throw new IllegalArgumentException("overlay 경로가 디렉터리 밖: " + file);
@@ -224,8 +240,11 @@ final class BatchLauncher {
     static String redact(String text) {
         if (text == null) return null;
         String masked = text;
-        for (String secret : parseJsonArray(System.getProperty("test.batch.secret-values", "[]"))) {   // container_db.password 같은 비밀 리터럴 — 키 이름과 무관하게 어디서든 (spec §18)
+        for (String secret : parseJsonArray(setting("test.batch.secret-values", "[]"))) {   // container_db.password 같은 비밀 리터럴 — 키 이름과 무관하게 어디서든 (spec §18). 최소 길이 규칙은 run-batch-job(secret_literals)이 걸러서 넘긴다
             if (!secret.isEmpty()) masked = masked.replace(secret, "***");
+        }
+        for (String key : parseJsonArray(setting("test.batch.secret-keys", "[]"))) {        // role=db_password 등 키 이름 패턴 밖의 비밀 키의 -D 값
+            masked = masked.replaceAll("(-D" + java.util.regex.Pattern.quote(key) + ")=\\S+", "$1=***");
         }
         return SECRET.matcher(masked).replaceAll("$1=***");
     }
@@ -378,8 +397,10 @@ final class BatchLauncher {
             System.out.println("REMOVED=" + removeOverlay(args[1]));
             return;
         }
-        if (args.length > 1 && "--dry-run".equals(args[0])) {
-            for (String tok : buildCommand(args[1], Arrays.asList(args).subList(2, args.length))) System.out.println(tok);
+        if (args.length > 1 && "--dry-run".equals(args[0])) {               // env 줄(ENV NAME=<마스킹한 값>)을 먼저, 그다음 argv 토큰 — 비밀은 출력하지 않는다 (E-20)
+            List<String> cmd = buildCommand(args[1], Arrays.asList(args).subList(2, args.length));
+            for (java.util.Map.Entry<String, String> e : buildEnv(args[1]).entrySet()) System.out.println("ENV " + e.getKey() + "=" + redact(e.getValue()));
+            for (String tok : cmd) System.out.println(tok);
             return;
         }
         if (args.length > 2 && "--launch".equals(args[0])) {

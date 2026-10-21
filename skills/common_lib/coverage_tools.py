@@ -551,7 +551,7 @@ def build_sys_props(server_url: str, db_url: str, db_user: str, db_password: str
 
 
 _SECRET_WORDS = r"password|passwd|pwd|secret|token|credential"                    # 키 이름 패턴 — role/값 마스킹(register_secrets)과 합쳐 쓴다 (spec §18 정오표: role + 값 + 키 패턴)
-_SECRET_QUERY = re.compile(r"((?:[?&;]|(?<![\w.\-]))(?:password|passwd|pwd|secret|token)=)[^&;\s'\"]*", re.I)   # URL 쿼리 password=/pwd=, 로그의 맨 password=/token=
+_SECRET_QUERY = re.compile(r"((?:[?&;]|(?<![\w.\-]))(?:%s)=)[^&;\s'\"]*" % _SECRET_WORDS, re.I)   # URL 쿼리 password=/pwd=/credential=, 로그의 맨 password=/token= (키 집합은 _SECRET_WORDS 하나)
 _SECRET_AUTHORITY = re.compile(r"(://[^/\s:@'\"]+:)[^@\s/'\"]+@")              # scheme://user:pass@host
 _OPAQUE_PROPS = ("-Dtest.batch.overlay-files=", "-Dtest.batch.secret-values=")   # overlay 파일 내용·비밀 리터럴 목록은 로그에 남기지 않는다
 _OPAQUE_QUOTED = re.compile(r"'(-Dtest\.batch\.(?:overlay-files|secret-values)=)(?:[^']|'\"'\"')*'")      # shlex.quote 된 형태 — 값 안의 공백·작은따옴표까지 전체
@@ -572,10 +572,19 @@ def _rebuild_secret_regexes() -> None:
     _RX["json"] = re.compile(r'("(?:' + json_src + r')"\s*:\s*")((?:[^"\\]|\\.)*)(")', re.I)   # jvm-props JSON 의 비밀 키 값
 
 
+MIN_SECRET_LITERAL = 4                                                          # 이보다 짧은 비밀 리터럴은 값 마스킹하지 않는다 (spec §18 E-20)
+
+
+def secret_literals(values) -> list:
+    """값 마스킹에 쓸 비밀 리터럴 — 규칙의 정본(한 곳). 4자 미만은 뺀다: 1~3자 값을 출력 전체에서 치환하면 로그가 훼손된다
+    (짧은 값은 키 패턴·role 마스킹으로만 가려진다). Python register_secrets 와 Java BatchLauncher 의 secret-values 가 모두 이 목록을 쓴다."""
+    return sorted({str(v) for v in values if v and len(str(v)) >= MIN_SECRET_LITERAL}, key=lambda v: (-len(v), v))
+
+
 def register_secrets(keys=(), values=()) -> None:
-    """이 프로세스의 출력 마스킹에 (1) role=db_password 등 키 이름 패턴 밖의 비밀 키, (2) container_db.password 같은 비밀 리터럴을 더한다. 호출마다 교체(누적 아님)."""
+    """이 프로세스의 출력 마스킹에 (1) role=db_password 등 키 이름 패턴 밖의 비밀 키, (2) container_db.password 같은 비밀 리터럴(secret_literals 규칙)을 더한다. 호출마다 교체(누적 아님)."""
     _EXTRA["keys"] = tuple(sorted({k for k in keys if k}))
-    _EXTRA["values"] = tuple(sorted({v for v in values if v}, key=len, reverse=True))
+    _EXTRA["values"] = tuple(secret_literals(values))
     _rebuild_secret_regexes()
 
 
@@ -1061,11 +1070,14 @@ def drain_after_kill(proc, timeout: int = DRAIN_TIMEOUT):
         return "", note
 
 
-def run_test_process(cmd: list, cwd: Path, timeout: int, run_id: str, docker_cmd=("docker",), drain_timeout: int = DRAIN_TIMEOUT, graceful: bool = False):
+def run_test_process(cmd: list, cwd: Path, timeout: int, run_id: str, docker_cmd=("docker",), drain_timeout: int = DRAIN_TIMEOUT, graceful: bool = False,
+                     env: dict = None):
     """테스트 프로세스를 새 세션(프로세스 그룹)으로 실행한다. 타임아웃이면 그룹 kill → 유계 출력 회수 → 누수 정리 후 timed_out=True.
     graceful: 누수 정리를 leak_check(graceful) 로 — 상주 SUT 에 종료 유예를 준다 (S-I6).
+    env: 현재 환경에 더할 변수(비밀이 든 값은 argv 대신 여기로 — spec §18 E-20). None 이면 현재 환경 그대로.
     Returns: (returncode, stdout, stderr, timed_out, leaked)"""
-    proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                            env={**os.environ, **env} if env else None)
     _ACTIVE["proc"] = proc
     try:
         out, err = proc.communicate(timeout=timeout)

@@ -119,12 +119,16 @@ Docker 없이 실행됩니다 (가짜 `docker` 스크립트 사용). JDK 17 미�
 
 ### 테스트 실행 시 사전 검사 (`forms_precheck`, 실패 시 exit 3)
 
-Maven·MySQL/MariaDB 범위, `probe.verified == true`, `forms-probe.json`의 `jar_sha256`(jar 내용 다이제스트, 타임스탬프 무관)와 현재 jar 일치(패키징 뒤 `compose build` 전에 한 번 더), 프로브 때의 `classpath_strategy`와 현재 일치, `batch` 서비스가 internal `bbtg-sandbox`에만 붙어 있음(`docker compose --profile batch config`와 렌더된 YAML 양쪽). 어느 하나라도 어긋나면(`override_unverified:` 포함) exit 3으로 거부한다.
+Maven·MySQL/MariaDB 범위, batch-map `probe.verified == true`와 `forms-probe.json`의 `entries[<이름>].verified == true`(둘 다), `forms-probe.json`의 `jar_sha256`(jar 내용 다이제스트, 타임스탬프 무관)와 현재 jar 일치(패키징 뒤 `compose build` 전에 한 번 더), 프로브 때의 `classpath_strategy`와 현재 일치, `batch` 서비스가 internal `bbtg-sandbox`에만 붙어 있음(`docker compose --profile batch config`와 렌더된 YAML 양쪽). 어느 하나라도 어긋나면(`override_unverified:` 포함) exit 3으로 거부한다.
+
+선택한 테스트 클래스(`--test-classes`, 패턴 포함. 비면 `src/test/java`의 파일)가 `generation: unsupported`인 batch-map의 테스트(`<Name>BatchBlackBoxTest`)이면 그 사유와 함께 exit 3이다(override 없이 원래 설정으로 돌지 않게).
+
+`--launch`도 비 Boot 프로젝트면 같은 사전 검사를 거친다(실패 시 exit 3, 배치 실행 없음). 통과하면 테스트 경로와 같은 주입(`JAVA_TOOL_OPTIONS` env, overlay `docker/bbtg-overlay/T<RUN_ID>LNCH0001/` 마운트 — 끝나면 지움)으로 1회 실행한다. Boot 프로젝트의 `--launch`는 그대로다.
 
 ### 실행 시 주입
 
-`runtime.json`·batch-map을 읽어 `-Dtest.batch.jvm-props`·`-Dtest.batch.overlay-dir`·`-Dtest.batch.overlay-files`를 테스트 JVM에 붙이고, `BatchLauncher`가 이를 `JAVA_TOOL_OPTIONS`(-D)로 합친다. `--jvm-prop KEY=VALUE`(반복 가능)로 값을 더할 수 있다. 허용 문자는 키 `[A-Za-z0-9._-]+`, 값 `[A-Za-z0-9._:/?&=%@+,-]+`이며 밖이면 exit 3이다. 비밀 값은 키 이름 패턴(`password|passwd|pwd|secret|token|credential`), 비밀 role 키, 컨테이너 DB 비밀번호 리터럴로 가려진다.
+`runtime.json`·batch-map을 읽어 테스트 JVM에 넘기고, `BatchLauncher`가 이를 `JAVA_TOOL_OPTIONS`(-D)로 합친다. 테스트 DB 비밀번호가 호스트 argv에 실리지 않게 jvm-props·overlay 파일 내용·비밀 리터럴은 환경 변수(`BBTG_BATCH_JVM_PROPS`·`BBTG_BATCH_OVERLAY_FILES`·`BBTG_BATCH_SECRET_VALUES`)로 넘기고, argv에는 `-Dtest.batch.overlay-dir`·`-Dtest.batch.secret-keys`(키 이름)만 둔다. `BatchLauncher`는 `docker compose run -e JAVA_TOOL_OPTIONS`(이름만)로 부르고 값은 자식 프로세스 env로 준다. `--dry-run` 출력의 `ENV JAVA_TOOL_OPTIONS=` 줄은 가려진다. `--jvm-prop KEY=VALUE`(반복 가능)로 값을 더할 수 있다. 허용 문자는 키 `[A-Za-z0-9._-]+`, 값 `[A-Za-z0-9._:/?&=%@+,-]+`이며 밖이면 exit 3이다. 비밀 값은 키 이름 패턴(`password|passwd|pwd|secret|token|credential`, URL 쿼리 포함), 비밀 role 키, 컨테이너 DB 비밀번호 리터럴로 가려진다. 4자 미만 리터럴은 값 마스킹에서 빠진다(출력 훼손 방지, 키 패턴·role 마스킹은 그대로).
 
 ### overlay 누수
 
-`overlay_file` override는 `docker/bbtg-overlay/<tid>/`(프로브는 `PROBE-<nonce>-<n>`)를 만든다. 누수 검사는 이 디렉터리와 `leak:true` 기록을 함께 본다. 테스트가 `finally`에서 `removeOverlay`를 못 불렀으면 정리하고 exit 4로 보고한다. 정리는 per-tid 디렉터리만 지우고 루트 `docker/bbtg-overlay/`는 남긴다.
+`overlay_file` override는 `docker/bbtg-overlay/<tid>/`(프로브는 `PROBE-<nonce>-<n>`)를 만든다. 누수 검사는 이 디렉터리와 `leak:true` 기록을 함께 본다. 테스트가 `finally`에서 `removeOverlay`를 못 불렀으면 정리하고 exit 4로 보고한다. 정리는 이 RUN_ID의 per-tid 디렉터리만 지우고 루트 `docker/bbtg-overlay/`는 남긴다. `PROBE-*` 잔존은 프로브 소유라 지우지 않고 보고만 한다(exit 4) — 확인 뒤 직접 지운다.

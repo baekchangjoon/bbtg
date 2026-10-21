@@ -5,7 +5,7 @@
 → 실행별 exec 머지 → 리포트 → 누수 검사. coverage_tools 의 함수를 재사용한다 (복제 금지).
 """
 from __future__ import annotations
-import argparse, atexit, json, os, re, secrets, shutil, stat, sys
+import argparse, atexit, fnmatch, json, os, re, secrets, shutil, stat, sys
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -16,7 +16,7 @@ from common_lib.coverage_tools import (  # noqa: E402
     EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK, _ACTIVE, DRAIN_TIMEOUT, RUN_ID_RE,
     normalize_project_name, valid_run_id, parallelism_props, tag_props, package_command, prepare_run_dir, run_exec_files,
     tail_lines, kill_process_group, drain_after_kill, run_test_process, build_batch_sys_props, leak_check,
-    install_signal_cleanup, write_run_record, summarize_runs, merge_exec, run_step, validate_jvm_props, register_secrets, SECRET_KEY_RX)
+    install_signal_cleanup, write_run_record, summarize_runs, merge_exec, run_step, validate_jvm_props, register_secrets, secret_literals, SECRET_KEY_RX)
 from common_lib import config_sources, forms  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, artifact_sha256  # noqa: E402
 from common_lib.shared_sut import compose_config  # noqa: E402
@@ -24,6 +24,9 @@ from common_lib.shared_sut import compose_config  # noqa: E402
 LAUNCH_TAIL_LINES = 200                       # spec §4.2: 실행 기록 stdout_tail 은 200줄
 
 WIREMOCK_TID = "http://wiremock:8080/t/${TID}"
+
+# 비밀이 든 값은 호스트 argv 대신 테스트 프로세스 env 로 (spec §18 E-20) — BatchLauncher 는 같은 이름의 -Dtest.batch.* 가 없으면 이 env 를 읽는다
+ENV_JVM_PROPS, ENV_OVERLAY_FILES, ENV_SECRET_VALUES = "BBTG_BATCH_JVM_PROPS", "BBTG_BATCH_OVERLAY_FILES", "BBTG_BATCH_SECRET_VALUES"
 
 
 def load_runtime(project_dir: Path) -> dict:
@@ -47,6 +50,42 @@ def nonboot_maps(project_dir: Path) -> list:
         if m.get("kind") == "batch_job" and m.get("runtime") in ("spring", "plain") and m.get("generation") != "unsupported":
             out.append(m)
     return out
+
+
+def is_nonboot(project_dir: Path) -> bool:
+    """비 Boot(F2) 실행 경로를 탈지 — runtime.json runtime ∈ {spring, plain} 이거나 비 Boot batch-map 이 있다."""
+    return load_runtime(project_dir).get("runtime") in ("spring", "plain") or bool(nonboot_maps(project_dir))
+
+
+def _test_class_name(map_name: str) -> str:
+    return map_name[:1].upper() + map_name[1:] + "BatchBlackBoxTest"
+
+
+def unsupported_test_errors(project_dir: Path, test_classes: str) -> list:
+    """선택한 테스트 클래스가 generation: unsupported 인 batch_job batch-map 의 테스트(<Name>BatchBlackBoxTest)이면 오류 (최종 리뷰 후속 2, spec §18 E-21).
+    선택은 --test-classes(쉼표, FQN·패턴·#메서드 허용), 비면 src/test/java 아래 파일 이름."""
+    d = project_dir / ".bbtg/artifacts/batch-map"
+    bad = []
+    for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
+        if f.name == "index.json":
+            continue
+        try:
+            m = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(m, dict) and m.get("kind") == "batch_job" and m.get("generation") == "unsupported" and m.get("name"):
+            bad.append(m)
+    if not bad:
+        return []
+    sels = [x.strip().split("#", 1)[0] for x in (test_classes or "").split(",") if x.strip()]
+    if sels:
+        chosen = lambda cls: any(fnmatch.fnmatchcase(cls, sel.rsplit(".", 1)[-1]) or fnmatch.fnmatchcase(cls, sel) for sel in sels)
+    else:
+        present = {q.stem for q in (project_dir / "src/test/java").rglob("*BatchBlackBoxTest.java")} if (project_dir / "src/test/java").is_dir() else set()
+        chosen = lambda cls: cls in present
+    return ["%s: batch-map %s 이 generation: unsupported 입니다(%s) — 이 테스트는 실행하지 않습니다(override 없이 원래 설정으로 돈다)"
+            % (_test_class_name(m["name"]), m["name"], "; ".join(m.get("generation_reasons") or []) or "사유 없음")
+            for m in bad if chosen(_test_class_name(m["name"]))]
 
 
 def corrupt_maps(project_dir: Path) -> list:
@@ -137,11 +176,16 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
     if any((m.get("probe") or {}).get("required") for m in maps):
         pf = project_dir / PROBE_JSON
         try:
-            ok = isinstance(json.loads(pf.read_text(encoding="utf-8")), dict) if pf.is_file() else False
+            pdata = json.loads(pf.read_text(encoding="utf-8")) if pf.is_file() else None
         except (OSError, ValueError):
-            ok = False
-        if not ok:
+            pdata = None
+        if not isinstance(pdata, dict):
             errs.append("forms-probe.json 이 없거나 깨졌습니다(probe.required 인 batch-map 이 있음) — run-batch-job --probe-forms 를 먼저 실행하세요")
+        else:                                                 # batch-map 의 verified 만 믿지 않는다 — 프로브가 뒤에 미검증으로 바꿨을 수 있다 (F-2)
+            entries = pdata.get("entries") if isinstance(pdata.get("entries"), dict) else {}
+            errs += ["%s: forms-probe.json entries[%s].verified != true — run-batch-job --probe-forms 결과를 확인하고 inspect-batch --job %s 를 다시 실행하세요"
+                     % (m.get("name"), m.get("name"), m.get("name"))
+                     for m in maps if (m.get("probe") or {}).get("required") and (entries.get(m.get("name")) or {}).get("verified") is not True]
     stale = probe_stale(project_dir)
     if stale:
         errs.append(stale)
@@ -154,12 +198,14 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
     return errs
 
 
-def forms_sys_props(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list) -> tuple:
-    """비 Boot(F2) 실행용 sys props → (props, errors). Boot 프로젝트면 ([], []). 비밀 마스킹 등록(role + 값 + 키 패턴, spec §18)도 여기서 한다."""
+def forms_config(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list) -> dict:
+    """비 Boot(F2) 실행 설정 → {"props": argv 용 -D(비밀 없음), "env": 테스트 프로세스 env(비밀이 든 JSON), "jvm": {키: 값(${TID} 그대로)},
+    "files": {overlay 파일: 내용}, "errors": [...]}. Boot 프로젝트면 모두 비어 있다. 비밀 마스킹 등록(role + 값 + 키 패턴, spec §18)도 여기서 한다."""
     register_secrets((), ())                                  # 이전 호출의 등록을 비운다
+    out = {"props": [], "env": {}, "jvm": {}, "files": {}, "errors": []}
     runtime, maps = load_runtime(project_dir), nonboot_maps(project_dir)
     if runtime.get("runtime") not in ("spring", "plain") and not maps:
-        return [], []
+        return out
     extra, errs = {}, []
     for item in jvm_prop_args or []:
         k, sep, v = item.partition("=")
@@ -173,25 +219,55 @@ def forms_sys_props(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: l
     secret_keys = {o["key"] for m in maps for o in m.get("overrides") or []
                    if o.get("key") and (o.get("role") == "db_password" or SECRET_KEY_RX.search(str(o.get("role") or "")) or SECRET_KEY_RX.search(o["key"]))}
     secret_keys |= {k for k in extra if SECRET_KEY_RX.search(k)}
-    secret_values = {str(values["db_password"])} if values.get("db_password") else set()
-    secret_values |= {v for k, v in extra.items() if k in secret_keys and v}
+    secret_values = secret_literals(([values["db_password"]] if values.get("db_password") else []) + [v for k, v in extra.items() if k in secret_keys and v])
     register_secrets(secret_keys, secret_values)
     props = jvm_props_for(maps, values, extra)
     errs += validate_jvm_props(props, "T%sAAAA0001" % run_id, secret_keys)
-    out = ["-Dtest.batch.jvm-props=%s" % json.dumps(props, ensure_ascii=False, sort_keys=True, separators=(",", ":"))]
-    if secret_keys:
-        out.append("-Dtest.batch.secret-keys=%s" % json.dumps(sorted(secret_keys), ensure_ascii=False, separators=(",", ":")))
+    out["jvm"] = props
+    out["env"][ENV_JVM_PROPS] = json.dumps(props, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    if secret_keys:                                           # 키 이름만 — argv 에 남아도 된다
+        out["props"].append("-Dtest.batch.secret-keys=%s" % json.dumps(sorted(secret_keys), ensure_ascii=False, separators=(",", ":")))
     if secret_values:
-        out.append("-Dtest.batch.secret-values=%s" % json.dumps(sorted(secret_values), ensure_ascii=False, separators=(",", ":")))
+        out["env"][ENV_SECRET_VALUES] = json.dumps(sorted(secret_values), ensure_ascii=False, separators=(",", ":"))
     try:
         files = overlay_files_for(maps, values, project_dir) if not errs else {}
     except ValueError as exc:                                 # override_unverified: 원본 리소스 없음 → 사전 검사 실패(exit 3) — 일부 키만 든 overlay 로 원본을 가리지 않는다
         errs.append(str(exc))
         files = {}
     if files:
-        out += ["-Dtest.batch.overlay-dir=%s" % (cdir / "bbtg-overlay"),
-                "-Dtest.batch.overlay-files=%s" % json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":"))]
-    return out, errs
+        out["files"] = files
+        out["props"].append("-Dtest.batch.overlay-dir=%s" % (cdir / "bbtg-overlay"))
+        out["env"][ENV_OVERLAY_FILES] = json.dumps(files, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    out["errors"] = errs
+    return out
+
+
+def forms_sys_props(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list) -> tuple:
+    """비 Boot(F2) 테스트 실행용 → (argv sys props, env, errors). Boot 프로젝트면 ([], {}, []). 테스트 DB 비밀번호는 env 에만 있다 (spec §18 E-20)."""
+    c = forms_config(project_dir, cdir, run_id, jvm_prop_args)
+    return c["props"], c["env"], c["errors"]
+
+
+LAUNCH_TID_SEQ = "LNCH0001"                                    # --launch 의 tid = T<run><LNCH0001> — _tid_rx 모양이라 sweep_overlays 가 지운다
+
+
+def launch_tool_options(jvm: dict, tid: str) -> str:
+    """BatchLauncher.jvmProps 와 같은 JAVA_TOOL_OPTIONS 값 (키 정렬, ${TID} 치환) — --launch 는 JaCoCo 를 붙이지 않는다."""
+    return " ".join("-D%s=%s" % (k, str(v).replace("${TID}", tid)) for k, v in sorted(jvm.items()))
+
+
+def write_launch_overlay(cdir: Path, tid: str, files: dict):
+    """BatchLauncher.writeOverlay 와 같은 규칙으로 <compose dir>/bbtg-overlay/<tid>/ 에 쓴다 (${TID} 치환, 디렉터리 밖 경로 거부). 파일이 없으면 None."""
+    if not files:
+        return None
+    d = (cdir / "bbtg-overlay" / tid).resolve()
+    for rel, content in files.items():
+        target = (d / rel).resolve()
+        if d not in target.parents:
+            raise ValueError("overlay 경로가 디렉터리 밖: %s" % rel)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(str(content).replace("${TID}", tid), encoding="utf-8")
+    return d
 
 
 def _tid_rx(run_id: str):
@@ -280,9 +356,31 @@ def main():
     base = compose_cmd(a.docker_compose, project_name)
     run_dir = prepare_run_dir(project_dir / ".bbtg/artifacts/batch-runs" / run_id, a.launch)
     if a.launch:
-        cmd = base + ["run", "--rm", "--name", "bbtg-%s-launch" % run_id, "--label", "bbtg.run=" + run_id, "batch"] + a.launch_args
+        lenv, extra = {}, []
+        if is_nonboot(project_dir):                                    # 비 Boot(F2): 테스트 경로와 같은 사전 검사·주입 — 원래 설정(원래 DB·외부 URL)으로 뜨지 않게 (F-1)
+            lcfg = forms_config(project_dir, cdir, run_id, a.jvm_prop)
+            lerrs = forms_precheck(project_dir, compose_path, detect_build_system(project_dir)) + lcfg["errors"]
+            if lerrs:
+                for e in lerrs:
+                    print("❌ %s" % e)
+                sys.exit(EXIT_PRECHECK)
+            ltid = "T%s%s" % (run_id, LAUNCH_TID_SEQ)
+            lenv = {"JAVA_TOOL_OPTIONS": launch_tool_options(lcfg["jvm"], ltid)}
+            extra = ["-e", "JAVA_TOOL_OPTIONS"]                         # 이름만 — 값(테스트 DB 비밀번호 포함)은 env 로 (E-20)
+            try:
+                lov = write_launch_overlay(cdir, ltid, lcfg["files"])
+            except (OSError, ValueError) as exc:
+                sweep_overlays(cdir, run_id)
+                print("❌ overlay 준비 실패: %s" % redact_text(str(exc)))
+                sys.exit(EXIT_PRECHECK)
+            if lov is not None:
+                extra += ["-v", "%s:/bbtg-overlay:ro" % lov]
+        cmd = base + ["run", "--rm", "--name", "bbtg-%s-launch" % run_id, "--label", "bbtg.run=" + run_id] + extra + ["batch"] + a.launch_args
         t0 = datetime.now(timezone.utc).isoformat()
-        rc, out, err, timed_out, _leaked = run_test_process(cmd, project_dir, a.test_timeout, run_id)
+        try:
+            rc, out, err, timed_out, _leaked = run_test_process(cmd, project_dir, a.test_timeout, run_id, env=lenv or None)
+        finally:
+            sweep_overlays(cdir, run_id)                                 # overlay 에는 테스트 DB 비밀번호가 있다 — 모든 종료 경로에서 지운다
         tail = tail_lines(out, LAUNCH_TAIL_LINES)
         write_run_record(run_dir, "launch", a.launch_args, -1 if timed_out else rc, t0, datetime.now(timezone.utc).isoformat(), tail, 0, "bbtg-%s-launch" % run_id)
         print(redact_text(tail))
@@ -308,6 +406,7 @@ def main():
     # 비용이 큰 단계(compose up/package/build) 전에 검증 — Gradle --include-tags 거부, 테스트 선택 오류는 여기서 fail-fast
     scan = load_test_assets_scan(project_dir)
     invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
+    invocation["errors"] = list(invocation["errors"]) + unsupported_test_errors(project_dir, a.test_classes)
     if invocation["errors"]:
         for e in invocation["errors"]:
             print("❌ %s" % e)
@@ -317,7 +416,7 @@ def main():
         + ["-Dtest.batch.run-dir=%s" % (project_dir / ".bbtg/artifacts/batch-runs" / run_id), "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + tag_props(a.include_tags, build)
     ferrs = forms_precheck(project_dir, compose_path, build)           # --probe-forms 분기는 이보다 앞(install_signal_cleanup 보다도 앞)에서 끝난다(Task 12, #7)
-    fprops, ferrs2 = forms_sys_props(project_dir, cdir, run_id, a.jvm_prop)
+    fprops, fenv, ferrs2 = forms_sys_props(project_dir, cdir, run_id, a.jvm_prop)
     ferrs += ferrs2
     if ferrs:
         for e in ferrs:
@@ -336,7 +435,7 @@ def main():
     run_step(base + ["build", "batch"], project_dir, "batch 이미지 빌드")
     cmd = build_test_command(project_dir, invocation, a.test_classes, props)
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
-    rc, out, err, timed_out, leaked_on_timeout = run_test_process(cmd, project_dir, a.test_timeout, run_id)
+    rc, out, err, timed_out, leaked_on_timeout = run_test_process(cmd, project_dir, a.test_timeout, run_id, env=fenv or None)   # 비밀이 든 값은 env 로 (E-20)
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:
         print("❌ 테스트 타임아웃 (%ds) — 프로세스 그룹 종료, bbtg.run=%s 컨테이너 %d개 정리" % (a.test_timeout, run_id, len(leaked_on_timeout)))
@@ -367,7 +466,10 @@ def main():
     ov_left, ov_failed = sweep_overlays(cdir, run_id)                                          # 정리 먼저(잔존 overlay 에는 테스트 DB 비밀번호가 있다), 그다음 보고
     rec_left = record_leaks(run_dir)
     if ov_left or rec_left:
-        print("❌ 누수 검출: overlay 디렉터리 %s(정리함, 지우지 못한 것 %s), leak 기록 %s — 테스트의 finally/@AfterEach 에서 BatchLauncher.removeOverlay 를 확인하세요" % (ov_left, ov_failed, rec_left))
+        probe_left = [x for x in ov_left if Path(x).name.startswith("PROBE-")]                # 프로브 소유 — 지우지 않고 보고만 한다 (F15)
+        tid_left = [x for x in ov_left if x not in probe_left]
+        print("❌ 누수 검출: overlay 디렉터리 %s(정리함, 지우지 못한 것 %s), 프로브 overlay %s(보고만 함(지우지 않음) — run-batch-job --probe-forms 소유, 확인 뒤 직접 지우세요), leak 기록 %s"
+              " — 테스트의 finally/@AfterEach 에서 BatchLauncher.removeOverlay 를 확인하세요" % (tid_left, ov_failed, probe_left, rec_left))
         exit_code = EXIT_LEAK if exit_code == EXIT_OK else exit_code
     leaked = leak_check(run_id)
     if leaked:

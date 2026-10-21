@@ -418,15 +418,18 @@ def case_f2(ws):
     log(["REQ-541a", "REQ-525c"], "E2E-F2", "all WireMock requests under /t/<tid>/",
         verdict([] if urls and all(u.startswith("/t/T" + RUN_ID) for u in urls) else ["urls=%s" % urls[:5]]))
     # JVM 옵션 위치(REQ-523a): BatchLauncher 가 실제로 조립한 명령을 본다 — run-batch-job.forms_sys_props 가 만든 sys props 그대로 dry-run
-    fprops, ferrs = load_rbj().forms_sys_props(ws, ws / "docker", RUN_ID, [])
+    fprops, fenv, ferrs = load_rbj().forms_sys_props(ws, ws / "docker", RUN_ID, [])     # 비밀이 든 값은 env 로 (spec §18 E-20)
     dtid = "T%sDRY1" % RUN_ID
     dry = sh([java_bin()] + fprops + ["-Dtest.run.id=" + RUN_ID, "-cp", ws / "target" / "test-classes", "com.example.plain.blackbox.BatchLauncher",
-              "--dry-run", dtid, PL + "SettleMain", "settle", "bbtg.tid=" + dtid], ws, timeout=120)
+              "--dry-run", dtid, PL + "SettleMain", "settle", "bbtg.tid=" + dtid], ws, timeout=120, env=fenv)
     toks = [t for t in dry.stdout.split("\n") if t]
-    jto = next((t for t in toks if t.startswith("JAVA_TOOL_OPTIONS=")), "")
-    after = toks[toks.index("batch") + 1:] if "batch" in toks else []
-    ok_cmd = not ferrs and "-Dbatch.db.url=jdbc:mysql://db:3306/" in jto and after == [PL + "SettleMain", "settle", "bbtg.tid=" + dtid] and not any(x.startswith("-D") for x in after)
-    log(["REQ-523a"], "E2E-F2", "BatchLauncher-built command: -D only inside JAVA_TOOL_OPTIONS, app args = main + job + bbtg.tid",
+    jto = next((t for t in toks if t.startswith("ENV JAVA_TOOL_OPTIONS=")), "")     # dry-run: env 줄(마스킹) 먼저, 그다음 argv 토큰
+    argv = [t for t in toks if not t.startswith("ENV ")]
+    after = argv[argv.index("batch") + 1:] if "batch" in argv else []
+    ok_cmd = (not ferrs and "-Dbatch.db.url=jdbc:mysql://db:3306/" in jto and after == [PL + "SettleMain", "settle", "bbtg.tid=" + dtid]
+              and not any("-D" in x for x in argv) and "-e" in argv and argv[argv.index("-e") + 1] == "JAVA_TOOL_OPTIONS"
+              and PLAIN_DB[2] not in dry.stdout + " ".join(str(x) for x in fprops))
+    log(["REQ-523a"], "E2E-F2", "BatchLauncher-built command: -D only in JAVA_TOOL_OPTIONS env (argv has -e JAVA_TOOL_OPTIONS name only, no DB password), app args = main + job + bbtg.tid",
         verdict([] if ok_cmd else ["errs=%s jto_has_db=%s after=%s rc=%s %s" % (ferrs, "-Dbatch.db.url=" in jto, after, dry.returncode, dry.stderr[-300:])]))
     net = subprocess.run(["docker", "network", "inspect", "-f", "{{.Internal}}", PROJECT["f2"] + "_bbtg-sandbox"], capture_output=True, text=True, timeout=60)
     def tcp(target):                                  # DNS 가 아니라 TCP 연결을 본다 (G-I3) — 1 = 연결 실패, 124 = 5초 시한, 0 = 연결됨
