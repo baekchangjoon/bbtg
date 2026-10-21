@@ -29,6 +29,8 @@ INSERT INTO ORDERS (ORDER_ID, CUST_ID) VALUES ('${ORDER_ID}', '${CUST_ID}');
 INSERT INTO CUSTOMER (CUST_ID, CUST_NM) VALUES ('TEST_001', 'TestUser');
 ```
 
+> **batch·scheduled 프로필은 따옴표 없이 쓴다.** 위 예시의 `'${KEY}'`(문자열 치환)는 http 파이프라인 형식이다. batch·scheduled 테스트(`Db.execute`·`SchemaDb.executeFile`)는 `${KEY}`를 PreparedStatement `?`로 **바인딩**하므로 작은따옴표 안에 두면 `'?'` 리터럴이 되어 값이 들어가지 않는다. 그래서 `VALUES (${ORDER_ID}, ${CUST_ID})`처럼 따옴표 없이 쓰고, 값 일부만 바꿀 때는 `CONCAT('P', ${TID})`처럼 쓴다. `check-test-code`의 `[SQL1]` 규칙이 이 위반을 잡는다(spec 4a §18 E-18).
+
 **플레이스홀더 네이밍 규칙**:
 - PK 컬럼명을 그대로 사용: `${CUST_ID}`, `${ORDER_ID}`, `${SUB_ID}`
 - FK 참조 시 부모의 플레이스홀더를 그대로 사용: `VALUES ('${ORDER_ID}', '${CUST_ID}')`

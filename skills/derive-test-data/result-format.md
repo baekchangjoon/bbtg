@@ -145,6 +145,8 @@ DB 연산 요약:
 
 ## 4. 셋업 SQL
 
+> **batch·scheduled 프로필은 따옴표 없이 쓴다.** 아래 예시의 `'${KEY}'`(문자열 치환)는 http 파이프라인 형식이다. batch·scheduled 테스트(`Db.execute`·`SchemaDb.executeFile`)는 `${KEY}`를 PreparedStatement `?`로 **바인딩**하므로 작은따옴표 안에 두면 `'?'` 리터럴이 되어 값이 들어가지 않는다. 그래서 `VALUES (${ORDER_ID}, ${CUST_ID})`처럼 따옴표 없이 쓰고, 값 일부만 바꿀 때는 `CONCAT('P', ${TID})`처럼 쓴다. `check-test-code`의 `[SQL1]` 규칙이 이 위반을 잡는다(spec 4a §18 E-18).
+
 ```sql
 -- ================================================================
 -- API 테스트 데이터 셋업
