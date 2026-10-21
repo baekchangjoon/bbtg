@@ -759,3 +759,27 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), Z = Gemini 슬롯(agy 10분 �
 | spec 위치 | 원문 | 정정 |
 |---|---|---|
 | §10.3 check-test-code 규칙 | `[R-F1]`·`[R-F2]` | `[SQL1]`을 더한다. batch·scheduled 프로필에서 `--sql-dir`의 `*.sql`과 테스트 소스 Java 문자열 리터럴 안의 `${KEY}`가 작은따옴표 문자열 안에 있으면 위반이다(`Db.execute`·`SchemaDb.executeFile`이 `${KEY}`를 PreparedStatement `?`로 바인딩하므로 따옴표 안의 `?`는 리터럴이 된다). 주석은 보지 않고, http 프로필은 대상이 아니다. 고정 예제 `examples/forms/{f2,f6a}`의 SQL은 위반 0이다. 요구사항명세에 REQ-552(c)(단계 4a)로 역전파했고, selftest 이름은 `REQ-552c: SQL1 …`이다. |
+
+### E-19. 런타임 동점 해소: Boot 우선 (최종 리뷰 후속 9, 요구사항 역전파 REQ-501d)
+
+| spec 위치 | 원문 | 정정 |
+|---|---|---|
+| §4.2 판정 규칙(동점 → `runtime_unknown:`) | 최고 점수가 둘 이상이면 `runtime_unknown:` | 동점 후보에 `boot3`이 있고 Boot 기동(`SpringApplication.run`·`new SpringApplicationBuilder(…)`·`new SpringApplication(…)`)을 하는 `main`이 있으며 그 `main` 본문이 비 Boot 컨텍스트(`new AnnotationConfigApplicationContext`·`ClassPathXmlApplicationContext`·`GenericXmlApplicationContext`·`GenericApplicationContext`)를 만들지 않으면 앱은 `boot`(`boot3`)다. Boot를 기동하지 않는 다른 `main`마다 `runtime_evidence.reasons`에 `warning: auxiliary non-Boot main <FQN> ignored for runtime (Boot main <FQN> wins)`을 남긴다. 한 `main`이 Boot와 비 Boot로 분기하면 우선하지 않고 기존 동점 규칙(`runtime_unknown:`)을 따른다. 근거: 보조 도구 `main` 하나로 기존 1·2단계 Boot 진입점 전체가 unsupported가 되던 회귀 위험. 구현은 `runtime_adapters.registry.classify`. fixture `tests/forms-static/runtime-conflict`는 분기 `main` 하나(`BootMain`)로 바꿔 진짜 충돌로 남겼다(E2E-F1·하네스·selftest 기대값 불변). |
+| §4.2 `scan_resident` 호출 | — | Boot 앱의 inspect(`--list`, `--job`·`--runner`·`--scheduled`·`--quartz`)에서 `detect_resident.scan_resident`가 예외를 내면 경고(`--list`의 `warnings`, stderr)를 남기고 상주 루프 없음으로 본다(최종 리뷰 후속 10). |
+
+### E-20. 비밀 전달·마스킹 (최종 리뷰 후속 5·6·15, E-16 보강)
+
+| spec 위치 | 원문 | 정정 |
+|---|---|---|
+| §9.2 sys props 전달 | `run-batch-job`이 `-Dtest.batch.jvm-props`·`-Dtest.batch.overlay-files`·`-Dtest.batch.secret-values`를 테스트 명령(mvn) argv로 넘기고, `BatchLauncher`가 `docker compose run -e JAVA_TOOL_OPTIONS=<값>`을 조립한다 | 테스트 DB 비밀번호가 호스트 argv에 실리지 않게 세 값은 **환경 변수**로만 넘긴다: `BBTG_BATCH_JVM_PROPS`, `BBTG_BATCH_OVERLAY_FILES`, `BBTG_BATCH_SECRET_VALUES`(테스트 프로세스 env → surefire 포크 JVM이 상속). `BatchLauncher`는 같은 이름의 `-Dtest.batch.*` sys prop이 없을 때 이 env를 읽는다. compose 호출은 `-e JAVA_TOOL_OPTIONS`(이름만)이고 값은 자식 프로세스 env다(프로브와 같은 방식). `--dry-run`은 `ENV JAVA_TOOL_OPTIONS=<값>` 줄을 argv 토큰보다 먼저 출력하며 그 값은 `redact`(비밀 리터럴·키 패턴·`test.batch.secret-keys`)로 가린다. `-Dtest.batch.secret-keys`(키 이름만)·`-Dtest.batch.overlay-dir`는 argv에 남는다. E2E-F2의 dry-run 단언은 "argv에 `-D` 없음, `-e JAVA_TOOL_OPTIONS` 이름만, ENV 줄에 `-D`"로 읽는다. |
+| E-16 (1) 키 이름 패턴 | URL 쿼리·로그의 맨 `key=` 마스킹(`_SECRET_QUERY`)은 password/passwd/pwd/secret/token | `credential`을 더해 `_SECRET_WORDS`와 같은 6개로 맞춘다. |
+| E-16 (3) 값 리터럴 마스킹 | `container_db.password` 리터럴은 어디서든 가린다 | **4자 미만** 리터럴은 값 마스킹에서 뺀다(1~3자 값을 출력 전체에서 치환하면 로그가 훼손된다). 규칙은 `coverage_tools.secret_literals` 한 곳이며 `register_secrets`(Python 출력)와 `BBTG_BATCH_SECRET_VALUES`(Java `BatchLauncher.redact`)가 모두 이 함수를 거친 목록만 쓴다. 짧은 값은 키 패턴·role 마스킹으로만 가려진다. |
+| §11 overlay 누수 보고 | — | `run-batch-job`의 누수 보고는 이 RUN_ID의 per-tid overlay(정리함)와 `PROBE-*`(보고만 함 — 지우지 않음, `--probe-forms` 소유)를 나눠 쓴다. `PROBE-*` 잔존도 exit 4다. |
+
+### E-21. 실행 사전 검사 보강 (최종 리뷰 F-1·F-2·후속 2)
+
+| spec 위치 | 원문 | 정정 |
+|---|---|---|
+| E-9 `forms_precheck` 범위 | 테스트 실행 경로만 | `run-batch-job --launch`도 비 Boot(runtime.json `runtime ∈ {spring, plain}` 또는 비 Boot batch-map 존재)이면 `docker compose run` 전에 `forms_precheck`와 sys props 사전 검사를 거치고, 실패면 exit 3이다. 통과하면 테스트 경로와 같은 규칙으로 `JAVA_TOOL_OPTIONS`(jvm-props, `${TID}` 치환)를 env로 넘기고 overlay 파일을 `<compose dir>/bbtg-overlay/T<run>LNCH0001/`에 써서 `-v …:/bbtg-overlay:ro`로 붙인 뒤 모든 종료 경로에서 지운다. Boot 프로젝트의 `--launch`는 그대로다. |
+| E-9 `probe.verified` 검사 | batch-map `probe.verified != true`면 거부 | 그에 더해 `probe.required`인 batch-map마다 `forms-probe.json`의 `entries[<name>].verified is true`를 요구한다(항목이 없거나 false면 exit 3). 프로브가 미검증으로 바꾼 뒤 inspect를 다시 돌리지 않은 경우를 막는다. |
+| E-9 (추가) | — | 선택한 테스트 클래스(`--test-classes`, 패턴 포함. 비면 `src/test/java`의 파일)가 `generation: unsupported`인 `batch_job` batch-map의 테스트(`<Name>BatchBlackBoxTest`)이면 사유(`generation_reasons`)와 함께 exit 3이다. |

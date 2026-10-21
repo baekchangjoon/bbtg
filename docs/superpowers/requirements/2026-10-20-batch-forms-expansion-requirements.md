@@ -81,7 +81,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
   - (a) Given `@SpringBootApplication` 또는 Boot 플러그인이 있고 `main`이 `SpringApplication.run`을 호출하는 fixture, When `inspect-batch --list`, Then `runtime == "boot"`.
   - (b) Given Boot 없이 `main`이 `AnnotationConfigApplicationContext` 또는 `ClassPathXmlApplicationContext`를 띄우는 fixture, Then `runtime == "spring"`.
   - (c) Given Spring 의존성이 없는 fixture, Then `runtime == "plain"`이다. 진입점이 하나도 없으면 `--list`의 "진입점 없음" 메시지에 판정한 `runtime`을 표시한다(4a: `tests/forms-static/plain-java`).
-  - (d) Given 판정 근거가 충돌(Boot 의존성은 있으나 `main`이 `ClassPathXmlApplicationContext`를 띄움), Then `main`이 호출하는 기동 경로 기준으로 판정하고 근거를 `runtime_evidence`에 남긴다. `main`이 여러 경로로 분기하거나 리플렉션으로 컨텍스트를 만들어 정적으로 정할 수 없으면 `runtime_unknown:` 사유로 미지원 처리한다.
+  - (d) Given 판정 근거가 충돌(Boot 의존성은 있으나 `main`이 `ClassPathXmlApplicationContext`를 띄움), Then `main`이 호출하는 기동 경로 기준으로 판정하고 근거를 `runtime_evidence`에 남긴다. 어떤 `main`이 Boot 기동(`SpringApplication.run`·`new SpringApplicationBuilder(…)`·`new SpringApplication(…)`)만 하면 앱은 `boot`이고, 비 Boot 컨텍스트를 띄우는 보조 `main`은 동점 사유가 아니라 `runtime_evidence.reasons`의 `warning:` 근거로 남긴다. 한 `main`이 Boot와 비 Boot 기동으로 분기하거나 리플렉션으로 컨텍스트를 만들어 정적으로 정할 수 없으면 `runtime_unknown:` 사유로 미지원 처리한다(4a: `tests/forms-static/runtime-conflict`의 분기 `main`).
 - 검증 레벨: 하네스 + E2E-F1. 4a 하네스 대상은 `tests/spring-batch-plain`·`tests/springboot-resident`·`tests/forms-static`(정적 앱 11개)이고, 나머지 신규 fixture는 4b·4c가 만든다(부록 A).
 
 ### REQ-502 — 형태 코드 기록
@@ -405,7 +405,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 수용기준:
   - (a) Given 상주형 테스트, Then `check-test-code`가 정지(REQ-522)가 try-with-resources 자원으로 받거나 `finally`/teardown 경로의 `stop()`·`close()`로 실행되는지 검사하고, 둘 다 없으면 위반을 낸다.
   - (b) Given 즉시 실행·시계 이동·overlay 파일을 쓰는 테스트, Then 그 해제(원복·삭제)가 teardown에 있는지 검사하고, 없으면 위반을 낸다.
-  - (c) [4a] Given a generated test or setup SQL with a quoted placeholder(batch·scheduled 프로필의 `'${KEY}'`·`'…${KEY}…'`), Then check-test-code reports `[SQL1]`. 따옴표 없는 `${KEY}`·주석 안의 플레이스홀더·http 프로필은 위반이 아니다.
+  - (c) [4a] Given batch·scheduled 프로필의 생성된 테스트나 setup SQL에 작은따옴표로 감싼 플레이스홀더(`'${KEY}'`·`'…${KEY}…'`)가 있음, Then `check-test-code`가 `[SQL1]` 위반을 보고한다. 따옴표 없는 `${KEY}`·주석 안의 플레이스홀더·http 프로필은 위반이 아니다.
 - 검증 레벨: 하네스(check-test-code 양성·음성) + selftest(`REQ-552c`)
 
 ### REQ-553 — 실패 분류 일관성
@@ -715,4 +715,5 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), M = Gemini(`agy gemini-3.8-fla
 - **REQ-592 미완(🔴)**: 최종 회귀 게이트에서 `tests/e2e/listener/run_e2e.py --all`의 기능 단언 76건은 모두 PASS지만 `E2E-ALL` REQ-268 시간 상한(2400초)을 두 번 연속 넘었다(2473초, 2500초; 3b 완료 시 2326초). 상한은 올리지 않았다. E2E-L16이 하위 E2E(batch B8 등)를 통해 `run_selftests.py`를 다시 돌리며, 4a에서 selftest가 커진 것(전체 약 355초)이 원인으로 추정된다(케이스별 시간 기록이 없어 확인하지 못함). 상한 조정 또는 L16 축소는 판정 대상이다.
 - **누수 정리 결함 수정**(`bbe726a`): 최종 게이트 중 1차 E2E-B10(SIGINT 후 누수 0)이 간헐 실패(3회 중 1회, 수정 1차 뒤 5회 중 1회)했다. docker events 실측으로 compose `run --rm`이 지우는 중인 컨테이너에 대한 `docker rm -f` 실패를 확인했고, `coverage_tools.leak_check`가 rm 실패 시 라벨 범위 ps가 빌 때까지(최대 15초) 재확인하도록, `kill_process_group`이 그룹 전체 종료를 기다리도록 고쳤다(재현 selftest `REQ-045: D3b`·`D3c`, run-batch-job). 수정 뒤 B10 10/10 PASS. REQ-595 근거에 포함.
 - **Task 18 Fix round 1**(2026-10-21): 컨트롤러 판정으로 3a REQ-268(a) 상한을 2400 → 2700초로 개정하고(3a 명세 변경 이력), listener E2E에 케이스별 `[TIMING]` 줄을 더했다. 재실행 RUN_ID e4b7b0은 2503초로 상한 안이지만 E2E-L19 `REQ-232c`가 간헐 실패해 REQ-592는 🔴로 남는다.
+- **최종 리뷰 수정 웨이브**(2026-10-21): REQ-501 (d)에 Boot 우선 규칙을 더했다 — Boot 기동만 하는 `main`이 있으면 앱은 `boot`이고 보조 비 Boot `main`은 `warning:` 근거로만 남는다(최종 리뷰 후속 9, 그 전에는 보조 `main` 하나로 Boot 앱 전체가 `runtime_unknown:`이 됐다). 진짜 충돌(한 `main`이 Boot·비 Boot로 분기)은 여전히 `runtime_unknown:`이며 fixture `tests/forms-static/runtime-conflict`를 그 형태로 바꿨다. REQ-552 (c) 문장을 한국어로 고쳤다. 그 밖의 수정(REQ-ID 추가 없음, 기존 수용기준의 보강): `run-batch-job --launch`도 비 Boot 사전 검사(REQ-526d·525d), 사전 검사가 `forms-probe.json` `entries[<이름>].verified`도 요구(REQ-525d), `generation: unsupported` 테스트 클래스 실행 거부(REQ-503a), 테스트 DB 비밀번호를 호스트 argv 밖 env로·`credential` 쿼리 마스킹·4자 미만 리터럴 제외(REQ-523a), `PROBE-*` 누수 문구(REQ-595a), `scan_resident` 예외 방어(REQ-594). 근거 selftest 이름은 `(F-1)`·`(F-2)`·`(F2)`·`(F5)`·`(F6)`·`(F15)`·`(F9)`·`(F10)` 접미사가 붙은 `REQ-5xx` 항목이다. spec §18 정오표 E-19~E-21.
 - **Task 18 Fix round 2**(2026-10-21): 3a 결함(준비 게이트가 시한 뒤 끝난 조회의 '준비'를 성공으로 받음)을 재현 selftest 먼저 고쳤다(3a 명세 변경 이력). `listener --all` RUN_ID 669ef2 2524초 77/77 PASS → REQ-592 🟢, Coverage(4a) 34/34.
