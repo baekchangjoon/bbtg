@@ -68,6 +68,16 @@ DIAGNOSTICS = ("SlowListenerBarrierDiagnosticTest", "SlowRabbitBarrierDiagnostic
 RABBIT_PARALLEL = [INVENTORY] + [INVENTORY + "Copy%d" % i for i in (1, 2, 3)]
 
 
+TOTAL_LIMIT = 2700                                       # REQ-268(a) 총 소요 상한 (2026-10-21 개정 2400 → 2700, 3a 요구사항명세 변경 이력)
+TIMES = {}                                                # 진단용 단계별 소요(초) — 판정에 쓰지 않는다
+
+
+def timing(label, seconds):
+    """진단 전용 INFO 줄. RESULTS 에 넣지 않으므로 종료 코드·판정에 영향이 없다."""
+    TIMES[label] = TIMES.get(label, 0.0) + seconds
+    print("[TIMING] %s elapsed %.0fs" % (label, seconds), flush=True)
+
+
 def log(req_ids, case, msg, status):
     line = "%s: %s %s ... %s" % (",".join(req_ids), case, msg, status)
     print(line, flush=True)
@@ -852,10 +862,13 @@ class _Background:
 
     def start(self):
         def body():
+            t0 = time.time()
             try:
                 self.value = _non_docker_checks()
             except Exception as exc:  # noqa: BLE001
                 self.error = exc
+            finally:
+                timing("non-docker background (run_tests·run_selftests·compileall)", time.time() - t0)
         self.thread = threading.Thread(target=body, daemon=True)
         self.thread.start()
 
@@ -876,13 +889,19 @@ def case_l16(ws):   # REQ-238b, 257e, 267
         infra_down(ws)
         INFRA["up"] = False
     env = {k: v for k, v in os.environ.items() if k != "BBTG_E2E_RUN_ID"}      # 하위 E2E 는 자기 RUN_ID 를 쓴다 (내 컨테이너를 건드리지 않도록)
+    t0 = time.time()
     sched = subprocess.run([sys.executable, str(REPO / "tests/e2e/scheduled/run_e2e.py"), "--case", "E2E-S1", "--case", "E2E-S11", "--case", "E2E-S12"],
                            cwd=str(REPO), capture_output=True, text=True, timeout=3600, env=env)
+    timing("E2E-L16 sub: scheduled S1/S11/S12", time.time() - t0)
+    t0 = time.time()
     batch = subprocess.run([sys.executable, str(REPO / "tests/e2e/batch/run_e2e.py"), "--case", "E2E-B8", "--case", "docs_check"],
                            cwd=str(REPO), capture_output=True, text=True, timeout=3600, env=env)
+    timing("E2E-L16 sub: batch B8/docs_check", time.time() - t0)
     log(["REQ-238b", "REQ-257e"], "E2E-L16", "scheduled E2E S1/S11/S12 regression", "PASS" if sched.returncode == 0 else "FAIL rc=%s\n%s" % (sched.returncode, sched.stdout[-1500:]))
     log(["REQ-257e"], "E2E-L16", "batch E2E B8/docs_check with 1.6.0/90/21 expectations", "PASS" if batch.returncode == 0 else "FAIL rc=%s\n%s" % (batch.returncode, batch.stdout[-1500:]))
+    t0 = time.time()
     p1, p2, p3 = NON_DOCKER.result()                      # --all 시작 때 백그라운드로 돌린 비-Docker 회귀 (단독 실행이면 여기서 시작)
+    timing("E2E-L16 sub: wait for non-docker background", time.time() - t0)
     log(["REQ-267a"], "E2E-L16", "run_tests 90/90", "PASS" if p1.returncode == 0 and "90/90" in p1.stdout else "FAIL\n" + p1.stdout[-600:])
     log(["REQ-267b"], "E2E-L16", "run_selftests 21/21", "PASS" if p2.returncode == 0 and "21/21" in p2.stdout else "FAIL\n" + p2.stdout[-600:])
     log(["REQ-267c"], "E2E-L16", "compileall", "PASS" if p3.returncode == 0 else "FAIL\n" + (p3.stdout + p3.stderr)[-600:])
@@ -1001,24 +1020,32 @@ def main():
                 print("workspace:", ws, "RUN_ID:", RUN_ID, flush=True)
                 if any(c != "E2E-L1" for c in need_ws):
                     try:
+                        t0 = time.time()
                         infra_up(ws)
                         INFRA["up"] = True
+                        timing("infra up", time.time() - t0)
                     except RuntimeError as exc:
                         for c in need_ws:
                             if c != "E2E-L1":
                                 log(["REQ-231"], c, "compose infra up", "FAIL %s" % exc)
                         cases = [c for c in cases if c in NO_WORKSPACE or c == "E2E-L1"]
         for c in cases:
+            t0 = time.time()
             try:
                 CASES[c](ws)
             except Exception as exc:  # noqa: BLE001
                 log(["?"], c, "exception", "FAIL %s" % exc)
+            finally:
+                timing(c, time.time() - t0)
     finally:
         if ws is not None:                                   # docker 케이스를 실제로 돌렸을 때만 docker 를 부른다
+            t0 = time.time()
             teardown(ws, a.keep)
+            timing("teardown", time.time() - t0)
         elapsed = time.time() - START
+        print("[TIMING] summary (total %.0fs): %s" % (elapsed, ", ".join("%s %.0f" % (k, v) for k, v in TIMES.items())), flush=True)
         if a.all:
-            log(["REQ-268"], "E2E-ALL", "total elapsed %.0fs (limit 2400s)" % elapsed, "PASS" if elapsed <= 2400 else "FAIL")
+            log(["REQ-268"], "E2E-ALL", "total elapsed %.0fs (limit %ds)" % (elapsed, TOTAL_LIMIT), "PASS" if elapsed <= TOTAL_LIMIT else "FAIL")
         out = REPO / ".bbtg" / "artifacts" / "e2e"
         out.mkdir(parents=True, exist_ok=True)
         (out / ("listener-%s.json" % time.strftime("%Y%m%d-%H%M%S"))).write_text(json.dumps(RESULTS, ensure_ascii=False, indent=2))

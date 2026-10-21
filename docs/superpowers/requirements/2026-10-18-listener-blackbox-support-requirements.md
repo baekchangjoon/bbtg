@@ -597,7 +597,7 @@
 ### REQ-268 — E2E 소요 시간
 - 유형: Non-functional / 우선순위: Should
 - 수용기준:
-  - (a) `tests/e2e/listener/run_e2e.py --all` 소요 ≤ 2400초(고정 기준. 초과 시 이 REQ는 🟡로 남기고, 개정하려면 요구사항명세 변경 이력에 근거를 남긴다).
+  - (a) `tests/e2e/listener/run_e2e.py --all` 소요 ≤ 2700초(2026-10-21 개정, 이전 2400초 — 근거는 변경 이력. 초과 시 이 REQ는 🟡로 남기고, 개정하려면 요구사항명세 변경 이력에 근거를 남긴다). 실행은 케이스별 소요를 `[TIMING]` 줄과 끝의 요약으로 남긴다(진단 전용, 판정에 쓰지 않음).
 - 검증 레벨: E2E(전체 실행 시간)
 
 ### REQ-274 — PostgreSQL 분기
@@ -805,3 +805,4 @@ Claude Sonnet 19건(approved_with_conditions), GPT(kiro gpt-5.6-terra) 5건(appr
 - 2026-10-18 (Task 10): REQ-225a — `route()`를 `RabbitProbe.route`로 옮기고 `ListenerEnv`를 브로커 중립으로 만들었다. `ListenerEnv.awaitDb`를 추가했다.
 - 2026-10-18 (Task 12 Fix round 1): REQ-223a0·223e check 라벨을 명세와 일치시키고(selftest 라벨만 변경), E2E-L15 로그를 하위 기준(REQ-254a~c, 255a~b, 257a~d)별로 나눴다. 분모 불변.
 - 2026-10-18 (Task 12): 매트릭스 69/69 green 로 갱신(근거는 Coverage 줄). README KO/EN·plugin.json 1.4.0·ci.yml 주석을 갱신했고, 1·2차 E2E(B8·docs_check, S11·S12·docs_check)의 기대값을 1.4.0/60/19로 바꿨다. `commands/create.md` 라우팅 행에 '둘 다' 문구를 복원했다(2차 E2E-S11 유지). 2차 E2E 스크립트는 정적 케이스만 돌 때 teardown 스키마 누수 검사를 건너뛴다. 분모 불변.
+- 2026-10-21 (4차 4a Task 18 Fix round 1): REQ-268(a) 총 소요 상한을 2400초 → 2700초로 개정했다. 근거: 4a 최종 회귀 게이트에서 `run_e2e.py --all`이 2473초(RUN_ID dc0178)와 2500초(RUN_ID 89d8c2)로 두 번 연속 상한을 넘었고, 두 실행 모두 기능 단언 76건은 PASS였다(3b 완료 시 2326초). 늘어난 시간은 리스너 동작이 아니라 공유 회귀에서 왔다 — 4a에서 selftest가 커졌고(run-batch-job 67→204 check, `run_selftests.py` 전체 약 355초), E2E-L16이 다른 단계의 부분 집합(2차 S1·S11·S12, 1차 B8·docs_check — B8은 `run_tests.py`·`run_selftests.py`를 다시 돌린다)을 그 안에서 실행한다. 다음 초과를 진단할 수 있게 `run_e2e.py`에 케이스별 소요 `[TIMING]` 줄과 끝 요약을 더했다(단언 변경 없음). 분모 불변.

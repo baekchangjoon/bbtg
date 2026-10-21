@@ -14,7 +14,7 @@
 ## 실행
 
 ```bash
-python3 tests/e2e/listener/run_e2e.py --all                 # 전체 (상한 2400초, REQ-268)
+python3 tests/e2e/listener/run_e2e.py --all                 # 전체 (상한 2700초, REQ-268 — 2026-10-21 개정)
 python3 tests/e2e/listener/run_e2e.py --case E2E-L14        # 단일 케이스 (여러 번 지정 가능)
 python3 tests/e2e/listener/run_e2e.py --case docs_check     # README·plugin.json·ci.yml·지시서·라우팅 점검
 python3 tests/e2e/listener/run_e2e.py --all --keep          # 스크래치 저장소 보존
