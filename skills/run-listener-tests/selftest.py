@@ -314,6 +314,17 @@ check("REQ-232c: 조회마다 timeout 을 남은 시간으로 제한 (≤ 시한
       (bool(_ds) and max(_ds) <= 1, _dt < 3), (True, True))
 _dr, _dt, _ds = _gate_deadline_case(0.4, 1)              # 조회 0.4초 + 시한 1초 → 그 조회가 시한 안에 끝나면 이전과 같이 성공
 check("REQ-232a: 시한 안에서 확인된 준비는 이전과 같이 성공(소요 초 반환)", (isinstance(_dr, float), _dt < 1), (True, True))
+# Task 18 리뷰 minor 3: Rabbit consumers 조회도 남은 시간으로 제한 — 호출자가 timeout 을 받으면 넘기고, 못 받으면 기존처럼 부른다
+_rq_maps = [{"broker": "rabbitmq", "destination": {"name": "orders.q", "vhost": "/"}}]
+_rq_seen = []
+_rq_gate = rlt.Gate(["docker"], ".", "c", _rq_maps, lambda vhost, q, timeout=None: _rq_seen.append(timeout) or 1, 1)
+_rq_pend = _rq_gate.pending(3.5) if _rq_gate.queues else ["no queue parsed"]
+_rq_legacy = rlt.Gate(["docker"], ".", "c", _rq_maps, lambda vhost, q: 0, 1)
+check("REQ-232c: Gate.pending 은 rabbit_consumers 에 남은 시간 timeout 을 넘긴다 (지원하는 호출자만) — 받지 않는 호출자는 그대로",
+      (_rq_pend, _rq_seen, _rq_legacy.pending(2.0) if _rq_legacy.queues else None), ([], [3.5], ["queue orders.q (consumers=0)"]))
+check("REQ-232c: Mgmt.consumers·ctl_consumers 호출자는 timeout 키워드를 받는다",
+      ("timeout" in __import__("inspect").signature(rlt.Mgmt.consumers).parameters, "timeout" in __import__("inspect").signature(rlt.ctl_consumers(["docker"])).parameters),
+      (True, True))
 _dr, _dt, _ds = _gate_deadline_case(0.1, 1, ready=False)
 check("REQ-232c: 끝내 미준비 → 시한 초과 ProbeError (기존 경로 유지)", (isinstance(_dr, tuple), rlt.READY_GATE_MSG in str(_dr), "state=Empty" in str(_dr), _dt < 2.5), (True, True, True, True))
 

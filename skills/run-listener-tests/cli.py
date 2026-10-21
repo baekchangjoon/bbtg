@@ -15,7 +15,7 @@
 공용 함수는 common_lib.coverage_tools(1차)·common_lib.run_resources(2차·3a)에 있다 (복제 금지).
 """
 from __future__ import annotations
-import argparse, base64, json, os, re, secrets, shutil, signal, socket, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid, zipfile
+import argparse, base64, inspect, json, os, re, secrets, shutil, signal, socket, subprocess, sys, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid, zipfile
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from typing import NoReturn
@@ -175,9 +175,9 @@ class Mgmt:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8") or "null")
 
-    def consumers(self, vhost: str, queue: str):
+    def consumers(self, vhost: str, queue: str, timeout: float = 5.0):
         try:
-            data = self.get("/api/queues/%s/%s" % (urllib.parse.quote(vhost, safe=""), urllib.parse.quote(queue, safe="")))
+            data = self.get("/api/queues/%s/%s" % (urllib.parse.quote(vhost, safe=""), urllib.parse.quote(queue, safe="")), timeout=min(5.0, timeout))
         except (urllib.error.URLError, OSError, ValueError):
             return None
         return data.get("consumers") if isinstance(data, dict) else None
@@ -189,9 +189,9 @@ class Mgmt:
 
 def ctl_consumers(base: list):
     """rabbitmqctl 로 큐 consumers 를 읽는 함수 (호스트 포트가 없는 프로브 프로젝트용)."""
-    def _get(vhost, queue):
+    def _get(vhost, queue, timeout: float = 60):
         p = subprocess.run(rabbitmqctl(base, "-q", "list_queues", "-p", vhost, "--no-table-headers", "name", "consumers"),
-                           capture_output=True, text=True, timeout=60)
+                           capture_output=True, text=True, timeout=min(60, timeout))
         for line in (p.stdout or "").splitlines():
             parts = line.split()
             if len(parts) >= 2 and parts[0] == queue and parts[-1].isdigit():
@@ -266,10 +266,20 @@ class Gate:
             if not ok:
                 out.append("group %s (%s)" % (g, why))
         for (vhost, q) in self.queues:
-            n = self.rabbit_consumers(vhost, q)
+            n = self._consumers(vhost, q, timeout)
             if n is None or n < 1:
                 out.append("queue %s (consumers=%s)" % (q, n))
         return out
+
+    def _consumers(self, vhost: str, queue: str, timeout: float):
+        """rabbit_consumers 가 timeout 키워드를 받으면 이 바퀴의 남은 시간을 넘긴다 (Task 18 리뷰 minor 3) — 받지 않는 호출자는 기존처럼."""
+        try:
+            params = inspect.signature(self.rabbit_consumers).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "timeout" in params or any(x.kind == inspect.Parameter.VAR_KEYWORD for x in params.values()):
+            return self.rabbit_consumers(vhost, queue, timeout=timeout)
+        return self.rabbit_consumers(vhost, queue)
 
     def wait(self, timeout: float) -> float:
         """준비까지 걸린 초. 컨테이너 exited → 즉시 ProbeError(exit 3, REQ-232f), 시한 초과 → ProbeError(REQ-232c)."""
