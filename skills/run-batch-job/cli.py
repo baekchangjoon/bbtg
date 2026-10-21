@@ -224,6 +224,7 @@ def forms_config(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list
     props = jvm_props_for(maps, values, extra)
     errs += validate_jvm_props(props, "T%sAAAA0001" % run_id, secret_keys)
     out["jvm"] = props
+    out["props"].append("-Dtest.batch.forms=required")         # 비밀 아닌 표식 — BatchLauncher 가 env 미상속을 조용히 넘기지 않게 (재리뷰 N2, E-20)
     out["env"][ENV_JVM_PROPS] = json.dumps(props, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     if secret_keys:                                           # 키 이름만 — argv 에 남아도 된다
         out["props"].append("-Dtest.batch.secret-keys=%s" % json.dumps(sorted(secret_keys), ensure_ascii=False, separators=(",", ":")))

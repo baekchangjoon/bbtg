@@ -46,8 +46,22 @@ final class BatchLauncher {
     static String setting(String name, String def) {
         String v = System.getProperty(name);
         if (v != null) return v;
-        String env = System.getenv("BBTG_BATCH_" + name.substring(name.lastIndexOf('.') + 1).toUpperCase().replace('-', '_'));
+        String envName = "BBTG_BATCH_" + name.substring(name.lastIndexOf('.') + 1).toUpperCase().replace('-', '_');
+        String env = System.getenv(envName);
         return env != null ? env : def;
+    }
+
+    /** setting() 과 같지만, run-batch-job 이 비 Boot 주입을 했다는 표식(-Dtest.batch.forms=required)이 있는데 값이 없으면 fail closed —
+     *  테스트 JVM 이 env 를 상속하지 못해 jvm-props 가 조용히 {} 가 되면 앱이 원래 설정으로 뜬다 (재리뷰 N2, spec §18 E-20). */
+    static String requiredSetting(String name, String def) {
+        String v = setting(name, null);
+        if (v != null) return v;
+        if ("required".equals(System.getProperty("test.batch.forms"))) {
+            String envName = "BBTG_BATCH_" + name.substring(name.lastIndexOf('.') + 1).toUpperCase().replace('-', '_');
+            throw new IllegalStateException(envName + " 없음 — run-batch-job 이 env 로 넘긴 비 Boot 설정을 테스트 JVM 이 상속하지 못했다"
+                    + " (test.batch.forms=required). surefire excludedEnvironmentVariables·environmentVariables 설정이나 --test-cmd 가 env 를 지우지 않는지 확인하세요");
+        }
+        return def;
     }
 
     /** 자식 프로세스 env — JAVA_TOOL_OPTIONS 값은 argv 가 아니라 여기로 (compose 는 -e JAVA_TOOL_OPTIONS 이름만 받는다). */
@@ -181,7 +195,7 @@ final class BatchLauncher {
     /** test.batch.jvm-props → " -Dk=v…" (${TID} 치환 후 허용 문자 검사 — 밖이면 IllegalArgumentException, fail closed, spec §9.2). */
     static String jvmProps(String tid) {
         StringBuilder sb = new StringBuilder();
-        for (java.util.Map.Entry<String, String> e : parseJsonObject(setting("test.batch.jvm-props", "{}")).entrySet()) {
+        for (java.util.Map.Entry<String, String> e : parseJsonObject(requiredSetting("test.batch.jvm-props", "{}")).entrySet()) {
             String key = e.getKey(), value = e.getValue().replace("${TID}", tid);
             if (!JVM_KEY.matcher(key).matches()) throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 키 허용 문자 밖: " + key);
             if (!JVM_VALUE.matcher(value).matches())
@@ -201,7 +215,7 @@ final class BatchLauncher {
     static java.nio.file.Path writeOverlay(String tid, String file) throws IOException {
         java.nio.file.Path dir = overlayDir(tid);
         if (dir == null) throw new IllegalStateException("test.batch.overlay-dir 미설정 — run-batch-job 으로 실행하세요");
-        String content = parseJsonObject(setting("test.batch.overlay-files", "{}")).get(file);
+        String content = parseJsonObject(requiredSetting("test.batch.overlay-files", "{}")).get(file);
         if (content == null) throw new IllegalStateException("test.batch.overlay-files 에 " + file + " 없음");
         java.nio.file.Path target = dir.resolve(file).normalize();
         if (!target.startsWith(dir)) throw new IllegalArgumentException("overlay 경로가 디렉터리 밖: " + file);

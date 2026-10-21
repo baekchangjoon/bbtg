@@ -419,6 +419,25 @@ else:
     check("REQ-524a(F5): overlay-files 내용도 env(BBTG_BATCH_OVERLAY_FILES)에서 읽는다", (_w5.returncode, (_ov5 / "T14/a.properties").read_text(encoding="utf-8") if (_ov5 / "T14/a.properties").exists() else None),
           (0, "k=T14\n"))
     shutil.rmtree(_ov5, ignore_errors=True)
+    # 재리뷰 N2: 표식(-Dtest.batch.forms=required)이 있는데 테스트 JVM 이 BBTG_BATCH_* env 를 상속하지 못하면 조용히 {} 로 돌지 않는다
+    _clean = {k: v for k, v in os.environ.items() if not k.startswith("BBTG_BATCH_")}
+
+    def _jn2(props, env, *args):
+        return subprocess.run([JAVA] + ["-D%s=%s" % kv for kv in props.items()] + ["-cp", str(_cls), "BatchLauncher"] + list(args),
+                              capture_output=True, text=True, timeout=60, env=dict(_clean, **env))
+    _n2a = _jn2({"test.run.id": "R1", "test.batch.forms": "required"}, {}, "--dry-run", "T9", "x")
+    check("REQ-523a(N2): 표식 + BBTG_BATCH_JVM_PROPS 없음 → IllegalStateException(원인: env 미상속, surefire excludedEnvironmentVariables / --test-cmd 안내)",
+          (_n2a.returncode != 0, "IllegalStateException" in _n2a.stderr, "BBTG_BATCH_JVM_PROPS" in _n2a.stderr, "excludedEnvironmentVariables" in _n2a.stderr and "--test-cmd" in _n2a.stderr),
+          (True, True, True, True))
+    _n2b = _jn2({"test.run.id": "R1", "test.batch.forms": "required"}, {"BBTG_BATCH_JVM_PROPS": json.dumps({"a.b": "c"})}, "--dry-run", "T9", "x")
+    check("REQ-523a(N2): 표식 + env 있음 → 정상 조립", (_n2b.returncode, "ENV JAVA_TOOL_OPTIONS=-Da.b=c" in _n2b.stdout), (0, True))
+    _n2c = _jn2({"test.run.id": "R1"}, {}, "--dry-run", "T9", "x")
+    check("REQ-526c(N2): 표식 없음(Boot) + env 없음 → 기존처럼 jvm-props {} 로 정상", _n2c.returncode, 0)
+    _ov6 = Path(tempfile.mkdtemp())
+    _n2d = _jn2({"test.batch.forms": "required", "test.batch.overlay-dir": str(_ov6)}, {"BBTG_BATCH_JVM_PROPS": "{}"}, "--overlay", "T15", "a.properties")
+    check("REQ-524a(N2): 표식 + overlay 쓰기인데 BBTG_BATCH_OVERLAY_FILES 없음 → IllegalStateException(env 미상속 안내)",
+          (_n2d.returncode != 0, "IllegalStateException" in _n2d.stderr, "BBTG_BATCH_OVERLAY_FILES" in _n2d.stderr), (True, True, True))
+    shutil.rmtree(_ov6, ignore_errors=True)
     _sec_runs = Path(tempfile.mkdtemp())
     subprocess.run([JAVA, "-Dtest.batch.launch-argv=" + json.dumps([JAVA, "-cp", str(_cls), "SecretMain"]), "-Dtest.batch.run-dir=" + str(_sec_runs),
                     '-Dtest.batch.secret-values=["plainpw9"]', "-cp", str(_cls), "BatchLauncher", "--launch", "T6", "60", "--db.pass=plainpw9"], capture_output=True, text=True, timeout=60)
@@ -542,6 +561,7 @@ check("REQ-524a: overlay-dir = <compose dir>/bbtg-overlay", _fd.get("-Dtest.batc
 check("REQ-523a: --jvm-prop 허용 문자 밖 → 사전 검사 오류", rbj.forms_sys_props(_fp, _fp / "docker", "R1", ["x.y=has space"])[2], ["JAVA_TOOL_OPTIONS 값 허용 문자 밖: x.y=has space"])
 check("REQ-523a: 비밀 키 값은 오류 메시지에서 가린다", rbj.validate_jvm_props({"db.password": "a b"}, "T"), ["JAVA_TOOL_OPTIONS 값 허용 문자 밖: db.password=***"])
 check("REQ-526c: Boot 프로젝트(runtime.json·비 Boot batch-map 없음) → 추가 sys prop 없음", rbj.forms_sys_props(Path(tempfile.mkdtemp()), Path("/x"), "R1", []), ([], {}, []))
+check("REQ-523a(N2): 비 Boot 이면 argv 에 비밀 아닌 표식 -Dtest.batch.forms=required (env 상속 확인용)", "-Dtest.batch.forms=required" in _fprops, True)
 _cmd2 = ["mvn", "test", '-Dtest.batch.jvm-props={"batch.db.password":"p@ss%1","batch.db.url":"jdbc:mysql://db:3306/x"}',
          '-Dtest.batch.overlay-files={"legacy-db.properties":"legacy.db.password=s3cr3t\\n"}']
 _red = " ".join(rbj.redact_sys_props(_cmd2))
@@ -1255,8 +1275,8 @@ _fpj = _full_proj()
 _r, _l, _e = _main_env(_fpj, "--test-cmd", "%s %s" % (sys.executable, _lg / "log.py"), "--skip-package")
 _seen = json.loads((_lg / "seen.json").read_text(encoding="utf-8")) if (_lg / "seen.json").exists() else {"argv": [], "env": {}}
 check("REQ-523a(F5): 테스트 명령 argv 에 테스트 DB 비밀번호·jvm-props·overlay-files·secret-values 없음, env 로 전달",
-      (_r.returncode, any("plain_pass" in a for a in _seen["argv"]), any(a.startswith(("-Dtest.batch.jvm-props=", "-Dtest.batch.overlay-files=", "-Dtest.batch.secret-values="))
-                                                                       for a in _seen["argv"]),
+      (_r.returncode, any("plain_pass" in a for a in _seen["argv"]) or "-Dtest.batch.forms=required" not in _seen["argv"],
+       any(a.startswith(("-Dtest.batch.jvm-props=", "-Dtest.batch.overlay-files=", "-Dtest.batch.secret-values=")) for a in _seen["argv"]),
        "plain_pass" in _seen["env"].get("BBTG_BATCH_JVM_PROPS", ""), "plain_pass" in _seen["env"].get("BBTG_BATCH_SECRET_VALUES", ""),
        "legacy.db.url" in _seen["env"].get("BBTG_BATCH_OVERLAY_FILES", ""), "plain_pass" in _r.stdout + _r.stderr),
       (0, False, False, True, True, True, False))
@@ -1272,8 +1292,10 @@ rbj.register_secrets((), ())
 _pr = _mk_proj()
 (_pr / "docker/bbtg-overlay/PROBE-zz-1").mkdir(parents=True)
 _r, _l = _main(_pr, "--test-cmd", _OKCMD, "--skip-package")
-check("REQ-595a(F15): PROBE-* 잔존 → exit 4, '보고만 함(지우지 않음)' 문구, 디렉터리 유지",
-      (_r.returncode, "PROBE-zz-1" in _r.stdout and "보고만 함(지우지 않음" in _r.stdout, "PROBE-zz-1(정리함" in _r.stdout, (_pr / "docker/bbtg-overlay/PROBE-zz-1").is_dir()),
+import re as _re15  # noqa: E402
+check("REQ-595a(F15): PROBE-* 잔존 → exit 4, 프로브 overlay(보고만 함) 목록에만 있고 정리한 overlay 목록에는 없음, 디렉터리 유지 (재리뷰 N1)",
+      (_r.returncode, bool(_re15.search(r"프로브 overlay \[[^\]]*PROBE-zz-1", _r.stdout)), bool(_re15.search(r"overlay 디렉터리 \[[^\]]*PROBE-zz-1", _r.stdout)),
+       (_pr / "docker/bbtg-overlay/PROBE-zz-1").is_dir()),
       (4, True, False, True))
 
 ok = sum(1 for r in _results if r[1]); total = len(_results)
