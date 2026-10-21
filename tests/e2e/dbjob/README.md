@@ -55,8 +55,8 @@ fixture에는 하드코딩 발화 시각이 있다: `purge-expired` 매일 04:00
 | E2E-D12 | 351c | 50 | `BBTG_E2E_MARK ready` 관측 후 SIGINT → exit 130, 잔존 0 |
 | E2E-D13 | 350c | 50 | `TestSchema.close()` 우회 → exit 4, 스키마 이름 출력, 미삭제(스크립트가 `finally`에서 DROP) |
 | E2E-D14 | 347d | 30 | `--ready-timeout 1` → exit 3, 준비 게이트 시한 초과 문구, 잔존 0 |
-| E2E-D16 | 308, 343d, 367, 368, 370a~d, 370f | 10 | README KO/EN, `plugin.json` 1.5.0, `ci.yml` 70케이스·21스위트, 라우팅 문구, 어댑터 추가 가이드 |
-| E2E-D17 | 339a, 352d·e, 370e, 381, 395 | (별도 측정) | `--regression`: `java -version` 17.x → `run_tests.py` 70/70 → `run_selftests.py` 21/21 + 세 스위트 SKIP 0 → tree-sitter 없는 venv 21/21 → compileall → `lint.missing_targets` → 추출 커밋 순서 → 3a·2차·1차 부분집합. 독립 단계는 모두 실행하고(fail-fast 없음) JDK 17이 아닐 때만 Java 필요 단계를 건너뛴다. 스위트별 check 수는 부록 C 기준선 이상이어야 한다(REQ-381e). 하위 E2E는 명시적 RUN_ID로 돌리고 세션 누수 점검에 포함한다 |
+| E2E-D16 | 308, 343d, 367, 368, 370a~d, 370f | 10 | README KO/EN, `plugin.json` 1.6.0, `ci.yml` 90케이스·21스위트, 라우팅 문구, 어댑터 추가 가이드 |
+| E2E-D17 | 339a, 352d·e, 370e, 381, 395 | (별도 측정) | `--regression`: `java -version` 17.x → `run_tests.py` 90/90 → `run_selftests.py` 21/21 + 세 스위트 SKIP 0 → tree-sitter 없는 venv 21/21 → compileall → `lint.missing_targets` → 추출 커밋 순서 → 3a·2차·1차 부분집합. 독립 단계는 모두 실행하고(fail-fast 없음) JDK 17이 아닐 때만 Java 필요 단계를 건너뛴다. 스위트별 check 수는 부록 C 기준선 이상이어야 한다(REQ-381e). 하위 E2E는 명시적 RUN_ID로 돌리고 세션 누수 점검에 포함한다 |
 
 예산 합계는 1470초이고 `--all` 상한은 1500초다. 첫 측정 뒤 1회, 2400초까지만 올릴 수 있다(REQ-386은 분모에 남는다). `--all` 끝에 케이스별 실측과 예산을 함께 출력한다. 시각 회피 대기는 예산 시계에서 제외하고 `INFO`로 따로 남긴다. SIGTERM을 받으면 exit 143으로 종료하며 `finally`의 teardown이 돈다.
 

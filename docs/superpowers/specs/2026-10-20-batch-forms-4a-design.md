@@ -753,3 +753,9 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), Z = Gemini 슬롯(agy 10분 �
 | §8.2 `awaitEffect(target, n, window)` | — | `window`가 batch-map `observe.window_s`보다 길면 `IllegalArgumentException`. 동거 cron 가드 창(allowance + `observe.window_s` + 30)이 언제나 관측 창을 덮게 하려는 것이다. |
 | §8.2 `startResident` | 테스트 스키마 URL을 준다 | 런처가 `--spring.datasource.url=<containerJdbcUrl>`을 한 번만 붙인다. 호출자 `extraArgs`에 같은 키가 있으면 `IllegalArgumentException`(Boot가 중복 옵션을 `a,b`로 합친다). |
 | §11 `forced` | 정지 후 SIGKILL이면 `forced:true` | 정지 전 상태가 `running`이고 다음 중 하나면 `forced:true`다: `docker stop` 대기(40초)를 넘김, 정지 뒤에도 `running`(이후 `rm -f`가 죽임), 정지 뒤 exit 137. 정지 전에 이미 끝난 SUT(스스로 137로 죽은 OOM 등)는 `forced:false`다. `stop()`의 docker 호출 순서는 `inspect → stop -t 10 → inspect → rm -f`(실패 시 1회 재시도)다. |
+
+### E-18. 생성물 정적 검사 `[SQL1]` (Task 17 리뷰 수정 1라운드, 요구사항 역전파 REQ-552c)
+
+| spec 위치 | 원문 | 정정 |
+|---|---|---|
+| §10.3 check-test-code 규칙 | `[R-F1]`·`[R-F2]` | `[SQL1]`을 더한다. batch·scheduled 프로필에서 `--sql-dir`의 `*.sql`과 테스트 소스 Java 문자열 리터럴 안의 `${KEY}`가 작은따옴표 문자열 안에 있으면 위반이다(`Db.execute`·`SchemaDb.executeFile`이 `${KEY}`를 PreparedStatement `?`로 바인딩하므로 따옴표 안의 `?`는 리터럴이 된다). 주석은 보지 않고, http 프로필은 대상이 아니다. 고정 예제 `examples/forms/{f2,f6a}`의 SQL은 위반 0이다. 요구사항명세에 REQ-552(c)(단계 4a)로 역전파했고, selftest 이름은 `REQ-552c: SQL1 …`이다. |

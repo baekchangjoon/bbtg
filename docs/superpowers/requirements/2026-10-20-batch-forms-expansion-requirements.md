@@ -400,12 +400,13 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 검증 레벨: 하네스(라우팅 표 정합) + E2E-F2·F3·F5·F6·F7·F8·F9
 
 ### REQ-552 — 생성물 정적 검사
-- 단계: 4a(a, b의 overlay) / 4b·4c(b의 즉시 실행·시계 이동 해제)
+- 단계: 4a(a, b의 overlay, c) / 4b·4c(b의 즉시 실행·시계 이동 해제)
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) Given 상주형 테스트, Then `check-test-code`가 정지(REQ-522)가 try-with-resources 자원으로 받거나 `finally`/teardown 경로의 `stop()`·`close()`로 실행되는지 검사하고, 둘 다 없으면 위반을 낸다.
   - (b) Given 즉시 실행·시계 이동·overlay 파일을 쓰는 테스트, Then 그 해제(원복·삭제)가 teardown에 있는지 검사하고, 없으면 위반을 낸다.
-- 검증 레벨: 하네스(check-test-code 양성·음성)
+  - (c) [4a] Given a generated test or setup SQL with a quoted placeholder(batch·scheduled 프로필의 `'${KEY}'`·`'…${KEY}…'`), Then check-test-code reports `[SQL1]`. 따옴표 없는 `${KEY}`·주석 안의 플레이스홀더·http 프로필은 위반이 아니다.
+- 검증 레벨: 하네스(check-test-code 양성·음성) + selftest(`REQ-552c`)
 
 ### REQ-553 — 실패 분류 일관성
 - 단계: 4a
@@ -532,60 +533,60 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 
 | REQ-ID | 요구사항 | 수용 테스트 | Level | 단계 | Status |
 |--------|----------|-------------|-------|--------|
-| REQ-501 | 런타임 유형 판정 | 4a: 하네스 inspect-batch(forms-plain-list)·(resident-list)·(forms-static); selftest `REQ-501d: …`(common_lib·inspect-batch), `REQ-501c: 진입점 없는 plain 앱 → exit 2 + runtime=plain`; E2E-F1 "spring-batch-plain F2 rows"·"springboot-resident F6a rows"·"plain-java runtime=plain" | 하네스·E2E | 4a | 🔴 planned |
-| REQ-502 | 형태 코드 기록 | 4a: 하네스 inspect-batch(forms-plain-list)·(resident-list)·(forms-static); selftest `REQ-502a: form/lifecycle 매핑 9종`·`REQ-502c: …`·`REQ-505a·REQ-502b: --list — F6a 3 + F6b 1`; E2E-F1 "<fixture> form/lifecycle/runtime" | 하네스·E2E | 4a((b)·(c)는 4a fixture로 — forms-mixed·CronExpression 사례는 4b·4c) | 🔴 planned |
-| REQ-503 | 미지원 판정 명시 | 4a: selftest `REQ-503b: 4차 사유 접두 닫힌 집합`·`REQ-503a: …`(inspect-batch·common_lib·run-batch-job·prepare-test-env)·`REQ-503c: unsupported 진입점 → 케이스 없이 건너뜀`(plan-tests); 하네스 inspect-batch(forms-static)·(forms-fixed); E2E-F1 "forms-static unsupported reasons" | selftest·하네스·E2E | 4a | 🔴 planned |
-| REQ-504 | 비 Boot 설정 출처 | 4a(a·b·c·d1·e1): selftest `REQ-504a`·`504b`·`504c`·`504d1`·`504e1: …`(common_lib config_sources); 하네스 inspect-batch(forms-settle)·(forms-archive)·(forms-legacy); E2E-F1 "spring-batch-plain F2 rows" / 4b(d2·e2): 4b에서 정함 | 하네스 | 4a(a·b·c·d1·e1) / 4b(d2·e2) | 🔴 planned |
-| REQ-505 | kind 확장 | 4a(batch_job·runner·resident_loop): selftest `REQ-505b: resident_loop → StartMethod(role=resident) …`(common_lib)과 plan-tests·dependency-map·scan-test-assets·derive-test-data의 `REQ-505b: …`; 하네스 plan-tests(resident)·dependency-map(resident); E2E-F1 / 4b·4c: 4b·4c에서 정함 | selftest·하네스 | 4a(kind: batch_job·runner·resident_loop) / 4b·4c(executor_task·cron_main·비 Boot quartz_job) | 🔴 planned |
-| REQ-510 | F2 탐지 | 4a: 하네스 inspect-batch(forms-settle)·(forms-archive)·(forms-fixed); selftest `REQ-510a`~`510d: …`(inspect-batch), `REQ-510b: XML Job(F2) source_file → 형제 src/main/java …`(plan-tests); E2E-F1, E2E-F2 | 하네스·E2E | 4a | 🔴 planned |
+| REQ-501 | 런타임 유형 판정 | 4a: 하네스 inspect-batch(forms-plain-list)·(resident-list)·(forms-static); selftest `REQ-501d: …`(common_lib·inspect-batch), `REQ-501c: 진입점 없는 plain 앱 → exit 2 + runtime=plain`; E2E-F1 "spring-batch-plain F2 rows"·"springboot-resident F6a rows"·"plain-java runtime=plain" | 하네스·E2E | 4a | 🟢 green (4a) |
+| REQ-502 | 형태 코드 기록 | 4a: 하네스 inspect-batch(forms-plain-list)·(resident-list)·(forms-static); selftest `REQ-502a·REQ-513b: form/lifecycle 매핑 9종`·`REQ-502c: …`·`REQ-505a·REQ-502b: --list — F6a 3 + F6b 1`; E2E-F1 "<fixture> form/lifecycle/runtime" | 하네스·E2E | 4a((b)·(c)는 4a fixture로 — forms-mixed·CronExpression 사례는 4b·4c) | 🟢 green (4a) |
+| REQ-503 | 미지원 판정 명시 | 4a: selftest `REQ-503b: 4차 사유 접두 닫힌 집합`·`REQ-503a: …`(inspect-batch·common_lib·run-batch-job·prepare-test-env)·`REQ-503c: unsupported 진입점 → 케이스 없이 건너뜀`(plan-tests); 하네스 inspect-batch(forms-static)·(forms-fixed); E2E-F1 "forms-static unsupported reasons" | selftest·하네스·E2E | 4a | 🟢 green (4a) |
+| REQ-504 | 비 Boot 설정 출처 | 4a(a·b·c·d1·e1): selftest `REQ-504a`·`504b`·`504c`·`504d1`·`504e1: …`(common_lib config_sources); 하네스 inspect-batch(forms-settle)·(forms-archive)·(forms-legacy); E2E-F1 "spring-batch-plain F2 rows" / 4b(d2·e2): 4b에서 정함 | 하네스 | 4a(a·b·c·d1·e1) / 4b(d2·e2) | 🟢 4a green / 🔴 4b·4c planned |
+| REQ-505 | kind 확장 | 4a(batch_job·runner·resident_loop): selftest `REQ-505b: resident_loop → StartMethod(role=resident) …`(common_lib)과 plan-tests·dependency-map·scan-test-assets·derive-test-data의 `REQ-505b: …`; 하네스 plan-tests(resident)·dependency-map(resident); E2E-F1 / 4b·4c: 4b·4c에서 정함 | selftest·하네스 | 4a(kind: batch_job·runner·resident_loop) / 4b·4c(executor_task·cron_main·비 Boot quartz_job) | 🟢 4a green / 🔴 4b·4c planned |
+| REQ-510 | F2 탐지 | 4a: 하네스 inspect-batch(forms-settle)·(forms-archive)·(forms-fixed)·(forms-static — (d) job-operator `form_unknown:`); selftest `REQ-510a`~`510c: …`(inspect-batch), (d)는 `REQ-503a: job-operator → form_unknown:`(inspect-batch), `REQ-510b: XML Job(F2) source_file → 형제 src/main/java …`(plan-tests); E2E-F1, E2E-F2 | 하네스·E2E | 4a | 🟢 green (4a) |
 | REQ-511 | F3 탐지 | inspect-batch(spring-quartz-plain), E2E-F3 | 하네스·E2E | 4b | 🔴 planned |
 | REQ-512 | F5 탐지 | inspect-batch(java-quartz), E2E-F5 | 하네스·E2E | 4b | 🔴 planned |
-| REQ-513 | F6a 탐지 | 4a: 하네스 inspect-batch(resident-heartbeat)·(resident-outbox)·(resident-metrics)·(forms-static); selftest `REQ-513a`~`513e: …`(inspect-batch — `REQ-513c` 깊은 헬퍼 Runner, 차단 그래프 S-I4 사례); E2E-F1 "springboot-resident F6a rows" | 하네스·E2E | 4a | 🔴 planned |
+| REQ-513 | F6a 탐지 | 4a: 하네스 inspect-batch(resident-heartbeat)·(resident-outbox)·(resident-metrics)·(forms-static); selftest `REQ-513a`~`513e: …`(inspect-batch — `REQ-513c` 깊은 헬퍼 Runner, 차단 그래프 S-I4 사례); E2E-F1 "springboot-resident F6a rows" | 하네스·E2E | 4a | 🟢 green (4a) |
 | REQ-514 | F7 탐지 | inspect-batch(springboot-executor), E2E-F7 | 하네스·E2E | 4b | 🔴 planned |
 | REQ-515 | F8 탐지 | inspect-batch(java-executor), E2E-F8 | 하네스·E2E | 4b | 🔴 planned |
 | REQ-516 | F9 탐지 | inspect-batch(java-cron-main), E2E-F9 | 하네스·E2E | 4c | 🔴 planned |
-| REQ-526 | 비 Boot 컨테이너화 | 4a: 하네스 prepare-test-env(forms-plain)·(forms-golden); selftest `REQ-526a`~`526d: …`(prepare-test-env·run-batch-job `forms_precheck`·프로브); E2E-F2 "prepare-test-env --resolve-classpath …"·"sandbox internal; TCP 1.1.1.1:443 fails …"·"F2b -Pshaded → runnable_jar, settle green" | 하네스·E2E | 4a | 🔴 planned |
+| REQ-526 | 비 Boot 컨테이너화 | 4a: 하네스 prepare-test-env(forms-plain)·(forms-golden); selftest `REQ-526a`~`526d: …`(prepare-test-env·run-batch-job `forms_precheck`·프로브); E2E-F2 "prepare-test-env --resolve-classpath …"·"sandbox internal; TCP 1.1.1.1:443 fails …"·"F2b -Pshaded → runnable_jar, settle green" | 하네스·E2E | 4a | 🟢 green (4a) |
 | REQ-520 | 비 Boot 기동·준비 판정 | E2E-F2·F3·F5·F8·F9, 실패 경로 하네스 | 하네스·E2E | 4b | 🔴 planned |
-| REQ-521 | 설정 주입 선택 규칙 | 4a: 하네스 inspect-batch(forms-settle)·(forms-legacy); selftest `REQ-521a: role_of`·`REQ-521a: via 표 (spring 어댑터)`(common_lib), `REQ-521b`(runtime adapters); E2E-F1 / 4b(`jvm_sysprop → overlay_file` 폴백): 4b에서 정함 | 하네스 | 4a(4a 행, 검증 실패 시 `override_unverified:`) / 4b(`jvm_sysprop → overlay_file` 폴백) | 🔴 planned |
-| REQ-523 | JVM 옵션 위치 | 4a: selftest `REQ-523a·b: -D 는 JaCoCo 뒤 JAVA_TOOL_OPTIONS 로 병합 …`·`REQ-523a: 공백 값 → IllegalArgumentException …`(run-batch-job), `REQ-523a: 허용 문자 밖 -D 값 → ProbeAbort …`(프로브); E2E-F2 "BatchLauncher-built command: -D only inside JAVA_TOOL_OPTIONS …"·"test DB password never in plain text …"·"JaCoCo exec created alongside -D props" | 하네스·E2E | 4a | 🔴 planned |
-| REQ-524 | overlay·env 주입 | 4a(a): selftest `REQ-524a: …`(run-batch-job overlay·`leak:true`, 프로브 overlay 삭제); E2E-F2 "legacyExport overlay dir removed" / 4b(b): 4b에서 정함 | E2E | 4a(a) / 4b(b) | 🔴 planned |
-| REQ-525 | 설정 주입 실효 검증 | 4a(a·c·d): E2E-F2 "forms-probe verified …"·"strictExport → override_unverified …"·"after rebuild, run-batch-job refuses stale forms-probe"·"all WireMock requests under /t/<tid>/"; E2E-F6 "effects only in test schemas …"·"independent: …"; selftest `REQ-525a`·`525c`·`525d: …`(run-batch-job 프로브·`forms_precheck`, inspect-batch 프로브 소비); 하네스 inspect-batch(forms-strict-probe) / 4b(b): 4a 형태에 해당 없음 | E2E | 4a(a·c·d) / 4b(b, 스케줄 재정의 — 4a 형태에 해당 없음) | 🔴 planned |
-| REQ-522 | 상주 프로세스 정지 | 4a: selftest `REQ-522a`·`522b: …`(generate-scheduled-tests ResidentProbe, run-scheduled-job 라벨 범위 stop→rm); E2E-F6 "no RUN_ID container left, every run record STOPPED"·진단 테스트 2종 | E2E | 4a | 🔴 planned |
-| REQ-530 | F2 트리거 | 4a: E2E-F2 "F2 tests green (different mains on one batch service)"·"archiveJob failure scenario observes exit 1 + STATUS=FAILED" | E2E | 4a | 🔴 planned |
+| REQ-521 | 설정 주입 선택 규칙 | 4a: 하네스 inspect-batch(forms-settle)·(forms-legacy); selftest `REQ-521a: role_of`·`REQ-521a: via 표 (spring 어댑터)`(common_lib), `REQ-521b`(runtime adapters); E2E-F1 / 4b(`jvm_sysprop → overlay_file` 폴백): 4b에서 정함 | 하네스 | 4a(4a 행, 검증 실패 시 `override_unverified:`) / 4b(`jvm_sysprop → overlay_file` 폴백) | 🟢 4a green / 🔴 4b·4c planned |
+| REQ-523 | JVM 옵션 위치 | 4a: selftest `REQ-523a·b: -D 는 JaCoCo 뒤 JAVA_TOOL_OPTIONS 로 병합 …`·`REQ-523a: 공백 값 → IllegalArgumentException …`(run-batch-job), `REQ-523a: 허용 문자 밖 -D 값 → ProbeAbort …`(프로브); E2E-F2 "BatchLauncher-built command: -D only inside JAVA_TOOL_OPTIONS …"·"test DB password never in plain text …"·"JaCoCo exec created alongside -D props" | 하네스·E2E | 4a | 🟢 green (4a) |
+| REQ-524 | overlay·env 주입 | 4a(a): selftest `REQ-524a: …`(run-batch-job overlay·`leak:true`, 프로브 overlay 삭제); E2E-F2 "legacyExport overlay dir removed" / 4b(b): 4b에서 정함 | E2E | 4a(a) / 4b(b) | 🟢 4a green / 🔴 4b·4c planned |
+| REQ-525 | 설정 주입 실효 검증 | 4a(a·c·d): E2E-F2 "forms-probe verified …"·"strictExport → override_unverified …"·"after rebuild, run-batch-job refuses stale forms-probe"·"all WireMock requests under /t/<tid>/"; E2E-F6 "effects only in test schemas …"·"independent: …"; selftest `REQ-525a`·`525c`·`525d: …`(run-batch-job 프로브·`forms_precheck`, inspect-batch 프로브 소비); 하네스 inspect-batch(forms-strict-probe) / 4b(b): 4a 형태에 해당 없음 | E2E | 4a(a·c·d) / 4b(b, 스케줄 재정의 — 4a 형태에 해당 없음) | 🟢 4a green / 🔴 4b·4c planned |
+| REQ-522 | 상주 프로세스 정지 | 4a: selftest `REQ-522a`·`522b: …`(generate-scheduled-tests ResidentProbe, run-scheduled-job 라벨 범위 stop→rm); E2E-F6 "no RUN_ID container left, every run record STOPPED"·진단 테스트 2종 | E2E | 4a | 🟢 green (4a) |
+| REQ-530 | F2 트리거 | 4a: E2E-F2 "F2 tests green (different mains on one batch service)"·"archiveJob failure scenario observes exit 1 + STATUS=FAILED" | E2E | 4a | 🟢 green (4a) |
 | REQ-531 | Quartz F3·F5 트리거 | E2E-F3·F5, 공유 JobStore 음성 fixture | E2E | 4b | 🔴 planned |
-| REQ-532 | F6a 관측 후 정지 | 4a: selftest `REQ-532a`~`532c: …`(generate-scheduled-tests·run-scheduled-job·plan-tests); E2E-F6 "build-override + probe-startup"·"three resident loops observed (+period shrink ≥2)"·`ResidentNotObservedDiagnosticTest` | E2E | 4a | 🔴 planned |
+| REQ-532 | F6a 관측 후 정지 | 4a: selftest `REQ-532a`~`532c: …`(generate-scheduled-tests·run-scheduled-job·plan-tests); E2E-F6 "build-override + probe-startup"·"three resident loops observed (+period shrink ≥2)"·`ResidentNotObservedDiagnosticTest` | E2E | 4a | 🟢 green (4a) |
 | REQ-533 | F7·F8 트리거 | E2E-F7·F8 | E2E | 4b | 🔴 planned |
 | REQ-534 | F9 트리거 | E2E-F9 | E2E | 4c | 🔴 planned |
 | REQ-537 | F9 하드코딩 시각 | E2E-F9 | E2E | 4c | 🔴 planned |
 | REQ-536 | 작업 실패 관측 | E2E-F3·F7·F8·F9 | E2E | 4b·4c | 🔴 planned |
-| REQ-535 | 소스 무수정 | 4a: E2E-F2·E2E-F6 "fixture source untouched" | E2E | 4a | 🔴 planned |
-| REQ-540 | 비 Spring DB 격리 | 4a: selftest `REQ-540a`·`540b`·`540c: …`(inspect-batch·common_lib); E2E-F2 "F2 tests green …"·"forms-probe verified …"; E2E-F6 "effects only in test schemas, base schema row counts unchanged" | E2E | 4a | 🔴 planned |
-| REQ-541 | 외부 호출 격리 | 4a(a): selftest `REQ-541a: …`(inspect-batch F2·F6a, common_lib base_url·HTTP 리터럴); E2E-F2 "all WireMock requests under /t/<tid>/"; E2E-F6 "OutboxPoller external call …"·"independent: …" / 4b(a 나머지·b): E2E-F8 | 하네스·E2E | 4a(a: F6a Boot·F2 `jvm_sysprop`) / 4b(a 나머지 — 비 Boot 상주형, b) | 🔴 planned |
-| REQ-542 | 동거 작업 처리 | 4a(검증 레벨 selftest·하네스·E2E-F6 — E2E-F10은 4b): selftest `REQ-542a`·`542b`·`542c: …`(inspect-batch, generate-scheduled-tests 동거 가드); 하네스 inspect-batch(forms-static) overlap-loops; E2E-F6 "CleanupScheduler effect 0 …"·"independent: purge_queue untouched …" / 4b: E2E-F10·F3·F7 | selftest·하네스·E2E(4a) / E2E(4b) | 4a | 🔴 planned |
-| REQ-550 | 생성 라우팅 | 4a: 하네스 check-test-code(forms-batch-*)·(resident-*); E2E-F12 "routing tables carry form/runtime"; E2E-F2·E2E-F6 테스트 green; E2E-F11 "frozen examples pass check-test-code + match plan" | 하네스·E2E | 4a | 🔴 planned |
-| REQ-551 | 실행 라우팅 | 4a: E2E-F12 "routing tables carry form/runtime"; E2E-F2 "run records keep 1~3b format + forced/leak"; E2E-F6 "three resident loops observed …"; selftest `REQ-551b` | 하네스·E2E | 4a | 🔴 planned |
-| REQ-552 | 생성물 정적 검사 | 4a(a, b의 overlay): 하네스 check-test-code(resident-valid)·(resident-invalid)·(forms-batch-valid)·(forms-batch-invalid); selftest `REQ-552a: R-F1 …`(양성 try-with-resources·finally, 음성은 R-F1만)·`REQ-552b: R-F2 …`; E2E-F11 "R-F1/R-F2 negative copies report violations" / 4b·4c(b의 즉시 실행·시계 이동 해제): 4b·4c에서 정함 | 하네스 | 4a(a, b의 overlay) / 4b·4c(b의 즉시 실행·시계 이동 해제) | 🔴 planned |
-| REQ-553 | 실패 분류 일관성 | 4a: selftest `REQ-553a: …`(troubleshoot-failures 4규칙, generate-scheduled-tests "SUT exited before effect" 즉시 실패); E2E-F2 "archiveJob failure scenario …"; E2E-F6 `ResidentExitDiagnosticTest` | E2E | 4a | 🔴 planned |
-| REQ-580 | 형태 레지스트리·lint | 4a: selftest `REQ-580b: 레지스트리 7형태 + 신호 정본`·`REQ-580b: 형태 lint …`(common_lib); E2E-F12 "docs/batch-forms.md steps + commands"·"runtime/forms lint 0 hits + no missing targets" | selftest·E2E | 4a | 🔴 planned |
-| REQ-581 | 런타임·버전 어댑터 | 4a: selftest `REQ-581a·REQ-580b: 실제 저장소 — lint 대상 누락 없음 …`·런타임 어댑터 selftest(`REQ-581a`·`581b`); E2E-F12 "runtime/forms lint 0 hits + no missing targets" | selftest | 4a | 🔴 planned |
+| REQ-535 | 소스 무수정 | 4a: E2E-F2·E2E-F6 "fixture source untouched" | E2E | 4a | 🟢 green (4a) |
+| REQ-540 | 비 Spring DB 격리 | 4a: selftest `REQ-540a`·`540b`·`540c: …`(inspect-batch·common_lib); E2E-F2 "F2 tests green …"·"forms-probe verified …"; E2E-F6 "effects only in test schemas, base schema row counts unchanged" | E2E | 4a | 🟢 green (4a) |
+| REQ-541 | 외부 호출 격리 | 4a(a): selftest `REQ-541a: …`(inspect-batch F2·F6a, common_lib base_url·HTTP 리터럴); E2E-F2 "all WireMock requests under /t/<tid>/"; E2E-F6 "OutboxPoller external call …"·"independent: …" / 4b(a 나머지·b): E2E-F8 | 하네스·E2E | 4a(a: F6a Boot·F2 `jvm_sysprop`) / 4b(a 나머지 — 비 Boot 상주형, b) | 🟢 4a green / 🔴 4b·4c planned |
+| REQ-542 | 동거 작업 처리 | 4a(검증 레벨 selftest·하네스·E2E-F6 — E2E-F10은 4b): selftest `REQ-542a`·`542b`·`542c: …`(inspect-batch, generate-scheduled-tests 동거 가드); 하네스 inspect-batch(forms-static) overlap-loops; E2E-F6 "CleanupScheduler effect 0 …"·"independent: purge_queue untouched …" / 4b: E2E-F10·F3·F7 | selftest·하네스·E2E(4a) / E2E(4b) | 4a | 🟢 green (4a) |
+| REQ-550 | 생성 라우팅 | 4a: 하네스 check-test-code(forms-batch-*)·(resident-*); E2E-F12 "routing tables carry form/runtime"; E2E-F2·E2E-F6 테스트 green; E2E-F11 "frozen examples pass check-test-code + match plan" | 하네스·E2E | 4a | 🟢 green (4a) |
+| REQ-551 | 실행 라우팅 | 4a: E2E-F12 "routing tables carry form/runtime"; E2E-F2 "run records keep 1~3b format + forced/leak"; E2E-F6 "three resident loops observed …"; selftest `REQ-551b` | 하네스·E2E | 4a | 🟢 green (4a) |
+| REQ-552 | 생성물 정적 검사 | 4a(a, b의 overlay): 하네스 check-test-code(resident-valid)·(resident-invalid)·(forms-batch-valid)·(forms-batch-invalid); selftest `REQ-552a: R-F1 …`(양성 try-with-resources·finally, 음성은 R-F1만)·`REQ-552b: R-F2 …`·`REQ-552c: SQL1 …`(check-test-code 6건 — sql 파일·테스트 소스 리터럴 음성, http 프로필 제외, 따옴표 없는 바인딩·고정 예제 양성); E2E-F11 "R-F1/R-F2 negative copies report violations" / 4b·4c(b의 즉시 실행·시계 이동 해제): 4b·4c에서 정함 | 하네스 | 4a(a, b의 overlay, c) / 4b·4c(b의 즉시 실행·시계 이동 해제) | 🟢 4a green / 🔴 4b·4c planned |
+| REQ-553 | 실패 분류 일관성 | 4a: selftest `REQ-553a: …`(troubleshoot-failures 4규칙, generate-scheduled-tests "SUT exited before effect" 즉시 실패); E2E-F2 "archiveJob failure scenario …"; E2E-F6 `ResidentExitDiagnosticTest` | E2E | 4a | 🟢 green (4a) |
+| REQ-580 | 형태 레지스트리·lint | 4a: selftest `REQ-580b: 레지스트리 7형태 + 신호 정본`·`REQ-580b: 형태 lint …`(common_lib); E2E-F12 "docs/batch-forms.md steps + commands"·"runtime/forms lint 0 hits + no missing targets" | selftest·E2E | 4a | 🟢 green (4a) |
+| REQ-581 | 런타임·버전 어댑터 | 4a: selftest `REQ-581a·REQ-580b: 실제 저장소 — lint 대상 누락 없음 …`·런타임 어댑터 selftest(`REQ-581a`·`581b`); E2E-F12 "runtime/forms lint 0 hits + no missing targets" | selftest | 4a | 🟢 green (4a) |
 | REQ-585 | Java 11 / Spring 5 | — | E2E | — | 🔵 deferred (Could) |
 | REQ-586 | Boot 2 / Batch 4 | — | E2E | — | 🔵 deferred (Could) |
 | REQ-587 | Gradle | — | E2E | — | 🔵 deferred (Could) |
 | REQ-588 | Java 8 | — | — | — | 🔵 out-of-scope (Won't) |
 | REQ-589 | 멀티 모듈 | — | 하네스 | — | 🔵 deferred (Could) |
-| REQ-570 | README 지원 표 | 4a: E2E-F12 "README KO/EN supported-forms table cells match"·"version/counts consistent …" | E2E | 4a | 🔴 planned |
-| REQ-571 | 형태별 예제 | 4a(F2·F6a): E2E-F11 "frozen examples pass check-test-code + match plan" / 4b·4c(나머지 형태): 4b·4c에서 정함 | E2E | 4a(F2·F6a) / 4b·4c(나머지 형태) | 🔴 planned |
-| REQ-590 | 1차 회귀 | 4a: `tests/e2e/batch/run_e2e.py --all`(4a 최종 회귀), E2E-F13 "batch docs_check" | E2E | 4a | 🔴 planned |
-| REQ-591 | 2차 회귀 | 4a: `tests/e2e/scheduled/run_e2e.py --all`, E2E-F13 "scheduled docs_check" | E2E | 4a | 🔴 planned |
-| REQ-592 | 3a 회귀 | 4a: `tests/e2e/listener/run_e2e.py --all`, E2E-F13 "listener docs_check" | E2E | 4a | 🔴 planned |
-| REQ-593 | 3b 회귀 | 4a: `tests/e2e/dbjob/run_e2e.py --all`, E2E-F13 "dbjob docs_check" | E2E | 4a | 🔴 planned |
-| REQ-594 | 기존 판정 불변 | 4a: 하네스 inspect-batch(forms-golden)·prepare-test-env(forms-golden); E2E-F1 "existing 4 fixtures golden (new fields stripped)"; selftest `REQ-594a: …` | 하네스 | 4a | 🔴 planned |
-| REQ-595 | 누수 0 | 4a: E2E teardown "leak check (RUN_ID …)"; E2E-F2 "probe schema/account removed + cleanup registry empty …"; E2E-F6 "no RUN_ID container left …"; selftest `REQ-595a: …`(프로브 정리, 같은 RUN_ID 프로브 2회) | E2E | 4a | 🔴 planned |
-| REQ-596 | 시간 예산 | 4a: E2E-ALL "total … (limit 1800s)" | E2E | 4a | 🔴 planned |
+| REQ-570 | README 지원 표 | 4a: E2E-F12 "README KO/EN supported-forms table cells match"·"version/counts consistent …" | E2E | 4a | 🟢 green (4a) |
+| REQ-571 | 형태별 예제 | 4a(F2·F6a): E2E-F11 "frozen examples pass check-test-code + match plan" / 4b·4c(나머지 형태): 4b·4c에서 정함 | E2E | 4a(F2·F6a) / 4b·4c(나머지 형태) | 🟢 4a green / 🔴 4b·4c planned |
+| REQ-590 | 1차 회귀 | 4a: `tests/e2e/batch/run_e2e.py --all`(4a 최종 회귀), E2E-F13 "batch docs_check" | E2E | 4a | 🟢 green (4a) |
+| REQ-591 | 2차 회귀 | 4a: `tests/e2e/scheduled/run_e2e.py --all`, E2E-F13 "scheduled docs_check" | E2E | 4a | 🟢 green (4a) |
+| REQ-592 | 3a 회귀 | 4a: `tests/e2e/listener/run_e2e.py --all`, E2E-F13 "listener docs_check" | E2E | 4a | 🔴 not green (4a) — `listener --all` 기능 단언 76/76 PASS, E2E-ALL REQ-268 시간 상한 FAIL(2500s > 2400s, 2회 연속: 2473s·2500s). 상한은 올리지 않음 — 판정 대기 |
+| REQ-593 | 3b 회귀 | 4a: `tests/e2e/dbjob/run_e2e.py --all`, E2E-F13 "dbjob docs_check" | E2E | 4a | 🟢 green (4a) |
+| REQ-594 | 기존 판정 불변 | 4a: 하네스 inspect-batch(forms-golden)·prepare-test-env(forms-golden); E2E-F1 "existing 4 fixtures golden (new fields stripped)"; selftest `REQ-594a: …` | 하네스 | 4a | 🟢 green (4a) |
+| REQ-595 | 누수 0 | 4a: E2E teardown "leak check (RUN_ID …)"; E2E-F2 "probe schema/account removed + cleanup registry empty …"; E2E-F6 "no RUN_ID container left …"; selftest `REQ-595a: …`(프로브 정리, 같은 RUN_ID 프로브 2회) | E2E | 4a | 🟢 green (4a) |
+| REQ-596 | 시간 예산 | 4a: E2E-ALL "total … (limit 1800s)" | E2E | 4a | 🟢 green (4a) |
 
 Coverage: 0/45 green (0%) — target 100% (대상: Must 42 + 미연기 Should 3[REQ-537, REQ-571, REQ-596]) — Could 4 deferred(🔵: REQ-585·586·587·589), Won't 1(REQ-588)
 
-Coverage(4a): 0/34 green (0%) — 4a 대상 = 단계에 4a가 포함된 Must/미연기 Should REQ 34개(REQ-501~505, 510, 513, 521~526, 530, 532, 535, 540~542, 550~553, 570, 571, 580, 581, 590~596). 분할 REQ는 "단계 = 4a"인 수용기준 항목만 4a 분모에 넣고, 4a 완료는 그 항목 전부 green으로 판정한다.
+Coverage(4a): 33/34 green (97%) — 미달 1건: REQ-592(a) `tests/e2e/listener/run_e2e.py --all` exit 1 — 기능 단언 76/76 PASS, `E2E-ALL` REQ-268 시간 상한 FAIL(2500s > 2400s, 상한 미조정). 근거(2026-10-21, JDK17, HEAD `bbe726a` + Task 18 문서 변경, 직렬): `run_tests.py` 90/90(14s) · `run_selftests.py` 21/21(355s, 스위트별 기준선 이상, SKIP은 기존 2건뿐) · tree-sitter 없는 venv 21/21(336s) · `compileall` 0 · listener `--all` RUN_ID 89d8c2 2500s(76 PASS / 1 FAIL=REQ-268) · scheduled `--all` 7a0d50 991s 21/21 · batch `--all` db5c80 1056s 17/17 · dbjob `--all` 693688 850s 59/59 · forms `--all` 76e58e 203s 45/45(E2E-ALL 203s ≤ 1800s, F12 포함) · forms `--regression`(F13) 372s 8/8(하위 docs_check RUN_ID 6e47ba·88a385·cbaf98·d9c14f·f0563b). 하네스 4a 20케이스 전부 PASS. 누수: 세션 RUN_ID 40개에 대해 `label=bbtg.run`·`label=bbtg.probe(.run)` 컨테이너 0, compose 프로젝트 0, overlay per-tid 디렉터리 0, 프로브 정리 레지스트리 0, E2E teardown 누수 점검 PASS(스키마 포함). 4a 대상 = 단계에 4a가 포함된 Must/미연기 Should REQ 34개(REQ-501~505, 510, 513, 521~526, 530, 532, 535, 540~542, 550~553, 570, 571, 580, 581, 590~596). 분할 REQ는 "단계 = 4a"인 수용기준 항목만 4a 분모에 넣고, 4a 완료는 그 항목 전부 green으로 판정한다.
 
 ## 부록 A. fixture와 기대 형태 (계획)
 
@@ -706,3 +707,11 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), M = Gemini(`agy gemini-3.8-fla
 - **R-5** REQ-525 (d)를 종료형(4a: F2)의 생성 전 프로브로 한정하고 "프로브 뒤 jar 변경"을 실패 조건에 더했다(상주형은 테스트 안 기동 직후 확인). REQ-501 (c)에 "진입점이 없으면 `--list` 메시지에 runtime 표시"를 더하고, 검증 레벨·부록 A의 fixture 수를 단계별로 고쳤다(4a: `spring-batch-plain`·`springboot-resident`·`forms-static` 11앱).
 - **R-6** 머리말의 역전파 위치를 이 절로 고쳤다. REQ-552 (a)를 "try-with-resources 또는 `finally`/teardown의 `stop()`·`close()`"로(계획 리뷰 S-I13의 R-F1 규칙과 같게).
 - **사유 접두 3개 추가**(계획 리뷰 G-I1·G-I2·S-I10): `build_unsupported:`(4a F2는 Maven만), `dialect_unsupported:`(4a 프로브는 MySQL/MariaDB만), `external_url_hardcoded:`(F2 외부 URL이 코드 리터럴). 사유 접두 표에 행 추가. REQ-541 단계 줄에 "4a의 F2는 base URL 하드코딩이면 (b) 대신 `external_url_hardcoded:`"를 적었다.
+
+### 4a 구현 역전파 (Task 17·18, 2026-10-21)
+
+- **REQ-552 (c) 추가**(Task 17 리뷰 수정 1라운드에서 생긴 check-test-code 규칙 `[SQL1]`): batch·scheduled 프로필에서 생성된 테스트나 setup SQL의 작은따옴표 안 `${KEY}`를 위반으로 보고한다. 단계 = 4a. REQ-552 단계 줄을 `4a(a, b의 overlay, c)`로, 매트릭스 수용 테스트 칸에 selftest `REQ-552c: SQL1 …`을 더했다. spec §18 정오표 E-18.
+- 매트릭스 수용 테스트 칸을 실제 테스트 이름과 대조해 두 곳을 고쳤다: REQ-502의 selftest 이름(`REQ-502a·REQ-513b: form/lifecycle 매핑 9종`), REQ-510 (d)의 근거(`REQ-503a: job-operator → form_unknown:` selftest와 하네스 `inspect-batch(forms-static)`).
+- **REQ-592 미완(🔴)**: 최종 회귀 게이트에서 `tests/e2e/listener/run_e2e.py --all`의 기능 단언 76건은 모두 PASS지만 `E2E-ALL` REQ-268 시간 상한(2400초)을 두 번 연속 넘었다(2473초, 2500초; 3b 완료 시 2326초). 상한은 올리지 않았다. E2E-L16이 하위 E2E(batch B8 등)를 통해 `run_selftests.py`를 다시 돌리며, 4a에서 selftest가 커진 것(전체 약 355초)이 원인으로 추정된다(케이스별 시간 기록이 없어 확인하지 못함). 상한 조정 또는 L16 축소는 판정 대상이다.
+- **누수 정리 결함 수정**(`bbe726a`): 최종 게이트 중 1차 E2E-B10(SIGINT 후 누수 0)이 간헐 실패(3회 중 1회, 수정 1차 뒤 5회 중 1회)했다. docker events 실측으로 compose `run --rm`이 지우는 중인 컨테이너에 대한 `docker rm -f` 실패를 확인했고, `coverage_tools.leak_check`가 rm 실패 시 라벨 범위 ps가 빌 때까지(최대 15초) 재확인하도록, `kill_process_group`이 그룹 전체 종료를 기다리도록 고쳤다(재현 selftest `REQ-045: D3b`·`D3c`, run-batch-job). 수정 뒤 B10 10/10 PASS. REQ-595 근거에 포함.
+

@@ -1144,9 +1144,9 @@ def case_d16(ws):   # REQ-308, 343d, 367, 368, 370a~d, 370f
             + missing(run, ["*DbJobBlackBoxTest", "run-dbjob-tests", "dbjob `--build-override`를 마지막에"], "commands/run.md")),
            ("REQ-370a", missing(ko, common + ["bbtg 빈 4개"], "README.md") + missing(en, common, "README.en.md")
             + ([] if re.search(r"(?i)(4|four) bbtg beans", en) else ["README.en.md 그레이박스 문단('4 bbtg beans')"])),
-           ("REQ-370b", ([] if plugin.get("version") == "1.5.0" else ["version=%s" % plugin.get("version")])
+           ("REQ-370b", ([] if plugin.get("version") == "1.6.0" else ["version=%s" % plugin.get("version")])
             + ([] if {"jobrunr", "db-scheduler"} <= set(plugin.get("keywords", [])) else ["keywords"])),
-           ("REQ-370c", ["ci.yml " + n for n in ("70케이스", "21스위트") if n not in ci]),
+           ("REQ-370c", ["ci.yml " + n for n in ("90케이스", "21스위트") if n not in ci]),
            ("REQ-370d", [] if (REPO / "tests/e2e/dbjob/README.md").exists() else ["tests/e2e/dbjob/README.md 없음"]),
            ("REQ-370f", missing(ko, ["스킬 29개(오케스트레이션 6, 분석·실행·운영 20, 부하 테스트 3)"], "README.md") + missing(en, ["29 skills (6 orchestration, 20 analysis/execution/operations, 3 load testing)"], "README.en.md"))]
     for req, errs in sub:
@@ -1229,10 +1229,10 @@ def _d17_steps():
         cache["jdk17"] = bool(re.search(r'version "17\.', first))
         return cache["jdk17"], first
 
-    @step(["REQ-381a"], "run_tests 70/70")
+    @step(["REQ-381a"], "run_tests 90/90")
     def _run_tests():
         p = sh([sys.executable, str(REPO / "tests" / "run_tests.py")], REPO, timeout=1800)
-        return p.returncode == 0 and "70/70" in p.stdout, p.stdout[-600:]
+        return p.returncode == 0 and "90/90" in p.stdout, p.stdout[-600:]
 
     @step(["REQ-381b"], "run_selftests 21/21", needs_jdk=True)
     def _selftests():

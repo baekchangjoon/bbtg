@@ -117,7 +117,7 @@ In a Claude Code session, register the bbtg directory as a local marketplace and
 /plugin install bbtg@bbtg
 ```
 
-The current plugin version is **1.5.0** (`.claude-plugin/plugin.json`). Plugin developers: after updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
+The current plugin version is **1.6.0** (`.claude-plugin/plugin.json`). Plugin developers: after updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
 
 Installing automatically registers 29 skills (the 6 orchestration skills `generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests`, `generate-listener-tests` and `generate-dbjob-tests` + 20 analysis/execution/operations skills including `run-dbjob-tests` + 3 load testing skills) and
 the slash commands (`/bbtg:create`, `/bbtg:run`).
@@ -451,6 +451,24 @@ target-project/
 
 `{path-kebab}-{method}` is the endpoint path converted to kebab-case with the lowercase HTTP method appended (`POST /order/create` → `order-create-post`).
 
+## Supported batch forms
+
+| Form | Description | runtime | Trigger | Isolation | Status | Limits |
+|---|---|---|---|---|---|---|
+| F1 | Spring Batch on Spring Boot | boot | one process run | shared_db+tid | supported | Batch 4.x not supported |
+| F2 | Spring Batch that starts a Spring context without Boot | spring | one process run (`main`, `CommandLineJobRunner`), settings via `-D` and overlay | shared_db+tid | supported(4a) | Maven and MySQL/MariaDB only; `JobOperator`-only start, `tablePrefix`, hardcoded JDBC URL and external URLs hardcoded in code are not supported; `--probe-forms` is required before generation (again after a rebuild) |
+| F3 | Spring Quartz without Boot | spring | — | — | planned(4b) | — |
+| F4 | Spring Boot Quartz | boot | injection, properties, JDBC nudge | db_per_test | supported | — |
+| F5 | Plain Java Quartz | plain | — | — | planned(4b) | — |
+| F6a | Infinite loop started at Boot startup (Runner, init method, Ready listener) | boot | observe, then stop | db_per_test | supported(4a) | loop detection follows one call level; inline init loops not supported; the SUT container runs outside the sandbox (shares the phase-2 `scheduled` service) |
+| F6b | Boot `@Scheduled` (time from a config file) | boot | properties, injection | db_per_test | supported | — |
+| F6c | Boot `@Scheduled` (hardcoded time) | boot | injection | db_per_test | supported | — |
+| F7 | Boot Timer / Executor | boot | — | — | planned(4b) | — |
+| F8 | Plain Java Timer / Executor | plain | — | — | planned(4b) | — |
+| F9 | Plain Java `main` cron | plain | — | — | planned(4c) | — |
+
+Preparation for non-Boot apps (F2): a Maven build (`mvn package`), access to a Maven repository for `copy-dependencies`, `prepare-test-env --resolve-classpath`, and `run-batch-job --probe-forms` before generation. The steps for adding a form are in [`docs/batch-forms.md`](docs/batch-forms.md).
+
 ---
 
 ## Batch (Spring Batch) testing
@@ -572,6 +590,8 @@ Out-of-range versions and the Boot 4 starter are detected statically only and re
 - Multi-node contention, heartbeat recovery and priority ordering are not verified. See the limitations section of `skills/generate-dbjob-tests/SKILL.md` and the design document for the full list.
 - `examples/dbjob/README.md` and the SKILL.md files are written in Korean.
 
+> **Change (1.6.0):** batch execution forms expansion 4a — every entry point records `runtime`, `form` and `lifecycle`; Spring Batch without Boot (F2: `--probe-forms`, sandbox network, `-D`/overlay injection); infinite loop at startup (F6a: `--resident`, observe then stop). The skill count stays at 29.
+
 > **Change (1.5.0):** new JobRunr / db-scheduler DB-backed job black-box support (`generate-dbjob-tests`, `run-dbjob-tests`, entry point kind `db_job`, version adapters `jobrunr_v9` and `dbscheduler_v16`). The shared SUT lifecycle of `run-listener-tests` moved to `common_lib/shared_sut.py` (the listener runner's external behaviour is unchanged).
 
 Design document: [`docs/superpowers/specs/2026-10-19-dbjob-blackbox-support-design.md`](docs/superpowers/specs/2026-10-19-dbjob-blackbox-support-design.md) · Requirements specification: [`docs/superpowers/requirements/2026-10-19-dbjob-blackbox-support-requirements.md`](docs/superpowers/requirements/2026-10-19-dbjob-blackbox-support-requirements.md) · Adapter developer guide: [`docs/dbjob-adapters.md`](docs/dbjob-adapters.md)
@@ -580,7 +600,7 @@ Design document: [`docs/superpowers/specs/2026-10-19-dbjob-blackbox-support-desi
 
 ## Skill verification tests
 
-The `tests/` folder contains automated verification tests for the bbtg skills. Skills are verified against 7 fixture projects (see the table below), and check-test-code is verified with a separate fixture.
+The `tests/` folder contains automated verification tests for the bbtg skills. Skills are verified against 10 fixture projects (see the table below), and check-test-code is verified with a separate fixture.
 
 ```bash
 # 전체 테스트 실행
@@ -642,6 +662,9 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | springboot-scheduled | Spring Boot + @Scheduled/Quartz/ShedLock | MyBatis | Maven |
 | springboot-listener | Spring Boot + @KafkaListener/@RabbitListener | MyBatis | Maven |
 | springboot-dbjob | Spring Boot 3 + JobRunr 9 / db-scheduler 16 | MyBatis | Maven |
+| spring-batch-plain | Spring Framework 6.1 + Spring Batch 5.1, non-Boot F2 | JDBC | Maven |
+| springboot-resident | Spring Boot + infinite loop at startup F6a | JDBC | Maven |
+| forms-static | 11 static negative apps | — | — |
 | validate-fixtures | — | — | — |
 
 ### Verified skills
@@ -657,13 +680,13 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | derive-test-data | Verifies table/column extraction in the JSON output (MyBatis/JPA modes) |
 | check-test-code | Verifies correct test → PASS, violating test → FAIL + the specific violation items |
 
-On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (70 cases) and skill selftests (21 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
+On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (90 cases) and skill selftests (21 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
 
 ---
 
 ## Sample artifacts
 
-The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline (the version current when this sample was generated; now 1.5.0) against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
+The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline (the version current when this sample was generated; now 1.6.0) against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
 
 ```
 examples/

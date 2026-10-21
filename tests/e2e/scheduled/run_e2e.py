@@ -375,8 +375,8 @@ def case_s12(ws):
     p1 = sh([sys.executable, str(REPO / "tests" / "run_tests.py")], REPO, timeout=1800)
     p2 = sh([sys.executable, str(REPO / "tests" / "run_selftests.py")], REPO, timeout=1800)
     p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
-    ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "70/70" in p1.stdout and "21/21" in p2.stdout
-    log(["REQ-148", "REQ-152"], "E2E-S12", "run_tests 70/70, selftests 21/21, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
+    ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "90/90" in p1.stdout and "21/21" in p2.stdout
+    log(["REQ-148", "REQ-152"], "E2E-S12", "run_tests 90/90, selftests 21/21, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
 
 
 def case_docs(ws):
@@ -397,11 +397,11 @@ def case_docs(ws):
         for link in re.findall(r"docs/superpowers/(?:specs|requirements)/2026-10-17-scheduled-blackbox-support[\w-]*\.md", text):
             if not (REPO / link).exists():
                 errs.append("broken link %s" % link)
-    if plugin.get("version") != "1.5.0":
+    if plugin.get("version") != "1.6.0":
         errs.append("version=%s" % plugin.get("version"))
     if not {"scheduled", "quartz", "shedlock"} <= set(plugin.get("keywords", [])):
         errs.append("keywords")
-    for n in ("70케이스", "21스위트"):
+    for n in ("90케이스", "21스위트"):
         if n not in ci:
             errs.append("ci.yml " + n)
     if BEST_EFFORT not in ko or BEST_EFFORT_EN not in en:

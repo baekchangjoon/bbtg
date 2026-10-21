@@ -1,7 +1,7 @@
 name: ci
 
 # main 으로의 모든 push/PR 에서 전체 스킬 검증을 실행한다.
-# - tests: tree-sitter 를 설치한 정식 경로 (fixture 70케이스 + 스킬 selftest 21스위트)
+# - tests: tree-sitter 를 설치한 정식 경로 (fixture 90케이스 + 스킬 selftest 21스위트)
 # - compat-py39: Python 3.9 문법 게이트 + tree-sitter 없는 regex 폴백 경로의 selftest
 on:
   push:

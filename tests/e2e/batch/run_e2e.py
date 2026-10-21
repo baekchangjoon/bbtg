@@ -238,8 +238,8 @@ def case_b8(ws):
     p1 = sh([sys.executable, str(REPO / "tests" / "run_tests.py")], REPO, timeout=1800)
     p2 = sh([sys.executable, str(REPO / "tests" / "run_selftests.py")], REPO, timeout=1800)
     p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
-    ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "70/70" in p1.stdout and "21/21" in p2.stdout
-    log(["REQ-037"], "E2E-B8", "run_tests 70/70, selftests 21/21, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
+    ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "90/90" in p1.stdout and "21/21" in p2.stdout
+    log(["REQ-037"], "E2E-B8", "run_tests 90/90, selftests 21/21, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
 
 
 def case_b9(ws):
@@ -337,14 +337,14 @@ def case_docs(ws):
     errs = []
     if missing:
         errs.append("missing=%s" % missing)
-    if plugin.get("version") != "1.5.0":
+    if plugin.get("version") != "1.6.0":
         errs.append("version=%s" % plugin.get("version"))
     if not {"spring-batch", "batch"} <= set(plugin.get("keywords", [])):
         errs.append("keywords")
-    if "21" not in ko or "70" not in ko:
-        errs.append("counts 21/70 in README.md")
-    if "70케이스" not in ci:
-        errs.append("ci.yml 70케이스")
+    if "21" not in ko or "90" not in ko:
+        errs.append("counts 21/90 in README.md")
+    if "90케이스" not in ci:
+        errs.append("ci.yml 90케이스")
     log(["REQ-040", "REQ-024"], "docs_check", "README/plugin.json/ci.yml updated", "PASS" if not errs else "FAIL %s" % errs)
 
 
