@@ -789,7 +789,7 @@ check("REQ-526a: render_compose 는 batch·scheduled 밖의 서비스 이름을 
 _al = render_plain.attach_wiremock_aliases(render_plain.attach_sandbox(_head), ["legacy-partner", "billing.internal"])
 _wm = _svc_block(_al, "wiremock") or ""
 check("REQ-541b: wiremock alias on sandbox network",
-      ("      bbtg-sandbox: { aliases: [legacy-partner, billing.internal] }\n" in _wm, "      default: {}\n" in _wm,
+      ('      bbtg-sandbox: { aliases: ["legacy-partner", "billing.internal"] }\n' in _wm, "      default: {}\n" in _wm,
        "    networks: [default, bbtg-sandbox]\n" in _wm, (_svc_block(_al, "db") or "").count("    networks: [default, bbtg-sandbox]\n")),
       (True, True, False, 1))
 check("REQ-541b: 별칭이 없으면 머리를 바꾸지 않는다", render_plain.attach_wiremock_aliases(render_plain.attach_sandbox(_head), []), render_plain.attach_sandbox(_head))
@@ -811,7 +811,7 @@ check("REQ-526a: gate uses nonboot_signals_present (executor-only plain app gets
       (_jx_rt.get("runtime"), (_jx_out.get("batch") or {}).get("present"), _jx_rt.get("services")), ("plain", False, ["scheduled"]))
 _jx_cmp = (_jx_out.get("recipes") or {}).get("compose_scheduled_plain") or ""
 check("REQ-541b: java-executor — 하드코딩 http://legacy-partner:8080 → runtime.wiremock_aliases·compose 별칭",
-      (_jx_rt.get("wiremock_aliases"), "bbtg-sandbox: { aliases: [legacy-partner] }" in (_svc_block(_jx_cmp, "wiremock") or "")),
+      (_jx_rt.get("wiremock_aliases"), 'bbtg-sandbox: { aliases: ["legacy-partner"] }' in (_svc_block(_jx_cmp, "wiremock") or "")),
       (["legacy-partner"], True))
 check("REQ-526a: no scheduled-inject for non-Boot",
       ((_jx_out.get("scheduled") or {}).get("compose_services"), (_jx_out.get("scheduled") or {}).get("inject_service"),
@@ -850,6 +850,21 @@ _sq_cfg.write_text(_sq_cfg.read_text(encoding="utf-8").replace("scheduler.setDat
 _sq_js.append(_sq_quartz(_sq_root))
 check("REQ-540a: Spring 스케줄러 팩토리 빈 — Java .setDataSource( 만으로 jdbc, 주석 처리하면 memory",
       _sq_js, ["jdbc", "memory"])
+# 순서를 바꾼 경우: Java 는 주석 처리, XML dataSource property 만 → jdbc (fix #5)
+_sqx_root = _copy_fixture("spring-quartz-plain")
+_sqx_cfg = _sqx_root / "src/main/java/com/example/sq/ReportQuartzConfig.java"
+_sqx_cfg.write_text(_sqx_cfg.read_text(encoding="utf-8").replace("scheduler.setDataSource(dataSource);", "// scheduler.setDataSource(dataSource);"), encoding="utf-8")
+_sqx_js = [_sq_quartz(_sqx_root)]
+# 팩토리 빈이 아닌 수신자(JdbcTemplate)의 setDataSource 는 jdbc 근거가 아니다
+_sqx_xml = _sqx_root / "src/main/resources/quartz-archive.xml"
+_sqx_xml.write_text(_sqx_xml.read_text(encoding="utf-8").replace('<property name="dataSource" ref="dataSource"/>', ""), encoding="utf-8")
+(_sqx_root / "src/main/java/com/example/sq/TemplateConfig.java").write_text(
+    "package com.example.sq;\n\nimport org.springframework.jdbc.core.JdbcTemplate;\nimport org.springframework.scheduling.quartz.SchedulerFactoryBean;\n\n"
+    "public class TemplateConfig {\n    SchedulerFactoryBean plain() { return new SchedulerFactoryBean(); }\n"
+    "    JdbcTemplate t(javax.sql.DataSource ds) { JdbcTemplate tpl = new JdbcTemplate(); tpl.setDataSource(ds); return tpl; }\n}\n", encoding="utf-8")
+_sqx_js.append(_sq_quartz(_sqx_root))
+check("REQ-540a: Spring XML dataSource property 만으로 jdbc · 팩토리 빈 아닌 수신자의 setDataSource 는 무시",
+      _sqx_js, ["jdbc", "memory"])
 _ram_root = _copy_fixture("java-quartz")
 (_ram_root / "src/main/resources/quartz-jdbc.properties").unlink()
 _ram_out = pte.TestEnvDetector(_ram_root).analyze()
@@ -862,8 +877,31 @@ _qw = pte.write_nonboot_ddl(_qw_out, _qw_root)
 _qw_file = _qw_root / "docker/init-db/03-quartz-mysql.sql"
 if pte.quartz_jar_candidates("2.3.2"):
     check("REQ-540a: write_nonboot_ddl 이 docker/init-db/03-quartz-mysql.sql 을 쓴다",
-          (_qw_file.is_file() and "QRTZ_TRIGGERS" in _qw_file.read_text(encoding="utf-8"), [str(Path(p).relative_to(_qw_root)) for p in _qw["written"]]),
-          (True, ["docker/init-db/03-quartz-mysql.sql"]))
+          (_qw_file.is_file() and "QRTZ_TRIGGERS" in _qw_file.read_text(encoding="utf-8"), [str(Path(p).relative_to(_qw_root)) for p in _qw["written"]],
+           _qw_file.read_text(encoding="utf-8").splitlines()[0]),
+          (True, ["docker/init-db/03-quartz-mysql.sql"], "-- bbtg:generated quartz-ddl v1 (prefix QRTZ_, quartz 2.3.2)"))
+    # 재실행 멱등 (fix #2): 생성 파일이 있어도 analyze 출력이 같다
+    _qw_again = pte.TestEnvDetector(_qw_root).analyze()
+    _qw_out.pop("analysis_meta", None)
+    _qw_again.pop("analysis_meta", None)
+    check("REQ-540a: 생성 03-quartz 가 있어도 analyze 재실행 출력이 같다(ddl_files·existing_infra 불변)",
+          (_qw_again == _qw_out, _qw_again["database"]["ddl_files"], _qw_again["existing_infra"]["init_db_dir"]), (True, [], None))
+    # 표식 파일은 재생성, 표식 없는 사용자 파일은 유지 + 경고, force 는 덮어쓴다
+    _qw_file.write_text(_qw_file.read_text(encoding="utf-8") + "-- stale\n", encoding="utf-8")
+    _regen = pte.write_nonboot_ddl(_qw_out, _qw_root)
+    _regen_ok = "-- stale" not in _qw_file.read_text(encoding="utf-8")
+    _qw_file.write_text("-- user edited\nCREATE TABLE MY_QRTZ (id INT);\n", encoding="utf-8")
+    _kept = pte.write_nonboot_ddl(_qw_out, _qw_root)
+    _kept_text = _qw_file.read_text(encoding="utf-8")
+    _forced = pte.write_nonboot_ddl(_qw_out, _qw_root, force=True)
+    check("REQ-540a: 표식 파일 재생성 · user-edited file preserved(경고) · force 덮어쓰기",
+          (_regen_ok, _kept["written"], _kept_text.startswith("-- user edited"), any("유지" in w for w in _kept["warnings"]),
+           len(_forced["written"]), pte.is_bbtg_generated(_qw_file)),
+          (True, [], True, True, 1, True))
+    _qw_file.write_text("-- user edited\n", encoding="utf-8")
+    _user_out = pte.TestEnvDetector(_qw_root).analyze()
+    check("REQ-540a: 표식 없는 사용자 파일은 기존처럼 database.ddl_files·existing_infra 에 보인다",
+          (_user_out["database"]["ddl_files"], _user_out["existing_infra"]["init_db_dir"]), (["docker/init-db/03-quartz-mysql.sql"], "docker/init-db"))
 else:
     check("REQ-540a: write_nonboot_ddl — quartz jar 없음 → 경고 + 추출 명령", (_qw["written"], any("unzip -p" in w for w in _qw["warnings"])), ([], True))
 check("REQ-540a: write_nonboot_ddl — Boot 산출(runtime 없음)은 아무것도 쓰지 않는다",
@@ -875,6 +913,15 @@ _ns_sec = pte.TestEnvDetector(_REPO / "tests" / "java-executor").detect_runtime(
 check("REQ-540c: non-standard JDBC URL → runtime.unsupported dialect_unsupported:",
       ([u.split(":")[0] for u in _ns_sec.get("unsupported", [])], "secret" in _json4b.dumps(_ns_sec), "strategy" in _ns_sec, "container_db" in _ns_sec),
       (["dialect_unsupported"], False, False, False))
+_us_root = Path(tempfile.mkdtemp())
+check("REQ-540a: runtime.unsupported + JDBC Quartz → write_nonboot_ddl 은 아무것도 쓰지 않는다 (fix #4)",
+      pte.write_nonboot_ddl({"runtime": {"unsupported": ["dialect_unsupported: non-standard JDBC URL x"], "services": ["scheduled"]},
+                             "quartz": {"present": True, "job_store_type": "jdbc"}, "database": {"type": "mysql"}, "scheduled": {}}, _us_root),
+      {"written": [], "warnings": []})
+check("REQ-540c: placeholder host·port 는 표준으로 보고 container_url 이 바꾼다 (fix #8)",
+      ([pte.is_standard_jdbc_url(u) for u in ("jdbc:mysql://${db.host}:3306/app", "jdbc:mysql://${db.host:localhost}:${db.port}/app", "jdbc:mysql://${a},${b}/app")],
+       pte.container_url("jdbc:mysql://${db.host:localhost}:${db.port}/app?x=1")),
+      ([True, True, False], "jdbc:mysql://db:3306/app?x=1"))
 check("REQ-540c: is_standard_jdbc_url",
       [pte.is_standard_jdbc_url(u) for u in ("jdbc:mysql://localhost:3306/app", "jdbc:mariadb://db/app?x=1", "jdbc:mysql:replication://a,b/app",
                                               "jdbc:mysql://h1,h2/app", "jdbc:mysql://localhost:3306", "jdbc:mysql://[::1]:3306/app", "")],
@@ -923,6 +970,23 @@ check("REQ-526a: F2+F8 app renders batch and scheduled (F2+F3 — 한 앱의 run
        _mix_rec.get("compose_batch_plain") == _mix_rec.get("compose_scheduled_plain"),
        [s for s in _mix_out["docker_compose"]["services"] if s in ("batch", "scheduled", "scheduled-inject")]),
       (["batch", "scheduled"], True, True, True, ["batch", "scheduled"]))
+
+# fix #3: 형태 신호 없는 비 Boot plain 앱(주석·식별자에만 scheduler) → runtime 섹션·runtime.json 없음
+_neg_root = Path(tempfile.mkdtemp()) / "neg"
+(_neg_root / "src/main/java/com/example/neg").mkdir(parents=True)
+(_neg_root / "pom.xml").write_text(
+    "<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>neg</artifactId><version>1.0.0</version>"
+    "<packaging>jar</packaging><properties><java.version>17</java.version></properties></project>\n", encoding="utf-8")
+(_neg_root / "src/main/java/com/example/neg/Main.java").write_text(
+    "package com.example.neg;\n\n// the scheduler runs outside; we schedule nothing here\npublic class Main {\n    String schedulerName = \"x\";\n"
+    "    public static void main(String[] args) {\n        System.out.println(\"hi\");\n    }\n}\n", encoding="utf-8")
+_neg_det = pte.TestEnvDetector(_neg_root)
+_neg_out = _neg_det.analyze()
+pte.save_runtime(_neg_out, _neg_root)
+check("REQ-526a: gate negative — plain app without form signals → no runtime section, no runtime.json",
+      (_neg_det.nonboot()[1]["runtime"], _neg_det.nonboot()[2], "runtime" in _neg_out, (_neg_root / ".bbtg/artifacts/test-env/runtime.json").exists(),
+       "scheduled" in _neg_out),
+      ("plain", None, False, False, False))
 
 
 def main():

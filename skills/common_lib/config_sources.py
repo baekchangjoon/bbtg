@@ -133,7 +133,18 @@ def scan(project, sysenv: bool = True) -> dict:
 
 WIREMOCK_PORT = 8080                                   # compose wiremock 컨테이너 포트 (spec §6.3 — 별칭은 이 포트의 http 만)
 _HOST_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
-_NOT_ALIASABLE = ("localhost", "db", "wiremock", "batch", "scheduled", "scheduled-inject")   # 자기 자신·compose 서비스 이름과 겹치면 안 된다
+NOT_ALIASABLE = ("localhost", "db", "wiremock", "batch", "scheduled", "scheduled-inject")   # 자기 자신·compose 서비스 이름과 겹치면 안 된다 — 별칭 거부 목록의 정본(render_plain 도 이것을 쓴다)
+
+
+def alias_ok(name: str) -> bool:
+    """WireMock 샌드박스 별칭으로 쓸 수 있는 이름인가 — 소문자 DNS 이름 꼴, IP 리터럴 아님, 거부 목록 밖."""
+    if not isinstance(name, str) or name in NOT_ALIASABLE or not _HOST_NAME.fullmatch(name):
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return False
+    except ValueError:
+        return True
 
 
 def _split_url(url: str):
@@ -170,15 +181,8 @@ def wiremock_aliases(hosts, port: int = WIREMOCK_PORT) -> list:
         parts = _split_url(h)
         if not parts or parts[0] != "http" or parts[2] != port:
             continue
-        name = parts[1]
-        try:
-            ipaddress.ip_address(name)
-            continue
-        except ValueError:
-            pass
-        if name in _NOT_ALIASABLE or not _HOST_NAME.fullmatch(name):
-            continue
-        out.add(name)
+        if alias_ok(parts[1]):
+            out.add(parts[1])
     return sorted(out)
 
 

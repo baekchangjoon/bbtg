@@ -1801,7 +1801,7 @@ def _chk_jx_env(output, fixture):            # REQ-526a, 541b(wiremock 별칭 le
             e.append("compose missing %r" % need)
     if any(t in compose for t in ("BOOT-INF", "PropertiesLauncher", "-jar")):
         e.append("Boot loader literal in non-Boot compose")
-    if not re.search(r"aliases:\s*\[legacy-partner\]", compose):
+    if not re.search(r"aliases:\s*\[\"?legacy-partner\"?\]", compose):     # 별칭은 따옴표로 렌더링될 수 있다(출력 형식)
         e.append("wiremock sandbox alias legacy-partner missing")
     return e
 

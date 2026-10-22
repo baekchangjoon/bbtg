@@ -52,12 +52,14 @@ def container_url(url: str) -> str:
     return "%s%s%s" % (m.group(1), "db:5432" if m.group(2) == "postgresql" else "db:3306", m.group(3))
 
 
-_STANDARD_JDBC = re.compile(r"jdbc:\w+://[A-Za-z0-9._-]+(?::\d+)?/")
+_PLACEHOLDER = r"\$\{[^}/]+\}"                     # ${db.host} · ${db.host:localhost} — container_url 이 host:port 통째로 바꾼다
+_STANDARD_JDBC = re.compile(r"jdbc:\w+://(?:[A-Za-z0-9._-]+|%s)(?::(?:\d+|%s))?/" % (_PLACEHOLDER, _PLACEHOLDER))
 DEFAULT_DB_USER, DEFAULT_DB_PASSWORD = "app_user", "app_pass"     # compose 머리·runtime.json container_db 가 같은 기본값을 쓴다 (4a 후속 8)
 
 
 def is_standard_jdbc_url(url: str) -> bool:
-    """`jdbc:<db>://host[:port]/` 꼴인가 (4a 후속 7). 다중 호스트·하위 프로토콜(loadbalance·replication)·IPv6·DB 이름 없음은 아니다 —
+    """`jdbc:<db>://host[:port]/` 꼴인가 (4a 후속 7). host·port 자리의 `${…}` placeholder 하나는 허용한다(container_url 이 바꾼다).
+    다중 호스트·하위 프로토콜(loadbalance·replication)·IPv6·DB 이름 없음은 아니다 —
     container_url 이 host:port 를 compose db 로 바꿀 수 없어 원래 DB 로 나갈 수 있다."""
     return bool(_STANDARD_JDBC.match(url or ""))
 
@@ -481,8 +483,20 @@ def strip_hash_comments(sql: str) -> str:
     return "".join(line for line in sql.splitlines(keepends=True) if not line.lstrip().startswith("#"))
 
 
-def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None) -> dict:
-    """02-shedlock.sql 과 (jdbc job store) 03-quartz-<db>.sql 을 out_dir 에 쓴다. quartz jar 가 없으면 경고 + 추출 명령."""
+QUARTZ_DDL_MARKER = "-- bbtg:generated quartz-ddl v1"          # 비 Boot 자동 생성 파일의 첫 줄 — 이 표식이 있는 파일만 재생성·분석 제외
+
+
+def is_bbtg_generated(path: Path) -> bool:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.readline().startswith(QUARTZ_DDL_MARKER)
+    except OSError:
+        return False
+
+
+def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None, marker: bool = False) -> dict:
+    """02-shedlock.sql 과 (jdbc job store) 03-quartz-<db>.sql 을 out_dir 에 쓴다. quartz jar 가 없으면 경고 + 추출 명령.
+    marker=True(비 Boot)면 Quartz 파일 첫 줄에 QUARTZ_DDL_MARKER(prefix·quartz 버전)를 넣는다."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     db_type = (env.get("database") or {}).get("type") or "mysql"
@@ -519,13 +533,17 @@ def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None) -
                     if prefix != "QRTZ_":
                         sql = sql.replace("QRTZ_", prefix)
                     target = out_dir / ("03-quartz-%s.sql" % db_type)
+                    if marker:
+                        ver = re.sub(r"^quartz-|\.jar$", "", jars[-1].name)
+                        sql = "%s (prefix %s, quartz %s)\n%s" % (QUARTZ_DDL_MARKER, prefix, ver, sql)
                     target.write_text(sql, encoding="utf-8")
                     written.append(str(target))
     return {"written": written, "warnings": warnings}
 
 
-def write_nonboot_ddl(result: dict, root: Path) -> dict:
+def write_nonboot_ddl(result: dict, root: Path, force: bool = False) -> dict:
     """비 Boot 상주형 + JDBC Quartz 이면 docker/init-db/03-quartz-<db>.sql 을 쓴다 (spec §6.2 — ddl_files 에 등록한 파일을 실제로 만든다).
+    파일이 없거나 bbtg 표식(QUARTZ_DDL_MARKER)으로 시작하면 (재)생성한다. 표식 없는 기존 파일은 사용자 파일로 보고 유지 + 경고(force=--write-ddl 이면 덮어쓴다).
     Boot 는 지금처럼 --write-ddl 로만 쓴다(REQ-526c)."""
     rt = result.get("runtime") or {}
     quartz = result.get("quartz") or {}
@@ -533,7 +551,12 @@ def write_nonboot_ddl(result: dict, root: Path) -> dict:
             or not (quartz.get("present") and quartz.get("job_store_type") == "jdbc")):
         return {"written": [], "warnings": []}
     env = {"database": result.get("database") or {}, "quartz": quartz, "scheduled": result.get("scheduled") or {}}
-    return write_sched_ddl(env, Path(root), Path(root) / "docker" / "init-db")
+    out_dir = Path(root) / "docker" / "init-db"
+    target = out_dir / ("03-quartz-%s.sql" % ((env["database"].get("type")) or "mysql"))
+    if target.is_file() and not force and not is_bbtg_generated(target):
+        return {"written": [], "kept": [str(target)],
+                "warnings": ["%s 이 이미 있고 bbtg 생성 표식이 없음 — 사용자 파일로 보고 유지한다(덮어쓰려면 --write-ddl docker/init-db)" % target]}
+    return write_sched_ddl(env, Path(root), out_dir, marker=True)
 
 
 def db_per_test_section(supported, reason, ddl_strategy, ddl_files) -> dict:
@@ -961,7 +984,8 @@ class TestEnvDetector:
         for loc in [self.root / ".bbtg/references", self.root / "docker/init-db", self.root / "db"]:
             if loc.is_dir():
                 for f in sorted(loc.glob("*.sql")):
-                    result["ddl_files"].append(str(f.relative_to(self.root)))
+                    if not is_bbtg_generated(f):          # bbtg 가 쓴 03-quartz(표식)는 업무 DDL 이 아니다 — 재실행 출력이 같게
+                        result["ddl_files"].append(str(f.relative_to(self.root)))
         return result
 
     def detect_wiremock_ports(self) -> list:
@@ -1080,6 +1104,9 @@ class TestEnvDetector:
                 result["dockerfile"] = str(dp.relative_to(self.root))
                 break
         for dd in [self.root / "docker/init-db", self.root / "db"]:
+            entries = list(dd.iterdir()) if dd.is_dir() else []
+            if entries and all(e.is_file() and is_bbtg_generated(e) for e in entries):
+                continue                                   # bbtg 가 만든 파일만 있으면 사용자 기존 인프라가 아니다
             if dd.is_dir():
                 result["init_db_dir"] = str(dd.relative_to(self.root))
                 break
@@ -1148,12 +1175,16 @@ class TestEnvDetector:
         jdbc = [c for c in cfgs if c["job_store"] == "jdbc"]
         spring_ds = False
         if runtime == "spring":
-            factory = re.compile(forms.token_regex(forms.signal("F3", "factory_beans")[0]))
+            factory_name = forms.signal("F3", "factory_beans")[0]
+            factory = re.compile(forms.token_regex(factory_name))
+            typed = re.compile(r"%s\s+(\w+)\s*[=;,)]" % forms.token_regex(factory_name))
             from common_lib.dbjob_adapters.base import mask_java
             for text in self._java_sources().values():
                 body = mask_java(text, strings=False)
-                if factory.search(body) and re.search(r"\.\s*setDataSource\s*\(", body):
-                    spring_ds = True
+                # 팩토리 빈 타입으로 선언된 변수·인자의 setDataSource 만 본다(JdbcTemplate·TransactionManager 의 것은 아니다)
+                for var in set(typed.findall(body)):
+                    if re.search(r"(?<![\w.])%s\s*\.\s*setDataSource\s*\(" % re.escape(var), body):
+                        spring_ds = True
             for path in (sorted(res.rglob("*.xml")) if res.is_dir() else []):
                 text = re.sub(r"<!--.*?-->", " ", self._read_safe(path), flags=re.S)
                 if factory.search(text) and re.search(r"<property\s+name\s*=\s*\"dataSource\"", text):
@@ -1736,9 +1767,11 @@ if __name__ == "__main__":
     print(json.dumps(result, indent=2, ensure_ascii=False))
     save_artifact(result, root)
     save_runtime(result, root)
-    _nb_ddl = write_nonboot_ddl(result, root)
+    _nb_ddl = write_nonboot_ddl(result, root, force=bool(args.write_ddl))
     for _p in _nb_ddl["written"]:
         print("[ddl written] %s" % _p)
+    for _p in _nb_ddl.get("kept", []):
+        print("[ddl kept] %s" % _p)
     for _w in _nb_ddl["warnings"]:
         print("[ddl warning] %s" % _w, file=sys.stderr)
     if args.resolve_classpath and (result.get("runtime") or {}).get("unsupported"):
@@ -1748,7 +1781,7 @@ if __name__ == "__main__":
         if "scheduled" not in result and "dbjob" not in result:
             print("[write-ddl] 스케줄/ShedLock/Quartz/DB 저장 잡 없음 — 쓸 DDL 없음", file=sys.stderr)
         if "scheduled" in result:
-            ddl = write_sched_ddl(result, root, Path(args.write_ddl), args.quartz_version)
+            ddl = write_sched_ddl(result, root, Path(args.write_ddl), args.quartz_version, marker="runtime" in result)
             for path in ddl["written"]:
                 print("[ddl written] %s" % path)
             for warning in ddl["warnings"]:

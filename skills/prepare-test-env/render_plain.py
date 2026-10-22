@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from common_lib.config_sources import alias_ok
+
 SANDBOX = "bbtg-sandbox"
 
 
@@ -65,7 +67,6 @@ def attach_sandbox(head: str) -> str:
 
 
 _WIREMOCK_SANDBOX = "    networks: [default, %s]\n" % SANDBOX
-_ALIAS_NAME = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
 
 
 def attach_wiremock_aliases(head: str, hosts) -> str:
@@ -75,12 +76,12 @@ def attach_wiremock_aliases(head: str, hosts) -> str:
     if not hosts:
         return head
     for h in hosts:
-        if not _ALIAS_NAME.fullmatch(h) or h in ("db", "wiremock") + SERVICES:
+        if not alias_ok(h):                                   # 거부 목록·이름 꼴의 정본은 config_sources (inspect-batch 와 공유)
             raise SandboxError("WireMock 별칭으로 쓸 수 없는 호스트 이름: %r" % (h,))
     m = re.search(r"(?m)^  wiremock:\n((?:    .*\n)*)", head)
     if not m or _WIREMOCK_SANDBOX not in m.group(1):
         raise SandboxError("compose 머리의 wiremock 서비스에 bbtg-sandbox 네트워크가 없음 — 별칭을 붙일 수 없다")
-    block = m.group(1).replace(_WIREMOCK_SANDBOX, "    networks:\n      default: {}\n      %s: { aliases: [%s] }\n" % (SANDBOX, ", ".join(hosts)), 1)
+    block = m.group(1).replace(_WIREMOCK_SANDBOX, "    networks:\n      default: {}\n      %s: { aliases: [%s] }\n" % (SANDBOX, ", ".join('"%s"' % h for h in hosts)), 1)   # 따옴표 — null·true·1e5 같은 이름도 문자열
     return head[:m.start(1)] + block + head[m.end(1):]
 
 
