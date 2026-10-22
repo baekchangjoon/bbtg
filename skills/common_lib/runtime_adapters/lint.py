@@ -12,10 +12,10 @@ from typing import Optional
 
 from common_lib.dbjob_adapters import lint as _dlint
 
-RUNTIME_TARGETS = ["skills/inspect-batch/detect_plain_batch.py", "skills/inspect-batch/detect_resident.py", "skills/inspect-batch/detect_quartz_plain.py", "skills/common_lib/forms.py",
+RUNTIME_TARGETS = ["skills/inspect-batch/detect_plain_batch.py", "skills/inspect-batch/detect_resident.py", "skills/inspect-batch/detect_quartz_plain.py", "skills/inspect-batch/detect_executor.py", "skills/common_lib/forms.py",
                    "skills/common_lib/config_sources.py", "skills/common_lib/quartz_props.py", "skills/common_lib/readiness.py", "skills/common_lib/agent_plan.py", "skills/prepare-test-env/render_plain.py", "skills/run-batch-job/probe_forms.py",
                    "skills/generate-batch-tests/SKILL.md", "skills/generate-scheduled-tests/SKILL.md"]
-FORMS_TARGETS = ["skills/inspect-batch/detect_plain_batch.py", "skills/inspect-batch/detect_resident.py", "skills/inspect-batch/detect_quartz_plain.py", "skills/run-batch-job/cli.py",
+FORMS_TARGETS = ["skills/inspect-batch/detect_plain_batch.py", "skills/inspect-batch/detect_resident.py", "skills/inspect-batch/detect_quartz_plain.py", "skills/inspect-batch/detect_executor.py", "skills/run-batch-job/cli.py",
                  "skills/run-batch-job/probe_forms.py", "skills/run-scheduled-job/cli.py", "skills/prepare-test-env/render_plain.py",
                  "skills/generate-batch-tests/templates/BatchLauncher.java", "skills/generate-scheduled-tests/templates/ScheduledLauncher.java",
                  "skills/troubleshoot-failures/cli.py", "skills/plan-tests/cli.py", "skills/prepare-test-env/cli.py",

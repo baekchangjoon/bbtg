@@ -32,6 +32,7 @@ detect_dbjob = _load("detect_dbjob")
 detect_plain_batch = _load("detect_plain_batch")
 detect_resident = _load("detect_resident")
 detect_quartz_plain = _load("detect_quartz_plain")
+detect_executor = _load("detect_executor")
 
 
 def _dbjob_rejected() -> tuple:
@@ -175,6 +176,7 @@ def main(argv=None):
     g.add_argument("--listener", help="@KafkaListener/@RabbitListener 진입점 FQN#method")
     g.add_argument("--resident", help="시작 시 무한루프 진입점 FQN#method (F6a)")
     g.add_argument("--dbjob", help="DB 저장 잡 진입점 <lib>:<id> (JobRunr recurring / db-scheduler task)")
+    g.add_argument("--executor", help="Timer·Executor·TaskScheduler 등록 사이트 <FQN>#<method>@<k> (F7·F8)")
     ap.add_argument("--external-calls", help="find-external-calls 산출물 JSON — external_isolation 확정")
     ap.add_argument("--parallel-override", help="partitioned[:key] | shared_scan | unknown")
     ap.add_argument("--prefer-property", action="store_true", help="externalized 진입점의 주입 경로 테스트를 생성하지 않는다")
@@ -242,6 +244,11 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
             res = _scan_resident_safe(src_root, parser, root, build, [e["name"] for e in eps if e["kind"] == "batch_job"])
             eps = [e for e in eps if not (e["kind"] == "runner" and e.get("fqn") in res["runner_fqns"])] + res["rows"]
             detect_resident.apply_blocking(eps, res["blocked"])
+        exec_rows = detect_executor.rows(root, src_root, parser, rt.get("runtime"), build)   # F7·F8 (spring 런타임이면 form_unknown: 행)
+        if exec_rows:
+            if rt.get("runtime") == "boot":        # @Scheduled 행에 F7 동거 판정을 싣는다 (F7 사이트가 있는 앱만 — REQ-594)
+                detect_executor.annotate_scheduled_rows(eps, root, src_root, parser, build)
+            eps += exec_rows
         eps = [_finish(e, rt, probe) for e in eps]
         kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in forms.LIST_BASE_KINDS}
         listeners = sum(1 for e in eps if e["kind"] == "message_listener")
@@ -257,7 +264,8 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
                     kinds[extra_kind] = extra_count
         result = {"entry_points": eps, "kinds": kinds,
                   "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS) + list(detect_dbjob.LAST_WARNINGS)
-                  + list(detect_plain_batch.LAST_WARNINGS) + list(detect_resident.LAST_WARNINGS) + list(detect_quartz_plain.LAST_WARNINGS)}
+                  + list(detect_plain_batch.LAST_WARNINGS) + list(detect_resident.LAST_WARNINGS) + list(detect_quartz_plain.LAST_WARNINGS)
+                  + list(detect_executor.LAST_WARNINGS)}
         txn.confirm([e.get("name") for e in eps])
         print(_list_json(result))
         if not eps:
@@ -276,11 +284,15 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
                                              isolation=a.dbjob_isolation, forced_adapters=forced_adapters)
         elif a.listener:
             job = detect_listener.analyze_listener(a.listener, src_root, parser, build, root, detect_sched, props, isolation=a.listener_isolation)
+        elif a.executor:
+            job = detect_executor.analyze(a.executor, root, src_root, parser, rt.get("runtime"), build, root, isolation=a.isolation)
         elif a.quartz and _nonboot_quartz(rt):
             job = detect_quartz_plain.analyze(a.quartz, root, src_root, parser, rt["runtime"], build)
         elif a.scheduled or a.quartz:
             fn = detect_sched.analyze_scheduled if a.scheduled else detect_sched.analyze_quartz
             job = fn(a.scheduled or a.quartz, src_root, parser, build, root, prefer_property=a.prefer_property, isolation=a.isolation)
+            if a.scheduled and rt.get("runtime") == "boot":                  # F7 동거 작업 → agent suppress (spec §9.1, REQ-542a)
+                detect_executor.augment_scheduled(job, root, src_root, parser, build)
         elif a.job and rt.get("runtime") == "spring":
             job = detect_plain_batch.analyze_plain_job(a.job, src_root, parser, build, root, rt)
         else:

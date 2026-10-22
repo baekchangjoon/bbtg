@@ -3195,6 +3195,299 @@ _rc_nf, _nf, _e_nf = _ib("--path", str(_jq), "--quartz", "nope/x.y", "--no-save"
 check("REQ-511d: unknown non-Boot quartz selector → exit 1", (_rc_nf, "Quartz job not found" in _e_nf), (1, True))
 
 
+# ─── 4b Task 9: Timer·Executor·TaskScheduler 탐지 F7·F8 (spec §5.3·§6.3·§7.1·§9.1, REQ-514·515·541b·542·505a·594a) ───
+detect_executor = _load("detect_executor")
+_SBX, _JX, _MIXF = _REPO / "tests" / "springboot-executor", _REPO / "tests" / "java-executor", _REPO / "tests" / "forms-mixed"
+_PLAIN_JX_POM = "<project><dependencies><dependency><groupId>com.mysql</groupId><artifactId>mysql-connector-j</artifactId></dependency></dependencies></project>"
+
+
+def _xa(root: Path, name: str, runtime: str) -> dict:
+    return detect_executor.analyze(name, root, root / "src" / "main" / "java", PARSER, runtime, (root / "pom.xml").read_text(encoding="utf-8"), root)
+
+
+def _xrows(root: Path, runtime: str) -> dict:
+    return {r["name"]: r for r in detect_executor.rows(root, root / "src" / "main" / "java", PARSER, runtime, (root / "pom.xml").read_text(encoding="utf-8"))}
+
+
+def _xt(e: dict, *keys) -> tuple:
+    t = e.get("task") or {}
+    return tuple(t.get(k) for k in keys)
+
+
+def _xsite(e: dict) -> tuple:
+    s = (e.get("task") or {}).get("site") or {}
+    return s.get("class"), s.get("method"), s.get("line"), s.get("ordinal")
+
+
+def _xov(e: dict, role: str = "schedule") -> dict:
+    return {o["key"]: o.get("via") for o in e.get("overrides") or [] if o.get("role") == role}
+
+
+def _xtable(e: dict):
+    return ((e.get("observe") or {}).get("target") or {}).get("table")
+
+
+_X_STPE = {"com/example/x/Main.java": """package com.example.x;
+
+import java.sql.DriverManager;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        ScheduledExecutorService pool = Executors.newScheduledThreadPool(2);
+        pool.schedule(Main::once, 5, TimeUnit.SECONDS);
+        pool.scheduleAtFixedRate(Main::rate, 2, 3, TimeUnit.MINUTES);
+        pool.scheduleWithFixedDelay(() -> {
+            write("INSERT INTO lam_log (at) VALUES (NOW(3))");
+        }, 100L, 200L, TimeUnit.MILLISECONDS);
+        pool
+            .schedule(Main::once,
+                7, TimeUnit.SECONDS);
+        System.out.println("stpe sample app started");
+    }
+
+    static void once() { write("INSERT INTO once_log (at) VALUES (NOW(3))"); }
+
+    static void rate() { write("INSERT INTO rate_log (at) VALUES (NOW(3))"); }
+
+    static void write(String sql) {
+        try (java.sql.Connection c = DriverManager.getConnection(System.getProperty("db.url", "jdbc:mysql://localhost:3306/x"))) {
+            c.createStatement().executeUpdate(sql);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}
+"""}
+_xp = _project(_X_STPE, build=_PLAIN_JX_POM)
+_x1, _x2, _x3, _x4 = (_xa(_xp, "com.example.x.Main#main@%d" % k, "plain") for k in (1, 2, 3, 4))
+check("REQ-514a: STPE schedule*/fixed-rate/fixed-delay → site, delay, period, unit",
+      [(_xsite(e)[2:], _xt(e, "api", "mode", "initial_delay", "period", "unit"), (e.get("trigger") or {}).get("kind")) for e in (_x1, _x2, _x3)],
+      [((11, 1), ("executor", "one_shot", {"literal_ms": 5000, "format": "ms"}, None, "SECONDS"), "executor.hardcoded"),
+       ((12, 2), ("executor", "fixed_rate", {"literal_ms": 120000, "format": "ms"}, {"literal_ms": 180000, "format": "ms"}, "MINUTES"), "executor.hardcoded"),
+       ((13, 3), ("executor", "fixed_delay", {"literal_ms": 100, "format": "ms"}, {"literal_ms": 200, "format": "ms"}, "MILLISECONDS"), "executor.hardcoded")])
+check("REQ-515a: chained call site line = method token line", (_xsite(_x4)[2], _xsite(_x4)[3], _xt(_x4, "initial_delay")[0]), (17, 4, {"literal_ms": 7000, "format": "ms"}))
+check("REQ-514e: effects from lambda, method ref and TimerTask subclass (synthetic lambda block + method ref)",
+      [_xtable(e) for e in (_x1, _x2, _x3)] + [_xt(_x3, "runnable")[0], _xt(_x2, "runnable")[0]],
+      ["once_log", "rate_log", "lam_log", None, {"class": "com.example.x.Main", "method": "rate"}])
+check("REQ-515a: 4 sites in one method → distinct file_stem/pascal_name with @k",
+      sorted((e["file_stem"], e["pascal_name"]) for e in (_x1, _x2, _x3, _x4)),
+      [("main-main-1", "MainMain1"), ("main-main-2", "MainMain2"), ("main-main-3", "MainMain3"), ("main-main-4", "MainMain4")])
+
+_X_TIMER = {"com/example/x/Main.java": """package com.example.x;
+
+import java.sql.DriverManager;
+import java.util.Date;
+import java.util.Timer;
+import java.util.TimerTask;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        Timer timer = new Timer("t");
+        timer.schedule(new Job(), 1000L);
+        timer.schedule(new Job(), new Date(), 5000L);
+        timer.scheduleAtFixedRate(new Job(), 2000L, Long.getLong("job.period.ms", 3000L));
+        System.out.println("timer sample app started");
+    }
+
+    static class Job extends TimerTask {
+        @Override
+        public void run() {
+            try (java.sql.Connection c = DriverManager.getConnection(System.getProperty("db.url"))) {
+                c.createStatement().executeUpdate("INSERT INTO job_log (at) VALUES (NOW(3))");
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
+    }
+}
+"""}
+_tp = _project(_X_TIMER, build=_PLAIN_JX_POM)
+_t1, _t2, _t3 = (_xa(_tp, "com.example.x.Main#main@%d" % k, "plain") for k in (1, 2, 3))
+check("REQ-514b: Timer schedule/scheduleAtFixedRate (long and Date forms)",
+      [(_xt(e, "api", "mode", "initial_delay"), (e.get("trigger") or {}).get("kind")) for e in (_t1, _t2, _t3)]
+      + [(_xt(_t3, "period")[0] or {}).get("key"), _xtable(_t1), _xt(_t1, "runnable")[0]],
+      [(("timer", "one_shot", {"literal_ms": 1000, "format": "ms"}), "timer.hardcoded"),
+       (("timer", "fixed_delay", {"date": "new Date()"}), "timer.hardcoded"),
+       (("timer", "fixed_rate", {"literal_ms": 2000, "format": "ms"}), "timer.hardcoded"),
+       "job.period.ms", "job_log", {"class": "com.example.x.Main$Job", "method": "run"}])
+
+_sbx = _copy_fx(_SBX)
+_sb = {k: _xa(_sbx, "com.example.exec.%s" % k, "boot") for k in ("PollService#start@1", "AuditTimer#init@1", "ReportScheduler#register@1",
+                                                                   "MetricsConfig#configureTasks@1", "TickConfig#configureTasks@1")}
+_rep, _met, _tick = _sb["ReportScheduler#register@1"], _sb["MetricsConfig#configureTasks@1"], _sb["TickConfig#configureTasks@1"]
+check("REQ-514c: TaskScheduler.schedule(CronTrigger) and SchedulingConfigurer externalized; configurer hardcoded → trigger_unavailable:",
+      ((_rep["trigger"]["kind"], _xt(_rep, "mode", "cron"), _xsite(_rep)[2], [s["action"] for s in (_rep.get("agent") or {}).get("sites", []) if s["role"] == "target"]),
+       (_met["trigger"]["kind"], _xt(_met, "mode")[0], _xsite(_met)[2], [s for s in (_met.get("agent") or {}).get("sites", []) if s["role"] == "target"]),
+       (_tick["generation"], any(r.startswith("trigger_unavailable:") for r in _tick["generation_reasons"]), _xsite(_tick)[2])),
+      (("task_scheduler.hardcoded", ("cron", {"literal": "0 0 2 * * *"}), 20, ["fire"]),
+       ("configurer.externalized", "fixed_rate", 22, []),
+       ("unsupported", True, 20)))
+_poll = _sb["PollService#start@1"]
+check("REQ-514d: @Value and Environment.getProperty sources → cli_arg",
+      (_xov(_poll), _xov(_met), (_xt(_met, "period")[0] or {}).get("default_ms"), _poll["trigger"]["overrides"][0], _poll["trigger"]["period_override"]),
+      ({"app.poll.initial-ms": "cli_arg", "app.poll.period-ms": "cli_arg"}, {"metrics.rate-ms": "cli_arg"}, 600000, "--app.poll.initial-ms=0",
+       "--app.poll.period-ms=${PERIOD_MS}"))
+_aud = _sb["AuditTimer#init@1"]
+check("REQ-514e: effects from lambda, method ref and TimerTask subclass (Boot anonymous TimerTask, this::poll)",
+      (_xtable(_aud), _xt(_aud, "runnable")[0], _xtable(_poll), _xt(_poll, "runnable")[0], _poll["effects"]["url_properties"], _poll["external_isolation"]["mode"]),
+      ("audit_log", None, "poll_log", {"class": "com.example.exec.PollService", "method": "poll"}, ["partner.base-url"], "url_prefix"))
+check("REQ-542a: F7 cohabitants in Boot — hardcoded Timer/TaskScheduler → agent suppress, hardcoded configurer → uncontrolled",
+      ({c["name"].split(".")[-1]: c["via"] for c in _poll["cohabitants"] if c.get("form") == "F7"}, _poll["injection"]["mode"], _poll["cohabitants_uncontrolled"]),
+      ({"AuditTimer#init@1": "agent", "ReportScheduler#register@1": "agent", "MetricsConfig#configureTasks@1": "none", "TickConfig#configureTasks@1": "none"}, "agent",
+       ["com.example.exec.MetricsConfig#configureTasks@1", "com.example.exec.TickConfig#configureTasks@1"]))
+
+_jx = _copy_fx(_JX)
+_jr = _xrows(_jx, "plain")
+_jnames = ["com.example.jx.Main#main@%d" % k for k in range(1, 8)] + ["com.example.jx.IgnoreMain#main@1"]
+check("REQ-515a: plain main registrations (7 sites) → distinct name/file_stem/pascal_name",
+      (sorted(_jr) == sorted(_jnames), len({_jr[n]["file_stem"] for n in _jnames}), [_jr[n]["site_line"] for n in _jnames]),
+      (True, 8, [27, 30, 38, 39, 41, 43, 44, 17]))
+check("REQ-515a: chained call site line = method token line (java-executor @3 `.scheduleAtFixedRate(` on the 2nd line)", _jr[_jnames[2]]["task"]["site"]["line"], 38)
+_j = {k: _xa(_jx, _jnames[k - 1], "plain") for k in range(1, 8)}
+check("REQ-515b: getProperty/getenv/Properties sources → jvm_sysprop/env/overlay_file",
+      (_xov(_j[1]), _xov(_j[2]), _xov(_j[3]), {(o.get("source") or {}).get("file") for o in _j[3]["overrides"] if o["role"] == "schedule"},
+       [_j[k]["trigger"]["kind"] for k in (1, 2, 3)], (_j[2]["external_isolation"]["mode"], _xov(_j[2], "base_url"))),
+      ({"tick.initial.ms": "jvm_sysprop", "tick.period.ms": "jvm_sysprop"}, {"SYNC_INITIAL_MS": "env", "SYNC_PERIOD_MS": "env"},
+       {"export.initial.ms": "overlay_file", "export.period.ms": "overlay_file"}, {"app.properties"}, ["executor.externalized"] * 3, ("url_prefix", {"PARTNER_URL": "env"})))
+check("REQ-514e: effects from lambda, method ref and TimerTask subclass (local Runnable var → method ref, TimerTask subclass in another file)",
+      [_xtable(_j[k]) for k in (4, 5, 6, 7)] + [_xt(_j[5], "runnable")[0], _xt(_j[4], "runnable")[0]],
+      ["cleanup_log", "fail_attempt", "pair_attempt", "timer_b_log", {"class": "com.example.jx.Main", "method": "runFailTask"},
+       {"class": "com.example.jx.CleanupTask", "method": "run"}])
+check("REQ-541b: hardcoded http URL with port 8080 → lock + lock_key; https → external_url_hardcoded:",
+      ((_j[4]["external_isolation"]["mode"], _j[4].get("external_hosts"), _j[4].get("lock_key"), _j[4]["generation"]),
+       _has_reason(_xa(_copy_fx(_FX_STATIC / "executor-https-hardcoded"), "com.example.st.Main#main@1", "plain"), "external_url_hardcoded:")),
+      (("lock", ["http://legacy-partner:8080"], "bbtg.wiremock.host:legacy-partner:8080", "supported"), True))
+check("REQ-520b: F8 readiness — agent fire target → agent_marker, externalized target → log_literal; runtime_main = site main",
+      ([(_j[k].get("readiness") or {}).get("kind") for k in (1, 4)], (_j[1].get("readiness") or {}).get("value"), _j[1]["launch"]["runtime_main"]["main"],
+       _j[1]["injection"]["mode"], {c["name"].rsplit("@", 1)[1]: c["via"] for c in _j[1]["cohabitants"]}),
+      (["log_literal", "agent_marker"], "executor app started", "com.example.jx.Main", "agent",
+       {"2": "override", "3": "override", "4": "agent", "5": "agent", "6": "agent", "7": "agent"}))
+check("REQ-521a: F8 cohabitant delay overrides use a far value in the source unit (ms → 2^31-1)",
+      [a for a in _j[4]["trigger"]["overrides"] if a.startswith("--tick.initial.ms=")], ["--tick.initial.ms=2147483647"])
+_ig = _xa(_jx, "com.example.jx.IgnoreMain#main@1", "plain")
+check("REQ-515a: cohabitants are limited to the same main (IgnoreMain JVM has none)", (_ig["cohabitants"], _ig["injection"]["mode"], _ig["launch"]["runtime_main"]["main"]),
+      ([], "none", "com.example.jx.IgnoreMain"))
+
+_X_BOOT_URL = {"com/example/b/App.java": """package com.example.b;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+@SpringBootApplication
+public class App { public static void main(String[] a) { SpringApplication.run(App.class, a); } }
+""", "com/example/b/Pusher.java": """package com.example.b;
+
+import jakarta.annotation.PostConstruct;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.springframework.stereotype.Component;
+
+@Component
+public class Pusher {
+    private final ScheduledExecutorService pool = Executors.newSingleThreadScheduledExecutor();
+
+    @PostConstruct
+    public void start() {
+        pool.scheduleAtFixedRate(this::push, 600, 600, TimeUnit.SECONDS);
+    }
+
+    public void push() {
+        try {
+            HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://legacy-partner:8080/push")).build(), HttpResponse.BodyHandlers.discarding());
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    public void notRegistered() {
+        pool.schedule(this::push, 1, TimeUnit.SECONDS);
+    }
+}
+"""}
+_bp = _project(_X_BOOT_URL)
+_bpr = _xrows(_bp, "boot")
+check("REQ-541b: Boot F7 hardcoded URL → external_url_hardcoded:",
+      (sorted(_bpr), _has_reason(_xa(_bp, "com.example.b.Pusher#start@1", "boot"), "external_url_hardcoded:")),
+      (["com.example.b.Pusher#start@1"], True))
+check("REQ-514a: registration outside an allowed location (non-init method) makes no entry", "com.example.b.Pusher#notRegistered@1" in _bpr, False)
+_rc_sp, _sp, _e_sp = _ib("--path", str(_copy_fx(_FX_STATIC / "executor-spring-runtime")), "--list", "--no-save")
+_sprow = next((e for e in _sp.get("entry_points") or [] if e.get("kind") == "executor_task"), {})
+check("REQ-505a: executor_task in spring runtime → form_unknown:",
+      (_rc_sp, _sprow.get("name"), _sprow.get("form"), _sprow.get("generation_reasons")),
+      (0, "com.example.st.SpringExecutorApp#main@1", "unknown", ["form_unknown: kind executor_task is not supported on runtime spring"]))
+_lam = _xa(_copy_fx(_FX_STATIC / "executor-lambda-register"), "com.example.st.Main#main@1", "plain")
+check("REQ-514c: registration inside lambda → trigger_unavailable:",
+      (_lam["task"]["site"].get("in_lambda"), _has_reason(_lam, "trigger_unavailable: registration inside lambda"), _lam["trigger"]["paths"]), (True, True, []))
+
+_mx = _copy_fx(_MIXF)
+_rc_mx, _mxl, _e_mx = _ib("--path", str(_mx), "--list", "--no-save")
+_mxr = {e["name"]: e for e in _mxl.get("entry_points") or []}
+_ml, _ms = _mxr.get("com.example.mix.LedgerPoller#start@1") or {}, _mxr.get("com.example.mix.StatsPoller#start@1") or {}
+check("REQ-542b: forms-mixed LedgerPoller overlaps LedgerLoop → coexisting_conflict:",
+      (_has_reason(_ml, "coexisting_conflict: com.example.mix.LedgerLoop#init"),
+       _has_reason(_mxr.get("com.example.mix.LedgerLoop#init") or {}, "coexisting_conflict: com.example.mix.LedgerPoller#start@1")),
+      (True, True))
+check("REQ-542c: StatsPoller → cohabitants_uncontrolled", (_ms.get("generation"), _ms.get("cohabitants_uncontrolled")), ("supported", ["com.example.mix.LedgerLoop#init"]))
+_rc_cl, _cl, _e_cl = _ib("--path", str(_mx), "--scheduled", "com.example.mix.CleanupJob#purge", "--no-save")
+check("REQ-542a: F7 cohabitant of @Scheduled target → agent suppress, injection.mode=agent",
+      (_rc_cl, (_cl.get("injection") or {}).get("mode"), sorted((s["class"], s["action"], s["role"]) for s in (_cl.get("agent") or {}).get("sites") or []),
+       (_mxr.get("com.example.mix.CleanupJob#purge") or {}).get("generation")),
+      (0, "agent", [("com.example.mix.LedgerPoller", "suppress", "cohabitant"), ("com.example.mix.StatsPoller", "suppress", "cohabitant")], "supported"))
+
+_ss, _sr = _copy_fx(_REPO / "tests" / "springboot-scheduled"), _copy_fx(_FX_RES)
+_rc_ss, _ssl, _e_ss = _ib("--path", str(_ss), "--list", "--no-save")
+_ss_build = (_ss / "pom.xml").read_text(encoding="utf-8")
+_sched0 = detect_sched.analyze_scheduled("com.example.settle.schedule.SettleScheduler#settleDaily", _ss / "src/main/java", PARSER, _ss_build, _ss)
+_sched1 = detect_executor.augment_scheduled(_json.loads(_json.dumps(_sched0)), _ss, _ss / "src/main/java", PARSER, _ss_build)
+_res_cls = detect_sched._index(_sr / "src/main/java", PARSER)
+check("REQ-594a: springboot-scheduled/springboot-resident batch-maps unchanged",
+      (_rc_ss, [e["name"] for e in _ssl.get("entry_points") or [] if e.get("kind") == "executor_task" or (e.get("kind") == "scheduled_method" and "generation" in e)],
+       _sched1 == _json.loads(_json.dumps(_sched0)), detect_executor.f6a_cohabitants(_sr, _sr / "src/main/java", _res_cls)),
+      (0, [], True, []))
+check("REQ-594a: detect_executor finds no sites in pre-4b fixtures",
+      [detect_executor.scan(_REPO / "tests" / fx, _REPO / "tests" / fx / "src/main/java", PARSER, "boot") for fx in ("springboot-scheduled", "springboot-resident", "springboot-batch")],
+      [[], [], []])
+
+_X_ISO = {"com/example/x/Main.java": """package com.example.x;
+
+import java.time.Duration;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+public class Main {
+    public static void main(String[] args) {
+        long first = Duration.parse(System.getProperty("first.delay", "PT5S")).toMillis();
+        Executors.newSingleThreadScheduledExecutor().scheduleAtFixedRate(Main::go, first, 600000L, TimeUnit.MILLISECONDS);
+        System.out.println("iso sample app started");
+    }
+
+    static void go() { }
+}
+"""}
+_iso = _xa(_project(_X_ISO, build=_PLAIN_JX_POM), "com.example.x.Main#main@1", "plain")
+check("REQ-514d: Duration.parse source → format iso_duration (override PT0S)",
+      (_xt(_iso, "initial_delay")[0], _iso["trigger"]["overrides"][:1], [o.get("format") for o in _iso["overrides"] if o["role"] == "schedule"]),
+      ({"source": {"kind": "sysprop", "default": 5000}, "key": "first.delay", "default_ms": 5000, "format": "iso_duration", "unit_ms": 1}, ["--first.delay=PT0S"],
+       ["iso_duration"]))
+_rc_xc, _xcli, _e_xc = _ib("--path", str(_jx), "--executor", "com.example.jx.Main#main@3", "--no-save")
+_rc_nx, _nx, _e_nx = _ib("--path", str(_jx), "--executor", "com.example.jx.Main#main@9", "--no-save")
+check("REQ-505a: cli --executor routes to detect_executor; unknown selector → exit 1",
+      (_rc_xc, _xcli.get("form"), _xcli.get("file_stem"), _xcli.get("site"), _rc_nx, "Executor task not found" in _e_nx),
+      (0, "F8", "main-main-3", {"class": "com.example.jx.Main", "method": "main", "line": 38, "ordinal": 3}, 1, True))
+_mdx = render.to_markdown(_j[4])
+check("REQ-515a: render shows executor section (site, lock_key, agent sites)",
+      all(x in _mdx for x in ("kind: executor_task", "line 39 (@4", "lock_key bbtg.wiremock.host:legacy-partner:8080", "agent site timer:Main#main:39 action=fire")), True)
+_T9_FILE = "skills/inspect-batch/detect_executor.py"
+check("REQ-580b: detect_executor is a runtime/forms lint target and lints clean",
+      (_T9_FILE in _lint8.RUNTIME_TARGETS, _T9_FILE in _lint8.FORMS_TARGETS,
+       [h for h in _lint8.scan_runtime(_REPO) + _lint8.scan_forms(_REPO) if h[0] in (_T9_FILE, "skills/inspect-batch/detect_resident.py")]), (True, True, []))
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:

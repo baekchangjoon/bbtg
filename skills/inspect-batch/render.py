@@ -191,7 +191,56 @@ def _resident_markdown(job: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+def _timing_cell(v) -> str:
+    if not isinstance(v, dict):
+        return "-"
+    if "literal_ms" in v:
+        return "%s ms" % v["literal_ms"]
+    if "literal" in v:
+        return str(v["literal"])
+    if "date" in v:
+        return "date %s" % v["date"]
+    if "key" in v:
+        return "${%s} (%s, default %s, %s)" % (v["key"], (v.get("source") or {}).get("kind"), v.get("default_ms", v.get("default")), v.get("format") or "-")
+    return "-"
+
+
+def _executor_markdown(job: dict) -> str:
+    """Timer·Executor·TaskScheduler 등록 사이트 진입점 (kind executor_task, F7·F8, spec §5.3) — 사이트·타이밍·재정의·agent·동거 작업."""
+    task, tr, ob = job.get("task") or {}, job.get("trigger") or {}, job.get("observe") or {}
+    site, t = task.get("site") or {}, ob.get("target") or {}
+    rn = task.get("runnable") or {}
+    L = ["# %s Batch Map" % job.get("name"), "", "- kind: executor_task (%s)" % job.get("form", "-"), "- source_file: %s" % job.get("source_file"),
+         "- file_stem: %s / pascal_name: %s" % (job.get("file_stem"), job.get("pascal_name")),
+         "- site: %s#%s line %s (@%s%s)" % (site.get("class"), site.get("method"), site.get("line"), site.get("ordinal"), ", in lambda" if site.get("in_lambda") else ""),
+         "- runnable: %s" % (("%s.%s" % (rn.get("class"), rn.get("method"))) if rn else "inline (lambda/anonymous)"),
+         "- generation: %s%s" % (job.get("generation"), (" — " + "; ".join(job.get("generation_reasons") or [])) if job.get("generation_reasons") else ""), ""]
+    L += ["## 트리거", ""]
+    L += _table(["항목", "값"], [["kind", tr.get("kind")], ["api", task.get("api")], ["call", task.get("call")], ["mode", task.get("mode")],
+                               ["initial_delay", _timing_cell(task.get("initial_delay"))], ["period", _timing_cell(task.get("period"))],
+                               ["cron", _timing_cell(task.get("cron"))], ["unit", task.get("unit")], ["paths", ", ".join(tr.get("paths") or []) or "-"],
+                               ["period_override", tr.get("period_override")]])
+    L += ["", "트리거 overrides:", ""] + ["- `%s`" % o for o in tr.get("overrides") or []] + [""]
+    L += ["재정의(overrides):", ""] + ["- `%s` role=%s via=%s" % (o.get("key"), o.get("role"), o.get("via")) for o in job.get("overrides") or []] + [""]
+    L += ["## 관측 대상", ""]
+    L += _table(["항목", "값"], [["kind", t.get("kind")], ["table", t.get("table")], ["access", t.get("access")], ["url_property", t.get("url_property")],
+                               ["window_s", ob.get("window_s")], ["min_effects", ob.get("min_effects")]])
+    ext = job.get("external_isolation") or {}
+    L += ["", "- external_isolation: %s%s" % (ext.get("mode"), (" (lock_key %s, hosts %s)" % (job.get("lock_key"), ", ".join(job.get("external_hosts") or []))) if job.get("lock_key") else "")]
+    rm, rd = (job.get("launch") or {}).get("runtime_main") or {}, job.get("readiness") or {}
+    if rm or rd:
+        L += ["- runtime_main: %s (%s)" % (rm.get("main"), rm.get("style")), "- readiness: %s = %s" % (rd.get("kind"), rd.get("value"))]
+    L += ["- injection.mode: %s" % (job.get("injection") or {}).get("mode")]
+    for st in (job.get("agent") or {}).get("sites") or []:
+        L += ["- agent site %s action=%s role=%s" % (st.get("id"), st.get("action"), st.get("role"))]
+    L += ["", "## 동거 작업", ""]
+    L += _table(["name", "form", "controllable", "via"], [[c.get("name"), c.get("form"), c.get("controllable"), c.get("via")] for c in job.get("cohabitants") or []])
+    return "\n".join(L) + "\n"
+
+
 def to_markdown(job: dict) -> str:
+    if job.get("kind") == "executor_task":
+        return _executor_markdown(job)
     if job.get("kind") == "resident_loop":
         return _resident_markdown(job)
     if job.get("kind") == "db_job":

@@ -530,7 +530,7 @@ def apply_blocking(rows: list, blocked: dict) -> None:
             forms.add_reason(row, reason)
 
 
-def _cohabitants(me, loops, classes, src_root, sched_internals, quartz_jobs, injection, blocked) -> tuple:
+def _cohabitants(me, loops, classes, src_root, sched_internals, quartz_jobs, injection, blocked, exec_cohabs=()) -> tuple:
     coh, disable, service = [], [], "scheduled"
     for l in loops:
         if l is me:
@@ -567,6 +567,7 @@ def _cohabitants(me, loops, classes, src_root, sched_internals, quartz_jobs, inj
     for job in quartz_jobs:
         coh.append({"name": job["key"], "form": "F4", "controllable": True, "disable_args": ["--spring.quartz.auto-startup=false"],
                     "effects": {"tables": [], "url_properties": []}, "blocked_by": None})
+    coh += [dict(c) for c in exec_cohabs]                 # 4b F7 등록 사이트 (detect_executor.f6a_cohabitants — 루프 대상은 agent 를 쓰지 않아 통제 불가)
     return coh, disable, service
 
 
@@ -578,7 +579,7 @@ def _overlaps(target: dict, coh: dict) -> bool:
     return target.get("url_property") in coh["effects"]["url_properties"]
 
 
-def _build(me, loops, classes, src_root, build, root, isolation, blocked) -> dict:
+def _build(me, loops, classes, src_root, build, root, isolation, blocked, exec_cohabs=()) -> dict:
     cls, m = me["cls"], me["method"]
     warnings = []
     texts = _scope_texts(me["scope"], cls, classes, src_root)
@@ -590,7 +591,7 @@ def _build(me, loops, classes, src_root, build, root, isolation, blocked) -> dic
     injection = _ds._injection(root, build, warnings)
     sched_entries, sched_internals = _ds._coexisting_scheduled(classes, None)
     quartz_entries, _qi = _ds._coexisting_quartz(quartz_jobs, props, None)
-    coh, disable, service = _cohabitants(me, loops, classes, src_root, sched_internals, quartz_jobs, injection, blocked)
+    coh, disable, service = _cohabitants(me, loops, classes, src_root, sched_internals, quartz_jobs, injection, blocked, exec_cohabs)
     overrides = [{"key": "spring.datasource.url", "source": {"kind": "boot_property"}, "via": "cli_arg", "role": "db_url"}]
     overrides += [{"key": u, "source": {"kind": "boot_property"}, "via": "cli_arg", "role": "base_url"} for u in urls]
     if _ms_period_key(period):
@@ -632,6 +633,17 @@ def list_row(job: dict) -> dict:
     return {k: job[k] for k in _LIST_KEYS if k in job}
 
 
+def _exec_cohabs(src_root, root, build: str, classes) -> list:
+    """같은 앱의 F7 등록 사이트를 F6a 동거 작업으로 (사이트가 없으면 빈 목록 — 4a 산출은 그대로, REQ-594)."""
+    mod = sys.modules.get("ib_detect_executor")
+    if mod is None:
+        spec = importlib.util.spec_from_file_location("ib_detect_executor", Path(__file__).with_name("detect_executor.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["ib_detect_executor"] = mod
+        spec.loader.exec_module(mod)
+    return mod.f6a_cohabitants(root, src_root, classes, build)
+
+
 def analyze_resident(name: str, src_root: Path, parser, build: str, root, isolation=None) -> dict:
     LAST_WARNINGS.clear()
     classes = _ds._index(src_root, parser)
@@ -639,7 +651,7 @@ def analyze_resident(name: str, src_root: Path, parser, build: str, root, isolat
     me = next((l for l in loops if l["name"] == name or l["name"].endswith("." + name)), None)
     if me is None:
         raise _detect.JobNotFound("Resident loop not found: %s" % name)
-    return _build(me, loops, classes, src_root, build, Path(root), isolation, blocking(loops, classes))
+    return _build(me, loops, classes, src_root, build, Path(root), isolation, blocking(loops, classes), _exec_cohabs(src_root, root, build, classes))
 
 
 def scan_resident(src_root: Path, parser, root, build: str, batch_jobs=()) -> dict:
@@ -647,5 +659,6 @@ def scan_resident(src_root: Path, parser, root, build: str, batch_jobs=()) -> di
     classes = _ds._index(src_root, parser)
     loops = _loops(classes)
     blocked = blocking(loops, classes, batch_jobs)
-    rows = [list_row(_build(l, loops, classes, src_root, build, Path(root), None, blocked)) for l in loops]
+    exec_cohabs = _exec_cohabs(src_root, root, build, classes) if loops else []
+    rows = [list_row(_build(l, loops, classes, src_root, build, Path(root), None, blocked, exec_cohabs)) for l in loops]
     return {"rows": rows, "blocked": blocked, "runner_fqns": {l["cls"].fqn for l in loops if l["hook"] == "runner"}}
