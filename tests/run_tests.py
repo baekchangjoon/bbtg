@@ -1705,14 +1705,14 @@ def _jx_entry(k, tkind, stem_k, table, sched_vias, readiness):
                         (_JXP + "Main", "main", _JX_MAIN_LINES[k], k), sched_vias)
         if _l_dig(d, "readiness", "kind") != readiness:
             e.append("readiness.kind: %s (want %s)" % (_l_dig(d, "readiness", "kind"), readiness))
+        vias = _vias(d)
+        e += ["db override %s via=%s (want jvm_sysprop)" % (key, vias.get(key)) for key in _JX_DB_KEYS if vias.get(key) != "jvm_sysprop"]
         return e, d
     return check
 
 
 def _chk_jx_main1(output, fixture):          # REQ-515b(sysprop 출처), 521a
-    e, d = _jx_entry(1, "executor.externalized", 1, "tick_log", {"tick.initial.ms": "jvm_sysprop", "tick.period.ms": "jvm_sysprop"}, "log_literal")(output, fixture)
-    vias = _vias(d)
-    e += ["db override %s via=%s (want jvm_sysprop)" % (k, vias.get(k)) for k in _JX_DB_KEYS if vias.get(k) != "jvm_sysprop"]
+    e, _d = _jx_entry(1, "executor.externalized", 1, "tick_log", {"tick.initial.ms": "jvm_sysprop", "tick.period.ms": "jvm_sysprop"}, "log_literal")(output, fixture)
     return e
 
 
@@ -1761,6 +1761,10 @@ def _chk_jx_ignore(output, fixture):         # REQ-525b(정적으로 지원, 런
                     (_JXP + "IgnoreMain", "main", 17, 1), {"tick.initial.ms": "jvm_sysprop", "tick.period.ms": "jvm_sysprop"})
     if d.get("generation") != "supported":
         e.append("generation: %s %s" % (d.get("generation"), d.get("generation_reasons")))
+    if _l_dig(d, "readiness", "kind") != "log_literal":
+        e.append("readiness.kind: %s (want log_literal)" % _l_dig(d, "readiness", "kind"))
+    vias = _vias(d)
+    e += ["db override %s via=%s (want jvm_sysprop)" % (key, vias.get(key)) for key in _JX_DB_KEYS if vias.get(key) != "jvm_sysprop"]
     return e
 
 
@@ -1829,8 +1833,13 @@ def _chk_mix_list(output, fixture):          # REQ-502b, 505a, 542b·c(동거 �
         r = rows.get(name) or {}
         if (r.get("runtime"), r.get("form"), r.get("kind"), r.get("generation")) != ("boot", form, kind, generation):
             errs.append("%s: %s" % (name, (r.get("runtime"), r.get("form"), r.get("kind"), r.get("generation"))))
+        if r.get("lifecycle") != "resident":
+            errs.append("%s lifecycle: %s (want resident)" % (name, r.get("lifecycle")))
         if prefix and not any(x.startswith(prefix) for x in r.get("generation_reasons") or []):
             errs.append("%s reasons: %s" % (name, r.get("generation_reasons")))
+    for name in (_MIX_CLEANUP, _MIX_STATS):      # F7 동거 → agent suppress (spec §9.1)
+        if _l_dig(rows.get(name) or {}, "injection", "mode") != "agent":
+            errs.append("%s injection.mode: %s (want agent)" % (name, _l_dig(rows.get(name) or {}, "injection", "mode")))
     if (rows.get(_MIX_STATS) or {}).get("cohabitants_uncontrolled") != [_MIX_LOOP]:
         errs.append("StatsPoller list cohabitants_uncontrolled: %s" % (rows.get(_MIX_STATS) or {}).get("cohabitants_uncontrolled"))
     return errs
