@@ -9,6 +9,7 @@ from common_lib.source_parser import JavaParser  # noqa: E402
 from common_lib import spring_props  # noqa: E402
 from common_lib.dbjob_adapters import registry as dbjob_registry  # noqa: E402
 from common_lib import forms  # noqa: E402
+from common_lib import readiness  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON as _PROBE_REL, RUNTIME_JSON, artifact_sha256, scan_project  # noqa: E402
 
@@ -100,6 +101,62 @@ def _list_json(result: dict) -> str:
     return '{\n  "entry_points": [\n%s\n  ],%s' % (rows, tail) if rows else '{\n  "entry_points": [],%s' % tail
 
 
+def _readiness_updates(ap, a) -> dict:
+    """--readiness-marker·--readiness-timeout·--fire-lead → {selector: {marker|timeout_s|fire_lead_s: 값}} (spec §7.1). 형식·범위 오류는 exit 2."""
+    updates = {}
+    specs = (("--readiness-marker", a.readiness_marker, "marker", None), ("--readiness-timeout", a.readiness_timeout, "timeout_s", readiness.TIMEOUT_RANGE),
+             ("--fire-lead", a.fire_lead, "fire_lead_s", readiness.FIRE_LEAD_RANGE))
+    for flag, items, field, bounds in specs:
+        for item in items:
+            selector, sep, value = item.partition("=")
+            if not sep or not selector.strip() or not value:
+                ap.error("%s 는 <selector>=<값> 형식이어야 합니다 (받은 값: %r)" % (flag, item))
+            if bounds is not None:
+                try:
+                    value = int(value)
+                except ValueError:
+                    ap.error("%s 값은 정수 초여야 합니다 (받은 값: %r)" % (flag, item))
+                if not bounds[0] <= value <= bounds[1]:
+                    ap.error("%s 값은 %d~%d 초여야 합니다 (받은 값: %r)" % (flag, bounds[0], bounds[1], item))
+            updates.setdefault(selector.strip(), {})[field] = value
+    return updates
+
+
+def _readiness_error(exc) -> None:
+    print("readiness config error: %s" % exc, file=sys.stderr)
+    sys.exit(2)
+
+
+class _ReadinessTxn:
+    """선택자를 검증하기 전에 설정을 먼저 써 두고(탐지기가 새 값을 읽는다), 진입점 이름을 안 뒤 확정하거나 원래 파일로 되돌린다."""
+
+    def __init__(self, root: Path, updates: dict):
+        self.root, self.updates, self.pending = root, updates, False
+        try:
+            readiness.load(root)                                          # 손상된 설정은 옵션이 없어도 거부 (조용히 무시하지 않음)
+            self.saved = readiness.snapshot(root)
+            for selector, fields in updates.items():
+                readiness.update(root, selector, **fields)
+                self.pending = True
+        except readiness.ReadinessConfigError as exc:
+            self.rollback()
+            _readiness_error(exc)
+
+    def confirm(self, names) -> None:
+        unknown = sorted(set(self.updates) - set(names))
+        if unknown:
+            self.rollback()
+            print("ERROR: readiness selector is not an entry point of this inspect run: %s (known: %s)"
+                  % (", ".join(unknown), ", ".join(sorted(names)) or "-"), file=sys.stderr)
+            sys.exit(2)
+        self.pending = False
+
+    def rollback(self) -> None:
+        if self.pending:
+            readiness.restore(self.root, self.saved)
+            self.pending = False
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Spring Batch Job / Runner / @Scheduled / Quartz / 메시지 리스너 정적 탐지")
     ap.add_argument("--path", required=True)
@@ -123,6 +180,10 @@ def main(argv=None):
     ap.add_argument("--adapter", action="append", default=[], help="버전 어댑터 강제 <lib>=<id> (반복 가능, --dbjob 의 범위 밖 버전 허용 경로)")
     ap.add_argument("--spring-profile", action="append", default=[], help="설정 해석 프로필 (반복 가능, 뒤가 우선)")
     ap.add_argument("--prop", action="append", default=[], help="설정 값 지정 key=value (반복 가능, 최우선)")
+    ap.add_argument("--readiness-marker", action="append", default=[], metavar="SEL=LIT",
+                    help="비 Boot 상주 진입점 준비 로그 리터럴 (반복 가능, .bbtg/forms-readiness.json 에 병합)")
+    ap.add_argument("--readiness-timeout", action="append", default=[], metavar="SEL=SEC", help="준비 대기 시한 10~600초 (반복 가능)")
+    ap.add_argument("--fire-lead", action="append", default=[], metavar="SEL=SEC", help="재정의 크론 발화 선행 시간 5~300초 (반복 가능)")
     ap.add_argument("--output", default=".bbtg/artifacts/batch-map")
     ap.add_argument("--no-save", action="store_true")
     a = ap.parse_args(argv)
@@ -143,7 +204,16 @@ def main(argv=None):
         cli_props = spring_props.parse_cli_props(a.prop)
     except ValueError as exc:
         ap.error(str(exc))
+    updates = _readiness_updates(ap, a)
     root = Path(a.path).resolve()
+    txn = _ReadinessTxn(root, updates)
+    try:
+        _run(a, root, forced_adapters, cli_props, txn)
+    finally:                                                             # 확정 전 종료(예외·exit)면 설정 파일을 되돌린다
+        txn.rollback()
+
+
+def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
     rt, probe = _runtime_info(root), _load_probe(root)
     props = spring_props.resolve(root, a.spring_profile, cli_props)
     src_root = root / "src" / "main" / "java"
@@ -180,6 +250,7 @@ def main(argv=None):
         result = {"entry_points": eps, "kinds": kinds,
                   "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS) + list(detect_dbjob.LAST_WARNINGS)
                   + list(detect_plain_batch.LAST_WARNINGS) + list(detect_resident.LAST_WARNINGS)}
+        txn.confirm([e.get("name") for e in eps])
         print(_list_json(result))
         if not eps:
             print("배치 진입점 없음 (runtime=%s): %s 아래에 JobBuilder(5.x) Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈, 메시지 리스너, JobRunr @Recurring / db-scheduler Tasks 가 없습니다"
@@ -231,6 +302,7 @@ def main(argv=None):
     if a.external_calls:                                                # find-external-calls 산출물 병합 (dbjob 포함, spec §7 D3·REQ-405b)
         fec = json.loads(Path(a.external_calls).read_text(encoding="utf-8"))
         job["external_isolation"] = safety.merge_external_isolation(job, fec, a.external_calls)
+    txn.confirm([job.get("name")])
     print(json.dumps(job, ensure_ascii=False, indent=2))
     if not a.no_save:
         out_dir.mkdir(parents=True, exist_ok=True)

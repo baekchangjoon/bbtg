@@ -2033,6 +2033,310 @@ check("REQ-580b: forms lint tokens — lowercase single word (schedule) excluded
       [False, True, True, True])
 
 
+
+# ─── 4b Task 7: readiness 선택·설정 파일 + agent 계획·직렬화 (spec §4.3·§4.4·§7.1·§9.1) ───
+from common_lib import readiness as _rd  # noqa: E402
+from common_lib import agent_plan as _ap  # noqa: E402
+from common_lib import forms as _forms7  # noqa: E402
+
+_T7_SEL = "com.example.exec.PollService#start@1"
+_T7_SITE = {"class": "com.example.exec.PollService", "method": "start", "line": 42, "ordinal": 1}
+_T7_EXEC = {"kind": "executor_task", "name": _T7_SEL, "trigger": {"kind": "executor.hardcoded"}, "task": {"site": dict(_T7_SITE)}}
+_T7_FIRE_AGENT = _ap.plan(_T7_EXEC, [])
+check("REQ-533b: plan hardcoded executor → agent fire site",
+      _T7_FIRE_AGENT,
+      {"sites": [{"id": "executor:PollService#start:42", "class": "com.example.exec.PollService", "method": "start", "line": 42,
+                  "action": "fire", "role": "target"}], "quartz": []})
+_T7_QRAM = {"kind": "quartz_job", "name": "purgeScheduler/purge.purgeJob", "trigger": {"kind": "quartz.ram"},
+            "quartz": {"sched_name": "purgeScheduler", "job_key": "purge.purgeJob", "cron": "0 0 3 * * ?", "cron_property": None}, "overrides": []}
+check("REQ-531d: plan hardcoded RAM quartz → quartz fire with sched (JDBC·config cron·schedule override → None)",
+      [_ap.plan(_T7_QRAM, []),
+       _ap.plan(dict(_T7_QRAM, trigger={"kind": "quartz.jdbc"}), []),
+       _ap.plan(dict(_T7_QRAM, quartz=dict(_T7_QRAM["quartz"], cron_property="purge.cron")), []),
+       _ap.plan(dict(_T7_QRAM, overrides=[{"key": "purge.delay", "role": "schedule"}]), []),
+       _ap.plan(dict(_T7_QRAM, quartz=dict(_T7_QRAM["quartz"], job_key={"group": "purge", "name": "purgeJob"})), [])],
+      [{"sites": [], "quartz": [{"sched": "purgeScheduler", "fire": ["purge.purgeJob"], "pause": []}]}, None, None, None,
+       {"sites": [], "quartz": [{"sched": "purgeScheduler", "fire": ["purge.purgeJob"], "pause": []}]}])
+_T7_EXT = dict(_T7_EXEC, trigger={"kind": "executor.externalized"})
+_T7_COHAB = [
+    {"name": "com.example.exec.ZetaTimer#init@1", "via": "agent", "trigger_kind": "timer.hardcoded",
+     "site": {"class": "com.example.exec.ZetaTimer", "method": "init", "line": 12}},
+    {"name": "com.example.exec.AuditTimer#init@2", "via": "agent", "trigger_kind": "timer.hardcoded",
+     "site": {"class": "com.example.exec.AuditTimer", "method": "init", "line": 31}},
+    {"name": "com.example.exec.AuditTimer#init@1", "via": "agent", "trigger_kind": "timer.hardcoded",
+     "site": {"class": "com.example.exec.AuditTimer", "method": "init", "line": 30}},
+    {"name": "com.example.exec.Cfg#tick", "via": "override", "site": {"class": "com.example.exec.Cfg", "method": "tick", "line": 9}},
+    {"name": "com.example.exec.Loop#run", "via": "none"},
+    {"name": "reportScheduler/reports.cleanup", "via": "agent", "quartz": {"sched_name": "reportScheduler", "job_key": "reports.cleanup"}},
+    {"name": "otherSched/o.audit", "via": "agent", "quartz": {"sched_name": "otherSched", "job_key": "o.audit"}},
+    {"name": "reportScheduler/reports.audit", "via": "agent", "quartz": {"sched_name": "reportScheduler", "job_key": "reports.audit"}},
+]
+_t7_mix = _ap.plan(_T7_EXT, _T7_COHAB)
+check("REQ-542a: plan externalized target + agent-only cohabitant → agent with suppress (sites sorted, per-scheduler pause list)",
+      _t7_mix,
+      {"sites": [{"id": "timer:AuditTimer#init:30", "class": "com.example.exec.AuditTimer", "method": "init", "line": 30, "action": "suppress",
+                  "role": "cohabitant", "of": "com.example.exec.AuditTimer#init@1"},
+                 {"id": "timer:AuditTimer#init:31", "class": "com.example.exec.AuditTimer", "method": "init", "line": 31, "action": "suppress",
+                  "role": "cohabitant", "of": "com.example.exec.AuditTimer#init@2"},
+                 {"id": "timer:ZetaTimer#init:12", "class": "com.example.exec.ZetaTimer", "method": "init", "line": 12, "action": "suppress",
+                  "role": "cohabitant", "of": "com.example.exec.ZetaTimer#init@1"}],
+       "quartz": [{"sched": "reportScheduler", "fire": [], "pause": ["reports.cleanup", "reports.audit"]},
+                  {"sched": "otherSched", "fire": [], "pause": ["o.audit"]}]})
+check("REQ-542a: plan externalized target + override-only cohabitants → None",
+      [_ap.plan(_T7_EXT, [c for c in _T7_COHAB if c["via"] != "agent"]), _ap.plan(_T7_EXT, [])], [None, None])
+try:
+    _ap.plan(_T7_EXT, [{"name": "x", "via": "agent"}])
+    _t7_bad = "no error"
+except ValueError:
+    _t7_bad = "ValueError"
+check("REQ-542a: cohabitant via agent without site/quartz → ValueError (fail closed)", _t7_bad, "ValueError")
+
+_T7_GOLDEN_1 = (
+    "version=1\n"
+    "site.1.id=executor:PollService#start:42\n"
+    "site.1.class=com.example.exec.PollService\n"
+    "site.1.method=start\n"
+    "site.1.line=42\n"
+    "site.1.action=fire\n"
+    "site.1.period_ms=\n"
+    "quartz.1.sched=reportScheduler\n"
+    "quartz.1.fire=reports.dailyReport\n"
+    "quartz.1.pause=reports.cleanup,reports.audit\n")
+_T7_AGENT_2 = {
+    "sites": [{"id": "timer:AuditTimer#init:30", "class": "com.example.exec.AuditTimer", "method": "init", "line": 30, "action": "fire", "role": "target"},
+              {"id": "timer:AuditTimer#init:31", "class": "com.example.exec.AuditTimer", "method": "init", "line": 31, "action": "suppress",
+               "role": "cohabitant", "of": "com.example.exec.AuditTimer#init@2"},
+              {"id": "executor:Other$Inner#go:7", "class": "com.example.exec.Other$Inner", "method": "go", "line": 7, "action": "suppress",
+               "role": "cohabitant", "of": "com.example.exec.Other$Inner#go@1"}],
+    "quartz": [{"sched": "alphaSched", "fire": ["a.aJob"], "pause": []},
+               {"sched": "betaSched", "fire": [], "pause": ["b.bJob", "b.cJob"]}]}
+_T7_GOLDEN_2 = (
+    "version=1\n"
+    "site.1.id=timer:AuditTimer#init:30\n"
+    "site.1.class=com.example.exec.AuditTimer\n"
+    "site.1.method=init\n"
+    "site.1.line=30\n"
+    "site.1.action=fire\n"
+    "site.1.period_ms=2000\n"
+    "site.2.id=timer:AuditTimer#init:31\n"
+    "site.2.class=com.example.exec.AuditTimer\n"
+    "site.2.method=init\n"
+    "site.2.line=31\n"
+    "site.2.action=fire\n"
+    "site.2.period_ms=2000\n"
+    "site.3.id=executor:Other$Inner#go:7\n"
+    "site.3.class=com.example.exec.Other$Inner\n"
+    "site.3.method=go\n"
+    "site.3.line=7\n"
+    "site.3.action=suppress\n"
+    "site.3.period_ms=\n"
+    "quartz.1.sched=alphaSched\n"
+    "quartz.1.fire=a.aJob\n"
+    "quartz.1.pause=\n"
+    "quartz.2.sched=betaSched\n"
+    "quartz.2.fire=\n"
+    "quartz.2.pause=b.bJob,b.cJob\n")
+_T7_AGENT_1 = {"sites": _T7_FIRE_AGENT["sites"],
+               "quartz": [{"sched": "reportScheduler", "fire": ["reports.dailyReport"], "pause": ["reports.cleanup", "reports.audit"]}]}
+check("REQ-552b: serialize byte-exact golden",
+      [_ap.serialize(_T7_AGENT_1), _ap.serialize(_T7_AGENT_2, period_ms=2000, fire_sites=("timer:AuditTimer#init:31",))],
+      [_T7_GOLDEN_1, _T7_GOLDEN_2])
+
+
+def _t7_java_patterns() -> dict:
+    """AgentConfig.java 의 Pattern.compile 문자열 (Java 문자열 이스케이프 \\\\ → \\)."""
+    src = (_REPO / "skills/run-scheduled-job/agent/src/io/bbtg/agent/impl/AgentConfig.java").read_text(encoding="utf-8")
+    return {m.group(1): m.group(2).replace("\\\\", "\\") for m in re.finditer(r'Pattern (\w+) = Pattern\.compile\("((?:[^"\\]|\\.)*)"\)', src)}
+
+
+def _t7_java_like_parse(text: str):
+    """AgentConfig.parse 의 키·값 규칙을 Python 으로 재현 — 골든이 Java 파서를 통과하는지(키 분류·필수 값·JobKey 형식)."""
+    sites, quartz, version = {}, {}, None
+    for line in text.splitlines():
+        key, _sep, value = line.partition("=")
+        assert _ap.KEY_RE.fullmatch(key) and _ap.VALUE_RE.fullmatch(value), line
+        sm, qm = _ap.SITE_KEY_RE.fullmatch(key), _ap.QUARTZ_KEY_RE.fullmatch(key)
+        if key == "version":
+            version = value
+        elif sm:
+            sites.setdefault(int(sm.group(1)), {})[sm.group(2)] = value
+        elif qm:
+            quartz.setdefault(int(qm.group(1)), {})[qm.group(2)] = value
+        else:
+            raise AssertionError("unknown key " + key)
+    assert version == "1"
+    for f in sites.values():
+        assert all(f.get(k) for k in ("id", "class", "method", "line", "action")) and int(f["line"]) > 0 and f["action"] in ("fire", "suppress")
+        assert f.get("period_ms", "") == "" or int(f["period_ms"]) > 0
+    for f in quartz.values():
+        assert f.get("sched")
+        for k in ("fire", "pause"):
+            for jk in filter(None, f.get(k, "").split(",")):
+                assert 0 < jk.find(".") < len(jk) - 1, jk
+    return len(sites), len(quartz)
+
+
+_t7_jp = _t7_java_patterns()
+check("REQ-552b: serializer regexes equal AgentConfig.java (KEY, VALUE, SITE_KEY, QUARTZ_KEY)",
+      [_t7_jp.get(n) for n in ("KEY", "VALUE", "SITE_KEY", "QUARTZ_KEY")],
+      [_ap.KEY_RE.pattern, _ap.VALUE_RE.pattern, _ap.SITE_KEY_RE.pattern, _ap.QUARTZ_KEY_RE.pattern])
+check("REQ-552b: golden strings pass AgentConfig parse rules", [_t7_java_like_parse(_T7_GOLDEN_1), _t7_java_like_parse(_T7_GOLDEN_2)], [(1, 1), (3, 2)])
+
+
+def _t7_raises(fn):
+    try:
+        fn()
+        return "no error"
+    except ValueError as exc:
+        return type(exc).__name__
+
+
+check("REQ-552b: serialize rejects charset (space JobKey/id, bad JobKey, unknown fire_site, bad period/line/action)",
+      [_t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [{"sched": "s", "fire": ["grp.my job"], "pause": []}]})),
+       _t7_raises(lambda: _ap.serialize({"sites": [dict(_T7_FIRE_AGENT["sites"][0], id="executor:Poll Service#start:42")], "quartz": []})),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [{"sched": "s", "fire": ["nodot"], "pause": []}]})),
+       _t7_raises(lambda: _ap.serialize(_T7_FIRE_AGENT, fire_sites=("nope",))),
+       _t7_raises(lambda: _ap.serialize(_T7_FIRE_AGENT, period_ms=0)),
+       _t7_raises(lambda: _ap.serialize({"sites": [dict(_T7_FIRE_AGENT["sites"][0], line="42")], "quartz": []})),
+       _t7_raises(lambda: _ap.serialize({"sites": [dict(_T7_FIRE_AGENT["sites"][0], action="pause")], "quartz": []}))],
+      ["ValueError"] * 7)
+
+# readiness ─ 우선순위 ①~⑤ (하나씩 지우며)
+_t7_proj = _tmp_app({})
+_rd.update(_t7_proj, _T7_SEL, marker="poller ready marker")
+_T7_ENTRY = dict(_T7_EXEC, agent=_T7_FIRE_AGENT)
+_T7_FACTS = {"agent": True, "listen_port": 8085, "quartz_jdbc": {"sched": "s1", "group": "g", "name": "t", "prefix": "QRTZ_"},
+             "log_literal": "scheduler started for poll {}"}
+_t7_kinds = []
+_t7_kinds.append(_rd.select(_T7_ENTRY, _t7_proj, _T7_FACTS))
+_t7_noset = _tmp_app({})
+_t7_kinds.append(_rd.select(_T7_ENTRY, _t7_noset, _T7_FACTS))
+_t7_kinds.append(_rd.select(_T7_ENTRY, _t7_noset, dict(_T7_FACTS, agent=False)))
+_t7_kinds.append(_rd.select(_T7_ENTRY, _t7_noset, dict(_T7_FACTS, agent=False, listen_port=None)))
+_t7_kinds.append(_rd.select(_T7_ENTRY, _t7_noset, dict(_T7_FACTS, agent=False, listen_port=None, quartz_jdbc=None)))
+check("REQ-520b: select priority marker>agent>port>db_write>log_literal",
+      [(r or {}).get("kind") for r in _t7_kinds], ["log_marker", "agent_marker", "listen_port", "db_write", "log_literal"])
+check("REQ-520b: select values/sources/defaults (literal cut at placeholder)",
+      [((r or {}).get("value"), (r or {}).get("source"), (r or {}).get("timeout_s"), (r or {}).get("fire_lead_s")) for r in _t7_kinds],
+      [("poller ready marker", ".bbtg/forms-readiness.json", 120, 30),
+       ("BBTG_AGENT applied site=executor:PollService#start:42 action=fire", "agent", 120, 30),
+       (8085, "main", 120, 30),
+       ({"sched": "s1", "group": "g", "name": "t", "prefix": "QRTZ_"}, "quartz_jdbc", 120, 30),
+       ("scheduler started for poll ", "main", 120, 30)])
+check("REQ-520c: no signal → None (also literal shorter than 8 chars before placeholder)",
+      [_rd.select(_T7_ENTRY, _t7_noset, {"agent": False, "listen_port": None, "quartz_jdbc": None, "log_literal": None}),
+       _rd.select(_T7_ENTRY, _t7_noset, {"agent": False, "log_literal": "tick %d done"}),
+       _rd.select(_T7_ENTRY, _t7_noset, {})],
+      [None, None, None])
+_rd.update(_t7_proj, _T7_SEL, timeout_s=300, fire_lead_s=45)
+check("REQ-520b: update merges fields; timeout/fire_lead flow into select; other selector untouched",
+      (_rd.load(_t7_proj)["entries"][_T7_SEL], {k: v for k, v in _rd.select(_T7_ENTRY, _t7_proj, _T7_FACTS).items() if k != "value"},
+       _rd.select(dict(_T7_ENTRY, name="other"), _t7_proj, _T7_FACTS)["kind"]),
+      ({"marker": "poller ready marker", "timeout_s": 300, "fire_lead_s": 45},
+       {"kind": "log_marker", "source": ".bbtg/forms-readiness.json", "timeout_s": 300, "fire_lead_s": 45}, "agent_marker"))
+_T7_QJ = dict(_T7_QRAM, quartz=dict(_T7_QRAM["quartz"], cron_property="purge.cron"),
+              cohabitants=[{"name": "purgeScheduler/purge.other", "via": "agent", "quartz": {"sched_name": "purgeScheduler", "job_key": "purge.other"}}])
+_T7_QJ["agent"] = _ap.plan(_T7_QJ, _T7_QJ["cohabitants"])
+check("REQ-520b: agent pause-only target → readiness not agent_marker",
+      (_T7_QJ["agent"], _ap.fires_target(_T7_QJ["agent"]),
+       _rd.select(_T7_QJ, _t7_noset, {"agent": _ap.fires_target(_T7_QJ["agent"]), "log_literal": "quartz app context started"})["kind"],
+       _ap.fires_target(_T7_FIRE_AGENT), _ap.fires_target(_ap.plan(_T7_QRAM, [])), _ap.fires_target(None)),
+      ({"sites": [], "quartz": [{"sched": "purgeScheduler", "fire": [], "pause": ["purge.other"]}]}, False, "log_literal", True, True, False))
+check("REQ-531d: agent_marker value for quartz fire = quartz signal line",
+      _rd.select(dict(_T7_QRAM, agent=_ap.plan(_T7_QRAM, [])), _t7_noset, {"agent": True})["value"],
+      "BBTG_AGENT quartz sched=purgeScheduler action=fire keys=purge.purgeJob result=ok")
+
+
+def _t7_cfg_error(body) -> str:
+    proj = _tmp_app({})
+    (proj / ".bbtg").mkdir(parents=True, exist_ok=True)
+    (proj / ".bbtg" / "forms-readiness.json").write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8")
+    try:
+        _rd.load(proj)
+        return "loaded"
+    except _rd.ReadinessConfigError:
+        return "ReadinessConfigError"
+
+
+check("REQ-520b: corrupt readiness file → ReadinessConfigError (bad JSON, unknown keys, bad version, non-object)",
+      [_t7_cfg_error("{not json"), _t7_cfg_error({"version": 1, "entries": {}, "extra": 1}),
+       _t7_cfg_error({"version": 1, "entries": {"a": {"marker": "x", "colour": "red"}}}), _t7_cfg_error({"version": 2, "entries": {}}),
+       _t7_cfg_error({"version": 1, "entries": []}), _t7_cfg_error({"version": 1, "entries": {"a": {"marker": ""}}}), _t7_cfg_error([]),
+       _t7_cfg_error({"version": 1, "entries": {"a": {"marker": "ok marker", "timeout_s": None, "fire_lead_s": None}}})],
+      ["ReadinessConfigError"] * 7 + ["loaded"])
+check("REQ-520b: out-of-range timeout → ReadinessConfigError (file and update)",
+      [_t7_cfg_error({"version": 1, "entries": {"a": {"timeout_s": 9}}}), _t7_cfg_error({"version": 1, "entries": {"a": {"timeout_s": 601}}}),
+       _t7_cfg_error({"version": 1, "entries": {"a": {"timeout_s": True}}}), _t7_cfg_error({"version": 1, "entries": {"a": {"fire_lead_s": 4}}}),
+       _t7_cfg_error({"version": 1, "entries": {"a": {"fire_lead_s": 301}}}), _t7_cfg_error({"version": 1, "entries": {"a": {"timeout_s": 10, "fire_lead_s": 300}}})],
+      ["ReadinessConfigError"] * 5 + ["loaded"])
+_t7_before = (_t7_proj / ".bbtg" / "forms-readiness.json").read_text(encoding="utf-8")
+try:
+    _rd.update(_t7_proj, _T7_SEL, timeout_s=700)
+    _t7_r = "no error"
+except _rd.ReadinessConfigError:
+    _t7_r = "ReadinessConfigError"
+check("REQ-520b: update out-of-range → ReadinessConfigError, file unchanged",
+      (_t7_r, (_t7_proj / ".bbtg" / "forms-readiness.json").read_text(encoding="utf-8") == _t7_before), ("ReadinessConfigError", True))
+
+
+def _t7_inject(attr_owner, attr, replacement):
+    saved = getattr(attr_owner, attr)
+    setattr(attr_owner, attr, replacement)
+    try:
+        _rd.update(_t7_proj, _T7_SEL, marker="changed marker")
+        outcome = "no error"
+    except RuntimeError:
+        outcome = "RuntimeError"
+    finally:
+        setattr(attr_owner, attr, saved)
+    files = sorted(p.name for p in (_t7_proj / ".bbtg").iterdir())
+    return outcome, (_t7_proj / ".bbtg" / "forms-readiness.json").read_text(encoding="utf-8") == _t7_before, files
+
+
+def _t7_boom(*_a, **_k):
+    raise RuntimeError("injected")
+
+
+_t7_replaced = []
+_t7_real_replace = _rd.os.replace
+
+
+def _t7_spy_replace(src, dst):
+    _t7_replaced.append((Path(src).parent == Path(dst).parent, Path(dst).name))
+    return _t7_real_replace(src, dst)
+
+
+_t7_inj = [_t7_inject(_rd.os, "replace", _t7_boom), _t7_inject(_rd, "_dump", _t7_boom)]
+_t7_inject(_rd.os, "replace", _t7_spy_replace)
+check("REQ-520b: update is atomic (os.replace target, no partial file)",
+      (_t7_inj, _t7_replaced, _rd.load(_t7_proj)["entries"][_T7_SEL]["marker"]),
+      ([("RuntimeError", True, ["forms-readiness.json"]), ("RuntimeError", True, ["forms-readiness.json"])],
+       [(True, "forms-readiness.json")], "changed marker"))
+
+# agent_plan.reasons ─ -g:none / lambda / charset
+_t7_gnone = _tmp_app({"pom.xml": "<project><build><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><configuration>"
+                                  "<compilerArgs><arg>-g:none</arg></compilerArgs></configuration></plugin></plugins></build></project>"})
+_t7_dbg = _tmp_app({"pom.xml": "<project><configuration><debug>false</debug></configuration></project>"})
+_t7_plain = _tmp_app({})
+_t7_lambda = dict(_T7_EXEC, task={"site": dict(_T7_SITE, in_lambda=True)})
+_t7_charset = dict(_T7_QRAM, quartz=dict(_T7_QRAM["quartz"], job_key="purge.purge job"))
+_t7_reasons = [_ap.reasons(_T7_EXEC, _t7_gnone), _ap.reasons(_T7_EXEC, _t7_dbg), _ap.reasons(_t7_lambda, _t7_plain),
+               _ap.reasons(_t7_charset, _t7_plain), _ap.reasons(_T7_EXEC, _t7_plain), _ap.reasons(_T7_QRAM, _t7_gnone),
+               _ap.reasons(_T7_EXT, _t7_gnone)]
+check("REQ-533b: reasons for -g:none / lambda / charset",
+      [[r.split(":", 1)[0] + (" lines" if "line numbers" in r else " lambda" if "lambda" in r else " charset" if "charset" in r else "") for r in rs]
+       for rs in _t7_reasons],
+      [["trigger_unavailable lines"], ["trigger_unavailable lines"], ["trigger_unavailable lambda"], ["trigger_unavailable charset"], [], [], []])
+check("REQ-533b: reasons are in the closed prefix set and name the offending value",
+      (all(_forms7.check_reason(r) for rs in _t7_reasons for r in rs), "'purge.purge job'" in _t7_reasons[3][0],
+       "com.example.exec.PollService#start:42" in _t7_reasons[2][0]),
+      (True, True, True))
+check("REQ-520b: readiness kinds order = adapter NONBOOT_READINESS_KINDS; lint targets include readiness.py/agent_plan.py",
+      (_rd.NONBOOT_READINESS_KINDS, all(p in _lint6.RUNTIME_TARGETS and p in _lint6.FORMS_TARGETS
+                                         for p in ("skills/common_lib/readiness.py", "skills/common_lib/agent_plan.py"))),
+      (("log_marker", "agent_marker", "listen_port", "db_write", "log_literal"), True))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

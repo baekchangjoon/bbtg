@@ -2820,6 +2820,92 @@ _brc, _bout, _berr = _ib_boom("--path", str(_REPO / "tests/springboot-batch"), "
 check("REQ-594(F10): --job — scan_resident 예외 → exit 0, 진입점 JSON 출력, stderr 경고",
       (_brc, '"name": "settlementJob"' in _bout, "detector exploded" in _berr), (0, True, True))
 
+
+# ─── 4b Task 7: --readiness-marker·--readiness-timeout·--fire-lead (spec §7.1, REQ-520b) ───
+# 비 Boot 상주 탐지기(Task 8·9) 전이므로 readiness.select 를 부르는 대역 탐지기를 --resident 경로에 끼워 CLI 배선을 검증한다.
+_T7_SEL = "a.Fake#run"
+
+
+def _ib_t7(*args, fake=True):
+    spec = importlib.util.spec_from_file_location("ib_cli_t7", _SKILL / "cli.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def _fake_resident(name, src_root, parser, build, root, isolation=None):
+        entry = {"kind": "resident_loop", "name": name, "file_stem": "fake-run", "generation": "supported", "generation_reasons": []}
+        entry["readiness"] = mod.readiness.select(entry, root, {"agent": False, "log_literal": "fake scheduler started"})
+        return entry
+    if fake:
+        mod.detect_resident.analyze_resident = _fake_resident
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            mod.main(list(args))
+            rc = 0
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    return rc, out.getvalue(), err.getvalue()
+
+
+def _t7_json(out):
+    return json.JSONDecoder().raw_decode(out.lstrip())[0] if out.strip() else {}
+
+
+def _t7_cfg(root):
+    p = root / ".bbtg" / "forms-readiness.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+
+
+_t7_root = _project({"a/Fake.java": "package a; public class Fake { public void run() {} }"})
+_t7_base = _ib_t7("--path", str(_t7_root), "--resident", _T7_SEL, "--no-save")
+_t7_set = _ib_t7("--path", str(_t7_root), "--resident", _T7_SEL, "--no-save", "--readiness-marker", _T7_SEL + "=app ready: k=v",
+                 "--readiness-timeout", _T7_SEL + "=200", "--fire-lead", _T7_SEL + "=45")
+_t7_again = _ib_t7("--path", str(_t7_root), "--resident", _T7_SEL, "--no-save")
+check("REQ-520b: --readiness-marker persists and appears in batch-map readiness",
+      ((_t7_base[0], (_t7_json(_t7_base[1]).get("readiness") or {}).get("kind")),
+       (_t7_set[0], _t7_json(_t7_set[1]).get("readiness")), _t7_cfg(_t7_root), (_t7_again[0], _t7_json(_t7_again[1]).get("readiness"))),
+      ((0, "log_literal"),
+       (0, {"kind": "log_marker", "value": "app ready: k=v", "source": ".bbtg/forms-readiness.json", "timeout_s": 200, "fire_lead_s": 45}),
+       {"version": 1, "entries": {_T7_SEL: {"marker": "app ready: k=v", "timeout_s": 200, "fire_lead_s": 45}}},
+       (0, {"kind": "log_marker", "value": "app ready: k=v", "source": ".bbtg/forms-readiness.json", "timeout_s": 200, "fire_lead_s": 45})))
+_t7_cfg_before = _t7_cfg(_t7_root)
+_t7_unknown = _ib_t7("--path", str(_t7_root), "--resident", _T7_SEL, "--no-save", "--readiness-marker", "a.Other#run=other marker text",
+                     "--readiness-timeout", _T7_SEL + "=300")
+_t7_fresh = _project({"a/Fake.java": "package a; public class Fake { public void run() {} }"})
+_t7_unknown2 = _ib_t7("--path", str(_t7_fresh), "--resident", _T7_SEL, "--no-save", "--fire-lead", "nope=10")
+_t7_sched_root = _project({"com/example/s/Foo.java": "package com.example.s;\nimport org.springframework.scheduling.annotation.*; import org.springframework.stereotype.Component;\n"
+                                                     "@Component public class Foo { @Scheduled(cron = \"0 0 1 * * *\") public void run() { } }"})
+_t7_list_bad = _ib_t7("--path", str(_t7_sched_root), "--list", "--no-save", "--readiness-marker", "nope=xxxxxxxxxx", fake=False)
+_t7_list_bad_cfg = _t7_cfg(_t7_sched_root)
+_t7_list_ok = _ib_t7("--path", str(_t7_sched_root), "--list", "--no-save", "--readiness-timeout", "com.example.s.Foo#run=60", fake=False)
+check("REQ-520b: unknown selector → exit 2 (file rolled back: unchanged / not created; --list known name accepted)",
+      ((_t7_unknown[0], "a.Other#run" in _t7_unknown[2], _t7_unknown[1], _t7_cfg(_t7_root) == _t7_cfg_before),
+       (_t7_unknown2[0], _t7_cfg(_t7_fresh)),
+       (_t7_list_bad[0], "nope" in _t7_list_bad[2], _t7_list_bad[1], _t7_list_bad_cfg),
+       (_t7_list_ok[0], _t7_cfg(_t7_sched_root))),
+      ((2, True, "", True), (2, None), (2, True, "", None),
+       (0, {"version": 1, "entries": {"com.example.s.Foo#run": {"marker": None, "timeout_s": 60, "fire_lead_s": None}}})))
+_t7_bad_root = _project({"a/Fake.java": "package a; public class Fake { public void run() {} }"})
+(_t7_bad_root / ".bbtg").mkdir(parents=True, exist_ok=True)
+(_t7_bad_root / ".bbtg" / "forms-readiness.json").write_text("{\"version\": 1, \"entries\": {\"a.Fake#run\": {\"timeout_s\": 9999}}}", encoding="utf-8")
+_t7_bad_text = (_t7_bad_root / ".bbtg" / "forms-readiness.json").read_text(encoding="utf-8")
+_t7_c1 = _ib_t7("--path", str(_t7_bad_root), "--resident", _T7_SEL, "--no-save")
+_t7_c2 = _ib_t7("--path", str(_t7_bad_root), "--resident", _T7_SEL, "--no-save", "--readiness-timeout", _T7_SEL + "=100")
+(_t7_bad_root / ".bbtg" / "forms-readiness.json").write_text("{broken", encoding="utf-8")
+_t7_c3 = _ib_t7("--path", str(_t7_bad_root), "--list", "--no-save", fake=False)
+check("REQ-520b: corrupt readiness file → exit 2 (readiness config error, with/without options, file untouched)",
+      [(_t7_c1[0], _t7_c1[2].startswith("readiness config error:"), _t7_c1[1]),
+       (_t7_c2[0], _t7_c2[2].startswith("readiness config error:"), _t7_c2[1]),
+       (_t7_c3[0], _t7_c3[2].startswith("readiness config error:"), _t7_c3[1]),
+       (_t7_bad_root / ".bbtg" / "forms-readiness.json").read_text(encoding="utf-8")],
+      [(2, True, ""), (2, True, ""), (2, True, ""), "{broken"])
+_t7_rng = [_ib_t7("--path", str(_t7_fresh), "--resident", _T7_SEL, "--no-save", *opt)[0]
+           for opt in (("--readiness-timeout", _T7_SEL + "=9"), ("--readiness-timeout", _T7_SEL + "=601"), ("--fire-lead", _T7_SEL + "=4"),
+                       ("--fire-lead", _T7_SEL + "=301"), ("--readiness-timeout", _T7_SEL + "=abc"), ("--readiness-marker", _T7_SEL),
+                       ("--readiness-marker", "=lit"))]
+check("REQ-520b: CLI range/format errors → exit 2, nothing written", (_t7_rng, _t7_cfg(_t7_fresh)), ([2] * 7, None))
+
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
