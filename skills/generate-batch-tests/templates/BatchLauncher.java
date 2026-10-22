@@ -194,12 +194,17 @@ final class BatchLauncher {
 
     /** test.batch.jvm-props → " -Dk=v…" (${TID} 치환 후 허용 문자 검사 — 밖이면 IllegalArgumentException, fail closed, spec §9.2). */
     static String jvmProps(String tid) {
+        return jvmPropsOf(parseJsonObject(requiredSetting("test.batch.jvm-props", "{}")), tid, java.util.Set.of());
+    }
+
+    /** {키: 값} → " -Dk=v…" — jvmProps 와 같은 허용 문자 검사·문구. extraSecretKeys 의 값은 거부 메시지에서 가린다 (4b ScheduledLauncher 비 Boot 주입이 함께 쓴다). */
+    static String jvmPropsOf(java.util.Map<String, String> props, String tid, java.util.Set<String> extraSecretKeys) {
         StringBuilder sb = new StringBuilder();
-        for (java.util.Map.Entry<String, String> e : parseJsonObject(requiredSetting("test.batch.jvm-props", "{}")).entrySet()) {
+        for (java.util.Map.Entry<String, String> e : props.entrySet()) {
             String key = e.getKey(), value = e.getValue().replace("${TID}", tid);
             if (!JVM_KEY.matcher(key).matches()) throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 키 허용 문자 밖: " + key);
             if (!JVM_VALUE.matcher(value).matches())
-                throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 값 허용 문자 밖: " + key + "=" + (secretKey(key) ? "***" : value));
+                throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 값 허용 문자 밖: " + key + "=" + (secretKey(key) || extraSecretKeys.contains(key) ? "***" : value));
             sb.append(" -D").append(key).append('=').append(value);
         }
         return sb.toString();

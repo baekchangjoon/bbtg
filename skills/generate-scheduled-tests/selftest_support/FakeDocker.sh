@@ -5,6 +5,8 @@ case "$1" in
   ps) printf '%s' "$FAKE_DOCKER_PS";;
   stop) exit "${FAKE_DOCKER_STOP_EXIT:-0}";;
   rm) exit "${FAKE_DOCKER_RM_EXIT:-0}";;
+  exec) exit "${FAKE_DOCKER_EXEC_EXIT:-0}";;   # listen_port 준비 확인 (docker exec <c> bash -c 'exec 3<>/dev/tcp/…')
+  kill) exit "${FAKE_DOCKER_KILL_EXIT:-0}";;   # docker kill --signal=QUIT <c> (스레드 덤프)
   logs) printf '%s\n' "${FAKE_DOCKER_LOGS-Started App in 3.2 seconds (process running for 3.9)}";;
   inspect)   # docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' <name>
     # stop 이전: FAKE_DOCKER_INSPECT(기본 "running 0"). stop 이후: FAKE_DOCKER_INSPECT_AFTER_STOP → FAKE_DOCKER_INSPECT → "exited 143"(SIGTERM 정상 종료)
@@ -17,6 +19,8 @@ case "$1" in
     for a in "$@"; do
       case "$a" in
         run)   # `docker compose … run -d …` → 컨테이너 id 출력 후 FAKE_RUN_EXIT 로 종료
+          # FAKE_DOCKER_ENV_GREP(정규식 대안 목록)이 있으면 그 이름의 자식 env 를 "ENV <이름>=<값>" 줄로 기록 (값이 argv 가 아니라 env 로 왔는지 확인)
+          if [ -n "$FAKE_DOCKER_ENV_GREP" ]; then env | grep -E "^(${FAKE_DOCKER_ENV_GREP})=" | sort | sed 's/^/ENV /' >> "${FAKE_DOCKER_LOG:-/dev/null}"; fi
           echo "fakecontainer0001"
           exit "${FAKE_RUN_EXIT:-0}";;
       esac

@@ -28,6 +28,13 @@ final class ScheduledLauncher implements AutoCloseable {
     private SchemaDb effectDb;
     private long baseline;
     private boolean forced;
+    // ── 4b: 비 Boot 상주형·agent (spec §4.3·§7.2·§8) ──
+    private Instant readyAt, firstEffectAt, bootStartedSeenAt;
+    private Path agentCfg, overlayTidDir;
+    private String bootAgentSignal, nudgeNote;
+    private boolean agentApplied, filesCleaned;
+    private Map<String, Object> entryMap;
+    private long nudgeGuardS;
 
     /** 상주형(F6a) 관측 대상 — batch-map observe.target 을 옮긴다 (spec §6.3·§8.2). */
     record Effect(String kind, String table, String predicate, String method, String pathSuffix) {
@@ -160,6 +167,11 @@ final class ScheduledLauncher implements AutoCloseable {
     }
 
     static List<String> buildArgs(Map<String, Object> entry, List<String> extraArgs, Instant fireAt, Duration allowance) {
+        return buildArgs(entry, extraArgs, fireAt, allowance, true);
+    }
+
+    /** sysExtra = test.scheduled.extra-args(3a 리스너 자동 기동 차단 — Boot 인자)를 덧붙일지. 비 Boot 는 앱 인자가 없으므로 false. */
+    static List<String> buildArgs(Map<String, Object> entry, List<String> extraArgs, Instant fireAt, Duration allowance, boolean sysExtra) {
         Map<String, Object> trig = MiniJson.map(entry.get("trigger"));
         ZoneId zone = effectiveZone(trig);
         List<String> out = new ArrayList<>();
@@ -176,7 +188,7 @@ final class ScheduledLauncher implements AutoCloseable {
             throw new AssertionError("동거 무력화 인자 " + key + " 를 테스트가 덮어씀 (batch-map " + ov + " ← 테스트 " + ex
                     + ") — 동거 작업이 테스트 스키마를 건드릴 수 있다. 이 인자를 빼거나 batch-map 값을 그대로 쓴다");
         }
-        String extra = System.getProperty("test.scheduled.extra-args", "");                            // 3a REQ-253c: 실행기가 넘기는 공통 인자(리스너 자동 기동 차단)
+        String extra = sysExtra ? System.getProperty("test.scheduled.extra-args", "") : "";            // 3a REQ-253c: 실행기가 넘기는 공통 인자(리스너 자동 기동 차단)
         if (!extra.isBlank()) for (String x : extra.split(",")) if (!x.isBlank()) out.add(x.trim());
         for (String e : extraArgs) if (!dropExtra.contains(e)) out.add(e);
         String initial = "PT" + allowance.toSeconds() + "S";
@@ -202,15 +214,30 @@ final class ScheduledLauncher implements AutoCloseable {
     }
 
     static List<String> dockerCommand(String tid, List<String> appArgs, String service) {
-        List<String> cmd = new ArrayList<>(BatchLauncher.parseJsonArray(System.getProperty("test.batch.launch-argv",
-                "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\"]")));
-        cmd.remove("--rm");                                                                    // 장기 실행: 명시 stop/rm (REQ-116a)
-        String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
+        return dockerCommand(tid, appArgs, service, null, List.of());
+    }
+
+    /** Boot 명령. agentOpt != null(Boot F7 agent)이면 JAVA_TOOL_OPTIONS = <jacoco> <agentOpt>, mounts 는 서비스 이름 앞에 둔다.
+     *  agentOpt == null·mounts 비어 있음이면 4a 와 바이트 단위로 같다 (REQ-594a). */
+    static List<String> dockerCommand(String tid, List<String> appArgs, String service, String agentOpt, List<String> mounts) {
+        List<String> cmd = baseRunArgv();
+        String jacoco = jacocoOpts(tid);
         cmd.addAll(List.of("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
-                "-e", "JAVA_TOOL_OPTIONS=" + jacoco, service));
+                "-e", "JAVA_TOOL_OPTIONS=" + (agentOpt == null ? jacoco : (jacoco + " " + agentOpt).trim())));
+        cmd.addAll(mounts);
+        cmd.add(service);
         cmd.addAll(appArgs);
         return cmd;
     }
+
+    private static List<String> baseRunArgv() {
+        List<String> cmd = new ArrayList<>(BatchLauncher.parseJsonArray(System.getProperty("test.batch.launch-argv",
+                "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\"]")));
+        cmd.remove("--rm");                                                                    // 장기 실행: 명시 stop/rm (REQ-116a)
+        return cmd;
+    }
+
+    private static String jacocoOpts(String tid) { return System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid); }
 
     static ScheduledLauncher start(String tid, String entryStem, List<String> extraArgs, Duration allowanceLiteral) throws IOException, InterruptedException {
         return start(tid, entry(entryStem), extraArgs, effectiveAllowance(allowanceLiteral));
@@ -233,20 +260,29 @@ final class ScheduledLauncher implements AutoCloseable {
 
     /** 컨테이너 기동 + STARTED 기록 (기록 실패 시 정리 후 전파) — start·startResident 공용. 상주형은 fireAt == null. */
     private static ScheduledLauncher launch(String tid, List<String> appArgs, Instant fireAt, Duration allowance, String service) throws IOException, InterruptedException {
+        return launchCmd(tid, dockerCommand(tid, appArgs, service), Map.of(), appArgs, fireAt, allowance);
+    }
+
+    /** cmd 를 env(자식 프로세스 env — 비 Boot 는 JAVA_TOOL_OPTIONS·env override 값이 여기로만 간다)로 실행한다. recordArgs 는 실행 기록용 인자. */
+    private static ScheduledLauncher launchCmd(String tid, List<String> cmd, Map<String, String> env, List<String> recordArgs, Instant fireAt, Duration allowance)
+            throws IOException, InterruptedException {
+        List<String> appArgs = recordArgs;
         Instant startedAt = Instant.now();
-        Process p = new ProcessBuilder(dockerCommand(tid, appArgs, service)).redirectErrorStream(true).start();
+        ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
+        pb.environment().putAll(env);
+        Process p = pb.start();
         BatchLauncher.TailDrain out = BatchLauncher.TailDrain.start(p.getInputStream());
         boolean exited = p.waitFor(60, TimeUnit.SECONDS);
         if (!exited || p.exitValue() != 0) {
             p.destroyForcibly();
             String rm = BatchLauncher.dockerRemove(BatchLauncher.containerName(tid));
-            AssertionError e = new AssertionError("scheduled container start failed" + (exited ? " (exit " + p.exitValue() + ")" : " (60s 초과)") + ": " + BatchLauncher.redact(out.joinTail()));
+            AssertionError e = new AssertionError("scheduled container start failed" + (exited ? " (exit " + p.exitValue() + ")" : " (60s 초과)") + ": " + redact(out.joinTail()));
             if (rm != null) e.addSuppressed(new IOException(rm));
             throw e;
         }
         ScheduledLauncher l = new ScheduledLauncher(tid, startedAt, fireAt, allowance, appArgs);
         try {
-            BatchLauncher.writeRunRecord(tid, appArgs, -1, startedAt, Instant.now(), BatchLauncher.redact(out.joinTail()), "STARTED");
+            BatchLauncher.writeRunRecord(tid, appArgs, -1, startedAt, Instant.now(), redact(out.joinTail()), "STARTED");
         } catch (IOException | RuntimeException recordFailure) {                               // 기록 실패로 컨테이너가 고아가 되지 않게 정리 후 전파
             l.stopped = true;
             try {
@@ -273,24 +309,358 @@ final class ScheduledLauncher implements AutoCloseable {
 
     /** 상주형 기동 (spec §8.1·§8.2): 가드 → 기동 직전 기준값 → 원래 진입점 + 테스트 스키마 URL + batch-map 무력화 인자. 발화 시각 없음. */
     static ScheduledLauncher startResident(String tid, String entryStem, SchemaDb db, String containerJdbcUrl, Effect target, List<String> extraArgs) throws Exception {
+        Map<String, Object> entry = entry(entryStem);
+        if (isNonBoot(entry)) return startNonBoot(tid, entry, db, containerJdbcUrl, target, extraArgs);   // spec §7.2 (runtime ∈ {spring, plain})
         for (String x : extraArgs)
             if (x != null && x.startsWith("--spring.datasource.url="))                               // Boot 는 중복 옵션을 "a,b" 로 합친다 — URL 은 런처가 한 번만 붙인다
                 throw new IllegalArgumentException("startResident extraArgs 에 --spring.datasource.url= 를 주지 않는다 (런처가 containerJdbcUrl 로 붙인다): " + x);
-        Map<String, Object> entry = entry(entryStem);
+        Map<String, Object> agent = "agent".equals(injectionMode(entry)) ? MiniJson.map(entry.get("agent")) : null;
+        AgentTokens tokens = agentTokens(extraArgs, agent);                                      // 런처 전용 토큰은 앱 인자로 넘기지 않는다 (REQ-536b·c)
         Duration allowance = effectiveAllowance(Duration.ofSeconds(10));
         Instant now = now();
         long window = residentWindow(entry);
         guardCoexisting(entry, now, allowance.toSeconds() + window + 30);                       // 실패 시 docker 호출 0회
         long base = countEffect(db, target, tid);
-        List<String> extra = new ArrayList<>(extraArgs);
+        List<String> extra = new ArrayList<>(tokens.rest());
         extra.add("--spring.datasource.url=" + containerJdbcUrl);
         Object svc = MiniJson.map(entry.get("trigger")).get("service");
-        ScheduledLauncher l = launch(tid, buildArgs(entry, extra, now, allowance), null, allowance,
-                svc == null ? System.getProperty("test.scheduled.service", "scheduled") : MiniJson.str(svc));
+        String service = svc == null ? System.getProperty("test.scheduled.service", "scheduled") : MiniJson.str(svc);
+        List<String> appArgs = buildArgs(entry, extra, now, allowance);
+        ScheduledLauncher l;
+        if (agent == null) {
+            l = launch(tid, appArgs, null, allowance, service);                                   // injection.mode 없음·none: 4a 와 같은 argv (REQ-594a)
+        } else {                                                                                 // Boot F7·forms-mixed: agent 부착 (REQ-533b)
+            Path cfg = writeAgentConfig(tid, agent, tokens);
+            try {
+                l = launchCmd(tid, dockerCommand(tid, appArgs, service, AGENT_OPT, agentMounts(cfg)), Map.of(), appArgs, null, allowance);
+            } catch (Throwable t) {
+                deleteQuietly(cfg, tid);
+                throw t;
+            }
+            l.agentCfg = cfg;
+            l.bootAgentSignal = agentSignal(agent);
+        }
         l.effectDb = db;
         l.baseline = base;
         l.observeWindow = window;
         return l;
+    }
+
+    // ───────────────────────── 4b: 비 Boot 상주형 (spec §7.2·§8.1·§8.2) ─────────────────────────
+
+    static final String AGENT_OPT = "-javaagent:/bbtg-agent/bbtg-agent.jar=/bbtg-agent-cfg.properties";
+    static final String PERIOD_TOKEN = "--bbtg.agent.period-ms=", FIRE_TOKEN = "--bbtg.agent.fire=";
+    /** Boot F7: 2차 Started 로그 검출 뒤 이 시간 안에 대상 applied 신호가 없으면 실패 (spec §4.3). */
+    static final long BOOT_AGENT_DEADLINE_S = 10;
+    /** 재정의 크론 발화 시각과 준비 완료 사이의 최소 여유 (spec §7.2 5). */
+    static final long READY_MARGIN_S = 5;
+    private static final Pattern AGENT_KEY = Pattern.compile("[A-Za-z0-9._]+");
+    private static final Pattern AGENT_VALUE = Pattern.compile("[A-Za-z0-9._$#:,-]*");
+    private static final Pattern ENV_KEY = Pattern.compile("[A-Z_][A-Z0-9_]*");
+    private static final java.util.Set<String> DB_ROLES = java.util.Set.of("db_url", "db_user", "db_password");
+    private static final java.util.Set<String> SECRETS = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    static boolean isNonBoot(Map<String, Object> entry) {
+        Object rt = entry.get("runtime");
+        return "spring".equals(rt) || "plain".equals(rt);
+    }
+
+    static String injectionMode(Map<String, Object> entry) { return MiniJson.str(MiniJson.map(entry.get("injection")).get("mode")); }
+
+    Instant startedAt() { return started; }
+    Instant readyAt() { return readyAt; }
+    Instant firstEffectAt() { return firstEffectAt; }
+    /** nudge 를 건너뛴 이유("original fire within window") — 건너뛰지 않았으면 null. */
+    String nudgeNote() { return nudgeNote; }
+
+    /** 런처 전용 토큰(--bbtg.agent.period-ms·--bbtg.agent.fire)과 나머지 인자. */
+    record AgentTokens(Long periodMs, java.util.Set<String> fireSites, List<String> rest) {}
+
+    /** extraArgs 에서 런처 전용 토큰을 걷어낸다 (plan Task 7 주기 축소 채널). agent 가 없는 진입점·허용 문자 밖·없는 siteId·양의 정수가 아닌 주기는 IllegalArgumentException. */
+    static AgentTokens agentTokens(List<String> extraArgs, Map<String, Object> agent) {
+        Long period = null;
+        java.util.Set<String> fire = new java.util.LinkedHashSet<>();
+        List<String> rest = new ArrayList<>();
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        if (agent != null) for (Object o : MiniJson.list(agent.get("sites"))) ids.add(MiniJson.str(MiniJson.map(o).get("id")));
+        for (String x : extraArgs) {
+            boolean isPeriod = x != null && x.startsWith(PERIOD_TOKEN), isFire = x != null && x.startsWith(FIRE_TOKEN);
+            if (!isPeriod && !isFire) { rest.add(x); continue; }
+            if (agent == null)
+                throw new IllegalArgumentException("런처 전용 토큰 " + x + " 은 injection.mode=agent 인 진입점에서만 쓴다 (batch-map agent 없음)");
+            String v = x.substring((isPeriod ? PERIOD_TOKEN : FIRE_TOKEN).length());
+            if (isPeriod) {
+                if (!v.matches("[1-9][0-9]{0,9}")) throw new IllegalArgumentException("--bbtg.agent.period-ms 는 양의 정수(ms): " + x);
+                period = Long.parseLong(v);
+            } else {
+                if (v.isEmpty() || !AGENT_VALUE.matcher(v).matches()) throw new IllegalArgumentException("--bbtg.agent.fire siteId 허용 문자 밖 [A-Za-z0-9._$#:,-]: " + x);
+                if (!ids.contains(v)) throw new IllegalArgumentException("--bbtg.agent.fire siteId 가 batch-map agent.sites 에 없음: " + v + " (있는 것: " + ids + ")");
+                fire.add(v);
+            }
+        }
+        return new AgentTokens(period, fire, rest);
+    }
+
+    /** batch-map agent → agent 설정 properties (spec §4.3). Python agent_plan.serialize 와 같은 바이트:
+     *  version → site.<n>.{id,class,method,line,action,period_ms} → quartz.<n>.{sched,fire,pause}, 줄 끝 '\n'.
+     *  fireSites 의 사이트는 action=fire 로 바꿔 쓰고, periodMs 는 (바꾼 뒤) action=fire 인 사이트에만 값을 둔다. 검사 실패는 IllegalArgumentException. */
+    static String serializeAgent(Map<String, Object> agent, Long periodMs, java.util.Set<String> fireSites) {
+        if (periodMs != null && periodMs <= 0) throw new IllegalArgumentException("period_ms must be a positive integer (got " + periodMs + ")");
+        List<Object> sites = MiniJson.list(agent == null ? null : agent.get("sites"));
+        java.util.Set<String> known = new java.util.HashSet<>();
+        for (Object o : sites) known.add(MiniJson.str(MiniJson.map(o).get("id")));
+        for (String sid : fireSites) if (!known.contains(sid)) throw new IllegalArgumentException("fire_sites not in agent sites: " + sid);
+        StringBuilder out = new StringBuilder(agentLine("version", "1"));
+        int n = 0;
+        for (Object o : sites) {
+            n++;
+            Map<String, Object> site = MiniJson.map(o);
+            String id = MiniJson.str(site.get("id"));
+            String action = fireSites.contains(id) ? "fire" : MiniJson.str(site.get("action"));
+            if (!"fire".equals(action) && !"suppress".equals(action)) throw new IllegalArgumentException("site." + n + ".action must be fire|suppress (got " + action + ")");
+            Object line = site.get("line");
+            if (!(line instanceof Long) || (Long) line <= 0) throw new IllegalArgumentException("site." + n + ".line must be a positive integer (got " + line + ")");
+            String[][] fields = {{"id", id}, {"class", MiniJson.str(site.get("class"))}, {"method", MiniJson.str(site.get("method"))}, {"line", String.valueOf(line)},
+                    {"action", action}, {"period_ms", periodMs != null && "fire".equals(action) ? String.valueOf(periodMs) : ""}};
+            for (String[] f : fields) {
+                if (!"period_ms".equals(f[0]) && (f[1] == null || f[1].isEmpty())) throw new IllegalArgumentException("site." + n + "." + f[0] + " is required");
+                out.append(agentLine("site." + n + "." + f[0], f[1]));
+            }
+        }
+        n = 0;
+        for (Object o : MiniJson.list(agent == null ? null : agent.get("quartz"))) {
+            n++;
+            Map<String, Object> group = MiniJson.map(o);
+            String sched = MiniJson.str(group.get("sched"));
+            if (sched == null || sched.isEmpty()) throw new IllegalArgumentException("quartz." + n + ".sched is required");
+            out.append(agentLine("quartz." + n + ".sched", sched));
+            out.append(agentLine("quartz." + n + ".fire", jobKeys("quartz." + n + ".fire", group.get("fire"))));
+            out.append(agentLine("quartz." + n + ".pause", jobKeys("quartz." + n + ".pause", group.get("pause"))));
+        }
+        return out.toString();
+    }
+
+    private static String agentLine(String key, String value) {
+        if (!AGENT_KEY.matcher(key).matches()) throw new IllegalArgumentException("agent config key outside [A-Za-z0-9._]+: " + key);
+        if (!AGENT_VALUE.matcher(value).matches()) throw new IllegalArgumentException("agent config value outside [A-Za-z0-9._$#:,-]*: " + key + "=" + value);
+        return key + "=" + value + "\n";
+    }
+
+    private static String jobKeys(String key, Object keys) {
+        List<String> out = new ArrayList<>();
+        for (Object o : MiniJson.list(keys)) {
+            if (!(o instanceof String)) throw new IllegalArgumentException(key + " entries must be strings: " + o);
+            String jk = (String) o;
+            int dot = jk.indexOf('.');
+            if (dot <= 0 || dot == jk.length() - 1 || jk.contains(",")) throw new IllegalArgumentException(key + " entries must be group.name (got " + jk + ")");
+            out.add(jk);
+        }
+        return String.join(",", out);
+    }
+
+    /** 대상 발화 신호의 부분 문자열 (Python readiness.agent_signal 과 같은 규칙) — 대상 fire 사이트 우선, 없으면 Quartz fire. 발화 대상이 없으면 null. */
+    static String agentSignal(Map<String, Object> agent) {
+        for (Object o : MiniJson.list(agent == null ? null : agent.get("sites"))) {
+            Map<String, Object> s = MiniJson.map(o);
+            if ("target".equals(s.get("role")) && "fire".equals(s.get("action"))) return "BBTG_AGENT applied site=" + MiniJson.str(s.get("id")) + " action=fire";
+        }
+        for (Object o : MiniJson.list(agent == null ? null : agent.get("quartz"))) {
+            Map<String, Object> g = MiniJson.map(o);
+            List<Object> fire = MiniJson.list(g.get("fire"));
+            if (!fire.isEmpty()) {
+                List<String> keys = new ArrayList<>();
+                for (Object k : fire) keys.add(MiniJson.str(k));
+                return "BBTG_AGENT quartz sched=" + MiniJson.str(g.get("sched")) + " action=fire keys=" + String.join(",", keys) + " result=ok";
+            }
+        }
+        return null;
+    }
+
+    private static Path requiredDir(String prop) {
+        String v = System.getProperty(prop, "");
+        if (v.isEmpty()) throw new IllegalStateException(prop + " 미설정 — run-scheduled-job 으로 실행하세요");
+        return Path.of(v).toAbsolutePath();
+    }
+
+    /** <agent-cfg-dir>/<tid>.properties 에 쓴다 (jar 디렉터리와 분리 — --build-agent 의 원자 교체가 실행 중 설정을 건드리지 않게, spec §4.3). */
+    static Path writeAgentConfig(String tid, Map<String, Object> agent, AgentTokens tokens) throws IOException {
+        String text = serializeAgent(agent, tokens.periodMs(), tokens.fireSites());
+        requiredDir("test.scheduled.agent-dir");
+        Path dir = requiredDir("test.scheduled.agent-cfg-dir");
+        Files.createDirectories(dir);
+        Path cfg = dir.resolve(tid + ".properties");
+        Files.writeString(cfg, text, java.nio.charset.StandardCharsets.US_ASCII);
+        return cfg;
+    }
+
+    /** jar 디렉터리와 이 테스트의 설정 파일 하나만 읽기 전용으로 붙인다 (spec §6.2). */
+    static List<String> agentMounts(Path cfg) {
+        return List.of("-v", requiredDir("test.scheduled.agent-dir") + ":/bbtg-agent:ro", "-v", cfg + ":/bbtg-agent-cfg.properties:ro");
+    }
+
+    /** 비밀 마스킹 — env BBTG_SCHED_SECRET_VALUES·runtime.json container_db.password(4자 이상, secret_literals 규칙) 리터럴 → *** 후 BatchLauncher.redact. */
+    static String redact(String text) {
+        if (text == null) return null;
+        String masked = text;
+        List<String> secrets = new ArrayList<>(SECRETS);
+        secrets.sort((a, b) -> b.length() - a.length());
+        for (String s : secrets) masked = masked.replace(s, "***");
+        return BatchLauncher.redact(masked);
+    }
+
+    private static void addSecret(String value) {
+        if (value != null && value.length() >= 4) SECRETS.add(value);                            // 4자 미만은 로그 훼손 — 키 패턴·role 마스킹만 (4a secret_literals)
+    }
+
+    static Map<String, Object> runtimeJson() throws IOException {
+        Path p = Path.of(System.getProperty("test.scheduled.runtime-json", ".bbtg/artifacts/test-env/runtime.json"));
+        if (!Files.isRegularFile(p)) throw new IllegalStateException("runtime.json 없음: " + p + " — prepare-test-env 를 다시 실행하세요");
+        return MiniJson.parse(Files.readString(p));
+    }
+
+    private static long readinessLong(Map<String, Object> readiness, String key, long def) {
+        Object v = readiness.get(key);
+        return v == null ? def : (long) Double.parseDouble(MiniJson.str(v));
+    }
+
+    /** 비 Boot 상주형 기동 (spec §7.2 1~6). 실패하면 이 테스트가 만든 컨테이너·agent 설정·overlay 를 모두 정리하고 전파한다. */
+    private static ScheduledLauncher startNonBoot(String tid, Map<String, Object> entry, SchemaDb db, String containerJdbcUrl, Effect target, List<String> extraArgs)
+            throws Exception {
+        String secretsJson = System.getenv("BBTG_SCHED_SECRET_VALUES");
+        if ("required".equals(System.getProperty("test.scheduled.forms")) && secretsJson == null)   // fail closed: env 미상속이면 비밀 마스킹이 조용히 빠진다 (4a E-20)
+            throw new IllegalStateException("BBTG_SCHED_SECRET_VALUES 없음 — run-scheduled-job 이 env 로 넘긴 비 Boot 설정을 테스트 JVM 이 상속하지 못했다"
+                    + " (test.scheduled.forms=required). surefire excludedEnvironmentVariables·environmentVariables 설정이나 --test-cmd 가 env 를 지우지 않는지 확인하세요");
+        if (secretsJson != null) for (String s : BatchLauncher.parseJsonArray(secretsJson)) addSecret(s);
+        Map<String, Object> runtime = runtimeJson();
+        Map<String, Object> cdb = MiniJson.map(runtime.get("container_db"));
+        addSecret(MiniJson.str(cdb.get("password")));
+        Map<String, Object> trig = MiniJson.map(entry.get("trigger"));
+        Object svc = trig.get("service");
+        String service = svc == null ? System.getProperty("test.scheduled.service", "scheduled") : MiniJson.str(svc);
+        List<Object> services = runtime.containsKey("services") ? MiniJson.list(runtime.get("services")) : List.of("batch");
+        if (!services.contains(service))
+            throw new IllegalStateException("compose 에 " + service + " 서비스 없음 (runtime.json services=" + services + ") — prepare-test-env 를 다시 실행하세요");
+        Map<String, Object> readiness = MiniJson.map(entry.get("readiness"));
+        String kind = MiniJson.str(readiness.get("kind"));
+        if (kind == null) throw new IllegalStateException("non-Boot entry has no readiness (readiness_unknown:) — inspect-batch --readiness-marker 로 신호를 지정하세요");
+        String main = MiniJson.str(MiniJson.map(MiniJson.map(entry.get("launch")).get("runtime_main")).get("main"));
+        if (main == null) throw new IllegalStateException("non-Boot entry has no launch.runtime_main.main");
+        Map<String, Object> agent = "agent".equals(injectionMode(entry)) ? MiniJson.map(entry.get("agent")) : null;
+        AgentTokens tokens = agentTokens(extraArgs, agent);
+        Map<String, Map<String, Object>> byKey = new java.util.LinkedHashMap<>();
+        for (Object o : MiniJson.list(entry.get("overrides"))) {
+            Map<String, Object> ov = MiniJson.map(o);
+            byKey.put(MiniJson.str(ov.get("key")), ov);
+        }
+        for (String x : tokens.rest()) {                                                          // 호출자 인자는 batch-map overrides[] 의 키만 (spec §8.1)
+            String k = optionKey(x);
+            if (k == null) throw new IllegalArgumentException("비 Boot startResident extraArgs 는 --<key>=<value> 만: " + x);
+            String key = k.substring(2, k.length() - 1);
+            Map<String, Object> ov = byKey.get(key);
+            if (ov == null) throw new IllegalArgumentException("unknown override key " + key + " (batch-map overrides[] 에 없음: " + byKey.keySet() + ")");
+            if (DB_ROLES.contains(MiniJson.str(ov.get("role"))))
+                throw new IllegalArgumentException("startResident extraArgs 에 DB 키 " + key + " 를 주지 않는다 (런처가 테스트 스키마 URL·runtime.json container_db 로 넣는다)");
+        }
+        long timeoutS = readinessLong(readiness, "timeout_s", 120), fireLead = readinessLong(readiness, "fire_lead_s", 30);
+        Instant now = now();
+        long window = residentWindow(entry);
+        guardCoexisting(entry, now, timeoutS + window + 30);                                    // 실패 시 docker 호출 0회
+        List<String> unsub = new ArrayList<>();                                                   // 재정의 크론이 있으면 fireAt = now + fire_lead_s (spec §7.2 2)
+        for (Object o : MiniJson.list(trig.get("overrides"))) unsub.add(MiniJson.str(o));
+        unsub.addAll(tokens.rest());
+        Instant fireAt = unsub.stream().anyMatch(a -> a != null && (a.contains("${FIRE_CRON}") || a.contains("${FIRE_CRON_QUARTZ}"))) ? now.plusSeconds(fireLead) : null;
+        List<String> args = buildArgs(entry, tokens.rest(), fireAt == null ? now : fireAt, Duration.ZERO, false);
+        // ── 값 결정: 인자(--k=v) + 역할(DB·base URL) ──
+        Map<String, String> values = new java.util.LinkedHashMap<>();
+        for (String a : args) {
+            String k = optionKey(a);
+            if (k == null) throw new IllegalArgumentException("batch-map trigger.overrides 형식 오류(--<key>=<value> 아님): " + a);
+            String key = k.substring(2, k.length() - 1);
+            if (!byKey.containsKey(key)) throw new IllegalArgumentException("unknown override key " + key + " (batch-map trigger.overrides 가 overrides[] 에 없는 키를 씀)");
+            values.put(key, a.substring(k.length()));
+        }
+        boolean lock = "lock".equals(MiniJson.str(MiniJson.map(entry.get("external_isolation")).get("mode")));
+        boolean hasDbUrl = false;
+        java.util.Set<String> secretKeys = new java.util.HashSet<>();
+        for (Map<String, Object> ov : byKey.values()) {
+            String key = MiniJson.str(ov.get("key")), role = MiniJson.str(ov.get("role"));
+            if ("db_url".equals(role)) { values.put(key, containerJdbcUrl); hasDbUrl = true; }
+            else if ("db_user".equals(role)) values.put(key, requiredDb(cdb, "user"));
+            else if ("db_password".equals(role)) { values.put(key, requiredDb(cdb, "password")); secretKeys.add(key); }
+            else if ("base_url".equals(role) && !lock) values.put(key, "http://wiremock:8080/t/" + tid);   // lock(하드코딩 호스트 별칭)은 접두 없는 경로 (REQ-541b)
+        }
+        if (!hasDbUrl) throw new IllegalStateException("non-Boot entry has no db_url override (batch-map overrides[] 에 role=db_url 항목 없음) — 테스트 스키마로 격리할 수 없다");
+        // ── via 별 전달 (spec §8.1 표) ──
+        Map<String, String> jvm = new java.util.LinkedHashMap<>(), envValues = new java.util.LinkedHashMap<>();
+        Map<String, Map<String, String>> overlay = new java.util.LinkedHashMap<>();
+        for (Map<String, Object> ov : byKey.values()) {
+            String key = MiniJson.str(ov.get("key")), via = MiniJson.str(ov.get("via"));
+            if (!values.containsKey(key)) continue;
+            String value = values.get(key);
+            if ("jvm_sysprop".equals(via)) jvm.put(key, value);
+            else if ("env".equals(via)) {
+                if (!ENV_KEY.matcher(key).matches()) throw new IllegalArgumentException("env override 키 허용 문자 밖 [A-Z_][A-Z0-9_]*: " + key);
+                envValues.put(key, value);
+            } else if ("overlay_file".equals(via)) {
+                String file = MiniJson.str(MiniJson.map(ov.get("source")).get("file"));
+                if (file == null) throw new IllegalArgumentException("overlay_file override " + key + " 에 source.file 없음");
+                overlay.computeIfAbsent(file, f -> new java.util.LinkedHashMap<>()).put(key, value);
+            } else throw new IllegalArgumentException("override " + key + " via " + via + " 는 비 Boot 실행기가 적용할 수 없다 (jvm_sysprop·env·overlay_file)");
+        }
+        String jto = (jacocoOpts(tid) + (agent != null ? " " + AGENT_OPT : "") + BatchLauncher.jvmPropsOf(jvm, tid, secretKeys)).trim();   // jacoco → agent → -D (REQ-533b)
+        long base = countEffect(db, target, tid);                                                // 기동 직전 기준값 (spec §7.2 1)
+        // ── 파일(overlay·agent 설정) → 기동 ──
+        Path ovDir = null, cfg = null;
+        ScheduledLauncher l;
+        try {
+            if (!overlay.isEmpty()) ovDir = writeOverlays(tid, overlay);
+            if (agent != null) cfg = writeAgentConfig(tid, agent, tokens);
+            List<String> cmd = baseRunArgv();
+            cmd.addAll(List.of("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC", "-e", "JAVA_TOOL_OPTIONS"));
+            for (String k : envValues.keySet()) cmd.addAll(List.of("-e", k));                    // 값은 자식 env 로만 (4a E-20)
+            if (cfg != null) cmd.addAll(agentMounts(cfg));
+            if (ovDir != null) cmd.addAll(List.of("-v", ovDir + ":/bbtg-overlay:ro"));
+            cmd.add(service);
+            cmd.add(main);
+            Map<String, String> env = new java.util.HashMap<>(envValues);
+            env.put("JAVA_TOOL_OPTIONS", jto);
+            List<String> record = new ArrayList<>();
+            for (String a : args) record.add(redact(a));
+            l = launchCmd(tid, cmd, env, record, fireAt, Duration.ZERO);
+        } catch (Throwable t) {
+            deleteQuietly(cfg, tid);
+            removeTree(ovDir, tid);
+            throw t;
+        }
+        l.agentCfg = cfg;
+        l.overlayTidDir = ovDir;
+        l.effectDb = db;
+        l.observeWindow = window;
+        l.baseline = base;
+        try {
+            l.awaitReady(kind, readiness.get("value"), timeoutS, agent == null ? null : agentSignal(agent));
+            if (fireAt != null && l.readyAt.plusSeconds(READY_MARGIN_S).isAfter(fireAt)) {         // 놓친 1회 발화는 복구가 없다 (spec §7.2 5)
+                l.stop();
+                throw new AssertionError("SUT ready too close to fire time (ready " + l.readyAt + ", fire " + fireAt + "); raise --fire-lead");
+            }
+            l.entryMap = entry;
+            l.nudgeGuardS = timeoutS + window;                                                   // 원래 발화 경쟁 가드 창 = readiness.timeout_s + observe.window_s
+            if ("quartz.jdbc".equals(MiniJson.str(trig.get("kind")))) l.nudgeQuartz();
+        } catch (Throwable t) {
+            try {
+                l.close();
+            } catch (Exception closeFailure) {
+                t.addSuppressed(closeFailure);
+            }
+            throw t;
+        }
+        return l;
+    }
+
+    private static String requiredDb(Map<String, Object> cdb, String field) {
+        String v = MiniJson.str(cdb.get(field));
+        if (v == null) throw new IllegalStateException("runtime.json container_db." + field + " 없음 — prepare-test-env 를 다시 실행하세요");
+        return v;
     }
 
     static long residentWindow(Map<String, Object> entry) {
@@ -335,11 +705,294 @@ final class ScheduledLauncher implements AutoCloseable {
                 throw new AssertionError("SUT exited before effect (exit " + code + "): " + BatchLauncher.redact(tail));
             }
             seen = countEffect(effectDb, target, tid);
+            if (seen > baseline && firstEffectAt == null) firstEffectAt = Instant.now();            // 주입 실효 확인용 첫 효과 관측 시각 (spec §8.5)
             if (seen >= baseline + minEffects) return seen;
+            checkBootAgentApplied();
             Thread.sleep(500);
         }
         stop();
         throw new AssertionError("resident effect not observed within " + window.toSeconds() + "s (allowance " + allowance.toSeconds() + "s): observed=" + (seen - baseline));
+    }
+
+    /** Boot F7: 2차 Started 로그 검출 시점 + BOOT_AGENT_DEADLINE_S 안에 대상 applied 신호가 없으면 정지 후 실패 (spec §4.3). */
+    private void checkBootAgentApplied() throws IOException, InterruptedException {
+        if (bootAgentSignal == null || agentApplied) return;
+        if (logsContain(bootAgentSignal)) { agentApplied = true; return; }
+        if (bootStartedSeenAt == null && logsAnyLine(l -> STARTED.matcher(l).find())) bootStartedSeenAt = Instant.now();
+        if (bootStartedSeenAt != null && Instant.now().isAfter(bootStartedSeenAt.plusSeconds(BOOT_AGENT_DEADLINE_S))) {
+            String tail = logTail(50);
+            stop();
+            throw new AssertionError("agent target not registered within " + BOOT_AGENT_DEADLINE_S + "s (after Started; expected '" + bootAgentSignal + "'): " + redact(tail));
+        }
+    }
+
+    /** 재정의 경로의 실효 확인 (spec §8.5): awaitEffect 가 기록한 첫 효과 시각이 [from, to] 안이어야 한다. */
+    void assertFiredWithin(long fromEpochMs, long toEpochMs) {
+        Instant from = Instant.ofEpochMilli(fromEpochMs), to = Instant.ofEpochMilli(toEpochMs);
+        if (firstEffectAt == null || firstEffectAt.isBefore(from) || firstEffectAt.isAfter(to))
+            throw new AssertionError("override not effective: first effect at " + (firstEffectAt == null ? "none (awaitEffect 미관측)" : firstEffectAt)
+                    + " expected within [" + from + ", " + to + "]");
+    }
+
+    /** 준비 대기 (spec §7.2 4): 500ms 마다 ① 컨테이너가 running 이 아니면 "SUT startup failed" ② 신호 확인. timeoutS 초과면 스레드 덤프(QUIT) 후
+     *  "SUT readiness timeout". 신호가 agent 마커가 아니고 agent 가 대상을 발화하면 같은 시한 안에 applied 신호도 기다린다. */
+    void awaitReady(String kind, Object value, long timeoutS, String agentSig) throws Exception {
+        Instant deadline = started.plusSeconds(timeoutS);
+        while (true) {
+            failIfExited();
+            if (readySignal(kind, value)) { readyAt = Instant.now(); break; }
+            if (!Instant.now().isBefore(deadline)) {
+                String warn = killQuit();
+                Thread.sleep(2_000);
+                String tail = logTail(200);
+                String diag = "";
+                if ("db_write".equals(kind)) {
+                    try {
+                        diag = " — 실제 SCHED_NAME 목록 " + QuartzMeta.schedNames(effectDb, MiniJson.str(MiniJson.map(value).get("prefix")));
+                    } catch (Exception e) {
+                        diag = " — SCHED_NAME 목록 조회 실패: " + e.getMessage();
+                    }
+                }
+                stop();
+                throw new AssertionError("SUT readiness timeout after " + timeoutS + "s (" + kind + "): " + redact(tail) + diag + (warn == null ? "" : " [" + warn + "]"));
+            }
+            Thread.sleep(500);
+        }
+        if (agentSig == null || "agent_marker".equals(kind)) return;
+        while (!logsContain(agentSig)) {                                               // 준비 = 신호 관측이므로 agent 등록은 따로 확인 (spec §4.3 대기 시한)
+            failIfExited();
+            if (!Instant.now().isBefore(deadline)) {
+                String tail = logTail(50);
+                stop();
+                throw new AssertionError("agent target not registered within " + timeoutS + "s (expected '" + agentSig + "'): " + redact(tail));
+            }
+            Thread.sleep(500);
+        }
+    }
+
+    private void failIfExited() throws IOException, InterruptedException {
+        String state = containerState();
+        if (state.startsWith("running")) return;
+        String code = state.contains(" ") ? state.substring(state.lastIndexOf(' ') + 1) : "?";
+        String tail = logTail(50);
+        stop();
+        throw new AssertionError("SUT startup failed (exit " + code + "): " + redact(tail));
+    }
+
+    private boolean readySignal(String kind, Object value) throws IOException, InterruptedException {
+        switch (kind) {
+            case "log_marker": case "log_literal": case "agent_marker":
+                return logsContain(MiniJson.str(value));
+            case "listen_port": {
+                long port = (long) Double.parseDouble(MiniJson.str(value));
+                Process p = new ProcessBuilder(BatchLauncher.dockerBinary(), "exec", name, "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/" + port).redirectErrorStream(true).start();
+                BatchLauncher.TailDrain d = BatchLauncher.TailDrain.start(p.getInputStream());
+                boolean done = p.waitFor(10, TimeUnit.SECONDS);
+                if (!done) p.destroyForcibly();
+                d.joinTail();
+                return done && p.exitValue() == 0;
+            }
+            case "db_write": {
+                Map<String, Object> v = MiniJson.map(value);
+                String sql = "SELECT COUNT(*) FROM " + QuartzMeta.prefix(MiniJson.str(v.get("prefix"))) + "TRIGGERS WHERE SCHED_NAME = ? AND TRIGGER_GROUP = ? AND TRIGGER_NAME = ?";
+                try {
+                    return effectDb.count(sql, MiniJson.str(v.get("sched")), MiniJson.str(v.get("group")), MiniJson.str(v.get("name"))) >= 1;
+                } catch (java.sql.SQLException notYet) {                                         // 스키마 테이블이 아직 없으면 준비 전
+                    return false;
+                }
+            }
+            default:
+                throw new IllegalStateException("unknown readiness kind: " + kind);
+        }
+    }
+
+    /** docker kill --signal=QUIT <c> — 스레드 덤프 1회. 실패는 경고만 (spec §12). 성공이면 null, 실패면 경고 문구. */
+    private String killQuit() {
+        try {
+            Process p = new ProcessBuilder(BatchLauncher.dockerBinary(), "kill", "--signal=QUIT", name).redirectErrorStream(true).start();
+            BatchLauncher.TailDrain d = BatchLauncher.TailDrain.start(p.getInputStream());
+            if (!p.waitFor(30, TimeUnit.SECONDS)) p.destroyForcibly();
+            String out = d.joinTail();
+            if (p.isAlive() || p.exitValue() != 0) {
+                String w = "docker kill --signal=QUIT " + name + " 실패: " + out.trim();
+                System.err.println("WARN " + w);
+                return w;
+            }
+            return null;
+        } catch (IOException e) {
+            System.err.println("WARN docker kill --signal=QUIT 실행 실패: " + e);
+            return "docker kill 실행 실패: " + e;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "docker kill 대기 중 인터럽트";
+        }
+    }
+
+    /** Quartz JDBC nudge (spec §8.2) — 공개는 진단용, startResident 가 자동으로 부른다. */
+    void nudgeQuartz() throws Exception {
+        if (entryMap == null) throw new IllegalStateException("nudgeQuartz 는 비 Boot quartz.jdbc 진입점의 startResident 결과에서만 쓴다");
+        nudgeQuartz(entryMap, nudgeGuardS);
+    }
+
+    private void nudgeQuartz(Map<String, Object> entry, long guardWindowS) throws Exception {
+        Map<String, Object> q = MiniJson.map(entry.get("quartz"));
+        String sched = MiniJson.str(q.get("sched_name")), key = MiniJson.str(q.get("trigger_key")), prefix = MiniJson.str(q.get("table_prefix"));
+        if (sched == null || key == null || key.indexOf('.') <= 0) throw new IllegalStateException("quartz.jdbc entry 에 quartz.sched_name·trigger_key 없음: " + q);
+        if (originalFireWithin(entry, guardWindowS)) {
+            nudgeNote = "original fire within window";
+            System.err.println("note: original fire within window — " + sched + "/" + key + " 의 원래 크론이 " + guardWindowS + "s 안에 발화하므로 nudge 하지 않는다 (spec §8.2)");
+            return;
+        }
+        String[] k = QuartzMeta.key(key);
+        try {
+            QuartzMeta.nudgeTrigger(effectDb, prefix == null ? "QRTZ_" : prefix, sched, k[0], k[1]);
+        } catch (AssertionError e) {
+            stop();
+            throw e;
+        }
+    }
+
+    /** 대상의 원래 크론(재정의되지 않은 리터럴)이 창 안에 발화하는가. 해석 불가 크론은 경고 후 false(nudge). */
+    private static boolean originalFireWithin(Map<String, Object> entry, long windowS) {
+        Map<String, Object> q = MiniJson.map(entry.get("quartz"));
+        Map<String, Object> trig = MiniJson.map(entry.get("trigger"));
+        String cron = MiniJson.str(q.get("cron")), prop = MiniJson.str(q.get("cron_property"));
+        if (cron == null || windowS <= 0) return false;
+        if (prop != null)
+            for (Object o : MiniJson.list(trig.get("overrides")))
+                if (String.valueOf(o).startsWith("--" + prop + "=")) return false;                       // 재정의로 원래 크론을 밀어냈다
+        Instant now = now();
+        try {
+            Instant nf = CronEval.nextFire(cron, now, effectiveZone(trig), "quartz");
+            return nf != null && !nf.isAfter(now.plusSeconds(windowS));
+        } catch (CronEval.Unsupported u) {
+            System.err.println("WARN 원래 크론 " + cron + " 해석 불가 — nudge 로 진행 (" + u.getMessage() + ")");
+            return false;
+        }
+    }
+
+    // ── overlay (spec §8.1 overlay_file — 4a overlay_content 규칙의 Java 이식) ──
+
+    /** <overlay-dir>/<tid>/<file> 에 원본(<project-dir>/src/main/resources/<file>, ISO-8859-1) 기반 overlay 를 쓴다. 원본이 없으면 IllegalStateException
+     *  (일부 키만 든 overlay 가 원본을 가리지 않게 — 4a override_unverified 와 같은 이유). */
+    static Path writeOverlays(String tid, Map<String, Map<String, String>> byFile) throws IOException {
+        Path dir = requiredDir("test.scheduled.overlay-dir").resolve(tid);
+        Path res = Path.of(System.getProperty("test.scheduled.project-dir", ".")).toAbsolutePath().resolve("src/main/resources");
+        for (Map.Entry<String, Map<String, String>> e : byFile.entrySet()) {
+            Path src = res.resolve(e.getKey()).normalize();
+            if (!src.startsWith(res) || !Files.isRegularFile(src))
+                throw new IllegalStateException("override_unverified: original " + e.getKey() + " not found under src/main/resources (cannot build a full overlay)");
+            Path out = dir.resolve(e.getKey()).normalize();
+            if (!out.startsWith(dir)) throw new IllegalArgumentException("overlay 경로가 디렉터리 밖: " + e.getKey());
+            Files.createDirectories(out.getParent());
+            String original = new String(Files.readAllBytes(src), java.nio.charset.StandardCharsets.ISO_8859_1);
+            Files.writeString(out, overlayContent(original, e.getValue()), java.nio.charset.StandardCharsets.ISO_8859_1);
+        }
+        return dir;
+    }
+
+    private static final Pattern LINE_KEY = Pattern.compile("\\s*([^\\s=:#!][^\\s=:]*)");
+
+    /** config_sources.overlay_content 와 같은 규칙: 원본 줄을 모두 보존하고 kv 키의 논리 줄(연속 줄 포함)만 교체, 없는 키는 끝에 덧붙인다. 출력은 ASCII. */
+    static String overlayContent(String srcText, Map<String, String> kv) {
+        String[] lines = srcText == null || srcText.isEmpty() ? new String[0] : srcText.split("\\r\\n|\\r|\\n", -1);
+        int count = lines.length;
+        if (count > 0 && lines[count - 1].isEmpty()) count--;                                    // splitlines 와 같게 끝 빈 줄 제거
+        List<String> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        int i = 0;
+        while (i < count) {
+            String line = lines[i];
+            String stripped = line.stripLeading();
+            Matcher m = stripped.startsWith("#") || stripped.startsWith("!") ? null : LINE_KEY.matcher(line);
+            boolean replaced = m != null && m.lookingAt() && kv.containsKey(m.group(1));
+            if (replaced) {
+                out.add(propEscape(m.group(1), true) + "=" + propEscape(kv.get(m.group(1)), false));
+                seen.add(m.group(1));
+            } else {
+                out.add(line);
+            }
+            while (continues(line) && i + 1 < count) {
+                i++;
+                line = lines[i];
+                if (!replaced) out.add(line);
+            }
+            i++;
+        }
+        for (Map.Entry<String, String> e : kv.entrySet())
+            if (!seen.contains(e.getKey())) out.add(propEscape(e.getKey(), true) + "=" + propEscape(e.getValue(), false));
+        StringBuilder sb = new StringBuilder();
+        for (char c : (String.join("\n", out) + "\n").toCharArray()) {
+            if (c > 0x7e) sb.append(String.format("\\u%04x", (int) c)); else sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    private static boolean continues(String line) {
+        int n = 0;
+        for (int j = line.length() - 1; j >= 0 && line.charAt(j) == '\\'; j--) n++;
+        return n % 2 == 1;
+    }
+
+    /** Properties.store 이스케이프 (config_sources._escape 와 같음). */
+    private static String propEscape(String text, boolean key) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '\\': b.append("\\\\"); break;
+                case '\n': b.append("\\n"); break;
+                case '\r': b.append("\\r"); break;
+                case '\t': b.append("\\t"); break;
+                case '\f': b.append("\\f"); break;
+                case '#': case '!': case '=': case ':': b.append('\\').append(c); break;
+                case ' ': b.append(key || i == 0 ? "\\ " : " "); break;
+                default: if (c > 126 || c < 32) b.append(String.format("\\u%04x", (int) c)); else b.append(c);
+            }
+        }
+        return b.toString();
+    }
+
+    /** agent 설정 파일 삭제 — 실패하면 경고 + run record leak:true (spec §12). */
+    private static boolean deleteQuietly(Path p, String tid) {
+        if (p == null) return true;
+        try {
+            Files.deleteIfExists(p);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            System.err.println("WARN agent 설정 삭제 실패 " + p + ": " + e);
+            leak(tid);
+            return false;
+        }
+    }
+
+    /** overlay 디렉터리(<overlay-dir>/<tid>) 삭제 — 실패하면 경고 + leak:true. */
+    private static boolean removeTree(Path dir, String tid) {
+        if (dir == null || !Files.exists(dir)) return true;
+        try (java.util.stream.Stream<Path> walk = Files.walk(dir)) {
+            for (Path p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            System.err.println("WARN overlay 삭제 실패 " + dir + ": " + e);
+            leak(tid);
+            return false;
+        }
+    }
+
+    private static void leak(String tid) {
+        try {
+            BatchLauncher.markLeak(tid);
+        } catch (IOException e) {
+            System.err.println("WARN leak 기록 실패: " + e);
+        }
+    }
+
+    /** 이 테스트의 agent 설정·overlay 만 지운다 (두 번째 호출은 아무것도 하지 않는다). */
+    private void cleanupFiles() {
+        if (filesCleaned) return;
+        filesCleaned = true;
+        deleteQuietly(agentCfg, tid);
+        removeTree(overlayTidDir, tid);
     }
 
     /** docker inspect → "<Status> <ExitCode>" (예: "running 0", "exited 137"). 조회 실패면 그 출력 그대로. */
@@ -383,6 +1036,25 @@ final class ScheduledLauncher implements AutoCloseable {
         return null;
     }
 
+    /** docker logs 전체를 줄 단위로 훑어 조건에 맞는 줄이 있는가 — 꼬리(200줄)만 보는 dockerLogs 와 달리 처음부터 본다 (spec §7.2: 빠른 앱의 신호를 놓치지 않게). */
+    private boolean logsAnyLine(java.util.function.Predicate<String> test) throws IOException, InterruptedException {
+        Process p = new ProcessBuilder(BatchLauncher.dockerBinary(), "logs", name).redirectErrorStream(true).start();
+        java.util.concurrent.atomic.AtomicBoolean found = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread reader = new Thread(() -> {
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+                for (String line; (line = r.readLine()) != null; ) if (!found.get() && test.test(line)) found.set(true);
+            } catch (IOException ignored) {                                                       // 프로세스 종료로 스트림이 닫힘
+            }
+        });
+        reader.setDaemon(true);
+        reader.start();
+        if (!p.waitFor(30, TimeUnit.SECONDS)) p.destroyForcibly();
+        reader.join(BatchLauncher.TailDrain.JOIN_MILLIS);
+        return found.get();
+    }
+
+    private boolean logsContain(String needle) throws IOException, InterruptedException { return logsAnyLine(l -> l.contains(needle)); }
+
     private String dockerLogs() throws IOException, InterruptedException {
         Process p = new ProcessBuilder(BatchLauncher.dockerBinary(), "logs", name).redirectErrorStream(true).start();
         BatchLauncher.TailDrain d = BatchLauncher.TailDrain.start(p.getInputStream());
@@ -419,7 +1091,14 @@ final class ScheduledLauncher implements AutoCloseable {
         BatchLauncher.writeRunRecord(tid, args, 0, started, Instant.now(), BatchLauncher.redact(rm == null ? "" : rm), rm == null ? "STOPPED" : "TIMEOUT", forced, rm != null);   // rm 실패는 기록 — 누수 게이트가 잔존을 다시 확인
     }
 
-    @Override public void close() throws IOException, InterruptedException { stop(); }
+    /** 정지(stop) 후 이 테스트의 agent 설정·overlay 를 지운다 — stop 이 실패해도 파일 정리는 한다. 삭제 실패는 leak:true (REQ-522a). */
+    @Override public void close() throws IOException, InterruptedException {
+        try {
+            stop();
+        } finally {
+            cleanupFiles();
+        }
+    }
 
     /** selftest: --dry-run <tid> <batch-map.json> <allowanceSec> <extraArgs…> — allowance·가드 결과·docker 명령(한 줄에 토큰 하나). */
     public static void main(String[] a) throws Exception {

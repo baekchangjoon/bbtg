@@ -1,0 +1,169 @@
+package bbtg.selftest;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+
+/** 4b 비 Boot·Boot F7 경로의 ScheduledLauncher·QuartzMeta 를 가짜 docker + H2 로 검증하는 자식 JVM 진입점 (ResidentProbe 와 같은 방식).
+ *  NonBootProbe <scenario> <batch-map.json|agent.json|-> [extraArgs…] — 결과 "R <key>=<value>" (줄바꿈은 '|'로).
+ *  시나리오: start · effect · dbready · nudge · leak · bootagent · qm0 · qm2 · qmsched · serialize. */
+public class NonBootProbe {
+    static void r(String key, Object value) { System.out.println("R " + key + "=" + String.valueOf(value).replace("\r", "").replace("\n", "|")); System.out.flush(); }
+
+    static String first(Throwable e) { return e.getClass().getSimpleName() + ": " + String.valueOf(e.getMessage()).split("\n")[0]; }
+
+    static SchemaDb h2(String tag) throws Exception {
+        SchemaDb db = new SchemaDb("jdbc:h2:mem:nb" + tag + System.nanoTime() + ";DB_CLOSE_DELAY=-1", "sa", "");
+        db.execute("CREATE TABLE heartbeat (id INT)");
+        db.execute("CREATE TABLE QRTZ_TRIGGERS (SCHED_NAME VARCHAR(120), TRIGGER_NAME VARCHAR(190), TRIGGER_GROUP VARCHAR(190), TRIGGER_STATE VARCHAR(16), NEXT_FIRE_TIME BIGINT)");
+        db.execute("CREATE TABLE QRTZ_FIRED_TRIGGERS (SCHED_NAME VARCHAR(120), TRIGGER_NAME VARCHAR(190))");
+        return db;
+    }
+
+    static void later(long ms, SchemaDb db, String sql) {
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(ms);
+                db.execute(sql);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+    }
+
+    static String fileOrNone(Path p) throws Exception { return p != null && Files.isRegularFile(p) ? Files.readString(p) : "none"; }
+
+    public static void main(String[] a) throws Exception {
+        String sc = a[0];
+        if ("serialize".equals(sc)) { serialize(a); return; }
+        if (sc.startsWith("qm")) { quartzMeta(sc); return; }
+        Path bm = Path.of(a[1]);
+        System.setProperty("test.scheduled.batch-map-dir", bm.getParent().toString());
+        String stem = bm.getFileName().toString().replaceFirst("\\.json$", "");
+        List<String> extra = Arrays.asList(a).subList(2, a.length);
+        SchemaDb db = h2(sc);
+        db.execute("INSERT INTO heartbeat VALUES (1)");
+        if ("dbready".equals(sc)) later(700, db, "INSERT INTO QRTZ_TRIGGERS VALUES ('sched1', 'trig', 'grp', 'WAITING', 0)");
+        if ("nudge".equals(sc)) {
+            db.execute("INSERT INTO QRTZ_TRIGGERS VALUES ('sched1', 'trig', 'grp', 'WAITING', 0)");
+            db.execute("INSERT INTO QRTZ_TRIGGERS VALUES ('otherSched', 'trig', 'grp', 'WAITING', 0)");
+        }
+        ScheduledLauncher.Effect target = ScheduledLauncher.Effect.dbWrite("heartbeat", null);
+        String cfgDir = System.getProperty("test.scheduled.agent-cfg-dir", "");
+        String ovBase = System.getProperty("test.scheduled.overlay-dir", "");
+        Path cfg = cfgDir.isEmpty() ? null : Path.of(cfgDir, "T1.properties");
+        Path ov = ovBase.isEmpty() ? null : Path.of(ovBase, "T1", "app.properties");
+        Instant t0 = Instant.now();
+        r("t0", t0.toEpochMilli());
+        ScheduledLauncher sut = null;
+        try {
+            sut = ScheduledLauncher.startResident("T1", stem, db, "jdbc:mysql://db:3306/t_T1", target, extra);
+            r("startedAt", sut.startedAt() == null ? "null" : sut.startedAt().toEpochMilli());
+            r("readyAt", sut.readyAt() == null ? "null" : sut.readyAt().toEpochMilli());
+            r("fireAt", sut.fireAt() == null ? "null" : sut.fireAt().toString());
+            r("note", sut.nudgeNote());
+            r("cfg", fileOrNone(cfg));
+            r("overlay", fileOrNone(ov));
+            r("nft.target", db.count("SELECT COALESCE(MAX(NEXT_FIRE_TIME), 0) FROM QRTZ_TRIGGERS WHERE SCHED_NAME = 'sched1'") > 0 ? "moved" : "zero");
+            if ("nudge".equals(sc)) r("nft.other", db.count("SELECT COALESCE(MAX(NEXT_FIRE_TIME), 0) FROM QRTZ_TRIGGERS WHERE SCHED_NAME = 'otherSched'") > 0 ? "moved" : "zero");
+            if ("effect".equals(sc) || "bootagent".equals(sc)) {
+                if ("effect".equals(sc) || "applied".equals(System.getenv("PROBE_EFFECT"))) later(700, db, "INSERT INTO heartbeat VALUES (2)");
+                Instant before = Instant.now();
+                try {
+                    r("seen", sut.awaitEffect(target, 1, Duration.ofSeconds(30)));
+                } catch (AssertionError e) {
+                    r("awaitError", e.getMessage().split("\n")[0]);
+                }
+                r("awaitMs", Duration.between(before, Instant.now()).toMillis());
+                if ("effect".equals(sc)) {
+                    long fe = sut.firstEffectAt().toEpochMilli();
+                    r("firstEffectDelayMs", fe - before.toEpochMilli());
+                    try {
+                        sut.assertFiredWithin(fe - 1000, fe + 1000);
+                        r("within.pass", "ok");
+                    } catch (AssertionError e) {
+                        r("within.pass", e.getMessage());
+                    }
+                    try {
+                        sut.assertFiredWithin(fe + 5000, fe + 6000);
+                        r("within.fail", "none");
+                    } catch (AssertionError e) {
+                        r("within.fail", e.getMessage());
+                    }
+                }
+            }
+            if ("leak".equals(sc) && cfg != null) cfg.getParent().toFile().setWritable(false);
+            sut.close();
+            if ("leak".equals(sc) && cfg != null) cfg.getParent().toFile().setWritable(true);
+        } catch (Throwable e) {
+            r("error", first(e));
+            r("errorFull", String.valueOf(e.getMessage()));
+        }
+        r("cfgAfter", cfg != null && Files.exists(cfg));
+        r("overlayAfter", ov != null && Files.exists(ov.getParent()));
+        r("elapsed_ms", Duration.between(t0, Instant.now()).toMillis());
+        r("end", "ok");
+    }
+
+    /** agent.json 의 batch-map agent 를 직렬화 — serialize <agent.json> <periodMs|-> [fireSite…]. */
+    static void serialize(String[] a) throws Exception {
+        Map<String, Object> agent = MiniJson.parse(Files.readString(Path.of(a[1])));
+        Long period = "-".equals(a[2]) ? null : Long.parseLong(a[2]);
+        try {
+            r("ser", ScheduledLauncher.serializeAgent(agent, period, new LinkedHashSet<>(Arrays.asList(a).subList(3, a.length))));
+        } catch (RuntimeException e) {
+            r("ser", first(e));
+        }
+        r("end", "ok");
+    }
+
+    /** QuartzMeta SCHED_NAME 오버로드 — qm0(WAITING 아님 → 재시도 후 0행), qm2(2행 → 즉시), qmsched(다른 SCHED_NAME 은 그대로). */
+    static void quartzMeta(String sc) throws Exception {
+        SchemaDb db = h2(sc);
+        if ("qm0".equals(sc)) db.execute("INSERT INTO QRTZ_TRIGGERS VALUES ('sched1', 'trig', 'grp', 'ACQUIRED', 0)");
+        if ("qm2".equals(sc)) {
+            db.execute("INSERT INTO QRTZ_TRIGGERS VALUES ('sched1', 'trig', 'grp', 'WAITING', 0)");
+            db.execute("INSERT INTO QRTZ_TRIGGERS VALUES ('sched1', 'trig', 'grp', 'WAITING', 0)");
+        }
+        if ("qmsched".equals(sc)) {
+            db.execute("INSERT INTO QRTZ_TRIGGERS VALUES ('sched1', 'trig', 'grp', 'WAITING', 0)");
+            db.execute("INSERT INTO QRTZ_TRIGGERS VALUES ('otherSched', 'trig', 'grp', 'WAITING', 0)");
+            db.execute("INSERT INTO QRTZ_FIRED_TRIGGERS VALUES ('sched1', 'trig')");
+            db.execute("INSERT INTO QRTZ_FIRED_TRIGGERS VALUES ('otherSched', 'otherTrig')");
+        }
+        Instant t0 = Instant.now();
+        try {
+            r("updated", QuartzMeta.nudgeTrigger(db, "QRTZ_", "sched1", "grp", "trig"));
+        } catch (AssertionError e) {
+            r("error", e.getMessage());
+        }
+        r("elapsed_ms", Duration.between(t0, Instant.now()).toMillis());
+        if ("qmsched".equals(sc)) {
+            r("nft.target", db.count("SELECT COALESCE(MAX(NEXT_FIRE_TIME), 0) FROM QRTZ_TRIGGERS WHERE SCHED_NAME = 'sched1'") > 0 ? "moved" : "zero");
+            r("nft.other", db.count("SELECT COALESCE(MAX(NEXT_FIRE_TIME), 0) FROM QRTZ_TRIGGERS WHERE SCHED_NAME = 'otherSched'") > 0 ? "moved" : "zero");
+            r("fired", QuartzMeta.firedTriggers(db, "QRTZ_", "sched1"));
+            QuartzMeta.awaitTriggerRow(db, "QRTZ_", "otherSched", "grp", "trig", Duration.ofSeconds(2));
+            r("awaitOther", "ok");
+            try {
+                QuartzMeta.awaitTriggerRow(db, "QRTZ_", "missingSched", "grp", "trig", Duration.ofSeconds(1));
+                r("awaitMissing", "none");
+            } catch (AssertionError e) {
+                r("awaitMissing", e.getMessage().split("\n")[0]);
+            }
+            try {
+                QuartzMeta.nudgeTrigger(db, "QRTZ_; DROP TABLE x; --", "sched1", "grp", "trig");
+                r("badPrefix", "none");
+            } catch (IllegalArgumentException e) {
+                r("badPrefix", "IllegalArgumentException");
+            }
+        }
+        r("end", "ok");
+    }
+}
