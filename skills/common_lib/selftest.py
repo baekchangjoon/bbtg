@@ -366,6 +366,13 @@ with tempfile.TemporaryDirectory() as _d:
           (_fx[0].name if _fx else None, (_fx[1] or {}).get("pascal_name") if _fx else None, _fq[0].name if _fq else None,
            _ep.find_batch_map(_bmd, "com.example.jx.Main#main@9"), _ep.find_batch_map(Path(_d) / "nope", "x")),
           ("custom-stem.json", "MainMain3", "q-stored.json", None, None))
+    # 같은 name 의 낡은 batch-map(정렬상 앞)이 있어도 index.json 이 가리키는 파일을 쓴다 — 이름 대조 폴백은 index 에 없을 때만
+    (_bmd / "a-stale.json").write_text(_json.dumps(dict(_xmap, file_stem="a-stale", pascal_name="StaleName")), encoding="utf-8")
+    _fs = _ep.find_batch_map(_bmd, "com.example.jx.Main#main@3")
+    (_bmd / "index.json").unlink()
+    _fs2 = _ep.find_batch_map(_bmd, "com.example.jx.Main#main@3")
+    check("REQ-505b: find_batch_map — index.json 이 같은 name 의 낡은 파일보다 우선 (index 없으면 이름 대조 폴백)",
+          (_fs[0].name, _fs[1].get("pascal_name"), _fs2[0].name), ("custom-stem.json", "MainMain3", "a-stale.json"))
 check("REQ-505b: 선택자 정규식 executor <FQN>#<method>@<k> / quartz <SCHED>/<group>.<name>",
       ([bool(_ep.EXECUTOR_SELECTOR_RE.match(s)) for s in ("com.example.jx.Main#main@3", "a.B$C#run@12", "com.example.jx.Main#main", "Main#main@x", "#m@1")],
        [bool(_ep.QUARTZ_SCHED_SELECTOR_RE.match(s)) for s in ("schedA/report.dailyReport", "QuartzScheduler/ram.heartbeatJob", "report.dailyReport", "a/b", "/g.n")]),

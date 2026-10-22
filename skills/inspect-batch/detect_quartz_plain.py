@@ -1028,7 +1028,9 @@ def _build(app, job) -> dict:
         o_eff, o_urls, _t = _effects(app, other)
         c = {"name": other["entry_name"], "form": _form(other), "controllable": True, "via": "none",
              "effects": _dr._effects_json(o_eff, o_urls), "blocked_by": None,
-             "quartz": {"sched_name": other["sched"]["sched_name"], "job_key": other["job_key"]}, "_unknown": o_eff["db_calls"] and not o_eff["order"] and not o_urls}
+             # job_store_type·table_prefix: plan-tests 가 공유 JobStore peer(sharedStoreIsolation)를 batch-map 만으로 판정한다(spec §11.1)
+             "quartz": {"sched_name": other["sched"]["sched_name"], "job_key": other["job_key"],
+                        "job_store_type": other["sched"]["merged"]["job_store"], "table_prefix": other["sched"]["merged"]["table_prefix"]}, "_unknown": o_eff["db_calls"] and not o_eff["order"] and not o_urls}
         o_key = _schedule_key(other)
         o_ov = _override(app, o_key, "cohabitant_schedule", origins, other["sched"], cron=True) if o_key and o_key != own_key and other["trigger"].get("cron_property") else None
         if other["trigger"] is None:

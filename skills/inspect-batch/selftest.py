@@ -3124,6 +3124,12 @@ check("REQ-511c: tablePrefix APP_ → trigger_unavailable:", (_qsub(_pfx, "table
 _clu = _qa(_copy_fx(_FX_STATIC / "quartz-clustered"), "clusterScheduler/sync.syncJob", "spring")
 check("REQ-511c: clustered → trigger_unavailable:", (_qsub(_clu, "clustered"), _has_reason(_clu, "trigger_unavailable: clustered Quartz not supported")), ((True,), True))
 
+check("REQ-531c: non-Boot Quartz cohabitant quartz carries sched_name·job_store_type·table_prefix (plan-tests peer 판정은 batch-map 만으로)",
+      {c["name"]: c.get("quartz") for c in _sq_purge.get("cohabitants") or []},
+      {"settleScheduler/settle.settleJob": {"sched_name": "settleScheduler", "job_key": "settle.settleJob", "job_store_type": "ram", "table_prefix": "QRTZ_"},
+       "archiveSched/archive.archiveJob": {"sched_name": "archiveSched", "job_key": "archive.archiveJob", "job_store_type": "jdbc", "table_prefix": "QRTZ_"},
+       "schedA/report.dailyReport": {"sched_name": "schedA", "job_key": "report.dailyReport", "job_store_type": "jdbc", "table_prefix": "QRTZ_"},
+       "schedB/report.dailyReport": {"sched_name": "schedB", "job_key": "report.dailyReport", "job_store_type": "jdbc", "table_prefix": "QRTZ_"}})
 _coh = {c["name"]: (c.get("controllable"), c.get("via")) for c in _sq_purge.get("cohabitants") or []}
 check("REQ-542a: cohabitant quartz job with config cron → override far-future; hardcoded → agent pause",
       (_coh, _ov(_sq_purge).get("quartz.settle.cron"), "--quartz.settle.cron=0 0 0 1 1 ? 2099" in ((_sq_purge.get("trigger") or {}).get("overrides") or []),

@@ -1934,7 +1934,6 @@ def build_resident_plan(bm: dict) -> tuple:
 
 
 # ─── 4b: executor_task(F7·F8)·비 Boot quartz_job(F3·F5) (spec §8.4·§8.6·§11.1) ───
-NONBOOT_QUARTZ_RUNTIMES = ("spring", "plain")
 AGENT_PERIOD_MS = 2000            # 실패·대조군의 짧은 주기 (spec §8.6) — 런처 전용 토큰으로 전달 (plan Task 7 "주기 축소 채널")
 AGENT_PERIOD_TOKEN = "--bbtg.agent.period-ms=%d"
 AGENT_FIRE_TOKEN = "--bbtg.agent.fire=%s"
@@ -1970,17 +1969,19 @@ def _site_receiver(source_file: str, line) -> str:
         return ""
     if text.lstrip().startswith(".") and int(line) >= 2:
         text = lines[int(line) - 2].rstrip() + text.strip()
+    text = re.sub(r"\bthis\s*\.\s*", "", text)          # this.timer.<등록>( → timer.<등록>(
     m = re.search(r"(?:^|[^\w.$)])([A-Za-z_$][\w$]*)\s*\.\s*schedule\w*\s*\(", text)
     return m.group(1) if m else ""
 
 
-def _timer_siblings(bm: dict) -> list:
-    """같은 Timer 객체(같은 메서드·같은 수신자 변수)에 등록된 agent 무력화 동거 작업 (536c). [(cohabitant, agent site id)]"""
+def _timer_siblings(bm: dict) -> tuple:
+    """같은 Timer 객체(같은 메서드·같은 수신자 변수)에 등록된 agent 무력화 동거 작업 (536c).
+    반환 ([(cohabitant, agent site id)], 판정 근거 문장) — 근거는 계획 note 에 남긴다."""
     site = (bm.get("task") or {}).get("site") or bm.get("site") or {}
     src = bm.get("source_file") or ""
     recv = _site_receiver(src, site.get("line"))
     if not recv:
-        return []
+        return [], "대상 사이트 %s:%s 의 수신자가 변수가 아님(인라인 new Timer 등) — 같은 Timer 형제 없음" % (Path(src).name, site.get("line"))
     ids = {s.get("of"): s.get("id") for s in (bm.get("agent") or {}).get("sites") or [] if s.get("role") == "cohabitant"}
     out = []
     for c in bm.get("cohabitants") or []:
@@ -1988,7 +1989,9 @@ def _timer_siblings(bm: dict) -> list:
         if (str(c.get("trigger_kind") or "").startswith("timer.") and c.get("via") == "agent" and ids.get(c.get("name"))
                 and (cs.get("class"), cs.get("method")) == (site.get("class"), site.get("method")) and _site_receiver(src, cs.get("line")) == recv):
             out.append((c, ids[c["name"]]))
-    return out
+    if out:
+        return out, "같은 Timer 형제: 수신자 변수 %s (%s)" % (recv, ", ".join(c["name"] for c, _i in out))
+    return out, "수신자 변수 %s 에 등록된 agent 무력화 Timer 동거 작업 없음 — 같은 Timer 형제 없음" % recv
 
 
 def _write_tables(effects: dict) -> list:
@@ -2047,7 +2050,9 @@ def build_executor_plan(bm: dict) -> tuple:
     if api not in _FAILING_APIS:
         notes.append("실패·대조군 생략: %s 반복 작업은 예외 뒤에도 계속 실행된다(Spring ErrorHandler)" % api)
         return cases, "; ".join(notes)
-    siblings = _timer_siblings(bm) if api == "timer" else []
+    siblings, why = _timer_siblings(bm) if api == "timer" else ([], None)
+    if why:
+        notes.append(why)
     if path == "agent":
         fast = [AGENT_PERIOD_TOKEN % AGENT_PERIOD_MS]
         agent_ms = AGENT_PERIOD_MS
@@ -2081,40 +2086,30 @@ def build_executor_plan(bm: dict) -> tuple:
     return cases, "; ".join(notes)
 
 
-def quartz_shared_store_peers(bm: dict, batch_map_path=None) -> list:
+def quartz_shared_store_peers(bm: dict) -> list:
     """같은 테이블 접두의 JDBC JobStore 를 쓰는 다른 SCHED_NAME 스케줄러 (spec §11.1 sharedStoreIsolation).
 
-    batch-map 옆 index.json 의 quartz_job 행(trigger_kind quartz.jdbc)을 본다. 그 행의 batch-map 이 있으면 table_prefix 를 대조하고,
-    없으면 기본 접두로 본다(기본이 아닌 접두는 inspect-batch 가 trigger_unavailable: 로 미지원 처리 — spec §5.1)."""
+    batch-map 하나만으로 정한다 — 동거 항목 `quartz`의 sched_name·job_store_type·table_prefix(inspect-batch 가 기록).
+    index.json 같은 batch-map 밖 산출물에 기대지 않으므로 `--list --no-save` 여부와 무관하게 같은 계획이 나온다.
+    저장 정보가 없는 동거 항목은 peer 로 보지 않는다(모르는 저장소를 공유로 단정하지 않는다)."""
     q = bm.get("quartz") or {}
     mine, prefix = q.get("sched_name"), q.get("table_prefix") or "QRTZ_"
-    if (bm.get("trigger") or {}).get("kind") != "quartz.jdbc" or not mine or batch_map_path is None:
+    if (bm.get("trigger") or {}).get("kind") != "quartz.jdbc" or not mine:
         return []
-    d = Path(batch_map_path).resolve().parent
-    try:
-        rows = json.loads((d / "index.json").read_text(encoding="utf-8")).get("entry_points") or []
-    except (OSError, ValueError, AttributeError):
-        return []
-    peers = []
-    for row in rows:
-        if not isinstance(row, dict) or row.get("kind") != "quartz_job" or row.get("trigger_kind") != "quartz.jdbc":
+    peers = set()
+    for c in bm.get("cohabitants") or []:
+        cq = c.get("quartz") if isinstance(c, dict) else None
+        if not isinstance(cq, dict) or not cq.get("sched_name") or cq["sched_name"] == mine:
             continue
-        sched = row.get("sched_name")
-        if not sched or sched == mine:
-            continue
-        other_prefix = "QRTZ_"
-        try:
-            other = json.loads((d / ("%s.json" % row.get("file_stem"))).read_text(encoding="utf-8"))
-            other_prefix = (other.get("quartz") or {}).get("table_prefix") or "QRTZ_"
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
-        if other_prefix == prefix:
-            peers.append(sched)
-    return sorted(set(peers))
+        if cq.get("job_store_type") == "jdbc" and (cq.get("table_prefix") or "QRTZ_") == prefix:
+            peers.add(cq["sched_name"])
+    return sorted(peers)
 
 
 def build_nonboot_quartz_plan(bm: dict, peers=None) -> tuple:
-    """비 Boot Quartz Job (F3·F5, spec §8.4 표·§8.2·§8.6 536a). 반환 (test_cases, note)."""
+    """비 Boot Quartz Job (F3·F5, spec §8.4 표·§8.2·§8.6 536a). 반환 (test_cases, note). peers 를 주지 않으면 batch-map 에서 정한다."""
+    if peers is None:
+        peers = quartz_shared_store_peers(bm)
     t, q = bm.get("trigger") or {}, bm.get("quartz") or {}
     job = _case_token(str(q.get("job_key") or bm.get("name") or "job").split(".", 1)[-1])
     base = list(t.get("overrides") or [])
@@ -2189,13 +2184,13 @@ def build_scheduled_plan(bm: dict, external_calls=None, peers=None) -> tuple:
 
     external_calls: find-external-calls 산출물(선택). KafkaTemplate event_publish 가 있으면 scheduledPublish_<method> 를 만들고,
     RabbitTemplate 이면 케이스 없이 note "관측 미지원 — DB 단언만" 을 남긴다 (spec §6, REQ-252a/d).
-    peers: (4b 비 Boot Quartz JDBC) 같은 테이블 접두를 쓰는 다른 SCHED_NAME 목록 — 있으면 sharedStoreIsolation_<job>.
+    peers: (4b 비 Boot Quartz JDBC) 같은 테이블 접두를 쓰는 다른 SCHED_NAME 목록 — 생략하면 batch-map 동거 항목에서 정한다.
     """
     if bm.get("kind") == "resident_loop":
         return build_resident_plan(bm)
     if bm.get("kind") == "executor_task":
         return build_executor_plan(bm)
-    if bm.get("kind") == "quartz_job" and bm.get("runtime") in NONBOOT_QUARTZ_RUNTIMES:
+    if bm.get("kind") == "quartz_job" and forms.is_nonboot(bm):
         return build_nonboot_quartz_plan(bm, peers)
     t = bm.get("trigger") or {}
     paths = list(t.get("paths") or [])
@@ -2293,7 +2288,7 @@ def _emit_scheduled_plan(bm: dict, args) -> None:
     external_calls = None
     if getattr(args, "external_calls", None):
         external_calls = json.loads(Path(args.external_calls).read_text(encoding="utf-8"))
-    test_cases, note = build_scheduled_plan(bm, external_calls, peers=quartz_shared_store_peers(bm, getattr(args, "batch_map", None)))
+    test_cases, note = build_scheduled_plan(bm, external_calls)
     stem = bm.get("file_stem") or bm.get("name") or "scheduled"
     class_name = bm.get("pascal_name") or stem
     method = (bm.get("start_method") or {}).get("method") or "run"

@@ -194,7 +194,7 @@ AGENT_FIRE_RX = "BBTG_AGENT quartz sched=purgeScheduler action=fire keys=purge.p
 READINESS_TIMEOUT_RX = re.compile(r"SUT readiness timeout")
 STARTUP_FAILED_RX = re.compile(r"SUT startup failed")
 OVERRIDE_NOT_EFFECTIVE_RX = re.compile(r"override not effective")
-FAIL_METHOD_RX = re.compile(r"(?i)error|fail")                 # 실패 시나리오 테스트 메서드 (536a·b·c) — plan-tests 이름 규칙의 요지
+FAIL_METHOD_RX = re.compile(r"^(failureStops|timerSiblingStopsOnFailure|jobFailure)_")   # 실패 시나리오 테스트 메서드 (536a·b·c) — plan-tests 케이스 id 접두 (메서드 이름의 "Fail" 은 인정하지 않는다)
 CONTROL_METHOD_RX = re.compile(r"(?i)control|baseline")         # 대조군 테스트 메서드 (536b·c)
 WM_LOCK_KEY = "bbtg.wiremock.host:legacy-partner:8080"           # REQ-541b lock 키 (spec §6.3)
 F3_DIAG_SELECTOR = SQ_SETTLE                                     # ReadinessTimeoutDiagnosticTest 가 쓰는 진입점 (log_literal 대상)
@@ -1667,11 +1667,12 @@ def self_check():
     (cws / COMPOSE_FILE).write_text(compose_txt, encoding="utf-8")
     log(["SELF"], "SELF", "compose_db parser (db/user/password from frozen compose)",
         verdict([] if compose_db(cws) == ("jdbc:mysql://localhost:13307/sqdb?connectionTimeZone=UTC", "sq_user", "app_pass", "sqdb") else [compose_db(cws)]))
-    res = {("K", "quartzNudge_a"): ("pass", ""), ("K", "errorPath_b_failed"): ("pass", ""), ("K", "controlGroup_c"): ("fail", "x")}
+    res = {("K", "quartzNudge_a"): ("pass", ""), ("K", "jobFailure_b"): ("pass", ""), ("K", "controlGroup_c"): ("fail", "x")}
     cg = (class_green(res, "K", "quartzNudge_", need=(FAIL_METHOD_RX,)), class_green(res, "Z"), class_green({("K", "a"): ("pass", "")}, "K", "quartzAgent_"),
-          class_green({("K", "a_fail"): ("pass", ""), ("K", "b_control"): ("pass", "")}, "K", need=(CONTROL_METHOD_RX, FAIL_METHOD_RX)))
+          class_green({("K", "failureStops_a"): ("pass", ""), ("K", "b_control"): ("pass", "")}, "K", need=(CONTROL_METHOD_RX, FAIL_METHOD_RX)),
+          class_green({("K", "executorAgent_runFailTask"): ("pass", ""), ("K", "failureControl_runFailTask"): ("pass", "")}, "K", need=(CONTROL_METHOD_RX, FAIL_METHOD_RX)))
     log(["SELF"], "SELF", "class_green: non-pass method, missing class, missing prefix, need regexes",
-        verdict([] if cg[0] == ["K#controlGroup_c=fail"] and cg[1] == ["Z: no test results"] and len(cg[2]) == 1 and cg[3] == [] else [cg]))
+        verdict([] if cg[0] == ["K#controlGroup_c=fail"] and cg[1] == ["Z: no test results"] and len(cg[2]) == 1 and cg[3] == [] and len(cg[4]) == 1 else [cg]))
     rn = resolve_names({"com.example.mix.StatsPoller#start@1": {}, "com.example.mix.LedgerLoop#init": {}, "a.B#x@1": {}, "a.B#y@1": {}},
                        ["com.example.mix.StatsPoller#", "com.example.mix.LedgerLoop#init", "a.B#", "missing#"])
     log(["SELF"], "SELF", "resolve_names: class-prefix match exactly one row, exact names, ambiguous/missing → None",

@@ -1461,7 +1461,8 @@ check("REQ-531d: non-Boot quartz_job RAM 하드코딩 → quartzAgent_<job> (age
 check("REQ-594a: Boot quartz_job(runtime boot) 은 2차 케이스 그대로",
       _ids(pt.build_scheduled_plan(dict(_qbm("s/settle.settleJob", "quartz.ram", ["property"], "settle_result"), runtime="boot", form="F4"))),
       ["quartzHappyPath_settleJob_property"])
-_PEER_B = {"name": "schedB/report.dailyReport", "form": "F3", "controllable": True, "via": "agent", "quartz": {"sched_name": "schedB", "job_key": "report.dailyReport"},
+_PEER_B = {"name": "schedB/report.dailyReport", "form": "F3", "controllable": True, "via": "agent",
+           "quartz": {"sched_name": "schedB", "job_key": "report.dailyReport", "job_store_type": "jdbc", "table_prefix": "QRTZ_"},
            "effects": {"tables": [{"name": "report_b", "access": "insert"}]}}
 _qA = pt.build_scheduled_plan(_qbm("schedA/report.dailyReport", "quartz.jdbc", ["jdbc_nudge"], "report_a", cohabitants=[_PEER_B]), peers=["schedB"])
 check("REQ-531c: sharedStoreIsolation when another SCHED_NAME shares prefix",
@@ -1471,26 +1472,48 @@ check("REQ-531c: sharedStoreIsolation when another SCHED_NAME shares prefix",
 check("REQ-531c: 공유 접두 스케줄러가 없으면 sharedStoreIsolation 없음",
       _ids(pt.build_scheduled_plan(_qbm("schedA/report.dailyReport", "quartz.jdbc", ["jdbc_nudge"], "report_a", cohabitants=[_PEER_B]), peers=[])),
       ["quartzNudge_dailyReport"])
-# CLI: index.json 에서 같은 접두(QRTZ_) JDBC 이고 SCHED_NAME 이 다른 행만 peer — RAM 행·같은 스케줄러·다른 접두는 제외. 산출물 이름은 저장 file_stem
-_qd = Path(tempfile.mkdtemp())
-_qmap = _qbm("schedA/report.dailyReport", "quartz.jdbc", ["jdbc_nudge"], "report_a", cohabitants=[_PEER_B])
-(_qd / "x-scheda.json").write_text(_pj.dumps(_qmap), encoding="utf-8")
-_odd = _qbm("schedP/report.p", "quartz.jdbc", ["jdbc_nudge"], "p")
-_odd["quartz"]["table_prefix"] = "T_"
-(_qd / "odd.json").write_text(_pj.dumps(_odd), encoding="utf-8")
-(_qd / "index.json").write_text(_pj.dumps({"entry_points": [
-    {"kind": "quartz_job", "name": "schedA/report.dailyReport", "file_stem": "x-scheda", "trigger_kind": "quartz.jdbc", "sched_name": "schedA"},
-    {"kind": "quartz_job", "name": "schedB/report.dailyReport", "file_stem": "x-schedb", "trigger_kind": "quartz.jdbc", "sched_name": "schedB"},
-    {"kind": "quartz_job", "name": "schedA/report.other", "file_stem": "x-other", "trigger_kind": "quartz.jdbc", "sched_name": "schedA"},
-    {"kind": "quartz_job", "name": "ram/r.r", "file_stem": "x-ram", "trigger_kind": "quartz.ram", "sched_name": "ram"},
-    {"kind": "quartz_job", "name": "schedP/report.p", "file_stem": "odd", "trigger_kind": "quartz.jdbc", "sched_name": "schedP"}]}), encoding="utf-8")
-_qcli = _psp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "scheduled", "--batch-map", str(_qd / "x-scheda.json"), "--output", str(_qd / "plan")],
-                 capture_output=True, text=True)
-_qj = _pj.loads(_qcli.stdout) if _qcli.stdout.strip().startswith("{") else {}
-_qss = [c for c in _qj.get("test_cases", []) if c["id"].startswith("sharedStoreIsolation_")]
-check("REQ-531c: CLI 가 batch-map 옆 index.json 에서 공유 접두 peer 를 찾는다 (RAM·같은 SCHED·다른 접두 제외)",
-      (_qcli.returncode, [c["expected"].get("peer_schedulers") for c in _qss], (_qd / "plan" / "x-scheda.md").is_file(), _qj.get("class")),
-      (0, [["schedB"]], True, "XschedA"))
+# peer 는 batch-map 동거 항목의 quartz{sched_name, job_store_type, table_prefix} 만으로 정한다 — RAM·같은 SCHED·다른 접두·저장 정보 없음은 제외
+_mkco = lambda sched, store, prefix, table: {"name": "%s/report.x" % sched, "controllable": True, "via": "agent",
+                                             "quartz": dict({"sched_name": sched, "job_key": "report.x"}, **({"job_store_type": store, "table_prefix": prefix} if store else {})),
+                                             "effects": {"tables": [{"name": table, "access": "insert"}]}}
+_qcoh = [_PEER_B, _mkco("ram", "ram", "QRTZ_", "ram_log"), _mkco("schedA", "jdbc", "QRTZ_", "same_log"), _mkco("schedP", "jdbc", "T_", "p_log"),
+         _mkco("legacy", None, None, "legacy_log")]
+_qmap = _qbm("schedA/report.dailyReport", "quartz.jdbc", ["jdbc_nudge"], "report_a", cohabitants=_qcoh)
+check("REQ-531c: quartz_shared_store_peers — 같은 접두 JDBC 이고 SCHED_NAME 이 다른 동거만 (RAM·같은 SCHED·다른 접두·저장 정보 없음 제외)",
+      (pt.quartz_shared_store_peers(_qmap), _byid(pt.build_scheduled_plan(_qmap)).get("sharedStoreIsolation_dailyReport", {}).get("expected", {}).get("peer_effect_zero")),
+      (["schedB"], ["report_b"]))
+# CLI: index.json 없음(--list --no-save 경로)과 서로 다른 index.json 이 있는 경우 같은 계획 — batch-map 밖 산출물에 기대지 않는다
+_qruns = []
+for _with_index in (False, True):
+    _qd = Path(tempfile.mkdtemp())
+    (_qd / "x-scheda.json").write_text(_pj.dumps(_qmap), encoding="utf-8")
+    if _with_index:
+        (_qd / "index.json").write_text(_pj.dumps({"entry_points": [
+            {"kind": "quartz_job", "name": "schedZ/report.z", "file_stem": "x-z", "trigger_kind": "quartz.jdbc", "sched_name": "schedZ"},
+            {"kind": "quartz_job", "name": "ram/r.r", "file_stem": "x-ram", "trigger_kind": "quartz.jdbc", "sched_name": "ram"}]}), encoding="utf-8")
+    _qcli = _psp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "scheduled", "--batch-map", str(_qd / "x-scheda.json"), "--output", str(_qd / "plan")],
+                     capture_output=True, text=True)
+    _qj = _pj.loads(_qcli.stdout) if _qcli.stdout.strip().startswith("{") else {}
+    _qruns.append((_qcli.returncode, [c["id"] for c in _qj.get("test_cases", [])],
+                   [c["expected"].get("peer_schedulers") for c in _qj.get("test_cases", []) if c["id"].startswith("sharedStoreIsolation_")],
+                   (_qd / "plan" / "x-scheda.md").is_file(), _qj.get("class")))
+check("REQ-531c: same plan with and without index.json (--no-save path) — peer 는 batch-map 만으로",
+      _qruns, [(0, ["quartzNudge_dailyReport", "sharedStoreIsolation_dailyReport"], [["schedB"]], True, "XschedA")] * 2)
+# F-5: this.timer.<등록>( 형태도 같은 Timer 형제로 판정하고, 판정 근거를 note 에 남긴다
+_JXSRC2 = Path(tempfile.mkdtemp()) / "Main.java"
+_JXSRC2.write_text("\n".join(["class Main {", "  void start() {", "    this.timer.scheduleAtFixedRate(new PairTaskA(), 1L, 1L);",
+                               "    this.timer.scheduleAtFixedRate(new PairTaskB(), 1L, 1L);", "  }", "}"]) + "\n", encoding="utf-8")
+_x6t_bm = _xbm(6, "timer.hardcoded", "pair_attempt", api="timer", runnable=("com.example.jx.PairTaskA", "run"), reads=("pair_marker",), line=3,
+               cohabitants=[dict(_PAIR_B, site=dict(_PAIR_B["site"], line=4))],
+               sites=[dict(_AG[1], id="timer:Main#main:4", line=4)])
+_x6t_bm["source_file"] = str(_JXSRC2)
+_x6t = pt.build_scheduled_plan(_x6t_bm)
+check("REQ-536c: this.timer 수신자도 같은 Timer 형제 + note 에 판정 근거",
+      (_ids(_x6t), "같은 Timer 형제: 수신자 변수 timer" in _x6t[1]), (["executorAgent_run", "timerSiblingStopsOnFailure_run", "timerSiblingControl_run"], True))
+check("REQ-536c: 형제 없음 판정 근거도 note 에 (인라인 new Timer / 형제 없는 변수)",
+      ("같은 Timer 형제 없음" in _x6n[1], "같은 Timer 형제 없음" in pt.build_scheduled_plan(_xbm(4, "timer.hardcoded", "cleanup_log", api="timer",
+                                                                                               runnable=("com.example.jx.CleanupTask", "run"), reads=("pair_marker",), line=4))[1]),
+      (True, True))
 _xd = Path(tempfile.mkdtemp())
 (_xd / "main-main-5.json").write_text(_pj.dumps(_xbm(5, "executor.hardcoded", "fail_attempt", runnable=("com.example.jx.Main", "runFailTask"),
                                                       reads=("fail_marker",))), encoding="utf-8")
