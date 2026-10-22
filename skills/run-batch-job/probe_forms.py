@@ -89,12 +89,12 @@ def exit_code_for(entries: dict, leaks: list) -> int:
     return EXIT_OK if entries and all(v.get("verified") for v in entries.values()) else EXIT_TESTS
 
 
-def sandbox_errors(cfg: dict) -> list:
-    """compose 모델(`--profile batch config`)에서 batch 가 internal bbtg-sandbox 에만 붙어 있는지 (G-I2) — 아니면 주입이 실패한 프로브가 원래 DB·외부에 닿는다."""
-    nets = ((cfg.get("services") or {}).get("batch") or {}).get("networks") or {}
+def sandbox_errors(cfg: dict, service: str = "batch") -> list:
+    """compose 모델(`--profile <service> config`)에서 service(기본 batch)가 internal bbtg-sandbox 에만 붙어 있는지 (G-I2) — 아니면 주입이 실패한 프로브가 원래 DB·외부에 닿는다."""
+    nets = ((cfg.get("services") or {}).get(service) or {}).get("networks") or {}
     names = sorted(nets) if isinstance(nets, (dict, list)) else []
     if names != [SANDBOX] or ((cfg.get("networks") or {}).get(SANDBOX) or {}).get("internal") is not True:
-        return ["batch 서비스가 internal %s 네트워크에만 붙어 있지 않습니다(networks=%s) — prepare-test-env 레시피를 그대로 쓰세요" % (SANDBOX, names)]
+        return ["%s 서비스가 internal %s 네트워크에만 붙어 있지 않습니다(networks=%s) — prepare-test-env 레시피를 그대로 쓰세요" % (service, SANDBOX, names)]
     return []
 
 

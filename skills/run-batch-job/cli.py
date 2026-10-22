@@ -37,7 +37,19 @@ def load_runtime(project_dir: Path) -> dict:
         return {}
 
 
-def nonboot_maps(project_dir: Path) -> list:
+def terminating_nonboot(m: dict) -> bool:
+    """4a F2 실행기의 대상 — 종료형 비 Boot 진입점 (nonboot_maps·forms_precheck 의 기본 map_filter)."""
+    return m.get("kind") in forms.TERMINATING_NONBOOT_KINDS and forms.is_nonboot(m)
+
+
+def resident_nonboot(m: dict) -> bool:
+    """4b run-scheduled-job 의 비 Boot 대상 — 상주형 비 Boot 진입점(F3·F5·F8)."""
+    return m.get("kind") in forms.RESIDENT_KINDS and forms.is_nonboot(m)
+
+
+def nonboot_maps(project_dir: Path, map_filter=None) -> list:
+    """generation 이 unsupported 가 아닌 batch-map 중 map_filter(기본 terminating_nonboot)를 통과하는 것."""
+    keep = map_filter or terminating_nonboot
     out = []
     d = project_dir / ".bbtg/artifacts/batch-map"
     for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
@@ -47,7 +59,7 @@ def nonboot_maps(project_dir: Path) -> list:
             m = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if m.get("kind") in forms.TERMINATING_NONBOOT_KINDS and forms.is_nonboot(m) and m.get("generation") != "unsupported":
+        if isinstance(m, dict) and keep(m) and m.get("generation") != "unsupported":
             out.append(m)
     return out
 
@@ -57,13 +69,16 @@ def is_nonboot(project_dir: Path) -> bool:
     return forms.is_nonboot(load_runtime(project_dir)) or bool(nonboot_maps(project_dir))
 
 
-def _test_class_name(map_name: str) -> str:
-    return map_name[:1].upper() + map_name[1:] + "BatchBlackBoxTest"
+def _test_class_name(m: dict, suffix: str = "BatchBlackBoxTest") -> str:
+    """batch-map 의 생성 테스트 클래스 이름 — pascal_name 기반(4b §13 N3), 없으면 이름 첫 글자만 대문자로(4a 규칙)."""
+    stem = m.get("pascal_name") or (m["name"][:1].upper() + m["name"][1:])
+    return stem + suffix
 
 
-def unsupported_test_errors(project_dir: Path, test_classes: str) -> list:
-    """선택한 테스트 클래스가 generation: unsupported 인 batch_job batch-map 의 테스트(<Name>BatchBlackBoxTest)이면 오류 (최종 리뷰 후속 2, spec §18 E-21).
-    선택은 --test-classes(쉼표, FQN·패턴·#메서드 허용), 비면 src/test/java 아래 파일 이름."""
+def unsupported_test_errors(project_dir: Path, test_classes: str, kinds=("batch_job",), suffix: str = "BatchBlackBoxTest", map_filter=None) -> list:
+    """선택한 테스트 클래스가 generation: unsupported 인 batch-map(kind ∈ kinds, map_filter 통과)의 테스트(<pascal_name><suffix>)이면 오류
+    (최종 리뷰 후속 2, spec §18 E-21, 4b §13 N3). 선택은 --test-classes(쉼표, FQN·패턴·#메서드 허용), 비면 src/test/java 아래 파일 이름.
+    기본값(batch_job·BatchBlackBoxTest) = run-batch-job, run-scheduled-job 은 상주형 kinds·ScheduledBlackBoxTest 로 부른다."""
     d = project_dir / ".bbtg/artifacts/batch-map"
     bad = []
     for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
@@ -73,7 +88,8 @@ def unsupported_test_errors(project_dir: Path, test_classes: str) -> list:
             m = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(m, dict) and m.get("kind") == "batch_job" and m.get("generation") == "unsupported" and m.get("name"):
+        if (isinstance(m, dict) and m.get("kind") in kinds and m.get("generation") == "unsupported" and m.get("name")
+                and (map_filter is None or map_filter(m))):
             bad.append(m)
     if not bad:
         return []
@@ -81,11 +97,11 @@ def unsupported_test_errors(project_dir: Path, test_classes: str) -> list:
     if sels:
         chosen = lambda cls: any(fnmatch.fnmatchcase(cls, sel.rsplit(".", 1)[-1]) or fnmatch.fnmatchcase(cls, sel) for sel in sels)
     else:
-        present = {q.stem for q in (project_dir / "src/test/java").rglob("*BatchBlackBoxTest.java")} if (project_dir / "src/test/java").is_dir() else set()
+        present = {q.stem for q in (project_dir / "src/test/java").rglob("*%s.java" % suffix)} if (project_dir / "src/test/java").is_dir() else set()
         chosen = lambda cls: cls in present
     return ["%s: batch-map %s 이 generation: unsupported 입니다(%s) — 이 테스트는 실행하지 않습니다(override 없이 원래 설정으로 돈다)"
-            % (_test_class_name(m["name"]), m["name"], "; ".join(m.get("generation_reasons") or []) or "사유 없음")
-            for m in bad if chosen(_test_class_name(m["name"]))]
+            % (_test_class_name(m, suffix), m["name"], "; ".join(m.get("generation_reasons") or []) or "사유 없음")
+            for m in bad if chosen(_test_class_name(m, suffix))]
 
 
 def corrupt_maps(project_dir: Path) -> list:
@@ -146,25 +162,27 @@ def probe_stale(project_dir: Path) -> str:
     return ""
 
 
-def sandbox_yaml_errors(text: str) -> list:
+def sandbox_yaml_errors(text: str, service: str = "batch") -> list:
     """렌더된 compose YAML 원문 검사 — compose 모델 검사와 별개의 두 번째 확인. 레시피 형식(render_plain)을 그대로 쓴다는 전제:
-    batch 블록의 `networks: [bbtg-sandbox]` 한 항목, 최상위 `networks:` 아래 `bbtg-sandbox: { internal: true }`."""
-    m = re.search(r"(?m)^  batch:\n((?:    .*\n|[ \t]*\n)*)", text)
+    service 블록(기본 batch, run-scheduled-job 은 scheduled)의 `networks: [bbtg-sandbox]` 한 항목, 최상위 `networks:` 아래 `bbtg-sandbox: { internal: true }`."""
+    m = re.search(r"(?m)^  %s:\n((?:    .*\n|[ \t]*\n)*)" % re.escape(service), text)
     if not m:
-        return ["compose YAML: batch 서비스 블록이 없습니다"]
+        return ["compose YAML: %s 서비스 블록이 없습니다" % service]
     nets = re.findall(r"(?m)^    networks:\s*\[([^\]]*)\]", m.group(1))
     errs = []
     if [n.strip() for n in (nets[0].split(",") if nets else [])] != ["bbtg-sandbox"]:
-        errs.append("compose YAML: batch networks=%s (bbtg-sandbox 하나여야 함)" % (nets[0] if nets else None))
+        errs.append("compose YAML: %s networks=%s (bbtg-sandbox 하나여야 함)" % (service, nets[0] if nets else None))
     top = re.search(r"(?m)^networks:\n((?:  .*\n?)*)", text)
     if not top or not re.search(r"(?m)^  bbtg-sandbox:\s*\{\s*internal:\s*true\s*\}", top.group(1)):
         errs.append("compose YAML: 최상위 networks 에 bbtg-sandbox: { internal: true } 가 없습니다")
     return errs
 
 
-def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd=("docker",)) -> list:
-    """비 Boot(F2) 실행 사전 검사 (G-I1·G-I2·S-I5) → 오류 목록(비면 통과). Boot 프로젝트면 [] (docker 호출 없음)."""
-    runtime, maps = load_runtime(project_dir), nonboot_maps(project_dir)
+def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd=("docker",), service: str = "batch", profile: str = "batch",
+                   map_filter=None) -> list:
+    """비 Boot 실행 사전 검사 (G-I1·G-I2·S-I5) → 오류 목록(비면 통과). Boot 프로젝트면 [] (docker 호출 없음).
+    기본값(service·profile batch, map_filter 종료형 비 Boot) = 4a run-batch-job. run-scheduled-job 은 scheduled·scheduled·resident_nonboot 로 부른다(4b §10)."""
+    runtime, maps = load_runtime(project_dir), nonboot_maps(project_dir, map_filter)
     if not forms.is_nonboot(runtime) and not maps:
         return []
     errs = list(runtime.get("unsupported") or [])
@@ -189,12 +207,12 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
     stale = probe_stale(project_dir)
     if stale:
         errs.append(stale)
-    cfg = compose_config(compose_path, docker_cmd=docker_cmd, profiles=("batch",))   # compose `config` 는 버전에 따라 프로필 서비스를 빼기도 하므로 명시한다(v5.6.0 은 포함 — 실측, #16)
-    errs += sandbox_yaml_errors(compose_path.read_text(encoding="utf-8")) if compose_path.is_file() else ["compose 파일 없음: %s" % compose_path]
-    nets = ((cfg.get("services") or {}).get("batch") or {}).get("networks") or {}
+    cfg = compose_config(compose_path, docker_cmd=docker_cmd, profiles=(profile,))   # compose `config` 는 버전에 따라 프로필 서비스를 빼기도 하므로 명시한다(v5.6.0 은 포함 — 실측, #16)
+    errs += sandbox_yaml_errors(compose_path.read_text(encoding="utf-8"), service) if compose_path.is_file() else ["compose 파일 없음: %s" % compose_path]
+    nets = ((cfg.get("services") or {}).get(service) or {}).get("networks") or {}
     names = sorted(nets) if isinstance(nets, (dict, list)) else []
     if names != ["bbtg-sandbox"] or ((cfg.get("networks") or {}).get("bbtg-sandbox") or {}).get("internal") is not True:
-        errs.append("batch 서비스가 internal bbtg-sandbox 네트워크에만 붙어 있지 않습니다(networks=%s) — prepare-test-env 레시피를 그대로 쓰세요" % names)
+        errs.append("%s 서비스가 internal bbtg-sandbox 네트워크에만 붙어 있지 않습니다(networks=%s) — prepare-test-env 레시피를 그대로 쓰세요" % (service, names))
     return errs
 
 
@@ -307,8 +325,10 @@ def sweep_overlays(cdir: Path, run_id: str) -> tuple:
 
 
 def record_leaks(run_dir: Path) -> list:
+    """leak:true 인 실행 기록(<tid>.json)과 기록 없는 tid 의 누수 표식(<tid>.leak — BatchLauncher.markLeak, 4a 후속 15)의 tid."""
     out = []
-    for f in (sorted(run_dir.glob("*.json")) if run_dir.is_dir() else []):
+    files = sorted(list(run_dir.glob("*.json")) + list(run_dir.glob("*.leak"))) if run_dir.is_dir() else []
+    for f in files:
         try:
             d = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):

@@ -247,10 +247,21 @@ final class BatchLauncher {
         }
     }
 
+    /** 잔존 표시. 실행 기록이 있는 tid 는 그 기록을 leak:true 로 다시 쓰고, 기록이 없는 tid 는 실행 기록(<tid>.json — summary 의 runs 집계 대상)
+     *  대신 누수 표식 <run-dir>/<tid>.leak 만 쓴다 (4a 후속 15: 실행하지 않은 tid 가 runs 를 늘리지 않게). 실행기의 record_leaks 가 둘 다 읽는다. */
     static void markLeak(String tid) throws IOException {
         Rec r = LAST.get(tid);
-        if (r == null) writeRunRecord(tid, List.of(), -1, Instant.now(), Instant.now(), "", "LEAK", false, true);
-        else writeRunRecord(tid, r.args(), r.exitCode(), r.started(), r.ended(), r.tail(), r.state(), r.forced(), true);
+        if (r != null) {
+            writeRunRecord(tid, r.args(), r.exitCode(), r.started(), r.ended(), r.tail(), r.state(), r.forced(), true);
+            return;
+        }
+        String dir = System.getProperty("test.batch.run-dir", "");
+        if (dir.isEmpty()) return;                            // run-batch-job 밖(IDE 단독 실행)에서는 기록하지 않는다
+        java.nio.file.Path d = java.nio.file.Paths.get(dir);
+        java.nio.file.Files.createDirectories(d);
+        java.nio.file.Path tmp = d.resolve(tid + ".leak.tmp");
+        java.nio.file.Files.writeString(tmp, "{\"tid\":" + jsonStr(tid) + ",\"leak\":true}", StandardCharsets.UTF_8);
+        java.nio.file.Files.move(tmp, d.resolve(tid + ".leak"), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 
     private static final java.util.regex.Pattern SECRET = java.util.regex.Pattern.compile("(?i)(password|passwd|pwd|secret|token|credential)=\\S+");

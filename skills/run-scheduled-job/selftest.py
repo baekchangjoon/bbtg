@@ -494,6 +494,140 @@ check("REQ-522b: 시그널·시한 초과 정리 — 라벨 범위 stop -t 10 �
 os.environ["FAKE_DOCKER_PS"] = ""
 check("REQ-522b: run-scheduled-job 의 정리 호출 5곳이 graceful=True", (Path(__file__).resolve().parent / "cli.py").read_text(encoding="utf-8").count("graceful=True"), 5)
 
+# ─── 4b Task 13: 비 Boot 상주형 실행 — 사전 검사·조건부 빌드·sys props·누수 (REQ-520a, 524b, 526a, 526d, 503a, 552b, 595a) ───
+_NB_YML = ('services:\n  db:\n    image: mysql:8.0\n    networks: [default, bbtg-sandbox]\n  wiremock:\n    image: wiremock/wiremock:3.5.4\n'
+           '    networks: [default, bbtg-sandbox]\n  scheduled:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [scheduled]\n'
+           '    restart: "no"\n    environment:\n      TZ: UTC\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n'
+           '    volumes: ["./jacoco-agent:/jacoco", "./jacoco-output:/jacoco-output"]\n    networks: [bbtg-sandbox]\n'
+           '    entrypoint: ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]\nnetworks:\n  bbtg-sandbox: { internal: true }\n')   # render_plain 모양
+_NB_CLASS = "ReportSchedulerReportsDailyScheduledBlackBoxTest"
+_NB_OVERRIDES = [{"key": "app.db.url", "via": "jvm_sysprop", "role": "db_url", "source": {"kind": "property_source"}},
+                 {"key": "app.db.password", "via": "jvm_sysprop", "role": "db_password", "source": {"kind": "property_source"}},
+                 {"key": "job.cron", "via": "overlay_file", "role": "schedule", "source": {"kind": "classpath_file", "file": "job.properties"}}]
+
+
+def _nb_services(nets=("bbtg-sandbox",), internal=True):
+    return {"services": {"db": {"image": "mysql:8.0", "environment": {"MYSQL_ROOT_PASSWORD": "root_pass"}, "networks": {"default": None, "bbtg-sandbox": None}},
+                         "wiremock": {"image": "wiremock/wiremock:3.5.4", "networks": {"default": None, "bbtg-sandbox": None}},
+                         "scheduled": {"profiles": ["scheduled"], "environment": {"TZ": "UTC", "JAVA_TOOL_OPTIONS": "${JAVA_TOOL_OPTIONS:-}"},
+                                       "networks": {n: None for n in nets}, "entrypoint": ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]}},
+            "networks": {"bbtg-sandbox": {"internal": internal}}, "name": "p"}
+
+
+def _nb_proj(model=None, yml=_NB_YML, maps=None, password="app_pass_secret"):
+    """비 Boot(spring) 상주형 앱 — scheduled-startup.json·override.jar 없음 (REQ-520a)."""
+    d = Path(tempfile.mkdtemp(prefix="rsj-nb-")).resolve()
+    (d / "docker").mkdir()
+    (d / "docker" / "docker-compose.yml").write_text(yml, encoding="utf-8")
+    (d / ".bbtg/artifacts/test-env").mkdir(parents=True)
+    (d / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+    (d / ".bbtg/artifacts/test-env/runtime.json").write_text(json.dumps({
+        "runtime": "spring", "adapter": "spring", "build": "maven", "db_type": "mysql", "strategy": "runnable_jar", "jar": "target/app.jar",
+        "container_db": {"url": "jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC", "user": "app_user", "password": password},
+        "services": ["scheduled"], "wiremock_aliases": []}), encoding="utf-8")
+    for i, m in enumerate(maps if maps is not None else [{}]):
+        base = {"kind": "quartz_job", "runtime": "spring", "name": "reportScheduler/reports.daily", "pascal_name": "ReportSchedulerReportsDaily",
+                "overrides": _NB_OVERRIDES, "readiness": {"kind": "log_literal", "value": "scheduler started", "timeout_s": 120, "fire_lead_s": 30},
+                "injection": {"mode": "none"}}
+        base.update(m)
+        (d / (".bbtg/artifacts/batch-map/m%d.json" % i)).write_text(json.dumps(base), encoding="utf-8")
+    fake_jar.shaded_jar(d / "target" / "app.jar")
+    (d / "pom.xml").write_text("<project><properties><java.version>17</java.version></properties></project>\n", encoding="utf-8")
+    (d / "compose.json").write_text(json.dumps(model if model is not None else _nb_services()), encoding="utf-8")
+    return d
+
+
+NB_ARGS = ["--project-name", "p", "--run-id", "R1", "--db-url", DB_URL, "--db-admin-user", "root", "--db-admin-password", "hunter2",
+           "--no-coverage", "--skip-package", "--test-classes", _NB_CLASS, "--test-cmd", "%s %s" % (shlex.quote(sys.executable), shlex.quote(str(FAKE_TESTS)))]
+
+check("REQ-526d: sandbox_yaml_errors(service=scheduled) catches non-sandbox network",
+      (rsj.rbj.sandbox_yaml_errors(_NB_YML, service="scheduled"),
+       [e.split(":")[0] for e in rsj.rbj.sandbox_yaml_errors(_NB_YML.replace("    networks: [bbtg-sandbox]\n", "    networks: [default, bbtg-sandbox]\n"), service="scheduled")]),
+      ([], ["compose YAML"]))
+check("REQ-526d: sandbox_yaml_errors(service=batch) unchanged — scheduled 만 있는 YAML 에서 batch 블록 없음", rsj.rbj.sandbox_yaml_errors(_NB_YML),
+      ["compose YAML: batch 서비스 블록이 없습니다"])
+_p = _nb_proj()
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-520a: non-Boot run does not require scheduled-startup.json/override.jar", (_r.returncode, "--probe-startup" in _r.stdout, "--build-override" in _r.stdout),
+      (0, False, False))
+_dp = {l.strip().split("=", 1)[0]: l.strip().split("=", 1)[1] for l in _r.stdout.splitlines() if l.strip().startswith("-Dtest.") and "=" in l}
+check("REQ-524b: non-Boot sys props — agent/agent-cfg/overlay dir, runtime-json, project-dir, forms marker, app user from runtime.json",
+      [_dp.get("-D" + k) for k in ("test.scheduled.agent-dir", "test.scheduled.agent-cfg-dir", "test.scheduled.overlay-dir", "test.scheduled.runtime-json",
+                                   "test.scheduled.project-dir", "test.scheduled.forms", "test.db.user")],
+      [str(_p / "docker" / "bbtg-agent"), str(_p / "docker" / "bbtg-agent-cfg"), str(_p / "docker" / "bbtg-overlay"),
+       str(_p / ".bbtg/artifacts/test-env/runtime.json"), str(_p), "required", "app_user"])
+check("REQ-524b: --dry-run 은 runtime.json container_db 비밀번호를 출력하지 않는다", "app_pass_secret" in _r.stdout + _r.stderr, False)
+_p = _nb_proj(model=_nb_services(nets=("default", "bbtg-sandbox")))
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-526d: non-Boot scheduled not only on sandbox → exit 3", (_r.returncode, "scheduled 서비스가 internal bbtg-sandbox" in _r.stdout), (3, True))
+_p = _nb_proj(yml=_NB_YML.replace("  bbtg-sandbox: { internal: true }\n", "  bbtg-sandbox: {}\n"))
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-526d: non-Boot compose YAML 원문 — internal 없으면 exit 3 (모델이 통과해도)", (_r.returncode, "compose YAML" in _r.stdout), (3, True))
+_p = _nb_proj(maps=[{"injection": {"mode": "agent"}, "agent": {"sites": [], "quartz": [{"sched": "reportScheduler", "fire": ["reports.daily"], "pause": []}]}}])
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-552b: agent map without build → exit 3 (run --build-agent)", (_r.returncode, "--build-agent" in _r.stdout), (3, True))
+_p = _nb_proj(maps=[{"overrides": _NB_OVERRIDES + [{"key": "x.y", "via": "env", "role": "mystery", "source": {"kind": "sysenv"}}]}])
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-524b: unknown-role override → exit 3", (_r.returncode, "override_unverified:" in _r.stdout and "x.y" in _r.stdout), (3, True))
+_p = _nb_proj(password="")
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-524b: empty override value (container_db.password 없음) → exit 3", (_r.returncode, "override_unverified:" in _r.stdout and "app.db.password" in _r.stdout), (3, True))
+_p = _nb_proj(maps=[{}, {"name": "reportScheduler/reports.broken", "pascal_name": "ReportSchedulerReportsBroken", "generation": "unsupported",
+                         "generation_reasons": ["trigger_unavailable: hardcoded"]}])
+_r = _cli(_p, [a if a != _NB_CLASS else "com.x.ReportSchedulerReportsBrokenScheduledBlackBoxTest" for a in NB_ARGS] + ["--dry-run"])
+_r2 = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-503a: selected class of unsupported batch-map (pascal_name match) → exit 3; 다른 클래스는 통과",
+      (_r.returncode, "ReportSchedulerReportsBrokenScheduledBlackBoxTest" in _r.stdout and "trigger_unavailable:" in _r.stdout, _r2.returncode), (3, True, 0))
+_p = _nb_proj()
+_argvf, _envf = _p / "argv.json", _p / "env.json"
+_r = _cli(_p, NB_ARGS, FAKE_TESTS_MODE="pass", FAKE_TESTS_ARGV=_argvf, FAKE_TESTS_ENV=_envf)
+_builds = [l for l in _log(_p).splitlines() if " build " in " %s " % l]
+check("REQ-526a: compose build lists only existing services", (_r.returncode, [l.split(" build ", 1)[1] for l in _builds]), (0, ["scheduled"]))
+_seen_argv = json.loads(_argvf.read_text(encoding="utf-8")) if _argvf.exists() else []
+_seen_env = json.loads(_envf.read_text(encoding="utf-8")) if _envf.exists() else {}
+check("REQ-524b: forms marker and secret env passed (secret not in argv)",
+      ("-Dtest.scheduled.forms=required" in _seen_argv, any("app_pass_secret" in a for a in _seen_argv),
+       json.loads(_seen_env.get("BBTG_SCHED_SECRET_VALUES", "null") or "null"), "app_pass_secret" in _r.stdout + _r.stderr),
+      (True, False, ["app_pass_secret"], False))
+_p = _nb_proj(password="pw")
+_r = _cli(_p, NB_ARGS, FAKE_TESTS_MODE="pass", FAKE_TESTS_ENV=_p / "env.json")
+_seen_env = json.loads((_p / "env.json").read_text(encoding="utf-8")) if (_p / "env.json").exists() else {}
+check("REQ-524b: 비밀 리터럴이 없어도(4자 미만) 표식이 있으면 BBTG_SCHED_SECRET_VALUES 는 항상 전달 ([])", (_r.returncode, _seen_env.get("BBTG_SCHED_SECRET_VALUES")), (0, "[]"))
+_p = _nb_proj()
+_r = _cli(_p, NB_ARGS, FAKE_TESTS_MODE="cfgleak")
+check("REQ-595a: leftover agent cfg / overlay for this RUN_ID → exit 4 (보고 + 이 run 것만 정리)",
+      (_r.returncode, "TR1AAAA0001.properties" in _r.stdout, "bbtg-overlay/TR1AAAA0001" in _r.stdout,
+       (_p / "docker/bbtg-agent-cfg/TR1AAAA0001.properties").exists(), (_p / "docker/bbtg-overlay/TR1AAAA0001").exists()), (4, True, True, False, False))
+_p = _nb_proj()
+(_p / "docker/bbtg-agent-cfg").mkdir(parents=True)
+(_p / "docker/bbtg-agent-cfg/TR9AAAA0001.properties").write_text("version=1\n", encoding="utf-8")
+(_p / "docker/bbtg-overlay/TR9AAAA0001").mkdir(parents=True)
+_r = _cli(_p, NB_ARGS, FAKE_TESTS_MODE="pass")
+check("REQ-595a: 다른 RUN_ID 의 agent cfg·overlay 는 누수로 보지 않고 지우지 않는다",
+      (_r.returncode, (_p / "docker/bbtg-agent-cfg/TR9AAAA0001.properties").exists(), (_p / "docker/bbtg-overlay/TR9AAAA0001").exists()), (0, True, True))
+_p = _nb_proj()
+_r = _cli(_p, NB_ARGS, FAKE_TESTS_MODE="recleak")
+check("REQ-595a: run record leak:true(<tid>.leak) → exit 4", (_r.returncode, "TR1AAAA0001" in _r.stdout), (4, True))
+_p = _nb_proj()
+_r = _cli(_p, ["--build-override", "--probe-startup", "--run-id", "R2"])
+check("REQ-520a: --build-override·--probe-startup 은 비 Boot 에서 건너뛰고 안내 (exit 0, docker 호출 없음)",
+      (_r.returncode, _r.stdout.count("Boot 앱 전용"), (_p / "docker/bbtg-override/override.jar").exists(),
+       (_p / ".bbtg/artifacts/test-env/scheduled-startup.json").exists(), [l for l in _log(_p).splitlines() if " config " not in " %s " % l]),
+      (0, 2, False, False, []))
+# Boot 앱: F7 agent 진입점만 agent 빌드 검사가 더해지고, 나머지(빌드 목록·표식 없음)는 2차 그대로
+_p = _proj()
+(_p / ".bbtg/artifacts/batch-map").mkdir(parents=True, exist_ok=True)
+(_p / ".bbtg/artifacts/batch-map/poll.json").write_text(json.dumps({"kind": "executor_task", "runtime": "boot", "name": "com.x.Poll#start@1",
+                                                                    "pascal_name": "PollStart", "injection": {"mode": "agent"}, "agent": {"sites": []}}), encoding="utf-8")
+_r = _cli(_p, TEST_ARGS + ["--dry-run"])
+check("REQ-552b: Boot F7 agent map without agent build → exit 3", (_r.returncode, "--build-agent" in _r.stdout), (3, True))
+_p = _proj()
+_r = _cli(_p, TEST_ARGS, FAKE_TESTS_MODE="pass", FAKE_TESTS_ARGV=_p / "argv.json")
+_seen_argv = json.loads((_p / "argv.json").read_text(encoding="utf-8")) if (_p / "argv.json").exists() else []
+check("REQ-526c: Boot 실행은 forms 표식 없음 + agent dir sys prop 전달 + scheduled·scheduled-inject 빌드",
+      (_r.returncode, "-Dtest.scheduled.forms=required" in _seen_argv, "-Dtest.scheduled.agent-dir=%s" % (_p / "docker" / "bbtg-agent") in _seen_argv,
+       [l.split(" build ", 1)[1] for l in _log(_p).splitlines() if " build " in " %s " % l]), (0, False, True, ["scheduled scheduled-inject"]))
+
 # ─── 4b: bbtg Java agent — 실제 JVM 시나리오 (REQ-531d·533b·533c·542a·523b) ───
 _AGENT_TMP = Path(tempfile.mkdtemp(prefix="rsj-agent-root-"))     # 이 블록의 임시 파일은 모두 여기 — 끝에서 지운다(BBTG_KEEP_TMP=1 이면 남김)
 

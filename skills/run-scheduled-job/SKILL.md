@@ -90,6 +90,12 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
    - `docker compose config --no-interpolate --format json` 기준 `scheduled` 서비스: `profiles: [scheduled]`, `JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}`, `TZ: UTC`
    - 주입 경로를 쓸 수 있는 클래스(`*ScheduledBlackBoxTest`·`*QuartzBlackBoxTest`, 또는 `--test-classes` 생략)가 있고 `scheduled-startup.json` 의 `injection_ok` 가 `true`(또는 파일이 아직 없음)이면 `scheduled-inject` 서비스도 검사한다(`injection_ok: false`(비-Boot jar, 프로퍼티 경로 전용)면 이 항목과 override.jar 는 요구하지 않는다): 위 항목 + `/bbtg` 대상 볼륨 + entrypoint 에 Boot 로더 클래스와 `-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib`, 그리고 `docker/bbtg-override/override.jar` 존재(없으면 "`--build-override`" 안내)
    - `scheduled-startup.json` 존재(없으면 "`--probe-startup`" 안내)
+   - `injection.mode: agent` 인 batch-map(Boot F7 포함)이 있으면 `<compose 디렉터리>/bbtg-agent/build.json` 이 있고 현재 agent 소스와 다이제스트가 같음(아니면 "`--build-agent`" 안내)
+   - **비 Boot 앱**(4b F3·F5·F8)은 `scheduled-inject`·override.jar·`scheduled-startup.json` 을 요구하지 않고 대신 다음을 확인합니다:
+     `runtime.json` 이 있고 `unsupported` 가 없으며 `services` 에 `scheduled` 가 있음, `forms-probe.json` 이 있으면 그 jar 다이제스트가 지금 jar 와 같음,
+     `scheduled` 서비스가 internal `bbtg-sandbox` 네트워크에만 붙음(compose 모델과 YAML 원문 둘 다 — `run-batch-job` 과 같은 검사),
+     batch-map `overrides[]` 중 값이 비었거나 모르는 role 의 `jvm_sysprop`·`env`·`overlay_file` 이 없음(`schedule`·`cohabitant_schedule` 은 생성 테스트가 값을 줌),
+     선택한 테스트 클래스(`<pascal_name>ScheduledBlackBoxTest`)의 batch-map 이 `generation: unsupported` 가 아님
    - db-per-test 이면 `--db-url` 이 MySQL/MariaDB JDBC URL 이고 DB 이름을 읽을 수 있음(compose 의 컨테이너 기준 URL 로 대신하지 않음)
    - JaCoCo JAR(`--no-coverage` 가 아니면), 테스트 선택 규칙
 2. **`--dry-run`** 이면 여기서 테스트 명령과 sys props 전부를 비밀값을 가려 출력하고 종료 코드 0 으로 끝냅니다(docker 기동 없음).
@@ -97,7 +103,7 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 4. **실행 기록 초기화** — `batch-runs/<RUN_ID>/` 를 비웁니다(레지스트리 `schemas.txt` 포함).
 5. **인프라 기동** — `docker compose up -d --wait` (scheduled 프로파일 서비스는 뜨지 않음).
 6. **스키마 생성 권한 확인** — admin 자격으로 `docker compose exec -T db mysql … -e "CREATE DATABASE bbtg_precheck_<RUN_ID>; DROP DATABASE bbtg_precheck_<RUN_ID>"`. 이 이름도 레지스트리에 `+`/`-` 로 기록해 도중에 중단되면 정리 대상이 됩니다. DB 가 아직 기동 중이면 최대 90초 재시도하고, 권한 오류면 종료 코드 3 + "`--isolation lock`" 안내(inspect-batch `--isolation lock` 으로 lock 모드 테스트를 생성해 `--isolation lock` 으로 실행).
-7. **패키징 + 이미지 빌드** — `mvn -q -DskipTests package`(Gradle 은 `./gradlew -q bootJar`, `--skip-package` 로 생략) 후 `docker compose build scheduled scheduled-inject`.
+7. **패키징 + 이미지 빌드** — `mvn -q -DskipTests package`(Gradle 은 `./gradlew -q bootJar`, `--skip-package` 로 생략) 후 `docker compose build <서비스>` — 서비스는 compose 모델(`--profile scheduled`)에 있는 `scheduled`·`scheduled-inject` 만입니다(비 Boot 는 `scheduled` 하나).
 8. **테스트 실행** — 1차와 같은 방식(새 프로세스 그룹, `--test-timeout`, 결과 건수 파싱; 0건·파싱 불가는 실패). 타임아웃이면 그룹 종료 → 컨테이너 정리 → 레지스트리 잔존 스키마 DROP → 종료 코드 1.
 9. **커버리지** — 이 run 의 `batch-T<RUN_ID>*.exec` 를 `server-coverage.exec` 로 머지하고 리포트를 만듭니다. `--server-dir` 을 지정했고 그 위치에 기존 `server-coverage.exec` 가 있으면 함께 머지합니다(1차 `run-batch-job` 결과와 합산).
 10. **누수 검사** — 아래 "누수 검사" 참조.
@@ -121,8 +127,12 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 | `--server-dir` | 머지 exec/리포트 위치 (기본 `target/server` 또는 `build/server`). 1차 실행기와 공유 가능 |
 | `--test-timeout` | 테스트 전체(또는 `--launch` 1회) 타임아웃(초, 기본 1800) |
 | `--skip-package` | 패키징 단계 생략 |
-| `--build-override` | pre-step: override.jar 빌드 (`--javac`, `--java-release` 로 조정) |
-| `--probe-startup` | pre-step: 기동 프로브 (`--probe-shedlock-target FQN#method[=락이름]`, `--probe-timeout` 초, 기본 180) |
+| `--build-agent` | pre-step(4b): bbtg Java agent 를 `<compose 디렉터리>/bbtg-agent/` 에 빌드 (`--javac`; 소스·ByteBuddy 다이제스트가 같으면 다시 빌드하지 않음). `injection.mode: agent` 인 batch-map 이 있으면 테스트 실행 전에 필요합니다 |
+| `--build-override` | pre-step: override.jar 빌드 (`--javac`, `--java-release` 로 조정). **Boot 앱 전용** — 비 Boot 앱이면 건너뛴다는 안내를 출력하고 종료 코드 0 |
+| `--probe-startup` | pre-step: 기동 프로브 (`--probe-shedlock-target FQN#method[=락이름]`, `--probe-timeout` 초, 기본 180). **Boot 앱 전용** — 비 Boot 앱이면 건너뛴다는 안내를 출력하고 종료 코드 0 |
+
+pre-step 인자는 함께 줄 수 있고 `--build-agent` → `--build-override` → `--probe-startup` 순서로 실행합니다. 비 Boot 앱은
+`runtime.json` 의 `runtime` 이 `spring`·`plain` 이거나 상주형 비 Boot batch-map(F3·F5·F8)이 있는 앱입니다.
 | `--max-await-seconds` | `-Dtest.scheduled.max-await-seconds` (런타임 가드 관측 창, 기본 600) |
 | `--extra-sys-prop KEY=VALUE` | 테스트 JVM 에 `-DKEY=VALUE` 추가 (반복 가능; 예: `test.scheduled.coexisting-crons=…`) |
 | `--isolation db-per-test\|lock` | 격리 모드. lock 은 이 인자로 지정하거나 prepare-test-env 가 `isolation.db_per_test.supported: false` 로 판정했을 때만 쓰며(사유 출력), 그 밖에는 db-per-test 입니다. db-per-test 인데 `--db-url` 이 없거나 MySQL/MariaDB URL 이 아니면 종료 코드 3. `lock` 이면 스키마 권한 확인·스키마 질의를 생략 |
@@ -152,7 +162,12 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 | `test.broker.url`, `test.rabbit.mgmt-url` | compose 에 `rabbitmq` 서비스가 있을 때만: `amqp://guest:guest@localhost:<5672 의 호스트 포트>`, `http://localhost:<15672 의 호스트 포트>` |
 | `test.scheduled.extra-args` | 브로커 서비스가 있을 때만: `--spring.kafka.listener.auto-startup=false,--spring.rabbitmq.listener.simple.auto-startup=false,--spring.rabbitmq.listener.direct.auto-startup=false`. `InvokeLauncher`·`ScheduledLauncher` 가 SUT 인자 끝(테스트의 extraArgs 앞)에 붙여, 스케줄 테스트 SUT 가 리스너 공유 SUT 의 경쟁 소비자가 되지 않게 합니다 |
 
-브로커 프로퍼티 4종은 `--extra-sys-prop` 로 같은 키를 주면 그 값만 씁니다.
+| `test.scheduled.agent-dir`, `test.scheduled.agent-cfg-dir`, `test.scheduled.overlay-dir` | 4b: `<compose 디렉터리>/bbtg-agent`, `/bbtg-agent-cfg`, `/bbtg-overlay` — `ScheduledLauncher` 가 테스트별 agent 설정·overlay 를 쓰고 `docker compose run -v` 로 붙입니다 |
+| `test.scheduled.runtime-json`, `test.scheduled.project-dir` | 4b: `<프로젝트>/.bbtg/artifacts/test-env/runtime.json`, `<프로젝트>` |
+| `test.scheduled.forms` | 4b 비 Boot 앱만: `required`. 이 표식이 있으면 테스트 JVM 에 env `BBTG_SCHED_SECRET_VALUES`(비밀 리터럴 JSON 배열, 없으면 `[]`)가 반드시 있어야 하며, 없으면 `ScheduledLauncher` 가 실패합니다(env 미상속 감지). 비밀 값은 argv 가 아니라 이 env 로만 넘깁니다 |
+
+브로커 프로퍼티 4종은 `--extra-sys-prop` 로 같은 키를 주면 그 값만 씁니다. 비 Boot 앱에서 `--db-user` 를 생략하면 `runtime.json`
+`container_db.user` 를 앱 사용자로 쓰고, 비밀번호는 argv 로 끌어오지 않으므로 필요하면 `--db-password` 로 줍니다.
 
 ## 누수 검사
 
@@ -161,8 +176,8 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 
 | 경로 | 동작 |
 |---|---|
-| 정상 종료 | compose 에 `rabbitmq` 가 있으면 `rabbitmqctl list_queues` 로 이 run 의 프로브 큐(`bbtg-probe-T<RUN_ID>…`)도 봅니다 — 남아 있으면 목록을 출력하고 삭제하지 않은 채 종료 코드 4(조회 실패도 4). 라벨 컨테이너 잔존 → 제거 후 종료 코드 4. 스키마는 레지스트리 잔존 ∪ `SHOW DATABASES LIKE '<base>\_T<RUN_ID>%'`(tid 형식만) 을 **목록으로 출력하고 삭제하지 않은 채** 종료 코드 4 — `TestSchema.close()`/`drop()` 누락 같은 teardown 결함 신호입니다. 스키마 질의가 실패해도 누수 0 으로 보지 않고 종료 코드 4 |
-| 중단(SIGINT/SIGTERM/타임아웃) | 프로세스 그룹 종료 → 컨테이너 제거 → **레지스트리에 남은 이름만** `DROP DATABASE IF EXISTS`(예약만 되고 생성 전에 중단된 이름도 오류 없음) 후 `-` 줄을 이어 써서 레지스트리 잔존을 비웁니다 |
+| 정상 종료 | compose 에 `rabbitmq` 가 있으면 `rabbitmqctl list_queues` 로 이 run 의 프로브 큐(`bbtg-probe-T<RUN_ID>…`)도 봅니다 — 남아 있으면 목록을 출력하고 삭제하지 않은 채 종료 코드 4(조회 실패도 4). 라벨 컨테이너 잔존 → 제거 후 종료 코드 4. 스키마는 레지스트리 잔존 ∪ `SHOW DATABASES LIKE '<base>\_T<RUN_ID>%'`(tid 형식만) 을 **목록으로 출력하고 삭제하지 않은 채** 종료 코드 4 — `TestSchema.close()`/`drop()` 누락 같은 teardown 결함 신호입니다. 스키마 질의가 실패해도 누수 0 으로 보지 않고 종료 코드 4. 4b: 이 run 의 agent 설정 `bbtg-agent-cfg/T<RUN_ID>….properties`·overlay `bbtg-overlay/T<RUN_ID>…/` 가 남아 있으면 목록을 출력하고 지운 뒤(overlay 에는 테스트 DB 비밀번호가 있음) 종료 코드 4, 실행 기록에 `leak: true`(또는 기록 없는 tid 의 `<tid>.leak` 표식)가 있어도 종료 코드 4. 다른 run 의 파일·`PROBE-*` 는 건드리지 않습니다 |
+| 중단(SIGINT/SIGTERM/타임아웃) | 프로세스 그룹 종료 → 컨테이너 제거 → 이 run 의 agent 설정·overlay 삭제 → **레지스트리에 남은 이름만** `DROP DATABASE IF EXISTS`(예약만 되고 생성 전에 중단된 이름도 오류 없음) 후 `-` 줄을 이어 써서 레지스트리 잔존을 비웁니다 |
 
 레지스트리는 append-only(`+name`/`-name`)이고 Java(`FileChannel.lock`)와 Python(`fcntl.lockf`)이 같은 POSIX 레코드 락으로 씁니다.
 
@@ -173,10 +188,10 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 
 | 코드 | 의미 |
 |---|---|
-| 0 | 성공 (`--probe-startup` 에서 비-Boot jar 로 `injection_ok: false` 판정한 경우 포함) |
+| 0 | 성공 (`--probe-startup` 에서 비-Boot jar 로 `injection_ok: false` 판정한 경우, 비 Boot 앱에서 `--build-override`·`--probe-startup` 을 건너뛴 경우 포함) |
 | 1 | 테스트/빌드 실패, 테스트 타임아웃, 결과 파싱 불가, 0건 실행("실행 건수 0"), exec 없음, 리포트 생성 실패 |
-| 3 | 사전 검사 실패 (compose 규약, override.jar·scheduled-startup.json 없음, 스키마 생성 권한 없음, JaCoCo JAR 없음, `--build-override`·`--probe-startup` 전제 미충족) |
-| 4 | 누수 발견 (컨테이너는 제거됨, 스키마는 목록만 출력) |
+| 3 | 사전 검사 실패 (compose 규약, override.jar·scheduled-startup.json 없음, agent 미빌드, 비 Boot 사전 검사, 스키마 생성 권한 없음, JaCoCo JAR 없음, `--build-override`·`--build-agent`·`--probe-startup` 전제 미충족) |
+| 4 | 누수 발견 (컨테이너·agent 설정·overlay 는 제거됨, 스키마는 목록만 출력) |
 | 128+n | 시그널 n 으로 중단 (정리 수행 후) |
 
 `--launch` 는 `scheduled-inject` 컨테이너의 exit code 를 그대로 돌려줍니다.

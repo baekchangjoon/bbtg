@@ -381,8 +381,10 @@ else:
         _rm8 = _jrun(_ovp, "--remove-overlay", "T8", run_dir=_lruns)
     finally:
         os.chmod(_ov / "T8", 0o755)
-    _lrec = json.loads((_lruns / "T8.json").read_text(encoding="utf-8")) if (_lruns / "T8.json").exists() else {}
-    check("REQ-524a: overlay 삭제 실패 → false + run record leak:true (Review Focus 3)", ("REMOVED=false" in _rm8.stdout, _lrec.get("leak"), _lrec.get("state")), (True, True, "LEAK"))
+    _lrec = json.loads((_lruns / "T8.leak").read_text(encoding="utf-8")) if (_lruns / "T8.leak").exists() else {}
+    # 4b Task 13(4a 후속 15): 실행 기록이 없는 tid 의 leak 은 <tid>.leak 표식 — <tid>.json(실행 기록, runs 집계 대상)을 만들지 않는다
+    check("REQ-524a: overlay 삭제 실패 → false + leak 표식(<tid>.leak, leak:true), 실행 기록 없음 (Review Focus 3)",
+          ("REMOVED=false" in _rm8.stdout, _lrec.get("leak"), (_lruns / "T8.json").exists(), rbj.record_leaks(_lruns)), (True, True, False, ["T8"]))
     shutil.rmtree(_ov, ignore_errors=True)
     # ─── 4a fix round 1: 엄격 JSON·비밀 값/키·forced·루트 유지 (#3, #7, #8) ───
     check("REQ-523a(#8): 값이 문자열이 아닌 jvm-props → 거부 (-Da=b 로 오파싱 금지)", "JSON" in (_dry({"test.batch.jvm-props": '{"a":1,"b":2}'}, "T9", "x") or ["ERR:"])[-1], True)
@@ -1297,6 +1299,50 @@ check("REQ-595a(F15): PROBE-* 잔존 → exit 4, 프로브 overlay(보고만 함
       (_r.returncode, bool(_re15.search(r"프로브 overlay \[[^\]]*PROBE-zz-1", _r.stdout)), bool(_re15.search(r"overlay 디렉터리 \[[^\]]*PROBE-zz-1", _r.stdout)),
        (_pr / "docker/bbtg-overlay/PROBE-zz-1").is_dir()),
       (4, True, False, True))
+
+# ─── 4b Task 13: 헬퍼 일반화(service/profile/map_filter, 기본값 = 4a 동작)·pascal_name 대조·markLeak (REQ-526d, 503a, 595a) ───
+check("REQ-526d: sandbox_yaml_errors(service=batch) unchanged",
+      (rbj.sandbox_yaml_errors(_YML), rbj.sandbox_yaml_errors(_YML, service="batch"),
+       rbj.sandbox_yaml_errors(_YML.replace("    networks: [bbtg-sandbox]\n", "    networks: [default, bbtg-sandbox]\n")),
+       rbj.sandbox_yaml_errors(_YML.replace("  bbtg-sandbox: { internal: true }\n", "  bbtg-sandbox: {}\n"))),
+      ([], [], ["compose YAML: batch networks=default, bbtg-sandbox (bbtg-sandbox 하나여야 함)"],
+       ["compose YAML: 최상위 networks 에 bbtg-sandbox: { internal: true } 가 없습니다"]))
+_SYML = _YML.replace("  batch:\n", "  scheduled:\n").replace("profiles: [batch]", "profiles: [scheduled]")
+check("REQ-526d: sandbox_yaml_errors(service=scheduled) catches non-sandbox network",
+      (rbj.sandbox_yaml_errors(_SYML, service="scheduled"),
+       rbj.sandbox_yaml_errors(_SYML.replace("    networks: [bbtg-sandbox]\n", "    networks: [default, bbtg-sandbox]\n"), service="scheduled"),
+       rbj.sandbox_yaml_errors(_SYML, service="batch")),
+      ([], ["compose YAML: scheduled networks=default, bbtg-sandbox (bbtg-sandbox 하나여야 함)"], ["compose YAML: batch 서비스 블록이 없습니다"]))
+check("REQ-526d: probe sandbox_errors(service=scheduled) — 모델 검사도 서비스 인자",
+      (pf.sandbox_errors({"services": {"scheduled": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}}, service="scheduled"),
+       bool(pf.sandbox_errors({"services": {"scheduled": {"networks": {"default": None, "bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}}, service="scheduled")),
+       bool(pf.sandbox_errors({"services": {"scheduled": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}}))),
+      ([], True, True))
+_pn = Path(tempfile.mkdtemp())
+(_pn / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+(_pn / ".bbtg/artifacts/batch-map/a.json").write_text(json.dumps({"kind": "batch_job", "name": "legacy-export", "pascal_name": "LegacyExport", "runtime": "spring",
+                                                                 "generation": "unsupported", "generation_reasons": ["form_unknown: x"]}), encoding="utf-8")
+(_pn / ".bbtg/artifacts/batch-map/b.json").write_text(json.dumps({"kind": "quartz_job", "name": "s/g.n", "pascal_name": "SGN", "runtime": "spring",
+                                                                 "generation": "unsupported", "generation_reasons": ["trigger_unavailable: x"]}), encoding="utf-8")
+check("REQ-503a: unsupported_test_errors 는 pascal_name 으로 클래스명을 대조 (N3) — 기본 kinds=batch_job·접미 Batch",
+      ([e.split(":")[0] for e in rbj.unsupported_test_errors(_pn, "LegacyExportBatchBlackBoxTest")], rbj.unsupported_test_errors(_pn, "SGNScheduledBlackBoxTest")),
+      (["LegacyExportBatchBlackBoxTest"], []))
+check("REQ-503a: unsupported_test_errors(kinds=상주형, suffix=Scheduled) — 상주형 batch-map 의 <pascal_name>ScheduledBlackBoxTest",
+      [e.split(":")[0] for e in rbj.unsupported_test_errors(_pn, "SGNScheduledBlackBoxTest,LegacyExportBatchBlackBoxTest",
+                                                            kinds=rbj.forms.RESIDENT_KINDS, suffix="ScheduledBlackBoxTest")], ["SGNScheduledBlackBoxTest"])
+if _JAVA_SKIP_REASON:
+    skip("REQ-595a: markLeak", _JAVA_SKIP_REASON)
+else:
+    subprocess.run([JAVAC, "-cp", str(_cls), "-d", str(_cls), str(SUPPORT / "LeakProbe.java")], check=True)
+    _lr1 = Path(tempfile.mkdtemp())
+    subprocess.run([JAVA, "-Dtest.batch.run-dir=" + str(_lr1), "-cp", str(_cls), "LeakProbe", "unknown", "TR1AAAA0009"], capture_output=True, text=True, timeout=60)
+    check("REQ-595a: markLeak on unknown tid does not increase runs",
+          (rbj.summarize_runs(_lr1)["runs"], rbj.record_leaks(_lr1)), (0, ["TR1AAAA0009"]))
+    _lr2 = Path(tempfile.mkdtemp())
+    subprocess.run([JAVA, "-Dtest.batch.run-dir=" + str(_lr2), "-cp", str(_cls), "LeakProbe", "known", "TR1AAAA0008"], capture_output=True, text=True, timeout=60)
+    _lrec2 = json.loads((_lr2 / "TR1AAAA0008.json").read_text(encoding="utf-8")) if (_lr2 / "TR1AAAA0008.json").exists() else {}
+    check("REQ-595a: markLeak on a recorded tid keeps one run and sets leak:true",
+          (rbj.summarize_runs(_lr2)["runs"], rbj.record_leaks(_lr2), _lrec2.get("state"), _lrec2.get("leak")), (1, ["TR1AAAA0008"], "EXITED", True))
 
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:

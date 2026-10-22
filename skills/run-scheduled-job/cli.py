@@ -6,7 +6,9 @@ pre-step 2종과 테스트 실행 루프를 맡는다.
   --build-agent     4b: bbtg Java agent(즉시 실행·동거 무력화) 빌드 → <compose dir>/bbtg-agent/ (agent_build.py, exit 3 = ByteBuddy 없음·javac<17·컴파일 실패)
   --probe-startup   common_lib.startup_probe 를 호출·확장(레지스트리·bbtg.run 라벨·④ ShedLock·redact) → scheduled-startup.json
   (기본)            precheck → 인프라 기동 → 스키마 권한 precheck → 패키징·이미지 빌드 → JUnit(테스트별 DB 스키마)
-                    → exec 머지·리포트 → 누수 검사(컨테이너 + 이 run 의 스키마, exit 4 — 삭제하지 않음)
+                    → exec 머지·리포트 → 누수 검사(컨테이너 + 이 run 의 스키마, exit 4 — 삭제하지 않음; 4b agent 설정·overlay·leak 기록)
+  pre-step 순서: agent → override → probe. override·probe 는 Boot 전용 — 비 Boot 앱이면 건너뛰고 안내(exit 0).
+  비 Boot 상주형(4b F3·F5·F8): nonboot_precheck(spec §10)가 scheduled-inject·override.jar·scheduled-startup.json 요구를 대신한다.
   중단(SIGINT/SIGTERM/타임아웃) 경로: 프로세스 그룹 kill → 컨테이너 정리 → 레지스트리 잔존 스키마만 DROP → exit ≠ 0.
 1차 run-batch-job 과 공유하는 함수는 common_lib.coverage_tools, 3a run-listener-tests 와 공유하는 run 자원 함수는
 common_lib.run_resources 에 있다 (복제 금지).
@@ -34,10 +36,33 @@ from common_lib.run_resources import (  # noqa: E402,F401 — 3a Task 9 에서 �
     drop_registered_schemas, schema_precheck, build_override, detect_java_release, find_javac, merge_run_exec,
     javac_major, OverrideBuildError, OVERRIDE_SOURCES, OVERRIDE_TEMPLATES, MIN_RELEASE, _SCHEMA_NAME_RX, _CONNECT_ERR_RX, _mysql,
     filter_run_names, rabbitmqctl)
+from common_lib import config_sources, forms, shared_sut  # noqa: E402
+from common_lib.coverage_tools import secret_literals, register_secrets  # noqa: E402
+from common_lib.runtime_adapters.base import RUNTIME_JSON  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_build  # noqa: E402 — 4b bbtg agent 빌드 (spec §4.5)
 
+
+def _load_rbj():
+    """4a run-batch-job 의 비 Boot 사전 검사 헬퍼(sandbox_yaml_errors·forms_precheck·unsupported_test_errors·record_leaks 등)를 같은 정의로 쓴다 (복제 금지, 4b §10)."""
+    import importlib.util
+    if "rbj_cli" not in sys.modules:
+        spec = importlib.util.spec_from_file_location("rbj_cli", Path(__file__).resolve().parent.parent / "run-batch-job" / "cli.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["rbj_cli"] = mod
+        spec.loader.exec_module(mod)
+    return sys.modules["rbj_cli"]
+
+
+rbj = _load_rbj()
+
 DEFAULT_COMPOSE = "docker/docker-compose.yml"
+# 4b (spec §4.3·§6.2·§10): agent jar·테스트별 agent 설정·테스트별 overlay — compose 디렉터리 아래, launcher 가 run -v 로 붙인다
+AGENT_DIR, AGENT_CFG_DIR, OVERLAY_DIR = "bbtg-agent", "bbtg-agent-cfg", "bbtg-overlay"
+BUILD_SERVICES = ("scheduled", "scheduled-inject")       # compose build 후보 — compose 모델에 있는 것만 (비 Boot 는 scheduled-inject 없음, spec §6.2)
+NONBOOT_VIAS = ("jvm_sysprop", "env", "overlay_file")     # ScheduledLauncher(비 Boot)가 적용하는 수단 (spec §8.1)
+TEST_FILLED_ROLES = ("schedule", "cohabitant_schedule")  # 값은 생성 테스트가 extraArgs 로 준다 — 실행기가 채우는 role 이 아니다 (spec §8.1)
+ENV_SECRET_VALUES = "BBTG_SCHED_SECRET_VALUES"           # 비밀 리터럴은 argv 가 아니라 env 로만 (spec §8.1, 4a E-20)
 
 LAUNCH_TAIL_LINES = 200
 BOOT_LAUNCHERS = ("org.springframework.boot.loader.launch.JarLauncher", "org.springframework.boot.loader.launch.PropertiesLauncher",
@@ -160,6 +185,109 @@ def resolve_lock_name(project_dir: Path, target: str):
         if isinstance(data, dict) and data.get("name") == target and isinstance(data.get("shedlock"), dict):
             return target, data["shedlock"].get("name")
     return target, None
+
+
+# ---------------------------------------------------------------- 4b 비 Boot 상주형 (spec §10)
+
+def batch_maps(project_dir: Path) -> list:
+    """읽을 수 있는 batch-map 전부 (index.json·깨진 파일 제외 — 깨진 파일은 forms_precheck 의 corrupt_maps 가 드러낸다)."""
+    out = []
+    d = project_dir / ".bbtg/artifacts/batch-map"
+    for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
+        if f.name == "index.json":
+            continue
+        try:
+            m = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(m, dict):
+            out.append(m)
+    return out
+
+
+def resident_nonboot_maps(project_dir: Path) -> list:
+    """상주형 비 Boot(F3·F5·F8) batch-map — generation: unsupported 포함 (선택 거부 검사가 쓴다)."""
+    return [m for m in batch_maps(project_dir) if rbj.resident_nonboot(m)]
+
+
+def is_nonboot_app(project_dir: Path) -> bool:
+    """비 Boot 실행 경로를 탈지 — runtime.json runtime ∈ {spring, plain} 이거나 상주형 비 Boot batch-map 이 있다 (Boot 앱엔 runtime.json 이 없다)."""
+    return forms.is_nonboot(rbj.load_runtime(project_dir)) or bool(resident_nonboot_maps(project_dir))
+
+
+def agent_precheck(project_dir: Path, cdir: Path) -> list:
+    """injection.mode == "agent" 인 (미지원 아닌) batch-map 이 있으면 <compose dir>/bbtg-agent 빌드가 현재 소스와 맞아야 한다 (spec §4.5, Boot F7 포함)."""
+    if not any((m.get("injection") or {}).get("mode") == "agent" and m.get("generation") != "unsupported" for m in batch_maps(project_dir)):
+        return []
+    msg = agent_build.check_built(cdir / AGENT_DIR)
+    return [msg] if msg else []
+
+
+def nonboot_precheck(project: Path, compose: Path, maps: list, classes: str, build: str = None, docker_cmd=("docker",)) -> list:
+    """비 Boot 상주형 실행 사전 검사 (spec §10) → 오류 목록(비면 통과, 하나라도 있으면 exit 3).
+    runtime.json(unsupported 없음·services 에 scheduled), forms-probe 의 jar 다이제스트, scheduled 가 internal bbtg-sandbox 에만(모델 + YAML 원문),
+    agent 빌드, 값이 비었거나 모르는 role 의 override, 선택한 테스트 클래스의 unsupported batch-map(pascal_name 대조). scheduled-startup.json·override.jar 는 요구하지 않는다."""
+    runtime = rbj.load_runtime(project)
+    errs = []
+    if not runtime:
+        errs.append("%s 없음 — 먼저 prepare-test-env --path . --resolve-classpath 를 실행하세요" % RUNTIME_JSON)
+    elif "scheduled" not in (runtime.get("services") or ["batch"]):
+        errs.append("runtime.json services=%s 에 scheduled 가 없습니다 — 상주형 진입점이 있는 앱이면 prepare-test-env 를 다시 실행하세요"
+                    % (runtime.get("services") or ["batch"]))
+    errs += rbj.forms_precheck(project, compose, build or detect_build_system(project), docker_cmd=docker_cmd,
+                               service="scheduled", profile="scheduled", map_filter=rbj.resident_nonboot)
+    errs += agent_precheck(project, compose.parent)
+    values = dict(rbj.role_values(runtime), **{r: "<test extraArgs>" for r in TEST_FILLED_ROLES})
+    for m in maps:
+        if m.get("generation") != "unsupported":
+            errs += config_sources.unresolved_overrides(m.get("overrides"), values, m.get("name") or "", appliable=NONBOOT_VIAS)
+    errs += rbj.unsupported_test_errors(project, classes, kinds=forms.RESIDENT_KINDS, suffix="ScheduledBlackBoxTest", map_filter=forms.is_nonboot)
+    return list(dict.fromkeys(errs))
+
+
+def build_services(compose_path: Path, docker_cmd=("docker",)) -> list:
+    """compose build 대상 = compose 모델(--profile scheduled) 서비스 ∩ {scheduled, scheduled-inject} (spec §10)."""
+    services = shared_sut.compose_config(compose_path, docker_cmd=docker_cmd, profiles=("scheduled",)).get("services") or {}
+    return [s for s in BUILD_SERVICES if s in services]
+
+
+def forms_run_config(project_dir: Path, cdir: Path, nonboot: bool, db_password: str = "") -> tuple:
+    """테스트 JVM 의 4b sys props 와 env → (props, env). agent·설정·overlay 디렉터리와 runtime.json·프로젝트 경로는 항상(Boot F7 도 agent 를 쓴다),
+    비 Boot 이면 표식 -Dtest.scheduled.forms=required 와 env BBTG_SCHED_SECRET_VALUES(비밀 리터럴이 없어도 "[]" — 표식이 있으면 env 가 반드시 있어야 한다)."""
+    props = ["-Dtest.scheduled.agent-dir=%s" % (cdir / AGENT_DIR), "-Dtest.scheduled.agent-cfg-dir=%s" % (cdir / AGENT_CFG_DIR),
+             "-Dtest.scheduled.overlay-dir=%s" % (cdir / OVERLAY_DIR), "-Dtest.scheduled.runtime-json=%s" % (project_dir / RUNTIME_JSON),
+             "-Dtest.scheduled.project-dir=%s" % project_dir]
+    if not nonboot:
+        return props, {}
+    cdb = rbj.load_runtime(project_dir).get("container_db") or {}
+    secrets_ = secret_literals([cdb.get("password"), db_password])
+    register_secrets((), secrets_)                       # 이 프로세스의 출력 마스킹에도 (값 리터럴, 4자 이상)
+    return props + ["-Dtest.scheduled.forms=required"], {ENV_SECRET_VALUES: json.dumps(secrets_, ensure_ascii=False, separators=(",", ":"))}
+
+
+def forms_leftovers(cdir: Path, run_id: str) -> list:
+    """이 RUN_ID 의 agent 설정(<cdir>/bbtg-agent-cfg/T<run>….properties)과 overlay 디렉터리(<cdir>/bbtg-overlay/T<run>…/) 잔존 — 다른 run·PROBE-* 는 제외."""
+    rx = rbj._tid_rx(run_id)
+    cfg_dir = cdir / AGENT_CFG_DIR
+    cfgs = [p for p in (sorted(cfg_dir.iterdir()) if cfg_dir.is_dir() else []) if p.is_file() and p.suffix == ".properties" and rx.match(p.stem)]
+    ovs = [Path(p) for p in rbj.overlay_leaks(cdir, run_id) if rx.match(Path(p).name)]
+    return [str(p) for p in cfgs + ovs]
+
+
+def sweep_forms_leftovers(cdir: Path, run_id: str) -> tuple:
+    """forms_leftovers 를 지운다(overlay 에는 테스트 DB 비밀번호가 있다 — 모든 종료 경로). (found, failed). 멱등."""
+    found, failed = forms_leftovers(cdir, run_id), []
+    for s in found:
+        p = Path(s)
+        try:
+            if p.is_dir():
+                if not rbj._force_rmtree(p):
+                    failed.append(s)
+            else:
+                p.unlink()
+        except OSError:
+            failed.append(s)
+    return found, failed
 
 
 def build_scheduled_sys_props(db_url, db_admin_user, db_admin_password, launcher_class, startup_allowance, max_await_seconds, batch_map_dir,
@@ -299,6 +427,11 @@ def run_probe(a, project_dir: Path, run_id: str) -> None:
         print("  ⚠️  %s" % redact_text(result["warning"]))
 
 
+def _boot_only(flag: str) -> None:
+    """override.jar·기동 프로브는 Boot 전용 — 비 Boot 는 준비 신호(readiness)·overlay 로 돈다 (spec §10: 건너뛰고 안내, exit 0)."""
+    print("  ℹ️  %s 은 Boot 앱 전용입니다 — 비 Boot 앱(runtime.json runtime ∈ spring/plain 또는 상주형 비 Boot batch-map)이라 건너뜁니다" % flag)
+
+
 def _report_probe_teardown(out: Path) -> None:
     try:
         data = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
@@ -354,13 +487,14 @@ def main():
         _fail("--run-id 는 영숫자 1~10자여야 합니다 (받은 값: %r) — tid = T<runId><nonce 4><seq 4>, 스키마 <base>_<tid> ≤ 60자" % a.run_id)
     run_id = a.run_id or secrets.token_hex(3)
 
-    if a.build_override or a.build_agent or a.probe_startup:      # pre-step 모드 (여럿이면 오버라이드 → agent → 프로브)
-        if a.build_override:
-            run_build_override(a, project_dir)
+    nonboot = is_nonboot_app(project_dir)
+    if a.build_override or a.build_agent or a.probe_startup:      # pre-step 모드 (여럿이면 agent → 오버라이드 → 프로브, spec §10)
         if a.build_agent:
             run_build_agent(a, project_dir)
+        if a.build_override:
+            _boot_only("--build-override") if nonboot else run_build_override(a, project_dir)
         if a.probe_startup:
-            run_probe(a, project_dir, run_id)
+            _boot_only("--probe-startup") if nonboot else run_probe(a, project_dir, run_id)
         sys.exit(EXIT_OK)
 
     project_name = normalize_project_name(a.project_name or ("bbtg-" + project_dir.name))
@@ -395,26 +529,35 @@ def main():
     # ---- precheck (비용 큰 단계 전에 전부) ----
     startup_path = project_dir / STARTUP_JSON
     startup = None
-    if startup_path.is_file():                                    # 주입 precheck 요구 여부의 근거라 먼저 읽는다
+    if startup_path.is_file() and not nonboot:                    # 주입 precheck 요구 여부의 근거라 먼저 읽는다 (비 Boot 는 쓰지 않는다 — spec §10)
         try:
             startup = json.loads(startup_path.read_text(encoding="utf-8"))
         except ValueError:
             _fail("%s 를 JSON 으로 읽을 수 없습니다 — --probe-startup 을 다시 실행하세요" % STARTUP_JSON)
     errs = precheck_compose(compose_path, service="scheduled", require_profiles=("scheduled",), require_tz=True)
-    # 주입 precheck·override.jar 는 프로브가 주입 가능(injection_ok=true)이라 판정했거나 아직 판정 전(파일 없음)일 때만 요구한다 —
-    # 비-Boot(shaded) jar 의 프로퍼티 경로 전용 흐름은 scheduled-inject·override.jar 없이 실행된다
-    # 상주형(F6a)만 고른 실행은 원래 진입점(scheduled)만 띄우므로 주입 precheck 를 요구하지 않는다 (REQ-532a)
-    need_inject = needs_inject_precheck(a.test_classes) and not resident_only(a.test_classes, project_dir / ".bbtg/artifacts/batch-map")
-    if need_inject and (startup is None or startup.get("injection_ok") is True):
-        errs += precheck_compose(compose_path, service="scheduled-inject", require_profiles=("scheduled",), require_bbtg_volume=True,
-                                 require_tz=True, launcher_classes=BOOT_LAUNCHERS)
-        if not errs and not override_jar.is_file():
-            errs.append("%s 없음 — 먼저 run-scheduled-job --build-override 로 오버라이드 jar 를 만드세요" % override_jar)
+    need_inject = False
+    if nonboot:                                                   # 비 Boot 상주형: scheduled-inject·override.jar·scheduled-startup.json 을 요구하지 않는다 (REQ-520a)
+        errs += nonboot_precheck(project_dir, compose_path, resident_nonboot_maps(project_dir), a.test_classes)
+    else:
+        # 주입 precheck·override.jar 는 프로브가 주입 가능(injection_ok=true)이라 판정했거나 아직 판정 전(파일 없음)일 때만 요구한다 —
+        # 비-Boot(shaded) jar 의 프로퍼티 경로 전용 흐름은 scheduled-inject·override.jar 없이 실행된다
+        # 상주형(F6a)만 고른 실행은 원래 진입점(scheduled)만 띄우므로 주입 precheck 를 요구하지 않는다 (REQ-532a)
+        need_inject = needs_inject_precheck(a.test_classes) and not resident_only(a.test_classes, project_dir / ".bbtg/artifacts/batch-map")
+        if need_inject and (startup is None or startup.get("injection_ok") is True):
+            errs += precheck_compose(compose_path, service="scheduled-inject", require_profiles=("scheduled",), require_bbtg_volume=True,
+                                     require_tz=True, launcher_classes=BOOT_LAUNCHERS)
+            if not errs and not override_jar.is_file():
+                errs.append("%s 없음 — 먼저 run-scheduled-job --build-override 로 오버라이드 jar 를 만드세요" % override_jar)
+        errs += agent_precheck(project_dir, cdir)                 # Boot F7: injection.mode == "agent" 면 agent 빌드 검사만 더한다 (REQ-552b)
+    services_to_build = build_services(compose_path)
+    if "scheduled" not in services_to_build:
+        errs.append("compose 모델(--profile scheduled)에서 scheduled 서비스를 찾지 못해 빌드 대상을 정할 수 없습니다: %s" % compose_path)
     if errs:
         for e in dict.fromkeys(errs): print("❌ %s" % e)
         sys.exit(EXIT_PRECHECK)
-    if startup is None:
+    if startup is None and not nonboot:
         _fail("%s 없음 — 먼저 run-scheduled-job --probe-startup 으로 기동 프로브를 실행하세요 (allowance·injection 판정 근거)" % STARTUP_JSON)
+    startup = startup or {}
     extras = extra_props(a.extra_sys_prop)
     if extras is None:
         _fail("--extra-sys-prop 는 KEY=VALUE 형식이어야 합니다: %r" % a.extra_sys_prop)
@@ -441,12 +584,15 @@ def main():
             _fail("--db-url 에서 DB 이름을 읽을 수 없습니다 (jdbc:mysql://host:port/<db>, 받은 값 %s) — db_per_test 스키마 이름의 기준입니다" % a.db_url)
     # 앱 사용자(-Dtest.db.user): TestSchema 가 스키마별 GRANT 대상으로 쓴다 — 미지정이면 compose scheduled 의 SPRING_DATASOURCE_USERNAME/PASSWORD
     sched_env = _service_env(cfg, "scheduled")
-    db_user = a.db_user or _literal(sched_env.get("SPRING_DATASOURCE_USERNAME"))
+    # 비 Boot compose 에는 SPRING_DATASOURCE_* 가 없다 — 사용자·URL 은 runtime.json container_db. 비밀번호는 argv(-Dtest.db.password)로 끌어오지 않는다
+    # (spec §8.1: 비밀은 env 로만) — 필요하면 --db-password 로 명시한다
+    nb_db = (rbj.load_runtime(project_dir).get("container_db") or {}) if nonboot else {}
+    db_user = a.db_user or _literal(sched_env.get("SPRING_DATASOURCE_USERNAME")) or _literal(nb_db.get("user"))
     db_password = a.db_password or _literal(sched_env.get("SPRING_DATASOURCE_PASSWORD"))
     if isolation == "db-per-test" and not db_user:
         _fail("db_per_test 실행에 앱 DB 사용자가 필요합니다 — --db-user 를 주거나 compose scheduled 서비스에 SPRING_DATASOURCE_USERNAME(리터럴)을 두세요 "
               "(스키마별 GRANT 대상)")
-    if not startup.get("injection_ok") and need_inject:
+    if not nonboot and not startup.get("injection_ok") and need_inject:
         print("⚠️  scheduled-startup.json injection_ok=false — 주입 경로 테스트는 실패합니다 (%s)" % redact_text(str(startup.get("error"))))
     admin_password = a.db_admin_password or _literal(_service_env(cfg, "db").get("MYSQL_ROOT_PASSWORD"))
     mysql_cmd = mysql_command(base, a.db_admin_user, admin_password, dialect or "mysql")
@@ -471,7 +617,7 @@ def main():
     run_dir_path = project_dir / RUNS_DIR / run_id
     registry = run_dir_path / "schemas.txt"
     ddl_files = [Path(f) if Path(f).is_absolute() else project_dir / f for f in (iso.get("ddl_files") or [])] or sorted((cdir / "init-db").glob("*.sql"))
-    container_url = _literal(_service_env(cfg, "scheduled").get("SPRING_DATASOURCE_URL")) or \
+    container_url = _literal(_service_env(cfg, "scheduled").get("SPRING_DATASOURCE_URL")) or _literal(nb_db.get("url")) or \
         ("jdbc:%s://db:3306/%s?%s" % (dialect, schema_base, "timezone=UTC" if dialect == "mariadb" else "connectionTimeZone=UTC") if schema_base else "")
     allowance = recommended_allowance(float(startup.get("startup_seconds") or 0), allowance_parallelism(a.batch_parallelism))
     launcher_class = ((test_env.get("scheduled") or {}).get("launcher_class")) or startup.get("launcher_class") or ""
@@ -482,6 +628,8 @@ def main():
                                     project_dir / ".bbtg/artifacts/batch-map", quartz_on_classpath(test_env, project_dir), schema_base or "",
                                     ddl_files, iso.get("ddl_strategy") or "files", registry, container_url, dialect or "mysql", extras) \
         + broker_sys_props(cfg, extras) + tag_props(a.include_tags, build)
+    fprops, fenv = forms_run_config(project_dir, cdir, nonboot, db_password)        # 4b: agent·overlay 디렉터리, 비 Boot 표식 + 비밀은 env 로만 (spec §10)
+    props += fprops
     cmd = build_test_command(project_dir, invocation, a.test_classes, props)
     if a.dry_run:
         print("  [dry-run] isolation=%s, allowance=%d초 (startup %.1f초 × 병렬도 %d)" % (isolation, allowance, float(startup.get("startup_seconds") or 0),
@@ -493,7 +641,12 @@ def main():
 
     # ---- 실행 ----
     db_per_test = isolation == "db-per-test"
-    install_signal_cleanup(run_id, extra_cleanup=_schema_cleanup(mysql_cmd, registry, project_dir) if db_per_test else None, graceful=True)
+    schema_cleanup = _schema_cleanup(mysql_cmd, registry, project_dir) if db_per_test else None
+
+    def _signal_cleanup():                                        # 시그널 경로: 컨테이너 정리 뒤 이 run 의 agent 설정·overlay(테스트 DB 비밀번호) → 레지스트리 스키마
+        sweep_forms_leftovers(cdir, run_id)
+        return schema_cleanup() if schema_cleanup else None
+    install_signal_cleanup(run_id, extra_cleanup=_signal_cleanup, graceful=True)
     server_dir.mkdir(parents=True, exist_ok=True)
     out_dir = cdir / "jacoco-output"
     if not a.no_coverage:
@@ -511,11 +664,12 @@ def main():
         pk = package_command(build)
         print("  패키징: %s" % " ".join(pk))
         run_step(pk, project_dir, "패키징", env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
-    run_step(base + ["build", "scheduled", "scheduled-inject"], project_dir, "scheduled/scheduled-inject 이미지 빌드")
+    run_step(base + ["build"] + services_to_build, project_dir, "%s 이미지 빌드" % "/".join(services_to_build))   # compose 모델에 있는 서비스만 (spec §10)
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
-    rc, out, err, timed_out, leaked_on_timeout = run_test_process(cmd, project_dir, a.test_timeout, run_id, graceful=True)
+    rc, out, err, timed_out, leaked_on_timeout = run_test_process(cmd, project_dir, a.test_timeout, run_id, graceful=True, env=fenv or None)  # 비밀은 env 로 (E-20)
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:
+        sweep_forms_leftovers(cdir, run_id)
         dropped = _schema_cleanup(mysql_cmd, registry, project_dir)() if db_per_test else {"dropped": []}
         _fail("테스트 타임아웃 (%ds) — 프로세스 그룹 종료, bbtg.run=%s 컨테이너 %d개 정리, 레지스트리 스키마 %d개 DROP"
               % (a.test_timeout, run_id, len(leaked_on_timeout), len(dropped["dropped"])), EXIT_TESTS)
@@ -571,7 +725,17 @@ def main():
             print("     %s" % q)
     if probe_err:
         print("❌ 프로브 큐 누수 검사 실패 — 누수 0 으로 보지 않습니다: %s" % probe_err)
-    if leaked or schemas or schema_err or probe_queues or probe_err:
+    # 4b (spec §10·§12): 이 run 의 agent 설정·overlay 잔존(정리 먼저 — overlay 에는 테스트 DB 비밀번호가 있다, 그다음 보고) + leak:true 실행 기록
+    forms_left, forms_failed = sweep_forms_leftovers(cdir, run_id)
+    rec_left = rbj.record_leaks(run_dir)
+    if forms_left:
+        print("❌ agent 설정·overlay 누수 검출 (이 run 의 잔존 %d개 → 정리함%s) — ScheduledLauncher.close() 경로를 확인하세요:"
+              % (len(forms_left), (", 지우지 못한 것: %s" % ", ".join(forms_failed)) if forms_failed else ""))
+        for s in forms_left:
+            print("     %s" % s)
+    if rec_left:
+        print("❌ 실행 기록 leak:true (agent 설정·overlay 삭제 실패): %s — %s 를 확인하세요" % (", ".join(rec_left), run_dir))
+    if leaked or schemas or schema_err or probe_queues or probe_err or forms_left or rec_left:
         exit_code = EXIT_LEAK if exit_code == EXIT_OK else exit_code
     else:
         print("  ✅ 누수 0 (label=bbtg.run=%s, 스키마 %s*)" % (run_id, schema_prefix(schema_base or "", run_id)))
