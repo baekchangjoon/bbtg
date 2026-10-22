@@ -2319,6 +2319,20 @@ check("REQ-510b: archiveJob — 종료 코드는 매퍼 문서값을 기록하�
 _rc, _leg, _e = _ib("--path", str(_pl), "--job", "legacyExport", "--no-save")
 check("REQ-521a: legacyExport — classpath 파일 → overlay_file", sorted((o["key"], o["via"], o["role"]) for o in _leg.get("overrides", [])),
       [("legacy.db.password", "overlay_file", "db_password"), ("legacy.db.url", "overlay_file", "db_url"), ("legacy.db.user", "overlay_file", "db_user")])
+# 4b Task 6 fix: F2 실행기(run-batch-job·probe)는 env 주입을 하지 않는다 → getenv 출처를 재정의 가능으로 보면 fail-open
+_ge = _copy_fx(_FX_PLAIN)
+_gef = _ge / "src/main/java/com/example/plain/config/LegacyJobConfig.java"
+_get = _gef.read_text(encoding="utf-8")
+_get = _get.replace('@Value("${legacy.db.url}") String url, ', "").replace(
+    "dataSource.setJdbcUrl(url);",
+    'dataSource.setJdbcUrl(java.util.Optional.ofNullable(System.getenv("LEGACY_DB_URL")).orElse("jdbc:mysql://prod-db:3306/legacy"));\n'
+    '        String partner = System.getenv("PARTNER_BASE_URL") != null ? System.getenv("PARTNER_BASE_URL") : "http://partner.example:8080";')
+_gef.write_text(_get, encoding="utf-8")
+_rc, _gleg, _e = _ib("--path", str(_ge), "--job", "legacyExport", "--no-save")
+check("REQ-524b: F2 getenv DB URL stays unsupported (no silent env via)",
+      (_gleg.get("generation"), sorted(r.split(":")[0] for r in _gleg.get("generation_reasons", [])),
+       sorted(o["key"] for o in _gleg.get("overrides", [])), any(o.get("via") == "env" for o in _gleg.get("overrides", []))),
+      ("unsupported", ["external_url_hardcoded", "jdbc_url_hardcoded"], ["legacy.db.password", "legacy.db.user"], False))
 _rc, _fix, _e = _ib("--path", str(_pl), "--job", "fixedMain", "--no-save")
 check("REQ-510a: fixedMain — 고정 키만 → trigger_unavailable:", (_fix.get("generation"), [r.split(":")[0] for r in _fix.get("generation_reasons", [])]),
       ("unsupported", ["trigger_unavailable"]))

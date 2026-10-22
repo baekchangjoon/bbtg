@@ -1897,6 +1897,15 @@ check("REQ-521: overrides roles — schedule·cohabitant_schedule, explicit role
             + [(o["key"], o["role"]) for o in _cfg.overrides(_eidx, ["ledger.cron"], _sp6, _eall)]),
       [("LEDGER_DB_URL", "db_url", "env"), ("PARTNER_BASE_URL", "cohabitant_schedule", "env"), ("ledger.cron", "schedule", "jvm_sysprop")])
 
+check("REQ-524b: unresolved_overrides fails closed on a via the batch runner cannot apply (env)",
+      [r.split(":")[0] for r in _cfg.unresolved_overrides([{"key": "LEDGER_DB_URL", "role": "db_url", "via": "env"},
+                                                          {"key": "a.db.url", "role": "db_url", "via": "jvm_sysprop"}], {"db_url": "jdbc:x"}, "j")],
+      ["override_unverified"])
+check("REQ-524b: F2 scan without sysenv — getenv keys unused, getenv default literal stays hardcoded",
+      _safe(lambda: ([s["kind"] for s in _cfg.scan(_scan(_env_app), sysenv=False)["sources"]],
+                     [h["url"] for h in _cfg.scan(_scan(_env_app), sysenv=False)["hardcoded_jdbc"]],
+                     _cfg.keys_used([_scan(_env_app).classes["e.E"]], sysenv=False))),
+      (["sysprop"], ["jdbc:mysql://localhost:3306/l"], ["ledger.cron"]))
 # trace_java_expr (REQ-514d·515b)
 _TR_CLASS = ('public class T {\n  @Value("${f.delay:3000}") long fieldDelay;\n  @Autowired Environment env;\n'
              '  private final Properties props = new Properties();\n'
@@ -1914,16 +1923,28 @@ _TR_METHOD = ('  void start() {\n'
               '    long x = computeDelay();\n    long y = a;\n  }\n')
 _TR_FULL = _TR_CLASS + _TR_METHOD + "}\n"
 _tr = lambda e: _safe(lambda: _cfg.trace_java_expr(_TR_METHOD, _TR_FULL, e))  # noqa: E731
-_trs = lambda k, key, d: {"kind": "source", "source": {"kind": k}, "key": key, "default": d}  # noqa: E731
+_trs = lambda k, key, d: {"kind": "source", "source": {"kind": k}, "key": key, "default": d, "format": "ms"}  # noqa: E731
 check("REQ-515b: trace Long.getLong / Integer.getInteger / System.getProperty / getenv+orElse / props.getProperty / parseLong wrapper / Duration.ofMillis",
       [_tr(v) for v in ("a", "b", "c", "d", "e", "f", "g")],
       [_trs("sysprop", "a.delay", 5000), _trs("sysprop", "b.period", 60), _trs("sysprop", "c.delay", 1500), _trs("sysenv", "D_DELAY", 2500),
-       {"kind": "source", "source": {"kind": "classpath_file", "file": "timing.properties"}, "key": "e.period", "default": 7000},
+       {"kind": "source", "source": {"kind": "classpath_file", "file": "timing.properties"}, "key": "e.period", "default": 7000, "format": "ms"},
        _trs("sysprop", "f.period", 9000), _trs("sysprop", "g.delay", 4000)])
 check("REQ-514d: trace @Value field / Environment.getProperty → boot_property, literal → ms",
       [_tr("fieldDelay"), _tr("h"), _tr("5_000L"), _tr("Duration.ofMillis(250)"), _tr('Long.getLong("inline.k")')],
-      [_trs("boot_property", "f.delay", 3000), _trs("boot_property", "h.delay", 800), {"kind": "literal", "ms": 5000}, {"kind": "literal", "ms": 250},
+      [_trs("boot_property", "f.delay", 3000), _trs("boot_property", "h.delay", 800), {"kind": "literal", "ms": 5000, "format": "ms"}, {"kind": "literal", "ms": 250, "format": "ms"},
        _trs("sysprop", "inline.k", None)])
+check("REQ-515b: Duration.parse unwrap records format iso_duration, others ms",
+      [(_tr(v) or {}).get("format") for v in ('Duration.parse(System.getProperty("p.k", "PT5S"))', "c", "a", "5_000L")],
+      ["iso_duration", "ms", "ms", "ms"])
+check("REQ-515b: Duration.parse ISO default → ms value", (_tr('Duration.parse(System.getProperty("p.k", "PT5S"))') or {}).get("default"), 5000)
+_TR_OTHER = ('public class T2 {\n  void other() { long z = Long.getLong("wrong.k", 1L); }\n  long zf = 7L;\n'
+             '  void start() { ses.schedule(r, z, MS); ses.schedule(r, zf, MS); ses.schedule(r, this.tf, MS); }\n'
+             '  void init() { this.tf = Long.getLong("tf.k", 9L); }\n}\n')
+_TR_M2 = "  void start() { ses.schedule(r, z, MS); ses.schedule(r, zf, MS); ses.schedule(r, this.tf, MS); }\n"
+check("REQ-515b: class-scope assignment = field declarations only (other methods' locals ignored)",
+      [_safe(lambda v=v: _cfg.trace_java_expr(_TR_M2, _TR_OTHER, v)) for v in ("z", "zf", "this.tf")],
+      [None, {"kind": "literal", "ms": 7, "format": "ms"},
+       {"kind": "source", "source": {"kind": "sysprop"}, "key": "tf.k", "default": 9, "format": "ms"}])
 check("REQ-515b: trace unknown expression → None",
       [_tr(v) for v in ("x", "computeDelay()", "a + b", "missingVar", "y")], [None, None, None, None, None])
 

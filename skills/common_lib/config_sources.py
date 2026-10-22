@@ -45,9 +45,9 @@ def _getenv_defaults(text: str) -> dict:
     return out
 
 
-def _strip_defaults(text: str) -> str:
-    """System.getProperty·getenv 의 기본값 리터럴은 하드코딩 URL 로 보지 않는다."""
-    for rx in (_SYSPROP, _GETENV_OPT, _GETENV_TERN, _GETENV_MAP):
+def _strip_defaults(text: str, sysenv: bool = True) -> str:
+    """System.getProperty(·sysenv 를 출처로 볼 때 getenv) 의 기본값 리터럴은 하드코딩 URL 로 보지 않는다."""
+    for rx in ((_SYSPROP, _GETENV_OPT, _GETENV_TERN, _GETENV_MAP) if sysenv else (_SYSPROP,)):
         text = rx.sub("", text)
     return text
 
@@ -81,7 +81,9 @@ def _location(item: str, kind: str, origin: str, file_source, dynamic: list) -> 
         dynamic.append({"origin": origin, "reason": "config_source_dynamic: file system config %s" % item[len("file:"):]})
 
 
-def scan(project) -> dict:
+def scan(project, sysenv: bool = True) -> dict:
+    """sysenv=False: System.getenv 를 출처로 보지 않는다(4a 판정 그대로). F2 처럼 실행기가 env 주입을 하지 않는 소비자가 쓴다 —
+    출처로 보면 getenv 의 DB URL·base URL 이 재정의 가능으로 보여 조용히 버려진다(fail-open)."""
     res = Path(project.root) / "src" / "main" / "resources"
     sources, dynamic, hardcoded, http = [], [], [], []
 
@@ -96,7 +98,7 @@ def scan(project) -> dict:
         for key, default in _SYSPROP.findall(text):
             lit = _LITERAL.fullmatch(default or "")
             sources.append({"kind": "sysprop", "origin": origin, "values": {key: lit.group(1) if lit else None}})
-        for key, default in sorted(_getenv_defaults(text).items()):
+        for key, default in (sorted(_getenv_defaults(text).items()) if sysenv else []):
             sources.append({"kind": "sysenv", "origin": origin, "values": {key: default}})
         if _LOAD.search(text):
             for rel in _RES_STREAM.findall(text):
@@ -109,9 +111,9 @@ def scan(project) -> dict:
         m = _DYNAMIC.search(text)
         if m:
             dynamic.append({"origin": origin, "reason": "config_source_dynamic: remote config (%s)" % (m.group(1) or "URL")})
-        for lit in _JDBC_JAVA.findall(_strip_defaults(text)):          # System.getProperty·getenv 의 기본값은 하드코딩으로 보지 않는다
+        for lit in _JDBC_JAVA.findall(_strip_defaults(text, sysenv)):          # System.getProperty·getenv 의 기본값은 하드코딩으로 보지 않는다
             hardcoded.append({"origin": origin, "url": lit})
-        for lit in _HTTP_JAVA.findall(_strip_defaults(text)):
+        for lit in _HTTP_JAVA.findall(_strip_defaults(text, sysenv)):
             if not _SCHEMA_URL.match(lit):
                 http.append({"origin": origin, "url": lit})
     for rel, text in sorted(project.xml.items()):
@@ -152,11 +154,11 @@ def _placeholder_keys(text: str, keys: list) -> None:
             _placeholder_keys(default + "}", keys)                     # ${a:${b}} 중첩 기본값
 
 
-def keys_used(texts) -> list:
+def keys_used(texts, sysenv: bool = True) -> list:
     keys = []
     for t in texts:
         _placeholder_keys(t, keys)
-        for k in _GETPROP.findall(t or "") + sorted(_getenv_defaults(t or "")):
+        for k in _GETPROP.findall(t or "") + (sorted(_getenv_defaults(t or "")) if sysenv else []):
             if k not in keys:
                 keys.append(k)
     return keys
@@ -273,12 +275,26 @@ def overlay_content(src_text: str, kv: dict) -> str:
     return re.sub(r"[^\x00-\x7e]", lambda c: _uescape(c.group(0)), "\n".join(out) + "\n")
 
 
-def unresolved_overrides(overrides, values: dict, name: str = "") -> list:
-    """jvm_sysprop·overlay_file override 인데 role 값이 비어 있거나 알 수 없는 것 → override_unverified: 사유 목록 (fail closed — 조용히 버리면 batch 가 앱 원래 설정으로 돈다).
-    run-batch-job 사전 검사와 --probe-forms 가 함께 쓴다."""
-    return ["override_unverified: %s%s has no value for role %r (runtime.json container_db / wiremock base URL) — re-run prepare-test-env"
-            % ((name + " ") if name else "", o.get("key"), o.get("role"))
-            for o in overrides or [] if o.get("via") in ("jvm_sysprop", "overlay_file") and not values.get(o.get("role"))]
+BATCH_APPLIABLE_VIAS = ("jvm_sysprop", "overlay_file")     # run-batch-job·--probe-forms 가 실제로 주입하는 수단 (env 는 없음)
+
+
+def unresolved_overrides(overrides, values: dict, name: str = "", appliable=BATCH_APPLIABLE_VIAS) -> list:
+    """적용할 override 인데 role 값이 비어 있거나 알 수 없는 것, 또는 소비자가 적용할 수 없는 via(예: F2 실행기의 env)인 것
+    → override_unverified: 사유 목록 (fail closed — 조용히 버리면 batch 가 앱 원래 설정으로 돈다).
+    via None(재정의 수단 없음)은 판정 단계의 config_source_dynamic: 사유가 이미 막는다. run-batch-job 사전 검사와 --probe-forms 가 함께 쓴다."""
+    who = (name + " ") if name else ""
+    out = []
+    for o in overrides or []:
+        via = o.get("via")
+        if via is None:
+            continue
+        if via not in appliable:
+            out.append("override_unverified: %s%s via %s is not supported by this runner (supported: %s)"
+                       % (who, o.get("key"), via, ", ".join(appliable)))
+        elif not values.get(o.get("role")):
+            out.append("override_unverified: %s%s has no value for role %r (runtime.json container_db / wiremock base URL) — re-run prepare-test-env"
+                       % (who, o.get("key"), o.get("role")))
+    return out
 
 
 def overlay_files(overrides, values: dict, project_dir) -> dict:
@@ -438,14 +454,40 @@ def _source(kind: str, key_arg: str, default_arg, extra=None) -> Optional[dict]:
     return {"kind": "source", "source": src, "key": key, "default": _norm_default(default)}
 
 
+def _any_assignment(name: str, text: str) -> Optional[str]:
+    """text 안의 첫 NAME = <식>; (this.NAME = 포함) 우변(최상위 ; 까지)."""
+    m = re.search(r"(?<![\w.=!<>])(?:this\s*\.\s*)?%s\s*=(?!=)" % re.escape(name), text or "")
+    return _split_top(text[m.end():], ";")[0] if m else None
+
+
+def _brace_depth(text: str, idx: int) -> int:
+    depth, i = 0, 0
+    while i < idx:
+        ch = text[i]
+        if ch in "\"'":
+            j = i + 1
+            while j < idx and text[j] != ch:
+                j += 2 if text[j] == "\\" else 1
+            i = j + 1
+            continue
+        depth += 1 if ch == "{" else -1 if ch == "}" else 0
+        i += 1
+    return depth
+
+
 def _assignment(name: str, texts) -> Optional[str]:
-    """NAME = <식>; 의 우변(최상위 ; 까지) — 메서드 본문을 먼저, 그다음 클래스."""
-    rx = re.compile(r"(?<![\w.=!<>])%s\s*=(?!=)" % re.escape(name))
-    for text in texts:
-        m = rx.search(text)
-        if m:
+    """NAME 의 대입식 우변 — 메서드 본문은 모든 대입, 클래스 범위는 필드 선언(클래스 본문 깊이의 `<type> NAME =`)과
+    `this.NAME =` 만 본다(다른 메서드의 같은 이름 지역 변수를 따라가지 않는다)."""
+    method_text, class_text = (tuple(texts) + ("", ""))[:2]
+    rhs = _any_assignment(name, method_text)
+    if rhs is not None:
+        return rhs
+    text = class_text or ""
+    for m in re.finditer(r"[\w>\]]\s+%s\s*=(?!=)" % re.escape(name), text):
+        if _brace_depth(text, m.start()) == 1:
             return _split_top(text[m.end():], ";")[0]
-    return None
+    m = re.search(r"\bthis\s*\.\s*%s\s*=(?!=)" % re.escape(name), text)
+    return _split_top(text[m.end():], ";")[0] if m else None
 
 
 def _props_file(name: str, texts) -> Optional[str]:
@@ -456,7 +498,7 @@ def _props_file(name: str, texts) -> Optional[str]:
             args = text[m.end():_close_paren(text, m.end() - 1)]
             hit = _RES_STREAM.search(args)
             if not hit and _IDENT.fullmatch(args.strip()):
-                hit = _RES_STREAM.search(_assignment(args.strip(), texts) or "")
+                hit = _RES_STREAM.search(_any_assignment(args.strip(), text) or "")       # 스트림 변수는 load 와 같은 본문의 지역 변수
             if hit:
                 return hit.group(1)
     return None
@@ -475,8 +517,10 @@ def _call_parts(expr: str):
     return out
 
 
-def _trace(expr: str, method_text: str, class_text: str, hops: int) -> Optional[dict]:
+def _trace(expr: str, method_text: str, class_text: str, hops: int, state: dict) -> Optional[dict]:
     e = (expr or "").strip()
+    if e.startswith("this.") and _IDENT.fullmatch(e[5:].strip()):
+        e = e[5:].strip()
     while e.startswith("(") and _close_paren(e, 0) == len(e) - 1:
         e = e[1:-1].strip()
     cast = _CAST.fullmatch(e)
@@ -495,7 +539,7 @@ def _trace(expr: str, method_text: str, class_text: str, hops: int) -> Optional[
         branches = _split_top(tern[1], ":")
         if len(branches) != 2:
             return None
-        a, b = (_trace(x, method_text, class_text, hops) for x in branches)
+        a, b = (_trace(x, method_text, class_text, hops, state) for x in branches)
         src, other = (a, branches[1]) if a and a["kind"] == "source" else (b, branches[0])
         if not src or src["kind"] != "source":
             return None
@@ -510,16 +554,18 @@ def _trace(expr: str, method_text: str, class_text: str, hops: int) -> Optional[
             if v:
                 return {"kind": "source", "source": {"kind": "boot_property"}, "key": v.group(1), "default": _norm_default(v.group(2))}
         rhs = _assignment(e, texts)
-        return _trace(rhs, method_text, class_text, hops - 1) if rhs is not None else None
+        return _trace(rhs, method_text, class_text, hops - 1, state) if rhs is not None else None
     parts = _call_parts(e)
     if not parts:
         return None
     names = tuple(n for n, _a in parts)
     if len(parts) > 1 and names[-1] in _TAIL_UNWRAP and (parts[-1][1] or "").strip() == "":
-        return _trace(".".join(_split_top(e, ".")[:-1]), method_text, class_text, hops)
+        return _trace(".".join(_split_top(e, ".")[:-1]), method_text, class_text, hops, state)
     args = [_split_top(a, ",") if a is not None and a.strip() else [] for _n, a in parts]
     if len(parts) == 2 and names in _UNWRAP and len(args[1]) == 1:
-        return _trace(args[1][0], method_text, class_text, hops)
+        if names == ("Duration", "parse"):
+            state["format"] = "iso_duration"          # 재정의 값도 ISO-8601(PT…) 문자열이어야 한다
+        return _trace(args[1][0], method_text, class_text, hops, state)
     if len(parts) == 2 and names in _SYSPROP_CALLS and len(args[1]) in (1, 2):
         return _source("sysprop", args[1][0], args[1][1] if len(args[1]) == 2 else None)
     if names == ("System", "getenv") and len(args[1]) == 1:
@@ -527,7 +573,7 @@ def _trace(expr: str, method_text: str, class_text: str, hops: int) -> Optional[
     if names == ("System", "getenv", "getOrDefault") and not args[1] and len(args[2]) == 2:
         return _source("sysenv", args[2][0], args[2][1])
     if names == ("Optional", "ofNullable", "orElse") and len(args[1]) == 1 and len(args[2]) == 1:
-        inner = _trace(args[1][0], method_text, class_text, hops)
+        inner = _trace(args[1][0], method_text, class_text, hops, state)
         if not inner or inner["kind"] != "source":
             return None
         okd, d = _literal(args[2][0])
@@ -548,5 +594,11 @@ def trace_java_expr(method_text: str, class_text: str, expr: str) -> Optional[di
     인식: @Value("${k:def}") 필드·파라미터, Environment.getProperty → boot_property(F7 cli_arg); System.getProperty·Long.getLong·
     Integer.getInteger → sysprop; System.getenv(+Optional.orElse·삼항·getOrDefault) → sysenv; classpath 에서 load 된 Properties 의
     getProperty → classpath_file. Long.parseLong·Integer.parseInt·valueOf·Duration.parse·Duration.ofMillis·.toMillis() 감싸기는 벗긴다.
-    지역 변수·필드는 같은 메서드·클래스의 대입식을 1단계만 따라간다. "ms" 는 TimeUnit 환산 전 수치다(단위 환산은 호출자)."""
-    return _trace(expr, method_text, class_text, 1)
+    지역 변수·필드는 같은 메서드·클래스의 대입식을 1단계만 따라간다. "ms" 는 TimeUnit 환산 전 수치다(단위 환산은 호출자).
+    결과의 "format": Duration.parse 를 벗겼으면 "iso_duration"(재정의 값을 ISO-8601 문자열로 넣어야 함), 그 밖은 "ms"(숫자).
+    숫자가 아닌 문자열 리터럴(크론 등)에는 format 을 붙이지 않는다."""
+    state = {}
+    out = _trace(expr, method_text, class_text, 1, state)
+    if out is None or (out["kind"] == "literal" and "ms" not in out):
+        return out
+    return dict(out, format=state.get("format", "ms"))

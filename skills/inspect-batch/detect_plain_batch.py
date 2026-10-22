@@ -252,8 +252,9 @@ def analyze_plain_job(name: str, src_root: Path, parser, build: str, root, rt: d
         job["exit_code"] = {"generator": "System.exit", "mapping": {"COMPLETED": 0, "otherwise": 1}, "note": "main 의 System.exit(status == COMPLETED ? 0 : 1)"}
     if main.style != "command_line_job_runner" and (main_src is None or not _forwards_args(main_src.body)):
         forms.add_reason(job, "trigger_unavailable: main does not forward key=value args to JobParameters (%s)" % main.main)
-    index = config_sources.scan(project)
-    ovs = config_sources.overrides(index, config_sources.keys_used(texts), adapter, origins)
+    # F2 실행기(run-batch-job·--probe-forms)는 env 주입을 하지 않는다 → System.getenv 를 출처로 보지 않는다(4a 판정 유지, fail closed)
+    index = config_sources.scan(project, sysenv=False)
+    ovs = config_sources.overrides(index, config_sources.keys_used(texts, sysenv=False), adapter, origins)
     job["overrides"] = ovs
     for reason in config_sources.entry_reasons(index, origins, ovs):
         forms.add_reason(job, reason)
