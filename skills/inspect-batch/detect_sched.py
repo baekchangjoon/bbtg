@@ -488,6 +488,59 @@ def _parallel_safety(tables: list) -> dict:
 
 # ─── Quartz ────────────────────────────────────────────────────────────────────
 
+def parse_job_detail(text: str):
+    """JobBuilder.newJob(X.class)…withIdentity("name"[, "group"]) 식 → {job_class_simple, name|None, group} 또는 None (순수 함수 — F5 탐지기도 쓴다)."""
+    detail = _JOB_DETAIL.search(text or "")
+    if not detail:
+        return None
+    ident = _IDENTITY.search(text[detail.end():])
+    return {"job_class_simple": detail.group(1).split(".")[-1], "name": ident.group(1) if ident else None,
+            "group": ident.group(2) if ident and ident.group(2) else "DEFAULT"}
+
+
+def parse_trigger(body: str, values: dict, params: list, cls_src: str, default_key: str) -> dict:
+    """TriggerBuilder 식(또는 그 식을 담은 메서드 본문) → 트리거 정보 (순수 함수 — F5 탐지기도 쓴다).
+    values: 클래스 @Value 필드 {변수: (키, 기본값)}, params: 메서드 파라미터 목록. cron 인자를 해석하지 못하면 cron="unknown"이고
+    원문 인자는 cron_arg 에 둔다(호출자가 더 따라갈 수 있게). for_job: forJob 참조 (bean, key)."""
+    fj = _FOR_JOB.search(body)
+    ident = _IDENTITY.search(body[fj.end():] if fj else body)
+    job_bean = target_key = None
+    if fj and fj.group(1):
+        job_bean = fj.group(1)
+    elif fj:
+        target_key = "%s.%s" % (fj.group(3), fj.group(2)) if fj.group(2) else "DEFAULT.%s" % fj.group(4)
+    info = {"key": ("%s.%s" % (ident.group(2) or "DEFAULT", ident.group(1))) if ident else default_key, "cron": None,
+            "cron_property": None, "default": None, "kind": "simple", "cron_arg": None, "for_job": (job_bean, target_key)}
+    cm = _CRON_CALL.search(body)
+    if cm:
+        close = _match(_mask(body), cm.end() - 1, "(", ")")
+        arg = body[cm.end():close].strip()
+        info["kind"] = "cron"
+        info["cron_arg"] = arg
+        if arg.startswith('"'):
+            info["cron"] = arg[1:-1]
+            ph = _PLACEHOLDER.match(info["cron"])
+            if ph:
+                info.update({"cron_property": ph.group(1), "default": ph.group(2)})
+        elif arg in values or any(p["name"] == arg for p in params):
+            prop = values.get(arg)
+            if prop is None:
+                pa = next((p for p in params if p["name"] == arg), None)
+                vm = re.search(r'@Value\s*\(\s*"\$\{([^}:]+)(?::([^}]*))?\}"', " ".join(pa["annotations"])) if pa else None
+                prop = (vm.group(1), vm.group(2)) if vm else None
+            if prop:
+                info.update({"cron": "${%s}" % prop[0], "cron_property": prop[0], "default": prop[1]})
+            else:
+                info["cron"] = "unknown"
+        else:
+            const = re.search(r'static\s+final\s+String\s+%s\s*=\s*"([^"]*)"' % re.escape(arg.split(".")[-1]), cls_src)
+            info["cron"] = const.group(1) if const else "unknown"
+    else:
+        sm = _SIMPLE_INTERVAL.search(body)
+        info["interval"] = sm.group(0) if sm else None
+    return info
+
+
 def _quartz_jobs(classes: list, src_root: Path) -> list:
     """JobDetail/Trigger 빈에서 Quartz Job 목록을 만든다 (Trigger 빈이 없는 durable Job 도 포함)."""
     jobs, triggers = {}, []
@@ -495,52 +548,18 @@ def _quartz_jobs(classes: list, src_root: Path) -> list:
         values = {var: (prop, default) for prop, default, var in _VALUE_FIELD.findall(cls.src)}
         for m in cls.methods:
             body = m["body"]
-            detail = _JOB_DETAIL.search(body)
+            detail = parse_job_detail(body)
             if detail:
-                ident = _IDENTITY.search(body[detail.end():])
-                name = ident.group(1) if ident else m["name"]
-                group = (ident.group(2) if ident and ident.group(2) else "DEFAULT")
+                name = detail["name"] or m["name"]
+                group = detail["group"]
                 jobs[m["name"]] = {"bean": m["name"], "group": group, "name": name, "key": "%s.%s" % (group, name),
-                                   "job_class_simple": detail.group(1).split(".")[-1], "config": cls, "trigger": None, "triggers": 0}
+                                   "job_class_simple": detail["job_class_simple"], "config": cls, "trigger": None, "triggers": 0}
             if "TriggerBuilder" in body and re.search(r"\bnewTrigger\s*\(", body):
                 triggers.append((cls, m, values))
     for cls, m, values in triggers:
-        body = m["body"]
-        fj = _FOR_JOB.search(body)
-        ident = _IDENTITY.search(body[fj.end():] if fj else body)
-        target_key = job_bean = None
-        if fj and fj.group(1):
-            job_bean = fj.group(1)
-        elif fj:
-            target_key = "%s.%s" % (fj.group(3), fj.group(2)) if fj.group(2) else "DEFAULT.%s" % fj.group(4)
-        info = {"key": ("%s.%s" % (ident.group(2) or "DEFAULT", ident.group(1))) if ident else m["name"], "cron": None,
-                "cron_property": None, "default": None, "kind": "simple"}
-        cm = _CRON_CALL.search(body)
-        if cm:
-            close = _match(_mask(body), cm.end() - 1, "(", ")")
-            arg = body[cm.end():close].strip()
-            info["kind"] = "cron"
-            if arg.startswith('"'):
-                info["cron"] = arg[1:-1]
-                ph = _PLACEHOLDER.match(info["cron"])
-                if ph:
-                    info.update({"cron_property": ph.group(1), "default": ph.group(2)})
-            elif arg in values or any(p["name"] == arg for p in m["params"]):
-                prop = values.get(arg)
-                if prop is None:
-                    pa = next((p for p in m["params"] if p["name"] == arg), None)
-                    vm = re.search(r'@Value\s*\(\s*"\$\{([^}:]+)(?::([^}]*))?\}"', " ".join(pa["annotations"])) if pa else None
-                    prop = (vm.group(1), vm.group(2)) if vm else None
-                if prop:
-                    info.update({"cron": "${%s}" % prop[0], "cron_property": prop[0], "default": prop[1]})
-                else:
-                    info["cron"] = "unknown"
-            else:
-                const = re.search(r'static\s+final\s+String\s+%s\s*=\s*"([^"]*)"' % re.escape(arg.split(".")[-1]), cls.src)
-                info["cron"] = const.group(1) if const else "unknown"
-        else:
-            sm = _SIMPLE_INTERVAL.search(body)
-            info["interval"] = sm.group(0) if sm else None
+        info = parse_trigger(m["body"], values, m["params"], cls.src, m["name"])
+        job_bean, target_key = info.pop("for_job")
+        info.pop("cron_arg")
         for job in jobs.values():
             if (job_bean and job["bean"] == job_bean) or (target_key and job["key"] == target_key):
                 job["triggers"] += 1

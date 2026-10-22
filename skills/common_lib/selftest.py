@@ -1891,6 +1891,10 @@ check("REQ-504e2: sysenv via env on spring·boot adapters",
 check("REQ-504e2: getenv default literal is not a hardcoded JDBC URL; keys_used sees getenv keys",
       (_safe(lambda: _eidx["hardcoded_jdbc"]), _safe(lambda: sorted(_cfg.keys_used([_scan(_env_app).classes["e.E"]])))),
       ([], ["LEDGER_DB_URL", "LEDGER_DB_USER", "PARTNER_BASE_URL", "ledger.cron"]))
+check("REQ-504d2: role_of — Quartz-managed DataSource keys are DB roles, not base_url",
+      [_cfg.role_of(k) for k in ("org.quartz.dataSource.main.URL", "org.quartz.dataSource.qds.user", "org.quartz.dataSource.my-ds.password",
+                                          "org.quartz.dataSource.main.maxConnections", "partner.base-url", "db.url")],
+      ["db_url", "db_user", "db_password", None, "base_url", "db_url"])
 check("REQ-521: overrides roles — schedule·cohabitant_schedule, explicit role wins, default unchanged",
       _safe(lambda: [(o["key"], o["role"], o["via"]) for o in _cfg.overrides(_eidx, ["ledger.cron", "LEDGER_DB_URL", "PARTNER_BASE_URL"], _sp6, _eall,
                                                                               {"ledger.cron": "schedule", "PARTNER_BASE_URL": "cohabitant_schedule"})]

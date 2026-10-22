@@ -1433,8 +1433,12 @@ def _chk_q_entry(output, runtime, form, main, sched, tkind, mode, readiness, ste
     for key in db_keys:
         if vias.get(key) != via:
             e.append("override %s via=%s (want %s)" % (key, vias.get(key), via))
-    if not any("cron" in k for k in db_keys) and [k for k in vias if "cron" in (k or "")]:
-        e.append("hardcoded entry must have no cron override: %s" % sorted(vias))
+    # 대상 자신의 스케줄 재정의(role schedule)만 본다 — 동거 작업 무력화 키(role cohabitant_schedule, spec §8.1·§9.1)는 하드코딩 대상에도 있다
+    own = sorted(o.get("key") for o in d.get("overrides") or [] if o.get("role") == "schedule")
+    if not any("cron" in k for k in db_keys) and own:
+        e.append("hardcoded entry must have no own schedule override: %s" % own)
+    if any("cron" in k for k in db_keys) and not own:
+        e.append("config-cron entry must have a role=schedule override: %s" % sorted(vias))
     return e, d
 
 

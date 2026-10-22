@@ -220,7 +220,14 @@ def keys_used(texts, sysenv: bool = True) -> list:
 _DB_TOKENS = ("db", "datasource", "jdbc", "database")
 
 
+_QUARTZ_DS_KEY = re.compile(r"org\.quartz\.dataSource\.[\w-]+\.(URL|user|password)")
+_QUARTZ_DS_ROLE = {"URL": "db_url", "user": "db_user", "password": "db_password"}
+
+
 def role_of(key: str):
+    q = _QUARTZ_DS_KEY.fullmatch(key or "")                    # Quartz 관리 DataSource 키(4b F3·F5) — camelCase dataSource 가 토큰 규칙에서 DB 로 안 잡힌다
+    if q:
+        return _QUARTZ_DS_ROLE[q.group(1)]
     tokens = [x for x in re.split(r"[.\-_]", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", key).lower()) if x]
     if not tokens:
         return None

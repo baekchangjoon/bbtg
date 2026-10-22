@@ -38,6 +38,22 @@ def _scheduled_markdown(job: dict) -> str:
         L += _table(["항목", "값"], [[k, q.get(k)] for k in ("job_key", "job_class", "job_class_kind", "trigger_key", "cron", "cron_property",
                                                             "job_store_type", "table_prefix", "clustered", "datasource")])
         L += [""]
+    if q and "sched_name" in q:        # 비 Boot Quartz(F3·F5, spec §5.1·§5.2)
+        L += ["## 비 Boot Quartz", ""]
+        L += _table(["항목", "값"], [[k, q.get(k)] for k in ("sched_name", "sched_name_source", "scheduler_bean", "config_file", "idle_wait_ms",
+                                                            "registered_after_start", "site")])
+        rm = (job.get("launch") or {}).get("runtime_main") or {}
+        rd = job.get("readiness") or {}
+        L += ["", "- runtime_main: %s (%s)" % (rm.get("main"), rm.get("style")), "- readiness: %s = %s" % (rd.get("kind"), rd.get("value")),
+              "- injection.mode: %s" % (job.get("injection") or {}).get("mode"), ""]
+        L += ["재정의(overrides):", ""] + ["- `%s` role=%s via=%s" % (o.get("key"), o.get("role"), o.get("via")) for o in job.get("overrides") or []] + [""]
+        for g in (job.get("agent") or {}).get("quartz") or []:
+            L += ["- agent quartz sched=%s fire=%s pause=%s" % (g.get("sched"), ",".join(g.get("fire") or []) or "-", ",".join(g.get("pause") or []) or "-")]
+        L += ["", "동거 작업:", ""]
+        L += _table(["name", "form", "controllable", "via"], [[c.get("name"), c.get("form"), c.get("controllable"), c.get("via")] for c in job.get("cohabitants") or []])
+        if job.get("generation_reasons"):
+            L += ["", "- generation: %s — %s" % (job.get("generation"), "; ".join(job["generation_reasons"]))]
+        L += [""]
     sl = job.get("shedlock")
     if sl:
         L += ["## ShedLock", ""]

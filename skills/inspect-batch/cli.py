@@ -31,6 +31,7 @@ detect_listener = _load("detect_listener")
 detect_dbjob = _load("detect_dbjob")
 detect_plain_batch = _load("detect_plain_batch")
 detect_resident = _load("detect_resident")
+detect_quartz_plain = _load("detect_quartz_plain")
 
 
 def _dbjob_rejected() -> tuple:
@@ -91,6 +92,11 @@ def _finish(entry: dict, rt: dict, probe: dict) -> dict:
             forms.add_reason(entry, "override_unverified: forms-probe did not confirm overrides (exit %s, external_checked=%s)"
                              % (result.get("exit_code"), result.get("external_checked")))
     return entry
+
+
+def _nonboot_quartz(rt: dict) -> bool:
+    """그 런타임의 quartz_job 형태가 비 Boot 탐지기(F3·F5) 몫인가 — 형태 레지스트리로 정한다(런타임 리터럴 분기 없음)."""
+    return forms.form_of({"kind": "quartz_job"}, rt.get("runtime")) in detect_quartz_plain.FORMS_HANDLED
 
 
 def _list_json(result: dict) -> str:
@@ -230,6 +236,8 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
             rows += [detect_plain_batch.list_row(detect_plain_batch.analyze_plain_job(x["name"], src_root, parser, build, root, rt))
                      for x in detect_plain_batch.xml_rows(scan_project(root))]
             eps = rows
+        if _nonboot_quartz(rt):                     # F3·F5: 비 Boot Quartz 행은 스케줄러별 탐지기로 (Boot F4 행은 그대로 detect_sched)
+            eps = [e for e in eps if e["kind"] != "quartz_job"] + detect_quartz_plain.rows(root, src_root, parser, rt["runtime"], build)
         if rt.get("runtime") == "boot":            # F6a: 루프 Runner 는 resident_loop 행으로 바꾸고, inline 루프가 막는 진입점에 사유를 단다
             res = _scan_resident_safe(src_root, parser, root, build, [e["name"] for e in eps if e["kind"] == "batch_job"])
             eps = [e for e in eps if not (e["kind"] == "runner" and e.get("fqn") in res["runner_fqns"])] + res["rows"]
@@ -249,7 +257,7 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
                     kinds[extra_kind] = extra_count
         result = {"entry_points": eps, "kinds": kinds,
                   "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS) + list(detect_dbjob.LAST_WARNINGS)
-                  + list(detect_plain_batch.LAST_WARNINGS) + list(detect_resident.LAST_WARNINGS)}
+                  + list(detect_plain_batch.LAST_WARNINGS) + list(detect_resident.LAST_WARNINGS) + list(detect_quartz_plain.LAST_WARNINGS)}
         txn.confirm([e.get("name") for e in eps])
         print(_list_json(result))
         if not eps:
@@ -268,6 +276,8 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
                                              isolation=a.dbjob_isolation, forced_adapters=forced_adapters)
         elif a.listener:
             job = detect_listener.analyze_listener(a.listener, src_root, parser, build, root, detect_sched, props, isolation=a.listener_isolation)
+        elif a.quartz and _nonboot_quartz(rt):
+            job = detect_quartz_plain.analyze(a.quartz, root, src_root, parser, rt["runtime"], build)
         elif a.scheduled or a.quartz:
             fn = detect_sched.analyze_scheduled if a.scheduled else detect_sched.analyze_quartz
             job = fn(a.scheduled or a.quartz, src_root, parser, build, root, prefer_property=a.prefer_property, isolation=a.isolation)
