@@ -1408,8 +1408,8 @@ def _chk_q_list(output, fixture, runtime, form, trigger_kinds):    # REQ-501b·c
     return errs
 
 
-def _chk_q_entry(output, runtime, form, main, sched, tkind, mode, readiness, stem, table, db_keys, via):
-    """진입점 batch-map 공통 단언. via 는 db_keys 의 기대 재정의 경로."""
+def _chk_q_entry(output, runtime, form, main, sched, tkind, mode, readiness, stem, table, db_keys, via, key_vias=None):
+    """진입점 batch-map 공통 단언. via 는 db_keys 의 기대 재정의 경로, key_vias 는 키별 예외(크론 값은 -D 로 못 보내 overlay_file, Task 12 Ruling)."""
     d = _extract_json(output) or {}
     e = []
     if (d.get("runtime"), d.get("form"), d.get("kind")) != (runtime, form, "quartz_job"):
@@ -1431,8 +1431,9 @@ def _chk_q_entry(output, runtime, form, main, sched, tkind, mode, readiness, ste
         e.append("observe.target: %s (want db_write %s)" % (target, table))
     vias = _vias(d)
     for key in db_keys:
-        if vias.get(key) != via:
-            e.append("override %s via=%s (want %s)" % (key, vias.get(key), via))
+        want = (key_vias or {}).get(key, via)
+        if vias.get(key) != want:
+            e.append("override %s via=%s (want %s)" % (key, vias.get(key), want))
     # 대상 자신의 스케줄 재정의(role schedule)만 본다 — 동거 작업 무력화 키(role cohabitant_schedule, spec §8.1·§9.1)는 하드코딩 대상에도 있다
     own = sorted(o.get("key") for o in d.get("overrides") or [] if o.get("role") == "schedule")
     if not any("cron" in k for k in db_keys) and own:
@@ -1444,7 +1445,8 @@ def _chk_q_entry(output, runtime, form, main, sched, tkind, mode, readiness, ste
 
 def _chk_sqp_settle(output, fixture):        # REQ-501b, 502b, 504d2, 505a, 520b(log_literal), 536a
     e, d = _chk_q_entry(output, "spring", "F3", _SQ_MAIN, "settleScheduler", "quartz.ram", "agent", "log_literal",
-                        "settle-settle-job-settle-scheduler", "settle_result", _SQ_DB_KEYS + ("quartz.settle.cron",), "jvm_sysprop")
+                        "settle-settle-job-settle-scheduler", "settle_result", _SQ_DB_KEYS + ("quartz.settle.cron",), "jvm_sysprop",
+                        key_vias={"quartz.settle.cron": "overlay_file"})
     if "quartz app context started" not in json.dumps(d.get("readiness") or {}):
         e.append("readiness literal missing: %s" % d.get("readiness"))
     if _vias(d).get("partner.base-url") != "jvm_sysprop":

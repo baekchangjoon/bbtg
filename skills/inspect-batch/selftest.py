@@ -2994,7 +2994,7 @@ def _xview(e):
 check("REQ-511b: XML beans → same fields as JavaConfig",
       (_xview(_xx) == _xview(_xj), _qsub(_xx, "sched_name", "job_key", "trigger_key", "cron", "cron_property"), (_xx.get("trigger") or {}).get("paths"),
        _ov(_xx).get("tick.cron")),
-      (True, ("s1", "tick.tickJob", "tick.tickTrigger", "${tick.cron}", "tick.cron"), ["property"], ("schedule", "jvm_sysprop", "property_source", "app.properties")))
+      (True, ("s1", "tick.tickJob", "tick.tickTrigger", "${tick.cron}", "tick.cron"), ["property"], ("schedule", "overlay_file", "property_source", "app.properties")))
 
 # setDataSource → jdbc (JavaConfig 만 — 설정 파일 없음 → idleWaitTime 기본 30초, 창 확장)
 _DSJ = dict(_XJ_JAVA, **{"com/example/x/Cfg.java": _XJ_JAVA["com/example/x/Cfg.java"].replace(
@@ -3058,9 +3058,10 @@ _amb2_root = _copy_fx(_FX_STATIC / "quartz-ambiguous")
 (_amb2_root / "src/main/java/com/example/st/DupConfig.java").write_text(_AMB2.replace(
     "factory.setSchedulerName(\"sharedSched\");\n        factory.setDataSource(dataSource);\n        factory.setTriggers(secondTrigger);",
     "factory.setSchedulerName(\"sharedSched\");\n        factory.setTriggers(secondTrigger);"), encoding="utf-8")
-check("REQ-531b: RAM + JDBC with same SCHED_NAME → not ambiguous (different job store)",
-      sorted(any(x.startswith("quartz_sched_ambiguous:") for x in r.get("generation_reasons") or []) for r in _qrows(_amb2_root, "spring").get("sharedSched/a.aJob") or []),
-      [False, False])
+check("REQ-531b: RAM + JDBC with same SCHED_NAME → not the shared-JobStore rule (§8.2), but the duplicate-entry rule (fix round 1 F8)",
+      sorted((any("share SCHED_NAME" in x for x in r.get("generation_reasons") or []), any("schedulers resolve to entry" in x for x in r.get("generation_reasons") or []))
+             for r in _qrows(_amb2_root, "spring").get("sharedSched/a.aJob") or []),
+      [(False, True), (False, True)])
 
 _dyn = _qa(_copy_fx(_FX_STATIC / "quartz-dynamic-name"), "dynScheduler/name.nameJob", "spring")
 check("REQ-511d: non-literal scheduler name → quartz_sched_ambiguous:",
@@ -3129,13 +3130,13 @@ check("REQ-542a: cohabitant quartz job with config cron → override far-future;
        (_sq_purge.get("injection") or {}).get("mode"), (_sq_purge.get("agent") or {}).get("quartz"), _sq_purge.get("cohabitants_uncontrolled")),
       ({"settleScheduler/settle.settleJob": (True, "override"), "archiveSched/archive.archiveJob": (True, "agent"),
         "schedA/report.dailyReport": (True, "agent"), "schedB/report.dailyReport": (True, "agent")},
-       ("cohabitant_schedule", "jvm_sysprop", "property_source", "quartz-app.properties"), True, "agent",
+       ("cohabitant_schedule", "overlay_file", "property_source", "quartz-app.properties"), True, "agent",
        [{"sched": "purgeScheduler", "fire": ["purge.purgeJob"], "pause": []}, {"sched": "archiveSched", "fire": [], "pause": ["archive.archiveJob"]},
         {"sched": "schedA", "fire": [], "pause": ["report.dailyReport"]}, {"sched": "schedB", "fire": [], "pause": ["report.dailyReport"]}], []))
 check("REQ-542a: target with config cron → schedule override + FIRE_CRON_QUARTZ, agent only pauses (readiness not agent)",
       (_ov(_sq_settle).get("quartz.settle.cron"), (_sq_settle.get("trigger") or {}).get("paths"), "--quartz.settle.cron=${FIRE_CRON_QUARTZ}" in ((_sq_settle.get("trigger") or {}).get("overrides") or []),
        (_sq_settle.get("injection") or {}).get("mode"), [g["fire"] for g in (_sq_settle.get("agent") or {}).get("quartz") or []]),
-      (("schedule", "jvm_sysprop", "property_source", "quartz-app.properties"), ["property"], True, "agent", [[], [], [], []]))
+      (("schedule", "overlay_file", "property_source", "quartz-app.properties"), ["property"], True, "agent", [[], [], [], []]))
 
 _PS_JOBS = {"com/example/p/AJob.java": "package com.example.p;\nimport org.quartz.*; import java.sql.*;\npublic class AJob implements Job { public void execute(JobExecutionContext c) throws JobExecutionException {"
             " try (Connection x = DriverManager.getConnection(System.getProperty(\"db.url\"))) { x.createStatement().executeUpdate(\"INSERT INTO a_log (at) VALUES (NOW())\"); } catch (SQLException e) { throw new JobExecutionException(e); } } }",
@@ -3193,6 +3194,117 @@ check("REQ-580b: detect_quartz_plain is a runtime/forms lint target and lints cl
        [h for h in _lint8.scan_runtime(_REPO) + _lint8.scan_forms(_REPO) if h[0] == _T8_FILE]), (True, True, []))
 _rc_nf, _nf, _e_nf = _ib("--path", str(_jq), "--quartz", "nope/x.y", "--no-save")
 check("REQ-511d: unknown non-Boot quartz selector → exit 1", (_rc_nf, "Quartz job not found" in _e_nf), (1, True))
+
+# ─── 4b Task 8 fix round 1: fail-closed DB 컴포넌트·quartzProperties 우선순위·idleWait·준비 리터럴·중복 이름 (리뷰 F1~F8) ───
+_F1_ROOT = _copy_fx(_JQ)
+_f1_db = _F1_ROOT / "src/main/java/com/example/jq/LedgerDb.java"
+_f1_src = _f1_db.read_text(encoding="utf-8")
+_f1_db.write_text(_f1_src.replace('props.getProperty("org.quartz.dataSource.main.URL"),\n                props.getProperty("org.quartz.dataSource.main.user"),\n                props.getProperty("org.quartz.dataSource.main.password"));',
+                                  '"jdbc:mysql://prod-db:3306/live", "live_user", "live_pw");'), encoding="utf-8")
+_f1 = _qa(_F1_ROOT, "ledgerSched/jdbc.ledgerJob", "plain")
+check("REQ-540c: F5 business JDBC literal while only JobStore keys overridable → jdbc_url_hardcoded: (reverse direction)",
+      (_f1_db.read_text(encoding="utf-8") != _f1_src, _has_reason(_f1, "jdbc_url_hardcoded:"), (_f1.get("isolation") or {}).get("supported")), (True, True, False))
+_f1b = _copy_fx(_JQ)
+_f1b_hb = (_f1b / "src/main/java/com/example/jq/HeartbeatJob.java")
+_f1b_hb.write_text(_f1b_hb.read_text(encoding="utf-8").replace("LedgerDb.connect()", "java.sql.DriverManager.getConnection(\"jdbc:mysql://prod-db:3306/live\")"), encoding="utf-8")
+check("REQ-540c: F5 business literal even when other job code reads overridable keys → jdbc_url_hardcoded:",
+      _has_reason(_qa(_f1b, "QuartzScheduler/ram.heartbeatJob", "plain"), "jdbc_url_hardcoded:"), True)
+
+_F2_ROOT = _copy_fx(_SQP)
+_f2_cfg = _F2_ROOT / "src/main/java/com/example/sq/AppConfig.java"
+_f2_cfg.write_text(_f2_cfg.read_text(encoding="utf-8").replace(
+    "    @Bean\n    public JdbcTemplate jdbcTemplate(DataSource dataSource) {\n        return new JdbcTemplate(dataSource);\n    }",
+    "    @Bean\n    public DataSource liveDs() {\n        HikariDataSource live = new HikariDataSource();\n        live.setJdbcUrl(\"jdbc:mysql://prod-db:3306/live\");\n        return live;\n    }\n\n"
+    "    @Bean\n    public JdbcTemplate jdbcTemplate(DataSource liveDs) {\n        return new JdbcTemplate(liveDs);\n    }"), encoding="utf-8")
+_f2 = _qa(_F2_ROOT, "schedA/report.dailyReport", "spring")
+check("REQ-540c: F3 extra hardcoded DataSource bean in context (wired to JdbcTemplate) → jdbc_url_hardcoded:",
+      ("liveDs" in _f2_cfg.read_text(encoding="utf-8"), _has_reason(_f2, "jdbc_url_hardcoded:"), sorted(((_f2.get("isolation") or {}).get("components") or {}))),
+      (True, True, ["business", "ds:liveDs"]))
+_PRI_DS = ("  @Bean @Primary public DataSource appDs(@Value(\"${app.db.url}\") String url) { HikariDataSource d = new HikariDataSource(); d.setJdbcUrl(url); return d; }\n"
+           "  @Bean public DataSource auditDs(@Value(\"${audit.db.url}\") String url) { HikariDataSource d = new HikariDataSource(); d.setJdbcUrl(url); return d; }\n")
+_PRI = dict(_XJ_JAVA, **{"com/example/x/Cfg.java": _XJ_JAVA["com/example/x/Cfg.java"].replace(_XJ_DS, _PRI_DS)})
+_pri = _qa(_qapp(_PRI, {"app.properties": "app.db.url=jdbc:mysql://localhost:3306/a\naudit.db.url=jdbc:mysql://localhost:3306/b\ntick.cron=0 0 1 * * ?\n"}), "s1/tick.tickJob", "spring")
+check("REQ-540c: @Primary business DataSource among overridable beans; others are components too",
+      ((_pri.get("isolation") or {}).get("components"), _pri.get("generation_reasons")),
+      ({"business": {"url_key": "app.db.url", "via": "jvm_sysprop", "bean": "appDs"}, "ds:auditDs": {"url_key": "audit.db.url", "via": "jvm_sysprop", "bean": "auditDs"}}, []))
+
+_F3_ROOT = _copy_fx(_SQP)
+(_F3_ROOT / "src/main/resources/quartz-archive.properties").write_text(
+    "org.quartz.jobStore.class=org.quartz.impl.jdbcjobstore.JobStoreTX\norg.quartz.jobStore.dataSource=qds\norg.quartz.jobStore.tablePrefix=QRTZ_\n"
+    "org.quartz.dataSource.qds.URL=jdbc:mysql://localhost:3306/q\norg.quartz.dataSource.qds.user=qu\norg.quartz.dataSource.qds.password=qp\n", encoding="utf-8")
+_f3_xml = _F3_ROOT / "src/main/resources/quartz-archive.xml"
+_f3_xml.write_text(_f3_xml.read_text(encoding="utf-8").replace('        <property name="dataSource" ref="dataSource"/>\n',
+    '        <property name="quartzProperties"><props><prop key="org.quartz.dataSource.qds.URL">jdbc:mysql://prod-db:3306/live</prop></props></property>\n'), encoding="utf-8")
+_f3 = _qa(_F3_ROOT, "archiveSched/archive.archiveJob", "spring")
+check("REQ-540c: configLocation key overridden by quartzProperties literal → not overlay-overridable → jdbc_url_hardcoded:",
+      ("prod-db" in _f3_xml.read_text(encoding="utf-8"), _has_reason(_f3, "jdbc_url_hardcoded: scheduler"), "org.quartz.dataSource.qds.URL" in _ov(_f3)), (True, True, False))
+_QPJ = dict(_XJ_JAVA, **{"com/example/x/Cfg.java": _XJ_JAVA["com/example/x/Cfg.java"].replace(
+    "s.setSchedulerName(\"s1\");", "s.setSchedulerName(\"s1\"); java.util.Properties qp = new java.util.Properties(); qp.setProperty(\"org.quartz.jobStore.class\", \"org.quartz.impl.jdbcjobstore.JobStoreTX\");"
+    " qp.setProperty(\"org.quartz.jobStore.dataSource\", \"q\"); qp.setProperty(\"org.quartz.dataSource.q.URL\", \"jdbc:mysql://quartz-db:3306/q\");"
+    " qp.setProperty(\"org.quartz.scheduler.idleWaitTime\", \"45000\"); s.setQuartzProperties(qp);")})
+_qpj = _qa(_qapp(_QPJ, _XJ_PROPS), "s1/tick.tickJob", "spring")
+check("REQ-540c: quartzProperties literal JobStore URL → jdbc_url_hardcoded: (scheduler); idleWait literal 45s → window 75s, no overlay",
+      (_has_reason(_qpj, "jdbc_url_hardcoded: scheduler"), _qsub(_qpj, "idle_wait_ms", "overlay"), (_qpj.get("observe") or {}).get("window_s")), (True, (45000, None), 75))
+
+_PFB = dict(_XJ_JAVA, **{"com/example/x/Cfg.java": _XJ_JAVA["com/example/x/Cfg.java"].replace(
+    "s.setSchedulerName(\"s1\");", "s.setSchedulerName(\"s1\"); s.setDataSource(dataSource(null, null, null)); s.setQuartzProperties(quartzProps().getObject());").replace(
+    "  @Bean public JobDetailFactoryBean tickDetail()",
+    "  @Bean public PropertiesFactoryBean quartzProps() { PropertiesFactoryBean f = new PropertiesFactoryBean(); f.setLocation(new ClassPathResource(\"qz.properties\"));"
+    " java.util.Properties p = new java.util.Properties(); p.setProperty(\"org.quartz.scheduler.idleWaitTime\", \"45000\"); f.setProperties(p); return f; }\n  @Bean public JobDetailFactoryBean tickDetail()").replace(
+    "import org.springframework.scheduling.quartz.*;", "import org.springframework.scheduling.quartz.*; import org.springframework.core.io.ClassPathResource; import org.springframework.beans.factory.config.PropertiesFactoryBean;")})
+_pfb_props = dict(_XJ_PROPS, **{"qz.properties": "org.quartz.scheduler.idleWaitTime=2000\n"})
+_pfb = _qa(_qapp(_PFB, _pfb_props), "s1/tick.tickJob", "spring")
+_pfb_lo = _qa(_qapp(dict(_PFB, **{"com/example/x/Cfg.java": _PFB["com/example/x/Cfg.java"].replace("f.setProperties(p);", "f.setProperties(p); f.setLocalOverride(true);")}), _pfb_props), "s1/tick.tickJob", "spring")
+check("REQ-511c: PropertiesFactoryBean file wins over local props unless localOverride (idleWait from the effective source)",
+      (_qsub(_pfb, "idle_wait_ms", "overlay"), (_pfb.get("observe") or {}).get("window_s"), _qsub(_pfb_lo, "idle_wait_ms", "overlay"), (_pfb_lo.get("observe") or {}).get("window_s")),
+      ((1000, {"file": "qz.properties", "props": {"org.quartz.scheduler.idleWaitTime": "1000"}}), 30, (45000, None), 75))
+
+_RL = dict(_XJ_JAVA, **{"com/example/x/App.java": "package com.example.x;\nimport org.springframework.context.annotation.AnnotationConfigApplicationContext;\n"
+                      "public class App { public static void main(String[] a) throws Exception { AnnotationConfigApplicationContext ctx = new AnnotationConfigApplicationContext();"
+                      " ctx.register(Cfg.class); System.out.println(\"config classes registered\"); ctx.refresh(); System.out.println(\"context fully refreshed now\"); Thread.currentThread().join(); } }"})
+_RL2 = dict(_XJ_JAVA, **{"com/example/x/App.java": "package com.example.x;\nimport org.springframework.context.annotation.AnnotationConfigApplicationContext;\n"
+                       "public class App { public static void main(String[] a) throws Exception { Thread t = new Thread(() -> {}); t.start(); System.out.println(\"helper thread launched\");"
+                       " new AnnotationConfigApplicationContext(Cfg.class); System.out.println(\"tick scheduler context up\"); Thread.currentThread().join(); } }"})
+check("REQ-520b: F3 log_literal is the first literal after the last context creation/refresh/start (not before refresh)",
+      [(_qa(_qapp(x, _XJ_PROPS), "s1/tick.tickJob", "spring").get("readiness") or {}).get("value") for x in (_RL, _RL2)],
+      ["context fully refreshed now", "tick scheduler context up"])
+
+_f1c = _copy_fx(_JQ)
+_f1c_job = _f1c / "src/main/java/com/example/jq/LedgerJob.java"
+_f1c_job.write_text(_f1c_job.read_text(encoding="utf-8").replace("try (Connection errorConnection = LedgerDb.connect();",
+                    "try (Connection errorConnection = java.sql.DriverManager.getConnection(\"jdbc:mysql://prod-db:3306/live\");"), encoding="utf-8")
+_f1c_e = _qa(_f1c, "ledgerSched/jdbc.ledgerJob", "plain")
+check("REQ-540c: F5 job reads overridable DB keys but also opens a JDBC literal → jdbc_url_hardcoded:",
+      ("prod-db" in _f1c_job.read_text(encoding="utf-8"), "org.quartz.dataSource.main.URL" in _ov(_f1c_e), _has_reason(_f1c_e, "jdbc_url_hardcoded: business code opens")), (True, True, True))
+_PFBP = dict(_PFB, **{"com/example/x/Cfg.java": _PFB["com/example/x/Cfg.java"].replace(
+    "p.setProperty(\"org.quartz.scheduler.idleWaitTime\", \"45000\");", "p.setProperty(\"org.quartz.jobStore.tablePrefix\", \"APP_\");")})
+_pfbp_props = dict(_XJ_PROPS, **{"qz.properties": "org.quartz.jobStore.tablePrefix=QRTZ_\n"})
+check("REQ-511c: PropertiesFactoryBean precedence — file tablePrefix wins unless localOverride",
+      [_qsub(_qa(_qapp(x, _pfbp_props), "s1/tick.tickJob", "spring"), "table_prefix")[0]
+       for x in (_PFBP, dict(_PFBP, **{"com/example/x/Cfg.java": _PFBP["com/example/x/Cfg.java"].replace("f.setProperties(p);", "f.setProperties(p); f.setLocalOverride(true);")}))],
+      ["QRTZ_", "APP_"])
+_SPC_MAIN = ("package com.example.p;\nimport org.quartz.*; import org.quartz.impl.StdSchedulerFactory;\npublic class Main {\n    public static void main(String[] args) throws Exception {\n"
+             "        Scheduler s = new StdSchedulerFactory().getScheduler();\n"
+             "        s.scheduleJob(JobBuilder.newJob(AJob.class).withIdentity(\"aJob\", \"p\").build(), TriggerBuilder.newTrigger().withIdentity(\"aT\", \"p\").withSchedule(CronScheduleBuilder.cronSchedule(System.getProperty(\"a.cron\", \"0 0 3 * * ?\"))).build());\n"
+             "        s.scheduleJob(JobBuilder.newJob(BJob.class).withIdentity(\"bJob\", \"p\").build(), TriggerBuilder.newTrigger().withIdentity(\"bT\", \"p\").withSchedule(CronScheduleBuilder.cronSchedule(\"0 0 4 * * ?\")).build());\n"
+             "        s.start();\n        System.out.println(\"plain quartz scheduler started\");\n    }\n}")
+_spc_root = _qapp(dict(_PS_JOBS, **{"com/example/p/Main.java": _SPC_MAIN}), build=_PLAIN_POM)
+_spc_a, _spc_b = _qa(_spc_root, "DefaultQuartzScheduler/p.aJob", "plain"), _qa(_spc_root, "DefaultQuartzScheduler/p.bJob", "plain")
+check("REQ-521: cron override from system property only → trigger_unavailable: (target) / agent pause (cohabitant) — cron cannot travel via -D",
+      (_qsub(_spc_a, "cron_property"), _has_reason(_spc_a, "trigger_unavailable: cron override needs a classpath properties source"), "a.cron" in _ov(_spc_a),
+       [(c["name"], c.get("via")) for c in _spc_b.get("cohabitants") or []], "a.cron" in _ov(_spc_b)),
+      (("a.cron",), True, False, [("DefaultQuartzScheduler/p.aJob", "agent")], False))
+_DUP = dict(_XJ_JOB, **{
+    "com/example/x/Cfg.java": "package com.example.x;\nimport org.springframework.context.annotation.*; import org.springframework.scheduling.quartz.*;\n@Configuration public class Cfg {\n"
+    "  @Bean public JobDetailFactoryBean d1() { JobDetailFactoryBean d = new JobDetailFactoryBean(); d.setJobClass(TickJob.class); d.setGroup(\"g\"); d.setName(\"j\"); d.setDurability(true); return d; }\n"
+    "  @Bean public JobDetailFactoryBean d2() { JobDetailFactoryBean d = new JobDetailFactoryBean(); d.setJobClass(TickJob.class); d.setGroup(\"g\"); d.setName(\"j\"); d.setDurability(true); return d; }\n"
+    "  @Bean public SchedulerFactoryBean one() { SchedulerFactoryBean s = new SchedulerFactoryBean(); s.setSchedulerName(\"same\"); s.setJobDetails(d1().getObject()); return s; }\n"
+    "  @Bean public SchedulerFactoryBean two() { SchedulerFactoryBean s = new SchedulerFactoryBean(); s.setSchedulerName(\"same\"); s.setJobDetails(d2().getObject()); return s; }\n}",
+    "com/example/x/App.java": _XJ_JAVA["com/example/x/App.java"]})
+_dup = _qrows(_qapp(_DUP), "spring")
+check("REQ-511d: duplicate (SCHED_NAME, JobKey) across RAM schedulers → quartz_sched_ambiguous: on every row",
+      (sorted(_dup), [_has_reason(r, "quartz_sched_ambiguous:") for r in _dup.get("same/g.j") or []]), (["same/g.j"], [True, True]))
+
 
 
 # ─── 4b Task 9: Timer·Executor·TaskScheduler 탐지 F7·F8 (spec §5.3·§6.3·§7.1·§9.1, REQ-514·515·541b·542·505a·594a) ───

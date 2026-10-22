@@ -359,17 +359,17 @@ class _Beans:
         return _resource_spec(calls[-1][0][0], calls[-1][1]) if calls and calls[-1][0] else None
 
     def quartz_properties(self, bean: dict):
-        """setQuartzProperties → ({키: 값}, 파일|None, [동적 키/사유])."""
+        """setQuartzProperties → ({리터럴 키: 값}, 파일|None, [동적 키/사유], localOverride). 파일은 PropertiesFactoryBean 의 setLocation."""
         if bean["xml"] is not None:
             p = bean["props"].get("quartzProperties")
             if not p:
-                return {}, None, []
+                return {}, None, [], False
             if "props" in p:
-                return dict(p["props"]), None, []
-            return {}, None, ["quartzProperties %s" % ",".join(p.get("refs") or ["?"])]
+                return dict(p["props"]), None, [], False
+            return {}, None, ["quartzProperties %s" % ",".join(p.get("refs") or ["?"])], False
         calls = self.calls(bean, "setQuartzProperties")
         if not calls or not calls[-1][0]:
-            return {}, None, []
+            return {}, None, [], False
         text, ctx = _follow(calls[-1][0][0], calls[-1][1])
         target = self.ref(text, ctx)
         tb = self.by_name.get(target) if target else None
@@ -377,11 +377,12 @@ class _Beans:
             body, var = tb["m"]["body"], r"\w+"
             cpr = re.search(r"\.\s*setLocations?\s*\(\s*" + _CPR.pattern, body)
             values, dyn = self._set_props(body, var, tb["cls"], tb["m"])
-            return values, (cpr.group(1).lstrip("/") if cpr else None), dyn
+            local_override = bool(re.search(r"\.\s*setLocalOverride\s*\(\s*true\s*\)", body))
+            return values, (cpr.group(1).lstrip("/") if cpr else None), dyn, local_override
         if re.fullmatch(r"\w+", text):
             values, dyn = self._set_props((ctx.get("m") or {}).get("body") or "", re.escape(text), ctx["cls"], ctx.get("m"))
-            return values, None, dyn
-        return {}, None, ["quartzProperties %s" % text]
+            return values, None, dyn, False
+        return {}, None, ["quartzProperties %s" % text], False
 
     @staticmethod
     def _set_props(body: str, var: str, cls, m):
@@ -414,12 +415,21 @@ def _f3_schedulers(app) -> list:
                 reasons.append("config_source_dynamic: file system config %s" % cfg_spec["file"])
             else:
                 reasons.append("config_source_dynamic: Quartz configLocation not static (%s)" % cfg_spec["dynamic"])
-        qprops, qfile, qdyn = beans.quartz_properties(sfb)
+        qlit, qfile, qdyn, q_local = beans.quartz_properties(sfb)
+        # Spring 병합: configLocation 파일 < quartzProperties. PropertiesFactoryBean 은 파일이 로컬 값을 이긴다(localOverride=true 면 반대).
+        key_files = {k: config_file for k in (cfg_values or {})} if config_file else {}
         if qfile:
             path = app.res / qfile
             file_values = config_sources.read_properties(path) if path.is_file() else {}
-            qprops = dict(file_values, **qprops)
+            qprops = dict(file_values, **qlit) if q_local else dict(qlit, **file_values)
+            file_keys = (set(file_values) - set(qlit)) if q_local else set(file_values)
+            key_files.update({k: qfile for k in file_keys})
             config_file = config_file or qfile
+        else:
+            qprops, file_keys = dict(qlit), set()
+        literal_keys = set(qprops) - file_keys
+        for k in literal_keys:
+            key_files.pop(k, None)
         for key in qdyn:
             reasons.append("config_source_dynamic: Quartz property %s not static" % key)
         has_ds = beans.has(sfb, "setDataSource")
@@ -455,7 +465,7 @@ def _f3_schedulers(app) -> list:
                 jobs.append(jd)
         sched = {"form": "F3", "bean": sfb["name"], "merged": merged, "sched_name": None if dynamic_expr else merged["sched_name"],
                  "sched_name_source": None if dynamic_expr else merged["sched_name_source"], "dynamic_name": dynamic_expr,
-                 "config_file": config_file, "config_values": dict(cfg_values or {}, **(qprops if qfile else {})) if config_file else {},
+                 "config_file": config_file, "config_values": dict(cfg_values or {}, **qprops), "key_files": key_files, "literal_keys": literal_keys,
                  "quartz_props": qprops, "has_ds": has_ds, "ds_ref": ds_refs[0] if ds_refs else None, "reasons": reasons, "warnings": warnings,
                  "source_file": sfb["source_file"], "config_class": sfb["cls"].fqn if sfb["cls"] is not None else None, "xml": sfb["xml"],
                  "site": None, "jobs": []}
@@ -599,6 +609,7 @@ def _f5_schedulers(app) -> list:
                     reasons.append("config_source_dynamic: system property org.quartz.properties set in code")
                 sched = {"form": "F5", "bean": var, "merged": merged, "sched_name": merged["sched_name"], "sched_name_source": merged["sched_name_source"],
                          "dynamic_name": None, "config_file": rel, "config_values": config_sources.read_properties(app.res / rel) if rel else {},
+                         "key_files": {k: rel for k in (config_sources.read_properties(app.res / rel) if rel else {})}, "literal_keys": set(),
                          "quartz_props": {}, "has_ds": False, "ds_ref": None, "reasons": reasons, "warnings": [], "source_file": str(cls.path),
                          "config_class": None, "xml": None, "site": {"class": cls.fqn, "method": m["name"]}, "jobs": []}
                 calls = list(re.finditer(r"(?<![\w.])%s\s*\.\s*(scheduleJob|addJob|start)\s*\(" % re.escape(var), masked))
@@ -687,6 +698,12 @@ class _App:
                 j["entry_name"] = "%s/%s" % (j["display"], j["job_key"])
                 self.jobs.append(j)
         self._ambiguity()
+        counts = {}
+        for j in self.jobs:
+            counts[j["entry_name"]] = counts.get(j["entry_name"], 0) + 1
+        for j in self.jobs:
+            if counts[j["entry_name"]] > 1 and not any(r.startswith("quartz_sched_ambiguous:") for r in j["reasons"]):
+                j["reasons"].append("quartz_sched_ambiguous: %d schedulers resolve to entry %s (same SCHED_NAME and JobKey)" % (counts[j["entry_name"]], j["entry_name"]))
 
     def _ds_identity(self, sched):
         if sched["merged"]["job_store"] != "jdbc":
@@ -778,18 +795,28 @@ def _source(app, key: str, origins, sched):
     info = config_sources.resolve(app.index, key, origins)
     if info is not None:
         return info["source"]
-    if key in (sched.get("config_values") or {}):
-        return {"kind": "classpath_file", "file": sched["config_file"]}
+    rel = (sched.get("key_files") or {}).get(key)
+    if rel:
+        return {"kind": "classpath_file", "file": rel}
     return None
 
 
-def _override(app, key: str, role: str, origins, sched):
+CRON_NEEDS_FILE = "cron_needs_classpath_file"
+
+
+def _override(app, key: str, role: str, origins, sched, cron: bool = False):
+    """{key, source, via, role[, via_reason]} 또는 None(출처 없음). cron=True(크론 값 — 공백이 있어 JAVA_TOOL_OPTIONS -D 로 못 보낸다,
+    Task 12 Ruling): classpath 파일 출처면 overlay_file(via_reason cron_value), 시스템 프로퍼티·env 뿐이면 via None + via_reason cron_needs_classpath_file."""
     src = _source(app, key, origins, sched)
     if src is None:
         return None
     o = {"key": key, "source": src, "via": app.adapter.override_via(src), "role": role}
     if src.get("file") and src["file"] in app.local_files:          # spec §8.3: local override 파일의 키는 -D 가 진다 → overlay
         o["via"], o["via_reason"] = "overlay_file", "local_override"
+    elif cron and src.get("file"):
+        o["via"], o["via_reason"] = "overlay_file", "cron_value"
+    elif cron:
+        o["via"], o["via_reason"] = None, CRON_NEEDS_FILE
     return o
 
 
@@ -823,22 +850,32 @@ def _ds_bean_component(app, name: str, label: str):
     return _keys_component(keys, bool(_JDBC_LIT.search(m["body"])), label, name)
 
 
-def _business_component(app, job, texts, closure_classes, closure_xmls):
-    """업무 코드가 쓰는 DataSource — F3: 컨텍스트의 DataSource 빈(하나, 또는 이름 dataSource·@Primary), F5: Job 코드가 읽는 DB 키."""
+def _business_components(app, job, texts, closure_classes, closure_xmls) -> dict:
+    """업무 쓰기 DataSource 컴포넌트들 {이름: 컴포넌트} (spec §5.1 "모든 쓰기 컴포넌트", fail closed).
+    F3: 컨텍스트 폐포의 DataSource 빈 전부 — 하나는 business(하나뿐·@Primary·이름 dataSource 순), 나머지는 ds:<빈>. 어느 것이 업무 쓰기에
+    쓰이는지 정적으로 가르지 않으므로 하나라도 재정의할 수 없으면 막힌다. F5: Job 코드가 읽는 DB 키 + Job 코드의 JDBC URL 리터럴
+    (리터럴 연결이 있으면 키가 재정의돼도 업무가 실제 DB 로 간다 → literal_conn)."""
     if job["sched"]["form"] == "F3":
         cands = [b for b in app.beans.of_kind("ds")
                  if (b["cls"] is not None and (not closure_classes or b["cls"].fqn in closure_classes)) or (b["xml"] is not None and (not closure_xmls or b["xml"] in closure_xmls))]
-        pick = cands[0] if len(cands) == 1 else (next((b for b in cands if b["name"] == "dataSource"), None)
-                                                 or next((b for b in cands if b["m"] is not None and any(_PRIMARY.match(a) for a in b["m"]["annotations"])), None))
-        if pick is None:
-            if cands:
-                LAST_WARNINGS.append("DataSource 빈 %d개 중 업무 DataSource 를 정하지 못함: %s" % (len(cands), ", ".join(b["name"] for b in cands)))
-            return None
-        return _ds_bean_component(app, pick["name"], "business")
+        pick = cands[0] if len(cands) == 1 else (next((b for b in cands if b["m"] is not None and any(_PRIMARY.match(a) for a in b["m"]["annotations"])), None)
+                                                 or next((b for b in cands if b["name"] == "dataSource"), None))
+        out = {}
+        if pick is not None:
+            out["business"] = _ds_bean_component(app, pick["name"], "business")
+        elif cands:
+            LAST_WARNINGS.append("DataSource 빈 %d개 중 업무 DataSource 를 정하지 못함: %s — 모두 쓰기 컴포넌트로 본다" % (len(cands), ", ".join(b["name"] for b in cands)))
+        for b in cands:
+            if b is not pick:
+                out["ds:" + b["name"]] = _ds_bean_component(app, b["name"], "datasource " + b["name"])
+        return out
     keys = [k for k in config_sources.keys_used([t for _c, t in texts]) if config_sources.role_of(k) in _DB_ROLES]
-    if not keys:
-        return None
-    return _keys_component(keys, any(_JDBC_LIT.search(t or "") for _c, t in texts), "business")
+    literal = any(_JDBC_LIT.search(config_sources._strip_defaults(t or "")) for _c, t in texts)
+    if not keys and not literal:
+        return {}
+    comp = _keys_component(keys, literal, "business")
+    comp["literal_conn"] = literal
+    return {"business": comp}
 
 
 def _scheduler_component(app, sched):
@@ -852,7 +889,7 @@ def _scheduler_component(app, sched):
     if not ds:
         return {"url_key": None, "user_key": None, "password_key": None, "literal_url": False, "label": "scheduler"}
     comp = _keys_component([ds["url_key"], ds["user_key"], ds["password_key"]], False, "scheduler")
-    if ds["url_key"] not in (sched.get("config_values") or {}):        # quartzProperties 리터럴(파일 아님) → 재정의 수단 없음
+    if ds["url_key"] not in (sched.get("key_files") or {}):          # quartzProperties 리터럴(파일 아님, 또는 파일 키를 덮음) → 재정의 수단 없음
         comp["literal_url"] = bool((ds.get("url") or "").startswith("jdbc:"))
     return comp
 
@@ -882,7 +919,8 @@ def _readiness_literal(app, job, main_body: str):
     """spec §7.1 ⑤: 스케줄러를 시작하거나 작업을 등록하는 호출 뒤 main 의 출력 리터럴(8자 이상, 자리표시자 앞까지)."""
     masked = _ds._mask(main_body or "")
     if job["sched"]["form"] == "F3":
-        anchors = [m.end() for m in _CTX_NEW.finditer(masked)] + [m.end() for m in re.finditer(r"\.\s*(?:refresh|start)\s*\(", masked)]
+        anchors = [m.end() for m in _CTX_NEW.finditer(masked) if masked[m.end():].lstrip()[:1] != ")"]          # 인자 없는 생성자는 refresh 하지 않는다
+        anchors += [m.end() for m in re.finditer(r"\.\s*(?:refresh|start)\s*\(", masked)]
     else:
         site = job["sched"]["site"] or {}
         anchors = [m.end() for m in re.finditer(r"\.\s*(?:start|scheduleJob)\s*\(", masked)]
@@ -890,7 +928,7 @@ def _readiness_literal(app, job, main_body: str):
             anchors += [m.end() for m in re.finditer(r"(?<![\w.])%s\s*\(" % re.escape(site["method"]), masked)]
     if not anchors:
         return None
-    pos = min(anchors) if job["sched"]["form"] == "F3" else max(anchors)
+    pos = max(anchors)
     for m in _PRINT.finditer(main_body, pos):
         lit = readiness.literal_prefix(m.group(1))
         if lit:
@@ -911,6 +949,19 @@ def _fires_soon(job, window_s: int) -> bool:
         return cron_eval.fires_within(t["cron"], _now(), window_s, dialect="quartz")
     except cron_eval.CronUnsupported:
         return True
+
+
+def _idle_wait(sched):
+    """(overlay|None, idle_wait_ms) — 값이 설정 파일에서 오거나(파일 키가 이긴다) 키가 없고 설정 파일이 로드되면 overlay 로 1000ms,
+    리터럴(quartzProperties)이면 그 값, 아무 데도 없으면 Quartz 기본 30000ms (plan Task 2 "Quartz JDBC 폴링 지연")."""
+    rel = (sched.get("key_files") or {}).get(IDLE_WAIT_KEY)
+    if IDLE_WAIT_KEY in (sched.get("literal_keys") or set()):
+        raw = str((sched.get("config_values") or {}).get(IDLE_WAIT_KEY) or "").strip()
+        return None, int(raw) if raw.isdigit() else IDLE_WAIT_DEFAULT_MS
+    target = rel or sched.get("config_file")
+    if target:
+        return {"file": target, "props": {IDLE_WAIT_KEY: str(IDLE_WAIT_OVERLAY_MS)}}, IDLE_WAIT_OVERLAY_MS
+    return None, IDLE_WAIT_DEFAULT_MS
 
 
 def _form(job) -> str:
@@ -949,13 +1000,16 @@ def _build(app, job) -> dict:
     eff, urls, texts = _effects(app, job)
     target, others = _dr._target(eff, urls, _dr._url_call(texts)) if texts else (None, [])
     # ── DB 컴포넌트 ──
-    business = _business_component(app, job, texts, closure_classes, closure_xmls)
+    comps = _business_components(app, job, texts, closure_classes, closure_xmls)
     scheduler = _scheduler_component(app, sched)
-    comps = {}
-    if business is not None:
-        comps["business"] = business
-    if scheduler is not None and not _same_component(scheduler, business):
-        comps["scheduler"] = scheduler
+    if scheduler is not None:
+        same = [k for k, c in comps.items() if _same_component(scheduler, c)]
+        if not same:
+            comps["scheduler"] = scheduler
+        elif same[0].startswith("ds:"):                                   # JobStore 에 연결된 DataSource 빈은 scheduler 컴포넌트로 부른다
+            comp = comps.pop(same[0])
+            comp["label"] = "scheduler"
+            comps["scheduler"] = comp
     roles = {}
     for comp in comps.values():
         for slot, role in (("url_key", "db_url"), ("user_key", "db_user"), ("password_key", "db_password")):
@@ -976,7 +1030,7 @@ def _build(app, job) -> dict:
              "effects": _dr._effects_json(o_eff, o_urls), "blocked_by": None,
              "quartz": {"sched_name": other["sched"]["sched_name"], "job_key": other["job_key"]}, "_unknown": o_eff["db_calls"] and not o_eff["order"] and not o_urls}
         o_key = _schedule_key(other)
-        o_ov = _override(app, o_key, "cohabitant_schedule", origins, other["sched"]) if o_key and o_key != own_key and other["trigger"].get("cron_property") else None
+        o_ov = _override(app, o_key, "cohabitant_schedule", origins, other["sched"], cron=True) if o_key and o_key != own_key and other["trigger"].get("cron_property") else None
         if other["trigger"] is None:
             pass                                                             # 트리거 없음 — 발화하지 않는다
         elif o_ov is not None and o_ov["via"] is not None:
@@ -991,10 +1045,13 @@ def _build(app, job) -> dict:
     # ── 재정의 목록 ──
     overrides, missing = [], []
     for key in sorted(roles):
+        cron = roles[key] == "cohabitant_schedule" or (roles[key] == "schedule" and (trig or {}).get("cron_property") == key)
         o = _override(app, key, roles[key], origins, sched if roles[key] != "cohabitant_schedule" else
-                      next((x["sched"] for x in app.jobs if _schedule_key(x) == key), sched))
+                      next((x["sched"] for x in app.jobs if _schedule_key(x) == key), sched), cron=cron)
         if o is None:
             missing.append(key)
+        elif o.get("via_reason") == CRON_NEEDS_FILE:
+            reasons.append("trigger_unavailable: cron override needs a classpath properties source (%s comes from %s)" % (key, o["source"].get("kind")))
         else:
             overrides.append(o)
     by_key = {o["key"]: o for o in overrides}
@@ -1003,7 +1060,9 @@ def _build(app, job) -> dict:
     for comp in comps.values():
         ov = by_key.get(comp.get("url_key") or "")
         comp["via"] = ov["via"] if ov else None
-        if ov is None or ov["via"] is None:
+        if comp.get("literal_conn"):
+            reasons.append("jdbc_url_hardcoded: %s code opens a JDBC URL literal (job %s)" % (comp["label"], job["job_key"]))
+        elif ov is None or ov["via"] is None:
             if comp.get("literal_url"):
                 reasons.append("jdbc_url_hardcoded: %s datasource URL is hardcoded%s" % (comp["label"], (" (bean %s)" % comp["bean"]) if comp.get("bean") else ""))
             else:
@@ -1029,9 +1088,8 @@ def _build(app, job) -> dict:
                "paths": paths, "property_path": "supported" if overridable else "unsupported", "unsupported_reason": None, "alternatives": [],
                "extra_await_seconds": 0, "overrides": list(dict.fromkeys(trigger_overrides))}
     # ── Quartz 블록 ──
-    overlay = {"file": sched["config_file"], "props": {IDLE_WAIT_KEY: str(IDLE_WAIT_OVERLAY_MS)}} if jdbc and sched["config_file"] else None
-    idle_ms = (IDLE_WAIT_OVERLAY_MS if overlay else IDLE_WAIT_DEFAULT_MS) if jdbc else None
-    window_s = WINDOW_S if not jdbc or overlay else max(WINDOW_S, IDLE_WAIT_DEFAULT_MS // 1000 + 30)
+    overlay, idle_ms = _idle_wait(sched) if jdbc else (None, None)
+    window_s = WINDOW_S if not jdbc or overlay else max(WINDOW_S, -(-idle_ms // 1000) + 30)
     quartz = {"sched_name": sched["sched_name"], "sched_name_source": sched["sched_name_source"], "job_key": job["job_key"], "job_class": job["job_class"],
               "job_class_kind": class_kind, "trigger_key": (trig or {}).get("key"), "trigger_type": (trig or {}).get("type"),
               "cron": (trig or {}).get("cron"), "cron_property": (trig or {}).get("cron_property"), "start_delay": (trig or {}).get("start_delay"),
