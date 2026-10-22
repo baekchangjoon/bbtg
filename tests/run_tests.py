@@ -1542,18 +1542,60 @@ def _chk_q_env(runtime):      # REQ-526a, 526d, 540a
     return check
 
 
+def _plan_ids_check(want_ids, extra=None):
+    """plan-tests(4b) 출력: 케이스 id 목록(순서 포함)이 같고 extra(test_cases·by_id) 가 추가 위반을 돌려주지 않아야 한다 (spec §8.4·§8.6·§11.1)."""
+    def check(output, fixture):
+        d = _extract_json(output) or {}
+        cases = d.get("test_cases") or []
+        ids = [c.get("id") for c in cases]
+        errs = [] if ids == list(want_ids) else ["case ids: %s (want %s) note=%s" % (ids, list(want_ids), d.get("note"))]
+        by_id = {c.get("id"): c.get("expected") or {} for c in cases}
+        for cid in want_ids:
+            exp = by_id.get(cid) or {}
+            miss = [k for k in ("trigger_path", "min_effects", "window_s", "override_args") if k not in exp]
+            if exp.get("trigger_path") == "agent" and "agent_period_ms" not in exp:
+                miss.append("agent_period_ms")
+            if miss:
+                errs.append("%s expected lacks %s" % (cid, miss))
+        return errs + (extra(by_id) if extra and not errs else [])
+    return check
+
+
+def _plan_case(case_id, stem, want_ids, extra=None):
+    return {"id": case_id, "cmd": lambda s, p, f: _SP(s, "plan-tests") + ["--entry-kind", "scheduled", "--batch-map", str(p / ".bbtg/artifacts/batch-map" / (stem + ".json")),
+                                                                          "--output", str(p / ".bbtg/artifacts/test-plan")],
+            "check": _plan_ids_check(want_ids, extra)}
+
+
+def _want(by_id, cid, **kv):
+    exp = by_id.get(cid) or {}
+    return ["%s.%s=%r (want %r)" % (cid, k, exp.get(k), v) for k, v in kv.items() if exp.get(k) != v]
+
+
+_SQ_PLAN_CASES = [   # REQ-505b·531a·531c·531e·536a (plan Task 10)
+    _plan_case("plan-tests(sqp-settle)", "settle-settle-job-settle-scheduler", ["quartzProperty_settleJob", "jobFailure_settleJob"],
+               lambda b: _want(b, "quartzProperty_settleJob", trigger_path="property", assert_fired_within=True)
+               + ([] if any("${FIRE_CRON_QUARTZ}" in a for a in (b.get("quartzProperty_settleJob") or {}).get("override_args") or []) else ["no ${FIRE_CRON_QUARTZ} override"])
+               + _want(b, "jobFailure_settleJob", input_table="settle_input", error_table="settle_error", target_unchanged="settle_result",
+                       external_calls={"partner.base-url": 0})),
+    _plan_case("plan-tests(sqp-archive)", "archive-archive-job-archive-sched", ["quartzNudge_archiveJob", "sharedStoreIsolation_archiveJob"],
+               lambda b: _want(b, "quartzNudge_archiveJob", trigger_path="jdbc_nudge", sched_name="archiveSched", trigger_key="archive.archiveTrigger")),
+    _plan_case("plan-tests(sqp-shared)", "report-daily-report-sched-a", ["quartzNudge_dailyReport", "sharedStoreIsolation_dailyReport"],
+               lambda b: _want(b, "sharedStoreIsolation_dailyReport", sched_name="schedA", peer_schedulers=["archiveSched", "schedB"])
+               + ([] if "report_b" in ((b.get("sharedStoreIsolation_dailyReport") or {}).get("peer_effect_zero") or []) else ["peer_effect_zero lacks report_b"])),
+]
 SQP_PRE_CASES = [
     {"id": "inspect-batch(sqp-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"),
      "check": lambda o, f: _chk_q_list(o, f, "spring", "F3", _SQ_TRIGGER_KIND)},
-    {"id": "inspect-batch(sqp-settle)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_SETTLE, "--no-save"), "check": _chk_sqp_settle},
-    {"id": "inspect-batch(sqp-archive)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_ARCHIVE, "--no-save"), "check": _chk_sqp_archive},
+    {"id": "inspect-batch(sqp-settle)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_SETTLE), "check": _chk_sqp_settle},   # 저장 — plan-tests 가 읽는다,
+    {"id": "inspect-batch(sqp-archive)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_ARCHIVE), "check": _chk_sqp_archive},   # 저장 — plan-tests 가 읽는다,
     {"id": "inspect-batch(sqp-purge)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_PURGE, "--no-save"), "check": _chk_sqp_purge},
-    {"id": "inspect-batch(sqp-schedA)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_SCHED_A, "--no-save"),
+    {"id": "inspect-batch(sqp-schedA)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_SCHED_A),   # 저장 — plan-tests 가 읽는다
      "check": _chk_sqp_sched("schedA", "report-daily-report-sched-a", "report_a")},
     {"id": "inspect-batch(sqp-schedB)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_SCHED_B, "--no-save"),
      "check": _chk_sqp_sched("schedB", "report-daily-report-sched-b", "report_b")},
     {"id": "prepare-test-env(sqp)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_q_env("spring")},
-]
+] + _SQ_PLAN_CASES
 FIXTURES["spring-quartz-plain"] = {
     "build_system": "maven", "framework": "spring-framework + quartz (F3)", "orm": "jdbc", "src_root": "src/main/java",
     "base_package": "com.example.sq", "skills": [], "pre_cases": SQP_PRE_CASES, "extra_cases": [],
@@ -1562,8 +1604,10 @@ JQ_PRE_CASES = [
     {"id": "inspect-batch(jq-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"),
      "check": lambda o, f: _chk_q_list(o, f, "plain", "F5", {_JQ_HB: "quartz.ram", _JQ_LEDGER: "quartz.jdbc"})},
     {"id": "inspect-batch(jq-heartbeat)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _JQ_HB, "--no-save"), "check": _chk_jq_heartbeat},
-    {"id": "inspect-batch(jq-ledger)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _JQ_LEDGER, "--no-save"), "check": _chk_jq_ledger},
+    {"id": "inspect-batch(jq-ledger)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _JQ_LEDGER), "check": _chk_jq_ledger},   # 저장 — plan-tests 가 읽는다,
     {"id": "prepare-test-env(jq)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_q_env("plain")},
+    _plan_case("plan-tests(jq-ledger)", "jdbc-ledger-job-ledger-sched", ["quartzNudge_ledgerJob", "jobFailure_ledgerJob"],     # REQ-531a·536a (F5)
+               lambda b: _want(b, "quartzNudge_ledgerJob", sched_name="ledgerSched") + _want(b, "jobFailure_ledgerJob", error_table="ledger_error")),
 ]
 FIXTURES["java-quartz"] = {
     "build_system": "maven", "framework": "plain java + quartz (F5)", "orm": "jdbc", "src_root": "src/main/java",
@@ -1814,13 +1858,25 @@ JX_PRE_CASES = [
     {"id": "inspect-batch(jx-main2)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[2], "--no-save"), "check": _chk_jx_main2},
     {"id": "inspect-batch(jx-main3)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[3]), "check": _chk_jx_main3},   # 저장 — dependency-map·derive-test-data 가 읽는다
     {"id": "inspect-batch(jx-main4)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[4], "--no-save"), "check": _chk_jx_main4},
-    {"id": "inspect-batch(jx-main5)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[5], "--no-save"), "check": _chk_jx_main5},
-    {"id": "inspect-batch(jx-main6)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[6], "--no-save"), "check": _chk_jx_main6},
+    {"id": "inspect-batch(jx-main5)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[5]), "check": _chk_jx_main5},   # 저장 — plan-tests 가 읽는다,
+    {"id": "inspect-batch(jx-main6)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[6]), "check": _chk_jx_main6},   # 저장 — plan-tests 가 읽는다,
     {"id": "inspect-batch(jx-main7)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[7], "--no-save"), "check": _chk_jx_main7},
     {"id": "inspect-batch(jx-ignore)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_IGNORE, "--no-save"), "check": _chk_jx_ignore},
     {"id": "dependency-map(jx-main3)", "cmd": lambda s, p, f: _SP(s, "dependency-map") + ["--entry-kind", "scheduled", "--batch-map", str(p / f["batch_map"]), "--src-root", str(p / "src/main/java")], "check": _chk_jx_depmap},
     {"id": "derive-test-data(jx-main3)", "cmd": lambda s, p, f: _SP(s, "derive-test-data") + ["--entry", "executor " + _JX_MAIN[3], "--project-root", str(p), "--format", "json"], "check": _chk_jx_derive},
     {"id": "prepare-test-env(jx)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_jx_env},
+    # REQ-505b·533a·536b·536c (plan Task 10): 같은 main 의 사이트별 계획 — @3 은 기본 주기를 몰라 periodShrink 없음(4a E-3)
+    _plan_case("plan-tests(jx-main3)", "main-main-3", ["executorProperty_export"],
+               lambda b: _want(b, "executorProperty_export", trigger_path="property")
+               + ([] if "--export.initial.ms=0" in (b.get("executorProperty_export") or {}).get("override_args", []) else ["no --export.initial.ms=0"])),
+    _plan_case("plan-tests(jx-main5)", "main-main-5", ["executorAgent_runFailTask", "failureStops_runFailTask", "failureControl_runFailTask"],
+               lambda b: _want(b, "failureStops_runFailTask", agent_period_ms=2000, marker_table="fail_marker", attempt_table="fail_attempt", marker_present=True)
+               + _want(b, "failureControl_runFailTask", marker_present=False, min_effects=2)
+               + ([] if "--bbtg.agent.period-ms=2000" in (b.get("failureStops_runFailTask") or {}).get("override_args", []) else ["no period token"])),
+    _plan_case("plan-tests(jx-main6)", "main-main-6", ["executorAgent_run", "timerSiblingStopsOnFailure_run", "timerSiblingControl_run"],
+               lambda b: _want(b, "timerSiblingStopsOnFailure_run", sibling=_JX_MAIN[7], sibling_effect="timer_b_log", sibling_increase=0)
+               + ([] if "--bbtg.agent.fire=timer:Main#main:%d" % _JX_MAIN_LINES[7] in (b.get("timerSiblingControl_run") or {}).get("override_args", [])
+                  else ["no --bbtg.agent.fire=<@7 site> token"])),
 ]
 FIXTURES["java-executor"] = {
     "build_system": "maven", "framework": "plain java (F8 executor/timer)", "orm": "jdbc", "src_root": "src/main/java",

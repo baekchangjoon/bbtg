@@ -34,6 +34,7 @@ sys.path.insert(0, str(SKILL_DIR))
 sys.path.insert(0, str(SKILL_DIR.parent))
 from ddl_parser import discover_ddl_paths, load_ddl_files  # noqa: E402
 from common_lib.entry_point import dbjob_file_stem, listener_file_stem, quartz_file_stem, scheduled_file_stem  # noqa: E402  (inspect-batch 와 같은 file_stem 단일 정의)
+from common_lib.entry_point import EXECUTOR_SELECTOR_RE, QUARTZ_SCHED_SELECTOR_RE, find_batch_map  # noqa: E402  (4b 선택자 — 저장 file_stem 조회)
 
 # Default locations (can be overridden)
 DEFAULT_ARTIFACT_DIR = ".bbtg/artifacts/dependency-map"
@@ -571,22 +572,43 @@ def run_scan(directory: str, extra_args: list, save_artifact: bool = False,
     sys.exit(result.returncode)
 
 
-_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|resident|quartz|listener|dbjob)\s+(\S+)$")
+_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|resident|quartz|listener|dbjob|executor)\s+(\S+)$")
+_ENTRY_FORMS = ('"batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>" | "quartz <SCHED_NAME>/<group>.<name>" | '
+                '"listener <FQN#method>" | "dbjob <lib>:<id>" | "executor <FQN>#<method>@<k>"')
 
 
 def parse_entry_arg(entry: str) -> tuple:
     """--entry "<kind> <name>" → (kind, name). scheduled 는 FQN#method, quartz 는 group.name 형식을 검증한다."""
     m = _ENTRY_ARG_RE.match((entry or "").strip())
     if not m:
-        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>" | "listener <FQN#method>" | "dbjob <lib>:<id>"')
+        raise ValueError("--entry 형식: " + _ENTRY_FORMS)
     kind, name = m.group(1), m.group(2)
     if kind in ("scheduled", "resident", "listener") and not re.match(r"^[\w.$]+#\w+$", name):
         raise ValueError('--entry 형식: "%s <FQN#method>" (예: %s com.example.SettleScheduler#settleDaily)' % (kind, kind))
     if kind == "dbjob" and not re.match(r"^[a-z0-9_]+:[\w.:-]+$", name):
         raise ValueError('--entry 형식: "dbjob <lib>:<id>" (예: dbjob jobrunr:settle-daily)')
-    if kind == "quartz" and not re.match(r"^[\w-]+\.[\w.-]+$", name):
-        raise ValueError('--entry 형식: "quartz <group.name>" (예: quartz settle.nightly)')
+    if kind == "quartz" and not (re.match(r"^[\w-]+\.[\w.-]+$", name) or QUARTZ_SCHED_SELECTOR_RE.match(name)):
+        raise ValueError('--entry 형식: "quartz <group.name>" | "quartz <SCHED_NAME>/<group>.<name>" (예: quartz settle.nightly, quartz schedA/report.dailyReport)')
+    if kind == "executor" and not EXECUTOR_SELECTOR_RE.match(name):
+        raise ValueError('--entry 형식: "executor <FQN>#<method>@<k>" (예: executor com.example.jx.Main#main@3)')
     return kind, name
+
+
+def _stored_selector(kind: str, name: str) -> bool:
+    """4b 선택자(executor·SCHED 접두 quartz)는 파일 이름을 유도하지 않고 batch-map 저장값을 읽는다 (spec §11.1)."""
+    return kind == "executor" or (kind == "quartz" and "/" in name)
+
+
+def entry_stem(kind: str, name: str, project_root: str) -> str:
+    """산출물 file_stem. 4b 선택자는 `.bbtg/artifacts/batch-map` 의 저장 file_stem, 그 밖은 inspect-batch 와 같은 유도 규칙."""
+    if not _stored_selector(kind, name):
+        return entry_artifact_stem(kind, name)
+    found = find_batch_map(Path(project_root) / ".bbtg" / "artifacts" / "batch-map", name)
+    stem = (found[1].get("file_stem") or found[0].stem) if found else None
+    if not stem:
+        raise ValueError("batch-map 을 찾을 수 없습니다: %s %s (먼저 inspect-batch --%s \"%s\" 를 실행하세요 — 파일 이름은 batch-map 의 file_stem 을 씁니다)"
+                         % (kind, name, kind, name))
+    return stem
 
 
 def entry_artifact_stem(kind: str, name: str) -> str:
@@ -609,7 +631,7 @@ def entry_artifact_stem(kind: str, name: str) -> str:
 def resident_observe_guidance(entry: str, project_root: str) -> dict:
     """상주형(F6a) 관측 대상 테이블의 기준 데이터 규칙 (spec §5.2): 기동 직전 기준값과 비교하므로 setup 은 대상 조건을 만족하지 않는 상태로 둔다."""
     kind, name = parse_entry_arg(entry)
-    stem = entry_artifact_stem(kind, name)
+    stem = entry_stem(kind, name, project_root)
     path = Path(project_root) / ".bbtg" / "artifacts" / "batch-map" / (stem + ".json")
     target = {}
     if path.is_file():
@@ -674,7 +696,7 @@ def listener_correlation_guidance(entry: str, project_root: str) -> dict:
 def resolve_entry_artifact(entry: str, project_root: str) -> str:
     """--entry 로부터 `{project-root}/.bbtg/artifacts/dependency-map/<stem>.md` 경로를 찾는다. 없으면 ValueError."""
     kind, name = parse_entry_arg(entry)
-    path = Path(project_root) / ".bbtg" / "artifacts" / "dependency-map" / (entry_artifact_stem(kind, name) + ".md")
+    path = Path(project_root) / ".bbtg" / "artifacts" / "dependency-map" / (entry_stem(kind, name, project_root) + ".md")
     if not path.is_file():
         raise ValueError("dependency-map 산출물을 찾을 수 없습니다: %s (--dependency-map 으로 직접 지정하거나 "
                          "먼저 dependency-map 을 실행하세요)" % path)
@@ -711,7 +733,7 @@ def main():
         "--entry",
         required=False,
         help='배치/스케줄 진입점 (예: "scheduled com.example.SettleScheduler#settleDaily", "quartz settle.nightly", '
-             '"batch settlementJob", "runner PurgeRunner"). --dependency-map 미지정 시 '
+             '"batch settlementJob", "runner PurgeRunner", "executor com.example.jx.Main#main@3", "quartz schedA/report.dailyReport"). --dependency-map 미지정 시 '
              '{project-root}/.bbtg/artifacts/dependency-map/ 에서 산출물을 찾는다.',
     )
     parser.add_argument(
@@ -763,7 +785,7 @@ def main():
             entry_kind_name = parse_entry_arg(args.entry)
             if entry_kind_name[0] in ("listener", "dbjob"):
                 entry_extra = {"%s_correlation" % entry_kind_name[0]: listener_correlation_guidance(args.entry, os.path.abspath(args.project_root))}
-            if entry_kind_name[0] == "resident":
+            if entry_kind_name[0] in ("resident", "executor") or _stored_selector(*entry_kind_name):    # 4b: 상주형 관측 대상 규칙
                 entry_extra = {"resident_observe": resident_observe_guidance(args.entry, os.path.abspath(args.project_root))}
             if not args.dependency_map:
                 args.dependency_map = resolve_entry_artifact(args.entry, os.path.abspath(args.project_root))

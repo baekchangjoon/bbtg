@@ -569,6 +569,36 @@ _bq = cli.build_entry_query("batch settle", _brecs, {"blackbox": None})
 check("REQ-551a", "F2 batch 질의 → <Name>BatchBlackBoxTest 클래스명 일치 (#19)", [x["class"] for x in _bq["existing"]] == ["SettleBatchBlackBoxTest"], str(_bq["existing"]))
 
 
+# 4b REQ-505b: executor <FQN>#<method>@<k> · quartz <SCHED>/<group>.<name> — 테스트 클래스명은 batch-map 저장 pascal_name + ScheduledBlackBoxTest
+_xbmd = Path(tempfile.mkdtemp())
+(_xbmd / "main-main-3.json").write_text(json.dumps({"kind": "executor_task", "name": "com.example.jx.Main#main@3", "file_stem": "main-main-3",
+                                                     "pascal_name": "MainMain3"}), encoding="utf-8")
+(_xbmd / "custom.json").write_text(json.dumps({"kind": "executor_task", "name": "com.example.jx.Main#main@4", "file_stem": "custom",
+                                                "pascal_name": "StoredPascalName"}), encoding="utf-8")
+(_xbmd / "report-daily-report-sched-a.json").write_text(json.dumps({"kind": "quartz_job", "name": "schedA/report.dailyReport",
+                                                                    "file_stem": "report-daily-report-sched-a", "pascal_name": "ReportDailyReportSchedA"}), encoding="utf-8")
+_xrecs = [{"java_class": type("C", (), {"name": n})(), "path": n, "source": ""} for n in (
+    "MainMain3ScheduledBlackBoxTest", "MainMain30ScheduledBlackBoxTest", "MainMainScheduledBlackBoxTest", "MainMain4ScheduledBlackBoxTest",
+    "StoredPascalNameScheduledBlackBoxTest", "ReportDailyReportSchedAScheduledBlackBoxTest", "ReportDailyReportSchedBScheduledBlackBoxTest",
+    "ReportDailyReportQuartzBlackBoxTest")]
+_xq = lambda e: [x["class"] for x in cli.build_entry_query(e, _xrecs, {"blackbox": None}, batch_map_dir=_xbmd)["existing"]]
+check("REQ-505b", "selector with @k parsed — executor …@3 → MainMain3ScheduledBlackBoxTest 만", _xq("executor com.example.jx.Main#main@3") == ["MainMain3ScheduledBlackBoxTest"],
+      str(_xq("executor com.example.jx.Main#main@3")))
+check("REQ-505b", "stored pascal_name used for test class lookup (재조합 MainMain4 아님)", _xq("executor com.example.jx.Main#main@4") == ["StoredPascalNameScheduledBlackBoxTest"],
+      str(_xq("executor com.example.jx.Main#main@4")))
+check("REQ-505b", "non-Boot quartz_job — quartz <SCHED>/<group>.<name> → 저장 pascal_name(SCHED 포함)",
+      _xq("quartz schedA/report.dailyReport") == ["ReportDailyReportSchedAScheduledBlackBoxTest"], str(_xq("quartz schedA/report.dailyReport")))
+check("REQ-594a", "Boot quartz <group.name> 질의는 2차 규칙 그대로", _xq("quartz report.dailyReport") == ["ReportDailyReportQuartzBlackBoxTest"],
+      str(_xq("quartz report.dailyReport")))
+_xbad = []
+for _e in ("executor com.example.jx.Main#main", "executor com.example.jx.Main#main@9", "quartz schedZ/report.dailyReport", "quartz schedA/"):
+    try:
+        _xq(_e)
+    except ValueError:
+        _xbad.append(_e)
+check("REQ-505b", "@k 없는 선택자·batch-map 없는 선택자 → ValueError", len(_xbad) == 4, str(_xbad))
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:

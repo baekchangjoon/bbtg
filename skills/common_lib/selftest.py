@@ -329,6 +329,47 @@ with tempfile.TemporaryDirectory() as _d:
     _rep = _lbm(_p)
     check("REQ-505b: resident_loop → StartMethod(role=resident) 훅 + 루프 메서드",
           [(s.class_fqn, s.method_name, s.role) for s in _rep.start_methods], [("a.HeartbeatRunner", "run", "resident"), ("a.HeartbeatRunner", "beat", "resident")])
+# 4b REQ-505b: executor_task(F7·F8) 와 비 Boot quartz_job(F3·F5) — 저장된 file_stem·pascal_name 우선 (spec §5.4)
+with tempfile.TemporaryDirectory() as _d:
+    _xp = Path(_d) / "x.json"
+    _xmap = {"kind": "executor_task", "name": "com.example.jx.Main#main@3", "source_file": "x", "file_stem": "main-main-3", "pascal_name": "MainMain3",
+             "start_method": {"class": "com.example.jx.Other", "method": "ignored"},
+             "task": {"site": {"class": "com.example.jx.Main", "method": "main", "line": 38, "ordinal": 3},
+                      "runnable": {"class": "com.example.jx.Main", "method": "export"}}}
+    _xp.write_text(_json.dumps(_xmap), encoding="utf-8")
+    _xep = _lbm(_xp)
+    check("REQ-505b: executor_task → StartMethod(task.runnable, role=resident) + 저장 file_stem·pascal_name",
+          ([(s.class_fqn, s.method_name, s.role) for s in _xep.start_methods], _xep.file_stem(), _xep.pascal_name()),
+          ([("com.example.jx.Main", "export", "resident")], "main-main-3", "MainMain3"))
+    _xmap["task"]["runnable"] = None
+    _xp.write_text(_json.dumps(_xmap), encoding="utf-8")
+    check("REQ-505b: executor_task runnable 없음 → 사이트 메서드",
+          [(s.class_fqn, s.method_name, s.role) for s in _lbm(_xp).start_methods], [("com.example.jx.Main", "main", "resident")])
+    _qp = Path(_d) / "q.json"
+    _qp.write_text(_json.dumps({"kind": "quartz_job", "name": "schedA/report.dailyReport", "source_file": "x", "runtime": "spring", "form": "F3",
+                                "file_stem": "report-daily-report-sched-a", "pascal_name": "ReportDailyReportSchedA",
+                                "quartz": {"sched_name": "schedA", "job_key": "report.dailyReport", "job_class": "com.example.sq.ReportAJob", "job_class_kind": "Job"}}),
+                   encoding="utf-8")
+    _qep = _lbm(_qp)
+    check("REQ-505b: non-Boot quartz_job → StartMethod(job_class#execute, role=quartz) + 저장 file_stem·pascal_name (SCHED_NAME 포함)",
+          ([(s.class_fqn, s.method_name, s.role) for s in _qep.start_methods], _qep.file_stem(), _qep.pascal_name()),
+          ([("com.example.sq.ReportAJob", "execute", "quartz")], "report-daily-report-sched-a", "ReportDailyReportSchedA"))
+    # 선택자 → batch-map: index.json 의 file_stem 우선, 없으면 *.json 의 name 대조. 파일 이름을 다시 만들지 않는다
+    _bmd = Path(_d) / "bm"
+    _bmd.mkdir()
+    (_bmd / "custom-stem.json").write_text(_json.dumps(dict(_xmap, file_stem="custom-stem")), encoding="utf-8")
+    (_bmd / "index.json").write_text(_json.dumps({"entry_points": [{"name": "com.example.jx.Main#main@3", "file_stem": "custom-stem"}]}), encoding="utf-8")
+    (_bmd / "q-stored.json").write_text(_qp.read_text(encoding="utf-8"), encoding="utf-8")
+    _fx = _ep.find_batch_map(_bmd, "com.example.jx.Main#main@3")
+    _fq = _ep.find_batch_map(_bmd, "schedA/report.dailyReport")
+    check("REQ-505b: find_batch_map — index file_stem 경로 / name 대조 폴백 / 없음 → None",
+          (_fx[0].name if _fx else None, (_fx[1] or {}).get("pascal_name") if _fx else None, _fq[0].name if _fq else None,
+           _ep.find_batch_map(_bmd, "com.example.jx.Main#main@9"), _ep.find_batch_map(Path(_d) / "nope", "x")),
+          ("custom-stem.json", "MainMain3", "q-stored.json", None, None))
+check("REQ-505b: 선택자 정규식 executor <FQN>#<method>@<k> / quartz <SCHED>/<group>.<name>",
+      ([bool(_ep.EXECUTOR_SELECTOR_RE.match(s)) for s in ("com.example.jx.Main#main@3", "a.B$C#run@12", "com.example.jx.Main#main", "Main#main@x", "#m@1")],
+       [bool(_ep.QUARTZ_SCHED_SELECTOR_RE.match(s)) for s in ("schedA/report.dailyReport", "QuartzScheduler/ram.heartbeatJob", "report.dailyReport", "a/b", "/g.n")]),
+      ([True, True, False, False, False], [True, True, False, False, False]))
 # REQ-162: cron_eval — 런타임 가드와 inspect-batch 정적 판정이 공유하는 cron 평가기
 from common_lib import cron_eval as _ce  # noqa: E402
 from datetime import datetime as _dt, timezone as _tz  # noqa: E402

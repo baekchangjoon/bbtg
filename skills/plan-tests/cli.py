@@ -1933,6 +1933,236 @@ def build_resident_plan(bm: dict) -> tuple:
     return cases, note
 
 
+# ─── 4b: executor_task(F7·F8)·비 Boot quartz_job(F3·F5) (spec §8.4·§8.6·§11.1) ───
+NONBOOT_QUARTZ_RUNTIMES = ("spring", "plain")
+AGENT_PERIOD_MS = 2000            # 실패·대조군의 짧은 주기 (spec §8.6) — 런처 전용 토큰으로 전달 (plan Task 7 "주기 축소 채널")
+AGENT_PERIOD_TOKEN = "--bbtg.agent.period-ms=%d"
+AGENT_FIRE_TOKEN = "--bbtg.agent.fire=%s"
+FAILURE_QUIET_PERIODS = 3         # 실패 쪽: 첫 시도 관측 뒤 3 × 주기 동안 추가 0
+_MARKER_TABLE_RX = re.compile(r"(?i)marker|poison|fault|flag")
+_ERROR_TABLE_RX = re.compile(r"(?i)error|fail")
+_FAILING_APIS = ("executor", "timer")    # TaskScheduler 반복 작업은 Spring ErrorHandler 가 예외를 삼켜 계속 돈다 — 실패 시나리오 없음
+
+
+def _case_token(text: str) -> str:
+    return re.sub(r"\W+", "_", str(text or "")).strip("_") or "job"
+
+
+def _effect_expected(bm: dict, path: str, override_args, **extra) -> dict:
+    """4b 상주 진입점 케이스의 공통 expected — trigger_path·min_effects·window_s·override_args (+agent 면 agent_period_ms)."""
+    obs = bm.get("observe") or {}
+    exp = {"trigger_path": path, "await_effect": obs.get("target") or {}, "min_effects": int(obs.get("min_effects") or 1),
+           "window_s": int(obs.get("window_s") or 30), "override_args": list(override_args),
+           "coexisting_effect_zero": [c["name"] for c in bm.get("cohabitants") or [] if c.get("controllable") and c.get("name")],
+           "uncontrolled": list(bm.get("cohabitants_uncontrolled") or []), "baseline_delta": True, "base_schema_unchanged": True}
+    if path == "agent":
+        exp["agent_period_ms"] = None
+    exp.update(extra)
+    return exp
+
+
+def _site_receiver(source_file: str, line) -> str:
+    """등록 사이트 줄의 수신자 식별자 (`timer.<등록 메서드>(` → timer). 체인 둘째 줄이면 앞 줄의 식별자. 인라인 `new Timer(…)` 등은 ''."""
+    try:
+        lines = Path(source_file).read_text(encoding="utf-8").splitlines()
+        text = lines[int(line) - 1]
+    except (OSError, ValueError, TypeError, IndexError):
+        return ""
+    if text.lstrip().startswith(".") and int(line) >= 2:
+        text = lines[int(line) - 2].rstrip() + text.strip()
+    m = re.search(r"(?:^|[^\w.$)])([A-Za-z_$][\w$]*)\s*\.\s*schedule\w*\s*\(", text)
+    return m.group(1) if m else ""
+
+
+def _timer_siblings(bm: dict) -> list:
+    """같은 Timer 객체(같은 메서드·같은 수신자 변수)에 등록된 agent 무력화 동거 작업 (536c). [(cohabitant, agent site id)]"""
+    site = (bm.get("task") or {}).get("site") or bm.get("site") or {}
+    src = bm.get("source_file") or ""
+    recv = _site_receiver(src, site.get("line"))
+    if not recv:
+        return []
+    ids = {s.get("of"): s.get("id") for s in (bm.get("agent") or {}).get("sites") or [] if s.get("role") == "cohabitant"}
+    out = []
+    for c in bm.get("cohabitants") or []:
+        cs = c.get("site") or {}
+        if (str(c.get("trigger_kind") or "").startswith("timer.") and c.get("via") == "agent" and ids.get(c.get("name"))
+                and (cs.get("class"), cs.get("method")) == (site.get("class"), site.get("method")) and _site_receiver(src, cs.get("line")) == recv):
+            out.append((c, ids[c["name"]]))
+    return out
+
+
+def _write_tables(effects: dict) -> list:
+    return [t["name"] for t in (effects or {}).get("tables") or [] if t.get("name") and (t.get("access") or "") != "read"]
+
+
+def build_executor_plan(bm: dict) -> tuple:
+    """executor_task(F7·F8) 등록 작업 (spec §8.4 표·§8.6·§11.1). 반환 (test_cases, note)."""
+    t, task = bm.get("trigger") or {}, bm.get("task") or {}
+    tkind = str(t.get("kind") or "")
+    run = task.get("runnable") or {}
+    sm = bm.get("start_method") or {}
+    short = _case_token(sm.get("method") or run.get("method") or ((task.get("site") or {}).get("method")))
+    base = list(t.get("overrides") or [])
+    window = int((bm.get("observe") or {}).get("window_s") or 30)
+    target = (bm.get("observe") or {}).get("target") or {}
+    cases, notes = [], []
+
+    def add(cid, prefix, path, condition, expected):
+        cases.append({"id": cid, "prefix": prefix, "path": path, "param": None, "condition": condition, "expected": expected,
+                      "source": "batch-map (executor_task)"})
+
+    if tkind.endswith(".externalized"):
+        path = "property"
+        add("executorProperty_%s" % short, "happyPath", path, "%s → startResident → awaitEffect(%s)" % (" ".join(base) or "재정의 없음", _target_text(target)),
+            _effect_expected(bm, path, base, assert_fired_within=True))
+    elif tkind.endswith(".hardcoded"):
+        path = "agent"
+        add("executorAgent_%s" % short, "happyPath", path, "agent fire(첫 실행만 당김) → awaitEffect(기준선 대비 증가 ≥ N_R, %s)" % _target_text(target),
+            _effect_expected(bm, path, base))
+    else:
+        return [], "unsupported: trigger.kind=%s — 테스트를 생성하지 않는다" % (tkind or "없음")
+
+    # periodShrink (4a E-3): 주기 키가 ms 로 재정의 가능하고 기본 주기가 관측 창보다 길 때만 — 재정의가 안 먹으면 창 안 2회가 불가능해야 실패할 수 있다
+    period = task.get("period") or {}
+    period_override = t.get("period_override")
+    if path == "property":
+        default_ms = period.get("default_ms")
+        if not period_override:
+            notes.append("periodShrink 생략: 주기가 ms 단위 설정값이 아님")
+        elif not isinstance(default_ms, int) or default_ms <= window * 1000:
+            notes.append("periodShrink 생략: 기본 주기를 알 수 없음" if not isinstance(default_ms, int) else
+                         "periodShrink 생략: 기본 주기 %d ms 가 관측 창 %d ms 이하" % (default_ms, window * 1000))
+        else:
+            shrink = period_override.replace("${PERIOD_MS}", str(window * 1000 // 4))
+            add("periodShrink_%s" % short, "periodShrink", path, "%s → awaitEffect(%s ≥ 2, %ds)" % (shrink, _target_text(target), window),
+                _effect_expected(bm, path, base + [shrink], min_effects=2, period_override=shrink))
+
+    # 실패 시나리오·대조군 (spec §8.6 536b·c): 대상이 시도 기록 테이블에 쓰고 오류 표식 테이블을 읽을 때
+    api = task.get("api") or t.get("api")
+    attempt = target.get("table") if target.get("kind") == "db_write" and "insert" in (target.get("access") or "") else None
+    markers = [x["name"] for x in (bm.get("effects") or {}).get("tables") or [] if x.get("access") == "read" and _MARKER_TABLE_RX.search(x.get("name") or "")]
+    if not (attempt and markers):
+        notes.append("실패·대조군 생략: 시도 기록(INSERT 대상)·오류 표식(읽기) 테이블 쌍이 없음")
+        return cases, "; ".join(notes)
+    if api not in _FAILING_APIS:
+        notes.append("실패·대조군 생략: %s 반복 작업은 예외 뒤에도 계속 실행된다(Spring ErrorHandler)" % api)
+        return cases, "; ".join(notes)
+    siblings = _timer_siblings(bm) if api == "timer" else []
+    if path == "agent":
+        fast = [AGENT_PERIOD_TOKEN % AGENT_PERIOD_MS]
+        agent_ms = AGENT_PERIOD_MS
+    elif period_override:
+        fast = [period_override.replace("${PERIOD_MS}", str(AGENT_PERIOD_MS))] + ([AGENT_PERIOD_TOKEN % AGENT_PERIOD_MS] if siblings else [])
+        agent_ms = AGENT_PERIOD_MS if siblings else None
+    else:
+        notes.append("실패·대조군 생략: 주기를 %d ms 로 줄일 경로가 없음(주기 키 없음)" % AGENT_PERIOD_MS)
+        return cases, "; ".join(notes)
+    quiet = FAILURE_QUIET_PERIODS * AGENT_PERIOD_MS // 1000
+    common = {"marker_table": markers[0], "attempt_table": attempt, "period_ms": AGENT_PERIOD_MS, "agent_period_ms": agent_ms}
+    if siblings:
+        sib, sid = siblings[0]
+        sib_tables = _write_tables(sib.get("effects"))
+        args = base + fast + [AGENT_FIRE_TOKEN % sid]
+        zero = [n for n in _effect_expected(bm, path, [])["coexisting_effect_zero"] if n != sib["name"]]
+        sib_common = dict(common, sibling=sib["name"], sibling_effect=sib_tables[0] if sib_tables else None, coexisting_effect_zero=zero)
+        add("timerSiblingStopsOnFailure_%s" % short, "errorPath", path,
+            "%s 행 setup → 같은 Timer 형제(%s) fire·주기 %dms → %s 시도 관측 뒤 %ds 동안 형제 효과 증가 0" % (markers[0], sib["name"], AGENT_PERIOD_MS, attempt, quiet),
+            _effect_expected(bm, path, args, **dict(sib_common, marker_present=True, quiet_s=quiet, sibling_increase=0)))
+        add("timerSiblingControl_%s" % short, "happyPath", path,
+            "표식 없음 → 같은 Timer 형제(%s) 효과가 창 안 ≥ 2 (대조군)" % sib["name"],
+            _effect_expected(bm, path, args, **dict(sib_common, marker_present=False, min_effects=2)))
+    else:
+        args = base + fast
+        add("failureStops_%s" % short, "errorPath", path,
+            "%s 행 setup → 주기 %dms → %s 첫 시도 관측 뒤 %ds 동안 추가 시도 0 (예외로 이후 실행 중단)" % (markers[0], AGENT_PERIOD_MS, attempt, quiet),
+            _effect_expected(bm, path, args, **dict(common, marker_present=True, quiet_s=quiet, additional_attempts=0)))
+        add("failureControl_%s" % short, "happyPath", path, "표식 없음 → 주기 %dms → %s 창 안 ≥ 2 (대조군)" % (AGENT_PERIOD_MS, attempt),
+            _effect_expected(bm, path, args, **dict(common, marker_present=False, min_effects=2)))
+    return cases, "; ".join(notes)
+
+
+def quartz_shared_store_peers(bm: dict, batch_map_path=None) -> list:
+    """같은 테이블 접두의 JDBC JobStore 를 쓰는 다른 SCHED_NAME 스케줄러 (spec §11.1 sharedStoreIsolation).
+
+    batch-map 옆 index.json 의 quartz_job 행(trigger_kind quartz.jdbc)을 본다. 그 행의 batch-map 이 있으면 table_prefix 를 대조하고,
+    없으면 기본 접두로 본다(기본이 아닌 접두는 inspect-batch 가 trigger_unavailable: 로 미지원 처리 — spec §5.1)."""
+    q = bm.get("quartz") or {}
+    mine, prefix = q.get("sched_name"), q.get("table_prefix") or "QRTZ_"
+    if (bm.get("trigger") or {}).get("kind") != "quartz.jdbc" or not mine or batch_map_path is None:
+        return []
+    d = Path(batch_map_path).resolve().parent
+    try:
+        rows = json.loads((d / "index.json").read_text(encoding="utf-8")).get("entry_points") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    peers = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("kind") != "quartz_job" or row.get("trigger_kind") != "quartz.jdbc":
+            continue
+        sched = row.get("sched_name")
+        if not sched or sched == mine:
+            continue
+        other_prefix = "QRTZ_"
+        try:
+            other = json.loads((d / ("%s.json" % row.get("file_stem"))).read_text(encoding="utf-8"))
+            other_prefix = (other.get("quartz") or {}).get("table_prefix") or "QRTZ_"
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        if other_prefix == prefix:
+            peers.append(sched)
+    return sorted(set(peers))
+
+
+def build_nonboot_quartz_plan(bm: dict, peers=None) -> tuple:
+    """비 Boot Quartz Job (F3·F5, spec §8.4 표·§8.2·§8.6 536a). 반환 (test_cases, note)."""
+    t, q = bm.get("trigger") or {}, bm.get("quartz") or {}
+    job = _case_token(str(q.get("job_key") or bm.get("name") or "job").split(".", 1)[-1])
+    base = list(t.get("overrides") or [])
+    target = (bm.get("observe") or {}).get("target") or {}
+    cases, notes = [], []
+
+    def add(cid, prefix, path, condition, expected):
+        cases.append({"id": cid, "prefix": prefix, "path": path, "param": None, "condition": condition, "expected": expected,
+                      "source": "batch-map (quartz_job non-Boot)"})
+
+    sched = {"sched_name": q.get("sched_name"), "job_key": q.get("job_key"), "trigger_key": q.get("trigger_key"), "table_prefix": q.get("table_prefix") or "QRTZ_"}
+    primary = None
+    for p in t.get("paths") or []:
+        if p == "jdbc_nudge":
+            add("quartzNudge_%s" % job, "happyPath", p,
+                "준비(④ QRTZ_TRIGGERS 행) → nudge(SCHED_NAME=%s, %s) → awaitEffect(%s) + firedTriggers(schedName)" % (q.get("sched_name"), q.get("trigger_key"), _target_text(target)),
+                _effect_expected(bm, p, base, fired_triggers_sched=q.get("sched_name"), **sched))
+        elif p == "property":
+            add("quartzProperty_%s" % job, "happyPath", p, "%s(fireAt = 기동 + fire_lead_s) → awaitEffect(%s) + assertFiredWithin" % (" ".join(base), _target_text(target)),
+                _effect_expected(bm, p, base, assert_fired_within=True, **sched))
+        elif p == "agent":
+            add("quartzAgent_%s" % job, "happyPath", p, "agent quartz_fire(%s/%s) → awaitEffect(기준선 대비 증가 ≥ N_R, %s)" % (q.get("sched_name"), q.get("job_key"), _target_text(target)),
+                _effect_expected(bm, p, base, **sched))
+        else:
+            continue
+        primary = primary or p
+    if primary is None:
+        return [], "unsupported: %s — 테스트를 생성하지 않는다" % (t.get("unsupported_reason") or "경로 없음")
+    if peers:
+        peer_tables = sorted({tb for c in bm.get("cohabitants") or [] if ((c.get("quartz") or {}).get("sched_name") in peers)
+                              for tb in _write_tables(c.get("effects"))})
+        add("sharedStoreIsolation_%s" % job, "happyPath", primary,
+            "같은 접두 %s 를 쓰는 다른 스케줄러 %s — 대상만 당겨지고 그 Job 효과 0 (사후 단언)" % (sched["table_prefix"], ", ".join(peers)),
+            _effect_expected(bm, primary, base, peer_schedulers=list(peers), peer_effect_zero=peer_tables, **sched))
+    # 536a: 입력(읽기) 테이블의 오류 표식 행 → JobExecutionException — 업무 행 롤백, 오류 기록 1행, 외부 호출 0
+    reads = [x["name"] for x in (bm.get("effects") or {}).get("tables") or [] if x.get("access") == "read"]
+    errors = [x for x in (bm.get("observe") or {}).get("others") or [] if _ERROR_TABLE_RX.search(str(x))]
+    if reads and errors and target.get("table"):
+        urls = list((bm.get("effects") or {}).get("url_properties") or [])
+        add("jobFailure_%s" % job, "errorPath", primary,
+            "%s 에 오류 표식 행 setup → 실행 → %s 불변(롤백)·%s 1행·외부 호출 0" % (reads[0], target["table"], errors[0]),
+            _effect_expected(bm, primary, base, input_table=reads[0], error_table=errors[0], error_rows=1, target_unchanged=target["table"],
+                             external_calls={u: 0 for u in urls}, marker="입력 행의 오류 표식 컬럼(DDL 확인)", **sched))
+    else:
+        notes.append("jobFailure 생략: 입력(읽기) 테이블과 오류 기록 테이블(observe.others) 쌍이 없음")
+    return cases, "; ".join(notes)
+
+
 def _src_java_root(source_file: str):
     """source_file 의 조상에서 src/main/java 를 찾는다. XML Job(F2)은 source_file 이 src/main/resources/… 이므로 형제 java 디렉터리를 쓴다 (S-I1)."""
     p = Path(source_file).resolve()
@@ -1954,14 +2184,19 @@ def _skip_unsupported(bm: dict) -> bool:
     return True
 
 
-def build_scheduled_plan(bm: dict, external_calls=None) -> tuple:
+def build_scheduled_plan(bm: dict, external_calls=None, peers=None) -> tuple:
     """스케줄/Quartz 진입점 케이스 (spec §4.6). 반환 (test_cases, note).
 
     external_calls: find-external-calls 산출물(선택). KafkaTemplate event_publish 가 있으면 scheduledPublish_<method> 를 만들고,
     RabbitTemplate 이면 케이스 없이 note "관측 미지원 — DB 단언만" 을 남긴다 (spec §6, REQ-252a/d).
+    peers: (4b 비 Boot Quartz JDBC) 같은 테이블 접두를 쓰는 다른 SCHED_NAME 목록 — 있으면 sharedStoreIsolation_<job>.
     """
     if bm.get("kind") == "resident_loop":
         return build_resident_plan(bm)
+    if bm.get("kind") == "executor_task":
+        return build_executor_plan(bm)
+    if bm.get("kind") == "quartz_job" and bm.get("runtime") in NONBOOT_QUARTZ_RUNTIMES:
+        return build_nonboot_quartz_plan(bm, peers)
     t = bm.get("trigger") or {}
     paths = list(t.get("paths") or [])
     if not paths:
@@ -2058,7 +2293,7 @@ def _emit_scheduled_plan(bm: dict, args) -> None:
     external_calls = None
     if getattr(args, "external_calls", None):
         external_calls = json.loads(Path(args.external_calls).read_text(encoding="utf-8"))
-    test_cases, note = build_scheduled_plan(bm, external_calls)
+    test_cases, note = build_scheduled_plan(bm, external_calls, peers=quartz_shared_store_peers(bm, getattr(args, "batch_map", None)))
     stem = bm.get("file_stem") or bm.get("name") or "scheduled"
     class_name = bm.get("pascal_name") or stem
     method = (bm.get("start_method") or {}).get("method") or "run"
@@ -2334,8 +2569,8 @@ def main():
             parser.error("--entry-kind scheduled 에는 --batch-map 이 필요합니다")
         scheduled_map = json.loads(Path(args.batch_map).read_text(encoding="utf-8"))
         if scheduled_map.get("kind") not in SCHEDULED_KINDS:
-            parser.error("--entry-kind scheduled 에는 kind 가 scheduled_method|quartz_job|resident_loop 인 batch-map 이 필요합니다 (got %s)"
-                         % scheduled_map.get("kind"))
+            parser.error("--entry-kind scheduled 에는 kind 가 %s 인 batch-map 이 필요합니다 (got %s)"
+                         % ("|".join(SCHEDULED_KINDS), scheduled_map.get("kind")))
         if _skip_unsupported(scheduled_map):
             return
         _emit_scheduled_plan(scheduled_map, args)

@@ -1310,6 +1310,198 @@ check("REQ-510b: plan-tests --entry-kind batch 가 F2 archiveJob batch-map 에�
       (_ibp.returncode, _ap.returncode if _ap else None, "src/main/java 를 찾을 수 없습니다" in (_ap.stderr if _ap else "")), (0, 0, False))
 
 
+
+# ─── 4b executor_task(F7·F8)·비 Boot quartz_job(F3·F5) 계획 (spec §8.4·§8.6·§11.1) ───
+import re  # noqa: E402
+_JXSRC = Path(tempfile.mkdtemp()) / "src/main/java/com/example/jx/Main.java"
+_JXSRC.parent.mkdir(parents=True)
+_JXSRC.write_text("\n".join(["package com.example.jx;", "public class Main {", "    public static void main(String[] a) {",
+                             "        new Timer(\"cleanup\", true).scheduleAtFixedRate(new CleanupTask(), 1800000L, 1800000L);",   # 4
+                             "        Timer timer = new Timer(\"pair\");",                                                         # 5
+                             "        timer.scheduleAtFixedRate(new PairTaskA(), 1800000L, 1800000L);",                            # 6
+                             "        timer",                                                                                      # 7
+                             "            .scheduleAtFixedRate(new PairTaskB(), 1800000L, 1800000L);",                             # 8 (체인 둘째 줄)
+                             "    }", "}"]) + "\n", encoding="utf-8")
+_OBS = lambda table: {"target": {"kind": "db_write", "table": table, "access": "insert", "predicate": None}, "others": [], "window_s": 30, "min_effects": 1}
+
+
+def _xbm(k, tkind, table, *, api="executor", runnable=("com.example.jx.Main", "tick"), reads=(), period=None, overrides=(), period_override=None,
+         cohabitants=(), sites=(), line=None):
+    site = {"class": "com.example.jx.Main", "method": "main", "line": line or 20 + k, "ordinal": k}
+    return {"kind": "executor_task", "name": "com.example.jx.Main#main@%d" % k, "file_stem": "main-main-%d" % k, "pascal_name": "MainMain%d" % k,
+            "source_file": str(_JXSRC), "runtime": "plain", "form": "F8", "generation": "supported",
+            "task": {"api": api, "site": site, "runnable": {"class": runnable[0], "method": runnable[1]},
+                     "initial_delay": {"literal_ms": 600000}, "period": period or {"literal_ms": 600000}},
+            "site": site, "start_method": {"class": runnable[0], "method": runnable[1]},
+            "trigger": {"kind": tkind, "paths": ["agent"] if tkind.endswith("hardcoded") else ["property"], "overrides": list(overrides),
+                        "period_override": period_override},
+            "effects": {"tables": [{"name": table, "access": "insert"}] + [{"name": r, "access": "read"} for r in reads], "url_properties": []},
+            "observe": _OBS(table), "cohabitants": list(cohabitants), "cohabitants_uncontrolled": [],
+            "agent": {"sites": [{"id": "%s:Main#main:%d" % (api, site["line"]), "class": site["class"], "method": "main", "line": site["line"],
+                                 "action": "fire", "role": "target"}] + list(sites), "quartz": []} if tkind.endswith("hardcoded") else {"sites": list(sites), "quartz": []}}
+
+
+_ids = lambda plan: [c["id"] for c in plan[0]]
+_byid = lambda plan: {c["id"]: c for c in plan[0]}
+_x1 = pt.build_scheduled_plan(_xbm(1, "executor.externalized", "tick_log",
+                                   period={"source": {"kind": "sysprop"}, "key": "tick.period.ms", "default_ms": 600000, "format": "ms", "unit_ms": 1},
+                                   overrides=["--tick.initial.ms=0", "--SYNC_INITIAL_MS=2147483647"], period_override="--tick.period.ms=${PERIOD_MS}",
+                                   cohabitants=[{"name": "com.example.jx.Main#main@2", "controllable": True, "via": "override"}]))
+_x1c = _byid(_x1)
+check("REQ-505b: executor_task externalized → executorProperty_<runnable method> + periodShrink_<m> (기본 주기 > 창)",
+      _ids(_x1), ["executorProperty_tick", "periodShrink_tick"])
+check("REQ-533a: executorProperty expected — trigger_path·override_args(첫 지연 0 + 동거 무력화)·min_effects·window_s·동거 효과 0",
+      {k: _x1c.get("executorProperty_tick", {}).get("expected", {}).get(k) for k in ("trigger_path", "override_args", "min_effects", "window_s", "coexisting_effect_zero")},
+      {"trigger_path": "property", "override_args": ["--tick.initial.ms=0", "--SYNC_INITIAL_MS=2147483647"], "min_effects": 1, "window_s": 30,
+       "coexisting_effect_zero": ["com.example.jx.Main#main@2"]})
+check("REQ-533a: periodShrink — 주기 재정의 창/4 ms, min_effects 2 (4a E-3)",
+      {k: _x1c.get("periodShrink_tick", {}).get("expected", {}).get(k) for k in ("trigger_path", "override_args", "min_effects")},
+      {"trigger_path": "property", "override_args": ["--tick.initial.ms=0", "--SYNC_INITIAL_MS=2147483647", "--tick.period.ms=7500"], "min_effects": 2})
+_x3 = pt.build_scheduled_plan(_xbm(3, "executor.externalized", "export_log",
+                                   period={"source": {"kind": "classpath_file", "file": "app.properties"}, "key": "export.period.ms", "default_ms": None,
+                                           "format": "ms", "unit_ms": 1}, overrides=["--export.initial.ms=0"], period_override="--export.period.ms=${PERIOD_MS}"))
+check("REQ-533a: 기본 주기를 모르면 periodShrink 없음 + note (4a E-3)", (_ids(_x3), "periodShrink 생략" in _x3[1]), (["executorProperty_tick"], True))
+_x1s = pt.build_scheduled_plan(_xbm(1, "executor.externalized", "tick_log", overrides=["--tick.initial.ms=0"], period_override="--tick.period.ms=${PERIOD_MS}",
+                                    period={"source": {"kind": "sysprop"}, "key": "tick.period.ms", "default_ms": 20000, "format": "ms", "unit_ms": 1}))
+check("REQ-533a: 기본 주기 ≤ 창이면 periodShrink 없음 (실패할 수 없는 케이스 금지)", _ids(_x1s), ["executorProperty_tick"])
+_x4 = pt.build_scheduled_plan(_xbm(4, "timer.hardcoded", "cleanup_log", api="timer", runnable=("com.example.jx.CleanupTask", "run"), line=4,
+                                   overrides=["--tick.initial.ms=2147483647"]))
+_x4c = _x4[0][0] if _x4[0] else {}
+check("REQ-505b: executor_task hardcoded → executorAgent_<m> (agent_period_ms None, 기준선 증가분 단언)",
+      (_ids(_x4), {k: _x4c.get("expected", {}).get(k) for k in ("trigger_path", "agent_period_ms", "override_args", "baseline_delta")}),
+      (["executorAgent_run"], {"trigger_path": "agent", "agent_period_ms": None, "override_args": ["--tick.initial.ms=2147483647"], "baseline_delta": True}))
+_x5 = pt.build_scheduled_plan(_xbm(5, "executor.hardcoded", "fail_attempt", runnable=("com.example.jx.Main", "runFailTask"), reads=("fail_marker",)))
+_x5c = _byid(_x5)
+check("REQ-536b: failure + control cases when attempt/marker tables present",
+      _ids(_x5), ["executorAgent_runFailTask", "failureStops_runFailTask", "failureControl_runFailTask"])
+check("REQ-536b: 실패 — 표식 setup·시도 기록 관측 뒤 3×2초 추가 0, agent period 2000 토큰",
+      {k: _x5c.get("failureStops_runFailTask", {}).get("expected", {}).get(k)
+       for k in ("trigger_path", "agent_period_ms", "override_args", "marker_table", "attempt_table", "marker_present", "quiet_s", "additional_attempts")},
+      {"trigger_path": "agent", "agent_period_ms": 2000, "override_args": ["--bbtg.agent.period-ms=2000"], "marker_table": "fail_marker",
+       "attempt_table": "fail_attempt", "marker_present": True, "quiet_s": 6, "additional_attempts": 0})
+check("REQ-536b: 대조군 — 표식 없음, 창 안 시도 기록 ≥ 2",
+      {k: _x5c.get("failureControl_runFailTask", {}).get("expected", {}).get(k) for k in ("marker_present", "min_effects", "window_s", "agent_period_ms", "override_args")},
+      {"marker_present": False, "min_effects": 2, "window_s": 30, "agent_period_ms": 2000, "override_args": ["--bbtg.agent.period-ms=2000"]})
+check("REQ-536b: 표식 테이블이 없으면 실패·대조군 케이스 없음",
+      _ids(pt.build_scheduled_plan(_xbm(5, "executor.hardcoded", "fail_attempt", runnable=("com.example.jx.Main", "runFailTask"), reads=("settle_input",)))),
+      ["executorAgent_runFailTask"])
+check("REQ-536b: TaskScheduler 작업은 예외 뒤에도 계속되므로(Spring ErrorHandler) 실패 케이스 없음",
+      _ids(pt.build_scheduled_plan(_xbm(5, "task_scheduler.hardcoded", "fail_attempt", api="task_scheduler", runnable=("a.R", "go"), reads=("fail_marker",)))),
+      ["executorAgent_go"])
+_x5e = pt.build_scheduled_plan(_xbm(5, "executor.externalized", "fail_attempt", runnable=("com.example.jx.Main", "runFailTask"), reads=("fail_marker",),
+                                    overrides=["--fail.initial.ms=0"], period_override="--fail.period.ms=${PERIOD_MS}",
+                                    period={"source": {"kind": "sysprop"}, "key": "fail.period.ms", "default_ms": 1000, "format": "ms", "unit_ms": 1}))
+check("REQ-536b: 외부화 대상의 실패 케이스는 주기 재정의 2000 (agent 토큰 없음)",
+      {k: _byid(_x5e).get("failureStops_runFailTask", {}).get("expected", {}).get(k) for k in ("trigger_path", "override_args", "agent_period_ms")},
+      {"trigger_path": "property", "override_args": ["--fail.initial.ms=0", "--fail.period.ms=2000"], "agent_period_ms": None})
+_PAIR_B = {"name": "com.example.jx.Main#main@7", "form": "F8", "controllable": True, "via": "agent", "trigger_kind": "timer.hardcoded",
+           "effects": {"tables": [{"name": "timer_b_log", "access": "insert"}]}, "site": {"class": "com.example.jx.Main", "method": "main", "line": 8, "ordinal": 7}}
+_CLEAN = {"name": "com.example.jx.Main#main@4", "form": "F8", "controllable": True, "via": "agent", "trigger_kind": "timer.hardcoded",
+          "effects": {"tables": [{"name": "cleanup_log", "access": "insert"}]}, "site": {"class": "com.example.jx.Main", "method": "main", "line": 4, "ordinal": 4}}
+_AG = [{"id": "timer:Main#main:4", "class": "com.example.jx.Main", "method": "main", "line": 4, "action": "suppress", "role": "cohabitant", "of": _CLEAN["name"]},
+       {"id": "timer:Main#main:8", "class": "com.example.jx.Main", "method": "main", "line": 8, "action": "suppress", "role": "cohabitant", "of": _PAIR_B["name"]}]
+_x6 = pt.build_scheduled_plan(_xbm(6, "timer.hardcoded", "pair_attempt", api="timer", runnable=("com.example.jx.PairTaskA", "run"), reads=("pair_marker",),
+                                   line=6, cohabitants=[_CLEAN, _PAIR_B], sites=_AG))
+_x6c = _byid(_x6)
+check("REQ-536c: timer sibling cases (같은 Timer 수신자 변수의 형제만 — 인라인 new Timer 는 제외)",
+      _ids(_x6), ["executorAgent_run", "timerSiblingStopsOnFailure_run", "timerSiblingControl_run"])
+check("REQ-536c: 형제 실패 — 형제 사이트 fire 토큰 + period 2000, 형제 효과 증가 0",
+      {k: _x6c.get("timerSiblingStopsOnFailure_run", {}).get("expected", {}).get(k)
+       for k in ("trigger_path", "agent_period_ms", "override_args", "marker_table", "attempt_table", "sibling", "sibling_effect", "sibling_increase", "quiet_s")},
+      {"trigger_path": "agent", "agent_period_ms": 2000, "override_args": ["--bbtg.agent.period-ms=2000", "--bbtg.agent.fire=timer:Main#main:8"],
+       "marker_table": "pair_marker", "attempt_table": "pair_attempt", "sibling": "com.example.jx.Main#main@7", "sibling_effect": "timer_b_log",
+       "sibling_increase": 0, "quiet_s": 6})
+check("REQ-536c: 형제 대조군 — 표식 없음, 형제 효과 창 안 ≥ 2, 무력화 대상에서 형제 제외",
+      {k: _x6c.get("timerSiblingControl_run", {}).get("expected", {}).get(k) for k in ("marker_present", "sibling_effect", "min_effects", "coexisting_effect_zero")},
+      {"marker_present": False, "sibling_effect": "timer_b_log", "min_effects": 2, "coexisting_effect_zero": ["com.example.jx.Main#main@4"]})
+check("REQ-536c: 실패·대조군 케이스 id 가 E2E 이름 규칙((?i)error|fail · (?i)control|baseline)에 맞는다",
+      [bool(re.search(r"(?i)error|fail", i)) for i in _ids(_x6)[1:2] + _ids(_x5)[1:2]] + [bool(re.search(r"(?i)control|baseline", i)) for i in _ids(_x6)[2:] + _ids(_x5)[2:]],
+      [True] * 4)
+_x6n = pt.build_scheduled_plan(_xbm(6, "timer.hardcoded", "pair_attempt", api="timer", runnable=("com.example.jx.PairTaskA", "run"), reads=("pair_marker",),
+                                    line=6, cohabitants=[_CLEAN], sites=_AG[:1]))
+check("REQ-536c: 같은 Timer 형제가 없으면 자기 작업의 실패·대조군(536b 형태)", _ids(_x6n), ["executorAgent_run", "failureStops_run", "failureControl_run"])
+
+
+def _qbm(name, tkind, paths, table, *, runtime="spring", form="F3", overrides=(), others=(), reads=(), urls=(), cohabitants=()):
+    sched, key = name.split("/", 1)
+    return {"kind": "quartz_job", "name": name, "runtime": runtime, "form": form, "generation": "supported",
+            "file_stem": "x-%s" % sched.lower(), "pascal_name": "X%s" % sched,
+            "start_method": {"class": "com.example.sq.J", "method": "execute"},
+            "trigger": {"kind": tkind, "paths": list(paths), "overrides": list(overrides), "prefer": "property"},
+            "quartz": {"sched_name": sched, "job_key": key, "trigger_key": key + "Trigger", "table_prefix": "QRTZ_",
+                       "job_store_type": tkind.split(".")[1]},
+            "effects": {"tables": [{"name": r, "access": "read"} for r in reads] + [{"name": table, "access": "insert"}]
+                        + [{"name": o, "access": "insert"} for o in others], "url_properties": list(urls)},
+            "observe": dict(_OBS(table), others=list(others)), "cohabitants": list(cohabitants), "cohabitants_uncontrolled": [],
+            "isolation": {"mode": "db_per_test"}, "parallel_safety": {"tables": [{"name": table.upper(), "access": "insert"}]}}
+
+
+_qs = pt.build_scheduled_plan(_qbm("settleScheduler/settle.settleJob", "quartz.ram", ["property"], "settle_result", reads=("settle_input",),
+                                   others=("settle_error",), urls=("partner.base-url",), overrides=["--quartz.settle.cron=${FIRE_CRON_QUARTZ}"]))
+_qsc = _byid(_qs)
+check("REQ-505b: non-Boot quartz_job RAM 설정값 크론 → quartzProperty_<job> + 실패 시나리오 jobFailure_<job> (536a)",
+      _ids(_qs), ["quartzProperty_settleJob", "jobFailure_settleJob"])
+check("REQ-531e: quartzProperty expected — ${FIRE_CRON_QUARTZ} 재정의 + assertFiredWithin",
+      {k: _qsc.get("quartzProperty_settleJob", {}).get("expected", {}).get(k) for k in ("trigger_path", "override_args", "min_effects", "window_s", "assert_fired_within")},
+      {"trigger_path": "property", "override_args": ["--quartz.settle.cron=${FIRE_CRON_QUARTZ}"], "min_effects": 1, "window_s": 30, "assert_fired_within": True})
+check("REQ-536a: jobFailure — 입력 오류 표식 행, 대상 롤백, 오류 행 1, 외부 호출 0",
+      {k: _qsc.get("jobFailure_settleJob", {}).get("expected", {}).get(k)
+       for k in ("trigger_path", "input_table", "error_table", "error_rows", "target_unchanged", "external_calls")},
+      {"trigger_path": "property", "input_table": "settle_input", "error_table": "settle_error", "error_rows": 1, "target_unchanged": "settle_result",
+       "external_calls": {"partner.base-url": 0}})
+_qa = pt.build_scheduled_plan(_qbm("archiveSched/archive.archiveJob", "quartz.jdbc", ["jdbc_nudge"], "archive_log"))
+check("REQ-531a: non-Boot quartz_job JDBC → quartzNudge_<job> (SCHED_NAME·트리거 키·접두로 한정)",
+      (_ids(_qa), {k: (_qa[0][0] if _qa[0] else {}).get("expected", {}).get(k) for k in ("trigger_path", "sched_name", "trigger_key", "table_prefix")}),
+      (["quartzNudge_archiveJob"], {"trigger_path": "jdbc_nudge", "sched_name": "archiveSched", "trigger_key": "archive.archiveJobTrigger",
+                                    "table_prefix": "QRTZ_"}))
+_qp = pt.build_scheduled_plan(_qbm("purgeScheduler/purge.purgeJob", "quartz.ram", ["agent"], "purge_log", runtime="plain", form="F5"))
+_qpe = (_qp[0][0] if _qp[0] else {}).get("expected", {})
+check("REQ-531d: non-Boot quartz_job RAM 하드코딩 → quartzAgent_<job> (agent_period_ms None)",
+      (_ids(_qp), _qpe.get("trigger_path"), "agent_period_ms" in _qpe, _qpe.get("agent_period_ms")), (["quartzAgent_purgeJob"], "agent", True, None))
+check("REQ-594a: Boot quartz_job(runtime boot) 은 2차 케이스 그대로",
+      _ids(pt.build_scheduled_plan(dict(_qbm("s/settle.settleJob", "quartz.ram", ["property"], "settle_result"), runtime="boot", form="F4"))),
+      ["quartzHappyPath_settleJob_property"])
+_PEER_B = {"name": "schedB/report.dailyReport", "form": "F3", "controllable": True, "via": "agent", "quartz": {"sched_name": "schedB", "job_key": "report.dailyReport"},
+           "effects": {"tables": [{"name": "report_b", "access": "insert"}]}}
+_qA = pt.build_scheduled_plan(_qbm("schedA/report.dailyReport", "quartz.jdbc", ["jdbc_nudge"], "report_a", cohabitants=[_PEER_B]), peers=["schedB"])
+check("REQ-531c: sharedStoreIsolation when another SCHED_NAME shares prefix",
+      (_ids(_qA), {k: _byid(_qA).get("sharedStoreIsolation_dailyReport", {}).get("expected", {}).get(k) for k in ("trigger_path", "peer_schedulers", "peer_effect_zero")}),
+      (["quartzNudge_dailyReport", "sharedStoreIsolation_dailyReport"],
+       {"trigger_path": "jdbc_nudge", "peer_schedulers": ["schedB"], "peer_effect_zero": ["report_b"]}))
+check("REQ-531c: 공유 접두 스케줄러가 없으면 sharedStoreIsolation 없음",
+      _ids(pt.build_scheduled_plan(_qbm("schedA/report.dailyReport", "quartz.jdbc", ["jdbc_nudge"], "report_a", cohabitants=[_PEER_B]), peers=[])),
+      ["quartzNudge_dailyReport"])
+# CLI: index.json 에서 같은 접두(QRTZ_) JDBC 이고 SCHED_NAME 이 다른 행만 peer — RAM 행·같은 스케줄러·다른 접두는 제외. 산출물 이름은 저장 file_stem
+_qd = Path(tempfile.mkdtemp())
+_qmap = _qbm("schedA/report.dailyReport", "quartz.jdbc", ["jdbc_nudge"], "report_a", cohabitants=[_PEER_B])
+(_qd / "x-scheda.json").write_text(_pj.dumps(_qmap), encoding="utf-8")
+_odd = _qbm("schedP/report.p", "quartz.jdbc", ["jdbc_nudge"], "p")
+_odd["quartz"]["table_prefix"] = "T_"
+(_qd / "odd.json").write_text(_pj.dumps(_odd), encoding="utf-8")
+(_qd / "index.json").write_text(_pj.dumps({"entry_points": [
+    {"kind": "quartz_job", "name": "schedA/report.dailyReport", "file_stem": "x-scheda", "trigger_kind": "quartz.jdbc", "sched_name": "schedA"},
+    {"kind": "quartz_job", "name": "schedB/report.dailyReport", "file_stem": "x-schedb", "trigger_kind": "quartz.jdbc", "sched_name": "schedB"},
+    {"kind": "quartz_job", "name": "schedA/report.other", "file_stem": "x-other", "trigger_kind": "quartz.jdbc", "sched_name": "schedA"},
+    {"kind": "quartz_job", "name": "ram/r.r", "file_stem": "x-ram", "trigger_kind": "quartz.ram", "sched_name": "ram"},
+    {"kind": "quartz_job", "name": "schedP/report.p", "file_stem": "odd", "trigger_kind": "quartz.jdbc", "sched_name": "schedP"}]}), encoding="utf-8")
+_qcli = _psp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "scheduled", "--batch-map", str(_qd / "x-scheda.json"), "--output", str(_qd / "plan")],
+                 capture_output=True, text=True)
+_qj = _pj.loads(_qcli.stdout) if _qcli.stdout.strip().startswith("{") else {}
+_qss = [c for c in _qj.get("test_cases", []) if c["id"].startswith("sharedStoreIsolation_")]
+check("REQ-531c: CLI 가 batch-map 옆 index.json 에서 공유 접두 peer 를 찾는다 (RAM·같은 SCHED·다른 접두 제외)",
+      (_qcli.returncode, [c["expected"].get("peer_schedulers") for c in _qss], (_qd / "plan" / "x-scheda.md").is_file(), _qj.get("class")),
+      (0, [["schedB"]], True, "XschedA"))
+_xd = Path(tempfile.mkdtemp())
+(_xd / "main-main-5.json").write_text(_pj.dumps(_xbm(5, "executor.hardcoded", "fail_attempt", runnable=("com.example.jx.Main", "runFailTask"),
+                                                      reads=("fail_marker",))), encoding="utf-8")
+_xcli = _psp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "scheduled", "--batch-map", str(_xd / "main-main-5.json"), "--output", str(_xd / "plan")],
+                 capture_output=True, text=True)
+_xj = _pj.loads(_xcli.stdout) if _xcli.stdout.strip().startswith("{") else {}
+check("REQ-505b: CLI --entry-kind scheduled 가 executor_task 를 받고 저장 file_stem·pascal_name 으로 산출",
+      (_xcli.returncode, _xj.get("class"), (_xd / "plan" / "main-main-5.md").is_file(), [c["id"] for c in _xj.get("test_cases", [])]),
+      (0, "MainMain5", True, ["executorAgent_runFailTask", "failureStops_runFailTask", "failureControl_runFailTask"]))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

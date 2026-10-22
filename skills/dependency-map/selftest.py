@@ -284,6 +284,38 @@ check("REQ-505b: resident 루트 라벨·테이블 노드", (_ibr.returncode, _d
       (0, 0, True, True))
 
 
+
+# 4b REQ-505b: executor_task(F8)·비 Boot quartz_job(F3) — 저장된 file_stem 으로 산출, 시작 메서드는 Runnable·Job 클래스, 루트 라벨 [Executor]/[Quartz]
+# 입력 batch-map 은 여기서 만든다(tree-sitter 없는 compat-py39 에서도 inspect-batch 비의존)
+import json as _json  # noqa: E402
+_x_root = Path(_tf.mkdtemp())
+(_x_root / "src/main/java/com/example/jx").mkdir(parents=True)
+(_x_root / "src/main/java/com/example/jx/Main.java").write_text(
+    "package com.example.jx;\npublic class Main {\n    public static void main(String[] a) { }\n    static void export() { }\n}\n", encoding="utf-8")
+(_x_root / "src/main/java/com/example/jx/ReportAJob.java").write_text(
+    "package com.example.jx;\npublic class ReportAJob implements org.quartz.Job {\n    public void execute(org.quartz.JobExecutionContext c) { }\n}\n", encoding="utf-8")
+_x_bm = {"kind": "executor_task", "name": "com.example.jx.Main#main@3", "file_stem": "stored-exec-stem", "pascal_name": "MainMain3",
+         "source_file": str(_x_root / "src/main/java/com/example/jx/Main.java"),
+         "task": {"api": "executor", "site": {"class": "com.example.jx.Main", "method": "main", "line": 3, "ordinal": 3},
+                  "runnable": {"class": "com.example.jx.Main", "method": "export"}},
+         "parallel_safety": {"tables": [{"name": "EXPORT_LOG", "access": "insert"}]}}
+_q_bm = {"kind": "quartz_job", "name": "schedA/report.dailyReport", "file_stem": "report-daily-report-sched-a", "pascal_name": "ReportDailyReportSchedA",
+         "runtime": "spring", "form": "F3", "source_file": str(_x_root / "src/main/java/com/example/jx/ReportAJob.java"),
+         "quartz": {"sched_name": "schedA", "job_key": "report.dailyReport", "job_class": "com.example.jx.ReportAJob", "job_class_kind": "Job"},
+         "parallel_safety": {"tables": [{"name": "REPORT_A", "access": "insert"}]}}
+for _tag, _bm, _stem, _label, _start, _table in (("executor_task", _x_bm, "stored-exec-stem", "[Executor]", "com.example.jx.Main", "[Table] EXPORT_LOG"),
+                                                 ("non-Boot quartz_job", _q_bm, "report-daily-report-sched-a", "[Quartz]", "com.example.jx.ReportAJob",
+                                                  "[Table] REPORT_A")):
+    (_x_root / ("%s.json" % _stem)).write_text(_json.dumps(_bm), encoding="utf-8")
+    _dmx = _sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", "scheduled", "--batch-map", str(_x_root / ("%s.json" % _stem)),
+                    "--src-root", str(_x_root / "src/main/java"), "--output", str(_x_root / ("dm-" + _stem))], capture_output=True, text=True)
+    _x_files = sorted((_x_root / ("dm-" + _stem)).glob("*.md"))
+    _x_text = _x_files[0].read_text(encoding="utf-8") if _x_files else ""
+    check("REQ-505b: %s → 저장 file_stem 산출물·루트 라벨 %s·시작 클래스·테이블 노드" % (_tag, _label),
+          (_dmx.returncode, [f.name for f in _x_files], _label in _x_text, "시작 클래스: `%s`" % _start in _x_text, _table in _x_text, "[Scheduled]" in _x_text),
+          (0, [_stem + ".md"], True, True, True, False))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

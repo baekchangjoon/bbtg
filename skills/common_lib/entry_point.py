@@ -32,7 +32,7 @@ class StartMethod:
 
 @dataclass
 class EntryPoint:
-    kind: str            # http | batch_job | runner | scheduled_method | quartz_job | message_listener | db_job | resident_loop
+    kind: str            # http | batch_job | runner | scheduled_method | quartz_job | message_listener | db_job | resident_loop | executor_task
     name: str
     source_file: str
     start_methods: list = field(default_factory=list)
@@ -88,6 +88,43 @@ def listener_file_stem(class_name: str, method: str) -> str:
     return kebab("%s-%s" % (class_name.rsplit(".", 1)[-1], method))
 
 
+# 4b 선택자 (spec §11.1): executor 정본 이름 `<RegistrarFQN>#<method>@<k>`, 비 Boot Quartz `<SCHED_NAME>/<group>.<name>`
+EXECUTOR_SELECTOR_RE = re.compile(r"^[\w.$]+#\w+@\d+$")
+QUARTZ_SCHED_SELECTOR_RE = re.compile(r"^[\w.$-]+/[\w-]+\.[\w.$-]+$")
+
+
+def find_batch_map(batch_map_dir, name: str):
+    """진입점 이름(선택자) → (batch-map 경로, 내용) | None.
+
+    파일 이름은 inspect-batch 가 저장한 file_stem 이므로 다시 만들지 않는다(spec §11.1 재조합 금지):
+    index.json 의 같은 이름 행 file_stem 을 먼저 보고, 없으면 디렉터리의 batch-map 들에서 name 이 같은 것을 찾는다."""
+    d = Path(batch_map_dir)
+    if not d.is_dir():
+        return None
+
+    def _read(path):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) and data.get("name") == name else None
+
+    try:
+        rows = json.loads((d / "index.json").read_text(encoding="utf-8")).get("entry_points") or []
+    except (OSError, ValueError, AttributeError):
+        rows = []
+    for row in rows:
+        stem = row.get("file_stem") if isinstance(row, dict) and row.get("name") == name else None
+        data = _read(d / (stem + ".json")) if stem else None
+        if data is not None:
+            return d / (stem + ".json"), data
+    for path in sorted(d.glob("*.json")):
+        data = _read(path) if path.name != "index.json" else None
+        if data is not None:
+            return path, data
+    return None
+
+
 def _is_user_class(fqn: str) -> bool:
     return bool(fqn) and not fqn.startswith(FRAMEWORK_PREFIXES)
 
@@ -117,6 +154,13 @@ def load_batch_map(path) -> EntryPoint:
             starts.append(StartMethod(sm["class"], sm["method"], "resident"))
             if sm.get("loop_method") and sm["loop_method"] != sm["method"]:
                 starts.append(StartMethod(sm["class"], sm["loop_method"], "resident"))
+    elif kind == "executor_task":                        # 4b F7·F8 (spec §5.4): 등록된 Runnable 본문, 없으면 등록 사이트 메서드
+        task = data.get("task") or {}
+        run = task.get("runnable") or {}
+        site = task.get("site") or data.get("site") or {}
+        cls, method = run.get("class") or site.get("class"), run.get("method") or site.get("method")
+        if cls and method:
+            starts.append(StartMethod(cls, method, "resident"))
     elif kind == "quartz_job":
         sm = data.get("start_method") or {}
         qz = data.get("quartz") or {}

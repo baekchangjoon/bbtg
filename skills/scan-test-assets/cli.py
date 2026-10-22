@@ -26,6 +26,7 @@ sys.path.append(str(_plugin_root / "skills"))
 
 from common_lib.source_parser import JavaParser, TREE_SITTER_AVAILABLE  # noqa: E402
 from common_lib.entry_point import dbjob_pascal_name  # noqa: E402  (inspect-batch 와 같은 pascal_name 단일 정의)
+from common_lib.entry_point import EXECUTOR_SELECTOR_RE, QUARTZ_SCHED_SELECTOR_RE, find_batch_map  # noqa: E402  (4b — 저장 pascal_name 조회)
 
 SCHEMA_VERSION = "1.0"
 
@@ -1598,22 +1599,42 @@ def parse_endpoint_arg(value: str) -> tuple:
     return None, canonical_path(value)
 
 
-_ENTRY_RE = re.compile(r"^(batch|runner|scheduled|resident|quartz|listener|dbjob)\s+(\S+)$")
+_ENTRY_RE = re.compile(r"^(batch|runner|scheduled|resident|quartz|listener|dbjob|executor)\s+(\S+)$")
+_ENTRY_FORMS = ('"batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "resident <FQN#method>" | "quartz <group.name>" | '
+                '"quartz <SCHED_NAME>/<group>.<name>" | "listener <FQN#method>" | "dbjob <lib>:<id>" | "executor <FQN>#<method>@<k>"')
 
 
-def build_entry_query(entry_arg: str, records: list, conventions: dict) -> dict:
+def _stored_pascal(kind: str, name: str, batch_map_dir) -> str:
+    """4b 선택자의 테스트 클래스 접두 — batch-map 에 저장된 pascal_name 을 그대로 쓴다(spec §11.1 재조합 금지)."""
+    found = find_batch_map(batch_map_dir, name) if batch_map_dir is not None else None
+    pascal = (found[1].get("pascal_name") or "") if found else ""
+    if not pascal:
+        raise ValueError('batch-map 을 찾을 수 없습니다: %s %s (먼저 inspect-batch --%s "%s" 를 실행하세요 — 테스트 클래스명은 batch-map 의 pascal_name 을 씁니다)'
+                         % (kind, name, kind, name))
+    return pascal
+
+
+def build_entry_query(entry_arg: str, records: list, conventions: dict, batch_map_dir=None) -> dict:
     """배치 진입점(batch <jobName> | runner <ClassName>) 질의 — BatchLauncher.launch 를 쓰는 기존 테스트를 찾는다.
 
     2차: scheduled <FQN#method> | quartz <group.name> 은 테스트 클래스명(<Class><Method>ScheduledBlackBoxTest /
     <Group><Name>QuartzBlackBoxTest)의 단어 경계 일치로 판정한다 — 메서드명 단독 일치는 오탐이라 쓰지 않는다.
+    4b: executor <FQN>#<method>@<k> | quartz <SCHED_NAME>/<group>.<name> 은 batch_map_dir 의 저장 pascal_name 으로
+    <pascal_name>ScheduledBlackBoxTest 를 찾는다(batch-map 이 없으면 ValueError).
     """
     m = _ENTRY_RE.match(entry_arg.strip())
     if not m:
-        raise ValueError('--entry 형식: "batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "resident <FQN#method>" | "quartz <group.name>" | "listener <FQN#method>" | "dbjob <lib>:<id>"')
+        raise ValueError("--entry 형식: " + _ENTRY_FORMS)
     kind, name = m.group(1), m.group(2)
-    class_name_match = kind in ("scheduled", "resident", "quartz", "listener", "dbjob")
+    class_name_match = kind in ("scheduled", "resident", "quartz", "listener", "dbjob", "executor")
     batch_class = None
-    if kind in ("scheduled", "resident", "listener"):    # "scheduled|listener com.example.X#method"
+    if kind == "executor" or (kind == "quartz" and "/" in name):     # 4b: 저장 pascal_name
+        rx = EXECUTOR_SELECTOR_RE if kind == "executor" else QUARTZ_SCHED_SELECTOR_RE
+        if not rx.match(name):
+            raise ValueError('--entry 형식: "executor <FQN>#<method>@<k>" | "quartz <SCHED_NAME>/<group>.<name>" '
+                             '(예: executor com.example.jx.Main#main@3, quartz schedA/report.dailyReport)')
+        patterns = [re.compile(r"\b%sScheduledBlackBoxTest\b" % re.escape(_stored_pascal(kind, name, batch_map_dir)))]
+    elif kind in ("scheduled", "resident", "listener"):    # "scheduled|listener com.example.X#method"
         if "#" not in name:
             raise ValueError('--entry 형식: "%s <FQN#method>" (예: %s com.example.SettleScheduler#settleDaily)' % (kind, kind))
         cls, method = name.rsplit("#", 1)
@@ -1876,7 +1897,8 @@ def run_scan(args) -> dict:
     if args.endpoint:
         result["query"] = build_query(args.endpoint, endpoint_coverage, support_classes, conventions)
     elif args.entry:
-        result["query"] = build_entry_query(args.entry, records, conventions)
+        result["query"] = build_entry_query(args.entry, records, conventions,
+                                            batch_map_dir=project_root / ".bbtg" / "artifacts" / "batch-map")
     return result
 
 
@@ -1961,7 +1983,7 @@ def main():
     grp.add_argument("--entry", help='질의할 배치 진입점 (예: "batch settlementJob", "runner PurgeRunner", '
                                       '"scheduled com.example.SettleScheduler#settleDaily", "quartz settle.nightly", '
                                       '"listener com.example.order.listener.OrderEventListener#onOrderCreated", '
-                                      '"dbjob jobrunr:settle-daily")')
+                                      '"dbjob jobrunr:settle-daily", "executor com.example.jx.Main#main@3", "quartz schedA/report.dailyReport")')
     ap.add_argument("--verify-selection", metavar="CLASS",
                     help="이 클래스(FQN/클래스명/경로)가 빌드 태스크에서 선택되는지 검증 후 exit code 반환")
     ap.add_argument("--task", help="--verify-selection 대상 빌드 태스크 (기본: 추론된 블랙박스 태스크)")
@@ -1977,7 +1999,11 @@ def main():
         print(json.dumps({"error": "Invalid path: %s" % args.path}, ensure_ascii=False))
         return 2
 
-    result = run_scan(args)
+    try:
+        result = run_scan(args)
+    except ValueError as exc:                       # --entry 형식 오류·batch-map 없음 — 추적 대신 오류 JSON
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False))
+        return 2
 
     if args.verify_selection:
         # 캐시된 산출물이 아니라 방금 수행한 스캔 결과를 사용한다.

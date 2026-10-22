@@ -447,6 +447,51 @@ check("REQ-505b: 결합 access(insert+update)·predicate 없음 → 'None' 미�
     "target": {"kind": "db_write", "table": "outbox", "access": "update", "predicate": "status = 'SENT'"}}}), encoding="utf-8")
 check("REQ-505b: resident 관측 대상 테이블에 기준 데이터 규칙", (_rg["target"]["table"], "status = 'SENT'" in _rg["rule"]), ("outbox", True))
 
+# 4b REQ-505b: executor <FQN>#<method>@<k> · quartz <SCHED>/<group>.<name> — 파일 이름은 batch-map 저장 file_stem 을 그대로 (재조합 금지)
+check("REQ-505b: selector with @k parsed (executor) / SCHED 접두 quartz / Boot quartz 유지",
+      (dtd.parse_entry_arg("executor com.example.jx.Main#main@3"), dtd.parse_entry_arg("quartz schedA/report.dailyReport"),
+       dtd.parse_entry_arg("quartz settle.nightly")),
+      (("executor", "com.example.jx.Main#main@3"), ("quartz", "schedA/report.dailyReport"), ("quartz", "settle.nightly")))
+_bad = []
+for _b in ("executor com.example.jx.Main#main", "executor Main#main@x", "quartz schedA/", "quartz /g.n"):
+    try:
+        dtd.parse_entry_arg(_b)
+    except ValueError:
+        _bad.append(_b)
+check("REQ-505b: @k 없는 executor·불완전 SCHED quartz 선택자 → ValueError", len(_bad), 4)
+_xgd = Path(tempfile.mkdtemp())
+(_xgd / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+(_xgd / ".bbtg/artifacts/dependency-map").mkdir(parents=True)
+(_xgd / ".bbtg/artifacts/batch-map/index.json").write_text(json.dumps({"entry_points": [
+    {"kind": "executor_task", "name": "com.example.jx.Main#main@3", "file_stem": "stored-main-3"}]}), encoding="utf-8")
+(_xgd / ".bbtg/artifacts/batch-map/stored-main-3.json").write_text(json.dumps({"kind": "executor_task", "name": "com.example.jx.Main#main@3",
+    "file_stem": "stored-main-3", "observe": {"target": {"kind": "db_write", "table": "export_log", "access": "insert", "predicate": None}}}), encoding="utf-8")
+(_xgd / ".bbtg/artifacts/batch-map/report-daily-report-sched-a.json").write_text(json.dumps({"kind": "quartz_job", "name": "schedA/report.dailyReport",
+    "file_stem": "report-daily-report-sched-a", "runtime": "spring",
+    "observe": {"target": {"kind": "db_write", "table": "report_a", "access": "insert", "predicate": None}}}), encoding="utf-8")
+for _s in ("stored-main-3", "report-daily-report-sched-a"):
+    (_xgd / (".bbtg/artifacts/dependency-map/%s.md" % _s)).write_text("# x\n", encoding="utf-8")
+_xg = dtd.resident_observe_guidance("executor com.example.jx.Main#main@3", str(_xgd))
+check("REQ-505b: executor_task → 저장 file_stem 의 dependency-map·batch-map, 관측 대상 기준 데이터 규칙",
+      (Path(dtd.resolve_entry_artifact("executor com.example.jx.Main#main@3", str(_xgd))).name, Path(_xg["batch_map"]).name, _xg["target"].get("table"),
+       "INSERT" in _xg["rule"]),
+      ("stored-main-3.md", "stored-main-3.json", "export_log", True))
+_qg = dtd.resident_observe_guidance("quartz schedA/report.dailyReport", str(_xgd))
+check("REQ-505b: non-Boot quartz_job → 저장 file_stem(SCHED 포함)·관측 대상",
+      (Path(dtd.resolve_entry_artifact("quartz schedA/report.dailyReport", str(_xgd))).name, _qg["target"].get("table")),
+      ("report-daily-report-sched-a.md", "report_a"))
+try:
+    dtd.resolve_entry_artifact("executor com.example.jx.Main#main@9", str(_xgd))
+    _miss = ""
+except ValueError as _e:
+    _miss = str(_e)
+check("REQ-505b: batch-map 없는 executor 선택자 → inspect-batch 안내 ValueError", ("inspect-batch" in _miss, "--executor" in _miss), (True, True))
+import subprocess as _xsp  # noqa: E402
+_xcli = _xsp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry", "executor com.example.jx.Main#main@3", "--project-root", str(_xgd), "--format", "json"],
+                 capture_output=True, text=True)
+check("REQ-505b: CLI --entry executor … → resident_observe(export_log) 출력 (exit 0)",
+      (_xcli.returncode, '"resident_observe"' in _xcli.stdout, "export_log" in _xcli.stdout), (0, True, True))
+
 
 def main():
     failed = [r for r in _results if not r[1]]
