@@ -19,6 +19,9 @@ import sys
 from pathlib import Path
 from datetime import datetime
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common_lib import forms  # noqa: E402
+
 
 def run_skill(skill_name: str, args: list) -> dict:
     """Run a sub-skill and return parsed JSON output.
@@ -1808,7 +1811,7 @@ def _emit_framework_only_plan(bm: dict, args) -> None:
         "cross_check_warnings": warnings}, ensure_ascii=False, indent=2))
 
 
-SCHEDULED_KINDS = ("scheduled_method", "quartz_job", "resident_loop")
+SCHEDULED_KINDS = forms.kinds_of("scheduled")
 
 
 _EXTERNAL_SUFFIX_RE = re.compile(r"(Client|Gateway|Api|Adapter)$")

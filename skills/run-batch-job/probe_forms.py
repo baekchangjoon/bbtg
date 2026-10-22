@@ -396,7 +396,7 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str, ops
             m = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(m, dict) and m.get("kind") == "batch_job" and m.get("runtime") in ("spring", "plain"):
+        if isinstance(m, dict) and m.get("kind") in forms.TERMINATING_NONBOOT_KINDS and forms.is_nonboot(m):
             maps.append(m)
     targets = eligible(maps)
     if not targets:

@@ -24,6 +24,7 @@ _F2_SIGNALS = {
     "contexts": ("AnnotationConfigApplicationContext", "ClassPathXmlApplicationContext", "GenericXmlApplicationContext"),
     "launcher_main": "org.springframework.batch.core.launch.support.CommandLineJobRunner",
     "launcher_simple": "CommandLineJobRunner",
+    "exit_not_provided": "JOB_NOT_PROVIDED",
     "unsupported_starters": ("JobOperator", "JobRegistry"),
     "xml_job_tags": ("batch:job", "job"),
 }
@@ -47,7 +48,51 @@ FORMS = {
     # 4b·4c 가 F3·F5·F7·F8·F9 를 추가한다.
 }
 EXT_KINDS = ("message_listener", "db_job")
-RESIDENT_KINDS = ("scheduled_method", "quartz_job", "resident_loop")
+ALL_KINDS = tuple(sorted({f.kind for f in FORMS.values()}))
+RESIDENT_KINDS = tuple(sorted({f.kind for f in FORMS.values() if f.lifecycle == "resident"}))
+LIST_BASE_KINDS = ("batch_job", "runner", "scheduled_method", "quartz_job")        # inspect-batch --list kinds 요약의 고정 키(그 밖은 개수 > 0 일 때만)
+NONBOOT_RUNTIMES = ("spring", "plain")
+TERMINATING_NONBOOT_KINDS = tuple(sorted({f.kind for f in FORMS.values()
+                                          if f.lifecycle == "terminating" and set(f.runtimes) & set(NONBOOT_RUNTIMES)}))
+
+
+def kinds_of(family: str) -> tuple:
+    """그 family 의 FORMS kind 집합(정렬·중복 제거)."""
+    return tuple(sorted({f.kind for f in FORMS.values() if f.family == family}))
+
+
+def is_nonboot(entry: dict) -> bool:
+    return entry.get("runtime") in NONBOOT_RUNTIMES
+
+
+def _signal_literals(runtime: str) -> list:
+    out = set()
+    for f in FORMS.values():
+        if runtime not in f.runtimes:
+            continue
+        for v in f.signals.values():
+            for x in (v if isinstance(v, (tuple, list)) else [v]):
+                if isinstance(x, str) and len(x) >= 6:                       # lint 와 같은 하한 — 짧은 토큰("job")은 신호로 쓰기엔 너무 흔하다
+                    out.add(x)
+    return sorted(out)
+
+
+def nonboot_signals_present(project: Path, runtime: str) -> bool:
+    """그 runtime 을 가진 형태의 신호 리터럴이 src/main/**(java·xml·properties)에 하나라도 있는가."""
+    literals = _signal_literals(runtime)
+    root = Path(project) / "src" / "main"
+    if not literals or not root.is_dir():
+        return False
+    for path in sorted(root.rglob("*")):
+        if path.suffix not in (".java", ".xml", ".properties") or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if any(lit in text for lit in literals):
+            return True
+    return False
 
 
 def signal(code: str, key: str):

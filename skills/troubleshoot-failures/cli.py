@@ -17,6 +17,10 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common_lib import forms  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -48,10 +52,10 @@ DIAGNOSTIC_RULES = [
                  "F6a 는 기본 스키마 행 수 변화(효과가 원래 DB 로 감)를 확인하고 inspect-batch 의 overrides 를 다시 보세요."),
     },
     {
-        "pattern": r"(?:JOB_NOT_PROVIDED|NO_SUCH_JOB|No job configuration with the name|Cannot load job)",
+        "pattern": r"(?:%s|NO_SUCH_JOB|No job configuration with the name|Cannot load job)" % forms.signal("F2", "exit_not_provided"),
         "category": "F2_LAUNCH_ENVIRONMENT",
         "bucket": "환경",
-        "hint": "CommandLineJobRunner exit 1 또는 2 — Job 이름이나 XML 경로가 batch-map launch.runtime_main 과 다릅니다 (Spring Batch 5.1 은 미등록 Job 에도 exit 1 을 줄 수 있어 종료 코드가 아니라 로그로 판정합니다).",
+        "hint": forms.signal("F2", "launcher_simple") + " exit 1 또는 2 — Job 이름이나 XML 경로가 batch-map launch.runtime_main 과 다릅니다 (Spring Batch 5.1 은 미등록 Job 에도 exit 1 을 줄 수 있어 종료 코드가 아니라 로그로 판정합니다).",
     },
     {
         "pattern": r"(?:401|Unauthorized|AUTH\.ERROR|AuthException|authentication.*fail)",

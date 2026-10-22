@@ -525,7 +525,7 @@ def _row_key(row: dict) -> str:
 def apply_blocking(rows: list, blocked: dict) -> None:
     app = blocked.get("*")
     for row in rows:
-        reason = blocked.get(_row_key(row)) or (app if row.get("kind") in ("resident_loop", "runner", "scheduled_method", "batch_job", "quartz_job") else None)
+        reason = blocked.get(_row_key(row)) or (app if row.get("kind") in ("batch_job", "runner") + forms.RESIDENT_KINDS else None)
         if reason:
             forms.add_reason(row, reason)
 

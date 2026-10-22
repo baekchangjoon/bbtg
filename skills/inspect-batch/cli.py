@@ -165,16 +165,18 @@ def main(argv=None):
             eps = [e for e in eps if not (e["kind"] == "runner" and e.get("fqn") in res["runner_fqns"])] + res["rows"]
             detect_resident.apply_blocking(eps, res["blocked"])
         eps = [_finish(e, rt, probe) for e in eps]
-        kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in ("batch_job", "runner", "scheduled_method", "quartz_job")}
+        kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in forms.LIST_BASE_KINDS}
         listeners = sum(1 for e in eps if e["kind"] == "message_listener")
         if listeners:                                   # 1·2차 앱의 kinds 집계는 그대로 둔다 (REQ-215a)
             kinds["message_listener"] = listeners
         dbjobs = sum(1 for e in eps if e["kind"] == "db_job")
         if dbjobs:                                      # 1·2·3a차 앱에는 db_job 키가 없다 (REQ-314b)
             kinds["db_job"] = dbjobs
-        residents = sum(1 for e in eps if e["kind"] == "resident_loop")
-        if residents:                                   # 기존 fixture 의 kinds 에는 키가 없다 (REQ-594)
-            kinds["resident_loop"] = residents
+        for extra_kind in forms.ALL_KINDS:               # 기본 4종 밖의 형태 kind(resident_loop …)는 개수가 있을 때만 — 기존 fixture 의 kinds 는 그대로 (REQ-594)
+            if extra_kind not in forms.LIST_BASE_KINDS:
+                extra_count = sum(1 for e in eps if e["kind"] == extra_kind)
+                if extra_count:
+                    kinds[extra_kind] = extra_count
         result = {"entry_points": eps, "kinds": kinds,
                   "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS) + list(detect_dbjob.LAST_WARNINGS)
                   + list(detect_plain_batch.LAST_WARNINGS) + list(detect_resident.LAST_WARNINGS)}
@@ -209,7 +211,7 @@ def main(argv=None):
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(1)
     _finish(job, rt, probe)
-    if rt.get("runtime") == "boot" and job.get("kind") in ("runner", "scheduled_method", "batch_job", "quartz_job"):
+    if rt.get("runtime") == "boot" and job.get("kind") in ("batch_job", "runner") + tuple(k for k in forms.RESIDENT_KINDS if k != "resident_loop"):
         jobs = [job["name"]] if job.get("kind") == "batch_job" else []
         res = _scan_resident_safe(src_root, parser, root, build, jobs)
         detect_resident.apply_blocking([job], res["blocked"])

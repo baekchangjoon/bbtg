@@ -1749,6 +1749,32 @@ check("REQ-522b: leak_check(graceful) — stop 시한 초과(TimeoutExpired)여�
       (_left13, _calls13), (["c1", "c2"], [["ps", "-aq", "--filter", "label=bbtg.run=R9"], ["stop", "-t", "10", "c1", "c2"], ["rm", "-f", "c1", "c2"]]))
 
 
+# ─── 4b Task 0: 레지스트리 유도 (REQ-580b) ───
+from common_lib import forms as _f4b
+check("REQ-580b: RESIDENT_KINDS derived from FORMS lifecycle", _f4b.RESIDENT_KINDS, ("quartz_job", "resident_loop", "scheduled_method"))   # Task 6 이 executor_task 포함 4종으로 갱신
+check("REQ-580b: kinds_of(scheduled)", _f4b.kinds_of("scheduled"), ("quartz_job", "resident_loop", "scheduled_method"))   # Task 6 이 executor_task 포함 4종으로 갱신
+check("REQ-580b: kinds_of(batch)", _f4b.kinds_of("batch"), ("batch_job", "runner"))
+check("REQ-580b: is_nonboot", [_f4b.is_nonboot({"runtime": r}) for r in ("boot", "spring", "plain", None)], [False, True, True, False])
+check("REQ-580b: TERMINATING_NONBOOT_KINDS", _f4b.TERMINATING_NONBOOT_KINDS, ("batch_job",))
+check("REQ-580b: nonboot_signals_present(spring-batch-plain, spring)", _f4b.nonboot_signals_present(_FX_PLAIN, "spring"), True)
+check("REQ-580b: nonboot_signals_present(springboot-resident, spring)", _f4b.nonboot_signals_present(_FX_RES, "spring"), False)
+from common_lib.runtime_adapters import lint as _lint4b
+check("REQ-580b: lint FORMS_TARGETS covers troubleshoot/plan-tests/prepare-test-env cli",
+      all(t in _lint4b.FORMS_TARGETS for t in ("skills/troubleshoot-failures/cli.py", "skills/plan-tests/cli.py", "skills/prepare-test-env/cli.py")), True)
+check("REQ-580b: LIST_BASE_KINDS", _f4b.LIST_BASE_KINDS, ("batch_job", "runner", "scheduled_method", "quartz_job"))
+# 골든 하네스: 허용 표에 없는 diff 는 실패한다 (REQ-594)
+import importlib.util as _ilu4b
+_gs = _ilu4b.spec_from_file_location("forms_golden_4b", str(_REPO / "tests" / "forms_golden.py"))
+_golden = _ilu4b.module_from_spec(_gs)
+_gs.loader.exec_module(_golden)
+check("REQ-594: ALLOWED_4B_DIFFS starts empty", _golden.ALLOWED_4B_DIFFS, {})
+check("REQ-594: unexpected diff is reported", _golden.unexpected("spring-batch-plain", ["$.entries.x.overrides[0].via: 'a' -> 'b'"]), ["$.entries.x.overrides[0].via: 'a' -> 'b'"])
+_golden.ALLOWED_4B_DIFFS[("spring-batch-plain", "strictExport")] = ["overrides[*].via"]
+check("REQ-594: allowed diff is dropped, others kept",
+      _golden.unexpected("spring-batch-plain", ["$.entries.x.overrides[0].via: 'a' -> 'b'", "$.entries.x.generation: 'a' -> 'b'"]), ["$.entries.x.generation: 'a' -> 'b'"])
+check("REQ-594: allowance is per fixture", _golden.unexpected("springboot-resident", ["$.entries.x.overrides[0].via: 'a' -> 'b'"]), ["$.entries.x.overrides[0].via: 'a' -> 'b'"])
+_golden.ALLOWED_4B_DIFFS.clear()
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

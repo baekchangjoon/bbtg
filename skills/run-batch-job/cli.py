@@ -47,14 +47,14 @@ def nonboot_maps(project_dir: Path) -> list:
             m = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if m.get("kind") == "batch_job" and m.get("runtime") in ("spring", "plain") and m.get("generation") != "unsupported":
+        if m.get("kind") in forms.TERMINATING_NONBOOT_KINDS and forms.is_nonboot(m) and m.get("generation") != "unsupported":
             out.append(m)
     return out
 
 
 def is_nonboot(project_dir: Path) -> bool:
     """비 Boot(F2) 실행 경로를 탈지 — runtime.json runtime ∈ {spring, plain} 이거나 비 Boot batch-map 이 있다."""
-    return load_runtime(project_dir).get("runtime") in ("spring", "plain") or bool(nonboot_maps(project_dir))
+    return forms.is_nonboot(load_runtime(project_dir)) or bool(nonboot_maps(project_dir))
 
 
 def _test_class_name(map_name: str) -> str:
@@ -165,7 +165,7 @@ def sandbox_yaml_errors(text: str) -> list:
 def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd=("docker",)) -> list:
     """비 Boot(F2) 실행 사전 검사 (G-I1·G-I2·S-I5) → 오류 목록(비면 통과). Boot 프로젝트면 [] (docker 호출 없음)."""
     runtime, maps = load_runtime(project_dir), nonboot_maps(project_dir)
-    if runtime.get("runtime") not in ("spring", "plain") and not maps:
+    if not forms.is_nonboot(runtime) and not maps:
         return []
     errs = list(runtime.get("unsupported") or [])
     have = {e.split(":")[0] for e in errs}
@@ -204,7 +204,7 @@ def forms_config(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list
     register_secrets((), ())                                  # 이전 호출의 등록을 비운다
     out = {"props": [], "env": {}, "jvm": {}, "files": {}, "errors": []}
     runtime, maps = load_runtime(project_dir), nonboot_maps(project_dir)
-    if runtime.get("runtime") not in ("spring", "plain") and not maps:
+    if not forms.is_nonboot(runtime) and not maps:
         return out
     extra, errs = {}, []
     for item in jvm_prop_args or []:

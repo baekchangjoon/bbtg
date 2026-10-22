@@ -46,7 +46,7 @@ _CONVERT_ARGS = re.compile(r"\.\s*getJobParameters\s*\(")   # JobParametersConve
 _ADD_PARAM = re.compile(r"\.\s*add(?:String|Long|Double|Date|LocalDate|LocalDateTime|JobParameter)\s*\(")
 _TABLE_PREFIX = re.compile(r"setTablePrefix\s*\(|table-prefix\s*=")
 _STARTERS = re.compile(r"\b(?:%s)\b" % "|".join(re.escape(s) for s in _SIG["unsupported_starters"]))
-_CLJR_EXIT = {"COMPLETED": 0, "FAILED": 1, "JOB_NOT_PROVIDED": 2, "NO_SUCH_JOB": 2, "default": 1}
+_CLJR_EXIT = {"COMPLETED": 0, "FAILED": 1, _SIG["exit_not_provided"]: 2, "NO_SUCH_JOB": 2, "default": 1}
 _LIST_KEYS = ("kind", "name", "bean_method", "source_file", "launch", "overrides", "probe", "generation", "generation_reasons")
 
 
@@ -247,7 +247,7 @@ def analyze_plain_job(name: str, src_root: Path, parser, build: str, root, rt: d
     if main.style == "command_line_job_runner":
         job["exit_code"] = {"generator": _SIG["launcher_simple"], "mapping": dict(_CLJR_EXIT),
                             "note": "SimpleJvmExitCodeMapper (spring-batch-core 5.1) — exit 1 이 FAILED 인지 기동 실패인지는 상관 행 유무로 가른다. "
-                                    "JOB_NOT_PROVIDED·NO_SUCH_JOB 의 2 는 매퍼 문서값이며 실측(5.1)에서 없는 Job 이름은 exit 1 이다 — exit 2 를 단언하지 않는다"}
+                                    "%s·NO_SUCH_JOB 의 2 는 매퍼 문서값이며 실측(5.1)에서 없는 Job 이름은 exit 1 이다 — exit 2 를 단언하지 않는다" % _SIG["exit_not_provided"]}
     elif main_src is not None and _EXIT_MAP.search(main_src.body):
         job["exit_code"] = {"generator": "System.exit", "mapping": {"COMPLETED": 0, "otherwise": 1}, "note": "main 의 System.exit(status == COMPLETED ? 0 : 1)"}
     if main.style != "command_line_job_runner" and (main_src is None or not _forwards_args(main_src.body)):
