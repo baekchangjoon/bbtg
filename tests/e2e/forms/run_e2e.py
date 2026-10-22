@@ -164,7 +164,7 @@ F4B_EXPECT = {
     "forms-mixed": {
         MIX_CLEANUP: {"runtime": "boot", "form": "F6c", "kind": "scheduled_method", "injection.mode": "agent", "generation": "supported"},
         MIX_STATS: {"runtime": "boot", "form": "F7", "kind": "executor_task", "trigger.kind": "executor.hardcoded", "injection.mode": "agent",
-                    "generation": "supported", "cohabitants_uncontrolled": [MIX_LOOP]},
+                    "generation": "supported", "cohabitants_uncontrolled": [MIX_CLEANUP + "purge", MIX_LOOP]},
         MIX_LEDGER_POLLER: {"runtime": "boot", "form": "F7", "kind": "executor_task", "generation": "unsupported", "reason": "coexisting_conflict:"},
         MIX_LOOP: {"runtime": "boot", "form": "F6a", "kind": "resident_loop", "generation": "unsupported", "reason": "coexisting_conflict:"},
     },
@@ -1304,7 +1304,7 @@ def case_f10(ws):
     log(["REQ-552b"], "E2E-F10", "infra up + --build-agent + --build-override + --probe-startup", verdict(infra_and_agent(ws, "f10", boot=True)))
     errs, _maps = check_4b_fixture(ws, exp)
     log(["REQ-502b", "REQ-542b", "REQ-542c"], "E2E-F10",
-        "forms-mixed verdicts: LedgerPoller/LedgerLoop coexisting_conflict:, StatsPoller cohabitants_uncontrolled=[LedgerLoop#init], CleanupJob agent", verdict(errs))
+        "forms-mixed verdicts: LedgerPoller/LedgerLoop coexisting_conflict:, StatsPoller cohabitants_uncontrolled=[CleanupJob#purge, LedgerLoop#init], CleanupJob agent", verdict(errs))
     targets = [MIX_CLEANUP, MIX_STATS]
     maps, classes = analyze_all(ws, {n: exp[n] for n in targets})
     clear_reports(ws)

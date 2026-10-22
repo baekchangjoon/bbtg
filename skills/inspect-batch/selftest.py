@@ -3545,7 +3545,8 @@ check("REQ-542b: forms-mixed LedgerPoller overlaps LedgerLoop → coexisting_con
       (_has_reason(_ml, "coexisting_conflict: com.example.mix.LedgerLoop#init"),
        _has_reason(_mxr.get("com.example.mix.LedgerLoop#init") or {}, "coexisting_conflict: com.example.mix.LedgerPoller#start@1")),
       (True, True))
-check("REQ-542c: StatsPoller → cohabitants_uncontrolled", (_ms.get("generation"), _ms.get("cohabitants_uncontrolled")), ("supported", ["com.example.mix.LedgerLoop#init"]))
+check("REQ-542c: StatsPoller → cohabitants_uncontrolled (F6c @Scheduled is uncontrollable for an F7 target, ruling)", (_ms.get("generation"), _ms.get("cohabitants_uncontrolled")),
+      ("supported", ["com.example.mix.CleanupJob#purge", "com.example.mix.LedgerLoop#init"]))
 _rc_cl, _cl, _e_cl = _ib("--path", str(_mx), "--scheduled", "com.example.mix.CleanupJob#purge", "--no-save")
 check("REQ-542a: F7 cohabitant of @Scheduled target → agent suppress, injection.mode=agent",
       (_rc_cl, (_cl.get("injection") or {}).get("mode"), sorted((s["class"], s["action"], s["role"]) for s in (_cl.get("agent") or {}).get("sites") or []),
@@ -3599,6 +3600,236 @@ _T9_FILE = "skills/inspect-batch/detect_executor.py"
 check("REQ-580b: detect_executor is a runtime/forms lint target and lints clean",
       (_T9_FILE in _lint8.RUNTIME_TARGETS, _T9_FILE in _lint8.FORMS_TARGETS,
        [h for h in _lint8.scan_runtime(_REPO) + _lint8.scan_forms(_REPO) if h[0] in (_T9_FILE, "skills/inspect-batch/detect_resident.py")]), (True, True, []))
+
+# ─── 4b Task 9 fix round 1: 실행 경로 제약(§9.1)·키 충돌·인스턴스 호출·F5 동거·단위 (리뷰 #1~#5·#9·#11) ───
+_BOOT_APP9 = """package com.example.b;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+@SpringBootApplication
+public class App { public static void main(String[] a) { SpringApplication.run(App.class, a); } }
+"""
+
+
+def _boot_bean9(name: str, delay_expr: str, table: str, unit: str = "SECONDS") -> str:
+    return """package com.example.b;
+
+import jakarta.annotation.PostConstruct;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+
+@Component
+public class %s {
+    private final ScheduledExecutorService pool = Executors.newSingleThreadScheduledExecutor();
+    private final JdbcTemplate jdbc;
+
+    public %s(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+
+    @PostConstruct
+    public void start() {
+        pool.scheduleAtFixedRate(this::run, %s, 600, TimeUnit.%s);
+    }
+
+    public void run() { jdbc.update("INSERT INTO %s (at) VALUES (NOW(3))"); }
+}
+""" % (name, name, delay_expr, unit, table)
+
+
+_p1 = _project({"com/example/b/App.java": _BOOT_APP9, "com/example/b/Target.java": _boot_bean9("Target", "600", "shared_log"),
+                "com/example/b/Neighbor.java": _boot_bean9("Neighbor", 'Long.getLong("nb.delay.s", 1L)', "shared_log")})
+_p1t = _xa(_p1, "com.example.b.Target#start@1", "boot")
+_p1n = next((c for c in _p1t["cohabitants"] if c["name"] == "com.example.b.Neighbor#start@1"), {})
+check("REQ-542a(fix #2): Boot cohabitant sourced from System.getProperty is not app-arg overridable → agent suppress, no --k disable arg",
+      (_p1n.get("via"), _p1n.get("controllable"), [a for a in _p1t["trigger"]["overrides"] if a.startswith("--nb.delay.s")], _p1t["generation"],
+       [s["class"] for s in (_p1t.get("agent") or {}).get("sites", []) if s["action"] == "suppress"]),
+      ("agent", True, [], "supported", ["com.example.b.Neighbor"]))
+_p3 = _project({"com/example/b/App.java": _BOOT_APP9,
+                "com/example/b/Target.java": _boot_bean9("Target", 'Long.parseLong(System.getenv("T_DELAY_S"))', "t_log")})
+_p3t = _xa(_p3, "com.example.b.Target#start@1", "boot")
+check("REQ-514d(fix #3): Boot target delay from System.getenv → hardcoded (agent fire), no env override arg",
+      (_p3t["trigger"]["kind"], [a for a in _p3t["trigger"]["overrides"] if "T_DELAY_S" in a], [o["key"] for o in _p3t["overrides"] if o["role"] == "schedule"],
+       [s["action"] for s in (_p3t.get("agent") or {}).get("sites", []) if s["role"] == "target"], _p3t["generation"]),
+      ("executor.hardcoded", [], [], ["fire"], "supported"))
+check("REQ-514d(fix #3): Boot @Value-sourced delay stays externalized (cli_arg)",
+      _xa(_project({"com/example/b/App.java": _BOOT_APP9, "com/example/b/Target.java": _boot_bean9("Target", "initialS", "t_log").replace(
+          "    private final JdbcTemplate jdbc;", '    @Value("${t.initial-s:600}")\n    private long initialS;\n    private final JdbcTemplate jdbc;')}),
+          "com.example.b.Target#start@1", "boot")["trigger"]["kind"], "executor.externalized")
+check("REQ-542c(fix #1): F7 target — hardcoded @Scheduled (F6c) cohabitant is uncontrollable, service stays scheduled",
+      ((_ms.get("cohabitants_uncontrolled")), _xa(_mx, "com.example.mix.StatsPoller#start@1", "boot")["trigger"].get("service"),
+       {c["name"]: (c["controllable"], c["via"]) for c in _xa(_mx, "com.example.mix.StatsPoller#start@1", "boot")["cohabitants"]}.get("com.example.mix.CleanupJob#purge")),
+      (["com.example.mix.CleanupJob#purge", "com.example.mix.LedgerLoop#init"], "scheduled", (False, "none")))
+
+_X_SHARED = {"com/example/x/Main.java": """package com.example.x;
+
+import java.sql.DriverManager;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        ScheduledExecutorService exec = Executors.newScheduledThreadPool(2);
+        long shared = Long.getLong("shared.initial.ms", 600000L);
+        exec.scheduleAtFixedRate(Main::a, shared, 600000L, TimeUnit.MILLISECONDS);
+        exec.scheduleAtFixedRate(Main::b, shared, 600000L, TimeUnit.MILLISECONDS);
+        exec.scheduleAtFixedRate(Main::c, Long.getLong("s.init", 600L), Long.getLong("s.period", 600L), TimeUnit.SECONDS);
+        String mode = System.getProperty("mode", "x");
+        switch (mode) {
+            case "x" -> exec.schedule(Main::a, 5, TimeUnit.SECONDS);
+            default -> { }
+        }
+        System.out.println("shared sample app started");
+    }
+
+    static void a() { w("INSERT INTO a_log (at) VALUES (NOW(3))"); }
+
+    static void b() { w("INSERT INTO b_log (at) VALUES (NOW(3))"); }
+
+    static void c() { w("INSERT INTO c_log (at) VALUES (NOW(3))"); }
+
+    static void w(String sql) {
+        try (java.sql.Connection c = DriverManager.getConnection(System.getProperty("db.url", "jdbc:mysql://localhost:3306/x"))) {
+            c.createStatement().executeUpdate(sql);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}
+"""}
+_qp = _project(_X_SHARED, build=_PLAIN_JX_POM)
+_q1 = _xa(_qp, "com.example.x.Main#main@1", "plain")
+check("REQ-542a(fix #4): cohabitant sharing the target's override key → agent suppress (no conflicting --k values)",
+      ([a for a in _q1["trigger"]["overrides"] if a.startswith("--shared.initial.ms=")],
+       {c["name"].rsplit("@", 1)[1]: c["via"] for c in _q1["cohabitants"]}.get("2"), _q1["generation"]),
+      (["--shared.initial.ms=0"], "agent", "supported"))
+_q3 = _xa(_qp, "com.example.x.Main#main@3", "plain")
+check("REQ-514a(fix #9): SECONDS-unit period source → no ms period_override; SECONDS cohabitant far value = 2^31-1 // 1000",
+      (_q3["trigger"]["period_override"], [a for a in _q1["trigger"]["overrides"] if a.startswith("--s.init=")]), (None, ["--s.init=2147483"]))
+check("REQ-514c(fix #11): switch rule arrow `case X ->` is not a lambda body", (_xa(_qp, "com.example.x.Main#main@4", "plain")["task"]["site"].get("in_lambda"),
+                                                                                _xa(_qp, "com.example.x.Main#main@4", "plain")["generation"]), (None, "supported"))
+check("REQ-514c(fix #9/M9): configurer hardcoded target gets no agent fire site", [s for s in (_tick.get("agent") or {}).get("sites", []) if s["role"] == "target"], [])
+_ctx9 = __import__("types").SimpleNamespace(boot=False, adapter=__import__("common_lib.runtime_adapters.plain", fromlist=["x"]).PlainJava17Adapter())
+check("REQ-521a(fix #9/M8): non-Boot cron timing via jvm_sysprop is not overridable (spaces), overlay_file/env are",
+      [detect_executor._overridable(_ctx9, {"source": {"kind": k}, "key": "c", "default": None}) for k in ("sysprop", "classpath_file", "sysenv")]
+      + [detect_executor._overridable(_ctx9, {"source": {"kind": "sysprop"}, "key": "d", "default_ms": 1, "format": "ms", "unit_ms": 1})],
+      [False, True, True, True])
+
+_X_WORKER = {"com/example/x/Main.java": """package com.example.x;
+
+import java.sql.DriverManager;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        ScheduledExecutorService exec = Executors.newScheduledThreadPool(1);
+        exec.scheduleAtFixedRate(Main::t, 600000L, 600000L, TimeUnit.MILLISECONDS);
+        Worker w = new Worker();
+        w.start();
+        System.out.println("worker sample app started");
+    }
+
+    static void t() { W.w("INSERT INTO shared_log (at) VALUES (NOW(3))"); }
+}
+""", "com/example/x/Worker.java": """package com.example.x;
+
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+public class Worker {
+    private final ScheduledExecutorService pool = Executors.newSingleThreadScheduledExecutor();
+
+    public void start() {
+        pool.scheduleAtFixedRate(() -> W.w("INSERT INTO shared_log (at) VALUES (NOW(3))"), 1, 1, TimeUnit.SECONDS);
+    }
+
+    public void later() {
+        pool.schedule(() -> W.w("INSERT INTO other_log (at) VALUES (NOW(3))"), 1, TimeUnit.SECONDS);
+    }
+}
+""", "com/example/x/W.java": """package com.example.x;
+
+import java.sql.DriverManager;
+
+public class W {
+    static void w(String sql) {
+        try (java.sql.Connection c = DriverManager.getConnection(System.getProperty("db.url", "jdbc:mysql://localhost:3306/x"))) {
+            c.createStatement().executeUpdate(sql);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}
+"""}
+_wp = _project(_X_WORKER, build=_PLAIN_JX_POM)
+_wr = _xrows(_wp, "plain")
+_wt = _xa(_wp, "com.example.x.Main#main@1", "plain")
+check("REQ-515a(fix #5a): registration in a method main calls on an instance (`w.start()`) is an entry and a cohabitant",
+      (sorted(_wr), {c["name"]: (c["controllable"], c["via"]) for c in _wt["cohabitants"]}),
+      (["com.example.x.Main#main@1", "com.example.x.Worker#start@1"],
+       {"com.example.x.Worker#start@1": (True, "agent"), "com.example.x.Worker#later@1": (False, "none")}))
+check("REQ-542b(fix #5b): registration outside entry locations still counts as an (uncontrollable) cohabitant",
+      _wt["cohabitants_uncontrolled"], ["com.example.x.Worker#later@1"])
+
+_X_F5 = {"com/example/x/Main.java": """package com.example.x;
+
+import java.sql.DriverManager;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import org.quartz.CronScheduleBuilder;
+import org.quartz.JobBuilder;
+import org.quartz.JobDetail;
+import org.quartz.Scheduler;
+import org.quartz.Trigger;
+import org.quartz.TriggerBuilder;
+import org.quartz.impl.StdSchedulerFactory;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        Executors.newSingleThreadScheduledExecutor().scheduleAtFixedRate(Main::t, 600000L, 600000L, TimeUnit.MILLISECONDS);
+        Scheduler s = new StdSchedulerFactory().getScheduler();
+        JobDetail job = JobBuilder.newJob(QJob.class).withIdentity("qJob", "q").build();
+        Trigger trig = TriggerBuilder.newTrigger().withIdentity("qTrig", "q").withSchedule(CronScheduleBuilder.cronSchedule("0 0 3 * * ?")).build();
+        s.scheduleJob(job, trig);
+        s.start();
+        System.out.println("f5 sample app started");
+    }
+
+    static void t() {
+        try (java.sql.Connection c = DriverManager.getConnection(System.getProperty("db.url", "jdbc:mysql://localhost:3306/x"))) {
+            c.createStatement().executeUpdate("INSERT INTO t_log (at) VALUES (NOW(3))");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}
+""", "com/example/x/QJob.java": """package com.example.x;
+
+import java.sql.DriverManager;
+import org.quartz.Job;
+import org.quartz.JobExecutionContext;
+
+public class QJob implements Job {
+    @Override
+    public void execute(JobExecutionContext ctx) {
+        try (java.sql.Connection c = DriverManager.getConnection(System.getProperty("db.url", "jdbc:mysql://localhost:3306/x"))) {
+            c.createStatement().executeUpdate("INSERT INTO q_log (at) VALUES (NOW(3))");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}
+"""}
+_f5p = _project(_X_F5, build=_PLAIN_JX_POM.replace("</dependencies>", _PLAIN_POM + "</dependencies>"))
+_f5t = _xa(_f5p, "com.example.x.Main#main@1", "plain")
+check("REQ-542a(fix #5b): F8 target — F5 Quartz job in the same main is a cohabitant (agent quartz pause)",
+      ({c["name"]: (c["form"], c["via"]) for c in _f5t["cohabitants"]}, (_f5t.get("agent") or {}).get("quartz")),
+      ({"DefaultQuartzScheduler/q.qJob": ("F5", "agent")}, [{"sched": "DefaultQuartzScheduler", "fire": [], "pause": ["q.qJob"]}]))
+
 
 ok = sum(1 for r in _results if r[1])
 total = len(_results)

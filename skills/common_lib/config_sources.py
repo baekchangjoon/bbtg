@@ -445,10 +445,12 @@ _STR_ONLY = re.compile(r'"([^"]*)"')
 _IDENT = re.compile(r"[A-Za-z_]\w*")
 _CAST = re.compile(r"\(\s*(?:long|int|Long|Integer)\s*\)\s*(.+)", re.S)
 _ISO_DUR = re.compile(r"PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?", re.I)
-_VALUE_DECL = r'@Value\s*\(\s*"\$\{\s*([^}:\s]+)\s*(?::([^}]*))?\}"\s*\)\s*(?:final\s+)?[\w<>\[\].]+\s+%s\b'
+_VALUE_DECL = (r'@Value\s*\(\s*"\$\{\s*([^}:\s]+)\s*(?::([^}]*))?\}"\s*\)\s*(?:(?:private|protected|public|static|final|volatile|transient)\s+)*'
+               r'[\w<>\[\].]+\s+%s\b')
 _UNWRAP = {("Long", "parseLong"), ("Long", "valueOf"), ("Integer", "parseInt"), ("Integer", "valueOf"), ("Duration", "parse"), ("Duration", "ofMillis")}
 _SYSPROP_CALLS = {("System", "getProperty"), ("Long", "getLong"), ("Integer", "getInteger")}
 _TAIL_UNWRAP = ("toMillis", "longValue", "intValue")
+_TYPE_LIT = re.compile(r"[\w.]+\s*\.\s*class")                 # Environment.getProperty 의 대상 타입 인자
 
 
 def _split_top(text: str, sep: str) -> list:
@@ -642,6 +644,12 @@ def _trace(expr: str, method_text: str, class_text: str, hops: int, state: dict)
             return None
         okd, d = _literal(args[2][0])
         return dict(inner, default=_norm_default(d)) if okd else inner
+    if (len(parts) == 2 and names[1] == "getProperty" and parts[0][1] is None and len(args[1]) == 3 and names[0] != "System"
+            and _TYPE_LIT.fullmatch(args[1][1].strip())):
+        args[1] = [args[1][0], args[1][2]]                       # getProperty(k, T.class, d) → (k, d)
+    elif (len(parts) == 2 and names[1] == "getProperty" and parts[0][1] is None and len(args[1]) == 2 and names[0] != "System"
+            and _TYPE_LIT.fullmatch(args[1][1].strip())):
+        args[1] = [args[1][0]]                                   # getProperty(k, T.class) → (k)
     if len(parts) == 2 and names[1] == "getProperty" and parts[0][1] is None and len(args[1]) in (1, 2) and names[0] != "System":
         default_arg = args[1][1] if len(args[1]) == 2 else None
         holder = names[0]

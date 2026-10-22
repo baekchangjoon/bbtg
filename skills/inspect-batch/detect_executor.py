@@ -63,8 +63,7 @@ _POST = re.compile(r"@(?:[\w.]+\.)?%s\b" % re.escape(_F6A["post_construct"]))
 _BEAN = re.compile(r"@(?:[\w.]+\.)?Bean\b")
 _ANON = re.compile(r"\bnew\s+[\w.]+(?:\s*<[^>]*>)?\s*\(")
 _ARROW = re.compile(r"->")
-_MODS = re.compile(r"\b(?:private|protected|public|static|final|volatile|transient)\s+")
-_TYPED_GETPROP = re.compile(r"(\b\w+\s*\.\s*getProperty\s*\(\s*\"[^\"]*\"\s*),\s*[\w.]+\s*\.\s*class\s*,")
+_CASE_ARROW = re.compile(r"(?:\bcase\b[^;{}:]*|\bdefault\s*)$")
 _DUR = re.compile(r"\s*(?:java\.time\.)?Duration\s*\.\s*of(Millis|Seconds|Minutes|Hours|Days)\s*\((.*)\)\s*", re.S)
 _DUR_MS = {"Millis": 1, "Seconds": 1000, "Minutes": 60000, "Hours": 3600000, "Days": 86400000}
 _NEW_TRIGGER = re.compile(r"\s*new\s+(?:[\w.]+\.)?(CronTrigger|PeriodicTrigger)\s*\((.*)\)\s*", re.S)
@@ -142,6 +141,8 @@ def _lambda_spans(masked: str) -> list:
     """람다 본문(블록·식)과 익명 클래스 본문 구간."""
     spans = []
     for a in _ARROW.finditer(masked):
+        if _CASE_ARROW.search(masked[:a.start()]):
+            continue                                              # `case X ->`·`default ->` (switch 규칙) 는 람다 본문이 아니다
         j = a.end()
         while j < len(masked) and masked[j].isspace():
             j += 1
@@ -260,28 +261,38 @@ def _allowed_boot(cls, mem) -> bool:
     return False
 
 
+def _main_calls(body: str, cls, name: str, same: bool) -> bool:
+    """main 본문이 cls.name 을 1단계로 부르는가 — 같은 클래스 무수식 호출, `Cls.m(`, `new Cls(…).m(`, `Cls` 타입·`new Cls` 로 초기화된 변수의 `v.m(`."""
+    masked = _ds._mask(body)
+    n, c = re.escape(name), re.escape(cls.name)
+    if same and re.search(r"(?<![\w.])%s\s*\(" % n, masked):
+        return True
+    if re.search(r"(?<![\w.])%s\s*\.\s*%s\s*\(" % (c, n), masked) or re.search(r"\bnew\s+%s\s*\([^;]*?\)\s*\.\s*%s\s*\(" % (c, n), masked):
+        return True
+    for var in dict.fromkeys(re.findall(r"(?<![\w.])(\w+)\s*\.\s*%s\s*\(" % n, masked)):
+        v = re.escape(var)
+        if re.search(r"\b%s(?:\s*<[^;{}()]*?>)?\s+%s\s*[=;]" % (c, v), masked) or re.search(r"\b%s\s*=\s*new\s+%s\b" % (v, c), masked):
+            return True
+    return False
+
+
 def _allowed_plain(ctx, cls, mem) -> bool:
     if mem["name"] == "main" and any(m.fqn == cls.fqn for m in ctx.project.mains):
         return True
-    call = re.compile(r"(?<![\w.])(?:%s\s*\.\s*)?%s\s*\(" % (re.escape(cls.name), re.escape(mem["name"])))
-    return any(call.search(_ds._mask(m.body)) and (m.fqn == cls.fqn or re.search(r"\b%s\b" % re.escape(cls.name), m.body)) for m in ctx.project.mains)
+    return any(_main_calls(m.body, cls, mem["name"], m.fqn == cls.fqn) for m in ctx.project.mains)
 
 
 # ─── 타이밍 ───
-
-def _class_text(cls) -> str:
-    return _MODS.sub("", cls.src)                          # `@Value(…) private long x;` 의 접근 제한자를 지워 trace 의 필드 규칙에 맞춘다
-
 
 def _eval_ms(expr: str, unit_ms, site) -> dict:
     """{"literal_ms", "format"} | {"source", "key", "default_ms", "format", "unit_ms"} | None(정적 아님)."""
     if unit_ms is None:
         return None
-    e = _TYPED_GETPROP.sub(r"\1,", expr or "")
+    e = expr or ""
     d = _DUR.fullmatch(e)
     if d:
         unit_ms, e = _DUR_MS[d.group(1)], d.group(2)
-    r = config_sources.trace_java_expr(site["mem"]["header"] + site["mem"]["body"], _class_text(site["cls"]), e)
+    r = config_sources.trace_java_expr(site["mem"]["header"] + site["mem"]["body"], site["cls"].src, e)
     if r is None:
         return None
     if r["kind"] == "literal":
@@ -295,7 +306,7 @@ def _eval_ms(expr: str, unit_ms, site) -> dict:
 
 
 def _eval_cron(expr: str, site) -> dict:
-    r = config_sources.trace_java_expr(site["mem"]["header"] + site["mem"]["body"], _class_text(site["cls"]), _TYPED_GETPROP.sub(r"\1,", expr or ""))
+    r = config_sources.trace_java_expr(site["mem"]["header"] + site["mem"]["body"], site["cls"].src, expr or "")
     if r is None:
         return None
     if r["kind"] == "literal":
@@ -415,9 +426,25 @@ def _key_timing(t: dict):
     return t["period"]
 
 
-def _externalized(t: dict) -> bool:
-    k = _key_timing(t)
-    return isinstance(k, dict) and "source" in k
+def _via(ctx, timing: dict):
+    """출처 → 실제 실행 경로의 주입 수단 또는 None (spec §9.1 실행 경로 제약).
+    Boot F7 은 앱 인자만 넘기므로 boot_property(@Value·Environment)만 바뀐다 — System.getProperty·getenv·Properties 파일은 None.
+    비 Boot 크론(공백이 있는 문자열)은 JAVA_TOOL_OPTIONS 로 못 넘기므로 overlay_file·env 만 (ruling: cron via)."""
+    src = timing.get("source") or {}
+    via = ctx.adapter.override_via(src)
+    if ctx.boot:
+        return via if src.get("kind") == "boot_property" else None
+    if "unit_ms" not in timing and via not in ("overlay_file", "env"):
+        return None                                               # 크론 값(문자열) — 현재 비 Boot 에는 크론 등록 API 가 없어 방어 규칙(selftest 가 직접 고정)
+    return via
+
+
+def _overridable(ctx, timing) -> bool:
+    return isinstance(timing, dict) and "source" in timing and _via(ctx, timing) is not None
+
+
+def _externalized(ctx, t: dict) -> bool:
+    return _overridable(ctx, _key_timing(t))
 
 
 # ─── 실행 가능 대상(runnable)과 효과 ───
@@ -514,6 +541,7 @@ def _texts(ctx, starts) -> list:
 class _Ctx:
     def __init__(self, root, src_root, parser, runtime: str, build: str, classes=None):
         self.root, self.src_root, self.runtime, self.build = Path(root), Path(src_root), runtime, build or ""
+        self.parser = parser
         self.classes = classes if classes is not None else _ds._index(self.src_root, parser)
         self.by_fqn = {c.fqn: c for c in self.classes}
         self.project = scan_project(self.root)
@@ -521,20 +549,20 @@ class _Ctx:
         self.all_origins = config_sources.all_origins(self.index) | {str(f) for f in self.project.files.values()}
         self.adapter = (registry.by_runtime(runtime) or registry.by_runtime("plain"))()
         self.boot = runtime == "boot"
-        self.sites = []
-        self._mains = {}
+        self.all_sites = []                                       # 프로젝트의 모든 등록 사이트 — 동거 판정용 (리뷰 #5)
+        self._mains, self._quartz = {}, None
         for cls in self.classes:
             for mem in _members(cls):
                 raw = _raw_sites(cls, mem)
                 if not raw:
                     continue
-                if not (_allowed_boot(cls, mem) if self.boot else _allowed_plain(self, cls, mem)):
-                    continue
+                allowed = _allowed_boot(cls, mem) if self.boot else _allowed_plain(self, cls, mem)
                 for k, s in enumerate(raw, 1):
-                    s.update(ordinal=k, count=len(raw))
+                    s.update(ordinal=k, count=len(raw), entry=allowed)
                     s["name"] = "%s#%s@%d" % (cls.fqn, mem["name"], k)
-                    self.sites.append(s)
-        for s in self.sites:
+                    self.all_sites.append(s)
+        self.sites = [s for s in self.all_sites if s["entry"]]     # 진입점이 되는 사이트(등록 위치 조건, spec §5.3)
+        for s in self.all_sites:
             s["timing"] = _timing(s)
             s["runnable"], starts = _runnable(self, s, s["args"][0] if s["args"] else "")
             s["texts"] = _texts(self, starts)
@@ -548,6 +576,27 @@ class _Ctx:
                 if config_sources.role_of(k) == "base_url" and k not in keys:
                     keys.append(k)
         return keys
+
+    def quartz_cohabitants(self, main_fqn: str) -> list:
+        """같은 main 이 시작하는 F5 Quartz Job → 동거 작업 (agent quartz_pause, spec §9.1 규칙은 detect_quartz_plain 과 같다)."""
+        if self._quartz is None:
+            self._quartz = []
+            if self.parser is not None and any(forms.signal("F5", "factory") in c.src for c in self.classes):
+                app = _dqp._App(self.root, self.src_root, self.parser, "plain", self.build)
+                guard_s = readiness.DEFAULT_TIMEOUT_S + WINDOW_S
+                for job in app.jobs:
+                    try:
+                        info = registry.by_runtime("plain")().resident_main(self.project, {"quartz": {"site": job["sched"].get("site") or {}}})
+                    except AmbiguousMain:
+                        info = None
+                    eff, urls, _t = _dqp._effects(app, job)
+                    ok = job["trigger"] is not None and job["sched"]["sched_name"] is not None and not (job["post_start"] and _dqp._fires_soon(job, guard_s))
+                    self._quartz.append((info.main if info is not None else None, {
+                        "name": job["entry_name"], "form": "F5", "controllable": ok or job["trigger"] is None, "via": "agent" if ok else "none",
+                        "effects": _dr._effects_json(eff, urls), "blocked_by": None,
+                        "quartz": {"sched_name": job["sched"]["sched_name"], "job_key": job["job_key"]},
+                        "_unknown": eff["db_calls"] and not eff["order"] and not urls, "_overrides": [], "_args": [], "_api": "quartz"}))
+        return [dict(c) for m, c in self._quartz if m is None or m == main_fqn]
 
     def main_of(self, site):
         """F8: (MainInfo|None, 사유|None) — 사이트를 실행하는 main (spec §5.5)."""
@@ -569,8 +618,8 @@ def _site_json(s) -> dict:
     return out
 
 
-def _trigger_kind(s) -> str:
-    return "%s.%s" % (s["api"], "externalized" if _externalized(s["timing"]) else "hardcoded")
+def _trigger_kind(ctx, s) -> str:
+    return "%s.%s" % (s["api"], "externalized" if _externalized(ctx, s["timing"]) else "hardcoded")
 
 
 def _names(s) -> tuple:
@@ -586,11 +635,7 @@ def _timings(t: dict) -> list:
 
 
 def _source_override(ctx, timing: dict, role: str):
-    src = dict(timing["source"])
-    via = ctx.adapter.override_via(src)
-    if ctx.boot and src.get("kind") not in ("boot_property", "sysenv"):
-        via = None                                       # Boot 앱 인자는 System.getProperty·Properties 파일 값을 바꾸지 못한다
-    o = {"key": timing["key"], "source": src, "via": via, "role": role}
+    o = {"key": timing["key"], "source": dict(timing["source"]), "via": _via(ctx, timing), "role": role}
     if timing.get("format"):
         o["format"] = timing["format"]
     return o
@@ -606,20 +651,19 @@ def _cohabitant(ctx, s, injection=None) -> dict:
     """사이트 s 를 동거 작업으로 본 판정 (spec §9.1): 재정의(첫 지연·등록기 크론) → agent suppress → 불가."""
     t = s["timing"]
     c = {"name": s["name"], "form": "F7" if ctx.boot else "F8", "controllable": True, "via": "none",
-         "effects": _dr._effects_json(s["eff"], s["urls"]), "blocked_by": None, "site": _site_json(s), "trigger_kind": _trigger_kind(s),
+         "effects": _dr._effects_json(s["eff"], s["urls"]), "blocked_by": None, "site": _site_json(s), "trigger_kind": _trigger_kind(ctx, s),
          "_unknown": s["eff"]["db_calls"] and not s["eff"]["order"] and not s["urls"], "_overrides": [], "_args": []}
     key = _key_timing(t)
     if s["in_lambda"] or t["problems"]:
         c["controllable"] = False
     elif s["api"] == "configurer":
-        if t["mode"] == "cron" and isinstance(key, dict) and "source" in key and ctx.adapter.override_via(key["source"]):
+        if t["mode"] == "cron" and _overridable(ctx, key):
             c["via"] = "override"
             c["_overrides"].append(_source_override(ctx, key, "cohabitant_schedule"))
             c["_args"].append("--%s=%s" % (key["key"], CRON_DISABLED))
         else:
             c["controllable"] = False                             # 고정 비율·지연 등록기 작업은 기동 직후 첫 실행 — 재정의로도 agent 로도 막지 못한다
-    elif (isinstance(key, dict) and "source" in key and key is not t["cron"] and key is t["initial_delay"]
-          and ctx.adapter.override_via(key["source"])):
+    elif _overridable(ctx, key) and key is not t["cron"] and key is t["initial_delay"]:
         c["via"] = "override"
         c["_overrides"].append(_source_override(ctx, key, "cohabitant_schedule"))
         c["_args"].append(_far_arg(key))
@@ -627,7 +671,27 @@ def _cohabitant(ctx, s, injection=None) -> dict:
         c["via"] = "agent"
     if c["_args"]:
         c["disable_args"] = list(c["_args"])
+    c["_api"] = s["api"]
     return c
+
+
+def _to_agent(c: dict) -> None:
+    """재정의 키가 대상·다른 동거 작업과 겹치는 동거 작업 → agent suppress, 쓸 수 없으면(등록기·람다) 통제 불가 (리뷰 #4)."""
+    c["_overrides"], c["_args"] = [], []
+    c.pop("disable_args", None)
+    if c["_api"] in ("executor", "timer", "task_scheduler") and not (c.get("site") or {}).get("in_lambda"):
+        c["via"] = "agent"
+    else:
+        c["controllable"], c["via"] = False, "none"
+
+
+def _merge_cohabitants(cohabs: list, used: set) -> None:
+    """동거 작업 재정의 키 충돌 해소 — used 는 대상이 이미 쓰는 키(제자리 갱신)."""
+    for c in cohabs:
+        keys = [o["key"] for o in c.get("_overrides") or []]
+        if c.get("via") == "override" and any(k in used for k in keys):
+            _to_agent(c)
+        used.update(o["key"] for o in c.get("_overrides") or [])
 
 
 def _strip(c: dict) -> dict:
@@ -700,13 +764,14 @@ def _readiness_facts(ctx, s, main, agent) -> dict:
 
 
 def _boot_cohabitants(ctx, s, injection) -> tuple:
-    """Boot F7 대상의 4a 동거 작업(F6a 루프·F1r Runner·@Scheduled·Boot Quartz) — F6c 는 주입 판정이 '미정'이어도 probe 대기로 통제 가능으로 본다."""
+    """Boot F7 대상의 4a 동거 작업(F6a 루프·F1r Runner·@Scheduled·Boot Quartz).
+    F7 은 프로퍼티 경로(`scheduled` 서비스)로 돌므로 하드코딩 @Scheduled(F6c)는 NoopTaskScheduler 로도, agent(앱 프레임 없음)로도 막지 못한다
+    → 통제 불가(ruling, spec §9.1 실행 경로 제약). 서비스는 scheduled 그대로."""
     loops = _dr._loops(ctx.classes)
     blocked = _dr.blocking(loops, ctx.classes)
     _se, sched_internals = _ds._coexisting_scheduled(ctx.classes, None)
     quartz_jobs = _ds._quartz_jobs(ctx.classes, ctx.src_root)
-    inj = dict(injection, supported=True) if injection.get("supported") == "unknown" else injection
-    coh, disable, service = _dr._cohabitants(None, loops, ctx.classes, ctx.src_root, sched_internals, quartz_jobs, inj, blocked)
+    coh, disable, service = _dr._cohabitants(None, loops, ctx.classes, ctx.src_root, sched_internals, quartz_jobs, dict(injection, supported=False), blocked)
     for c in coh:
         c["via"] = "override" if c["controllable"] else "none"
     return coh, disable, service, blocked
@@ -716,8 +781,8 @@ def _build(ctx, s, isolation=None) -> dict:
     cls, mem, t = s["cls"], s["mem"], s["timing"]
     warnings, reasons = [], []
     stem, pascal = _names(s)
-    tkind = _trigger_kind(s)
-    ext = _externalized(t)
+    tkind = _trigger_kind(ctx, s)
+    ext = _externalized(ctx, t)
     if t["problems"]:
         reasons.append("trigger_unavailable: timing expression not static (%s) at %s:%d" % ("; ".join(t["problems"]), cls.name, s["line"]))
     if s["api"] == "configurer" and not ext:
@@ -731,43 +796,61 @@ def _build(ctx, s, isolation=None) -> dict:
     # ── 재정의 ──
     overrides, trig_args = [], []
     for label, timing in _timings(t):
-        if "source" in timing:
-            o = _source_override(ctx, timing, "schedule")
-            overrides.append(o)
-            if o["via"] is None:
-                reasons.append("config_source_dynamic: no override path for %s (source %s)" % (timing["key"], timing["source"].get("kind")))
+        if "source" not in timing:
+            continue
+        if _overridable(ctx, timing):
+            overrides.append(_source_override(ctx, timing, "schedule"))
+        else:
+            warnings.append("%s key %s (source %s) is not overridable on this launch path — treated as hardcoded" % (label, timing["key"], timing["source"].get("kind")))
+    key = _key_timing(t)
+    if not ctx.boot and key is t["cron"] and isinstance(key, dict) and "source" in key and not ext:
+        reasons.append("trigger_unavailable: cron key %s can only be overridden via overlay_file or env (values with spaces cannot go through JAVA_TOOL_OPTIONS)"
+                       % key["key"])
     if ext:
-        key = _key_timing(t)
-        cron_via = next((o["via"] for o in overrides if o["key"] == key["key"]), None) if key is t["cron"] else None
-        if key is t["cron"] and not ctx.boot and cron_via not in ("overlay_file", "env"):
-            reasons.append("trigger_unavailable: cron key %s can only be overridden via %s, which cannot carry spaces (use a classpath properties file or env)"
-                           % (key["key"], cron_via))
         if key is t["cron"]:
             trig_args.append("--%s=${FIRE_CRON}" % key["key"])
         elif key is t["initial_delay"]:
             trig_args.append("--%s=%s" % (key["key"], "PT0S" if key.get("format") == "iso_duration" else "0"))
     period = t["period"] if isinstance(t["period"], dict) else {}
-    period_override = ("--%s=${PERIOD_MS}" % period["key"]) if "source" in period and period.get("format") == "ms" and period.get("unit_ms") == 1 else None
+    period_override = ("--%s=${PERIOD_MS}" % period["key"]) if (_overridable(ctx, period) and period.get("format") == "ms"
+                                                                  and period.get("unit_ms") == 1) else None
     # ── 동거 작업 ──
     main, main_reason = (None, None)
     if ctx.boot:
         injection = _ds._injection(ctx.root, ctx.build, warnings)
         coh, disable, service, blocked = _boot_cohabitants(ctx, s, injection)
-        peers = [o for o in ctx.sites if o is not s]
+        peers = [o for o in ctx.all_sites if o is not s]
     else:
         injection, disable, service, blocked = {}, [], None, {}
         coh = []
         main, main_reason = ctx.main_of(s)
         if main_reason:
             reasons.append(main_reason)
-        peers = [o for o in ctx.sites if o is not s and main is not None and ctx.main_of(o)[0] is not None and ctx.main_of(o)[0].main == main.main]
+        peers = []
+        for o in ctx.all_sites:
+            if o is s or main is None:
+                continue
+            o_main = ctx.main_of(o)[0]
+            if o_main is not None and o_main.main == main.main:
+                peers.append(o)
+            elif o_main is None and not o["entry"]:
+                peers.append(o)                                   # main 을 정할 수 없는 등록(요청 처리 중 등록 등) — 같은 JVM 일 수 있다 → 통제 불가로 본다
+    exec_coh = []
     for o in peers:
         c = _cohabitant(ctx, o)
+        if not ctx.boot and not o["entry"] and ctx.main_of(o)[0] is None:
+            c["controllable"], c["via"], c["_overrides"], c["_args"] = False, "none", [], []
+            c.pop("disable_args", None)
+        exec_coh.append(c)
+    _merge_cohabitants(exec_coh, {o["key"] for o in overrides})
+    if not ctx.boot and main is not None:
+        exec_coh += ctx.quartz_cohabitants(main.main)
+    for c in exec_coh:
         coh.append(c)
-        for ov in c["_overrides"]:
+        for ov in c.get("_overrides") or []:
             if ov["key"] not in {x["key"] for x in overrides}:
                 overrides.append(ov)
-        disable += c["_args"]
+        disable += c.get("_args") or []
     # ── 외부·DB ──
     ext_iso, hosts, lock_key = _external(ctx, s, origins, reasons)
     if ctx.boot:
@@ -873,7 +956,7 @@ def scan(project, src_root, parser, runtime: str) -> list:
     """사이트별 요약(분석 전) — [{kind, name, trigger_kind, source_file, site_line}]."""
     LAST_WARNINGS.clear()
     ctx = _Ctx(project, src_root, parser, runtime, "")
-    return [{"kind": "executor_task", "name": s["name"], "trigger_kind": _trigger_kind(s), "source_file": str(s["cls"].path), "site_line": s["line"]}
+    return [{"kind": "executor_task", "name": s["name"], "trigger_kind": _trigger_kind(ctx, s), "source_file": str(s["cls"].path), "site_line": s["line"]}
             for s in ctx.sites]
 
 
@@ -898,7 +981,7 @@ def f6a_cohabitants(root, src_root, classes, build: str = "") -> list:
     """F6a(4a 상주 루프) 대상의 F7 동거 작업 — 4a 루프 테스트는 agent 를 쓰지 않으므로 통제 불가(via none)로 둔다(효과 겹침 판정만)."""
     ctx = _Ctx(root, src_root, None, "boot", build, classes=classes)
     out = []
-    for s in ctx.sites:
+    for s in ctx.all_sites:
         c = _cohabitant(ctx, s)
         out.append({"name": c["name"], "form": "F7", "controllable": False, "via": "none", "effects": c["effects"], "blocked_by": None,
                     "_unknown": c["_unknown"]})
@@ -914,9 +997,10 @@ def _scheduled_tables(ctx, name: str) -> list:
     return [t["name"].lower() for t in _ds._method_tables(c, m, ctx.classes, ctx.src_root) if t.get("access") not in ("read", None)]
 
 
-def _scheduled_verdict(ctx, name: str) -> tuple:
-    """@Scheduled 대상의 F7 동거 판정 → (cohabitants, reasons)."""
-    coh = [_cohabitant(ctx, s) for s in ctx.sites]
+def _scheduled_verdict(ctx, name: str, used=()) -> tuple:
+    """@Scheduled 대상의 F7 동거 판정 → (cohabitants, reasons). 대상의 재정의 키와 겹치는 동거 재정의는 agent 로 돌린다."""
+    coh = [_cohabitant(ctx, s) for s in ctx.all_sites]
+    _merge_cohabitants(coh, set(used or ()))
     tables = set(_scheduled_tables(ctx, name))
     reasons = []
     for c in coh:
@@ -929,9 +1013,10 @@ def _scheduled_verdict(ctx, name: str) -> tuple:
 def augment_scheduled(job: dict, root, src_root, parser, build: str) -> dict:
     """Boot @Scheduled 대상(F6b·F6c) batch-map 에 F7 동거 작업(agent suppress)을 더한다 (spec §9.1, REQ-542a). F7 사이트가 없으면 그대로."""
     ctx = _Ctx(root, src_root, parser, "boot", build)
-    if not ctx.sites:
+    if not ctx.all_sites:
         return job
-    coh, reasons = _scheduled_verdict(ctx, job.get("name", ""))
+    used = {a[2:].split("=", 1)[0] for a in (job.get("trigger") or {}).get("overrides") or [] if a.startswith("--")}
+    coh, reasons = _scheduled_verdict(ctx, job.get("name", ""), used)
     job["cohabitants"] = [_strip(c) for c in coh]
     job["cohabitants_uncontrolled"] = sorted(c["name"] for c in coh if not c["controllable"])
     agent = agent_plan.plan(job, job["cohabitants"])
@@ -951,7 +1036,7 @@ def annotate_scheduled_rows(rows_: list, root, src_root, parser, build: str) -> 
     if not targets:
         return
     ctx = _Ctx(root, src_root, parser, "boot", build)
-    if not ctx.sites:
+    if not ctx.all_sites:
         return
     for r in targets:
         _coh, reasons = _scheduled_verdict(ctx, r.get("name", ""))

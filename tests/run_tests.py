@@ -1843,7 +1843,7 @@ def _chk_mix_list(output, fixture):          # REQ-502b, 505a, 542b·c(동거 �
             errs.append("%s lifecycle: %s (want resident)" % (name, r.get("lifecycle")))
         if prefix and not any(x.startswith(prefix) for x in r.get("generation_reasons") or []):
             errs.append("%s reasons: %s" % (name, r.get("generation_reasons")))
-    if (rows.get(_MIX_STATS) or {}).get("cohabitants_uncontrolled") != [_MIX_LOOP]:
+    if (rows.get(_MIX_STATS) or {}).get("cohabitants_uncontrolled") != [_MIX_CLEANUP, _MIX_LOOP]:   # F6c 동거 = 통제 불가(ruling, spec §9.1 실행 경로 제약)
         errs.append("StatsPoller list cohabitants_uncontrolled: %s" % (rows.get(_MIX_STATS) or {}).get("cohabitants_uncontrolled"))
     return errs
 
@@ -1851,7 +1851,7 @@ def _chk_mix_list(output, fixture):          # REQ-502b, 505a, 542b·c(동거 �
 def _chk_mix_stats(output, fixture):         # REQ-542b·c(겹치지 않는 F7 → agent 무력화 + 미통제 루프 기록)
     e, d = _x_entry(output, "boot", "F7", "executor.hardcoded", "agent", "stats-poller-start", "StatsPollerStart", "mix_stats",
                     (_MIX + "StatsPoller", "start", 23, 1), {})
-    if d.get("cohabitants_uncontrolled") != [_MIX_LOOP]:
+    if d.get("cohabitants_uncontrolled") != [_MIX_CLEANUP, _MIX_LOOP]:
         e.append("cohabitants_uncontrolled: %s" % d.get("cohabitants_uncontrolled"))
     if d.get("generation") != "supported":
         e.append("generation: %s %s" % (d.get("generation"), d.get("generation_reasons")))

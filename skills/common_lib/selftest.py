@@ -2388,6 +2388,21 @@ check("REQ-541b: external_hosts(java-executor) — 하드코딩 리터럴만",
       ["http://legacy-partner:8080"])
 
 
+# ─── 4b Task 9 fix: trace_java_expr — 접근 제한자 붙은 @Value 필드, 3인자 Environment.getProperty(k, T.class, d) ───
+_TR9_CLASS = ('public class P {\n  @Value("${p.initial-ms:600000}")\n  private long initialMs;\n'
+              '  @Value("${p.period-s:30}") protected static final Long periodS;\n  private final Environment env;\n'
+              '  String label = "private long initialMs";\n}\n')
+_TR9_M = '  void start() { ses.schedule(r, initialMs, MS); }\n'
+check("REQ-514d: trace @Value field with access modifiers (private / protected static final) → boot_property",
+      [_safe(lambda v=v: _cfg.trace_java_expr(_TR9_M, _TR9_CLASS, v)) for v in ("initialMs", "periodS")],
+      [_trs("boot_property", "p.initial-ms", 600000), _trs("boot_property", "p.period-s", 30)])
+check("REQ-514d: trace 3-arg Environment.getProperty(k, Long.class, d) → boot_property with default",
+      [_safe(lambda v=v: _cfg.trace_java_expr(_TR9_M, _TR9_CLASS, v)) for v in
+       ('env.getProperty("m.rate-ms", Long.class, 600000L)', 'Duration.ofMillis(env.getProperty("m.rate-ms", java.lang.Long.class, 5L))',
+        'env.getProperty("m.rate-ms", Long.class)')],
+      [_trs("boot_property", "m.rate-ms", 600000), _trs("boot_property", "m.rate-ms", 5), _trs("boot_property", "m.rate-ms", None)])
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
