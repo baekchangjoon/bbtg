@@ -1774,6 +1774,15 @@ check("REQ-594: allowed diff is dropped, others kept",
       _golden.unexpected("spring-batch-plain", ["$.entries.x.overrides[0].via: 'a' -> 'b'", "$.entries.x.generation: 'a' -> 'b'"]), ["$.entries.x.generation: 'a' -> 'b'"])
 check("REQ-594: allowance is per fixture", _golden.unexpected("springboot-resident", ["$.entries.x.overrides[0].via: 'a' -> 'b'"]), ["$.entries.x.overrides[0].via: 'a' -> 'b'"])
 _golden.ALLOWED_4B_DIFFS.clear()
+_ent = {"isolation": {"mode": "x", "components": {"primary": "a", "scheduler": "s", "business": "b"}}, "injection": {"mode": "m", "k": 1}}
+_st = _golden.strip_entry(_ent, "springboot-scheduled")
+check("REQ-594: strip drops only new components sub-keys", _st["isolation"], {"mode": "x", "components": {"primary": "a"}})
+check("REQ-594: strip drops injection.mode only", _st["injection"], {"k": 1})
+_ent2 = {"isolation": {"mode": "x", "components": {"primary": "CHANGED", "scheduler": "s", "business": "b"}}, "injection": {"mode": "m", "k": 1}}
+check("REQ-594: change to existing components.primary is not masked",
+      _golden.strip_entry(_ent, "springboot-scheduled") != _golden.strip_entry(_ent2, "springboot-scheduled"), True)
+check("REQ-594: existing components.primary change fails the comparison",
+      len(_golden.unexpected("spring-batch-plain", _golden.diff(_golden.strip_entry(_ent, "spring-batch-plain"), _golden.strip_entry(_ent2, "spring-batch-plain"), limit=10 ** 6))), 1)
 
 def main():
     failed = [r for r in _results if not r[1]]

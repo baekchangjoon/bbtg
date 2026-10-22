@@ -30,11 +30,10 @@ FIXTURES = FIXTURES_BOOT + FIXTURES_4A
 EXCLUDED_TOP = ("runtime", "runtime_evidence", "form", "lifecycle", "effects", "readiness", "overrides", "observe",
                 "cohabitants", "cohabitants_uncontrolled", "classpath", "probe",
                 "agent", "task", "site", "external_hosts", "lock_key")          # 마지막 5개: 4b 신규
-EXCLUDED_NESTED = (("launch", "runtime_main"), ("injection", "mode"), ("isolation", "components"))
+EXCLUDED_NESTED = (("launch", "runtime_main"), ("injection", "mode"), ("isolation", "components.scheduler"), ("isolation", "components.business"))
 # 4a fixture 는 4a 필드(runtime·form·overrides …)를 이미 가진다 — 4b 가 새로 만드는 필드만 뺀다
 EXCLUDED_TOP_4B = ("readiness", "agent", "task", "site", "external_hosts", "lock_key")
-EXCLUDED_NESTED_4B = (("injection", "mode"), ("isolation", "components"))
-PRESENT_IN_4A = (("isolation", "components"),)       # 4a(F6a) 산출이 이미 갖는 키 — 4b 가 같은 키에 값을 더하므로 제외하되 채취 거부 대상은 아니다
+EXCLUDED_NESTED_4B = (("injection", "mode"), ("isolation", "components.scheduler"), ("isolation", "components.business"))   # components 의 기존 값(primary·quartz·shedlock)은 비교한다
 # spec §15: 4b 가 4a fixture 산출에서 바꿔도 되는 경로. {(fixture, 변경 이름): [diff 경로 패턴]} — 패턴은 인덱스를 [*] 로 쓰고 diff 경로의 끝과 맞춘다.
 # 여기에 없는 diff 는 모두 실패다. Task 14(strictExport)가 채운다.
 ALLOWED_4B_DIFFS: dict = {}
@@ -110,7 +109,11 @@ def strip_entry(d: dict, fixture: str = "") -> dict:
     out = {k: v for k, v in d.items() if k not in top}
     for parent, child in nested:
         if isinstance(out.get(parent), dict):
-            out[parent] = {k: v for k, v in out[parent].items() if k != child}
+            head, _, rest = child.partition(".")
+            sub = {k: v for k, v in out[parent].items() if k != head or rest}
+            if rest and isinstance(sub.get(head), dict):
+                sub[head] = {k: v for k, v in sub[head].items() if k != rest}
+            out[parent] = sub
     return out
 
 
@@ -142,8 +145,7 @@ def excluded_present(snap: dict, fixture: str = "") -> list:
         hits += ["%s.%s" % (label, k) for k in top if k in d and not (k == "form" and d.get("kind") == "db_job")]
         if fixture not in FIXTURES_4A and d.get("kind") == "db_job" and d.get("form") not in ("annotation", "builder", "subclass", None):
             hits.append("%s.form=%r (3b 선언 형식 값이 아님)" % (label, d.get("form")))
-        hits += ["%s.%s.%s" % (label, p, c) for p, c in nested if isinstance(d.get(p), dict) and c in d[p]
-                 and not (fixture in FIXTURES_4A and (p, c) in PRESENT_IN_4A)]
+        hits += ["%s.%s.%s" % (label, p, c) for p, c in nested if _dig(d, p + "." + c) != "<absent>"]
     return hits
 
 

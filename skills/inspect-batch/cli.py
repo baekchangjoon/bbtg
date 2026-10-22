@@ -211,7 +211,7 @@ def main(argv=None):
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(1)
     _finish(job, rt, probe)
-    if rt.get("runtime") == "boot" and job.get("kind") in ("batch_job", "runner") + tuple(k for k in forms.RESIDENT_KINDS if k != "resident_loop"):
+    if rt.get("runtime") == "boot" and job.get("kind") in forms.LIST_BASE_KINDS:   # 단일 진입점 분석 대상 4종(resident_loop 는 --job/--runner 등 단일 경로로 나오지 않는다)
         jobs = [job["name"]] if job.get("kind") == "batch_job" else []
         res = _scan_resident_safe(src_root, parser, root, build, jobs)
         detect_resident.apply_blocking([job], res["blocked"])
