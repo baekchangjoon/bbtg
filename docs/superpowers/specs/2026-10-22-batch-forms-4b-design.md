@@ -219,7 +219,7 @@ JDK 17(Corretto 17.0.18) + ByteBuddy 1.14.19 + JaCoCo 0.8.15 동시 부착으로
 - `isClustered=true` → `trigger_unavailable:`("clustered Quartz not supported").
 - **DataSource 컴포넌트**(격리): JobStore DataSource(`setDataSource` 빈 또는 `org.quartz.dataSource.<ds>.*`)와 업무 코드가 쓰는 DataSource를 `isolation.components = {scheduler: {url_key, user_key, password_key, via}, business: {…}}`로 기록한다. **모든 쓰기 컴포넌트를 같은 테스트 스키마로 재정의할 수 있을 때만** `db_per_test`이고, 하나라도 재정의할 수 없으면 `jdbc_url_hardcoded:`(하드코딩) 또는 `config_source_dynamic:`(동적)이다. 같은 빈을 쓰면 컴포넌트는 하나다.
 - **진입점**: 스케줄러마다, 그 스케줄러의 Job마다 하나. `kind=quartz_job`, `name = <SCHED_NAME>/<group>.<name>`, `quartz.sched_name`, `file_stem = quartz_file_stem(group, name) + "-" + kebab(SCHED_NAME)`, `pascal_name`도 스케줄러 이름을 포함한다(같은 JobKey를 가진 두 스케줄러의 산출물이 겹치지 않음). 선택자는 `--quartz "<SCHED_NAME>/<group>.<name>"`.
-- 효과: Job 클래스 `execute`/`executeInternal` 본문(1단계 호출)의 쓰기 테이블·외부 URL을 4a `detect_resident._effects`·`_url_props`로 얻어 `effects`·`observe.target`에 둔다(F6a와 같은 대상 선택 규칙, 4a spec §6.3).
+- 효과: Job 클래스 `execute`/`executeInternal` 본문(같은 클래스 호출 3단계 + 정적 헬퍼 클래스 호출까지 — Task 8 구현 판정: 1단계로는 F5 `LedgerJob`의 대상이 오류 기록 테이블로 잘못 잡힌다)의 쓰기 테이블·외부 URL을 4a `detect_resident._effects`·`_url_props`로 얻어 `effects`·`observe.target`에 둔다(F6a와 같은 대상 선택 규칙, 4a spec §6.3).
 
 ### 5.2 F5 — 순수 Java Quartz (`detect_quartz_plain.py`, runtime `plain`)
 
@@ -422,6 +422,7 @@ batch-map `readiness = {kind, value, source, timeout_s, fire_lead_s}`. 비 Boot 
 
 - 탐지는 4a `cohabitants[]` 형식(`{name, controllable, effects, blocked_by}`)에 `via`(`override`·`agent`·`none`)를 더한다. 무력화한 동거 작업은 테스트 끝에 효과 0을 사후 단언한다(4a R6과 같음).
 - 동거 작업 무력화에 agent가 필요하면 대상의 `injection.mode = "agent"`가 된다(§4.4). agent 설정의 `quartz.*`는 스케줄러별 키(`quartz.<n>.sched`·`.fire`·`.pause`)로 일반화한다.
+- **실행 경로 제약(구현 판정)**: 무력화는 대상이 실제로 기동되는 경로에서 효과가 있어야 한다. ① 4a F6a(Boot `resident_loop`) 대상은 agent 없이 2차 프로퍼티 경로로 뜨므로 그 동거 F7 작업은 무력화 불가다. ② F7 대상도 프로퍼티 경로(`scheduled` 서비스, 오버라이드 jar 없음)로 뜨므로 하드코딩 `@Scheduled`(F6c) 동거 작업은 무력화 불가다(`NoopTaskScheduler`가 실리지 않고, `@Scheduled` 등록에는 앱 프레임이 없어 agent 사이트로 잡을 수 없다). 둘 다 4a 원칙(겹치면 `coexisting_conflict:`, 안 겹치면 `cohabitants_uncontrolled`)을 따른다.
 - **pause 경쟁 가드**: start 뒤에 등록되는 동거 Quartz Job(§4.1)은 원래 크론의 다음 발화가 `readiness.timeout_s + observe.window_s` 안이면 무력화를 보장할 수 없으므로 `controllable = false`로 보고 4a 원칙(겹침 판정)을 적용한다.
 
 ### 9.2 혼합 fixture (E2E-F10)
