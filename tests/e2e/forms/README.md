@@ -34,7 +34,7 @@ python3 tests/e2e/forms/run_e2e.py --all --keep          # 스크래치 작업�
 | E2E-F6 | F6a 실행: build-override, probe-startup, 세 상주 루프 관측, 동거 무력화, 독립 관측, 컨테이너 누수 0, 진단 테스트 실패 메시지 | REQ-532a/b/c, 522a/b, 542a, 553a |
 | E2E-F11 | 고정 예제(4a f2·f6a, 4b f3·f5·f7·f8·f10)가 check-test-code와 plan-tests를 통과, R-F1/R-F2/R-F3/R-F4 음성 사례 | REQ-541b, 550b, 552a/b, 571a |
 | E2E-F12 | 문서·README 표 KO/EN 일치(4b: F3·F5·F7·F8 행 "지원"), plugin 1.7.0, 수치(`tests/expected_counts.py`), `docs/batch-forms.md`, lint, 라우팅 표 | REQ-570a/b, 580a/b, 581a |
-| E2E-F13 | 전체 회귀: `run_tests.py` 90/90, `run_selftests.py` 21/21, compileall, 기존 4 E2E `docs_check` | REQ-581b, 590a~593a, 594a |
+| E2E-F13 | 전체 회귀: `run_tests.py`·`run_selftests.py` 전부 통과(기대 수치는 `tests/expected_counts.py` — 없으면 FAIL), compileall, 기존 4 E2E `docs_check` | REQ-581b, 590a~593a, 594a |
 
 ## 예산
 

@@ -198,6 +198,15 @@ FAIL_METHOD_RX = re.compile(r"(?i)error|fail")                 # 실패 시나�
 CONTROL_METHOD_RX = re.compile(r"(?i)control|baseline")         # 대조군 테스트 메서드 (536b·c)
 WM_LOCK_KEY = "bbtg.wiremock.host:legacy-partner:8080"           # REQ-541b lock 키 (spec §6.3)
 F3_DIAG_SELECTOR = SQ_SETTLE                                     # ReadinessTimeoutDiagnosticTest 가 쓰는 진입점 (log_literal 대상)
+# 생성 테스트 패턴 계약 (generate-scheduled-tests SKILL.md forms 절 — Task 16 이 정의, Task 17~19 예제가 따른다).
+# 4a f6a 예제와 같은 모양: 동거 무력화 사후 단언은 메시지에 "무력화"를 담은 assert 호출,
+# 대상 증가분 단언은 `<관측값> - sut.baseline() >= N`. 생성 패턴이 달라지면 SKILL.md 와 이 정규식을 함께 맞춘다(단언 약화 금지).
+COHAB_ZERO_RX = re.compile(r'assert\w*\([^;]*"[^"]*무력화')            # REQ-542a: 동거 작업 효과 0 사후 단언
+DELTA_RX = re.compile(r"-\s*sut\.baseline\(\)\s*>=")                  # REQ-542c·533c: 기준선 대비 증가분 단언
+# Task 18 이 실제 산출 이름으로 조정할 수 있는 관측 상수 (추정값 — 4a batch 서비스 규칙·fixture 계약 경로)
+JACOCO_EXEC_GLOB = "batch-T%s*.exec"                                     # % RUN_ID — 비 Boot scheduled 서비스의 JaCoCo exec 이름(4a batch-${TID}.exec 규칙 가정)
+POLL_URL_RX = r"^/t/T%s[^/]*/poll"                                       # % RUN_ID — PollService 외부 호출 경로(Task 4 계약 `POST /poll`)
+IDLE_WAIT_DEFAULT_S = 30                                                 # Quartz idleWaitTime 기본 30초 — batch-map quartz.idle_wait_ms 가 없을 때
 LABEL_REQ_RX = re.compile(r"^(REQ-\d{3}[a-z]?\d?|SELF|\?)$")
 NOT_OBSERVED_RX = re.compile(r"resident effect not observed within \d+s")
 EXITED_RX = re.compile(r"SUT exited before effect \(exit \d+\)")
@@ -527,6 +536,17 @@ def field_errors(bm: dict, want: dict) -> list:
     return errs
 
 
+def entry_errors(bm: dict, want: dict) -> list:
+    """field_errors + 지원 기본값: 기대 표에 generation 이 없으면 supported 로 보고, 지원이면 generation_reasons == [] 도 단언한다
+    (전부 unsupported 로 판정된 fixture 가 F1 을 통과하지 못하게)."""
+    eff = dict(want)
+    eff.setdefault("generation", "supported")
+    errs = field_errors(bm, eff)
+    if eff["generation"] == "supported" and reasons_of(bm):
+        errs.append("supported entry has reasons %s" % reasons_of(bm))
+    return errs
+
+
 def resolve_names(rows: dict, names) -> dict:
     """기대 표 이름 → 실제 --list 이름. '#' 로 끝나는 이름은 클래스 접두로 정확히 한 행을 찾는다(메서드명은 fixture 가 정함)."""
     out = {}
@@ -558,7 +578,7 @@ def check_4b_fixture(path: Path, expect: dict, save=False) -> tuple:
             errs.append("%s analyze rc=%s %s" % (name, brc, bout[-300:]))
             continue
         maps[want_name] = bm
-        errs += ["%s: %s" % (name, e) for e in field_errors(bm, want)]
+        errs += ["%s: %s" % (name, e) for e in entry_errors(bm, want)]
         stems.setdefault(bm.get("file_stem"), []).append(name)
     errs += ["file_stem %s shared by %s" % (k, v) for k, v in stems.items() if len(v) > 1 or not k]
     return errs, maps
@@ -975,7 +995,8 @@ def independent_f3_shared_store(ws, bm_a) -> list:
     대기 = max(observe.window_s, quartz.idle_wait_ms/1000 + 30) (JavaConfig setDataSource 경로는 idleWaitTime 기본 30초)."""
     db = compose_db(ws)
     schema, name = "bbtg_e2e_obsa_%s" % RUN_ID, "bbtg-%s-obsa" % RUN_ID
-    idle_s = int((dig(bm_a, "quartz", "idle_wait_ms") or 0) / 1000)
+    idle_ms = dig(bm_a, "quartz", "idle_wait_ms")
+    idle_s = int(idle_ms / 1000) if isinstance(idle_ms, (int, float)) else IDLE_WAIT_DEFAULT_S   # 키 없음 = Quartz 기본 30초
     wait_s = max(int(dig(bm_a, "observe", "window_s") or 30), idle_s + 30)
     try:
         errs = obs_schema(ws, "f3", schema, db)
@@ -1048,6 +1069,14 @@ def run_diag(ws, kind, cls, rx, also=None) -> list:
     return errs + leaked_containers(RUN_ID)
 
 
+def source_has(src: dict, cls, rx, what) -> list:
+    """생성 테스트 소스(클래스 단순명)에 패턴 계약 rx 가 있는가 — green 만으로는 사후 단언 존재를 알 수 없다."""
+    text = src.get(cls)
+    if text is None:
+        return ["%s: test source missing" % cls]
+    return [] if rx.search(text) else ["%s: no %s (%s)" % (cls, what, rx.pattern)]
+
+
 def all_green(res, classes, names, r) -> list:
     return sum((class_green(res, classes.get(n, "?")) for n in names), []) + ([] if r.returncode == 0 else ["rc=%s %s" % (r.returncode, r.stdout[-1000:])])
 
@@ -1069,7 +1098,7 @@ def case_f3(ws):
     log(["REQ-531e", "REQ-525b"], "E2E-F3", "settleJob override path green + assertFiredWithin inside test", verdict(settle))
     archive = class_green(res, c(SQ_ARCHIVE, "?"), "quartzNudge_")
     archive += [] if "firedTriggers(" in src.get(c(SQ_ARCHIVE, "?"), "") else ["archive test lacks firedTriggers(schedName)"]
-    log(["REQ-531a"], "E2E-F3", "archiveJob nudge green (nudge rows = 1 in launcher, firedTriggers(schedName))", verdict(archive))
+    log(["REQ-531a"], "E2E-F3", "archiveJob nudge green + test uses firedTriggers(schedName) (row count = 1 is a launcher selftest concern)", verdict(archive))
     purge = class_green(res, c(SQ_PURGE, "?"), "quartzAgent_")
     if AGENT_FIRE_RX not in run_blob(ws, r):          # 테스트가 run record 에 로그 tail 을 남기지 않으면 직접 띄워 확인
         purge += independent_f3_purge_agent(ws, maps[SQ_PURGE]) if SQ_PURGE in maps else ["no purge batch-map"]
@@ -1083,7 +1112,8 @@ def case_f3(ws):
     for n in exp:
         ready += readiness_used(ws, c(n), dig(maps.get(n, {}), "readiness", "kind")) if n in classes else ["%s: no class" % n]
     log(["REQ-520a", "REQ-520b"], "E2E-F3", "launcher used batch-map readiness.kind per entry point", verdict(ready))
-    log(["REQ-542a"], "E2E-F3", "cohabitant jobs effect 0 (asserted inside tests: all classes green)", verdict(all_green(res, classes, exp, r)))
+    cohab = all_green(res, classes, exp, r) + sum((source_has(src, c(n, "?"), COHAB_ZERO_RX, "cohabitant effect-0 post-assertion") for n in exp), [])
+    log(["REQ-542a"], "E2E-F3", "cohabitant jobs effect 0: every test source has the post-assertion (COHAB_ZERO_RX) and all classes green", verdict(cohab))
     base_after = mysql(ws, "f3", "SELECT COUNT(*) FROM settle_result", base_db).stdout.strip()
     log(["REQ-540a", "REQ-540d"], "E2E-F3", "base schema settle_result unchanged (effects only in test schemas)",
         verdict([] if base_before == base_after and base_before != "" else ["before=%s after=%s" % (base_before, base_after)]))
@@ -1130,14 +1160,15 @@ def case_f5(ws):
     log(["REQ-504d2", "REQ-512b", "REQ-521a"], "E2E-F5", "heartbeat/ledger analyzed; ledger overrides via=overlay_file (quartz-jdbc.properties)", verdict(errs))
     clear_reports(ws)
     r = run_scheduled_job(ws, ",".join(classes[n] for n in exp if n in classes), kind="f5")
-    res = surefire(ws)
+    res, src = surefire(ws), test_sources(ws)
     c = classes.get
     log(["REQ-531d", "REQ-512a"], "E2E-F5", "heartbeatJob agent green (start() before scheduleJob)", verdict(class_green(res, c(JQ_HB, "?"), "quartzAgent_")))
     ov_evidence = [] if (ws / "docker" / "bbtg-overlay").is_dir() else ["overlay root never created — no evidence overlay was used"]
     log(["REQ-531a", "REQ-524a"], "E2E-F5", "ledgerJob nudge green (via=overlay_file) + overlay dir removed",
         verdict(class_green(res, c(JQ_LEDGER, "?"), "quartzNudge_") + ov_evidence + overlay_residue(ws)))
     log(["REQ-536a", "REQ-553a"], "E2E-F5", "ledgerJob failure scenario green", verdict(class_green(res, c(JQ_LEDGER, "?"), need=(FAIL_METHOD_RX,))))
-    log(["REQ-540a", "REQ-542a"], "E2E-F5", "all F5 tests green (test schemas, cohabitant paused)", verdict(all_green(res, classes, exp, r)))
+    cohab = all_green(res, classes, exp, r) + sum((source_has(src, c(n, "?"), COHAB_ZERO_RX, "cohabitant effect-0 post-assertion") for n in exp), [])
+    log(["REQ-540a", "REQ-542a"], "E2E-F5", "all F5 tests green; each test source asserts the paused cohabitant's effect 0 (COHAB_ZERO_RX)", verdict(cohab))
     log(["REQ-526d"], "E2E-F5", "sandbox internal; TCP 1.1.1.1:443 fails (rc 1|124) while db:3306 connects (control)", verdict(sandbox_errs(ws, "f5", "scheduled")))
     unchanged, leaks = tail_errs(ws)
     log(["REQ-535a"], "E2E-F5", "fixture source untouched", verdict(unchanged))
@@ -1166,9 +1197,13 @@ def independent_f7_audit(ws, bm) -> list:
                      "scheduled", *args, timeout=300, env={"JAVA_TOOL_OPTIONS": "-javaagent:/bbtg-agent/bbtg-agent.jar=/bbtg-agent-cfg.properties"})
         if up.returncode != 0:
             return ["obs run: %s" % (up.stdout + up.stderr)[-400:]]
-        logs = wait_log(name, "BBTG_AGENT applied site=", 180)
-        if "BBTG_AGENT applied site=" not in logs:
-            return ["agent applied signal missing: %s" % logs[-600:]]
+        site_ids = [x.get("id") for x in dig(bm, "agent", "sites") or [] if x.get("role") == "target" and x.get("action") == "fire"]
+        if len(site_ids) != 1:
+            return ["AuditTimer batch-map agent target fire sites=%s (want exactly 1)" % site_ids]
+        needle = "BBTG_AGENT applied site=%s " % site_ids[0]      # 동거 suppress 사이트의 applied 줄로 창을 시작하지 않는다
+        logs = wait_log(name, needle, 180)
+        if needle not in logs:
+            return ["agent applied signal for %s missing: %s" % (site_ids[0], logs[-600:])]
         time.sleep(30)                                    # W_R = 30초 (fixture observe.window_s)
         n = count(ws, "f7", schema, "audit_log")
         return [] if n == 1 else ["audit_log=%s in W_R (want exactly 1 — agent must not change the 10-minute period)" % n]
@@ -1200,9 +1235,9 @@ def case_f7(ws):
     r = run_scheduled_job(ws, ",".join(classes[n] for n in supported if n in classes), kind="f7")
     res = surefire(ws)
     c = classes.get
-    poll_urls = [u for u in wm_requests() if re.match(r"^/t/T%s[^/]*/poll" % RUN_ID, u)]
+    poll_urls = [u for u in wm_requests() if re.match(POLL_URL_RX % RUN_ID, u)]
     log(["REQ-533a", "REQ-541a", "REQ-525c"], "E2E-F7", "PollService override green + external call under /t/<tid>/poll",
-        verdict(class_green(res, c(SBX_POLL, "?"), "executorProperty_") + ([] if poll_urls else ["no WireMock request /t/T%s*/poll" % RUN_ID])))
+        verdict(class_green(res, c(SBX_POLL, "?"), "executorProperty_") + ([] if poll_urls else ["no WireMock request matching %s" % (POLL_URL_RX % RUN_ID)])))
     audit = class_green(res, c(SBX_AUDIT, "?"), "executorAgent_")
     audit += independent_f7_audit(ws, maps[SBX_AUDIT]) if SBX_AUDIT in maps else ["no AuditTimer batch-map"]
     log(["REQ-533b", "REQ-533c"], "E2E-F7", "AuditTimer agent green + independent: exactly 1 run of the 10-minute Timer in W_R=30s", verdict(audit))
@@ -1254,9 +1289,9 @@ def case_f8(ws):
     pair += [] if any(CONTROL_METHOD_RX.search(m) for m in pair_methods) and any(FAIL_METHOD_RX.search(m) for m in pair_methods) else \
         ["no control+failure methods in @6/@7 classes: %s" % sorted(pair_methods)]
     log(["REQ-536c"], "E2E-F8", "Main#main@6/@7 same Timer: control + failure scenario green", verdict(pair))
-    log(["REQ-533b", "REQ-542a"], "E2E-F8", "all Main#main@1..7 tests green", verdict(all_green(res, classes, main_names, r)))
-    execs = sorted({p.name for p in jdir.glob("batch-T%s*.exec" % RUN_ID)} - exec_before) if jdir.is_dir() else []
-    log(["REQ-523b"], "E2E-F8", "JaCoCo exec created with bbtg agent attached", verdict([] if execs else ["no new docker/jacoco-output/batch-T%s*.exec" % RUN_ID]))
+    log(["REQ-533b"], "E2E-F8", "all Main#main@1..7 tests green", verdict(all_green(res, classes, main_names, r)))
+    execs = sorted({p.name for p in jdir.glob(JACOCO_EXEC_GLOB % RUN_ID)} - exec_before) if jdir.is_dir() else []
+    log(["REQ-523b"], "E2E-F8", "JaCoCo exec created with bbtg agent attached", verdict([] if execs else ["no new docker/jacoco-output/" + JACOCO_EXEC_GLOB % RUN_ID]))
     log(["REQ-525b", "REQ-553a"], "E2E-F8", "IgnoreMainMainScheduledBlackBoxTest (diagnostic) fails with 'override not effective'",
         verdict(run_diag(ws, "f8", c(JX_IGNORE, "IgnoreMainMainScheduledBlackBoxTest"), OVERRIDE_NOT_EFFECTIVE_RX)))
     unchanged, leaks = tail_errs(ws)
@@ -1274,11 +1309,13 @@ def case_f10(ws):
     maps, classes = analyze_all(ws, {n: exp[n] for n in targets})
     clear_reports(ws)
     r = run_scheduled_job(ws, ",".join(classes[n] for n in targets if n in classes), kind="f10")
-    res = surefire(ws)
-    log(["REQ-542a"], "E2E-F10", "CleanupJob test green; F7 cohabitants suppressed (effect 0 asserted inside test)",
-        verdict(missing_maps([MIX_CLEANUP], maps, classes) + class_green(res, classes.get(MIX_CLEANUP, "?"))))
-    log(["REQ-542c"], "E2E-F10", "StatsPoller test green (cohabitants_uncontrolled → target delta assertion)",
-        verdict(missing_maps([MIX_STATS], maps, classes) + all_green(res, classes, [MIX_STATS], r)))
+    res, src = surefire(ws), test_sources(ws)
+    log(["REQ-542a"], "E2E-F10", "CleanupJob test green + source asserts suppressed F7 cohabitants' effect 0 (COHAB_ZERO_RX)",
+        verdict(missing_maps([MIX_CLEANUP], maps, classes) + class_green(res, classes.get(MIX_CLEANUP, "?"))
+                + source_has(src, classes.get(MIX_CLEANUP, "?"), COHAB_ZERO_RX, "cohabitant effect-0 post-assertion")))
+    log(["REQ-542c"], "E2E-F10", "StatsPoller test green + source asserts target delta over baseline (DELTA_RX)",
+        verdict(missing_maps([MIX_STATS], maps, classes) + all_green(res, classes, [MIX_STATS], r)
+                + source_has(src, classes.get(MIX_STATS, "?"), DELTA_RX, "baseline-delta assertion")))
     unchanged, leaks = tail_errs(ws)
     log(["REQ-535a"], "E2E-F10", "fixture source untouched", verdict(unchanged))
     log(["REQ-595a"], "E2E-F10", "no RUN_ID container, agent cfg or overlay left", verdict(leaks))
@@ -1424,13 +1461,17 @@ def case_f12(_ws=None):
     log(["REQ-570a"], "E2E-F12", "README KO/EN rows F3/F5/F7/F8 = supported", verdict(status))
     nums = []
     counts = expected_counts()
+    counts_missing = counts is None
     if counts is None:
         nums.append("tests/expected_counts.py missing (HARNESS_CASES, SELFTEST_SUITES, PLUGIN_VERSION, SKILLS — Task 21)")
         counts = {"HARNESS_CASES": None, "SELFTEST_SUITES": 21, "PLUGIN_VERSION": "1.7.0", "SKILLS": 29}
     nums += [] if counts["PLUGIN_VERSION"] == "1.7.0" else ["expected_counts.PLUGIN_VERSION=%s (want 1.7.0)" % counts["PLUGIN_VERSION"]]
     nums += [] if plugin.get("version") == "1.7.0" else ["plugin version=%s (want 1.7.0)" % plugin.get("version")]
     hc, ss_, sk = counts["HARNESS_CASES"], counts["SELFTEST_SUITES"], counts["SKILLS"]
-    if hc is not None:
+    bad = [k for k, v in (("HARNESS_CASES", hc), ("SELFTEST_SUITES", ss_), ("SKILLS", sk)) if not isinstance(v, int)]
+    if bad and not counts_missing:
+        nums.append("expected_counts non-int %s" % bad)
+    if not bad:
         nums += ["%s missing %r" % (lab, s) for lab, txt, ss in (("README.md", ko, ["1.7.0", "%d케이스" % hc, "%d스위트" % ss_, "스킬 %d개" % sk]),
                                                                 ("README.en.md", en, ["1.7.0", "%d cases" % hc, "%d suites" % ss_, "%d skills" % sk]),
                                                                 ("ci.yml", ci, ["%d케이스" % hc, "%d스위트" % ss_])) for s in ss if s not in txt]
@@ -1467,9 +1508,16 @@ def expected_counts():
 def case_f13():
     DOCKER_USED["on"] = True                                  # 자식 E2E 의 RUN_ID 누수 검사를 켠다 (#4)
     p1 = sh([sys.executable, REPO / "tests" / "run_tests.py"], REPO, timeout=1800)
-    log(["REQ-594a"], "E2E-F13", "run_tests 90/90", verdict([] if p1.returncode == 0 and "90/90" in p1.stdout else [p1.stdout[-600:]]))
+    counts = expected_counts() or {}
+    hc, ss_ = counts.get("HARNESS_CASES"), counts.get("SELFTEST_SUITES")
+    miss = [] if isinstance(hc, int) and isinstance(ss_, int) else ["tests/expected_counts.py missing or non-int HARNESS_CASES/SELFTEST_SUITES (Task 21): %s" % counts]
+    want1 = "%d/%d" % (hc, hc) if isinstance(hc, int) else None
+    log(["REQ-594a"], "E2E-F13", "run_tests %s (tests/expected_counts.py)" % want1,
+        verdict(miss + ([] if p1.returncode == 0 and want1 and want1 in p1.stdout else [p1.stdout[-600:]])))
     p2 = sh([sys.executable, REPO / "tests" / "run_selftests.py"], REPO, timeout=3600, env=java_env())
-    log(["REQ-581b"], "E2E-F13", "run_selftests 21/21", verdict([] if p2.returncode == 0 and "21/21" in p2.stdout else [p2.stdout[-600:]]))
+    want2 = "%d/%d" % (ss_, ss_) if isinstance(ss_, int) else None
+    log(["REQ-581b"], "E2E-F13", "run_selftests %s (tests/expected_counts.py)" % want2,
+        verdict(miss + ([] if p2.returncode == 0 and want2 and want2 in p2.stdout else [p2.stdout[-600:]])))
     p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
     log(["REQ-590a"], "E2E-F13", "compileall", verdict([] if p3.returncode == 0 else [(p3.stdout + p3.stderr)[-400:]]))
     for name, req in (("listener", "REQ-592a"), ("scheduled", "REQ-591a"), ("batch", "REQ-590a"), ("dbjob", "REQ-593a")):
@@ -1635,6 +1683,21 @@ def self_check():
                        "overrides.via_reason": ("overlay_file", "local_override"), "injection.mode": "agent"})
     log(["SELF"], "SELF", "field_errors: dotted path, reason prefix, sorted cohabitants, via_reason pair; missing field reported",
         verdict([] if len(fe) == 1 and fe[0].startswith("injection.mode=None") else [fe]))
+    ee = (entry_errors({"generation": "unsupported", "generation_reasons": ["trigger_unavailable: x"], "form": "F3"}, {"form": "F3"}),
+          entry_errors({"generation": "supported", "generation_reasons": ["warning: y"], "form": "F3"}, {"form": "F3"}),
+          entry_errors({"generation": "supported", "generation_reasons": [], "form": "F3"}, {"form": "F3"}),
+          entry_errors({"generation": "unsupported", "generation_reasons": ["coexisting_conflict: z"]}, {"generation": "unsupported", "reason": "coexisting_conflict:"}),
+          entry_errors({"generation": "unsupported", "generation_reasons": [], "form": "F3"}, {"form": "F3"}))   # 사유 없는 unsupported 도 기본값으로 잡힌다
+    log(["SELF"], "SELF", "entry_errors: default generation=supported; supported must have no reasons; explicit unsupported passes",
+        verdict([] if any(e.startswith("generation=") for e in ee[0]) and len(ee[1]) == 1 and ee[2] == [] and ee[3] == []
+                and ee[4] == ["generation='unsupported' (want 'supported')"] else [ee]))
+    good = ('assertEquals(0, schema.db().count("SELECT COUNT(*) FROM purge_log"), "purgeJob 무력화");\n'
+            'assertTrue(seen - sut.baseline() >= 1, "stats 증가분");\n')
+    bad_src = 'assertTrue(seen >= 1, "stats");\n'
+    sh_ = (source_has({"A": good}, "A", COHAB_ZERO_RX, "c"), source_has({"A": good}, "A", DELTA_RX, "d"),
+           source_has({"A": bad_src}, "A", COHAB_ZERO_RX, "c"), source_has({"A": bad_src}, "A", DELTA_RX, "d"), source_has({}, "A", DELTA_RX, "d"))
+    log(["SELF"], "SELF", "COHAB_ZERO_RX/DELTA_RX pattern contract: 4a-style assertions match, plain green-only source does not",
+        verdict([] if sh_[0] == [] and sh_[1] == [] and all(len(x) == 1 for x in sh_[2:]) else [sh_]))
     aws = Path(mk_tmp())
     (aws / "docker" / "bbtg-agent-cfg").mkdir(parents=True)
     for n in ("T%sA.properties" % RUN_ID, "Tother.properties", "keep.properties"):
