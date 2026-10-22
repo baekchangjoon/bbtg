@@ -45,6 +45,48 @@ DIAGNOSTIC_RULES = [
                  "필수 프로퍼티 누락, Ready 리스너 예외가 흔한 원인입니다."),
     },
     {
+        "pattern": r"SUT startup failed \(exit ",
+        "category": "SUT_STARTUP_FAILED",
+        "bucket": "환경",
+        "hint": ("비 Boot 상주 SUT 가 기동 중 종료됐습니다(spec §11.3) — 메시지의 마지막 로그 50줄을 보세요. 클래스패스·main 클래스,\n"
+                 "DB 접속(테스트 스키마 URL·자격), 필수 설정, `BBTG_AGENT error=` 줄(agent 설치 실패, JDK 버전)을 확인하세요."),
+    },
+    {
+        "pattern": r"SUT readiness timeout after ",
+        "category": "SUT_READINESS_TIMEOUT",
+        "bucket": "시한 초과",
+        "hint": ("준비 신호(readiness)가 시한 안에 오지 않았습니다 — 메시지에 첨부된 스레드 덤프로 기동이 어디서 멈췄는지 보세요.\n"
+                 "느린 앱이면 batch-map readiness.timeout_s 와 .bbtg/forms-readiness.json 의 선택자를 확인하세요."),
+    },
+    {
+        "pattern": r"SUT ready too close to fire time",
+        "category": "SUT_READY_TOO_CLOSE",
+        "bucket": "환경",
+        "hint": ("SUT 준비가 재정의 발화 시각 직전에 끝나 1회 발화를 놓칠 수 있어 중단했습니다 — 느린 기동입니다.\n"
+                 "readiness.fire_lead_s 를 늘리거나 기동 속도(JIT·CDS·DB 접속)를 확인하세요."),
+    },
+    {
+        "pattern": r"agent target not registered within ",
+        "category": "AGENT_TARGET_NOT_REGISTERED",
+        "bucket": "환경",
+        "hint": ("agent 가 대상 사이트를 등록하지 못했습니다(주입 실효 실패). batch-map site.class/method/line 이 소스와 같은지(여러 줄 체인 호출 줄 번호),\n"
+                 "스케줄러 이름·대상 API 가 agent 설정과 일치하는지, `BBTG_AGENT` 로그 줄을 확인하세요."),
+    },
+    {
+        "pattern": r"quartz nudge updated \d+ rows?",
+        "category": "QUARTZ_NUDGE_UPDATED",
+        "bucket": "환경",
+        "hint": ("Quartz 트리거 당기기(nudge)가 기대한 행 수를 갱신하지 못했습니다(주입 실효 실패). SCHED_NAME·JobKey 가 batch-map 과 같은지,\n"
+                 "QRTZ_TRIGGERS 가 테스트 스키마에 있는지, 같은 JobKey 를 가진 다른 스케줄러가 없는지 확인하세요."),
+    },
+    {
+        "pattern": r"BBTG_AGENT error=",
+        "category": "BBTG_AGENT_ERROR",
+        "bucket": "환경",
+        "hint": ("agent 가 fail closed 로 JVM 기동을 실패시켰습니다(`BBTG_AGENT error=<사유>`). 사유 문구를 보세요: 설정 파일 읽기 실패,\n"
+                 "변환 설치 실패(JDK 버전), agent jar 경로. 테스트 소스는 agent 설정을 직접 건드리지 않습니다(R-F4)."),
+    },
+    {
         "pattern": r"DB override may not be effective|override not effective",
         "category": "OVERRIDE_NOT_EFFECTIVE",
         "bucket": "환경",
@@ -222,6 +264,9 @@ DIAGNOSTIC_RULES = [
 ]
 
 
+_CDS_WARNING = "Sharing is only supported for boot loader classes because bootstrap classpath has been appended"
+
+
 def filter_error_logs(raw_logs, status=None):
     """전체 Maven 로그에서 에러 핵심 부분만 추출합니다."""
     lines = raw_logs.splitlines()
@@ -276,6 +321,7 @@ def extract_app_error_summary(app_logs, max_lines=50):
 def diagnose_by_rules(filtered_logs, app_error_summary=""):
     """Rule-based 진단: 에러 로그를 정규식 규칙으로 매칭하여 진단 힌트를 생성합니다."""
     combined = (filtered_logs or "") + "\n" + (app_error_summary or "")
+    combined = "\n".join(ln for ln in combined.splitlines() if _CDS_WARNING not in ln)   # JVM CDS 경고 줄은 진단 대상이 아니다 (spec §4.2)
     matched = []
     seen_categories = set()
 

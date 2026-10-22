@@ -172,6 +172,7 @@ def validate_java_file(java_path, internal_pattern=None, profile="http", batch_m
             java_code, _mask_java(java_code), _parse_methods(java_code), batch_map)
         violations.extend(sb_violations)
         warnings.extend(sb_warnings)
+        violations.extend(analyze_forms_4b_rules(java_code, _mask_java(java_code), batch_map))
 
     if profile == "listener":
         lb_violations, lb_warnings = analyze_listener_rules(
@@ -1125,6 +1126,50 @@ def _sb_try_resources(body: str) -> str:
 def _sb_finally_bodies(body: str) -> str:
     """finally { … } 블록 본문(중괄호 균형 기준)을 모두 이어 붙인다."""
     return "\n".join(body[m.end():_match_brace(body, m.end() - 1)] for m in _SB_FINALLY_OPEN.finditer(body))
+
+
+_RF3_PREFIX_TAIL = r'http://wiremock:8080/t/(?:"\s*\+\s*\w*[tT][iI][dD]\w*|\$\{TID\}|%s)'
+
+
+def _rf3_url_keys(batch_map) -> list:
+    """R-F3(a) 대상 키 — effects.url_properties ∪ 무력화 불가 동거 작업의 url_properties (Boot 상주형 F6a·F7만)."""
+    bm = batch_map or {}
+    if bm.get("form") not in ("F6a", "F7") and not (bm.get("runtime") == "boot" and bm.get("lifecycle") == "resident"):
+        return []
+    keys = list((bm.get("effects") or {}).get("url_properties") or [])
+    for coh in bm.get("cohabitants") or []:
+        if not coh.get("controllable", True):
+            keys += list((coh.get("effects") or {}).get("url_properties") or [])
+    return sorted(set(keys))
+
+
+def analyze_forms_4b_rules(java_code: str, masked: str, batch_map):
+    """R-F3(Boot 상주형 외부 URL 재정의 + lock 키)·R-F4(agent 설정 직접 작성 금지) — spec §11.2."""
+    violations = []
+    code = strip_java_comments(java_code)
+    bm = batch_map or {}
+    keys = _rf3_url_keys(bm)
+    if keys:
+        for nth, call in enumerate(_SB_RESIDENT.finditer(masked), 1):
+            args = java_code[call.end():_match_brace(masked, call.end() - 1)]
+            missing = [k for k in keys if not re.search(r'--%s=%s' % (re.escape(k), _RF3_PREFIX_TAIL), args)]
+            if missing:
+                violations.append("[R-F3] startResident(...)%s 호출 인자에 외부 URL 재정의가 없습니다: %s — "
+                                  "`--<key>=http://wiremock:8080/t/` + tid 가 필요합니다(없으면 외부 호출이 실제 외부로 샌다, REQ-541a)"
+                                  % ("" if nth == 1 else " (%d번째)" % nth, ", ".join(missing)))
+    ei = bm.get("external_isolation") or {}
+    lock_key = bm.get("lock_key")
+    if ei.get("mode") == "lock" and lock_key and _SB_LAUNCH.search(masked):
+        held = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(code)}
+        if held.get(lock_key) != "READ_WRITE":
+            violations.append("[R-F3] external_isolation=lock: @ResourceLock(\"%s\", mode=READ_WRITE) 가 클래스 또는 메서드에 없습니다 "
+                              "— 같은 호스트를 쓰는 테스트가 같은 키로 직렬화돼야 합니다 (REQ-541b)" % lock_key)
+    for lit in re.finditer(r'"((?:[^"\\\n]|\\.)*)"', code):
+        if "bbtg-agent" in lit.group(1):
+            violations.append("[R-F4] 테스트 소스가 agent 경로/설정(bbtg-agent·bbtg-agent-cfg)을 직접 참조합니다: \"%s\" — "
+                              "agent 설정·해제는 ScheduledLauncher 전용입니다 (REQ-552b)" % lit.group(1)[:80])
+            break
+    return violations
 
 
 def analyze_scheduled_rules(java_code: str, masked: str, methods: list, batch_map):

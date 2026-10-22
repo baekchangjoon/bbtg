@@ -1,13 +1,13 @@
 ---
 name: troubleshoot-failures
-description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based 진단 힌트를 생성합니다. 20개 진단 카테고리(로그 정규식 19개 + 소스 구성 검사 1개: AUTH, DB, WireMock, FK, 시퀀스 경쟁, 병렬 미활성 등)를 자동 매칭하고, 동일 에러 반복 시 BLOCKED 처리합니다.
+description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based 진단 힌트를 생성합니다. 26개 진단 카테고리(로그 정규식 25개 + 소스 구성 검사 1개: AUTH, DB, WireMock, FK, 시퀀스 경쟁, 병렬 미활성 등)를 자동 매칭하고, 동일 에러 반복 시 BLOCKED 처리합니다.
 ---
 
 # troubleshoot-failures
 
 테스트 실패 → 에러 분석 → 수정 방향 제시의 자가 치유(Self-Healing) 루프 핵심 스킬입니다.
 
-## 진단 규칙 (20개 카테고리)
+## 진단 규칙 (26개 카테고리)
 
 로그 정규식 규칙 19개와 소스 구성 검사 1개(`PARALLEL_NOT_ENABLED`)로 구성됩니다. 소스 구성 검사는 로그에 흔적이 남지 않는 무음 실패 유형이라 `--java-file` 로 전달된 테스트 소스와 `junit-platform.properties` 를 직접 읽어 판정합니다.
 
@@ -33,6 +33,12 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 | SUT_EXITED_BEFORE_EFFECT | `SUT exited before effect` (4a F6a, 분류 `환경`) | 메시지의 마지막 로그 50줄 확인 — DB 접속·필수 프로퍼티·Ready 리스너 예외 |
 | OVERRIDE_NOT_EFFECTIVE | `DB override may not be effective` / `override not effective` (4a F2·F6a, 분류 `환경`) | `forms-probe.json` 의 verified·log_tail, 기본 스키마 행 수 변화, inspect-batch overrides 확인 |
 | F2_LAUNCH_ENVIRONMENT | `JOB_NOT_PROVIDED`·`NO_SUCH_JOB`·`No job configuration with the name` (4a F2 exit 1 또는 2, 분류 `환경`) | Job 이름·XML 경로가 batch-map `launch.runtime_main` 과 같은지 확인 |
+| SUT_STARTUP_FAILED | `SUT startup failed (exit ` (4b 비 Boot 상주, 분류 `환경`) | 마지막 로그 50줄 — 클래스패스·DB 접속·필수 설정·`BBTG_AGENT error=` |
+| SUT_READINESS_TIMEOUT | `SUT readiness timeout after ` (4b, 분류 `시한 초과`) | 첨부된 스레드 덤프, readiness.timeout_s·`.bbtg/forms-readiness.json` 선택자 |
+| SUT_READY_TOO_CLOSE | `SUT ready too close to fire time` (4b, 분류 `환경`) | readiness.fire_lead_s 증가·기동 속도 확인 |
+| AGENT_TARGET_NOT_REGISTERED | `agent target not registered within ` (4b, 분류 `환경`) | site.class/method/line·스케줄러 이름·agent 설정 일치 |
+| QUARTZ_NUDGE_UPDATED | `quartz nudge updated N rows` (4b, 분류 `환경`) | SCHED_NAME·JobKey·QRTZ_TRIGGERS 확인 |
+| BBTG_AGENT_ERROR | `BBTG_AGENT error=` (4b, 분류 `환경`) | agent 설정 읽기·변환 설치(JDK 버전) 실패 사유 확인 |
 
 ### 4a 형태별 실패 분류 (spec §10.4, REQ-553)
 

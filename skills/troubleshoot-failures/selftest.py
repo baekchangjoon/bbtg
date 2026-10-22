@@ -54,7 +54,7 @@ _skill_md = (_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
 _doc_cats = set(re.findall(r"^\| *([A-Z][A-Z0-9_]+) *\|", _skill_md, re.MULTILINE))
 check("SKILL.md 표 카테고리 == 코드 카테고리(정규식 19 + PARALLEL_NOT_ENABLED)",
       _doc_cats, set(_cats) | {"PARALLEL_NOT_ENABLED"})
-check("SKILL.md 가 선언한 개수(20개) 와 일치", "20개" in _skill_md and len(_doc_cats) == 20, True)
+check("SKILL.md 가 선언한 개수(26개) 와 일치", "26개" in _skill_md and len(_doc_cats) == 26, True)
 check("규칙 테이블: SEQUENCE_LAZY_INIT_RACE 포함", "SEQUENCE_LAZY_INIT_RACE" in _cats, True)
 check("규칙 테이블: SEQUENCE 규칙이 DUPLICATE_KEY 보다 앞",
       _cats.index("SEQUENCE_LAZY_INIT_RACE") < _cats.index("DUPLICATE_KEY"), True)
@@ -237,6 +237,28 @@ _rp2 = tf.build_re_prompt("TEST_FAILED", "x", "", tf.diagnose_by_rules("Connecti
 check("REQ-553a: bucket 없는 기존 규칙의 re_prompt 헤더는 그대로", "[DB_CONNECTION]\n" in _rp2 and "[DB_CONNECTION] (" not in _rp2, True)
 check("REQ-553a: diagnostic_buckets 가 category→bucket 으로 만들어진다", tf.diagnostic_buckets(_dg), {"SUT_EXITED_BEFORE_EFFECT": "환경"})
 check("REQ-553a: bucket 이 없으면 diagnostic_buckets 는 빈 dict", tf.diagnostic_buckets(tf.diagnose_by_rules("Connection refused")), {})
+
+# ─── 4b 실패 분류 (REQ-553a) ───
+_cases4b = [
+    ("AssertionError: SUT startup failed (exit 1): Error: Could not find main class", "SUT_STARTUP_FAILED", "환경"),
+    ("AssertionError: SUT readiness timeout after 60s\n\"main\" #1 prio=5", "SUT_READINESS_TIMEOUT", "시한 초과"),
+    ("AssertionError: SUT ready too close to fire time (2s < 5s)", "SUT_READY_TOO_CLOSE", "환경"),
+    ("AssertionError: agent target not registered within 30s: com.example.Main#main", "AGENT_TARGET_NOT_REGISTERED", "환경"),
+    ("AssertionError: quartz nudge updated 0 rows (expected 1)", "QUARTZ_NUDGE_UPDATED", "환경"),
+    ("AssertionError: override not effective: first effect at 12s, expected after fire", "OVERRIDE_NOT_EFFECTIVE", "환경"),
+    ("BBTG_AGENT error=cannot read config docker/x", "BBTG_AGENT_ERROR", "환경"),
+    ("AssertionError: SUT exited before effect (exit 1)", "SUT_EXITED_BEFORE_EFFECT", "환경"),
+]
+for _txt, _cat, _bucket in _cases4b:
+    _m = tf.diagnose_by_rules(_txt)
+    check("REQ-553a: 4b %s → %s" % (_cat, _bucket), [(x["category"], x.get("bucket")) for x in _m][:1], [(_cat, _bucket)])
+_cds = "Java HotSpot: Sharing is only supported for boot loader classes because bootstrap classpath has been appended"
+check("REQ-553a: CDS sharing warning ignored", tf.diagnose_by_rules(_cds), [])
+check("REQ-553a: CDS 줄은 무시하되 같은 로그의 다른 문구는 분류", [x["category"] for x in tf.diagnose_by_rules(_cds + "\nBBTG_AGENT error=x")], ["BBTG_AGENT_ERROR"])
+check("REQ-553a: 4b diagnostic_buckets 에 agent·readiness·nudge 범주",
+      tf.diagnostic_buckets(tf.diagnose_by_rules("BBTG_AGENT error=x\nSUT readiness timeout after 9s\nquartz nudge updated 0 rows")),
+      {"BBTG_AGENT_ERROR": "환경", "SUT_READINESS_TIMEOUT": "시한 초과", "QUARTZ_NUDGE_UPDATED": "환경"})
+check("REQ-553a: SKILL.md 에 4b 범주 6개", all(c in _skill_md for c in ("SUT_STARTUP_FAILED", "SUT_READINESS_TIMEOUT", "SUT_READY_TOO_CLOSE", "AGENT_TARGET_NOT_REGISTERED", "QUARTZ_NUDGE_UPDATED", "BBTG_AGENT_ERROR")), True)
 
 
 def main():

@@ -1718,6 +1718,64 @@ _ex = _ROOT / "examples" / "forms"
 check("REQ-552c: SQL1 양성 — 고정 예제 examples/forms/{f2,f6a} sql 위반 0",
       ctc.validate_sql_placeholders(str(_ex / "f2/src/test/resources/sql")) + ctc.validate_sql_placeholders(str(_ex / "f6a/src/test/resources/sql")), [])
 
+# ─── 4b R-F3·R-F4 (REQ-541a·b, 552b) ───
+import json as _json4b  # noqa: E402
+_VF = _ROOT / "tests" / "validate-fixtures"
+_JAVA4B = "PollServiceStartScheduledBlackBoxTest.java"
+
+
+def _rf(case, mutate_bm=None, mutate_java=None):
+    bm = _json4b.loads((_VF / case / "batch-map.json").read_text(encoding="utf-8"))
+    if mutate_bm:
+        mutate_bm(bm)
+    src = (_VF / case / _JAVA4B).read_text(encoding="utf-8")
+    if mutate_java:
+        src = mutate_java(src)
+    d = Path(tempfile.mkdtemp())
+    (d / _JAVA4B).write_text(src, encoding="utf-8")
+    viol = ctc.validate_java_file(str(d / _JAVA4B), profile="scheduled", batch_map=bm, base_package="com.example.exec")[1]
+    return [v for v in viol if v.startswith("[R-F3]") or v.startswith("[R-F4]")]
+
+
+_v = _rf("rf3-invalid")
+check("REQ-541a: R-F3 missing url override → violation (키 이름 나열)", (len(_v), any("partner.base-url" in x for x in _v)), (1, True))
+check("REQ-541a: R-F3 present → no violation", _rf("rf3-valid"), [])
+check("REQ-541a: R-F3 동거(무력화 불가) url_properties 키도 요구",
+      len(_rf("rf3-valid", lambda b: b.update(cohabitants=[{"controllable": False, "effects": {"url_properties": ["other.url"]}}]))), 1)
+check("REQ-541a: R-F3 무력화 가능 동거의 키는 요구하지 않음",
+      _rf("rf3-valid", lambda b: b.update(cohabitants=[{"controllable": True, "effects": {"url_properties": ["other.url"]}}])), [])
+check("REQ-541a: R-F3 tid 없는 접두는 위반",
+      len(_rf("rf3-valid", mutate_java=lambda t: t.replace('/t/" + tid', '/t/x"'))), 1)
+check("REQ-541a: R-F3 비 Boot 상주형(F6a/F7 아님)은 (a) 대상 아님",
+      _rf("rf3-invalid", lambda b: b.update(form="F3", runtime="plain", lifecycle="triggered")), [])
+
+
+def _lock_bm(b):
+    b["external_isolation"] = {"mode": "lock"}
+    b["lock_key"] = "bbtg.wiremock.host:partner.example.com:8080"
+    b["effects"]["url_properties"] = []
+
+
+_LOCK_ANN = '@ResourceLock(value = "bbtg.wiremock.host:partner.example.com:8080", mode = ResourceAccessMode.READ_WRITE)\n'
+check("REQ-541b: R-F3 lock entry without @ResourceLock key → violation",
+      len(_rf("rf3-valid", _lock_bm)), 1)
+check("REQ-541b: R-F3 lock 키가 클래스 수준에 있으면 통과",
+      _rf("rf3-valid", _lock_bm, lambda t: t.replace("class PollService", _LOCK_ANN + "class PollService", 1)), [])
+check("REQ-541b: R-F3 lock 키가 READ 모드면 위반",
+      len(_rf("rf3-valid", _lock_bm, lambda t: t.replace("class PollService", _LOCK_ANN.replace("READ_WRITE", "READ") + "class PollService", 1))), 1)
+check("REQ-541b: R-F3 다른 호스트 키는 위반",
+      len(_rf("rf3-valid", _lock_bm, lambda t: t.replace("class PollService", _LOCK_ANN.replace("partner.example.com", "other.com") + "class PollService", 1))), 1)
+check("REQ-541b: R-F3 lock 키가 메서드 수준에 있어도 통과",
+      _rf("rf3-valid", _lock_bm, lambda t: t.replace("    @Test", "    " + _LOCK_ANN + "    @Test", 1)), [])
+check("REQ-552b: R-F4 agent cfg literal → violation", len(_rf("rf4-invalid")), 1)
+check("REQ-552b: R-F4 clean test → no violation", _rf("rf4-valid"), [])
+check("REQ-552b: R-F4 주석 속 bbtg-agent 는 위반 아님",
+      _rf("rf4-valid", mutate_java=lambda t: t.replace("/** R-F4", "/** bbtg-agent-cfg 설명 R-F4", 1)), [])
+check("REQ-552b: R-F4 허용 토큰(--bbtg.agent.period-ms=)은 위반 아님",
+      _rf("rf4-valid", mutate_java=lambda t: t.replace("List.of(", 'List.of("--bbtg.agent.period-ms=500", "--bbtg.agent.fire=1", ', 1)), [])
+check("REQ-552b: R-F4 docker/bbtg-agent 경로 문자열도 위반",
+      len(_rf("rf4-valid", mutate_java=lambda t: t.replace('"poll-service-start", schema', '"docker/bbtg-agent/x.jar", schema', 1))), 1)
+
 
 def main():
     failed = [r for r in _results if not r[1]]
