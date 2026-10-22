@@ -1,6 +1,6 @@
 # 배치 실행 형태 9종 확장 지원 요구사항명세 (4차)
 
-> 출처: 사용자가 정의한 배치 유형 9종(2026-10-20)과 현행 지원 범위 조사 결과(§0). design spec: 4a = `docs/superpowers/specs/2026-10-20-batch-forms-4a-design.md`(4b·4c는 각 단계 시작 시 작성). 이 명세는 4차 전체의 계약이며, 단계별 spec의 결정은 역전파로 반영한다(문서 끝 "요구사항 역전파 (4a spec, 2026-10-20)" 절 — 4a 계획 리뷰 반영 포함. 부록 D는 이 명세 자체의 3-벤더 리뷰 기록).
+> 출처: 사용자가 정의한 배치 유형 9종(2026-10-20)과 현행 지원 범위 조사 결과(§0). design spec: 4a = `docs/superpowers/specs/2026-10-20-batch-forms-4a-design.md`, 4b = `docs/superpowers/specs/2026-10-22-batch-forms-4b-design.md`(4c는 단계 시작 시 작성). 이 명세는 4차 전체의 계약이며, 단계별 spec의 결정은 역전파로 반영한다(문서 끝 "요구사항 역전파 (4a spec, 2026-10-20)" 절 — 4a 계획 리뷰 반영 포함. 부록 D는 이 명세 자체의 3-벤더 리뷰 기록).
 > 완료 정의(DoD): 커버리지 대상 요구사항의 **모든 수용기준 항목(a, b, c…)**이 각각 1개 이상의 통과 수용 테스트를 가진다. 대상에는 1·2·3a·3b 회귀(REQ-590~594)와 누수 0(REQ-595)이 포함된다. SKIP은 green으로 세지 않는다.
 > 번호 규칙: 1차 REQ-001~053, 2차 REQ-101~171, 3a REQ-201~274, 3b REQ-301~405와 겹치지 않도록 4차는 **REQ-501부터** 부여한다.
 > 테스트명 규칙: selftest `check(...)` 이름은 `REQ-5xx[a-z]: <설명>`, E2E는 `E2E-F<n>` 단언 라벨에 REQ-ID를 넣는다. 생성된 Java 테스트에는 REQ-ID를 붙이지 않는다(1~3b와 같은 규칙).
@@ -143,8 +143,8 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 수용기준:
   - (a) Given JavaConfig `SchedulerFactoryBean` + `JobDetailFactoryBean` + `CronTriggerFactoryBean`, Then Job·Trigger(그룹·이름)·크론을 기록한다.
   - (b) Given 같은 구성을 XML로 정의, Then (a)와 같은 결과를 낸다.
-  - (c) Given `SchedulerFactoryBean`에 DataSource 또는 `quartzProperties`로 JDBC JobStore를 설정, Then `kind == "quartz_job"`을 유지하고 `trigger.kind == "quartz.jdbc"`로 판정한다(현행처럼 `quartz.ram`으로 떨어지지 않는다).
-  - (d) Given 스케줄러 이름 설정(`schedulerName`·`org.quartz.scheduler.instanceName`), Then `SCHED_NAME`을 기록한다. 설정이 없으면 Quartz 기본값을 기록한다.
+  - (c) Given `SchedulerFactoryBean`에 DataSource, `quartzProperties` 또는 `configLocation`으로 JDBC JobStore를 설정, Then `kind == "quartz_job"`을 유지하고 `trigger.kind == "quartz.jdbc"`로 판정한다(현행처럼 `quartz.ram`으로 떨어지지 않는다).
+  - (d) Given 스케줄러 이름 설정(`schedulerName`·`org.quartz.scheduler.instanceName`), Then `SCHED_NAME`을 기록한다. 우선순위는 Spring 규칙대로 `schedulerName` → `instanceName` → `SchedulerFactoryBean` 빈 이름이다. 같은 JobKey를 가진 스케줄러가 둘 이상이면 진입점 이름·파일 이름에 스케줄러 이름이 들어가 서로 겹치지 않는다.
 - 검증 레벨: 하네스 + E2E-F3
 
 ### REQ-512 — F5 순수 Java Quartz 탐지
@@ -152,7 +152,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) Given `StdSchedulerFactory` + `JobBuilder.newJob` + `TriggerBuilder`, Then Job·Trigger·스케줄을 기록하고 `runtime == "plain"`.
-  - (b) Given classpath `quartz.properties`의 `org.quartz.jobStore.class`, Then `trigger.kind`를 RAM/JDBC로 판정하고 `org.quartz.scheduler.instanceName`을 `SCHED_NAME`으로 기록한다.
+  - (b) Given classpath `quartz.properties`의 `org.quartz.jobStore.class`, Then `trigger.kind`를 RAM/JDBC로 판정하고 `org.quartz.scheduler.instanceName`을 `SCHED_NAME`으로 기록한다. 파일에 키가 없으면 `QuartzScheduler`, classpath에 `quartz.properties`가 없으면 Quartz 번들 기본(RAM, `DefaultQuartzScheduler`)이다.
 - 검증 레벨: 하네스 + E2E-F5
 
 ### REQ-513 — F6a 시작 시 무한루프 탐지
@@ -173,7 +173,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 수용기준:
   - (a) Given Spring 빈 안의 `ScheduledExecutorService.schedule`·`scheduleAtFixedRate`·`scheduleWithFixedDelay`, Then 작업 클래스(또는 람다를 소유한 메서드), 주기, 초기 지연을 기록한다.
   - (b) Given `java.util.Timer.schedule`·`scheduleAtFixedRate`, Then (a)와 같은 항목을 기록한다.
-  - (c) Given 주입된 `TaskScheduler.schedule(Runnable, Trigger)` 또는 `SchedulingConfigurer.configureTasks`에서 등록, Then 작업과 Trigger(크론/주기)를 기록한다.
+  - (c) Given 주입된 `TaskScheduler.schedule(Runnable, Trigger)` 또는 `SchedulingConfigurer.configureTasks`에서 등록, Then 작업과 Trigger(크론/주기)를 기록한다. `SchedulingConfigurer`의 하드코딩 트리거와 람다 본문 안 등록은 호출 위치로 식별할 수 없어 `trigger_unavailable:`로 미지원 처리한다.
   - (d) Given 주기·크론 인자가 `@Value` 또는 `Environment.getProperty`에서 옴, Then 그 키를 기록한다.
   - (e) Given 작업 본문, Then `effects`(테이블·외부 URL 프로퍼티)를 기록한다.
 - 검증 레벨: 하네스 + E2E-F7
@@ -214,10 +214,10 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) Given REQ-526으로 만든 서비스, When 실행기가 SUT를 띄움, Then 프로세스가 기동하고 아래 (b)의 준비 신호로 준비를 판정한다. Boot `Started … in N seconds` 로그를 기다리다 실패하지 않는다(현행 프로브 결함 해소).
-  - (b) Given 준비 신호, Then 다음 우선순위로 고른다: ① batch-map `readiness.log_marker`(사용자 설정) ② 탐지된 리스닝 포트 ③ 탐지된 기동 시 DB 쓰기(예: Quartz `QRTZ_SCHEDULER_STATE` 행) ④ 탐지된 기동 로그 리터럴. 고른 신호와 근거를 batch-map에 기록한다.
+  - (b) Given 준비 신호, Then 다음 우선순위로 고른다: ① 사용자 설정 마커(`inspect-batch --readiness-marker`, `.bbtg/forms-readiness.json`) ② agent가 붙으면 agent 등록 마커(`BBTG_AGENT applied …`) ③ 탐지된 리스닝 포트 ④ 탐지된 기동 시 DB 쓰기(Quartz JDBC: 대상 `QRTZ_TRIGGERS` 행 — `SCHED_NAME`·그룹·이름) ⑤ 탐지된 기동 로그 리터럴. 고른 신호와 근거를 batch-map `readiness`에 기록한다(4b spec §7.1).
   - (c) Given ①~④가 모두 없음, Then `readiness_unknown:` 사유로 미지원 처리하고 `readiness.log_marker` 설정 방법을 안내한다. 고정 유예만으로 준비를 판정하지 않는다.
   - (d) Given 준비 시한(기본 120초) 안에 프로세스가 종료됨, Then 종료 코드와 마지막 로그 50줄을 진단으로 남기고 "SUT 기동 실패"로 분류한다.
-  - (e) Given 프로세스가 살아 있으나 준비 시한 안에 신호가 없음(hang), Then 스레드 덤프(`jcmd`/`kill -3`) 1회와 로그를 남기고 "SUT 준비 시한 초과"로 분류한다.
+  - (e) Given 프로세스가 살아 있으나 준비 시한 안에 신호가 없음(hang), Then 스레드 덤프(`docker kill --signal=QUIT` — JRE 이미지에 `jcmd`가 없다) 1회와 로그를 남기고 "SUT 준비 시한 초과"로 분류한다.
 - 검증 레벨: E2E-F2·F3·F5·F8·F9 + 하네스(실패 경로)
 
 ### REQ-521 — 설정 주입 수단 선택 규칙
@@ -261,7 +261,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 설명: 선택한 수단이 실제로 SUT에 적용됐는지, 트리거 전에 확인한다. 앱이 시스템 프로퍼티를 무시하거나 고정 경로 파일을 읽는 경우를 막는다.
 - 수용기준:
   - (a) Given DB URL 재정의, Then 상주형은 기동 직후 효과 위치(테스트 스키마 기록 확인, 기본 스키마 불변)를 확인하고, 종료형은 사전 프로브 + 실행 후 상관 행 확인으로 SUT가 테스트 스키마를 쓰는지 확인한다. 다르면 실패한다.
-  - (b) (4a 형태에 해당 없음, 4b) Given 스케줄 재정의, Then 재정의한 주기·크론으로 첫 실행이 기대 시각 ±(주기의 50%) 안에 관측된다. 관측되지 않으면 "override not effective"로 실패한다.
+  - (b) (4a 형태에 해당 없음, 4b) Given 스케줄 재정의, Then 재정의한 주기·크론으로 첫 실행이 기대 구간 안에 관측된다 — 크론 `[fireAt − 1초, fireAt + 30초]`, 지연·주기 `[기동 시각 + 재정의 지연, 준비 시각 + 재정의 지연 + 재정의 주기의 50%]`(4b spec §8.5). 벗어나면 "override not effective"로 실패한다.
   - (c) Given 외부 base URL 재정의, Then 첫 외부 호출이 WireMock의 테스트 접두 경로로 들어온다. 다른 곳으로 가면 실패한다.
   - (d) Given 종료형(4a: F2) 엔트리포인트의 생성 전 시험 기동(probe)에서 (a)·(c) 중 하나가 실패하거나 프로브 뒤 앱 jar가 바뀜, Then 그 엔트리포인트를 `override_unverified:` 사유로 미지원 처리한다. 상주형(F6a)은 프로브 대신 (a)의 기동 직후 확인을 테스트 안에서 한다.
 - 검증 레벨: E2E-F2·F3·F8 + 음성 fixture(시스템 프로퍼티를 무시하는 앱)
@@ -288,7 +288,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 단계: 4b
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Given JDBC JobStore, When 테스트가 트리거, Then `QRTZ_TRIGGERS`의 대상 행을 `SCHED_NAME`·`TRIGGER_GROUP`·`TRIGGER_NAME` 세 값으로 특정해 `NEXT_FIRE_TIME`을 당기고, 갱신된 행이 정확히 1개인지 확인한다. 대기·발화 관측·완료 상관도 같은 세 값으로 한정한다.
+  - (a) Given JDBC JobStore, When 테스트가 트리거, Then `QRTZ_TRIGGERS`의 대상 행을 `SCHED_NAME`·`TRIGGER_GROUP`·`TRIGGER_NAME` 세 값으로 특정해 `NEXT_FIRE_TIME`을 당기고, 갱신된 행이 정확히 1개인지 확인한다(0행이면 재시도, 1보다 많으면 즉시 실패). 대기·발화 관측·완료 상관도 같은 세 값으로 한정한다.
   - (b) Given 대상 트리거를 (a)의 세 값으로 한 행에 특정할 수 없음(같은 JobStore를 쓰는 스케줄러가 여럿이고 이름이 겹침), Then `quartz_sched_ambiguous:` 사유로 미지원 처리한다.
   - (c) Given 두 스케줄러가 JobStore를 공유하고 그룹·이름이 겹치는 음성 fixture, Then 다른 스케줄러의 Job은 테스트 구간에 실행되지 않는다(사후 단언).
   - (d) Given RAM JobStore와 하드코딩 크론, Then 해당 Job이 즉시 실행되어 W_R 안에 효과가 관측된다.
@@ -310,7 +310,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 수용기준:
   - (a) Given 주기가 설정값, Then 재정의로 주기·초기 지연을 줄여 W_R 안에 효과가 관측된다.
   - (b) Given 주기가 하드코딩, Then 해당 작업이 즉시 실행되어 W_R 안에 효과가 1회 관측된다.
-  - (c) Given 하드코딩 주기의 작업, Then 즉시 실행 후 W_R 동안 원래 주기에 따른 추가 실행이 테스트 효과를 오염시키지 않는다(기준선 대비 증가분 단언).
+  - (c) Given 하드코딩 주기의 작업, Then 즉시 실행 후 W_R 동안 원래 주기에 따른 추가 실행이 테스트 효과를 오염시키지 않는다(기준선 대비 증가분 단언). 즉시 실행 수단은 첫 실행만 당기고 원래 주기를 바꾸지 않으며, 원래 주기가 W_R보다 긴 작업은 W_R 안 실행이 정확히 1회다(E2E 독립 관측).
 - 검증 레벨: E2E-F7·F8
 
 ### REQ-534 — F9 main 크론 트리거
@@ -339,8 +339,8 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 설명: 작업이 예외를 던질 때 SUT가 어떻게 되는지가 블랙박스 테스트의 핵심 대상이다.
 - 수용기준:
   - (a) Given Quartz Job이 `JobExecutionException`을 던지는 시나리오(F3·F5), Then 테스트가 실패 효과(롤백·오류 행·외부 호출 없음)를 관측하고 실패를 "SUT 결함"으로 분류한다.
-  - (b) Given `ScheduledExecutorService` 작업이 예외를 던짐(F7·F8), Then 해당 주기 작업의 이후 실행이 멈추는 Java 동작이 관측 가능한 효과(다음 주기 효과 없음)로 테스트에 드러난다.
-  - (c) Given `Timer` 작업이 예외를 던짐(F7·F8), Then Timer 스레드 종료로 같은 Timer의 다른 작업도 멈추는 동작이 효과로 드러난다.
+  - (b) Given `ScheduledExecutorService` 작업이 예외를 던짐(F7·F8), Then 해당 주기 작업의 이후 실행이 멈추는 Java 동작이 관측 가능한 효과(다음 주기 효과 없음)로 테스트에 드러난다. 같은 구성에서 예외가 없으면 효과가 계속 늘어나는 대조군 테스트가 함께 있다.
+  - (c) Given `Timer` 작업이 예외를 던짐(F7·F8), Then Timer 스레드 종료로 같은 Timer의 다른 작업도 멈추는 동작이 효과로 드러난다. 다른 작업은 관측 창 안에 반복 실행되도록 당겨져 있고, 예외가 없으면 계속 늘어나는 대조군 테스트가 함께 있다.
   - (d) Given F9 작업이 예외를 던짐, Then 루프 지속 여부(다음 실행 효과 유무)가 효과로 드러난다.
 - 검증 레벨: E2E-F3·F7·F8·F9
 
@@ -358,7 +358,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) Given JDBC URL 출처가 재정의 가능(REQ-521)하고 DB가 MySQL/MariaDB, Then 형태 계열의 격리 모델을 따른다: 종료형 = 1차 공유 DB + `bbtg.tid` 상관, 상주형 = 2차 테스트별 스키마(`db_per_test`, MySQL/MariaDB).
-  - (b) Given PostgreSQL 등 `db_per_test` 미지원 방언, Then 2차와 같이 `lock`(직렬) 격리로 판정하고 사유를 기록한다.
+  - (b) Given PostgreSQL 등 `db_per_test` 미지원 방언, Then Boot 상주형은 2차와 같이 `lock`(직렬) 격리로 판정하고 사유를 기록한다. 비 Boot 런타임은 4a E-7 범위(MySQL/MariaDB)를 유지해 `dialect_unsupported:`로 미지원 처리한다.
   - (c) Given JDBC URL이 하드코딩, Then 컨테이너에서 리다이렉트할 수 없으므로 `jdbc_url_hardcoded:` 사유로 미지원 처리한다(직렬화로 대신하지 않는다).
   - (d) Given 격리 적용, Then 종료형은 프로브가 지정 스키마 기록을 확인하고, 상주형은 기본 스키마 행 수 불변을 단언한다.
 - 검증 레벨: E2E-F2·F5·F8
@@ -368,7 +368,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) Given 외부 base URL이 재정의 가능한 출처에서 옴, Then `url_prefix` 격리를 적용하고 REQ-525c로 실효를 확인한다.
-  - (b) Given base URL이 하드코딩, Then WireMock `lock` 격리로 판정한다.
+  - (b) Given base URL이 하드코딩, Then 비 Boot(샌드박스) SUT에서 `http`이고 포트가 WireMock 포트와 같으면 WireMock에 그 호스트 이름의 샌드박스 별칭을 붙이고 `lock` 격리(`@ResourceLock("bbtg.wiremock.host:<host>:<port>")`)로 판정한다. `https`·다른 포트, 또는 샌드박스 밖의 Boot 상주형이면 `external_url_hardcoded:`로 미지원 처리한다.
 - 검증 레벨: 하네스 + E2E-F8
 
 ### REQ-542 — 동거 작업 처리
@@ -404,7 +404,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) Given 상주형 테스트, Then `check-test-code`가 정지(REQ-522)가 try-with-resources 자원으로 받거나 `finally`/teardown 경로의 `stop()`·`close()`로 실행되는지 검사하고, 둘 다 없으면 위반을 낸다.
-  - (b) Given 즉시 실행·시계 이동·overlay 파일을 쓰는 테스트, Then 그 해제(원복·삭제)가 teardown에 있는지 검사하고, 없으면 위반을 낸다.
+  - (b) Given 즉시 실행·시계 이동·overlay 파일을 쓰는 테스트, Then 그 해제(원복·삭제)가 teardown에 있는지 검사하고, 없으면 위반을 낸다. 즉시 실행(agent) 설정은 런처만 만들고 지우며(테스트 소스가 직접 쓰면 R-F4 위반), 런처 정지는 R-F1이 강제한다.
   - (c) [4a] Given batch·scheduled 프로필의 생성된 테스트나 setup SQL에 작은따옴표로 감싼 플레이스홀더(`'${KEY}'`·`'…${KEY}…'`)가 있음, Then `check-test-code`가 `[SQL1]` 위반을 보고한다. 따옴표 없는 `${KEY}`·주석 안의 플레이스홀더·http 프로필은 위반이 아니다.
 - 검증 레벨: 하네스(check-test-code 양성·음성) + selftest(`REQ-552c`)
 
@@ -595,13 +595,13 @@ Coverage(4a): 34/34 green (100%) — 재리뷰 N1·N2 수정 뒤(2026-10-21, JDK
 | `tests/springboot-batch` (기존) | boot | F1, 종료형 Runner(`lifecycle=terminating`) | 회귀·E2E-F1 |
 | `tests/springboot-scheduled` (기존) | boot | F4, F6b, F6c(즉시 반복 `fixedDelay`는 `lifecycle=resident`) | 회귀·E2E-F1 |
 | `tests/springboot-resident` (신규) | boot | F6a × 3(Runner 루프, `@PostConstruct` 루프, `ApplicationReadyEvent` 루프) | E2E-F6 |
-| `tests/springboot-executor` (신규) | boot | F7 × 3(`ScheduledExecutorService`, `Timer`, `TaskScheduler` 직접 호출; 설정값·하드코딩 각 1개 이상) | E2E-F7 |
+| `tests/springboot-executor` (신규) | boot | F7 × 4(`ScheduledExecutorService` 설정값, `Timer` 하드코딩, `TaskScheduler` 하드코딩 크론, `SchedulingConfigurer` 설정값) + `trigger_unavailable:` 1(`SchedulingConfigurer` 하드코딩) | E2E-F7 |
 | `tests/spring-batch-plain` (신규) | spring | F2 × 2(JavaConfig + `main`, XML + `CommandLineJobRunner`) | E2E-F2 |
-| `tests/spring-quartz-plain` (신규) | spring | F3 × 3(JavaConfig RAM, XML JDBC, 공유 JobStore 음성 1) | E2E-F3 |
-| `tests/java-quartz` (신규) | plain | F5 × 2(RAM, JDBC) | E2E-F5 |
-| `tests/java-executor` (신규) | plain | F8 × 3(출처 `-D`/env/파일 각 1, 하드코딩 1, 시스템 프로퍼티를 무시하는 음성 1) | E2E-F8 |
+| `tests/spring-quartz-plain` (신규) | spring | F3 × 5(JavaConfig RAM 설정값 크론, XML `configLocation` JDBC, JavaConfig RAM 하드코딩 크론, 공유 JobStore 스케줄러 A·B) | E2E-F3 |
+| `tests/java-quartz` (신규) | plain | F5 × 2(RAM 하드코딩·start-먼저, JDBC `quartz-jdbc.properties`) | E2E-F5 |
+| `tests/java-executor` (신규) | plain | F8 × 8(출처 `-D`/env/파일 각 1, 하드코딩 Timer + 하드코딩 외부 URL 1, Executor 실패 1, 같은 Timer A·B 실패 2, 시스템 프로퍼티를 무시하는 음성 1) | E2E-F8 |
 | `tests/java-cron-main` (신규) | plain | F9 × 4(cron-utils, cron4j, 자체 루프, 1회 실행형) + `unknown` 1(`CronExpression` 자체 계산) | E2E-F9 |
-| `tests/forms-mixed` (신규) | boot | F6c + F7(겹치는 효과) + F7(겹치지 않는 효과) | E2E-F10 |
+| `tests/forms-mixed` (신규) | boot | F6c + F7(겹치는 효과) + F7(겹치지 않는 효과) + 효과가 겹치는 F6a threaded 루프 | E2E-F10 |
 
 REQ-501 하네스는 신규 fixture 7종(springboot-resident, springboot-executor, spring-batch-plain, spring-quartz-plain, java-quartz, java-executor, java-cron-main)을 대상으로 하고, E2E-F1은 위 표 10종 전부를 대상으로 한다. 단계별로는 4a가 `springboot-resident`·`spring-batch-plain`·`tests/forms-static`(정적 앱 11개, plain 런타임 포함)과 기존 4종, 4b·4c가 나머지를 맡는다.
 
@@ -617,14 +617,14 @@ E2E 계획(`tests/e2e/forms/run_e2e.py`):
 
 이 명세는 "무엇"만 정한다. 아래는 요구를 만족하는 "어떻게"의 후보이며, brainstorming·design spec에서 하나로 정한다. 어떤 수단을 고르든 수용기준은 효과로 판정한다.
 
-1. **즉시 실행 수단(REQ-531d, 533b, 534b):** 후보는 (가) SUT JVM에 붙는 Java agent가 `Timer`·`ScheduledExecutorService`·Quartz `Scheduler`·cron 라이브러리 등록 호출을 가로채 작업 목록을 노출하고 명령으로 즉시 실행, (나) Spring 런타임에서는 기존 `BbtgOverrideConfig` 방식 확장, (다) 둘의 병행. 가로챌 API 목록은 버전 어댑터로 관리한다(REQ-581).
+1. **즉시 실행 수단(REQ-531d, 533b, 534b):** 후보는 (가) SUT JVM에 붙는 Java agent가 `Timer`·`ScheduledExecutorService`·Quartz `Scheduler`·cron 라이브러리 등록 호출을 가로채 작업 목록을 노출하고 명령으로 즉시 실행, (나) Spring 런타임에서는 기존 `BbtgOverrideConfig` 방식 확장, (다) 둘의 병행. 가로챌 API 목록은 버전 어댑터로 관리한다(REQ-581). **[해결: 4b spec §4, 사용자 결정 2026-10-22 "병행"]** bbtg Java agent(ByteBuddy, 격리 로더 + 부트스트랩 Hook)가 등록 호출 위치로 대상을 식별해 하드코딩 Timer·Executor·Quartz RAM만 즉시 실행하고 비 Boot 동거 작업을 무력화한다. 설정값 스케줄은 재정의, Quartz JDBC는 DB nudge, Boot 2차 경로는 그대로다. 4c의 cron 라이브러리 가로채기는 4c에서 정한다.
 2. **시계 이동 수단(REQ-537):** (가) agent로 `System.currentTimeMillis`·`Clock`·`LocalDateTime.now` 재정의, (나) 컨테이너 `libfaketime`. JVM 내부 시계 캐시와 `nanoTime` 기반 대기에 대한 영향을 스파이크로 먼저 검증한다.
 3. **비 Boot classpath 수집(REQ-526a):** `dependency:copy-dependencies` 표준화 vs 사용자 shade/assembly jar 우선. **[해결: 4a spec §7.1]** 실행 jar 판정(shade/assembly·`Main-Class`·XML 네임스페이스 항목·`jdeps` 폐포) 통과 시 jar 사용, 아니면 `copy-dependencies` 폴백.
 4. **생성기·실행기 구성과 클래스 접미사(REQ-550·551):** 기존 스킬 확장 vs 형태 전용 스킬 신설(3a·3b처럼). 스킬 수와 README 수치(REQ-570b)가 여기서 정해진다. **[해결: 4a spec §1.3]** 기존 스킬 확장(스킬 수 29 유지), 새 클래스 접미사 없음(F2 `*BatchBlackBoxTest`, F6a `*ScheduledBlackBoxTest`).
-5. **readiness 로그 마커 설정 방식(REQ-520b①):** batch-map 직접 편집 vs `inspect-batch` 옵션. **[4b 이월]** 비 Boot 상주형에서 처음 필요하다.
+5. **readiness 로그 마커 설정 방식(REQ-520b①):** batch-map 직접 편집 vs `inspect-batch` 옵션. **[해결: 4b spec §7.1]** `inspect-batch --readiness-marker`·`--readiness-timeout`·`--fire-lead`가 `.bbtg/forms-readiness.json`에 저장하고 inspect가 매번 반영한다.
 6. **기존 사유 접두와의 통합:** 위 닫힌 집합을 1~3b 접두 목록과 한 레지스트리로 합칠지. **[해결: 4a spec §1.3]** 별도 집합 `REASON_PREFIXES_FORMS`로 두고 3b 집합과 서로소임을 selftest로 확인한다. `coexisting_conflict:`는 3b 것을 같은 의미로 재사용한다.
 7. **JVM 옵션 전달 경로(REQ-523):** `JAVA_TOOL_OPTIONS`에 JaCoCo 옵션과 병합 vs 엔트리포인트 래퍼 스크립트가 `<MainClass>` 앞에 배치. **[해결: 4a spec §1.3]** `JAVA_TOOL_OPTIONS`에 병합(JaCoCo 옵션 뒤에 `-Dk=v` 덧붙임, 허용 문자 집합 밖은 거부).
-8. **런타임별 동거 작업 무력화 능력표(REQ-542a):** boot(현행 오버라이드 빈), spring(빈 후처리기 주입 가능 여부), plain(agent 필요 여부). 이 표가 plain 형태의 생성 가능 비율을 결정한다. **[4a는 Boot(F6a)만 해결: 4a spec §8.4. 비 Boot 런타임은 4b 이월]**
+8. **런타임별 동거 작업 무력화 능력표(REQ-542a):** boot(현행 오버라이드 빈), spring(빈 후처리기 주입 가능 여부), plain(agent 필요 여부). 이 표가 plain 형태의 생성 가능 비율을 결정한다. **[4a는 Boot(F6a)만 해결: 4a spec §8.4. 비 Boot·F7은 4b spec §9.1 — Quartz·Executor·Timer는 재정의 또는 agent로 무력화, 스케줄러 없는 루프만 불가]**
 9. **실행 샌드박스(4a spec 신규 결정, §7.3):** 비 Boot 서비스와 프로브는 외부 송신이 막힌 compose 내부 네트워크(`internal: true`)에서 DB·WireMock만 보며, 프로브는 프로브 스키마 전용 DB 계정을 쓴다(REQ-526d). 설정 주입이 실패해도 원래 DB·실제 외부 시스템에 닿지 않게 하는 fail closed 결정이다.
 
 ## 부록 C. 지원 API 목록(닫힌 집합)과 가정
@@ -717,3 +717,20 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), M = Gemini(`agy gemini-3.8-fla
 - **Task 18 Fix round 1**(2026-10-21): 컨트롤러 판정으로 3a REQ-268(a) 상한을 2400 → 2700초로 개정하고(3a 명세 변경 이력), listener E2E에 케이스별 `[TIMING]` 줄을 더했다. 재실행 RUN_ID e4b7b0은 2503초로 상한 안이지만 E2E-L19 `REQ-232c`가 간헐 실패해 REQ-592는 🔴로 남는다.
 - **최종 리뷰 수정 웨이브**(2026-10-21): REQ-501 (d)에 Boot 우선 규칙을 더했다 — Boot 기동만 하는 `main`이 있으면 앱은 `boot`이고 보조 비 Boot `main`은 `warning:` 근거로만 남는다(최종 리뷰 후속 9, 그 전에는 보조 `main` 하나로 Boot 앱 전체가 `runtime_unknown:`이 됐다). 진짜 충돌(한 `main`이 Boot·비 Boot로 분기)은 여전히 `runtime_unknown:`이며 fixture `tests/forms-static/runtime-conflict`를 그 형태로 바꿨다. REQ-552 (c) 문장을 한국어로 고쳤다. 그 밖의 수정(REQ-ID 추가 없음, 기존 수용기준의 보강): `run-batch-job --launch`도 비 Boot 사전 검사(REQ-526d·525d), 사전 검사가 `forms-probe.json` `entries[<이름>].verified`도 요구(REQ-525d), `generation: unsupported` 테스트 클래스 실행 거부(REQ-503a), 테스트 DB 비밀번호를 호스트 argv 밖 env로·`credential` 쿼리 마스킹·4자 미만 리터럴 제외(REQ-523a), `PROBE-*` 누수 문구(REQ-595a), `scan_resident` 예외 방어(REQ-594). 근거 selftest 이름은 `(F-1)`·`(F-2)`·`(F2)`·`(F5)`·`(F6)`·`(F15)`·`(F9)`·`(F10)` 접미사가 붙은 `REQ-5xx` 항목이다. spec §18 정오표 E-19~E-21.
 - **Task 18 Fix round 2**(2026-10-21): 3a 결함(준비 게이트가 시한 뒤 끝난 조회의 '준비'를 성공으로 받음)을 재현 selftest 먼저 고쳤다(3a 명세 변경 이력). `listener --all` RUN_ID 669ef2 2524초 77/77 PASS → REQ-592 🟢, Coverage(4a) 34/34.
+
+## 요구사항 역전파 (4b spec, 2026-10-22)
+
+4b design spec(`docs/superpowers/specs/2026-10-22-batch-forms-4b-design.md` §15)에 맞춰 이 명세를 갱신했다. REQ-ID는 추가·삭제·재번호하지 않았다.
+
+- **REQ-520** (b) 우선순위를 5단계로(사용자 마커 → agent 등록 마커 → 리스닝 포트 → 기동 시 DB 쓰기(대상 `QRTZ_TRIGGERS` 행) → 기동 로그 리터럴). (e) 스레드 덤프 수단을 `docker kill --signal=QUIT`로.
+- **REQ-525** (b) 판정을 구간 단언으로(크론 `[fireAt−1s, fireAt+30s]`, 지연·주기 `[기동+d, 준비+d+주기/2]`).
+- **REQ-531** (a) nudge 행 수 규칙(0 → 재시도, >1 → 즉시 실패).
+- **REQ-533** (c) agent는 첫 실행만 당기고 원래 주기 불변, 원래 주기 > W_R이면 창 안 정확히 1회(E2E 독립 관측).
+- **REQ-536** (b)·(c) 대조군 테스트 필수.
+- **REQ-541** (b) 비 Boot 샌드박스의 하드코딩 `http` URL은 WireMock 별칭 + `@ResourceLock` 키, 그 밖은 `external_url_hardcoded:`.
+- **REQ-511** (c) `configLocation` 출처, (d) `SCHED_NAME` 우선순위와 다중 스케줄러 식별. **REQ-512** (b) 기본값 규칙. **REQ-514** (c) 하드코딩 `SchedulingConfigurer`·람다 안 등록 미지원.
+- **REQ-540** (b) 비 Boot 런타임은 4a E-7 범위(MySQL/MariaDB) 유지.
+- **REQ-552** (b) agent 설정은 런처 전용(R-F4) + 정지(R-F1).
+- **REQ-525d·E2E-F2** 4a fixture `strictExport`는 `jvm_sysprop → overlay_file` 폴백으로 verified가 된다(4a 단언 "strictExport → override_unverified"를 대체, REQ-521 4b 항목).
+- 부록 A fixture 표, 부록 B-1·B-5·B-8 해결 표기.
+
