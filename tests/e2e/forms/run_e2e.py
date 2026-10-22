@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""배치 실행 형태 확장 4a E2E 수용 테스트 (spec §12.3: E2E-F1·F2·F6·F11·F12·F13).
+"""배치 실행 형태 확장 4a·4b E2E 수용 테스트 (4a spec §12.3: E2E-F1·F2·F6·F11·F12·F13, 4b spec §14.3: E2E-F3·F5·F7·F8·F10 + F1·F2·F11·F12 확장).
 
 Docker + JDK17 + Maven 이 있는 로컬에서 실행한다. 케이스마다 자기 compose 프로젝트를 올리고 모든 종료 경로에서
 `down -v --remove-orphans` 로 내린다. 각 단언은 `REQ-ID: 케이스 설명 ... PASS|FAIL` 형식이다.
 외부 루프 테스트이므로 구현 전에는 FAIL(red)이 정상이다 — 단언을 약화하지 않는다.
 
-모드: --all (F1 F2 F6 F11 F12) / --regression (F13) / --case <id> (반복) / --self-check (Docker 불필요)
+모드: --all (F1 F2 F3 F5 F6 F7 F8 F10 F11 F12) / --regression (F13) / --case <id> (반복) / --self-check (Docker 불필요)
 """
 from __future__ import annotations
 
@@ -31,16 +31,28 @@ RESIDENT = REPO / "tests" / "springboot-resident"
 STATIC = REPO / "tests" / "forms-static"
 EX_F2 = REPO / "examples" / "forms" / "f2"
 EX_F6A = REPO / "examples" / "forms" / "f6a"
+# 4b fixture·고정 예제 (fixture: Task 3·4, 예제: Task 17·18·19 — 없으면 해당 케이스가 red)
+SQP = REPO / "tests" / "spring-quartz-plain"                 # com.example.sq, main com.example.sq.QuartzApp (F3)
+JQ = REPO / "tests" / "java-quartz"                          # com.example.jq, main com.example.jq.QuartzMain (F5)
+SBX = REPO / "tests" / "springboot-executor"                 # com.example.exec (F7, Boot)
+JX = REPO / "tests" / "java-executor"                        # com.example.jx, mains Main·IgnoreMain (F8)
+MIX = REPO / "tests" / "forms-mixed"                         # com.example.mix (E2E-F10, Boot)
+EX_F3, EX_F5, EX_F7, EX_F8, EX_F10 = (REPO / "examples" / "forms" / k for k in ("f3", "f5", "f7", "f8", "f10"))
 RUN_ID = os.environ.get("BBTG_E2E_RUN_ID") or uuid.uuid4().hex[:6]
-PROJECT = {"f2": "bbtg-e2e-f2-" + RUN_ID, "f6": "bbtg-e2e-f6-" + RUN_ID}
+KIND_SRC = {"f2": (PLAIN, EX_F2), "f6": (RESIDENT, EX_F6A), "f3": (SQP, EX_F3), "f5": (JQ, EX_F5), "f7": (SBX, EX_F7),
+            "f8": (JX, EX_F8), "f10": (MIX, EX_F10)}               # 작업공간 kind → (fixture, 고정 예제)
+BASE_PKG = {"f2": "com.example.plain", "f6": "com.example.resident", "f3": "com.example.sq", "f5": "com.example.jq",
+            "f7": "com.example.exec", "f8": "com.example.jx", "f10": "com.example.mix"}
+PROJECT = {k: "bbtg-e2e-%s-%s" % (k, RUN_ID) for k in KIND_SRC}     # 기존 규칙 "bbtg-e2e-<kind>-<RUN_ID>"
 COMPOSE_FILE = "docker/docker-compose.yml"
 ADMIN_USER, ADMIN_PASS = "root", "root_pass"
 WIREMOCK = "http://localhost:9091"
 PLAIN_DB = ("jdbc:mysql://localhost:13307/plaindb?connectionTimeZone=UTC", "plain_user", "plain_pass", "plaindb")
 RES_DB = ("jdbc:mysql://localhost:13307/residentdb?connectionTimeZone=UTC", "resident_user", "resident_pass", "residentdb")
 JAVA_HOME_CANDIDATE = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"
-BUDGET = 1800                                                 # REQ-596a: --all(F1 F2 F6 F11 F12) 상한
-CASE_BUDGET = {"f1": 10, "f2": 90, "f6": 210, "f11": 10, "f12": 10}     # 참고값(INFO) — 2026-10-21 첫 --all 실측 f1 5·f2 59·f6 136·f11 2·f12 0초의 1.5배(10초 올림)
+BUDGET = 1800                                                 # REQ-596a: --all(4a + 4b 케이스) 상한
+CASE_BUDGET = {"f1": 10, "f2": 90, "f6": 210, "f11": 10, "f12": 10,     # 참고값(INFO) — 2026-10-21 첫 --all 실측 f1 5·f2 59·f6 136·f11 2·f12 0초의 1.5배(10초 올림)
+               "f3": 240, "f5": 180, "f7": 240, "f8": 300, "f10": 180}  # 4b 참고값(실측 전) — 첫 green 실측 뒤 Task 21 이 1.5배로 갱신
 # ↑ 케이스별 참고 상한 — 강제하지 않는다(3b 와 같음, 결과는 INFO 줄). 강제는 BUDGET(REQ-596, --all 합계) 하나뿐.
 #   값은 Task 17 Step 5b 에서 첫 green --all 실측의 약 1.5배로 정했다. 부분 단계 시한은 케이스 상한이 아니라
 #   남은 전체 예산(BUDGET - 경과, 하한 SH_MIN_TIMEOUT)으로 자른다 (Task 17 fix round 1).
@@ -62,10 +74,12 @@ F2_EXPECT = {   # 진입점 → (form, launch.runtime_main.main, args_format, vi
     "settle": ("F2", PL + "SettleMain", "<jobName> k=v...", {"jvm_sysprop"}, "supported", None),
     "archiveJob": ("F2", CLJR, "<xml> <jobId> k=v...", {"jvm_sysprop"}, "supported", None),
     "legacyExport": ("F2", PL + "LegacyMain", "k=v...", {"overlay_file"}, "supported", None),
-    "strictExport": ("F2", PL + "StrictMain", "k=v...", {"jvm_sysprop"}, "supported", None),       # 정적 판정 — 프로브 후 override_unverified
+    "strictExport": ("F2", PL + "StrictMain", "k=v...", {"jvm_sysprop"}, "supported", None),       # 정적 판정 — 4b: 프로브가 overlay_file 폴백으로 verified (REQ-521)
     "fixedMain": ("F2", PL + "FixedMain", "k=v...", {"jvm_sysprop"}, "unsupported", "trigger_unavailable:"),
 }
-F2_CLASSES = ("SettleBatchBlackBoxTest", "ArchiveJobBatchBlackBoxTest", "LegacyExportBatchBlackBoxTest")
+F2_CLASSES = ("SettleBatchBlackBoxTest", "ArchiveJobBatchBlackBoxTest", "LegacyExportBatchBlackBoxTest", "StrictExportBatchBlackBoxTest")   # 4b: strictExport 지원
+F2_STEMS = {"SettleBatchBlackBoxTest": "settle", "ArchiveJobBatchBlackBoxTest": "archiveJob", "LegacyExportBatchBlackBoxTest": "legacyExport",
+            "StrictExportBatchBlackBoxTest": "strictExport"}
 RP = "com.example.resident.loop."
 F6A_EXPECT = {  # 진입점 → (observe.target, hook, threading)
     RP + "HeartbeatRunner#run": ({"kind": "db_write", "table": "heartbeat", "access": "insert", "predicate": None}, "runner", "threaded"),
@@ -89,6 +103,102 @@ STATIC_EXPECT = {   # forms-static 앱 → (대상 진입점 이름 또는 "*"(�
     "fs-config": ("*", "config_source_dynamic:"),
     "read-only-loop": ("*", "trigger_unavailable:"),
 }
+# ---- 4b (spec §14.1 표) ----
+SQ_SETTLE, SQ_ARCHIVE, SQ_PURGE = "settleScheduler/settle.settleJob", "archiveSched/archive.archiveJob", "purgeScheduler/purge.purgeJob"
+SQ_SCHED_A, SQ_SCHED_B = "schedA/report.dailyReport", "schedB/report.dailyReport"
+JQ_HB, JQ_LEDGER = "QuartzScheduler/ram.heartbeatJob", "ledgerSched/jdbc.ledgerJob"
+EXN = "com.example.exec."
+SBX_POLL, SBX_AUDIT, SBX_REPORT = EXN + "PollService#start@1", EXN + "AuditTimer#init@1", EXN + "ReportScheduler#register@1"
+SBX_METRICS, SBX_TICK = EXN + "MetricsConfig#configureTasks@1", EXN + "TickConfig#configureTasks@1"
+JX_MAIN = {k: "com.example.jx.Main#main@%d" % k for k in range(1, 8)}
+JX_IGNORE = "com.example.jx.IgnoreMain#main@1"
+MIX_CLEANUP, MIX_LEDGER_POLLER, MIX_STATS = "com.example.mix.CleanupJob#", "com.example.mix.LedgerPoller#", "com.example.mix.StatsPoller#"   # '#' 로 끝나면 --list 행에서 클래스 접두로 찾는다
+MIX_LOOP = "com.example.mix.LedgerLoop#init"
+
+
+def _q(form, runtime, tkind, sched, readiness, stem, mode="agent"):
+    return {"runtime": runtime, "form": form, "kind": "quartz_job", "trigger.kind": tkind, "quartz.sched_name": sched,
+            "injection.mode": mode, "readiness.kind": readiness, "file_stem": stem}
+
+
+def _x(form, runtime, tkind, stem, mode="agent", readiness=None):
+    d = {"runtime": runtime, "form": form, "kind": "executor_task", "trigger.kind": tkind, "injection.mode": mode, "file_stem": stem}
+    if readiness:
+        d["readiness.kind"] = readiness
+    return d
+
+
+# 진입점 이름 → 기대 필드(batch-map 기준). 키 이름은 dotted path. "quartz.sched_name" 은 Quartz 만, "readiness.kind" 는 비 Boot 만.
+# injection.mode: spec §4.4·§9.1 — 하드코딩 크론·지연의 동거 작업이 같은 JVM 에 있으면 무력화에 agent(quartz_pause·suppress)가 필요하므로 agent.
+# readiness.kind: spec §7.1 우선순위(① 사용자 마커 ② agent 발화 대상 ③ 포트 ④ Quartz JDBC ⑤ 기동 로그 리터럴).
+F4B_EXPECT = {
+    "spring-quartz-plain": {
+        SQ_SETTLE: _q("F3", "spring", "quartz.ram", "settleScheduler", "log_literal", "settle-settle-job-settle-scheduler"),
+        SQ_ARCHIVE: _q("F3", "spring", "quartz.jdbc", "archiveSched", "db_write", "archive-archive-job-archive-sched"),
+        SQ_PURGE: _q("F3", "spring", "quartz.ram", "purgeScheduler", "agent_marker", "purge-purge-job-purge-scheduler"),
+        SQ_SCHED_A: _q("F3", "spring", "quartz.jdbc", "schedA", "db_write", "report-daily-report-sched-a"),
+        SQ_SCHED_B: _q("F3", "spring", "quartz.jdbc", "schedB", "db_write", "report-daily-report-sched-b"),
+    },
+    "java-quartz": {
+        JQ_HB: _q("F5", "plain", "quartz.ram", "QuartzScheduler", "agent_marker", "ram-heartbeat-job-quartz-scheduler"),
+        JQ_LEDGER: _q("F5", "plain", "quartz.jdbc", "ledgerSched", "db_write", "jdbc-ledger-job-ledger-sched"),   # 동거 heartbeatJob(하드코딩 RAM) → quartz_pause
+    },
+    "springboot-executor": {
+        SBX_POLL: _x("F7", "boot", "executor.externalized", "poll-service-start"),
+        SBX_AUDIT: _x("F7", "boot", "timer.hardcoded", "audit-timer-init"),
+        SBX_REPORT: _x("F7", "boot", "task_scheduler.hardcoded", "report-scheduler-register"),
+        SBX_METRICS: _x("F7", "boot", "configurer.externalized", "metrics-config-configure-tasks"),
+        SBX_TICK: {"runtime": "boot", "form": "F7", "kind": "executor_task", "file_stem": "tick-config-configure-tasks",
+                   "generation": "unsupported", "reason": "trigger_unavailable:"},
+    },
+    "java-executor": {
+        JX_MAIN[1]: _x("F8", "plain", "executor.externalized", "main-main-1", readiness="log_literal"),
+        JX_MAIN[2]: _x("F8", "plain", "executor.externalized", "main-main-2", readiness="log_literal"),
+        JX_MAIN[3]: _x("F8", "plain", "executor.externalized", "main-main-3", readiness="log_literal"),
+        JX_MAIN[4]: _x("F8", "plain", "timer.hardcoded", "main-main-4", readiness="agent_marker"),
+        JX_MAIN[5]: _x("F8", "plain", "executor.hardcoded", "main-main-5", readiness="agent_marker"),
+        JX_MAIN[6]: _x("F8", "plain", "timer.hardcoded", "main-main-6", readiness="agent_marker"),
+        JX_MAIN[7]: _x("F8", "plain", "timer.hardcoded", "main-main-7", readiness="agent_marker"),
+        JX_IGNORE: _x("F8", "plain", "executor.externalized", "ignore-main-main", mode="none", readiness="log_literal"),   # IgnoreMain JVM 에는 동거 없음
+    },
+    "forms-mixed": {
+        MIX_CLEANUP: {"runtime": "boot", "form": "F6c", "kind": "scheduled_method", "injection.mode": "agent", "generation": "supported"},
+        MIX_STATS: {"runtime": "boot", "form": "F7", "kind": "executor_task", "trigger.kind": "executor.hardcoded", "injection.mode": "agent",
+                    "generation": "supported", "cohabitants_uncontrolled": [MIX_LOOP]},
+        MIX_LEDGER_POLLER: {"runtime": "boot", "form": "F7", "kind": "executor_task", "generation": "unsupported", "reason": "coexisting_conflict:"},
+        MIX_LOOP: {"runtime": "boot", "form": "F6a", "kind": "resident_loop", "generation": "unsupported", "reason": "coexisting_conflict:"},
+    },
+}
+F4B_FIXTURES = {"spring-quartz-plain": SQP, "java-quartz": JQ, "springboot-executor": SBX, "java-executor": JX, "forms-mixed": MIX}
+F4B_FIELDS = ("runtime", "form", "kind", "trigger.kind", "quartz.sched_name", "injection.mode", "readiness.kind", "file_stem",
+              "generation", "reason", "cohabitants_uncontrolled")
+SELECTOR_FLAG = {"quartz_job": "--quartz", "executor_task": "--executor", "scheduled_method": "--scheduled", "resident_loop": "--resident"}
+# forms-static 4b 앱 → (대상 "*", 사유 접두) — 하네스 _STATIC_EXPECT(Task 5)와 같은 값 (spec §14.1 "forms-static 추가")
+STATIC_EXPECT_4B = {
+    "quartz-clustered": ("*", "trigger_unavailable:"),
+    "quartz-ambiguous": ("*", "quartz_sched_ambiguous:"),
+    "quartz-dynamic-name": ("*", "quartz_sched_ambiguous:"),
+    "quartz-prefix": ("*", "trigger_unavailable:"),
+    "executor-no-signal": ("*", "readiness_unknown:"),
+    "executor-https-hardcoded": ("*", "external_url_hardcoded:"),
+    "executor-spring-runtime": ("*", "form_unknown:"),
+    "executor-lambda-register": ("*", "trigger_unavailable:"),
+    "executor-no-debug": ("*", "trigger_unavailable:"),
+}
+# 사유가 아니라 필드 기대인 forms-static 4b 앱 (하네스 _chk_static_fields 와 같은 값)
+STATIC_FIELDS_4B = {
+    "quartz-default-file": {"quartz.sched_name": "DefaultQuartzScheduler", "trigger.kind": "quartz.ram"},
+    "quartz-local-override": {"overrides.via_reason": ("overlay_file", "local_override")},
+}
+AGENT_FIRE_RX = "BBTG_AGENT quartz sched=purgeScheduler action=fire keys=purge.purgeJob result=ok"
+READINESS_TIMEOUT_RX = re.compile(r"SUT readiness timeout")
+STARTUP_FAILED_RX = re.compile(r"SUT startup failed")
+OVERRIDE_NOT_EFFECTIVE_RX = re.compile(r"override not effective")
+FAIL_METHOD_RX = re.compile(r"(?i)error|fail")                 # 실패 시나리오 테스트 메서드 (536a·b·c) — plan-tests 이름 규칙의 요지
+CONTROL_METHOD_RX = re.compile(r"(?i)control|baseline")         # 대조군 테스트 메서드 (536b·c)
+WM_LOCK_KEY = "bbtg.wiremock.host:legacy-partner:8080"           # REQ-541b lock 키 (spec §6.3)
+F3_DIAG_SELECTOR = SQ_SETTLE                                     # ReadinessTimeoutDiagnosticTest 가 쓰는 진입점 (log_literal 대상)
+LABEL_REQ_RX = re.compile(r"^(REQ-\d{3}[a-z]?\d?|SELF|\?)$")
 NOT_OBSERVED_RX = re.compile(r"resident effect not observed within \d+s")
 EXITED_RX = re.compile(r"SUT exited before effect \(exit \d+\)")
 RESULTS = []
@@ -160,8 +270,10 @@ def prepare_workspace(kind: str) -> Path:
 
 
 def _prepare_workspace(kind: str) -> Path:
-    """fixture + 고정 산출물 → 스크래치 git 저장소 (clean). kind = 'f2' | 'f6'."""
-    fixture, example = (PLAIN, EX_F2) if kind == "f2" else (RESIDENT, EX_F6A)
+    """fixture + 고정 산출물 → 스크래치 git 저장소 (clean). kind ∈ KIND_SRC (f2·f6·f3·f5·f7·f8·f10)."""
+    fixture, example = KIND_SRC[kind]
+    if not fixture.is_dir():
+        raise RuntimeError("fixture missing: %s" % fixture.relative_to(REPO))
     ws = Path(tempfile.gettempdir()) / ("bbtg-e2e-%s-%s" % (kind, RUN_ID))
     if ws.exists():
         shutil.rmtree(ws)
@@ -169,7 +281,7 @@ def _prepare_workspace(kind: str) -> Path:
     for sub in ("docker", "src/test", ".bbtg"):
         if (example / sub).exists():
             shutil.copytree(example / sub, ws / sub, dirs_exist_ok=True)
-    (ws / ".gitignore").write_text("target/\ndocker/jacoco-*\ndocker/bbtg-overlay/\n.bbtg/artifacts/\n", encoding="utf-8")
+    (ws / ".gitignore").write_text("target/\ndocker/jacoco-*\ndocker/bbtg-overlay/\ndocker/bbtg-agent/\ndocker/bbtg-agent-cfg/\n.bbtg/artifacts/\n", encoding="utf-8")
     g = ["git", "-c", "user.email=e2e@bbtg", "-c", "user.name=bbtg-e2e"]
     for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "fixture + frozen artifacts"]):
         r = sh(g + args, ws)
@@ -181,10 +293,10 @@ def _prepare_workspace(kind: str) -> Path:
     return ws
 
 
-def compose(ws, kind, *args, timeout=900, input_text=None):
+def compose(ws, kind, *args, timeout=900, input_text=None, env=None):
     SESSION_PROJECTS.add(PROJECT[kind])
     DOCKER_USED["on"] = True
-    return sh(["docker", "compose", "-f", COMPOSE_FILE, "-p", PROJECT[kind]] + list(args), ws, timeout=timeout, input_text=input_text)
+    return sh(["docker", "compose", "-f", COMPOSE_FILE, "-p", PROJECT[kind]] + list(args), ws, timeout=timeout, input_text=input_text, env=env)
 
 
 def down(ws, kind):
@@ -237,10 +349,52 @@ def project_leaks():
     return [n for n in names if n in SESSION_PROJECTS]
 
 
+def agent_cfg_residue(ws) -> list:
+    """4b: launcher 가 tid 마다 쓰고 close() 에서 지우는 agent 설정 `docker/bbtg-agent-cfg/T<RUN_ID>*` 잔존 (spec §10 누수 검사)."""
+    d = ws / "docker" / "bbtg-agent-cfg"
+    return sorted(p.name for p in d.iterdir() if p.name.startswith("T" + RUN_ID)) if d.is_dir() else []
+
+
+_COMPOSE_DB_RX = {k: re.compile(r"\b%s:\s*\"?([A-Za-z0-9_]+)\"?" % k) for k in ("MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD")}
+
+
+def compose_db(ws) -> tuple:
+    """고정 compose(db 서비스 environment)의 앱 DB → (호스트 JDBC URL, user, password, db). 4b fixture 의 DB 이름은 prepare-test-env 산출이 정한다."""
+    text = (ws / COMPOSE_FILE).read_text(encoding="utf-8") if (ws / COMPOSE_FILE).exists() else ""
+    got = {k: (rx.search(text).group(1) if rx.search(text) else "") for k, rx in _COMPOSE_DB_RX.items()}
+    db = got["MYSQL_DATABASE"]
+    return ("jdbc:mysql://localhost:13307/%s?connectionTimeZone=UTC" % db, got["MYSQL_USER"], got["MYSQL_PASSWORD"], db)
+
+
 def source_unchanged(ws) -> list:
     """REQ-535a: fixture 의 src/main·pom.xml·resources 가 그대로인가 (src/test·docker·.bbtg·target 은 제외)."""
     r = sh(["git", "status", "--porcelain", "--", "src/main", "pom.xml", "build.gradle", "build.gradle.kts"], ws)
     return [ln for ln in r.stdout.splitlines() if ln.strip()]
+
+
+def surefire_output(ws, cls) -> str:
+    """테스트 클래스(단순명)의 surefire system-out/err + `*-output.txt` — launcher 로그 대조용."""
+    parts = []
+    rep_dir = ws / "target" / "surefire-reports"
+    for f in sorted(rep_dir.glob("TEST-*%s.xml" % cls)) + sorted(rep_dir.glob("*%s-output.txt" % cls)):
+        parts.append(f.read_text(encoding="utf-8", errors="replace"))
+    return "\n".join(parts)
+
+
+def class_green(res, cls, prefix=None, need=()) -> list:
+    """클래스의 모든 메서드 pass + (prefix 있으면) 그 접두 메서드 ≥ 1 + need 의 각 정규식에 맞는 메서드 ≥ 1. 실패 사유 목록."""
+    ms = {m: v for (c, m), v in res.items() if c == cls}
+    if not ms:
+        return ["%s: no test results" % cls]
+    errs = ["%s#%s=%s" % (cls, m, v[0]) for m, v in sorted(ms.items()) if v[0] != "pass"]
+    if prefix and not any(m.startswith(prefix) for m in ms):
+        errs.append("%s: no %s* method (%s)" % (cls, prefix, sorted(ms)))
+    errs += ["%s: no method matching %s (%s)" % (cls, rx.pattern, sorted(ms)) for rx in need if not any(rx.search(m) for m in ms)]
+    return errs
+
+
+def diag_messages(ws, cls) -> list:
+    return [v[1] for k, v in surefire(ws).items() if k[0] == cls and v[0] in ("fail", "error")]
 
 
 def surefire(ws) -> dict:
@@ -349,6 +503,107 @@ def case_f1(_ws=None):
     rc, _d, out = ib(STATIC / "plain-java", "--list", "--no-save")
     log(["REQ-501c"], "E2E-F1", "plain-java runtime=plain (no entry point)", verdict([] if rc == 2 and "runtime=plain" in out else ["rc=%s %s" % (rc, out[-300:])]))
 
+    case_f1_4b()
+
+
+def field_errors(bm: dict, want: dict) -> list:
+    """batch-map 한 개를 기대 필드(dotted path)와 대조. 특수 키: reason(사유 접두), cohabitants_uncontrolled(정렬 목록),
+    overrides.via_reason((via, via_reason) 쌍이 overrides[] 에 있음)."""
+    errs = []
+    for key, val in want.items():
+        if key == "reason":
+            ok, got = any(r.startswith(val) for r in reasons_of(bm)), reasons_of(bm)
+        elif key == "cohabitants_uncontrolled":
+            got = sorted(bm.get(key) or [])
+            ok = got == sorted(val)
+        elif key == "overrides.via_reason":
+            got = [(o.get("via"), o.get("via_reason")) for o in bm.get("overrides") or []]
+            ok = tuple(val) in got
+        else:
+            got = dig(bm, *key.split("."))
+            ok = got == val
+        if not ok:
+            errs.append("%s=%r (want %r)" % (key, got, val))
+    return errs
+
+
+def resolve_names(rows: dict, names) -> dict:
+    """기대 표 이름 → 실제 --list 이름. '#' 로 끝나는 이름은 클래스 접두로 정확히 한 행을 찾는다(메서드명은 fixture 가 정함)."""
+    out = {}
+    for n in names:
+        if n.endswith("#"):
+            hits = [r for r in rows if r.startswith(n)]
+            out[n] = hits[0] if len(hits) == 1 else None
+        else:
+            out[n] = n if n in rows else None
+    return out
+
+
+def check_4b_fixture(path: Path, expect: dict, save=False) -> tuple:
+    """--list 행 판정 + 진입점별 batch-map 필드 + file_stem 고유성. (errs, {기대 이름: batch-map})."""
+    rc, d, out = ib(path, "--list", "--no-save")
+    rows = {e["name"]: e for e in d.get("entry_points", [])}
+    errs = [] if rc == 0 else ["--list rc=%s %s" % (rc, out[-300:])]
+    names, maps, stems = resolve_names(rows, expect), {}, {}
+    for want_name, want in expect.items():
+        name = names[want_name]
+        if name is None:
+            errs.append("row missing: %s (rows=%s)" % (want_name, sorted(rows)[:12]))
+            continue
+        row = rows[name]
+        if (row.get("runtime"), row.get("form"), row.get("kind"), row.get("lifecycle")) != (want["runtime"], want["form"], want["kind"], "resident"):
+            errs.append("%s list row %s/%s/%s/%s" % (name, row.get("runtime"), row.get("form"), row.get("kind"), row.get("lifecycle")))
+        brc, bm, bout = ib(path, SELECTOR_FLAG[want["kind"]], name, *([] if save else ["--no-save"]))
+        if brc != 0 or not bm:
+            errs.append("%s analyze rc=%s %s" % (name, brc, bout[-300:]))
+            continue
+        maps[want_name] = bm
+        errs += ["%s: %s" % (name, e) for e in field_errors(bm, want)]
+        stems.setdefault(bm.get("file_stem"), []).append(name)
+    errs += ["file_stem %s shared by %s" % (k, v) for k, v in stems.items() if len(v) > 1 or not k]
+    return errs, maps
+
+
+def case_f1_4b():
+    """4b: 신규 fixture 5종 + forms-static 4b 앱 판정 (spec §14.3 E2E-F1 확장)."""
+    reqs = {"spring-quartz-plain": ["REQ-501b", "REQ-502b", "REQ-505a", "REQ-511c", "REQ-511d", "REQ-520b"],
+            "java-quartz": ["REQ-501c", "REQ-502b", "REQ-504d2", "REQ-505a", "REQ-512b", "REQ-520b"],
+            "springboot-executor": ["REQ-501a", "REQ-502b", "REQ-505a", "REQ-514a", "REQ-514c"],
+            "java-executor": ["REQ-501c", "REQ-502b", "REQ-504e2", "REQ-505a", "REQ-515a", "REQ-520b", "REQ-521a"],
+            "forms-mixed": ["REQ-502b", "REQ-505a", "REQ-542a", "REQ-542c"]}
+    for fx, expect in F4B_EXPECT.items():
+        if not F4B_FIXTURES[fx].is_dir():
+            log(reqs[fx], "E2E-F1", "%s fixture present" % fx, "FAIL fixture missing: tests/%s" % fx)
+            continue
+        errs, _maps = check_4b_fixture(F4B_FIXTURES[fx], expect)
+        log(reqs[fx] + ["REQ-511d", "REQ-515a"], "E2E-F1", "%s runtime/form/kind/trigger.kind/sched_name/injection.mode/readiness.kind + distinct file_stem" % fx,
+            verdict(errs))
+    errs = []
+    for app, (target, prefix) in STATIC_EXPECT_4B.items():
+        if not (STATIC / app).is_dir():
+            errs.append("%s: app missing" % app)
+            continue
+        rc, d, out = ib(STATIC / app, "--list", "--no-save")
+        rows = d.get("entry_points", [])
+        pick = rows if target == "*" else [r for r in rows if r["name"] == target]
+        if not pick or any(r.get("generation") != "unsupported" or not any(x.startswith(prefix) for x in reasons_of(r)) for r in pick):
+            errs.append("%s: %s" % (app, [(r["name"], r.get("generation"), reasons_of(r)) for r in rows] or out[-200:]))
+    log(["REQ-503a", "REQ-511c", "REQ-511d", "REQ-514c", "REQ-520c", "REQ-541b"], "E2E-F1", "forms-static 4b apps unsupported reasons", verdict(errs))
+    errs = []
+    for app, want in STATIC_FIELDS_4B.items():
+        if not (STATIC / app).is_dir():
+            errs.append("%s: app missing" % app)
+            continue
+        _rc, d, out = ib(STATIC / app, "--list", "--no-save")
+        rows = [r for r in d.get("entry_points", []) if r.get("kind") == "quartz_job"]
+        if not rows:
+            errs.append("%s: no quartz_job row %s" % (app, out[-200:]))
+        for r in rows:
+            _brc, bm, _o = ib(STATIC / app, "--quartz", r["name"], "--no-save")
+            errs += ["%s %s: %s" % (app, r["name"], e) for e in field_errors(bm, want)]
+    log(["REQ-512b", "REQ-521a"], "E2E-F1", "forms-static quartz-default-file (DefaultQuartzScheduler, ram) / quartz-local-override (overlay_file, local_override)",
+        verdict(errs))
+
 
 def run_batch_job(ws, classes, extra=(), timeout=1800):
     cmd = [sys.executable, SKILLS / "run-batch-job" / "cli.py", "--project-dir", ".", "--docker-compose", COMPOSE_FILE,
@@ -379,17 +634,20 @@ def case_f2(ws):
     pr = run_batch_job(ws, "", ["--probe-forms", "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS])
     probe = json.loads((ws / ".bbtg/artifacts/test-env/forms-probe.json").read_text(encoding="utf-8")) if (ws / ".bbtg/artifacts/test-env/forms-probe.json").exists() else {}
     got = {k: dig(probe, "entries", k, "verified") for k in ("settle", "archiveJob", "legacyExport", "strictExport")}
-    log(["REQ-525a", "REQ-525c", "REQ-540d"], "E2E-F2", "forms-probe verified settle/archive/legacy true, strict false, exit 1 (one unverified), jar sha256 recorded",
-        verdict([] if got == {"settle": True, "archiveJob": True, "legacyExport": True, "strictExport": False} and pr.returncode == 1
+    log(["REQ-525a", "REQ-525c", "REQ-540d"], "E2E-F2", "forms-probe verified settle/archive/legacy/strict all true, exit 0, jar sha256 recorded",
+        verdict([] if got == {"settle": True, "archiveJob": True, "legacyExport": True, "strictExport": True} and pr.returncode == 0
                 and len(probe.get("jar_sha256") or "") == 64 else ["rc=%s %s %s" % (pr.returncode, got, pr.stdout[-800:])]))
+    strict_probe = {k: dig(probe, "entries", "strictExport", k) for k in ("verified", "via", "via_fallback_from")}
+    log(["REQ-521a", "REQ-525d"], "E2E-F2", "forms-probe entries.strictExport = {verified:true, via:overlay_file, via_fallback_from:jvm_sysprop}",
+        verdict([] if strict_probe == {"verified": True, "via": "overlay_file", "via_fallback_from": "jvm_sysprop"} else [strict_probe]))
     left = mysql(ws, "f2", "SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'bbtg\\_probe\\_%'; SELECT COUNT(*) FROM mysql.user WHERE user LIKE 'bbtg\\_probe\\_%'")
     reg = sorted(p.name for p in (ws / ".bbtg/artifacts/test-env/probe-resources").glob("*.json"))
     log(["REQ-595a"], "E2E-F2", "probe schema/account removed + cleanup registry empty + no PROBE-* overlay",
         verdict(([] if left.stdout.split() == ["0", "0"] else [left.stdout + left.stderr]) + reg + [x for x in overlay_residue(ws) if x.startswith("PROBE-")]))
     _rc, d, out = ib(ws, "--list")
     strict = next((e for e in d.get("entry_points", []) if e["name"] == "strictExport"), {})
-    log(["REQ-525d"], "E2E-F2", "strictExport → override_unverified on re-run --list",
-        verdict([] if strict.get("generation") == "unsupported" and any(r.startswith("override_unverified:") for r in reasons_of(strict)) else [reasons_of(strict)]))
+    log(["REQ-521a", "REQ-525d"], "E2E-F2", "strictExport supported with no reason on re-run --list (overlay fallback)",
+        verdict([] if strict and strict.get("generation") == "supported" and not reasons_of(strict) else [strict.get("generation"), reasons_of(strict)]))
     for name in F2_EXPECT:
         ib(ws, "--job", name)                                    # 프로브 반영 batch-map 저장
     clear_reports(ws)
@@ -401,6 +659,7 @@ def case_f2(ws):
     bad = sorted("%s#%s=%s" % (k[0], k[1], res.get(k, ("missing",))[0]) for k in expect if res.get(k, ("missing",))[0] != "pass")
     log(["REQ-530a", "REQ-526a", "REQ-551a", "REQ-550a", "REQ-540a"], "E2E-F2", "F2 tests green (different mains on one batch service)",
         verdict(bad + ([] if r.returncode == 0 else ["rc=%s %s" % (r.returncode, r.stdout[-1200:])])))
+    log(["REQ-521a", "REQ-525d"], "E2E-F2", "StrictExportBatchBlackBoxTest green (overlay_file fallback)", verdict(class_green(res, "StrictExportBatchBlackBoxTest")))
     log(["REQ-530b", "REQ-553a"], "E2E-F2", "archiveJob failure scenario observes exit 1 + STATUS=FAILED",
         verdict([] if res.get(("ArchiveJobBatchBlackBoxTest", "errorPath_archiveJob_badRow_failed"), ("missing",))[0] == "pass" else ["archive failure test not green"]))
     records = [json.loads(f.read_text(encoding="utf-8")) for f in sorted(run_dir.glob("T*.json"))] if run_dir.is_dir() else []
@@ -460,14 +719,16 @@ def case_f2(ws):
         ib(ws, "--job", name)
     clear_reports(ws)
     r2 = run_batch_job(ws, "SettleBatchBlackBoxTest")
-    ok = b.returncode == 0 and pr2.returncode == 1 and rt2.get("strategy") == "runnable_jar" and rt2.get("entrypoint") == ["java", "-cp", "/bbtg-overlay:/app/app.jar"] and surefire(ws).get(("SettleBatchBlackBoxTest", "happyPath_settle_completes"), ("x",))[0] == "pass"
+    ok = b.returncode == 0 and pr2.returncode == 0 and rt2.get("strategy") == "runnable_jar" and rt2.get("entrypoint") == ["java", "-cp", "/bbtg-overlay:/app/app.jar"] and surefire(ws).get(("SettleBatchBlackBoxTest", "happyPath_settle_completes"), ("x",))[0] == "pass"
     log(["REQ-526a"], "E2E-F2", "F2b -Pshaded → runnable_jar, settle green", verdict([] if ok else ["strategy=%s rc=%s %s" % (rt2.get("strategy"), r2.returncode, r2.stdout[-800:])]))
 
 
-def run_scheduled_job(ws, classes, extra=(), timeout=1800):
+def run_scheduled_job(ws, classes, extra=(), timeout=1800, kind="f6"):
+    """kind 의 compose 프로젝트·기본 패키지·앱 DB 로 run-scheduled-job 실행. 4b fixture 의 DB 는 고정 compose 에서 읽는다(compose_db)."""
+    db = RES_DB if kind == "f6" else compose_db(ws)
     cmd = [sys.executable, SKILLS / "run-scheduled-job" / "cli.py", "--project-dir", ".", "--docker-compose", COMPOSE_FILE,
-           "--project-name", PROJECT["f6"], "--base-package", "com.example.resident", "--db-url", RES_DB[0], "--db-user", RES_DB[1],
-           "--db-password", RES_DB[2], "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS, "--wiremock-url", WIREMOCK,
+           "--project-name", PROJECT[kind], "--base-package", BASE_PKG[kind], "--db-url", db[0], "--db-user", db[1],
+           "--db-password", db[2], "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS, "--wiremock-url", WIREMOCK,
            "--run-id", RUN_ID, "--skip-package"]
     if classes:
         cmd += ["--test-classes", classes]
@@ -550,6 +811,479 @@ def case_f6(ws):
     log(["REQ-535a"], "E2E-F6", "fixture source untouched", verdict(source_unchanged(ws)))
 
 
+# ======================= 4b 케이스 (spec §14.3) =======================
+
+def load_agent_plan():
+    """common_lib.agent_plan(스킬 코드, Task 7) — 독립 관측이 launcher 와 같은 agent 설정 바이트를 쓰게 한다."""
+    if str(SKILLS) not in sys.path:
+        sys.path.insert(0, str(SKILLS))
+    from common_lib import agent_plan   # noqa: E402 — 4b 모듈, 없으면 독립 관측이 예외로 FAIL
+    return agent_plan
+
+
+def nonboot_prepare(ws) -> list:
+    """비 Boot(F3·F5·F8): prepare-test-env --resolve-classpath → runtime.json (run-scheduled-job 비 Boot 사전 검사가 요구)."""
+    p = sh([sys.executable, SKILLS / "prepare-test-env" / "cli.py", "--path", ".", "--resolve-classpath"], ws, timeout=900, env=java_env())
+    rt_path = ws / ".bbtg/artifacts/test-env/runtime.json"
+    rt = json.loads(rt_path.read_text(encoding="utf-8")) if rt_path.exists() else {}
+    return [] if p.returncode == 0 and rt.get("runtime") in ("spring", "plain") and not rt.get("unsupported") else \
+        ["prepare-test-env rc=%s runtime.json=%s %s" % (p.returncode, rt, (p.stdout + p.stderr)[-600:])]
+
+
+def infra_and_agent(ws, kind, boot=False) -> list:
+    """케이스 공통 앞부분: compose up db wiremock → --build-agent → (Boot) --build-override → --probe-startup."""
+    up = compose(ws, kind, "up", "-d", "--wait", "db", "wiremock")
+    if up.returncode != 0:
+        raise RuntimeError("infra up: %s" % up.stderr[-800:])
+    steps = [["--build-agent"]] + ([["--build-override"], ["--probe-startup"]] if boot else [])
+    errs = []
+    for extra in steps:
+        r = run_scheduled_job(ws, "", extra, kind=kind)
+        if r.returncode != 0:
+            errs.append("%s rc=%s %s" % (extra[0], r.returncode, (r.stdout + r.stderr)[-600:]))
+    if not (ws / "docker" / "bbtg-agent" / "build.json").exists():
+        errs.append("docker/bbtg-agent/build.json missing after --build-agent")
+    return errs
+
+
+def analyze_all(ws, expect: dict) -> tuple:
+    """진입점별 inspect(저장) → ({기대 이름: batch-map}, {기대 이름: 테스트 클래스}). 클래스명은 batch-map pascal_name 그대로."""
+    _rc, d, _o = ib(ws, "--list")
+    rows = {e["name"]: e for e in d.get("entry_points", [])}
+    names, maps, classes = resolve_names(rows, expect), {}, {}
+    for want_name, want in expect.items():
+        name = names.get(want_name)
+        if name is None:
+            continue
+        _rc, bm, _out = ib(ws, SELECTOR_FLAG[want["kind"]], name)
+        if bm:
+            maps[want_name] = bm
+            if bm.get("pascal_name"):
+                classes[want_name] = bm["pascal_name"] + "ScheduledBlackBoxTest"
+    return maps, classes
+
+
+def missing_maps(expect_names, maps, classes) -> list:
+    return ["no batch-map/pascal_name for %s" % n for n in expect_names if n not in maps or n not in classes]
+
+
+def test_sources(ws) -> dict:
+    """src/test/java 의 클래스 단순명 → 소스 텍스트."""
+    return {p.stem: p.read_text(encoding="utf-8") for p in (ws / "src" / "test" / "java").rglob("*.java")}
+
+
+def tail_errs(ws) -> tuple:
+    """케이스 끝 공통: (소스 무수정 위반, 누수(RUN_ID 컨테이너·agent cfg·overlay))."""
+    leaks = leaked_containers(RUN_ID) + ["agent-cfg:%s" % x for x in agent_cfg_residue(ws)] + ["overlay:%s" % x for x in overlay_residue(ws)]
+    return source_unchanged(ws), leaks
+
+
+def run_records(ws) -> list:
+    run_dir = ws / ".bbtg/artifacts/batch-runs" / RUN_ID
+    return [json.loads(f.read_text(encoding="utf-8")) for f in sorted(run_dir.glob("T*.json"))] if run_dir.is_dir() else []
+
+
+def run_blob(ws, r) -> str:
+    """run record + 실행기 출력 + surefire 출력 전부 — 로그 문자열 대조용."""
+    parts = [r.stdout or "", r.stderr or ""]
+    run_dir = ws / ".bbtg/artifacts/batch-runs" / RUN_ID
+    if run_dir.is_dir():
+        parts += [f.read_text(encoding="utf-8", errors="replace") for f in sorted(run_dir.glob("*")) if f.is_file()]
+    rep_dir = ws / "target" / "surefire-reports"
+    if rep_dir.is_dir():
+        parts += [f.read_text(encoding="utf-8", errors="replace") for f in sorted(rep_dir.glob("*")) if f.is_file()]
+    return "\n".join(parts)
+
+
+def obs_schema(ws, kind, schema, db) -> list:
+    """독립 관측 스키마: 생성 + 앱 사용자 권한 + docker/init-db/*.sql(앱 DDL·Quartz DDL) 적재."""
+    for sql in ("CREATE DATABASE `%s`" % schema, "GRANT ALL ON `%s`.* TO '%s'@'%%'" % (schema, db[1])):
+        r = mysql(ws, kind, sql)
+        if r.returncode != 0:
+            return ["obs schema: %s" % r.stderr[-300:]]
+    for f in sorted((ws / "docker" / "init-db").glob("*.sql")):
+        r = compose(ws, kind, "exec", "-T", "db", "mysql", "-u" + ADMIN_USER, "-p" + ADMIN_PASS, schema, timeout=120,
+                    input_text=f.read_text(encoding="utf-8"))
+        if r.returncode != 0:
+            return ["obs ddl %s: %s" % (f.name, r.stderr[-300:])]
+    return []
+
+
+def obs_jvm_props(bm, schema, db) -> tuple:
+    """batch-map overrides[] 의 DB role → -D 목록 (독립 관측은 jvm_sysprop DB 키만 지원 — 아니면 오류)."""
+    vals = {"db_url": "jdbc:mysql://db:3306/%s?connectionTimeZone=UTC" % schema, "db_user": db[1], "db_password": db[2]}
+    props, errs = [], []
+    for o in bm.get("overrides") or []:
+        if o.get("role") in vals:
+            if o.get("via") != "jvm_sysprop":
+                errs.append("obs supports jvm_sysprop DB keys only: %s via=%s" % (o.get("key"), o.get("via")))
+            else:
+                props.append("-D%s=%s" % (o["key"], vals[o["role"]]))
+    if not props:
+        errs.append("no db override in batch-map (overrides=%s)" % bm.get("overrides"))
+    return props, errs
+
+
+def count(ws, kind, schema, table) -> int:
+    out = mysql(ws, kind, "SELECT COUNT(*) FROM `%s`" % table, schema).stdout.split()
+    return int(out[-1]) if out and out[-1].isdigit() else -1
+
+
+def wait_log(name, needle, timeout_s) -> str:
+    """컨테이너 로그에 needle 이 나올 때까지(최대 timeout_s) — 로그 전체를 돌려준다."""
+    end, text = time.time() + timeout_s, ""
+    while time.time() < end:
+        p = subprocess.run(["docker", "logs", name], capture_output=True, text=True, timeout=60)
+        text = p.stdout + p.stderr
+        if needle in text:
+            return text
+        time.sleep(1)
+    return text
+
+
+def stop_obs(ws, kind, name, schema, cfg=None):
+    subprocess.run(["docker", "stop", "-t", "10", name], capture_output=True, timeout=60)
+    subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+    mysql(ws, kind, "DROP DATABASE IF EXISTS `%s`" % schema)
+    if cfg is not None and cfg.exists():
+        cfg.unlink()
+
+
+def obs_agent_cfg(ws, bm, tid) -> Path:
+    """독립 관측용 agent 설정 — launcher 와 같은 직렬화(agent_plan.serialize), 이름 T<RUN_ID>… 라 누수 검사 대상."""
+    d = ws / "docker" / "bbtg-agent-cfg"
+    d.mkdir(parents=True, exist_ok=True)
+    cfg = d / ("%s.properties" % tid)
+    cfg.write_text(load_agent_plan().serialize(bm["agent"]), encoding="utf-8")
+    return cfg
+
+
+def obs_run_nonboot(ws, kind, bm, name, props, cfg=None):
+    """비 Boot scheduled 서비스를 직접 띄운다: main FQN 이 앱 인자 첫 값, -D 는 JAVA_TOOL_OPTIONS env(이름만 -e)."""
+    jto = list(props)
+    vols = []
+    if cfg is not None:
+        jto.insert(0, "-javaagent:/bbtg-agent/bbtg-agent.jar=/bbtg-agent-cfg.properties")
+        vols = ["-v", "%s:/bbtg-agent:ro" % (ws / "docker" / "bbtg-agent"), "-v", "%s:/bbtg-agent-cfg.properties:ro" % cfg]
+    main_fqn = dig(bm, "launch", "runtime_main", "main")
+    return compose(ws, kind, "run", "-d", "--name", name, "--label", "bbtg.run=" + RUN_ID, "-e", "JAVA_TOOL_OPTIONS", *vols,
+                   "scheduled", main_fqn, timeout=300, env={"JAVA_TOOL_OPTIONS": " ".join(jto)})
+
+
+def independent_f3_shared_store(ws, bm_a) -> list:
+    """REQ-531c 독립 관측: 직접 만든 스키마로 SUT 를 띄워 schedA/report.dailyReport 만 nudge → report_b 0, report_a ≥ 1.
+    대기 = max(observe.window_s, quartz.idle_wait_ms/1000 + 30) (JavaConfig setDataSource 경로는 idleWaitTime 기본 30초)."""
+    db = compose_db(ws)
+    schema, name = "bbtg_e2e_obsa_%s" % RUN_ID, "bbtg-%s-obsa" % RUN_ID
+    idle_s = int((dig(bm_a, "quartz", "idle_wait_ms") or 0) / 1000)
+    wait_s = max(int(dig(bm_a, "observe", "window_s") or 30), idle_s + 30)
+    try:
+        errs = obs_schema(ws, "f3", schema, db)
+        props, perrs = obs_jvm_props(bm_a, schema, db)
+        if errs or perrs:
+            return errs + perrs
+        up = obs_run_nonboot(ws, "f3", bm_a, name, props)
+        if up.returncode != 0:
+            return ["obs run: %s" % (up.stdout + up.stderr)[-400:]]
+        where = "SCHED_NAME='schedA' AND JOB_GROUP='report' AND JOB_NAME='dailyReport'"
+        rows, end = "0", time.time() + 120
+        while time.time() < end:                         # 준비 ④: 이번 스키마에 대상 트리거 행(WAITING)
+            rows = (mysql(ws, "f3", "SELECT COUNT(*) FROM QRTZ_TRIGGERS WHERE %s AND TRIGGER_STATE='WAITING'" % where, schema).stdout.split() or ["0"])[-1]
+            if rows == "1":
+                break
+            time.sleep(1)
+        if rows != "1":
+            return ["schedA trigger row not WAITING within 120s (rows=%s)" % rows]
+        nudge = mysql(ws, "f3", "UPDATE QRTZ_TRIGGERS SET NEXT_FIRE_TIME = ROUND(UNIX_TIMESTAMP(NOW(3)) * 1000) WHERE %s AND TRIGGER_STATE='WAITING'; "
+                                "SELECT ROW_COUNT()" % where, schema).stdout.split()
+        if nudge[-1:] != ["1"]:
+            return ["nudge updated rows=%s (expected 1)" % nudge]
+        time.sleep(wait_s)
+        a, b = count(ws, "f3", schema, "report_a"), count(ws, "f3", schema, "report_b")
+        return ([] if a >= 1 else ["report_a=%s (schedA job not fired in %ss)" % (a, wait_s)]) + ([] if b == 0 else ["report_b=%s (schedB fired)" % b])
+    finally:
+        stop_obs(ws, "f3", name, schema)
+
+
+def independent_f3_purge_agent(ws, bm_p) -> list:
+    """REQ-531d: purgeJob(하드코딩 0 0 3 * * ?)을 agent 로 띄워 컨테이너 로그의 quartz fire 신호 + purge_log ≥ 1 을 직접 본다."""
+    db = compose_db(ws)
+    schema, name, tid = "bbtg_e2e_obsp_%s" % RUN_ID, "bbtg-%s-obsp" % RUN_ID, "T%sOBSP" % RUN_ID
+    cfg = None
+    try:
+        errs = obs_schema(ws, "f3", schema, db)
+        props, perrs = obs_jvm_props(bm_p, schema, db)
+        if errs or perrs:
+            return errs + perrs
+        cfg = obs_agent_cfg(ws, bm_p, tid)
+        up = obs_run_nonboot(ws, "f3", bm_p, name, props, cfg)
+        if up.returncode != 0:
+            return ["obs run: %s" % (up.stdout + up.stderr)[-400:]]
+        logs = wait_log(name, AGENT_FIRE_RX, 120)
+        if AGENT_FIRE_RX not in logs:
+            return ["container log lacks %r: %s" % (AGENT_FIRE_RX, logs[-600:])]
+        end, n = time.time() + int(dig(bm_p, "observe", "window_s") or 30), 0
+        while time.time() < end and n < 1:
+            n = count(ws, "f3", schema, "purge_log")
+            time.sleep(1)
+        return [] if n >= 1 else ["purge_log=%s after agent fire" % n]
+    finally:
+        stop_obs(ws, "f3", name, schema, cfg)
+
+
+def readiness_used(ws, cls, kind_value) -> list:
+    """REQ-520a·b: launcher 로그(surefire 출력)에 batch-map readiness.kind 값이 찍혔는가 — 문구 형식이 아니라 kind 토큰만 본다."""
+    out = surefire_output(ws, cls)
+    return [] if kind_value and kind_value in out else ["%s: readiness kind %r not in launcher output" % (cls, kind_value)]
+
+
+def run_diag(ws, kind, cls, rx, also=None) -> list:
+    clear_reports(ws)
+    rr = run_scheduled_job(ws, cls, ["--include-tags", "diagnostic", "--no-coverage"], kind=kind)
+    msgs = diag_messages(ws, cls)
+    blob = "\n".join(msgs) + run_blob(ws, rr)
+    errs = [] if rr.returncode != 0 and any(rx.search(m) for m in msgs) else ["rc=%s msgs=%s" % (rr.returncode, [m[:200] for m in msgs])]
+    if also is not None and also not in blob:
+        errs.append("%r not in diagnostic output/log" % also)
+    return errs + leaked_containers(RUN_ID)
+
+
+def all_green(res, classes, names, r) -> list:
+    return sum((class_green(res, classes.get(n, "?")) for n in names), []) + ([] if r.returncode == 0 else ["rc=%s %s" % (r.returncode, r.stdout[-1000:])])
+
+
+def case_f3(ws):
+    exp = F4B_EXPECT["spring-quartz-plain"]
+    log(["REQ-526a", "REQ-520a"], "E2E-F3", "prepare-test-env --resolve-classpath (runtime=spring)", verdict(nonboot_prepare(ws)))
+    log(["REQ-552b", "REQ-531d"], "E2E-F3", "infra up + run-scheduled-job --build-agent", verdict(infra_and_agent(ws, "f3")))
+    maps, classes = analyze_all(ws, exp)
+    log(["REQ-511d"], "E2E-F3", "five entry points analyzed; test classes from batch-map pascal_name", verdict(missing_maps(exp, maps, classes)))
+    base_db = compose_db(ws)[3]
+    base_before = mysql(ws, "f3", "SELECT COUNT(*) FROM settle_result", base_db).stdout.strip()
+    clear_reports(ws)
+    r = run_scheduled_job(ws, ",".join(classes[n] for n in exp if n in classes), kind="f3")
+    res, src = surefire(ws), test_sources(ws)
+    c = classes.get
+    settle = class_green(res, c(SQ_SETTLE, "?"), "quartzProperty_")
+    settle += [] if "assertFiredWithin(" in src.get(c(SQ_SETTLE, "?"), "") else ["settle test lacks assertFiredWithin("]
+    log(["REQ-531e", "REQ-525b"], "E2E-F3", "settleJob override path green + assertFiredWithin inside test", verdict(settle))
+    archive = class_green(res, c(SQ_ARCHIVE, "?"), "quartzNudge_")
+    archive += [] if "firedTriggers(" in src.get(c(SQ_ARCHIVE, "?"), "") else ["archive test lacks firedTriggers(schedName)"]
+    log(["REQ-531a"], "E2E-F3", "archiveJob nudge green (nudge rows = 1 in launcher, firedTriggers(schedName))", verdict(archive))
+    purge = class_green(res, c(SQ_PURGE, "?"), "quartzAgent_")
+    if AGENT_FIRE_RX not in run_blob(ws, r):          # 테스트가 run record 에 로그 tail 을 남기지 않으면 직접 띄워 확인
+        purge += independent_f3_purge_agent(ws, maps[SQ_PURGE]) if SQ_PURGE in maps else ["no purge batch-map"]
+    log(["REQ-531d"], "E2E-F3", "purgeJob agent green (hardcoded 0 0 3 * * ?) + %r" % AGENT_FIRE_RX, verdict(purge))
+    shared = class_green(res, c(SQ_SCHED_A, "?"), "quartzNudge_") + class_green(res, c(SQ_SCHED_B, "?"), "quartzNudge_")
+    shared += independent_f3_shared_store(ws, maps[SQ_SCHED_A]) if SQ_SCHED_A in maps else ["no schedA batch-map"]
+    log(["REQ-531c", "REQ-531a"], "E2E-F3", "schedA/schedB green; independent: nudge schedA only → report_a ≥ 1, report_b = 0", verdict(shared))
+    log(["REQ-536a", "REQ-553a"], "E2E-F3", "settleJob failure scenario green (rollback, error row, no external call)",
+        verdict(class_green(res, c(SQ_SETTLE, "?"), need=(FAIL_METHOD_RX,))))
+    ready = []
+    for n in exp:
+        ready += readiness_used(ws, c(n), dig(maps.get(n, {}), "readiness", "kind")) if n in classes else ["%s: no class" % n]
+    log(["REQ-520a", "REQ-520b"], "E2E-F3", "launcher used batch-map readiness.kind per entry point", verdict(ready))
+    log(["REQ-542a"], "E2E-F3", "cohabitant jobs effect 0 (asserted inside tests: all classes green)", verdict(all_green(res, classes, exp, r)))
+    base_after = mysql(ws, "f3", "SELECT COUNT(*) FROM settle_result", base_db).stdout.strip()
+    log(["REQ-540a", "REQ-540d"], "E2E-F3", "base schema settle_result unchanged (effects only in test schemas)",
+        verdict([] if base_before == base_after and base_before != "" else ["before=%s after=%s" % (base_before, base_after)]))
+    # 진단 2종. 준비 시한은 예제 준비 단계처럼 inspect-batch --readiness-timeout <selector>=10 으로 줄인다(기본 120초를 기다리지 않음)
+    ib(ws, "--quartz", F3_DIAG_SELECTOR, "--readiness-marker", "%s=bbtg-e2e-marker-never-printed" % F3_DIAG_SELECTOR,
+       "--readiness-timeout", "%s=10" % F3_DIAG_SELECTOR)
+    try:
+        log(["REQ-520e", "REQ-553a"], "E2E-F3", "ReadinessTimeoutDiagnosticTest: missing marker → 'SUT readiness timeout' + 'Full thread dump'; no container left",
+            verdict(run_diag(ws, "f3", "ReadinessTimeoutDiagnosticTest", READINESS_TIMEOUT_RX, also="Full thread dump")))
+    finally:
+        readiness_file = ws / ".bbtg" / "forms-readiness.json"
+        if readiness_file.exists():
+            readiness_file.unlink()
+        ib(ws, "--quartz", F3_DIAG_SELECTOR)                     # 원래 readiness(log_literal)로 batch-map 복원
+    log(["REQ-520d", "REQ-553a"], "E2E-F3", "StartupFailedDiagnosticTest: bad DB credentials → 'SUT startup failed'; no container left",
+        verdict(run_diag(ws, "f3", "StartupFailedDiagnosticTest", STARTUP_FAILED_RX)))
+    unchanged, leaks = tail_errs(ws)
+    log(["REQ-535a"], "E2E-F3", "fixture source untouched", verdict(unchanged))
+    log(["REQ-595a", "REQ-522a"], "E2E-F3", "no RUN_ID container, no docker/bbtg-agent-cfg/T<RUN_ID>*, no docker/bbtg-overlay/T<RUN_ID>*; run records STOPPED",
+        verdict(leaks + ["%s=%s" % (x.get("tid"), x.get("state")) for x in run_records(ws) if x.get("state") != "STOPPED"]))
+
+
+def sandbox_tcp(ws, kind, service, target) -> int:
+    """DNS 가 아니라 TCP 연결을 본다 (4a G-I3) — 1 = 연결 실패, 124 = 5초 시한, 0 = 연결됨."""
+    return compose(ws, kind, "run", "--rm", "--no-deps", "--label", "bbtg.run=" + RUN_ID, "--entrypoint", "bash", service, "-c",
+                   "timeout 5 bash -c '</dev/tcp/%s'" % target, timeout=120).returncode
+
+
+def sandbox_errs(ws, kind, service) -> list:
+    net = subprocess.run(["docker", "network", "inspect", "-f", "{{.Internal}}", PROJECT[kind] + "_bbtg-sandbox"], capture_output=True, text=True, timeout=60)
+    egress, control = sandbox_tcp(ws, kind, service, "1.1.1.1/443"), sandbox_tcp(ws, kind, service, "db/3306")
+    return [] if net.stdout.strip() == "true" and egress in (1, 124) and control == 0 else \
+        ["internal=%s egress_rc=%s control_rc=%s" % (net.stdout.strip(), egress, control)]
+
+
+def case_f5(ws):
+    exp = F4B_EXPECT["java-quartz"]
+    log(["REQ-526a", "REQ-520a"], "E2E-F5", "prepare-test-env --resolve-classpath (runtime=plain)", verdict(nonboot_prepare(ws)))
+    log(["REQ-552b", "REQ-531d"], "E2E-F5", "infra up + run-scheduled-job --build-agent", verdict(infra_and_agent(ws, "f5")))
+    maps, classes = analyze_all(ws, exp)
+    errs = missing_maps(exp, maps, classes)
+    ledger_vias = {(o.get("role"), o.get("via")) for o in (maps.get(JQ_LEDGER) or {}).get("overrides") or []}
+    errs += [] if ledger_vias and all(v == "overlay_file" for _r, v in ledger_vias) else ["ledger overrides via=%s (want overlay_file)" % sorted(ledger_vias)]
+    log(["REQ-504d2", "REQ-512b", "REQ-521a"], "E2E-F5", "heartbeat/ledger analyzed; ledger overrides via=overlay_file (quartz-jdbc.properties)", verdict(errs))
+    clear_reports(ws)
+    r = run_scheduled_job(ws, ",".join(classes[n] for n in exp if n in classes), kind="f5")
+    res = surefire(ws)
+    c = classes.get
+    log(["REQ-531d", "REQ-512a"], "E2E-F5", "heartbeatJob agent green (start() before scheduleJob)", verdict(class_green(res, c(JQ_HB, "?"), "quartzAgent_")))
+    ov_evidence = [] if (ws / "docker" / "bbtg-overlay").is_dir() else ["overlay root never created — no evidence overlay was used"]
+    log(["REQ-531a", "REQ-524a"], "E2E-F5", "ledgerJob nudge green (via=overlay_file) + overlay dir removed",
+        verdict(class_green(res, c(JQ_LEDGER, "?"), "quartzNudge_") + ov_evidence + overlay_residue(ws)))
+    log(["REQ-536a", "REQ-553a"], "E2E-F5", "ledgerJob failure scenario green", verdict(class_green(res, c(JQ_LEDGER, "?"), need=(FAIL_METHOD_RX,))))
+    log(["REQ-540a", "REQ-542a"], "E2E-F5", "all F5 tests green (test schemas, cohabitant paused)", verdict(all_green(res, classes, exp, r)))
+    log(["REQ-526d"], "E2E-F5", "sandbox internal; TCP 1.1.1.1:443 fails (rc 1|124) while db:3306 connects (control)", verdict(sandbox_errs(ws, "f5", "scheduled")))
+    unchanged, leaks = tail_errs(ws)
+    log(["REQ-535a"], "E2E-F5", "fixture source untouched", verdict(unchanged))
+    log(["REQ-595a"], "E2E-F5", "no RUN_ID container, agent cfg or overlay left", verdict(leaks))
+
+
+def wm_requests() -> list:
+    wm = subprocess.run(["curl", "-s", WIREMOCK + "/__admin/requests"], capture_output=True, text=True, timeout=60)
+    return [x.get("request", {}).get("url", "") for x in (extract_json(wm.stdout).get("requests") or [])]
+
+
+def independent_f7_audit(ws, bm) -> list:
+    """REQ-533c: AuditTimer(하드코딩 10분)를 agent 로 직접 띄워, agent applied 뒤 W_R=30초 동안 audit_log 증가가 정확히 1."""
+    db = compose_db(ws)
+    schema, name, tid = "bbtg_e2e_obsx_%s" % RUN_ID, "bbtg-%s-obsx" % RUN_ID, "T%sOBSX" % RUN_ID
+    cfg = None
+    try:
+        errs = obs_schema(ws, "f7", schema, db)
+        if errs:
+            return errs
+        cfg = obs_agent_cfg(ws, bm, tid)
+        args = list((bm.get("trigger") or {}).get("overrides") or []) + ["--spring.datasource.url=jdbc:mysql://db:3306/%s?connectionTimeZone=UTC" % schema,
+                                                                       "--partner.base-url=http://wiremock:8080/t/%s" % tid]
+        up = compose(ws, "f7", "run", "-d", "--name", name, "--label", "bbtg.run=" + RUN_ID, "-e", "JAVA_TOOL_OPTIONS",
+                     "-v", "%s:/bbtg-agent:ro" % (ws / "docker" / "bbtg-agent"), "-v", "%s:/bbtg-agent-cfg.properties:ro" % cfg,
+                     "scheduled", *args, timeout=300, env={"JAVA_TOOL_OPTIONS": "-javaagent:/bbtg-agent/bbtg-agent.jar=/bbtg-agent-cfg.properties"})
+        if up.returncode != 0:
+            return ["obs run: %s" % (up.stdout + up.stderr)[-400:]]
+        logs = wait_log(name, "BBTG_AGENT applied site=", 180)
+        if "BBTG_AGENT applied site=" not in logs:
+            return ["agent applied signal missing: %s" % logs[-600:]]
+        time.sleep(30)                                    # W_R = 30초 (fixture observe.window_s)
+        n = count(ws, "f7", schema, "audit_log")
+        return [] if n == 1 else ["audit_log=%s in W_R (want exactly 1 — agent must not change the 10-minute period)" % n]
+    finally:
+        stop_obs(ws, "f7", name, schema, cfg)
+
+
+def neg_copy(dirname, tag) -> list:
+    """검증 사본(tests/validate-fixtures/<dirname>) → check-test-code 가 tag 위반을 낸다. 사본에 batch-map 이 없으면
+    springboot-executor PollService 를 새로 분석한 batch-map 을 쓴다(rf3·rf4 사본은 PollService 테스트 기반 — Task 5)."""
+    d = REPO / "tests" / "validate-fixtures" / dirname
+    javas = sorted(d.glob("**/*.java")) if d.is_dir() else []
+    if not javas:
+        return ["%s: no java file" % dirname]
+    bms = sorted(d.glob("**/*.json"))
+    bm = bms[0] if bms else _fresh_maps(SBX, "--executor", [SBX_POLL]) / "poll-service-start.json"
+    c = sh([sys.executable, SKILLS / "check-test-code" / "cli.py", "--profile", "scheduled", "--batch-map", bm, "--java-file", javas[0],
+            "--internal-package", "com.example"], REPO)
+    return [] if c.returncode != 0 and tag in c.stdout else ["%s rc=%s %s" % (tag, c.returncode, c.stdout[-300:])]
+
+
+def case_f7(ws):
+    exp = F4B_EXPECT["springboot-executor"]
+    log(["REQ-552b", "REQ-532a"], "E2E-F7", "infra up + --build-agent + --build-override + --probe-startup", verdict(infra_and_agent(ws, "f7", boot=True)))
+    supported = [SBX_POLL, SBX_AUDIT, SBX_REPORT, SBX_METRICS]
+    maps, classes = analyze_all(ws, {n: exp[n] for n in supported})
+    log(["REQ-514a", "REQ-514b", "REQ-514c", "REQ-514d"], "E2E-F7", "four supported F7 entry points analyzed", verdict(missing_maps(supported, maps, classes)))
+    clear_reports(ws)
+    r = run_scheduled_job(ws, ",".join(classes[n] for n in supported if n in classes), kind="f7")
+    res = surefire(ws)
+    c = classes.get
+    poll_urls = [u for u in wm_requests() if re.match(r"^/t/T%s[^/]*/poll" % RUN_ID, u)]
+    log(["REQ-533a", "REQ-541a", "REQ-525c"], "E2E-F7", "PollService override green + external call under /t/<tid>/poll",
+        verdict(class_green(res, c(SBX_POLL, "?"), "executorProperty_") + ([] if poll_urls else ["no WireMock request /t/T%s*/poll" % RUN_ID])))
+    audit = class_green(res, c(SBX_AUDIT, "?"), "executorAgent_")
+    audit += independent_f7_audit(ws, maps[SBX_AUDIT]) if SBX_AUDIT in maps else ["no AuditTimer batch-map"]
+    log(["REQ-533b", "REQ-533c"], "E2E-F7", "AuditTimer agent green + independent: exactly 1 run of the 10-minute Timer in W_R=30s", verdict(audit))
+    log(["REQ-533b", "REQ-514c"], "E2E-F7", "ReportScheduler (TaskScheduler hardcoded cron) agent green", verdict(class_green(res, c(SBX_REPORT, "?"), "executorAgent_")))
+    log(["REQ-533a", "REQ-514d"], "E2E-F7", "MetricsConfig (Environment.getProperty) override green",
+        verdict(class_green(res, c(SBX_METRICS, "?"), "executorProperty_") + ([] if r.returncode == 0 else ["rc=%s %s" % (r.returncode, r.stdout[-1000:])])))
+    _rc, tick, _o = ib(ws, "--executor", SBX_TICK)
+    log(["REQ-514c", "REQ-503a"], "E2E-F7", "TickConfig hardcoded SchedulingConfigurer → trigger_unavailable: in batch-map",
+        verdict([] if tick.get("generation") == "unsupported" and any(x.startswith("trigger_unavailable:") for x in reasons_of(tick)) else [reasons_of(tick)]))
+    log(["REQ-552a", "REQ-541a"], "E2E-F7", "R-F3 negative copy (rf3-invalid) → check-test-code [R-F3]", verdict(neg_copy("rf3-invalid", "[R-F3]")))
+    unchanged, leaks = tail_errs(ws)
+    log(["REQ-535a"], "E2E-F7", "fixture source untouched", verdict(unchanged))
+    log(["REQ-595a"], "E2E-F7", "no RUN_ID container, agent cfg or overlay left", verdict(leaks))
+
+
+def case_f8(ws):
+    exp = F4B_EXPECT["java-executor"]
+    log(["REQ-526a", "REQ-520a"], "E2E-F8", "prepare-test-env --resolve-classpath (runtime=plain)", verdict(nonboot_prepare(ws)))
+    log(["REQ-552b", "REQ-533b"], "E2E-F8", "infra up + run-scheduled-job --build-agent", verdict(infra_and_agent(ws, "f8")))
+    main_names = [JX_MAIN[k] for k in range(1, 8)]
+    maps, classes = analyze_all(ws, exp)
+    errs = missing_maps(list(exp), maps, classes)
+    for k, via in ((1, "jvm_sysprop"), (2, "env"), (3, "overlay_file")):
+        vias = {o.get("via") for o in (maps.get(JX_MAIN[k]) or {}).get("overrides") or [] if o.get("role") == "schedule"}
+        if vias != {via}:
+            errs.append("Main#main@%d schedule override via=%s (want %s)" % (k, sorted(v or "" for v in vias), via))
+    log(["REQ-515a", "REQ-515b", "REQ-521a"], "E2E-F8", "eight entry points analyzed; schedule via jvm_sysprop/env/overlay_file for @1/@2/@3", verdict(errs))
+    jdir = ws / "docker" / "jacoco-output"
+    exec_before = {p.name for p in jdir.glob("*.exec")} if jdir.is_dir() else set()
+    clear_reports(ws)
+    r = run_scheduled_job(ws, ",".join(classes[n] for n in main_names if n in classes), kind="f8")
+    res, src = surefire(ws), test_sources(ws)
+    c = classes.get
+    via3 = sum((class_green(res, c(JX_MAIN[k], "?"), "executorProperty_") for k in (1, 2, 3)), [])
+    log(["REQ-521a", "REQ-524b", "REQ-533a"], "E2E-F8", "via jvm_sysprop/env/overlay_file tests green (Main#main@1..3)", verdict(via3))
+    cleanup = class_green(res, c(JX_MAIN[4], "?"), "executorAgent_")
+    wm = subprocess.run(["curl", "-s", "-X", "POST", WIREMOCK + "/__admin/requests/count", "-H", "Content-Type: application/json",
+                         "-d", json.dumps({"method": "ANY", "url": "/cleanup"})], capture_output=True, text=True, timeout=60)
+    n_cleanup = extract_json(wm.stdout).get("count", 0)
+    cleanup += [] if n_cleanup >= 1 else ["WireMock /cleanup (no prefix) count=%s" % n_cleanup]
+    lock_src = src.get(c(JX_MAIN[4], "?"), "")
+    cleanup += [] if "@ResourceLock" in lock_src and '"%s"' % WM_LOCK_KEY in lock_src else ["test class lacks @ResourceLock(\"%s\")" % WM_LOCK_KEY]
+    log(["REQ-541b", "REQ-533b"], "E2E-F8", "Main#main@4 agent Timer green + hardcoded http://legacy-partner:8080/cleanup reached WireMock alias + @ResourceLock key",
+        verdict(cleanup))
+    log(["REQ-536b"], "E2E-F8", "Main#main@5 STPE exception: control + failure scenario green",
+        verdict(class_green(res, c(JX_MAIN[5], "?"), need=(CONTROL_METHOD_RX, FAIL_METHOD_RX))))
+    pair_methods = [m for (cl, m) in res if cl in (c(JX_MAIN[6]), c(JX_MAIN[7]))]
+    pair = class_green(res, c(JX_MAIN[6], "?")) + class_green(res, c(JX_MAIN[7], "?"))
+    pair += [] if any(CONTROL_METHOD_RX.search(m) for m in pair_methods) and any(FAIL_METHOD_RX.search(m) for m in pair_methods) else \
+        ["no control+failure methods in @6/@7 classes: %s" % sorted(pair_methods)]
+    log(["REQ-536c"], "E2E-F8", "Main#main@6/@7 same Timer: control + failure scenario green", verdict(pair))
+    log(["REQ-533b", "REQ-542a"], "E2E-F8", "all Main#main@1..7 tests green", verdict(all_green(res, classes, main_names, r)))
+    execs = sorted({p.name for p in jdir.glob("batch-T%s*.exec" % RUN_ID)} - exec_before) if jdir.is_dir() else []
+    log(["REQ-523b"], "E2E-F8", "JaCoCo exec created with bbtg agent attached", verdict([] if execs else ["no new docker/jacoco-output/batch-T%s*.exec" % RUN_ID]))
+    log(["REQ-525b", "REQ-553a"], "E2E-F8", "IgnoreMainMainScheduledBlackBoxTest (diagnostic) fails with 'override not effective'",
+        verdict(run_diag(ws, "f8", c(JX_IGNORE, "IgnoreMainMainScheduledBlackBoxTest"), OVERRIDE_NOT_EFFECTIVE_RX)))
+    unchanged, leaks = tail_errs(ws)
+    log(["REQ-535a"], "E2E-F8", "fixture source untouched", verdict(unchanged))
+    log(["REQ-595a"], "E2E-F8", "no RUN_ID container, agent cfg or overlay left", verdict(leaks))
+
+
+def case_f10(ws):
+    exp = F4B_EXPECT["forms-mixed"]
+    log(["REQ-552b"], "E2E-F10", "infra up + --build-agent + --build-override + --probe-startup", verdict(infra_and_agent(ws, "f10", boot=True)))
+    errs, _maps = check_4b_fixture(ws, exp)
+    log(["REQ-502b", "REQ-542b", "REQ-542c"], "E2E-F10",
+        "forms-mixed verdicts: LedgerPoller/LedgerLoop coexisting_conflict:, StatsPoller cohabitants_uncontrolled=[LedgerLoop#init], CleanupJob agent", verdict(errs))
+    targets = [MIX_CLEANUP, MIX_STATS]
+    maps, classes = analyze_all(ws, {n: exp[n] for n in targets})
+    clear_reports(ws)
+    r = run_scheduled_job(ws, ",".join(classes[n] for n in targets if n in classes), kind="f10")
+    res = surefire(ws)
+    log(["REQ-542a"], "E2E-F10", "CleanupJob test green; F7 cohabitants suppressed (effect 0 asserted inside test)",
+        verdict(missing_maps([MIX_CLEANUP], maps, classes) + class_green(res, classes.get(MIX_CLEANUP, "?"))))
+    log(["REQ-542c"], "E2E-F10", "StatsPoller test green (cohabitants_uncontrolled → target delta assertion)",
+        verdict(missing_maps([MIX_STATS], maps, classes) + all_green(res, classes, [MIX_STATS], r)))
+    unchanged, leaks = tail_errs(ws)
+    log(["REQ-535a"], "E2E-F10", "fixture source untouched", verdict(unchanged))
+    log(["REQ-595a"], "E2E-F10", "no RUN_ID container, agent cfg or overlay left", verdict(leaks))
+
+
 def _fresh_maps(src: Path, flag: str, names) -> Path:
     tmp = Path(mk_tmp("bbtg-e2e-f11-")) / src.name
     shutil.copytree(src, tmp, ignore=shutil.ignore_patterns("target", ".bbtg"))
@@ -571,7 +1305,10 @@ def case_f11(_ws=None):
     if classes != sorted(F2_CLASSES):
         errs.append("f2 classes=%s" % classes)
     for java in sorted((EX_F2 / "src/test/java").rglob("*BatchBlackBoxTest.java")):
-        stem = {"SettleBatchBlackBoxTest": "settle", "ArchiveJobBatchBlackBoxTest": "archiveJob", "LegacyExportBatchBlackBoxTest": "legacyExport"}[java.stem]
+        stem = F2_STEMS.get(java.stem)
+        if stem is None:
+            errs.append("unexpected %s" % java.name)
+            continue
         c = sh([sys.executable, ctc, "--profile", "batch", "--batch-map", bm2 / (stem + ".json"), "--java-file", java,
                 "--wiremock-dir", EX_F2 / "src/test/resources/wiremock", "--internal-package", "com.example.plain"], REPO)
         if c.returncode != 0:
@@ -606,6 +1343,56 @@ def case_f11(_ws=None):
         if c.returncode == 0 or tag not in c.stdout:
             neg.append("%s rc=%s" % (tag, c.returncode))
     log(["REQ-552a", "REQ-552b"], "E2E-F11", "R-F1/R-F2 negative copies report violations", verdict(neg))
+    case_f11_4b()
+
+
+F11_4B = {   # 고정 예제 → (fixture, 기대 표 키) — 4b spec §14.3 E2E-F11 확장 (f10 은 plan Task 19)
+    "f3": (EX_F3, SQP, "spring-quartz-plain"), "f5": (EX_F5, JQ, "java-quartz"), "f7": (EX_F7, SBX, "springboot-executor"),
+    "f8": (EX_F8, JX, "java-executor"), "f10": (EX_F10, MIX, "forms-mixed"),
+}
+
+
+def case_f11_4b():
+    """examples/forms/{f3,f5,f7,f8,f10} 존재 + check-test-code 통과 + plan-tests 일치, R-F3·R-F4 음성 사본 위반 (REQ-552·571)."""
+    ctc = SKILLS / "check-test-code" / "cli.py"
+    for key, (example, fixture, fx) in F11_4B.items():
+        errs = []
+        if not example.is_dir() or not fixture.is_dir():
+            log(["REQ-571a"], "E2E-F11", "examples/forms/%s exists" % key, "FAIL missing %s" % ([str(x.relative_to(REPO)) for x in (example, fixture) if not x.is_dir()]))
+            continue
+        tmp = Path(mk_tmp("bbtg-e2e-f11-")) / fixture.name
+        shutil.copytree(fixture, tmp, ignore=shutil.ignore_patterns("target", ".bbtg"))
+        _rc, d, _o = ib(tmp, "--list", "--no-save")
+        rows = {e["name"]: e for e in d.get("entry_points", [])}
+        by_class = {}                                       # 테스트 클래스 → batch-map 경로 (pascal_name 그대로, 재조합 금지)
+        for want_name, name in resolve_names(rows, F4B_EXPECT[fx]).items():
+            want = F4B_EXPECT[fx][want_name]
+            if name is None or want.get("generation") == "unsupported":
+                continue
+            _brc, bm, _bo = ib(tmp, SELECTOR_FLAG[want["kind"]], name)
+            if bm.get("pascal_name") and bm.get("file_stem"):
+                by_class[bm["pascal_name"] + "ScheduledBlackBoxTest"] = tmp / ".bbtg" / "artifacts" / "batch-map" / (bm["file_stem"] + ".json")
+        javas = sorted((example / "src/test/java").rglob("*ScheduledBlackBoxTest.java"))
+        if not javas:
+            errs.append("no *ScheduledBlackBoxTest.java")
+        wm_dir = example / "src/test/resources/wiremock"
+        for java in javas:
+            bm_path = by_class.get(java.stem)
+            if bm_path is None:
+                errs.append("%s: no batch-map with pascal_name %s" % (java.name, java.stem[:-len("ScheduledBlackBoxTest")]))
+                continue
+            c = sh([sys.executable, ctc, "--profile", "scheduled", "--batch-map", bm_path, "--java-file", java,
+                    *(["--wiremock-dir", wm_dir] if wm_dir.is_dir() else []), "--internal-package", BASE_PKG[key]], REPO)
+            if c.returncode != 0:
+                errs.append("%s: %s" % (java.name, c.stdout[-400:]))
+            plan = extract_json(sh([sys.executable, SKILLS / "plan-tests" / "cli.py", "--entry-kind", "scheduled", "--batch-map", bm_path,
+                                    "--output", mk_tmp()], REPO, timeout=300).stdout)
+            ids = {tc.get("id") for tc in plan.get("test_cases", [])}
+            if not ids or _test_methods(java) != ids:
+                errs.append("%s methods=%s plan=%s" % (java.stem, sorted(_test_methods(java)), sorted(x for x in ids if x)))
+        log(["REQ-571a", "REQ-552a", "REQ-552b", "REQ-550b"], "E2E-F11", "examples/forms/%s pass check-test-code + match plan" % key, verdict(errs))
+    neg = neg_copy("rf3-invalid", "[R-F3]") + neg_copy("rf4-invalid", "[R-F4]")
+    log(["REQ-552a", "REQ-552b", "REQ-541b"], "E2E-F11", "R-F3/R-F4 negative copies report violations", verdict(neg))
 
 
 def _table_rows(text: str, first_cell: str) -> dict:
@@ -629,14 +1416,27 @@ def case_f12(_ws=None):
         if len(e) != len(k) or (k[2], k[4], k[5]) != (e[2], e[4], e[5]):        # runtime·격리 모드·상태 셀
             cell_errs.append("%s ko=%s en=%s" % (code, k, e))
     log(["REQ-570a"], "E2E-F12", "README KO/EN supported-forms table cells match", verdict(cell_errs))
+    def _status(rows, code):                          # 상태 셀(6번째) — "미지원"/"Unsupported" 가 통과하지 않게 접두로 본다
+        cells = rows.get(code) or []
+        return cells[5] if len(cells) > 5 else ""
+    status = ["%s %s status=%r" % (lab, code, _status(rows, code)) for lab, rows, word in (("ko", kr, "지원"), ("en", er, "Supported"))
+              for code in ("F3", "F5", "F7", "F8") if not _status(rows, code).startswith(word)]
+    log(["REQ-570a"], "E2E-F12", "README KO/EN rows F3/F5/F7/F8 = supported", verdict(status))
     nums = []
-    nums += [] if plugin.get("version") == "1.6.0" else ["plugin version=%s" % plugin.get("version")]
-    nums += ["%s missing %r" % (lab, s) for lab, txt, ss in (("README.md", ko, ["1.6.0", "90케이스", "21스위트", "스킬 29개"]),
-                                                            ("README.en.md", en, ["1.6.0", "90 cases", "21 suites", "29 skills"]),
-                                                            ("ci.yml", ci, ["90케이스", "21스위트"])) for s in ss if s not in txt]
+    counts = expected_counts()
+    if counts is None:
+        nums.append("tests/expected_counts.py missing (HARNESS_CASES, SELFTEST_SUITES, PLUGIN_VERSION, SKILLS — Task 21)")
+        counts = {"HARNESS_CASES": None, "SELFTEST_SUITES": 21, "PLUGIN_VERSION": "1.7.0", "SKILLS": 29}
+    nums += [] if counts["PLUGIN_VERSION"] == "1.7.0" else ["expected_counts.PLUGIN_VERSION=%s (want 1.7.0)" % counts["PLUGIN_VERSION"]]
+    nums += [] if plugin.get("version") == "1.7.0" else ["plugin version=%s (want 1.7.0)" % plugin.get("version")]
+    hc, ss_, sk = counts["HARNESS_CASES"], counts["SELFTEST_SUITES"], counts["SKILLS"]
+    if hc is not None:
+        nums += ["%s missing %r" % (lab, s) for lab, txt, ss in (("README.md", ko, ["1.7.0", "%d케이스" % hc, "%d스위트" % ss_, "스킬 %d개" % sk]),
+                                                                ("README.en.md", en, ["1.7.0", "%d cases" % hc, "%d suites" % ss_, "%d skills" % sk]),
+                                                                ("ci.yml", ci, ["%d케이스" % hc, "%d스위트" % ss_])) for s in ss if s not in txt]
     for e2e in ("batch", "scheduled", "listener", "dbjob"):
         t = read("tests/e2e/%s/run_e2e.py" % e2e)
-        nums += ["%s E2E still expects %s" % (e2e, old) for old in ('"1.5.0"', "70/70", "70케이스") if old in t]
+        nums += ["%s E2E still expects %s" % (e2e, old) for old in ('"1.5.0"', '"1.6.0"', "70/70", "70케이스", "90/90", "90케이스") if old in t]
     log(["REQ-570b"], "E2E-F12", "version/counts consistent (README, plugin.json, CI, 4 E2E docs_check)", verdict(nums))
     guide = read("docs/batch-forms.md")
     need = ["형태 레지스트리", "런타임 어댑터", "탐지기", "컨테이너화", "생성 패턴", "실행기", "fixture", "E2E", "python3 tests/run_tests.py",
@@ -650,6 +1450,18 @@ def case_f12(_ws=None):
     route = [n for n in ("resident_loop", "F2", "F6a", "runtime", "--probe-forms", "배치 → 스케줄 → 리스너 → db_job") if n not in create]
     route += [n for n in ("F2는 `*BatchBlackBoxTest`", "F6a는 `*ScheduledBlackBoxTest`", "*BatchBlackBoxTest", "*ScheduledBlackBoxTest") if n not in run]
     log(["REQ-550a", "REQ-551a"], "E2E-F12", "routing tables carry form/runtime", verdict(route))
+
+
+def expected_counts():
+    """tests/expected_counts.py (Task 21 이 만든다 — 다섯 E2E 의 수치 단일 출처). 없으면 None."""
+    path = REPO / "tests" / "expected_counts.py"
+    if not path.exists():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("e2e_expected_counts", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return {k: getattr(mod, k, None) for k in ("HARNESS_CASES", "SELFTEST_SUITES", "PLUGIN_VERSION", "SKILLS")}
 
 
 def case_f13():
@@ -758,20 +1570,87 @@ def self_check():
         % (CASE_BUDGET["f12"], BUDGET, SH_MIN_TIMEOUT, DOWN_TIMEOUT),
         verdict([] if budget_ok else [not_case_capped, remaining_capped, floor_capped, down_timeout, uncapped]))
     cons = [] if all(s in STEPS for v in CASE_IDS.values() for s in v) and set(ORDER) <= set(STEPS) and set(NEEDS_WS) <= set(STEPS) else ["CASE_IDS/ORDER/NEEDS_WS vs STEPS"]
+    cons += [] if set(NEEDS_WS) == set(KIND_SRC) == set(PROJECT) and set(KIND_SRC) <= set(BASE_PKG) else ["NEEDS_WS/KIND_SRC/PROJECT/BASE_PKG keys"]
+    cons += [] if all(PROJECT[k] == "bbtg-e2e-%s-%s" % (k, RUN_ID) for k in PROJECT) else ["PROJECT naming"]
+    cons += [] if all(("E2E-" + k.upper()) in CASE_IDS for k in ("f3", "f5", "f7", "f8", "f10")) else ["CASE_IDS lacks 4b cases"]
     cons += [] if set(F6A_METHODS) == set(F6A_CLASSES) else ["F6A_METHODS keys != F6A_CLASSES"]
     cons += [] if set(CASE_BUDGET) == set(ORDER) else ["CASE_BUDGET keys != ORDER"]
     apps = {"runtime-conflict", "remote-config", "overlap-loops", "runner-inline", "postconstruct-inline", "ready-ready-unordered",
             "job-operator", "hardcoded-jdbc", "fs-config", "read-only-loop"}
     cons += [] if set(STATIC_EXPECT) == apps else ["STATIC_EXPECT keys %s" % sorted(set(STATIC_EXPECT) ^ apps)]
     log(["SELF"], "SELF", "table consistency (CASE_IDS/STEPS/ORDER, F6A_METHODS, CASE_BUDGET, STATIC_EXPECT app names)", verdict(cons))
+    exp_errs = []
+    for fx, table in F4B_EXPECT.items():
+        if fx not in F4B_FIXTURES:
+            exp_errs.append("%s not in F4B_FIXTURES" % fx)
+        stems = [w["file_stem"] for w in table.values() if "file_stem" in w]
+        exp_errs += ["%s duplicate file_stem" % fx] if len(stems) != len(set(stems)) else []
+        for name, want in table.items():
+            exp_errs += ["%s %s unknown key %s" % (fx, name, k) for k in want if k not in F4B_FIELDS]
+            exp_errs += ["%s %s missing %s" % (fx, name, k) for k in ("runtime", "form", "kind") if k not in want]
+            if want.get("kind") not in SELECTOR_FLAG:
+                exp_errs.append("%s %s kind %s has no selector flag" % (fx, name, want.get("kind")))
+            if ("quartz.sched_name" in want) != (want.get("kind") == "quartz_job"):
+                exp_errs.append("%s %s quartz.sched_name only for quartz_job" % (fx, name))
+            if want.get("generation") != "unsupported" and want.get("runtime") in ("spring", "plain") and "readiness.kind" not in want:
+                exp_errs.append("%s %s non-Boot supported entry lacks readiness.kind" % (fx, name))
+            if want.get("runtime") == "boot" and "readiness.kind" in want:
+                exp_errs.append("%s %s Boot entry must not expect readiness.kind" % (fx, name))
+            if want.get("kind") == "quartz_job" and not re.fullmatch(r"[A-Za-z0-9_]+/[A-Za-z0-9_]+\.[A-Za-z0-9_]+", name):
+                exp_errs.append("%s quartz name format <SCHED>/<group>.<name>" % name)
+            if want.get("kind") == "executor_task" and not (name.endswith("#") or re.fullmatch(r"[\w.$]+#\w+@\d+", name)):
+                exp_errs.append("%s executor name format <FQN>#<method>@<k>" % name)
+    exp_errs += [] if len(F4B_EXPECT["java-executor"]) == 8 and len(F4B_EXPECT["spring-quartz-plain"]) == 5 else ["entry counts (java-executor 8, spring-quartz-plain 5)"]
+    exp_errs += [] if all(F4B_EXPECT["spring-quartz-plain"][n]["injection.mode"] == "agent" for n in F4B_EXPECT["spring-quartz-plain"]) else ["sqp injection.mode != agent"]
+    exp_errs += [] if set(STATIC_EXPECT_4B) | set(STATIC_FIELDS_4B) == {
+        "quartz-clustered", "quartz-ambiguous", "quartz-dynamic-name", "quartz-prefix", "quartz-default-file", "quartz-local-override",
+        "executor-no-signal", "executor-https-hardcoded", "executor-spring-runtime", "executor-lambda-register", "executor-no-debug"} else ["forms-static 4b app set"]
+    log(["SELF"], "SELF", "F4B_EXPECT table keys/formats (sched_name only Quartz, readiness only non-Boot, distinct file_stem) + forms-static 4b 11 apps", verdict(exp_errs))
+    label_errs = []
+    src_text = Path(__file__).read_text(encoding="utf-8")
+    for grp in re.findall(r"\blog\(\[([^\]]*)\]", src_text):
+        for tok in re.findall(r'"([^"]*)"', grp):
+            if not LABEL_REQ_RX.match(tok):
+                label_errs.append(tok)
+    log(["SELF"], "SELF", "every log() label REQ-ID matches REQ-\\d{3}[a-z]?\\d? (or SELF/?)", verdict(sorted(set(label_errs))))
+    compose_txt = '    environment: { MYSQL_ROOT_PASSWORD: root_pass, MYSQL_DATABASE: "sqdb", MYSQL_USER: "sq_user", MYSQL_PASSWORD: "app_pass" }\n'
+    cws = Path(mk_tmp())
+    (cws / "docker").mkdir()
+    (cws / COMPOSE_FILE).write_text(compose_txt, encoding="utf-8")
+    log(["SELF"], "SELF", "compose_db parser (db/user/password from frozen compose)",
+        verdict([] if compose_db(cws) == ("jdbc:mysql://localhost:13307/sqdb?connectionTimeZone=UTC", "sq_user", "app_pass", "sqdb") else [compose_db(cws)]))
+    res = {("K", "quartzNudge_a"): ("pass", ""), ("K", "errorPath_b_failed"): ("pass", ""), ("K", "controlGroup_c"): ("fail", "x")}
+    cg = (class_green(res, "K", "quartzNudge_", need=(FAIL_METHOD_RX,)), class_green(res, "Z"), class_green({("K", "a"): ("pass", "")}, "K", "quartzAgent_"),
+          class_green({("K", "a_fail"): ("pass", ""), ("K", "b_control"): ("pass", "")}, "K", need=(CONTROL_METHOD_RX, FAIL_METHOD_RX)))
+    log(["SELF"], "SELF", "class_green: non-pass method, missing class, missing prefix, need regexes",
+        verdict([] if cg[0] == ["K#controlGroup_c=fail"] and cg[1] == ["Z: no test results"] and len(cg[2]) == 1 and cg[3] == [] else [cg]))
+    rn = resolve_names({"com.example.mix.StatsPoller#start@1": {}, "com.example.mix.LedgerLoop#init": {}, "a.B#x@1": {}, "a.B#y@1": {}},
+                       ["com.example.mix.StatsPoller#", "com.example.mix.LedgerLoop#init", "a.B#", "missing#"])
+    log(["SELF"], "SELF", "resolve_names: class-prefix match exactly one row, exact names, ambiguous/missing → None",
+        verdict([] if rn == {"com.example.mix.StatsPoller#": "com.example.mix.StatsPoller#start@1", "com.example.mix.LedgerLoop#init": "com.example.mix.LedgerLoop#init",
+                             "a.B#": None, "missing#": None} else [rn]))
+    fe = field_errors({"trigger": {"kind": "quartz.jdbc"}, "generation": "unsupported", "generation_reasons": ["coexisting_conflict: x"],
+                       "cohabitants_uncontrolled": ["b", "a"], "overrides": [{"via": "overlay_file", "via_reason": "local_override"}]},
+                      {"trigger.kind": "quartz.jdbc", "reason": "coexisting_conflict:", "cohabitants_uncontrolled": ["a", "b"],
+                       "overrides.via_reason": ("overlay_file", "local_override"), "injection.mode": "agent"})
+    log(["SELF"], "SELF", "field_errors: dotted path, reason prefix, sorted cohabitants, via_reason pair; missing field reported",
+        verdict([] if len(fe) == 1 and fe[0].startswith("injection.mode=None") else [fe]))
+    aws = Path(mk_tmp())
+    (aws / "docker" / "bbtg-agent-cfg").mkdir(parents=True)
+    for n in ("T%sA.properties" % RUN_ID, "Tother.properties", "keep.properties"):
+        (aws / "docker" / "bbtg-agent-cfg" / n).write_text("", encoding="utf-8")
+    log(["SELF"], "SELF", "agent_cfg_residue filter (T<RUN_ID>* only)", verdict([] if agent_cfg_residue(aws) == ["T%sA.properties" % RUN_ID] else [agent_cfg_residue(aws)]))
     cleanup_tmp()
     return 1 if any(not r["status"].startswith("PASS") for r in RESULTS) else 0
 
 
-STEPS = {"f1": case_f1, "f2": case_f2, "f6": case_f6, "f11": case_f11, "f12": case_f12, "f13": case_f13}
-ORDER = ["f1", "f2", "f6", "f11", "f12"]
-CASE_IDS = {"E2E-F1": ["f1"], "E2E-F2": ["f2"], "E2E-F6": ["f6"], "E2E-F11": ["f11"], "E2E-F12": ["f12"], "docs_check": ["f12"], "E2E-F13": ["f13"]}
-NEEDS_WS = {"f2": "f2", "f6": "f6"}
+STEPS = {"f1": case_f1, "f2": case_f2, "f3": case_f3, "f5": case_f5, "f6": case_f6, "f7": case_f7, "f8": case_f8, "f10": case_f10,
+         "f11": case_f11, "f12": case_f12, "f13": case_f13}
+ORDER = ["f1", "f2", "f3", "f5", "f6", "f7", "f8", "f10", "f11", "f12"]
+CASE_IDS = {"E2E-F1": ["f1"], "E2E-F2": ["f2"], "E2E-F3": ["f3"], "E2E-F5": ["f5"], "E2E-F6": ["f6"], "E2E-F7": ["f7"], "E2E-F8": ["f8"],
+            "E2E-F10": ["f10"], "E2E-F11": ["f11"], "E2E-F12": ["f12"], "docs_check": ["f12"], "E2E-F13": ["f13"]}
+NEEDS_WS = {k: k for k in KIND_SRC}                          # 작업공간(fixture + 고정 예제)이 필요한 케이스
+ALL_CASES = ["E2E-" + s.upper() for s in ORDER]               # --all (REQ-596a 예산 대상)
 
 
 def teardown_all(workspaces: dict, keep: bool):
@@ -779,6 +1658,7 @@ def teardown_all(workspaces: dict, keep: bool):
     problems = []
     for kind, ws in workspaces.items():
         problems += ["overlay[%s]=%s" % (kind, x) for x in overlay_residue(ws)]
+        problems += ["agent-cfg[%s]=%s" % (kind, x) for x in agent_cfg_residue(ws)]
         problems += ["probe-registry[%s]=%s" % (kind, p.name) for p in sorted((ws / ".bbtg/artifacts/test-env/probe-resources").glob("*.json"))]   # (#11)
         try:
             down(ws, kind)
@@ -801,7 +1681,7 @@ def teardown_all(workspaces: dict, keep: bool):
             problems += ["project=%s" % p for p in project_leaks()]
         except Exception as exc:  # noqa: BLE001
             problems.append("leak check could not run: %s" % exc)
-    log(["REQ-595a"], "teardown", "leak check (RUN_ID %s / projects %s): containers(bbtg.run + bbtg.probe)·projects·overlay·probe registry 0" % (sorted(SESSION_RUN_IDS), sorted(SESSION_PROJECTS)),
+    log(["REQ-595a"], "teardown", "leak check (RUN_ID %s / projects %s): containers(bbtg.run + bbtg.probe)·projects·overlay·agent cfg·probe registry 0" % (sorted(SESSION_RUN_IDS), sorted(SESSION_PROJECTS)),
         verdict(problems))
 
 
@@ -816,7 +1696,7 @@ def main():
     a = ap.parse_args()
     if a.self_check:
         sys.exit(self_check())
-    ids = list(a.case) + (["E2E-F1", "E2E-F2", "E2E-F6", "E2E-F11", "E2E-F12"] if a.all else []) + (["E2E-F13"] if a.regression else [])
+    ids = list(a.case) + (ALL_CASES if a.all else []) + (["E2E-F13"] if a.regression else [])
     if not ids:
         ap.error("--all, --regression, --case, --self-check 중 하나가 필요합니다")
     unknown = [c for c in ids if c not in CASE_IDS]
@@ -832,8 +1712,10 @@ def main():
             CURRENT["case"] = s
             try:
                 if s in NEEDS_WS:
-                    if not (EX_F2 if s == "f2" else EX_F6A).exists():
-                        log(["REQ-571a"], "E2E-" + s.upper(), "frozen examples missing (examples/forms/…)", "FAIL")
+                    fixture, example = KIND_SRC[s]
+                    if not fixture.is_dir() or not example.exists():
+                        log(["REQ-571a"], "E2E-" + s.upper(), "fixture/frozen examples present (%s, %s)" % (fixture.relative_to(REPO), example.relative_to(REPO)),
+                            "FAIL missing %s" % [str(x.relative_to(REPO)) for x in (fixture, example) if not x.exists()])
                         continue
                     workspaces[s] = prepare_workspace(s)
                     try:
