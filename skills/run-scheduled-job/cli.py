@@ -3,6 +3,7 @@
 
 pre-step 2종과 테스트 실행 루프를 맡는다.
   --build-override  템플릿 오버라이드 소스 4종을 SUT fat jar 의 BOOT-INF/lib·classes 로 컴파일 → docker/bbtg-override/override.jar
+  --build-agent     4b: bbtg Java agent(즉시 실행·동거 무력화) 빌드 → <compose dir>/bbtg-agent/ (agent_build.py, exit 3 = ByteBuddy 없음·javac<17·컴파일 실패)
   --probe-startup   common_lib.startup_probe 를 호출·확장(레지스트리·bbtg.run 라벨·④ ShedLock·redact) → scheduled-startup.json
   (기본)            precheck → 인프라 기동 → 스키마 권한 precheck → 패키징·이미지 빌드 → JUnit(테스트별 DB 스키마)
                     → exec 머지·리포트 → 누수 검사(컨테이너 + 이 run 의 스키마, exit 4 — 삭제하지 않음)
@@ -33,6 +34,10 @@ from common_lib.run_resources import (  # noqa: E402,F401 — 3a Task 9 에서 �
     drop_registered_schemas, schema_precheck, build_override, detect_java_release, find_javac, merge_run_exec,
     javac_major, OverrideBuildError, OVERRIDE_SOURCES, OVERRIDE_TEMPLATES, MIN_RELEASE, _SCHEMA_NAME_RX, _CONNECT_ERR_RX, _mysql,
     filter_run_names, rabbitmqctl)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_build  # noqa: E402 — 4b bbtg agent 빌드 (spec §4.5)
+
+DEFAULT_COMPOSE = "docker/docker-compose.yml"
 
 LAUNCH_TAIL_LINES = 200
 BOOT_LAUNCHERS = ("org.springframework.boot.loader.launch.JarLauncher", "org.springframework.boot.loader.launch.PropertiesLauncher",
@@ -247,6 +252,17 @@ def run_build_override(a, project_dir: Path) -> None:
         print("     %s" % n)
 
 
+def run_build_agent(a, project_dir: Path) -> None:
+    """--build-agent: <compose dir>/bbtg-agent/ 에 agent jar 빌드(다이제스트가 같으면 건너뜀). 실패는 exit 3."""
+    out_dir = compose_dir(a.docker_compose, project_dir) / "bbtg-agent"
+    try:
+        res = agent_build.build_agent(out_dir, find_javac(a.javac))
+    except agent_build.AgentBuildError as exc:
+        _fail(str(exc))
+    print("  ✅ bbtg-agent %s (ByteBuddy %s, digest %s): %s" % ("빌드" if res["built"] else "최신 — 다시 빌드하지 않음",
+                                                              agent_build.AGENT_BYTE_BUDDY, res["digest"][:12], out_dir))
+
+
 def run_probe(a, project_dir: Path, run_id: str) -> None:
     compose_path = project_dir / a.docker_compose
     test_env = load_test_env(project_dir, a.test_env)
@@ -304,7 +320,7 @@ def _schema_cleanup(mysql_cmd, registry, cwd):
 def main():
     ap = argparse.ArgumentParser(description="스케줄(@Scheduled/Quartz) 블랙박스 테스트 실행 + 커버리지 (테스트별 DB 스키마)")
     # 1차 run-batch-job 상속
-    ap.add_argument("--project-dir", required=True); ap.add_argument("--docker-compose", required=True); ap.add_argument("--project-name", default="")
+    ap.add_argument("--project-dir", required=True); ap.add_argument("--docker-compose", default="", help="compose 파일 (--build-agent 만 생략 가능: 기본 %s)" % DEFAULT_COMPOSE); ap.add_argument("--project-name", default="")
     ap.add_argument("--test-classes", default=""); ap.add_argument("--test-task", default=""); ap.add_argument("--test-cmd", default="")
     ap.add_argument("--base-package", default=""); ap.add_argument("--db-url", default=""); ap.add_argument("--db-user", default=""); ap.add_argument("--db-password", default="")
     ap.add_argument("--wiremock-url", default=""); ap.add_argument("--batch-parallelism", type=int, default=None); ap.add_argument("--run-id", default="")
@@ -316,7 +332,8 @@ def main():
     ap.add_argument("--db-admin-user", default="root", help="스키마 CREATE/DROP 용 admin 사용자 (기본 root)")
     ap.add_argument("--db-admin-password", default="", help="admin 비밀번호 (기본: compose db 의 MYSQL_ROOT_PASSWORD)")
     ap.add_argument("--build-override", action="store_true", help="pre-step: docker/bbtg-override/override.jar 빌드")
-    ap.add_argument("--javac", default="", help="--build-override 용 javac 경로 (기본 $JAVA_HOME/bin/javac → PATH)")
+    ap.add_argument("--build-agent", action="store_true", help="pre-step(4b): <compose dir>/bbtg-agent/ 에 bbtg Java agent 빌드")
+    ap.add_argument("--javac", default="", help="--build-override·--build-agent 용 javac 경로 (기본 $JAVA_HOME/bin/javac → PATH)")
     ap.add_argument("--java-release", type=int, default=None, help="--build-override 의 javac --release (기본: pom/gradle 의 Java 대상 버전, 없으면 17)")
     ap.add_argument("--probe-startup", action="store_true", help="pre-step: 기동 프로브 → .bbtg/artifacts/test-env/scheduled-startup.json")
     ap.add_argument("--probe-shedlock-target", default="", help="프로브 ④ ShedLock lockHeld 실측 대상 FQN#method[=락이름]")
@@ -328,14 +345,20 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="precheck 후 테스트 명령과 sys props 를 (비밀값 마스킹해) 출력하고 종료")
     ap.add_argument("launch_args", nargs="*")
     a = ap.parse_args()
+    if not a.docker_compose:
+        if not a.build_agent:
+            ap.error("the following arguments are required: --docker-compose")
+        a.docker_compose = DEFAULT_COMPOSE
     project_dir = Path(a.project_dir).resolve()
     if a.run_id and not valid_run_id(a.run_id):
         _fail("--run-id 는 영숫자 1~10자여야 합니다 (받은 값: %r) — tid = T<runId><nonce 4><seq 4>, 스키마 <base>_<tid> ≤ 60자" % a.run_id)
     run_id = a.run_id or secrets.token_hex(3)
 
-    if a.build_override or a.probe_startup:                       # pre-step 모드 (둘 다면 빌드 → 프로브)
+    if a.build_override or a.build_agent or a.probe_startup:      # pre-step 모드 (여럿이면 오버라이드 → agent → 프로브)
         if a.build_override:
             run_build_override(a, project_dir)
+        if a.build_agent:
+            run_build_agent(a, project_dir)
         if a.probe_startup:
             run_probe(a, project_dir, run_id)
         sys.exit(EXIT_OK)
