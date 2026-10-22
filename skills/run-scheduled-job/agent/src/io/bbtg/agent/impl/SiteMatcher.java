@@ -22,6 +22,8 @@ final class SiteMatcher implements Function<long[], long[]> {
     private final Map<String, AgentConfig.Site> byFrame = new HashMap<>();
     private final Map<String, AtomicInteger> applied = new HashMap<>();
     private final StackWalker walker = StackWalker.getInstance();
+    /** 처리기 안(로그 출력 등)에서 다시 등록이 일어나도 재작성·재귀하지 않는다 — 사이트 프레임은 스택에 남아 있다. */
+    private final ThreadLocal<Boolean> busy = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     SiteMatcher(List<AgentConfig.Site> sites) {
         for (AgentConfig.Site site : sites) {
@@ -32,6 +34,10 @@ final class SiteMatcher implements Function<long[], long[]> {
 
     @Override
     public long[] apply(long[] args) {
+        if (busy.get()) {
+            return null;
+        }
+        busy.set(Boolean.TRUE);
         try {
             if (byFrame.isEmpty() || (args[0] == KIND_STPE && args[3] < 0)) {     // unit null 은 STPE 가 NPE 로 거절하게 둔다
                 return null;
@@ -52,6 +58,8 @@ final class SiteMatcher implements Function<long[], long[]> {
         } catch (Throwable failure) {
             Log.signal("error=site matcher " + Log.describe(failure));
             return null;
+        } finally {
+            busy.set(Boolean.FALSE);
         }
     }
 

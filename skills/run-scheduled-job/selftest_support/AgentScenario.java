@@ -25,7 +25,10 @@ import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
+import org.quartz.SimpleScheduleBuilder;
 import org.quartz.TriggerBuilder;
+import org.quartz.TriggerKey;
+import org.quartz.listeners.SchedulerListenerSupport;
 import org.quartz.impl.StdSchedulerFactory;
 
 public class AgentScenario {
@@ -45,19 +48,30 @@ public class AgentScenario {
         return new TimerTask() {
             @Override
             public void run() {
-                TIMES.computeIfAbsent(key, k -> Collections.synchronizedList(new ArrayList<>())).add(System.nanoTime());
+                List<Long> stamps = TIMES.computeIfAbsent(key, k -> Collections.synchronizedList(new ArrayList<>()));
+                stamps.add(System.nanoTime());
                 hit(key);
+                if (stamps.size() == 1) {
+                    // java.util.Timer 는 실행 전에 다음 시각을 정한다: fixed-rate = 예정 시각 + period, fixed-delay = 실제 시작 + period.
+                    // 첫 실행을 900ms(> period 500) 끌면 두 번째 실행이 늦게(≈900ms) 시작되고, 세 번째까지 간격이
+                    // fixed-rate ≈ 100ms(예정 1000ms 로 따라잡기), fixed-delay ≈ 500ms 로 갈린다 — Timer period 부호 보존 검사
+                    try {
+                        Thread.sleep(900);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
             }
         };
     }
 
-    /** 두 번째 실행 - 첫 실행 간격(ms). 실행이 2회 미만이면 -1. */
+    /** 세 번째 실행 - 두 번째 실행 간격(ms). 실행이 3회 미만이면 -1. */
     static long periodMillis(String key) {
         List<Long> stamps = TIMES.get(key);
-        if (stamps == null || stamps.size() < 2) {
+        if (stamps == null || stamps.size() < 3) {
             return -1;
         }
-        return (stamps.get(1) - stamps.get(0)) / 1_000_000L;
+        return (stamps.get(2) - stamps.get(1)) / 1_000_000L;
     }
 
     public static class CountJob implements Job {
@@ -123,19 +137,43 @@ public class AgentScenario {
                 registration.get(10, TimeUnit.SECONDS);
             }
 
-            schedulerA = quartz("qa");
-            scheduleCron(schedulerA, "g", "pauseMe", "*/1 * * * * ?");
-            schedulerA.start();
-            scheduleCron(schedulerA, "g", "fireMe", "0 0 3 * * ?");
+            // (i) qb 를 먼저 등록·시작한다: 이름 검사가 없으면 qb 의 start-exit 에서 g.fireMe 가 발화된다
             schedulerB = quartz("qb");
             scheduleCron(schedulerB, "g", "fireMe", "0 0 3 * * ?");
             schedulerB.start();
+            // (j) 동거 Job — start 전에 등록(start-enter pause)
+            schedulerA = quartz("qa");
+            scheduleCron(schedulerA, "g", "pauseMe", "*/1 * * * * ?");
+            // scheduleJob → start 순서의 fire 대상: 원래 트리거는 즉시 due(SimpleTrigger startNow). start() 안의
+            // schedulerStarted 알림을 1.5초 붙잡아 스케줄러 스레드가 도는 동안 원래 트리거가 start-enter 에서 멈췄는지 본다
+            schedulerA.scheduleJob(
+                    JobBuilder.newJob(CountJob.class).withIdentity("fireEarly", "g").build(),
+                    TriggerBuilder.newTrigger().withIdentity("fireEarlyTrigger", "g").startNow()
+                            .withSchedule(SimpleScheduleBuilder.repeatSecondlyForever(30)).build());
+            schedulerA.getListenerManager().addSchedulerListener(new SchedulerListenerSupport() {
+                @Override
+                public void schedulerStarted() {
+                    try {
+                        Thread.sleep(1500);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            });
+            schedulerA.start();
+            // (h) start 먼저, 그다음 scheduleJob
+            scheduleCron(schedulerA, "g", "fireMe", "0 0 3 * * ?");
+            // 정확히 한 번: 발화 뒤 qa 에 added 이벤트를 더 만든다
+            scheduleCron(schedulerA, "g", "other", "0 0 3 * * ?");
+            schedulerA.addJob(JobBuilder.newJob(CountJob.class).withIdentity("durable", "g").storeDurably().build(), true);
 
             Thread.sleep(3000);
             Map<String, Object> results = new TreeMap<>();
-            for (String key : new String[]{"r1", "r2", "r3", "r4", "t1", "t2", "helper", "qa.fireMe", "qb.fireMe", "qa.pauseMe"}) {
+            for (String key : new String[]{"r1", "r2", "r3", "r4", "t1", "t2", "helper", "qa.fireMe", "qa.fireEarly", "qb.fireMe", "qa.pauseMe"}) {
                 results.put(key, count(key));
             }
+            results.put("qa.fireMe.trigger", schedulerA.getTriggerState(TriggerKey.triggerKey("fireMeTrigger", "g")).name());
+            results.put("qa.fireEarly.trigger", schedulerA.getTriggerState(TriggerKey.triggerKey("fireEarlyTrigger", "g")).name());
             results.put("t1_period_ms", periodMillis("t1"));
             results.put("t2_period_ms", periodMillis("t2"));
             for (Map.Entry<String, Object> entry : results.entrySet()) {

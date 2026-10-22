@@ -23,6 +23,8 @@ final class QuartzControl implements Consumer<Object[]> {
     private final List<AgentConfig.Quartz> targets;
     private final Map<String, AtomicBoolean> fired = new ConcurrentHashMap<>();
     private final Map<String, Boolean> paused = new ConcurrentHashMap<>();
+    /** 오류 보고는 (sched, key, action)마다 한 번 — 이벤트마다 같은 줄이 반복되지 않게 한다. */
+    private final Map<String, Boolean> errorReported = new ConcurrentHashMap<>();
     private final ThreadLocal<Boolean> busy = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     QuartzControl(List<AgentConfig.Quartz> targets) {
@@ -55,6 +57,7 @@ final class QuartzControl implements Consumer<Object[]> {
         pauseCohabitants(target, api);
         boolean enter = START_ENTER.equals(phase);
         List<String> firedNow = new ArrayList<>();
+        List<String> failedKeys = new ArrayList<>();
         String error = null;
         for (String key : target.fire) {
             try {
@@ -73,12 +76,15 @@ final class QuartzControl implements Consumer<Object[]> {
                 }
             } catch (Throwable failure) {
                 error = error == null ? Log.describe(failure) : error;
+                if (!firedNow.contains(key) && errorReported.putIfAbsent(target.sched + "/" + key + "/fire", Boolean.TRUE) == null) {
+                    failedKeys.add(key);
+                }
             }
         }
         if (!firedNow.isEmpty()) {
             report(target.sched, "fire", firedNow, error);
-        } else if (error != null) {
-            report(target.sched, "fire", target.fire, error);
+        } else if (!failedKeys.isEmpty()) {
+            report(target.sched, "fire", failedKeys, error);
         }
     }
 
@@ -95,7 +101,9 @@ final class QuartzControl implements Consumer<Object[]> {
                 }
             } catch (Throwable failure) {
                 error = error == null ? Log.describe(failure) : error;
-                newlyPaused.add(key);
+                if (errorReported.putIfAbsent(target.sched + "/" + key + "/pause", Boolean.TRUE) == null) {
+                    newlyPaused.add(key);
+                }
             }
         }
         if (!newlyPaused.isEmpty()) {

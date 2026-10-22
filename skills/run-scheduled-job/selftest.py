@@ -495,6 +495,13 @@ os.environ["FAKE_DOCKER_PS"] = ""
 check("REQ-522b: run-scheduled-job 의 정리 호출 5곳이 graceful=True", (Path(__file__).resolve().parent / "cli.py").read_text(encoding="utf-8").count("graceful=True"), 5)
 
 # ─── 4b: bbtg Java agent — 실제 JVM 시나리오 (REQ-531d·533b·533c·542a·523b) ───
+_AGENT_TMP = Path(tempfile.mkdtemp(prefix="rsj-agent-root-"))     # 이 블록의 임시 파일은 모두 여기 — 끝에서 지운다(BBTG_KEEP_TMP=1 이면 남김)
+
+
+def _atmp(prefix):
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=str(_AGENT_TMP)))
+
+
 def _m2_jar(group, artifact, version, classifier=""):
     """~/.m2 의 jar. 없으면 mvn dependency:copy 로 임시 디렉터리에 받는다(네트워크). 둘 다 실패하면 None."""
     name = "%s-%s%s.jar" % (artifact, version, ("-" + classifier) if classifier else "")
@@ -504,7 +511,7 @@ def _m2_jar(group, artifact, version, classifier=""):
     mvn = shutil.which("mvn")
     if not mvn:
         return None
-    tmp = Path(tempfile.mkdtemp(prefix="rsj-m2-"))
+    tmp = _atmp("rsj-m2-")
     coords = "%s:%s:%s:jar%s" % (group, artifact, version, (":" + classifier) if classifier else "")
     try:
         subprocess.run([mvn, "-q", "dependency:copy", "-Dartifact=" + coords, "-DoutputDirectory=" + str(tmp)],
@@ -536,13 +543,13 @@ def _agent_cfg(path, sites):
         lines += ["site.%d.id=site-%s:AgentScenario#%s:%d" % (n, key, method, line), "site.%d.class=AgentScenario" % n,
                   "site.%d.method=%s" % (n, method), "site.%d.line=%d" % (n, line), "site.%d.action=%s" % (n, action),
                   "site.%d.period_ms=%s" % (n, period)]
-    lines += ["quartz.1.sched=qa", "quartz.1.fire=g.fireMe", "quartz.1.pause=g.pauseMe"]
+    lines += ["quartz.1.sched=qa", "quartz.1.fire=g.fireMe,g.fireEarly", "quartz.1.pause=g.pauseMe"]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _run_scenario(agent_dir, cp_jars, jacoco_jar, scenario="main-sites", cfg_text=None):
+def _run_scenario(agent_dir, cp_jars, jacoco_jar, scenario="main-sites", cfg_text=None, jvm_args=()):
     """시나리오 컴파일·실행. 반환 {rc, elapsed, results, stderr, exec_size, compile_err}."""
-    work = Path(tempfile.mkdtemp(prefix="rsj-agent-run-"))
+    work = _atmp("rsj-agent-run-")
     classes = work / "classes"
     classes.mkdir()
     cp = os.pathsep.join(str(j) for j in cp_jars)
@@ -560,7 +567,7 @@ def _run_scenario(agent_dir, cp_jars, jacoco_jar, scenario="main-sites", cfg_tex
     env = dict(os.environ, JAVA_TOOL_OPTIONS=jto)
     t0 = time.time()
     try:
-        p = subprocess.run([JAVA, "-cp", str(classes) + os.pathsep + cp, "AgentScenario", scenario], capture_output=True, text=True, env=env, timeout=30)
+        p = subprocess.run([JAVA] + list(jvm_args) + ["-cp", str(classes) + os.pathsep + cp, "AgentScenario", scenario], capture_output=True, text=True, env=env, timeout=30)
         out["rc"], out["stderr"] = p.returncode, p.stderr
         for ln in p.stdout.splitlines():
             if ln.startswith("RESULT ") and "=" in ln:
@@ -597,7 +604,7 @@ def _agent_files(d):
 
 check("REQ-533b: JDK 17 available for agent selftest", _JDK17, True)
 if _JDK17:
-    _aout = Path(tempfile.mkdtemp(prefix="rsj-agent-")) / "bbtg-agent"
+    _aout = _atmp("rsj-agent-") / "bbtg-agent"
     _b1 = _build(_aout) if agent_build else {"error": "no agent_build"}
     _b2 = _build(_aout) if agent_build else {"error": "no agent_build"}
     check("REQ-533b: build_agent idempotent (second call built=False)",
@@ -622,10 +629,11 @@ if _JDK17:
     check("REQ-533b: STPE fire site runs immediately (r1>=1)", _res.get("r1", 0) >= 1, True)
     check("REQ-533b: unmatched registration unchanged (r2==0)", _res.get("r2"), 0)
     check("REQ-533b: chained-call site line matches (r3>=2 with period_ms)", _res.get("r3", 0) >= 2, True)
-    check("REQ-533b: MINUTES-unit period_ms honored", 3 <= _res.get("r3", 0) <= 8, True)
+    check("REQ-533b: MINUTES-unit period_ms honored", (3 <= _res.get("r3", 0) <= 20, _res.get("r3")), (True, _res.get("r3")))
     _t1p, _t2p = _res.get("t1_period_ms", -1), _res.get("t2_period_ms", -1)
-    check("REQ-533b: Timer fixed-rate fire + period sign kept", (_res.get("t1", 0) >= 2, isinstance(_t1p, int) and 200 <= _t1p <= 800), (True, True))
-    check("REQ-533b: Timer fixed-delay fire + period sign kept", (_res.get("t2", 0) >= 2, isinstance(_t2p, int) and 200 <= _t2p <= 800), (True, True))
+    # 첫 실행이 900ms 걸린다: 2→3번째 간격이 fixed-rate(+) ≈ 100ms(따라잡기), fixed-delay(−) ≈ 500ms — 두 범위는 겹치지 않는다
+    check("REQ-533b: Timer fixed-rate fire + period sign kept", (_res.get("t1", 0) >= 3, isinstance(_t1p, int) and 0 <= _t1p <= 300, _t1p), (True, True, _t1p))
+    check("REQ-533b: Timer fixed-delay fire + period sign kept", (_res.get("t2", 0) >= 3, isinstance(_t2p, int) and 350 <= _t2p <= 800, _t2p), (True, True, _t2p))
     check("REQ-542a: suppress site never runs (r4==0)", (_res.get("r4"), "BBTG_AGENT applied site=site-f:AgentScenario#mainSites:%d action=suppress" % _sites.get("f", 0) in _s["stderr"]), (0, True))
     _g_id = "site-g:AgentScenario#helperSchedule:%d" % _sites.get("g", 0)
     _g_lines = [l for l in _s["stderr"].splitlines() if l.startswith("BBTG_AGENT applied site=%s " % _g_id)]
@@ -634,8 +642,16 @@ if _JDK17:
            sorted(int(l.rsplit("count=", 1)[1]) for l in _g_lines if " count=" in l)),
           (16, ["BBTG_AGENT applied site=%s action=fire" % _g_id], list(range(2, 17))))
     check("REQ-531d: quartz fire works when start precedes scheduleJob (qa.fireMe==1)",
-          (_res.get("qa.fireMe"), "BBTG_AGENT quartz sched=qa action=fire keys=g.fireMe result=ok" in _s["stderr"]), (1, True))
-    check("REQ-531d: other scheduler with same JobKey untouched (qb.fireMe==0)", (_res.get("qb.fireMe"), "sched=qb" in _s["stderr"]), (0, False))
+          (_res.get("qa.fireMe"), _res.get("qa.fireMe.trigger"), "BBTG_AGENT quartz sched=qa action=fire keys=g.fireMe result=ok" in _s["stderr"]),
+          (1, "PAUSED", True))
+    check("REQ-531d: quartz fire works when scheduleJob precedes start — original trigger paused at start-enter (qa.fireEarly==1)",
+          (_res.get("qa.fireEarly"), _res.get("qa.fireEarly.trigger"), "BBTG_AGENT quartz sched=qa action=fire keys=g.fireEarly result=ok" in _s["stderr"]),
+          (1, "PAUSED", True))
+    check("REQ-531d: exactly once per (sched, JobKey) despite later added events",
+          (_res.get("qa.fireMe"), _res.get("qa.fireEarly"), len([l for l in _s["stderr"].splitlines() if l.startswith("BBTG_AGENT quartz sched=qa action=fire ")])),
+          (1, 1, 2))
+    # qb 는 qa 보다 먼저 시작된다 — 이름 검사가 없으면 qb 의 start-exit 에서 g.fireMe 가 발화된다
+    check("REQ-531d: other scheduler with same JobKey untouched (qb.fireMe==0)", (_res.get("qb.fireMe"), _res.get("qa.fireMe")), (0, 1))
     check("REQ-542a: quartz pause (qa.pauseMe==0)",
           (_res.get("qa.pauseMe"), "BBTG_AGENT quartz sched=qa action=pause keys=g.pauseMe result=ok" in _s["stderr"]), (0, True))
     check("REQ-523b: JaCoCo exec written alongside bbtg agent",
@@ -645,6 +661,14 @@ if _JDK17:
         if (_ok_build and _q232 and _slf17 and _jac) else {"rc": None, "results": {}, "stderr": ""}
     check("REQ-533b: bad agent config fails JVM startup + BBTG_AGENT error=",
           (_bad["rc"] not in (0, None, "timeout"), "BBTG_AGENT error=" in _bad["stderr"], "started" in _bad["results"]), (True, True, False))
+    # STPE 는 premain 시점에 아직 로드되지 않는다 — 강제 로드·재변환 경로여야 변환 실패가 JVM 기동 실패로 드러난다
+    _inj = _run_scenario(_aout, [_q232, _slf17], _jac, scenario="bad-config",
+                         jvm_args=["-Dbbtg.agent.test.fail-transform=java.util.concurrent.ScheduledThreadPoolExecutor"]) \
+        if (_ok_build and _q232 and _slf17 and _jac) else {"rc": None, "results": {}, "stderr": ""}
+    check("REQ-533b: STPE transform failure fails JVM startup + BBTG_AGENT error= (STPE retransformed at premain)",
+          (_inj["rc"] not in (0, None, "timeout"),
+           any(l.startswith("BBTG_AGENT error=") and "ScheduledThreadPoolExecutor" in l for l in _inj["stderr"].splitlines()),
+           "started" in _inj["results"]), (True, True, False))
     # Quartz 2.5.x — ~/.m2 에 있을 때만 같은 시나리오를 한 번 더 (없으면 검사 자체를 만들지 않는다)
     _q25 = sorted((Path.home() / ".m2/repository/org/quartz-scheduler/quartz").glob("2.5.*/quartz-2.5.*.jar"))
     _slf2 = sorted((Path.home() / ".m2/repository/org/slf4j/slf4j-api").glob("2.0.*/slf4j-api-2.0.*.jar"))
@@ -652,11 +676,12 @@ if _JDK17:
         _s25 = _run_scenario(_aout, [_q25[-1], (_slf2[-1] if _slf2 else _slf17)], _jac)
         _r25 = _s25["results"]
         check("REQ-531d: quartz 2.5.x scenario (%s)" % _q25[-1].name,
-              (_s25["rc"], _r25.get("qa.fireMe"), _r25.get("qb.fireMe"), _r25.get("qa.pauseMe"), _r25.get("r4"), _r25.get("helper")), (0, 1, 0, 0, 0, 16))
+              (_s25["rc"], _r25.get("qa.fireMe"), _r25.get("qa.fireEarly"), _r25.get("qa.fireMe.trigger"), _r25.get("qa.fireEarly.trigger"),
+               _r25.get("qb.fireMe"), _r25.get("qa.pauseMe"), _r25.get("r4"), _r25.get("helper")), (0, 1, 1, "PAUSED", "PAUSED", 0, 0, 0, 16))
     # 소스가 바뀌면 비어 있지 않은 출력 디렉터리 안 파일을 교체한다
     if agent_build is not None:
         _orig_src = agent_build.AGENT_SRC
-        _src2 = Path(tempfile.mkdtemp(prefix="rsj-agent-src-")) / "src"
+        _src2 = _atmp("rsj-agent-src-") / "src"
         shutil.copytree(_orig_src, _src2)
         _hook = next(_src2.rglob("Hook.java"))
         _hook.write_text(_hook.read_text(encoding="utf-8") + "\n// selftest digest change\n", encoding="utf-8")
@@ -674,8 +699,8 @@ if _JDK17:
                (_aout / "stray.txt").is_file(), _agent_files(_aout), (_aout / "bbtg-agent-boot.jar").stat().st_ino != _old_ino if _old_ino else False),
               (True, True, True, "1.14.19", True, sorted(_AGENT_FILES), True))
         check("REQ-533b: check_built — stale digest → message, missing build.json → message",
-              (agent_build.check_built(_aout) is not None, agent_build.check_built(Path(tempfile.mkdtemp())) is not None), (True, True))
-        _cdir = Path(tempfile.mkdtemp(prefix="rsj-agent-cc-")) / "bbtg-agent"
+              (agent_build.check_built(_aout) is not None, agent_build.check_built(_atmp("rsj-empty-")) is not None), (True, True))
+        _cdir = _atmp("rsj-agent-cc-") / "bbtg-agent"
         _code = ("import sys, json; sys.path.insert(0, %r); import agent_build; from pathlib import Path; "
                  "print(json.dumps(agent_build.build_agent(Path(%r), %r)))" % (str(_SKILL), str(_cdir), JAVAC))
         _procs = [subprocess.Popen([sys.executable, "-c", _code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
@@ -696,6 +721,9 @@ if _JDK17:
     _r11 = _cli(_proj(), ["--build-agent", "--javac", str(_fakejavac)])
     check("REQ-533b: --build-agent → <compose dir>/bbtg-agent/ exit 0; javac<17 → exit 3",
           (_r.returncode, (_p / "docker" / "bbtg-agent" / "build.json").is_file(), _r11.returncode), (0, True, 3))
+    shutil.rmtree(_p, ignore_errors=True)
+if not os.environ.get("BBTG_KEEP_TMP"):
+    shutil.rmtree(_AGENT_TMP, ignore_errors=True)
 
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
