@@ -52,3 +52,6 @@ tests/springboot-listener/.bbtg/
 .superpowers/
 # 3b차 dbjob fixture 의 산출물은 스크래치(.bbtg/). 하네스 입력 프로브는 .bbtg-fixture/ 에 커밋한다
 tests/springboot-dbjob/.bbtg/
+
+# prepare-test-env 가 비 Boot JDBC Quartz fixture 에 쓰는 DDL (하네스 실행 산출, spec §6.2)
+tests/*/docker/init-db/03-quartz-*.sql

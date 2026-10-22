@@ -251,10 +251,18 @@ END IF;
 
 ## 비 Boot 앱 (4a, `--resolve-classpath`)
 
-Spring Boot가 아닌 Spring Batch 앱(F2)은 빌드한 뒤 `python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --resolve-classpath`를 실행한다(먼저 `mvn -q -DskipTests package`). 배치가 있는(`batch.present`) 비 Boot 앱에만 적용되며 Boot 앱 출력은 바뀌지 않는다.
+Spring Boot가 아닌 Spring Batch 앱(F2)은 빌드한 뒤 `python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path . --resolve-classpath`를 실행한다(먼저 `mvn -q -DskipTests package`). 런타임이 `spring`·`plain`이고 그 런타임 형태의 신호가 소스에 하나라도 있는 비 Boot 앱에만 적용되며(`forms.nonboot_signals_present`, 주석·식별자 일부는 신호가 아니다) Boot 앱 출력은 바뀌지 않는다.
 
 - **실행 jar 판정**: shade/assembly 산출물 여부, `Main-Class`, XML 네임스페이스 항목, `jdeps` 폐포를 보고 실행 jar로 쓸 수 있으면 그대로, 아니면 `mvn dependency:copy-dependencies` 폴백(명령행 인자만, 빌드 파일은 수정하지 않는다)을 쓴다. 근거는 `checks`에 기록된다(`packager_profile`, `jdeps: "error"` 포함).
 - **산출물**: 출력 JSON의 `runtime`(판정)·`recipes.compose_batch_plain`·`recipes.dockerfile_batch_plain`, 그리고 `.bbtg/artifacts/test-env/runtime.json`.
 - **샌드박스 네트워크**: `bbtg-sandbox`(`internal: true`). `db`·`wiremock`은 default와 샌드박스 둘 다, `batch`는 샌드박스에만 붙는다.
 - **4a 범위 밖**: Gradle 빌드(`build_unsupported:`)나 MySQL/MariaDB 밖 방언(`dialect_unsupported:`)이면 비 Boot 레시피를 만들지 않고 `runtime.unsupported`에 사유를 남기며 exit 2다. `run-batch-job`·`--probe-forms`는 이를 사전 검사에서 exit 3으로 거부한다.
 - 다음 단계는 `run-batch-job --probe-forms`다.
+
+### 비 Boot 상주형 (4b — Quartz F3·F5, Timer·Executor F8)
+
+- **`scheduled` 서비스**: 상주형 신호가 있으면 `recipes.compose_scheduled_plain`에 `scheduled` 서비스(`profiles: [scheduled]`, `bbtg-sandbox`만, 엔트리포인트는 `batch`와 같은 `java -cp /bbtg-overlay:…`)를 만든다. `scheduled-inject`는 만들지 않는다. 종료형(F2)과 같이 있으면 한 compose에 `batch`·`scheduled`를 모두 넣고 `compose_batch_plain`·`compose_scheduled_plain`이 같은 내용이다. agent jar·설정·overlay는 실행기가 `docker compose run -v`로 붙인다.
+- **runtime.json**: 상주형이 있을 때만 `services`(`["batch"?, "scheduled"]`)와 `wiremock_aliases`를 더한다(없으면 소비자는 `["batch"]`로 본다). `container_db`의 사용자·비밀번호가 없으면 compose 머리와 같은 기본값 `app_user`·`app_pass`를 쓴다.
+- **Quartz DDL**: 비 Boot JDBC Quartz(`quartz.properties`의 jdbcjobstore, Spring 스케줄러 팩토리 빈에 dataSource)면 `isolation.db_per_test.ddl_files`에 `docker/init-db/03-quartz-<db>.sql`을 등록하고 실행 때 그 파일을 직접 쓴다(`--write-ddl` 불필요). quartz jar는 `~/.m2`·Gradle 캐시에서 찾는다.
+- **하드코딩 외부 URL**: 소스의 `http://<host>:8080/…` 리터럴은 `wiremock` 서비스의 샌드박스 네트워크 별칭(`aliases: [<host>]`)으로 WireMock에 보낸다. `https`·다른 포트·`localhost`·IP는 별칭을 만들지 않는다(`external_url_hardcoded:`). 추출 규칙은 `common_lib/config_sources.external_hosts`·`wiremock_aliases`로 inspect-batch와 같다.
+- **비표준 JDBC URL**: `jdbc:<db>://host[:port]/<db>` 꼴이 아니면(다중 호스트, `loadbalance:` 등) `runtime.unsupported`에 `dialect_unsupported: non-standard JDBC URL …`을 남기고 레시피를 만들지 않는다.

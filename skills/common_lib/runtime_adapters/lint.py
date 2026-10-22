@@ -12,10 +12,10 @@ from typing import Optional
 
 from common_lib.dbjob_adapters import lint as _dlint
 
-RUNTIME_TARGETS = ["skills/inspect-batch/detect_plain_batch.py", "skills/inspect-batch/detect_resident.py", "skills/common_lib/forms.py",
+RUNTIME_TARGETS = ["skills/inspect-batch/detect_plain_batch.py", "skills/inspect-batch/detect_resident.py", "skills/inspect-batch/detect_quartz_plain.py", "skills/common_lib/forms.py",
                    "skills/common_lib/config_sources.py", "skills/common_lib/quartz_props.py", "skills/common_lib/readiness.py", "skills/common_lib/agent_plan.py", "skills/prepare-test-env/render_plain.py", "skills/run-batch-job/probe_forms.py",
                    "skills/generate-batch-tests/SKILL.md", "skills/generate-scheduled-tests/SKILL.md"]
-FORMS_TARGETS = ["skills/inspect-batch/detect_plain_batch.py", "skills/inspect-batch/detect_resident.py", "skills/run-batch-job/cli.py",
+FORMS_TARGETS = ["skills/inspect-batch/detect_plain_batch.py", "skills/inspect-batch/detect_resident.py", "skills/inspect-batch/detect_quartz_plain.py", "skills/run-batch-job/cli.py",
                  "skills/run-batch-job/probe_forms.py", "skills/run-scheduled-job/cli.py", "skills/prepare-test-env/render_plain.py",
                  "skills/generate-batch-tests/templates/BatchLauncher.java", "skills/generate-scheduled-tests/templates/ScheduledLauncher.java",
                  "skills/troubleshoot-failures/cli.py", "skills/plan-tests/cli.py", "skills/prepare-test-env/cli.py",
@@ -53,6 +53,7 @@ def missing_targets(repo) -> list:
 
 
 def _hits(repo, targets, tokens, prefixes=()) -> list:
+    from common_lib.forms import token_regex             # 게이트(forms.nonboot_signals_present)와 같은 식별자 경계 — 순환 import 회피로 지연
     out = []
     for rel in targets:
         text = _target_text(repo, rel)
@@ -60,7 +61,7 @@ def _hits(repo, targets, tokens, prefixes=()) -> list:
             continue
         for n, line in enumerate(text.splitlines(), 1):
             for t in tokens:
-                if re.search(r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(t), line):
+                if re.search(token_regex(t), line):
                     out.append((rel, n, t))
             for p in prefixes:
                 if re.search(r"(?<![A-Za-z0-9_.])%s[a-z]" % re.escape(p), line):

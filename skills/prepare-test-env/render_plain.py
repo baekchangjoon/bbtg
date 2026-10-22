@@ -1,10 +1,12 @@
-"""비 Boot batch 서비스·Dockerfile·샌드박스 네트워크 렌더링 (spec §7.2·§7.3).
+"""비 Boot batch·scheduled 서비스·Dockerfile·샌드박스 네트워크·WireMock 별칭 렌더링 (4a spec §7.2·§7.3, 4b spec §6.2·§6.3).
 
 이 모듈은 런타임 lint 대상이다 — Boot 로더·패키징 리터럴을 쓰지 않는다. db·wiremock 머리는 cli._compose_head 가 만든 것을 받는다.
-비 Boot batch 서비스는 외부 송신이 막힌 bbtg-sandbox(internal) 네트워크에만 붙는다 — 설정 주입이 실패해도 원래 DB·실제 외부 시스템에 닿지 않는다.
+비 Boot batch·scheduled 서비스는 외부 송신이 막힌 bbtg-sandbox(internal) 네트워크에만 붙는다 — 설정 주입이 실패해도 원래 DB·실제 외부 시스템에 닿지 않는다.
 /bbtg-overlay 는 classpath 맨 앞 항목이다. 기본 볼륨을 두지 않는다(JVM 은 없는 classpath 항목을 무시하고, 실행기가 run -v 로 테스트별 디렉터리를 붙인다).
 """
 from __future__ import annotations
+
+import re
 
 SANDBOX = "bbtg-sandbox"
 
@@ -24,10 +26,13 @@ def _yaml_list(items) -> str:
     return "[" + ", ".join('"%s"' % x for x in items) + "]"
 
 
-def render_batch_service(entrypoint: list) -> str:
-    return ("  batch:\n"
+SERVICES = ("batch", "scheduled")          # 비 Boot 서비스 — 종료형(batch)·상주형(scheduled, spec §6.2). scheduled-inject 는 Boot 만
+
+
+def _render_service(name: str, entrypoint: list) -> str:
+    return ("  %s:\n"
             "    build: { context: .., dockerfile: docker/Dockerfile }\n"
-            "    profiles: [batch]\n"
+            "    profiles: [%s]\n"
             "    restart: \"no\"\n"
             "    depends_on: { db: { condition: service_healthy }, wiremock: { condition: service_started } }\n"
             "    environment:\n"
@@ -35,7 +40,16 @@ def render_batch_service(entrypoint: list) -> str:
             "      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n"
             "    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\"]\n"
             "    networks: [%s]\n"
-            "    entrypoint: %s\n" % (SANDBOX, _yaml_list(entrypoint)))
+            "    entrypoint: %s\n" % (name, name, SANDBOX, _yaml_list(entrypoint)))
+
+
+def render_batch_service(entrypoint: list) -> str:
+    return _render_service("batch", entrypoint)
+
+
+def render_scheduled_service(entrypoint: list) -> str:
+    """비 Boot 상주형 서비스 (spec §6.2). agent jar·cfg·overlay 는 compose 에 두지 않고 실행기가 run -v 로 붙인다(4a E-2 와 같음)."""
+    return _render_service("scheduled", entrypoint)
 
 
 def attach_sandbox(head: str) -> str:
@@ -50,5 +64,30 @@ def attach_sandbox(head: str) -> str:
     return text
 
 
-def render_compose(head: str, entrypoint: list) -> str:
-    return attach_sandbox(head) + render_batch_service(entrypoint) + "networks:\n  %s: { internal: true }\n" % SANDBOX
+_WIREMOCK_SANDBOX = "    networks: [default, %s]\n" % SANDBOX
+_ALIAS_NAME = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
+
+
+def attach_wiremock_aliases(head: str, hosts) -> str:
+    """하드코딩 외부 호스트를 WireMock 으로 보내는 샌드박스 네트워크 별칭 (spec §6.3, REQ-541b). head 는 attach_sandbox 를 거친 머리.
+    별칭은 bbtg-sandbox 에만 붙는다 — default 네트워크(호스트 쪽)의 이름 해석은 바꾸지 않는다."""
+    hosts = list(hosts or [])
+    if not hosts:
+        return head
+    for h in hosts:
+        if not _ALIAS_NAME.fullmatch(h) or h in ("db", "wiremock") + SERVICES:
+            raise SandboxError("WireMock 별칭으로 쓸 수 없는 호스트 이름: %r" % (h,))
+    m = re.search(r"(?m)^  wiremock:\n((?:    .*\n)*)", head)
+    if not m or _WIREMOCK_SANDBOX not in m.group(1):
+        raise SandboxError("compose 머리의 wiremock 서비스에 bbtg-sandbox 네트워크가 없음 — 별칭을 붙일 수 없다")
+    block = m.group(1).replace(_WIREMOCK_SANDBOX, "    networks:\n      default: {}\n      %s: { aliases: [%s] }\n" % (SANDBOX, ", ".join(hosts)), 1)
+    return head[:m.start(1)] + block + head[m.end(1):]
+
+
+def render_compose(head: str, entrypoint: list, services=("batch",), aliases=()) -> str:
+    """db·wiremock 머리 + 비 Boot 서비스(들) + internal 샌드박스 네트워크. 한 앱에 종료형·상주형이 같이 있으면 services=("batch", "scheduled")."""
+    unknown = [s for s in services if s not in SERVICES]
+    if unknown or not services:
+        raise ValueError("비 Boot 서비스는 %s 중에서만: %r" % (", ".join(SERVICES), list(services)))
+    body = "".join(_render_service(name, entrypoint) for name in SERVICES if name in services)
+    return attach_wiremock_aliases(attach_sandbox(head), aliases) + body + "networks:\n  %s: { internal: true }\n" % SANDBOX

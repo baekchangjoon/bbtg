@@ -2337,6 +2337,53 @@ check("REQ-520b: readiness kinds order = adapter NONBOOT_READINESS_KINDS; lint t
       (("log_marker", "agent_marker", "listen_port", "db_write", "log_literal"), True))
 
 
+# ─── 4b Task 11: 비 Boot 게이트 식별자 경계 매칭 + 외부 호스트 헬퍼 (spec §6.2·§6.3) ───
+def _sig_project(files: dict) -> Path:
+    root = Path(tempfile.mkdtemp()) / "sig"
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    return root
+
+
+_sig_comment = _sig_project({"src/main/java/a/Main.java":
+                             "package a;\n// the scheduler runs nightly; we schedule cleanups via cron outside the app\n"
+                             "/* Executors.newScheduledThreadPool(1) was removed */\n"
+                             "public class Main { String schedulerName = \"x\"; void reschedule() {} public static void main(String[] a) {} }\n"})
+check("REQ-526a: plain app with only 'scheduler'/'schedule' words (comment·identifier) does NOT trigger the gate",
+      (_f4b.nonboot_signals_present(_sig_comment, "plain"), _f4b.nonboot_signals_present(_sig_comment, "spring")), (False, False))
+_sig_call = _sig_project({"src/main/java/a/Main.java":
+                          "package a;\npublic class Main { public static void main(String[] a) { new java.util.Timer().schedule (task, 10L); } }\n"})
+check("REQ-526a: `.schedule (` 메서드 호출은 plain 신호", _f4b.nonboot_signals_present(_sig_call, "plain"), True)
+check("REQ-526a: java-executor·java-quartz trigger the plain gate; springboot fixtures 는 spring 신호 없음",
+      (_f4b.nonboot_signals_present(_REPO / "tests" / "java-executor", "plain"), _f4b.nonboot_signals_present(_REPO / "tests" / "java-quartz", "plain"),
+       _f4b.nonboot_signals_present(_REPO / "tests" / "spring-quartz-plain", "spring"), _f4b.nonboot_signals_present(_FX_RES, "spring")),
+      (True, True, True, False))
+check("REQ-526a: lifecycle 필터 — spring-batch-plain 은 종료형 신호만, spring-quartz-plain 은 상주형 신호",
+      (_f4b.nonboot_signals_present(_FX_PLAIN, "spring", lifecycle="terminating"), _f4b.nonboot_signals_present(_FX_PLAIN, "spring", lifecycle="resident"),
+       _f4b.nonboot_signals_present(_REPO / "tests" / "spring-quartz-plain", "spring", lifecycle="resident")),
+      (True, False, True))
+check("REQ-526a: 신호 패턴 — 메서드 키는 `.name(` 호출, 그 밖은 식별자 경계(lint 와 같은 token_regex)",
+      (bool(_f4b.signal_patterns("plain")), any(p.search("x.scheduleAtFixedRate(") for p in _f4b.signal_patterns("plain")),
+       any(p.search("Timer t;") for p in _f4b.signal_patterns("plain")), any(p.search("Timers t;") for p in _f4b.signal_patterns("plain")),
+       any(p.search("scheduler") for p in _f4b.signal_patterns("plain")),
+       bool(re.search(_f4b.token_regex("StdSchedulerFactory"), "new StdSchedulerFactory(")), bool(re.search(_f4b.token_regex("StdSchedulerFactory"), "MyStdSchedulerFactory"))),
+      (True, True, True, False, False, True, False))
+from common_lib import config_sources as _cs11  # noqa: E402
+check("REQ-541b: external_hosts — scheme://host:port, 기본 포트 채움, 정렬·중복 제거",
+      _cs11.external_hosts({"hardcoded_http": [{"origin": "a", "url": "http://legacy-partner:8080/cleanup"}, {"origin": "b", "url": "https://pay.example.com/x"},
+                                               {"origin": "c", "url": "http://legacy-partner:8080/other"}, {"origin": "d", "url": "http://plain.example.com/p"}]}),
+      ["http://legacy-partner:8080", "http://plain.example.com:80", "https://pay.example.com:443"])
+check("REQ-541b: wiremock_aliases — http 이고 포트가 WireMock 포트(8080)인 이름만, localhost·IP·compose 서비스 이름 제외",
+      _cs11.wiremock_aliases(["http://legacy-partner:8080", "https://secure:8080", "http://other:9090", "http://localhost:8080",
+                              "http://10.0.0.5:8080", "http://db:8080", "http://wiremock:8080", "http://Billing.Internal:8080", "http://legacy-partner:8080"]),
+      ["billing.internal", "legacy-partner"])
+check("REQ-541b: external_hosts(java-executor) — 하드코딩 리터럴만",
+      _cs11.external_hosts(_cs11.scan(__import__("common_lib.runtime_adapters.base", fromlist=["scan_project"]).scan_project(_REPO / "tests" / "java-executor"))),
+      ["http://legacy-partner:8080"])
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

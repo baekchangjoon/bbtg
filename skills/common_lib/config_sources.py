@@ -6,9 +6,11 @@ origin = 그 출처를 선언한 Java 파일 경로 문자열 또는 "xml:<class
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 _PROP_SOURCE = re.compile(r'@PropertySource\s*\(([^)]*)\)')                       # 속성 본문 전체에서 문자열을 모두 본다 (배열·name= 순서 무관)
 _STRING = re.compile(r'"([^"]*)"')
@@ -127,6 +129,57 @@ def scan(project, sysenv: bool = True) -> dict:
                 http.append({"origin": "xml:" + rel, "url": lit})
     sources.sort(key=lambda s: _PRIORITY.get(s["kind"], 9))
     return {"sources": sources, "dynamic": dynamic, "hardcoded_jdbc": hardcoded, "hardcoded_http": http}
+
+
+WIREMOCK_PORT = 8080                                   # compose wiremock 컨테이너 포트 (spec §6.3 — 별칭은 이 포트의 http 만)
+_HOST_NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*")
+_NOT_ALIASABLE = ("localhost", "db", "wiremock", "batch", "scheduled", "scheduled-inject")   # 자기 자신·compose 서비스 이름과 겹치면 안 된다
+
+
+def _split_url(url: str):
+    """(scheme, host, port) — 기본 포트를 채운다. 해석 못 하면 None."""
+    try:
+        u = urlsplit(url)
+        port = u.port
+    except ValueError:
+        return None
+    scheme = (u.scheme or "").lower()
+    if scheme not in ("http", "https") or not u.hostname:
+        return None
+    return scheme, u.hostname, port or (443 if scheme == "https" else 80)
+
+
+def external_hosts(index: dict, origins=None) -> list:
+    """하드코딩 http(s) 리터럴(scan 의 hardcoded_http)의 `scheme://host:port` 목록(정렬·중복 제거, spec §6.3).
+    origins 가 주어지면 그 출처의 리터럴만 본다(진입점 폐포). inspect-batch 탐지기의 external_hosts 와 prepare-test-env 의 별칭이 같은 헬퍼를 쓴다."""
+    out = set()
+    for h in index.get("hardcoded_http", []):
+        if origins is not None and h.get("origin") not in origins:
+            continue
+        parts = _split_url(h.get("url") or "")
+        if parts:
+            out.add("%s://%s:%d" % parts)
+    return sorted(out)
+
+
+def wiremock_aliases(hosts, port: int = WIREMOCK_PORT) -> list:
+    """external_hosts 중 WireMock 샌드박스 별칭으로 돌릴 수 있는 호스트 이름 — http 이고 포트가 WireMock 포트와 같은 것만.
+    https·다른 포트는 external_url_hardcoded: 대상이다(호출자가 판정). localhost·IP 리터럴·compose 서비스 이름·DNS 이름 꼴이 아닌 것은 뺀다."""
+    out = set()
+    for h in hosts or []:
+        parts = _split_url(h)
+        if not parts or parts[0] != "http" or parts[2] != port:
+            continue
+        name = parts[1]
+        try:
+            ipaddress.ip_address(name)
+            continue
+        except ValueError:
+            pass
+        if name in _NOT_ALIASABLE or not _HOST_NAME.fullmatch(name):
+            continue
+        out.add(name)
+    return sorted(out)
 
 
 def all_origins(index: dict) -> set:

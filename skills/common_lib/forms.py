@@ -6,6 +6,7 @@ batch-map 에는 runtime·runtime_evidence·form·lifecycle 만 쓴다(family �
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -88,24 +89,45 @@ def is_nonboot(entry: dict) -> bool:
     return entry.get("runtime") in NONBOOT_RUNTIMES
 
 
-def _signal_literals(runtime: str) -> list:
-    out = set()
+_METHOD_KEY_SUFFIX = "_methods"
+_METHOD_KEYS = ("executors",)                    # Executors.newScheduledThreadPool( 처럼 호출로만 의미가 있는 키
+
+
+def token_regex(token: str) -> str:
+    """식별자 경계 정규식 — 형태 lint(runtime_adapters.lint)와 게이트가 같은 경계를 쓴다."""
+    return r"(?<![A-Za-z0-9_])%s(?![A-Za-z0-9_])" % re.escape(token)
+
+
+def _is_method_key(key: str) -> bool:
+    return key.endswith(_METHOD_KEY_SUFFIX) or key in _METHOD_KEYS
+
+
+def signal_patterns(runtime: str, lifecycle=None) -> list:
+    """그 runtime(·lifecycle) 형태들의 신호 정규식. 메서드 키는 `.name(` 호출, 그 밖은 식별자 경계.
+    짧은 소문자 토큰("job")은 신호로 쓰기엔 너무 흔해 뺀다 — 6자 이상이거나 대문자로 시작하는 식별자(Timer)만."""
+    pats = set()
     for f in FORMS.values():
-        if runtime not in f.runtimes:
+        if runtime not in f.runtimes or (lifecycle is not None and f.lifecycle != lifecycle):
             continue
-        for v in f.signals.values():
+        for key, v in f.signals.items():
             for x in (v if isinstance(v, (tuple, list)) else [v]):
-                if isinstance(x, str) and len(x) >= 6:                       # lint 와 같은 하한 — 짧은 토큰("job")은 신호로 쓰기엔 너무 흔하다
-                    out.add(x)
-    return sorted(out)
+                if not isinstance(x, str):
+                    continue
+                if _is_method_key(key) and x.isidentifier():
+                    pats.add(r"\.\s*%s\s*\(" % re.escape(x))
+                elif len(x) >= 6 or (x[:1].isupper() and x.isidentifier()):
+                    pats.add(token_regex(x))
+    return [re.compile(p) for p in sorted(pats)]
 
 
-def nonboot_signals_present(project: Path, runtime: str) -> bool:
-    """그 runtime 을 가진 형태의 신호 리터럴이 src/main/**(java·xml·properties)에 하나라도 있는가."""
-    literals = _signal_literals(runtime)
+def nonboot_signals_present(project: Path, runtime: str, lifecycle=None) -> bool:
+    """그 runtime(·lifecycle)을 가진 형태의 신호가 src/main/**(java·xml·properties)에 하나라도 있는가.
+    부분 문자열이 아니라 식별자 경계·메서드 호출로 맞추고, Java 주석은 가린다("scheduler" 주석·필드 이름은 신호가 아니다)."""
+    patterns = signal_patterns(runtime, lifecycle)
     root = Path(project) / "src" / "main"
-    if not literals or not root.is_dir():
+    if not patterns or not root.is_dir():
         return False
+    from common_lib.dbjob_adapters.base import mask_java          # 지연 import — forms 는 import 시점 의존을 늘리지 않는다
     for path in sorted(root.rglob("*")):
         if path.suffix not in (".java", ".xml", ".properties") or not path.is_file():
             continue
@@ -113,7 +135,11 @@ def nonboot_signals_present(project: Path, runtime: str) -> bool:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if any(lit in text for lit in literals):
+        if path.suffix == ".java":
+            text = mask_java(text, strings=False)
+        elif path.suffix == ".xml":
+            text = re.sub(r"<!--.*?-->", " ", text, flags=re.S)
+        if any(p.search(text) for p in patterns):
             return True
     return False
 

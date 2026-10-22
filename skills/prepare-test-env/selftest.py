@@ -746,6 +746,185 @@ check("REQ-526a: __main__ 은 SandboxError·ClasspathError 만 잡는다 (소스
       ("except (ClasspathError, render_plain.SandboxError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8"), "except (ClasspathError, ValueError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8")), (True, False))
 
 
+# ─── 4b Task 11: 비 Boot scheduled 서비스·Quartz DDL·WireMock 별칭·게이트 일반화 (spec §6.2·§6.3·§13 후속 7·8) ───
+import json as _json4b  # noqa: E402
+import re as _re4b  # noqa: E402
+import shutil as _sh4b  # noqa: E402
+
+_EP = ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]
+
+
+def _svc_block(compose, name):
+    m = _re4b.search(r"^  %s:\n((?:    .*\n|\n)*)" % _re4b.escape(name), compose, _re4b.M)
+    return m.group(1) if m else None
+
+
+def _copy_fixture(name):
+    dst = Path(tempfile.mkdtemp()) / name
+    _sh4b.copytree(_REPO / "tests" / name, dst, ignore=_sh4b.ignore_patterns("target", ".bbtg", "docker"))
+    return dst
+
+
+_ss = render_plain.render_scheduled_service(_EP)
+check("REQ-526a: non-Boot scheduled service renders java -cp entry and sandbox only",
+      (_ss.startswith("  scheduled:\n"), "    profiles: [scheduled]\n" in _ss, "    restart: \"no\"\n" in _ss,
+       "    networks: [bbtg-sandbox]\n" in _ss, 'entrypoint: ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]' in _ss,
+       "JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}" in _ss, '"./jacoco-agent:/jacoco", "./jacoco-output:/jacoco-output"' in _ss,
+       "bbtg-overlay:/bbtg-overlay" in _ss, "-jar" in _ss),
+      (True, True, True, True, True, True, True, False, False))
+_both = render_plain.render_compose(_head, _EP, services=("batch", "scheduled"))
+check("REQ-526a: render_compose(batch, scheduled) — 두 서비스 모두 bbtg-sandbox 만, 네트워크 internal 한 번",
+      ((_svc_block(_both, "batch") or "").count("    networks: [bbtg-sandbox]\n"), (_svc_block(_both, "scheduled") or "").count("    networks: [bbtg-sandbox]\n"),
+       _both.count("networks:\n  bbtg-sandbox: { internal: true }\n"), _both.endswith("networks:\n  bbtg-sandbox: { internal: true }\n")),
+      (1, 1, 1, True))
+check("REQ-526a: render_compose 기본(batch 만) 은 4a 출력과 같다", render_plain.render_compose(_head, _EP), _cmp)
+_err_svc = None
+try:
+    render_plain.render_compose(_head, _EP, services=("scheduled-inject",))
+except ValueError as _e:
+    _err_svc = type(_e).__name__
+check("REQ-526a: render_compose 는 batch·scheduled 밖의 서비스 이름을 거부", _err_svc, "ValueError")
+
+# REQ-541b: WireMock 샌드박스 별칭
+_al = render_plain.attach_wiremock_aliases(render_plain.attach_sandbox(_head), ["legacy-partner", "billing.internal"])
+_wm = _svc_block(_al, "wiremock") or ""
+check("REQ-541b: wiremock alias on sandbox network",
+      ("      bbtg-sandbox: { aliases: [legacy-partner, billing.internal] }\n" in _wm, "      default: {}\n" in _wm,
+       "    networks: [default, bbtg-sandbox]\n" in _wm, (_svc_block(_al, "db") or "").count("    networks: [default, bbtg-sandbox]\n")),
+      (True, True, False, 1))
+check("REQ-541b: 별칭이 없으면 머리를 바꾸지 않는다", render_plain.attach_wiremock_aliases(render_plain.attach_sandbox(_head), []), render_plain.attach_sandbox(_head))
+_al_err = []
+for _bad_head, _bad_hosts in ((_head, ["legacy-partner"]), (render_plain.attach_sandbox(_head), ["bad host"]),
+                              (render_plain.attach_sandbox(_head), ["db"])):
+    try:
+        render_plain.attach_wiremock_aliases(_bad_head, _bad_hosts)
+        _al_err.append(None)
+    except render_plain.SandboxError:
+        _al_err.append("SandboxError")
+check("REQ-541b: 샌드박스 없는 머리·YAML 에 못 넣는 이름·compose 서비스 이름과 겹치는 별칭 → SandboxError",
+      _al_err, ["SandboxError", "SandboxError", "SandboxError"])
+
+# 게이트 일반화 + 실행기 전용 plain 앱 (java-executor)
+_jx_out = pte.TestEnvDetector(_REPO / "tests" / "java-executor").analyze()
+_jx_rt = _jx_out.get("runtime") or {}
+check("REQ-526a: gate uses nonboot_signals_present (executor-only plain app gets runtime section)",
+      (_jx_rt.get("runtime"), (_jx_out.get("batch") or {}).get("present"), _jx_rt.get("services")), ("plain", False, ["scheduled"]))
+_jx_cmp = (_jx_out.get("recipes") or {}).get("compose_scheduled_plain") or ""
+check("REQ-541b: java-executor — 하드코딩 http://legacy-partner:8080 → runtime.wiremock_aliases·compose 별칭",
+      (_jx_rt.get("wiremock_aliases"), "bbtg-sandbox: { aliases: [legacy-partner] }" in (_svc_block(_jx_cmp, "wiremock") or "")),
+      (["legacy-partner"], True))
+check("REQ-526a: no scheduled-inject for non-Boot",
+      ((_jx_out.get("scheduled") or {}).get("compose_services"), (_jx_out.get("scheduled") or {}).get("inject_service"),
+       "scheduled-inject" in _jx_out["docker_compose"]["services"], "scheduled-inject" in _jx_cmp,
+       "compose_scheduled" in (_jx_out.get("recipes") or {}), "compose_batch_plain" in (_jx_out.get("recipes") or {})),
+      (["scheduled"], None, False, False, False, False))
+check("REQ-526a: java-executor scheduled 서비스는 java -cp 엔트리·샌드박스만, Boot 로더 리터럴 없음",
+      ("    networks: [bbtg-sandbox]\n" in (_svc_block(_jx_cmp, "scheduled") or ""), 'entrypoint: ["java", "-cp", "/bbtg-overlay:' in _jx_cmp,
+       any(t in _jx_cmp for t in ("BOOT-INF", "PropertiesLauncher", "-jar"))), (True, True, False))
+check("REQ-526a: 상주형 비 Boot 는 db_per_test 격리", ((_jx_out.get("isolation") or {}).get("db_per_test") or {}).get("supported"), True)
+
+# REQ-540a: 비 Boot JDBC Quartz → 03-quartz DDL
+for _qfx, _qrt in (("java-quartz", "plain"), ("spring-quartz-plain", "spring")):
+    _qout = pte.TestEnvDetector(_REPO / "tests" / _qfx).analyze()
+    check("REQ-540a: non-Boot JDBC quartz → 03-quartz ddl registered (%s)" % _qfx,
+          ((_qout.get("runtime") or {}).get("runtime"), (_qout.get("quartz") or {}).get("job_store_type"),
+           "docker/init-db/03-quartz-mysql.sql" in ((_qout.get("isolation") or {}).get("db_per_test") or {}).get("ddl_files", []),
+           (_qout.get("runtime") or {}).get("services"), "scheduled-inject" in _qout["docker_compose"]["services"]),
+          (_qrt, "jdbc", True, ["scheduled"], False))
+_jq_out = pte.TestEnvDetector(_REPO / "tests" / "java-quartz").analyze()
+check("REQ-540a: java-quartz container_db 는 Quartz 데이터소스(org.quartz.dataSource.main.*)에서",
+      (_jq_out.get("runtime") or {}).get("container_db"),
+      {"url": "jdbc:mysql://db:3306/jqdb?connectionTimeZone=UTC", "user": "jq_user", "password": "jq_pass"})
+def _sq_quartz(root):
+    det = pte.TestEnvDetector(root)
+    det.load()
+    return det.detect_quartz({}).get("job_store_type")
+
+
+_sq_root = _copy_fixture("spring-quartz-plain")
+_sq_xml = _sq_root / "src/main/resources/quartz-archive.xml"
+_sq_xml.write_text(_sq_xml.read_text(encoding="utf-8").replace('<property name="dataSource" ref="dataSource"/>', ""), encoding="utf-8")
+_sq_js = [_sq_quartz(_sq_root)]
+_sq_cfg = _sq_root / "src/main/java/com/example/sq/ReportQuartzConfig.java"
+_sq_cfg.write_text(_sq_cfg.read_text(encoding="utf-8").replace("scheduler.setDataSource(dataSource);", "// scheduler.setDataSource(dataSource);"), encoding="utf-8")
+_sq_js.append(_sq_quartz(_sq_root))
+check("REQ-540a: Spring 스케줄러 팩토리 빈 — Java .setDataSource( 만으로 jdbc, 주석 처리하면 memory",
+      _sq_js, ["jdbc", "memory"])
+_ram_root = _copy_fixture("java-quartz")
+(_ram_root / "src/main/resources/quartz-jdbc.properties").unlink()
+_ram_out = pte.TestEnvDetector(_ram_root).analyze()
+check("REQ-540a: RAM 전용 비 Boot Quartz → 03-quartz 없음",
+      ((_ram_out.get("quartz") or {}).get("job_store_type"),
+       any("03-quartz" in f for f in ((_ram_out.get("isolation") or {}).get("db_per_test") or {}).get("ddl_files", []))), ("memory", False))
+_qw_root = _copy_fixture("java-quartz")
+_qw_out = pte.TestEnvDetector(_qw_root).analyze()
+_qw = pte.write_nonboot_ddl(_qw_out, _qw_root)
+_qw_file = _qw_root / "docker/init-db/03-quartz-mysql.sql"
+if pte.quartz_jar_candidates("2.3.2"):
+    check("REQ-540a: write_nonboot_ddl 이 docker/init-db/03-quartz-mysql.sql 을 쓴다",
+          (_qw_file.is_file() and "QRTZ_TRIGGERS" in _qw_file.read_text(encoding="utf-8"), [str(Path(p).relative_to(_qw_root)) for p in _qw["written"]]),
+          (True, ["docker/init-db/03-quartz-mysql.sql"]))
+else:
+    check("REQ-540a: write_nonboot_ddl — quartz jar 없음 → 경고 + 추출 명령", (_qw["written"], any("unzip -p" in w for w in _qw["warnings"])), ([], True))
+check("REQ-540a: write_nonboot_ddl — Boot 산출(runtime 없음)은 아무것도 쓰지 않는다",
+      pte.write_nonboot_ddl({"quartz": {"present": True, "job_store_type": "jdbc"}, "scheduled": {}}, Path(tempfile.mkdtemp())), {"written": [], "warnings": []})
+
+# REQ-540c: 비표준 JDBC URL
+_ns_sec = pte.TestEnvDetector(_REPO / "tests" / "java-executor").detect_runtime(
+    {"type": "mysql", "url": "jdbc:mysql:loadbalance://h1:3306,h2:3306/app?password=secret"})
+check("REQ-540c: non-standard JDBC URL → runtime.unsupported dialect_unsupported:",
+      ([u.split(":")[0] for u in _ns_sec.get("unsupported", [])], "secret" in _json4b.dumps(_ns_sec), "strategy" in _ns_sec, "container_db" in _ns_sec),
+      (["dialect_unsupported"], False, False, False))
+check("REQ-540c: is_standard_jdbc_url",
+      [pte.is_standard_jdbc_url(u) for u in ("jdbc:mysql://localhost:3306/app", "jdbc:mariadb://db/app?x=1", "jdbc:mysql:replication://a,b/app",
+                                              "jdbc:mysql://h1,h2/app", "jdbc:mysql://localhost:3306", "jdbc:mysql://[::1]:3306/app", "")],
+      [True, True, False, False, False, False, False])
+
+# REQ-523a: compose 기본 비밀번호 == runtime.json container_db.password
+_np_root = Path(tempfile.mkdtemp()) / "nopass"
+(_np_root / "src/main/java/com/example/np").mkdir(parents=True)
+(_np_root / "pom.xml").write_text(
+    "<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>np</artifactId><version>1.0.0</version>"
+    "<packaging>jar</packaging><properties><java.version>17</java.version></properties></project>\n", encoding="utf-8")
+(_np_root / "src/main/java/com/example/np/Main.java").write_text(
+    "package com.example.np;\n\nimport java.util.concurrent.Executors;\nimport java.util.concurrent.TimeUnit;\n\npublic class Main {\n"
+    "    public static void main(String[] args) {\n"
+    "        Executors.newSingleThreadScheduledExecutor().scheduleAtFixedRate(() -> {}, 0, 1, TimeUnit.SECONDS);\n    }\n}\n", encoding="utf-8")
+_np_out = pte.TestEnvDetector(_np_root).analyze()
+_np_db = (_np_out.get("runtime") or {}).get("container_db") or {}
+_np_cmp = (_np_out.get("recipes") or {}).get("compose_scheduled_plain") or ""
+check("REQ-523a: compose default password equals runtime.json container_db.password",
+      (_np_db.get("password"), _np_db.get("user"), "MYSQL_PASSWORD: \"app_pass\"" in _np_cmp, "MYSQL_USER: \"app_user\"" in _np_cmp),
+      ("app_pass", "app_user", True, True))
+pte.save_runtime(_np_out, _np_root)
+check("REQ-523a: runtime.json 파일의 container_db.password 도 같은 값",
+      _json4b.loads((_np_root / ".bbtg/artifacts/test-env/runtime.json").read_text(encoding="utf-8"))["container_db"]["password"], "app_pass")
+
+# REQ-526c: Boot 출력 불변 (golden 하네스가 전체를 비교한다 — 여기서는 2차 레시피의 scheduled-inject 유지만)
+_sb_out = pte.TestEnvDetector(_REPO / "tests" / "springboot-scheduled").analyze()
+check("REQ-526c: Boot outputs unchanged (springboot-scheduled: runtime 없음, scheduled-inject 유지, 비 Boot 레시피 없음)",
+      ("runtime" in _sb_out, (_sb_out.get("scheduled") or {}).get("compose_services"), "compose_scheduled_plain" in (_sb_out.get("recipes") or {})),
+      (False, ["scheduled", "scheduled-inject"], False))
+check("REQ-526a: spring-batch-plain(F2 만) 은 services·wiremock_aliases 키를 새로 만들지 않는다(4a 골든)",
+      ("services" in (_pout.get("runtime") or {}), "wiremock_aliases" in (_pout.get("runtime") or {}), "compose_scheduled_plain" in (_pout.get("recipes") or {})),
+      (False, False, False))
+
+# F2(종료형) + 상주형(F3) 이 한 비 Boot 앱에 같이 있으면 batch·scheduled 둘 다
+_mix_root = _copy_fixture("spring-batch-plain")
+(_mix_root / "src/main/java/com/example/plain/config/TickQuartzConfig.java").write_text(
+    "package com.example.plain.config;\n\nimport org.springframework.context.annotation.Bean;\nimport org.springframework.context.annotation.Configuration;\n"
+    "import org.springframework.scheduling.quartz.SchedulerFactoryBean;\n\n@Configuration\npublic class TickQuartzConfig {\n"
+    "    @Bean\n    public SchedulerFactoryBean tickScheduler() {\n        return new SchedulerFactoryBean();\n    }\n}\n", encoding="utf-8")
+_mix_out = pte.TestEnvDetector(_mix_root).analyze()
+_mix_rec = _mix_out.get("recipes") or {}
+check("REQ-526a: F2+F8 app renders batch and scheduled (F2+F3 — 한 앱의 runtime 은 하나라 F2(spring)+F8(plain) 은 공존 불가)",
+      ((_mix_out.get("runtime") or {}).get("services"), _svc_block(_mix_rec.get("compose_batch_plain") or "", "batch") is not None,
+       _svc_block(_mix_rec.get("compose_scheduled_plain") or "", "scheduled") is not None,
+       _mix_rec.get("compose_batch_plain") == _mix_rec.get("compose_scheduled_plain"),
+       [s for s in _mix_out["docker_compose"]["services"] if s in ("batch", "scheduled", "scheduled-inject")]),
+      (["batch", "scheduled"], True, True, True, ["batch", "scheduled"]))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

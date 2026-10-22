@@ -34,7 +34,7 @@ from common_lib.build_meta import (
     detect_maven_project_version as _detect_maven_project_version,
     detect_gradle_project_version as _detect_gradle_project_version,
 )
-from common_lib import config_sources, forms  # noqa: E402
+from common_lib import config_sources, forms, quartz_props  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
 from common_lib.runtime_adapters.base import RUNTIME_JSON, ClasspathError, scan_project  # noqa: E402
 from common_lib.startup_probe import find_app_jar  # noqa: E402
@@ -50,6 +50,21 @@ def container_url(url: str) -> str:
     if not m:
         return url or ""
     return "%s%s%s" % (m.group(1), "db:5432" if m.group(2) == "postgresql" else "db:3306", m.group(3))
+
+
+_STANDARD_JDBC = re.compile(r"jdbc:\w+://[A-Za-z0-9._-]+(?::\d+)?/")
+DEFAULT_DB_USER, DEFAULT_DB_PASSWORD = "app_user", "app_pass"     # compose 머리·runtime.json container_db 가 같은 기본값을 쓴다 (4a 후속 8)
+
+
+def is_standard_jdbc_url(url: str) -> bool:
+    """`jdbc:<db>://host[:port]/` 꼴인가 (4a 후속 7). 다중 호스트·하위 프로토콜(loadbalance·replication)·IPv6·DB 이름 없음은 아니다 —
+    container_url 이 host:port 를 compose db 로 바꿀 수 없어 원래 DB 로 나갈 수 있다."""
+    return bool(_STANDARD_JDBC.match(url or ""))
+
+
+def _redact_jdbc(url: str) -> str:
+    """사유 문구용 — 쿼리(password=…)와 userinfo 를 뺀다."""
+    return re.sub(r"//[^/@]*@", "//***@", (url or "").split("?")[0].split(";")[0])
 
 
 DB_MATRIX = {
@@ -509,6 +524,18 @@ def write_sched_ddl(env: dict, root: Path, out_dir: Path, quartz_version=None) -
     return {"written": written, "warnings": warnings}
 
 
+def write_nonboot_ddl(result: dict, root: Path) -> dict:
+    """비 Boot 상주형 + JDBC Quartz 이면 docker/init-db/03-quartz-<db>.sql 을 쓴다 (spec §6.2 — ddl_files 에 등록한 파일을 실제로 만든다).
+    Boot 는 지금처럼 --write-ddl 로만 쓴다(REQ-526c)."""
+    rt = result.get("runtime") or {}
+    quartz = result.get("quartz") or {}
+    if (not rt or rt.get("unsupported") or "scheduled" not in (rt.get("services") or [])
+            or not (quartz.get("present") and quartz.get("job_store_type") == "jdbc")):
+        return {"written": [], "warnings": []}
+    env = {"database": result.get("database") or {}, "quartz": quartz, "scheduled": result.get("scheduled") or {}}
+    return write_sched_ddl(env, Path(root), Path(root) / "docker" / "init-db")
+
+
 def db_per_test_section(supported, reason, ddl_strategy, ddl_files) -> dict:
     return {"supported": supported, "reason": reason,
             "create_sql": "CREATE DATABASE `{name}`",
@@ -665,6 +692,7 @@ class TestEnvDetector:
         self.pom_content = ""  # root pom only (no parent)
         self.variables = {}
         self.props_flat = {}  # application.yml/.properties → flat keys
+        self._nonboot_cache = None
 
     def _read_safe(self, path: Path) -> str:
         try:
@@ -1085,14 +1113,64 @@ class TestEnvDetector:
                 "output_volume": "./batch-output:/batch-output", "jacoco_output_pattern": "batch-*.exec",
                 "isolation_level_for_create": matrix["isolation"] if matrix else None, "warnings": warnings}
 
+    def nonboot(self):
+        """(project, classify 결과, 게이트 통과 runtime|None). 게이트(spec §6.2 일반화): runtime ∈ {spring, plain} 이고
+        그 런타임 형태의 신호가 소스에 하나라도 있음(forms.nonboot_signals_present). Boot·미정이면 None — Boot 산출은 바뀌지 않는다(REQ-526c)."""
+        if self._nonboot_cache is None:
+            if self.build_system == "unknown":            # __init__ 기본값 — load() 전에 직접 불려도 실제 빌드 판정을 쓴다. 바깥에서 정한 값은 유지
+                self.load()
+            project = scan_project(self.root)
+            rt = runtime_registry.classify(project)
+            ok = rt["runtime"] in forms.NONBOOT_RUNTIMES and forms.nonboot_signals_present(self.root, rt["runtime"])
+            self._nonboot_cache = (project, rt, rt["runtime"] if ok else None)
+        return self._nonboot_cache
+
+    def nonboot_resident(self) -> bool:
+        """게이트를 통과한 비 Boot 앱에 상주형 형태(F3·F5·F8) 신호가 있는가 → scheduled 서비스."""
+        runtime = self.nonboot()[2]
+        return runtime is not None and forms.nonboot_signals_present(self.root, runtime, lifecycle="resident")
+
+    def nonboot_quartz(self, runtime: str) -> dict:
+        """비 Boot Quartz 설정의 job store 판정 (spec §6.2 Quartz DDL, §5.1·§5.2). 정적 근사:
+        - src/main/resources 의 org.quartz.* 키를 가진 .properties 마다 quartz_props.read (job store 클래스·tablePrefix·dataSource).
+        - spring: 스케줄러 팩토리 빈(F3 factory_beans[0])에 dataSource 를 넘기면(Java `.setDataSource(`·XML dataSource property) jdbc
+          (Spring putIfAbsent — 원장 판정 2026-10-22). 그 경우 configLocation 꼴 파일의 명시 tablePrefix 를 쓴다.
+        코드에서 Properties 를 직접 만드는 설정은 보지 않는다(inspect-batch 탐지기가 진입점별로 판정한다)."""
+        res = self.root / "src" / "main" / "resources"
+        cfgs = []
+        for path in (sorted(res.rglob("*.properties")) if res.is_dir() else []):
+            props = config_sources.read_properties(path)
+            if not any(k.startswith("org.quartz.") for k in props):
+                continue
+            cfg = quartz_props.read(path)
+            cfg["explicit_prefix"] = quartz_props.TABLE_PREFIX in props
+            cfgs.append(cfg)
+        jdbc = [c for c in cfgs if c["job_store"] == "jdbc"]
+        spring_ds = False
+        if runtime == "spring":
+            factory = re.compile(forms.token_regex(forms.signal("F3", "factory_beans")[0]))
+            from common_lib.dbjob_adapters.base import mask_java
+            for text in self._java_sources().values():
+                body = mask_java(text, strings=False)
+                if factory.search(body) and re.search(r"\.\s*setDataSource\s*\(", body):
+                    spring_ds = True
+            for path in (sorted(res.rglob("*.xml")) if res.is_dir() else []):
+                text = re.sub(r"<!--.*?-->", " ", self._read_safe(path), flags=re.S)
+                if factory.search(text) and re.search(r"<property\s+name\s*=\s*\"dataSource\"", text):
+                    spring_ds = True
+        prefixes = {c["table_prefix"] for c in jdbc}
+        if spring_ds:
+            prefixes |= {c["table_prefix"] for c in cfgs if c["explicit_prefix"]}
+        return {"job_store": "jdbc" if (jdbc or spring_ds) else "memory",
+                "table_prefixes": sorted(prefixes) or [quartz_props.DEFAULT_TABLE_PREFIX],
+                "clustered": any(c["clustered"] for c in jdbc),
+                "datasource": next((c["datasource"] for c in jdbc if c["datasource"]), None)}
+
     def detect_runtime(self, db: dict):
-        """비 Boot 앱의 runtime 섹션 (spec §7.1·§7.3). Boot·미정이면 None (Boot 산출물은 바뀌지 않는다, REQ-526c).
+        """비 Boot 앱의 runtime 섹션 (spec §7.1·§7.3, 4b §6.2). 게이트 밖(Boot·미정·형태 신호 없음)이면 None (REQ-526c).
         resolve_classpath=False 는 빌드 전 정적 예측, True 는 실제 jar 판정 + copy-dependencies (실패 시 ClasspathError)."""
-        if self.build_system == "unknown":            # __init__ 기본값 — load() 전에 직접 불려도 실제 빌드 판정을 쓴다. 바깥에서 정한 값은 유지
-            self.load()
-        project = scan_project(self.root)
-        rt = runtime_registry.classify(project)
-        if rt["runtime"] in (None, "boot"):
+        project, rt, runtime = self.nonboot()
+        if runtime is None:
             return None
         adapter = runtime_registry.by_id(rt["adapter"])()
         roles = {}
@@ -1101,10 +1179,15 @@ class TestEnvDetector:
                 role = config_sources.role_of(key)
                 if role in ("db_url", "db_user", "db_password") and role not in roles and value:
                     roles[role] = value
-        m = re.match(r"jdbc:(\w+):", roles.get("db_url") or db.get("url") or "")
+        qds = (self.nonboot_quartz(runtime).get("datasource") or {}) if self._has("org.quartz-scheduler") else {}
+        url = db.get("url") or roles.get("db_url") or qds.get("url") or ""
+        m = re.match(r"jdbc:(\w+):", url)
         dialect = db.get("type") or (m.group(1) if m else "mysql")
         section = {"runtime": rt["runtime"], "adapter": rt["adapter"], "build": self.build_system, "db_type": dialect}
         unsupported = forms.scope_reasons(self.build_system, dialect)   # G-I1·G-I2 — 범위·문구 정본은 forms
+        if url and not is_standard_jdbc_url(url):
+            unsupported.append(forms.check_reason("dialect_unsupported: non-standard JDBC URL %s (supported form: jdbc:<db>://host[:port]/<db>)"
+                                                  % _redact_jdbc(url)))
         if unsupported:
             section["unsupported"] = unsupported           # 레시피·classpath 판정(mvn 실행)을 하지 않는다
             return section
@@ -1113,9 +1196,9 @@ class TestEnvDetector:
             kw["runner"] = self.cp_runner
         cp = adapter.classpath_strategy(project, find_app_jar(self.root), **kw)
         section.update(cp.to_json())
-        section.update({"container_db": {"url": container_url(db.get("url") or roles.get("db_url") or ""),
-                                         "user": db.get("username") or roles.get("db_user"),
-                                         "password": db.get("password") or roles.get("db_password")},
+        section.update({"container_db": {"url": container_url(url),
+                                         "user": db.get("username") or roles.get("db_user") or qds.get("user") or DEFAULT_DB_USER,
+                                         "password": db.get("password") or roles.get("db_password") or qds.get("password") or DEFAULT_DB_PASSWORD},
                         "wiremock_url": "http://wiremock:8080", "entrypoint": adapter.compose_entrypoint(cp)})
         return section
 
@@ -1153,9 +1236,15 @@ class TestEnvDetector:
         all_src = "\n".join(sources.values())
         separate = "@QuartzDataSource" in all_src or any(
             "SchedulerFactoryBeanCustomizer" in s and "setDataSource" in s for s in sources.values())
+        db_type = (self.detect_database().get("type") or "mysql")
+        runtime = self.nonboot()[2]
+        if runtime is not None:                       # 비 Boot: spring.quartz.* 는 없다 — quartz.properties·스케줄러 팩토리 빈 설정을 본다 (spec §6.2)
+            nb = self.nonboot_quartz(runtime)
+            return {"present": True, "job_store_type": nb["job_store"], "table_prefix": nb["table_prefixes"][0],
+                    "clustered": nb["clustered"], "datasource": "primary", "ddl_resource": _quartz_ddl_resource(db_type),
+                    **({"table_prefixes": nb["table_prefixes"]} if len(nb["table_prefixes"]) > 1 else {})}
         prefix = "spring.quartz.properties.org.quartz.jobStore."
         job_store = (self._config_get("spring.quartz.job-store-type") or "memory").lower()
-        db_type = (self.detect_database().get("type") or "mysql")
         return {"present": True, "job_store_type": job_store,
                 "table_prefix": self._config_get(prefix + "tablePrefix") or "QRTZ_",
                 "clustered": (self._config_get(prefix + "isClustered") or "false").lower() == "true",
@@ -1333,7 +1422,8 @@ class TestEnvDetector:
         enabled = any("@EnableScheduling" in s for s in sources.values())
         quartz = self.detect_quartz(sources)
         shedlock = self.detect_shedlock(ds_mod, classes)
-        if not (enabled or rows or quartz["present"] or shedlock["present"]):
+        resident = self.nonboot_resident()
+        if not (enabled or rows or quartz["present"] or shedlock["present"] or resident):
             return None
         datasources = self.detect_datasources(sources)
         db_type = db.get("type")
@@ -1359,7 +1449,22 @@ class TestEnvDetector:
             ddl_files.append("docker/init-db/02-shedlock.sql")
         if jdbc_quartz and not quartz_app_created:
             ddl_files.append("docker/init-db/03-quartz-%s.sql" % (db_type or "mysql"))
+        if len(quartz.get("table_prefixes") or []) > 1:
+            warnings.append("비 Boot Quartz tablePrefix 가 여럿(%s) — 03-quartz DDL 은 %s 로만 만든다. 나머지는 사용자가 추가하세요"
+                            % (", ".join(quartz["table_prefixes"]), quartz["table_prefix"]))
         boot_version = ds_mod._boot_version(self.build_content) if ds_mod is not None else "unknown"
+        if self.nonboot()[2] is not None:
+            # 비 Boot(spec §6.2): scheduled 서비스는 analyze 가 runtime 섹션과 함께 recipes.compose_scheduled_plain 으로 렌더링한다.
+            # scheduled-inject(PropertiesLauncher)·Boot 레시피는 만들지 않는다 — 상주형이 없으면 scheduled 서비스도 없다.
+            scheduled = {"service": "scheduled" if resident else None, "inject_service": None, "launcher_class": None,
+                         "boot_version": boot_version, "loader_path": None,
+                         "compose_services": ["scheduled"] if resident else [], "warnings": list(warnings)}
+            return {
+                "scheduling": {"enabled": enabled, "entry_points": len(rows)},
+                "quartz": quartz, "shedlock": shedlock, "datasources": datasources,
+                "isolation": {"db_per_test": db_per_test_section(supported, reason, ddl_strategy, ddl_files)},
+                "scheduled": scheduled, "recipes": {},
+            }
         scheduled = {"service": "scheduled", "inject_service": "scheduled-inject",
                      "launcher_class": scheduled_launcher_class(boot_version), "boot_version": boot_version,
                      "loader_path": LOADER_PATH, "compose_services": ["scheduled", "scheduled-inject"],
@@ -1485,9 +1590,14 @@ class TestEnvDetector:
             result = {**{k: result[k] for k in keys[:cut]}, **sched, **{k: result[k] for k in keys[cut:]}}
             services = result["docker_compose"]["services"]
             services.extend(sched["scheduled"]["compose_services"])
-            result["docker_compose"]["note"] += (
-                " 스케줄 진입점이 있으므로 recipes.compose_scheduled 의 scheduled/scheduled-inject 서비스"
-                "(profiles: [scheduled], 장기 실행·restart no)와 db --default-time-zone=+00:00 을 반영한다.")
+            if sched["scheduled"]["inject_service"]:
+                result["docker_compose"]["note"] += (
+                    " 스케줄 진입점이 있으므로 recipes.compose_scheduled 의 scheduled/scheduled-inject 서비스"
+                    "(profiles: [scheduled], 장기 실행·restart no)와 db --default-time-zone=+00:00 을 반영한다.")
+            elif sched["scheduled"]["compose_services"]:
+                result["docker_compose"]["note"] += (
+                    " 비 Boot 상주형 진입점이 있으므로 recipes.compose_scheduled_plain 의 scheduled 서비스"
+                    "(profiles: [scheduled], bbtg-sandbox 만, restart no)를 반영한다. scheduled-inject 는 없다.")
             if recipes:
                 result["recipes"] = recipes
         if listener is not None and listener_recipe["recipes"]:
@@ -1501,17 +1611,31 @@ class TestEnvDetector:
                 result.setdefault("recipes", {}).update(dbjob_recipe["recipes"])
             if dbjob_isolation is not None:
                 result["isolation"] = dbjob_isolation
-        runtime = self.detect_runtime(db) if (result.get("batch") or {}).get("present") else None   # F2(배치가 있는 비 Boot 앱)에만
+        runtime = self.detect_runtime(db)          # 게이트: forms.nonboot_signals_present (spec §6.2) — Boot 는 None
+        batch_present = bool((result.get("batch") or {}).get("present"))
         if runtime is not None:          # 비 Boot 앱에만 새 키 — Boot 산출물은 바이트 단위로 불변 (REQ-526c)
             result["runtime"] = runtime
-            result["batch"].setdefault("schema_init", {})["provision_required"] = True   # 비 Boot 는 메타 스키마 자동 초기화가 없다 (spec §6.2)
-        if runtime is not None and not runtime.get("unsupported"):     # 범위 밖이면 비 Boot 레시피를 만들지 않는다 (G-I1·G-I2)
+            if batch_present:
+                result["batch"].setdefault("schema_init", {})["provision_required"] = True   # 비 Boot 는 메타 스키마 자동 초기화가 없다 (spec §6.2)
+        resident = runtime is not None and self.nonboot_resident()
+        services = (["batch"] if runtime is not None and batch_present else []) + (["scheduled"] if resident else [])
+        aliases = []
+        if resident:
+            # 4b 상주형만 새 키 — F2 만 있는 4a 앱의 runtime 은 바꾸지 않는다(4a 골든). 없으면 소비자는 ["batch"] 로 본다.
+            hosts = config_sources.external_hosts(config_sources.scan(self.nonboot()[0]))
+            aliases = config_sources.wiremock_aliases(hosts)
+            runtime["services"] = services
+            runtime["wiremock_aliases"] = aliases
+        if runtime is not None and not runtime.get("unsupported") and services:     # 범위 밖이면 비 Boot 레시피를 만들지 않는다 (G-I1·G-I2·후속 7)
             name = re.search(r"jdbc:\w+://[^/]+/(\w+)", runtime["container_db"]["url"] or "")
             head = _compose_head(db.get("type") or "mysql", "", name.group(1) if name else "appdb",
-                                 runtime["container_db"]["user"] or "app_user", runtime["container_db"]["password"] or "app_pass")
-            result.setdefault("recipes", {}).update({
-                "compose_batch_plain": render_plain.render_compose(head, runtime["entrypoint"]),
-                "dockerfile_batch_plain": render_plain.render_dockerfile(runtime, result["project"]["artifact_file"])})
+                                 runtime["container_db"]["user"], runtime["container_db"]["password"])
+            compose = render_plain.render_compose(head, runtime["entrypoint"], services=tuple(services), aliases=aliases)
+            dockerfile = render_plain.render_dockerfile(runtime, result["project"]["artifact_file"])
+            recipes = result.setdefault("recipes", {})
+            for svc in services:
+                recipes["compose_%s_plain" % svc] = compose
+                recipes["dockerfile_%s_plain" % svc] = dockerfile
         return result
 
     def _merge_dbjob_isolation(self, db, sched, dbjob, dbjob_recipe):
@@ -1612,6 +1736,11 @@ if __name__ == "__main__":
     print(json.dumps(result, indent=2, ensure_ascii=False))
     save_artifact(result, root)
     save_runtime(result, root)
+    _nb_ddl = write_nonboot_ddl(result, root)
+    for _p in _nb_ddl["written"]:
+        print("[ddl written] %s" % _p)
+    for _w in _nb_ddl["warnings"]:
+        print("[ddl warning] %s" % _w, file=sys.stderr)
     if args.resolve_classpath and (result.get("runtime") or {}).get("unsupported"):
         print("ERROR: %s" % "; ".join(result["runtime"]["unsupported"]), file=sys.stderr)
         sys.exit(2)
