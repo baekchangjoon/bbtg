@@ -18,6 +18,7 @@ from common_lib.coverage_tools import (  # noqa: E402
     tail_lines, kill_process_group, drain_after_kill, run_test_process, build_batch_sys_props, leak_check,
     install_signal_cleanup, write_run_record, summarize_runs, merge_exec, run_step, validate_jvm_props, register_secrets, secret_literals, SECRET_KEY_RX)
 from common_lib import config_sources, forms  # noqa: E402
+from common_lib.entry_point import EntryPoint  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, artifact_sha256  # noqa: E402
 from common_lib.shared_sut import compose_config  # noqa: E402
 
@@ -70,8 +71,9 @@ def is_nonboot(project_dir: Path) -> bool:
 
 
 def _test_class_name(m: dict, suffix: str = "BatchBlackBoxTest") -> str:
-    """batch-map 의 생성 테스트 클래스 이름 — pascal_name 기반(4b §13 N3), 없으면 이름 첫 글자만 대문자로(4a 규칙)."""
-    stem = m.get("pascal_name") or (m["name"][:1].upper() + m["name"][1:])
+    """batch-map 의 생성 테스트 클래스 이름 — pascal_name 기반(4b §13 N3). 없으면 생성기 EntryPoint.pascal_name() 과 같은 파생
+    (영숫자 아닌 문자로 나눈 조각마다 첫 글자 대문자) — 규칙의 정본은 common_lib.entry_point."""
+    stem = EntryPoint(kind=m.get("kind") or "", name=m["name"], source_file="", extra={"pascal_name": m.get("pascal_name")}).pascal_name()
     return stem + suffix
 
 

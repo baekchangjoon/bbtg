@@ -37,7 +37,7 @@ from common_lib.run_resources import (  # noqa: E402,F401 — 3a Task 9 에서 �
     javac_major, OverrideBuildError, OVERRIDE_SOURCES, OVERRIDE_TEMPLATES, MIN_RELEASE, _SCHEMA_NAME_RX, _CONNECT_ERR_RX, _mysql,
     filter_run_names, rabbitmqctl)
 from common_lib import config_sources, forms, shared_sut  # noqa: E402
-from common_lib.coverage_tools import secret_literals, register_secrets  # noqa: E402
+from common_lib.coverage_tools import secret_literals, register_secrets, jar_content_digest  # noqa: E402
 from common_lib.runtime_adapters.base import RUNTIME_JSON  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_build  # noqa: E402 — 4b bbtg agent 빌드 (spec §4.5)
@@ -63,6 +63,7 @@ BUILD_SERVICES = ("scheduled", "scheduled-inject")       # compose build 후보 
 NONBOOT_VIAS = ("jvm_sysprop", "env", "overlay_file")     # ScheduledLauncher(비 Boot)가 적용하는 수단 (spec §8.1)
 TEST_FILLED_ROLES = ("schedule", "cohabitant_schedule")  # 값은 생성 테스트가 extraArgs 로 준다 — 실행기가 채우는 role 이 아니다 (spec §8.1)
 ENV_SECRET_VALUES = "BBTG_SCHED_SECRET_VALUES"           # 비밀 리터럴은 argv 가 아니라 env 로만 (spec §8.1, 4a E-20)
+ENV_DB_PASSWORD = "BBTG_SCHED_DB_PASSWORD"               # 비 Boot 앱 사용자 비밀번호 폴백(runtime.json container_db.password) — env 로만, TestSchema 가 읽는다
 
 LAUNCH_TAIL_LINES = 200
 BOOT_LAUNCHERS = ("org.springframework.boot.loader.launch.JarLauncher", "org.springframework.boot.loader.launch.PropertiesLauncher",
@@ -223,6 +224,21 @@ def agent_precheck(project_dir: Path, cdir: Path) -> list:
     return [msg] if msg else []
 
 
+def stale_jar_error(project: Path, runtime: dict, require_jar: bool = True) -> str:
+    """runtime.json jar_digest(prepare-test-env 가 기록한 jar 내용 다이제스트)와 지금 jar 의 다이제스트가 다르면 사유, 같으면 ''.
+    require_jar=False 면 jar 가 아직 없을 때(패키징 전) 통과시킨다. jar_digest 가 없으면 항상 사유(fail closed)."""
+    want = runtime.get("jar_digest")
+    if not want:
+        return "runtime.json 에 jar_digest 가 없습니다 — mvn package 뒤 prepare-test-env --resolve-classpath 를 다시 실행하세요"
+    jar = project / runtime["jar"] if runtime.get("jar") else None
+    current = jar_content_digest(jar) if jar is not None else None
+    if current is None and not require_jar:
+        return ""
+    if current != want:
+        return "stale jar: %s 의 내용이 runtime.json jar_digest 와 다릅니다 — re-run prepare-test-env (--resolve-classpath)" % (runtime.get("jar") or "jar")
+    return ""
+
+
 def nonboot_precheck(project: Path, compose: Path, maps: list, classes: str, build: str = None, docker_cmd=("docker",)) -> list:
     """비 Boot 상주형 실행 사전 검사 (spec §10) → 오류 목록(비면 통과, 하나라도 있으면 exit 3).
     runtime.json(unsupported 없음·services 에 scheduled), forms-probe 의 jar 다이제스트, scheduled 가 internal bbtg-sandbox 에만(모델 + YAML 원문),
@@ -234,6 +250,10 @@ def nonboot_precheck(project: Path, compose: Path, maps: list, classes: str, bui
     elif "scheduled" not in (runtime.get("services") or ["batch"]):
         errs.append("runtime.json services=%s 에 scheduled 가 없습니다 — 상주형 진입점이 있는 앱이면 prepare-test-env 를 다시 실행하세요"
                     % (runtime.get("services") or ["batch"]))
+    if runtime and not runtime.get("unsupported"):
+        stale = stale_jar_error(project, runtime, require_jar=False)       # 패키징 전이면 jar 가 아직 없을 수 있다 — 패키징 뒤 다시 본다
+        if stale:
+            errs.append(stale)
     errs += rbj.forms_precheck(project, compose, build or detect_build_system(project), docker_cmd=docker_cmd,
                                service="scheduled", profile="scheduled", map_filter=rbj.resident_nonboot)
     errs += agent_precheck(project, compose.parent)
@@ -251,18 +271,23 @@ def build_services(compose_path: Path, docker_cmd=("docker",)) -> list:
     return [s for s in BUILD_SERVICES if s in services]
 
 
-def forms_run_config(project_dir: Path, cdir: Path, nonboot: bool, db_password: str = "") -> tuple:
+def forms_run_config(project_dir: Path, cdir: Path, nonboot: bool, db_password: str = "", env_db_password: str = "", admin_password: str = "") -> tuple:
     """테스트 JVM 의 4b sys props 와 env → (props, env). agent·설정·overlay 디렉터리와 runtime.json·프로젝트 경로는 항상(Boot F7 도 agent 를 쓴다),
-    비 Boot 이면 표식 -Dtest.scheduled.forms=required 와 env BBTG_SCHED_SECRET_VALUES(비밀 리터럴이 없어도 "[]" — 표식이 있으면 env 가 반드시 있어야 한다)."""
+    비 Boot 이면 표식 -Dtest.scheduled.forms=required 와 env BBTG_SCHED_SECRET_VALUES(비밀 리터럴이 없어도 "[]" — 표식이 있으면 env 가 반드시 있어야 한다).
+    env_db_password(runtime.json container_db.password 폴백)는 argv 가 아니라 env BBTG_SCHED_DB_PASSWORD 로만 — TestSchema 가 test.db.password 가 없을 때 읽는다.
+    마스킹 리터럴에는 container_db·앱·admin 비밀번호를 모두 넣는다."""
     props = ["-Dtest.scheduled.agent-dir=%s" % (cdir / AGENT_DIR), "-Dtest.scheduled.agent-cfg-dir=%s" % (cdir / AGENT_CFG_DIR),
              "-Dtest.scheduled.overlay-dir=%s" % (cdir / OVERLAY_DIR), "-Dtest.scheduled.runtime-json=%s" % (project_dir / RUNTIME_JSON),
              "-Dtest.scheduled.project-dir=%s" % project_dir]
     if not nonboot:
         return props, {}
     cdb = rbj.load_runtime(project_dir).get("container_db") or {}
-    secrets_ = secret_literals([cdb.get("password"), db_password])
+    secrets_ = secret_literals([cdb.get("password"), db_password, env_db_password, admin_password])
     register_secrets((), secrets_)                       # 이 프로세스의 출력 마스킹에도 (값 리터럴, 4자 이상)
-    return props + ["-Dtest.scheduled.forms=required"], {ENV_SECRET_VALUES: json.dumps(secrets_, ensure_ascii=False, separators=(",", ":"))}
+    env = {ENV_SECRET_VALUES: json.dumps(secrets_, ensure_ascii=False, separators=(",", ":"))}
+    if env_db_password:
+        env[ENV_DB_PASSWORD] = env_db_password
+    return props + ["-Dtest.scheduled.forms=required"], env
 
 
 def forms_leftovers(cdir: Path, run_id: str) -> list:
@@ -584,14 +609,18 @@ def main():
             _fail("--db-url 에서 DB 이름을 읽을 수 없습니다 (jdbc:mysql://host:port/<db>, 받은 값 %s) — db_per_test 스키마 이름의 기준입니다" % a.db_url)
     # 앱 사용자(-Dtest.db.user): TestSchema 가 스키마별 GRANT 대상으로 쓴다 — 미지정이면 compose scheduled 의 SPRING_DATASOURCE_USERNAME/PASSWORD
     sched_env = _service_env(cfg, "scheduled")
-    # 비 Boot compose 에는 SPRING_DATASOURCE_* 가 없다 — 사용자·URL 은 runtime.json container_db. 비밀번호는 argv(-Dtest.db.password)로 끌어오지 않는다
-    # (spec §8.1: 비밀은 env 로만) — 필요하면 --db-password 로 명시한다
+    # 비 Boot compose 에는 SPRING_DATASOURCE_* 가 없다 — 사용자·URL·비밀번호는 runtime.json container_db. 비밀번호 폴백은 argv(-Dtest.db.password)가
+    # 아니라 env BBTG_SCHED_DB_PASSWORD 로만 넘긴다 (spec §8.1: 비밀은 env 로만). --db-password 를 명시하면 2차와 같이 -Dtest.db.password 다
     nb_db = (rbj.load_runtime(project_dir).get("container_db") or {}) if nonboot else {}
     db_user = a.db_user or _literal(sched_env.get("SPRING_DATASOURCE_USERNAME")) or _literal(nb_db.get("user"))
     db_password = a.db_password or _literal(sched_env.get("SPRING_DATASOURCE_PASSWORD"))
+    env_db_password = _literal(nb_db.get("password")) if nonboot and not db_password else ""
     if isolation == "db-per-test" and not db_user:
         _fail("db_per_test 실행에 앱 DB 사용자가 필요합니다 — --db-user 를 주거나 compose scheduled 서비스에 SPRING_DATASOURCE_USERNAME(리터럴)을 두세요 "
               "(스키마별 GRANT 대상)")
+    if nonboot and isolation == "db-per-test" and not (db_password or env_db_password):
+        _fail("비 Boot db_per_test 실행에 앱 DB 비밀번호가 필요합니다 — --db-password 를 주거나 prepare-test-env 로 runtime.json container_db.password 를 채우세요 "
+              "(비 Boot compose 에는 SPRING_DATASOURCE_PASSWORD 가 없습니다. TestSchema 가 앱 사용자로 테스트 스키마에 접속합니다)")
     if not nonboot and not startup.get("injection_ok") and need_inject:
         print("⚠️  scheduled-startup.json injection_ok=false — 주입 경로 테스트는 실패합니다 (%s)" % redact_text(str(startup.get("error"))))
     admin_password = a.db_admin_password or _literal(_service_env(cfg, "db").get("MYSQL_ROOT_PASSWORD"))
@@ -628,7 +657,7 @@ def main():
                                     project_dir / ".bbtg/artifacts/batch-map", quartz_on_classpath(test_env, project_dir), schema_base or "",
                                     ddl_files, iso.get("ddl_strategy") or "files", registry, container_url, dialect or "mysql", extras) \
         + broker_sys_props(cfg, extras) + tag_props(a.include_tags, build)
-    fprops, fenv = forms_run_config(project_dir, cdir, nonboot, db_password)        # 4b: agent·overlay 디렉터리, 비 Boot 표식 + 비밀은 env 로만 (spec §10)
+    fprops, fenv = forms_run_config(project_dir, cdir, nonboot, db_password, env_db_password, admin_password)   # 4b: agent·overlay 디렉터리, 비 Boot 표식 + 비밀은 env 로만 (spec §10)
     props += fprops
     cmd = build_test_command(project_dir, invocation, a.test_classes, props)
     if a.dry_run:
@@ -664,6 +693,10 @@ def main():
         pk = package_command(build)
         print("  패키징: %s" % " ".join(pk))
         run_step(pk, project_dir, "패키징", env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
+    if nonboot:                                                   # 실제로 이미지에 들어갈 jar(패키징 뒤)가 prepare-test-env 가 본 jar 인지 compose build 전에 다시 확인
+        stale = stale_jar_error(project_dir, rbj.load_runtime(project_dir))
+        if stale:
+            _fail(stale)
     run_step(base + ["build"] + services_to_build, project_dir, "%s 이미지 빌드" % "/".join(services_to_build))   # compose 모델에 있는 서비스만 (spec §10)
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
     rc, out, err, timed_out, leaked_on_timeout = run_test_process(cmd, project_dir, a.test_timeout, run_id, graceful=True, env=fenv or None)  # 비밀은 env 로 (E-20)

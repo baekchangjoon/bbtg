@@ -37,6 +37,7 @@ from common_lib.build_meta import (
 from common_lib import config_sources, forms, quartz_props  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
 from common_lib.runtime_adapters.base import RUNTIME_JSON, ClasspathError, scan_project  # noqa: E402
+from common_lib.coverage_tools import jar_content_digest  # noqa: E402
 from common_lib.startup_probe import find_app_jar  # noqa: E402
 import importlib.util as _ilu  # noqa: E402
 _rp_spec = _ilu.spec_from_file_location("pte_render_plain", Path(__file__).resolve().parent / "render_plain.py")
@@ -1738,7 +1739,12 @@ def save_runtime(result: dict, project_root: Path):
         path.unlink(missing_ok=True)       # 앱이 Boot 로 바뀌었거나 배치가 없어졌으면 이전 비 Boot runtime.json 이 이후 실행을 이끌지 않게 한다
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(result["runtime"], indent=2, ensure_ascii=False), encoding="utf-8")
+    data = dict(result["runtime"])                   # 분석 결과(골든 비교 대상)는 바꾸지 않고 파일에만 더한다
+    jar = data.get("jar")
+    digest = jar_content_digest(project_root / jar) if jar else None
+    if digest:                                       # 4b: run-scheduled-job 비 Boot 사전 검사가 지금 jar 와 비교한다(stale jar 거부, spec §10)
+        data["jar_digest"] = digest
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     print("[Runtime saved] %s" % path)
 
 

@@ -742,6 +742,20 @@ pte.save_runtime({"project": {"name": "x"}}, _stale_root)
 check("REQ-526b: runtime 섹션이 없는 분석은 이전 runtime.json 을 지운다", _stale_path.exists(), False)
 pte.save_runtime({"runtime": {"runtime": "spring"}}, _stale_root)
 check("REQ-526b: runtime 섹션이 있으면 runtime.json 을 쓴다", _stale_path.is_file(), True)
+# 4b Task 13 fix(Ruling Minor 5): runtime.json 에 jar 내용 다이제스트 — run-scheduled-job 이 stale jar 를 거부한다. jar 가 없으면 키 없음, 분석 결과(골든 대상)는 불변
+import zipfile as _zf13  # noqa: E402
+(_stale_root / "target").mkdir()
+with _zf13.ZipFile(_stale_root / "target" / "app.jar", "w") as _z13:
+    _z13.writestr("a/A.class", b"v1")
+_rt13 = {"runtime": {"runtime": "spring", "jar": "target/app.jar"}}
+pte.save_runtime(_rt13, _stale_root)
+_saved13 = _js.loads(_stale_path.read_text(encoding="utf-8"))
+from common_lib.coverage_tools import jar_content_digest as _jcd13  # noqa: E402
+check("REQ-526b: runtime.json jar_digest = jar_content_digest(jar), 분석 결과 dict 는 바뀌지 않음",
+      (_saved13.get("jar_digest"), _jcd13(_stale_root / "target" / "app.jar") is not None, "jar_digest" in _rt13["runtime"]),
+      (_jcd13(_stale_root / "target" / "app.jar"), True, False))
+pte.save_runtime({"runtime": {"runtime": "spring", "jar": "target/missing.jar"}}, _stale_root)
+check("REQ-526b: jar 가 없으면 runtime.json 에 jar_digest 를 쓰지 않는다", "jar_digest" in _js.loads(_stale_path.read_text(encoding="utf-8")), False)
 check("REQ-526a: __main__ 은 SandboxError·ClasspathError 만 잡는다 (소스 확인)",
       ("except (ClasspathError, render_plain.SandboxError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8"), "except (ClasspathError, ValueError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8")), (True, False))
 

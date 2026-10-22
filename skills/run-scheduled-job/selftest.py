@@ -283,6 +283,9 @@ _reg = _p / ".bbtg/artifacts/batch-runs/R1/schemas.txt"
 check("REQ-133a: SIGINT → exit≠0 + 레지스트리 잔존 2건 DROP IF EXISTS + 컨테이너 정리 호출",
       (_proc.returncode != 0, len(_drops), any("label=bbtg.run=R1" in l for l in _log(_p).splitlines())), (True, 2, True))
 check("REQ-133b: 예약만 된 이름도 DROP IF EXISTS 로 오류 없이 처리 → 레지스트리 잔존 ∅", rsj.read_registry(_reg), set())
+check("REQ-595a: SIGINT 경로 — 이 run 의 agent 설정·overlay 를 지운다 (리뷰 F2)",
+      ((_p / "docker/bbtg-agent-cfg/TR1AAAA0001.properties").exists(), (_p / "docker/bbtg-overlay/TR1AAAA0001").exists(),
+       (_p / "docker/bbtg-agent-cfg").is_dir()), (False, False, True))
 _ll = _log(_p).splitlines()
 _first_ps = next((i for i, l in enumerate(_ll) if "ps -aq --filter label=bbtg.run=R1" in l), -1)
 _first_drop = next((i for i, l in enumerate(_ll) if "DROP DATABASE IF EXISTS" in l), -1)
@@ -290,6 +293,9 @@ check("REQ-133a: 순서 = 컨테이너 정리(라벨 ps) → 레지스트리 DRO
 _p = _proj()
 _r = _cli(_p, TEST_ARGS + ["--test-timeout", "3"], FAKE_TESTS_MODE="hang", FAKE_TESTS_MARKER=str(_p / "m"))
 check("REQ-133: 테스트 타임아웃 → exit 1 + 레지스트리 잔존 DROP", (_r.returncode, len([l for l in _log(_p).splitlines() if "DROP DATABASE IF EXISTS" in l])), (1, 2))
+check("REQ-595a: 타임아웃 경로 — 이 run 의 agent 설정·overlay 를 지운다 (리뷰 F2)",
+      ((_p / "docker/bbtg-agent-cfg/TR1AAAA0001.properties").exists(), (_p / "docker/bbtg-overlay/TR1AAAA0001").exists(),
+       (_p / "docker/bbtg-agent-cfg").is_dir()), (False, False, True))
 _bad = Path(tempfile.mkdtemp()) / "schemas.txt"
 _bad.write_text("+ok_T1\n+bad`; DROP DATABASE x; --\n", encoding="utf-8")
 _d = rsj.drop_registered_schemas([FAKE, "compose", "exec", "-T", "db", "mysql"], _bad, Path("."))
@@ -514,7 +520,7 @@ def _nb_services(nets=("bbtg-sandbox",), internal=True):
             "networks": {"bbtg-sandbox": {"internal": internal}}, "name": "p"}
 
 
-def _nb_proj(model=None, yml=_NB_YML, maps=None, password="app_pass_secret"):
+def _nb_proj(model=None, yml=_NB_YML, maps=None, password="app_pass_secret", runtime_patch=None, digest=True):
     """비 Boot(spring) 상주형 앱 — scheduled-startup.json·override.jar 없음 (REQ-520a)."""
     d = Path(tempfile.mkdtemp(prefix="rsj-nb-")).resolve()
     (d / "docker").mkdir()
@@ -525,13 +531,18 @@ def _nb_proj(model=None, yml=_NB_YML, maps=None, password="app_pass_secret"):
         "runtime": "spring", "adapter": "spring", "build": "maven", "db_type": "mysql", "strategy": "runnable_jar", "jar": "target/app.jar",
         "container_db": {"url": "jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC", "user": "app_user", "password": password},
         "services": ["scheduled"], "wiremock_aliases": []}), encoding="utf-8")
+    fake_jar.shaded_jar(d / "target" / "app.jar")
+    _rt = json.loads((d / ".bbtg/artifacts/test-env/runtime.json").read_text(encoding="utf-8"))
+    if digest:                                                     # prepare-test-env save_runtime 이 기록하는 jar 내용 다이제스트
+        _rt["jar_digest"] = rsj.jar_content_digest(d / "target" / "app.jar")
+    _rt.update(runtime_patch or {})
+    (d / ".bbtg/artifacts/test-env/runtime.json").write_text(json.dumps(_rt), encoding="utf-8")
     for i, m in enumerate(maps if maps is not None else [{}]):
         base = {"kind": "quartz_job", "runtime": "spring", "name": "reportScheduler/reports.daily", "pascal_name": "ReportSchedulerReportsDaily",
                 "overrides": _NB_OVERRIDES, "readiness": {"kind": "log_literal", "value": "scheduler started", "timeout_s": 120, "fire_lead_s": 30},
                 "injection": {"mode": "none"}}
         base.update(m)
         (d / (".bbtg/artifacts/batch-map/m%d.json" % i)).write_text(json.dumps(base), encoding="utf-8")
-    fake_jar.shaded_jar(d / "target" / "app.jar")
     (d / "pom.xml").write_text("<project><properties><java.version>17</java.version></properties></project>\n", encoding="utf-8")
     (d / "compose.json").write_text(json.dumps(model if model is not None else _nb_services()), encoding="utf-8")
     return d
@@ -588,11 +599,52 @@ _seen_env = json.loads(_envf.read_text(encoding="utf-8")) if _envf.exists() else
 check("REQ-524b: forms marker and secret env passed (secret not in argv)",
       ("-Dtest.scheduled.forms=required" in _seen_argv, any("app_pass_secret" in a for a in _seen_argv),
        json.loads(_seen_env.get("BBTG_SCHED_SECRET_VALUES", "null") or "null"), "app_pass_secret" in _r.stdout + _r.stderr),
-      (True, False, ["app_pass_secret"], False))
+      (True, False, ["app_pass_secret", "hunter2"], False))          # admin 비밀번호도 리터럴 마스킹 대상 (리뷰 F6)
+check("REQ-524b: 비 Boot 앱 비밀번호는 runtime.json container_db.password 폴백 — env BBTG_SCHED_DB_PASSWORD 로만, -Dtest.db.password 없음",
+      (_seen_env.get("BBTG_SCHED_DB_PASSWORD"), any(a.startswith("-Dtest.db.password=") for a in _seen_argv)), ("app_pass_secret", False))
 _p = _nb_proj(password="pw")
-_r = _cli(_p, NB_ARGS, FAKE_TESTS_MODE="pass", FAKE_TESTS_ENV=_p / "env.json")
+_r = _cli(_p, [a if a != "hunter2" else "rt" for a in NB_ARGS], FAKE_TESTS_MODE="pass", FAKE_TESTS_ENV=_p / "env.json")
 _seen_env = json.loads((_p / "env.json").read_text(encoding="utf-8")) if (_p / "env.json").exists() else {}
 check("REQ-524b: 비밀 리터럴이 없어도(4자 미만) 표식이 있으면 BBTG_SCHED_SECRET_VALUES 는 항상 전달 ([])", (_r.returncode, _seen_env.get("BBTG_SCHED_SECRET_VALUES")), (0, "[]"))
+_p = _nb_proj()
+_r = _cli(_p, NB_ARGS + ["--db-password", "given_pw_1"], FAKE_TESTS_MODE="pass", FAKE_TESTS_ARGV=_p / "argv.json", FAKE_TESTS_ENV=_p / "env.json")
+_seen_argv = json.loads((_p / "argv.json").read_text(encoding="utf-8")) if (_p / "argv.json").exists() else []
+_seen_env = json.loads((_p / "env.json").read_text(encoding="utf-8")) if (_p / "env.json").exists() else {}
+check("REQ-524b: --db-password 를 명시하면 2차와 같이 -Dtest.db.password, env 폴백 없음",
+      (_r.returncode, "-Dtest.db.password=given_pw_1" in _seen_argv, "BBTG_SCHED_DB_PASSWORD" in _seen_env), (0, True, False))
+_p = _nb_proj(maps=[{"overrides": [o for o in _NB_OVERRIDES if o["role"] != "db_password"]}], password="")
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-524b: 비 Boot db_per_test 인데 앱 DB 비밀번호 없음(--db-password·container_db.password 둘 다) → exit 3",
+      (_r.returncode, "--db-password" in _r.stdout), (3, True))
+_r = _cli(_p, NB_ARGS + ["--dry-run", "--isolation", "lock"])
+check("REQ-524b: lock 모드면 앱 DB 비밀번호 없이도 진행", _r.returncode, 0)
+# 리뷰 F1: scheduled 경로의 runtime.json 규칙 (spec §10 첫 항목·jar 다이제스트·services)
+_p = _nb_proj()
+(_p / ".bbtg/artifacts/test-env/runtime.json").unlink()
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-520a: non-Boot runtime.json missing → exit 3", (_r.returncode, "runtime.json 없음" in _r.stdout), (3, True))
+_p = _nb_proj(runtime_patch={"unsupported": ["build_unsupported: gradle build (4a F2 supports Maven only)"]})
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-520a: non-Boot runtime.unsupported → exit 3 (사유 전파)", (_r.returncode, "build_unsupported:" in _r.stdout), (3, True))
+_p = _nb_proj(runtime_patch={"services": ["batch"]})
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-526d: non-Boot runtime.json services 에 scheduled 없음 → exit 3", (_r.returncode, "services=['batch']" in _r.stdout), (3, True))
+_p = _nb_proj(runtime_patch={"jar_digest": "0" * 64})
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-526d: non-Boot jar digest mismatch (runtime.json jar_digest) → exit 3 stale jar", (_r.returncode, "stale jar" in _r.stdout), (3, True))
+_p = _nb_proj(digest=False)
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-526d: non-Boot runtime.json 에 jar_digest 없음 → exit 3 (fail closed)", (_r.returncode, "jar_digest" in _r.stdout), (3, True))
+_p = _nb_proj()
+(_p / "target" / "app.jar").unlink()
+_r = _cli(_p, NB_ARGS + ["--dry-run"])
+check("REQ-526d: 패키징 전(jar 없음)이면 사전 검사는 jar 다이제스트를 미룬다", _r.returncode, 0)
+_r = _cli(_p, NB_ARGS, FAKE_TESTS_MODE="pass")
+check("REQ-526d: 패키징 뒤에도 jar 가 다르면(없으면) compose build 전에 exit 3",
+      (_r.returncode, "stale jar" in _r.stdout, any(" build " in " %s " % l for l in _log(_p).splitlines())), (3, True, False))
+check("REQ-503a: _test_class_name 폴백은 EntryPoint.pascal_name() 규칙 (pascal_name 없는 batch-map)",
+      (rsj.rbj._test_class_name({"name": "legacy-export"}), rsj.rbj._test_class_name({"name": "a.b/c", "pascal_name": "X"}, "ScheduledBlackBoxTest")),
+      ("LegacyExportBatchBlackBoxTest", "XScheduledBlackBoxTest"))
 _p = _nb_proj()
 _r = _cli(_p, NB_ARGS, FAKE_TESTS_MODE="cfgleak")
 check("REQ-595a: leftover agent cfg / overlay for this RUN_ID → exit 4 (보고 + 이 run 것만 정리)",
