@@ -487,7 +487,7 @@ public static class TimerAdvice {      // private void sched(TimerTask task, lon
 
 **Files:**
 - Modify: `skills/generate-scheduled-tests/templates/ScheduledLauncher.java`, `QuartzMeta.java`
-- Create: `skills/generate-scheduled-tests/selftest_support/NonBootProbe.java`(가짜 docker 시나리오 프로그램, 4a `ResidentProbe` 방식)
+- Create: `skills/generate-scheduled-tests/selftest_support/NonBootProbe.java`(가짜 docker 시나리오 프로그램 — 4a `skills/generate-scheduled-tests/selftest_support/ResidentProbe.java`와 selftest의 `_resident` 헬퍼(가짜 `docker` 실행 파일이 `FAKE_DOCKER_LOG`에 호출을 기록하고 시나리오별 응답을 돌려줌)를 그대로 본뜬다)
 - Test: `skills/generate-scheduled-tests/selftest.py`
 
 **Interfaces:**
@@ -562,7 +562,7 @@ public static class TimerAdvice {      // private void sched(TimerTask task, lon
 **REQ-IDs:** REQ-550, 551, 580a
 
 **Files:**
-- Modify: `skills/run-batch-job/SKILL.md`(shade 프로파일 stale 문서화: `-Pshaded`로 프로브한 뒤 기본 `package`를 실행하면 jar 다이제스트·`classpath_strategy`가 달라져 사전 검사 exit 3 — 같은 프로파일로 다시 패키징하거나 `--probe-forms`를 다시 실행, 4a 후속 14), `commands/create.md`, `commands/run.md`(라우팅 표에 F3·F5·F7·F8 행, `--build-agent` 사전 단계), `skills/generate-scheduled-tests/SKILL.md`(`<!-- forms:begin -->` 절: 형태별 패턴 F3·F5·F7·F8 — spec §8.4 표의 테스트 패턴, `startResident` + `assertFiredWithin`, agent 경로는 런처가 자동 처리(테스트는 agent를 언급하지 않음), 실패·대조군 패턴(§8.6), lock 진입점의 `@ResourceLock`, R-F3 재정의 인자), `skills/run-scheduled-job/SKILL.md`, `skills/inspect-batch/SKILL.md`(새 선택자·옵션), `docs/batch-forms.md`(4b 형태 추가 사례: agent 절, 준비 신호 절, shade 프로파일 stale 문서화 — 4a 후속 14)
+- Modify: `skills/run-batch-job/SKILL.md`(shade 프로파일 stale 문서화: `-Pshaded`로 프로브한 뒤 기본 `package`를 실행하면 jar 다이제스트·`classpath_strategy`가 달라져 사전 검사 exit 3 — 같은 프로파일로 다시 패키징하거나 `--probe-forms`를 다시 실행, 4a 후속 14), `commands/create.md`, `commands/run.md`(라우팅 표에 F3·F5·F7·F8 행, `--build-agent` 사전 단계), `skills/generate-scheduled-tests/SKILL.md`(`<!-- forms:begin -->` 절: 형태별 패턴 F3·F5·F7·F8 — spec §8.4 표의 테스트 패턴, `startResident` + `assertFiredWithin`, agent 경로는 런처가 자동 처리(테스트는 agent를 언급하지 않음), 실패·대조군 패턴(§8.6), lock 진입점의 `@ResourceLock`, R-F3 재정의 인자, `--fire-lead`는 관측한 기동 시간의 2배 이상으로 잡으라는 안내), `skills/run-scheduled-job/SKILL.md`, `skills/inspect-batch/SKILL.md`(새 선택자·옵션), `docs/batch-forms.md`(4b 형태 추가 사례: agent 절, 준비 신호 절, shade 프로파일 stale 문서화 — 4a 후속 14)
 - Test: lint `[]`×3, E2E-F12 정적 단언(`--case E2E-F12`는 Task 21 전까지 수치 단언이 red일 수 있음 — 라우팅 표 단언만 green 확인)
 
 - [ ] **Step 1~3**: 문서 작성 → lint → `python3 tests/e2e/forms/run_e2e.py --self-check`.
@@ -675,4 +675,8 @@ G = GPT(`kiro gpt-5.6-sol`), S = Claude(`design-doc-reviewer`, claude-fable-5-1)
 | S-I9 Task 1이 E2E보다 앞섬 | 수용(근거 명시) | Task 1 머리 주석 |
 | S-I10 커밋 트레일러 모델명 | 기각 | 이 세션의 attribution 지시가 `Claude Opus 5.5`이며 계획 값과 같다 |
 | S-I13 소유 테스트 없는 spec 항목 4개 | 수용 | Task 1(2.5.x), Task 12(원래 발화 가드), Task 8(pause 경쟁 가드), Task 6(후보 없음) |
+| Z-I7 가짜 docker 방식 참조 | 수용 | Task 12 `ResidentProbe`·`_resident` 참조 |
+| Z-I9 `fire_lead_s` 지침 | 수용 | Task 16 SKILL 안내 |
+| Z-I12 L16 단언 보존 확인 | 이미 반영 | Task 20 Step 2(전후 라벨 수 비교) |
+| Z-I1~I6·I8·I10·I11·I13 | 기각(변경 불요) | 계획에 이미 있는 내용의 확인이거나(버전 bump는 Task 21, 신규 상수·파일, 스파이크 경로는 디스패치가 전달, 허용 문자 동기화는 Task 7·12 selftest, baseline.md는 gitignore 로컬 기록, F12는 Task 21에서 green) 의도된 red 흐름 |
 
