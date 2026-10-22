@@ -232,6 +232,8 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 | plain | `System.getProperty` | `jvm_sysprop` |
 | plain | `System.getenv` | `env` |
 | spring·plain | classpath 설정 파일(`Properties.load` 등) | `overlay_file`(같은 classpath 경로를 앞선 classpath 항목으로 덮음) |
+
+폴백(4b): `jvm_sysprop`이 검증되지 않으면 출처가 classpath 파일인 키는 `overlay_file`로 바꾼다 — 종료형은 `--probe-forms`가 같은 파일 overlay로 재프로브해 `via_fallback_from: jvm_sysprop`을 기록하고, 상주형(프로브 없음)은 `setLocalOverride(true)`·`local-override="true"`를 정적으로 감지하면 처음부터 `overlay_file`(`via_reason: local_override`)이다(4b spec §8.3).
 | 모두 | 하드코딩 | 재정의 없음 → 트리거는 즉시 실행(REQ-533·534), 격리는 REQ-540c·541b |
 
 - 수용기준:
@@ -292,7 +294,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
   - (b) Given 대상 트리거를 (a)의 세 값으로 한 행에 특정할 수 없음(같은 JobStore를 쓰는 스케줄러가 여럿이고 이름이 겹침), Then `quartz_sched_ambiguous:` 사유로 미지원 처리한다.
   - (c) Given 두 스케줄러가 JobStore를 공유하고 그룹·이름이 겹치는 음성 fixture, Then 다른 스케줄러의 Job은 테스트 구간에 실행되지 않는다(사후 단언).
   - (d) Given RAM JobStore와 하드코딩 크론, Then 해당 Job이 즉시 실행되어 W_R 안에 효과가 관측된다.
-  - (e) Given 크론이 설정값, Then 재정의(REQ-521)로 가까운 시각에 발화시키는 경로도 생성되고 효과가 관측된다.
+  - (e) Given 크론이 설정값, Then 재정의(REQ-521)로 가까운 시각에 발화시키는 경로도 생성되고 효과가 관측된다. 비 Boot 발화 시각은 기동 시각 + `fire_lead_s`(기본 30초, `inspect-batch --fire-lead`)이고, 준비가 발화 5초 전보다 늦으면 "SUT ready too close to fire time"으로 실패한다. JDBC 대상의 원래 다음 발화가 준비+관측 창 안이면 nudge하지 않고 원래 발화를 기다린다(4b spec §7.2·§8.2).
 - 검증 레벨: E2E-F3·F5 + 음성 fixture
 
 ### REQ-532 — F6a 트리거: 관측 후 정지
@@ -473,7 +475,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) Given README KO/EN, Then F1~F9 지원 표(형태·runtime·트리거 수단·격리 모드·한계)가 있고, 두 표의 형태 코드·runtime·격리 모드 셀이 같다.
-  - (b) Given 스킬 수·버전·하네스 케이스 수·selftest 스위트 수, Then README·`plugin.json`·CI 주석·각 E2E docs_check 기대값이 서로 같다. 기대 수치는 설계 확정 후 이 명세에 채운다.
+  - (b) Given 스킬 수·버전·하네스 케이스 수·selftest 스위트 수, Then README·`plugin.json`·CI 주석·각 E2E docs_check 기대값이 서로 같다. 기대 수치는 설계 확정 후 이 명세에 채운다. 4b: plugin 1.7.0, 스킬 29, selftest 스위트 21, 하네스 케이스 수는 4b 계획 확정값(`tests/expected_counts.py` 한 곳에 둔다).
 - 검증 레벨: E2E-F12
 
 ### REQ-571 — 형태별 예제
@@ -731,6 +733,7 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), M = Gemini(`agy gemini-3.8-fla
 - **REQ-511** (c) `configLocation` 출처, (d) `SCHED_NAME` 우선순위와 다중 스케줄러 식별. **REQ-512** (b) 기본값 규칙. **REQ-514** (c) 하드코딩 `SchedulingConfigurer`·람다 안 등록 미지원.
 - **REQ-540** (b) 비 Boot 런타임은 4a E-7 범위(MySQL/MariaDB) 유지.
 - **REQ-552** (b) agent 설정은 런처 전용(R-F4) + 정지(R-F1).
+- **REQ-521** 폴백 규칙 본문 추가(종료형 재프로브, 상주형 `local_override` 정적 감지). **REQ-531** (e) `fire_lead_s`·ready-too-close·원래 발화 가드. **REQ-570** (b) 4b 수치(plugin 1.7.0, `tests/expected_counts.py`) — 계획 리뷰 S-I6.
 - **REQ-525d·E2E-F2** 4a fixture `strictExport`는 `jvm_sysprop → overlay_file` 폴백으로 verified가 된다(4a 단언 "strictExport → override_unverified"를 대체, REQ-521 4b 항목).
 - 부록 A fixture 표, 부록 B-1·B-5·B-8 해결 표기.
 
