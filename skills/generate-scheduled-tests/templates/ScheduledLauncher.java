@@ -343,6 +343,7 @@ final class ScheduledLauncher implements AutoCloseable {
         l.effectDb = db;
         l.baseline = base;
         l.observeWindow = window;
+        l.readyAt = l.started.plus(allowance);                                                   // Boot: 준비 시각 = 기동 + allowance(문서화된 상한) — assertFiredWithin 구간용 (원장 2026-10-23)
         return l;
     }
 

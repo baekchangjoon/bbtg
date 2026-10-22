@@ -117,7 +117,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
    - `scheduled-startup.json` 존재(없으면 "`--probe-startup`" 안내)
    - `injection.mode: agent` 인 batch-map(Boot F7 포함)이 있으면 `<compose 디렉터리>/bbtg-agent/build.json` 이 있고 현재 agent 소스와 다이제스트가 같음(아니면 "`--build-agent`" 안내)
    - **비 Boot 앱**(4b F3·F5·F8)은 `scheduled-inject`·override.jar·`scheduled-startup.json` 을 요구하지 않고 대신 다음을 확인합니다:
-     `runtime.json` 이 있고 `unsupported` 가 없으며 `services` 에 `scheduled` 가 있음, `forms-probe.json` 이 있으면 그 jar 다이제스트가 지금 jar 와 같음,
+     `runtime.json` 이 있고 `unsupported` 가 없으며 `services` 에 `scheduled` 가 있음, `runtime.json` 의 `jar_digest`(prepare-test-env 가 기록한 jar 내용 다이제스트)가 있고 지금 jar 와 같음(없으면 "runtime.json 에 jar_digest 가 없습니다", 다르면 "stale jar: … re-run prepare-test-env" — 둘 다 종료 코드 3. 패키징을 바꿨으면 `mvn package` 뒤 `prepare-test-env --resolve-classpath` 를 다시 실행), `forms-probe.json` 이 있으면 그 jar 다이제스트도 지금 jar 와 같음,
      `scheduled` 서비스가 internal `bbtg-sandbox` 네트워크에만 붙음(compose 모델과 YAML 원문 둘 다 — `run-batch-job` 과 같은 검사),
      batch-map `overrides[]` 중 값이 비었거나 모르는 role 의 `jvm_sysprop`·`env`·`overlay_file` 이 없음(`schedule`·`cohabitant_schedule` 은 생성 테스트가 값을 줌),
      선택한 테스트 클래스(`<pascal_name>ScheduledBlackBoxTest`)의 batch-map 이 `generation: unsupported` 가 아님
@@ -192,7 +192,9 @@ pre-step 인자는 함께 줄 수 있고 `--build-agent` → `--build-override` 
 | `test.scheduled.forms` | 4b 비 Boot 앱만: `required`. 이 표식이 있으면 테스트 JVM 에 env `BBTG_SCHED_SECRET_VALUES`(비밀 리터럴 JSON 배열, 없으면 `[]`)가 반드시 있어야 하며, 없으면 `ScheduledLauncher` 가 실패합니다(env 미상속 감지). 비밀 값은 argv 가 아니라 이 env 로만 넘깁니다 |
 
 브로커 프로퍼티 4종은 `--extra-sys-prop` 로 같은 키를 주면 그 값만 씁니다. 비 Boot 앱에서 `--db-user` 를 생략하면 `runtime.json`
-`container_db.user` 를 앱 사용자로 쓰고, 비밀번호는 argv 로 끌어오지 않으므로 필요하면 `--db-password` 로 줍니다.
+`container_db.user` 를 앱 사용자로 씁니다. 비 Boot 앱 사용자 비밀번호는 `--db-password` 를 주면 2차와 같이 `-Dtest.db.password` 이고, 주지 않으면
+`runtime.json` `container_db.password` 를 **env `BBTG_SCHED_DB_PASSWORD` 로만** 넘깁니다(argv 에 싣지 않음). `TestSchema.db()` 는 `-Dtest.db.password` 가 없을 때 이 env 를 읽습니다.
+비 Boot db-per-test 인데 두 곳 모두 비밀번호가 없으면 종료 코드 3 입니다.
 
 ## 누수 검사
 
@@ -215,7 +217,7 @@ pre-step 인자는 함께 줄 수 있고 `--build-agent` → `--build-override` 
 |---|---|
 | 0 | 성공 (`--probe-startup` 에서 비-Boot jar 로 `injection_ok: false` 판정한 경우, 비 Boot 앱에서 `--build-override`·`--probe-startup` 을 건너뛴 경우 포함) |
 | 1 | 테스트/빌드 실패, 테스트 타임아웃, 결과 파싱 불가, 0건 실행("실행 건수 0"), exec 없음, 리포트 생성 실패 |
-| 3 | 사전 검사 실패 (compose 규약, override.jar·scheduled-startup.json 없음, agent 미빌드, 비 Boot 사전 검사, 스키마 생성 권한 없음, JaCoCo JAR 없음, `--build-override`·`--build-agent`·`--probe-startup` 전제 미충족) |
+| 3 | 사전 검사 실패 (compose 규약, override.jar·scheduled-startup.json 없음, agent 미빌드, 비 Boot 사전 검사(`jar_digest` 없음·stale jar·앱 DB 비밀번호 없음 포함), 스키마 생성 권한 없음, JaCoCo JAR 없음, `--build-override`·`--build-agent`·`--probe-startup` 전제 미충족) |
 | 4 | 누수 발견 (컨테이너·agent 설정·overlay 는 제거됨, 스키마는 목록만 출력) |
 | 128+n | 시그널 n 으로 중단 (정리 수행 후) |
 

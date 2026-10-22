@@ -449,6 +449,7 @@ def run_checks():
     rc_o, out_o, err_o, log_o = _resident("observed")
     rv = rvals(out_o)
     check("REQ-532a: 상주형 fireAt 은 null (발화 시각 없음 — S-I14)", rv.get("fireAt"), "null")
+    check("REQ-525b: Boot startResident readyAt = startedAt + 기동 allowance(상한, 리터럴 10s) — assertFiredWithin 구간용", rv.get("bootReadyDeltaMs"), "10000")
     rec = json.loads((runs / "T1.json").read_text()) if (runs / "T1.json").exists() else {}
     runl = next((l for l in log_o if l.startswith("compose") and " run -d " in l), "")
     check("REQ-532a: 기준값은 기동 직전 값, 증가분이 보이면 반환", (rv.get("baseline"), rv.get("seen"), rv.get("end"), err_o[-300:] if rc_o else ""), ("1", "2", "ok", ""))

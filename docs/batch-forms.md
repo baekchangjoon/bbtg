@@ -93,6 +93,7 @@ Boot 로더·패키징 리터럴(`bootJar`, `BOOT-INF`, `PropertiesLauncher`, `J
 
 - 종료형(F2)은 `run-batch-job`, 상주형(F6a·F3·F5·F7·F8)은 `run-scheduled-job`이 실행한다. run record 형식(상태·소요·tid, `forced`·`leak`)은 1~3b와 같다.
 - F2는 생성 전에 `run-batch-job --probe-forms`로 설정 주입이 실제로 먹는지 확인한다. 결과는 `.bbtg/artifacts/test-env/forms-probe.json`(`{jar_sha256, resources, entries}`)이고, 종료 코드는 0(전부 확인) / 1(일부 미확인) / 3(사전 조건) / 4(정리 누수) / 130(중단)이다. 다시 빌드해 jar가 바뀌면 프로브를 다시 돌려야 한다. **패키징 프로파일을 바꿔도 같다**: `mvn -Pshaded package`로 프로브한 뒤 테스트 실행이 기본 `package`로 다시 패키징하면 jar 다이제스트와 `classpath_strategy`가 달라져 사전 검사가 exit 3이다. 같은 프로파일로 패키징하고 `--skip-package`로 실행하거나, 바뀐 패키징으로 `--resolve-classpath` → `--probe-forms`를 다시 실행한다.
+- 상주형 비 Boot(4b)는 `run-scheduled-job`이 `runtime.json`의 `jar_digest`(prepare-test-env가 기록한 jar 내용 다이제스트)를 지금 jar와 비교한다. 없거나 다르면("stale jar") exit 3이므로 패키징을 바꾼 뒤에는 `prepare-test-env --resolve-classpath`를 다시 실행한다. 테스트의 앱 DB 비밀번호는 `runtime.json` `container_db.password`를 env `BBTG_SCHED_DB_PASSWORD`로만 넘긴다(argv에 싣지 않음).
 - 테스트 실행 시 `run-batch-job`의 `forms_precheck`가 범위·`probe.verified`·jar 다이제스트·classpath 전략·샌드박스 연결을 확인하고, 어긋나면 exit 3으로 거부한다.
 - `-D` 시스템 프로퍼티는 `JAVA_TOOL_OPTIONS`로 JaCoCo 옵션 뒤에 합친다. 허용 문자는 키 `[A-Za-z0-9._-]+`, 값 `[A-Za-z0-9._:/?&=%@+,-]+`이며, 공용 검사 함수는 `common_lib/coverage_tools.validate_jvm_props`다.
 - Docker 정리는 RUN_ID 라벨(`bbtg.run=<RUN_ID>`)·compose 프로젝트·프로브 라벨(`bbtg.probe=<스키마>`) 범위로만 한다. overlay 디렉터리는 `docker/bbtg-overlay/<tid>/`(프로브는 `PROBE-<nonce>-<n>`)만 지운다.
@@ -135,14 +136,14 @@ python3 -c "import sys; sys.path.insert(0, 'skills'); from common_lib.runtime_ad
 
 ## 10. 4b 사례: 즉시 실행 agent
 
-하드코딩 지연·주기·크론으로 등록된 작업은 설정 재정의로 당길 수 없다. 4b는 이 경우에만 JVM agent(`bbtg-agent`)를 쓴다(사용자 결정 B-1: 하드코딩 Timer·Executor·Quartz RAM 대상과, agent로만 무력화되는 동거 작업).
+하드코딩 지연·주기·크론으로 등록된 작업은 설정 재정의로 당길 수 없다. 4b는 이 경우에만 JVM agent(`bbtg-agent`)를 쓴다. 설계 때 agent 사용 범위를 둘로 좁혔다: 지연·주기·크론이 코드에 박힌 Timer·Executor·메모리 저장 Quartz 대상, 그리고 agent 없이는 멈출 수 없는 동거 작업. 설정으로 당길 수 있는 작업에는 쓰지 않는다.
 
 - **동작**: `fire`(등록 호출 위치가 사이트와 같으면 첫 실행 지연을 0으로 — 반복 주기는 그대로), `suppress`(첫 실행을 먼 미래로 — 동거 작업 무력화), `quartz_fire`(스케줄러 이름이 같을 때 원래 트리거를 멈추고 대상 Job을 한 번 발화), `quartz_pause`(동거 Job 멈춤). 대상 API는 `ScheduledThreadPoolExecutor`와 `java.util.Timer`(Spring `ThreadPoolTaskScheduler`·`Executors` 팩토리도 이를 거친다), Quartz 스케줄러 코어다.
 - **사이트**: `class`·`method`·`line`(등록 메서드 이름 토큰이 있는 소스 줄). 정적 탐지기와 agent가 같은 정의를 쓰고, agent는 등록 순간의 스택에서 같은 프레임을 찾는다. 줄 정보 없이 빌드된 클래스, 람다·익명 클래스 안 등록, 허용 문자 밖 이름(생성자 `<init>` 포함)은 정적 단계가 `trigger_unavailable:`로 막는다.
 - **계획**: `common_lib/agent_plan.py`가 진입점마다 `injection.mode`(`agent`·`none`)와 batch-map `agent`(`sites[]`, 스케줄러별 `quartz[]`)를 정한다. 직렬화(`agent_plan.serialize`)와 Java `ScheduledLauncher`의 직렬화가 같은 바이트를 내는지 selftest가 비교한다.
 - **빌드**: `run-scheduled-job --build-agent`가 `skills/run-scheduled-job/agent/src/`를 `<compose 디렉터리>/bbtg-agent/`에 빌드한다(ByteBuddy 1.14.19, 다이제스트가 같으면 건너뜀). `injection.mode == "agent"`인 batch-map이 있는데 빌드가 없거나 오래됐으면 테스트 실행이 exit 3이다.
 - **격리**: 설정은 테스트별 `<compose 디렉터리>/bbtg-agent-cfg/<tid>.properties`이고 런처가 쓰고 지운다. 테스트 코드는 agent를 언급하지 않는다(`[R-F4]`). 테스트가 줄 수 있는 것은 런처 전용 토큰 `--bbtg.agent.period-ms=<ms>`·`--bbtg.agent.fire=<siteId>`뿐이다(plan-tests 케이스가 낸 경우).
-- **실패 정책**: 설정을 못 읽거나 변환 설치가 실패하면 `BBTG_AGENT error=<사유>`를 찍고 JVM 기동을 막는다(fail closed). 실행기 누수 검사는 이 run의 agent 설정 잔존도 본다(exit 4).
+- **실패 정책**: agent가 제대로 붙지 않으면 앱을 그냥 띄우지 않고 실행을 막는다(약한 상태로 진행해 원래 스케줄대로 돌거나 동거 작업이 살아 있는 것보다 실패가 낫기 때문이다). 설정을 못 읽거나 변환 설치가 실패하면 `BBTG_AGENT error=<사유>`를 찍고 JVM 기동이 실패한다. 실행기 누수 검사는 이 run의 agent 설정 잔존도 본다(exit 4).
 - 새 형태가 agent를 써야 하면: 대상 API가 위 두 클래스·Quartz 코어를 거치는지 먼저 확인하고(아니면 agent advice를 추가하고 JVM 시나리오 selftest를 더한다), 탐지기가 사이트 줄을 같은 정의로 기록하게 한 뒤 `agent_plan`의 조건 표에 행을 더한다.
 
 ## 11. 4b 사례: 비 Boot 상주형 준비 신호

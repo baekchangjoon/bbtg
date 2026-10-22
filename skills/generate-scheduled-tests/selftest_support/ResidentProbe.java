@@ -48,6 +48,7 @@ public class ResidentProbe {
         try (ScheduledLauncher sut = ScheduledLauncher.startResident("T1", stem, db, "jdbc:h2:mem:x", target, extra)) {
             r("baseline", sut.baseline());
             r("fireAt", sut.fireAt());
+            r("bootReadyDeltaMs", sut.readyAt() == null || sut.startedAt() == null ? "null" : String.valueOf(Duration.between(sut.startedAt(), sut.readyAt()).toMillis()));
             if ("observed".equals(a[0])) {
                 new Thread(() -> {
                     try {
