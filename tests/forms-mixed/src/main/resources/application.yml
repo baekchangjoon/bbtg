@@ -1,0 +1,5 @@
+spring:
+  datasource:
+    url: jdbc:mysql://localhost:3306/mixdb?connectionTimeZone=UTC
+    username: mix_user
+    password: mix_pass

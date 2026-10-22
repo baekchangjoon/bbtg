@@ -1540,6 +1540,297 @@ FIXTURES["java-quartz"] = {
 }
 
 
+# ─── 배치 실행 형태 4b: springboot-executor (F7)·java-executor (F8)·forms-mixed — 탐지(Task 9)·하류(Task 10)·prepare-test-env(Task 11) 전 CLI 계약으로 먼저 작성(red) ───
+_SBX = "com.example.exec."
+_SBX_POLL, _SBX_AUDIT, _SBX_REPORT = _SBX + "PollService#start@1", _SBX + "AuditTimer#init@1", _SBX + "ReportScheduler#register@1"
+_SBX_METRICS, _SBX_TICK = _SBX + "MetricsConfig#configureTasks@1", _SBX + "TickConfig#configureTasks@1"
+_JXP = "com.example.jx."
+_JX_MAIN = {k: _JXP + "Main#main@%d" % k for k in range(1, 8)}
+_JX_IGNORE = _JXP + "IgnoreMain#main@1"
+_JX_MAIN_LINES = {1: 27, 2: 30, 3: 38, 4: 39, 5: 41, 6: 43, 7: 44}   # 등록 메서드 이름 토큰의 줄(@3 은 체인 둘째 줄 `.scheduleAtFixedRate(`)
+_JX_DB_KEYS = ("db.url", "db.user", "db.password")
+_MIX = "com.example.mix."
+_MIX_CLEANUP, _MIX_LEDGER, _MIX_STATS, _MIX_LOOP = _MIX + "CleanupJob#purge", _MIX + "LedgerPoller#start@1", _MIX + "StatsPoller#start@1", _MIX + "LedgerLoop#init"
+_WM_LOCK_KEY = "bbtg.wiremock.host:legacy-partner:8080"
+
+
+def _x_rows(output):
+    return {e["name"]: e for e in (_extract_json(output) or {}).get("entry_points", [])}
+
+
+def _chk_x_list(output, fixture, runtime, form, expected_names, tkinds=None):    # REQ-501a·c, 502b, 505a, 515a
+    rows = _x_rows(output)
+    errs = [] if sorted(rows) == sorted(expected_names) else ["entries: %s" % sorted(rows)]
+    for name in expected_names:
+        e = rows.get(name) or {}
+        if (e.get("runtime"), e.get("form"), e.get("kind")) != (runtime, form, "executor_task"):
+            errs.append("%s: %s" % (name, (e.get("runtime"), e.get("form"), e.get("kind"))))
+        if tkinds and name in tkinds and e.get("trigger_kind") != tkinds[name]:
+            errs.append("%s trigger_kind: %s (want %s)" % (name, e.get("trigger_kind"), tkinds[name]))
+    return errs
+
+
+def _x_entry(output, runtime, form, tkind, mode, stem, pascal, table, site, sched_vias):
+    """executor_task batch-map 공통 단언. site=(class, method, line, ordinal), sched_vias={key: via} (role schedule 의 키 전체)."""
+    d = _extract_json(output) or {}
+    e = []
+    if (d.get("runtime"), d.get("form"), d.get("kind")) != (runtime, form, "executor_task"):
+        e.append("runtime/form/kind: %s %s %s" % (d.get("runtime"), d.get("form"), d.get("kind")))
+    if _l_dig(d, "trigger", "kind") != tkind:
+        e.append("trigger.kind: %s (want %s)" % (_l_dig(d, "trigger", "kind"), tkind))
+    if _l_dig(d, "injection", "mode") != mode:
+        e.append("injection.mode: %s (want %s)" % (_l_dig(d, "injection", "mode"), mode))
+    if (d.get("file_stem"), d.get("pascal_name")) != (stem, pascal):
+        e.append("file_stem/pascal_name: %s %s (want %s %s)" % (d.get("file_stem"), d.get("pascal_name"), stem, pascal))
+    got_site = _l_dig(d, "task", "site") or {}
+    if (got_site.get("class"), got_site.get("method"), got_site.get("line"), got_site.get("ordinal")) != site:
+        e.append("task.site: %s (want %s)" % (got_site, site))
+    target = _l_dig(d, "observe", "target") or {}
+    if (target.get("kind"), target.get("table")) != ("db_write", table):
+        e.append("observe.target: %s (want db_write %s)" % (target, table))
+    got = {o.get("key"): o.get("via") for o in d.get("overrides") or [] if o.get("role") == "schedule"}
+    if got != sched_vias:
+        e.append("schedule overrides: %s (want %s)" % (got, sched_vias))
+    return e, d
+
+
+def _chk_sbx_poll(output, fixture):          # REQ-514a·d(@Value 출처), 541a, 505a
+    e, d = _x_entry(output, "boot", "F7", "executor.externalized", "agent", "poll-service-start", "PollServiceStart", "poll_log",
+                    (_SBX + "PollService", "start", 39, 1), {"app.poll.initial-ms": "cli_arg", "app.poll.period-ms": "cli_arg"})
+    if _l_dig(d, "effects", "url_properties") != ["partner.base-url"] or _l_dig(d, "external_isolation", "mode") != "url_prefix":
+        e.append("effects/external: %s %s" % (d.get("effects"), d.get("external_isolation")))
+    return e
+
+
+def _chk_sbx_audit(output, fixture):         # REQ-514c(Timer 하드코딩), 533b
+    e, d = _x_entry(output, "boot", "F7", "timer.hardcoded", "agent", "audit-timer-init", "AuditTimerInit", "audit_log",
+                    (_SBX + "AuditTimer", "init", 25, 1), {})
+    if "600000" not in json.dumps(d.get("task") or {}):
+        e.append("hardcoded 600000 missing in task: %s" % d.get("task"))
+    return e
+
+
+def _chk_sbx_report(output, fixture):        # REQ-514c(TaskScheduler + CronTrigger)
+    e, d = _x_entry(output, "boot", "F7", "task_scheduler.hardcoded", "agent", "report-scheduler-register", "ReportSchedulerRegister", "report_log",
+                    (_SBX + "ReportScheduler", "register", 20, 1), {})
+    if "0 0 2 * * *" not in json.dumps(d.get("task") or {}):
+        e.append("hardcoded cron missing in task: %s" % d.get("task"))
+    return e
+
+
+def _chk_sbx_metrics(output, fixture):       # REQ-514d(Environment.getProperty 출처)
+    e, _d = _x_entry(output, "boot", "F7", "configurer.externalized", "agent", "metrics-config-configure-tasks", "MetricsConfigConfigureTasks", "metrics_log",
+                     (_SBX + "MetricsConfig", "configureTasks", 22, 1), {"metrics.rate-ms": "cli_arg"})
+    return e
+
+
+def _chk_sbx_tick(output, fixture):          # REQ-514c, 503a(하드코딩 SchedulingConfigurer → trigger_unavailable:)
+    d = _extract_json(output) or {}
+    e = []
+    if d.get("generation") != "unsupported" or not any(r.startswith("trigger_unavailable:") for r in d.get("generation_reasons") or []):
+        e.append("generation: %s %s" % (d.get("generation"), d.get("generation_reasons")))
+    if (d.get("runtime"), d.get("form"), d.get("kind"), d.get("file_stem")) != ("boot", "F7", "executor_task", "tick-config-configure-tasks"):
+        e.append("identity: %s %s %s %s" % (d.get("runtime"), d.get("form"), d.get("kind"), d.get("file_stem")))
+    return e
+
+
+def _chk_sbx_list(output, fixture):
+    errs = _chk_x_list(output, fixture, "boot", "F7", [_SBX_POLL, _SBX_AUDIT, _SBX_REPORT, _SBX_METRICS, _SBX_TICK],
+                       {_SBX_POLL: "executor.externalized", _SBX_AUDIT: "timer.hardcoded", _SBX_REPORT: "task_scheduler.hardcoded", _SBX_METRICS: "configurer.externalized"})
+    tick = _x_rows(output).get(_SBX_TICK) or {}
+    if tick.get("generation") != "unsupported" or not any(r.startswith("trigger_unavailable:") for r in tick.get("generation_reasons") or []):
+        errs.append("TickConfig list row: %s %s" % (tick.get("generation"), tick.get("generation_reasons")))
+    return errs
+
+
+def _sbx_case(case_id, selector, check):
+    return {"id": case_id, "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", selector, "--no-save"), "check": check}
+
+
+SBX_PRE_CASES = [
+    {"id": "inspect-batch(sbx-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_sbx_list},
+    _sbx_case("inspect-batch(sbx-poll)", _SBX_POLL, _chk_sbx_poll),
+    _sbx_case("inspect-batch(sbx-audit)", _SBX_AUDIT, _chk_sbx_audit),
+    _sbx_case("inspect-batch(sbx-report)", _SBX_REPORT, _chk_sbx_report),
+    _sbx_case("inspect-batch(sbx-metrics)", _SBX_METRICS, _chk_sbx_metrics),
+    _sbx_case("inspect-batch(sbx-tick)", _SBX_TICK, _chk_sbx_tick),
+]
+FIXTURES["springboot-executor"] = {
+    "build_system": "maven", "framework": "spring-boot (F7 executor/timer/TaskScheduler)", "orm": "jdbc", "src_root": "src/main/java",
+    "base_package": "com.example.exec", "skills": [], "pre_cases": SBX_PRE_CASES, "extra_cases": [],
+}
+
+
+def _chk_jx_list(output, fixture):           # REQ-502b, 505a, 515a(사이트 8개·file_stem 8개 서로 다름)
+    names = list(_JX_MAIN.values()) + [_JX_IGNORE]
+    errs = _chk_x_list(output, fixture, "plain", "F8", names)
+    rows = _x_rows(output)
+    stems = [(rows.get(n) or {}).get("file_stem") for n in names]
+    if len(set(stems)) != 8 or None in stems:
+        errs.append("file_stem not 8 distinct: %s" % stems)
+    site3 = _l_dig(rows.get(_JX_MAIN[3]) or {}, "task", "site") or {}
+    if site3.get("line") != _JX_MAIN_LINES[3]:
+        errs.append("@3 site.line: %s (want %d = chained call 2nd line)" % (site3.get("line"), _JX_MAIN_LINES[3]))
+    return errs
+
+
+def _jx_entry(k, tkind, stem_k, table, sched_vias, readiness):
+    def check(output, fixture):
+        e, d = _x_entry(output, "plain", "F8", tkind, "agent", "main-main-%d" % stem_k, "MainMain%d" % stem_k, table,
+                        (_JXP + "Main", "main", _JX_MAIN_LINES[k], k), sched_vias)
+        if _l_dig(d, "readiness", "kind") != readiness:
+            e.append("readiness.kind: %s (want %s)" % (_l_dig(d, "readiness", "kind"), readiness))
+        return e, d
+    return check
+
+
+def _chk_jx_main1(output, fixture):          # REQ-515b(sysprop 출처), 521a
+    e, d = _jx_entry(1, "executor.externalized", 1, "tick_log", {"tick.initial.ms": "jvm_sysprop", "tick.period.ms": "jvm_sysprop"}, "log_literal")(output, fixture)
+    vias = _vias(d)
+    e += ["db override %s via=%s (want jvm_sysprop)" % (k, vias.get(k)) for k in _JX_DB_KEYS if vias.get(k) != "jvm_sysprop"]
+    return e
+
+
+def _chk_jx_main2(output, fixture):          # REQ-515b(env 출처), 541a(url_prefix, 키 PARTNER_URL)
+    e, d = _jx_entry(2, "executor.externalized", 2, "sync_log", {"SYNC_INITIAL_MS": "env", "SYNC_PERIOD_MS": "env"}, "log_literal")(output, fixture)
+    if _vias(d).get("PARTNER_URL") != "env" or _l_dig(d, "external_isolation", "mode") != "url_prefix":
+        e.append("url_prefix: PARTNER_URL via=%s mode=%s" % (_vias(d).get("PARTNER_URL"), _l_dig(d, "external_isolation", "mode")))
+    return e
+
+
+def _chk_jx_main3(output, fixture):          # REQ-515b(classpath 파일 출처), 521a(overlay_file, file=app.properties)
+    e, d = _jx_entry(3, "executor.externalized", 3, "export_log", {"export.initial.ms": "overlay_file", "export.period.ms": "overlay_file"}, "log_literal")(output, fixture)
+    files = {(o.get("source") or {}).get("file") for o in d.get("overrides") or [] if o.get("role") == "schedule"}
+    if files != {"app.properties"}:
+        e.append("schedule override files: %s" % files)
+    return e
+
+
+def _chk_jx_main4(output, fixture):          # REQ-541b(하드코딩 외부 URL → lock)
+    e, d = _jx_entry(4, "timer.hardcoded", 4, "cleanup_log", {}, "agent_marker")(output, fixture)
+    iso = d.get("external_isolation") or {}
+    hosts = iso.get("external_hosts", d.get("external_hosts"))
+    lock_key = iso.get("lock_key", d.get("lock_key"))
+    if hosts != ["http://legacy-partner:8080"] or iso.get("mode") != "lock" or lock_key != _WM_LOCK_KEY:
+        e.append("external: hosts=%s mode=%s lock_key=%s" % (hosts, iso.get("mode"), lock_key))
+    return e
+
+
+def _chk_jx_main5(output, fixture):          # REQ-536b(실패 시나리오용 시도 기록 + 표식)
+    e, _d = _jx_entry(5, "executor.hardcoded", 5, "fail_attempt", {}, "agent_marker")(output, fixture)
+    return e
+
+
+def _chk_jx_main6(output, fixture):          # REQ-536c(같은 Timer 의 작업 A)
+    e, _d = _jx_entry(6, "timer.hardcoded", 6, "pair_attempt", {}, "agent_marker")(output, fixture)
+    return e
+
+
+def _chk_jx_main7(output, fixture):          # REQ-536c(같은 Timer 의 작업 B)
+    e, _d = _jx_entry(7, "timer.hardcoded", 7, "timer_b_log", {}, "agent_marker")(output, fixture)
+    return e
+
+
+def _chk_jx_ignore(output, fixture):         # REQ-525b(정적으로 지원, 런타임 진단은 E2E)
+    e, d = _x_entry(output, "plain", "F8", "executor.externalized", "none", "ignore-main-main", "IgnoreMainMain", "tick_log",
+                    (_JXP + "IgnoreMain", "main", 17, 1), {"tick.initial.ms": "jvm_sysprop", "tick.period.ms": "jvm_sysprop"})
+    if d.get("generation") != "supported":
+        e.append("generation: %s %s" % (d.get("generation"), d.get("generation_reasons")))
+    return e
+
+
+def _chk_jx_depmap(output, fixture):         # REQ-515a(사이트 7개가 서로 다른 dependency-map: main-main-3)
+    d = Path(fixture["_project_dir"]) / ".bbtg/artifacts/dependency-map"
+    f = d / "main-main-3.md"
+    text = f.read_text(encoding="utf-8") if f.exists() else ""
+    names = sorted(p.name for p in d.glob("*.md")) if d.exists() else []
+    errs = [] if "[Table] EXPORT_LOG" in text and "[Table] TICK_LOG" not in text else ["main-main-3.md: %s (files %s)" % (text[:300], names)]
+    return errs
+
+
+def _chk_jx_derive(output, fixture):         # REQ-515a(선택자 `executor …@3` → export_log 만)
+    d = _extract_json(output) or {}
+    blob = json.dumps(d).lower()
+    return [] if "export_log" in blob and "tick_log" not in blob and "sync_log" not in blob else ["derive-test-data(jx-main3): %s" % output[-400:]]
+
+
+def _chk_jx_env(output, fixture):            # REQ-526a, 541b(wiremock 별칭 legacy-partner), 540a
+    d = _extract_json(output) or {}
+    compose = (d.get("recipes") or {}).get("compose_scheduled_plain") or ""
+    services = ((d.get("docker_compose") or {}).get("services") or {})
+    e = []
+    if "scheduled:" not in compose and "scheduled" not in services:
+        e.append("no scheduled service: %s" % sorted(services))
+    if "scheduled-inject" in compose or "scheduled-inject" in services:
+        e.append("scheduled-inject must not exist for non-Boot")
+    for need in ('entrypoint: ["java", "-cp", "/bbtg-overlay:', "networks: [bbtg-sandbox]"):
+        if need not in compose:
+            e.append("compose missing %r" % need)
+    if any(t in compose for t in ("BOOT-INF", "PropertiesLauncher", "-jar")):
+        e.append("Boot loader literal in non-Boot compose")
+    if not re.search(r"aliases:\s*\[legacy-partner\]", compose):
+        e.append("wiremock sandbox alias legacy-partner missing")
+    return e
+
+
+JX_PRE_CASES = [
+    {"id": "inspect-batch(jx-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_jx_list},
+    {"id": "inspect-batch(jx-main1)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[1], "--no-save"), "check": _chk_jx_main1},
+    {"id": "inspect-batch(jx-main2)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[2], "--no-save"), "check": _chk_jx_main2},
+    {"id": "inspect-batch(jx-main3)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[3]), "check": _chk_jx_main3},   # 저장 — dependency-map·derive-test-data 가 읽는다
+    {"id": "inspect-batch(jx-main4)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[4], "--no-save"), "check": _chk_jx_main4},
+    {"id": "inspect-batch(jx-main5)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[5], "--no-save"), "check": _chk_jx_main5},
+    {"id": "inspect-batch(jx-main6)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[6], "--no-save"), "check": _chk_jx_main6},
+    {"id": "inspect-batch(jx-main7)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_MAIN[7], "--no-save"), "check": _chk_jx_main7},
+    {"id": "inspect-batch(jx-ignore)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _JX_IGNORE, "--no-save"), "check": _chk_jx_ignore},
+    {"id": "dependency-map(jx-main3)", "cmd": lambda s, p, f: _SP(s, "dependency-map") + ["--entry-kind", "scheduled", "--batch-map", str(p / f["batch_map"]), "--src-root", str(p / "src/main/java")], "check": _chk_jx_depmap},
+    {"id": "derive-test-data(jx-main3)", "cmd": lambda s, p, f: _SP(s, "derive-test-data") + ["--entry", "executor " + _JX_MAIN[3], "--project-root", str(p), "--format", "json"], "check": _chk_jx_derive},
+    {"id": "prepare-test-env(jx)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_jx_env},
+]
+FIXTURES["java-executor"] = {
+    "build_system": "maven", "framework": "plain java (F8 executor/timer)", "orm": "jdbc", "src_root": "src/main/java",
+    "base_package": "com.example.jx", "skills": [], "batch_map": ".bbtg/artifacts/batch-map/main-main-3.json", "entry_kind": "scheduled",
+    "pre_cases": JX_PRE_CASES, "extra_cases": [],
+}
+
+
+def _chk_mix_list(output, fixture):          # REQ-502b, 505a, 542b·c(동거 판정이 목록 행에 이미 실린다)
+    rows = _x_rows(output)
+    names = [_MIX_CLEANUP, _MIX_LEDGER, _MIX_STATS, _MIX_LOOP]
+    errs = [] if sorted(rows) == sorted(names) else ["entries: %s" % sorted(rows)]
+    want = {_MIX_CLEANUP: ("F6c", "scheduled_method", "supported", None), _MIX_STATS: ("F7", "executor_task", "supported", None),
+            _MIX_LEDGER: ("F7", "executor_task", "unsupported", "coexisting_conflict:"), _MIX_LOOP: ("F6a", "resident_loop", "unsupported", "coexisting_conflict:")}
+    for name, (form, kind, generation, prefix) in want.items():
+        r = rows.get(name) or {}
+        if (r.get("runtime"), r.get("form"), r.get("kind"), r.get("generation")) != ("boot", form, kind, generation):
+            errs.append("%s: %s" % (name, (r.get("runtime"), r.get("form"), r.get("kind"), r.get("generation"))))
+        if prefix and not any(x.startswith(prefix) for x in r.get("generation_reasons") or []):
+            errs.append("%s reasons: %s" % (name, r.get("generation_reasons")))
+    if (rows.get(_MIX_STATS) or {}).get("cohabitants_uncontrolled") != [_MIX_LOOP]:
+        errs.append("StatsPoller list cohabitants_uncontrolled: %s" % (rows.get(_MIX_STATS) or {}).get("cohabitants_uncontrolled"))
+    return errs
+
+
+def _chk_mix_stats(output, fixture):         # REQ-542b·c(겹치지 않는 F7 → agent 무력화 + 미통제 루프 기록)
+    e, d = _x_entry(output, "boot", "F7", "executor.hardcoded", "agent", "stats-poller-start", "StatsPollerStart", "mix_stats",
+                    (_MIX + "StatsPoller", "start", 23, 1), {})
+    if d.get("cohabitants_uncontrolled") != [_MIX_LOOP]:
+        e.append("cohabitants_uncontrolled: %s" % d.get("cohabitants_uncontrolled"))
+    if d.get("generation") != "supported":
+        e.append("generation: %s %s" % (d.get("generation"), d.get("generation_reasons")))
+    return e
+
+
+MIX_PRE_CASES = [
+    {"id": "inspect-batch(mix-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_mix_list},
+    {"id": "inspect-batch(mix-stats)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _MIX_STATS, "--no-save"), "check": _chk_mix_stats},
+]
+FIXTURES["forms-mixed"] = {
+    "build_system": "maven", "framework": "spring-boot (F6c + F7 + F6a mixed)", "orm": "jdbc", "src_root": "src/main/java",
+    "base_package": "com.example.mix", "skills": [], "pre_cases": MIX_PRE_CASES, "extra_cases": [],
+}
+
+
 # ─── 배치 실행 형태 4a: forms-static (정적 음성 앱 10 + plain-java) + R-F2 ───
 # 앱 → (대상 진입점 이름 또는 "*", 사유 접두, 반드시 포함돼야 할 진입점 이름 집합)
 _STATIC_EXPECT = {

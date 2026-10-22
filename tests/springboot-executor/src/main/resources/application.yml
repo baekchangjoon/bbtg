@@ -1,0 +1,11 @@
+spring:
+  datasource:
+    url: jdbc:mysql://localhost:3306/execdb?connectionTimeZone=UTC
+    username: exec_user
+    password: exec_pass
+app:
+  poll:
+    initial-ms: 600000
+    period-ms: 600000
+partner:
+  base-url: https://partner.example.com
