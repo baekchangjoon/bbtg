@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.example</groupId><artifactId>st-executor-lambda-register</artifactId><version>1.0.0</version>
+    <properties><spring.version>6.1.14</spring.version></properties>
+    <dependencies>
+
+    </dependencies>
+</project>

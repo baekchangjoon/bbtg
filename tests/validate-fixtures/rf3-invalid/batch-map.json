@@ -1,0 +1,82 @@
+{
+  "kind": "executor_task",
+  "name": "com.example.exec.PollService#start@1",
+  "runtime": "boot",
+  "form": "F7",
+  "lifecycle": "resident",
+  "file_stem": "poll-service-start",
+  "pascal_name": "PollServiceStart",
+  "site": {
+    "class": "com.example.exec.PollService",
+    "method": "start",
+    "line": 38,
+    "ordinal": 1
+  },
+  "task": {
+    "api": "ScheduledExecutorService.scheduleWithFixedDelay",
+    "runnable": {
+      "class": "com.example.exec.PollService",
+      "method": "poll"
+    }
+  },
+  "trigger": {
+    "kind": "executor.externalized",
+    "overrides": [
+      {
+        "key": "app.poll.initial-ms",
+        "value": "0"
+      },
+      {
+        "key": "app.poll.period-ms",
+        "value": "600000"
+      }
+    ]
+  },
+  "injection": {
+    "mode": "override"
+  },
+  "overrides": [
+    {
+      "key": "app.poll.initial-ms",
+      "source": {
+        "kind": "property_source"
+      },
+      "via": "cli_arg",
+      "role": "schedule"
+    },
+    {
+      "key": "partner.base-url",
+      "source": {
+        "kind": "property_source"
+      },
+      "via": "cli_arg",
+      "role": "base_url"
+    }
+  ],
+  "effects": {
+    "tables": [
+      {
+        "name": "POLL_LOG",
+        "access": "write"
+      }
+    ],
+    "url_properties": [
+      "partner.base-url"
+    ]
+  },
+  "external_isolation": {
+    "mode": "url_prefix",
+    "url_properties": [
+      "partner.base-url"
+    ],
+    "source": null
+  },
+  "observe": {
+    "target": {
+      "kind": "db_write",
+      "table": "poll_log"
+    },
+    "window_s": 30
+  },
+  "warnings": []
+}

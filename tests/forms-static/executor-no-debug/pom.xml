@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+    <modelVersion>4.0.0</modelVersion>
+    <groupId>com.example</groupId><artifactId>st-executor-no-debug</artifactId><version>1.0.0</version>
+    <properties><spring.version>6.1.14</spring.version></properties>
+    <dependencies>
+
+    </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.11.0</version>
+                <configuration><debug>false</debug></configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

@@ -1894,6 +1894,21 @@ _STATIC_EXPECT = {
     "hardcoded-jdbc": ("*", "jdbc_url_hardcoded:", {"hardJob"}),
     "fs-config": ("*", "config_source_dynamic:", {"fsJob"}),
     "read-only-loop": ("*", "trigger_unavailable:", {"com.example.st.WatchRunner#run"}),
+    # 4b (spec §14.1 "forms-static 추가") — 감지는 Task 8·9, 그 전까지 red
+    "quartz-clustered": ("*", "trigger_unavailable:", {"clusterScheduler/sync.syncJob"}),
+    "quartz-ambiguous": ("*", "quartz_sched_ambiguous:", {"sharedSched/a.aJob", "sharedSched/b.bJob"}),
+    "quartz-dynamic-name": ("*", "quartz_sched_ambiguous:", {"dynScheduler/name.nameJob"}),
+    "quartz-prefix": ("*", "trigger_unavailable:", {"prefixScheduler/prefix.prefixJob"}),
+    "executor-no-signal": ("*", "readiness_unknown:", {"com.example.st.Main#main@1"}),
+    "executor-https-hardcoded": ("*", "external_url_hardcoded:", {"com.example.st.Main#main@1"}),
+    "executor-spring-runtime": ("*", "form_unknown:", {"com.example.st.SpringExecutorApp#main@1"}),
+    "executor-lambda-register": ("*", "trigger_unavailable:", {"com.example.st.Main#main@1"}),
+    "executor-no-debug": ("*", "trigger_unavailable:", {"com.example.st.Main#main@1"}),
+}
+# 사유가 아니라 필드 기대인 4b 앱 → (`--quartz` 선택자, 필드 경로 → 기대값). overrides 는 모든 항목의 `via` 와 `via_reason` 쌍을 본다.
+_STATIC_FIELDS = {
+    "quartz-default-file": ("DefaultQuartzScheduler/beat.beatJob", {"quartz.sched_name": "DefaultQuartzScheduler", "trigger.kind": "quartz.ram"}),
+    "quartz-local-override": ("localScheduler/local.localJob", {"overrides.via_reason": ("overlay_file", "local_override")}),
 }
 # 참고(Task 9): postconstruct-inline 의 ${app.delay} 미정의로 unresolved_property: 가 함께 나와도 @PostConstruct 차단 사유(trigger_unavailable:)는 붙어야 한다.
 
@@ -1905,6 +1920,36 @@ def _static_cmd(skills_dir, project_dir, fixture):
         argv = _ib(skills_dir, "--path", str(project_dir / app), "--list", "--no-save")
         parts.append("%s 2>&1; echo \"@@APP %s rc=$?\"" % (" ".join(shlex.quote(a) for a in argv), app))
     return ["bash", "-c", "; ".join(parts)]
+
+
+def _static_fields_cmd(skills_dir, project_dir, fixture):
+    """필드 기대 앱마다 `--quartz <선택자> --no-save` 를 실행 — 구분선 `@@APP <name> rc=<rc>` 앞이 그 앱의 출력이다."""
+    parts = []
+    for app, (selector, _want) in sorted(_STATIC_FIELDS.items()):
+        argv = _ib(skills_dir, "--path", str(project_dir / app), "--quartz", selector, "--no-save")
+        parts.append("%s 2>&1; echo \"@@APP %s rc=$?\"" % (" ".join(shlex.quote(a) for a in argv), app))
+    return ["bash", "-c", "; ".join(parts)]
+
+
+def _chk_static_fields(output, fixture):     # REQ-512b, 521 (필드 기대: DefaultQuartzScheduler/ram, local_override)
+    errs, seg, start = [], {}, 0
+    for m in re.finditer(r"@@APP (\S+) rc=(\d+)", output):
+        seg[m.group(1)] = (int(m.group(2)), output[start:m.start()])
+        start = m.end()
+    for app, (_selector, want) in _STATIC_FIELDS.items():
+        rc, text = seg.get(app, (None, ""))
+        d = _extract_json(text) or {}
+        if rc != 0 or not d:
+            errs.append("%s rc=%s: %s" % (app, rc, text[-200:]))
+            continue
+        for path, expected in want.items():
+            if path == "overrides.via_reason":
+                got = [(o.get("via"), o.get("via_reason")) for o in d.get("overrides") or []]
+                if expected not in got:
+                    errs.append("%s overrides (via, via_reason)=%s, want %s 포함" % (app, got, expected))
+            elif _l_dig(d, *path.split(".")) != expected:
+                errs.append("%s %s=%r, want %r" % (app, path, _l_dig(d, *path.split(".")), expected))
+    return errs
 
 
 def _chk_static(output, fixture):            # REQ-501c·d, 502c, 503a, 504c, 510d, 540c, 542b
@@ -1936,8 +1981,34 @@ def _chk_fb_invalid(output, fixture):        # REQ-552b (invalid)
 _FBV, _FBI = TESTS / "validate-fixtures/forms-batch-valid", TESTS / "validate-fixtures/forms-batch-invalid"
 STATIC_PRE_CASES = [
     {"id": "inspect-batch(forms-static)", "cmd": _static_cmd, "check": _chk_static},
+    {"id": "inspect-batch(forms-static-fields)", "cmd": _static_fields_cmd, "check": _chk_static_fields},
     {"id": "check-test-code(forms-batch-valid)", "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "batch", "--batch-map", str(_FBV / "batch-map.json"), "--java-file", str(_FBV / "LegacyExportBatchBlackBoxTest.java"), "--internal-package", "com.example.plain"], "check": _chk_fb_valid},
     {"id": "check-test-code(forms-batch-invalid)", "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "batch", "--batch-map", str(_FBI / "batch-map.json"), "--java-file", str(_FBI / "BadOverlayBatchBlackBoxTest.java"), "--internal-package", "com.example.plain"], "check": _chk_fb_invalid, "expect_exit_nonzero": True},
+]
+def _chk_rf_valid(rule):
+    def check(output, fixture):
+        return [] if '"valid": true' in output else ["%s 양성이 통과하지 않음: %s" % (rule, output[-400:])]
+    return check
+
+
+def _chk_rf_invalid(rule):
+    def check(output, fixture):
+        return [] if "[%s]" % rule in output and "[SB" not in output and "[R-F" not in output.replace("[%s]" % rule, "") \
+            else ["%s 위반 미검출 또는 다른 규칙 혼입: %s" % (rule, output[-400:])]
+    return check
+
+
+def _rf_ctc(case, rule, valid):
+    d = TESTS / "validate-fixtures" / case
+    return {"id": "check-test-code(%s)" % case,
+            "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "scheduled", "--batch-map", str(d / "batch-map.json"), "--java-file",
+                                                                 str(d / "PollServiceStartScheduledBlackBoxTest.java"), "--internal-package", "com.example.exec"],
+            "check": (_chk_rf_valid if valid else _chk_rf_invalid)(rule), **({} if valid else {"expect_exit_nonzero": True})}
+
+
+STATIC_PRE_CASES += [   # 4b R-F3·R-F4 (REQ-541b, 552b) — 규칙은 Task 15, 그 전까지 음성 케이스가 red
+    _rf_ctc("rf3-valid", "R-F3", True), _rf_ctc("rf3-invalid", "R-F3", False),
+    _rf_ctc("rf4-valid", "R-F4", True), _rf_ctc("rf4-invalid", "R-F4", False),
 ]
 FIXTURES["forms-static"] = {
     "build_system": "maven", "framework": "static negative apps (4a)", "orm": "-", "src_root": "-",
