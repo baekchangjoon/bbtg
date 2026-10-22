@@ -41,8 +41,44 @@ public class NonBootProbe {
     static String fileOrNone(Path p) throws Exception { return p != null && Files.isRegularFile(p) ? Files.readString(p) : "none"; }
 
     public static void main(String[] a) throws Exception {
+        if ("batch".equals(a[0])) { batch(Path.of(a[1])); return; }
+        scenario(a);
+    }
+
+    /** 한 JVM 에서 시나리오 여러 개 (selftest 시간 단축): plan = [{id, args:[scenario, path, extra…], props:{k:v}, conf:"<FakeDocker 셸 대입문>"}].
+     *  시나리오마다 conf 를 env FAKE_DOCKER_CONF 경로에 쓰고, 앞 시나리오의 props 를 지운 뒤 이번 props 를 건다. 출력은 "=== <id>" 머리줄 + R 줄
+     *  (+ R record=<run-dir/T1.json>). */
+    static void batch(Path plan) throws Exception {
+        String confPath = System.getenv("FAKE_DOCKER_CONF");
+        java.util.Set<String> prev = new java.util.HashSet<>();
+        for (Object o : MiniJson.list(MiniJson.parse("{\"p\":" + Files.readString(plan) + "}").get("p"))) {
+            Map<String, Object> item = MiniJson.map(o);
+            for (String k : prev) System.clearProperty(k);
+            prev.clear();
+            for (Map.Entry<String, Object> e : MiniJson.map(item.get("props")).entrySet()) {
+                System.setProperty(e.getKey(), MiniJson.str(e.getValue()));
+                prev.add(e.getKey());
+            }
+            if (confPath != null) Files.writeString(Path.of(confPath), MiniJson.str(item.getOrDefault("conf", "")));
+            Path rec = Path.of(System.getProperty("test.batch.run-dir", "."), "T1.json");
+            Files.deleteIfExists(rec);
+            System.out.println("=== " + MiniJson.str(item.get("id")));
+            List<String> args = new java.util.ArrayList<>();
+            for (Object x : MiniJson.list(item.get("args"))) args.add(MiniJson.str(x));
+            try {
+                scenario(args.toArray(new String[0]));
+            } catch (Throwable t) {
+                r("probeError", first(t));
+            }
+            r("record", Files.exists(rec) ? Files.readString(rec) : "{}");
+        }
+        System.out.println("=== END");
+    }
+
+    static void scenario(String[] a) throws Exception {
         String sc = a[0];
         if ("serialize".equals(sc)) { serialize(a); return; }
+        if ("overlay".equals(sc)) { overlay(a); return; }
         if (sc.startsWith("qm")) { quartzMeta(sc); return; }
         Path bm = Path.of(a[1]);
         System.setProperty("test.scheduled.batch-map-dir", bm.getParent().toString());
@@ -74,10 +110,15 @@ public class NonBootProbe {
             r("nft.target", db.count("SELECT COALESCE(MAX(NEXT_FIRE_TIME), 0) FROM QRTZ_TRIGGERS WHERE SCHED_NAME = 'sched1'") > 0 ? "moved" : "zero");
             if ("nudge".equals(sc)) r("nft.other", db.count("SELECT COALESCE(MAX(NEXT_FIRE_TIME), 0) FROM QRTZ_TRIGGERS WHERE SCHED_NAME = 'otherSched'") > 0 ? "moved" : "zero");
             if ("effect".equals(sc) || "bootagent".equals(sc)) {
-                if ("effect".equals(sc) || "applied".equals(System.getenv("PROBE_EFFECT"))) later(700, db, "INSERT INTO heartbeat VALUES (2)");
+                if ("effect".equals(sc) || "applied".equals(System.getProperty("probe.effect"))) later(700, db, "INSERT INTO heartbeat VALUES (2)");
                 Instant before = Instant.now();
                 try {
-                    r("seen", sut.awaitEffect(target, 1, Duration.ofSeconds(30)));
+                    if ("db".equals(System.getProperty("probe.await"))) {              // 리뷰 #5: awaitDb 경로도 Boot F7 applied 시한
+                        sut.awaitDb(db, "SELECT COUNT(*) FROM heartbeat", 99, Duration.ofSeconds(30));
+                        r("seen", "awaitDb");
+                    } else {
+                        r("seen", sut.awaitEffect(target, 1, Duration.ofSeconds(30)));
+                    }
                 } catch (AssertionError e) {
                     r("awaitError", e.getMessage().split("\n")[0]);
                 }
@@ -109,6 +150,15 @@ public class NonBootProbe {
         r("cfgAfter", cfg != null && Files.exists(cfg));
         r("overlayAfter", ov != null && Files.exists(ov.getParent()));
         r("elapsed_ms", Duration.between(t0, Instant.now()).toMillis());
+        r("end", "ok");
+    }
+
+    /** overlay <case.json> — {"src": 원본, "kv": {키: 값}} → ScheduledLauncher.overlayContent 결과 (Python config_sources.overlay_content 대조). */
+    static void overlay(String[] a) throws Exception {
+        Map<String, Object> c = MiniJson.parse(Files.readString(Path.of(a[1])));
+        Map<String, String> kv = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, Object> e : MiniJson.map(c.get("kv")).entrySet()) kv.put(e.getKey(), MiniJson.str(e.getValue()));
+        r("out", ScheduledLauncher.overlayContent(MiniJson.str(c.get("src")), kv));
         r("end", "ok");
     }
 

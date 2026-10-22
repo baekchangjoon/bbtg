@@ -64,7 +64,7 @@ final class QuartzMeta {
         String sql = "UPDATE " + prefix(prefix) + "TRIGGERS SET NEXT_FIRE_TIME = ? WHERE SCHED_NAME = ? AND TRIGGER_GROUP = ? AND TRIGGER_NAME = ? AND TRIGGER_STATE = 'WAITING'";
         String what = sched + "/" + group + "." + name;
         for (int attempt = 0; attempt <= NUDGE_RETRIES; attempt++) {
-            if (attempt > 0) Thread.sleep(1_000);
+            if (attempt > 0) Thread.sleep(Long.getLong("test.scheduled.selftest.nudge-interval-ms", 1_000));   // selftest 전용 단축 (기본 1초 불변)
             int n = db.update(sql, System.currentTimeMillis(), sched, group, name);
             if (n == 1) return 1;
             if (n > 1) throw new AssertionError("quartz nudge updated " + n + " rows (expected 1) for " + what + " — 행 목록: " + rows(db, prefix));

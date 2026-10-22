@@ -352,6 +352,9 @@ final class ScheduledLauncher implements AutoCloseable {
     static final String PERIOD_TOKEN = "--bbtg.agent.period-ms=", FIRE_TOKEN = "--bbtg.agent.fire=";
     /** Boot F7: 2차 Started 로그 검출 뒤 이 시간 안에 대상 applied 신호가 없으면 실패 (spec §4.3). */
     static final long BOOT_AGENT_DEADLINE_S = 10;
+
+    /** BOOT_AGENT_DEADLINE_S — selftest 만 test.scheduled.selftest.boot-agent-deadline-s 로 줄인다(생성 테스트·실행기는 넘기지 않음). */
+    static long bootAgentDeadlineS() { return Long.getLong("test.scheduled.selftest.boot-agent-deadline-s", BOOT_AGENT_DEADLINE_S); }
     /** 재정의 크론 발화 시각과 준비 완료 사이의 최소 여유 (spec §7.2 5). */
     static final long READY_MARGIN_S = 5;
     private static final Pattern AGENT_KEY = Pattern.compile("[A-Za-z0-9._]+");
@@ -719,10 +722,10 @@ final class ScheduledLauncher implements AutoCloseable {
         if (bootAgentSignal == null || agentApplied) return;
         if (logsContain(bootAgentSignal)) { agentApplied = true; return; }
         if (bootStartedSeenAt == null && logsAnyLine(l -> STARTED.matcher(l).find())) bootStartedSeenAt = Instant.now();
-        if (bootStartedSeenAt != null && Instant.now().isAfter(bootStartedSeenAt.plusSeconds(BOOT_AGENT_DEADLINE_S))) {
+        if (bootStartedSeenAt != null && Instant.now().isAfter(bootStartedSeenAt.plusSeconds(bootAgentDeadlineS()))) {
             String tail = logTail(50);
             stop();
-            throw new AssertionError("agent target not registered within " + BOOT_AGENT_DEADLINE_S + "s (after Started; expected '" + bootAgentSignal + "'): " + redact(tail));
+            throw new AssertionError("agent target not registered within " + bootAgentDeadlineS() + "s (after Started; expected '" + bootAgentSignal + "'): " + redact(tail));
         }
     }
 
@@ -737,13 +740,16 @@ final class ScheduledLauncher implements AutoCloseable {
     /** 준비 대기 (spec §7.2 4): 500ms 마다 ① 컨테이너가 running 이 아니면 "SUT startup failed" ② 신호 확인. timeoutS 초과면 스레드 덤프(QUIT) 후
      *  "SUT readiness timeout". 신호가 agent 마커가 아니고 agent 가 대상을 발화하면 같은 시한 안에 applied 신호도 기다린다. */
     void awaitReady(String kind, Object value, long timeoutS, String agentSig) throws Exception {
+        // 의도된 상한: started(=startedAt)와 fireAt 은 `docker compose run -d` 호출 **전** 시각이다. compose run 자체(네트워크 생성·이미지 확인)
+        // 시간도 readiness.timeout_s·fire_lead_s 예산에 들어가므로 느린 환경에서는 "SUT readiness timeout"·"ready too close" 로 드러나고
+        // --readiness-timeout·--fire-lead 로 늘린다. fireAt 은 크론 치환(앱 인자) 전에 정해야 하므로 기동 뒤로 옮길 수 없다.
         Instant deadline = started.plusSeconds(timeoutS);
         while (true) {
             failIfExited();
             if (readySignal(kind, value)) { readyAt = Instant.now(); break; }
             if (!Instant.now().isBefore(deadline)) {
                 String warn = killQuit();
-                Thread.sleep(2_000);
+                Thread.sleep(Long.getLong("test.scheduled.selftest.quit-wait-ms", 2_000));      // 스레드 덤프가 로그에 닿을 시간 (selftest 전용 단축, 기본 2초 불변)
                 String tail = logTail(200);
                 String diag = "";
                 if ("db_write".equals(kind)) {
@@ -1015,6 +1021,7 @@ final class ScheduledLauncher implements AutoCloseable {
         Instant deadline = Instant.now().plus(timeout);
         while (Instant.now().isBefore(deadline)) {
             if (db.count(countSql) == expected) return;
+            checkBootAgentApplied();                                                              // Boot F7: awaitDb 로 기다려도 Started+10s 시한을 같은 문구로 (§11.3 분류)
             Thread.sleep(500);
         }
         String startedLine = startedSeconds();

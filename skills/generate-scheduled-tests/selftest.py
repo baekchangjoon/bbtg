@@ -768,8 +768,10 @@ _T7_GOLDEN_2 = (
 
 
 def _nonboot_checks(base_props, runs, resident_fn):
-    """Task 12 케이스 — 가짜 docker(FAKE_DOCKER_LOG) + H2. resident_fn = 4a _resident (Boot 경로 회귀 확인용)."""
+    """Task 12 케이스 — 가짜 docker(FAKE_DOCKER_CONF 시나리오별 응답) + H2. 시나리오를 NonBootProbe JVM 3개(BBTG_NOW 없음·있음·비밀 env 없음)에
+    묶어 돌린다(스위트 시간 단축, 리뷰 Important 1). resident_fn = 4a _resident (Boot 경로 회귀 확인용)."""
     import copy
+    import datetime as _dt
     nb = _WORK / "nb"
     maps = nb / "maps"
     maps.mkdir(parents=True, exist_ok=True)
@@ -781,10 +783,14 @@ def _nonboot_checks(base_props, runs, resident_fn):
                                         "services": ["scheduled"], "wiremock_aliases": []}), encoding="utf-8")
     agent_dir, cfg_dir, ov_dir = nb / "bbtg-agent", nb / "bbtg-agent-cfg", nb / "bbtg-overlay"
     agent_dir.mkdir(exist_ok=True)
+    logs_dir = nb / "logs"
+    logs_dir.mkdir(exist_ok=True)
+    # selftest 전용 단축 sys prop (제품 기본값: QUIT 뒤 2초, nudge 재시도 간격 1초, Boot F7 시한 10초 — 기본값은 아래 원문 검사로 고정)
     props = base_props + ["-Dtest.batch.launch-argv=" + json.dumps([FAKE, "compose", "-f", "x.yml", "run", "--rm"]), "-Dtest.batch.jacoco-opts=" + _JACOCO,
                           "-Dtest.scheduled.runtime-json=" + str(runtime_json), "-Dtest.scheduled.agent-dir=" + str(agent_dir),
                           "-Dtest.scheduled.agent-cfg-dir=" + str(cfg_dir), "-Dtest.scheduled.overlay-dir=" + str(ov_dir),
-                          "-Dtest.scheduled.project-dir=" + str(proj)]
+                          "-Dtest.scheduled.project-dir=" + str(proj), "-Dtest.scheduled.selftest.quit-wait-ms=200",
+                          "-Dtest.scheduled.selftest.nudge-interval-ms=100", "-Dtest.scheduled.selftest.boot-agent-deadline-s=2"]
     base = {"kind": "quartz_job", "name": "sched1/grp.job", "runtime": "plain", "form": "F5",
             "trigger": {"kind": "quartz.ram", "paths": ["property"], "overrides": ["--app.job.cron=${FIRE_CRON_QUARTZ}"]},
             "launch": {"runtime_main": {"main": "com.example.Main", "style": "main", "args_format": ""}},
@@ -803,16 +809,33 @@ def _nonboot_checks(base_props, runs, resident_fn):
     def ready(kind, value, timeout_s=3, fire_lead_s=30):
         return {"kind": kind, "value": value, "source": "x", "timeout_s": timeout_s, "fire_lead_s": fire_lead_s}
 
-    def run(scenario, path, extra=(), env=None, more_props=(), grep="JAVA_TOOL_OPTIONS|APP_MODE|DB_PASSWORD"):
-        log = Path(tempfile.mkdtemp()) / "docker.log"
-        e = {"FAKE_DOCKER_LOG": str(log), "FAKE_DOCKER_LOGS": "Scheduler started", "FAKE_DOCKER_ENV_GREP": grep, "BBTG_SCHED_SECRET_VALUES": '["s3cretpw"]'}
-        e.update(env or {})
-        e = {k: v for k, v in e.items() if v is not None}
-        rr = java([PKG + ".NonBootProbe", scenario, str(path)] + list(extra), env=e, timeout=120, props=props + list(more_props))
-        lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-        if "R end=ok" not in rr.stdout:
-            check("NonBootProbe %s 완주" % scenario, (rr.returncode, rr.stderr[-1500:]), (0, ""))
-        return rvals(rr.stdout), lines, rr.stderr
+    plans = {"A": [], "B": [], "C": []}
+
+    def sc(group, sid, scenario, path, extra=(), conf=None, sprops=None):
+        """시나리오 등록 — conf 는 FakeDocker 셸 변수(FAKE_DOCKER_LOG 은 시나리오별 파일로 자동)."""
+        c = {"FAKE_DOCKER_LOG": str(logs_dir / (sid + ".log")), "FAKE_DOCKER_LOGS": "Scheduler started", "FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|APP_MODE|DB_PASSWORD"}
+        c.update(conf or {})
+        text = "".join("%s='%s'\n" % (k, str(v).replace("'", "'\\''")) for k, v in c.items())
+        plans[group].append({"id": sid, "args": [scenario, str(path)] + list(extra), "props": sprops or {}, "conf": text})
+
+    results, stderrs = {}, {}
+
+    def execute(group, env):
+        if not plans[group]:
+            return
+        plan = write_json("t12-plan-%s.json" % group, plans[group])
+        e = {"FAKE_DOCKER_CONF": str(nb / ("conf-%s.sh" % group))}
+        e.update(env)
+        rr = java([PKG + ".NonBootProbe", "batch", str(plan)], env=e, timeout=300, props=props)
+        if "=== END" not in rr.stdout:
+            check("NonBootProbe batch %s 완주" % group, (rr.returncode, rr.stderr[-1500:]), (0, ""))
+        stderrs[group] = rr.stderr
+        for sid, (rv, _inv) in segments(rr.stdout).items():
+            log = logs_dir / (sid + ".log")
+            results[sid] = (rv, log.read_text(encoding="utf-8").splitlines() if log.exists() else [])
+
+    def res(sid):
+        return results.get(sid, ({}, []))
 
     def runline(lines):
         return next((l for l in lines if l.startswith("compose") and " run -d " in l), "")
@@ -820,16 +843,93 @@ def _nonboot_checks(base_props, runs, resident_fn):
     def envline(lines, name):
         return next((l[len("ENV " + name + "="):] for l in lines if l.startswith("ENV " + name + "=")), None)
 
-    def rec():
-        p = runs / "T1.json"
-        return json.loads(p.read_text()) if p.exists() else {}
+    def rec(rv):
+        try:
+            return json.loads(rv.get("record", "{}"))
+        except ValueError:
+            return {}
 
     bm_nb = bm("nb-base")
     bm_agent = bm("nb-agent", injection={"mode": "agent"}, agent=_NB_AGENT, trigger={"kind": "executor.hardcoded", "paths": ["agent"], "overrides": []})
     logs_agent = "Scheduler started\n" + _APPLIED
+    bm_jdbc = bm("nb-jdbc", trigger={"kind": "quartz.jdbc", "paths": ["jdbc_nudge"], "overrides": []},
+                 readiness=ready("db_write", {"sched": "sched1", "group": "grp", "name": "trig", "prefix": "QRTZ_"}),
+                 quartz={"sched_name": "sched1", "trigger_key": "grp.trig", "table_prefix": "QRTZ_", "cron": "0 0 3 * * ?", "cron_property": None})
+    bm_soon = bm("nb-jdbc-soon", trigger={"kind": "quartz.jdbc", "paths": ["jdbc_nudge"], "overrides": []},
+                 readiness=ready("db_write", {"sched": "sched1", "group": "grp", "name": "trig", "prefix": "QRTZ_"}),
+                 quartz={"sched_name": "sched1", "trigger_key": "grp.trig", "table_prefix": "QRTZ_", "cron": "0/5 * * * * ?", "cron_property": None})
+    bm_hang = bm("nb-hang", readiness=ready("log_literal", "Scheduler started", timeout_s=1))
+    bm_port = bm("nb-port", readiness=ready("listen_port", 8089))
+    bm_port1 = bm("nb-port1", readiness=ready("listen_port", 8089, timeout_s=1))
+    bm_agent1 = bm("nb-agent1", injection={"mode": "agent"}, agent=_NB_AGENT, trigger={"kind": "executor.hardcoded", "paths": ["agent"], "overrides": []},
+                   readiness=ready("log_literal", "Scheduler started", timeout_s=1))
+    bm_boot = bm("boot-agent", runtime="boot", kind="executor_task", injection={"mode": "agent"}, agent=_NB_AGENT,
+                 trigger={"kind": "executor.hardcoded", "paths": ["agent"], "overrides": ["--app.cleanup.cron=-"]}, overrides=[], readiness=None)
+    started_log = "Started App in 3.2 seconds (process running for 3.9)"
+    overlay_cases = [  # Python config_sources.overlay_content 가 낸 기대 문자열 (리터럴) — 연속 줄·비 ASCII·':'/'#'/'='/'!'·선두 공백·공백 키
+        ({"src": "a=1\nlong.key=first \\\n  second\nb=2\n", "kv": {"long.key": "x"}}, "a=1\nlong.key=x\nb=2\n"),
+        ({"src": "# h\u00e9\nname=caf\u00e9\n", "kv": {"name": "na\u00efve \u2603"}}, "# h\\u00e9\nname=na\\u00efve \\u2603\n"),
+        ({"src": "u=1\n", "kv": {"url": "http://h:80/p#frag", "new.key": "=v:w!"}}, "u=1\nurl=http\\://h\\:80/p\\#frag\nnew.key=\\=v\\:w\\!\n"),
+        ({"src": "k = old\n", "kv": {"k": "  lead sp", "sp key": "v"}}, "k=\\  lead sp\nsp\\ key=v\n")]
+
+    # ── 시나리오 등록: 그룹 A(BBTG_NOW 없음) ──
+    sc("A", "via", "start", bm_nb, ["--app.poll.delay=1500", "--APP_MODE=fast"])
+    sc("A", "lock", "start", bm("nb-lock", external_isolation={"mode": "lock"}))
+    sc("A", "unknown", "start", bm_nb, ["--nope=1"])
+    sc("A", "dbkey", "start", bm_nb, ["--db.url=jdbc:mysql://elsewhere/x"])
+    sc("A", "nodb", "start", bm("nb-nodb", overrides=[o for o in _NB_OVERRIDES if o["role"] != "db_url"]))
+    sc("A", "charset", "start", bm_nb, ["--app.poll.delay=1 5"])
+    sc("A", "forms-ok", "start", bm_nb, sprops={"test.scheduled.forms": "required"})
+    sc("A", "exited", "start", bm_nb, conf={"FAKE_DOCKER_INSPECT": "exited 1", "FAKE_DOCKER_LOGS": "boom line\npassword s3cretpw leaked"})
+    sc("A", "hang", "start", bm_hang, conf={"FAKE_DOCKER_LOGS": "still booting"})
+    sc("A", "killfail", "start", bm_hang, conf={"FAKE_DOCKER_LOGS": "still booting", "FAKE_DOCKER_KILL_EXIT": "1"})
+    sc("A", "r-literal", "start", bm_nb)
+    sc("A", "r-agent", "start", bm("nb-am", readiness=ready("agent_marker", _APPLIED), injection={"mode": "agent"}, agent=_NB_AGENT,
+                                     trigger={"kind": "executor.hardcoded", "paths": ["agent"], "overrides": []}), conf={"FAKE_DOCKER_LOGS": "x\n" + _APPLIED})
+    sc("A", "r-port", "start", bm_port, conf={"FAKE_DOCKER_LOGS": "nothing"})
+    sc("A", "r-port-closed", "start", bm_port1, conf={"FAKE_DOCKER_LOGS": "nothing", "FAKE_DOCKER_EXEC_EXIT": "1"})
+    sc("A", "close", "start", bm("nb-close", readiness=ready("log_literal", "Scheduler started", fire_lead_s=3)))
+    sc("A", "agent-unreg", "start", bm_agent1, conf={"FAKE_DOCKER_LOGS": "Scheduler started"})
+    sc("A", "qm0", "qm0", "-")
+    sc("A", "qm2", "qm2", "-")
+    sc("A", "qmsched", "qmsched", "-")
+    sc("A", "effect", "effect", bm_nb)
+    sc("A", "agent", "start", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent})
+    sc("A", "period", "start", bm_agent, ["--bbtg.agent.period-ms=2000"], conf={"FAKE_DOCKER_LOGS": logs_agent})
+    sc("A", "fire", "start", bm_agent, ["--bbtg.agent.fire=timer:Audit#init:31"], conf={"FAKE_DOCKER_LOGS": logs_agent})
+    for k, t in enumerate(("--bbtg.agent.fire=timer:Nope#x:1", "--bbtg.agent.period-ms=abc", "--bbtg.agent.period-ms=0")):
+        sc("A", "badtok%d" % k, "start", bm_agent, [t], conf={"FAKE_DOCKER_LOGS": logs_agent})
+    sc("A", "badtok3", "start", bm_nb, ["--bbtg.agent.period-ms=2000"])
+    for k, (agent, period, fires) in enumerate(((_T7_AGENT_1, "-", ()), (_T7_AGENT_2, "2000", ("timer:AuditTimer#init:31",)))):
+        sc("A", "ser%d" % k, "serialize", write_json("t12-agent-%d.json" % k, agent), [period] + list(fires))
+    sc("A", "serbad", "serialize", write_json("t12-agent-bad.json", {"sites": [], "quartz": [{"sched": "s", "fire": ["has space.job"], "pause": []}]}), ["-"])
+    for k, (case, _want) in enumerate(overlay_cases):
+        sc("A", "ov%d" % k, "overlay", write_json("t12-overlay-%d.json" % k, case))
+    sc("A", "boot-agent", "bootagent", bm_boot, ["--x=1"], conf={"FAKE_DOCKER_LOGS": started_log + "\n" + _APPLIED}, sprops={"probe.effect": "applied"})
+    sc("A", "boot-deadline", "bootagent", bm_boot, conf={"FAKE_DOCKER_LOGS": started_log})
+    sc("A", "boot-deadline-db", "bootagent", bm_boot, conf={"FAKE_DOCKER_LOGS": started_log}, sprops={"probe.await": "db"})
+    sc("A", "clean", "start", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent})
+    sc("A", "leak", "leak", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent})       # 마지막: cfg 디렉터리를 잠근다
+    # 그룹 B(BBTG_NOW 고정 — 원래 크론 다음 발화 계산)
+    sc("B", "dbready", "dbready", bm_jdbc, conf={"FAKE_DOCKER_LOGS": "nothing"})
+    sc("B", "nudge", "nudge", bm_jdbc, conf={"FAKE_DOCKER_LOGS": "nothing"})
+    sc("B", "soon", "nudge", bm_soon, conf={"FAKE_DOCKER_LOGS": "nothing"})
+    # 그룹 C(비밀 env 없음 — 표식 fail closed)
+    sc("C", "forms-noenv", "start", bm_nb, sprops={"test.scheduled.forms": "required"})
+    t_batch = time.time()
+    execute("A", {"BBTG_SCHED_SECRET_VALUES": '["s3cretpw"]'})
+    try:
+        cfg_dir.chmod(0o755)
+        for f in cfg_dir.glob("*.properties"):
+            f.unlink()
+    except OSError:
+        pass
+    execute("B", {"BBTG_SCHED_SECRET_VALUES": '["s3cretpw"]', "BBTG_NOW": "2026-10-17T09:00:00Z"})
+    execute("C", {})
+    print("  (NonBootProbe 묶음 %.1fs)" % (time.time() - t_batch))
 
     # ── via 별 주입 (REQ-521·524a·524b·540a·541b) ──
-    rv, lines, _err = run("start", bm_nb, ["--app.poll.delay=1500", "--APP_MODE=fast"])
+    rv, lines = res("via")
     rl, jto = runline(lines), envline(lines, "JAVA_TOOL_OPTIONS") or ""
     check("REQ-521: jvm_sysprop override → JAVA_TOOL_OPTIONS env only (not argv)",
           (" -e JAVA_TOOL_OPTIONS " in rl, "app.poll.delay" in rl, "-Dapp.poll.delay=1500" in jto.split(), rv.get("error")), (True, False, True, None))
@@ -848,7 +948,6 @@ def _nonboot_checks(base_props, runs, resident_fn):
     check("REQ-541b: url_prefix entry gets /t/<tid> base URL override", "-Dext.base=http://wiremock:8080/t/T1" in jto.split(), True)
     check("REQ-520a: non-Boot run line = scheduled <main FQN> (no app args)", rl.endswith(" scheduled com.example.Main"), True)
     # REQ-531e: fireAt = 기동 직전 now + fire_lead_s, ${FIRE_CRON_QUARTZ} 는 fireAt 의 Quartz 7필드 크론
-    import datetime as _dt
     try:
         fa = _dt.datetime.strptime(fire_at, "%Y-%m-%dT%H:%M:%SZ") if "." not in fire_at else _dt.datetime.strptime(fire_at, "%Y-%m-%dT%H:%M:%S.%fZ")
         want_cron = "app.job.cron=%d %d %d %d %d ? %d" % (fa.second, fa.minute, fa.hour, fa.day, fa.month, fa.year)
@@ -857,97 +956,91 @@ def _nonboot_checks(base_props, runs, resident_fn):
         want_cron, lead_ms = "unparsed fireAt %r" % fire_at, -1
     check("REQ-531e: fireAt = now + fire_lead and ${FIRE_CRON_QUARTZ} substituted", (want_cron in ovl, 29000 <= lead_ms <= 31000, "${FIRE" in rv.get("overlay", "")),
           (True, True, False))
-    rv, lines, _err = run("start", bm("nb-lock", external_isolation={"mode": "lock"}))
+    rv, lines = res("lock")
     check("REQ-541b: lock entries do not get /t/<tid> url override", ("ext.base" in (envline(lines, "JAVA_TOOL_OPTIONS") or "x ext.base"), rv.get("error")), (False, None))
-    rv, lines, _err = run("start", bm_nb, ["--nope=1"])
+    rv, lines = res("unknown")
     check("REQ-521: unknown override key → IllegalArgumentException",
           (rv.get("error", "").startswith("IllegalArgumentException: unknown override key nope"), bool(runline(lines))), (True, False))
-    rv, lines, _err = run("start", bm_nb, ["--db.url=jdbc:mysql://elsewhere/x"])
+    rv, lines = res("dbkey")
     check("REQ-540a: DB key in extraArgs → IllegalArgumentException", (rv.get("error", "").startswith("IllegalArgumentException:"), "db.url" in rv.get("error", ""), bool(runline(lines))),
           (True, True, False))
-    rv, lines, _err = run("start", bm("nb-nodb", overrides=[o for o in _NB_OVERRIDES if o["role"] != "db_url"]))
+    rv, lines = res("nodb")
     check("REQ-540a: no role=db_url override → IllegalStateException (non-Boot entry has no db_url override)",
           (rv.get("error", "").startswith("IllegalStateException: non-Boot entry has no db_url override"), bool(runline(lines))), (True, False))
-    rv, lines, _err = run("start", bm_nb, ["--app.poll.delay=1 5"])
-    check("REQ-521: jvm_sysprop value outside charset → IllegalArgumentException (4a 문구)", rv.get("error", "").startswith("IllegalArgumentException: JAVA_TOOL_OPTIONS 값 허용 문자 밖"), True)
+    check("REQ-521: jvm_sysprop value outside charset → IllegalArgumentException (4a 문구)",
+          res("charset")[0].get("error", "").startswith("IllegalArgumentException: JAVA_TOOL_OPTIONS 값 허용 문자 밖"), True)
     # ── fail closed: env 미상속 표식 (Review Focus 3) ──
-    rv, lines, _err = run("start", bm_nb, env={"BBTG_SCHED_SECRET_VALUES": None}, more_props=["-Dtest.scheduled.forms=required"])
-    rv_ok, lines_ok, _e = run("start", bm_nb, more_props=["-Dtest.scheduled.forms=required"])
+    rv, lines = res("forms-noenv")
+    rv_ok, lines_ok = res("forms-ok")
     check("REQ-524b: forms marker without BBTG_SCHED_* env → IllegalStateException",
           (rv.get("error", "").startswith("IllegalStateException: BBTG_SCHED_SECRET_VALUES 없음"), bool(runline(lines)), rv_ok.get("error"), bool(runline(lines_ok))),
           (True, False, None, True))
     # ── 준비 판정 (REQ-520) ──
-    rv, lines, _err = run("start", bm_nb, env={"FAKE_DOCKER_INSPECT": "exited 1", "FAKE_DOCKER_LOGS": "boom line\npassword s3cretpw leaked"})
+    rv, lines = res("exited")
     msg = rv.get("errorFull", "")
     check("REQ-520d: container exits before ready → SUT startup failed + 50-line tail",
           (msg.startswith("SUT startup failed (exit 1): "), "boom line" in msg, "s3cretpw" in msg, "logs --tail 50 bbtg-R1-T1" in lines, "rm -f bbtg-R1-T1" in lines),
           (True, True, False, True, True))
-    rv, lines, _err = run("start", bm("nb-hang", readiness=ready("log_literal", "Scheduler started", timeout_s=2)), env={"FAKE_DOCKER_LOGS": "still booting"})
+    rv, lines = res("hang")
     i_kill = lines.index("kill --signal=QUIT bbtg-R1-T1") if "kill --signal=QUIT bbtg-R1-T1" in lines else -1
     i_tail = lines.index("logs --tail 200 bbtg-R1-T1") if "logs --tail 200 bbtg-R1-T1" in lines else -1
     i_stop = lines.index("stop -t 10 bbtg-R1-T1") if "stop -t 10 bbtg-R1-T1" in lines else -1
     check("REQ-520e: hang → docker kill --signal=QUIT then SUT readiness timeout",
-          (rv.get("error", "").startswith("AssertionError: SUT readiness timeout after 2s (log_literal): "), 0 <= i_kill < i_tail < i_stop, 2000 <= int(rv.get("elapsed_ms", "0")) < 9000),
+          (rv.get("error", "").startswith("AssertionError: SUT readiness timeout after 1s (log_literal): "), 0 <= i_kill < i_tail < i_stop, 1000 <= int(rv.get("elapsed_ms", "0")) < 6000),
           (True, True, True))
-    rv_k, _l, err_k = run("start", bm("nb-hang"), env={"FAKE_DOCKER_LOGS": "still booting", "FAKE_DOCKER_KILL_EXIT": "1"})
-    check("REQ-520e: docker kill 실패는 경고만 남기고 시한 초과로 진행", (rv_k.get("error", "").startswith("AssertionError: SUT readiness timeout after 3s (log_literal): "), "WARN" in err_k), (True, True))
+    check("REQ-520e: docker kill 실패는 경고만 남기고 시한 초과로 진행",
+          (res("killfail")[0].get("error", "").startswith("AssertionError: SUT readiness timeout after 1s (log_literal): "), "WARN docker kill --signal=QUIT" in stderrs.get("A", "")),
+          (True, True))
     det = {}
-    rv, lines, _err = run("start", bm_nb)
+    rv, lines = res("r-literal")
     det["log_literal"] = (rv.get("error"), rv.get("readyAt") not in (None, "null"))
-    rv, lines, _err = run("start", bm("nb-am", readiness=ready("agent_marker", _APPLIED), injection={"mode": "agent"}, agent=_NB_AGENT,
-                                      trigger={"kind": "executor.hardcoded", "paths": ["agent"], "overrides": []}), env={"FAKE_DOCKER_LOGS": "x\n" + _APPLIED})
+    rv, lines = res("r-agent")
     det["agent_marker"] = (rv.get("error"), rv.get("readyAt") not in (None, "null"))
-    bm_jdbc = bm("nb-jdbc", trigger={"kind": "quartz.jdbc", "paths": ["jdbc_nudge"], "overrides": []},
-                 readiness=ready("db_write", {"sched": "sched1", "group": "grp", "name": "trig", "prefix": "QRTZ_"}),
-                 quartz={"sched_name": "sched1", "trigger_key": "grp.trig", "table_prefix": "QRTZ_", "cron": "0 0 3 * * ?", "cron_property": None})
-    rv, lines, _err = run("dbready", bm_jdbc, env={"FAKE_DOCKER_LOGS": "nothing", "BBTG_NOW": "2026-10-17T09:00:00Z"})
+    rv, lines = res("dbready")
     det["db_write"] = (rv.get("error"), int(rv.get("readyAt", "0") if rv.get("readyAt", "null") != "null" else 0) - int(rv.get("startedAt", "0") if rv.get("startedAt", "null") != "null" else 0) >= 500)
-    bm_port = bm("nb-port", readiness=ready("listen_port", 8089))
-    rv, lines, _err = run("start", bm_port, env={"FAKE_DOCKER_LOGS": "nothing"})
+    rv, lines = res("r-port")
     det["listen_port"] = (rv.get("error"), "exec bbtg-R1-T1 bash -c exec 3<>/dev/tcp/127.0.0.1/8089" in lines)
-    rv_np, _l, _e = run("start", bm_port, env={"FAKE_DOCKER_LOGS": "nothing", "FAKE_DOCKER_EXEC_EXIT": "1"})
-    det["listen_port.closed"] = (rv_np.get("error", "")[:60], None)
+    det["listen_port.closed"] = (res("r-port-closed")[0].get("error", "")[:60], None)
     check("REQ-520b: log_literal/agent_marker/db_write/listen_port readiness detection", det,
           {"log_literal": (None, True), "agent_marker": (None, True), "db_write": (None, True), "listen_port": (None, True),
-           "listen_port.closed": ("AssertionError: SUT readiness timeout after 3s (listen_port): "[:60], None)})
-    rv, lines, _err = run("start", bm("nb-close", readiness=ready("log_literal", "Scheduler started", fire_lead_s=3)))
+           "listen_port.closed": ("AssertionError: SUT readiness timeout after 1s (listen_port): "[:60], None)})
+    rv, lines = res("close")
     check("REQ-531e: ready within 5s of fireAt → ready-too-close AssertionError",
           (bool(re.match(r"AssertionError: SUT ready too close to fire time \(ready \S+, fire \S+\); raise --fire-lead$", rv.get("error", ""))),
            "stop -t 10 bbtg-R1-T1" in lines, rv.get("overlayAfter")), (True, True, "false"))
-    rv, lines, _err = run("start", bm_agent, env={"FAKE_DOCKER_LOGS": "Scheduler started"})
+    rv, lines = res("agent-unreg")
     check("REQ-533b: non-Boot agent target without applied within readiness.timeout_s → agent target not registered",
-          (rv.get("error", "").startswith("AssertionError: agent target not registered within 3s"), rv.get("cfgAfter"), "stop -t 10 bbtg-R1-T1" in lines), (True, "false", True))
+          (rv.get("error", "").startswith("AssertionError: agent target not registered within 1s"), rv.get("cfgAfter"), "stop -t 10 bbtg-R1-T1" in lines), (True, "false", True))
     # ── Quartz JDBC nudge (REQ-531a) ──
-    rv, lines, _err = run("qm0", "-")
+    sl_src, qm_src = (TEMPLATES / "ScheduledLauncher.java").read_text(encoding="utf-8"), (TEMPLATES / "QuartzMeta.java").read_text(encoding="utf-8")
+    rv, lines = res("qm0")
     check("REQ-531a: nudge 0 rows → 5 retries then AssertionError with row list",
-          (rv.get("error", "").startswith("quartz nudge updated 0 rows for sched1/grp.trig"), "(sched1, grp, trig, ACQUIRED)" in rv.get("error", ""),
-           5000 <= int(rv.get("elapsed_ms", "0")) < 9000), (True, True, True))
-    rv, lines, _err = run("qm2", "-")
+          (rv.get("error", "").startswith("quartz nudge updated 0 rows for sched1/grp.trig after 5 retries"), "(sched1, grp, trig, ACQUIRED)" in rv.get("error", ""),
+           500 <= int(rv.get("elapsed_ms", "0")) < 4000, "static final int NUDGE_RETRIES = 5;" in qm_src,
+           'Long.getLong("test.scheduled.selftest.nudge-interval-ms", 1_000)' in qm_src), (True, True, True, True, True))
+    rv, lines = res("qm2")
     check("REQ-531a: nudge >1 rows → immediate AssertionError",
-          (rv.get("error", "").startswith("quartz nudge updated 2 rows (expected 1) for sched1/grp.trig"), int(rv.get("elapsed_ms", "99999")) < 1000), (True, True))
-    rv, lines, _err = run("qmsched", "-")
+          (rv.get("error", "").startswith("quartz nudge updated 2 rows (expected 1) for sched1/grp.trig"), int(rv.get("elapsed_ms", "99999")) < 400), (True, True))   # 재시도 1회만 해도 ≥ 100ms·5회면 ≥ 500ms
+    rv, lines = res("qmsched")
     check("REQ-531a: nudge SQL contains SCHED_NAME",
           (rv.get("updated"), rv.get("nft.target"), rv.get("nft.other"), rv.get("fired"), rv.get("awaitOther"),
            rv.get("awaitMissing", "").startswith("QRTZ_TRIGGERS 에 missingSched/grp.trig 행 없음"), rv.get("badPrefix")),
           ("1", "moved", "zero", "[trig]", "ok", True, "IllegalArgumentException"))
     check("REQ-531a: nudge UPDATE WHERE clause is exactly SCHED_NAME·group·name·WAITING (no tautology)",
-          "WHERE SCHED_NAME = ? AND TRIGGER_GROUP = ? AND TRIGGER_NAME = ? AND TRIGGER_STATE = 'WAITING'\";" in (TEMPLATES / "QuartzMeta.java").read_text(encoding="utf-8"), True)
-    rv, lines, _err = run("nudge", bm_jdbc, env={"FAKE_DOCKER_LOGS": "nothing", "BBTG_NOW": "2026-10-17T09:00:00Z"})
+          "WHERE SCHED_NAME = ? AND TRIGGER_GROUP = ? AND TRIGGER_NAME = ? AND TRIGGER_STATE = 'WAITING'\";" in qm_src, True)
+    rv, lines = res("nudge")
     check("REQ-531a: JDBC entry → launcher nudges the target trigger only (SCHED_NAME)", (rv.get("error"), rv.get("nft.target"), rv.get("nft.other"), rv.get("note")),
           (None, "moved", "zero", "null"))
-    bm_soon = bm("nb-jdbc-soon", trigger={"kind": "quartz.jdbc", "paths": ["jdbc_nudge"], "overrides": []},
-                 readiness=ready("db_write", {"sched": "sched1", "group": "grp", "name": "trig", "prefix": "QRTZ_"}),
-                 quartz={"sched_name": "sched1", "trigger_key": "grp.trig", "table_prefix": "QRTZ_", "cron": "0/5 * * * * ?", "cron_property": None})
-    rv, lines, err = run("nudge", bm_soon, env={"FAKE_DOCKER_LOGS": "nothing", "BBTG_NOW": "2026-10-17T09:00:00Z"})
+    rv, lines = res("soon")
     check("REQ-531a: original fire within window → nudge skipped + note",
-          (rv.get("error"), rv.get("nft.target"), rv.get("note"), "note: original fire within window" in err), (None, "zero", "original fire within window", True))
+          (rv.get("error"), rv.get("nft.target"), rv.get("note"), "note: original fire within window" in stderrs.get("B", "")), (None, "zero", "original fire within window", True))
     # ── 주입 실효 (REQ-525b) ──
-    rv, lines, _err = run("effect", bm_nb)
+    rv, lines = res("effect")
     check("REQ-525b: assertFiredWithin pass/fail",
           (rv.get("seen"), rv.get("within.pass"), rv.get("within.fail", "").startswith("override not effective: first effect at "),
            " expected within [" in rv.get("within.fail", ""), 300 <= int(rv.get("firstEffectDelayMs", "0")) < 5000), ("2", "ok", True, True, True))
     # ── agent 설정 (REQ-552b·533b·536b·536c) ──
-    rv, lines, _err = run("start", bm_agent, env={"FAKE_DOCKER_LOGS": logs_agent})
+    rv, lines = res("agent")
     rl, jto = runline(lines), envline(lines, "JAVA_TOOL_OPTIONS") or ""
     cfg_mount = "-v %s:/bbtg-agent-cfg.properties:ro" % (cfg_dir / "T1.properties")
     check("REQ-552b: agent cfg written to agent-cfg-dir/<tid>.properties, mounted read-only as single file, deleted on close",
@@ -956,56 +1049,48 @@ def _nonboot_checks(base_props, runs, resident_fn):
     toks = jto.split()
     order = [toks.index(t) if t in toks else -1 for t in (_JACOCO.replace("${TID}", "T1"), _AGENT_OPT, "-Ddb.url=jdbc:mysql://db:3306/t_T1")]
     check("REQ-533b: JAVA_TOOL_OPTIONS order jacoco → agent → -D", (order[0] == 0, order[0] < order[1] < order[2]), (True, True))
-    rv, lines, _err = run("start", bm_agent, ["--bbtg.agent.period-ms=2000"], env={"FAKE_DOCKER_LOGS": logs_agent})
+    rv, lines = res("period")
     cfg = rv.get("cfg", "").split("|")
     check("REQ-536b: --bbtg.agent.period-ms token → cfg period_ms, not passed to app",
           ("site.1.period_ms=2000" in cfg, "site.2.period_ms=" in cfg, "bbtg.agent" in runline(lines) + (envline(lines, "JAVA_TOOL_OPTIONS") or "")), (True, True, False))
-    rv, lines, _err = run("start", bm_agent, ["--bbtg.agent.fire=timer:Audit#init:31"], env={"FAKE_DOCKER_LOGS": logs_agent})
+    rv, lines = res("fire")
     cfg = rv.get("cfg", "").split("|")
     check("REQ-536c: --bbtg.agent.fire=<cohabitant> → cfg action fire", ("site.2.action=fire" in cfg, "site.2.period_ms=" in cfg, "bbtg.agent" in runline(lines)), (True, True, False))
-    bad = [run("start", bm_agent, [t], env={"FAKE_DOCKER_LOGS": logs_agent})[0].get("error", "")[:24]
-           for t in ("--bbtg.agent.fire=timer:Nope#x:1", "--bbtg.agent.period-ms=abc", "--bbtg.agent.period-ms=0")]
-    bad.append(run("start", bm_nb, ["--bbtg.agent.period-ms=2000"])[0].get("error", "")[:24])
-    check("REQ-536b: unknown siteId / bad period / token without agent → IllegalArgumentException", bad, ["IllegalArgumentException"] * 4)
-    sers = []
-    for agent, period, fires in ((_T7_AGENT_1, "-", ()), (_T7_AGENT_2, "2000", ("timer:AuditTimer#init:31",))):
-        ap = write_json("t12-agent-%d.json" % len(sers), agent)
-        sers.append(run("serialize", ap, [period] + list(fires))[0].get("ser"))
-    check("REQ-552b: Java agent cfg serialization equals Python golden string", sers, [_T7_GOLDEN_1.replace("\n", "|"), _T7_GOLDEN_2.replace("\n", "|")])
-    bad_agent = write_json("t12-agent-bad.json", {"sites": [], "quartz": [{"sched": "s", "fire": ["has space.job"], "pause": []}]})
-    check("REQ-552b: Java serializer rejects charset (공백 포함 JobKey)", (run("serialize", bad_agent, ["-"])[0].get("ser") or "")[:24], "IllegalArgumentException")
+    check("REQ-536b: unknown siteId / bad period / token without agent → IllegalArgumentException",
+          [res("badtok%d" % k)[0].get("error", "")[:24] for k in range(4)], ["IllegalArgumentException"] * 4)
+    check("REQ-552b: Java agent cfg serialization equals Python golden string", [res("ser0")[0].get("ser"), res("ser1")[0].get("ser")],
+          [_T7_GOLDEN_1.replace("\n", "|"), _T7_GOLDEN_2.replace("\n", "|")])
+    check("REQ-552b: Java serializer rejects charset (공백 포함 JobKey)", (res("serbad")[0].get("ser") or "")[:24], "IllegalArgumentException")
+    check("REQ-524a: Java overlayContent == Python overlay_content (연속 줄·비 ASCII·':'/'#'/'='·선두 공백, 리터럴 기대값)",
+          [res("ov%d" % k)[0].get("out") for k in range(len(overlay_cases))], [w.replace("\n", "|") for _c, w in overlay_cases])
+    from common_lib.config_sources import overlay_content as _py_overlay  # noqa: E402 — 리터럴이 Python 정본과 같은지(리터럴 낡음 방지)
+    check("REQ-524a: overlay 리터럴 기대값 = Python config_sources.overlay_content", [_py_overlay(c["src"], c["kv"]) for c, _w in overlay_cases], [w for _c, w in overlay_cases])
     # ── 정리·누수 (REQ-522a) ──
-    rv, lines, _err = run("start", bm_agent, env={"FAKE_DOCKER_LOGS": logs_agent})
-    r_ok = rec()
-    rv_l, lines_l, err_l = run("leak", bm_agent, env={"FAKE_DOCKER_LOGS": logs_agent})
-    r_leak = rec()
-    try:
-        cfg_dir.chmod(0o755)
-        for f in cfg_dir.glob("*.properties"):
-            f.unlink()
-    except OSError:
-        pass
+    rv, lines = res("clean")
+    rv_l, lines_l = res("leak")
     check("REQ-522a: close() removes container, cfg and overlay; leak marks leak:true",
-          ("rm -f bbtg-R1-T1" in lines, rv.get("cfgAfter"), rv.get("overlayAfter"), r_ok.get("leak"), "rm -f bbtg-R1-T1" in lines_l, r_leak.get("leak"), rv_l.get("cfgAfter")),
+          ("rm -f bbtg-R1-T1" in lines, rv.get("cfgAfter"), rv.get("overlayAfter"), rec(rv).get("leak"), "rm -f bbtg-R1-T1" in lines_l, rec(rv_l).get("leak"), rv_l.get("cfgAfter")),
           (True, "false", "false", False, True, True, "true"))
     # ── Boot 경로 (REQ-594a·533b) ──
     _rc, _out, _err, log_b = resident_fn("observed")
     check("REQ-594a: Boot map without injection.mode → argv/mounts unchanged",
           next((l for l in log_b if l.startswith("compose") and " run -d " in l), ""),
           "compose -f x.yml run -d --name bbtg-R1-T1 --label bbtg.run=R1 -e TZ=UTC -e JAVA_TOOL_OPTIONS= scheduled --app.cleanup.cron=- --x=1 --spring.datasource.url=jdbc:h2:mem:x")
-    bm_boot = bm("boot-agent", runtime="boot", kind="executor_task", injection={"mode": "agent"}, agent=_NB_AGENT,
-                 trigger={"kind": "executor.hardcoded", "paths": ["agent"], "overrides": ["--app.cleanup.cron=-"]}, overrides=[], readiness=None)
-    started_log = "Started App in 3.2 seconds (process running for 3.9)"
-    rv, lines, _err = run("bootagent", bm_boot, ["--x=1"], env={"FAKE_DOCKER_LOGS": started_log + "\n" + _APPLIED, "PROBE_EFFECT": "applied"})
+    rv, lines = res("boot-agent")
     rl = runline(lines)
     check("REQ-533b: Boot F7 agent map → agent/cfg mounts + -javaagent after jacoco",
           (("-e JAVA_TOOL_OPTIONS=%s %s " % (_JACOCO.replace("${TID}", "T1"), _AGENT_OPT)) in rl, rl.index(cfg_mount) < rl.index(" scheduled ") if cfg_mount in rl else False,
            ("-v %s:/bbtg-agent:ro" % agent_dir) in rl, rl.endswith(" scheduled --app.cleanup.cron=- --x=1 --spring.datasource.url=jdbc:mysql://db:3306/t_T1"),
            rv.get("seen"), rv.get("cfgAfter")),
           (True, True, True, True, "2", "false"))
-    rv, lines, _err = run("bootagent", bm_boot, env={"FAKE_DOCKER_LOGS": started_log})
-    check("REQ-533b: Boot F7 applied deadline = Started + 10s",
-          (rv.get("awaitError", "").startswith("agent target not registered within 10s"), 9500 <= int(rv.get("awaitMs", "0")) < 16000), (True, True))
+    rv, lines = res("boot-deadline")
+    check("REQ-533b: Boot F7 applied deadline = Started + 10s (기본값 원문, selftest 는 2s 로 단축해 동작 확인)",
+          (rv.get("awaitError", "").startswith("agent target not registered within 2s"), 1500 <= int(rv.get("awaitMs", "0")) < 8000,
+           "static final long BOOT_AGENT_DEADLINE_S = 10;" in sl_src, 'Long.getLong("test.scheduled.selftest.boot-agent-deadline-s", BOOT_AGENT_DEADLINE_S)' in sl_src,
+           'Long.getLong("test.scheduled.selftest.quit-wait-ms", 2_000)' in sl_src), (True, True, True, True, True))
+    rv, lines = res("boot-deadline-db")
+    check("REQ-533b: awaitDb 도 Boot F7 applied 시한을 검사 (리뷰 #5)",
+          (rv.get("awaitError", "").startswith("agent target not registered within 2s"), 1500 <= int(rv.get("awaitMs", "0")) < 8000), (True, True))
 
 
 def main():

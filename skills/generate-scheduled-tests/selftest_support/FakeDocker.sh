@@ -1,5 +1,7 @@
 #!/bin/sh
 # 가짜 docker CLI (generate-scheduled-tests selftest 전용): 호출 인자를 FAKE_DOCKER_LOG 에 한 줄씩 기록한다.
+# FAKE_DOCKER_CONF(셸 변수 대입 파일)가 있으면 먼저 읽는다 — 한 JVM 안에서 시나리오마다 응답을 바꾸는 NonBootProbe 묶음 실행용
+if [ -n "$FAKE_DOCKER_CONF" ] && [ -f "$FAKE_DOCKER_CONF" ]; then . "$FAKE_DOCKER_CONF"; fi
 echo "$@" >> "${FAKE_DOCKER_LOG:-/dev/null}"
 case "$1" in
   ps) printf '%s' "$FAKE_DOCKER_PS";;
