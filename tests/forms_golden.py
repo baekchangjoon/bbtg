@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""REQ-594·REQ-526c 골든: 기존 4 fixture 의 inspect-batch 산출(--list + 진입점별 분석)과 prepare-test-env 산출을
+"""REQ-594·REQ-526c 골든: 6 fixture(기존 Boot 4 + 4a 2)의 inspect-batch 산출(--list + 진입점별 분석)과 prepare-test-env 산출을
 4a 변경 전후로 비교한다. 입력은 커밋된 fixture 만 쓴다(임시 사본, .bbtg-fixture/*-startup.json 은 test-env 로 복사).
 
-  python3 tests/forms_golden.py --capture [--force]   기준선 채취(Task 0, 결과 커밋)
+  python3 tests/forms_golden.py --capture [--force] [--fixture NAME]   기준선 채취(결과 커밋)
   python3 tests/forms_golden.py --compare inspect      REQ-594a·b
   python3 tests/forms_golden.py --compare env          REQ-526c (Boot 산출 불변)
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -22,11 +23,21 @@ TESTS = Path(__file__).resolve().parent
 REPO = TESTS.parent
 SKILLS = REPO / "skills"
 GOLDEN = TESTS / "golden" / "forms-baseline"
-FIXTURES = ("springboot-batch", "springboot-scheduled", "springboot-listener", "springboot-dbjob")
+FIXTURES_BOOT = ("springboot-batch", "springboot-scheduled", "springboot-listener", "springboot-dbjob")
+FIXTURES_4A = ("spring-batch-plain", "springboot-resident")           # 4a 가 만든 fixture — 4b 변경 전 HEAD 에서 기준선을 채취했다
+FIXTURES = FIXTURES_BOOT + FIXTURES_4A
 # 4차가 추가하는 필드 — 진입점·--list 행의 최상위에서만 뺀다 (REQ-594a 목록 ∪ spec §6.1)
 EXCLUDED_TOP = ("runtime", "runtime_evidence", "form", "lifecycle", "effects", "readiness", "overrides", "observe",
-                "cohabitants", "cohabitants_uncontrolled", "classpath", "probe")
-EXCLUDED_NESTED = (("launch", "runtime_main"),)
+                "cohabitants", "cohabitants_uncontrolled", "classpath", "probe",
+                "agent", "task", "site", "external_hosts", "lock_key")          # 마지막 5개: 4b 신규
+EXCLUDED_NESTED = (("launch", "runtime_main"), ("injection", "mode"), ("isolation", "components"))
+# 4a fixture 는 4a 필드(runtime·form·overrides …)를 이미 가진다 — 4b 가 새로 만드는 필드만 뺀다
+EXCLUDED_TOP_4B = ("readiness", "agent", "task", "site", "external_hosts", "lock_key")
+EXCLUDED_NESTED_4B = (("injection", "mode"), ("isolation", "components"))
+PRESENT_IN_4A = (("isolation", "components"),)       # 4a(F6a) 산출이 이미 갖는 키 — 4b 가 같은 키에 값을 더하므로 제외하되 채취 거부 대상은 아니다
+# spec §15: 4b 가 4a fixture 산출에서 바꿔도 되는 경로. {(fixture, 변경 이름): [diff 경로 패턴]} — 패턴은 인덱스를 [*] 로 쓰고 diff 경로의 끝과 맞춘다.
+# 여기에 없는 diff 는 모두 실패다. Task 14(strictExport)가 채운다.
+ALLOWED_4B_DIFFS: dict = {}
 # REQ-594b: 판정 필드는 따로 단언한다 (점 경로)
 VERDICT_PATHS = ("trigger.kind", "trigger.mode", "trigger.unsupported_reason", "isolation.mode", "parallel_safety.verdict",
                  "external_isolation.mode", "generation", "generation_reasons")
@@ -94,18 +105,19 @@ def snapshot_env(name: str) -> dict:
         shutil.rmtree(root.parent, ignore_errors=True)
 
 
-def strip_entry(d: dict) -> dict:
-    out = {k: v for k, v in d.items() if k not in EXCLUDED_TOP}
-    for parent, child in EXCLUDED_NESTED:
+def strip_entry(d: dict, fixture: str = "") -> dict:
+    top, nested = (EXCLUDED_TOP_4B, EXCLUDED_NESTED_4B) if fixture in FIXTURES_4A else (EXCLUDED_TOP, EXCLUDED_NESTED)
+    out = {k: v for k, v in d.items() if k not in top}
+    for parent, child in nested:
         if isinstance(out.get(parent), dict):
             out[parent] = {k: v for k, v in out[parent].items() if k != child}
     return out
 
 
-def strip_inspect(snap: dict) -> dict:
+def strip_inspect(snap: dict, fixture: str = "") -> dict:
     lst = dict(snap["list"])
-    lst["entry_points"] = [strip_entry(r) for r in lst["entry_points"]]
-    return {"list": lst, "entries": {k: strip_entry(v) for k, v in snap["entries"].items()}}
+    lst["entry_points"] = [strip_entry(r, fixture) for r in lst["entry_points"]]
+    return {"list": lst, "entries": {k: strip_entry(v, fixture) for k, v in snap["entries"].items()}}
 
 
 def _dig(d, path: str):
@@ -121,15 +133,17 @@ def verdicts(snap: dict) -> dict:
     return {k: {p: _dig(v, p) for p in VERDICT_PATHS} for k, v in snap["entries"].items()}
 
 
-def excluded_present(snap: dict) -> list:
+def excluded_present(snap: dict, fixture: str = "") -> list:
     """기준선에 이미 있는 제외 키 — 있으면 제외가 기존 데이터의 변화를 가린다(채취 거부)."""
+    top, nested = (EXCLUDED_TOP_4B, EXCLUDED_NESTED_4B) if fixture in FIXTURES_4A else (EXCLUDED_TOP, EXCLUDED_NESTED)
     hits = []
     for label, d in [("list[%d]" % i, r) for i, r in enumerate(snap["list"]["entry_points"])] + list(snap["entries"].items()):
         # 3b db_job 의 기존 최상위 form(선언 형식 annotation/builder/subclass)은 4a form 과 이름만 같다 — 히트로 세지 않는다 (spec E-11)
-        hits += ["%s.%s" % (label, k) for k in EXCLUDED_TOP if k in d and not (k == "form" and d.get("kind") == "db_job")]
-        if d.get("kind") == "db_job" and d.get("form") not in ("annotation", "builder", "subclass", None):
+        hits += ["%s.%s" % (label, k) for k in top if k in d and not (k == "form" and d.get("kind") == "db_job")]
+        if fixture not in FIXTURES_4A and d.get("kind") == "db_job" and d.get("form") not in ("annotation", "builder", "subclass", None):
             hits.append("%s.form=%r (3b 선언 형식 값이 아님)" % (label, d.get("form")))
-        hits += ["%s.%s.%s" % (label, p, c) for p, c in EXCLUDED_NESTED if isinstance(d.get(p), dict) and c in d[p]]
+        hits += ["%s.%s.%s" % (label, p, c) for p, c in nested if isinstance(d.get(p), dict) and c in d[p]
+                 and not (fixture in FIXTURES_4A and (p, c) in PRESENT_IN_4A)]
     return hits
 
 
@@ -151,8 +165,23 @@ def diff(a, b, path="$", out=None, limit=6) -> list:
     return out
 
 
-def capture(force: bool) -> int:
-    for name in FIXTURES:
+def _norm_path(path: str) -> str:
+    return re.sub(r"\[\d+\]", "[*]", path)
+
+
+def unexpected(fixture: str, diffs: list) -> list:
+    """diff 문자열("<경로>: …") 중 ALLOWED_4B_DIFFS 가 허용하지 않는 것만 돌려준다 — 허용 표에 없으면 전부 실패다."""
+    allowed = [p for (fx, _), pats in ALLOWED_4B_DIFFS.items() if fx == fixture for p in pats]
+    out = []
+    for line in diffs:
+        path = _norm_path(line.split(":", 1)[0].replace("$.", "", 1))
+        if not any(path == pat or path.endswith("." + pat) for pat in allowed):
+            out.append(line)
+    return out
+
+
+def capture(force: bool, only=None) -> int:
+    for name in (only or FIXTURES):
         target = GOLDEN / name
         if (target / "inspect.json").exists() and not force:
             print("GOLDEN FAIL %s 기준선이 이미 있음 (--force 로만 덮는다)" % name)
@@ -161,7 +190,7 @@ def capture(force: bool) -> int:
         if first != second:
             print("GOLDEN FAIL %s inspect 산출이 비결정적: %s" % (name, diff(first, second)))
             return 1
-        hits = excluded_present(first)
+        hits = excluded_present(first, name)
         if hits:
             print("GOLDEN FAIL %s 기준선에 제외 키 존재: %s" % (name, hits))
             return 1
@@ -185,13 +214,19 @@ def compare(mode: str) -> int:
         if mode == "inspect":
             now = snapshot_inspect(name)
             if verdicts(now) != verdicts(base):
-                errs.append("REQ-594b %s 판정 필드 변경: %s" % (name, diff(verdicts(base), verdicts(now))))
-            if strip_inspect(now) != strip_inspect(base):
-                errs.append("REQ-594a %s: %s" % (name, diff(strip_inspect(base), strip_inspect(now))))
+                found = unexpected(name, diff(verdicts(base), verdicts(now), limit=10 ** 6))
+                if found:
+                    errs.append("REQ-594b %s 판정 필드 변경: %s" % (name, found[:6]))
+            if strip_inspect(now, name) != strip_inspect(base, name):
+                found = unexpected(name, diff(strip_inspect(base, name), strip_inspect(now, name), limit=10 ** 6))
+                if found:
+                    errs.append("REQ-594a %s: %s" % (name, found[:6]))
         else:
             now = snapshot_env(name)
             if now != base:
-                errs.append("REQ-526c %s prepare-test-env 산출 변경: %s" % (name, diff(base, now)))
+                found = unexpected(name, diff(base, now, limit=10 ** 6))
+                if found:
+                    errs.append("REQ-526c %s prepare-test-env 산출 변경: %s" % (name, found[:6]))
     if errs:
         print("GOLDEN FAIL %s\n%s" % (mode, "\n".join(errs)))
         return 1
@@ -203,10 +238,11 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--capture", action="store_true")
     ap.add_argument("--force", action="store_true")
+    ap.add_argument("--fixture", action="append", choices=FIXTURES, help="--capture 대상 fixture (기본: 전부)")
     ap.add_argument("--compare", choices=["inspect", "env"])
     a = ap.parse_args(argv)
     if a.capture:
-        return capture(a.force)
+        return capture(a.force, a.fixture)
     if a.compare:
         return compare(a.compare)
     ap.error("--capture 또는 --compare 가 필요합니다")

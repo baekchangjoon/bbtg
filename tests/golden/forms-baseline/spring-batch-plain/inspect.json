@@ -1,0 +1,1107 @@
+{
+ "entries": {
+  "--job archiveJob": {
+   "bean_method": null,
+   "classpath": {
+    "checks": null,
+    "jar": null,
+    "lib_dir": null,
+    "strategy": null
+   },
+   "exit_code": {
+    "generator": "CommandLineJobRunner",
+    "mapping": {
+     "COMPLETED": 0,
+     "FAILED": 1,
+     "JOB_NOT_PROVIDED": 2,
+     "NO_SUCH_JOB": 2,
+     "default": 1
+    },
+    "note": "SimpleJvmExitCodeMapper (spring-batch-core 5.1) — exit 1 이 FAILED 인지 기동 실패인지는 상관 행 유무로 가른다. JOB_NOT_PROVIDED·NO_SUCH_JOB 의 2 는 매퍼 문서값이며 실측(5.1)에서 없는 Job 이름은 exit 1 이다 — exit 2 를 단언하지 않는다"
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "archiveJob",
+   "form": "F2",
+   "generation": "supported",
+   "generation_reasons": [],
+   "input_axes": [
+    {
+     "axis": "job_parameter",
+     "evidence": "com.example.plain.tasklet.ArchiveTasklet getJobParameters().get",
+     "java_type": "",
+     "name": "batchKey"
+    }
+   ],
+   "kind": "batch_job",
+   "launch": {
+    "identity_param": {
+     "injected": true,
+     "java_type": "String",
+     "name": "bbtg.tid"
+    },
+    "job_parameters": [
+     "batchKey"
+    ],
+    "parameters_contract": {
+     "optional": [],
+     "rejects_unknown": false,
+     "required": [],
+     "validator": null
+    },
+    "property": null,
+    "runtime_main": {
+     "args_format": "<xml> <jobId> k=v...",
+     "job_arg": "archiveJob",
+     "main": "org.springframework.batch.core.launch.support.CommandLineJobRunner",
+     "style": "command_line_job_runner",
+     "xml": "jobs/archive-job.xml"
+    }
+   },
+   "lifecycle": "terminating",
+   "name": "archiveJob",
+   "overrides": [
+    {
+     "key": "batch.db.password",
+     "role": "db_password",
+     "source": {
+      "file": "batch.properties",
+      "kind": "placeholder"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "batch.db.url",
+     "role": "db_url",
+     "source": {
+      "file": "batch.properties",
+      "kind": "placeholder"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "batch.db.user",
+     "role": "db_user",
+     "source": {
+      "file": "batch.properties",
+      "kind": "placeholder"
+     },
+     "via": "jvm_sysprop"
+    }
+   ],
+   "parallel_hint": false,
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "Step archiveStep: 사용자 Tasklet com.example.plain.tasklet.ArchiveTasklet — 테이블 접근을 정적으로 판정하지 않음"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "ARCHIVE_SOURCE"
+     },
+     {
+      "access": "read_write",
+      "name": "ARCHIVE_TARGET"
+     }
+    ],
+    "verdict": "unknown"
+   },
+   "pascal_name": "ArchiveJob",
+   "probe": {
+    "required": true,
+    "verified": null
+   },
+   "runtime": "spring",
+   "runtime_evidence": {
+    "adapter": "spring6",
+    "reasons": [
+     "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+     "XML Job + spring-batch-core (CommandLineJobRunner)",
+     "spring-context 6.x"
+    ],
+    "score": 10
+   },
+   "source_file": "<ROOT>/src/main/resources/jobs/archive-job.xml",
+   "spring_batch_version": "${spring-batch.version}",
+   "steps": [
+    {
+     "chunk_size": null,
+     "name": "archiveStep",
+     "tasklet": {
+      "bean_method": null,
+      "class": "com.example.plain.tasklet.ArchiveTasklet",
+      "source": "",
+      "source_tables": [
+       "ARCHIVE_SOURCE",
+       "ARCHIVE_TARGET"
+      ],
+      "start_method": "execute"
+     },
+     "type": "tasklet"
+    }
+   ],
+   "warnings": []
+  },
+  "--job fixedMain": {
+   "bean_method": "fixedMainJob",
+   "classpath": {
+    "checks": null,
+    "jar": null,
+    "lib_dir": null,
+    "strategy": null
+   },
+   "exit_code": {
+    "generator": "System.exit",
+    "mapping": {
+     "COMPLETED": 0,
+     "otherwise": 1
+    },
+    "note": "main 의 System.exit(status == COMPLETED ? 0 : 1)"
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "fixedMain",
+   "form": "F2",
+   "generation": "unsupported",
+   "generation_reasons": [
+    "trigger_unavailable: main does not forward key=value args to JobParameters (com.example.plain.FixedMain)"
+   ],
+   "input_axes": [
+    {
+     "axis": "job_parameter",
+     "evidence": "FixedTasklet.java getJobParameters().get",
+     "java_type": "",
+     "name": "runDate"
+    }
+   ],
+   "kind": "batch_job",
+   "launch": {
+    "identity_param": {
+     "injected": true,
+     "java_type": "String",
+     "name": "bbtg.tid"
+    },
+    "job_parameters": [
+     "runDate"
+    ],
+    "parameters_contract": {
+     "optional": [],
+     "rejects_unknown": false,
+     "required": [],
+     "validator": null
+    },
+    "property": null,
+    "runtime_main": {
+     "args_format": "k=v...",
+     "job_arg": "fixedMain",
+     "main": "com.example.plain.FixedMain",
+     "style": "annotation_context"
+    }
+   },
+   "lifecycle": "terminating",
+   "name": "fixedMain",
+   "overrides": [
+    {
+     "key": "batch.db.password",
+     "role": "db_password",
+     "source": {
+      "file": "batch.properties",
+      "kind": "property_source"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "batch.db.url",
+     "role": "db_url",
+     "source": {
+      "file": "batch.properties",
+      "kind": "property_source"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "batch.db.user",
+     "role": "db_user",
+     "source": {
+      "file": "batch.properties",
+      "kind": "property_source"
+     },
+     "via": "jvm_sysprop"
+    }
+   ],
+   "parallel_hint": false,
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "Step fixedStep: 사용자 Tasklet com.example.plain.tasklet.FixedTasklet — 테이블 접근을 정적으로 판정하지 않음"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "FIXED_LOG"
+     }
+    ],
+    "verdict": "unknown"
+   },
+   "pascal_name": "FixedMain",
+   "probe": {
+    "required": true,
+    "verified": null
+   },
+   "runtime": "spring",
+   "runtime_evidence": {
+    "adapter": "spring6",
+    "reasons": [
+     "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+     "XML Job + spring-batch-core (CommandLineJobRunner)",
+     "spring-context 6.x"
+    ],
+    "score": 10
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/plain/config/FixedJobConfig.java",
+   "spring_batch_version": "${spring-batch.version}",
+   "steps": [
+    {
+     "chunk_size": null,
+     "fault_tolerance": {
+      "retry": [],
+      "skip": [],
+      "skip_limit": null
+     },
+     "name": "fixedStep",
+     "tasklet": {
+      "bean_method": "fixedTasklet",
+      "bean_signature": "JdbcTemplate jdbcTemplate",
+      "class": "com.example.plain.tasklet.FixedTasklet",
+      "source": "{\n        return new FixedTasklet(jdbcTemplate);\n    }",
+      "source_tables": [
+       "FIXED_LOG"
+      ],
+      "start_method": "execute"
+     },
+     "type": "tasklet"
+    }
+   ],
+   "warnings": []
+  },
+  "--job legacyExport": {
+   "bean_method": "legacyExportJob",
+   "classpath": {
+    "checks": null,
+    "jar": null,
+    "lib_dir": null,
+    "strategy": null
+   },
+   "exit_code": {
+    "generator": "System.exit",
+    "mapping": {
+     "COMPLETED": 0,
+     "otherwise": 1
+    },
+    "note": "main 의 System.exit(status == COMPLETED ? 0 : 1)"
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "legacyExport",
+   "form": "F2",
+   "generation": "supported",
+   "generation_reasons": [],
+   "input_axes": [
+    {
+     "axis": "job_parameter",
+     "evidence": "LegacyTasklet.java getJobParameters().get",
+     "java_type": "",
+     "name": "batchKey"
+    }
+   ],
+   "kind": "batch_job",
+   "launch": {
+    "identity_param": {
+     "injected": true,
+     "java_type": "String",
+     "name": "bbtg.tid"
+    },
+    "job_parameters": [
+     "batchKey"
+    ],
+    "parameters_contract": {
+     "optional": [],
+     "rejects_unknown": false,
+     "required": [],
+     "validator": null
+    },
+    "property": null,
+    "runtime_main": {
+     "args_format": "k=v...",
+     "job_arg": "legacyExport",
+     "main": "com.example.plain.LegacyMain",
+     "style": "annotation_context"
+    }
+   },
+   "lifecycle": "terminating",
+   "name": "legacyExport",
+   "overrides": [
+    {
+     "key": "legacy.db.password",
+     "role": "db_password",
+     "source": {
+      "file": "legacy-db.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    },
+    {
+     "key": "legacy.db.url",
+     "role": "db_url",
+     "source": {
+      "file": "legacy-db.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    },
+    {
+     "key": "legacy.db.user",
+     "role": "db_user",
+     "source": {
+      "file": "legacy-db.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    }
+   ],
+   "parallel_hint": false,
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "Step legacyStep: 사용자 Tasklet com.example.plain.tasklet.LegacyTasklet — 테이블 접근을 정적으로 판정하지 않음"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "LEGACY_EXPORT"
+     },
+     {
+      "access": "read_write",
+      "name": "LEGACY_SOURCE"
+     }
+    ],
+    "verdict": "unknown"
+   },
+   "pascal_name": "LegacyExport",
+   "probe": {
+    "required": true,
+    "verified": null
+   },
+   "runtime": "spring",
+   "runtime_evidence": {
+    "adapter": "spring6",
+    "reasons": [
+     "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+     "XML Job + spring-batch-core (CommandLineJobRunner)",
+     "spring-context 6.x"
+    ],
+    "score": 10
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/plain/config/LegacyJobConfig.java",
+   "spring_batch_version": "${spring-batch.version}",
+   "steps": [
+    {
+     "chunk_size": null,
+     "fault_tolerance": {
+      "retry": [],
+      "skip": [],
+      "skip_limit": null
+     },
+     "name": "legacyStep",
+     "tasklet": {
+      "bean_method": "legacyTasklet",
+      "bean_signature": "DataSource dataSource",
+      "class": "com.example.plain.tasklet.LegacyTasklet",
+      "source": "{\n        return new LegacyTasklet(new JdbcTemplate(dataSource));\n    }",
+      "source_tables": [
+       "LEGACY_SOURCE",
+       "LEGACY_EXPORT"
+      ],
+      "start_method": "execute"
+     },
+     "type": "tasklet"
+    }
+   ],
+   "warnings": []
+  },
+  "--job settle": {
+   "bean_method": "settleJob",
+   "classpath": {
+    "checks": null,
+    "jar": null,
+    "lib_dir": null,
+    "strategy": null
+   },
+   "exit_code": {
+    "generator": "System.exit",
+    "mapping": {
+     "COMPLETED": 0,
+     "otherwise": 1
+    },
+    "note": "main 의 System.exit(status == COMPLETED ? 0 : 1)"
+   },
+   "external_isolation": {
+    "mode": "url_prefix",
+    "source": "config_sources",
+    "url_properties": [
+     "partner.base-url"
+    ]
+   },
+   "file_stem": "settle",
+   "form": "F2",
+   "generation": "supported",
+   "generation_reasons": [],
+   "input_axes": [
+    {
+     "axis": "job_parameter",
+     "evidence": "SettleTasklet.java getJobParameters().get",
+     "java_type": "",
+     "name": "batchKey"
+    }
+   ],
+   "kind": "batch_job",
+   "launch": {
+    "identity_param": {
+     "injected": true,
+     "java_type": "String",
+     "name": "bbtg.tid"
+    },
+    "job_parameters": [
+     "batchKey"
+    ],
+    "parameters_contract": {
+     "optional": [],
+     "rejects_unknown": false,
+     "required": [],
+     "validator": null
+    },
+    "property": null,
+    "runtime_main": {
+     "args_format": "<jobName> k=v...",
+     "job_arg": "settle",
+     "main": "com.example.plain.SettleMain",
+     "style": "annotation_context"
+    }
+   },
+   "lifecycle": "terminating",
+   "name": "settle",
+   "overrides": [
+    {
+     "key": "batch.db.password",
+     "role": "db_password",
+     "source": {
+      "file": "batch.properties",
+      "kind": "property_source"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "batch.db.url",
+     "role": "db_url",
+     "source": {
+      "file": "batch.properties",
+      "kind": "property_source"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "batch.db.user",
+     "role": "db_user",
+     "source": {
+      "file": "batch.properties",
+      "kind": "property_source"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "partner.base-url",
+     "role": "base_url",
+     "source": {
+      "file": "batch.properties",
+      "kind": "property_source"
+     },
+     "via": "jvm_sysprop"
+    }
+   ],
+   "parallel_hint": false,
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "Step settleStep: 사용자 Tasklet com.example.plain.tasklet.SettleTasklet — 테이블 접근을 정적으로 판정하지 않음"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "SETTLE_RESULT"
+     },
+     {
+      "access": "read_write",
+      "name": "SETTLE_SOURCE"
+     }
+    ],
+    "verdict": "unknown"
+   },
+   "pascal_name": "Settle",
+   "probe": {
+    "required": true,
+    "verified": null
+   },
+   "runtime": "spring",
+   "runtime_evidence": {
+    "adapter": "spring6",
+    "reasons": [
+     "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+     "XML Job + spring-batch-core (CommandLineJobRunner)",
+     "spring-context 6.x"
+    ],
+    "score": 10
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/plain/config/SettleJobConfig.java",
+   "spring_batch_version": "${spring-batch.version}",
+   "steps": [
+    {
+     "chunk_size": null,
+     "fault_tolerance": {
+      "retry": [],
+      "skip": [],
+      "skip_limit": null
+     },
+     "name": "settleStep",
+     "tasklet": {
+      "bean_method": "settleTasklet",
+      "bean_signature": "JdbcTemplate jdbcTemplate PartnerClient partnerClient",
+      "class": "com.example.plain.tasklet.SettleTasklet",
+      "source": "{\n        return new SettleTasklet(jdbcTemplate, partnerClient);\n    }",
+      "source_tables": [
+       "SETTLE_SOURCE",
+       "SETTLE_RESULT"
+      ],
+      "start_method": "execute"
+     },
+     "type": "tasklet"
+    }
+   ],
+   "warnings": []
+  },
+  "--job strictExport": {
+   "bean_method": "strictExportJob",
+   "classpath": {
+    "checks": null,
+    "jar": null,
+    "lib_dir": null,
+    "strategy": null
+   },
+   "exit_code": {
+    "generator": "System.exit",
+    "mapping": {
+     "COMPLETED": 0,
+     "otherwise": 1
+    },
+    "note": "main 의 System.exit(status == COMPLETED ? 0 : 1)"
+   },
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "strictExport",
+   "form": "F2",
+   "generation": "supported",
+   "generation_reasons": [],
+   "input_axes": [
+    {
+     "axis": "job_parameter",
+     "evidence": "StrictTasklet.java getJobParameters().get",
+     "java_type": "",
+     "name": "batchKey"
+    }
+   ],
+   "kind": "batch_job",
+   "launch": {
+    "identity_param": {
+     "injected": true,
+     "java_type": "String",
+     "name": "bbtg.tid"
+    },
+    "job_parameters": [
+     "batchKey"
+    ],
+    "parameters_contract": {
+     "optional": [],
+     "rejects_unknown": false,
+     "required": [],
+     "validator": null
+    },
+    "property": null,
+    "runtime_main": {
+     "args_format": "k=v...",
+     "job_arg": "strictExport",
+     "main": "com.example.plain.StrictMain",
+     "style": "annotation_context"
+    }
+   },
+   "lifecycle": "terminating",
+   "name": "strictExport",
+   "overrides": [
+    {
+     "key": "strict.db.password",
+     "role": "db_password",
+     "source": {
+      "file": "strict.properties",
+      "kind": "property_source"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "strict.db.url",
+     "role": "db_url",
+     "source": {
+      "file": "strict.properties",
+      "kind": "property_source"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "strict.db.user",
+     "role": "db_user",
+     "source": {
+      "file": "strict.properties",
+      "kind": "property_source"
+     },
+     "via": "jvm_sysprop"
+    }
+   ],
+   "parallel_hint": false,
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "Step strictStep: 사용자 Tasklet com.example.plain.tasklet.StrictTasklet — 테이블 접근을 정적으로 판정하지 않음"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "STRICT_EXPORT"
+     }
+    ],
+    "verdict": "unknown"
+   },
+   "pascal_name": "StrictExport",
+   "probe": {
+    "required": true,
+    "verified": null
+   },
+   "runtime": "spring",
+   "runtime_evidence": {
+    "adapter": "spring6",
+    "reasons": [
+     "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+     "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+     "XML Job + spring-batch-core (CommandLineJobRunner)",
+     "spring-context 6.x"
+    ],
+    "score": 10
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/plain/config/StrictJobConfig.java",
+   "spring_batch_version": "${spring-batch.version}",
+   "steps": [
+    {
+     "chunk_size": null,
+     "fault_tolerance": {
+      "retry": [],
+      "skip": [],
+      "skip_limit": null
+     },
+     "name": "strictStep",
+     "tasklet": {
+      "bean_method": "strictTasklet",
+      "bean_signature": "DataSource dataSource",
+      "class": "com.example.plain.tasklet.StrictTasklet",
+      "source": "{\n        return new StrictTasklet(new JdbcTemplate(dataSource));\n    }",
+      "source_tables": [
+       "STRICT_EXPORT"
+      ],
+      "start_method": "execute"
+     },
+     "type": "tasklet"
+    }
+   ],
+   "warnings": []
+  }
+ },
+ "list": {
+  "entry_points": [
+   {
+    "bean_method": "fixedMainJob",
+    "form": "F2",
+    "generation": "unsupported",
+    "generation_reasons": [
+     "trigger_unavailable: main does not forward key=value args to JobParameters (com.example.plain.FixedMain)"
+    ],
+    "kind": "batch_job",
+    "launch": {
+     "runtime_main": {
+      "args_format": "k=v...",
+      "job_arg": "fixedMain",
+      "main": "com.example.plain.FixedMain",
+      "style": "annotation_context"
+     }
+    },
+    "lifecycle": "terminating",
+    "name": "fixedMain",
+    "overrides": [
+     {
+      "key": "batch.db.password",
+      "role": "db_password",
+      "source": {
+       "file": "batch.properties",
+       "kind": "property_source"
+      },
+      "via": "jvm_sysprop"
+     },
+     {
+      "key": "batch.db.url",
+      "role": "db_url",
+      "source": {
+       "file": "batch.properties",
+       "kind": "property_source"
+      },
+      "via": "jvm_sysprop"
+     },
+     {
+      "key": "batch.db.user",
+      "role": "db_user",
+      "source": {
+       "file": "batch.properties",
+       "kind": "property_source"
+      },
+      "via": "jvm_sysprop"
+     }
+    ],
+    "probe": {
+     "required": true,
+     "verified": null
+    },
+    "runtime": "spring",
+    "runtime_evidence": {
+     "adapter": "spring6",
+     "reasons": [
+      "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+      "XML Job + spring-batch-core (CommandLineJobRunner)",
+      "spring-context 6.x"
+     ],
+     "score": 10
+    },
+    "source_file": "<ROOT>/src/main/java/com/example/plain/config/FixedJobConfig.java"
+   },
+   {
+    "bean_method": "legacyExportJob",
+    "form": "F2",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "batch_job",
+    "launch": {
+     "runtime_main": {
+      "args_format": "k=v...",
+      "job_arg": "legacyExport",
+      "main": "com.example.plain.LegacyMain",
+      "style": "annotation_context"
+     }
+    },
+    "lifecycle": "terminating",
+    "name": "legacyExport",
+    "overrides": [
+     {
+      "key": "legacy.db.password",
+      "role": "db_password",
+      "source": {
+       "file": "legacy-db.properties",
+       "kind": "classpath_file"
+      },
+      "via": "overlay_file"
+     },
+     {
+      "key": "legacy.db.url",
+      "role": "db_url",
+      "source": {
+       "file": "legacy-db.properties",
+       "kind": "classpath_file"
+      },
+      "via": "overlay_file"
+     },
+     {
+      "key": "legacy.db.user",
+      "role": "db_user",
+      "source": {
+       "file": "legacy-db.properties",
+       "kind": "classpath_file"
+      },
+      "via": "overlay_file"
+     }
+    ],
+    "probe": {
+     "required": true,
+     "verified": null
+    },
+    "runtime": "spring",
+    "runtime_evidence": {
+     "adapter": "spring6",
+     "reasons": [
+      "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+      "XML Job + spring-batch-core (CommandLineJobRunner)",
+      "spring-context 6.x"
+     ],
+     "score": 10
+    },
+    "source_file": "<ROOT>/src/main/java/com/example/plain/config/LegacyJobConfig.java"
+   },
+   {
+    "bean_method": "settleJob",
+    "form": "F2",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "batch_job",
+    "launch": {
+     "runtime_main": {
+      "args_format": "<jobName> k=v...",
+      "job_arg": "settle",
+      "main": "com.example.plain.SettleMain",
+      "style": "annotation_context"
+     }
+    },
+    "lifecycle": "terminating",
+    "name": "settle",
+    "overrides": [
+     {
+      "key": "batch.db.password",
+      "role": "db_password",
+      "source": {
+       "file": "batch.properties",
+       "kind": "property_source"
+      },
+      "via": "jvm_sysprop"
+     },
+     {
+      "key": "batch.db.url",
+      "role": "db_url",
+      "source": {
+       "file": "batch.properties",
+       "kind": "property_source"
+      },
+      "via": "jvm_sysprop"
+     },
+     {
+      "key": "batch.db.user",
+      "role": "db_user",
+      "source": {
+       "file": "batch.properties",
+       "kind": "property_source"
+      },
+      "via": "jvm_sysprop"
+     },
+     {
+      "key": "partner.base-url",
+      "role": "base_url",
+      "source": {
+       "file": "batch.properties",
+       "kind": "property_source"
+      },
+      "via": "jvm_sysprop"
+     }
+    ],
+    "probe": {
+     "required": true,
+     "verified": null
+    },
+    "runtime": "spring",
+    "runtime_evidence": {
+     "adapter": "spring6",
+     "reasons": [
+      "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+      "XML Job + spring-batch-core (CommandLineJobRunner)",
+      "spring-context 6.x"
+     ],
+     "score": 10
+    },
+    "source_file": "<ROOT>/src/main/java/com/example/plain/config/SettleJobConfig.java"
+   },
+   {
+    "bean_method": "strictExportJob",
+    "form": "F2",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "batch_job",
+    "launch": {
+     "runtime_main": {
+      "args_format": "k=v...",
+      "job_arg": "strictExport",
+      "main": "com.example.plain.StrictMain",
+      "style": "annotation_context"
+     }
+    },
+    "lifecycle": "terminating",
+    "name": "strictExport",
+    "overrides": [
+     {
+      "key": "strict.db.password",
+      "role": "db_password",
+      "source": {
+       "file": "strict.properties",
+       "kind": "property_source"
+      },
+      "via": "jvm_sysprop"
+     },
+     {
+      "key": "strict.db.url",
+      "role": "db_url",
+      "source": {
+       "file": "strict.properties",
+       "kind": "property_source"
+      },
+      "via": "jvm_sysprop"
+     },
+     {
+      "key": "strict.db.user",
+      "role": "db_user",
+      "source": {
+       "file": "strict.properties",
+       "kind": "property_source"
+      },
+      "via": "jvm_sysprop"
+     }
+    ],
+    "probe": {
+     "required": true,
+     "verified": null
+    },
+    "runtime": "spring",
+    "runtime_evidence": {
+     "adapter": "spring6",
+     "reasons": [
+      "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+      "XML Job + spring-batch-core (CommandLineJobRunner)",
+      "spring-context 6.x"
+     ],
+     "score": 10
+    },
+    "source_file": "<ROOT>/src/main/java/com/example/plain/config/StrictJobConfig.java"
+   },
+   {
+    "form": "F2",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "batch_job",
+    "launch": {
+     "runtime_main": {
+      "args_format": "<xml> <jobId> k=v...",
+      "job_arg": "archiveJob",
+      "main": "org.springframework.batch.core.launch.support.CommandLineJobRunner",
+      "style": "command_line_job_runner",
+      "xml": "jobs/archive-job.xml"
+     }
+    },
+    "lifecycle": "terminating",
+    "name": "archiveJob",
+    "overrides": [
+     {
+      "key": "batch.db.password",
+      "role": "db_password",
+      "source": {
+       "file": "batch.properties",
+       "kind": "placeholder"
+      },
+      "via": "jvm_sysprop"
+     },
+     {
+      "key": "batch.db.url",
+      "role": "db_url",
+      "source": {
+       "file": "batch.properties",
+       "kind": "placeholder"
+      },
+      "via": "jvm_sysprop"
+     },
+     {
+      "key": "batch.db.user",
+      "role": "db_user",
+      "source": {
+       "file": "batch.properties",
+       "kind": "placeholder"
+      },
+      "via": "jvm_sysprop"
+     }
+    ],
+    "probe": {
+     "required": true,
+     "verified": null
+    },
+    "runtime": "spring",
+    "runtime_evidence": {
+     "adapter": "spring6",
+     "reasons": [
+      "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+      "XML Job + spring-batch-core (CommandLineJobRunner)",
+      "spring-context 6.x"
+     ],
+     "score": 10
+    },
+    "source_file": "<ROOT>/src/main/resources/jobs/archive-job.xml"
+   }
+  ],
+  "kinds": {
+   "batch_job": 5,
+   "quartz_job": 0,
+   "runner": 0,
+   "scheduled_method": 0
+  },
+  "warnings": []
+ }
+}
