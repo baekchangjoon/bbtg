@@ -48,7 +48,8 @@ bbtg는 배치를 실행 형태(F1~F9)로 나눠 다룬다. 형태마다 다른 
 | `classpath_strategy(project, jar, …)` | `Classpath(strategy, jar, lib_dir, runtime_path, checks)` — `boot_fat_jar`·`runnable_jar`·`copy_dependencies` | prepare-test-env `--resolve-classpath` |
 | `compose_entrypoint(cp)` | compose `entrypoint` 목록(`java <JVM 옵션> -cp <classpath> <MainClass>`) | `render_plain.render_compose` |
 | `override_via(source)` | 설정 출처 → 주입 수단(`cli_arg`·`jvm_sysprop`·`overlay_file`·`env`) 또는 `None` | inspect-batch `overrides[].via` |
-| `startup_signal()` | 기동 준비 신호 이름 | 실행기 |
+| `readiness_kinds()` | 이 런타임이 쓸 수 있는 준비 신호 kind 튜플(우선순위 순) — Boot `("started_log",)`, 비 Boot `("log_marker", "agent_marker", "listen_port", "db_write", "log_literal")` | `common_lib/readiness.py`(4b 준비 신호 선택) |
+| `resident_main(project, entry)` | 비 Boot 상주 진입점을 띄우는 `MainInfo` 또는 `None`(후보 없음). 후보가 둘 이상이면 `AmbiguousMain`을 raise. Boot는 항상 `None` | inspect-batch(F3·F5·F8 `launch.runtime_main`) |
 
 등록된 어댑터는 `Boot3Adapter`(`boot`), `Spring6Adapter`(`spring`), `PlainJava17Adapter`(`plain`)다. 새 런타임이나 버전(예: Spring 5)은 다음처럼 추가한다.
 

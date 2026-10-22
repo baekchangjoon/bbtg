@@ -37,6 +37,24 @@ _F6A_SIGNALS = {
     "pre_destroy": "PreDestroy",
     "order": "Order",
 }
+_F3_SIGNALS = {
+    "factory_beans": ("SchedulerFactoryBean", "JobDetailFactoryBean", "CronTriggerFactoryBean", "SimpleTriggerFactoryBean"),
+    "quartz_pkg": "org.springframework.scheduling.quartz",
+}
+_F5_SIGNALS = {
+    "factory": "StdSchedulerFactory",
+    "builders": ("JobBuilder", "TriggerBuilder", "CronScheduleBuilder", "SimpleScheduleBuilder"),
+}
+_EXEC_SIGNALS = {
+    "executors": ("newScheduledThreadPool", "newSingleThreadScheduledExecutor"),
+    "stpe_types": ("ScheduledExecutorService", "ScheduledThreadPoolExecutor"),
+    "stpe_methods": ("schedule", "scheduleAtFixedRate", "scheduleWithFixedDelay"),
+    "timer_type": "Timer",
+    "timer_methods": ("schedule", "scheduleAtFixedRate"),
+    "task_scheduler_types": ("TaskScheduler", "ThreadPoolTaskScheduler"),
+    "configurer": "SchedulingConfigurer",
+    "registrar_methods": ("addCronTask", "addFixedRateTask", "addFixedDelayTask", "addTriggerTask"),
+}
 FORMS = {
     "F1": Form("batch_job", "terminating", "batch", ("boot",)),
     "F1r": Form("runner", "terminating", "batch", ("boot",)),
@@ -45,7 +63,12 @@ FORMS = {
     "F6a": Form("resident_loop", "resident", "scheduled", ("boot",), _F6A_SIGNALS),
     "F6b": Form("scheduled_method", "resident", "scheduled", ("boot",)),
     "F6c": Form("scheduled_method", "resident", "scheduled", ("boot",)),
-    # 4b·4c 가 F3·F5·F7·F8·F9 를 추가한다.
+    # 4b (spec §5.4): 비 Boot Quartz(F3 spring·F5 plain), Timer·Executor(F7 Boot·F8 plain). (kind, runtime) 쌍이 유일하므로 form_of 는 그대로다.
+    "F3": Form("quartz_job", "resident", "scheduled", ("spring",), _F3_SIGNALS),
+    "F5": Form("quartz_job", "resident", "scheduled", ("plain",), _F5_SIGNALS),
+    "F7": Form("executor_task", "resident", "scheduled", ("boot",), _EXEC_SIGNALS),
+    "F8": Form("executor_task", "resident", "scheduled", ("plain",), _EXEC_SIGNALS),
+    # 4c 가 F9 를 추가한다.
 }
 EXT_KINDS = ("message_listener", "db_job")
 ALL_KINDS = tuple(sorted({f.kind for f in FORMS.values()}))

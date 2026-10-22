@@ -311,12 +311,19 @@ class RuntimeAdapter(abc.ABC):
     def job_launch_args(self, entry: dict) -> list:
         return []
 
+    def resident_main(self, project: Project, entry: dict) -> Optional[MainInfo]:
+        """비 Boot 상주 진입점을 띄우는 main (spec §5.5). 후보가 둘 이상이면 AmbiguousMain 을 raise, 없으면 None.
+        Boot 는 SpringApplication main 이 이미 정해져 있으므로 None."""
+        return None
+
     @abc.abstractmethod
-    def startup_signal(self) -> str:
-        """started_log | none (4b 에서 확장)."""
+    def readiness_kinds(self) -> tuple:
+        """이 런타임에서 쓸 수 있는 준비 신호 kind — 우선순위 순 (spec §6.1·§7.1)."""
 
 
-_VIA_NONBOOT = {"property_source": "jvm_sysprop", "placeholder": "jvm_sysprop", "sysprop": "jvm_sysprop", "classpath_file": "overlay_file"}
+_VIA_NONBOOT = {"property_source": "jvm_sysprop", "placeholder": "jvm_sysprop", "sysprop": "jvm_sysprop", "classpath_file": "overlay_file",
+                "sysenv": "env"}
+NONBOOT_READINESS_KINDS = ("log_marker", "agent_marker", "listen_port", "db_write", "log_literal")   # spec §7.1 ①~⑤
 
 
 class NonBootAdapter(RuntimeAdapter):
@@ -344,8 +351,8 @@ class NonBootAdapter(RuntimeAdapter):
             return [rm["main"], rm.get("job_arg") or entry.get("name", "")]
         return [rm["main"]]
 
-    def startup_signal(self):
-        return "none"
+    def readiness_kinds(self):
+        return NONBOOT_READINESS_KINDS
 
 
 RUNTIME_JSON = ".bbtg/artifacts/test-env/runtime.json"      # 경로 상수 정본 — inspect-batch·run-batch-job·--probe-forms 가 import 한다 (#15)

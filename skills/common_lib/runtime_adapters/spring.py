@@ -102,3 +102,96 @@ class Spring6Adapter(NonBootAdapter):
         if len(cands) > 1:
             raise AmbiguousMain([c.main for c in cands])
         return cands[0] if cands else None
+
+    def resident_main(self, project, entry):
+        """F3 상주 진입점의 main (spec §5.5): 컨텍스트(AnnotationConfig·ClassPathXml·GenericXml)를 만드는 main 중 그 컨텍스트가
+        대상 SchedulerFactoryBean 을 정의한 설정 클래스(entry["config_class"]) 또는 XML(entry["xml"])에 닿는 것.
+        CommandLineJobRunner 를 부르는 main 은 종료형 배치 런처이므로 뺀다. 둘 이상이면 AmbiguousMain, 없으면 None."""
+        target_cls, target_xml = entry.get("config_class"), _norm_xml(entry.get("xml"))
+        if not target_cls and not target_xml:
+            return None
+        runner = forms.signal("F2", "launcher_simple")
+        cands = []
+        for m in project.mains:
+            ctx = _CTX_NEW.search(m.body)
+            if not ctx or re.search(r"\b%s\b" % re.escape(runner), m.body):
+                continue
+            classes, xmls = resident_closure(project, m)
+            if (target_cls and target_cls in classes) or (target_xml and target_xml in xmls):
+                style = "annotation_context" if ctx.group(1) == "AnnotationConfigApplicationContext" else "xml_context"
+                cands.append(MainInfo(m.fqn, style, ""))
+        if len(cands) > 1:
+            raise AmbiguousMain([c.main for c in cands])
+        return cands[0] if cands else None
+
+
+_XML_CTX_ARGS = re.compile(r"\bnew\s+(?:ClassPathXmlApplicationContext|GenericXmlApplicationContext)\s*\(")
+_STR_LIT = re.compile(r"\"([^\"]*)\"")
+_COMPONENT_SCAN = re.compile(r"@ComponentScan\b\s*(\(([^)]*)\))?")
+_IMPORT_RESOURCE = re.compile(r"@ImportResource\s*\(([^)]*)\)")
+_XML_IMPORT = re.compile(r"<import\s+[^>]*\bresource\s*=\s*\"([^\"]+)\"")
+_XML_SCAN = re.compile(r"<context:component-scan\s+[^>]*\bbase-package\s*=\s*\"([^\"]+)\"")
+_XML_BEAN_CLASS = re.compile(r"<bean\s+[^>]*\bclass\s*=\s*\"([\w.$]+)\"")
+
+
+def _norm_xml(loc):
+    if not loc:
+        return None
+    loc = loc.strip()
+    for prefix in ("classpath*:", "classpath:"):
+        if loc.startswith(prefix):
+            loc = loc[len(prefix):]
+            break
+    return loc.lstrip("/")
+
+
+def _xml_rel(base_rel, loc):
+    """XML <import resource> 위치 → classpath 상대 경로. classpath: 접두가 없으면 그 XML 파일 기준 상대 경로다."""
+    raw = loc.strip()
+    if raw.startswith("classpath"):
+        return _norm_xml(raw)
+    parent = base_rel.rsplit("/", 1)[0] + "/" if "/" in base_rel else ""
+    return _norm_xml(parent + raw)
+
+
+def _in_packages(project, pkgs) -> set:
+    return {f for f in project.classes for p in pkgs if p and (f == p or f.startswith(p + "."))}
+
+
+def resident_closure(project, main) -> tuple:
+    """main 이 띄우는 컨텍스트가 닿는 (설정 클래스 FQN 집합, classpath XML 집합) — @Import·@ComponentScan·@ImportResource·
+    XML <import>·<context:component-scan>·<bean class> 를 따라간다(spec §5.5)."""
+    todo_cls, todo_xml, pkgs = [], [], []
+    for m in _CTX_ARGS.finditer(main.body):
+        args = main.body[m.end():match_brace(main.body, m.end() - 1)]
+        todo_cls += [project.resolve(n, main.fqn) for n in _CLASS_LIT.findall(args)]
+        pkgs += [s for s in _STR_LIT.findall(args) if re.fullmatch(r"[\w.]+", s) and not s.endswith(".xml")]
+    for m in _XML_CTX_ARGS.finditer(main.body):
+        args = main.body[m.end():match_brace(main.body, m.end() - 1)]
+        todo_xml += [_norm_xml(s) for s in _STR_LIT.findall(args) if s.strip().endswith(".xml")]
+    todo_cls += sorted(_in_packages(project, pkgs))
+    classes, xmls = set(), set()
+    while todo_cls or todo_xml:
+        if todo_cls:
+            cur = todo_cls.pop()
+            if not cur or cur in classes or cur not in project.classes:
+                continue
+            classes.add(cur)
+            text = project.classes[cur]
+            for grp in _IMPORT_ANN.findall(text):
+                todo_cls += [project.resolve(n, cur) for n in _CLASS_LIT.findall(grp)]
+            for scan in _COMPONENT_SCAN.finditer(text):
+                scan_pkgs = _STR_LIT.findall(scan.group(2) or "") or [cur.rsplit(".", 1)[0] if "." in cur else ""]
+                todo_cls += sorted(_in_packages(project, scan_pkgs))
+            for grp in _IMPORT_RESOURCE.findall(text):
+                todo_xml += [_norm_xml(s) for s in _STR_LIT.findall(grp)]
+            continue
+        rel = todo_xml.pop()
+        if not rel or rel in xmls:
+            continue
+        xmls.add(rel)
+        text = project.xml.get(rel, "")
+        todo_xml += [_xml_rel(rel, loc) for loc in _XML_IMPORT.findall(text)]
+        todo_cls += sorted(_in_packages(project, [p.strip() for grp in _XML_SCAN.findall(text) for p in grp.split(",")]))
+        todo_cls += [c for c in _XML_BEAN_CLASS.findall(text) if c in project.classes]
+    return classes, xmls

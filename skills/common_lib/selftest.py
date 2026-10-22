@@ -1389,8 +1389,8 @@ class _FakeRt(_RA):
     def override_via(self, source):
         return "fake_via"
 
-    def startup_signal(self):
-        return "none"
+    def readiness_kinds(self):
+        return ("log_marker",)
 
 
 _fk = _tmp_app({"FAKE_RUNTIME": "", "src/main/java/a/M.java": "package a;\npublic class M { public static void main(String[] a) {} }\n"})
@@ -1403,7 +1403,7 @@ check("REQ-581b: 가짜 런타임 어댑터 등록만으로 선택 (판정 코�
 for _cls in _rreg.ADAPTERS:
     _a = _cls()
     check("REQ-581b: 계약 %s" % _a.id, (bool(_a.id), _a.runtime in ("boot", "spring", "plain"), isinstance(_a.package_command("maven"), list),
-                                     _a.startup_signal() in ("started_log", "none")), (True, True, True, True))
+                                     isinstance(_a.readiness_kinds(), tuple) and len(_a.readiness_kinds()) > 0), (True, True, True, True))
 check("REQ-526a: 비 Boot 엔트리포인트 = java -cp /bbtg-overlay:<classpath> (main 없음)",
       _sp6.compose_entrypoint(_Cp("copy_dependencies", None, "target/bbtg-lib", "/app/app.jar:/app/lib/*")), ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"])
 check("REQ-526c: Boot 엔트리포인트 불변", _rreg.by_id("boot3")().compose_entrypoint(None), ["java", "-jar", "/app/app.jar"])
@@ -1564,8 +1564,8 @@ check("REQ-501d: runtime 미정 → runtime=unknown + runtime_unknown: 만 (form
       ("unknown", "unknown", ["runtime_unknown: tie between boot3, spring6"]))
 _ok = _forms.annotate({"kind": "batch_job", "name": "x"}, _BOOT)
 check("REQ-594a: 지원 진입점에 generation·family 키를 붙이지 않는다", sorted(k for k in _ok if k not in ("kind", "name")), ["form", "lifecycle", "runtime", "runtime_evidence"])
-check("REQ-580b: 레지스트리 7형태 + 신호 정본", (sorted(_forms.FORMS), _forms.signal("F2", "launcher_main"), _forms.signal("F6a", "ready_event")),
-      (["F1", "F1r", "F2", "F4", "F6a", "F6b", "F6c"], "org.springframework.batch.core.launch.support.CommandLineJobRunner", "ApplicationReadyEvent"))
+check("REQ-580b: 레지스트리 11형태 + 신호 정본", (sorted(_forms.FORMS), _forms.signal("F2", "launcher_main"), _forms.signal("F6a", "ready_event")),
+      (["F1", "F1r", "F2", "F3", "F4", "F5", "F6a", "F6b", "F6c", "F7", "F8"], "org.springframework.batch.core.launch.support.CommandLineJobRunner", "ApplicationReadyEvent"))
 _fr = Path(_tf.mkdtemp())
 (_fr / "skills/run-batch-job").mkdir(parents=True)
 (_fr / "skills/run-batch-job/cli.py").write_text("X = 'CommandLineJobRunner'\nY = 'ok'  # ApplicationReadyEvent in comment\n", encoding="utf-8")
@@ -1751,8 +1751,8 @@ check("REQ-522b: leak_check(graceful) — stop 시한 초과(TimeoutExpired)여�
 
 # ─── 4b Task 0: 레지스트리 유도 (REQ-580b) ───
 from common_lib import forms as _f4b
-check("REQ-580b: RESIDENT_KINDS derived from FORMS lifecycle", _f4b.RESIDENT_KINDS, ("quartz_job", "resident_loop", "scheduled_method"))   # Task 6 이 executor_task 포함 4종으로 갱신
-check("REQ-580b: kinds_of(scheduled)", _f4b.kinds_of("scheduled"), ("quartz_job", "resident_loop", "scheduled_method"))   # Task 6 이 executor_task 포함 4종으로 갱신
+check("REQ-580b: RESIDENT_KINDS derived from FORMS lifecycle", _f4b.RESIDENT_KINDS, ("executor_task", "quartz_job", "resident_loop", "scheduled_method"))
+check("REQ-580b: kinds_of(scheduled)", _f4b.kinds_of("scheduled"), ("executor_task", "quartz_job", "resident_loop", "scheduled_method"))
 check("REQ-580b: kinds_of(batch)", _f4b.kinds_of("batch"), ("batch_job", "runner"))
 check("REQ-580b: is_nonboot", [_f4b.is_nonboot({"runtime": r}) for r in ("boot", "spring", "plain", None)], [False, True, True, False])
 check("REQ-580b: TERMINATING_NONBOOT_KINDS", _f4b.TERMINATING_NONBOOT_KINDS, ("batch_job",))
@@ -1783,6 +1783,234 @@ check("REQ-594: change to existing components.primary is not masked",
       _golden.strip_entry(_ent, "springboot-scheduled") != _golden.strip_entry(_ent2, "springboot-scheduled"), True)
 check("REQ-594: existing components.primary change fails the comparison",
       len(_golden.unexpected("spring-batch-plain", _golden.diff(_golden.strip_entry(_ent, "spring-batch-plain"), _golden.strip_entry(_ent2, "spring-batch-plain"), limit=10 ** 6))), 1)
+
+
+# ─── 4b Task 6: F3·F5·F7·F8 레지스트리, quartz_props, config_sources 확장, readiness_kinds·resident_main ───
+try:
+    from common_lib import quartz_props as _qp  # noqa: E402
+except ImportError:            # red 단계: 모듈이 아직 없으면 각 단언이 실패로 보고한다
+    _qp = None
+_F3_EXPECT = {"factory_beans": ("SchedulerFactoryBean", "JobDetailFactoryBean", "CronTriggerFactoryBean", "SimpleTriggerFactoryBean"),
+              "quartz_pkg": "org.springframework.scheduling.quartz"}
+_F5_EXPECT = {"factory": "StdSchedulerFactory", "builders": ("JobBuilder", "TriggerBuilder", "CronScheduleBuilder", "SimpleScheduleBuilder")}
+_EXEC_EXPECT = {"executors": ("newScheduledThreadPool", "newSingleThreadScheduledExecutor"),
+                "stpe_types": ("ScheduledExecutorService", "ScheduledThreadPoolExecutor"),
+                "stpe_methods": ("schedule", "scheduleAtFixedRate", "scheduleWithFixedDelay"), "timer_type": "Timer",
+                "timer_methods": ("schedule", "scheduleAtFixedRate"), "task_scheduler_types": ("TaskScheduler", "ThreadPoolTaskScheduler"),
+                "configurer": "SchedulingConfigurer", "registrar_methods": ("addCronTask", "addFixedRateTask", "addFixedDelayTask", "addTriggerTask")}
+check("REQ-505a: F3/F5/F7/F8 registered (kind, runtime)",
+      _safe(lambda: [(c, _f4b.FORMS[c].kind, _f4b.FORMS[c].runtimes) for c in ("F3", "F5", "F7", "F8")]),
+      [("F3", "quartz_job", ("spring",)), ("F5", "quartz_job", ("plain",)), ("F7", "executor_task", ("boot",)), ("F8", "executor_task", ("plain",))])
+check("REQ-505a: F3/F5/F7/F8 lifecycle·family resident/scheduled",
+      _safe(lambda: sorted({(_f4b.FORMS[c].lifecycle, _f4b.FORMS[c].family) for c in ("F3", "F5", "F7", "F8")})), [("resident", "scheduled")])
+check("REQ-505a: F3/F5/F7/F8 signals verbatim",
+      _safe(lambda: [_f4b.FORMS[c].signals for c in ("F3", "F5", "F7", "F8")]), [_F3_EXPECT, _F5_EXPECT, _EXEC_EXPECT, _EXEC_EXPECT])
+check("REQ-505a: form_of executor_task spring → unknown", _f4b.form_of({"kind": "executor_task"}, "spring"), "unknown")
+check("REQ-505a: form_of (kind, runtime) → F3·F4·F5·F7·F8",
+      [_f4b.form_of({"kind": k}, r) for k, r in (("quartz_job", "spring"), ("quartz_job", "boot"), ("quartz_job", "plain"),
+                                                 ("executor_task", "boot"), ("executor_task", "plain"))], ["F3", "F4", "F5", "F7", "F8"])
+_ex_ann = _safe(lambda: (lambda d: (d["form"], d["lifecycle"], d.get("generation_reasons", [""])[0].split(":")[0]))(
+    _f4b.annotate({"kind": "executor_task"}, dict(_BOOT, runtime="spring", adapter="spring6"))))
+check("REQ-505a: annotate executor_task spring → form_unknown: (resident)", _ex_ann, ("unknown", "resident", "form_unknown"))
+
+# quartz_props.read (REQ-504d2·511c·512b)
+_qpa = _tmp_app({
+    "src/main/resources/q-min.properties": "org.quartz.threadPool.threadCount = 2\n",
+    "src/main/resources/q-jdbc.properties": "org.quartz.scheduler.instanceName = ledgerSched\n"
+                                            "org.quartz.jobStore.class = org.quartz.impl.jdbcjobstore.JobStoreTX\n"
+                                            "org.quartz.jobStore.driverDelegateClass = org.quartz.impl.jdbcjobstore.StdJDBCDelegate\n"
+                                            "org.quartz.jobStore.dataSource = ledgerDS\n"
+                                            "org.quartz.dataSource.ledgerDS.driver = com.mysql.cj.jdbc.Driver\n"
+                                            "org.quartz.dataSource.ledgerDS.URL = jdbc:mysql://localhost:3306/ledger\n"
+                                            "org.quartz.dataSource.ledgerDS.user = led\n"
+                                            "org.quartz.dataSource.ledgerDS.password = secret\n",
+    "src/main/resources/q-prefix.properties": "org.quartz.scheduler.instanceName: pfx\norg.quartz.jobStore.class=org.quartz.impl.jdbcjobstore.JobStoreCMT\n"
+                                              "org.quartz.jobStore.tablePrefix=T_QRTZ_\norg.quartz.jobStore.isClustered = TRUE\n",
+    "src/main/resources/q-ram.properties": "org.quartz.scheduler.instanceName=ramSched\norg.quartz.jobStore.class=org.quartz.simpl.RAMJobStore\n"})
+_qres = _qpa / "src/main/resources"
+_qsel = lambda r: (r["job_store"], r["sched_name"], r["sched_name_source"]) if isinstance(r, dict) else r  # noqa: E731
+check("REQ-512b: quartz_props bundled default", _safe(lambda: _qsel(_qp.read(None))), ("ram", "DefaultQuartzScheduler", "bundled_default"))
+check("REQ-512b: quartz_props bundled default — prefix·clustered·datasource",
+      _safe(lambda: (lambda r: (r["table_prefix"], r["clustered"], r["datasource"]))(_qp.read(None))), ("QRTZ_", False, None))
+check("REQ-512b: quartz_props key missing → QuartzScheduler", _safe(lambda: _qsel(_qp.read(_qres / "q-min.properties"))), ("ram", "QuartzScheduler", "default_key"))
+check("REQ-512b: quartz_props RAMJobStore + instanceName → ram/file", _safe(lambda: _qsel(_qp.read(_qres / "q-ram.properties"))), ("ram", "ramSched", "file"))
+check("REQ-512b: JobStoreTX → jdbc + datasource keys",
+      _safe(lambda: (lambda r: (_qsel(r), r["datasource"]))(_qp.read(_qres / "q-jdbc.properties"))),
+      (("jdbc", "ledgerSched", "file"),
+       {"name": "ledgerDS", "url_key": "org.quartz.dataSource.ledgerDS.URL", "user_key": "org.quartz.dataSource.ledgerDS.user",
+        "password_key": "org.quartz.dataSource.ledgerDS.password", "url": "jdbc:mysql://localhost:3306/ledger", "user": "led", "password": "secret"}))
+check("REQ-511c: tablePrefix recorded",
+      _safe(lambda: [_qp.read(_qres / n)["table_prefix"] for n in ("q-prefix.properties", "q-jdbc.properties")]), ["T_QRTZ_", "QRTZ_"])
+check("REQ-511c: clustered flag",
+      _safe(lambda: [_qp.read(_qres / n)["clustered"] for n in ("q-prefix.properties", "q-jdbc.properties")]), [True, False])
+check("REQ-511c: JobStoreCMT → jdbc (':' 구분자)", _safe(lambda: _qsel(_qp.read(_qres / "q-prefix.properties"))), ("jdbc", "pfx", "file"))
+
+# quartz_props.merge_spring (REQ-511c·d)
+_INST = "org.quartz.scheduler.instanceName"
+_JSC = "org.quartz.jobStore.class"
+_mname = lambda r: (r["sched_name"], r["sched_name_source"]) if isinstance(r, dict) else r  # noqa: E731
+check("REQ-511d: merge_spring order (schedulerName > instanceName > bean name)",
+      _safe(lambda: [_mname(_qp.merge_spring(None, {_INST: "inst"}, False, "named", "beanA")),
+                     _mname(_qp.merge_spring(None, {_INST: "inst"}, False, None, "beanA")),
+                     _mname(_qp.merge_spring(None, {}, False, None, "beanA"))]),
+      [("named", "scheduler_name"), ("inst", "file"), ("beanA", "bean_name")])
+check("REQ-511d: merge_spring quartzProperties > configLocation",
+      _safe(lambda: _qp.merge_spring({_INST: "fromFile", "org.quartz.jobStore.tablePrefix": "A_"}, {_INST: "fromProps"}, False, None, "b")["sched_name"]
+            + "|" + _qp.merge_spring({_INST: "fromFile", "org.quartz.jobStore.tablePrefix": "A_"}, {_INST: "fromProps"}, False, None, "b")["table_prefix"]),
+      "fromProps|A_")
+check("REQ-511c: merge_spring dataSource → jdbc even without jobStore.class",
+      _safe(lambda: [_qp.merge_spring(None, {}, True, None, "b")["job_store"], _qp.merge_spring(None, {}, False, None, "b")["job_store"]]), ["jdbc", "ram"])
+check("REQ-511c: configLocation JobStoreTX → jdbc",
+      _safe(lambda: _qp.merge_spring({_JSC: "org.quartz.impl.jdbcjobstore.JobStoreTX"}, {}, False, None, "b")["job_store"]), "jdbc")
+check("REQ-511c: merge_spring ruling — explicit store class wins over putIfAbsent, dataSource still reports jdbc",
+      _safe(lambda: [_qp.merge_spring({_JSC: "org.quartz.impl.jdbcjobstore.JobStoreTX"}, {_JSC: "org.quartz.simpl.RAMJobStore"}, False, None, "b")["job_store"],
+                     _qp.merge_spring(None, {_JSC: "org.quartz.simpl.RAMJobStore"}, True, None, "b")["job_store"],
+                     _qp.merge_spring(None, {_JSC: "org.quartz.impl.jdbcjobstore.JobStoreTX"}, True, None, "b")["job_store"],
+                     _qp.merge_spring(None, {}, True, None, "b")["datasource"]]), ["ram", "jdbc", "jdbc", None])
+check("REQ-511c: merge_spring clustered from quartzProperties",
+      _safe(lambda: _qp.merge_spring(None, {"org.quartz.jobStore.isClustered": "true"}, True, None, "b")["clustered"]), True)
+
+# System.getenv 출처 (REQ-504e2) · override roles (REQ-521)
+_env_app = _tmp_app({
+    "src/main/java/e/E.java": 'package e;\nimport java.util.Optional;\npublic class E {\n'
+                              '  String u = Optional.ofNullable(System.getenv("LEDGER_DB_URL")).orElse("jdbc:mysql://localhost:3306/l");\n'
+                              '  String b = System.getenv("PARTNER_BASE_URL");\n'
+                              '  String w = System.getenv("LEDGER_DB_USER") != null ? System.getenv("LEDGER_DB_USER") : "led";\n'
+                              '  String c = System.getProperty("ledger.cron", "0 0 4 * * ?");\n}\n'})
+_eidx = _safe(lambda: _cfg.scan(_scan(_env_app)))
+_eall = _safe(lambda: _cfg.all_origins(_eidx))
+_esrc = lambda k: _safe(lambda: (_cfg.resolve(_eidx, k, _eall) or {}).get("source"))  # noqa: E731
+check("REQ-504e2: System.getenv source → via env",
+      (_esrc("LEDGER_DB_URL"), _esrc("PARTNER_BASE_URL"), _esrc("LEDGER_DB_USER"),
+       _safe(lambda: [(o["key"], o["via"], o["role"]) for o in _cfg.overrides(_eidx, ["LEDGER_DB_URL", "PARTNER_BASE_URL", "LEDGER_DB_USER"],
+                                                                               _rreg.by_id("plain_java17")(), _eall)])),
+      ({"kind": "sysenv", "default": "jdbc:mysql://localhost:3306/l"}, {"kind": "sysenv", "default": None}, {"kind": "sysenv", "default": "led"},
+       [("LEDGER_DB_URL", "env", "db_url"), ("LEDGER_DB_USER", "env", "db_user"), ("PARTNER_BASE_URL", "env", "base_url")]))
+check("REQ-504e2: sysenv via env on spring·boot adapters",
+      [_safe(lambda a=a: _rreg.by_id(a)().override_via({"kind": "sysenv", "default": None})) for a in ("spring6", "boot3")], ["env", "env"])
+check("REQ-504e2: getenv default literal is not a hardcoded JDBC URL; keys_used sees getenv keys",
+      (_safe(lambda: _eidx["hardcoded_jdbc"]), _safe(lambda: sorted(_cfg.keys_used([_scan(_env_app).classes["e.E"]])))),
+      ([], ["LEDGER_DB_URL", "LEDGER_DB_USER", "PARTNER_BASE_URL", "ledger.cron"]))
+check("REQ-521: overrides roles — schedule·cohabitant_schedule, explicit role wins, default unchanged",
+      _safe(lambda: [(o["key"], o["role"], o["via"]) for o in _cfg.overrides(_eidx, ["ledger.cron", "LEDGER_DB_URL", "PARTNER_BASE_URL"], _sp6, _eall,
+                                                                              {"ledger.cron": "schedule", "PARTNER_BASE_URL": "cohabitant_schedule"})]
+            + [(o["key"], o["role"]) for o in _cfg.overrides(_eidx, ["ledger.cron"], _sp6, _eall)]),
+      [("LEDGER_DB_URL", "db_url", "env"), ("PARTNER_BASE_URL", "cohabitant_schedule", "env"), ("ledger.cron", "schedule", "jvm_sysprop")])
+
+# trace_java_expr (REQ-514d·515b)
+_TR_CLASS = ('public class T {\n  @Value("${f.delay:3000}") long fieldDelay;\n  @Autowired Environment env;\n'
+             '  private final Properties props = new Properties();\n'
+             '  void init() throws Exception { try (InputStream in = T.class.getClassLoader().getResourceAsStream("timing.properties")) { props.load(in); } }\n'
+             '  long computeDelay() { return 1; }\n')
+_TR_METHOD = ('  void start() {\n'
+              '    long a = Long.getLong("a.delay", 5000L);\n'
+              '    int b = Integer.getInteger("b.period", 60);\n'
+              '    String c = System.getProperty("c.delay", "1500");\n'
+              '    String d = Optional.ofNullable(System.getenv("D_DELAY")).orElse("2500");\n'
+              '    String e = props.getProperty("e.period", "7000");\n'
+              '    long f = Long.parseLong(System.getProperty("f.period", "9000"));\n'
+              '    Duration g = Duration.ofMillis(Long.getLong("g.delay", 4000L));\n'
+              '    long h = Long.parseLong(env.getProperty("h.delay", "800"));\n'
+              '    long x = computeDelay();\n    long y = a;\n  }\n')
+_TR_FULL = _TR_CLASS + _TR_METHOD + "}\n"
+_tr = lambda e: _safe(lambda: _cfg.trace_java_expr(_TR_METHOD, _TR_FULL, e))  # noqa: E731
+_trs = lambda k, key, d: {"kind": "source", "source": {"kind": k}, "key": key, "default": d}  # noqa: E731
+check("REQ-515b: trace Long.getLong / Integer.getInteger / System.getProperty / getenv+orElse / props.getProperty / parseLong wrapper / Duration.ofMillis",
+      [_tr(v) for v in ("a", "b", "c", "d", "e", "f", "g")],
+      [_trs("sysprop", "a.delay", 5000), _trs("sysprop", "b.period", 60), _trs("sysprop", "c.delay", 1500), _trs("sysenv", "D_DELAY", 2500),
+       {"kind": "source", "source": {"kind": "classpath_file", "file": "timing.properties"}, "key": "e.period", "default": 7000},
+       _trs("sysprop", "f.period", 9000), _trs("sysprop", "g.delay", 4000)])
+check("REQ-514d: trace @Value field / Environment.getProperty → boot_property, literal → ms",
+      [_tr("fieldDelay"), _tr("h"), _tr("5_000L"), _tr("Duration.ofMillis(250)"), _tr('Long.getLong("inline.k")')],
+      [_trs("boot_property", "f.delay", 3000), _trs("boot_property", "h.delay", 800), {"kind": "literal", "ms": 5000}, {"kind": "literal", "ms": 250},
+       _trs("sysprop", "inline.k", None)])
+check("REQ-515b: trace unknown expression → None",
+      [_tr(v) for v in ("x", "computeDelay()", "a + b", "missingVar", "y")], [None, None, None, None, None])
+
+# local override (REQ-521)
+_lo_app = _tmp_app({
+    "src/main/java/l/Strict.java": 'package l;\n@Configuration\npublic class Strict {\n  @Bean public static PropertySourcesPlaceholderConfigurer p() {\n'
+                                   '    PropertySourcesPlaceholderConfigurer c = new PropertySourcesPlaceholderConfigurer();\n'
+                                   '    c.setLocation(new ClassPathResource("strict.properties"));\n    c.setLocalOverride(true);\n    return c; } }\n',
+    "src/main/java/l/Loose.java": 'package l;\n@Configuration\npublic class Loose {\n  @Bean public static PropertySourcesPlaceholderConfigurer p() {\n'
+                                  '    PropertySourcesPlaceholderConfigurer c = new PropertySourcesPlaceholderConfigurer();\n'
+                                  '    c.setLocations(new ClassPathResource("loose.properties"));\n    c.setLocalOverride(false);\n    return c; } }\n',
+    "src/main/resources/ctx-lo.xml": '<beans><context:property-placeholder location="classpath:x.properties, classpath:/y.properties" local-override="true"/></beans>\n',
+    "src/main/resources/ctx-plain.xml": '<beans><context:property-placeholder location="classpath:z.properties"/></beans>\n'})
+check("REQ-521: local_override detected (JavaConfig setLocalOverride(true), XML local-override=\"true\")",
+      _safe(lambda: _cfg.local_override(_scan(_lo_app))), ["strict.properties", "x.properties", "y.properties"])
+check("REQ-521: local_override — 4a fixture strictExport", _safe(lambda: _cfg.local_override(_scan(_FX_PLAIN))), ["strict.properties"])
+
+# readiness_kinds (REQ-520b)
+_NB_READY = ("log_marker", "agent_marker", "listen_port", "db_write", "log_literal")
+check("REQ-520b: readiness_kinds boot/spring/plain",
+      [_safe(lambda a=a: _rreg.by_id(a)().readiness_kinds()) for a in ("boot3", "spring6", "plain_java17")], [("started_log",), _NB_READY, _NB_READY])
+check("REQ-520b: startup_signal removed from the adapter contract", [hasattr(c, "startup_signal") for c in _rreg.ADAPTERS], [False] * len(_rreg.ADAPTERS))
+
+
+# resident_main (REQ-520a)
+def _rm(adapter_id, root, entry):
+    try:
+        r = _rreg.by_id(adapter_id)().resident_main(_scan(root), entry)
+        return r.to_json() if r is not None else None
+    except _Amb as exc:
+        return ("AmbiguousMain", exc.candidates)
+    except Exception as exc:  # noqa: BLE001
+        return "%s: %s" % (type(exc).__name__, exc)
+
+
+_SFB_CFG = ('package s;\n@Configuration\npublic class SchedCfg { @Bean public SchedulerFactoryBean sched() { return new SchedulerFactoryBean(); } }\n')
+_sp_files = {
+    "src/main/java/s/SchedCfg.java": _SFB_CFG,
+    "src/main/java/s/RootCfg.java": 'package s;\n@Configuration\n@Import({SchedCfg.class})\npublic class RootCfg { }\n',
+    "src/main/java/s/OtherCfg.java": 'package s;\n@Configuration\npublic class OtherCfg { }\n',
+    "src/main/java/s/AppMain.java": 'package s;\npublic class AppMain { public static void main(String[] args) throws Exception {\n'
+                                    '  new AnnotationConfigApplicationContext(RootCfg.class); Thread.currentThread().join(); } }\n',
+    "src/main/java/s/OtherMain.java": 'package s;\npublic class OtherMain { public static void main(String[] args) { new AnnotationConfigApplicationContext(OtherCfg.class); } }\n',
+    "src/main/java/s/RunnerMain.java": 'package s;\nimport org.springframework.batch.core.launch.support.CommandLineJobRunner;\n'
+                                       'public class RunnerMain { public static void main(String[] args) throws Exception {\n'
+                                       '  new AnnotationConfigApplicationContext(SchedCfg.class); CommandLineJobRunner.main(args); } }\n',
+    "src/main/java/s/XmlMain.java": 'package s;\npublic class XmlMain { public static void main(String[] args) { new ClassPathXmlApplicationContext("root.xml"); } }\n',
+    "src/main/resources/root.xml": '<beans><import resource="classpath:sched/quartz.xml"/></beans>\n',
+    "src/main/resources/sched/quartz.xml": '<beans><bean id="xs" class="org.springframework.scheduling.quartz.SchedulerFactoryBean"/></beans>\n'}
+_sp_app = _tmp_app(_sp_files)
+check("REQ-520a: resident_main spring picks context main containing SchedulerFactoryBean config; excludes CommandLineJobRunner",
+      [_rm("spring6", _sp_app, {"config_class": "s.SchedCfg"}), _rm("spring6", _sp_app, {"xml": "sched/quartz.xml"})],
+      [{"main": "s.AppMain", "style": "annotation_context", "args_format": ""}, {"main": "s.XmlMain", "style": "xml_context", "args_format": ""}])
+check("REQ-520a: resident_main spring — fixture spring-quartz-plain (@Import·@ImportResource)",
+      [_rm("spring6", _REPO / "tests/spring-quartz-plain", {"config_class": "com.example.sq.SettleQuartzConfig"}),
+       _rm("spring6", _REPO / "tests/spring-quartz-plain", {"xml": "quartz-archive.xml"})],
+      [{"main": "com.example.sq.QuartzApp", "style": "annotation_context", "args_format": ""}] * 2)
+_pl_files = {
+    "src/main/java/p/PMain.java": 'package p;\npublic class PMain { public static void main(String[] args) {\n'
+                                  '  ScheduledExecutorService ses = Executors.newScheduledThreadPool(1);\n  ses.schedule(() -> {}, 5, TimeUnit.SECONDS); } }\n',
+    "src/main/java/p/Sched.java": 'package p;\npublic class Sched { void start() { new Timer().schedule(new T(), 1000L); } }\n',
+    "src/main/java/p/Boot.java": 'package p;\npublic class Boot { public static void main(String[] args) { new Sched().start(); } }\n',
+    "src/main/java/p/Idle.java": 'package p;\npublic class Idle { public static void main(String[] args) { System.out.println("idle"); } }\n'}
+_pl_app = _tmp_app(_pl_files)
+check("REQ-520a: resident_main plain picks main calling registration (1 level)",
+      [_rm("plain_java17", _pl_app, {"task": {"site": {"class": "p.PMain", "method": "main"}}}),
+       _rm("plain_java17", _pl_app, {"site": {"class": "p.Sched", "method": "start"}}),
+       _rm("plain_java17", _REPO / "tests/java-quartz", {"quartz": {"site": {"class": "com.example.jq.QuartzMain", "method": "main"}}})],
+      [{"main": "p.PMain", "style": "plain", "args_format": ""}, {"main": "p.Boot", "style": "plain", "args_format": ""},
+       {"main": "com.example.jq.QuartzMain", "style": "plain", "args_format": ""}])
+_sp_two = _tmp_app(dict(_sp_files, **{"src/main/java/s/AppMain2.java": 'package s;\npublic class AppMain2 { public static void main(String[] args) {\n'
+                                                                      '  new AnnotationConfigApplicationContext(SchedCfg.class); } }\n'}))
+_pl_two = _tmp_app(dict(_pl_files, **{"src/main/java/p/Boot2.java": 'package p;\npublic class Boot2 { public static void main(String[] args) { Sched s = new Sched(); s.start(); } }\n'}))
+check("REQ-520a: resident_main two candidates → raises AmbiguousMain",
+      [_rm("spring6", _sp_two, {"config_class": "s.SchedCfg"}), _rm("plain_java17", _pl_two, {"site": {"class": "p.Sched", "method": "start"}})],
+      [("AmbiguousMain", ["s.AppMain", "s.AppMain2"]), ("AmbiguousMain", ["p.Boot", "p.Boot2"])])
+check("REQ-520a: resident_main no candidate → None",
+      [_rm("spring6", _sp_app, {"config_class": "s.Nope"}), _rm("spring6", _sp_app, {"xml": "nope.xml"}),
+       _rm("plain_java17", _pl_app, {"site": {"class": "p.Sched", "method": "stop"}}), _rm("boot3", _sp_app, {"config_class": "s.SchedCfg"})],
+      [None, None, None, None])
+from common_lib.runtime_adapters import lint as _lint6  # noqa: E402
+check("REQ-580b: lint targets include quartz_props.py (runtime·forms)",
+      ("skills/common_lib/quartz_props.py" in _lint6.RUNTIME_TARGETS, "skills/common_lib/quartz_props.py" in _lint6.FORMS_TARGETS), (True, True))
+check("REQ-580b: forms lint tokens — lowercase single word (schedule) excluded, API names kept",
+      [t in _lint6.forms_tokens() for t in ("schedule", "scheduleAtFixedRate", "SchedulerFactoryBean", "org.springframework.scheduling.quartz")],
+      [False, True, True, True])
+
 
 def main():
     failed = [r for r in _results if not r[1]]

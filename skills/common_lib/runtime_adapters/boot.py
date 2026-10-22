@@ -40,10 +40,10 @@ class Boot3Adapter(RuntimeAdapter):
         return ["java", "-jar", "/app/app.jar"]
 
     def override_via(self, source):
-        return "cli_arg"
+        return "env" if (source or {}).get("kind") == "sysenv" else "cli_arg"      # System.getenv 는 인자로 못 바꾼다 (spec §5.3)
 
     def job_launch_args(self, entry):
         return ["--spring.batch.job.name=%s" % entry["name"]]
 
-    def startup_signal(self):
-        return "started_log"
+    def readiness_kinds(self):
+        return ("started_log",)
