@@ -44,13 +44,16 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] -
 | 인자 | 설명 |
 |---|---|
 | `--path` | 프로젝트 루트 (필수). `src/main/java` 아래를 스캔 |
-| `--list` / `--job <name>` / `--runner <fqn>` / `--scheduled <FQN#method>` / `--quartz <group.name>` | 다섯 중 하나 (필수, 상호배타) |
+| `--list` / `--job <name>` / `--runner <fqn>` / `--scheduled <FQN#method>` / `--quartz <group.name>` / `--listener` / `--resident` / `--dbjob` / `--executor` | 하나 (필수, 상호배타). 4b: `--quartz "<SCHED_NAME>/<group>.<name>"`(비 Boot Quartz F3·F5), `--executor "<FQN>#<method>@<k>"`(Timer·Executor F7·F8) |
 | `--prefer-property` | `trigger.prefer = "property"` — externalized 진입점의 주입 경로(`*_invoke`) 테스트를 생성하지 않는다. `paths` 는 바뀌지 않는다 |
 | `--isolation db-per-test\|lock` | 병렬 격리 모드 강제 (기본: 판정값). 지원 불가인데 `db-per-test` 를 강제하면 `warnings` 에 "격리 미보장 강제" |
 | `--external-calls <json>` | `find-external-calls` 산출물. `external_isolation` 을 확정 |
 | `--parallel-override <v>[:<key>]` | `partitioned[:key]` / `shared_scan` / `unknown`. 원 판정은 `reasons` 에 보존, 이후 실행에서도 유지 |
 | `--output` | 산출물 디렉터리 (기본 `.bbtg/artifacts/batch-map`) |
 | `--no-save` | 파일 저장 없이 stdout JSON 만 출력 |
+| `--readiness-marker <선택자>=<리터럴>` | 4b 비 Boot 상주 진입점의 준비 로그 리터럴(부분 일치, 정규식 아님). 반복 가능 |
+| `--readiness-timeout <선택자>=<초>` | 준비 대기 시한 10~600초(기본 120). 반복 가능 |
+| `--fire-lead <선택자>=<초>` | 재정의 크론 발화를 기동 시각보다 얼마나 뒤로 잡을지 5~300초(기본 30). 관측한 기동 시간의 2배 이상으로 잡는다. 반복 가능 |
 
 ## Output
 
@@ -139,3 +142,25 @@ stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,f
 - **F2 (`--job`)**: 대상이 `runtime == spring`이면 F2로 판정한다. `launch.runtime_main`(main FQN·`args_format`·`job_arg`/`xml`), `overrides`(`via`: `jvm_sysprop`/`overlay_file`), `probe`(`required`·`verified`), `classpath`가 더해진다. `forms-probe.json`을 읽어 `jar_sha256`(jar 내용 다이제스트)이나 `classpath_strategy`가 다르면 `verified=false` + `override_unverified:`가 된다.
 - **F6a (`--resident FQN#method`)**: `loop`(종류·주기 `period.source`), `observe`(`target`·`others`·`window_s`·`min_effects`), `effects`, `cohabitants`, `cohabitants_uncontrolled`가 더해진다. 루프 Runner를 `--runner`로 분석하면 `trigger_unavailable:`로 거부되며(fail closed) `--resident <FQN>#run`을 쓰라는 힌트가 나온다.
 - **사유 접두 닫힌 집합**(`generation_reasons`): `runtime_unknown:`, `form_unknown:`, `config_source_dynamic:`, `override_unverified:`, `trigger_unavailable:`, `jdbc_url_hardcoded:`, `quartz_sched_ambiguous:`, `readiness_unknown:`, `build_unsupported:`(Maven 아닌 F2), `dialect_unsupported:`(MySQL/MariaDB 아닌 F2), `external_url_hardcoded:`(F2 코드의 base URL 리터럴), 그리고 3b의 `coexisting_conflict:` 등.
+
+## 배치 실행 형태 (4b)
+
+4b는 비 Boot Quartz(F3 `runtime: spring`, F5 `runtime: plain`, `kind: quartz_job`)와 Timer·Executor(F7 Boot, F8 plain, `kind: executor_task`)를 더한다.
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --quartz "settleScheduler/settle.settleJob"
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --executor "com.example.jx.Main#main@5"
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --quartz "settleScheduler/settle.settleJob" \
+    --readiness-marker "settleScheduler/settle.settleJob=quartz app context started" --fire-lead "settleScheduler/settle.settleJob=40"
+```
+
+- **선택자 = 진입점 정본 이름(`name`)**. 비 Boot Quartz는 `<SCHED_NAME>/<group>.<name>`(같은 JobKey를 가진 두 스케줄러도 구별된다), Executor·Timer는 `<RegistrarFQN>#<method>@<k>`(`k` = 그 메서드 안 등록 호출의 1부터 시작하는 순번). Boot Quartz의 `--quartz <group.name>`은 그대로다. `--list` 행의 `name`을 그대로 쓴다.
+- **이름**: `file_stem`·`pascal_name`을 batch-map에 저장하고 하류 스킬은 다시 만들지 않는다. Quartz `file_stem = <group>-<name>-<kebab(SCHED_NAME)>`, Executor `file_stem = <class>-<method>`(그 메서드에 사이트가 둘 이상이면 `-<k>`).
+- **새 필드**: `readiness`(`kind`·`value`·`source`·`timeout_s`·`fire_lead_s`, 비 Boot만), `injection.mode`(`agent`·`none` — 4b 진입점만), `agent`(`sites[]`·`quartz[]`, mode가 `agent`일 때만), `task`(Executor 등록 정보), `site`, `isolation.components`(JobStore·업무 DataSource), `overrides[].role`(`schedule`·`cohabitant_schedule` 추가), `cohabitants[].via`(`override`·`agent`·`none`), `external_isolation.mode == "lock"`이면 `lock_key`(`bbtg.wiremock.host:<host>:<port>`).
+- **`trigger.kind`**: Quartz `quartz.jdbc`·`quartz.ram`, Executor `executor.{externalized,hardcoded}`·`timer.{externalized,hardcoded}`·`task_scheduler.{externalized,hardcoded}`·`configurer.externalized`·`configurer.hardcoded`(미지원 행 식별용, `trigger_unavailable:`).
+- **준비 신호**(spec §7.1): 우선순위 ① `log_marker`(`.bbtg/forms-readiness.json`) ② `agent_marker` ③ `listen_port` ④ `db_write`(Quartz JDBC의 `QRTZ_TRIGGERS` 행) ⑤ `log_literal`(시작 호출 뒤 `main`의 로그 리터럴). 하나도 없으면 `generation: unsupported` + `readiness_unknown:` — `--readiness-marker`로 지정하고 다시 분석한다.
+- **`.bbtg/forms-readiness.json`**: `{"version": 1, "entries": {"<선택자>": {"marker", "timeout_s", "fire_lead_s"}}}`. `--readiness-*`·`--fire-lead`가 항목을 병합하고 같은 디렉터리 임시 파일 → `os.replace`로 쓴다. 잘못된 JSON·알 수 없는 키·범위 밖 값·이번 분석의 진입점이 아닌 선택자는 exit 2로 거부하고 파일을 원래대로 되돌린다(옵션이 없어도 손상된 파일은 거부한다).
+  - 이 설정은 **`--no-save`여도 저장된다**(batch-map 산출물만 쓰지 않는다). 저장하지 않으려면 옵션을 빼고 실행한다.
+  - **한 프로젝트에서 inspect-batch를 동시에 둘 이상 실행하는 것은 지원하지 않는다** — 설정 파일의 확정·되돌리기가 서로 덮어쓸 수 있다. 실패로 되돌린 뒤 `.bbtg/`가 빈 디렉터리로 남을 수 있다(무해).
+- **미지원 사유**(닫힌 집합, 새 접두 없음): `trigger_unavailable:`(람다·익명 클래스 안 등록, 줄 정보 없는 빌드 `-g:none`, 타이밍 식이 정적이 아님, 하드코딩 `SchedulingConfigurer`, agent 설정 허용 문자 밖 — 생성자 안 등록 사이트는 메서드 이름이 `<init>`이라 agent 대상이면 이 사유로 막힌다, 클러스터 Quartz, 기본이 아닌 테이블 접두, 스케줄러를 시작하는 `main` 없음), `quartz_sched_ambiguous:`, `readiness_unknown:`, `external_url_hardcoded:`(https·다른 포트·Boot F7의 하드코딩 URL), `jdbc_url_hardcoded:`·`config_source_dynamic:`(DataSource 컴포넌트를 테스트 스키마로 재정의할 수 없음), `runtime_unknown:`(시작 `main` 후보가 둘 이상), `form_unknown:`(Boot 없는 Spring 앱의 Executor), `coexisting_conflict:`.
+- **동거 작업 무력화 한계**(spec §9.1): F7 대상은 프로퍼티 경로로 뜨므로 하드코딩 `@Scheduled`(F6c)·하드코딩 `SchedulingConfigurer` 동거 작업은 무력화할 수 없다. F6a(Boot 루프) 대상의 동거 F7 작업도 무력화할 수 없다. 둘 다 효과가 겹치면 `coexisting_conflict:`, 안 겹치면 `cohabitants_uncontrolled`에 이름이 남는다.

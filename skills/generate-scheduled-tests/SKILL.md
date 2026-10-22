@@ -163,6 +163,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind scheduled \
 |---|---|
 | 테스트 클래스 | `@Scheduled`: `{Pascal}ScheduledBlackBoxTest`, Quartz: `{Pascal}QuartzBlackBoxTest` (`pascal_name` 사용) |
 | 테스트 클래스(F6a resident) | `{Pascal}ScheduledBlackBoxTest` (`pascal_name` 사용) |
+| 테스트 클래스(4b F3·F5·F7·F8) | `{Pascal}ScheduledBlackBoxTest` (`pascal_name` 그대로 — 스케줄러 이름·사이트 순번이 들어 있다. 아래 "4b" 절) |
 | setup SQL | `sql/{file_stem}-setup.sql` (teardown 불필요 — 스키마 `DROP` 이 대신한다. F6a resident도 같다) |
 | WireMock 스텁 | `wiremock/{file_stem}-{external}-{scenario}.json` (`"urlPathPattern": "/t/${TID}/…"`) |
 | 지원 클래스 | 위 10종 (프로젝트당 1회) |
@@ -446,4 +447,156 @@ class HeartbeatRunnerRunScheduledBlackBoxTest {
 | `resident effect not observed within <w>s (allowance <a>s): observed=<n>` | 시한 초과 |
 | `SUT exited before effect (exit <code>): <로그 50줄>` | 환경 |
 | `override not effective: …` | 환경 |
+## 4b: 비 Boot Quartz(F3·F5)·Timer·Executor(F7·F8)
+
+`inspect-batch --list`에서 `kind == "quartz_job"`이고 `runtime ∈ {spring, plain}`인 진입점(F3·F5), `kind == "executor_task"`인 진입점(F7 Boot, F8 plain)은 이 절을 따른다. 모두 상주형이며 테스트 모양은 F6a와 같다: "setup → `startResident` → 효과 관측(기준값 대비 증가분) → 정지 → 사후 단언". 다른 점은 트리거를 당기는 방법(재정의·nudge·agent)과 준비 판정이다.
+
+### 4b 사전 단계
+
+1. **Pre-Step**: 비 Boot 앱(F3·F5·F8)은 `mvn -q -DskipTests package` → `prepare-test-env --path . --resolve-classpath`로 `runtime.json`과 `scheduled` 서비스(샌드박스 `bbtg-sandbox`만)를 만든다. F7(Boot)은 2차 Pre-Step·`--build-override`·`--probe-startup`을 그대로 한다.
+2. **batch-map**: 선택자는 batch-map 정본 이름이다.
+   ```bash
+   python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --quartz "settleScheduler/settle.settleJob"         # F3·F5: <SCHED_NAME>/<group>.<name>
+   python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --executor "com.example.jx.Main#main@5"             # F7·F8: <RegistrarFQN>#<method>@<k>
+   ```
+   `generation: unsupported` 진입점은 만들지 않고 사유(`trigger_unavailable:`·`readiness_unknown:`·`quartz_sched_ambiguous:`·`external_url_hardcoded:`·`jdbc_url_hardcoded:`·`config_source_dynamic:`·`coexisting_conflict:` 등)를 보고한다.
+3. **준비 신호**(비 Boot만): batch-map `readiness.kind`가 없으면(`readiness_unknown:`) 앱이 준비됐을 때 찍는 로그 한 줄을 지정한다: `inspect-batch --path . --quartz "<선택자>" --readiness-marker "<선택자>=<리터럴>"`. 시한은 `--readiness-timeout <선택자>=<10~600>`(기본 120초). 재정의 크론(`${FIRE_CRON}`·`${FIRE_CRON_QUARTZ}`) 경로가 있으면 **`--fire-lead <선택자>=<초>`를 관측한 기동 시간(준비까지 걸린 시간)의 2배 이상**으로 잡는다(기본 30초, 5~300). 첫 실행에서 "SUT ready too close to fire time"이 나면 그 메시지의 ready·fire 시각 차이로 기동 시간을 재고 다시 잡는다. 설정은 `.bbtg/forms-readiness.json`에 저장된다.
+4. **agent**: batch-map `injection.mode == "agent"`이면 테스트 실행 전에 `run-scheduled-job --project-dir . --docker-compose docker/docker-compose.yml --build-agent`를 한 번 실행한다(소스가 같으면 다시 빌드하지 않는다). 테스트 코드는 agent를 알 필요가 없다 — 런처가 batch-map `agent`를 읽어 설정을 쓰고 붙이고 지운다.
+5. `plan-tests --entry-kind scheduled --batch-map <batch-map>` — **케이스 id가 곧 테스트 메서드 이름이다**(접미사를 붙이지 않는다. E2E-F11이 메서드 이름 집합 = 케이스 id 집합을 검사한다).
+
+| 형태·트리거 | 경로(`expected.trigger_path`) | 케이스 id |
+|---|---|---|
+| F3·F5 JDBC JobStore | `jdbc_nudge` — 준비(`QRTZ_TRIGGERS` 행) 뒤 런처가 nudge | `quartzNudge_<job>` |
+| F3·F5 RAM, 설정값 크론·시작 지연 | `property` — `${FIRE_CRON_QUARTZ}`·지연 0 재정의 | `quartzProperty_<job>` |
+| F3·F5 RAM, 하드코딩 크론·시작 시각 | `agent` — 원래 트리거를 멈추고 1회 발화 | `quartzAgent_<job>` |
+| F3·F5, 같은 테이블 접두를 쓰는 다른 `SCHED_NAME` 스케줄러가 있음 | 위 경로 중 첫 번째 | `sharedStoreIsolation_<job>` |
+| F3·F5, 입력 테이블 오류 표식 + 오류 기록 테이블 | 위 경로 중 첫 번째 | `jobFailure_<job>` |
+| F7·F8 설정값 지연·주기·크론 (`*.externalized`) | `property` | `executorProperty_<method>` |
+| F7·F8 하드코딩 (`*.hardcoded`) | `agent` — 첫 실행만 당김 | `executorAgent_<method>` |
+| F7·F8 주기 키가 ms 재정의 가능하고 기본 주기 > 관측 창 | `property` | `periodShrink_<method>` |
+| F7·F8 시도 기록(INSERT)·오류 표식(읽기) 테이블 쌍, Executor | 대상 경로 | `failureStops_<method>` + `failureControl_<method>` |
+| F8 위와 같은데 같은 Timer에 형제 작업이 있음 | 대상 경로 | `timerSiblingStopsOnFailure_<method>` + `timerSiblingControl_<method>` |
+
+### 4b 생성 규칙 (F6a R1~R9에 더한다)
+
+- **Q1 이름**: 테스트 클래스 `<pascal_name>ScheduledBlackBoxTest`, SQL `sql/<file_stem>-setup.sql`, `startResident`의 두 번째 인자 `"<file_stem>"`. 셋 다 batch-map 값을 그대로 쓴다(선택자에서 다시 만들지 않는다 — 같은 JobKey를 가진 두 스케줄러, 한 메서드의 여러 등록 사이트가 서로 다른 이름을 가진다).
+- **Q2 기동**: `try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "<file_stem>", schema, TARGET, extraArgs))`. `extraArgs`는 plan-tests 케이스의 `expected.override_args`를 순서 그대로 쓴다(batch-map `trigger.overrides`와 겹치는 같은 값은 런처가 하나로 합친다). 비 Boot는 `overrides[]`에 있는 키만 `--<key>=<value>`로 줄 수 있고(없으면 `IllegalArgumentException("unknown override key …")`), DB 키(`role` `db_url`·`db_user`·`db_password`)는 주지 않는다 — 런처가 테스트 스키마 URL과 `runtime.json` `container_db`로 넣고, base URL 키(`role` `base_url`)도 `url_prefix` 격리면 런처가 `http://wiremock:8080/t/<tid>`로 넣는다. `--spring.datasource.url=`은 어느 형태에서도 넣지 않는다.
+- **Q3 Boot 상주형 외부 URL(R-F3a)**: F7(Boot)은 SUT가 샌드박스 밖이다. 대상 `effects.url_properties`와 `cohabitants[]` 중 `controllable == false` 항목의 `effects.url_properties` 키마다 `"--<key>=http://wiremock:8080/t/" + tid`를 `extraArgs`에 넣는다. 빠뜨리면 check-test-code `[R-F3]` 위반이다.
+- **Q4 lock 진입점(R-F3b)**: batch-map `external_isolation.mode == "lock"`(하드코딩 `http://<host>:8080` 이 WireMock 별칭으로 가는 경우)이면 클래스에 `@ResourceLock(value = "<batch-map lock_key>", mode = ResourceAccessMode.READ_WRITE)`(값 형식 `bbtg.wiremock.host:<host>:<port>`)를 `batch:global` READ와 함께 단다. 같은 호스트를 쓰는 모든 테스트가 같은 키로 직렬화된다. 스텁 등록·삭제는 테스트 안(lock 안)에서 하고, 요청 수는 `WireMockStubs.count("<method>", "<path>")`의 테스트 시작 시 기준값 대비 증가분으로 단언한다(경로에 `/t/<tid>` 접두가 없다).
+- **Q5 증가분 단언**: `long seen = sut.awaitEffect(TARGET, <min_effects>, Duration.ofSeconds(<window_s>));` 뒤 `assertTrue(seen - sut.baseline() >= <min_effects>, "…")`. 절대 개수를 단언하지 않는다(F6a R4와 같음). `TARGET`은 batch-map `observe.target` 그대로다.
+- **Q6 재정의 실효(`property` 경로)**: `awaitEffect` 뒤 `sut.assertFiredWithin(from, to)`를 부른다. 크론 재정의는 `from = sut.fireAt().toEpochMilli() - 1_000`, `to = sut.fireAt().toEpochMilli() + 30_000`. 지연·주기 재정의는 `from = sut.startedAt().toEpochMilli() + <재정의 지연 ms>`, `to = sut.readyAt().toEpochMilli() + <재정의 지연 ms> + <재정의 주기 ms / 2>`(값은 `override_args`의 리터럴). 어긋나면 "override not effective"로 실패한다. `agent`·`jdbc_nudge` 경로는 런처가 agent `applied` 신호·nudge 행 수로 실효를 확인하므로 부르지 않는다.
+- **Q7 agent 경로**: 테스트 소스에 agent 경로·설정 이름(`bbtg-agent`, `bbtg-agent-cfg`)을 쓰지 않는다(`[R-F4]`). 테스트가 agent에 줄 수 있는 것은 런처 전용 토큰 두 개뿐이며, plan-tests `override_args`에 있을 때만 그대로 옮긴다: `--bbtg.agent.period-ms=<ms>`(fire 사이트의 주기를 줄임 — 실패·대조군), `--bbtg.agent.fire=<agent.sites[].id>`(동거 suppress 사이트를 fire로 바꿈 — Timer 형제).
+- **Q8 nudge 경로**: 런처가 준비 확인 뒤 대상 트리거를 직접 당긴다(원래 크론이 창 안이면 당기지 않고 기다린다). 테스트는 `awaitEffect` 뒤 `QuartzMeta.firedTriggers(schema.db(), "<quartz.table_prefix>", "<quartz.sched_name>")`의 모든 원소가 대상 트리거 이름(`quartz.trigger_key`의 `.` 뒤)인지 단언한다(같은 스케줄러의 다른 트리거가 발화하지 않았음). `@Tag("nudge")`·`@Tag("diagnostic")`은 달지 않는다 — 비 Boot nudge는 기본 경로다.
+- **Q9 동거 작업 사후 단언**: 케이스 `expected.coexisting_effect_zero`의 작업마다(batch-map `cohabitants[]`의 그 이름 항목 `effects.tables`) `startResident` 블록을 닫은 뒤 `assertEquals(<setup 행 수>, schema.db().count("SELECT COUNT(*) FROM <table>"), "<name> 무력화")`를 둔다. 메시지에 `무력화`를 넣는다. `expected.uncontrolled`(무력화 불가, 효과가 겹치지 않음) 작업은 단언하지 않는다.
+- **Q10 공유 JobStore 음성(`sharedStoreIsolation_`)**: Q5 뒤 `expected.peer_effect_zero` 테이블마다 Q9와 같은 모양으로 효과 0을 단언하고(메시지 `"<peer> 스케줄러 Job 무력화"`), `expected.peer_schedulers`의 각 이름에 대해 `QuartzMeta.firedTriggers(schema.db(), "<prefix>", "<peer>").isEmpty()`를 단언한다.
+- **Q11 Job 실패(`jobFailure_`)**: setup이 `expected.input_table`에 오류 표식 행을 넣는다(표식 컬럼은 DDL을 보고 정한다). 대상 테이블은 바뀌지 않으므로 `awaitEffect(TARGET, …)`를 쓰지 않는다. `expected.error_table`의 행이 생길 때까지 500ms 간격으로 `schema.db().count(…)`를 보며 `<window_s>`초 리터럴 안에서 기다린 뒤, 오류 기록 `expected.error_rows`건, `expected.target_unchanged` 행 수가 setup 그대로(롤백), `expected.external_calls`의 각 호출 0건(`WireMockStubs.count`)을 단언한다.
+- **Q12 실패·대조군(536b·c)**: 같은 구성(`override_args` 동일)에서 표식 유무만 다르다.
+  - `failureStops_`: 표식 행 setup → `awaitEffect(TARGET, 1, …)`로 첫 시도를 본 뒤 그 시점 시도 행 수를 저장하고 `Thread.sleep(<quiet_s × 1000> 리터럴)` 뒤 행 수가 같음을 단언한다(`"추가 시도 0"`).
+  - `failureControl_`: 표식 없음 → `awaitEffect(TARGET, 2, …)` + `seen - sut.baseline() >= 2`.
+  - `timerSiblingStopsOnFailure_`: 표식 행 setup → 대상 첫 시도를 본 뒤 형제 효과 테이블(`expected.sibling_effect`) 행 수를 저장하고 `<quiet_s>`초 뒤 같음을 단언한다(`"형제 효과 증가 0"` — 같은 Timer 스레드가 예외로 죽음).
+  - `timerSiblingControl_`: 표식 없음 → 기동 전 형제 테이블 행 수를 기준으로, `<window_s>`초 리터럴 안에서 500ms 간격으로 보며 증가분 ≥ 2를 단언한다.
+  실패 쪽 테스트는 green이 정상이다(실패 동작을 관측). 대조군이 같은 구성에서 증가를 보이므로 실패 쪽의 "증가 0"이 공허하지 않다.
+- **Q13 기본 스키마 불변**: F6a R5와 같이 기동 전후 `Db.count(…)`(기본 스키마) 행 수가 같음을 단언하고 메시지에 `override not effective`를 넣는다.
+
+### 4b 테스트 코드 패턴 (발췌)
+
+```java
+@Tag("blackbox")
+@Execution(ExecutionMode.CONCURRENT)
+@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)
+class SettleSettleJobSettleSchedulerScheduledBlackBoxTest {
+    private static final String ENTRY = "settle-settle-job-settle-scheduler";                    // batch-map file_stem
+    private static final ScheduledLauncher.Effect TARGET = ScheduledLauncher.Effect.dbWrite("settle_result", null);
+
+    @Test
+    void quartzProperty_settleJob() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        long baseSchemaBefore = Db.count("SELECT COUNT(*) FROM settle_result");
+        try (TestSchema schema = TestSchema.create(tid)) {
+            schema.db().executeFile("sql/settle-settle-job-settle-scheduler-setup.sql", Map.of("TID", tid));
+            try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET,
+                    List.of("--quartz.settle.cron=${FIRE_CRON_QUARTZ}"))) {                           // = expected.override_args
+                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));
+                assertTrue(seen - sut.baseline() >= 1, "settle_result 증가분");
+                sut.assertFiredWithin(sut.fireAt().toEpochMilli() - 1_000, sut.fireAt().toEpochMilli() + 30_000);
+            }
+            assertEquals(0, schema.db().count("SELECT COUNT(*) FROM archive_log"), "archiveSched/archive.archiveJob 무력화");
+            assertEquals(0, schema.db().count("SELECT COUNT(*) FROM purge_log"), "purgeScheduler/purge.purgeJob 무력화");
+            // expected.coexisting_effect_zero 의 나머지 항목(schedA·schedB)도 같은 모양
+        }
+        assertEquals(baseSchemaBefore, Db.count("SELECT COUNT(*) FROM settle_result"), "override not effective: 기본 스키마 행 수 변화");
+    }
+}
+```
+
+```java
+@Tag("blackbox")
+@Execution(ExecutionMode.CONCURRENT)
+@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)
+@ResourceLock(value = "bbtg.wiremock.host:legacy-partner:8080", mode = ResourceAccessMode.READ_WRITE)   // batch-map lock_key
+class MainMain4ScheduledBlackBoxTest {
+    private static final ScheduledLauncher.Effect TARGET = ScheduledLauncher.Effect.wiremock("POST", "/cleanup");
+
+    @Test
+    void executorAgent_main() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try (TestSchema schema = TestSchema.create(tid)) {
+            String stub = WireMockStubs.register("{\"request\":{\"method\":\"POST\",\"urlPath\":\"/cleanup\"},\"response\":{\"status\":200}}");
+            try {
+                int before = WireMockStubs.count("POST", "/cleanup");
+                try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "main-main-4", schema, TARGET, List.of())) {
+                    long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));
+                    assertTrue(seen - sut.baseline() >= 1, "cleanup 호출 증가분");
+                }
+                assertTrue(WireMockStubs.count("POST", "/cleanup") - before >= 1, "WireMock 별칭으로 간 요청");
+            } finally {
+                WireMockStubs.remove(stub);
+            }
+        }
+    }
+}
+```
+
+```java
+    private static final List<String> ARGS = List.of("--tick.initial.ms=2147483647", "--SYNC_INITIAL_MS=2147483647",
+            "--export.initial.ms=2147483647", "--bbtg.agent.period-ms=2000");                       // = expected.override_args (두 케이스 동일)
+
+    @Test
+    void failureStops_runFailTask() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try (TestSchema schema = TestSchema.create(tid)) {
+            schema.db().executeFile("sql/main-main-5-setup.sql", Map.of("TID", tid));                 // fail_marker 표식 행 포함
+            try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "main-main-5", schema, TARGET, ARGS)) {
+                sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));
+                long attempts = schema.db().count("SELECT COUNT(*) FROM fail_attempt");
+                Thread.sleep(6_000);                                                                 // expected.quiet_s = 3 × 2초
+                assertEquals(attempts, schema.db().count("SELECT COUNT(*) FROM fail_attempt"), "추가 시도 0 (예외로 이후 실행 중단)");
+            }
+        }
+    }
+
+    @Test
+    void failureControl_runFailTask() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try (TestSchema schema = TestSchema.create(tid)) {                                          // 표식 행 없음
+            try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "main-main-5", schema, TARGET, ARGS)) {
+                long seen = sut.awaitEffect(TARGET, 2, Duration.ofSeconds(30));
+                assertTrue(seen - sut.baseline() >= 2, "대조군: 표식 없으면 계속 실행");
+            }
+        }
+    }
+```
+
+### 4b 실패 분류
+
+| 메시지 | 분류 |
+|---|---|
+| `SUT startup failed (exit <code>): …`(비 Boot) · `SUT exited before effect (exit <code>): …`(Boot F7) | 환경 — 마지막 로그 50줄 (`BBTG_AGENT error=` 줄이 있으면 agent 설치 실패) |
+| `SUT readiness timeout after <t>s (<kind>): …` | 시한 초과 — 첨부 스레드 덤프, `--readiness-marker`·`--readiness-timeout` 확인 |
+| `agent target not registered within <t>s …` · `quartz nudge updated <n> rows …` · `SUT ready too close to fire time …` | 환경(주입 실효) — 사이트 줄·`SCHED_NAME`·`--fire-lead` |
+| `override not effective: first effect at …` | 환경 |
+| `resident effect not observed within …` | 시한 초과 |
+| 로그의 Job·작업 예외 + 업무 단언 실패 | SUT 결함 (실패 시나리오 테스트가 아닌데 업무 단언이 깨졌을 때) |
+
+JVM이 agent 부착 때 찍는 CDS 공유 경고 한 줄은 무해하며 진단 대상이 아니다.
 <!-- forms:end -->

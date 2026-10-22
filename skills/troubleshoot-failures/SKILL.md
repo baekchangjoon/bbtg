@@ -9,7 +9,7 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 
 ## 진단 규칙 (26개 카테고리)
 
-로그 정규식 규칙 19개와 소스 구성 검사 1개(`PARALLEL_NOT_ENABLED`)로 구성됩니다. 소스 구성 검사는 로그에 흔적이 남지 않는 무음 실패 유형이라 `--java-file` 로 전달된 테스트 소스와 `junit-platform.properties` 를 직접 읽어 판정합니다.
+로그 정규식 규칙 25개(1~3b 15개 + 4a 형태 4개 + 4b 형태 6개)와 소스 구성 검사 1개(`PARALLEL_NOT_ENABLED`)로 구성됩니다. 소스 구성 검사는 로그에 흔적이 남지 않는 무음 실패 유형이라 `--java-file` 로 전달된 테스트 소스와 `junit-platform.properties` 를 직접 읽어 판정합니다.
 
 | 카테고리 | 매칭 패턴 | 진단 방향 |
 |---------|----------|----------|
@@ -42,7 +42,7 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 
 ### 4a 형태별 실패 분류 (spec §10.4, REQ-553)
 
-`bucket` 키는 4a 형태 규칙(위 표의 4개)만 결과에 붙습니다. 나머지 규칙의 결과 모양은 그대로입니다.
+`bucket` 키(`SUT 결함`·`환경`·`시한 초과`)는 형태 규칙 10개(위 표의 4a 4개 `RESIDENT_EFFECT_NOT_OBSERVED`·`SUT_EXITED_BEFORE_EFFECT`·`OVERRIDE_NOT_EFFECTIVE`·`F2_LAUNCH_ENVIRONMENT`, 4b 6개 `SUT_STARTUP_FAILED`·`SUT_READINESS_TIMEOUT`·`SUT_READY_TOO_CLOSE`·`AGENT_TARGET_NOT_REGISTERED`·`QUARTZ_NUDGE_UPDATED`·`BBTG_AGENT_ERROR`)의 결과에만 붙고, 결과 JSON 의 `diagnostic_buckets`(category → bucket)에 모입니다. 나머지 규칙의 결과 모양은 그대로입니다.
 
 | 상황 | 분류 |
 |---|---|
@@ -55,6 +55,19 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 | F6a `override not effective` | 환경 |
 
 exit 1 의 상관 행 유무는 로그만으로는 알 수 없어 정규식 규칙이 아니라 이 표로 판정합니다.
+
+### 4b 형태별 실패 분류 (spec §11.3, REQ-553)
+
+| 상황 | 분류 | 규칙 |
+|---|---|---|
+| `SUT startup failed (exit …)`(비 Boot) · `SUT exited before effect`(Boot F7) | 환경 — 마지막 로그 50줄 | `SUT_STARTUP_FAILED` · `SUT_EXITED_BEFORE_EFFECT` |
+| `SUT readiness timeout …` | 시한 초과 — 스레드 덤프 첨부 | `SUT_READINESS_TIMEOUT` |
+| `agent target not registered …` · `quartz nudge updated N rows …` · `SUT ready too close to fire time` | 환경(주입 실효) | `AGENT_TARGET_NOT_REGISTERED` · `QUARTZ_NUDGE_UPDATED` · `SUT_READY_TOO_CLOSE` |
+| `BBTG_AGENT error=` | 환경 | `BBTG_AGENT_ERROR` |
+| `override not effective: first effect at …` | 환경 | `OVERRIDE_NOT_EFFECTIVE` |
+| 로그의 Quartz `JobExecutionException`·Executor/Timer 작업 예외 + 업무 단언 실패 | SUT 결함 | (규칙 없음 — 에이전트가 이 표로 판정) |
+
+마지막 행은 정규식 규칙으로 만들지 않습니다. 작업 예외 로그는 실패 시나리오 테스트(`jobFailure_`·`failureStops_`·`timerSiblingStopsOnFailure_`, green이 정상)에서도 나오므로 로그만으로는 결함인지 알 수 없습니다. **에이전트가** 실패한 테스트가 실패 시나리오가 아니고 업무 단언(`assertEquals`·`assertTrue` 의 효과 행·외부 호출 수)이 깨졌는지 확인한 뒤 이 표에 따라 `SUT 결함`으로 분류합니다. agent 부착 시 JVM 이 찍는 CDS 공유 경고 줄(`Sharing is only supported for boot loader classes …`)은 매칭 전에 걸러지므로 진단에 나타나지 않습니다.
 
 ## 사용법
 

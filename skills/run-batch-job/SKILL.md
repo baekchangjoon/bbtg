@@ -121,6 +121,8 @@ Docker 없이 실행됩니다 (가짜 `docker` 스크립트 사용). JDK 17 미�
 
 Maven·MySQL/MariaDB 범위, batch-map `probe.verified == true`와 `forms-probe.json`의 `entries[<이름>].verified == true`(둘 다), `forms-probe.json`의 `jar_sha256`(jar 내용 다이제스트, 타임스탬프 무관)와 현재 jar 일치(패키징 뒤 `compose build` 전에 한 번 더), 프로브 때의 `classpath_strategy`와 현재 일치, `batch` 서비스가 internal `bbtg-sandbox`에만 붙어 있음(`docker compose --profile batch config`와 렌더된 YAML 양쪽). 어느 하나라도 어긋나면(`override_unverified:` 포함) exit 3으로 거부한다.
 
+**패키징 프로파일을 바꾸면 프로브가 stale이 된다**: 예를 들어 `mvn -Pshaded package`로 만든 jar로 `--probe-forms`를 실행한 뒤 테스트 실행이 기본 `mvn -q -DskipTests package`로 다시 패키징하면, jar 내용 다이제스트(`jar_sha256`)와 `classpath_strategy`(예: 실행 jar ↔ `copy_dependencies`)가 프로브 때와 달라져 사전 검사가 exit 3으로 거부한다. 프로브와 같은 프로파일로 다시 패키징하고 `--skip-package`로 실행하거나, 테스트에 쓸 패키징으로 `prepare-test-env --resolve-classpath` → `--probe-forms`를 다시 실행한다.
+
 선택한 테스트 클래스(`--test-classes`, 패턴 포함. 비면 `src/test/java`의 파일)가 `generation: unsupported`인 batch-map의 테스트(`<Name>BatchBlackBoxTest`)이면 그 사유와 함께 exit 3이다(override 없이 원래 설정으로 돌지 않게).
 
 `--launch`도 비 Boot 프로젝트면 같은 사전 검사를 거친다(실패 시 exit 3, 배치 실행 없음). 통과하면 테스트 경로와 같은 주입(`JAVA_TOOL_OPTIONS` env, overlay `docker/bbtg-overlay/T<RUN_ID>LNCH0001/` 마운트 — 끝나면 지움)으로 1회 실행한다. Boot 프로젝트의 `--launch`는 그대로다.

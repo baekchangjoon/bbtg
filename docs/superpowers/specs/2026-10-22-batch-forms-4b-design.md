@@ -240,7 +240,7 @@ JDK 17(Corretto 17.0.18) + ByteBuddy 1.14.19 + JaCoCo 0.8.15 동시 부착으로
   - (F7만) 주입된 `TaskScheduler`/`ThreadPoolTaskScheduler` 필드의 `schedule(r, Trigger)`(`new CronTrigger(<expr>)`·`new PeriodicTrigger(…)`), `scheduleAtFixedRate(r, Duration)`·`scheduleWithFixedDelay(r, Duration)`.
   - (F7만) `SchedulingConfigurer.configureTasks`의 `registrar.addCronTask`·`addFixedRateTask`·`addFixedDelayTask`·`addTriggerTask` — 트리거가 설정값일 때만 지원(§1.5).
 - **사이트 줄**: §4.3 정의(등록 메서드 이름 토큰의 줄).
-- **등록 위치 조건**: F7은 Spring 빈의 `@PostConstruct`·생성자·`ApplicationRunner`/`CommandLineRunner`·Ready 리스너·`@Bean` 메서드, F8은 `main` 또는 `main`이 직접 부르는 메서드(1단계). 그 밖의 위치(요청 처리 중 등록 등)는 진입점을 만들지 않는다. 람다·익명 클래스 본문 안 등록은 `trigger_unavailable:`.
+- **등록 위치 조건**: F7은 Spring 빈의 `@PostConstruct`·생성자·`ApplicationRunner`/`CommandLineRunner`·Ready 리스너·`@Bean` 메서드, F8은 `main` 또는 `main`이 직접 부르는 메서드(1단계). 그 밖의 위치(요청 처리 중 등록 등)는 진입점을 만들지 않는다. 람다·익명 클래스 본문 안 등록은 `trigger_unavailable:`. 생성자 안 등록 사이트의 `method`는 `<init>`이며 agent 설정 허용 문자(§4.3) 밖이라, agent가 필요한 생성자 사이트(하드코딩 대상·agent 무력화 동거)는 `trigger_unavailable:`("agent config charset")로 미지원이다(Task 9 구현 판정 — 재정의 경로의 생성자 사이트는 영향 없음).
 - **진입점 식별**: 사이트마다 하나. `kind = "executor_task"`, `site.ordinal = k`(그 메서드 안 등록 호출의 1부터 시작하는 순번). 정본 식별자와 파생 이름:
   - `name = <RegistrarFQN>#<method>@<k>`(선택자: `--executor "<RegistrarFQN>#<method>@<k>"`)
   - `file_stem = scheduled_file_stem(class, method) + "-" + k`(그 메서드에 사이트가 하나면 접미사 없음)
@@ -249,7 +249,7 @@ JDK 17(Corretto 17.0.18) + ByteBuddy 1.14.19 + JaCoCo 0.8.15 동시 부착으로
 - `task = {api, site: {class, method, line, ordinal}, runnable: {class, method}|null, initial_delay, period|cron, unit}`. `initial_delay`·`period`는 `{"literal_ms": n}` 또는 `{"source": {...}, "key": k, "default_ms": n|null}`. `TimeUnit` 리터럴로 ms 환산한다(알 수 없으면 `trigger_unavailable:`).
 - **설정 출처 역추적**(REQ-514d, 515b): 인자가 지역 변수·필드면 같은 메서드·클래스 안의 대입식을 따라간다(1단계). 인식하는 식: `@Value("${k:def}")` 필드·파라미터, `Environment.getProperty("k"[, def])` → Boot `cli_arg`(F7). `System.getProperty("k"[, def])`, `Long.getLong("k"[, def])`, `Integer.getInteger("k"[, def])` → `jvm_sysprop`. `System.getenv("K")`(+ `Optional.ofNullable(…).orElse(def)`·삼항 기본값) → `env`. `<props>.getProperty("k"[, def])`(`props`가 classpath 파일에서 로드됨) → `overlay_file`(F8). `Long.parseLong(…)`·`Integer.parseInt(…)`·`Duration.parse(…)`·`Duration.ofMillis(…)` 감싸기는 벗긴다. 그 밖의 식은 리터럴도 출처도 아니므로 `trigger_unavailable:`("timing expression not static").
 - **효과**(REQ-514e): `runnable` 본문 — 람다 블록, 메서드 참조 대상, `new X()`의 `X.run`(TimerTask 포함) — 의 1단계 호출까지 4a `_effects`·`_url_props`·`_target`으로 `effects`·`observe.target`을 정한다. 외부 URL 출처도 위 역추적을 쓴다.
-- **트리거 종류**: `trigger.kind ∈ {executor.externalized, executor.hardcoded, timer.externalized, timer.hardcoded, task_scheduler.externalized, task_scheduler.hardcoded, configurer.externalized}`. `externalized` = 대상을 W_R 안에 실행하는 데 필요한 값(첫 지연, 그리고 크론)이 모두 재정의 가능.
+- **트리거 종류**: `trigger.kind ∈ {executor.externalized, executor.hardcoded, timer.externalized, timer.hardcoded, task_scheduler.externalized, task_scheduler.hardcoded, configurer.externalized, configurer.hardcoded}`. `externalized` = 대상을 W_R 안에 실행하는 데 필요한 값(첫 지연, 그리고 크론)이 모두 재정의 가능. `configurer.hardcoded`는 미지원 행 식별용이다(Task 9 구현 판정): 등록기 작업은 앱 프레임 없이 STPE에 등록되므로 agent 사이트로 잡을 수 없어 항상 `trigger_unavailable:`이고, agent 계획은 이 대상을 fire하지 않는다.
 
 ### 5.4 레지스트리·kind
 
@@ -414,7 +414,7 @@ batch-map `readiness = {kind, value, source, timeout_s, fire_lead_s}`. 비 Boot 
 |---|---|---|---|
 | boot | `@Scheduled`·Quartz(Boot) | 가능 | 2차 그대로(비활성 값·오버라이드 jar) |
 | boot | JDK Executor·Timer, `TaskScheduler` 직접 호출(F7) | 가능 | agent `suppress` |
-| boot | `SchedulingConfigurer` 하드코딩 | 가능 | 2차 `NoopTaskScheduler`가 `injection.supported`일 때만, 아니면 불가 |
+| boot | `SchedulingConfigurer` 하드코딩 | 조건부 | 2차 `NoopTaskScheduler`가 `injection.supported`일 때만(주입 경로 대상). 대상이 프로퍼티 경로로 뜨는 경우(F7 대상, F6a 대상)는 `NoopTaskScheduler`가 실리지 않고 등록에 앱 프레임이 없어 agent로도 잡을 수 없으므로 **불가**(Task 9 구현 판정, 아래 실행 경로 제약) |
 | spring·plain | 같은 스케줄러의 다른 Quartz Job | 가능 | 설정값 크론이면 `0 0 0 1 1 ? 2099` 재정의(우선), 아니면 agent `quartz_pause` |
 | spring·plain | 다른 스케줄러의 Quartz Job | 가능 | 위와 같음(agent 설정의 `quartz.sched`가 스케줄러마다 다르므로 스케줄러별 pause 목록을 둔다) |
 | spring·plain | Executor·Timer | 가능 | 지연이 설정값이면 큰 값 재정의, 아니면 agent `suppress` |
@@ -422,7 +422,7 @@ batch-map `readiness = {kind, value, source, timeout_s, fire_lead_s}`. 비 Boot 
 
 - 탐지는 4a `cohabitants[]` 형식(`{name, controllable, effects, blocked_by}`)에 `via`(`override`·`agent`·`none`)를 더한다. 무력화한 동거 작업은 테스트 끝에 효과 0을 사후 단언한다(4a R6과 같음).
 - 동거 작업 무력화에 agent가 필요하면 대상의 `injection.mode = "agent"`가 된다(§4.4). agent 설정의 `quartz.*`는 스케줄러별 키(`quartz.<n>.sched`·`.fire`·`.pause`)로 일반화한다.
-- **실행 경로 제약(구현 판정)**: 무력화는 대상이 실제로 기동되는 경로에서 효과가 있어야 한다. ① 4a F6a(Boot `resident_loop`) 대상은 agent 없이 2차 프로퍼티 경로로 뜨므로 그 동거 F7 작업은 무력화 불가다. ② F7 대상도 프로퍼티 경로(`scheduled` 서비스, 오버라이드 jar 없음)로 뜨므로 하드코딩 `@Scheduled`(F6c) 동거 작업은 무력화 불가다(`NoopTaskScheduler`가 실리지 않고, `@Scheduled` 등록에는 앱 프레임이 없어 agent 사이트로 잡을 수 없다). 둘 다 4a 원칙(겹치면 `coexisting_conflict:`, 안 겹치면 `cohabitants_uncontrolled`)을 따른다.
+- **실행 경로 제약(구현 판정)**: 무력화는 대상이 실제로 기동되는 경로에서 효과가 있어야 한다. ① 4a F6a(Boot `resident_loop`) 대상은 agent 없이 2차 프로퍼티 경로로 뜨므로 그 동거 F7 작업은 무력화 불가다. ② F7 대상도 프로퍼티 경로(`scheduled` 서비스, 오버라이드 jar 없음)로 뜨므로 하드코딩 `@Scheduled`(F6c) 동거 작업은 무력화 불가다(`NoopTaskScheduler`가 실리지 않고, `@Scheduled` 등록에는 앱 프레임이 없어 agent 사이트로 잡을 수 없다). 하드코딩 `SchedulingConfigurer` 동거 작업도 ②와 같은 이유로 프로퍼티 경로에서는 무력화 불가다. 모두 4a 원칙(겹치면 `coexisting_conflict:`, 안 겹치면 `cohabitants_uncontrolled`)을 따른다.
 - **pause 경쟁 가드**: start 뒤에 등록되는 동거 Quartz Job(§4.1)은 원래 크론의 다음 발화가 `readiness.timeout_s + observe.window_s` 안이면 무력화를 보장할 수 없으므로 `controllable = false`로 보고 4a 원칙(겹침 판정)을 적용한다.
 
 ### 9.2 혼합 fixture (E2E-F10)
@@ -441,7 +441,7 @@ batch-map `readiness = {kind, value, source, timeout_s, fire_lead_s}`. 비 Boot 
   - 값이 비었거나 모르는 role의 `jvm_sysprop`·`env`·`overlay_file` override 거부(4a E-16)
   - 선택한 테스트 클래스의 batch-map이 `generation: unsupported`면 거부(4a E-21과 같은 규칙, 대조는 batch-map `pascal_name` 기반 — §13 N3)
 - Boot 앱의 F7 진입점은 2차 사전 검사 그대로이며, `injection.mode == "agent"`면 agent 빌드 검사만 더한다.
-- sys props: `test.scheduled.agent-dir`(`<compose>/bbtg-agent`), `test.scheduled.agent-cfg-dir`(`<compose>/bbtg-agent-cfg`), `test.scheduled.overlay-dir`(`<compose>/bbtg-overlay`), `test.scheduled.runtime-json`, 표식 `test.scheduled.forms=required`(비 Boot일 때). 비밀 값은 env(`BBTG_SCHED_SECRET_VALUES`)로만.
+- sys props: `test.scheduled.agent-dir`(`<compose>/bbtg-agent`), `test.scheduled.agent-cfg-dir`(`<compose>/bbtg-agent-cfg`), `test.scheduled.overlay-dir`(`<compose>/bbtg-overlay`), `test.scheduled.runtime-json`, `test.scheduled.project-dir`(`<프로젝트>`, 기본 `.` — 런처가 overlay 원본 `src/main/resources/<file>`을 찾는 기준, Task 12 구현 판정), 표식 `test.scheduled.forms=required`(비 Boot일 때). 비밀 값은 env(`BBTG_SCHED_SECRET_VALUES`)로만.
 - **누수 검사**: 기존(라벨 컨테이너·스키마)에 `bbtg-agent-cfg/T<run>*.properties`와 `bbtg-overlay/T<run>*` 잔존을 더한다. 잔존은 exit 4.
 
 ## 11. 생성·검사·분류

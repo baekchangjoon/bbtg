@@ -32,6 +32,8 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
      --project-dir . --docker-compose docker/docker-compose.yml --build-override
    ```
 
+   batch-map 에 `injection.mode: agent` 가 있으면 같은 명령에 `--build-agent` 를 더합니다(아래 "`--build-agent`"). 비 Boot 앱(F3·F5·F8)은 1·2단계가 건너뛰어지고 `--build-agent` 만 의미가 있습니다.
+
 2. **기동 프로브** (오버라이드 jar 를 만든 뒤 1회)
 
    ```bash
@@ -61,6 +63,29 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 - 호스트 javac 는 17 이상이어야 합니다(`$JAVA_HOME/bin/javac` → PATH 순, `--javac` 로 지정 가능).
 - `BOOT-INF/lib` 에 `quartz-<버전>.jar` 가 없으면 `QuartzTriggerRunner` 는 복사·컴파일하지 않습니다(이전 빌드의 소스도 지웁니다).
 - jar 없음, JDK < 17, SUT 대상 Java < 17, 비-Boot 레이아웃, 컴파일 실패 → 종료 코드 3.
+
+## `--build-agent` (pre-step, 4b)
+
+batch-map 중 `injection.mode: agent`(하드코딩 지연·주기·크론의 Timer·Executor·`TaskScheduler`, 하드코딩 크론의 Quartz RAM, agent 로만 무력화되는 동거 작업)가 있으면
+테스트 실행 전에 한 번 실행합니다.
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
+  --project-dir . --docker-compose docker/docker-compose.yml --build-agent
+```
+
+- 소스 `skills/run-scheduled-job/agent/src/`(Java 17)를 `javac --release 17` 로 boot·main·impl 따로 컴파일해 `<compose 디렉터리>/bbtg-agent/` 에
+  `bbtg-agent.jar`(premain)·`bbtg-agent-boot.jar`·`bbtg-agent-impl.jar`·`lib/byte-buddy-1.14.19.jar`·`build.json` 을 씁니다. 파일 단위로 원자 교체하고
+  `build.json` 을 마지막에 바꾸며, 같은 디렉터리의 `.build.lock` 으로 동시 빌드를 막습니다.
+- ByteBuddy jar 는 `~/.m2/repository/net/bytebuddy/byte-buddy/1.14.19/` 에서 찾고, 없으면 `mvn -q dependency:copy`(네트워크 필요)로 받습니다.
+- 소스·ByteBuddy jar·빌드 형식의 다이제스트를 `build.json` 에 남기고, 같으면 다시 빌드하지 않습니다.
+- javac 17 미만(`--javac` 로 지정 가능), ByteBuddy jar 없음·다운로드 실패, 컴파일 실패 → 종료 코드 3.
+- 테스트 코드는 agent 를 다루지 않습니다. `ScheduledLauncher` 가 batch-map `agent` 를 테스트별 설정 `<compose 디렉터리>/bbtg-agent-cfg/<tid>.properties` 로 쓰고
+  `JAVA_TOOL_OPTIONS` 에 JaCoCo 뒤로 `-javaagent` 를 붙이며 `docker compose run -v` 로 jar 디렉터리와 설정 파일을 붙이고, 끝나면 설정을 지웁니다.
+- agent 는 실패하면 기동을 막습니다(fail closed): 설정을 못 읽거나 변환 설치가 실패하면 stderr 에 `BBTG_AGENT error=<사유>` 를 찍고 JVM 기동이 실패합니다.
+  JVM 이 찍는 CDS 공유 경고(`Sharing is only supported for boot loader classes …`) 한 줄은 무해합니다.
+- **테스트 전용 프로퍼티** `bbtg.agent.test.fail-transform=<클래스명>` 은 agent selftest 가 fail-closed 경로를 검증하려고 그 타입 변환을 일부러 실패시키는 스위치입니다.
+  생성 테스트·실행기는 쓰지 않으며, 실제 실행에 주면 SUT 가 기동하지 않습니다.
 
 ## `--probe-startup` (pre-step)
 
@@ -131,13 +156,14 @@ pre-step·인프라·커버리지·정리를 맡습니다. 1차 `run-batch-job` 
 | `--build-override` | pre-step: override.jar 빌드 (`--javac`, `--java-release` 로 조정). **Boot 앱 전용** — 비 Boot 앱이면 건너뛴다는 안내를 출력하고 종료 코드 0 |
 | `--probe-startup` | pre-step: 기동 프로브 (`--probe-shedlock-target FQN#method[=락이름]`, `--probe-timeout` 초, 기본 180). **Boot 앱 전용** — 비 Boot 앱이면 건너뛴다는 안내를 출력하고 종료 코드 0 |
 
-pre-step 인자는 함께 줄 수 있고 `--build-agent` → `--build-override` → `--probe-startup` 순서로 실행합니다. 비 Boot 앱은
-`runtime.json` 의 `runtime` 이 `spring`·`plain` 이거나 상주형 비 Boot batch-map(F3·F5·F8)이 있는 앱입니다.
 | `--max-await-seconds` | `-Dtest.scheduled.max-await-seconds` (런타임 가드 관측 창, 기본 600) |
 | `--extra-sys-prop KEY=VALUE` | 테스트 JVM 에 `-DKEY=VALUE` 추가 (반복 가능; 예: `test.scheduled.coexisting-crons=…`) |
 | `--isolation db-per-test\|lock` | 격리 모드. lock 은 이 인자로 지정하거나 prepare-test-env 가 `isolation.db_per_test.supported: false` 로 판정했을 때만 쓰며(사유 출력), 그 밖에는 db-per-test 입니다. db-per-test 인데 `--db-url` 이 없거나 MySQL/MariaDB URL 이 아니면 종료 코드 3. `lock` 이면 스키마 권한 확인·스키마 질의를 생략 |
 | `--test-env` | prepare-test-env 산출물 경로 (기본 `.bbtg/artifacts/test-env/*.json` 자동 탐색) |
 | `--dry-run` | 사전 검사 후 테스트 명령과 sys props 를 출력하고 종료 |
+
+pre-step 인자는 함께 줄 수 있고 `--build-agent` → `--build-override` → `--probe-startup` 순서로 실행합니다. 비 Boot 앱은
+`runtime.json` 의 `runtime` 이 `spring`·`plain` 이거나 상주형 비 Boot batch-map(F3·F5·F8)이 있는 앱입니다.
 
 ## 테스트 JVM 시스템 프로퍼티
 
@@ -161,7 +187,6 @@ pre-step 인자는 함께 줄 수 있고 `--build-agent` → `--build-override` 
 | `test.kafka.bootstrap` | compose 에 `kafka` 서비스가 있을 때만: `localhost:<컨테이너 19092 의 호스트 포트>` (기본 19092) |
 | `test.broker.url`, `test.rabbit.mgmt-url` | compose 에 `rabbitmq` 서비스가 있을 때만: `amqp://guest:guest@localhost:<5672 의 호스트 포트>`, `http://localhost:<15672 의 호스트 포트>` |
 | `test.scheduled.extra-args` | 브로커 서비스가 있을 때만: `--spring.kafka.listener.auto-startup=false,--spring.rabbitmq.listener.simple.auto-startup=false,--spring.rabbitmq.listener.direct.auto-startup=false`. `InvokeLauncher`·`ScheduledLauncher` 가 SUT 인자 끝(테스트의 extraArgs 앞)에 붙여, 스케줄 테스트 SUT 가 리스너 공유 SUT 의 경쟁 소비자가 되지 않게 합니다 |
-
 | `test.scheduled.agent-dir`, `test.scheduled.agent-cfg-dir`, `test.scheduled.overlay-dir` | 4b: `<compose 디렉터리>/bbtg-agent`, `/bbtg-agent-cfg`, `/bbtg-overlay` — `ScheduledLauncher` 가 테스트별 agent 설정·overlay 를 쓰고 `docker compose run -v` 로 붙입니다 |
 | `test.scheduled.runtime-json`, `test.scheduled.project-dir` | 4b: `<프로젝트>/.bbtg/artifacts/test-env/runtime.json`, `<프로젝트>` |
 | `test.scheduled.forms` | 4b 비 Boot 앱만: `required`. 이 표식이 있으면 테스트 JVM 에 env `BBTG_SCHED_SECRET_VALUES`(비밀 리터럴 JSON 배열, 없으면 `[]`)가 반드시 있어야 하며, 없으면 `ScheduledLauncher` 가 실패합니다(env 미상속 감지). 비밀 값은 argv 가 아니라 이 env 로만 넘깁니다 |
