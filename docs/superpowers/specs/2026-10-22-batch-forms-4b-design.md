@@ -213,7 +213,7 @@ JDK 17(Corretto 17.0.18) + ByteBuddy 1.14.19 + JaCoCo 0.8.15 동시 부착으로
   - `CronTriggerFactoryBean`: `setJobDetail(<빈 참조>)`, `setCronExpression(<리터럴|@Value 필드|파라미터>)`, `setName`·`setGroup`(기본: 빈 이름·`DEFAULT`). `SimpleTriggerFactoryBean`: `setStartDelay`·`setRepeatInterval`·`setRepeatCount`.
   - `SchedulerFactoryBean`: `setJobDetails(…)`·`setTriggers(…)`의 빈 참조, `setConfigLocation(new ClassPathResource("…"))`, `setQuartzProperties(…)`(`Properties` 리터럴 `setProperty` 또는 `PropertiesFactoryBean`의 classpath 파일), `setDataSource(…)`, `setSchedulerName(…)`, `setOverwriteExistingJobs`.
 - **XML**: `<bean class="org.springframework.scheduling.quartz.…FactoryBean">`의 `<property name=… value|ref>`로 같은 항목(`configLocation` 포함)을 읽는다. `${…}`는 4a `config_sources`로 해석한다. `configLocation`이 `file:`이면 `config_source_dynamic:`.
-- **설정 병합(`quartz_props.merge_spring`)**: Spring 구현 순서대로 `configLocation` 파일 < `quartzProperties` < `setDataSource`(있으면 job store를 Spring `LocalDataSourceJobStore`로) < `setSchedulerName`.
+- **설정 병합(`quartz_props.merge_spring`)**: Spring 구현 순서대로 `configLocation` 파일 < `quartzProperties` < `setSchedulerName`. `setDataSource`는 `org.quartz.jobStore.class`가 **없을 때만**(`putIfAbsent`) Spring `LocalDataSourceJobStore`를 넣는다 — 설정 파일에 `JobStoreTX`를 명시하면 그것이 이기고 `org.quartz.jobStore.dataSource` 이름이 없으면 기동이 실패한다(Task 3 리뷰 실측, Spring 6.1.14). 판정은 `setDataSource`가 있으면 JDBC다.
 - **job store**: 병합 결과가 `setDataSource` 있음 또는 `org.quartz.jobStore.class`가 `jdbcjobstore` 계열이면 `trigger.kind = "quartz.jdbc"`, 아니면 `"quartz.ram"`(REQ-511c). `org.quartz.jobStore.tablePrefix`가 `QRTZ_`가 아니면 `trigger_unavailable:`("non-default Quartz table prefix").
 - **`SCHED_NAME`**(REQ-511d): Spring `SchedulerFactoryBean`의 규칙 — `setSchedulerName` 값 → 병합 설정의 `org.quartz.scheduler.instanceName` → **빈 이름**(`@Bean` 메서드명, `@Bean(name=…)`, XML `id`). 값이 리터럴이 아니면 설정 키를 해석하고, 해석할 수 없으면 `quartz_sched_ambiguous:`("scheduler name not static: …"). 실행 시 준비 신호 ④(§7.1)가 세 값의 `QRTZ_TRIGGERS` 행을 기다리므로 정적 값이 틀리면 준비 시한 초과 + 실제 값 진단으로 드러난다.
 - `isClustered=true` → `trigger_unavailable:`("clustered Quartz not supported").
@@ -521,7 +521,7 @@ batch-map `readiness = {kind, value, source, timeout_s, fire_lead_s}`. 비 Boot 
 | 진입점(`name`) | 구성 | 기대 |
 |---|---|---|
 | `settleScheduler/settle.settleJob` | JavaConfig RAM, 크론 `@Value("${quartz.settle.cron}")`(`@PropertySource classpath:quartz-app.properties`), `settle_result` INSERT, 오류 표식 행이면 `JobExecutionException`(536a) | F3, `quartz.ram`, 재정의, `SCHED_NAME = settleScheduler`(빈 이름), readiness `log_literal` |
-| `archiveSched/archive.archiveJob` | XML, `configLocation=classpath:quartz-archive.properties`(JobStoreTX·`instanceName` 없음) + `dataSource` + `schedulerName=archiveSched`, 하드코딩 크론, `archive_log` INSERT | F3, `quartz.jdbc`, nudge, readiness `db_write` |
+| `archiveSched/archive.archiveJob` | XML, `configLocation=classpath:quartz-archive.properties`(job store 클래스·`instanceName` 없음 — `dataSource`로 JDBC) + `dataSource` + `schedulerName=archiveSched`, 하드코딩 크론, `archive_log` INSERT | F3, `quartz.jdbc`, nudge, readiness `db_write` |
 | `purgeScheduler/purge.purgeJob` | JavaConfig RAM, 하드코딩 크론 `0 0 3 * * ?`, `purge_log` INSERT | F3, agent `quartz_fire`, readiness `agent_marker` |
 | `schedA/report.dailyReport`, `schedB/report.dailyReport` | 두 JDBC 스케줄러가 같은 테이블, `SCHED_NAME` `schedA`·`schedB`, 같은 그룹·이름, 효과 `report_a`·`report_b` | 둘 다 지원(파일 이름이 겹치지 않음), A 테스트 뒤 B 효과 0(531c) |
 
