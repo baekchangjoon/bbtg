@@ -1837,9 +1837,6 @@ def _chk_mix_list(output, fixture):          # REQ-502b, 505a, 542b·c(동거 �
             errs.append("%s lifecycle: %s (want resident)" % (name, r.get("lifecycle")))
         if prefix and not any(x.startswith(prefix) for x in r.get("generation_reasons") or []):
             errs.append("%s reasons: %s" % (name, r.get("generation_reasons")))
-    for name in (_MIX_CLEANUP, _MIX_STATS):      # F7 동거 → agent suppress (spec §9.1)
-        if _l_dig(rows.get(name) or {}, "injection", "mode") != "agent":
-            errs.append("%s injection.mode: %s (want agent)" % (name, _l_dig(rows.get(name) or {}, "injection", "mode")))
     if (rows.get(_MIX_STATS) or {}).get("cohabitants_uncontrolled") != [_MIX_LOOP]:
         errs.append("StatsPoller list cohabitants_uncontrolled: %s" % (rows.get(_MIX_STATS) or {}).get("cohabitants_uncontrolled"))
     return errs
@@ -1855,8 +1852,27 @@ def _chk_mix_stats(output, fixture):         # REQ-542b·c(겹치지 않는 F7 �
     return e
 
 
+def _chk_mix_cleanup(output, fixture):       # REQ-542a, 533b(F6c 대상 + F7 동거 둘을 agent suppress 로 무력화; injection 은 항목 batch-map 에만 있다, spec §4.4)
+    d = _extract_json(output) or {}
+    e = []
+    if (d.get("runtime"), d.get("form"), d.get("kind")) != ("boot", "F6c", "scheduled_method"):
+        e.append("runtime/form/kind: %s %s %s" % (d.get("runtime"), d.get("form"), d.get("kind")))
+    if _l_dig(d, "injection", "mode") != "agent":
+        e.append("injection.mode: %s (want agent)" % _l_dig(d, "injection", "mode"))
+    sites = _l_dig(d, "agent", "sites") or []
+    suppressed = {s.get("class"): s for s in sites if s.get("action") == "suppress"}
+    for cls in (_MIX + "LedgerPoller", _MIX + "StatsPoller"):
+        site = suppressed.get(cls) or {}
+        if (site.get("method"), site.get("role")) != ("start", "cohabitant"):
+            e.append("%s suppress site: %s" % (cls, site))
+    if len(sites) != len(suppressed):
+        e.append("unexpected non-suppress sites: %s" % [s for s in sites if s.get("action") != "suppress"])
+    return e
+
+
 MIX_PRE_CASES = [
     {"id": "inspect-batch(mix-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"), "check": _chk_mix_list},
+    {"id": "inspect-batch(mix-cleanup)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--scheduled", _MIX_CLEANUP, "--no-save"), "check": _chk_mix_cleanup},
     {"id": "inspect-batch(mix-stats)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--executor", _MIX_STATS, "--no-save"), "check": _chk_mix_stats},
 ]
 FIXTURES["forms-mixed"] = {
