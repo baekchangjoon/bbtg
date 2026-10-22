@@ -1433,6 +1433,8 @@ def _chk_q_entry(output, runtime, form, main, sched, tkind, mode, readiness, ste
     for key in db_keys:
         if vias.get(key) != via:
             e.append("override %s via=%s (want %s)" % (key, vias.get(key), via))
+    if not any("cron" in k for k in db_keys) and [k for k in vias if "cron" in (k or "")]:
+        e.append("hardcoded entry must have no cron override: %s" % sorted(vias))
     return e, d
 
 
@@ -1441,6 +1443,10 @@ def _chk_sqp_settle(output, fixture):        # REQ-501b, 502b, 504d2, 505a, 520b
                         "settle-settle-job-settle-scheduler", "settle_result", _SQ_DB_KEYS + ("quartz.settle.cron",), "jvm_sysprop")
     if "quartz app context started" not in json.dumps(d.get("readiness") or {}):
         e.append("readiness literal missing: %s" % d.get("readiness"))
+    if _vias(d).get("partner.base-url") != "jvm_sysprop":
+        e.append("partner.base-url via=%s" % _vias(d).get("partner.base-url"))
+    if _l_dig(d, "effects", "url_properties") != ["partner.base-url"] or _l_dig(d, "external_isolation", "mode") != "url_prefix":
+        e.append("effects/external: %s %s" % (d.get("effects"), d.get("external_isolation")))
     return e
 
 
@@ -1471,9 +1477,12 @@ def _chk_sqp_sched(sched, stem, table):      # REQ-511d(같은 JobKey 두 스케
 
 def _chk_jq_heartbeat(output, fixture):      # REQ-512a(start() 먼저), 504d2, 520b(agent_marker)
     e, d = _chk_q_entry(output, "plain", "F5", _JQ_MAIN, "QuartzScheduler", "quartz.ram", "agent", "agent_marker",
-                        "ram-heartbeat-job-quartz-scheduler", "hb_log", (), "overlay_file")
+                        "ram-heartbeat-job-quartz-scheduler", "hb_log", _JQ_DB_KEYS, "overlay_file")
     if "0 0 4 * * ?" not in json.dumps(d.get("trigger") or {}):
         e.append("hardcoded cron missing in trigger: %s" % d.get("trigger"))
+    files = {(o.get("source") or {}).get("file") for o in d.get("overrides") or []}
+    if files != {"quartz-jdbc.properties"}:
+        e.append("override source files: %s" % files)
     return e
 
 
@@ -1486,22 +1495,38 @@ def _chk_jq_ledger(output, fixture):         # REQ-504d2, 512b, 521a(overlay_fil
     return e
 
 
-def _chk_q_env():      # REQ-526a, 540a, 526d
+def _service_block(compose, name):
+    """compose 텍스트에서 최상위 서비스 `  <name>:` 블록(다음 2칸 들여쓰기 키 전까지)을 잘라낸다."""
+    m = re.search(r"^  %s:\n((?:    .*\n|\n)*)" % re.escape(name), compose, re.M)
+    return m.group(1) if m else None
+
+
+def _chk_q_env(runtime):      # REQ-526a, 526d, 540a
     def check(output, fixture):
         d = _extract_json(output) or {}
         compose = (d.get("recipes") or {}).get("compose_scheduled_plain") or ""
         services = ((d.get("docker_compose") or {}).get("services") or {})
         ddl = ((d.get("isolation") or {}).get("db_per_test") or {}).get("ddl_files") or []
         e = []
-        if "scheduled:" not in compose and "scheduled" not in services:
-            e.append("no scheduled service: %s" % sorted(services))
+        block = _service_block(compose, "scheduled")
+        if block is None:
+            e.append("no `scheduled` service block in recipes.compose_scheduled_plain")
+        else:
+            if "    networks: [bbtg-sandbox]\n" not in block:
+                e.append("scheduled service networks must be exactly [bbtg-sandbox]: %r" % block[-200:])
+            if 'entrypoint: ["java", "-cp", "/bbtg-overlay:' not in block:
+                e.append("scheduled entrypoint is not java -cp /bbtg-overlay:...")
+        if "  bbtg-sandbox: { internal: true }" not in compose:
+            e.append("bbtg-sandbox must be internal: true")
+        if "scheduled" not in services:
+            e.append("docker_compose.services lacks scheduled: %s" % sorted(services))
         if "scheduled-inject" in compose or "scheduled-inject" in services:
             e.append("scheduled-inject must not exist for non-Boot")
-        for need in ('entrypoint: ["java", "-cp", "/bbtg-overlay:', "networks: [bbtg-sandbox]"):
-            if need not in compose:
-                e.append("compose missing %r" % need)
         if any(t in compose for t in ("BOOT-INF", "PropertiesLauncher", "-jar")):
             e.append("Boot loader literal in non-Boot compose")
+        rt = d.get("runtime") or {}
+        if rt.get("runtime") != runtime:
+            e.append("runtime.runtime: %s (want %s)" % (rt.get("runtime"), runtime))
         if "docker/init-db/03-quartz-mysql.sql" not in ddl:
             e.append("ddl_files lacks 03-quartz-mysql.sql: %s" % ddl)
         ddl_file = Path(fixture["_project_dir"]) / "docker/init-db/03-quartz-mysql.sql"
@@ -1521,7 +1546,7 @@ SQP_PRE_CASES = [
      "check": _chk_sqp_sched("schedA", "report-daily-report-sched-a", "report_a")},
     {"id": "inspect-batch(sqp-schedB)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_SCHED_B, "--no-save"),
      "check": _chk_sqp_sched("schedB", "report-daily-report-sched-b", "report_b")},
-    {"id": "prepare-test-env(sqp)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_q_env()},
+    {"id": "prepare-test-env(sqp)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_q_env("spring")},
 ]
 FIXTURES["spring-quartz-plain"] = {
     "build_system": "maven", "framework": "spring-framework + quartz (F3)", "orm": "jdbc", "src_root": "src/main/java",
@@ -1532,7 +1557,7 @@ JQ_PRE_CASES = [
      "check": lambda o, f: _chk_q_list(o, f, "plain", "F5", {_JQ_HB: "quartz.ram", _JQ_LEDGER: "quartz.jdbc"})},
     {"id": "inspect-batch(jq-heartbeat)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _JQ_HB, "--no-save"), "check": _chk_jq_heartbeat},
     {"id": "inspect-batch(jq-ledger)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _JQ_LEDGER, "--no-save"), "check": _chk_jq_ledger},
-    {"id": "prepare-test-env(jq)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_q_env()},
+    {"id": "prepare-test-env(jq)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_q_env("plain")},
 ]
 FIXTURES["java-quartz"] = {
     "build_system": "maven", "framework": "plain java + quartz (F5)", "orm": "jdbc", "src_root": "src/main/java",

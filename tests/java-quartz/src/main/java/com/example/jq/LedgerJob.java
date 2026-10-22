@@ -10,7 +10,10 @@ import org.quartz.Job;
 import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 
-/** ledger_input 을 ledger_entry 로 옮긴다. error_flag=1 행을 만나면 롤백하고 JobExecutionException 으로 실패한다. */
+/**
+ * ledger_input 을 ledger_entry 로 옮긴다.
+ * error_flag=1 행을 만나면 ledger_error 를 별도 커넥션으로 커밋한 뒤 업무 트랜잭션을 롤백하고 JobExecutionException 으로 실패한다.
+ */
 public class LedgerJob implements Job {
     @Override
     public void execute(JobExecutionContext context) throws JobExecutionException {
@@ -21,6 +24,7 @@ public class LedgerJob implements Job {
                 connection.commit();
             } catch (LedgerFailure failure) {
                 connection.rollback();
+                recordError(failure.tid);
                 throw new JobExecutionException("ledger failed");
             }
         } catch (SQLException e) {
@@ -35,7 +39,7 @@ public class LedgerJob implements Job {
             while (rows.next()) {
                 any = true;
                 if (rows.getInt("error_flag") == 1) {
-                    throw new LedgerFailure();
+                    throw new LedgerFailure(rows.getString("tid"));
                 }
                 insertEntry(connection, rows.getString("tid"), rows.getBigDecimal("amount"));
             }
@@ -54,6 +58,22 @@ public class LedgerJob implements Job {
         }
     }
 
+    /** 업무 트랜잭션과 별개의 커넥션(자동 커밋)으로 오류 기록을 남긴다. */
+    private void recordError(String tid) throws SQLException {
+        try (Connection errorConnection = LedgerDb.connect();
+             PreparedStatement insert = errorConnection.prepareStatement(
+                     "INSERT INTO ledger_error (tid, message) VALUES (?, ?)")) {
+            insert.setString(1, tid);
+            insert.setString(2, "ledger failed");
+            insert.executeUpdate();
+        }
+    }
+
     private static final class LedgerFailure extends RuntimeException {
+        private final String tid;
+
+        LedgerFailure(String tid) {
+            this.tid = tid;
+        }
     }
 }
