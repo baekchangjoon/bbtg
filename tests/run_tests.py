@@ -1383,6 +1383,163 @@ FIXTURES["springboot-resident"] = {
 }
 
 
+# ─── 배치 실행 형태 4b: spring-quartz-plain (F3)·java-quartz (F5) — 탐지 구현(Task 8·11) 전 CLI 계약으로 먼저 작성(red) ───
+_SQ_SETTLE, _SQ_ARCHIVE, _SQ_PURGE = "settleScheduler/settle.settleJob", "archiveSched/archive.archiveJob", "purgeScheduler/purge.purgeJob"
+_SQ_SCHED_A, _SQ_SCHED_B = "schedA/report.dailyReport", "schedB/report.dailyReport"
+_SQ_MAIN = "com.example.sq.QuartzApp"
+_SQ_DB_KEYS = ("db.url", "db.user", "db.password")
+_SQ_TRIGGER_KIND = {_SQ_SETTLE: "quartz.ram", _SQ_ARCHIVE: "quartz.jdbc", _SQ_PURGE: "quartz.ram", _SQ_SCHED_A: "quartz.jdbc", _SQ_SCHED_B: "quartz.jdbc"}
+_JQ_HB, _JQ_LEDGER = "QuartzScheduler/ram.heartbeatJob", "ledgerSched/jdbc.ledgerJob"
+_JQ_MAIN = "com.example.jq.QuartzMain"
+_JQ_DB_KEYS = ("org.quartz.dataSource.main.URL", "org.quartz.dataSource.main.user", "org.quartz.dataSource.main.password")
+_QZ_LIST_ROW = lambda e: (e.get("runtime"), e.get("form"), e.get("kind"))
+
+
+def _chk_q_list(output, fixture, runtime, form, trigger_kinds):    # REQ-501b·c, 502b, 505a, 511d
+    d = _extract_json(output) or {}
+    rows = {e["name"]: e for e in d.get("entry_points", [])}
+    errs = [] if sorted(rows) == sorted(trigger_kinds) else ["entries: %s" % sorted(rows)]
+    for name, tkind in trigger_kinds.items():
+        e = rows.get(name) or {}
+        if _QZ_LIST_ROW(e) != (runtime, form, "quartz_job"):
+            errs.append("%s: %s" % (name, _QZ_LIST_ROW(e)))
+        if e.get("trigger_kind") != tkind:
+            errs.append("%s trigger_kind: %s (want %s)" % (name, e.get("trigger_kind"), tkind))
+    return errs
+
+
+def _chk_q_entry(output, runtime, form, main, sched, tkind, mode, readiness, stem, table, db_keys, via):
+    """진입점 batch-map 공통 단언. via 는 db_keys 의 기대 재정의 경로."""
+    d = _extract_json(output) or {}
+    e = []
+    if (d.get("runtime"), d.get("form"), d.get("kind")) != (runtime, form, "quartz_job"):
+        e.append("runtime/form/kind: %s %s %s" % (d.get("runtime"), d.get("form"), d.get("kind")))
+    if _l_dig(d, "quartz", "sched_name") != sched:
+        e.append("quartz.sched_name: %s (want %s)" % (_l_dig(d, "quartz", "sched_name"), sched))
+    if _l_dig(d, "trigger", "kind") != tkind:
+        e.append("trigger.kind: %s (want %s)" % (_l_dig(d, "trigger", "kind"), tkind))
+    if _l_dig(d, "injection", "mode") != mode:
+        e.append("injection.mode: %s (want %s)" % (_l_dig(d, "injection", "mode"), mode))
+    if _l_dig(d, "readiness", "kind") != readiness:
+        e.append("readiness.kind: %s (want %s)" % (_l_dig(d, "readiness", "kind"), readiness))
+    if _l_dig(d, "launch", "runtime_main", "main") != main:
+        e.append("launch.runtime_main.main: %s" % _l_dig(d, "launch", "runtime_main"))
+    if d.get("file_stem") != stem:
+        e.append("file_stem: %s (want %s)" % (d.get("file_stem"), stem))
+    target = _l_dig(d, "observe", "target") or {}
+    if (target.get("kind"), target.get("table")) != ("db_write", table):
+        e.append("observe.target: %s (want db_write %s)" % (target, table))
+    vias = _vias(d)
+    for key in db_keys:
+        if vias.get(key) != via:
+            e.append("override %s via=%s (want %s)" % (key, vias.get(key), via))
+    return e, d
+
+
+def _chk_sqp_settle(output, fixture):        # REQ-501b, 502b, 504d2, 505a, 520b(log_literal), 536a
+    e, d = _chk_q_entry(output, "spring", "F3", _SQ_MAIN, "settleScheduler", "quartz.ram", "agent", "log_literal",
+                        "settle-settle-job-settle-scheduler", "settle_result", _SQ_DB_KEYS + ("quartz.settle.cron",), "jvm_sysprop")
+    if "quartz app context started" not in json.dumps(d.get("readiness") or {}):
+        e.append("readiness literal missing: %s" % d.get("readiness"))
+    return e
+
+
+def _chk_sqp_archive(output, fixture):       # REQ-511c, 512b(configLocation), 520b(db_write)
+    e, d = _chk_q_entry(output, "spring", "F3", _SQ_MAIN, "archiveSched", "quartz.jdbc", "agent", "db_write",
+                        "archive-archive-job-archive-sched", "archive_log", _SQ_DB_KEYS, "jvm_sysprop")
+    if "0 0 2 * * ?" not in json.dumps(d.get("trigger") or {}):
+        e.append("hardcoded cron missing in trigger: %s" % d.get("trigger"))
+    return e
+
+
+def _chk_sqp_purge(output, fixture):         # REQ-511d, 520b(agent_marker)
+    e, d = _chk_q_entry(output, "spring", "F3", _SQ_MAIN, "purgeScheduler", "quartz.ram", "agent", "agent_marker",
+                        "purge-purge-job-purge-scheduler", "purge_log", _SQ_DB_KEYS, "jvm_sysprop")
+    if "0 0 3 * * ?" not in json.dumps(d.get("trigger") or {}):
+        e.append("hardcoded cron missing in trigger: %s" % d.get("trigger"))
+    return e
+
+
+def _chk_sqp_sched(sched, stem, table):      # REQ-511d(같은 JobKey 두 스케줄러 → 파일 이름이 겹치지 않음)
+    def check(output, fixture):
+        e, d = _chk_q_entry(output, "spring", "F3", _SQ_MAIN, sched, "quartz.jdbc", "agent", "db_write", stem, table, _SQ_DB_KEYS, "jvm_sysprop")
+        if "0 0 6 * * ?" not in json.dumps(d.get("trigger") or {}):
+            e.append("hardcoded cron missing in trigger: %s" % d.get("trigger"))
+        return e
+    return check
+
+
+def _chk_jq_heartbeat(output, fixture):      # REQ-512a(start() 먼저), 504d2, 520b(agent_marker)
+    e, d = _chk_q_entry(output, "plain", "F5", _JQ_MAIN, "QuartzScheduler", "quartz.ram", "agent", "agent_marker",
+                        "ram-heartbeat-job-quartz-scheduler", "hb_log", (), "overlay_file")
+    if "0 0 4 * * ?" not in json.dumps(d.get("trigger") or {}):
+        e.append("hardcoded cron missing in trigger: %s" % d.get("trigger"))
+    return e
+
+
+def _chk_jq_ledger(output, fixture):         # REQ-504d2, 512b, 521a(overlay_file), 531a
+    e, d = _chk_q_entry(output, "plain", "F5", _JQ_MAIN, "ledgerSched", "quartz.jdbc", "agent", "db_write",
+                        "jdbc-ledger-job-ledger-sched", "ledger_entry", _JQ_DB_KEYS + ("ledger.cron",), "overlay_file")
+    files = {(o.get("source") or {}).get("file") for o in d.get("overrides") or []}
+    if files != {"quartz-jdbc.properties"}:
+        e.append("override source files: %s" % files)
+    return e
+
+
+def _chk_q_env():      # REQ-526a, 540a, 526d
+    def check(output, fixture):
+        d = _extract_json(output) or {}
+        compose = (d.get("recipes") or {}).get("compose_scheduled_plain") or ""
+        services = ((d.get("docker_compose") or {}).get("services") or {})
+        ddl = ((d.get("isolation") or {}).get("db_per_test") or {}).get("ddl_files") or []
+        e = []
+        if "scheduled:" not in compose and "scheduled" not in services:
+            e.append("no scheduled service: %s" % sorted(services))
+        if "scheduled-inject" in compose or "scheduled-inject" in services:
+            e.append("scheduled-inject must not exist for non-Boot")
+        for need in ('entrypoint: ["java", "-cp", "/bbtg-overlay:', "networks: [bbtg-sandbox]"):
+            if need not in compose:
+                e.append("compose missing %r" % need)
+        if any(t in compose for t in ("BOOT-INF", "PropertiesLauncher", "-jar")):
+            e.append("Boot loader literal in non-Boot compose")
+        if "docker/init-db/03-quartz-mysql.sql" not in ddl:
+            e.append("ddl_files lacks 03-quartz-mysql.sql: %s" % ddl)
+        ddl_file = Path(fixture["_project_dir"]) / "docker/init-db/03-quartz-mysql.sql"
+        if not ddl_file.exists() or "QRTZ_TRIGGERS" not in ddl_file.read_text(encoding="utf-8"):
+            e.append("docker/init-db/03-quartz-mysql.sql not generated")
+        return e
+    return check
+
+
+SQP_PRE_CASES = [
+    {"id": "inspect-batch(sqp-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"),
+     "check": lambda o, f: _chk_q_list(o, f, "spring", "F3", _SQ_TRIGGER_KIND)},
+    {"id": "inspect-batch(sqp-settle)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_SETTLE, "--no-save"), "check": _chk_sqp_settle},
+    {"id": "inspect-batch(sqp-archive)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_ARCHIVE, "--no-save"), "check": _chk_sqp_archive},
+    {"id": "inspect-batch(sqp-purge)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_PURGE, "--no-save"), "check": _chk_sqp_purge},
+    {"id": "inspect-batch(sqp-schedA)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_SCHED_A, "--no-save"),
+     "check": _chk_sqp_sched("schedA", "report-daily-report-sched-a", "report_a")},
+    {"id": "inspect-batch(sqp-schedB)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _SQ_SCHED_B, "--no-save"),
+     "check": _chk_sqp_sched("schedB", "report-daily-report-sched-b", "report_b")},
+    {"id": "prepare-test-env(sqp)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_q_env()},
+]
+FIXTURES["spring-quartz-plain"] = {
+    "build_system": "maven", "framework": "spring-framework + quartz (F3)", "orm": "jdbc", "src_root": "src/main/java",
+    "base_package": "com.example.sq", "skills": [], "pre_cases": SQP_PRE_CASES, "extra_cases": [],
+}
+JQ_PRE_CASES = [
+    {"id": "inspect-batch(jq-list)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--list"),
+     "check": lambda o, f: _chk_q_list(o, f, "plain", "F5", {_JQ_HB: "quartz.ram", _JQ_LEDGER: "quartz.jdbc"})},
+    {"id": "inspect-batch(jq-heartbeat)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _JQ_HB, "--no-save"), "check": _chk_jq_heartbeat},
+    {"id": "inspect-batch(jq-ledger)", "cmd": lambda s, p, f: _ib(s, "--path", str(p), "--quartz", _JQ_LEDGER, "--no-save"), "check": _chk_jq_ledger},
+    {"id": "prepare-test-env(jq)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p)], "check": _chk_q_env()},
+]
+FIXTURES["java-quartz"] = {
+    "build_system": "maven", "framework": "plain java + quartz (F5)", "orm": "jdbc", "src_root": "src/main/java",
+    "base_package": "com.example.jq", "skills": [], "pre_cases": JQ_PRE_CASES, "extra_cases": [],
+}
+
+
 # ─── 배치 실행 형태 4a: forms-static (정적 음성 앱 10 + plain-java) + R-F2 ───
 # 앱 → (대상 진입점 이름 또는 "*", 사유 접두, 반드시 포함돼야 할 진입점 이름 집합)
 _STATIC_EXPECT = {
