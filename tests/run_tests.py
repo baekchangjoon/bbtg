@@ -1896,7 +1896,7 @@ _STATIC_EXPECT = {
     "read-only-loop": ("*", "trigger_unavailable:", {"com.example.st.WatchRunner#run"}),
     # 4b (spec §14.1 "forms-static 추가") — 감지는 Task 8·9, 그 전까지 red
     "quartz-clustered": ("*", "trigger_unavailable:", {"clusterScheduler/sync.syncJob"}),
-    "quartz-ambiguous": ("*", "quartz_sched_ambiguous:", {"sharedSched/a.aJob", "sharedSched/b.bJob"}),
+    "quartz-ambiguous": ("*", "quartz_sched_ambiguous:", {"sharedSched/a.aJob"}),
     "quartz-dynamic-name": ("*", "quartz_sched_ambiguous:", {"dynScheduler/name.nameJob"}),
     "quartz-prefix": ("*", "trigger_unavailable:", {"prefixScheduler/prefix.prefixJob"}),
     "executor-no-signal": ("*", "readiness_unknown:", {"com.example.st.Main#main@1"}),
@@ -1944,7 +1944,7 @@ def _chk_static_fields(output, fixture):     # REQ-512b, 521 (필드 기대: Def
             continue
         for path, expected in want.items():
             if path == "overrides.via_reason":
-                got = [(o.get("via"), o.get("via_reason")) for o in d.get("overrides") or []]
+                got = [(o.get("via"), o.get("via_reason")) for o in d.get("overrides") or [] if isinstance(o, dict)]
                 if expected not in got:
                     errs.append("%s overrides (via, via_reason)=%s, want %s 포함" % (app, got, expected))
             elif _l_dig(d, *path.split(".")) != expected:

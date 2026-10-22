@@ -3,15 +3,26 @@ package com.example.st;
 import javax.sql.DataSource;
 import org.quartz.CronTrigger;
 import org.quartz.JobDetail;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.PropertySource;
 import org.springframework.scheduling.quartz.CronTriggerFactoryBean;
 import org.springframework.scheduling.quartz.JobDetailFactoryBean;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.scheduling.quartz.SchedulerFactoryBean;
 
 @Configuration
+@PropertySource("classpath:db.properties")
 public class ClusterConfig {
+    @Value("${db.url}")
+    private String dbUrl;
+
+    @Bean
+    public DataSource dataSource() {
+        return new DriverManagerDataSource(dbUrl);
+    }
+
     @Bean
     public JobDetailFactoryBean syncJobDetail() {
         JobDetailFactoryBean factory = new JobDetailFactoryBean();
