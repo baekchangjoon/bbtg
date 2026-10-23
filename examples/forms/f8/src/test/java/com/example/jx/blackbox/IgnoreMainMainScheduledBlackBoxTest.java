@@ -15,7 +15,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 /**
  * 진단(음성) — com.example.jx.IgnoreMain#main@1. 정적으로는 Main#main@1 과 같은 재정의 경로로 지원되지만, 앱이 시작할 때
  * {@code System.setProperty("tick.period.ms", "3600000")} 로 주기 재정의를 덮어쓴다. 첫 지연 재정의(executorProperty_tick)는 먹으므로 통과하고,
- * 주기 축소(periodShrink_tick)는 두 번째 실행이 창 안에 오지 않아 "override not effective" 로 실패해야 한다.
+ * 주기 축소(periodShrink_tick, SKILL R7/Q5 표준 형태 그대로)는 두 번째 실행이 창 안에 오지 않아 런처 awaitEffect 가
+ * "override not effective: only 1 of 2 effects …"(주기 재정의 + 일부 효과, 원장 2026-10-23)로 실패해야 한다.
  * 기본 실행에서 빠지고 E2E-F8 이 {@code --include-tags diagnostic} 으로 실행해 실패 메시지를 확인한다.
  */
 @Tag("diagnostic")
@@ -47,15 +48,10 @@ class IgnoreMainMainScheduledBlackBoxTest {
         try (TestSchema schema = TestSchema.create(tid)) {
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET,
                     List.of("--tick.initial.ms=0", "--tick.period.ms=7500"))) {                       // = expected.override_args
-                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));                         // 첫 실행(지연 0)은 재정의가 먹는다
-                assertTrue(seen - sut.baseline() >= 1, "tick_log 첫 실행");
-                long deadline = System.currentTimeMillis() + 30_000;                                 // expected.window_s — 주기 7500ms 면 이 안에 두 번 이상
-                while (schema.db().count("SELECT COUNT(*) FROM tick_log") - sut.baseline() < 2 && System.currentTimeMillis() < deadline) {
-                    Thread.sleep(500);
-                }
-                assertTrue(schema.db().count("SELECT COUNT(*) FROM tick_log") - sut.baseline() >= 2,
-                        "override not effective: --tick.period.ms=7500 인데 30초 안에 두 번째 실행이 없음 (앱이 주기 키를 덮어씀)");
+                long seen = sut.awaitEffect(TARGET, 2, Duration.ofSeconds(30));
+                assertTrue(seen - sut.baseline() >= 2, "tick_log 증가분 (주기 7500ms 로 두 번)");
             }
+            assertTrue(schema.db().count("SELECT COUNT(*) FROM tick_log") >= 2, "tick_log 효과 행 (SB2 DB 단언)");
         }
         assertEquals(baseSchemaBefore, Db.count("SELECT COUNT(*) FROM tick_log"), "override not effective: 기본 스키마 행 수 변화");
     }

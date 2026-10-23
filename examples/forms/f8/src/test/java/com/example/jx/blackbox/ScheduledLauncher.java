@@ -33,6 +33,8 @@ final class ScheduledLauncher implements AutoCloseable {
     private Path agentCfg, overlayTidDir;
     private String bootAgentSignal, nudgeNote, entryStem;
     private boolean agentApplied, filesCleaned;
+    /** 기동 인자 중 schedule 역할 주기 키 재정의(periodShrink — trigger.period_override·loop.period.source.key) (원장 2026-10-23). 없으면 빈 목록. */
+    private List<String> periodOverride = List.of();
     private Map<String, Object> entryMap;
     private long nudgeGuardS;
 
@@ -346,6 +348,7 @@ final class ScheduledLauncher implements AutoCloseable {
         l.effectDb = db;
         l.baseline = base;
         l.observeWindow = window;
+        l.periodOverride = periodOverrideArgs(entry, extraArgs);
         l.readyAt = l.started.plus(allowance);                                                   // Boot: 준비 시각 = 기동 + allowance(문서화된 상한) — assertFiredWithin 구간용 (원장 2026-10-23)
         return l;
     }
@@ -667,6 +670,7 @@ final class ScheduledLauncher implements AutoCloseable {
         l.effectDb = db;
         l.observeWindow = window;
         l.baseline = base;
+        l.periodOverride = periodOverrideArgs(entry, extraArgs);
         try {
             l.awaitReady(kind, readiness.get("value"), timeoutS, agent == null ? null : agentSignal(agent));
             if (fireAt != null && l.readyAt.plusSeconds(READY_MARGIN_S).isAfter(fireAt)) {         // 놓친 1회 발화는 복구가 없다 (spec §7.2 5)
@@ -699,6 +703,18 @@ final class ScheduledLauncher implements AutoCloseable {
     }
 
     long baseline() { return baseline; }
+
+    /** extraArgs 중 schedule 역할 주기 키 재정의 — 키는 batch-map trigger.period_override(F7·F8)·loop.period.source.key(F6a)에서 온다. */
+    static List<String> periodOverrideArgs(Map<String, Object> entry, List<String> extraArgs) {
+        java.util.Set<String> keys = new java.util.HashSet<>();
+        Object po = MiniJson.map(entry.get("trigger")).get("period_override");
+        if (po != null && optionKey(MiniJson.str(po)) != null) keys.add(optionKey(MiniJson.str(po)));
+        Object lk = MiniJson.map(MiniJson.map(MiniJson.map(entry.get("loop")).get("period")).get("source")).get("key");
+        if (lk != null) keys.add("--" + MiniJson.str(lk) + "=");
+        List<String> out = new ArrayList<>();
+        for (String x : extraArgs) if (x != null && optionKey(x) != null && keys.contains(optionKey(x))) out.add(x);
+        return out;
+    }
 
     long effectCount(Effect target) throws Exception { return countEffect(effectDb, target, tid); }
 
@@ -741,7 +757,11 @@ final class ScheduledLauncher implements AutoCloseable {
             Thread.sleep(500);
         }
         stop();
-        throw new AssertionError("resident effect not observed within " + window.toSeconds() + "s (allowance " + allowance.toSeconds() + "s): observed=" + (seen - baseline));
+        long observed = seen - baseline;
+        if (observed >= 1 && observed < minEffects && minEffects >= 2 && !periodOverride.isEmpty())        // 원장 2026-10-23: 주기 재정의를 줬는데 일부만 — 재정의가 무시된 것 (느린 앱 오분류를 막으려 이 조건에서만)
+            throw new AssertionError("override not effective: only " + observed + " of " + minEffects + " effects within " + window.toSeconds() + "s (allowance "
+                    + allowance.toSeconds() + "s) — period override not applied? (" + String.join(" ", periodOverride) + ")");
+        throw new AssertionError("resident effect not observed within " + window.toSeconds() + "s (allowance " + allowance.toSeconds() + "s): observed=" + observed);
     }
 
     /** Boot F7: 2차 Started 로그 검출 시점 + BOOT_AGENT_DEADLINE_S 안에 대상 applied 신호가 없으면 정지 후 실패 (spec §4.3). */

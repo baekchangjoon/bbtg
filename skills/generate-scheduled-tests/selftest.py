@@ -439,11 +439,13 @@ def run_checks():
                                                           "observe": {"window_s": 60}, "coexisting": []})
     props_res = base_props + ["-Dtest.batch.launch-argv=" + json.dumps([FAKE, "compose", "-f", "x.yml", "run", "--rm"])]
 
-    def _resident(scenario, extra_env=None, bm=None):
-        """ResidentProbe <scenario> <batch-map.json> 를 가짜 docker 로 실행 → (rc, stdout, stderr, docker 로그 줄)."""
+    def _resident(scenario, extra_env=None, bm=None, own_run_dir=False):
+        """ResidentProbe <scenario> <batch-map.json> 를 가짜 docker 로 실행 → (rc, stdout, stderr, docker 로그 줄).
+        own_run_dir: 병렬 실행용 — 실행 기록(runs/T1.json)을 시나리오 전용 디렉터리에 쓴다(같은 파일 원자 교체 경쟁 방지)."""
         plog = Path(tempfile.mkdtemp()) / "docker.log"
         env = {"FAKE_DOCKER_LOG": str(plog), **(extra_env or {})}
-        rr = java([PKG + ".ResidentProbe", scenario, str(bm or bm_resident)], env=env, timeout=120, props=props_res)
+        props = props_res + (["-Dtest.batch.run-dir=" + str(plog.parent / "runs")] if own_run_dir else [])
+        rr = java([PKG + ".ResidentProbe", scenario, str(bm or bm_resident)], env=env, timeout=120, props=props)
         return rr.returncode, rr.stdout, rr.stderr, (plog.read_text(encoding="utf-8").splitlines() if plog.exists() else [])
 
     rc_o, out_o, err_o, log_o = _resident("observed")
@@ -466,6 +468,30 @@ def run_checks():
     check("REQ-532c: 창 안에 효과 없음 → 'resident effect not observed within'",
           bool(re.fullmatch(r"resident effect not observed within 2s \(allowance \d+s\): observed=0", rvals(out_t).get("error", ""))), True)
     check("REQ-522b: 실패 경로에서도 정지(stop → rm)", ("stop -t 10 bbtg-R1-T1" in log_t, "rm -f bbtg-R1-T1" in log_t), (True, True))
+    # fix wave A (task-18 #1, 원장 2026-10-23): 주기 재정의(periodShrink)를 줬는데 창 안 효과가 1 ≤ n < min(≥2) 이면 런처가 'override not effective' 로 분류한다
+    bm_period = write_json("period-resident.json", {"kind": "executor_task", "trigger": {"kind": "executor.externalized", "overrides": [],
+                                                                                         "period_override": "--app.period.ms=${PERIOD_MS}"},
+                                                    "observe": {"window_s": 60}, "coexisting": []})
+    bm_loop = write_json("period-loop.json", {"kind": "resident_loop", "trigger": {"kind": "resident.loop", "overrides": []},
+                                              "loop": {"period": {"source": {"key": "app.period.ms", "default": 600000}}}, "observe": {"window_s": 60}, "coexisting": []})
+    import concurrent.futures as _cf                                                    # 각 시나리오는 allowance(10s)+창(2s)을 기다린다 — 스위트 120초 상한 안에 두려고 병렬
+    with _cf.ThreadPoolExecutor(max_workers=4) as _pool:
+        _pa = {k: _pool.submit(_resident, s, None, b, True) for k, (s, b) in
+               {"partial": ("partial", bm_period), "partialzero": ("partialzero", bm_period), "slow": ("slow", bm_period), "loop": ("partial", bm_loop)}.items()}
+        _pa = {k: f.result() for k, f in _pa.items()}
+    rv = rvals(_pa["partial"][1])
+    check("REQ-525b(fix wave A): period override + 1 of 2 effects → 'override not effective: only 1 of 2 effects within 2s' (launcher-owned), stopped",
+          (bool(re.match(r"override not effective: only 1 of 2 effects within 2s \(allowance \d+s\) — period override not applied\? \(--app\.period\.ms=500\)$",
+                         rv.get("error", ""))), rv.get("stoppedBeforeClose")), (True, "true"))
+    rv = rvals(_pa["partialzero"][1])
+    check("REQ-532c(fix wave A): period override + 0 effects → still 'resident effect not observed' (observed=0)",
+          bool(re.fullmatch(r"resident effect not observed within 2s \(allowance \d+s\): observed=0", rv.get("error", ""))), True)
+    rv = rvals(_pa["slow"][1])
+    check("REQ-532c(fix wave A): slow app — min 2, 1 effect, no period override → stays 'resident effect not observed' (observed=1)",
+          bool(re.fullmatch(r"resident effect not observed within 2s \(allowance \d+s\): observed=1", rv.get("error", ""))), True)
+    rv = rvals(_pa["loop"][1])
+    check("REQ-525b(fix wave A): F6a loop.period.source.key counts as the period key too",
+          rv.get("error", "").startswith("override not effective: only 1 of 2 effects within 2s"), True)
     check("REQ-522b: 시한 초과 경로 — close() 전에 awaitEffect 가 스스로 stop (리뷰 #2)", rvals(out_t).get("stoppedBeforeClose"), "true")
     _resident("observed", {"FAKE_DOCKER_INSPECT_AFTER_STOP": "exited 137"})
     rec = json.loads((runs / "T1.json").read_text()) if (runs / "T1.json").exists() else {}
@@ -512,9 +538,16 @@ def run_checks():
                                                     "coexisting": [{"name": "a.X#m", "cron": "*/10 * * * * *", "zone": "UTC", "cron_dialect": "spring", "trigger": "scheduled.hardcoded"},
                                                                    {"name": "a.Y#n", "cron": "0 0 3 * * *", "zone": "UTC", "cron_dialect": "spring", "trigger": "scheduled.hardcoded"}],
                                                     "cohabitants_uncontrolled": ["a.X#m"]})
-    rc_u, out_u, err_u, log_u = _resident("observed", bm=bm_unc)
+    _fixed_now = {"BBTG_NOW": "2026-10-17T09:00:00Z"}                                    # fix wave D (task-19 #4): 시각 고정 — a.Y#n(03:00)이 창 밖임이 실행 시각과 무관
+    rc_u, out_u, err_u, log_u = _resident("observed", _fixed_now, bm=bm_unc)
     check("REQ-542c: cohabitants_uncontrolled 의 하드코딩 cron 은 창 안이어도 가드하지 않음 (docker run ≥ 1, 가드 메시지 없음)",
           ("동거 하드코딩 cron" in (out_u + err_u), any(" run -d " in l for l in log_u)), (False, True))
+    # fix wave D (task-19 #1): 선택성 — uncontrolled 는 창 밖 a.Y#n 뿐이고, 창 안 a.X#m 은 uncontrolled 가 아니다 → 가드가 a.X#m 에서 막는다
+    # (uncontrolled 가 하나라도 있으면 가드 전체를 건너뛰는 변이를 잡는다)
+    bm_sel = write_json("guard-resident-sel.json", dict(json.loads(bm_unc.read_text(encoding="utf-8")), cohabitants_uncontrolled=["a.Y#n"]))
+    rc_s, out_s, err_s, log_s = _resident("observed", _fixed_now, bm=bm_sel)
+    check("REQ-542c: 가드 선택성 — 창 안 비 uncontrolled 동거(a.X#m)는 uncontrolled(a.Y#n)가 있어도 가드 (메시지에 a.X#m, docker run 0회)",
+          ("동거 하드코딩 cron a.X#m" in (out_s + err_s), any(" run -d " in l for l in log_s)), (True, False))
     _nonboot_checks(base_props, runs, _resident)
 
     # ---------- 최종 리뷰 #11: SchemaDb·TestSchema 는 1차 Db 없이 자립 (프로젝트 고유 Db 재사용과 무관) ----------
@@ -933,6 +966,9 @@ def _nonboot_checks(base_props, runs, resident_fn):
     sc("A", "qov-only", "start", bm("nb-qov-only", quartz=dict(base["quartz"], overlay=_qov),
                                      trigger={"kind": "quartz.ram", "paths": ["property"], "overrides": []},
                                      overrides=[o for o in _NB_OVERRIDES if o["via"] != "overlay_file"]))
+    # fix wave E (task-17 #3): overrides[] 와 quartz.overlay.props 가 같은 키면 overrides[] 값이 이긴다 (putIfAbsent)
+    sc("A", "qov-prec", "start", bm("nb-qov-prec", quartz=dict(base["quartz"], overlay={"file": "app.properties", "props": {
+        "org.quartz.scheduler.idleWaitTime": "1000", "app.job.cron": "0 0 0 1 1 ? 2099"}})))
     sc("A", "clean", "start", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent})
     sc("A", "leak", "leak", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent})       # 마지막: cfg 디렉터리를 잠근다
     # 그룹 B(BBTG_NOW 고정 — 원래 크론 다음 발화 계산)
@@ -986,6 +1022,12 @@ def _nonboot_checks(base_props, runs, resident_fn):
     check("REQ-531a: batch-map quartz.overlay props merged into the overlay file (with overlay_file overrides)",
           (sum(1 for l in ovl if l == "org.quartz.scheduler.idleWaitTime=1000"), sum(1 for l in ovl if l.startswith("app.job.cron=")), "other.key=keep" in ovl,
            rv.get("error")), (1, 1, True, None))
+    rv, lines = res("qov-prec")
+    ovl = rv.get("overlay", "").split("|")
+    check("REQ-531a(fix wave E): overrides[] value wins over quartz.overlay.props for the same key (fire cron, not the 2099 overlay value)",
+          ([bool(re.fullmatch(r"app\.job\.cron=\d+ \d+ \d+ \d+ \d+ \? 20[0-8]\d", l)) for l in ovl if l.startswith("app.job.cron=")],
+           "2099" in rv.get("overlay", ""), "org.quartz.scheduler.idleWaitTime=1000" in ovl, rv.get("error")),
+          ([True], False, True, None))
     rv, lines = res("qov-only")
     ovl = rv.get("overlay", "").split("|")
     check("REQ-531a: quartz.overlay alone → overlay written and mounted",

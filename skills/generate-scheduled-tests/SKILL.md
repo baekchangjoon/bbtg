@@ -446,7 +446,8 @@ class HeartbeatRunnerRunScheduledBlackBoxTest {
 |---|---|
 | `resident effect not observed within <w>s (allowance <a>s): observed=<n>` | 시한 초과 |
 | `SUT exited before effect (exit <code>): <로그 50줄>` | 환경 |
-| `override not effective: …` | 환경 |
+| `override not effective: only <n> of <m> effects within <w>s … — period override not applied? (<주기 인자>)` | 환경 — 런처 `awaitEffect`가 낸다: `min_effects ≥ 2`이고 extraArgs에 주기 키 재정의(`trigger.period_override`·`loop.period.source.key`, 즉 `periodShrink_`)가 있는데 창 안 효과가 1건 이상 `min` 미만이면 앱이 주기 재정의를 무시한 것이다. 효과 0건이거나 주기 재정의가 없으면(느린 앱) 위의 `resident effect not observed`로 남는다 |
+| `override not effective: …`(그 밖 — 기본 스키마 행 수 변화 등) | 환경 |
 
 ## 4b: 비 Boot Quartz(F3·F5)·Timer·Executor(F7·F8)
 
@@ -484,7 +485,7 @@ class HeartbeatRunnerRunScheduledBlackBoxTest {
 - **Q2 기동**: `try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "<file_stem>", schema, TARGET, extraArgs))`. `extraArgs`는 plan-tests 케이스의 `expected.override_args`를 순서 그대로 쓴다(batch-map `trigger.overrides`와 겹치는 같은 값은 런처가 하나로 합친다). 비 Boot는 `overrides[]`에 있는 키만 `--<key>=<value>`로 줄 수 있고(없으면 `IllegalArgumentException("unknown override key …")`), DB 키(`role` `db_url`·`db_user`·`db_password`)는 주지 않는다 — 런처가 테스트 스키마 URL과 `runtime.json` `container_db`로 넣고, base URL 키(`role` `base_url`)도 `url_prefix` 격리면 런처가 `http://wiremock:8080/t/<tid>`로 넣는다. `--spring.datasource.url=`은 어느 형태에서도 넣지 않는다. 비 Boot 테스트의 `schema.db()` 접속 비밀번호는 실행기가 `-Dtest.db.password` 또는 env `BBTG_SCHED_DB_PASSWORD`(`runtime.json` `container_db.password`)로 준다 — 테스트 코드에 비밀번호를 쓰지 않는다.
 - **Q3 Boot 상주형 외부 URL(R-F3a)**: F7(Boot)은 SUT가 샌드박스 밖이다. 대상 `effects.url_properties`와 `cohabitants[]` 중 `controllable == false` 항목의 `effects.url_properties` 키마다 `"--<key>=http://wiremock:8080/t/" + tid`를 `extraArgs`에 넣는다. 빠뜨리면 check-test-code `[R-F3]` 위반이다.
 - **Q4 lock 진입점(R-F3b)**: batch-map `external_isolation.mode == "lock"`(하드코딩 `http://<host>:8080` 이 WireMock 별칭으로 가는 경우)이면 클래스에 `@ResourceLock(value = "<batch-map lock_key>", mode = ResourceAccessMode.READ_WRITE)`(값 형식 `bbtg.wiremock.host:<host>:<port>`)를 `batch:global` READ와 함께 단다. 같은 호스트를 쓰는 모든 테스트가 같은 키로 직렬화된다. 스텁 등록·삭제는 테스트 안(lock 안)에서 하고, 요청 수는 `WireMockStubs.count("<method>", "<path>")`의 테스트 시작 시 기준값 대비 증가분으로 단언한다(경로에 `/t/<tid>` 접두가 없다).
-- **Q5 증가분 단언**: `long seen = sut.awaitEffect(TARGET, <min_effects>, Duration.ofSeconds(<window_s>));` 뒤 `assertTrue(seen - sut.baseline() >= <min_effects>, "…")`. 절대 개수를 단언하지 않는다(F6a R4와 같음). `TARGET`은 batch-map `observe.target` 그대로다. **모든 테스트 메서드에 `schema.db().count(…)`(또는 `Db.count(…)`) 결과를 인자로 쓰는 단언이 하나 이상 있어야 한다**(check-test-code `[SB2]` — `seen - sut.baseline()`·`WireMockStubs.count(…)`만으로는 위반). 효과 행 내용이나 효과 테이블 행 수를 업무 단언으로 하나 더 둔다.
+- **Q5 증가분 단언**: `long seen = sut.awaitEffect(TARGET, <min_effects>, Duration.ofSeconds(<window_s>));` 뒤 `assertTrue(seen - sut.baseline() >= <min_effects>, "…")`. `periodShrink_`도 이 모양 그대로다(`min_effects = 2`) — 주기 재정의가 무시되면 런처가 `override not effective: only 1 of 2 effects …`로 분류하므로 테스트가 따로 반복 대기·메시지를 쓰지 않는다. 절대 개수를 단언하지 않는다(F6a R4와 같음). `TARGET`은 batch-map `observe.target` 그대로다. **모든 테스트 메서드에 `schema.db().count(…)`(또는 `Db.count(…)`) 결과를 인자로 쓰는 단언이 하나 이상 있어야 한다**(check-test-code `[SB2]` — `seen - sut.baseline()`·`WireMockStubs.count(…)`만으로는 위반). 효과 행 내용이나 효과 테이블 행 수를 업무 단언으로 하나 더 둔다.
 - **Q6 재정의 실효(`property` 경로)**: `awaitEffect` 뒤 `sut.assertFiredWithin(from, to)`를 부른다. 크론 재정의는 `from = sut.fireAt().toEpochMilli() - 1_000`, `to = sut.fireAt().toEpochMilli() + 30_000`. 지연·주기 재정의는 `from = sut.startedAt().toEpochMilli() + <재정의 지연 ms>`, `to = sut.readyAt().toEpochMilli() + <재정의 지연 ms> + <재정의 주기 ms / 2>`(값은 `override_args`의 리터럴). 어긋나면 "override not effective"로 실패한다. Boot(F7)에는 준비 신호가 없으므로 런처가 `readyAt = startedAt + 기동 allowance`(`max(10초, test.scheduled.startup-allowance)` — 준비 시각의 상한)로 채운다. 그래서 Boot의 `to`는 비 Boot보다 넓다(상한 기준). 같은 공식을 그대로 쓴다. `agent`·`jdbc_nudge` 경로는 런처가 agent `applied` 신호·nudge 행 수로 실효를 확인하므로 부르지 않는다.
 - **Q7 agent 경로**: 테스트 소스에 agent 경로·설정 이름(`bbtg-agent`, `bbtg-agent-cfg`)을 쓰지 않는다(`[R-F4]`). 테스트가 agent에 줄 수 있는 것은 런처 전용 토큰 두 개뿐이며, plan-tests `override_args`에 있을 때만 그대로 옮긴다: `--bbtg.agent.period-ms=<ms>`(fire 사이트의 주기를 줄임 — 실패·대조군), `--bbtg.agent.fire=<agent.sites[].id>`(동거 suppress 사이트를 fire로 바꿈 — Timer 형제).
 - **Q8 nudge 경로**: 런처가 준비 확인 뒤 대상 트리거를 직접 당긴다(원래 크론이 창 안이면 당기지 않고 기다린다). 테스트는 `awaitEffect` 뒤 `QuartzMeta.firedTriggers(schema.db(), "<quartz.table_prefix>", "<quartz.sched_name>")`의 모든 원소가 대상 트리거 이름(`quartz.trigger_key`의 `.` 뒤)인지 단언한다(같은 스케줄러의 다른 트리거가 발화하지 않았음). `@Tag("nudge")`·`@Tag("diagnostic")`은 달지 않는다 — 비 Boot nudge는 기본 경로다.
@@ -599,6 +600,7 @@ class MainMain4ScheduledBlackBoxTest {
 | `SUT readiness timeout after <t>s (<kind>): …` | 시한 초과 — 첨부 스레드 덤프, `--readiness-marker`·`--readiness-timeout` 확인 |
 | `agent target not registered within <t>s …` · `quartz nudge updated <n> rows …` · `SUT ready too close to fire time …` | 환경(주입 실효) — 사이트 줄·`SCHED_NAME`·`--fire-lead` |
 | `override not effective: first effect at …` | 환경 |
+| `override not effective: only <n> of <m> effects within <w>s …`(주기 재정의 + 일부 효과, F6a 표 참고) | 환경 |
 | `resident effect not observed within …` | 시한 초과 |
 | 로그의 Job·작업 예외 + 업무 단언 실패 | SUT 결함 (실패 시나리오 테스트가 아닌데 업무 단언이 깨졌을 때) |
 

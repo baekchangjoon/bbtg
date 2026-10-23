@@ -194,6 +194,7 @@ AGENT_FIRE_RX = "BBTG_AGENT quartz sched=purgeScheduler action=fire keys=purge.p
 READINESS_TIMEOUT_RX = re.compile(r"SUT readiness timeout")
 STARTUP_FAILED_RX = re.compile(r"SUT startup failed")
 OVERRIDE_NOT_EFFECTIVE_RX = re.compile(r"override not effective")
+PERIOD_NOT_EFFECTIVE_RX = re.compile(r"override not effective: only \d+ of \d+ effects within \d+s")   # 런처 awaitEffect 소유 메시지 (fix wave A, 원장 2026-10-23)
 FAIL_METHOD_RX = re.compile(r"^(failureStops|timerSiblingStopsOnFailure|jobFailure)_")   # 실패 시나리오 테스트 메서드 (536a·b·c) — plan-tests 케이스 id 접두 (메서드 이름의 "Fail" 은 인정하지 않는다)
 CONTROL_METHOD_RX = re.compile(r"(?i)control|baseline")         # 대조군 테스트 메서드 (536b·c)
 WM_LOCK_KEY = "bbtg.wiremock.host:legacy-partner:8080"           # REQ-541b lock 키 (spec §6.3)
@@ -581,7 +582,8 @@ def check_4b_fixture(path: Path, expect: dict, save=False) -> tuple:
         # 2차 형식 batch-map(scheduled_method·quartz_job Boot)에는 최상위 generation 키가 없다 — 판정은 --list 행에 있다 (Task 19 실측:
         # forms-mixed CleanupJob#purge batch-map generation=None, --list 행 generation=supported). Boot 골든(REQ-594)이 그 키를 막으므로 batch-map 에 넣지 않고,
         # 키가 없을 때만 --list 행의 generation·generation_reasons 로 본다(있으면 batch-map 값 그대로 — 느슨해지지 않음).
-        judged = bm if "generation" in bm else {**bm, "generation": row.get("generation"), "generation_reasons": row.get("generation_reasons")}
+        fallback = "generation" not in bm and bm.get("kind") in ("scheduled_method", "quartz_job")   # 2차 형식 kind 만 (task-19 #5: 4b 형식이 키를 잃는 회귀를 감추지 않게)
+        judged = {**bm, "generation": row.get("generation"), "generation_reasons": row.get("generation_reasons")} if fallback else bm
         errs += ["%s: %s" % (name, e) for e in entry_errors(judged, want)]
         stems.setdefault(bm.get("file_stem"), []).append(name)
     errs += ["file_stem %s shared by %s" % (k, v) for k, v in stems.items() if len(v) > 1 or not k]
@@ -1064,12 +1066,27 @@ def readiness_used(blob, stem, kind_value) -> list:
     return [] if kind_value and stem and rx.search(blob) else ["%s: readiness kind %r not in launcher output" % (stem, kind_value)]
 
 
-def run_diag(ws, kind, cls, rx, also=None) -> list:
+def per_method_errs(res, cls, per_method) -> list:
+    """진단 클래스의 메서드별 기대 — {method: ("pass", None) | ("fail", rx)}. fail 은 failure/error 이면서 메시지가 rx 에 맞아야 한다
+    (클래스 안 다른 메서드의 실패 메시지로 통과하지 않게 — task-18 #2)."""
+    errs = []
+    for m, (want, rx) in sorted(per_method.items()):
+        status, msg = res.get((cls, m), ("missing", ""))
+        if want == "pass" and status != "pass":
+            errs.append("%s#%s=%s (want pass) %s" % (cls, m, status, msg[:200]))
+        elif want == "fail" and (status not in ("fail", "error") or not rx.search(msg)):
+            errs.append("%s#%s=%s (want fail matching %s) %s" % (cls, m, status, rx.pattern, msg[:200]))
+    return errs
+
+
+def run_diag(ws, kind, cls, rx, also=None, per_method=None) -> list:
     clear_reports(ws)
     rr = run_scheduled_job(ws, cls, ["--include-tags", "diagnostic", "--no-coverage"], kind=kind)
     msgs = diag_messages(ws, cls)
     blob = "\n".join(msgs) + run_blob(ws, rr)
     errs = [] if rr.returncode != 0 and any(rx.search(m) for m in msgs) else ["rc=%s msgs=%s" % (rr.returncode, [m[:200] for m in msgs])]
+    if per_method is not None:
+        errs += per_method_errs(surefire(ws), cls, per_method)
     if also is not None and also not in blob:
         errs.append("%r not in diagnostic output/log" % also)
     return errs + leaked_containers(RUN_ID)
@@ -1298,8 +1315,10 @@ def case_f8(ws):
     log(["REQ-533b"], "E2E-F8", "all Main#main@1..7 tests green", verdict(all_green(res, classes, main_names, r)))
     execs = sorted({p.name for p in jdir.glob(JACOCO_EXEC_GLOB % RUN_ID)} - exec_before) if jdir.is_dir() else []
     log(["REQ-523b"], "E2E-F8", "JaCoCo exec created with bbtg agent attached", verdict([] if execs else ["no new docker/jacoco-output/" + JACOCO_EXEC_GLOB % RUN_ID]))
-    log(["REQ-525b", "REQ-553a"], "E2E-F8", "IgnoreMainMainScheduledBlackBoxTest (diagnostic) fails with 'override not effective'",
-        verdict(run_diag(ws, "f8", c(JX_IGNORE, "IgnoreMainMainScheduledBlackBoxTest"), OVERRIDE_NOT_EFFECTIVE_RX)))
+    ign = c(JX_IGNORE, "IgnoreMainMainScheduledBlackBoxTest")
+    log(["REQ-525b", "REQ-553a"], "E2E-F8", "IgnoreMain (diagnostic): executorProperty_tick pass, periodShrink_tick fails with the launcher's 'override not effective: only N of M effects'",
+        verdict(run_diag(ws, "f8", ign, PERIOD_NOT_EFFECTIVE_RX,
+                         per_method={"executorProperty_tick": ("pass", None), "periodShrink_tick": ("fail", PERIOD_NOT_EFFECTIVE_RX)})))
     unchanged, leaks = tail_errs(ws)
     log(["REQ-535a"], "E2E-F8", "fixture source untouched", verdict(unchanged))
     log(["REQ-595a"], "E2E-F8", "no RUN_ID container, agent cfg or overlay left", verdict(leaks))
@@ -1308,6 +1327,12 @@ def case_f8(ws):
 def case_f10(ws):
     exp = F4B_EXPECT["forms-mixed"]
     log(["REQ-552b"], "E2E-F10", "infra up + --build-agent + --build-override + --probe-startup", verdict(infra_and_agent(ws, "f10", boot=True)))
+    sp = ws / ".bbtg" / "artifacts" / "test-env" / "scheduled-startup.json"
+    probe = json.loads(sp.read_text(encoding="utf-8")) if sp.is_file() else {}
+    seed_keys = ("injection_ok", "launcher_class", "loader_path")             # E2E-F11 계획 대조 seed(F11_STARTUP_PROBE) 가 실측과 같은가 (task-19 #6)
+    log(["SELF"], "E2E-F10", "real --probe-startup scheduled-startup.json %s = F11_STARTUP_PROBE['f10'] seed" % "/".join(seed_keys),
+        verdict([] if probe and all(probe.get(k) == F11_STARTUP_PROBE["f10"][k] for k in seed_keys) else
+                ["probe %s != seed %s" % ({k: probe.get(k) for k in seed_keys}, {k: F11_STARTUP_PROBE["f10"][k] for k in seed_keys})]))
     errs, _maps = check_4b_fixture(ws, exp)
     log(["REQ-502b", "REQ-542b", "REQ-542c"], "E2E-F10",
         "forms-mixed verdicts: LedgerPoller/LedgerLoop coexisting_conflict:, StatsPoller cohabitants_uncontrolled=[CleanupJob#purge, LedgerLoop#init], CleanupJob agent", verdict(errs))
@@ -1589,6 +1614,16 @@ def self_check():
     log(["SELF"], "SELF", "EXISTING_FORMS covers every kind of the 4 existing fixtures (real --list)", verdict(kind_errs))
     table = "## 지원 배치 형태\n| 형태 | 내용 | runtime | 트리거 | 격리 | 상태 | 한계 |\n|---|---|---|---|---|---|---|\n| F2 | x | spring | y | 공유 DB + tid | 지원(4a) | z |\n"
     log(["SELF"], "SELF", "README table parser", verdict([] if _table_rows(table, "지원 배치 형태") == {"F2": ["F2", "x", "spring", "y", "공유 DB + tid", "지원(4a)", "z"]} else ["parser"]))
+    rblob = "x\nnote: SUT ready (readiness=log_literal, entry=settle-job) after 812ms — c\n"
+    rneg = [readiness_used(rblob, "settle-job", "log_literal"), readiness_used(rblob, "archive-job", "log_literal"),
+            readiness_used(rblob, "settle-job", "db_write"), readiness_used(rblob, "settle", "log_literal"), readiness_used(rblob, None, "log_literal")]
+    log(["SELF"], "SELF", "readiness_used: same entry+kind passes; other entry, other kind, entry prefix, missing stem fail (task-17 #4)",
+        verdict([] if rneg[0] == [] and all(rneg[1:]) else [rneg]))
+    pm_res = {("D", "executorProperty_tick"): ("pass", ""), ("D", "periodShrink_tick"): ("fail", "override not effective: only 1 of 2 effects within 30s (allowance 10s)"),
+              ("E", "executorProperty_tick"): ("fail", "override not effective: 기본 스키마 행 수 변화"), ("E", "periodShrink_tick"): ("fail", "resident effect not observed within 30s")}
+    pm = {"executorProperty_tick": ("pass", None), "periodShrink_tick": ("fail", PERIOD_NOT_EFFECTIVE_RX)}
+    log(["SELF"], "SELF", "per_method_errs: pass+launcher message ok; other method's 'override not effective' does not satisfy periodShrink (task-18 #2)",
+        verdict([] if per_method_errs(pm_res, "D", pm) == [] and len(per_method_errs(pm_res, "E", pm)) == 2 else [per_method_errs(pm_res, "D", pm), per_method_errs(pm_res, "E", pm)]))
     log(["SELF"], "SELF", "EXITED_RX", verdict([] if EXITED_RX.search("x SUT exited before effect (exit 137) y") and not EXITED_RX.search("SUT exited before effect") else ["rx"]))
     java = Path(mk_tmp()) / "T.java"
     java.write_text('class T {\n @Test void a_one() {}\n @Test public void b_two() {}\n'

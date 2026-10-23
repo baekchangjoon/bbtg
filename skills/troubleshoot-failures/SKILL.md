@@ -65,6 +65,7 @@ exit 1 의 상관 행 유무는 로그만으로는 알 수 없어 정규식 규�
 | `agent target not registered …` · `quartz nudge updated N rows …` · `SUT ready too close to fire time` | 환경(주입 실효) | `AGENT_TARGET_NOT_REGISTERED` · `QUARTZ_NUDGE_UPDATED` · `SUT_READY_TOO_CLOSE` |
 | `BBTG_AGENT error=` | 환경 | `BBTG_AGENT_ERROR` |
 | `override not effective: first effect at …` | 환경 | `OVERRIDE_NOT_EFFECTIVE` |
+| `override not effective: only <n> of <m> effects within <w>s …`(주기 재정의를 줬는데 창 안 효과가 일부만 — 앱이 주기 키를 덮어씀) | 환경 | `OVERRIDE_NOT_EFFECTIVE` |
 | 로그의 Quartz `JobExecutionException`·Executor/Timer 작업 예외 + 업무 단언 실패 | SUT 결함 | (규칙 없음 — 에이전트가 이 표로 판정) |
 
 마지막 행은 정규식 규칙으로 만들지 않습니다. 작업 예외 로그는 실패 시나리오 테스트(`jobFailure_`·`failureStops_`·`timerSiblingStopsOnFailure_`, green이 정상)에서도 나오므로 로그만으로는 결함인지 알 수 없습니다. **에이전트가** 실패한 테스트가 실패 시나리오가 아니고 업무 단언(`assertEquals`·`assertTrue` 의 효과 행·외부 호출 수)이 깨졌는지 확인한 뒤 이 표에 따라 `SUT 결함`으로 분류합니다. agent 부착 시 JVM 이 찍는 CDS 공유 경고 줄(`Sharing is only supported for boot loader classes …`)은 매칭 전에 걸러지므로 진단에 나타나지 않습니다.

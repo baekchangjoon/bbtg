@@ -246,6 +246,8 @@ _cases4b = [
     ("AssertionError: agent target not registered within 30s: com.example.Main#main", "AGENT_TARGET_NOT_REGISTERED", "환경"),
     ("AssertionError: quartz nudge updated 0 rows (expected 1)", "QUARTZ_NUDGE_UPDATED", "환경"),
     ("AssertionError: override not effective: first effect at 12s, expected after fire", "OVERRIDE_NOT_EFFECTIVE", "환경"),
+    ("java.lang.AssertionError: override not effective: only 1 of 2 effects within 30s (allowance 10s) — period override not applied? (--tick.period.ms=7500)",
+     "OVERRIDE_NOT_EFFECTIVE", "환경"),                                     # fix wave A: 런처 awaitEffect 소유 메시지 (주기 재정의 + 일부 효과)
     ("BBTG_AGENT error=cannot read config docker/x", "BBTG_AGENT_ERROR", "환경"),
     ("AssertionError: SUT exited before effect (exit 1)", "SUT_EXITED_BEFORE_EFFECT", "환경"),
 ]

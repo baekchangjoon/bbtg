@@ -14,7 +14,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** ScheduledLauncher.startResident/awaitEffect 를 가짜 docker + H2 로 검증하는 자식 JVM 진입점.
- *  ResidentProbe <observed|exited|timeout|awaitdb|dupurl|longwindow|wiremock|effects> <batch-map.json> — 결과 "R <key>=<value>". */
+ *  ResidentProbe <observed|exited|timeout|awaitdb|dupurl|longwindow|partial|partialzero|slow|wiremock|effects> <batch-map.json> — 결과 "R <key>=<value>".
+ *  partial·partialzero 는 주기 키 재정의(--app.period.ms=500)를 주고 min_effects=2 로 기다린다(효과 1건·0건). slow 는 재정의 없이 효과 1건·min 2. */
 public class ResidentProbe {
     static void r(String key, Object value) { System.out.println("R " + key + "=" + value); System.out.flush(); }
 
@@ -43,7 +44,8 @@ public class ResidentProbe {
         db.execute("CREATE TABLE heartbeat (id INT)");
         db.execute("INSERT INTO heartbeat VALUES (1)");                         // 기동 전 1행 → 기준값 1
         ScheduledLauncher.Effect target = ScheduledLauncher.Effect.dbWrite("heartbeat", null);
-        List<String> extra = "dupurl".equals(a[0]) ? List.of("--x=1", "--spring.datasource.url=jdbc:h2:mem:other") : List.of("--x=1");
+        List<String> extra = "dupurl".equals(a[0]) ? List.of("--x=1", "--spring.datasource.url=jdbc:h2:mem:other")
+                : "partial".equals(a[0]) || "partialzero".equals(a[0]) ? List.of("--x=1", "--app.period.ms=500") : List.of("--x=1");
         Instant t0 = Instant.now();
         try (ScheduledLauncher sut = ScheduledLauncher.startResident("T1", stem, db, "jdbc:h2:mem:x", target, extra)) {
             r("baseline", sut.baseline());
@@ -72,6 +74,15 @@ public class ResidentProbe {
                     r("error", "none");
                 } catch (IllegalArgumentException e) {
                     r("error", e.getMessage().split("\n")[0]);
+                }
+            } else if ("partial".equals(a[0]) || "partialzero".equals(a[0]) || "slow".equals(a[0])) {   // 원장 2026-10-23: 일부 효과 + 주기 재정의 → override not effective
+                if (!"partialzero".equals(a[0])) db.execute("INSERT INTO heartbeat VALUES (2)");   // 첫 실행 1건만 (두 번째 실행이 오지 않음)
+                try {
+                    sut.awaitEffect(target, 2, Duration.ofSeconds(2));
+                    r("error", "none");
+                } catch (AssertionError e) {
+                    r("error", e.getMessage().split("\n")[0]);
+                    r("stoppedBeforeClose", stopLogged());
                 }
             } else {
                 try {
