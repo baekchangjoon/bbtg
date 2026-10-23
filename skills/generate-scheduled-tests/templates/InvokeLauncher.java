@@ -88,11 +88,18 @@ final class InvokeLauncher {
         return launch(tid, spec, String.join(" ", spec.targetArgs()), extraArgs, timeout, null);
     }
 
-    /** batch-map 디렉터리(test.scheduled.batch-map-dir)에서 kind=scheduled_method·name=target 인 진입점. 디렉터리·항목이 없으면 null(2차 batch-map 과 같은 동작),
-     *  둘 이상이면 IllegalStateException (어느 설정을 쓸지 모른다 — fail closed). */
+    /** batch-map 디렉터리(test.scheduled.batch-map-dir)에서 kind=scheduled_method·name=target 인 진입점. 항목이 없으면 null(2차 batch-map 과 같은 동작).
+     *  프로퍼티를 지정하지 않았고 기본 디렉터리(.bbtg/artifacts/batch-map)도 없으면 null(batch-map 미구성 — agent 없이 2차 argv 그대로).
+     *  fail closed (IllegalStateException, docker 실행 전): 프로퍼티로 지정한 디렉터리가 없음, index.json 이 아닌 .json 을 파싱할 수 없음
+     *  (agent 가 필요한 F6c 대상을 조용히 agent 없이 띄우지 않는다), 같은 대상 진입점이 둘 이상. */
     static Map<String, Object> scheduledEntry(String target) throws IOException {
-        Path dir = Path.of(System.getProperty("test.scheduled.batch-map-dir", ".bbtg/artifacts/batch-map"));
-        if (target.startsWith("quartz:") || !Files.isDirectory(dir)) return null;
+        String configured = System.getProperty("test.scheduled.batch-map-dir");
+        Path dir = Path.of(configured != null ? configured : ".bbtg/artifacts/batch-map");
+        if (target.startsWith("quartz:")) return null;
+        if (!Files.isDirectory(dir)) {
+            if (configured != null) throw new IllegalStateException("test.scheduled.batch-map-dir 디렉터리가 없다: " + dir + " (inspect-batch 산출 경로 확인)");
+            return null;
+        }
         List<Path> files;
         try (java.util.stream.Stream<Path> s = Files.list(dir)) {
             files = s.filter(f -> f.getFileName().toString().endsWith(".json") && !"index.json".equals(f.getFileName().toString())).sorted().toList();
@@ -103,8 +110,8 @@ final class InvokeLauncher {
             Map<String, Object> e;
             try {
                 e = MiniJson.parse(Files.readString(f));
-            } catch (RuntimeException notEntry) {
-                continue;                                                              // batch-map 이 아닌 JSON — 대상 판정과 무관
+            } catch (RuntimeException unreadable) {                                    // 대상 진입점일 수 있다 — 건너뛰면 agent 없이 띄우는 fail-open
+                throw new IllegalStateException("batch-map 파일을 파싱할 수 없다: " + f + " (" + unreadable.getMessage() + ")", unreadable);
             }
             if (!"scheduled_method".equals(MiniJson.str(e.get("kind"))) || !target.equals(MiniJson.str(e.get("name")))) continue;
             if (found != null) throw new IllegalStateException("batch-map 에 " + target + " 진입점이 둘 이상: " + foundFile + ", " + f);

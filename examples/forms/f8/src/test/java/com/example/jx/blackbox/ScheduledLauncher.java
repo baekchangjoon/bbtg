@@ -369,11 +369,11 @@ final class ScheduledLauncher implements AutoCloseable {
     private static final Pattern ENV_KEY = Pattern.compile("[A-Z_][A-Z0-9_]*");
     /** 호스트 docker CLI 의 환경에 들어가는 env override 키 금지 목록 (보안: DOCKER_HOST·PATH·LD_* 등으로 호스트 docker 를 탈취하지 못하게). Python config_sources.ENV_KEY_DENY_* 와 동일해야 한다(selftest 가 대조). */
     static final String[] ENV_KEY_DENY_PREFIXES = {"DOCKER_", "COMPOSE_", "LD_", "DYLD_", "BUILDKIT_", "PYTHON", "NODE_", "JAVA_", "JDK_", "_JAVA_", "BBTG_",
-            "GO", "XDG_", "GIT_", "SSH_", "CONTAINERS_"};
+            "GO", "XDG_", "GIT_", "SSH_", "CONTAINERS_", "MALLOC_"};
     static final java.util.Set<String> ENV_KEY_DENY_NAMES = java.util.Set.of("PATH", "HOME", "USER", "SHELL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "PS4", "PROMPT_COMMAND",
             "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TZ",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "KUBECONFIG",
-            "SSH_AUTH_SOCK", "CONTAINER_HOST", "DOCKER_CONFIG");
+            "SSH_AUTH_SOCK", "CONTAINER_HOST", "DOCKER_CONFIG", "GLIBC_TUNABLES");
 
     /** env override 키 허용 여부 — 문자 집합 [A-Z_][A-Z0-9_]* + 금지 이름·접두(대소문자 무시). Python config_sources.is_env_key_allowed 와 같은 규칙.
      *  넓은 접두(PYTHON·JAVA_·GO 등)는 정당한 앱 키도 막는다 — fail closed. */

@@ -1996,6 +1996,10 @@ check("SEC (fix wave F4): charset [A-Z_][A-Z0-9_]* enforced (lowercase/mixed/dig
       [False] * 7 + [True, True])
 check("SEC (fix wave F5): broad prefixes fail closed on legitimate-looking app keys (documented)",
       [_cfg.is_env_key_allowed(k) for k in ("PYTHONISTA_MODE", "JAVA_APP_PROFILE", "GOOD_KEY")], [False, False, False])
+# Task 21 pre-step (fix-wave Minor #3): glibc 튜너블·malloc 디버그 env 도 호스트 docker CLI 에 넘기지 않는다
+check("SEC (Task 21 Minor #3): GLIBC_TUNABLES and MALLOC_* denied (case-insensitive), MALLOCX_ / APP_MALLOC_X allowed",
+      [_cfg.is_env_key_allowed(k) for k in ("GLIBC_TUNABLES", "MALLOC_CHECK_", "MALLOC_ARENA_MAX", "malloc_perturb_", "MALLOCX_MODE", "APP_MALLOC_X")],
+      [False, False, False, False, True, True])
 check("SEC (fix wave F1): checked_via — env via of a denied key → None, allowed key keeps env, non-env via untouched",
       _safe(lambda: [_cfg.checked_via(_rreg.by_id("plain_java17")(), s, k) for s, k in
                      (({"kind": "sysenv"}, "DOCKER_HOST"), ({"kind": "sysenv"}, "SYNC_PERIOD_MS"), ({"kind": "sysenv"}, "http_proxy"),
@@ -2516,7 +2520,6 @@ check("REQ-541b: wiremock_aliases — http 이고 포트가 WireMock 포트(8080
 check("REQ-541b: external_hosts(java-executor) — 하드코딩 리터럴만",
       _cs11.external_hosts(_cs11.scan(__import__("common_lib.runtime_adapters.base", fromlist=["scan_project"]).scan_project(_REPO / "tests" / "java-executor"))),
       ["http://legacy-partner:8080"])
-
 
 # ─── 4b Task 9 fix: trace_java_expr — 접근 제한자 붙은 @Value 필드, 3인자 Environment.getProperty(k, T.class, d) ───
 _TR9_CLASS = ('public class P {\n  @Value("${p.initial-ms:600000}")\n  private long initialMs;\n'

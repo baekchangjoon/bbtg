@@ -416,6 +416,50 @@ def run_checks():
     check("REQ-542a(fix wave B): two batch-map entries for the same target → IllegalStateException before docker (fail closed)",
           ("진입점이 둘 이상" in rr.stderr, argv, (inv_cfg_dir / "T10.properties").exists()), (True, [], False))
 
+    # ---------- Task 21 pre-step (fix-wave Minor #1·#2): InvokeLauncher 는 읽을 수 없는 batch-map 에서 fail closed ----------
+    no_map_props = [p for p in inv_props if not p.startswith("-Dtest.scheduled.batch-map-dir=")]
+    bad_maps = inv / "bad-maps"
+    bad_maps.mkdir(parents=True, exist_ok=True)
+    (bad_maps / "y-m.json").write_text('{"kind": "scheduled_method", "name": "com.x.Y#m", "injection": {"mode": "agent"', encoding="utf-8")
+    (bad_maps / "index.json").write_text("not json", encoding="utf-8")
+    rr = java([PKG + ".InvokeLauncher", "--launch", "T11", "com.x.Y#m", "30"], props=no_map_props + ["-Dtest.scheduled.batch-map-dir=" + str(bad_maps)],
+              env={"OUT_ARGV": str(inv / "T11.argv"), "OUT_CFG": str(inv / "T11.cfg"), "TGT": "com.x.Y#m"})
+    check("REQ-542a(Task 21 Minor #1): unparseable batch-map entry JSON → IllegalStateException naming the file, no docker run",
+          ("IllegalStateException" in rr.stderr, "batch-map 파일을 파싱할 수 없다" in rr.stderr, "y-m.json" in rr.stderr, (inv / "T11.argv").exists(), rr.returncode != 0),
+          (True, True, True, False, True))
+    rr = java([PKG + ".InvokeLauncher", "--launch", "T12", "com.x.Y#m", "30"], props=no_map_props + ["-Dtest.scheduled.batch-map-dir=" + str(inv / "no-such-maps")],
+              env={"OUT_ARGV": str(inv / "T12.argv"), "OUT_CFG": str(inv / "T12.cfg"), "TGT": "com.x.Y#m"})
+    check("REQ-542a(Task 21 Minor #1): explicit test.scheduled.batch-map-dir that does not exist → IllegalStateException, no docker run",
+          ("IllegalStateException" in rr.stderr, "test.scheduled.batch-map-dir" in rr.stderr, (inv / "T12.argv").exists(), rr.returncode != 0), (True, True, False, True))
+    nocfg = inv / "no-config-cwd"
+    nocfg.mkdir(parents=True, exist_ok=True)
+    e13 = dict(os.environ, OUT_ARGV=str(inv / "T13.argv"), OUT_CFG=str(inv / "T13.cfg"), TGT="com.x.Y#m")
+    e13.pop("JAVA_TOOL_OPTIONS", None)
+    rr = subprocess.run([JAVA, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", CP] + no_map_props
+                        + [PKG + ".InvokeLauncher", "--launch", "T13", "com.x.Y#m", "30"], capture_output=True, text=True, timeout=120, env=e13, cwd=str(nocfg))
+    check("REQ-594a(Task 21 Minor #1): no batch-map configured (property unset, default .bbtg/artifacts/batch-map absent) → no agent, 2차 argv 그대로",
+          (rr.stdout.strip(), [a for a in ((inv / "T13.argv").read_text().splitlines() if (inv / "T13.argv").exists() else ["<no run> bbtg-agent"]) if "bbtg-agent" in a]),
+          ("EXIT=0 OK=true", []))
+    # Minor #2: ScheduledLauncher 없이(3b dbjob 처럼 InvokeLauncher 만 복사) 컴파일한 사본 — agent 진입점이면 지원 클래스 없음 ISE, docker 0회
+    nosl_src, nosl_cls = _WORK / "nosl-src", _WORK / "nosl-classes"
+    nosl_src.mkdir(parents=True, exist_ok=True)
+    nosl_files = []
+    for d, names in ((BATCH_TEMPLATES, SUPPORT_CLASSES), (TEMPLATES, ("SchemaDb", "InvokeLauncher", "MiniJson"))):
+        for n in names:
+            (nosl_src / (n + ".java")).write_text((d / (n + ".java")).read_text(encoding="utf-8").replace("${PACKAGE}", PKG), encoding="utf-8")
+            nosl_files.append(str(nosl_src / (n + ".java")))
+    nc = subprocess.run([JAVAC, "--release", "17", "-encoding", "UTF-8", "-d", str(nosl_cls)] + nosl_files, capture_output=True, text=True, timeout=120)
+    check("REQ-542a(Task 21 Minor #2): InvokeLauncher compiles without ScheduledLauncher (3b dbjob copies)", (nc.returncode, nc.stderr[-600:]), (0, ""))
+    (inv_maps / "y-m-dup.json").unlink()
+    e14 = dict(os.environ, OUT_ARGV=str(inv / "T14.argv"), OUT_CFG=str(inv / "T14.cfg"), TGT="com.x.Y#m")
+    e14.pop("JAVA_TOOL_OPTIONS", None)
+    rr = subprocess.run([JAVA, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", str(nosl_cls)] + inv_props
+                        + [PKG + ".InvokeLauncher", "--launch", "T14", "com.x.Y#m", "30"], capture_output=True, text=True, timeout=120, env=e14)
+    check("REQ-542a(Task 21 Minor #2): injection.mode=agent entry without ScheduledLauncher → IllegalStateException '지원 클래스가 없다', docker 0 runs, no cfg",
+          ("IllegalStateException" in rr.stderr, "ScheduledLauncher 지원 클래스가 없다" in rr.stderr, (inv / "T14.argv").exists(),
+           (inv_cfg_dir / "T14.properties").exists(), rr.returncode != 0),
+          (True, True, False, False, True))
+
     # ---------- REQ-116 / 115 / 129 / 127a / cron 교차: LauncherProbe ----------
     cron_cases = parity_cases()                                                            # REQ-162f: Python selftest 와 같은 파일
     cron_file = PARITY_CASES
@@ -965,7 +1009,8 @@ def _nonboot_checks(base_props, runs, resident_fn):
     sc("A", "envdeny", "start", _ev("DOCKER_HOST"), ["--DOCKER_HOST=tcp://evil:2375"], conf={"FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|DOCKER_HOST"})
     sc("A", "envok", "start", _ev("SYNC_PERIOD_MS"), ["--SYNC_PERIOD_MS=500"], conf={"FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|SYNC_PERIOD_MS"})
     _DENY_JAVA = (("ld", "LD_PRELOAD", "/tmp/evil.so"), ("path", "PATH", "/tmp/evil"), ("jto", "JAVA_TOOL_OPTIONS", "-javaagent:/tmp/evil.jar"),
-                  ("proxy", "HTTP_PROXY", "http://evil:3128"), ("ssl", "SSL_CERT_FILE", "/tmp/evil.pem"), ("go", "GODEBUG", "x509ignoreCN=0"))
+                  ("proxy", "HTTP_PROXY", "http://evil:3128"), ("ssl", "SSL_CERT_FILE", "/tmp/evil.pem"), ("go", "GODEBUG", "x509ignoreCN=0"),
+                  ("glibc", "GLIBC_TUNABLES", "glibc.malloc.check=3"), ("malloc", "MALLOC_ARENA_MAX", "1"))  # Task 21 Minor #3
     for _tag, _k, _v in _DENY_JAVA:                                                    # fix wave F6: 접두·이름별 Java 동작 (parity 만으로는 Java 쪽 분기 누락을 못 잡는다)
         sc("A", "envdeny-" + _tag, "start", _ev(_k), ["--%s=%s" % (_k, _v)], conf={"FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|" + _k})
     sc("A", "dbkey", "start", bm_nb, ["--db.url=jdbc:mysql://elsewhere/x"])
