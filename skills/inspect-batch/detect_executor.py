@@ -431,7 +431,7 @@ def _via(ctx, timing: dict):
     Boot F7 은 앱 인자만 넘기므로 boot_property(@Value·Environment)만 바뀐다 — System.getProperty·getenv·Properties 파일은 None.
     비 Boot 크론(공백이 있는 문자열)은 JAVA_TOOL_OPTIONS 로 못 넘기므로 overlay_file·env 만 (ruling: cron via)."""
     src = timing.get("source") or {}
-    via = ctx.adapter.override_via(src)
+    via = config_sources.checked_via(ctx.adapter, src, timing.get("key"))
     if ctx.boot:
         return via if src.get("kind") == "boot_property" else None
     if "unit_ms" not in timing and via not in ("overlay_file", "env"):
@@ -730,7 +730,7 @@ def _db_overrides(ctx, s, origins, reasons) -> tuple:
         if info is None or comp[slot] is not None:
             continue
         comp[slot] = key
-        ovs.append({"key": key, "source": info["source"], "via": ctx.adapter.override_via(info["source"]), "role": role})
+        ovs.append({"key": key, "source": info["source"], "via": config_sources.checked_via(ctx.adapter, info["source"], key), "role": role})
     url_ov = next((o for o in ovs if o["role"] == "db_url"), None)
     comp["via"] = url_ov["via"] if url_ov else None
     uses_db = bool(s["eff"]["order"]) or s["eff"]["db_calls"] or bool(keys)
@@ -865,7 +865,7 @@ def _build(ctx, s, isolation=None) -> dict:
         for u in urls:
             info = config_sources.resolve(ctx.index, u, ctx.all_origins)
             if info is not None:
-                base_ovs.append({"key": u, "source": info["source"], "via": ctx.adapter.override_via(info["source"]), "role": "base_url"})
+                base_ovs.append({"key": u, "source": info["source"], "via": config_sources.checked_via(ctx.adapter, info["source"], u), "role": "base_url"})
         iso = {"mode": "db_per_test", "supported": True, "reason": None, "components": comps}
         for r in config_sources.entry_reasons(ctx.index, origins, db_ovs + base_ovs):
             if not r.startswith(("external_url_hardcoded:", "jdbc_url_hardcoded:")) and r != "config_source_dynamic: DB URL source not resolved statically":

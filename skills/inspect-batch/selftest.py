@@ -2938,6 +2938,36 @@ _PLAIN_POM = "<dependency><groupId>org.quartz-scheduler</groupId><artifactId>qua
 _SQP, _JQ = _REPO / "tests" / "spring-quartz-plain", _REPO / "tests" / "java-quartz"
 
 
+
+# fix wave G (task-8 #10): 비 Boot Quartz 탐지기 예외가 --list 전체를 깨지 않는다 (_scan_resident_safe 와 같은 경고 처리)
+def _ib_qboom(*args):
+    spec = importlib.util.spec_from_file_location("ib_cli_qboom", _SKILL / "cli.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("quartz detector exploded")
+    mod.detect_quartz_plain.rows = _boom
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            mod.main(list(args))
+            rc = 0
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        except Exception as exc:                # noqa: BLE001 — 수정 전에는 traceback 으로 끝난다(red)
+            rc = "raised %s" % type(exc).__name__
+    return rc, out.getvalue(), err.getvalue()
+
+
+_qbrc, _qbout, _qberr = _ib_qboom("--path", str(_copy_fx(_REPO / "tests" / "java-executor")), "--list", "--no-save")
+_qbj = json.JSONDecoder().raw_decode(_qbout.lstrip())[0] if _qbrc == 0 and _qbout.strip() else {}
+check("fix wave G: --list — non-Boot quartz detector exception → exit 0, other entry points kept, warning in warnings + stderr",
+      (_qbrc, "com.example.jx.Main#main@1" in {e.get("name") for e in _qbj.get("entry_points", [])},
+       any("quartz" in w and "quartz detector exploded" in w for w in _qbj.get("warnings", [])), "quartz detector exploded" in _qberr),
+      (0, True, True, True))
+
+
 def _qapp(java_files: dict, resources=None, build=_SPRING_POM) -> Path:
     root = _project(java_files, build=build)
     for rel, text in (resources or {}).items():
@@ -3499,6 +3529,26 @@ check("REQ-514e: effects from lambda, method ref and TimerTask subclass (local R
       [_xtable(_j[k]) for k in (4, 5, 6, 7)] + [_xt(_j[5], "runnable")[0], _xt(_j[4], "runnable")[0]],
       ["cleanup_log", "fail_attempt", "pair_attempt", "timer_b_log", {"class": "com.example.jx.Main", "method": "runFailTask"},
        {"class": "com.example.jx.CleanupTask", "method": "run"}])
+# fix wave F (sec-envdeny F1): 재정의 via 를 직접 계산하던 detect_executor 세 경로(스케줄 키 _via·사업 DB 키·base URL)도 금지 키 env 를 None 으로 —
+# 금지 키가 batch-map 에 via=env 로 실려 테스트 실행 시점(Java IAE)에서야 실패하지 않고 inspect 단계에서 표면화된다
+from common_lib import config_sources as config_sources_ib  # noqa: E402
+_jxd = _copy_fx(_JX)
+_jmain = _jxd / "src/main/java/com/example/jx/Main.java"
+_jmain.write_text(_jmain.read_text(encoding="utf-8").replace('"SYNC_INITIAL_MS"', '"DOCKER_SYNC_INITIAL_MS"').replace('"PARTNER_URL"', '"DOCKER_PARTNER_URL"')
+                  .replace('System.getProperty("db.url", "jdbc:mysql://localhost:3306/app")', 'System.getenv("DOCKER_DB_URL")'), encoding="utf-8")
+_jd2 = _xa(_jxd, "com.example.jx.Main#main@2", "plain")
+check("SEC (fix wave F1): detect_executor schedule/db/base-url env vias of denied keys → None (+ config_source_dynamic:), allowed key keeps env",
+      (_xov(_jd2), _xov(_jd2, "db_url"), _xov(_jd2, "base_url"),
+       sorted({r.split(":")[0] for r in _jd2.get("generation_reasons") or [] if "DOCKER_" in r})),
+      ({"SYNC_PERIOD_MS": "env"}, {"DOCKER_DB_URL": None}, {"DOCKER_PARTNER_URL": None}, ["config_source_dynamic"]))   # 금지 스케줄 키는 재정의 불가 → overrides 에 없음(하드코딩 취급)
+_qd_app = _copy_fx(_JX)
+(_qd_app / "src/main/java/com/example/jx/Q.java").write_text('package com.example.jx;\npublic class Q {\n  String u = System.getenv("DOCKER_DB_URL");\n'
+                                                            '  String s = System.getenv("LEDGER_DB_URL");\n}\n', encoding="utf-8")
+_qidx = config_sources_ib.scan(__import__("common_lib.runtime_adapters.base", fromlist=["scan_project"]).scan_project(_qd_app))
+_qns = __import__("types").SimpleNamespace(index=_qidx, adapter=__import__("common_lib.runtime_adapters.plain", fromlist=["x"]).PlainJava17Adapter(), local_files=set())
+check("SEC (fix wave F1): detect_quartz_plain._override env via of a denied key → None, allowed key keeps env",
+      [(detect_quartz_plain._override(_qns, k, "db_url", config_sources_ib.all_origins(_qidx), {}) or {}).get("via") for k in ("DOCKER_DB_URL", "LEDGER_DB_URL")],
+      [None, "env"])
 check("REQ-541b: hardcoded http URL with port 8080 → lock + lock_key; https → external_url_hardcoded:",
       ((_j[4]["external_isolation"]["mode"], _j[4].get("external_hosts"), _j[4].get("lock_key"), _j[4]["generation"]),
        _has_reason(_xa(_copy_fx(_FX_STATIC / "executor-https-hardcoded"), "com.example.st.Main#main@1", "plain"), "external_url_hardcoded:")),
@@ -3743,7 +3793,7 @@ check("REQ-514c(fix #11): switch rule arrow `case X ->` is not a lambda body", (
 check("REQ-514c(fix #9/M9): configurer hardcoded target gets no agent fire site", [s for s in (_tick.get("agent") or {}).get("sites", []) if s["role"] == "target"], [])
 _ctx9 = __import__("types").SimpleNamespace(boot=False, adapter=__import__("common_lib.runtime_adapters.plain", fromlist=["x"]).PlainJava17Adapter())
 check("REQ-521a(fix #9/M8): non-Boot cron timing via jvm_sysprop is not overridable (spaces), overlay_file/env are",
-      [detect_executor._overridable(_ctx9, {"source": {"kind": k}, "key": "c", "default": None}) for k in ("sysprop", "classpath_file", "sysenv")]
+      [detect_executor._overridable(_ctx9, {"source": {"kind": k}, "key": "CRON_C", "default": None}) for k in ("sysprop", "classpath_file", "sysenv")]   # env 키는 [A-Z_][A-Z0-9_]* (fix wave F4)
       + [detect_executor._overridable(_ctx9, {"source": {"kind": "sysprop"}, "key": "d", "default_ms": 1, "format": "ms", "unit_ms": 1})],
       [False, True, True, True])
 

@@ -1984,6 +1984,26 @@ check("SEC: is_env_key_allowed",
                                             "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "BBTG_X", "PATH", "HOME", "TZ", "CLASSPATH", "IFS",
                                             "SYNC_PERIOD_MS", "APP_MODE", "DB_PASSWORD", "PATHX")],
       [False] * 16 + [True] * 4)
+# fix wave F (sec-envdeny F2·F4·F5): 프록시·TLS·Go·XDG·SSH·kube·git·대체 런타임 키, 문자 집합 [A-Z_][A-Z0-9_]*, 대소문자 무시 비교.
+# PYTHON*·JAVA_*·GO* 같은 넓은 접두는 정당한 앱 키(PYTHONISTA_MODE·JAVA_APP_PROFILE·GOOD_KEY)도 막는다 — fail closed(문서화된 trade-off)
+check("SEC (fix wave F2): proxy/TLS/Go/XDG/SSH/kube/git/container keys denied",
+      [_cfg.is_env_key_allowed(k) for k in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "GODEBUG", "GOFLAGS",
+                                            "GOMAXPROCS", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK", "KUBECONFIG", "GIT_DIR", "GIT_SSH_COMMAND",
+                                            "CONTAINER_HOST", "CONTAINERS_CONF", "DOCKER_CONFIG")],
+      [False] * 18)
+check("SEC (fix wave F4): charset [A-Z_][A-Z0-9_]* enforced (lowercase/mixed/digit-first/empty/dash denied), case-insensitive deny",
+      [_cfg.is_env_key_allowed(k) for k in ("http_proxy", "Https_Proxy", "app_mode", "1ABC", "", "A-B", "DOCKER HOST", "SYNC_PERIOD_MS", "_X")],
+      [False] * 7 + [True, True])
+check("SEC (fix wave F5): broad prefixes fail closed on legitimate-looking app keys (documented)",
+      [_cfg.is_env_key_allowed(k) for k in ("PYTHONISTA_MODE", "JAVA_APP_PROFILE", "GOOD_KEY")], [False, False, False])
+check("SEC (fix wave F1): checked_via — env via of a denied key → None, allowed key keeps env, non-env via untouched",
+      _safe(lambda: [_cfg.checked_via(_rreg.by_id("plain_java17")(), s, k) for s, k in
+                     (({"kind": "sysenv"}, "DOCKER_HOST"), ({"kind": "sysenv"}, "SYNC_PERIOD_MS"), ({"kind": "sysenv"}, "http_proxy"),
+                      ({"kind": "sysprop"}, "DOCKER_HOST"))]),
+      [None, "env", None, "jvm_sysprop"])
+_ov_src = {p.name: p.read_text(encoding="utf-8") for p in sorted((_REPO / "skills").rglob("*.py")) if p.name != "selftest.py"}
+check("SEC (fix wave F1): adapter.override_via is called only from config_sources.checked_via (single denylist entry point)",
+      sorted("%s:%d" % (n, t.count(".override_via(")) for n, t in _ov_src.items() if ".override_via(" in t), ["config_sources.py:1"])
 _sl_src = (_REPO / "skills/generate-scheduled-tests/templates/ScheduledLauncher.java").read_text(encoding="utf-8")
 _jp = re.search(r"ENV_KEY_DENY_PREFIXES\s*=\s*\{([^}]*)\}", _sl_src)
 _jn = re.search(r"ENV_KEY_DENY_NAMES\s*=\s*java\.util\.Set\.of\(([^)]*)\)", _sl_src)
@@ -2425,6 +2445,26 @@ check("REQ-533b: reasons are in the closed prefix set and name the offending val
       (all(_forms7.check_reason(r) for rs in _t7_reasons for r in rs), "'purge.purge job'" in _t7_reasons[3][0],
        "com.example.exec.PollService#start:42" in _t7_reasons[2][0]),
       (True, True, True))
+# fix wave G (task-7 minor): '.' 없는 JobKey·',' 포함 키는 serialize 가 ValueError — reasons 가 먼저 trigger_unavailable: 로 막아야 한다
+_t7_badkeys = [dict(_T7_QRAM, quartz=dict(_T7_QRAM["quartz"], job_key=k)) for k in ("purgeJob", ".purge", "purge.", "pu,rge.x")]
+check("fix wave G: JobKey not group.name → trigger_unavailable: (agent config job key), named in the reason",
+      [[(r.split(":", 1)[0], "job key" in r, repr(k) in r) for r in _ap.reasons(e, _t7_plain)] for e, k in zip(_t7_badkeys, ("purgeJob", ".purge", "purge.", "pu,rge.x"))],
+      [[("trigger_unavailable", True, True)]] * 4)
+
+
+def _t7_serialize_ok(entry):
+    try:
+        agent = entry.get("agent") or _ap.plan(entry, entry.get("cohabitants") or [])
+        if agent:
+            _ap.serialize(agent)
+        return "ok"
+    except ValueError as e:
+        return "ValueError: %s" % e
+
+
+check("fix wave G: every entry with no agent reasons serializes without ValueError (bad job keys are caught by reasons first)",
+      [(not _ap.reasons(e, _t7_plain)) <= (_t7_serialize_ok(e) == "ok") for e in [_T7_EXEC, _T7_QRAM, _T7_EXT] + _t7_badkeys]
+      + [_t7_serialize_ok(e).startswith("ValueError") for e in _t7_badkeys[:1]], [True] * 8)
 check("REQ-520b: readiness kinds order = adapter NONBOOT_READINESS_KINDS; lint targets include readiness.py/agent_plan.py",
       (_rd.NONBOOT_READINESS_KINDS, all(p in _lint6.RUNTIME_TARGETS and p in _lint6.FORMS_TARGETS
                                          for p in ("skills/common_lib/readiness.py", "skills/common_lib/agent_plan.py"))),

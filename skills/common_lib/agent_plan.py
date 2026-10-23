@@ -142,6 +142,9 @@ def reasons(entry: dict, project) -> list:
     bad =[v for v in _agent_values(agent) if not VALUE_RE.fullmatch(v)]
     if bad:
         out.append("trigger_unavailable: agent config charset — value outside [A-Za-z0-9._$#:,-]: %s" % ", ".join(repr(v) for v in bad))
+    bad_keys = [k for g in agent.get("quartz") or [] for k in list(g.get("fire") or []) + list(g.get("pause") or []) if not _is_group_name(k)]
+    if bad_keys:                                                     # serialize 의 _check_job_keys 와 같은 규칙 — 지원 판정 entry 가 실행 시점 ValueError 로 깨지지 않게
+        out.append("trigger_unavailable: agent config job key — not group.name (one '.' separator, no ','): %s" % ", ".join(repr(k) for k in bad_keys))
     if agent.get("sites") and _NO_LINES_RE.search(_build_text(project)):
         out.append("trigger_unavailable: agent needs class files with line numbers but the build compiles without them (-g:none or <debug>false</debug>)")
     lambda_sites = []
@@ -165,12 +168,18 @@ def _check(key: str, value: str) -> str:
     return "%s=%s\n" % (key, value)
 
 
+def _is_group_name(job_key) -> bool:
+    if not isinstance(job_key, str):
+        return False
+    dot = job_key.find(".")
+    return 0 < dot < len(job_key) - 1 and "," not in job_key
+
+
 def _check_job_keys(key: str, keys) -> str:
     for job_key in keys:
         if not isinstance(job_key, str):
             raise ValueError("%s entries must be strings: %r" % (key, job_key))
-        dot = job_key.find(".")
-        if dot <= 0 or dot == len(job_key) - 1 or "," in job_key:
+        if not _is_group_name(job_key):
             raise ValueError("%s entries must be group.name (got %r)" % (key, job_key))
     return ",".join(keys)
 

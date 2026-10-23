@@ -810,7 +810,7 @@ def _override(app, key: str, role: str, origins, sched, cron: bool = False):
     src = _source(app, key, origins, sched)
     if src is None:
         return None
-    o = {"key": key, "source": src, "via": app.adapter.override_via(src), "role": role}
+    o = {"key": key, "source": src, "via": config_sources.checked_via(app.adapter, src, key), "role": role}
     if src.get("file") and src["file"] in app.local_files:          # spec §8.3: local override 파일의 키는 -D 가 진다 → overlay
         o["via"], o["via_reason"] = "overlay_file", "local_override"
     elif cron and src.get("file"):

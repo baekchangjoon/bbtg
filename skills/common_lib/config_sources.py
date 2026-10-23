@@ -252,14 +252,32 @@ def role_of(key: str):
     return None
 
 
-# env override 키 금지 목록 — 호스트 docker CLI 환경 오염(DOCKER_HOST·PATH·LD_* 등) 방지. ScheduledLauncher.java 의 ENV_KEY_DENY_* 와 동일(selftest 가 대조).
-ENV_KEY_DENY_PREFIXES = ("DOCKER_", "COMPOSE_", "LD_", "DYLD_", "BUILDKIT_", "PYTHON", "NODE_", "JAVA_", "JDK_", "_JAVA_", "BBTG_")
+# env override 키 금지 목록 — 호스트 docker CLI 환경 오염(DOCKER_HOST·PATH·LD_*·프록시·TLS 신뢰 등) 방지. ScheduledLauncher.java 의
+# ENV_KEY_DENY_* 와 동일(selftest 가 대조). 비교는 대소문자 무시(key.upper()), 문자 집합 [A-Z_][A-Z0-9_]* 밖은 거부.
+# 넓은 접두(PYTHON·JAVA_·GO·GIT_·XDG_ 등)는 PYTHONISTA_MODE·JAVA_APP_PROFILE·GOOD_KEY 같은 정당한 앱 키도 막는다 — fail closed 를 택한 trade-off.
+# 막힌 키는 via None → config_source_dynamic: 으로 드러나며, 필요하면 사용자가 앱 키 이름을 바꾸거나 수동으로 승격한다.
+ENV_KEY_DENY_PREFIXES = ("DOCKER_", "COMPOSE_", "LD_", "DYLD_", "BUILDKIT_", "PYTHON", "NODE_", "JAVA_", "JDK_", "_JAVA_", "BBTG_",
+                         "GO", "XDG_", "GIT_", "SSH_", "CONTAINERS_")
 ENV_KEY_DENY_NAMES = frozenset({"PATH", "HOME", "USER", "SHELL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "PS4", "PROMPT_COMMAND",
-                                "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TZ"})
+                                "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TZ",
+                                "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "KUBECONFIG",
+                                "SSH_AUTH_SOCK", "CONTAINER_HOST", "DOCKER_CONFIG"})
+_ENV_KEY_CHARSET = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 
 def is_env_key_allowed(key: str) -> bool:
-    return key not in ENV_KEY_DENY_NAMES and not key.startswith(ENV_KEY_DENY_PREFIXES)
+    """env 로 넘겨도 되는 키인가 — 문자 집합(Java ENV_KEY 와 같음) + 금지 이름·접두(대소문자 무시)."""
+    if not isinstance(key, str) or not _ENV_KEY_CHARSET.fullmatch(key):
+        return False
+    up = key.upper()
+    return up not in ENV_KEY_DENY_NAMES and not up.startswith(ENV_KEY_DENY_PREFIXES)
+
+
+def checked_via(adapter, source: dict, key: str):
+    """adapter.override_via 의 유일한 호출 지점 — via=env 이면서 금지 키면 None(재정의 수단 없음 → config_source_dynamic:, fail closed).
+    탐지기(detect_executor·detect_quartz_plain)도 반드시 이 함수를 거친다(selftest 가 호출 지점 수를 고정)."""
+    via = adapter.override_via(source)
+    return None if via == "env" and not is_env_key_allowed(key) else via
 
 
 def overrides(index: dict, keys, adapter, origins, roles=None) -> list:
@@ -271,9 +289,7 @@ def overrides(index: dict, keys, adapter, origins, roles=None) -> list:
         info = resolve(index, key, origins) if role else None
         if info is None:
             continue
-        via = adapter.override_via(info["source"])
-        if via == "env" and not is_env_key_allowed(key):
-            via = None                                   # 금지 키는 재정의 수단 없음 → config_source_dynamic: (fail closed)
+        via = checked_via(adapter, info["source"], key)  # 금지 키 env 는 None → config_source_dynamic: (fail closed)
         out.append({"key": key, "source": info["source"], "via": via, "role": role})
     return out
 

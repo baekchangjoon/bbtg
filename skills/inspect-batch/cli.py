@@ -59,6 +59,18 @@ def _scan_resident_safe(src_root: Path, parser, root: Path, build: str, batch_jo
         return {"rows": [], "blocked": {}, "runner_fqns": set()}
 
 
+def _nonboot_quartz_rows_safe(root: Path, src_root: Path, parser, runtime, build: str) -> list:
+    """detect_quartz_plain.rows — 예외가 나면 경고(detect_quartz_plain.LAST_WARNINGS + stderr)를 남기고 비 Boot Quartz 행 없음으로 본다.
+    F3·F5 탐지기 결함이 --list 전체(다른 형태 진입점 포함)를 traceback 으로 끝내지 않게 한다 (_scan_resident_safe 와 같은 원칙, task-8 #10)."""
+    try:
+        return detect_quartz_plain.rows(root, src_root, parser, runtime, build)
+    except Exception as exc:                                     # noqa: BLE001 — 탐지기 결함은 경고로 드러내고 다른 진입점 판정은 그대로 둔다
+        msg = "non-Boot quartz detection failed (%s: %s) — no F3/F5 quartz rows listed; inspect them with --quartz after fixing" % (type(exc).__name__, exc)
+        detect_quartz_plain.LAST_WARNINGS.append(msg)
+        print("WARNING: %s" % msg, file=sys.stderr)
+        return []
+
+
 def _load_probe(root: Path) -> dict:
     """forms-probe.json → {"entries": {...}, "stale": bool}. 기록된 jar 해시가 지금 jar 와 다르면 stale (S-I5: 프로브 뒤 재빌드)."""
     p = root / PROBE_JSON
@@ -242,7 +254,7 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
                      for x in detect_plain_batch.xml_rows(scan_project(root))]
             eps = rows
         if _nonboot_quartz(rt):                     # F3·F5: 비 Boot Quartz 행은 스케줄러별 탐지기로 (Boot F4 행은 그대로 detect_sched)
-            eps = [e for e in eps if e["kind"] != "quartz_job"] + detect_quartz_plain.rows(root, src_root, parser, rt["runtime"], build)
+            eps = [e for e in eps if e["kind"] != "quartz_job"] + _nonboot_quartz_rows_safe(root, src_root, parser, rt["runtime"], build)
         if rt.get("runtime") == "boot":            # F6a: 루프 Runner 는 resident_loop 행으로 바꾸고, inline 루프가 막는 진입점에 사유를 단다
             res = _scan_resident_safe(src_root, parser, root, build, [e["name"] for e in eps if e["kind"] == "batch_job"])
             eps = [e for e in eps if not (e["kind"] == "runner" and e.get("fqn") in res["runner_fqns"])] + res["rows"]

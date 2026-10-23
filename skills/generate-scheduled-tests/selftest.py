@@ -888,6 +888,10 @@ def _nonboot_checks(base_props, runs, resident_fn):
     _ev = lambda k: bm("nb-env-" + k.lower(), overrides=_NB_OVERRIDES + [{"key": k, "source": {"kind": "sysenv"}, "via": "env", "role": "schedule"}])
     sc("A", "envdeny", "start", _ev("DOCKER_HOST"), ["--DOCKER_HOST=tcp://evil:2375"], conf={"FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|DOCKER_HOST"})
     sc("A", "envok", "start", _ev("SYNC_PERIOD_MS"), ["--SYNC_PERIOD_MS=500"], conf={"FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|SYNC_PERIOD_MS"})
+    _DENY_JAVA = (("ld", "LD_PRELOAD", "/tmp/evil.so"), ("path", "PATH", "/tmp/evil"), ("jto", "JAVA_TOOL_OPTIONS", "-javaagent:/tmp/evil.jar"),
+                  ("proxy", "HTTP_PROXY", "http://evil:3128"), ("ssl", "SSL_CERT_FILE", "/tmp/evil.pem"), ("go", "GODEBUG", "x509ignoreCN=0"))
+    for _tag, _k, _v in _DENY_JAVA:                                                    # fix wave F6: 접두·이름별 Java 동작 (parity 만으로는 Java 쪽 분기 누락을 못 잡는다)
+        sc("A", "envdeny-" + _tag, "start", _ev(_k), ["--%s=%s" % (_k, _v)], conf={"FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|" + _k})
     sc("A", "dbkey", "start", bm_nb, ["--db.url=jdbc:mysql://elsewhere/x"])
     sc("A", "nodb", "start", bm("nb-nodb", overrides=[o for o in _NB_OVERRIDES if o["role"] != "db_url"]))
     sc("A", "charset", "start", bm_nb, ["--app.poll.delay=1 5"])
@@ -1001,6 +1005,12 @@ def _nonboot_checks(base_props, runs, resident_fn):
     check("SEC: denylisted env override key (DOCKER_HOST) → IllegalArgumentException, no docker call, no host env",
           (rv.get("error", "").startswith("IllegalArgumentException: env override key not allowed: DOCKER_HOST"), bool(runline(lines)), envline(lines, "DOCKER_HOST")),
           (True, False, None))
+    for _tag, _k, _v in _DENY_JAVA:
+        rv, lines = res("envdeny-" + _tag)
+        check("SEC (fix wave F6): denylisted env override key %s → IllegalArgumentException, no docker call, value never reaches host env" % _k,
+              (rv.get("error", "").startswith("IllegalArgumentException: env override key not allowed: " + _k), bool(runline(lines)),
+               _v in (envline(lines, _k) or "") or _v in (envline(lines, "JAVA_TOOL_OPTIONS") or "")),
+              (True, False, False))
     rv, lines = res("envok")
     check("SEC: non-denylisted env override key (SYNC_PERIOD_MS) still passed via -e + child env",
           (rv.get("error"), " -e SYNC_PERIOD_MS " in runline(lines), envline(lines, "SYNC_PERIOD_MS")), (None, True, "500"))
