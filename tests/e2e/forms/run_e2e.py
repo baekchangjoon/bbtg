@@ -1391,6 +1391,26 @@ F11_4B = {   # 고정 예제 → (fixture, 기대 표 키) — 4b spec §14.3 E2
 }
 
 
+SUPPORT_TEMPLATE_DIRS = (SKILLS / "generate-batch-tests" / "templates", SKILLS / "generate-scheduled-tests" / "templates")
+
+
+def support_drift(example: Path, template_dirs=SUPPORT_TEMPLATE_DIRS) -> list:
+    """고정 예제의 지원 클래스(템플릿과 같은 파일 이름)가 첫 줄(package)만 빼고 템플릿과 같은가 — 다르면 '<파일>: …' 목록.
+    템플릿이 바뀐 뒤 예제 사본을 다시 복사하지 않으면 E2E 가 낡은 런처로 돈다 (Task 17 후속: 4e3ee97 env 키 거부가 사본에 빠졌던 일)."""
+    tpl = {p.name: p for d in template_dirs for p in sorted(Path(d).glob("*.java"))}
+    errs = []
+    for java in sorted((example / "src" / "test" / "java").rglob("*.java")):
+        t = tpl.get(java.name)
+        if t is None:
+            continue
+        got, want = java.read_text(encoding="utf-8").split("\n", 1), t.read_text(encoding="utf-8").split("\n", 1)
+        if not (got[0].startswith("package ") and got[0].endswith(";") and want[0] == "package ${PACKAGE};"):
+            errs.append("%s: first line %r (template %r)" % (java.name, got[0], want[0]))
+        elif got[1:] != want[1:]:
+            errs.append("%s: differs from %s beyond the package line" % (java.name, t.relative_to(REPO) if REPO in t.parents else t))
+    return errs
+
+
 def case_f11_4b():
     """examples/forms/{f3,f5,f7,f8,f10} 존재 + check-test-code 통과 + plan-tests 일치, R-F3·R-F4 음성 사본 위반 (REQ-552·571)."""
     ctc = SKILLS / "check-test-code" / "cli.py"
@@ -1399,6 +1419,7 @@ def case_f11_4b():
         if not example.is_dir() or not fixture.is_dir():
             log(["REQ-571a"], "E2E-F11", "examples/forms/%s exists" % key, "FAIL missing %s" % ([str(x.relative_to(REPO)) for x in (example, fixture) if not x.is_dir()]))
             continue
+        log(["REQ-571a"], "E2E-F11", "examples/forms/%s support classes = current templates (package line only differs)" % key, verdict(support_drift(example)))
         tmp = Path(mk_tmp("bbtg-e2e-f11-")) / fixture.name
         shutil.copytree(fixture, tmp, ignore=shutil.ignore_patterns("target", ".bbtg"))
         _rc, d, _o = ib(tmp, "--list", "--no-save")
@@ -1556,6 +1577,17 @@ def self_check():
                     ' @Test @DisplayName("x (y) z") void c_three() {}\n @Test\n @DisplayName("p)q") public void d_four() {}\n void notTest() {}\n}\n', encoding="utf-8")
     got = _test_methods(java)
     log(["SELF"], "SELF", "_test_methods: plain, public, DisplayName with ')'", verdict([] if got == {"a_one", "b_two", "c_three", "d_four"} else [sorted(got)]))
+    tdir, exd = Path(mk_tmp()), Path(mk_tmp())
+    (tdir / "Same.java").write_text("package ${PACKAGE};\nclass Same { int a = 1; }\n", encoding="utf-8")
+    (tdir / "Drift.java").write_text("package ${PACKAGE};\nclass Drift { int a = 1; }\n", encoding="utf-8")
+    jd = exd / "src" / "test" / "java" / "x" / "blackbox"
+    jd.mkdir(parents=True)
+    (jd / "Same.java").write_text("package x.blackbox;\nclass Same { int a = 1; }\n", encoding="utf-8")
+    (jd / "Drift.java").write_text("package x.blackbox;\nclass Drift { int a = 2; }\n", encoding="utf-8")
+    (jd / "OwnTest.java").write_text("package x.blackbox;\nclass OwnTest {}\n", encoding="utf-8")
+    drift = support_drift(exd, (tdir,))
+    log(["SELF"], "SELF", "support_drift: package-only difference passes, body drift detected, non-template classes ignored",
+        verdict([] if len(drift) == 1 and drift[0].startswith("Drift.java:") else [drift]))
     ws = Path(mk_tmp())
     for n in ("T%sA" % RUN_ID, "PROBE-x-1", "Tother", "keep"):
         (ws / "docker" / "bbtg-overlay" / n).mkdir(parents=True)
