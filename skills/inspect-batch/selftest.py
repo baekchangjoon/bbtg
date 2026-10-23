@@ -2348,6 +2348,31 @@ check("REQ-525d: forms-probe 소비 — verified true 는 유지, false 는 over
       (_s2.get("probe"), _s2.get("generation"), _x2.get("probe"), [r.split(":")[0] for r in _x2.get("generation_reasons", [])]),
       ({"required": True, "verified": True}, "supported", {"required": True, "verified": False}, ["override_unverified"]))
 check("REQ-525d: --list 도 프로브를 반영", _rows(_pl)["strictExport"].get("generation"), "unsupported")
+# 4b Task 14: 프로브 overlay_file 폴백 소비 (spec §8.3 — 검증된 via 가 overlay_file 이면 classpath 파일 출처의 jvm_sysprop 키를 overlay_file 로)
+_fbp = _copy_fx(_FX_PLAIN)
+(_fbp / ".bbtg/artifacts/test-env").mkdir(parents=True, exist_ok=True)
+(_fbp / ".bbtg/artifacts/test-env/forms-probe.json").write_text(_json.dumps({"jar_sha256": None, "resources": {}, "entries": {
+    "strictExport": {"verified": True, "exit_code": 0, "via": "overlay_file", "via_fallback_from": "jvm_sysprop"},
+    "settle": {"verified": True, "exit_code": 0, "via": "jvm_sysprop"}}}), encoding="utf-8")
+_rc, _fbx, _e = _ib("--path", str(_fbp), "--job", "strictExport", "--no-save")
+_rc, _fbs, _e = _ib("--path", str(_fbp), "--job", "settle", "--no-save")
+_fbrow = _rows(_fbp)["strictExport"]
+check("REQ-525d: inspect consumes fallback via → no override_unverified:",
+      (sorted((o["key"], o["via"]) for o in _fbx.get("overrides", [])), _fbx.get("generation"), _fbx.get("generation_reasons"), _fbx.get("probe"),
+       sorted({o["via"] for o in _fbrow.get("overrides", [])}), _fbrow.get("generation"), _fbrow.get("generation_reasons"),
+       sorted({o["via"] for o in _fbs.get("overrides", [])})),
+      ([("strict.db.password", "overlay_file"), ("strict.db.url", "overlay_file"), ("strict.db.user", "overlay_file")], "supported", [],
+       {"required": True, "verified": True}, ["overlay_file"], "supported", [], ["jvm_sysprop"]))
+(_fbp / ".bbtg/artifacts/test-env/forms-probe.json").write_text(_json.dumps({"jar_sha256": None, "resources": {}, "entries": {
+    "strictExport": {"verified": False, "exit_code": 1, "via": "jvm_sysprop", "fallback": {"via": "overlay_file", "verified": False, "exit_code": 1}}}}), encoding="utf-8")
+_rc, _fbu, _e = _ib("--path", str(_fbp), "--job", "strictExport", "--no-save")
+check("REQ-525d: 폴백도 미검증이면 via 는 정적 판정 그대로 + override_unverified:",
+      (sorted({o["via"] for o in _fbu.get("overrides", [])}), [r.split(":")[0] for r in _fbu.get("generation_reasons", [])]), (["jvm_sysprop"], ["override_unverified"]))
+(_fbp / ".bbtg/artifacts/test-env/forms-probe.json").write_text(_json.dumps({"jar_sha256": "0" * 64, "resources": {}, "entries": {
+    "strictExport": {"verified": True, "exit_code": 0, "via": "overlay_file", "via_fallback_from": "jvm_sysprop"}}}), encoding="utf-8")
+_rc, _fbt, _e = _ib("--path", str(_fbp), "--job", "strictExport", "--no-save")
+check("REQ-525d: stale 프로브(jar 해시 불일치)의 overlay 폴백은 소비하지 않는다",
+      (sorted({o["via"] for o in _fbt.get("overrides", [])}), (_fbt.get("probe") or {}).get("verified")), (["jvm_sysprop"], False))
 _st = _copy_fx(_FX_PLAIN)
 (_st / ".bbtg/artifacts/test-env").mkdir(parents=True, exist_ok=True)
 (_st / "target").mkdir(exist_ok=True)

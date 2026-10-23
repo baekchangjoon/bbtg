@@ -9,6 +9,7 @@ from common_lib.source_parser import JavaParser  # noqa: E402
 from common_lib import spring_props  # noqa: E402
 from common_lib.dbjob_adapters import registry as dbjob_registry  # noqa: E402
 from common_lib import forms  # noqa: E402
+from common_lib import config_sources  # noqa: E402
 from common_lib import readiness  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON as _PROBE_REL, RUNTIME_JSON, artifact_sha256, scan_project  # noqa: E402
@@ -89,6 +90,8 @@ def _finish(entry: dict, rt: dict, probe: dict) -> dict:
                          % (result["classpath_strategy"], probe["strategy"]))
     elif isinstance(entry.get("probe"), dict) and isinstance(result, dict):
         entry["probe"]["verified"] = bool(result.get("verified"))
+        if result.get("verified") and result.get("via") == "overlay_file":   # 4b §8.3: 프로브가 overlay 로 검증 → classpath 파일 출처의 -D 키를 overlay_file 로
+            entry["overrides"] = config_sources.overlay_fallback(entry.get("overrides")) or entry.get("overrides")
         if not result.get("verified"):
             forms.add_reason(entry, "override_unverified: forms-probe did not confirm overrides (exit %s, external_checked=%s)"
                              % (result.get("exit_code"), result.get("external_checked")))

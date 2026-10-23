@@ -1815,13 +1815,28 @@ import importlib.util as _ilu4b
 _gs = _ilu4b.spec_from_file_location("forms_golden_4b", str(_REPO / "tests" / "forms_golden.py"))
 _golden = _ilu4b.module_from_spec(_gs)
 _gs.loader.exec_module(_golden)
-check("REQ-594: ALLOWED_4B_DIFFS starts empty", _golden.ALLOWED_4B_DIFFS, {})
+check("REQ-594: ALLOWED_4B_DIFFS = spring-batch-plain strictExport anchored paths only (Task 14, spec §8.3·§15)", _golden.ALLOWED_4B_DIFFS,
+      {("spring-batch-plain", "strictExport"): ["entries.--job strictExport.overrides[*].via", "entries.--job strictExport.probe.verified",
+                                                "list.entry_points[3].overrides[*].via", "list.entry_points[3].probe.verified"]})
+check("REQ-594: strictExport allowance — via·probe.verified dropped; generation·other entry·other list row·other field kept",
+      _golden.unexpected("spring-batch-plain", ["$.entries.--job strictExport.overrides[2].via: 'jvm_sysprop' -> 'overlay_file'",
+                                                "$.list.entry_points[3].probe.verified: None -> True",
+                                                "$.entries.--job strictExport.generation: 'supported' -> 'unsupported'",
+                                                "$.entries.--job settle.probe.verified: None -> True",
+                                                "$.list.entry_points[2].overrides[0].via: 'a' -> 'b'",
+                                                "$.entries.--job strictExport.overrides[0].role: 'a' -> 'b'"]),
+      ["$.entries.--job strictExport.generation: 'supported' -> 'unsupported'", "$.entries.--job settle.probe.verified: None -> True",
+       "$.list.entry_points[2].overrides[0].via: 'a' -> 'b'", "$.entries.--job strictExport.overrides[0].role: 'a' -> 'b'"])
+_golden.ALLOWED_4B_DIFFS.clear()
 check("REQ-594: unexpected diff is reported", _golden.unexpected("spring-batch-plain", ["$.entries.x.overrides[0].via: 'a' -> 'b'"]), ["$.entries.x.overrides[0].via: 'a' -> 'b'"])
-_golden.ALLOWED_4B_DIFFS[("spring-batch-plain", "strictExport")] = ["overrides[*].via"]
+_golden.ALLOWED_4B_DIFFS[("spring-batch-plain", "strictExport")] = ["entries.x.overrides[*].via"]
 check("REQ-594: allowed diff is dropped, others kept",
       _golden.unexpected("spring-batch-plain", ["$.entries.x.overrides[0].via: 'a' -> 'b'", "$.entries.x.generation: 'a' -> 'b'"]), ["$.entries.x.generation: 'a' -> 'b'"])
 check("REQ-594: allowance is per fixture", _golden.unexpected("springboot-resident", ["$.entries.x.overrides[0].via: 'a' -> 'b'"]), ["$.entries.x.overrides[0].via: 'a' -> 'b'"])
-_golden.ALLOWED_4B_DIFFS.clear()
+check("REQ-594: allowance is anchored (suffix of a nested path does not match)",
+      _golden.unexpected("spring-batch-plain", ["$.entries.y.entries.x.overrides[0].via: 'a' -> 'b'", "$.entries.x.overrides[0].via.z: 'a' -> 'b'"]),
+      ["$.entries.y.entries.x.overrides[0].via: 'a' -> 'b'", "$.entries.x.overrides[0].via.z: 'a' -> 'b'"])
+_golden.ALLOWED_4B_DIFFS.clear()                                 # 아래 strip/compare 단언은 허용 표 없이 본다 (Task 0 그대로)
 _ent = {"isolation": {"mode": "x", "components": {"primary": "a", "scheduler": "s", "business": "b"}}, "injection": {"mode": "m", "k": 1}}
 _st = _golden.strip_entry(_ent, "springboot-scheduled")
 check("REQ-594: strip drops only new components sub-keys", _st["isolation"], {"mode": "x", "components": {"primary": "a"}})

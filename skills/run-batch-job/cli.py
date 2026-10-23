@@ -302,6 +302,11 @@ def overlay_leaks(cdir: Path, run_id: str) -> list:
     return sorted(str(p) for p in found if p.is_dir())
 
 
+def _rmtree_kwargs(handler, version=None) -> dict:
+    """shutil.rmtree 오류 처리기 인자 — 3.12+ 는 onexc(onerror 는 deprecated), 3.9~3.11 은 onerror (4b §13). 처리기는 세 번째 인자를 쓰지 않는다."""
+    return {"onexc": handler} if tuple(version or sys.version_info)[:2] >= (3, 12) else {"onerror": handler}
+
+
 def _force_rmtree(path: Path) -> bool:
     def _writable(func, p, _exc):
         try:
@@ -310,7 +315,7 @@ def _force_rmtree(path: Path) -> bool:
             func(p)
         except OSError:
             pass
-    shutil.rmtree(path, onerror=_writable)
+    shutil.rmtree(path, **_rmtree_kwargs(_writable))
     return not path.exists()
 
 

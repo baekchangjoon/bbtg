@@ -378,6 +378,32 @@ def overlay_files(overrides, values: dict, project_dir) -> dict:
     return files
 
 
+# ─── 4b: 프로브 jvm_sysprop → overlay_file 폴백 (spec §8.3, REQ-521) ───
+FILE_SOURCE_KINDS = ("property_source", "placeholder", "classpath_file")   # classpath 파일 출처 — overlay 로 덮을 수 있다
+FALLBACK_SOURCE_KINDS = ("property_source", "placeholder")                 # -D 가 무시될 수 있는(local override) 파일 출처 — 폴백 대상
+
+
+def overlay_fallback(overrides):
+    """jvm_sysprop 이고 출처가 classpath 파일(property_source·placeholder, file 있음)인 override 를 overlay_file 로 바꾼 사본.
+    바꿀 것이 없으면 None — 출처가 시스템 프로퍼티뿐이면 폴백하지 않는다. --probe-forms(재프로브)와 inspect-batch(소비)가 같은 규칙을 쓴다."""
+    out, changed = [], False
+    for o in overrides or []:
+        src = o.get("source") or {}
+        if o.get("via") == "jvm_sysprop" and src.get("kind") in FALLBACK_SOURCE_KINDS and src.get("file"):
+            out.append(dict(o, via="overlay_file"))
+            changed = True
+        else:
+            out.append(dict(o))
+    return out if changed else None
+
+
+def probe_via(overrides):
+    """forms-probe.json entries[<이름>].via — classpath 파일 출처 override 에 적용한 via(없으면 전체 override 의 via). 둘 이상이면 "mixed", 없으면 None."""
+    vias = {o.get("via") for o in overrides or [] if o.get("via") and (o.get("source") or {}).get("kind") in FILE_SOURCE_KINDS}
+    vias = vias or {o.get("via") for o in overrides or [] if o.get("via")}
+    return vias.pop() if len(vias) == 1 else ("mixed" if vias else None)
+
+
 
 # ─── 4b: local override (spec §8.3) ───
 _LOCAL_OVR_JAVA = re.compile(r'\.\s*setLocalOverride\s*\(\s*true\s*\)')

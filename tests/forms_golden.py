@@ -26,6 +26,7 @@ GOLDEN = TESTS / "golden" / "forms-baseline"
 FIXTURES_BOOT = ("springboot-batch", "springboot-scheduled", "springboot-listener", "springboot-dbjob")
 FIXTURES_4A = ("spring-batch-plain", "springboot-resident")           # 4a 가 만든 fixture — 4b 변경 전 HEAD 에서 기준선을 채취했다
 FIXTURES = FIXTURES_BOOT + FIXTURES_4A
+PROBE_INPUT = "forms-probe.input.json"                               # 골든 전용 --probe-forms 결과 입력 (있는 fixture 만, Task 14)
 # 4차가 추가하는 필드 — 진입점·--list 행의 최상위에서만 뺀다 (REQ-594a 목록 ∪ spec §6.1)
 EXCLUDED_TOP = ("runtime", "runtime_evidence", "form", "lifecycle", "effects", "readiness", "overrides", "observe",
                 "cohabitants", "cohabitants_uncontrolled", "classpath", "probe",
@@ -34,9 +35,15 @@ EXCLUDED_NESTED = (("launch", "runtime_main"), ("injection", "mode"), ("isolatio
 # 4a fixture 는 4a 필드(runtime·form·overrides …)를 이미 가진다 — 4b 가 새로 만드는 필드만 뺀다
 EXCLUDED_TOP_4B = ("readiness", "agent", "task", "site", "external_hosts", "lock_key")
 EXCLUDED_NESTED_4B = (("injection", "mode"), ("isolation", "components.scheduler"), ("isolation", "components.business"))   # components 의 기존 값(primary·quartz·shedlock)은 비교한다
-# spec §15: 4b 가 4a fixture 산출에서 바꿔도 되는 경로. {(fixture, 변경 이름): [diff 경로 패턴]} — 패턴은 인덱스를 [*] 로 쓰고 diff 경로의 끝과 맞춘다.
-# 여기에 없는 diff 는 모두 실패다. Task 14(strictExport)가 채운다.
-ALLOWED_4B_DIFFS: dict = {}
+# spec §15: 4b 가 4a fixture 산출에서 바꿔도 되는 경로. {(fixture, 변경 이름): [diff 경로 패턴]} — 패턴은 `$.` 뒤 전체 경로와 통째로 맞춘다(앵커).
+# `[*]` 는 아무 인덱스, `[3]` 은 그 인덱스만. 여기에 없는 diff 는 모두 실패다.
+# strictExport(setLocalOverride(true)): --probe-forms 가 overlay_file 폴백으로 검증(골든 입력 forms-probe.input.json) → inspect 가 via 를 overlay_file 로,
+# probe.verified 를 true 로 기록한다(spec §8.3·§15, Task 14). generation·generation_reasons 는 기준선도 supported·[] 라 바뀌지 않는다.
+# list.entry_points[3] = --list 의 strictExport 행(이름순 fixedMain·legacyExport·settle·strictExport, XML Job archiveJob 은 끝).
+ALLOWED_4B_DIFFS: dict = {
+    ("spring-batch-plain", "strictExport"): ["entries.--job strictExport.overrides[*].via", "entries.--job strictExport.probe.verified",
+                                             "list.entry_points[3].overrides[*].via", "list.entry_points[3].probe.verified"],
+}
 # REQ-594b: 판정 필드는 따로 단언한다 (점 경로)
 VERDICT_PATHS = ("trigger.kind", "trigger.mode", "trigger.unsupported_reason", "isolation.mode", "parallel_safety.verdict",
                  "external_isolation.mode", "generation", "generation_reasons")
@@ -44,15 +51,20 @@ FLAG_BY_KIND = {"batch_job": "--job", "runner": "--runner", "scheduled_method": 
                 "message_listener": "--listener", "db_job": "--dbjob"}
 
 
-def _copy(name: str) -> Path:
+def _copy(name: str, probe_input: bool = False) -> Path:
+    """probe_input: GOLDEN/<name>/forms-probe.input.json(골든 전용 프로브 결과)을 test-env/forms-probe.json 으로 둔다 — inspect 스냅숏만.
+    spring-batch-plain 의 입력은 strictExport 의 overlay_file 폴백 결과 하나뿐이라 다른 진입점의 산출은 그대로다(spec §8.3·§15)."""
     d = Path(tempfile.mkdtemp(prefix="bbtg-golden-")) / name
     shutil.copytree(TESTS / name, d, ignore=shutil.ignore_patterns("target", ".bbtg"))
     fx = d / ".bbtg-fixture"
+    env = d / ".bbtg" / "artifacts" / "test-env"
     if fx.is_dir():
-        env = d / ".bbtg" / "artifacts" / "test-env"
         env.mkdir(parents=True, exist_ok=True)
         for f in sorted(fx.glob("*-startup.json")):
             shutil.copy(f, env / f.name)
+    if probe_input and (GOLDEN / name / PROBE_INPUT).is_file():
+        env.mkdir(parents=True, exist_ok=True)
+        shutil.copy(GOLDEN / name / PROBE_INPUT, env / "forms-probe.json")
     return d
 
 
@@ -76,7 +88,7 @@ def _ib(root: Path, *args) -> dict:
 
 
 def snapshot_inspect(name: str) -> dict:
-    root = _copy(name)
+    root = _copy(name, probe_input=True)
     try:
         lst = _ib(root, "--list")
         jobs = []
@@ -167,17 +179,19 @@ def diff(a, b, path="$", out=None, limit=6) -> list:
     return out
 
 
-def _norm_path(path: str) -> str:
-    return re.sub(r"\[\d+\]", "[*]", path)
+def _pattern_rx(pat: str):
+    """허용 패턴 → 앵커 정규식: 전체 경로 일치, `[*]` 만 아무 인덱스 (리뷰: 짧은 패턴이 중첩 경로 끝에 맞지 않게)."""
+    return re.compile("".join(r"\[\d+\]" if part == "[*]" else re.escape(part) for part in re.split(r"(\[\*\])", pat)) + r"\Z")
 
 
 def unexpected(fixture: str, diffs: list) -> list:
     """diff 문자열("<경로>: …") 중 ALLOWED_4B_DIFFS 가 허용하지 않는 것만 돌려준다 — 허용 표에 없으면 전부 실패다."""
-    allowed = [p for (fx, _), pats in ALLOWED_4B_DIFFS.items() if fx == fixture for p in pats]
+    allowed = [_pattern_rx(p) for (fx, _), pats in ALLOWED_4B_DIFFS.items() if fx == fixture for p in pats]
     out = []
     for line in diffs:
-        path = _norm_path(line.split(":", 1)[0].replace("$.", "", 1))
-        if not any(path == pat or path.endswith("." + pat) for pat in allowed):
+        path = line.split(": ", 1)[0]
+        path = path[2:] if path.startswith("$.") else path
+        if not any(rx.match(path) for rx in allowed):
             out.append(line)
     return out
 

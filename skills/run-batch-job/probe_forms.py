@@ -4,6 +4,9 @@
 1) 프로브 스키마·계정 bbtg_probe_<run12>_<nonce> — 이름을 정리 레지스트리에 먼저 기록한 뒤 생성 + init DDL
 2) 진입점마다 샌드박스 batch 서비스로 1회 실행(-D 는 프로브 스키마·계정, 외부 base URL 은 /t/PROBE-<nonce>-<n>; 값은 run-batch-job 과 같은 허용 문자 검사)
 3) BATCH_JOB_EXECUTION_PARAMS 의 bbtg.tid 식별 파라미터 · 종료 코드 · 클래스 로딩 오류 · WireMock /t/<tid>/ 요청 수로 판정 (요청 기록은 지우지 않는다)
+   미검증이고 jvm_sysprop override 의 출처가 classpath 파일(property_source·placeholder)이면 같은 파일 overlay 로 한 번 더 프로브한다
+   (4b spec §8.3 — local override 앱). 검증되면 entries[<이름>] = {verified: true, via: "overlay_file", via_fallback_from: "jvm_sysprop", …}.
+0) 시작 시 정리 레지스트리(probe-resources/*.json)의 남은 자원을 보고한다 — 같은 RUN_ID 잔존은 정리, 다른 RUN_ID 는 경고 + 정리 명령 안내(지우지 않음, exit 영향 없음, 4b §13 후속 3).
 4) 모든 경로(성공·실패·Ctrl-C)에서 자기 스키마·계정·overlay·컨테이너만 정리하고, 정리가 끝난 자원만 레지스트리에서 지운다.
 결과: .bbtg/artifacts/test-env/forms-probe.json = {"jar_sha256", "resources", "entries"}. 종료 코드: 0 / 1 미검증 / 3 사전 조건 / 4 정리 누수 / 130 중단.
 이 모듈은 런타임 lint 대상이다(Boot 로더·패키징 리터럴 금지) — 런타임별 사실은 어댑터에서 얻는다.
@@ -35,6 +38,10 @@ CLASS_ERR = re.compile(r"NoClassDefFoundError|ClassNotFoundException")
 EXIT_INTERRUPTED = 130
 LOG_TAIL = 40
 SANDBOX = "bbtg-sandbox"
+
+
+PROBE_NAME_RX = re.compile(r"bbtg_probe_[a-z0-9]{0,12}_[a-z0-9]{1,16}\Z")   # probe_names 모양 — 레지스트리 값을 SQL·라벨에 싣기 전 검사
+NONCE_RX = re.compile(r"[a-z0-9]{1,16}\Z")
 
 
 class ProbeAbort(Exception):
@@ -176,6 +183,69 @@ def _secret_keys(entry: dict) -> set:
             if o.get("key") and (o.get("role") == "db_password" or SECRET_KEY_RX.search(str(o.get("role") or "")) or SECRET_KEY_RX.search(o["key"]))}
 
 
+def _cleanup_hint(schema: str, user: str, reg: Path, cdir: Path, nonce: str) -> str:
+    return ("docker rm -f $(docker ps -aq --filter label=bbtg.probe=%s); mysql> DROP DATABASE IF EXISTS `%s`; DROP USER IF EXISTS '%s'@'%%'; "
+            "rm -rf %s/bbtg-overlay/PROBE-%s-*; rm %s" % (schema, schema, user, cdir, nonce, reg))
+
+
+def stale_registry(ops, project_dir: Path, cdir: Path, run_id: str) -> dict:
+    """정리 레지스트리에 남은 자원(앞선 프로브가 죽어 정리하지 못한 것)을 보고한다 (4b §13 후속 3).
+    같은 RUN_ID → 자기 실행의 잔존으로 보고 정리(컨테이너 → 스키마·계정 → PROBE-<nonce>-* overlay, 모두 끝나면 레지스트리 삭제).
+    다른 RUN_ID·읽을 수 없는 파일·프로브 이름이 아닌 값 → 지우지 않고 경고 + 정리 명령 안내(exit 영향 없음).
+    돌려주는 값: {"cleaned": [schema], "reported": [{file, schema, run_id, reason}], "leaks": [정리 실패]}."""
+    out = {"cleaned": [], "reported": [], "leaks": []}
+    d = project_dir / REGISTRY_DIR
+    for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
+        err = ""
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            data, err = None, str(exc)
+        ok = isinstance(data, dict)
+        schema, user = (str(data.get("schema") or ""), str(data.get("user") or "")) if ok else ("", "")
+        nonce = str(data.get("nonce") or schema.rsplit("_", 1)[-1]) if ok else ""
+        if not ok or not PROBE_NAME_RX.match(schema) or not PROBE_NAME_RX.match(user) or len(schema) > 32 or not NONCE_RX.match(nonce):
+            reason = ("읽을 수 없음: %s" % (err or "JSON 객체가 아님")) if not ok else "프로브 이름 모양이 아님(schema=%r user=%r)" % (schema[:40], user[:40])
+            out["reported"].append({"file": f.name, "schema": schema or None, "run_id": data.get("run_id") if ok else None, "reason": reason})
+            print("⚠️  프로브 정리 레지스트리 %s — %s. 지우지 않습니다: 내용을 확인하고 남은 자원·파일을 직접 정리하세요" % (f, reason))
+            continue
+        owner = str(data.get("run_id") or "")
+        if owner != run_id:
+            out["reported"].append({"file": f.name, "schema": schema, "run_id": owner or None, "reason": "other run"})
+            print("⚠️  다른 실행(RUN_ID=%s)의 프로브 자원이 남아 있습니다: %s (레지스트리 %s) — 지우지 않습니다(exit 영향 없음). "
+                  "그 실행이 끝났는지 확인한 뒤 정리하세요: %s" % (owner or "?", schema, f, _cleanup_hint(schema, user, f, cdir, nonce)))
+            continue
+        try:                                                          # 컨테이너 먼저 — 살아 있는 배치가 메타데이터 락을 잡으면 DROP 이 멈춘다 (#2)
+            left = ops.rm_label("bbtg.probe=" + schema) or []
+        except Exception as exc:                                      # noqa: BLE001 — 정리 하나가 실패해도 나머지를 이어 간다
+            left = ["<rm_label 실패: %s>" % exc]
+        clean = not left
+        for sql in teardown_sql(schema, user):
+            try:
+                rc, _t = ops.mysql(sql)
+            except Exception:                                         # noqa: BLE001
+                rc = 1
+            clean = clean and rc == 0
+        for ov in (sorted((cdir / "bbtg-overlay").glob("PROBE-%s-*" % nonce)) if (cdir / "bbtg-overlay").is_dir() else []):
+            shutil.rmtree(ov, ignore_errors=True)
+            clean = clean and not ov.exists()
+        if clean:
+            f.unlink()
+            out["cleaned"].append(schema)
+            print("  같은 RUN_ID(%s)의 남은 프로브 자원 %s 를 정리했습니다 (레지스트리 %s)" % (run_id, schema, f.name))
+        else:
+            out["leaks"].append("%s (stale registry %s)" % (schema, f))
+            print("⚠️  같은 RUN_ID(%s)의 남은 프로브 자원 %s 정리 실패 — 레지스트리 %s 를 남긴다: %s"
+                  % (run_id, schema, f, _cleanup_hint(schema, user, f, cdir, nonce)), file=sys.stderr)
+    return out
+
+
+def _fallback_files_present(overrides, project_dir: Path) -> bool:
+    """overlay 폴백의 원본 파일이 모두 src/main/resources 에 있는가 — 없으면 일부 키만 든 overlay 가 원본을 가리므로 폴백하지 않는다."""
+    files = {(o.get("source") or {}).get("file") for o in overrides or [] if o.get("via") == "overlay_file" and (o.get("source") or {}).get("file")}
+    return all((project_dir / "src/main/resources" / rel).is_file() for rel in files)
+
+
 def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_id: str, schema: str, overlays: list, cdir: Path) -> dict:
     unresolved = config_sources.unresolved_overrides(entry.get("overrides"), values, entry.get("name") or "")
     if unresolved:                                                     # 값이 빈 override 를 조용히 버리면 batch 가 앱 원래 설정으로 돈다 (fail closed)
@@ -221,7 +291,7 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
     password = secrets.token_hex(12)
     register_secrets(set().union(*[_secret_keys(m) for m in maps]) if maps else (),
                      {password, getattr(ops, "admin_password", "") or ""})   # 프로브 계정·관리자 비밀번호는 출력 어디에서도 가린다 (E-16)
-    out = {"resources": {"schema": schema, "user": user, "nonce": nonce}, "entries": {}, "leaks": []}
+    out = {"resources": {"schema": schema, "user": user, "nonce": nonce}, "entries": {}, "leaks": [], "stale_registry": {"cleaned": [], "reported": []}}
     created, overlays = False, []
     try:
         scope = forms.scope_reasons(None, runtime.get("db_type") or "mysql")   # 문구 정본은 forms (#15)
@@ -233,9 +303,12 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
         rc, text = ops.mysql("SELECT 1")
         if rc != 0:
             raise ProbeAbort("프로브 관리자 접속 실패(--db-admin-user/--db-admin-password) — 프로브를 실행하지 않는다: %s" % text[-300:])
+        stale = stale_registry(ops, project_dir, cdir, run_id)       # 자기 레지스트리를 쓰기 전에 — 앞선 실행이 남긴 것만 본다
+        out["stale_registry"] = {"cleaned": stale["cleaned"], "reported": stale["reported"]}
+        out["leaks"] += stale["leaks"]
         try:                                                          # 생성 전에 이름을 기록 — 중간에 죽어도 무엇을 지울지 남는다
             reg.parent.mkdir(parents=True, exist_ok=True)
-            reg.write_text(json.dumps({"schema": schema, "user": user, "run_id": run_id, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}),
+            reg.write_text(json.dumps({"schema": schema, "user": user, "run_id": run_id, "nonce": nonce, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}),
                            encoding="utf-8")
         except OSError as exc:
             raise ProbeAbort("정리 레지스트리 기록 실패(%s): %s — 자원을 만들지 않는다" % (reg, exc))
@@ -260,19 +333,36 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
             values["base_url"] = "http://wiremock:8080/t/%s" % tid
             res = _probe_one(ops, project_dir, entry, values, tid, run_id, schema, overlays, cdir)
             res["classpath_strategy"] = state["runtime"].get("strategy")
+            res["via"] = config_sources.probe_via(entry.get("overrides"))
+            return res
+
+        def attempt(entry: dict) -> dict:
+            """프로브 1회 + (미검증·클래스 오류 없음·classpath 파일 출처의 jvm_sysprop 이 있으면) 같은 파일 overlay 로 1회 더 (4b spec §8.3)."""
+            res = probe(entry)
+            if res["verified"] or res["class_error"]:
+                return res
+            fb = config_sources.overlay_fallback(entry.get("overrides"))
+            if fb is None or not _fallback_files_present(fb, project_dir):
+                return res                                            # 출처가 시스템 프로퍼티뿐 → override_unverified: 유지
+            again = probe(dict(entry, overrides=fb))
+            if again["verified"]:
+                again["via_fallback_from"] = "jvm_sysprop"
+                return again
+            res["fallback"] = {"via": "overlay_file", "verified": False, "exit_code": again["exit_code"], "class_error": again["class_error"],
+                               "tid_requests": again["tid_requests"], "log_tail": again["log_tail"]}
             return res
 
         by_name = {m["name"]: m for m in maps}
         for entry in maps:
-            res = probe(entry)
+            res = attempt(entry)
             if res["class_error"] and state["runtime"].get("strategy") == "runnable_jar" and not state["fallback"]:
                 state["fallback"] = True                              # spec §7.1-3: 실행 jar 판정이 틀렸다 → copy-dependencies 로 바꾸고 1회만 재시도
                 state["runtime"] = rebuild()
-                res = probe(entry)
+                res = attempt(entry)
                 res["runtime_fallback"] = True
                 for name, prev in list(out["entries"].items()):       # 앞서 verified 였던 진입점도 바뀐 classpath 로 다시 확인한다 (#7)
                     if prev.get("verified"):
-                        again = probe(by_name[name])
+                        again = attempt(by_name[name])
                         again["runtime_fallback"] = True
                         out["entries"][name] = again
             out["entries"][entry["name"]] = res
@@ -311,6 +401,18 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
 def _render_plain():
     path = Path(__file__).resolve().parent.parent / "prepare-test-env" / "render_plain.py"
     spec = importlib.util.spec_from_file_location("pte_render_plain", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _rbj_cli():
+    """run-batch-job cli 모듈(sandbox_yaml_errors 정본) — cli 가 이 모듈을 늦게 불러오므로 여기서는 경로로 불러온다(순환 import 없음)."""
+    mod = sys.modules.get("rbj_cli")
+    if mod is not None and hasattr(mod, "sandbox_yaml_errors"):
+        return mod
+    path = Path(__file__).resolve().parent / "cli.py"
+    spec = importlib.util.spec_from_file_location("rbj_cli_for_probe", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -409,6 +511,10 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str, ops
     compose_path = project_dir / a.docker_compose
     cfg = shared_sut.compose_config(compose_path, profiles=("batch",))
     serrs = sandbox_errors(cfg) if cfg else ["docker compose --profile batch config 실패: %s" % compose_path]
+    try:                                                      # 렌더된 YAML 원문 검사 — 실행 경로 forms_precheck 와 같은 두 번째 확인 (4b §13 후속 4)
+        serrs += _rbj_cli().sandbox_yaml_errors(compose_path.read_text(encoding="utf-8"), "batch")
+    except OSError as exc:
+        serrs.append("compose 파일을 읽을 수 없습니다: %s (%s)" % (compose_path, exc))
     if serrs:
         for e in serrs:
             print("❌ %s" % e)

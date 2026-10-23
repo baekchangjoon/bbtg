@@ -1,0 +1,8 @@
+{
+  "jar_sha256": null,
+  "resources": {"schema": "bbtg_probe_golden_000000", "user": "bbtg_probe_golden_000000", "nonce": "000000"},
+  "entries": {
+    "strictExport": {"verified": true, "exit_code": 0, "external_checked": false, "class_error": false, "tid_requests": 0, "log_tail": "",
+                     "classpath_strategy": "copy_dependencies", "via": "overlay_file", "via_fallback_from": "jvm_sysprop"}
+  }
+}

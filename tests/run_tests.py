@@ -1211,14 +1211,16 @@ def _chk_p_legacy(output, fixture):          # REQ-504d1, 521a(classpath 파일 
     return e
 
 
-def _chk_p_strict(output, fixture):          # REQ-525d (프로브 결과 소비)
+def _chk_p_strict(output, fixture):          # REQ-525d·521 (프로브 결과 소비 — 4b: overlay_file 폴백으로 verified, spec §8.3·§15)
     d = _extract_json(output) or {}
     e = []
-    if _vias(d) != {"strict.db.url": "jvm_sysprop", "strict.db.user": "jvm_sysprop", "strict.db.password": "jvm_sysprop"}:
-        e.append("static vias: %s" % d.get("overrides"))
-    if d.get("generation") != "unsupported" or not any(r.startswith("override_unverified:") for r in d.get("generation_reasons") or []):
+    if _vias(d) != {"strict.db.url": "overlay_file", "strict.db.user": "overlay_file", "strict.db.password": "overlay_file"}:
+        e.append("vias (expected overlay_file from probe fallback): %s" % d.get("overrides"))
+    if {(o.get("source") or {}).get("file") for o in d.get("overrides") or []} != {"strict.properties"}:
+        e.append("source files: %s" % d.get("overrides"))
+    if d.get("generation") != "supported" or d.get("generation_reasons"):
         e.append("generation: %s %s" % (d.get("generation"), d.get("generation_reasons")))
-    if d.get("probe") != {"required": True, "verified": False}:
+    if d.get("probe") != {"required": True, "verified": True}:
         e.append("probe: %s" % d.get("probe"))
     return e
 
