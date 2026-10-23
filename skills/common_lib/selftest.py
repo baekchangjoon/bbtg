@@ -1827,6 +1827,10 @@ check("REQ-594: strictExport allowance — via·probe.verified dropped; generati
                                                 "$.entries.--job strictExport.overrides[0].role: 'a' -> 'b'"]),
       ["$.entries.--job strictExport.generation: 'supported' -> 'unsupported'", "$.entries.--job settle.probe.verified: None -> True",
        "$.list.entry_points[2].overrides[0].via: 'a' -> 'b'", "$.entries.--job strictExport.overrides[0].role: 'a' -> 'b'"])
+_gin = json.loads((_golden.GOLDEN / "spring-batch-plain" / _golden.PROBE_INPUT).read_text(encoding="utf-8"))
+_gfx = json.loads((_REPO / "tests/spring-batch-plain/.bbtg-fixture/forms-probe.json").read_text(encoding="utf-8"))
+check("REQ-594: golden probe input = fixture forms-probe strictExport entry only (no drift)",
+      (sorted(_gin["entries"]), _gin["entries"].get("strictExport") == _gfx["entries"].get("strictExport"), _gin.get("jar_sha256")), (["strictExport"], True, None))
 _golden.ALLOWED_4B_DIFFS.clear()
 check("REQ-594: unexpected diff is reported", _golden.unexpected("spring-batch-plain", ["$.entries.x.overrides[0].via: 'a' -> 'b'"]), ["$.entries.x.overrides[0].via: 'a' -> 'b'"])
 _golden.ALLOWED_4B_DIFFS[("spring-batch-plain", "strictExport")] = ["entries.x.overrides[*].via"]

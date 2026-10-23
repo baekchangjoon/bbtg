@@ -1427,21 +1427,21 @@ check("REQ-595a: stale probe registry from other RUN_ID → reported, not delete
        and "label=bbtg.probe=bbtg_probe_other_abc123" in _srbuf.getvalue(),
        _srr["leaks"], pf.exit_code_for(_srr["entries"], _srr["leaks"])),
       (True, True, False, False, ["bbtg_probe_other_abc123"], True, [], 0))
-(_srp / pf.REGISTRY_DIR / "bbtg_probe_r31_old111.json").write_text(json.dumps({"schema": "bbtg_probe_r31_old111", "user": "bbtg_probe_r31_old111",
+(_srp / pf.REGISTRY_DIR / "bbtg_probe_r31_0dd111.json").write_text(json.dumps({"schema": "bbtg_probe_r31_0dd111", "user": "bbtg_probe_r31_0dd111",
                                                                                 "run_id": "R31"}), encoding="utf-8")
-(_srp / "docker/bbtg-overlay/PROBE-old111-3").mkdir(parents=True)
+(_srp / "docker/bbtg-overlay/PROBE-0dd111-3").mkdir(parents=True)
 _sso = _FakeOps()
 with _cl14.redirect_stdout(_io14.StringIO()), _cl14.redirect_stderr(_io14.StringIO()):
     _ssr = pf.run_probe(_sso, _srp, [_settle_map], dict(_RT), "R31", rebuild=lambda: dict(_RT), nonce="e31")
 _ss_sql = [c[1] for c in _sso.calls if c[0] == "mysql"]
 _ss_create = next((i for i, c in enumerate(_sso.calls) if c[0] == "mysql" and str(c[1]).startswith("CREATE DATABASE")), -1)
-_ss_drop = next((i for i, c in enumerate(_sso.calls) if c[0] == "mysql" and c[1] == "DROP DATABASE IF EXISTS `bbtg_probe_r31_old111`"), 99)
+_ss_drop = next((i for i, c in enumerate(_sso.calls) if c[0] == "mysql" and c[1] == "DROP DATABASE IF EXISTS `bbtg_probe_r31_0dd111`"), 99)
 check("REQ-595a: stale registry of same RUN_ID → cleaned",
-      ((_srp / pf.REGISTRY_DIR / "bbtg_probe_r31_old111.json").exists(), (_srp / "docker/bbtg-overlay/PROBE-old111-3").exists(),
-       "DROP DATABASE IF EXISTS `bbtg_probe_r31_old111`" in _ss_sql, "DROP USER IF EXISTS 'bbtg_probe_r31_old111'@'%'" in _ss_sql,
-       ("rm-label", "bbtg.probe=bbtg_probe_r31_old111") in _sso.calls, _ss_drop < _ss_create,
+      ((_srp / pf.REGISTRY_DIR / "bbtg_probe_r31_0dd111.json").exists(), (_srp / "docker/bbtg-overlay/PROBE-0dd111-3").exists(),
+       "DROP DATABASE IF EXISTS `bbtg_probe_r31_0dd111`" in _ss_sql, "DROP USER IF EXISTS 'bbtg_probe_r31_0dd111'@'%'" in _ss_sql,
+       ("rm-label", "bbtg.probe=bbtg_probe_r31_0dd111") in _sso.calls, _ss_drop < _ss_create,
        (_ssr.get("stale_registry") or {}).get("cleaned"), (_srp / pf.REGISTRY_DIR / "bbtg_probe_other_abc123.json").exists(), _ssr["leaks"]),
-      (False, False, True, True, True, True, ["bbtg_probe_r31_old111"], True, []))
+      (False, False, True, True, True, True, ["bbtg_probe_r31_0dd111"], True, []))
 (_srp / pf.REGISTRY_DIR / "bbtg_probe_r32_bad222.json").write_text(json.dumps({"schema": "bbtg_probe_r32_bad222", "user": "bbtg_probe_r32_bad222",
                                                                                 "run_id": "R32"}), encoding="utf-8")
 with _cl14.redirect_stdout(_io14.StringIO()), _cl14.redirect_stderr(_io14.StringIO()):
@@ -1487,6 +1487,139 @@ check("REQ-503a: unsupported_test_errors matches <pascal_name>BatchBlackBoxTest 
        [e.split(":")[0] for e in rbj.unsupported_test_errors(_pn3, "")],
        rbj.unsupported_test_errors(_pn3, "Settle.daily-jobBatchBlackBoxTest"), [e.split(":")[0] for e in rbj.unsupported_test_errors(_pn3, "*BatchBlackBoxTest")]),
       (["SettleDailyJobBatchBlackBoxTest"], ["SettleDailyJobBatchBlackBoxTest"], [], ["SettleDailyJobBatchBlackBoxTest"]))
+
+# ─── Task 14 fix round 1 ───
+# F1 (Ruling 2026-10-23, 4a E-6): 살아 있는 프로브는 자기 레지스트리 entry 에 flock — 락이 잡힌 entry 는 같은 RUN_ID 라도 정리하지 않는다
+_lkp = Path(tempfile.mkdtemp())
+(_lkp / "docker/init-db").mkdir(parents=True)
+(_lkp / pf.REGISTRY_DIR).mkdir(parents=True)
+_lk_reg = _lkp / pf.REGISTRY_DIR / "bbtg_probe_r40_aaa111.json"
+_lk_reg.write_text(json.dumps({"schema": "bbtg_probe_r40_aaa111", "user": "bbtg_probe_r40_aaa111", "run_id": "R40", "nonce": "aaa111"}), encoding="utf-8")
+(_lkp / "docker/bbtg-overlay/PROBE-aaa111-1").mkdir(parents=True)
+_lk_holder = subprocess.Popen([sys.executable, "-c", "import fcntl,os,sys,time\nfd=os.open(sys.argv[1],os.O_RDWR)\nfcntl.flock(fd,fcntl.LOCK_EX)\n"
+                               "print('locked',flush=True)\ntime.sleep(120)", str(_lk_reg)], stdout=subprocess.PIPE, text=True)
+try:
+    _lk_ready = _lk_holder.stdout.readline().strip()
+    _lko = _FakeOps()
+    with _cl14.redirect_stdout(_io14.StringIO()), _cl14.redirect_stderr(_io14.StringIO()):
+        _lkr = pf.run_probe(_lko, _lkp, [_settle_map], dict(_RT), "R40", rebuild=lambda: dict(_RT), nonce="e40")
+    check("REQ-595a: live probe registry (flock held by another process, same RUN_ID) → not cleaned, not reported as leftover",
+          (_lk_ready, _lk_reg.exists(), (_lkp / "docker/bbtg-overlay/PROBE-aaa111-1").is_dir(),
+           any("bbtg_probe_r40_aaa111" in str(c[1]) for c in _lko.calls if c[0] in ("mysql", "rm-label")),
+           (_lkr.get("stale_registry") or {}).get("cleaned"), [x.get("schema") for x in (_lkr.get("stale_registry") or {}).get("reported", [])],
+           (_lkr.get("stale_registry") or {}).get("live"), _lkr["leaks"]),
+          ("locked", True, True, False, [], [], ["bbtg_probe_r40_aaa111"], []))
+finally:
+    _lk_holder.kill()
+    _lk_holder.wait()
+_lko2 = _FakeOps()
+with _cl14.redirect_stdout(_io14.StringIO()), _cl14.redirect_stderr(_io14.StringIO()):
+    _lkr2 = pf.run_probe(_lko2, _lkp, [_settle_map], dict(_RT), "R40", rebuild=lambda: dict(_RT), nonce="e41")
+check("REQ-595a: same-RUN_ID leftover whose lock is free (holder gone) → cleaned",
+      (_lk_reg.exists(), (_lkp / "docker/bbtg-overlay/PROBE-aaa111-1").exists(), "DROP DATABASE IF EXISTS `bbtg_probe_r40_aaa111`" in [c[1] for c in _lko2.calls if c[0] == "mysql"],
+       (_lkr2.get("stale_registry") or {}).get("cleaned")), (False, False, True, ["bbtg_probe_r40_aaa111"]))
+import fcntl as _fcntl14
+
+
+class _RegLockOps(_FakeOps):
+    """프로브가 도는 동안(첫 run 시점) 자기 레지스트리 entry 에 락이 잡혀 있는지 다른 fd 로 확인한다."""
+
+    def __init__(self, reg, **kw):
+        super().__init__(**kw)
+        self.reg, self.locked_during_run = reg, None
+
+    def compose(self, *args, input_text=None, timeout=900, env=None):
+        if args and args[0] == "run" and self.locked_during_run is None:
+            fd = os.open(str(self.reg), os.O_RDWR)
+            try:
+                _fcntl14.flock(fd, _fcntl14.LOCK_EX | _fcntl14.LOCK_NB)
+                self.locked_during_run = False
+                _fcntl14.flock(fd, _fcntl14.LOCK_UN)
+            except BlockingIOError:
+                self.locked_during_run = True
+            finally:
+                os.close(fd)
+        return super().compose(*args, input_text=input_text, timeout=timeout, env=env)
+
+
+_rlo = _RegLockOps(_lkp / pf.REGISTRY_DIR / "bbtg_probe_r41_e42.json")
+with _cl14.redirect_stdout(_io14.StringIO()), _cl14.redirect_stderr(_io14.StringIO()):
+    pf.run_probe(_rlo, _lkp, [_settle_map], dict(_RT), "R41", rebuild=lambda: dict(_RT), nonce="e42")
+check("REQ-595a: a running probe holds flock on its own registry entry (released + unlinked after cleanup)",
+      (_rlo.locked_during_run, (_lkp / pf.REGISTRY_DIR / "bbtg_probe_r41_e42.json").exists()), (True, False))
+# F3: 레지스트리 nonce 는 schema 끝 조각과 같은 6자리 hex 여야 한다 — 아니면 보고만
+(_lkp / pf.REGISTRY_DIR / "bbtg_probe_r42_aaa111.json").write_text(json.dumps({"schema": "bbtg_probe_r42_aaa111", "user": "bbtg_probe_r42_aaa111",
+                                                                                "run_id": "R42", "nonce": "bbb222"}), encoding="utf-8")
+(_lkp / pf.REGISTRY_DIR / "bbtg_probe_r42_zz.json").write_text(json.dumps({"schema": "bbtg_probe_r42_zz", "user": "bbtg_probe_r42_zz", "run_id": "R42"}),
+                                                                 encoding="utf-8")
+(_lkp / "docker/bbtg-overlay/PROBE-bbb222-1").mkdir(parents=True)
+_nmo = _FakeOps()
+with _cl14.redirect_stdout(_io14.StringIO()), _cl14.redirect_stderr(_io14.StringIO()):
+    _nmr = pf.run_probe(_nmo, _lkp, [_settle_map], dict(_RT), "R42", rebuild=lambda: dict(_RT), nonce="e43")
+check("REQ-595a: registry nonce ≠ schema suffix or not 6-hex → report only (no overlay/SQL touched)",
+      ((_lkp / "docker/bbtg-overlay/PROBE-bbb222-1").is_dir(), (_lkp / pf.REGISTRY_DIR / "bbtg_probe_r42_aaa111.json").exists(),
+       (_lkp / pf.REGISTRY_DIR / "bbtg_probe_r42_zz.json").exists(),
+       any(("aaa111" in str(c[1]) or "_zz" in str(c[1])) for c in _nmo.calls if c[0] in ("mysql", "rm-label")),
+       sorted(x.get("file") for x in (_nmr.get("stale_registry") or {}).get("reported", []))),
+      (True, True, True, False, ["bbtg_probe_r42_aaa111.json", "bbtg_probe_r42_zz.json"]))
+
+# F2: overlay 경로 이탈 (`classpath:../../../x.properties`) — 밖을 읽지도 쓰지도 않는다
+_tvb = Path(tempfile.mkdtemp())
+_tvp = _tvb / "a/b/proj"
+(_tvp / "docker/init-db").mkdir(parents=True)
+(_tvp / "src/main/resources").mkdir(parents=True)
+(_tvp / "x.properties").write_text("strict.db.url=ORIGINAL\nstrict.db.user=ORIGINAL\n", encoding="utf-8")   # res/../../../x.properties = proj/x.properties
+_tv_src = {"kind": "property_source", "file": "../../../x.properties"}
+_tv_map = dict(_strict_fb, overrides=[{"key": "strict.db.url", "via": "jvm_sysprop", "role": "db_url", "source": dict(_tv_src)},
+                                      {"key": "strict.db.user", "via": "jvm_sysprop", "role": "db_user", "source": dict(_tv_src)}])
+_tvo = _OverlayOnlyOps()
+_tvr = pf.run_probe(_tvo, _tvp, [_tv_map], dict(_RT), "R43", rebuild=lambda: dict(_RT), nonce="e44")
+_tve = _tvr["entries"].get("strictExport") or {}
+check("REQ-521: fallback with source classpath:../../../x.properties → no overlay retry, file outside untouched",
+      ((_tve.get("verified"), "via_fallback_from" in _tve), len([c for c in _tvo.calls if c[0] == "compose" and c[1] == "run"]),
+       (_tvp / "x.properties").read_text(encoding="utf-8")), ((False, False), 1, "strict.db.url=ORIGINAL\nstrict.db.user=ORIGINAL\n"))
+_tv_ov = dict(_tv_map, overrides=[dict(o, via="overlay_file") for o in _tv_map["overrides"]])
+try:
+    pf.run_probe(_FakeOps(), _tvp, [_tv_ov], dict(_RT), "R43", rebuild=lambda: dict(_RT), nonce="e45")
+    _tv_abort = "no abort"
+except pf.ProbeAbort as exc:
+    _tv_abort = str(exc)
+check("REQ-521: overlay_file override with ../ source → ProbeAbort override_unverified:, outside file untouched",
+      (_tv_abort.startswith("override_unverified:") and "outside" in _tv_abort, (_tvp / "x.properties").read_text(encoding="utf-8")),
+      (True, "strict.db.url=ORIGINAL\nstrict.db.user=ORIGINAL\n"))
+_tv_err = []
+for _bad in ("../../../x.properties", "/etc/passwd", "a/../../x.properties"):
+    try:
+        rbj.config_sources.overlay_files([{"key": "k", "via": "overlay_file", "role": "db_url", "source": {"kind": "property_source", "file": _bad}}],
+                                         {"db_url": "v"}, _tvp)
+        _tv_err.append("accepted")
+    except ValueError as exc:
+        _tv_err.append(str(exc).split(":")[0])
+check("REQ-521: overlay_files rejects absolute / .. sources (override_unverified:)", _tv_err, ["override_unverified"] * 3)
+_tv_w = []
+for _bad in ("../x.properties", "/tmp/x.properties", "sub/../../x.properties"):
+    try:
+        rbj.write_launch_overlay(_tvp / "docker", "T1LNCH0001", {_bad: "k=v"})
+        _tv_w.append("written")
+    except ValueError:
+        _tv_w.append("rejected")
+check("REQ-521: write_launch_overlay (shared helper) rejects paths outside the overlay dir",
+      (_tv_w, (_tvp / "docker/x.properties").exists(), (_tvp / "docker/bbtg-overlay/x.properties").exists()), (["rejected"] * 3, False, False))
+check("REQ-521: write_launch_overlay keeps nested in-dir paths + ${TID}",
+      (rbj.write_launch_overlay(_tvp / "docker", "T1LNCH0002", {"conf/a.properties": "t=${TID}"}) / "conf/a.properties").read_text(encoding="utf-8"),
+      "t=T1LNCH0002")
+# F4: 폴백 kind 필터 — property_source·placeholder 만 (classpath_file·sysenv 는 file 이 있어도 아님)
+check("REQ-521: overlay_fallback only for property_source/placeholder sources",
+      [rbj.config_sources.overlay_fallback([{"key": "k", "via": "jvm_sysprop", "role": "db_url", "source": {"kind": kd, "file": "a.properties"}}]) is not None
+       for kd in ("property_source", "placeholder", "classpath_file", "sysenv", "sysprop")],
+      [True, True, False, False, False])
+# F5: overlay 재실행의 class_error 도 runnable_jar → copy-dependencies 재시도를 일으킨다
+_cfo = _OverlayOnlyOps(class_error_runs={2})
+_cf_rb = []
+_cfr = pf.run_probe(_cfo, _pp, [_strict_fb], dict(_RT, strategy="runnable_jar"), "R44", rebuild=lambda: (_cf_rb.append(1), dict(_RT))[1], nonce="e46")
+_cfe = _cfr["entries"].get("strictExport") or {}
+check("REQ-526a: class_error on the overlay re-run → copy-dependencies rebuild + retry (fallback verified)",
+      (len(_cf_rb), _cfe.get("verified"), _cfe.get("via_fallback_from"), _cfe.get("runtime_fallback")), (1, True, "jvm_sysprop", True))
 
 # rmtree onerror(3.12 에서 deprecated) → onexc 분기 (4b §13)
 _h14 = lambda f, p, e: None

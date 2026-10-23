@@ -7,6 +7,7 @@ origin = 그 출처를 선언한 Java 파일 경로 문자열 또는 "xml:<class
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 from pathlib import Path
 from typing import Optional
@@ -361,6 +362,36 @@ def unresolved_overrides(overrides, values: dict, name: str = "", appliable=BATC
     return out
 
 
+def contained_path(base, rel: str) -> Path:
+    """base 안의 상대 경로 rel → 해석된 절대 경로. 절대 경로·`..` 조각·(심볼릭 링크 포함) 해석 결과가 base 밖이면 ValueError.
+    overlay 원본 읽기(src/main/resources)와 overlay 쓰기(bbtg-overlay/<tid>)가 함께 쓴다 — 경로는 SUT 소스·batch-map 에서 온다."""
+    rel = str(rel or "")
+    parts = rel.replace("\\", "/").split("/")
+    if not rel or rel.startswith(("/", "\\")) or os.path.isabs(rel) or re.match(r"[A-Za-z]:", rel) or ".." in parts:
+        raise ValueError("path %r must be relative without '..'" % rel)
+    root = Path(base).resolve()
+    target = (root / rel).resolve()
+    if root not in target.parents:
+        raise ValueError("path %r resolves outside %s" % (rel, root))
+    return target
+
+
+def write_overlay(d, files: dict, transform=None) -> Path:
+    """{상대 경로: 내용} 을 overlay 디렉터리 d 아래에만 쓴다(밖이면 ValueError — 아무것도 쓰기 전에 전부 검사). 해석된 d 를 돌려준다.
+    run-batch-job write_launch_overlay 와 --probe-forms 가 함께 쓴다 (BatchLauncher.writeOverlay 와 같은 규칙)."""
+    root = Path(d).resolve()
+    targets = []
+    for rel, content in files.items():
+        try:
+            targets.append((contained_path(root, rel), content))
+        except ValueError as exc:
+            raise ValueError("overlay 경로가 디렉터리 밖: %s (%s)" % (rel, exc))
+    for target, content in targets:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(transform(str(content)) if transform else str(content), encoding="utf-8")
+    return root
+
+
 def overlay_files(overrides, values: dict, project_dir) -> dict:
     """진입점 하나의 overlay_file overrides → {classpath 파일: 내용}. run-batch-job 실행기와 --probe-forms 가 함께 쓰는 규칙의 정본 (사전 점검 #9).
     원본(classpath 리소스)이 없으면 일부 키만 든 overlay 가 원본을 가리게 되므로 override_unverified: 로 거부한다. 원본은 ISO-8859-1 로 읽는다."""
@@ -371,7 +402,10 @@ def overlay_files(overrides, values: dict, project_dir) -> dict:
             by_file.setdefault(rel, {})[o["key"]] = values[o["role"]]
     files = {}
     for rel, kv in by_file.items():
-        src = Path(project_dir) / "src/main/resources" / rel
+        try:
+            src = contained_path(Path(project_dir) / "src/main/resources", rel)
+        except ValueError as exc:
+            raise ValueError("override_unverified: overlay source %s is outside src/main/resources (%s)" % (rel, exc))
         if not src.is_file():
             raise ValueError("override_unverified: original %s not found under src/main/resources (cannot build a full overlay)" % rel)
         files[rel] = overlay_content(src.read_bytes().decode("iso-8859-1"), kv)

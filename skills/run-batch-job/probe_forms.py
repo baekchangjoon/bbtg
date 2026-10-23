@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import json
 import os
@@ -41,7 +42,7 @@ SANDBOX = "bbtg-sandbox"
 
 
 PROBE_NAME_RX = re.compile(r"bbtg_probe_[a-z0-9]{0,12}_[a-z0-9]{1,16}\Z")   # probe_names 모양 — 레지스트리 값을 SQL·라벨에 싣기 전 검사
-NONCE_RX = re.compile(r"[a-z0-9]{1,16}\Z")
+NONCE_RX = re.compile(r"[0-9a-f]{6}\Z")                       # secrets.token_hex(3) — 4a E-6 nonce 6 hex
 
 
 class ProbeAbort(Exception):
@@ -188,62 +189,95 @@ def _cleanup_hint(schema: str, user: str, reg: Path, cdir: Path, nonce: str) -> 
             "rm -rf %s/bbtg-overlay/PROBE-%s-*; rm %s" % (schema, schema, user, cdir, nonce, reg))
 
 
+def _try_lock(path: Path):
+    """레지스트리 entry 를 열어 flock(LOCK_EX|LOCK_NB) — 얻으면 fd, 다른 프로브가 쥐고 있으면 None(살아 있음). 열기 실패는 OSError."""
+    fd = os.open(str(path), os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    return fd
+
+
 def stale_registry(ops, project_dir: Path, cdir: Path, run_id: str) -> dict:
-    """정리 레지스트리에 남은 자원(앞선 프로브가 죽어 정리하지 못한 것)을 보고한다 (4b §13 후속 3).
-    같은 RUN_ID → 자기 실행의 잔존으로 보고 정리(컨테이너 → 스키마·계정 → PROBE-<nonce>-* overlay, 모두 끝나면 레지스트리 삭제).
-    다른 RUN_ID·읽을 수 없는 파일·프로브 이름이 아닌 값 → 지우지 않고 경고 + 정리 명령 안내(exit 영향 없음).
-    돌려주는 값: {"cleaned": [schema], "reported": [{file, schema, run_id, reason}], "leaks": [정리 실패]}."""
-    out = {"cleaned": [], "reported": [], "leaks": []}
+    """정리 레지스트리에 남은 자원(앞선 프로브가 죽어 정리하지 못한 것)을 보고한다 (4b §13 후속 3, Ruling 2026-10-23·4a E-6).
+    살아 있는 프로브는 자기 entry 에 flock 을 쥐고 있으므로, LOCK_NB 가 실패한 entry 는 live 로 보고 건드리지도 잔존으로 보고하지도 않는다.
+    락을 얻은 entry 만 잔존이다: 같은 RUN_ID → 정리(컨테이너 → 스키마·계정 → PROBE-<nonce>-* overlay, 끝나면 락을 쥔 채 레지스트리 삭제),
+    다른 RUN_ID·읽을 수 없는 파일·프로브 이름이 아닌 값·nonce 불일치 → 지우지 않고 경고 + 정리 명령 안내(exit 영향 없음).
+    돌려주는 값: {"cleaned": [schema], "reported": [{file, schema, run_id, reason}], "live": [schema 또는 파일 이름], "leaks": [정리 실패]}."""
+    out = {"cleaned": [], "reported": [], "live": [], "leaks": []}
     d = project_dir / REGISTRY_DIR
     for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
-        err = ""
         try:
-            data = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            data, err = None, str(exc)
-        ok = isinstance(data, dict)
-        schema, user = (str(data.get("schema") or ""), str(data.get("user") or "")) if ok else ("", "")
-        nonce = str(data.get("nonce") or schema.rsplit("_", 1)[-1]) if ok else ""
-        if not ok or not PROBE_NAME_RX.match(schema) or not PROBE_NAME_RX.match(user) or len(schema) > 32 or not NONCE_RX.match(nonce):
-            reason = ("읽을 수 없음: %s" % (err or "JSON 객체가 아님")) if not ok else "프로브 이름 모양이 아님(schema=%r user=%r)" % (schema[:40], user[:40])
-            out["reported"].append({"file": f.name, "schema": schema or None, "run_id": data.get("run_id") if ok else None, "reason": reason})
-            print("⚠️  프로브 정리 레지스트리 %s — %s. 지우지 않습니다: 내용을 확인하고 남은 자원·파일을 직접 정리하세요" % (f, reason))
+            fd = _try_lock(f)
+        except OSError as exc:
+            out["reported"].append({"file": f.name, "schema": None, "run_id": None, "reason": "열 수 없음: %s" % exc})
+            print("⚠️  프로브 정리 레지스트리 %s 를 열 수 없습니다(%s) — 지우지 않습니다" % (f, exc))
             continue
-        owner = str(data.get("run_id") or "")
-        if owner != run_id:
-            out["reported"].append({"file": f.name, "schema": schema, "run_id": owner or None, "reason": "other run"})
-            print("⚠️  다른 실행(RUN_ID=%s)의 프로브 자원이 남아 있습니다: %s (레지스트리 %s) — 지우지 않습니다(exit 영향 없음). "
-                  "그 실행이 끝났는지 확인한 뒤 정리하세요: %s" % (owner or "?", schema, f, _cleanup_hint(schema, user, f, cdir, nonce)))
+        if fd is None:                                                # 다른 프로브가 지금 쓰는 중 — 자원을 건드리지 않는다 (E-6)
+            out["live"].append(f.stem)
             continue
-        try:                                                          # 컨테이너 먼저 — 살아 있는 배치가 메타데이터 락을 잡으면 DROP 이 멈춘다 (#2)
-            left = ops.rm_label("bbtg.probe=" + schema) or []
-        except Exception as exc:                                      # noqa: BLE001 — 정리 하나가 실패해도 나머지를 이어 간다
-            left = ["<rm_label 실패: %s>" % exc]
-        clean = not left
-        for sql in teardown_sql(schema, user):
-            try:
-                rc, _t = ops.mysql(sql)
-            except Exception:                                         # noqa: BLE001
-                rc = 1
-            clean = clean and rc == 0
-        for ov in (sorted((cdir / "bbtg-overlay").glob("PROBE-%s-*" % nonce)) if (cdir / "bbtg-overlay").is_dir() else []):
-            shutil.rmtree(ov, ignore_errors=True)
-            clean = clean and not ov.exists()
-        if clean:
-            f.unlink()
-            out["cleaned"].append(schema)
-            print("  같은 RUN_ID(%s)의 남은 프로브 자원 %s 를 정리했습니다 (레지스트리 %s)" % (run_id, schema, f.name))
-        else:
-            out["leaks"].append("%s (stale registry %s)" % (schema, f))
-            print("⚠️  같은 RUN_ID(%s)의 남은 프로브 자원 %s 정리 실패 — 레지스트리 %s 를 남긴다: %s"
-                  % (run_id, schema, f, _cleanup_hint(schema, user, f, cdir, nonce)), file=sys.stderr)
+        try:
+            _stale_one(ops, f, cdir, run_id, out)
+        finally:
+            os.close(fd)                                              # 락 해제 (같은 RUN_ID 정리 성공이면 이미 unlink 됨)
     return out
+
+
+def _stale_one(ops, f: Path, cdir: Path, run_id: str, out: dict) -> None:
+    err = ""
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        data, err = None, str(exc)
+    ok = isinstance(data, dict)
+    schema, user = (str(data.get("schema") or ""), str(data.get("user") or "")) if ok else ("", "")
+    suffix = schema.rsplit("_", 1)[-1]
+    nonce = str(data.get("nonce") or suffix) if ok else ""
+    if not ok or not PROBE_NAME_RX.match(schema) or not PROBE_NAME_RX.match(user) or len(schema) > 32 or not NONCE_RX.match(nonce) or nonce != suffix:
+        reason = (("읽을 수 없음: %s" % (err or "JSON 객체가 아님")) if not ok else
+                  "프로브 이름·nonce 모양이 아님(schema=%r user=%r nonce=%r)" % (schema[:40], user[:40], nonce[:20]))
+        out["reported"].append({"file": f.name, "schema": schema or None, "run_id": data.get("run_id") if ok else None, "reason": reason})
+        print("⚠️  프로브 정리 레지스트리 %s — %s. 지우지 않습니다: 내용을 확인하고 남은 자원·파일을 직접 정리하세요" % (f, reason))
+        return
+    owner = str(data.get("run_id") or "")
+    if owner != run_id:
+        out["reported"].append({"file": f.name, "schema": schema, "run_id": owner or None, "reason": "other run"})
+        print("⚠️  다른 실행(RUN_ID=%s)의 프로브 자원이 남아 있습니다: %s (레지스트리 %s) — 지우지 않습니다(exit 영향 없음). "
+              "그 실행이 끝났는지 확인한 뒤 정리하세요: %s" % (owner or "?", schema, f, _cleanup_hint(schema, user, f, cdir, nonce)))
+        return
+    try:                                                              # 컨테이너 먼저 — 살아 있는 배치가 메타데이터 락을 잡으면 DROP 이 멈춘다 (#2)
+        left = ops.rm_label("bbtg.probe=" + schema) or []
+    except Exception as exc:                                          # noqa: BLE001 — 정리 하나가 실패해도 나머지를 이어 간다
+        left = ["<rm_label 실패: %s>" % exc]
+    clean = not left
+    for sql in teardown_sql(schema, user):
+        try:
+            rc, _t = ops.mysql(sql)
+        except Exception:                                             # noqa: BLE001
+            rc = 1
+        clean = clean and rc == 0
+    for ov in (sorted((cdir / "bbtg-overlay").glob("PROBE-%s-*" % nonce)) if (cdir / "bbtg-overlay").is_dir() else []):
+        shutil.rmtree(ov, ignore_errors=True)
+        clean = clean and not ov.exists()
+    if clean:
+        f.unlink()
+        out["cleaned"].append(schema)
+        print("  같은 RUN_ID(%s)의 남은 프로브 자원 %s 를 정리했습니다 (레지스트리 %s)" % (run_id, schema, f.name))
+    else:
+        out["leaks"].append("%s (stale registry %s)" % (schema, f))
+        print("⚠️  같은 RUN_ID(%s)의 남은 프로브 자원 %s 정리 실패 — 레지스트리 %s 를 남긴다: %s"
+              % (run_id, schema, f, _cleanup_hint(schema, user, f, cdir, nonce)), file=sys.stderr)
 
 
 def _fallback_files_present(overrides, project_dir: Path) -> bool:
     """overlay 폴백의 원본 파일이 모두 src/main/resources 에 있는가 — 없으면 일부 키만 든 overlay 가 원본을 가리므로 폴백하지 않는다."""
     files = {(o.get("source") or {}).get("file") for o in overrides or [] if o.get("via") == "overlay_file" and (o.get("source") or {}).get("file")}
-    return all((project_dir / "src/main/resources" / rel).is_file() for rel in files)
+    try:                                                              # 밖을 가리키는 출처(`classpath:../…`)는 폴백하지 않는다 (경로 이탈)
+        return all(config_sources.contained_path(project_dir / "src/main/resources", rel).is_file() for rel in files)
+    except ValueError:
+        return False
 
 
 def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_id: str, schema: str, overlays: list, cdir: Path) -> dict:
@@ -261,9 +295,10 @@ def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_
     if files:
         d = cdir / "bbtg-overlay" / tid                               # run-batch-job overlay_leaks(cdir, …)와 같은 기준 (#14)
         overlays.append(d)
-        for rel, content in files.items():
-            (d / rel).parent.mkdir(parents=True, exist_ok=True)
-            (d / rel).write_text(content, encoding="utf-8")
+        try:
+            config_sources.write_overlay(d, files)                    # 밖을 가리키는 경로는 아무것도 쓰기 전에 거부 (run-batch-job write_launch_overlay 와 공용)
+        except ValueError as exc:
+            raise ProbeAbort("override_unverified: %s" % exc)
         cmd += ["-v", "%s:/bbtg-overlay:ro" % d.resolve()]
     adapter = (registry.by_runtime(entry.get("runtime") or "spring") or registry.by_runtime("spring"))()
     rc, out = ops.compose(*(cmd + ["batch"] + adapter.job_launch_args(entry) + ["bbtg.tid=%s" % tid]), timeout=600,
@@ -292,7 +327,7 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
     register_secrets(set().union(*[_secret_keys(m) for m in maps]) if maps else (),
                      {password, getattr(ops, "admin_password", "") or ""})   # 프로브 계정·관리자 비밀번호는 출력 어디에서도 가린다 (E-16)
     out = {"resources": {"schema": schema, "user": user, "nonce": nonce}, "entries": {}, "leaks": [], "stale_registry": {"cleaned": [], "reported": []}}
-    created, overlays = False, []
+    created, overlays, reg_fd = False, [], None
     try:
         scope = forms.scope_reasons(None, runtime.get("db_type") or "mysql")   # 문구 정본은 forms (#15)
         if scope:
@@ -304,13 +339,21 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
         if rc != 0:
             raise ProbeAbort("프로브 관리자 접속 실패(--db-admin-user/--db-admin-password) — 프로브를 실행하지 않는다: %s" % text[-300:])
         stale = stale_registry(ops, project_dir, cdir, run_id)       # 자기 레지스트리를 쓰기 전에 — 앞선 실행이 남긴 것만 본다
-        out["stale_registry"] = {"cleaned": stale["cleaned"], "reported": stale["reported"]}
+        out["stale_registry"] = {"cleaned": stale["cleaned"], "reported": stale["reported"], "live": stale["live"]}
         out["leaks"] += stale["leaks"]
         try:                                                          # 생성 전에 이름을 기록 — 중간에 죽어도 무엇을 지울지 남는다
             reg.parent.mkdir(parents=True, exist_ok=True)
-            reg.write_text(json.dumps({"schema": schema, "user": user, "run_id": run_id, "nonce": nonce, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}),
-                           encoding="utf-8")
+            reg_fd = os.open(str(reg), os.O_CREAT | os.O_RDWR, 0o600)  # 살아 있는 동안 flock — 겹친 프로브가 이 entry 를 잔존으로 보지 않는다 (E-6)
+            fcntl.flock(reg_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            os.ftruncate(reg_fd, 0)
+            os.write(reg_fd, json.dumps({"schema": schema, "user": user, "run_id": run_id, "nonce": nonce,
+                                         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8"))
         except OSError as exc:
+            if reg_fd is not None:                                    # 자원은 아직 없다 — 반쯤 쓴 자기 entry 만 지운다
+                try:
+                    reg.unlink()
+                except OSError:
+                    pass
             raise ProbeAbort("정리 레지스트리 기록 실패(%s): %s — 자원을 만들지 않는다" % (reg, exc))
         created = True                                                # DROP … IF EXISTS 는 부분 생성에도 안전하다
         for sql in setup_sql(schema, user, password):
@@ -350,6 +393,7 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
                 return again
             res["fallback"] = {"via": "overlay_file", "verified": False, "exit_code": again["exit_code"], "class_error": again["class_error"],
                                "tid_requests": again["tid_requests"], "log_tail": again["log_tail"]}
+            res["class_error"] = res["class_error"] or again["class_error"]   # runnable_jar → copy-dependencies 재시도 조건 (spec §7.1-3)
             return res
 
         by_name = {m["name"]: m for m in maps}
@@ -389,10 +433,12 @@ def run_probe(ops, project_dir: Path, maps: list, runtime: dict, run_id: str, re
                 clean = False
                 out["leaks"].append(str(d))
         if created and clean:
-            reg.unlink()
+            reg.unlink()                                              # 락을 쥔 채로 지운다 — 그 사이 다른 프로브가 잔존으로 잡지 않게
         elif created:
             out["leaks"].append("%s (registry %s)" % (schema, reg))
             print("⚠️  프로브 자원 정리 실패: %s — 레지스트리 %s 를 남긴다" % (schema, reg), file=sys.stderr)
+        if reg_fd is not None:
+            os.close(reg_fd)                                          # 락 해제 — 정리 실패로 남은 entry 는 이제 잔존(다음 같은 RUN_ID 프로브가 정리)
         exc_now = sys.exc_info()[1]
         if exc_now is not None:                                       # 중단·사전 조건 경로에서도 누수 결과를 호출자에게 넘긴다 (#5)
             exc_now.probe_leaks = list(out["leaks"])

@@ -281,14 +281,7 @@ def write_launch_overlay(cdir: Path, tid: str, files: dict):
     """BatchLauncher.writeOverlay 와 같은 규칙으로 <compose dir>/bbtg-overlay/<tid>/ 에 쓴다 (${TID} 치환, 디렉터리 밖 경로 거부). 파일이 없으면 None."""
     if not files:
         return None
-    d = (cdir / "bbtg-overlay" / tid).resolve()
-    for rel, content in files.items():
-        target = (d / rel).resolve()
-        if d not in target.parents:
-            raise ValueError("overlay 경로가 디렉터리 밖: %s" % rel)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(str(content).replace("${TID}", tid), encoding="utf-8")
-    return d
+    return config_sources.write_overlay(cdir / "bbtg-overlay" / tid, files, transform=lambda s: s.replace("${TID}", tid))   # 경로 검사 정본 (--probe-forms 와 공용)
 
 
 def _tid_rx(run_id: str):
