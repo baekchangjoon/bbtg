@@ -1628,6 +1628,7 @@ _JX_MAIN_LINES = {1: 27, 2: 30, 3: 38, 4: 39, 5: 41, 6: 43, 7: 44}   # 등록 �
 _JX_DB_KEYS = ("db.url", "db.user", "db.password")
 _MIX = "com.example.mix."
 _MIX_CLEANUP, _MIX_LEDGER, _MIX_STATS, _MIX_LOOP = _MIX + "CleanupJob#purge", _MIX + "LedgerPoller#start@1", _MIX + "StatsPoller#start@1", _MIX + "LedgerLoop#init"
+_MIX_AUDIT = _MIX + "AuditPoller#start@1"          # fix wave B: 첫 지연 0초 F7 동거(음성 대조) — agent 가 없으면 동거 효과 0 단언이 실패한다
 _WM_LOCK_KEY = "bbtg.wiremock.host:legacy-partner:8080"
 
 
@@ -1889,9 +1890,10 @@ FIXTURES["java-executor"] = {
 
 def _chk_mix_list(output, fixture):          # REQ-502b, 505a, 542b·c(동거 판정이 목록 행에 이미 실린다)
     rows = _x_rows(output)
-    names = [_MIX_CLEANUP, _MIX_LEDGER, _MIX_STATS, _MIX_LOOP]
+    names = [_MIX_CLEANUP, _MIX_LEDGER, _MIX_STATS, _MIX_LOOP, _MIX_AUDIT]
     errs = [] if sorted(rows) == sorted(names) else ["entries: %s" % sorted(rows)]
     want = {_MIX_CLEANUP: ("F6c", "scheduled_method", "supported", None), _MIX_STATS: ("F7", "executor_task", "supported", None),
+            _MIX_AUDIT: ("F7", "executor_task", "supported", None),
             _MIX_LEDGER: ("F7", "executor_task", "unsupported", "coexisting_conflict:"), _MIX_LOOP: ("F6a", "resident_loop", "unsupported", "coexisting_conflict:")}
     for name, (form, kind, generation, prefix) in want.items():
         r = rows.get(name) or {}
@@ -1901,8 +1903,9 @@ def _chk_mix_list(output, fixture):          # REQ-502b, 505a, 542b·c(동거 �
             errs.append("%s lifecycle: %s (want resident)" % (name, r.get("lifecycle")))
         if prefix and not any(x.startswith(prefix) for x in r.get("generation_reasons") or []):
             errs.append("%s reasons: %s" % (name, r.get("generation_reasons")))
-    if (rows.get(_MIX_STATS) or {}).get("cohabitants_uncontrolled") != [_MIX_CLEANUP, _MIX_LOOP]:   # F6c 동거 = 통제 불가(ruling, spec §9.1 실행 경로 제약)
-        errs.append("StatsPoller list cohabitants_uncontrolled: %s" % (rows.get(_MIX_STATS) or {}).get("cohabitants_uncontrolled"))
+    for name in (_MIX_STATS, _MIX_AUDIT):                # F6c 동거 = 통제 불가(ruling, spec §9.1 실행 경로 제약)
+        if (rows.get(name) or {}).get("cohabitants_uncontrolled") != [_MIX_CLEANUP, _MIX_LOOP]:
+            errs.append("%s list cohabitants_uncontrolled: %s" % (name, (rows.get(name) or {}).get("cohabitants_uncontrolled")))
     return errs
 
 
@@ -1916,7 +1919,7 @@ def _chk_mix_stats(output, fixture):         # REQ-542b·c(겹치지 않는 F7 �
     return e
 
 
-def _chk_mix_cleanup(output, fixture):       # REQ-542a, 533b(F6c 대상 + F7 동거 둘을 agent suppress 로 무력화; injection 은 항목 batch-map 에만 있다, spec §4.4)
+def _chk_mix_cleanup(output, fixture):       # REQ-542a·c, 533b(F6c 대상 + F7 동거 셋을 agent suppress 로 무력화, F6a 루프는 통제 불가 동거; injection 은 항목 batch-map 에만 있다, spec §4.4)
     d = _extract_json(output) or {}
     e = []
     if (d.get("runtime"), d.get("form"), d.get("kind")) != ("boot", "F6c", "scheduled_method"):
@@ -1925,12 +1928,17 @@ def _chk_mix_cleanup(output, fixture):       # REQ-542a, 533b(F6c 대상 + F7 �
         e.append("injection.mode: %s (want agent)" % _l_dig(d, "injection", "mode"))
     sites = _l_dig(d, "agent", "sites") or []
     suppressed = {s.get("class"): s for s in sites if s.get("action") == "suppress"}
-    for cls in (_MIX + "LedgerPoller", _MIX + "StatsPoller"):
+    for cls in (_MIX + "LedgerPoller", _MIX + "StatsPoller", _MIX + "AuditPoller"):
         site = suppressed.get(cls) or {}
         if (site.get("method"), site.get("role")) != ("start", "cohabitant"):
             e.append("%s suppress site: %s" % (cls, site))
     if len(sites) != len(suppressed):
         e.append("unexpected non-suppress sites: %s" % [s for s in sites if s.get("action") != "suppress"])
+    if d.get("cohabitants_uncontrolled") != [_MIX_LOOP]:   # fix wave C: F6a 루프는 F6c 대상의 통제 불가 동거(효과 겹치지 않음)
+        e.append("cohabitants_uncontrolled: %s (want [%s])" % (d.get("cohabitants_uncontrolled"), _MIX_LOOP))
+    loop = next((c for c in d.get("cohabitants") or [] if c.get("name") == _MIX_LOOP), {})
+    if (loop.get("form"), loop.get("controllable"), loop.get("via")) != ("F6a", False, "none"):
+        e.append("LedgerLoop cohabitant: %s" % loop)
     return e
 
 

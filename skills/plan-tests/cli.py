@@ -2239,9 +2239,11 @@ def build_scheduled_plan(bm: dict, external_calls=None, peers=None) -> tuple:
                 "start → QuartzMeta.awaitTriggerRow → nudgeTrigger → awaitDb (Should, best-effort)",
                 {"await_db": tables, "note": "5회 중 ≥4회 green 허용 — flake 율 기록"})
     else:
+        # F6c 대상 + F7 동거(injection.mode=agent): InvokeLauncher 가 agent 로 동거를 suppress 한다 — 무력화 효과 0 을 계획에 싣는다(2차 batch-map 은 키 없음 → 그대로)
+        inj_zero = {"coexisting_effect_zero": _assertable_disabled(bm)} if (bm.get("injection") or {}).get("mode") == "agent" else {}
         if use_inject:
             add("happyPath_%s_invoke" % short, "happyPath", "inject",
-                "대상 행 n건 setup 후 InvokeLauncher.launch(…#%s)" % method, {"invoke_ok": True, "db_assertions": tables})
+                "대상 행 n건 setup 후 InvokeLauncher.launch(…#%s)" % method, {"invoke_ok": True, "db_assertions": tables, **inj_zero})
         if "property" in paths:
             add("happyPath_%s_property" % short, "happyPath", "property",
                 "setup → ScheduledLauncher.start(overrides) → awaitDb → 1회 처리 흔적",
@@ -2252,7 +2254,7 @@ def build_scheduled_plan(bm: dict, external_calls=None, peers=None) -> tuple:
         if ps_tables is None:
             notes.append("noTarget 미생성: batch-map parallel_safety.tables 없음 — 입력 테이블을 읽는지 판정할 수 없다(inspect-batch 재실행 권장)")
         elif any((x.get("access") or "") != "insert" for x in ps_tables):
-            add("noTarget_%s" % short, "happyPath", inj_or_prop, "대상 0행", {"invoke_ok": True, "db_unchanged": tables})
+            add("noTarget_%s" % short, "happyPath", inj_or_prop, "대상 0행", {"invoke_ok": True, "db_unchanged": tables, **(inj_zero if use_inject else {})})
         if bm.get("shedlock") and use_inject:
             udt = (bm.get("shedlock") or {}).get("using_db_time")
             lock_until = "NOW(3) + INTERVAL 10 MINUTE" if udt else "UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE"

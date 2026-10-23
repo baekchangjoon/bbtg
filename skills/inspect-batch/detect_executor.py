@@ -997,10 +997,25 @@ def _scheduled_tables(ctx, name: str) -> list:
     return [t["name"].lower() for t in _ds._method_tables(c, m, ctx.classes, ctx.src_root) if t.get("access") not in ("read", None)]
 
 
+def _f6a_loop_cohabitants(ctx) -> list:
+    """앱의 F6a 상주 루프(4a) — 스케줄러가 없어 agent·재정의로 막을 수 없다(통제 불가, via none). 효과 겹침 판정 재료만 싣는다 (task-19 #3)."""
+    loops = _dr._loops(ctx.classes)
+    blocked = _dr.blocking(loops, ctx.classes)
+    out = []
+    for loop in loops:
+        texts = _dr._scope_texts(loop["scope"], loop["cls"], ctx.classes, ctx.src_root)
+        eff, urls = _dr._effects(texts, ctx.src_root), _dr._url_props(texts)
+        out.append({"name": loop["name"], "form": "F6a", "controllable": False, "via": "none", "effects": _dr._effects_json(eff, urls),
+                    "blocked_by": blocked.get(loop["name"]), "_unknown": eff["db_calls"] and not eff["order"] and not urls})
+    return out
+
+
 def _scheduled_verdict(ctx, name: str, used=()) -> tuple:
-    """@Scheduled 대상의 F7 동거 판정 → (cohabitants, reasons). 대상의 재정의 키와 겹치는 동거 재정의는 agent 로 돌린다."""
+    """@Scheduled 대상의 F7 동거 판정 → (cohabitants, reasons). 대상의 재정의 키와 겹치는 동거 재정의는 agent 로 돌린다.
+    F6a 상주 루프도 동거로 넣는다 — 통제 불가이므로 효과가 겹치면 coexisting_conflict:, 아니면 cohabitants_uncontrolled (task-19 #3)."""
     coh = [_cohabitant(ctx, s) for s in ctx.all_sites]
     _merge_cohabitants(coh, set(used or ()))
+    coh += _f6a_loop_cohabitants(ctx)
     tables = set(_scheduled_tables(ctx, name))
     reasons = []
     for c in coh:

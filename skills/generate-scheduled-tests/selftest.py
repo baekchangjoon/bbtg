@@ -373,6 +373,49 @@ def run_checks():
           ("rm -f bbtg-R1-T5" in dlog.read_text() if dlog.exists() else False, rec5.get("state"), "batch timeout" in rr.stderr, time.time() - t_slow < 20),
           (True, "TIMEOUT", True, True))
 
+    # ---------- fix wave B (task-19 #2, 원장 2026-10-23): InvokeLauncher 가 injection.mode=agent 진입점에 bbtg agent 를 붙인다 ----------
+    from common_lib import agent_plan as _agent_plan
+    inv = _WORK / "inv-agent"
+    inv_maps, inv_agent_dir, inv_cfg_dir = inv / "maps", inv / "bbtg-agent", inv / "bbtg-agent-cfg"
+    for d in (inv_maps, inv_agent_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    inv_agent = {"sites": [{"id": "executor:StatsPoller#start:23", "class": "com.x.StatsPoller", "method": "start", "line": 23, "action": "suppress",
+                            "role": "cohabitant", "of": "com.x.StatsPoller#start@1"}], "quartz": []}
+    (inv_maps / "y-m.json").write_text(json.dumps({"kind": "scheduled_method", "name": "com.x.Y#m", "injection": {"mode": "agent"}, "agent": inv_agent}), encoding="utf-8")
+    (inv_maps / "y-n.json").write_text(json.dumps({"kind": "scheduled_method", "name": "com.x.Y#n", "injection": {"mode": "none"}}), encoding="utf-8")
+    (inv_maps / "index.json").write_text(json.dumps({"entry_points": [{"kind": "scheduled_method", "name": "com.x.Y#m"}]}), encoding="utf-8")
+    inv_script = ('printf "%s\\n" "$@" > "$OUT_ARGV"; for a in "$@"; do case "$a" in *:/bbtg-agent-cfg.properties:ro) cp "${a%:/bbtg-agent-cfg.properties:ro}" "$OUT_CFG";; '
+                  'esac; done; [ -n "$NO_LINE" ] || echo "BBTG_INVOKE target=$TGT result=OK durationMs=7"')
+    inv_props = base_props + ["-Dtest.batch.launch-argv=" + json.dumps(["/bin/sh", "-c", inv_script, "sh"]), "-Dtest.scheduled.batch-map-dir=" + str(inv_maps),
+                              "-Dtest.scheduled.agent-dir=" + str(inv_agent_dir), "-Dtest.scheduled.agent-cfg-dir=" + str(inv_cfg_dir),
+                              "-Dtest.batch.jacoco-opts=-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/batch-${TID}.exec"]
+
+    def inv_launch(tid, target, extra_env=None):
+        argv_f, cfg_f = inv / (tid + ".argv"), inv / (tid + ".cfg")
+        rr = java([PKG + ".InvokeLauncher", "--launch", tid, target, "30"], props=inv_props,
+                  env={"OUT_ARGV": str(argv_f), "OUT_CFG": str(cfg_f), "TGT": target, **(extra_env or {})})
+        return rr, (argv_f.read_text().splitlines() if argv_f.exists() else []), (cfg_f.read_text() if cfg_f.exists() else None)
+
+    rr, argv, cfg_text = inv_launch("T7", "com.x.Y#m")
+    svc = argv.index("scheduled-inject") if "scheduled-inject" in argv else -1
+    jto = next((a for a in argv if a.startswith("JAVA_TOOL_OPTIONS=")), "")
+    check("REQ-542a(fix wave B): InvokeLauncher — injection.mode=agent → JAVA_TOOL_OPTIONS=<jacoco> <bbtg agent>, cfg·agent-dir mounts before the service",
+          (rr.stdout.strip(), jto, argv[svc - 4:svc] if svc >= 4 else argv),
+          ("EXIT=0 OK=true", "JAVA_TOOL_OPTIONS=-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/batch-T7.exec -javaagent:/bbtg-agent/bbtg-agent.jar=/bbtg-agent-cfg.properties",
+           ["-v", "%s:/bbtg-agent:ro" % inv_agent_dir, "-v", "%s:/bbtg-agent-cfg.properties:ro" % (inv_cfg_dir / "T7.properties")]))
+    check("REQ-542a(fix wave B): InvokeLauncher agent cfg = agent_plan.serialize(batch-map agent) (suppress sites), removed after the run",
+          (cfg_text == _agent_plan.serialize(inv_agent), (inv_cfg_dir / "T7.properties").exists()), (True, False))
+    rr, argv, cfg_text = inv_launch("T8", "com.x.Y#m", {"NO_LINE": "1"})
+    check("REQ-542a(fix wave B): InvokeLauncher failure path (호출기 미기동) still removes the tid agent cfg",
+          ("호출기 미기동" in rr.stderr, cfg_text is not None, (inv_cfg_dir / "T8.properties").exists()), (True, True, False))
+    rr, argv, cfg_text = inv_launch("T9", "com.x.Y#n")
+    check("REQ-594a(fix wave B): injection.mode=none / no batch-map entry → no agent, no mounts (2차 argv 그대로)",
+          (rr.stdout.strip(), [a for a in argv if "bbtg-agent" in a], cfg_text), ("EXIT=0 OK=true", [], None))
+    (inv_maps / "y-m-dup.json").write_text(json.dumps({"kind": "scheduled_method", "name": "com.x.Y#m", "injection": {"mode": "agent"}, "agent": inv_agent}), encoding="utf-8")
+    rr, argv, cfg_text = inv_launch("T10", "com.x.Y#m")
+    check("REQ-542a(fix wave B): two batch-map entries for the same target → IllegalStateException before docker (fail closed)",
+          ("진입점이 둘 이상" in rr.stderr, argv, (inv_cfg_dir / "T10.properties").exists()), (True, [], False))
+
     # ---------- REQ-116 / 115 / 129 / 127a / cron 교차: LauncherProbe ----------
     cron_cases = parity_cases()                                                            # REQ-162f: Python selftest 와 같은 파일
     cron_file = PARITY_CASES

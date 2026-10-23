@@ -1,6 +1,8 @@
 package com.example.resident.blackbox;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -18,6 +20,9 @@ final class InvokeLauncher {
     }
 
     record Result(int exitCode, String stdout, String stderr, Duration elapsed, Invoke invoke) {}
+
+    /** bbtg agent 부착 — cfg(이 tid 의 설정 파일, 실행 뒤 삭제), mounts(서비스 이름 앞 -v 들), javaOpt(-javaagent:…). */
+    record AgentAttach(Path cfg, List<String> mounts, String javaOpt) {}
 
     private InvokeLauncher() {}
 
@@ -45,11 +50,19 @@ final class InvokeLauncher {
     }
 
     static List<String> buildCommand(String tid, Spec spec, List<String> extraArgs) {
+        return buildCommand(tid, spec, extraArgs, null);
+    }
+
+    /** agent != null 이면 Boot F7 경로(ScheduledLauncher.dockerCommand)와 같은 순서: JAVA_TOOL_OPTIONS = <jacoco> <-javaagent…>, mounts 는 서비스 이름 앞.
+     *  agent == null 이면 기존 argv 와 바이트 단위로 같다 (invoke_argv_golden). */
+    static List<String> buildCommand(String tid, Spec spec, List<String> extraArgs, AgentAttach agent) {
         List<String> cmd = new ArrayList<>(BatchLauncher.parseJsonArray(System.getProperty("test.batch.launch-argv",
                 "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\",\"--rm\"]")));
         String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
         cmd.addAll(List.of("--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
-                "-e", "JAVA_TOOL_OPTIONS=" + jacoco, spec.service()));
+                "-e", "JAVA_TOOL_OPTIONS=" + (agent == null ? jacoco : (jacoco + " " + agent.javaOpt()).trim())));
+        if (agent != null) cmd.addAll(agent.mounts());
+        cmd.add(spec.service());
         cmd.add("--spring.main.sources=" + spec.sources());
         cmd.addAll(spec.commonArgs());
         cmd.addAll(spec.targetArgs());
@@ -59,17 +72,71 @@ final class InvokeLauncher {
         return cmd;
     }
 
+    /** 2차 주입 경로. batch-map 의 이 대상 진입점이 injection.mode=agent(F6c 대상 + F7 동거 suppress, spec §9.1·원장 2026-10-23)이면
+     *  bbtg agent 를 붙이고, 이 tid 의 agent 설정 파일은 성공·실패·타임아웃 모든 경로에서 지운다. */
     static Result launch(String tid, String target, List<String> extraArgs, Duration timeout) throws IOException, InterruptedException {
-        return launch(tid, scheduledSpec(target), target, extraArgs, timeout);
+        Map<String, Object> entry = scheduledEntry(target);
+        AgentAttach agent = entry != null && "agent".equals(MiniJson.str(MiniJson.map(entry.get("injection")).get("mode"))) ? attachAgent(tid, entry) : null;
+        try {
+            return launch(tid, scheduledSpec(target), target, extraArgs, timeout, agent);
+        } finally {
+            if (agent != null) Files.deleteIfExists(agent.cfg());
+        }
     }
 
     static Result launch(String tid, Spec spec, List<String> extraArgs, Duration timeout) throws IOException, InterruptedException {
-        return launch(tid, spec, String.join(" ", spec.targetArgs()), extraArgs, timeout);
+        return launch(tid, spec, String.join(" ", spec.targetArgs()), extraArgs, timeout, null);
+    }
+
+    /** batch-map 디렉터리(test.scheduled.batch-map-dir)에서 kind=scheduled_method·name=target 인 진입점. 디렉터리·항목이 없으면 null(2차 batch-map 과 같은 동작),
+     *  둘 이상이면 IllegalStateException (어느 설정을 쓸지 모른다 — fail closed). */
+    static Map<String, Object> scheduledEntry(String target) throws IOException {
+        Path dir = Path.of(System.getProperty("test.scheduled.batch-map-dir", ".bbtg/artifacts/batch-map"));
+        if (target.startsWith("quartz:") || !Files.isDirectory(dir)) return null;
+        List<Path> files;
+        try (java.util.stream.Stream<Path> s = Files.list(dir)) {
+            files = s.filter(f -> f.getFileName().toString().endsWith(".json") && !"index.json".equals(f.getFileName().toString())).sorted().toList();
+        }
+        Map<String, Object> found = null;
+        Path foundFile = null;
+        for (Path f : files) {
+            Map<String, Object> e;
+            try {
+                e = MiniJson.parse(Files.readString(f));
+            } catch (RuntimeException notEntry) {
+                continue;                                                              // batch-map 이 아닌 JSON — 대상 판정과 무관
+            }
+            if (!"scheduled_method".equals(MiniJson.str(e.get("kind"))) || !target.equals(MiniJson.str(e.get("name")))) continue;
+            if (found != null) throw new IllegalStateException("batch-map 에 " + target + " 진입점이 둘 이상: " + foundFile + ", " + f);
+            found = e;
+            foundFile = f;
+        }
+        return found;
+    }
+
+    /** agent 설정 쓰기·마운트는 ScheduledLauncher 와 같은 코드(serializeAgent·writeAgentConfig·agentMounts)를 쓴다. InvokeLauncher 만 복사하는 프로젝트(3b dbjob)도
+     *  컴파일되도록 직접 참조 대신 같은 패키지의 ScheduledLauncher 를 이름으로 찾는다 — 없으면 fail closed. */
+    static AgentAttach attachAgent(String tid, Map<String, Object> entry) throws IOException {
+        Object[] r;
+        try {
+            java.lang.reflect.Method m = Class.forName(InvokeLauncher.class.getPackageName() + ".ScheduledLauncher")
+                    .getDeclaredMethod("invokeAgent", String.class, Map.class);
+            r = (Object[]) m.invoke(null, tid, entry);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            if (e.getCause() instanceof IOException io) throw io;
+            if (e.getCause() instanceof RuntimeException re) throw re;
+            throw new IllegalStateException(e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("injection.mode=agent 진입점인데 ScheduledLauncher 지원 클래스가 없다 (generate-scheduled-tests 템플릿 복사 확인): " + e);
+        }
+        @SuppressWarnings("unchecked") List<String> mounts = (List<String>) r[1];
+        return new AgentAttach((Path) r[0], mounts, (String) r[2]);
     }
 
     /** label: 타임아웃 메시지에 쓰는 대상 표기 (redact 대상). */
-    private static Result launch(String tid, Spec spec, String target, List<String> extraArgs, Duration timeout) throws IOException, InterruptedException {
-        List<String> cmd = buildCommand(tid, spec, extraArgs);
+    private static Result launch(String tid, Spec spec, String target, List<String> extraArgs, Duration timeout, AgentAttach agent)
+            throws IOException, InterruptedException {
+        List<String> cmd = buildCommand(tid, spec, extraArgs, agent);
         Instant started = Instant.now();
         Process p = new ProcessBuilder(cmd).start();
         BatchLauncher.TailDrain out = BatchLauncher.TailDrain.start(p.getInputStream());

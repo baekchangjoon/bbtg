@@ -1541,6 +1541,28 @@ check("REQ-542a: 무력화 불가 동거(LedgerLoop)와 효과 테이블이 겹�
       (_mxc.get("coexisting_effect_zero"), _mxc.get("uncontrolled")),
       (["com.example.mix.OtherPoller#start@1"], ["com.example.mix.CleanupJob#purge", "com.example.mix.LedgerLoop#init"]))
 
+# ─── fix wave B·C: F6c 주입 경로(injection.mode=agent)도 무력화한 F7 동거의 효과 0 을 계획한다 — 손으로 넣고 빼던 단언을 plan 으로 (task-19 #3) ───
+_mix_cl = {**_BM_S, "name": "com.example.mix.CleanupJob#purge", "file_stem": "cleanup-job-purge", "pascal_name": "CleanupJobPurge", "shedlock": None,
+           "trigger": {**_BM_S["trigger"], "kind": "scheduled.hardcoded", "property": None, "paths": ["inject"], "prefer": "inject", "overrides": []},
+           "start_method": {"class": "com.example.mix.CleanupJob", "method": "purge", "async": False, "transactional": False},
+           "parallel_safety": {"verdict": "shared_scan", "tables": [{"name": "MIX_CLEANUP", "access": "delete"}]},
+           "injection": {"supported": True, "mode": "agent"},
+           "cohabitants": [{"name": "com.example.mix.AuditPoller#start@1", "form": "F7", "controllable": True, "via": "agent",
+                            "effects": {"tables": [{"name": "mix_audit", "access": "insert"}], "url_properties": []}},
+                           {"name": "com.example.mix.LedgerPoller#start@1", "form": "F7", "controllable": True, "via": "agent",
+                            "effects": {"tables": [{"name": "mix_ledger", "access": "insert"}], "url_properties": []}},
+                           {"name": "com.example.mix.StatsPoller#start@1", "form": "F7", "controllable": True, "via": "agent",
+                            "effects": {"tables": [{"name": "mix_stats", "access": "insert"}], "url_properties": []}},
+                           {"name": "com.example.mix.LedgerLoop#init", "form": "F6a", "controllable": False, "via": "none",
+                            "effects": {"tables": [{"name": "mix_ledger", "access": "insert"}], "url_properties": []}}],
+           "cohabitants_uncontrolled": ["com.example.mix.LedgerLoop#init"]}
+_mcl = _plan_scheduled(_mix_cl)["test_cases_by_id"]
+check("REQ-542a(fix wave B·C): F6c inject cases with injection.mode=agent plan coexisting_effect_zero (minus tables an uncontrolled F6a loop also writes)",
+      [(i, (_mcl.get(i) or {}).get("expected", {}).get("coexisting_effect_zero")) for i in ("happyPath_purge_invoke", "noTarget_purge")],
+      [(i, ["com.example.mix.AuditPoller#start@1", "com.example.mix.StatsPoller#start@1"]) for i in ("happyPath_purge_invoke", "noTarget_purge")])
+check("REQ-594(fix wave B): 2차 inject cases without injection.mode=agent carry no coexisting_effect_zero key (plan unchanged)",
+      sorted(i for i, tc in _plan_scheduled(_BM_S)["test_cases_by_id"].items() if "coexisting_effect_zero" in tc.get("expected", {})), [])
+
 
 def main():
     failed = [r for r in _results if not r[1]]

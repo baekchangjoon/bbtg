@@ -3632,7 +3632,23 @@ _rc_cl, _cl, _e_cl = _ib("--path", str(_mx), "--scheduled", "com.example.mix.Cle
 check("REQ-542a: F7 cohabitant of @Scheduled target → agent suppress, injection.mode=agent",
       (_rc_cl, (_cl.get("injection") or {}).get("mode"), sorted((s["class"], s["action"], s["role"]) for s in (_cl.get("agent") or {}).get("sites") or []),
        (_mxr.get("com.example.mix.CleanupJob#purge") or {}).get("generation")),
-      (0, "agent", [("com.example.mix.LedgerPoller", "suppress", "cohabitant"), ("com.example.mix.StatsPoller", "suppress", "cohabitant")], "supported"))
+      (0, "agent", [("com.example.mix.AuditPoller", "suppress", "cohabitant"), ("com.example.mix.LedgerPoller", "suppress", "cohabitant"),
+                    ("com.example.mix.StatsPoller", "suppress", "cohabitant")], "supported"))   # AuditPoller: fix wave B 음성 대조 동거
+# fix wave C (task-19 #3): F6c(@Scheduled) 대상의 동거 판정에 F6a 상주 루프도 넣는다 — 무력화 불가, 겹치면 coexisting_conflict:, 아니면 cohabitants_uncontrolled
+_cl_f6a = {c["name"]: (c.get("form"), c.get("controllable"), c.get("via")) for c in _cl.get("cohabitants") or []}.get("com.example.mix.LedgerLoop#init")
+check("REQ-542c(fix wave C): F6a LedgerLoop is an uncontrollable cohabitant of the F6c CleanupJob target (non-overlap → cohabitants_uncontrolled)",
+      (_cl_f6a, _cl.get("cohabitants_uncontrolled"), _cl.get("generation"), (_mxr.get("com.example.mix.CleanupJob#purge") or {}).get("generation")),
+      (("F6a", False, "none"), ["com.example.mix.LedgerLoop#init"], None, "supported"))   # 2차 형식 batch-map 은 generation 키 없음(판정은 --list 행)
+_mxc = _copy_fx(_MIXF)
+_mxc_loop = _mxc / "src/main/java/com/example/mix/LedgerLoop.java"
+_mxc_loop.write_text(_mxc_loop.read_text(encoding="utf-8").replace("INSERT INTO mix_ledger", "INSERT INTO mix_cleanup"), encoding="utf-8")
+_rc_cc, _cc, _e_cc = _ib("--path", str(_mxc), "--scheduled", "com.example.mix.CleanupJob#purge", "--no-save")
+_rc_ccl, _ccl, _e_ccl = _ib("--path", str(_mxc), "--list", "--no-save")
+check("REQ-542b(fix wave C): F6a loop writing the F6c target's table → coexisting_conflict: (batch-map and --list row)",
+      (_cc.get("generation"), any(r.startswith("coexisting_conflict: com.example.mix.LedgerLoop#init") for r in _cc.get("generation_reasons") or []),
+       any(r.startswith("coexisting_conflict: com.example.mix.LedgerLoop#init")
+           for r in ({e["name"]: e for e in _ccl.get("entry_points") or []}.get("com.example.mix.CleanupJob#purge") or {}).get("generation_reasons") or [])),
+      ("unsupported", True, True))
 
 _ss, _sr = _copy_fx(_REPO / "tests" / "springboot-scheduled"), _copy_fx(_FX_RES)
 _rc_ss, _ssl, _e_ss = _ib("--path", str(_ss), "--list", "--no-save")

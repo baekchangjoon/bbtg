@@ -114,6 +114,7 @@ JX_MAIN = {k: "com.example.jx.Main#main@%d" % k for k in range(1, 8)}
 JX_IGNORE = "com.example.jx.IgnoreMain#main@1"
 MIX_CLEANUP, MIX_LEDGER_POLLER, MIX_STATS = "com.example.mix.CleanupJob#", "com.example.mix.LedgerPoller#", "com.example.mix.StatsPoller#"   # '#' 로 끝나면 --list 행에서 클래스 접두로 찾는다
 MIX_LOOP = "com.example.mix.LedgerLoop#init"
+MIX_AUDIT = "com.example.mix.AuditPoller#"          # fix wave B: 첫 지연 0초 F7 동거 — agent 가 suppress 하지 않으면 CleanupJob·StatsPoller 의 mix_audit 0 단언이 실패한다
 
 
 def _q(form, runtime, tkind, sched, readiness, stem, mode="agent"):
@@ -162,7 +163,10 @@ F4B_EXPECT = {
         JX_IGNORE: _x("F8", "plain", "executor.externalized", "ignore-main-main", mode="none", readiness="log_literal"),   # IgnoreMain JVM 에는 동거 없음
     },
     "forms-mixed": {
-        MIX_CLEANUP: {"runtime": "boot", "form": "F6c", "kind": "scheduled_method", "injection.mode": "agent", "generation": "supported"},
+        MIX_CLEANUP: {"runtime": "boot", "form": "F6c", "kind": "scheduled_method", "injection.mode": "agent", "generation": "supported",
+                      "cohabitants_uncontrolled": [MIX_LOOP]},                 # fix wave C: F6a 루프 = F6c 대상의 통제 불가 동거
+        MIX_AUDIT: {"runtime": "boot", "form": "F7", "kind": "executor_task", "trigger.kind": "executor.hardcoded", "injection.mode": "agent",
+                    "generation": "supported", "cohabitants_uncontrolled": [MIX_CLEANUP + "purge", MIX_LOOP]},
         MIX_STATS: {"runtime": "boot", "form": "F7", "kind": "executor_task", "trigger.kind": "executor.hardcoded", "injection.mode": "agent",
                     "generation": "supported", "cohabitants_uncontrolled": [MIX_CLEANUP + "purge", MIX_LOOP]},
         MIX_LEDGER_POLLER: {"runtime": "boot", "form": "F7", "kind": "executor_task", "generation": "unsupported", "reason": "coexisting_conflict:"},
@@ -203,6 +207,7 @@ F3_DIAG_SELECTOR = SQ_SETTLE                                     # ReadinessTime
 # 4a f6a 예제와 같은 모양: 동거 무력화 사후 단언은 메시지에 "무력화"를 담은 assert 호출,
 # 대상 증가분 단언은 `<관측값> - sut.baseline() >= N`. 생성 패턴이 달라지면 SKILL.md 와 이 정규식을 함께 맞춘다(단언 약화 금지).
 COHAB_ZERO_RX = re.compile(r'assert\w*\([^;]*"[^"]*무력화')            # REQ-542a: 동거 작업 효과 0 사후 단언
+AUDIT_ZERO_RX = re.compile(r'assertEquals\(0,[^;]*FROM mix_audit"\)[^;]*AuditPoller#start@1 무력화')   # fix wave B: 음성 대조 동거의 효과 0 단언
 DELTA_RX = re.compile(r"-\s*sut\.baseline\(\)\s*>=")                  # REQ-542c·533c: 기준선 대비 증가분 단언
 # Task 18 이 실제 산출 이름으로 조정할 수 있는 관측 상수 (추정값 — 4a batch 서비스 규칙·fixture 계약 경로)
 JACOCO_EXEC_GLOB = "batch-T%s*.exec"                                     # % RUN_ID — 비 Boot scheduled 서비스의 JaCoCo exec 이름 — run-scheduled-job destfile=/jacoco-output/batch-${TID}.exec (Task 18 실측: batch-Tt18cX0LV0001.exec …)
@@ -1335,15 +1340,17 @@ def case_f10(ws):
                 ["probe %s != seed %s" % ({k: probe.get(k) for k in seed_keys}, {k: F11_STARTUP_PROBE["f10"][k] for k in seed_keys})]))
     errs, _maps = check_4b_fixture(ws, exp)
     log(["REQ-502b", "REQ-542b", "REQ-542c"], "E2E-F10",
-        "forms-mixed verdicts: LedgerPoller/LedgerLoop coexisting_conflict:, StatsPoller cohabitants_uncontrolled=[CleanupJob#purge, LedgerLoop#init], CleanupJob agent", verdict(errs))
+        "forms-mixed verdicts: LedgerPoller/LedgerLoop coexisting_conflict:, StatsPoller/AuditPoller cohabitants_uncontrolled=[CleanupJob#purge, LedgerLoop#init], "
+        "CleanupJob agent + cohabitants_uncontrolled=[LedgerLoop#init]", verdict(errs))
     targets = [MIX_CLEANUP, MIX_STATS]
     maps, classes = analyze_all(ws, {n: exp[n] for n in targets})
     clear_reports(ws)
     r = run_scheduled_job(ws, ",".join(classes[n] for n in targets if n in classes), kind="f10")
     res, src = surefire(ws), test_sources(ws)
-    log(["REQ-542a"], "E2E-F10", "CleanupJob test green + source asserts suppressed F7 cohabitants' effect 0 (COHAB_ZERO_RX)",
+    log(["REQ-542a"], "E2E-F10", "CleanupJob (invoke path + bbtg agent) green + source asserts suppressed F7 cohabitants' effect 0 incl. the 0s-delay AuditPoller (mix_audit)",
         verdict(missing_maps([MIX_CLEANUP], maps, classes) + class_green(res, classes.get(MIX_CLEANUP, "?"))
-                + source_has(src, classes.get(MIX_CLEANUP, "?"), COHAB_ZERO_RX, "cohabitant effect-0 post-assertion")))
+                + source_has(src, classes.get(MIX_CLEANUP, "?"), COHAB_ZERO_RX, "cohabitant effect-0 post-assertion")
+                + source_has(src, classes.get(MIX_CLEANUP, "?"), AUDIT_ZERO_RX, "mix_audit (AuditPoller) effect-0 post-assertion")))
     log(["REQ-542c"], "E2E-F10", "StatsPoller test green + source asserts target delta over baseline (DELTA_RX)",
         verdict(missing_maps([MIX_STATS], maps, classes) + all_green(res, classes, [MIX_STATS], r)
                 + source_has(src, classes.get(MIX_STATS, "?"), DELTA_RX, "baseline-delta assertion")))
@@ -1786,6 +1793,11 @@ def self_check():
            source_has({"A": bad_src}, "A", COHAB_ZERO_RX, "c"), source_has({"A": bad_src}, "A", DELTA_RX, "d"), source_has({}, "A", DELTA_RX, "d"))
     log(["SELF"], "SELF", "COHAB_ZERO_RX/DELTA_RX pattern contract: 4a-style assertions match, plain green-only source does not",
         verdict([] if sh_[0] == [] and sh_[1] == [] and all(len(x) == 1 for x in sh_[2:]) else [sh_]))
+    audit_ok = 'assertEquals(0, s.db().count("SELECT COUNT(*) FROM mix_audit"), "com.example.mix.AuditPoller#start@1 무력화");\n'
+    audit_bad = ['assertEquals(0, s.db().count("SELECT COUNT(*) FROM mix_stats"), "com.example.mix.StatsPoller#start@1 무력화");\n',
+                 'assertTrue(s.db().count("SELECT COUNT(*) FROM mix_audit") >= 0, "com.example.mix.AuditPoller#start@1 무력화");\n']
+    log(["SELF"], "SELF", "AUDIT_ZERO_RX: mix_audit == 0 with the AuditPoller 무력화 message matches; other table / non-zero form does not (fix wave B)",
+        verdict([] if AUDIT_ZERO_RX.search(audit_ok) and not any(AUDIT_ZERO_RX.search(b) for b in audit_bad) else ["AUDIT_ZERO_RX"]))
     aws = Path(mk_tmp())
     (aws / "docker" / "bbtg-agent-cfg").mkdir(parents=True)
     for n in ("T%sA.properties" % RUN_ID, "Tother.properties", "keep.properties"):

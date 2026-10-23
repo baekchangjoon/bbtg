@@ -518,6 +518,19 @@ final class ScheduledLauncher implements AutoCloseable {
         return cfg;
     }
 
+    /** InvokeLauncher(2차 주입 경로, F6c 대상)용 — injection.mode=agent 진입점의 agent 설정을 이 tid 로 쓰고 {cfg, mounts, javaOpt} 를 돌려준다.
+     *  런처 전용 토큰은 주입 경로에 없다(빈 토큰). 마운트 준비가 실패하면 쓴 설정을 지우고 전파한다. InvokeLauncher 가 이름으로 부른다(지우지 말 것). */
+    static Object[] invokeAgent(String tid, Map<String, Object> entry) throws IOException {
+        Map<String, Object> agent = MiniJson.map(entry.get("agent"));
+        Path cfg = writeAgentConfig(tid, agent, agentTokens(List.of(), agent));
+        try {
+            return new Object[]{cfg, agentMounts(cfg), AGENT_OPT};
+        } catch (RuntimeException e) {
+            deleteQuietly(cfg, tid);
+            throw e;
+        }
+    }
+
     /** jar 디렉터리와 이 테스트의 설정 파일 하나만 읽기 전용으로 붙인다 (spec §6.2). */
     static List<String> agentMounts(Path cfg) {
         return List.of("-v", requiredDir("test.scheduled.agent-dir") + ":/bbtg-agent:ro", "-v", cfg + ":/bbtg-agent-cfg.properties:ro");
