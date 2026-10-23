@@ -252,6 +252,16 @@ def role_of(key: str):
     return None
 
 
+# env override 키 금지 목록 — 호스트 docker CLI 환경 오염(DOCKER_HOST·PATH·LD_* 등) 방지. ScheduledLauncher.java 의 ENV_KEY_DENY_* 와 동일(selftest 가 대조).
+ENV_KEY_DENY_PREFIXES = ("DOCKER_", "COMPOSE_", "LD_", "DYLD_", "BUILDKIT_", "PYTHON", "NODE_", "JAVA_", "JDK_", "_JAVA_", "BBTG_")
+ENV_KEY_DENY_NAMES = frozenset({"PATH", "HOME", "USER", "SHELL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "PS4", "PROMPT_COMMAND",
+                                "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TZ"})
+
+
+def is_env_key_allowed(key: str) -> bool:
+    return key not in ENV_KEY_DENY_NAMES and not key.startswith(ENV_KEY_DENY_PREFIXES)
+
+
 def overrides(index: dict, keys, adapter, origins, roles=None) -> list:
     """역할이 있는 키마다 {key, source, via, role} — via 는 런타임 어댑터가 정한다(요구사항 REQ-521 표).
     roles: {키: 역할} — 탐지기가 아는 역할(schedule·cohabitant_schedule 등, 4b spec §8.1)을 이름 규칙(role_of)보다 먼저 쓴다."""
@@ -261,7 +271,10 @@ def overrides(index: dict, keys, adapter, origins, roles=None) -> list:
         info = resolve(index, key, origins) if role else None
         if info is None:
             continue
-        out.append({"key": key, "source": info["source"], "via": adapter.override_via(info["source"]), "role": role})
+        via = adapter.override_via(info["source"])
+        if via == "env" and not is_env_key_allowed(key):
+            via = None                                   # 금지 키는 재정의 수단 없음 → config_source_dynamic: (fail closed)
+        out.append({"key": key, "source": info["source"], "via": via, "role": role})
     return out
 
 

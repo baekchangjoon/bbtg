@@ -361,6 +361,10 @@ final class ScheduledLauncher implements AutoCloseable {
     private static final Pattern AGENT_KEY = Pattern.compile("[A-Za-z0-9._]+");
     private static final Pattern AGENT_VALUE = Pattern.compile("[A-Za-z0-9._$#:,-]*");
     private static final Pattern ENV_KEY = Pattern.compile("[A-Z_][A-Z0-9_]*");
+    /** 호스트 docker CLI 의 환경에 들어가는 env override 키 금지 목록 (보안: DOCKER_HOST·PATH·LD_* 등으로 호스트 docker 를 탈취하지 못하게). Python config_sources.ENV_KEY_DENY_* 와 동일해야 한다(selftest 가 대조). */
+    static final String[] ENV_KEY_DENY_PREFIXES = {"DOCKER_", "COMPOSE_", "LD_", "DYLD_", "BUILDKIT_", "PYTHON", "NODE_", "JAVA_", "JDK_", "_JAVA_", "BBTG_"};
+    static final java.util.Set<String> ENV_KEY_DENY_NAMES = java.util.Set.of("PATH", "HOME", "USER", "SHELL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "PS4", "PROMPT_COMMAND",
+            "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TZ");
     private static final java.util.Set<String> DB_ROLES = java.util.Set.of("db_url", "db_user", "db_password");
     private static final java.util.Set<String> SECRETS = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -604,6 +608,8 @@ final class ScheduledLauncher implements AutoCloseable {
             if ("jvm_sysprop".equals(via)) jvm.put(key, value);
             else if ("env".equals(via)) {
                 if (!ENV_KEY.matcher(key).matches()) throw new IllegalArgumentException("env override 키 허용 문자 밖 [A-Z_][A-Z0-9_]*: " + key);
+                if (ENV_KEY_DENY_NAMES.contains(key) || java.util.Arrays.stream(ENV_KEY_DENY_PREFIXES).anyMatch(key::startsWith))
+                    throw new IllegalArgumentException("env override key not allowed: " + key);   // fail closed — 호스트 docker 환경 오염 방지
                 envValues.put(key, value);
             } else if ("overlay_file".equals(via)) {
                 String file = MiniJson.str(MiniJson.map(ov.get("source")).get("file"));

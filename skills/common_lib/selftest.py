@@ -1968,6 +1968,29 @@ check("REQ-521: overrides roles — schedule·cohabitant_schedule, explicit role
             + [(o["key"], o["role"]) for o in _cfg.overrides(_eidx, ["ledger.cron"], _sp6, _eall)]),
       [("LEDGER_DB_URL", "db_url", "env"), ("PARTNER_BASE_URL", "cohabitant_schedule", "env"), ("ledger.cron", "schedule", "jvm_sysprop")])
 
+# SEC: env override 키 금지 목록 (호스트 docker CLI 환경 하이재킹 방지) — Python 단일 소스 + Java 상수 동일성
+_deny_app = _tmp_app({"src/main/java/d/D.java": 'package d;\npublic class D {\n  String h = System.getenv("DOCKER_HOST");\n  String p = System.getenv("SYNC_PERIOD_MS");\n'
+                                                '  String q = System.getenv("PATH");\n}\n'})
+_didx = _safe(lambda: _cfg.scan(_scan(_deny_app)))
+_dall = _safe(lambda: _cfg.all_origins(_didx))
+_dov = _safe(lambda: _cfg.overrides(_didx, ["DOCKER_HOST", "SYNC_PERIOD_MS", "PATH"], _rreg.by_id("plain_java17")(), _dall,
+                                    {"DOCKER_HOST": "schedule", "SYNC_PERIOD_MS": "schedule", "PATH": "schedule"}))
+check("SEC: denylisted env keys resolve to via None (SYNC_PERIOD_MS keeps env)", _safe(lambda: [(o["key"], o["via"]) for o in _dov]),
+      [("DOCKER_HOST", None), ("PATH", None), ("SYNC_PERIOD_MS", "env")])
+check("SEC: denylisted env override -> config_source_dynamic: entry reason (no new prefix)",
+      _safe(lambda: [r.split(":")[0] for r in _cfg.entry_reasons(_didx, _dall, _dov) if "DOCKER_HOST" in r or "PATH" in r]), ["config_source_dynamic"] * 2)
+check("SEC: is_env_key_allowed",
+      [_cfg.is_env_key_allowed(k) for k in ("DOCKER_HOST", "COMPOSE_FILE", "LD_PRELOAD", "DYLD_X", "BUILDKIT_X", "PYTHONPATH", "NODE_OPTIONS", "JAVA_HOME",
+                                            "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "BBTG_X", "PATH", "HOME", "TZ", "CLASSPATH", "IFS",
+                                            "SYNC_PERIOD_MS", "APP_MODE", "DB_PASSWORD", "PATHX")],
+      [False] * 16 + [True] * 4)
+_sl_src = (_REPO / "skills/generate-scheduled-tests/templates/ScheduledLauncher.java").read_text(encoding="utf-8")
+_jp = re.search(r"ENV_KEY_DENY_PREFIXES\s*=\s*\{([^}]*)\}", _sl_src)
+_jn = re.search(r"ENV_KEY_DENY_NAMES\s*=\s*java\.util\.Set\.of\(([^)]*)\)", _sl_src)
+check("SEC parity: Java ENV_KEY_DENY_* == Python config_sources",
+      (re.findall(r'"([^"]+)"', _jp.group(1)) if _jp else None, sorted(re.findall(r'"([^"]+)"', _jn.group(1))) if _jn else None),
+      (list(_cfg.ENV_KEY_DENY_PREFIXES), sorted(_cfg.ENV_KEY_DENY_NAMES)))
+
 check("REQ-524b: unresolved_overrides fails closed on a via the batch runner cannot apply (env)",
       [r.split(":")[0] for r in _cfg.unresolved_overrides([{"key": "LEDGER_DB_URL", "role": "db_url", "via": "env"},
                                                           {"key": "a.db.url", "role": "db_url", "via": "jvm_sysprop"}], {"db_url": "jdbc:x"}, "j")],

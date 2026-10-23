@@ -877,6 +877,9 @@ def _nonboot_checks(base_props, runs, resident_fn):
     sc("A", "via", "start", bm_nb, ["--app.poll.delay=1500", "--APP_MODE=fast"])
     sc("A", "lock", "start", bm("nb-lock", external_isolation={"mode": "lock"}))
     sc("A", "unknown", "start", bm_nb, ["--nope=1"])
+    _ev = lambda k: bm("nb-env-" + k.lower(), overrides=_NB_OVERRIDES + [{"key": k, "source": {"kind": "sysenv"}, "via": "env", "role": "schedule"}])
+    sc("A", "envdeny", "start", _ev("DOCKER_HOST"), ["--DOCKER_HOST=tcp://evil:2375"], conf={"FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|DOCKER_HOST"})
+    sc("A", "envok", "start", _ev("SYNC_PERIOD_MS"), ["--SYNC_PERIOD_MS=500"], conf={"FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|SYNC_PERIOD_MS"})
     sc("A", "dbkey", "start", bm_nb, ["--db.url=jdbc:mysql://elsewhere/x"])
     sc("A", "nodb", "start", bm("nb-nodb", overrides=[o for o in _NB_OVERRIDES if o["role"] != "db_url"]))
     sc("A", "charset", "start", bm_nb, ["--app.poll.delay=1 5"])
@@ -962,6 +965,13 @@ def _nonboot_checks(base_props, runs, resident_fn):
     rv, lines = res("unknown")
     check("REQ-521: unknown override key → IllegalArgumentException",
           (rv.get("error", "").startswith("IllegalArgumentException: unknown override key nope"), bool(runline(lines))), (True, False))
+    rv, lines = res("envdeny")
+    check("SEC: denylisted env override key (DOCKER_HOST) → IllegalArgumentException, no docker call, no host env",
+          (rv.get("error", "").startswith("IllegalArgumentException: env override key not allowed: DOCKER_HOST"), bool(runline(lines)), envline(lines, "DOCKER_HOST")),
+          (True, False, None))
+    rv, lines = res("envok")
+    check("SEC: non-denylisted env override key (SYNC_PERIOD_MS) still passed via -e + child env",
+          (rv.get("error"), " -e SYNC_PERIOD_MS " in runline(lines), envline(lines, "SYNC_PERIOD_MS")), (None, True, "500"))
     rv, lines = res("dbkey")
     check("REQ-540a: DB key in extraArgs → IllegalArgumentException", (rv.get("error", "").startswith("IllegalArgumentException:"), "db.url" in rv.get("error", ""), bool(runline(lines))),
           (True, True, False))
