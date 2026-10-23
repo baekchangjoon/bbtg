@@ -423,6 +423,24 @@ def self_check():
             ("rc 1 + 집계 줄 없음(컴파일 실패) → 문제", bool(bundle_problems(1, "BUILD FAILURE", ok_res, mins)), True),
             ("rc 4(누수) → 문제", bool(bundle_problems(4, agg0, ok_res, mins)), True),
         ]
+        import importlib.util as _iu
+        sched_cmd, batch_cmd = nested_commands()
+        checks += [
+            ("L16 하위 scheduled 명령에 --skip-unit", "--skip-unit" in sched_cmd, True),
+            ("L16 하위 batch 명령에 --skip-unit", "--skip-unit" in batch_cmd, True),
+            ("L16 하위 scheduled 케이스 S1·S11·S12 유지", [sched_cmd[i + 1] for i, x in enumerate(sched_cmd) if x == "--case"], ["E2E-S1", "E2E-S11", "E2E-S12"]),
+            ("L16 하위 batch 케이스 B8·docs_check 유지", [batch_cmd[i + 1] for i, x in enumerate(batch_cmd) if x == "--case"], ["E2E-B8", "docs_check"]),
+        ]
+        for label, rel in (("batch", "tests/e2e/batch/run_e2e.py"), ("scheduled", "tests/e2e/scheduled/run_e2e.py")):
+            spec = _iu.spec_from_file_location("nested_" + label, str(REPO / rel))
+            mod = _iu.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            skip_flat = " ".join(" ".join(c) for c in mod.regression_commands(True))
+            checks += [
+                ("%s --skip-unit: run_tests·run_selftests 미호출" % label, "run_tests.py" in skip_flat or "run_selftests.py" in skip_flat, False),
+                ("%s --skip-unit: compileall 유지" % label, "compileall" in skip_flat, True),
+                ("%s 기본: 단위 회귀 포함" % label, len(mod.regression_commands(False)), 3),
+            ]
         bad = [(n, a, e) for n, a, e in checks if a != e]
         for n, a, e in checks:
             print("self-check: %s ... %s" % (n, "PASS" if a == e else "FAIL actual=%r expected=%r" % (a, e)))
@@ -884,17 +902,25 @@ class _Background:
 NON_DOCKER = _Background()
 
 
+def nested_commands():
+    """L16 이 부르는 하위 E2E 명령 (순수 함수, --self-check 대상). 단위 회귀는 L16 자신이 1회 판정하므로 --skip-unit 을 건다."""
+    sched = [sys.executable, str(REPO / "tests/e2e/scheduled/run_e2e.py"), "--case", "E2E-S1", "--case", "E2E-S11", "--case", "E2E-S12", "--skip-unit"]
+    batch = [sys.executable, str(REPO / "tests/e2e/batch/run_e2e.py"), "--case", "E2E-B8", "--case", "docs_check", "--skip-unit"]
+    return sched, batch
+
+
 def case_l16(ws):   # REQ-238b, 257e, 267
     if ws is not None and INFRA["up"]:                    # 하위 E2E 가 같은 호스트 포트(13307·9091)를 쓰므로 내 인프라를 먼저 내린다
         infra_down(ws)
         INFRA["up"] = False
     env = {k: v for k, v in os.environ.items() if k != "BBTG_E2E_RUN_ID"}      # 하위 E2E 는 자기 RUN_ID 를 쓴다 (내 컨테이너를 건드리지 않도록)
     t0 = time.time()
-    sched = subprocess.run([sys.executable, str(REPO / "tests/e2e/scheduled/run_e2e.py"), "--case", "E2E-S1", "--case", "E2E-S11", "--case", "E2E-S12", "--skip-unit"],
+    sched_cmd, batch_cmd = nested_commands()
+    sched = subprocess.run(sched_cmd,
                            cwd=str(REPO), capture_output=True, text=True, timeout=3600, env=env)
     timing("E2E-L16 sub: scheduled S1/S11/S12", time.time() - t0)
     t0 = time.time()
-    batch = subprocess.run([sys.executable, str(REPO / "tests/e2e/batch/run_e2e.py"), "--case", "E2E-B8", "--case", "docs_check", "--skip-unit"],
+    batch = subprocess.run(batch_cmd,
                            cwd=str(REPO), capture_output=True, text=True, timeout=3600, env=env)
     timing("E2E-L16 sub: batch B8/docs_check", time.time() - t0)
     log(["REQ-238b", "REQ-257e"], "E2E-L16", "scheduled E2E S1/S11/S12 regression", "PASS" if sched.returncode == 0 else "FAIL rc=%s\n%s" % (sched.returncode, sched.stdout[-1500:]))

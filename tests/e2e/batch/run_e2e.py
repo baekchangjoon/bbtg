@@ -236,15 +236,40 @@ def case_b7(ws):
 
 SKIP_UNIT = False
 
+def regression_commands(skip_unit):
+    """단위 회귀 단계의 명령 목록 (순수 함수, --self-check 대상). skip_unit 이면 run_tests·run_selftests 를 뺀다."""
+    cmds = []
+    if not skip_unit:
+        cmds += [[sys.executable, str(REPO / "tests" / "run_tests.py")], [sys.executable, str(REPO / "tests" / "run_selftests.py")]]
+    cmds.append([sys.executable, "-m", "compileall", "-q", "skills", "tests"])
+    return cmds
+
+
+def self_check():
+    """--self-check: --skip-unit 경로가 run_tests·run_selftests 를 부르지 않고 compileall 은 유지하는지 (Docker 불필요)."""
+    skip, full = regression_commands(True), regression_commands(False)
+    flat_skip = " ".join(" ".join(c) for c in skip)
+    checks = [
+        ("skip-unit: 명령 1개(compileall)", len(skip), 1),
+        ("skip-unit: compileall 유지", "compileall" in flat_skip, True),
+        ("skip-unit: run_tests 미호출", "run_tests.py" in flat_skip, False),
+        ("skip-unit: run_selftests 미호출", "run_selftests.py" in flat_skip, False),
+        ("기본: run_tests·run_selftests·compileall 3개", len(full), 3),
+    ]
+    bad = [c for c in checks if c[1] != c[2]]
+    for n, a, e in checks:
+        print("self-check: %s ... %s" % (n, "PASS" if a == e else "FAIL actual=%r expected=%r" % (a, e)))
+    print("self-check: %d/%d passed" % (len(checks) - len(bad), len(checks)))
+    return 0 if not bad else 1
+
 
 def case_b8(ws):
+    procs = [sh(c, REPO, timeout=1800) for c in regression_commands(SKIP_UNIT)]
     if SKIP_UNIT:                                          # 상위 E2E(L16)가 run_tests·run_selftests 를 따로 판정한다 — 여기서는 compileall 만
-        p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
+        p3 = procs[0]
         log(["REQ-037"], "E2E-B8", "compileall (run_tests·selftests re-run skipped by --skip-unit)", "PASS" if p3.returncode == 0 else "FAIL\n" + (p3.stdout + p3.stderr)[-600:])
         return
-    p1 = sh([sys.executable, str(REPO / "tests" / "run_tests.py")], REPO, timeout=1800)
-    p2 = sh([sys.executable, str(REPO / "tests" / "run_selftests.py")], REPO, timeout=1800)
-    p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
+    p1, p2, p3 = procs
     ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "90/90" in p1.stdout and "21/21" in p2.stdout
     log(["REQ-037"], "E2E-B8", "run_tests 90/90, selftests 21/21, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
 
@@ -368,7 +393,10 @@ def main():
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--keep", action="store_true", help="스크래치 저장소 보존")
     ap.add_argument("--skip-unit", action="store_true", help="E2E-B8 의 run_tests·run_selftests 재실행을 건너뜀(compileall 만)")
+    ap.add_argument("--self-check", action="store_true", help="--skip-unit 명령 조립 순수 검사만 실행 (Docker 불필요)")
     a = ap.parse_args()
+    if a.self_check:
+        sys.exit(self_check())
     SKIP_UNIT = a.skip_unit
     cases = list(CASES) if a.all or not a.case else a.case
     if any(c not in NO_WORKSPACE for c in cases) and not docker_available():
