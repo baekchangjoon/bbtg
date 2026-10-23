@@ -204,8 +204,8 @@ F3_DIAG_SELECTOR = SQ_SETTLE                                     # ReadinessTime
 COHAB_ZERO_RX = re.compile(r'assert\w*\([^;]*"[^"]*무력화')            # REQ-542a: 동거 작업 효과 0 사후 단언
 DELTA_RX = re.compile(r"-\s*sut\.baseline\(\)\s*>=")                  # REQ-542c·533c: 기준선 대비 증가분 단언
 # Task 18 이 실제 산출 이름으로 조정할 수 있는 관측 상수 (추정값 — 4a batch 서비스 규칙·fixture 계약 경로)
-JACOCO_EXEC_GLOB = "batch-T%s*.exec"                                     # % RUN_ID — 비 Boot scheduled 서비스의 JaCoCo exec 이름(4a batch-${TID}.exec 규칙 가정)
-POLL_URL_RX = r"^/t/T%s[^/]*/poll"                                       # % RUN_ID — PollService 외부 호출 경로(Task 4 계약 `POST /poll`)
+JACOCO_EXEC_GLOB = "batch-T%s*.exec"                                     # % RUN_ID — 비 Boot scheduled 서비스의 JaCoCo exec 이름 — run-scheduled-job destfile=/jacoco-output/batch-${TID}.exec (Task 18 실측: batch-Tt18cX0LV0001.exec …)
+POLL_URL_RX = r"^/t/T%s[^/]*/poll"                                       # % RUN_ID — PollService 외부 호출 경로 baseUrl + "/poll", baseUrl = http://wiremock:8080/t/<tid> (Task 18 E2E-F7 실측 일치)
 IDLE_WAIT_DEFAULT_S = 30                                                 # Quartz idleWaitTime 기본 30초 — batch-map quartz.idle_wait_ms 가 없을 때
 LABEL_REQ_RX = re.compile(r"^(REQ-\d{3}[a-z]?\d?|SELF|\?)$")
 NOT_OBSERVED_RX = re.compile(r"resident effect not observed within \d+s")
