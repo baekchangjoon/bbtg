@@ -147,6 +147,8 @@ check-test-code R-F3·R-F4                                                  (§1
 
 테스트별 `docker/bbtg-agent-cfg/<tid>.properties`(launcher가 쓰고 `close()`에서 지운다). jar 디렉터리 `docker/bbtg-agent/`와 분리하므로 `--build-agent`의 원자 교체가 실행 중인 테스트의 설정을 건드리지 않는다. launcher는 이 파일 하나만 `-v <abs>/bbtg-agent-cfg/<tid>.properties:/bbtg-agent-cfg.properties:ro`로 붙인다.
 
+**주입 경로(`InvokeLauncher`, 원장 2026-10-23)**: Boot `@Scheduled`(F6c) 대상에 agent로만 무력화되는 F7 동거가 있으면 그 진입점은 `injection.mode = "agent"`이고(§4.4), 2차 주입 실행(`scheduled-inject`)에도 agent를 붙인다. `InvokeLauncher.launch(tid, target, …)`는 `test.scheduled.batch-map-dir`에서 `kind = scheduled_method`·`name = target` 진입점을 찾아 `ScheduledLauncher`와 같은 코드(설정 직렬화·마운트·`-javaagent`)로 붙인다. argv 순서는 Boot F7과 같다(`-e JAVA_TOOL_OPTIONS=<JaCoCo> <agent>` → 마운트 → 서비스). 설정 파일은 성공·실패·타임아웃 모든 경로에서 지운다. fail closed(docker 실행 전 `IllegalStateException`): 같은 대상 진입점이 둘 이상, 프로퍼티로 지정한 batch-map 디렉터리가 없음, `index.json`이 아닌 batch-map 파일을 파싱할 수 없음, `ScheduledLauncher` 지원 클래스가 없음(3b처럼 `InvokeLauncher`만 복사한 프로젝트). 프로퍼티를 지정하지 않았고 기본 디렉터리도 없으면 batch-map 미구성으로 보고 agent 없이 2차 argv 그대로 실행한다. `injection.mode`가 `agent`가 아니면 argv는 2차와 바이트 단위로 같다.
+
 ```properties
 version=1
 site.1.id=executor:PollService#start:42
@@ -178,6 +180,7 @@ inspect-batch가 진입점마다 `injection`을 정한다.
 | 조건 | `injection.mode` | 근거 |
 |---|---|---|
 | Boot F4·F6b·F6c(기존) | 기존 값 그대로(`supported`·`loader_path` 등, `mode` 키 없음) | REQ-594 |
+| Boot F6c인데 agent로만 무력화되는 F7 동거가 있음(F7 사이트가 있는 앱만) | `agent`(2차 키는 그대로) | `suppress` — 주입 경로 `InvokeLauncher`가 붙인다(§4.3, 원장 2026-10-23) |
 | 대상이 하드코딩 지연·주기·크론의 Executor·Timer·`TaskScheduler`, 또는 하드코딩 크론·`SimpleTrigger` 시작 시각의 Quartz RAM | `agent` | §4.1 `fire`/`quartz_fire` |
 | 대상 트리거는 재정의·nudge로 되지만 agent로만 무력화되는 동거 작업이 있음(§9.1) | `agent` | `suppress`/`quartz_pause` |
 | 그 밖 | `none` | 재정의·nudge만 |
@@ -328,7 +331,7 @@ batch-map `readiness = {kind, value, source, timeout_s, fire_lead_s}`. 비 Boot 
 1. 기준값을 잰다(4a와 같음).
 2. 주입(§8.1)·agent 설정(§4.3)을 준비한다. **`--spring.datasource.url`을 앱 인자로 붙이지 않는다**(Boot 전용). 재정의 크론이 있으면 `fireAt = now + fire_lead_s`로 정해 `${FIRE_CRON}`·`${FIRE_CRON_QUARTZ}`를 치환하고 `fireAt()`으로 돌려준다.
 3. `docker compose run -d … scheduled <main FQN> <앱 인자>`로 띄우고 기동 시각 `startedAt`을 기록한다.
-4. `awaitReady()`: 500ms마다 ① 컨테이너가 `running`이 아니면 `AssertionError("SUT startup failed (exit <code>): " + logTail(50))`(REQ-520d) ② 신호 확인. 준비되면 `readyAt`을 기록한다. `timeout_s`를 넘기면 `docker kill --signal=QUIT <c>`로 스레드 덤프 1회, 2초 뒤 `logTail(200)`을 담아 `AssertionError("SUT readiness timeout after <t>s (<kind>): …")`(REQ-520e) 후 `stop()`. 신호가 agent·DB가 아니면 대상 등록을 직접 볼 수 없으므로 준비 = 신호 관측이다.
+4. `awaitReady()`: 500ms마다 ① 컨테이너가 `running`이 아니면 `AssertionError("SUT startup failed (exit <code>): " + logTail(50))`(REQ-520d) ② 신호 확인. 준비되면 `readyAt`을 기록한다. `timeout_s`를 넘기면 `docker kill --signal=QUIT <c>`로 스레드 덤프 1회, 2초 뒤 `logTail(200)`을 담아 `AssertionError("SUT readiness timeout after <t>s (<kind>): …")`(REQ-520e) 후 `stop()`. 실제 앱의 덤프는 200줄을 넘으므로 `logTail(200)`에 `Full thread dump` 머리줄이 없으면 `docker logs` 전체에서 마지막 덤프 머리줄부터 최대 400줄을 앞에 붙인다(Task 17 구현). 준비되면 launcher가 `note: SUT ready (readiness=<kind>, entry=<name>)` 한 줄을 찍는다(E2E가 진입점별 신호 사용을 확인하는 근거, REQ-520a·b). 신호가 agent·DB가 아니면 대상 등록을 직접 볼 수 없으므로 준비 = 신호 관측이다.
 5. 재정의 크론이 있으면 `readyAt + 5초 > fireAt`일 때 `AssertionError("SUT ready too close to fire time (ready <r>, fire <f>); raise --fire-lead")`(놓친 1회 발화는 복구가 없다).
 6. Quartz JDBC면 nudge(§8.2). 그다음 호출자가 `awaitEffect`.
 
@@ -395,6 +398,7 @@ batch-map `readiness = {kind, value, source, timeout_s, fire_lead_s}`. 비 Boot 
   - 지연·주기 재정의: `[startedAt + 재정의 지연, readyAt + 재정의 지연 + 재정의 주기의 50%]`(앱 초기화 시간이 기동과 준비 사이에 들어간다)
   어긋나면 `AssertionError("override not effective: first effect at … expected within […, …]")`.
 - agent 경로는 §4.3의 `applied` 신호가 실효 확인이다.
+- **주기 재정의 무시(원장 2026-10-23, fix wave A)**: `awaitEffect(entry, min, window)`가 시한에 도달했을 때 `1 ≤ 관측 효과 < min`이고 `min ≥ 2`이며 실행 인자에 주기 재정의(`trigger.period_override`의 키 또는 F6a `loop.period.source.key`)가 있으면 launcher가 `AssertionError("override not effective: only N of M effects within Ws (allowance As) — period override not applied? (<인자>)")`로 실패한다. 0건이거나 주기 재정의가 없으면 기존 `resident effect not observed`다(느린 앱을 재정의 무시로 잘못 분류하지 않게 조건을 좁혔다). 생성 테스트(`periodShrink_`)는 표준 `awaitEffect(…, 2, …)`만 부르고 메시지를 직접 만들지 않는다 — `examples/forms/f8` `IgnoreMain` 진단이 이 메시지로 실패한다.
 
 ### 8.6 작업 실패 관측 (REQ-536a·b·c)
 
@@ -424,10 +428,14 @@ batch-map `readiness = {kind, value, source, timeout_s, fire_lead_s}`. 비 Boot 
 - 동거 작업 무력화에 agent가 필요하면 대상의 `injection.mode = "agent"`가 된다(§4.4). agent 설정의 `quartz.*`는 스케줄러별 키(`quartz.<n>.sched`·`.fire`·`.pause`)로 일반화한다.
 - **실행 경로 제약(구현 판정)**: 무력화는 대상이 실제로 기동되는 경로에서 효과가 있어야 한다. ① 4a F6a(Boot `resident_loop`) 대상은 agent 없이 2차 프로퍼티 경로로 뜨므로 그 동거 F7 작업은 무력화 불가다. ② F7 대상도 프로퍼티 경로(`scheduled` 서비스, 오버라이드 jar 없음)로 뜨므로 하드코딩 `@Scheduled`(F6c) 동거 작업은 무력화 불가다(`NoopTaskScheduler`가 실리지 않고, `@Scheduled` 등록에는 앱 프레임이 없어 agent 사이트로 잡을 수 없다). 하드코딩 `SchedulingConfigurer` 동거 작업도 ②와 같은 이유로 프로퍼티 경로에서는 무력화 불가다. 모두 4a 원칙(겹치면 `coexisting_conflict:`, 안 겹치면 `cohabitants_uncontrolled`)을 따른다.
 - **pause 경쟁 가드**: start 뒤에 등록되는 동거 Quartz Job(§4.1)은 원래 크론의 다음 발화가 `readiness.timeout_s + observe.window_s` 안이면 무력화를 보장할 수 없으므로 `controllable = false`로 보고 4a 원칙(겹침 판정)을 적용한다.
+- **F6a 루프는 F6c 대상의 동거(fix wave C)**: F7 사이트가 있는 Boot 앱에서 F6a 상주 루프(스케줄러 없음, 무력화 불가)는 `@Scheduled`(F6c) 대상의 동거로도 넣는다. 효과가 겹치거나 알 수 없으면 `coexisting_conflict:`, 겹치지 않으면 `cohabitants_uncontrolled`(예: forms-mixed `CleanupJob#purge` → `[LedgerLoop#init]`). F7 사이트가 없는 앱은 판정 경로에 들어가지 않으므로 기존 Boot 골든은 바뀌지 않는다.
+- **효과 0 단언 제외**: 무력화한 동거라도 그 효과 테이블을 무력화 불가 동거가 같이 쓰면(forms-mixed `LedgerPoller`·`LedgerLoop`의 `mix_ledger`) plan-tests가 `coexisting_effect_zero`에서 그 테이블을 뺀다 — 무력화 불가 작업이 쓰는 행 때문에 단언이 거짓 실패하지 않게.
+- **동거 cron 가드는 `cohabitants_uncontrolled`를 건너뛴다**: 효과가 겹치지 않아 실행을 허용한 작업이므로 런처의 "관측 창 안 발화" 가드 대상이 아니다. 가드는 그 이름만 건너뛰고 창 안에 발화하는 다른 동거 cron은 그대로 막는다(selftest가 시각을 고정해 선택성을 확인).
+- **주입 경로도 무력화(원장 2026-10-23)**: F6c 대상의 주입 테스트(`*_invoke`·`noTarget_`)는 `InvokeLauncher`가 agent를 붙여 F7 동거를 suppress하고(§4.3), plan-tests가 그 케이스에도 `coexisting_effect_zero`를 싣는다.
 
 ### 9.2 혼합 fixture (E2E-F10)
 
-`tests/forms-mixed`(Boot): F6c 하드코딩 `@Scheduled` + F7 Executor 둘(하나는 대상 효과와 겹침, 하나는 안 겹침) + 대상과 효과가 겹치는 `@PostConstruct` threaded 루프 하나. 기대: F7 동거는 agent로 무력화되어 대상 테스트 생성 가능, F6a 루프와 겹치는 진입점은 `coexisting_conflict:`, 안 겹치는 진입점은 `cohabitants_uncontrolled`에 루프 이름.
+`tests/forms-mixed`(Boot): F6c 하드코딩 `@Scheduled` + F7 Executor 둘(하나는 대상 효과와 겹침, 하나는 안 겹침) + 대상과 효과가 겹치는 `@PostConstruct` threaded 루프 하나. 기대: F7 동거는 agent로 무력화되어 대상 테스트 생성 가능, F6a 루프와 겹치는 진입점은 `coexisting_conflict:`, 안 겹치는 진입점은 `cohabitants_uncontrolled`에 루프 이름. 구현에서 더한 것(원장 2026-10-23): `AuditPoller`(`@PostConstruct` STPE `scheduleWithFixedDelay(…, 0, 600, SECONDS)`, `mix_audit`)는 첫 실행 지연이 0인 F7 동거로, 주입 경로 agent 부착이 빠지면 `mix_audit` 0 단언이 깨지는 음성 대조다. F7 대상(`StatsPoller`)의 하드코딩 `@Scheduled` 동거(`CleanupJob`)는 프로퍼티 경로에서 무력화 불가라(§9.1 실행 경로 제약) `cohabitants_uncontrolled = [CleanupJob, LedgerLoop]`다.
 
 ## 10. 실행기 (`run-scheduled-job`)
 
@@ -519,6 +527,8 @@ batch-map `readiness = {kind, value, source, timeout_s, fire_lead_s}`. 비 Boot 
 
 **`tests/spring-quartz-plain/`**(spring) — `main`이 `AnnotationConfigApplicationContext`(XML `@ImportResource` 포함)를 띄운 뒤 `"quartz app context started"`를 찍는다(`log_literal`).
 
+동거 크론 기본값(원장 2026-10-23, fix wave E): 설정 출처 크론은 관측 창 안에 발화하도록 둔다 — `quartz.settle.cron = 0/5 * * * * ?`(spring-quartz-plain), `ledger.cron = 0/1 * * * * ?`(java-quartz; 0/5에서는 heartbeat 테스트가 5초 경계 전에 끝나 무력화 0 단언이 공허했다). 그래서 다른 진입점 테스트의 "무력화한 동거 효과 0" 단언(REQ-542)이 무력화가 빠지면 실제로 깨진다.
+
 | 진입점(`name`) | 구성 | 기대 |
 |---|---|---|
 | `settleScheduler/settle.settleJob` | JavaConfig RAM, 크론 `@Value("${quartz.settle.cron}")`(`@PropertySource classpath:quartz-app.properties`), `settle_result` INSERT, 오류 표식 행이면 `JobExecutionException`(536a) | F3, `quartz.ram`, 재정의, `SCHED_NAME = settleScheduler`(빈 이름), readiness `log_literal` |
@@ -604,7 +614,9 @@ DB URL은 모든 비 Boot fixture에서 재정의 가능한 출처다(`@Property
 
 **E2E-F2 변경**: `strictExport`가 overlay 폴백으로 `verified:true`, `via=overlay_file`, 테스트 green(REQ-521). 4a 단언 "strictExport → override_unverified"는 이 단언으로 바뀐다(§15).
 
-**E2E-F11·F12 확장**: `examples/forms/{f3,f5,f7,f8}` check-test-code 통과·계획 일치, R-F3·R-F4 음성 사본, README 지원 표(F3·F5·F7·F8 지원), plugin 1.7.0, 수치, lint 0건(REQ-552·570·571·580).
+**E2E-F11·F12 확장**: `examples/forms/{f3,f5,f7,f8,f10}` check-test-code 통과·계획 일치, R-F3·R-F4 음성 사본, README 지원 표(F3·F5·F7·F8 지원), plugin 1.7.0, 수치(`tests/expected_counts.py` — 다섯 E2E가 import하는 단일 출처), lint 0건(REQ-552·570·571·580). F11은 고정 예제(`f2`·`f6a`·`f3`·`f5`·`f7`·`f8`·`f10`)의 지원 클래스 사본이 현재 템플릿과 package 줄만 다른지(drift)도 확인하고, f10은 F6c 대상 계획을 기동 프로브 뒤 상태로 맞추려고 프로브 기록(`F11_STARTUP_PROBE`)을 시드한다.
+
+**회귀(3a)**: listener E2E-L16은 하위 scheduled·batch E2E를 `--skip-unit`으로 부른다 — 단위 회귀(`run_tests`·`run_selftests`)는 L16이 한 번만 판정하고 하위 E2E는 compileall만 본다(Task 20, 3a `--all` 2700초 상한 대응).
 
 **예산**: `--all` 합계 1800초(REQ-596). 첫 green 실측이 1500초를 넘으면 4a E-0처럼 보고한다.
 
@@ -692,3 +704,17 @@ S = Claude(`design-doc-reviewer`, claude-fable-5-1), G = GPT(`kiro gpt-5.6-sol`)
 | M-I10 Spring 기본 스케줄러 이름 | 수용(이미 빈 이름 규칙) | 문서 문구를 Spring 우선순위대로 명확히(§5.1). 지적이 인용한 "QuartzScheduler 기본값(F3)" 문장은 이 문서에 없었다 |
 | M-I11 overlay 경로·마운트 | 수용(명확화) | §6.2에 호스트·컨테이너 경로 명시. 지적이 인용한 `./bbtg-override` 마운트 문장은 이 문서에 없었다 |
 | M-I12 `--test-classes` 다중 클래스 | 기각 | 이 문서에 없는 항목(이월 표에 해당 행 없음)을 인용했다 |
+
+## 18. 구현 단계 정오표 (Task 21 문서 동기화, 2026-10-23)
+
+구현 중 원장(`progress.md` Ruling)·리뷰 수정으로 바뀐 규칙을 이 문서 본문에 반영했다. REQ-ID 변경은 없다.
+
+| # | 위치 | 변경 |
+|---|---|---|
+| E-1 | §4.3·§4.4 | F6c 대상 + agent 전용 F7 동거 → `injection.mode = agent`, `InvokeLauncher`가 주입 실행에 agent 부착, batch-map 읽기 fail closed 조건 |
+| E-2 | §7.2 | 준비 시한 메시지에 덤프 구간(최대 400줄) 추가, `note: SUT ready (…)` 줄 |
+| E-3 | §8.5 | 런처 소유 `override not effective: only N of M effects …`(조건: 1 ≤ 관측 < min, min ≥ 2, 주기 재정의 있음) |
+| E-4 | §9.1·§9.2 | F6a 루프 = F6c 대상 동거, 효과 0 단언 제외(무력화 불가 동거와 테이블 공유), 동거 cron 가드가 `cohabitants_uncontrolled` 건너뜀, 주입 경로 무력화, forms-mixed `AuditPoller` |
+| E-5 | §14.1 | 동거 크론 기본값 settle `0/5`, ledger `0/1`(창 안 발화) |
+| E-6 | §14.3 | F11이 f10·f2·f6a 포함 drift 검사 + 프로브 기록 시드, 수치 단일 출처 `tests/expected_counts.py`, L16 `--skip-unit` |
+| E-7 | §8.1(구현) | env 금지 목록에 이름 `GLIBC_TUNABLES`·접두 `MALLOC_` 추가(Task 21 사전 단계, Python·Java 동일) |

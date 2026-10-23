@@ -177,7 +177,7 @@ pre-step 인자는 함께 줄 수 있고 `--build-agent` → `--build-override` 
 | `test.scheduled.launcher-class` | prepare-test-env `scheduled.launcher_class` (없으면 프로브 기록값) |
 | `test.scheduled.startup-allowance` | 프로브 `startup_seconds` 와 현재 `--batch-parallelism` 으로 다시 계산한 allowance(초). `ScheduledLauncher` 는 테스트 리터럴과 이 값 중 큰 값을 씁니다 |
 | `test.scheduled.max-await-seconds` | `--max-await-seconds` |
-| `test.scheduled.batch-map-dir` | `<프로젝트>/.bbtg/artifacts/batch-map` |
+| `test.scheduled.batch-map-dir` | `<프로젝트>/.bbtg/artifacts/batch-map` — `ScheduledLauncher`·`InvokeLauncher`가 진입점(동거 무력화, `injection.mode = agent`)을 읽습니다. 지정한 디렉터리가 없거나 진입점 JSON을 파싱할 수 없으면 `InvokeLauncher`가 컨테이너를 띄우기 전에 실패합니다 |
 | `test.scheduled.quartz-on-classpath` | prepare-test-env `quartz.present` (없으면 jar 의 `BOOT-INF/lib/quartz-*.jar` 유무) |
 | `test.schema.base` | `--db-url` 의 DB 이름 |
 | `test.schema.ddl`, `test.schema.ddl-strategy` | prepare-test-env `isolation.db_per_test.ddl_files`(절대경로, 쉼표 구분)·`ddl_strategy` (없으면 `docker/init-db/*.sql`, `files`) |
@@ -187,7 +187,7 @@ pre-step 인자는 함께 줄 수 있고 `--build-agent` → `--build-override` 
 | `test.kafka.bootstrap` | compose 에 `kafka` 서비스가 있을 때만: `localhost:<컨테이너 19092 의 호스트 포트>` (기본 19092) |
 | `test.broker.url`, `test.rabbit.mgmt-url` | compose 에 `rabbitmq` 서비스가 있을 때만: `amqp://guest:guest@localhost:<5672 의 호스트 포트>`, `http://localhost:<15672 의 호스트 포트>` |
 | `test.scheduled.extra-args` | 브로커 서비스가 있을 때만: `--spring.kafka.listener.auto-startup=false,--spring.rabbitmq.listener.simple.auto-startup=false,--spring.rabbitmq.listener.direct.auto-startup=false`. `InvokeLauncher`·`ScheduledLauncher` 가 SUT 인자 끝(테스트의 extraArgs 앞)에 붙여, 스케줄 테스트 SUT 가 리스너 공유 SUT 의 경쟁 소비자가 되지 않게 합니다 |
-| `test.scheduled.agent-dir`, `test.scheduled.agent-cfg-dir`, `test.scheduled.overlay-dir` | 4b: `<compose 디렉터리>/bbtg-agent`, `/bbtg-agent-cfg`, `/bbtg-overlay` — `ScheduledLauncher` 가 테스트별 agent 설정·overlay 를 쓰고 `docker compose run -v` 로 붙입니다 |
+| `test.scheduled.agent-dir`, `test.scheduled.agent-cfg-dir`, `test.scheduled.overlay-dir` | 4b: `<compose 디렉터리>/bbtg-agent`, `/bbtg-agent-cfg`, `/bbtg-overlay` — `ScheduledLauncher` 가 테스트별 agent 설정·overlay 를 쓰고 `docker compose run -v` 로 붙입니다. `InvokeLauncher` 도 `injection.mode = agent` 진입점(F6c 대상 + F7 동거)의 주입 실행에 같은 방식으로 agent 를 붙입니다 |
 | `test.scheduled.runtime-json`, `test.scheduled.project-dir` | 4b: `<프로젝트>/.bbtg/artifacts/test-env/runtime.json`, `<프로젝트>` |
 | `test.scheduled.forms` | 4b 비 Boot 앱만: `required`. 이 표식이 있으면 테스트 JVM 에 env `BBTG_SCHED_SECRET_VALUES`(비밀 리터럴 JSON 배열, 없으면 `[]`)가 반드시 있어야 하며, 없으면 `ScheduledLauncher` 가 실패합니다(env 미상속 감지). 비밀 값은 argv 가 아니라 이 env 로만 넘깁니다 |
 

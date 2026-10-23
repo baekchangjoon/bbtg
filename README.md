@@ -115,7 +115,7 @@ Claude Code 세션에서 bbtg 디렉토리를 로컬 마켓플레이스로 등�
 /plugin install bbtg@bbtg
 ```
 
-현재 플러그인 버전은 **1.6.0** 입니다(`.claude-plugin/plugin.json`). 플러그인 개발자는 소스를 갱신한 뒤 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
+현재 플러그인 버전은 **1.7.0** 입니다(`.claude-plugin/plugin.json`). 플러그인 개발자는 소스를 갱신한 뒤 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
 
 설치하면 스킬 29개(`generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests`, `generate-listener-tests`, `generate-dbjob-tests` 오케스트레이션 6종 + `run-dbjob-tests` 를 포함한 분석·실행·운영 20종 + 부하 테스트 3종)와
 슬래시 커맨드(`/bbtg:create`, `/bbtg:run`)가 자동 등록됩니다.
@@ -453,17 +453,21 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 |---|---|---|---|---|---|---|
 | F1 | Spring Boot 기반 Spring Batch | boot | 프로세스 1회 실행 | shared_db+tid | supported | Batch 4.x 미지원 |
 | F2 | Boot 없이 Spring 컨텍스트를 띄우는 Spring Batch | spring | 프로세스 1회 실행(`main`·`CommandLineJobRunner`), 설정은 `-D`·overlay | shared_db+tid | supported(4a) | Maven·MySQL/MariaDB만, `JobOperator` 전용 시작·`tablePrefix`·하드코딩 JDBC URL·코드에 박힌 외부 URL 미지원, 생성 전 `--probe-forms` 필수(재빌드하면 다시) |
-| F3 | Boot 없는 Spring Quartz | spring | — | — | planned(4b) | — |
+| F3 | Boot 없는 Spring Quartz | spring | 설정값 크론 재정의, JDBC nudge, 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | Maven·MySQL/MariaDB만(비 Boot PostgreSQL 미지원), 클러스터 Quartz·비기본 테이블 접두(`tablePrefix`)·식으로 정한 스케줄러 이름 미지원 |
 | F4 | Spring Boot Quartz | boot | 주입·프로퍼티·JDBC nudge | db_per_test | supported | — |
-| F5 | 순수 Java Quartz | plain | — | — | planned(4b) | — |
+| F5 | 순수 Java Quartz | plain | 설정값 크론 재정의(`-D`·env·overlay), JDBC nudge, 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | Maven·MySQL/MariaDB만(비 Boot PostgreSQL 미지원), 클러스터 Quartz·비기본 테이블 접두 미지원 |
 | F6a | Boot 시작 시 무한루프(Runner·초기화 메서드·Ready 리스너) | boot | 관측 후 정지 | db_per_test | supported(4a) | 루프 탐지는 1단계 호출까지, inline 초기화 루프 미지원, SUT 컨테이너는 샌드박스 밖(2차 `scheduled` 서비스 공유) |
 | F6b | Boot `@Scheduled`(설정 파일 시각) | boot | 프로퍼티·주입 | db_per_test | supported | — |
 | F6c | Boot `@Scheduled`(하드코딩 시각) | boot | 주입 | db_per_test | supported | — |
-| F7 | Boot Timer·Executor | boot | — | — | planned(4b) | — |
-| F8 | 순수 Java Timer·Executor | plain | — | — | planned(4b) | — |
+| F7 | Boot Timer·Executor | boot | 설정값 지연·주기·크론 재정의, 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | 하드코딩 `SchedulingConfigurer` 등록·람다 안 등록·디버그 정보 없이 빌드된 클래스 미지원 |
+| F8 | 순수 Java Timer·Executor | plain | 설정값 재정의(`-D`·env·overlay), 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | Maven·MySQL/MariaDB만(비 Boot PostgreSQL 미지원), 람다 안 등록 미지원, 코드에 박힌 외부 URL은 WireMock 포트의 `http`만 |
 | F9 | 순수 Java `main` 크론 | plain | — | — | planned(4c) | — |
 
 비 Boot 앱(F2) 사전 준비: Maven 빌드(`mvn package`), `copy-dependencies`를 위한 Maven 저장소 접근, `prepare-test-env --resolve-classpath`, 생성 전 `run-batch-job --probe-forms`. 형태를 더하는 절차는 [`docs/batch-forms.md`](docs/batch-forms.md).
+
+F3·F5·F7·F8 사전 준비: `mvn package` 뒤 `prepare-test-env`, 하드코딩 시각 작업이나 agent로 무력화할 동거 작업이 있으면 `run-scheduled-job --build-agent`. 비 Boot 상주 앱은 준비 신호(사용자 로그 마커, agent 등록 로그, 리스닝 포트, Quartz 트리거 행, 기동 로그 리터럴 순)로 기동 완료를 판정합니다. 신호를 찾지 못한 진입점은 `readiness_unknown:` 사유로 생성하지 않으며, `inspect-batch --readiness-marker <진입점>=<로그 문자열>`로 마커를 지정하면 생성합니다(`--readiness-timeout`·`--fire-lead`로 준비 시한과 발화 여유도 지정).
+
+> **agent 경로는 그레이박스입니다.** 하드코딩 시각의 Timer·Executor·`TaskScheduler`·Quartz RAM 작업은 bbtg Java agent(`-javaagent`)를 SUT JVM에 연결해 첫 실행을 앞당기고, 동거 작업은 등록을 무시하게(suppress) 하거나 Quartz Job을 일시 정지합니다. agent는 SUT 소스·빌드 파일·설정 파일을 바꾸지 않지만 SUT JVM 안에서 등록 호출을 가로채므로, agent를 붙인 실행의 결과는 순수한 블랙박스 결과가 아닙니다. 설정값 재정의와 Quartz JDBC nudge 경로에는 agent를 붙이지 않습니다(동거 작업 무력화에 agent가 필요한 진입점은 예외 — Boot `@Scheduled` 주입 경로 포함).
 
 ---
 
@@ -583,6 +587,8 @@ JobRunr·db-scheduler 는 다음 실행 시각과 완료 상태를 DB 테이블�
 - 주차할 수 없는 동거 잡은 막지 못합니다. 대상 테이블과 겹치면 공유 상관 모드를 쓰지 않습니다. 테스트 시각이 우연히 하드코딩된 발화 시각과 겹치면 런타임 가드가 즉시 실패시키므로 다른 시각에 재실행합니다.
 - 멀티 노드 경쟁, heartbeat 회수, 우선순위 순서는 검증하지 않습니다. 전체 목록은 `skills/generate-dbjob-tests/SKILL.md` 의 한계 절과 설계 문서를 참고하십시오.
 
+> **변경 사항 (1.7.0):** 배치 실행 형태 확장 4b — Boot 없는 Spring Quartz(F3), 순수 Java Quartz(F5), Boot Timer·Executor(F7), 순수 Java Timer·Executor(F8) 지원. 하드코딩 시각 작업을 즉시 실행하고 동거 작업을 무력화하는 bbtg Java agent(`run-scheduled-job --build-agent`), 비 Boot 상주 앱 준비 판정(`inspect-batch --readiness-marker`·`--readiness-timeout`·`--fire-lead`), 비 Boot Quartz JDBC nudge 추가. 스킬 수는 그대로 29개.
+
 > **변경 사항 (1.6.0):** 배치 실행 형태 확장 4a — 모든 진입점에 `runtime`·`form`·`lifecycle` 기록, Boot 없는 Spring Batch(F2: `--probe-forms`·샌드박스 네트워크·`-D`/overlay 주입), 시작 시 무한루프(F6a: `--resident`, 관측 후 정지). 스킬 수는 그대로 29개.
 
 > **변경 사항 (1.5.0):** JobRunr·db-scheduler DB 저장 잡 블랙박스 신규 지원(`generate-dbjob-tests`·`run-dbjob-tests`, 진입점 kind `db_job`, 버전 어댑터 `jobrunr_v9`·`dbscheduler_v16`). `run-listener-tests` 의 공유 SUT 수명주기를 `common_lib/shared_sut.py` 로 옮겼습니다(리스너 실행기의 외부 동작은 같습니다).
@@ -593,7 +599,7 @@ JobRunr·db-scheduler 는 다음 실행 시각과 완료 상태를 DB 테이블�
 
 ## 스킬 검증 테스트
 
-`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 10개 fixture 프로젝트(아래 표)에 대해 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
+`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 15개 fixture 프로젝트(아래 표)에 대해 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
 
 ```bash
 # 전체 테스트 실행
@@ -659,7 +665,12 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | springboot-dbjob | Spring Boot 3 + JobRunr 9 / db-scheduler 16 | MyBatis | Maven |
 | spring-batch-plain | Spring Framework 6.1 + Spring Batch 5.1, 비 Boot F2 | JDBC | Maven |
 | springboot-resident | Spring Boot + 시작 시 무한루프 F6a | JDBC | Maven |
-| forms-static | 정적 음성 앱 11개 | — | — |
+| spring-quartz-plain | Spring Framework 6.1 + Quartz 2.3, 비 Boot F3 | JDBC | Maven |
+| java-quartz | 순수 Java + Quartz 2.3 F5 | JDBC | Maven |
+| springboot-executor | Spring Boot + Timer·Executor·`TaskScheduler` F7 | JDBC | Maven |
+| java-executor | 순수 Java Timer·Executor F8 | JDBC | Maven |
+| forms-mixed | Spring Boot, F6c·F7·F6a 동거 작업 혼합 | JDBC | Maven |
+| forms-static | 정적 음성 앱 22개 | — | — |
 | validate-fixtures | — | — | — |
 
 ### 검증 대상 스킬
@@ -675,13 +686,13 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | derive-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
 | check-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
 
-main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(90케이스)와 스킬 selftest(21스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
+main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(134케이스)와 스킬 selftest(21스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
 
 ---
 
 ## 샘플 산출물
 
-`examples/` 폴더에 bbtg v1.1.0(이 샘플을 생성한 당시 버전. 현재는 1.6.0) 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
+`examples/` 폴더에 bbtg v1.1.0(이 샘플을 생성한 당시 버전. 현재는 1.7.0) 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
 
 ```
 examples/

@@ -21,6 +21,8 @@ from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tests"))
+import expected_counts as COUNTS  # noqa: E402  — 수치 단일 출처 (4b Task 21)
 SKILLS = REPO / "skills"
 FIXTURE = REPO / "tests" / "springboot-batch"
 EXAMPLES = REPO / "examples" / "batch"
@@ -270,8 +272,10 @@ def case_b8(ws):
         log(["REQ-037"], "E2E-B8", "compileall (run_tests·selftests re-run skipped by --skip-unit)", "PASS" if p3.returncode == 0 else "FAIL\n" + (p3.stdout + p3.stderr)[-600:])
         return
     p1, p2, p3 = procs
-    ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "90/90" in p1.stdout and "21/21" in p2.stdout
-    log(["REQ-037"], "E2E-B8", "run_tests 90/90, selftests 21/21, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
+    ok = (p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and COUNTS.HARNESS_RATIO in p1.stdout
+          and COUNTS.SELFTEST_RATIO in p2.stdout)
+    log(["REQ-037"], "E2E-B8", "run_tests %s, selftests %s, compileall" % (COUNTS.HARNESS_RATIO, COUNTS.SELFTEST_RATIO),
+        "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
 
 
 def case_b9(ws):
@@ -369,14 +373,14 @@ def case_docs(ws):
     errs = []
     if missing:
         errs.append("missing=%s" % missing)
-    if plugin.get("version") != "1.6.0":
+    if plugin.get("version") != COUNTS.PLUGIN_VERSION:
         errs.append("version=%s" % plugin.get("version"))
     if not {"spring-batch", "batch"} <= set(plugin.get("keywords", [])):
         errs.append("keywords")
-    if "21" not in ko or "90" not in ko:
-        errs.append("counts 21/90 in README.md")
-    if "90케이스" not in ci:
-        errs.append("ci.yml 90케이스")
+    if str(COUNTS.SELFTEST_SUITES) not in ko or str(COUNTS.HARNESS_CASES) not in ko:
+        errs.append("counts %d/%d in README.md" % (COUNTS.SELFTEST_SUITES, COUNTS.HARNESS_CASES))
+    if COUNTS.CI_HARNESS not in ci:
+        errs.append("ci.yml " + COUNTS.CI_HARNESS)
     log(["REQ-040", "REQ-024"], "docs_check", "README/plugin.json/ci.yml updated", "PASS" if not errs else "FAIL %s" % errs)
 
 

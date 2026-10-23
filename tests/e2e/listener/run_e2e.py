@@ -28,6 +28,8 @@ from typing import Collection
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tests"))
+import expected_counts as COUNTS  # noqa: E402  — 수치 단일 출처 (4b Task 21)
 SKILLS = REPO / "skills"
 FIXTURE = REPO / "tests" / "springboot-listener"
 STATIC_FIXTURE = REPO / "tests" / "validate-fixtures" / "listener-static"
@@ -848,9 +850,9 @@ def _docs(case):
            ("REQ-255a", missing(create, ["message_listener", "generate-listener-tests", "배치 → 스케줄 → 리스너"], "commands/create.md")),
            ("REQ-255b", missing(run, ["*ListenerBlackBoxTest", "run-listener-tests"], "commands/run.md")),
            ("REQ-257a", missing(ko, common, "README.md") + missing(en, common, "README.en.md")),
-           ("REQ-257b", ([] if plugin.get("version") == "1.6.0" else ["version=%s" % plugin.get("version")])
+           ("REQ-257b", ([] if plugin.get("version") == COUNTS.PLUGIN_VERSION else ["version=%s" % plugin.get("version")])
             + ([] if {"kafka", "rabbitmq", "listener"} <= set(plugin.get("keywords", [])) else ["keywords"])),
-           ("REQ-257c", ["ci.yml " + n for n in ("90케이스", "21스위트") if n not in ci]),
+           ("REQ-257c", ["ci.yml " + n for n in (COUNTS.CI_HARNESS, COUNTS.CI_SUITES) if n not in ci]),
            ("REQ-257d", [] if (REPO / "tests/e2e/listener/README.md").exists() else ["tests/e2e/listener/README.md 없음"])]
     for req, errs in sub:
         log([req], case, "%s docs criterion" % req, verdict(errs))
@@ -924,12 +926,14 @@ def case_l16(ws):   # REQ-238b, 257e, 267
                            cwd=str(REPO), capture_output=True, text=True, timeout=3600, env=env)
     timing("E2E-L16 sub: batch B8/docs_check", time.time() - t0)
     log(["REQ-238b", "REQ-257e"], "E2E-L16", "scheduled E2E S1/S11/S12 regression", "PASS" if sched.returncode == 0 else "FAIL rc=%s\n%s" % (sched.returncode, sched.stdout[-1500:]))
-    log(["REQ-257e"], "E2E-L16", "batch E2E B8/docs_check with 1.6.0/90/21 expectations", "PASS" if batch.returncode == 0 else "FAIL rc=%s\n%s" % (batch.returncode, batch.stdout[-1500:]))
+    log(["REQ-257e"], "E2E-L16", "batch E2E B8/docs_check with %s/%d/%d expectations" % (COUNTS.PLUGIN_VERSION, COUNTS.HARNESS_CASES, COUNTS.SELFTEST_SUITES), "PASS" if batch.returncode == 0 else "FAIL rc=%s\n%s" % (batch.returncode, batch.stdout[-1500:]))
     t0 = time.time()
     p1, p2, p3 = NON_DOCKER.result()                      # --all 시작 때 백그라운드로 돌린 비-Docker 회귀 (단독 실행이면 여기서 시작)
     timing("E2E-L16 sub: wait for non-docker background", time.time() - t0)
-    log(["REQ-267a"], "E2E-L16", "run_tests 90/90", "PASS" if p1.returncode == 0 and "90/90" in p1.stdout else "FAIL\n" + p1.stdout[-600:])
-    log(["REQ-267b"], "E2E-L16", "run_selftests 21/21", "PASS" if p2.returncode == 0 and "21/21" in p2.stdout else "FAIL\n" + p2.stdout[-600:])
+    log(["REQ-267a"], "E2E-L16", "run_tests " + COUNTS.HARNESS_RATIO,
+        "PASS" if p1.returncode == 0 and COUNTS.HARNESS_RATIO in p1.stdout else "FAIL\n" + p1.stdout[-600:])
+    log(["REQ-267b"], "E2E-L16", "run_selftests " + COUNTS.SELFTEST_RATIO,
+        "PASS" if p2.returncode == 0 and COUNTS.SELFTEST_RATIO in p2.stdout else "FAIL\n" + p2.stdout[-600:])
     log(["REQ-267c"], "E2E-L16", "compileall", "PASS" if p3.returncode == 0 else "FAIL\n" + (p3.stdout + p3.stderr)[-600:])
 
 

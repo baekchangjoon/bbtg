@@ -22,6 +22,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tests"))
+import expected_counts as COUNTS  # noqa: E402  — 수치 단일 출처 (4b Task 21)
 SKILLS = REPO / "skills"
 FIXTURE = REPO / "tests" / "springboot-scheduled"
 EXAMPLES = REPO / "examples" / "scheduled"
@@ -407,8 +409,10 @@ def case_s12(ws):
         log(["REQ-148", "REQ-152"], "E2E-S12", "compileall (run_tests·selftests re-run skipped by --skip-unit)", "PASS" if p3.returncode == 0 else "FAIL\n" + (p3.stdout + p3.stderr)[-600:])
         return
     p1, p2, p3 = procs
-    ok = p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and "90/90" in p1.stdout and "21/21" in p2.stdout
-    log(["REQ-148", "REQ-152"], "E2E-S12", "run_tests 90/90, selftests 21/21, compileall", "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
+    ok = (p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and COUNTS.HARNESS_RATIO in p1.stdout
+          and COUNTS.SELFTEST_RATIO in p2.stdout)
+    log(["REQ-148", "REQ-152"], "E2E-S12", "run_tests %s, selftests %s, compileall" % (COUNTS.HARNESS_RATIO, COUNTS.SELFTEST_RATIO),
+        "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
 
 
 def case_docs(ws):
@@ -429,11 +433,11 @@ def case_docs(ws):
         for link in re.findall(r"docs/superpowers/(?:specs|requirements)/2026-10-17-scheduled-blackbox-support[\w-]*\.md", text):
             if not (REPO / link).exists():
                 errs.append("broken link %s" % link)
-    if plugin.get("version") != "1.6.0":
+    if plugin.get("version") != COUNTS.PLUGIN_VERSION:
         errs.append("version=%s" % plugin.get("version"))
     if not {"scheduled", "quartz", "shedlock"} <= set(plugin.get("keywords", [])):
         errs.append("keywords")
-    for n in ("90케이스", "21스위트"):
+    for n in (COUNTS.CI_HARNESS, COUNTS.CI_SUITES):
         if n not in ci:
             errs.append("ci.yml " + n)
     if BEST_EFFORT not in ko or BEST_EFFORT_EN not in en:

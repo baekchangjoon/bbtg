@@ -117,7 +117,7 @@ In a Claude Code session, register the bbtg directory as a local marketplace and
 /plugin install bbtg@bbtg
 ```
 
-The current plugin version is **1.6.0** (`.claude-plugin/plugin.json`). Plugin developers: after updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
+The current plugin version is **1.7.0** (`.claude-plugin/plugin.json`). Plugin developers: after updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
 
 Installing automatically registers 29 skills (the 6 orchestration skills `generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests`, `generate-listener-tests` and `generate-dbjob-tests` + 20 analysis/execution/operations skills including `run-dbjob-tests` + 3 load testing skills) and
 the slash commands (`/bbtg:create`, `/bbtg:run`).
@@ -457,17 +457,21 @@ target-project/
 |---|---|---|---|---|---|---|
 | F1 | Spring Batch on Spring Boot | boot | one process run | shared_db+tid | supported | Batch 4.x not supported |
 | F2 | Spring Batch that starts a Spring context without Boot | spring | one process run (`main`, `CommandLineJobRunner`), settings via `-D` and overlay | shared_db+tid | supported(4a) | Maven and MySQL/MariaDB only; `JobOperator`-only start, `tablePrefix`, hardcoded JDBC URL and external URLs hardcoded in code are not supported; `--probe-forms` is required before generation (again after a rebuild) |
-| F3 | Spring Quartz without Boot | spring | — | — | planned(4b) | — |
+| F3 | Spring Quartz without Boot | spring | override of a configured cron, JDBC nudge, agent immediate run for hardcoded times | db_per_test | supported(4b) | Maven and MySQL/MariaDB only (no non-Boot PostgreSQL); clustered Quartz, a non-default table prefix (`tablePrefix`) and a scheduler name built from an expression are not supported |
 | F4 | Spring Boot Quartz | boot | injection, properties, JDBC nudge | db_per_test | supported | — |
-| F5 | Plain Java Quartz | plain | — | — | planned(4b) | — |
+| F5 | Plain Java Quartz | plain | override of a configured cron (`-D`, env, overlay), JDBC nudge, agent immediate run for hardcoded times | db_per_test | supported(4b) | Maven and MySQL/MariaDB only (no non-Boot PostgreSQL); clustered Quartz and a non-default table prefix are not supported |
 | F6a | Infinite loop started at Boot startup (Runner, init method, Ready listener) | boot | observe, then stop | db_per_test | supported(4a) | loop detection follows one call level; inline init loops not supported; the SUT container runs outside the sandbox (shares the phase-2 `scheduled` service) |
 | F6b | Boot `@Scheduled` (time from a config file) | boot | properties, injection | db_per_test | supported | — |
 | F6c | Boot `@Scheduled` (hardcoded time) | boot | injection | db_per_test | supported | — |
-| F7 | Boot Timer / Executor | boot | — | — | planned(4b) | — |
-| F8 | Plain Java Timer / Executor | plain | — | — | planned(4b) | — |
+| F7 | Boot Timer / Executor | boot | override of a configured delay, period or cron; agent immediate run for hardcoded times | db_per_test | supported(4b) | hardcoded `SchedulingConfigurer` registrations, registrations inside lambdas and classes built without debug info are not supported |
+| F8 | Plain Java Timer / Executor | plain | override of configured values (`-D`, env, overlay); agent immediate run for hardcoded times | db_per_test | supported(4b) | Maven and MySQL/MariaDB only (no non-Boot PostgreSQL); registrations inside lambdas are not supported; external URLs hardcoded in code only as `http` on the WireMock port |
 | F9 | Plain Java `main` cron | plain | — | — | planned(4c) | — |
 
 Preparation for non-Boot apps (F2): a Maven build (`mvn package`), access to a Maven repository for `copy-dependencies`, `prepare-test-env --resolve-classpath`, and `run-batch-job --probe-forms` before generation. The steps for adding a form are in [`docs/batch-forms.md`](docs/batch-forms.md).
+
+Preparation for F3, F5, F7 and F8: `prepare-test-env` after `mvn package`, and `run-scheduled-job --build-agent` when a job runs at a hardcoded time or a cohabiting job must be neutralized by the agent. A non-Boot resident app is considered started when a readiness signal appears (in this order: user log marker, agent registration log, listening port, Quartz trigger row, startup log literal). An entry point with no signal is not generated (reason `readiness_unknown:`); set a marker with `inspect-batch --readiness-marker <entry>=<log text>` to generate it (`--readiness-timeout` and `--fire-lead` set the readiness limit and the fire lead time).
+
+> **The agent path is gray-box.** For Timer, Executor, `TaskScheduler` and Quartz RAM jobs at hardcoded times, the bbtg Java agent (`-javaagent`) is attached to the SUT JVM to bring the first run forward; cohabiting jobs have their registration ignored (suppress) or their Quartz job paused. The agent does not change the SUT sources, build files or configuration files, but it intercepts registration calls inside the SUT JVM, so the result of a run with the agent attached is not a pure black-box result. The configured-value override and Quartz JDBC nudge paths run without the agent (except for entry points that need the agent to neutralize a cohabiting job, including the Boot `@Scheduled` injection path).
 
 ---
 
@@ -590,6 +594,8 @@ Out-of-range versions and the Boot 4 starter are detected statically only and re
 - Multi-node contention, heartbeat recovery and priority ordering are not verified. See the limitations section of `skills/generate-dbjob-tests/SKILL.md` and the design document for the full list.
 - `examples/dbjob/README.md` and the SKILL.md files are written in Korean.
 
+> **Change (1.7.0):** batch execution forms expansion 4b — Spring Quartz without Boot (F3), plain Java Quartz (F5), Boot Timer/Executor (F7) and plain Java Timer/Executor (F8) are supported. Adds the bbtg Java agent that runs hardcoded-time jobs immediately and neutralizes cohabiting jobs (`run-scheduled-job --build-agent`), readiness detection for non-Boot resident apps (`inspect-batch --readiness-marker`, `--readiness-timeout`, `--fire-lead`), and the JDBC nudge for non-Boot Quartz. The skill count stays at 29.
+
 > **Change (1.6.0):** batch execution forms expansion 4a — every entry point records `runtime`, `form` and `lifecycle`; Spring Batch without Boot (F2: `--probe-forms`, sandbox network, `-D`/overlay injection); infinite loop at startup (F6a: `--resident`, observe then stop). The skill count stays at 29.
 
 > **Change (1.5.0):** new JobRunr / db-scheduler DB-backed job black-box support (`generate-dbjob-tests`, `run-dbjob-tests`, entry point kind `db_job`, version adapters `jobrunr_v9` and `dbscheduler_v16`). The shared SUT lifecycle of `run-listener-tests` moved to `common_lib/shared_sut.py` (the listener runner's external behaviour is unchanged).
@@ -600,7 +606,7 @@ Design document: [`docs/superpowers/specs/2026-10-19-dbjob-blackbox-support-desi
 
 ## Skill verification tests
 
-The `tests/` folder contains automated verification tests for the bbtg skills. Skills are verified against 10 fixture projects (see the table below), and check-test-code is verified with a separate fixture.
+The `tests/` folder contains automated verification tests for the bbtg skills. Skills are verified against 15 fixture projects (see the table below), and check-test-code is verified with a separate fixture.
 
 ```bash
 # 전체 테스트 실행
@@ -664,7 +670,12 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | springboot-dbjob | Spring Boot 3 + JobRunr 9 / db-scheduler 16 | MyBatis | Maven |
 | spring-batch-plain | Spring Framework 6.1 + Spring Batch 5.1, non-Boot F2 | JDBC | Maven |
 | springboot-resident | Spring Boot + infinite loop at startup F6a | JDBC | Maven |
-| forms-static | 11 static negative apps | — | — |
+| spring-quartz-plain | Spring Framework 6.1 + Quartz 2.3, non-Boot F3 | JDBC | Maven |
+| java-quartz | Plain Java + Quartz 2.3 F5 | JDBC | Maven |
+| springboot-executor | Spring Boot + Timer, Executor, `TaskScheduler` F7 | JDBC | Maven |
+| java-executor | Plain Java Timer / Executor F8 | JDBC | Maven |
+| forms-mixed | Spring Boot with cohabiting F6c, F7 and F6a jobs | JDBC | Maven |
+| forms-static | 22 static negative apps | — | — |
 | validate-fixtures | — | — | — |
 
 ### Verified skills
@@ -680,13 +691,13 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | derive-test-data | Verifies table/column extraction in the JSON output (MyBatis/JPA modes) |
 | check-test-code | Verifies correct test → PASS, violating test → FAIL + the specific violation items |
 
-On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (90 cases) and skill selftests (21 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
+On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (134 cases) and skill selftests (21 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
 
 ---
 
 ## Sample artifacts
 
-The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline (the version current when this sample was generated; now 1.6.0) against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
+The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline (the version current when this sample was generated; now 1.7.0) against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
 
 ```
 examples/

@@ -51,8 +51,8 @@ PLAIN_DB = ("jdbc:mysql://localhost:13307/plaindb?connectionTimeZone=UTC", "plai
 RES_DB = ("jdbc:mysql://localhost:13307/residentdb?connectionTimeZone=UTC", "resident_user", "resident_pass", "residentdb")
 JAVA_HOME_CANDIDATE = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"
 BUDGET = 1800                                                 # REQ-596a: --all(4a + 4b 케이스) 상한
-CASE_BUDGET = {"f1": 10, "f2": 90, "f6": 210, "f11": 10, "f12": 10,     # 참고값(INFO) — 2026-10-21 첫 --all 실측 f1 5·f2 59·f6 136·f11 2·f12 0초의 1.5배(10초 올림)
-               "f3": 240, "f5": 180, "f7": 240, "f8": 300, "f10": 180}  # 4b 참고값(실측 전) — 첫 green 실측 뒤 Task 21 이 1.5배로 갱신
+CASE_BUDGET = {"f1": 20, "f2": 110, "f6": 210, "f11": 20, "f12": 10,    # 참고값(INFO) — 2026-10-23 Task 21 최종 --all(RUN_ID t21for1946, 638초) 실측
+               "f3": 250, "f5": 50, "f7": 140, "f8": 120, "f10": 80}    # f1 12·f2 68·f3 161·f5 31·f6 139·f7 92·f8 75·f10 48·f11 9·f12 2초의 1.5배(10초 올림)
 # ↑ 케이스별 참고 상한 — 강제하지 않는다(3b 와 같음, 결과는 INFO 줄). 강제는 BUDGET(REQ-596, --all 합계) 하나뿐.
 #   값은 Task 17 Step 5b 에서 첫 green --all 실측의 약 1.5배로 정했다. 부분 단계 시한은 케이스 상한이 아니라
 #   남은 전체 예산(BUDGET - 경과, 하한 SH_MIN_TIMEOUT)으로 자른다 (Task 17 fix round 1).
@@ -1529,7 +1529,7 @@ def case_f12(_ws=None):
     def _status(rows, code):                          # 상태 셀(6번째) — "미지원"/"Unsupported" 가 통과하지 않게 접두로 본다
         cells = rows.get(code) or []
         return cells[5] if len(cells) > 5 else ""
-    status = ["%s %s status=%r" % (lab, code, _status(rows, code)) for lab, rows, word in (("ko", kr, "지원"), ("en", er, "Supported"))
+    status = ["%s %s status=%r" % (lab, code, _status(rows, code)) for lab, rows, word in (("ko", kr, "supported"), ("en", er, "supported"))
               for code in ("F3", "F5", "F7", "F8") if not _status(rows, code).startswith(word)]
     log(["REQ-570a"], "E2E-F12", "README KO/EN rows F3/F5/F7/F8 = supported", verdict(status))
     nums = []
