@@ -890,11 +890,11 @@ def case_l16(ws):   # REQ-238b, 257e, 267
         INFRA["up"] = False
     env = {k: v for k, v in os.environ.items() if k != "BBTG_E2E_RUN_ID"}      # 하위 E2E 는 자기 RUN_ID 를 쓴다 (내 컨테이너를 건드리지 않도록)
     t0 = time.time()
-    sched = subprocess.run([sys.executable, str(REPO / "tests/e2e/scheduled/run_e2e.py"), "--case", "E2E-S1", "--case", "E2E-S11", "--case", "E2E-S12"],
+    sched = subprocess.run([sys.executable, str(REPO / "tests/e2e/scheduled/run_e2e.py"), "--case", "E2E-S1", "--case", "E2E-S11", "--case", "E2E-S12", "--skip-unit"],
                            cwd=str(REPO), capture_output=True, text=True, timeout=3600, env=env)
     timing("E2E-L16 sub: scheduled S1/S11/S12", time.time() - t0)
     t0 = time.time()
-    batch = subprocess.run([sys.executable, str(REPO / "tests/e2e/batch/run_e2e.py"), "--case", "E2E-B8", "--case", "docs_check"],
+    batch = subprocess.run([sys.executable, str(REPO / "tests/e2e/batch/run_e2e.py"), "--case", "E2E-B8", "--case", "docs_check", "--skip-unit"],
                            cwd=str(REPO), capture_output=True, text=True, timeout=3600, env=env)
     timing("E2E-L16 sub: batch B8/docs_check", time.time() - t0)
     log(["REQ-238b", "REQ-257e"], "E2E-L16", "scheduled E2E S1/S11/S12 regression", "PASS" if sched.returncode == 0 else "FAIL rc=%s\n%s" % (sched.returncode, sched.stdout[-1500:]))

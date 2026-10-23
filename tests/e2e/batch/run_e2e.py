@@ -234,7 +234,14 @@ def case_b7(ws):
     log(["REQ-029"], "E2E-B7", "no leaked containers after suite", "PASS" if not leaked else "FAIL %s" % leaked)
 
 
+SKIP_UNIT = False
+
+
 def case_b8(ws):
+    if SKIP_UNIT:                                          # 상위 E2E(L16)가 run_tests·run_selftests 를 따로 판정한다 — 여기서는 compileall 만
+        p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
+        log(["REQ-037"], "E2E-B8", "compileall (run_tests·selftests re-run skipped by --skip-unit)", "PASS" if p3.returncode == 0 else "FAIL\n" + (p3.stdout + p3.stderr)[-600:])
+        return
     p1 = sh([sys.executable, str(REPO / "tests" / "run_tests.py")], REPO, timeout=1800)
     p2 = sh([sys.executable, str(REPO / "tests" / "run_selftests.py")], REPO, timeout=1800)
     p3 = sh([sys.executable, "-m", "compileall", "-q", "skills", "tests"], REPO)
@@ -355,11 +362,14 @@ NO_WORKSPACE = {"E2E-B8", "E2E-B14", "docs_check"}
 
 
 def main():
+    global SKIP_UNIT
     ap = argparse.ArgumentParser()
     ap.add_argument("--case", action="append", default=[])
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--keep", action="store_true", help="스크래치 저장소 보존")
+    ap.add_argument("--skip-unit", action="store_true", help="E2E-B8 의 run_tests·run_selftests 재실행을 건너뜀(compileall 만)")
     a = ap.parse_args()
+    SKIP_UNIT = a.skip_unit
     cases = list(CASES) if a.all or not a.case else a.case
     if any(c not in NO_WORKSPACE for c in cases) and not docker_available():
         print("❌ Docker 를 사용할 수 없습니다 (docker info 실패) — Docker 가 필요한 케이스를 실행할 수 없습니다: %s"
