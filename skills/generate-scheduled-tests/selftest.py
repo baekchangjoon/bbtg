@@ -887,6 +887,9 @@ def _nonboot_checks(base_props, runs, resident_fn):
     sc("A", "exited", "start", bm_nb, conf={"FAKE_DOCKER_INSPECT": "exited 1", "FAKE_DOCKER_LOGS": "boom line\npassword s3cretpw leaked"})
     sc("A", "hang", "start", bm_hang, conf={"FAKE_DOCKER_LOGS": "still booting"})
     sc("A", "killfail", "start", bm_hang, conf={"FAKE_DOCKER_LOGS": "still booting", "FAKE_DOCKER_KILL_EXIT": "1"})
+    # Task 17: 실제 앱의 스레드 덤프는 200줄을 넘는다 — 머리줄 "Full thread dump" 가 logTail(200) 밖으로 밀려도 메시지에 남아야 한다 (REQ-520e)
+    sc("A", "hang-dump", "start", bm_hang, conf={"FAKE_DOCKER_LOGS": "still booting\n2026-10-23 Full thread dump OpenJDK 64-Bit Server VM\n"
+                                                                    + "\n".join("\tat app.Frame.m%d(Frame.java:%d)" % (i, i) for i in range(300))})
     sc("A", "r-literal", "start", bm_nb)
     sc("A", "r-agent", "start", bm("nb-am", readiness=ready("agent_marker", _APPLIED), injection={"mode": "agent"}, agent=_NB_AGENT,
                                      trigger={"kind": "executor.hardcoded", "paths": ["agent"], "overrides": []}), conf={"FAKE_DOCKER_LOGS": "x\n" + _APPLIED})
@@ -912,6 +915,12 @@ def _nonboot_checks(base_props, runs, resident_fn):
     sc("A", "boot-agent", "bootagent", bm_boot, ["--x=1"], conf={"FAKE_DOCKER_LOGS": started_log + "\n" + _APPLIED}, sprops={"probe.effect": "applied"})
     sc("A", "boot-deadline", "bootagent", bm_boot, conf={"FAKE_DOCKER_LOGS": started_log})
     sc("A", "boot-deadline-db", "bootagent", bm_boot, conf={"FAKE_DOCKER_LOGS": started_log}, sprops={"probe.await": "db"})
+    # Task 17: batch-map quartz.overlay(idleWaitTime 가속 — plan Task 2 "Quartz JDBC 폴링 지연")도 overlay 파일에 들어가야 한다
+    _qov = {"file": "app.properties", "props": {"org.quartz.scheduler.idleWaitTime": "1000"}}
+    sc("A", "qov", "start", bm("nb-qov", quartz=dict(base["quartz"], overlay=_qov)))
+    sc("A", "qov-only", "start", bm("nb-qov-only", quartz=dict(base["quartz"], overlay=_qov),
+                                     trigger={"kind": "quartz.ram", "paths": ["property"], "overrides": []},
+                                     overrides=[o for o in _NB_OVERRIDES if o["via"] != "overlay_file"]))
     sc("A", "clean", "start", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent})
     sc("A", "leak", "leak", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent})       # 마지막: cfg 디렉터리를 잠근다
     # 그룹 B(BBTG_NOW 고정 — 원래 크론 다음 발화 계산)
@@ -960,6 +969,21 @@ def _nonboot_checks(base_props, runs, resident_fn):
         want_cron, lead_ms = "unparsed fireAt %r" % fire_at, -1
     check("REQ-531e: fireAt = now + fire_lead and ${FIRE_CRON_QUARTZ} substituted", (want_cron in ovl, 29000 <= lead_ms <= 31000, "${FIRE" in rv.get("overlay", "")),
           (True, True, False))
+    rv, lines = res("qov")
+    ovl = rv.get("overlay", "").split("|")
+    check("REQ-531a: batch-map quartz.overlay props merged into the overlay file (with overlay_file overrides)",
+          (sum(1 for l in ovl if l == "org.quartz.scheduler.idleWaitTime=1000"), sum(1 for l in ovl if l.startswith("app.job.cron=")), "other.key=keep" in ovl,
+           rv.get("error")), (1, 1, True, None))
+    rv, lines = res("qov-only")
+    ovl = rv.get("overlay", "").split("|")
+    check("REQ-531a: quartz.overlay alone → overlay written and mounted",
+          (("-v %s:/bbtg-overlay:ro" % (ov_dir / "T1")) in runline(lines), "org.quartz.scheduler.idleWaitTime=1000" in ovl, "other.key=keep" in ovl,
+           rv.get("overlayAfter"), rv.get("error")), (True, True, True, "false", None))
+    # 병렬 surefire 는 테스트 출력을 다른 클래스 보고서에 붙이기도 한다 — 줄 자체가 진입점(file_stem)을 담아야 대조할 수 있다
+    ready_log = set(re.findall(r"^note: SUT ready \(readiness=(\w+), entry=([\w.-]+)\)", stderrs.get("A", ""), re.M))
+    check("REQ-520a: launcher logs the readiness kind it used on ready, with the entry stem (stderr)",
+          sorted(ready_log & {("log_literal", "nb-base"), ("agent_marker", "nb-am"), ("listen_port", "nb-port")}),
+          [("agent_marker", "nb-am"), ("listen_port", "nb-port"), ("log_literal", "nb-base")])
     rv, lines = res("lock")
     check("REQ-541b: lock entries do not get /t/<tid> url override", ("ext.base" in (envline(lines, "JAVA_TOOL_OPTIONS") or "x ext.base"), rv.get("error")), (False, None))
     rv, lines = res("unknown")
@@ -1002,6 +1026,11 @@ def _nonboot_checks(base_props, runs, resident_fn):
     check("REQ-520e: docker kill 실패는 경고만 남기고 시한 초과로 진행",
           (res("killfail")[0].get("error", "").startswith("AssertionError: SUT readiness timeout after 1s (log_literal): "), "WARN docker kill --signal=QUIT" in stderrs.get("A", "")),
           (True, True))
+    rv, lines = res("hang-dump")
+    full = rv.get("errorFull", "")
+    check("REQ-520e: readiness timeout message keeps the 'Full thread dump' header even when the dump exceeds the 200-line tail",
+          (full.startswith("SUT readiness timeout after 1s (log_literal): "), "Full thread dump OpenJDK" in full, "Frame.m299(" in full, "Frame.m0(" in full),
+          (True, True, True, True))
     det = {}
     rv, lines = res("r-literal")
     det["log_literal"] = (rv.get("error"), rv.get("readyAt") not in (None, "null"))

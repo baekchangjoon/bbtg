@@ -1052,10 +1052,12 @@ def independent_f3_purge_agent(ws, bm_p) -> list:
         stop_obs(ws, "f3", name, schema, cfg)
 
 
-def readiness_used(ws, cls, kind_value) -> list:
-    """REQ-520a·b: launcher 로그(surefire 출력)에 batch-map readiness.kind 값이 찍혔는가 — 문구 형식이 아니라 kind 토큰만 본다."""
-    out = surefire_output(ws, cls)
-    return [] if kind_value and kind_value in out else ["%s: readiness kind %r not in launcher output" % (cls, kind_value)]
+def readiness_used(blob, stem, kind_value) -> list:
+    """REQ-520a·b: launcher 준비 로그에 진입점(batch-map file_stem)과 batch-map readiness.kind 가 함께 찍혔는가.
+    병렬 surefire(JUnit 5 CONCURRENT)는 테스트 출력을 다른 클래스 보고서에 붙이므로(Task 17 실측: 다섯 클래스의 준비 줄이 한 XML 에 모임)
+    클래스별 보고서가 아니라 실행 전체 출력(run_blob)에서 진입점 토큰으로 찾는다 — kind 와 진입점을 묶어 보므로 이전 대조보다 느슨하지 않다."""
+    rx = re.compile(r"readiness=%s, entry=%s\)" % (re.escape(str(kind_value)), re.escape(str(stem))))
+    return [] if kind_value and stem and rx.search(blob) else ["%s: readiness kind %r not in launcher output" % (stem, kind_value)]
 
 
 def run_diag(ws, kind, cls, rx, also=None) -> list:
@@ -1108,9 +1110,9 @@ def case_f3(ws):
     log(["REQ-531c", "REQ-531a"], "E2E-F3", "schedA/schedB green; independent: nudge schedA only → report_a ≥ 1, report_b = 0", verdict(shared))
     log(["REQ-536a", "REQ-553a"], "E2E-F3", "settleJob failure scenario green (rollback, error row, no external call)",
         verdict(class_green(res, c(SQ_SETTLE, "?"), need=(FAIL_METHOD_RX,))))
-    ready = []
+    ready, blob = [], run_blob(ws, r)
     for n in exp:
-        ready += readiness_used(ws, c(n), dig(maps.get(n, {}), "readiness", "kind")) if n in classes else ["%s: no class" % n]
+        ready += readiness_used(blob, maps[n].get("file_stem"), dig(maps[n], "readiness", "kind")) if n in maps else ["%s: no batch-map" % n]
     log(["REQ-520a", "REQ-520b"], "E2E-F3", "launcher used batch-map readiness.kind per entry point", verdict(ready))
     cohab = all_green(res, classes, exp, r) + sum((source_has(src, c(n, "?"), COHAB_ZERO_RX, "cohabitant effect-0 post-assertion") for n in exp), [])
     log(["REQ-542a"], "E2E-F3", "cohabitant jobs effect 0: every test source has the post-assertion (COHAB_ZERO_RX) and all classes green", verdict(cohab))

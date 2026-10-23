@@ -1,0 +1,1 @@
+{"request": {"method": "POST", "urlPathPattern": "/t/${TID}/settle"}, "response": {"status": 200}}

@@ -31,7 +31,7 @@ final class ScheduledLauncher implements AutoCloseable {
     // ── 4b: 비 Boot 상주형·agent (spec §4.3·§7.2·§8) ──
     private Instant readyAt, firstEffectAt, bootStartedSeenAt;
     private Path agentCfg, overlayTidDir;
-    private String bootAgentSignal, nudgeNote;
+    private String bootAgentSignal, nudgeNote, entryStem;
     private boolean agentApplied, filesCleaned;
     private Map<String, Object> entryMap;
     private long nudgeGuardS;
@@ -310,7 +310,7 @@ final class ScheduledLauncher implements AutoCloseable {
     /** 상주형 기동 (spec §8.1·§8.2): 가드 → 기동 직전 기준값 → 원래 진입점 + 테스트 스키마 URL + batch-map 무력화 인자. 발화 시각 없음. */
     static ScheduledLauncher startResident(String tid, String entryStem, SchemaDb db, String containerJdbcUrl, Effect target, List<String> extraArgs) throws Exception {
         Map<String, Object> entry = entry(entryStem);
-        if (isNonBoot(entry)) return startNonBoot(tid, entry, db, containerJdbcUrl, target, extraArgs);   // spec §7.2 (runtime ∈ {spring, plain})
+        if (isNonBoot(entry)) return startNonBoot(tid, entryStem, entry, db, containerJdbcUrl, target, extraArgs);   // spec §7.2 (runtime ∈ {spring, plain})
         for (String x : extraArgs)
             if (x != null && x.startsWith("--spring.datasource.url="))                               // Boot 는 중복 옵션을 "a,b" 로 합친다 — URL 은 런처가 한 번만 붙인다
                 throw new IllegalArgumentException("startResident extraArgs 에 --spring.datasource.url= 를 주지 않는다 (런처가 containerJdbcUrl 로 붙인다): " + x);
@@ -532,7 +532,7 @@ final class ScheduledLauncher implements AutoCloseable {
     }
 
     /** 비 Boot 상주형 기동 (spec §7.2 1~6). 실패하면 이 테스트가 만든 컨테이너·agent 설정·overlay 를 모두 정리하고 전파한다. */
-    private static ScheduledLauncher startNonBoot(String tid, Map<String, Object> entry, SchemaDb db, String containerJdbcUrl, Effect target, List<String> extraArgs)
+    private static ScheduledLauncher startNonBoot(String tid, String entryStem, Map<String, Object> entry, SchemaDb db, String containerJdbcUrl, Effect target, List<String> extraArgs)
             throws Exception {
         String secretsJson = System.getenv("BBTG_SCHED_SECRET_VALUES");
         if ("required".equals(System.getProperty("test.scheduled.forms")) && secretsJson == null)   // fail closed: env 미상속이면 비밀 마스킹이 조용히 빠진다 (4a E-20)
@@ -617,6 +617,11 @@ final class ScheduledLauncher implements AutoCloseable {
                 overlay.computeIfAbsent(file, f -> new java.util.LinkedHashMap<>()).put(key, value);
             } else throw new IllegalArgumentException("override " + key + " via " + via + " 는 비 Boot 실행기가 적용할 수 없다 (jvm_sysprop·env·overlay_file)");
         }
+        Map<String, Object> qov = MiniJson.map(MiniJson.map(entry.get("quartz")).get("overlay"));   // Quartz JDBC 폴링 가속(idleWaitTime) — overrides[] 값이 이긴다
+        String qovFile = MiniJson.str(qov.get("file"));
+        if (qovFile != null)
+            for (Map.Entry<String, Object> e : MiniJson.map(qov.get("props")).entrySet())
+                overlay.computeIfAbsent(qovFile, f -> new java.util.LinkedHashMap<>()).putIfAbsent(e.getKey(), MiniJson.str(e.getValue()));
         String jto = (jacocoOpts(tid) + (agent != null ? " " + AGENT_OPT : "") + BatchLauncher.jvmPropsOf(jvm, tid, secretKeys)).trim();   // jacoco → agent → -D (REQ-533b)
         long base = countEffect(db, target, tid);                                                // 기동 직전 기준값 (spec §7.2 1)
         // ── 파일(overlay·agent 설정) → 기동 ──
@@ -644,6 +649,7 @@ final class ScheduledLauncher implements AutoCloseable {
         }
         l.agentCfg = cfg;
         l.overlayTidDir = ovDir;
+        l.entryStem = entryStem;
         l.effectDb = db;
         l.observeWindow = window;
         l.baseline = base;
@@ -753,11 +759,19 @@ final class ScheduledLauncher implements AutoCloseable {
         Instant deadline = started.plusSeconds(timeoutS);
         while (true) {
             failIfExited();
-            if (readySignal(kind, value)) { readyAt = Instant.now(); break; }
+            if (readySignal(kind, value)) {
+                readyAt = Instant.now();
+                System.err.println("note: SUT ready (readiness=" + kind + ", entry=" + entryStem + ") after " + Duration.between(started, readyAt).toMillis() + "ms — " + name);   // REQ-520a: 쓴 신호를 남긴다
+                break;
+            }
             if (!Instant.now().isBefore(deadline)) {
                 String warn = killQuit();
                 Thread.sleep(Long.getLong("test.scheduled.selftest.quit-wait-ms", 2_000));      // 스레드 덤프가 로그에 닿을 시간 (selftest 전용 단축, 기본 2초 불변)
                 String tail = logTail(200);
+                if (!tail.contains(THREAD_DUMP_HEADER)) {                                       // 덤프가 200줄을 넘으면 머리줄이 꼬리 밖으로 밀린다 — 덤프 구간을 따로 붙인다
+                    String dump = threadDump(THREAD_DUMP_MAX_LINES);
+                    if (!dump.isEmpty()) tail = dump + "\n… (log tail 200 lines)\n" + tail;
+                }
                 String diag = "";
                 if ("db_write".equals(kind)) {
                     try {
@@ -1014,6 +1028,23 @@ final class ScheduledLauncher implements AutoCloseable {
         BatchLauncher.TailDrain d = BatchLauncher.TailDrain.start(p.getInputStream());
         if (!p.waitFor(30, TimeUnit.SECONDS)) p.destroyForcibly();
         return d.joinTail().trim();
+    }
+
+    static final String THREAD_DUMP_HEADER = "Full thread dump";
+    static final int THREAD_DUMP_MAX_LINES = 400;
+
+    /** 컨테이너 로그에서 마지막 "Full thread dump" 머리줄부터 최대 maxLines 줄 (없으면 ""). 메모리는 maxLines 에 비례한다. */
+    String threadDump(int maxLines) throws IOException, InterruptedException {
+        Process p = new ProcessBuilder(BatchLauncher.dockerBinary(), "logs", name).redirectErrorStream(true).start();
+        List<String> dump = new ArrayList<>();
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+            for (String line; (line = r.readLine()) != null; ) {
+                if (line.contains(THREAD_DUMP_HEADER)) dump.clear();
+                if ((!dump.isEmpty() || line.contains(THREAD_DUMP_HEADER)) && dump.size() < maxLines) dump.add(line);
+            }
+        }
+        if (!p.waitFor(30, TimeUnit.SECONDS)) p.destroyForcibly();
+        return String.join("\n", dump);
     }
 
     String logTail(int lines) throws IOException, InterruptedException {
