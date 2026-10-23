@@ -507,6 +507,14 @@ def run_checks():
                                                   "coexisting": [{"name": "a.X#m", "cron": "*/10 * * * * *", "zone": "UTC", "cron_dialect": "spring", "trigger": "scheduled.hardcoded"}]})
     rc_g, out_g, err_g, log_g = _resident("observed", bm=bm_guard)
     check("REQ-542a: 동거 하드코딩 cron 이 창 안이면 기동 전에 실패 (docker run 0회)", ("동거 하드코딩 cron" in (out_g + err_g), any(" run -d " in l for l in log_g)), (True, False))
+    # Task 19 (E2E-F10 forms-mixed StatsPoller 실측): cohabitants_uncontrolled(효과가 겹치지 않아 실행을 허용한 무력화 불가 동거)의 하드코딩 cron 은 가드 대상이 아니다
+    bm_unc = write_json("guard-resident-unc.json", {"kind": "executor_task", "trigger": {"kind": "executor.hardcoded", "overrides": []}, "observe": {"window_s": 60},
+                                                    "coexisting": [{"name": "a.X#m", "cron": "*/10 * * * * *", "zone": "UTC", "cron_dialect": "spring", "trigger": "scheduled.hardcoded"},
+                                                                   {"name": "a.Y#n", "cron": "0 0 3 * * *", "zone": "UTC", "cron_dialect": "spring", "trigger": "scheduled.hardcoded"}],
+                                                    "cohabitants_uncontrolled": ["a.X#m"]})
+    rc_u, out_u, err_u, log_u = _resident("observed", bm=bm_unc)
+    check("REQ-542c: cohabitants_uncontrolled 의 하드코딩 cron 은 창 안이어도 가드하지 않음 (docker run ≥ 1, 가드 메시지 없음)",
+          ("동거 하드코딩 cron" in (out_u + err_u), any(" run -d " in l for l in log_u)), (False, True))
     _nonboot_checks(base_props, runs, _resident)
 
     # ---------- 최종 리뷰 #11: SchemaDb·TestSchema 는 1차 Db 없이 자립 (프로젝트 고유 Db 재사용과 무관) ----------

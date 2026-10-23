@@ -148,7 +148,10 @@ final class ScheduledLauncher implements AutoCloseable {
 
     /** 런타임 가드: 동거 하드코딩 cron 이 관측 창 안에 발화하면 컨테이너를 띄우지 않는다 (REQ-162). */
     static void guardCoexisting(Map<String, Object> entry, Instant now, long windowSeconds) {
+        java.util.Set<String> uncontrolled = new java.util.HashSet<>();                               // 4a·4b: 효과가 겹치지 않아 실행을 허용한 무력화 불가 동거 — 발화해도 대상 관측과 무관
+        for (Object o : MiniJson.list(entry.get("cohabitants_uncontrolled"))) uncontrolled.add(MiniJson.str(o));
         for (String[] c : coexistingCrons(entry)) {
+            if (uncontrolled.contains(c[0])) continue;
             Instant nf;
             try {
                 nf = CronEval.nextFire(c[1], now, ZoneId.of(c[2]), c[3]);

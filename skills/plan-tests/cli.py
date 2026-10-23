@@ -1947,12 +1947,22 @@ def _case_token(text: str) -> str:
     return re.sub(r"\W+", "_", str(text or "")).strip("_") or "job"
 
 
+def _assertable_disabled(bm: dict) -> list:
+    """무력화한 동거 작업 중 효과 0 을 단언할 수 있는 것. 효과 테이블을 무력화 불가 동거 작업(controllable false)도 쓰면
+    그 테이블 행 수는 무력화와 무관하게 늘 수 있으므로 뺀다(대소문자 무시) — forms-mixed LedgerPoller(mix_ledger)·LedgerLoop (Task 19 E2E-F10)."""
+    def tables(c):
+        return {str(t.get("name") or "").lower() for t in (c.get("effects") or {}).get("tables") or [] if t.get("name")}
+    cohabs = bm.get("cohabitants") or []
+    shared = set().union(*[tables(c) for c in cohabs if not c.get("controllable")])
+    return [c["name"] for c in cohabs if c.get("controllable") and c.get("name") and not (tables(c) & shared)]
+
+
 def _effect_expected(bm: dict, path: str, override_args, **extra) -> dict:
     """4b 상주 진입점 케이스의 공통 expected — trigger_path·min_effects·window_s·override_args (+agent 면 agent_period_ms)."""
     obs = bm.get("observe") or {}
     exp = {"trigger_path": path, "await_effect": obs.get("target") or {}, "min_effects": int(obs.get("min_effects") or 1),
            "window_s": int(obs.get("window_s") or 30), "override_args": list(override_args),
-           "coexisting_effect_zero": [c["name"] for c in bm.get("cohabitants") or [] if c.get("controllable") and c.get("name")],
+           "coexisting_effect_zero": _assertable_disabled(bm),
            "uncontrolled": list(bm.get("cohabitants_uncontrolled") or []), "baseline_delta": True, "base_schema_unchanged": True}
     if path == "agent":
         exp["agent_period_ms"] = None

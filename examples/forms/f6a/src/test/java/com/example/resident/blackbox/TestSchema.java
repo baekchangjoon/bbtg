@@ -164,8 +164,12 @@ final class TestSchema implements AutoCloseable {
         if (Boolean.getBoolean("test.schema.trace")) System.out.println("TestSchema: " + step);
     }
 
-    /** 스키마별 인스턴스 JDBC 헬퍼 (앱 사용자 자격). */
-    SchemaDb db() { return new SchemaDb(hostUrl, System.getProperty("test.db.user"), System.getProperty("test.db.password")); }
+    /** 스키마별 인스턴스 JDBC 헬퍼 (앱 사용자 자격). 비밀번호는 -Dtest.db.password, 없으면 env BBTG_SCHED_DB_PASSWORD
+     *  (4b 비 Boot: run-scheduled-job 이 runtime.json container_db.password 를 argv 대신 env 로만 넘긴다). */
+    SchemaDb db() {
+        String pw = System.getProperty("test.db.password");
+        return new SchemaDb(hostUrl, System.getProperty("test.db.user"), pw != null ? pw : System.getenv("BBTG_SCHED_DB_PASSWORD"));
+    }
     String name() { return name; }
     String hostJdbcUrl() { return hostUrl; }
     String containerJdbcUrl() { return containerUrl; }

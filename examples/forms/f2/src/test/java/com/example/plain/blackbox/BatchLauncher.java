@@ -194,12 +194,17 @@ final class BatchLauncher {
 
     /** test.batch.jvm-props → " -Dk=v…" (${TID} 치환 후 허용 문자 검사 — 밖이면 IllegalArgumentException, fail closed, spec §9.2). */
     static String jvmProps(String tid) {
+        return jvmPropsOf(parseJsonObject(requiredSetting("test.batch.jvm-props", "{}")), tid, java.util.Set.of());
+    }
+
+    /** {키: 값} → " -Dk=v…" — jvmProps 와 같은 허용 문자 검사·문구. extraSecretKeys 의 값은 거부 메시지에서 가린다 (4b ScheduledLauncher 비 Boot 주입이 함께 쓴다). */
+    static String jvmPropsOf(java.util.Map<String, String> props, String tid, java.util.Set<String> extraSecretKeys) {
         StringBuilder sb = new StringBuilder();
-        for (java.util.Map.Entry<String, String> e : parseJsonObject(requiredSetting("test.batch.jvm-props", "{}")).entrySet()) {
+        for (java.util.Map.Entry<String, String> e : props.entrySet()) {
             String key = e.getKey(), value = e.getValue().replace("${TID}", tid);
             if (!JVM_KEY.matcher(key).matches()) throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 키 허용 문자 밖: " + key);
             if (!JVM_VALUE.matcher(value).matches())
-                throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 값 허용 문자 밖: " + key + "=" + (secretKey(key) ? "***" : value));
+                throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 값 허용 문자 밖: " + key + "=" + (secretKey(key) || extraSecretKeys.contains(key) ? "***" : value));
             sb.append(" -D").append(key).append('=').append(value);
         }
         return sb.toString();
@@ -242,10 +247,21 @@ final class BatchLauncher {
         }
     }
 
+    /** 잔존 표시. 실행 기록이 있는 tid 는 그 기록을 leak:true 로 다시 쓰고, 기록이 없는 tid 는 실행 기록(<tid>.json — summary 의 runs 집계 대상)
+     *  대신 누수 표식 <run-dir>/<tid>.leak 만 쓴다 (4a 후속 15: 실행하지 않은 tid 가 runs 를 늘리지 않게). 실행기의 record_leaks 가 둘 다 읽는다. */
     static void markLeak(String tid) throws IOException {
         Rec r = LAST.get(tid);
-        if (r == null) writeRunRecord(tid, List.of(), -1, Instant.now(), Instant.now(), "", "LEAK", false, true);
-        else writeRunRecord(tid, r.args(), r.exitCode(), r.started(), r.ended(), r.tail(), r.state(), r.forced(), true);
+        if (r != null) {
+            writeRunRecord(tid, r.args(), r.exitCode(), r.started(), r.ended(), r.tail(), r.state(), r.forced(), true);
+            return;
+        }
+        String dir = System.getProperty("test.batch.run-dir", "");
+        if (dir.isEmpty()) return;                            // run-batch-job 밖(IDE 단독 실행)에서는 기록하지 않는다
+        java.nio.file.Path d = java.nio.file.Paths.get(dir);
+        java.nio.file.Files.createDirectories(d);
+        java.nio.file.Path tmp = d.resolve(tid + ".leak.tmp");
+        java.nio.file.Files.writeString(tmp, "{\"tid\":" + jsonStr(tid) + ",\"leak\":true}", StandardCharsets.UTF_8);
+        java.nio.file.Files.move(tmp, d.resolve(tid + ".leak"), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 
     private static final java.util.regex.Pattern SECRET = java.util.regex.Pattern.compile("(?i)(password|passwd|pwd|secret|token|credential)=\\S+");

@@ -1,0 +1,1 @@
+INSERT INTO mix_cleanup (created_at) VALUES (NOW(3) - INTERVAL 1 HOUR), (NOW(3) - INTERVAL 2 HOUR), (NOW(3) + INTERVAL 1 DAY);

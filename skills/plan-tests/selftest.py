@@ -1525,6 +1525,23 @@ check("REQ-505b: CLI --entry-kind scheduled 가 executor_task 를 받고 저장 
       (0, "MainMain5", True, ["executorAgent_runFailTask", "failureStops_runFailTask", "failureControl_runFailTask"]))
 
 
+# ─── 4b Task 19: 무력화한 동거 작업의 효과 테이블을 무력화 불가 동거 작업도 쓰면 효과 0 단언 불가 (E2E-F10 forms-mixed StatsPoller 실측) ───
+_mx = _xbm(1, "executor.hardcoded", "mix_stats", runnable=("com.example.mix.StatsPoller", "collect"),
+           cohabitants=[{"name": "com.example.mix.LedgerLoop#init", "form": "F6a", "controllable": False, "via": "none",
+                         "effects": {"tables": [{"name": "mix_ledger", "access": "insert"}], "url_properties": []}},
+                        {"name": "com.example.mix.CleanupJob#purge", "form": "F6c", "controllable": False, "via": "none",
+                         "effects": {"tables": [{"name": "MIX_CLEANUP", "access": "read_write"}], "url_properties": []}},
+                        {"name": "com.example.mix.LedgerPoller#start@1", "form": "F7", "controllable": True, "via": "agent",
+                         "effects": {"tables": [{"name": "MIX_LEDGER", "access": "insert"}], "url_properties": []}},
+                        {"name": "com.example.mix.OtherPoller#start@1", "form": "F7", "controllable": True, "via": "agent",
+                         "effects": {"tables": [{"name": "mix_other", "access": "insert"}], "url_properties": []}}])
+_mx["cohabitants_uncontrolled"] = ["com.example.mix.CleanupJob#purge", "com.example.mix.LedgerLoop#init"]
+_mxc = _byid(pt.build_scheduled_plan(_mx)).get("executorAgent_collect", {}).get("expected", {})
+check("REQ-542a: 무력화 불가 동거(LedgerLoop)와 효과 테이블이 겹치는 무력화 동거(LedgerPoller)는 coexisting_effect_zero 에서 뺀다 (대소문자 무시)",
+      (_mxc.get("coexisting_effect_zero"), _mxc.get("uncontrolled")),
+      (["com.example.mix.OtherPoller#start@1"], ["com.example.mix.CleanupJob#purge", "com.example.mix.LedgerLoop#init"]))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

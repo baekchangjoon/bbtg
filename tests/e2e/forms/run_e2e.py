@@ -578,7 +578,11 @@ def check_4b_fixture(path: Path, expect: dict, save=False) -> tuple:
             errs.append("%s analyze rc=%s %s" % (name, brc, bout[-300:]))
             continue
         maps[want_name] = bm
-        errs += ["%s: %s" % (name, e) for e in entry_errors(bm, want)]
+        # 2차 형식 batch-map(scheduled_method·quartz_job Boot)에는 최상위 generation 키가 없다 — 판정은 --list 행에 있다 (Task 19 실측:
+        # forms-mixed CleanupJob#purge batch-map generation=None, --list 행 generation=supported). Boot 골든(REQ-594)이 그 키를 막으므로 batch-map 에 넣지 않고,
+        # 키가 없을 때만 --list 행의 generation·generation_reasons 로 본다(있으면 batch-map 값 그대로 — 느슨해지지 않음).
+        judged = bm if "generation" in bm else {**bm, "generation": row.get("generation"), "generation_reasons": row.get("generation_reasons")}
+        errs += ["%s: %s" % (name, e) for e in entry_errors(judged, want)]
         stems.setdefault(bm.get("file_stem"), []).append(name)
     errs += ["file_stem %s shared by %s" % (k, v) for k, v in stems.items() if len(v) > 1 or not k]
     return errs, maps
@@ -1375,6 +1379,8 @@ def case_f11(_ws=None):
         if _test_methods(java) != ids or ids != F6A_METHODS[java.stem]:
             errs.append("%s methods=%s plan=%s" % (java.stem, sorted(_test_methods(java)), sorted(ids)))
     log(["REQ-571a", "REQ-552a", "REQ-552b", "REQ-550b"], "E2E-F11", "frozen examples pass check-test-code + match plan", verdict(errs))
+    for key, example in (("f2", EX_F2), ("f6a", EX_F6A)):           # 4a 예제도 현재 템플릿 사본이어야 한다 (Task 19: 4b 런처 변경 뒤 재복사)
+        log(["REQ-571a"], "E2E-F11", "examples/forms/%s support classes = current templates (package line only differs)" % key, verdict(support_drift(example)))
     neg = []
     for profile, bm, java, tag in (("scheduled", bm6 / "heartbeat-runner-run.json", REPO / "tests/validate-fixtures/resident-invalid/BadResidentScheduledBlackBoxTest.java", "[R-F1]"),
                                    ("batch", REPO / "tests/validate-fixtures/forms-batch-invalid/batch-map.json", REPO / "tests/validate-fixtures/forms-batch-invalid/BadOverlayBatchBlackBoxTest.java", "[R-F2]")):
@@ -1389,6 +1395,14 @@ F11_4B = {   # 고정 예제 → (fixture, 기대 표 키) — 4b spec §14.3 E2
     "f3": (EX_F3, SQP, "spring-quartz-plain"), "f5": (EX_F5, JQ, "java-quartz"), "f7": (EX_F7, SBX, "springboot-executor"),
     "f8": (EX_F8, JX, "java-executor"), "f10": (EX_F10, MIX, "forms-mixed"),
 }
+
+
+# 고정 예제 계획 대조용 기동 프로브 결과 (run-scheduled-job --probe-startup 성공 기록의 형식). forms-mixed CleanupJob#purge(F6c 하드코딩 cron)는
+# 프로브 전에는 injection.supported = "unknown" 이라 plan-tests 가 케이스 0건을 낸다(2차 규칙 그대로) — Task 19 실측: 프로브 뒤 injection_ok=true,
+# PropertiesLauncher, loader_path 아래 값. 고정 예제 메서드(happyPath_purge_invoke·noTarget_purge)는 프로브 뒤 계획과 대조한다.
+F11_STARTUP_PROBE = {"f10": {"injection_ok": True, "startup_seconds": 1.0, "recommended_allowance_seconds": 10,
+                             "loader_path": "/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+                             "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher", "grant_ok": True, "shedlock_lock_held_ok": None}}
 
 
 SUPPORT_TEMPLATE_DIRS = (SKILLS / "generate-batch-tests" / "templates", SKILLS / "generate-scheduled-tests" / "templates")
@@ -1422,6 +1436,10 @@ def case_f11_4b():
         log(["REQ-571a"], "E2E-F11", "examples/forms/%s support classes = current templates (package line only differs)" % key, verdict(support_drift(example)))
         tmp = Path(mk_tmp("bbtg-e2e-f11-")) / fixture.name
         shutil.copytree(fixture, tmp, ignore=shutil.ignore_patterns("target", ".bbtg"))
+        if key in F11_STARTUP_PROBE:                        # Boot 주입 경로(F6c) 계획은 기동 프로브 결과가 있어야 나온다 — E2E-F10 이 실제 프로브로 같은 값을 얻는다
+            env_dir = tmp / ".bbtg" / "artifacts" / "test-env"
+            env_dir.mkdir(parents=True, exist_ok=True)
+            (env_dir / "scheduled-startup.json").write_text(json.dumps(F11_STARTUP_PROBE[key]), encoding="utf-8")
         _rc, d, _o = ib(tmp, "--list", "--no-save")
         rows = {e["name"]: e for e in d.get("entry_points", [])}
         by_class = {}                                       # 테스트 클래스 → batch-map 경로 (pascal_name 그대로, 재조합 금지)
