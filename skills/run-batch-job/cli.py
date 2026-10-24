@@ -22,7 +22,7 @@ from common_lib.entry_point import EntryPoint  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, artifact_sha256  # noqa: E402
 from common_lib.shared_sut import compose_config, literal, parse_db_url, service_env  # noqa: E402
 from common_lib.run_resources import (  # noqa: E402 — 4c 1회 실행형 테스트 스키마 (run-scheduled-job 과 같은 함수)
-    ENV_DB_ADMIN_PASSWORD, db_admin_sys_props, drop_registered_schemas, leaked_schemas, mysql_command, schema_prefix, schema_sys_props, _SCHEMA_NAME_RX)
+    ENV_DB_ADMIN_PASSWORD, secret_env, stale_support_classes, db_admin_sys_props, drop_registered_schemas, leaked_schemas, mysql_command, schema_prefix, schema_sys_props, _SCHEMA_NAME_RX)
 
 LAUNCH_TAIL_LINES = 200                       # spec §4.2: 실행 기록 stdout_tail 은 200줄
 
@@ -501,12 +501,12 @@ def main():
     scan = load_test_assets_scan(project_dir)
     invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
     invocation["errors"] = list(invocation["errors"]) + unsupported_test_errors(          # 4c: unsupported 1회 실행형 F9 테스트도 막는다 (Task 3 이월)
-        project_dir, a.test_classes, pred=lambda m: m.get("kind") == "batch_job" or one_shot(m))
+        project_dir, a.test_classes, pred=lambda m: m.get("kind") == "batch_job" or one_shot(m)) + stale_support_classes(project_dir)   # T12-d
     if invocation["errors"]:
         for e in invocation["errors"]:
             print("❌ %s" % e)
         sys.exit(EXIT_PRECHECK)
-    props = build_sys_props("", a.db_url, a.db_user, a.db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
+    props = build_sys_props("", a.db_url, a.db_user, a.db_password, a.wiremock_url, {}, password_env=True) + parallelism_props(a.batch_parallelism) \
         + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % (project_dir / ".bbtg/artifacts/batch-runs" / run_id), "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + tag_props(a.include_tags, build)
@@ -521,7 +521,7 @@ def main():
             print("❌ %s" % redact_text(e))
         sys.exit(EXIT_PRECHECK)
     props += fprops + [p for p in ocfg["props"] if p not in fprops]
-    fenv = {**fenv, **ocfg["env"]}
+    fenv = {**fenv, **ocfg["env"], **secret_env(a.db_password)}   # 앱 DB 비밀번호는 -D 대신 env BBTG_DB_PASSWORD 로만 (T12-e)
     oschema = ocfg["schema"]
     if oschema:                                                   # 시그널 경로: 컨테이너·overlay 정리 뒤 레지스트리 스키마 DROP (run-scheduled-job 과 같은 순서)
         _drop = lambda: drop_registered_schemas(mysql_command(base, a.db_admin_user, admin_password, oschema["dialect"]), oschema["registry"], project_dir)

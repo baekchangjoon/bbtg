@@ -42,6 +42,9 @@ def main():
     if os.environ.get("FAKE_TESTS_ARGV"):
         with open(os.environ["FAKE_TESTS_ARGV"], "w", encoding="utf-8") as fh:
             json.dump(sys.argv[1:], fh)
+    if os.environ.get("FAKE_TESTS_ENV"):          # 4c T12-c·e: 비밀이 env 로만 왔는지 (BBTG_* 만 기록)
+        with open(os.environ["FAKE_TESTS_ENV"], "w", encoding="utf-8") as fh:
+            json.dump({k: v for k, v in os.environ.items() if k.startswith("BBTG_")}, fh)
     mode = os.environ.get("FAKE_TESTS_MODE", "pass")
     run = prop("test.run.id", "local")
     if mode == "zero":

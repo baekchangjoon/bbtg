@@ -35,7 +35,7 @@ from common_lib.run_resources import (  # noqa: E402,F401 — 3a Task 9 에서 �
     schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command, leaked_schemas,
     drop_registered_schemas, schema_precheck, build_override, detect_java_release, find_javac, merge_run_exec,
     javac_major, OverrideBuildError, OVERRIDE_SOURCES, OVERRIDE_TEMPLATES, MIN_RELEASE, _SCHEMA_NAME_RX, _CONNECT_ERR_RX, _mysql,
-    filter_run_names, rabbitmqctl, db_admin_sys_props, schema_sys_props, ENV_DB_ADMIN_PASSWORD)
+    filter_run_names, rabbitmqctl, db_admin_sys_props, schema_sys_props, ENV_DB_ADMIN_PASSWORD, secret_env, stale_support_classes)
 from common_lib import config_sources, forms, shared_sut  # noqa: E402
 from common_lib.coverage_tools import secret_literals, register_secrets, jar_content_digest  # noqa: E402
 from common_lib.runtime_adapters.base import RUNTIME_JSON  # noqa: E402
@@ -638,6 +638,7 @@ def main():
         jacoco_opts = "-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/batch-${TID}.exec,append=false,includes=%s.*" % a.base_package
     scan = load_test_assets_scan(project_dir)
     invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
+    invocation["errors"] = list(invocation["errors"]) + stale_support_classes(project_dir)   # 4c T12-d: env 비밀 폴백 없는 옛 지원 클래스
     if invocation["errors"]:
         for e in invocation["errors"]: print("❌ %s" % e)
         sys.exit(EXIT_PRECHECK)
@@ -649,7 +650,7 @@ def main():
         ("jdbc:%s://db:3306/%s?%s" % (dialect, schema_base, "timezone=UTC" if dialect == "mariadb" else "connectionTimeZone=UTC") if schema_base else "")
     allowance = recommended_allowance(float(startup.get("startup_seconds") or 0), allowance_parallelism(a.batch_parallelism))
     launcher_class = ((test_env.get("scheduled") or {}).get("launcher_class")) or startup.get("launcher_class") or ""
-    props = build_sys_props("", a.db_url, db_user, db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
+    props = build_sys_props("", a.db_url, db_user, db_password, a.wiremock_url, {}, password_env=True) + parallelism_props(a.batch_parallelism) \
         + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % run_dir_path, "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + build_scheduled_sys_props(a.db_url, a.db_admin_user, admin_password, launcher_class, allowance, a.max_await_seconds,
@@ -698,7 +699,7 @@ def main():
             _fail(stale)
     run_step(base + ["build"] + services_to_build, project_dir, "%s 이미지 빌드" % "/".join(services_to_build))   # compose 모델에 있는 서비스만 (spec §10)
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
-    fenv = {**fenv, **({ENV_DB_ADMIN_PASSWORD: admin_password} if admin_password else {})}   # TestSchema.adminConnection env 폴백 (T12-c)
+    fenv = {**fenv, **secret_env(db_password, admin_password)}   # 관리자(T12-c)·앱 DB(T12-e) 비밀번호는 env 로만 — TestSchema·Db 계열 env 폴백
     rc, out, err, timed_out, leaked_on_timeout = run_test_process(cmd, project_dir, a.test_timeout, run_id, graceful=True, env=fenv or None)  # 비밀은 env 로 (E-20)
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:

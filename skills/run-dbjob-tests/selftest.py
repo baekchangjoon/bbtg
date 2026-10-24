@@ -576,6 +576,13 @@ check("batch-map 의 등록되지 않은 어댑터 id → exit 3", (_r.rc, "nope
 
 # ================================================================ 공유 SUT 수명주기 (REQ-346)
 _g = _run_scenario("green"); _gl = _g.argv_log
+_pe12 = _proj()
+_re12 = _cli(_pe12, _args(), FAKE_TESTS_ARGV=str(_pe12 / "argv.json"), FAKE_TESTS_ENV=str(_pe12 / "tenv.json"))
+_targv12 = json.loads((_pe12 / "argv.json").read_text(encoding="utf-8")) if (_pe12 / "argv.json").exists() else ["<no argv>"]
+_tenv12 = json.loads((_pe12 / "tenv.json").read_text(encoding="utf-8")) if (_pe12 / "tenv.json").exists() else {}
+check("REQ-523a(T12-c·e): 테스트 JVM argv 에 관리자·앱 DB 비밀번호 없음, env 로만 전달 (BBTG_DB_ADMIN_PASSWORD·BBTG_DB_PASSWORD)",
+      (_re12.rc, [a for a in _targv12 if "hunter2" in a or "dbjob_pass" in a or a.startswith(("-Dtest.db.admin.password", "-Dtest.db.password"))],
+       _tenv12.get("BBTG_DB_ADMIN_PASSWORD"), _tenv12.get("BBTG_DB_PASSWORD")), (0, [], "hunter2", "dbjob_pass"))
 check("REQ-346a: + 가 CREATE 보다 먼저", _registry_before_create(_run_scenario("green")), True)
 check("REQ-346b: 공유 SUT 명령", _shared_cmd(_run_scenario("green"))[:6], ["run", "-d", "--name", "bbtg-ab12-dbjob", "--label", "bbtg.run=ab12"])
 _sc = _shared_cmd(_g)

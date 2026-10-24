@@ -597,6 +597,16 @@ else:
         check("REQ-047: 메타 스키마 부재 → 메타 미기록", "EMPTY:메타 미기록" in r.stdout, True)
         # 4c Task 12: launchPlainMain + 실제 TestSchema(H2) — run record schema·schema_tables(DROP 전), exit 2, overlay 내용 parity·삭제, 관리자 비밀번호 env 폴백
         subprocess.run([JAVAC, "-cp", str(_cls), "-d", str(_cls), str(SUPPORT / "OneShotProbe.java"), str(SUPPORT / "ExitMain.java")], check=True)
+        # 4c T12-c·e (재리뷰 1 #1): 비밀번호 있는 H2 를 먼저 만든 뒤 env 만으로 접속 — env 없으면 인증 실패 (TestSchema·Db·BatchMeta 폴백)
+        (_cls / "Db.java").write_text((TEMPLATES / "Db.java").read_text(encoding="utf-8").replace("package ${PACKAGE};", ""), encoding="utf-8")
+        subprocess.run([JAVAC, "-cp", str(_cls), "-d", str(_cls), str(_cls / "Db.java"), str(SUPPORT / "SecretEnvProbe.java")], check=True)
+        _sep_env = {k: v for k, v in os.environ.items() if k not in ("BBTG_DB_ADMIN_PASSWORD", "BBTG_DB_PASSWORD")}
+        _sep_ok = subprocess.run([JAVA, "-cp", "%s:%s" % (_cls, h2), "SecretEnvProbe"], capture_output=True, text=True, timeout=120,
+                                 env=dict(_sep_env, BBTG_DB_ADMIN_PASSWORD="pw9Xsecret", BBTG_DB_PASSWORD="pw9Xsecret")).stdout.split()
+        _sep_no = subprocess.run([JAVA, "-cp", "%s:%s" % (_cls, h2), "SecretEnvProbe", "nodb"], capture_output=True, text=True, timeout=120,
+                                 env=_sep_env).stdout.split()
+        check("REQ-523a(T12-c·e): TestSchema.adminConnection·Db.connect·BatchMeta.connect — env 비밀번호만으로 접속, env 없으면 인증 실패",
+              ([x for x in _sep_ok if "=" in x], [x for x in _sep_no if "=" in x]), (["ADMIN=OK", "DB=OK", "META=OK"], ["ADMIN=FAIL", "META=FAIL"]))
         (_osd / "ddl.sql").write_text("CREATE TABLE export_result (id INT);\nCREATE TABLE export_input (id INT);\n", encoding="utf-8")
         _otid = "TR1AAAA0042"
         _oexit = json.dumps([JAVA, "-Dexit=2", "-Dov=%s" % (_osd / "ov" / _otid / "app.properties"), "-cp", str(_cls), "ExitMain"])
@@ -1980,6 +1990,41 @@ try:
 except pf.ProbeAbort as _exc:
     _bt = "abort" if "식별자" in str(_exc) else str(_exc)
 check("REQ-534d: probe one_shot rejects non-identifier effects table names before SQL (ProbeAbort)", _bt, "abort")
+
+# ─── 4c T12-d·T12-e (재리뷰 1): 옛 지원 클래스 사전 검사 + 앱 DB 비밀번호 env 전달 ───
+import shlex as _shlex
+from common_lib import run_resources as _rr
+_OLD_TS = (COMMON_TEMPLATES / "TestSchema.java").read_text(encoding="utf-8").replace('System.getenv("BBTG_DB_ADMIN_PASSWORD")', "null") \
+    .replace('System.getenv("BBTG_DB_PASSWORD")', "null")
+_sp12 = Path(tempfile.mkdtemp())
+(_sp12 / "src/test/java/p").mkdir(parents=True)
+(_sp12 / "src/test/java/p/TestSchema.java").write_text(_OLD_TS, encoding="utf-8")
+(_sp12 / "src/test/java/p/Db.java").write_text('class Db { String p = System.getProperty("test.db.password"); }', encoding="utf-8")
+(_sp12 / "src/test/java/p/BatchMeta.java").write_text((TEMPLATES / "BatchMeta.java").read_text(encoding="utf-8"), encoding="utf-8")
+(_sp12 / "src/test/java/q").mkdir(parents=True)
+(_sp12 / "src/test/java/q/Db.java").write_text("class Db { /* 프로젝트 고유 — DB 프로퍼티를 읽지 않음 */ }", encoding="utf-8")
+_st12 = _rr.stale_support_classes(_sp12)
+check("REQ-523a(T12-d): stale_support_classes — env 폴백 없는 TestSchema·Db 사본만 (현재 템플릿·프로퍼티를 읽지 않는 고유 클래스는 통과)",
+      ([x.split(" (")[0] for x in _st12], [x.split(": no ")[-1].rstrip(")") for x in _st12]),
+      (["Db.java predates 4c env-only secrets — regenerate tests or re-copy support classes",
+        "TestSchema.java predates 4c env-only secrets — regenerate tests or re-copy support classes"], ["BBTG_DB_PASSWORD", "BBTG_DB_ADMIN_PASSWORD, BBTG_DB_PASSWORD"]))
+_sp13 = _mk_proj()
+(_sp13 / "src/test/java/p").mkdir(parents=True)
+(_sp13 / "src/test/java/p/TestSchema.java").write_text(_OLD_TS, encoding="utf-8")
+_r, _l = _main(_sp13, "--test-cmd", _OKCMD, "--skip-package")
+check("REQ-523a(T12-d): main() — 옛 TestSchema 사본이 있으면 인프라 기동 전 exit 3 + 재생성 안내",
+      (_r.returncode, "TestSchema.java predates 4c env-only secrets — regenerate tests or re-copy support classes" in _r.stdout, " up " in _l), (3, True, False))
+_ap = _mk_proj()
+_ajson = _ap / "seen.json"
+_acmd = "%s -c %s" % (_shlex.quote(sys.executable), _shlex.quote(
+    "import json,os,sys; json.dump({'argv': sys.argv[1:], 'pw': os.environ.get('BBTG_DB_PASSWORD')}, open(%r, 'w')); "
+    "print('Tests run: 1, Failures: 0, Errors: 0, Skipped: 0')" % str(_ajson)))
+_r, _l = _main(_ap, "--test-cmd", _acmd, "--skip-package", "--db-url", "jdbc:mysql://localhost:13307/plaindb", "--db-user", "plain_user",
+               "--db-password", "appPW77x")
+_aseen = json.loads(_ajson.read_text(encoding="utf-8")) if _ajson.exists() else {"argv": ["<not run>"], "pw": None}
+check("REQ-523a(T12-e): 앱 DB 비밀번호(--db-password)는 테스트 JVM argv(-Dtest.db.password)에 없고 env BBTG_DB_PASSWORD 로만",
+      ([a for a in _aseen["argv"] if "appPW77x" in a or a.startswith("-Dtest.db.password")], _aseen["pw"], "-Dtest.db.user=plain_user" in _aseen["argv"]),
+      ([], "appPW77x", True))
 
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:

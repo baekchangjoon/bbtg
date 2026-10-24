@@ -29,7 +29,7 @@ final class BatchMeta {
     private BatchMeta() {}
 
     static Connection connect() throws SQLException {
-        return DriverManager.getConnection(System.getProperty("test.db.url"), System.getProperty("test.db.user"), System.getProperty("test.db.password"));
+        return DriverManager.getConnection(System.getProperty("test.db.url"), System.getProperty("test.db.user"), System.getProperty("test.db.password", System.getenv("BBTG_DB_PASSWORD")));
     }
 
     /** 0건이면 최대 10초 polling 후 "메타 미기록" 실패, 2건 이상이면 즉시 "식별 중복" 실패. */

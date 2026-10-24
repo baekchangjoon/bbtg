@@ -39,7 +39,7 @@ final class ListenerEnv {
     static SchemaDb sharedDb() {
         String url = System.getProperty("test.listener.shared.db-url", "");
         if (url.isEmpty()) throw new AssertionError("공유 SUT 미기동 — run-listener-tests 로 실행 (sys prop test.listener.shared.db-url 없음)");
-        return new SchemaDb(url, System.getProperty("test.db.user"), System.getProperty("test.db.password"));
+        return new SchemaDb(url, System.getProperty("test.db.user"), System.getProperty("test.db.password", System.getenv("BBTG_DB_PASSWORD")));
     }
 
     /** DB 종단 상태 폴링(200ms): `countSql` 결과가 expected 와 같아질 때까지. terminal_topic·poll_only 진입점의 종단 관측용. */

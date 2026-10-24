@@ -374,9 +374,14 @@ check("REQ-230a: --help 에 2차 공통 인자 + 3a 추가 인자 전부", (_h.r
 # ================================================================ 정상 경로: 순서·sys props·소유권 (REQ-230c, 231a, 233e)
 _p = _proj()
 _argv = _p / "argv.json"
-_r = _cli(_p, _args(), FAKE_TESTS_ARGV=_argv)
+_r = _cli(_p, _args(), FAKE_TESTS_ARGV=_argv, FAKE_TESTS_ENV=_p / "tenv.json")
 _l = _log(_p)
 check("REQ-231a: 정상 경로 exit 0 + 누수 0", (_r.returncode, "누수 0" in _r.stdout), (0, True))
+_targv12 = json.loads(_argv.read_text(encoding="utf-8")) if _argv.exists() else ["<no argv>"]
+_tenv12 = json.loads((_p / "tenv.json").read_text(encoding="utf-8")) if (_p / "tenv.json").exists() else {}
+check("REQ-523a(T12-c·e): 테스트 JVM argv 에 관리자·앱 DB 비밀번호 없음(-Dtest.db.admin.password·-Dtest.db.password 없음), env 로만 전달",
+      ([a for a in _targv12 if "hunter2" in a or "order_pass" in a or a.startswith(("-Dtest.db.admin.password", "-Dtest.db.password"))],
+       _tenv12.get("BBTG_DB_ADMIN_PASSWORD"), _tenv12.get("BBTG_DB_PASSWORD")), ([], "hunter2", "order_pass"))
 _order = [_idx(_l, "CREATE DATABASE `orderdb_TR1shr`"), _idx(_l, "run -d --name bbtg-R1-listener --label bbtg.run=R1"),
           _idx(_l, "kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group order-svc"), _idx(_l, "TESTS-START"),
           _idx(_l, "stop -t 10 bbtg-R1-listener"), _idx(_l, "rm -f bbtg-R1-listener"),

@@ -27,7 +27,7 @@ final class Db {
         long deadline = System.currentTimeMillis() + CONNECT_TIMEOUT_MS;
         while (true) {
             try {
-                return DriverManager.getConnection(System.getProperty("test.db.url"), System.getProperty("test.db.user"), System.getProperty("test.db.password"));
+                return DriverManager.getConnection(System.getProperty("test.db.url"), System.getProperty("test.db.user"), System.getProperty("test.db.password", System.getenv("BBTG_DB_PASSWORD")));
             } catch (SQLException e) {
                 if (System.currentTimeMillis() > deadline) {
                     throw e;

@@ -193,9 +193,15 @@ pre-step 인자는 함께 줄 수 있고 `--build-agent` → `--build-override` 
 | `test.scheduled.forms` | 4b 비 Boot 앱만: `required`. 이 표식이 있으면 테스트 JVM 에 env `BBTG_SCHED_SECRET_VALUES`(비밀 리터럴 JSON 배열, 없으면 `[]`)가 반드시 있어야 하며, 없으면 `ScheduledLauncher` 가 실패합니다(env 미상속 감지). 비밀 값은 argv 가 아니라 이 env 로만 넘깁니다 |
 
 브로커 프로퍼티 4종은 `--extra-sys-prop` 로 같은 키를 주면 그 값만 씁니다. 비 Boot 앱에서 `--db-user` 를 생략하면 `runtime.json`
-`container_db.user` 를 앱 사용자로 씁니다. 비 Boot 앱 사용자 비밀번호는 `--db-password` 를 주면 2차와 같이 `-Dtest.db.password` 이고, 주지 않으면
-`runtime.json` `container_db.password` 를 **env `BBTG_SCHED_DB_PASSWORD` 로만** 넘깁니다(argv 에 싣지 않음). `TestSchema.db()` 는 `-Dtest.db.password` 가 없을 때 이 env 를 읽습니다.
+`container_db.user` 를 앱 사용자로 씁니다. 앱 사용자 비밀번호는 `--db-password`(또는 compose `SPRING_DATASOURCE_PASSWORD`)를 **env `BBTG_DB_PASSWORD` 로만** 넘기고(4c, argv 에 싣지 않음), 비 Boot 앱에서
+둘 다 없으면 `runtime.json` `container_db.password` 를 **env `BBTG_SCHED_DB_PASSWORD` 로만** 넘깁니다. `TestSchema.db()` 는 `-Dtest.db.password` → `BBTG_DB_PASSWORD` → `BBTG_SCHED_DB_PASSWORD` 순으로 읽습니다.
 비 Boot db-per-test 인데 두 곳 모두 비밀번호가 없으면 종료 코드 3 입니다.
+
+## 비밀번호 전달과 마이그레이션 (4c)
+
+- 관리자·앱 DB 비밀번호는 테스트 명령(mvn/gradle)과 docker argv 에 싣지 않습니다. 테스트 JVM 에는 env `BBTG_DB_ADMIN_PASSWORD`(관리자, `TestSchema`)·`BBTG_DB_PASSWORD`(앱 사용자, `Db`·`BatchMeta`·`TestSchema.db()`·`ListenerEnv`·`DbJobEnv`)로만 넘기고, `-Dtest.db.admin.password`·`-Dtest.db.password` 는 보내지 않습니다. 컨테이너 안 mysql 호출은 `docker compose exec -e MYSQL_PWD db mysql …` 형태로, 값은 실행기 프로세스 env 로만 넘깁니다.
+- 4c 이전에 복사한 지원 클래스(`TestSchema`·`Db`·`BatchMeta`·`ListenerEnv`·`DbJobEnv`)에는 이 env 폴백이 없습니다. 실행기는 `src/test/java` 아래의 이런 사본을 찾으면 인프라를 띄우기 전에 종료 코드 3 으로 멈추고 `<파일> predates 4c env-only secrets — regenerate tests or re-copy support classes` 를 출력합니다. 생성 스킬을 다시 실행하거나 템플릿(`skills/common_lib/java_templates/`, `skills/generate-*-tests/templates/`)을 다시 복사하세요(첫 줄 `package` 만 바꿉니다).
+- 그대로 두는 것: 사용자가 직접 주는 CLI 인자 `--db-password`·`--db-admin-password` 는 이 실행기 프로세스의 argv 에 남습니다(생략하면 compose `MYSQL_ROOT_PASSWORD`·`SPRING_DATASOURCE_PASSWORD` 를 읽어 argv 없이 동작합니다). prepare-test-env 가 만든 compose 의 db healthcheck(`mysqladmin … -p…`)는 컨테이너 안 명령이라 호스트 argv 에는 없지만 `docker inspect` 로 보입니다(일회용 테스트 자격 증명). HTTP 파이프라인(`run-tests`·server-coverage 의 `run_tests`)은 생성 HTTP 테스트가 `-Dtest.db.password` 를 직접 읽으므로 이번에 바꾸지 않았습니다.
 
 ## 누수 검사
 

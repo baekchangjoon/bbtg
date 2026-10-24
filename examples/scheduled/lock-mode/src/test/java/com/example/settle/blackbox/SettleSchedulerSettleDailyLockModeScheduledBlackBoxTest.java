@@ -62,7 +62,7 @@ class SettleSchedulerSettleDailyLockModeScheduledBlackBoxTest {
                             "--spring.quartz.auto-startup=false"),
                     Duration.ofSeconds(10))) {
                 // awaitDb 는 SchemaDb 를 받는다 — lock 모드는 기본 스키마(test.db.url) 위의 SchemaDb 를 쓴다. tid 는 영숫자라 SQL 에 그대로 넣는다
-                SchemaDb base = new SchemaDb(System.getProperty("test.db.url"), System.getProperty("test.db.user"), System.getProperty("test.db.password"));
+                SchemaDb base = new SchemaDb(System.getProperty("test.db.url"), System.getProperty("test.db.user"), System.getProperty("test.db.password", System.getenv("BBTG_DB_PASSWORD")));
                 app.awaitDb(base, "SELECT COUNT(*) FROM SETTLEMENT WHERE status = 'DONE' AND order_id LIKE '" + tid + "-%'", 3, Duration.ofSeconds(60));
                 assertEquals(1, Db.count("SELECT COUNT(DISTINCT processed_at) FROM SETTLEMENT WHERE order_id LIKE ?", tid + "-%"));
                 assertEquals(0, Db.count("SELECT COUNT(*) FROM ORDERS WHERE order_id LIKE ? AND status = 'PENDING'", tid + "-%"));

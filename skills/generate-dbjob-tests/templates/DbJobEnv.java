@@ -994,7 +994,7 @@ final class DbJobEnv {
     static SchemaDb sharedDb() {
         String url = System.getProperty("test.dbjob.shared.db-url");
         if (url == null || url.isBlank()) throw new AssertionError("test.dbjob.shared.db-url 없음 — run-dbjob-tests 로 실행(공유 SUT 모드)");
-        return new SchemaDb(url, System.getProperty("test.db.user"), System.getProperty("test.db.password"));
+        return new SchemaDb(url, System.getProperty("test.db.user"), System.getProperty("test.db.password", System.getenv("BBTG_DB_PASSWORD")));
     }
 
     static Handle insertOneTime(SchemaDb db, String stem, String instance, byte[] data) throws Exception {

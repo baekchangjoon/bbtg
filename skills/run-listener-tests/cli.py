@@ -30,7 +30,7 @@ from common_lib.startup_probe import recommended_allowance, manifest_is_boot_loa
 from common_lib.run_resources import (  # noqa: E402
     schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command, drop_registered_schemas, schema_precheck,
     build_override, detect_java_release, find_javac, javac_major, merge_run_exec, OverrideBuildError, MIN_RELEASE, _SCHEMA_NAME_RX, _mysql,
-    read_resources, filter_run_names, broker_cleanup_plan, parse_group_describe, group_ready, lagging_partitions, kafka_cli, rabbitmqctl)
+    stale_support_classes, read_resources, filter_run_names, broker_cleanup_plan, parse_group_describe, group_ready, lagging_partitions, kafka_cli, rabbitmqctl)
 from common_lib.shared_sut import (  # noqa: E402  — 3a selftest 가 rlt.<이름> 으로 접근하는 지점 유지 (3b spec §6.10)
     EXIT_INTERRUPTED, LOG_TAIL, READY_GATE_MSG, DIAG_PREFIX, option_key, merge_sut_args, rewrite_db, parse_db_url, compose_config,
     service_env, literal, published_ports, host_port, port_open, load_json_artifact, SharedState, container_state, logs_tail,
@@ -695,7 +695,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
         errs.append("--extra-sys-prop 는 KEY=VALUE 형식이어야 합니다: %r" % a.extra_sys_prop)
     scan = load_test_assets_scan(project_dir)
     invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
-    errs += invocation["errors"]
+    errs += invocation["errors"] + stale_support_classes(project_dir)   # 4c T12-d: env 비밀 폴백이 없는 옛 지원 클래스 사본은 실행 전에 막는다
     if errs:
         for e in dict.fromkeys(errs):
             print("❌ %s" % redact_text(e))
@@ -739,7 +739,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
         print("⚠️  Rabbit 완료 장벽 실시간 소스(rabbitmqctl) 미사용: %s — management 통계 경로(수 초 지연)로 판정합니다" % ctl_why)
     # 1차 Db(test.db.url)도 공유 SUT 가 쓰는 스키마를 보게 한다: run 스키마가 있으면 그 호스트 URL, 없으면(PostgreSQL 등) 기본 DB (I1)
     test_db_url = rewrite_db(a.db_url, shr_schema) if shr_schema else a.db_url
-    props = build_sys_props("", test_db_url, db_user, db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
+    props = build_sys_props("", test_db_url, db_user, db_password, a.wiremock_url, {}, password_env=True) + parallelism_props(a.batch_parallelism) \
         + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % run_dir_path, "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + listener_sys_props(project_dir / a.batch_map_dir, shared_host_url, shared_name if needs_shared else "", st.resources, allowance,
@@ -840,7 +840,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
 
     # ---- 테스트 ----
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
-    rc, out, err, timed_out = run_tests_interruptible(cmd, project_dir, a.test_timeout, st, env=admin_env(admin_password))   # 관리자 비밀번호는 env 로만 (T12-c)
+    rc, out, err, timed_out = run_tests_interruptible(cmd, project_dir, a.test_timeout, st, env=admin_env(admin_password, db_password))   # 관리자 비밀번호는 env 로만 (T12-c)
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
     diag = diagnostic_lines(out[:-6000] if len(out) > 6000 else "")
     if diag:                                                         # tail 밖으로 밀린 지원 클래스 진단 줄 (kafka-clients 설정 덤프 등에 묻힌다)

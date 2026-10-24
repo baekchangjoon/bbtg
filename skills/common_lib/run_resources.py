@@ -141,6 +141,48 @@ def _build_override_in(project_dir: Path, jar: Path, work: Path, release: int, j
 ENV_DB_ADMIN_PASSWORD = "BBTG_DB_ADMIN_PASSWORD"   # TestSchema.adminConnection 폴백 — -Dtest.db.admin.password 가 없을 때 env 로만 받는다 (4c run-batch-job)
 
 
+# 4c Ruling T12-d: 실행기가 비밀번호를 -D 대신 env 로만 넘기므로, env 폴백이 없는 옛 지원 클래스 사본은 접속에 실패한다 — 사전 검사로 막는다.
+# 파일 이름 → (그 파일이 읽는 프로퍼티, 있어야 할 env 폴백 이름). 파일이 프로퍼티를 읽는데 폴백 이름이 없으면 낡은 사본이다.
+SUPPORT_SECRET_FALLBACKS = {
+    "TestSchema.java": (("test.db.admin.password", "BBTG_DB_ADMIN_PASSWORD"), ("test.db.password", "BBTG_DB_PASSWORD")),
+    "Db.java": (("test.db.password", "BBTG_DB_PASSWORD"),),
+    "BatchMeta.java": (("test.db.password", "BBTG_DB_PASSWORD"),),
+    "ListenerEnv.java": (("test.db.password", "BBTG_DB_PASSWORD"),),
+    "DbJobEnv.java": (("test.db.password", "BBTG_DB_PASSWORD"),),
+}
+STALE_SUPPORT_MSG = "%s predates 4c env-only secrets — regenerate tests or re-copy support classes (%s: no %s)"
+
+
+def stale_support_classes(project_dir) -> list:
+    """src/test/java 아래 지원 클래스 사본 중 env 비밀 폴백이 없는 것 → 사전 검사 오류 문구 목록 (Ruling T12-d, 비면 통과)."""
+    root = Path(project_dir) / "src" / "test" / "java"
+    out = []
+    for f in (sorted(root.rglob("*.java")) if root.is_dir() else []):
+        rules = SUPPORT_SECRET_FALLBACKS.get(f.name)
+        if not rules:
+            continue
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        missing = [env for prop, env in rules if prop in text and 'getenv("%s")' % env not in text]   # 주석이 아니라 실제 getenv 호출이 있어야 한다
+        if missing:
+            out.append(STALE_SUPPORT_MSG % (f.name, f.relative_to(Path(project_dir)), ", ".join(missing)))
+    return out
+
+
+def secret_env(db_password="", admin_password="") -> dict:
+    """테스트 JVM env 로만 넘기는 비밀 (4c Ruling T12-c·T12-e): 앱 DB 비밀번호 → BBTG_DB_PASSWORD(Db·BatchMeta·SchemaDb 계열 폴백),
+    관리자 비밀번호 → BBTG_DB_ADMIN_PASSWORD(TestSchema.adminConnection 폴백). 빈 값은 넣지 않는다."""
+    from .coverage_tools import ENV_APP_DB_PASSWORD
+    out = {}
+    if db_password:
+        out[ENV_APP_DB_PASSWORD] = db_password
+    if admin_password:
+        out[ENV_DB_ADMIN_PASSWORD] = admin_password
+    return out
+
+
 def db_admin_sys_props(db_url, admin_user, admin_password=None) -> list:
     """TestSchema 관리자 접속 -Dtest.db.admin.*. admin_password 가 None 이면 비밀번호 -D 를 빼고 호출자가 env ENV_DB_ADMIN_PASSWORD 로 넘긴다."""
     props = ["-Dtest.db.admin.url=%s" % db_url, "-Dtest.db.admin.user=%s" % admin_user]

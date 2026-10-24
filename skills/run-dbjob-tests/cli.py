@@ -28,7 +28,7 @@ from common_lib.coverage_tools import (  # noqa: E402
 from common_lib.startup_probe import (  # noqa: E402
     ProbeError, parse_started_seconds, recommended_allowance, manifest_is_boot_loader, find_app_jar, append_registry, LOADER_PATH)
 from common_lib.run_resources import (  # noqa: E402
-    schema_prefix, mysql_command, schema_precheck, _SCHEMA_NAME_RX, OverrideBuildError, build_override, detect_java_release, find_javac, javac_major,
+    stale_support_classes, schema_prefix, mysql_command, schema_precheck, _SCHEMA_NAME_RX, OverrideBuildError, build_override, detect_java_release, find_javac, javac_major,
     MIN_RELEASE)
 from common_lib.shared_sut import (  # noqa: E402
     READY_GATE_MSG, merge_sut_args, compose_schedule_overrides, rewrite_db, parse_db_url, compose_config, service_env, literal,
@@ -649,7 +649,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
         errs.append("--extra-sys-prop 는 KEY=VALUE 형식이어야 합니다: %r" % a.extra_sys_prop)
     scan = load_test_assets_scan(project_dir)
     invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
-    errs += invocation["errors"]
+    errs += invocation["errors"] + stale_support_classes(project_dir)   # 4c T12-d: env 비밀 폴백이 없는 옛 지원 클래스 사본은 실행 전에 막는다
     if errs:
         for e in dict.fromkeys(errs):
             print("❌ %s" % redact_text(e))
@@ -701,7 +701,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
     ddl_strategy = next(((m.get("isolation") or {}).get("ddl_strategy") for m in selected if (m.get("isolation") or {}).get("ddl_strategy")), "files")
     allowance = int((startup or {}).get("recommended_allowance_seconds") or 0)
     launcher_class = (startup or {}).get("launcher_class") or ""
-    props = build_sys_props("", test_db_url, db_user, db_password, a.wiremock_url, {}) + parallelism_props(a.batch_parallelism) \
+    props = build_sys_props("", test_db_url, db_user, db_password, a.wiremock_url, {}, password_env=True) + parallelism_props(a.batch_parallelism) \
         + build_batch_sys_props(run_id, a.docker_compose, project_name, jacoco_opts, a.no_coverage) \
         + ["-Dtest.batch.run-dir=%s" % run_dir_path, "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + dbjob_sys_props(project_dir / a.batch_map_dir, shared_host_url, shared_name if needs_shared else "", allowance, launcher_class) \
@@ -784,7 +784,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
     # ---- 테스트 ----
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
     # 테스트 stdout 을 실시간으로 흘린다(비밀값 마스킹) — 긴 실행의 진행과 진단 마커(BBTG_E2E_MARK 등)를 종료 전에 볼 수 있다(REQ-351c)
-    rc, out, err, timed_out = run_tests_interruptible(cmd, project_dir, a.test_timeout, st, env=admin_env(admin_password),   # 관리자 비밀번호는 env 로만 (T12-c)
+    rc, out, err, timed_out = run_tests_interruptible(cmd, project_dir, a.test_timeout, st, env=admin_env(admin_password, db_password),   # 관리자 비밀번호는 env 로만 (T12-c)
                                                       echo=lambda line: print(redact_text(line), end="" if line.endswith("\n") else "\n", flush=True))
     print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:

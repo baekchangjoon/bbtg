@@ -10,6 +10,7 @@
 #   inspect                     → Status 형식이면 "running 0", 아니면 "false"
 #   ps                          → FAKE_DOCKER_PS, rm → FAKE_DOCKER_RM_EXIT, stop → 0
 echo "$@" >> "${FAKE_DOCKER_LOG:-/dev/null}"
+if [ -n "$FAKE_DOCKER_ENV_LOG" ] && [ -n "$MYSQL_PWD" ]; then echo "MYSQL_PWD=$MYSQL_PWD" >> "$FAKE_DOCKER_ENV_LOG"; fi   # 4c T12-c: 비밀번호가 env 로 왔는지
 case "$1" in
   ps) printf '%s' "$FAKE_DOCKER_PS"; exit 0;;
   rm) exit "${FAKE_DOCKER_RM_EXIT:-0}";;

@@ -527,8 +527,11 @@ def _compose_dir(compose_file: str, project_dir: Path) -> Path:
     return compose_dir
 
 
+ENV_APP_DB_PASSWORD = "BBTG_DB_PASSWORD"   # 앱(테스트 DB) 비밀번호 — 배치 계열 실행기는 -Dtest.db.password 대신 이 env 로만 (4c Ruling T12-e)
+
+
 def build_sys_props(server_url: str, db_url: str, db_user: str, db_password: str,
-                    wiremock_url: str = "", broker_props: dict = None) -> list:
+                    wiremock_url: str = "", broker_props: dict = None, password_env: bool = False) -> list:
     """테스트 JVM에 넘길 -D 시스템 프로퍼티 목록.
 
     D7: 브로커(Kafka/RabbitMQ 등) 접속 정보도 여기서 전달한다. 이벤트 발행 검증 규칙은
@@ -540,7 +543,7 @@ def build_sys_props(server_url: str, db_url: str, db_user: str, db_password: str
         props.append(f"-Dtest.db.url={db_url}")
     if db_user:
         props.append(f"-Dtest.db.user={db_user}")
-    if db_password:
+    if db_password and not password_env:          # password_env: 호출자가 env ENV_APP_DB_PASSWORD 로 넘긴다(T12-e). HTTP 파이프라인(run_tests)은 -D 그대로
         props.append(f"-Dtest.db.password={db_password}")
     if wiremock_url:
         props.append(f"-Dtest.wiremock.url={wiremock_url}")

@@ -249,9 +249,10 @@ def interrupt_once(signum, frame):
     raise KeyboardInterrupt()
 
 
-def admin_env(admin_password) -> dict:
-    """테스트 JVM 에 넘길 관리자 비밀번호 env (TestSchema.adminConnection 폴백, 4c Ruling T12-c). 비었으면 {}."""
-    return {ENV_DB_ADMIN_PASSWORD: admin_password} if admin_password else {}
+def admin_env(admin_password, db_password="") -> dict:
+    """테스트 JVM 에 넘길 비밀 env — 관리자(TestSchema.adminConnection 폴백, T12-c)·앱 DB 비밀번호(Db·SchemaDb 계열 폴백, T12-e). 빈 값은 빼고 {}."""
+    from .run_resources import secret_env
+    return secret_env(db_password, admin_password)
 
 
 def run_cmd(cmd, cwd=None, timeout=300, input_text=None):

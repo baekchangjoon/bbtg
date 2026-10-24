@@ -210,6 +210,14 @@ check("REQ-147g: --db-user 도 compose 사용자도 없음 → exit 3 + --db-use
 _r = _cli(_p, TEST_ARGS[:2] + ["--run-id", "bad-id"] + TEST_ARGS[4:])
 check("REQ-147: --run-id 형식 위반 → exit 3", _r.returncode, 3)
 
+# ---------------------------------------------------------------- 4c T12-d: env 비밀 폴백이 없는 옛 TestSchema 사본 → exit 3
+_p = _proj()
+(_p / "src/test/java/p").mkdir(parents=True, exist_ok=True)
+(_p / "src/test/java/p/TestSchema.java").write_text('class TestSchema { String a = System.getProperty("test.db.admin.password"); }', encoding="utf-8")
+_r = _cli(_p, TEST_ARGS + ["--dry-run"])
+check("REQ-523a(T12-d): 옛 TestSchema(BBTG_DB_ADMIN_PASSWORD 폴백 없음) → exit 3 + 'predates 4c env-only secrets' 안내",
+      (_r.returncode, "TestSchema.java predates 4c env-only secrets — regenerate tests or re-copy support classes" in _r.stdout), (3, True))
+
 # ---------------------------------------------------------------- REQ-147f --dry-run
 _p = _proj()
 _r = _cli(_p, TEST_ARGS + ["--dry-run", "--extra-sys-prop", "test.scheduled.coexisting-crons=x#y=0 0 3 * * *"])
@@ -355,7 +363,7 @@ check("REQ-149: 서비스 scheduled-inject + 라벨", any(" run --rm --name bbtg
 _rows = "2026-10-18 00:00:00.000\t2026-10-18 00:10:00.000\n"
 _p = _proj()
 _r = _cli(_p, ["--run-id", "P1", "--probe-startup", "--probe-shedlock-target", "com.example.S#settleDaily"], FAKE_MYSQL_ROWS=_rows,
-          FAKE_STATE_DIR=_p, FAKE_MYSQL_ROWS_RESET="2026-10-18 00:00:05.000\t2026-10-18 00:00:05.000\n")
+          FAKE_STATE_DIR=_p, FAKE_MYSQL_ROWS_RESET="2026-10-18 00:00:05.000\t2026-10-18 00:00:05.000\n", FAKE_DOCKER_ENV_LOG=_p / "denv.log")
 _pf = _p / ".bbtg/artifacts/test-env/scheduled-startup.json"
 _pj = json.loads(_pf.read_text(encoding="utf-8")) if _pf.exists() else {}
 _FIELDS = ["injection_ok", "startup_seconds", "recommended_allowance_seconds", "loader_path", "launcher_class", "grant_ok", "shedlock_lock_held_ok"]
@@ -370,6 +378,9 @@ check("REQ-126d: ④ 대상 호출 + 선점 행 INSERT", ("--bbtg.invoke.target=
 _plmy = [l for l in _pl.splitlines() if " exec " in " %s " % l and " mysql " in " %s " % l]
 check("REQ-523a(T12-c): 기동 프로브 mysql — root·앱 비밀번호(root_pass·settle_pass)는 docker argv 에 없고 -e MYSQL_PWD 이름만",
       (bool(_plmy), "root_pass" in _pl, "settle_pass" in _pl, all("-e MYSQL_PWD db mysql" in l for l in _plmy)), (True, False, False, True))
+_denv = set((_p / "denv.log").read_text(encoding="utf-8").splitlines()) if (_p / "denv.log").exists() else set()
+check("REQ-523a(T12-c): 기동 프로브 mysql 비밀번호는 subprocess env MYSQL_PWD 로 도착 (root·앱 grant 확인 둘 다)",
+      sorted(_denv), ["MYSQL_PWD=root_pass", "MYSQL_PWD=settle_pass"])
 _p = _proj()
 _r = _cli(_p, ["--run-id", "P1", "--probe-startup", "--probe-shedlock-target", "com.example.S#settleDaily=wrongLock"], FAKE_MYSQL_ROWS=_rows,
           FAKE_STATE_DIR=_p, FAKE_MYSQL_ROWS_RESET="2000-01-01 00:00:00.000\t2026-10-18 00:00:05.000\n")
@@ -629,8 +640,9 @@ _p = _nb_proj()
 _r = _cli(_p, NB_ARGS + ["--db-password", "given_pw_1"], FAKE_TESTS_MODE="pass", FAKE_TESTS_ARGV=_p / "argv.json", FAKE_TESTS_ENV=_p / "env.json")
 _seen_argv = json.loads((_p / "argv.json").read_text(encoding="utf-8")) if (_p / "argv.json").exists() else []
 _seen_env = json.loads((_p / "env.json").read_text(encoding="utf-8")) if (_p / "env.json").exists() else {}
-check("REQ-524b: --db-password 를 명시하면 2차와 같이 -Dtest.db.password, env 폴백 없음",
-      (_r.returncode, "-Dtest.db.password=given_pw_1" in _seen_argv, "BBTG_SCHED_DB_PASSWORD" in _seen_env), (0, True, False))
+check("REQ-524b·523a(T12-c·e): --db-password·관리자 비밀번호는 테스트 JVM argv 에 없고 env(BBTG_DB_PASSWORD·BBTG_DB_ADMIN_PASSWORD)로만, 4b 폴백 env 없음",
+      (_r.returncode, [a for a in _seen_argv if "given_pw_1" in a or "hunter2" in a or a.startswith(("-Dtest.db.password", "-Dtest.db.admin.password"))],
+       _seen_env.get("BBTG_DB_PASSWORD"), _seen_env.get("BBTG_DB_ADMIN_PASSWORD"), "BBTG_SCHED_DB_PASSWORD" in _seen_env), (0, [], "given_pw_1", "hunter2", False))
 _p = _nb_proj(maps=[{"overrides": [o for o in _NB_OVERRIDES if o["role"] != "db_password"]}], password="")
 _r = _cli(_p, NB_ARGS + ["--dry-run"])
 check("REQ-524b: 비 Boot db_per_test 인데 앱 DB 비밀번호 없음(--db-password·container_db.password 둘 다) → exit 3",
