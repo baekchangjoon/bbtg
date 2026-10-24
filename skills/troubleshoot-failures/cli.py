@@ -80,7 +80,7 @@ DIAGNOSTIC_RULES = [
                  "QRTZ_TRIGGERS 가 테스트 스키마에 있는지, 같은 JobKey 를 가진 다른 스케줄러가 없는지 확인하세요."),
     },
     {
-        "pattern": r"BBTG_AGENT error=|agent neutralization failed: ",
+        "pattern": r"BBTG_AGENT error=|agent neutralization failed: |agent suppress not applied: ",
         "category": "BBTG_AGENT_ERROR",
         "bucket": "환경",
         "hint": ("agent 가 fail closed 로 JVM 기동을 실패시켰거나(`BBTG_AGENT error=<사유>`), 실행 중 무력화(suppress·pause)·발화에 실패해 런처가 테스트를\n"
@@ -88,7 +88,33 @@ DIAGNOSTIC_RULES = [
                  "변환 설치 실패(JDK·Quartz 버전), 같은 줄의 사이트 중복, agent jar 경로. 테스트 소스는 agent 설정을 직접 건드리지 않습니다(R-F4)."),
     },
     {
-        "pattern": r"DB override may not be effective|override not effective",
+        "pattern": r"clock shift not effective",
+        "category": "CLOCK_SHIFT_NOT_EFFECTIVE",
+        "bucket": "환경",
+        "hint": ("시계 이동(F9 clock.hardcoded)이 앱에 적용되지 않았습니다(4c). 메시지 뒤 사유를 보세요: `no app-scope time read (scope=<..>)` 는\n"
+                 "앱 범위 클래스가 시각을 읽지 않았다는 뜻이고, `agent shift signal missing` 은 준비 시한 안에 `BBTG_AGENT clock action=shift` 줄이 없다는 뜻입니다.\n"
+                 "1. batch-map agent.clock.scope(clock.scope)가 시각을 읽는 앱 클래스 패키지를 덮는지, inspect-batch 의 탐지 사유 `clock read outside app scope` 가 있는지 확인\n"
+                 "2. 리플렉션·`MethodHandle` 로 조회한 시각 읽기는 치환하지 않습니다 — 그 경로면 이동이 보이지 않습니다\n"
+                 "3. agent jar·cfg 마운트와 `BBTG_AGENT error=` 줄(JDK 버전, 변환 설치 실패)을 확인. 테스트 소스는 clock 설정을 직접 건드리지 않습니다(R-F4)"),
+    },
+    {
+        "pattern": r"clock shift fired outside window",
+        "category": "CLOCK_SHIFT_OUTSIDE_WINDOW",
+        "bucket": "시한 초과",
+        "hint": ("시계 이동 뒤 효과가 기대 창(fireAt 기준) 밖에서 관측됐습니다(4c, `fireAt=<..>, observed=<..>`). 앱의 폴링 간격이 길면 발화가 늦게 보입니다:\n"
+                 "1. 폴링 간격(clock.loop_sleep_ms)이 비교 창보다 충분히 짧은지 확인\n"
+                 "2. `--fire-lead`(readiness.fire_lead_s)를 늘려 발화를 준비 완료 뒤로 밀고, 관측 창(observe.window_s)이 폴링 간격을 덮는지 확인\n"
+                 "3. 호스트 부하로 기동이 느리면 observed 가 fireAt 보다 훨씬 늦을 수 있습니다 — 재실행 전 부하를 확인"),
+    },
+    {
+        "pattern": r"mixed fire placeholder units",
+        "category": "MIXED_FIRE_PLACEHOLDER_UNITS",
+        "bucket": "환경",
+        "hint": ("한 엔트리의 overrides 가 분 단위(`${FIRE_CRON…}`)와 초 단위(`${FIRE_TIME}` 의 초 granularity) 발화 placeholder 를 섞어 썼습니다(4c).\n"
+                 "한 엔트리에는 같은 단위만 쓰세요 — inspect-batch 의 overrides 와 entry clock.granularity 를 확인하고 한 단위로 맞춰 다시 inspect 하세요."),
+    },
+    {
+        "pattern": r"DB override may not be effective|override not effective|one_shot overrides did not take effect",
         "category": "OVERRIDE_NOT_EFFECTIVE",
         "bucket": "환경",
         "hint": ("설정 주입이 SUT 에 먹지 않았을 수 있습니다. F2 는 .bbtg/artifacts/test-env/forms-probe.json 의 verified·log_tail 을,\n"

@@ -1,15 +1,15 @@
 ---
 name: troubleshoot-failures
-description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based 진단 힌트를 생성합니다. 26개 진단 카테고리(로그 정규식 25개 + 소스 구성 검사 1개: AUTH, DB, WireMock, FK, 시퀀스 경쟁, 병렬 미활성 등)를 자동 매칭하고, 동일 에러 반복 시 BLOCKED 처리합니다.
+description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based 진단 힌트를 생성합니다. 29개 진단 카테고리(로그 정규식 28개 + 소스 구성 검사 1개: AUTH, DB, WireMock, FK, 시퀀스 경쟁, 병렬 미활성 등)를 자동 매칭하고, 동일 에러 반복 시 BLOCKED 처리합니다.
 ---
 
 # troubleshoot-failures
 
 테스트 실패 → 에러 분석 → 수정 방향 제시의 자가 치유(Self-Healing) 루프 핵심 스킬입니다.
 
-## 진단 규칙 (26개 카테고리)
+## 진단 규칙 (29개 카테고리)
 
-로그 정규식 규칙 25개(1~3b 15개 + 4a 형태 4개 + 4b 형태 6개)와 소스 구성 검사 1개(`PARALLEL_NOT_ENABLED`)로 구성됩니다. 소스 구성 검사는 로그에 흔적이 남지 않는 무음 실패 유형이라 `--java-file` 로 전달된 테스트 소스와 `junit-platform.properties` 를 직접 읽어 판정합니다.
+로그 정규식 규칙 28개(1~3b 15개 + 4a 형태 4개 + 4b 형태 6개 + 4c 형태 3개)와 소스 구성 검사 1개(`PARALLEL_NOT_ENABLED`)로 구성됩니다. 소스 구성 검사는 로그에 흔적이 남지 않는 무음 실패 유형이라 `--java-file` 로 전달된 테스트 소스와 `junit-platform.properties` 를 직접 읽어 판정합니다.
 
 | 카테고리 | 매칭 패턴 | 진단 방향 |
 |---------|----------|----------|
@@ -31,18 +31,21 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 | PARALLEL_NOT_ENABLED | (소스 구성 검사) `--java-file` 에 `@Execution(CONCURRENT)` 존재 + `src/test/resources/junit-platform.properties` 부재 또는 `junit.jupiter.execution.parallel.enabled=true` 없음 | 병렬 미활성 → `junit-platform.properties`에 `parallel.enabled=true` 추가. properties 위치가 관례와 다르면 `--junit-properties` 로 지정 |
 | RESIDENT_EFFECT_NOT_OBSERVED | `resident effect not observed within` (4a F6a, 분류 `시한 초과`) | 효과 조건을 만족하는 setup 행·테스트 스키마 DDL·주기/관측 창 확인 |
 | SUT_EXITED_BEFORE_EFFECT | `SUT exited before effect` (4a F6a, 분류 `환경`) | 메시지의 마지막 로그 50줄 확인 — DB 접속·필수 프로퍼티·Ready 리스너 예외 |
-| OVERRIDE_NOT_EFFECTIVE | `DB override may not be effective` / `override not effective` (4a F2·F6a, 분류 `환경`) | `forms-probe.json` 의 verified·log_tail, 기본 스키마 행 수 변화, inspect-batch overrides 확인 |
+| OVERRIDE_NOT_EFFECTIVE | `DB override may not be effective` / `override not effective` · `one_shot overrides did not take effect` (4a F2·F6a·4c 1회 실행형, 분류 `환경`) | `forms-probe.json` 의 verified·log_tail, 기본 스키마 행 수 변화, inspect-batch overrides 확인 |
 | F2_LAUNCH_ENVIRONMENT | `JOB_NOT_PROVIDED`·`NO_SUCH_JOB`·`No job configuration with the name` (4a F2 exit 1 또는 2, 분류 `환경`) | Job 이름·XML 경로가 batch-map `launch.runtime_main` 과 같은지 확인 |
 | SUT_STARTUP_FAILED | `SUT startup failed (exit ` (4b 비 Boot 상주, 분류 `환경`) | 마지막 로그 50줄 — 클래스패스·DB 접속·필수 설정·`BBTG_AGENT error=` |
 | SUT_READINESS_TIMEOUT | `SUT readiness timeout after ` (4b, 분류 `시한 초과`) | 첨부된 스레드 덤프, readiness.timeout_s·`.bbtg/forms-readiness.json` 선택자 |
 | SUT_READY_TOO_CLOSE | `SUT ready too close to fire time` (4b, 분류 `환경`) | readiness.fire_lead_s 증가·기동 속도 확인 |
 | AGENT_TARGET_NOT_REGISTERED | `agent target not registered within ` (4b, 분류 `환경`) | site.class/method/line·스케줄러 이름·agent 설정 일치 |
 | QUARTZ_NUDGE_UPDATED | `quartz nudge updated N rows` (4b, 분류 `환경`) | SCHED_NAME·JobKey·QRTZ_TRIGGERS 확인 |
-| BBTG_AGENT_ERROR | `BBTG_AGENT error=` · `agent neutralization failed: ` (4b, 분류 `환경`) | agent 설정 읽기·변환 설치(JDK·Quartz 버전) 실패, 실행 중 무력화(suppress·pause)·발화 실패(`result=error:`), 같은 줄 사이트 중복 사유 확인 |
+| BBTG_AGENT_ERROR | `BBTG_AGENT error=` · `agent neutralization failed: ` · `agent suppress not applied: ` (4b·4c, 분류 `환경`) | agent 설정 읽기·변환 설치(JDK·Quartz 버전) 실패, 실행 중 무력화(suppress·pause)·발화 실패(`result=error:`), 같은 줄 사이트 중복 사유 확인 |
+| CLOCK_SHIFT_NOT_EFFECTIVE | `clock shift not effective` (4c F9 시계 이동, 분류 `환경`) | `clock.scope` 가 시각을 읽는 앱 클래스를 덮는지, 탐지 `clock read outside app scope` 확인. 리플렉션·`MethodHandle` 로 조회한 시각은 치환하지 않음. `BBTG_AGENT clock action=shift` 줄·agent 마운트 확인 |
+| CLOCK_SHIFT_OUTSIDE_WINDOW | `clock shift fired outside window` (4c, 분류 `시한 초과`) | 폴링 간격(clock.loop_sleep_ms)·`--fire-lead`·관측 창 확인 |
+| MIXED_FIRE_PLACEHOLDER_UNITS | `mixed fire placeholder units` (4c, 분류 `환경`) | 한 엔트리 overrides 에 분·초 단위 발화 placeholder 를 섞지 않음 — 한 단위로 맞춰 inspect 재실행 |
 
 ### 4a 형태별 실패 분류 (spec §10.4, REQ-553)
 
-`bucket` 키(`SUT 결함`·`환경`·`시한 초과`)는 형태 규칙 10개(위 표의 4a 4개 `RESIDENT_EFFECT_NOT_OBSERVED`·`SUT_EXITED_BEFORE_EFFECT`·`OVERRIDE_NOT_EFFECTIVE`·`F2_LAUNCH_ENVIRONMENT`, 4b 6개 `SUT_STARTUP_FAILED`·`SUT_READINESS_TIMEOUT`·`SUT_READY_TOO_CLOSE`·`AGENT_TARGET_NOT_REGISTERED`·`QUARTZ_NUDGE_UPDATED`·`BBTG_AGENT_ERROR`)의 결과에만 붙고, 결과 JSON 의 `diagnostic_buckets`(category → bucket)에 모입니다. 나머지 규칙의 결과 모양은 그대로입니다.
+`bucket` 키(`SUT 결함`·`환경`·`시한 초과`)는 형태 규칙 13개(위 표의 4a 4개 `RESIDENT_EFFECT_NOT_OBSERVED`·`SUT_EXITED_BEFORE_EFFECT`·`OVERRIDE_NOT_EFFECTIVE`·`F2_LAUNCH_ENVIRONMENT`, 4b 6개 `SUT_STARTUP_FAILED`·`SUT_READINESS_TIMEOUT`·`SUT_READY_TOO_CLOSE`·`AGENT_TARGET_NOT_REGISTERED`·`QUARTZ_NUDGE_UPDATED`·`BBTG_AGENT_ERROR`, 4c 3개 `CLOCK_SHIFT_NOT_EFFECTIVE`·`CLOCK_SHIFT_OUTSIDE_WINDOW`·`MIXED_FIRE_PLACEHOLDER_UNITS`)의 결과에만 붙고, 결과 JSON 의 `diagnostic_buckets`(category → bucket)에 모입니다. 나머지 규칙의 결과 모양은 그대로입니다.
 
 | 상황 | 분류 |
 |---|---|
@@ -64,6 +67,11 @@ exit 1 의 상관 행 유무는 로그만으로는 알 수 없어 정규식 규�
 | `SUT readiness timeout …` | 시한 초과 — 스레드 덤프 첨부 | `SUT_READINESS_TIMEOUT` |
 | `agent target not registered …` · `quartz nudge updated N rows …` · `SUT ready too close to fire time` | 환경(주입 실효) | `AGENT_TARGET_NOT_REGISTERED` · `QUARTZ_NUDGE_UPDATED` · `SUT_READY_TOO_CLOSE` |
 | `BBTG_AGENT error=` · `agent neutralization failed: <줄>`(런처가 agent 오류 신호 — `BBTG_AGENT quartz … result=error:` 포함 — 를 보고 정지) | 환경 | `BBTG_AGENT_ERROR` |
+| `agent suppress not applied: <site id>`(동거 suppress 사이트가 준비 판정까지 `BBTG_AGENT applied` 줄을 내지 않음) | 환경 | `BBTG_AGENT_ERROR` |
+| `clock shift not effective: no app-scope time read (scope=…)` · `…: agent shift signal missing` | 환경 | `CLOCK_SHIFT_NOT_EFFECTIVE` |
+| `clock shift fired outside window (fireAt=…, observed=…)` | 시한 초과 | `CLOCK_SHIFT_OUTSIDE_WINDOW` |
+| `mixed fire placeholder units …` | 환경 | `MIXED_FIRE_PLACEHOLDER_UNITS` |
+| `override_unverified: one_shot overrides did not take effect`(1회 실행형 프로브) | 환경 | `OVERRIDE_NOT_EFFECTIVE` |
 | `override not effective: first effect at …` | 환경 | `OVERRIDE_NOT_EFFECTIVE` |
 | `override not effective: only <n> of <m> effects within <w>s …`(주기 재정의를 줬는데 창 안 효과가 일부만 — 앱이 주기 키를 덮어씀) | 환경 | `OVERRIDE_NOT_EFFECTIVE` |
 | 로그의 Quartz `JobExecutionException`·Executor/Timer 작업 예외 + 업무 단언 실패 | SUT 결함 | (규칙 없음 — 에이전트가 이 표로 판정) |

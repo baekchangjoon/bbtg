@@ -948,7 +948,10 @@ _BB_QUERY = re.compile(r'\bBatchMeta\s*\.|\bDb\s*\.\s*(?:count|decimal|string|qu
 _BB_ASSERT = re.compile(r'(?<![\w.])(?:Assertions\s*\.\s*|[\w.]*Assertions\s*\.\s*)?(assert\w*)\s*\(')
 _BB_ASSIGN = re.compile(r'\b([A-Za-z_]\w*)\s*=(?!=)\s*([^;]*);')
 _BB_TEST_ANN = {"Test", "ParameterizedTest", "RepeatedTest", "TestFactory"}
-_BB_LAUNCH = re.compile(r'BatchLauncher\.launch\s*\(')
+_BB_LAUNCH = re.compile(r'BatchLauncher\.(launch|launchPlainMain)\s*\(')
+_BB_PLAIN = re.compile(r'BatchLauncher\.launchPlainMain\s*\(')
+# 1회 실행형(launchPlainMain) 전용 BB2 근거: WireMock 요청 수 (HTTP 전용 앱은 업무 테이블이 없다)
+_BB_WM_COUNT = re.compile(r'\bWireMockStubs\s*\.\s*(?:count\w*|requestCount\w*|findAll\w*|verifyCount\w*)\s*\(')
 _BB_DURATION = re.compile(r'Duration\.of(Minutes|Seconds|Millis)\s*\(\s*(\d+)\s*\)')
 _BB_LOG_ASSERT = re.compile(r'\.(stdout|stderr)\(\)\s*\.contains\s*\(\s*"[^"]*(Exception|Error|at\s+\w+\.)[^"]*"')
 _BB_LOCK = re.compile(r'@(?:[\w.]+\.)?ResourceLock\s*\(\s*(?:value\s*=\s*)?"([^"]+)"(?:\s*,\s*mode\s*=\s*(?:[\w.]+\.)?(READ_WRITE|READ))?')   # FQN·단순명 양쪽, @ResourceLocks({…}) 안의 각 항목도 매칭
@@ -970,9 +973,13 @@ def _bb_query_helpers(methods: list) -> set:
     return helpers
 
 
-def _bb_asserts_observation(m, helpers: set) -> bool:
-    """BB2: assert* 호출의 인자에 BatchMeta 결과·Db 조회 결과(또는 그것을 담은 변수/헬퍼 호출)가 하나라도 있으면 True."""
+def _bb_asserts_observation(m, helpers: set, plain: bool = False) -> bool:
+    """BB2: assert* 호출의 인자에 BatchMeta 결과·Db 조회 결과(또는 그것을 담은 변수/헬퍼 호출)가 하나라도 있으면 True.
+    plain(launchPlainMain, 4c): WireMock 요청 수(`WireMockStubs.verifyCount/count…`)도 근거 — 호출 자체가 단언이거나 assert 인자 안에 있으면 된다."""
     masked = m.body_masked                              # 리터럴 내용이 지워진 본문만 본다 (문자열 속 마커는 근거가 아님)
+    if plain and _BB_WM_COUNT.search(masked) and re.search(r'(?<![\w.])WireMockStubs\s*\.\s*verifyCount\w*\s*\(', masked):
+        return True
+    query = (lambda t: _BB_QUERY.search(t) or _BB_WM_COUNT.search(t)) if plain else _BB_QUERY.search
     qvars = set()
     changed = True
     while changed:                                      # BatchMeta/Db 조회 결과에서 파생된 지역 변수 (exec → step)
@@ -981,7 +988,7 @@ def _bb_asserts_observation(m, helpers: set) -> bool:
             name = a.group(1)
             if name in qvars:
                 continue
-            if (_BB_QUERY.search(a.group(2)) or any(re.search(r'\b%s\b' % v, a.group(2)) for v in qvars)
+            if (query(a.group(2)) or any(re.search(r'\b%s\b' % v, a.group(2)) for v in qvars)
                     or any(re.search(r'\b%s\s*\(' % h, a.group(2)) for h in helpers)):
                 qvars.add(name)
                 changed = True
@@ -989,7 +996,7 @@ def _bb_asserts_observation(m, helpers: set) -> bool:
         open_idx = call.end() - 1
         end = _match_brace(masked, open_idx)
         arg_masked = masked[open_idx + 1:end]           # 문자열 리터럴 내용 제외 — assert 메시지 "BatchMeta.status" 같은 우회 차단
-        if (_BB_QUERY.search(arg_masked) or any(re.search(r'\b%s\b' % v, arg_masked) for v in qvars)
+        if (query(arg_masked) or any(re.search(r'\b%s\b' % v, arg_masked) for v in qvars)
                 or any(re.search(r'\b%s\s*\(' % h, arg_masked) for h in helpers)):
             return True
     return False
@@ -1011,23 +1018,27 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
             continue
         body = m.body_masked
         if _BB_LAUNCH.search(body):
-            if not _bb_asserts_observation(m, helpers):
+            if not _bb_asserts_observation(m, helpers, plain=bool(_BB_PLAIN.search(body))):
                 violations.append("[BB2] %s(): BatchMeta(STATUS/step counts) 또는 업무 테이블 조회 결과를 assert 인자로 단언하지 않습니다 — exit code·셋업 SQL 만으로는 판정할 수 없습니다 (Boot 기본은 Job FAILED 여도 exit 0)" % m.name)
             for nth, call in enumerate(_BB_LAUNCH.finditer(body), 1):     # 메서드 안의 모든 launch 호출을 각각 검사
                 where = "" if nth == 1 else " (%d번째 호출)" % nth
                 d = _BB_DURATION.search(_paren_content(body, call.end() - 1))
                 if not d:
-                    violations.append("[BB3] %s(): BatchLauncher.launch%s 에 Duration 타임아웃이 없습니다" % (m.name, where))
+                    violations.append("[BB3] %s(): BatchLauncher.%s%s 에 Duration 타임아웃이 없습니다" % (m.name, call.group(1), where))
                     continue
                 secs = int(d.group(2)) * 60 if d.group(1) == "Minutes" else int(d.group(2)) if d.group(1) == "Seconds" else int(d.group(2)) // 1000
                 if secs > 600:
-                    violations.append("[BB3] %s(): BatchLauncher.launch%s 타임아웃 %ds 가 10분을 넘습니다" % (m.name, where, secs))
+                    violations.append("[BB3] %s(): BatchLauncher.%s%s 타임아웃 %ds 가 10분을 넘습니다" % (m.name, call.group(1), where, secs))
         if _BB_LOG_ASSERT.search(m.body):
             warnings.append("[BB6] %s(): 로그 문구를 단언합니다 — 메시지는 계약이 아니므로 마커 존재 여부만 확인하세요" % m.name)
         if batch_map and (batch_map.get("exit_code") or {}).get("generator") == "none" and _BB_EXIT_NONZERO.search(body):
             warnings.append("[BB7] %s(): generator 없는 Runner/Job 에 비0 exit code 를 기대합니다 — Boot 기본은 항상 0" % m.name)
     locks = {name: (mode or "READ_WRITE") for name, mode in _BB_LOCK.findall(masked_class_header(java_code))}
-    if _BB_LAUNCH.search(masked):
+    # 4c(S-I2): 1회 실행형(launchPlainMain 만 사용)은 테스트별 스키마(db_per_test) 또는 /t/<tid>/ 격리(none)라 공유 자원이 없다 — 전역·테이블 락을 요구하지 않는다
+    only_plain = bool(_BB_PLAIN.search(masked)) and not re.search(r'BatchLauncher\.launch\s*\(', masked)
+    iso_mode = ((batch_map or {}).get("isolation") or {}).get("mode")
+    lock_exempt = only_plain and (iso_mode == "db_per_test" or iso_mode == "none")
+    if _BB_LAUNCH.search(masked) and not lock_exempt:
         # 전역 락: 모든 배치 테스트 클래스는 batch:global 을 선언한다. 기본은 READ(서로 동시 실행),
         # 테이블을 정적으로 모르는 진입점은 READ_WRITE(모든 배치 테스트와 상호 배제). 필요보다 강한 READ_WRITE 는 허용.
         ps0 = (batch_map or {}).get("parallel_safety") or {}
@@ -1040,7 +1051,7 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
             violations.append("[BB4] @ResourceLock(\"batch:global\") 는 READ_WRITE 여야 합니다 (parallel_safety.verdict=%s, tables 비어 있음)" % ps0.get("verdict"))
     if batch_map:
         ps = batch_map.get("parallel_safety") or {}
-        for t in ps.get("tables", []):
+        for t in ([] if lock_exempt else ps.get("tables", [])):
             need = "READ" if ps.get("verdict") == "partitioned" else "READ_WRITE"
             key = "table:" + t["name"]
             if key not in locks:
@@ -1143,6 +1154,10 @@ def _rf3_url_keys(batch_map) -> list:
     return sorted(set(keys))
 
 
+# 4c: 시계 이동 키로 시작하는 리터럴 (`--bbtg.clock…`, `bbtg.clock.scope`, `clock.target=` …). 4b 허용 토큰 --bbtg.agent.* 는 해당 없음.
+_RF4_CLOCK_KEY = re.compile(r'(?:--)?(?:bbtg\.clock|clock\.)')
+
+
 def analyze_forms_4b_rules(java_code: str, masked: str, batch_map):
     """R-F3(Boot 상주형 외부 URL 재정의 + lock 키)·R-F4(agent 설정 직접 작성 금지) — spec §11.2."""
     violations = []
@@ -1165,9 +1180,14 @@ def analyze_forms_4b_rules(java_code: str, masked: str, batch_map):
             violations.append("[R-F3] external_isolation=lock: @ResourceLock(\"%s\", mode=READ_WRITE) 가 클래스 또는 메서드에 없습니다 "
                               "— 같은 호스트를 쓰는 테스트가 같은 키로 직렬화돼야 합니다 (REQ-541b)" % lock_key)
     for lit in re.finditer(r'"((?:[^"\\\n]|\\.)*)"', code):
-        if "bbtg-agent" in lit.group(1):
+        text = lit.group(1)
+        if "bbtg-agent" in text:
             violations.append("[R-F4] 테스트 소스가 agent 경로/설정(bbtg-agent·bbtg-agent-cfg)을 직접 참조합니다: \"%s\" — "
-                              "agent 설정·해제는 ScheduledLauncher 전용입니다 (REQ-552b)" % lit.group(1)[:80])
+                              "agent 설정·해제는 ScheduledLauncher 전용입니다 (REQ-552b)" % text[:80])
+            break
+        if _RF4_CLOCK_KEY.match(text):
+            violations.append("[R-F4] 테스트 소스가 시계 이동 설정(clock.*·bbtg.clock*)을 직접 다룹니다: \"%s\" — "
+                              "agent 설정·시계 이동 설정은 ScheduledLauncher 전용입니다 (REQ-552b)" % text[:80])
             break
     return violations
 

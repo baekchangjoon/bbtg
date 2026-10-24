@@ -1777,6 +1777,77 @@ check("REQ-552b: R-F4 docker/bbtg-agent 경로 문자열도 위반",
       len(_rf("rf4-valid", mutate_java=lambda t: t.replace('"poll-service-start", schema', '"docker/bbtg-agent/x.jar", schema', 1))), 1)
 
 
+
+# ─── 4c R-F4 시계 이동 키 + BB2/BB3/BB4 1회 실행형 (REQ-552b, REQ-534d) ───
+def _rf_clock(case="rf4-clock-valid", mutate_java=None):
+    bm = _json4b.loads((_VF / case / "batch-map.json").read_text(encoding="utf-8"))
+    jf = "HrMainCloseScheduledBlackBoxTest.java"
+    src = (_VF / case / jf).read_text(encoding="utf-8")
+    if mutate_java:
+        src = mutate_java(src)
+    d = Path(tempfile.mkdtemp())
+    (d / jf).write_text(src, encoding="utf-8")
+    viol = ctc.validate_java_file(str(d / jf), profile="scheduled", batch_map=bm, base_package="com.example.hr")[1]
+    return [v for v in viol if v.startswith("[R-F4]")]
+
+
+_vci = _rf_clock("rf4-clock-invalid")
+check("REQ-552b: R-F4 clock key literal → violation",
+      (len(_vci), "--bbtg.clock.target=02:00" in _vci[0] if _vci else None, "ScheduledLauncher 전용" in _vci[0] if _vci else None), (1, True, True))
+check("REQ-552b: R-F4 clean clock test (startResident only) → no violation", _rf_clock(), [])
+check("REQ-552b: R-F4 still allows --bbtg.agent.period-ms/--bbtg.agent.fire tokens",
+      _rf_clock(mutate_java=lambda t: t.replace("List.of()", 'List.of("--bbtg.agent.period-ms=500", "--bbtg.agent.fire=1")', 1)), [])
+for _lit in ("bbtg.clock.scope", "clock.target=", "--clock.zone=UTC", "bbtg.clock", "docker/bbtg-agent-cfg/t1.properties"):
+    check("REQ-552b: R-F4 literal %r → violation" % _lit,
+          len(_rf_clock(mutate_java=lambda t, _l=_lit: t.replace('"hr-main-close"', '"%s"' % _l, 1))), 1)
+check("REQ-552b: R-F4 중간에 clock. 이 든 평범한 문자열(sql/hr_clock.sql)은 위반 아님",
+      _rf_clock(mutate_java=lambda t: t.replace('"hr-main-close"', '"sql/hr_clock.sql"', 1)), [])
+check("REQ-552b: R-F4 주석 속 bbtg.clock 은 위반 아님",
+      _rf_clock(mutate_java=lambda t: t.replace("/** R-F4", "/** --bbtg.clock.target 설명 R-F4", 1)), [])
+
+_PM_HEAD = '''import org.junit.jupiter.api.Test; import java.time.Duration; import java.util.Map;
+%s
+class T { @Test void oneShot_x() throws Exception {
+  try (TestSchema schema = TestSchema.create("T1")) {
+  BatchLauncher.Result r = BatchLauncher.launchPlainMain("T1", "export", schema, Map.of(), %s);
+  %s } } }'''
+_LOCK_G = '@org.junit.jupiter.api.parallel.ResourceLock(value = "batch:global", mode = org.junit.jupiter.api.parallel.ResourceAccessMode.READ)'
+_ASSERT_SCHEMA = 'org.junit.jupiter.api.Assertions.assertEquals(1L, schema.db().count("SELECT COUNT(*) FROM export_result"));'
+_ASSERT_WM = 'WireMockStubs.verifyCount(1, "/t/T1/export");'
+_ASSERT_EXIT = 'org.junit.jupiter.api.Assertions.assertEquals(0, r.exitCode());'
+_BM_DPT = {"kind": "cron_main", "isolation": {"mode": "db_per_test"}, "parallel_safety": {"verdict": "serialized", "tables": [{"name": "export_result", "access": "write"}]},
+           "external_isolation": {"mode": "url_prefix"}, "exit_code": {}}
+_BM_NONE = {"kind": "cron_main", "isolation": {"mode": "none"}, "parallel_safety": {"verdict": "serialized", "tables": []},
+            "external_isolation": {"mode": "url_prefix"}, "exit_code": {}}
+_D3 = "Duration.ofMinutes(3)"
+check("REQ-534d: BB3 launchPlainMain without Duration → violation",
+      any(x.startswith("[BB3]") and "launchPlainMain" in x for x in _bb(_PM_HEAD % ("", "", _ASSERT_SCHEMA), _BM_DPT)[0]), True)
+check("REQ-534d: BB3 launchPlainMain 11 minutes → violation",
+      any(x.startswith("[BB3]") and "launchPlainMain" in x for x in _bb(_PM_HEAD % ("", "Duration.ofMinutes(11)", _ASSERT_SCHEMA), _BM_DPT)[0]), True)
+check("REQ-534d: valid DB one-shot test (schema query assert, db_per_test, no lock) → no BB2/BB4",
+      [x for x in _bb(_PM_HEAD % ("", _D3, _ASSERT_SCHEMA), _BM_DPT)[0] if x.startswith(("[BB2]", "[BB3]", "[BB4]"))], [])
+check("REQ-534d: valid HTTP-only one-shot test (WireMock count assert) → no BB2/BB4",
+      [x for x in _bb(_PM_HEAD % ("", _D3, _ASSERT_WM), _BM_NONE)[0] if x.startswith(("[BB2]", "[BB3]", "[BB4]"))], [])
+check("REQ-534d: one-shot test asserting only exit code → BB2 violation",
+      any(x.startswith("[BB2]") for x in _bb(_PM_HEAD % ("", _D3, _ASSERT_EXIT), _BM_DPT)[0]), True)
+check("REQ-534d: WireMock count 는 assert 인자 안에서도 인정 (launchPlainMain)",
+      [x for x in _bb(_PM_HEAD % ("", _D3, 'org.junit.jupiter.api.Assertions.assertEquals(1, WireMockStubs.countRequests("/t/T1/export"));'), _BM_NONE)[0] if x.startswith("[BB2]")], [])
+_WM_ONLY_LAUNCH = _OK.replace('BatchMeta.Execution e = BatchMeta.findExecutionByParam("settlementJob", "bbtg.tid", "T1");\n  org.junit.jupiter.api.Assertions.assertEquals("COMPLETED", e.status()); ', 'WireMockStubs.verifyCount(1, "/t/T1/x"); ')
+check("REQ-534d: WireMock 근거는 launchPlainMain 에만 — 기존 launch 는 여전히 BB2 (green before and after)",
+      any(x.startswith("[BB2]") for x in _bb(_WM_ONLY_LAUNCH, _BM)[0]), True)
+check("REQ-534d: db_per_test 가 아니면(shared) launchPlainMain 도 batch:global 락 요구 (green before and after)",
+      any(x.startswith("[BB4]") for x in _bb(_PM_HEAD % ("", _D3, _ASSERT_SCHEMA), dict(_BM_DPT, isolation={"mode": "shared_correlated"}))[0]), True)
+check("REQ-534d: isolation none + launchPlainMain(/t/<tid>/ 격리) → 락 요구 없음, 락이 있어도 위반 아님",
+      ([x for x in _bb(_PM_HEAD % ("", _D3, _ASSERT_WM), _BM_NONE)[0] if x.startswith("[BB4]")],
+       [x for x in _bb(_PM_HEAD % (_LOCK_G, _D3, _ASSERT_WM), _BM_NONE)[0] if x.startswith("[BB4]")]), ([], []))
+check("REQ-534d: 기존 launch 의 BB3 문구는 launch 이름 그대로 (green before and after)",
+      [x for x in _bb(_OK.replace(", Duration.ofMinutes(3)", ""), _BM)[0] if x.startswith("[BB3]")],
+      ["[BB3] happyPath_x(): BatchLauncher.launch 에 Duration 타임아웃이 없습니다"])
+_NOLOCK = "\n".join(l for l in _OK.splitlines() if "ResourceLock" not in l)
+check("REQ-534d: db_per_test 여도 기존 launch 테스트는 batch:global 락 요구 (green before and after)",
+      any(x.startswith("[BB4]") for x in _bb(_NOLOCK, dict(_BM, isolation={"mode": "db_per_test"}))[0]), True)
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

@@ -54,7 +54,7 @@ _skill_md = (_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
 _doc_cats = set(re.findall(r"^\| *([A-Z][A-Z0-9_]+) *\|", _skill_md, re.MULTILINE))
 check("SKILL.md 표 카테고리 == 코드 카테고리(정규식 19 + PARALLEL_NOT_ENABLED)",
       _doc_cats, set(_cats) | {"PARALLEL_NOT_ENABLED"})
-check("SKILL.md 가 선언한 개수(26개) 와 일치", "26개" in _skill_md and len(_doc_cats) == 26, True)
+check("SKILL.md 가 선언한 개수(29개) 와 일치", "29개" in _skill_md and len(_doc_cats) == 29, True)
 check("규칙 테이블: SEQUENCE_LAZY_INIT_RACE 포함", "SEQUENCE_LAZY_INIT_RACE" in _cats, True)
 check("규칙 테이블: SEQUENCE 규칙이 DUPLICATE_KEY 보다 앞",
       _cats.index("SEQUENCE_LAZY_INIT_RACE") < _cats.index("DUPLICATE_KEY"), True)
@@ -263,6 +263,32 @@ check("REQ-553a: 4b diagnostic_buckets 에 agent·readiness·nudge 범주",
       tf.diagnostic_buckets(tf.diagnose_by_rules("BBTG_AGENT error=x\nSUT readiness timeout after 9s\nquartz nudge updated 0 rows")),
       {"BBTG_AGENT_ERROR": "환경", "SUT_READINESS_TIMEOUT": "시한 초과", "QUARTZ_NUDGE_UPDATED": "환경"})
 check("REQ-553a: SKILL.md 에 4b 범주 6개", all(c in _skill_md for c in ("SUT_STARTUP_FAILED", "SUT_READINESS_TIMEOUT", "SUT_READY_TOO_CLOSE", "AGENT_TARGET_NOT_REGISTERED", "QUARTZ_NUDGE_UPDATED", "BBTG_AGENT_ERROR")), True)
+
+
+# ─── 4c 실패 분류 (REQ-553a, REQ-537c) ───
+_cases4c = [
+    ("java.lang.AssertionError: clock shift not effective: no app-scope time read (scope=com.example.nothing)", "CLOCK_SHIFT_NOT_EFFECTIVE", "환경"),
+    ("java.lang.AssertionError: clock shift not effective: agent shift signal missing", "CLOCK_SHIFT_NOT_EFFECTIVE", "환경"),
+    ("java.lang.AssertionError: clock shift fired outside window (fireAt=2026-10-24T02:00:00Z, observed=2026-10-24T02:07:31Z)", "CLOCK_SHIFT_OUTSIDE_WINDOW", "시한 초과"),
+    ("AssertionError: override_unverified: one_shot overrides did not take effect", "OVERRIDE_NOT_EFFECTIVE", "환경"),
+    ("AssertionError: agent neutralization failed: BBTG_AGENT cron4j site=x result=error:NoSuchMethodException", "BBTG_AGENT_ERROR", "환경"),
+    ("java.lang.AssertionError: agent suppress not applied: com.example.Hr#loop@1a2b3c4d", "BBTG_AGENT_ERROR", "환경"),
+    ("IllegalStateException: mixed fire placeholder units (minute and second) in one entry", "MIXED_FIRE_PLACEHOLDER_UNITS", "환경"),
+]
+for _txt, _cat, _bucket in _cases4c:
+    _m = tf.diagnose_by_rules(_txt)
+    check("REQ-553a: classification of each 4c message %s → %s" % (_txt[-40:], _cat), [(x["category"], x.get("bucket")) for x in _m][:1], [(_cat, _bucket)])
+check("REQ-537c: clock shift not effective bucket = 환경",
+      tf.diagnostic_buckets(tf.diagnose_by_rules("clock shift not effective: no app-scope time read (scope=x)")), {"CLOCK_SHIFT_NOT_EFFECTIVE": "환경"})
+_dc = tf.diagnose_by_rules("clock shift not effective: no app-scope time read (scope=x)")[0]["hint"]
+check("REQ-537c: CLOCK_SHIFT_NOT_EFFECTIVE 힌트는 clock.scope·clock read outside app scope·리플렉션/MethodHandle 를 말한다",
+      all(k in _dc for k in ("clock.scope", "clock read outside app scope", "MethodHandle")), True)
+_dw = tf.diagnose_by_rules("clock shift fired outside window (fireAt=a, observed=b)")[0]["hint"]
+check("REQ-553a: CLOCK_SHIFT_OUTSIDE_WINDOW 힌트는 폴링 간격·--fire-lead 를 말한다", all(k in _dw for k in ("폴링 간격", "--fire-lead")), True)
+check("REQ-553a: SKILL.md 에 4c 범주 3개", all(c in _skill_md for c in ("CLOCK_SHIFT_NOT_EFFECTIVE", "CLOCK_SHIFT_OUTSIDE_WINDOW", "MIXED_FIRE_PLACEHOLDER_UNITS")), True)
+check("REQ-553a: 4c 새 규칙은 기존 문구 분류를 가로채지 않는다 (green before and after)",
+      [x["category"] for x in tf.diagnose_by_rules("AssertionError: override not effective: first effect at 12s")][:1], ["OVERRIDE_NOT_EFFECTIVE"])
+
 
 
 def main():
