@@ -4417,7 +4417,8 @@ _SPAWN_LOOP = "    static void loop() throws Exception {\n        while (true) {
 _sp = {
     "Thread lambda": "        Thread t = new Thread(() -> { try { loop(); } catch (Exception e) { } });\n        t.setDaemon(true);\n        t.start();\n        Thread.sleep(Long.MAX_VALUE);",
     "Runnable": "        Thread t = new Thread(new Runnable() { public void run() { try { loop(); } catch (Exception e) { } } });\n        t.setDaemon(true);\n        t.start();\n        Thread.sleep(Long.MAX_VALUE);",
-    "executor": "        java.util.concurrent.Executors.newSingleThreadExecutor().submit(() -> { loop(); return null; });",
+    "executor": "        java.util.concurrent.Executors.newSingleThreadExecutor(r -> { Thread d = new Thread(r); d.setDaemon(true); return d; })"
+                ".submit(() -> { loop(); return null; });\n        Thread.sleep(Long.MAX_VALUE);",     # daemon ThreadFactory — R-7 첫 조건은 걸리지 않는다 (fix #8)
 }
 check("REQ-536d: uncaught loop running in a spawned thread (Thread/Runnable/lambda/executor) → unknown (R-7 second condition)",
       {k: [(s["name"], _f9a(r, s["name"])["job"]["exception_handling"]) for s in _f9sites(r)]
@@ -4553,6 +4554,74 @@ check("REQ-516: F8 registration and F9 loop in one main → two entries listing 
        sorted(s["action"] for s in (_f8e.get("agent") or {}).get("sites") or []), sorted(s["action"] for s in (_f9e.get("agent") or {}).get("sites") or [])),
       ({"com.example.f9.Main#execute@0": ("F9", "agent")}, {"com.example.f9.Main#main@1": ("F8", "agent")},
        ["cron4j_suppress", "fire"], ["cron4j_fire", "suppress"]))
+
+# ─── 4c Task 6 fix round 1 (리뷰 #1~#8, Ruling T6-d·e·f) ───
+_fx1 = {
+    "rethrow": _hr_app(_EH_LOOP % "try {\n                    work();\n                } catch (Exception e) {\n                    throw new IllegalStateException(e);\n                }"),
+}
+_r_outer = _f9app(_jmain(_T_IMPORTS, """        try {
+            while (true) {
+                if (LocalTime.now().truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(2, 0))) {
+                    work();
+                }
+                Thread.sleep(1000);
+            }
+        } catch (Exception e) {
+            e.printStackTrace();
+        }""", _WORK))
+_r_outer2 = _f9app(_jmain(_T_IMPORTS, """        System.out.println("hand rolled sample started");
+        try {
+            loop();
+        } catch (Exception e) {
+            e.printStackTrace();
+        }""", _WORK + "    static void loop() throws Exception {\n        while (true) {\n%s\n        }\n    }\n" % (_EH_LOOP % "work();")))
+check("REQ-536d: catch that rethrows (throw inside catch body) → exception_handling unknown",
+      _f9a(_fx1["rethrow"], "com.example.f9.Main#work@0")["job"]["exception_handling"], "unknown")
+check("REQ-536d: job inside a try/catch wrapping the whole loop (in the loop method or around the call in main) → unknown",
+      (_f9a(_r_outer, "com.example.f9.Main#work@0")["job"]["exception_handling"], _f9a(_r_outer2, "com.example.f9.Main#work@0")["job"]["exception_handling"]),
+      ("unknown", "unknown"))
+_r = _f9app(_jmain("", """        int code = args.length > 0 ? 4 : 0;
+        Db.insert("os_result");
+        System.exit(code);"""))
+_e = _f9a(_r, _f9names(_r)[0])
+check("REQ-516d(T6-d): non-literal System.exit(...) in one_shot → unsupported, config_source_dynamic: one_shot exit code not statically resolvable",
+      (_e["scheduler"], _e["generation"], _has(_e, "config_source_dynamic: one_shot exit code not statically resolvable")), ("one_shot", "unsupported", True))
+_un = {
+    "getenv hour": _hr_app("""            LocalTime now = LocalTime.now().truncatedTo(ChronoUnit.MINUTES);
+            if (now.equals(target)) {
+                work();
+            }
+            Thread.sleep(1000);""", body_pre="        LocalTime target = LocalTime.of(Integer.parseInt(System.getenv(\"H\")), 0);\n"),
+    "helper target": _hr_app("""            if (LocalTime.now().truncatedTo(ChronoUnit.MINUTES).equals(targetTime())) {
+                work();
+            }
+            Thread.sleep(1000);""", _WORK + "    static LocalTime targetTime() {\n        return LocalTime.of(2, (int) (Math.random() * 3));\n    }\n"),
+}
+check("REQ-516f: untraceable hand_rolled target → entry kept (target None) with config_source_dynamic: cron/clock source not statically resolvable",
+      {k: (lambda e: (e["scheduler"], e["clock"]["target"], e["generation"], _has(e, "config_source_dynamic: cron/clock source not statically resolvable")))(
+          _f9a(r, "com.example.f9.Main#work@0")) for k, r in _un.items()},
+      {k: ("hand_rolled", None, "unsupported", True) for k in _un})
+_r = _f9app(_jmain("", """        try {
+            Db.insert("os_result");
+        } catch (Exception e) {
+            System.exit(2);
+        }""", throws=""))
+_e = _f9a(_r, _f9names(_r)[0])
+check("REQ-516d: main catch-all ending in System.exit(n) → no \"1\": \"uncaught exception\"; exception_handling caught",
+      (_e["exit_code"]["mapping"], _e["job"]["exception_handling"]), ({"0": "success", "2": "System.exit(2)"}, "caught"))
+_WIN = """            LocalTime t = LocalTime.now();
+            if (t.isAfter(LocalTime.of(2, 0)) && t.isBefore(LocalTime.of(2, 5))) {
+                work();
+            }
+            Thread.sleep(%s);"""
+_ew_bad, _ew_ok = _f9a(_hr_app(_WIN % "600000"), "com.example.f9.Main#work@0"), _f9a(_hr_app(_WIN % "2000"), "com.example.f9.Main#work@0")
+check("REQ-537a(T6-e): compare window with width ≤ loop_sleep_ms → trigger_unavailable: clock poll interval ≥ comparison window; narrower sleep supported",
+      (_ew_bad["clock"]["compare"], _has(_ew_bad, "trigger_unavailable: clock poll interval ≥ comparison window"), _ew_ok["generation"], _ew_ok["generation_reasons"]),
+      ("window", True, "supported", []))
+_hr7 = _copy_fx(_JCM / "hand-rolled")
+_iso7 = detect_cron_main.analyze("com.example.hr.HrMain#close@0", _hr7, _hr7 / "src/main/java", PARSER, "plain", "", isolation="lock")
+check("REQ-540a(T6-f): --isolation is ignored for cron_main with a warning (isolation fixed by F9 rules)",
+      (_iso7["isolation"]["mode"], [w for w in _iso7["warnings"] if "ignored" in w]), ("db_per_test", ["isolation lock ignored for cron_main"]))
 
 # REQ-594a: 4b fixture --list 불변 (골든) — green before and after
 _gold6 = _subprocess.run([sys.executable, str(_REPO / "tests" / "forms_golden.py"), "--compare", "inspect"], capture_output=True, text=True, timeout=300)

@@ -319,24 +319,44 @@ def _work_call(ctx: _Ctx, k: _K, text: str, exclude=()):
     return hits[0][1], hits[0][2]
 
 
-def _caught(masked: str, pos: int, lo: int) -> bool:
-    """pos 가 lo 이후에 시작한 try 블록 안이고 그 catch 가 Exception·RuntimeException·Throwable 을 잡는가."""
+def _catch_all_trys(masked: str, lo: int = 0, hi=None) -> list:
+    """[(try 본문 여는 위치, 닫는 위치, 다시 던짐 여부)] — catch 가 Exception·RuntimeException·Throwable 을 잡는 try (시작이 [lo, hi) 안).
+    다시 던짐 = 그 catch 본문에 throw 가 있다(리뷰 #1 — 잡았다가 다시 던지면 루프가 끝난다)."""
+    out = []
     for t in _TRY.finditer(masked):
-        if t.start() < lo:
+        if t.start() < lo or (hi is not None and t.start() >= hi):
             continue
         ob = t.end() - 1
         close = _ds._match(masked, ob, "{", "}")
-        if not ob < pos < close:
-            continue
         j = close + 1
         while True:
             c = _CATCH.match(masked, j)
             if not c:
                 break
+            cend = _ds._match(masked, c.end() - 1, "{", "}")
             if {x.strip().split(".")[-1] for x in c.group(1).split("|")} & {"Exception", "RuntimeException", "Throwable"}:
-                return True
-            j = _ds._match(masked, c.end() - 1, "{", "}") + 1
-    return False
+                out.append((ob, close, bool(re.search(r"\bthrow\b", masked[c.end():cend]))))
+                break
+            j = cend + 1
+    return out
+
+
+def _catch_state(masked: str, pos: int, lo: int = 0, hi=None):
+    """pos 를 감싸는 catch-all try 중 가장 안쪽의 상태 — "caught" | "rethrow" | None."""
+    hits = [t for t in _catch_all_trys(masked, lo, hi) if t[0] < pos < t[1]]
+    if not hits:
+        return None
+    return "rethrow" if max(hits, key=lambda t: t[0])[2] else "caught"
+
+
+_NOT_WORK_CALLS = {"exit", "println", "print", "printf", "printStackTrace"}
+
+
+def _all_calls_caught(masked: str) -> bool:
+    """본문의 모든 작업 호출이 다시 던지지 않는 catch-all try 본문 안인가 (one_shot 이 모든 예외를 잡아 종료 — 리뷰 #5)."""
+    trys = [(a, b) for a, b, rethrow in _catch_all_trys(masked) if not rethrow]
+    calls = [m.start() for m in re.finditer(r"(?<![\w])(\w+)\s*\(", masked) if m.group(1) not in _KEYWORDS | _NOT_WORK_CALLS]
+    return bool(trys) and bool(calls) and all(any(a < c < b for a, b in trys) for c in calls)
 
 
 def _nondaemon_threads(ctx: _Ctx, texts: list) -> list:
@@ -349,8 +369,10 @@ def _nondaemon_threads(ctx: _Ctx, texts: list) -> list:
             var = m.group(1)
             if not (var and re.search(r"\b%s\s*\.\s*setDaemon\s*\(\s*true\s*\)" % re.escape(var), masked)):
                 out.append("Thread")
-        if re.search(r"\bExecutors\s*\.\s*\w+\s*\(", masked):
-            out.append("Executors")
+        for ex in re.finditer(r"\bExecutors\s*\.\s*\w+\s*\(", masked):
+            factory = text[ex.end():_ds._match(masked, ex.end() - 1, "(", ")")]
+            if not re.search(r"\.\s*setDaemon\s*\(\s*true\s*\)", factory):
+                out.append("Executors")                  # daemon ThreadFactory 를 넘긴 executor 는 데몬 (리뷰 #8)
         if k.uses(_C4J_FQN):
             for m in _NEW_C4J.finditer(masked):
                 var = m.group(1)
@@ -386,15 +408,28 @@ def _exception_handling(ctx: _Ctx, s: dict) -> str:
     if s["scheduler"] == "cron4j":
         return "caught"                                  # cron4j 는 라이브러리가 작업 예외를 잡는다
     masked = s["cls"].masked[s["mem"]["start"]:s["mem"]["end"]]
-    if s.get("work_pos") is not None and _caught(masked, s["work_pos"], s.get("loop_start", 0)):
-        return "caught"
     if s["scheduler"] == "one_shot":
+        if _all_calls_caught(masked):
+            return "caught"
         return "propagates" if re.search(r"\bthrows\b", s["mem"]["header"]) else "unknown"
+    if s.get("work_pos") is not None:
+        state = _catch_state(masked, s["work_pos"], s.get("loop_start", 0))
+        if state == "caught":
+            return "caught"
+        if state == "rethrow":
+            return "unknown"                             # 잡았다가 다시 던짐 — 루프가 끝나지만 main 까지 가는지 정적으로 단정하지 않는다
+    if _catch_state(masked, s.get("loop_start", 0), 0, s.get("loop_start", 0)) == "caught":
+        return "unknown"                                 # 루프 전체를 감싼 바깥 try — 예외가 잡혀 main 이 정상 반환할 수 있다 (리뷰 #2)
+    mk, mmem = ctx.main_k(s.get("main"))
+    if mk is not None and not (s["cls"] is mk and s["mem"]["name"] == "main"):
+        mmasked = mk.masked[mmem["start"]:mmem["end"]]
+        for call in re.finditer(r"(?<![\w])%s\s*\(" % re.escape(s["mem"]["name"]), mmasked):
+            if _catch_state(mmasked, call.start()) == "caught":
+                return "unknown"                         # main 이 루프 메서드 호출을 감싸 잡는다
     if _spawned(ctx, s):
         return "unknown"
     if not re.search(r"\bthrows\b", s["mem"]["header"]):
         return "unknown"
-    mk, mmem = ctx.main_k(s.get("main"))
     if mk is not None and s["mem"]["name"] != "main" and not re.search(r"\bthrows\b", mmem["header"]):
         return "unknown"
     if _nondaemon_threads(ctx, _main_texts(ctx, s.get("main"))):
@@ -688,6 +723,34 @@ def _cond_target(ctx: _Ctx, k: _K, mem: dict, cond_src: str, cond_pos: int):
     return None
 
 
+_TIMEISH = re.compile(r"\.\s*(?:equals|isAfter|isBefore|compareTo)\s*\(|\bget(?:Hour|Minute|Second)s?\s*\(|\bHOUR_OF_DAY\b|\bMINUTE\b")
+
+
+def _timeish(k: _K, mem: dict, cond_src: str, cond_pos: int) -> bool:
+    """비교식이 현재 시각 값을 비교하는가 — 시각 API 를 직접 부르거나, 시각 API 로 초기화된 식별자를 비교한다."""
+    cm = _ds._mask(cond_src)
+    if not _TIMEISH.search(cm):
+        return False
+    if _TIME_READ.search(cm) or _EXT_READ.search(cm):
+        return True
+    for idm in re.finditer(r"(?<![\w.])([a-z_]\w*)\b(?!\s*\()", cm):
+        rhs = config_sources._assignment(idm.group(1), (mem["body"][:cond_pos], ""))
+        if rhs and (_TIME_READ.search(_ds._mask(rhs)) or _EXT_READ.search(_ds._mask(rhs))):
+            return True
+    return False
+
+
+def _window_ms(cond_src: str):
+    """window 비교의 폭(ms) — 비교식의 시각 리터럴 두 개(하한·상한) 차. 정하지 못하면 None."""
+    vals = []
+    for m in _LT_OF.finditer(cond_src):
+        vals.append(((int(m.group(1)) * 60 + int(m.group(2))) * 60 + int(m.group(3) or 0)) * 1000)
+    for m in _HHMM.finditer(cond_src):
+        parts = [int(x) for x in m.group(1).split(":")] + [0]
+        vals.append(((parts[0] * 60 + parts[1]) * 60 + parts[2]) * 1000)
+    return (max(vals) - min(vals)) if len(vals) >= 2 else None
+
+
 def _compare(cond_masked: str) -> str:
     after = re.search(r"\bisAfter\s*\(", cond_masked)
     before = re.search(r"\bisBefore\s*\(", cond_masked)
@@ -757,12 +820,16 @@ def _hand_rolled_sites(ctx: _Ctx, mk: _K, mmem: dict) -> list:
                     reads = True
             if not reads and not ext:
                 continue
+            ifs = []
             for iff in _IF.finditer(loop_masked):
                 cclose = _ds._match(loop_masked, iff.end() - 1, "(", ")")
                 cond_src = loop_src[iff.end():cclose]
-                target = _cond_target(ctx, mk, mem, cond_src, lo + iff.end())
-                if target is None:
-                    continue
+                ifs.append((iff, cclose, cond_src, _cond_target(ctx, mk, mem, cond_src, lo + iff.end())))
+            picked = [x for x in ifs if x[3] is not None]
+            if not picked:                               # 리뷰 #4: 시각 비교인데 목표를 추적하지 못함 → 목표 None 사이트(사유 config_source_dynamic:)
+                picked = [(iff, cclose, cond_src, {"target": None, "seconds": False, "source": None}) for iff, cclose, cond_src, _t in ifs
+                          if _timeish(mk, mem, cond_src, lo + iff.end())][:1]
+            for iff, cclose, cond_src, target in picked:
                 ib = _dr._block_after(loop_masked, cclose + 1)
                 if ib:
                     work_lo, work_hi = lo + ib[0] + 1, lo + ib[1]
@@ -771,6 +838,8 @@ def _hand_rolled_sites(ctx: _Ctx, mk: _K, mmem: dict) -> list:
                     work_hi = work_lo + len(config_sources._split_top(body[work_lo:lo + hi], ";")[0]) + 1
                 work = body[work_lo:work_hi]
                 wc = _work_call(ctx, mk, work, exclude=(mem["name"],))
+                if target["target"] is None and target["source"] is None and wc is None:
+                    break
                 cm = _ds._mask(cond_src)
                 s = {"scheduler": "hand_rolled", "cls": mk, "mem": mem, "pos": lp.start(), "line": mk.line(mem, lp.start()),
                      "in_lambda": False, "loop_start": lo, "problems": [], "work_text": work,
@@ -779,7 +848,7 @@ def _hand_rolled_sites(ctx: _Ctx, mk: _K, mmem: dict) -> list:
                      "label": wc[1]["name"] if wc else (mem["name"] if mem["name"] != "main" else _strip_suffix(mk.name)),
                      "target": target, "compare": _compare(cm), "granularity": _granularity(target, cond_src + " " + loop_src),
                      "zone": _zone_of(loop_src), "loop_sleep_ms": _sleep_ms(ctx, mk, mem, loop_masked, loop_src, lo),
-                     "ext_reads": ext, "jdk_read": bool(_TIME_READ.search(loop_masked))}
+                     "ext_reads": ext, "jdk_read": bool(_TIME_READ.search(loop_masked)), "window_ms": _window_ms(cond_src)}
                 out.append(s)
                 break
     return out
@@ -1004,8 +1073,8 @@ def _exit_mapping(s: dict) -> dict:
     if not _TAIL_EXIT.search(_ds._mask(s["mem"]["body"]).rstrip()):
         codes.add(0)                                      # main 끝이 System.exit·throw 가 아니면 정상 반환이 있다
     mapping = {str(n): ("success" if n == 0 else "System.exit(%d)" % n) for n in codes}
-    if 1 not in codes:
-        mapping["1"] = "uncaught exception"
+    if 1 not in codes and not _all_calls_caught(_ds._mask(s["mem"]["body"])):
+        mapping["1"] = "uncaught exception"              # main 이 모든 예외를 잡으면 잡히지 않은 예외 경로가 없다 (리뷰 #5)
     return dict(sorted(mapping.items(), key=lambda kv: int(kv[0])))
 
 
@@ -1021,6 +1090,8 @@ def _clock_reasons(ctx: _Ctx, s: dict, f: dict) -> list:
     sleep = s["loop_sleep_ms"]
     if sleep == "unknown" or (s["compare"] == "equals" and sleep >= _WINDOW_MS[s["granularity"]]):
         out.append(_POLL)
+    elif s["compare"] == "window" and (s.get("window_ms") is None or sleep >= s["window_ms"]):
+        out.append(_POLL)                                # Ruling T6-e: 창 폭 ≤ 폴링 간격(또는 폭을 모름)이면 창 안 폴링을 보장하지 못한다
     return out
 
 
@@ -1029,6 +1100,8 @@ def _clock_reasons(ctx: _Ctx, s: dict, f: dict) -> list:
 def _build(ctx: _Ctx, s: dict, isolation=None) -> dict:
     k, f = s["cls"], _facts(ctx, s)
     reasons, warnings = [], []
+    if isolation:                                        # Ruling T6-f: F9 격리는 spec 이 정한다(상주 db_per_test, 1회 실행형 DB effects 유무) — 강제값은 쓰지 않고 남긴다
+        warnings.append("isolation %s ignored for cron_main" % isolation)
     main_info = s.get("main_info")
     if s.get("main_reason"):
         reasons.append(s["main_reason"])
@@ -1135,6 +1208,8 @@ def _build(ctx: _Ctx, s: dict, isolation=None) -> dict:
     db_reasons = [r for r in reasons if r.startswith(("jdbc_url_hardcoded:", "config_source_dynamic: business"))]
     if sched == "one_shot":
         entry["exit_code"] = {"mapping": _exit_mapping(s)}
+        if any(re.search(r"\bSystem\s*\.\s*exit\s*\((?!\s*\d+\s*\))", _ds._mask(t)) for _k, t in s.get("exit_texts") or []):
+            reasons.append("config_source_dynamic: one_shot exit code not statically resolvable")    # Ruling T6-d (리뷰 #3)
         entry["isolation"] = {"mode": "db_per_test" if uses_db else "none", "supported": not db_reasons, "reason": db_reasons[0] if db_reasons else None,
                               "components": comps}
         entry["probe"] = {"required": True, "verified": None}
@@ -1144,7 +1219,7 @@ def _build(ctx: _Ctx, s: dict, isolation=None) -> dict:
     agent = None
     if sched != "one_shot":
         plan_entry = entry                               # 식을 모르는 하드코딩 대상은 발화 사이트를 만들 수 없다 — 동거 무력화만 계획(사유는 위에서)
-        if sched in ("cron-utils", "cron4j") and tkind.endswith(".hardcoded") and f["expr"] is None:
+        if (sched in ("cron-utils", "cron4j") and tkind.endswith(".hardcoded") and f["expr"] is None) or (tkind == "clock.hardcoded" and f["target"] is None):
             plan_entry = dict(entry, trigger=dict(trigger, kind=tkind.replace(".hardcoded", ".externalized")))
         try:
             agent = agent_plan.plan(plan_entry, entry["cohabitants"])
