@@ -35,7 +35,7 @@
 - 크론 라이브러리 버전: 실측한 cron4j 2.2.5, cron-utils 9.2.0·9.2.1만(§5.4). 밖이면 `trigger_unavailable:`.
 
 ### 1.4 4b에서 이월된 정리 항목
-- "F9 동점 패턴 drift"(4b spec §13): `runtime_adapters/boot.py` `_RUN`·`registry.py` `_NONBOOT_CTX`와 `spring.py` `_CTX_NEW` 패턴 불일치를 한 정의로 합친다(§3.5). 외부 관측 행위는 바뀌지 않으며 골든(`tests/forms_golden.py`)이 그대로여야 한다.
+- "F9 동점 패턴 drift"(4b spec §13): 비 Boot 컨텍스트 생성 패턴 `registry.py` `_NONBOOT_CTX`(`GenericApplicationContext` 포함)와 `spring.py` `_CTX_NEW`(미포함)의 불일치를 정리한다(§3.5). 외부 관측 행위는 바뀌지 않으며 골든(`tests/forms_golden.py`)이 그대로여야 한다.
 
 ## 2. 핵심 결정 요약
 | # | 결정 | 근거 |
@@ -56,11 +56,11 @@
 - `lifecycle="per_entry"`는 새 값이다.
   - `annotate`는 이 form에서 엔트리의 `lifecycle` 필드(탐지기가 `resident` 또는 `terminating`으로 기록)를 그대로 두고, 값이 없거나 다른 값이면 `form_unknown: cron_main entry without lifecycle`로 바꾼다(fail closed).
   - `signal_patterns(runtime, lifecycle)`의 lifecycle 필터는 `per_entry` form을 양쪽(`resident`·`terminating`) 모두에 통과시킨다. selftest로 고정.
-- `_F9_SIGNALS`는 라이브러리 토큰만 둔다: `com.cronutils.model.time.ExecutionTime`·`it.sauronsoftware.cron4j.Scheduler`(레지스트리 리터럴, lint `FORMS_TARGETS`). `hand_rolled`·`one_shot`은 흔한 시각 API·`main`을 신호로 쓰지 않는다. prepare-test-env는 이 두 scheduler의 서비스 렌더링을 신호 대신 **탐지 결과(batch-map에 해당 lifecycle의 F9 엔트리 존재)**로 결정한다. `tests/forms-static/plain-java`의 prepare-test-env 산출은 불변이다(selftest).
+- `_F9_SIGNALS`는 라이브러리 토큰만 둔다: `com.cronutils.model.time.ExecutionTime`·`it.sauronsoftware.cron4j.Scheduler`(레지스트리 리터럴, lint `FORMS_TARGETS`). `hand_rolled`·`one_shot`은 흔한 시각 API·`main`을 신호로 쓰지 않는다. prepare-test-env는 이 두 scheduler의 서비스 렌더링을 신호 대신 **탐지 결과**로 결정한다: prepare-test-env가 이미 만드는 `scan_project` 결과로 `detect_cron_main.rows(project)`를 프로세스 안에서 불러, 상주형 F9 엔트리가 있으면 `scheduled` 서비스, 1회 실행형이 있으면 `batch` 서비스를 렌더링한다(batch-map 파일을 읽지 않으므로 파이프라인 순서 prepare → analyze가 그대로다). selftest가 신호 없는 세 앱(`hand-rolled`·`hand-rolled-config`·`one-shot`)의 서비스 렌더링을 고정한다. `tests/forms-static/plain-java`의 prepare-test-env 산출은 불변이다(selftest).
 - 라우팅: kind 집합 대신 엔트리 술어를 쓴다.
   - `forms.is_resident(entry)` = `entry.lifecycle == "resident"`, `forms.is_terminating_nonboot(entry)` = `entry.lifecycle == "terminating" and entry.runtime != "boot"`.
-  - 기존 form은 lifecycle이 고정이라 술어 결과가 지금 상수 판정과 같다(골든 불변). 상수 `RESIDENT_KINDS`·`TERMINATING_NONBOOT_KINDS`는 하위 호환으로 남기고 값은 바꾸지 않는다(selftest `common_lib/selftest.py`의 상수 단언 불변).
-  - 술어로 바꾸는 사용처(전수): `run-batch-job/cli.py` `terminating_nonboot`·`resident_nonboot`, `run-batch-job/probe_forms.py` 프로브 대상 수집, `run-scheduled-job/cli.py` `resident_nonboot_maps`·`unsupported_test_errors(kinds=…)` 호출(→ `pred=` 인자), `inspect-batch/detect_resident.py` `apply_blocking`, `prepare-test-env/cli.py` `nonboot_resident`·`nonboot` 게이트, plan-tests `SCHEDULED_KINDS` 사용 지점(§11). 구현 task가 `grep -rn "RESIDENT_KINDS\|TERMINATING_NONBOOT_KINDS\|kinds_of(" skills`로 다시 전수 확인하고, 남은 사용처가 kind만으로 충분한 이유를 주석으로 적는다.
+  - 기존 form은 lifecycle이 고정이라 술어 결과가 지금 상수 판정과 같다(골든 불변). 상수 `RESIDENT_KINDS`·`TERMINATING_NONBOOT_KINDS`는 하위 호환으로 남기고 값은 바꾸지 않는다(lifecycle `resident`·`terminating` 필터라 `per_entry`인 `cron_main`이 들어가지 않는다). 반면 family 필터인 `kinds_of("scheduled")`와 `ALL_KINDS`에는 `cron_main`이 들어간다 — `common_lib/selftest.py`의 `kinds_of('scheduled')` 단언을 갱신하고, plan-tests `SCHEDULED_KINDS` 게이트가 `cron_main`을 통과시킨 뒤 §11의 lifecycle·모드 검사가 걸러낸다.
+  - 술어로 바꾸는 사용처(전수): `run-batch-job/cli.py` `terminating_nonboot`·`resident_nonboot`, `run-batch-job/probe_forms.py` 프로브 대상 수집, `run-scheduled-job/cli.py` `resident_nonboot_maps`·`unsupported_test_errors(kinds=…)` 호출(→ `pred=` 인자), `inspect-batch/detect_resident.py` `apply_blocking`, `prepare-test-env/cli.py` `nonboot_resident`·`nonboot` 게이트, plan-tests `SCHEDULED_KINDS` 사용 지점(§11), `run-batch-job/selftest.py`의 `RESIDENT_KINDS` 사용(값 불변이라 수정 없음, 목록에만 기재). 구현 task가 `grep -rn "RESIDENT_KINDS\|TERMINATING_NONBOOT_KINDS\|kinds_of(" skills`로 다시 전수 확인하고, 남은 사용처가 kind만으로 충분한 이유를 주석으로 적는다.
 - 사유 접두는 새로 만들지 않는다: `trigger_unavailable:`·`form_unknown:`·`coexisting_conflict:`·`override_unverified:`·`jdbc_url_hardcoded:`·`config_source_dynamic:`.
 
 ### 3.2 엔트리 필드(batch-map)
@@ -87,16 +87,17 @@
 - inspect-batch `--cron-main` 플래그와 `--list`의 `cron_main` 행(개수 > 0일 때만 kinds 요약에 표시 — `LIST_BASE_KINDS` 불변).
 
 ### 3.4 fixture 계수
-- `tests/java-cron-main/`은 fixture 하나(하위 앱 7개)로 센다. README KO/EN fixture 표에 한 행으로 추가하고 하위 앱을 괄호로 나열한다. E2E-F12가 README fixture 표의 행 집합과 `tests/run_tests.py` `FIXTURES`의 최상위 이름 집합이 같은지 단언한다(신규 단언).
+- `tests/java-cron-main/`은 fixture 하나(하위 앱 7개)로 센다. README KO/EN fixture 표에 한 행으로 추가하고 하위 앱을 괄호로 나열한다. E2E-F12가 `README fixture 표 행 − {inspect-stack, validate-fixtures}`(하네스 밖 디렉터리)와 `tests/run_tests.py` `FIXTURES` 키 `− {golden}`(README 표에 없는 내부 골든 묶음)이 같은지 단언한다(신규 단언, 제외 집합은 `tests/expected_counts.py` `README_FIXTURE_EXCLUDES`·`FIXTURE_KEY_EXCLUDES` 상수). KO·EN 표 모두 검사한다.
 
 ### 3.5 동점 패턴 정리(이월)
-- Spring 컨텍스트 생성 패턴을 `runtime_adapters/patterns.py` 한 곳으로 모으고 `boot.py`·`spring.py`·`registry.py`가 import한다. selftest가 세 사용처가 같은 객체를 쓰는지 단언하고, `forms_golden.py` 전체가 diff 없이 통과한다.
+- `runtime_adapters/patterns.py`에 `BOOT_RUN`(`boot.py` `_RUN`, Boot 기동 — 별개 개념이라 그대로 옮김)과 단일 `NONBOOT_CTX_NEW`(비 Boot 컨텍스트 생성)를 두고 `boot.py`·`spring.py`·`registry.py`가 import한다. `GenericApplicationContext`는 **포함**한다(현재 `registry` 판정 쪽 동작을 정본으로, `spring.py` 점수 판정이 따라옴). selftest가 사용처의 패턴 객체 동일성을 단언하고, `forms_golden.py` 전체가 diff 없이 통과해야 하며 diff가 나면 그 fixture와 변화를 §18 정오표에 기록한다.
 
 ## 4. 탐지(`skills/inspect-batch/detect_cron_main.py`, 신규)
 
 ### 4.1 대상 선정
 - **plain 런타임**: `project.mains` 전체와 도달 범위(`main` 본문 + 같은 클래스 메서드 3단계 + 정적 헬퍼, 4b effects 깊이 규칙)에서 §4.2 패턴 사이트를 먼저 찾는다. 각 사이트에 대해 4b `detect_executor`처럼 합성 엔트리(`{"task": {"site": {class, method}}}`)로 `PlainJava17Adapter.resident_main(project, entry)`를 불러 기동 `main`을 정한다. 없으면 `trigger_unavailable: no main starts this scheduler`, 같은 사이트를 여는 `main`이 둘 이상이면(`AmbiguousMain`) `runtime_unknown:`. `hand_rolled`·`one_shot`은 사이트가 `main` 자신이다.
 - 한 `main`에 F5·F8 등록과 F9 패턴이 함께 있으면 각자 엔트리를 만들고 서로 동거로 기록한다.
+- 라이브러리 사이트(cron-utils·cron4j)는 등록·대기 메서드가 `main` 자신이거나 `main`이 직접 부르는 같은 클래스 메서드일 때만 지원한다(`resident_main`의 1단계 해석과 같음). 3단계 도달 범위는 작업 본문 effects와 `hand_rolled`·`one_shot` 판정에만 쓴다. 더 깊은 사이트는 `trigger_unavailable: no main starts this scheduler`.
 - **spring 런타임**: `CronExpression` 인식기만 돈다. spring-context 의존이 있으면 `Spring6Adapter`가 runtime을 `spring`으로 정하므로(`PlainJava17Adapter.matches`는 `org.springframework`가 있으면 None), `Spring6Adapter` 경로의 `main` 스캔에 이 인식기를 연결한다. 결과는 `runtime = "spring"`, `form = "unknown"`, `form_unknown: spring CronExpression self-scheduling loop`인 엔트리 1개(`generation: unsupported`). `--list`에 그 행이 나와 rc 0이다.
 
 ### 4.2 패턴(닫힌 집합, 요구사항 부록 C)
@@ -154,7 +155,8 @@ clock.zone=UTC
 clock.lead_ms=3000
 ```
 - 인덱스는 v1과 같이 1부터(`[1-9][0-9]{0,5}`).
-- 값 문자 집합은 키별이다. 기존 키는 기존 `VALUE_RE`(`[A-Za-z0-9._$#:,-]*`) 그대로. `site.N.expr`만 `EXPR_RE = [0-9A-Za-z*/,?#\- ]{1,120}`, `clock.target`은 `([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?`, `clock.zone`은 `[A-Za-z_]+(/[A-Za-z_]+)*|UTC`. `agent_plan.reasons`의 정적 검사도 키별로 분기한다.
+- 중복 사이트 규칙: 4b 액션(`fire`·`suppress`)과 cron4j 액션은 (class, method, line)이 같으면 `duplicate site`(4b §18 E-9 그대로). `cronutils_fire`·`cronutils_suppress`는 (class, method, line, expr)가 키다 — 공용 헬퍼가 서로 다른 식 둘을 기다리면 구분 가능하므로 허용하고, 식까지 같은 경우만 `trigger_unavailable: cron-utils site ambiguous`. `AgentConfig.parse`와 `agent_plan.reasons`가 같은 키 규칙을 쓰며, selftest가 공용 헬퍼 + 식 2개 사례를 고정한다.
+- 값 문자 집합은 키별이다. 기존 키는 기존 `VALUE_RE`(`[A-Za-z0-9._$#:,-]*`) 그대로. `site.N.expr`만 `EXPR_RE = [0-9A-Za-z*/,?#\- ]{1,120}`, `clock.target`은 `([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?`, `clock.zone`은 `[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+)*`(밖이면 `agent_plan.reasons`가 `trigger_unavailable: clock zone <z> not representable`). `agent_plan.reasons`의 정적 검사도 키별로 분기한다.
 - `version=1` 파일도 계속 읽는다(4b 산출물 호환). `site.N.expr`가 없는 cron 액션, `clock.*` 일부만 있음, `clock.scope`가 `java.`·`javax.`·`jdk.`·`sun.`·`io.bbtg.`·`com.cronutils.`·`it.sauronsoftware.`로 시작 → 파싱 실패 → premain fail closed(`BBTG_AGENT error=…`).
 - `AgentConfig.parse`·`agent_plan.serialize`·`ScheduledLauncher.serializeAgent` 3중 parity selftest를 v2로 갱신한다.
 
@@ -164,7 +166,8 @@ clock.lead_ms=3000
 
 ### 5.5 신호(4b 형식 유지)
 - `BBTG_AGENT applied site=<id> action=<action>`(발사·억제 적용 시, 4b `SiteMatcher` 형식), 실패는 `BBTG_AGENT error=<reason>`.
-- 시계: 설치 시 `BBTG_AGENT clock action=shift offset_ms=<n> target=<ISO-8601>`, 첫 치환 호출 1회 `BBTG_AGENT clock first_read class=<FQN>`.
+- 설치: `BBTG_AGENT ready version=<cfg version> sites=<n> clock=<yes|no>`(4b `ready version=1 sites=<n>`의 확장, launcher·readiness 파서는 `version` 값을 보지 않고 줄 접두만 본다 — selftest 고정).
+- 시계: 설치 시 `BBTG_AGENT clock action=shift offset_ms=<n> target=<ISO-8601> fire_real_ms=<epoch ms>`(`fire_real_ms` = 이동 시각이 `T`에 닿는 실제 시각 = premain 시각 + `clock.lead_ms`), 첫 치환 호출 1회 `BBTG_AGENT clock first_read class=<FQN>`.
 - 오류 줄은 4b 최종 수정대로 모든 launcher 경로에서 즉시 실패(`agent neutralization failed:`).
 
 ## 6. 트리거 경로
@@ -190,6 +193,7 @@ clock.lead_ms=3000
 ### 6.3 1회 발화 값과 관측 창(launcher)
 - 초 단위 방언(quartz·spring, cron-utils의 QUARTZ/SPRING 정의, `HH:mm:ss` 시각): 4b `oneShotCron`/`oneShotQuartzCron`·`fireAt = now + lead` 재사용.
 - 분 단위(unix·cron4j·`HH:mm`): `fireAt = ceilToMinute(now + lead)`(초·나노가 0이 아니면 다음 분 경계), 크론 = `m h d M *`(그 `fireAt` 필드), 시각 = `HH:mm`. `sut.fireAt()`은 이 분 경계를 돌려주고 `assertFiredWithin`은 4b 범위 `[fireAt − 1s, fireAt + 30s]`를 그대로 쓴다.
+- 재정의 placeholder(탐지기가 `trigger.overrides` 값에 넣음, launcher `buildArgs`가 치환): 기존 `${FIRE_CRON}`(spring 6필드)·`${FIRE_CRON_QUARTZ}`(7필드)에 더해 `${FIRE_CRON_UNIX}` → `oneShotUnixCron(fireAt, zone)` = `m h d M *`(unix·cron4j), `${FIRE_TIME}` → `HH:mm`(granularity minute) 또는 `HH:mm:ss`(second). launcher 규칙: 이 넷 중 하나라도 있으면 `fireAt`을 정한다 — `${FIRE_CRON_UNIX}`와 분 단위 `${FIRE_TIME}`은 `ceilToMinute(now + lead)`, 나머지는 `now + lead`. 한 엔트리에 서로 다른 단위 placeholder가 섞이면 `IllegalArgumentException`(fail closed).
 - 분 단위 엔트리의 `observe.window_s = fire_lead_s + 60 + 30`(발화 지연 상한 + 4b 판정 여유). `fire_lead_s` 허용 범위는 4b와 같이 5~300초이므로 창은 95~390초이고, launcher `awaitEffect` 창 검사(`window ≤ observe.window_s`)는 그대로 둔다.
 - 같은 값 계산을 `cron_eval.py`와 `CronEval.java`에 두고 `cron_parity_cases.txt`에 lead 5·60·61·300, 분 경계(`:59.999`·`:00.000`), 시·일 넘김 사례를 추가한다.
 - 크론 평가기 방언 확장: `CronEval.nextFire`·`cron_eval.next_fire`/`fires_within`에 `unix`·`cron4j`(5필드, 요일 0/7=SUN, cron4j `|` 다중 패턴은 미지원 → `Unsupported`) 추가, `coexistingCrons` sys prop 파서가 `cron_dialect`를 받아 5필드를 허용. parity 표에 발화 시각 행 추가.
@@ -220,7 +224,8 @@ clock.lead_ms=3000
 - `OFFSET = T − lead_eff − now`, `T` = `clock.zone` 기준 다음 도래 `target`(분 단위면 `target:00`).
 - `compare == equals`: 창 = granularity(분 60초·초 1초). `loop_sleep_ms ≥` 창이면 §4.3에서 이미 미지원.
 - `compare ∈ {window, after}`이고 `LocalTime` 비교(날짜 없음)일 때 `T − lead_eff`가 자정을 넘어 전날이면 비교가 즉시 참이 될 수 있다 → `lead_eff = min(lead_eff, T의 하루 중 경과 ms − 1000)`, 그 값이 `loop_sleep_ms + 1000`보다 작아지면 `trigger_unavailable: clock target too close to midnight for poll interval`.
-- 계산은 agent premain(`Hook` 설치 시)에서 하고 `BBTG_AGENT clock action=shift offset_ms=…`로 알린다. launcher는 `fireAt = 실제 now + lead_eff`로 보고 `assertFiredWithin` 범위를 4b 그대로 쓴다. Python(plan-tests)·Java(agent) 계산 parity selftest.
+- 역할 분담: `lead_eff`(자정 보정 포함)는 Python(inspect-batch 탐지 시 `agent.clock.lead_ms`로 기록)이 계산하고 batch-map·설정 파일의 `clock.lead_ms`는 이미 `lead_eff`다. agent premain은 `OFFSET = T − clock.lead_ms − now`만 계산한다.
+- `fireAt` 기준: launcher의 `now`는 컨테이너 기동 전이라 premain까지의 지연을 포함하지 않으므로, launcher는 `BBTG_AGENT clock action=shift … fire_real_ms=<n>` 줄을 읽어 `fireAt = fire_real_ms`로 정한 뒤 `awaitEffect`에 들어간다. 그 줄이 readiness 시한 안에 없으면 `AssertionError("clock shift not effective: agent shift signal missing")`. 효과가 `[fireAt − 1s, fireAt + 30s]` 밖에서 관측되면 시계 전용 문구 `clock shift fired outside window (fireAt=<..>, observed=<..>)`. Python·Java OFFSET·lead 계산 parity selftest.
 
 ### 7.4 원복(REQ-537b)
 - 이동 상태는 SUT 프로세스 안에만 있다. 상주형 테스트는 테스트마다 컨테이너를 띄우고(`startResident`) 테스트 끝에 정지·삭제하므로 프로세스 종료가 원복이다.
@@ -294,7 +299,7 @@ clock.lead_ms=3000
 | `hand-rolled` | `HrMain`: 리터럴 `LocalTime.of(2,0)` 분 단위 `equals` 비교, `sleep(1000)`, 예외 전파, 기동 하트비트 행 기록(§7.4) | `clock.hardcoded` |
 | `hand-rolled-config` | `HrcMain`: `app.properties` `close.time`(`HH:mm`) 설정 시각 비교 루프, 예외는 잡아 오류 행 기록 | `clock.externalized`, 실패 케이스 없음(§9 caught) |
 | `one-shot` | `ExportMain`: DB 읽기·쓰기 + HTTP 1회 호출 후 `System.exit(0)`, 표식 시 `System.exit(2)` | F9 `terminating`, `oneshot` |
-| `cron-expression` | spring-context 의존 + `CronExpression` 자체 계산 루프 | `runtime == spring`, `form == unknown`, `form_unknown:` |
+| `cron-expression` | spring-context 6.x 의존(pom에 `<spring.version>6.x` 속성으로 명시 — `Spring6Adapter._spring6_dep`이 인식하는 형태. BOM 상속만 있는 실제 앱은 `runtime_unknown:`이 되며 그것도 미지원으로 정상) + `CronExpression` 자체 계산 루프 | `runtime == spring`, `form == unknown`, `form_unknown:` |
 | `cron-unsupported` | cron4j `scheduleFile` + 앱 범위 밖 유틸 jar에서 시각 읽는 hand_rolled 리터럴 루프 | `trigger_unavailable:` 2행 |
 - 앱마다 DB 스키마 SQL과 effects 테이블을 둔다. SUT `src/main/**`는 도구가 고치지 않는다(REQ-535).
 
@@ -328,6 +333,9 @@ clock.lead_ms=3000
 | 상황 | 문구/사유 |
 |---|---|
 | 시계 이동 미적용 | `clock shift not effective: no app-scope time read (scope=<..>)` |
+| 시계 이동 신호 없음 | `clock shift not effective: agent shift signal missing` |
+| 시계 이동 창 밖 발화 | `clock shift fired outside window (fireAt=<..>, observed=<..>)` |
+| 시계 존 표현 불가 | `trigger_unavailable: clock zone <z> not representable` |
 | 범위 밖 시각 읽기 | `trigger_unavailable: clock read outside app scope (<class>)` |
 | 폴링 간격 ≥ 비교 창 | `trigger_unavailable: clock poll interval ≥ comparison window` |
 | 자정 경계 | `trigger_unavailable: clock target too close to midnight for poll interval` |
@@ -399,6 +407,17 @@ G = GPT(`kiro gpt-5.6-sol`), Z = Gemini(`agy gemini-4-argon-high`), F = Claude(`
 | F-I10 존 의미 | 수용 | §7.1 |
 | F-I12 문자 집합 키별 | 수용 | §5.3 |
 | F-I13 경로·bucket·규칙 위치 | 수용 | §4.2 전체 경로, §7.6 `환경`, §7.2 SKILL 절 이름 |
+| (2라운드, F) R2-I1 prepare-test-env 탐지 결과 입력 없음 | 수용 | §3.1 `detect_cron_main.rows` 인프로세스 호출 |
+| R2-I2 `kinds_of('scheduled')` 변화 | 수용 | §3.1 |
+| R2-I3 README=FIXTURES 단언 불가 | 수용 | §3.4 제외 집합 상수 |
+| R2-I4 분 단위·시각 placeholder | 수용 | §6.3 `${FIRE_CRON_UNIX}`·`${FIRE_TIME}` |
+| R2-I5 cron-utils 중복 사이트 키 | 수용 | §5.3 (frame, expr) |
+| R2-I6 시계 fireAt 기준·lead_eff 운반 | 수용 | §5.5 `fire_real_ms`, §7.3 |
+| R2-I7 `_spring6_dep` 조건 | 수용 | §12.1 fixture pom 제약 |
+| R2-I8 라이브러리 사이트 깊이 | 수용 | §4.1 |
+| R2-I9 ready 줄 | 수용 | §5.5 |
+| R2-I10 동점 패턴 표현 | 수용 | §1.4·§3.5 |
+| R2-I11 zone 정규식 | 수용 | §5.3 |
 | Z 리뷰의 `§4.4`·`cronMainFailure_` 인용 | 기각 | 문서에 없는 절·이름을 인용한 부분(내용 중 저장소 근거가 있는 지적은 위 행으로 반영) |
 
 ## 부록 A. 스파이크 결과 요약(2026-10-24)
