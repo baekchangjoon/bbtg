@@ -110,8 +110,10 @@ def _cron_site_row(lib: str, site: dict, expr, action_kind: str, role: str, of: 
     prefix = _LIB_PREFIX[lib]
     if not isinstance(expr, str) or not expr.strip():
         raise ValueError("%s site without expr: %r" % (lib, of or site))
-    if sid is None:
-        sid = cronutils_site_id(site, expr) if prefix == "cronutils" else site_id(prefix, site)
+    if prefix == "cronutils":
+        sid = cronutils_site_id(site, expr)          # 탐지기가 준 id 는 쓰지 않는다 — S-I3 판별자 `@<8hex>` 를 항상 보장 (Task 5 fix #7)
+    elif sid is None:
+        sid = site_id(prefix, site)
     return _site_row(site, sid, "%s_%s" % (prefix, action_kind), role, of, expr)
 
 
@@ -203,7 +205,12 @@ def _clock_block(entry: dict) -> dict:
         lead, _reason = clock_lead_ms(base_ms, clock.get("loop_sleep_ms"), clock.get("target"), clock.get("compare"))
     except ValueError:
         lead = None                               # loop_sleep_ms unknown·target 형식 밖 → reasons/탐지기가 사유를 단다
-    return {"scope": list(clock.get("scope") or []), "target": clock.get("target"), "zone": clock.get("zone"), "lead_ms": lead}
+    scope = clock.get("scope")
+    zone = clock.get("zone")
+    # list 가 아닌 scope(문자열 등)는 쪼개지 않고 그대로 넘겨 _scope_problems 가 사유를 단다(fail closed, fix #2).
+    # zone 이 없으면 앱이 ZoneId 리터럴을 쓰지 않은 것 → 컨테이너 TZ UTC (spec §5.3·§6.3, fix #6 Ruling)
+    return {"scope": list(scope) if isinstance(scope, list) else scope, "target": clock.get("target"),
+            "zone": "UTC" if zone is None else zone, "lead_ms": lead}
 
 
 def _collect(entry: dict, cohabitants: list) -> tuple:
@@ -306,12 +313,27 @@ def _agent_values(agent: dict) -> list:
     return values
 
 
+_LABELS = {VALUE_RE.pattern: "[A-Za-z0-9._$#:,-]", EXPR_RE.pattern: EXPR_RE.pattern + " without leading/trailing whitespace"}
+
+
+def value_ok(pattern, value) -> bool:
+    """키별 값 규칙. expr 는 EXPR_RE + 앞뒤 공백 없음(Java Properties.load 가 앞 공백을 잘라 다른 값이 되므로 — fix #3 Ruling, Task 9·11 같은 규칙)."""
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        return False
+    return pattern is not EXPR_RE or value == value.strip()
+
+
+def _scope_forbidden(prefix: str) -> bool:
+    """금지 접두로 시작하거나, 금지 접두를 덮는 더 넓은 접두(`com`·`it`·`java`·`j`)면 True (fix #4 Ruling)."""
+    return prefix.startswith(SCOPE_FORBIDDEN) or any(f.startswith(prefix) for f in SCOPE_FORBIDDEN)
+
+
 def _scope_problems(scope) -> list:
-    """clock.scope 항목 중 VALUE_RE 밖·빈 값·',' 포함·금지 접두인 것."""
+    """clock.scope 항목 중 VALUE_RE 밖·빈 값·',' 포함·금지(또는 금지를 덮는) 접두인 것. list 가 아니면 그 값 자체가 문제."""
     if not isinstance(scope, list) or not scope:
         return [repr(scope)]
     return [repr(s) for s in scope
-            if not isinstance(s, str) or not s or "," in s or not VALUE_RE.fullmatch(s) or s.startswith(SCOPE_FORBIDDEN)]
+            if not isinstance(s, str) or not s or "," in s or not VALUE_RE.fullmatch(s) or _scope_forbidden(s)]
 
 
 def _site_dup_key(site: dict) -> tuple:
@@ -350,11 +372,10 @@ def reasons(entry: dict, project) -> list:
     out = []
     by_pattern = {}
     for value, pattern in _agent_values(agent):
-        if not pattern.fullmatch(value):
+        if not value_ok(pattern, value):
             by_pattern.setdefault(pattern.pattern, []).append(value)
     for pattern, bad in by_pattern.items():                       # VALUE_RE 문구는 4b 그대로(바이트 불변)
-        label = "[A-Za-z0-9._$#:,-]" if pattern == VALUE_RE.pattern else pattern
-        out.append("trigger_unavailable: agent config charset — value outside %s: %s" % (label, ", ".join(repr(v) for v in bad)))
+        out.append("trigger_unavailable: agent config charset — value outside %s: %s" % (_LABELS.get(pattern, pattern), ", ".join(repr(v) for v in bad)))
     clock = agent.get("clock")
     if clock:
         bad_scope = _scope_problems(clock.get("scope"))
@@ -416,10 +437,10 @@ def _check(key: str, value: str) -> str:
     if not KEY_RE.fullmatch(key):
         raise ValueError("agent config key outside [A-Za-z0-9._]+: %r" % key)
     pattern = _value_pattern(key)
-    if not isinstance(value, str) or not pattern.fullmatch(value):
+    if not value_ok(pattern, value):
         if pattern is VALUE_RE:
             raise ValueError("agent config value outside [A-Za-z0-9._$#:,-]*: %s=%r" % (key, value))
-        raise ValueError("agent config value outside %s: %s=%r" % (pattern.pattern, key, value))
+        raise ValueError("agent config value outside %s: %s=%r" % (_LABELS.get(pattern.pattern, pattern.pattern), key, value))
     return "%s=%s\n" % (key, value)
 
 

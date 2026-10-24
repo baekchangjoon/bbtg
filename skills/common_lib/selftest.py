@@ -2800,6 +2800,59 @@ check("REQ-516f: lambda target site (job.site.in_lambda) → trigger_unavailable
        len(_ap.reasons(dict(_T5_CU, cohabitants=[]), _t7_gnone)), _ap.reasons(dict(_T5_HR, cohabitants=[]), _t7_gnone)),
       (["trigger_unavailable lambda"], 1, []))
 
+# Task 5 fix round 1 — v2 키를 통한 설정 주입(\n·=)·scope 형식·expr 공백·넓은 scope 접두·키별 분기·zone 기본값·cronutils id
+_T5_INJ_EXPRS = ("0 2 * * *\nclock.scope=java.", "a=b")
+_T5_INJ_ZONES = ("UTC\nx=1", "UTC=9")
+_T5_INJ_ID = "cronutils:ReportMain#settleLoop:31@4e0d0d57\nsite.9.id=x"
+check("REQ-552b: serialize rejects cfg injection through v2 keys (expr/zone with \\n or =, id with \\n)",
+      [_t7_raises(lambda e=e: _ap.serialize({"sites": [dict(_T5_CU_SITE_TARGET, expr=e)], "quartz": []})) for e in _T5_INJ_EXPRS]
+      + [_t7_raises(lambda z=z: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, zone=z)})) for z in _T5_INJ_ZONES]
+      + [_t7_raises(lambda: _ap.serialize({"sites": [dict(_T5_CU_SITE_TARGET, id=_T5_INJ_ID)], "quartz": []}))],
+      ["ValueError"] * 5)
+check("REQ-552b: reasons flag cfg injection through v2 keys (expr/zone with \\n or =, id with \\n)",
+      [[r.split(" — ")[0] for r in _t5_reasons(dict(_T5_CU, cron=dict(_T5_CU["cron"], expr=e)))] for e in _T5_INJ_EXPRS]
+      + [_t5_reasons(dict(_T5_HR, clock=dict(_T5_HR["clock"], zone=z))) for z in _T5_INJ_ZONES]
+      + [[r.split(" — ")[0] for r in _t5_reasons(dict(_T5_C4J, agent={"sites": [dict(_T5_C4J_SUPPRESS, id="cron4j:CronMain#main:19\nx=1")],
+                                                                        "quartz": [], "clock": None}))]],
+      [["trigger_unavailable: agent config charset"]] * 2
+      + [["trigger_unavailable: clock zone %s not representable" % z] for z in _T5_INJ_ZONES]
+      + [["trigger_unavailable: agent config charset"]])
+_t5_str_scope = dict(_T5_HR, clock=dict(_T5_HR["clock"], scope="com.ex"))
+check("REQ-552b: non-list clock.scope is not split — reasons flag it, serialize rejects (fail closed)",
+      (_ap.plan(_t5_str_scope, [])["clock"]["scope"], [r.split(" — ")[0] for r in _t5_reasons(_t5_str_scope)],
+       _t5_reasons(_t5_str_scope)[0].endswith(": 'com.ex'"), _t7_raises(lambda: _ap.serialize(_ap.plan(_t5_str_scope, [])))),
+      ("com.ex", ["trigger_unavailable: agent config charset"], True, "ValueError"))
+_T5_WS_EXPRS = ("   ", " 0 2 * * *", "0 2 * * * ")
+check("REQ-552b: expr with leading/trailing whitespace or whitespace only → serialize ValueError and reasons charset (Ruling fix #3)",
+      ([_t7_raises(lambda e=e: _ap.serialize({"sites": [dict(_T5_CU_SITE_TARGET, expr=e)], "quartz": []})) for e in _T5_WS_EXPRS],
+       [[r.split(" — ")[0] for r in _t5_reasons(dict(_T5_C4J, agent={"sites": [dict(_T5_C4J_SUPPRESS, expr=e)], "quartz": [], "clock": None}))]
+        for e in _T5_WS_EXPRS],
+       [r.split(" — ")[0] for r in _t5_reasons(dict(_T5_CU, cron=dict(_T5_CU["cron"], expr=" 0 2 * * *")))],
+       _t7_raises(lambda: _ap.serialize({"sites": [dict(_T5_CU_SITE_TARGET, expr="0  2 * * *")], "quartz": []}))),
+      (["ValueError"] * 3, [["trigger_unavailable: agent config charset"]] * 3, ["trigger_unavailable: agent config charset"], "no error"))
+_T5_WIDE_SCOPES = ("com", "com.", "it", "java", "j", "io", "sun")
+check("REQ-552b: clock.scope prefix covering a forbidden prefix (com, it, java, …) → rejected; com.example ok (Ruling fix #4)",
+      ([_t7_raises(lambda s=s: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, scope=[s])})) for s in _T5_WIDE_SCOPES],
+       [len(_t5_reasons(dict(_T5_HR, clock=dict(_T5_HR["clock"], scope=[s])))) for s in _T5_WIDE_SCOPES],
+       _t5_reasons(dict(_T5_HR, clock=dict(_T5_HR["clock"], scope=["com.example", "io.acme"]))),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, scope=["com.example", "io.acme"])}))),
+      (["ValueError"] * 7, [1] * 7, [], "no error"))
+_T5_VR = "trigger_unavailable: agent config charset — value outside [A-Za-z0-9._$#:,-]: "
+check("REQ-552b: reasons per-key branch — '@' allowed only in site id (sched/class/method with '@' → VALUE_RE charset)",
+      [_t5_reasons(dict(_T5_C4J, agent={"sites": [], "quartz": [{"sched": "s@x", "fire": [], "pause": ["g.j"]}], "clock": None})),
+       _t5_reasons(dict(_T5_C4J, agent={"sites": [dict(_T5_C4J_SUPPRESS, **{"class": "com.A@b"})], "quartz": [], "clock": None})),
+       _t5_reasons(dict(_T5_C4J, agent={"sites": [dict(_T5_C4J_SUPPRESS, method="m@x")], "quartz": [], "clock": None})),
+       _t5_reasons(dict(_T5_C4J, agent={"sites": [dict(_T5_C4J_SUPPRESS, id="cron4j:CronMain#main:19@ab")], "quartz": [], "clock": None}))],
+      [[_T5_VR + "'s@x'"], [_T5_VR + "'com.A@b'"], [_T5_VR + "'m@x'"], []])
+_t5_nozone = dict(_T5_HR, clock={k: v for k, v in _T5_HR["clock"].items() if k != "zone"})
+check("REQ-537a: absent clock zone → UTC (container TZ, Ruling fix #6) — no 'None' reason, serialize clock.zone=UTC",
+      (_ap.plan(_t5_nozone, [])["clock"]["zone"], _t5_reasons(_t5_nozone), "clock.zone=UTC\n" in _ap.serialize(_ap.plan(_t5_nozone, []))),
+      ("UTC", [], True))
+_t5_cu_given = dict(_T5_CU, job=dict(_T5_CU["job"], site=dict(_T5_CU["job"]["site"], id="cronutils:ReportMain#settleLoop:31")))
+check("REQ-516f: cronutils ids are always built with the expr discriminator (detector-provided id/site_id ignored, fix #7)",
+      [s["id"] for s in _ap.plan(_t5_cu_given, [dict(_T5_CU_COHAB[0], site_id="custom")])["sites"]],
+      ["cronutils:ReportMain#reportLoop:22@dd41b12a", "cronutils:ReportMain#settleLoop:31@4e0d0d57"])
+
 _T5_MIDNIGHT = "trigger_unavailable: clock target too close to midnight for poll interval"
 check("REQ-537a: clock_lead_ms max/min rules incl. too close to midnight",
       [_ap.clock_lead_ms(30000, 1000, "02:00", "equals"), _ap.clock_lead_ms(3000, 5000, "02:00", "equals"),
