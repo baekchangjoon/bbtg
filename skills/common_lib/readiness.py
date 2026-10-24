@@ -153,10 +153,12 @@ def literal_prefix(text) -> Optional[str]:
 
 
 def agent_signal(agent: dict) -> Optional[str]:
-    """대상 발화 신호 한 줄의 부분 문자열 (spec §4.3). 대상 fire 사이트가 우선, 없으면 Quartz fire."""
+    """대상 발화 신호 한 줄의 부분 문자열 (spec §4.3). 대상 fire 사이트가 우선, 없으면 Quartz fire.
+    4c: 대상 액션이 cron4j_fire·cronutils_fire 이면 그 액션 이름을 그대로 쓴다(Review Focus 1, Java ScheduledLauncher.agentSignal 과 같음)."""
+    from common_lib.agent_plan import FIRE_ACTIONS     # agent_plan 은 readiness 를 import 하지 않지만 모듈 경계를 얇게 둔다
     for site in (agent or {}).get("sites") or []:
-        if site.get("role") == "target" and site.get("action") == "fire":
-            return "BBTG_AGENT applied site=%s action=fire" % site["id"]
+        if site.get("role") == "target" and site.get("action") in FIRE_ACTIONS:
+            return "BBTG_AGENT applied site=%s action=%s" % (site["id"], site["action"])
     for group in (agent or {}).get("quartz") or []:
         if group.get("fire"):
             return "BBTG_AGENT quartz sched=%s action=fire keys=%s result=ok" % (group["sched"], ",".join(group["fire"]))

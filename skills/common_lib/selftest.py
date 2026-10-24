@@ -2348,9 +2348,11 @@ def _t7_java_like_parse(text: str):
 
 
 _t7_jp = _t7_java_patterns()
+# 4c Task 5: Python SITE_KEY 에 v2 필드 `expr` 가 들어갔고 Java AgentConfig 는 Task 9 가 v2 로 올린다 — 그때까지 v1 필드 집합만 대조한다.
+# Task 9 는 아래 `.replace("|expr", "")` 를 지우고 ID·EXPR·CLOCK_* 대조를 더한다(Java 가 expr 를 받으면 이 검사가 실패해 갱신을 강제한다).
 check("REQ-552b: serializer regexes equal AgentConfig.java (KEY, VALUE, SITE_KEY, QUARTZ_KEY)",
       [_t7_jp.get(n) for n in ("KEY", "VALUE", "SITE_KEY", "QUARTZ_KEY")],
-      [_ap.KEY_RE.pattern, _ap.VALUE_RE.pattern, _ap.SITE_KEY_RE.pattern, _ap.QUARTZ_KEY_RE.pattern])
+      [_ap.KEY_RE.pattern, _ap.VALUE_RE.pattern, _ap.SITE_KEY_RE.pattern.replace("|expr", ""), _ap.QUARTZ_KEY_RE.pattern])
 check("REQ-552b: golden strings pass AgentConfig parse rules", [_t7_java_like_parse(_T7_GOLDEN_1), _t7_java_like_parse(_T7_GOLDEN_2)], [(1, 1), (3, 2)])
 
 
@@ -2534,6 +2536,289 @@ check("REQ-520b: readiness kinds order = adapter NONBOOT_READINESS_KINDS; lint t
       (_rd.NONBOOT_READINESS_KINDS, all(p in _lint6.RUNTIME_TARGETS and p in _lint6.FORMS_TARGETS
                                          for p in ("skills/common_lib/readiness.py", "skills/common_lib/agent_plan.py"))),
       (("log_marker", "agent_marker", "listen_port", "db_write", "log_literal"), True))
+
+
+# ─── 4c Task 5: cron_main agent 계획·v2 직렬화·키별 문자 집합·lead_eff·OFFSET (spec §5.2~§5.4·§7.3) ───
+check("REQ-534b: agent_plan constants (actions, charsets, forbidden scope prefixes, cron lib versions, cron-utils lead)",
+      (_ap.ACTIONS, _ap.FIRE_ACTIONS, _ap.CRON_ACTIONS, _ap.EXPR_RE.pattern, _ap.ID_RE.pattern, _ap.CLOCK_TARGET_RE.pattern,
+       _ap.CLOCK_ZONE_RE.pattern, _ap.CLOCK_KEY_RE.pattern, _ap.SITE_KEY_RE.pattern, _ap.SCOPE_FORBIDDEN, _ap.CRON_LIB_VERSIONS,
+       _ap.CRONUTILS_FIRE_LEAD_MS, _ap.CLOCK_BASE_LEAD_MS == _rd.DEFAULT_FIRE_LEAD_S * 1000),
+      (("fire", "suppress", "cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress"), ("fire", "cron4j_fire", "cronutils_fire"),
+       ("cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress"), r"[0-9A-Za-z*/,?#\- ]{1,120}", r"[A-Za-z0-9._$#:,@-]{1,200}",
+       r"([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?", r"[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+)*", r"clock\.(scope|target|zone|lead_ms)",
+       r"site\.([1-9][0-9]{0,5})\.(id|class|method|line|action|expr|period_ms)",
+       ("java.", "javax.", "jdk.", "sun.", "io.bbtg.", "com.cronutils.", "it.sauronsoftware."),
+       {"cron4j": ("2.2.5",), "cron-utils": ("9.2.0", "9.2.1")}, 2000, True))
+
+_T5_CU_CLS = "com.example.cu.ReportMain"
+_T5_CU = {"kind": "cron_main", "form": "F9", "runtime": "plain", "lifecycle": "resident", "name": "com.example.cu.ReportMain#settle@2",
+          "scheduler": "cron-utils", "cron": {"dialect": "unix", "expr": "0 2 * * *", "zone": "UTC", "source": {"kind": "literal"}},
+          "job": {"class": _T5_CU_CLS, "method": "settle", "site": {"class": _T5_CU_CLS, "method": "settleLoop", "line": 31},
+                  "exception_handling": "caught"},
+          "trigger": {"kind": "cronutils.hardcoded", "overrides": []}}
+_T5_CU_COHAB = [
+    {"name": "com.example.cu.ReportMain#report@0", "via": "agent", "scheduler": "cron-utils", "expr": "*/5 * * * *",
+     "site": {"class": _T5_CU_CLS, "method": "reportLoop", "line": 22}},
+    {"name": "com.example.cu.ReportMain#audit@1", "via": "agent", "scheduler": "cron-utils", "cron": {"expr": "0 3 * * *"},
+     "site": {"class": _T5_CU_CLS, "method": "auditLoop", "line": 40}},
+    {"name": "com.example.cu.Loop#tick", "via": "none"},
+]
+_T5_CU_SITE_TARGET = {"id": "cronutils:ReportMain#settleLoop:31@4e0d0d57", "class": _T5_CU_CLS, "method": "settleLoop", "line": 31,
+                      "action": "cronutils_fire", "role": "target", "expr": "0 2 * * *"}
+_T5_CU_AGENT = _ap.plan(_T5_CU, _T5_CU_COHAB)
+check("REQ-534b: plan cronutils hardcoded target → cronutils_fire site with expr; cohabitant → cronutils_suppress",
+      _T5_CU_AGENT,
+      {"sites": [{"id": "cronutils:ReportMain#reportLoop:22@dd41b12a", "class": _T5_CU_CLS, "method": "reportLoop", "line": 22,
+                  "action": "cronutils_suppress", "role": "cohabitant", "of": "com.example.cu.ReportMain#report@0", "expr": "*/5 * * * *"},
+                 _T5_CU_SITE_TARGET,
+                 {"id": "cronutils:ReportMain#auditLoop:40@e98da815", "class": _T5_CU_CLS, "method": "auditLoop", "line": 40,
+                  "action": "cronutils_suppress", "role": "cohabitant", "of": "com.example.cu.ReportMain#audit@1", "expr": "0 3 * * *"}],
+       "quartz": [], "clock": None})
+check("REQ-516f: cronutils site id = cronutils:<Simple>#<method>:<line>@<sha1(whitespace-normalized expr)[:8]>",
+      [_ap.cronutils_site_id(_T5_CU["job"]["site"], e) for e in ("0 2 * * *", "  0   2 * *\t* ", "0 3 * * *")],
+      ["cronutils:ReportMain#settleLoop:31@4e0d0d57", "cronutils:ReportMain#settleLoop:31@4e0d0d57", "cronutils:ReportMain#settleLoop:31@e98da815"])
+
+_T5_C4J_CLS = "com.example.c4j.CronMain"
+_T5_C4J = {"kind": "cron_main", "form": "F9", "runtime": "plain", "lifecycle": "resident", "name": "com.example.c4j.CronMain#execute@0",
+           "scheduler": "cron4j", "cron": {"dialect": "cron4j", "expr": "0 2 * * *", "zone": "UTC", "source": {"kind": "literal"}},
+           "job": {"class": "com.example.c4j.ExportTask", "method": "execute", "site": {"class": _T5_C4J_CLS, "method": "main", "line": 18},
+                   "exception_handling": "caught"},
+           "trigger": {"kind": "cron4j.hardcoded", "overrides": []}}
+_T5_C4J_COHAB = [{"name": "com.example.c4j.CronMain#run@1", "via": "agent", "scheduler": "cron4j", "expr": "*/10 * * * *",
+                  "site": {"class": _T5_C4J_CLS, "method": "main", "line": 19}}]
+_T5_C4J_SUPPRESS = {"id": "cron4j:CronMain#main:19", "class": _T5_C4J_CLS, "method": "main", "line": 19, "action": "cron4j_suppress",
+                    "role": "cohabitant", "of": "com.example.c4j.CronMain#run@1", "expr": "*/10 * * * *"}
+_T5_C4J_AGENT = _ap.plan(_T5_C4J, _T5_C4J_COHAB)
+_T5_C4J_EXT = dict(_T5_C4J, trigger={"kind": "cron4j.externalized", "overrides": [{"key": "export.cron", "via": "overlay_file"}]})
+check("REQ-534b: plan cron4j hardcoded target → cron4j_fire; externalized target + cron4j cohabitant → only suppress (injection agent)",
+      [_T5_C4J_AGENT, _ap.plan(_T5_C4J_EXT, _T5_C4J_COHAB), _ap.plan(_T5_C4J_EXT, []),
+       _ap.fires_target(_ap.plan(_T5_C4J_EXT, _T5_C4J_COHAB))],
+      [{"sites": [{"id": "cron4j:CronMain#main:18", "class": _T5_C4J_CLS, "method": "main", "line": 18, "action": "cron4j_fire",
+                   "role": "target", "expr": "0 2 * * *"}, _T5_C4J_SUPPRESS], "quartz": [], "clock": None},
+       {"sites": [_T5_C4J_SUPPRESS], "quartz": [], "clock": None}, None, False])
+
+_T5_HR = {"kind": "cron_main", "form": "F9", "runtime": "plain", "lifecycle": "resident", "name": "com.example.hr.HrMain#main@0",
+          "scheduler": "hand_rolled",
+          "clock": {"target": "02:00", "granularity": "minute", "compare": "equals", "zone": "UTC", "scope": ["com.example.hr"],
+                    "loop_sleep_ms": 1000, "source": {"kind": "literal"}},
+          "job": {"class": "com.example.hr.HrMain", "method": "settle", "site": {"class": "com.example.hr.HrMain", "method": "main", "line": 15},
+                  "exception_handling": "caught"},
+          "trigger": {"kind": "clock.hardcoded", "overrides": []}}
+_T5_HR_AGENT = _ap.plan(_T5_HR, [])
+check("REQ-537a: plan clock.hardcoded → clock block, sites empty, fires_target False",
+      (_T5_HR_AGENT, _ap.fires_target(_T5_HR_AGENT), _rd.agent_signal(_T5_HR_AGENT),
+       _ap.plan(dict(_T5_HR, readiness={"fire_lead_s": 45}), [])["clock"]["lead_ms"],
+       _ap.plan(dict(_T5_HR, clock=dict(_T5_HR["clock"], loop_sleep_ms=50000)), [])["clock"]["lead_ms"]),
+      ({"sites": [], "quartz": [], "clock": {"scope": ["com.example.hr"], "target": "02:00", "zone": "UTC", "lead_ms": 30000}},
+       False, None, 45000, 51000))
+check("REQ-534b: cron_main with nothing to drive or neutralize → None (externalized cron-utils, clock.externalized, oneshot)",
+      [_ap.plan(dict(_T5_CU, trigger={"kind": "cronutils.externalized"}), []),
+       _ap.plan(dict(_T5_HR, trigger={"kind": "clock.externalized"}), [_T5_CU_COHAB[2]]),
+       _ap.plan({"kind": "cron_main", "lifecycle": "terminating", "scheduler": "one_shot", "trigger": {"kind": "oneshot"}}, [])],
+      [None, None, None])
+_t5_bad = []
+for _t5_e, _t5_c in ((dict(_T5_CU, cron={"dialect": "unix"}), []), (dict(_T5_C4J, job={"class": "x.Y", "method": "m"}), []),
+                     (_T5_C4J_EXT, [dict(_T5_C4J_COHAB[0], expr=None)])):
+    try:
+        _ap.plan(_t5_e, _t5_c)
+        _t5_bad.append("no error")
+    except ValueError:
+        _t5_bad.append("ValueError")
+check("REQ-534b: hardcoded cron target without expr/site, cron cohabitant without expr → ValueError (fail closed)", _t5_bad, ["ValueError"] * 3)
+
+check("REQ-534b: fires_target/agent_signal for cron4j_fire and cronutils_fire target sites",
+      (_ap.fires_target(_T5_CU_AGENT), _ap.fires_target(_T5_C4J_AGENT), _rd.agent_signal(_T5_CU_AGENT), _rd.agent_signal(_T5_C4J_AGENT),
+       _ap.fires_target({"sites": [dict(_T5_CU_SITE_TARGET, action="cronutils_suppress")], "quartz": [], "clock": None}),
+       _rd.agent_signal({"sites": [dict(_T5_CU_SITE_TARGET, role="cohabitant")], "quartz": []}),
+       _rd.agent_signal(_T7_FIRE_AGENT)),
+      (True, True, "BBTG_AGENT applied site=cronutils:ReportMain#settleLoop:31@4e0d0d57 action=cronutils_fire",
+       "BBTG_AGENT applied site=cron4j:CronMain#main:18 action=cron4j_fire", False, None,
+       "BBTG_AGENT applied site=executor:PollService#start:42 action=fire"))
+_t5_noset = _tmp_app({})
+check("REQ-534b: readiness select → agent_marker with the cron action signal",
+      _rd.select(dict(_T5_CU, agent=_T5_CU_AGENT), _t5_noset, {"agent": _ap.fires_target(_T5_CU_AGENT)}),
+      {"kind": "agent_marker", "value": "BBTG_AGENT applied site=cronutils:ReportMain#settleLoop:31@4e0d0d57 action=cronutils_fire",
+       "source": "agent", "timeout_s": 120, "fire_lead_s": 30})
+
+check("REQ-552b: serialize v1 unchanged for 4b plans (byte-exact 4b goldens)",
+      ([_ap.serialize(_T7_AGENT_1), _ap.serialize(_T7_AGENT_2, period_ms=2000, fire_sites=("timer:AuditTimer#init:31",)),
+        _ap.serialize(dict(_T7_AGENT_1, clock=None))], "clock" in _T7_FIRE_AGENT, "clock" in _t7_mix),
+      ([_T7_GOLDEN_1, _T7_GOLDEN_2, _T7_GOLDEN_1], False, False))
+
+# v2 골든 ①②③ — Task 9(AgentConfig.parse)·Task 11(serializeAgent)이 이 리터럴을 그대로 재사용한다(3중 parity)
+_T5_V2_GOLDEN_1 = (
+    "version=2\n"
+    "site.1.id=cronutils:ReportMain#reportLoop:22@dd41b12a\n"
+    "site.1.class=com.example.cu.ReportMain\n"
+    "site.1.method=reportLoop\n"
+    "site.1.line=22\n"
+    "site.1.action=cronutils_suppress\n"
+    "site.1.expr=*/5 * * * *\n"
+    "site.1.period_ms=\n"
+    "site.2.id=cronutils:ReportMain#settleLoop:31@4e0d0d57\n"
+    "site.2.class=com.example.cu.ReportMain\n"
+    "site.2.method=settleLoop\n"
+    "site.2.line=31\n"
+    "site.2.action=cronutils_fire\n"
+    "site.2.expr=0 2 * * *\n"
+    "site.2.period_ms=2000\n"
+    "site.3.id=cronutils:ReportMain#auditLoop:40@e98da815\n"
+    "site.3.class=com.example.cu.ReportMain\n"
+    "site.3.method=auditLoop\n"
+    "site.3.line=40\n"
+    "site.3.action=cronutils_suppress\n"
+    "site.3.expr=0 3 * * *\n"
+    "site.3.period_ms=\n")
+_T5_V2_GOLDEN_2 = (
+    "version=2\n"
+    "clock.scope=com.example.hr\n"
+    "clock.target=02:00\n"
+    "clock.zone=UTC\n"
+    "clock.lead_ms=30000\n")
+_T5_V2_GOLDEN_3 = (
+    "version=2\n"
+    "site.1.id=cron4j:CronMain#main:18\n"
+    "site.1.class=com.example.c4j.CronMain\n"
+    "site.1.method=main\n"
+    "site.1.line=18\n"
+    "site.1.action=cron4j_fire\n"
+    "site.1.expr=0 2 * * *\n"
+    "site.1.period_ms=\n"
+    "site.2.id=cron4j:CronMain#main:19\n"
+    "site.2.class=com.example.c4j.CronMain\n"
+    "site.2.method=main\n"
+    "site.2.line=19\n"
+    "site.2.action=cron4j_fire\n"
+    "site.2.expr=*/10 * * * *\n"
+    "site.2.period_ms=\n")
+check("REQ-552b: serialize v2 byte-exact golden",
+      [_ap.serialize(_T5_CU_AGENT, period_ms=2000), _ap.serialize(_T5_HR_AGENT),
+       _ap.serialize(_T5_C4J_AGENT, fire_sites=("cron4j:CronMain#main:19",))],
+      [_T5_V2_GOLDEN_1, _T5_V2_GOLDEN_2, _T5_V2_GOLDEN_3])
+_t5_mixed = _ap.serialize({"sites": [dict(_T7_FIRE_AGENT["sites"][0], action="suppress")],
+                           "quartz": [{"sched": "s", "fire": [], "pause": ["g.j"]}],
+                           "clock": {"scope": ["com.example.hr", "com.example.util"], "target": "02:00:30", "zone": "Asia/Seoul", "lead_ms": 6000}})
+check("REQ-552b: v2 key order version → site → quartz → clock (scope comma list); 4b suppress site has no expr line",
+      _t5_mixed,
+      "version=2\nsite.1.id=executor:PollService#start:42\nsite.1.class=com.example.exec.PollService\nsite.1.method=start\nsite.1.line=42\n"
+      "site.1.action=suppress\nsite.1.period_ms=\nquartz.1.sched=s\nquartz.1.fire=\nquartz.1.pause=g.j\n"
+      "clock.scope=com.example.hr,com.example.util\nclock.target=02:00:30\nclock.zone=Asia/Seoul\nclock.lead_ms=6000\n")
+
+_T5_CLOCK = {"scope": ["com.example.hr"], "target": "02:00", "zone": "UTC", "lead_ms": 30000}
+check("REQ-552b: per-key charset — expr with spaces ok, clock.target 24:00 rejected, zone 'UTC+9' ok, scope java.time rejected",
+      [_t7_raises(lambda: _ap.serialize({"sites": [_T5_CU_SITE_TARGET], "quartz": []})),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, target="24:00")})),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, zone="UTC+9")})),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, scope=["java.time"])})),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, scope=["com.example.hr", "it.sauronsoftware.cron4j"])})),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, zone="UTC 9")})),
+       _t7_raises(lambda: _ap.serialize({"sites": [dict(_T5_CU_SITE_TARGET, expr="0 2 * * * $x")], "quartz": []})),
+       _t7_raises(lambda: _ap.serialize({"sites": [dict(_T5_CU_SITE_TARGET, expr="1" * 121)], "quartz": []})),
+       _t7_raises(lambda: _ap.serialize({"sites": [dict(_T5_CU_SITE_TARGET, id="cronutils:Report Main#settleLoop:31@4e0d0d57")], "quartz": []})),
+       _t7_raises(lambda: _ap.serialize({"sites": [dict(_T5_CU_SITE_TARGET, id="c" * 201)], "quartz": []}))],
+      ["no error", "ValueError", "no error", "ValueError", "ValueError", "ValueError", "ValueError", "ValueError", "ValueError", "ValueError"])
+_t5_no_expr = {k: v for k, v in _T5_CU_SITE_TARGET.items() if k != "expr"}
+check("REQ-552b: v2 structure — cron action needs expr, 4b action rejects expr, partial clock / bad lead_ms / empty scope rejected",
+      [_t7_raises(lambda: _ap.serialize({"sites": [_t5_no_expr], "quartz": []})),
+       _t7_raises(lambda: _ap.serialize({"sites": [dict(_T7_FIRE_AGENT["sites"][0], expr="0 2 * * *")], "quartz": []})),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [], "clock": {k: v for k, v in _T5_CLOCK.items() if k != "zone"}})),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, lead_ms=0)})),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, lead_ms=None)})),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, scope=[])})),
+       _t7_raises(lambda: _ap.serialize({"sites": [], "quartz": [], "clock": dict(_T5_CLOCK, scope=["a,b"])})),
+       _t7_raises(lambda: _ap.serialize({"sites": [dict(_T5_CU_SITE_TARGET, action="cronutils_pause")], "quartz": []}))],
+      ["ValueError"] * 8)
+check("REQ-552b: fire_sites maps suppress → fire per library; period_ms only on fire actions after the mapping",
+      [l for l in _ap.serialize(_T5_CU_AGENT, period_ms=2000, fire_sites=("cronutils:ReportMain#auditLoop:40@e98da815",)).splitlines()
+       if l.startswith("site.3.") and (".action=" in l or ".period_ms=" in l)]
+      + [l for l in _ap.serialize({"sites": [dict(_T7_FIRE_AGENT["sites"][0], action="suppress")], "quartz": []}, period_ms=5,
+                                  fire_sites=("executor:PollService#start:42",)).splitlines() if ".action=" in l],
+      ["site.3.action=cronutils_fire", "site.3.period_ms=2000", "site.1.action=fire"])
+
+
+def _t5_reasons(entry, cohabitants=None, agent=None):
+    e = dict(entry, cohabitants=cohabitants if cohabitants is not None else entry.get("cohabitants", []))
+    if agent is not None:
+        e["agent"] = agent
+    return _ap.reasons(e, _t7_plain)
+
+
+_t5_zone_reasons = [_t5_reasons(dict(_T5_HR, clock=dict(_T5_HR["clock"], zone=z))) for z in ("UTC+9", "Asia/Seoul", "UTC 9", "Mars/Olympus")]
+_t5_charset_reasons = [_t5_reasons(dict(_T5_HR, clock=dict(_T5_HR["clock"], target="24:00"))),
+                       _t5_reasons(dict(_T5_HR, clock=dict(_T5_HR["clock"], scope=["java.time"]))),
+                       _t5_reasons(dict(_T5_CU, cron=dict(_T5_CU["cron"], expr="0 2 * * * $x")))]
+check("REQ-552b: reasons per-key charset — zone not representable, target/scope/expr charset (closed prefix set)",
+      (_t5_zone_reasons[:2], _t5_zone_reasons[2:], [[r.split(" — ")[0] for r in rs] for rs in _t5_charset_reasons],
+       "'0 2 * * * $x'" in _t5_charset_reasons[2][0], "'java.time'" in _t5_charset_reasons[1][0], "'24:00'" in _t5_charset_reasons[0][0],
+       all(_forms7.check_reason(r) for rs in _t5_zone_reasons + _t5_charset_reasons for r in rs)),
+      ([[], []], [["trigger_unavailable: clock zone UTC 9 not representable"], ["trigger_unavailable: clock zone Mars/Olympus not representable"]],
+       [["trigger_unavailable: agent config charset"]] * 3, True, True, True, True))
+check("REQ-552b: supported cron_main plans have no reasons and serialize (reasons gate serialize)",
+      [(_t5_reasons(e, c), _t7_raises(lambda e=e, c=c: _ap.serialize(_ap.plan(e, c), period_ms=2000)))
+       for e, c in ((_T5_CU, _T5_CU_COHAB), (_T5_C4J, _T5_C4J_COHAB), (_T5_HR, []), (dict(_T5_HR, clock=dict(_T5_HR["clock"], zone="UTC+9")), []))],
+      [([], "no error")] * 4)
+
+_T5_SHARED = {"class": "com.example.cu.Shared", "method": "waitFor", "line": 12}
+_T5_CU_HELPER = dict(_T5_CU, job=dict(_T5_CU["job"], site=dict(_T5_SHARED)))
+_t5_helper_cohab = [{"name": "com.example.cu.ReportMain#audit@1", "via": "agent", "scheduler": "cron-utils", "expr": "0 3 * * *", "site": dict(_T5_SHARED)}]
+_t5_helper_same = [dict(_t5_helper_cohab[0], expr="0  2 * * *")]
+_t5_helper_agent = _ap.plan(_T5_CU_HELPER, _t5_helper_cohab)
+check("REQ-516f: cronutils same (class,method,line) different expr allowed; same expr → cron-utils site ambiguous",
+      (_t5_reasons(_T5_CU_HELPER, _t5_helper_cohab), _t5_reasons(_T5_CU_HELPER, _t5_helper_same)),
+      ([], ["trigger_unavailable: cron-utils site ambiguous (0 2 * * * @ com.example.cu.Shared#waitFor:12)"]))
+check("REQ-516f: two exprs on one helper line → distinct ids (@<8-hex>) survive plan() and serialize()",
+      ([s["id"] for s in _t5_helper_agent["sites"]],
+       [l for l in _ap.serialize(_t5_helper_agent).splitlines() if ".id=" in l or ".expr=" in l]),
+      (["cronutils:Shared#waitFor:12@4e0d0d57", "cronutils:Shared#waitFor:12@e98da815"],
+       ["site.1.id=cronutils:Shared#waitFor:12@4e0d0d57", "site.1.expr=0 2 * * *",
+        "site.2.id=cronutils:Shared#waitFor:12@e98da815", "site.2.expr=0 3 * * *"]))
+_T5_REG = {"class": "com.example.c4j.Reg", "method": "add", "line": 9}
+_t5_c4j_helper = dict(_T5_C4J, job=dict(_T5_C4J["job"], site=dict(_T5_REG)))
+check("REQ-516f: cron4j same (class,method,line) → duplicate site",
+      (_t5_reasons(_t5_c4j_helper, [dict(_T5_C4J_COHAB[0], site=dict(_T5_REG))]),
+       _t5_reasons(_t5_c4j_helper, [dict(_T5_C4J_COHAB[0], site=dict(_T5_REG, line=10))])),
+      (["trigger_unavailable: agent config duplicate site — the agent identifies sites by (class, method, line): com.example.c4j.Reg#add:9"], []))
+check("REQ-516f: lambda target site (job.site.in_lambda) → trigger_unavailable lambda; -g:none applies to cron sites, not clock-only",
+      ([r.split(":", 1)[0] + (" lambda" if "lambda" in r else "") for r in
+        _t5_reasons(dict(_T5_CU, job=dict(_T5_CU["job"], site=dict(_T5_CU["job"]["site"], in_lambda=True))), [])],
+       len(_ap.reasons(dict(_T5_CU, cohabitants=[]), _t7_gnone)), _ap.reasons(dict(_T5_HR, cohabitants=[]), _t7_gnone)),
+      (["trigger_unavailable lambda"], 1, []))
+
+_T5_MIDNIGHT = "trigger_unavailable: clock target too close to midnight for poll interval"
+check("REQ-537a: clock_lead_ms max/min rules incl. too close to midnight",
+      [_ap.clock_lead_ms(30000, 1000, "02:00", "equals"), _ap.clock_lead_ms(3000, 5000, "02:00", "equals"),
+       _ap.clock_lead_ms(30000, 1000, "00:00:01", "after"), _ap.clock_lead_ms(30000, 1000, "00:00:20", "window"),
+       _ap.clock_lead_ms(30000, 1000, "00:00:03", "after"), _ap.clock_lead_ms(30000, 1000, "00:00:01", "equals"),
+       _ap.clock_lead_ms(30000, 1000, "02:00", "after")],
+      [(30000, None), (6000, None), (None, _T5_MIDNIGHT), (19000, None), (2000, None), (30000, None), (30000, None)])
+_t5_mid = dict(_T5_HR, clock=dict(_T5_HR["clock"], target="00:00:01", compare="after"))
+check("REQ-537a: plan records lead_eff; too close to midnight → lead_ms None + trigger_unavailable reason",
+      (_ap.plan(_t5_mid, [])["clock"]["lead_ms"], _t5_reasons(_t5_mid)),
+      (None, [_T5_MIDNIGHT]))
+
+
+def _t5_clock_rows():
+    rows = []
+    for line in (_HERE / "clock_parity_cases.txt").read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            rows.append(line.split("|"))
+    return rows
+
+
+def _t5_iso_ms(text):
+    import datetime as _dt
+    return int(round(_dt.datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=_dt.timezone.utc).timestamp() * 1000))
+
+
+_t5_rows = _t5_clock_rows()
+check("REQ-537a: clock_offset_ms parity table rows",
+      [(r[:4], _ap.clock_offset_ms(r[0], r[1], int(r[2]), _t5_iso_ms(r[3]))) for r in _t5_rows
+       if _ap.clock_offset_ms(r[0], r[1], int(r[2]), _t5_iso_ms(r[3])) != (int(r[4]), int(r[5]), r[6])],
+      [])
+check("REQ-537a: clock parity table coverage (≥12 rows, 7 columns, HH:mm:ss, Asia/Seoul, UTC+9, next day, offset 0, year rollover)",
+      (len(_t5_rows) >= 12, {len(r) for r in _t5_rows}, any(r[0].count(":") == 2 for r in _t5_rows), {"Asia/Seoul", "UTC+9", "UTC"} <= {r[1] for r in _t5_rows},
+       any(r[6][:10] != r[3][:10] for r in _t5_rows), any(r[4] == "0" for r in _t5_rows), any(r[6][:4] != r[3][:4] for r in _t5_rows)),
+      (True, {7}, True, True, True, True, True))
 
 
 # ─── 4b Task 11: 비 Boot 게이트 식별자 경계 매칭 + 외부 호스트 헬퍼 (spec §6.2·§6.3) ───
