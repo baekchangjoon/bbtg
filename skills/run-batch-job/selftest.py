@@ -1348,6 +1348,16 @@ def _ute_pred(**kw):
         return repr(exc)
 
 
+_pt4c = Path(tempfile.mkdtemp(prefix="pf-4c-"))
+(_pt4c / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+for _fn4c, _m4c in (("a.json", dict(_CM_T, name="com.example.os.ExportMain#run@0")), ("b.json", dict(_CM_T, name="com.example.cu.ReportMain#report@0", lifecycle="resident")),
+                    ("c.json", {"kind": "batch_job", "name": "legacy", "runtime": "spring"}), ("d.json", {"kind": "quartz_job", "name": "q", "runtime": "spring"}),
+                    ("e.json", {"kind": "batch_job", "name": "bootjob", "runtime": "boot"})):
+    (_pt4c / ".bbtg/artifacts/batch-map" / _fn4c).write_text(json.dumps(_m4c), encoding="utf-8")
+(_pt4c / ".bbtg/artifacts/batch-map/z.json").write_text("{broken", encoding="utf-8")
+check("REQ-534d: probe_forms.probe_targets collects terminating non-Boot maps incl. cron_main lifecycle=terminating",
+      [m["name"] for m in pf.probe_targets(_pt4c)] if hasattr(pf, "probe_targets") else "no probe_targets", ["com.example.os.ExportMain#run@0", "legacy"])
+shutil.rmtree(_pt4c, ignore_errors=True)
 check("REQ-534d: unsupported_test_errors(pred=...) matches BatchBlackBoxTest of unsupported one-shot map",
       (_ute_pred(pred=rbj.terminating_nonboot), _ute_pred()), (["LegacyExportBatchBlackBoxTest", "ExportMainRunBatchBlackBoxTest"], ["LegacyExportBatchBlackBoxTest"]))   # batch-map 파일 이름순(a·c)
 if _JAVA_SKIP_REASON:

@@ -2675,11 +2675,23 @@ check("REQ-580b: BOOT_RUN/NONBOOT_CTX_NEW single objects shared by boot/spring/r
       (_rp4c is not None and _rb4c._RUN is _rp4c.BOOT_RUN, _rp4c is not None and _rs4c._CTX_NEW is _rp4c.NONBOOT_CTX_NEW,
        _rp4c is not None and _rr4c._NONBOOT_CTX is _rp4c.NONBOOT_CTX_NEW, _rp4c is not None and _rr4c._BOOT_RUN is _rp4c.BOOT_RUN),
       (True, True, True, True))
+def _group1_4c(rx, text):
+    """패턴이 맞지 않으면 None — 스위트가 크래시하지 않고 FAIL 로 보이게 (py3.9, walrus 없음)."""
+    found = rx.search(text) if rx is not None else None
+    return found.group(1) if found else None
+
+
 check("REQ-580b: NONBOOT_CTX_NEW pattern text and group(1) (GenericApplicationContext included)",
       (_rp4c.NONBOOT_CTX_NEW.pattern if _rp4c else None,
-       _rp4c.NONBOOT_CTX_NEW.search("x = new GenericApplicationContext();").group(1) if _rp4c else None),
+       _group1_4c(_rp4c.NONBOOT_CTX_NEW if _rp4c else None, "x = new GenericApplicationContext();")),
       (r"\bnew\s+(AnnotationConfigApplicationContext|ClassPathXmlApplicationContext|GenericXmlApplicationContext|GenericApplicationContext)\s*\(",
        "GenericApplicationContext"))
+_gac_app = _tmp_app({"src/main/java/s/SchedCfg.java": _SFB_CFG,
+                     "src/main/java/s/GenMain.java": 'package s;\npublic class GenMain { public static void main(String[] args) throws Exception {\n'
+                                                     '  GenericApplicationContext ctx = new GenericApplicationContext();\n'
+                                                     '  new AnnotatedBeanDefinitionReader(ctx).register(SchedCfg.class); ctx.refresh(); Thread.currentThread().join(); } }\n'})
+check("REQ-580b: resident_main — GenericApplicationContext main → style annotation_context (spec §3.5)",
+      _rm("spring6", _gac_app, {"config_class": "s.SchedCfg"}), {"main": "s.GenMain", "style": "annotation_context", "args_format": ""})
 check("REQ-503: scope_reasons default F2 text unchanged",
       _f4c.scope_reasons("gradle", "postgresql"),
       ["build_unsupported: gradle build (4a F2 supports Maven only)", "dialect_unsupported: postgresql (4a F2 probe supports MySQL/MariaDB only)"])

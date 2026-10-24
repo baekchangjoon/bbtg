@@ -930,10 +930,11 @@ for _n4c, _lc4c in (("r", "resident"), ("t", "terminating")):
                                                                                    "generation": "unsupported", "generation_reasons": ["trigger_unavailable: x"]}), encoding="utf-8")
 check("REQ-534a: resident_nonboot_maps includes cron_main lifecycle=resident",
       sorted(m["name"] for m in rsj.resident_nonboot_maps(_p4c)), ["com.example.M#r@0"])
+# 제품 호출부(nonboot_precheck → unsupported_test_errors(pred=…))를 그대로 지난다 — 옛 kinds=RESIDENT_KINDS 로 되돌리면 MR 이 빠져 FAIL
+# (maps 가 모두 unsupported 라 forms_precheck 는 docker 를 부르지 않고, runtime.json 없음 사유만 앞에 붙는다)
+_np4c = rsj.nonboot_precheck(_p4c, _p4c / "docker" / "docker-compose.yml", [], "MRScheduledBlackBoxTest,MTScheduledBlackBoxTest", build="maven", docker_cmd=("false",))
 check("REQ-534a: nonboot_precheck unsupported-test check uses resident predicate (cron_main resident only)",
-      [e.split(":")[0] for e in rsj.rbj.unsupported_test_errors(_p4c, "MRScheduledBlackBoxTest,MTScheduledBlackBoxTest",
-                                                                 suffix="ScheduledBlackBoxTest", pred=lambda m: rsj.forms.is_resident(m) and rsj.forms.is_nonboot(m))]
-      if "pred" in rsj.rbj.unsupported_test_errors.__code__.co_varnames else "no pred", ["MRScheduledBlackBoxTest"])
+      sorted(e.split(":")[0] for e in _np4c if e.split(":")[0].endswith("ScheduledBlackBoxTest")), ["MRScheduledBlackBoxTest"])
 shutil.rmtree(_p4c, ignore_errors=True)
 
 ok = sum(1 for r in _results if r[1]); total = len(_results)

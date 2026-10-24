@@ -522,6 +522,20 @@ def install_signal_handlers() -> None:
     signal.signal(signal.SIGTERM, _interrupt)
 
 
+def probe_targets(project_dir: Path) -> list:
+    """프로브 후보 batch-map — 종료형 비 Boot 진입점(엔트리 술어, spec §3.1: F2·F9 1회 실행형). 읽을 수 없는 파일은 건너뛴다(파일 이름순)."""
+    maps = []
+    d = project_dir / ".bbtg/artifacts/batch-map"
+    for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
+        try:
+            m = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(m, dict) and forms.is_terminating_nonboot(m):
+            maps.append(m)
+    return maps
+
+
 def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str, ops_factory=None) -> int:
     from common_lib import shared_sut
     runtime_path = project_dir / RUNTIME_JSON
@@ -537,16 +551,7 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str, ops
         for r in runtime["unsupported"]:
             print("❌ %s" % r)
         return EXIT_PRECHECK
-    maps = []
-    d = project_dir / ".bbtg/artifacts/batch-map"
-    for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
-        try:
-            m = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(m, dict) and forms.is_terminating_nonboot(m):          # 엔트리 술어 (spec §3.1) — F2·F9 1회 실행형
-            maps.append(m)
-    targets = eligible(maps)
+    targets = eligible(probe_targets(project_dir))
     if not targets:
         print("❌ 프로브할 비 Boot 진입점이 없습니다 — inspect-batch --job <name> 으로 batch-map 을 먼저 만드세요")
         return EXIT_PRECHECK
