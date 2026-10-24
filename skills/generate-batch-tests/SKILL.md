@@ -432,6 +432,7 @@ class SettleBatchBlackBoxTest {
 |---|---|
 | `skills/generate-batch-tests/templates/` | `BatchLauncher.java`, `BatchMeta.java`, `Db.java` |
 | `skills/common_lib/java_templates/` | `TestSchema.java`, `SchemaDb.java` |
+| `skills/generate-scheduled-tests/templates/` (HTTP effects가 있을 때, 기존 `WireMockStubs`가 없으면) | `WireMockStubs.java` |
 
 모두 첫 줄 `package ${PACKAGE};`만 치환해 테스트 소스 루트에 복사한다(이미 있으면 재사용). 4c 이전 사본은 비밀번호 env 폴백이 없어 실행기가 exit 3으로 거부하므로 다시 복사한다.
 

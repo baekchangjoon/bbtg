@@ -636,7 +636,7 @@ JVM이 agent 부착 때 찍는 CDS 공유 경고 한 줄은 무해하며 진단 
 - **C1 이름**: 테스트 클래스 `<pascal_name>ScheduledBlackBoxTest`, SQL `sql/<file_stem>-setup.sql`, `startResident`의 두 번째 인자 `"<file_stem>"`. 세 값 모두 batch-map에 저장된 값을 그대로 쓴다(선택자에서 다시 만들지 않는다 — 같은 `main`에 같은 작업 메서드의 등록이 둘이면 `-<k>` 접미가 붙는다).
 - **C2 기동·관측**: `try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "<file_stem>", schema, TARGET, extraArgs))` 안에서 `awaitEffect(TARGET, <min_effects>, Duration.ofSeconds(<window_s>))` 뒤 `assertTrue(seen - sut.baseline() >= <min_effects>, …)`. `extraArgs`는 케이스 `expected.override_args`를 순서 그대로 쓴다. `window_s`는 batch-map `observe.window_s`를 넘을 수 없다 — 분 단위 방언(`${FIRE_CRON_UNIX}`·분 단위 `${FIRE_TIME}`)은 발화가 분 경계로 밀리므로 batch-map이 이미 `fire_lead_s + 90`으로 잡아 둔다.
 - **C3 재정의 실효(`property` 경로)**: `cronProperty_`·`clockProperty_`는 `awaitEffect` 뒤 `sut.assertFiredWithin(sut.fireAt().toEpochMilli() - 1_000, sut.fireAt().toEpochMilli() + 30_000)`을 부른다(4b Q6의 크론 재정의와 같은 식). `fireAt`은 런처가 정한다.
-- **C4 발화 값 placeholder는 런처가 치환한다**: `override_args`의 `${FIRE_CRON}`·`${FIRE_CRON_QUARTZ}`·`${FIRE_CRON_UNIX}`·`${FIRE_TIME}`는 **글자 그대로** `extraArgs`에 옮긴다. 테스트가 크론 식·시각 값을 계산하거나 `LocalTime.now()`로 만들지 않는다(분 경계 올림은 런처의 `fireAt` 계산이 맡는다). 한 엔트리의 `override_args`에 분 단위와 초 단위 placeholder를 섞지 않는다(런처가 `mixed fire placeholder units`로 거부한다 — 한 단위로 맞춰 inspect를 다시 실행한다).
+- **C4 발화 값 placeholder는 런처가 치환한다**: `override_args`의 `${FIRE_CRON}`·`${FIRE_CRON_QUARTZ}`·`${FIRE_CRON_UNIX}`·`${FIRE_TIME}`는 **글자 그대로** `extraArgs`에 옮긴다. 테스트가 크론 식·시각 값을 계산하거나 `LocalTime.now()`로 만들지 않는다(분 경계 올림은 런처의 `fireAt` 계산이 맡는다). `--<key>=<값>` 토큰은 런처가 batch-map `overrides[].via`(크론·시각 키는 `overlay_file` 또는 `env`; 탐지기는 `-D`만 가능한 크론 키를 만들지 않는다)로 라우팅한다. 테스트는 이것을 `-D`로 바꾸거나 overlay를 직접 만들지 않는다. 한 엔트리의 `override_args`에 분 단위와 초 단위 placeholder를 섞지 않는다(런처가 `mixed fire placeholder units`로 거부한다 — 한 단위로 맞춰 inspect를 다시 실행한다).
 - **C5 agent·시계 이동은 런처가 처리하고 테스트는 언급하지 않는다**: `cronAgent_`·`clockShift_`의 테스트 소스에 agent 경로·설정 이름·`clock.` 키·시각 값을 쓰지 않는다(`[R-F4]`). 런처가 batch-map `agent`(`sites[]`, `clock`)를 읽어 설정을 쓰고 붙이고 지운다. `cronAgent_`·`clockShift_`는 **증가분 ≥ 1만** 단언한다(원래 주기가 관측 창보다 길어도 첫 발화만 당겨지므로 정확한 횟수는 단언하지 않는다).
 - **C6 시계 이동 신호**: `clockShift_`는 런처가 agent의 `BBTG_AGENT clock action=shift … fire_real_ms=<n>` 줄로 `fireAt`을 정한다. 테스트는 `assertFiredWithin`을 부르지 않는다(런처가 `[fireAt − 1s, fireAt + 30s]` 밖 관측을 `clock shift fired outside window …`로 실패시킨다).
 - **C7 실패 주기 토큰**: `--bbtg.agent.period-ms=2000`은 plan-tests가 `failure*_` 케이스의 `override_args`에 넣은 경우에만 옮긴다(cron4j·cron-utils 실패·대조군 쌍, 두 케이스 동일). 성공 케이스에는 쓰지 않는다.
@@ -651,7 +651,7 @@ JVM이 agent 부착 때 찍는 CDS 공유 경고 한 줄은 무해하며 진단 
 - **`failureContinues_`** (cron4j, cron-utils caught): 표식 행 setup → `awaitEffect(TARGET, 1, …)`로 첫 시도를 본 뒤 그 시점의 시도 행 수를 저장 → `Thread.sleep(<continue_s × 1000> 리터럴)` 뒤 시도 행 수가 `additional_attempts_min`(1) 이상 늘었음을 단언한다(`"실패 뒤에도 루프 지속"`).
 - **`failureStops_`**, cron-utils propagates: 같은 시작 → 첫 시도 뒤 `Thread.sleep(<quiet_s × 1000> 리터럴)` → 시도 행 수가 같음(`"추가 시도 0"`) → `sut.containerState()`가 `exited`로 시작하고 종료 코드가 0이 아님을 단언한다. 예외가 `main`을 끝낸 것이 중단의 직접 증거다.
 - **`failureStops_`**, hand_rolled propagates: 표식 행 setup → 1회 발화(`property` 재정의 또는 시계 이동) → `awaitEffect(TARGET, 1, …)` 뒤 컨테이너가 `exited`가 될 때까지 500ms 간격으로 `containerState()`를 보며 `<window_s>`초 리터럴 안에서 기다리고 종료 코드 ≠ 0을 단언한다.
-- **`failureControl_`**: 표식 없음 → `awaitEffect(TARGET, 2, …)` + `seen - sut.baseline() >= 2` + 시도 행 `schema.db().count(…) >= 2`(SB2). hand_rolled 대조군(`expect_running`)은 발화 뒤 `containerState()`가 `running`으로 시작함을 단언한다. 대조군이 같은 구성에서 증가를 보이므로 실패 쪽의 "증가 0"이 공허하지 않다.
+- **`failureControl_`**: 표식 없음 → `awaitEffect(TARGET, <min_effects>, …)` + `seen - sut.baseline() >= <min_effects>` + 시도 행 `schema.db().count(…) >= <min_effects>`(SB2). `<min_effects>`는 plan 케이스의 값이다: cron4j·cron-utils(주기 2000ms로 반복 발화)는 2, hand_rolled(루프가 1회만 발화)는 1이며 hand_rolled 대조군은 `expect_running`이라 발화 뒤 `containerState()`가 `running`으로 시작함도 단언한다. 대조군이 같은 구성에서 증가를 보이므로 실패 쪽의 "증가 0"이 공허하지 않다.
 - 실패 케이스가 **없는** 경우는 `notes`에 사유가 남는다(`failure case not generated: exception handling unknown`, `failure continuation not observable for externalized <scheduler> entry (fires once)`, `failure continuation not observable for hand_rolled caught loop`, 표식 테이블 없음). 생성하지 않고 그대로 보고한다.
 
 ### 시계 이동 테스트 — 단언 금지 항목
@@ -682,7 +682,7 @@ class ReportMainReportScheduledBlackBoxTest {
             schema.db().executeFile("sql/report-main-report-setup.sql", Map.of("TID", tid));
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET,
                     List.of("--report.cron=${FIRE_CRON_UNIX}"))) {                               // = expected.override_args, placeholder 그대로
-                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(120));
+                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(120));   // = observe.window_s (넘기면 IllegalArgumentException)
                 assertTrue(seen - sut.baseline() >= 1, "report_attempt 증가분");
                 sut.assertFiredWithin(sut.fireAt().toEpochMilli() - 1_000, sut.fireAt().toEpochMilli() + 30_000);
             }
@@ -695,13 +695,14 @@ class ReportMainReportScheduledBlackBoxTest {
 ```
 
 ```java
+    // 클래스 ReportMainSettleScheduledBlackBoxTest (batch-map file_stem report-main-settle), TARGET = Effect.dbWrite("settle_attempt", null) (observe.target)
     @Test
     void cronAgent_settle() throws Exception {                                                    // trigger.kind = cronutils.hardcoded: 테스트는 agent 를 모른다
         String tid = BatchLauncher.nextTid();
         try (TestSchema schema = TestSchema.create(tid)) {
             schema.db().executeFile("sql/report-main-settle-setup.sql", Map.of("TID", tid));
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "report-main-settle", schema, TARGET, List.of())) {
-                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));
+                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));   // = observe.window_s
                 assertTrue(seen - sut.baseline() >= 1, "settle_attempt 증가분 (첫 발화만 당김)");
             }
             assertTrue(schema.db().count("SELECT COUNT(*) FROM settle_result") >= 1, "효과 행 (SB2 DB 단언)");
@@ -709,13 +710,14 @@ class ReportMainReportScheduledBlackBoxTest {
         }
     }
 
+    // 클래스 HrMainCloseScheduledBlackBoxTest (file_stem hr-main-close), TARGET = Effect.dbWrite("hr_attempt", null) (observe.target)
     @Test
     void clockShift_close() throws Exception {                                                    // trigger.kind = clock.hardcoded: 시계 이동은 런처 몫
         String tid = BatchLauncher.nextTid();
         try (TestSchema schema = TestSchema.create(tid)) {
             schema.db().executeFile("sql/hr-main-close-setup.sql", Map.of("TID", tid));
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "hr-main-close", schema, TARGET, List.of())) {
-                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(120));
+                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(120));   // = observe.window_s
                 assertTrue(seen - sut.baseline() >= 1, "hr_attempt 증가분");
             }
             assertTrue(schema.db().count("SELECT COUNT(*) FROM hr_close") >= 1, "행 수만 단언한다 — 시각 컬럼을 실제 시각과 비교하지 않는다");
@@ -724,6 +726,7 @@ class ReportMainReportScheduledBlackBoxTest {
 ```
 
 ```java
+    // 클래스 ReportMainSettleScheduledBlackBoxTest (file_stem report-main-settle), TARGET = Effect.dbWrite("settle_attempt", null)
     private static final List<String> ARGS = List.of("--bbtg.agent.period-ms=2000");           // = expected.override_args (failure* 두 케이스 동일)
 
     @Test
@@ -732,7 +735,7 @@ class ReportMainReportScheduledBlackBoxTest {
         try (TestSchema schema = TestSchema.create(tid)) {
             schema.db().executeFile("sql/report-main-settle-setup.sql", Map.of("TID", tid));    // settle_marker 표식 행 포함
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "report-main-settle", schema, TARGET, ARGS)) {
-                sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));
+                sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));   // = observe.window_s
                 long attempts = schema.db().count("SELECT COUNT(*) FROM settle_attempt");
                 Thread.sleep(6_000);                                                              // expected.quiet_s = 3 × 2초
                 assertEquals(attempts, schema.db().count("SELECT COUNT(*) FROM settle_attempt"), "추가 시도 0 (예외로 루프 중단)");
@@ -747,7 +750,7 @@ class ReportMainReportScheduledBlackBoxTest {
         String tid = BatchLauncher.nextTid();
         try (TestSchema schema = TestSchema.create(tid)) {                                       // 표식 행 없음
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "report-main-settle", schema, TARGET, ARGS)) {
-                long seen = sut.awaitEffect(TARGET, 2, Duration.ofSeconds(30));
+                long seen = sut.awaitEffect(TARGET, 2, Duration.ofSeconds(30));   // = observe.window_s
                 assertTrue(seen - sut.baseline() >= 2, "대조군: 표식 없으면 계속 실행");
             }
             assertTrue(schema.db().count("SELECT COUNT(*) FROM settle_attempt") >= 2, "시도 기록 행 (SB2 DB 단언)");
