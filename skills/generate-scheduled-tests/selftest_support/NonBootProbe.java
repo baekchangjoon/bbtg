@@ -31,6 +31,8 @@ public class NonBootProbe {
             try {
                 Thread.sleep(ms);
                 db.execute(sql);
+                String flag = System.getProperty("probe.exitFlag");                       // 4c Task 17: 효과 직후 SUT 종료 흉내 (FakeDocker FAKE_DOCKER_EXIT_FLAG)
+                if (flag != null) Files.writeString(Path.of(flag), "exited");
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }

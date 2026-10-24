@@ -18,6 +18,8 @@ case "$1" in
     # stop 이전: FAKE_DOCKER_INSPECT(기본 "running 0"). stop 이후: FAKE_DOCKER_INSPECT_AFTER_STOP → FAKE_DOCKER_INSPECT → "exited 143"(SIGTERM 정상 종료)
     if grep -q '^stop ' "${FAKE_DOCKER_LOG:-/dev/null}" 2>/dev/null; then
       printf '%s\n' "${FAKE_DOCKER_INSPECT_AFTER_STOP:-${FAKE_DOCKER_INSPECT:-exited 143}}"
+    elif [ -n "$FAKE_DOCKER_EXIT_FLAG" ] && [ -f "$FAKE_DOCKER_EXIT_FLAG" ]; then
+      printf '%s\n' "exited 1"   # 4c Task 17: 프로브가 효과를 쓴 뒤 만든 표식 파일 → SUT 가 스스로 끝난 상태 흉내
     else
       printf '%s\n' "${FAKE_DOCKER_INSPECT-running 0}"
     fi;;

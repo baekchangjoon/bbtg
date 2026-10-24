@@ -887,6 +887,17 @@ final class ScheduledLauncher implements AutoCloseable {
 
     private static String jsonEscape(String v) { return v.replace("\\", "\\\\").replace("\"", "\\\""); }
 
+    /** 첫 효과 관측 시각을 한 번만 기록하고(주입 실효 확인용, spec §8.5), 시계 이동 진입점이면 창 [fireAt − 1s, fireAt + 30s] 밖을 실패시킨다(4c spec §7.3).
+     *  폴링 경로와 종료 뒤 재집계 경로(효과를 쓰고 끝난 SUT)가 같이 쓴다 — 종료 뒤 경로의 시각은 최대 폴링 간격(500ms)만큼 늦을 수 있고 하한 허용 1s 안이다. */
+    private void recordFirstEffect() throws IOException, InterruptedException {
+        if (firstEffectAt != null) return;
+        firstEffectAt = Instant.now();
+        if (clockScope != null && fireAt != null && (firstEffectAt.isBefore(fireAt.minusSeconds(1)) || firstEffectAt.isAfter(fireAt.plusSeconds(30)))) {
+            stop();
+            throw new AssertionError("clock shift fired outside window (fireAt=" + fireAt + ", observed=" + firstEffectAt + ")");
+        }
+    }
+
     /** 500ms 마다 컨테이너 상태 → 효과 수. 기준값 + n 이상이면 반환, 컨테이너가 먼저 끝나면 즉시 실패, 시한(allowance + window) 초과도 실패 (spec §8.2). */
     long awaitEffect(Effect target, long minEffects, Duration window) throws Exception {
         if (window.toSeconds() > observeWindow)                                                  // 동거 cron 가드 창(allowance + observe.window_s + 30)이 관측을 덮도록
@@ -897,29 +908,15 @@ final class ScheduledLauncher implements AutoCloseable {
             String state = containerState();
             if (!state.startsWith("running")) {
                 long last = countEffect(effectDb, target, tid);                                   // 4c Task 17: 효과를 쓰고 끝난 SUT(실패 중단 시나리오) — 마지막 폴링 뒤 쓴 효과도 본다
-                if (last >= baseline + minEffects) {
-                    if (firstEffectAt == null) {
-                        firstEffectAt = Instant.now();
-                        if (clockScope != null && fireAt != null && (firstEffectAt.isBefore(fireAt.minusSeconds(1)) || firstEffectAt.isAfter(fireAt.plusSeconds(30)))) {
-                            stop();
-                            throw new AssertionError("clock shift fired outside window (fireAt=" + fireAt + ", observed=" + firstEffectAt + ")");
-                        }
-                    }
-                    return last;
-                }
+                if (last > baseline) recordFirstEffect();
+                if (last >= baseline + minEffects) return last;
                 String code = state.contains(" ") ? state.substring(state.lastIndexOf(' ') + 1) : "?";
                 String tail = logTail(50);
                 stop();
                 throw new AssertionError("SUT exited before effect (exit " + code + "): " + BatchLauncher.redact(tail));
             }
             seen = countEffect(effectDb, target, tid);
-            if (seen > baseline && firstEffectAt == null) {
-                firstEffectAt = Instant.now();                                                  // 주입 실효 확인용 첫 효과 관측 시각 (spec §8.5)
-                if (clockScope != null && fireAt != null && (firstEffectAt.isBefore(fireAt.minusSeconds(1)) || firstEffectAt.isAfter(fireAt.plusSeconds(30)))) {
-                    stop();                                                                     // 4c spec §7.3: 시계 이동 창 [fireAt − 1s, fireAt + 30s] 밖
-                    throw new AssertionError("clock shift fired outside window (fireAt=" + fireAt + ", observed=" + firstEffectAt + ")");
-                }
-            }
+            if (seen > baseline) recordFirstEffect();
             if (seen >= baseline + minEffects) return seen;
             checkBootAgentApplied();
             Thread.sleep(500);

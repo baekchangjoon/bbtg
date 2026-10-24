@@ -1573,6 +1573,9 @@ def _t11_start(base_props):
     sc("T9", "clk-noread", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000)}, sprops={"probe.awaitS": "2"})
     sc("T9", "clk-read", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000, first_read)}, sprops={"probe.awaitS": "2"})
     sc("T9", "clk-outside", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000, first_read)}, sprops={"probe.awaitS": "10", "probe.effectDelayMs": "1500"})
+    exit_flag = str(logs_dir / "clk-outside-exited.flag")                               # 4c Task 17 fix #1: 효과 뒤 곧 종료 + 창 밖 → 종료 뒤 재집계 경로의 창 검사
+    sc("T9", "clk-outside-exited", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000, first_read), "FAKE_DOCKER_EXIT_FLAG": exit_flag},
+       sprops={"probe.awaitS": "10", "probe.effectDelayMs": "1500", "probe.exitFlag": exit_flag})
     sc("T9", "clk-runfail", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000), "FAKE_RUN_EXIT": "1"})
     # fix round 1 #2: fire_real_ms 가 long 범위 밖(20자리) → 파싱 실패도 fail closed 문구
     sc("T9", "clk-malformed", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": "Scheduler started\nBBTG_AGENT clock action=shift offset_ms=1 target=2026-10-25T02:00:00Z "
@@ -1803,6 +1806,10 @@ def _t11_finish(st):
           (bool(mo), mo is not None and ms(mo.group(1)) == ms(rv.get("fireAt")), mo is not None and ms(mo.group(2)) is not None and num(rv, "firstEffectAt") is not None and abs(ms(mo.group(2)) - num(rv, "firstEffectAt")) <= 1,
            "stop -t 10 bbtg-R1-T9" in lines),
           (True, True, True, True))
+    rv, lines = res("clk-outside-exited")
+    mo = re.fullmatch(r"clock shift fired outside window \(fireAt=(\S+), observed=(\S+)\)", rv.get("awaitError") or "")
+    check("REQ-537a: effect then SUT exit, effect outside window → post-exit recount path also fails 'clock shift fired outside window' (not SUT exited)",
+          (bool(mo), mo is not None and ms(mo.group(1)) == ms(rv.get("fireAt")), "stop -t 10 bbtg-R1-T9" in lines), (True, True, True))
     rv, lines = res("clk-late")
     mo = re.fullmatch(r"clock shift fired outside window \(fireAt=(\S+), observed=(\S+)\)", rv.get("awaitError") or "")
     late = (ms(mo.group(2)) - ms(mo.group(1))) if mo and ms(mo.group(1)) is not None and ms(mo.group(2)) is not None else None
