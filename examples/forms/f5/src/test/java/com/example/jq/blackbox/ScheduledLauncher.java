@@ -365,6 +365,23 @@ final class ScheduledLauncher implements AutoCloseable {
     static long bootAgentDeadlineS() { return Long.getLong("test.scheduled.selftest.boot-agent-deadline-s", BOOT_AGENT_DEADLINE_S); }
     /** 재정의 크론 발화 시각과 준비 완료 사이의 최소 여유 (spec §7.2 5). */
     static final long READY_MARGIN_S = 5;
+
+    /** 초·나노가 0이면 그대로, 아니면 다음 분 경계 (spec §6.3 — Python cron_eval.ceil_to_minute 와 같은 값). */
+    static Instant ceilToMinute(Instant now) {
+        Instant floor = now.truncatedTo(java.time.temporal.ChronoUnit.MINUTES);
+        return floor.equals(now) ? now : floor.plusSeconds(60);
+    }
+
+    /** fireAt 의 존 로컬 분·시·일·월로 만든 1회 unix 크론 `m h d M *` (Python cron_eval.one_shot_unix_cron). */
+    static String oneShotUnixCron(Instant fireAt, ZoneId zone) {
+        ZonedDateTime local = fireAt.atZone(zone);
+        return local.getMinute() + " " + local.getHour() + " " + local.getDayOfMonth() + " " + local.getMonthValue() + " *";
+    }
+
+    /** 존 로컬 `HH:mm`(granularity "minute") 또는 `HH:mm:ss` (Python cron_eval.fire_time). */
+    static String fireTime(Instant fireAt, ZoneId zone, String granularity) {
+        return fireAt.atZone(zone).format(java.time.format.DateTimeFormatter.ofPattern("minute".equals(granularity) ? "HH:mm" : "HH:mm:ss"));
+    }
     private static final Pattern AGENT_KEY = Pattern.compile("[A-Za-z0-9._]+");
     private static final Pattern AGENT_VALUE = Pattern.compile("[A-Za-z0-9._$#:,-]*");
     private static final Pattern ENV_KEY = Pattern.compile("[A-Z_][A-Z0-9_]*");

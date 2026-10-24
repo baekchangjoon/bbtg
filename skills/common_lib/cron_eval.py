@@ -2,6 +2,8 @@
 """Spring 6필드 cron(초 분 시 일 월 요일)의 다음 발화 시각 — 런타임 가드(ScheduledLauncher 와 동일 알고리즘)와 inspect-batch 정적 판정용.
 지원: * ? */n a-b a,b a-b/n, 요일 0-7(0·7=SUN)·MON..SUN, 월 1-12·JAN..DEC. 미지원(L W # 등) → CronUnsupported.
 Quartz 방언(dialect="quartz"): 7번째 연도 필드 허용, 요일 1=SUN..7=SAT(역순 범위 감싸기).
+unix·cron4j 방언: 5필드(분 시 일 월 요일) — 초 필드 `0` 을 앞에 붙여 6필드 경로로 계산, 요일 0·7=SUN(spring 요일 의미론). cron4j `|` 다중 패턴은 미지원.
+  일·요일이 둘 다 제한(`*`·`?` 로 시작하지 않음)되면 vixie cron 의미론(OR — 둘 중 하나만 맞아도 발화), spring·quartz 는 AND.
 교차 검증 표: skills/common_lib/cron_parity_cases.txt (Python selftest·Java JVM selftest 가 같은 파일을 읽는다).
 Python 3.9: zoneinfo 표준 모듈."""
 from __future__ import annotations
@@ -77,9 +79,32 @@ def _val(token: str, names: dict) -> int:
     return int(text)
 
 
+UNIX_DIALECTS = ("unix", "cron4j")
+
+
+def _to_six(expr: str, dialect: str) -> str:
+    """unix·cron4j 5필드 → 초 `0` 을 앞에 붙인 6필드. 그 밖 방언은 그대로. 5필드가 아니거나 `|` 다중 패턴이면 CronUnsupported."""
+    if dialect not in UNIX_DIALECTS:
+        return expr
+    if "|" in expr:
+        raise CronUnsupported("다중 패턴 미지원: %r" % expr)
+    if len(expr.split()) != 5:
+        raise CronUnsupported("5필드 cron 이 아님: %r" % expr)
+    return "0 " + expr
+
+
+def dom_dow_or(expr: str, dialect: str) -> bool:
+    """unix·cron4j 에서 일·요일 필드가 둘 다 제한됐는가(`*`·`?` 로 시작하면 제한 아님 — vixie) → OR 의미론."""
+    if dialect not in UNIX_DIALECTS:
+        return False
+    fields = expr.split()
+    return len(fields) == 5 and not fields[2].startswith(("*", "?")) and not fields[4].startswith(("*", "?"))
+
+
 def parse(cron6: str, dialect: str = "spring"):
-    """반환 (sets[6], years|None). dialect quartz: 7번째 연도 필드 허용, 요일은 Quartz 의미론(1=SUN..7=SAT)으로 펼쳐 0..6 으로 변환."""
-    fields = cron6.split()
+    """반환 (sets[6], years|None). dialect quartz: 7번째 연도 필드 허용, 요일은 Quartz 의미론(1=SUN..7=SAT)으로 펼쳐 0..6 으로 변환.
+    unix·cron4j: 5필드 → 초 0 접두 후 spring 요일 의미론."""
+    fields = _to_six(cron6, dialect).split()
     years = None
     if dialect == "quartz" and len(fields) == 7:
         years = _expand(fields[6], 1970, 2099, {})
@@ -99,8 +124,9 @@ def parse(cron6: str, dialect: str = "spring"):
 
 
 def next_fire(cron6: str, now: datetime, zone: str = "UTC", dialect: str = "spring") -> Optional[datetime]:
-    """now 이후(strictly after) 첫 발화 시각(UTC aware). 1년 안에 없으면 None."""
+    """now 이후(strictly after) 첫 발화 시각(UTC aware). 1년 안에 없으면 None. 미지원 문법은 CronUnsupported."""
     (sec, minute, hour, dom, mon, dow), years = parse(cron6, dialect)
+    use_or = dom_dow_or(cron6, dialect)
     tz = ZoneInfo(zone or "UTC")
     t = (now.astimezone(tz) + timedelta(seconds=1)).replace(microsecond=0)
     end = t + timedelta(days=366)
@@ -111,7 +137,9 @@ def next_fire(cron6: str, now: datetime, zone: str = "UTC", dialect: str = "spri
         if t.month not in mon:
             t = (t.replace(day=1, hour=0, minute=0, second=0) + timedelta(days=32)).replace(day=1)
             continue
-        if t.day not in dom or ((t.weekday() + 1) % 7) not in dow:      # Python weekday Mon=0 → cron Sun=0
+        day_ok = t.day in dom
+        dow_ok = ((t.weekday() + 1) % 7) in dow                           # Python weekday Mon=0 → cron Sun=0
+        if not (day_ok or dow_ok if use_or else day_ok and dow_ok):
             t = (t + timedelta(days=1)).replace(hour=0, minute=0, second=0)
             continue
         if t.hour not in hour:
@@ -140,11 +168,21 @@ PARITY_CASES = Path(__file__).with_name("cron_parity_cases.txt")
 
 
 def parity_cases(path=None) -> list:
-    """교차 검증 표 → [(cron, dialect, now_iso, zone, expected)] (주석·빈 줄 제외). Java LauncherProbe 도 같은 파일을 읽는다."""
+    """교차 검증 표 → [(cron, dialect, now_iso, zone, expected)] (주석·빈 줄·FIRE 행 제외). Java LauncherProbe 도 같은 파일을 읽는다."""
     rows = []
     for line in Path(path or PARITY_CASES).read_text(encoding="utf-8").splitlines():
-        if line.strip() and not line.startswith("#"):
-            rows.append(tuple(line.split("|")))
+        if line.strip() and not line.startswith("#") and not line.startswith("FIRE|"):
+            row = tuple(line.split("|"))
+            rows.append((row[0].replace("{PIPE}", "|"),) + row[1:])             # 크론 칸의 '|' 는 {PIPE} 로 쓴다
+    return rows
+
+
+def fire_cases(path=None) -> list:
+    """표의 FIRE 행 → [(nowIso, lead_s, unit, zone, expectedFireAtIso, expectedCron, expectedTime)]. Java LauncherProbe 도 같은 분리를 한다."""
+    rows = []
+    for line in Path(path or PARITY_CASES).read_text(encoding="utf-8").splitlines():
+        if line.startswith("FIRE|"):
+            rows.append(tuple(line.split("|")[1:]))
     return rows
 
 
@@ -155,3 +193,34 @@ def evaluate_case(cron: str, dialect: str, now_iso: str, zone: str) -> str:
     except CronUnsupported:
         return "UNSUPPORTED"
     return "NONE" if nf is None else nf.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ─── 분 경계 1회 발화값 (spec §6.3, REQ-534a) — Java ScheduledLauncher.ceilToMinute/oneShotUnixCron/fireTime 과 같은 값 ───
+
+def ceil_to_minute(now: datetime) -> datetime:
+    """초·마이크로초가 0이면 그대로, 아니면 다음 분 경계."""
+    floor = now.replace(second=0, microsecond=0)
+    return now if floor == now else floor + timedelta(minutes=1)
+
+
+def fire_at(now: datetime, lead_s: int, unit: str) -> datetime:
+    """unit == "minute" → ceil_to_minute(now + lead), "second" → now + lead."""
+    target = now + timedelta(seconds=lead_s)
+    return ceil_to_minute(target) if unit == "minute" else target
+
+
+def one_shot_unix_cron(fire: datetime, zone: str) -> str:
+    """fire 시각의 존 로컬 분·시·일·월로 만든 1회 unix 크론 `m h d M *`."""
+    local = fire.astimezone(ZoneInfo(zone or "UTC"))
+    return "%d %d %d %d *" % (local.minute, local.hour, local.day, local.month)
+
+
+def fire_time(fire: datetime, zone: str, granularity: str) -> str:
+    """존 로컬 `HH:mm`(granularity "minute") 또는 `HH:mm:ss`(그 밖)."""
+    local = fire.astimezone(ZoneInfo(zone or "UTC"))
+    return local.strftime("%H:%M" if granularity == "minute" else "%H:%M:%S")
+
+
+def minute_window_s(fire_lead_s: int) -> int:
+    """분 단위 발화의 관측 창: lead + 분 올림 최대 60s + 여유 30s."""
+    return fire_lead_s + 60 + 30

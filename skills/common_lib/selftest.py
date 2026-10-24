@@ -415,9 +415,57 @@ check("REQ-162f: cron 교차 표 전 행이 cron_eval 과 일치", [(c, d, n, z,
 check("REQ-162f: 교차 표 범위(spring·quartz 각 ≥ 15행, MON-SUN·0-7·*/n·Quartz step/이름 혼합·L/W/# 포함)",
       (sum(1 for r in _parity if r[1] == "spring") >= 15, sum(1 for r in _parity if r[1] == "quartz") >= 15,
        {"0 0 3 * * MON-SUN", "0 0 3 * * 0-7", "0 0 3 * * */2", "0 0 3 ? * MON,7", "0 0 3 ? * */2", "0 0 3 ? * 2/2"} <= {r[0] for r in _parity},
-       all(any(ch in r[0].split()[3] + r[0].split()[5] for r in _parity if r[4] == "UNSUPPORTED") for ch in "LW#")),
+       all(any(ch in r[0].split()[3] + r[0].split()[5] for r in _parity if r[4] == "UNSUPPORTED" and r[1] in ("spring", "quartz")) for ch in "LW#")),
       (True, True, True, True))
 check("REQ-162f: spring 요일 */2 = MON,WED,FRI,SUN (Spring CronExpression 과 같은 시작값 1)", sorted(_ce.parse("0 0 3 * * */2")[0][5]), [0, 1, 3, 5])
+
+# REQ-534a: unix·cron4j 방언 + 분 경계 1회 발화값 (4c Task 4)
+check("REQ-534a: unix/cron4j next_fire parity rows", [(c, d, n, z, e, _ce.evaluate_case(c, d, n, z)) for c, d, n, z, e in _parity if d in ("unix", "cron4j") and _ce.evaluate_case(c, d, n, z) != e], [])
+check("REQ-534a: parity 표에 unix·cron4j 행 (요일 0/7·*/15·범위·| UNSUPPORTED·비 UTC·DOM+DOW OR 각 방언)",
+      (sum(1 for r in _parity if r[1] == "unix") >= 8, sum(1 for r in _parity if r[1] == "cron4j") >= 6,
+       any("|" in r[0] and r[1] == "cron4j" and r[4] == "UNSUPPORTED" for r in _parity),
+       [r[1] for r in _parity if r[0] == "0 3 13 * 5" and r[2] == "2026-10-17T10:00:00Z"]),
+      (True, True, True, ["unix", "cron4j"]))
+check("REQ-534a: parity_cases 는 FIRE 행을 건너뛴다", (any(r[0] == "FIRE" for r in _parity), len(_ce.fire_cases()) >= 12), (False, True))
+for _dia in ("unix", "cron4j"):
+    check("REQ-534a: unix/cron4j DOM+DOW both restricted → OR semantics (%s)" % _dia,
+          [_ce.next_fire("0 3 13 * 5", _dt(2026, 10, 12, 10, 0, tzinfo=_tz.utc), "UTC", _dia).isoformat(),      # 13일(화)이 먼저
+           _ce.next_fire("0 3 13 * 5", _dt(2026, 10, 14, 10, 0, tzinfo=_tz.utc), "UTC", _dia).isoformat(),      # 금요일(10/16)이 먼저
+           _ce.next_fire("0 3 * * 5", _dt(2026, 10, 14, 10, 0, tzinfo=_tz.utc), "UTC", _dia).isoformat(),       # DOM `*` → 요일만
+           _ce.next_fire("0 3 13 * *", _dt(2026, 10, 14, 10, 0, tzinfo=_tz.utc), "UTC", _dia).isoformat()],     # DOW `*` → 일만
+          ["2026-10-13T03:00:00+00:00", "2026-10-16T03:00:00+00:00", "2026-10-16T03:00:00+00:00", "2026-11-13T03:00:00+00:00"])
+check("REQ-534a: spring·quartz DOM+DOW 는 AND 유지 (S-I12)",
+      [_ce.next_fire("0 0 3 13 * 5", _dt(2026, 10, 12, 10, 0, tzinfo=_tz.utc), "UTC").isoformat(),               # 13일이면서 금요일 = 2026-11-13
+       _ce.next_fire("0 0 3 13 * 6", _dt(2026, 10, 12, 10, 0, tzinfo=_tz.utc), "UTC", "quartz").isoformat()],   # quartz 6 = FRI
+      ["2026-11-13T03:00:00+00:00", "2026-11-13T03:00:00+00:00"])
+_multi = False
+try:
+    _ce.parse("0 3 * * *|0 4 * * *", "cron4j")
+except _ce.CronUnsupported:
+    _multi = True
+check("REQ-534a: cron4j multi-pattern '|' → CronUnsupported", (_multi, _ce.fires_within("0 3 * * *|0 4 * * *", _now, 60, "UTC", "cron4j")), (True, True))
+check("REQ-534a: unix 6필드·cron4j 4필드 → CronUnsupported", [_ce.evaluate_case(c, d, "2026-10-17T10:00:00Z", "UTC") for c, d in (("0 0 3 * * *", "unix"), ("0 3 * *", "cron4j"))], ["UNSUPPORTED", "UNSUPPORTED"])
+_m0, _m1 = _dt(2026, 10, 17, 10, 0, 0, tzinfo=_tz.utc), _dt(2026, 10, 17, 10, 0, 59, 999000, tzinfo=_tz.utc)
+check("REQ-534a: ceil_to_minute(:00.000) unchanged; (:59.999) → next minute",
+      (_ce.ceil_to_minute(_m0), _ce.ceil_to_minute(_m1), _ce.ceil_to_minute(_m0.replace(microsecond=1))),
+      (_m0, _dt(2026, 10, 17, 10, 1, 0, tzinfo=_tz.utc), _dt(2026, 10, 17, 10, 1, 0, tzinfo=_tz.utc)))
+_fires = _ce.fire_cases()
+_fire_bad = []
+for _row in _fires:
+    _now_i, _lead, _unit, _zone, _exp_at, _exp_cron, _exp_time = _row
+    _fa = _ce.fire_at(_dt.fromisoformat(_now_i.replace("Z", "+00:00")), int(_lead), _unit)
+    _got = (_fa.astimezone(_tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), _ce.one_shot_unix_cron(_fa, _zone), _ce.fire_time(_fa, _zone, _unit))
+    if _got != (_exp_at, _exp_cron, _exp_time):
+        _fire_bad.append((_row, _got))
+check("REQ-534a: FIRE rows (fire_at/one_shot_unix_cron/fire_time) all match", _fire_bad, [])
+check("REQ-534a: FIRE 표 범위 (lead 5·60·61·300, 분 경계, 시·일·연 넘김, Asia/Seoul, second)",
+      ({int(r[1]) for r in _fires} >= {5, 60, 61, 300}, any(r[0].endswith(":59.999Z") for r in _fires), any(r[0].endswith(":00.000Z") for r in _fires),
+       any(r[0].startswith("2026-12-31") for r in _fires), any(r[3] == "Asia/Seoul" for r in _fires), any(r[2] == "second" for r in _fires)),
+      (True, True, True, True, True, True))
+check("REQ-534a: unix FIRE cron 이 unix 평가기로 fireAt 에 발화 (minute 행)",
+      [r for r in _fires if r[2] == "minute" and _ce.evaluate_case(r[5], "unix", _ce.fire_at(_dt.fromisoformat(r[0].replace("Z", "+00:00")), 0, "second").strftime("%Y-%m-%dT%H:%M:%SZ"), r[3]) != r[4]],
+      [])
+check("REQ-534a: minute_window_s(5)=95, (300)=390", (_ce.minute_window_s(5), _ce.minute_window_s(300), _ce.minute_window_s(30)), (95, 390, 120))
 check("REQ-162f: quartz 요일 MON,7 → MON,SAT / */2 → SUN,TUE,THU,SAT / 2/2 → MON,WED,FRI",
       [sorted(_ce.parse("0 0 3 ? * " + f, "quartz")[0][5]) for f in ("MON,7", "*/2", "2/2")], [[1, 6], [0, 2, 4, 6], [1, 3, 5]])
 

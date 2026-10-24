@@ -22,7 +22,7 @@ from pathlib import Path
 _SKILL = Path(__file__).resolve().parent
 _ROOT = _SKILL.parent.parent
 sys.path.insert(0, str(_SKILL.parent))
-from common_lib.cron_eval import PARITY_CASES, evaluate_case, parity_cases  # noqa: E402
+from common_lib.cron_eval import PARITY_CASES, evaluate_case, fire_cases, parity_cases  # noqa: E402
 
 _results, _skips = [], []
 
@@ -547,6 +547,11 @@ def run_checks():
           ("true", "X", "boom", "12"))
     check("REQ-127a: parseInvoke async/drainedMs", pv.get("127a.async"), "true,true,250")
     java_cron = [pv.get("cron.%d" % k) for k in range(len(cron_cases))]
+    check("REQ-162f·534a: CronEval unix/cron4j rows = table",
+          ([(c, d, n, e, j) for (c, d, n, z, e), j in zip(cron_cases, java_cron) if d in ("unix", "cron4j") and j != e], sum(1 for r in cron_cases if r[1] in ("unix", "cron4j")) >= 14), ([], True))
+    java_fire = [pv.get("fire.%d" % k) for k in range(len(fire_cases()))]
+    check("REQ-534a: Java FIRE rows = table (ceilToMinute/oneShotUnixCron/fireTime)",
+          ([(r, j) for r, j in zip(fire_cases(), java_fire) if j != "|".join(r[4:7])], len(java_fire) >= 12), ([], True))
     check("REQ-162f: CronEval ↔ 교차 표(cron_parity_cases.txt) 전 행 일치 — Python 쪽은 common_lib selftest 가 같은 표로 검사",
           [(c, d, n, e, j) for (c, d, n, z, e), j in zip(cron_cases, java_cron) if j != e], [])
     check("REQ-162f: CronEval ↔ cron_eval 직접 교차 (같은 입력 → 같은 출력)",
@@ -557,9 +562,19 @@ def run_checks():
     ov = rvals(orc.stdout)
     if "=== END" not in orc.stdout:
         check("CronOracle 완주", (orc.returncode, orc.stderr[-1500:]), (0, ""))
-    check("REQ-162f: 교차 표 기대값 = 실제 Spring/Quartz CronExpression (UNSUPPORTED 행 제외)",
+    check("REQ-162f: 교차 표 기대값 = 실제 Spring/Quartz CronExpression (UNSUPPORTED 행·unix/cron4j DOM+DOW OR 행 제외)",
           [(c, d, n, e, ov.get("oracle.%d" % k)) for k, (c, d, n, z, e) in enumerate(cron_cases)
-           if e != "UNSUPPORTED" and (ov.get("oracle.%d" % k) or "").replace(".000Z", "Z") != e], [])
+           if e != "UNSUPPORTED" and ov.get("oracle.%d" % k) != "SKIP" and (ov.get("oracle.%d" % k) or "").replace(".000Z", "Z") != e], [])
+    check("REQ-162f·534a: unix/cron4j 오라클 대조 행 수 (DOM+DOW OR 행만 SKIP)",
+          (sum(1 for k, r in enumerate(cron_cases) if r[1] in ("unix", "cron4j") and r[4] != "UNSUPPORTED" and ov.get("oracle.%d" % k) not in (None, "SKIP")),
+           sorted(r[0] for k, r in enumerate(cron_cases) if ov.get("oracle.%d" % k) == "SKIP")),
+          (sum(1 for r in cron_cases if r[1] in ("unix", "cron4j") and r[4] != "UNSUPPORTED" and not (r[0].split()[2][0] not in "*?" and r[0].split()[4][0] not in "*?")),
+           ["0 3 13 * 5"] * 4))
+    check("REQ-534a: unix FIRE cron fires at fireAt per Spring CronExpression oracle",
+          [(r, ov.get("fire.%d" % k)) for k, r in enumerate(fire_cases()) if r[2] == "minute" and ov.get("fire.%d" % k) != r[4]],
+          [])
+    check("REQ-534a: FIRE 오라클 행 수 (minute 행 전부 대조)",
+          sum(1 for k, r in enumerate(fire_cases()) if r[2] == "minute" and ov.get("fire.%d" % k) == r[4]), sum(1 for r in fire_cases() if r[2] == "minute"))
 
     # ---------- 4a F6a: startResident / awaitEffect (REQ-522, 532, 542a, 553) ----------
     bm_resident = write_json("heartbeat-runner-run.json", {"kind": "resident_loop", "trigger": {"kind": "resident.loop", "overrides": ["--app.cleanup.cron=-"]},

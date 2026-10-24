@@ -15,17 +15,40 @@ import java.util.TimeZone;
 public final class CronOracle {
     private CronOracle() {}
 
+    /** FIRE 행: 분 단위 행의 expectedCron(unix 5필드)을 0 접두 Spring CronExpression 으로 평가해 now 이후 첫 발화가 expectedFireAt 인지 대조 — "R fire.<k>=<ISO | SKIP | ERROR>". */
+    static void fire(String[] f, int k) {
+        String out;
+        try {
+            if (!"minute".equals(f[3])) { System.out.println("R fire." + k + "=SKIP"); return; }
+            Instant now = Instant.parse(f[1]);
+            ZonedDateTime z = org.springframework.scheduling.support.CronExpression.parse("0 " + f[6]).next(now.atZone(ZoneId.of(f[4])));
+            out = z == null ? "NONE" : z.toInstant().toString();
+        } catch (Exception e) {
+            out = "ERROR " + e.getClass().getSimpleName();
+        }
+        System.out.println("R fire." + k + "=" + out);
+    }
+
     public static void main(String[] a) throws Exception {
-        int k = 0;
+        int k = 0, fk = 0;
         for (String line : Files.readAllLines(Path.of(a[0]), StandardCharsets.UTF_8)) {
             if (line.isBlank() || line.startsWith("#")) continue;
             String[] f = line.split("\\|");
+            if ("FIRE".equals(f[0])) { fire(f, fk++); continue; }
+            f[0] = f[0].replace("{PIPE}", "|");
             Instant now = Instant.parse(f[2]);
             ZoneId zone = ZoneId.of(f[3]);
             String out;
             try {
                 Instant next;
-                if ("quartz".equals(f[1])) {
+                if ("unix".equals(f[1]) || "cron4j".equals(f[1])) {
+                    String[] five = f[0].trim().split("\\s+");
+                    if (five.length != 5 || f[0].contains("|")) throw new IllegalArgumentException("not 5 fields");
+                    // 일·요일이 둘 다 제한되면 vixie OR — Spring 은 AND 라 대조하지 않는다.
+                    if (!five[2].startsWith("*") && !five[2].startsWith("?") && !five[4].startsWith("*") && !five[4].startsWith("?")) { System.out.println("R oracle." + (k++) + "=SKIP"); continue; }
+                    ZonedDateTime z = org.springframework.scheduling.support.CronExpression.parse("0 " + f[0]).next(now.atZone(zone));
+                    next = z == null ? null : z.toInstant();
+                } else if ("quartz".equals(f[1])) {
                     org.quartz.CronExpression q = new org.quartz.CronExpression(f[0]);
                     q.setTimeZone(TimeZone.getTimeZone(zone));
                     Date d = q.getNextValidTimeAfter(Date.from(now));

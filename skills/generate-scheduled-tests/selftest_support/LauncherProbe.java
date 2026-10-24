@@ -133,8 +133,9 @@ public class LauncherProbe {
         // REQ-162f: CronEval ↔ cron_eval 교차 — 공유 표 skills/common_lib/cron_parity_cases.txt (줄: cron|dialect|nowIso|zone|expected, '#' 주석)
         int k = 0;
         for (String line : Files.readAllLines(Path.of(a[1]), StandardCharsets.UTF_8)) {
-            if (line.isBlank() || line.startsWith("#")) continue;
+            if (line.isBlank() || line.startsWith("#") || line.startsWith("FIRE|")) continue;     // FIRE 행은 아래에서 따로
             String[] f = line.split("\\|");
+            f[0] = f[0].replace("{PIPE}", "|");                                                    // 크론 칸의 '|' 는 {PIPE} (cron4j 다중 패턴)
             String out;
             try {
                 Instant nf = CronEval.nextFire(f[0], Instant.parse(f[2]), ZoneId.of(f[3]), f[1]);
@@ -143,6 +144,17 @@ public class LauncherProbe {
                 out = "UNSUPPORTED";
             }
             r("cron." + (k++), out);
+        }
+
+        // REQ-534a: 분 경계 1회 발화값 — FIRE|nowIso|lead_s|unit|zone|… → "<fireAtIso>|<cron>|<time>"
+        int fk = 0;
+        for (String line : Files.readAllLines(Path.of(a[1]), StandardCharsets.UTF_8)) {
+            if (!line.startsWith("FIRE|")) continue;
+            String[] f = line.split("\\|");
+            Instant fireAt = Instant.parse(f[1]).plusSeconds(Long.parseLong(f[2]));
+            if ("minute".equals(f[3])) fireAt = ScheduledLauncher.ceilToMinute(fireAt);
+            ZoneId zone = ZoneId.of(f[4]);
+            r("fire." + (fk++), fireAt + "|" + ScheduledLauncher.oneShotUnixCron(fireAt, zone) + "|" + ScheduledLauncher.fireTime(fireAt, zone, f[3]));
         }
         System.out.println("=== END");
     }
