@@ -27,6 +27,9 @@ final class SiteMatcher implements Function<long[], long[]> {
 
     SiteMatcher(List<AgentConfig.Site> sites) {
         for (AgentConfig.Site site : sites) {
+            if (!site.executorSite()) {                     // cron 액션(4c)은 CronControl 몫 — STPE·Timer 등록을 재작성하지 않는다
+                continue;
+            }
             byFrame.putIfAbsent(site.frameKey(), site);
             applied.putIfAbsent(site.id, new AtomicInteger());
         }

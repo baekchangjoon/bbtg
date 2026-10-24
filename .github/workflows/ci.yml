@@ -19,7 +19,7 @@ concurrency:
 jobs:
   tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -41,6 +41,8 @@ jobs:
       - name: Fixture tests (tests/run_tests.py)
         run: python tests/run_tests.py --output-md fixture-results.md
       - name: Skill selftests (tests/run_selftests.py)
+        # 스위트 시한 합(tests/run_selftests.py SUITE_TIMEOUTS: 19 × 120 + 300 + 300 = 2880초 = 48분)보다 크게
+        timeout-minutes: 50
         run: python tests/run_selftests.py
       - name: Mutation-gate selftest (Docker path, full)
         if: matrix.python == '3.12'
@@ -54,7 +56,7 @@ jobs:
   # tree-sitter 미설치(정규식 폴백) 환경에서 selftest 가 여전히 green 인지 확인한다.
   compat-py39:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
       - name: Set up JDK 17
@@ -69,4 +71,5 @@ jobs:
       - name: Syntax gate (py_compile)
         run: python -m compileall -q skills tests
       - name: Skill selftests (regex fallback, no tree-sitter)
+        timeout-minutes: 50
         run: python tests/run_selftests.py

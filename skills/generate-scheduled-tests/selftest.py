@@ -595,11 +595,12 @@ def run_checks():
            sorted((r[1], r[0]) for r in cron_cases if r[1] in ("unix", "cron4j") and len(r[0].split()) == 5 and "|" not in r[0] and "L" not in r[0] and "?" not in r[0] and _spring_skip(r))))
     cron4j_and = [(r[0], ov.get("oracle.%d" % k), r[4]) for k, r in enumerate(cron_cases) if r[1] == "cron4j" and r[0] == "0 3 13 * 5"]
     check("REQ-534a: cron4j DOM+DOW AND 행은 Spring(AND) 오라클과 일치", (len(cron4j_and), [x for x in cron4j_and if (x[1] or "").replace(".000Z", "Z") != x[2]]), (3, []))
-    # R4-c: 실제 라이브러리 대조 — unix = cron-utils 9.2.1 CronType.UNIX ExecutionTime, cron4j = cron4j 2.2.5 SchedulingPattern.match. jar 가 없으면 SKIP(Task 9 가 필수화).
+    # R4-c: 실제 라이브러리 대조 — unix = cron-utils 9.2.1 CronType.UNIX ExecutionTime, cron4j = cron4j 2.2.5 SchedulingPattern.match.
+    # 4c Task 9 가 필수화: jar 가 ~/.m2 에 없으면 mvn dependency:get 을 시도하고, 그래도 없으면 SKIP 이 아니라 FAIL 이다.
     libs = _find_cron_libs()
-    if libs is None:
-        skip("REQ-534a: unix/cron4j rows = real libraries (cron-utils 9.2.1 UNIX · cron4j 2.2.5)", "cron-utils 9.2.1 / cron4j 2.2.5 jar 없음 (~/.m2, mvn dependency:get 실패)")
-    else:
+    check("REQ-534a: cron-utils 9.2.1 / cron4j 2.2.5 jars available for the real-library oracle (~/.m2 or mvn dependency:get) — required, no SKIP",
+          libs is not None, True)
+    if libs is not None:
         lib_cp = os.pathsep.join([CP, libs])
         lib_dest = _WORK / "libclasses"
         lib_dest.mkdir(exist_ok=True)
@@ -621,6 +622,10 @@ def run_checks():
             elif e != "UNSUPPORTED" and got != e:                                   # 평가기만 보수적으로 거부(UNSUPPORTED)하는 것은 허용
                 mism.append((c, d, e, got))
         check("REQ-534a: unix/cron4j rows = real libraries (cron-utils 9.2.1 UNIX · cron4j 2.2.5)", (mism, len(lib_rows) >= 20), ([], True))
+        dom_dow = [(c, d, n, e, lv.get("lib.%d" % k, "").replace(".000Z", "Z")) for k, (c, d, n, z, e) in lib_rows
+                   if len(c.split()) == 5 and c.split()[2] not in ("*", "?") and c.split()[4] not in ("*", "?")]
+        check("REQ-534a: unix/cron4j DOM+DOW parity rows vs real cron-utils UNIX ExecutionTime and cron4j SchedulingPattern",
+              (sorted({d for c, d, n, e, g in dom_dow}), len(dom_dow) >= 6, [r for r in dom_dow if r[3] != r[4]]), (["cron4j", "unix"], True, []))
     check("REQ-534a: unix FIRE cron fires at fireAt per Spring CronExpression oracle",
           [(r, ov.get("fire.%d" % k)) for k, r in enumerate(fire_cases()) if r[2] == "minute" and ov.get("fire.%d" % k) != r[4]],
           [])

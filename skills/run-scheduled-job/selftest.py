@@ -841,7 +841,7 @@ if _JDK17:
     check("REQ-542a: quartz pause (qa.pauseMe==0)",
           (_res.get("qa.pauseMe"), "BBTG_AGENT quartz sched=qa action=pause keys=g.pauseMe result=ok" in _s["stderr"]), (0, True))
     check("REQ-523b: JaCoCo exec written alongside bbtg agent",
-          (_s["exec_size"] > 0, "BBTG_AGENT ready version=1 sites=6" in _s["stderr"]), (True, True))
+          (_s["exec_size"] > 0, "BBTG_AGENT ready version=1 sites=6 clock=no" in _s["stderr"]), (True, True))
     _bad = _run_scenario(_aout, [_q232, _slf17], _jac, scenario="bad-config",
                          cfg_text="version=1\nsite.1.id=x\nsite.1.class=a b\nsite.1.method=m\nsite.1.line=1\nsite.1.action=fire\n") \
         if (_ok_build and _q232 and _slf17 and _jac) else {"rc": None, "results": {}, "stderr": ""}
@@ -918,6 +918,242 @@ if _JDK17:
     check("REQ-533b: --build-agent → <compose dir>/bbtg-agent/ exit 0; javac<17 → exit 3",
           (_r.returncode, (_p / "docker" / "bbtg-agent" / "build.json").is_file(), _r11.returncode), (0, True, 3))
     shutil.rmtree(_p, ignore_errors=True)
+# ─── 4c Task 9: cron 액션 4종·동시성·설정 v2 파싱·ready 줄 (REQ-534b·542a·552b·516f, spec §5.1·§5.3·§5.5) ───
+import ast as _ast  # noqa: E402
+import re as _re  # noqa: E402
+from common_lib import agent_plan as _ap  # noqa: E402
+
+_CRON_SRC = SUPPORT / "CronScenario.java"
+_CRON_TOKEN = _re.compile(r"\.(schedule|timeToNextExecution|nextExecution)\(")
+_CRON_METHODS = {"c4j": "c4jRegister", "cu": "cuWait", "culog": "cuLogNext", "cunext": "cuNext"}
+_DAY_MS = 86_400_000
+_SUPPRESS_MS = 36500 * _DAY_MS
+
+
+def _cron_sites():
+    """CronScenario.java 의 `// SITE:<x>` 표식 줄 → {x: line} (표식 줄에 라이브러리 호출 토큰이 있어야 한다)."""
+    sites = {}
+    for no, text in enumerate(_CRON_SRC.read_text(encoding="utf-8").splitlines(), 1):
+        if "// SITE:" in text and _CRON_TOKEN.search(text.split("//", 1)[0]):
+            sites[text.rsplit("// SITE:", 1)[1].strip()] = no
+    return sites
+
+
+def _st_literals(names):
+    """common_lib/selftest.py 의 모듈 수준 문자열 리터럴(Task 5 v2 골든·4b v1 골든)을 실행하지 않고 원문 그대로 읽는다."""
+    tree = _ast.parse((_REPO / "skills/common_lib/selftest.py").read_text(encoding="utf-8"))
+    out = {}
+    for node in tree.body:
+        if isinstance(node, _ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], _ast.Name) and node.targets[0].id in names:
+            out[node.targets[0].id] = _ast.literal_eval(node.value)
+    return out
+
+
+_CSITES = _cron_sites()
+
+
+def _csite(key, action, expr):
+    site = {"class": "CronScenario", "method": _CRON_METHODS[key], "line": _CSITES.get(key, 0)}
+    sid = _ap.cronutils_site_id(site, expr) if action.startswith("cronutils_") else _ap.site_id("cron4j", site)
+    return dict(site, id=sid, action=action, role="target", expr=expr)
+
+
+def _ccfg(sites, period_ms=None):
+    """Task 5 serialize 로 만든 v2 설정 텍스트."""
+    return _ap.serialize({"sites": sites, "quartz": [], "clock": None}, period_ms=period_ms)
+
+
+def _compile_cron(cp_jars):
+    classes = _atmp("rsj-cron-classes-")
+    c = subprocess.run([JAVAC, "-encoding", "UTF-8", "-g", "-cp", os.pathsep.join(str(j) for j in cp_jars), "-d", str(classes), str(_CRON_SRC)],
+                       capture_output=True, text=True)
+    return classes, (c.stderr if c.returncode else "")
+
+
+def _run_cron(classes, cp_jars, scenario, cfg_text):
+    """CronScenario 를 bbtg agent 와 함께 실행(직렬). 반환 {rc, elapsed, results, stderr}."""
+    work = _atmp("rsj-cron-run-")
+    cfg = work / "agent.properties"
+    cfg.write_text(cfg_text, encoding="utf-8")
+    cp = os.pathsep.join([str(classes)] + [str(j) for j in cp_jars])
+    out = {"rc": None, "elapsed": None, "results": {}, "stderr": ""}
+    env = {k: v for k, v in os.environ.items() if k != "JAVA_TOOL_OPTIONS"}
+    t0 = time.time()
+    try:
+        p = subprocess.run([JAVA, "-javaagent:%s=%s" % (_aout / "bbtg-agent.jar", cfg), "-cp", cp, "CronScenario", scenario],
+                           capture_output=True, text=True, env=env, timeout=30)
+        out["rc"], out["stderr"] = p.returncode, p.stderr
+        for ln in p.stdout.splitlines():
+            if ln.startswith("RESULT ") and "=" in ln:
+                k, v = ln[len("RESULT "):].split("=", 1)
+                out["results"][k] = int(v) if v.lstrip("-").isdigit() else v
+    except subprocess.TimeoutExpired as exc:
+        out["rc"], out["stderr"] = "timeout", (exc.stderr or b"").decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+    out["elapsed"] = time.time() - t0
+    if out["rc"] != 0 and not str(scenario).startswith("noop"):
+        print("  (CronScenario %s rc=%s stderr tail)\n%s" % (scenario, out["rc"], "\n".join(out["stderr"].splitlines()[-15:])))
+    return out
+
+
+def _applied(run, sid=None):
+    return [l for l in run["stderr"].splitlines() if l.startswith("BBTG_AGENT applied site=") and (sid is None or l.startswith("BBTG_AGENT applied site=%s " % sid))]
+
+
+def _java_patterns(rel):
+    src = (_SKILL / rel).read_text(encoding="utf-8")
+    return {m.group(1): m.group(2).replace("\\\\", "\\") for m in _re.finditer(r'Pattern (\w+) = Pattern\.compile\("((?:[^"\\]|\\.)*)"\)', src)}
+
+
+def _java_string_list(rel, name):
+    m = _re.search(r"List<String> %s = List\.of\(([^)]*)\)" % name, (_SKILL / rel).read_text(encoding="utf-8"))
+    return tuple(_re.findall(r'"([^"]*)"', m.group(1))) if m else None
+
+
+_AC = "agent/src/io/bbtg/agent/impl/AgentConfig.java"
+_CC = "agent/src/io/bbtg/agent/impl/CronControl.java"
+_jpat = _java_patterns(_AC)
+check("REQ-552b: Java KEY/VALUE/EXPR/clock regexes equal Python agent_plan constants",
+      ({n: _jpat.get(n) for n in ("KEY", "VALUE", "ID", "EXPR", "CLOCK_TARGET", "CLOCK_ZONE", "SITE_KEY", "QUARTZ_KEY", "CLOCK_KEY")},
+       _java_string_list(_AC, "ACTIONS"), _java_string_list(_AC, "CRON_ACTIONS"), _java_string_list(_AC, "SCOPE_FORBIDDEN")),
+      ({"KEY": _ap.KEY_RE.pattern, "VALUE": _ap.VALUE_RE.pattern, "ID": _ap.ID_RE.pattern, "EXPR": _ap.EXPR_RE.pattern,
+        "CLOCK_TARGET": _ap.CLOCK_TARGET_RE.pattern, "CLOCK_ZONE": _ap.CLOCK_ZONE_RE.pattern, "SITE_KEY": _ap.SITE_KEY_RE.pattern,
+        "QUARTZ_KEY": _ap.QUARTZ_KEY_RE.pattern, "CLOCK_KEY": _ap.CLOCK_KEY_RE.pattern},
+       _ap.ACTIONS, _ap.CRON_ACTIONS, _ap.SCOPE_FORBIDDEN))
+_lead_m = _re.search(r"static final long CRONUTILS_FIRE_LEAD_MS = (\d+)L;", (_SKILL / _CC).read_text(encoding="utf-8")) if (_SKILL / _CC).is_file() else None
+check("REQ-534b: CRONUTILS_FIRE_LEAD_MS Java == Python", (int(_lead_m.group(1)) if _lead_m else None, _ap.CRONUTILS_FIRE_LEAD_MS), (2000, 2000))
+check("REQ-534b: CronScenario static site lines computed (c4j, cu, culog, cunext)", sorted(_CSITES), ["c4j", "cu", "culog", "cunext"])
+
+if _JDK17:
+    _c4j_jars = {v: _m2_jar("it.sauronsoftware.cron4j", "cron4j", v) for v in _ap.CRON_LIB_VERSIONS["cron4j"]}
+    _cu_jars = {v: _m2_jar("com.cronutils", "cron-utils", v) for v in _ap.CRON_LIB_VERSIONS["cron-utils"]}
+    _c4j_main, _cu_main = _ap.CRON_LIB_VERSIONS["cron4j"][-1], "9.2.1"
+    check("REQ-516f: cron4j %s + cron-utils %s + slf4j-api 1.7.36 jars available (~/.m2 or mvn) — required, no SKIP"
+          % ("/".join(_c4j_jars), "/".join(_cu_jars)),
+          (sorted(v for v, j in _c4j_jars.items() if j), sorted(v for v, j in _cu_jars.items() if j), bool(_slf17)),
+          (sorted(_c4j_jars), sorted(_cu_jars), True))
+    _cron_ready = _ok_build and _slf17 and _c4j_jars.get(_c4j_main) and _cu_jars.get(_cu_main)
+    _NORUN = {"rc": None, "results": {}, "stderr": "", "elapsed": None}
+    _cjars = [_c4j_jars.get(_c4j_main), _cu_jars.get(_cu_main), _slf17]
+    _ccls, _cerr = _compile_cron(_cjars) if _cron_ready else (None, "not compiled (jars/agent missing)")
+    check("REQ-534b: CronScenario compiles against cron4j %s + cron-utils %s" % (_c4j_main, _cu_main), _cerr, "")
+    _cok = _cron_ready and not _cerr
+
+    def _cr(scenario, cfg_text, classes=None, jars=None):
+        return _run_cron(classes or _ccls, jars or _cjars, scenario, cfg_text) if _cok else dict(_NORUN)
+
+    # cron4j
+    _c4j_fire = _csite("c4j", "cron4j_fire", "0 0 1 1 *")
+    _r = _cr("c4j-fire-after-start", _ccfg([_c4j_fire]))
+    _r2 = _cr("c4j-fire-before-start", _ccfg([_c4j_fire]))
+    check("REQ-534b: cron4j_fire launches task once after start (and when registered after start)",
+          (_r["rc"], _r["results"].get("fired"), _r["results"].get("other"), _r["results"].get("pattern"), _applied(_r),
+           _r2["rc"], _r2["results"].get("before_start"), _r2["results"].get("fired"), _r2["results"].get("pattern"), len(_applied(_r2))),
+          (0, 1, 0, "0 0 1 1 *", ["BBTG_AGENT applied site=%s action=cron4j_fire" % _c4j_fire["id"]], 0, 0, 1, "0 0 1 1 *", 1))
+    check("REQ-534b: ready line 'BBTG_AGENT ready version=2 sites=<n> clock=no'",
+          [l for l in _r["stderr"].splitlines() if l.startswith("BBTG_AGENT ready ")], ["BBTG_AGENT ready version=2 sites=1 clock=no"])
+    _c4j_sup = _csite("c4j", "cron4j_suppress", "* * * * *")
+    _r = _cr("c4j-suppress", _ccfg([_c4j_sup]))
+    check("REQ-542a: cron4j_suppress replaces task with no-op, pattern/id kept, deschedule not called",
+          (_r["rc"], _r["results"].get("id"), _r["results"].get("pattern"), _r["results"].get("original"), _r["results"].get("task_replaced"),
+           _r["results"].get("deschedule"), _applied(_r)),
+          (0, "true", "* * * * *", 0, "true", 0, ["BBTG_AGENT applied site=%s action=cron4j_suppress" % _c4j_sup["id"]]))
+    _r = _cr("c4j-period", _ccfg([_c4j_fire], period_ms=500))
+    check("REQ-534b: cron4j period_ms repeats", (_r["rc"], _r["results"].get("fired", 0) >= 3, "site.1.period_ms=500" in _ccfg([_c4j_fire], period_ms=500)),
+          (0, True, True))
+    _r = _cr("c4j-race", _ccfg([_c4j_fire]))
+    _race_applied = _applied(_r, _c4j_fire["id"])
+    check("REQ-534b: cron4j schedule/start race 100x — lost 0, duplicate 0",
+          (_r["rc"], _r["results"].get("lost"), _r["results"].get("duplicate"), len(_race_applied),
+           _race_applied[-1].endswith(" count=100") if _race_applied else False),
+          (0, 0, 0, 100, True))
+    # cron-utils
+    _cu_fire = _csite("cu", "cronutils_fire", "0 0 1 1 *")
+    _cun_fire = _csite("cunext", "cronutils_fire", "0 0 1 1 *")
+    _r = _cr("cu-fire", _ccfg([_cu_fire, _cun_fire]))
+    _rs = _r["results"]
+    check("REQ-534b: cronutils_fire first ttn = 2000ms then original",
+          (_r["rc"], _rs.get("first"), _rs.get("second", 0) > _DAY_MS, _rs.get("third", 0) > _DAY_MS, _rs.get("next_first"),
+           _rs.get("next_second", 0) > _DAY_MS, sorted(_applied(_r))),
+          (0, 2000, True, True, 2000, True,
+           sorted("BBTG_AGENT applied site=%s action=cronutils_fire" % s["id"] for s in (_cu_fire, _cun_fire))))
+    _r = _cr("cu-period", _ccfg([_cu_fire], period_ms=500))
+    check("REQ-534b: cronutils period_ms each call", (_r["rc"], _r["results"].get("first"), _r["results"].get("second"), _r["results"].get("third")),
+          (0, 2000, 500, 500))
+    _r = _cr("cu-suppress", _ccfg([_csite("cu", "cronutils_suppress", "*/5 * * * *"), _csite("cunext", "cronutils_suppress", "*/5 * * * *")]))
+    check("REQ-542a: cronutils_suppress 36500 days",
+          (_r["rc"], _r["results"].get("first"), _r["results"].get("second"), _r["results"].get("next"), len(_applied(_r))),
+          (0, _SUPPRESS_MS, _SUPPRESS_MS, _SUPPRESS_MS, 2))
+    _r = _cr("cu-ttn-8threads", _ccfg([_cu_fire]))
+    check("REQ-534b: cronutils 8-thread first call — exactly one lead",
+          (_r["rc"], _r["results"].get("calls"), _r["results"].get("lead"), _r["results"].get("original"), len(_applied(_r))), (0, 8, 1, 7, 1))
+    _r = _cr("cu-asstring-differs", _ccfg([_csite("cu", "cronutils_fire", e) for e in ("*/5 * * * *", "0 0 2 ? * *", "0 0 2 * * MON-FRI")]))
+    _rs = _r["results"]
+    check("REQ-534b: cronutils site matched by parse-equivalence when asString differs (unix */5, quartz ?, spring ranges)",
+          (_r["rc"], _rs.get("unix.first"), _rs.get("quartz.first"), _rs.get("spring.first"), _rs.get("spring.asString"), len(_applied(_r))),
+          (0, 2000, 2000, 2000, "0_0_2_*_*_1-5", 3))
+    _h_fire, _h_sup = _csite("cu", "cronutils_fire", "0 0 1 1 *"), _csite("cu", "cronutils_suppress", "0 0 2 1 *")
+    _r = _cr("cu-helper-two-exprs", _ccfg([_h_fire, _h_sup]))
+    _rs = _r["results"]
+    check("REQ-516f: helper with two exprs on one line → each matched",
+          (_r["rc"], _rs.get("fire_first"), _rs.get("suppress_first"), _rs.get("fire_second", 0) > _DAY_MS, _rs.get("suppress_second")),
+          (0, 2000, _SUPPRESS_MS, True, _SUPPRESS_MS))
+    check("REQ-516f: two exprs on one helper line → Java parse keeps both ids, distinct 'applied site=…@<hex>' lines",
+          (sorted(_applied(_r)), _h_fire["id"] != _h_sup["id"], [l for l in _r["stderr"].splitlines() if l.startswith("BBTG_AGENT ready ")]),
+          (sorted(["BBTG_AGENT applied site=%s action=cronutils_fire" % _h_fire["id"], "BBTG_AGENT applied site=%s action=cronutils_suppress" % _h_sup["id"]]),
+           True, ["BBTG_AGENT ready version=2 sites=2 clock=no"]))
+    _r = _cr("cu-logging-call-first", _ccfg([_cu_fire]))
+    check("REQ-534b: earlier logging ttn call not overridden", (_r["rc"], _r["results"].get("log", 0) > _DAY_MS, _r["results"].get("wait")), (0, True, 2000))
+    # 계약 시험 — CRON_LIB_VERSIONS 의 각 버전으로 c4j-fire-after-start·cu-fire 재실행 (spec §5.4)
+    _contract = {}
+    for _lib, _jars in (("cron4j", _c4j_jars), ("cron-utils", _cu_jars)):
+        for _v, _jar in _jars.items():
+            _vj = [_jar, _cu_jars.get(_cu_main), _slf17] if _lib == "cron4j" else [_c4j_jars.get(_c4j_main), _jar, _slf17]
+            _vcls, _verr = _compile_cron(_vj) if (_cok and _jar) else (None, "no jar")
+            if _verr:
+                _contract["%s %s" % (_lib, _v)] = "compile: " + _verr[-300:]
+                continue
+            if _lib == "cron4j":
+                _vr = _run_cron(_vcls, _vj, "c4j-fire-after-start", _ccfg([_c4j_fire]))
+                _contract["%s %s" % (_lib, _v)] = (_vr["rc"], _vr["results"].get("fired"), _vr["results"].get("other"))
+            else:
+                _vr = _run_cron(_vcls, _vj, "cu-fire", _ccfg([_cu_fire, _cun_fire]))
+                _contract["%s %s" % (_lib, _v)] = (_vr["rc"], _vr["results"].get("first"), _vr["results"].get("second", 0) > _DAY_MS)
+    check("REQ-516f: contract test per CRON_LIB_VERSIONS entry (%s)" % ", ".join("%s %s" % (l, "/".join(v)) for l, v in _ap.CRON_LIB_VERSIONS.items()),
+          _contract,
+          dict([("cron4j %s" % v, (0, 1, 0)) for v in _c4j_jars] + [("cron-utils %s" % v, (0, 2000, True)) for v in _cu_jars]))
+    # 설정 v2 파싱 — Task 5 Python 골든(①②③)·4b v1 골든을 원문 그대로 읽어 premain 이 받아들이는지
+    _gold = _st_literals({"_T5_V2_GOLDEN_1", "_T5_V2_GOLDEN_2", "_T5_V2_GOLDEN_3", "_T7_GOLDEN_1", "_T7_GOLDEN_2"})
+    _gold_ready = {}
+    for _gn in sorted(_gold):
+        _gr = _cr("noop", _gold[_gn])
+        _gold_ready[_gn] = (_gr["rc"], [l for l in _gr["stderr"].splitlines() if l.startswith("BBTG_AGENT ready ") or l.startswith("BBTG_AGENT error=")])
+    check("REQ-552b: AgentConfig parses Python v2 goldens (Task 5 literals) and v1 4b goldens",
+          _gold_ready,
+          {"_T5_V2_GOLDEN_1": (0, ["BBTG_AGENT ready version=2 sites=3 clock=no"]), "_T5_V2_GOLDEN_2": (0, ["BBTG_AGENT ready version=2 sites=0 clock=no"]),
+           "_T5_V2_GOLDEN_3": (0, ["BBTG_AGENT ready version=2 sites=2 clock=no"]), "_T7_GOLDEN_1": (0, ["BBTG_AGENT ready version=1 sites=1 clock=no"]),
+           "_T7_GOLDEN_2": (0, ["BBTG_AGENT ready version=1 sites=3 clock=no"])})
+    _base = "".join(l + "\n" for l in _ccfg([_cu_fire]).splitlines() if not l.startswith("site.1.expr="))
+    _clock_ok = "clock.scope=com.example.hr\nclock.target=02:00\nclock.zone=UTC\nclock.lead_ms=30000\n"
+    _bad_cfgs = [
+        ("expr missing", _base, "site.1.expr is required"),
+        ("partial clock.*", "version=2\nclock.scope=com.example.hr\nclock.target=02:00\n", "clock block needs all of"),
+        ("scope java.time", "version=2\n" + _clock_ok.replace("com.example.hr", "java.time"), "forbidden prefix"),
+        ("scope wide prefix com", "version=2\n" + _clock_ok.replace("com.example.hr", "com"), "forbidden prefix"),
+        ("expr charset", _ccfg([_cu_fire]).replace("site.1.expr=0 0 1 1 *", "site.1.expr=0 0 1 1 * $x"), "site.1.expr"),
+        ("expr trailing whitespace", _ccfg([_cu_fire]).replace("site.1.expr=0 0 1 1 *", "site.1.expr=0 0 1 1 * "), "site.1.expr"),
+        ("cronutils duplicate expr", _ccfg([_cu_fire, dict(_cu_fire, id=_cu_fire["id"] + "x", expr="0  0 1 1 *")]), "cron-utils site ambiguous"),
+        ("duplicate site id", _ccfg([_cu_fire, dict(_cun_fire, id=_cu_fire["id"])]), "duplicate site id"),
+        ("v2 key in version=1", _ccfg([_c4j_fire]).replace("version=2", "version=1"), "version=1"),
+    ]
+    _bad_res = {}
+    for _bl, _bt, _bneedle in _bad_cfgs:
+        _br = _cr("noop", _bt)
+        _bad_res[_bl] = (_br["rc"] not in (0, None, "timeout"),
+                         any(l.startswith("BBTG_AGENT error=") and _bneedle in l for l in _br["stderr"].splitlines()), "started" in _br["results"])
+    check("REQ-552b: v2 parse failures → JVM start fails with BBTG_AGENT error= (expr missing, partial clock.*, scope java.time, expr charset, cronutils duplicate expr)",
+          _bad_res, {_bl: (True, True, False) for _bl, _bt, _bn in _bad_cfgs})
+    check("REQ-552b: AgentConfig rejects duplicate site ids", _bad_res.get("duplicate site id"), (True, True, False))
+
 if not os.environ.get("BBTG_KEEP_TMP"):
     shutil.rmtree(_AGENT_TMP, ignore_errors=True)
 

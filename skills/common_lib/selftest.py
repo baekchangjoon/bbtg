@@ -2364,11 +2364,15 @@ def _t7_java_like_parse(text: str):
 
 
 _t7_jp = _t7_java_patterns()
-# 4c Task 5: Python SITE_KEY 에 v2 필드 `expr` 가 들어갔고 Java AgentConfig 는 Task 9 가 v2 로 올린다 — 그때까지 v1 필드 집합만 대조한다.
-# Task 9 는 아래 `.replace("|expr", "")` 를 지우고 ID·EXPR·CLOCK_* 대조를 더한다(Java 가 expr 를 받으면 이 검사가 실패해 갱신을 강제한다).
-check("REQ-552b: serializer regexes equal AgentConfig.java (KEY, VALUE, SITE_KEY, QUARTZ_KEY)",
-      [_t7_jp.get(n) for n in ("KEY", "VALUE", "SITE_KEY", "QUARTZ_KEY")],
-      [_ap.KEY_RE.pattern, _ap.VALUE_RE.pattern, _ap.SITE_KEY_RE.pattern.replace("|expr", ""), _ap.QUARTZ_KEY_RE.pattern])
+# 4c Task 9: Java AgentConfig 가 v2(expr·clock.*·키별 문자 집합)를 읽는다 — v2 필드 집합 그대로, ID·EXPR·CLOCK_* 까지 대조한다(Ruling T5-a).
+check("REQ-552b: serializer regexes equal AgentConfig.java (KEY, VALUE, ID, EXPR, CLOCK_TARGET, CLOCK_ZONE, SITE_KEY, QUARTZ_KEY, CLOCK_KEY)",
+      [_t7_jp.get(n) for n in ("KEY", "VALUE", "ID", "EXPR", "CLOCK_TARGET", "CLOCK_ZONE", "SITE_KEY", "QUARTZ_KEY", "CLOCK_KEY")],
+      [_ap.KEY_RE.pattern, _ap.VALUE_RE.pattern, _ap.ID_RE.pattern, _ap.EXPR_RE.pattern, _ap.CLOCK_TARGET_RE.pattern, _ap.CLOCK_ZONE_RE.pattern,
+       _ap.SITE_KEY_RE.pattern, _ap.QUARTZ_KEY_RE.pattern, _ap.CLOCK_KEY_RE.pattern])
+_t9_cc = (_REPO / "skills/run-scheduled-job/agent/src/io/bbtg/agent/impl/CronControl.java")
+_t9_lead = re.search(r"static final long CRONUTILS_FIRE_LEAD_MS = (\d+)L;", _t9_cc.read_text(encoding="utf-8")) if _t9_cc.is_file() else None
+check("REQ-534b: CRONUTILS_FIRE_LEAD_MS equals Java CronControl constant (R-3)",
+      (int(_t9_lead.group(1)) if _t9_lead else None), _ap.CRONUTILS_FIRE_LEAD_MS)
 check("REQ-552b: golden strings pass AgentConfig parse rules", [_t7_java_like_parse(_T7_GOLDEN_1), _t7_java_like_parse(_T7_GOLDEN_2)], [(1, 1), (3, 2)])
 
 
@@ -2820,7 +2824,7 @@ check("REQ-552b: reasons flag cfg injection through v2 keys (expr/zone with \\n 
 _t5_str_scope = dict(_T5_HR, clock=dict(_T5_HR["clock"], scope="com.ex"))
 check("REQ-552b: non-list clock.scope is not split — reasons flag it, serialize rejects (fail closed)",
       (_ap.plan(_t5_str_scope, [])["clock"]["scope"], [r.split(" — ")[0] for r in _t5_reasons(_t5_str_scope)],
-       _t5_reasons(_t5_str_scope)[0].endswith(": 'com.ex'"), _t7_raises(lambda: _ap.serialize(_ap.plan(_t5_str_scope, [])))),
+       (_t5_reasons(_t5_str_scope) or [""])[0].endswith(": 'com.ex'"), _t7_raises(lambda: _ap.serialize(_ap.plan(_t5_str_scope, [])))),
       ("com.ex", ["trigger_unavailable: agent config charset"], True, "ValueError"))
 _T5_WS_EXPRS = ("   ", " 0 2 * * *", "0 2 * * * ")
 check("REQ-552b: expr with leading/trailing whitespace or whitespace only → serialize ValueError and reasons charset (Ruling fix #3)",

@@ -21,6 +21,11 @@ import sys
 from pathlib import Path
 
 DOCKER_SWEEP_PREFIX = "bbtg-q2-selftest"
+DEFAULT_TIMEOUT = 120
+# 스위트별 시한(초) — 실측 × 1.5 이상, 최소 300 (4c Task 9). 실측(JDK17, 단독): generate-scheduled-tests 102초,
+# run-scheduled-job 51초(4c cron agent JVM 시나리오 포함). 나머지는 DEFAULT_TIMEOUT. CI selftest 단계 시한
+# (.github/workflows/ci.yml)은 이 표의 합(= 19 × 120 + 300 + 300 = 2880초)보다 커야 한다.
+SUITE_TIMEOUTS = {"run-scheduled-job": 300, "generate-scheduled-tests": 300}
 
 
 def _sweep_selftest_docker():
@@ -92,7 +97,7 @@ def main():
     for path in selftests:
         name = path.parent.name
         cmd = [sys.executable, str(path)]
-        timeout = 120
+        timeout = SUITE_TIMEOUTS.get(name, DEFAULT_TIMEOUT)
         if name == "assess-mutation":
             if args.with_docker:
                 timeout = 600
