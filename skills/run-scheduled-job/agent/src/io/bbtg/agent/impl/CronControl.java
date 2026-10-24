@@ -38,6 +38,17 @@ final class CronControl implements Function<Object[], Object> {
     /** R-3: Python agent_plan.CRONUTILS_FIRE_LEAD_MS 와 같아야 한다(selftest 원문 대조). */
     static final long CRONUTILS_FIRE_LEAD_MS = 2000L;
     static final long SUPPRESS_DAYS = SiteMatcher.SUPPRESS_DAYS;
+    /**
+     * selftest 전용: 값이 이벤트 종류(예: {@code c4j-pre}, {@code cu-timeToNextExecution})와 같으면 그 이벤트 처리 중 예외를 던진다
+     * ({@code error=cron} fail-closed 신호 경로 검증). JVM {@code -D}로만 켜진다 — launcher 는 이 접두({@code bbtg.agent.test.})의
+     * 재정의 키를 넘기지 않는다(common_lib config_sources.checked_via 가 jvm_sysprop 재정의에서 거부, validate_jvm_props 도 거부).
+     */
+    static final String FAIL_CRON_PROPERTY = "bbtg.agent.test.fail-cron";
+    /**
+     * selftest 전용 seam(같은 패키지 probe 만 설정 — 설정 파일·프로퍼티로는 켤 수 없다): drain 이 빈 대기열을 확인한 직후 실행된다.
+     * schedule 이 "start 의 drain 과 started 표시 사이"에 끼어드는 교차를 결정적으로 재현해 잃어버린 깨움을 검사한다.
+     */
+    static volatile Runnable testDrainEmptyHook;
     private static final String C4J = "it.sauronsoftware.";
     private static final String CU = "com.cronutils.";
     private static final String AGENT = "io.bbtg.agent.";
@@ -61,6 +72,7 @@ final class CronControl implements Function<Object[], Object> {
     /** (정규화 식 @ 호출 지점) → 첫 호출 소비 여부. */
     private final Map<String, AtomicBoolean> firstCall = new ConcurrentHashMap<>();
     private final Set<String> errorReported = ConcurrentHashMap.newKeySet();
+    private final String failKind = System.getProperty(FAIL_CRON_PROPERTY);
 
     private static final class C4jState {
         final ConcurrentLinkedQueue<Pending> queue = new ConcurrentLinkedQueue<>();
@@ -106,6 +118,9 @@ final class CronControl implements Function<Object[], Object> {
         }
         busy.set(Boolean.TRUE);
         try {
+            if (failKind != null && failKind.equals(event[0])) {
+                throw new IllegalStateException("injected cron failure (" + FAIL_CRON_PROPERTY + ")");
+            }
             switch ((String) event[0]) {
                 case "c4j-pre":
                     return c4jPre(event[1], String.valueOf(event[2]), event[3]);
@@ -220,6 +235,8 @@ final class CronControl implements Function<Object[], Object> {
     private void drain(Object scheduler, C4jState state) {
         Pending pending;
         while ((pending = state.queue.poll()) != null) {
+            // 정확히 1회의 1차 보장은 poll(한 항목은 한 스레드만 꺼낸다)이다. launched CAS 는 같은 항목이 다시 큐에 들어가는
+            // 경우(향후 재시도·재큐잉)를 막는 방어선이다 — spec §5.1 문구 유지, 정오표에 "poll 이 1차 보장"을 적는다(Task 18).
             if (pending.launched.compareAndSet(false, true)) {
                 try {
                     launch(scheduler, pending.task);
@@ -231,6 +248,10 @@ final class CronControl implements Function<Object[], Object> {
                     reportOnce("cron4j launch " + pending.site.id, failure);
                 }
             }
+        }
+        Runnable hook = testDrainEmptyHook;
+        if (hook != null) {
+            hook.run();
         }
     }
 
@@ -246,10 +267,14 @@ final class CronControl implements Function<Object[], Object> {
                 Method started = scheduler.getClass().getMethod("isStarted");
                 while (true) {
                     Thread.sleep(pending.site.periodMs);
-                    if (!Boolean.TRUE.equals(started.invoke(scheduler))) {
-                        return;
+                    try {
+                        launch(scheduler, pending.task);
+                    } catch (Throwable failure) {
+                        if (!Boolean.TRUE.equals(started.invoke(scheduler))) {
+                            return;                         // 앱이 stop() 한 뒤의 실패는 정상 종료 — 신호 없이 끝낸다
+                        }
+                        throw failure;
                     }
-                    launch(scheduler, pending.task);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();

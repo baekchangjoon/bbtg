@@ -141,6 +141,18 @@ public class CronScenario {
         result("fired", settle(fired, 3, 3000, 0));
     }
 
+    /** period 반복 중 앱이 stop() — 반복 스레드는 신호 없이 끝나야 한다(launch 실패를 오류로 내면 launcher 가 실패로 본다). */
+    static void c4jPeriodStop() throws Exception {
+        Scheduler scheduler = scheduler();
+        AtomicInteger fired = new AtomicInteger();
+        c4jRegister(scheduler, C4J_PATTERN, counter(fired));
+        scheduler.start();
+        result("fired", settle(fired, 2, 3000, 0));
+        scheduler.stop();
+        Thread.sleep(1000);                                  // 반복 주기(300ms)를 여러 번 지나 stop 뒤 launch 시도가 일어나게 한다
+        result("after_stop", fired.get());
+    }
+
     static void c4jRace() throws Exception {
         int lost = 0;
         int duplicate = 0;
@@ -272,6 +284,7 @@ public class CronScenario {
             case "c4j-suppress": c4jSuppress(); break;
             case "c4j-period": c4jPeriod(); break;
             case "c4j-race": c4jRace(); break;
+            case "c4j-period-stop": c4jPeriodStop(); break;
             case "cu-fire": cuFire(); break;
             case "cu-period": cuPeriod(); break;
             case "cu-suppress": cuSuppress(); break;

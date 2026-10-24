@@ -86,6 +86,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
   JVM 이 찍는 CDS 공유 경고(`Sharing is only supported for boot loader classes …`) 한 줄은 무해합니다.
 - **테스트 전용 프로퍼티** `bbtg.agent.test.fail-transform=<클래스명>` 은 agent selftest 가 fail-closed 경로를 검증하려고 그 타입 변환을 일부러 실패시키는 스위치입니다.
   생성 테스트·실행기는 쓰지 않으며, 실제 실행에 주면 SUT 가 기동하지 않습니다.
+  `bbtg.agent.test.fail-cron=<이벤트>`(예: `c4j-pre`, `cu-timeToNextExecution`)도 같은 시험용 스위치로, cron advice 처리 중 예외를 일으켜 `BBTG_AGENT error=cron …` 신호를 검증합니다.
+  두 스위치는 JVM `-D`로만 켜지며, 앱 설정 키가 `-D` 재정의로 이 접두(`bbtg.agent.test.`)를 넘기려 하면 재정의 수단 없음(`config_source_dynamic:`)으로 처리합니다.
 
 ## `--probe-startup` (pre-step)
 

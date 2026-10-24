@@ -274,11 +274,25 @@ def is_env_key_allowed(key: str) -> bool:
     return up not in ENV_KEY_DENY_NAMES and not up.startswith(ENV_KEY_DENY_PREFIXES)
 
 
+# agent selftest 전용 스위치 접두(bbtg.agent.test.fail-transform·fail-cron) — 앱 설정 키가 -D 재정의로 이 스위치를 켜지 못하게 한다(4c Task 9).
+AGENT_TEST_PROP_PREFIX = "bbtg.agent.test."
+
+
+def is_jvm_prop_key_allowed(key: str) -> bool:
+    """JAVA_TOOL_OPTIONS -D 로 넘겨도 되는 키인가 — agent 시험 스위치 접두(대소문자 무시)는 거부."""
+    return isinstance(key, str) and not key.lower().startswith(AGENT_TEST_PROP_PREFIX)
+
+
 def checked_via(adapter, source: dict, key: str):
-    """adapter.override_via 의 유일한 호출 지점 — via=env 이면서 금지 키면 None(재정의 수단 없음 → config_source_dynamic:, fail closed).
-    탐지기(detect_executor·detect_quartz_plain)도 반드시 이 함수를 거친다(selftest 가 호출 지점 수를 고정)."""
+    """adapter.override_via 의 유일한 호출 지점 — via=env 이면서 금지 키, via=jvm_sysprop 이면서 agent 시험 스위치 키면 None
+    (재정의 수단 없음 → config_source_dynamic:, fail closed). 탐지기(detect_executor·detect_quartz_plain)도 반드시 이 함수를 거친다
+    (selftest 가 호출 지점 수를 고정)."""
     via = adapter.override_via(source)
-    return None if via == "env" and not is_env_key_allowed(key) else via
+    if via == "env" and not is_env_key_allowed(key):
+        return None
+    if via == "jvm_sysprop" and not is_jvm_prop_key_allowed(key):
+        return None
+    return via
 
 
 def overrides(index: dict, keys, adapter, origins, roles=None) -> list:

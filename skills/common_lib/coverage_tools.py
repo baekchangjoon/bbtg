@@ -912,6 +912,8 @@ def validate_jvm_props(props: dict, sample_tid: str, secret_keys=()) -> list:
         value = str(v).replace("${TID}", sample_tid)
         if not JVM_KEY_RX.match(k):
             errs.append("JAVA_TOOL_OPTIONS 키 허용 문자 밖: %r" % k)
+        elif k.lower().startswith("bbtg.agent.test."):                 # agent selftest 전용 스위치 — 재정의로 켜지 못한다 (config_sources.AGENT_TEST_PROP_PREFIX)
+            errs.append("JAVA_TOOL_OPTIONS 키 금지(agent 시험 스위치): %r" % k)
         elif not JVM_VALUE_RX.match(value):
             errs.append("JAVA_TOOL_OPTIONS 값 허용 문자 밖: %s=%s" % (k, "***" if (SECRET_KEY_RX.search(k) or k in secret_keys) else value))
     return errs

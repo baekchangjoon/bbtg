@@ -970,7 +970,7 @@ def _compile_cron(cp_jars):
     return classes, (c.stderr if c.returncode else "")
 
 
-def _run_cron(classes, cp_jars, scenario, cfg_text):
+def _run_cron(classes, cp_jars, scenario, cfg_text, jvm_args=()):
     """CronScenario 를 bbtg agent 와 함께 실행(직렬). 반환 {rc, elapsed, results, stderr}."""
     work = _atmp("rsj-cron-run-")
     cfg = work / "agent.properties"
@@ -980,7 +980,7 @@ def _run_cron(classes, cp_jars, scenario, cfg_text):
     env = {k: v for k, v in os.environ.items() if k != "JAVA_TOOL_OPTIONS"}
     t0 = time.time()
     try:
-        p = subprocess.run([JAVA, "-javaagent:%s=%s" % (_aout / "bbtg-agent.jar", cfg), "-cp", cp, "CronScenario", scenario],
+        p = subprocess.run([JAVA] + list(jvm_args) + ["-javaagent:%s=%s" % (_aout / "bbtg-agent.jar", cfg), "-cp", cp, "CronScenario", scenario],
                            capture_output=True, text=True, env=env, timeout=30)
         out["rc"], out["stderr"] = p.returncode, p.stderr
         for ln in p.stdout.splitlines():
@@ -1038,8 +1038,8 @@ if _JDK17:
     check("REQ-534b: CronScenario compiles against cron4j %s + cron-utils %s" % (_c4j_main, _cu_main), _cerr, "")
     _cok = _cron_ready and not _cerr
 
-    def _cr(scenario, cfg_text, classes=None, jars=None):
-        return _run_cron(classes or _ccls, jars or _cjars, scenario, cfg_text) if _cok else dict(_NORUN)
+    def _cr(scenario, cfg_text, classes=None, jars=None, jvm_args=()):
+        return _run_cron(classes or _ccls, jars or _cjars, scenario, cfg_text, jvm_args) if _cok else dict(_NORUN)
 
     # cron4j
     _c4j_fire = _csite("c4j", "cron4j_fire", "0 0 1 1 *")
@@ -1060,6 +1060,30 @@ if _JDK17:
     _r = _cr("c4j-period", _ccfg([_c4j_fire], period_ms=500))
     check("REQ-534b: cron4j period_ms repeats", (_r["rc"], _r["results"].get("fired", 0) >= 3, "site.1.period_ms=500" in _ccfg([_c4j_fire], period_ms=500)),
           (0, True, True))
+    _r = _cr("c4j-period-stop", _ccfg([_c4j_fire], period_ms=300))
+    check("REQ-534b: cron4j period relaunch after app stop() ends silently (no BBTG_AGENT error=)",
+          (_r["rc"], _r["results"].get("fired", 0) >= 2, _r["results"].get("after_stop") == _r["results"].get("fired"),
+           [l for l in _r["stderr"].splitlines() if l.startswith("BBTG_AGENT error=")]), (0, True, True, []))
+    # 결정적 교차(fix #1): agent 없이 CronControl 에 이벤트를 순서대로 주입 — start 의 drain 직후 끼어든 schedule 도 정확히 1회
+    _probe_src = SUPPORT / "cronprobe"
+    _probe_line = next((no for no, t in enumerate((_probe_src / "bbtgprobe/ProbeSite.java").read_text(encoding="utf-8").splitlines(), 1)
+                        if "// SITE:probe" in t), 0)
+    _probe_cp = [_aout / "bbtg-agent-impl.jar", _aout / "bbtg-agent-boot.jar", _c4j_jars.get(_c4j_main)]
+    _probe = {}
+    if _cok:
+        _pcls = _atmp("rsj-cronprobe-")
+        _pc = subprocess.run([JAVAC, "-encoding", "UTF-8", "-cp", os.pathsep.join(map(str, _probe_cp)), "-d", str(_pcls)]
+                             + [str(f) for f in sorted(_probe_src.rglob("*.java"))], capture_output=True, text=True)
+        if _pc.returncode:
+            _probe = {"compile": _pc.stderr[-500:]}
+        else:
+            _pr = subprocess.run([JAVA, "-cp", os.pathsep.join([str(_pcls)] + [str(j) for j in _probe_cp]), "io.bbtg.agent.impl.CronControlProbe",
+                                  str(_probe_line)], capture_output=True, text=True, timeout=60)
+            _probe = {ln[7:].split("=", 1)[0]: ln.split("=", 1)[1] for ln in _pr.stdout.splitlines() if ln.startswith("RESULT ")}
+            _probe["rc"] = _pr.returncode
+    check("REQ-534b: cron4j schedule/start deterministic interleavings (schedule→start, start→schedule, schedule after start's empty drain) — exactly once",
+          _probe, {"schedule_then_start": "1", "start_then_schedule": "1", "schedule_inside_start": "1", "rc": 0})
+    # 보조: 실제 두 스레드 무작위 경합 100회
     _r = _cr("c4j-race", _ccfg([_c4j_fire]))
     _race_applied = _applied(_r, _c4j_fire["id"])
     check("REQ-534b: cron4j schedule/start race 100x — lost 0, duplicate 0",
@@ -1144,6 +1168,9 @@ if _JDK17:
         ("cronutils duplicate expr", _ccfg([_cu_fire, dict(_cu_fire, id=_cu_fire["id"] + "x", expr="0  0 1 1 *")]), "cron-utils site ambiguous"),
         ("duplicate site id", _ccfg([_cu_fire, dict(_cun_fire, id=_cu_fire["id"])]), "duplicate site id"),
         ("v2 key in version=1", _ccfg([_c4j_fire]).replace("version=2", "version=1"), "version=1"),
+        ("unknown action", _ccfg([_c4j_fire]).replace("site.1.action=cron4j_fire", "site.1.action=cron4j_bogus"), "action must be"),
+        ("clock.zone Not/AZone", "version=2\n" + _clock_ok.replace("clock.zone=UTC", "clock.zone=Not/AZone"), "clock.zone not a valid ZoneId"),
+        ("clock.lead_ms 0", "version=2\n" + _clock_ok.replace("clock.lead_ms=30000", "clock.lead_ms=0"), "clock.lead_ms must be a positive integer"),
     ]
     _bad_res = {}
     for _bl, _bt, _bneedle in _bad_cfgs:
@@ -1153,6 +1180,18 @@ if _JDK17:
     check("REQ-552b: v2 parse failures → JVM start fails with BBTG_AGENT error= (expr missing, partial clock.*, scope java.time, expr charset, cronutils duplicate expr)",
           _bad_res, {_bl: (True, True, False) for _bl, _bt, _bn in _bad_cfgs})
     check("REQ-552b: AgentConfig rejects duplicate site ids", _bad_res.get("duplicate site id"), (True, True, False))
+    # 실패 주입(fix #3): advice 처리 중 예외 → BBTG_AGENT error=cron …(launcher fail-closed 근거), 로드 시 변환 실패 → error=transform
+    _inj_sup = _cr("c4j-suppress", _ccfg([_c4j_sup]), jvm_args=["-Dbbtg.agent.test.fail-cron=c4j-pre"])
+    _inj_cu = _cr("cu-fire", _ccfg([_cu_fire, _cun_fire]), jvm_args=["-Dbbtg.agent.test.fail-cron=cu-timeToNextExecution"])
+    _inj_tf = _cr("c4j-fire-after-start", _ccfg([_c4j_fire]), jvm_args=["-Dbbtg.agent.test.fail-transform=it.sauronsoftware.cron4j.Scheduler"])
+    check("REQ-534b: exception inside cron advice → 'BBTG_AGENT error=cron …' (suppress not applied / ttn not overridden); cron transform failure → 'BBTG_AGENT error=transform'",
+          ([l.startswith("BBTG_AGENT error=cron lib c4j-pre IllegalStateException") for l in _inj_sup["stderr"].splitlines() if l.startswith("BBTG_AGENT error=")],
+           _inj_sup["results"].get("task_replaced"),
+           [l.startswith("BBTG_AGENT error=cron lib cu-timeToNextExecution IllegalStateException") for l in _inj_cu["stderr"].splitlines() if l.startswith("BBTG_AGENT error=")],
+           _inj_cu["results"].get("first") != 2000,
+           any(l.startswith("BBTG_AGENT error=transform it.sauronsoftware.cron4j.Scheduler") for l in _inj_tf["stderr"].splitlines()),
+           _inj_tf["results"].get("fired")),
+          ([True], "false", [True], True, True, 0))
 
 if not os.environ.get("BBTG_KEEP_TMP"):
     shutil.rmtree(_AGENT_TMP, ignore_errors=True)

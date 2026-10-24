@@ -2074,6 +2074,13 @@ check("SEC (fix wave F1): checked_via — env via of a denied key → None, allo
                      (({"kind": "sysenv"}, "DOCKER_HOST"), ({"kind": "sysenv"}, "SYNC_PERIOD_MS"), ({"kind": "sysenv"}, "http_proxy"),
                       ({"kind": "sysprop"}, "DOCKER_HOST"))]),
       [None, "env", None, "jvm_sysprop"])
+from common_lib.coverage_tools import validate_jvm_props as _t9_vjp  # noqa: E402
+check("SEC (4c Task 9): agent test switches (bbtg.agent.test.*) cannot be set by a -D override — checked_via → None, validate_jvm_props rejects",
+      (_safe(lambda: [_cfg.checked_via(_rreg.by_id("plain_java17")(), s, k) for s, k in
+                      (({"kind": "sysprop"}, "bbtg.agent.test.fail-cron"), ({"kind": "property_source"}, "BBTG.Agent.Test.fail-transform"),
+                       ({"kind": "sysprop"}, "bbtg.agent.tester"))]),
+       len(_t9_vjp({"bbtg.agent.test.fail-cron": "c4j-pre"}, "T1")), len(_t9_vjp({"export.cron": "x"}, "T1"))),
+      ([None, None, "jvm_sysprop"], 1, 0))
 _ov_src = {p.name: p.read_text(encoding="utf-8") for p in sorted((_REPO / "skills").rglob("*.py")) if p.name != "selftest.py"}
 check("SEC (fix wave F1): adapter.override_via is called only from config_sources.checked_via (single denylist entry point)",
       sorted("%s:%d" % (n, t.count(".override_via(")) for n, t in _ov_src.items() if ".override_via(" in t), ["config_sources.py:1"])
