@@ -1071,6 +1071,88 @@ check("REQ-526c: Boot fixture still has no runtime key and no cron rows",
       (False, []))
 
 
+# ─── Task 13 fix round 1: 탐지기 실패 폴백·모듈 로드 실패·혼합 앱 ───
+import contextlib as _cl13  # noqa: E402
+import io as _io13  # noqa: E402
+
+
+def _boom13():
+    raise RuntimeError("boom")
+
+
+def _env13_fail(fixture_dir):
+    det = pte.TestEnvDetector(fixture_dir)
+    det._load_cron_main = _boom13
+    err = _io13.StringIO()
+    with _cl13.redirect_stderr(err):
+        out = det.analyze()
+    return out, err.getvalue()
+
+
+_cu_out13, _cu_err13 = _env13_fail(_JCM13 / "cron-utils")
+_hr_out13, _hr_err13 = _env13_fail(_JCM13 / "hand-rolled")
+check("REQ-526a: detector failure → signal-bearing cron-utils app still gets scheduled service",
+      _svc13(_cu_out13), (["scheduled"], ["compose_scheduled_plain"]))
+check("REQ-526a: detector failure → signal-less hand-rolled app gets no runtime/service (fail closed)",
+      ("runtime" in _hr_out13, _svc13(_hr_out13)[1]), (False, []))
+check("REQ-526a: detector failure → stderr warning 'cron-main detection failed'",
+      ("cron-main detection failed" in _cu_err13, "cron-main detection failed" in _hr_err13), (True, True))
+check("REQ-526a: detector failure → warning recorded in result analysis_meta.warnings",
+      (any(w.startswith("cron-main detection failed: RuntimeError: boom") for w in _hr_out13["analysis_meta"].get("warnings", [])),
+       "warnings" in _env13(_JCM13 / "hand-rolled")["analysis_meta"]), (True, False))
+
+# 모듈 로드(exec) 실패 → sys.modules 에 부분 초기화 모듈이 남지 않는다
+_bad13 = Path(tempfile.mkdtemp()) / "skills" / "prepare-test-env"
+(_bad13.parent / "inspect-batch").mkdir(parents=True)
+_bad13.mkdir(parents=True)
+(_bad13.parent / "inspect-batch" / "detect_cron_main.py").write_text("raise ImportError('broken')\n", encoding="utf-8")
+_orig_file13 = pte.__file__
+_saved13 = sys.modules.pop("ib_detect_cron_main", None)
+try:
+    pte.__file__ = str(_bad13 / "cli.py")
+    try:
+        pte.TestEnvDetector(_JCM13 / "one-shot")._load_cron_main()
+        _raised13 = False
+    except ImportError:
+        _raised13 = True
+    _left13 = "ib_detect_cron_main" in sys.modules
+finally:
+    pte.__file__ = _orig_file13
+    if _saved13 is not None:
+        sys.modules["ib_detect_cron_main"] = _saved13
+check("REQ-526a: failed detect_cron_main load leaves no half-initialised module in sys.modules", (_raised13, _left13), (True, False))
+
+# 접근자는 nonboot() 를 먼저 부르지 않아도 동작(암묵적 순서 의존 없음)
+check("REQ-526a: nonboot_resident/nonboot_one_shot work on a fresh detector (no prior nonboot())",
+      (pte.TestEnvDetector(_JCM13 / "hand-rolled").nonboot_resident(), pte.TestEnvDetector(_JCM13 / "one-shot").nonboot_one_shot(),
+       pte.TestEnvDetector(_JCM13 / "one-shot").nonboot_resident(), pte.TestEnvDetector(_JCM13 / "hand-rolled").nonboot_one_shot()),
+      (True, True, False, False))
+
+# 혼합: 상주형(cron4j 신호 + hand_rolled) + 1회 실행형 동거 앱 → batch + scheduled
+_mix13 = Path(tempfile.mkdtemp()) / "mix"
+_mix_pkg13 = _mix13 / "src/main/java/com/example/mix"
+_mix_pkg13.mkdir(parents=True)
+_mix13.joinpath("pom.xml").write_text(
+    "<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>mix</artifactId><version>1.0.0</version>"
+    "<packaging>jar</packaging><properties><java.version>17</java.version></properties></project>\n", encoding="utf-8")
+_src13 = _JCM13
+_hr_java13 = sorted((_src13 / "hand-rolled/src/main/java").rglob("*.java"))
+_os_java13 = sorted((_src13 / "one-shot/src/main/java").rglob("*.java"))
+import shutil as _sh13  # noqa: E402
+for _f13 in _hr_java13 + _os_java13:
+    _rel13 = _f13.relative_to(_src13 / ("hand-rolled" if _f13 in _hr_java13 else "one-shot"))
+    _dst13 = _mix13 / _rel13
+    _dst13.parent.mkdir(parents=True, exist_ok=True)
+    _sh13.copy(_f13, _dst13)
+for _res13 in ("hand-rolled", "one-shot"):
+    _rd13 = _src13 / _res13 / "src/main/resources"
+    if _rd13.is_dir():
+        _sh13.copytree(_rd13, _mix13 / "src/main/resources", dirs_exist_ok=True)
+_mix_out13 = _env13(_mix13)
+check("REQ-534d: combined resident hand-rolled + one-shot app → services [batch, scheduled], both recipes",
+      _svc13(_mix_out13), (["batch", "scheduled"], ["compose_batch_plain", "compose_scheduled_plain"]))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
