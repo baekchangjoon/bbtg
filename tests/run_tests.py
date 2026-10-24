@@ -2070,11 +2070,11 @@ def _chk_rf_invalid(rule):
     return check
 
 
-def _rf_ctc(case, rule, valid):
+def _rf_ctc(case, rule, valid, java_file="PollServiceStartScheduledBlackBoxTest.java", internal_pkg="com.example.exec"):
     d = TESTS / "validate-fixtures" / case
     return {"id": "check-test-code(%s)" % case,
             "cmd": lambda s, p, f: _SP(s, "check-test-code") + ["--profile", "scheduled", "--batch-map", str(d / "batch-map.json"), "--java-file",
-                                                                 str(d / "PollServiceStartScheduledBlackBoxTest.java"), "--internal-package", "com.example.exec"],
+                                                                 str(d / java_file), "--internal-package", internal_pkg],
             "check": (_chk_rf_valid if valid else _chk_rf_invalid)(rule), **({} if valid else {"expect_exit_nonzero": True})}
 
 
@@ -2085,6 +2085,351 @@ STATIC_PRE_CASES += [   # 4b R-F3·R-F4 (REQ-541b, 552b) — 규칙은 Task 15, 
 FIXTURES["forms-static"] = {
     "build_system": "maven", "framework": "static negative apps (4a)", "orm": "-", "src_root": "-",
     "skills": [], "pre_cases": STATIC_PRE_CASES, "extra_cases": [],
+}
+
+
+# ─── 배치 실행 형태 4c: java-cron-main (F9, 하위 앱 7개) — 탐지(Task 6·7)·하류(Task 13·14·15) 전 CLI 계약으로 먼저 작성(red) ───
+# 엔트리 이름 <main FQN>#<작업 메서드>@<k> (k = 같은 main 안 등록 순서, PF-1: ReportMain report@0·audit@1·settle@2). 선택자 --cron-main / "cron <name>".
+JCM_APPS = ("cron-utils", "cron4j", "hand-rolled", "hand-rolled-config", "one-shot", "cron-expression", "cron-unsupported")
+_CU = "com.example.cu.ReportMain"
+_CU_REPORT, _CU_AUDIT, _CU_SETTLE = _CU + "#report@0", _CU + "#audit@1", _CU + "#settle@2"
+_C4J = "com.example.c4j.Cron4jMain"
+_C4J_ARCHIVE, _C4J_PURGE, _C4J_AUDIT = _C4J + "#execute@0", _C4J + "#run@1", _C4J + "#run@2"
+_HR_CLOSE, _HRC_CLOSE, _OS_EXPORT = "com.example.hr.HrMain#close@0", "com.example.hrc.HrcMain#close@0", "com.example.os.ExportMain#export@0"
+_CE_REASON = "form_unknown: spring CronExpression self-scheduling loop"
+_CX_VENDOR_REASON = "trigger_unavailable: clock read outside app scope (com.vendor.timeutil.WallClock)"
+_JCM_BM = ".bbtg/artifacts/batch-map"
+
+
+def _line_of(path, token, nth=1):
+    """소스 파일에서 token 이 nth 번째로 나오는 줄 번호(1부터) — 하네스 기대 줄을 하드코딩하지 않는다. 없으면 None."""
+    seen = 0
+    for i, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), 1):
+        if token in line:
+            seen += 1
+            if seen == nth:
+                return i
+    return None
+
+
+_CU_SRC = TESTS / "java-cron-main/cron-utils/src/main/java/com/example/cu/ReportMain.java"
+_C4J_SRC = TESTS / "java-cron-main/cron4j/src/main/java/com/example/c4j/Cron4jMain.java"
+
+
+def _jcm_cmd(app, *args):
+    return lambda s, p, f: _ib(s, "--path", str(p / app), *args)
+
+
+def _jcm_row_errs(rows, names, scheduler, lifecycle):
+    errs = [] if sorted(rows) == sorted(names) else ["entries: %s (want %s)" % (sorted(rows), sorted(names))]
+    for n in names:
+        r = rows.get(n) or {}
+        got = (r.get("runtime"), r.get("form"), r.get("kind"), r.get("scheduler"), r.get("lifecycle"))
+        if got != ("plain", "F9", "cron_main", scheduler, lifecycle):
+            errs.append("%s: %s" % (n, got))
+    return errs
+
+
+def _chk_jcm_list(names, scheduler, lifecycle="resident"):     # REQ-505a, 516a·b·c·d (목록 행 + kinds 요약)
+    def check(output, fixture):
+        d = _extract_json(output) or {}
+        errs = _jcm_row_errs(_x_rows(output), names, scheduler, lifecycle)
+        kinds = d.get("kinds") or {}
+        if kinds.get("cron_main") != len(names):
+            errs.append("kinds.cron_main: %s (want %d)" % (kinds.get("cron_main"), len(names)))
+        base = {k: kinds.get(k) for k in ("batch_job", "runner", "scheduled_method", "quartz_job")}
+        if base != {"batch_job": 0, "runner": 0, "scheduled_method": 0, "quartz_job": 0}:      # LIST_BASE_KINDS 4키는 0 으로 그대로
+            errs.append("LIST_BASE_KINDS: %s" % base)
+        stems = [(_x_rows(output).get(n) or {}).get("file_stem") for n in names]
+        if len(set(stems)) != len(names) or None in stems:
+            errs.append("file_stem not distinct: %s" % stems)
+        return errs
+    return check
+
+
+def _jcm_entry(d, scheduler, tkind, mode, lifecycle="resident"):
+    """cron_main batch-map 공통: runtime/form/kind/scheduler/lifecycle, trigger.kind, injection.mode, generation supported + 사유 없음."""
+    e = []
+    got = (d.get("runtime"), d.get("form"), d.get("kind"), d.get("scheduler"), d.get("lifecycle"))
+    if got != ("plain", "F9", "cron_main", scheduler, lifecycle):
+        e.append("runtime/form/kind/scheduler/lifecycle: %s" % (got,))
+    if _l_dig(d, "trigger", "kind") != tkind:
+        e.append("trigger.kind: %s (want %s)" % (_l_dig(d, "trigger", "kind"), tkind))
+    if _l_dig(d, "injection", "mode") != mode:
+        e.append("injection.mode: %s (want %s)" % (_l_dig(d, "injection", "mode"), mode))
+    if d.get("generation") != "supported" or d.get("generation_reasons"):
+        e.append("generation: %s %s" % (d.get("generation"), d.get("generation_reasons")))
+    return e
+
+
+def _sites(d, **kv):
+    return [s for s in _l_dig(d, "agent", "sites") or [] if all(s.get(k) == v for k, v in kv.items())]
+
+
+def _chk_jcm_cu_report(output, fixture):     # REQ-534a(설정 크론 → 재정의), 516a(방언), 542a(동거 suppress), 534a(분 단위 창 30 + 90)
+    d = _extract_json(output) or {}
+    e = _jcm_entry(d, "cron-utils", "cronutils.externalized", "agent")
+    cron = d.get("cron") or {}
+    if (cron.get("dialect"), cron.get("expr"), (cron.get("source") or {}).get("kind"), (cron.get("source") or {}).get("key")) != \
+            ("unix", "0 4 * * *", "classpath_file", "report.cron"):
+        e.append("cron: %s" % cron)
+    if "--report.cron=${FIRE_CRON_UNIX}" not in (_l_dig(d, "trigger", "overrides") or []):
+        e.append("trigger.overrides lacks --report.cron=${FIRE_CRON_UNIX}: %s" % _l_dig(d, "trigger", "overrides"))
+    if _vias(d).get("report.cron") != "overlay_file":
+        e.append("report.cron via=%s (want overlay_file)" % _vias(d).get("report.cron"))
+    sup = _sites(d, role="cohabitant", action="cronutils_suppress")
+    want = {(_CU, "settleLoop", "0 2 * * *"), (_CU, "auditLoop", "* * * * *")}
+    if {(s.get("class"), s.get("method"), s.get("expr")) for s in sup} != want or len(sup) != 2:
+        e.append("cohabitant cronutils_suppress sites: %s (want %s)" % ([(s.get("method"), s.get("expr")) for s in sup], sorted(want)))
+    if _sites(d, role="target"):
+        e.append("externalized entry must not have an agent target site: %s" % _sites(d, role="target"))
+    if _l_dig(d, "job", "exception_handling") != "caught":
+        e.append("job.exception_handling: %s (want caught)" % _l_dig(d, "job", "exception_handling"))
+    if _l_dig(d, "observe", "window_s") != 120:
+        e.append("observe.window_s: %s (want 120 = fire_lead 30 + 90)" % _l_dig(d, "observe", "window_s"))
+    if _l_dig(d, "readiness", "kind") != "log_literal":
+        e.append("readiness.kind: %s (want log_literal)" % _l_dig(d, "readiness", "kind"))
+    return e
+
+
+def _chk_jcm_cu_settle(output, fixture):     # REQ-534b(cronutils_fire), 536d(propagates), 520b(agent_marker), 505a(이름 규칙)
+    d = _extract_json(output) or {}
+    e = _jcm_entry(d, "cron-utils", "cronutils.hardcoded", "agent")
+    line = _line_of(_CU_SRC, "et.timeToNextExecution(", 2)          # settleLoop 의 대기 직전 ttn 호출 (reportLoop·settleLoop·auditLoop 순)
+    tgt = _sites(d, role="target", action="cronutils_fire")
+    if len(tgt) != 1 or (tgt[0].get("class"), tgt[0].get("method"), tgt[0].get("line"), tgt[0].get("expr")) != (_CU, "settleLoop", line, "0 2 * * *"):
+        e.append("target cronutils_fire site: %s (want %s#settleLoop:%s expr '0 2 * * *')" % (tgt, _CU, line))
+    if _l_dig(d, "job", "exception_handling") != "propagates":
+        e.append("job.exception_handling: %s (want propagates)" % _l_dig(d, "job", "exception_handling"))
+    if _l_dig(d, "readiness", "kind") != "agent_marker":
+        e.append("readiness.kind: %s (want agent_marker)" % _l_dig(d, "readiness", "kind"))
+    if (d.get("file_stem"), d.get("pascal_name")) != ("report-main-settle", "ReportMainSettle"):
+        e.append("file_stem/pascal_name: %s/%s" % (d.get("file_stem"), d.get("pascal_name")))
+    return e
+
+
+def _chk_jcm_c4j_list(output, fixture):      # REQ-516b, 505a(cron4j-main-execute / -run-1 / -run-2)
+    errs = _chk_jcm_list([_C4J_ARCHIVE, _C4J_PURGE, _C4J_AUDIT], "cron4j")(output, fixture)
+    rows = _x_rows(output)
+    stems = [(rows.get(n) or {}).get("file_stem") for n in (_C4J_ARCHIVE, _C4J_PURGE, _C4J_AUDIT)]
+    if stems != ["cron4j-main-execute", "cron4j-main-run-1", "cron4j-main-run-2"]:
+        errs.append("file_stems: %s" % stems)
+    return errs
+
+
+def _chk_jcm_c4j_archive(output, fixture):   # REQ-534b(cron4j_fire), 542a(동거 둘 다 cron4j_suppress — 출처와 무관, spec §10)
+    d = _extract_json(output) or {}
+    e = _jcm_entry(d, "cron4j", "cron4j.hardcoded", "agent")
+    tgt = _sites(d, role="target", action="cron4j_fire")
+    want_line = _line_of(_C4J_SRC, 's.schedule("0 3 * * *"')
+    if len(tgt) != 1 or (tgt[0].get("class"), tgt[0].get("line")) != (_C4J, want_line):
+        e.append("target cron4j_fire site: %s (want %s line %s)" % (tgt, _C4J, want_line))
+    sup = _sites(d, role="cohabitant", action="cron4j_suppress")
+    want_lines = {_line_of(_C4J_SRC, "s.schedule(Optional"), _line_of(_C4J_SRC, 's.schedule("* * * * *"')}
+    if {s.get("line") for s in sup} != want_lines or len(sup) != 2:
+        e.append("cohabitant cron4j_suppress sites: %s (want lines %s)" % ([(s.get("of"), s.get("line")) for s in sup], sorted(want_lines)))
+    cohab = {c.get("name"): c for c in d.get("cohabitants") or []}
+    for n in (_C4J_PURGE, _C4J_AUDIT):
+        if (cohab.get(n) or {}).get("neutralized_by") != "agent":
+            e.append("cohabitant %s neutralized_by: %s (want agent)" % (n, (cohab.get(n) or {}).get("neutralized_by")))
+    if _l_dig(d, "job", "exception_handling") != "caught":
+        e.append("job.exception_handling: %s (want caught — cron4j catches)" % _l_dig(d, "job", "exception_handling"))
+    if d.get("file_stem") != "cron4j-main-execute":
+        e.append("file_stem: %s" % d.get("file_stem"))
+    return e
+
+
+def _chk_jcm_c4j_purge(output, fixture):     # REQ-534a(env PURGE_CRON 재정의 — 크론 값은 env/overlay_file 만)
+    d = _extract_json(output) or {}
+    e = _jcm_entry(d, "cron4j", "cron4j.externalized", "agent")
+    if _vias(d).get("PURGE_CRON") != "env":
+        e.append("PURGE_CRON via=%s (want env)" % _vias(d).get("PURGE_CRON"))
+    ovs = _l_dig(d, "trigger", "overrides") or []
+    if not any(re.fullmatch(r"(--)?PURGE_CRON=\$\{FIRE_CRON_UNIX\}", str(x)) for x in ovs):
+        e.append("trigger.overrides lacks PURGE_CRON=${FIRE_CRON_UNIX}: %s" % ovs)
+    if _l_dig(d, "job", "exception_handling") != "caught":
+        e.append("job.exception_handling: %s (want caught)" % _l_dig(d, "job", "exception_handling"))
+    if d.get("file_stem") != "cron4j-main-run-1":
+        e.append("file_stem: %s" % d.get("file_stem"))
+    return e
+
+
+def _chk_jcm_hr_close(output, fixture):      # REQ-537a(시계 이동 계획), 516c(비교 방식·폴링 간격), 520b(agent_marker 아님)
+    d = _extract_json(output) or {}
+    e = _jcm_entry(d, "hand_rolled", "clock.hardcoded", "agent")
+    clock = d.get("clock") or {}
+    want = {"target": "02:00", "granularity": "minute", "compare": "equals", "zone": "UTC", "scope": ["com.example.hr"], "loop_sleep_ms": 1000}
+    got = {k: clock.get(k) for k in want}
+    if got != want or (clock.get("source") or {}).get("kind") != "literal":
+        e.append("clock: %s" % clock)
+    if _l_dig(d, "agent", "clock") != {"scope": ["com.example.hr"], "target": "02:00", "zone": "UTC", "lead_ms": 30000}:
+        e.append("agent.clock: %s" % _l_dig(d, "agent", "clock"))
+    if _l_dig(d, "agent", "sites") != []:
+        e.append("agent.sites: %s (want [] — clock only)" % _l_dig(d, "agent", "sites"))
+    rk = _l_dig(d, "readiness", "kind")
+    if rk not in ("db_write", "log_literal"):
+        e.append("readiness.kind: %s (want db_write|log_literal, not agent_marker)" % rk)
+    return e
+
+
+def _chk_jcm_hrc_close(output, fixture):     # REQ-534c(설정 시각 재정의), 534a(분 단위 창)
+    d = _extract_json(output) or {}
+    e = _jcm_entry(d, "hand_rolled", "clock.externalized", "none")
+    if _vias(d).get("close.time") != "overlay_file":
+        e.append("close.time via=%s (want overlay_file)" % _vias(d).get("close.time"))
+    if "--close.time=${FIRE_TIME}" not in (_l_dig(d, "trigger", "overrides") or []):
+        e.append("trigger.overrides lacks --close.time=${FIRE_TIME}: %s" % _l_dig(d, "trigger", "overrides"))
+    if _l_dig(d, "observe", "window_s") != 120:
+        e.append("observe.window_s: %s (want 120)" % _l_dig(d, "observe", "window_s"))
+    return e
+
+
+_OS_EXIT = {"0": "success", "2": "System.exit(2)", "3": "System.exit(3)", "1": "uncaught exception"}   # Global Constraints 표기 + Ruling(exit 3 경로 유지)
+
+
+def _chk_jcm_os_list(output, fixture):       # REQ-516d, 534d(terminating)
+    return _chk_jcm_list([_OS_EXPORT], "one_shot", "terminating")(output, fixture)
+
+
+def _chk_jcm_os_export(output, fixture):     # REQ-534d(1회 실행 + 종료 코드), 540a(db_per_test 역전파), 525a(프로브 필요)
+    d = _extract_json(output) or {}
+    e = _jcm_entry(d, "one_shot", "oneshot", "none", "terminating")
+    ec = d.get("exit_code") or {}
+    if ec.get("mapping") != _OS_EXIT:
+        e.append("exit_code.mapping: %s (want %s)" % (ec.get("mapping"), _OS_EXIT))
+    if "generator" in ec:
+        e.append("exit_code must not carry generator: %s" % ec)
+    if _l_dig(d, "isolation", "mode") != "db_per_test":
+        e.append("isolation.mode: %s (want db_per_test)" % _l_dig(d, "isolation", "mode"))
+    vias = _vias(d)
+    e += ["%s via=%s (want overlay_file)" % (k, vias.get(k)) for k in ("db.url", "db.user", "db.password", "partner.base-url") if vias.get(k) != "overlay_file"]
+    if d.get("probe") != {"required": True, "verified": None}:
+        e.append("probe: %s (want {required: true, verified: null})" % d.get("probe"))
+    if (d.get("file_stem"), d.get("pascal_name")) != ("export-main-export", "ExportMainExport"):
+        e.append("file_stem/pascal_name: %s/%s" % (d.get("file_stem"), d.get("pascal_name")))
+    return e
+
+
+def _chk_jcm_ce_list(output, fixture):       # REQ-502c(form unknown) — rc 0
+    rows = list(_x_rows(output).values())
+    if len(rows) != 1:
+        return ["rows: %s (want 1)" % [r.get("name") for r in rows]]
+    r = rows[0]
+    e = [] if (r.get("runtime"), r.get("form")) == ("spring", "unknown") else ["runtime/form: %s/%s" % (r.get("runtime"), r.get("form"))]
+    if r.get("generation") != "unsupported" or _CE_REASON not in (r.get("generation_reasons") or []):
+        e.append("generation/reasons: %s %s" % (r.get("generation"), r.get("generation_reasons")))
+    return e
+
+
+def _chk_jcm_cx_list(output, fixture):       # REQ-534e(trigger_unavailable 2행)
+    rows = _x_rows(output)
+    e = [] if len(rows) == 2 else ["rows: %s (want 2)" % sorted(rows)]
+    by_cls = {n.split("#")[0]: r for n, r in rows.items()}
+    for cls, prefix in (("com.example.cx.FileCronMain", "trigger_unavailable:"), ("com.example.cx.VendorClockMain", _CX_VENDOR_REASON)):
+        r = by_cls.get(cls) or {}
+        if r.get("generation") != "unsupported" or not any(x.startswith(prefix) for x in r.get("generation_reasons") or []):
+            e.append("%s: %s %s (want %r)" % (cls, r.get("generation"), r.get("generation_reasons"), prefix))
+    return e
+
+
+def _chk_jcm_env(service):                   # REQ-526a·d, 534d(1회 실행형은 batch 서비스) — 서비스 렌더링은 탐지 결과로 (spec §3.1)
+    other = "batch" if service == "scheduled" else "scheduled"
+    def check(output, fixture):
+        d = _extract_json(output) or {}
+        recipes = d.get("recipes") or {}
+        compose = recipes.get("compose_%s_plain" % service) or ""
+        e = []
+        block = _service_block(compose, service)
+        if block is None:
+            e.append("no `%s` service block in recipes.compose_%s_plain (recipes=%s)" % (service, service, sorted(recipes)))
+        elif "    networks: [bbtg-sandbox]\n" not in block:
+            e.append("%s service networks must be exactly [bbtg-sandbox]: %r" % (service, block[-200:]))
+        if _service_block(compose, other) is not None or "compose_%s_plain" % other in recipes:
+            e.append("unexpected %s service/recipe" % other)
+        rt = d.get("runtime") or {}
+        if rt.get("services") != [service]:
+            e.append("runtime.services: %s (want [%s])" % (rt.get("services"), service))
+        return e
+    return check
+
+
+def _jcm_plan(case_id, app, stem, want_ids, extra=None, mode="scheduled"):
+    """plan-tests(4c): 케이스 id 목록(순서 포함) + extra(by_id) 위반. (4b _plan_ids_check 의 공통 키 요구는 cron_main 케이스에 맞지 않아 쓰지 않는다 — spec §11)"""
+    def check(output, fixture):
+        d = _extract_json(output) or {}
+        cases = d.get("test_cases") or []
+        ids = [c.get("id") for c in cases]
+        errs = [] if ids == list(want_ids) else ["case ids: %s (want %s) notes=%s" % (ids, list(want_ids), d.get("notes"))]
+        by_id = {c.get("id"): c.get("expected") or {} for c in cases}
+        return errs + (extra(by_id) if extra and not errs else [])
+    return {"id": case_id, "cmd": lambda s, p, f: _SP(s, "plan-tests") + ["--entry-kind", mode, "--batch-map", str(p / app / _JCM_BM / (stem + ".json")),
+                                                                          "--output", str(p / app / ".bbtg/artifacts/test-plan")],
+            "check": check}
+
+
+def _chk_jcm_mode_mismatch(output, fixture):     # spec §11: 모드·lifecycle 불일치 → exit 2 + 문구
+    return [] if "cron_main lifecycle terminating not plannable with --entry-kind scheduled" in output else ["no mismatch message: %s" % output[-400:]]
+
+
+def _chk_jcm_depmap(output, fixture):         # REQ-505a(1회 실행형 batch 모드)
+    d = Path(fixture["_project_dir"]) / "one-shot" / ".bbtg/artifacts/dependency-map"
+    blob = (output + "\n".join(p.read_text(encoding="utf-8") for p in sorted(d.glob("*.md")))).lower() if d.exists() else output.lower()
+    return [] if "export_input" in blob and "export_result" in blob else ["dependency-map(one-shot): %s" % output[-400:]]
+
+
+def _chk_jcm_derive(output, fixture):         # REQ-505a(선택자 `cron …#settle@2` → settle 테이블만)
+    blob = json.dumps(_extract_json(output) or {}).lower()
+    miss = [t for t in ("settle_attempt", "settle_marker", "settle_result") if t not in blob]
+    extra = [t for t in ("audit_log", "report_log") if t in blob]
+    return [] if not miss and not extra else ["derive-test-data(cu-settle): missing %s, other entry tables %s: %s" % (miss, extra, output[-300:])]
+
+
+JCM_PRE_CASES = [
+    {"id": "inspect-batch(jcm-cu-list)", "cmd": _jcm_cmd("cron-utils", "--list"), "check": _chk_jcm_list([_CU_REPORT, _CU_AUDIT, _CU_SETTLE], "cron-utils")},
+    {"id": "inspect-batch(jcm-cu-report)", "cmd": _jcm_cmd("cron-utils", "--cron-main", _CU_REPORT, "--no-save"), "check": _chk_jcm_cu_report},
+    {"id": "inspect-batch(jcm-cu-settle)", "cmd": _jcm_cmd("cron-utils", "--cron-main", _CU_SETTLE), "check": _chk_jcm_cu_settle},   # 저장 — plan-tests 가 읽는다
+    {"id": "inspect-batch(jcm-c4j-list)", "cmd": _jcm_cmd("cron4j", "--list"), "check": _chk_jcm_c4j_list},
+    {"id": "inspect-batch(jcm-c4j-archive)", "cmd": _jcm_cmd("cron4j", "--cron-main", _C4J_ARCHIVE), "check": _chk_jcm_c4j_archive},   # 저장
+    {"id": "inspect-batch(jcm-c4j-purge)", "cmd": _jcm_cmd("cron4j", "--cron-main", _C4J_PURGE, "--no-save"), "check": _chk_jcm_c4j_purge},
+    {"id": "inspect-batch(jcm-hr-list)", "cmd": _jcm_cmd("hand-rolled", "--list"), "check": _chk_jcm_list([_HR_CLOSE], "hand_rolled")},
+    {"id": "inspect-batch(jcm-hr-close)", "cmd": _jcm_cmd("hand-rolled", "--cron-main", _HR_CLOSE), "check": _chk_jcm_hr_close},   # 저장
+    {"id": "inspect-batch(jcm-hrc-close)", "cmd": _jcm_cmd("hand-rolled-config", "--cron-main", _HRC_CLOSE, "--no-save"), "check": _chk_jcm_hrc_close},
+    {"id": "inspect-batch(jcm-os-list)", "cmd": _jcm_cmd("one-shot", "--list"), "check": _chk_jcm_os_list},
+    {"id": "inspect-batch(jcm-os-export)", "cmd": _jcm_cmd("one-shot", "--cron-main", _OS_EXPORT), "check": _chk_jcm_os_export},   # 저장 — plan-tests·dependency-map 이 읽는다
+    {"id": "inspect-batch(jcm-ce-list)", "cmd": _jcm_cmd("cron-expression", "--list", "--no-save"), "check": _chk_jcm_ce_list},
+    {"id": "inspect-batch(jcm-cx-list)", "cmd": _jcm_cmd("cron-unsupported", "--list", "--no-save"), "check": _chk_jcm_cx_list},
+    {"id": "prepare-test-env(jcm-cu)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p / "cron-utils")], "check": _chk_jcm_env("scheduled")},
+    {"id": "prepare-test-env(jcm-hr)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p / "hand-rolled")], "check": _chk_jcm_env("scheduled")},
+    {"id": "prepare-test-env(jcm-hrc)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p / "hand-rolled-config")], "check": _chk_jcm_env("scheduled")},
+    {"id": "prepare-test-env(jcm-os)", "cmd": lambda s, p, f: _SP(s, "prepare-test-env") + ["--path", str(p / "one-shot")], "check": _chk_jcm_env("batch")},
+    # REQ-536d·533c·537a·534d (plan Task 14): 상주형은 scheduled 모드, 1회 실행형은 batch 모드
+    _jcm_plan("plan-tests(jcm-cu-settle)", "cron-utils", "report-main-settle", ["cronAgent_settle", "failureStops_settle", "failureControl_settle"],
+              lambda b: [] if "--bbtg.agent.period-ms=2000" in ((b.get("failureStops_settle") or {}).get("override_args") or [])
+              else ["failureStops_settle.override_args lacks --bbtg.agent.period-ms=2000: %s" % (b.get("failureStops_settle") or {}).get("override_args")]),
+    _jcm_plan("plan-tests(jcm-c4j-archive)", "cron4j", "cron4j-main-execute", ["cronAgent_execute", "failureContinues_execute", "failureControl_execute"]),
+    _jcm_plan("plan-tests(jcm-hr-close)", "hand-rolled", "hr-main-close", ["clockShift_close", "failureStops_close", "failureControl_close"],
+              lambda b: [] if (b.get("clockShift_close") or {}).get("clock") == {"target": "02:00", "scope": ["com.example.hr"], "lead_eff": 30000}
+              else ["clockShift_close.clock: %s" % (b.get("clockShift_close") or {}).get("clock")]),
+    _jcm_plan("plan-tests(jcm-os-export)", "one-shot", "export-main-export", ["oneShot_export", "oneShotFailure_export"],
+              lambda b: _want(b, "oneShot_export", isolation="db_per_test") + _want(b, "oneShotFailure_export", isolation="db_per_test")
+              + ([] if str((b.get("oneShot_export") or {}).get("exit_code")) == "0" else ["oneShot_export.exit_code: %r (want 0)" % (b.get("oneShot_export") or {}).get("exit_code")])
+              + ([] if str((b.get("oneShotFailure_export") or {}).get("exit_code")) == "2" else ["oneShotFailure_export.exit_code: %r (want 2)" % (b.get("oneShotFailure_export") or {}).get("exit_code")]),
+              mode="batch"),
+    {"id": "plan-tests(jcm-os-mode-mismatch)", "cmd": lambda s, p, f: _SP(s, "plan-tests") + ["--entry-kind", "scheduled", "--batch-map", str(p / "one-shot" / _JCM_BM / "export-main-export.json"),
+                                                                                             "--output", str(p / "one-shot/.bbtg/artifacts/test-plan")],
+     "check": _chk_jcm_mode_mismatch, "expect_exit_nonzero": True},
+    {"id": "dependency-map(jcm-os-export)", "cmd": lambda s, p, f: _SP(s, "dependency-map") + ["--entry-kind", "batch", "--batch-map", str(p / "one-shot" / _JCM_BM / "export-main-export.json"),
+                                                                                               "--src-root", str(p / "one-shot/src/main/java"), "--output", str(p / "one-shot/.bbtg/artifacts/dependency-map")],
+     "check": _chk_jcm_depmap},
+    {"id": "derive-test-data(jcm-cu-settle)", "cmd": lambda s, p, f: _SP(s, "derive-test-data") + ["--entry", "cron " + _CU_SETTLE, "--project-root", str(p / "cron-utils"), "--format", "json"],
+     "check": _chk_jcm_derive},
+    _rf_ctc("rf4-clock-valid", "R-F4", True, java_file="HrMainCloseScheduledBlackBoxTest.java", internal_pkg="com.example.hr"),     # REQ-552b(시계 이동 설정은 launcher 만)
+    _rf_ctc("rf4-clock-invalid", "R-F4", False, java_file="HrMainCloseScheduledBlackBoxTest.java", internal_pkg="com.example.hr"),
+]
+FIXTURES["java-cron-main"] = {
+    "build_system": "maven", "framework": "plain java (F9 main cron, 7 apps)", "orm": "jdbc", "src_root": "<app>/src/main/java",
+    "base_package": "com.example", "skills": [], "pre_cases": JCM_PRE_CASES, "extra_cases": [],
+    "subprojects": list(JCM_APPS),        # 하위 앱마다 .bbtg/artifacts/batch-map 을 초기화한다 (낡은 batch-map 으로 하류 케이스가 통과하지 않게)
 }
 
 
@@ -2235,6 +2580,8 @@ def main():
 
         if fixture.get("pre_cases"):
             shutil.rmtree(project_dir / ".bbtg" / "artifacts" / "batch-map", ignore_errors=True)
+            for sub in fixture.get("subprojects", []):      # 4c java-cron-main: 하위 앱별 산출물
+                shutil.rmtree(project_dir / sub / ".bbtg" / "artifacts" / "batch-map", ignore_errors=True)
             print("  ↺ batch-map 산출물 초기화 (Fast-path 상태 제거)")
         if fixture.get("pre_cases") and args.skill and not any(
                 c["id"].startswith(args.skill) for c in fixture["pre_cases"]):

@@ -1,0 +1,139 @@
+{
+  "kind": "cron_main",
+  "name": "com.example.hr.HrMain#close@0",
+  "runtime": "plain",
+  "form": "F9",
+  "lifecycle": "resident",
+  "scheduler": "hand_rolled",
+  "file_stem": "hr-main-close",
+  "pascal_name": "HrMainClose",
+  "source_file": "src/main/java/com/example/hr/HrMain.java",
+  "start_method": {
+    "class": "com.example.hr.HrMain",
+    "method": "close"
+  },
+  "launch": {
+    "runtime_main": {
+      "main": "com.example.hr.HrMain"
+    }
+  },
+  "clock": {
+    "target": "02:00",
+    "granularity": "minute",
+    "compare": "equals",
+    "zone": "UTC",
+    "scope": [
+      "com.example.hr"
+    ],
+    "loop_sleep_ms": 1000,
+    "source": {
+      "kind": "literal"
+    }
+  },
+  "job": {
+    "class": "com.example.hr.HrMain",
+    "method": "close",
+    "site": {
+      "class": "com.example.hr.HrMain",
+      "method": "main",
+      "line": 24
+    },
+    "exception_handling": "propagates"
+  },
+  "trigger": {
+    "kind": "clock.hardcoded",
+    "overrides": []
+  },
+  "injection": {
+    "mode": "agent"
+  },
+  "agent": {
+    "sites": [],
+    "quartz": [],
+    "clock": {
+      "scope": [
+        "com.example.hr"
+      ],
+      "target": "02:00",
+      "zone": "UTC",
+      "lead_ms": 30000
+    }
+  },
+  "overrides": [
+    {
+      "key": "db.url",
+      "source": {
+        "kind": "sysprop",
+        "default": "jdbc:mysql://localhost:3306/app"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_url"
+    },
+    {
+      "key": "db.user",
+      "source": {
+        "kind": "sysprop",
+        "default": "app"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_user"
+    },
+    {
+      "key": "db.password",
+      "source": {
+        "kind": "sysprop",
+        "default": "app"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_password"
+    }
+  ],
+  "effects": {
+    "tables": [
+      {
+        "name": "HR_ATTEMPT",
+        "access": "write"
+      },
+      {
+        "name": "HR_MARKER",
+        "access": "read"
+      },
+      {
+        "name": "HR_CLOSE",
+        "access": "write"
+      }
+    ],
+    "url_properties": []
+  },
+  "external_isolation": {
+    "mode": "none",
+    "url_properties": [],
+    "source": null
+  },
+  "isolation": {
+    "mode": "db_per_test"
+  },
+  "readiness": {
+    "kind": "log_literal",
+    "value": "hand-rolled app started",
+    "source": "main",
+    "timeout_s": 120,
+    "fire_lead_s": 30
+  },
+  "observe": {
+    "target": {
+      "kind": "db_write",
+      "table": "hr_close",
+      "access": "insert",
+      "predicate": null
+    },
+    "others": [],
+    "window_s": 120,
+    "min_effects": 1
+  },
+  "cohabitants": [],
+  "cohabitants_uncontrolled": [],
+  "generation": "supported",
+  "generation_reasons": [],
+  "warnings": []
+}

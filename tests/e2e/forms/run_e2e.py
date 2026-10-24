@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""배치 실행 형태 확장 4a·4b E2E 수용 테스트 (4a spec §12.3: E2E-F1·F2·F6·F11·F12·F13, 4b spec §14.3: E2E-F3·F5·F7·F8·F10 + F1·F2·F11·F12 확장).
+"""배치 실행 형태 확장 4a·4b·4c E2E 수용 테스트 (4a spec §12.3: E2E-F1·F2·F6·F11·F12·F13, 4b spec §14.3: E2E-F3·F5·F7·F8·F10 + F1·F2·F11·F12 확장,
+4c spec §12.2: E2E-F9(앱별 E2E-F9-CU·C4J·HR·HRC·OS·STATIC) + F1·F11·F12 확장).
 
 Docker + JDK17 + Maven 이 있는 로컬에서 실행한다. 케이스마다 자기 compose 프로젝트를 올리고 모든 종료 경로에서
 `down -v --remove-orphans` 로 내린다. 각 단언은 `REQ-ID: 케이스 설명 ... PASS|FAIL` 형식이다.
 외부 루프 테스트이므로 구현 전에는 FAIL(red)이 정상이다 — 단언을 약화하지 않는다.
 
-모드: --all (F1 F2 F3 F5 F6 F7 F8 F10 F11 F12) / --regression (F13) / --case <id> (반복) / --self-check (Docker 불필요)
+모드: --all (F1 F2 F3 F5 F6 F7 F8 F9-CU F9-C4J F9-HR F9-HRC F9-OS F9-STATIC F10 F11 F12) / --regression (F13) / --case <id> (반복) / --self-check (Docker 불필요)
 """
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import os
 import re
@@ -38,12 +40,23 @@ SBX = REPO / "tests" / "springboot-executor"                 # com.example.exec 
 JX = REPO / "tests" / "java-executor"                        # com.example.jx, mains Main·IgnoreMain (F8)
 MIX = REPO / "tests" / "forms-mixed"                         # com.example.mix (E2E-F10, Boot)
 EX_F3, EX_F5, EX_F7, EX_F8, EX_F10 = (REPO / "examples" / "forms" / k for k in ("f3", "f5", "f7", "f8", "f10"))
+# 4c fixture·고정 예제 (fixture: Task 1 — 하위 앱 7개, 예제: Task 17 — 없으면 해당 앱 케이스가 red)
+JCM = REPO / "tests" / "java-cron-main"
+EX_F9 = REPO / "examples" / "forms" / "f9"
+F9_APPS = ("cron-utils", "cron4j", "hand-rolled", "hand-rolled-config", "one-shot")
+F9_STATIC_APPS = ("cron-expression", "cron-unsupported")              # --list 만 (작업공간 없음)
+F9_KEY = {"cron-utils": "f9-cu", "cron4j": "f9-c4j", "hand-rolled": "f9-hr", "hand-rolled-config": "f9-hrc", "one-shot": "f9-os"}
 RUN_ID = os.environ.get("BBTG_E2E_RUN_ID") or uuid.uuid4().hex[:6]
 KIND_SRC = {"f2": (PLAIN, EX_F2), "f6": (RESIDENT, EX_F6A), "f3": (SQP, EX_F3), "f5": (JQ, EX_F5), "f7": (SBX, EX_F7),
             "f8": (JX, EX_F8), "f10": (MIX, EX_F10)}               # 작업공간 kind → (fixture, 고정 예제)
+# 4c E2E-F9 앱별 작업공간 (F-I8) — 단계 키가 곧 작업공간 키다. KIND_SRC 와 따로 두고 작업공간·compose 기구는 ALL_WS 를 본다.
+# (plan 의 `KIND_SRC["f9-<app>"]` 는 이 표로 대신한다 — 같은 작업공간에 키 두 벌을 두면 NEEDS_WS·PROJECT 가 갈라진다, pre-flight (a) T2 CONFLICT)
+EXTRA_WORKSPACES = {F9_KEY[a]: (JCM / a, EX_F9 / a) for a in F9_APPS}
+ALL_WS = {**KIND_SRC, **EXTRA_WORKSPACES}
 BASE_PKG = {"f2": "com.example.plain", "f6": "com.example.resident", "f3": "com.example.sq", "f5": "com.example.jq",
-            "f7": "com.example.exec", "f8": "com.example.jx", "f10": "com.example.mix"}
-PROJECT = {k: "bbtg-e2e-%s-%s" % (k, RUN_ID) for k in KIND_SRC}     # 기존 규칙 "bbtg-e2e-<kind>-<RUN_ID>"
+            "f7": "com.example.exec", "f8": "com.example.jx", "f10": "com.example.mix",
+            "f9-cu": "com.example.cu", "f9-c4j": "com.example.c4j", "f9-hr": "com.example.hr", "f9-hrc": "com.example.hrc", "f9-os": "com.example.os"}
+PROJECT = {k: "bbtg-e2e-%s-%s" % (k, RUN_ID) for k in ALL_WS}       # 기존 규칙 "bbtg-e2e-<kind>-<RUN_ID>" (4c: bbtg-e2e-f9-cu-<RUN_ID> …)
 COMPOSE_FILE = "docker/docker-compose.yml"
 ADMIN_USER, ADMIN_PASS = "root", "root_pass"
 WIREMOCK = "http://localhost:9091"
@@ -52,7 +65,9 @@ RES_DB = ("jdbc:mysql://localhost:13307/residentdb?connectionTimeZone=UTC", "res
 JAVA_HOME_CANDIDATE = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"
 BUDGET = 1800                                                 # REQ-596a: --all(4a + 4b 케이스) 상한
 CASE_BUDGET = {"f1": 20, "f2": 110, "f6": 210, "f11": 20, "f12": 10,    # 참고값(INFO) — 2026-10-23 Task 21 최종 --all(RUN_ID t21for1946, 638초) 실측
-               "f3": 250, "f5": 50, "f7": 140, "f8": 120, "f10": 80}    # f1 12·f2 68·f3 161·f5 31·f6 139·f7 92·f8 75·f10 48·f11 9·f12 2초의 1.5배(10초 올림)
+               "f3": 250, "f5": 50, "f7": 140, "f8": 120, "f10": 80,    # f1 12·f2 68·f3 161·f5 31·f6 139·f7 92·f8 75·f10 48·f11 9·f12 2초의 1.5배(10초 올림)
+               # 4c(PF-5): 앱별 f9-* 키. 4c plan Task 2 예상 소요(cu 300·c4j 280·hr 160·hrc 140·os 100·static 10초)의 1.5배(10초 올림) — Task 18 이 실측 × 1.5 로 갱신
+               "f9-cu": 450, "f9-c4j": 420, "f9-hr": 240, "f9-hrc": 210, "f9-os": 150, "f9-static": 20}
 # ↑ 케이스별 참고 상한 — 강제하지 않는다(3b 와 같음, 결과는 INFO 줄). 강제는 BUDGET(REQ-596, --all 합계) 하나뿐.
 #   값은 Task 17 Step 5b 에서 첫 green --all 실측의 약 1.5배로 정했다. 부분 단계 시한은 케이스 상한이 아니라
 #   남은 전체 예산(BUDGET - 경과, 하한 SH_MIN_TIMEOUT)으로 자른다 (Task 17 fix round 1).
@@ -176,7 +191,8 @@ F4B_EXPECT = {
 F4B_FIXTURES = {"spring-quartz-plain": SQP, "java-quartz": JQ, "springboot-executor": SBX, "java-executor": JX, "forms-mixed": MIX}
 F4B_FIELDS = ("runtime", "form", "kind", "trigger.kind", "quartz.sched_name", "injection.mode", "readiness.kind", "file_stem",
               "generation", "reason", "cohabitants_uncontrolled")
-SELECTOR_FLAG = {"quartz_job": "--quartz", "executor_task": "--executor", "scheduled_method": "--scheduled", "resident_loop": "--resident"}
+SELECTOR_FLAG = {"quartz_job": "--quartz", "executor_task": "--executor", "scheduled_method": "--scheduled", "resident_loop": "--resident",
+                 "cron_main": "--cron-main"}
 # forms-static 4b 앱 → (대상 "*", 사유 접두) — 하네스 _STATIC_EXPECT(Task 5)와 같은 값 (spec §14.1 "forms-static 추가")
 STATIC_EXPECT_4B = {
     "quartz-clustered": ("*", "trigger_unavailable:"),
@@ -194,12 +210,63 @@ STATIC_FIELDS_4B = {
     "quartz-default-file": {"quartz.sched_name": "DefaultQuartzScheduler", "trigger.kind": "quartz.ram"},
     "quartz-local-override": {"overrides.via_reason": ("overlay_file", "local_override")},
 }
+# ---- 4c (spec §12.1 표, fixture tests/java-cron-main — 엔트리 이름 <main FQN>#<작업 메서드>@<k>, k = 같은 main 안 등록 순서(PF-1)) ----
+CU_MAIN, C4J_MAIN = "com.example.cu.ReportMain", "com.example.c4j.Cron4jMain"
+CU_REPORT, CU_AUDIT, CU_SETTLE = CU_MAIN + "#report@0", CU_MAIN + "#audit@1", CU_MAIN + "#settle@2"
+C4J_ARCHIVE, C4J_PURGE, C4J_AUDIT = C4J_MAIN + "#execute@0", C4J_MAIN + "#run@1", C4J_MAIN + "#run@2"
+HR_CLOSE, HRC_CLOSE, OS_EXPORT = "com.example.hr.HrMain#close@0", "com.example.hrc.HrcMain#close@0", "com.example.os.ExportMain#export@0"
+CX_FILE, CX_VENDOR = "com.example.cx.FileCronMain#", "com.example.cx.VendorClockMain#"   # '#' 로 끝남 = 클래스 접두로 한 행 (작업 메서드 이름은 탐지기가 정한다)
+CRON_SELECTOR_RE = re.compile(r"^[\w.$]+#\w+@\d+$")                  # Global Constraints 명명 (EXECUTOR_SELECTOR_RE 와 같은 형식)
+F9_FIRE_LEAD_S = 10                                                    # 모든 F9 inspect 호출: --fire-lead <selector>=10 (분 단위 창 = 10 + 90 = 100초)
+
+
+def _c(sched, tkind, mode, readiness, stem, lifecycle="resident"):
+    return {"runtime": "plain", "form": "F9", "kind": "cron_main", "scheduler": sched, "lifecycle": lifecycle, "trigger.kind": tkind,
+            "injection.mode": mode, "readiness.kind": readiness, "file_stem": stem}
+
+
+# 앱 → {진입점 이름: 기대 필드(batch-map dotted path)} — Task 1 기대 판정 + 4c plan Task 2 하네스 값.
+# readiness.kind 의 set 값은 "그중 하나"(plan: hand_rolled 는 db_write|log_literal, agent_marker 아님 — clock 만으로는 agent 발화 대상이 아니다, spec §5.2).
+# injection.mode: 같은 앱 cron 라이브러리 동거는 출처와 무관하게 agent *_suppress (spec §6.1 마지막 줄·§10) → externalized 대상도 agent.
+# one_shot 은 준비 신호 개념이 없는 1회 실행형(F2 와 같음)이라 readiness 블록이 없다(None).
+F4C_EXPECT = {
+    "cron-utils": {
+        CU_REPORT: _c("cron-utils", "cronutils.externalized", "agent", "log_literal", "report-main-report"),
+        CU_AUDIT: _c("cron-utils", "cronutils.hardcoded", "agent", "agent_marker", "report-main-audit"),
+        CU_SETTLE: _c("cron-utils", "cronutils.hardcoded", "agent", "agent_marker", "report-main-settle"),
+    },
+    "cron4j": {
+        C4J_ARCHIVE: _c("cron4j", "cron4j.hardcoded", "agent", "agent_marker", "cron4j-main-execute"),
+        C4J_PURGE: _c("cron4j", "cron4j.externalized", "agent", "log_literal", "cron4j-main-run-1"),
+        C4J_AUDIT: _c("cron4j", "cron4j.hardcoded", "agent", "agent_marker", "cron4j-main-run-2"),
+    },
+    "hand-rolled": {HR_CLOSE: _c("hand_rolled", "clock.hardcoded", "agent", {"db_write", "log_literal"}, "hr-main-close")},
+    "hand-rolled-config": {HRC_CLOSE: _c("hand_rolled", "clock.externalized", "none", "log_literal", "hrc-main-close")},
+    "one-shot": {OS_EXPORT: _c("one_shot", "oneshot", "none", None, "export-main-export", lifecycle="terminating")},
+}
+F4C_FIELDS = ("runtime", "form", "kind", "scheduler", "lifecycle", "trigger.kind", "injection.mode", "readiness.kind", "file_stem")
+# 사유 행 기대 (앱 → [(진입점 이름 또는 "*" 또는 '#' 로 끝나는 클래스 접두, 사유 접두)])
+F4C_REASONS = {
+    "cron-expression": [("*", "form_unknown: spring CronExpression self-scheduling loop")],
+    "cron-unsupported": [(CX_FILE, "trigger_unavailable:"), (CX_VENDOR, "trigger_unavailable: clock read outside app scope (com.vendor.timeutil.WallClock)")],
+}
+F4C_ROWS = {"cron-expression": 1, "cron-unsupported": 2}               # --list 행 수
+F4C_RUNTIME = {"cron-expression": ("spring", "unknown"), "cron-unsupported": ("plain", None)}   # (runtime, form) — None = 판정 안 함
+# 고정 예제(Task 17)의 테스트 클래스 = batch-map pascal_name + 접미 (상주형 Scheduled, 1회 실행형 Batch — Global Constraints 명명)
+F9_CLASS_SUFFIX = {"resident": "ScheduledBlackBoxTest", "terminating": "BatchBlackBoxTest"}
+F9_DIAG_STEM = "hr-main-close-diag"                                     # ClockNotEffectiveDiagnosticTest 용 batch-map 사본 (agent.clock.scope 범위 밖)
+F9_DIAG_SCOPE = ["com.example.nothing"]
+CLOCK_NOT_EFFECTIVE_RX = re.compile(r"clock shift not effective: no app-scope time read \(scope=com\.example\.nothing\)")
+HRC_CAUGHT_NOTE = "failure continuation not observable for hand_rolled caught loop"
+CLOCK_RESTORE_TOLERANCE_S = 300                                         # REQ-537b: 하트비트 started_at 이 실제 UTC ±5분
+COHAB_OBS_S = 65                                                        # REQ-542a: 매분 동거가 한 번은 도래하는 관측 길이
+EXACT_ONCE_S = 30                                                       # REQ-533c: 첫 효과 뒤 W_R(30초) 동안 추가 0
 AGENT_FIRE_RX = "BBTG_AGENT quartz sched=purgeScheduler action=fire keys=purge.purgeJob result=ok"
 READINESS_TIMEOUT_RX = re.compile(r"SUT readiness timeout")
 STARTUP_FAILED_RX = re.compile(r"SUT startup failed")
 OVERRIDE_NOT_EFFECTIVE_RX = re.compile(r"override not effective")
 PERIOD_NOT_EFFECTIVE_RX = re.compile(r"override not effective: only \d+ of \d+ effects within \d+s")   # 런처 awaitEffect 소유 메시지 (fix wave A, 원장 2026-10-23)
-FAIL_METHOD_RX = re.compile(r"^(failureStops|timerSiblingStopsOnFailure|jobFailure)_")   # 실패 시나리오 테스트 메서드 (536a·b·c) — plan-tests 케이스 id 접두 (메서드 이름의 "Fail" 은 인정하지 않는다)
+FAIL_METHOD_RX = re.compile(r"^(failureStops|failureContinues|timerSiblingStopsOnFailure|jobFailure|oneShotFailure)_")   # 실패 시나리오 테스트 메서드 (536a·b·c·d) — plan-tests 케이스 id 접두 (메서드 이름의 "Fail" 은 인정하지 않는다)
 CONTROL_METHOD_RX = re.compile(r"(?i)control|baseline")         # 대조군 테스트 메서드 (536b·c)
 WM_LOCK_KEY = "bbtg.wiremock.host:legacy-partner:8080"           # REQ-541b lock 키 (spec §6.3)
 F3_DIAG_SELECTOR = SQ_SETTLE                                     # ReadinessTimeoutDiagnosticTest 가 쓰는 진입점 (log_literal 대상)
@@ -285,8 +352,8 @@ def prepare_workspace(kind: str) -> Path:
 
 
 def _prepare_workspace(kind: str) -> Path:
-    """fixture + 고정 산출물 → 스크래치 git 저장소 (clean). kind ∈ KIND_SRC (f2·f6·f3·f5·f7·f8·f10)."""
-    fixture, example = KIND_SRC[kind]
+    """fixture + 고정 산출물 → 스크래치 git 저장소 (clean). kind ∈ ALL_WS (f2·f6·f3·f5·f7·f8·f10 + 4c f9-cu·f9-c4j·f9-hr·f9-hrc·f9-os)."""
+    fixture, example = ALL_WS[kind]
     if not fixture.is_dir():
         raise RuntimeError("fixture missing: %s" % fixture.relative_to(REPO))
     ws = Path(tempfile.gettempdir()) / ("bbtg-e2e-%s-%s" % (kind, RUN_ID))
@@ -519,11 +586,12 @@ def case_f1(_ws=None):
     log(["REQ-501c"], "E2E-F1", "plain-java runtime=plain (no entry point)", verdict([] if rc == 2 and "runtime=plain" in out else ["rc=%s %s" % (rc, out[-300:])]))
 
     case_f1_4b()
+    case_f1_4c()
 
 
 def field_errors(bm: dict, want: dict) -> list:
     """batch-map 한 개를 기대 필드(dotted path)와 대조. 특수 키: reason(사유 접두), cohabitants_uncontrolled(정렬 목록),
-    overrides.via_reason((via, via_reason) 쌍이 overrides[] 에 있음)."""
+    overrides.via_reason((via, via_reason) 쌍이 overrides[] 에 있음). 4c: 기대값이 set 이면 "그중 하나"."""
     errs = []
     for key, val in want.items():
         if key == "reason":
@@ -536,7 +604,7 @@ def field_errors(bm: dict, want: dict) -> list:
             ok = tuple(val) in got
         else:
             got = dig(bm, *key.split("."))
-            ok = got == val
+            ok = got in val if isinstance(val, (set, frozenset)) else got == val
         if not ok:
             errs.append("%s=%r (want %r)" % (key, got, val))
     return errs
@@ -636,10 +704,82 @@ def case_f1_4b():
         verdict(errs))
 
 
-def run_batch_job(ws, classes, extra=(), timeout=1800):
+def f9_fire_lead(name) -> list:
+    return ["--fire-lead", "%s=%d" % (name, F9_FIRE_LEAD_S)]
+
+
+def check_4c_app(path: Path, expect: dict, save=False, fire_lead=False) -> tuple:
+    """4c 실행 앱 한 개: --list 행(runtime·form·kind·scheduler·lifecycle) + 진입점별 --cron-main batch-map 필드(F4C_FIELDS) + file_stem 고유성.
+    (errs, {기대 이름: batch-map}). fire_lead 이면 E2E-F9 와 같은 --fire-lead <selector>=10 으로 분석한다."""
+    rc, d, out = ib(path, "--list", *([] if save else ["--no-save"]))
+    rows = {e["name"]: e for e in d.get("entry_points", [])}
+    errs = [] if rc == 0 else ["--list rc=%s %s" % (rc, out[-300:])]
+    errs += [] if sorted(rows) == sorted(expect) else ["rows=%s (want %s)" % (sorted(rows), sorted(expect))]
+    maps, stems = {}, {}
+    for name, want in expect.items():
+        row = rows.get(name)
+        if row is None:
+            continue
+        got = tuple(row.get(k) for k in ("runtime", "form", "kind", "scheduler", "lifecycle"))
+        if got != tuple(want[k] for k in ("runtime", "form", "kind", "scheduler", "lifecycle")):
+            errs.append("%s list row %s" % (name, "/".join(str(x) for x in got)))
+        brc, bm, bout = ib(path, SELECTOR_FLAG["cron_main"], name, *(f9_fire_lead(name) if fire_lead else []), *([] if save else ["--no-save"]))
+        if brc != 0 or not bm:
+            errs.append("%s analyze rc=%s %s" % (name, brc, bout[-300:]))
+            continue
+        maps[name] = bm
+        errs += ["%s: %s" % (name, e) for e in entry_errors(bm, want)]
+        stems.setdefault(bm.get("file_stem"), []).append(name)
+    errs += ["file_stem %s shared by %s" % (k, v) for k, v in stems.items() if len(v) > 1 or not k]
+    return errs, maps
+
+
+def check_4c_static(app) -> list:
+    """사유 행 앱(cron-expression·cron-unsupported): --list rc 0, 행 수, (runtime, form), 대상 행마다 generation unsupported + 사유 접두."""
+    rc, d, out = ib(JCM / app, "--list", "--no-save")
+    rows = {e["name"]: e for e in d.get("entry_points", [])}
+    errs = [] if rc == 0 else ["%s --list rc=%s %s" % (app, rc, out[-300:])]
+    if len(rows) != F4C_ROWS[app]:
+        errs.append("%s rows=%s (want %d)" % (app, sorted(rows), F4C_ROWS[app]))
+    runtime, form = F4C_RUNTIME[app]
+    for name, r in rows.items():
+        if r.get("runtime") != runtime or (form is not None and r.get("form") != form):
+            errs.append("%s %s runtime/form=%s/%s (want %s/%s)" % (app, name, r.get("runtime"), r.get("form"), runtime, form))
+    for target, prefix in F4C_REASONS[app]:
+        pick = list(rows.values()) if target == "*" else [rows[n] for n in [resolve_names(rows, [target])[target]] if n]
+        if not pick:
+            errs.append("%s: no row for %s (rows=%s)" % (app, target, sorted(rows)))
+        for r in pick:
+            if r.get("generation") != "unsupported" or not any(x.startswith(prefix) for x in reasons_of(r)):
+                errs.append("%s %s: generation=%s reasons=%s (want %r)" % (app, r.get("name"), r.get("generation"), reasons_of(r), prefix))
+    return errs
+
+
+def case_f1_4c():
+    """4c: tests/java-cron-main 7앱 판정 (spec §12.2 E2E-F1 확장). 실행 앱 5개는 --list 행 + batch-map, 사유 앱 2개는 사유 행."""
+    reqs = {"cron-utils": ["REQ-502c", "REQ-505a", "REQ-516a", "REQ-534a", "REQ-534b", "REQ-542a"],
+            "cron4j": ["REQ-502c", "REQ-505a", "REQ-516b", "REQ-534a", "REQ-534b", "REQ-542a"],
+            "hand-rolled": ["REQ-502c", "REQ-505a", "REQ-516c", "REQ-537a"],
+            "hand-rolled-config": ["REQ-502c", "REQ-505a", "REQ-516c", "REQ-534c"],
+            "one-shot": ["REQ-502c", "REQ-505a", "REQ-516d", "REQ-534d", "REQ-540a"]}
+    for app in F9_APPS:
+        if not (JCM / app).is_dir():
+            log(reqs[app], "E2E-F1", "java-cron-main %s fixture present" % app, "FAIL fixture missing: tests/java-cron-main/%s" % app)
+            continue
+        errs, _maps = check_4c_app(JCM / app, F4C_EXPECT[app])
+        log(reqs[app], "E2E-F1", "java-cron-main %s rows (runtime/form/kind/scheduler/lifecycle/trigger.kind/injection.mode/readiness.kind) + distinct file_stem per app" % app,
+            verdict(errs))
+    for app, reqs_s in (("cron-expression", ["REQ-502c"]), ("cron-unsupported", ["REQ-534e"])):
+        log(reqs_s, "E2E-F1", "java-cron-main %s rows (runtime/form + reasons %s)" % (app, [p for _t, p in F4C_REASONS[app]]),
+            verdict(check_4c_static(app) if (JCM / app).is_dir() else ["fixture missing: tests/java-cron-main/%s" % app]))
+
+
+def run_batch_job(ws, classes, extra=(), timeout=1800, kind="f2"):
+    """kind 의 compose 프로젝트·기본 패키지·앱 DB 로 run-batch-job 실행 (4c f9-os 는 고정 compose 의 DB — compose_db)."""
+    db = PLAIN_DB if kind == "f2" else compose_db(ws)
     cmd = [sys.executable, SKILLS / "run-batch-job" / "cli.py", "--project-dir", ".", "--docker-compose", COMPOSE_FILE,
-           "--project-name", PROJECT["f2"], "--base-package", "com.example.plain", "--db-url", PLAIN_DB[0], "--db-user", PLAIN_DB[1],
-           "--db-password", PLAIN_DB[2], "--wiremock-url", WIREMOCK, "--run-id", RUN_ID, "--skip-package"]
+           "--project-name", PROJECT[kind], "--base-package", BASE_PKG[kind], "--db-url", db[0], "--db-user", db[1],
+           "--db-password", db[2], "--wiremock-url", WIREMOCK, "--run-id", RUN_ID, "--skip-package"]
     if classes:
         cmd += ["--test-classes", classes]
     return sh(cmd + list(extra), ws, timeout=timeout, env=java_env())
@@ -1359,6 +1499,389 @@ def case_f10(ws):
     log(["REQ-595a"], "E2E-F10", "no RUN_ID container, agent cfg or overlay left", verdict(leaks))
 
 
+# ======================= 4c 케이스 E2E-F9 (spec §12.2, 앱별 분할 — F-I3 Ruling) =======================
+# 순서(앱별, 직렬): 작업공간 준비(fixture + 고정 예제, mvn package) → compose up db wiremock → prepare-test-env --resolve-classpath
+# → (상주형) run-scheduled-job --build-agent / (1회 실행형) run-batch-job --probe-forms → inspect --list + --cron-main … --fire-lead <sel>=10
+# → run-scheduled-job / run-batch-job → surefire 대조 → 독립 관측 → 진단 → 소스 무수정 → 누수.
+# 독립 관측 컨테이너(S-I7)는 모두 f9_docker_run(라벨 bbtg.run=<RUN_ID>, 이름 bbtg-e2e-f9-<app>-<RUN_ID>-<n>)으로만 띄운다 — --self-check 가 정적으로 검사한다.
+
+def f9_app(key) -> str:
+    return next(a for a, k in F9_KEY.items() if k == key)
+
+
+def f9_case(key) -> str:
+    return "E2E-" + key.upper()
+
+
+def f9_analyze(ws, key) -> tuple:
+    """--list(저장) + 진입점별 --cron-main <name> --fire-lead <name>=10(저장) → (errs, {이름: batch-map}, {이름: 테스트 클래스})."""
+    expect = F4C_EXPECT[f9_app(key)]
+    errs, maps = check_4c_app(ws, expect, save=True, fire_lead=True)
+    classes = {n: bm["pascal_name"] + F9_CLASS_SUFFIX.get(bm.get("lifecycle"), "?") for n, bm in maps.items() if bm.get("pascal_name")}
+    errs += missing_maps(expect, maps, classes)
+    return errs, maps, classes
+
+
+def f9_run_sched(ws, key, classes, extra=()):
+    """JUnit 병렬은 4b 규칙대로 끈다(--batch-parallelism 1) — 앱별 compose 프로젝트·DB."""
+    return run_scheduled_job(ws, classes, ["--batch-parallelism", "1"] + list(extra), kind=key)
+
+
+def f9_window(bm) -> int:
+    return int(dig(bm, "observe", "window_s") or 100)
+
+
+def f9_obs_overrides(ws, bm, schema, db, tid) -> tuple:
+    """batch-map overrides[] 의 DB·외부 URL role → (-D 목록, {classpath 파일: {key: value}}, {env: value}, errs).
+    독립 관측은 launcher 와 같은 채널을 쓴다(jvm_sysprop → JAVA_TOOL_OPTIONS, overlay_file → /bbtg-overlay 의 파일 사본, env → -e)."""
+    vals = {"db_url": "jdbc:mysql://db:3306/%s?connectionTimeZone=UTC" % schema, "db_user": db[1], "db_password": db[2],
+            "base_url": "http://wiremock:8080/t/%s" % tid}
+    props, files, envs, errs = [], {}, {}, []
+    for o in bm.get("overrides") or []:
+        role, via, key = o.get("role"), o.get("via"), o.get("key")
+        if role not in vals:
+            continue
+        if via == "jvm_sysprop":
+            props.append("-D%s=%s" % (key, vals[role]))
+        elif via == "overlay_file" and (o.get("source") or {}).get("file"):
+            files.setdefault(o["source"]["file"], {})[key] = vals[role]
+        elif via == "env":
+            envs[key] = vals[role]
+        else:
+            errs.append("obs: unsupported override %s via=%s source=%s" % (key, via, o.get("source")))
+    if not any(o.get("role") == "db_url" for o in bm.get("overrides") or []):
+        errs.append("no db_url override in batch-map (overrides=%s)" % bm.get("overrides"))
+    return props, files, envs, errs
+
+
+def f9_overlay(ws, tid, files) -> Path:
+    """overlay_file 재정의 → docker/bbtg-overlay/<tid>/<file> (원본 classpath 파일 사본에서 키만 바꾼다). 없으면 None."""
+    if not files:
+        return None
+    d = ws / "docker" / "bbtg-overlay" / tid
+    d.mkdir(parents=True, exist_ok=True)
+    for name, kv in files.items():
+        src = ws / "src" / "main" / "resources" / name
+        lines, seen = [], set()
+        for line in (src.read_text(encoding="utf-8").splitlines() if src.exists() else []):
+            k = line.split("=", 1)[0].strip()
+            if "=" in line and k in kv:
+                lines.append("%s=%s" % (k, kv[k]))
+                seen.add(k)
+            else:
+                lines.append(line)
+        lines += ["%s=%s" % (k, v) for k, v in kv.items() if k not in seen]
+        (d / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return d
+
+
+def f9_entrypoint(ws) -> list:
+    rt_path = ws / ".bbtg/artifacts/test-env/runtime.json"
+    rt = json.loads(rt_path.read_text(encoding="utf-8")) if rt_path.exists() else {}
+    return list(rt.get("entrypoint") or ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"])
+
+
+def f9_docker_run(ws, key, n, main_fqn, jto, envs=None, overlay=None, cfg=None, service="scheduled"):
+    """S-I7: 독립 관측 컨테이너 — docker run --rm --label bbtg.run=<RUN_ID> --name bbtg-e2e-f9-<app>-<RUN_ID>-<n>. 이미지 = compose 가 만든
+    <project>-<service>, 네트워크 = <project>_bbtg-sandbox(내부). -D 는 JAVA_TOOL_OPTIONS env 로(이름만 -e — REQ-523a). → (컨테이너 이름, CompletedProcess)."""
+    DOCKER_USED["on"] = True
+    name = "%s-%d" % (PROJECT[key], n)
+    opts = list(jto)
+    vols = []
+    if cfg is not None:
+        opts.insert(0, "-javaagent:/bbtg-agent/bbtg-agent.jar=/bbtg-agent-cfg.properties")
+        vols += ["-v", "%s:/bbtg-agent:ro" % (ws / "docker" / "bbtg-agent"), "-v", "%s:/bbtg-agent-cfg.properties:ro" % cfg]
+    if overlay is not None:
+        vols += ["-v", "%s:/bbtg-overlay:ro" % overlay]
+    ep = f9_entrypoint(ws)
+    env_names = []
+    for k in sorted(envs or {}):
+        env_names += ["-e", k]
+    cmd = ["docker", "run", "-d", "--rm", "--label", "bbtg.run=" + RUN_ID, "--name", name, "--network", PROJECT[key] + "_bbtg-sandbox",
+           "-e", "TZ=UTC", "-e", "JAVA_TOOL_OPTIONS", *env_names, *vols, "--entrypoint", ep[0], "%s-%s" % (PROJECT[key], service), *ep[1:], main_fqn]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=300, env={**os.environ, "JAVA_TOOL_OPTIONS": " ".join(opts), **(envs or {})})
+    return name, p
+
+
+def f9_stop(ws, key, name, schema, cfg=None, overlay=None):
+    """독립 관측 정리(finally): 컨테이너(이름 = 이 세션 RUN_ID) 정지·삭제, 관측 스키마 DROP, agent cfg·overlay 삭제."""
+    subprocess.run(["docker", "stop", "-t", "10", name], capture_output=True, timeout=60)
+    subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+    mysql(ws, key, "DROP DATABASE IF EXISTS `%s`" % schema)
+    if cfg is not None and cfg.exists():
+        cfg.unlink()
+    if overlay is not None:
+        shutil.rmtree(overlay, ignore_errors=True)
+
+
+def f9_wait_count(ws, key, schema, table, at_least, timeout_s) -> int:
+    end, n = time.time() + timeout_s, count(ws, key, schema, table)
+    while time.time() < end and n < at_least:
+        time.sleep(1)
+        n = count(ws, key, schema, table)
+    return n
+
+
+def f9_obs_start(ws, key, bm, n, agent=True) -> tuple:
+    """독립 관측 공통 앞부분: 관측 스키마(앱 DDL 적재) + 재정의 + (agent) batch-map agent 설정(launcher 와 같은 직렬화) + 컨테이너 기동.
+    → (errs, name, schema, cfg, overlay)."""
+    db = compose_db(ws)
+    schema, tid = "bbtg_e2e_f9obs%d_%s" % (n, RUN_ID), "T%sobs%d" % (RUN_ID, n)
+    name, cfg, overlay = "%s-%d" % (PROJECT[key], n), None, None
+    errs = obs_schema(ws, key, schema, db)
+    props, files, envs, oerrs = f9_obs_overrides(ws, bm, schema, db, tid)
+    if errs or oerrs:
+        return errs + oerrs, name, schema, cfg, overlay
+    overlay = f9_overlay(ws, tid, files)
+    if agent:
+        cfg = obs_agent_cfg(ws, bm, tid)
+    build = compose(ws, key, "build", "scheduled", timeout=900)
+    if build.returncode != 0:
+        return ["compose build scheduled: %s" % (build.stdout + build.stderr)[-400:]], name, schema, cfg, overlay
+    name, up = f9_docker_run(ws, key, n, dig(bm, "launch", "runtime_main", "main"), props, envs, overlay, cfg)
+    return ([] if up.returncode == 0 else ["obs docker run: %s" % (up.stdout + up.stderr)[-400:]]), name, schema, cfg, overlay
+
+
+def independent_f9_fire(ws, key, bm, n, target, cohabs) -> tuple:
+    """REQ-534b·533c + REQ-542a 독립 관측: 하드코딩 대상(원래 주기 > W_R)을 batch-map agent 설정(*_fire, period_ms 없음, 동거 *_suppress)으로
+    테스트 밖에서 직접 띄운다. 첫 대상 효과 뒤 EXACT_ONCE_S 동안 추가 0(총 1), 기동부터 COHAB_OBS_S 동안 동거 효과 테이블 0.
+    → (exact-once errs, cohabitant errs)."""
+    sites = dig(bm, "agent", "sites") or []
+    fire = [s for s in sites if s.get("role") == "target" and str(s.get("action", "")).endswith("_fire")]
+    if len(fire) != 1 or "period_ms" in fire[0]:
+        return ["batch-map agent target *_fire sites=%s (want exactly 1, no period_ms)" % fire], ["no independent run"]
+    errs, name, schema, cfg, overlay = f9_obs_start(ws, key, bm, n)
+    try:
+        if errs:
+            return errs, ["no independent run"]
+        t0 = time.time()
+        first = f9_wait_count(ws, key, schema, target, 1, f9_window(bm) + 60)
+        if first < 1:
+            return ["%s=%s within %ss of start (agent fire not effective)" % (target, first, f9_window(bm) + 60)], ["no target effect"]
+        t_first = time.time()
+        time.sleep(max(0.0, t_first + EXACT_ONCE_S - time.time(), t0 + COHAB_OBS_S - time.time()))
+        total = count(ws, key, schema, target)
+        once = [] if total == 1 else ["%s=%s in %ss after first effect (want exactly 1 — agent must not change the original period)" % (target, total, EXACT_ONCE_S)]
+        cohab = ["%s=%s after %ss (cohabitant not neutralized)" % (t, c, COHAB_OBS_S) for t in cohabs for c in [count(ws, key, schema, t)] if c != 0]
+        return once, cohab
+    finally:
+        f9_stop(ws, key, name, schema, cfg, overlay)
+
+
+def f9_tail(ws, key):
+    """앱 케이스 끝 공통: REQ-535a 소스 무수정, REQ-595a 누수(RUN_ID 컨테이너·프로브 라벨·agent cfg·overlay·테스트 스키마). compose 프로젝트는 teardown 검사."""
+    unchanged, leaks = tail_errs(ws)
+    leaks += ["probe:%s" % x for x in probe_leaks([RUN_ID])]
+    left = mysql(ws, key, "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE LOWER(SCHEMA_NAME) LIKE LOWER('%%\\_t%s%%') "
+                          "OR SCHEMA_NAME LIKE 'bbtg\\_e2e\\_f9obs%%\\_%s'" % (RUN_ID, RUN_ID))
+    leaks += ["schema:%s" % s for s in left.stdout.split()] + ([] if left.returncode == 0 else ["schema query rc=%s %s" % (left.returncode, left.stderr[-200:])])
+    log(["REQ-535a"], f9_case(key), "SUT sources unchanged", verdict(unchanged))
+    log(["REQ-595a"], f9_case(key), "no RUN_ID container, probe label, compose project, agent cfg, overlay or test schema left", verdict(leaks))
+
+
+def f9_resident_head(ws, key) -> tuple:
+    """상주형 앱 공통 앞부분 → (maps, classes)."""
+    case = f9_case(key)
+    log(["REQ-526a", "REQ-520a"], case, "prepare-test-env --resolve-classpath (runtime=plain)", verdict(nonboot_prepare(ws)))
+    log(["REQ-552b", "REQ-534b"], case, "infra up + run-scheduled-job --build-agent", verdict(infra_and_agent(ws, key)))
+    errs, maps, classes = f9_analyze(ws, key)
+    log(["REQ-516a", "REQ-505a", "REQ-534a"], case, "%s entry points analyzed with --fire-lead %d; test classes from batch-map pascal_name" % (f9_app(key), F9_FIRE_LEAD_S),
+        verdict(errs))
+    return maps, classes
+
+
+def case_f9_cu(ws):
+    key, case = "f9-cu", "E2E-F9-CU"
+    maps, classes = f9_resident_head(ws, key)
+    run = [n for n in (CU_REPORT, CU_SETTLE) if n in classes]
+    clear_reports(ws)
+    r = f9_run_sched(ws, key, ",".join(classes[n] for n in run))
+    res, c = surefire(ws), classes.get
+    log(["REQ-534a", "REQ-534b"], case, "cron-utils externalized/hardcoded tests green (ReportMainReportScheduledBlackBoxTest, ReportMainSettleScheduledBlackBoxTest)",
+        verdict(class_green(res, c(CU_REPORT, "?"), "cronProperty_") + class_green(res, c(CU_SETTLE, "?"), "cronAgent_")
+                + ([] if r.returncode == 0 else ["rc=%s %s" % (r.returncode, r.stdout[-1000:])])))
+    log(["REQ-536d"], case, "failure/control scenarios green (cron-utils propagates: failureStops_settle stops + exit≠0, failureControl_settle)",
+        verdict(class_green(res, c(CU_SETTLE, "?"), need=(re.compile(r"^failureStops_settle$"), re.compile(r"^failureControl_settle$")))))
+    if CU_SETTLE in maps:
+        once, cohab = independent_f9_fire(ws, key, maps[CU_SETTLE], 1, "settle_result", ("audit_log", "report_log"))
+    else:
+        once, cohab = ["no settle batch-map"], ["no settle batch-map"]
+    log(["REQ-534b", "REQ-533c"], case, "hardcoded job with original period > W_R fires exactly once in window (independent: settle_result = 1)", verdict(once))
+    log(["REQ-542a"], case, "cohabitant effects 0 (audit_log, report_log stay 0 for %ss — cronutils_suppress)" % COHAB_OBS_S, verdict(cohab))
+    f9_tail(ws, key)
+
+
+def case_f9_c4j(ws):
+    key, case = "f9-c4j", "E2E-F9-C4J"
+    maps, classes = f9_resident_head(ws, key)
+    names = [n for n in (C4J_ARCHIVE, C4J_PURGE, C4J_AUDIT) if n in classes]
+    clear_reports(ws)
+    r = f9_run_sched(ws, key, ",".join(classes[n] for n in names))
+    res, c = surefire(ws), classes.get
+    green = [n for n in (C4J_ARCHIVE, C4J_PURGE, C4J_AUDIT) if n in classes and not class_green(res, classes[n])]
+    errs = [] if len(green) >= 2 and C4J_PURGE in green and (C4J_ARCHIVE in green or C4J_AUDIT in green) else \
+        ["green classes=%s (want ≥ 2 incl. externalized run@1 + a hardcoded one)" % green] + sum((class_green(res, c(n, "?")) for n in names), [])
+    errs += class_green(res, c(C4J_PURGE, "?"), "cronProperty_") + class_green(res, c(C4J_ARCHIVE, "?"), "cronAgent_")
+    log(["REQ-534a", "REQ-534b"], case, "cron4j externalized/hardcoded tests green (≥ 2 of the 3 supported entries)",
+        verdict(errs + ([] if r.returncode == 0 else ["rc=%s %s" % (r.returncode, r.stdout[-1000:])])))
+    log(["REQ-536d"], case, "failure/control scenarios green (cron4j continues: failureContinues_execute, failureControl_execute)",
+        verdict(class_green(res, c(C4J_ARCHIVE, "?"), need=(re.compile(r"^failureContinues_execute$"), re.compile(r"^failureControl_execute$")))))
+    if C4J_ARCHIVE in maps:
+        once, cohab = independent_f9_fire(ws, key, maps[C4J_ARCHIVE], 1, "archive_log", ("c4j_audit_log", "purge_log"))
+    else:
+        once, cohab = ["no archive batch-map"], ["no archive batch-map"]
+    log(["REQ-534b", "REQ-533c"], case, "hardcoded job with original period > W_R fires exactly once in window (independent: archive_log = 1)", verdict(once))
+    log(["REQ-542a"], case, "cohabitant effects 0 (c4j_audit_log, purge_log stay 0 for %ss — cron4j_suppress)" % COHAB_OBS_S, verdict(cohab))
+    f9_tail(ws, key)
+
+
+def independent_f9_clock_restored(ws, key, bm) -> list:
+    """REQ-537b: 시계 이동 테스트 직후 같은 이미지로 HrMain 을 agent 없이 띄워 hr_heartbeat.started_at(앱 시계)이 호스트 UTC ±5분 안인가."""
+    errs, name, schema, cfg, overlay = f9_obs_start(ws, key, bm, 2, agent=False)
+    try:
+        if errs:
+            return errs
+        if f9_wait_count(ws, key, schema, "hr_heartbeat", 1, 60) < 1:
+            return ["hr_heartbeat empty after 60s (SUT did not start)"]
+        out = mysql(ws, key, "SELECT DATE_FORMAT(started_at, '%Y-%m-%dT%H:%i:%s') FROM hr_heartbeat ORDER BY id DESC LIMIT 1", schema).stdout.split()
+        host = time.time()
+        try:
+            app = calendar.timegm(time.strptime(out[-1], "%Y-%m-%dT%H:%M:%S"))      # started_at 은 UTC(컨테이너 TZ=UTC, connectionTimeZone=UTC)
+        except (IndexError, ValueError):
+            return ["started_at unreadable: %s" % out]
+        return [] if abs(app - host) <= CLOCK_RESTORE_TOLERANCE_S else \
+            ["started_at=%s is %.0fs from host UTC (want ≤ %ss — clock not restored)" % (out[-1], app - host, CLOCK_RESTORE_TOLERANCE_S)]
+    finally:
+        f9_stop(ws, key, name, schema, cfg, overlay)
+
+
+def f9_clock_diag(ws, key, bm) -> list:
+    """REQ-537c: hr batch-map 사본(file_stem hr-main-close-diag, agent.clock.scope 범위 밖)을 batch-map 디렉터리에 쓰고 진단 태그로 실행."""
+    path = ws / ".bbtg" / "artifacts" / "batch-map" / (F9_DIAG_STEM + ".json")
+    diag = json.loads(json.dumps(bm))
+    diag["file_stem"] = F9_DIAG_STEM
+    if not isinstance(diag.get("agent"), dict) or not isinstance(diag["agent"].get("clock"), dict):
+        return ["hr batch-map has no agent.clock (%s)" % diag.get("agent")]
+    diag["agent"]["clock"]["scope"] = list(F9_DIAG_SCOPE)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(diag, ensure_ascii=False, indent=2), encoding="utf-8")
+        return run_diag(ws, key, "ClockNotEffectiveDiagnosticTest", CLOCK_NOT_EFFECTIVE_RX)
+    finally:
+        if path.exists():
+            path.unlink()
+
+
+def case_f9_hr(ws):
+    key, case = "f9-hr", "E2E-F9-HR"
+    maps, classes = f9_resident_head(ws, key)
+    clear_reports(ws)
+    r = f9_run_sched(ws, key, classes.get(HR_CLOSE, ""))
+    res, cls = surefire(ws), classes.get(HR_CLOSE, "?")
+    log(["REQ-534c", "REQ-537a"], case, "hand_rolled literal green (HrMainCloseScheduledBlackBoxTest clockShift_close)",
+        verdict(class_green(res, cls, "clockShift_") + ([] if r.returncode == 0 else ["rc=%s %s" % (r.returncode, r.stdout[-1000:])])))
+    log(["REQ-536d"], case, "failure/control scenarios green (hand_rolled propagates: failureStops_close exit≠0, failureControl_close)",
+        verdict(class_green(res, cls, need=(re.compile(r"^failureStops_close$"), re.compile(r"^failureControl_close$")))))
+    log(["REQ-537b"], case, "clock restored — heartbeat started_at within ±5min of real time (no agent)",
+        verdict(independent_f9_clock_restored(ws, key, maps[HR_CLOSE]) if HR_CLOSE in maps else ["no hr batch-map"]))
+    log(["REQ-537c"], case, "ClockNotEffectiveDiagnosticTest → 'clock shift not effective: no app-scope time read (scope=com.example.nothing)'",
+        verdict(f9_clock_diag(ws, key, maps[HR_CLOSE]) if HR_CLOSE in maps else ["no hr batch-map"]))
+    f9_tail(ws, key)
+
+
+def case_f9_hrc(ws):
+    key, case = "f9-hrc", "E2E-F9-HRC"
+    maps, classes = f9_resident_head(ws, key)
+    clear_reports(ws)
+    r = f9_run_sched(ws, key, classes.get(HRC_CLOSE, ""))
+    res, cls = surefire(ws), classes.get(HRC_CLOSE, "?")
+    log(["REQ-534c", "REQ-537a"], case, "hand_rolled config green (HrcMainCloseScheduledBlackBoxTest clockProperty_close)",
+        verdict(class_green(res, cls, "clockProperty_") + ([] if r.returncode == 0 else ["rc=%s %s" % (r.returncode, r.stdout[-1000:])])))
+    errs = []
+    if HRC_CLOSE in maps:
+        bm_path = ws / ".bbtg" / "artifacts" / "batch-map" / (maps[HRC_CLOSE].get("file_stem", "?") + ".json")
+        plan = extract_json(sh([sys.executable, SKILLS / "plan-tests" / "cli.py", "--entry-kind", "scheduled", "--batch-map", bm_path, "--output", mk_tmp()],
+                               REPO, timeout=300).stdout)
+        ids = [tc.get("id") for tc in plan.get("test_cases", [])]
+        notes = plan.get("notes")
+        notes_text = " ".join(notes) if isinstance(notes, list) else str(notes or "")
+        errs += ["failure case planned for caught loop: %s" % i for i in ids if FAIL_METHOD_RX.search(i or "")]
+        errs += [] if HRC_CAUGHT_NOTE in notes_text else ["plan notes lack %r: %r" % (HRC_CAUGHT_NOTE, notes)]
+        errs += ["test has failure method %s" % m for (cl, m) in res if cl == cls and FAIL_METHOD_RX.search(m)]
+    else:
+        errs.append("no hrc batch-map")
+    log(["REQ-536d"], case, "hand_rolled caught → no failure case, plan notes '%s'" % HRC_CAUGHT_NOTE, verdict(errs))
+    f9_tail(ws, key)
+
+
+def case_f9_os(ws):
+    key, case = "f9-os", "E2E-F9-OS"
+    log(["REQ-526a", "REQ-520a"], case, "prepare-test-env --resolve-classpath (runtime=plain, batch service)", verdict(nonboot_prepare(ws)))
+    up = compose(ws, key, "up", "-d", "--wait", "db", "wiremock")
+    if up.returncode != 0:
+        raise RuntimeError("infra up: %s" % up.stderr[-800:])
+    pr = run_batch_job(ws, "", ["--probe-forms", "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS], kind=key)
+    pf = ws / ".bbtg/artifacts/test-env/forms-probe.json"
+    probe = json.loads(pf.read_text(encoding="utf-8")) if pf.exists() else {}
+    log(["REQ-534d", "REQ-525a"], case, "run-batch-job --probe-forms: one_shot overrides verified (probe schema write or WireMock /t/<probe-tid>/ request)",
+        verdict([] if pr.returncode == 0 and dig(probe, "entries", OS_EXPORT, "verified") is True else
+                ["rc=%s entries=%s %s" % (pr.returncode, (probe.get("entries") or {}), (pr.stdout + pr.stderr)[-600:])]))
+    errs, maps, classes = f9_analyze(ws, key)
+    bm = maps.get(OS_EXPORT) or {}
+    errs += [] if dig(bm, "isolation", "mode") == "db_per_test" else ["isolation.mode=%s (want db_per_test)" % dig(bm, "isolation", "mode")]
+    log(["REQ-534d", "REQ-540a"], case, "one-shot analyzed after probe (lifecycle terminating, isolation db_per_test)", verdict(errs))
+    base_db = compose_db(ws)[3]
+    base_before = mysql(ws, key, "SELECT COUNT(*) FROM export_result", base_db).stdout.strip()
+    clear_reports(ws)
+    r = run_batch_job(ws, classes.get(OS_EXPORT, ""), ["--batch-parallelism", "1"], kind=key)
+    res, cls = surefire(ws), classes.get(OS_EXPORT, "?")
+    base_after = mysql(ws, key, "SELECT COUNT(*) FROM export_result", base_db).stdout.strip()
+    recs = run_records(ws)
+    schemas = sorted({str(x.get("schema")) for x in recs if x.get("schema")})       # run record 의 테스트 스키마 이름 (Task 12 run record 형식 — 다르면 Task 17 이 키를 맞춘다)
+    tables = mysql(ws, key, "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_NAME LIKE 'BATCH\\_%%' AND TABLE_SCHEMA IN (%s)"
+                   % ",".join("'%s'" % s for s in schemas + [base_db]))
+    one = class_green(res, cls, "oneShot_") + ([] if r.returncode == 0 else ["rc=%s %s" % (r.returncode, r.stdout[-1000:])])
+    one += [] if schemas else ["no test schema name in run records (%d records)" % len(recs)]
+    one += [] if tables.returncode == 0 and tables.stdout.split()[-1:] == ["0"] else ["BATCH_ tables: %s %s" % (tables.stdout.strip(), tables.stderr[-200:])]
+    one += [] if base_before == base_after and base_before != "" else ["base export_result before=%s after=%s" % (base_before, base_after)]
+    log(["REQ-534d", "REQ-540a"], case, "one_shot green + exit code; no BATCH_ tables; base schema unchanged", verdict(one))
+    log(["REQ-536d"], case, "failure/control scenarios green (one_shot exit 2 + rollback: oneShotFailure_export)",
+        verdict(class_green(res, cls, need=(re.compile(r"^oneShotFailure_export$"),))))
+    f9_tail(ws, key)
+
+
+def case_f9_static(_ws=None):
+    """cron-expression·cron-unsupported — --list 만 (작업공간·Docker 없음, --no-save 라 fixture 에 쓰지 않는다)."""
+    log(["REQ-502c"], "E2E-F9-STATIC", "cron-expression → runtime spring, form unknown", verdict(check_4c_static("cron-expression")))
+    log(["REQ-534e"], "E2E-F9-STATIC", "cron-unsupported → 2 trigger_unavailable rows", verdict(check_4c_static("cron-unsupported")))
+
+
+F9_OBS_FUNCS = ("case_f9_cu", "case_f9_c4j", "case_f9_hr", "case_f9_hrc", "case_f9_os", "case_f9_static", "independent_f9_fire",
+                "independent_f9_clock_restored", "f9_obs_start", "f9_docker_run", "f9_clock_diag", "f9_stop", "f9_tail")
+
+
+def docker_run_label_errs(src: str) -> list:
+    """S-I7 정적 검사: `"docker", "run"` 또는 compose(…, "run", …) 인자 목록에 `"--label", "bbtg.run=` 이 같은 호출 안에 없으면 위반."""
+    errs = []
+    for m in re.finditer(r'"docker",\s*"run"|compose\([^()]*?"run"', src):
+        depth, i = 0, m.start()
+        while i < len(src):                                  # 호출(또는 목록) 끝까지 — 괄호·대괄호 짝
+            ch = src[i]
+            if ch in "([":
+                depth += 1
+            elif ch in ")]":
+                depth -= 1
+                if depth < 0:
+                    break
+            elif ch == "\n" and depth <= 0:
+                break
+            i += 1
+        call = src[m.start():i]
+        if not re.search(r'"--label",\s*"bbtg\.run="', call):
+            errs.append(call[:120])
+    return errs
+
+
 def _fresh_maps(src: Path, flag: str, names) -> Path:
     tmp = Path(mk_tmp("bbtg-e2e-f11-")) / src.name
     shutil.copytree(src, tmp, ignore=shutil.ignore_patterns("target", ".bbtg"))
@@ -1421,6 +1944,7 @@ def case_f11(_ws=None):
             neg.append("%s rc=%s" % (tag, c.returncode))
     log(["REQ-552a", "REQ-552b"], "E2E-F11", "R-F1/R-F2 negative copies report violations", verdict(neg))
     case_f11_4b()
+    case_f11_4c()
 
 
 F11_4B = {   # 고정 예제 → (fixture, 기대 표 키) — 4b spec §14.3 E2E-F11 확장 (f10 은 plan Task 19)
@@ -1437,7 +1961,10 @@ F11_STARTUP_PROBE = {"f10": {"injection_ok": True, "startup_seconds": 1.0, "reco
                              "launcher_class": "org.springframework.boot.loader.launch.PropertiesLauncher", "grant_ok": True, "shedlock_lock_held_ok": None}}
 
 
-SUPPORT_TEMPLATE_DIRS = (SKILLS / "generate-batch-tests" / "templates", SKILLS / "generate-scheduled-tests" / "templates")
+SUPPORT_TEMPLATE_DIRS = (SKILLS / "generate-batch-tests" / "templates", SKILLS / "generate-scheduled-tests" / "templates",
+                         SKILLS / "common_lib" / "java_templates")    # 4c: TestSchema·SchemaDb 공통 위치(spec §8.1, Task 12 전에는 없는 디렉터리 — glob 이 비어 무해)
+# 4c E2E-F11 (R-11: spec 은 cron-utils·one-shot 둘을 요구 — E2E-F9 실행에 다섯 앱 고정 예제가 모두 필요하므로 다섯 모두 검사)
+F11_4C = {F9_KEY[a]: (EX_F9 / a, JCM / a, a) for a in F9_APPS}         # 키 → (고정 예제, fixture, F4C_EXPECT 키)
 
 
 def support_drift(example: Path, template_dirs=SUPPORT_TEMPLATE_DIRS) -> list:
@@ -1505,6 +2032,47 @@ def case_f11_4b():
     log(["REQ-552a", "REQ-552b", "REQ-541b"], "E2E-F11", "R-F3/R-F4 negative copies report violations", verdict(neg))
 
 
+def case_f11_4c():
+    """examples/forms/f9/<app> (Task 17) — check-test-code 통과 + plan-tests 일치 + 지원 클래스 = 현재 템플릿 (REQ-552b·571a).
+    batch-map 은 fixture 사본을 E2E-F9 와 같은 --fire-lead <selector>=10 으로 새로 분석한다. 상주형은 scheduled, 1회 실행형은 batch 프로파일·모드."""
+    ctc = SKILLS / "check-test-code" / "cli.py"
+    for key, (example, fixture, app) in F11_4C.items():
+        rel = "examples/forms/f9/%s" % app
+        if not example.is_dir() or not fixture.is_dir():
+            log(["REQ-571a"], "E2E-F11", "%s exists" % rel, "FAIL missing %s" % ([str(x.relative_to(REPO)) for x in (example, fixture) if not x.is_dir()]))
+            continue
+        log(["REQ-571a"], "E2E-F11", "%s support classes = current templates (package line only differs)" % rel, verdict(support_drift(example)))
+        tmp = Path(mk_tmp("bbtg-e2e-f11-")) / fixture.name
+        shutil.copytree(fixture, tmp, ignore=shutil.ignore_patterns("target", ".bbtg"))
+        errs, maps = check_4c_app(tmp, F4C_EXPECT[app], save=True, fire_lead=True)
+        by_class = {}                                       # 테스트 클래스 → (batch-map 경로, 1회 실행형?) — pascal_name 그대로
+        for bm in maps.values():
+            if bm.get("pascal_name") and bm.get("file_stem"):
+                term = bm.get("lifecycle") == "terminating"
+                by_class[bm["pascal_name"] + F9_CLASS_SUFFIX["terminating" if term else "resident"]] = \
+                    (tmp / ".bbtg" / "artifacts" / "batch-map" / (bm["file_stem"] + ".json"), term)
+        javas = sorted(p for p in (example / "src/test/java").rglob("*BlackBoxTest.java"))
+        if not javas:
+            errs.append("no *BlackBoxTest.java")
+        wm_dir = example / "src/test/resources/wiremock"
+        for java in javas:
+            hit = by_class.get(java.stem)
+            if hit is None:
+                errs.append("%s: no batch-map with pascal_name for this class (have %s)" % (java.name, sorted(by_class)))
+                continue
+            bm_path, term = hit
+            c = sh([sys.executable, ctc, "--profile", "batch" if term else "scheduled", "--batch-map", bm_path, "--java-file", java,
+                    *(["--wiremock-dir", wm_dir] if wm_dir.is_dir() else []), "--internal-package", BASE_PKG[key]], REPO)
+            if c.returncode != 0:
+                errs.append("%s: %s" % (java.name, c.stdout[-400:]))
+            plan = extract_json(sh([sys.executable, SKILLS / "plan-tests" / "cli.py", "--entry-kind", "batch" if term else "scheduled", "--batch-map", bm_path,
+                                    "--output", mk_tmp()], REPO, timeout=300).stdout)
+            ids = {tc.get("id") for tc in plan.get("test_cases", [])}
+            if not ids or _test_methods(java) != ids:
+                errs.append("%s methods=%s plan=%s" % (java.stem, sorted(_test_methods(java)), sorted(x for x in ids if x)))
+        log(["REQ-571a", "REQ-552a", "REQ-552b", "REQ-550b"], "E2E-F11", "%s pass check-test-code + match plan" % rel, verdict(errs))
+
+
 def _table_rows(text: str, first_cell: str) -> dict:
     """README 표에서 첫 셀이 F코드인 행 → {F코드: [셀…]}."""
     rows = {}
@@ -1513,6 +2081,65 @@ def _table_rows(text: str, first_cell: str) -> dict:
         if len(cells) >= 5 and re.fullmatch(r"F\d[a-c]?", cells[0]) and first_cell in text:
             rows[cells[0]] = cells
     return rows
+
+
+FIXTURE_HEADINGS = {"ko": "### Fixture 프로젝트", "en": "### Fixture projects"}
+
+
+def _fixture_table(text: str, heading: str) -> set:
+    """README 의 heading 바로 아래 첫 표 → 첫 칸 집합(머리행·구분행 제외). 칸은 백틱을 지우고 괄호 앞 이름만 본다 —
+    spec §3.4 "java-cron-main 한 행 + 하위 앱 괄호 나열"(예: `java-cron-main` (cron-utils, …) → java-cron-main). heading 이 없으면 빈 집합."""
+    lines = text.splitlines()
+    try:
+        i = next(k for k, ln in enumerate(lines) if ln.strip() == heading)
+    except StopIteration:
+        return set()
+    cells, started = [], False
+    for ln in lines[i + 1:]:
+        s = ln.strip()
+        if s.startswith("|"):
+            started = True
+            cells.append(s.strip("|").split("|")[0].replace("`", "").split("(")[0].strip())
+        elif started or s.startswith("#"):
+            break
+    return {c for c in cells[1:] if c and not re.fullmatch(r":?-{3,}:?", c)}
+
+
+def load_run_tests_fixtures() -> list:
+    """tests/run_tests.py FIXTURES 키 (모듈 import — main 은 __main__ 가드)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("e2e_run_tests", REPO / "tests" / "run_tests.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return list(mod.FIXTURES)
+
+
+def fixture_table_errs(ko: str, en: str, fixture_keys=None, excludes=None) -> list:
+    """spec §3.4: README fixture 표 행 − README_FIXTURE_EXCLUDES == run_tests FIXTURES 키 − FIXTURE_KEY_EXCLUDES (KO·EN 각각)."""
+    if excludes is None:
+        excludes = expected_excludes()
+        if excludes is None:
+            return ["tests/expected_counts.py lacks README_FIXTURE_EXCLUDES/FIXTURE_KEY_EXCLUDES"]
+    readme_ex, key_ex = excludes
+    keys = set(load_run_tests_fixtures() if fixture_keys is None else fixture_keys) - set(key_ex)
+    errs = []
+    for lab, text in (("ko", ko), ("en", en)):
+        rows = _fixture_table(text, FIXTURE_HEADINGS[lab]) - set(readme_ex)
+        if rows != keys:
+            errs.append("%s README-only=%s FIXTURES-only=%s" % (lab, sorted(rows - keys), sorted(keys - rows)))
+    return errs
+
+
+def expected_excludes():
+    path = REPO / "tests" / "expected_counts.py"
+    if not path.exists():
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("e2e_expected_counts_ex", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    a, b = getattr(mod, "README_FIXTURE_EXCLUDES", None), getattr(mod, "FIXTURE_KEY_EXCLUDES", None)
+    return None if a is None or b is None else (tuple(a), tuple(b))
 
 
 def case_f12(_ws=None):
@@ -1530,8 +2157,8 @@ def case_f12(_ws=None):
         cells = rows.get(code) or []
         return cells[5] if len(cells) > 5 else ""
     status = ["%s %s status=%r" % (lab, code, _status(rows, code)) for lab, rows, word in (("ko", kr, "supported"), ("en", er, "supported"))
-              for code in ("F3", "F5", "F7", "F8") if not _status(rows, code).startswith(word)]
-    log(["REQ-570a"], "E2E-F12", "README KO/EN rows F3/F5/F7/F8 = supported", verdict(status))
+              for code in ("F3", "F5", "F7", "F8", "F9") if not _status(rows, code).startswith(word)]
+    log(["REQ-570a"], "E2E-F12", "README KO/EN rows F3/F5/F7/F8/F9 = supported", verdict(status))
     nums = []
     counts = expected_counts()
     counts_missing = counts is None
@@ -1552,8 +2179,10 @@ def case_f12(_ws=None):
                                                                 ("ci.yml", ci, ["%d케이스" % hc, "%d스위트" % ss_])) for s in ss if s not in txt]
     for e2e in ("batch", "scheduled", "listener", "dbjob"):
         t = read("tests/e2e/%s/run_e2e.py" % e2e)
-        nums += ["%s E2E still expects %s" % (e2e, old) for old in ('"1.5.0"', '"1.6.0"', "70/70", "70케이스", "90/90", "90케이스") if old in t]
+        nums += ["%s E2E still expects %s" % (e2e, old) for old in ('"1.5.0"', '"1.6.0"', '"1.7.0"', "70/70", "70케이스", "90/90", "90케이스",
+                                                                    "134/134", "134케이스") if old in t]
     log(["REQ-570b"], "E2E-F12", "version/counts consistent (README, plugin.json, CI, 4 E2E docs_check)", verdict(nums))
+    log(["REQ-570b"], "E2E-F12", "README KO/EN fixture table = run_tests FIXTURES (REQ-570b)", verdict(fixture_table_errs(ko, en)))
     guide = read("docs/batch-forms.md")
     need = ["형태 레지스트리", "런타임 어댑터", "탐지기", "컨테이너화", "생성 패턴", "실행기", "fixture", "E2E", "python3 tests/run_tests.py",
             "python3 tests/run_selftests.py --skill common_lib", "python3 tests/e2e/forms/run_e2e.py --all"]
@@ -1601,6 +2230,80 @@ def case_f13():
         r = subprocess.run([sys.executable, str(REPO / "tests/e2e" / name / "run_e2e.py"), "--case", "docs_check"], cwd=str(REPO),
                            capture_output=True, text=True, timeout=1200, env={**os.environ, "BBTG_E2E_RUN_ID": rid})
         log([req], "E2E-F13", "%s docs_check (quick subset)" % name, verdict([] if r.returncode == 0 else ["rc=%s %s" % (r.returncode, r.stdout[-600:])]))
+
+
+def self_check_4c():
+    """4c 정적 검사 (Docker 불필요): F4C 기대 표, 독립 관측 docker run 라벨(S-I7), README fixture 표 파서, field_errors set 값, 예산 키."""
+    import inspect as _inspect
+    errs = []
+    if set(F4C_EXPECT) != set(F9_APPS) or set(F4C_REASONS) != set(F9_STATIC_APPS) or set(F4C_ROWS) != set(F9_STATIC_APPS):
+        errs.append("F4C apps %s / reasons %s" % (sorted(F4C_EXPECT), sorted(F4C_REASONS)))
+    for app, table in F4C_EXPECT.items():
+        stems = [w.get("file_stem") for w in table.values()]
+        errs += ["%s duplicate file_stem" % app] if len(stems) != len(set(stems)) else []
+        for name, want in table.items():
+            errs += ["%s %s keys %s" % (app, name, sorted(set(want) ^ set(F4C_FIELDS)))] if set(want) != set(F4C_FIELDS) else []
+            if not CRON_SELECTOR_RE.match(name) or want.get("kind") != "cron_main" or want.get("form") != "F9" or want.get("runtime") != "plain":
+                errs.append("%s %s name/kind/form/runtime" % (app, name))
+            if want.get("lifecycle") not in F9_CLASS_SUFFIX:
+                errs.append("%s %s lifecycle %s" % (app, name, want.get("lifecycle")))
+            if want.get("readiness.kind") == "agent_marker" and not str(want.get("trigger.kind", "")).endswith(".hardcoded"):
+                errs.append("%s %s agent_marker only for *_fire targets (hardcoded)" % (app, name))
+            if want.get("scheduler") == "hand_rolled" and want.get("readiness.kind") == "agent_marker":
+                errs.append("%s %s clock-only agent is not a readiness signal" % (app, name))
+    errs += [] if [n.rsplit("@", 1)[1] for n in F4C_EXPECT["cron-utils"]] == ["0", "1", "2"] and CU_SETTLE.endswith("#settle@2") else ["PF-1 cron-utils names"]
+    errs += [] if all(t == "*" or t.endswith("#") for rs in F4C_REASONS.values() for t, _p in rs) else ["F4C_REASONS targets"]
+    log(["SELF"], "SELF", "F4C_EXPECT/F4C_REASONS table keys, names <FQN>#<method>@<k> (PF-1 report@0/audit@1/settle@2), distinct file_stem per app", verdict(errs))
+    fe = (field_errors({"readiness": {"kind": "db_write"}}, {"readiness.kind": {"db_write", "log_literal"}}),
+          field_errors({"readiness": {"kind": "agent_marker"}}, {"readiness.kind": {"db_write", "log_literal"}}),
+          field_errors({}, {"readiness.kind": None}), field_errors({"readiness": {"kind": "x"}}, {"readiness.kind": None}))
+    log(["SELF"], "SELF", "field_errors: set value = one of; None = absent",
+        verdict([] if fe[0] == [] and len(fe[1]) == 1 and fe[2] == [] and len(fe[3]) == 1 else [fe]))
+    src_errs = []
+    for fn in F9_OBS_FUNCS + ("case_f2",):
+        obj = globals().get(fn)
+        if obj is None:
+            src_errs.append("%s missing" % fn)
+            continue
+        src_errs += ["%s: %s" % (fn, e) for e in docker_run_label_errs(_inspect.getsource(obj))]
+    neg = docker_run_label_errs('    cmd = ["docker", "run", "-d", "--name", n, img]\n') + \
+        docker_run_label_errs('    compose(ws, k, "run", "-d",\n            "scheduled", timeout=300)\n')
+    pos = docker_run_label_errs('    cmd = ["docker", "run", "-d", "--label", "bbtg.run=" + RUN_ID, img]\n') + \
+        docker_run_label_errs('    compose(ws, k, "run", "-d",\n            "--label", "bbtg.run=" + RUN_ID, "scheduled")\n')
+    src_errs += [] if len(neg) == 2 and pos == [] else ["label checker self-test neg=%s pos=%s" % (neg, pos)]
+    src_errs += [] if any(re.search(r'"docker",\s*"run"', _inspect.getsource(globals()[fn])) for fn in F9_OBS_FUNCS if fn in globals()) else ["no docker run found in F9 helpers"]
+    log(["SELF"], "SELF", "S-I7: every docker run / compose run built in case_f9_* and helpers carries --label bbtg.run= (checker catches a missing label)", verdict(src_errs))
+    readme = ("## x\n### Fixture 프로젝트\n\n| Fixture | 프레임워크 | ORM | 빌드 |\n|---------|---|---|---|\n| springboot-batch | a | b | c |\n"
+              "| `java-cron-main` (cron-utils, …) | d | e | f |\n| validate-fixtures | — | — | — |\n\n### 다음\n| skill | y |\n|---|---|\n| inspect-stack | z |\n")
+    readme_en = readme.replace("### Fixture 프로젝트", "### Fixture projects")
+    parsed = _fixture_table(readme, FIXTURE_HEADINGS["ko"])
+    ok_tab = fixture_table_errs(readme, readme_en, ["springboot-batch", "golden", "java-cron-main"], (("inspect-stack", "validate-fixtures"), ("golden",)))
+    bad_tab = fixture_table_errs(readme, readme_en, ["springboot-batch", "golden", "java-cron-main", "forms-static"], (("inspect-stack", "validate-fixtures"), ("golden",)))
+    log(["SELF"], "SELF", "README fixture table parser (first cells under heading only, backticks/parenthesized sub-apps stripped) + KO/EN vs FIXTURES − excludes",
+        verdict([] if parsed == {"springboot-batch", "java-cron-main", "validate-fixtures"} and ok_tab == [] and len(bad_tab) == 2
+                else [parsed, ok_tab, bad_tab]))
+    ex = expected_excludes()
+    log(["SELF"], "SELF", "tests/expected_counts.py README_FIXTURE_EXCLUDES = (inspect-stack, validate-fixtures), FIXTURE_KEY_EXCLUDES = (golden,)",
+        verdict([] if ex == (("inspect-stack", "validate-fixtures"), ("golden",)) else [ex]))
+    bud = [k for k in F9_STEPS if not isinstance(CASE_BUDGET.get(k), int)]
+    log(["SELF"], "SELF", "CASE_BUDGET has a per-app f9-* key (PF-5)", verdict(bud))
+    lab = [] if all(FAIL_METHOD_RX.search(m) for m in ("failureStops_settle", "failureContinues_execute", "oneShotFailure_export")) and \
+        not any(FAIL_METHOD_RX.search(m) for m in ("failureControl_settle", "clockShift_close", "oneShot_export")) else ["FAIL_METHOD_RX"]
+    log(["SELF"], "SELF", "FAIL_METHOD_RX: failureStops/failureContinues/oneShotFailure match, control/happy methods do not", verdict(lab))
+    ov = Path(mk_tmp())
+    (ov / "src" / "main" / "resources").mkdir(parents=True)
+    (ov / "src" / "main" / "resources" / "app.properties").write_text("db.url=jdbc:mysql://localhost:3306/app\nreport.cron=0 4 * * *\n", encoding="utf-8")
+    od = f9_overlay(ov, "T%sobs9" % RUN_ID, {"app.properties": {"db.url": "jdbc:mysql://db:3306/s", "db.user": "u"}})
+    got = (od / "app.properties").read_text(encoding="utf-8") if od else ""
+    log(["SELF"], "SELF", "f9_overlay: classpath file copy with overridden keys replaced/appended, other keys kept; overlay_residue sees it",
+        verdict([] if got == "db.url=jdbc:mysql://db:3306/s\nreport.cron=0 4 * * *\ndb.user=u\n" and overlay_residue(ov) == ["T%sobs9" % RUN_ID] else [got]))
+    pr, files, envs, perr = f9_obs_overrides(ov, {"overrides": [{"key": "db.url", "role": "db_url", "via": "overlay_file", "source": {"file": "app.properties"}},
+                                                                {"key": "db.user", "role": "db_user", "via": "jvm_sysprop"},
+                                                                {"key": "PARTNER", "role": "base_url", "via": "env"},
+                                                                {"key": "x", "role": "schedule", "via": "cli_arg"}]}, "sch", ("", "u", "p", "d"), "Tt1")
+    log(["SELF"], "SELF", "f9_obs_overrides: overlay_file/jvm_sysprop/env channels by role, non-DB roles ignored",
+        verdict([] if pr == ["-Ddb.user=u"] and files == {"app.properties": {"db.url": "jdbc:mysql://db:3306/sch?connectionTimeZone=UTC"}}
+                and envs == {"PARTNER": "http://wiremock:8080/t/Tt1"} and perr == [] else [pr, files, envs, perr]))
 
 
 def self_check():
@@ -1714,7 +2417,13 @@ def self_check():
         % (CASE_BUDGET["f12"], BUDGET, SH_MIN_TIMEOUT, DOWN_TIMEOUT),
         verdict([] if budget_ok else [not_case_capped, remaining_capped, floor_capped, down_timeout, uncapped]))
     cons = [] if all(s in STEPS for v in CASE_IDS.values() for s in v) and set(ORDER) <= set(STEPS) and set(NEEDS_WS) <= set(STEPS) else ["CASE_IDS/ORDER/NEEDS_WS vs STEPS"]
-    cons += [] if set(NEEDS_WS) == set(KIND_SRC) == set(PROJECT) and set(KIND_SRC) <= set(BASE_PKG) else ["NEEDS_WS/KIND_SRC/PROJECT/BASE_PKG keys"]
+    cons += [] if set(NEEDS_WS) == set(ALL_WS) == set(PROJECT) and set(ALL_WS) <= set(BASE_PKG) else ["NEEDS_WS/ALL_WS/PROJECT/BASE_PKG keys"]
+    cons += [] if set(EXTRA_WORKSPACES) == set(F9_STEPS) - {"f9-static"} and "f9-static" not in NEEDS_WS and not set(EXTRA_WORKSPACES) & set(KIND_SRC) \
+        else ["EXTRA_WORKSPACES must be the F9 app steps (f9-static has no workspace, no overlap with KIND_SRC)"]
+    cons += [] if CASE_IDS.get("E2E-F9") == F9_STEPS and all(CASE_IDS.get("E2E-" + s.upper()) == [s] for s in F9_STEPS) else ["CASE_IDS E2E-F9 / per-app ids"]
+    cons += [] if ORDER == ["f1", "f2", "f3", "f5", "f6", "f7", "f8", "f9-cu", "f9-c4j", "f9-hr", "f9-hrc", "f9-os", "f9-static", "f10", "f11", "f12"] else ["ORDER %s" % ORDER]
+    cons += [] if all(EXTRA_WORKSPACES[F9_KEY[a]] == (JCM / a, EX_F9 / a) for a in F9_APPS) and \
+        [BASE_PKG[F9_KEY[a]] for a in F9_APPS] == ["com.example.cu", "com.example.c4j", "com.example.hr", "com.example.hrc", "com.example.os"] else ["F9 workspace/package table"]
     cons += [] if all(PROJECT[k] == "bbtg-e2e-%s-%s" % (k, RUN_ID) for k in PROJECT) else ["PROJECT naming"]
     cons += [] if all(("E2E-" + k.upper()) in CASE_IDS for k in ("f3", "f5", "f7", "f8", "f10")) else ["CASE_IDS lacks 4b cases"]
     cons += [] if set(F6A_METHODS) == set(F6A_CLASSES) else ["F6A_METHODS keys != F6A_CLASSES"]
@@ -1805,16 +2514,20 @@ def self_check():
     for n in ("T%sA.properties" % RUN_ID, "Tother.properties", "keep.properties"):
         (aws / "docker" / "bbtg-agent-cfg" / n).write_text("", encoding="utf-8")
     log(["SELF"], "SELF", "agent_cfg_residue filter (T<RUN_ID>* only)", verdict([] if agent_cfg_residue(aws) == ["T%sA.properties" % RUN_ID] else [agent_cfg_residue(aws)]))
+    self_check_4c()
     cleanup_tmp()
     return 1 if any(not r["status"].startswith("PASS") for r in RESULTS) else 0
 
 
 STEPS = {"f1": case_f1, "f2": case_f2, "f3": case_f3, "f5": case_f5, "f6": case_f6, "f7": case_f7, "f8": case_f8, "f10": case_f10,
-         "f11": case_f11, "f12": case_f12, "f13": case_f13}
-ORDER = ["f1", "f2", "f3", "f5", "f6", "f7", "f8", "f10", "f11", "f12"]
+         "f11": case_f11, "f12": case_f12, "f13": case_f13,
+         "f9-cu": case_f9_cu, "f9-c4j": case_f9_c4j, "f9-hr": case_f9_hr, "f9-hrc": case_f9_hrc, "f9-os": case_f9_os, "f9-static": case_f9_static}
+F9_STEPS = ["f9-cu", "f9-c4j", "f9-hr", "f9-hrc", "f9-os", "f9-static"]
+ORDER = ["f1", "f2", "f3", "f5", "f6", "f7", "f8"] + F9_STEPS + ["f10", "f11", "f12"]
 CASE_IDS = {"E2E-F1": ["f1"], "E2E-F2": ["f2"], "E2E-F3": ["f3"], "E2E-F5": ["f5"], "E2E-F6": ["f6"], "E2E-F7": ["f7"], "E2E-F8": ["f8"],
+            "E2E-F9": list(F9_STEPS), **{"E2E-" + s.upper(): [s] for s in F9_STEPS},          # E2E-F9(전체) + 앱별 E2E-F9-CU … (부분 실행)
             "E2E-F10": ["f10"], "E2E-F11": ["f11"], "E2E-F12": ["f12"], "docs_check": ["f12"], "E2E-F13": ["f13"]}
-NEEDS_WS = {k: k for k in KIND_SRC}                          # 작업공간(fixture + 고정 예제)이 필요한 케이스
+NEEDS_WS = {k: k for k in list(KIND_SRC) + list(EXTRA_WORKSPACES)}   # 작업공간(fixture + 고정 예제)이 필요한 케이스 — f9-static 은 작업공간 없음(제외)
 ALL_CASES = ["E2E-" + s.upper() for s in ORDER]               # --all (REQ-596a 예산 대상)
 
 
@@ -1877,7 +2590,10 @@ def main():
             CURRENT["case"] = s
             try:
                 if s in NEEDS_WS:
-                    fixture, example = KIND_SRC[s]
+                    fixture, example = ALL_WS[s]
+                    if s in EXTRA_WORKSPACES:                     # 4c: 앱마다 고정 예제 존재를 기록 (없으면 그 앱 케이스 red — Task 17)
+                        log(["REQ-571a"], "E2E-" + s.upper(), "examples/forms/f9/%s present" % f9_app(s),
+                            verdict([str(x.relative_to(REPO)) for x in (fixture, example) if not x.exists()]))
                     if not fixture.is_dir() or not example.exists():
                         log(["REQ-571a"], "E2E-" + s.upper(), "fixture/frozen examples present (%s, %s)" % (fixture.relative_to(REPO), example.relative_to(REPO)),
                             "FAIL missing %s" % [str(x.relative_to(REPO)) for x in (fixture, example) if not x.exists()])
