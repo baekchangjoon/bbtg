@@ -4651,6 +4651,27 @@ for _spfx in ("spring-batch-plain", "spring-quartz-plain"):
     _sp_cm[_spfx] = (_rc_s, [e["name"] for e in _l_s.get("entry_points") or [] if e.get("kind") == "cron_main"], "cron_main" in (_l_s.get("kinds") or {}))
 check("REQ-594a: spring-batch-plain/spring-quartz-plain --list unchanged (no cron_main rows) (green before and after)",
       _sp_cm, {"spring-batch-plain": (0, [], False), "spring-quartz-plain": (0, [], False)})
+# fix round 1 #2: 수신 변수 필터 — CronExpression 을 쓰는 spring main 이라도 크론 아닌 객체의 .next() 루프는 행이 아니다
+_ce_nc = _copy_fx(_ce_fx)
+_ce_ncsrc = _ce_nc / "src" / "main" / "java" / "com" / "example" / "ce" / "CeMain.java"
+_ce_ncsrc.write_text(_ce_ncsrc.read_text(encoding="utf-8").replace("cron.next(LocalDateTime.now())", "queue.next(LocalDateTime.now())").replace(
+    "CronExpression cron = CronExpression.parse(\"0 0 2 * * *\");", "CronExpression cron = CronExpression.parse(\"0 0 2 * * *\");\n        Feed queue = new Feed();") + "\nclass Feed { java.time.LocalDateTime next(java.time.LocalDateTime t) { return t.plusDays(1); } }\n", encoding="utf-8")
+_rc_nc, _l_nc, _e_nc = _ib("--path", str(_ce_nc), "--list", "--no-save")
+check("REQ-502c: sleeping loop calling .next() on a non-cron receiver in a CronExpression-using spring main → no row",
+      (_rc_nc, _l_nc.get("entry_points")), (2, []))
+# fix round 1 #1: spring_rows 가 던져도 --list 는 계속된다(경고 + stderr), F9 안전 래퍼와 같은 원칙
+_boom = _subprocess.run([sys.executable, "-c",
+                         "import sys; sys.path.insert(0, %r); import runpy\n"
+                         "import importlib.util as u\n"
+                         "sp = u.spec_from_file_location('ib_cli_boom', %r); m = u.module_from_spec(sp); sys.modules['ib_cli_boom'] = m; sp.loader.exec_module(m)\n"
+                         "def boom(project): raise RuntimeError('boom')\n"
+                         "m.detect_cron_main.spring_rows = boom\n"
+                         "m.main(['--path', %r, '--list', '--no-save'])\n" % (str(_SKILL.parent), str(_SKILL / "cli.py"), str(_copy_fx(_ce_fx)))],
+                        capture_output=True, text=True, timeout=300)
+check("REQ-502c: raising spring_rows → warning on stderr + in warnings, --list still completes (no traceback)",
+      ("Traceback" in _boom.stderr, "spring CronExpression detection failed (RuntimeError: boom)" in _boom.stderr,
+       "spring CronExpression detection failed (RuntimeError: boom)" in _boom.stdout),
+      (False, True, True))
 
 
 ok = sum(1 for r in _results if r[1])

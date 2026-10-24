@@ -84,6 +84,18 @@ def _cron_main_rows_safe(root: Path, src_root: Path, parser, runtime, build: str
         return []
 
 
+def _spring_cron_rows_safe(root: Path) -> list:
+    """detect_cron_main.spring_rows — 예외가 나면 경고(detect_cron_main.LAST_WARNINGS + stderr)를 남기고 행 없음으로 본다
+    (_cron_main_rows_safe 와 같은 원칙 — CronExpression 인식기 결함이 spring 앱의 --list 전체를 깨지 않게)."""
+    try:
+        return detect_cron_main.spring_rows(scan_project(root))
+    except Exception as exc:                                     # noqa: BLE001 — 탐지기 결함은 경고로 드러내고 다른 진입점 판정은 그대로 둔다
+        msg = "spring CronExpression detection failed (%s: %s) — no cron_main rows listed" % (type(exc).__name__, exc)
+        detect_cron_main.LAST_WARNINGS.append(msg)
+        print("WARNING: %s" % msg, file=sys.stderr)
+        return []
+
+
 def _f9(rt: dict) -> bool:
     """그 런타임의 cron_main 형태가 F9(plain main 크론 탐지기 몫)인가 — 형태 레지스트리로 정한다(런타임 리터럴 분기 없음)."""
     return forms.form_of({"kind": "cron_main"}, rt.get("runtime")) == "F9"
@@ -286,7 +298,7 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
         if _f9(rt):                                 # F9: plain main 크론(cron-utils·cron4j·hand_rolled·one_shot) 행
             eps += _cron_main_rows_safe(root, src_root, parser, rt.get("runtime"), build)
         if rt.get("runtime") == "spring":           # REQ-502c: CronExpression 자체 스케줄링 루프 → form unknown 행 (rc 0, 생성 불가)
-            eps += detect_cron_main.spring_rows(scan_project(root))
+            eps += _spring_cron_rows_safe(root)
         eps = [_finish(e, rt, probe) for e in eps]
         kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in forms.LIST_BASE_KINDS}   # kind 만으로 충분: 개수 요약일 뿐 라우팅이 아니다
         listeners = sum(1 for e in eps if e["kind"] == "message_listener")

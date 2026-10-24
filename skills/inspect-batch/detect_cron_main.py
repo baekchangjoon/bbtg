@@ -1308,7 +1308,7 @@ def spring_rows(project) -> list:
     for jm in project.mains:
         mk = by_fqn.get(jm.fqn)
         mmem = mk.method("main") if mk is not None else None
-        if mk is None or mmem is None or not mk.uses(_CE_FQN):
+        if mk is None or mmem is None or not mk.uses(_CE_FQN):          # 값싼 선필터(아래 수신 변수·직접 체인 검사가 실제 판정)
             continue
         recvs = set(m.group(1) for m in _CE_PARSE.finditer(mk.masked))
         found = []
