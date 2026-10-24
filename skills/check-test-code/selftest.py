@@ -1848,6 +1848,50 @@ check("REQ-534d: db_per_test 여도 기존 launch 테스트는 batch:global 락 
       any(x.startswith("[BB4]") for x in _bb(_NOLOCK, dict(_BM, isolation={"mode": "db_per_test"}))[0]), True)
 
 
+# ─── fix round 1: BB2 WireMock 근거 5규칙, 혼용 락, none 면제의 url_prefix 조건 ───
+_PM2 = '''import org.junit.jupiter.api.Test; import java.time.Duration; import java.util.Map;
+class T { @Test void oneShot_x() throws Exception {
+  String tid = "T1";
+  %s
+  BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, "export", null, Map.of(), Duration.ofMinutes(3));
+  %s } }'''
+_EXIT_A = "org.junit.jupiter.api.Assertions.assertEquals(0, r.exitCode());"
+
+
+def _bb2_plain(pre, post):
+    return any(x.startswith("[BB2]") for x in _bb(_PM2 % (pre, post), _BM_NONE)[0])
+
+
+check("REQ-534d: BB2 verifyCount /t/ 경로 + launch 뒤 + 최상위 → 통과", _bb2_plain("", 'WireMockStubs.verifyCount(1, "/t/" + tid + "/export");'), False)
+check("REQ-534d: BB2 verifyCount 경로가 tid 변수를 포함하면 통과", _bb2_plain("", 'WireMockStubs.verifyCount(1, base + tid + "/export");'), False)
+check("REQ-534d: BB2 verifyCount 경로를 변수로 두고 그 대입식이 /t/ 면 통과", _bb2_plain("", 'String path = "/t/" + tid + "/export"; WireMockStubs.verifyCount(2, path);'), False)
+check("REQ-534d: BB2 P1 무관한 경로 verifyCount → 위반", _bb2_plain("", 'WireMockStubs.verifyCount(1, "/other/health");'), True)
+check("REQ-534d: BB2 P2 기대 0 verifyCount → 위반", _bb2_plain("", 'WireMockStubs.verifyCount(0, "/t/" + tid + "/never");'), True)
+check("REQ-534d: BB2 P3 launch 이전 verifyCount → 위반", _bb2_plain('WireMockStubs.verifyCount(1, "/t/" + tid + "/x");', _EXIT_A), True)
+check("REQ-534d: BB2 P4 무관 경로 count + 항진 단언 → 위반",
+      _bb2_plain("", 'int n = WireMockStubs.count("/unrelated"); org.junit.jupiter.api.Assertions.assertTrue(n >= 0);'), True)
+check("REQ-534d: BB2 P5 if (false) 안의 verifyCount → 위반", _bb2_plain("", 'if (false) { WireMockStubs.verifyCount(1, "/t/" + tid + "/x"); }'), True)
+check("REQ-534d: BB2 if 단문 verifyCount → 위반", _bb2_plain("", 'if (r.exitCode() == 99) WireMockStubs.verifyCount(1, "/t/" + tid + "/x");'), True)
+check("REQ-534d: BB2 P6 호출되지 않는 람다 안의 verifyCount → 위반", _bb2_plain("", 'Runnable never = () -> WireMockStubs.verifyCount(1, "/t/" + tid + "/x");'), True)
+check("REQ-534d: BB2 count 변수가 유효 경로이고 assert 인자로 쓰이면 통과",
+      _bb2_plain("", 'long n = WireMockStubs.count("/t/" + tid + "/x"); org.junit.jupiter.api.Assertions.assertEquals(1L, n);'), False)
+check("REQ-534d: BB2 count 변수가 유효 경로여도 assert 에 안 쓰이면 위반",
+      _bb2_plain("", 'long n = WireMockStubs.count("/t/" + tid + "/x");' + _EXIT_A), True)
+check("REQ-534d: BB2 count 가 launch 이전이면 위반",
+      _bb2_plain('long n = WireMockStubs.count("/t/" + tid + "/x");', "org.junit.jupiter.api.Assertions.assertEquals(1L, n);"), True)
+_MIXED = _OK.replace("class T {", 'class T { @Test void oneShot_y() throws Exception { BatchLauncher.launchPlainMain("T2", "e", null, Map.of(), Duration.ofMinutes(1)); } ', 1)
+_MIXED = "\n".join(l for l in _MIXED.splitlines() if "ResourceLock" not in l).replace("import java.util.List;", "import java.util.List; import java.util.Map;")
+check("REQ-534d: launch + launchPlainMain 혼용 클래스(db_per_test, 락 없음) → BB4",
+      any(x.startswith("[BB4]") for x in _bb(_MIXED, dict(_BM, isolation={"mode": "db_per_test"}))[0]), True)
+_EXT_NONE = dict(_BM_NONE, external_isolation={"mode": "none", "externals": ["rates"]})
+check("REQ-534d: isolation none 이라도 HTTP effects 가 있는데 external_isolation 이 url_prefix 가 아니면 락 요구",
+      any(x.startswith("[BB4]") for x in _bb(_PM_HEAD % ("", _D3, _ASSERT_WM), _EXT_NONE)[0]), True)
+check("REQ-534d: db_per_test 도 HTTP effects + url_prefix 아님이면 락 요구",
+      any(x.startswith("[BB4]") for x in _bb(_PM_HEAD % ("", _D3, _ASSERT_SCHEMA), dict(_BM_DPT, external_isolation={"mode": "none", "externals": ["rates"]}))[0]), True)
+check("REQ-534d: isolation none + HTTP effects 없음(externals 없음) → 면제 유지",
+      [x for x in _bb(_PM_HEAD % ("", _D3, _ASSERT_SCHEMA), dict(_BM_NONE, external_isolation={"mode": "none"}))[0] if x.startswith("[BB4]")], [])
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

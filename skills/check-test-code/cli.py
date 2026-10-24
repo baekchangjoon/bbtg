@@ -950,8 +950,6 @@ _BB_ASSIGN = re.compile(r'\b([A-Za-z_]\w*)\s*=(?!=)\s*([^;]*);')
 _BB_TEST_ANN = {"Test", "ParameterizedTest", "RepeatedTest", "TestFactory"}
 _BB_LAUNCH = re.compile(r'BatchLauncher\.(launch|launchPlainMain)\s*\(')
 _BB_PLAIN = re.compile(r'BatchLauncher\.launchPlainMain\s*\(')
-# 1회 실행형(launchPlainMain) 전용 BB2 근거: WireMock 요청 수 (HTTP 전용 앱은 업무 테이블이 없다)
-_BB_WM_COUNT = re.compile(r'\bWireMockStubs\s*\.\s*(?:count\w*|requestCount\w*|findAll\w*|verifyCount\w*)\s*\(')
 _BB_DURATION = re.compile(r'Duration\.of(Minutes|Seconds|Millis)\s*\(\s*(\d+)\s*\)')
 _BB_LOG_ASSERT = re.compile(r'\.(stdout|stderr)\(\)\s*\.contains\s*\(\s*"[^"]*(Exception|Error|at\s+\w+\.)[^"]*"')
 _BB_LOCK = re.compile(r'@(?:[\w.]+\.)?ResourceLock\s*\(\s*(?:value\s*=\s*)?"([^"]+)"(?:\s*,\s*mode\s*=\s*(?:[\w.]+\.)?(READ_WRITE|READ))?')   # FQN·단순명 양쪽, @ResourceLocks({…}) 안의 각 항목도 매칭
@@ -973,13 +971,94 @@ def _bb_query_helpers(methods: list) -> set:
     return helpers
 
 
+def _split_top_args(masked: str, body: str, open_idx: int) -> list:
+    """`(` 위치의 호출 인자를 최상위 쉼표로 나눠 원본 텍스트 목록을 돌려준다 (마스킹은 오프셋을 보존한다)."""
+    end = _match_brace(masked, open_idx)
+    parts, depth, start = [], 0, open_idx + 1
+    for i in range(open_idx + 1, end):
+        c = masked[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            parts.append(body[start:i].strip())
+            start = i + 1
+    tail = body[start:end].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+_CTRL_OR_LAMBDA = re.compile(r'\b(?:if|else|while|for|switch|case)\b|->')
+
+
+def _plain_wiremock_evidence(m) -> bool:
+    """launchPlainMain 테스트의 BB2 WireMock 근거 (REQ-534d, S-I2). 다음을 모두 만족하는 호출이 하나 있어야 한다.
+    1. launchPlainMain 호출 뒤에 있다.  2. 경로 인자가 `"/t/` 로 시작하거나 launch 의 tid 식을 담는다(변수면 그 대입식에서 같은 검사).
+    3. verifyCount 의 기대값이 리터럴 0 이 아니다.  4. launch 와 같거나 얕은 블록 깊이에서 if/loop/람다 안에 있지 않다.
+    5. count* 는 그 값(또는 호출 자체)이 assert 인자에 쓰인다."""
+    masked, body = m.body_masked, m.body
+    launch = _BB_PLAIN.search(masked)
+    if not launch:
+        return False
+    launch_args = _split_top_args(masked, body, launch.end() - 1)
+    tid_expr = launch_args[0] if launch_args else ""
+    launch_end = _match_brace(masked, launch.end() - 1)
+    launch_depth = masked.count("{", 0, launch.start()) - masked.count("}", 0, launch.start())
+
+    def path_ok(expr: str, depth: int = 0) -> bool:
+        expr = expr.strip()
+        if expr.startswith('"/t/'):
+            return True
+        if tid_expr and re.search(r'(?<![\w])%s(?![\w])' % re.escape(tid_expr), expr):
+            return True
+        if depth < 3 and re.fullmatch(r'[A-Za-z_]\w*', expr):
+            for a in re.finditer(r'\b%s\s*=(?!=)\s*([^;]*);' % re.escape(expr), body):
+                if path_ok(a.group(1), depth + 1):
+                    return True
+        return False
+
+    def top_level(pos: int) -> bool:
+        if pos < launch_end:
+            return False
+        depth = masked.count("{", 0, pos) - masked.count("}", 0, pos)
+        if depth > launch_depth:                        # launch 보다 깊은 블록(if/람다 본문 등)은 거절
+            return False
+        i = max(masked.rfind(c, 0, pos) for c in ";{}")
+        return not _CTRL_OR_LAMBDA.search(masked[i + 1:pos])
+
+    assert_spans = []
+    for a in _BB_ASSERT.finditer(masked):
+        if a.start() >= launch_end:
+            assert_spans.append((a.end() - 1, _match_brace(masked, a.end() - 1)))
+    for c in re.finditer(r'(?<![\w.])WireMockStubs\s*\.\s*(verifyCount|count\w*|requestCount\w*|findAll\w*)\s*\(', masked):
+        if not top_level(c.start()):
+            continue
+        args = _split_top_args(masked, body, c.end() - 1)
+        name = c.group(1)
+        if name == "verifyCount":
+            if len(args) >= 2 and args[0] != "0" and path_ok(args[1]):
+                return True
+            continue
+        if not args or not path_ok(args[0]):
+            continue
+        if any(o < c.start() < e for o, e in assert_spans):          # assert 인자 안의 직접 조회
+            return True
+        i = max(masked.rfind(ch, 0, c.start()) for ch in ";{}")
+        decl = re.search(r'\b([A-Za-z_]\w*)\s*=\s*(?:\([\w<>]+\)\s*)?$', masked[i + 1:c.start()])
+        if decl and any(re.search(r'\b%s\b' % decl.group(1), masked[o + 1:e]) for o, e in assert_spans if o > c.start()):
+            return True
+    return False
+
+
 def _bb_asserts_observation(m, helpers: set, plain: bool = False) -> bool:
     """BB2: assert* 호출의 인자에 BatchMeta 결과·Db 조회 결과(또는 그것을 담은 변수/헬퍼 호출)가 하나라도 있으면 True.
-    plain(launchPlainMain, 4c): WireMock 요청 수(`WireMockStubs.verifyCount/count…`)도 근거 — 호출 자체가 단언이거나 assert 인자 안에 있으면 된다."""
+    plain(launchPlainMain, 4c): 위에 더해 WireMock 요청 수 근거(`_plain_wiremock_evidence`)도 인정한다."""
     masked = m.body_masked                              # 리터럴 내용이 지워진 본문만 본다 (문자열 속 마커는 근거가 아님)
-    if plain and _BB_WM_COUNT.search(masked) and re.search(r'(?<![\w.])WireMockStubs\s*\.\s*verifyCount\w*\s*\(', masked):
+    if plain and _plain_wiremock_evidence(m):
         return True
-    query = (lambda t: _BB_QUERY.search(t) or _BB_WM_COUNT.search(t)) if plain else _BB_QUERY.search
+    query = _BB_QUERY.search
     qvars = set()
     changed = True
     while changed:                                      # BatchMeta/Db 조회 결과에서 파생된 지역 변수 (exec → step)
@@ -1037,7 +1116,10 @@ def analyze_batch_rules(java_code: str, masked: str, methods: list, batch_map, w
     # 4c(S-I2): 1회 실행형(launchPlainMain 만 사용)은 테스트별 스키마(db_per_test) 또는 /t/<tid>/ 격리(none)라 공유 자원이 없다 — 전역·테이블 락을 요구하지 않는다
     only_plain = bool(_BB_PLAIN.search(masked)) and not re.search(r'BatchLauncher\.launch\s*\(', masked)
     iso_mode = ((batch_map or {}).get("isolation") or {}).get("mode")
-    lock_exempt = only_plain and (iso_mode == "db_per_test" or iso_mode == "none")
+    ei0 = (batch_map or {}).get("external_isolation") or {}
+    http_effects = bool(ei0.get("externals") or ((batch_map or {}).get("effects") or {}).get("url_properties"))
+    # HTTP effects 가 있으면 /t/<tid>/ 격리(url_prefix)까지 갖춰야 면제 — 아니면 외부 mock 이 공유 자원이다
+    lock_exempt = only_plain and iso_mode in ("db_per_test", "none") and (not http_effects or ei0.get("mode") == "url_prefix")
     if _BB_LAUNCH.search(masked) and not lock_exempt:
         # 전역 락: 모든 배치 테스트 클래스는 batch:global 을 선언한다. 기본은 READ(서로 동시 실행),
         # 테이블을 정적으로 모르는 진입점은 READ_WRITE(모든 배치 테스트와 상호 배제). 필요보다 강한 READ_WRITE 는 허용.

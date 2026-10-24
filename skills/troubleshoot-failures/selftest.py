@@ -52,7 +52,7 @@ check("규칙 테이블: 카테고리 중복 없음", len(_cats), len(set(_cats)
 # SKILL.md 표의 카테고리 행(| CATEGORY | ... |)을 파싱해 코드와 대조 — 문서/코드 드리프트 차단
 _skill_md = (_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
 _doc_cats = set(re.findall(r"^\| *([A-Z][A-Z0-9_]+) *\|", _skill_md, re.MULTILINE))
-check("SKILL.md 표 카테고리 == 코드 카테고리(정규식 19 + PARALLEL_NOT_ENABLED)",
+check("SKILL.md 표 카테고리 == 코드 카테고리(정규식 규칙 + PARALLEL_NOT_ENABLED)",
       _doc_cats, set(_cats) | {"PARALLEL_NOT_ENABLED"})
 check("SKILL.md 가 선언한 개수(29개) 와 일치", "29개" in _skill_md and len(_doc_cats) == 29, True)
 check("규칙 테이블: SEQUENCE_LAZY_INIT_RACE 포함", "SEQUENCE_LAZY_INIT_RACE" in _cats, True)
