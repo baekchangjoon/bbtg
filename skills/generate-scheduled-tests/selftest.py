@@ -25,6 +25,7 @@ sys.path.insert(0, str(_SKILL.parent))
 from common_lib.cron_eval import PARITY_CASES, evaluate_case, fire_cases, parity_cases  # noqa: E402
 
 _results, _skips = [], []
+_T11_PROCS = []          # 4c Task 11 백그라운드 NonBootProbe — 중간 실패로 _t11_finish 를 못 지나도 main 이 정리한다
 
 
 def check(name, actual, expected):
@@ -310,7 +311,8 @@ def run_checks():
     g_dis = guard(None, "2026-10-17T02:59:30Z", coexisting=[{"name": "com.x.Off#off", "trigger": "scheduled.hardcoded", "cron": "-"}],
                   extra_props=["-Dtest.scheduled.coexisting-crons=com.x.Off2#off=-"])
     check("REQ-162g: 동거 cron \"-\"(CRON_DISABLED, batch-map·sys prop) → 가드 대상 아님 (guard=OK)", g_dis[1] if len(g_dis) > 1 else g_dis, "guard=OK")
-    bad_items = ["noequals", "=0 0 3 * * *", "com.x.A#a=", "com.x.A#a=0 0 3 * *", "com.x.A#a=0 0 3 * * *@Not/AZone"]
+    # 4c Task 11: 5필드는 unix 로 유효해졌다(spec §6.3) — 필드 수 오류 사례는 4필드로 둔다
+    bad_items = ["noequals", "=0 0 3 * * *", "com.x.A#a=", "com.x.A#a=0 3 * *", "com.x.A#a=0 0 3 * * *@Not/AZone"]
     bad_out = []
     for item in bad_items:
         g_bad = guard(None, "2026-10-17T10:00:00Z", coexisting=[], extra_props=["-Dtest.scheduled.coexisting-crons=com.x.Ok#ok=0 0 3 * * *;" + item])
@@ -380,6 +382,7 @@ def run_checks():
     runs = _WORK / "runs"
     dlog = _WORK / "docker.log"
     base_props = ["-Dtest.run.id=R1", "-Dtest.batch.docker-bin=" + FAKE, "-Dtest.batch.run-dir=" + str(runs)]
+    t11 = _t11_start(base_props)                                                         # 4c Task 11: 실시간 시나리오를 다른 검사와 동시에 (끝은 _t11_finish)
     ok_line = "BBTG_INVOKE target=com.x.Y#m result=OK durationMs=7"
     rr = java([PKG + ".InvokeLauncher", "--launch", "T4", "com.x.Y#m", "30"], env={"FAKE_DOCKER_LOG": str(dlog)},
               props=base_props + ["-Dtest.batch.launch-argv=" + json.dumps(["/bin/sh", "-c", "echo '%s'" % ok_line])])
@@ -749,6 +752,7 @@ def run_checks():
     check("REQ-542c: 가드 선택성 — 창 안 비 uncontrolled 동거(a.X#m)는 uncontrolled(a.Y#n)가 있어도 가드 (메시지에 a.X#m, docker run 0회)",
           ("동거 하드코딩 cron a.X#m" in (out_s + err_s), any(" run -d " in l for l in log_s)), (True, False))
     _nonboot_checks(base_props, runs, _resident)
+    _t11_finish(t11)
 
     # ---------- 최종 리뷰 #11: SchemaDb·TestSchema 는 1차 Db 없이 자립 (프로젝트 고유 Db 재사용과 무관) ----------
     solo = _WORK / "solo-src"
@@ -1434,6 +1438,409 @@ def _nonboot_checks(base_props, runs, resident_fn):
           (rv.get("awaitError", "").startswith("agent target not registered within 2s"), 1500 <= int(rv.get("awaitMs", "0")) < 8000), (True, True))
 
 
+# ---------- 4c Task 11: F9 상주 실행 — placeholder·분 경계 fireAt·시계 이동 판정·v2 직렬화·가드·suppress 미적용 (NonBootProbe) ----------
+# 오래 걸리는 실시간 시나리오(분 경계 발화 대기 ≤ 70s, 시계 창 46s)는 별도 JVM 3개(tid 별)로 다른 Java 검사와 동시에 돌린다(스위트 시간).
+_T11_CU_CLS, _T11_C4J_CLS = "com.example.cu.ReportMain", "com.example.c4j.CronMain"
+_T11_CU_TARGET = {"id": "cronutils:ReportMain#settleLoop:31@4e0d0d57", "class": _T11_CU_CLS, "method": "settleLoop", "line": 31,
+                  "action": "cronutils_fire", "role": "target", "expr": "0 2 * * *"}
+# common_lib selftest 의 agent_plan.plan 결과(_T5_CU_AGENT·_T5_HR_AGENT·_T5_C4J_AGENT)와 같은 입력 — 아래에서 Python serialize 로 골든과 같음을 다시 본다
+_T11_CU_AGENT = {"sites": [{"id": "cronutils:ReportMain#reportLoop:22@dd41b12a", "class": _T11_CU_CLS, "method": "reportLoop", "line": 22,
+                            "action": "cronutils_suppress", "role": "cohabitant", "of": "com.example.cu.ReportMain#report@0", "expr": "*/5 * * * *"},
+                           _T11_CU_TARGET,
+                           {"id": "cronutils:ReportMain#auditLoop:40@e98da815", "class": _T11_CU_CLS, "method": "auditLoop", "line": 40,
+                            "action": "cronutils_suppress", "role": "cohabitant", "of": "com.example.cu.ReportMain#audit@1", "expr": "0 3 * * *"}],
+                 "quartz": [], "clock": None}
+_T11_HR_AGENT = {"sites": [], "quartz": [], "clock": {"scope": ["com.example.hr"], "target": "02:00", "zone": "UTC", "lead_ms": 30000}}
+_T11_C4J_SUP = {"id": "cron4j:CronMain#main:19", "class": _T11_C4J_CLS, "method": "main", "line": 19, "action": "cron4j_suppress",
+                "role": "cohabitant", "of": "com.example.c4j.CronMain#run@1", "expr": "*/10 * * * *"}
+_T11_C4J_AGENT = {"sites": [{"id": "cron4j:CronMain#main:18", "class": _T11_C4J_CLS, "method": "main", "line": 18, "action": "cron4j_fire",
+                             "role": "target", "expr": "0 2 * * *"}, _T11_C4J_SUP], "quartz": [], "clock": None}
+# v2 골든 ①②③ — common_lib selftest _T5_V2_GOLDEN_1~3 리터럴 그대로 (3중 parity: Python serialize · AgentConfig.parse · Java serializeAgent)
+_T11_V2_GOLDEN_1 = (
+    "version=2\n"
+    "site.1.id=cronutils:ReportMain#reportLoop:22@dd41b12a\nsite.1.class=com.example.cu.ReportMain\nsite.1.method=reportLoop\nsite.1.line=22\n"
+    "site.1.action=cronutils_suppress\nsite.1.expr=*/5 * * * *\nsite.1.period_ms=\n"
+    "site.2.id=cronutils:ReportMain#settleLoop:31@4e0d0d57\nsite.2.class=com.example.cu.ReportMain\nsite.2.method=settleLoop\nsite.2.line=31\n"
+    "site.2.action=cronutils_fire\nsite.2.expr=0 2 * * *\nsite.2.period_ms=2000\n"
+    "site.3.id=cronutils:ReportMain#auditLoop:40@e98da815\nsite.3.class=com.example.cu.ReportMain\nsite.3.method=auditLoop\nsite.3.line=40\n"
+    "site.3.action=cronutils_suppress\nsite.3.expr=0 3 * * *\nsite.3.period_ms=\n")
+_T11_V2_GOLDEN_2 = "version=2\nclock.scope=com.example.hr\nclock.target=02:00\nclock.zone=UTC\nclock.lead_ms=30000\n"
+_T11_V2_GOLDEN_3 = (
+    "version=2\n"
+    "site.1.id=cron4j:CronMain#main:18\nsite.1.class=com.example.c4j.CronMain\nsite.1.method=main\nsite.1.line=18\n"
+    "site.1.action=cron4j_fire\nsite.1.expr=0 2 * * *\nsite.1.period_ms=\n"
+    "site.2.id=cron4j:CronMain#main:19\nsite.2.class=com.example.c4j.CronMain\nsite.2.method=main\nsite.2.line=19\n"
+    "site.2.action=cron4j_fire\nsite.2.expr=*/10 * * * *\nsite.2.period_ms=\n")
+_T11_MIXED_AGENT = {"sites": [{"id": "executor:PollService#start:42", "class": "com.example.exec.PollService", "method": "start", "line": 42,
+                               "action": "suppress", "role": "cohabitant", "of": "x"}],
+                    "quartz": [{"sched": "s", "fire": [], "pause": ["g.j"]}],
+                    "clock": {"scope": ["com.example.hr", "com.example.util"], "target": "02:00:30", "zone": "Asia/Seoul", "lead_ms": 6000}}
+_T11_MIXED_GOLDEN = ("version=2\nsite.1.id=executor:PollService#start:42\nsite.1.class=com.example.exec.PollService\nsite.1.method=start\nsite.1.line=42\n"
+                     "site.1.action=suppress\nsite.1.period_ms=\nquartz.1.sched=s\nquartz.1.fire=\nquartz.1.pause=g.j\n"
+                     "clock.scope=com.example.hr,com.example.util\nclock.target=02:00:30\nclock.zone=Asia/Seoul\nclock.lead_ms=6000\n")
+_T11_CLOCK = {"scope": ["com.example.hr"], "target": "02:00", "zone": "UTC", "lead_ms": 30000}
+# 키별 문자 집합 — Java 결과(ok / IllegalArgumentException)를 Python agent_plan.serialize(ok / ValueError)와 같은 입력으로 대조한다
+_T11_CHARSET = [
+    ("expr-ok", "ok", {"sites": [_T11_CU_TARGET], "quartz": []}),
+    ("target-24", "error", {"sites": [], "quartz": [], "clock": dict(_T11_CLOCK, target="24:00")}),
+    ("target-sec", "ok", {"sites": [], "quartz": [], "clock": dict(_T11_CLOCK, target="23:59:59")}),
+    ("zone-utc9", "ok", {"sites": [], "quartz": [], "clock": dict(_T11_CLOCK, zone="UTC+9")}),
+    ("zone-space", "error", {"sites": [], "quartz": [], "clock": dict(_T11_CLOCK, zone="UTC 9")}),
+    ("scope-java", "error", {"sites": [], "quartz": [], "clock": dict(_T11_CLOCK, scope=["java.time"])}),
+    ("scope-cover", "error", {"sites": [], "quartz": [], "clock": dict(_T11_CLOCK, scope=["com"])}),
+    ("scope-c4j", "error", {"sites": [], "quartz": [], "clock": dict(_T11_CLOCK, scope=["com.example.hr", "it.sauronsoftware.cron4j"])}),
+    ("scope-empty", "error", {"sites": [], "quartz": [], "clock": dict(_T11_CLOCK, scope=[])}),
+    ("scope-comma", "error", {"sites": [], "quartz": [], "clock": dict(_T11_CLOCK, scope=["a,b"])}),
+    ("clock-partial", "error", {"sites": [], "quartz": [], "clock": {k: v for k, v in _T11_CLOCK.items() if k != "zone"}}),
+    ("lead-0", "error", {"sites": [], "quartz": [], "clock": dict(_T11_CLOCK, lead_ms=0)}),
+    ("expr-dollar", "error", {"sites": [dict(_T11_CU_TARGET, expr="0 2 * * * $x")], "quartz": []}),
+    ("expr-lead-space", "error", {"sites": [dict(_T11_CU_TARGET, expr=" 0 2 * * *")], "quartz": []}),
+    ("expr-121", "error", {"sites": [dict(_T11_CU_TARGET, expr="1" * 121)], "quartz": []}),
+    ("expr-missing", "error", {"sites": [{k: v for k, v in _T11_CU_TARGET.items() if k != "expr"}], "quartz": []}),
+    ("expr-on-4b", "error", {"sites": [{"id": "executor:P#s:4", "class": "a.P", "method": "s", "line": 4, "action": "fire", "expr": "0 2 * * *"}], "quartz": []}),
+    ("id-space", "error", {"sites": [dict(_T11_CU_TARGET, id="cronutils:Report Main#settleLoop:31@4e0d0d57")], "quartz": []}),
+    ("id-201", "error", {"sites": [dict(_T11_CU_TARGET, id="c" * 201)], "quartz": []}),
+    ("action-bad", "error", {"sites": [dict(_T11_CU_TARGET, action="cronutils_pause")], "quartz": []}),
+    ("clock-empty-dict", "ok", {"sites": [], "quartz": [], "clock": {}}),
+]
+
+
+def _t11_start(base_props):
+    """4c Task 11 시나리오 준비 + NonBootProbe 묶음 3개(tid T7·T8·T9)를 백그라운드로 시작한다. _t11_finish 가 기다려 검사한다."""
+    import copy
+    w = _WORK / "t11"
+    maps = w / "maps"
+    maps.mkdir(parents=True, exist_ok=True)
+    proj = w / "proj"
+    (proj / "src/main/resources").mkdir(parents=True, exist_ok=True)
+    (proj / "src/main/resources/app.properties").write_text("# app config\napp.job.cron=0 3 * * *\nother.key=keep\n", encoding="iso-8859-1")
+    runtime_json = w / "runtime.json"
+    runtime_json.write_text(json.dumps({"runtime": "plain", "container_db": {"url": "jdbc:mysql://db:3306/app", "user": "app_user", "password": "s3cretpw"},
+                                        "services": ["scheduled"], "wiremock_aliases": []}), encoding="utf-8")
+    agent_dir, cfg_dir, ov_dir, logs_dir, runs = w / "bbtg-agent", w / "bbtg-agent-cfg", w / "bbtg-overlay", w / "logs", w / "runs"
+    for d in (agent_dir, logs_dir, runs):
+        d.mkdir(exist_ok=True)
+    props = base_props + ["-Dtest.batch.launch-argv=" + json.dumps([FAKE, "compose", "-f", "x.yml", "run", "--rm"]), "-Dtest.batch.jacoco-opts=" + _JACOCO,
+                          "-Dtest.scheduled.runtime-json=" + str(runtime_json), "-Dtest.scheduled.agent-dir=" + str(agent_dir),
+                          "-Dtest.scheduled.agent-cfg-dir=" + str(cfg_dir), "-Dtest.scheduled.overlay-dir=" + str(ov_dir),
+                          "-Dtest.scheduled.project-dir=" + str(proj), "-Dtest.scheduled.selftest.quit-wait-ms=200", "-Dtest.batch.run-dir=" + str(runs)]
+    base = {"kind": "cron_main", "name": "com.example.hr.HrMain#main@0", "runtime": "plain", "form": "F9", "scheduler": "hand_rolled", "lifecycle": "resident",
+            "trigger": {"kind": "clock.externalized", "overrides": []},
+            "launch": {"runtime_main": {"main": "com.example.Main", "style": "main", "args_format": ""}},
+            "overrides": _NB_OVERRIDES, "injection": {"mode": "none"},
+            "readiness": {"kind": "log_literal", "value": "Scheduler started", "source": "main", "timeout_s": 3, "fire_lead_s": 30},
+            "observe": {"window_s": 60}, "external_isolation": {"mode": "url_prefix"}, "cohabitants": [], "cohabitants_uncontrolled": []}
+
+    def bm(name, **over):
+        d = copy.deepcopy(base)
+        d.update(copy.deepcopy(over))
+        p = maps / (name + ".json")
+        p.write_text(json.dumps(d), encoding="utf-8")
+        return p
+
+    def ready(kind="log_literal", value="Scheduler started", timeout_s=3, fire_lead_s=30):
+        return {"kind": kind, "value": value, "source": "x", "timeout_s": timeout_s, "fire_lead_s": fire_lead_s}
+
+    plans = {"T7": [], "T8": [], "T9": []}
+
+    def sc(tid, sid, scenario, path, extra=(), conf=None, sprops=None):
+        c = {"FAKE_DOCKER_LOG": str(logs_dir / (sid + ".log")), "FAKE_DOCKER_LOGS": "Scheduler started", "FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|APP_MODE|DB_PASSWORD"}
+        c.update(conf or {})
+        text = "".join("%s='%s'\n" % (k, str(v).replace("'", "'\\''")) for k, v in c.items())
+        plans[tid].append({"id": sid, "args": [scenario, str(path)] + list(extra), "props": dict(sprops or {}), "conf": text})
+
+    def wj(name, obj):
+        return write_json("t11-" + name + ".json", obj)
+
+    # ── 시계 이동 (REQ-537a·c, REQ-534c, REQ-552b) ──
+    clock_agent = {"sites": [], "quartz": [], "clock": {"scope": ["com.example.hr"], "target": "02:00", "zone": "UTC", "lead_ms": 30000}}
+    clk = dict(trigger={"kind": "clock.hardcoded", "overrides": []}, injection={"mode": "agent"}, agent=clock_agent,
+               clock={"target": "02:00", "granularity": "minute", "compare": "equals", "zone": "UTC", "scope": ["com.example.hr"], "loop_sleep_ms": 1000,
+                      "source": {"kind": "literal"}})
+    shift = "BBTG_AGENT ready version=2 sites=0 clock=yes\nBBTG_AGENT clock action=shift offset_ms=-12345 target=2026-10-25T02:00:00Z fire_real_ms=${NOW_MS+%d}"
+    first_read = "\nBBTG_AGENT clock first_read class=com.example.hr.HrMain"
+    bm_clk = bm("clk", **clk)
+    bm_clk71 = bm("clk71", observe={"window_s": 71}, **dict(clk, agent=dict(clock_agent, clock=dict(clock_agent["clock"], lead_ms=41000))))
+    bm_clk1 = bm("clk1", readiness=ready(timeout_s=1), **clk)
+    logs_clk = lambda ms, extra="": "Scheduler started\n" + (shift % ms) + extra  # noqa: E731
+    sc("T9", "clk-ready", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000)})
+    sc("T9", "clk-close", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(3000)})
+    sc("T9", "clk-noshift", "start", bm_clk1, conf={"FAKE_DOCKER_LOGS": "Scheduler started\nBBTG_AGENT ready version=2 sites=0 clock=yes"})
+    sc("T9", "clk-noread", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000)}, sprops={"probe.awaitS": "2"})
+    sc("T9", "clk-read", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000, first_read)}, sprops={"probe.awaitS": "2"})
+    sc("T9", "clk-outside", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000, first_read)}, sprops={"probe.awaitS": "10", "probe.effectDelayMs": "1500"})
+    sc("T9", "clk-runfail", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000), "FAKE_RUN_EXIT": "1"})
+    # F-I4: fire_real_ms = 준비 + 41s, 효과 fireAt + 5s, observe.window_s 71 (탐지기 공식 max(30, ceil(41000/1000)+30))
+    sc("T8", "clk-window", "start", bm_clk71, conf={"FAKE_DOCKER_LOGS": logs_clk(41000, first_read)},
+       sprops={"probe.awaitS": "71", "probe.effectDelayMs": "46000", "probe.within": "1"})
+    # ── 분 경계 fireAt 실행 경로 (REQ-534a): ${FIRE_CRON_UNIX} overlay, fire_lead_s 10 → fireAt = ceilToMinute(now+10), 효과 fireAt+1s ──
+    bm_min = bm("min", scheduler="cron4j", trigger={"kind": "cron4j.externalized", "overrides": ["--app.job.cron=${FIRE_CRON_UNIX}"]},
+                cron={"dialect": "cron4j", "expr": "0 3 * * *", "zone": "UTC", "source": {"kind": "classpath_file"}},
+                readiness=ready(fire_lead_s=10), observe={"window_s": 100})
+    sc("T7", "min", "start", bm_min, sprops={"probe.awaitS": "100", "probe.effectAfterFireMs": "1000", "probe.within": "1"})
+    # ── placeholder 치환·fireAt 규칙(정적, REQ-534a·c) ──
+    ph_now, ph = "2026-10-17T09:00:12.500Z", {}
+
+    def phm(name, overrides, **over):
+        ph[name] = bm("ph-" + name, trigger={"kind": "cronutils.externalized", "overrides": overrides}, **over)
+
+    phm("unix", ["--report.cron=${FIRE_CRON_UNIX}"], cron={"dialect": "unix", "zone": "UTC"})
+    phm("unix-kst", ["--report.cron=${FIRE_CRON_UNIX}"], cron={"dialect": "unix", "zone": "Asia/Seoul"})
+    phm("time-min", ["--close.time=${FIRE_TIME}"], clock={"granularity": "minute", "zone": "UTC"})
+    phm("time-sec", ["--close.time=${FIRE_TIME}"], clock={"granularity": "second", "zone": "UTC"})
+    phm("cron", ["--a=${FIRE_CRON}"])
+    phm("mixed", ["--a=${FIRE_CRON_UNIX}", "--b=${FIRE_CRON}"], cron={"dialect": "unix", "zone": "UTC"})
+    phm("mixed-time", ["--a=${FIRE_TIME}", "--b=${FIRE_CRON_QUARTZ}"], clock={"granularity": "minute", "zone": "UTC"})
+    phm("none", [])
+    for name in ph:
+        sc("T9", "ph-" + name, "fire", ph[name], [ph_now, "30"])
+    sc("T9", "ph-boundary", "fire", ph["unix"], ["2026-10-17T09:00:30Z", "30"])
+    # ── agent 신호·v2 직렬화 (REQ-534b, REQ-552b) ──
+    for name, agent in (("cu", _T11_CU_AGENT), ("c4j", _T11_C4J_AGENT), ("hr", _T11_HR_AGENT), ("v1", _T7_AGENT_1)):
+        sc("T9", "sig-" + name, "signal", wj("sig-" + name, agent))
+    for k, (agent, period, fires) in enumerate(((_T11_CU_AGENT, "2000", ()), (_T11_HR_AGENT, "-", ()), (_T11_C4J_AGENT, "-", ("cron4j:CronMain#main:19",)),
+                                               (_T11_MIXED_AGENT, "-", ()))):
+        sc("T9", "v2ser%d" % k, "serialize", wj("v2ser-%d" % k, agent), [period] + list(fires))
+    for k, (agent, period, fires) in enumerate(((_T7_AGENT_1, "-", ()), (_T7_AGENT_2, "2000", ("timer:AuditTimer#init:31",)))):
+        sc("T9", "v1ser%d" % k, "serialize", wj("v1ser-%d" % k, agent), [period] + list(fires))
+    for name, _want, agent in _T11_CHARSET:
+        sc("T9", "cs-" + name, "serialize", wj("cs-" + name, agent), ["-"])
+    # ── 가드 (REQ-542a) ──
+    spring_near = {"name": "a.X#m", "cron": "*/10 * * * * *", "zone": "UTC", "cron_dialect": "spring", "trigger": "scheduled.hardcoded"}
+    guard_maps = {
+        "neut": {"coexisting": [spring_near], "cohabitants": [{"name": "a.X#m", "neutralized_by": "agent"}]},
+        "ctrl": {"coexisting": [spring_near], "cohabitants": [{"name": "a.X#m", "via": "override"}]},
+        "unix": {"coexisting": [{"name": "u.A#m", "cron": "*/5 * * * *", "zone": "UTC", "cron_dialect": "unix", "trigger": "x.hardcoded"}]},
+        "c4j-far": {"coexisting": [{"name": "c.B#m", "cron": "0 3 * * *", "zone": "UTC", "cron_dialect": "cron4j", "trigger": "x.hardcoded"}]},
+        "c4j-near": {"coexisting": [{"name": "c.B#m", "cron": "* * * * *", "zone": "UTC", "cron_dialect": "cron4j", "trigger": "x.hardcoded"}]},
+        "f9-c4j": {"cohabitants": [{"name": "com.example.c4j.CronMain#run@2", "form": "F9", "scheduler": "cron4j", "expr": "*/5 * * * *", "controllable": True}]},
+        "f9-c4j-neut": {"cohabitants": [{"name": "com.example.c4j.CronMain#run@2", "form": "F9", "scheduler": "cron4j", "expr": "*/5 * * * *", "controllable": True,
+                                         "via": "agent", "neutralized_by": "agent"}]},
+        "f9-cu-unix": {"cohabitants": [{"name": "com.example.cu.ReportMain#audit@1", "form": "F9", "scheduler": "cron-utils", "expr": "*/5 * * * *", "controllable": True}]},
+        "f9-cu-far": {"cohabitants": [{"name": "com.example.cu.ReportMain#audit@1", "form": "F9", "scheduler": "cron-utils", "expr": "0 3 * * *", "controllable": True}]},
+        "f9-unc": {"cohabitants": [{"name": "com.example.c4j.CronMain#run@2", "form": "F9", "scheduler": "cron4j", "expr": "* * * * *", "controllable": False}],
+                   "cohabitants_uncontrolled": ["com.example.c4j.CronMain#run@2"]},
+    }
+    for name, m in guard_maps.items():
+        sc("T9", "g-" + name, "guard", wj("guard-" + name, dict({"kind": "cron_main", "trigger": {"kind": "x", "overrides": []}}, **m)),
+           ["2026-10-17T09:00:00Z", "600"])
+    sc("T9", "coexparse", "coexparse", "-", ["a.B#c=*/5 * * * *", "a.B#c=0 0 3 * * *", "a.B#c=0 0 3 * * ? 2099", "a.B#c=* * * *@Asia/Seoul",
+                                             "a.B#c=0 3 * * *@Asia/Seoul"])
+    # ── suppress 미적용 fail fast (S-I6, REQ-542a) ──
+    cu_ready = ready("agent_marker", "BBTG_AGENT applied site=cronutils:ReportMain#settleLoop:31@4e0d0d57 action=cronutils_fire")
+    bm_sup = bm("sup", scheduler="cron-utils", trigger={"kind": "cronutils.hardcoded", "overrides": []}, injection={"mode": "agent"},
+                agent=dict(_T11_CU_AGENT, sites=_T11_CU_AGENT["sites"] + [dict(_T11_C4J_SUP)]), readiness=cu_ready)
+    applied = lambda sid, action: "BBTG_AGENT applied site=%s action=%s" % (sid, action)  # noqa: E731
+    a_target = applied("cronutils:ReportMain#settleLoop:31@4e0d0d57", "cronutils_fire")
+    a_report = applied("cronutils:ReportMain#reportLoop:22@dd41b12a", "cronutils_suppress")
+    a_audit = applied("cronutils:ReportMain#auditLoop:40@e98da815", "cronutils_suppress") + " count=3"
+    a_c4j = applied("cron4j:CronMain#main:19", "cron4j_suppress")
+    sc("T9", "sup-missing", "start", bm_sup, conf={"FAKE_DOCKER_LOGS": "\n".join(["x", a_target, a_report, a_c4j])})
+    sc("T9", "sup-all", "start", bm_sup, conf={"FAKE_DOCKER_LOGS": "\n".join(["x", a_target, a_report, a_audit, a_c4j])})
+    # cron_main 엔트리의 4b suppress 동거(같은 main 의 executor 등록)도 같은 규칙 / 4b 엔트리(executor_task)는 4b 동작 그대로(검사 없음)
+    ex_sup = {"id": "executor:Poll#start:42", "class": "com.example.Poll", "method": "start", "line": 42, "action": "suppress", "role": "cohabitant", "of": "x"}
+    bm_sup4b = bm("sup-4bsite", scheduler="cron4j", trigger={"kind": "cron4j.hardcoded", "overrides": []}, injection={"mode": "agent"},
+                  agent={"sites": [dict(_T11_C4J_AGENT["sites"][0]), ex_sup], "quartz": [], "clock": None},
+                  readiness=ready("agent_marker", applied("cron4j:CronMain#main:18", "cron4j_fire")))
+    sc("T9", "sup-4bsite", "start", bm_sup4b, conf={"FAKE_DOCKER_LOGS": "x\n" + applied("cron4j:CronMain#main:18", "cron4j_fire")})
+    bm_4b = bm("sup-4bentry", kind="executor_task", scheduler=None, trigger={"kind": "executor.hardcoded", "overrides": []}, injection={"mode": "agent"},
+               agent={"sites": [dict(ex_sup, role="target", action="fire"), dict(ex_sup, id="timer:Audit#init:31", line=31)], "quartz": []},
+               readiness=ready("agent_marker", "BBTG_AGENT applied site=executor:Poll#start:42 action=fire"))
+    sc("T9", "sup-4bentry", "start", bm_4b, conf={"FAKE_DOCKER_LOGS": "x\nBBTG_AGENT applied site=executor:Poll#start:42 action=fire"})
+    # ── 런처 토큰: cronutils id(@ 포함) --bbtg.agent.fire, period 는 FIRE_ACTIONS 사이트에 (REQ-536b·c) ──
+    sc("T9", "cu-tok", "start", bm_sup, ["--bbtg.agent.fire=cronutils:ReportMain#auditLoop:40@e98da815", "--bbtg.agent.period-ms=2000"],
+       conf={"FAKE_DOCKER_LOGS": "\n".join(["x", a_target, a_report, a_audit, a_c4j])})
+    # ── T9-c: JAVA_TOOL_OPTIONS -D 경로에서 bbtg.agent.test. 키 거부 (대소문자 무시) ──
+    for k, key in enumerate(("bbtg.agent.test.fail-cron", "BBTG.Agent.Test.clock-trace")):
+        sc("T9", "agtest%d" % k, "start", bm("agtest%d" % k, overrides=_NB_OVERRIDES + [{"key": key, "source": {"kind": "sysprop"}, "via": "jvm_sysprop", "role": "schedule"}]),
+           ["--%s=c4j-pre" % key])
+    procs = {}
+    env = dict(os.environ)
+    env.pop("JAVA_TOOL_OPTIONS", None)
+    env["BBTG_SCHED_SECRET_VALUES"] = '["s3cretpw"]'
+    for tid, items in plans.items():
+        plan = write_json("t11-plan-%s.json" % tid, items)
+        e = dict(env, FAKE_DOCKER_CONF=str(w / ("conf-%s.sh" % tid)))
+        cmd = [JAVA, "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-cp", CP] + props + ["-Dprobe.tid=" + tid, PKG + ".NonBootProbe", "batch", str(plan)]
+        out, err = open(w / ("%s.out" % tid), "w"), open(w / ("%s.err" % tid), "w")
+        procs[tid] = (subprocess.Popen(cmd, stdout=out, stderr=err, env=e), out, err)
+        _T11_PROCS.append(procs[tid][0])
+    return {"w": w, "procs": procs, "logs": logs_dir, "cfg_dir": cfg_dir, "agent_dir": agent_dir, "ov_dir": ov_dir, "t0": time.time()}
+
+
+def _t11_finish(st):
+    import datetime as _dt
+    from common_lib import agent_plan as _ap, readiness as _rd   # noqa: E402
+    w, results, stderrs = st["w"], {}, {}
+    for tid, (p, out, err) in st["procs"].items():
+        try:
+            p.wait(timeout=240)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        out.close()
+        err.close()
+        text = (w / ("%s.out" % tid)).read_text(encoding="utf-8")
+        stderrs[tid] = (w / ("%s.err" % tid)).read_text(encoding="utf-8")
+        if "=== END" not in text:
+            check("NonBootProbe t11 batch %s 완주" % tid, (p.returncode, stderrs[tid][-1500:]), (0, ""))
+        for sid, (rv, _inv) in segments(text).items():
+            log = st["logs"] / (sid + ".log")
+            results[sid] = (rv, log.read_text(encoding="utf-8").splitlines() if log.exists() else [])
+    print("  (t11 NonBootProbe 묶음 %.1fs, 다른 검사와 동시)" % (time.time() - st["t0"]))
+
+    def res(sid):
+        return results.get(sid, ({}, []))
+
+    def runline(lines):
+        return next((l for l in lines if l.startswith("compose") and " run -d " in l), "")
+
+    def ms(iso):
+        try:
+            fmt = "%Y-%m-%dT%H:%M:%S.%fZ" if "." in iso else "%Y-%m-%dT%H:%M:%SZ"
+            return int(_dt.datetime.strptime(iso, fmt).replace(tzinfo=_dt.timezone.utc).timestamp() * 1000)
+        except (TypeError, ValueError):
+            return None
+
+    def num(rv, key):
+        try:
+            return int(rv.get(key))
+        except (TypeError, ValueError):
+            return None
+
+    # ── placeholder·fireAt (REQ-534a·c) ──
+    got = {n: (res("ph-" + n)[0].get("fireAt"), res("ph-" + n)[0].get("args")) for n in
+           ("unix", "unix-kst", "time-min", "time-sec", "cron", "none", "boundary")}
+    check("REQ-534a: ${FIRE_CRON_UNIX} substituted with m h d M * at ceilToMinute(now+lead)",
+          (got["unix"], got["unix-kst"], got["boundary"]),
+          (("2026-10-17T09:01:00Z", "--report.cron=1 9 17 10 *"), ("2026-10-17T09:01:00Z", "--report.cron=1 18 17 10 *"),
+           ("2026-10-17T09:01:00Z", "--report.cron=1 9 17 10 *")))
+    check("REQ-534c: ${FIRE_TIME} HH:mm (minute) / HH:mm:ss (second)", (got["time-min"], got["time-sec"]),
+          (("2026-10-17T09:01:00Z", "--close.time=09:01"), ("2026-10-17T09:00:42.500Z", "--close.time=09:00:42")))
+    check("REQ-534a: ${FIRE_CRON} keeps now+lead (second unit); no placeholder → no fireAt",
+          (got["cron"], got["none"]), (("2026-10-17T09:00:42.500Z", "--a=42 0 9 17 10 *"), ("null", "")))
+    check("REQ-534a: mixed placeholder units → IllegalArgumentException",
+          [res("ph-" + n)[0].get("fireAt") for n in ("mixed", "mixed-time")],
+          ["IllegalArgumentException: mixed fire placeholder units (minute and second) in one entry"] * 2)
+    rv, lines = res("min")
+    fa = ms(rv.get("fireAt"))
+    t0 = num(rv, "t0")
+    ov = rv.get("overlay", "").split("|")
+    want = None
+    if fa is not None:
+        z = _dt.datetime.fromtimestamp(fa / 1000, _dt.timezone.utc)
+        want = "app.job.cron=%d %d %d %d *" % (z.minute, z.hour, z.day, z.month)
+    check("REQ-534a: fireAt() returns the minute boundary; assertFiredWithin range [fireAt-1s, fireAt+30s]",
+          (rv.get("error"), fa is not None and fa % 60000 == 0, fa is not None and t0 is not None and 10000 <= fa - t0 <= 71000,
+           want in ov, rv.get("seen"), rv.get("awaitError"), rv.get("within"),
+           fa is not None and num(rv, "firstEffectAt") is not None and 0 <= num(rv, "firstEffectAt") - fa <= 30000),
+          (None, True, True, True, "2", None, "ok", True))
+    # ── agent 신호 (Review Focus 1) ──
+    sigs = [res("sig-" + n)[0].get("sig") for n in ("cu", "c4j", "hr", "v1")]
+    check("REQ-534b: Java agentSignal uses the site action (cronutils_fire)", sigs,
+          ["BBTG_AGENT applied site=cronutils:ReportMain#settleLoop:31@4e0d0d57 action=cronutils_fire",
+           "BBTG_AGENT applied site=cron4j:CronMain#main:18 action=cron4j_fire", "null",
+           "BBTG_AGENT applied site=executor:PollService#start:42 action=fire"])
+    check("REQ-534b: Java agentSignal == Python readiness.agent_signal (same agents)", sigs,
+          [_rd.agent_signal(a) or "null" for a in (_T11_CU_AGENT, _T11_C4J_AGENT, _T11_HR_AGENT, _T7_AGENT_1)])
+    # ── v2 직렬화 3중 parity (REQ-552b) ──
+    goldens = [_T11_V2_GOLDEN_1, _T11_V2_GOLDEN_2, _T11_V2_GOLDEN_3, _T11_MIXED_GOLDEN]
+    check("REQ-552b: Java serializeAgent v2 equals Python goldens ①②③; v1 4b goldens unchanged",
+          ([res("v2ser%d" % k)[0].get("ser") for k in range(4)], [res("v1ser%d" % k)[0].get("ser") for k in range(2)]),
+          ([g.replace("\n", "|") for g in goldens], [_T7_GOLDEN_1.replace("\n", "|"), _T7_GOLDEN_2.replace("\n", "|")]))
+    check("REQ-552b: v2 goldens = Python agent_plan.serialize (golden literals not stale)",
+          [_ap.serialize(_T11_CU_AGENT, period_ms=2000), _ap.serialize(_T11_HR_AGENT), _ap.serialize(_T11_C4J_AGENT, fire_sites=("cron4j:CronMain#main:19",)),
+           _ap.serialize(_T11_MIXED_AGENT)], goldens)
+
+    def py_kind(agent):
+        try:
+            _ap.serialize(agent)
+            return "ok"
+        except ValueError:
+            return "error"
+    java_kinds = []
+    for name, _w, _a in _T11_CHARSET:
+        s = res("cs-" + name)[0].get("ser") or ""
+        java_kinds.append("error" if s.startswith("IllegalArgumentException") else ("ok" if s.startswith("version=") else s[:60]))
+    check("REQ-552b: per-key charsets identical to Python (Java ok/IllegalArgumentException == Python ok/ValueError)",
+          list(zip([n for n, _w, _a in _T11_CHARSET], java_kinds)), list(zip([n for n, _w, _a in _T11_CHARSET], [py_kind(a) for _n, _w, a in _T11_CHARSET])))
+    check("REQ-552b: per-key charset outcomes (literal)", java_kinds, [want for _n, want, _a in _T11_CHARSET])
+    # ── 시계 이동 (REQ-537a·c, REQ-534c) ──
+    rv, lines = res("clk-ready")
+    fa, t0 = ms(rv.get("fireAt")), num(rv, "t0")
+    rv_c = res("clk-close")[0]
+    mclose = re.match(r"AssertionError: SUT ready too close to fire time \(ready (\S+), fire (\S+)\); raise --fire-lead$", rv_c.get("error", ""))
+    fclose = ms(mclose.group(2)) if mclose else None
+    check("REQ-537a: clock fireAt = fire_real_ms and ready-too-close check applies with default lead",
+          (rv.get("error"), fa is not None and t0 is not None and 29000 <= fa - t0 <= 31500,
+           bool(mclose), fclose is not None and t0 is not None and 2000 <= fclose - t0 <= 4500, "stop -t 10 bbtg-R1-T9" in res("clk-close")[1]),
+          (None, True, True, True, True))
+    rv, lines = res("clk-noshift")
+    check("REQ-537c: no shift line within readiness → 'clock shift not effective: agent shift signal missing'",
+          (rv.get("error"), "stop -t 10 bbtg-R1-T9" in lines, rv.get("cfgAfter"), 900 <= (num(rv, "elapsed_ms") or 0) < 6000),
+          ("AssertionError: clock shift not effective: agent shift signal missing", True, "false", True))
+    rv, lines = res("clk-noread")
+    check("REQ-537c: effect timeout without first_read → 'clock shift not effective: no app-scope time read (scope=com.example.hr)'",
+          (rv.get("awaitError"), "stop -t 10 bbtg-R1-T9" in lines, rv.get("cfgAfter")),
+          ("clock shift not effective: no app-scope time read (scope=com.example.hr)", True, "false"))
+    rv, lines = res("clk-read")
+    check("REQ-537c: effect timeout with first_read → resident effect not observed",
+          (rv.get("awaitError") or "").startswith("resident effect not observed within 2s"), True)
+    rv, lines = res("clk-outside")
+    mo = re.fullmatch(r"clock shift fired outside window \(fireAt=(\S+), observed=(\S+)\)", rv.get("awaitError") or "")
+    check("REQ-537a: effect outside window → 'clock shift fired outside window (fireAt=…, observed=…)'",
+          (bool(mo), mo is not None and ms(mo.group(1)) == ms(rv.get("fireAt")), mo is not None and ms(mo.group(2)) is not None and num(rv, "firstEffectAt") is not None and abs(ms(mo.group(2)) - num(rv, "firstEffectAt")) <= 1,
+           "stop -t 10 bbtg-R1-T9" in lines),
+          (True, True, True, True))
+    rv, lines = res("clk-window")
+    fa, t0, fe = ms(rv.get("fireAt")), num(rv, "t0"), num(rv, "firstEffectAt")
+    check("REQ-534c: clock fake log fire_real_ms = ready + 41s, effect at fireAt+5s → within window (observe.window_s 71)",
+          (rv.get("error"), rv.get("seen"), rv.get("awaitError"), rv.get("within"), fa is not None and t0 is not None and 40000 <= fa - t0 <= 42500,
+           fa is not None and fe is not None and 3500 <= fe - fa <= 8000),
+          (None, "2", None, "ok", True, True))
+    # ── v2 cfg 쓰기·마운트·삭제 (모든 종료 경로, REQ-552b) ──
+    rv, lines = res("clk-ready")
+    cfg_mount = "-v %s:/bbtg-agent-cfg.properties:ro" % (st["cfg_dir"] / "T9.properties")
+    check("REQ-552b: agent cfg v2 written/mounted/deleted like v1 (all exit paths)",
+          (rv.get("cfg"), cfg_mount in runline(lines), ("-v %s:/bbtg-agent:ro" % st["agent_dir"]) in runline(lines), rv.get("cfgAfter"),
+           [res(s)[0].get("cfgAfter") for s in ("clk-close", "clk-noshift", "clk-noread", "clk-outside", "clk-runfail", "sup-missing")],
+           (res("clk-runfail")[0].get("error") or "").startswith("AssertionError: scheduled container start failed")),
+          (_T11_V2_GOLDEN_2.replace("\n", "|"), True, True, "false", ["false"] * 6, True))
+    # ── 가드 (REQ-542a) ──
+    g = {n: (res("g-" + n)[0].get("guard") or "")[:5] for n in ("neut", "ctrl", "unix", "c4j-far", "c4j-near", "f9-c4j", "f9-c4j-neut", "f9-cu-unix", "f9-cu-far", "f9-unc")}
+    check("REQ-542a: guard skips cohabitants neutralized_by agent", (g["neut"], g["ctrl"], g["f9-c4j-neut"], g["f9-unc"]), ("OK", "FAIL ", "OK", "OK"))
+    check("REQ-542a: guard evaluates unix/cron4j cohabitant crons (5 fields)",
+          (g["unix"], g["c4j-far"], g["c4j-near"], g["f9-c4j"], g["f9-cu-unix"], g["f9-cu-far"],
+           "com.example.c4j.CronMain#run@2" in (res("g-f9-c4j")[0].get("guard") or "")),
+          ("FAIL ", "OK", "FAIL ", "FAIL ", "FAIL ", "OK", True))
+    parsed = (res("coexparse")[0].get("parsed") or "").split(" ;; ")
+    check("REQ-542a: coexisting-crons sys prop 5-field item → unix",
+          (parsed[:3], parsed[3:4] and "5, 6 또는 7" in parsed[3], parsed[4:5]),
+          (["a.B#c|*/5 * * * *|UTC|unix", "a.B#c|0 0 3 * * *|UTC|spring", "a.B#c|0 0 3 * * ? 2099|UTC|quartz"], True, ["a.B#c|0 3 * * *|Asia/Seoul|unix"]))
+    # ── suppress 미적용 (S-I6) ──
+    rv, lines = res("sup-missing")
+    check("REQ-542a: cohabitant suppress site without applied line by readiness → 'agent suppress not applied: <site id>'",
+          (rv.get("error"), "stop -t 10 bbtg-R1-T9" in lines, rv.get("readyAt"), 4500 <= (num(rv, "elapsed_ms") or 0) < 12000),
+          ("AssertionError: agent suppress not applied: cronutils:ReportMain#auditLoop:40@e98da815", True, None, True))
+    rv, lines = res("sup-all")
+    check("REQ-542a: all suppress sites applied → passes", (rv.get("error"), rv.get("readyAt") not in (None, "null"), rv.get("cfgAfter")), (None, True, "false"))
+    check("REQ-542a: cron_main entry with a 4b suppress cohabitant → same rule; 4b entry (executor_task) unchanged (no suppress check)",
+          (res("sup-4bsite")[0].get("error"), res("sup-4bentry")[0].get("error")),
+          ("AssertionError: agent suppress not applied: executor:Poll#start:42", None))
+    # ── 런처 토큰 (REQ-536b·c) ──
+    cfg = (res("cu-tok")[0].get("cfg") or "").split("|")
+    check("REQ-536c: --bbtg.agent.fire=<cronutils id with @> → <lib>_suppress becomes <lib>_fire; period_ms on FIRE_ACTIONS sites only",
+          (res("cu-tok")[0].get("error"), [l for l in cfg if l.endswith((".action=cronutils_fire", ".action=cronutils_suppress", ".action=cron4j_suppress"))],
+           [l for l in cfg if ".period_ms=" in l]),
+          (None, ["site.1.action=cronutils_suppress", "site.2.action=cronutils_fire", "site.3.action=cronutils_fire", "site.4.action=cron4j_suppress"],
+           ["site.1.period_ms=", "site.2.period_ms=2000", "site.3.period_ms=2000", "site.4.period_ms="]))
+    # ── T9-c ──
+    check("SEC (4c T9-c): ScheduledLauncher JAVA_TOOL_OPTIONS path rejects bbtg.agent.test. -D keys (case-insensitive), no docker run",
+          [((res("agtest%d" % k)[0].get("error") or "").startswith("IllegalArgumentException: JAVA_TOOL_OPTIONS key not allowed (agent test switch prefix"),
+            bool(runline(res("agtest%d" % k)[1]))) for k in range(2)],
+          [(True, False)] * 2)
+
+
 def main():
     try:
         if _JAVA_SKIP_REASON:
@@ -1441,6 +1848,10 @@ def main():
         else:
             run_checks()
     finally:
+        for proc in _T11_PROCS:                                                          # 자기가 띄운 PID 만 정리
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
         shutil.rmtree(_WORK, ignore_errors=True)
     ok = sum(1 for r in _results if r[1])
     total = len(_results)

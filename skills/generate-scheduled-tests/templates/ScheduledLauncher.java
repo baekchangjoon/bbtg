@@ -21,7 +21,11 @@ import java.util.regex.Pattern;
 final class ScheduledLauncher implements AutoCloseable {
     private static final Pattern STARTED = Pattern.compile("Started \\S+ in ([0-9.]+) seconds");
     private final String tid, name;
-    private final Instant started, fireAt;
+    private final Instant started;
+    /** 발화 예정 시각 — 재정의 placeholder 면 기동 전에, 시계 이동(4c)이면 준비 뒤 agent shift 신호의 fire_real_ms 로 정한다. */
+    private Instant fireAt;
+    // ── 4c: 시계 이동 (spec §7.3·§7.6) — clockScope != null 이면 이 실행은 agent clock 블록을 붙였다 ──
+    private String clockScope;
     private final Duration allowance;
     private final List<String> args;
     private boolean stopped;
@@ -107,15 +111,30 @@ final class ScheduledLauncher implements AutoCloseable {
         return String.format("%d %d %d %d %d ? %d", z.getSecond(), z.getMinute(), z.getHour(), z.getDayOfMonth(), z.getMonthValue(), z.getYear());
     }
 
-    /** batch-map coexisting + sys prop test.scheduled.coexisting-crons("<name>=<cron>[@zone][;…]") 병합 → 가드 입력 {name, cron, zone, dialect}.
-     *  cron "-"(Spring CRON_DISABLED)는 발화하지 않으므로 가드 대상에서 뺀다. */
+    /** batch-map coexisting + F9 동거(cohabitants[].expr) + sys prop test.scheduled.coexisting-crons("<name>=<cron>[@zone][;…]") 병합 → 가드 입력 {name, cron, zone, dialect}.
+     *  cron "-"(Spring CRON_DISABLED)는 발화하지 않으므로 가드 대상에서 뺀다. 4c: agent *_suppress 로 무력화된 동거(cohabitants[].neutralized_by == "agent")도 뺀다
+     *  — 등록은 남지만 발화하지 않는다 (spec §6.3). 방언은 batch-map cron_dialect(spring·quartz·unix·cron4j), F9 동거는 cron4j 이면 cron4j, 아니면 필드 수. */
     static List<String[]> coexistingCrons(Map<String, Object> entry) {
         List<String[]> out = new ArrayList<>();
+        java.util.Set<String> neutralized = new java.util.HashSet<>();
+        for (Object o : MiniJson.list(entry.get("cohabitants"))) {
+            Map<String, Object> c = MiniJson.map(o);
+            if ("agent".equals(c.get("neutralized_by"))) neutralized.add(MiniJson.str(c.get("name")));
+        }
         for (Object o : MiniJson.list(entry.get("coexisting"))) {
             Map<String, Object> c = MiniJson.map(o);
+            if (neutralized.contains(MiniJson.str(c.get("name")))) continue;
             if (c.get("cron") != null && !"-".equals(MiniJson.str(c.get("cron")).trim()) && !String.valueOf(c.get("trigger")).endsWith("externalized"))   // 리터럴 cron = 하드코딩 (quartz.jdbc/ram 의 리터럴 트리거 포함)
                 out.add(new String[]{MiniJson.str(c.get("name")), MiniJson.str(c.get("cron")), c.get("zone") == null ? "UTC" : MiniJson.str(c.get("zone")),
                         c.get("cron_dialect") == null ? "spring" : MiniJson.str(c.get("cron_dialect"))});
+        }
+        for (Object o : MiniJson.list(entry.get("cohabitants"))) {                                 // 4c F9: 무력화되지 않은 cron 라이브러리 동거의 식
+            Map<String, Object> c = MiniJson.map(o);
+            String expr = MiniJson.str(c.get("expr"));
+            if (expr == null || expr.isBlank() || neutralized.contains(MiniJson.str(c.get("name")))) continue;
+            String dialect = c.get("cron_dialect") != null ? MiniJson.str(c.get("cron_dialect"))
+                    : "cron4j".equals(c.get("scheduler")) ? "cron4j" : dialectOfFields(expr.trim().split("\\s+").length);
+            out.add(new String[]{MiniJson.str(c.get("name")), expr.trim(), c.get("zone") == null ? "UTC" : MiniJson.str(c.get("zone")), dialect});
         }
         for (String item : System.getProperty("test.scheduled.coexisting-crons", "").split(";")) {
             if (item.isBlank()) continue;
@@ -125,10 +144,13 @@ final class ScheduledLauncher implements AutoCloseable {
         return out;
     }
 
-    /** sys prop 항목 "<name>=<cron>[@zone]" → {name, cron, zone, dialect(7필드 = quartz)}. cron "-" 는 null(가드 대상 아님).
-     *  형식 오류(이름·cron 없음, 필드 수 ≠ 6·7, zone 해석 불가)는 항목을 밝힌 AssertionError — 조용히 건너뛰면 가드가 공허해진다. */
+    /** 필드 수 → 방언: 5 = unix(분 단위), 7 = quartz, 그 밖 = spring (6필드). */
+    private static String dialectOfFields(int fields) { return fields == 5 ? "unix" : fields == 7 ? "quartz" : "spring"; }
+
+    /** sys prop 항목 "<name>=<cron>[@zone]" → {name, cron, zone, dialect(5필드 = unix, 6 = spring, 7 = quartz)}. cron "-" 는 null(가드 대상 아님).
+     *  형식 오류(이름·cron 없음, 필드 수 ∉ {5, 6, 7}, zone 해석 불가)는 항목을 밝힌 AssertionError — 조용히 건너뛰면 가드가 공허해진다. */
     static String[] parseCoexistingItem(String item) {
-        String format = " — 형식 <FQN#method 또는 group.name>=<cron 6필드 | Quartz 7필드>[@<zone>], 항목 구분 ';'";
+        String format = " — 형식 <FQN#method 또는 group.name>=<cron unix 5필드 | 6필드 | Quartz 7필드>[@<zone>], 항목 구분 ';'";
         int eq = item.indexOf('=');
         if (eq <= 0) throw new AssertionError("test.scheduled.coexisting-crons 항목 형식 오류: '" + item + "' (이름= 없음)" + format);
         String name = item.substring(0, eq).trim(), rest = item.substring(eq + 1).trim();
@@ -138,14 +160,14 @@ final class ScheduledLauncher implements AutoCloseable {
         if (cron.isEmpty()) throw new AssertionError("test.scheduled.coexisting-crons 항목 형식 오류: '" + item + "' (cron 없음)" + format);
         if ("-".equals(cron)) return null;
         int fields = cron.split("\\s+").length;
-        if (fields != 6 && fields != 7)
-            throw new AssertionError("test.scheduled.coexisting-crons 항목 형식 오류: '" + item + "' (cron 필드 " + fields + "개 — 6 또는 7)" + format);
+        if (fields < 5 || fields > 7)
+            throw new AssertionError("test.scheduled.coexisting-crons 항목 형식 오류: '" + item + "' (cron 필드 " + fields + "개 — 5, 6 또는 7)" + format);
         try {
             ZoneId.of(zone);
         } catch (java.time.DateTimeException e) {
             throw new AssertionError("test.scheduled.coexisting-crons 항목 형식 오류: '" + item + "' (zone '" + zone + "' 해석 불가: " + e.getMessage() + ")" + format);
         }
-        return new String[]{name, cron, zone, fields == 7 ? "quartz" : "spring"};
+        return new String[]{name, cron, zone, dialectOfFields(fields)};
     }
 
     /** 런타임 가드: 동거 하드코딩 cron 이 관측 창 안에 발화하면 컨테이너를 띄우지 않는다 (REQ-162). */
@@ -178,7 +200,8 @@ final class ScheduledLauncher implements AutoCloseable {
     /** sysExtra = test.scheduled.extra-args(3a 리스너 자동 기동 차단 — Boot 인자)를 덧붙일지. 비 Boot 는 앱 인자가 없으므로 false. */
     static List<String> buildArgs(Map<String, Object> entry, List<String> extraArgs, Instant fireAt, Duration allowance, boolean sysExtra) {
         Map<String, Object> trig = MiniJson.map(entry.get("trigger"));
-        ZoneId zone = effectiveZone(trig);
+        ZoneId zone = fireZone(entry);
+        String granularity = MiniJson.str(MiniJson.map(entry.get("clock")).get("granularity"));
         List<String> out = new ArrayList<>();
         java.util.Map<String, String> extraByKey = new java.util.HashMap<>();
         for (String e : extraArgs) if (optionKey(e) != null) extraByKey.put(optionKey(e), e);
@@ -198,8 +221,35 @@ final class ScheduledLauncher implements AutoCloseable {
         for (String e : extraArgs) if (!dropExtra.contains(e)) out.add(e);
         String initial = "PT" + allowance.toSeconds() + "S";
         for (int i = 0; i < out.size(); i++)
-            out.set(i, out.get(i).replace("${FIRE_CRON}", oneShotCron(fireAt, zone)).replace("${FIRE_CRON_QUARTZ}", oneShotQuartzCron(fireAt, zone)).replace("${FIRE_INITIAL_DELAY}", initial));
+            out.set(i, out.get(i).replace("${FIRE_CRON}", oneShotCron(fireAt, zone)).replace("${FIRE_CRON_QUARTZ}", oneShotQuartzCron(fireAt, zone)).replace("${FIRE_INITIAL_DELAY}", initial)
+                    .replace("${FIRE_CRON_UNIX}", oneShotUnixCron(fireAt, zone)).replace("${FIRE_TIME}", fireTime(fireAt, zone, granularity)));   // 4c spec §6.3
         return out;
+    }
+
+    /** placeholder 치환 존: trigger.zone·zone_property 가 있으면 4a 규칙(effectiveZone), 없으면 4c cron_main 의 cron.zone·clock.zone(앱이 비교하는 존), 그 밖 UTC. */
+    static ZoneId fireZone(Map<String, Object> entry) {
+        Map<String, Object> trig = MiniJson.map(entry.get("trigger"));
+        if (trig.get("zone") != null || trig.get("zone_property") != null || !"cron_main".equals(entry.get("kind"))) return effectiveZone(trig);
+        Object z = MiniJson.map(entry.get("cron")).get("zone");
+        if (z == null) z = MiniJson.map(entry.get("clock")).get("zone");
+        return z == null ? ZoneOffset.UTC : ZoneId.of(MiniJson.str(z));
+    }
+
+    /** 1회 발화 시각 규칙 (spec §6.3): args(trigger.overrides + 호출자 인자)에 ${FIRE_CRON}·${FIRE_CRON_QUARTZ}·${FIRE_CRON_UNIX}·${FIRE_TIME} 중 하나라도 있으면 정한다.
+     *  분 단위(${FIRE_CRON_UNIX}, clock.granularity == minute 인 ${FIRE_TIME}) → ceilToMinute(now + lead), 초 단위 → now + lead, 없으면 null.
+     *  한 엔트리에 두 단위가 섞이면 IllegalArgumentException (fail closed — 어느 쪽 시각에 맞춰도 다른 쪽은 놓친다). */
+    static Instant fireAtFor(Map<String, Object> entry, List<String> args, Instant now, long leadS) {
+        boolean minuteTime = "minute".equals(MiniJson.str(MiniJson.map(entry.get("clock")).get("granularity")));
+        boolean minute = false, second = false;
+        for (String a : args) {
+            if (a == null) continue;
+            if (a.contains("${FIRE_CRON_UNIX}")) minute = true;
+            if (a.contains("${FIRE_TIME}")) { if (minuteTime) minute = true; else second = true; }
+            if (a.contains("${FIRE_CRON}") || a.contains("${FIRE_CRON_QUARTZ}")) second = true;
+        }
+        if (minute && second) throw new IllegalArgumentException("mixed fire placeholder units (minute and second) in one entry");
+        if (minute) return ceilToMinute(now.plusSeconds(leadS));
+        return second ? now.plusSeconds(leadS) : null;
     }
 
     /** "--key=value" → "--key=" (옵션 키). 그 밖의 형식은 null. */
@@ -384,6 +434,18 @@ final class ScheduledLauncher implements AutoCloseable {
     }
     private static final Pattern AGENT_KEY = Pattern.compile("[A-Za-z0-9._]+");
     private static final Pattern AGENT_VALUE = Pattern.compile("[A-Za-z0-9._$#:,-]*");
+    // ── 4c agent 설정 v2 키별 문자 집합 (spec §5.3, Ruling PF-2) — Python agent_plan ID_RE·EXPR_RE·CLOCK_*·AgentConfig 와 같다 ──
+    private static final Pattern AGENT_ID = Pattern.compile("[A-Za-z0-9._$#:,@-]{1,200}");
+    private static final Pattern AGENT_EXPR = Pattern.compile("[0-9A-Za-z*/,?#\\- ]{1,120}");
+    private static final Pattern CLOCK_TARGET = Pattern.compile("([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?");
+    private static final Pattern CLOCK_ZONE = Pattern.compile("[A-Za-z0-9_+\\-]+(/[A-Za-z0-9_+\\-]+)*");
+    static final List<String> AGENT_ACTIONS = List.of("fire", "suppress", "cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress");
+    static final List<String> FIRE_ACTIONS = List.of("fire", "cron4j_fire", "cronutils_fire");
+    static final List<String> CRON_ACTIONS = List.of("cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress");
+    /** clock.scope 금지 접두 (Python agent_plan.SCOPE_FORBIDDEN). */
+    static final List<String> SCOPE_FORBIDDEN = List.of("java.", "javax.", "jdk.", "sun.", "io.bbtg.", "com.cronutils.", "it.sauronsoftware.");
+    static final String CLOCK_SHIFT_SIGNAL = "BBTG_AGENT clock action=shift", CLOCK_FIRST_READ_SIGNAL = "BBTG_AGENT clock first_read";
+    private static final Pattern FIRE_REAL_MS = Pattern.compile("\\bfire_real_ms=(\\d+)\\b");
     private static final Pattern ENV_KEY = Pattern.compile("[A-Z_][A-Z0-9_]*");
     /** 호스트 docker CLI 의 환경에 들어가는 env override 키 금지 목록 (보안: DOCKER_HOST·PATH·LD_* 등으로 호스트 docker 를 탈취하지 못하게). Python config_sources.ENV_KEY_DENY_* 와 동일해야 한다(selftest 가 대조). */
     static final String[] ENV_KEY_DENY_PREFIXES = {"DOCKER_", "COMPOSE_", "LD_", "DYLD_", "BUILDKIT_", "PYTHON", "NODE_", "JAVA_", "JDK_", "_JAVA_", "BBTG_",
@@ -437,7 +499,7 @@ final class ScheduledLauncher implements AutoCloseable {
                 if (!v.matches("[1-9][0-9]{0,9}")) throw new IllegalArgumentException("--bbtg.agent.period-ms 는 양의 정수(ms): " + x);
                 period = Long.parseLong(v);
             } else {
-                if (v.isEmpty() || !AGENT_VALUE.matcher(v).matches()) throw new IllegalArgumentException("--bbtg.agent.fire siteId 허용 문자 밖 [A-Za-z0-9._$#:,-]: " + x);
+                if (!AGENT_ID.matcher(v).matches()) throw new IllegalArgumentException("--bbtg.agent.fire siteId 허용 문자 밖 [A-Za-z0-9._$#:,@-]{1,200}: " + x);
                 if (!ids.contains(v)) throw new IllegalArgumentException("--bbtg.agent.fire siteId 가 batch-map agent.sites 에 없음: " + v + " (있는 것: " + ids + ")");
                 fire.add(v);
             }
@@ -445,27 +507,44 @@ final class ScheduledLauncher implements AutoCloseable {
         return new AgentTokens(period, fire, rest);
     }
 
-    /** batch-map agent → agent 설정 properties (spec §4.3). Python agent_plan.serialize 와 같은 바이트:
-     *  version → site.<n>.{id,class,method,line,action,period_ms} → quartz.<n>.{sched,fire,pause}, 줄 끝 '\n'.
-     *  fireSites 의 사이트는 action=fire 로 바꿔 쓰고, periodMs 는 (바꾼 뒤) action=fire 인 사이트에만 값을 둔다. 검사 실패는 IllegalArgumentException. */
+    /** fireSites 로 바꿀 때의 같은 라이브러리 fire 액션 (Python agent_plan._FIRE_OF): suppress → fire, <lib>_suppress → <lib>_fire. */
+    static String fireActionOf(String action) {
+        if ("suppress".equals(action)) return "fire";
+        return action != null && action.endsWith("_suppress") && CRON_ACTIONS.contains(action) ? action.replace("_suppress", "_fire") : action;
+    }
+
+    /** batch-map agent → agent 설정 properties (4b spec §4.3·4c spec §5.3). Python agent_plan.serialize 와 같은 바이트, 줄 끝 '\n':
+     *  v1(R-1, v2 키가 없을 때 4b 와 바이트 단위로 같다): version → site.<n>.{id,class,method,line,action,period_ms} → quartz.<n>.{sched,fire,pause}.
+     *  v2(cron 액션·site.N.expr·clock 이 하나라도 있으면): version=2 → site.<n>.{id,class,method,line,action,expr(cron 액션만),period_ms} → quartz → clock.{scope,target,zone,lead_ms}.
+     *  fireSites 의 사이트는 같은 라이브러리의 fire 액션으로 바꿔 쓰고, periodMs 는 (바꾼 뒤) FIRE_ACTIONS 사이트에만 값을 둔다. 검사 실패는 IllegalArgumentException. */
     static String serializeAgent(Map<String, Object> agent, Long periodMs, java.util.Set<String> fireSites) {
         if (periodMs != null && periodMs <= 0) throw new IllegalArgumentException("period_ms must be a positive integer (got " + periodMs + ")");
         List<Object> sites = MiniJson.list(agent == null ? null : agent.get("sites"));
+        Map<String, Object> clock = MiniJson.map(agent == null ? null : agent.get("clock"));      // 빈 객체 = 없음 (Python `if clock:`)
         java.util.Set<String> known = new java.util.HashSet<>();
-        for (Object o : sites) known.add(MiniJson.str(MiniJson.map(o).get("id")));
+        boolean v2 = !clock.isEmpty();
+        for (Object o : sites) {
+            Map<String, Object> s = MiniJson.map(o);
+            known.add(MiniJson.str(s.get("id")));
+            if (CRON_ACTIONS.contains(MiniJson.str(s.get("action"))) || s.containsKey("expr")) v2 = true;
+        }
         for (String sid : fireSites) if (!known.contains(sid)) throw new IllegalArgumentException("fire_sites not in agent sites: " + sid);
-        StringBuilder out = new StringBuilder(agentLine("version", "1"));
+        StringBuilder out = new StringBuilder(agentLine("version", v2 ? "2" : "1"));
         int n = 0;
         for (Object o : sites) {
             n++;
             Map<String, Object> site = MiniJson.map(o);
             String id = MiniJson.str(site.get("id"));
-            String action = fireSites.contains(id) ? "fire" : MiniJson.str(site.get("action"));
-            if (!"fire".equals(action) && !"suppress".equals(action)) throw new IllegalArgumentException("site." + n + ".action must be fire|suppress (got " + action + ")");
+            String action = fireSites.contains(id) ? fireActionOf(MiniJson.str(site.get("action"))) : MiniJson.str(site.get("action"));
+            if (!AGENT_ACTIONS.contains(action)) throw new IllegalArgumentException("site." + n + ".action must be one of " + String.join("|", AGENT_ACTIONS) + " (got " + action + ")");
             Object line = site.get("line");
             if (!(line instanceof Long) || (Long) line <= 0) throw new IllegalArgumentException("site." + n + ".line must be a positive integer (got " + line + ")");
-            String[][] fields = {{"id", id}, {"class", MiniJson.str(site.get("class"))}, {"method", MiniJson.str(site.get("method"))}, {"line", String.valueOf(line)},
-                    {"action", action}, {"period_ms", periodMs != null && "fire".equals(action) ? String.valueOf(periodMs) : ""}};
+            boolean cron = CRON_ACTIONS.contains(action);
+            if (!cron && site.containsKey("expr")) throw new IllegalArgumentException("site." + n + ".expr is only for cron actions (action " + action + ")");
+            List<String[]> fields = new ArrayList<>(List.of(new String[]{"id", id}, new String[]{"class", MiniJson.str(site.get("class"))},
+                    new String[]{"method", MiniJson.str(site.get("method"))}, new String[]{"line", String.valueOf(line)}, new String[]{"action", action}));
+            if (cron) fields.add(new String[]{"expr", site.get("expr") instanceof String ? (String) site.get("expr") : null});
+            fields.add(new String[]{"period_ms", periodMs != null && FIRE_ACTIONS.contains(action) ? String.valueOf(periodMs) : ""});
             for (String[] f : fields) {
                 if (!"period_ms".equals(f[0]) && (f[1] == null || f[1].isEmpty())) throw new IllegalArgumentException("site." + n + "." + f[0] + " is required");
                 out.append(agentLine("site." + n + "." + f[0], f[1]));
@@ -481,12 +560,45 @@ final class ScheduledLauncher implements AutoCloseable {
             out.append(agentLine("quartz." + n + ".fire", jobKeys("quartz." + n + ".fire", group.get("fire"))));
             out.append(agentLine("quartz." + n + ".pause", jobKeys("quartz." + n + ".pause", group.get("pause"))));
         }
+        if (!clock.isEmpty()) out.append(clockLines(clock));
         return out.toString();
     }
 
+    /** clock.{scope,target,zone,lead_ms} 4줄 (Python agent_plan._clock_lines) — 넷 다 있어야 하고, scope 는 금지 접두 밖의 비지 않은 패키지 접두 목록(쉼표로 잇는다). */
+    private static String clockLines(Map<String, Object> clock) {
+        List<String> missing = new ArrayList<>();
+        for (String f : List.of("scope", "target", "zone", "lead_ms")) if (clock.get(f) == null) missing.add(f);
+        if (!missing.isEmpty()) throw new IllegalArgumentException("clock block needs all of scope, target, zone, lead_ms (missing " + String.join(", ", missing) + ")");
+        List<String> bad = new ArrayList<>(), scope = new ArrayList<>();
+        if (!(clock.get("scope") instanceof List) || MiniJson.list(clock.get("scope")).isEmpty()) bad.add(String.valueOf(clock.get("scope")));
+        else for (Object o : MiniJson.list(clock.get("scope"))) {
+            String s = o instanceof String ? (String) o : null;
+            if (s == null || s.isEmpty() || s.contains(",") || !AGENT_VALUE.matcher(s).matches() || scopeForbidden(s)) bad.add(String.valueOf(o));
+            else scope.add(s);
+        }
+        if (!bad.isEmpty())
+            throw new IllegalArgumentException("clock.scope entries must be non-empty package prefixes outside " + String.join(" ", SCOPE_FORBIDDEN) + ": " + String.join(", ", bad));
+        Object lead = clock.get("lead_ms");
+        if (!(lead instanceof Long) || (Long) lead <= 0) throw new IllegalArgumentException("clock.lead_ms must be a positive integer (got " + lead + ")");
+        return agentLine("clock.scope", String.join(",", scope)) + agentLine("clock.target", MiniJson.str(clock.get("target")))
+                + agentLine("clock.zone", MiniJson.str(clock.get("zone"))) + agentLine("clock.lead_ms", String.valueOf(lead));
+    }
+
+    /** 금지 접두로 시작하거나 금지 접두를 덮는 더 넓은 접두(`com`·`it`·`java`)면 true (Python agent_plan._scope_forbidden·AgentConfig.scopeForbidden). */
+    static boolean scopeForbidden(String prefix) {
+        for (String f : SCOPE_FORBIDDEN) if (prefix.startsWith(f) || f.startsWith(prefix)) return true;
+        return false;
+    }
+
+    /** 키별 값 규칙 (spec §5.3): site.N.id = ID, site.N.expr = EXPR + 앞뒤 공백 없음, clock.target·clock.zone 전용, 나머지 VALUE (4b 문구 그대로). */
     private static String agentLine(String key, String value) {
         if (!AGENT_KEY.matcher(key).matches()) throw new IllegalArgumentException("agent config key outside [A-Za-z0-9._]+: " + key);
-        if (!AGENT_VALUE.matcher(value).matches()) throw new IllegalArgumentException("agent config value outside [A-Za-z0-9._$#:,-]*: " + key + "=" + value);
+        boolean site = key.startsWith("site.");
+        Pattern p = site && key.endsWith(".id") ? AGENT_ID : site && key.endsWith(".expr") ? AGENT_EXPR
+                : "clock.target".equals(key) ? CLOCK_TARGET : "clock.zone".equals(key) ? CLOCK_ZONE : AGENT_VALUE;
+        if (p == AGENT_VALUE && !AGENT_VALUE.matcher(value).matches()) throw new IllegalArgumentException("agent config value outside [A-Za-z0-9._$#:,-]*: " + key + "=" + value);
+        if (!p.matcher(value).matches() || (p == AGENT_EXPR && !value.equals(value.strip())))
+            throw new IllegalArgumentException("agent config value outside " + p.pattern() + (p == AGENT_EXPR ? " without leading/trailing whitespace" : "") + ": " + key + "=" + value);
         return key + "=" + value + "\n";
     }
 
@@ -502,11 +614,13 @@ final class ScheduledLauncher implements AutoCloseable {
         return String.join(",", out);
     }
 
-    /** 대상 발화 신호의 부분 문자열 (Python readiness.agent_signal 과 같은 규칙) — 대상 fire 사이트 우선, 없으면 Quartz fire. 발화 대상이 없으면 null. */
+    /** 대상 발화 신호의 부분 문자열 (Python readiness.agent_signal 과 같은 규칙) — 대상 fire 사이트 우선, 없으면 Quartz fire. 발화 대상이 없으면 null.
+     *  4c: 대상 액션(fire·cron4j_fire·cronutils_fire)을 그대로 쓴다 — agent 는 실제 액션 이름으로 applied 줄을 낸다 (Review Focus 1). */
     static String agentSignal(Map<String, Object> agent) {
         for (Object o : MiniJson.list(agent == null ? null : agent.get("sites"))) {
             Map<String, Object> s = MiniJson.map(o);
-            if ("target".equals(s.get("role")) && "fire".equals(s.get("action"))) return "BBTG_AGENT applied site=" + MiniJson.str(s.get("id")) + " action=fire";
+            String action = MiniJson.str(s.get("action"));
+            if ("target".equals(s.get("role")) && FIRE_ACTIONS.contains(action)) return "BBTG_AGENT applied site=" + MiniJson.str(s.get("id")) + " action=" + action;
         }
         for (Object o : MiniJson.list(agent == null ? null : agent.get("quartz"))) {
             Map<String, Object> g = MiniJson.map(o);
@@ -622,10 +736,11 @@ final class ScheduledLauncher implements AutoCloseable {
         Instant now = now();
         long window = residentWindow(entry);
         guardCoexisting(entry, now, timeoutS + window + 30);                                    // 실패 시 docker 호출 0회
-        List<String> unsub = new ArrayList<>();                                                   // 재정의 크론이 있으면 fireAt = now + fire_lead_s (spec §7.2 2)
+        List<String> unsub = new ArrayList<>();                                                   // 재정의 placeholder 가 있으면 fireAt (4b spec §7.2 2, 4c spec §6.3 분 경계)
         for (Object o : MiniJson.list(trig.get("overrides"))) unsub.add(MiniJson.str(o));
         unsub.addAll(tokens.rest());
-        Instant fireAt = unsub.stream().anyMatch(a -> a != null && (a.contains("${FIRE_CRON}") || a.contains("${FIRE_CRON_QUARTZ}"))) ? now.plusSeconds(fireLead) : null;
+        Instant fireAt = fireAtFor(entry, unsub, now, fireLead);
+        Map<String, Object> clock = MiniJson.map(agent == null ? null : agent.get("clock"));      // 4c 시계 이동: fireAt 은 준비 뒤 agent shift 신호로 정한다 (spec §7.3)
         List<String> args = buildArgs(entry, tokens.rest(), fireAt == null ? now : fireAt, Duration.ZERO, false);
         // ── 값 결정: 인자(--k=v) + 역할(DB·base URL) ──
         Map<String, String> values = new java.util.LinkedHashMap<>();
@@ -703,13 +818,16 @@ final class ScheduledLauncher implements AutoCloseable {
         l.observeWindow = window;
         l.baseline = base;
         l.periodOverride = periodOverrideArgs(entry, extraArgs);
+        if (!clock.isEmpty()) l.clockScope = String.join(",", MiniJson.list(clock.get("scope")).stream().map(MiniJson::str).toList());
         try {
             l.awaitReady(kind, readiness.get("value"), timeoutS, agent == null ? null : agentSignal(agent));
             l.failOnAgentError();                                                                // 준비 뒤: 무력화(suppress·pause) 실패도 fail closed (final review #1)
-            if (fireAt != null && l.readyAt.plusSeconds(READY_MARGIN_S).isAfter(fireAt)) {         // 놓친 1회 발화는 복구가 없다 (spec §7.2 5)
+            if (l.clockScope != null) l.fireAt = l.awaitClockShift(timeoutS);                     // 4c: fireAt = fire_real_ms (premain + clock.lead_ms, spec §7.3)
+            if (l.fireAt != null && l.readyAt.plusSeconds(READY_MARGIN_S).isAfter(l.fireAt)) {     // 놓친 1회 발화는 복구가 없다 (spec §7.2 5) — 시계 이동 fireAt 에도 (R-4)
                 l.stop();
-                throw new AssertionError("SUT ready too close to fire time (ready " + l.readyAt + ", fire " + fireAt + "); raise --fire-lead");
+                throw new AssertionError("SUT ready too close to fire time (ready " + l.readyAt + ", fire " + l.fireAt + "); raise --fire-lead");
             }
+            if (agent != null) l.awaitSuppressApplied(entry, agent, tokens.fireSites());          // 4c S-I6: 동거 무력화 적용 확인
             l.entryMap = entry;
             l.nudgeGuardS = timeoutS + window;                                                   // 원래 발화 경쟁 가드 창 = readiness.timeout_s + observe.window_s
             if ("quartz.jdbc".equals(MiniJson.str(trig.get("kind")))) l.nudgeQuartz();
@@ -784,13 +902,21 @@ final class ScheduledLauncher implements AutoCloseable {
                 throw new AssertionError("SUT exited before effect (exit " + code + "): " + BatchLauncher.redact(tail));
             }
             seen = countEffect(effectDb, target, tid);
-            if (seen > baseline && firstEffectAt == null) firstEffectAt = Instant.now();            // 주입 실효 확인용 첫 효과 관측 시각 (spec §8.5)
+            if (seen > baseline && firstEffectAt == null) {
+                firstEffectAt = Instant.now();                                                  // 주입 실효 확인용 첫 효과 관측 시각 (spec §8.5)
+                if (clockScope != null && fireAt != null && (firstEffectAt.isBefore(fireAt.minusSeconds(1)) || firstEffectAt.isAfter(fireAt.plusSeconds(30)))) {
+                    stop();                                                                     // 4c spec §7.3: 시계 이동 창 [fireAt − 1s, fireAt + 30s] 밖
+                    throw new AssertionError("clock shift fired outside window (fireAt=" + fireAt + ", observed=" + firstEffectAt + ")");
+                }
+            }
             if (seen >= baseline + minEffects) return seen;
             checkBootAgentApplied();
             Thread.sleep(500);
         }
-        stop();
         long observed = seen - baseline;
+        boolean noAppRead = clockScope != null && observed == 0 && !logsContain(CLOCK_FIRST_READ_SIGNAL);   // 정지(rm) 전에 로그를 본다 (spec §7.6)
+        stop();
+        if (noAppRead) throw new AssertionError("clock shift not effective: no app-scope time read (scope=" + clockScope + ")");
         if (observed >= 1 && observed < minEffects && minEffects >= 2 && !periodOverride.isEmpty())        // 원장 2026-10-23: 주기 재정의를 줬는데 일부만 — 재정의가 무시된 것 (느린 앱 오분류를 막으려 이 조건에서만)
             throw new AssertionError("override not effective: only " + observed + " of " + minEffects + " effects within " + window.toSeconds() + "s (allowance "
                     + allowance.toSeconds() + "s) — period override not applied? (" + String.join(" ", periodOverride) + ")");
@@ -879,6 +1005,57 @@ final class ScheduledLauncher implements AutoCloseable {
                 String tail = logTail(50);
                 stop();
                 throw new AssertionError("agent target not registered within " + timeoutS + "s (expected '" + agentSig + "'): " + redact(tail));
+            }
+            Thread.sleep(500);
+        }
+    }
+
+    /** 4c 시계 이동 (spec §7.3): readiness 시한(started + timeoutS) 안에 `BBTG_AGENT clock action=shift … fire_real_ms=<n>` 줄을 읽어 그 시각을 돌려준다.
+     *  없으면(또는 fire_real_ms 를 못 읽으면) 정지 후 AssertionError("clock shift not effective: agent shift signal missing"). */
+    Instant awaitClockShift(long timeoutS) throws Exception {
+        Instant deadline = started.plusSeconds(timeoutS);
+        while (true) {
+            failIfExited();
+            String line = logsFirstLine(l -> l.contains(CLOCK_SHIFT_SIGNAL) && FIRE_REAL_MS.matcher(l).find());
+            if (line != null) {
+                Matcher m = FIRE_REAL_MS.matcher(line);
+                if (m.find()) return Instant.ofEpochMilli(Long.parseLong(m.group(1)));
+            }
+            if (!Instant.now().isBefore(deadline)) {
+                stop();
+                throw new AssertionError("clock shift not effective: agent shift signal missing");
+            }
+            Thread.sleep(500);
+        }
+    }
+
+    /** 4c S-I6: 동거 무력화 사이트(role cohabitant 의 cron4j_suppress·cronutils_suppress, cron_main 엔트리는 4b suppress 도)가 준비 + READY_MARGIN_S 까지
+     *  `BBTG_AGENT applied site=<id> action=` 줄을 내야 한다. 아니면 정지 후 AssertionError("agent suppress not applied: <site id>") — 무력화되지 않은 동거가 원래 주기로
+     *  돌아 대상 관측을 오염시키지 않게. --bbtg.agent.fire 로 fire 가 된 사이트는 대상이 아니다. 4b 엔트리의 suppress 는 4b 동작 그대로(검사 없음). */
+    void awaitSuppressApplied(Map<String, Object> entry, Map<String, Object> agent, java.util.Set<String> fireSites) throws Exception {
+        boolean cronMain = "cron_main".equals(entry.get("kind"));
+        List<String> pending = new ArrayList<>();
+        for (Object o : MiniJson.list(agent.get("sites"))) {
+            Map<String, Object> s = MiniJson.map(o);
+            String id = MiniJson.str(s.get("id")), action = MiniJson.str(s.get("action"));
+            if (!"cohabitant".equals(s.get("role")) || fireSites.contains(id)) continue;
+            if ("cron4j_suppress".equals(action) || "cronutils_suppress".equals(action) || (cronMain && "suppress".equals(action))) pending.add(id);
+        }
+        if (pending.isEmpty()) return;
+        Instant deadline = readyAt.plusSeconds(READY_MARGIN_S);
+        while (true) {
+            java.util.Set<String> seen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+            List<String> snapshot = List.copyOf(pending);                                         // 읽기 스레드가 볼 고정 목록
+            logsFirstLine(line -> {                                                               // 한 번 훑으며 모든 대기 사이트의 applied 줄을 모은다 (false = 끝까지 읽기)
+                for (String id : snapshot) if (line.contains("BBTG_AGENT applied site=" + id + " action=")) seen.add(id);
+                return false;
+            });
+            pending.removeIf(seen::contains);
+            if (pending.isEmpty()) return;
+            failIfExited();
+            if (!Instant.now().isBefore(deadline)) {
+                stop();
+                throw new AssertionError("agent suppress not applied: " + pending.get(0));
             }
             Thread.sleep(500);
         }

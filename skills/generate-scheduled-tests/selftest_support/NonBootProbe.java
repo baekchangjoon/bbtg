@@ -11,7 +11,8 @@ import java.util.Map;
 
 /** 4b 비 Boot·Boot F7 경로의 ScheduledLauncher·QuartzMeta 를 가짜 docker + H2 로 검증하는 자식 JVM 진입점 (ResidentProbe 와 같은 방식).
  *  NonBootProbe <scenario> <batch-map.json|agent.json|-> [extraArgs…] — 결과 "R <key>=<value>" (줄바꿈은 '|'로).
- *  시나리오: start · effect · dbready · nudge · leak · bootagent · qm0 · qm2 · qmsched · serialize. */
+ *  시나리오: start · effect · dbready · nudge · leak · bootagent · qm0 · qm2 · qmsched · serialize · fire · signal · guard · coexparse (4c Task 11).
+ *  sys prop probe.tid(기본 T1) — 다른 그룹과 동시에 도는 묶음이 run record·agent cfg·overlay 를 겹치지 않게. */
 public class NonBootProbe {
     static void r(String key, Object value) { System.out.println("R " + key + "=" + String.valueOf(value).replace("\r", "").replace("\n", "|")); System.out.flush(); }
 
@@ -40,6 +41,17 @@ public class NonBootProbe {
 
     static String fileOrNone(Path p) throws Exception { return p != null && Files.isRegularFile(p) ? Files.readString(p) : "none"; }
 
+    static String tid() { return System.getProperty("probe.tid", "T1"); }
+
+    /** conf 안의 ${NOW_MS+<n>} → 지금(epoch ms) + n — 가짜 agent 로그의 fire_real_ms 를 시나리오 시작 시각 기준으로 만든다 (4c Task 11). */
+    static String nowTokens(String conf) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\$\\{NOW_MS\\+(\\d+)\\}").matcher(conf);
+        StringBuilder sb = new StringBuilder();
+        long now = System.currentTimeMillis();
+        while (m.find()) m.appendReplacement(sb, String.valueOf(now + Long.parseLong(m.group(1))));
+        return m.appendTail(sb).toString();
+    }
+
     public static void main(String[] a) throws Exception {
         if ("batch".equals(a[0])) { batch(Path.of(a[1])); return; }
         scenario(a);
@@ -59,8 +71,8 @@ public class NonBootProbe {
                 System.setProperty(e.getKey(), MiniJson.str(e.getValue()));
                 prev.add(e.getKey());
             }
-            if (confPath != null) Files.writeString(Path.of(confPath), MiniJson.str(item.getOrDefault("conf", "")));
-            Path rec = Path.of(System.getProperty("test.batch.run-dir", "."), "T1.json");
+            if (confPath != null) Files.writeString(Path.of(confPath), nowTokens(MiniJson.str(item.getOrDefault("conf", ""))));
+            Path rec = Path.of(System.getProperty("test.batch.run-dir", "."), tid() + ".json");
             Files.deleteIfExists(rec);
             System.out.println("=== " + MiniJson.str(item.get("id")));
             List<String> args = new java.util.ArrayList<>();
@@ -80,6 +92,10 @@ public class NonBootProbe {
         if ("serialize".equals(sc)) { serialize(a); return; }
         if ("overlay".equals(sc)) { overlay(a); return; }
         if (sc.startsWith("qm")) { quartzMeta(sc); return; }
+        if ("fire".equals(sc)) { fire(a); return; }
+        if ("signal".equals(sc)) { signal(a); return; }
+        if ("guard".equals(sc)) { guard(a); return; }
+        if ("coexparse".equals(sc)) { coexparse(a); return; }
         Path bm = Path.of(a[1]);
         System.setProperty("test.scheduled.batch-map-dir", bm.getParent().toString());
         String stem = bm.getFileName().toString().replaceFirst("\\.json$", "");
@@ -94,13 +110,15 @@ public class NonBootProbe {
         ScheduledLauncher.Effect target = ScheduledLauncher.Effect.dbWrite("heartbeat", null);
         String cfgDir = System.getProperty("test.scheduled.agent-cfg-dir", "");
         String ovBase = System.getProperty("test.scheduled.overlay-dir", "");
-        Path cfg = cfgDir.isEmpty() ? null : Path.of(cfgDir, "T1.properties");
-        Path ov = ovBase.isEmpty() ? null : Path.of(ovBase, "T1", "app.properties");
+        Path cfg = cfgDir.isEmpty() ? null : Path.of(cfgDir, tid() + ".properties");
+        Path ov = ovBase.isEmpty() ? null : Path.of(ovBase, tid(), "app.properties");
         Instant t0 = Instant.now();
         r("t0", t0.toEpochMilli());
         ScheduledLauncher sut = null;
         try {
-            sut = ScheduledLauncher.startResident("T1", stem, db, "jdbc:mysql://db:3306/t_T1", target, extra);
+            if (System.getProperty("probe.effectDelayMs") != null)                       // 4c: 기동 전 예약 — startResident 가 오래 기다려도 시각이 기동 기준
+                later(Long.getLong("probe.effectDelayMs"), db, "INSERT INTO heartbeat VALUES (3)");
+            sut = ScheduledLauncher.startResident(tid(), stem, db, "jdbc:mysql://db:3306/t_" + tid(), target, extra);
             r("startedAt", sut.startedAt() == null ? "null" : sut.startedAt().toEpochMilli());
             r("readyAt", sut.readyAt() == null ? "null" : sut.readyAt().toEpochMilli());
             r("fireAt", sut.fireAt() == null ? "null" : sut.fireAt().toString());
@@ -140,6 +158,24 @@ public class NonBootProbe {
                     }
                 }
             }
+            if ("start".equals(sc) && System.getProperty("probe.awaitS") != null) {
+                if (System.getProperty("probe.effectAfterFireMs") != null && sut.fireAt() != null)
+                    later(Math.max(0, sut.fireAt().toEpochMilli() + Long.getLong("probe.effectAfterFireMs") - System.currentTimeMillis()), db, "INSERT INTO heartbeat VALUES (4)");
+                try {
+                    r("seen", sut.awaitEffect(target, 1, Duration.ofSeconds(Long.getLong("probe.awaitS"))));
+                } catch (AssertionError e) {
+                    r("awaitError", e.getMessage().split("\n")[0]);
+                }
+                r("firstEffectAt", sut.firstEffectAt() == null ? "null" : sut.firstEffectAt().toEpochMilli());
+                if (System.getProperty("probe.within") != null && sut.fireAt() != null) {
+                    try {
+                        sut.assertFiredWithin(sut.fireAt().toEpochMilli() - 1000, sut.fireAt().toEpochMilli() + 30_000);
+                        r("within", "ok");
+                    } catch (AssertionError e) {
+                        r("within", e.getMessage());
+                    }
+                }
+            }
             if ("leak".equals(sc) && cfg != null) cfg.getParent().toFile().setWritable(false);
             sut.close();
             if ("leak".equals(sc) && cfg != null) cfg.getParent().toFile().setWritable(true);
@@ -171,6 +207,65 @@ public class NonBootProbe {
         } catch (RuntimeException e) {
             r("ser", first(e));
         }
+        r("end", "ok");
+    }
+
+    /** fire <batch-map.json> <now ISO> <leadS> — 4c: ScheduledLauncher.fireAtFor(정적, 리플렉션) + buildArgs 치환 결과 (fireAt·args).
+     *  리플렉션: 구현 전(red)에도 이 probe 가 컴파일되어 기존 검사가 그대로 돈다. */
+    static void fire(String[] a) throws Exception {
+        Map<String, Object> entry = MiniJson.parse(Files.readString(Path.of(a[1])));
+        Instant now = Instant.parse(a[2]);
+        long lead = Long.parseLong(a[3]);
+        List<String> all = new java.util.ArrayList<>();
+        for (Object o : MiniJson.list(MiniJson.map(entry.get("trigger")).get("overrides"))) all.add(MiniJson.str(o));
+        try {
+            java.lang.reflect.Method m = ScheduledLauncher.class.getDeclaredMethod("fireAtFor", Map.class, List.class, Instant.class, long.class);
+            m.setAccessible(true);
+            Instant fireAt;
+            try {
+                fireAt = (Instant) m.invoke(null, entry, all, now, lead);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                throw e.getCause() instanceof Exception ? (Exception) e.getCause() : new RuntimeException(e.getCause());
+            }
+            r("fireAt", fireAt == null ? "null" : fireAt.toString());
+            r("args", String.join(" ; ", ScheduledLauncher.buildArgs(entry, List.of(), fireAt == null ? now : fireAt, Duration.ZERO, false)));
+        } catch (NoSuchMethodException e) {
+            r("fireAt", "NoSuchMethod fireAtFor");
+        } catch (Exception e) {
+            r("fireAt", first(e));
+        }
+        r("end", "ok");
+    }
+
+    /** signal <agent.json> — ScheduledLauncher.agentSignal (Python readiness.agent_signal 대조). */
+    static void signal(String[] a) throws Exception {
+        r("sig", ScheduledLauncher.agentSignal(MiniJson.parse(Files.readString(Path.of(a[1])))));
+        r("end", "ok");
+    }
+
+    /** guard <batch-map.json> <now ISO> <windowS> — ScheduledLauncher.guardCoexisting 결과 (OK | FAIL <메시지 첫 줄>). */
+    static void guard(String[] a) throws Exception {
+        try {
+            ScheduledLauncher.guardCoexisting(MiniJson.parse(Files.readString(Path.of(a[1]))), Instant.parse(a[2]), Long.parseLong(a[3]));
+            r("guard", "OK");
+        } catch (AssertionError e) {
+            r("guard", "FAIL " + e.getMessage().split("\n")[0]);
+        }
+        r("end", "ok");
+    }
+
+    /** coexparse - <item…> — ScheduledLauncher.parseCoexistingItem 결과 (name|cron|zone|dialect 또는 ERR <메시지>). */
+    static void coexparse(String[] a) throws Exception {
+        List<String> out = new java.util.ArrayList<>();
+        for (String item : Arrays.asList(a).subList(2, a.length)) {
+            try {
+                String[] p = ScheduledLauncher.parseCoexistingItem(item);
+                out.add(p == null ? "null" : String.join("|", p));
+            } catch (AssertionError e) {
+                out.add("ERR " + e.getMessage());
+            }
+        }
+        r("parsed", String.join(" ;; ", out));
         r("end", "ok");
     }
 
