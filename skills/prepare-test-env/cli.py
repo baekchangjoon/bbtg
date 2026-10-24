@@ -34,7 +34,7 @@ from common_lib.build_meta import (
     detect_maven_project_version as _detect_maven_project_version,
     detect_gradle_project_version as _detect_gradle_project_version,
 )
-from common_lib import config_sources, forms, quartz_props  # noqa: E402
+from common_lib import agent_plan, config_sources, forms, quartz_props  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
 from common_lib.runtime_adapters.base import RUNTIME_JSON, ClasspathError, scan_project  # noqa: E402
 from common_lib.coverage_tools import jar_content_digest  # noqa: E402
@@ -1199,6 +1199,17 @@ class TestEnvDetector:
                 "clustered": any(c["clustered"] for c in jdbc),
                 "datasource": next((c["datasource"] for c in jdbc if c["datasource"]), None)}
 
+    def _classpath_jars(self, cp) -> list:
+        """해석한 classpath 의 jar 파일들 — runnable/shaded 의 `jar` 와 copy_dependencies 의 `lib_dir/*.jar` (없으면 빈 목록)."""
+        jars = []
+        if cp.jar:
+            jars.append(self.root / cp.jar)
+        if cp.lib_dir:
+            lib = self.root / cp.lib_dir
+            if lib.is_dir():
+                jars += sorted(lib.glob("*.jar"))
+        return [j for j in jars if j.is_file()]
+
     def detect_runtime(self, db: dict):
         """비 Boot 앱의 runtime 섹션 (spec §7.1·§7.3, 4b §6.2). 게이트 밖(Boot·미정·형태 신호 없음)이면 None (REQ-526c).
         resolve_classpath=False 는 빌드 전 정적 예측, True 는 실제 jar 판정 + copy-dependencies (실패 시 ClasspathError)."""
@@ -1229,6 +1240,9 @@ class TestEnvDetector:
             kw["runner"] = self.cp_runner
         cp = adapter.classpath_strategy(project, find_app_jar(self.root), **kw)
         section.update(cp.to_json())
+        cron_libs = agent_plan.cron_lib_versions(self._classpath_jars(cp))   # 4c spec §5.4 — 게이트는 탐지 결과가 아니라 jar 존재 (F-I7)
+        if cron_libs:
+            section["cron_libs"] = cron_libs
         section.update({"container_db": {"url": container_url(url),
                                          "user": db.get("username") or roles.get("db_user") or qds.get("user") or DEFAULT_DB_USER,
                                          "password": db.get("password") or roles.get("db_password") or qds.get("password") or DEFAULT_DB_PASSWORD},

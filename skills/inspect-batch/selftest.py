@@ -3996,7 +3996,9 @@ detect_cron_main = _load("detect_cron_main")
 from common_lib.runtime_adapters.base import scan_project as _scan_project  # noqa: E402
 from common_lib import readiness as _readiness_t6  # noqa: E402
 _JCM = _REPO / "tests" / "java-cron-main"
-_F9_POM = "<project><artifactId>f9</artifactId><dependencies><dependency><groupId>com.mysql</groupId><artifactId>mysql-connector-j</artifactId></dependency></dependencies></project>"
+_F9_POM = ("<project><artifactId>f9</artifactId><dependencies><dependency><groupId>com.mysql</groupId><artifactId>mysql-connector-j</artifactId></dependency>"
+           "<dependency><groupId>com.cronutils</groupId><artifactId>cron-utils</artifactId><version>9.2.1</version></dependency>"   # 4c Task 8: 선언 버전이 지원 목록 안
+           "<dependency><groupId>it.sauronsoftware.cron4j</groupId><artifactId>cron4j</artifactId><version>2.2.5</version></dependency></dependencies></project>")
 _F9_DB = """package com.example.f9;
 
 import java.sql.Connection;
@@ -4672,6 +4674,51 @@ check("REQ-502c: raising spring_rows → warning on stderr + in warnings, --list
       ("Traceback" in _boom.stderr, "spring CronExpression detection failed (RuntimeError: boom)" in _boom.stderr,
        "spring CronExpression detection failed (RuntimeError: boom)" in _boom.stdout),
       (False, True, True))
+
+
+# ─── Task 8: 크론 라이브러리 버전 판정 소비 (spec §5.4, REQ-516f) ───
+from common_lib.runtime_adapters.base import RUNTIME_JSON as _RTJ8  # noqa: E402
+
+
+def _cu_ver_fx(version=None):
+    fx = _copy_fx(_JCM / "cron-utils")
+    if version is not None:
+        pom = fx / "pom.xml"
+        pom.write_text(pom.read_text(encoding="utf-8").replace("<version>9.2.1</version>", "<version>%s</version>" % version), encoding="utf-8")
+    return fx
+
+
+_V8 = "trigger_unavailable: cron library version %s not supported"
+_cu8 = _cu_ver_fx("9.1.0")
+_hard8, _ext8 = _f9a(_cu8, "com.example.cu.ReportMain#settle@2"), _f9a(_cu8, "com.example.cu.ReportMain#report@0")
+check("REQ-516f: hardcoded cron-utils 9.1.0 → trigger_unavailable: cron library version 9.1.0 not supported; externalized unaffected",
+      (_V8 % "9.1.0" in _hard8["generation_reasons"], _hard8["generation"], _V8 % "9.1.0" in _ext8["generation_reasons"], _ext8["generation"]),
+      (True, "unsupported", False, "supported"))
+check("REQ-516f: supported pom version 9.2.1 / 9.2.0 → no version reason",
+      [_V8 % v in _f9a(_cu_ver_fx(v), "com.example.cu.ReportMain#settle@2")["generation_reasons"] for v in ("9.2.1", "9.2.0")], [False, False])
+_rt8 = _cu_ver_fx()                                   # pom 9.2.1 이지만 runtime.json 이 잰 값(9.1.0)이 이긴다
+(_rt8 / _RTJ8).parent.mkdir(parents=True, exist_ok=True)
+(_rt8 / _RTJ8).write_text(_json.dumps({"runtime": "plain", "cron_libs": {"cron-utils": "9.1.0"}}), encoding="utf-8")
+check("REQ-516f: runtime.json cron_libs wins over pom (measured 9.1.0 beats declared 9.2.1)",
+      _V8 % "9.1.0" in _f9a(_rt8, "com.example.cu.ReportMain#settle@2")["generation_reasons"], True)
+(_rt8 / _RTJ8).write_text(_json.dumps({"runtime": "plain", "cron_libs": {"cron-utils": "unknown"}}), encoding="utf-8")
+check("REQ-516f: runtime.json cron_libs unknown → version unknown not supported (hardcoded only)",
+      (_V8 % "unknown" in _f9a(_rt8, "com.example.cu.ReportMain#settle@2")["generation_reasons"],
+       _V8 % "unknown" in _f9a(_rt8, "com.example.cu.ReportMain#report@0")["generation_reasons"]), (True, False))
+(_rt8 / _RTJ8).write_text(_json.dumps({"runtime": "plain", "cron_libs": {"cron4j": "2.2.5"}}), encoding="utf-8")
+check("REQ-516f: runtime.json without this library's key falls back to the pom declaration (9.2.1 → supported)",
+      _V8 % "9.2.1" in _f9a(_rt8, "com.example.cu.ReportMain#settle@2")["generation_reasons"], False)
+_nov8 = _cu_ver_fx()
+_nov8_pom = _nov8 / "pom.xml"
+_nov8_pom.write_text(_re.sub(r"<dependency><groupId>com\.cronutils</groupId>.*?</dependency>", "", _nov8_pom.read_text(encoding="utf-8")), encoding="utf-8")
+check("REQ-516f: no runtime.json and no pom declaration → version unknown not supported",
+      _V8 % "unknown" in _f9a(_nov8, "com.example.cu.ReportMain#settle@2")["generation_reasons"], True)
+_c4j8 = _copy_fx(_JCM / "cron4j")
+_c4j8_pom = _c4j8 / "pom.xml"
+_c4j8_pom.write_text(_c4j8_pom.read_text(encoding="utf-8").replace("<version>2.2.5</version>", "<version>2.2.4</version>"), encoding="utf-8")
+_c4j8_rows = [e for e in detect_cron_main.list_rows(_c4j8, _c4j8 / "src" / "main" / "java", PARSER, "plain", _c4j8_pom.read_text(encoding="utf-8")) if e.get("trigger_kind") == "cron4j.hardcoded"]
+check("REQ-516f: hardcoded cron4j 2.2.4 → trigger_unavailable: cron library version 2.2.4 not supported",
+      [(_V8 % "2.2.4") in r["generation_reasons"] for r in _c4j8_rows] or None, [True] * len(_c4j8_rows) if _c4j8_rows else "no hardcoded cron4j row")
 
 
 ok = sum(1 for r in _results if r[1])

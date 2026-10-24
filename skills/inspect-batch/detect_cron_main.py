@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import math
 import re
 import sys
@@ -27,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib import agent_plan, config_sources, cron_eval, entry_point, forms, readiness  # noqa: E402
 from common_lib.coverage_tools import detect_build_system  # noqa: E402
 from common_lib.runtime_adapters import registry  # noqa: E402
-from common_lib.runtime_adapters.base import AmbiguousMain, MainInfo, scan_project  # noqa: E402
+from common_lib.runtime_adapters.base import RUNTIME_JSON, AmbiguousMain, MainInfo, scan_project  # noqa: E402
 
 LAST_WARNINGS: list = []
 WINDOW_S, MIN_EFFECTS = 30, 1                       # 4b 비 Boot 와 같은 관측 창
@@ -1097,6 +1098,18 @@ def _clock_reasons(ctx: _Ctx, s: dict, f: dict) -> list:
 
 # ─── 진입점 조립 ───
 
+def _cron_lib_version(ctx: _Ctx, sched: str) -> str:
+    """라이브러리 버전 — prepare-test-env 가 잰 runtime.json `cron_libs` 가 있으면 그 값, 없으면 pom.xml 선언 버전, 둘 다 없으면 unknown."""
+    try:
+        data = json.loads((ctx.root / RUNTIME_JSON).read_text(encoding="utf-8")) if (ctx.root / RUNTIME_JSON).is_file() else {}
+    except (OSError, ValueError):
+        data = {}
+    measured = data.get("cron_libs") if isinstance(data, dict) else None
+    if isinstance(measured, dict) and isinstance(measured.get(sched), str):
+        return measured[sched]
+    return agent_plan.declared_cron_lib_versions(agent_plan._build_text(ctx.root)).get(sched, "unknown")
+
+
 def _build(ctx: _Ctx, s: dict, isolation=None) -> dict:
     k, f = s["cls"], _facts(ctx, s)
     reasons, warnings = [], []
@@ -1259,6 +1272,10 @@ def _build(ctx: _Ctx, s: dict, isolation=None) -> dict:
                 reasons.append("coexisting_conflict: clock shift would move cohabitant %s" % c["name"])
     if sched in ("cron-utils", "cron4j") and tkind.endswith(".hardcoded") and f["expr"] is None and not f["problems"]:
         reasons.append(_DYNAMIC)
+    if sched in ("cron-utils", "cron4j") and tkind.endswith(".hardcoded"):         # 4c spec §5.4: agent 가 쓰는 하드코딩 대상은 측정한 라이브러리 버전만
+        version = _cron_lib_version(ctx, sched)
+        if version not in agent_plan.CRON_LIB_VERSIONS[sched]:
+            reasons.append("trigger_unavailable: cron library version %s not supported" % version)
     dialect = None
     for o in db_ovs:
         if o.get("role") == "db_url":

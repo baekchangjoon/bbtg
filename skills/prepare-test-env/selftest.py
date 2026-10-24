@@ -1003,6 +1003,34 @@ check("REQ-526a: gate negative — plain app without form signals → no runtime
       ("plain", None, False, False, False))
 
 
+# ─── Task 8: runtime.json cron_libs (4c spec §5.4, F-I7 — 게이트는 classpath 의 cron jar 존재) ───
+import shutil as _sh8  # noqa: E402
+import zipfile as _zf8  # noqa: E402
+
+
+def _cron_fx8(jars):
+    dst = Path(tempfile.mkdtemp(prefix="pte-cron-")) / "spring-batch-plain"
+    _sh8.copytree(_REPO / "tests" / "spring-batch-plain", dst, ignore=_sh8.ignore_patterns("target", ".bbtg", "docker"))
+    lib = dst / "target" / "bbtg-lib"
+    lib.mkdir(parents=True)
+    for name, entries in jars.items():
+        with _zf8.ZipFile(lib / name, "w") as z:
+            for entry, body in entries.items():
+                z.writestr(entry, body)
+    det = pte.TestEnvDetector(dst, resolve_classpath=True)
+    det.cp_runner = lambda cmd, cwd, timeout=900: (0, "")
+    return det.detect_runtime({"type": "mysql"})
+
+
+_sec8 = _cron_fx8({"cron-utils-9.2.1.jar": {"com/cronutils/Foo.class": b"x"}, "cron4j-2.2.5.jar": {"it/sauronsoftware/cron4j/S.class": b"x"}, "guava-31.jar": {"a/B.class": b"x"}})
+check("REQ-516f: runtime.json cron_libs only when cron jars are on the classpath (file-name resolution, both libraries)", _sec8.get("cron_libs"), {"cron4j": "2.2.5", "cron-utils": "9.2.1"})
+_sec8b = _cron_fx8({"cron-utils-shaded.jar": {"META-INF/maven/com.cronutils/cron-utils/pom.properties": "version=9.2.0\n"}})
+check("REQ-516f: cron_libs resolves pom.properties inside a jar whose name has no version", _sec8b.get("cron_libs"), {"cron-utils": "9.2.0"})
+check("REQ-516f: no cron jar on the classpath → no cron_libs key", "cron_libs" in _cron_fx8({"guava-31.jar": {"a/B.class": b"x"}}), False)
+check("REQ-526c: spring-batch-plain/java-executor runtime.json unchanged (no cron_libs key without cron jars)",
+      ["cron_libs" in (pte.TestEnvDetector(_REPO / "tests" / name).detect_runtime({"type": "mysql"}) or {}) for name in ("spring-batch-plain", "java-executor")], [False, False])
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

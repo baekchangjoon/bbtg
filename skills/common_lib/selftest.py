@@ -3083,6 +3083,49 @@ check("REQ-580b: lint targets include runtime_adapters/patterns.py",
       (True, True))
 
 
+# ─── Task 8: 크론 라이브러리 버전 판정 (4c spec §5.4, REQ-516f) ───
+import zipfile as _zf8  # noqa: E402
+from common_lib import agent_plan as _ap8  # noqa: E402
+
+_d8 = Path(tempfile.mkdtemp(prefix="cronlib-"))
+
+
+def _zip8(name, entries):
+    path = _d8 / name
+    with _zf8.ZipFile(path, "w") as z:
+        for entry, body in entries.items():
+            z.writestr(entry, body)
+    return path
+
+
+_shaded8 = _zip8("app-all.jar", {"com/app/Main.class": b"x", "META-INF/maven/com.cronutils/cron-utils/pom.properties": "#c\nversion=9.2.0\ngroupId=com.cronutils\n",
+                                 "com/cronutils/model/Cron.class": b"x"})
+_named8 = _zip8("cron4j-2.2.5.jar", {"it/sauronsoftware/cron4j/Scheduler.class": b"x"})
+_bare8 = _zip8("shadow.jar", {"com/cronutils/model/Cron.class": b"x"})
+_other8 = _zip8("guava-31.jar", {"com/google/Foo.class": b"x"})
+check("REQ-516f: cron_lib_versions from pom.properties inside shaded jar", _ap8.cron_lib_versions([_shaded8, _other8]), {"cron-utils": "9.2.0"})
+check("REQ-516f: cron_lib_versions from jar file name", _ap8.cron_lib_versions([_named8, _other8]), {"cron4j": "2.2.5"})
+check("REQ-516f: cron_lib_versions unknown when the library is present without a readable version", _ap8.cron_lib_versions([_bare8]), {"cron-utils": "unknown"})
+check("REQ-516f: cron_lib_versions has no key for libraries the app does not use", _ap8.cron_lib_versions([_other8]), {})
+_both8 = _zip8("cron-utils-9.2.1.jar", {"META-INF/maven/com.cronutils/cron-utils/pom.properties": "version=9.2.2\n"})
+check("REQ-516f: cron_lib_versions pom.properties wins over the file name", _ap8.cron_lib_versions([_both8]), {"cron-utils": "9.2.2"})
+check("REQ-516f: cron_lib_versions both libraries and a corrupt jar tolerated",
+      _ap8.cron_lib_versions([_named8, _shaded8, _d8 / "missing.jar"]), {"cron4j": "2.2.5", "cron-utils": "9.2.0"})
+_pom8 = ("<project><properties><cu.ver>9.2.1</cu.ver><nested>${cu.ver}</nested></properties><dependencies>"
+         "<dependency><groupId>com.cronutils</groupId><artifactId>cron-utils</artifactId><version>${cu.ver}</version></dependency>"
+         "<dependency><groupId>it.sauronsoftware.cron4j</groupId><artifactId>cron4j</artifactId><version>2.2.5</version></dependency>"
+         "<dependency><groupId>x</groupId><artifactId>cron-utils</artifactId><version>0.0.1</version></dependency></dependencies></project>")
+check("REQ-516f: declared_cron_lib_versions resolves ${prop} and literal versions", _ap8.declared_cron_lib_versions(_pom8), {"cron-utils": "9.2.1", "cron4j": "2.2.5"})
+check("REQ-516f: declared_cron_lib_versions unresolvable ${prop} or missing version → unknown",
+      _ap8.declared_cron_lib_versions("<dependency><groupId>com.cronutils</groupId><artifactId>cron-utils</artifactId><version>${nope}</version></dependency>"
+                                      "<dependency><groupId>it.sauronsoftware.cron4j</groupId><artifactId>cron4j</artifactId></dependency>"),
+      {"cron-utils": "unknown", "cron4j": "unknown"})
+check("REQ-516f: declared_cron_lib_versions ignores commented-out dependencies and no declaration → {}",
+      (_ap8.declared_cron_lib_versions("<!-- <dependency><groupId>com.cronutils</groupId><artifactId>cron-utils</artifactId><version>9.2.1</version></dependency> -->"),
+       _ap8.declared_cron_lib_versions("")), ({}, {}))
+check("REQ-516f: CRON_LIB_COORDS keys equal CRON_LIB_VERSIONS keys", sorted(_ap8.CRON_LIB_COORDS), sorted(_ap8.CRON_LIB_VERSIONS))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

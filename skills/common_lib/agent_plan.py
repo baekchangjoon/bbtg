@@ -23,6 +23,7 @@ import re
 from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Optional
+import zipfile
 
 KEY_RE = re.compile(r"[A-Za-z0-9._]+")                 # AgentConfig.KEY 와 같다 (selftest 가 Java 원문과 대조)
 VALUE_RE = re.compile(r"[A-Za-z0-9._$#:,-]*")          # AgentConfig.VALUE
@@ -42,8 +43,9 @@ _FIRE_OF = {"fire": "fire", "suppress": "fire", "cron4j_fire": "cron4j_fire", "c
             "cronutils_fire": "cronutils_fire", "cronutils_suppress": "cronutils_fire"}
 # clock.scope 금지 접두 — JDK·agent 자신·cron 라이브러리 클래스는 변환하지 않는다 (4c spec §5.3)
 SCOPE_FORBIDDEN = ("java.", "javax.", "jdk.", "sun.", "io.bbtg.", "com.cronutils.", "it.sauronsoftware.")
-# 지원 버전(실측한 버전만, spec §5.4·R-2 — Task 0 에서 9.2.0 확보 성공). cron_lib_versions(jars) 는 Task 8 소유.
+# 지원 버전(실측한 버전만, spec §5.4·R-2 — Task 0 에서 9.2.0 확보 성공). 판정 함수는 아래 cron_lib_versions·declared_cron_lib_versions.
 CRON_LIB_VERSIONS = {"cron4j": ("2.2.5",), "cron-utils": ("9.2.0", "9.2.1")}
+CRON_LIB_COORDS = {"cron4j": ("it.sauronsoftware.cron4j", "cron4j"), "cron-utils": ("com.cronutils", "cron-utils")}
 CRONUTILS_FIRE_LEAD_MS = 2000                          # R-3: cronutils_fire 첫 ttn/nextExecution 반환 지연 (Java 상수 대조는 Task 9)
 CLOCK_BASE_LEAD_MS = 30000                             # R-4: readiness.DEFAULT_FIRE_LEAD_S × 1000 (selftest 가 같음을 단언)
 _LIB_PREFIX = {"cron-utils": "cronutils", "cron4j": "cron4j"}       # scheduler → 사이트 id·액션 접두
@@ -528,3 +530,78 @@ def serialize(agent: dict, period_ms: Optional[int] = None, fire_sites: tuple = 
     if clock:
         out += _clock_lines(clock)
     return "".join(out)
+
+
+# ─── 크론 라이브러리 버전 판정 (spec §5.4) ───
+_CLASS_PREFIX = {"cron4j": "it/sauronsoftware/cron4j/", "cron-utils": "com/cronutils/"}
+
+
+def _jar_file_version(lib: str, file_name: str) -> Optional[str]:
+    m = re.match(r"^%s-(\d[\w.\-]*?)\.jar$" % re.escape(CRON_LIB_COORDS[lib][1]), file_name)
+    return m.group(1) if m else None
+
+
+def cron_lib_versions(jars: list) -> dict:
+    """classpath jar 목록 → {"cron4j": "2.2.5", "cron-utils": "9.2.1"}. 결정 순서(spec §5.4):
+    ① jar 안 `META-INF/maven/<group>/<artifact>/pom.properties` 의 version(shaded 실행 jar 포함) ② jar 파일명 `<artifact>-<ver>.jar` ③ `"unknown"`.
+    jar 안에 라이브러리 클래스나 pom.properties·파일명 흔적이 있는데 버전을 못 읽으면 unknown. 앱이 쓰지 않는 라이브러리는 키를 두지 않는다."""
+    from_props, from_name, present = {}, {}, set()
+    for jar in jars or []:
+        path = Path(jar)
+        for lib in CRON_LIB_COORDS:
+            ver = _jar_file_version(lib, path.name)
+            if ver:
+                from_name.setdefault(lib, ver)
+            if path.name.startswith(CRON_LIB_COORDS[lib][1] + "-"):
+                present.add(lib)
+        try:
+            with zipfile.ZipFile(path) as z:
+                names = z.namelist()
+                for lib, (group, artifact) in CRON_LIB_COORDS.items():
+                    entry = "META-INF/maven/%s/%s/pom.properties" % (group, artifact)
+                    if entry in names and lib not in from_props:
+                        text = z.read(entry).decode("utf-8", errors="replace")
+                        m = re.search(r"^\s*version\s*[=:]\s*(\S+)\s*$", text, re.M)
+                        if m:
+                            from_props[lib] = m.group(1)
+                    if entry in names or any(n.startswith(_CLASS_PREFIX[lib]) for n in names):
+                        present.add(lib)
+                for name in names:                                  # 중첩 jar(예: BOOT-INF/lib/…) 는 파일명만 본다
+                    if name.endswith(".jar"):
+                        base = name.rsplit("/", 1)[-1]
+                        for lib in CRON_LIB_COORDS:
+                            ver = _jar_file_version(lib, base)
+                            if ver:
+                                from_name.setdefault(lib, ver)
+                                present.add(lib)
+        except (OSError, zipfile.BadZipFile):
+            continue                                                # 읽을 수 없는 jar 는 파일명 판정만
+    return {lib: from_props.get(lib) or from_name.get(lib) or "unknown" for lib in CRON_LIB_COORDS if lib in present or lib in from_name or lib in from_props}
+
+
+def declared_cron_lib_versions(build_text: str) -> dict:
+    """pom.xml `<dependency>` 의 `<version>` → {lib: version}. `${x}` 는 `<properties>` 에서 1단계 해석, 못 풀면 "unknown".
+    Gradle `group:artifact:version` 표기도 읽는다. 선언이 없는 라이브러리는 키가 없다."""
+    text = re.sub(r"<!--.*?-->", " ", build_text or "", flags=re.S)
+    props = {m.group(1): m.group(2).strip() for pm in re.finditer(r"<properties>(.*?)</properties>", text, re.S)
+             for m in re.finditer(r"<([\w.\-]+)>([^<]*)</\1>", pm.group(1))}
+    out = {}
+    for dep in re.finditer(r"<dependency>(.*?)</dependency>", text, re.S):
+        body = dep.group(1)
+        gid = re.search(r"<groupId>\s*([^<\s]+)\s*</groupId>", body)
+        aid = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", body)
+        for lib, (group, artifact) in CRON_LIB_COORDS.items():
+            if gid and aid and gid.group(1) == group and aid.group(1) == artifact:
+                ver = re.search(r"<version>\s*([^<]*?)\s*</version>", body)
+                value = ver.group(1) if ver else ""
+                ref = re.fullmatch(r"\$\{([^}]+)\}", value)
+                if ref:
+                    value = props.get(ref.group(1), "")
+                    if re.search(r"\$\{", value):
+                        value = ""
+                out.setdefault(lib, value or "unknown")
+    for lib, (group, artifact) in CRON_LIB_COORDS.items():
+        m = re.search(r"[\"']%s:%s:([^\"':\s]+)[\"']" % (re.escape(group), re.escape(artifact)), text)
+        if m and lib not in out:
+            out[lib] = m.group(1)
+    return out
