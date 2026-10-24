@@ -285,6 +285,8 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
             eps += exec_rows
         if _f9(rt):                                 # F9: plain main 크론(cron-utils·cron4j·hand_rolled·one_shot) 행
             eps += _cron_main_rows_safe(root, src_root, parser, rt.get("runtime"), build)
+        if rt.get("runtime") == "spring":           # REQ-502c: CronExpression 자체 스케줄링 루프 → form unknown 행 (rc 0, 생성 불가)
+            eps += detect_cron_main.spring_rows(scan_project(root))
         eps = [_finish(e, rt, probe) for e in eps]
         kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in forms.LIST_BASE_KINDS}   # kind 만으로 충분: 개수 요약일 뿐 라우팅이 아니다
         listeners = sum(1 for e in eps if e["kind"] == "message_listener")

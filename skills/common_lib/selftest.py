@@ -3016,6 +3016,12 @@ check("REQ-580b: is_resident/is_terminating_nonboot fall back to registry lifecy
        ({"kind": "resident_loop"}, {"kind": "quartz_job"}, {"kind": "cron_main"}, {"kind": "batch_job", "runtime": "spring"},
         {"kind": "batch_job"}, {"kind": "message_listener"}, {"kind": "runner", "runtime": "plain"})],
       [(True, False), (True, False), (False, False), (False, True), (False, False), (False, False), (False, False)])
+_ce_pre = {"kind": "cron_main", "lifecycle": "resident", "generation": "unsupported", "generation_reasons": ["form_unknown: spring CronExpression self-scheduling loop"]}
+_ce_ann = _f4c.annotate(dict(_ce_pre), dict(_PLAIN_RT, runtime="spring", adapter="spring6"))
+_ce_gen = _f4c.annotate({"kind": "cron_main", "lifecycle": "resident"}, dict(_PLAIN_RT, runtime="spring", adapter="spring6"))
+check("REQ-502c: annotate keeps a detector's form_unknown reason (no duplicate generic reason); without one it adds the generic reason",
+      (_ce_ann["form"], _ce_ann["lifecycle"], _ce_ann["generation_reasons"], _ce_gen["generation_reasons"]),
+      ("unknown", "resident", ["form_unknown: spring CronExpression self-scheduling loop"], ["form_unknown: kind cron_main is not supported on runtime spring"]))
 check("REQ-580b: cron_main predicates follow per-entry lifecycle",
       [(_isr4c(_e), _istn4c(_e)) for _e in
        ({"kind": "cron_main", "runtime": "plain", "lifecycle": "resident"}, {"kind": "cron_main", "runtime": "plain", "lifecycle": "terminating"},

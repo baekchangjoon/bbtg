@@ -280,5 +280,6 @@ def annotate(entry: dict, rt: dict) -> dict:
     if rt.get("reason"):
         add_reason(entry, rt["reason"])
     elif form == "unknown":
-        add_reason(entry, "form_unknown: kind %s is not supported on runtime %s" % (entry.get("kind"), runtime))
+        if not any(r.startswith("form_unknown:") for r in entry.get("generation_reasons") or []):   # 탐지기가 이미 구체 사유를 달았으면 일반 사유를 더하지 않는다(REQ-502c)
+            add_reason(entry, "form_unknown: kind %s is not supported on runtime %s" % (entry.get("kind"), runtime))
     return entry

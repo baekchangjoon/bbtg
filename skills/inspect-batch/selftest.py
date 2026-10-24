@@ -4627,6 +4627,31 @@ check("REQ-540a(T6-f): --isolation is ignored for cron_main with a warning (isol
 _gold6 = _subprocess.run([sys.executable, str(_REPO / "tests" / "forms_golden.py"), "--compare", "inspect"], capture_output=True, text=True, timeout=300)
 check("REQ-594a: 4b fixtures --list unchanged (golden)", (_gold6.returncode, "GOLDEN OK inspect" in _gold6.stdout), (0, True))
 
+# ─── 4c Task 7: Spring CronExpression 자체 스케줄링 루프 (REQ-502c) ───
+_ce_fx = _REPO / "tests" / "java-cron-main" / "cron-expression"
+_rc_ce, _l_ce, _e_ce = _ib("--path", str(_copy_fx(_ce_fx)), "--list", "--no-save")
+_ce_rows = _l_ce.get("entry_points") or []
+check("REQ-502c: CronExpression loop in spring runtime → one unknown row with form_unknown: spring CronExpression self-scheduling loop",
+      [(r.get("kind"), r.get("name"), r.get("runtime"), r.get("form"), r.get("lifecycle"), r.get("generation"), r.get("generation_reasons")) for r in _ce_rows],
+      [("cron_main", "com.example.ce.CeMain#purge@0", "spring", "unknown", "resident", "unsupported", ["form_unknown: spring CronExpression self-scheduling loop"])])
+check("REQ-502c: --list rc 0 for cron-expression app", (_rc_ce, (_l_ce.get("kinds") or {}).get("cron_main")), (0, 1))
+_ce_neg = _copy_fx(_ce_fx)
+_ce_src = _ce_neg / "src" / "main" / "java" / "com" / "example" / "ce" / "CeMain.java"
+_ce_src.write_text(_ce_src.read_text(encoding="utf-8").replace("while (true) {", "if (true) {"), encoding="utf-8")
+_rc_neg, _l_neg, _e_neg = _ib("--path", str(_ce_neg), "--list", "--no-save")
+check("REQ-502c: CronExpression without a sleeping loop → no row (rc 2, no entry points)", (_rc_neg, _l_neg.get("entry_points")), (2, []))
+_ce_direct = _copy_fx(_ce_fx)
+_ce_dsrc = _ce_direct / "src" / "main" / "java" / "com" / "example" / "ce" / "CeMain.java"
+_ce_dsrc.write_text(_ce_dsrc.read_text(encoding="utf-8").replace("cron.next(LocalDateTime.now())", 'CronExpression.parse("0 0 2 * * *").next(LocalDateTime.now())'), encoding="utf-8")
+_rc_d, _l_d, _e_d = _ib("--path", str(_ce_direct), "--list", "--no-save")
+check("REQ-502c: direct CronExpression.parse(..).next(..) chain is recognized too", (_rc_d, [r.get("name") for r in _l_d.get("entry_points") or []]), (0, ["com.example.ce.CeMain#purge@0"]))
+_sp_cm = {}
+for _spfx in ("spring-batch-plain", "spring-quartz-plain"):
+    _rc_s, _l_s, _e_s = _ib("--path", str(_copy_fx(_REPO / "tests" / _spfx)), "--list", "--no-save")
+    _sp_cm[_spfx] = (_rc_s, [e["name"] for e in _l_s.get("entry_points") or [] if e.get("kind") == "cron_main"], "cron_main" in (_l_s.get("kinds") or {}))
+check("REQ-594a: spring-batch-plain/spring-quartz-plain --list unchanged (no cron_main rows) (green before and after)",
+      _sp_cm, {"spring-batch-plain": (0, [], False), "spring-quartz-plain": (0, [], False)})
+
 
 ok = sum(1 for r in _results if r[1])
 total = len(_results)

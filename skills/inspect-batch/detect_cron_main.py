@@ -1291,6 +1291,58 @@ def rows(project) -> list:
     return [{"name": s["name"], "scheduler": s["scheduler"], "lifecycle": s["lifecycle"], "main": s["main"]} for s in sites(project)]
 
 
+# ─── Spring 런타임: CronExpression 자체 스케줄링 루프 (REQ-502c) ───
+_CE_FQN = forms.F9_UNKNOWN_TOKENS["spring_cron_expression"]
+_CE_SIMPLE = _CE_FQN.rsplit(".", 1)[-1]
+_CE_PARSE = re.compile(r"\b(\w+)\s*=\s*(?:[\w.]+\.)?%s\s*\.\s*parse\s*\(" % re.escape(_CE_SIMPLE))
+_CE_DIRECT = re.compile(r"\b%s\s*\.\s*parse\s*\([^;]*?\)\s*\.\s*next\s*\(" % re.escape(_CE_SIMPLE))
+SPRING_CE_REASON = "form_unknown: spring CronExpression self-scheduling loop"
+
+
+def spring_rows(project) -> list:
+    """spring 런타임 앱의 `CronExpression.parse(..).next(..)` 자체 스케줄링 루프 → form unknown 행(생성 불가). 파서 불필요.
+    main 또는 main 이 부르는 같은 클래스 메서드의 루프 안 `.next(` + 대기 + 작업 호출을 본다."""
+    by_fqn = {fqn: _K(project, fqn) for fqn in sorted(project.classes)}
+    stub = SimpleNamespace(resolve=lambda simple, k: by_fqn.get(project.resolve(simple, k.fqn)) if simple else None)
+    out = []
+    for jm in project.mains:
+        mk = by_fqn.get(jm.fqn)
+        mmem = mk.method("main") if mk is not None else None
+        if mk is None or mmem is None or not mk.uses(_CE_FQN):
+            continue
+        recvs = set(m.group(1) for m in _CE_PARSE.finditer(mk.masked))
+        found = []
+        for mem in _holders(stub, mk, mmem):
+            masked = mk.masked[mem["start"]:mem["end"]]
+            loops = _blocks(masked)
+            for t in re.finditer(r"(?:(?<![\w.])(\w+)\s*|\))\.\s*next\s*\(", masked):
+                if t.group(1) is not None:
+                    if t.group(1) not in recvs:
+                        continue
+                elif not _CE_DIRECT.search(masked, max(0, t.start() - 300), t.end()):
+                    continue
+                loop = _inner_loop(loops, t.start())
+                sl = next((m for m in _SLEEP.finditer(masked, t.end()) if loop is not None and m.start() < loop[2]), None) if loop else None
+                if sl is None:
+                    continue
+                work_lo = _ds._match(masked, sl.end() - 1, "(", ")") + 1
+                wc = _work_call(stub, mk, mem["body"][work_lo:loop[2]])
+                if mem["name"] != "main" and mem["name"].endswith("Loop") and len(mem["name"]) > 4:
+                    label = mem["name"][:-4]
+                elif wc:
+                    label = wc[1]["name"]
+                else:
+                    label = mem["name"] if mem["name"] != "main" else _strip_suffix(mk.name)
+                found.append((mem["start"] + t.start(), label))
+                break
+        for idx, (_pos, label) in enumerate(sorted(found)):
+            out.append(forms.add_reason({
+                "kind": "cron_main", "name": "%s#%s@%d" % (mk.fqn, label, idx), "source_file": str(mk.path),
+                "file_stem": entry_point.scheduled_file_stem(mk.name, label), "scheduler": "spring_cron_expression",
+                "lifecycle": "resident", "trigger_kind": None}, SPRING_CE_REASON))
+    return out
+
+
 def list_row(entry: dict) -> dict:
     row = dict(entry, trigger_kind=(entry.get("trigger") or {}).get("kind"))
     return {k: row[k] for k in _LIST_KEYS if k in row}
