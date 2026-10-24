@@ -1253,6 +1253,10 @@ def _batch_focal(bm: dict):
     if src_root is None:
         sys.exit("[plan-tests] batch-map source_file 에서 src/main/java 를 찾을 수 없습니다: %s" % bm["source_file"])
     cands = []
+    if bm.get("kind") == "cron_main" and bm.get("lifecycle") == "terminating":     # 4c 1회 실행형 F9: 작업 메서드(start_method)가 포컬
+        sm = bm.get("start_method") or {}
+        if sm.get("class") and sm.get("method"):
+            cands.append((sm["class"], sm["method"]))
     if bm.get("kind") == "runner":
         runner = bm.get("runner") or {}
         if runner.get("class") and runner.get("start_method"):
@@ -2168,6 +2172,210 @@ def build_nonboot_quartz_plan(bm: dict, peers=None) -> tuple:
     return cases, "; ".join(notes)
 
 
+# ─── 4c: cron_main(F9) — 상주형(scheduled 모드)·1회 실행형(batch 모드) (spec §9·§11) ───
+CRON_MAIN_LIFECYCLE_BY_MODE = {"scheduled": "resident", "batch": "terminating"}
+CRON_MAIN_MODE_ERROR = "cron_main lifecycle %s not plannable with --entry-kind %s"
+CRON_LIB_SCHEDULERS = ("cron-utils", "cron4j")
+NOTE_HAND_ROLLED_CAUGHT = "failure continuation not observable for hand_rolled caught loop"
+NOTE_HANDLING_UNKNOWN = "failure case not generated: exception handling unknown"
+NOTE_EXTERNALIZED_CRON = "failure continuation not observable for externalized %s entry (fires once)"    # R-6
+NOTE_NO_MARKER = "failure case not generated: no marker table (read table matching marker|poison|fault|flag)"
+
+
+class CronMainModeError(ValueError):
+    """cron_main lifecycle 과 --entry-kind 가 어긋남 (spec §11) — CLI 는 stderr + exit 2."""
+
+
+def cron_main_mode_error(bm: dict, mode: str):
+    """상주형은 scheduled 모드에서만, 1회 실행형은 batch 모드에서만 계획한다. 어긋나면 오류 문구, 맞으면 None.
+    lifecycle 이 없거나 다른 값이면 어느 모드에도 맞지 않는다(fail closed)."""
+    lifecycle = bm.get("lifecycle")
+    if CRON_MAIN_LIFECYCLE_BY_MODE.get(mode) == lifecycle:
+        return None
+    return CRON_MAIN_MODE_ERROR % (lifecycle, mode)
+
+
+def _cron_main_short(bm: dict) -> str:
+    """케이스 접미 <m> = 엔트리 이름 `<main FQN>#<job method>@<k>` 의 작업 메서드 (1회 실행형 start_method 는 main 이므로 이름을 쓴다)."""
+    name = str(bm.get("name") or "")
+    if "#" in name:
+        return _case_token(name.split("#", 1)[1].split("@", 1)[0])
+    return _case_token((bm.get("start_method") or {}).get("method"))
+
+
+def _cron_main_tables(bm: dict) -> tuple:
+    """(표식 테이블 | None, 시도 기록 테이블 | None) — 4b `_MARKER_TABLE_RX`·`_ERROR_TABLE_RX` 규칙.
+    시도 기록은 쓰기 테이블 중 오류·실패 기록 테이블, 없으면 대상 효과(observe.target) 테이블 (spec §9 끝 문단)."""
+    tables = (bm.get("effects") or {}).get("tables") or []
+    markers = [x["name"] for x in tables if x.get("name") and x.get("access") == "read" and _MARKER_TABLE_RX.search(x["name"])]
+    errors = [x["name"] for x in tables if x.get("name") and (x.get("access") or "") != "read" and _ERROR_TABLE_RX.search(x["name"])]
+    target = (bm.get("observe") or {}).get("target") or {}
+    attempt = errors[0] if errors else (target.get("table") if target.get("kind") == "db_write" else None)
+    return (markers[0] if markers else None), attempt
+
+
+def _cron_main_failure_code(mapping: dict):
+    """1회 실행형 실패 케이스의 기대 종료 코드: 가장 작은 비0 리터럴 `System.exit(<n>)`, 없으면 잡히지 않은 예외 1, 그것도 없으면 None."""
+    literal = sorted(int(k) for k, v in (mapping or {}).items() if str(k).lstrip("-").isdigit() and int(k) != 0 and str(v).startswith("System.exit("))
+    if literal:
+        return literal[0]
+    return 1 if "1" in (mapping or {}) else None
+
+
+def _cron_main_cases(bm: dict, mode: str) -> tuple:
+    """cron_main 케이스 (spec §11 이름·§9 실패 표·R-6·R-7). 반환 (test_cases, notes 목록). 모드 불일치는 CronMainModeError."""
+    err = cron_main_mode_error(bm, mode)
+    if err:
+        raise CronMainModeError(err)
+    t = bm.get("trigger") or {}
+    tkind = str(t.get("kind") or "")
+    scheduler = bm.get("scheduler")
+    handling = (bm.get("job") or {}).get("exception_handling") or "unknown"
+    short = _cron_main_short(bm)
+    base = list(t.get("overrides") or [])           # placeholder(${FIRE_CRON_UNIX}·${FIRE_TIME} …) 는 런처가 치환 — 그대로 싣는다
+    target = (bm.get("observe") or {}).get("target") or {}
+    cases, notes = [], []
+
+    def add(cid, prefix, path, condition, expected):
+        cases.append({"id": cid, "prefix": prefix, "path": path, "param": None, "condition": condition, "expected": expected,
+                      "source": "batch-map (cron_main)"})
+
+    marker, attempt = _cron_main_tables(bm)
+    if mode == "batch":                              # 1회 실행형 (spec §8.2·§9 one_shot 행)
+        iso = (bm.get("isolation") or {}).get("mode")
+        mapping = (bm.get("exit_code") or {}).get("mapping") or {}
+        urls = list((bm.get("effects") or {}).get("url_properties") or [])
+        obs = bm.get("observe") or {}
+        common = {"trigger_path": "oneshot", "override_args": base, "await_effect": target, "min_effects": int(obs.get("min_effects") or 1),
+                  "window_s": int(obs.get("window_s") or 30), "isolation": iso, "base_schema_unchanged": True}
+        add("oneShot_%s" % short, "happyPath", "oneshot", "setup → launchPlainMain → 종료 코드 0 + %s ≥ %d" % (_target_text(target), common["min_effects"]),
+            dict(common, exit_code=0, exit_label=mapping.get("0", "success"), external_calls={u: 1 for u in urls}, marker_present=False))
+        code = _cron_main_failure_code(mapping)
+        if not marker:
+            notes.append(NOTE_NO_MARKER)
+        elif code is None:
+            notes.append("failure case not generated: exit_code.mapping has no non-zero code")
+        else:
+            add("oneShotFailure_%s" % short, "errorPath", "oneshot",
+                "%s 행 setup → launchPlainMain → 종료 코드 %d, %s 불변(롤백), 외부 호출 0" % (marker, code, target.get("table")),
+                dict(common, exit_code=code, exit_label=mapping.get(str(code)), marker_table=marker, marker_present=True,
+                     target_unchanged=target.get("table"), external_calls={u: 0 for u in urls},
+                     error_table=attempt if attempt and attempt != target.get("table") else None))
+        return cases, notes
+
+    # 상주형 — 트리거 경로별 기본 케이스 (spec §6.1·§11)
+    agent_sites = [s for s in (bm.get("agent") or {}).get("sites") or [] if s.get("role") == "target"]
+    action = agent_sites[0].get("action") if agent_sites else None
+    clock = None
+    if tkind in ("cronutils.externalized", "cron4j.externalized"):
+        path, cid = "property", "cronProperty_%s" % short
+        first = _effect_expected(bm, path, base, assert_fired_within=True)
+        cond = "%s → startResident → assertFiredWithin + awaitEffect(%s)" % (" ".join(base) or "재정의 없음", _target_text(target))
+    elif tkind in ("cronutils.hardcoded", "cron4j.hardcoded"):
+        if not action:
+            return [], ["unsupported: trigger.kind=%s 인데 agent 대상 사이트가 없음 — 테스트를 생성하지 않는다" % tkind]
+        path, cid = "agent", "cronAgent_%s" % short
+        first = _effect_expected(bm, path, base, agent={"action": action, "period_ms": None}, increase_only=True)
+        cond = "agent %s(첫 발화만 당김) → awaitEffect(기준선 대비 증가 ≥ 1, %s)" % (action, _target_text(target))
+    elif tkind == "clock.externalized":
+        path, cid = "property", "clockProperty_%s" % short
+        first = _effect_expected(bm, path, base, assert_fired_within=True)
+        cond = "%s → startResident → assertFiredWithin + awaitEffect(%s)" % (" ".join(base) or "재정의 없음", _target_text(target))
+    elif tkind == "clock.hardcoded":
+        ac = (bm.get("agent") or {}).get("clock") or {}
+        if not (ac.get("target") and ac.get("scope") and ac.get("lead_ms") is not None):
+            return [], ["unsupported: trigger.kind=clock.hardcoded 인데 agent.clock 이 없음 — 테스트를 생성하지 않는다"]
+        clock = {"target": ac["target"], "scope": list(ac["scope"]), "lead_eff": ac["lead_ms"]}
+        path, cid = "agent", "clockShift_%s" % short
+        first = _effect_expected(bm, path, base, clock=clock, increase_only=True)
+        cond = "agent 시계 이동(target %s, lead %s ms) → awaitEffect(기준선 대비 증가 ≥ 1, %s)" % (clock["target"], clock["lead_eff"], _target_text(target))
+    else:
+        return [], ["unsupported: trigger.kind=%s — 테스트를 생성하지 않는다" % (tkind or "없음")]
+    add(cid, "happyPath", path, cond, first)
+
+    # 실패 관측 (spec §9 + R-6·R-7) — 생성하지 않는 행은 notes 에 사유를 남긴다(조용한 누락 금지)
+    if handling == "unknown":
+        notes.append(NOTE_HANDLING_UNKNOWN)
+        return cases, notes
+    if scheduler in CRON_LIB_SCHEDULERS and tkind.endswith(".externalized"):
+        notes.append(NOTE_EXTERNALIZED_CRON % scheduler)
+        return cases, notes
+    if scheduler == "hand_rolled" and handling != "propagates":
+        notes.append(NOTE_HAND_ROLLED_CAUGHT)
+        return cases, notes
+    if not marker:
+        notes.append(NOTE_NO_MARKER)
+        return cases, notes
+    common = {"marker_table": marker, "attempt_table": attempt}
+    if clock:
+        common["clock"] = clock
+    if scheduler in CRON_LIB_SCHEDULERS:
+        period_s = AGENT_PERIOD_MS // 1000
+        quiet = FAILURE_QUIET_PERIODS * period_s
+        args = base + [AGENT_PERIOD_TOKEN % AGENT_PERIOD_MS]
+        lib = dict(common, agent={"action": action, "period_ms": AGENT_PERIOD_MS}, period_ms=AGENT_PERIOD_MS)
+        if scheduler == "cron4j" or handling == "caught":        # cron4j 는 라이브러리가 예외를 잡는다(항상 caught)
+            add("failureContinues_%s" % short, "errorPath", path,
+                "%s 행 setup → %s·주기 %dms → 실패 뒤 %ds 동안 %s 다음 시도 ≥ 1 (루프 지속)" % (marker, action, AGENT_PERIOD_MS, quiet, attempt),
+                _effect_expected(bm, path, args, **dict(lib, marker_present=True, continue_s=quiet, additional_attempts_min=1)))
+        else:                                                     # cron-utils propagates: 예외가 루프·JVM 을 끝낸다
+            add("failureStops_%s" % short, "errorPath", path,
+                "%s 행 setup → %s·주기 %dms → %s 첫 시도 뒤 %ds 추가 0 + 컨테이너 종료·종료 코드 ≠ 0" % (marker, action, AGENT_PERIOD_MS, attempt, quiet),
+                _effect_expected(bm, path, args, **dict(lib, marker_present=True, quiet_s=quiet, additional_attempts=0,
+                                                        expect_container_exit=True, expect_exit_nonzero=True)))
+        add("failureControl_%s" % short, "happyPath", path, "표식 없음 → %s·주기 %dms → %s 창 안 ≥ 2 (대조군)" % (action, AGENT_PERIOD_MS, attempt),
+            _effect_expected(bm, path, args, **dict(lib, marker_present=False, min_effects=2)))
+    else:                                                         # hand_rolled propagates: 1회 발화 → 프로세스 종료가 중단의 직접 증거
+        add("failureStops_%s" % short, "errorPath", path,
+            "%s 행 setup → 1회 발화(%s) → 컨테이너 종료·종료 코드 ≠ 0" % (marker, "시계 이동" if clock else " ".join(base)),
+            _effect_expected(bm, path, base, **dict(common, marker_present=True, expect_container_exit=True, expect_exit_nonzero=True)))
+        add("failureControl_%s" % short, "happyPath", path, "표식 없음 → 1회 발화 → %s ≥ 1 + 컨테이너 계속 실행 (대조군)" % attempt,
+            _effect_expected(bm, path, base, **dict(common, marker_present=False, min_effects=1, expect_running=True)))
+    return cases, notes
+
+
+def build_cron_main_plan(bm: dict, mode: str) -> tuple:
+    """cron_main(F9) 진입점 (spec §11). mode = plan-tests --entry-kind(scheduled|batch). 반환 (test_cases, note).
+    상주형은 scheduled, 1회 실행형은 batch 에서만 — 어긋나면 CronMainModeError."""
+    cases, notes = _cron_main_cases(bm, mode)
+    return cases, "; ".join(notes)
+
+
+def _require_cron_main_mode(bm: dict, mode: str) -> None:
+    err = cron_main_mode_error(bm, mode)
+    if err:
+        print("[plan-tests] " + err, file=sys.stderr)
+        sys.exit(2)
+
+
+def _emit_cron_main_plan(bm: dict, args, mode: str) -> None:
+    """cron_main — 소스 분석 없이 batch-map 만으로 계획을 저장·출력한다 (notes 는 목록으로도 싣는다)."""
+    test_cases, notes = _cron_main_cases(bm, mode)
+    note = "; ".join(notes)
+    stem = bm.get("file_stem") or bm.get("name") or "cron-main"
+    class_name = bm.get("pascal_name") or stem
+    method = _cron_main_short(bm)
+    warnings = [{"category": "Bean Validation",
+                 "message": "Bean Validation 미적용 — main 크론 진입점은 인자가 없고 입력은 테이블 상태로 주입된다",
+                 "source_skill": "plan-tests"}]
+    params_output = {"class": class_name, "method": method, "input_params": [], "parameters": [], "note": note}
+    key_params_file = _save_key_params(params_output, args.output, args.key_params_output, class_name, method)
+    md = generate_markdown(class_name, method, params_output, {}, test_cases, warnings)
+    if notes:
+        md += "\n## 비고\n\n" + "\n".join("- %s" % n for n in notes) + "\n"
+    out_dir = Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output_file = out_dir / ("%s.md" % stem)
+    output_file.write_text(md, encoding="utf-8")
+    print("[OK] Artifact saved: %s" % output_file, file=sys.stderr)
+    summary = {k: len([tc for tc in test_cases if tc["prefix"] == k]) for k in ("happyPath", "errorPath")}
+    summary["total"] = len(test_cases)
+    print(json.dumps({
+        "class": class_name, "method": method, "entry": bm.get("name"), "mode": mode, "artifact_path": str(output_file),
+        "key_params_path": str(key_params_file), "note": note, "notes": notes, "test_cases": test_cases, "summary": summary,
+        "cross_check_warnings": warnings}, ensure_ascii=False, indent=2))
+
+
 def _src_java_root(source_file: str):
     """source_file 의 조상에서 src/main/java 를 찾는다. XML Job(F2)은 source_file 이 src/main/resources/… 이므로 형제 java 디렉터리를 쓴다 (S-I1)."""
     p = Path(source_file).resolve()
@@ -2196,6 +2404,8 @@ def build_scheduled_plan(bm: dict, external_calls=None, peers=None) -> tuple:
     RabbitTemplate 이면 케이스 없이 note "관측 미지원 — DB 단언만" 을 남긴다 (spec §6, REQ-252a/d).
     peers: (4b 비 Boot Quartz JDBC) 같은 테이블 접두를 쓰는 다른 SCHED_NAME 목록 — 생략하면 batch-map 동거 항목에서 정한다.
     """
+    if bm.get("kind") == "cron_main":                 # 4c (spec §11): 상주형만 — 1회 실행형은 batch 모드
+        return build_cron_main_plan(bm, "scheduled")
     if bm.get("kind") == "resident_loop":
         return build_resident_plan(bm)
     if bm.get("kind") == "executor_task":
@@ -2578,6 +2788,12 @@ def main():
         if scheduled_map.get("kind") not in SCHEDULED_KINDS:
             parser.error("--entry-kind scheduled 에는 kind 가 %s 인 batch-map 이 필요합니다 (got %s)"
                          % ("|".join(SCHEDULED_KINDS), scheduled_map.get("kind")))
+        if scheduled_map.get("kind") == "cron_main":     # 4c (spec §11): lifecycle·모드 검사 → build_cron_main_plan
+            _require_cron_main_mode(scheduled_map, "scheduled")
+            if _skip_unsupported(scheduled_map):
+                return
+            _emit_cron_main_plan(scheduled_map, args, "scheduled")
+            return
         if _skip_unsupported(scheduled_map):
             return
         _emit_scheduled_plan(scheduled_map, args)
@@ -2586,6 +2802,12 @@ def main():
         if not args.batch_map:
             parser.error("--entry-kind batch 에는 --batch-map 이 필요합니다")
         batch_map = json.loads(Path(args.batch_map).read_text(encoding="utf-8"))
+        if batch_map.get("kind") == "cron_main":         # 4c (spec §11): 1회 실행형만 — batch-map 만으로 계획 (collect-key-params 를 거치지 않음)
+            _require_cron_main_mode(batch_map, "batch")
+            if _skip_unsupported(batch_map):
+                return
+            _emit_cron_main_plan(batch_map, args, "batch")
+            return
         if _skip_unsupported(batch_map):
             return
         file_path, method_name = _batch_focal(batch_map)

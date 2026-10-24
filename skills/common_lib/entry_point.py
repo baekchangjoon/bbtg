@@ -28,11 +28,12 @@ class StartMethod:
     class_fqn: str
     method_name: str
     role: str            # reader | processor | writer | tasklet | runner | handler | scheduled | quartz | listener | dbjob | resident
+                         # (4c cron_main: 상주형 resident, 1회 실행형 runner — 기존 어휘 재사용)
 
 
 @dataclass
 class EntryPoint:
-    kind: str            # http | batch_job | runner | scheduled_method | quartz_job | message_listener | db_job | resident_loop | executor_task
+    kind: str            # http | batch_job | runner | scheduled_method | quartz_job | message_listener | db_job | resident_loop | executor_task | cron_main
     name: str
     source_file: str
     start_methods: list = field(default_factory=list)
@@ -91,6 +92,9 @@ def listener_file_stem(class_name: str, method: str) -> str:
 # 4b 선택자 (spec §11.1): executor 정본 이름 `<RegistrarFQN>#<method>@<k>`, 비 Boot Quartz `<SCHED_NAME>/<group>.<name>`
 EXECUTOR_SELECTOR_RE = re.compile(r"^[\w.$]+#\w+@\d+$")
 QUARTZ_SCHED_SELECTOR_RE = re.compile(r"^[\w.$-]+/[\w-]+\.[\w.$-]+$")
+# 4c 선택자 (spec §3.3): F9 정본 이름 `<main FQN>#<job method>@<k>` — EXECUTOR_SELECTOR_RE 와 같은 형식
+CRON_SELECTOR_RE = re.compile(r"^[\w.$]+#\w+@\d+$")
+CRON_SELECTOR_ERROR = '--entry 형식: "cron <main FQN>#<method>@<k>" (예: cron com.example.cu.ReportMain#settle@1)'
 
 
 def find_batch_map(batch_map_dir, name: str):
@@ -161,6 +165,10 @@ def load_batch_map(path) -> EntryPoint:
         cls, method = run.get("class") or site.get("class"), run.get("method") or site.get("method")
         if cls and method:
             starts.append(StartMethod(cls, method, "resident"))
+    elif kind == "cron_main":                            # 4c F9 (spec §3.3): 작업 메서드, 상주형 resident / 1회 실행형 runner
+        sm = data.get("start_method") or {}
+        if sm.get("class") and sm.get("method"):
+            starts.append(StartMethod(sm["class"], sm["method"], "runner" if data.get("lifecycle") == "terminating" else "resident"))
     elif kind == "quartz_job":
         sm = data.get("start_method") or {}
         qz = data.get("quartz") or {}

@@ -126,6 +126,29 @@ DTO 타입(및 `@Valid`로 연결된 중첩 DTO)을 찾아 필드 제약을 읽�
   `callee` 가 `KafkaTemplate.*` 이면 `scheduledPublish_<method>`(Quartz 는 `<name>`; inject 경로 케이스 — `subscribe(topic)` → 주입 호출 → `awaitRecord(tid 범위 setup 값 포함)` + DB 단언)를 만들고,
   `RabbitTemplate.*` 이면 케이스 없이 `note` 에 "관측 미지원 — DB 단언만" 을 남긴다. 옵션이 없으면 두 경우 모두 만들지 않는다.
 
+### 4c: `cron_main`(F9 순수 Java `main` 크론) — 상주형은 스케줄 모드, 1회 실행형은 배치 모드
+
+`kind == "cron_main"` batch-map 은 `lifecycle` 로 모드가 정해진다. 상주형(`resident`)은 `--entry-kind scheduled`, 1회 실행형(`terminating`)은
+`--entry-kind batch` 에서만 계획하고(소스 분석 없이 batch-map 만 사용), 어긋나면 stderr `cron_main lifecycle <x> not plannable with --entry-kind <y>` + exit 2.
+케이스 접미 `<m>` 은 엔트리 이름 `<main FQN>#<m>@<k>` 의 작업 메서드다. 출력 JSON 에 `notes`(목록)가 있다.
+
+| 케이스 ID | 조건 | 기대(`expected`) 요점 |
+|-----------|------|------|
+| `cronProperty_<m>` | `trigger.kind` `cronutils.externalized`·`cron4j.externalized` | `override_args`(placeholder 그대로), `assert_fired_within` |
+| `cronAgent_<m>` | `cronutils.hardcoded`·`cron4j.hardcoded` | `agent{action, period_ms}`, 증가분 ≥ 1 만 (`increase_only`) |
+| `clockProperty_<m>` | `clock.externalized` | `override_args`(`${FIRE_TIME}`), `assert_fired_within` |
+| `clockShift_<m>` | `clock.hardcoded` | `clock{target, scope, lead_eff}`, 증가분 ≥ 1 만 |
+| `failureContinues_<m>` | cron4j(항상 caught)·cron-utils caught, hardcoded | 표식 행 → `--bbtg.agent.period-ms=2000`, 실패 뒤 `3 × period` 동안 시도 ≥ 1 |
+| `failureStops_<m>` | cron-utils propagates(hardcoded) / hand_rolled propagates | cron-utils: `3 × period` 추가 0 + 종료 코드 ≠ 0. hand_rolled: 1회 발화 후 컨테이너 종료·종료 코드 ≠ 0 |
+| `failureControl_<m>` | 실패 케이스가 있을 때 | 표식 없음 대조군 |
+| `oneShot_<m>` | 1회 실행형(batch 모드) | `exit_code` 0 + 효과, `isolation` |
+| `oneShotFailure_<m>` | 1회 실행형 + 표식 테이블 | 표식 → `exit_code`(가장 작은 비0 리터럴 `System.exit`, 없으면 1)·대상 롤백·외부 호출 0 |
+
+- 표식 테이블은 `marker|poison|fault|flag` 읽기 테이블, 시도 기록은 `error|fail` 쓰기 테이블(없으면 `observe.target` 테이블)이다.
+- 실패 케이스를 만들지 않는 경우 `notes` 에 사유를 남긴다: `failure case not generated: exception handling unknown`,
+  `failure continuation not observable for externalized <scheduler> entry (fires once)`, `failure continuation not observable for hand_rolled caught loop`,
+  표식 테이블이 없을 때 `failure case not generated: no marker table …`.
+
 ## 리스너 모드 (`--entry-kind listener --batch-map <json>`)
 
 `inspect-batch --listener <FQN#method>` 가 만든 batch-map(`kind == message_listener`)만으로 케이스를 도출한다(소스 분석 없음). 각 케이스는

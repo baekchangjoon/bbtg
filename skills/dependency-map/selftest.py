@@ -315,6 +315,27 @@ for _tag, _bm, _stem, _label, _start, _table in (("executor_task", _x_bm, "store
           (_dmx.returncode, [f.name for f in _x_files], _label in _x_text, "시작 클래스: `%s`" % _start in _x_text, _table in _x_text, "[Scheduled]" in _x_text),
           (0, [_stem + ".md"], True, True, True, False))
 
+# 4c REQ-505b: cron_main(F9) — 1회 실행형은 batch 모드, 상주형은 scheduled 모드. 직접 JDBC 라 호출 트리에 안 잡히는 테이블을
+# batch-map parallel_safety 로 보강하고 루트 라벨 [CronMain] (저장 file_stem 산출물)
+(_x_root / "src/main/java/com/example/os").mkdir(parents=True)
+(_x_root / "src/main/java/com/example/os/ExportMain.java").write_text(
+    "package com.example.os;\npublic class ExportMain {\n    public static void main(String[] a) { }\n}\n", encoding="utf-8")
+_cm_bm = {"kind": "cron_main", "name": "com.example.os.ExportMain#export@0", "file_stem": "export-main-export", "pascal_name": "ExportMainExport",
+          "lifecycle": "terminating", "scheduler": "one_shot", "source_file": str(_x_root / "src/main/java/com/example/os/ExportMain.java"),
+          "start_method": {"class": "com.example.os.ExportMain", "method": "main"},
+          "parallel_safety": {"tables": [{"name": "EXPORT_INPUT", "access": "read"}, {"name": "EXPORT_RESULT", "access": "insert"}]}}
+_cm_res = []
+for _mode, _lc in (("batch", "terminating"), ("scheduled", "resident")):
+    (_x_root / ("cm-%s.json" % _mode)).write_text(_json.dumps(dict(_cm_bm, lifecycle=_lc)), encoding="utf-8")
+    _dmc = _sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", _mode, "--batch-map", str(_x_root / ("cm-%s.json" % _mode)),
+                    "--src-root", str(_x_root / "src/main/java"), "--output", str(_x_root / ("dm-cm-" + _mode))], capture_output=True, text=True)
+    _cm_files = sorted((_x_root / ("dm-cm-" + _mode)).glob("*.md"))
+    _cm_text = _cm_files[0].read_text(encoding="utf-8") if _cm_files else ""
+    _cm_res.append((_dmc.returncode, [f.name for f in _cm_files], "[CronMain]" in _cm_text, "[Table] EXPORT_INPUT" in _cm_text,
+                    "[Table] EXPORT_RESULT" in _cm_text, "[Scheduled]" in _cm_text))
+check("REQ-505b: cron_main (batch one_shot · scheduled resident) → 저장 file_stem 산출물·루트 라벨 [CronMain]·batch-map 테이블 노드",
+      _cm_res, [(0, ["export-main-export.md"], True, True, True, False)] * 2)
+
 
 def main():
     failed = [r for r in _results if not r[1]]

@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parent
@@ -35,6 +36,7 @@ sys.path.insert(0, str(SKILL_DIR.parent))
 from ddl_parser import discover_ddl_paths, load_ddl_files  # noqa: E402
 from common_lib.entry_point import dbjob_file_stem, listener_file_stem, quartz_file_stem, scheduled_file_stem  # noqa: E402  (inspect-batch 와 같은 file_stem 단일 정의)
 from common_lib.entry_point import EXECUTOR_SELECTOR_RE, QUARTZ_SCHED_SELECTOR_RE, find_batch_map  # noqa: E402  (4b 선택자 — 저장 file_stem 조회)
+from common_lib.entry_point import CRON_SELECTOR_ERROR, CRON_SELECTOR_RE  # noqa: E402  (4c 선택자 cron <main FQN>#<method>@<k>)
 
 # Default locations (can be overridden)
 DEFAULT_ARTIFACT_DIR = ".bbtg/artifacts/dependency-map"
@@ -572,9 +574,10 @@ def run_scan(directory: str, extra_args: list, save_artifact: bool = False,
     sys.exit(result.returncode)
 
 
-_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|resident|quartz|listener|dbjob|executor)\s+(\S+)$")
+_ENTRY_ARG_RE = re.compile(r"^(batch|runner|scheduled|resident|quartz|listener|dbjob|executor|cron)\s+(\S+)$")
 _ENTRY_FORMS = ('"batch <jobName>" | "runner <ClassName>" | "scheduled <FQN#method>" | "quartz <group.name>" | "quartz <SCHED_NAME>/<group>.<name>" | '
-                '"listener <FQN#method>" | "dbjob <lib>:<id>" | "executor <FQN>#<method>@<k>"')
+                '"listener <FQN#method>" | "dbjob <lib>:<id>" | "executor <FQN>#<method>@<k>" | "cron <main FQN>#<method>@<k>"')
+_INSPECT_FLAG = {"cron": "cron-main"}      # 선택자 kind → inspect-batch 옵션 (그 밖은 같은 이름)
 
 
 def parse_entry_arg(entry: str) -> tuple:
@@ -591,12 +594,14 @@ def parse_entry_arg(entry: str) -> tuple:
         raise ValueError('--entry 형식: "quartz <group.name>" | "quartz <SCHED_NAME>/<group>.<name>" (예: quartz settle.nightly, quartz schedA/report.dailyReport)')
     if kind == "executor" and not EXECUTOR_SELECTOR_RE.match(name):
         raise ValueError('--entry 형식: "executor <FQN>#<method>@<k>" (예: executor com.example.jx.Main#main@3)')
+    if kind == "cron" and not CRON_SELECTOR_RE.match(name):
+        raise ValueError(CRON_SELECTOR_ERROR)
     return kind, name
 
 
 def _stored_selector(kind: str, name: str) -> bool:
-    """4b 선택자(executor·SCHED 접두 quartz)는 파일 이름을 유도하지 않고 batch-map 저장값을 읽는다 (spec §11.1)."""
-    return kind == "executor" or (kind == "quartz" and "/" in name)
+    """4b 선택자(executor·SCHED 접두 quartz)·4c cron 은 파일 이름을 유도하지 않고 batch-map 저장값을 읽는다 (spec §11.1)."""
+    return kind in ("executor", "cron") or (kind == "quartz" and "/" in name)
 
 
 def entry_stem(kind: str, name: str, project_root: str) -> str:
@@ -607,7 +612,7 @@ def entry_stem(kind: str, name: str, project_root: str) -> str:
     stem = (found[1].get("file_stem") or found[0].stem) if found else None
     if not stem:
         raise ValueError("batch-map 을 찾을 수 없습니다: %s %s (먼저 inspect-batch --%s \"%s\" 를 실행하세요 — 파일 이름은 batch-map 의 file_stem 을 씁니다)"
-                         % (kind, name, kind, name))
+                         % (kind, name, _INSPECT_FLAG.get(kind, kind), name))
     return stem
 
 
@@ -693,6 +698,28 @@ def listener_correlation_guidance(entry: str, project_root: str) -> dict:
     return guidance
 
 
+CRON_FALLBACK_NOTE = "dependency-map 산출물 없음 — batch-map parallel_safety.tables 로 [Table] 노드를 만들었다 (cron_main: 직접 JDBC 라 호출 트리 정보가 적다)"
+
+
+def cron_fallback_dependency_map(entry: str, project_root: str, out_dir) -> str:
+    """4c cron 선택자: dependency-map 산출물이 없으면 batch-map 의 parallel_safety.tables(대상 엔트리 것만, 동거 제외)로
+    dependency-map 형식의 [Table] 노드 문서를 out_dir/<file_stem>.md 로 만든다. batch-map 이 없으면 ValueError(inspect-batch 안내)."""
+    kind, name = parse_entry_arg(entry)
+    stem = entry_stem(kind, name, project_root)
+    bm_path = Path(project_root) / ".bbtg" / "artifacts" / "batch-map" / (stem + ".json")
+    try:
+        bm = json.loads(bm_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ValueError("batch-map 을 읽을 수 없습니다: %s (먼저 inspect-batch --cron-main \"%s\" 를 실행하세요)" % (bm_path, name))
+    tabs = [t for t in (bm.get("parallel_safety") or {}).get("tables") or [] if t.get("name")]
+    lines = ["# %s Dependency Tree" % name, "", "## 의존성 트리", "", "**[CronMain] 접근 테이블 (batch-map parallel_safety)**", "", "```", "[CronMain] %s" % name]
+    for i, t in enumerate(tabs):
+        lines.append("%s [Table] %s  # %s" % ("└──" if i == len(tabs) - 1 else "├──", str(t["name"]).upper(), (t.get("access") or "").upper()))
+    lines += ["```", ""]
+    path = Path(out_dir) / (stem + ".md")
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return str(path)
+
 def resolve_entry_artifact(entry: str, project_root: str) -> str:
     """--entry 로부터 `{project-root}/.bbtg/artifacts/dependency-map/<stem>.md` 경로를 찾는다. 없으면 ValueError."""
     kind, name = parse_entry_arg(entry)
@@ -733,7 +760,7 @@ def main():
         "--entry",
         required=False,
         help='배치/스케줄 진입점 (예: "scheduled com.example.SettleScheduler#settleDaily", "quartz settle.nightly", '
-             '"batch settlementJob", "runner PurgeRunner", "executor com.example.jx.Main#main@3", "quartz schedA/report.dailyReport"). --dependency-map 미지정 시 '
+             '"batch settlementJob", "runner PurgeRunner", "executor com.example.jx.Main#main@3", "quartz schedA/report.dailyReport", "cron com.example.cu.ReportMain#settle@2"). --dependency-map 미지정 시 '
              '{project-root}/.bbtg/artifacts/dependency-map/ 에서 산출물을 찾는다.',
     )
     parser.add_argument(
@@ -780,17 +807,35 @@ def main():
         extra_args.extend(["--format", args.format])
 
     entry_extra = None
+    cron_fallback = False
     if args.entry:
         try:
             entry_kind_name = parse_entry_arg(args.entry)
             if entry_kind_name[0] in ("listener", "dbjob"):
                 entry_extra = {"%s_correlation" % entry_kind_name[0]: listener_correlation_guidance(args.entry, os.path.abspath(args.project_root))}
-            if entry_kind_name[0] in ("resident", "executor") or _stored_selector(*entry_kind_name):    # 4b: 상주형 관측 대상 규칙
+            if entry_kind_name[0] in ("resident", "executor") or _stored_selector(*entry_kind_name):    # 4b: 상주형 관측 대상 규칙 (4c cron 포함)
                 entry_extra = {"resident_observe": resident_observe_guidance(args.entry, os.path.abspath(args.project_root))}
             if not args.dependency_map:
-                args.dependency_map = resolve_entry_artifact(args.entry, os.path.abspath(args.project_root))
+                try:
+                    args.dependency_map = resolve_entry_artifact(args.entry, os.path.abspath(args.project_root))
+                except ValueError:
+                    if entry_kind_name[0] != "cron":
+                        raise
+                    cron_fallback = True            # 4c: batch-map 테이블로 대신한다 (아래 임시 문서)
         except ValueError as exc:
             parser.error(str(exc))
+
+    if cron_fallback:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            try:
+                fallback_path = cron_fallback_dependency_map(args.entry, os.path.abspath(args.project_root), tmp_dir)
+            except ValueError as exc:
+                parser.error(str(exc))
+            print("[derive-test-data] " + CRON_FALLBACK_NOTE, file=sys.stderr)
+            run_controller_mode(controller_file="", project_root=os.path.abspath(args.project_root),
+                                extra_args=extra_args, save_artifact=args.save_artifact, ddl_args=args.ddl_path,
+                                artifact_path=fallback_path, extra_output=dict(entry_extra or {}, dependency_map_fallback=CRON_FALLBACK_NOTE))
+        return
 
     # --dependency-map mode (배치 등: 산출물 경로 직접 지정)
     if args.dependency_map:

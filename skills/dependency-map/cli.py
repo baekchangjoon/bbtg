@@ -1302,12 +1302,16 @@ def build_scheduled_endpoints(ep, src_root: Path, mapper_root: Path, parser: Jav
     return endpoints, all_tables
 
 
+def _is_cron_main(batch_map) -> bool:
+    return (batch_map or {}).get("kind") == "cron_main"
+
+
 def _render_scheduled_io(lines: list, batch_map: dict):
     """스케줄 진입점의 접근 테이블 의사 노드 — derive-test-data 가 이 섹션의 [Table] 도 읽는다."""
     tabs = ((batch_map or {}).get("parallel_safety") or {}).get("tables") or []
     if not tabs:
         return
-    label = {"quartz_job": "Quartz", "resident_loop": "Resident", "executor_task": "Executor"}.get((batch_map or {}).get("kind"), "Scheduled")
+    label = {"quartz_job": "Quartz", "resident_loop": "Resident", "executor_task": "Executor", "cron_main": "CronMain"}.get((batch_map or {}).get("kind"), "Scheduled")
     lines.append(f"**[{label}] 접근 테이블 (batch-map parallel_safety)**\n")
     lines.append("```")
     lines.append(f"[{label}] {(batch_map or {}).get('name', '?')}")
@@ -1402,7 +1406,10 @@ def generate_markdown(class_name: str, package: str, fqn: str,
         if entry_kind == "scheduled":    # 2차: 루트 라벨 [Scheduled]/[Quartz]
             bkind = (batch_map or {}).get("kind")
             kind_label = {"quartz_job": "[Quartz] Quartz Job", "resident_loop": "[Resident] 시작 시 루프",
-                          "executor_task": "[Executor] Timer·Executor 등록 작업"}.get(bkind, "[Scheduled] @Scheduled 메서드")
+                          "executor_task": "[Executor] Timer·Executor 등록 작업",
+                          "cron_main": "[CronMain] main 크론(상주형)"}.get(bkind, "[Scheduled] @Scheduled 메서드")
+        elif _is_cron_main(batch_map):   # 4c: 1회 실행형 F9 는 batch 모드
+            kind_label = "[CronMain] main 1회 실행형"
         lines.append(f"- 진입점: **{kind_label} `{class_name}`** (Step: {_batch_step_summary(batch_map)})")
         lines.append(f"- 시작 클래스: `{fqn}`")
         lines.append("")
@@ -1449,7 +1456,7 @@ def generate_markdown(class_name: str, package: str, fqn: str,
     lines.append("## 의존성 트리\n")
     if is_batch:
         _render_batch_step_io(lines, batch_map)
-        if entry_kind == "scheduled":
+        if entry_kind == "scheduled" or _is_cron_main(batch_map):
             _render_scheduled_io(lines, batch_map)
     for ep in endpoints:
         lines.append(f"### {ep.handler_method} ({ep.http_method} {ep.path})\n")
@@ -1548,7 +1555,8 @@ def _main_batch(args):
     if orm_type == "auto":
         orm_type = detect_orm_type(src_root)
         print(f"[dependency-map] Detected ORM type: {orm_type}", file=sys.stderr)
-    build = build_scheduled_endpoints if args.entry_kind == "scheduled" else build_batch_endpoints
+    # 4c cron_main(1회 실행형은 batch 모드): 직접 JDBC 라 호출 트리에 안 잡히는 테이블을 batch-map parallel_safety 로 보강한다
+    build = build_scheduled_endpoints if args.entry_kind == "scheduled" or ep.kind == "cron_main" else build_batch_endpoints
     endpoints, all_tables = build(ep, src_root, mapper_root, JavaParser(), orm_type)
     if args.method:
         endpoints = [e for e in endpoints if e.handler_method == args.method]

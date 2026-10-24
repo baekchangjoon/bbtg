@@ -1564,6 +1564,182 @@ check("REQ-594(fix wave B): 2차 inject cases without injection.mode=agent carry
       sorted(i for i, tc in _plan_scheduled(_BM_S)["test_cases_by_id"].items() if "coexisting_effect_zero" in tc.get("expected", {})), [])
 
 
+# ---------------------------------------------------------------------------
+# 4c: cron_main(F9) — 상주형은 scheduled 모드, 1회 실행형은 batch 모드 (spec §9·§11, plan Task 14)
+# 입력 batch-map 은 여기서 만든다(inspect-batch·tree-sitter 비의존)
+# ---------------------------------------------------------------------------
+import copy as _cm_copy  # noqa: E402
+import json as _cm_json  # noqa: E402
+import subprocess as _cm_sp  # noqa: E402
+
+_CM_ROOT = Path(tempfile.mkdtemp())
+(_CM_ROOT / "src/main/java/com/example/os").mkdir(parents=True)
+(_CM_ROOT / "src/main/java/com/example/os/ExportMain.java").write_text(
+    "package com.example.os;\npublic class ExportMain {\n    public static void main(String[] a) { }\n}\n", encoding="utf-8")
+
+
+def _cm_bm(scheduler, tkind, handling, lifecycle="resident", m="settle", **over):
+    bm = {"kind": "cron_main", "form": "F9", "runtime": "plain", "name": "com.example.cu.ReportMain#%s@2" % m, "scheduler": scheduler,
+          "lifecycle": lifecycle, "file_stem": "report-main-%s" % m, "pascal_name": "ReportMain" + m.capitalize(),
+          "source_file": str(_CM_ROOT / "src/main/java/com/example/os/ExportMain.java"),
+          "start_method": {"class": "com.example.cu.ReportMain", "method": m},
+          "job": {"class": "com.example.cu.ReportMain", "method": m, "exception_handling": handling},
+          "trigger": {"kind": tkind, "overrides": ["--report.cron=${FIRE_CRON_UNIX}"] if tkind.endswith(".externalized") else []},
+          "effects": {"tables": [{"name": "%s_attempt" % m, "access": "insert"}, {"name": "%s_marker" % m, "access": "read"},
+                                 {"name": "%s_result" % m, "access": "insert"}], "url_properties": []},
+          "observe": {"target": {"kind": "db_write", "table": "%s_attempt" % m, "access": "insert", "predicate": None},
+                      "others": ["%s_result" % m], "window_s": 120, "min_effects": 1},
+          "cohabitants": [{"name": "com.example.cu.ReportMain#audit@1", "controllable": True, "via": "agent", "neutralized_by": "agent",
+                           "effects": {"tables": [{"name": "audit_log", "access": "insert"}]}}],
+          "cohabitants_uncontrolled": [], "injection": {"mode": "agent"}, "isolation": {"mode": "db_per_test"},
+          "agent": {"sites": [], "quartz": [], "clock": None}, "generation": "supported", "generation_reasons": []}
+    if tkind.endswith(".hardcoded") and scheduler in ("cron-utils", "cron4j"):
+        action = "cronutils_fire" if scheduler == "cron-utils" else "cron4j_fire"
+        bm["agent"]["sites"] = [{"id": "x", "class": "com.example.cu.ReportMain", "method": "%sLoop" % m, "line": 9, "action": action,
+                                 "role": "target", "expr": "0 2 * * *"}]
+    if tkind == "clock.hardcoded":
+        bm["agent"]["clock"] = {"scope": ["com.example.hr"], "target": "02:00", "zone": "UTC", "lead_ms": 30000}
+        bm["clock"] = {"target": "02:00", "scope": ["com.example.hr"]}
+    if tkind == "clock.externalized":
+        bm["trigger"]["overrides"] = ["--close.time=${FIRE_TIME}"]
+    bm.update(over)
+    return bm
+
+
+_CM_OS = _cm_bm("one_shot", "oneshot", "propagates", lifecycle="terminating", m="export",
+                name="com.example.os.ExportMain#export@0", file_stem="export-main-export", pascal_name="ExportMainExport",
+                start_method={"class": "com.example.os.ExportMain", "method": "main"}, injection={"mode": "none"},
+                effects={"tables": [{"name": "export_input", "access": "read"}, {"name": "export_result", "access": "insert"},
+                                    {"name": "export_marker", "access": "read"}], "url_properties": ["partner.base-url"]},
+                observe={"target": {"kind": "db_write", "table": "export_result", "access": "insert", "predicate": None}, "others": [],
+                         "window_s": 30, "min_effects": 1},
+                exit_code={"mapping": {"0": "success", "1": "uncaught exception", "2": "System.exit(2)", "3": "System.exit(3)"}},
+                cohabitants=[])
+
+
+def _cm_cli(bm, mode):
+    d = Path(tempfile.mkdtemp())
+    (d / "bm.json").write_text(_cm_json.dumps(bm), encoding="utf-8")
+    r = _cm_sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry-kind", mode, "--batch-map", str(d / "bm.json"), "--output", str(d / "tp")],
+                   capture_output=True, text=True)
+    try:
+        out = _cm_json.loads(r.stdout)
+    except ValueError:
+        out = {}
+    return r.returncode, out, r.stderr
+
+
+def _cm_cases(bm, mode="scheduled"):
+    cases, _note = pt.build_cron_main_plan(bm, mode)
+    return {c["id"]: c["expected"] for c in cases}, [c["id"] for c in cases], _note
+
+
+_CM_UNK = "unknown"
+check("REQ-505b: cron_main resident cases per trigger.kind (cronProperty/cronAgent/clockProperty/clockShift)",
+      [_cm_cases(_cm_bm(s, k, _CM_UNK, m=m))[1] for s, k, m in (("cron-utils", "cronutils.externalized", "report"), ("cron-utils", "cronutils.hardcoded", "settle"),
+                                                              ("cron4j", "cron4j.externalized", "run"), ("cron4j", "cron4j.hardcoded", "execute"),
+                                                              ("hand_rolled", "clock.externalized", "close"), ("hand_rolled", "clock.hardcoded", "close"))],
+      [["cronProperty_report"], ["cronAgent_settle"], ["cronProperty_run"], ["cronAgent_execute"], ["clockProperty_close"], ["clockShift_close"]])
+_cmp_by = _cm_cases(_cm_bm("cron-utils", "cronutils.externalized", "caught", m="report"))[0]["cronProperty_report"]
+_cma_by = _cm_cases(_cm_bm("cron-utils", "cronutils.hardcoded", "propagates"))[0]["cronAgent_settle"]
+_cms_by = _cm_cases(_cm_bm("hand_rolled", "clock.hardcoded", "propagates", m="close"))[0]["clockShift_close"]
+check("REQ-505b: cron_main common expected — trigger_path/min_effects/window_s, override_args placeholder verbatim, agent{action}, clock{target,scope,lead_eff}",
+      ((_cmp_by["trigger_path"], _cmp_by["override_args"], _cmp_by["min_effects"], _cmp_by["window_s"], _cmp_by.get("assert_fired_within")),
+       (_cma_by["trigger_path"], _cma_by["agent"], _cma_by["override_args"]),
+       (_cms_by["trigger_path"], _cms_by["clock"], _cms_by["coexisting_effect_zero"])),
+      (("property", ["--report.cron=${FIRE_CRON_UNIX}"], 1, 120, True),
+       ("agent", {"action": "cronutils_fire", "period_ms": None}, []),
+       ("agent", {"target": "02:00", "scope": ["com.example.hr"], "lead_eff": 30000}, ["com.example.cu.ReportMain#audit@1"])))
+check("REQ-533c: cronAgent_/clockShift_ assert increase ≥ 1 only",
+      [(e["min_effects"], e.get("increase_only"), e.get("baseline_delta"), "exactly_once" in e) for e in (_cma_by, _cms_by)],
+      [(1, True, True, False), (1, True, True, False)])
+
+# 1회 실행형 — batch 모드
+_cm_rc, _cm_out, _cm_err = _cm_cli(_CM_OS, "batch")
+_cm_os = {c["id"]: c["expected"] for c in _cm_out.get("test_cases") or []}
+check("REQ-534d: one_shot batch-mode cases oneShot/oneShotFailure + exit_code/isolation",
+      (_cm_rc, [c["id"] for c in _cm_out.get("test_cases") or []],
+       [(_cm_os.get(i) or {}).get(k) for i in ("oneShot_export", "oneShotFailure_export") for k in ("trigger_path", "exit_code", "isolation")],
+       (_cm_os.get("oneShot_export") or {}).get("await_effect", {}).get("table"),
+       [(_cm_os.get("oneShotFailure_export") or {}).get(k) for k in ("marker_table", "marker_present", "target_unchanged", "external_calls")]),
+      (0, ["oneShot_export", "oneShotFailure_export"], ["oneshot", 0, "db_per_test", "oneshot", 2, "db_per_test"], "export_result",
+       ["export_marker", True, "export_result", {"partner.base-url": 0}]))
+check("REQ-505b: _batch_focal returns start_method for one_shot",
+      (Path(pt._batch_focal(_CM_OS)[0]).name, pt._batch_focal(_CM_OS)[1]), ("ExportMain.java", "main"))
+_cm_mm = [_cm_cli(_CM_OS, "scheduled"), _cm_cli(_cm_bm("cron-utils", "cronutils.hardcoded", "propagates"), "batch")]
+check("REQ-505b: lifecycle/mode mismatch → exit 2 + message (both directions)",
+      [(rc, "cron_main lifecycle %s not plannable with --entry-kind %s" % (lc, md) in err, out.get("test_cases"))
+       for (rc, out, err), lc, md in zip(_cm_mm, ("terminating", "resident"), ("scheduled", "batch"))],
+      [(2, True, None), (2, True, None)])
+_cm_lc_none = _cm_cli(_cm_bm("cron-utils", "cronutils.hardcoded", "propagates", lifecycle=None), "scheduled")
+check("REQ-505b: cron_main without lifecycle → exit 2 (fail closed, not planned as resident)",
+      (_cm_lc_none[0], "cron_main lifecycle None not plannable with --entry-kind scheduled" in _cm_lc_none[2]), (2, True))
+
+# §9 실패 표
+_P = "--bbtg.agent.period-ms=2000"
+_c4c = _cm_cases(_cm_bm("cron4j", "cron4j.hardcoded", "caught", m="execute"))
+_cuc = _cm_cases(_cm_bm("cron-utils", "cronutils.hardcoded", "caught"))
+_cup = _cm_cases(_cm_bm("cron-utils", "cronutils.hardcoded", "propagates"))
+_hrp = _cm_cases(_cm_bm("hand_rolled", "clock.hardcoded", "propagates", m="close"))
+_hrpx = _cm_cases(_cm_bm("hand_rolled", "clock.externalized", "propagates", m="close"))
+
+
+def _fail_row(plan, cid):
+    e = plan[0].get(cid) or {}
+    return (e.get("marker_present"), e.get("marker_table"), e.get("attempt_table"), _P in (e.get("override_args") or []), (e.get("agent") or {}).get("period_ms"),
+            e.get("continue_s"), e.get("additional_attempts_min"), e.get("quiet_s"), e.get("additional_attempts"), e.get("expect_container_exit"),
+            e.get("expect_exit_nonzero"))
+
+
+check("REQ-536d: §9 rows — cron4j caught continues, cron-utils caught continues, cron-utils propagates stops, hand_rolled propagates stops, one_shot failure",
+      ([p[1] for p in (_c4c, _cuc, _cup, _hrp, _hrpx)],
+       _fail_row(_c4c, "failureContinues_execute"), _fail_row(_cuc, "failureContinues_settle"), _fail_row(_cup, "failureStops_settle"),
+       _fail_row(_hrp, "failureStops_close"), _fail_row(_hrpx, "failureStops_close"),
+       [(_cup[0]["failureControl_settle"].get(k), _hrp[0]["failureControl_close"].get(k)) for k in ("marker_present", "min_effects", "expect_running")],
+       (_hrp[0]["failureStops_close"].get("clock"), _hrpx[0]["failureStops_close"].get("override_args")),
+       (_cm_os.get("oneShotFailure_export") or {}).get("exit_code")),
+      ([["cronAgent_execute", "failureContinues_execute", "failureControl_execute"], ["cronAgent_settle", "failureContinues_settle", "failureControl_settle"],
+        ["cronAgent_settle", "failureStops_settle", "failureControl_settle"], ["clockShift_close", "failureStops_close", "failureControl_close"],
+        ["clockProperty_close", "failureStops_close", "failureControl_close"]],
+       (True, "execute_marker", "execute_attempt", True, 2000, 6, 1, None, None, None, None),
+       (True, "settle_marker", "settle_attempt", True, 2000, 6, 1, None, None, None, None),
+       (True, "settle_marker", "settle_attempt", True, 2000, None, None, 6, 0, True, True),
+       (True, "close_marker", "close_attempt", False, None, None, None, None, None, True, True),
+       (True, "close_marker", "close_attempt", False, None, None, None, None, None, True, True),
+       [(False, False), (2, 1), (None, True)],
+       ({"target": "02:00", "scope": ["com.example.hr"], "lead_eff": 30000}, ["--close.time=${FIRE_TIME}"]),
+       2))
+# 시도 기록(오류) 테이블이 있으면 그것, 없으면 대상 효과 테이블 (spec §9 끝 문단)
+_cue = _cm_bm("cron-utils", "cronutils.hardcoded", "caught")
+_cue["effects"]["tables"].append({"name": "settle_error", "access": "insert"})
+check("REQ-536d: attempt_table = written error table when present, else observe target table",
+      (_cm_cases(_cue)[0]["failureContinues_settle"]["attempt_table"], _cuc[0]["failureContinues_settle"]["attempt_table"]), ("settle_error", "settle_attempt"))
+_hrc = _cm_cases(_cm_bm("hand_rolled", "clock.externalized", "caught", m="close"))
+check("REQ-536d: hand_rolled caught → notes, no failure case",
+      (_hrc[1], "failure continuation not observable for hand_rolled caught loop" in _hrc[2]), (["clockProperty_close"], True))
+_unk = [_cm_cases(_cm_bm(s, k, "unknown", m=m)) for s, k, m in (("cron-utils", "cronutils.hardcoded", "settle"), ("hand_rolled", "clock.hardcoded", "close"),
+                                                                 ("cron4j", "cron4j.hardcoded", "execute"))]
+check("REQ-536d: unknown → notes",
+      [(p[1], "failure case not generated: exception handling unknown" in p[2]) for p in _unk],
+      [(["cronAgent_settle"], True), (["clockShift_close"], True), (["cronAgent_execute"], True)])
+_ext = [_cm_cases(_cm_bm(s, k, "caught", m=m)) for s, k, m in (("cron-utils", "cronutils.externalized", "report"), ("cron4j", "cron4j.externalized", "run"))]
+check("REQ-536d: externalized cron → notes (R-6)",
+      [(p[1], p[2]) for p in _ext],
+      [(["cronProperty_report"], "failure continuation not observable for externalized cron-utils entry (fires once)"),
+       (["cronProperty_run"], "failure continuation not observable for externalized cron4j entry (fires once)")])
+_nom = _cm_bm("cron-utils", "cronutils.hardcoded", "caught")
+_nom["effects"]["tables"] = [t for t in _nom["effects"]["tables"] if t["access"] != "read"]
+_nom_os = _cm_copy.deepcopy(_CM_OS)
+_nom_os["effects"]["tables"] = [t for t in _nom_os["effects"]["tables"] if t["name"] != "export_marker"]
+check("REQ-536d: no marker (read) table → no failure case + notes (resident and one_shot)",
+      [(p[1], "failure case not generated: no marker table" in p[2]) for p in (_cm_cases(_nom), _cm_cases(_nom_os, "batch"))],
+      [(["cronAgent_settle"], True), (["oneShot_export"], True)])
+_cm_sched = _cm_cli(_cm_bm("cron-utils", "cronutils.externalized", "caught", m="report"), "scheduled")
+check("REQ-536d: CLI scheduled cron_main prints notes list (R-6) + cases",
+      (_cm_sched[0], [c["id"] for c in _cm_sched[1].get("test_cases") or []], _cm_sched[1].get("notes")),
+      (0, ["cronProperty_report"], ["failure continuation not observable for externalized cron-utils entry (fires once)"]))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

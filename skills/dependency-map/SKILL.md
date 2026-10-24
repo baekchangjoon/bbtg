@@ -133,6 +133,10 @@ generate-tests.md 파이프라인에서 다음과 같이 참조합니다:
 batch-map 의 `parallel_safety.tables` 로 보강해 `## 의존성 트리` 안의 `[Scheduled]`/`[Quartz]` 접근 테이블 노드에 `[Table]` 라인으로 싣는다
 (`derive-test-data` 가 읽는다).
 
+4c `cron_main`(F9 순수 Java `main` 크론) batch-map 은 상주형이면 `--entry-kind scheduled`, 1회 실행형이면 `--entry-kind batch` 로 준다.
+두 모드 모두 루트 라벨은 `[CronMain]`이고 위와 같이 `parallel_safety.tables` 를 `[Table]` 라인으로 보강한다(직접 JDBC 라 호출 트리에 잘 안 잡힌다).
+산출물 이름은 batch-map 에 저장된 `file_stem` 이다. 이 batch-map 은 `inspect-batch --cron-main "<main FQN>#<method>@<k>"` 로 만든다.
+
 ## 배치 산출물 예시 (`--entry-kind batch`)
 
 `## 의존성 트리` 안에 Step 별 `[Reader]`/`[Writer]` 의사 노드와 `[Table]` 라인이 들어갑니다

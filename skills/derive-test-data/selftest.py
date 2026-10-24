@@ -492,6 +492,45 @@ _xcli = _xsp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry", "execut
 check("REQ-505b: CLI --entry executor … → resident_observe(export_log) 출력 (exit 0)",
       (_xcli.returncode, '"resident_observe"' in _xcli.stdout, "export_log" in _xcli.stdout), (0, True, True))
 
+# 4c REQ-505b: cron <main FQN>#<method>@<k> — 저장 file_stem, dependency-map 이 없으면 batch-map parallel_safety 테이블로 대신한다
+_cbad = []
+for _b in ("cron com.example.cu.ReportMain#settle", "cron ReportMain#settle@x"):
+    try:
+        dtd.parse_entry_arg(_b)
+    except ValueError as _e:
+        _cbad.append(str(_e))
+check("REQ-505b: cron selector with @k parsed (bad form → exact message)",
+      (dtd.parse_entry_arg("cron com.example.cu.ReportMain#settle@2"), _cbad),
+      (("cron", "com.example.cu.ReportMain#settle@2"),
+       ['--entry 형식: "cron <main FQN>#<method>@<k>" (예: cron com.example.cu.ReportMain#settle@1)'] * 2))
+_cgd = Path(tempfile.mkdtemp())
+(_cgd / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+(_cgd / ".bbtg/artifacts/batch-map/report-main-settle.json").write_text(json.dumps({
+    "kind": "cron_main", "name": "com.example.cu.ReportMain#settle@2", "file_stem": "report-main-settle", "lifecycle": "resident",
+    "observe": {"target": {"kind": "db_write", "table": "settle_attempt", "access": "insert", "predicate": None}},
+    "parallel_safety": {"tables": [{"name": "SETTLE_ATTEMPT", "access": "insert"}, {"name": "SETTLE_MARKER", "access": "read"}]},
+    "cohabitants": [{"name": "com.example.cu.ReportMain#audit@1", "effects": {"tables": [{"name": "audit_log", "access": "insert"}]}}]}), encoding="utf-8")
+_cg = dtd.resident_observe_guidance("cron com.example.cu.ReportMain#settle@2", str(_cgd))
+try:
+    dtd.resolve_entry_artifact("cron com.example.cu.ReportMain#settle@9", str(_cgd))
+    _cmiss = ""
+except ValueError as _e:
+    _cmiss = str(_e)
+check("REQ-505b: cron_main → 저장 file_stem batch-map·관측 대상 규칙, batch-map 없으면 inspect-batch --cron-main 안내",
+      (dtd.entry_stem("cron", "com.example.cu.ReportMain#settle@2", str(_cgd)), Path(_cg["batch_map"]).name, _cg["target"].get("table"),
+       "--cron-main" in _cmiss),
+      ("report-main-settle", "report-main-settle.json", "settle_attempt", True))
+_ccli = _xsp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry", "cron com.example.cu.ReportMain#settle@2", "--project-root", str(_cgd), "--format", "json"],
+                 capture_output=True, text=True)
+try:
+    _cout = json.loads(_ccli.stdout)
+except ValueError:
+    _cout = {}
+check("REQ-505b: cron_main without dependency-map → batch-map tables only (CLI json, exit 0, cohabitant tables excluded)",
+      (_ccli.returncode, _cout.get("tables_involved"), (_cout.get("resident_observe") or {}).get("target", {}).get("table"),
+       "AUDIT_LOG" in _ccli.stdout.upper(), bool(_cout.get("dependency_map_fallback"))),
+      (0, ["SETTLE_ATTEMPT", "SETTLE_MARKER"], "settle_attempt", False, True))
+
 
 def main():
     failed = [r for r in _results if not r[1]]

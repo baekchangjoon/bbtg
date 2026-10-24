@@ -598,6 +598,31 @@ for _e in ("executor com.example.jx.Main#main", "executor com.example.jx.Main#ma
         _xbad.append(_e)
 check("REQ-505b", "@k 없는 선택자·batch-map 없는 선택자 → ValueError", len(_xbad) == 4, str(_xbad))
 
+# 4c REQ-505b: cron <main FQN>#<method>@<k> — 저장 pascal_name + 상주형 ScheduledBlackBoxTest / 1회 실행형 BatchBlackBoxTest
+(_xbmd / "report-main-settle.json").write_text(json.dumps({"kind": "cron_main", "name": "com.example.cu.ReportMain#settle@2", "lifecycle": "resident",
+                                                            "file_stem": "report-main-settle", "pascal_name": "StoredSettle"}), encoding="utf-8")
+(_xbmd / "export-main-export.json").write_text(json.dumps({"kind": "cron_main", "name": "com.example.os.ExportMain#export@0", "lifecycle": "terminating",
+                                                            "file_stem": "export-main-export", "pascal_name": "ExportMainExport"}), encoding="utf-8")
+_crecs = [{"java_class": type("C", (), {"name": n})(), "path": n, "source": ""} for n in (
+    "StoredSettleScheduledBlackBoxTest", "ReportMainSettleScheduledBlackBoxTest", "StoredSettleBatchBlackBoxTest",
+    "ExportMainExportBatchBlackBoxTest", "ExportMainExportScheduledBlackBoxTest")]
+_cq = lambda e: [x["class"] for x in cli.build_entry_query(e, _crecs, {"blackbox": None}, batch_map_dir=_xbmd)["existing"]]
+check("REQ-505b", "cron selector with @k parsed — resident → <pascal>ScheduledBlackBoxTest, one_shot → <pascal>BatchBlackBoxTest",
+      (_cq("cron com.example.cu.ReportMain#settle@2"), _cq("cron com.example.os.ExportMain#export@0"))
+      == (["StoredSettleScheduledBlackBoxTest"], ["ExportMainExportBatchBlackBoxTest"]),
+      str((_cq("cron com.example.cu.ReportMain#settle@2"), _cq("cron com.example.os.ExportMain#export@0"))))
+check("REQ-505b", "cron_main stored pascal_name used for test class lookup (재조합 ReportMainSettle 아님)",
+      "ReportMainSettleScheduledBlackBoxTest" not in _cq("cron com.example.cu.ReportMain#settle@2"), str(_cq("cron com.example.cu.ReportMain#settle@2")))
+_cbad = []
+for _e in ("cron com.example.cu.ReportMain#settle", "cron com.example.cu.ReportMain#settle@9"):
+    try:
+        _cq(_e)
+        _cbad.append(None)
+    except ValueError as _ex:
+        _cbad.append(str(_ex))
+check("REQ-505b", "cron 선택자 형식 오류 → 정확한 문구, batch-map 없음 → inspect-batch --cron-main 안내",
+      _cbad[0] == '--entry 형식: "cron <main FQN>#<method>@<k>" (예: cron com.example.cu.ReportMain#settle@1)' and "--cron-main" in (_cbad[1] or ""), str(_cbad))
+
 
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

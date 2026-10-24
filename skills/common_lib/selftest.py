@@ -377,6 +377,26 @@ check("REQ-505b: 선택자 정규식 executor <FQN>#<method>@<k> / quartz <SCHED
       ([bool(_ep.EXECUTOR_SELECTOR_RE.match(s)) for s in ("com.example.jx.Main#main@3", "a.B$C#run@12", "com.example.jx.Main#main", "Main#main@x", "#m@1")],
        [bool(_ep.QUARTZ_SCHED_SELECTOR_RE.match(s)) for s in ("schedA/report.dailyReport", "QuartzScheduler/ram.heartbeatJob", "report.dailyReport", "a/b", "/g.n")]),
       ([True, True, False, False, False], [True, True, False, False, False]))
+# 4c REQ-505b: cron_main(F9) — 상주형 role=resident, 1회 실행형 role=runner, 저장 file_stem·pascal_name 우선 (spec §3.3)
+with tempfile.TemporaryDirectory() as _d:
+    _cmp = Path(_d) / "c.json"
+    _cmr = {"kind": "cron_main", "name": "com.example.cu.ReportMain#settle@2", "source_file": "x", "lifecycle": "resident",
+            "file_stem": "report-main-settle", "pascal_name": "ReportMainSettle",
+            "start_method": {"class": "com.example.cu.ReportMain", "method": "settle"},
+            "job": {"class": "com.example.cu.Other", "method": "ignored", "site": {"class": "com.example.cu.ReportMain", "method": "settleLoop"}}}
+    _cmp.write_text(_json.dumps(_cmr), encoding="utf-8")
+    _cres = _lbm(_cmp)
+    _cmp.write_text(_json.dumps(dict(_cmr, name="com.example.os.ExportMain#export@0", lifecycle="terminating", file_stem="stored-export",
+                                     pascal_name="StoredExport", start_method={"class": "com.example.os.ExportMain", "method": "main"})), encoding="utf-8")
+    _cone = _lbm(_cmp)
+    check("REQ-505b: cron_main resident → StartMethod(role=resident); one_shot → role=runner; stored file_stem/pascal_name",
+          ([(s.class_fqn, s.method_name, s.role) for s in _cres.start_methods], _cres.file_stem(), _cres.pascal_name(),
+           [(s.class_fqn, s.method_name, s.role) for s in _cone.start_methods], _cone.file_stem(), _cone.pascal_name()),
+          ([("com.example.cu.ReportMain", "settle", "resident")], "report-main-settle", "ReportMainSettle",
+           [("com.example.os.ExportMain", "main", "runner")], "stored-export", "StoredExport"))
+check("REQ-505b: CRON_SELECTOR_RE accepts 'a.B#m@0', rejects 'a.B#m'",
+      [bool(_ep.CRON_SELECTOR_RE.match(s)) for s in ("a.B#m@0", "com.example.cu.ReportMain#settle@2", "a.B$C#run@12", "a.B#m", "a.B#m@x", "#m@1")],
+      [True, True, True, False, False, False])
 # REQ-162: cron_eval — 런타임 가드와 inspect-batch 정적 판정이 공유하는 cron 평가기
 from common_lib import cron_eval as _ce  # noqa: E402
 from datetime import datetime as _dt, timezone as _tz  # noqa: E402
