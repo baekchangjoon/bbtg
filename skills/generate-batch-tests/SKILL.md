@@ -14,6 +14,8 @@ description: Use when the user asks to generate black-box tests for a Spring Bat
 
 > 스케줄 진입점(`scheduled_method`/`quartz_job`, `@Scheduled`·Quartz)은 `skills/generate-scheduled-tests/SKILL.md` 를 따른다. 두 종류가 함께 있으면 pre-step(compose·DDL)은 한 번만 수행한다.
 
+> 4c: 순수 Java `main`이 작업 후 끝나는 1회 실행형 F9(`kind == "cron_main"`, `lifecycle == "terminating"`)는 Spring Batch 메타 테이블이 없다. 아래 "4c: 1회 실행형 F9" 절을 따르고, 이 문서의 O2(`STATUS`)·`BatchMeta` 규칙은 적용하지 않는다. 상주 크론 `main`(`lifecycle == "resident"`)은 `generate-scheduled-tests`다.
+
 배치 Job/Runner 를 **별도 프로세스(컨테이너)로 1회 실행**하고, 메타테이블·업무 테이블·WireMock 으로 결과를 단언하는 블랙박스 테스트를 만든다. 순서는 Pre-Step → B0 → B0.5 → B1 → B2 → B3 → B4 → B5 → B6 이며 생략하지 않는다.
 
 ## Core Principles
@@ -394,4 +396,93 @@ class SettleBatchBlackBoxTest {
 | exit 1 + 상관 행 없음 | 환경(컨텍스트 로드·설정 주입·DB 접속) — `forms-probe.json` 확인 |
 | exit 2, 또는 알 수 없는 Job 이름·XML 경로로 인한 exit 1(Spring Batch 5.1은 알 수 없는 Job에 exit 1을 낸다) | 환경(Job 이름·XML 경로) — exit 1 또는 2 모두 가능하다 |
 | 시한 초과 | 시한 초과 |
+
+## 4c: 1회 실행형 F9 (순수 Java `main`이 작업을 하고 끝남)
+
+`inspect-batch --list`에서 `kind == "cron_main"`이고 `lifecycle == "terminating"`인 진입점(`form == "F9"`, `scheduler == "one_shot"`)은 이 절을 따른다. 루프·스케줄러 없이 `main`이 작업(DB 읽기·쓰기, HTTP 호출)을 하고 정상 반환하거나 `System.exit(n)`으로 끝난다. Spring Batch가 아니므로 `BATCH_` 메타 테이블이 없다 — 판정은 종료 코드 + 업무 테이블(테스트 스키마) + WireMock 요청 수다. 상주형(`lifecycle == "resident"`)은 `generate-scheduled-tests`의 4c 절을 따른다.
+
+### 4c 사전 단계
+
+1. `mvn -q -DskipTests package` → `prepare-test-env --path . --resolve-classpath` — F2와 같다(비 Boot `batch` 서비스, 샌드박스 `bbtg-sandbox`만). 1회 실행형은 Pre-Step 4(Spring Batch 메타 스키마 provisioning)를 하지 않는다. 업무 DDL은 `docker/init-db/*.sql`이고 테스트마다 만드는 스키마에 적용된다.
+2. `python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --cron-main "com.example.os.ExportMain#export@0"` — 선택자는 `<main FQN>#<method>@<k>`. `generation: unsupported` 진입점(`config_source_dynamic: one_shot exit code not statically resolvable`, `jdbc_url_hardcoded:` 등)은 건너뛰고 사유를 보고한다.
+3. **주입 실효 프로브**: F2와 같은 명령 `run-batch-job --probe-forms`가 1회 실행형도 프로브 스키마로 한 번 실행하고, 그 스키마에 쓰기 ≥ 1 또는 WireMock `/t/<probe-tid>/` 요청 ≥ 1을 확인한다(effects 종류에 맞는 쪽만 요구). 0이면 `override_unverified: one_shot overrides did not take effect`이고 그 진입점은 생성하지 않는다. `probe.verified == true`가 된 뒤 `inspect-batch --cron-main`을 다시 실행한다.
+4. `plan-tests --entry-kind batch --batch-map <batch-map>` — 1회 실행형은 배치 모드에서만 계획한다(상주형을 배치 모드로 주면 exit 2). 케이스 id가 곧 메서드 이름이다.
+
+| 케이스 id | 조건 | 기대(`expected`) 요점 |
+|---|---|---|
+| `oneShot_<m>` | 항상 | 종료 코드 `exit_code`(대개 0, `exit_code.mapping`) + 효과(행 수·값, WireMock 요청 수), `isolation = db_per_test` |
+| `oneShotFailure_<m>` | 표식(읽기) 테이블이 있고 `exception_handling`이 `unknown`이 아님 | 표식 행 setup → 비0 종료 코드(가장 작은 `System.exit` 리터럴, 없으면 1) + 대상 테이블 불변(롤백, `target_unchanged`) + 외부 호출 0 |
+
+### 4c 생성 규칙 (B0~B6 규칙, F2 규칙에 더한다)
+
+- **O1 격리 = 테스트별 스키마(`db_per_test`)**: 1회 실행형은 tid를 전할 파라미터 채널이 없어 공유 DB + `bbtg.tid` 상관 대신 스키마로 격리한다. DB effects(읽기·쓰기)가 있으면 메서드마다 `try (TestSchema schema = TestSchema.create(tid))`(이름 `<test.schema.base>_<tid>`)를 열고 setup SQL을 `schema.db().executeFile("sql/<file_stem>-setup.sql", Map.of(…))`로 **그 스키마**에 적용한다. DB effects가 없는 HTTP 전용 앱이면 스키마를 만들지 않고 `launchPlainMain`의 `schema` 인자에 `null`을 준다. 메서드 안에서 `drop()`/`close()`를 빠뜨리지 않는다(try-with-resources).
+- **O2 실행**: `BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, "<file_stem>", schema, Map.of(), Duration.ofMinutes(5));`. 두 번째 인자는 batch-map `file_stem`(진입점 구분), `Map.of()`는 DB 아닌 `overrides[]` 키를 테스트가 정하는 값(기본 비어 있음 — DB URL·자격·WireMock base URL은 런처가 테스트 스키마·`/t/<tid>/`로 넣는다). 타임아웃은 **리터럴** `Duration.ofX(N)`이고 10분을 넘기지 않는다(check-test-code BB3이 `launch`와 함께 `launchPlainMain`도 검사한다). `--spring.*`·`-D` 인자를 테스트가 만들지 않는다.
+- **O3 판정**: 종료 코드 `assertEquals(<exit_code>, r.exitCode())` + 업무 테이블 단언(`schema.db().count(…)` 결과 — 행 수·값) + WireMock 요청 수. `BATCH_` 메타 테이블·`BatchMeta`·`findExecutionByParam`을 쓰지 않는다(SUT에 없다). 종료 코드는 batch-map `exit_code.mapping`(`"0": "success"`, `"<n>": "System.exit(<n>)"`, `"1": "uncaught exception"`)이 정한다. 종료 코드만 단언하면 BB2 위반이다.
+- **O4 HTTP effects**: WireMock 스텁을 `/t/${TID}/…`로 등록하고 `WireMockStubs.verifyCount(<n>, "/t/" + tid + "/<경로>")`로 요청 수를 단언한다(HTTP 전용 앱은 이것이 BB2 근거다). `finally`에서 `WireMockStubs.remove(stubId)`.
+- **O5 락**: 클래스에 `@ResourceLock(value = "batch:global", mode = READ)`. 테스트별 스키마와 `url_prefix` 격리라 테이블 락·`batch:global` READ_WRITE는 요구되지 않는다(BB4).
+- **O6 기본 스키마 불변**: 실행 전후 `Db.count(…)`(기본 스키마) 행 수가 같음을 단언하고 메시지에 `override not effective`를 넣는다(F2-5 진단과 같은 취지).
+- **O7 실패 케이스**: `oneShotFailure_`는 표식 행 setup → 비0 종료 코드(`expected.exit_code`) → 대상 테이블 행 수가 setup 그대로(`expected.target_unchanged`) → 외부 호출 0(`verifyCount(0, …)` 대신 `WireMockStubs.count`로 0 단언). 오류 기록 테이블(`expected.error_table`)이 있으면 그 행도 확인한다. 이 케이스는 효과를 기다리지 않는다(`await_effect` 없음). 실패 쪽 테스트는 green이 정상이다.
+- **O8 SQL 플레이스홀더**: F2-7과 같다(`${KEY}`는 `?` 바인딩).
+
+### 4c 지원 클래스
+
+`BatchLauncher`는 `TestSchema`를 참조하므로 1회 실행형이 없는 프로젝트도 컴파일에 필요하다. 템플릿 위치:
+
+| 출처 | 파일 |
+|---|---|
+| `skills/generate-batch-tests/templates/` | `BatchLauncher.java`, `BatchMeta.java`, `Db.java` |
+| `skills/common_lib/java_templates/` | `TestSchema.java`, `SchemaDb.java` |
+
+모두 첫 줄 `package ${PACKAGE};`만 치환해 테스트 소스 루트에 복사한다(이미 있으면 재사용). 4c 이전 사본은 비밀번호 env 폴백이 없어 실행기가 exit 3으로 거부하므로 다시 복사한다.
+
+### 4c 테스트 코드 패턴 (발췌)
+
+```java
+@Tag("blackbox")
+@Execution(ExecutionMode.CONCURRENT)
+@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)
+class ExportMainExportBatchBlackBoxTest {
+    private static final String ENTRY = "export-main-export";                                   // batch-map file_stem
+
+    @Test
+    void oneShot_export() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        long baseSchemaBefore = Db.count("SELECT COUNT(*) FROM export_result");
+        String stubId = WireMockStubs.register(Db.resource("wiremock/export-partner-ok.json").replace("${TID}", tid));
+        try (TestSchema schema = TestSchema.create(tid)) {
+            schema.db().executeFile("sql/export-main-export-setup.sql", Map.of("TID", tid));
+            BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, ENTRY, schema, Map.of(), Duration.ofMinutes(5));
+            assertEquals(0, r.exitCode(), "exit_code.mapping: 0 = success");
+            assertEquals(2, schema.db().count("SELECT COUNT(*) FROM export_result"), "내보낸 행 수");
+            WireMockStubs.verifyCount(1, "/t/" + tid + "/partner/notify");                       // HTTP effects
+        } finally {
+            WireMockStubs.remove(stubId);
+        }
+        assertEquals(baseSchemaBefore, Db.count("SELECT COUNT(*) FROM export_result"), "override not effective: 기본 스키마 행 수 변화");
+    }
+
+    @Test
+    void oneShotFailure_export() throws Exception {
+        String tid = BatchLauncher.nextTid();
+        try (TestSchema schema = TestSchema.create(tid)) {
+            schema.db().executeFile("sql/export-main-export-setup.sql", Map.of("TID", tid));
+            schema.db().execute("INSERT INTO export_marker (id) VALUES (1)");                  // expected.marker_table 표식
+            long before = schema.db().count("SELECT COUNT(*) FROM export_result");
+            BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, ENTRY, schema, Map.of(), Duration.ofMinutes(5));
+            assertEquals(2, r.exitCode(), "exit_code: System.exit(2)");
+            assertEquals(before, schema.db().count("SELECT COUNT(*) FROM export_result"), "대상 불변(롤백)");
+            assertEquals(0, WireMockStubs.count("POST", "/t/" + tid + "/partner/notify"), "외부 호출 0");
+        }
+    }
+}
+```
+
+### 4c 실패 분류
+
+| 메시지 | 분류 |
+|---|---|
+| `one-shot timeout after <t>: …` | 시한 초과 — 컨테이너를 강제 제거했다(`markLeak` 경로). 시한과 앱 실행 시간 확인 |
+| 종료 코드 ≠ 기대, 로그에 앱 예외 | SUT 결함 (실패 시나리오 테스트가 아닌데 종료 코드가 어긋났을 때) |
+| 종료 코드 ≠ 0 + 스키마·외부 호출 변화 없음 + DB 접속 오류 | 환경 — 주입 실효(`override_unverified:`)와 `--probe-forms` 확인 |
+| `override not effective: 기본 스키마 행 수 변화` | 환경 |
 <!-- forms:end -->

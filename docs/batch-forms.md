@@ -1,10 +1,10 @@
 # 배치 실행 형태 추가 가이드
 
-bbtg는 배치를 실행 형태(F1~F9)로 나눠 다룬다. 형태마다 다른 사실(탐지 신호, 수명, 런타임, 트리거 수단, 설정 주입 수단)은 **형태 레지스트리**와 **런타임 어댑터** 두 곳에 모여 있다. 이 문서는 새 형태를 추가하려는 개발자를 위한 것이다. 4a(F2·F6a)와 4b(F3 Spring Quartz, F5 순수 Java Quartz, F7 Boot Timer·Executor, F8 순수 Java Timer·Executor)가 이 절차로 추가됐고, 4b의 사례는 10~12절에 있다. 지원 형태와 한계 표는 README의 "지원 배치 형태" 절에 있다.
+bbtg는 배치를 실행 형태(F1~F9)로 나눠 다룬다. 형태마다 다른 사실(탐지 신호, 수명, 런타임, 트리거 수단, 설정 주입 수단)은 **형태 레지스트리**와 **런타임 어댑터** 두 곳에 모여 있다. 이 문서는 새 형태를 추가하려는 개발자를 위한 것이다. 4a(F2·F6a)와 4b(F3 Spring Quartz, F5 순수 Java Quartz, F7 Boot Timer·Executor, F8 순수 Java Timer·Executor)와 4c(F9 순수 Java `main` 크론)가 이 절차로 추가됐고, 4b의 사례는 10~12절, 4c의 사례는 13절에 있다. 지원 형태와 한계 표는 README의 "지원 배치 형태" 절에 있다.
 
 ## 읽기 전에
 
-- **형태(form)**: 엔트리포인트 하나의 실행 방식 코드. `F1`·`F1r`·`F2`·`F3`·`F4`·`F5`·`F6a`·`F6b`·`F6c`·`F7`·`F8`이 등록돼 있고, 3a·3b 형태(리스너·DB 저장 잡)는 `ext`, 분류할 수 없으면 `unknown`이다.
+- **형태(form)**: 엔트리포인트 하나의 실행 방식 코드. `F1`·`F1r`·`F2`·`F3`·`F4`·`F5`·`F6a`·`F6b`·`F6c`·`F7`·`F8`·`F9`가 등록돼 있고, 3a·3b 형태(리스너·DB 저장 잡)는 `ext`, 분류할 수 없으면 `unknown`이다.
 - **런타임(runtime)**: 앱을 띄우는 방식. `boot`(Spring Boot), `spring`(Boot 없이 Spring `ApplicationContext`를 직접 띄움), `plain`(Spring 없음).
 - **수명(lifecycle)**: `terminating`(작업 후 프로세스가 끝남) 또는 `resident`(스스로 끝나지 않음).
 - batch-map에는 `runtime`·`runtime_evidence`·`form`·`lifecycle`만 새로 쓴다(4b는 그 형태의 진입점에만 `readiness`·`agent`·`injection.mode`·`isolation.components`·`site`·`task`를 더한다). 기존 4개 fixture(`springboot-batch`·`springboot-scheduled`·`springboot-listener`·`springboot-dbjob`)의 기존 판정 필드는 바뀌면 안 되며, 골든 비교(`tests/golden/forms-baseline/`, 제외 필드 목록은 `tests/forms_golden.py`의 `EXCLUDED_TOP`·`EXCLUDED_NESTED`)가 이를 검사한다.
@@ -82,16 +82,16 @@ Boot 로더·패키징 리터럴(`bootJar`, `BOOT-INF`, `PropertiesLauncher`, `J
 
 ## 5. 생성 패턴
 
-테스트 생성 지시는 각 생성 스킬 SKILL.md의 `<!-- forms:begin -->` … `<!-- forms:end -->` 사이에 둔다(F2는 `skills/generate-batch-tests/SKILL.md`, F6a·F3·F5·F7·F8은 `skills/generate-scheduled-tests/SKILL.md`). 런타임·형태 lint는 이 사이만 본다.
+테스트 생성 지시는 각 생성 스킬 SKILL.md의 `<!-- forms:begin -->` … `<!-- forms:end -->` 사이에 둔다(F2·F9 1회 실행형은 `skills/generate-batch-tests/SKILL.md`, F6a·F3·F5·F7·F8·F9 상주형은 `skills/generate-scheduled-tests/SKILL.md`). 런타임·형태 lint는 이 사이만 본다.
 
-- 새 형태도 기존 클래스 접미사를 쓸지, 새 접미사를 둘지 정한다. 4a·4b는 새 접미사를 두지 않았다(F2 `*BatchBlackBoxTest`, F6a·F3·F5·F7·F8 `*ScheduledBlackBoxTest`).
+- 새 형태도 기존 클래스 접미사를 쓸지, 새 접미사를 둘지 정한다. 4a·4b·4c는 새 접미사를 두지 않았다(F2·F9 1회 실행형 `*BatchBlackBoxTest`, F6a·F3·F5·F7·F8·F9 상주형 `*ScheduledBlackBoxTest`).
 - 라우팅 표를 함께 고친다: `commands/create.md`(형태·런타임 → 생성 스킬), `commands/run.md`(클래스 접미사 → 실행기).
 - 생성물 정적 검사 규칙은 `skills/check-test-code/cli.py`에 둔다. 4a 규칙: `[R-F1]`(상주형 SUT 정지가 try-with-resources 또는 `finally`의 `stop()`/`close()`), `[R-F2]`(overlay를 쓰면 `finally`/`@AfterEach`에서 `BatchLauncher.removeOverlay(`), `[SQL1]`(batch·scheduled 프로필에서 따옴표로 감싼 `${KEY}` 바인딩 금지). 4b 규칙: `[R-F3]`(Boot 상주형의 외부 URL 재정의 인자 `--<key>=http://wiremock:8080/t/` + tid, `lock` 진입점의 `@ResourceLock("bbtg.wiremock.host:<host>:<port>", READ_WRITE)`), `[R-F4]`(테스트 소스가 agent 경로·설정을 직접 참조하지 않음 — 양성·음성 사본 `tests/validate-fixtures/rf3-*`·`rf4-*`). 규칙마다 양성·음성 검사를 둔다. R-F1·R-F2는 `tests/validate-fixtures/resident-*`·`forms-batch-*` 사본과 하네스 케이스, SQL1은 `skills/check-test-code/selftest.py`의 `REQ-552c:` 검사다.
 - Java 헬퍼(`skills/generate-batch-tests/templates/BatchLauncher.java`, `skills/generate-scheduled-tests/templates/ScheduledLauncher.java`)는 형태 lint 대상이다. 형태별 값은 batch-map에서 읽는다.
 
 ## 6. 실행기
 
-- 종료형(F2)은 `run-batch-job`, 상주형(F6a·F3·F5·F7·F8)은 `run-scheduled-job`이 실행한다. run record 형식(상태·소요·tid, `forced`·`leak`)은 1~3b와 같다.
+- 종료형(F2, F9 1회 실행형)은 `run-batch-job`, 상주형(F6a·F3·F5·F7·F8·F9)은 `run-scheduled-job`이 실행한다. run record 형식(상태·소요·tid, `forced`·`leak`)은 1~3b와 같다.
 - F2는 생성 전에 `run-batch-job --probe-forms`로 설정 주입이 실제로 먹는지 확인한다. 결과는 `.bbtg/artifacts/test-env/forms-probe.json`(`{jar_sha256, resources, entries}`)이고, 종료 코드는 0(전부 확인) / 1(일부 미확인) / 3(사전 조건) / 4(정리 누수) / 130(중단)이다. 다시 빌드해 jar가 바뀌면 프로브를 다시 돌려야 한다. **패키징 프로파일을 바꿔도 같다**: `mvn -Pshaded package`로 프로브한 뒤 테스트 실행이 기본 `package`로 다시 패키징하면 jar 다이제스트와 `classpath_strategy`가 달라져 사전 검사가 exit 3이다. 같은 프로파일로 패키징하고 `--skip-package`로 실행하거나, 바뀐 패키징으로 `--resolve-classpath` → `--probe-forms`를 다시 실행한다.
 - 상주형 비 Boot(4b)는 `run-scheduled-job`이 `runtime.json`의 `jar_digest`(prepare-test-env가 기록한 jar 내용 다이제스트)를 지금 jar와 비교한다. 없거나 다르면("stale jar") exit 3이므로 패키징을 바꾼 뒤에는 `prepare-test-env --resolve-classpath`를 다시 실행한다. 테스트의 앱 DB 비밀번호는 `runtime.json` `container_db.password`를 env `BBTG_SCHED_DB_PASSWORD`로만 넘긴다(argv에 싣지 않음).
 - 테스트 실행 시 `run-batch-job`의 `forms_precheck`가 범위·`probe.verified`·jar 다이제스트·classpath 전략·샌드박스 연결을 확인하고, 어긋나면 exit 3으로 거부한다.
@@ -100,7 +100,7 @@ Boot 로더·패키징 리터럴(`bootJar`, `BOOT-INF`, `PropertiesLauncher`, `J
 
 ## 7. fixture
 
-- 양성 fixture는 `tests/<fixture>`에 둔다. 4a: `tests/spring-batch-plain`(Spring Framework 6.1 + Spring Batch 5.1, JavaConfig F2 + XML F2), `tests/springboot-resident`(F6a 3개 + F6b 1개). 4b: `tests/spring-quartz-plain`(F3), `tests/java-quartz`(F5), `tests/springboot-executor`(F7), `tests/java-executor`(F8, 한 `main`에 등록 사이트 7개), `tests/forms-mixed`(F6c·F7·F6a 혼합, E2E-F10).
+- 양성 fixture는 `tests/<fixture>`에 둔다. 4a: `tests/spring-batch-plain`(Spring Framework 6.1 + Spring Batch 5.1, JavaConfig F2 + XML F2), `tests/springboot-resident`(F6a 3개 + F6b 1개). 4b: `tests/spring-quartz-plain`(F3), `tests/java-quartz`(F5), `tests/springboot-executor`(F7), `tests/java-executor`(F8, 한 `main`에 등록 사이트 7개), `tests/forms-mixed`(F6c·F7·F6a 혼합, E2E-F10). 4c: `tests/java-cron-main`(F9, 앱 7개 — 13절).
 - 정적 음성 앱은 `tests/forms-static/<이름>/`에 둔다(4a: 11개 — `job-operator`, `hardcoded-jdbc`, `remote-config`, `runtime-conflict`, `plain-java` 등). 빌드하지 않고 `inspect-batch --list`의 판정과 사유만 검사한다.
 - fixture의 `src/main/**`, `pom.xml`, `build.gradle*`, `src/main/resources/**`는 어떤 단계도 고치지 않는다. 생성 단계가 쓸 수 있는 위치는 `docker/**`, `.bbtg/**`, `target/**`, `src/test/**`뿐이며, E2E가 실행 뒤 git diff 0을 확인한다.
 - README의 Fixture 표와 하네스 케이스 수를 함께 고친다.
@@ -169,3 +169,22 @@ Boot 앱은 `Started … in N seconds` 로그로 기동 완료를 안다. 비 Bo
 - **비 Boot 설정 주입**: `overrides[].via`가 `jvm_sysprop`(`JAVA_TOOL_OPTIONS`의 `-D`), `env`, `overlay_file`(classpath 맨 앞 `/bbtg-overlay`의 같은 경로 파일) 중 하나다. 크론 값(공백 포함)은 `jvm_sysprop`로 넘길 수 없어 `overlay_file`·`env`만 쓴다. DB·base URL 역할의 키는 런처가 채운다. `env`로 넘기는 키는 호스트 docker CLI의 환경에도 들어가므로 금지 목록이 있다 — 이름 `PATH`·`HOME`·`HTTP(S)_PROXY`·`NO_PROXY`·`ALL_PROXY`·`SSL_CERT_FILE`·`SSL_CERT_DIR`·`KUBECONFIG`·`SSH_AUTH_SOCK`·`CONTAINER_HOST`·`DOCKER_CONFIG`·`GLIBC_TUNABLES`·`LOCALDOMAIN`·`HOSTALIASES`·`PERL5OPT`·`RUBYOPT`·`ZDOTDIR` 등과 접두 `DOCKER_`·`COMPOSE_`·`LD_`·`DYLD_`·`BUILDKIT_`·`PYTHON`·`NODE_`·`JAVA_`·`JDK_`·`_JAVA_`·`BBTG_`·`GO`·`XDG_`·`GIT_`·`SSH_`·`CONTAINERS_`·`MALLOC_`·`AWS_`·`GOOGLE_`·`AZURE_`·`RES_`(대소문자 무시), 그리고 문자 집합 `[A-Z_][A-Z0-9_]*` 밖의 키. 단일 목록은 `common_lib/config_sources.py`(`checked_via` — 모든 탐지기가 이 함수로 via를 정한다)와 `ScheduledLauncher.java`(실행 시점 재검사)에 같은 값으로 있고 selftest가 대조한다. 걸린 키는 inspect 단계에서 `via: null` + `config_source_dynamic:`이 된다. 넓은 접두(`PYTHON`·`JAVA_`·`GO` 등)는 `PYTHONISTA_MODE`·`JAVA_APP_PROFILE`·`GOOD_KEY` 같은 정당한 앱 키도 막는다 — 의도된 fail closed이며, 그런 앱은 키 이름을 바꾸거나 `jvm_sysprop`·`overlay_file` 출처를 쓴다.
 - **동거 작업 무력화**(spec §9.1): 같은·다른 스케줄러의 Quartz Job은 설정값 크론이면 먼 미래 크론 재정의, 아니면 agent pause. Executor·Timer는 지연 재정의 또는 agent suppress. 스케줄러 없는 루프와, 대상이 뜨는 경로에서 무력화가 먹지 않는 작업(F7 대상 옆의 하드코딩 `@Scheduled`·하드코딩 `SchedulingConfigurer`, F6a 대상 옆의 F7 작업)은 무력화할 수 없다 — 효과가 겹치면 `coexisting_conflict:`, 안 겹치면 `cohabitants_uncontrolled`다. 무력화한 작업은 생성 테스트가 효과 0을 사후 단언한다.
 - **작업 실패 관측**(spec §8.6): Quartz Job 예외(업무 롤백·오류 기록), Executor 작업 예외(이후 실행 중단), 같은 Timer의 형제 작업 중단을 실패 시나리오 + 대조군 쌍으로 생성한다. 실패 쪽은 green이 정상이다.
+
+## 13. 4c 사례: F9 순수 Java `main` 크론
+
+F9는 순수 Java `main`이 스스로 크론을 도는 앱이다. 한 형태가 상주형과 1회 실행형을 함께 가지는 첫 사례이고(`lifecycle`이 엔트리마다 다름), 즉시 실행 agent와 시계 이동을 쓰는 첫 사례다. 아래는 레지스트리에서 E2E까지 한 줄로 따라가는 예다. fixture는 `tests/java-cron-main/`(앱 7개), 고정 산출물은 `examples/forms/f9/<앱>/`이다.
+
+1. **레지스트리 `per_entry`** (`skills/common_lib/forms.py`): `FORMS["F9"] = Form("cron_main", PER_ENTRY, "scheduled", ("plain",), 신호)`. 레지스트리 `lifecycle`이 `per_entry`이면 탐지기가 엔트리마다 `lifecycle`(`resident`·`terminating`)을 batch-map에 쓰고, `forms.annotate`는 그 값을 그대로 둔다(없으면 `form_unknown: cron_main entry without lifecycle`). 라우팅은 lifecycle 필터 상수 대신 술어 `forms.is_resident(entry)`·`forms.is_terminating_nonboot(entry)`를 쓴다 — `--list`처럼 annotate 전 행에서는 레지스트리 lifecycle로 폴백하므로 기존 형태의 결과는 바뀌지 않는다(골든 비교가 고정). 신호는 크론 라이브러리 토큰만이다. `hand_rolled`·`one_shot`은 흔한 시각 API·`main`이라 신호가 아니라 탐지 결과로 판정한다.
+2. **탐지기** (`skills/inspect-batch/detect_cron_main.py`): `project.mains`의 도달 범위에서 패턴 사이트(cron-utils 루프·cron4j `Scheduler`·시각 비교 루프·1회 실행형)를 찾고, 합성 엔트리로 어댑터 `resident_main`을 불러 기동 `main`을 정한다. 이름은 `<main FQN>#<작업 메서드>@<k>`. 크론 값·목표 시각의 출처는 `config_sources.trace_java_expr`가 추적해 `externalized`(설정 키가 있음)와 `hardcoded`(리터럴)로 가른다. 지원할 수 없는 모양은 `generation: unsupported` + 닫힌 접두 사유(`trigger_unavailable:` 등)로 남기고 새 접두를 만들지 않는다.
+3. **트리거 경로**: `externalized`는 설정으로 1회 발화 값을 재정의한다(`property`). `hardcoded`는 agent가 필요하다.
+   - **agent 액션**: `cron4j_fire`(`schedule`·`start()`를 가로채 등록한 작업을 1회 발사)·`cron4j_suppress`(no-op 작업으로 교체)·`cronutils_fire`(`ExecutionTime`의 첫 다음-실행 계산만 lead 뒤로)·`cronutils_suppress`(매 계산 36500일 뒤로). 같은 `main` 안의 동거 크론 등록은 `*_suppress`로 무력화된다(`neutralized_by: agent`).
+   - **시계 이동** (`clock.*`): 시각을 직접 비교하는 루프(`hand_rolled`)이고 목표 시각이 리터럴이면 설정으로 당길 수 없다. agent가 `clock.scope`(기본 = 작업 클래스·`main` 클래스의 패키지) 접두 클래스의 `Instant.now()`·`currentTimeMillis()`·`new Date()` 등을 `OFFSET`만큼 이동해 목표 시각이 `lead_ms` 뒤에 오게 한다. 이동 상태는 SUT 프로세스 안에만 있어 원복 = 프로세스 종료다. 범위 밖 클래스가 시각을 읽으면 `trigger_unavailable: clock read outside app scope (<class>)`, 같은 JVM에 시각 기반 동거가 있으면 `coexisting_conflict: clock shift would move cohabitant <name>`이다.
+   - **설정 v2**: `agent_plan.serialize`(Python)와 `ScheduledLauncher.serializeAgent`(Java)와 `AgentConfig.parse`(agent)가 같은 바이트를 낸다. cron 액션·`site.N.expr`·`clock.*`가 하나라도 있으면 `version=2`, 없으면 4b와 같은 `version=1`이다. 값 문자 집합은 키별(`expr`·`clock.target`·`clock.zone`)이고 `clock.scope`는 JDK·라이브러리 접두를 금지한다. 세 구현의 parity는 selftest가 고정한다.
+   - **readiness**: `fires_target(plan)`은 `*_fire` 대상 사이트가 있을 때만 `agent_marker`를 고르고, `clock`만 있으면 고르지 않는다(`log_literal` 등 다른 신호 사용).
+4. **실행기**: 상주형은 `run-scheduled-job`(4b 비 Boot와 같은 `scheduled` 서비스·`runtime.json` 사전 검사), 1회 실행형은 `run-batch-job`이 `BatchLauncher.launchPlainMain`으로 돌린다. 1회 실행형은 tid를 전할 파라미터 채널이 없어 `db_per_test`(테스트별 스키마 `TestSchema`)를 쓰고(DB effects가 있을 때), `--probe-forms`가 프로브 스키마로 먼저 한 번 실행해 주입이 먹는지 확인한다. 지원 클래스 `TestSchema`·`SchemaDb`는 두 생성기가 공통 위치 `skills/common_lib/java_templates/`에서 복사한다.
+5. **plan-tests**: `cron_main` 분기는 모드가 lifecycle을 따른다 — 상주형은 `--entry-kind scheduled`(`cronProperty_`·`cronAgent_`·`clockProperty_`·`clockShift_`·`failureContinues_`·`failureStops_`·`failureControl_`), 1회 실행형은 `--entry-kind batch`(`oneShot_`·`oneShotFailure_`). 어긋나면 exit 2.
+6. **생성**: 상주형은 `generate-scheduled-tests`의 "4c" 절, 1회 실행형은 `generate-batch-tests`의 "4c" 절. 시계 이동 케이스는 앱이 쓴 시각 컬럼을 실제 시각과 비교하지 않는다(행 수·값만). 테스트는 agent·시계 이동 설정을 직접 다루지 않는다(`[R-F4]`).
+7. **fixture**: 앱 7개 — `cron-utils`(설정 크론 + 하드코딩 크론 + 동거 감사 루프), `cron4j`, `hand-rolled`(리터럴 `LocalTime`), `hand-rolled-config`(설정 시각), `one-shot`(`System.exit` 경로 포함), `cron-expression`(spring `CronExpression` → `form_unknown`), `cron-unsupported`(`trigger_unavailable:` 2행). 각자 Maven 단일 모듈이고 SUT 소스는 도구가 고치지 않는다.
+8. **E2E**: E2E-F9는 앱별로 나뉜 케이스(`f9-cu`·`f9-c4j`·`f9-hr`·`f9-hrc`·`f9-os`·`f9-static`)가 prepare → agent 빌드 → analyze → generate → run 순으로 돌고, 효과 판정(원래 주기가 관측 창보다 긴 작업의 "창 안 정확히 1회" 독립 관측 포함)·시계 원복의 독립 관측(기동 하트비트 행의 시각이 실제 시각 ±5분)·소스 무수정·누수 0을 단언한다. E2E-F1은 앱 7개의 `--list` 판정, E2E-F11은 `examples/forms/f9/`의 check-test-code·plan 일치·지원 클래스 = 현재 템플릿이다.
+
+새 형태가 F9처럼 한 kind 안에서 수명이 갈리면 `PER_ENTRY`를 쓰고, 엔트리 `lifecycle`을 쓰는 곳(라우팅·plan 모드·runner 수집)이 레지스트리 상수가 아니라 술어를 보는지 확인한다.

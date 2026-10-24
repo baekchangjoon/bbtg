@@ -87,7 +87,20 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
 - **테스트 전용 프로퍼티** `bbtg.agent.test.fail-transform=<클래스명>` 은 agent selftest 가 fail-closed 경로를 검증하려고 그 타입 변환을 일부러 실패시키는 스위치입니다.
   생성 테스트·실행기는 쓰지 않으며, 실제 실행에 주면 SUT 가 기동하지 않습니다.
   `bbtg.agent.test.fail-cron=<이벤트>`(예: `c4j-pre`, `cu-timeToNextExecution`)도 같은 시험용 스위치로, cron advice 처리 중 예외를 일으켜 `BBTG_AGENT error=cron …` 신호를 검증합니다.
-  두 스위치는 JVM `-D`로만 켜지며, 앱 설정 키가 `-D` 재정의로 이 접두(`bbtg.agent.test.`)를 넘기려 하면 재정의 수단 없음(`config_source_dynamic:`)으로 처리합니다.
+  `bbtg.agent.test.clock-trace`(변환·사전 필터 제외 클래스를 `BBTG_AGENT clock test …` 줄로 남김)·`bbtg.agent.test.clock-fail=<클래스명>`(그 범위 안 타입의 시계 변환을 일부러 실패시킴 — 설치 중이면 fail closed, 설치 뒤면 `error=transform` 신호)도 시계 이동 selftest 전용 스위치입니다.
+  네 스위치(`fail-transform`·`fail-cron`·`clock-trace`·`clock-fail`)는 JVM `-D`로만 켜지며, 앱 설정 키가 `-D` 재정의로 이 접두(`bbtg.agent.test.`)를 넘기려 하면 재정의 수단 없음(`config_source_dynamic:`)으로 처리합니다. 런처가 `-D`를 `JAVA_TOOL_OPTIONS`로 합치는 경로(`BatchLauncher.jvmPropsOf`)도 이 접두의 키를 거부합니다.
+
+## 순수 Java `main` 크론 (F9, 4c)
+
+상주형 `cron_main` batch-map(`kind: cron_main`, `lifecycle: resident`, 테스트 클래스 `<pascal_name>ScheduledBlackBoxTest` — 새 접미사 없음)도 이 실행기가 돌립니다. 4b 비 Boot(F5·F8)와 같은 `scheduled` 서비스·`runtime.json` 사전 검사·샌드박스 규칙을 쓰며, `--build-override`·`--probe-startup`은 건너뛰어집니다(exit 0). 1회 실행형 `cron_main`(`terminating`)은 `*BatchBlackBoxTest`이므로 `run-batch-job`이 돌립니다.
+
+- **`--build-agent`**: F9에서는 거의 항상 필요합니다. cron-utils·cron4j의 하드코딩 크론(`cronutils_fire`·`cron4j_fire`), 같은 `main` 동거 크론 억제(`*_suppress`), hand_rolled 시계 이동(`agent.clock`) 모두 `injection.mode == "agent"`입니다. 설정 크론·설정 시각(`property` 경로)만 있는 엔트리는 agent 없이 돕니다.
+- **agent 액션 4종**: `cron4j_fire`(등록한 작업을 `start()` 뒤 1회 발사), `cron4j_suppress`(작업을 no-op으로 바꿔 등록), `cronutils_fire`(`ExecutionTime`의 첫 다음-실행 계산만 lead 뒤로 돌려줌), `cronutils_suppress`(매 계산을 36500일 뒤로). 시계 이동은 `clock.scope` 접두 클래스의 시각 호출만 바꿉니다(JDK·라이브러리·JDBC·DB 시각은 그대로).
+- **크론 라이브러리 버전**: prepare-test-env가 classpath의 `pom.properties` → jar 파일명 순으로 버전을 정해 `runtime.json` `cron_libs`에 기록합니다. 지원 목록은 cron4j 2.2.5, cron-utils 9.2.0·9.2.1이며 밖이면 inspect가 `trigger_unavailable: cron library version <v> not supported`를 낸다.
+- **발화 시각 placeholder**: `${FIRE_CRON}`·`${FIRE_CRON_QUARTZ}`·`${FIRE_CRON_UNIX}`·`${FIRE_TIME}`는 `ScheduledLauncher`가 치환합니다. 분 단위(`${FIRE_CRON_UNIX}`, 분 단위 `${FIRE_TIME}`)는 다음 분 경계로 올립니다. 분·초 단위가 섞이면 `mixed fire placeholder units`로 거부합니다.
+- **시계 이동 신호**: 런처가 `BBTG_AGENT clock action=shift … fire_real_ms=<n>` 줄을 읽어 `fireAt`을 정합니다. 시한 안에 없으면 `clock shift not effective: agent shift signal missing`, 효과 0이고 `BBTG_AGENT clock first_read`도 없으면 `clock shift not effective: no app-scope time read (scope=<..>)`, 효과가 `[fireAt − 1s, fireAt + 30s]` 밖이면 `clock shift fired outside window (fireAt=<..>, observed=<..>)`입니다. 원복은 컨테이너 정지·삭제(프로세스 종료)이므로 별도 작업이 없습니다.
+- **억제 미적용은 즉시 중단**: 동거 억제 사이트가 준비 신호 뒤 시한 안에 `BBTG_AGENT applied` 줄을 내지 않으면 런처가 정지하고 `agent suppress not applied: <사이트 id>`로 실패합니다(무력화되지 않은 동거가 원래 주기로 돌아 관측을 오염시키지 않게). 대상은 cron4j·cron-utils 억제 사이트(모든 엔트리)와 cron_main 엔트리의 4b `suppress` 사이트입니다. 4b 엔트리의 4b `suppress`는 4b 동작 그대로(검사 없음)입니다.
+- **agent 설정 v2**: cron 액션·`site.N.expr`·`clock.*`가 있으면 `version=2`, 없으면 4b와 같은 `version=1`. launcher만 쓰고 지웁니다.
 
 ## `--probe-startup` (pre-step)
 

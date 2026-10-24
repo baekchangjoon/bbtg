@@ -159,6 +159,17 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/check-test-code/cli.py --profile scheduled 
 
 한계: SB2~SB6 은 테스트 메서드 본문에 런처 호출이 직접 보일 때만 적용한다. 런처를 감싼 헬퍼 메서드는 추적하지 않는다(조회 헬퍼는 SB2 에서만 추적).
 
+### 형태 규칙 R-F (batch-map 에 4a~4c 형태 필드가 있을 때, scheduled 프로파일)
+
+| 규칙 | 구분 | 내용 |
+|------|------|------|
+| R-F1 | 위반 | `ScheduledLauncher.startResident(…)` 결과가 try-with-resources 자원이거나 그 변수의 `stop()`/`close()` 가 `finally` 에 있어야 한다(상주형 SUT 정지). 시계 이동도 프로세스 종료로 원복되므로 이 규칙이 해제를 강제한다 |
+| R-F2 | 위반 | overlay(`BatchLauncher.writeOverlay`)를 쓰면 `finally`/`@AfterEach` 에서 `removeOverlay` |
+| R-F3 | 위반 | Boot 상주형(F7) 외부 URL 재정의 인자 `--<key>=http://wiremock:8080/t/`+tid, `lock` 진입점의 `@ResourceLock(키, READ_WRITE)` |
+| R-F4 | 위반 | **agent 설정·시계 이동 설정은 launcher 만 쓴다.** 테스트 소스의 문자열 리터럴이 `bbtg-agent`(agent 경로·`bbtg-agent-cfg`)를 담거나, 시계 이동 키 `clock.…`·`bbtg.clock…`(`--` 접두 허용)로 **시작**하면 위반이다. 시계 이동 해제는 R-F1 이 강제한다 (REQ-552b). 양성·음성 사본: `tests/validate-fixtures/rf4-clock-valid`·`rf4-clock-invalid` |
+
+한계(R-F4 시계): `clock.` 으로 시작하는 무관한 리소스 이름 리터럴(`"clock.properties"` 등)은 오탐할 수 있고, 리터럴 결합(`"--bbtg." + "clock.target"`)은 잡지 못한다(기존 `bbtg-agent` 검사와 같음).
+
 ## 리스너 프로파일 (`--profile listener`)
 
 Kafka/RabbitMQ 리스너 블랙박스 테스트용. 공통 검사에 아래 LB1~LB8 이 추가된다. `--batch-map`(선택)의 `isolation.mode`(기본 `shared_correlated`), `completion.mode`(기본 `offset_commit`), `destination.name`, `start_method.class` 를 반영한다. SUT 패키지는 `--internal-package` 로 주며, 생략하면 batch-map 리스너 클래스의 패키지를 쓴다.

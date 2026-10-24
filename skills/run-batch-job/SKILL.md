@@ -140,3 +140,14 @@ Maven·MySQL/MariaDB 범위, batch-map `probe.verified == true`와 `forms-probe.
 ### overlay 누수
 
 `overlay_file` override는 `docker/bbtg-overlay/<tid>/`(프로브는 `PROBE-<nonce>-<n>`)를 만든다. 누수 검사는 이 디렉터리와 `leak:true` 기록을 함께 본다. 테스트가 `finally`에서 `removeOverlay`를 못 불렀으면 정리하고 exit 4로 보고한다. 정리는 이 RUN_ID의 per-tid 디렉터리만 지우고 루트 `docker/bbtg-overlay/`는 남긴다. `PROBE-*` 잔존은 프로브 소유라 지우지 않고 보고만 한다(exit 4) — 확인 뒤 직접 지운다.
+
+## 1회 실행형 F9 (순수 Java `main`, 4c)
+
+`kind: cron_main`이고 `lifecycle: terminating`인 batch-map의 테스트 클래스 `<pascal_name>BatchBlackBoxTest`는 이 실행기가 돌립니다(새 접미사 없음). 상주형 `cron_main`은 `*ScheduledBlackBoxTest`이므로 `run-scheduled-job`입니다. 술어는 F2와 같은 `is_terminating_nonboot`이고, F2와 달리 설정 주입이 테스트마다 `BatchLauncher.launchPlainMain`에서 일어납니다.
+
+- **`--probe-forms`**: 1회 실행형도 대상입니다. 프로브 스키마로 한 번 실행해 그 스키마에 쓰기 ≥ 1 또는 WireMock `/t/<probe-tid>/` 요청 ≥ 1을 확인합니다(effects 종류에 맞는 쪽만 요구). 0이면 `override_unverified: one_shot overrides did not take effect`입니다. 프로브 레지스트리·`entries[<이름>].verified` 규칙·종료 코드는 F2와 같습니다.
+- **사전 검사(`forms_precheck`)**: F2와 같습니다(범위·`probe.verified`·jar 다이제스트·classpath 전략·샌드박스). 1회 실행형은 DB effects가 있으면 `--db-url`(호스트에서 접속하는 MySQL/MariaDB JDBC URL — 스키마 이름 기준 `test.schema.base`와 관리자 접속 URL의 출처)이 반드시 필요하고, 관리자 비밀번호·`runtime.json` `container_db`(url·user)를 알 수 없으면 exit 3입니다(fail closed). HTTP effects만 있는 1회 실행형은 스키마를 만들지 않으므로 `--db-url`이 필요 없습니다.
+- **`--launch`는 거부됩니다(exit 3)**: 1회 실행형은 테스트별 스키마와 WireMock `/t/<tid>/` 재정의가 있어야 주입할 수 있어, 원래 설정(원래 DB·외부 URL)으로 뜨지 않게 생성 테스트(`launchPlainMain`)로만 실행합니다.
+- **테스트 JVM에 넘기는 값**: `-Dtest.batch.batch-map-dir`·`-Dtest.batch.runtime-json`·`-Dtest.batch.project-dir`·`-Dtest.batch.overlay-dir`(런처가 batch-map·`runtime.json`·원본 리소스를 읽는 경로와 overlay 디렉터리). DB effects가 있으면 `TestSchema`용 `-Dtest.schema.base/ddl/ddl-strategy/registry/container-url/dialect`·`-Dtest.db.admin.url/user`와 스키마 레지스트리 `batch-runs/<RUN_ID>/schemas.txt`. 관리자·앱 비밀번호는 env `BBTG_DB_ADMIN_PASSWORD`·`BBTG_DB_PASSWORD`로만 넘깁니다(위 "비밀번호 전달과 마이그레이션 (4c)").
+- **누수 검사**: F2의 컨테이너·overlay 검사에 더해 이 run의 테스트 스키마(`<base>_<tid>`)를 봅니다. 정상 종료 뒤 레지스트리 잔존 ∪ `SHOW DATABASES LIKE`로 남은 스키마가 있으면 목록을 출력하고 지우지 않은 채 exit 4입니다(`TestSchema.close()` 누락 같은 teardown 결함 신호). 중단(SIGINT/SIGTERM/타임아웃) 경로에서는 레지스트리에 남은 이름만 `DROP DATABASE IF EXISTS`로 정리합니다. 시한 초과로 강제 제거한 컨테이너는 실행 기록이 `leak:true`로 남을 수 있습니다.
+- **오래된 사본 거부**: `src/test/java`에 4c 이전 `TestSchema`·`Db`·`BatchMeta` 사본이 있으면 인프라를 띄우기 전에 exit 3입니다(`TestSchema`·`SchemaDb`는 `skills/common_lib/java_templates/`에서 다시 복사).

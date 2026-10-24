@@ -30,6 +30,9 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] -
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] --job settlementJob \
     --external-calls .bbtg/artifacts/external-calls/<name>.json
 
+# 3b) 4c: 순수 Java main 크론(F9) — 선택자 <main FQN>#<method>@<k>
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] --cron-main "com.example.cu.ReportMain#settle@2"
+
 # 4) 병렬 판정 재지정
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] --job legacyJob --parallel-override shared_scan
 
@@ -44,7 +47,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] -
 | 인자 | 설명 |
 |---|---|
 | `--path` | 프로젝트 루트 (필수). `src/main/java` 아래를 스캔 |
-| `--list` / `--job <name>` / `--runner <fqn>` / `--scheduled <FQN#method>` / `--quartz <group.name>` / `--listener` / `--resident` / `--dbjob` / `--executor` | 하나 (필수, 상호배타). 4b: `--quartz "<SCHED_NAME>/<group>.<name>"`(비 Boot Quartz F3·F5), `--executor "<FQN>#<method>@<k>"`(Timer·Executor F7·F8) |
+| `--list` / `--job <name>` / `--runner <fqn>` / `--scheduled <FQN#method>` / `--quartz <group.name>` / `--listener` / `--resident` / `--dbjob` / `--executor` / `--cron-main` | 하나 (필수, 상호배타). 4b: `--quartz "<SCHED_NAME>/<group>.<name>"`(비 Boot Quartz F3·F5), `--executor "<FQN>#<method>@<k>"`(Timer·Executor F7·F8). 4c: `--cron-main "<main FQN>#<method>@<k>"`(순수 Java `main` 크론 F9) |
 | `--prefer-property` | `trigger.prefer = "property"` — externalized 진입점의 주입 경로(`*_invoke`) 테스트를 생성하지 않는다. `paths` 는 바뀌지 않는다 |
 | `--isolation db-per-test\|lock` | 병렬 격리 모드 강제 (기본: 판정값). 지원 불가인데 `db-per-test` 를 강제하면 `warnings` 에 "격리 미보장 강제" |
 | `--external-calls <json>` | `find-external-calls` 산출물. `external_isolation` 을 확정 |
@@ -53,7 +56,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path [PROJECT_DIR] -
 | `--no-save` | 파일 저장 없이 stdout JSON 만 출력 |
 | `--readiness-marker <선택자>=<리터럴>` | 4b 비 Boot 상주 진입점의 준비 로그 리터럴(부분 일치, 정규식 아님). 반복 가능 |
 | `--readiness-timeout <선택자>=<초>` | 준비 대기 시한 10~600초(기본 120). 반복 가능 |
-| `--fire-lead <선택자>=<초>` | 재정의 크론 발화를 기동 시각보다 얼마나 뒤로 잡을지 5~300초(기본 30). 관측한 기동 시간의 2배 이상으로 잡는다. 반복 가능 |
+| `--fire-lead <선택자>=<초>` | 재정의 크론 발화를 기동 시각보다 얼마나 뒤로 잡을지 5~300초(기본 30). 관측한 기동 시간의 2배 이상으로 잡는다. 반복 가능 4c 시계 이동 진입점에서는 `agent.clock.lead_ms`의 기준값이다 |
 
 ## Output
 
@@ -164,3 +167,55 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --quartz "set
   - **한 프로젝트에서 inspect-batch를 동시에 둘 이상 실행하는 것은 지원하지 않는다** — 설정 파일의 확정·되돌리기가 서로 덮어쓸 수 있다. 실패로 되돌린 뒤 `.bbtg/`가 빈 디렉터리로 남을 수 있다(무해).
 - **미지원 사유**(닫힌 집합, 새 접두 없음): `trigger_unavailable:`(람다·익명 클래스 안 등록, 줄 정보 없는 빌드 `-g:none`, 타이밍 식이 정적이 아님, 하드코딩 `SchedulingConfigurer`, agent 설정 허용 문자 밖 — 생성자 안 등록 사이트는 메서드 이름이 `<init>`이라 agent 대상이면 이 사유로 막힌다, 클러스터 Quartz, 기본이 아닌 테이블 접두, 스케줄러를 시작하는 `main` 없음), `quartz_sched_ambiguous:`, `readiness_unknown:`, `external_url_hardcoded:`(https·다른 포트·Boot F7의 하드코딩 URL), `jdbc_url_hardcoded:`·`config_source_dynamic:`(DataSource 컴포넌트를 테스트 스키마로 재정의할 수 없음), `runtime_unknown:`(시작 `main` 후보가 둘 이상), `form_unknown:`(Boot 없는 Spring 앱의 Executor), `coexisting_conflict:`.
 - **동거 작업 무력화 한계**(spec §9.1): F7 대상은 프로퍼티 경로로 뜨므로 하드코딩 `@Scheduled`(F6c)·하드코딩 `SchedulingConfigurer` 동거 작업은 무력화할 수 없다. F6a(Boot 루프) 대상의 동거 F7 작업도 무력화할 수 없다. 둘 다 효과가 겹치면 `coexisting_conflict:`, 안 겹치면 `cohabitants_uncontrolled`에 이름이 남는다.
+
+## 배치 실행 형태 (4c)
+
+4c는 순수 Java `main`이 스스로 크론을 도는 F9(`kind: cron_main`, `runtime: plain`)를 더한다. 선택자는 진입점 정본 이름 `<main FQN>#<method>@<k>`(k = 같은 `main` 안 F9 등록 순서, 0부터)이고 `--list` 행의 `name`을 그대로 쓴다. 같은 `main`에 F5·F8 등록이 함께 있으면 각자 엔트리가 되고 서로 동거로 기록된다.
+
+```bash
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --list
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --cron-main "com.example.cu.ReportMain#settle@2"
+python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --cron-main "com.example.hr.HrMain#close@0" \
+    --fire-lead "com.example.hr.HrMain#close@0=40"
+```
+
+### F9 판정 표
+
+`scheduler`는 `cron-utils`·`cron4j`·`hand_rolled`·`one_shot`이고 `lifecycle`은 엔트리별이다(`one_shot`만 `terminating`).
+
+| `scheduler` | 인식 패턴 | `trigger.kind` | 트리거 경로(`trigger.paths`) | 테스트 케이스 |
+|---|---|---|---|---|
+| `cron-utils` | `ExecutionTime.forCron(..)` 값에 대해 루프에서 다음 실행 시각을 구해 대기 → 작업 호출 | `cronutils.externalized` | `property` — 설정 크론 재정의 | `cronProperty_` |
+| | | `cronutils.hardcoded` | `agent` — `cronutils_fire` | `cronAgent_` |
+| `cron4j` | `new Scheduler()` → `schedule(패턴, 작업)` → `start()` | `cron4j.externalized` / `cron4j.hardcoded` | `property` / `agent`(`cron4j_fire`) | `cronProperty_` / `cronAgent_` |
+| `hand_rolled` | `main`의 무한 루프가 현재 시각을 목표 시각과 비교해 작업 호출 | `clock.externalized` (목표 시각이 설정) | `property` — `${FIRE_TIME}` | `clockProperty_` |
+| | | `clock.hardcoded` (리터럴) | `agent` — 앱 범위 클래스의 시계 이동 | `clockShift_` |
+| `one_shot` | 루프·스케줄러 없이 `main`이 작업을 하고 끝남 + 도달 범위 effects ≥ 1 | `oneshot` | `oneshot` — 테스트별 스키마 + `/t/<tid>/` | `oneShot_` (`generate-batch-tests`) |
+
+- effects가 0인 `main`, F5·F8 스케줄러를 시작하거나 스레드를 띄우거나 `join()`으로 블록하는 `main`은 `one_shot`이 아니다(그대로 "배치 진입점 없음"이 유지된다).
+- **새 필드**: `scheduler`, `lifecycle`, `cron`(`dialect` — `unix`·`quartz`·`spring`·`cron4j`, `expr`, `zone`, `source`), `clock`(hand_rolled: `target`, `granularity`(`minute`·`second`), `compare`(`equals`·`window`·`after`), `zone`, `scope`, `loop_sleep_ms`, `source`), `job`(`class`, `method`, `site`, `exception_handling` = `caught`·`propagates`·`unknown`), `exit_code.mapping`(1회 실행형), `agent.sites[]`(`action`: `cronutils_fire`·`cronutils_suppress`·`cron4j_fire`·`cron4j_suppress`, `expr`, `role`), `agent.clock`(`scope`, `target`, `zone`, `lead_ms`), `cohabitants[]`(`neutralized_by`, `trigger_kind`, `expr`). `exit_code.generator`는 두지 않는다.
+- **이름**: 작업 메서드 이름은 cron-utils 루프 메서드에서 `Loop`를 뗀 것, 인라인 `main` 작업은 main 클래스 이름에서 `Main`·`App`을 뗀 것, hand_rolled 인라인 헬퍼는 그 메서드 이름이다. `file_stem`·`pascal_name`은 저장값을 하류가 그대로 쓴다(같은 (main, 작업 메서드) 쌍이 둘 이상이면 `-<k>`·`<k>` 접미).
+- **`exit_code.mapping`**: 키는 문자열 종료 코드. 정상 반환·`System.exit(0)` → `"0": "success"`, 그 밖 리터럴 `System.exit(<n>)` → `"<n>": "System.exit(<n>)"`, 잡히지 않은 예외 → `"1": "uncaught exception"`.
+- **`job.exception_handling`**: 작업 호출이 루프 안 `try/catch`로 감싸이면 `caught`, 작업 체인이 `main` 스레드에서 실행되고 `main`이 예외를 전파해 JVM이 끝나면 `propagates`, 그 밖(데몬 아닌 스레드가 있거나 스레드 경계를 넘는 호출)은 `unknown`. cron4j는 라이브러리가 예외를 잡으므로 항상 `caught`. `unknown`이면 실패 케이스를 만들지 않는다.
+- **spring 런타임**: Spring `CronExpression`으로 다음 시각을 직접 계산하는 루프는 `runtime == spring`, `form == unknown`, `form_unknown: spring CronExpression self-scheduling loop`인 엔트리 하나로 나온다(`generation: unsupported`, `--list` rc 0).
+- **`--isolation`**: `cron_main`에는 무시되고 경고 `isolation <x> ignored for cron_main`를 낸다(상주형은 항상 테스트별 스키마, 1회 실행형도 `db_per_test`).
+- **시계 이동 lead**: `agent.clock.lead_ms = max(fire_lead_s × 1000, loop_sleep_ms + 1000)`(자정을 넘기면 보정). 기본 `--fire-lead` 30초이다.
+
+### F9 미지원 사유 (`generation: unsupported`, 닫힌 접두 집합 안)
+
+| 사유 | 상황 |
+|---|---|
+| `trigger_unavailable: no main starts this scheduler` | 스케줄러 등록이 `main`에서 한 단계(자기 자신 또는 같은 클래스 메서드 직접 호출)보다 깊거나 기동 `main`이 없음 |
+| `trigger_unavailable: clock read outside app scope (<class>)` | hand_rolled의 시각 읽기가 앱 범위(`clock.scope`) 밖 클래스(별도 유틸 jar 등)에서 일어남 — 이 사유가 폴링 간격 사유보다 먼저 평가된다 |
+| `trigger_unavailable: clock poll interval ≥ comparison window` | `equals` 비교인데 폴링 간격이 비교 창(분 60초·초 1초) 이상이거나 모름. `window` 비교에서 창 너비가 폴링 간격 이하이거나 모를 때도 같다 |
+| `trigger_unavailable: clock target too close to midnight for poll interval` | `LocalTime` 비교에서 lead 보정 뒤에도 폴링 간격을 못 담음 |
+| `trigger_unavailable: clock zone <z> not representable` | `clock.zone`이 agent 설정 허용 문자 밖 |
+| `trigger_unavailable: cron-utils site ambiguous (<expr> @ <site>)` | 같은 (식, 호출 지점) 쌍이 둘 이상 |
+| `trigger_unavailable: cron library version <v> not supported` | 크론 라이브러리 버전이 지원 목록(cron4j 2.2.5, cron-utils 9.2.0·9.2.1) 밖이거나 `unknown`. 대상 자신의 스케줄러뿐 아니라 agent 계획에 cron 라이브러리 사이트(발화·억제)가 있는 모든 엔트리에 적용된다 |
+| `trigger_unavailable:` (그 밖) | cron4j `scheduleFile`·`addTaskCollector`, cron-utils `CompositeExecutionTime`, 식이 동적 조립인데 설정 추적도 안 됨 |
+| `config_source_dynamic: cron/clock source not statically resolvable` | 크론 식·목표 시각의 출처를 정적으로 풀 수 없음 |
+| `config_source_dynamic: one_shot exit code not statically resolvable` | 1회 실행형의 `System.exit` 인자가 리터럴이 아님 |
+| `coexisting_conflict: clock shift would move cohabitant <name>` | 같은 `main`(같은 JVM)에 시각 기반 동거(다른 hand_rolled 루프, 무력화되지 않은 cron-utils 루프)가 있어 시계 이동이 그 작업도 움직임. 서로 다른 `main`은 다른 프로세스라 동거가 아니다 |
+| `coexisting_conflict:` (그 밖) | 무력화할 수 없는 동거 작업과 효과가 겹침 |
+| `form_unknown: cron_main entry without lifecycle` | 레지스트리 계약 위반(방어용) |
+| `jdbc_url_hardcoded:` / `readiness_unknown:` / `override_unverified:` | 4a·4b와 같다. 1회 실행형은 `--probe-forms`가 프로브 스키마로 실행해 `override_unverified: one_shot overrides did not take effect`를 낸다 |
