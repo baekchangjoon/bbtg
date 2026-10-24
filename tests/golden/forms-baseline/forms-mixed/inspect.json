@@ -1,0 +1,1474 @@
+{
+ "entries": {
+  "--executor com.example.mix.AuditPoller#start@1": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "fire",
+      "class": "com.example.mix.AuditPoller",
+      "id": "executor:AuditPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "role": "target"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.mix.LedgerPoller",
+      "id": "executor:LedgerPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "of": "com.example.mix.LedgerPoller#start@1",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.mix.StatsPoller",
+      "id": "executor:StatsPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "of": "com.example.mix.StatsPoller#start@1",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": "0 */1 * * * *",
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.mix.CleanupJob#purge",
+     "trigger": "scheduled.hardcoded",
+     "value": "0 */1 * * * *",
+     "zone": null
+    }
+   ],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_ledger"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6a",
+     "name": "com.example.mix.LedgerLoop#init",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "read_write",
+        "name": "MIX_CLEANUP"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6c",
+     "name": "com.example.mix.CleanupJob#purge",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_ledger"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.LedgerPoller#start@1",
+     "site": {
+      "class": "com.example.mix.LedgerPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_stats"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.StatsPoller#start@1",
+     "site": {
+      "class": "com.example.mix.StatsPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.mix.CleanupJob#purge",
+    "com.example.mix.LedgerLoop#init"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "mix_audit"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "audit-poller-start",
+   "form": "F7",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "mode": "agent",
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "mixdb_${TID}",
+    "supported": true
+   },
+   "kind": "executor_task",
+   "lifecycle": "resident",
+   "name": "com.example.mix.AuditPoller#start@1",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "mix_audit"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "MIX_AUDIT"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "AuditPollerStart",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.mix.MixApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.mix.AuditPoller",
+    "line": 23,
+    "method": "start",
+    "ordinal": 1
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/mix/AuditPoller.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.mix.AuditPoller",
+    "method": "audit",
+    "signature": "void audit()",
+    "transactional": false
+   },
+   "task": {
+    "api": "executor",
+    "call": "scheduleWithFixedDelay",
+    "initial_delay": {
+     "format": "ms",
+     "literal_ms": 0
+    },
+    "mode": "fixed_delay",
+    "period": {
+     "format": "ms",
+     "literal_ms": 600000
+    },
+    "runnable": {
+     "class": "com.example.mix.AuditPoller",
+     "method": "audit"
+    },
+    "site": {
+     "class": "com.example.mix.AuditPoller",
+     "line": 23,
+     "method": "start",
+     "ordinal": 1
+    },
+    "unit": "SECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "executor",
+    "extra_await_seconds": 0,
+    "kind": "executor.hardcoded",
+    "mode": "fixed_delay",
+    "overrides": [
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "agent"
+    ],
+    "period_override": null,
+    "prefer": "agent",
+    "property_path": "unsupported",
+    "service": "scheduled",
+    "unsupported_reason": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--executor com.example.mix.LedgerPoller#start@1": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.mix.AuditPoller",
+      "id": "executor:AuditPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "of": "com.example.mix.AuditPoller#start@1",
+      "role": "cohabitant"
+     },
+     {
+      "action": "fire",
+      "class": "com.example.mix.LedgerPoller",
+      "id": "executor:LedgerPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "role": "target"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.mix.StatsPoller",
+      "id": "executor:StatsPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "of": "com.example.mix.StatsPoller#start@1",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": "0 */1 * * * *",
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.mix.CleanupJob#purge",
+     "trigger": "scheduled.hardcoded",
+     "value": "0 */1 * * * *",
+     "zone": null
+    }
+   ],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_ledger"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6a",
+     "name": "com.example.mix.LedgerLoop#init",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "read_write",
+        "name": "MIX_CLEANUP"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6c",
+     "name": "com.example.mix.CleanupJob#purge",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_audit"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.AuditPoller#start@1",
+     "site": {
+      "class": "com.example.mix.AuditPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_stats"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.StatsPoller#start@1",
+     "site": {
+      "class": "com.example.mix.StatsPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.mix.CleanupJob#purge",
+    "com.example.mix.LedgerLoop#init"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "mix_ledger"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "ledger-poller-start",
+   "form": "F7",
+   "generation": "unsupported",
+   "generation_reasons": [
+    "coexisting_conflict: com.example.mix.LedgerLoop#init may write the same effect (mix_ledger)"
+   ],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "mode": "agent",
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "mixdb_${TID}",
+    "supported": true
+   },
+   "kind": "executor_task",
+   "lifecycle": "resident",
+   "name": "com.example.mix.LedgerPoller#start@1",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "mix_ledger"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "MIX_LEDGER"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "LedgerPollerStart",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.mix.MixApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.mix.LedgerPoller",
+    "line": 23,
+    "method": "start",
+    "ordinal": 1
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/mix/LedgerPoller.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.mix.LedgerPoller",
+    "method": "poll",
+    "signature": "void poll()",
+    "transactional": false
+   },
+   "task": {
+    "api": "executor",
+    "call": "scheduleWithFixedDelay",
+    "initial_delay": {
+     "format": "ms",
+     "literal_ms": 600000
+    },
+    "mode": "fixed_delay",
+    "period": {
+     "format": "ms",
+     "literal_ms": 600000
+    },
+    "runnable": {
+     "class": "com.example.mix.LedgerPoller",
+     "method": "poll"
+    },
+    "site": {
+     "class": "com.example.mix.LedgerPoller",
+     "line": 23,
+     "method": "start",
+     "ordinal": 1
+    },
+    "unit": "SECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "executor",
+    "extra_await_seconds": 0,
+    "kind": "executor.hardcoded",
+    "mode": "fixed_delay",
+    "overrides": [
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [],
+    "period_override": null,
+    "prefer": "agent",
+    "property_path": "unsupported",
+    "service": "scheduled",
+    "unsupported_reason": "coexisting_conflict: com.example.mix.LedgerLoop#init may write the same effect (mix_ledger)"
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--executor com.example.mix.StatsPoller#start@1": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.mix.AuditPoller",
+      "id": "executor:AuditPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "of": "com.example.mix.AuditPoller#start@1",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.mix.LedgerPoller",
+      "id": "executor:LedgerPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "of": "com.example.mix.LedgerPoller#start@1",
+      "role": "cohabitant"
+     },
+     {
+      "action": "fire",
+      "class": "com.example.mix.StatsPoller",
+      "id": "executor:StatsPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "role": "target"
+     }
+    ]
+   },
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": "0 */1 * * * *",
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.mix.CleanupJob#purge",
+     "trigger": "scheduled.hardcoded",
+     "value": "0 */1 * * * *",
+     "zone": null
+    }
+   ],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_ledger"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6a",
+     "name": "com.example.mix.LedgerLoop#init",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "read_write",
+        "name": "MIX_CLEANUP"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6c",
+     "name": "com.example.mix.CleanupJob#purge",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_audit"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.AuditPoller#start@1",
+     "site": {
+      "class": "com.example.mix.AuditPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_ledger"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.LedgerPoller#start@1",
+     "site": {
+      "class": "com.example.mix.LedgerPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.mix.CleanupJob#purge",
+    "com.example.mix.LedgerLoop#init"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "mix_stats"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "stats-poller-start",
+   "form": "F7",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "mode": "agent",
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "mixdb_${TID}",
+    "supported": true
+   },
+   "kind": "executor_task",
+   "lifecycle": "resident",
+   "name": "com.example.mix.StatsPoller#start@1",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "mix_stats"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "MIX_STATS"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "StatsPollerStart",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.mix.MixApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.mix.StatsPoller",
+    "line": 23,
+    "method": "start",
+    "ordinal": 1
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/mix/StatsPoller.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.mix.StatsPoller",
+    "method": "collect",
+    "signature": "void collect()",
+    "transactional": false
+   },
+   "task": {
+    "api": "executor",
+    "call": "scheduleWithFixedDelay",
+    "initial_delay": {
+     "format": "ms",
+     "literal_ms": 600000
+    },
+    "mode": "fixed_delay",
+    "period": {
+     "format": "ms",
+     "literal_ms": 600000
+    },
+    "runnable": {
+     "class": "com.example.mix.StatsPoller",
+     "method": "collect"
+    },
+    "site": {
+     "class": "com.example.mix.StatsPoller",
+     "line": 23,
+     "method": "start",
+     "ordinal": 1
+    },
+    "unit": "SECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "executor",
+    "extra_await_seconds": 0,
+    "kind": "executor.hardcoded",
+    "mode": "fixed_delay",
+    "overrides": [
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "agent"
+    ],
+    "period_override": null,
+    "prefer": "agent",
+    "property_path": "unsupported",
+    "service": "scheduled",
+    "unsupported_reason": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--resident com.example.mix.LedgerLoop#init": {
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": "0 */1 * * * *",
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.mix.CleanupJob#purge",
+     "trigger": "scheduled.hardcoded",
+     "value": "0 */1 * * * *",
+     "zone": null
+    }
+   ],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "read_write",
+        "name": "MIX_CLEANUP"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6c",
+     "name": "com.example.mix.CleanupJob#purge"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_audit"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.AuditPoller#start@1",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_ledger"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.LedgerPoller#start@1",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_stats"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.StatsPoller#start@1",
+     "via": "none"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.mix.AuditPoller#start@1",
+    "com.example.mix.CleanupJob#purge",
+    "com.example.mix.LedgerPoller#start@1",
+    "com.example.mix.StatsPoller#start@1"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "mix_ledger"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_resident",
+    "url_properties": []
+   },
+   "file_stem": "ledger-loop-init",
+   "form": "F6a",
+   "generation": "unsupported",
+   "generation_reasons": [
+    "coexisting_conflict: com.example.mix.LedgerPoller#start@1 may write the same effect (mix_ledger)"
+   ],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "mixdb_${TID}",
+    "supported": true
+   },
+   "kind": "resident_loop",
+   "lifecycle": "resident",
+   "loop": {
+    "hook": "post_construct",
+    "order": null,
+    "pattern": "while_true",
+    "period": {
+     "literal_ms": 60000,
+     "source": null
+    },
+    "threading": "threaded"
+   },
+   "name": "com.example.mix.LedgerLoop#init",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "mix_ledger"
+    },
+    "window_s": 60
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "MIX_LEDGER"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "LedgerLoopInit",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.mix.MixApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/mix/LedgerLoop.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.mix.LedgerLoop",
+    "loop_method": "init",
+    "method": "init",
+    "signature": "void init()",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": null,
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "resident.loop",
+    "overrides": [
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "property"
+    ],
+    "period_override": null,
+    "prefer": "property",
+    "property": null,
+    "property_path": "supported",
+    "service": "scheduled",
+    "unsupported_reason": null,
+    "value": null,
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--scheduled com.example.mix.CleanupJob#purge": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.mix.AuditPoller",
+      "id": "executor:AuditPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "of": "com.example.mix.AuditPoller#start@1",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.mix.LedgerPoller",
+      "id": "executor:LedgerPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "of": "com.example.mix.LedgerPoller#start@1",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.mix.StatsPoller",
+      "id": "executor:StatsPoller#start:23",
+      "line": 23,
+      "method": "start",
+      "of": "com.example.mix.StatsPoller#start@1",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "coexisting": [],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_audit"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.AuditPoller#start@1",
+     "site": {
+      "class": "com.example.mix.AuditPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_ledger"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.LedgerPoller#start@1",
+     "site": {
+      "class": "com.example.mix.LedgerPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_stats"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.mix.StatsPoller#start@1",
+     "site": {
+      "class": "com.example.mix.StatsPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "mix_ledger"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6a",
+     "name": "com.example.mix.LedgerLoop#init",
+     "via": "none"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.mix.LedgerLoop#init"
+   ],
+   "external_isolation": {
+    "mode": "pending",
+    "source": null,
+    "url_properties": []
+   },
+   "file_stem": "cleanup-job-purge",
+   "form": "F6c",
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "mode": "agent",
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "mixdb_${TID}",
+    "supported": true
+   },
+   "kind": "scheduled_method",
+   "lifecycle": "resident",
+   "name": "com.example.mix.CleanupJob#purge",
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "MIX_CLEANUP"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "CleanupJobPurge",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.mix.MixApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "shedlock": null,
+   "source_file": "<ROOT>/src/main/java/com/example/mix/CleanupJob.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.mix.CleanupJob",
+    "method": "purge",
+    "signature": "void purge()",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": "cron",
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "scheduled.hardcoded",
+    "overrides": [],
+    "paths": [],
+    "prefer": "inject",
+    "property": null,
+    "property_path": "unsupported",
+    "unsupported_reason": "하드코딩 + 주입 불가 (주입 판정 불가 — probe 필요)",
+    "value": "0 */1 * * * *",
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요",
+    "외부화 가이드: @Scheduled(cron = \"${app.purge.cron:0 */1 * * * *}\") 형태로 외부화하면 프로퍼티 경로를 쓸 수 있다"
+   ]
+  }
+ },
+ "list": {
+  "entry_points": [
+   {
+    "form": "F6c",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "scheduled_method",
+    "lifecycle": "resident",
+    "name": "com.example.mix.CleanupJob#purge",
+    "runtime": "boot",
+    "runtime_evidence": {
+     "adapter": "boot3",
+     "reasons": [
+      "main com.example.mix.MixApplication → SpringApplication.run",
+      "@SpringBootApplication",
+      "spring-boot-maven-plugin",
+      "Boot 3.x parent/BOM"
+     ],
+     "score": 10
+    },
+    "source_file": "<ROOT>/src/main/java/com/example/mix/CleanupJob.java",
+    "trigger_kind": "scheduled.hardcoded"
+   },
+   {
+    "cohabitants_uncontrolled": [
+     "com.example.mix.AuditPoller#start@1",
+     "com.example.mix.CleanupJob#purge",
+     "com.example.mix.LedgerPoller#start@1",
+     "com.example.mix.StatsPoller#start@1"
+    ],
+    "effects": {
+     "tables": [
+      {
+       "access": "insert",
+       "name": "mix_ledger"
+      }
+     ],
+     "url_properties": []
+    },
+    "file_stem": "ledger-loop-init",
+    "form": "F6a",
+    "generation": "unsupported",
+    "generation_reasons": [
+     "coexisting_conflict: com.example.mix.LedgerPoller#start@1 may write the same effect (mix_ledger)"
+    ],
+    "kind": "resident_loop",
+    "lifecycle": "resident",
+    "loop": {
+     "hook": "post_construct",
+     "order": null,
+     "pattern": "while_true",
+     "period": {
+      "literal_ms": 60000,
+      "source": null
+     },
+     "threading": "threaded"
+    },
+    "name": "com.example.mix.LedgerLoop#init",
+    "observe": {
+     "min_effects": 1,
+     "others": [],
+     "target": {
+      "access": "insert",
+      "kind": "db_write",
+      "predicate": null,
+      "table": "mix_ledger"
+     },
+     "window_s": 60
+    },
+    "runtime": "boot",
+    "runtime_evidence": {
+     "adapter": "boot3",
+     "reasons": [
+      "main com.example.mix.MixApplication → SpringApplication.run",
+      "@SpringBootApplication",
+      "spring-boot-maven-plugin",
+      "Boot 3.x parent/BOM"
+     ],
+     "score": 10
+    },
+    "source_file": "<ROOT>/src/main/java/com/example/mix/LedgerLoop.java"
+   },
+   {
+    "cohabitants_uncontrolled": [
+     "com.example.mix.CleanupJob#purge",
+     "com.example.mix.LedgerLoop#init"
+    ],
+    "file_stem": "audit-poller-start",
+    "form": "F7",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.mix.AuditPoller#start@1",
+    "runtime": "boot",
+    "runtime_evidence": {
+     "adapter": "boot3",
+     "reasons": [
+      "main com.example.mix.MixApplication → SpringApplication.run",
+      "@SpringBootApplication",
+      "spring-boot-maven-plugin",
+      "Boot 3.x parent/BOM"
+     ],
+     "score": 10
+    },
+    "site_line": 23,
+    "source_file": "<ROOT>/src/main/java/com/example/mix/AuditPoller.java",
+    "task": {
+     "site": {
+      "class": "com.example.mix.AuditPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     }
+    },
+    "trigger_kind": "executor.hardcoded"
+   },
+   {
+    "cohabitants_uncontrolled": [
+     "com.example.mix.CleanupJob#purge",
+     "com.example.mix.LedgerLoop#init"
+    ],
+    "file_stem": "ledger-poller-start",
+    "form": "F7",
+    "generation": "unsupported",
+    "generation_reasons": [
+     "coexisting_conflict: com.example.mix.LedgerLoop#init may write the same effect (mix_ledger)"
+    ],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.mix.LedgerPoller#start@1",
+    "runtime": "boot",
+    "runtime_evidence": {
+     "adapter": "boot3",
+     "reasons": [
+      "main com.example.mix.MixApplication → SpringApplication.run",
+      "@SpringBootApplication",
+      "spring-boot-maven-plugin",
+      "Boot 3.x parent/BOM"
+     ],
+     "score": 10
+    },
+    "site_line": 23,
+    "source_file": "<ROOT>/src/main/java/com/example/mix/LedgerPoller.java",
+    "task": {
+     "site": {
+      "class": "com.example.mix.LedgerPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     }
+    },
+    "trigger_kind": "executor.hardcoded"
+   },
+   {
+    "cohabitants_uncontrolled": [
+     "com.example.mix.CleanupJob#purge",
+     "com.example.mix.LedgerLoop#init"
+    ],
+    "file_stem": "stats-poller-start",
+    "form": "F7",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.mix.StatsPoller#start@1",
+    "runtime": "boot",
+    "runtime_evidence": {
+     "adapter": "boot3",
+     "reasons": [
+      "main com.example.mix.MixApplication → SpringApplication.run",
+      "@SpringBootApplication",
+      "spring-boot-maven-plugin",
+      "Boot 3.x parent/BOM"
+     ],
+     "score": 10
+    },
+    "site_line": 23,
+    "source_file": "<ROOT>/src/main/java/com/example/mix/StatsPoller.java",
+    "task": {
+     "site": {
+      "class": "com.example.mix.StatsPoller",
+      "line": 23,
+      "method": "start",
+      "ordinal": 1
+     }
+    },
+    "trigger_kind": "executor.hardcoded"
+   }
+  ],
+  "kinds": {
+   "batch_job": 0,
+   "executor_task": 3,
+   "quartz_job": 0,
+   "resident_loop": 1,
+   "runner": 0,
+   "scheduled_method": 1
+  },
+  "warnings": []
+ }
+}

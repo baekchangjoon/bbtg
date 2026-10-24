@@ -1,0 +1,527 @@
+{
+ "entries": {
+  "--quartz QuartzScheduler/ram.heartbeatJob": {
+   "agent": {
+    "quartz": [
+     {
+      "fire": [
+       "ram.heartbeatJob"
+      ],
+      "pause": [],
+      "sched": "QuartzScheduler"
+     }
+    ],
+    "sites": []
+   },
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "read",
+        "name": "ledger_input"
+       },
+       {
+        "access": "insert",
+        "name": "ledger_entry"
+       },
+       {
+        "access": "insert",
+        "name": "ledger_error"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F5",
+     "name": "ledgerSched/jdbc.ledgerJob",
+     "quartz": {
+      "job_key": "jdbc.ledgerJob",
+      "job_store_type": "jdbc",
+      "sched_name": "ledgerSched",
+      "table_prefix": "QRTZ_"
+     },
+     "via": "override"
+    }
+   ],
+   "cohabitants_uncontrolled": [],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "hb_log"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_quartz_plain",
+    "url_properties": []
+   },
+   "file_stem": "ram-heartbeat-job-quartz-scheduler",
+   "form": "F5",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "mode": "agent"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "business": {
+      "password_key": "org.quartz.dataSource.main.password",
+      "url_key": "org.quartz.dataSource.main.URL",
+      "user_key": "org.quartz.dataSource.main.user",
+      "via": "overlay_file"
+     }
+    },
+    "mode": "db_per_test",
+    "reason": null,
+    "supported": true
+   },
+   "kind": "quartz_job",
+   "launch": {
+    "runtime_main": {
+     "args_format": "",
+     "main": "com.example.jq.QuartzMain",
+     "style": "plain"
+    }
+   },
+   "lifecycle": "resident",
+   "name": "QuartzScheduler/ram.heartbeatJob",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "hb_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "ledger.cron",
+     "role": "cohabitant_schedule",
+     "source": {
+      "file": "quartz-jdbc.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file",
+     "via_reason": "cron_value"
+    },
+    {
+     "key": "org.quartz.dataSource.main.URL",
+     "role": "db_url",
+     "source": {
+      "file": "quartz-jdbc.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    },
+    {
+     "key": "org.quartz.dataSource.main.password",
+     "role": "db_password",
+     "source": {
+      "file": "quartz-jdbc.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    },
+    {
+     "key": "org.quartz.dataSource.main.user",
+     "role": "db_user",
+     "source": {
+      "file": "quartz-jdbc.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "HB_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "RamHeartbeatJobQuartzScheduler",
+   "quartz": {
+    "clustered": false,
+    "config_file": "quartz.properties",
+    "cron": "0 0 4 * * ?",
+    "cron_property": null,
+    "datasource": null,
+    "idle_wait_ms": null,
+    "job_class": "com.example.jq.HeartbeatJob",
+    "job_class_kind": "Job",
+    "job_key": "ram.heartbeatJob",
+    "job_store_type": "ram",
+    "overlay": null,
+    "registered_after_start": true,
+    "sched_name": "QuartzScheduler",
+    "sched_name_source": "default_key",
+    "scheduler_bean": "ramScheduler",
+    "site": {
+     "class": "com.example.jq.QuartzMain",
+     "method": "main"
+    },
+    "start_delay": null,
+    "table_prefix": "QRTZ_",
+    "trigger_key": "ram.heartbeatTrigger",
+    "trigger_type": "cron"
+   },
+   "readiness": {
+    "fire_lead_s": 30,
+    "kind": "agent_marker",
+    "source": "agent",
+    "timeout_s": 120,
+    "value": "BBTG_AGENT quartz sched=QuartzScheduler action=fire keys=ram.heartbeatJob result=ok"
+   },
+   "runtime": "plain",
+   "runtime_evidence": {
+    "adapter": "plain_java17",
+    "reasons": [
+     "main com.example.jq.QuartzMain, Spring 의존성 없음"
+    ],
+    "score": 10
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/jq/QuartzMain.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.jq.HeartbeatJob",
+    "method": "execute",
+    "signature": "void execute(JobExecutionContext context)",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": "cron",
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "quartz.ram",
+    "overrides": [
+     "--ledger.cron=0 0 0 1 1 ? 2099"
+    ],
+    "paths": [
+     "agent"
+    ],
+    "prefer": "property",
+    "property": null,
+    "property_path": "unsupported",
+    "unsupported_reason": null,
+    "value": "0 0 4 * * ?",
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": []
+  },
+  "--quartz ledgerSched/jdbc.ledgerJob": {
+   "agent": {
+    "quartz": [
+     {
+      "fire": [],
+      "pause": [
+       "ram.heartbeatJob"
+      ],
+      "sched": "QuartzScheduler"
+     }
+    ],
+    "sites": []
+   },
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "hb_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F5",
+     "name": "QuartzScheduler/ram.heartbeatJob",
+     "quartz": {
+      "job_key": "ram.heartbeatJob",
+      "job_store_type": "ram",
+      "sched_name": "QuartzScheduler",
+      "table_prefix": "QRTZ_"
+     },
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [],
+   "effects": {
+    "tables": [
+     {
+      "access": "read",
+      "name": "ledger_input"
+     },
+     {
+      "access": "insert",
+      "name": "ledger_entry"
+     },
+     {
+      "access": "insert",
+      "name": "ledger_error"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_quartz_plain",
+    "url_properties": []
+   },
+   "file_stem": "jdbc-ledger-job-ledger-sched",
+   "form": "F5",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "mode": "agent"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "business": {
+      "password_key": "org.quartz.dataSource.main.password",
+      "url_key": "org.quartz.dataSource.main.URL",
+      "user_key": "org.quartz.dataSource.main.user",
+      "via": "overlay_file"
+     }
+    },
+    "mode": "db_per_test",
+    "reason": null,
+    "supported": true
+   },
+   "kind": "quartz_job",
+   "launch": {
+    "runtime_main": {
+     "args_format": "",
+     "main": "com.example.jq.QuartzMain",
+     "style": "plain"
+    }
+   },
+   "lifecycle": "resident",
+   "name": "ledgerSched/jdbc.ledgerJob",
+   "observe": {
+    "min_effects": 1,
+    "others": [
+     "ledger_error"
+    ],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "ledger_entry"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "ledger.cron",
+     "role": "schedule",
+     "source": {
+      "file": "quartz-jdbc.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file",
+     "via_reason": "cron_value"
+    },
+    {
+     "key": "org.quartz.dataSource.main.URL",
+     "role": "db_url",
+     "source": {
+      "file": "quartz-jdbc.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    },
+    {
+     "key": "org.quartz.dataSource.main.password",
+     "role": "db_password",
+     "source": {
+      "file": "quartz-jdbc.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    },
+    {
+     "key": "org.quartz.dataSource.main.user",
+     "role": "db_user",
+     "source": {
+      "file": "quartz-jdbc.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "read",
+      "name": "LEDGER_INPUT"
+     },
+     {
+      "access": "insert",
+      "name": "LEDGER_ENTRY"
+     },
+     {
+      "access": "insert",
+      "name": "LEDGER_ERROR"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "JdbcLedgerJobLedgerSched",
+   "quartz": {
+    "clustered": false,
+    "config_file": "quartz-jdbc.properties",
+    "cron": "${ledger.cron}",
+    "cron_property": "ledger.cron",
+    "datasource": "main",
+    "idle_wait_ms": 1000,
+    "job_class": "com.example.jq.LedgerJob",
+    "job_class_kind": "Job",
+    "job_key": "jdbc.ledgerJob",
+    "job_store_type": "jdbc",
+    "overlay": {
+     "file": "quartz-jdbc.properties",
+     "props": {
+      "org.quartz.scheduler.idleWaitTime": "1000"
+     }
+    },
+    "registered_after_start": false,
+    "sched_name": "ledgerSched",
+    "sched_name_source": "file",
+    "scheduler_bean": "ledgerScheduler",
+    "site": {
+     "class": "com.example.jq.QuartzMain",
+     "method": "main"
+    },
+    "start_delay": null,
+    "table_prefix": "QRTZ_",
+    "trigger_key": "jdbc.ledgerTrigger",
+    "trigger_type": "cron"
+   },
+   "readiness": {
+    "fire_lead_s": 30,
+    "kind": "db_write",
+    "source": "quartz_jdbc",
+    "timeout_s": 120,
+    "value": {
+     "group": "jdbc",
+     "name": "ledgerTrigger",
+     "prefix": "QRTZ_",
+     "sched": "ledgerSched"
+    }
+   },
+   "runtime": "plain",
+   "runtime_evidence": {
+    "adapter": "plain_java17",
+    "reasons": [
+     "main com.example.jq.QuartzMain, Spring 의존성 없음"
+    ],
+    "score": 10
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/jq/QuartzMain.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.jq.LedgerJob",
+    "method": "execute",
+    "signature": "void execute(JobExecutionContext context)",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": "cron",
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "quartz.jdbc",
+    "overrides": [
+     "--ledger.cron=0 0 0 1 1 ? 2099"
+    ],
+    "paths": [
+     "jdbc_nudge"
+    ],
+    "prefer": "property",
+    "property": "ledger.cron",
+    "property_path": "supported",
+    "unsupported_reason": null,
+    "value": "${ledger.cron}",
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": []
+  }
+ },
+ "list": {
+  "entry_points": [
+   {
+    "file_stem": "ram-heartbeat-job-quartz-scheduler",
+    "form": "F5",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "quartz_job",
+    "lifecycle": "resident",
+    "name": "QuartzScheduler/ram.heartbeatJob",
+    "runtime": "plain",
+    "runtime_evidence": {
+     "adapter": "plain_java17",
+     "reasons": [
+      "main com.example.jq.QuartzMain, Spring 의존성 없음"
+     ],
+     "score": 10
+    },
+    "sched_name": "QuartzScheduler",
+    "source_file": "<ROOT>/src/main/java/com/example/jq/QuartzMain.java",
+    "trigger_kind": "quartz.ram"
+   },
+   {
+    "file_stem": "jdbc-ledger-job-ledger-sched",
+    "form": "F5",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "quartz_job",
+    "lifecycle": "resident",
+    "name": "ledgerSched/jdbc.ledgerJob",
+    "runtime": "plain",
+    "runtime_evidence": {
+     "adapter": "plain_java17",
+     "reasons": [
+      "main com.example.jq.QuartzMain, Spring 의존성 없음"
+     ],
+     "score": 10
+    },
+    "sched_name": "ledgerSched",
+    "source_file": "<ROOT>/src/main/java/com/example/jq/QuartzMain.java",
+    "trigger_kind": "quartz.jdbc"
+   }
+  ],
+  "kinds": {
+   "batch_job": 0,
+   "quartz_job": 2,
+   "runner": 0,
+   "scheduled_method": 0
+  },
+  "warnings": []
+ }
+}

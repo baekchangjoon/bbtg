@@ -1,0 +1,154 @@
+{
+ "batch": {
+  "present": false
+ },
+ "brokers": [],
+ "context_path": null,
+ "database": {
+  "ddl_files": [
+   "db/init-schema.sql"
+  ],
+  "driver_class_name": null,
+  "password": null,
+  "type": "mysql",
+  "url": null,
+  "username": null
+ },
+ "datasources": [],
+ "docker_compose": {
+  "files_to_generate": [
+   "docker/Dockerfile",
+   "docker/docker-compose.yml",
+   "docker/docker-compose.coverage.yml",
+   "docker/init-db/"
+  ],
+  "note": "모든 서비스를 docker-compose로 관리. app은 Dockerfile로 빌드한다. app 서비스에는 OTEL Java Agent(-javaagent) + OTEL_* env를 포함하고, coverage override(docker-compose.coverage.yml)에서는 OTEL + JaCoCo 이중 agent를 주입한다. 비 Boot 상주형 진입점이 있으므로 recipes.compose_scheduled_plain 의 scheduled 서비스(profiles: [scheduled], bbtg-sandbox 만, restart no)를 반영한다. scheduled-inject 는 없다.",
+  "services": [
+   "app",
+   "mysql",
+   "wiremock",
+   "scheduled"
+  ]
+ },
+ "existing_infra": {
+  "docker_compose": null,
+  "dockerfile": null,
+  "init_db_dir": "db"
+ },
+ "framework": {
+  "core": "unknown"
+ },
+ "isolation": {
+  "db_per_test": {
+   "create_sql": "CREATE DATABASE `{name}`",
+   "ddl_files": [
+    "docker/init-db/00-init-schema.sql"
+   ],
+   "ddl_strategy": "files",
+   "grant_sql": "GRANT ALL ON `{name}`.* TO '{user}'@'%'",
+   "reason": null,
+   "supported": true
+  }
+ },
+ "jacoco": {
+  "agent_mount": "/jacoco/jacocoagent.jar",
+  "base_package": "com.example.jx",
+  "env_var": "JAVA_TOOL_OPTIONS",
+  "exec_path": "jacoco-output/jacoco.exec",
+  "includes": "com.example.jx.*",
+  "note": "docker-compose에서 app 서비스에 JAVA_TOOL_OPTIONS로 agent 주입, volume으로 exec 파일 추출",
+  "output_mount": "/jacoco-output"
+ },
+ "otel": {
+  "agent_source": "https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.12.0/opentelemetry-javaagent.jar",
+  "agent_target_path": "target/otel-agent/opentelemetry-javaagent.jar",
+  "agent_version": "2.12.0",
+  "container_path": "/app/opentelemetry-javaagent.jar",
+  "env": {
+   "OTEL_LOGS_EXPORTER": "none",
+   "OTEL_METRICS_EXPORTER": "none",
+   "OTEL_PROPAGATORS": "tracecontext,baggage",
+   "OTEL_TRACES_EXPORTER": "none"
+  },
+  "javaagent_option": "-javaagent:/app/opentelemetry-javaagent.jar",
+  "note": "Dockerfile에서 COPY로 이미지에 포함하고, docker-compose app 서비스 JAVA_TOOL_OPTIONS에 -javaagent로 주입한다. exporter는 none(테스트 전용), baggage propagator로 tid를 외부 연동 호출에 전파한다(generate-tests.md Step 3-C 참조).",
+  "purpose": "병렬 테스트 시 WireMock stub을 W3C baggage(tid)로 격리하기 위한 OTEL Java Agent"
+ },
+ "project": {
+  "artifact_dir": "target",
+  "artifact_file": "jx-executor-1.0.0-SNAPSHOT.jar",
+  "build_system": "maven",
+  "final_name": "jx-executor",
+  "java_version": "17",
+  "name": "jx-executor",
+  "packaging": "jar",
+  "version": "1.0.0-SNAPSHOT"
+ },
+ "quartz": {
+  "present": false
+ },
+ "recipes": {
+  "compose_scheduled_plain": "services:\n  db:\n    networks: [default, bbtg-sandbox]\n    image: mysql:8\n    command: [\"--character-set-server=utf8mb4\", \"--collation-server=utf8mb4_0900_ai_ci\", \"--max-connections=300\", \"--default-time-zone=+00:00\"]\n    environment: { MYSQL_ROOT_PASSWORD: root_pass, MYSQL_DATABASE: \"app\", MYSQL_USER: \"app\", MYSQL_PASSWORD: \"app\" }\n    ports: [\"13307:3306\"]\n    volumes: [\"./init-db:/docker-entrypoint-initdb.d:ro\"]\n    healthcheck: { test: [\"CMD\", \"mysqladmin\", \"ping\", \"-h\", \"127.0.0.1\", \"-uapp\", \"-papp\"], interval: 3s, timeout: 3s, retries: 60 }\n  wiremock:\n    networks:\n      default: {}\n      bbtg-sandbox: { aliases: [\"legacy-partner\"] }\n    image: wiremock/wiremock:3.5.4\n    ports: [\"9091:8080\"]\n  scheduled:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [scheduled]\n    restart: \"no\"\n    depends_on: { db: { condition: service_healthy }, wiremock: { condition: service_started } }\n    environment:\n      TZ: UTC\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\"]\n    networks: [bbtg-sandbox]\n    entrypoint: [\"java\", \"-cp\", \"/bbtg-overlay:/app/app.jar:/app/lib/*\"]\nnetworks:\n  bbtg-sandbox: { internal: true }\n",
+  "dockerfile_scheduled_plain": "FROM eclipse-temurin:17-jre\nCOPY target/jx-executor-1.0.0-SNAPSHOT.jar /app/app.jar\nCOPY target/bbtg-lib /app/lib\n"
+ },
+ "runtime": {
+  "adapter": "plain_java17",
+  "build": "maven",
+  "checks": {
+   "jar": null,
+   "jdeps": null,
+   "main_class": null,
+   "packager": null,
+   "resolved": false,
+   "xml_namespaces": null
+  },
+  "container_db": {
+   "password": "app",
+   "url": "jdbc:mysql://db:3306/app",
+   "user": "app"
+  },
+  "db_type": "mysql",
+  "entrypoint": [
+   "java",
+   "-cp",
+   "/bbtg-overlay:/app/app.jar:/app/lib/*"
+  ],
+  "jar": null,
+  "lib_dir": "target/bbtg-lib",
+  "runtime": "plain",
+  "runtime_path": "/app/app.jar:/app/lib/*",
+  "services": [
+   "scheduled"
+  ],
+  "strategy": "copy_dependencies",
+  "wiremock_aliases": [
+   "legacy-partner"
+  ],
+  "wiremock_url": "http://wiremock:8080"
+ },
+ "scheduled": {
+  "boot_version": "unknown",
+  "compose_services": [
+   "scheduled"
+  ],
+  "inject_service": null,
+  "launcher_class": null,
+  "loader_path": null,
+  "service": "scheduled",
+  "warnings": []
+ },
+ "scheduling": {
+  "enabled": false,
+  "entry_points": 0
+ },
+ "server": {
+  "port": 8080,
+  "start_cmd": null,
+  "type": null,
+  "url": "http://localhost:8080"
+ },
+ "shedlock": {
+  "present": false
+ },
+ "wiremock_ports": []
+}

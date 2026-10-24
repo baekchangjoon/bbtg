@@ -1,0 +1,1659 @@
+{
+ "entries": {
+  "--executor com.example.exec.AuditTimer#init@1": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "fire",
+      "class": "com.example.exec.AuditTimer",
+      "id": "timer:AuditTimer#init:25",
+      "line": 25,
+      "method": "init",
+      "role": "target"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.exec.ReportScheduler",
+      "id": "task_scheduler:ReportScheduler#register:20",
+      "line": 20,
+      "method": "register",
+      "of": "com.example.exec.ReportScheduler#register@1",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "coexisting": [],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "metrics_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.MetricsConfig#configureTasks@1",
+     "site": {
+      "class": "com.example.exec.MetricsConfig",
+      "line": 22,
+      "method": "configureTasks",
+      "ordinal": 1
+     },
+     "trigger_kind": "configurer.externalized",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--app.poll.initial-ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "poll_log"
+       }
+      ],
+      "url_properties": [
+       "partner.base-url"
+      ]
+     },
+     "form": "F7",
+     "name": "com.example.exec.PollService#start@1",
+     "site": {
+      "class": "com.example.exec.PollService",
+      "line": 39,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "report_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.ReportScheduler#register@1",
+     "site": {
+      "class": "com.example.exec.ReportScheduler",
+      "line": 20,
+      "method": "register",
+      "ordinal": 1
+     },
+     "trigger_kind": "task_scheduler.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "tick_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.TickConfig#configureTasks@1",
+     "site": {
+      "class": "com.example.exec.TickConfig",
+      "line": 20,
+      "method": "configureTasks",
+      "ordinal": 1
+     },
+     "trigger_kind": "configurer.hardcoded",
+     "via": "none"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.exec.MetricsConfig#configureTasks@1",
+    "com.example.exec.TickConfig#configureTasks@1"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "audit_log"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "audit-timer-init",
+   "form": "F7",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "mode": "agent",
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "execdb_${TID}",
+    "supported": true
+   },
+   "kind": "executor_task",
+   "lifecycle": "resident",
+   "name": "com.example.exec.AuditTimer#init@1",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "audit_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    },
+    {
+     "format": "ms",
+     "key": "app.poll.initial-ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "AUDIT_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "AuditTimerInit",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.exec.ExecApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.exec.AuditTimer",
+    "line": 25,
+    "method": "init",
+    "ordinal": 1
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/exec/AuditTimer.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.exec.AuditTimer",
+    "method": "init",
+    "signature": "void init()",
+    "transactional": false
+   },
+   "task": {
+    "api": "timer",
+    "call": "scheduleAtFixedRate",
+    "initial_delay": {
+     "format": "ms",
+     "literal_ms": 600000
+    },
+    "mode": "fixed_rate",
+    "period": {
+     "format": "ms",
+     "literal_ms": 600000
+    },
+    "runnable": null,
+    "site": {
+     "class": "com.example.exec.AuditTimer",
+     "line": 25,
+     "method": "init",
+     "ordinal": 1
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "timer",
+    "extra_await_seconds": 0,
+    "kind": "timer.hardcoded",
+    "mode": "fixed_rate",
+    "overrides": [
+     "--spring.batch.job.enabled=false",
+     "--app.poll.initial-ms=2147483647",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "agent"
+    ],
+    "period_override": null,
+    "prefer": "agent",
+    "property_path": "unsupported",
+    "service": "scheduled",
+    "unsupported_reason": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--executor com.example.exec.MetricsConfig#configureTasks@1": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.exec.AuditTimer",
+      "id": "timer:AuditTimer#init:25",
+      "line": 25,
+      "method": "init",
+      "of": "com.example.exec.AuditTimer#init@1",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.exec.ReportScheduler",
+      "id": "task_scheduler:ReportScheduler#register:20",
+      "line": 20,
+      "method": "register",
+      "of": "com.example.exec.ReportScheduler#register@1",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "coexisting": [],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "audit_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.AuditTimer#init@1",
+     "site": {
+      "class": "com.example.exec.AuditTimer",
+      "line": 25,
+      "method": "init",
+      "ordinal": 1
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--app.poll.initial-ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "poll_log"
+       }
+      ],
+      "url_properties": [
+       "partner.base-url"
+      ]
+     },
+     "form": "F7",
+     "name": "com.example.exec.PollService#start@1",
+     "site": {
+      "class": "com.example.exec.PollService",
+      "line": 39,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "report_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.ReportScheduler#register@1",
+     "site": {
+      "class": "com.example.exec.ReportScheduler",
+      "line": 20,
+      "method": "register",
+      "ordinal": 1
+     },
+     "trigger_kind": "task_scheduler.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "tick_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.TickConfig#configureTasks@1",
+     "site": {
+      "class": "com.example.exec.TickConfig",
+      "line": 20,
+      "method": "configureTasks",
+      "ordinal": 1
+     },
+     "trigger_kind": "configurer.hardcoded",
+     "via": "none"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.exec.TickConfig#configureTasks@1"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "metrics_log"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "metrics-config-configure-tasks",
+   "form": "F7",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "mode": "agent",
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "execdb_${TID}",
+    "supported": true
+   },
+   "kind": "executor_task",
+   "lifecycle": "resident",
+   "name": "com.example.exec.MetricsConfig#configureTasks@1",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "metrics_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    },
+    {
+     "format": "ms",
+     "key": "metrics.rate-ms",
+     "role": "schedule",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    },
+    {
+     "format": "ms",
+     "key": "app.poll.initial-ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "METRICS_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "MetricsConfigConfigureTasks",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.exec.ExecApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.exec.MetricsConfig",
+    "line": 22,
+    "method": "configureTasks",
+    "ordinal": 1
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/exec/MetricsConfig.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.exec.MetricsConfig",
+    "method": "tick",
+    "signature": "void tick()",
+    "transactional": false
+   },
+   "task": {
+    "api": "configurer",
+    "call": "addFixedRateTask",
+    "initial_delay": null,
+    "mode": "fixed_rate",
+    "period": {
+     "default_ms": 600000,
+     "format": "ms",
+     "key": "metrics.rate-ms",
+     "source": {
+      "kind": "boot_property"
+     },
+     "unit_ms": 1
+    },
+    "runnable": {
+     "class": "com.example.exec.MetricsConfig",
+     "method": "tick"
+    },
+    "site": {
+     "class": "com.example.exec.MetricsConfig",
+     "line": 22,
+     "method": "configureTasks",
+     "ordinal": 1
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "configurer",
+    "extra_await_seconds": 0,
+    "kind": "configurer.externalized",
+    "mode": "fixed_rate",
+    "overrides": [
+     "--spring.batch.job.enabled=false",
+     "--app.poll.initial-ms=2147483647",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "property"
+    ],
+    "period_override": "--metrics.rate-ms=${PERIOD_MS}",
+    "prefer": "property",
+    "property_path": "supported",
+    "service": "scheduled",
+    "unsupported_reason": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--executor com.example.exec.PollService#start@1": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.exec.AuditTimer",
+      "id": "timer:AuditTimer#init:25",
+      "line": 25,
+      "method": "init",
+      "of": "com.example.exec.AuditTimer#init@1",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.exec.ReportScheduler",
+      "id": "task_scheduler:ReportScheduler#register:20",
+      "line": 20,
+      "method": "register",
+      "of": "com.example.exec.ReportScheduler#register@1",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "coexisting": [],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "audit_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.AuditTimer#init@1",
+     "site": {
+      "class": "com.example.exec.AuditTimer",
+      "line": 25,
+      "method": "init",
+      "ordinal": 1
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "metrics_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.MetricsConfig#configureTasks@1",
+     "site": {
+      "class": "com.example.exec.MetricsConfig",
+      "line": 22,
+      "method": "configureTasks",
+      "ordinal": 1
+     },
+     "trigger_kind": "configurer.externalized",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "report_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.ReportScheduler#register@1",
+     "site": {
+      "class": "com.example.exec.ReportScheduler",
+      "line": 20,
+      "method": "register",
+      "ordinal": 1
+     },
+     "trigger_kind": "task_scheduler.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "tick_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.TickConfig#configureTasks@1",
+     "site": {
+      "class": "com.example.exec.TickConfig",
+      "line": 20,
+      "method": "configureTasks",
+      "ordinal": 1
+     },
+     "trigger_kind": "configurer.hardcoded",
+     "via": "none"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.exec.MetricsConfig#configureTasks@1",
+    "com.example.exec.TickConfig#configureTasks@1"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "poll_log"
+     }
+    ],
+    "url_properties": [
+     "partner.base-url"
+    ]
+   },
+   "external_isolation": {
+    "mode": "url_prefix",
+    "source": "detect_executor",
+    "url_properties": [
+     "partner.base-url"
+    ]
+   },
+   "file_stem": "poll-service-start",
+   "form": "F7",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "mode": "agent",
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "execdb_${TID}",
+    "supported": true
+   },
+   "kind": "executor_task",
+   "lifecycle": "resident",
+   "name": "com.example.exec.PollService#start@1",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "poll_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    },
+    {
+     "key": "partner.base-url",
+     "role": "base_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    },
+    {
+     "format": "ms",
+     "key": "app.poll.initial-ms",
+     "role": "schedule",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    },
+    {
+     "format": "ms",
+     "key": "app.poll.period-ms",
+     "role": "schedule",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "POLL_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "PollServiceStart",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.exec.ExecApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.exec.PollService",
+    "line": 39,
+    "method": "start",
+    "ordinal": 1
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/exec/PollService.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.exec.PollService",
+    "method": "poll",
+    "signature": "void poll()",
+    "transactional": false
+   },
+   "task": {
+    "api": "executor",
+    "call": "scheduleWithFixedDelay",
+    "initial_delay": {
+     "default_ms": 600000,
+     "format": "ms",
+     "key": "app.poll.initial-ms",
+     "source": {
+      "kind": "boot_property"
+     },
+     "unit_ms": 1
+    },
+    "mode": "fixed_delay",
+    "period": {
+     "default_ms": 600000,
+     "format": "ms",
+     "key": "app.poll.period-ms",
+     "source": {
+      "kind": "boot_property"
+     },
+     "unit_ms": 1
+    },
+    "runnable": {
+     "class": "com.example.exec.PollService",
+     "method": "poll"
+    },
+    "site": {
+     "class": "com.example.exec.PollService",
+     "line": 39,
+     "method": "start",
+     "ordinal": 1
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "executor",
+    "extra_await_seconds": 0,
+    "kind": "executor.externalized",
+    "mode": "fixed_delay",
+    "overrides": [
+     "--app.poll.initial-ms=0",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "property"
+    ],
+    "period_override": "--app.poll.period-ms=${PERIOD_MS}",
+    "prefer": "property",
+    "property_path": "supported",
+    "service": "scheduled",
+    "unsupported_reason": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--executor com.example.exec.ReportScheduler#register@1": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.exec.AuditTimer",
+      "id": "timer:AuditTimer#init:25",
+      "line": 25,
+      "method": "init",
+      "of": "com.example.exec.AuditTimer#init@1",
+      "role": "cohabitant"
+     },
+     {
+      "action": "fire",
+      "class": "com.example.exec.ReportScheduler",
+      "id": "task_scheduler:ReportScheduler#register:20",
+      "line": 20,
+      "method": "register",
+      "role": "target"
+     }
+    ]
+   },
+   "coexisting": [],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "audit_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.AuditTimer#init@1",
+     "site": {
+      "class": "com.example.exec.AuditTimer",
+      "line": 25,
+      "method": "init",
+      "ordinal": 1
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "metrics_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.MetricsConfig#configureTasks@1",
+     "site": {
+      "class": "com.example.exec.MetricsConfig",
+      "line": 22,
+      "method": "configureTasks",
+      "ordinal": 1
+     },
+     "trigger_kind": "configurer.externalized",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--app.poll.initial-ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "poll_log"
+       }
+      ],
+      "url_properties": [
+       "partner.base-url"
+      ]
+     },
+     "form": "F7",
+     "name": "com.example.exec.PollService#start@1",
+     "site": {
+      "class": "com.example.exec.PollService",
+      "line": 39,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "tick_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.TickConfig#configureTasks@1",
+     "site": {
+      "class": "com.example.exec.TickConfig",
+      "line": 20,
+      "method": "configureTasks",
+      "ordinal": 1
+     },
+     "trigger_kind": "configurer.hardcoded",
+     "via": "none"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.exec.MetricsConfig#configureTasks@1",
+    "com.example.exec.TickConfig#configureTasks@1"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "report_log"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "report-scheduler-register",
+   "form": "F7",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "mode": "agent",
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "execdb_${TID}",
+    "supported": true
+   },
+   "kind": "executor_task",
+   "lifecycle": "resident",
+   "name": "com.example.exec.ReportScheduler#register@1",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "report_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    },
+    {
+     "format": "ms",
+     "key": "app.poll.initial-ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "REPORT_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "ReportSchedulerRegister",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.exec.ExecApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.exec.ReportScheduler",
+    "line": 20,
+    "method": "register",
+    "ordinal": 1
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/exec/ReportScheduler.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.exec.ReportScheduler",
+    "method": "report",
+    "signature": "void report()",
+    "transactional": false
+   },
+   "task": {
+    "api": "task_scheduler",
+    "call": "schedule",
+    "cron": {
+     "literal": "0 0 2 * * *"
+    },
+    "initial_delay": null,
+    "mode": "cron",
+    "runnable": {
+     "class": "com.example.exec.ReportScheduler",
+     "method": "report"
+    },
+    "site": {
+     "class": "com.example.exec.ReportScheduler",
+     "line": 20,
+     "method": "register",
+     "ordinal": 1
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "task_scheduler",
+    "extra_await_seconds": 0,
+    "kind": "task_scheduler.hardcoded",
+    "mode": "cron",
+    "overrides": [
+     "--spring.batch.job.enabled=false",
+     "--app.poll.initial-ms=2147483647",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "agent"
+    ],
+    "period_override": null,
+    "prefer": "agent",
+    "property_path": "unsupported",
+    "service": "scheduled",
+    "unsupported_reason": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--executor com.example.exec.TickConfig#configureTasks@1": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.exec.AuditTimer",
+      "id": "timer:AuditTimer#init:25",
+      "line": 25,
+      "method": "init",
+      "of": "com.example.exec.AuditTimer#init@1",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.exec.ReportScheduler",
+      "id": "task_scheduler:ReportScheduler#register:20",
+      "line": 20,
+      "method": "register",
+      "of": "com.example.exec.ReportScheduler#register@1",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "coexisting": [],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "audit_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.AuditTimer#init@1",
+     "site": {
+      "class": "com.example.exec.AuditTimer",
+      "line": 25,
+      "method": "init",
+      "ordinal": 1
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "metrics_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.MetricsConfig#configureTasks@1",
+     "site": {
+      "class": "com.example.exec.MetricsConfig",
+      "line": 22,
+      "method": "configureTasks",
+      "ordinal": 1
+     },
+     "trigger_kind": "configurer.externalized",
+     "via": "none"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--app.poll.initial-ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "poll_log"
+       }
+      ],
+      "url_properties": [
+       "partner.base-url"
+      ]
+     },
+     "form": "F7",
+     "name": "com.example.exec.PollService#start@1",
+     "site": {
+      "class": "com.example.exec.PollService",
+      "line": 39,
+      "method": "start",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "report_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F7",
+     "name": "com.example.exec.ReportScheduler#register@1",
+     "site": {
+      "class": "com.example.exec.ReportScheduler",
+      "line": 20,
+      "method": "register",
+      "ordinal": 1
+     },
+     "trigger_kind": "task_scheduler.hardcoded",
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.exec.MetricsConfig#configureTasks@1"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "tick_log"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "tick-config-configure-tasks",
+   "form": "F7",
+   "generation": "unsupported",
+   "generation_reasons": [
+    "trigger_unavailable: SchedulingConfigurer task with a hardcoded trigger cannot be overridden (com.example.exec.TickConfig#configureTasks@1)"
+   ],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "mode": "agent",
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "execdb_${TID}",
+    "supported": true
+   },
+   "kind": "executor_task",
+   "lifecycle": "resident",
+   "name": "com.example.exec.TickConfig#configureTasks@1",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "tick_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    },
+    {
+     "format": "ms",
+     "key": "app.poll.initial-ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "TICK_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "TickConfigConfigureTasks",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.exec.ExecApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.exec.TickConfig",
+    "line": 20,
+    "method": "configureTasks",
+    "ordinal": 1
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/exec/TickConfig.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.exec.TickConfig",
+    "method": "tick",
+    "signature": "void tick()",
+    "transactional": false
+   },
+   "task": {
+    "api": "configurer",
+    "call": "addFixedRateTask",
+    "initial_delay": null,
+    "mode": "fixed_rate",
+    "period": {
+     "format": "ms",
+     "literal_ms": 600000
+    },
+    "runnable": {
+     "class": "com.example.exec.TickConfig",
+     "method": "tick"
+    },
+    "site": {
+     "class": "com.example.exec.TickConfig",
+     "line": 20,
+     "method": "configureTasks",
+     "ordinal": 1
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "configurer",
+    "extra_await_seconds": 0,
+    "kind": "configurer.hardcoded",
+    "mode": "fixed_rate",
+    "overrides": [
+     "--spring.batch.job.enabled=false",
+     "--app.poll.initial-ms=2147483647",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [],
+    "period_override": null,
+    "prefer": "agent",
+    "property_path": "unsupported",
+    "service": "scheduled",
+    "unsupported_reason": "trigger_unavailable: SchedulingConfigurer task with a hardcoded trigger cannot be overridden (com.example.exec.TickConfig#configureTasks@1)"
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  }
+ },
+ "list": {
+  "entry_points": [
+   {
+    "cohabitants_uncontrolled": [
+     "com.example.exec.MetricsConfig#configureTasks@1",
+     "com.example.exec.TickConfig#configureTasks@1"
+    ],
+    "file_stem": "audit-timer-init",
+    "form": "F7",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.exec.AuditTimer#init@1",
+    "runtime": "boot",
+    "runtime_evidence": {
+     "adapter": "boot3",
+     "reasons": [
+      "main com.example.exec.ExecApplication → SpringApplication.run",
+      "@SpringBootApplication",
+      "spring-boot-maven-plugin",
+      "Boot 3.x parent/BOM"
+     ],
+     "score": 10
+    },
+    "site_line": 25,
+    "source_file": "<ROOT>/src/main/java/com/example/exec/AuditTimer.java",
+    "task": {
+     "site": {
+      "class": "com.example.exec.AuditTimer",
+      "line": 25,
+      "method": "init",
+      "ordinal": 1
+     }
+    },
+    "trigger_kind": "timer.hardcoded"
+   },
+   {
+    "cohabitants_uncontrolled": [
+     "com.example.exec.TickConfig#configureTasks@1"
+    ],
+    "file_stem": "metrics-config-configure-tasks",
+    "form": "F7",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.exec.MetricsConfig#configureTasks@1",
+    "runtime": "boot",
+    "runtime_evidence": {
+     "adapter": "boot3",
+     "reasons": [
+      "main com.example.exec.ExecApplication → SpringApplication.run",
+      "@SpringBootApplication",
+      "spring-boot-maven-plugin",
+      "Boot 3.x parent/BOM"
+     ],
+     "score": 10
+    },
+    "site_line": 22,
+    "source_file": "<ROOT>/src/main/java/com/example/exec/MetricsConfig.java",
+    "task": {
+     "site": {
+      "class": "com.example.exec.MetricsConfig",
+      "line": 22,
+      "method": "configureTasks",
+      "ordinal": 1
+     }
+    },
+    "trigger_kind": "configurer.externalized"
+   },
+   {
+    "cohabitants_uncontrolled": [
+     "com.example.exec.MetricsConfig#configureTasks@1",
+     "com.example.exec.TickConfig#configureTasks@1"
+    ],
+    "file_stem": "poll-service-start",
+    "form": "F7",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.exec.PollService#start@1",
+    "runtime": "boot",
+    "runtime_evidence": {
+     "adapter": "boot3",
+     "reasons": [
+      "main com.example.exec.ExecApplication → SpringApplication.run",
+      "@SpringBootApplication",
+      "spring-boot-maven-plugin",
+      "Boot 3.x parent/BOM"
+     ],
+     "score": 10
+    },
+    "site_line": 39,
+    "source_file": "<ROOT>/src/main/java/com/example/exec/PollService.java",
+    "task": {
+     "site": {
+      "class": "com.example.exec.PollService",
+      "line": 39,
+      "method": "start",
+      "ordinal": 1
+     }
+    },
+    "trigger_kind": "executor.externalized"
+   },
+   {
+    "cohabitants_uncontrolled": [
+     "com.example.exec.MetricsConfig#configureTasks@1",
+     "com.example.exec.TickConfig#configureTasks@1"
+    ],
+    "file_stem": "report-scheduler-register",
+    "form": "F7",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.exec.ReportScheduler#register@1",
+    "runtime": "boot",
+    "runtime_evidence": {
+     "adapter": "boot3",
+     "reasons": [
+      "main com.example.exec.ExecApplication → SpringApplication.run",
+      "@SpringBootApplication",
+      "spring-boot-maven-plugin",
+      "Boot 3.x parent/BOM"
+     ],
+     "score": 10
+    },
+    "site_line": 20,
+    "source_file": "<ROOT>/src/main/java/com/example/exec/ReportScheduler.java",
+    "task": {
+     "site": {
+      "class": "com.example.exec.ReportScheduler",
+      "line": 20,
+      "method": "register",
+      "ordinal": 1
+     }
+    },
+    "trigger_kind": "task_scheduler.hardcoded"
+   },
+   {
+    "cohabitants_uncontrolled": [
+     "com.example.exec.MetricsConfig#configureTasks@1"
+    ],
+    "file_stem": "tick-config-configure-tasks",
+    "form": "F7",
+    "generation": "unsupported",
+    "generation_reasons": [
+     "trigger_unavailable: SchedulingConfigurer task with a hardcoded trigger cannot be overridden (com.example.exec.TickConfig#configureTasks@1)"
+    ],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.exec.TickConfig#configureTasks@1",
+    "runtime": "boot",
+    "runtime_evidence": {
+     "adapter": "boot3",
+     "reasons": [
+      "main com.example.exec.ExecApplication → SpringApplication.run",
+      "@SpringBootApplication",
+      "spring-boot-maven-plugin",
+      "Boot 3.x parent/BOM"
+     ],
+     "score": 10
+    },
+    "site_line": 20,
+    "source_file": "<ROOT>/src/main/java/com/example/exec/TickConfig.java",
+    "task": {
+     "site": {
+      "class": "com.example.exec.TickConfig",
+      "line": 20,
+      "method": "configureTasks",
+      "ordinal": 1
+     }
+    },
+    "trigger_kind": "configurer.hardcoded"
+   }
+  ],
+  "kinds": {
+   "batch_job": 0,
+   "executor_task": 5,
+   "quartz_job": 0,
+   "runner": 0,
+   "scheduled_method": 0
+  },
+  "warnings": []
+ }
+}

@@ -1,0 +1,3373 @@
+{
+ "entries": {
+  "--executor com.example.jx.IgnoreMain#main@1": {
+   "cohabitants": [],
+   "cohabitants_uncontrolled": [],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "tick_log"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "ignore-main-main",
+   "form": "F8",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "mode": "none"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "business": {
+      "password_key": "db.password",
+      "url_key": "db.url",
+      "user_key": "db.user",
+      "via": "jvm_sysprop"
+     }
+    },
+    "mode": "db_per_test",
+    "reason": null,
+    "supported": true
+   },
+   "kind": "executor_task",
+   "launch": {
+    "runtime_main": {
+     "args_format": "",
+     "main": "com.example.jx.IgnoreMain",
+     "style": "plain"
+    }
+   },
+   "lifecycle": "resident",
+   "name": "com.example.jx.IgnoreMain#main@1",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "tick_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "db.url",
+     "role": "db_url",
+     "source": {
+      "default": "jdbc:mysql://localhost:3306/app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.user",
+     "role": "db_user",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.password",
+     "role": "db_password",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "tick.initial.ms",
+     "role": "schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "tick.period.ms",
+     "role": "schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "TICK_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "IgnoreMainMain",
+   "readiness": {
+    "fire_lead_s": 30,
+    "kind": "log_literal",
+    "source": "main",
+    "timeout_s": 120,
+    "value": "executor app started"
+   },
+   "runtime": "plain",
+   "runtime_evidence": {
+    "adapter": "plain_java17",
+    "reasons": [
+     "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.jx.IgnoreMain",
+    "line": 17,
+    "method": "main",
+    "ordinal": 1
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/jx/IgnoreMain.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.jx.IgnoreMain",
+    "method": "tick",
+    "signature": "void tick()",
+    "transactional": false
+   },
+   "task": {
+    "api": "executor",
+    "call": "scheduleAtFixedRate",
+    "initial_delay": {
+     "default_ms": 600000,
+     "format": "ms",
+     "key": "tick.initial.ms",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "unit_ms": 1
+    },
+    "mode": "fixed_rate",
+    "period": {
+     "default_ms": 600000,
+     "format": "ms",
+     "key": "tick.period.ms",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "unit_ms": 1
+    },
+    "runnable": {
+     "class": "com.example.jx.IgnoreMain",
+     "method": "tick"
+    },
+    "site": {
+     "class": "com.example.jx.IgnoreMain",
+     "line": 17,
+     "method": "main",
+     "ordinal": 1
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "executor",
+    "extra_await_seconds": 0,
+    "kind": "executor.externalized",
+    "mode": "fixed_rate",
+    "overrides": [
+     "--tick.initial.ms=0"
+    ],
+    "paths": [
+     "property"
+    ],
+    "period_override": "--tick.period.ms=${PERIOD_MS}",
+    "prefer": "property",
+    "property_path": "supported",
+    "unsupported_reason": null
+   },
+   "warnings": []
+  },
+  "--executor com.example.jx.Main#main@1": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:39",
+      "line": 39,
+      "method": "main",
+      "of": "com.example.jx.Main#main@4",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "executor:Main#main:41",
+      "line": 41,
+      "method": "main",
+      "of": "com.example.jx.Main#main@5",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:43",
+      "line": 43,
+      "method": "main",
+      "of": "com.example.jx.Main#main@6",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:44",
+      "line": 44,
+      "method": "main",
+      "of": "com.example.jx.Main#main@7",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--SYNC_INITIAL_MS=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "sync_log"
+       }
+      ],
+      "url_properties": [
+       "PARTNER_URL"
+      ]
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@2",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 30,
+      "method": "main",
+      "ordinal": 2
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--export.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "export_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@3",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 38,
+      "method": "main",
+      "ordinal": 3
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "cleanup_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@4",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 39,
+      "method": "main",
+      "ordinal": 4
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "fail_attempt"
+       },
+       {
+        "access": "read",
+        "name": "fail_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@5",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 41,
+      "method": "main",
+      "ordinal": 5
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "pair_attempt"
+       },
+       {
+        "access": "read",
+        "name": "pair_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@6",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 43,
+      "method": "main",
+      "ordinal": 6
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "timer_b_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@7",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 44,
+      "method": "main",
+      "ordinal": 7
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "tick_log"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "main-main-1",
+   "form": "F8",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "mode": "agent"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "business": {
+      "password_key": "db.password",
+      "url_key": "db.url",
+      "user_key": "db.user",
+      "via": "jvm_sysprop"
+     }
+    },
+    "mode": "db_per_test",
+    "reason": null,
+    "supported": true
+   },
+   "kind": "executor_task",
+   "launch": {
+    "runtime_main": {
+     "args_format": "",
+     "main": "com.example.jx.Main",
+     "style": "plain"
+    }
+   },
+   "lifecycle": "resident",
+   "name": "com.example.jx.Main#main@1",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "tick_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "db.url",
+     "role": "db_url",
+     "source": {
+      "default": "jdbc:mysql://localhost:3306/app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.user",
+     "role": "db_user",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.password",
+     "role": "db_password",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "tick.initial.ms",
+     "role": "schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "tick.period.ms",
+     "role": "schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "SYNC_INITIAL_MS",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysenv"
+     },
+     "via": "env"
+    },
+    {
+     "format": "ms",
+     "key": "export.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "file": "app.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "TICK_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "MainMain1",
+   "readiness": {
+    "fire_lead_s": 30,
+    "kind": "log_literal",
+    "source": "main",
+    "timeout_s": 120,
+    "value": "executor app started"
+   },
+   "runtime": "plain",
+   "runtime_evidence": {
+    "adapter": "plain_java17",
+    "reasons": [
+     "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.jx.Main",
+    "line": 27,
+    "method": "main",
+    "ordinal": 1
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.jx.Main",
+    "method": "tick",
+    "signature": "void tick()",
+    "transactional": false
+   },
+   "task": {
+    "api": "executor",
+    "call": "scheduleAtFixedRate",
+    "initial_delay": {
+     "default_ms": 600000,
+     "format": "ms",
+     "key": "tick.initial.ms",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "unit_ms": 1
+    },
+    "mode": "fixed_rate",
+    "period": {
+     "default_ms": 600000,
+     "format": "ms",
+     "key": "tick.period.ms",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "unit_ms": 1
+    },
+    "runnable": {
+     "class": "com.example.jx.Main",
+     "method": "tick"
+    },
+    "site": {
+     "class": "com.example.jx.Main",
+     "line": 27,
+     "method": "main",
+     "ordinal": 1
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "executor",
+    "extra_await_seconds": 0,
+    "kind": "executor.externalized",
+    "mode": "fixed_rate",
+    "overrides": [
+     "--tick.initial.ms=0",
+     "--SYNC_INITIAL_MS=2147483647",
+     "--export.initial.ms=2147483647"
+    ],
+    "paths": [
+     "property"
+    ],
+    "period_override": "--tick.period.ms=${PERIOD_MS}",
+    "prefer": "property",
+    "property_path": "supported",
+    "unsupported_reason": null
+   },
+   "warnings": []
+  },
+  "--executor com.example.jx.Main#main@2": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:39",
+      "line": 39,
+      "method": "main",
+      "of": "com.example.jx.Main#main@4",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "executor:Main#main:41",
+      "line": 41,
+      "method": "main",
+      "of": "com.example.jx.Main#main@5",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:43",
+      "line": 43,
+      "method": "main",
+      "of": "com.example.jx.Main#main@6",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:44",
+      "line": 44,
+      "method": "main",
+      "of": "com.example.jx.Main#main@7",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--tick.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "tick_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@1",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 27,
+      "method": "main",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--export.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "export_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@3",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 38,
+      "method": "main",
+      "ordinal": 3
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "cleanup_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@4",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 39,
+      "method": "main",
+      "ordinal": 4
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "fail_attempt"
+       },
+       {
+        "access": "read",
+        "name": "fail_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@5",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 41,
+      "method": "main",
+      "ordinal": 5
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "pair_attempt"
+       },
+       {
+        "access": "read",
+        "name": "pair_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@6",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 43,
+      "method": "main",
+      "ordinal": 6
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "timer_b_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@7",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 44,
+      "method": "main",
+      "ordinal": 7
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "sync_log"
+     }
+    ],
+    "url_properties": [
+     "PARTNER_URL"
+    ]
+   },
+   "external_isolation": {
+    "mode": "url_prefix",
+    "source": "detect_executor",
+    "url_properties": [
+     "PARTNER_URL"
+    ]
+   },
+   "file_stem": "main-main-2",
+   "form": "F8",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "mode": "agent"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "business": {
+      "password_key": "db.password",
+      "url_key": "db.url",
+      "user_key": "db.user",
+      "via": "jvm_sysprop"
+     }
+    },
+    "mode": "db_per_test",
+    "reason": null,
+    "supported": true
+   },
+   "kind": "executor_task",
+   "launch": {
+    "runtime_main": {
+     "args_format": "",
+     "main": "com.example.jx.Main",
+     "style": "plain"
+    }
+   },
+   "lifecycle": "resident",
+   "name": "com.example.jx.Main#main@2",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "sync_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "db.url",
+     "role": "db_url",
+     "source": {
+      "default": "jdbc:mysql://localhost:3306/app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.user",
+     "role": "db_user",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.password",
+     "role": "db_password",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "PARTNER_URL",
+     "role": "base_url",
+     "source": {
+      "default": null,
+      "kind": "sysenv"
+     },
+     "via": "env"
+    },
+    {
+     "format": "ms",
+     "key": "SYNC_INITIAL_MS",
+     "role": "schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysenv"
+     },
+     "via": "env"
+    },
+    {
+     "format": "ms",
+     "key": "SYNC_PERIOD_MS",
+     "role": "schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysenv"
+     },
+     "via": "env"
+    },
+    {
+     "format": "ms",
+     "key": "tick.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "export.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "file": "app.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "SYNC_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "MainMain2",
+   "readiness": {
+    "fire_lead_s": 30,
+    "kind": "log_literal",
+    "source": "main",
+    "timeout_s": 120,
+    "value": "executor app started"
+   },
+   "runtime": "plain",
+   "runtime_evidence": {
+    "adapter": "plain_java17",
+    "reasons": [
+     "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.jx.Main",
+    "line": 30,
+    "method": "main",
+    "ordinal": 2
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.jx.Main",
+    "method": "sync",
+    "signature": "void sync()",
+    "transactional": false
+   },
+   "task": {
+    "api": "executor",
+    "call": "scheduleAtFixedRate",
+    "initial_delay": {
+     "default_ms": 600000,
+     "format": "ms",
+     "key": "SYNC_INITIAL_MS",
+     "source": {
+      "default": 600000,
+      "kind": "sysenv"
+     },
+     "unit_ms": 1
+    },
+    "mode": "fixed_rate",
+    "period": {
+     "default_ms": 600000,
+     "format": "ms",
+     "key": "SYNC_PERIOD_MS",
+     "source": {
+      "default": 600000,
+      "kind": "sysenv"
+     },
+     "unit_ms": 1
+    },
+    "runnable": {
+     "class": "com.example.jx.Main",
+     "method": "sync"
+    },
+    "site": {
+     "class": "com.example.jx.Main",
+     "line": 30,
+     "method": "main",
+     "ordinal": 2
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "executor",
+    "extra_await_seconds": 0,
+    "kind": "executor.externalized",
+    "mode": "fixed_rate",
+    "overrides": [
+     "--SYNC_INITIAL_MS=0",
+     "--tick.initial.ms=2147483647",
+     "--export.initial.ms=2147483647"
+    ],
+    "paths": [
+     "property"
+    ],
+    "period_override": "--SYNC_PERIOD_MS=${PERIOD_MS}",
+    "prefer": "property",
+    "property_path": "supported",
+    "unsupported_reason": null
+   },
+   "warnings": []
+  },
+  "--executor com.example.jx.Main#main@3": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:39",
+      "line": 39,
+      "method": "main",
+      "of": "com.example.jx.Main#main@4",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "executor:Main#main:41",
+      "line": 41,
+      "method": "main",
+      "of": "com.example.jx.Main#main@5",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:43",
+      "line": 43,
+      "method": "main",
+      "of": "com.example.jx.Main#main@6",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:44",
+      "line": 44,
+      "method": "main",
+      "of": "com.example.jx.Main#main@7",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--tick.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "tick_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@1",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 27,
+      "method": "main",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--SYNC_INITIAL_MS=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "sync_log"
+       }
+      ],
+      "url_properties": [
+       "PARTNER_URL"
+      ]
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@2",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 30,
+      "method": "main",
+      "ordinal": 2
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "cleanup_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@4",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 39,
+      "method": "main",
+      "ordinal": 4
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "fail_attempt"
+       },
+       {
+        "access": "read",
+        "name": "fail_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@5",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 41,
+      "method": "main",
+      "ordinal": 5
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "pair_attempt"
+       },
+       {
+        "access": "read",
+        "name": "pair_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@6",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 43,
+      "method": "main",
+      "ordinal": 6
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "timer_b_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@7",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 44,
+      "method": "main",
+      "ordinal": 7
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "export_log"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "main-main-3",
+   "form": "F8",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "mode": "agent"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "business": {
+      "password_key": "db.password",
+      "url_key": "db.url",
+      "user_key": "db.user",
+      "via": "jvm_sysprop"
+     }
+    },
+    "mode": "db_per_test",
+    "reason": null,
+    "supported": true
+   },
+   "kind": "executor_task",
+   "launch": {
+    "runtime_main": {
+     "args_format": "",
+     "main": "com.example.jx.Main",
+     "style": "plain"
+    }
+   },
+   "lifecycle": "resident",
+   "name": "com.example.jx.Main#main@3",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "export_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "db.url",
+     "role": "db_url",
+     "source": {
+      "default": "jdbc:mysql://localhost:3306/app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.user",
+     "role": "db_user",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.password",
+     "role": "db_password",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "export.initial.ms",
+     "role": "schedule",
+     "source": {
+      "file": "app.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    },
+    {
+     "format": "ms",
+     "key": "export.period.ms",
+     "role": "schedule",
+     "source": {
+      "file": "app.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    },
+    {
+     "format": "ms",
+     "key": "tick.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "SYNC_INITIAL_MS",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysenv"
+     },
+     "via": "env"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "EXPORT_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "MainMain3",
+   "readiness": {
+    "fire_lead_s": 30,
+    "kind": "log_literal",
+    "source": "main",
+    "timeout_s": 120,
+    "value": "executor app started"
+   },
+   "runtime": "plain",
+   "runtime_evidence": {
+    "adapter": "plain_java17",
+    "reasons": [
+     "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.jx.Main",
+    "line": 38,
+    "method": "main",
+    "ordinal": 3
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.jx.Main",
+    "method": "export",
+    "signature": "void export()",
+    "transactional": false
+   },
+   "task": {
+    "api": "executor",
+    "call": "scheduleAtFixedRate",
+    "initial_delay": {
+     "default_ms": null,
+     "format": "ms",
+     "key": "export.initial.ms",
+     "source": {
+      "file": "app.properties",
+      "kind": "classpath_file"
+     },
+     "unit_ms": 1
+    },
+    "mode": "fixed_rate",
+    "period": {
+     "default_ms": null,
+     "format": "ms",
+     "key": "export.period.ms",
+     "source": {
+      "file": "app.properties",
+      "kind": "classpath_file"
+     },
+     "unit_ms": 1
+    },
+    "runnable": {
+     "class": "com.example.jx.Main",
+     "method": "export"
+    },
+    "site": {
+     "class": "com.example.jx.Main",
+     "line": 38,
+     "method": "main",
+     "ordinal": 3
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "executor",
+    "extra_await_seconds": 0,
+    "kind": "executor.externalized",
+    "mode": "fixed_rate",
+    "overrides": [
+     "--export.initial.ms=0",
+     "--tick.initial.ms=2147483647",
+     "--SYNC_INITIAL_MS=2147483647"
+    ],
+    "paths": [
+     "property"
+    ],
+    "period_override": "--export.period.ms=${PERIOD_MS}",
+    "prefer": "property",
+    "property_path": "supported",
+    "unsupported_reason": null
+   },
+   "warnings": []
+  },
+  "--executor com.example.jx.Main#main@4": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "fire",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:39",
+      "line": 39,
+      "method": "main",
+      "role": "target"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "executor:Main#main:41",
+      "line": 41,
+      "method": "main",
+      "of": "com.example.jx.Main#main@5",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:43",
+      "line": 43,
+      "method": "main",
+      "of": "com.example.jx.Main#main@6",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:44",
+      "line": 44,
+      "method": "main",
+      "of": "com.example.jx.Main#main@7",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--tick.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "tick_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@1",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 27,
+      "method": "main",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--SYNC_INITIAL_MS=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "sync_log"
+       }
+      ],
+      "url_properties": [
+       "PARTNER_URL"
+      ]
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@2",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 30,
+      "method": "main",
+      "ordinal": 2
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--export.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "export_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@3",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 38,
+      "method": "main",
+      "ordinal": 3
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "fail_attempt"
+       },
+       {
+        "access": "read",
+        "name": "fail_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@5",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 41,
+      "method": "main",
+      "ordinal": 5
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "pair_attempt"
+       },
+       {
+        "access": "read",
+        "name": "pair_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@6",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 43,
+      "method": "main",
+      "ordinal": 6
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "timer_b_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@7",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 44,
+      "method": "main",
+      "ordinal": 7
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "cleanup_log"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_hosts": [
+    "http://legacy-partner:8080"
+   ],
+   "external_isolation": {
+    "mode": "lock",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "main-main-4",
+   "form": "F8",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "mode": "agent"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "business": {
+      "password_key": "db.password",
+      "url_key": "db.url",
+      "user_key": "db.user",
+      "via": "jvm_sysprop"
+     }
+    },
+    "mode": "db_per_test",
+    "reason": null,
+    "supported": true
+   },
+   "kind": "executor_task",
+   "launch": {
+    "runtime_main": {
+     "args_format": "",
+     "main": "com.example.jx.Main",
+     "style": "plain"
+    }
+   },
+   "lifecycle": "resident",
+   "lock_key": "bbtg.wiremock.host:legacy-partner:8080",
+   "name": "com.example.jx.Main#main@4",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "cleanup_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "db.url",
+     "role": "db_url",
+     "source": {
+      "default": "jdbc:mysql://localhost:3306/app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.user",
+     "role": "db_user",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.password",
+     "role": "db_password",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "tick.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "SYNC_INITIAL_MS",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysenv"
+     },
+     "via": "env"
+    },
+    {
+     "format": "ms",
+     "key": "export.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "file": "app.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "CLEANUP_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "MainMain4",
+   "readiness": {
+    "fire_lead_s": 30,
+    "kind": "agent_marker",
+    "source": "agent",
+    "timeout_s": 120,
+    "value": "BBTG_AGENT applied site=timer:Main#main:39 action=fire"
+   },
+   "runtime": "plain",
+   "runtime_evidence": {
+    "adapter": "plain_java17",
+    "reasons": [
+     "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.jx.Main",
+    "line": 39,
+    "method": "main",
+    "ordinal": 4
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.jx.CleanupTask",
+    "method": "run",
+    "signature": "void run()",
+    "transactional": false
+   },
+   "task": {
+    "api": "timer",
+    "call": "scheduleAtFixedRate",
+    "initial_delay": {
+     "format": "ms",
+     "literal_ms": 1800000
+    },
+    "mode": "fixed_rate",
+    "period": {
+     "format": "ms",
+     "literal_ms": 1800000
+    },
+    "runnable": {
+     "class": "com.example.jx.CleanupTask",
+     "method": "run"
+    },
+    "site": {
+     "class": "com.example.jx.Main",
+     "line": 39,
+     "method": "main",
+     "ordinal": 4
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "timer",
+    "extra_await_seconds": 0,
+    "kind": "timer.hardcoded",
+    "mode": "fixed_rate",
+    "overrides": [
+     "--tick.initial.ms=2147483647",
+     "--SYNC_INITIAL_MS=2147483647",
+     "--export.initial.ms=2147483647"
+    ],
+    "paths": [
+     "agent"
+    ],
+    "period_override": null,
+    "prefer": "agent",
+    "property_path": "unsupported",
+    "unsupported_reason": null
+   },
+   "warnings": []
+  },
+  "--executor com.example.jx.Main#main@5": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:39",
+      "line": 39,
+      "method": "main",
+      "of": "com.example.jx.Main#main@4",
+      "role": "cohabitant"
+     },
+     {
+      "action": "fire",
+      "class": "com.example.jx.Main",
+      "id": "executor:Main#main:41",
+      "line": 41,
+      "method": "main",
+      "role": "target"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:43",
+      "line": 43,
+      "method": "main",
+      "of": "com.example.jx.Main#main@6",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:44",
+      "line": 44,
+      "method": "main",
+      "of": "com.example.jx.Main#main@7",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--tick.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "tick_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@1",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 27,
+      "method": "main",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--SYNC_INITIAL_MS=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "sync_log"
+       }
+      ],
+      "url_properties": [
+       "PARTNER_URL"
+      ]
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@2",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 30,
+      "method": "main",
+      "ordinal": 2
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--export.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "export_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@3",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 38,
+      "method": "main",
+      "ordinal": 3
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "cleanup_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@4",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 39,
+      "method": "main",
+      "ordinal": 4
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "pair_attempt"
+       },
+       {
+        "access": "read",
+        "name": "pair_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@6",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 43,
+      "method": "main",
+      "ordinal": 6
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "timer_b_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@7",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 44,
+      "method": "main",
+      "ordinal": 7
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "fail_attempt"
+     },
+     {
+      "access": "read",
+      "name": "fail_marker"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "main-main-5",
+   "form": "F8",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "mode": "agent"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "business": {
+      "password_key": "db.password",
+      "url_key": "db.url",
+      "user_key": "db.user",
+      "via": "jvm_sysprop"
+     }
+    },
+    "mode": "db_per_test",
+    "reason": null,
+    "supported": true
+   },
+   "kind": "executor_task",
+   "launch": {
+    "runtime_main": {
+     "args_format": "",
+     "main": "com.example.jx.Main",
+     "style": "plain"
+    }
+   },
+   "lifecycle": "resident",
+   "name": "com.example.jx.Main#main@5",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "fail_attempt"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "db.url",
+     "role": "db_url",
+     "source": {
+      "default": "jdbc:mysql://localhost:3306/app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.user",
+     "role": "db_user",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.password",
+     "role": "db_password",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "tick.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "SYNC_INITIAL_MS",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysenv"
+     },
+     "via": "env"
+    },
+    {
+     "format": "ms",
+     "key": "export.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "file": "app.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "FAIL_ATTEMPT"
+     },
+     {
+      "access": "read",
+      "name": "FAIL_MARKER"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "MainMain5",
+   "readiness": {
+    "fire_lead_s": 30,
+    "kind": "agent_marker",
+    "source": "agent",
+    "timeout_s": 120,
+    "value": "BBTG_AGENT applied site=executor:Main#main:41 action=fire"
+   },
+   "runtime": "plain",
+   "runtime_evidence": {
+    "adapter": "plain_java17",
+    "reasons": [
+     "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.jx.Main",
+    "line": 41,
+    "method": "main",
+    "ordinal": 5
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.jx.Main",
+    "method": "runFailTask",
+    "signature": "void runFailTask()",
+    "transactional": false
+   },
+   "task": {
+    "api": "executor",
+    "call": "scheduleAtFixedRate",
+    "initial_delay": {
+     "format": "ms",
+     "literal_ms": 600000
+    },
+    "mode": "fixed_rate",
+    "period": {
+     "format": "ms",
+     "literal_ms": 600000
+    },
+    "runnable": {
+     "class": "com.example.jx.Main",
+     "method": "runFailTask"
+    },
+    "site": {
+     "class": "com.example.jx.Main",
+     "line": 41,
+     "method": "main",
+     "ordinal": 5
+    },
+    "unit": "SECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "executor",
+    "extra_await_seconds": 0,
+    "kind": "executor.hardcoded",
+    "mode": "fixed_rate",
+    "overrides": [
+     "--tick.initial.ms=2147483647",
+     "--SYNC_INITIAL_MS=2147483647",
+     "--export.initial.ms=2147483647"
+    ],
+    "paths": [
+     "agent"
+    ],
+    "period_override": null,
+    "prefer": "agent",
+    "property_path": "unsupported",
+    "unsupported_reason": null
+   },
+   "warnings": []
+  },
+  "--executor com.example.jx.Main#main@6": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:39",
+      "line": 39,
+      "method": "main",
+      "of": "com.example.jx.Main#main@4",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "executor:Main#main:41",
+      "line": 41,
+      "method": "main",
+      "of": "com.example.jx.Main#main@5",
+      "role": "cohabitant"
+     },
+     {
+      "action": "fire",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:43",
+      "line": 43,
+      "method": "main",
+      "role": "target"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:44",
+      "line": 44,
+      "method": "main",
+      "of": "com.example.jx.Main#main@7",
+      "role": "cohabitant"
+     }
+    ]
+   },
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--tick.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "tick_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@1",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 27,
+      "method": "main",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--SYNC_INITIAL_MS=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "sync_log"
+       }
+      ],
+      "url_properties": [
+       "PARTNER_URL"
+      ]
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@2",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 30,
+      "method": "main",
+      "ordinal": 2
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--export.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "export_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@3",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 38,
+      "method": "main",
+      "ordinal": 3
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "cleanup_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@4",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 39,
+      "method": "main",
+      "ordinal": 4
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "fail_attempt"
+       },
+       {
+        "access": "read",
+        "name": "fail_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@5",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 41,
+      "method": "main",
+      "ordinal": 5
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "timer_b_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@7",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 44,
+      "method": "main",
+      "ordinal": 7
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "pair_attempt"
+     },
+     {
+      "access": "read",
+      "name": "pair_marker"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "main-main-6",
+   "form": "F8",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "mode": "agent"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "business": {
+      "password_key": "db.password",
+      "url_key": "db.url",
+      "user_key": "db.user",
+      "via": "jvm_sysprop"
+     }
+    },
+    "mode": "db_per_test",
+    "reason": null,
+    "supported": true
+   },
+   "kind": "executor_task",
+   "launch": {
+    "runtime_main": {
+     "args_format": "",
+     "main": "com.example.jx.Main",
+     "style": "plain"
+    }
+   },
+   "lifecycle": "resident",
+   "name": "com.example.jx.Main#main@6",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "pair_attempt"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "db.url",
+     "role": "db_url",
+     "source": {
+      "default": "jdbc:mysql://localhost:3306/app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.user",
+     "role": "db_user",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.password",
+     "role": "db_password",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "tick.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "SYNC_INITIAL_MS",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysenv"
+     },
+     "via": "env"
+    },
+    {
+     "format": "ms",
+     "key": "export.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "file": "app.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "PAIR_ATTEMPT"
+     },
+     {
+      "access": "read",
+      "name": "PAIR_MARKER"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "MainMain6",
+   "readiness": {
+    "fire_lead_s": 30,
+    "kind": "agent_marker",
+    "source": "agent",
+    "timeout_s": 120,
+    "value": "BBTG_AGENT applied site=timer:Main#main:43 action=fire"
+   },
+   "runtime": "plain",
+   "runtime_evidence": {
+    "adapter": "plain_java17",
+    "reasons": [
+     "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.jx.Main",
+    "line": 43,
+    "method": "main",
+    "ordinal": 6
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.jx.PairTaskA",
+    "method": "run",
+    "signature": "void run()",
+    "transactional": false
+   },
+   "task": {
+    "api": "timer",
+    "call": "scheduleAtFixedRate",
+    "initial_delay": {
+     "format": "ms",
+     "literal_ms": 1800000
+    },
+    "mode": "fixed_rate",
+    "period": {
+     "format": "ms",
+     "literal_ms": 1800000
+    },
+    "runnable": {
+     "class": "com.example.jx.PairTaskA",
+     "method": "run"
+    },
+    "site": {
+     "class": "com.example.jx.Main",
+     "line": 43,
+     "method": "main",
+     "ordinal": 6
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "timer",
+    "extra_await_seconds": 0,
+    "kind": "timer.hardcoded",
+    "mode": "fixed_rate",
+    "overrides": [
+     "--tick.initial.ms=2147483647",
+     "--SYNC_INITIAL_MS=2147483647",
+     "--export.initial.ms=2147483647"
+    ],
+    "paths": [
+     "agent"
+    ],
+    "period_override": null,
+    "prefer": "agent",
+    "property_path": "unsupported",
+    "unsupported_reason": null
+   },
+   "warnings": []
+  },
+  "--executor com.example.jx.Main#main@7": {
+   "agent": {
+    "quartz": [],
+    "sites": [
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:39",
+      "line": 39,
+      "method": "main",
+      "of": "com.example.jx.Main#main@4",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "executor:Main#main:41",
+      "line": 41,
+      "method": "main",
+      "of": "com.example.jx.Main#main@5",
+      "role": "cohabitant"
+     },
+     {
+      "action": "suppress",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:43",
+      "line": 43,
+      "method": "main",
+      "of": "com.example.jx.Main#main@6",
+      "role": "cohabitant"
+     },
+     {
+      "action": "fire",
+      "class": "com.example.jx.Main",
+      "id": "timer:Main#main:44",
+      "line": 44,
+      "method": "main",
+      "role": "target"
+     }
+    ]
+   },
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--tick.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "tick_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@1",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 27,
+      "method": "main",
+      "ordinal": 1
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--SYNC_INITIAL_MS=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "sync_log"
+       }
+      ],
+      "url_properties": [
+       "PARTNER_URL"
+      ]
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@2",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 30,
+      "method": "main",
+      "ordinal": 2
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--export.initial.ms=2147483647"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "export_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@3",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 38,
+      "method": "main",
+      "ordinal": 3
+     },
+     "trigger_kind": "executor.externalized",
+     "via": "override"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "cleanup_log"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@4",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 39,
+      "method": "main",
+      "ordinal": 4
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "fail_attempt"
+       },
+       {
+        "access": "read",
+        "name": "fail_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@5",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 41,
+      "method": "main",
+      "ordinal": 5
+     },
+     "trigger_kind": "executor.hardcoded",
+     "via": "agent"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "pair_attempt"
+       },
+       {
+        "access": "read",
+        "name": "pair_marker"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F8",
+     "name": "com.example.jx.Main#main@6",
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 43,
+      "method": "main",
+      "ordinal": 6
+     },
+     "trigger_kind": "timer.hardcoded",
+     "via": "agent"
+    }
+   ],
+   "cohabitants_uncontrolled": [],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "timer_b_log"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_executor",
+    "url_properties": []
+   },
+   "file_stem": "main-main-7",
+   "form": "F8",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "mode": "agent"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "business": {
+      "password_key": "db.password",
+      "url_key": "db.url",
+      "user_key": "db.user",
+      "via": "jvm_sysprop"
+     }
+    },
+    "mode": "db_per_test",
+    "reason": null,
+    "supported": true
+   },
+   "kind": "executor_task",
+   "launch": {
+    "runtime_main": {
+     "args_format": "",
+     "main": "com.example.jx.Main",
+     "style": "plain"
+    }
+   },
+   "lifecycle": "resident",
+   "name": "com.example.jx.Main#main@7",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "timer_b_log"
+    },
+    "window_s": 30
+   },
+   "overrides": [
+    {
+     "key": "db.url",
+     "role": "db_url",
+     "source": {
+      "default": "jdbc:mysql://localhost:3306/app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.user",
+     "role": "db_user",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "key": "db.password",
+     "role": "db_password",
+     "source": {
+      "default": "app",
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "tick.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysprop"
+     },
+     "via": "jvm_sysprop"
+    },
+    {
+     "format": "ms",
+     "key": "SYNC_INITIAL_MS",
+     "role": "cohabitant_schedule",
+     "source": {
+      "default": 600000,
+      "kind": "sysenv"
+     },
+     "via": "env"
+    },
+    {
+     "format": "ms",
+     "key": "export.initial.ms",
+     "role": "cohabitant_schedule",
+     "source": {
+      "file": "app.properties",
+      "kind": "classpath_file"
+     },
+     "via": "overlay_file"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "TIMER_B_LOG"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "MainMain7",
+   "readiness": {
+    "fire_lead_s": 30,
+    "kind": "agent_marker",
+    "source": "agent",
+    "timeout_s": 120,
+    "value": "BBTG_AGENT applied site=timer:Main#main:44 action=fire"
+   },
+   "runtime": "plain",
+   "runtime_evidence": {
+    "adapter": "plain_java17",
+    "reasons": [
+     "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+    ],
+    "score": 10
+   },
+   "site": {
+    "class": "com.example.jx.Main",
+    "line": 44,
+    "method": "main",
+    "ordinal": 7
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.jx.PairTaskB",
+    "method": "run",
+    "signature": "void run()",
+    "transactional": false
+   },
+   "task": {
+    "api": "timer",
+    "call": "scheduleAtFixedRate",
+    "initial_delay": {
+     "format": "ms",
+     "literal_ms": 1800000
+    },
+    "mode": "fixed_rate",
+    "period": {
+     "format": "ms",
+     "literal_ms": 1800000
+    },
+    "runnable": {
+     "class": "com.example.jx.PairTaskB",
+     "method": "run"
+    },
+    "site": {
+     "class": "com.example.jx.Main",
+     "line": 44,
+     "method": "main",
+     "ordinal": 7
+    },
+    "unit": "MILLISECONDS"
+   },
+   "trigger": {
+    "alternatives": [],
+    "api": "timer",
+    "extra_await_seconds": 0,
+    "kind": "timer.hardcoded",
+    "mode": "fixed_rate",
+    "overrides": [
+     "--tick.initial.ms=2147483647",
+     "--SYNC_INITIAL_MS=2147483647",
+     "--export.initial.ms=2147483647"
+    ],
+    "paths": [
+     "agent"
+    ],
+    "period_override": null,
+    "prefer": "agent",
+    "property_path": "unsupported",
+    "unsupported_reason": null
+   },
+   "warnings": []
+  }
+ },
+ "list": {
+  "entry_points": [
+   {
+    "cohabitants_uncontrolled": [],
+    "file_stem": "ignore-main-main",
+    "form": "F8",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.jx.IgnoreMain#main@1",
+    "runtime": "plain",
+    "runtime_evidence": {
+     "adapter": "plain_java17",
+     "reasons": [
+      "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+     ],
+     "score": 10
+    },
+    "site_line": 17,
+    "source_file": "<ROOT>/src/main/java/com/example/jx/IgnoreMain.java",
+    "task": {
+     "site": {
+      "class": "com.example.jx.IgnoreMain",
+      "line": 17,
+      "method": "main",
+      "ordinal": 1
+     }
+    },
+    "trigger_kind": "executor.externalized"
+   },
+   {
+    "cohabitants_uncontrolled": [],
+    "file_stem": "main-main-1",
+    "form": "F8",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.jx.Main#main@1",
+    "runtime": "plain",
+    "runtime_evidence": {
+     "adapter": "plain_java17",
+     "reasons": [
+      "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+     ],
+     "score": 10
+    },
+    "site_line": 27,
+    "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+    "task": {
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 27,
+      "method": "main",
+      "ordinal": 1
+     }
+    },
+    "trigger_kind": "executor.externalized"
+   },
+   {
+    "cohabitants_uncontrolled": [],
+    "file_stem": "main-main-2",
+    "form": "F8",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.jx.Main#main@2",
+    "runtime": "plain",
+    "runtime_evidence": {
+     "adapter": "plain_java17",
+     "reasons": [
+      "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+     ],
+     "score": 10
+    },
+    "site_line": 30,
+    "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+    "task": {
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 30,
+      "method": "main",
+      "ordinal": 2
+     }
+    },
+    "trigger_kind": "executor.externalized"
+   },
+   {
+    "cohabitants_uncontrolled": [],
+    "file_stem": "main-main-3",
+    "form": "F8",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.jx.Main#main@3",
+    "runtime": "plain",
+    "runtime_evidence": {
+     "adapter": "plain_java17",
+     "reasons": [
+      "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+     ],
+     "score": 10
+    },
+    "site_line": 38,
+    "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+    "task": {
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 38,
+      "method": "main",
+      "ordinal": 3
+     }
+    },
+    "trigger_kind": "executor.externalized"
+   },
+   {
+    "cohabitants_uncontrolled": [],
+    "file_stem": "main-main-4",
+    "form": "F8",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.jx.Main#main@4",
+    "runtime": "plain",
+    "runtime_evidence": {
+     "adapter": "plain_java17",
+     "reasons": [
+      "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+     ],
+     "score": 10
+    },
+    "site_line": 39,
+    "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+    "task": {
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 39,
+      "method": "main",
+      "ordinal": 4
+     }
+    },
+    "trigger_kind": "timer.hardcoded"
+   },
+   {
+    "cohabitants_uncontrolled": [],
+    "file_stem": "main-main-5",
+    "form": "F8",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.jx.Main#main@5",
+    "runtime": "plain",
+    "runtime_evidence": {
+     "adapter": "plain_java17",
+     "reasons": [
+      "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+     ],
+     "score": 10
+    },
+    "site_line": 41,
+    "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+    "task": {
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 41,
+      "method": "main",
+      "ordinal": 5
+     }
+    },
+    "trigger_kind": "executor.hardcoded"
+   },
+   {
+    "cohabitants_uncontrolled": [],
+    "file_stem": "main-main-6",
+    "form": "F8",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.jx.Main#main@6",
+    "runtime": "plain",
+    "runtime_evidence": {
+     "adapter": "plain_java17",
+     "reasons": [
+      "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+     ],
+     "score": 10
+    },
+    "site_line": 43,
+    "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+    "task": {
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 43,
+      "method": "main",
+      "ordinal": 6
+     }
+    },
+    "trigger_kind": "timer.hardcoded"
+   },
+   {
+    "cohabitants_uncontrolled": [],
+    "file_stem": "main-main-7",
+    "form": "F8",
+    "generation": "supported",
+    "generation_reasons": [],
+    "kind": "executor_task",
+    "lifecycle": "resident",
+    "name": "com.example.jx.Main#main@7",
+    "runtime": "plain",
+    "runtime_evidence": {
+     "adapter": "plain_java17",
+     "reasons": [
+      "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+     ],
+     "score": 10
+    },
+    "site_line": 44,
+    "source_file": "<ROOT>/src/main/java/com/example/jx/Main.java",
+    "task": {
+     "site": {
+      "class": "com.example.jx.Main",
+      "line": 44,
+      "method": "main",
+      "ordinal": 7
+     }
+    },
+    "trigger_kind": "timer.hardcoded"
+   }
+  ],
+  "kinds": {
+   "batch_job": 0,
+   "executor_task": 8,
+   "quartz_job": 0,
+   "runner": 0,
+   "scheduled_method": 0
+  },
+  "warnings": []
+ }
+}

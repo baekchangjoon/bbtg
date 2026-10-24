@@ -1,5 +1,641 @@
 {
  "entries": {
+  "--resident com.example.resident.loop.HeartbeatRunner#run": {
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.resident.schedule.CleanupScheduler#purge",
+     "trigger": "scheduled.externalized",
+     "value": "${app.cleanup.cron}",
+     "zone": null
+    }
+   ],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "metrics_snapshot"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6a",
+     "name": "com.example.resident.loop.MetricsReporter#onReady"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "read+update",
+        "name": "outbox"
+       }
+      ],
+      "url_properties": [
+       "partner.base-url"
+      ]
+     },
+     "form": "F6a",
+     "name": "com.example.resident.loop.OutboxPoller#start"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--app.cleanup.cron=-"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "read_write",
+        "name": "PURGE_QUEUE"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6b",
+     "name": "com.example.resident.schedule.CleanupScheduler#purge"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.resident.loop.MetricsReporter#onReady",
+    "com.example.resident.loop.OutboxPoller#start"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "heartbeat"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_resident",
+    "url_properties": []
+   },
+   "file_stem": "heartbeat-runner-run",
+   "form": "F6a",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "residentdb_${TID}",
+    "supported": true
+   },
+   "kind": "resident_loop",
+   "lifecycle": "resident",
+   "loop": {
+    "hook": "runner",
+    "order": null,
+    "pattern": "while_not_interrupted",
+    "period": {
+     "literal_ms": null,
+     "source": {
+      "default": "120000",
+      "key": "app.heartbeat.period-ms"
+     }
+    },
+    "threading": "threaded"
+   },
+   "name": "com.example.resident.loop.HeartbeatRunner#run",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "heartbeat"
+    },
+    "window_s": 60
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    },
+    {
+     "key": "app.heartbeat.period-ms",
+     "role": "period",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "HEARTBEAT"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "HeartbeatRunnerRun",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.resident.ResidentApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/resident/loop/HeartbeatRunner.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.resident.loop.HeartbeatRunner",
+    "loop_method": "beat",
+    "method": "run",
+    "signature": "void run(ApplicationArguments args)",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": null,
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "resident.loop",
+    "overrides": [
+     "--app.cleanup.cron=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "property"
+    ],
+    "period_override": "--app.heartbeat.period-ms=${PERIOD_MS}",
+    "prefer": "property",
+    "property": null,
+    "property_path": "supported",
+    "service": "scheduled",
+    "unsupported_reason": null,
+    "value": null,
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--resident com.example.resident.loop.MetricsReporter#onReady": {
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.resident.schedule.CleanupScheduler#purge",
+     "trigger": "scheduled.externalized",
+     "value": "${app.cleanup.cron}",
+     "zone": null
+    }
+   ],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "heartbeat"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6a",
+     "name": "com.example.resident.loop.HeartbeatRunner#run"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "read+update",
+        "name": "outbox"
+       }
+      ],
+      "url_properties": [
+       "partner.base-url"
+      ]
+     },
+     "form": "F6a",
+     "name": "com.example.resident.loop.OutboxPoller#start"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--app.cleanup.cron=-"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "read_write",
+        "name": "PURGE_QUEUE"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6b",
+     "name": "com.example.resident.schedule.CleanupScheduler#purge"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.resident.loop.HeartbeatRunner#run",
+    "com.example.resident.loop.OutboxPoller#start"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "insert",
+      "name": "metrics_snapshot"
+     }
+    ],
+    "url_properties": []
+   },
+   "external_isolation": {
+    "mode": "none",
+    "source": "detect_resident",
+    "url_properties": []
+   },
+   "file_stem": "metrics-reporter-on-ready",
+   "form": "F6a",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "residentdb_${TID}",
+    "supported": true
+   },
+   "kind": "resident_loop",
+   "lifecycle": "resident",
+   "loop": {
+    "hook": "ready",
+    "order": null,
+    "pattern": "while_true",
+    "period": {
+     "literal_ms": 3000,
+     "source": null
+    },
+    "threading": "inline"
+   },
+   "name": "com.example.resident.loop.MetricsReporter#onReady",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "insert",
+     "kind": "db_write",
+     "predicate": null,
+     "table": "metrics_snapshot"
+    },
+    "window_s": 60
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "insert",
+      "name": "METRICS_SNAPSHOT"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "MetricsReporterOnReady",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.resident.ResidentApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/resident/loop/MetricsReporter.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.resident.loop.MetricsReporter",
+    "loop_method": "onReady",
+    "method": "onReady",
+    "signature": "void onReady()",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": null,
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "resident.loop",
+    "overrides": [
+     "--app.cleanup.cron=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "property"
+    ],
+    "period_override": null,
+    "prefer": "property",
+    "property": null,
+    "property_path": "supported",
+    "service": "scheduled",
+    "unsupported_reason": null,
+    "value": null,
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
+  "--resident com.example.resident.loop.OutboxPoller#start": {
+   "coexisting": [
+    {
+     "attribute": "cron",
+     "cron": null,
+     "cron_dialect": "spring",
+     "kind": "scheduled_method",
+     "name": "com.example.resident.schedule.CleanupScheduler#purge",
+     "trigger": "scheduled.externalized",
+     "value": "${app.cleanup.cron}",
+     "zone": null
+    }
+   ],
+   "cohabitants": [
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "heartbeat"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6a",
+     "name": "com.example.resident.loop.HeartbeatRunner#run"
+    },
+    {
+     "blocked_by": null,
+     "controllable": false,
+     "effects": {
+      "tables": [
+       {
+        "access": "insert",
+        "name": "metrics_snapshot"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6a",
+     "name": "com.example.resident.loop.MetricsReporter#onReady"
+    },
+    {
+     "blocked_by": null,
+     "controllable": true,
+     "disable_args": [
+      "--app.cleanup.cron=-"
+     ],
+     "effects": {
+      "tables": [
+       {
+        "access": "read_write",
+        "name": "PURGE_QUEUE"
+       }
+      ],
+      "url_properties": []
+     },
+     "form": "F6b",
+     "name": "com.example.resident.schedule.CleanupScheduler#purge"
+    }
+   ],
+   "cohabitants_uncontrolled": [
+    "com.example.resident.loop.HeartbeatRunner#run",
+    "com.example.resident.loop.MetricsReporter#onReady"
+   ],
+   "effects": {
+    "tables": [
+     {
+      "access": "read+update",
+      "name": "outbox"
+     }
+    ],
+    "url_properties": [
+     "partner.base-url"
+    ]
+   },
+   "external_isolation": {
+    "mode": "url_prefix",
+    "source": "detect_resident",
+    "url_properties": [
+     "partner.base-url"
+    ]
+   },
+   "file_stem": "outbox-poller-start",
+   "form": "F6a",
+   "generation": "supported",
+   "generation_reasons": [],
+   "injection": {
+    "boot_version": "3.2.5",
+    "hint": "boot-maven-plugin",
+    "launcher_class": null,
+    "loader_path": null,
+    "supported": "unknown"
+   },
+   "input_axes": [],
+   "isolation": {
+    "components": {
+     "primary": "spring.datasource",
+     "quartz": "none",
+     "shedlock": "none"
+    },
+    "ddl": [],
+    "ddl_strategy": "files",
+    "mode": "db_per_test",
+    "reason": null,
+    "schema_template": "residentdb_${TID}",
+    "supported": true
+   },
+   "kind": "resident_loop",
+   "lifecycle": "resident",
+   "loop": {
+    "hook": "post_construct",
+    "order": null,
+    "pattern": "while_true",
+    "period": {
+     "literal_ms": 2000,
+     "source": null
+    },
+    "threading": "threaded"
+   },
+   "name": "com.example.resident.loop.OutboxPoller#start",
+   "observe": {
+    "min_effects": 1,
+    "others": [],
+    "target": {
+     "access": "update",
+     "kind": "db_write",
+     "predicate": "status = 'SENT'",
+     "table": "outbox"
+    },
+    "window_s": 60
+   },
+   "overrides": [
+    {
+     "key": "spring.datasource.url",
+     "role": "db_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    },
+    {
+     "key": "partner.base-url",
+     "role": "base_url",
+     "source": {
+      "kind": "boot_property"
+     },
+     "via": "cli_arg"
+    }
+   ],
+   "parallel_safety": {
+    "override": null,
+    "partition_keys": [],
+    "reasons": [
+     "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "tables": [
+     {
+      "access": "read_write",
+      "name": "OUTBOX"
+     }
+    ],
+    "verdict": "shared_scan"
+   },
+   "pascal_name": "OutboxPollerStart",
+   "runtime": "boot",
+   "runtime_evidence": {
+    "adapter": "boot3",
+    "reasons": [
+     "main com.example.resident.ResidentApplication → SpringApplication.run",
+     "@SpringBootApplication",
+     "spring-boot-maven-plugin",
+     "Boot 3.x parent/BOM"
+    ],
+    "score": 10
+   },
+   "source_file": "<ROOT>/src/main/java/com/example/resident/loop/OutboxPoller.java",
+   "start_method": {
+    "async": false,
+    "class": "com.example.resident.loop.OutboxPoller",
+    "loop_method": "start",
+    "method": "start",
+    "signature": "void start()",
+    "transactional": false
+   },
+   "trigger": {
+    "alternatives": [],
+    "attribute": null,
+    "default": null,
+    "extra_await_seconds": 0,
+    "kind": "resident.loop",
+    "overrides": [
+     "--app.cleanup.cron=-",
+     "--spring.batch.job.enabled=false",
+     "--spring.quartz.auto-startup=false"
+    ],
+    "paths": [
+     "property"
+    ],
+    "period_override": null,
+    "prefer": "property",
+    "property": null,
+    "property_path": "supported",
+    "service": "scheduled",
+    "unsupported_reason": null,
+    "value": null,
+    "zone": null,
+    "zone_property": null
+   },
+   "warnings": [
+    "injection 미판정(probe 필요) — `run-scheduled-job --probe-startup` 필요"
+   ]
+  },
   "--scheduled com.example.resident.schedule.CleanupScheduler#purge": {
    "coexisting": [],
    "external_isolation": {

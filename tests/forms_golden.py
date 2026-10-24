@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""REQ-594·REQ-526c 골든: 6 fixture(기존 Boot 4 + 4a 2)의 inspect-batch 산출(--list + 진입점별 분석)과 prepare-test-env 산출을
+"""REQ-594·REQ-526c 골든: 11 fixture(기존 Boot 4 + 4a 2 + 4b 5)의 inspect-batch 산출(--list + 진입점별 분석)과 prepare-test-env 산출을
 4a 변경 전후로 비교한다. 입력은 커밋된 fixture 만 쓴다(임시 사본, .bbtg-fixture/*-startup.json 은 test-env 로 복사).
 
   python3 tests/forms_golden.py --capture [--force] [--fixture NAME]   기준선 채취(결과 커밋)
@@ -25,7 +25,8 @@ SKILLS = REPO / "skills"
 GOLDEN = TESTS / "golden" / "forms-baseline"
 FIXTURES_BOOT = ("springboot-batch", "springboot-scheduled", "springboot-listener", "springboot-dbjob")
 FIXTURES_4A = ("spring-batch-plain", "springboot-resident")           # 4a 가 만든 fixture — 4b 변경 전 HEAD 에서 기준선을 채취했다
-FIXTURES = FIXTURES_BOOT + FIXTURES_4A
+FIXTURES_4B = ("spring-quartz-plain", "java-quartz", "springboot-executor", "java-executor", "forms-mixed")   # 4b 가 만든 fixture — 4c 변경 전 HEAD 에서 기준선을 채취했다
+FIXTURES = FIXTURES_BOOT + FIXTURES_4A + FIXTURES_4B
 PROBE_INPUT = "forms-probe.input.json"                               # 골든 전용 --probe-forms 결과 입력 (있는 fixture 만, Task 14)
 # 4차가 추가하는 필드 — 진입점·--list 행의 최상위에서만 뺀다 (REQ-594a 목록 ∪ spec §6.1)
 EXCLUDED_TOP = ("runtime", "runtime_evidence", "form", "lifecycle", "effects", "readiness", "overrides", "observe",
@@ -35,6 +36,9 @@ EXCLUDED_NESTED = (("launch", "runtime_main"), ("injection", "mode"), ("isolatio
 # 4a fixture 는 4a 필드(runtime·form·overrides …)를 이미 가진다 — 4b 가 새로 만드는 필드만 뺀다
 EXCLUDED_TOP_4B = ("readiness", "agent", "task", "site", "external_hosts", "lock_key")
 EXCLUDED_NESTED_4B = (("injection", "mode"), ("isolation", "components.scheduler"), ("isolation", "components.business"))   # components 의 기존 값(primary·quartz·shedlock)은 비교한다
+# 4b fixture 는 4b 필드(agent·readiness·injection.mode …)를 이미 가진다 — 4c 가 새로 만드는 필드는 없으므로 제외 없음(전 필드 비교)
+EXCLUDED_TOP_4C_BASE = ()
+EXCLUDED_NESTED_4C_BASE = ()
 # spec §15: 4b 가 4a fixture 산출에서 바꿔도 되는 경로. {(fixture, 변경 이름): [diff 경로 패턴]} — 패턴은 `$.` 뒤 전체 경로와 통째로 맞춘다(앵커).
 # `[*]` 는 아무 인덱스, `[3]` 은 그 인덱스만. 여기에 없는 diff 는 모두 실패다.
 # strictExport(setLocalOverride(true)): --probe-forms 가 overlay_file 폴백으로 검증(골든 입력 forms-probe.input.json) → inspect 가 via 를 overlay_file 로,
@@ -48,7 +52,7 @@ ALLOWED_4B_DIFFS: dict = {
 VERDICT_PATHS = ("trigger.kind", "trigger.mode", "trigger.unsupported_reason", "isolation.mode", "parallel_safety.verdict",
                  "external_isolation.mode", "generation", "generation_reasons")
 FLAG_BY_KIND = {"batch_job": "--job", "runner": "--runner", "scheduled_method": "--scheduled", "quartz_job": "--quartz",
-                "message_listener": "--listener", "db_job": "--dbjob"}
+                "message_listener": "--listener", "db_job": "--dbjob", "executor_task": "--executor", "resident_loop": "--resident"}
 
 
 def _copy(name: str, probe_input: bool = False) -> Path:
@@ -116,8 +120,17 @@ def snapshot_env(name: str) -> dict:
         shutil.rmtree(root.parent, ignore_errors=True)
 
 
+def _exclusions(fixture: str):
+    """셋째 분류(F-I1·S-I1): 4B → 제외 없음, 4A → 4b 신규 필드만, 그 밖(Boot) → 전체 4차 필드."""
+    if fixture in FIXTURES_4B:
+        return EXCLUDED_TOP_4C_BASE, EXCLUDED_NESTED_4C_BASE
+    if fixture in FIXTURES_4A:
+        return EXCLUDED_TOP_4B, EXCLUDED_NESTED_4B
+    return EXCLUDED_TOP, EXCLUDED_NESTED
+
+
 def strip_entry(d: dict, fixture: str = "") -> dict:
-    top, nested = (EXCLUDED_TOP_4B, EXCLUDED_NESTED_4B) if fixture in FIXTURES_4A else (EXCLUDED_TOP, EXCLUDED_NESTED)
+    top, nested = _exclusions(fixture)
     out = {k: v for k, v in d.items() if k not in top}
     for parent, child in nested:
         if isinstance(out.get(parent), dict):
@@ -150,12 +163,12 @@ def verdicts(snap: dict) -> dict:
 
 def excluded_present(snap: dict, fixture: str = "") -> list:
     """기준선에 이미 있는 제외 키 — 있으면 제외가 기존 데이터의 변화를 가린다(채취 거부)."""
-    top, nested = (EXCLUDED_TOP_4B, EXCLUDED_NESTED_4B) if fixture in FIXTURES_4A else (EXCLUDED_TOP, EXCLUDED_NESTED)
+    top, nested = _exclusions(fixture)
     hits = []
     for label, d in [("list[%d]" % i, r) for i, r in enumerate(snap["list"]["entry_points"])] + list(snap["entries"].items()):
         # 3b db_job 의 기존 최상위 form(선언 형식 annotation/builder/subclass)은 4a form 과 이름만 같다 — 히트로 세지 않는다 (spec E-11)
         hits += ["%s.%s" % (label, k) for k in top if k in d and not (k == "form" and d.get("kind") == "db_job")]
-        if fixture not in FIXTURES_4A and d.get("kind") == "db_job" and d.get("form") not in ("annotation", "builder", "subclass", None):
+        if fixture not in FIXTURES_4A and fixture not in FIXTURES_4B and d.get("kind") == "db_job" and d.get("form") not in ("annotation", "builder", "subclass", None):
             hits.append("%s.form=%r (3b 선언 형식 값이 아님)" % (label, d.get("form")))
         hits += ["%s.%s.%s" % (label, p, c) for p, c in nested if _dig(d, p + "." + c) != "<absent>"]
     return hits
@@ -222,12 +235,29 @@ def capture(force: bool, only=None) -> int:
     return 0
 
 
+NONVACUOUS_4B = ("java-executor", "spring-quartz-plain")
+NONVACUOUS_FIELDS = (("agent",), ("readiness",), ("injection", "mode"))
+
+
+def nonvacuous_4b(snap: dict) -> list:
+    """REQ-594a: 4B 골든 스냅숏에 agent/readiness/injection.mode 가 각각 하나 이상 있다 — 제외 분류가 4b 필드를 가리면 공허한 골든이 된다."""
+    errs = []
+    for field in NONVACUOUS_FIELDS:
+        if not any(_dig(d, ".".join(field)) != "<absent>" for d in snap["entries"].values()):
+            errs.append(".".join(field))
+    return errs
+
+
 def compare(mode: str) -> int:
     errs = []
     for name in FIXTURES:
         base_path = GOLDEN / name / ("inspect.json" if mode == "inspect" else "prepare-test-env.json")
         base = json.loads(base_path.read_text(encoding="utf-8"))
         if mode == "inspect":
+            if name in NONVACUOUS_4B:
+                missing = nonvacuous_4b(base)
+                if missing:
+                    errs.append("REQ-594a: 4B golden snapshots contain agent/readiness/injection.mode — %s 기준선에 없음: %s" % (name, missing))
             now = snapshot_inspect(name)
             if verdicts(now) != verdicts(base):
                 found = unexpected(name, diff(verdicts(base), verdicts(now), limit=10 ** 6))
