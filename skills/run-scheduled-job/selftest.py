@@ -921,6 +921,21 @@ if _JDK17:
 if not os.environ.get("BBTG_KEEP_TMP"):
     shutil.rmtree(_AGENT_TMP, ignore_errors=True)
 
+# ─── 4c Task 3: resident_nonboot_maps 는 엔트리 술어 — cron_main 상주형 포함, 1회 실행형 제외 (REQ-534a, spec §3.1) ───
+_p4c = Path(tempfile.mkdtemp(prefix="rsj-4c-"))
+(_p4c / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+for _n4c, _lc4c in (("r", "resident"), ("t", "terminating")):
+    (_p4c / ".bbtg/artifacts/batch-map" / ("%s.json" % _n4c)).write_text(json.dumps({"kind": "cron_main", "name": "com.example.M#%s@0" % _n4c, "runtime": "plain",
+                                                                                   "form": "F9", "lifecycle": _lc4c, "pascal_name": "M" + _n4c.upper(),
+                                                                                   "generation": "unsupported", "generation_reasons": ["trigger_unavailable: x"]}), encoding="utf-8")
+check("REQ-534a: resident_nonboot_maps includes cron_main lifecycle=resident",
+      sorted(m["name"] for m in rsj.resident_nonboot_maps(_p4c)), ["com.example.M#r@0"])
+check("REQ-534a: nonboot_precheck unsupported-test check uses resident predicate (cron_main resident only)",
+      [e.split(":")[0] for e in rsj.rbj.unsupported_test_errors(_p4c, "MRScheduledBlackBoxTest,MTScheduledBlackBoxTest",
+                                                                 suffix="ScheduledBlackBoxTest", pred=lambda m: rsj.forms.is_resident(m) and rsj.forms.is_nonboot(m))]
+      if "pred" in rsj.rbj.unsupported_test_errors.__code__.co_varnames else "no pred", ["MRScheduledBlackBoxTest"])
+shutil.rmtree(_p4c, ignore_errors=True)
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))

@@ -3967,6 +3967,30 @@ check("REQ-542a(fix #5b): F8 target — F5 Quartz job in the same main is a coha
       ({"DefaultQuartzScheduler/q.qJob": ("F5", "agent")}, [{"sched": "DefaultQuartzScheduler", "fire": [], "pause": ["q.qJob"]}]))
 
 
+# ─── 4c Task 3: apply_blocking 이 annotate 전 행에서 엔트리 술어(레지스트리 lifecycle 폴백)를 쓴다 (REQ-594a, Review Focus 2) ───
+detect_resident_4c = _load("detect_resident")
+_gold_res = _json.loads((_REPO / "tests/golden/forms-baseline/springboot-resident/inspect.json").read_text(encoding="utf-8"))
+_sr4c = _copy_fx(_FX_RES)
+_rc4c, _l4c, _e4c = _ib("--path", str(_sr4c), "--list", "--no-save")
+check("REQ-594a: apply_blocking on pre-annotate rows unchanged",
+      (_rc4c, [(e.get("name"), e.get("generation"), e.get("generation_reasons")) for e in _l4c.get("entry_points") or []]),
+      (0, [(e.get("name"), e.get("generation"), e.get("generation_reasons")) for e in _gold_res["list"]["entry_points"]]))
+_sched4c = "com.example.resident.schedule.CleanupScheduler#purge"
+_rc4s, _j4s, _e4s = _ib("--path", str(_sr4c), "--scheduled", _sched4c, "--no-save")
+check("REQ-594a: single-entry apply_blocking path (cli.py ≈325, after _finish) unchanged",
+      (_rc4s, _j4s.get("generation"), _j4s.get("generation_reasons")),
+      (0, _gold_res["entries"]["--scheduled " + _sched4c].get("generation"), _gold_res["entries"]["--scheduled " + _sched4c].get("generation_reasons")))
+_BLK = "trigger_unavailable: blocked by inline runner loop X"
+_pre4c = [{"kind": k, "name": "n-%s" % k} for k in ("batch_job", "runner", "scheduled_method", "quartz_job", "resident_loop", "executor_task",
+                                                    "message_listener", "db_job", "cron_main")]
+detect_resident_4c.apply_blocking(_pre4c, {"*": _BLK})
+_ann4c = [{"kind": "cron_main", "name": "r", "runtime": "plain", "lifecycle": "resident"}, {"kind": "cron_main", "name": "t", "runtime": "plain", "lifecycle": "terminating"}]
+detect_resident_4c.apply_blocking(_ann4c, {"*": _BLK})
+check("REQ-594a: app-wide block on pre-annotate rows hits batch/runner/resident kinds only (cron_main by entry lifecycle)",
+      ([r["kind"] for r in _pre4c if r.get("generation_reasons") == [_BLK]], [r["name"] for r in _ann4c if r.get("generation_reasons")]),
+      (["batch_job", "runner", "scheduled_method", "quartz_job", "resident_loop", "executor_task"], ["r"]))
+
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:

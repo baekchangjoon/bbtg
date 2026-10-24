@@ -1811,7 +1811,7 @@ def _emit_framework_only_plan(bm: dict, args) -> None:
         "cross_check_warnings": warnings}, ensure_ascii=False, indent=2))
 
 
-SCHEDULED_KINDS = forms.kinds_of("scheduled")
+SCHEDULED_KINDS = forms.kinds_of("scheduled")   # kind 만으로 충분: 이 게이트는 family 진입만 본다 — cron_main 1회 실행형은 뒤의 lifecycle·모드 검사(4c Task 14, spec §11)가 거른다
 
 
 _EXTERNAL_SUFFIX_RE = re.compile(r"(Client|Gateway|Api|Adapter)$")

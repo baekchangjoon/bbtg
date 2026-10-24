@@ -265,14 +265,14 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
                 detect_executor.annotate_scheduled_rows(eps, root, src_root, parser, build)
             eps += exec_rows
         eps = [_finish(e, rt, probe) for e in eps]
-        kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in forms.LIST_BASE_KINDS}
+        kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in forms.LIST_BASE_KINDS}   # kind 만으로 충분: 개수 요약일 뿐 라우팅이 아니다
         listeners = sum(1 for e in eps if e["kind"] == "message_listener")
         if listeners:                                   # 1·2차 앱의 kinds 집계는 그대로 둔다 (REQ-215a)
             kinds["message_listener"] = listeners
         dbjobs = sum(1 for e in eps if e["kind"] == "db_job")
         if dbjobs:                                      # 1·2·3a차 앱에는 db_job 키가 없다 (REQ-314b)
             kinds["db_job"] = dbjobs
-        for extra_kind in forms.ALL_KINDS:               # 기본 4종 밖의 형태 kind(resident_loop …)는 개수가 있을 때만 — 기존 fixture 의 kinds 는 그대로 (REQ-594)
+        for extra_kind in forms.ALL_KINDS:               # 기본 4종 밖의 형태 kind(resident_loop … cron_main)는 개수가 있을 때만 — 기존 fixture 의 kinds 는 그대로 (REQ-594). 개수 요약이라 kind 만으로 충분
             if extra_kind not in forms.LIST_BASE_KINDS:
                 extra_count = sum(1 for e in eps if e["kind"] == extra_kind)
                 if extra_count:
@@ -319,7 +319,7 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(1)
     _finish(job, rt, probe)
-    if rt.get("runtime") == "boot" and job.get("kind") in forms.LIST_BASE_KINDS:   # 단일 진입점 분석 대상 4종(resident_loop 는 --job/--runner 등 단일 경로로 나오지 않는다)
+    if rt.get("runtime") == "boot" and job.get("kind") in forms.LIST_BASE_KINDS:   # 단일 진입점 분석 대상 4종(resident_loop 는 --job/--runner 등 단일 경로로 나오지 않는다). Boot 전용 F6a 차단 검사라 kind 만으로 충분(cron_main 은 plain)
         jobs = [job["name"]] if job.get("kind") == "batch_job" else []
         res = _scan_resident_safe(src_root, parser, root, build, jobs)
         detect_resident.apply_blocking([job], res["blocked"])

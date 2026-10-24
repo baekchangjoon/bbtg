@@ -5,8 +5,9 @@ import re
 
 from common_lib import forms
 from common_lib.runtime_adapters.base import AmbiguousMain, Evidence, MainInfo, NonBootAdapter, match_brace
+from common_lib.runtime_adapters.patterns import GENERIC_CONTEXT, NONBOOT_CTX_NEW as _CTX_NEW   # 비 Boot 컨텍스트 생성 정본 (spec §3.5)
 
-_CTX_NEW = re.compile(r"\bnew\s+(AnnotationConfigApplicationContext|ClassPathXmlApplicationContext|GenericXmlApplicationContext)\s*\(")
+_ANNOTATION_STYLE_CONTEXTS = ("AnnotationConfigApplicationContext", GENERIC_CONTEXT)   # 클래스 등록형(register/refresh) — XML 위치를 받지 않는다
 _CTX_ARGS = re.compile(r"\bnew\s+AnnotationConfigApplicationContext\s*\(|\.\s*register\s*\(")
 _CLASS_LIT = re.compile(r"([\w.]+)\s*\.\s*class\b")
 _IMPORT_ANN = re.compile(r"@Import\s*\(\s*(?:value\s*=\s*)?\{?([^)}]*)\}?\s*\)")
@@ -104,7 +105,7 @@ class Spring6Adapter(NonBootAdapter):
         return cands[0] if cands else None
 
     def resident_main(self, project, entry):
-        """F3 상주 진입점의 main (spec §5.5): 컨텍스트(AnnotationConfig·ClassPathXml·GenericXml)를 만드는 main 중 그 컨텍스트가
+        """F3 상주 진입점의 main (spec §5.5): 컨텍스트(AnnotationConfig·ClassPathXml·GenericXml·Generic)를 만드는 main 중 그 컨텍스트가
         대상 SchedulerFactoryBean 을 정의한 설정 클래스(entry["config_class"]) 또는 XML(entry["xml"])에 닿는 것.
         CommandLineJobRunner 를 부르는 main 은 종료형 배치 런처이므로 뺀다. 둘 이상이면 AmbiguousMain, 없으면 None."""
         target_cls, target_xml = entry.get("config_class"), _norm_xml(entry.get("xml"))
@@ -118,7 +119,7 @@ class Spring6Adapter(NonBootAdapter):
                 continue
             classes, xmls = resident_closure(project, m)
             if (target_cls and target_cls in classes) or (target_xml and target_xml in xmls):
-                style = "annotation_context" if ctx.group(1) == "AnnotationConfigApplicationContext" else "xml_context"
+                style = "annotation_context" if ctx.group(1) in _ANNOTATION_STYLE_CONTEXTS else "xml_context"
                 cands.append(MainInfo(m.fqn, style, ""))
         if len(cands) > 1:
             raise AmbiguousMain([c.main for c in cands])

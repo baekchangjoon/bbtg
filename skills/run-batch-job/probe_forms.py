@@ -544,7 +544,7 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str, ops
             m = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if isinstance(m, dict) and m.get("kind") in forms.TERMINATING_NONBOOT_KINDS and forms.is_nonboot(m):
+        if isinstance(m, dict) and forms.is_terminating_nonboot(m):          # 엔트리 술어 (spec §3.1) — F2·F9 1회 실행형
             maps.append(m)
     targets = eligible(maps)
     if not targets:

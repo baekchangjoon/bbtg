@@ -1330,6 +1330,26 @@ check("REQ-503a: unsupported_test_errors 는 pascal_name 으로 클래스명을 
 check("REQ-503a: unsupported_test_errors(kinds=상주형, suffix=Scheduled) — 상주형 batch-map 의 <pascal_name>ScheduledBlackBoxTest",
       [e.split(":")[0] for e in rbj.unsupported_test_errors(_pn, "SGNScheduledBlackBoxTest,LegacyExportBatchBlackBoxTest",
                                                             kinds=rbj.forms.RESIDENT_KINDS, suffix="ScheduledBlackBoxTest")], ["SGNScheduledBlackBoxTest"])
+# ↑ 기존 kinds= 호출의 하위 호환 검사 — RESIDENT_KINDS 값은 불변(spec §3.1)이라 kind 만으로 충분하다. 술어 경로는 아래 pred= 검사
+# 4c Task 3: 엔트리 술어 라우팅 — cron_main 은 엔트리 lifecycle 로 종료형/상주형이 갈린다 (REQ-534d, spec §3.1)
+_CM_T = {"kind": "cron_main", "runtime": "plain", "form": "F9", "lifecycle": "terminating"}
+check("REQ-534d: terminating_nonboot accepts cron_main lifecycle=terminating plain; rejects resident",
+      (rbj.terminating_nonboot(_CM_T), rbj.terminating_nonboot(dict(_CM_T, lifecycle="resident")), rbj.resident_nonboot(dict(_CM_T, lifecycle="resident")),
+       rbj.resident_nonboot(_CM_T), rbj.terminating_nonboot(dict(_CM_T, runtime="boot"))),
+      (True, False, True, False, False))
+(_pn / ".bbtg/artifacts/batch-map/c.json").write_text(json.dumps(dict(_CM_T, name="com.example.os.ExportMain#run@0", pascal_name="ExportMainRun",
+                                                                      generation="unsupported", generation_reasons=["trigger_unavailable: x"])), encoding="utf-8")
+
+
+def _ute_pred(**kw):
+    try:
+        return [e.split(":")[0] for e in rbj.unsupported_test_errors(_pn, "ExportMainRunBatchBlackBoxTest,LegacyExportBatchBlackBoxTest,SGNScheduledBlackBoxTest", **kw)]
+    except TypeError as exc:
+        return repr(exc)
+
+
+check("REQ-534d: unsupported_test_errors(pred=...) matches BatchBlackBoxTest of unsupported one-shot map",
+      (_ute_pred(pred=rbj.terminating_nonboot), _ute_pred()), (["LegacyExportBatchBlackBoxTest", "ExportMainRunBatchBlackBoxTest"], ["LegacyExportBatchBlackBoxTest"]))   # batch-map 파일 이름순(a·c)
 if _JAVA_SKIP_REASON:
     skip("REQ-595a: markLeak", _JAVA_SKIP_REASON)
 else:

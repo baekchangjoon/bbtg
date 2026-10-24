@@ -525,7 +525,8 @@ def _row_key(row: dict) -> str:
 def apply_blocking(rows: list, blocked: dict) -> None:
     app = blocked.get("*")
     for row in rows:
-        reason = blocked.get(_row_key(row)) or (app if row.get("kind") in ("batch_job", "runner") + forms.RESIDENT_KINDS else None)
+        # 엔트리 술어(spec §3.1): --list 는 annotate 전 행을 넘기므로 is_resident 가 레지스트리 lifecycle 로 폴백한다(Review Focus 2)
+        reason = blocked.get(_row_key(row)) or (app if row.get("kind") in ("batch_job", "runner") or forms.is_resident(row) else None)
         if reason:
             forms.add_reason(row, reason)
 

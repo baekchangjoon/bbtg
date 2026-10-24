@@ -207,7 +207,7 @@ def batch_maps(project_dir: Path) -> list:
 
 
 def resident_nonboot_maps(project_dir: Path) -> list:
-    """상주형 비 Boot(F3·F5·F8) batch-map — generation: unsupported 포함 (선택 거부 검사가 쓴다)."""
+    """상주형 비 Boot(F3·F5·F8·F9 상주형) batch-map — generation: unsupported 포함 (선택 거부 검사가 쓴다). 엔트리 술어 rbj.resident_nonboot."""
     return [m for m in batch_maps(project_dir) if rbj.resident_nonboot(m)]
 
 
@@ -261,7 +261,8 @@ def nonboot_precheck(project: Path, compose: Path, maps: list, classes: str, bui
     for m in maps:
         if m.get("generation") != "unsupported":
             errs += config_sources.unresolved_overrides(m.get("overrides"), values, m.get("name") or "", appliable=NONBOOT_VIAS)
-    errs += rbj.unsupported_test_errors(project, classes, kinds=forms.RESIDENT_KINDS, suffix="ScheduledBlackBoxTest", map_filter=forms.is_nonboot)
+    errs += rbj.unsupported_test_errors(project, classes, suffix="ScheduledBlackBoxTest",
+                                        pred=lambda m: forms.is_resident(m) and forms.is_nonboot(m))      # 엔트리 술어 — F9 상주형 포함 (spec §3.1)
     return list(dict.fromkeys(errs))
 
 

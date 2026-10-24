@@ -56,6 +56,15 @@ _EXEC_SIGNALS = {
     "configurer": "SchedulingConfigurer",
     "registrar_methods": ("addCronTask", "addFixedRateTask", "addFixedDelayTask", "addTriggerTask"),
 }
+# 4c (spec §3.1): F9 는 라이브러리 토큰만 신호로 둔다 — hand_rolled·one_shot 은 흔한 시각 API·main 이라 신호가 아니다(탐지 결과로 판정).
+_F9_SIGNALS = {
+    "cronutils_execution_time": "com.cronutils.model.time.ExecutionTime",
+    "cron4j_scheduler": "it.sauronsoftware.cron4j.Scheduler",
+}
+# 신호가 아닌 F9 인식기 입력(Task 7): 그 앱이 plain 이면 지원하지 않는 크론 토큰. signals 에 두지 않아 게이트·lint 에 쓰이지 않는다.
+F9_UNKNOWN_TOKENS = {"spring_cron_expression": "org.springframework.scheduling.support.CronExpression"}
+PER_ENTRY = "per_entry"            # 엔트리마다 탐지기가 lifecycle(resident·terminating)을 기록하는 form 의 레지스트리 lifecycle
+ENTRY_LIFECYCLES = ("resident", "terminating")
 FORMS = {
     "F1": Form("batch_job", "terminating", "batch", ("boot",)),
     "F1r": Form("runner", "terminating", "batch", ("boot",)),
@@ -69,10 +78,12 @@ FORMS = {
     "F5": Form("quartz_job", "resident", "scheduled", ("plain",), _F5_SIGNALS),
     "F7": Form("executor_task", "resident", "scheduled", ("boot",), _EXEC_SIGNALS),
     "F8": Form("executor_task", "resident", "scheduled", ("plain",), _EXEC_SIGNALS),
-    # 4c 가 F9 를 추가한다.
+    # 4c (spec §3.1): plain Java main 크론(cron-utils·cron4j·hand_rolled·one_shot). 상주형·1회 실행형이 엔트리마다 갈린다.
+    "F9": Form("cron_main", PER_ENTRY, "scheduled", ("plain",), _F9_SIGNALS),
 }
 EXT_KINDS = ("message_listener", "db_job")
 ALL_KINDS = tuple(sorted({f.kind for f in FORMS.values()}))
+# 하위 호환 상수(값 불변, spec §3.1): lifecycle 필터라 per_entry 인 cron_main 은 들어가지 않는다. 라우팅은 is_resident·is_terminating_nonboot 술어로.
 RESIDENT_KINDS = tuple(sorted({f.kind for f in FORMS.values() if f.lifecycle == "resident"}))
 LIST_BASE_KINDS = ("batch_job", "runner", "scheduled_method", "quartz_job")        # inspect-batch --list kinds 요약의 고정 키(그 밖은 개수 > 0 일 때만)
 NONBOOT_RUNTIMES = ("spring", "plain")
@@ -87,6 +98,41 @@ def kinds_of(family: str) -> tuple:
 
 def is_nonboot(entry: dict) -> bool:
     return entry.get("runtime") in NONBOOT_RUNTIMES
+
+
+def _registry_lifecycle(entry: dict):
+    """엔트리에 lifecycle 이 없을 때(annotate 전 행 — inspect-batch --list 의 apply_blocking, Review Focus 2) 레지스트리 lifecycle.
+    runtime 으로 form 이 정해지면 그 form 의 값, 아니면 그 kind 의 form 들이 모두 같은 non-per_entry lifecycle 일 때 그 값. per_entry·모름은 None."""
+    code = form_of(entry, entry.get("runtime")) if entry.get("runtime") else "unknown"
+    if code in FORMS:
+        lifecycle = FORMS[code].lifecycle
+    else:
+        lifecycles = {f.lifecycle for f in FORMS.values() if f.kind == entry.get("kind")}
+        lifecycle = lifecycles.pop() if len(lifecycles) == 1 else None
+    return None if lifecycle == PER_ENTRY else lifecycle
+
+
+def _lifecycle(entry: dict):
+    """라우팅 술어의 lifecycle — entry["lifecycle"] 이 있으면 그것, 없으면 레지스트리. 3a/3b(ext) 진입점은 None:
+    annotate 가 ext 에 lifecycle=resident 를 적지만 F 형태 실행기(run-batch-job·run-scheduled-job)의 대상이 아니다(옛 kind 상수 판정과 같게)."""
+    if entry.get("kind") in EXT_KINDS:
+        return None
+    return entry["lifecycle"] if entry.get("lifecycle") else _registry_lifecycle(entry)
+
+
+def _nonboot_capable(kind) -> bool:
+    """그 kind 에 비 Boot 런타임 form 이 있는가 — Boot 전용 kind(runner)가 plain 에서 form_unknown 이 된 행을 비 Boot 대상으로 보지 않는다."""
+    return any(f.kind == kind and set(f.runtimes) & set(NONBOOT_RUNTIMES) for f in FORMS.values())
+
+
+def is_resident(entry: dict) -> bool:
+    """상주형 진입점(spec §3.1). 기존 form 은 lifecycle 이 고정이라 `kind in RESIDENT_KINDS` 와 같고, F9 는 엔트리 lifecycle 을 따른다."""
+    return _lifecycle(entry) == "resident"
+
+
+def is_terminating_nonboot(entry: dict) -> bool:
+    """종료형 비 Boot 진입점(spec §3.1) — 4a F2·4c F9 1회 실행형. 기존 form 에서는 `kind in TERMINATING_NONBOOT_KINDS and is_nonboot` 와 같다."""
+    return _lifecycle(entry) == "terminating" and is_nonboot(entry) and _nonboot_capable(entry.get("kind"))
 
 
 _METHOD_KEY_SUFFIX = "_methods"
@@ -106,8 +152,8 @@ def signal_patterns(runtime: str, lifecycle=None) -> list:
     """그 runtime(·lifecycle) 형태들의 신호 정규식. 메서드 키는 `.name(` 호출, 그 밖은 식별자 경계.
     짧은 소문자 토큰("job")은 신호로 쓰기엔 너무 흔해 뺀다 — 6자 이상이거나 대문자로 시작하는 식별자(Timer)만."""
     pats = set()
-    for f in FORMS.values():
-        if runtime not in f.runtimes or (lifecycle is not None and f.lifecycle != lifecycle):
+    for f in FORMS.values():                 # per_entry form(F9)은 lifecycle 필터를 양쪽(resident·terminating) 모두 통과한다 (spec §3.1)
+        if runtime not in f.runtimes or (lifecycle is not None and f.lifecycle not in (lifecycle, PER_ENTRY)):
             continue
         for key, v in f.signals.items():
             for x in (v if isinstance(v, (tuple, list)) else [v]):
@@ -186,13 +232,16 @@ SUPPORTED_DIALECTS = ("mysql", "mariadb")             # 4a F2 프로브·실행 
 SUPPORTED_BUILDS = ("maven",)
 
 
-def scope_reasons(build, dialect) -> list:
-    """4a 범위 밖 사유 — 문구의 정본(inspect-batch·prepare-test-env·run-batch-job·--probe-forms 공용, #15). None 이면 그 축은 보지 않는다."""
+def scope_reasons(build, dialect, form: str = "F2") -> list:
+    """범위 밖 사유 — 문구의 정본(inspect-batch·prepare-test-env·run-batch-job·--probe-forms 공용, #15). None 이면 그 축은 보지 않는다.
+    form="F2"(기본)는 4a 문구 그대로(바이트 불변), 그 밖 form(4c F9 1회 실행형 등)은 form 코드를 넣은 문구 (REQ-503)."""
     out = []
     if build is not None and build not in SUPPORTED_BUILDS:
-        out.append("build_unsupported: %s build (4a F2 supports Maven only)" % build)
+        out.append("build_unsupported: %s build (4a F2 supports Maven only)" % build if form == "F2"
+                   else "build_unsupported: %s build (%s supports Maven only)" % (build, form))
     if dialect is not None and dialect not in SUPPORTED_DIALECTS:
-        out.append("dialect_unsupported: %s (4a F2 probe supports MySQL/MariaDB only)" % dialect)
+        out.append("dialect_unsupported: %s (4a F2 probe supports MySQL/MariaDB only)" % dialect if form == "F2"
+                   else "dialect_unsupported: %s (%s supports MySQL/MariaDB only)" % (dialect, form))
     return out
 
 
@@ -216,9 +265,15 @@ def annotate(entry: dict, rt: dict) -> dict:
     entry["runtime_evidence"] = {"adapter": rt.get("adapter"), "score": rt.get("score", 0), "reasons": list(rt.get("reasons") or [])}
     form = form_of(entry, runtime)
     entry["form"] = form
-    if form in FORMS:
+    per_entry_kind = any(f.kind == entry.get("kind") and f.lifecycle == PER_ENTRY for f in FORMS.values())
+    if per_entry_kind and entry.get("lifecycle") in ENTRY_LIFECYCLES:
+        pass                           # per_entry(F9): 탐지기가 기록한 엔트리 lifecycle 을 그대로 둔다 (form 미정이어도 — 그 경우 아래 form_unknown 사유)
+    elif per_entry_kind:
+        add_reason(entry, "form_unknown: cron_main entry without lifecycle")    # fail closed (spec §3.1)
+        entry["lifecycle"] = "unknown"
+    elif form in FORMS:
         entry["lifecycle"] = FORMS[form].lifecycle
-    else:
+    else:                              # form 미정: 기존 kind 상수 판정(per_entry kind 는 위에서 처리했으므로 kind 만으로 충분)
         entry["lifecycle"] = "resident" if form == "ext" or entry.get("kind") in RESIDENT_KINDS else "terminating"
     if form == "ext":                  # 3a/3b 진입점의 판정은 바꾸지 않는다(REQ-594) — runtime 미정이어도 사유를 붙이지 않는다
         return entry

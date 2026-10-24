@@ -1154,7 +1154,8 @@ class TestEnvDetector:
         return self._nonboot_cache
 
     def nonboot_resident(self) -> bool:
-        """게이트를 통과한 비 Boot 앱에 상주형 형태(F3·F5·F8) 신호가 있는가 → scheduled 서비스."""
+        """게이트를 통과한 비 Boot 앱에 상주형 형태(F3·F5·F8) 신호가 있는가 → scheduled 서비스.
+        per_entry form(F9 cron-utils·cron4j 토큰)도 lifecycle 필터를 통과한다(spec §3.1 — 술어 의미만, 탐지 결과 게이트는 Task 13)."""
         runtime = self.nonboot()[2]
         return runtime is not None and forms.nonboot_signals_present(self.root, runtime, lifecycle="resident")
 

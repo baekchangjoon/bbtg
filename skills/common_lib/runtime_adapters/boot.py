@@ -4,9 +4,7 @@ from __future__ import annotations
 import re
 
 from common_lib.runtime_adapters.base import Classpath, Evidence, RuntimeAdapter
-
-# SpringApplication.run(..) / new SpringApplicationBuilder(..) / new SpringApplication(..) (뒤에 app.run(args) — spec §18 E-13)
-_RUN = re.compile(r"\bSpringApplication\s*\.\s*run\s*\(|\bnew\s+SpringApplicationBuilder\s*\(|\bnew\s+SpringApplication\s*\(")
+from common_lib.runtime_adapters.patterns import BOOT_RUN as _RUN      # Boot 기동 패턴 정본 (spec §3.5)
 
 
 class Boot3Adapter(RuntimeAdapter):

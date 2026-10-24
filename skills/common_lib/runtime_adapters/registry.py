@@ -1,9 +1,8 @@
 """런타임 어댑터 레지스트리와 앱 단위 분류 (spec §4.1). ADAPTERS 는 클래스 목록이고 제자리에서 바뀐다(selftest 가 가짜를 끼운다)."""
 from __future__ import annotations
 
-import re
-
-from common_lib.runtime_adapters.boot import _RUN as _BOOT_RUN, Boot3Adapter
+from common_lib.runtime_adapters.boot import Boot3Adapter
+from common_lib.runtime_adapters.patterns import BOOT_RUN as _BOOT_RUN, NONBOOT_CTX_NEW as _NONBOOT_CTX   # 동점 판정 패턴 정본 (spec §3.5)
 from common_lib.runtime_adapters.plain import PlainJava17Adapter
 from common_lib.runtime_adapters.spring import Spring6Adapter
 
@@ -29,9 +28,6 @@ def by_id(adapter_id: str):
 
 def by_runtime(runtime: str):
     return next((c for c in ADAPTERS if c.runtime == runtime), None)
-
-
-_NONBOOT_CTX = re.compile(r"\bnew\s+(?:AnnotationConfigApplicationContext|ClassPathXmlApplicationContext|GenericXmlApplicationContext|GenericApplicationContext)\s*\(")
 
 
 def _boot_priority(project, best):

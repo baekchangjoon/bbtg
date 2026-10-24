@@ -39,13 +39,13 @@ def load_runtime(project_dir: Path) -> dict:
 
 
 def terminating_nonboot(m: dict) -> bool:
-    """4a F2 실행기의 대상 — 종료형 비 Boot 진입점 (nonboot_maps·forms_precheck 의 기본 map_filter)."""
-    return m.get("kind") in forms.TERMINATING_NONBOOT_KINDS and forms.is_nonboot(m)
+    """종료형 비 Boot 진입점 — 4a F2·4c F9 1회 실행형 (nonboot_maps·forms_precheck 의 기본 map_filter). 엔트리 술어 (spec §3.1)."""
+    return forms.is_terminating_nonboot(m)
 
 
 def resident_nonboot(m: dict) -> bool:
-    """4b run-scheduled-job 의 비 Boot 대상 — 상주형 비 Boot 진입점(F3·F5·F8)."""
-    return m.get("kind") in forms.RESIDENT_KINDS and forms.is_nonboot(m)
+    """run-scheduled-job 의 비 Boot 대상 — 상주형 비 Boot 진입점(F3·F5·F8·F9 상주형). 엔트리 술어 (spec §3.1)."""
+    return forms.is_resident(m) and forms.is_nonboot(m)
 
 
 def nonboot_maps(project_dir: Path, map_filter=None) -> list:
@@ -77,10 +77,14 @@ def _test_class_name(m: dict, suffix: str = "BatchBlackBoxTest") -> str:
     return stem + suffix
 
 
-def unsupported_test_errors(project_dir: Path, test_classes: str, kinds=("batch_job",), suffix: str = "BatchBlackBoxTest", map_filter=None) -> list:
-    """선택한 테스트 클래스가 generation: unsupported 인 batch-map(kind ∈ kinds, map_filter 통과)의 테스트(<pascal_name><suffix>)이면 오류
+def unsupported_test_errors(project_dir: Path, test_classes: str, kinds=None, suffix: str = "BatchBlackBoxTest", map_filter=None, pred=None) -> list:
+    """선택한 테스트 클래스가 generation: unsupported 인 batch-map(대상 판정 통과, map_filter 통과)의 테스트(<pascal_name><suffix>)이면 오류
     (최종 리뷰 후속 2, spec §18 E-21, 4b §13 N3). 선택은 --test-classes(쉼표, FQN·패턴·#메서드 허용), 비면 src/test/java 아래 파일 이름.
-    기본값(batch_job·BatchBlackBoxTest) = run-batch-job, run-scheduled-job 은 상주형 kinds·ScheduledBlackBoxTest 로 부른다."""
+    대상 판정: pred 가 있으면 pred(m)(엔트리 술어, spec §3.1), 없으면 kind ∈ kinds(기본 ("batch_job",) — 기존 kinds= 호출 그대로).
+    기본값(batch_job·BatchBlackBoxTest) = run-batch-job, run-scheduled-job 은 상주형 술어(pred=)·ScheduledBlackBoxTest 로 부른다."""
+    if pred is None:
+        wanted = ("batch_job",) if kinds is None else kinds
+        pred = lambda m: m.get("kind") in wanted
     d = project_dir / ".bbtg/artifacts/batch-map"
     bad = []
     for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
@@ -90,7 +94,7 @@ def unsupported_test_errors(project_dir: Path, test_classes: str, kinds=("batch_
             m = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if (isinstance(m, dict) and m.get("kind") in kinds and m.get("generation") == "unsupported" and m.get("name")
+        if (isinstance(m, dict) and pred(m) and m.get("generation") == "unsupported" and m.get("name")
                 and (map_filter is None or map_filter(m))):
             bad.append(m)
     if not bad:

@@ -1612,8 +1612,8 @@ check("REQ-501d: runtime 미정 → runtime=unknown + runtime_unknown: 만 (form
       ("unknown", "unknown", ["runtime_unknown: tie between boot3, spring6"]))
 _ok = _forms.annotate({"kind": "batch_job", "name": "x"}, _BOOT)
 check("REQ-594a: 지원 진입점에 generation·family 키를 붙이지 않는다", sorted(k for k in _ok if k not in ("kind", "name")), ["form", "lifecycle", "runtime", "runtime_evidence"])
-check("REQ-580b: 레지스트리 11형태 + 신호 정본", (sorted(_forms.FORMS), _forms.signal("F2", "launcher_main"), _forms.signal("F6a", "ready_event")),
-      (["F1", "F1r", "F2", "F3", "F4", "F5", "F6a", "F6b", "F6c", "F7", "F8"], "org.springframework.batch.core.launch.support.CommandLineJobRunner", "ApplicationReadyEvent"))
+check("REQ-580b: 레지스트리 12형태(4c F9 포함) + 신호 정본", (sorted(_forms.FORMS), _forms.signal("F2", "launcher_main"), _forms.signal("F6a", "ready_event")),
+      (["F1", "F1r", "F2", "F3", "F4", "F5", "F6a", "F6b", "F6c", "F7", "F8", "F9"], "org.springframework.batch.core.launch.support.CommandLineJobRunner", "ApplicationReadyEvent"))
 _fr = Path(_tf.mkdtemp())
 (_fr / "skills/run-batch-job").mkdir(parents=True)
 (_fr / "skills/run-batch-job/cli.py").write_text("X = 'CommandLineJobRunner'\nY = 'ok'  # ApplicationReadyEvent in comment\n", encoding="utf-8")
@@ -1800,7 +1800,7 @@ check("REQ-522b: leak_check(graceful) — stop 시한 초과(TimeoutExpired)여�
 # ─── 4b Task 0: 레지스트리 유도 (REQ-580b) ───
 from common_lib import forms as _f4b
 check("REQ-580b: RESIDENT_KINDS derived from FORMS lifecycle", _f4b.RESIDENT_KINDS, ("executor_task", "quartz_job", "resident_loop", "scheduled_method"))
-check("REQ-580b: kinds_of(scheduled)", _f4b.kinds_of("scheduled"), ("executor_task", "quartz_job", "resident_loop", "scheduled_method"))
+check("REQ-580b: kinds_of(scheduled)", _f4b.kinds_of("scheduled"), ("cron_main", "executor_task", "quartz_job", "resident_loop", "scheduled_method"))
 check("REQ-580b: kinds_of(batch)", _f4b.kinds_of("batch"), ("batch_job", "runner"))
 check("REQ-580b: is_nonboot", [_f4b.is_nonboot({"runtime": r}) for r in ("boot", "spring", "plain", None)], [False, True, True, False])
 check("REQ-580b: TERMINATING_NONBOOT_KINDS", _f4b.TERMINATING_NONBOOT_KINDS, ("batch_job",))
@@ -2547,6 +2547,109 @@ check("REQ-514d: trace 3-arg Environment.getProperty(k, Long.class, d) → boot_
        ('env.getProperty("m.rate-ms", Long.class, 600000L)', 'Duration.ofMillis(env.getProperty("m.rate-ms", java.lang.Long.class, 5L))',
         'env.getProperty("m.rate-ms", Long.class)')],
       [_trs("boot_property", "m.rate-ms", 600000), _trs("boot_property", "m.rate-ms", 5), _trs("boot_property", "m.rate-ms", None)])
+
+
+# ─── 4c Task 3: F9 레지스트리·per_entry·엔트리 술어·동점 패턴 단일화 (REQ-505a·580b·503, spec §3.1·§3.5) ───
+from common_lib import forms as _f4c
+_F9 = _f4c.FORMS.get("F9")
+check("REQ-505a: F9 registered Form(cron_main, per_entry, scheduled, (plain,))",
+      (_F9.kind, _F9.lifecycle, _F9.family, _F9.runtimes) if _F9 else None, ("cron_main", "per_entry", "scheduled", ("plain",)))
+check("REQ-505a: F9 signals = library tokens only; F9_UNKNOWN_TOKENS separate",
+      (getattr(_f4c, "_F9_SIGNALS", None), getattr(_f4c, "F9_UNKNOWN_TOKENS", None), getattr(_f4c, "PER_ENTRY", None)),
+      ({"cronutils_execution_time": "com.cronutils.model.time.ExecutionTime", "cron4j_scheduler": "it.sauronsoftware.cron4j.Scheduler"},
+       {"spring_cron_expression": "org.springframework.scheduling.support.CronExpression"}, "per_entry"))
+_isr4c = getattr(_f4c, "is_resident", lambda e: None)              # 구현 전 red 가 크래시가 아닌 FAIL 로 보이게
+_istn4c = getattr(_f4c, "is_terminating_nonboot", lambda e: None)
+_PLAIN_RT = {"runtime": "plain", "adapter": "plain17", "score": 10, "reasons": ["r"], "reason": None}
+
+
+def _ann4c(entry):
+    return _f4c.annotate(dict(entry), _PLAIN_RT)
+
+
+check("REQ-505a: annotate per_entry keeps entry lifecycle",
+      [(_e.get("form"), _e.get("lifecycle"), _e.get("generation"), _e.get("generation_reasons"))
+       for _e in (_ann4c({"kind": "cron_main", "lifecycle": "resident"}), _ann4c({"kind": "cron_main", "lifecycle": "terminating"}))],
+      [("F9", "resident", None, None), ("F9", "terminating", None, None)])
+check("REQ-505a: annotate per_entry without lifecycle → form_unknown: cron_main entry without lifecycle",
+      [(_e.get("lifecycle"), _e.get("generation"), _e.get("generation_reasons"))
+       for _e in (_ann4c({"kind": "cron_main"}), _ann4c({"kind": "cron_main", "lifecycle": "per_entry"}))],
+      [("unknown", "unsupported", ["form_unknown: cron_main entry without lifecycle"])] * 2)
+_F9_TOKS = [_f4c.token_regex(t) for t in ("com.cronutils.model.time.ExecutionTime", "it.sauronsoftware.cron4j.Scheduler")]
+check("REQ-505a: signal_patterns(plain, resident) and (plain, terminating) both include F9 tokens",
+      [all(t in [p.pattern for p in _f4c.signal_patterns("plain", lc)] for t in _F9_TOKS) for lc in ("resident", "terminating", None)]
+      + [any(t in [p.pattern for p in _f4c.signal_patterns(rt)] for t in _F9_TOKS) for rt in ("spring", "boot")],
+      [True, True, True, False, False])
+
+
+def _old_judge(entry):
+    return (entry.get("kind") in _f4c.RESIDENT_KINDS, entry.get("kind") in _f4c.TERMINATING_NONBOOT_KINDS and _f4c.is_nonboot(entry))
+
+
+_pairs4c = []
+for _code, _form in _f4c.FORMS.items():
+    if _form.lifecycle == "per_entry":
+        continue
+    for _rt in _form.runtimes:
+        _e = {"kind": _form.kind}
+        if _form.kind == "scheduled_method":
+            _e["trigger_kind"] = {"F6b": "scheduled.externalized", "F6c": "scheduled.hardcoded"}[_code]
+        _e = _f4c.annotate(_e, {"runtime": _rt, "adapter": _rt, "score": 10, "reasons": [], "reason": None})
+        _pairs4c.append((_code, _rt, (_isr4c(_e), _istn4c(_e)) == _old_judge(_e)))
+check("REQ-580b: is_resident/is_terminating_nonboot equal old kind-constant judgments for every existing form × runtime",
+      [p for p in _pairs4c if not p[2]], [])
+check("REQ-580b: predicates on form-unknown and ext entries equal old kind-constant judgments",
+      [((_isr4c(_e), _istn4c(_e)) == _old_judge(_e))
+       for _e in (_f4c.annotate({"kind": "resident_loop"}, _PLAIN_RT), _f4c.annotate({"kind": "batch_job"}, _PLAIN_RT),
+                  _f4c.annotate({"kind": "message_listener"}, dict(_PLAIN_RT, runtime="spring")),
+                  _f4c.annotate({"kind": "db_job"}, dict(_PLAIN_RT, runtime="plain")), _f4c.annotate({"kind": "runner"}, _PLAIN_RT),
+                  _f4c.annotate({"kind": "scheduled_method"}, dict(_PLAIN_RT, runtime="spring")))],
+      [True] * 6)
+check("REQ-580b: is_resident/is_terminating_nonboot fall back to registry lifecycle when entry has no lifecycle (pre-annotate rows)",
+      [(_isr4c(_e), _istn4c(_e)) for _e in
+       ({"kind": "resident_loop"}, {"kind": "quartz_job"}, {"kind": "cron_main"}, {"kind": "batch_job", "runtime": "spring"},
+        {"kind": "batch_job"}, {"kind": "message_listener"}, {"kind": "runner", "runtime": "plain"})],
+      [(True, False), (True, False), (False, False), (False, True), (False, False), (False, False), (False, False)])
+check("REQ-580b: cron_main predicates follow per-entry lifecycle",
+      [(_isr4c(_e), _istn4c(_e)) for _e in
+       ({"kind": "cron_main", "runtime": "plain", "lifecycle": "resident"}, {"kind": "cron_main", "runtime": "plain", "lifecycle": "terminating"},
+        {"kind": "cron_main", "runtime": "boot", "lifecycle": "terminating"}, {"kind": "cron_main", "runtime": "plain", "lifecycle": "unknown"})],
+      [(True, False), (False, True), (False, False), (False, False)])
+check("REQ-580b: ALL_KINDS includes cron_main; RESIDENT_KINDS/TERMINATING_NONBOOT_KINDS unchanged",
+      ("cron_main" in _f4c.ALL_KINDS, _f4c.RESIDENT_KINDS, _f4c.TERMINATING_NONBOOT_KINDS),
+      (True, ("executor_task", "quartz_job", "resident_loop", "scheduled_method"), ("batch_job",)))
+from common_lib.runtime_adapters import boot as _rb4c, registry as _rr4c, spring as _rs4c  # noqa: E402
+try:
+    from common_lib.runtime_adapters import patterns as _rp4c  # noqa: E402
+except ImportError:
+    _rp4c = None
+check("REQ-580b: BOOT_RUN/NONBOOT_CTX_NEW single objects shared by boot/spring/registry",
+      (_rp4c is not None and _rb4c._RUN is _rp4c.BOOT_RUN, _rp4c is not None and _rs4c._CTX_NEW is _rp4c.NONBOOT_CTX_NEW,
+       _rp4c is not None and _rr4c._NONBOOT_CTX is _rp4c.NONBOOT_CTX_NEW, _rp4c is not None and _rr4c._BOOT_RUN is _rp4c.BOOT_RUN),
+      (True, True, True, True))
+check("REQ-580b: NONBOOT_CTX_NEW pattern text and group(1) (GenericApplicationContext included)",
+      (_rp4c.NONBOOT_CTX_NEW.pattern if _rp4c else None,
+       _rp4c.NONBOOT_CTX_NEW.search("x = new GenericApplicationContext();").group(1) if _rp4c else None),
+      (r"\bnew\s+(AnnotationConfigApplicationContext|ClassPathXmlApplicationContext|GenericXmlApplicationContext|GenericApplicationContext)\s*\(",
+       "GenericApplicationContext"))
+check("REQ-503: scope_reasons default F2 text unchanged",
+      _f4c.scope_reasons("gradle", "postgresql"),
+      ["build_unsupported: gradle build (4a F2 supports Maven only)", "dialect_unsupported: postgresql (4a F2 probe supports MySQL/MariaDB only)"])
+
+
+def _scope_f9():
+    try:
+        return _f4c.scope_reasons("gradle", "postgresql", form="F9")
+    except TypeError as exc:
+        return repr(exc)
+
+
+check("REQ-503: scope_reasons form=F9 text", _scope_f9(),
+      ["build_unsupported: gradle build (F9 supports Maven only)", "dialect_unsupported: postgresql (F9 supports MySQL/MariaDB only)"])
+from common_lib.runtime_adapters import lint as _lint4c  # noqa: E402
+check("REQ-580b: lint targets include runtime_adapters/patterns.py",
+      ("skills/common_lib/runtime_adapters/patterns.py" in _lint4c.RUNTIME_TARGETS, "skills/common_lib/runtime_adapters/patterns.py" in _lint4c.FORMS_TARGETS),
+      (True, True))
 
 
 def main():
