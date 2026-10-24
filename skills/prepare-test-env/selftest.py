@@ -1031,6 +1031,46 @@ check("REQ-526c: spring-batch-plain/java-executor runtime.json unchanged (no cro
       ["cron_libs" in (pte.TestEnvDetector(_REPO / "tests" / name).detect_runtime({"type": "mysql"}) or {}) for name in ("spring-batch-plain", "java-executor")], [False, False])
 
 
+# ─── Task 13: 서비스 게이트를 F9 탐지 행으로 (4c spec §3.1·§8.1) ───
+import json as _j13  # noqa: E402
+
+
+def _env13(fixture_dir, disable_rows=False):
+    det = pte.TestEnvDetector(fixture_dir)
+    if disable_rows:
+        det._load_cron_main = lambda: None            # 탐지 행 게이트가 없던 시절(신호 판정만)의 산출과 비교하기 위해
+    return det.analyze()
+
+
+def _svc13(out):
+    rt = out.get("runtime") or {}
+    recipes = out.get("recipes") or {}
+    return (rt.get("services"), sorted(k for k in recipes if k.startswith("compose_") and k.endswith("_plain")))
+
+
+_JCM13 = _REPO / "tests" / "java-cron-main"
+check("REQ-526a: signal-less hand-rolled app → scheduled service",
+      _svc13(_env13(_JCM13 / "hand-rolled")), (["scheduled"], ["compose_scheduled_plain"]))
+check("REQ-526a: signal-less hand-rolled-config app → scheduled service",
+      _svc13(_env13(_JCM13 / "hand-rolled-config")), (["scheduled"], ["compose_scheduled_plain"]))
+check("REQ-534d: signal-less one-shot app → batch service only, runtime.services=[batch]",
+      _svc13(_env13(_JCM13 / "one-shot")), (["batch"], ["compose_batch_plain"]))
+check("REQ-534d: one-shot app → batch.schema_init.provision_required not set (F2 only)",
+      bool(((_env13(_JCM13 / "one-shot").get("batch") or {}).get("schema_init") or {}).get("provision_required")), False)
+check("REQ-526a: cron-utils app (signal present) → scheduled",
+      _svc13(_env13(_JCM13 / "cron-utils"))[0], ["scheduled"])
+_gate13 = pte.TestEnvDetector(_JCM13 / "hand-rolled")
+check("REQ-526a: gate rows — resident F9 row only for hand-rolled, terminating only for one-shot",
+      ({r["lifecycle"] for r in _gate13.cron_main_rows()}, {r["lifecycle"] for r in pte.TestEnvDetector(_JCM13 / "one-shot").cron_main_rows()}),
+      ({"resident"}, {"terminating"}))
+_pj13 = _REPO / "tests" / "forms-static" / "plain-java"
+check("REQ-526c: tests/forms-static/plain-java prepare-test-env output unchanged",
+      _j13.dumps(_env13(_pj13), sort_keys=True, default=str) == _j13.dumps(_env13(_pj13, disable_rows=True), sort_keys=True, default=str), True)
+check("REQ-526c: Boot fixture still has no runtime key and no cron rows",
+      ("runtime" in pte.TestEnvDetector(_REPO / "tests" / "springboot-batch").analyze(), pte.TestEnvDetector(_REPO / "tests" / "springboot-batch").cron_main_rows()),
+      (False, []))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

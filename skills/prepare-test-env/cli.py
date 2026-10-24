@@ -717,6 +717,7 @@ class TestEnvDetector:
         self.variables = {}
         self.props_flat = {}  # application.yml/.properties → flat keys
         self._nonboot_cache = None
+        self._cron_rows = []
 
     def _read_safe(self, path: Path) -> str:
         try:
@@ -1141,23 +1142,60 @@ class TestEnvDetector:
                 "output_volume": "./batch-output:/batch-output", "jacoco_output_pattern": "batch-*.exec",
                 "isolation_level_for_create": matrix["isolation"] if matrix else None, "warnings": warnings}
 
+    def _load_cron_main(self):
+        """inspect-batch 의 detect_cron_main 을 경로로 로드한다 (없으면 None) — 4c: 서비스 게이트를 F9 탐지 행으로 정한다."""
+        path = Path(__file__).resolve().parent.parent / "inspect-batch" / "detect_cron_main.py"
+        if not path.exists():
+            return None
+        if "ib_detect_cron_main" not in sys.modules:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("ib_detect_cron_main", path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["ib_detect_cron_main"] = mod
+            spec.loader.exec_module(mod)
+        return sys.modules["ib_detect_cron_main"]
+
+    def cron_main_rows(self) -> list:
+        """게이트를 통과한 비 Boot 앱의 F9 탐지 행 [{name, scheduler, lifecycle, main}] (spec §3.1). 신호 없는 손수 짠 앱·1회 실행형도 잡는다.
+        batch-map 은 읽지 않는다(prepare → analyze 순서 유지). 탐지기 결함은 경고만 남기고 행 없음으로 본다 — 기존 신호 판정은 그대로."""
+        self.nonboot()
+        return self._cron_rows
+
     def nonboot(self):
-        """(project, classify 결과, 게이트 통과 runtime|None). 게이트(spec §6.2 일반화): runtime ∈ {spring, plain} 이고
-        그 런타임 형태의 신호가 소스에 하나라도 있음(forms.nonboot_signals_present). Boot·미정이면 None — Boot 산출은 바뀌지 않는다(REQ-526c)."""
+        """(project, classify 결과, 게이트 통과 runtime|None). 게이트(spec §3.1): runtime ∈ {spring, plain} 이고
+        그 런타임 형태의 신호가 소스에 있음(forms.nonboot_signals_present) 또는 detect_cron_main.rows(project)가 비어 있지 않음.
+        Boot·미정이면 None — Boot 산출은 바뀌지 않는다(REQ-526c)."""
         if self._nonboot_cache is None:
             if self.build_system == "unknown":            # __init__ 기본값 — load() 전에 직접 불려도 실제 빌드 판정을 쓴다. 바깥에서 정한 값은 유지
                 self.load()
             project = scan_project(self.root)
             rt = runtime_registry.classify(project)
-            ok = rt["runtime"] in forms.NONBOOT_RUNTIMES and forms.nonboot_signals_present(self.root, rt["runtime"])
+            ok = False
+            self._cron_rows = []
+            if rt["runtime"] in forms.NONBOOT_RUNTIMES:
+                ok = forms.nonboot_signals_present(self.root, rt["runtime"])
+                try:
+                    mod = self._load_cron_main()
+                    self._cron_rows = mod.rows(project) if mod is not None else []
+                except Exception as exc:                  # noqa: BLE001 — 탐지기 결함은 경고로 드러내고 신호 판정만 쓴다
+                    print("WARNING: cron-main detection failed (%s: %s) — gate uses source signals only" % (type(exc).__name__, exc), file=sys.stderr)
+                    self._cron_rows = []
+                ok = ok or bool(self._cron_rows)
             self._nonboot_cache = (project, rt, rt["runtime"] if ok else None)
         return self._nonboot_cache
 
     def nonboot_resident(self) -> bool:
-        """게이트를 통과한 비 Boot 앱에 상주형 형태(F3·F5·F8) 신호가 있는가 → scheduled 서비스.
-        per_entry form(F9 cron-utils·cron4j 토큰)도 lifecycle 필터를 통과한다(spec §3.1 — 술어 의미만, 탐지 결과 게이트는 Task 13)."""
+        """게이트를 통과한 비 Boot 앱에 상주형 형태(F3·F5·F8 신호 또는 F9 상주형 탐지 행)가 있는가 → scheduled 서비스.
+        per_entry form(F9 cron-utils·cron4j 토큰)도 lifecycle 필터를 통과한다(spec §3.1)."""
         runtime = self.nonboot()[2]
-        return runtime is not None and forms.nonboot_signals_present(self.root, runtime, lifecycle="resident")
+        if runtime is None:
+            return False
+        return (forms.nonboot_signals_present(self.root, runtime, lifecycle="resident")
+                or any(r["lifecycle"] == "resident" for r in self._cron_rows))
+
+    def nonboot_one_shot(self) -> bool:
+        """게이트를 통과한 비 Boot 앱에 1회 실행형 F9 행(lifecycle terminating)이 있는가 → batch 서비스 (spec §3.1·REQ-534d)."""
+        return self.nonboot()[2] is not None and any(r["lifecycle"] == "terminating" for r in self._cron_rows)
 
     def nonboot_quartz(self, runtime: str) -> dict:
         """비 Boot Quartz 설정의 job store 판정 (spec §6.2 Quartz DDL, §5.1·§5.2). 정적 근사:
@@ -1665,7 +1703,8 @@ class TestEnvDetector:
             if batch_present:
                 result["batch"].setdefault("schema_init", {})["provision_required"] = True   # 비 Boot 는 메타 스키마 자동 초기화가 없다 (spec §6.2)
         resident = runtime is not None and self.nonboot_resident()
-        services = (["batch"] if runtime is not None and batch_present else []) + (["scheduled"] if resident else [])
+        one_shot = runtime is not None and self.nonboot_one_shot()
+        services = (["batch"] if runtime is not None and (batch_present or one_shot) else []) + (["scheduled"] if resident else [])
         aliases = []
         if resident:
             # 4b 상주형만 새 키 — F2 만 있는 4a 앱의 runtime 은 바꾸지 않는다(4a 골든). 없으면 소비자는 ["batch"] 로 본다.
@@ -1673,6 +1712,8 @@ class TestEnvDetector:
             aliases = config_sources.wiremock_aliases(hosts)
             runtime["services"] = services
             runtime["wiremock_aliases"] = aliases
+        elif one_shot and not batch_present:
+            runtime["services"] = services           # 1회 실행형만 있는 앱 — F2 전용 4a 앱의 runtime 은 바꾸지 않는다
         if runtime is not None and not runtime.get("unsupported") and services:     # 범위 밖이면 비 Boot 레시피를 만들지 않는다 (G-I1·G-I2·후속 7)
             name = re.search(r"jdbc:\w+://[^/]+/(\w+)", runtime["container_db"]["url"] or "")
             head = _compose_head(db.get("type") or "mysql", "", name.group(1) if name else "appdb",
