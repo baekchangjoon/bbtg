@@ -30,6 +30,7 @@ import net.bytebuddy.utility.JavaModule;
  * 그 라이브러리 사이트가 설정에 있을 때만 — 4c spec §5.1)에 advice 를 인라인한다. STPE·Timer 는 premain 시점에 보통 아직 로드되지 않았으므로
  * 설치 전에 강제로 로드해 재변환 경로로 끌어온다 — 그래야 변환 실패가 installOn 안에서 드러나 premain 이
  * {@code BBTG_AGENT error=}를 찍고 JVM 기동을 막는다(fail closed). 설치 뒤의 로드 시 변환 실패는 신호로만 알린다.
+ * {@code clock.*} 블록이 있으면 {@link ClockInstaller}가 앱 범위 시각 읽기 치환을 별도 빌더로 설치한다(4c spec §7).
  */
 public final class Installer {
     static final String STPE = "java.util.concurrent.ScheduledThreadPoolExecutor";
@@ -112,8 +113,12 @@ public final class Installer {
             throw new IllegalStateException("transform not applied at premain: " + STPE + "=" + transformed.contains(STPE)
                     + " " + TIMER + "=" + transformed.contains(TIMER));
         }
-        // clock=yes 는 시계 이동이 실제로 설치됐을 때만(4c Task 10) — 이 단계는 clock 블록을 읽기만 한다
-        Log.signal("ready version=" + config.version + " sites=" + config.sites.size() + " clock=no");
+        // 시계 이동(4c spec §7.1·§7.3): clock 블록이 있을 때만 별도 AgentBuilder 를 설치한다(위 4b·cron 빌더와 섞지 않는다)
+        if (config.clock != null) {
+            ClockInstaller.Shift shift = ClockInstaller.install(inst, config.clock);
+            Log.signal("clock action=shift offset_ms=" + shift.offsetMs + " target=" + shift.targetIso + " fire_real_ms=" + shift.fireRealMs);
+        }
+        Log.signal("ready version=" + config.version + " sites=" + config.sites.size() + " clock=" + (config.clock != null ? "yes" : "no"));
     }
 
     private static void injectedFailure(TypeDescription type) {

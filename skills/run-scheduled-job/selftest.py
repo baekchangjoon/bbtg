@@ -1153,7 +1153,7 @@ if _JDK17:
         _gold_ready[_gn] = (_gr["rc"], [l for l in _gr["stderr"].splitlines() if l.startswith("BBTG_AGENT ready ") or l.startswith("BBTG_AGENT error=")])
     check("REQ-552b: AgentConfig parses Python v2 goldens (Task 5 literals) and v1 4b goldens",
           _gold_ready,
-          {"_T5_V2_GOLDEN_1": (0, ["BBTG_AGENT ready version=2 sites=3 clock=no"]), "_T5_V2_GOLDEN_2": (0, ["BBTG_AGENT ready version=2 sites=0 clock=no"]),
+          {"_T5_V2_GOLDEN_1": (0, ["BBTG_AGENT ready version=2 sites=3 clock=no"]), "_T5_V2_GOLDEN_2": (0, ["BBTG_AGENT ready version=2 sites=0 clock=yes"]),
            "_T5_V2_GOLDEN_3": (0, ["BBTG_AGENT ready version=2 sites=2 clock=no"]), "_T7_GOLDEN_1": (0, ["BBTG_AGENT ready version=1 sites=1 clock=no"]),
            "_T7_GOLDEN_2": (0, ["BBTG_AGENT ready version=1 sites=3 clock=no"])})
     _base = "".join(l + "\n" for l in _ccfg([_cu_fire]).splitlines() if not l.startswith("site.1.expr="))
@@ -1192,6 +1192,176 @@ if _JDK17:
            any(l.startswith("BBTG_AGENT error=transform it.sauronsoftware.cron4j.Scheduler") for l in _inj_tf["stderr"].splitlines()),
            _inj_tf["results"].get("fired")),
           ([True], "false", [True], True, True, 0))
+
+    # ─── 4c Task 10: 시계 이동 — MemberSubstitution + ASM·사전 필터·OFFSET·신호 (REQ-537a·537b·537c·552b, spec §5.5·§7.1·§7.3) ───
+    import datetime as _dt  # noqa: E402
+    from concurrent.futures import ThreadPoolExecutor as _TPE  # noqa: E402
+
+    _CLOCK_SRC = SUPPORT / "ClockScenario.java"
+    _CLOCK_IN = ("lt", "ltz", "ldt", "instant", "zdt", "millis", "calendar", "date", "clock-stored", "methodref", "dateref", "inner", "nested")
+    _CLOCK_LEAD = 2000
+    _CLOCK_PAR = 4                                   # F-I2: 변형 병렬 최대 4 고정 (스위트 시한 SUITE_TIMEOUTS 안)
+    _SHIFT_RE = _re.compile(r"BBTG_AGENT clock action=shift offset_ms=(-?\d+) target=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ) fire_real_ms=(\d+)")
+    _CTRACE = "-Dbbtg.agent.test.clock-trace=true"
+
+    def _clock_target():
+        """실제 시각 + 2분(UTC, HH:mm:ss) — 발화는 shift 이후에만 가능하다."""
+        return (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(minutes=2)).strftime("%H:%M:%S")
+
+    def _clock_cfg(target, scope="ClockScenario", sites=()):
+        return _ap.serialize({"sites": list(sites), "quartz": [],
+                              "clock": {"scope": [scope], "target": target, "zone": "UTC", "lead_ms": _CLOCK_LEAD}})
+
+    def _run_clock(classes, main, args, cfg_text=None, cp_jars=(), jvm_args=()):
+        """main 을 (cfg_text 가 있으면) bbtg agent 와 함께 실행. 반환 {rc, results, stderr, t_before_ms, cfg}."""
+        cmd = [JAVA, "-Duser.timezone=UTC"] + list(jvm_args)
+        cfg_path = None
+        if cfg_text is not None:
+            cfg_path = _atmp("rsj-clock-run-") / "agent.properties"
+            cfg_path.write_text(cfg_text, encoding="utf-8")
+            cmd.append("-javaagent:%s=%s" % (_aout / "bbtg-agent.jar", cfg_path))
+        cmd += ["-cp", os.pathsep.join([str(classes)] + [str(j) for j in cp_jars]), main] + list(args)
+        env = {k: v for k, v in os.environ.items() if k != "JAVA_TOOL_OPTIONS"}
+        out = {"rc": None, "results": {}, "stderr": "", "t_before_ms": int(time.time() * 1000), "cfg": cfg_text}
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=25)
+            out["rc"], out["stderr"] = p.returncode, p.stderr
+            for ln in p.stdout.splitlines():
+                if ln.startswith("RESULT ") and "=" in ln:
+                    k, v = ln[len("RESULT "):].split("=", 1)
+                    out["results"][k] = int(v) if v.lstrip("-").isdigit() else v
+        except subprocess.TimeoutExpired:
+            out["rc"] = "timeout"
+        if out["rc"] != 0:
+            print("  (ClockScenario %s %s rc=%s stderr tail)\n%s" % (main, " ".join(args), out["rc"], "\n".join(out["stderr"].splitlines()[-15:])))
+        return out
+
+    def _lines(run, prefix):
+        return [l for l in run["stderr"].splitlines() if l.startswith(prefix)]
+
+    def _shift(run):
+        """(offset_ms, target_iso, fire_real_ms) — shift 줄이 정확히 하나일 때만."""
+        found = [_SHIFT_RE.fullmatch(l) for l in _lines(run, "BBTG_AGENT clock action=")]
+        return (int(found[0].group(1)), found[0].group(2), int(found[0].group(3))) if len(found) == 1 and found[0] else None
+
+    def _near(value, want, tol=1000):
+        return isinstance(value, int) and want is not None and abs(value - want) <= tol
+
+    _clk_cls = _atmp("rsj-clock-classes-")
+    _clk_c = subprocess.run([JAVAC, "-encoding", "UTF-8", "-g", "-d", str(_clk_cls), str(_CLOCK_SRC)], capture_output=True, text=True) \
+        if _ok_build else None
+    _clk_ok = bool(_clk_c) and _clk_c.returncode == 0
+    check("REQ-537a: ClockScenario compiles", (_clk_c.stderr if _clk_c and _clk_c.returncode else "") if _ok_build else "agent not built", "")
+    _NOCLK = {"rc": None, "results": {}, "stderr": "", "t_before_ms": 0, "cfg": None}
+
+    def _clock_variant(v):
+        if not _clk_ok:
+            return v, dict(_NOCLK)
+        target = _clock_target()
+        return v, dict(_run_clock(_clk_cls, "ClockScenario", [v, target], _clock_cfg(target)), target=target)
+
+    with _TPE(max_workers=_CLOCK_PAR) as _pool:
+        _cv = dict(_pool.map(_clock_variant, _CLOCK_IN + ("realhelper",)))
+
+    def _fire_row(run):
+        rs = run["results"]
+        return (run["rc"], rs.get("fired"), isinstance(rs.get("fire_after_ms"), int) and rs["fire_after_ms"] <= _CLOCK_LEAD + 2000)
+
+    check("REQ-537a: 13 in-scope clock variants fire within lead+2s (%s)" % " ".join(_CLOCK_IN),
+          {v: _fire_row(_cv[v]) for v in _CLOCK_IN}, {v: (0, 1, True) for v in _CLOCK_IN})
+    _rh = _cv["realhelper"]
+    check("REQ-537a: out-of-scope helper not shifted (realhelper TIMEOUT)",
+          (_rh["rc"], _rh["results"].get("timeout"), _rh["results"].get("fired"), _shift(_rh) is not None), (0, 1, None, True))
+
+    def _unchanged_row(run):
+        rs, sh = run["results"], _shift(run)
+        nano, real = rs.get("sleep_nano_ms"), rs.get("sleep_real_ms")
+        sleep_ok = isinstance(nano, int) and isinstance(real, int) and 290 <= nano <= 1500 and abs(nano - real) <= 50
+        shifted = "fired" not in rs or (sh is not None and _near(rs.get("app_ms", 0) - rs.get("real_ms", 0), sh[0]))
+        return (sleep_ok, sh is not None and sh[0] > 60_000, shifted)
+
+    check("REQ-537a: nanoTime/sleep unchanged under shift (sleep 300ms by nanoTime == real millis; app millis − real == offset)",
+          {v: _unchanged_row(_cv[v]) for v in _CLOCK_IN + ("realhelper",)}, {v: (True, True, True) for v in _CLOCK_IN + ("realhelper",)})
+
+    # now(ZoneId)·Clock.system(zone) — 인자 존 유지 + 같은 OFFSET
+    _nt = _clock_target()
+    _now = _run_clock(_clk_cls, "ClockScenario", ["now"], _clock_cfg(_nt)) if _clk_ok else dict(_NOCLK)
+    _nsh = _shift(_now)
+    _nrs = _now["results"]
+    _noff = _nsh[0] if _nsh else None
+    check("REQ-537a: now(ZoneId) keeps zone, adds same offset (ZonedDateTime/OffsetDateTime/LocalDateTime.now(zone), Clock.system(zone), Clock.systemUTC)",
+          (_now["rc"], _nrs.get("zdt_zone_zone"), _nrs.get("odt_zone_offset"), _nrs.get("clock_zone_zone"), _nrs.get("clock_utc_zone"),
+           {k: _near(_nrs.get(k), _noff) for k in ("app_minus_real_ms", "zdt_minus_real_ms", "zdt_zone_minus_real_ms", "odt_zone_minus_real_ms",
+                                                    "odt_minus_real_ms", "clock_zone_minus_real_ms", "clock_utc_minus_real_ms", "ldt_zone_minus_real_ms")}),
+          (0, "Asia/Kolkata", "+05:30", "Asia/Kolkata", "Z",
+           {k: True for k in ("app_minus_real_ms", "zdt_minus_real_ms", "zdt_zone_minus_real_ms", "odt_zone_minus_real_ms",
+                              "odt_minus_real_ms", "clock_zone_minus_real_ms", "clock_utc_minus_real_ms", "ldt_zone_minus_real_ms")}))
+    # REQ-537b: 같은 프로그램을 agent 없이 두 번째 JVM 으로 — 실제 시각
+    _real = _run_clock(_clk_cls, "ClockScenario", ["now"]) if _clk_ok else dict(_NOCLK)
+    check("REQ-537b: shift lives only in the process — second JVM without agent sees real time",
+          (_noff is not None and _noff > 60_000, _near(_nrs.get("app_minus_real_ms"), _noff), _real["rc"],
+           _near(_real["results"].get("app_minus_real_ms"), 0), _near(_real["results"].get("zdt_zone_minus_real_ms"), 0),
+           _lines(_real, "BBTG_AGENT")),
+          (True, True, 0, True, True, []))
+
+    # Java OFFSET parity — Task 5 표(common_lib/clock_parity_cases.txt)를 ClockInstaller.shift 로 계산
+    _par_rows = [l.split("|") for l in (_REPO / "skills/common_lib/clock_parity_cases.txt").read_text(encoding="utf-8").splitlines()
+                 if l.strip() and not l.startswith("#")]
+    _par_src = SUPPORT / "clockprobe"
+    _par_cp = [_aout / "bbtg-agent-impl.jar", _aout / "bbtg-agent-boot.jar", _aout / "lib" / "byte-buddy-1.14.19.jar"]
+    _par_out = {}
+    if _ok_build:
+        _pcls2 = _atmp("rsj-clockprobe-")
+        _pc2 = subprocess.run([JAVAC, "-encoding", "UTF-8", "-cp", os.pathsep.join(map(str, _par_cp)), "-d", str(_pcls2)]
+                              + [str(f) for f in sorted(_par_src.rglob("*.java"))], capture_output=True, text=True)
+        if _pc2.returncode:
+            _par_out = {"compile": _pc2.stderr[-500:]}
+        else:
+            _pr2 = subprocess.run([JAVA, "-cp", os.pathsep.join([str(_pcls2)] + [str(j) for j in _par_cp]), "io.bbtg.agent.impl.ClockParityProbe",
+                                   str(_REPO / "skills/common_lib/clock_parity_cases.txt")], capture_output=True, text=True, timeout=60)
+            _par_out = {int(ln.split()[1]): ln.split(" ", 2)[2] for ln in _pr2.stdout.splitlines() if ln.startswith("ROW ")}
+            if _pr2.returncode:
+                _par_out["rc"] = _pr2.returncode
+    check("REQ-537a: OFFSET/fire_real_ms equal clock_parity_cases.txt rows (Java)",
+          (len(_par_rows) >= 12, _par_out), (True, {i: "|".join(r[4:7]) for i, r in enumerate(_par_rows)}))
+
+    # 신호 형식 + fire_real_ms = premain + lead (±200ms), 살아 있는 줄의 Python parity
+    _lt = _cv["lt"]
+    _lsh = _shift(_lt)
+    _lstart = _lt["results"].get("main_start_real_ms")
+    _premain = (_lsh[2] - _CLOCK_LEAD) if _lsh else None
+    check("REQ-537a: clock shift signal line format + fire_real_ms = premain + lead_ms (±200ms)",
+          (len(_lines(_lt, "BBTG_AGENT clock action=")), _lsh is not None,
+           _premain is not None and isinstance(_lstart, int) and _lt["t_before_ms"] - 200 <= _premain <= _lstart + 200,
+           (_lsh[0], _lsh[2], _lsh[1]) == _ap.clock_offset_ms(_lt.get("target", "00:00"), "UTC", _CLOCK_LEAD, _premain) if _lsh else None,
+           _lines(_lt, "BBTG_AGENT ready ")),
+          (1, True, True, True, ["BBTG_AGENT ready version=2 sites=0 clock=yes"]))
+    check("REQ-537c: first_read line once with caller class (lt → ClockScenario, nested → ClockScenario$Nested, inner → ClockScenario$1)",
+          {v: _lines(_cv[v], "BBTG_AGENT clock first_read") for v in ("lt", "nested", "inner")},
+          {"lt": ["BBTG_AGENT clock first_read class=ClockScenario"], "nested": ["BBTG_AGENT clock first_read class=ClockScenario$Nested"],
+           "inner": ["BBTG_AGENT clock first_read class=ClockScenario$1"]})
+
+    # 범위 안 시각 읽기 없음 + 사전 필터(시험 전용 추적 -D)
+    _qt = _clock_target()
+    _quiet = _run_clock(_clk_cls, "ClockScenario", ["quiet"], _clock_cfg(_qt), jvm_args=[_CTRACE]) if _clk_ok else dict(_NOCLK)
+    check("REQ-537c: no in-scope time read → no first_read line",
+          (_quiet["rc"], _quiet["results"].get("notime"), _shift(_quiet) is not None, _lines(_quiet, "BBTG_AGENT clock first_read")),
+          (0, 42, True, []))
+    _tr = {l.rsplit("class=", 1)[1] for l in _lines(_quiet, "BBTG_AGENT clock test transformed class=")}
+    _pf = {l.rsplit("class=", 1)[1] for l in _lines(_quiet, "BBTG_AGENT clock test prefiltered class=")}
+    check("REQ-537a: constant-pool prefilter skips classes without time constants (transformed set excludes them)",
+          ("ClockScenario" in _tr, "ClockScenarioNoTime" in _tr, "ClockScenarioNoTime" in _pf, "ClockScenario" in _pf, "RealHelper" in (_tr | _pf)),
+          (True, False, True, False, False))
+
+    # clock + cron 사이트 한 설정(v2) — 둘 다 적용, ready clock=yes
+    _mt = _clock_target()
+    _mix_cfg = _clock_cfg(_mt, scope="CronScenario", sites=[_cu_fire, _cun_fire])
+    _mix = _cr("cu-fire", _mix_cfg)
+    check("REQ-552b: clock + cron sites in one cfg (v2) both applied; ready clock=yes",
+          (_mix["rc"], _mix["results"].get("first"), _mix["results"].get("next_first"), len(_applied(_mix)), _shift(_mix) is not None,
+           _lines(_mix, "BBTG_AGENT ready "), _lines(_mix, "BBTG_AGENT clock first_read"),
+           _mix_cfg.startswith("version=2\n"), "clock.scope=CronScenario\n" in _mix_cfg),
+          (0, 2000, 2000, 2, True, ["BBTG_AGENT ready version=2 sites=2 clock=yes"], ["BBTG_AGENT clock first_read class=CronScenario"], True, True))
 
 if not os.environ.get("BBTG_KEEP_TMP"):
     shutil.rmtree(_AGENT_TMP, ignore_errors=True)
