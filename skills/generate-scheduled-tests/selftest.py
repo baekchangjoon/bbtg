@@ -97,6 +97,26 @@ def _find_h2():
     return found
 
 
+def _find_cron_libs():
+    """~/.m2 의 cron-utils 9.2.1 · cron4j 2.2.5 jar 를 classpath 문자열로. 없으면 mvn dependency:get 을 시도하고, 그래도 없으면 None."""
+    want = {"cron-utils": ("com.cronutils", "9.2.1"), "cron4j": ("it.sauronsoftware.cron4j", "2.2.5")}
+
+    def find():
+        out = []
+        for art, (grp, ver) in want.items():
+            j = Path.home() / ".m2" / "repository" / grp.replace(".", "/") / art / ver / ("%s-%s.jar" % (art, ver))
+            if not j.exists():
+                return None
+            out.append(str(j))
+        return os.pathsep.join(out)
+    found = find()
+    if found is None and shutil.which("mvn"):
+        for art, (grp, ver) in want.items():
+            subprocess.run([shutil.which("mvn"), "-q", "dependency:get", "-Dartifact=%s:%s:%s" % (grp, art, ver)], capture_output=True, text=True, timeout=600)
+        found = find()
+    return found
+
+
 _JAVA_SKIP_REASON = ""
 if not (JAVAC and JAVA):
     _JAVA_SKIP_REASON = "JDK 없음"
@@ -174,7 +194,7 @@ def compile_all(dest: Path, include_quartz=True):
         if n == "QuartzTriggerRunner" and not include_quartz:
             continue
         files.append(str(OVERRIDE / (n + ".java")))
-    files += [str(p) for p in sorted(SUPPORT.glob("*.java")) if include_quartz or p.name not in ("QuartzProbe.java", "CronOracle.java")]
+    files += [str(p) for p in sorted(SUPPORT.glob("*.java")) if p.name != "LibOracle.java" and (include_quartz or p.name not in ("QuartzProbe.java", "CronOracle.java"))]
     dest.mkdir(parents=True, exist_ok=True)
     cp = CP.replace(str(_WORK / "classes"), str(dest))
     if not include_quartz:
@@ -565,11 +585,42 @@ def run_checks():
     check("REQ-162f: 교차 표 기대값 = 실제 Spring/Quartz CronExpression (UNSUPPORTED 행·unix/cron4j DOM+DOW OR 행 제외)",
           [(c, d, n, e, ov.get("oracle.%d" % k)) for k, (c, d, n, z, e) in enumerate(cron_cases)
            if e != "UNSUPPORTED" and ov.get("oracle.%d" % k) != "SKIP" and (ov.get("oracle.%d" % k) or "").replace(".000Z", "Z") != e], [])
-    check("REQ-162f·534a: unix/cron4j 오라클 대조 행 수 (DOM+DOW OR 행만 SKIP)",
+    def _spring_skip(r):                                                                  # unix OR 행·요일 */n 행 (CronOracle 의 SKIP 규칙)
+        f5 = r[0].split()
+        return r[1] in ("unix", "cron4j") and len(f5) == 5 and ((r[1] == "unix" and f5[2][0] != "*" and f5[4][0] != "*") or (f5[4][0] == "*" and "/" in f5[4]))
+    check("REQ-162f·534a: unix/cron4j 오라클 대조 행 수 (unix DOM+DOW OR 행·요일 */n 행만 SKIP, cron4j AND 행은 대조)",
           (sum(1 for k, r in enumerate(cron_cases) if r[1] in ("unix", "cron4j") and r[4] != "UNSUPPORTED" and ov.get("oracle.%d" % k) not in (None, "SKIP")),
-           sorted(r[0] for k, r in enumerate(cron_cases) if ov.get("oracle.%d" % k) == "SKIP")),
-          (sum(1 for r in cron_cases if r[1] in ("unix", "cron4j") and r[4] != "UNSUPPORTED" and not (r[0].split()[2][0] not in "*?" and r[0].split()[4][0] not in "*?")),
-           ["0 3 13 * 5"] * 4))
+           sorted((r[1], r[0]) for k, r in enumerate(cron_cases) if ov.get("oracle.%d" % k) == "SKIP")),
+          (sum(1 for r in cron_cases if r[1] in ("unix", "cron4j") and r[4] != "UNSUPPORTED" and not _spring_skip(r)),
+           sorted((r[1], r[0]) for r in cron_cases if r[1] in ("unix", "cron4j") and len(r[0].split()) == 5 and "|" not in r[0] and "L" not in r[0] and "?" not in r[0] and _spring_skip(r))))
+    cron4j_and = [(r[0], ov.get("oracle.%d" % k), r[4]) for k, r in enumerate(cron_cases) if r[1] == "cron4j" and r[0] == "0 3 13 * 5"]
+    check("REQ-534a: cron4j DOM+DOW AND 행은 Spring(AND) 오라클과 일치", (len(cron4j_and), [x for x in cron4j_and if (x[1] or "").replace(".000Z", "Z") != x[2]]), (3, []))
+    # R4-c: 실제 라이브러리 대조 — unix = cron-utils 9.2.1 CronType.UNIX ExecutionTime, cron4j = cron4j 2.2.5 SchedulingPattern.match. jar 가 없으면 SKIP(Task 9 가 필수화).
+    libs = _find_cron_libs()
+    if libs is None:
+        skip("REQ-534a: unix/cron4j rows = real libraries (cron-utils 9.2.1 UNIX · cron4j 2.2.5)", "cron-utils 9.2.1 / cron4j 2.2.5 jar 없음 (~/.m2, mvn dependency:get 실패)")
+    else:
+        lib_cp = os.pathsep.join([CP, libs])
+        lib_dest = _WORK / "libclasses"
+        lib_dest.mkdir(exist_ok=True)
+        lc = subprocess.run([JAVAC, "--release", "17", "-encoding", "UTF-8", "-cp", lib_cp + os.pathsep + str(_WORK / "classes"), "-d", str(lib_dest), str(SUPPORT / "LibOracle.java")],
+                            capture_output=True, text=True, timeout=300)
+        check("LibOracle 컴파일", (lc.returncode, lc.stderr[-800:]), (0, ""))
+        lo = subprocess.run([JAVA, "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join([str(lib_dest), lib_cp]), PKG + ".LibOracle", str(PARITY_CASES)], capture_output=True, text=True, timeout=300)
+        lv = rvals(lo.stdout)
+        if "=== END" not in lo.stdout:
+            check("LibOracle 완주", (lo.returncode, lo.stderr[-1500:]), (0, ""))
+        lib_rows = [(k, r) for k, r in enumerate(cron_cases) if r[1] in ("unix", "cron4j")]
+        mism = []
+        for k, (c, d, n, z, e) in lib_rows:
+            got = lv.get("lib.%d" % k, "")
+            got = got.replace(".000Z", "Z")
+            if got.startswith("ERROR") or not got:
+                if e != "UNSUPPORTED":                                              # 라이브러리가 거부하는 식은 평가기도 Unsupported 여야 한다
+                    mism.append((c, d, e, got))
+            elif e != "UNSUPPORTED" and got != e:                                   # 평가기만 보수적으로 거부(UNSUPPORTED)하는 것은 허용
+                mism.append((c, d, e, got))
+        check("REQ-534a: unix/cron4j rows = real libraries (cron-utils 9.2.1 UNIX · cron4j 2.2.5)", (mism, len(lib_rows) >= 20), ([], True))
     check("REQ-534a: unix FIRE cron fires at fireAt per Spring CronExpression oracle",
           [(r, ov.get("fire.%d" % k)) for k, r in enumerate(fire_cases()) if r[2] == "minute" and ov.get("fire.%d" % k) != r[4]],
           [])

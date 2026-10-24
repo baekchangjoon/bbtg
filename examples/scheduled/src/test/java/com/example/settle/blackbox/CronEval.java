@@ -4,7 +4,8 @@ import java.time.*;
 import java.util.*;
 
 /** Spring 6필드(초 분 시 일 월 요일) / Quartz 6~7필드(마지막 연도 선택, 요일 1=SUN) / unix·cron4j 5필드(분 시 일 월 요일, 초 0 접두) cron 의 다음 발화 시각. 미지원 문법(L W # 등) → Unsupported.
- *  unix·cron4j: 요일 0·7 = SUN, cron4j `|` 다중 패턴 미지원, 일·요일이 둘 다 제한(`*`·`?` 로 시작하지 않음)이면 vixie cron 의미론(OR) — spring·quartz 는 AND.
+ *  unix·cron4j: 요일 0·7 = SUN(별표·별표 step 은 0 부터), `?`·cron4j `|` 다중 패턴 미지원. 일·요일이 둘 다 제한(`*` 로 시작하지 않음)이면 unix 는 vixie cron 의미론(OR, cron-utils UNIX 와 같음),
+ *  cron4j(SchedulingPattern.match)·spring·quartz 는 AND.
  *  Python common_lib/cron_eval.py 와 같은 알고리즘 — 두 구현은 skills/common_lib/cron_parity_cases.txt 표로 교차 검증된다. */
 final class CronEval {
     static final class Unsupported extends IllegalArgumentException { Unsupported(String m) { super(m); } }
@@ -23,9 +24,10 @@ final class CronEval {
         boolean useOr = false;
         if (unix) {
             if (cron.contains("|")) throw new Unsupported("다중 패턴 미지원: " + cron);
+            if (cron.contains("?")) throw new Unsupported("unix·cron4j 는 ? 미지원: " + cron);
             String[] five = cron.trim().split("\\s+");
             if (five.length != 5) throw new Unsupported("5필드 cron 이 아님: " + cron);
-            useOr = !five[2].startsWith("*") && !five[2].startsWith("?") && !five[4].startsWith("*") && !five[4].startsWith("?");
+            useOr = "unix".equals(dialect) && !five[2].startsWith("*") && !five[4].startsWith("*");
             cron = "0 " + String.join(" ", five);
         }
         String[] f = cron.trim().split("\\s+");
@@ -35,7 +37,7 @@ final class CronEval {
         if (f.length != 6) throw new Unsupported("6필드 cron 이 아님: " + cron);
         List<Set<Integer>> sets = new ArrayList<>();
         for (int k = 0; k < 5; k++) sets.add(expand(f[k], RANGES[k][0], RANGES[k][1], k == 4 ? monthNames() : Map.of(), null));
-        sets.add(quartz ? expand(f[5], 1, 7, QDOW, "quartz") : expand(f[5], 0, 7, DOW, "spring"));   // 요일: 결과는 항상 0=SUN..6=SAT
+        sets.add(quartz ? expand(f[5], 1, 7, QDOW, "quartz") : expand(f[5], 0, 7, DOW, unix ? "unix" : "spring"));   // 요일: 결과는 항상 0=SUN..6=SAT
         ZonedDateTime t = now.atZone(zone).plusSeconds(1).withNano(0), end = t.plusDays(366);
         while (t.isBefore(end)) {
             if (years != null && !years.contains(t.getYear())) { t = t.withDayOfYear(1).plusYears(1).truncatedTo(java.time.temporal.ChronoUnit.DAYS); continue; }
@@ -52,14 +54,14 @@ final class CronEval {
 
     private static Map<String, Integer> monthNames() { Map<String, Integer> m = new HashMap<>(); for (int k = 0; k < 12; k++) m.put(MON.get(k), k + 1); return m; }
 
-    /** 한 필드를 값 집합으로 펼친다. dow: null | "spring" | "quartz" (요일 필드 의미론, 결과는 항상 0=SUN..6=SAT).
+    /** 한 필드를 값 집합으로 펼친다. dow: null | "spring" | "quartz" | "unix" (요일 필드 의미론, 결과는 항상 0=SUN..6=SAT).
      *  spring 요일: 이름 SUN=0..SAT=6, 범위 끝의 SUN 은 7(MON-SUN), `*`/`?` 는 1..7(Spring CronExpression 과 같은 시작값), 7 → 0.
      *  quartz 요일: 1..7(1=SUN) 공간에서 펼친 뒤 −1 — 역순 범위(FRI-MON, MON-SUN)는 감싸기, 이름+step 은 미지원. */
     static Set<Integer> expand(String field, int lo, int hi, Map<String, Integer> names, String dow) {
         Set<Integer> out = new HashSet<>();
         for (String part : field.split(",")) {
             String p = part.trim().toUpperCase();
-            if ("spring".equals(dow)) p = p.replaceAll("-\\s*SUN\\b", "-7");                      // 범위 끝의 SUN 은 7 (MON-SUN) — 이름 치환보다 먼저
+            if ("spring".equals(dow) || "unix".equals(dow)) p = p.replaceAll("-\\s*SUN\\b", "-7");                      // 범위 끝의 SUN 은 7 (MON-SUN) — 이름 치환보다 먼저
             if ("quartz".equals(dow) && p.contains("/") && p.substring(0, p.indexOf('/')).matches(".*[A-Z].*"))
                 throw new Unsupported("quartz 요일 이름 + step 미지원: " + part);
             for (String n : names.keySet()) p = p.replace(n, String.valueOf(names.get(n)));   // 이름 → 숫자 치환 후에 L/W/# 검사 (WED·JUL 오탐 방지)
@@ -79,7 +81,7 @@ final class CronEval {
             } else {
                 for (int v = a; v <= b; v += step) values.add(v);
             }
-            for (int v : values) out.add("quartz".equals(dow) ? v - 1 : "spring".equals(dow) && v == 7 ? 0 : v);   // Quartz 1..7 → 0..6, Spring 7 == SUN(0)
+            for (int v : values) out.add("quartz".equals(dow) ? v - 1 : ("spring".equals(dow) || "unix".equals(dow)) && v == 7 ? 0 : v);   // Quartz 1..7 → 0..6, Spring 7 == SUN(0)
         }
         return out;
     }

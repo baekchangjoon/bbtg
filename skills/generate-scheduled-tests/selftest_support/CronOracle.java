@@ -44,8 +44,9 @@ public final class CronOracle {
                 if ("unix".equals(f[1]) || "cron4j".equals(f[1])) {
                     String[] five = f[0].trim().split("\\s+");
                     if (five.length != 5 || f[0].contains("|")) throw new IllegalArgumentException("not 5 fields");
-                    // 일·요일이 둘 다 제한되면 vixie OR — Spring 은 AND 라 대조하지 않는다.
-                    if (!five[2].startsWith("*") && !five[2].startsWith("?") && !five[4].startsWith("*") && !five[4].startsWith("?")) { System.out.println("R oracle." + (k++) + "=SKIP"); continue; }
+                    // unix 의 일·요일 둘 다 제한은 vixie OR(Spring 은 AND), 요일 `*/n` 은 0 부터(Spring 은 1 부터) — 의미가 달라 대조하지 않는다. cron4j 는 AND 라 대조한다.
+                    boolean orRow = "unix".equals(f[1]) && !five[2].startsWith("*") && !five[4].startsWith("*");
+                    if (orRow || (five[4].startsWith("*") && five[4].contains("/"))) { System.out.println("R oracle." + (k++) + "=SKIP"); continue; }
                     ZonedDateTime z = org.springframework.scheduling.support.CronExpression.parse("0 " + f[0]).next(now.atZone(zone));
                     next = z == null ? null : z.toInstant();
                 } else if ("quartz".equals(f[1])) {

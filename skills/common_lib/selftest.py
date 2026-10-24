@@ -427,13 +427,29 @@ check("REQ-534a: parity 표에 unix·cron4j 행 (요일 0/7·*/15·범위·| UNS
        [r[1] for r in _parity if r[0] == "0 3 13 * 5" and r[2] == "2026-10-17T10:00:00Z"]),
       (True, True, True, ["unix", "cron4j"]))
 check("REQ-534a: parity_cases 는 FIRE 행을 건너뛴다", (any(r[0] == "FIRE" for r in _parity), len(_ce.fire_cases()) >= 12), (False, True))
+_d12, _d14 = _dt(2026, 10, 12, 10, 0, tzinfo=_tz.utc), _dt(2026, 10, 14, 10, 0, tzinfo=_tz.utc)
+check("REQ-534a: unix DOM+DOW both restricted → OR semantics (vixie, cron-utils UNIX)",
+      [_ce.next_fire("0 3 13 * 5", _d12, "UTC", "unix").isoformat(),      # 13일(화)이 먼저
+       _ce.next_fire("0 3 13 * 5", _d14, "UTC", "unix").isoformat(),      # 금요일(10/16)이 먼저
+       _ce.next_fire("0 3 * * 5", _d14, "UTC", "unix").isoformat(),       # DOM `*` → 요일만
+       _ce.next_fire("0 3 13 * *", _d14, "UTC", "unix").isoformat()],     # DOW `*` → 일만
+      ["2026-10-13T03:00:00+00:00", "2026-10-16T03:00:00+00:00", "2026-10-16T03:00:00+00:00", "2026-11-13T03:00:00+00:00"])
+check("REQ-534a: cron4j DOM+DOW both restricted → AND (SchedulingPattern.match); one side * → that side only",
+      [_ce.next_fire("0 3 13 * 5", _d12, "UTC", "cron4j").isoformat(),    # 13일이면서 금요일 = 2026-11-13
+       _ce.next_fire("0 3 * * 5", _d14, "UTC", "cron4j").isoformat(),
+       _ce.next_fire("0 3 13 * *", _d14, "UTC", "cron4j").isoformat()],
+      ["2026-11-13T03:00:00+00:00", "2026-10-16T03:00:00+00:00", "2026-11-13T03:00:00+00:00"])
+check("REQ-534a: unix/cron4j 요일 */n 은 0(SUN)부터 (*/2 = SUN,TUE,THU,SAT)",
+      [sorted(_ce.parse("0 9 * * */2", _dia)[0][5]) for _dia in ("unix", "cron4j")] + [sorted(_ce.parse("0 0 9 * * */2", "spring")[0][5])],
+      [[0, 2, 4, 6], [0, 2, 4, 6], [0, 1, 3, 5]])
+_q = []
 for _dia in ("unix", "cron4j"):
-    check("REQ-534a: unix/cron4j DOM+DOW both restricted → OR semantics (%s)" % _dia,
-          [_ce.next_fire("0 3 13 * 5", _dt(2026, 10, 12, 10, 0, tzinfo=_tz.utc), "UTC", _dia).isoformat(),      # 13일(화)이 먼저
-           _ce.next_fire("0 3 13 * 5", _dt(2026, 10, 14, 10, 0, tzinfo=_tz.utc), "UTC", _dia).isoformat(),      # 금요일(10/16)이 먼저
-           _ce.next_fire("0 3 * * 5", _dt(2026, 10, 14, 10, 0, tzinfo=_tz.utc), "UTC", _dia).isoformat(),       # DOM `*` → 요일만
-           _ce.next_fire("0 3 13 * *", _dt(2026, 10, 14, 10, 0, tzinfo=_tz.utc), "UTC", _dia).isoformat()],     # DOW `*` → 일만
-          ["2026-10-13T03:00:00+00:00", "2026-10-16T03:00:00+00:00", "2026-10-16T03:00:00+00:00", "2026-11-13T03:00:00+00:00"])
+    try:
+        _ce.parse("0 3 ? * *", _dia)
+        _q.append(False)
+    except _ce.CronUnsupported:
+        _q.append(True)
+check("REQ-534a: unix/cron4j `?` → CronUnsupported", _q, [True, True])
 check("REQ-534a: spring·quartz DOM+DOW 는 AND 유지 (S-I12)",
       [_ce.next_fire("0 0 3 13 * 5", _dt(2026, 10, 12, 10, 0, tzinfo=_tz.utc), "UTC").isoformat(),               # 13일이면서 금요일 = 2026-11-13
        _ce.next_fire("0 0 3 13 * 6", _dt(2026, 10, 12, 10, 0, tzinfo=_tz.utc), "UTC", "quartz").isoformat()],   # quartz 6 = FRI
@@ -459,9 +475,9 @@ for _row in _fires:
         _fire_bad.append((_row, _got))
 check("REQ-534a: FIRE rows (fire_at/one_shot_unix_cron/fire_time) all match", _fire_bad, [])
 check("REQ-534a: FIRE 표 범위 (lead 5·60·61·300, 분 경계, 시·일·연 넘김, Asia/Seoul, second)",
-      ({int(r[1]) for r in _fires} >= {5, 60, 61, 300}, any(r[0].endswith(":59.999Z") for r in _fires), any(r[0].endswith(":00.000Z") for r in _fires),
+      ({int(r[1]) for r in _fires} >= {5, 60, 61, 300}, any(r[0].endswith(":59.999Z") for r in _fires), any(r[0].endswith(":00.000Z") for r in _fires), any(r[0].endswith(":00.001Z") and r[1] == "0" for r in _fires),
        any(r[0].startswith("2026-12-31") for r in _fires), any(r[3] == "Asia/Seoul" for r in _fires), any(r[2] == "second" for r in _fires)),
-      (True, True, True, True, True, True))
+      (True, True, True, True, True, True, True))
 check("REQ-534a: unix FIRE cron 이 unix 평가기로 fireAt 에 발화 (minute 행)",
       [r for r in _fires if r[2] == "minute" and _ce.evaluate_case(r[5], "unix", _ce.fire_at(_dt.fromisoformat(r[0].replace("Z", "+00:00")), 0, "second").strftime("%Y-%m-%dT%H:%M:%SZ"), r[3]) != r[4]],
       [])

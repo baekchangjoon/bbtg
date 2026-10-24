@@ -3,7 +3,8 @@
 지원: * ? */n a-b a,b a-b/n, 요일 0-7(0·7=SUN)·MON..SUN, 월 1-12·JAN..DEC. 미지원(L W # 등) → CronUnsupported.
 Quartz 방언(dialect="quartz"): 7번째 연도 필드 허용, 요일 1=SUN..7=SAT(역순 범위 감싸기).
 unix·cron4j 방언: 5필드(분 시 일 월 요일) — 초 필드 `0` 을 앞에 붙여 6필드 경로로 계산, 요일 0·7=SUN(spring 요일 의미론). cron4j `|` 다중 패턴은 미지원.
-  일·요일이 둘 다 제한(`*`·`?` 로 시작하지 않음)되면 vixie cron 의미론(OR — 둘 중 하나만 맞아도 발화), spring·quartz 는 AND.
+  `?` 는 거부. 요일 `*/n` 은 0(SUN)부터. 일·요일이 둘 다 제한(`*` 로 시작하지 않음)되면 unix 는 vixie cron 의미론(OR — cron-utils UNIX 와 같음),
+  cron4j(SchedulingPattern.match)·spring·quartz 는 AND.
 교차 검증 표: skills/common_lib/cron_parity_cases.txt (Python selftest·Java JVM selftest 가 같은 파일을 읽는다).
 Python 3.9: zoneinfo 표준 모듈."""
 from __future__ import annotations
@@ -26,7 +27,8 @@ _RANGES = [(0, 59), (0, 59), (0, 23), (1, 31), (1, 12), (0, 7)]
 
 
 def _expand(field: str, lo: int, hi: int, names: dict, dow: Optional[str] = None) -> set:
-    """한 필드를 값 집합으로 펼친다. dow: None | "spring" | "quartz" (요일 필드 의미론, 결과는 항상 0=SUN..6=SAT).
+    """한 필드를 값 집합으로 펼친다. dow: None | "spring" | "quartz" | "unix" (요일 필드 의미론, 결과는 항상 0=SUN..6=SAT).
+    unix(unix·cron4j): spring 과 같되 `*` 가 0(SUN)부터라 `*/2` = SUN,TUE,THU,SAT.
 
     spring 요일: 이름 SUN=0..SAT=6, 범위 끝의 SUN 은 7(MON-SUN), `*`/`?` 는 1..7(Spring CronExpression 과 같은 시작값 — `*/2` = MON,WED,FRI,SUN), 7 → 0.
     quartz 요일: 1..7(1=SUN) 공간에서 펼친 뒤 −1 — 이름은 SUN=1..SAT=7, 역순 범위(FRI-MON, MON-SUN)는 감싸기, 이름+step 은 미지원.
@@ -34,7 +36,7 @@ def _expand(field: str, lo: int, hi: int, names: dict, dow: Optional[str] = None
     out = set()
     for raw in field.split(","):
         part = raw.strip().upper()
-        if dow == "spring":
+        if dow in ("spring", "unix"):
             part = re.sub(r"-\s*SUN\b", "-7", part)              # 범위 끝의 SUN 은 7 (MON-SUN) — 이름 치환보다 먼저
         if dow == "quartz" and "/" in part and re.search(r"[A-Z]", part.split("/", 1)[0]):
             raise CronUnsupported("quartz 요일 이름 + step 미지원: %s" % raw)
@@ -66,7 +68,7 @@ def _expand(field: str, lo: int, hi: int, names: dict, dow: Optional[str] = None
             if dow == "quartz":
                 out.add(value - 1)                             # Quartz 1..7 → 0..6
             else:
-                out.add(0 if (dow == "spring" and value == 7) else value)    # 요일 7 == SUN(0)
+                out.add(0 if (dow in ("spring", "unix") and value == 7) else value)    # 요일 7 == SUN(0)
     return out
 
 
@@ -90,15 +92,17 @@ def _to_six(expr: str, dialect: str) -> str:
         raise CronUnsupported("다중 패턴 미지원: %r" % expr)
     if len(expr.split()) != 5:
         raise CronUnsupported("5필드 cron 이 아님: %r" % expr)
+    if "?" in expr:
+        raise CronUnsupported("unix·cron4j 는 `?` 미지원: %r" % expr)
     return "0 " + expr
 
 
 def dom_dow_or(expr: str, dialect: str) -> bool:
-    """unix·cron4j 에서 일·요일 필드가 둘 다 제한됐는가(`*`·`?` 로 시작하면 제한 아님 — vixie) → OR 의미론."""
-    if dialect not in UNIX_DIALECTS:
+    """unix 에서 일·요일 필드가 둘 다 제한됐는가(`*` 로 시작하면 제한 아님 — vixie) → OR 의미론. cron4j 는 AND(SchedulingPattern.match)."""
+    if dialect != "unix":
         return False
     fields = expr.split()
-    return len(fields) == 5 and not fields[2].startswith(("*", "?")) and not fields[4].startswith(("*", "?"))
+    return len(fields) == 5 and not fields[2].startswith("*") and not fields[4].startswith("*")
 
 
 def parse(cron6: str, dialect: str = "spring"):
@@ -115,7 +119,8 @@ def parse(cron6: str, dialect: str = "spring"):
     for index, field in enumerate(fields):
         if index == 5:
             quartz = dialect == "quartz"
-            values = _expand(field, 1 if quartz else 0, 7, _QDOW if quartz else _DOW, "quartz" if quartz else "spring")
+            values = _expand(field, 1 if quartz else 0, 7, _QDOW if quartz else _DOW,
+                             "quartz" if quartz else "unix" if dialect in UNIX_DIALECTS else "spring")
         else:
             lo, hi = _RANGES[index]
             values = _expand(field, lo, hi, _MON if index == 4 else {})

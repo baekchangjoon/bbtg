@@ -49,7 +49,8 @@
 0 0 3 15W * ?|quartz|2026-10-17T10:00:00Z|UTC|UNSUPPORTED
 # --- 4c unix(5필드)·cron4j 방언 (REQ-534a) — 초 필드 0 을 앞에 붙여 6필드 경로로 계산, 요일 0·7 = SUN
 # 크론 칸에 '|' 가 필요하면(cron4j 다중 패턴) {PIPE} 로 쓴다 — 읽을 때 '|' 로 바꾼다.
-# 일·요일이 둘 다 제한되면 unix·cron4j 는 OR(vixie cron). 이 행은 Spring CronExpression 오라클 대조에서 제외된다(spring·quartz 는 AND).
+# 일·요일이 둘 다 제한되면 unix 는 OR(vixie cron, cron-utils UNIX), cron4j 는 AND(SchedulingPattern.match). unix OR 행·요일 `*/n`(0 부터) 행은 Spring 오라클 대조에서 제외된다.
+# 요일 `*/n` 은 0(SUN)부터: `0 9 * * */2` = SUN,TUE,THU,SAT. `?` 는 unix·cron4j 에서 UNSUPPORTED.
 30 3 * * *|unix|2026-10-17T10:00:00Z|UTC|2026-10-18T03:30:00Z
 */15 * * * *|unix|2026-10-17T10:07:00Z|UTC|2026-10-17T10:15:00Z
 0 9 * * 0|unix|2026-10-17T10:00:00Z|UTC|2026-10-18T09:00:00Z
@@ -63,14 +64,20 @@
 0 0 3 * * *|unix|2026-10-17T10:00:00Z|UTC|UNSUPPORTED
 0 3 13 * 5|unix|2026-10-17T10:00:00Z|UTC|2026-10-23T03:00:00Z
 0 3 13 * 5|unix|2026-10-12T10:00:00Z|UTC|2026-10-13T03:00:00Z
+0 3 13 * 5|unix|2026-10-14T10:00:00Z|UTC|2026-10-16T03:00:00Z
+0 9 * * */2|unix|2026-10-12T10:00:00Z|UTC|2026-10-13T09:00:00Z
+0 3 ? * *|unix|2026-10-17T10:00:00Z|UTC|UNSUPPORTED
 30 3 * * *|cron4j|2026-10-17T10:00:00Z|UTC|2026-10-18T03:30:00Z
 */15 * * * *|cron4j|2026-10-17T10:07:00Z|UTC|2026-10-17T10:15:00Z
 0 9 * * 0|cron4j|2026-10-17T10:00:00Z|UTC|2026-10-18T09:00:00Z
 0 9 * * 7|cron4j|2026-10-17T10:00:00Z|UTC|2026-10-18T09:00:00Z
 0 9 * * 1-5|cron4j|2026-10-17T10:00:00Z|Asia/Seoul|2026-10-19T00:00:00Z
 0 3 * * *{PIPE}0 4 * * *|cron4j|2026-10-17T10:00:00Z|UTC|UNSUPPORTED
-0 3 13 * 5|cron4j|2026-10-17T10:00:00Z|UTC|2026-10-23T03:00:00Z
-0 3 13 * 5|cron4j|2026-10-12T10:00:00Z|UTC|2026-10-13T03:00:00Z
+0 3 13 * 5|cron4j|2026-10-17T10:00:00Z|UTC|2026-11-13T03:00:00Z
+0 3 13 * 5|cron4j|2026-10-12T10:00:00Z|UTC|2026-11-13T03:00:00Z
+0 3 13 * 5|cron4j|2026-10-14T10:00:00Z|UTC|2026-11-13T03:00:00Z
+0 9 * * */2|cron4j|2026-10-12T10:00:00Z|UTC|2026-10-13T09:00:00Z
+0 3 ? * *|cron4j|2026-10-17T10:00:00Z|UTC|UNSUPPORTED
 # --- 분 경계 1회 발화값 (spec §6.3, REQ-534a)
 # 형식: FIRE|nowIso|lead_s|unit|zone|expectedFireAtIso|expectedCron|expectedTime   unit = minute(fireAt = 다음 분 경계) | second(now + lead)
 # expectedCron = "분 시 일 월 *"(존의 로컬 값), expectedTime = minute → HH:mm, second → HH:mm:ss. parity_cases() 는 FIRE 행을 건너뛰고 fire_cases() 가 읽는다.
@@ -79,6 +86,7 @@ FIRE|2026-10-17T10:00:00Z|60|minute|UTC|2026-10-17T10:01:00Z|1 10 17 10 *|10:01
 FIRE|2026-10-17T10:00:00Z|61|minute|UTC|2026-10-17T10:02:00Z|2 10 17 10 *|10:02
 FIRE|2026-10-17T10:00:00Z|300|minute|UTC|2026-10-17T10:05:00Z|5 10 17 10 *|10:05
 FIRE|2026-10-17T10:00:00.000Z|60|minute|UTC|2026-10-17T10:01:00Z|1 10 17 10 *|10:01
+FIRE|2026-10-17T10:00:00.001Z|0|minute|UTC|2026-10-17T10:01:00Z|1 10 17 10 *|10:01
 FIRE|2026-10-17T10:00:59.999Z|5|minute|UTC|2026-10-17T10:02:00Z|2 10 17 10 *|10:02
 FIRE|2026-10-17T10:00:55.000Z|5|minute|UTC|2026-10-17T10:01:00Z|1 10 17 10 *|10:01
 FIRE|2026-10-17T10:59:30Z|5|minute|UTC|2026-10-17T11:00:00Z|0 11 17 10 *|11:00
