@@ -1859,6 +1859,7 @@ def case_f9_os(ws):
     up = compose(ws, key, "up", "-d", "--wait", "db", "wiremock")
     if up.returncode != 0:
         raise RuntimeError("infra up: %s" % up.stderr[-800:])
+    ib(ws, SELECTOR_FLAG["cron_main"], OS_EXPORT, *f9_fire_lead(OS_EXPORT))   # 프로브 대상 batch-map 먼저 (E2E-F2·SKILL 4c 사전 단계 2 → 3 순서, Task 17)
     pr = run_batch_job(ws, "", ["--probe-forms", "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS], kind=key)
     pf = ws / ".bbtg/artifacts/test-env/forms-probe.json"
     probe = json.loads(pf.read_text(encoding="utf-8")) if pf.exists() else {}

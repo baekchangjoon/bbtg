@@ -667,6 +667,10 @@ def run_checks():
     check("REQ-522b: SUT 조기 종료 경로 — close() 전에 awaitEffect 가 스스로 stop (리뷰 #2)", rv.get("stoppedBeforeClose"), "true")
     check("REQ-553a: SUT 가 먼저 죽으면 첫 폴링에서 'SUT exited before effect' (Review Focus 4)",
           (rv.get("error", "").startswith("SUT exited before effect (exit 1)"), int(rv.get("elapsed_ms", "99999")) < 5000), (True, True))
+    _rc_x, out_x, _err_x, _log_x = _resident("exitedafter", {"FAKE_DOCKER_INSPECT": "exited 1"})
+    rv = rvals(out_x)
+    check("REQ-536d: effect written then SUT exited (failureStops shape) → awaitEffect returns the observed count, no 'SUT exited before effect', not stopped before close",
+          (rv.get("seen"), rv.get("error"), rv.get("stoppedBeforeClose")), ("2", "none", "false"))
     rc_t, out_t, err_t, log_t = _resident("timeout")
     check("REQ-532c: 창 안에 효과 없음 → 'resident effect not observed within'",
           bool(re.fullmatch(r"resident effect not observed within 2s \(allowance \d+s\): observed=0", rvals(out_t).get("error", ""))), True)

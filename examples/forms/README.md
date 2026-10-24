@@ -1,6 +1,6 @@
-# bbtg 예제 — 배치 실행 형태 확장(4a·4b): F2·F6a·F3·F5·F7·F8 고정 산출물
+# bbtg 예제 — 배치 실행 형태 확장(4a·4b·4c): F2·F6a·F3·F5·F7·F8·F9 고정 산출물
 
-이 디렉터리는 4a·4b에서 새로 지원하는 배치 실행 형태의 생성 결과를 고정해 둔 것이다. `generate-batch-tests`·`generate-scheduled-tests` SKILL.md의 forms 절(`<!-- forms:begin -->` … `<!-- forms:end -->`) 지시대로 fixture 사본에서 만들었다. 작성일: 2026-10-21(F2·F6a), 2026-10-23(F3·F5·F7·F8).
+이 디렉터리는 4a·4b·4c에서 새로 지원하는 배치 실행 형태의 생성 결과를 고정해 둔 것이다. `generate-batch-tests`·`generate-scheduled-tests` SKILL.md의 forms 절(`<!-- forms:begin -->` … `<!-- forms:end -->`) 지시대로 fixture 사본에서 만들었다. 작성일: 2026-10-21(F2·F6a), 2026-10-23(F3·F5·F7·F8), 2026-10-25(F9).
 
 | 예제 | 형태 | 대상 fixture | 내용 |
 |---|---|---|---|
@@ -10,6 +10,7 @@
 | `f5/` | F5 — 순수 Java Quartz (`runtime: plain`, `kind: quartz_job`) — 4b | `tests/java-quartz` (Quartz 2.3.2, MySQL 8) | `QuartzScheduler/ram.heartbeatJob`(RAM, `start()` 뒤 등록, agent), `ledgerSched/jdbc.ledgerJob`(JDBC, overlay 파일 주입 + nudge + Job 실패) |
 | `f7/` | F7 — Boot 안 Timer·Executor·`TaskScheduler`·`SchedulingConfigurer` (`runtime: boot`, `kind: executor_task`) — 4b | `tests/springboot-executor` (Spring Boot 3.2.5, MySQL 8) | `PollService#start@1`(`@Value` 지연·주기 재정의 + partner 호출), `AuditTimer#init@1`(Timer 하드코딩, agent), `ReportScheduler#register@1`(`TaskScheduler` 하드코딩 크론, agent), `MetricsConfig#configureTasks@1`(`Environment.getProperty` 주기 재정의). `TickConfig#configureTasks@1`은 `trigger_unavailable:`이라 테스트가 없다 |
 | `f8/` | F8 — 순수 Java `main` 안 Executor·Timer (`runtime: plain`, `kind: executor_task`) — 4b | `tests/java-executor` (MySQL 8) | `Main#main@1~@3`(첫 지연을 `-D`·env·overlay 파일로 재정의), `@4`(Timer 하드코딩 + 하드코딩 외부 URL → WireMock 별칭, lock), `@5`(STPE 예외 실패·대조군), `@6`·`@7`(같은 Timer 형제 실패·대조군), `IgnoreMain#main@1`(진단 — 앱이 주기 키를 덮어써 `override not effective`) |
+| `f9/<app>/` | F9 — 순수 Java `main` 크론 (`runtime: plain`, `kind: cron_main`) — 4c | `tests/java-cron-main/<app>` (MySQL 8, 앱 5개) | `cron-utils`: `ReportMain#report@0`(설정 크론 재정의)·`#audit@1`·`#settle@2`(하드코딩, agent — settle은 실패 중단·대조군). `cron4j`: `Cron4jMain#execute@0`(하드코딩, agent, 실패 지속·대조군)·`#run@1`(env 크론 재정의)·`#run@2`. `hand-rolled`: `HrMain#close@0`(시계 이동, 실패 중단·대조군 + 진단 `ClockNotEffectiveDiagnosticTest`). `hand-rolled-config`: `HrcMain#close@0`(설정 시각 재정의). `one-shot`: `ExportMain#export@0`(1회 실행형, 테스트별 스키마, 종료 코드 0·2) |
 
 `strictExport`(프로브 후 `override_unverified:`)와 `fixedMain`(`trigger_unavailable:`)은 생성 대상이 아니라서 F2 예제에 테스트가 없다.
 
@@ -68,6 +69,19 @@
 | 지원 클래스 | f6a와 같은 11종 — 템플릿 사본(첫 줄 `package`만 다르다) |
 | `f8/src/test/resources/sql/main-main-{5,6}-setup.sql` | 실패 시나리오의 오류 표식 행(`fail_marker`·`pair_marker`) |
 
+### `f9/<app>/` (4c)
+
+| 경로 | 내용 |
+|---|---|
+| `docker/docker-compose.yml`, `docker/Dockerfile` | `prepare-test-env --resolve-classpath` 출력의 `recipes.compose_scheduled_plain`·`recipes.dockerfile_scheduled_plain` 그대로(`one-shot`은 `recipes.compose_batch_plain`·`recipes.dockerfile_batch_plain`) |
+| `docker/init-db/00-init-schema.sql` | fixture `src/main/resources/schema.sql` 사본 |
+| `src/test/java/com/example/<cu,c4j,hr,hrc,os>/blackbox/*BlackBoxTest.java` | 진입점별 테스트 — 상주형 `<pascal_name>ScheduledBlackBoxTest`, 1회 실행형 `<pascal_name>BatchBlackBoxTest`. 메서드 이름 = `plan-tests` 케이스 id(`cronProperty_`·`cronAgent_`·`clockProperty_`·`clockShift_`·`failureStops_`·`failureContinues_`·`failureControl_`·`oneShot_`·`oneShotFailure_`) |
+| `hand-rolled/.../ClockNotEffectiveDiagnosticTest.java` | `@Tag("diagnostic")` 음성 테스트 — E2E가 `agent.clock.scope`를 앱 밖으로 바꾼 batch-map 사본(`hr-main-close-diag`)을 두고 실행해 `clock shift not effective: no app-scope time read`를 확인한다 |
+| 지원 클래스 | `BatchLauncher`·`BatchMeta`·`Db`(generate-batch-tests), `ScheduledLauncher`·`InvokeLauncher`·`QuartzMeta`·`MiniJson`·`CronEval`·`WireMockStubs`(generate-scheduled-tests), `TestSchema`·`SchemaDb`(common_lib) — 템플릿 사본(첫 줄 `package`만 다르다) |
+| `src/test/resources/sql/*-setup.sql`, `one-shot/src/test/resources/wiremock/export-partner-ok.json` | 실패 시나리오 표식 행(`settle_marker`·`archive_marker`·`hr_marker`), one-shot 입력 행, partner 스텁(`/t/${TID}/export`) |
+
+fixture pom에는 `src/test` 컴파일용 `junit-jupiter` test 의존성 한 줄이 있다(4b fixture와 같다).
+
 agent jar(`docker/bbtg-agent/`)·agent 설정(`docker/bbtg-agent-cfg/`)·overlay(`docker/bbtg-overlay/`)는 고정하지 않는다 — `run-scheduled-job --build-agent`와 런처가 실행 때마다 만들고 지운다.
 
 ## E2E가 이 파일을 쓰는 방식
@@ -79,6 +93,7 @@ agent jar(`docker/bbtg-agent/`)·agent 설정(`docker/bbtg-agent-cfg/`)·overlay
 - E2E-F3·E2E-F5: `prepare-test-env --resolve-classpath` → `--build-agent` → 진입점별 `inspect-batch --quartz` → 테스트 실행 → 독립 관측(agent fire 로그, 공유 JobStore nudge) → (F3) 진단 테스트 2개 / (F5) 샌드박스 송신 차단.
 - E2E-F7: `--build-agent`·`--build-override`·`--probe-startup` → 진입점별 `inspect-batch --executor` → 테스트 실행 → partner 호출 `/t/<tid>/poll` 확인 → AuditTimer 독립 관측(30초 창 안 정확히 1회) → `TickConfig` `trigger_unavailable:` → R-F3 음성 사본.
 - E2E-F8: `prepare-test-env --resolve-classpath` → `--build-agent` → 테스트 실행(via 3종·agent·lock·실패/대조군) → JaCoCo exec(`batch-<tid>.exec`) 확인 → `IgnoreMain` 진단 테스트.
+- E2E-F9(앱별 E2E-F9-CU·C4J·HR·HRC·OS·STATIC): `prepare-test-env --resolve-classpath` → (상주형) `--build-agent` / (1회 실행형) `inspect-batch --cron-main` + `--probe-forms` → `inspect-batch --cron-main <선택자> --fire-lead <선택자>=10` → 테스트 실행 → 독립 관측(하드코딩 대상 정확히 1회·동거 효과 0, 시계 원복) → (HR) 진단 테스트.
 - E2E-F11: Docker 없이 이 예제가 `check-test-code`를 통과하고 테스트 메서드가 `plan-tests` 케이스와 맞는지 본다.
 
 ```bash
@@ -122,11 +137,13 @@ fixture나 템플릿이 바뀌면 아래 순서로 다시 만든다. 명령은 �
    ```
    batch-map마다 `plan-tests --entry-kind scheduled`를 실행하고 4b 생성 규칙 Q1~Q13대로 쓴다(메서드 이름 = 케이스 id).
    F7(`tests/springboot-executor` 사본)은 F6a처럼 `prepare-test-env --path <copy>`(`recipes.compose_scheduled`), F8(`tests/java-executor` 사본)은 F3·F5처럼 `--resolve-classpath`를 쓰고, 진입점은 `inspect-batch --executor "<RegistrarFQN>#<method>@<k>"`로 분석한다.
-5. 지원 클래스는 `skills/generate-batch-tests/templates/`·`skills/generate-scheduled-tests/templates/`에서 복사하고 첫 줄 `package ${PACKAGE};`만 바꾼다(F2 `com.example.plain.blackbox`, F6a `com.example.resident.blackbox`, F3 `com.example.sq.blackbox`, F5 `com.example.jq.blackbox`, F7 `com.example.exec.blackbox`, F8 `com.example.jx.blackbox`).
+5. 지원 클래스는 `skills/generate-batch-tests/templates/`·`skills/generate-scheduled-tests/templates/`에서 복사하고 첫 줄 `package ${PACKAGE};`만 바꾼다(F2 `com.example.plain.blackbox`, F6a `com.example.resident.blackbox`, F3 `com.example.sq.blackbox`, F5 `com.example.jq.blackbox`, F7 `com.example.exec.blackbox`, F8 `com.example.jx.blackbox`, F9 `com.example.<cu,c4j,hr,hrc,os>.blackbox`). F9는 `skills/common_lib/java_templates/`의 `TestSchema`·`SchemaDb`도 복사한다.
+   F9(`tests/java-cron-main/<app>` 사본)는 F8처럼 `--resolve-classpath`를 쓰고 `inspect-batch --list`의 `cron_main` 행마다 `inspect-batch --cron-main "<main FQN>#<method>@<k>" --fire-lead "<같은 선택자>=10"`, 상주형은 `plan-tests --entry-kind scheduled`, 1회 실행형은 `--entry-kind batch`로 계획한다(`generate-scheduled-tests`·`generate-batch-tests` SKILL.md 4c 절).
 6. 확인:
    ```bash
    python3 tools/sanitize_examples.py --check
    python3 tests/e2e/forms/run_e2e.py --case E2E-F11 --case E2E-F2 --case E2E-F6
    python3 tests/e2e/forms/run_e2e.py --case E2E-F3 --case E2E-F5   # Docker·JDK 17·Maven 필요, 직렬
    python3 tests/e2e/forms/run_e2e.py --case E2E-F7 --case E2E-F8
+   python3 tests/e2e/forms/run_e2e.py --case E2E-F9
    ```

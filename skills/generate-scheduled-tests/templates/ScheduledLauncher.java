@@ -896,6 +896,17 @@ final class ScheduledLauncher implements AutoCloseable {
         while (Instant.now().isBefore(deadline)) {
             String state = containerState();
             if (!state.startsWith("running")) {
+                long last = countEffect(effectDb, target, tid);                                   // 4c Task 17: 효과를 쓰고 끝난 SUT(실패 중단 시나리오) — 마지막 폴링 뒤 쓴 효과도 본다
+                if (last >= baseline + minEffects) {
+                    if (firstEffectAt == null) {
+                        firstEffectAt = Instant.now();
+                        if (clockScope != null && fireAt != null && (firstEffectAt.isBefore(fireAt.minusSeconds(1)) || firstEffectAt.isAfter(fireAt.plusSeconds(30)))) {
+                            stop();
+                            throw new AssertionError("clock shift fired outside window (fireAt=" + fireAt + ", observed=" + firstEffectAt + ")");
+                        }
+                    }
+                    return last;
+                }
                 String code = state.contains(" ") ? state.substring(state.lastIndexOf(' ') + 1) : "?";
                 String tail = logTail(50);
                 stop();

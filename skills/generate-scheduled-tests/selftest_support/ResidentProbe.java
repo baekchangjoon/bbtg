@@ -14,7 +14,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** ScheduledLauncher.startResident/awaitEffect 를 가짜 docker + H2 로 검증하는 자식 JVM 진입점.
- *  ResidentProbe <observed|exited|timeout|awaitdb|dupurl|longwindow|partial|partialzero|slow|wiremock|effects> <batch-map.json> — 결과 "R <key>=<value>".
+ *  ResidentProbe <observed|exited|exitedafter|timeout|awaitdb|dupurl|longwindow|partial|partialzero|slow|wiremock|effects> <batch-map.json> — 결과 "R <key>=<value>".
  *  partial·partialzero 는 주기 키 재정의(--app.period.ms=500)를 주고 min_effects=2 로 기다린다(효과 1건·0건). slow 는 재정의 없이 효과 1건·min 2. */
 public class ResidentProbe {
     static void r(String key, Object value) { System.out.println("R " + key + "=" + value); System.out.flush(); }
@@ -61,6 +61,15 @@ public class ResidentProbe {
                     }
                 }).start();
                 r("seen", sut.awaitEffect(target, 1, Duration.ofSeconds(10)));
+            } else if ("exitedafter".equals(a[0])) {                            // 4c Task 17: 효과를 쓴 직후 SUT 가 끝남(실패 중단 시나리오) — 효과는 관측된 것
+                db.execute("INSERT INTO heartbeat VALUES (2)");
+                try {
+                    r("seen", sut.awaitEffect(target, 1, Duration.ofSeconds(2)));
+                    r("error", "none");
+                } catch (AssertionError e) {
+                    r("error", e.getMessage().split("\n")[0]);
+                }
+                r("stoppedBeforeClose", stopLogged());
             } else if ("awaitdb".equals(a[0])) {                                // S-I14: fireAt == null 인 런처에서 awaitDb 미발화 메시지가 NPE 없이 나온다
                 try {
                     sut.awaitDb(db, "SELECT COUNT(*) FROM heartbeat", 99, Duration.ofSeconds(1));
