@@ -5,7 +5,7 @@
 → 실행별 exec 머지 → 리포트 → 누수 검사. coverage_tools 의 함수를 재사용한다 (복제 금지).
 """
 from __future__ import annotations
-import argparse, atexit, fnmatch, json, os, re, secrets, shutil, stat, sys
+import argparse, atexit, fnmatch, json, os, re, secrets, shutil, stat, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -20,7 +20,9 @@ from common_lib.coverage_tools import (  # noqa: E402
 from common_lib import config_sources, forms  # noqa: E402
 from common_lib.entry_point import EntryPoint  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, artifact_sha256  # noqa: E402
-from common_lib.shared_sut import compose_config  # noqa: E402
+from common_lib.shared_sut import compose_config, literal, parse_db_url, service_env  # noqa: E402
+from common_lib.run_resources import (  # noqa: E402 — 4c 1회 실행형 테스트 스키마 (run-scheduled-job 과 같은 함수)
+    ENV_DB_ADMIN_PASSWORD, db_admin_sys_props, drop_registered_schemas, leaked_schemas, mysql_command, schema_prefix, schema_sys_props, _SCHEMA_NAME_RX)
 
 LAUNCH_TAIL_LINES = 200                       # spec §4.2: 실행 기록 stdout_tail 은 200줄
 
@@ -28,6 +30,8 @@ WIREMOCK_TID = "http://wiremock:8080/t/${TID}"
 
 # 비밀이 든 값은 호스트 argv 대신 테스트 프로세스 env 로 (spec §18 E-20) — BatchLauncher 는 같은 이름의 -Dtest.batch.* 가 없으면 이 env 를 읽는다
 ENV_JVM_PROPS, ENV_OVERLAY_FILES, ENV_SECRET_VALUES = "BBTG_BATCH_JVM_PROPS", "BBTG_BATCH_OVERLAY_FILES", "BBTG_BATCH_SECRET_VALUES"
+ENV_DB_PASSWORD = "BBTG_SCHED_DB_PASSWORD"            # TestSchema.db() 앱 비밀번호 폴백(runtime.json container_db.password) — env 로만 (4b 규칙, 이름은 TestSchema 정본)
+ONE_SHOT_VIAS = ("jvm_sysprop", "env", "overlay_file")  # BatchLauncher.launchPlainMain 이 적용하는 수단 (4c spec §8.1, 4b 표와 같음)
 
 
 def load_runtime(project_dir: Path) -> dict:
@@ -41,6 +45,11 @@ def load_runtime(project_dir: Path) -> dict:
 def terminating_nonboot(m: dict) -> bool:
     """종료형 비 Boot 진입점 — 4a F2·4c F9 1회 실행형 (nonboot_maps·forms_precheck 의 기본 map_filter). 엔트리 술어 (spec §3.1)."""
     return forms.is_terminating_nonboot(m)
+
+
+def one_shot(m: dict) -> bool:
+    """4c 1회 실행형 F9(cron_main + terminating) — 테스트별 스키마·BatchLauncher.launchPlainMain 경로. F2 실행기 주입(jvm-props·overlay-files) 대상이 아니다."""
+    return m.get("kind") == "cron_main" and terminating_nonboot(m)
 
 
 def resident_nonboot(m: dict) -> bool:
@@ -222,14 +231,16 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
     return errs
 
 
-def forms_config(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list) -> dict:
+def forms_config(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list, extra_secret_values=()) -> dict:
     """비 Boot(F2) 실행 설정 → {"props": argv 용 -D(비밀 없음), "env": 테스트 프로세스 env(비밀이 든 JSON), "jvm": {키: 값(${TID} 그대로)},
-    "files": {overlay 파일: 내용}, "errors": [...]}. Boot 프로젝트면 모두 비어 있다. 비밀 마스킹 등록(role + 값 + 키 패턴, spec §18)도 여기서 한다."""
+    "files": {overlay 파일: 내용}, "errors": [...]}. Boot 프로젝트면 모두 비어 있다. 비밀 마스킹 등록(role + 값 + 키 패턴, spec §18)도 여기서 한다.
+    extra_secret_values: 함께 가릴 비밀 리터럴(4c 1회 실행형의 스키마 관리자 비밀번호) — 없으면 4a 출력 그대로."""
     register_secrets((), ())                                  # 이전 호출의 등록을 비운다
     out = {"props": [], "env": {}, "jvm": {}, "files": {}, "errors": []}
     runtime, maps = load_runtime(project_dir), nonboot_maps(project_dir)
     if not forms.is_nonboot(runtime) and not maps:
         return out
+    f2 = [m for m in maps if not one_shot(m)]                 # 1회 실행형(4c)은 launchPlainMain 이 테스트마다 값을 넣는다 — F2 전역 주입에 섞지 않는다 (Task 3 이월)
     extra, errs = {}, []
     for item in jvm_prop_args or []:
         k, sep, v = item.partition("=")
@@ -239,13 +250,14 @@ def forms_config(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list
         extra[k] = v
     values = role_values(runtime)
     for m in maps:                                            # 값이 비었거나 모르는 role → fail closed (#4)
-        errs += config_sources.unresolved_overrides(m.get("overrides"), values, m.get("name") or "")
+        errs += config_sources.unresolved_overrides(m.get("overrides"), values, m.get("name") or "", **({"appliable": ONE_SHOT_VIAS} if one_shot(m) else {}))
     secret_keys = {o["key"] for m in maps for o in m.get("overrides") or []
                    if o.get("key") and (o.get("role") == "db_password" or SECRET_KEY_RX.search(str(o.get("role") or "")) or SECRET_KEY_RX.search(o["key"]))}
     secret_keys |= {k for k in extra if SECRET_KEY_RX.search(k)}
-    secret_values = secret_literals(([values["db_password"]] if values.get("db_password") else []) + [v for k, v in extra.items() if k in secret_keys and v])
+    secret_values = secret_literals(([values["db_password"]] if values.get("db_password") else []) + [v for k, v in extra.items() if k in secret_keys and v]
+                                    + [v for v in extra_secret_values if v])
     register_secrets(secret_keys, secret_values)
-    props = jvm_props_for(maps, values, extra)
+    props = jvm_props_for(f2, values, extra)
     errs += validate_jvm_props(props, "T%sAAAA0001" % run_id, secret_keys)
     out["jvm"] = props
     out["props"].append("-Dtest.batch.forms=required")         # 비밀 아닌 표식 — BatchLauncher 가 env 미상속을 조용히 넘기지 않게 (재리뷰 N2, E-20)
@@ -255,7 +267,7 @@ def forms_config(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list
     if secret_values:
         out["env"][ENV_SECRET_VALUES] = json.dumps(sorted(secret_values), ensure_ascii=False, separators=(",", ":"))
     try:
-        files = overlay_files_for(maps, values, project_dir) if not errs else {}
+        files = overlay_files_for(f2, values, project_dir) if not errs else {}
     except ValueError as exc:                                 # override_unverified: 원본 리소스 없음 → 사전 검사 실패(exit 3) — 일부 키만 든 overlay 로 원본을 가리지 않는다
         errs.append(str(exc))
         files = {}
@@ -267,13 +279,65 @@ def forms_config(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list
     return out
 
 
-def forms_sys_props(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list) -> tuple:
+def forms_sys_props(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list, extra_secret_values=()) -> tuple:
     """비 Boot(F2) 테스트 실행용 → (argv sys props, env, errors). Boot 프로젝트면 ([], {}, []). 테스트 DB 비밀번호는 env 에만 있다 (spec §18 E-20)."""
-    c = forms_config(project_dir, cdir, run_id, jvm_prop_args)
+    c = forms_config(project_dir, cdir, run_id, jvm_prop_args, extra_secret_values)
     return c["props"], c["env"], c["errors"]
 
 
-LAUNCH_TID_SEQ = "LNCH0001"                                    # --launch 의 tid = T<run><LNCH0001> — _tid_rx 모양이라 sweep_overlays 가 지운다
+def oneshot_config(project_dir: Path, cdir: Path, run_id: str, db_url: str = "", db_user: str = "", db_password: str = "",
+                   admin_user: str = "root", admin_password: str = "") -> dict:
+    """4c 1회 실행형 F9 실행 설정 (spec §8.1·§8.2) → {"props": argv -D(비밀 없음), "env": 테스트 JVM env(비밀), "errors": [...], "schema": None 또는
+    {"base", "dialect", "registry"}}. 1회 실행형 batch-map 이 없으면 모두 비어 있다(F2 전용 프로젝트의 argv 불변).
+    BatchLauncher.launchPlainMain 이 batch-map·runtime.json·원본 리소스를 읽는 경로와 overlay 디렉터리를 넘기고, DB effects 가 있으면
+    TestSchema 용 test.schema.*·test.db.admin.*(관리자 비밀번호는 env BBTG_DB_ADMIN_PASSWORD 로만)과 스키마 레지스트리 <run dir>/schemas.txt 를 넘긴다."""
+    out = {"props": [], "env": {}, "errors": [], "schema": None}
+    maps = [m for m in nonboot_maps(project_dir) if one_shot(m)]
+    if not maps:
+        return out
+    out["props"] = ["-Dtest.batch.batch-map-dir=%s" % (project_dir / ".bbtg/artifacts/batch-map"), "-Dtest.batch.runtime-json=%s" % (project_dir / RUNTIME_JSON),
+                    "-Dtest.batch.project-dir=%s" % project_dir, "-Dtest.batch.overlay-dir=%s" % (cdir / "bbtg-overlay")]
+    if not any((m.get("effects") or {}).get("tables") for m in maps):
+        return out                                            # HTTP 전용 1회 실행형 — 테스트 스키마 없음 (spec §8.2)
+    dialect, base = parse_db_url(db_url)
+    errs = out["errors"]
+    if not db_url:
+        errs.append("1회 실행형 F9 의 테스트별 스키마에 --db-url 이 필요합니다 — 호스트에서 접속하는 JDBC URL(예: --db-url jdbc:mysql://localhost:13307/app). "
+                    "관리자 접속(test.db.admin.url)과 스키마 이름 기준(test.schema.base)이 이 값에서 나옵니다")
+    elif dialect not in ("mysql", "mariadb"):
+        errs.append("--db-url 의 DB 종류(%s)는 1회 실행형 db_per_test 를 지원하지 않습니다 (MySQL/MariaDB 만)" % (dialect or "알 수 없음: %s" % db_url))
+    elif not base or not _SCHEMA_NAME_RX.match(base):
+        errs.append("--db-url 에서 DB 이름을 읽을 수 없습니다 (jdbc:mysql://host:port/<db>, 받은 값 %s) — 테스트 스키마 이름의 기준입니다" % db_url)
+    if not admin_password:
+        errs.append("테스트 스키마 관리자 비밀번호를 알 수 없습니다(--db-admin-password 또는 compose db MYSQL_ROOT_PASSWORD) — fail closed")
+    cdb = load_runtime(project_dir).get("container_db") or {}
+    if not cdb.get("url"):
+        errs.append("runtime.json container_db.url 없음 — prepare-test-env --resolve-classpath 를 다시 실행하세요 (테스트 스키마 컨테이너 URL 의 기준)")
+    if not (db_user or cdb.get("user")):
+        errs.append("테스트 스키마 GRANT 대상 앱 사용자를 알 수 없습니다 — --db-user 를 주거나 runtime.json container_db.user 를 채우세요")
+    if errs:
+        return out
+    registry = project_dir / ".bbtg/artifacts/batch-runs" / run_id / "schemas.txt"
+    out["props"] += db_admin_sys_props(db_url, admin_user) + schema_sys_props(base, sorted((cdir / "init-db").glob("*.sql")), "files", registry, cdb["url"], dialect)
+    if not db_user:
+        out["props"].append("-Dtest.db.user=%s" % cdb["user"])
+    out["env"][ENV_DB_ADMIN_PASSWORD] = admin_password
+    if not db_password and cdb.get("password"):
+        out["env"][ENV_DB_PASSWORD] = cdb["password"]
+    out["schema"] = {"base": base, "dialect": dialect, "registry": registry}
+    return out
+
+
+def schema_leaks(base_cmd: list, project_dir: Path, run_id: str, schema: dict, admin_user: str, admin_password: str) -> tuple:
+    """종료 뒤 이 run 의 잔존 테스트 스키마(레지스트리 잔존 ∪ SHOW DATABASES <base>_T<runId>…) → (목록, 오류 문자열 또는 None). 삭제하지 않는다 (REQ-132)."""
+    try:
+        cmd = mysql_command(base_cmd, admin_user, admin_password, schema["dialect"])
+        return leaked_schemas(cmd, schema["base"], run_id, schema["registry"], project_dir, query_db=True), None
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        return [], str(exc)
+
+
+LAUNCH_TID_SEQ = "LNCH0001"                                   # --launch 의 tid = T<run><LNCH0001> — _tid_rx 모양이라 sweep_overlays 가 지운다
 
 
 def launch_tool_options(jvm: dict, tid: str) -> str:
@@ -353,8 +417,8 @@ def main():
     ap.add_argument("--jvm-prop", action="append", default=[], metavar="KEY=VALUE", help="비 Boot 실행에 -DKEY=VALUE 를 JAVA_TOOL_OPTIONS 로 추가 (허용 문자 검사)")
     ap.add_argument("--skip-package", action="store_true", help="compose build 전 mvn package/gradle bootJar 를 생략 (jar 가 이미 최신일 때)")
     ap.add_argument("--probe-forms", action="store_true", help="pre-step: 비 Boot(F2) 진입점 설정 주입 실효 프로브 → .bbtg/artifacts/test-env/forms-probe.json (exit 0/1/3/4/130)")
-    ap.add_argument("--db-admin-user", default="root", help="--probe-forms: 프로브 스키마·계정 생성용 관리자 (기본 root)")
-    ap.add_argument("--db-admin-password", default="", help="--probe-forms: 관리자 비밀번호 (기본 compose db 의 MYSQL_ROOT_PASSWORD)")
+    ap.add_argument("--db-admin-user", default="root", help="--probe-forms 프로브 스키마·계정, 1회 실행형 F9 테스트 스키마 생성용 관리자 (기본 root)")
+    ap.add_argument("--db-admin-password", default="", help="관리자 비밀번호 (기본 compose db 의 MYSQL_ROOT_PASSWORD) — 테스트 JVM 에는 env 로만 넘긴다")
     ap.add_argument("launch_args", nargs="*")
     a = ap.parse_args()
     project_dir = Path(a.project_dir).resolve()
@@ -431,7 +495,8 @@ def main():
     # 비용이 큰 단계(compose up/package/build) 전에 검증 — Gradle --include-tags 거부, 테스트 선택 오류는 여기서 fail-fast
     scan = load_test_assets_scan(project_dir)
     invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
-    invocation["errors"] = list(invocation["errors"]) + unsupported_test_errors(project_dir, a.test_classes)
+    invocation["errors"] = list(invocation["errors"]) + unsupported_test_errors(          # 4c: unsupported 1회 실행형 F9 테스트도 막는다 (Task 3 이월)
+        project_dir, a.test_classes, pred=lambda m: m.get("kind") == "batch_job" or one_shot(m))
     if invocation["errors"]:
         for e in invocation["errors"]:
             print("❌ %s" % e)
@@ -441,13 +506,21 @@ def main():
         + ["-Dtest.batch.run-dir=%s" % (project_dir / ".bbtg/artifacts/batch-runs" / run_id), "-Dtest.batch.jacoco-output-dir=%s" % (cdir / "jacoco-output")] \
         + tag_props(a.include_tags, build)
     ferrs = forms_precheck(project_dir, compose_path, build)           # --probe-forms 분기는 이보다 앞(install_signal_cleanup 보다도 앞)에서 끝난다(Task 12, #7)
-    fprops, fenv, ferrs2 = forms_sys_props(project_dir, cdir, run_id, a.jvm_prop)
-    ferrs += ferrs2
+    os_present = any(one_shot(m) for m in nonboot_maps(project_dir))
+    admin_password = (a.db_admin_password or literal(service_env(compose_config(compose_path), "db").get("MYSQL_ROOT_PASSWORD")) or "") if os_present else ""
+    fprops, fenv, ferrs2 = forms_sys_props(project_dir, cdir, run_id, a.jvm_prop, (admin_password,) if os_present else ())
+    ocfg = oneshot_config(project_dir, cdir, run_id, a.db_url, a.db_user, a.db_password, a.db_admin_user, admin_password)   # 4c 1회 실행형 F9 (spec §8.1)
+    ferrs += ferrs2 + ocfg["errors"]
     if ferrs:
         for e in ferrs:
-            print("❌ %s" % e)
+            print("❌ %s" % redact_text(e))
         sys.exit(EXIT_PRECHECK)
-    props += fprops
+    props += fprops + [p for p in ocfg["props"] if p not in fprops]
+    fenv = {**fenv, **ocfg["env"]}
+    oschema = ocfg["schema"]
+    if oschema:                                                   # 시그널 경로: 컨테이너·overlay 정리 뒤 레지스트리 스키마 DROP (run-scheduled-job 과 같은 순서)
+        _drop = lambda: drop_registered_schemas(mysql_command(base, a.db_admin_user, admin_password, oschema["dialect"]), oschema["registry"], project_dir)
+        install_signal_cleanup(run_id, extra_cleanup=lambda: (sweep_overlays(cdir, run_id), _drop()))
     run_step(base + ["up", "-d"], project_dir, "인프라 기동(compose up)")                         # 인프라 (profiles 밖의 batch 는 뜨지 않음)
     if not a.skip_package:                                                                       # Dockerfile 이 COPY 할 jar 를 먼저 만든다 (E2E 스크래치에는 target/ 이 없다)
         pk = package_command(build, load_runtime(project_dir).get("runtime") or "boot")
@@ -467,6 +540,9 @@ def main():
         found, failed = sweep_overlays(cdir, run_id)                                       # 정리 먼저, 그다음 보고 (#1)
         if found or failed:
             print("⚠️  overlay 디렉터리 %s 정리 (지우지 못한 것: %s) — 프로세스 그룹 kill 로 removeOverlay 가 돌지 못했습니다" % (found, failed))
+        if oschema:
+            dropped = _drop()
+            print("⚠️  레지스트리 테스트 스키마 %d개 DROP (실패 %s)" % (len(dropped["dropped"]), dropped["failed"] + dropped["rejected"]))
         sys.exit(EXIT_TESTS)
     ran, failures, errors, skipped = parse_test_counts(out + err, project_dir, invocation)   # 4-튜플 (coverage_tools 계약)
     summary = summarize_runs(run_dir) if any(run_dir.glob("*.json")) else {"runs": 0}
@@ -497,11 +573,20 @@ def main():
               " — 테스트의 finally/@AfterEach 에서 BatchLauncher.removeOverlay 를 확인하세요" % (tid_left, ov_failed, probe_left, rec_left))
         exit_code = EXIT_LEAK if exit_code == EXIT_OK else exit_code
     leaked = leak_check(run_id)
+    schemas, schema_err = schema_leaks(base, project_dir, run_id, oschema, a.db_admin_user, admin_password) if oschema else ([], None)
+    if schemas:                                                   # 1회 실행형 F9 테스트 스키마 (REQ-595a) — 삭제하지 않고 보고만
+        print("❌ 스키마 누수 검출 (이 run 의 잔존 스키마 %d개 — 삭제하지 않음, TestSchema.close()/drop() 경로를 확인하세요):" % len(schemas))
+        for s in schemas:
+            print("     %s" % s)
+    if schema_err:
+        print("❌ 스키마 누수 검사 실패 — 누수 0 으로 보지 않습니다: %s" % redact_text(schema_err))
+    if schemas or schema_err:
+        exit_code = EXIT_LEAK if exit_code == EXIT_OK else exit_code
     if leaked:
         print("❌ 누수 검출: bbtg.run=%s 컨테이너 %d개 잔존 → 정리함. 테스트의 타임아웃/정리 경로를 확인하세요" % (run_id, len(leaked)))
         exit_code = EXIT_LEAK if exit_code == EXIT_OK else exit_code
-    else:
-        print("  ✅ 누수 0 (label=bbtg.run=%s)" % run_id)
+    elif not (schemas or schema_err):                            # 스키마 누수가 있으면 '누수 0' 이라고 말하지 않는다
+        print("  ✅ 누수 0 (label=bbtg.run=%s%s)" % (run_id, (", 스키마 %s*" % schema_prefix(oschema["base"], run_id)) if oschema else ""))
     sys.exit(exit_code)
 
 

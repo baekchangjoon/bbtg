@@ -23,7 +23,7 @@
 | `docker/init-db/00-init-schema.sql` | `tests/spring-batch-plain/db/init-schema.sql` 사본 |
 | `docker/init-db/01-spring-batch-schema.sql` | `spring-batch-core-5.1.1.jar`의 `schema-mysql.sql`(비 Boot 앱은 메타 스키마를 자동으로 만들지 않는다) |
 | `src/test/java/com/example/plain/blackbox/*BatchBlackBoxTest.java` | 진입점별 테스트 3개. `ArchiveJobBatchBlackBoxTest`는 실패 시나리오(exit 1 + `STATUS=FAILED`)를 함께 단언한다 |
-| `src/test/java/com/example/plain/blackbox/{BatchLauncher,BatchMeta,Db,WireMockStubs}.java` | 지원 클래스 — 템플릿 사본(첫 줄 `package`만 다르다) |
+| `src/test/java/com/example/plain/blackbox/{BatchLauncher,BatchMeta,Db,SchemaDb,TestSchema,WireMockStubs}.java` | 지원 클래스 — 템플릿 사본(첫 줄 `package`만 다르다). `SchemaDb`·`TestSchema`는 4c부터 `BatchLauncher`가 참조하므로(`launchPlainMain`) 함께 둔다 |
 | `src/test/resources/sql/*.sql` | setup/teardown. `${BATCH_KEY}`는 문자열 치환이 아니라 PreparedStatement 파라미터로 바인딩되므로 따옴표 없이 쓴다 |
 | `src/test/resources/wiremock/settle-partner-notify-ok.json` | partner notify 스텁 (`/t/${TID}/notify`) |
 | `src/test/resources/junit-platform.properties` | 병렬 실행 설정 (`examples/batch`와 같다) |

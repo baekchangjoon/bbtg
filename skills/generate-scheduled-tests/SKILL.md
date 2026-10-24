@@ -31,7 +31,8 @@ description: "Generate black-box tests for @Scheduled methods, Quartz jobs and s
    | 출처 | 파일 |
    |---|---|
    | `skills/generate-batch-tests/templates/` | `BatchLauncher.java`, `BatchMeta.java`, `Db.java` |
-   | `skills/generate-scheduled-tests/templates/` | `SchemaDb.java`, `TestSchema.java`, `ScheduledLauncher.java`, `InvokeLauncher.java`, `QuartzMeta.java`, `MiniJson.java`, `CronEval.java` |
+   | `skills/common_lib/java_templates/` | `SchemaDb.java`, `TestSchema.java` |
+   | `skills/generate-scheduled-tests/templates/` | `InvokeLauncher.java`, `QuartzMeta.java`, `MiniJson.java`, `CronEval.java` |
    | `skills/generate-scheduled-tests/templates/` (WireMock 이 필요할 때만) | `WireMockStubs.java` |
 
    `templates/override/` 의 4종(`BbtgOverrideConfig`, `NoopTaskScheduler`, `InvokeRunner`, `QuartzTriggerRunner`, 패키지 `io.bbtg.override`)은 테스트에 복사하지 않는다. Pre-Step 의 `--build-override` 가 컴파일해 `docker/bbtg-override/override.jar` 로 만든다. `WireMockStubs` 는 기존 클래스가 있으면 재사용하고, 없고 WireMock 이 필요하면 위 표의 템플릿을 복사한다(지원 클래스는 10종 + WireMockStubs).

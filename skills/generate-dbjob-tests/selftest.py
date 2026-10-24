@@ -29,7 +29,7 @@ _BM = SUPPORT / "fake_batch_map"
 PKG = "p"
 # 같은 패키지로 복사되는 지원 클래스 (plan 부록 A.1) — WireMockStubs 는 junit 의존이라 기본 컴파일에서 빼고 REQ-369d(fixture classpath)에서 넣는다
 SUPPORT_CLASSES = (("generate-batch-tests", "BatchLauncher"), ("generate-batch-tests", "Db"),
-                   ("generate-scheduled-tests", "SchemaDb"), ("generate-scheduled-tests", "TestSchema"),
+                   ("common_lib", "SchemaDb"), ("common_lib", "TestSchema"),
                    ("generate-scheduled-tests", "MiniJson"), ("generate-scheduled-tests", "CronEval"),
                    ("generate-scheduled-tests", "InvokeLauncher"))
 DBJOB_CLASSES = ("DbJobEnv", "DbJobAdapter", "JobRunr9Adapter", "DbScheduler16Adapter", "JavaSerial")
@@ -72,7 +72,7 @@ def _sources(dest: Path, pkg: str, with_wiremock=False, with_fake=True):
     """${PACKAGE} → pkg 로 치환한 소스를 dest 에 쓰고 경로 목록을 돌려준다."""
     dest.mkdir(parents=True, exist_ok=True)
     files = []
-    pairs = [(_REPO / "skills" / d / "templates" / (n + ".java")) for d, n in SUPPORT_CLASSES]
+    pairs = [(_REPO / "skills" / d / ("java_templates" if d == "common_lib" else "templates") / (n + ".java")) for d, n in SUPPORT_CLASSES]
     if with_wiremock:
         pairs.append(_REPO / "skills/generate-scheduled-tests/templates/WireMockStubs.java")
     pairs += [TEMPLATES / (n + ".java") for n in DBJOB_CLASSES]

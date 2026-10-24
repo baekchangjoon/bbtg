@@ -32,7 +32,7 @@ LPKG = "com.example.order.listener."
 PKG = "bbtg.selftest"
 # 부록 A.1 정본 매니페스트 순서 (스킬 디렉터리, 클래스)
 MANIFEST = (("generate-batch-tests", "BatchLauncher"), ("generate-batch-tests", "Db"),
-            ("generate-scheduled-tests", "SchemaDb"), ("generate-scheduled-tests", "TestSchema"),
+            ("common_lib", "SchemaDb"), ("common_lib", "TestSchema"),
             ("generate-scheduled-tests", "MiniJson"), ("generate-scheduled-tests", "WireMockStubs"),
             ("generate-listener-tests", "ListenerEnv"), ("generate-listener-tests", "KafkaProbe"),
             ("generate-listener-tests", "RabbitProbe"), ("generate-listener-tests", "ListenerLauncher"))
@@ -215,10 +215,10 @@ def jvm_checks(jars_probe, jars_both, jars_k, jars_r, jars_spring):
     src.mkdir(parents=True, exist_ok=True)
     support_files = []
     for skill, n in MANIFEST:
-        text = _read(_ROOT / "skills" / skill / "templates" / (n + ".java"))
+        text = _read(_ROOT / "skills" / skill / ("java_templates" if skill == "common_lib" else "templates") / (n + ".java"))
         (src / (n + ".java")).write_text(text.replace("${PACKAGE}", PKG), encoding="utf-8")
         support_files.append(src / (n + ".java"))
-    env_files = [src / (n + ".java") for n in ("BatchLauncher", "Db", "SchemaDb", "MiniJson", "ListenerEnv")]
+    env_files = [src / (n + ".java") for n in ("BatchLauncher", "Db", "SchemaDb", "TestSchema", "MiniJson", "ListenerEnv")]   # 4c: BatchLauncher.launchPlainMain 이 TestSchema 를 참조
     harness_support = [SUPPORT / "ListenerProbe.java", SUPPORT / "RegistryStress.java"]
     cs, cb, ck, cr, c8 = (_WORK / x for x in ("classes-support", "classes-both", "classes-k", "classes-r", "classes-o8"))
     comp = run_parallel([

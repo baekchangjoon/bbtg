@@ -41,6 +41,9 @@ LOG_TAIL = 40
 SANDBOX = "bbtg-sandbox"
 
 
+ONE_SHOT_UNVERIFIED = "override_unverified: one_shot overrides did not take effect"   # spec §8.4 문구 정본
+ONE_SHOT_VIAS = ("jvm_sysprop", "env", "overlay_file")       # 1회 실행형은 env override 도 적용한다 (BatchLauncher.launchPlainMain 과 같은 수단)
+TABLE_NAME_RX = re.compile(r"[A-Za-z0-9_$]{1,64}\Z")          # batch-map effects 테이블 이름을 SQL 에 싣기 전 검사
 PROBE_NAME_RX = re.compile(r"bbtg_probe_[a-z0-9]{0,12}_[a-z0-9]{1,16}\Z")   # probe_names 모양 — 레지스트리 값을 SQL·라벨에 싣기 전 검사
 NONCE_RX = re.compile(r"[0-9a-f]{6}\Z")                       # secrets.token_hex(3) — 4a E-6 nonce 6 hex
 
@@ -84,6 +87,41 @@ def judge(params_count: int, exit_code: int, tid_requests: int, log_text: str, h
     external_ok = (not has_base_url) or tid_requests > 0 or exit_code == 0
     return {"verified": params_count == 1 and not class_error and external_ok, "external_checked": bool(has_base_url and tid_requests > 0),
             "class_error": class_error, "tid_requests": tid_requests}
+
+
+def is_one_shot(entry: dict) -> bool:
+    """4c 1회 실행형 F9 — bbtg.tid 를 받을 채널이 없으므로 스키마 쓰기·WireMock 요청으로 판정한다 (spec §8.4)."""
+    return entry.get("kind") == "cron_main" and forms.is_terminating_nonboot(entry)
+
+
+def write_tables(entry: dict) -> list:
+    """effects.tables 중 쓰기(access != read) 테이블 이름. SQL 식별자 모양이 아니면 ProbeAbort (fail closed)."""
+    out = []
+    for t in (entry.get("effects") or {}).get("tables") or []:
+        name, access = str((t or {}).get("name") or ""), str((t or {}).get("access") or "")
+        if access == "read":
+            continue
+        if not TABLE_NAME_RX.match(name):
+            raise ProbeAbort("batch-map %s effects 테이블 이름이 식별자 모양이 아닙니다: %r" % (entry.get("name"), name[:80]))
+        out.append(name)
+    return out
+
+
+def writes_sql(schema: str, tables: list) -> str:
+    """프로브 스키마의 쓰기 테이블 행 수 합 (한 줄 숫자)."""
+    return "SELECT " + " + ".join("(SELECT COUNT(*) FROM `%s`.`%s`)" % (schema, t) for t in tables)
+
+
+def judge_one_shot(writes: int, has_writes: bool, tid_requests: int, has_base_url: bool, log_text: str) -> dict:
+    """1회 실행형 판정(spec §8.4): (쓰기 effects 가 있으면) 프로브 스키마 쓰기 ≥ 1 또는 (base URL 이 있으면) /t/<tid>/ 요청 ≥ 1 — effects 종류에 맞는 쪽만 본다.
+    클래스 로딩 오류면 False. 미검증이면 reason = ONE_SHOT_UNVERIFIED."""
+    class_error = bool(CLASS_ERR.search(log_text or ""))
+    seen = ([writes >= 1] if has_writes else []) + ([tid_requests >= 1] if has_base_url else [])
+    res = {"verified": (not class_error) and any(seen), "external_checked": bool(has_base_url and tid_requests > 0), "class_error": class_error,
+           "tid_requests": tid_requests, "writes": writes}
+    if not res["verified"]:
+        res["reason"] = ONE_SHOT_UNVERIFIED
+    return res
 
 
 def eligible(maps: list) -> list:
@@ -281,7 +319,9 @@ def _fallback_files_present(overrides, project_dir: Path) -> bool:
 
 
 def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_id: str, schema: str, overlays: list, cdir: Path) -> dict:
-    unresolved = config_sources.unresolved_overrides(entry.get("overrides"), values, entry.get("name") or "")
+    one_shot = is_one_shot(entry)
+    unresolved = config_sources.unresolved_overrides(entry.get("overrides"), values, entry.get("name") or "",
+                                                     **({"appliable": ONE_SHOT_VIAS} if one_shot else {}))
     if unresolved:                                                     # 값이 빈 override 를 조용히 버리면 batch 가 앱 원래 설정으로 돈다 (fail closed)
         raise ProbeAbort("; ".join(unresolved))
     props = {o["key"]: values[o["role"]] for o in entry.get("overrides") or [] if o.get("via") == "jvm_sysprop" and values.get(o.get("role"))}
@@ -291,6 +331,13 @@ def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_
     # 라벨: bbtg.probe=<schema>(정리 범위) + bbtg.probe.run=<RUN_ID>(기록용). bbtg.run 은 붙이지 않는다 — 같은 RUN_ID 실행의 leak 정리가 프로브를 지우지 않게 (#9)
     cmd = ["run", "--rm", "--name", "bbtg-%s-probe-%s" % (run_id, tid.lower()), "--label", "bbtg.probe=" + schema, "--label", "bbtg.probe.run=" + run_id,
            "-e", "JAVA_TOOL_OPTIONS"]                                  # 값은 env 로만 (비밀번호가 argv 에 실리지 않게, ruling #10)
+    env_vals = {}
+    for o in (entry.get("overrides") or []) if one_shot else []:      # 1회 실행형 env override — 이름만 argv, 값은 env (launchPlainMain 과 같음)
+        if o.get("via") == "env" and values.get(o.get("role")):
+            if not config_sources.is_env_key_allowed(o.get("key")):
+                raise ProbeAbort("override_unverified: env override key not allowed: %s" % o.get("key"))
+            env_vals[o["key"]] = values[o["role"]]
+            cmd += ["-e", o["key"]]
     files = _overlay_files(entry, values, project_dir)
     if files:
         d = cdir / "bbtg-overlay" / tid                               # run-batch-job overlay_leaks(cdir, …)와 같은 기준 (#14)
@@ -301,17 +348,27 @@ def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_
             raise ProbeAbort("override_unverified: %s" % exc)
         cmd += ["-v", "%s:/bbtg-overlay:ro" % d.resolve()]
     adapter = (registry.by_runtime(entry.get("runtime") or "spring") or registry.by_runtime("spring"))()
-    rc, out = ops.compose(*(cmd + ["batch"] + adapter.job_launch_args(entry) + ["bbtg.tid=%s" % tid]), timeout=600,
-                          env={"JAVA_TOOL_OPTIONS": " ".join("-D%s=%s" % kv for kv in sorted(props.items()))})
+    tables = write_tables(entry) if one_shot else []
+    app_args = adapter.job_launch_args(entry) + ([] if one_shot else ["bbtg.tid=%s" % tid])   # 1회 실행형은 tid 인자 채널이 없다 (spec §8.4)
+    rc, out = ops.compose(*(cmd + ["batch"] + app_args), timeout=600,
+                          env={"JAVA_TOOL_OPTIONS": " ".join("-D%s=%s" % kv for kv in sorted(props.items())), **env_vals})
     if rc == 124:                                                      # 클라이언트만 죽고 컨테이너는 돈다 — 다음 진입점·DROP 전에 바로 지운다 (#2)
         ops.rm_label("bbtg.probe=" + schema)
-    q_rc, q_out = ops.mysql(params_sql(schema, tid))
+    if one_shot:                                                       # 1회 실행형: 프로브 스키마 쓰기 행 수 (쓰기 effects 가 없으면 조회하지 않는다)
+        q_rc, q_out = ops.mysql(writes_sql(schema, tables)) if tables else (0, "0")
+    else:
+        q_rc, q_out = ops.mysql(params_sql(schema, tid))
     has_base = any(o.get("role") == "base_url" for o in entry.get("overrides") or [])
     try:
         tid_requests = ops.wiremock_count("/t/%s/" % tid) if has_base else 0
     except (OSError, ValueError) as exc:                              # 조회 실패를 0건으로 보면 판정이 조용히 바뀐다 — 판정 불가(exit 3)
         raise ProbeAbort("WireMock 요청 수 조회 실패(--wiremock-url 확인): %s" % exc)
-    res = judge(_last_int(q_out) if q_rc == 0 else 0, rc, tid_requests, out, has_base)
+    if one_shot:
+        if q_rc != 0 and tables:                                      # 쓰기 행 수 조회 실패를 0건으로 보지 않는다 — 판정 불가(exit 3)
+            raise ProbeAbort("프로브 스키마 쓰기 행 수 조회 실패: %s" % redact_text((q_out or "")[-300:]))
+        res = judge_one_shot(_last_int(q_out), bool(tables), tid_requests, has_base, out)
+    else:
+        res = judge(_last_int(q_out) if q_rc == 0 else 0, rc, tid_requests, out, has_base)
     res.update({"exit_code": rc, "log_tail": redact_text("\n".join((out or "").splitlines()[-LOG_TAIL:]))})
     return res
 
@@ -598,8 +655,10 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str, ops
     out.write_text(json.dumps({"jar_sha256": jar_digest, "resources": res["resources"], "entries": res["entries"]},
                               indent=2, ensure_ascii=False), encoding="utf-8")
     for name, r in res["entries"].items():
-        print("  %s %s (exit %s, external_checked=%s, /t/<tid>/ requests=%s)" % ("✅" if r["verified"] else "❌", name, r["exit_code"],
-                                                                              r["external_checked"], r["tid_requests"]))
+        print("  %s %s (exit %s, external_checked=%s, /t/<tid>/ requests=%s%s)%s" % ("✅" if r["verified"] else "❌", name, r["exit_code"],
+                                                                                  r["external_checked"], r["tid_requests"],
+                                                                                  (", schema writes=%s" % r["writes"]) if "writes" in r else "",
+                                                                                  (" — %s" % r["reason"]) if r.get("reason") else ""))
     print("  결과: %s — inspect-batch --job <이름> 을 다시 실행하면 verified=false 진입점이 override_unverified: 로 바뀐다" % out)
     if res["leaks"]:
         print("❌ 프로브 자원 정리 누수: %s" % res["leaks"])

@@ -160,7 +160,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind listener \
 | 항상 복사 (브로커 클라이언트 jar 불필요) | 파일 |
 |---|---|
 | `skills/generate-batch-tests/templates/` | `BatchLauncher.java`, `Db.java` |
-| `skills/generate-scheduled-tests/templates/` | `SchemaDb.java`, `TestSchema.java`, `MiniJson.java`, `WireMockStubs.java` |
+| `skills/common_lib/java_templates/` | `SchemaDb.java`, `TestSchema.java` |
+| `skills/generate-scheduled-tests/templates/` | `MiniJson.java`, `WireMockStubs.java` |
 | `skills/generate-listener-tests/templates/` | `ListenerEnv.java` (Kafka/Rabbit 클래스를 참조하지 않는다. Rabbit `Route` 는 `RabbitProbe.route(…)` 가 맡는다) |
 
 | 조건부 복사 | 복사 조건 | 필요한 test classpath jar |

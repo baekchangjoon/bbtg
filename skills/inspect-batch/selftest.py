@@ -2250,6 +2250,14 @@ check("REQ-525d: verified:true → probe.verified True, 사유 없음", (_pr["pr
 _pr = _probe_run(_probe_app(probe={"jar_sha256": _SHA_V1, "entries": {"A": {"verified": False, "exit_code": 3, "external_checked": False}}}))
 check("REQ-525d: verified:false → False + override_unverified: 사유", (_pr["probe"]["verified"], [r[:20] for r in _pr.get("generation_reasons", []) if r.startswith("override_unverified:")]),
       (False, ["override_unverified:"]))
+_pr = _probe_run(_probe_app(probe={"jar_sha256": _SHA_V1, "entries": {"A": {"verified": False, "exit_code": 3, "external_checked": False,
+                                                                             "reason": "override_unverified: one_shot overrides did not take effect"}}}))
+check("REQ-534d: probe reason (one_shot) → that override_unverified: text in generation_reasons; non-prefixed reason ignored",
+      ([r for r in _pr.get("generation_reasons", []) if r.startswith("override_unverified:")],
+       [r.startswith("override_unverified: forms-probe did not confirm overrides (exit 1,")
+        for r in _probe_run(_probe_app(probe={"jar_sha256": _SHA_V1, "entries": {"A": {"verified": False, "exit_code": 1, "reason": "free text"}}}))
+        .get("generation_reasons", []) if r.startswith("override_unverified:")]),
+      (["override_unverified: one_shot overrides did not take effect"], [True]))
 _pr = _probe_run(_probe_app(jar_bytes=b"jar-v2", probe={"jar_sha256": _SHA_V1, "entries": {"A": {"verified": True}}}))
 check("REQ-525d(S-I5): jar 해시 불일치(프로브 뒤 재빌드) → verified False + stale 사유",
       (_pr["probe"]["verified"], any("application jar changed since forms-probe" in r for r in _pr.get("generation_reasons", []))), (False, True))

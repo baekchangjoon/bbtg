@@ -35,7 +35,7 @@ from common_lib.run_resources import (  # noqa: E402,F401 — 3a Task 9 에서 �
     schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command, leaked_schemas,
     drop_registered_schemas, schema_precheck, build_override, detect_java_release, find_javac, merge_run_exec,
     javac_major, OverrideBuildError, OVERRIDE_SOURCES, OVERRIDE_TEMPLATES, MIN_RELEASE, _SCHEMA_NAME_RX, _CONNECT_ERR_RX, _mysql,
-    filter_run_names, rabbitmqctl)
+    filter_run_names, rabbitmqctl, db_admin_sys_props, schema_sys_props)
 from common_lib import config_sources, forms, shared_sut  # noqa: E402
 from common_lib.coverage_tools import secret_literals, register_secrets, jar_content_digest  # noqa: E402
 from common_lib.runtime_adapters.base import RUNTIME_JSON  # noqa: E402
@@ -319,14 +319,12 @@ def sweep_forms_leftovers(cdir: Path, run_id: str) -> tuple:
 def build_scheduled_sys_props(db_url, db_admin_user, db_admin_password, launcher_class, startup_allowance, max_await_seconds, batch_map_dir,
                               quartz_on_classpath, schema_base, ddl_files, ddl_strategy, registry, container_url, dialect, extra_sys_props=()) -> list:
     """부록 A.2 의 2차 sys prop 전부 (1차 test.db.*/test.batch.* 는 build_sys_props·build_batch_sys_props 가 만든다)."""
-    props = ["-Dtest.db.admin.url=%s" % db_url, "-Dtest.db.admin.user=%s" % db_admin_user, "-Dtest.db.admin.password=%s" % db_admin_password,
+    props = db_admin_sys_props(db_url, db_admin_user, "%s" % (db_admin_password,)) + [     # 2차와 같은 문자열화(None 도 그대로 — 바이트 불변)
              "-Dtest.scheduled.service=scheduled", "-Dtest.scheduled.inject-service=scheduled-inject",
              "-Dtest.scheduled.launcher-class=%s" % (launcher_class or ""), "-Dtest.scheduled.startup-allowance=%d" % int(startup_allowance),
              "-Dtest.scheduled.max-await-seconds=%d" % int(max_await_seconds), "-Dtest.scheduled.batch-map-dir=%s" % batch_map_dir,
-             "-Dtest.scheduled.quartz-on-classpath=%s" % ("true" if quartz_on_classpath else "false"),
-             "-Dtest.schema.base=%s" % schema_base, "-Dtest.schema.ddl=%s" % ",".join(str(f) for f in ddl_files),
-             "-Dtest.schema.ddl-strategy=%s" % (ddl_strategy or "files"), "-Dtest.schema.registry=%s" % registry,
-             "-Dtest.schema.container-url=%s" % container_url, "-Dtest.schema.dialect=%s" % dialect, "-Dtest.schema.grant=true"]
+             "-Dtest.scheduled.quartz-on-classpath=%s" % ("true" if quartz_on_classpath else "false")] \
+        + schema_sys_props(schema_base, ddl_files, ddl_strategy, registry, container_url, dialect)   # 4c: run-batch-job 1회 실행형과 공용 (Task 12)
     return props + [p if p.startswith("-D") else "-D" + p for p in (extra_sys_props or ())]
 
 

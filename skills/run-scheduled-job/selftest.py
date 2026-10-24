@@ -137,6 +137,18 @@ _A2 = ["test.db.admin.url", "test.db.admin.user", "test.db.admin.password", "tes
        "test.scheduled.startup-allowance", "test.scheduled.max-await-seconds", "test.scheduled.batch-map-dir", "test.scheduled.quartz-on-classpath", "test.schema.base",
        "test.schema.ddl", "test.schema.ddl-strategy", "test.schema.registry", "test.schema.container-url", "test.schema.dialect", "test.schema.grant"]
 check("REQ-147f: 부록 A.2 sys prop 전부", [k for k in _A2 if not any(p.startswith("-D%s=" % k) for p in _props)], [])
+# 4c Task 12: test.schema.*·test.db.admin.* 를 run_resources 공통 함수로 추출해도 argv 는 바이트 단위로 같다 (green before and after)
+check("REQ-540a: schema_sys_props extraction keeps scheduled sys props byte-identical",
+      rsj.build_scheduled_sys_props(db_url="jdbc:mysql://localhost:13306/settledb", db_admin_user="root", db_admin_password="pw", launcher_class="L",
+                                    startup_allowance=13, max_await_seconds=600, batch_map_dir="/p/bm", quartz_on_classpath=False, schema_base="settledb",
+                                    ddl_files=["/p/a.sql", "/p/b.sql"], ddl_strategy=None, registry="/p/r/schemas.txt",
+                                    container_url="jdbc:mysql://db:3306/settledb", dialect="mariadb", extra_sys_props=["k=v", "-Dz=1"]),
+      ["-Dtest.db.admin.url=jdbc:mysql://localhost:13306/settledb", "-Dtest.db.admin.user=root", "-Dtest.db.admin.password=pw",
+       "-Dtest.scheduled.service=scheduled", "-Dtest.scheduled.inject-service=scheduled-inject", "-Dtest.scheduled.launcher-class=L",
+       "-Dtest.scheduled.startup-allowance=13", "-Dtest.scheduled.max-await-seconds=600", "-Dtest.scheduled.batch-map-dir=/p/bm",
+       "-Dtest.scheduled.quartz-on-classpath=false", "-Dtest.schema.base=settledb", "-Dtest.schema.ddl=/p/a.sql,/p/b.sql",
+       "-Dtest.schema.ddl-strategy=files", "-Dtest.schema.registry=/p/r/schemas.txt", "-Dtest.schema.container-url=jdbc:mysql://db:3306/settledb",
+       "-Dtest.schema.dialect=mariadb", "-Dtest.schema.grant=true", "-Dk=v", "-Dz=1"])
 check("REQ-147f: 값 — 서비스·allowance·ddl 쉼표·grant·extra",
       [p for p in _props if p.split("=", 1)[0] in ("-Dtest.scheduled.service", "-Dtest.scheduled.inject-service", "-Dtest.scheduled.startup-allowance",
                                                    "-Dtest.schema.ddl", "-Dtest.schema.grant", "-Dtest.scheduled.coexisting-crons")],
@@ -468,8 +480,8 @@ if not _JDK17:
     skip("REQ-131c (Java 상호 계약)", "JDK 17+ 없음")
 else:
     _cls = Path(tempfile.mkdtemp(prefix="rsj-reg-"))
-    _tpl = {"SchemaDb.java": _REPO / "skills/generate-scheduled-tests/templates/SchemaDb.java",
-            "TestSchema.java": _REPO / "skills/generate-scheduled-tests/templates/TestSchema.java"}
+    _tpl = {"SchemaDb.java": _REPO / "skills/common_lib/java_templates/SchemaDb.java",
+            "TestSchema.java": _REPO / "skills/common_lib/java_templates/TestSchema.java"}
     for _n, _src in _tpl.items():
         (_cls / _n).write_text(_src.read_text(encoding="utf-8").replace("package ${PACKAGE};", ""), encoding="utf-8")
     shutil.copy2(SUPPORT / "RegistryWriter.java", _cls / "RegistryWriter.java")

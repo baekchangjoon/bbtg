@@ -135,7 +135,9 @@ def _finish(entry: dict, rt: dict, probe: dict) -> dict:
         if result.get("verified") and result.get("via") == "overlay_file":   # 4b §8.3: 프로브가 overlay 로 검증 → classpath 파일 출처의 -D 키를 overlay_file 로
             entry["overrides"] = config_sources.overlay_fallback(entry.get("overrides")) or entry.get("overrides")
         if not result.get("verified"):
-            forms.add_reason(entry, "override_unverified: forms-probe did not confirm overrides (exit %s, external_checked=%s)"
+            reason = result.get("reason")                    # 4c: 프로브가 사유를 적었으면 그 문구(1회 실행형 spec §8.4) — 아니면 4a 문구
+            forms.add_reason(entry, reason if isinstance(reason, str) and reason.startswith("override_unverified:") else
+                             "override_unverified: forms-probe did not confirm overrides (exit %s, external_checked=%s)"
                              % (result.get("exit_code"), result.get("external_checked")))
     return entry
 

@@ -54,12 +54,12 @@ bbtg/
     ├── run-batch-job/       # runs the batch container N times + merges per-run JaCoCo exec files
     ├── generate-batch-tests/    # batch test generation pipeline (+ templates/: BatchLauncher.java, BatchMeta.java)
     ├── run-scheduled-job/       # runs scheduled tests: override jar build + startup probe + merges per-run JaCoCo exec files
-    ├── generate-scheduled-tests/    # scheduled test generation pipeline (+ templates/: ScheduledLauncher, InvokeLauncher, QuartzMeta, TestSchema, etc.; templates/override/: injected invoker beans)
+    ├── generate-scheduled-tests/    # scheduled test generation pipeline (+ templates/: ScheduledLauncher, InvokeLauncher, QuartzMeta, etc.; templates/override/: injected invoker beans)
     ├── run-listener-tests/      # runs listener tests: shared SUT startup + readiness gate + broker resource registry/leak gate + override jar build and startup probe
     ├── generate-listener-tests/ # listener test generation pipeline (+ templates/: ListenerEnv, KafkaProbe, RabbitProbe, ListenerLauncher; templates/override/: ListenerIsolationConfig)
     ├── run-dbjob-tests/         # runs DB-backed job tests: shared SUT startup + readiness gate (incl. parking) + schema registry/leak gate + override jar build and startup probe
     ├── generate-dbjob-tests/    # DB-backed job test generation pipeline (+ templates/: DbJobEnv, DbJobAdapter, JobRunr9Adapter, DbScheduler16Adapter, JavaSerial; templates/override/: DbJobInvokeRunner)
-    ├── common_lib/               # common library (Java parser, ER graph, logger, shared SUT lifecycle shared_sut.py, version adapters dbjob_adapters/, etc.)
+    ├── common_lib/               # common library (Java parser, ER graph, logger, shared SUT lifecycle shared_sut.py, version adapters dbjob_adapters/, shared generator Java templates java_templates/: TestSchema, SchemaDb, etc.)
     ├── inspect-stack/         # project technology stack detection
     ├── dependency-map/          # Controller dependency tree analysis
     ├── scan-test-assets/      # scans existing test assets (duplicates/support classes/tag conventions/build filters)

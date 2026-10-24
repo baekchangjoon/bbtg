@@ -85,9 +85,33 @@ final class BatchLauncher {
 
     static Result launch(String tid, List<String> appArgs, Duration timeout) throws IOException, InterruptedException {
         List<String> cmd = buildCommand(tid, appArgs);
+        Exec x = exec(tid, cmd, buildEnv(tid), timeout);
+        if (!x.exited()) {
+            AssertionError timeoutError = new AssertionError("batch timeout after " + timeout + ": " + redact(String.valueOf(appArgs))
+                    + " (container " + containerName(tid) + (x.rmProblem() == null ? " removed)" : " rm failed)"));
+            if (x.rmProblem() != null) {
+                timeoutError.addSuppressed(new IOException(x.rmProblem()));   // 정리 실패를 숨기지 않는다 — 누수 게이트가 잔존을 다시 확인한다
+            }
+            try {
+                writeRunRecord(tid, appArgs, -1, x.started(), x.ended(), x.stdout(), "TIMEOUT", true, false);   // forced: 타임아웃으로 강제 종료
+            } catch (IOException | RuntimeException recordFailure) {
+                timeoutError.addSuppressed(recordFailure);        // 기록 실패가 타임아웃 원인을 가리지 않는다
+            }
+            throw timeoutError;
+        }
+        Result r = new Result(x.exitCode(), x.stdout(), x.stderr(), Duration.between(x.started(), x.ended()));
+        writeRunRecord(tid, appArgs, r.exitCode(), x.started(), Instant.now(), r.stdout(), "EXITED");
+        return r;
+    }
+
+    /** 프로세스 1회 실행 결과. exited=false 면 이미 destroyForcibly + 이름으로 docker rm 을 했다(rmProblem = 정리 실패 사유, 성공이면 null). */
+    private record Exec(boolean exited, int exitCode, String stdout, String stderr, Instant started, Instant ended, String rmProblem) {}
+
+    /** launch·launchPlainMain 공통: 시한 안에 끝나기를 기다리고, 타임아웃이든 InterruptedException 이든 어떤 경로에서도 정리한다. */
+    private static Exec exec(String tid, List<String> cmd, java.util.Map<String, String> env, Duration timeout) throws IOException, InterruptedException {
         Instant started = Instant.now();
         ProcessBuilder pb = new ProcessBuilder(cmd);
-        pb.environment().putAll(buildEnv(tid));
+        pb.environment().putAll(env);
         Process p = pb.start();
         TailDrain out = TailDrain.start(p.getInputStream());
         TailDrain err = TailDrain.start(p.getErrorStream());
@@ -96,35 +120,24 @@ final class BatchLauncher {
         try {
             exited = p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } finally {
-            if (!exited) {                                    // 타임아웃이든 InterruptedException 이든 어떤 경로에서도 정리한다
+            if (!exited) {
                 p.destroyForcibly();                          // 호스트의 docker compose 클라이언트만 죽는다
                 rmProblem = dockerRemove(containerName(tid)); // 컨테이너는 이름으로 직접 제거 (spec §4.3)
             }
         }
-        if (!exited) {
-            AssertionError timeoutError = new AssertionError("batch timeout after " + timeout + ": " + redact(String.valueOf(appArgs))
-                    + " (container " + containerName(tid) + (rmProblem == null ? " removed)" : " rm failed)"));
-            if (rmProblem != null) {
-                timeoutError.addSuppressed(new IOException(rmProblem));   // 정리 실패를 숨기지 않는다 — 누수 게이트가 잔존을 다시 확인한다
-            }
-            try {
-                writeRunRecord(tid, appArgs, -1, started, Instant.now(), out.joinTail(), "TIMEOUT", true, false);   // forced: 타임아웃으로 강제 종료
-            } catch (IOException | RuntimeException recordFailure) {
-                timeoutError.addSuppressed(recordFailure);        // 기록 실패가 타임아웃 원인을 가리지 않는다
-            }
-            throw timeoutError;
-        }
-        Result r = new Result(p.exitValue(), out.joinTail(), err.joinTail(), Duration.between(started, Instant.now()));
-        writeRunRecord(tid, appArgs, r.exitCode(), started, Instant.now(), r.stdout(), "EXITED");
-        return r;
+        String outTail = out.joinTail();
+        return new Exec(exited, exited ? p.exitValue() : -1, outTail, exited ? err.joinTail() : "", started, Instant.now(), rmProblem);
     }
 
     private static final java.util.regex.Pattern JVM_KEY = java.util.regex.Pattern.compile("[A-Za-z0-9._-]+");
     private static final java.util.regex.Pattern JVM_VALUE = java.util.regex.Pattern.compile("[A-Za-z0-9._:/?&=%@+,-]+");
     private static final java.util.regex.Pattern SECRET_KEY = java.util.regex.Pattern.compile("(?i).*(password|passwd|pwd|secret|token|credential).*");
+    /** agent selftest 전용 스위치 접두 — Python config_sources.AGENT_TEST_PROP_PREFIX 와 같다 (selftest 가 대조). */
+    static final String AGENT_TEST_PREFIX = "bbtg.agent.test.";
 
-    /** 마지막 실행 기록 — removeOverlay 실패 시 같은 기록을 leak:true 로 다시 쓴다 (spec §11). */
-    private record Rec(List<String> args, int exitCode, Instant started, Instant ended, String tail, String state, boolean forced) {}
+    /** 마지막 실행 기록 — removeOverlay 실패 시 같은 기록을 leak:true 로 다시 쓴다 (spec §11). schema·schemaTables 는 1회 실행형(4c)만. */
+    private record Rec(List<String> args, int exitCode, Instant started, Instant ended, String tail, String state, boolean forced,
+                       String schema, List<String> schemaTables) {}
     private static final java.util.concurrent.ConcurrentHashMap<String, Rec> LAST = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** JSON 객체(문자열 값만) → 삽입 순서 Map. 엄격하다: 최상위가 {…} 가 아니거나, 구분자(: ,)가 틀리거나, 값이 문자열이 아니면 IllegalArgumentException (fail closed, 오파싱 금지). */
@@ -203,6 +216,8 @@ final class BatchLauncher {
         for (java.util.Map.Entry<String, String> e : props.entrySet()) {
             String key = e.getKey(), value = e.getValue().replace("${TID}", tid);
             if (!JVM_KEY.matcher(key).matches()) throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 키 허용 문자 밖: " + key);
+            if (key.toLowerCase(java.util.Locale.ROOT).startsWith(AGENT_TEST_PREFIX))           // agent 시험 스위치는 -D 재정의로 켜지 못한다 (4c T9-c, Python is_jvm_prop_key_allowed)
+                throw new IllegalArgumentException("JAVA_TOOL_OPTIONS key not allowed (agent test switch prefix " + AGENT_TEST_PREFIX + "): " + key);
             if (!JVM_VALUE.matcher(value).matches())
                 throw new IllegalArgumentException("JAVA_TOOL_OPTIONS 값 허용 문자 밖: " + key + "=" + (secretKey(key) || extraSecretKeys.contains(key) ? "***" : value));
             sb.append(" -D").append(key).append('=').append(value);
@@ -252,7 +267,7 @@ final class BatchLauncher {
     static void markLeak(String tid) throws IOException {
         Rec r = LAST.get(tid);
         if (r != null) {
-            writeRunRecord(tid, r.args(), r.exitCode(), r.started(), r.ended(), r.tail(), r.state(), r.forced(), true);
+            writeRunRecord(tid, r.args(), r.exitCode(), r.started(), r.ended(), r.tail(), r.state(), r.forced(), true, r.schema(), r.schemaTables());
             return;
         }
         String dir = System.getProperty("test.batch.run-dir", "");
@@ -287,7 +302,14 @@ final class BatchLauncher {
     /** forced = 강제 종료(타임아웃 등)한 실행, leak = overlay 디렉터리 삭제 실패 등 잔존이 남은 실행 (spec §11). */
     static void writeRunRecord(String tid, List<String> appArgs, int exitCode, Instant started, Instant ended, String stdoutTail, String state,
                                boolean forced, boolean leak) throws IOException {
-        LAST.put(tid, new Rec(List.copyOf(appArgs), exitCode, started, ended, stdoutTail, state, forced));
+        writeRunRecord(tid, appArgs, exitCode, started, ended, stdoutTail, state, forced, leak, null, null);
+    }
+
+    /** schema != null(1회 실행형 4c)이면 "schema"·"schema_tables"(스키마 DROP 전에 본 테이블 목록, 조회 실패면 null)를 덧붙인다 — 그 밖 기록은 4a 형식 그대로. */
+    static void writeRunRecord(String tid, List<String> appArgs, int exitCode, Instant started, Instant ended, String stdoutTail, String state,
+                               boolean forced, boolean leak, String schema, List<String> schemaTables) throws IOException {
+        LAST.put(tid, new Rec(List.copyOf(appArgs), exitCode, started, ended, stdoutTail, state, forced, schema,
+                schemaTables == null ? null : List.copyOf(schemaTables)));
         String dir = System.getProperty("test.batch.run-dir", "");
         if (dir.isEmpty()) return;                            // run-batch-job 밖(IDE 단독 실행)에서는 기록하지 않는다
         java.nio.file.Path d = java.nio.file.Paths.get(dir);
@@ -306,7 +328,18 @@ final class BatchLauncher {
           .append(",\"ended_at\":").append(jsonStr(ended.truncatedTo(java.time.temporal.ChronoUnit.MILLIS).toString()))
           .append(",\"stdout_tail\":").append(jsonStr(redact(stdoutTail))).append(",\"exec_bytes\":").append(execBytes)
           .append(",\"container\":").append(jsonStr(containerName(tid))).append(",\"state\":").append(jsonStr(state))
-          .append(",\"forced\":").append(forced).append(",\"leak\":").append(leak).append('}');
+          .append(",\"forced\":").append(forced).append(",\"leak\":").append(leak);
+        if (schema != null) {
+            sb.append(",\"schema\":").append(jsonStr(schema)).append(",\"schema_tables\":");
+            if (schemaTables == null) {
+                sb.append("null");
+            } else {
+                sb.append('[');
+                for (int i = 0; i < schemaTables.size(); i++) { if (i > 0) sb.append(','); sb.append(jsonStr(schemaTables.get(i))); }
+                sb.append(']');
+            }
+        }
+        sb.append('}');
         java.nio.file.Path tmp = d.resolve(tid + ".json.tmp");
         java.nio.file.Files.writeString(tmp, sb.toString(), StandardCharsets.UTF_8);
         java.nio.file.Files.move(tmp, d.resolve(tid + ".json"), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -413,6 +446,368 @@ final class BatchLauncher {
         return out;
     }
 
+    // ── 4c: 1회 실행형 F9 (spec §8.1·§8.2, plan R-5) ──
+
+    /** launchPlainMain 시한 상한 — 기존 launch 와 같은 10분 (check-test-code BB3). */
+    static final Duration PLAIN_MAX_TIMEOUT = Duration.ofMinutes(10);
+    private static final java.util.regex.Pattern ENTRY_STEM = java.util.regex.Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*");
+    private static final java.util.regex.Pattern ENV_KEY = java.util.regex.Pattern.compile("[A-Z_][A-Z0-9_]*");
+    /** 호스트 docker CLI 환경에 들어가는 env override 키 금지 목록 — Python config_sources.ENV_KEY_DENY_* 와 같아야 한다(selftest 가 대조). */
+    static final String[] ENV_KEY_DENY_PREFIXES = {"DOCKER_", "COMPOSE_", "LD_", "DYLD_", "BUILDKIT_", "PYTHON", "NODE_", "JAVA_", "JDK_", "_JAVA_", "BBTG_",
+            "GO", "XDG_", "GIT_", "SSH_", "CONTAINERS_", "MALLOC_", "AWS_", "GOOGLE_", "AZURE_", "RES_"};
+    static final java.util.Set<String> ENV_KEY_DENY_NAMES = java.util.Set.of("PATH", "HOME", "USER", "SHELL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "PS4", "PROMPT_COMMAND",
+            "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TZ",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "KUBECONFIG",
+            "SSH_AUTH_SOCK", "CONTAINER_HOST", "DOCKER_CONFIG", "GLIBC_TUNABLES",
+            "LOCALDOMAIN", "HOSTALIASES", "PERL5OPT", "RUBYOPT", "ZDOTDIR");
+    private static final java.util.Set<String> DB_ROLES = java.util.Set.of("db_url", "db_user", "db_password");
+
+    /** env override 키 허용 여부 — 문자 집합 [A-Z_][A-Z0-9_]* + 금지 이름·접두(대소문자 무시). Python config_sources.is_env_key_allowed 와 같은 규칙. */
+    static boolean envKeyAllowed(String key) {
+        if (key == null || !ENV_KEY.matcher(key).matches()) return false;
+        String up = key.toUpperCase(java.util.Locale.ROOT);
+        return !ENV_KEY_DENY_NAMES.contains(up) && java.util.Arrays.stream(ENV_KEY_DENY_PREFIXES).noneMatch(up::startsWith);
+    }
+
+    /** 1회 실행 계획(docker 호출 없음): 명령, 자식 env(JAVA_TOOL_OPTIONS·env override 값), overlay(파일 → {키: 값}), 실행 기록 인자([main]). */
+    record PlainPlan(List<String> command, java.util.Map<String, String> env, java.util.Map<String, java.util.Map<String, String>> overlay, List<String> recordArgs) {}
+
+    /** 스키마 테이블 목록 조회 seam — launchPlainMain 은 TestSchema 관리자 접속으로 information_schema 를 본다. */
+    interface TableLister { List<String> list(String schema) throws Exception; }
+
+    /** 1회 실행형 F9 를 batch 서비스로 1회 실행한다 (R-5). schema 는 batch-map 에 DB effects 가 없으면 null.
+     *  역할 재정의: db_url → schema.containerJdbcUrl(), db_user·db_password → runtime.json container_db, base_url → http://wiremock:8080/t/<tid>.
+     *  overrides 는 batch-map overrides[] 의 DB 아닌 키만. timeout 은 0 초과 10분 이하. 실행 기록에는 schema·schema_tables(DROP 전 테이블 목록)를 남긴다. */
+    static Result launchPlainMain(String tid, String entryStem, TestSchema schema, java.util.Map<String, String> overrides, Duration timeout)
+            throws IOException, InterruptedException {
+        return launchPlain(tid, entryStem, schema == null ? null : schema.name(), schema == null ? null : schema.containerJdbcUrl(), overrides, timeout,
+                BatchLauncher::schemaTables);
+    }
+
+    static void checkPlainTimeout(Duration timeout) {
+        if (timeout == null || timeout.isZero() || timeout.isNegative() || timeout.compareTo(PLAIN_MAX_TIMEOUT) > 0)
+            throw new IllegalArgumentException("launchPlainMain timeout must be > 0 and <= " + PLAIN_MAX_TIMEOUT.toMinutes() + " minutes: " + timeout);
+    }
+
+    /** launchPlainMain 본체 (selftest 는 schemaName·containerJdbcUrl·lister 를 직접 준다). overlay 는 실행 뒤 어떤 경로에서도 지우고, 못 지우면 markLeak. */
+    static Result launchPlain(String tid, String entryStem, String schemaName, String containerJdbcUrl, java.util.Map<String, String> overrides, Duration timeout,
+                              TableLister lister) throws IOException, InterruptedException {
+        checkPlainTimeout(timeout);
+        PlainPlan plan = plainPlan(tid, entryStem, containerJdbcUrl, overrides == null ? java.util.Map.of() : overrides);
+        boolean overlayWritten = false;
+        try {
+            if (!plan.overlay().isEmpty()) {
+                overlayWritten = true;
+                writePlainOverlay(tid, plan.overlay());
+            }
+            Exec x = exec(tid, plan.command(), plan.env(), timeout);
+            List<String> tables = schemaName == null ? null : captureTables(lister, schemaName);   // 테스트가 스키마를 DROP 하기 전 (Task 2 계약)
+            if (!x.exited()) {
+                AssertionError timeoutError = new AssertionError("one-shot timeout after " + timeout + ": " + plan.recordArgs()
+                        + " (container " + containerName(tid) + (x.rmProblem() == null ? " removed)" : " rm failed)"));
+                if (x.rmProblem() != null) timeoutError.addSuppressed(new IOException(x.rmProblem()));
+                try {
+                    writeRunRecord(tid, plan.recordArgs(), -1, x.started(), x.ended(), x.stdout(), "TIMEOUT", true, false, schemaName, tables);
+                    if (x.rmProblem() != null) markLeak(tid);     // 컨테이너가 남았을 수 있다 — 기록을 leak:true 로 (REQ-595a)
+                } catch (IOException | RuntimeException recordFailure) {
+                    timeoutError.addSuppressed(recordFailure);
+                }
+                throw timeoutError;
+            }
+            Result r = new Result(x.exitCode(), x.stdout(), x.stderr(), Duration.between(x.started(), x.ended()));
+            writeRunRecord(tid, plan.recordArgs(), r.exitCode(), x.started(), Instant.now(), r.stdout(), "EXITED", false, false, schemaName, tables);
+            return r;
+        } finally {
+            if (overlayWritten) removeOverlay(tid);               // overlay 에는 테스트 DB 비밀번호가 있다 — 실패하면 removeOverlay 가 markLeak
+        }
+    }
+
+    private static List<String> captureTables(TableLister lister, String schema) {
+        try {
+            return lister == null ? null : lister.list(schema);
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            System.err.println("WARN schema_tables 조회 실패 " + schema + ": " + e);   // 기록은 schema_tables:null — 판정(E2E)이 드러낸다
+            return null;
+        }
+    }
+
+    /** 테스트 스키마의 테이블 이름 (information_schema, 이름순) — TestSchema 관리자 접속. */
+    static List<String> schemaTables(String schema) throws java.sql.SQLException, InterruptedException {
+        List<String> out = new ArrayList<>();
+        try (java.sql.Connection c = TestSchema.adminConnection();
+             java.sql.PreparedStatement ps = c.prepareStatement("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME")) {
+            ps.setString(1, schema);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(rs.getString(1));
+            }
+        }
+        return out;
+    }
+
+    /** batch-map <test.batch.batch-map-dir>/<entryStem>.json + runtime.json(test.batch.runtime-json) → 실행 계획. 형식·키 오류는 docker 호출 전에 실패한다. */
+    static PlainPlan plainPlan(String tid, String entryStem, String containerJdbcUrl, java.util.Map<String, String> overrides) throws IOException {
+        if (entryStem == null || !ENTRY_STEM.matcher(entryStem).matches()) throw new IllegalArgumentException("entryStem 형식 오류(batch-map file_stem): " + entryStem);
+        java.util.Map<String, Object> entry = jsonFile(java.nio.file.Paths.get(System.getProperty("test.batch.batch-map-dir", ".bbtg/artifacts/batch-map"), entryStem + ".json"),
+                "batch-map", "inspect-batch --job 을 다시 실행하세요");
+        java.util.Map<String, Object> runtime = jsonFile(java.nio.file.Paths.get(System.getProperty("test.batch.runtime-json", ".bbtg/artifacts/test-env/runtime.json")),
+                "runtime.json", "prepare-test-env 를 다시 실행하세요");
+        String main = Json.str(Json.map(Json.map(entry.get("launch")).get("runtime_main")).get("main"));
+        if (main == null) throw new IllegalStateException("batch-map " + entryStem + " has no launch.runtime_main.main — inspect-batch --job 을 다시 실행하세요");
+        boolean dbEffects = !Json.list(Json.map(entry.get("effects")).get("tables")).isEmpty();
+        if (dbEffects && containerJdbcUrl == null)
+            throw new IllegalStateException("batch-map " + entryStem + " has DB effects but schema is null — TestSchema.create(tid) 로 만든 스키마를 넘기세요");
+        java.util.Map<String, java.util.Map<String, Object>> byKey = new java.util.LinkedHashMap<>();
+        for (Object o : Json.list(entry.get("overrides"))) {
+            java.util.Map<String, Object> ov = Json.map(o);
+            if (Json.str(ov.get("key")) != null) byKey.put(Json.str(ov.get("key")), ov);
+        }
+        for (String key : overrides.keySet()) {                                                  // 호출자 인자는 batch-map overrides[] 의 DB 아닌 키만 (spec §8.1)
+            java.util.Map<String, Object> ov = byKey.get(key);
+            if (ov == null) throw new IllegalArgumentException("unknown override key " + key + " (batch-map overrides[] 에 없음: " + byKey.keySet() + ")");
+            if (DB_ROLES.contains(Json.str(ov.get("role"))))
+                throw new IllegalArgumentException("launchPlainMain overrides 에 DB 키 " + key + " 를 주지 않는다 (런처가 테스트 스키마 URL·runtime.json container_db 로 넣는다)");
+        }
+        java.util.Map<String, Object> cdb = Json.map(runtime.get("container_db"));
+        boolean lock = "lock".equals(Json.str(Json.map(entry.get("external_isolation")).get("mode")));
+        java.util.Map<String, String> values = new java.util.LinkedHashMap<>();
+        java.util.Set<String> secretKeys = new java.util.HashSet<>();
+        for (java.util.Map<String, Object> ov : byKey.values()) {
+            String key = Json.str(ov.get("key")), role = Json.str(ov.get("role"));
+            if ("db_url".equals(role) && containerJdbcUrl != null) values.put(key, containerJdbcUrl);
+            else if ("db_user".equals(role) && containerJdbcUrl != null) values.put(key, requiredDb(cdb, "user"));
+            else if ("db_password".equals(role) && containerJdbcUrl != null) { values.put(key, requiredDb(cdb, "password")); secretKeys.add(key); }
+            else if ("base_url".equals(role) && !lock) values.put(key, "http://wiremock:8080/t/" + tid);   // lock(하드코딩 호스트 별칭)은 접두 없는 경로 (4b REQ-541b)
+        }
+        if (dbEffects && byKey.values().stream().noneMatch(ov -> "db_url".equals(Json.str(ov.get("role")))))
+            throw new IllegalStateException("one-shot entry " + entryStem + " has DB effects but no db_url override (batch-map overrides[]) — 테스트 스키마로 격리할 수 없다");
+        values.putAll(overrides);
+        // ── via 별 전달 (4b spec §8.1 표와 같음) ──
+        java.util.Map<String, String> jvm = new java.util.LinkedHashMap<>(), env = new java.util.LinkedHashMap<>();
+        java.util.Map<String, java.util.Map<String, String>> overlay = new java.util.LinkedHashMap<>();
+        for (java.util.Map<String, Object> ov : byKey.values()) {
+            String key = Json.str(ov.get("key")), via = Json.str(ov.get("via"));
+            if (!values.containsKey(key)) continue;
+            String value = values.get(key);
+            if ("jvm_sysprop".equals(via)) jvm.put(key, value);
+            else if ("env".equals(via)) {
+                if (!envKeyAllowed(key)) throw new IllegalArgumentException("env override key not allowed: " + key);   // fail closed — 호스트 docker 환경 오염 방지
+                env.put(key, value);
+            } else if ("overlay_file".equals(via)) {
+                String file = Json.str(Json.map(ov.get("source")).get("file"));
+                if (file == null) throw new IllegalArgumentException("overlay_file override " + key + " 에 source.file 없음");
+                overlay.computeIfAbsent(file, f -> new java.util.LinkedHashMap<>()).put(key, value);
+            } else throw new IllegalArgumentException("override " + key + " via " + via + " 는 1회 실행형 실행기가 적용할 수 없다 (jvm_sysprop·env·overlay_file)");
+        }
+        String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
+        env.put("JAVA_TOOL_OPTIONS", (jacoco + jvmPropsOf(jvm, tid, secretKeys)).trim());         // -D 는 JVM 옵션 자리 — 앱 인자에 넣지 않는다 (REQ-523a)
+        List<String> cmd = new ArrayList<>(parseJsonArray(System.getProperty("test.batch.launch-argv",
+                "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\",\"--rm\"]")));
+        cmd.addAll(List.of("--name", containerName(tid), "--label", "bbtg.run=" + runId()));
+        for (String k : env.keySet()) cmd.addAll(List.of("-e", k));                              // 값은 자식 env 로만 (4a E-20)
+        if (!overlay.isEmpty()) {
+            java.nio.file.Path ov = overlayDir(tid);
+            if (ov == null) throw new IllegalStateException("test.batch.overlay-dir 미설정 — run-batch-job 으로 실행하세요 (overlay_file override 가 있다)");
+            cmd.addAll(List.of("-v", ov + ":/bbtg-overlay:ro"));
+        }
+        cmd.add("batch");
+        cmd.add(main);
+        return new PlainPlan(List.copyOf(cmd), java.util.Collections.unmodifiableMap(env), overlay, List.of(main));
+    }
+
+    private static String requiredDb(java.util.Map<String, Object> cdb, String field) {
+        String v = Json.str(cdb.get(field));
+        if (v == null) throw new IllegalStateException("runtime.json container_db." + field + " 없음 — prepare-test-env 를 다시 실행하세요");
+        return v;
+    }
+
+    private static java.util.Map<String, Object> jsonFile(java.nio.file.Path p, String what, String hint) throws IOException {
+        if (!java.nio.file.Files.isRegularFile(p)) throw new IllegalStateException(what + " 없음: " + p + " — " + hint);
+        return Json.parse(java.nio.file.Files.readString(p, StandardCharsets.UTF_8));
+    }
+
+    /** <overlay-dir>/<tid>/<file> 에 원본(<test.batch.project-dir>/src/main/resources/<file>, ISO-8859-1) 기반 overlay 를 쓴다. 원본이 없으면 IllegalStateException
+     *  (일부 키만 든 overlay 가 원본을 가리지 않게 — 4a override_unverified 와 같은 이유). 규칙은 config_sources.overlay_content 와 같다. */
+    static java.nio.file.Path writePlainOverlay(String tid, java.util.Map<String, java.util.Map<String, String>> byFile) throws IOException {
+        java.nio.file.Path dir = overlayDir(tid);
+        if (dir == null) throw new IllegalStateException("test.batch.overlay-dir 미설정 — run-batch-job 으로 실행하세요");
+        java.nio.file.Path res = java.nio.file.Paths.get(System.getProperty("test.batch.project-dir", ".")).toAbsolutePath().normalize().resolve("src/main/resources");
+        for (java.util.Map.Entry<String, java.util.Map<String, String>> e : byFile.entrySet()) {
+            java.nio.file.Path src = res.resolve(e.getKey()).normalize();
+            if (!src.startsWith(res) || !java.nio.file.Files.isRegularFile(src))
+                throw new IllegalStateException("override_unverified: original " + e.getKey() + " not found under src/main/resources (cannot build a full overlay)");
+            java.nio.file.Path out = dir.resolve(e.getKey()).normalize();
+            if (!out.startsWith(dir)) throw new IllegalArgumentException("overlay 경로가 디렉터리 밖: " + e.getKey());
+            java.nio.file.Files.createDirectories(out.getParent());
+            String original = new String(java.nio.file.Files.readAllBytes(src), StandardCharsets.ISO_8859_1);
+            java.nio.file.Files.writeString(out, overlayContent(original, e.getValue()), StandardCharsets.ISO_8859_1);
+        }
+        return dir;
+    }
+
+    private static final java.util.regex.Pattern LINE_KEY = java.util.regex.Pattern.compile("\\s*([^\\s=:#!][^\\s=:]*)");
+
+    /** config_sources.overlay_content 와 같은 규칙: 원본 줄을 모두 보존하고 kv 키의 논리 줄(연속 줄 포함)만 교체, 없는 키는 끝에 덧붙인다. 출력은 ASCII. */
+    static String overlayContent(String srcText, java.util.Map<String, String> kv) {
+        String[] lines = srcText == null || srcText.isEmpty() ? new String[0] : srcText.split("\\r\\n|\\r|\\n", -1);
+        int count = lines.length;
+        if (count > 0 && lines[count - 1].isEmpty()) count--;                                    // splitlines 와 같게 끝 빈 줄 제거
+        List<String> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        int i = 0;
+        while (i < count) {
+            String line = lines[i];
+            String stripped = line.stripLeading();
+            java.util.regex.Matcher m = stripped.startsWith("#") || stripped.startsWith("!") ? null : LINE_KEY.matcher(line);
+            boolean replaced = m != null && m.lookingAt() && kv.containsKey(m.group(1));
+            if (replaced) {
+                out.add(propEscape(m.group(1), true) + "=" + propEscape(kv.get(m.group(1)), false));
+                seen.add(m.group(1));
+            } else {
+                out.add(line);
+            }
+            while (continues(line) && i + 1 < count) {
+                i++;
+                line = lines[i];
+                if (!replaced) out.add(line);
+            }
+            i++;
+        }
+        for (java.util.Map.Entry<String, String> e : kv.entrySet())
+            if (!seen.contains(e.getKey())) out.add(propEscape(e.getKey(), true) + "=" + propEscape(e.getValue(), false));
+        StringBuilder sb = new StringBuilder();
+        for (char c : (String.join("\n", out) + "\n").toCharArray()) {
+            if (c > 0x7e) sb.append(String.format("\\u%04x", (int) c)); else sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    private static boolean continues(String line) {
+        int n = 0;
+        for (int j = line.length() - 1; j >= 0 && line.charAt(j) == '\\'; j--) n++;
+        return n % 2 == 1;
+    }
+
+    /** Properties.store 이스케이프 (config_sources._escape 와 같음). */
+    private static String propEscape(String text, boolean key) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '\\': b.append("\\\\"); break;
+                case '\n': b.append("\\n"); break;
+                case '\r': b.append("\\r"); break;
+                case '\t': b.append("\\t"); break;
+                case '\f': b.append("\\f"); break;
+                case '#': case '!': case '=': case ':': b.append('\\').append(c); break;
+                case ' ': b.append(key || i == 0 ? "\\ " : " "); break;
+                default: if (c > 126 || c < 32) b.append(String.format("\\u%04x", (int) c)); else b.append(c);
+            }
+        }
+        return b.toString();
+    }
+
+    /** 의존성 없는 최소 JSON 파서 (batch-map·runtime.json 읽기 전용) — 객체/배열/문자열/숫자/불리언/null. 형식 오류는 IllegalArgumentException (fail closed). */
+    static final class Json {
+        private final String s;
+        private int i;
+
+        private Json(String s) { this.s = s; }
+
+        static java.util.Map<String, Object> parse(String json) {
+            Json p = new Json(json == null ? "" : json);
+            Object v;
+            try {
+                v = p.value();
+                p.ws();
+            } catch (IndexOutOfBoundsException | NumberFormatException e) {
+                throw new IllegalArgumentException("JSON 구문 오류: " + e.getMessage());
+            }
+            if (!(v instanceof java.util.Map) || p.i != p.s.length()) throw new IllegalArgumentException("JSON 객체가 아님");
+            return map(v);
+        }
+
+        @SuppressWarnings("unchecked") static java.util.Map<String, Object> map(Object o) { return o instanceof java.util.Map ? (java.util.Map<String, Object>) o : java.util.Collections.emptyMap(); }
+        @SuppressWarnings("unchecked") static List<Object> list(Object o) { return o instanceof List ? (List<Object>) o : java.util.Collections.emptyList(); }
+        static String str(Object o) { return o == null ? null : String.valueOf(o); }
+
+        private void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
+
+        private Object value() {
+            ws();
+            char c = s.charAt(i);
+            if (c == '{') {
+                i++;
+                java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+                ws();
+                if (s.charAt(i) == '}') { i++; return m; }
+                while (true) {
+                    ws(); String k = string(); expect(':'); m.put(k, value()); ws();
+                    if (s.charAt(i) == ',') { i++; continue; }
+                    expect('}');
+                    return m;
+                }
+            }
+            if (c == '[') {
+                i++;
+                List<Object> l = new ArrayList<>();
+                ws();
+                if (s.charAt(i) == ']') { i++; return l; }
+                while (true) {
+                    l.add(value()); ws();
+                    if (s.charAt(i) == ',') { i++; continue; }
+                    expect(']');
+                    return l;
+                }
+            }
+            if (c == '"') return string();
+            if (s.startsWith("true", i)) { i += 4; return Boolean.TRUE; }
+            if (s.startsWith("false", i)) { i += 5; return Boolean.FALSE; }
+            if (s.startsWith("null", i)) { i += 4; return null; }
+            int st = i;
+            while (i < s.length() && "+-0123456789.eE".indexOf(s.charAt(i)) >= 0) i++;
+            String num = s.substring(st, i);
+            if (num.isEmpty()) throw new IllegalArgumentException("JSON 구문 오류 @" + st + ": 값 기대");
+            return num.contains(".") || num.contains("e") || num.contains("E") ? (Object) Double.parseDouble(num) : (Object) Long.parseLong(num);
+        }
+
+        private String string() {
+            expect('"');
+            StringBuilder b = new StringBuilder();
+            while (true) {
+                char c = s.charAt(i++);
+                if (c == '"') return b.toString();
+                if (c != '\\') { b.append(c); continue; }
+                char e = s.charAt(i++);
+                switch (e) {
+                    case 'n': b.append('\n'); break;
+                    case 't': b.append('\t'); break;
+                    case 'r': b.append('\r'); break;
+                    case 'b': b.append('\b'); break;
+                    case 'f': b.append('\f'); break;
+                    case 'u': b.append((char) Integer.parseInt(s.substring(i, i + 4), 16)); i += 4; break;
+                    default: b.append(e);
+                }
+            }
+        }
+
+        private void expect(char c) {
+            ws();
+            if (s.charAt(i) != c) throw new IllegalArgumentException("JSON 구문 오류 @" + i + ": '" + c + "' 기대, '" + s.charAt(i) + "'");
+            i++;
+        }
+    }
+
+    private static java.util.Map<String, String> kvArgs(String[] args, int from) {
+        java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
+        for (int i = from; i < args.length; i++) {
+            int eq = args[i].indexOf('=');
+            if (eq <= 0) throw new IllegalArgumentException("k=v 형식이 아님: " + args[i]);
+            out.put(args[i].substring(0, eq), args[i].substring(eq + 1));
+        }
+        return out;
+    }
+
     /** selftest 전용: --dry-run <tid> <args…> 는 조립된 명령을 한 줄에 하나씩, --next-tid 는 이 JVM 의 첫 tid 를 출력한다. */
     public static void main(String[] args) throws Exception {
         if (args.length == 1 && "--next-tid".equals(args[0])) {
@@ -431,6 +826,19 @@ final class BatchLauncher {
             List<String> cmd = buildCommand(args[1], Arrays.asList(args).subList(2, args.length));
             for (java.util.Map.Entry<String, String> e : buildEnv(args[1]).entrySet()) System.out.println("ENV " + e.getKey() + "=" + redact(e.getValue()));
             for (String tok : cmd) System.out.println(tok);
+            return;
+        }
+        if (args.length >= 4 && "--plain-dry-run".equals(args[0])) {        // <tid> <entryStem> <containerJdbcUrl|-> [k=v…] — env·overlay(마스킹)·argv 토큰
+            PlainPlan plan = plainPlan(args[1], args[2], "-".equals(args[3]) ? null : args[3], kvArgs(args, 4));
+            for (java.util.Map.Entry<String, String> e : plan.env().entrySet()) System.out.println(redact("ENV " + e.getKey() + "=" + e.getValue()));
+            for (java.util.Map.Entry<String, java.util.Map<String, String>> f : plan.overlay().entrySet())
+                for (java.util.Map.Entry<String, String> e : f.getValue().entrySet()) System.out.println(redact("OVERLAY " + f.getKey() + " " + e.getKey() + "=" + e.getValue()));   // 키 이름 패턴(password 등)으로 값까지 가린다
+            for (String tok : plan.command()) System.out.println(tok);
+            return;
+        }
+        if (args.length >= 4 && "--plain-launch".equals(args[0])) {         // <tid> <entryStem> <timeoutSec> [k=v…] — schema 없음(HTTP 전용 진입점)
+            Result r = launchPlain(args[1], args[2], null, null, kvArgs(args, 4), Duration.ofSeconds(Long.parseLong(args[3])), null);
+            System.out.println("EXIT=" + r.exitCode());
             return;
         }
         if (args.length > 2 && "--launch".equals(args[0])) {

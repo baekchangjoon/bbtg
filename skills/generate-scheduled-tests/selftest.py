@@ -53,11 +53,13 @@ def _javac_major(javac):
 
 TEMPLATES = _SKILL / "templates"
 BATCH_TEMPLATES = _SKILL.parent / "generate-batch-tests" / "templates"
+COMMON_TEMPLATES = _SKILL.parent / "common_lib" / "java_templates"             # 4c: TestSchema·SchemaDb 공통 위치 (spec §8.1)
 OVERRIDE = TEMPLATES / "override" / "io" / "bbtg" / "override"
 SUPPORT = _SKILL / "selftest_support"
 FIXTURE = _ROOT / "tests" / "springboot-scheduled"
 SUPPORT_CLASSES = ("BatchLauncher", "BatchMeta", "Db")                       # 1차 generate-batch-tests/templates
-SCHEDULED_CLASSES = ("SchemaDb", "TestSchema", "ScheduledLauncher", "InvokeLauncher", "QuartzMeta", "MiniJson", "CronEval")
+COMMON_CLASSES = ("SchemaDb", "TestSchema")                                   # common_lib/java_templates
+SCHEDULED_CLASSES = ("ScheduledLauncher", "InvokeLauncher", "QuartzMeta", "MiniJson", "CronEval")
 OVERRIDE_SOURCES = ("BbtgOverrideConfig", "NoopTaskScheduler", "InvokeRunner", "QuartzTriggerRunner")
 PKG = "bbtg.selftest"
 
@@ -185,7 +187,7 @@ def compile_all(dest: Path, include_quartz=True):
     src = dest.parent / (dest.name + "-src")
     src.mkdir(parents=True, exist_ok=True)
     files = []
-    for d, names in ((BATCH_TEMPLATES, SUPPORT_CLASSES), (TEMPLATES, SCHEDULED_CLASSES)):
+    for d, names in ((BATCH_TEMPLATES, SUPPORT_CLASSES), (COMMON_TEMPLATES, COMMON_CLASSES), (TEMPLATES, SCHEDULED_CLASSES)):
         for n in names:
             text = (d / (n + ".java")).read_text(encoding="utf-8")
             (src / (n + ".java")).write_text(text.replace("${PACKAGE}", PKG), encoding="utf-8")
@@ -218,9 +220,9 @@ def run_checks():
     # ---------- 컴파일 ----------
     t0 = time.time()
     firsts = {n: (d / (n + ".java")).read_text(encoding="utf-8").split("\n", 1)[0]
-              for d, names in ((BATCH_TEMPLATES, SUPPORT_CLASSES), (TEMPLATES, SCHEDULED_CLASSES)) for n in names}
+              for d, names in ((BATCH_TEMPLATES, SUPPORT_CLASSES), (COMMON_TEMPLATES, COMMON_CLASSES), (TEMPLATES, SCHEDULED_CLASSES)) for n in names}
     check("부록 A.1: 지원 클래스 10종 1행 package ${PACKAGE};", sorted(n for n, f in firsts.items() if f == "package ${PACKAGE};"),
-          sorted(SUPPORT_CLASSES + SCHEDULED_CLASSES))
+          sorted(SUPPORT_CLASSES + COMMON_CLASSES + SCHEDULED_CLASSES))
     check("부록 A.1: override 4종 고정 패키지 io.bbtg.override", [(OVERRIDE / (n + ".java")).read_text(encoding="utf-8").split("\n", 1)[0] for n in OVERRIDE_SOURCES],
           ["package io.bbtg.override;"] * 4)
     r = compile_all(_WORK / "classes")
@@ -467,7 +469,7 @@ def run_checks():
     nosl_src, nosl_cls = _WORK / "nosl-src", _WORK / "nosl-classes"
     nosl_src.mkdir(parents=True, exist_ok=True)
     nosl_files = []
-    for d, names in ((BATCH_TEMPLATES, SUPPORT_CLASSES), (TEMPLATES, ("SchemaDb", "InvokeLauncher", "MiniJson"))):
+    for d, names in ((BATCH_TEMPLATES, SUPPORT_CLASSES), (COMMON_TEMPLATES, COMMON_CLASSES), (TEMPLATES, ("InvokeLauncher", "MiniJson"))):
         for n in names:
             (nosl_src / (n + ".java")).write_text((d / (n + ".java")).read_text(encoding="utf-8").replace("${PACKAGE}", PKG), encoding="utf-8")
             nosl_files.append(str(nosl_src / (n + ".java")))
@@ -752,7 +754,7 @@ def run_checks():
     solo = _WORK / "solo-src"
     solo.mkdir(exist_ok=True)
     for n in ("SchemaDb", "TestSchema"):
-        (solo / (n + ".java")).write_text((TEMPLATES / (n + ".java")).read_text(encoding="utf-8").replace("${PACKAGE}", PKG), encoding="utf-8")
+        (solo / (n + ".java")).write_text((COMMON_TEMPLATES / (n + ".java")).read_text(encoding="utf-8").replace("${PACKAGE}", PKG), encoding="utf-8")
     sc = subprocess.run([JAVAC, "--release", "17", "-encoding", "UTF-8", "-d", str(_WORK / "solo-classes"), str(solo / "SchemaDb.java"), str(solo / "TestSchema.java")],
                         capture_output=True, text=True, timeout=120)
     check("Final#11: SchemaDb·TestSchema 만으로 컴파일 (Db 의존 없음)", (sc.returncode, sc.stderr[-600:]), (0, ""))

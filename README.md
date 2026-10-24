@@ -52,12 +52,12 @@ bbtg/
     ├── run-batch-job/       # 배치 컨테이너 N회 실행 + 실행별 JaCoCo exec 머지
     ├── generate-batch-tests/    # 배치 테스트 생성 파이프라인 (+ templates/: BatchLauncher.java, BatchMeta.java)
     ├── run-scheduled-job/       # 스케줄 테스트 실행: 오버라이드 jar 빌드 + 기동 프로브 + 실행별 JaCoCo exec 머지
-    ├── generate-scheduled-tests/    # 스케줄 배치 테스트 생성 파이프라인 (+ templates/: ScheduledLauncher, InvokeLauncher, QuartzMeta, TestSchema 등, templates/override/: 주입 호출기 빈)
+    ├── generate-scheduled-tests/    # 스케줄 배치 테스트 생성 파이프라인 (+ templates/: ScheduledLauncher, InvokeLauncher, QuartzMeta 등, templates/override/: 주입 호출기 빈)
     ├── run-listener-tests/      # 리스너 테스트 실행: 공유 SUT 기동 + 준비 게이트 + 브로커 자원 레지스트리·누수 게이트 + 오버라이드 jar 빌드·기동 프로브
     ├── generate-listener-tests/ # 리스너 테스트 생성 파이프라인 (+ templates/: ListenerEnv, KafkaProbe, RabbitProbe, ListenerLauncher, templates/override/: ListenerIsolationConfig)
     ├── run-dbjob-tests/         # DB 저장 잡 테스트 실행: 공유 SUT 기동 + 준비 게이트(주차 포함) + 스키마 레지스트리·누수 게이트 + 오버라이드 jar 빌드·기동 프로브
     ├── generate-dbjob-tests/    # DB 저장 잡 테스트 생성 파이프라인 (+ templates/: DbJobEnv, DbJobAdapter, JobRunr9Adapter, DbScheduler16Adapter, JavaSerial, templates/override/: DbJobInvokeRunner)
-    ├── common_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거, 공유 SUT 수명주기 shared_sut.py, 버전 어댑터 dbjob_adapters/ 등)
+    ├── common_lib/               # 공통 라이브러리 (Java 파서, ER 그래프, 로거, 공유 SUT 수명주기 shared_sut.py, 버전 어댑터 dbjob_adapters/, 생성기 공통 Java 템플릿 java_templates/: TestSchema·SchemaDb 등)
     ├── inspect-stack/         # 프로젝트 기술 스택 탐지
     ├── dependency-map/          # Controller 의존성 트리 분석
     ├── scan-test-assets/      # 기존 테스트 자산 스캔 (중복/지원클래스/태그규약/빌드필터)

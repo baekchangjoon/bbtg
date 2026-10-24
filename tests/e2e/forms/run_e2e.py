@@ -2041,7 +2041,7 @@ F11_STARTUP_PROBE = {"f10": {"injection_ok": True, "startup_seconds": 1.0, "reco
 
 
 SUPPORT_TEMPLATE_DIRS = (SKILLS / "generate-batch-tests" / "templates", SKILLS / "generate-scheduled-tests" / "templates",
-                         SKILLS / "common_lib" / "java_templates")    # 4c: TestSchema·SchemaDb 공통 위치(spec §8.1, Task 12 전에는 없는 디렉터리 — glob 이 비어 무해)
+                         SKILLS / "common_lib" / "java_templates")    # 4c: TestSchema·SchemaDb 공통 위치(spec §8.1, Task 12 가 옮김)
 # 4c E2E-F11 (R-11: spec 은 cron-utils·one-shot 둘을 요구 — E2E-F9 실행에 다섯 앱 고정 예제가 모두 필요하므로 다섯 모두 검사)
 F11_4C = {F9_KEY[a]: (EX_F9 / a, JCM / a, a) for a in F9_APPS}         # 키 → (고정 예제, fixture, F4C_EXPECT 키)
 

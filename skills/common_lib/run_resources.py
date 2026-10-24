@@ -3,6 +3,7 @@
 
 run-scheduled-job/cli.py 에서 옮겨 왔다(REQ-238a) — 2차 selftest 가 `cli.<name>` 으로 참조하므로 run-scheduled-job 은 같은 이름으로 재노출한다.
   · 오버라이드 jar 빌드: find_javac, javac_major, detect_java_release, build_override (OverrideBuildError)
+  · 테스트 스키마 sys props: db_admin_sys_props, schema_sys_props (4c — run-batch-job 1회 실행형도 쓴다)
   · 스키마 레지스트리·누수·정리: schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command,
     leaked_schemas, drop_registered_schemas, schema_precheck
   · exec 머지: merge_run_exec
@@ -133,6 +134,24 @@ def _build_override_in(project_dir: Path, jar: Path, work: Path, release: int, j
             z.write(f, f.relative_to(classes).as_posix())
     os.replace(tmp, out)
     return out
+
+# ---------------------------------------------------------------- 테스트 스키마 sys props (TestSchema, 4c Task 12 추출)
+
+ENV_DB_ADMIN_PASSWORD = "BBTG_DB_ADMIN_PASSWORD"   # TestSchema.adminConnection 폴백 — -Dtest.db.admin.password 가 없을 때 env 로만 받는다 (4c run-batch-job)
+
+
+def db_admin_sys_props(db_url, admin_user, admin_password=None) -> list:
+    """TestSchema 관리자 접속 -Dtest.db.admin.*. admin_password 가 None 이면 비밀번호 -D 를 빼고 호출자가 env ENV_DB_ADMIN_PASSWORD 로 넘긴다."""
+    props = ["-Dtest.db.admin.url=%s" % db_url, "-Dtest.db.admin.user=%s" % admin_user]
+    return props + ([] if admin_password is None else ["-Dtest.db.admin.password=%s" % admin_password])
+
+
+def schema_sys_props(schema_base, ddl_files, ddl_strategy, registry, container_url, dialect) -> list:
+    """TestSchema 의 -Dtest.schema.* (이름 기준·DDL·레지스트리·컨테이너 URL·dialect·GRANT) — run-scheduled-job·run-batch-job(1회 실행형 F9) 공용."""
+    return ["-Dtest.schema.base=%s" % schema_base, "-Dtest.schema.ddl=%s" % ",".join(str(f) for f in ddl_files),
+            "-Dtest.schema.ddl-strategy=%s" % (ddl_strategy or "files"), "-Dtest.schema.registry=%s" % registry,
+            "-Dtest.schema.container-url=%s" % container_url, "-Dtest.schema.dialect=%s" % dialect, "-Dtest.schema.grant=true"]
+
 
 # ---------------------------------------------------------------- 스키마 레지스트리·누수·정리 (REQ-131~133)
 

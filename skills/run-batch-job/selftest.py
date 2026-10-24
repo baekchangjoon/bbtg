@@ -35,6 +35,7 @@ if not (JAVAC and JAVA):
 elif _javac_major(JAVAC) < 17:
     _JAVA_SKIP_REASON = "javac %d < 17 (템플릿은 record/Files.writeString 사용; JAVA_HOME 을 JDK 17+ 로 지정)" % _javac_major(JAVAC)
 TEMPLATES = _SKILL.parent / "generate-batch-tests" / "templates"
+COMMON_TEMPLATES = _SKILL.parent / "common_lib" / "java_templates"
 SUPPORT = _SKILL / "selftest_support"
 
 # REQ-025: compose 프로젝트명 정규화
@@ -271,7 +272,10 @@ else:
     _cls = Path(tempfile.mkdtemp())
     for t in ("BatchLauncher.java", "BatchMeta.java"):
         (_cls / t).write_text((TEMPLATES / t).read_text(encoding="utf-8").replace("package ${PACKAGE};", ""), encoding="utf-8")
-    r = subprocess.run([JAVAC, "-d", str(_cls), str(_cls / "BatchLauncher.java"), str(_cls / "BatchMeta.java")], capture_output=True, text=True)
+    for t in ("TestSchema.java", "SchemaDb.java"):                       # 4c: launchPlainMain 이 TestSchema 를 받는다 (common_lib/java_templates)
+        (_cls / t).write_text((COMMON_TEMPLATES / t).read_text(encoding="utf-8").replace("package ${PACKAGE};", ""), encoding="utf-8")
+    r = subprocess.run([JAVAC, "-d", str(_cls)] + [str(_cls / t) for t in ("BatchLauncher.java", "BatchMeta.java", "TestSchema.java", "SchemaDb.java")],
+                       capture_output=True, text=True)
     check("REQ-052: 템플릿 컴파일", r.returncode, 0)
     if r.returncode != 0:
         print("  ❌ 템플릿 컴파일 실패 — 이후 Java 케이스를 중단합니다\n%s" % r.stderr)
@@ -458,6 +462,97 @@ else:
     subprocess.run([JAVA] + ["-D%s=%s" % kv for kv in _ovp2.items()] + ["-cp", str(_cls), "BatchLauncher", "--remove-overlay", "T12"], capture_output=True, text=True, timeout=60)
     check("REQ-524a(#7): removeOverlay 는 tid 디렉터리만 지우고 루트 bbtg-overlay 는 남긴다", (_ov2.is_dir(), (_ov2 / "T12").exists()), (True, False))
     shutil.rmtree(_ov2, ignore_errors=True)
+    # ─── 4c Task 12: BatchLauncher.launchPlainMain (1회 실행형 F9, spec §8.1, R-5·R-10) — 가짜 docker ───
+    _osd = Path(tempfile.mkdtemp(prefix="rbj-os-"))
+    for _sub in ("bm", "src/main/resources", "ov", "runs"):
+        (_osd / _sub).mkdir(parents=True)
+    (_osd / "src/main/resources/app.properties").write_text(
+        "# app\ndb.url=jdbc:mysql://localhost:3306/app\ndb.user=app\ndb.password=app\npartner.base-url=http://partner.example:8080\n", encoding="utf-8")
+    (_osd / "runtime.json").write_text(json.dumps({"runtime": "plain", "container_db": {"url": "jdbc:mysql://db:3306/app", "user": "app", "password": "apppw99"}}),
+                                       encoding="utf-8")
+    _ov_src = lambda k, r: {"key": k, "source": {"kind": "classpath_file", "file": "app.properties"}, "via": "overlay_file", "role": r}
+    _os_entry = {"kind": "cron_main", "name": "com.example.os.ExportMain#export@0", "file_stem": "export-main-export", "scheduler": "one_shot",
+                 "lifecycle": "terminating", "runtime": "plain", "launch": {"runtime_main": {"main": "com.example.os.ExportMain", "style": "plain", "args_format": ""}},
+                 "overrides": [_ov_src("db.url", "db_url"), _ov_src("db.user", "db_user"), _ov_src("db.password", "db_password"),
+                               _ov_src("partner.base-url", "base_url")],
+                 "effects": {"tables": [{"name": "export_input", "access": "read"}, {"name": "export_result", "access": "insert"}], "url_properties": ["partner.base-url"]},
+                 "external_isolation": {"mode": "url_prefix"}}
+    _ping_entry = {"kind": "cron_main", "name": "com.example.ping.PingMain#ping@0", "file_stem": "ping-main-ping", "scheduler": "one_shot", "lifecycle": "terminating",
+                   "runtime": "plain", "launch": {"runtime_main": {"main": "com.example.ping.PingMain", "style": "plain", "args_format": ""}},
+                   "overrides": [{"key": "partner.base-url", "source": {"kind": "sysprop"}, "via": "jvm_sysprop", "role": "base_url"},
+                                 {"key": "PARTNER_MODE", "source": {"kind": "sysenv"}, "via": "env", "role": "mode"},
+                                 {"key": "PATH", "source": {"kind": "sysenv"}, "via": "env", "role": "mode"}],
+                   "effects": {"tables": [], "url_properties": ["partner.base-url"]}, "external_isolation": {"mode": "url_prefix"}}
+    (_osd / "bm/export-main-export.json").write_text(json.dumps(_os_entry), encoding="utf-8")
+    (_osd / "bm/ping-main-ping.json").write_text(json.dumps(_ping_entry), encoding="utf-8")
+    _osp = {"test.run.id": "R1", "test.batch.batch-map-dir": str(_osd / "bm"), "test.batch.runtime-json": str(_osd / "runtime.json"),
+            "test.batch.project-dir": str(_osd), "test.batch.overlay-dir": str(_osd / "ov"), "test.batch.run-dir": str(_osd / "runs"),
+            "test.batch.docker-bin": _fake}
+
+    def _osj(args, props=None, timeout=60):
+        return subprocess.run([JAVA, "-Dfile.encoding=UTF-8", "-Dsun.stdout.encoding=UTF-8", "-Dsun.stderr.encoding=UTF-8"]
+                              + ["-D%s=%s" % kv for kv in dict(_osp, **(props or {})).items()] + ["-cp", str(_cls), "BatchLauncher"] + list(args),
+                              capture_output=True, text=True, timeout=timeout)
+    _SURL = "jdbc:mysql://db:3306/app_T9?connectionTimeZone=UTC"
+    _pd = _osj(["--plain-dry-run", "T9", "export-main-export", _SURL]).stdout.split("\n")
+    _bi = _pd.index("batch") if "batch" in _pd else -1
+    check("REQ-534d: launchPlainMain argv — batch service, main FQN, schema JDBC URL role, /t/<tid> base url, overlay mount",
+          (_pd[_bi + 1:_bi + 2], _pd[_pd.index("--name") + 1] if "--name" in _pd else None, "bbtg.run=R1" in _pd, "%s/T9:/bbtg-overlay:ro" % (_osd / "ov") in _pd,
+           "OVERLAY app.properties db.url=" + _SURL in _pd, "OVERLAY app.properties partner.base-url=http://wiremock:8080/t/T9" in _pd,
+           "OVERLAY app.properties db.user=app" in _pd, any("apppw99" in x for x in _pd), any("bbtg.tid" in x for x in _pd)),
+          (["com.example.os.ExportMain"], "bbtg-R1-T9", True, True, True, True, True, False, False))
+    _pp2 = _osj(["--plain-dry-run", "T9", "ping-main-ping", "-", "PARTNER_MODE=fast"]).stdout.split("\n")
+    check("REQ-534d: launchPlainMain via jvm_sysprop → JAVA_TOOL_OPTIONS, env → -e <name> (value in child env), HTTP-only entry needs no schema",
+          ("ENV JAVA_TOOL_OPTIONS=-Dpartner.base-url=http://wiremock:8080/t/T9" in _pp2, "ENV PARTNER_MODE=fast" in _pp2,
+           _pp2[_pp2.index("PARTNER_MODE") - 1] == "-e" if "PARTNER_MODE" in _pp2 else False, any(x.startswith("-v") for x in _pp2), _pp2[-2:]),
+          (True, True, True, False, ["com.example.ping.PingMain", ""]))
+    _pe = _osj(["--plain-dry-run", "T9", "ping-main-ping", "-", "PATH=/evil"])
+    check("REQ-534d: launchPlainMain env override key on the host deny list → IllegalArgumentException",
+          (_pe.returncode != 0, "IllegalArgumentException" in _pe.stderr and "env override key not allowed: PATH" in _pe.stderr), (True, True))
+    _pu = _osj(["--plain-dry-run", "T9", "export-main-export", _SURL, "nope.key=1"])
+    _pdb = _osj(["--plain-dry-run", "T9", "export-main-export", _SURL, "db.url=jdbc:mysql://elsewhere/x"])
+    check("REQ-534d: unknown/DB override key → IllegalArgumentException",
+          ("IllegalArgumentException: unknown override key nope.key" in _pu.stderr, "IllegalArgumentException" in _pdb.stderr and "DB 키 db.url" in _pdb.stderr),
+          (True, True))
+    _pn = _osj(["--plain-dry-run", "T9", "export-main-export", "-"])
+    check("REQ-534d: schema null with DB effects → IllegalStateException",
+          (_pn.returncode != 0, "IllegalStateException" in _pn.stderr and "has DB effects but schema is null" in _pn.stderr), (True, True))
+    os.environ["FAKE_DOCKER_LOG"] = str(_osd / "docker-to.log")
+    _pt = [_osj(["--plain-launch", "T7", "ping-main-ping", s]) for s in ("601", "0")]
+    check("REQ-534d: launchPlainMain timeout > 10min → IllegalArgumentException",
+          ([("IllegalArgumentException" in x.stderr and "<= 10 minutes" in x.stderr) for x in _pt], (_osd / "docker-to.log").exists(),
+           sorted(p.name for p in (_osd / "runs").iterdir())), ([True, True], False, []))
+    _slow_os = {"test.batch.launch-argv": slow_argv}
+    os.environ["FAKE_DOCKER_LOG"] = str(_osd / "docker.log")
+    _ptl = _osj(["--plain-launch", "T8", "ping-main-ping", "1"], _slow_os)
+    _trec = json.loads((_osd / "runs/T8.json").read_text(encoding="utf-8")) if (_osd / "runs/T8.json").exists() else {}
+    check("REQ-534d: launchPlainMain timeout → destroy + docker rm + run record TIMEOUT forced",
+          ("one-shot timeout after PT1S" in _ptl.stderr, "rm -f bbtg-R1-T8" in ((_osd / "docker.log").read_text() if (_osd / "docker.log").exists() else ""),
+           (_trec.get("state"), _trec.get("exit_code"), _trec.get("forced"), _trec.get("leak"), _trec.get("args"))),
+          (True, True, ("TIMEOUT", -1, True, False, ["com.example.ping.PingMain"])))
+    os.environ["FAKE_DOCKER_RM_EXIT"] = "1"
+    _ptk = _osj(["--plain-launch", "T6", "ping-main-ping", "1"], _slow_os)
+    os.environ.pop("FAKE_DOCKER_RM_EXIT")
+    _krec = json.loads((_osd / "runs/T6.json").read_text(encoding="utf-8")) if (_osd / "runs/T6.json").exists() else {}
+    check("REQ-595a: launchPlainMain leak path calls markLeak",
+          ("rm failed" in _ptk.stderr, (_krec.get("state"), _krec.get("forced"), _krec.get("leak")), rbj.record_leaks(_osd / "runs")),
+          (True, ("TIMEOUT", True, True), ["T6"]))
+    _jb = subprocess.run([JAVA, '-Dtest.batch.jvm-props={"BBTG.Agent.Test.fail-cron":"1"}', "-cp", str(_cls), "BatchLauncher", "--dry-run", "T9"],
+                         capture_output=True, text=True, timeout=60)
+    _jok = subprocess.run([JAVA, '-Dtest.batch.jvm-props={"bbtg.agent.period":"1"}', "-cp", str(_cls), "BatchLauncher", "--dry-run", "T9"],
+                          capture_output=True, text=True, timeout=60)
+    check("REQ-534b(T9-c): BatchLauncher.jvmPropsOf rejects bbtg.agent.test. -D keys (case-insensitive); other bbtg.agent. keys pass",
+          ("IllegalArgumentException" in _jb.stderr and "agent test switch prefix" in _jb.stderr, _jok.returncode,
+           "ENV JAVA_TOOL_OPTIONS=-Dbbtg.agent.period=1" in _jok.stdout.split("\n")), (True, 0, True))
+    import re
+    from common_lib import config_sources as _cs
+    _bl_src = (TEMPLATES / "BatchLauncher.java").read_text(encoding="utf-8")
+    _bjp = re.search(r"ENV_KEY_DENY_PREFIXES\s*=\s*\{([^}]*)\}", _bl_src)
+    _bjn = re.search(r"ENV_KEY_DENY_NAMES\s*=\s*java\.util\.Set\.of\(([^)]*)\)", _bl_src)
+    check("REQ-534d: BatchLauncher ENV_KEY_DENY_* and AGENT_TEST_PREFIX == Python config_sources",
+          (re.findall(r'"([^"]+)"', _bjp.group(1)) if _bjp else None, sorted(re.findall(r'"([^"]+)"', _bjn.group(1))) if _bjn else None,
+           re.findall(r'AGENT_TEST_PREFIX = "([^"]+)"', _bl_src)),
+          (list(_cs.ENV_KEY_DENY_PREFIXES), sorted(_cs.ENV_KEY_DENY_NAMES), [_cs.AGENT_TEST_PROP_PREFIX]))
     # REQ-026: exec 머지 (JaCoCo agent/cli 가 로컬 캐시에 있을 때만)
     ver = find_jacoco_common_version(); agent = find_jacoco_jar("org.jacoco.agent", ver); cli = find_jacoco_jar("org.jacoco.cli", ver)
     if not (agent and cli):
@@ -486,6 +581,29 @@ else:
         check("REQ-047: 6.x 합성 스키마 1건 식별", "V6:OK" in r.stdout, True)
         check("REQ-039: 0건 → 메타 미기록 (polling 후)", "NONE:메타 미기록" in r.stdout, True)
         check("REQ-047: 메타 스키마 부재 → 메타 미기록", "EMPTY:메타 미기록" in r.stdout, True)
+        # 4c Task 12: launchPlainMain + 실제 TestSchema(H2) — run record schema·schema_tables(DROP 전), exit 2, overlay 내용 parity·삭제, 관리자 비밀번호 env 폴백
+        subprocess.run([JAVAC, "-cp", str(_cls), "-d", str(_cls), str(SUPPORT / "OneShotProbe.java"), str(SUPPORT / "ExitMain.java")], check=True)
+        (_osd / "ddl.sql").write_text("CREATE TABLE export_result (id INT);\nCREATE TABLE export_input (id INT);\n", encoding="utf-8")
+        _otid = "TR1AAAA0042"
+        _oexit = json.dumps([JAVA, "-Dexit=2", "-Dov=%s" % (_osd / "ov" / _otid / "app.properties"), "-cp", str(_cls), "ExitMain"])
+        _oprops = dict(_osp, **{"test.batch.launch-argv": _oexit, "test.schema.dialect": "h2", "test.schema.grant": "false", "test.schema.base": "app",
+                                "test.db.admin.url": "jdbc:h2:mem:rbjos;DB_CLOSE_DELAY=-1", "test.db.admin.user": "sa",
+                                "test.schema.container-url": "jdbc:h2:mem:cont", "test.schema.ddl": str(_osd / "ddl.sql")})
+        _orun = subprocess.run([JAVA, "-Dfile.encoding=UTF-8"] + ["-D%s=%s" % kv for kv in _oprops.items()] + ["-cp", "%s:%s" % (_cls, h2), "OneShotProbe",
+                                _otid, "export-main-export", "60"], capture_output=True, text=True, timeout=120,
+                               env=dict(os.environ, BBTG_DB_ADMIN_PASSWORD="adminpw9"))
+        _orec = json.loads((_osd / "runs" / (_otid + ".json")).read_text(encoding="utf-8")) if (_osd / "runs" / (_otid + ".json")).exists() else {}
+        check("REQ-534d: run record EXITED with exit code 2",
+              ("EXIT=2" in _orun.stdout, {k: _orec.get(k) for k in ("state", "exit_code", "forced", "leak", "args", "schema", "schema_tables")}),
+              (True, {"state": "EXITED", "exit_code": 2, "forced": False, "leak": False, "args": ["com.example.os.ExportMain"], "schema": "app_" + _otid,
+                      "schema_tables": ["EXPORT_INPUT", "EXPORT_RESULT"]}))
+        _ocu = next((l.split("=", 1)[1] for l in _orun.stdout.splitlines() if l.startswith("CONTAINER_URL=")), "")
+        _oout = _orun.stdout.split("STDOUT_BEGIN\n", 1)[-1].split("STDOUT_END", 1)[0]
+        _want_ov = _cs.overlay_content((_osd / "src/main/resources/app.properties").read_text(encoding="utf-8"),
+                                       {"db.url": _ocu, "db.user": "app", "db.password": "apppw99", "partner.base-url": "http://wiremock:8080/t/" + _otid})
+        check("REQ-534d: launchPlainMain overlay = config_sources.overlay_content (schema container URL, container_db user/password, /t/<tid>) and removed after the run",
+              (_ocu, "OVERLAY_EXISTS=true" in _oout, _want_ov.rstrip("\n") in _oout, (_osd / "ov" / _otid).exists()),
+              ("jdbc:h2:mem:cont;SCHEMA=app_" + _otid, True, True, False))
 
 # ─── 4a forms_precheck (G-I1·G-I2·S-I5) — Java 불필요(모듈 수준, #12). 가짜 docker 의 FAKE_COMPOSE_JSON 으로 compose 모델을 준다 ───
 import hashlib as _hl
@@ -1667,6 +1785,161 @@ with _w14.catch_warnings(record=True) as _wl14:
     _rm14 = rbj._force_rmtree(_ro14)
 check("REQ-595a: _force_rmtree 는 읽기 전용 하위 디렉터리도 지우고 DeprecationWarning 을 내지 않는다",
       (_rm14, _ro14.exists(), [str(w.message) for w in _wl14 if issubclass(w.category, DeprecationWarning)]), (True, False, []))
+
+# ─── 4c Task 12: 1회 실행형 F9 — run-batch-job 스키마 sys props·레지스트리·누수, F2 주입 분리, unsupported 차단, --probe-forms (spec §8) ───
+_OS_OVR = [{"key": k, "source": {"kind": "classpath_file", "file": "app.properties"}, "via": "overlay_file", "role": r}
+           for k, r in (("db.url", "db_url"), ("db.user", "db_user"), ("db.password", "db_password"), ("partner.base-url", "base_url"))]
+_OS_MAP = {"kind": "cron_main", "name": "com.example.os.ExportMain#export@0", "file_stem": "export-main-export", "pascal_name": "ExportMainExport",
+           "scheduler": "one_shot", "lifecycle": "terminating", "runtime": "plain", "form": "F9", "generation": "supported", "generation_reasons": [],
+           "launch": {"runtime_main": {"main": "com.example.os.ExportMain", "style": "plain", "args_format": ""}}, "overrides": _OS_OVR,
+           "effects": {"tables": [{"name": "export_input", "access": "read"}, {"name": "export_result", "access": "insert"}], "url_properties": ["partner.base-url"]},
+           "external_isolation": {"mode": "url_prefix"}, "isolation": {"mode": "db_per_test"}, "probe": {"required": True, "verified": True}}
+
+
+def _mk_os_proj(f2=False, os_map=True, extra_os=None):
+    """1회 실행형(+선택: F2) 프로젝트 — runtime plain, app.properties 원본, init-db DDL, sandbox compose, forms-probe verified."""
+    p = _mk_proj(probe_file=False)
+    rt = json.loads((p / ".bbtg/artifacts/test-env/runtime.json").read_text(encoding="utf-8"))
+    rt.update({"runtime": "plain", "container_db": {"url": "jdbc:mysql://db:3306/app", "user": "app", "password": "apppw99"}})
+    (p / ".bbtg/artifacts/test-env/runtime.json").write_text(json.dumps(rt), encoding="utf-8")
+    (p / "src/main/resources/app.properties").write_text("db.url=jdbc:mysql://localhost:3306/app\ndb.user=app\ndb.password=app\npartner.base-url=http://x\n",
+                                                          encoding="utf-8")
+    (p / "src/main/resources/legacy-db.properties").write_text("legacy.db.url=x\n", encoding="utf-8")
+    (p / "docker/init-db").mkdir(parents=True)
+    (p / "docker/init-db/00-init.sql").write_text("CREATE TABLE export_result (id INT);\n", encoding="utf-8")
+    bm = p / ".bbtg/artifacts/batch-map"
+    if not f2:
+        (bm / "settle.json").unlink()
+    else:
+        (bm / "settle.json").write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": True},
+                                                    "overrides": [{"key": "batch.db.url", "via": "jvm_sysprop", "role": "db_url"},
+                                                                  {"key": "legacy.db.url", "via": "overlay_file", "role": "db_url",
+                                                                   "source": {"kind": "classpath_file", "file": "legacy-db.properties"}}]}), encoding="utf-8")
+    entries = {"settle": {"verified": True}} if f2 else {}
+    for m in ([_OS_MAP] if os_map else []) + list(extra_os or []):
+        (bm / (m["file_stem"] + ".json")).write_text(json.dumps(m), encoding="utf-8")
+        entries[m["name"]] = {"verified": True}
+    (p / ".bbtg/artifacts/test-env/forms-probe.json").write_text(json.dumps({"jar_sha256": _jcd(p / "target/app.jar"), "resources": {}, "entries": entries}),
+                                                                 encoding="utf-8")
+    return p
+
+
+_HOST_DB = "jdbc:mysql://localhost:13307/app?connectionTimeZone=UTC"
+_op = _mk_os_proj()
+_oc = rbj.oneshot_config(_op, _op / "docker", "R5", _HOST_DB, "app", "app_pw", "root", "rootpw7")
+_reg = _op / ".bbtg/artifacts/batch-runs/R5/schemas.txt"
+check("REQ-540a: one_shot map → test.schema.* sys props + registry; F2-only project unchanged argv",
+      (_oc["errors"], [x for x in _oc["props"] if x.startswith(("-Dtest.schema.", "-Dtest.db.admin.", "-Dtest.batch."))], _oc["env"], _oc["schema"]),
+      ([], ["-Dtest.batch.batch-map-dir=%s" % (_op / ".bbtg/artifacts/batch-map"), "-Dtest.batch.runtime-json=%s" % (_op / ".bbtg/artifacts/test-env/runtime.json"),
+            "-Dtest.batch.project-dir=%s" % _op, "-Dtest.batch.overlay-dir=%s" % (_op / "docker/bbtg-overlay"),
+            "-Dtest.db.admin.url=%s" % _HOST_DB, "-Dtest.db.admin.user=root", "-Dtest.schema.base=app", "-Dtest.schema.ddl=%s" % (_op / "docker/init-db/00-init.sql"),
+            "-Dtest.schema.ddl-strategy=files", "-Dtest.schema.registry=%s" % _reg, "-Dtest.schema.container-url=jdbc:mysql://db:3306/app",
+            "-Dtest.schema.dialect=mysql", "-Dtest.schema.grant=true"],
+       {"BBTG_DB_ADMIN_PASSWORD": "rootpw7"}, {"base": "app", "dialect": "mysql", "registry": _reg}))
+# F2 전용 프로젝트: 1회 실행형 설정은 비고, forms_config 는 HEAD(4a/4b) 출력과 같다 (green before and after — 골든은 Task 12 직전 코드로 찍음)
+_f2p = _mk_proj(overrides=[{"key": "batch.db.url", "via": "jvm_sysprop", "role": "db_url"}, {"key": "batch.db.password", "via": "jvm_sysprop", "role": "db_password"},
+                           {"key": "partner.base-url", "via": "jvm_sysprop", "role": "base_url"},
+                           {"key": "legacy.db.url", "via": "overlay_file", "role": "db_url", "source": {"kind": "classpath_file", "file": "legacy-db.properties"}}])
+(_f2p / "src/main/resources/legacy-db.properties").write_text("legacy.db.url=x\n", encoding="utf-8")
+_F2_GOLDEN = {"env": {"BBTG_BATCH_JVM_PROPS": "{\"batch.db.password\":\"plain_pass\",\"batch.db.url\":\"jdbc:mysql://db:3306/plaindb\",\"partner.base-url\":\"http://wiremock:8080/t/${TID}\",\"x.y\":\"1\"}",
+                      "BBTG_BATCH_OVERLAY_FILES": "{\"legacy-db.properties\":\"legacy.db.url=jdbc\\\\:mysql\\\\://db\\\\:3306/plaindb\\n\"}",
+                      "BBTG_BATCH_SECRET_VALUES": "[\"plain_pass\"]"},
+              "errors": [], "files": {"legacy-db.properties": "legacy.db.url=jdbc\\:mysql\\://db\\:3306/plaindb\n"},
+              "jvm": {"batch.db.password": "plain_pass", "batch.db.url": "jdbc:mysql://db:3306/plaindb", "partner.base-url": "http://wiremock:8080/t/${TID}", "x.y": "1"},
+              "props": ["-Dtest.batch.forms=required", "-Dtest.batch.secret-keys=[\"batch.db.password\"]", "-Dtest.batch.overlay-dir=/cdir/bbtg-overlay"]}
+check("REQ-540a: F2-only project — oneshot_config empty, forms_config byte-identical to 4b (green before and after)",
+      (rbj.oneshot_config(_f2p, _f2p / "docker", "R5", _HOST_DB, "", "", "root", "x"), rbj.forms_config(_f2p, Path("/cdir"), "R1", ["x.y=1"])),
+      ({"props": [], "env": {}, "errors": [], "schema": None}, _F2_GOLDEN))
+_mx = _mk_os_proj(f2=True)
+_mxc = rbj.forms_config(_mx, _mx / "docker", "R5", [])
+check("REQ-534d: one-shot maps are not fed into the F2 runner (jvm-props·overlay-files from F2 maps only; one-shot errors use launchPlainMain vias)",
+      (sorted(_mxc["jvm"]), sorted(_mxc["files"]), _mxc["errors"]), (["batch.db.url"], ["legacy-db.properties"], []))
+_oe = rbj.oneshot_config(_op, _op / "docker", "R5", "", "app", "", "root", "")
+check("REQ-540a: one-shot with DB effects — missing --db-url / admin password → fail closed (precheck errors, no schema props)",
+      (len(_oe["errors"]), any("--db-url" in e for e in _oe["errors"]), any("관리자 비밀번호" in e for e in _oe["errors"]), _oe["schema"]), (2, True, True, None))
+_hp = _mk_os_proj(os_map=False, extra_os=[dict(_OS_MAP, name="com.example.ping.PingMain#ping@0", file_stem="ping-main-ping",
+                                               effects={"tables": [], "url_properties": ["partner.base-url"]}, overrides=[_OS_OVR[3]])])
+_hc = rbj.oneshot_config(_hp, _hp / "docker", "R5", "", "", "", "root", "")
+check("REQ-534d: HTTP-only one-shot → batch-map/runtime/overlay props only, no test schema",
+      (_hc["errors"], [x.split("=", 1)[0] for x in _hc["props"]], _hc["schema"]),
+      ([], ["-Dtest.batch.batch-map-dir", "-Dtest.batch.runtime-json", "-Dtest.batch.project-dir", "-Dtest.batch.overlay-dir"], None))
+_uo = _mk_os_proj(os_map=False, extra_os=[dict(_OS_MAP, generation="unsupported", generation_reasons=["jdbc_url_hardcoded: x"])])
+(_uo / "src/test/java/p").mkdir(parents=True)
+(_uo / "src/test/java/p/ExportMainExportBatchBlackBoxTest.java").write_text("class X {}", encoding="utf-8")
+_uerr = rbj.unsupported_test_errors(_uo, "", pred=lambda m: m.get("kind") == "batch_job" or rbj.one_shot(m))
+check("REQ-534d: unsupported one-shot F9 test (<pascal>BatchBlackBoxTest) is blocked by run-batch-job",
+      (len(_uerr), "ExportMainExportBatchBlackBoxTest" in (_uerr or [""])[0]), (1, True))
+_r, _l = _main(_uo, "--test-cmd", _OKCMD, "--skip-package", "--db-url", _HOST_DB, "--db-admin-password", "rootpw7")
+check("REQ-534d: main() blocks the unsupported one-shot test before infra (exit 3)", (_r.returncode, "generation: unsupported" in _r.stdout, " up " in _l), (3, True, False))
+# 누수: 테스트 명령이 레지스트리에 '+스키마' 만 남기면 exit 4, '+'/'-' 짝이면 0 (가짜 docker 의 SHOW DATABASES 는 빈 결과)
+_lp = _mk_os_proj()
+_lreg = _lp / ".bbtg/artifacts/batch-runs/R9/schemas.txt"
+_leak_cmd = "printf '+app_TR9AAAA0001\\n' >> %s; %s #" % (_lreg, _OKCMD)
+_ok_cmd = "printf '+app_TR9AAAA0001\\n-app_TR9AAAA0001\\n' >> %s; %s #" % (_lreg, _OKCMD)
+_r, _l = _main(_lp, "--test-cmd", _leak_cmd, "--skip-package", "--db-url", _HOST_DB, "--db-admin-password", "rootpw7")
+check("REQ-595a: leaked test schema after run → exit 4",
+      (_r.returncode, "스키마 누수 검출" in _r.stdout and "app_TR9AAAA0001" in _r.stdout, "SHOW DATABASES LIKE 'app\\_TR9%'" in _l, "✅ 누수 0" in _r.stdout),
+      (4, True, True, False))
+_r, _l = _main(_lp, "--test-cmd", _ok_cmd, "--skip-package", "--db-url", _HOST_DB, "--db-admin-password", "rootpw7")
+check("REQ-595a: test schema dropped by the test → no schema leak (exit 0); admin password not in argv, schema props passed",
+      (_r.returncode, "스키마 누수" in _r.stdout, "-Dtest.schema.registry=" in _r.stdout, "rootpw7" in _r.stdout), (0, False, True, False))
+
+# --probe-forms: 1회 실행형은 bbtg.tid 없이 [main] 으로 1회, 쓰기 행 수 또는 /t/<tid>/ 요청으로 판정 (spec §8.4)
+
+
+class _OsOps(_FakeOps):
+    """1회 실행형 프로브용 — 프로브 스키마 쓰기 행 수(writes) 를 돌려준다."""
+
+    def __init__(self, writes=0, **kw):
+        super().__init__(**kw)
+        self.writes = writes
+
+    def mysql(self, sql, db="", input_text=None, user=None, password=None):
+        if sql.startswith("SELECT (SELECT COUNT(*) FROM"):
+            self.calls.append(("mysql", sql, db, bool(input_text), user))
+            return 0, "%d\n" % self.writes
+        return super().mysql(sql, db, input_text, user, password)
+
+
+_opp = Path(tempfile.mkdtemp())
+(_opp / "docker/init-db").mkdir(parents=True)
+(_opp / "src/main/resources").mkdir(parents=True)
+(_opp / "src/main/resources/app.properties").write_text("db.url=jdbc:mysql://localhost:3306/app\n", encoding="utf-8")
+_ORT = {"runtime": "plain", "strategy": "copy_dependencies", "db_type": "mysql", "container_db": {"url": "jdbc:mysql://db:3306/app"}}
+_oo = _OsOps(writes=1, params=0, tid_requests=0, run_exit=3)
+_ores = pf.run_probe(_oo, _opp, [_OS_MAP], dict(_ORT), "R1", rebuild=lambda: dict(_ORT), nonce="f01")
+_oruns = [c for c in _oo.calls if c[0] == "compose" and c[1] == "run"]
+_oent = _ores["entries"].get(_OS_MAP["name"]) or {}
+check("REQ-534d: probe one_shot without bbtg.tid arg; verified by schema writes",
+      (list(_oruns[0][-2:]) if _oruns else None, any("bbtg.tid" in str(x) for x in (_oruns[0] if _oruns else ())),
+       [c[1] for c in _oo.calls if c[0] == "mysql" and "COUNT(*)" in c[1]], any("BATCH_JOB_EXECUTION_PARAMS" in str(c) for c in _oo.calls),
+       (_oent.get("verified"), _oent.get("writes"), _oent.get("reason"))),
+      (["batch", "com.example.os.ExportMain"], False, ["SELECT (SELECT COUNT(*) FROM `bbtg_probe_r1_f01`.`export_result`)"], False, (True, 1, None)))
+_oo2 = _OsOps(writes=0, tid_requests=2, run_exit=3)
+_ores2 = pf.run_probe(_oo2, _opp, [_OS_MAP], dict(_ORT), "R1", rebuild=lambda: dict(_ORT), nonce="f02")
+_oent2 = _ores2["entries"].get(_OS_MAP["name"]) or {}
+_http_map = dict(_OS_MAP, effects={"tables": [{"name": "export_input", "access": "read"}], "url_properties": ["partner.base-url"]})
+_oo3 = _OsOps(writes=0, tid_requests=1)
+_oent3 = pf.run_probe(_oo3, _opp, [_http_map], dict(_ORT), "R1", rebuild=lambda: dict(_ORT), nonce="f03")["entries"].get(_OS_MAP["name"]) or {}
+check("REQ-534d: probe one_shot HTTP-only verified by /t/<tid>/ requests",
+      ((_oent2.get("verified"), _oent2.get("external_checked"), _oent2.get("tid_requests")),
+       (_oent3.get("verified"), any("COUNT(*)" in str(c) for c in _oo3.calls if c[0] == "mysql"), [c[1] for c in _oo3.calls if c[0] == "wm-count"])),
+      ((True, True, 2), (True, False, ["/t/PROBE-f03-1/"])))
+_oo4 = _OsOps(writes=0, tid_requests=0, run_exit=1)
+_ores4 = pf.run_probe(_oo4, _opp, [_OS_MAP], dict(_ORT), "R1", rebuild=lambda: dict(_ORT), nonce="f04")
+_oent4 = _ores4["entries"].get(_OS_MAP["name"]) or {}
+check("REQ-534d: probe 0 writes and 0 requests → override_unverified: one_shot overrides did not take effect",
+      (_oent4.get("verified"), _oent4.get("reason"), pf.exit_code_for(_ores4["entries"], _ores4["leaks"])),
+      (False, "override_unverified: one_shot overrides did not take effect", 1))
+check("REQ-534d: probe one_shot judge — class loading error → not verified even with writes/requests; no write effects and no base URL → not verified",
+      (pf.judge_one_shot(3, True, 2, True, "java.lang.NoClassDefFoundError: a/B")["verified"], pf.judge_one_shot(0, False, 0, False, "")["verified"]), (False, False))
+_bad_tab = dict(_OS_MAP, effects={"tables": [{"name": "x`; DROP DATABASE y; --", "access": "insert"}]})
+try:
+    pf.run_probe(_OsOps(writes=1), _opp, [_bad_tab], dict(_ORT), "R1", rebuild=lambda: dict(_ORT), nonce="f05")
+    _bt = "no abort"
+except pf.ProbeAbort as _exc:
+    _bt = "abort" if "식별자" in str(_exc) else str(_exc)
+check("REQ-534d: probe one_shot rejects non-identifier effects table names before SQL (ProbeAbort)", _bt, "abort")
 
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:

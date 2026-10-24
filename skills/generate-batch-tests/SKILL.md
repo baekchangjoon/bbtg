@@ -157,13 +157,13 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind batch \
 | 테스트 클래스 | Job: `{JobPascal}BatchBlackBoxTest`, Runner: `{Runner}RunBlackBoxTest` |
 | setup/teardown SQL | `sql/{job-kebab}-{setup,teardown}.sql` |
 | WireMock 스텁 | `wiremock/{job-kebab}-{external}-{scenario}.json` (`"urlPathPattern": "/t/${TID}/…"`) |
-| 지원 클래스 | `BatchLauncher.java`, `BatchMeta.java` (프로젝트당 1회) |
+| 지원 클래스 | `BatchLauncher.java`, `BatchMeta.java`, `TestSchema.java`, `SchemaDb.java` (프로젝트당 1회) |
 
 대상 저장소 규약(B0.5)이 있으면 그것을 우선한다. 접미사 `Batch`/`Run` 은 HTTP 테스트와 충돌을 막기 위해 항상 붙인다.
 
 ### 지원 클래스 템플릿
 
-`BatchLauncher`·`BatchMeta` 는 **직접 작성하지 말고** `skills/generate-batch-tests/templates/{BatchLauncher,BatchMeta}.java` 를 테스트 소스 루트(테스트 클래스와 같은 패키지)에 복사한 뒤 첫 줄 `package ${PACKAGE};` 만 실제 패키지로 치환한다. 이미 복사돼 있으면 재사용한다. `Db`(JDBC 헬퍼)는 B0.5 에서 기존 클래스를 찾으면 재사용하고, 없으면 `skills/generate-batch-tests/templates/Db.java` 를 같은 방식(첫 줄 `package ${PACKAGE};` 치환)으로 복사한다(static API — 직접 작성 금지). `WireMockStubs` 는 기존 클래스를 찾으면 재사용하고, 없을 때만 HTTP 파이프라인과 같은 역할로 생성한다.
+`BatchLauncher`·`BatchMeta` 는 **직접 작성하지 말고** `skills/generate-batch-tests/templates/{BatchLauncher,BatchMeta}.java` 를 테스트 소스 루트(테스트 클래스와 같은 패키지)에 복사한 뒤 첫 줄 `package ${PACKAGE};` 만 실제 패키지로 치환한다. 이미 복사돼 있으면 재사용한다. `BatchLauncher` 가 `TestSchema` 를 참조하므로(4c 1회 실행형 `launchPlainMain`) `skills/common_lib/java_templates/{TestSchema,SchemaDb}.java` 도 같은 방식으로 **항상** 함께 복사한다(1회 실행형이 없는 프로젝트도 컴파일에 필요). `Db`(JDBC 헬퍼)는 B0.5 에서 기존 클래스를 찾으면 재사용하고, 없으면 `skills/generate-batch-tests/templates/Db.java` 를 같은 방식(첫 줄 `package ${PACKAGE};` 치환)으로 복사한다(static API — 직접 작성 금지). `WireMockStubs` 는 기존 클래스를 찾으면 재사용하고, 없을 때만 HTTP 파이프라인과 같은 역할로 생성한다.
 
 사용 API: `BatchLauncher.nextTid()`, `BatchLauncher.launch(tid, List<String> args, Duration)` → `Result.exitCode()/stdout()/stderr()`, `BatchMeta.findExecutionByParam(job, paramName, value)` → `Execution.status()/exitCode()/step(name)`, `Step.readCount()/writeCount()/filterCount()/processSkipCount()/readSkipCount()/writeSkipCount()/commitCount()/rollbackCount()`.
 

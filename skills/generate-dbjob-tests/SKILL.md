@@ -193,7 +193,8 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind dbjob \
 | 위치 | 파일 | 규칙 |
 |---|---|---|
 | `skills/generate-batch-tests/templates/` | `BatchLauncher.java`, `Db.java` | 항상 |
-| `skills/generate-scheduled-tests/templates/` | `SchemaDb.java`, `TestSchema.java`, `MiniJson.java`, `WireMockStubs.java`, `CronEval.java`, `InvokeLauncher.java` | 항상 |
+| `skills/common_lib/java_templates/` | `SchemaDb.java`, `TestSchema.java` | 항상 |
+| `skills/generate-scheduled-tests/templates/` | `MiniJson.java`, `WireMockStubs.java`, `CronEval.java`, `InvokeLauncher.java` | 항상 |
 | `skills/generate-dbjob-tests/templates/` | `DbJobEnv.java`, `DbJobAdapter.java`, `JavaSerial.java` | 항상 |
 | `skills/generate-dbjob-tests/templates/` | 어댑터 `.java` | **진입점들의 `adapter_java_class`에 해당하는 어댑터만 복사한다.** 대상 진입점들의 batch-map에서 `adapter_java_class` 값을 모아 중복을 없애고, 이름이 같은 `<값>.java` 파일만 복사한다. 쓰지 않는 어댑터를 복사하지 않는다 |
 
