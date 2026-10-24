@@ -2245,8 +2245,8 @@ def _chk_jcm_c4j_purge(output, fixture):     # REQ-534a(env PURGE_CRON 재정의
     if _vias(d).get("PURGE_CRON") != "env":
         e.append("PURGE_CRON via=%s (want env)" % _vias(d).get("PURGE_CRON"))
     ovs = _l_dig(d, "trigger", "overrides") or []
-    if not any(re.fullmatch(r"(--)?PURGE_CRON=\$\{FIRE_CRON_UNIX\}", str(x)) for x in ovs):
-        e.append("trigger.overrides lacks PURGE_CRON=${FIRE_CRON_UNIX}: %s" % ovs)
+    if "--PURGE_CRON=${FIRE_CRON_UNIX}" not in ovs:      # 4b env via 형식(java-executor "--SYNC_INITIAL_MS=…")과 같은 "--<ENV>=<값>" 한 형식 (fix round 1 Ruling)
+        e.append("trigger.overrides lacks --PURGE_CRON=${FIRE_CRON_UNIX} (4b env form): %s" % ovs)
     if _l_dig(d, "job", "exception_handling") != "caught":
         e.append("job.exception_handling: %s (want caught)" % _l_dig(d, "job", "exception_handling"))
     if d.get("file_stem") != "cron4j-main-run-1":
@@ -2353,7 +2353,10 @@ def _chk_jcm_env(service):                   # REQ-526a·d, 534d(1회 실행형�
     return check
 
 
-def _jcm_plan(case_id, app, stem, want_ids, extra=None, mode="scheduled"):
+_CU_EXTERNALIZED_NOTE = "failure continuation not observable for externalized cron-utils entry (fires once)"   # R-6 문구 (Global Constraints)
+
+
+def _jcm_plan(case_id, app, stem, want_ids, extra=None, mode="scheduled", notes=None):
     """plan-tests(4c): 케이스 id 목록(순서 포함) + extra(by_id) 위반. (4b _plan_ids_check 의 공통 키 요구는 cron_main 케이스에 맞지 않아 쓰지 않는다 — spec §11)"""
     def check(output, fixture):
         d = _extract_json(output) or {}
@@ -2361,6 +2364,9 @@ def _jcm_plan(case_id, app, stem, want_ids, extra=None, mode="scheduled"):
         ids = [c.get("id") for c in cases]
         errs = [] if ids == list(want_ids) else ["case ids: %s (want %s) notes=%s" % (ids, list(want_ids), d.get("notes"))]
         by_id = {c.get("id"): c.get("expected") or {} for c in cases}
+        if notes is not None:
+            text = " ".join(d.get("notes")) if isinstance(d.get("notes"), list) else str(d.get("notes") or "")
+            errs += [] if notes in text else ["plan notes lack %r: %r" % (notes, d.get("notes"))]
         return errs + (extra(by_id) if extra and not errs else [])
     return {"id": case_id, "cmd": lambda s, p, f: _SP(s, "plan-tests") + ["--entry-kind", mode, "--batch-map", str(p / app / _JCM_BM / (stem + ".json")),
                                                                           "--output", str(p / app / ".bbtg/artifacts/test-plan")],
@@ -2386,7 +2392,7 @@ def _chk_jcm_derive(output, fixture):         # REQ-505a(선택자 `cron …#set
 
 JCM_PRE_CASES = [
     {"id": "inspect-batch(jcm-cu-list)", "cmd": _jcm_cmd("cron-utils", "--list"), "check": _chk_jcm_list([_CU_REPORT, _CU_AUDIT, _CU_SETTLE], "cron-utils")},
-    {"id": "inspect-batch(jcm-cu-report)", "cmd": _jcm_cmd("cron-utils", "--cron-main", _CU_REPORT, "--no-save"), "check": _chk_jcm_cu_report},
+    {"id": "inspect-batch(jcm-cu-report)", "cmd": _jcm_cmd("cron-utils", "--cron-main", _CU_REPORT), "check": _chk_jcm_cu_report},   # 저장 — plan-tests(jcm-cu-report)
     {"id": "inspect-batch(jcm-cu-settle)", "cmd": _jcm_cmd("cron-utils", "--cron-main", _CU_SETTLE), "check": _chk_jcm_cu_settle},   # 저장 — plan-tests 가 읽는다
     {"id": "inspect-batch(jcm-c4j-list)", "cmd": _jcm_cmd("cron4j", "--list"), "check": _chk_jcm_c4j_list},
     {"id": "inspect-batch(jcm-c4j-archive)", "cmd": _jcm_cmd("cron4j", "--cron-main", _C4J_ARCHIVE), "check": _chk_jcm_c4j_archive},   # 저장
@@ -2406,6 +2412,8 @@ JCM_PRE_CASES = [
     _jcm_plan("plan-tests(jcm-cu-settle)", "cron-utils", "report-main-settle", ["cronAgent_settle", "failureStops_settle", "failureControl_settle"],
               lambda b: [] if "--bbtg.agent.period-ms=2000" in ((b.get("failureStops_settle") or {}).get("override_args") or [])
               else ["failureStops_settle.override_args lacks --bbtg.agent.period-ms=2000: %s" % (b.get("failureStops_settle") or {}).get("override_args")]),
+    _jcm_plan("plan-tests(jcm-cu-report)", "cron-utils", "report-main-report", ["cronProperty_report"],      # R-6: externalized → 실패 케이스 없음 + notes 사유 (조용한 누락 방지)
+              lambda b: [], notes=_CU_EXTERNALIZED_NOTE),
     _jcm_plan("plan-tests(jcm-c4j-archive)", "cron4j", "cron4j-main-execute", ["cronAgent_execute", "failureContinues_execute", "failureControl_execute"]),
     _jcm_plan("plan-tests(jcm-hr-close)", "hand-rolled", "hr-main-close", ["clockShift_close", "failureStops_close", "failureControl_close"],
               lambda b: [] if (b.get("clockShift_close") or {}).get("clock") == {"target": "02:00", "scope": ["com.example.hr"], "lead_eff": 30000}
@@ -2417,7 +2425,7 @@ JCM_PRE_CASES = [
               mode="batch"),
     {"id": "plan-tests(jcm-os-mode-mismatch)", "cmd": lambda s, p, f: _SP(s, "plan-tests") + ["--entry-kind", "scheduled", "--batch-map", str(p / "one-shot" / _JCM_BM / "export-main-export.json"),
                                                                                              "--output", str(p / "one-shot/.bbtg/artifacts/test-plan")],
-     "check": _chk_jcm_mode_mismatch, "expect_exit_nonzero": True},
+     "check": _chk_jcm_mode_mismatch, "expect_exit_nonzero": True, "expect_exit_code": 2},
     {"id": "dependency-map(jcm-os-export)", "cmd": lambda s, p, f: _SP(s, "dependency-map") + ["--entry-kind", "batch", "--batch-map", str(p / "one-shot" / _JCM_BM / "export-main-export.json"),
                                                                                                "--src-root", str(p / "one-shot/src/main/java"), "--output", str(p / "one-shot/.bbtg/artifacts/dependency-map")],
      "check": _chk_jcm_depmap},
@@ -2438,7 +2446,7 @@ FIXTURES["java-cron-main"] = {
 # ─────────────────────────────────────────────
 
 def run_skill_test(skill_name, cmd_builder, checker, skills_dir, project_dir, fixture,
-                   expect_exit_nonzero=False):
+                   expect_exit_nonzero=False, expect_exit_code=None):
     """단일 스킬 테스트 실행"""
     cmd = cmd_builder(skills_dir, project_dir, fixture)
 
@@ -2458,6 +2466,8 @@ def run_skill_test(skill_name, cmd_builder, checker, skills_dir, project_dir, fi
     output = result.stdout + result.stderr
 
     # exit code 검증
+    if expect_exit_code is not None and result.returncode != expect_exit_code:
+        return False, ["expected exit %d, got %d" % (expect_exit_code, result.returncode)] + output.strip().split("\n")[-5:]
     if expect_exit_nonzero:
         if result.returncode == 0:
             return False, ["expected non-zero exit, got 0"]
@@ -2552,6 +2562,7 @@ def main():
                         case["id"], case["cmd"], case["check"],
                         skills_dir, project_dir, fixture,
                         expect_exit_nonzero=case.get("expect_exit_nonzero", False),
+                        expect_exit_code=case.get("expect_exit_code"),
                     )
                     continue
                 total += 1
@@ -2559,6 +2570,7 @@ def main():
                     case["id"], case["cmd"], case["check"],
                     skills_dir, project_dir, fixture,
                     expect_exit_nonzero=case.get("expect_exit_nonzero", False),
+                    expect_exit_code=case.get("expect_exit_code"),
                 )
                 if ok:
                     passed += 1
