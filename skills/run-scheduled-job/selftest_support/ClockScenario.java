@@ -3,10 +3,12 @@
 // 스파이크 ClockApp 14변형(범위 안 13 + 범위 밖 1)을 인자로 받는다: <variant> <target HH:mm:ss>.
 //   범위 안: lt ltz ldt instant zdt millis calendar date clock-stored methodref dateref inner nested
 //   범위 밖: realhelper — 시각을 범위 밖 클래스(RealHelper)에서 읽으므로 이동되지 않아 TIMEOUT 이어야 한다.
-// 그 밖 모드: now(이동량·존 보존 관측), quiet(범위 안 시각 읽기 없음 + 사전 필터 대상 ClockScenarioNoTime 적재).
+// 그 밖 모드: now(이동량·존·로케일 보존 관측), quiet(범위 안 시각 읽기 없음 + 사전 필터 대상 ClockScenarioNoTime 적재),
+//   optref(JDK 가 메서드 참조를 호출 — first_read 호출자는 첫 앱 프레임), threads8(8스레드 동시 첫 읽기 — first_read 1회).
 // 출력: stdout 에 `RESULT <key>=<value>` 한 줄씩. 모든 변형은 10초 안에 끝난다(발화 대기 상한 8초).
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
@@ -14,7 +16,13 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.TimeZone;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 public class ClockScenario {
@@ -81,6 +89,10 @@ public class ClockScenario {
             now();
         } else if ("quiet".equals(args[0])) {
             quiet();
+        } else if ("optref".equals(args[0])) {
+            result("optref", Optional.<LocalTime>empty().orElseGet(LocalTime::now) != null);
+        } else if ("threads8".equals(args[0])) {
+            threads8();
         } else {
             target = LocalTime.parse(args[1]);
             fire(args[0], variant(args[0]), t0);
@@ -96,6 +108,9 @@ public class ClockScenario {
         Thread.sleep(300);
         result("sleep_nano_ms", (System.nanoTime() - n0) / 1_000_000);
         result("sleep_real_ms", RealHelper.millis() - r0);
+        long inScopeNano = System.nanoTime();
+        long realNano = RealHelper.nanoTime();
+        result("nano_skew_ms", Math.abs(realNano - inScopeNano) / 1_000_000);
         while (true) {
             if (check.getAsBoolean()) {
                 result("fired", 1);
@@ -133,6 +148,48 @@ public class ClockScenario {
         result("clock_utc_minus_real_ms", utc.millis() - RealHelper.millis());
         LocalDateTime local = LocalDateTime.now(kolkata);
         result("ldt_zone_minus_real_ms", local.atZone(kolkata).toInstant().toEpochMilli() - RealHelper.millis());
+        // Calendar 3 오버로드 — 인자 존·로케일 유지(로케일은 주 시작 요일로 본다: FRANCE=MONDAY 2)
+        Calendar calZone = Calendar.getInstance(TimeZone.getTimeZone(kolkata));
+        result("cal_tz_id", calZone.getTimeZone().getID());
+        result("cal_tz_minus_real_ms", calZone.getTimeInMillis() - RealHelper.millis());
+        Calendar calLocale = Calendar.getInstance(Locale.FRANCE);
+        result("cal_locale_fdow", calLocale.getFirstDayOfWeek());
+        result("cal_locale_minus_real_ms", calLocale.getTimeInMillis() - RealHelper.millis());
+        Calendar calBoth = Calendar.getInstance(TimeZone.getTimeZone(kolkata), Locale.FRANCE);
+        result("cal_both_id", calBoth.getTimeZone().getID());
+        result("cal_both_fdow", calBoth.getFirstDayOfWeek());
+        result("cal_both_minus_real_ms", calBoth.getTimeInMillis() - RealHelper.millis());
+        // LocalDate.now()·now(zone), 기본 존이 아닌 LocalTime.now(zone) — selftest 가 실제 시각 + offset 으로 기대값을 계산한다
+        result("ld_real_ms", RealHelper.millis());
+        result("ld_default", LocalDate.now());
+        result("ld_zone", LocalDate.now(kolkata));
+        result("lt_zone_real_ms", RealHelper.millis());
+        result("lt_zone_sod", LocalTime.now(kolkata).toSecondOfDay());
+        // ZoneId 오버로드 메서드 참조(indy 핸들)
+        Function<ZoneId, ZonedDateTime> zonedRef = ZonedDateTime::now;
+        ZonedDateTime viaRef = zonedRef.apply(kolkata);
+        result("zref_zone", viaRef.getZone());
+        result("zref_minus_real_ms", viaRef.toInstant().toEpochMilli() - RealHelper.millis());
+    }
+
+    /** 8스레드가 장벽 뒤 동시에 첫 범위 안 시각 읽기를 한다 — first_read 줄은 정확히 1개여야 한다. */
+    static void threads8() throws Exception {
+        CyclicBarrier barrier = new CyclicBarrier(8);
+        CountDownLatch done = new CountDownLatch(8);
+        for (int i = 0; i < 8; i++) {
+            new Thread(() -> {
+                try {
+                    barrier.await();
+                    LocalTime.now();
+                } catch (Exception e) {
+                    result("thread_error", e);
+                } finally {
+                    done.countDown();
+                }
+            }).start();
+        }
+        done.await();
+        result("threads", 8);
     }
 
     /** 범위 안 시각 읽기 없음 — 범위 안이지만 시각 상수가 없는 클래스(사전 필터 대상)와 범위 밖 헬퍼만 부른다. */
@@ -165,5 +222,9 @@ final class RealHelper {
 
     static long millis() {
         return System.currentTimeMillis();
+    }
+
+    static long nanoTime() {
+        return System.nanoTime();
     }
 }

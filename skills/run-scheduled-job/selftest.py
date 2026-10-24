@@ -1277,14 +1277,18 @@ if _JDK17:
         rs, sh = run["results"], _shift(run)
         nano, real = rs.get("sleep_nano_ms"), rs.get("sleep_real_ms")
         sleep_ok = isinstance(nano, int) and isinstance(real, int) and 290 <= nano <= 1500 and abs(nano - real) <= 50
+        nano_ok = isinstance(rs.get("nano_skew_ms"), int) and rs["nano_skew_ms"] <= 50      # 범위 안 nanoTime == 범위 밖 nanoTime(절대값)
         shifted = "fired" not in rs or (sh is not None and _near(rs.get("app_ms", 0) - rs.get("real_ms", 0), sh[0]))
-        return (sleep_ok, sh is not None and sh[0] > 60_000, shifted)
+        return (sleep_ok and nano_ok, sh is not None and sh[0] > 60_000, shifted)
 
-    check("REQ-537a: nanoTime/sleep unchanged under shift (sleep 300ms by nanoTime == real millis; app millis − real == offset)",
+    check("REQ-537a: nanoTime/sleep unchanged under shift (sleep 300ms by nanoTime == real millis; in-scope nanoTime == out-of-scope nanoTime; app millis − real == offset)",
           {v: _unchanged_row(_cv[v]) for v in _CLOCK_IN + ("realhelper",)}, {v: (True, True, True) for v in _CLOCK_IN + ("realhelper",)})
 
-    # now(ZoneId)·Clock.system(zone) — 인자 존 유지 + 같은 OFFSET
-    _nt = _clock_target()
+    # now(ZoneId)·Clock.system(zone) — 인자 존 유지 + 같은 OFFSET. target = 실제 시각 − 60s → T 는 다음 날(offset ≈ 24h − 62s)이라
+    # 이동된 날짜가 실제 날짜와 달라 LocalDate.now() 치환이 관측된다(UTC 00:00~00:02 에는 같은 날이 되므로 그 구간을 지나 기다린다).
+    while _dt.datetime.now(_dt.timezone.utc).time() < _dt.time(0, 2, 30):
+        time.sleep(5)
+    _nt = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(seconds=60)).strftime("%H:%M:%S")
     _now = _run_clock(_clk_cls, "ClockScenario", ["now"], _clock_cfg(_nt)) if _clk_ok else dict(_NOCLK)
     _nsh = _shift(_now)
     _nrs = _now["results"]
@@ -1296,6 +1300,28 @@ if _JDK17:
           (0, "Asia/Kolkata", "+05:30", "Asia/Kolkata", "Z",
            {k: True for k in ("app_minus_real_ms", "zdt_minus_real_ms", "zdt_zone_minus_real_ms", "odt_zone_minus_real_ms",
                               "odt_minus_real_ms", "clock_zone_minus_real_ms", "clock_utc_minus_real_ms", "ldt_zone_minus_real_ms")}))
+    check("REQ-537a: Calendar.getInstance(TimeZone|Locale|TimeZone,Locale) keep zone/locale, add same offset",
+          (_nrs.get("cal_tz_id"), _nrs.get("cal_locale_fdow"), _nrs.get("cal_both_id"), _nrs.get("cal_both_fdow"),
+           {k: _near(_nrs.get(k), _noff) for k in ("cal_tz_minus_real_ms", "cal_locale_minus_real_ms", "cal_both_minus_real_ms")}),
+          ("Asia/Kolkata", 2, "Asia/Kolkata", 2, {k: True for k in ("cal_tz_minus_real_ms", "cal_locale_minus_real_ms", "cal_both_minus_real_ms")}))
+
+    def _shifted_local(real_ms, zone):
+        if not isinstance(real_ms, int) or _noff is None:
+            return None
+        return _dt.datetime.fromtimestamp((real_ms + _noff) / 1000.0, tz=_dt.timezone.utc).astimezone(_ap.resolve_zone(zone))
+
+    _ld_utc = _shifted_local(_nrs.get("ld_real_ms"), "UTC")
+    _ld_kol = _shifted_local(_nrs.get("ld_real_ms"), "Asia/Kolkata")
+    _lt_kol = _shifted_local(_nrs.get("lt_zone_real_ms"), "Asia/Kolkata")
+    _lt_sod = (_lt_kol.hour * 3600 + _lt_kol.minute * 60 + _lt_kol.second) if _lt_kol else None
+    _real_utc_day = _dt.datetime.fromtimestamp(_nrs["ld_real_ms"] / 1000.0, tz=_dt.timezone.utc).date().isoformat() \
+        if isinstance(_nrs.get("ld_real_ms"), int) else None
+    check("REQ-537a: LocalDate.now()/now(zone) and LocalTime.now(non-default zone) shifted (shifted UTC date ≠ real date)",
+          (_nrs.get("ld_default"), _nrs.get("ld_zone"), _ld_utc is not None and _nrs.get("ld_default") != _real_utc_day,
+           isinstance(_nrs.get("lt_zone_sod"), int) and _lt_sod is not None and min((_nrs["lt_zone_sod"] - _lt_sod) % 86400, (_lt_sod - _nrs["lt_zone_sod"]) % 86400) <= 2),
+          (_ld_utc.date().isoformat() if _ld_utc else "?", _ld_kol.date().isoformat() if _ld_kol else "?", True, True))
+    check("REQ-537a: ZoneId-overload method reference (Function<ZoneId,ZonedDateTime> ZonedDateTime::now) keeps zone, adds offset",
+          (_nrs.get("zref_zone"), _near(_nrs.get("zref_minus_real_ms"), _noff)), ("Asia/Kolkata", True))
     # REQ-537b: 같은 프로그램을 agent 없이 두 번째 JVM 으로 — 실제 시각
     _real = _run_clock(_clk_cls, "ClockScenario", ["now"]) if _clk_ok else dict(_NOCLK)
     check("REQ-537b: shift lives only in the process — second JVM without agent sees real time",
@@ -1308,7 +1334,7 @@ if _JDK17:
     _par_rows = [l.split("|") for l in (_REPO / "skills/common_lib/clock_parity_cases.txt").read_text(encoding="utf-8").splitlines()
                  if l.strip() and not l.startswith("#")]
     _par_src = SUPPORT / "clockprobe"
-    _par_cp = [_aout / "bbtg-agent-impl.jar", _aout / "bbtg-agent-boot.jar", _aout / "lib" / "byte-buddy-1.14.19.jar"]
+    _par_cp = [_aout / "bbtg-agent-impl.jar", _aout / "bbtg-agent-boot.jar", _aout / next(f for f in _AGENT_FILES if f.startswith("lib/"))]
     _par_out = {}
     if _ok_build:
         _pcls2 = _atmp("rsj-clockprobe-")
@@ -1352,6 +1378,44 @@ if _JDK17:
     check("REQ-537a: constant-pool prefilter skips classes without time constants (transformed set excludes them)",
           ("ClockScenario" in _tr, "ClockScenarioNoTime" in _tr, "ClockScenarioNoTime" in _pf, "ClockScenario" in _pf, "RealHelper" in (_tr | _pf)),
           (True, False, True, False, False))
+
+    # first_read 호출자 — JDK 프레임 건너뜀(fix #5), 8스레드 동시 첫 읽기 1회(fix #6)
+    _opt = _run_clock(_clk_cls, "ClockScenario", ["optref"], _clock_cfg(_clock_target())) if _clk_ok else dict(_NOCLK)
+    check("REQ-537c: first_read caller skips JDK frames (Optional.orElseGet(LocalTime::now) → ClockScenario)",
+          (_opt["rc"], _opt["results"].get("optref"), _lines(_opt, "BBTG_AGENT clock first_read")),
+          (0, "true", ["BBTG_AGENT clock first_read class=ClockScenario"]))
+    _t8 = _run_clock(_clk_cls, "ClockScenario", ["threads8"], _clock_cfg(_clock_target())) if _clk_ok else dict(_NOCLK)
+    check("REQ-537c: 8 threads concurrent first in-scope read → exactly one first_read line",
+          (_t8["rc"], _t8["results"].get("threads"), "thread_error" in _t8["results"], _lines(_t8, "BBTG_AGENT clock first_read")),
+          (0, 8, False, ["BBTG_AGENT clock first_read class=ClockScenario"]))
+
+    # 이미 적재된 범위 안 클래스(선행 agent 가 premain 전에 적재) — 재변환 성공 / 설치 중 변환 실패 → fail closed, 설치 뒤 실패 → error=transform (fix #3)
+    _pre_jar = None
+    if _clk_ok:
+        _pre_cls = _atmp("rsj-clockpre-")
+        _pre_c = subprocess.run([JAVAC, "-encoding", "UTF-8", "-d", str(_pre_cls), str(SUPPORT / "clockpreload" / "ClockPreload.java")],
+                                capture_output=True, text=True)
+        if _pre_c.returncode == 0:
+            _pre_jar = _pre_cls / "clock-preload.jar"
+            with zipfile.ZipFile(_pre_jar, "w") as _z:
+                _z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\r\nPremain-Class: ClockPreload\r\n\r\n")
+                _z.write(_pre_cls / "ClockPreload.class", "ClockPreload.class")
+    _pre_arg = "-javaagent:%s=ClockScenario$Refs" % _pre_jar
+    _rt_t = _clock_target()
+    _rt = _run_clock(_clk_cls, "ClockScenario", ["methodref", _rt_t], _clock_cfg(_rt_t), jvm_args=[_pre_arg]) if _pre_jar else dict(_NOCLK)
+    check("REQ-537a: in-scope class loaded before premain is retransformed at install (methodref fires)",
+          (_rt["rc"], _rt["results"].get("fired"), _lines(_rt, "BBTG_AGENT error=")), (0, 1, []))
+    _fail_in = _run_clock(_clk_cls, "ClockScenario", ["methodref", _rt_t], _clock_cfg(_rt_t),
+                          jvm_args=[_pre_arg, "-Dbbtg.agent.test.clock-fail=ClockScenario$Refs"]) if _pre_jar else dict(_NOCLK)
+    _fail_after = _run_clock(_clk_cls, "ClockScenario", ["optref"], _clock_cfg(_clock_target()),
+                             jvm_args=["-Dbbtg.agent.test.clock-fail=ClockScenario"]) if _clk_ok else dict(_NOCLK)
+    check("REQ-537a: clock transform failure — during install → JVM start fails with BBTG_AGENT error=; after install → 'BBTG_AGENT error=transform <class>'",
+          (_fail_in["rc"] not in (0, None, "timeout"),
+           any(l.startswith("BBTG_AGENT error=") and "clock transform failed: ClockScenario$Refs" in l for l in _fail_in["stderr"].splitlines()),
+           "main_start_real_ms" in _fail_in["results"],
+           [l.startswith("BBTG_AGENT error=transform ClockScenario IllegalStateException") for l in _lines(_fail_after, "BBTG_AGENT error=")],
+           _fail_after["rc"], _lines(_fail_after, "BBTG_AGENT clock first_read")),
+          (True, True, False, [True], 0, []))
 
     # clock + cron 사이트 한 설정(v2) — 둘 다 적용, ready clock=yes
     _mt = _clock_target()

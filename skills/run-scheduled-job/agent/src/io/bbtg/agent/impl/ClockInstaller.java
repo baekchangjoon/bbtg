@@ -72,6 +72,8 @@ final class ClockInstaller {
     static final List<String> TIME_CONSTANTS = List.of("java/time/", "currentTimeMillis", "java/util/Date", "java/util/Calendar");
     /** selftest 전용: 켜면 변환·사전 필터 제외 클래스를 {@code BBTG_AGENT clock test …} 줄로 남긴다. JVM {@code -D}로만 켜진다. */
     static final String TRACE_PROPERTY = "bbtg.agent.test.clock-trace";
+    /** selftest 전용: 이 이름의 범위 안 타입 변환을 일부러 실패시킨다(설치 중 → fail closed, 설치 뒤 → error=transform 신호 검증). */
+    static final String FAIL_PROPERTY = "bbtg.agent.test.clock-fail";
     private static final byte[][] NEEDLES = needles();
 
     private ClockInstaller() {
@@ -129,9 +131,10 @@ final class ClockInstaller {
 
             @Override
             public void onError(String typeName, ClassLoader classLoader, JavaModule module, boolean loaded, Throwable throwable) {
-                errors.add(typeName + ": " + Log.describe(throwable));
-                if (installed.get()) {
+                if (installed.get()) {                    // 설치 뒤(로드 시 변환) 실패는 JVM 을 멈출 수 없어 신호로만 — launcher 가 즉시 실패
                     Log.signal("error=transform " + typeName + " " + Log.describe(throwable));
+                } else {                                  // 설치 중(재변환) 실패만 모아 premain 을 fail closed 로 끝낸다
+                    errors.add(typeName + ": " + Log.describe(throwable));
                 }
             }
         };
@@ -173,6 +176,9 @@ final class ClockInstaller {
 
     private static DynamicType.Builder<?> substitute(DynamicType.Builder<?> builder, TypeDescription type, ClassLoader loader,
                                                      JavaModule module, ProtectionDomain domain) {
+        if (type.getName().equals(System.getProperty(FAIL_PROPERTY))) {
+            throw new IllegalStateException("injected clock transform failure (" + FAIL_PROPERTY + ")");
+        }
         return builder
                 .visit(substitution().on(any()))
                 .visit(new AsmVisitorWrapper.ForDeclaredMethods().invokable(any(),

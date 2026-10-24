@@ -40,17 +40,25 @@ public final class Hook {
     private static volatile boolean firstReadDone;
     private static final java.util.concurrent.atomic.AtomicBoolean FIRST_READ = new java.util.concurrent.atomic.AtomicBoolean();
 
-    /** 첫 치환 호출 1회만 호출자 클래스(Hook 밖 첫 프레임)를 신호로 남긴다. 이후 호출은 volatile 읽기 하나. */
+    /**
+     * 첫 치환 호출 1회만 호출자 클래스를 신호로 남긴다. 이후 호출은 volatile 읽기 하나. 호출자 = Hook·JDK({@code java.}·{@code javax.}·
+     * {@code jdk.}·{@code sun.}) 밖 첫 프레임 — 메서드 참조를 JDK 가 부를 때(예: {@code Optional.orElseGet(LocalTime::now)}, 람다 프록시
+     * 프레임은 StackWalker 기본값이 숨긴다)에도 앱 클래스를 찍는다.
+     */
     private static void read() {
         if (firstReadDone || !FIRST_READ.compareAndSet(false, true)) {
             return;
         }
         firstReadDone = true;
         String caller = java.lang.StackWalker.getInstance(java.lang.StackWalker.Option.RETAIN_CLASS_REFERENCE)
-                .walk(frames -> frames.map(java.lang.StackWalker.StackFrame::getDeclaringClass).filter(c -> c != Hook.class)
+                .walk(frames -> frames.map(java.lang.StackWalker.StackFrame::getDeclaringClass).filter(c -> c != Hook.class && !jdk(c.getName()))
                         .findFirst().map(Class::getName).orElse("?"));
         System.err.println("BBTG_AGENT clock first_read class=" + caller);
         System.err.flush();
+    }
+
+    private static boolean jdk(String name) {
+        return name.startsWith("java.") || name.startsWith("javax.") || name.startsWith("jdk.") || name.startsWith("sun.");
     }
 
     private static java.time.Clock clock() {
