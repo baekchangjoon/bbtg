@@ -544,14 +544,19 @@ def _jar_file_version(lib: str, file_name: str) -> Optional[str]:
 def cron_lib_versions(jars: list) -> dict:
     """classpath jar 목록 → {"cron4j": "2.2.5", "cron-utils": "9.2.1"}. 결정 순서(spec §5.4):
     ① jar 안 `META-INF/maven/<group>/<artifact>/pom.properties` 의 version(shaded 실행 jar 포함) ② jar 파일명 `<artifact>-<ver>.jar` ③ `"unknown"`.
-    jar 안에 라이브러리 클래스나 pom.properties·파일명 흔적이 있는데 버전을 못 읽으면 unknown. 앱이 쓰지 않는 라이브러리는 키를 두지 않는다."""
+    jar 안에 라이브러리 클래스나 pom.properties·파일명 흔적이 있는데 버전을 못 읽으면 unknown. 앱이 쓰지 않는 라이브러리는 키를 두지 않는다.
+    한 라이브러리의 버전이 jar 마다 다르면(충돌) fail-closed 로 unknown. 파일명은 `-SNAPSHOT`·classifier 를 떼지 않는다(목록 밖 → 미지원)."""
     from_props, from_name, present = {}, {}, set()
+
+    def note(table: dict, lib: str, ver: str) -> None:
+        table.setdefault(lib, set()).add(ver)
+
     for jar in jars or []:
         path = Path(jar)
         for lib in CRON_LIB_COORDS:
             ver = _jar_file_version(lib, path.name)
             if ver:
-                from_name.setdefault(lib, ver)
+                note(from_name, lib, ver)
             if path.name.startswith(CRON_LIB_COORDS[lib][1] + "-"):
                 present.add(lib)
         try:
@@ -559,24 +564,37 @@ def cron_lib_versions(jars: list) -> dict:
                 names = z.namelist()
                 for lib, (group, artifact) in CRON_LIB_COORDS.items():
                     entry = "META-INF/maven/%s/%s/pom.properties" % (group, artifact)
-                    if entry in names and lib not in from_props:
+                    if entry in names or any(n.startswith(_CLASS_PREFIX[lib]) for n in names):
+                        present.add(lib)
+                    if entry in names:
                         text = z.read(entry).decode("utf-8", errors="replace")
                         m = re.search(r"^\s*version\s*[=:]\s*(\S+)\s*$", text, re.M)
                         if m:
-                            from_props[lib] = m.group(1)
-                    if entry in names or any(n.startswith(_CLASS_PREFIX[lib]) for n in names):
-                        present.add(lib)
+                            note(from_props, lib, m.group(1))
                 for name in names:                                  # 중첩 jar(예: BOOT-INF/lib/…) 는 파일명만 본다
                     if name.endswith(".jar"):
                         base = name.rsplit("/", 1)[-1]
                         for lib in CRON_LIB_COORDS:
                             ver = _jar_file_version(lib, base)
                             if ver:
-                                from_name.setdefault(lib, ver)
+                                note(from_name, lib, ver)
                                 present.add(lib)
-        except (OSError, zipfile.BadZipFile):
-            continue                                                # 읽을 수 없는 jar 는 파일명 판정만
-    return {lib: from_props.get(lib) or from_name.get(lib) or "unknown" for lib in CRON_LIB_COORDS if lib in present or lib in from_name or lib in from_props}
+        except Exception:                                           # noqa: BLE001 — 깨진·암호화·미지원 압축 jar 가 prepare-test-env 를 죽이지 않게(파일명 판정만)
+            continue
+    out = {}
+    for lib in CRON_LIB_COORDS:
+        if lib not in present and lib not in from_name and lib not in from_props:
+            continue
+        found = from_props.get(lib) or from_name.get(lib) or set()
+        out[lib] = next(iter(found)) if len(found) == 1 else "unknown"
+    return out
+
+
+def agent_cron_libs(agent) -> set:
+    """agent 계획 사이트의 크론 라이브러리 액션(cron4j_*·cronutils_*) → {"cron4j", "cron-utils"} (agent 가 None 이면 빈 집합)."""
+    prefix_lib = {prefix: lib for lib, prefix in _LIB_PREFIX.items()}
+    return {prefix_lib[str(site.get("action")).split("_", 1)[0]] for site in (agent or {}).get("sites") or []
+            if str(site.get("action")).split("_", 1)[0] in prefix_lib}
 
 
 def declared_cron_lib_versions(build_text: str) -> dict:

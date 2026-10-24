@@ -4691,9 +4691,18 @@ def _cu_ver_fx(version=None):
 _V8 = "trigger_unavailable: cron library version %s not supported"
 _cu8 = _cu_ver_fx("9.1.0")
 _hard8, _ext8 = _f9a(_cu8, "com.example.cu.ReportMain#settle@2"), _f9a(_cu8, "com.example.cu.ReportMain#report@0")
-check("REQ-516f: hardcoded cron-utils 9.1.0 → trigger_unavailable: cron library version 9.1.0 not supported; externalized unaffected",
-      (_V8 % "9.1.0" in _hard8["generation_reasons"], _hard8["generation"], _V8 % "9.1.0" in _ext8["generation_reasons"], _ext8["generation"]),
-      (True, "unsupported", False, "supported"))
+check("REQ-516f: hardcoded cron-utils 9.1.0 → trigger_unavailable: cron library version 9.1.0 not supported (once)",
+      (_hard8["generation_reasons"].count(_V8 % "9.1.0"), _hard8["generation"]), (1, "unsupported"))
+check("REQ-516f (Ruling T8-a): externalized entry whose agent plan suppresses cron-utils 9.1.0 cohabitants → version reason (once, per library)",
+      (_ext8["generation_reasons"].count(_V8 % "9.1.0"), _ext8["generation"]), (1, "unsupported"))
+_ext8ok = _f9a(_cu_ver_fx("9.2.1"), "com.example.cu.ReportMain#report@0")
+check("REQ-516f (Ruling T8-a): supported version → externalized entry with cohabitant suppress has no version reason",
+      (any("cron library version" in r for r in _ext8ok["generation_reasons"]), _ext8ok["generation"]), (False, "supported"))
+_cu8_rt = _cu_ver_fx("9.2.1")
+(_cu8_rt / _RTJ8).parent.mkdir(parents=True, exist_ok=True)
+(_cu8_rt / _RTJ8).write_text(_json.dumps({"runtime": "plain", "cron_libs": {"cron-utils": "9.1.0"}}), encoding="utf-8")
+check("REQ-516f (Ruling T8-a): measured 9.1.0 gates the externalized entry's cohabitant suppress too",
+      _V8 % "9.1.0" in _f9a(_cu8_rt, "com.example.cu.ReportMain#report@0")["generation_reasons"], True)
 check("REQ-516f: supported pom version 9.2.1 / 9.2.0 → no version reason",
       [_V8 % v in _f9a(_cu_ver_fx(v), "com.example.cu.ReportMain#settle@2")["generation_reasons"] for v in ("9.2.1", "9.2.0")], [False, False])
 _rt8 = _cu_ver_fx()                                   # pom 9.2.1 이지만 runtime.json 이 잰 값(9.1.0)이 이긴다
@@ -4702,9 +4711,9 @@ _rt8 = _cu_ver_fx()                                   # pom 9.2.1 이지만 runt
 check("REQ-516f: runtime.json cron_libs wins over pom (measured 9.1.0 beats declared 9.2.1)",
       _V8 % "9.1.0" in _f9a(_rt8, "com.example.cu.ReportMain#settle@2")["generation_reasons"], True)
 (_rt8 / _RTJ8).write_text(_json.dumps({"runtime": "plain", "cron_libs": {"cron-utils": "unknown"}}), encoding="utf-8")
-check("REQ-516f: runtime.json cron_libs unknown → version unknown not supported (hardcoded only)",
+check("REQ-516f: runtime.json cron_libs unknown → version unknown not supported (hardcoded entry and the externalized entry suppressing cron-utils cohabitants, Ruling T8-a)",
       (_V8 % "unknown" in _f9a(_rt8, "com.example.cu.ReportMain#settle@2")["generation_reasons"],
-       _V8 % "unknown" in _f9a(_rt8, "com.example.cu.ReportMain#report@0")["generation_reasons"]), (True, False))
+       _V8 % "unknown" in _f9a(_rt8, "com.example.cu.ReportMain#report@0")["generation_reasons"]), (True, True))
 (_rt8 / _RTJ8).write_text(_json.dumps({"runtime": "plain", "cron_libs": {"cron4j": "2.2.5"}}), encoding="utf-8")
 check("REQ-516f: runtime.json without this library's key falls back to the pom declaration (9.2.1 → supported)",
       _V8 % "9.2.1" in _f9a(_rt8, "com.example.cu.ReportMain#settle@2")["generation_reasons"], False)

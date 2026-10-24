@@ -1272,9 +1272,12 @@ def _build(ctx: _Ctx, s: dict, isolation=None) -> dict:
                 reasons.append("coexisting_conflict: clock shift would move cohabitant %s" % c["name"])
     if sched in ("cron-utils", "cron4j") and tkind.endswith(".hardcoded") and f["expr"] is None and not f["problems"]:
         reasons.append(_DYNAMIC)
-    if sched in ("cron-utils", "cron4j") and tkind.endswith(".hardcoded"):         # 4c spec §5.4: agent 가 쓰는 하드코딩 대상은 측정한 라이브러리 버전만
-        version = _cron_lib_version(ctx, sched)
-        if version not in agent_plan.CRON_LIB_VERSIONS[sched]:
+    gated = {x for x in agent_plan.CRON_LIB_COORDS if x in agent_plan.agent_cron_libs(entry.get("agent"))}   # Ruling T8-a: agent 계획에 라이브러리 사이트(발화·동거 무력화)가 있는 모든 진입점
+    if sched in ("cron-utils", "cron4j") and tkind.endswith(".hardcoded"):
+        gated.add(sched)
+    for lib in sorted(gated):                                                      # 4c spec §5.4: 측정한 라이브러리 버전만
+        version = _cron_lib_version(ctx, lib)
+        if version not in agent_plan.CRON_LIB_VERSIONS[lib]:
             reasons.append("trigger_unavailable: cron library version %s not supported" % version)
     dialect = None
     for o in db_ovs:

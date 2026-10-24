@@ -3123,6 +3123,30 @@ check("REQ-516f: declared_cron_lib_versions unresolvable ${prop} or missing vers
 check("REQ-516f: declared_cron_lib_versions ignores commented-out dependencies and no declaration → {}",
       (_ap8.declared_cron_lib_versions("<!-- <dependency><groupId>com.cronutils</groupId><artifactId>cron-utils</artifactId><version>9.2.1</version></dependency> -->"),
        _ap8.declared_cron_lib_versions("")), ({}, {}))
+_snap8 = _zip8("cron4j-2.2.5-SNAPSHOT.jar", {"it/sauronsoftware/cron4j/Scheduler.class": b"x"})
+_src8 = _zip8("cron-utils-9.2.1-sources.jar", {"com/cronutils/Foo.java": b"x"})
+check("REQ-516f: SNAPSHOT / classifier file names keep the full suffix (out of the supported list, fail-closed)",
+      (_ap8.cron_lib_versions([_snap8]), _ap8.cron_lib_versions([_src8])), ({"cron4j": "2.2.5-SNAPSHOT"}, {"cron-utils": "9.2.1-sources"}))
+(_d8 / "a").mkdir()
+(_d8 / "b").mkdir()
+_v8a = _zip8("a/cron-utils-9.1.0.jar", {"com/cronutils/A.class": b"x"})
+_v8b = _zip8("b/cron-utils-9.2.1.jar", {"com/cronutils/A.class": b"x"})
+check("REQ-516f: conflicting versions of one library on the classpath → unknown (fail-closed)", _ap8.cron_lib_versions([_v8a, _v8b]), {"cron-utils": "unknown"})
+check("REQ-516f: the same version in two jars stays that version", _ap8.cron_lib_versions([_v8b, _named8, _v8b]), {"cron-utils": "9.2.1", "cron4j": "2.2.5"})
+import struct as _st8  # noqa: E402
+(_d8 / "c").mkdir()
+_enc8 = _zip8("c/cron-utils-9.2.1.jar", {"META-INF/maven/com.cronutils/cron-utils/pom.properties": "version=9.2.0\n"})
+_raw8 = bytearray(_enc8.read_bytes())
+_hdr8 = _raw8.find(b"PK\x03\x04")
+_raw8[_hdr8 + 8:_hdr8 + 10] = _st8.pack("<H", 99)      # 지원 안 하는 압축 방식 → NotImplementedError (중앙 디렉터리 쪽도 같이)
+_cd8 = _raw8.find(b"PK\x01\x02")
+_raw8[_cd8 + 10:_cd8 + 12] = _st8.pack("<H", 99)
+_enc8.write_bytes(bytes(_raw8))
+try:
+    _corrupt8 = _ap8.cron_lib_versions([_enc8])
+except Exception as _exc8:  # noqa: BLE001
+    _corrupt8 = type(_exc8).__name__
+check("REQ-516f: corrupt / unsupported-compression jar does not crash; file-name fallback applies", _corrupt8, {"cron-utils": "9.2.1"})
 check("REQ-516f: CRON_LIB_COORDS keys equal CRON_LIB_VERSIONS keys", sorted(_ap8.CRON_LIB_COORDS), sorted(_ap8.CRON_LIB_VERSIONS))
 
 
