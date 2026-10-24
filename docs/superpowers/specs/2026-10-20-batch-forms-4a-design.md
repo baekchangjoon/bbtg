@@ -346,7 +346,7 @@ try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, schema, overri
 }   // close() = docker stop -t 10 (SIGTERM→SIGKILL), rm, STOPPED 기록
 ```
 
-- `startResident`는 기존 `ScheduledLauncher`를 돌려주는 정적 팩토리다(새 타입 없음). 2차 `start`와 같이 `guardCoexisting`을 먼저 부르고, 대상 효과의 **기준값을 기동 직전에 잰 뒤** 컨테이너를 띄운다. `fireAt` 계산·인자는 없다.
+- `startResident`는 기존 `ScheduledLauncher`를 돌려주는 정적 팩토리다(새 타입 없음). 2차 `start`와 같이 `guardCoexisting`을 먼저 부르고, 대상 효과의 **기준값을 기동 직전에 잰 뒤** 컨테이너를 띄운다. `fireAt` 계산·인자는 없다. (4b 이후 `guardCoexisting`은 `cohabitants_uncontrolled`에 이름이 있는 동거 작업을 건너뛴다 — 4b spec §9.1, REQ-542(c).)
 - 시간 예산 = `startup allowance`(2차 `--probe-startup` 실측, Boot `Started` 로그) + `WINDOW`. `inline @PostConstruct` 루프 앱은 §6.3에서 이미 미지원이므로 `Started`가 없는 F6a는 생기지 않는다.
 - `awaitEffect(target, n, window)`: 500ms마다 ① 컨테이너 상태(`docker inspect`)가 `running`이 아니면 즉시 `AssertionError("SUT exited before effect (exit " + code + "): " + logTail(50))` ② 효과 수(`db_write`: `SELECT COUNT(*) FROM <table> [WHERE <predicate>]`, `wiremock`: WireMock `/__admin/requests/count`에 `urlPathPattern=/t/<tid>/.*`)를 재고 `base + n` 이상이면 반환. 시한을 넘기면 `stop()` 후 `AssertionError("resident effect not observed within " + window + "s (allowance " + a + "s): observed=" + (k - base))`(REQ-532c).
 - 효과 2회 이상 테스트(REQ-532b): 주기 키가 있으면 `--<key>=<window_s*1000/4>`로 줄이고 `MIN_EFFECTS=2`.

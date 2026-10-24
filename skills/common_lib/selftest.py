@@ -2000,6 +2000,11 @@ check("SEC (fix wave F5): broad prefixes fail closed on legitimate-looking app k
 check("SEC (Task 21 Minor #3): GLIBC_TUNABLES and MALLOC_* denied (case-insensitive), MALLOCX_ / APP_MALLOC_X allowed",
       [_cfg.is_env_key_allowed(k) for k in ("GLIBC_TUNABLES", "MALLOC_CHECK_", "MALLOC_ARENA_MAX", "malloc_perturb_", "MALLOCX_MODE", "APP_MALLOC_X")],
       [False, False, False, False, True, True])
+# final review #5: 리졸버(RES_OPTIONS·LOCALDOMAIN·HOSTALIASES)·자격 도우미(AWS_*·GOOGLE_*·AZURE_*)·스크립트 도우미(PERL5OPT·RUBYOPT)·ZDOTDIR
+check("SEC (final #5): resolver / credential-helper / script-helper / zsh env keys denied (case-insensitive); RESULT_X·AWSX allowed",
+      [_cfg.is_env_key_allowed(k) for k in ("RES_OPTIONS", "LOCALDOMAIN", "HOSTALIASES", "AWS_ACCESS_KEY_ID", "AWS_PROFILE", "GOOGLE_APPLICATION_CREDENTIALS",
+                                            "AZURE_CLIENT_SECRET", "PERL5OPT", "RUBYOPT", "ZDOTDIR", "aws_region", "RESULT_X", "AWSX")],
+      [False] * 11 + [True, True])
 check("SEC (fix wave F1): checked_via — env via of a denied key → None, allowed key keeps env, non-env via untouched",
       _safe(lambda: [_cfg.checked_via(_rreg.by_id("plain_java17")(), s, k) for s, k in
                      (({"kind": "sysenv"}, "DOCKER_HOST"), ({"kind": "sysenv"}, "SYNC_PERIOD_MS"), ({"kind": "sysenv"}, "http_proxy"),
@@ -2454,6 +2459,14 @@ _t7_badkeys = [dict(_T7_QRAM, quartz=dict(_T7_QRAM["quartz"], job_key=k)) for k 
 check("fix wave G: JobKey not group.name → trigger_unavailable: (agent config job key), named in the reason",
       [[(r.split(":", 1)[0], "job key" in r, repr(k) in r) for r in _ap.reasons(e, _t7_plain)] for e, k in zip(_t7_badkeys, ("purgeJob", ".purge", "purge.", "pu,rge.x"))],
       [[("trigger_unavailable", True, True)]] * 4)
+# final review #6: 같은 (class, method, line) 사이트 둘(예: 한 줄의 executor + timer 등록)은 AgentConfig.parse 가 거부한다 — 정적으로 먼저 막는다
+_t7_dup_cohab = [{"name": "com.example.exec.PollService#start@2", "via": "agent", "trigger_kind": "timer.hardcoded", "site": dict(_T7_SITE, ordinal=2)},
+                 {"name": "com.example.exec.Other#run@1", "via": "agent", "trigger_kind": "executor.hardcoded",
+                  "site": {"class": "com.example.exec.Other", "method": "run", "line": 42, "ordinal": 1}}]
+_t7_dup = dict(_T7_EXEC, cohabitants=_t7_dup_cohab)
+check("REQ-533b(final #6): agent sites sharing (class, method, line) → trigger_unavailable: duplicate agent site, named; distinct frames unaffected",
+      ([r for r in _ap.reasons(_t7_dup, _t7_plain) if "duplicate" in r], _ap.reasons(dict(_T7_EXEC, cohabitants=_t7_dup_cohab[1:]), _t7_plain)),
+      (["trigger_unavailable: agent config duplicate site — the agent identifies sites by (class, method, line): com.example.exec.PollService#start:42"], []))
 
 
 def _t7_serialize_ok(entry):

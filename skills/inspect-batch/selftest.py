@@ -3487,6 +3487,45 @@ check("REQ-514b: Timer schedule/scheduleAtFixedRate (long and Date forms)",
        (("timer", "fixed_rate", {"literal_ms": 2000, "format": "ms"}), "timer.hardcoded"),
        "job.period.ms", "job_log", {"class": "com.example.x.Main$Job", "method": "run"}])
 
+# final review #6: 한 소스 줄에 등록 호출 둘 — agent 는 (class, method, line) 으로만 사이트를 가린다 → 두 사이트 모두 trigger_unavailable:
+_X_SAMELINE = {"com/example/x/Main.java": """package com.example.x;
+
+import java.sql.DriverManager;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        ScheduledExecutorService a = Executors.newScheduledThreadPool(1);
+        ScheduledExecutorService b = Executors.newScheduledThreadPool(1);
+        a.schedule(Main::once, 5, TimeUnit.SECONDS); b.schedule(Main::twice, 6, TimeUnit.SECONDS);
+        a.schedule(Main::alone, 7, TimeUnit.SECONDS);
+    }
+
+    static void once() { write("INSERT INTO once_log (at) VALUES (NOW(3))"); }
+
+    static void twice() { write("INSERT INTO twice_log (at) VALUES (NOW(3))"); }
+
+    static void alone() { write("INSERT INTO alone_log (at) VALUES (NOW(3))"); }
+
+    static void write(String sql) {
+        try (java.sql.Connection c = DriverManager.getConnection(System.getProperty("db.url", "jdbc:mysql://localhost:3306/x"))) {
+            c.createStatement().executeUpdate(sql);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}
+"""}
+_slp = _project(_X_SAMELINE, build=_PLAIN_JX_POM)
+_sl = [_xa(_slp, "com.example.x.Main#main@%d" % k, "plain") for k in (1, 2, 3)]
+_SL_REASON = "trigger_unavailable: multiple registrations on one source line (Main.main:12) — the agent identifies sites by (class, method, line)"
+check("REQ-515a(final #6): two registrations on one source line → both sites trigger_unavailable:, the site on its own line unaffected",
+      [(_xsite(e)[2], e.get("generation"), _SL_REASON in (e.get("generation_reasons") or [])) for e in _sl],
+      [(12, "unsupported", True), (12, "unsupported", True), (13, _sl[2].get("generation"), False)])
+check("REQ-515a(final #6): the site on its own line keeps its generation (not unsupported by the same-line rule)", _sl[2].get("generation") != "unsupported", True)
+
 _sbx = _copy_fx(_SBX)
 _sb = {k: _xa(_sbx, "com.example.exec.%s" % k, "boot") for k in ("PollService#start@1", "AuditTimer#init@1", "ReportScheduler#register@1",
                                                                    "MetricsConfig#configureTasks@1", "TickConfig#configureTasks@1")}

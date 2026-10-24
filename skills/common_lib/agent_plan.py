@@ -145,6 +145,14 @@ def reasons(entry: dict, project) -> list:
     bad_keys = [k for g in agent.get("quartz") or [] for k in list(g.get("fire") or []) + list(g.get("pause") or []) if not _is_group_name(k)]
     if bad_keys:                                                     # serialize 의 _check_job_keys 와 같은 규칙 — 지원 판정 entry 가 실행 시점 ValueError 로 깨지지 않게
         out.append("trigger_unavailable: agent config job key — not group.name (one '.' separator, no ','): %s" % ", ".join(repr(k) for k in bad_keys))
+    frames, dups = set(), []
+    for site in agent.get("sites") or []:                         # AgentConfig.parse 가 거부하는 중복 프레임 — 실행 시점 fail closed 전에 정적으로 막는다
+        frame = "%s#%s:%s" % (site.get("class"), site.get("method"), site.get("line"))
+        if frame in frames and frame not in dups:
+            dups.append(frame)
+        frames.add(frame)
+    if dups:
+        out.append("trigger_unavailable: agent config duplicate site — the agent identifies sites by (class, method, line): %s" % ", ".join(dups))
     if agent.get("sites") and _NO_LINES_RE.search(_build_text(project)):
         out.append("trigger_unavailable: agent needs class files with line numbers but the build compiles without them (-g:none or <debug>false</debug>)")
     lambda_sites = []

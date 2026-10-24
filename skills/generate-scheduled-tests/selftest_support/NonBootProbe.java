@@ -213,6 +213,23 @@ public class NonBootProbe {
             } catch (IllegalArgumentException e) {
                 r("badPrefix", "IllegalArgumentException");
             }
+            // final review #8: 2차 오버로드(SCHED_NAME 없음)도 접두를 식별자 형식으로 검사한다 — 문장 실행 전 fail closed
+            String bad = "QRTZ_; DROP TABLE x; --";
+            List<String> legacy = new java.util.ArrayList<>();
+            for (int k = 0; k < 3; k++) {
+                try {
+                    if (k == 0) QuartzMeta.awaitTriggerRow(db, bad, "grp.trig", Duration.ofMillis(10));
+                    else if (k == 1) QuartzMeta.nudgeTrigger(db, bad, "grp.trig");
+                    else QuartzMeta.firedTriggers(db, bad);
+                    legacy.add("none");
+                } catch (IllegalArgumentException e) {
+                    legacy.add("IAE");
+                } catch (Throwable e) {
+                    legacy.add(e.getClass().getSimpleName());
+                }
+            }
+            r("legacyBadPrefix", String.join(",", legacy));
+            r("legacyOk", QuartzMeta.firedTriggers(db, "QRTZ_"));
         }
         r("end", "ok");
     }

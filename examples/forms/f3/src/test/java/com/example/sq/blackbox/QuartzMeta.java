@@ -14,7 +14,7 @@ final class QuartzMeta {
     static void awaitTriggerRow(SchemaDb db, String prefix, String triggerKey, Duration timeout) throws SQLException, InterruptedException {
         String[] k = key(triggerKey); Instant deadline = Instant.now().plus(timeout);
         while (Instant.now().isBefore(deadline)) {
-            String state = db.string("SELECT TRIGGER_STATE FROM " + prefix + "TRIGGERS WHERE TRIGGER_GROUP = ? AND TRIGGER_NAME = ?", k[0], k[1]);
+            String state = db.string("SELECT TRIGGER_STATE FROM " + prefix(prefix) + "TRIGGERS WHERE TRIGGER_GROUP = ? AND TRIGGER_NAME = ?", k[0], k[1]);
             if ("WAITING".equals(state)) return;
             Thread.sleep(500);
         }
@@ -25,14 +25,14 @@ final class QuartzMeta {
     static int nudgeTrigger(SchemaDb db, String prefix, String triggerKey) throws SQLException, InterruptedException {
         String[] k = key(triggerKey);
         for (int attempt = 1; attempt <= 5; attempt++) {
-            int n = db.update("UPDATE " + prefix + "TRIGGERS SET NEXT_FIRE_TIME = ? WHERE TRIGGER_GROUP = ? AND TRIGGER_NAME = ? AND TRIGGER_STATE = 'WAITING'", System.currentTimeMillis(), k[0], k[1]);
+            int n = db.update("UPDATE " + prefix(prefix) + "TRIGGERS SET NEXT_FIRE_TIME = ? WHERE TRIGGER_GROUP = ? AND TRIGGER_NAME = ? AND TRIGGER_STATE = 'WAITING'", System.currentTimeMillis(), k[0], k[1]);
             if (n > 0) return n;
             Thread.sleep(1_000);
         }
         return 0;
     }
 
-    static List<String> firedTriggers(SchemaDb db, String prefix) throws SQLException, InterruptedException { return db.strings("SELECT TRIGGER_NAME FROM " + prefix + "FIRED_TRIGGERS"); }
+    static List<String> firedTriggers(SchemaDb db, String prefix) throws SQLException, InterruptedException { return db.strings("SELECT TRIGGER_NAME FROM " + prefix(prefix) + "FIRED_TRIGGERS"); }
 
     // ── 4b: SCHED_NAME 오버로드 (spec §8.2) — 공유 JobStore 에서 다른 스케줄러의 같은 (group, name) 행을 건드리지 않는다 ──
     private static final java.util.regex.Pattern PREFIX = java.util.regex.Pattern.compile("[A-Za-z_][A-Za-z0-9_]*");

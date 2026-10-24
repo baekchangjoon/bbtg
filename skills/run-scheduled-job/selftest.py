@@ -847,6 +847,16 @@ if _JDK17:
         if (_ok_build and _q232 and _slf17 and _jac) else {"rc": None, "results": {}, "stderr": ""}
     check("REQ-533b: bad agent config fails JVM startup + BBTG_AGENT error=",
           (_bad["rc"] not in (0, None, "timeout"), "BBTG_AGENT error=" in _bad["stderr"], "started" in _bad["results"]), (True, True, False))
+    # final review #6: 같은 (class, method, line) 사이트 둘 — 뒤 것을 조용히 버리지 않고 premain 에서 fail closed
+    _dup_site = "site.%d.id=%s\nsite.%d.class=AgentScenario\nsite.%d.method=mainSites\nsite.%d.line=40\nsite.%d.action=%s\n"
+    _dup = _run_scenario(_aout, [_q232, _slf17], _jac, scenario="bad-config",
+                         cfg_text="version=1\n" + _dup_site % (1, "executor:AgentScenario#mainSites:40", 1, 1, 1, 1, "fire")
+                         + _dup_site % (2, "timer:AgentScenario#mainSites:40", 2, 2, 2, 2, "suppress")) \
+        if (_ok_build and _q232 and _slf17 and _jac) else {"rc": None, "results": {}, "stderr": ""}
+    check("REQ-533b(final #6): duplicate (class, method, line) agent sites → JVM startup fails + BBTG_AGENT error= duplicate site",
+          (_dup["rc"] not in (0, None, "timeout"),
+           any(l.startswith("BBTG_AGENT error=") and "duplicate site AgentScenario#mainSites:40" in l for l in _dup["stderr"].splitlines()),
+           "started" in _dup["results"]), (True, True, False))
     # STPE 는 premain 시점에 아직 로드되지 않는다 — 강제 로드·재변환 경로여야 변환 실패가 JVM 기동 실패로 드러난다
     _inj = _run_scenario(_aout, [_q232, _slf17], _jac, scenario="bad-config",
                          jvm_args=["-Dbbtg.agent.test.fail-transform=java.util.concurrent.ScheduledThreadPoolExecutor"]) \

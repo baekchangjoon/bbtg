@@ -203,6 +203,7 @@
   - (f) 교차 표 `skills/common_lib/cron_parity_cases.txt`(spring·quartz 각 ≥ 15행 — `MON-SUN`·`SAT-SUN`·`0-7`·`*/n`·Quartz 숫자 요일 step/이름 혼합(`MON,7` → MON,SAT, `*/2` → SUN,TUE,THU,SAT, `2/2` → MON,WED,FRI)·역순 범위 감싸기·`L`/`W`/`#` 미지원)를 Python `cron_eval`(common_lib selftest)과 Java `CronEval`(generate-scheduled-tests JVM selftest)이 **같은 파일**로 평가해 전 행이 기대값과 일치하고, 발화 시각 행은 실제 Spring/Quartz `CronExpression`과도 일치.
   - (g) Given 동거 cron `-`(batch-map `coexisting[]` 또는 sys prop), Then 가드 대상 아님(`guard=OK`).
   - (h) Given `test.scheduled.coexisting-crons` 형식 오류 항목(이름·cron 누락, 필드 수 ≠ 6·7, zone 해석 불가), Then 그 항목을 밝힌 `AssertionError`(docker 호출 0회).
+  - 예외(4b, REQ-542(c)·4b spec §9.1): batch-map `cohabitants_uncontrolled`에 이름이 있는 동거 작업(효과가 대상과 겹치지 않는 무력화 불가 동거)은 가드가 건너뛴다 — 4a 대상(F6a)에도 같이 적용되며, 그 크론이 창 안이어도 기동한다.
 - 검증 레벨: selftest + E2E-S13
 
 ### REQ-165 — 외부화 진입점의 두 경로 모두 green

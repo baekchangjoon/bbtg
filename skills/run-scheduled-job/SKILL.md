@@ -155,7 +155,6 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
 | `--build-agent` | pre-step(4b): bbtg Java agent 를 `<compose 디렉터리>/bbtg-agent/` 에 빌드 (`--javac`; 소스·ByteBuddy 다이제스트가 같으면 다시 빌드하지 않음). `injection.mode: agent` 인 batch-map 이 있으면 테스트 실행 전에 필요합니다 |
 | `--build-override` | pre-step: override.jar 빌드 (`--javac`, `--java-release` 로 조정). **Boot 앱 전용** — 비 Boot 앱이면 건너뛴다는 안내를 출력하고 종료 코드 0 |
 | `--probe-startup` | pre-step: 기동 프로브 (`--probe-shedlock-target FQN#method[=락이름]`, `--probe-timeout` 초, 기본 180). **Boot 앱 전용** — 비 Boot 앱이면 건너뛴다는 안내를 출력하고 종료 코드 0 |
-
 | `--max-await-seconds` | `-Dtest.scheduled.max-await-seconds` (런타임 가드 관측 창, 기본 600) |
 | `--extra-sys-prop KEY=VALUE` | 테스트 JVM 에 `-DKEY=VALUE` 추가 (반복 가능; 예: `test.scheduled.coexisting-crons=…`) |
 | `--isolation db-per-test\|lock` | 격리 모드. lock 은 이 인자로 지정하거나 prepare-test-env 가 `isolation.db_per_test.supported: false` 로 판정했을 때만 쓰며(사유 출력), 그 밖에는 db-per-test 입니다. db-per-test 인데 `--db-url` 이 없거나 MySQL/MariaDB URL 이 아니면 종료 코드 3. `lock` 이면 스키마 권한 확인·스키마 질의를 생략 |

@@ -142,6 +142,7 @@ check-test-code R-F3·R-F4                                                  (§1
 - **JaCoCo 공존**: `JAVA_TOOL_OPTIONS = <JaCoCo -javaagent> -javaagent:/bbtg-agent/bbtg-agent.jar=/bbtg-agent-cfg.properties [-D…]`. 두 premain이 순서대로 돈다. JaCoCo는 `includes=<앱 기본 패키지>.*`이고 부트스트랩 클래스를 계측하지 않으므로 대상이 겹치지 않는다(§4.6 스파이크에서 확인).
 - **CDS 경고**: 부트스트랩 경로를 덧붙이면 JVM이 `Sharing is only supported for boot loader classes because bootstrap classpath has been appended` 경고 한 줄을 찍는다. 무해하며, 로그 기반 판정(준비 리터럴·실패 분류)은 이 줄을 무시한다.
 - **실패 정책(fail closed)**: 설정 파일을 읽지 못하거나 변환 설치가 실패하면 agent는 `BBTG_AGENT error=<사유>`를 stderr에 찍고 premain에서 예외를 던져 JVM 기동을 실패시킨다. 비 Boot는 `awaitReady`가 "SUT startup failed (exit 1)"로, Boot F7은 2차 기동 경로가 "SUT exited before effect"로 실패한다(§11.3).
+  설치 뒤의 실패(Quartz 클래스 로드 시 변환 실패 `BBTG_AGENT error=transform …`, 사이트 처리기 예외 `BBTG_AGENT error=site matcher …`, Quartz `fire`·`pause` 리플렉션 실패 `BBTG_AGENT quartz … result=error:…`)는 JVM을 멈추지 못하고 신호만 남는다. 그래서 런처가 이 줄을 보고 실패시킨다(최종 리뷰 #1): `ScheduledLauncher`는 비 Boot 준비 직후, Boot F7은 `Started` 검출 시점, 그리고 실행 끝(`close()`, 정지 전)에 로그 전체에서 이 줄을 찾으면 정지 후 `AssertionError("agent neutralization failed: <그 줄>")`, `InvokeLauncher`는 주입 실행이 끝난 뒤 stdout·stderr에서 찾는다. 대상 발화 신호가 없는 suppress·pause 전용 역할(F3·F5 `quartz_pause`, F7·F8 `suppress`, F6c 주입 경로)도 같다 — 무력화가 실패하면 동거 작업이 원래 일정으로 돌기 때문이다.
 
 ### 4.3 설정 파일과 신호
 
@@ -172,6 +173,7 @@ quartz.pause=reports.cleanup,reports.audit
 - **신호(stderr, 한 줄)**: `BBTG_AGENT ready version=1 sites=<n>`(설치 완료), `BBTG_AGENT applied site=<id> action=<fire|suppress>`(사이트별 첫 일치, 이후 `count=<k>`), `BBTG_AGENT quartz sched=<이름> action=<fire|pause> keys=<…> result=<ok|error:…>`, `BBTG_AGENT error=<사유>`.
 - **대기 시한**: 비 Boot는 `readiness.timeout_s`(§7.1) 안에 대상 사이트의 `applied`(Quartz는 `action=fire … result=ok`)가 없으면 "agent target not registered within <t>s"로 실패한다. Boot F7은 2차 `Started` 검출 시점 + 10초가 시한이다.
 - 설정 값은 키 `[A-Za-z0-9._]+`, 값 `[A-Za-z0-9._$#:,-]*`만 허용한다. Python `agent_plan.serialize`와 Java `ScheduledLauncher`가 같은 검사를 하고(밖이면 `IllegalArgumentException`), 정적 단계가 먼저 막는다(§4.4).
+- **사이트 중복**: agent는 사이트를 (class, method, line) 프레임으로만 가린다. 같은 프레임의 사이트가 둘이면 `AgentConfig.parse`가 `IllegalArgumentException`("duplicate site …")으로 premain에서 fail closed 한다(뒤 사이트를 조용히 버리지 않는다). 정적 단계는 한 소스 줄에 등록 호출이 둘 이상인 사이트를 모두 `trigger_unavailable:`("multiple registrations on one source line")로, agent 계획 안 같은 프레임 사이트를 `trigger_unavailable:`("agent config duplicate site")로 먼저 막는다(최종 리뷰 #6).
 
 ### 4.4 agent 계획 (`common_lib/agent_plan.py`)
 
@@ -195,7 +197,8 @@ batch-map `agent`(mode가 `agent`일 때만):
 ```
 
 - `agent_plan.serialize(agent, period_ms=None)`가 §4.3 properties를 만들고, Java `ScheduledLauncher`도 batch-map의 `agent`를 같은 규칙으로 직렬화한다(두 구현이 같은 바이트를 내는지 selftest가 비교).
-- 정적 미지원(모두 `trigger_unavailable:`): 사이트 클래스가 줄 정보 없이 빌드됨(Maven `-g:none`·`<debug>false</debug>` 설정 감지), JobKey·클래스명이 §4.3 허용 문자 밖("agent config charset"), 등록이 람다·익명 클래스 본문 안.
+- 정적 미지원(모두 `trigger_unavailable:`): 사이트 클래스가 줄 정보 없이 빌드됨(Maven `-g:none`·`<debug>false</debug>` 설정 감지), JobKey·클래스명이 §4.3 허용 문자 밖("agent config charset"), 등록이 람다·익명 클래스 본문 안, 같은 (class, method, line) 사이트 둘("agent config duplicate site").
+- 줄 정보·람다 한계는 사이트(Executor·Timer 등록) 기반이라 F7·F8 대상과, 어느 형태든 agent로 무력화하는 Executor·Timer 동거에만 해당한다. F3·F5의 Quartz 대상은 JobKey로 `fire`·`pause`하므로 해당하지 않는다(README 형태 표에서 이 한계를 F7·F8 행에만 적는 이유, Task 21 리뷰 Minor #2).
 
 ### 4.5 빌드 (`run-scheduled-job --build-agent`)
 
@@ -480,7 +483,7 @@ batch-map `readiness = {kind, value, source, timeout_s, fire_lead_s}`. 비 Boot 
 | "SUT startup failed (exit …)"(비 Boot) · "SUT exited before effect"(Boot F7) | 환경 — 마지막 로그 50줄 |
 | "SUT readiness timeout …" | 시한 초과 — 스레드 덤프 첨부 |
 | "agent target not registered …"·"quartz nudge updated N rows …"·"SUT ready too close to fire time" | 환경(주입 실효) |
-| `BBTG_AGENT error=` | 환경 |
+| `BBTG_AGENT error=` · "agent neutralization failed: <줄>"(§4.2 — `result=error:` 포함) | 환경 |
 | 로그의 `JobExecutionException`·Executor/Timer 예외 + 업무 단언 실패 | SUT 결함 |
 | "override not effective: first effect at …" | 환경 |
 
@@ -497,7 +500,8 @@ batch-map `readiness = {kind, value, source, timeout_s, fire_lead_s}`. 비 Boot 
 | nudge 행 수 0(재시도 후)·>1 | "quartz nudge updated N rows" |
 | 정적 `SCHED_NAME`이 실제와 다름 | 준비(④) 시한 초과, 진단에 실제 `SCHED_NAME` 목록 |
 | `.bbtg/forms-readiness.json` 손상·범위 밖 | inspect exit 2 |
-| agent 설정·overlay 삭제 실패 | run record `leak:true` → 누수 검사 실패 |
+| agent 설정·overlay 삭제 실패 | 경고 + run record `leak:true` → 누수 검사 실패. 결과·원래 예외는 그대로(`ScheduledLauncher`·`InvokeLauncher` 같은 동작, 최종 리뷰 #2) |
+| 설치 뒤 agent 오류 신호(`BBTG_AGENT error=`·`result=error:`) | 정지 후 "agent neutralization failed: <줄>"(§4.2) |
 | `docker kill --signal=QUIT` 실패 | 경고만 남기고 로그로 진행 |
 
 ## 13. 4a 후속 정리 (4a 최종 리뷰 §7)
@@ -717,4 +721,7 @@ S = Claude(`design-doc-reviewer`, claude-fable-5-1), G = GPT(`kiro gpt-5.6-sol`)
 | E-4 | §9.1·§9.2 | F6a 루프 = F6c 대상 동거, 효과 0 단언 제외(무력화 불가 동거와 테이블 공유), 동거 cron 가드가 `cohabitants_uncontrolled` 건너뜀, 주입 경로 무력화, forms-mixed `AuditPoller` |
 | E-5 | §14.1 | 동거 크론 기본값 settle `0/5`, ledger `0/1`(창 안 발화) |
 | E-6 | §14.3 | F11이 f10·f2·f6a 포함 drift 검사 + 프로브 기록 시드, 수치 단일 출처 `tests/expected_counts.py`, L16 `--skip-unit` |
-| E-7 | §8.1(구현) | env 금지 목록에 이름 `GLIBC_TUNABLES`·접두 `MALLOC_` 추가(Task 21 사전 단계, Python·Java 동일) |
+| E-7 | `docs/batch-forms.md`(비 Boot 설정 주입)·구현(`config_sources.py`·`ScheduledLauncher.java`) | env 금지 목록에 이름 `GLIBC_TUNABLES`·접두 `MALLOC_` 추가(Task 21 사전 단계, Python·Java 동일) |
+| E-8 | §4.2·§11.3·§12 | 설치 뒤 agent 오류 신호를 런처가 보고 실패(suppress·pause 전용 포함), `InvokeLauncher` agent 설정 삭제 실패는 경고 + `leak:true`(최종 리뷰 #1·#2) |
+| E-9 | §4.3·§4.4 | 같은 (class, method, line) 사이트 중복 → agent premain fail closed + 정적 `trigger_unavailable:`; 줄 정보·람다 한계는 F7·F8 대상·Executor/Timer 동거에만(최종 리뷰 #6, Task 21 리뷰 Minor #2) |
+| E-10 | `docs/batch-forms.md`·구현 | env 금지 목록에 접두 `AWS_`·`GOOGLE_`·`AZURE_`·`RES_`, 이름 `LOCALDOMAIN`·`HOSTALIASES`·`PERL5OPT`·`RUBYOPT`·`ZDOTDIR` 추가; 2차 `QuartzMeta` 오버로드도 테이블 접두를 식별자 형식으로 검사(최종 리뷰 #5·#8) |

@@ -80,8 +80,27 @@ final class InvokeLauncher {
         try {
             return launch(tid, scheduledSpec(target), target, extraArgs, timeout, agent);
         } finally {
-            if (agent != null) Files.deleteIfExists(agent.cfg());
+            if (agent != null) deleteQuietly(agent.cfg(), tid);                                         // 삭제 실패가 Result·원래 예외를 가리지 않는다 (final review #2)
         }
+    }
+
+    /** agent 설정 삭제 — ScheduledLauncher.deleteQuietly 와 같은 동작: 실패하면 경고 + run record leak:true (spec §12), 예외는 삼킨다. */
+    private static void deleteQuietly(Path cfg, String tid) {
+        try {
+            Files.deleteIfExists(cfg);
+        } catch (IOException | RuntimeException e) {
+            System.err.println("WARN agent 설정 삭제 실패 " + cfg + ": " + e);
+            try {
+                BatchLauncher.markLeak(tid);
+            } catch (IOException | RuntimeException f) {
+                System.err.println("WARN leak 기록 실패: " + f);
+            }
+        }
+    }
+
+    /** agent 오류 신호 줄 — ScheduledLauncher.isAgentErrorLine 과 같은 규칙 (InvokeLauncher 만 복사하는 3b 사본도 컴파일되게 따로 둔다). */
+    static boolean isAgentErrorLine(String line) {
+        return line.contains("BBTG_AGENT error=") || (line.contains("BBTG_AGENT quartz ") && line.contains(" result=error:"));
     }
 
     static Result launch(String tid, Spec spec, List<String> extraArgs, Duration timeout) throws IOException, InterruptedException {
@@ -172,6 +191,10 @@ final class InvokeLauncher {
         String so = out.joinTail(), se = err.joinTail();
         Invoke inv = parseInvoke(so, spec.parsePrefix());
         BatchLauncher.writeRunRecord(tid, cmd, p.exitValue(), started, Instant.now(), so, "EXITED");
+        if (agent != null) {                                                     // 실행 뒤: 무력화(suppress·pause) 실패도 fail closed (final review #1). 컨테이너는 --rm 으로 이미 없다
+            for (String line : (se + "\n" + so).split("\n"))
+                if (isAgentErrorLine(line)) throw new AssertionError("agent neutralization failed: " + BatchLauncher.redact(line));
+        }
         if (inv == null) throw notStarted(p.exitValue(), spec.parsePrefix(), se);
         return new Result(p.exitValue(), so, se, Duration.between(started, Instant.now()), inv);
     }

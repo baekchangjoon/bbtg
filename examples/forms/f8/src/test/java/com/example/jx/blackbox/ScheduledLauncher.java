@@ -32,7 +32,7 @@ final class ScheduledLauncher implements AutoCloseable {
     private Instant readyAt, firstEffectAt, bootStartedSeenAt;
     private Path agentCfg, overlayTidDir;
     private String bootAgentSignal, nudgeNote, entryStem;
-    private boolean agentApplied, filesCleaned;
+    private boolean agentApplied, filesCleaned, bootAgent, bootAgentErrorsChecked;
     /** 기동 인자 중 schedule 역할 주기 키 재정의(periodShrink — trigger.period_override·loop.period.source.key) (원장 2026-10-23). 없으면 빈 목록. */
     private List<String> periodOverride = List.of();
     private Map<String, Object> entryMap;
@@ -343,7 +343,8 @@ final class ScheduledLauncher implements AutoCloseable {
                 throw t;
             }
             l.agentCfg = cfg;
-            l.bootAgentSignal = agentSignal(agent);
+            l.bootAgentSignal = agentSignal(agent);                                              // suppress/pause 전용이면 null — 오류 신호 검사는 그래도 한다 (bootAgent)
+            l.bootAgent = true;
         }
         l.effectDb = db;
         l.baseline = base;
@@ -369,11 +370,12 @@ final class ScheduledLauncher implements AutoCloseable {
     private static final Pattern ENV_KEY = Pattern.compile("[A-Z_][A-Z0-9_]*");
     /** 호스트 docker CLI 의 환경에 들어가는 env override 키 금지 목록 (보안: DOCKER_HOST·PATH·LD_* 등으로 호스트 docker 를 탈취하지 못하게). Python config_sources.ENV_KEY_DENY_* 와 동일해야 한다(selftest 가 대조). */
     static final String[] ENV_KEY_DENY_PREFIXES = {"DOCKER_", "COMPOSE_", "LD_", "DYLD_", "BUILDKIT_", "PYTHON", "NODE_", "JAVA_", "JDK_", "_JAVA_", "BBTG_",
-            "GO", "XDG_", "GIT_", "SSH_", "CONTAINERS_", "MALLOC_"};
+            "GO", "XDG_", "GIT_", "SSH_", "CONTAINERS_", "MALLOC_", "AWS_", "GOOGLE_", "AZURE_", "RES_"};
     static final java.util.Set<String> ENV_KEY_DENY_NAMES = java.util.Set.of("PATH", "HOME", "USER", "SHELL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "PS4", "PROMPT_COMMAND",
             "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TZ",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "KUBECONFIG",
-            "SSH_AUTH_SOCK", "CONTAINER_HOST", "DOCKER_CONFIG", "GLIBC_TUNABLES");
+            "SSH_AUTH_SOCK", "CONTAINER_HOST", "DOCKER_CONFIG", "GLIBC_TUNABLES",
+            "LOCALDOMAIN", "HOSTALIASES", "PERL5OPT", "RUBYOPT", "ZDOTDIR");
 
     /** env override 키 허용 여부 — 문자 집합 [A-Z_][A-Z0-9_]* + 금지 이름·접두(대소문자 무시). Python config_sources.is_env_key_allowed 와 같은 규칙.
      *  넓은 접두(PYTHON·JAVA_·GO 등)는 정당한 앱 키도 막는다 — fail closed. */
@@ -686,6 +688,7 @@ final class ScheduledLauncher implements AutoCloseable {
         l.periodOverride = periodOverrideArgs(entry, extraArgs);
         try {
             l.awaitReady(kind, readiness.get("value"), timeoutS, agent == null ? null : agentSignal(agent));
+            l.failOnAgentError();                                                                // 준비 뒤: 무력화(suppress·pause) 실패도 fail closed (final review #1)
             if (fireAt != null && l.readyAt.plusSeconds(READY_MARGIN_S).isAfter(fireAt)) {         // 놓친 1회 발화는 복구가 없다 (spec §7.2 5)
                 l.stop();
                 throw new AssertionError("SUT ready too close to fire time (ready " + l.readyAt + ", fire " + fireAt + "); raise --fire-lead");
@@ -696,7 +699,7 @@ final class ScheduledLauncher implements AutoCloseable {
         } catch (Throwable t) {
             try {
                 l.close();
-            } catch (Exception closeFailure) {
+            } catch (Exception | AssertionError closeFailure) {                                   // close 의 agent 오류 AssertionError 도 원래 실패를 가리지 않게
                 t.addSuppressed(closeFailure);
             }
             throw t;
@@ -777,11 +780,31 @@ final class ScheduledLauncher implements AutoCloseable {
         throw new AssertionError("resident effect not observed within " + window.toSeconds() + "s (allowance " + allowance.toSeconds() + "s): observed=" + observed);
     }
 
-    /** Boot F7: 2차 Started 로그 검출 시점 + BOOT_AGENT_DEADLINE_S 안에 대상 applied 신호가 없으면 정지 후 실패 (spec §4.3). */
+    /** agent 오류 신호 줄인가 — 설정·변환·사이트 처리 실패({@code BBTG_AGENT error=}) 또는 Quartz fire/pause 실패({@code BBTG_AGENT quartz … result=error:}) (spec §11.3). */
+    static boolean isAgentErrorLine(String line) {
+        return line.contains("BBTG_AGENT error=") || (line.contains("BBTG_AGENT quartz ") && line.contains(" result=error:"));
+    }
+
+    /** agent 를 붙인 실행이고 로그에 agent 오류 신호가 있으면 정지 후 AssertionError("agent neutralization failed: <그 줄>").
+     *  대상 발화 신호가 없는 suppress/pause 전용 역할도 같다 — 무력화가 실패하면 동거 작업이 원래 일정으로 돈다 (final review #1, spec §4.2 fail closed). */
+    void failOnAgentError() throws IOException, InterruptedException {
+        if (agentCfg == null || stopped) return;
+        String line = logsFirstLine(ScheduledLauncher::isAgentErrorLine);
+        if (line == null) return;
+        stop();
+        throw new AssertionError("agent neutralization failed: " + redact(line));
+    }
+
+    /** Boot F7: 2차 Started 로그 검출 시점에 agent 오류 신호 검사(1회), 그 뒤 BOOT_AGENT_DEADLINE_S 안에 대상 applied 신호가 없으면 정지 후 실패 (spec §4.3). */
     private void checkBootAgentApplied() throws IOException, InterruptedException {
+        if (!bootAgent || (agentApplied && bootAgentErrorsChecked)) return;
+        if (bootStartedSeenAt == null && logsAnyLine(l -> STARTED.matcher(l).find())) bootStartedSeenAt = Instant.now();
+        if (bootStartedSeenAt != null && !bootAgentErrorsChecked) {
+            bootAgentErrorsChecked = true;
+            failOnAgentError();
+        }
         if (bootAgentSignal == null || agentApplied) return;
         if (logsContain(bootAgentSignal)) { agentApplied = true; return; }
-        if (bootStartedSeenAt == null && logsAnyLine(l -> STARTED.matcher(l).find())) bootStartedSeenAt = Instant.now();
         if (bootStartedSeenAt != null && Instant.now().isAfter(bootStartedSeenAt.plusSeconds(bootAgentDeadlineS()))) {
             String tail = logTail(50);
             stop();
@@ -1129,12 +1152,15 @@ final class ScheduledLauncher implements AutoCloseable {
     }
 
     /** docker logs 전체를 줄 단위로 훑어 조건에 맞는 줄이 있는가 — 꼬리(200줄)만 보는 dockerLogs 와 달리 처음부터 본다 (spec §7.2: 빠른 앱의 신호를 놓치지 않게). */
-    private boolean logsAnyLine(java.util.function.Predicate<String> test) throws IOException, InterruptedException {
+    private boolean logsAnyLine(java.util.function.Predicate<String> test) throws IOException, InterruptedException { return logsFirstLine(test) != null; }
+
+    /** logsAnyLine 과 같되 조건에 맞는 첫 줄(없으면 null)을 돌려준다. */
+    private String logsFirstLine(java.util.function.Predicate<String> test) throws IOException, InterruptedException {
         Process p = new ProcessBuilder(BatchLauncher.dockerBinary(), "logs", name).redirectErrorStream(true).start();
-        java.util.concurrent.atomic.AtomicBoolean found = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<String> found = new java.util.concurrent.atomic.AtomicReference<>();
         Thread reader = new Thread(() -> {
             try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
-                for (String line; (line = r.readLine()) != null; ) if (!found.get() && test.test(line)) found.set(true);
+                for (String line; (line = r.readLine()) != null; ) if (found.get() == null && test.test(line)) found.set(line);
             } catch (IOException ignored) {                                                       // 프로세스 종료로 스트림이 닫힘
             }
         });
@@ -1183,12 +1209,17 @@ final class ScheduledLauncher implements AutoCloseable {
         BatchLauncher.writeRunRecord(tid, args, 0, started, Instant.now(), BatchLauncher.redact(rm == null ? "" : rm), rm == null ? "STOPPED" : "TIMEOUT", forced, rm != null);   // rm 실패는 기록 — 누수 게이트가 잔존을 다시 확인
     }
 
-    /** 정지(stop) 후 이 테스트의 agent 설정·overlay 를 지운다 — stop 이 실패해도 파일 정리는 한다. 삭제 실패는 leak:true (REQ-522a). */
+    /** 정지(stop) 후 이 테스트의 agent 설정·overlay 를 지운다 — stop 이 실패해도 파일 정리는 한다. 삭제 실패는 leak:true (REQ-522a).
+     *  실행 끝 검사: agent 를 붙였고 아직 정지 전이면 로그의 agent 오류 신호를 보고, 있으면 정지·정리 뒤 AssertionError (final review #1). */
     @Override public void close() throws IOException, InterruptedException {
         try {
-            stop();
+            failOnAgentError();
         } finally {
-            cleanupFiles();
+            try {
+                stop();
+            } finally {
+                cleanupFiles();
+            }
         }
     }
 

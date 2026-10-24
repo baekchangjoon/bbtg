@@ -9,7 +9,11 @@ case "$1" in
   rm) exit "${FAKE_DOCKER_RM_EXIT:-0}";;
   exec) exit "${FAKE_DOCKER_EXEC_EXIT:-0}";;   # listen_port 준비 확인 (docker exec <c> bash -c 'exec 3<>/dev/tcp/…')
   kill) exit "${FAKE_DOCKER_KILL_EXIT:-0}";;   # docker kill --signal=QUIT <c> (스레드 덤프)
-  logs) printf '%s\n' "${FAKE_DOCKER_LOGS-Started App in 3.2 seconds (process running for 3.9)}";;
+  logs) printf '%s\n' "${FAKE_DOCKER_LOGS-Started App in 3.2 seconds (process running for 3.9)}"
+    # FAKE_DOCKER_LATE_LOGS: 이번이 FAKE_DOCKER_LATE_AFTER 번째 이후 logs 호출이면 덧붙인다 (실행 끝에야 나타나는 로그 흉내)
+    if [ -n "$FAKE_DOCKER_LATE_LOGS" ] && [ "$(grep -c '^logs ' "${FAKE_DOCKER_LOG:-/dev/null}" 2>/dev/null)" -ge "${FAKE_DOCKER_LATE_AFTER:-1}" ]; then
+      printf '%s\n' "$FAKE_DOCKER_LATE_LOGS"
+    fi;;
   inspect)   # docker inspect -f '{{.State.Status}} {{.State.ExitCode}}' <name>
     # stop 이전: FAKE_DOCKER_INSPECT(기본 "running 0"). stop 이후: FAKE_DOCKER_INSPECT_AFTER_STOP → FAKE_DOCKER_INSPECT → "exited 143"(SIGTERM 정상 종료)
     if grep -q '^stop ' "${FAKE_DOCKER_LOG:-/dev/null}" 2>/dev/null; then

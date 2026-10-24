@@ -384,8 +384,9 @@ def run_checks():
     (inv_maps / "y-m.json").write_text(json.dumps({"kind": "scheduled_method", "name": "com.x.Y#m", "injection": {"mode": "agent"}, "agent": inv_agent}), encoding="utf-8")
     (inv_maps / "y-n.json").write_text(json.dumps({"kind": "scheduled_method", "name": "com.x.Y#n", "injection": {"mode": "none"}}), encoding="utf-8")
     (inv_maps / "index.json").write_text(json.dumps({"entry_points": [{"kind": "scheduled_method", "name": "com.x.Y#m"}]}), encoding="utf-8")
-    inv_script = ('printf "%s\\n" "$@" > "$OUT_ARGV"; for a in "$@"; do case "$a" in *:/bbtg-agent-cfg.properties:ro) cp "${a%:/bbtg-agent-cfg.properties:ro}" "$OUT_CFG";; '
-                  'esac; done; [ -n "$NO_LINE" ] || echo "BBTG_INVOKE target=$TGT result=OK durationMs=7"')
+    inv_script = ('printf "%s\\n" "$@" > "$OUT_ARGV"; for a in "$@"; do case "$a" in *:/bbtg-agent-cfg.properties:ro) cp "${a%:/bbtg-agent-cfg.properties:ro}" "$OUT_CFG"; '
+                  '[ -z "$LOCK_CFG" ] || chmod 555 "$(dirname "${a%:/bbtg-agent-cfg.properties:ro}")";; '
+                  'esac; done; [ -z "$AGENT_ERR" ] || echo "$AGENT_ERR" >&2; [ -n "$NO_LINE" ] || echo "BBTG_INVOKE target=$TGT result=OK durationMs=7"')
     inv_props = base_props + ["-Dtest.batch.launch-argv=" + json.dumps(["/bin/sh", "-c", inv_script, "sh"]), "-Dtest.scheduled.batch-map-dir=" + str(inv_maps),
                               "-Dtest.scheduled.agent-dir=" + str(inv_agent_dir), "-Dtest.scheduled.agent-cfg-dir=" + str(inv_cfg_dir),
                               "-Dtest.batch.jacoco-opts=-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/batch-${TID}.exec"]
@@ -459,6 +460,30 @@ def run_checks():
           ("IllegalStateException" in rr.stderr, "ScheduledLauncher 지원 클래스가 없다" in rr.stderr, (inv / "T14.argv").exists(),
            (inv_cfg_dir / "T14.properties").exists(), rr.returncode != 0),
           (True, True, False, False, True))
+
+    # ---------- final review #1·#2: InvokeLauncher — agent 무력화 오류 신호는 실패, cfg 삭제 실패는 경고 + leak (결과를 가리지 않음) ----------
+    for tid, line in (("T15", "BBTG_AGENT error=transform org.quartz.core.QuartzScheduler java.lang.IllegalStateException: boom"),
+                      ("T16", "BBTG_AGENT quartz sched=qa action=pause keys=g.pauseMe result=error:java.lang.NoSuchMethodException: pauseJob")):
+        rr, argv, cfg_text = inv_launch(tid, "com.x.Y#m", {"AGENT_ERR": line})
+        check("REQ-542a(final #1): InvokeLauncher agent error signal after the run → AssertionError 'agent neutralization failed: <line>' (%s), cfg removed" % tid,
+              ("AssertionError: agent neutralization failed: " + line in rr.stderr, rr.returncode != 0, "EXIT=" in rr.stdout, cfg_text is not None,
+               (inv_cfg_dir / (tid + ".properties")).exists()),
+              (True, True, False, True, False))
+    rr, argv, cfg_text = inv_launch("T17", "com.x.Y#m", {"LOCK_CFG": "1"})
+    inv_cfg_dir.chmod(0o755)
+    rec17 = json.loads((runs / "T17.json").read_text()) if (runs / "T17.json").exists() else {}
+    check("REQ-522a(final #2): InvokeLauncher cfg delete failure → WARN + run record leak:true, Result kept (EXIT=0 OK=true)",
+          (rr.stdout.strip(), "WARN agent 설정 삭제 실패" in rr.stderr, rec17.get("leak"), rec17.get("state"), rr.returncode),
+          ("EXIT=0 OK=true", True, True, "EXITED", 0))
+    rr, argv, cfg_text = inv_launch("T18", "com.x.Y#m", {"LOCK_CFG": "1", "NO_LINE": "1"})
+    inv_cfg_dir.chmod(0o755)
+    check("REQ-522a(final #2): cfg delete failure does not mask the original exception (호출기 미기동 stays primary)",
+          ("AssertionError: 호출기 미기동" in rr.stderr, [l.split(":", 1)[0] for l in rr.stderr.splitlines() if l.startswith("Exception in thread")],
+           "WARN agent 설정 삭제 실패" in rr.stderr,
+           json.loads((runs / "T18.json").read_text()).get("leak") if (runs / "T18.json").exists() else None),
+          (True, ['Exception in thread "main" java.lang.AssertionError'], True, True))
+    for f in inv_cfg_dir.glob("*.properties"):
+        f.unlink()
 
     # ---------- REQ-116 / 115 / 129 / 127a / cron 교차: LauncherProbe ----------
     cron_cases = parity_cases()                                                            # REQ-162f: Python selftest 와 같은 파일
@@ -1010,7 +1035,8 @@ def _nonboot_checks(base_props, runs, resident_fn):
     sc("A", "envok", "start", _ev("SYNC_PERIOD_MS"), ["--SYNC_PERIOD_MS=500"], conf={"FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|SYNC_PERIOD_MS"})
     _DENY_JAVA = (("ld", "LD_PRELOAD", "/tmp/evil.so"), ("path", "PATH", "/tmp/evil"), ("jto", "JAVA_TOOL_OPTIONS", "-javaagent:/tmp/evil.jar"),
                   ("proxy", "HTTP_PROXY", "http://evil:3128"), ("ssl", "SSL_CERT_FILE", "/tmp/evil.pem"), ("go", "GODEBUG", "x509ignoreCN=0"),
-                  ("glibc", "GLIBC_TUNABLES", "glibc.malloc.check=3"), ("malloc", "MALLOC_ARENA_MAX", "1"))  # Task 21 Minor #3
+                  ("glibc", "GLIBC_TUNABLES", "glibc.malloc.check=3"), ("malloc", "MALLOC_ARENA_MAX", "1"),  # Task 21 Minor #3
+                  ("res", "RES_OPTIONS", "ndots:15"), ("aws", "AWS_PROFILE", "evil"), ("perl", "PERL5OPT", "-Mevil"))  # final review #5
     for _tag, _k, _v in _DENY_JAVA:                                                    # fix wave F6: 접두·이름별 Java 동작 (parity 만으로는 Java 쪽 분기 누락을 못 잡는다)
         sc("A", "envdeny-" + _tag, "start", _ev(_k), ["--%s=%s" % (_k, _v)], conf={"FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|" + _k})
     sc("A", "dbkey", "start", bm_nb, ["--db.url=jdbc:mysql://elsewhere/x"])
@@ -1057,6 +1083,20 @@ def _nonboot_checks(base_props, runs, resident_fn):
     # fix wave E (task-17 #3): overrides[] 와 quartz.overlay.props 가 같은 키면 overrides[] 값이 이긴다 (putIfAbsent)
     sc("A", "qov-prec", "start", bm("nb-qov-prec", quartz=dict(base["quartz"], overlay={"file": "app.properties", "props": {
         "org.quartz.scheduler.idleWaitTime": "1000", "app.job.cron": "0 0 0 1 1 ? 2099"}})))
+    # final review #1: agent 무력화 오류 신호(BBTG_AGENT error= · quartz result=error:)는 suppress/pause 전용 역할에서도 실패
+    _ERR_T = "BBTG_AGENT error=transform org.quartz.core.QuartzScheduler java.lang.IllegalStateException: boom"
+    _ERR_Q = "BBTG_AGENT quartz sched=sched1 action=pause keys=g.j result=error:java.lang.NoSuchMethodException: pauseJob"
+    bm_pause = bm("nb-pause", injection={"mode": "agent"}, agent={"sites": [], "quartz": [{"sched": "sched1", "fire": [], "pause": ["g.j"]}]})
+    _SUP_AGENT = {"sites": [dict(_NB_AGENT["sites"][0], action="suppress", role="cohabitant", of="x")], "quartz": []}
+    bm_boot_sup = bm("boot-sup", runtime="boot", kind="executor_task", injection={"mode": "agent"}, agent=_SUP_AGENT,
+                     trigger={"kind": "executor.hardcoded", "paths": ["override"], "overrides": ["--app.cleanup.cron=-"]}, overrides=[], readiness=None)
+    sc("A", "agent-err", "start", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent + "\n" + _ERR_T})
+    sc("A", "pause-qerr", "start", bm_pause, conf={"FAKE_DOCKER_LOGS": "Scheduler started\n" + _ERR_Q})
+    sc("A", "pause-ok", "start", bm_pause, conf={"FAKE_DOCKER_LOGS": "Scheduler started\nBBTG_AGENT quartz sched=sched1 action=pause keys=g.j result=ok"})
+    # 준비·준비 뒤 검사(logs 3회)를 지난 뒤에야 오류 줄이 나타난다 — close()(실행 끝) 검사만 잡을 수 있다
+    sc("A", "agent-late", "start", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent, "FAKE_DOCKER_LATE_LOGS": _ERR_T, "FAKE_DOCKER_LATE_AFTER": "4"})
+    sc("A", "boot-err", "bootagent", bm_boot_sup, conf={"FAKE_DOCKER_LOGS": started_log + "\n" + _ERR_T}, sprops={"probe.effect": "applied"})
+    sc("A", "boot-sup-ok", "bootagent", bm_boot_sup, conf={"FAKE_DOCKER_LOGS": started_log}, sprops={"probe.effect": "applied"})
     sc("A", "clean", "start", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent})
     sc("A", "leak", "leak", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent})       # 마지막: cfg 디렉터리를 잠근다
     # 그룹 B(BBTG_NOW 고정 — 원래 크론 다음 발화 계산)
@@ -1199,6 +1239,26 @@ def _nonboot_checks(base_props, runs, resident_fn):
     rv, lines = res("agent-unreg")
     check("REQ-533b: non-Boot agent target without applied within readiness.timeout_s → agent target not registered",
           (rv.get("error", "").startswith("AssertionError: agent target not registered within 1s"), rv.get("cfgAfter"), "stop -t 10 bbtg-R1-T1" in lines), (True, "false", True))
+    # ── final review #1: agent 무력화 오류 신호 → 정지 + AssertionError (suppress/pause 전용 포함) ──
+    _nf = "AssertionError: agent neutralization failed: "
+    rv, lines = res("agent-err")
+    check("REQ-542a(final #1): non-Boot agent error= line after readiness → stop + AssertionError 'agent neutralization failed: <line>', cfg removed",
+          (rv.get("error"), "stop -t 10 bbtg-R1-T1" in lines, "rm -f bbtg-R1-T1" in lines, rv.get("cfgAfter")), (_nf + _ERR_T, True, True, "false"))
+    rv, lines = res("pause-qerr")
+    check("REQ-542a(final #1): non-Boot pause-only agent (no target signal) quartz result=error: → stop + AssertionError",
+          (rv.get("error"), "stop -t 10 bbtg-R1-T1" in lines, rv.get("cfgAfter")), (_nf + _ERR_Q, True, "false"))
+    rv, lines = res("pause-ok")
+    check("REQ-542a(final #1): non-Boot pause-only agent with result=ok → unchanged (no error, cfg removed on close)",
+          (rv.get("error"), rv.get("cfg", "").startswith("version=1|quartz.1.sched=sched1|"), rv.get("cfgAfter")), (None, True, "false"))
+    rv, lines = res("agent-late")
+    check("REQ-542a(final #1): agent error line that appears only at the end of the run → close() stops, cleans and throws",
+          (rv.get("error"), "rm -f bbtg-R1-T1" in lines, rv.get("cfgAfter"), rv.get("readyAt") not in (None, "null")), (_nf + _ERR_T, True, "false", True))
+    rv, lines = res("boot-err")
+    check("REQ-542a(final #1): Boot suppress-only agent — error= line at Started detection → stop + AssertionError (effect never accepted)",
+          (rv.get("awaitError"), rv.get("seen"), "stop -t 10 bbtg-R1-T1" in lines, rv.get("cfgAfter")), ("agent neutralization failed: " + _ERR_T, None, True, "false"))
+    rv, lines = res("boot-sup-ok")
+    check("REQ-542a(final #1): Boot suppress-only agent with a clean log → unchanged (effect observed, no error)",
+          (rv.get("awaitError"), rv.get("seen"), rv.get("error"), rv.get("cfgAfter")), (None, "2", None, "false"))
     # ── Quartz JDBC nudge (REQ-531a) ──
     sl_src, qm_src = (TEMPLATES / "ScheduledLauncher.java").read_text(encoding="utf-8"), (TEMPLATES / "QuartzMeta.java").read_text(encoding="utf-8")
     rv, lines = res("qm0")
@@ -1214,6 +1274,8 @@ def _nonboot_checks(base_props, runs, resident_fn):
           (rv.get("updated"), rv.get("nft.target"), rv.get("nft.other"), rv.get("fired"), rv.get("awaitOther"),
            rv.get("awaitMissing", "").startswith("QRTZ_TRIGGERS 에 missingSched/grp.trig 행 없음"), rv.get("badPrefix")),
           ("1", "moved", "zero", "[trig]", "ok", True, "IllegalArgumentException"))
+    check("REQ-531a(final #8): 2차 QuartzMeta overloads (awaitTriggerRow·nudgeTrigger·firedTriggers) reject a non-identifier prefix; valid prefix unchanged",
+          (rv.get("legacyBadPrefix"), rv.get("legacyOk")), ("IAE,IAE,IAE", "[trig, otherTrig]"))
     check("REQ-531a: nudge UPDATE WHERE clause is exactly SCHED_NAME·group·name·WAITING (no tautology)",
           "WHERE SCHED_NAME = ? AND TRIGGER_GROUP = ? AND TRIGGER_NAME = ? AND TRIGGER_STATE = 'WAITING'\";" in qm_src, True)
     rv, lines = res("nudge")

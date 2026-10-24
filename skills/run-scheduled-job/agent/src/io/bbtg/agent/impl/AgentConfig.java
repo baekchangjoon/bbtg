@@ -91,8 +91,14 @@ public final class AgentConfig {
             throw new IllegalArgumentException("agent config version must be 1 (got " + version + ")");
         }
         List<Site> sites = new ArrayList<>();
+        java.util.Set<String> frames = new java.util.HashSet<>();
         for (Map.Entry<Integer, Map<String, String>> entry : siteFields.entrySet()) {
-            sites.add(site(entry.getKey(), entry.getValue()));
+            Site site = site(entry.getKey(), entry.getValue());
+            if (!frames.add(site.frameKey())) {                          // SiteMatcher 는 프레임으로만 가린다 — 뒤 사이트를 조용히 버리지 않고 fail closed
+                throw new IllegalArgumentException("duplicate site " + site.frameKey() + " (site." + entry.getKey()
+                        + ") — two sites on one (class, method, line) cannot be told apart");
+            }
+            sites.add(site);
         }
         List<Quartz> quartz = new ArrayList<>();
         for (Map.Entry<Integer, Map<String, String>> entry : quartzFields.entrySet()) {

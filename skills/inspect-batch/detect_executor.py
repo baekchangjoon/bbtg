@@ -789,6 +789,9 @@ def _build(ctx, s, isolation=None) -> dict:
         reasons.append("trigger_unavailable: %s task with a hardcoded trigger cannot be overridden (%s)" % (_CONFIGURER, s["name"]))
     if s["in_lambda"]:
         reasons.append("trigger_unavailable: registration inside lambda or anonymous class body (%s:%d)" % (cls.name, s["line"]))
+    if any(o is not s and o["cls"].fqn == cls.fqn and o["mem"]["name"] == mem["name"] and o["line"] == s["line"] for o in ctx.all_sites):
+        reasons.append("trigger_unavailable: multiple registrations on one source line (%s.%s:%d) — the agent identifies sites by (class, method, line)"
+                       % (cls.name, mem["name"], s["line"]))
     # ── 효과 ──
     eff, urls, texts = s["eff"], s["urls"], s["texts"]
     target, others = _dr._target(eff, urls, _dr._url_call(texts)) if texts else (None, [])

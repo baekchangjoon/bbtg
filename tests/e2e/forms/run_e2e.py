@@ -1537,16 +1537,18 @@ def case_f12(_ws=None):
     counts_missing = counts is None
     if counts is None:
         nums.append("tests/expected_counts.py missing (HARNESS_CASES, SELFTEST_SUITES, PLUGIN_VERSION, SKILLS — Task 21)")
-        counts = {"HARNESS_CASES": None, "SELFTEST_SUITES": 21, "PLUGIN_VERSION": "1.7.0", "SKILLS": 29}
-    nums += [] if counts["PLUGIN_VERSION"] == "1.7.0" else ["expected_counts.PLUGIN_VERSION=%s (want 1.7.0)" % counts["PLUGIN_VERSION"]]
-    nums += [] if plugin.get("version") == "1.7.0" else ["plugin version=%s (want 1.7.0)" % plugin.get("version")]
+        counts = {"HARNESS_CASES": None, "SELFTEST_SUITES": None, "PLUGIN_VERSION": None, "SKILLS": None}
+    ver = counts["PLUGIN_VERSION"]                    # 수치·버전은 expected_counts 값과만 대조한다 (리터럴 없음 — 다음 bump 에서 이 파일을 고치지 않는다)
+    if not counts_missing and not (isinstance(ver, str) and re.fullmatch(r"\d+\.\d+\.\d+", ver)):
+        nums.append("expected_counts.PLUGIN_VERSION=%r (want x.y.z)" % (ver,))
+    nums += [] if counts_missing or plugin.get("version") == ver else ["plugin version=%s (want expected_counts.PLUGIN_VERSION=%s)" % (plugin.get("version"), ver)]
     hc, ss_, sk = counts["HARNESS_CASES"], counts["SELFTEST_SUITES"], counts["SKILLS"]
     bad = [k for k, v in (("HARNESS_CASES", hc), ("SELFTEST_SUITES", ss_), ("SKILLS", sk)) if not isinstance(v, int)]
     if bad and not counts_missing:
         nums.append("expected_counts non-int %s" % bad)
-    if not bad:
-        nums += ["%s missing %r" % (lab, s) for lab, txt, ss in (("README.md", ko, ["1.7.0", "%d케이스" % hc, "%d스위트" % ss_, "스킬 %d개" % sk]),
-                                                                ("README.en.md", en, ["1.7.0", "%d cases" % hc, "%d suites" % ss_, "%d skills" % sk]),
+    if not bad and isinstance(ver, str):
+        nums += ["%s missing %r" % (lab, s) for lab, txt, ss in (("README.md", ko, [ver, "%d케이스" % hc, "%d스위트" % ss_, "스킬 %d개" % sk]),
+                                                                ("README.en.md", en, [ver, "%d cases" % hc, "%d suites" % ss_, "%d skills" % sk]),
                                                                 ("ci.yml", ci, ["%d케이스" % hc, "%d스위트" % ss_])) for s in ss if s not in txt]
     for e2e in ("batch", "scheduled", "listener", "dbjob"):
         t = read("tests/e2e/%s/run_e2e.py" % e2e)

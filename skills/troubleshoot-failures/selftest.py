@@ -249,6 +249,8 @@ _cases4b = [
     ("java.lang.AssertionError: override not effective: only 1 of 2 effects within 30s (allowance 10s) — period override not applied? (--tick.period.ms=7500)",
      "OVERRIDE_NOT_EFFECTIVE", "환경"),                                     # fix wave A: 런처 awaitEffect 소유 메시지 (주기 재정의 + 일부 효과)
     ("BBTG_AGENT error=cannot read config docker/x", "BBTG_AGENT_ERROR", "환경"),
+    ("java.lang.AssertionError: agent neutralization failed: BBTG_AGENT quartz sched=qa action=pause keys=g.j result=error:NoSuchMethodException",
+     "BBTG_AGENT_ERROR", "환경"),                                     # final review #1: 런처 소유 문구 (quartz result=error: 줄도 같은 범주)
     ("AssertionError: SUT exited before effect (exit 1)", "SUT_EXITED_BEFORE_EFFECT", "환경"),
 ]
 for _txt, _cat, _bucket in _cases4b:

@@ -257,11 +257,12 @@ def role_of(key: str):
 # 넓은 접두(PYTHON·JAVA_·GO·GIT_·XDG_ 등)는 PYTHONISTA_MODE·JAVA_APP_PROFILE·GOOD_KEY 같은 정당한 앱 키도 막는다 — fail closed 를 택한 trade-off.
 # 막힌 키는 via None → config_source_dynamic: 으로 드러나며, 필요하면 사용자가 앱 키 이름을 바꾸거나 수동으로 승격한다.
 ENV_KEY_DENY_PREFIXES = ("DOCKER_", "COMPOSE_", "LD_", "DYLD_", "BUILDKIT_", "PYTHON", "NODE_", "JAVA_", "JDK_", "_JAVA_", "BBTG_",
-                         "GO", "XDG_", "GIT_", "SSH_", "CONTAINERS_", "MALLOC_")
+                         "GO", "XDG_", "GIT_", "SSH_", "CONTAINERS_", "MALLOC_", "AWS_", "GOOGLE_", "AZURE_", "RES_")
 ENV_KEY_DENY_NAMES = frozenset({"PATH", "HOME", "USER", "SHELL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "PS4", "PROMPT_COMMAND",
                                 "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TZ",
                                 "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "KUBECONFIG",
-                                "SSH_AUTH_SOCK", "CONTAINER_HOST", "DOCKER_CONFIG", "GLIBC_TUNABLES"})
+                                "SSH_AUTH_SOCK", "CONTAINER_HOST", "DOCKER_CONFIG", "GLIBC_TUNABLES",
+                                "LOCALDOMAIN", "HOSTALIASES", "PERL5OPT", "RUBYOPT", "ZDOTDIR"})
 _ENV_KEY_CHARSET = re.compile(r"[A-Z_][A-Z0-9_]*")
 
 

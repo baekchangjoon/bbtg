@@ -38,7 +38,7 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 | SUT_READY_TOO_CLOSE | `SUT ready too close to fire time` (4b, 분류 `환경`) | readiness.fire_lead_s 증가·기동 속도 확인 |
 | AGENT_TARGET_NOT_REGISTERED | `agent target not registered within ` (4b, 분류 `환경`) | site.class/method/line·스케줄러 이름·agent 설정 일치 |
 | QUARTZ_NUDGE_UPDATED | `quartz nudge updated N rows` (4b, 분류 `환경`) | SCHED_NAME·JobKey·QRTZ_TRIGGERS 확인 |
-| BBTG_AGENT_ERROR | `BBTG_AGENT error=` (4b, 분류 `환경`) | agent 설정 읽기·변환 설치(JDK 버전) 실패 사유 확인 |
+| BBTG_AGENT_ERROR | `BBTG_AGENT error=` · `agent neutralization failed: ` (4b, 분류 `환경`) | agent 설정 읽기·변환 설치(JDK·Quartz 버전) 실패, 실행 중 무력화(suppress·pause)·발화 실패(`result=error:`), 같은 줄 사이트 중복 사유 확인 |
 
 ### 4a 형태별 실패 분류 (spec §10.4, REQ-553)
 
@@ -63,7 +63,7 @@ exit 1 의 상관 행 유무는 로그만으로는 알 수 없어 정규식 규�
 | `SUT startup failed (exit …)`(비 Boot) · `SUT exited before effect`(Boot F7) | 환경 — 마지막 로그 50줄 | `SUT_STARTUP_FAILED` · `SUT_EXITED_BEFORE_EFFECT` |
 | `SUT readiness timeout …` | 시한 초과 — 스레드 덤프 첨부 | `SUT_READINESS_TIMEOUT` |
 | `agent target not registered …` · `quartz nudge updated N rows …` · `SUT ready too close to fire time` | 환경(주입 실효) | `AGENT_TARGET_NOT_REGISTERED` · `QUARTZ_NUDGE_UPDATED` · `SUT_READY_TOO_CLOSE` |
-| `BBTG_AGENT error=` | 환경 | `BBTG_AGENT_ERROR` |
+| `BBTG_AGENT error=` · `agent neutralization failed: <줄>`(런처가 agent 오류 신호 — `BBTG_AGENT quartz … result=error:` 포함 — 를 보고 정지) | 환경 | `BBTG_AGENT_ERROR` |
 | `override not effective: first effect at …` | 환경 | `OVERRIDE_NOT_EFFECTIVE` |
 | `override not effective: only <n> of <m> effects within <w>s …`(주기 재정의를 줬는데 창 안 효과가 일부만 — 앱이 주기 키를 덮어씀) | 환경 | `OVERRIDE_NOT_EFFECTIVE` |
 | 로그의 Quartz `JobExecutionException`·Executor/Timer 작업 예외 + 업무 단언 실패 | SUT 결함 | (규칙 없음 — 에이전트가 이 표로 판정) |

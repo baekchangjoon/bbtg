@@ -80,11 +80,12 @@ DIAGNOSTIC_RULES = [
                  "QRTZ_TRIGGERS 가 테스트 스키마에 있는지, 같은 JobKey 를 가진 다른 스케줄러가 없는지 확인하세요."),
     },
     {
-        "pattern": r"BBTG_AGENT error=",
+        "pattern": r"BBTG_AGENT error=|agent neutralization failed: ",
         "category": "BBTG_AGENT_ERROR",
         "bucket": "환경",
-        "hint": ("agent 가 fail closed 로 JVM 기동을 실패시켰습니다(`BBTG_AGENT error=<사유>`). 사유 문구를 보세요: 설정 파일 읽기 실패,\n"
-                 "변환 설치 실패(JDK 버전), agent jar 경로. 테스트 소스는 agent 설정을 직접 건드리지 않습니다(R-F4)."),
+        "hint": ("agent 가 fail closed 로 JVM 기동을 실패시켰거나(`BBTG_AGENT error=<사유>`), 실행 중 무력화(suppress·pause)·발화에 실패해 런처가 테스트를\n"
+                 "실패시켰습니다(`agent neutralization failed: <줄>` — `BBTG_AGENT quartz … result=error:` 포함). 사유 문구를 보세요: 설정 파일 읽기 실패,\n"
+                 "변환 설치 실패(JDK·Quartz 버전), 같은 줄의 사이트 중복, agent jar 경로. 테스트 소스는 agent 설정을 직접 건드리지 않습니다(R-F4)."),
     },
     {
         "pattern": r"DB override may not be effective|override not effective",
