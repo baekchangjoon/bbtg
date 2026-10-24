@@ -259,6 +259,13 @@ def compare(mode: str) -> int:
                 if missing:
                     errs.append("REQ-594a: 4B golden snapshots contain agent/readiness/injection.mode — %s 기준선에 없음: %s" % (name, missing))
             now = snapshot_inspect(name)
+            if name in FIXTURES_4B:
+                if _exclusions(name) != ((), ()):
+                    errs.append("REQ-594a: 4B fixture %s 에 제외 집합이 적용됨 (4b 필드가 비교에서 빠진다): %r" % (name, _exclusions(name)))
+                for label, raw, stripped in (("기준선", base, strip_inspect(base, name)), ("현재", now, strip_inspect(now, name))):
+                    lost = sorted(set(nonvacuous_4b(stripped)) - set(nonvacuous_4b(raw)))
+                    if lost:
+                        errs.append("REQ-594a: 4B %s %s 제외 후 필드 소실 (공허한 비교): %s" % (name, label, lost))
             if verdicts(now) != verdicts(base):
                 found = unexpected(name, diff(verdicts(base), verdicts(now), limit=10 ** 6))
                 if found:
