@@ -34,6 +34,7 @@ detect_plain_batch = _load("detect_plain_batch")
 detect_resident = _load("detect_resident")
 detect_quartz_plain = _load("detect_quartz_plain")
 detect_executor = _load("detect_executor")
+detect_cron_main = _load("detect_cron_main")
 
 
 def _dbjob_rejected() -> tuple:
@@ -69,6 +70,23 @@ def _nonboot_quartz_rows_safe(root: Path, src_root: Path, parser, runtime, build
         detect_quartz_plain.LAST_WARNINGS.append(msg)
         print("WARNING: %s" % msg, file=sys.stderr)
         return []
+
+
+def _cron_main_rows_safe(root: Path, src_root: Path, parser, runtime, build: str) -> list:
+    """detect_cron_main.list_rows — 예외가 나면 경고(detect_cron_main.LAST_WARNINGS + stderr)를 남기고 F9 행 없음으로 본다
+    (_nonboot_quartz_rows_safe 와 같은 원칙 — F9 탐지기 결함이 다른 형태 진입점의 --list 를 깨지 않게)."""
+    try:
+        return detect_cron_main.list_rows(root, src_root, parser, runtime, build)
+    except Exception as exc:                                     # noqa: BLE001 — 탐지기 결함은 경고로 드러내고 다른 진입점 판정은 그대로 둔다
+        msg = "main cron detection failed (%s: %s) — no F9 cron_main rows listed; inspect them with --cron-main after fixing" % (type(exc).__name__, exc)
+        detect_cron_main.LAST_WARNINGS.append(msg)
+        print("WARNING: %s" % msg, file=sys.stderr)
+        return []
+
+
+def _f9(rt: dict) -> bool:
+    """그 런타임의 cron_main 형태가 F9(plain main 크론 탐지기 몫)인가 — 형태 레지스트리로 정한다(런타임 리터럴 분기 없음)."""
+    return forms.form_of({"kind": "cron_main"}, rt.get("runtime")) == "F9"
 
 
 def _load_probe(root: Path) -> dict:
@@ -192,6 +210,7 @@ def main(argv=None):
     g.add_argument("--resident", help="시작 시 무한루프 진입점 FQN#method (F6a)")
     g.add_argument("--dbjob", help="DB 저장 잡 진입점 <lib>:<id> (JobRunr recurring / db-scheduler task)")
     g.add_argument("--executor", help="Timer·Executor·TaskScheduler 등록 사이트 <FQN>#<method>@<k> (F7·F8)")
+    g.add_argument("--cron-main", help="F9 main 크론 진입점 <main FQN>#<method>@<k>")
     ap.add_argument("--external-calls", help="find-external-calls 산출물 JSON — external_isolation 확정")
     ap.add_argument("--parallel-override", help="partitioned[:key] | shared_scan | unknown")
     ap.add_argument("--prefer-property", action="store_true", help="externalized 진입점의 주입 경로 테스트를 생성하지 않는다")
@@ -264,6 +283,8 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
             if rt.get("runtime") == "boot":        # @Scheduled 행에 F7 동거 판정을 싣는다 (F7 사이트가 있는 앱만 — REQ-594)
                 detect_executor.annotate_scheduled_rows(eps, root, src_root, parser, build)
             eps += exec_rows
+        if _f9(rt):                                 # F9: plain main 크론(cron-utils·cron4j·hand_rolled·one_shot) 행
+            eps += _cron_main_rows_safe(root, src_root, parser, rt.get("runtime"), build)
         eps = [_finish(e, rt, probe) for e in eps]
         kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in forms.LIST_BASE_KINDS}   # kind 만으로 충분: 개수 요약일 뿐 라우팅이 아니다
         listeners = sum(1 for e in eps if e["kind"] == "message_listener")
@@ -280,7 +301,7 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
         result = {"entry_points": eps, "kinds": kinds,
                   "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS) + list(detect_dbjob.LAST_WARNINGS)
                   + list(detect_plain_batch.LAST_WARNINGS) + list(detect_resident.LAST_WARNINGS) + list(detect_quartz_plain.LAST_WARNINGS)
-                  + list(detect_executor.LAST_WARNINGS)}
+                  + list(detect_executor.LAST_WARNINGS) + list(detect_cron_main.LAST_WARNINGS)}
         txn.confirm([e.get("name") for e in eps])
         print(_list_json(result))
         if not eps:
@@ -301,6 +322,8 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
             job = detect_listener.analyze_listener(a.listener, src_root, parser, build, root, detect_sched, props, isolation=a.listener_isolation)
         elif a.executor:
             job = detect_executor.analyze(a.executor, root, src_root, parser, rt.get("runtime"), build, root, isolation=a.isolation)
+        elif a.cron_main:
+            job = detect_cron_main.analyze(a.cron_main, root, src_root, parser, rt.get("runtime"), build, isolation=a.isolation)
         elif a.quartz and _nonboot_quartz(rt):
             job = detect_quartz_plain.analyze(a.quartz, root, src_root, parser, rt["runtime"], build)
         elif a.scheduled or a.quartz:

@@ -47,6 +47,11 @@ _dr = _load("ib_detect_resident", "detect_resident.py")
 _dqp = _load("ib_detect_quartz_plain", "detect_quartz_plain.py")
 _detect = _ds._detect
 
+
+def _cron_main():
+    """F9 탐지기 — 같은 main 의 F9 등록을 F8 동거로 싣는다(4c spec §10). detect_cron_main 이 이 모듈을 로드하므로 처음 쓸 때 로드한다."""
+    return _load("ib_detect_cron_main", "detect_cron_main.py")
+
 _SIG = forms.FORMS["F7"].signals
 _F6A = forms.FORMS["F6a"].signals
 _STPE_TYPES = tuple(_SIG["stpe_types"])
@@ -848,6 +853,7 @@ def _build(ctx, s, isolation=None) -> dict:
     _merge_cohabitants(exec_coh, {o["key"] for o in overrides})
     if not ctx.boot and main is not None:
         exec_coh += ctx.quartz_cohabitants(main.main)
+        exec_coh += _cron_main().f8_cohabitants(ctx.root, main.main, ctx.project)   # F9 등록: cron 라이브러리 → agent *_suppress, 자체 루프 → 통제 불가
     for c in exec_coh:
         coh.append(c)
         for ov in c.get("_overrides") or []:

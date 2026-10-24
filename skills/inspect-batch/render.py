@@ -238,7 +238,42 @@ def _executor_markdown(job: dict) -> str:
     return "\n".join(L) + "\n"
 
 
+def _cron_main_markdown(job: dict) -> str:
+    """순수 Java main 크론 진입점 (kind cron_main, F9, 4c spec §3.2) — scheduler·cron/clock/exit_code·작업·agent·동거 작업."""
+    tr, ob, jb = job.get("trigger") or {}, job.get("observe") or {}, job.get("job") or {}
+    site, t = jb.get("site") or {}, ob.get("target") or {}
+    L = ["# %s Batch Map" % job.get("name"), "", "- kind: cron_main (%s, %s, %s)" % (job.get("form", "-"), job.get("scheduler"), job.get("lifecycle")),
+         "- source_file: %s" % job.get("source_file"), "- file_stem: %s / pascal_name: %s" % (job.get("file_stem"), job.get("pascal_name")),
+         "- job: %s.%s (site %s#%s line %s%s, exception_handling %s)" % (jb.get("class"), jb.get("method"), site.get("class"), site.get("method"),
+                                                                       site.get("line"), ", in lambda" if site.get("in_lambda") else "", jb.get("exception_handling")),
+         "- generation: %s%s" % (job.get("generation"), (" — " + "; ".join(job.get("generation_reasons") or [])) if job.get("generation_reasons") else ""), ""]
+    L += ["## 트리거", ""]
+    rows = [["kind", tr.get("kind")], ["paths", ", ".join(tr.get("paths") or []) or "-"]]
+    for key in ("cron", "clock", "exit_code"):
+        if isinstance(job.get(key), dict):
+            rows += [["%s.%s" % (key, k), v] for k, v in job[key].items()]
+    L += _table(["항목", "값"], rows)
+    L += ["", "트리거 overrides:", ""] + ["- `%s`" % o for o in tr.get("overrides") or []] + [""]
+    L += ["재정의(overrides):", ""] + ["- `%s` role=%s via=%s" % (o.get("key"), o.get("role"), o.get("via")) for o in job.get("overrides") or []] + [""]
+    L += ["## 관측 대상", ""]
+    L += _table(["항목", "값"], [["kind", t.get("kind")], ["table", t.get("table")], ["access", t.get("access")], ["url_property", t.get("url_property")],
+                               ["window_s", ob.get("window_s")], ["min_effects", ob.get("min_effects")]])
+    rm, rd = (job.get("launch") or {}).get("runtime_main") or {}, job.get("readiness") or {}
+    L += ["", "- runtime_main: %s (%s)" % (rm.get("main"), rm.get("style")), "- readiness: %s = %s" % (rd.get("kind"), rd.get("value")),
+          "- isolation: %s" % (job.get("isolation") or {}).get("mode"), "- injection.mode: %s" % (job.get("injection") or {}).get("mode")]
+    agent = job.get("agent") or {}
+    for st in agent.get("sites") or []:
+        L += ["- agent site %s action=%s role=%s" % (st.get("id"), st.get("action"), st.get("role"))]
+    if agent.get("clock"):
+        L += ["- agent clock: %s" % agent["clock"]]
+    L += ["", "## 동거 작업", ""]
+    L += _table(["name", "form", "controllable", "via"], [[c.get("name"), c.get("form"), c.get("controllable"), c.get("via")] for c in job.get("cohabitants") or []])
+    return "\n".join(L) + "\n"
+
+
 def to_markdown(job: dict) -> str:
+    if job.get("kind") == "cron_main":
+        return _cron_main_markdown(job)
     if job.get("kind") == "executor_task":
         return _executor_markdown(job)
     if job.get("kind") == "resident_loop":

@@ -52,7 +52,8 @@ ALLOWED_4B_DIFFS: dict = {
 VERDICT_PATHS = ("trigger.kind", "trigger.mode", "trigger.unsupported_reason", "isolation.mode", "parallel_safety.verdict",
                  "external_isolation.mode", "generation", "generation_reasons")
 FLAG_BY_KIND = {"batch_job": "--job", "runner": "--runner", "scheduled_method": "--scheduled", "quartz_job": "--quartz",
-                "message_listener": "--listener", "db_job": "--dbjob", "executor_task": "--executor", "resident_loop": "--resident"}
+                "message_listener": "--listener", "db_job": "--dbjob", "executor_task": "--executor", "resident_loop": "--resident",
+                "cron_main": "--cron-main"}
 
 
 def _copy(name: str, probe_input: bool = False) -> Path:

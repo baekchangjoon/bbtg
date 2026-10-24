@@ -3991,6 +3991,574 @@ check("REQ-594a: app-wide block on pre-annotate rows hits batch/runner/resident 
       (["batch_job", "runner", "scheduled_method", "quartz_job", "resident_loop", "executor_task"], ["r"]))
 
 
+# ─── 4c Task 6: F9 main 크론 탐지 detect_cron_main (spec §3.2·§4·§6.1·§7.3·§8·§9·§10, REQ-516·505a·534·536d·537a·540c·542) ───
+detect_cron_main = _load("detect_cron_main")
+from common_lib.runtime_adapters.base import scan_project as _scan_project  # noqa: E402
+from common_lib import readiness as _readiness_t6  # noqa: E402
+_JCM = _REPO / "tests" / "java-cron-main"
+_F9_POM = "<project><artifactId>f9</artifactId><dependencies><dependency><groupId>com.mysql</groupId><artifactId>mysql-connector-j</artifactId></dependency></dependencies></project>"
+_F9_DB = """package com.example.f9;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+
+public class Db {
+    static Connection connect() throws SQLException {
+        return DriverManager.getConnection(System.getProperty("db.url", "jdbc:mysql://localhost:3306/app"), System.getProperty("db.user", "app"),
+                System.getProperty("db.password", "app"));
+    }
+
+    public static void insert(String table) throws SQLException {
+        try (Connection c = connect(); PreparedStatement s = c.prepareStatement("INSERT INTO " + table + " (created_at) VALUES (NOW())")) {
+            s.executeUpdate();
+        }
+    }
+}
+"""
+_CU_IMPORTS = """import com.cronutils.model.CronType;
+import com.cronutils.model.definition.CronDefinitionBuilder;
+import com.cronutils.model.time.ExecutionTime;
+import com.cronutils.parser.CronParser;
+import java.time.Duration;
+import java.time.ZonedDateTime;
+"""
+_C4J_IMPORTS = "import it.sauronsoftware.cron4j.Scheduler;\nimport it.sauronsoftware.cron4j.Task;\nimport it.sauronsoftware.cron4j.TaskExecutionContext;\n"
+_T_IMPORTS = """import java.text.SimpleDateFormat;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.concurrent.TimeUnit;
+"""
+
+
+def _f9app(main_src: str, extra=None, res=None, cls="Main") -> Path:
+    root = Path(tempfile.mkdtemp(prefix="ib-f9-")) / "app"
+    files = {"com/example/f9/%s.java" % cls: main_src, "com/example/f9/Db.java": _F9_DB}
+    files.update(extra or {})
+    for rel, body in files.items():
+        p = root / "src" / "main" / "java" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+    for rel, body in (res or {}).items():
+        p = root / "src" / "main" / "resources" / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body, encoding="utf-8")
+    (root / "pom.xml").write_text(_F9_POM, encoding="utf-8")
+    return root
+
+
+def _jmain(imports: str, body: str, members: str = "", cls: str = "Main", throws: str = " throws Exception") -> str:
+    return "package com.example.f9;\n\n%s\npublic class %s {\n    public static void main(String[] args)%s {\n%s\n    }\n%s\n}\n" % (imports, cls, throws, body, members)
+
+
+def _f9a(root: Path, name: str) -> dict:
+    return detect_cron_main.analyze(name, root, root / "src" / "main" / "java", PARSER, "plain", (root / "pom.xml").read_text(encoding="utf-8"))
+
+
+def _f9sites(root: Path) -> list:
+    return detect_cron_main.sites(_scan_project(root))
+
+
+def _f9names(root: Path) -> list:
+    return [s["name"] for s in _f9sites(root)]
+
+
+def _line_in(root: Path, rel: str, token: str, nth: int = 1):
+    seen = 0
+    for i, line in enumerate((root / "src" / "main" / "java" / rel).read_text(encoding="utf-8").splitlines(), 1):
+        if token in line:
+            seen += 1
+            if seen == nth:
+                return i
+    return None
+
+
+def _has(e: dict, prefix: str) -> bool:
+    return any(r.startswith(prefix) for r in e.get("generation_reasons") or [])
+
+
+_WORK = "    static void work() throws Exception {\n        Db.insert(\"f9_log\");\n    }\n"
+# REQ-516a: cron-utils 정의 4종 → 방언
+_cu_got = []
+for _ct, _expr, _want in (("UNIX", "0 2 * * *", "unix"), ("QUARTZ", "0 0 2 * * ?", "quartz"), ("SPRING", "0 0 2 * * *", "spring"), ("CRON4J", "0 2 * * *", "cron4j")):
+    _r = _f9app(_jmain(_CU_IMPORTS, """        CronParser parser = new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.%s));
+        ExecutionTime et = ExecutionTime.forCron(parser.parse("%s"));
+        System.out.println("cu app started ok");
+        while (true) {
+            Duration d = et.timeToNextExecution(ZonedDateTime.now()).orElseThrow();
+            Thread.sleep(d.toMillis());
+            work();
+        }""" % (_ct, _expr), _WORK))
+    _e = _f9a(_r, "com.example.f9.Main#work@0")
+    _cu_got.append((_e["scheduler"], (_e.get("cron") or {}).get("dialect"), (_e.get("cron") or {}).get("expr"), _e["trigger"]["kind"], _e["generation"]))
+check("REQ-516a: cron-utils forCron+parse loop → cron expr, dialect unix/quartz/spring/cron4j from CronType, scheduler cron-utils", _cu_got,
+      [("cron-utils", "unix", "0 2 * * *", "cronutils.hardcoded", "supported"), ("cron-utils", "quartz", "0 0 2 * * ?", "cronutils.hardcoded", "supported"),
+       ("cron-utils", "spring", "0 0 2 * * *", "cronutils.hardcoded", "supported"), ("cron-utils", "cron4j", "0 2 * * *", "cronutils.hardcoded", "supported")])
+_r = _f9app(_jmain(_CU_IMPORTS, """        CronParser parser = new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.UNIX));
+        ExecutionTime et = ExecutionTime.forCron(parser.parse("0 2 * * *"));
+        while (true) {
+            System.out.println("next " + et.nextExecution(ZonedDateTime.now()));
+            Duration d = et.timeToNextExecution(ZonedDateTime.now()).orElseThrow();
+            Thread.sleep(d.toMillis());
+            work();
+        }""", _WORK))
+_e = _f9a(_r, "com.example.f9.Main#work@0")
+check("REQ-516a: job.site = line of timeToNextExecution right before sleep (not an earlier logging call)",
+      (_e["job"]["site"]["line"], [s["line"] for s in _e["agent"]["sites"] if s["role"] == "target"]),
+      (_line_in(_r, "com/example/f9/Main.java", "et.timeToNextExecution("), [_line_in(_r, "com/example/f9/Main.java", "et.timeToNextExecution(")]))
+
+# REQ-516b: cron4j schedule(String, Runnable|Task)
+_C4J_EXTRA = {"com/example/f9/ArcTask.java": "package com.example.f9;\n\n" + _C4J_IMPORTS + """
+public class ArcTask extends Task {
+    @Override
+    public void execute(TaskExecutionContext context) throws RuntimeException {
+        try {
+            Db.insert("arc_log");
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}
+""", "com/example/f9/PurgeRun.java": """package com.example.f9;
+
+public class PurgeRun implements Runnable {
+    @Override
+    public void run() {
+        try {
+            Db.insert("purge_log");
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+}
+"""}
+_r = _f9app(_jmain(_C4J_IMPORTS, """        Scheduler s = new Scheduler();
+        s.schedule("0 3 * * *", new ArcTask());
+        s.schedule("30 4 * * *", new PurgeRun());
+        s.start();
+        System.out.println("cron4j sample started");
+        Thread.currentThread().join();""", cls="Main"), extra=_C4J_EXTRA)
+_c4 = [_f9a(_r, n) for n in ("com.example.f9.Main#execute@0", "com.example.f9.Main#run@1")]
+check("REQ-516b: cron4j schedule(String, Runnable|Task) → expr, job run/execute, site = schedule line",
+      [(e["scheduler"], e["cron"]["dialect"], e["cron"]["expr"], e["job"]["class"], e["job"]["method"], e["job"]["site"]["line"], e["job"]["exception_handling"]) for e in _c4],
+      [("cron4j", "cron4j", "0 3 * * *", "com.example.f9.ArcTask", "execute", _line_in(_r, "com/example/f9/Main.java", 's.schedule("0 3'), "caught"),
+       ("cron4j", "cron4j", "30 4 * * *", "com.example.f9.PurgeRun", "run", _line_in(_r, "com/example/f9/Main.java", 's.schedule("30 4'), "caught")])
+
+# REQ-516c: hand_rolled 7 입력
+_HR_CASES = [
+    ("LocalTime", """            LocalTime now = LocalTime.now();
+            if (now.getHour() == 2 && now.getMinute() == 0) {
+                work();
+            }
+            Thread.sleep(1000);""", ("equals", "minute", 1000, "02:00", "UTC")),
+    ("LocalDateTime", """            LocalTime t = LocalDateTime.now().toLocalTime();
+            if (t.isAfter(LocalTime.of(3, 0)) && t.isBefore(LocalTime.of(3, 5))) {
+                work();
+            }
+            Thread.sleep(2000);""", ("window", "minute", 2000, "03:00", "UTC")),
+    ("ZonedDateTime", """            ZonedDateTime z = ZonedDateTime.now(ZoneId.of("Asia/Seoul"));
+            if (!z.toLocalTime().isBefore(LocalTime.of(4, 30, 15))) {
+                work();
+            }
+            TimeUnit.SECONDS.sleep(5);""", ("after", "second", 5000, "04:30:15", "Asia/Seoul")),
+    ("Instant", """            LocalTime t = LocalTime.ofInstant(Instant.now(), ZoneOffset.UTC);
+            if (t.truncatedTo(ChronoUnit.SECONDS).equals(LocalTime.of(5, 0, 0))) {
+                work();
+            }
+            Thread.sleep(500);""", ("equals", "second", 500, "05:00:00", "UTC")),
+    ("currentTimeMillis", """            LocalTime t = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(ZoneOffset.UTC).toLocalTime();
+            if (t.compareTo(LocalTime.of(6, 0)) >= 0 && !done) {
+                done = true;
+                work();
+            }
+            Thread.sleep(SLEEP_MS);""", ("after", "minute", 3000, "06:00", "UTC")),
+    ("Calendar", """            Calendar c = Calendar.getInstance();
+            if (c.get(Calendar.HOUR_OF_DAY) == 7 && c.get(Calendar.MINUTE) == 15) {
+                work();
+            }
+            Thread.sleep(1000);""", ("equals", "minute", 1000, "07:15", "UTC")),
+    ("new Date", """            String hm = new SimpleDateFormat("HH:mm").format(new Date());
+            if (hm.equals("08:45")) {
+                work();
+            }
+            Thread.sleep(1000);""", ("equals", "minute", 1000, "08:45", "UTC")),
+]
+_hr_got, _hr_want = [], []
+for _label, _loop, _want in _HR_CASES:
+    _r = _f9app(_jmain(_T_IMPORTS, "        boolean done = false;\n        System.out.println(\"hand rolled sample started\");\n        while (true) {\n%s\n        }" % _loop,
+                       "    static final long SLEEP_MS = 3000;\n" + _WORK))
+    _e = _f9a(_r, "com.example.f9.Main#work@0")
+    _c = _e.get("clock") or {}
+    _hr_got.append((_label, _c.get("compare"), _c.get("granularity"), _c.get("loop_sleep_ms"), _c.get("target"), _c.get("zone"), _e["scheduler"]))
+    _hr_want.append((_label,) + _want + ("hand_rolled",))
+check("REQ-516c: hand_rolled LocalTime/LocalDateTime/ZonedDateTime/Instant/currentTimeMillis/Calendar/new Date comparisons → compare equals/window/after, granularity, loop_sleep_ms traced",
+      _hr_got, _hr_want)
+
+
+def _hr_app(loop: str, members: str = _WORK, imports: str = _T_IMPORTS, body_pre: str = "", throws: str = " throws Exception", extra=None) -> Path:
+    return _f9app(_jmain(imports, "%s        System.out.println(\"hand rolled sample started\");\n        while (true) {\n%s\n        }" % (body_pre, loop), members, throws=throws), extra=extra)
+
+
+_r = _hr_app("""            if (LocalTime.now().truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(2, 0))) {
+                work();
+            }
+            Thread.sleep(computeSleep());""", _WORK + "    static long computeSleep() {\n        return (long) (Math.random() * 1000);\n    }\n")
+_e = _f9a(_r, "com.example.f9.Main#work@0")
+check("REQ-516c: loop_sleep_ms untraceable → unknown → trigger_unavailable: clock poll interval ≥ comparison window",
+      (_e["clock"]["loop_sleep_ms"], _has(_e, "trigger_unavailable: clock poll interval ≥ comparison window")), ("unknown", True))
+_r = _hr_app("""            if (LocalTime.now().truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(2, 0))) {
+                work();
+            }
+            Thread.sleep(60000);""")
+_e = _f9a(_r, "com.example.f9.Main#work@0")
+check("REQ-516c: equals minute with sleep 60000 → same reason",
+      (_e["clock"]["compare"], _e["clock"]["loop_sleep_ms"], _has(_e, "trigger_unavailable: clock poll interval ≥ comparison window")), ("equals", 60000, True))
+
+# REQ-516d: one_shot
+_r = _f9app(_jmain("", """        if (args.length > 0) {
+            System.exit(4);
+        }
+        Db.insert("os_result");"""))
+_e = _f9a(_r, "com.example.f9.Main#main@0") if "com.example.f9.Main#main@0" in _f9names(_r) else _f9a(_r, _f9names(_r)[0])
+_r1 = _f9app(_jmain("", """        if (args.length > 0) {
+            System.exit(1);
+        }
+        Db.insert("os_result");"""))
+_e1 = _f9a(_r1, _f9names(_r1)[0])
+check("REQ-516d: one_shot System.exit literal mapping + normal return 0 + uncaught 1",
+      (_e["name"], _e["scheduler"], _e["lifecycle"], _e["trigger"]["kind"], _e["exit_code"], _e1["exit_code"], "generator" in _e["exit_code"], _e["injection"]["mode"]),
+      ("com.example.f9.Main#main@0", "one_shot", "terminating", "oneshot", {"mapping": {"0": "success", "1": "uncaught exception", "4": "System.exit(4)"}},
+       {"mapping": {"0": "success", "1": "System.exit(1)"}}, False, "none"))
+_NOT_OS = {
+    "F5 quartz": ("import org.quartz.Scheduler;\nimport org.quartz.impl.StdSchedulerFactory;\n",
+                  "        Scheduler q = new StdSchedulerFactory().getScheduler();\n        q.start();\n        Db.insert(\"q_log\");"),
+    "F8 executor": ("import java.util.concurrent.Executors;\nimport java.util.concurrent.ScheduledExecutorService;\nimport java.util.concurrent.TimeUnit;\n",
+                    "        ScheduledExecutorService pool = Executors.newScheduledThreadPool(1);\n        pool.schedule(() -> System.out.println(\"x\"), 1, TimeUnit.SECONDS);\n        Db.insert(\"x_log\");"),
+    "F9 cron4j": (_C4J_IMPORTS, "        Scheduler s = new Scheduler();\n        s.start();\n        Db.insert(\"c_log\");"),
+    "thread": ("", "        new Thread(() -> System.out.println(\"bg\")).start();\n        Db.insert(\"t_log\");"),
+    "join": ("", "        Db.insert(\"j_log\");\n        Thread.currentThread().join();"),
+    "await": ("import java.util.concurrent.CountDownLatch;\n", "        CountDownLatch latch = new CountDownLatch(1);\n        Db.insert(\"a_log\");\n        latch.await();"),
+}
+check("REQ-516d: mains that start F5/F8/F9 schedulers, threads or block (join/await) are not one_shot",
+      {k: [s["name"] for s in _f9sites(_f9app(_jmain(imp, body))) if s["scheduler"] == "one_shot"] for k, (imp, body) in _NOT_OS.items()},
+      {k: [] for k in _NOT_OS})
+_plain_fx = [_REPO / "tests" / n for n in ("java-quartz", "java-executor", "forms-mixed")] + sorted(p for p in _FX_STATIC.iterdir() if p.is_dir())
+_f9_in_plain = {p.name: _f9names(p) for p in _plain_fx if _f9names(p)}
+_rcq, _lq, _eq = _ib("--path", str(_copy_fx(_REPO / "tests" / "java-quartz")), "--list", "--no-save")
+_rcx, _lx, _ex = _ib("--path", str(_copy_fx(_REPO / "tests" / "java-executor")), "--list", "--no-save")
+check("REQ-516d: java-quartz/java-executor/forms-static plain apps → no cron_main rows",
+      (_f9_in_plain, _rcq, _rcx, [e["name"] for e in (_lq.get("entry_points") or []) + (_lx.get("entry_points") or []) if e.get("kind") == "cron_main"],
+       "cron_main" in (_lq.get("kinds") or {}) or "cron_main" in (_lx.get("kinds") or {})),
+      ({}, 0, 0, [], False))
+_rct, _dt, _errt = _ib("--path", str(_copy_fx(_FX_STATIC / "plain-java")), "--list", "--no-save")
+check("REQ-516d: plain-java Tool (print only) → still no entry points (rc 2)", (_rct, _dt.get("entry_points"), "runtime=plain" in _errt), (2, [], True))
+
+# REQ-516e: effects = 작업 본문 3단계 + 정적 헬퍼
+_r = _hr_app("""            if (LocalTime.now().truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(2, 0))) {
+                work();
+            }
+            Thread.sleep(1000);""", """    static void work() throws Exception {
+        Db.insert("lvl0");
+        step1();
+    }
+    static void step1() throws Exception {
+        Db.insert("lvl1");
+        step2();
+    }
+    static void step2() throws Exception {
+        Db.insert("lvl2");
+        step3();
+    }
+    static void step3() throws Exception {
+        Db.insert("lvl3");
+        step4();
+    }
+    static void step4() throws Exception {
+        Db.insert("lvl4");
+    }
+""")
+_e = _f9a(_r, "com.example.f9.Main#work@0")
+check("REQ-516e: effects of job body (3 levels same class + static helper)",
+      sorted(t["name"] for t in _e["effects"]["tables"]), ["lvl0", "lvl1", "lvl2"])
+
+# REQ-516f
+_r = _f9app(_jmain(_CU_IMPORTS, """        int hour = args.length;
+        CronParser parser = new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.UNIX));
+        ExecutionTime et = ExecutionTime.forCron(parser.parse("0 " + hour + " * * *"));
+        while (true) {
+            Duration d = et.timeToNextExecution(ZonedDateTime.now()).orElseThrow();
+            Thread.sleep(d.toMillis());
+            work();
+        }""", _WORK))
+_e = _f9a(_r, "com.example.f9.Main#work@0")
+check("REQ-516f: dynamic cron-utils expr not traceable → trigger_unavailable:",
+      (_e["generation"], _has(_e, "trigger_unavailable: cron-utils cron expression is built dynamically"), _has(_e, "config_source_dynamic: cron/clock source not statically resolvable")),
+      ("unsupported", True, True))
+_r = _f9app(_jmain(_CU_IMPORTS + "import com.cronutils.model.time.CompositeExecutionTime;\nimport java.util.List;\n", """        CronParser parser = new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.UNIX));
+        ExecutionTime et = new CompositeExecutionTime(List.of(ExecutionTime.forCron(parser.parse("0 2 * * *")), ExecutionTime.forCron(parser.parse("0 3 * * *"))));
+        while (true) {
+            Duration d = et.timeToNextExecution(ZonedDateTime.now()).orElseThrow();
+            Thread.sleep(d.toMillis());
+            work();
+        }""", _WORK))
+_e = _f9a(_r, _f9names(_r)[0])
+check("REQ-516f: CompositeExecutionTime → trigger_unavailable:", (_e["scheduler"], _has(_e, "trigger_unavailable: cron-utils CompositeExecutionTime not supported")), ("cron-utils", True))
+_rcf = _copy_fx(_JCM / "cron-unsupported")
+_e = _f9a(_rcf, "com.example.cx.FileCronMain#scheduleFile@0")
+check("REQ-516f: cron4j scheduleFile → trigger_unavailable:", (_e["scheduler"], _e["generation_reasons"][:1]), ("cron4j", ["trigger_unavailable: cron4j scheduleFile/addTaskCollector not supported"]))
+
+# REQ-534a
+_r = _f9app(_jmain(_C4J_IMPORTS, """        Scheduler s = new Scheduler();
+        s.schedule(System.getProperty("job.cron", "0 1 * * *"), new PurgeRun());
+        s.start();
+        System.out.println("cron4j sample started");
+        Thread.currentThread().join();"""), extra=_C4J_EXTRA)
+_e = _f9a(_r, "com.example.f9.Main#run@0")
+check("REQ-534a: config cron key via sysprop only → trigger_unavailable: cron key … only via overlay_file or env",
+      (_e["cron"]["source"].get("via"), _has(_e, "trigger_unavailable: cron key job.cron can only be overridden via overlay_file or env")), ("jvm_sysprop", True))
+_cu6 = _copy_fx(_JCM / "cron-utils")
+_hrc6 = _copy_fx(_JCM / "hand-rolled-config")
+_readiness_t6.update(_cu6, "com.example.cu.ReportMain#report@0", fire_lead_s=20)
+_readiness_t6.update(_hrc6, "com.example.hrc.HrcMain#close@0", fire_lead_s=20)
+_rep6, _hrcm6 = _f9a(_cu6, "com.example.cu.ReportMain#report@0"), _f9a(_hrc6, "com.example.hrc.HrcMain#close@0")
+check("REQ-534a: minute-unit externalized → observe.window_s = fire_lead_s + 90; placeholder ${FIRE_CRON_UNIX}/${FIRE_TIME}",
+      (_rep6["observe"]["window_s"], _rep6["trigger"]["overrides"], _hrcm6["observe"]["window_s"], _hrcm6["trigger"]["overrides"]),
+      (110, ["--report.cron=${FIRE_CRON_UNIX}"], 110, ["--close.time=${FIRE_TIME}"]))
+
+# REQ-537a: 범위 밖 시각 읽기 (Ruling T1-a: 폴링 사유보다 먼저)
+_e = _f9a(_rcf, "com.example.cx.VendorClockMain#close@0")
+check("REQ-537a: clock read outside app scope → trigger_unavailable: clock read outside app scope (<class>)",
+      (_e["scheduler"], _e["generation_reasons"][:1]), ("hand_rolled", ["trigger_unavailable: clock read outside app scope (com.vendor.timeutil.WallClock)"]))
+_VENDOR = {"com/vendor/time/Wall.java": "package com.vendor.time;\n\nimport java.time.LocalTime;\n\npublic final class Wall {\n    public static LocalTime now() {\n        return LocalTime.now();\n    }\n}\n"}
+_r = _hr_app("""            if (com.vendor.time.Wall.now().equals(LocalTime.of(2, 0))) {
+                work();
+            }
+            Thread.sleep(60000);""", extra=_VENDOR)
+_e = _f9a(_r, "com.example.f9.Main#work@0")
+check("REQ-537a(T1-a): outside-scope clock reason precedes poll-interval reason",
+      [r for r in _e["generation_reasons"] if r.startswith("trigger_unavailable: clock")],
+      ["trigger_unavailable: clock read outside app scope (com.vendor.time.Wall)", "trigger_unavailable: clock poll interval ≥ comparison window"])
+_r = _hr_app("""            if (Wall.now().equals(LocalTime.of(2, 0))) {
+                work();
+            }
+            Thread.sleep(1000);""", imports=_T_IMPORTS + "import org.vendor.clock.Wall;\n")
+_e = _f9a(_r, "com.example.f9.Main#work@0")
+_r2 = _hr_app("""            if (AppClock.now().truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(2, 0))) {
+                work();
+            }
+            Thread.sleep(1000);""", extra={"com/example/f9/AppClock.java": "package com.example.f9;\n\nimport java.time.LocalTime;\n\npublic class AppClock {\n    static LocalTime now() {\n        return LocalTime.now();\n    }\n}\n"})
+_e2 = _f9a(_r2, "com.example.f9.Main#work@0")
+check("REQ-537a: opaque non-JDK X.now() (no source) compared with time literal → trigger_unavailable: clock read outside app scope (<X>)",
+      (_e["scheduler"], _has(_e, "trigger_unavailable: clock read outside app scope (org.vendor.clock.Wall)")), ("hand_rolled", True))
+check("REQ-537a: in-scope X.now() with source → normal hand_rolled",
+      (_e2["scheduler"], _e2["trigger"]["kind"], _e2["generation"], _e2["generation_reasons"]), ("hand_rolled", "clock.hardcoded", "supported", []))
+_hr6 = _copy_fx(_JCM / "hand-rolled")
+_hrd = _f9a(_hr6, "com.example.hr.HrMain#close@0")
+_r = _hr_app("""            if (LocalTime.now().truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(2, 0))) {
+                work();
+            }
+            Thread.sleep(40000);""")
+_e40 = _f9a(_r, "com.example.f9.Main#work@0")
+_readiness_t6.update(_hr6, "com.example.hr.HrMain#close@0", fire_lead_s=45)
+_hr45 = _f9a(_hr6, "com.example.hr.HrMain#close@0")
+check("REQ-537a: agent.clock.lead_ms = max(fire_lead_s*1000, loop_sleep_ms+1000) (default 30000)",
+      (_hrd["agent"]["clock"]["lead_ms"], _e40["agent"]["clock"]["lead_ms"], _hr45["agent"]["clock"]["lead_ms"]), (30000, 41000, 45000))
+check("REQ-534c: clock.hardcoded observe.window_s = max(30, ceil(lead_eff/1000)+30)",
+      (_e40["observe"]["window_s"], _hrd["observe"]["window_s"]), (71, 60))
+# D8 (R-8)
+_r = _hr_app("""            if (LocalTime.now().truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(2, 0))) {
+                work();
+            }
+            Thread.sleep(1000);""", _WORK + """    static void otherLoop() {
+        while (true) {
+            try {
+                if (LocalTime.now().truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(3, 0))) {
+                    other();
+                }
+                Thread.sleep(1000);
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+        }
+    }
+    static void other() throws Exception {
+        Db.insert("other_log");
+    }
+""", body_pre="        Thread t = new Thread(() -> otherLoop());\n        t.setDaemon(true);\n        t.start();\n")
+_e = _f9a(_r, "com.example.f9.Main#work@1")
+check("REQ-537a: second hand_rolled loop in scope → coexisting_conflict: clock shift would move cohabitant <name>",
+      (_f9names(_r), _has(_e, "coexisting_conflict: clock shift would move cohabitant com.example.f9.Main#other@0"), _e["cohabitants_uncontrolled"]),
+      (["com.example.f9.Main#other@0", "com.example.f9.Main#work@1"], True, ["com.example.f9.Main#other@0"]))
+
+# REQ-536d: exception_handling
+_EH_LOOP = """            if (LocalTime.now().truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(2, 0))) {
+                %s
+            }
+            Thread.sleep(1000);"""
+_eh = {
+    "caught": _hr_app(_EH_LOOP % "try {\n                    work();\n                } catch (Exception e) {\n                    Db.insert(\"err_log\");\n                }"),
+    "propagates": _hr_app(_EH_LOOP % "work();"),
+    "no throws": _hr_app(_EH_LOOP % "try { work(); } catch (java.sql.SQLException e) { throw new IllegalStateException(e); }", throws=""),
+    "non-daemon thread": _hr_app(_EH_LOOP % "work();", body_pre="        new Thread(() -> System.out.println(\"bg\")).start();\n"),
+}
+check("REQ-536d: exception_handling caught/propagates/unknown; non-daemon thread in main → unknown (R-7)",
+      {k: _f9a(r, "com.example.f9.Main#work@0")["job"]["exception_handling"] for k, r in _eh.items()},
+      {"caught": "caught", "propagates": "propagates", "no throws": "unknown", "non-daemon thread": "unknown"})
+_SPAWN_LOOP = "    static void loop() throws Exception {\n        while (true) {\n%s\n        }\n    }\n" % (_EH_LOOP % "work();")
+_sp = {
+    "Thread lambda": "        Thread t = new Thread(() -> { try { loop(); } catch (Exception e) { } });\n        t.setDaemon(true);\n        t.start();\n        Thread.sleep(Long.MAX_VALUE);",
+    "Runnable": "        Thread t = new Thread(new Runnable() { public void run() { try { loop(); } catch (Exception e) { } } });\n        t.setDaemon(true);\n        t.start();\n        Thread.sleep(Long.MAX_VALUE);",
+    "executor": "        java.util.concurrent.Executors.newSingleThreadExecutor().submit(() -> { loop(); return null; });",
+}
+check("REQ-536d: uncaught loop running in a spawned thread (Thread/Runnable/lambda/executor) → unknown (R-7 second condition)",
+      {k: [(s["name"], _f9a(r, s["name"])["job"]["exception_handling"]) for s in _f9sites(r)]
+       for k, r in ((k, _f9app(_jmain(_T_IMPORTS, b, _WORK + _SPAWN_LOOP))) for k, b in _sp.items())},
+      {k: [("com.example.f9.Main#work@0", "unknown")] for k in _sp})
+
+# REQ-542a: 동거 cron 식 출처
+_C4J_COH = dict(_C4J_EXTRA)
+_C4J_COH["com/example/f9/DynRun.java"] = "package com.example.f9;\n\npublic class DynRun implements Runnable {\n    public void run() {\n        try {\n            Db.insert(\"%s\");\n        } catch (Exception e) {\n            e.printStackTrace();\n        }\n    }\n}\n"
+
+
+def _coh_app(dyn_table: str) -> Path:
+    extra = dict(_C4J_COH)
+    extra["com/example/f9/DynRun.java"] = extra["com/example/f9/DynRun.java"] % dyn_table
+    return _f9app(_jmain(_C4J_IMPORTS + "import java.io.InputStream;\nimport java.util.Properties;\n", """        Properties props = new Properties();
+        try (InputStream in = Main.class.getClassLoader().getResourceAsStream("job.properties")) {
+            props.load(in);
+        }
+        Scheduler s = new Scheduler();
+        s.schedule("0 3 * * *", new ArcTask());
+        s.schedule(props.getProperty("b.cron"), new PurgeRun());
+        s.schedule(System.getProperty("c.cron", "0 6 * * *"), new PurgeRun());
+        s.schedule(buildCron(), new DynRun());
+        s.start();
+        System.out.println("cron4j sample started");
+        Thread.currentThread().join();""", "    static String buildCron() {\n        return \"0 \" + (int) (Math.random() * 5) + \" * * *\";\n    }\n"),
+        extra=extra, res={"job.properties": "b.cron=0 5 * * *\n"})
+
+
+_ca, _cb = _coh_app("dyn_log"), _coh_app("arc_log")
+_ea, _eb = _f9a(_ca, "com.example.f9.Main#execute@0"), _f9a(_cb, "com.example.f9.Main#execute@0")
+check("REQ-542a: cohabitant cron expr from classpath file / source.default; unresolvable → coexisting_conflict: (overlap) else cohabitants_uncontrolled",
+      ({c["name"]: (c["via"], c.get("expr")) for c in _ea["cohabitants"]}, _ea["cohabitants_uncontrolled"], _has(_ea, "coexisting_conflict:"),
+       _has(_eb, "coexisting_conflict: com.example.f9.Main#run@3 may write the same effect (arc_attempt)") or _has(_eb, "coexisting_conflict: com.example.f9.Main#run@3 may write the same effect")),
+      ({"com.example.f9.Main#run@1": ("agent", "0 5 * * *"), "com.example.f9.Main#run@2": ("agent", "0 6 * * *"), "com.example.f9.Main#run@3": ("none", None)},
+       ["com.example.f9.Main#run@3"], False, True))
+
+# REQ-516b(S-I11): 람다·메서드 참조 작업, 등록 자체가 람다 안
+_r = _f9app(_jmain(_C4J_IMPORTS, """        Scheduler s = new Scheduler();
+        s.schedule("* * * * *", () -> lamJob());
+        s.schedule("*/5 * * * *", Main::refJob);
+        new Thread(() -> {
+            Scheduler s2 = new Scheduler();
+            s2.schedule("0 1 * * *", new ArcTask());
+            s2.start();
+        }).start();
+        s.start();
+        System.out.println("cron4j sample started");
+        Thread.currentThread().join();""", """    static void lamJob() {
+        try {
+            Db.insert("lam_log");
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+    static void refJob() {
+        try {
+            Db.insert("ref_log");
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+"""), extra=_C4J_EXTRA)
+_lam = {n: _f9a(_r, n) for n in _f9names(_r)}
+check("REQ-516b: lambda/method-ref job → start_method class of registrar + run, effects from lambda body; in_lambda only for registration inside lambda",
+      {n: (e["start_method"]["class"], e["start_method"]["method"], [t["name"] for t in e["effects"]["tables"]], e["job"]["site"].get("in_lambda", False),
+           any("lambda" in r for r in e.get("generation_reasons") or [])) for n, e in _lam.items()},
+      {"com.example.f9.Main#run@0": ("com.example.f9.Main", "run", ["lam_log"], False, False),
+       "com.example.f9.Main#run@1": ("com.example.f9.Main", "run", ["ref_log"], False, False),
+       "com.example.f9.Main#execute@2": ("com.example.f9.ArcTask", "execute", ["arc_log"], True, True)})
+
+# REQ-542a: cron 라이브러리 동거 agent + 자체 루프 동거 겹침
+_c4j6 = _copy_fx(_JCM / "cron4j")
+_arc6 = _f9a(_c4j6, "com.example.c4j.Cron4jMain#execute@0")
+_r = _f9app(_jmain(_C4J_IMPORTS + _T_IMPORTS, """        Scheduler s = new Scheduler();
+        s.schedule("0 3 * * *", new ArcTask());
+        s.start();
+        System.out.println("cron4j sample started");
+        while (true) {
+            if (LocalTime.now().truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(2, 0))) {
+                Db.insert("arc_log");
+            }
+            Thread.sleep(1000);
+        }""", ""), extra=_C4J_EXTRA)
+_eo = _f9a(_r, "com.example.f9.Main#execute@0")
+check("REQ-542a: cron-utils/cron4j cohabitant → via agent + neutralized_by agent; hand_rolled cohabitant overlapping effects → coexisting_conflict:",
+      ({c["name"]: (c["via"], c.get("neutralized_by")) for c in _arc6["cohabitants"]},
+       {c["name"]: (c["via"], c["controllable"]) for c in _eo["cohabitants"]}, _has(_eo, "coexisting_conflict: com.example.f9.Main#insert@1 may write the same effect (arc_log)")),
+      ({"com.example.c4j.Cron4jMain#run@1": ("agent", "agent"), "com.example.c4j.Cron4jMain#run@2": ("agent", "agent")},
+       {"com.example.f9.Main#insert@1": ("none", False)}, True))
+
+# REQ-540c: 1회 실행형 하드코딩 JDBC URL
+_r = _f9app(_jmain("import java.sql.Connection;\nimport java.sql.DriverManager;\n", """        try (Connection c = DriverManager.getConnection("jdbc:mysql://legacy:3306/app", "u", "p")) {
+            c.prepareStatement("INSERT INTO hard_log (created_at) VALUES (NOW())").executeUpdate();
+        }"""))
+_e = _f9a(_r, _f9names(_r)[0])
+check("REQ-540c: one_shot DB effects with hardcoded JDBC URL → jdbc_url_hardcoded:",
+      (_e["scheduler"], _e["isolation"]["mode"], _has(_e, "jdbc_url_hardcoded: business datasource URL is hardcoded")), ("one_shot", "db_per_test", True))
+
+# REQ-505a: 이름 규칙
+_cu_rows = {r["name"]: r for r in detect_cron_main.list_rows(_cu6, _cu6 / "src/main/java", PARSER, "plain", "")}
+_c4_rows = {r["name"]: r for r in detect_cron_main.list_rows(_c4j6, _c4j6 / "src/main/java", PARSER, "plain", "")}
+check("REQ-505a: name/file_stem/pascal_name rules (@k from 0, -<k> suffix only when job method repeats)",
+      ([(n, r["file_stem"]) for n, r in _cu_rows.items()], [(n, r["file_stem"]) for n, r in _c4_rows.items()],
+       [_f9a(_c4j6, n)["pascal_name"] for n in _c4_rows]),
+      ([("com.example.cu.ReportMain#report@0", "report-main-report"), ("com.example.cu.ReportMain#audit@1", "report-main-audit"),
+        ("com.example.cu.ReportMain#settle@2", "report-main-settle")],
+       [("com.example.c4j.Cron4jMain#execute@0", "cron4j-main-execute"), ("com.example.c4j.Cron4jMain#run@1", "cron4j-main-run-1"),
+        ("com.example.c4j.Cron4jMain#run@2", "cron4j-main-run-2")],
+       ["Cron4jMainExecute", "Cron4jMainRun1", "Cron4jMainRun2"]))
+check("REQ-516d: rows(project) needs no parser (scan_project only) — light rows for prepare-test-env",
+      detect_cron_main.rows(_scan_project(_JCM / "one-shot")),
+      [{"name": "com.example.os.ExportMain#export@0", "scheduler": "one_shot", "lifecycle": "terminating", "main": "com.example.os.ExportMain"}])
+
+# REQ-516: F8 등록과 F9 루프가 한 main 에
+_r = _f9app(_jmain(_C4J_IMPORTS + "import java.util.concurrent.Executors;\nimport java.util.concurrent.ScheduledExecutorService;\nimport java.util.concurrent.TimeUnit;\n", """        ScheduledExecutorService pool = Executors.newScheduledThreadPool(1);
+        pool.scheduleAtFixedRate(Main::tick, 1, 60, TimeUnit.SECONDS);
+        Scheduler s = new Scheduler();
+        s.schedule("0 3 * * *", new ArcTask());
+        s.start();
+        System.out.println("mixed sample started");""", """    static void tick() {
+        try {
+            Db.insert("tick_log");
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+"""), extra=_C4J_EXTRA)
+_f8e = _xa(_r, "com.example.f9.Main#main@1", "plain")
+_f9e = _f9a(_r, "com.example.f9.Main#execute@0")
+check("REQ-516: F8 registration and F9 loop in one main → two entries listing each other as cohabitants",
+      ({c["name"]: (c["form"], c["via"]) for c in _f8e["cohabitants"]}, {c["name"]: (c["form"], c["via"]) for c in _f9e["cohabitants"]},
+       sorted(s["action"] for s in (_f8e.get("agent") or {}).get("sites") or []), sorted(s["action"] for s in (_f9e.get("agent") or {}).get("sites") or [])),
+      ({"com.example.f9.Main#execute@0": ("F9", "agent")}, {"com.example.f9.Main#main@1": ("F8", "agent")},
+       ["cron4j_suppress", "fire"], ["cron4j_fire", "suppress"]))
+
+# REQ-594a: 4b fixture --list 불변 (골든) — green before and after
+_gold6 = _subprocess.run([sys.executable, str(_REPO / "tests" / "forms_golden.py"), "--compare", "inspect"], capture_output=True, text=True, timeout=300)
+check("REQ-594a: 4b fixtures --list unchanged (golden)", (_gold6.returncode, "GOLDEN OK inspect" in _gold6.stdout), (0, True))
+
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
