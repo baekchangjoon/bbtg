@@ -386,7 +386,9 @@ def run_checks():
     (inv_maps / "index.json").write_text(json.dumps({"entry_points": [{"kind": "scheduled_method", "name": "com.x.Y#m"}]}), encoding="utf-8")
     inv_script = ('printf "%s\\n" "$@" > "$OUT_ARGV"; for a in "$@"; do case "$a" in *:/bbtg-agent-cfg.properties:ro) cp "${a%:/bbtg-agent-cfg.properties:ro}" "$OUT_CFG"; '
                   '[ -z "$LOCK_CFG" ] || chmod 555 "$(dirname "${a%:/bbtg-agent-cfg.properties:ro}")";; '
-                  'esac; done; [ -z "$AGENT_ERR" ] || echo "$AGENT_ERR" >&2; [ -n "$NO_LINE" ] || echo "BBTG_INVOKE target=$TGT result=OK durationMs=7"')
+                  'esac; done; [ -z "$AGENT_ERR" ] || echo "$AGENT_ERR" >&2; [ -z "$AGENT_ERR_OUT" ] || echo "$AGENT_ERR_OUT"; '
+                  '[ "$AGENT_NOISE" != err ] || seq 1 250 | sed "s/^/noise stderr line /" >&2; [ "$AGENT_NOISE" != out ] || seq 1 250 | sed "s/^/noise stdout line /"; '
+                  '[ -n "$NO_LINE" ] || echo "BBTG_INVOKE target=$TGT result=OK durationMs=7"')
     inv_props = base_props + ["-Dtest.batch.launch-argv=" + json.dumps(["/bin/sh", "-c", inv_script, "sh"]), "-Dtest.scheduled.batch-map-dir=" + str(inv_maps),
                               "-Dtest.scheduled.agent-dir=" + str(inv_agent_dir), "-Dtest.scheduled.agent-cfg-dir=" + str(inv_cfg_dir),
                               "-Dtest.batch.jacoco-opts=-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/batch-${TID}.exec"]
@@ -469,6 +471,19 @@ def run_checks():
               ("AssertionError: agent neutralization failed: " + line in rr.stderr, rr.returncode != 0, "EXIT=" in rr.stdout, cfg_text is not None,
                (inv_cfg_dir / (tid + ".properties")).exists()),
               (True, True, False, True, False))
+    # final re-review (a): 오류 줄이 실행 초반에 나오고 같은 스트림에 250줄(> 꼬리 200줄)이 더 쌓여도 놓치지 않는다 (sticky)
+    _sticky_err = "BBTG_AGENT error=site matcher java.lang.NullPointerException: early"
+    for tid, extra in (("T19", {"AGENT_ERR": _sticky_err, "AGENT_NOISE": "err"}), ("T20", {"AGENT_ERR_OUT": _sticky_err, "AGENT_NOISE": "out"})):
+        rr, argv, cfg_text = inv_launch(tid, "com.x.Y#m", extra)
+        check("REQ-542a(final re-review a): InvokeLauncher early agent error then 250 lines on the same stream (%s) → AssertionError, no false pass" % extra.get("AGENT_NOISE"),
+              ("AssertionError: agent neutralization failed: " + _sticky_err in rr.stderr, "EXIT=" in rr.stdout, rr.returncode != 0,
+               (inv_cfg_dir / (tid + ".properties")).exists()), (True, False, True, False))
+    rr, argv, cfg_text = inv_launch("T21", "com.x.Y#m", {"AGENT_NOISE": "err"})
+    check("REQ-542a(final re-review a): InvokeLauncher clean log with 250 stderr lines → unchanged (EXIT=0 OK=true)",
+          (rr.stdout.strip(), "agent neutralization failed" in rr.stderr, rr.returncode), ("EXIT=0 OK=true", False, 0))
+    rr, argv, cfg_text = inv_launch("T22", "com.x.Y#n", {"AGENT_ERR": _sticky_err, "AGENT_NOISE": "err"})
+    check("REQ-594a(final re-review a): agent == null path ignores agent lines (no sticky check), argv without agent mounts",
+          (rr.stdout.strip(), "agent neutralization failed" in rr.stderr, [x for x in argv if "bbtg-agent" in x]), ("EXIT=0 OK=true", False, []))
     rr, argv, cfg_text = inv_launch("T17", "com.x.Y#m", {"LOCK_CFG": "1"})
     inv_cfg_dir.chmod(0o755)
     rec17 = json.loads((runs / "T17.json").read_text()) if (runs / "T17.json").exists() else {}
@@ -1244,9 +1259,12 @@ def _nonboot_checks(base_props, runs, resident_fn):
     rv, lines = res("agent-err")
     check("REQ-542a(final #1): non-Boot agent error= line after readiness → stop + AssertionError 'agent neutralization failed: <line>', cfg removed",
           (rv.get("error"), "stop -t 10 bbtg-R1-T1" in lines, "rm -f bbtg-R1-T1" in lines, rv.get("cfgAfter")), (_nf + _ERR_T, True, True, "false"))
+    # final re-review M1: 준비 시점 검사 자체를 고정 — startResident 가 던지므로 readyAt·cfg 기록이 없고(테스트 본문 전), close() 시점 검사(agent-late)는 readyAt 이 있다
+    check("REQ-542a(final re-review M1): non-Boot readiness-time agent check fires inside startResident (before the test body), not at close()",
+          (rv.get("readyAt"), rv.get("cfg"), rv.get("error"), res("agent-late")[0].get("readyAt") not in (None, "null")), (None, None, _nf + _ERR_T, True))
     rv, lines = res("pause-qerr")
     check("REQ-542a(final #1): non-Boot pause-only agent (no target signal) quartz result=error: → stop + AssertionError",
-          (rv.get("error"), "stop -t 10 bbtg-R1-T1" in lines, rv.get("cfgAfter")), (_nf + _ERR_Q, True, "false"))
+          (rv.get("error"), "stop -t 10 bbtg-R1-T1" in lines, rv.get("cfgAfter"), rv.get("readyAt")), (_nf + _ERR_Q, True, "false", None))
     rv, lines = res("pause-ok")
     check("REQ-542a(final #1): non-Boot pause-only agent with result=ok → unchanged (no error, cfg removed on close)",
           (rv.get("error"), rv.get("cfg", "").startswith("version=1|quartz.1.sched=sched1|"), rv.get("cfgAfter")), (None, True, "false"))

@@ -98,6 +98,35 @@ final class InvokeLauncher {
         }
     }
 
+    /** 출력 꼬리 읽기 (공용 TailDrain 과 AgentDrain 공통). */
+    @FunctionalInterface
+    private interface Drain { String joinTail() throws InterruptedException; }
+
+    /** agent 부착 실행 전용 drain — 공용 TailDrain 과 같은 꼬리(TAIL_LINES)·유계 join 에 더해, 꼬리에서 밀려나도 남는 첫 agent 오류 신호 줄(sticky).
+     *  공용 BatchLauncher.TailDrain 은 건드리지 않는다(1차·3b 사본 바이트 불변). */
+    private static final class AgentDrain extends Thread {
+        private final java.io.InputStream in;
+        private final java.util.ArrayDeque<String> tail = new java.util.ArrayDeque<>();
+        private volatile String firstMatch;
+
+        private AgentDrain(java.io.InputStream in) { this.in = in; setDaemon(true); }
+
+        static AgentDrain start(java.io.InputStream in) { AgentDrain d = new AgentDrain(in); d.start(); return d; }
+
+        @Override public void run() {
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(in, java.nio.charset.StandardCharsets.UTF_8))) {
+                for (String line; (line = r.readLine()) != null; ) {
+                    if (firstMatch == null && isAgentErrorLine(line)) firstMatch = line;
+                    synchronized (tail) { tail.addLast(line); if (tail.size() > BatchLauncher.TAIL_LINES) tail.removeFirst(); }
+                }
+            } catch (IOException ignored) { /* 프로세스 종료 시 스트림이 닫힌다 */ }
+        }
+
+        String joinTail() throws InterruptedException { super.join(BatchLauncher.TailDrain.JOIN_MILLIS); synchronized (tail) { return String.join("\n", tail); } }
+
+        String firstMatch() { return firstMatch; }
+    }
+
     /** agent 오류 신호 줄 — ScheduledLauncher.isAgentErrorLine 과 같은 규칙 (InvokeLauncher 만 복사하는 3b 사본도 컴파일되게 따로 둔다). */
     static boolean isAgentErrorLine(String line) {
         return line.contains("BBTG_AGENT error=") || (line.contains("BBTG_AGENT quartz ") && line.contains(" result=error:"));
@@ -165,8 +194,18 @@ final class InvokeLauncher {
         List<String> cmd = buildCommand(tid, spec, extraArgs, agent);
         Instant started = Instant.now();
         Process p = new ProcessBuilder(cmd).start();
-        BatchLauncher.TailDrain out = BatchLauncher.TailDrain.start(p.getInputStream());
-        BatchLauncher.TailDrain err = BatchLauncher.TailDrain.start(p.getErrorStream());
+        Drain out, err;
+        AgentDrain agentOut = null, agentErr = null;
+        if (agent == null) {                                                     // agent 없음: 기존 공용 TailDrain 그대로 (2차·3b 동작 불변)
+            BatchLauncher.TailDrain o = BatchLauncher.TailDrain.start(p.getInputStream()), e = BatchLauncher.TailDrain.start(p.getErrorStream());
+            out = o::joinTail;
+            err = e::joinTail;
+        } else {                                                                 // agent 부착: 꼬리와 무관하게 첫 오류 신호 줄을 붙잡는다 (final re-review a)
+            agentOut = AgentDrain.start(p.getInputStream());
+            agentErr = AgentDrain.start(p.getErrorStream());
+            out = agentOut::joinTail;
+            err = agentErr::joinTail;
+        }
         boolean exited = false;
         String rmProblem = null;
         try {
@@ -192,8 +231,8 @@ final class InvokeLauncher {
         Invoke inv = parseInvoke(so, spec.parsePrefix());
         BatchLauncher.writeRunRecord(tid, cmd, p.exitValue(), started, Instant.now(), so, "EXITED");
         if (agent != null) {                                                     // 실행 뒤: 무력화(suppress·pause) 실패도 fail closed (final review #1). 컨테이너는 --rm 으로 이미 없다
-            for (String line : (se + "\n" + so).split("\n"))
-                if (isAgentErrorLine(line)) throw new AssertionError("agent neutralization failed: " + BatchLauncher.redact(line));
+            String hit = agentErr.firstMatch() != null ? agentErr.firstMatch() : agentOut.firstMatch();   // agent 신호는 stderr — stdout(TTY 병합)도 본다
+            if (hit != null) throw new AssertionError("agent neutralization failed: " + BatchLauncher.redact(hit));
         }
         if (inv == null) throw notStarted(p.exitValue(), spec.parsePrefix(), se);
         return new Result(p.exitValue(), so, se, Duration.between(started, Instant.now()), inv);
