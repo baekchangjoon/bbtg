@@ -2251,14 +2251,17 @@ def _cron_main_cases(bm: dict, mode: str) -> tuple:
         add("oneShot_%s" % short, "happyPath", "oneshot", "setup → launchPlainMain → 종료 코드 0 + %s ≥ %d" % (_target_text(target), common["min_effects"]),
             dict(common, exit_code=0, exit_label=mapping.get("0", "success"), external_calls={u: 1 for u in urls}, marker_present=False))
         code = _cron_main_failure_code(mapping)
-        if not marker:
+        if handling == "unknown":                    # spec §9 "어느 것이든 · unknown" — 1회 실행형도 실패 케이스 없음
+            notes.append(NOTE_HANDLING_UNKNOWN)
+        elif not marker:
             notes.append(NOTE_NO_MARKER)
         elif code is None:
             notes.append("failure case not generated: exit_code.mapping has no non-zero code")
         else:
+            fail_common = {k: v for k, v in common.items() if k != "await_effect"}    # Ruling T14-c: target_unchanged 가 판정 — 효과 대기 없음
             add("oneShotFailure_%s" % short, "errorPath", "oneshot",
                 "%s 행 setup → launchPlainMain → 종료 코드 %d, %s 불변(롤백), 외부 호출 0" % (marker, code, target.get("table")),
-                dict(common, exit_code=code, exit_label=mapping.get(str(code)), marker_table=marker, marker_present=True,
+                dict(fail_common, min_effects=0, exit_code=code, exit_label=mapping.get(str(code)), marker_table=marker, marker_present=True,
                      target_unchanged=target.get("table"), external_calls={u: 0 for u in urls},
                      error_table=attempt if attempt and attempt != target.get("table") else None))
         return cases, notes
@@ -2275,7 +2278,7 @@ def _cron_main_cases(bm: dict, mode: str) -> tuple:
         if not action:
             return [], ["unsupported: trigger.kind=%s 인데 agent 대상 사이트가 없음 — 테스트를 생성하지 않는다" % tkind]
         path, cid = "agent", "cronAgent_%s" % short
-        first = _effect_expected(bm, path, base, agent={"action": action, "period_ms": None}, increase_only=True)
+        first = _effect_expected(bm, path, base, agent={"action": action, "period_ms": None}, increase_only=True, min_effects=1)
         cond = "agent %s(첫 발화만 당김) → awaitEffect(기준선 대비 증가 ≥ 1, %s)" % (action, _target_text(target))
     elif tkind == "clock.externalized":
         path, cid = "property", "clockProperty_%s" % short
@@ -2287,7 +2290,7 @@ def _cron_main_cases(bm: dict, mode: str) -> tuple:
             return [], ["unsupported: trigger.kind=clock.hardcoded 인데 agent.clock 이 없음 — 테스트를 생성하지 않는다"]
         clock = {"target": ac["target"], "scope": list(ac["scope"]), "lead_eff": ac["lead_ms"]}
         path, cid = "agent", "clockShift_%s" % short
-        first = _effect_expected(bm, path, base, clock=clock, increase_only=True)
+        first = _effect_expected(bm, path, base, clock=clock, increase_only=True, min_effects=1)
         cond = "agent 시계 이동(target %s, lead %s ms) → awaitEffect(기준선 대비 증가 ≥ 1, %s)" % (clock["target"], clock["lead_eff"], _target_text(target))
     else:
         return [], ["unsupported: trigger.kind=%s — 테스트를 생성하지 않는다" % (tkind or "없음")]
@@ -2313,7 +2316,7 @@ def _cron_main_cases(bm: dict, mode: str) -> tuple:
         period_s = AGENT_PERIOD_MS // 1000
         quiet = FAILURE_QUIET_PERIODS * period_s
         args = base + [AGENT_PERIOD_TOKEN % AGENT_PERIOD_MS]
-        lib = dict(common, agent={"action": action, "period_ms": AGENT_PERIOD_MS}, period_ms=AGENT_PERIOD_MS)
+        lib = dict(common, agent={"action": action, "period_ms": AGENT_PERIOD_MS}, period_ms=AGENT_PERIOD_MS, agent_period_ms=AGENT_PERIOD_MS)
         if scheduler == "cron4j" or handling == "caught":        # cron4j 는 라이브러리가 예외를 잡는다(항상 caught)
             add("failureContinues_%s" % short, "errorPath", path,
                 "%s 행 setup → %s·주기 %dms → 실패 뒤 %ds 동안 %s 다음 시도 ≥ 1 (루프 지속)" % (marker, action, AGENT_PERIOD_MS, quiet, attempt),

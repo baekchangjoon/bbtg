@@ -1738,6 +1738,28 @@ _cm_sched = _cm_cli(_cm_bm("cron-utils", "cronutils.externalized", "caught", m="
 check("REQ-536d: CLI scheduled cron_main prints notes list (R-6) + cases",
       (_cm_sched[0], [c["id"] for c in _cm_sched[1].get("test_cases") or []], _cm_sched[1].get("notes")),
       (0, ["cronProperty_report"], ["failure continuation not observable for externalized cron-utils entry (fires once)"]))
+# Task 14 fix round 1
+_os_unk = _cm_copy.deepcopy(_CM_OS)
+_os_unk["job"]["exception_handling"] = "unknown"
+_os_unk_p = _cm_cases(_os_unk, "batch")
+check("REQ-536d: one_shot with exception_handling unknown → no oneShotFailure_, notes (spec §9 어느 것이든 · unknown)",
+      (_os_unk_p[1], "failure case not generated: exception handling unknown" in _os_unk_p[2]), (["oneShot_export"], True))
+check("REQ-536d: cron-library failure/control expected agent_period_ms = 2000 (agent.period_ms·period_ms 와 같은 값)",
+      [(e.get("agent_period_ms"), (e.get("agent") or {}).get("period_ms"), e.get("period_ms"))
+       for e in (_c4c[0]["failureContinues_execute"], _c4c[0]["failureControl_execute"], _cup[0]["failureStops_settle"], _cup[0]["failureControl_settle"])],
+      [(2000, 2000, 2000)] * 4)
+check("REQ-536d: cron4j is always caught — propagates in batch-map still plans failureContinues_",
+      _cm_cases(_cm_bm("cron4j", "cron4j.hardcoded", "propagates", m="execute"))[1],
+      ["cronAgent_execute", "failureContinues_execute", "failureControl_execute"])
+_me2 = [_cm_bm("cron-utils", "cronutils.hardcoded", "caught"), _cm_bm("hand_rolled", "clock.hardcoded", "propagates", m="close")]
+for _b in _me2:
+    _b["observe"]["min_effects"] = 2
+check("REQ-533c: cronAgent_/clockShift_ min_effects = 1 even when observe.min_effects = 2",
+      [(_cm_cases(_me2[0])[0]["cronAgent_settle"]["min_effects"]), (_cm_cases(_me2[1])[0]["clockShift_close"]["min_effects"])], [1, 1])
+check("REQ-534d(T14-c): oneShotFailure_ min_effects 0, no await_effect (target_unchanged governs)",
+      ((_cm_os.get("oneShotFailure_export") or {}).get("min_effects"), "await_effect" in (_cm_os.get("oneShotFailure_export") or {}),
+       (_cm_os.get("oneShotFailure_export") or {}).get("target_unchanged")),
+      (0, False, "export_result"))
 
 
 def main():

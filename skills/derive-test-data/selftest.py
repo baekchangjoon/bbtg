@@ -530,6 +530,24 @@ check("REQ-505b: cron_main without dependency-map → batch-map tables only (CLI
       (_ccli.returncode, _cout.get("tables_involved"), (_cout.get("resident_observe") or {}).get("target", {}).get("table"),
        "AUDIT_LOG" in _ccli.stdout.upper(), bool(_cout.get("dependency_map_fallback"))),
       (0, ["SETTLE_ATTEMPT", "SETTLE_MARKER"], "settle_attempt", False, True))
+# Task 14 fix round 1: 폴백은 cron 선택자만 — executor 는 dependency-map 이 없으면 그대로 오류
+_xnd = Path(tempfile.mkdtemp())
+(_xnd / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+(_xnd / ".bbtg/artifacts/batch-map/stored-main-3.json").write_text(json.dumps({"kind": "executor_task", "name": "com.example.jx.Main#main@3",
+    "file_stem": "stored-main-3", "parallel_safety": {"tables": [{"name": "EXPORT_LOG", "access": "insert"}]}}), encoding="utf-8")
+_xnc = _xsp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry", "executor com.example.jx.Main#main@3", "--project-root", str(_xnd), "--format", "json"],
+                capture_output=True, text=True)
+check("REQ-505b: executor selector + stored batch-map + no dependency-map → error, no batch-map fallback",
+      (_xnc.returncode != 0, "dependency-map" in _xnc.stderr, "dependency_map_fallback" in _xnc.stdout, "[CronMain]" in _xnc.stdout + _xnc.stderr),
+      (True, True, False, False))
+(_cgd / ".bbtg/artifacts/batch-map/empty-main-run.json").write_text(json.dumps({
+    "kind": "cron_main", "name": "com.example.cu.EmptyMain#run@0", "file_stem": "empty-main-run", "lifecycle": "resident",
+    "parallel_safety": {"tables": []}}), encoding="utf-8")
+_cen = _xsp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--entry", "cron com.example.cu.EmptyMain#run@0", "--project-root", str(_cgd), "--format", "json"],
+                capture_output=True, text=True)
+check("REQ-505b: cron fallback with 0 tables → error with inspect-batch/dependency-map guidance",
+      (_cen.returncode != 0, "dependency-map" in _cen.stderr and "inspect-batch" in _cen.stderr, "dependency_map_fallback" in _cen.stdout),
+      (True, True, False))
 
 
 def main():

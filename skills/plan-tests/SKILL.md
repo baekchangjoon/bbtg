@@ -142,7 +142,7 @@ DTO 타입(및 `@Valid`로 연결된 중첩 DTO)을 찾아 필드 제약을 읽�
 | `failureStops_<m>` | cron-utils propagates(hardcoded) / hand_rolled propagates | cron-utils: `3 × period` 추가 0 + 종료 코드 ≠ 0. hand_rolled: 1회 발화 후 컨테이너 종료·종료 코드 ≠ 0 |
 | `failureControl_<m>` | 실패 케이스가 있을 때 | 표식 없음 대조군 |
 | `oneShot_<m>` | 1회 실행형(batch 모드) | `exit_code` 0 + 효과, `isolation` |
-| `oneShotFailure_<m>` | 1회 실행형 + 표식 테이블 | 표식 → `exit_code`(가장 작은 비0 리터럴 `System.exit`, 없으면 1)·대상 롤백·외부 호출 0 |
+| `oneShotFailure_<m>` | 1회 실행형 + 표식 테이블 + `exception_handling` 이 `unknown` 아님 | 표식 → `exit_code`(가장 작은 비0 리터럴 `System.exit`, 없으면 1)·대상 롤백(`target_unchanged` 가 판정 — `min_effects 0`, `await_effect` 없음)·외부 호출 0 |
 
 - 표식 테이블은 `marker|poison|fault|flag` 읽기 테이블, 시도 기록은 `error|fail` 쓰기 테이블(없으면 `observe.target` 테이블)이다.
 - 실패 케이스를 만들지 않는 경우 `notes` 에 사유를 남긴다: `failure case not generated: exception handling unknown`,

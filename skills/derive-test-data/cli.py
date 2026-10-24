@@ -712,6 +712,10 @@ def cron_fallback_dependency_map(entry: str, project_root: str, out_dir) -> str:
     except (OSError, ValueError):
         raise ValueError("batch-map 을 읽을 수 없습니다: %s (먼저 inspect-batch --cron-main \"%s\" 를 실행하세요)" % (bm_path, name))
     tabs = [t for t in (bm.get("parallel_safety") or {}).get("tables") or [] if t.get("name")]
+    if not tabs:
+        raise ValueError("dependency-map 산출물이 없고 batch-map %s 에 parallel_safety.tables 도 없습니다 — "
+                         "dependency-map 을 먼저 실행하거나(--entry-kind scheduled|batch --batch-map %s) inspect-batch --cron-main \"%s\" 를 다시 실행하세요"
+                         % (bm_path, bm_path, name))
     lines = ["# %s Dependency Tree" % name, "", "## 의존성 트리", "", "**[CronMain] 접근 테이블 (batch-map parallel_safety)**", "", "```", "[CronMain] %s" % name]
     for i, t in enumerate(tabs):
         lines.append("%s [Table] %s  # %s" % ("└──" if i == len(tabs) - 1 else "├──", str(t["name"]).upper(), (t.get("access") or "").upper()))
@@ -719,6 +723,7 @@ def cron_fallback_dependency_map(entry: str, project_root: str, out_dir) -> str:
     path = Path(out_dir) / (stem + ".md")
     path.write_text("\n".join(lines), encoding="utf-8")
     return str(path)
+
 
 def resolve_entry_artifact(entry: str, project_root: str) -> str:
     """--entry 로부터 `{project-root}/.bbtg/artifacts/dependency-map/<stem>.md` 경로를 찾는다. 없으면 ValueError."""
