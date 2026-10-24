@@ -1541,7 +1541,7 @@ def _t11_start(base_props):
     def ready(kind="log_literal", value="Scheduler started", timeout_s=3, fire_lead_s=30):
         return {"kind": kind, "value": value, "source": "x", "timeout_s": timeout_s, "fire_lead_s": fire_lead_s}
 
-    plans = {"T7": [], "T8": [], "T9": []}
+    plans = {"T6": [], "T7": [], "T8": [], "T9": []}
 
     def sc(tid, sid, scenario, path, extra=(), conf=None, sprops=None):
         c = {"FAKE_DOCKER_LOG": str(logs_dir / (sid + ".log")), "FAKE_DOCKER_LOGS": "Scheduler started", "FAKE_DOCKER_ENV_GREP": "JAVA_TOOL_OPTIONS|APP_MODE|DB_PASSWORD"}
@@ -1570,6 +1570,13 @@ def _t11_start(base_props):
     sc("T9", "clk-read", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000, first_read)}, sprops={"probe.awaitS": "2"})
     sc("T9", "clk-outside", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000, first_read)}, sprops={"probe.awaitS": "10", "probe.effectDelayMs": "1500"})
     sc("T9", "clk-runfail", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": logs_clk(30000), "FAKE_RUN_EXIT": "1"})
+    # fix round 1 #2: fire_real_ms 가 long 범위 밖(20자리) → 파싱 실패도 fail closed 문구
+    sc("T9", "clk-malformed", "start", bm_clk, conf={"FAKE_DOCKER_LOGS": "Scheduler started\nBBTG_AGENT clock action=shift offset_ms=1 target=2026-10-25T02:00:00Z "
+                                                                         "fire_real_ms=99999999999999999999"})
+    # fix round 1 #1: 창 상한 — fire_real_ms = 시작 + 8s, 효과 시작 + 40s(= fireAt + 32s) → fireAt + 30s 밖
+    bm_clk45 = bm("clk45", observe={"window_s": 45}, **clk)
+    sc("T6", "clk-late", "start", bm_clk45, conf={"FAKE_DOCKER_LOGS": logs_clk(8000, first_read)},
+       sprops={"probe.awaitS": "45", "probe.effectDelayMs": "40000"})
     # F-I4: fire_real_ms = 준비 + 41s, 효과 fireAt + 5s, observe.window_s 71 (탐지기 공식 max(30, ceil(41000/1000)+30))
     sc("T8", "clk-window", "start", bm_clk71, conf={"FAKE_DOCKER_LOGS": logs_clk(41000, first_read)},
        sprops={"probe.awaitS": "71", "probe.effectDelayMs": "46000", "probe.within": "1"})
@@ -1792,6 +1799,16 @@ def _t11_finish(st):
           (bool(mo), mo is not None and ms(mo.group(1)) == ms(rv.get("fireAt")), mo is not None and ms(mo.group(2)) is not None and num(rv, "firstEffectAt") is not None and abs(ms(mo.group(2)) - num(rv, "firstEffectAt")) <= 1,
            "stop -t 10 bbtg-R1-T9" in lines),
           (True, True, True, True))
+    rv, lines = res("clk-late")
+    mo = re.fullmatch(r"clock shift fired outside window \(fireAt=(\S+), observed=(\S+)\)", rv.get("awaitError") or "")
+    late = (ms(mo.group(2)) - ms(mo.group(1))) if mo and ms(mo.group(1)) is not None and ms(mo.group(2)) is not None else None
+    check("REQ-537a: effect after fireAt+30s → 'clock shift fired outside window' (upper bound)",
+          (bool(mo), late is not None and 30000 < late <= 36000, rv.get("seen"), "stop -t 10 bbtg-R1-T6" in lines, rv.get("cfgAfter")),
+          (True, True, None, True, "false"))
+    rv, lines = res("clk-malformed")
+    check("REQ-537c: unparseable fire_real_ms (beyond long) → 'clock shift not effective: agent shift signal missing'",
+          (rv.get("error"), "stop -t 10 bbtg-R1-T9" in lines, rv.get("cfgAfter")),
+          ("AssertionError: clock shift not effective: agent shift signal missing", True, "false"))
     rv, lines = res("clk-window")
     fa, t0, fe = ms(rv.get("fireAt")), num(rv, "t0"), num(rv, "firstEffectAt")
     check("REQ-534c: clock fake log fire_real_ms = ready + 41s, effect at fireAt+5s → within window (observe.window_s 71)",

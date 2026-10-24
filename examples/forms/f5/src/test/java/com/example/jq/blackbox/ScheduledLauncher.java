@@ -914,8 +914,12 @@ final class ScheduledLauncher implements AutoCloseable {
             Thread.sleep(500);
         }
         long observed = seen - baseline;
-        boolean noAppRead = clockScope != null && observed == 0 && !logsContain(CLOCK_FIRST_READ_SIGNAL);   // 정지(rm) 전에 로그를 본다 (spec §7.6)
-        stop();
+        boolean noAppRead;
+        try {
+            noAppRead = clockScope != null && observed == 0 && !logsContain(CLOCK_FIRST_READ_SIGNAL);   // 정지(rm) 전에 로그를 본다 (spec §7.6)
+        } finally {
+            stop();                                                                              // 로그 조회가 실패해도 정지한다
+        }
         if (noAppRead) throw new AssertionError("clock shift not effective: no app-scope time read (scope=" + clockScope + ")");
         if (observed >= 1 && observed < minEffects && minEffects >= 2 && !periodOverride.isEmpty())        // 원장 2026-10-23: 주기 재정의를 줬는데 일부만 — 재정의가 무시된 것 (느린 앱 오분류를 막으려 이 조건에서만)
             throw new AssertionError("override not effective: only " + observed + " of " + minEffects + " effects within " + window.toSeconds() + "s (allowance "
@@ -1019,7 +1023,12 @@ final class ScheduledLauncher implements AutoCloseable {
             String line = logsFirstLine(l -> l.contains(CLOCK_SHIFT_SIGNAL) && FIRE_REAL_MS.matcher(l).find());
             if (line != null) {
                 Matcher m = FIRE_REAL_MS.matcher(line);
-                if (m.find()) return Instant.ofEpochMilli(Long.parseLong(m.group(1)));
+                try {
+                    if (m.find()) return Instant.ofEpochMilli(Long.parseLong(m.group(1)));
+                } catch (NumberFormatException malformed) {                                     // long 범위 밖 — 시각을 정할 수 없으므로 신호 없음과 같이 fail closed
+                    stop();
+                    throw new AssertionError("clock shift not effective: agent shift signal missing");
+                }
             }
             if (!Instant.now().isBefore(deadline)) {
                 stop();
