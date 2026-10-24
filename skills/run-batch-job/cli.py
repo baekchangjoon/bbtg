@@ -440,11 +440,16 @@ def main():
         probe_forms = _ilu.module_from_spec(_spec)
         _spec.loader.exec_module(probe_forms)
         sys.exit(probe_forms.main_from_cli(a, project_dir, compose_cmd(a.docker_compose, project_name), cdir, run_id))
-    install_signal_cleanup(run_id, extra_cleanup=lambda: sweep_overlays(cdir, run_id))     # 시그널 경로: 컨테이너 정리 뒤 overlay 도 (#1)
+    late_cleanup = []                                                                     # 1회 실행형 스키마 DROP 은 설정을 안 뒤에 더한다 (한 번만 등록, T12 #7)
+    install_signal_cleanup(run_id, extra_cleanup=lambda: (sweep_overlays(cdir, run_id), [f() for f in late_cleanup]))   # 시그널 경로: 컨테이너 정리 뒤 overlay 도 (#1)
     atexit.register(lambda: sweep_overlays(cdir, run_id))                                # 어떤 종료 경로에서도 마지막 안전망 (멱등)
     base = compose_cmd(a.docker_compose, project_name)
     run_dir = prepare_run_dir(project_dir / ".bbtg/artifacts/batch-runs" / run_id, a.launch)
     if a.launch:
+        if any(one_shot(m) for m in nonboot_maps(project_dir)):   # 1회 실행형은 테스트별 스키마가 있어야 주입할 수 있다 — 원래 설정으로 뜨지 않게 거부 (F-1, T12 #5)
+            print("❌ 1회 실행형 F9 batch-map 이 있는 프로젝트는 --launch 로 실행하지 않습니다 — 생성 테스트(BatchLauncher.launchPlainMain)로만 실행하세요"
+                  " (테스트별 스키마·WireMock /t/<tid>/ 재정의가 필요)")
+            sys.exit(EXIT_PRECHECK)
         lenv, extra = {}, []
         if is_nonboot(project_dir):                                    # 비 Boot(F2): 테스트 경로와 같은 사전 검사·주입 — 원래 설정(원래 DB·외부 URL)으로 뜨지 않게 (F-1)
             lcfg = forms_config(project_dir, cdir, run_id, a.jvm_prop)
@@ -520,7 +525,7 @@ def main():
     oschema = ocfg["schema"]
     if oschema:                                                   # 시그널 경로: 컨테이너·overlay 정리 뒤 레지스트리 스키마 DROP (run-scheduled-job 과 같은 순서)
         _drop = lambda: drop_registered_schemas(mysql_command(base, a.db_admin_user, admin_password, oschema["dialect"]), oschema["registry"], project_dir)
-        install_signal_cleanup(run_id, extra_cleanup=lambda: (sweep_overlays(cdir, run_id), _drop()))
+        late_cleanup.append(_drop)
     run_step(base + ["up", "-d"], project_dir, "인프라 기동(compose up)")                         # 인프라 (profiles 밖의 batch 는 뜨지 않음)
     if not a.skip_package:                                                                       # Dockerfile 이 COPY 할 jar 를 먼저 만든다 (E2E 스크래치에는 target/ 이 없다)
         pk = package_command(build, load_runtime(project_dir).get("runtime") or "boot")

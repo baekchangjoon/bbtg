@@ -501,7 +501,8 @@ final class BatchLauncher {
                 writePlainOverlay(tid, plan.overlay());
             }
             Exec x = exec(tid, plan.command(), plan.env(), timeout);
-            List<String> tables = schemaName == null ? null : captureTables(lister, schemaName);   // 테스트가 스키마를 DROP 하기 전 (Task 2 계약)
+            List<String> tables = schemaName == null ? null                                     // 테스트가 스키마를 DROP 하기 전 (Task 2 계약)
+                    : captureTables(lister, schemaName, x.exited() ? null : PLAIN_TIMEOUT_TABLES_LIMIT);   // 타임아웃 보고는 ≤10초만 더 늦춘다
             if (!x.exited()) {
                 AssertionError timeoutError = new AssertionError("one-shot timeout after " + timeout + ": " + plan.recordArgs()
                         + " (container " + containerName(tid) + (x.rmProblem() == null ? " removed)" : " rm failed)"));
@@ -522,12 +523,31 @@ final class BatchLauncher {
         }
     }
 
-    private static List<String> captureTables(TableLister lister, String schema) {
+    /** 타임아웃 경로의 schema_tables 조회 상한 — DB 가 응답하지 않아도(adminConnection 재시도 최대 120초) 타임아웃 보고를 10초 넘게 늦추지 않는다. */
+    static final Duration PLAIN_TIMEOUT_TABLES_LIMIT = Duration.ofSeconds(10);
+
+    /** limit 이 null 이면 그대로 조회, 아니면 데몬 스레드에서 limit 까지만 기다리고 넘으면 null(schema_tables:null). */
+    private static List<String> captureTables(TableLister lister, String schema, Duration limit) {
+        if (lister == null) return null;
+        java.util.concurrent.FutureTask<List<String>> task = new java.util.concurrent.FutureTask<>(() -> lister.list(schema));
         try {
-            return lister == null ? null : lister.list(schema);
-        } catch (Exception e) {
-            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-            System.err.println("WARN schema_tables 조회 실패 " + schema + ": " + e);   // 기록은 schema_tables:null — 판정(E2E)이 드러낸다
+            if (limit == null) {
+                task.run();
+                return task.get();
+            }
+            Thread worker = new Thread(task, "bbtg-schema-tables");
+            worker.setDaemon(true);
+            worker.start();
+            return task.get(limit.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            task.cancel(true);
+            System.err.println("WARN schema_tables 조회가 " + limit + " 안에 끝나지 않음 " + schema + " — schema_tables:null");
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (java.util.concurrent.ExecutionException e) {
+            System.err.println("WARN schema_tables 조회 실패 " + schema + ": " + e.getCause());   // 기록은 schema_tables:null — 판정(E2E)이 드러낸다
             return null;
         }
     }
@@ -837,7 +857,9 @@ final class BatchLauncher {
             return;
         }
         if (args.length >= 4 && "--plain-launch".equals(args[0])) {         // <tid> <entryStem> <timeoutSec> [k=v…] — schema 없음(HTTP 전용 진입점)
-            Result r = launchPlain(args[1], args[2], null, null, kvArgs(args, 4), Duration.ofSeconds(Long.parseLong(args[3])), null);
+            long tablesSleep = Long.getLong("bbtg.selftest.tables-sleep-ms", -1L);              // selftest: 응답하지 않는 DB 흉내(스키마 이름 S_<tid>)
+            TableLister slow = tablesSleep < 0 ? null : s -> { Thread.sleep(tablesSleep); return List.of("SLOW"); };
+            Result r = launchPlain(args[1], args[2], slow == null ? null : "S_" + args[1], null, kvArgs(args, 4), Duration.ofSeconds(Long.parseLong(args[3])), slow);
             System.out.println("EXIT=" + r.exitCode());
             return;
         }

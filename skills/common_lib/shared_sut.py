@@ -19,7 +19,8 @@ from .coverage_tools import (
     redact_text, redact_sys_props, tail_lines, kill_process_group, drain_after_kill, run_step, run_exec_files, generate_report, print_summary,
     leak_check, EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK, DRAIN_TIMEOUT)
 from .run_resources import (
-    schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command, drop_registered_schemas, merge_run_exec, _mysql)
+    schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command, drop_registered_schemas, merge_run_exec, _mysql,
+    run_env, with_args, ENV_DB_ADMIN_PASSWORD)
 from .startup_probe import append_registry
 
 READY_GATE_MSG = "준비 게이트 시한 초과"          # E2E-L19 가 찾는 정본 문구 (REQ-232c)
@@ -182,8 +183,9 @@ def load_json_artifact(project_dir: Path, rel: str):
 
 
 def schema_sys_props(db_url, admin_user, admin_password, schema_base, ddl_files, ddl_strategy, registry, container_url, dialect, launcher_class) -> list:
-    """2차 부록 A.2 의 test.schema.*·test.db.admin.*·test.scheduled.launcher-class (TestSchema·ListenerLauncher 가 쓴다)."""
-    return ["-Dtest.db.admin.url=%s" % db_url, "-Dtest.db.admin.user=%s" % admin_user, "-Dtest.db.admin.password=%s" % admin_password,
+    """2차 부록 A.2 의 test.schema.*·test.db.admin.*·test.scheduled.launcher-class (TestSchema·ListenerLauncher 가 쓴다).
+    관리자 비밀번호는 argv 에 싣지 않는다(4c Ruling T12-c) — 호출자가 테스트 프로세스 env ENV_DB_ADMIN_PASSWORD 로 넘긴다(admin_env)."""
+    return ["-Dtest.db.admin.url=%s" % db_url, "-Dtest.db.admin.user=%s" % admin_user,
             "-Dtest.schema.base=%s" % schema_base, "-Dtest.schema.ddl=%s" % ",".join(str(f) for f in ddl_files),
             "-Dtest.schema.ddl-strategy=%s" % (ddl_strategy or "files"), "-Dtest.schema.registry=%s" % registry,
             "-Dtest.schema.container-url=%s" % container_url, "-Dtest.schema.dialect=%s" % (dialect or "mysql"), "-Dtest.schema.grant=true",
@@ -247,8 +249,14 @@ def interrupt_once(signum, frame):
     raise KeyboardInterrupt()
 
 
+def admin_env(admin_password) -> dict:
+    """테스트 JVM 에 넘길 관리자 비밀번호 env (TestSchema.adminConnection 폴백, 4c Ruling T12-c). 비었으면 {}."""
+    return {ENV_DB_ADMIN_PASSWORD: admin_password} if admin_password else {}
+
+
 def run_cmd(cmd, cwd=None, timeout=300, input_text=None):
-    return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout, input=input_text)
+    """cmd 가 SecretArgv(mysql_command 등)면 그 비밀 env 를 subprocess env 로 넘긴다 (Ruling T12-a)."""
+    return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout, input=input_text, env=run_env(cmd))
 
 
 def container_state(name: str):
@@ -277,11 +285,14 @@ def diagnostic_lines(text: str, limit: int = 200) -> list:
     return lines[-limit:]
 
 
-def run_tests_interruptible(cmd, cwd: Path, timeout: int, st: SharedState, echo=None):
+def run_tests_interruptible(cmd, cwd: Path, timeout: int, st: SharedState, echo=None, env=None):
     """테스트 프로세스를 새 세션으로 실행. 타임아웃·중단이면 프로세스 그룹을 먼저 죽인다 (REQ-237a 첫 단계).
     echo(line) 를 주면 stdout 을 줄 단위로 읽으며 그때그때 넘긴다(실시간 진행·진단 마커 관측, REQ-351c). 기본(None)은 3a 와 같은 communicate.
+    env: 현재 환경에 더할 변수(관리자 비밀번호 등 비밀은 argv 대신 여기로, Ruling T12-c). None 이면 현재 환경 그대로.
     Returns: (rc, out, err, timed_out). KeyboardInterrupt 는 그룹 kill 뒤 다시 던진다."""
-    proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+    import os
+    proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                            env={**os.environ, **env} if env else None)
     if echo is not None:
         return _run_echoing(proc, timeout, echo)
     try:
@@ -373,8 +384,8 @@ def create_run_schema(st: SharedState, schema: str, db_user: str, ddl_files: lis
     for f in ddl_files:
         if not f.is_file():
             fail("DDL 파일 없음: %s" % f)
-        q = subprocess.run(list(st.mysql_cmd) + [schema], cwd=str(st.cwd), capture_output=True, text=True, timeout=300,
-                           input=f.read_text(encoding="utf-8"))
+        q = subprocess.run(with_args(st.mysql_cmd, [schema]), cwd=str(st.cwd), capture_output=True, text=True, timeout=300,
+                           input=f.read_text(encoding="utf-8"), env=run_env(st.mysql_cmd))
         if q.returncode != 0:
             fail("run 스키마 DDL 적용 실패(%s): %s" % (f.name, (q.stderr or "").strip()[-300:]))
 

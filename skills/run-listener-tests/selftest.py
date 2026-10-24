@@ -650,6 +650,9 @@ check("REQ-235: 별도 compose 프로젝트(bbtgprobe*) + 폴백 인자(group-su
        any("listener-isolated" in l and "--bbtg.listener.group-suffix=.TP1PRB00001" in l and "--app.kafka.pageview-topic=page-views.TP1PRB00001" in l
            and "--spring.kafka.consumer.auto-offset-reset=earliest" in l and "--label bbtg.run=P1" in l for l in _pl),
        any("down -v --remove-orphans" in l for l in _pl)), (True, True, True))
+_plmy = [l for l in _pl if " exec " in " %s " % l and (" mysql " in " %s " % l or " mariadb " in " %s " % l)]
+check("REQ-523a(T12-c): 기동 프로브 mysql 호출 — -p<비밀번호> argv 없음, -e MYSQL_PWD 이름만",
+      (bool(_plmy), [l for l in _plmy if __import__("re").search(r"(mysql|mariadb) -u\S+ -p", l)], all("-e MYSQL_PWD db" in l for l in _plmy)), (True, [], True))
 check("REQ-235: 프로브 스키마 레지스트리 +/- 상쇄", run_resources.read_registry(_reg(_p, "schemas.txt", "P1")), set())
 _p = _proj(startup=False)
 _r, _pj = _probe(_p, FAKE_ISO_LOGS=_ISO_OK, FAKE_MEMBERS_AFTER_ISO="2")

@@ -517,6 +517,14 @@ else:
     _pn = _osj(["--plain-dry-run", "T9", "export-main-export", "-"])
     check("REQ-534d: schema null with DB effects → IllegalStateException",
           (_pn.returncode != 0, "IllegalStateException" in _pn.stderr and "has DB effects but schema is null" in _pn.stderr), (True, True))
+    _nodb = dict(_os_entry, file_stem="nodb-main-x", overrides=[_ov_src("partner.base-url", "base_url")])
+    (_osd / "bm/nodb-main-x.json").write_text(json.dumps(_nodb), encoding="utf-8")
+    os.environ["FAKE_DOCKER_LOG"] = str(_osd / "docker-nodb.log")
+    _pnd = _osj(["--plain-dry-run", "T9", "nodb-main-x", _SURL])
+    _pndl = _osj(["--plain-launch", "T9", "nodb-main-x", "60"])
+    check("REQ-534d: DB effects but no db_url override in batch-map → IllegalStateException, no docker call",
+          ("IllegalStateException" in _pnd.stderr and "no db_url override" in _pnd.stderr, "IllegalStateException" in _pndl.stderr,
+           (_osd / "docker-nodb.log").exists()), (True, True, False))
     os.environ["FAKE_DOCKER_LOG"] = str(_osd / "docker-to.log")
     _pt = [_osj(["--plain-launch", "T7", "ping-main-ping", s]) for s in ("601", "0")]
     check("REQ-534d: launchPlainMain timeout > 10min → IllegalArgumentException",
@@ -530,6 +538,12 @@ else:
           ("one-shot timeout after PT1S" in _ptl.stderr, "rm -f bbtg-R1-T8" in ((_osd / "docker.log").read_text() if (_osd / "docker.log").exists() else ""),
            (_trec.get("state"), _trec.get("exit_code"), _trec.get("forced"), _trec.get("leak"), _trec.get("args"))),
           (True, True, ("TIMEOUT", -1, True, False, ["com.example.ping.PingMain"])))
+    _t0 = time.time()
+    _pts = _osj(["--plain-launch", "T5", "ping-main-ping", "1"], dict(_slow_os, **{"bbtg.selftest.tables-sleep-ms": "60000"}), timeout=90)
+    _srec5 = json.loads((_osd / "runs/T5.json").read_text(encoding="utf-8")) if (_osd / "runs/T5.json").exists() else {}
+    check("REQ-534d: timeout path bounds schema_tables capture (≤10s) → schema_tables null, timeout reported promptly",
+          ("one-shot timeout" in _pts.stderr, time.time() - _t0 < 30, (_srec5.get("state"), _srec5.get("schema"), _srec5.get("schema_tables", "absent"))),
+          (True, True, ("TIMEOUT", "S_T5", None)))
     os.environ["FAKE_DOCKER_RM_EXIT"] = "1"
     _ptk = _osj(["--plain-launch", "T6", "ping-main-ping", "1"], _slow_os)
     os.environ.pop("FAKE_DOCKER_RM_EXIT")
@@ -1880,9 +1894,35 @@ _r, _l = _main(_lp, "--test-cmd", _leak_cmd, "--skip-package", "--db-url", _HOST
 check("REQ-595a: leaked test schema after run → exit 4",
       (_r.returncode, "스키마 누수 검출" in _r.stdout and "app_TR9AAAA0001" in _r.stdout, "SHOW DATABASES LIKE 'app\\_TR9%'" in _l, "✅ 누수 0" in _r.stdout),
       (4, True, True, False))
+_envlog = Path(tempfile.mkdtemp()) / "env.log"
+os.environ["FAKE_DOCKER_ENV_LOG"] = str(_envlog)
 _r, _l = _main(_lp, "--test-cmd", _ok_cmd, "--skip-package", "--db-url", _HOST_DB, "--db-admin-password", "rootpw7")
-check("REQ-595a: test schema dropped by the test → no schema leak (exit 0); admin password not in argv, schema props passed",
-      (_r.returncode, "스키마 누수" in _r.stdout, "-Dtest.schema.registry=" in _r.stdout, "rootpw7" in _r.stdout), (0, False, True, False))
+os.environ.pop("FAKE_DOCKER_ENV_LOG")
+check("REQ-595a: test schema dropped by the test → no schema leak (exit 0), schema props passed",
+      (_r.returncode, "스키마 누수" in _r.stdout, "-Dtest.schema.registry=" in _r.stdout), (0, False, True))
+_show = [l for l in _l.splitlines() if "SHOW DATABASES" in l]
+check("REQ-523a(T12-a): schema leak query — admin password never on any docker argv (fake-docker argv log); MYSQL_PWD only via subprocess env",
+      ("rootpw7" in _l, "rootpw7" in _r.stdout + _r.stderr, [("-e MYSQL_PWD db mysql -uroot" in l) for l in _show],
+       "MYSQL_PWD=rootpw7" in (_envlog.read_text(encoding="utf-8") if _envlog.exists() else "")),
+      (False, False, [True], True))
+# T12 #3(a): 타임아웃 경로 — 레지스트리 스키마 DROP 호출 + '-name' 기록 (M8)
+_tp = _mk_os_proj()
+_treg = _tp / ".bbtg/artifacts/batch-runs/R9/schemas.txt"
+_r, _l = _main(_tp, "--test-cmd", "printf '+app_TR9AAAA0002\\n' >> %s; sleep 30 #" % _treg, "--skip-package", "--test-timeout", "2",
+               "--db-url", _HOST_DB, "--db-admin-password", "rootpw7")
+check("REQ-595a: test timeout → registry test schemas DROPped (DROP DATABASE IF EXISTS + '-name' in registry), exit 1, no password on argv",
+      (_r.returncode, "DROP DATABASE IF EXISTS `app_TR9AAAA0002`" in _l, "-app_TR9AAAA0002" in (_treg.read_text(encoding="utf-8") if _treg.exists() else ""),
+       "rootpw7" in _l), (1, True, True, False))
+# T12 #3(b): SHOW DATABASES 실패 → '누수 0' 이라고 말하지 않고 exit 4 (M11)
+os.environ["FAKE_EXEC_EXIT"] = "1"
+_r, _l = _main(_lp, "--test-cmd", _ok_cmd, "--skip-package", "--db-url", _HOST_DB, "--db-admin-password", "rootpw7")
+os.environ.pop("FAKE_EXEC_EXIT")
+check("REQ-595a: schema leak query fails (SHOW DATABASES rc≠0) → exit 4, '누수 검사 실패', never '누수 0'",
+      (_r.returncode, "스키마 누수 검사 실패" in _r.stdout, "✅ 누수 0" in _r.stdout), (4, True, False))
+# T12 #5: 1회 실행형 map 이 있으면 --launch 는 거부 (원래 설정으로 뜨지 않게)
+_r, _l = _main(_mk_os_proj(), "--launch", "--", "com.example.os.ExportMain")
+check("REQ-534d: --launch with one-shot maps → exit 3 refusal, no docker run",
+      (_r.returncode, "--launch 로 실행하지 않습니다" in _r.stdout, " run " in _l), (3, True, False))
 
 # --probe-forms: 1회 실행형은 bbtg.tid 없이 [main] 으로 1회, 쓰기 행 수 또는 /t/<tid>/ 요청으로 판정 (spec §8.4)
 

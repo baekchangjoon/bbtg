@@ -15,6 +15,7 @@ from pathlib import Path
 from .coverage_tools import package_command, redact_text, merge_exec
 from .build_meta import detect_gradle_java_version
 from .startup_probe import manifest_is_boot_loader, find_app_jar, append_registry
+from .secret_argv import SecretArgv, run_env, with_args  # noqa: F401 — 재노출 (Ruling T12-a)
 
 OVERRIDE_SOURCES = ("BbtgOverrideConfig.java", "NoopTaskScheduler.java", "InvokeRunner.java", "QuartzTriggerRunner.java")
 OVERRIDE_TEMPLATES = Path(__file__).resolve().parent.parent / "generate-scheduled-tests" / "templates" / "override" / "io" / "bbtg" / "override"
@@ -187,13 +188,15 @@ def read_registry(path) -> set:
 
 
 def mysql_command(base_cmd: list, user: str, password: str, dialect: str = "mysql") -> list:
-    """`docker compose … exec -T db mysql -u… -p…` (호스트 mysql 클라이언트 의존 0; MariaDB 11 은 `mariadb` 클라이언트)."""
+    """`docker compose … exec -T -e MYSQL_PWD db mysql -u…` — 비밀번호는 argv 가 아니라 MYSQL_PWD env 로만(값은 SecretArgv.env → run_env).
+    (호스트 mysql 클라이언트 의존 0; MariaDB 11 은 `mariadb` 클라이언트도 MYSQL_PWD 를 읽는다.)"""
     client = "mariadb" if dialect == "mariadb" else "mysql"
-    return list(base_cmd) + ["exec", "-T", "db", client, "-u" + user] + (["-p" + password] if password else [])
+    pw = ["-e", "MYSQL_PWD"] if password else []
+    return SecretArgv(list(base_cmd) + ["exec", "-T"] + pw + ["db", client, "-u" + user], {"MYSQL_PWD": password} if password else None)
 
 
 def _mysql(mysql_cmd: list, sql: str, cwd: Path, timeout: int = 120):
-    return subprocess.run(list(mysql_cmd) + ["-N", "-B", "-e", sql], cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(with_args(mysql_cmd, ["-N", "-B", "-e", sql]), cwd=str(cwd), capture_output=True, text=True, timeout=timeout, env=run_env(mysql_cmd))
 
 
 def leaked_schemas(mysql_cmd: list, base: str, run_id: str, registry_path, cwd: Path, query_db: bool = True) -> list:
@@ -240,8 +243,8 @@ def schema_precheck(mysql_cmd: list, run_id: str, cwd: Path, wait_seconds: int =
         append_registry(registry, "-" + name)
     else:                                                          # 실패 경로: 혹시 만들어졌으면 지우고, 지워졌음이 확인되면 '-'
         try:
-            cleaned = subprocess.run(list(mysql_cmd) + ["-e", "DROP DATABASE IF EXISTS %s" % name], cwd=str(cwd), capture_output=True,
-                                     text=True, timeout=120).returncode == 0
+            cleaned = subprocess.run(with_args(mysql_cmd, ["-e", "DROP DATABASE IF EXISTS %s" % name]), cwd=str(cwd), capture_output=True,
+                                     text=True, timeout=120, env=run_env(mysql_cmd)).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             cleaned = False
         if cleaned:
@@ -252,7 +255,8 @@ def schema_precheck(mysql_cmd: list, run_id: str, cwd: Path, wait_seconds: int =
 def _schema_precheck_loop(mysql_cmd: list, name: str, cwd: Path, wait_seconds: int):
     deadline = time.time() + wait_seconds
     while True:
-        p = subprocess.run(list(mysql_cmd) + ["-e", "CREATE DATABASE %s; DROP DATABASE %s" % (name, name)], cwd=str(cwd), capture_output=True, text=True, timeout=120)
+        p = subprocess.run(with_args(mysql_cmd, ["-e", "CREATE DATABASE %s; DROP DATABASE %s" % (name, name)]), cwd=str(cwd), capture_output=True, text=True,
+                           timeout=120, env=run_env(mysql_cmd))
         err = (p.stderr or p.stdout or "").strip()
         if p.returncode == 0:
             return True, ""
@@ -260,7 +264,8 @@ def _schema_precheck_loop(mysql_cmd: list, name: str, cwd: Path, wait_seconds: i
             time.sleep(2)
             continue
         if "database exists" in err.lower():                          # 이전 중단이 남긴 precheck 스키마 — 지우고 다시 시도
-            subprocess.run(list(mysql_cmd) + ["-e", "DROP DATABASE IF EXISTS %s" % name], cwd=str(cwd), capture_output=True, text=True, timeout=120)
+            subprocess.run(with_args(mysql_cmd, ["-e", "DROP DATABASE IF EXISTS %s" % name]), cwd=str(cwd), capture_output=True, text=True, timeout=120,
+                           env=run_env(mysql_cmd))
             if time.time() < deadline:
                 continue
         return False, redact_text(err[-400:])

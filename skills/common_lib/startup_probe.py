@@ -24,6 +24,8 @@ import uuid
 import zipfile
 from pathlib import Path
 
+from .secret_argv import SecretArgv, run_env
+
 LOADER_PATH = "/bbtg,BOOT-INF/classes,BOOT-INF/lib"
 BOOT_LOADER_MAINS = ("JarLauncher", "PropertiesLauncher", "WarLauncher")
 _STARTED_RX = re.compile(r"Started \S+ in ([0-9.]+) seconds")
@@ -73,8 +75,11 @@ def find_app_jar(project_root):
     return None
 
 
-def _run(cmd, input_text=None, timeout=300):
-    return subprocess.run(cmd, input=input_text, capture_output=True, text=True, timeout=timeout)
+def _run(cmd, input_text=None, timeout=300, env=None):
+    """env: 이 실행에만 더할 비밀 env(MYSQL_PWD) — 비밀번호는 argv 에 싣지 않는다 (4c Ruling T12-c). cmd 가 SecretArgv 이면 그 env 도 쓴다."""
+    import os
+    return subprocess.run(cmd, input=input_text, capture_output=True, text=True, timeout=timeout,
+                          env={**os.environ, **env} if env else run_env(cmd))
 
 
 def append_registry(registry_path, line: str) -> None:
@@ -166,8 +171,15 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
     names = [prefix + "probe", prefix + "probe2", prefix + "probe4", prefix + "probe4c"]
     label = ["--label", "bbtg.run=%s" % run_id] if run_id else []
 
-    def compose(*args, input_text=None, timeout_s=300):
-        return _run(base_cmd + list(args), input_text=input_text, timeout=timeout_s)
+    def compose(*args, input_text=None, timeout_s=300, env=None):
+        if env is None:                                  # selftest 가 _run 을 (cmd, input_text, timeout) 가짜로 바꾼다 — 비밀 env 가 없으면 그 서명 그대로
+            return _run(base_cmd + list(args), input_text=input_text, timeout=timeout_s)
+        return _run(base_cmd + list(args), input_text=input_text, timeout=timeout_s, env=env)
+
+    def root_sql(*args, input_text=None, timeout_s=300):
+        """관리자(root) mysql — 비밀번호는 `-e MYSQL_PWD` 이름만 argv, 값은 env."""
+        root = state["mysql_root"]
+        return compose(*root, *args, input_text=input_text, timeout_s=timeout_s, env=root.env)
 
     def wait_started(name):
         deadline, last = time.time() + timeout, ""
@@ -211,7 +223,7 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
         app_args = ["--spring.datasource.url=jdbc:%s://db:3306/%s?%s" % (db_type, probe_db, tz_param),
                     "--spring.quartz.auto-startup=false", "--spring.batch.job.enabled=false"]
         client = "mariadb" if db_type == "mariadb" else "mysql"          # MariaDB 11 이미지는 mariadb 클라이언트
-        mysql_root = ["exec", "-T", "db", client, "-uroot", "-p" + root_pw]
+        mysql_root = SecretArgv(["exec", "-T", "-e", "MYSQL_PWD", "db", client, "-uroot"], {"MYSQL_PWD": root_pw})   # 비밀번호는 env 로만 (T12-c)
         inject_args = ["--spring.main.sources=io.bbtg.override.BbtgOverrideConfig", "--bbtg.invoke.exit=true"]
 
         built = compose("build", service, *([inject_service] if inject else []), timeout_s=900)
@@ -224,17 +236,18 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
         append_registry(registry_path, "+" + probe_db)              # CREATE 보다 먼저 — 중단 창 없음 (REQ-130a 와 같은 규칙)
         state["reserved"] = True
         sql = "CREATE DATABASE IF NOT EXISTS `%s`; GRANT ALL ON `%s`.* TO '%s'@'%%';" % (probe_db, probe_db, user)
-        if compose(*mysql_root, "-e", sql).returncode != 0:
+        if root_sql("-e", sql).returncode != 0:
             raise ProbeError("프로브 스키마 생성/GRANT 실패")
         for sql_file in _ddl_files(project_root, compose_dir, ddl_files, ddl_strategy):
             if not sql_file.is_file():
                 raise ProbeError("DDL 파일 없음: %s" % sql_file)
-            applied = compose(*mysql_root, probe_db, input_text=sql_file.read_text(encoding="utf-8"))
+            applied = root_sql(probe_db, input_text=sql_file.read_text(encoding="utf-8"))
             if applied.returncode != 0:
                 raise ProbeError("DDL 적용 실패(%s): %s" % (sql_file.name, applied.stderr[-300:]))
 
         # ③ GRANT 유효성
-        result["grant_ok"] = compose("exec", "-T", "db", client, "-u" + user, "-p" + password, probe_db, "-e", "SELECT 1").returncode == 0
+        result["grant_ok"] = compose("exec", "-T", "-e", "MYSQL_PWD", "db", client, "-u" + user, probe_db, "-e", "SELECT 1",
+                                     env={"MYSQL_PWD": password}).returncode == 0
 
         # ① scheduled-inject 가 override 로 기동 → target=none 호출 → System.exit(0) (비-Boot 는 생략)
         if inject:
@@ -272,24 +285,24 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
             if not re.fullmatch(r"[\w.:\-]+", lock):
                 raise ValueError("ShedLock 락 이름에 허용되지 않는 문자가 있음: %r" % lock)
             select = "SELECT locked_at, lock_until FROM shedlock WHERE name = '%s'" % lock
-            seeded = compose(*mysql_root, "-N", "-B", probe_db, "-e",
+            seeded = root_sql("-N", "-B", probe_db, "-e",
                              "REPLACE INTO shedlock(name, lock_until, locked_at, locked_by) VALUES ('%s', UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE, "
                              "UTC_TIMESTAMP(3), 'bbtg-probe')" % lock)
-            before = compose(*mysql_root, "-N", "-B", probe_db, "-e", select)
+            before = root_sql("-N", "-B", probe_db, "-e", select)
             invoked = compose("run", "--rm", "--name", names[2], *label, inject_service, *inject_args,
                               "--bbtg.invoke.target=" + shedlock_target, *app_args, timeout_s=timeout + 60)
-            after = compose(*mysql_root, "-N", "-B", probe_db, "-e", select)
+            after = root_sql("-N", "-B", probe_db, "-e", select)
             invoke_ok = re.search(r"BBTG_INVOKE target=\S+ result=OK", (invoked.stdout or "") + (invoked.stderr or "")) is not None
             held = (seeded.returncode == 0 and before.returncode == 0 and after.returncode == 0
                     and before.stdout.strip() != "" and before.stdout == after.stdout and invoke_ok)
             # 대조: 락을 만료시킨 뒤 같은 호출 → locked_at 이 바뀌어야 한다. 바뀌지 않으면 락 이름 불일치·ShedLock 비활성이라
             # 위의 '불변' 은 공허하다 (호출이 예외로 끝나도 ShedLock 은 획득 시 locked_at 을 갱신한다).
-            reset = compose(*mysql_root, "-N", "-B", probe_db, "-e",
+            reset = root_sql("-N", "-B", probe_db, "-e",
                             "UPDATE shedlock SET locked_at = '2000-01-01 00:00:00.000', lock_until = UTC_TIMESTAMP(3) - INTERVAL 1 MINUTE "
                             "WHERE name = '%s'" % lock)
             compose("run", "--rm", "--name", names[3], *label, inject_service, *inject_args,
                     "--bbtg.invoke.target=" + shedlock_target, *app_args, timeout_s=timeout + 60)
-            control = compose(*mysql_root, "-N", "-B", probe_db, "-e", select)
+            control = root_sql("-N", "-B", probe_db, "-e", select)
             control_ok = reset.returncode == 0 and control.returncode == 0 and control.stdout.strip() != "" \
                 and not control.stdout.strip().startswith("2000-01-01")
             result["shedlock_lock_held_ok"] = held and control_ok
@@ -305,7 +318,7 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
                 _run([docker_cmd, "rm", "-f", name], timeout=60)
             dropped = False
             if state["reserved"]:
-                dropped = compose(*state["mysql_root"], "-e", "DROP DATABASE IF EXISTS `%s`" % state["probe_db"]).returncode == 0
+                dropped = root_sql("-e", "DROP DATABASE IF EXISTS `%s`" % state["probe_db"]).returncode == 0
             down = compose("down", "-v", "--remove-orphans", "--rmi", "local", timeout_s=300)
             if state["reserved"] and (dropped or down.returncode == 0):   # 볼륨째 내려갔으면 스키마도 사라졌다
                 append_registry(registry_path, "-" + state["probe_db"])

@@ -599,8 +599,11 @@ check("REQ-346: 게이트 → 테스트 순서 (주차 park·unparkedCount 가 T
 check("REQ-334a(실행기): 공유 대상에 recurring 이 없으면 park 의 NOT IN 생략", any("NOT IN" in _joined(e) for e in _gl if "UPDATE scheduled_tasks" in _joined(e)), False)
 check("#4: MySQL 게이트·주차 SQL 은 db_exec_command(-N -B -e) + [sql]", next((e[-2:] for e in _gl if "SELECT COUNT(*) FROM scheduled_tasks" in _joined(e)), None),
       ["-e", "SELECT COUNT(*) FROM scheduled_tasks WHERE task_instance = 'recurring' AND execution_time <> TIMESTAMP '2099-01-01 00:00:00'"])
-check("#4: 게이트 SQL argv 는 run 스키마 대상 -N -B", next((e[e.index("mysql"):e.index("mysql") + 7] for e in _gl if "SELECT COUNT(*) FROM scheduled_tasks" in _joined(e)), None),
-      ["mysql", "-uroot", "-phunter2", DBJ, "-N", "-B", "-e"])
+check("#4: 게이트 SQL argv 는 run 스키마 대상 -N -B (4c T12-c: 비밀번호는 -e MYSQL_PWD 이름만, -p 없음)",
+      next((e[e.index("mysql") - 3:e.index("mysql") + 6] for e in _gl if "SELECT COUNT(*) FROM scheduled_tasks" in _joined(e)), None),
+      ["-e", "MYSQL_PWD", "db", "mysql", "-uroot", DBJ, "-N", "-B", "-e"])
+check("REQ-523a(T12-c): 관리자 비밀번호(hunter2)는 실행기 docker argv 어디에도 없다 (게이트·스키마·DDL·누수 조회)",
+      [_joined(e) for e in _gl if "hunter2" in _joined(e)], [])
 check("REQ-346f: --no-shared + 공유 모드 → exit 3", _run_scenario("no-shared").rc, 3)
 _r = _run_scenario("sched-compose")
 _sc = _shared_cmd(_r)
@@ -913,6 +916,9 @@ check("REQ-348f: ok 잔존 0 (컨테이너·프로젝트·<base>_probe 스키마
 check("REQ-348b: 프로브 compose 프로젝트(bbtgprobe*) + bbtg.run 라벨 + down -v --remove-orphans",
       (all(("-p" in e and e[e.index("-p") + 1].startswith("bbtgprobe")) for e in _ok.argv_log if e[:2] == ["docker", "compose"] and "config" not in e),
        any("--label bbtg.run=%s" % PROBE_RUN in _joined(e) for e in _ok.argv_log), _idx(_ok.argv_log, "down -v --remove-orphans") > 0), (True, True, True))
+_okmy = [_joined(e) for e in _ok.argv_log if isinstance(e, list) and ("mysql" in e or "mariadb" in e)]
+check("REQ-523a(T12-c): 기동 프로브 mysql 호출 — 비밀번호(hunter2)는 argv 에 없고 -e MYSQL_PWD 이름만",
+      (bool(_okmy), [x for x in _okmy if "hunter2" in x or " -p" in x.split(" mysql ")[-1]], all("-e MYSQL_PWD db" in x for x in _okmy)), (True, [], True))
 check("REQ-348: 레지스트리 + 가 CREATE 보다 먼저", (next((e[1] for e in _ok.argv_log if e[0] == "REGISTRY-AT-CREATE"), "") or "").startswith("+%s" % PROBE_DB), True)
 _iso_cmd = next((e for e in _ok.argv_log if "dbjob-isolated" in e and "run" in e), [])
 check("REQ-348: 주입 실측 ⑤ 인자 (block-only·probe=json·main.sources·probe 스키마 URL)",

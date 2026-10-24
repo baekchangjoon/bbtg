@@ -15,7 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.locks.ReentrantLock;
 
-/** 테스트별 DB 스키마 격리 (bbtg generate-scheduled-tests 템플릿, MySQL/MariaDB; selftest 는 H2 dialect).
+/** 테스트별 DB 스키마 격리 (bbtg 공통 템플릿 common_lib/java_templates — generate-scheduled-tests·generate-batch-tests 등이 복사, MySQL/MariaDB; selftest 는 H2 dialect).
  *  레지스트리 예약(+) → CREATE → GRANT → DDL; 실패 시 DROP IF EXISTS 보상 + 레지스트리 해제(-). 내부 클래스 import 없음. */
 final class TestSchema implements AutoCloseable {
     private static final ReentrantLock REG_LOCK = new ReentrantLock();
@@ -125,13 +125,16 @@ final class TestSchema implements AutoCloseable {
         }
     }
 
-    /** admin 접속 재시도 — 기본 SchemaDb.CONNECT_TIMEOUT_MS, test.schema.connect-timeout-ms 로 단축 가능(selftest). */
+    /** admin 접속 재시도 — 기본 SchemaDb.CONNECT_TIMEOUT_MS, test.schema.connect-timeout-ms 로 단축 가능(selftest).
+     *  비밀번호는 -Dtest.db.admin.password, 없으면 env BBTG_DB_ADMIN_PASSWORD (4c run-batch-job: 관리자 비밀번호를 argv 대신 env 로만 넘긴다). */
     static Connection adminConnection() throws SQLException, InterruptedException {
         long deadline = System.currentTimeMillis() + Long.getLong("test.schema.connect-timeout-ms", SchemaDb.CONNECT_TIMEOUT_MS);
+        String pw = System.getProperty("test.db.admin.password");
+        if (pw == null) pw = System.getenv("BBTG_DB_ADMIN_PASSWORD");
         while (true) {
             try {
                 return DriverManager.getConnection(System.getProperty("test.db.admin.url", System.getProperty("test.db.url")),
-                        System.getProperty("test.db.admin.user"), System.getProperty("test.db.admin.password"));
+                        System.getProperty("test.db.admin.user"), pw);
             } catch (SQLException e) {
                 if (System.currentTimeMillis() >= deadline) throw e;
                 Thread.sleep(1_000);
@@ -164,8 +167,12 @@ final class TestSchema implements AutoCloseable {
         if (Boolean.getBoolean("test.schema.trace")) System.out.println("TestSchema: " + step);
     }
 
-    /** 스키마별 인스턴스 JDBC 헬퍼 (앱 사용자 자격). */
-    SchemaDb db() { return new SchemaDb(hostUrl, System.getProperty("test.db.user"), System.getProperty("test.db.password")); }
+    /** 스키마별 인스턴스 JDBC 헬퍼 (앱 사용자 자격). 비밀번호는 -Dtest.db.password, 없으면 env BBTG_SCHED_DB_PASSWORD
+     *  (4b 비 Boot: run-scheduled-job 이 runtime.json container_db.password 를 argv 대신 env 로만 넘긴다). */
+    SchemaDb db() {
+        String pw = System.getProperty("test.db.password");
+        return new SchemaDb(hostUrl, System.getProperty("test.db.user"), pw != null ? pw : System.getenv("BBTG_SCHED_DB_PASSWORD"));
+    }
     String name() { return name; }
     String hostJdbcUrl() { return hostUrl; }
     String containerJdbcUrl() { return containerUrl; }

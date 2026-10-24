@@ -133,17 +133,18 @@ _props = rsj.build_scheduled_sys_props(db_url=DB_URL, db_admin_user="root", db_a
                                        ddl_files=["/p/docker/init-db/00-init-schema.sql", "/p/docker/init-db/02-shedlock.sql"], ddl_strategy="files",
                                        registry="/p/.bbtg/artifacts/batch-runs/R1/schemas.txt", container_url="jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC",
                                        dialect="mysql", extra_sys_props=["test.scheduled.coexisting-crons=a#b=0 0 3 * * *"])
-_A2 = ["test.db.admin.url", "test.db.admin.user", "test.db.admin.password", "test.scheduled.service", "test.scheduled.inject-service", "test.scheduled.launcher-class",
+_A2 = ["test.db.admin.url", "test.db.admin.user", "test.scheduled.service", "test.scheduled.inject-service", "test.scheduled.launcher-class",
        "test.scheduled.startup-allowance", "test.scheduled.max-await-seconds", "test.scheduled.batch-map-dir", "test.scheduled.quartz-on-classpath", "test.schema.base",
        "test.schema.ddl", "test.schema.ddl-strategy", "test.schema.registry", "test.schema.container-url", "test.schema.dialect", "test.schema.grant"]
 check("REQ-147f: 부록 A.2 sys prop 전부", [k for k in _A2 if not any(p.startswith("-D%s=" % k) for p in _props)], [])
-# 4c Task 12: test.schema.*·test.db.admin.* 를 run_resources 공통 함수로 추출해도 argv 는 바이트 단위로 같다 (green before and after)
-check("REQ-540a: schema_sys_props extraction keeps scheduled sys props byte-identical",
+# 4c Task 12: test.schema.*·test.db.admin.* 를 run_resources 공통 함수로 추출 — 순서·값은 그대로이고, 관리자 비밀번호 -D 만 의도적으로 뺐다
+# (Ruling T12-c: 비밀은 argv 에 싣지 않는다 — env BBTG_DB_ADMIN_PASSWORD 로만, TestSchema 가 env 폴백으로 읽는다)
+check("REQ-540a: schema_sys_props extraction keeps scheduled sys props (order·values), admin password -D removed (T12-c)",
       rsj.build_scheduled_sys_props(db_url="jdbc:mysql://localhost:13306/settledb", db_admin_user="root", db_admin_password="pw", launcher_class="L",
                                     startup_allowance=13, max_await_seconds=600, batch_map_dir="/p/bm", quartz_on_classpath=False, schema_base="settledb",
                                     ddl_files=["/p/a.sql", "/p/b.sql"], ddl_strategy=None, registry="/p/r/schemas.txt",
                                     container_url="jdbc:mysql://db:3306/settledb", dialect="mariadb", extra_sys_props=["k=v", "-Dz=1"]),
-      ["-Dtest.db.admin.url=jdbc:mysql://localhost:13306/settledb", "-Dtest.db.admin.user=root", "-Dtest.db.admin.password=pw",
+      ["-Dtest.db.admin.url=jdbc:mysql://localhost:13306/settledb", "-Dtest.db.admin.user=root",
        "-Dtest.scheduled.service=scheduled", "-Dtest.scheduled.inject-service=scheduled-inject", "-Dtest.scheduled.launcher-class=L",
        "-Dtest.scheduled.startup-allowance=13", "-Dtest.scheduled.max-await-seconds=600", "-Dtest.scheduled.batch-map-dir=/p/bm",
        "-Dtest.scheduled.quartz-on-classpath=false", "-Dtest.schema.base=settledb", "-Dtest.schema.ddl=/p/a.sql,/p/b.sql",
@@ -214,7 +215,8 @@ _p = _proj()
 _r = _cli(_p, TEST_ARGS + ["--dry-run", "--extra-sys-prop", "test.scheduled.coexisting-crons=x#y=0 0 3 * * *"])
 _missing = [k for k in _A2 + ["test.db.url", "test.run.id", "test.batch.launch-argv", "test.batch.run-dir", "test.scheduled.coexisting-crons"] if "-D%s=" % k not in _r.stdout]
 check("REQ-147f: --dry-run 출력에 sys props 전부", (_r.returncode, _missing), (0, []))
-check("REQ-147f: --dry-run 비밀값 마스킹 (admin·app 비밀번호)", ("hunter2" in _r.stdout, "settle_pass" in _r.stdout, "-Dtest.db.admin.password=***" in _r.stdout), (False, False, True))
+check("REQ-147f: --dry-run 비밀값 마스킹 (admin·app 비밀번호) — 관리자 비밀번호 -D 는 argv 에 없다 (T12-c)",
+      ("hunter2" in _r.stdout, "settle_pass" in _r.stdout, "-Dtest.db.admin.password" in _r.stdout), (False, False, False))
 check("REQ-147f: --dry-run 은 docker 를 기동하지 않음 (config 외 호출 0)", [l for l in _log(_p).splitlines() if " config " not in " %s " % l], [])
 check("REQ-147f: ddl 은 prepare-test-env 없으면 init-db/*.sql 절대경로", "-Dtest.schema.ddl=%s,%s" % (_p / "docker/init-db/00-init-schema.sql", _p / "docker/init-db/02-shedlock.sql") in _r.stdout, True)
 (_p / ".bbtg/artifacts/test-env/settle.json").write_text(json.dumps({"isolation": {"db_per_test": {"supported": True, "ddl_strategy": "app_migration",
@@ -229,6 +231,8 @@ _p = _proj()
 _r = _cli(_p, TEST_ARGS, FAKE_MYSQL_EXIT=1, FAKE_MYSQL_ERR="ERROR 1044 (42000): Access denied for user 'root'@'%' to database 'bbtg_precheck_R1'")
 check("REQ-134b: CREATE 권한 없음 → exit 3 + --isolation lock 안내", (_r.returncode, "--isolation lock" in _r.stdout), (3, True))
 check("REQ-147d: 권한 precheck 는 bbtg_precheck_<run> CREATE→DROP", "CREATE DATABASE bbtg_precheck_R1; DROP DATABASE bbtg_precheck_R1" in _log(_p), True)
+check("REQ-523a(T12-c): 스키마 precheck mysql — 관리자 비밀번호(hunter2)는 docker argv 에 없고 -e MYSQL_PWD 이름만",
+      ("hunter2" in _log(_p), all("-e MYSQL_PWD db mysql -uroot" in l for l in _log(_p).splitlines() if "bbtg_precheck_R1" in l)), (False, True))
 open(_p / "docker.log", "w").close()
 _r = _cli(_p, TEST_ARGS + ["--isolation", "lock"], FAKE_MYSQL_EXIT=1, FAKE_MYSQL_ERR="ERROR 1044 (42000): Access denied")
 check("REQ-134b: --isolation lock 이면 권한 precheck·스키마 질의 생략 → 테스트 green", (_r.returncode, "bbtg_precheck" in _log(_p), "SHOW DATABASES" in _log(_p)), (0, False, False))
@@ -363,6 +367,9 @@ _pl = _log(_p)
 check("REQ-126a: ① inject target=none exit=true + 라벨 bbtg.run=P1",
       ("--label bbtg.run=P1 scheduled-inject --spring.main.sources=io.bbtg.override.BbtgOverrideConfig --bbtg.invoke.exit=true --bbtg.invoke.target=none" in _pl), True)
 check("REQ-126d: ④ 대상 호출 + 선점 행 INSERT", ("--bbtg.invoke.target=com.example.S#settleDaily" in _pl, "REPLACE INTO shedlock" in _pl and "'settleDaily'" in _pl), (True, True))
+_plmy = [l for l in _pl.splitlines() if " exec " in " %s " % l and " mysql " in " %s " % l]
+check("REQ-523a(T12-c): 기동 프로브 mysql — root·앱 비밀번호(root_pass·settle_pass)는 docker argv 에 없고 -e MYSQL_PWD 이름만",
+      (bool(_plmy), "root_pass" in _pl, "settle_pass" in _pl, all("-e MYSQL_PWD db mysql" in l for l in _plmy)), (True, False, False, True))
 _p = _proj()
 _r = _cli(_p, ["--run-id", "P1", "--probe-startup", "--probe-shedlock-target", "com.example.S#settleDaily=wrongLock"], FAKE_MYSQL_ROWS=_rows,
           FAKE_STATE_DIR=_p, FAKE_MYSQL_ROWS_RESET="2000-01-01 00:00:00.000\t2026-10-18 00:00:05.000\n")

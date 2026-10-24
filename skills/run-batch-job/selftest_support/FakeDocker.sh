@@ -16,6 +16,8 @@ case "$1" in
         config)   # `docker compose -f <file> config --format json` → FAKE_COMPOSE_JSON 파일 내용 (없으면 실패)
           if [ -n "$FAKE_COMPOSE_JSON" ] && [ -f "$FAKE_COMPOSE_JSON" ]; then cat "$FAKE_COMPOSE_JSON"; exit 0; fi
           echo "fake compose: no config" >&2; exit 14;;
+        exec)     # FAKE_EXEC_EXIT 가 있으면 `compose … exec …`(mysql 등)가 그 코드로 실패한다 (4c T12: 스키마 누수 조회 실패 경로)
+          if [ -n "$FAKE_EXEC_EXIT" ]; then echo "ERROR 2002 (HY000): fake exec failure" >&2; exit "$FAKE_EXEC_EXIT"; fi;;
         run)      # `docker compose … run …` → FAKE_RUN_LINES 줄 출력 후 FAKE_RUN_EXIT 로 종료
           i=1
           while [ "$i" -le "${FAKE_RUN_LINES:-0}" ]; do echo "line $i password=hunter2"; i=$((i + 1)); done

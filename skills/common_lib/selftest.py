@@ -804,6 +804,27 @@ check("REQ-354d: db_exec_command postgresql 정본(C6)", _ss.db_exec_command(["d
       ["docker", "compose", "-p", "p", "exec", "-T", "db", "psql", "-U", "postgres", "-d", "dbjobdb", "-tA", "-c"])
 check("REQ-354d: db_exec_command mysql", _ss.db_exec_command(["docker", "compose", "-p", "p"], "mysql", "root", "pw", "dbjobdb")[-4:],
       ["dbjobdb", "-N", "-B", "-e"])
+# ─── 4c Ruling T12-a·T12-c: mysql 비밀번호는 argv 에 싣지 않는다 — `-e MYSQL_PWD` 이름만, 값은 subprocess env ───
+from common_lib import run_resources as _rr12  # noqa: E402
+_mc12 = _rr12.mysql_command(["docker", "compose", "-p", "p"], "root", "s3cretPW9", "mariadb")
+check("REQ-523a(T12-a): mysql_command — argv 에 비밀번호 없음(-e MYSQL_PWD), env 에만; 인자를 덧붙여도(+, db_exec_command) env 유지; 비밀번호 없으면 -e 없음",
+      (list(_mc12), _mc12.env, (_mc12 + ["x"]).env, (["y"] + _mc12).env, _ss.db_exec_command(["d"], "mysql", "root", "pw", "db").env,
+       list(_rr12.mysql_command(["d"], "root", "", "mysql")), _rr12.mysql_command(["d"], "root", "", "mysql").env),
+      (["docker", "compose", "-p", "p", "exec", "-T", "-e", "MYSQL_PWD", "db", "mariadb", "-uroot"], {"MYSQL_PWD": "s3cretPW9"}, {"MYSQL_PWD": "s3cretPW9"},
+       {"MYSQL_PWD": "s3cretPW9"}, {"MYSQL_PWD": "pw"}, ["d", "exec", "-T", "db", "mysql", "-uroot"], {}))
+_fd12 = Path(_tf.mkdtemp(prefix="cl-t12-"))
+(_fd12 / "docker").write_text('#!/bin/sh\necho "ARGV $*" >> "%s/log"\necho "ENV MYSQL_PWD=$MYSQL_PWD" >> "%s/log"\nexit 0\n' % (_fd12, _fd12), encoding="utf-8")
+(_fd12 / "docker").chmod(0o755)
+_mc12b = _rr12.mysql_command([str(_fd12 / "docker"), "compose"], "root", "s3cretPW9")
+(_fd12 / "reg.txt").write_text("+app_TR1AAAA0001\n", encoding="utf-8")
+_rr12.leaked_schemas(_mc12b, "app", "R1", _fd12 / "reg.txt", _fd12)
+_rr12.drop_registered_schemas(_mc12b, _fd12 / "reg.txt", _fd12)
+_rr12.schema_precheck(_mc12b, "R1", _fd12, wait_seconds=1)
+_ss.run_cmd(_mc12b + ["db1", "-e", "SELECT 1"], _fd12)
+_log12 = (_fd12 / "log").read_text(encoding="utf-8").splitlines()
+check("REQ-523a(T12-a): leaked_schemas·drop_registered_schemas·schema_precheck·run_cmd — 가짜 docker argv 로그에 비밀번호 없음, env 로 MYSQL_PWD 전달",
+      (len([l for l in _log12 if l.startswith("ARGV")]), [l for l in _log12 if l.startswith("ARGV") and "s3cretPW9" in l],
+       sorted({l for l in _log12 if l.startswith("ENV")})), (4, [], ["ENV MYSQL_PWD=s3cretPW9"]))
 for args, want in [((0, False, False, False), 0), ((0, True, False, True), 130), ((1, False, False, True), 1), ((0, False, True, False), 1),
                    ((3, False, True, False), 3), ((0, False, False, True), 4), ((3, False, False, True), 3), ((1, True, True, True), 130)]:
     check("REQ-344d: exit_code%r" % (args,), _ss.exit_code(*args), want)

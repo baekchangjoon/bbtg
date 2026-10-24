@@ -34,7 +34,7 @@ from common_lib.run_resources import (  # noqa: E402
 from common_lib.shared_sut import (  # noqa: E402  — 3a selftest 가 rlt.<이름> 으로 접근하는 지점 유지 (3b spec §6.10)
     EXIT_INTERRUPTED, LOG_TAIL, READY_GATE_MSG, DIAG_PREFIX, option_key, merge_sut_args, rewrite_db, parse_db_url, compose_config,
     service_env, literal, published_ports, host_port, port_open, load_json_artifact, SharedState, container_state, logs_tail,
-    diagnostic_lines, run_tests_interruptible, report_shared_exit, stop_shared, schema_sys_props, ddl_files_for,
+    diagnostic_lines, run_tests_interruptible, report_shared_exit, stop_shared, schema_sys_props, ddl_files_for, admin_env,
     up_base_services, create_run_schema, start_shared, merge_coverage, leak_scan_base, run_entry)
 from common_lib.shared_sut import teardown as _shared_teardown  # noqa: E402
 from common_lib.shared_sut import fail as _fail, run_cmd as _run, step as _step, interrupt_once as _interrupt_once  # noqa: E402,F401
@@ -412,7 +412,7 @@ def run_probe(a, project_dir: Path, run_id: str) -> int:
         if up.returncode != 0:
             raise ProbeError("기반 서비스 기동 실패: %s" % (up.stderr or up.stdout)[-400:])
         client = "mariadb" if db_type == "mariadb" else "mysql"
-        mysql_root = base + ["exec", "-T", "db", client, "-uroot", "-p" + root_pw]
+        mysql_root = mysql_command(base, "root", root_pw, db_type)              # 비밀번호는 MYSQL_PWD env 로만 (Ruling T12-c)
         probe_db = "%s_probe" % db_name
         state.update(mysql_root=mysql_root, probe_db=probe_db)
         url = "jdbc:%s://db:3306/%s?%s" % (db_type, db_name, "timezone=UTC" if db_type == "mariadb" else "connectionTimeZone=UTC")
@@ -425,7 +425,7 @@ def run_probe(a, project_dir: Path, run_id: str) -> int:
             for f in ddl_files_for(maps, project_dir, cdir):
                 if _run(mysql_root + [probe_db], cdir, input_text=f.read_text(encoding="utf-8")).returncode != 0:
                     raise ProbeError("DDL 적용 실패: %s" % f.name)
-            result["grant_ok"] = _run(base + ["exec", "-T", "db", client, "-u" + user, "-p" + password, probe_db, "-e", "SELECT 1"], cdir).returncode == 0
+            result["grant_ok"] = _run(mysql_command(base, user, password, db_type) + [probe_db, "-e", "SELECT 1"], cdir).returncode == 0
             url = rewrite_db(url, probe_db)
         else:
             result["grant_ok"] = None
@@ -840,7 +840,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
 
     # ---- 테스트 ----
     print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
-    rc, out, err, timed_out = run_tests_interruptible(cmd, project_dir, a.test_timeout, st)
+    rc, out, err, timed_out = run_tests_interruptible(cmd, project_dir, a.test_timeout, st, env=admin_env(admin_password))   # 관리자 비밀번호는 env 로만 (T12-c)
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
     diag = diagnostic_lines(out[:-6000] if len(out) > 6000 else "")
     if diag:                                                         # tail 밖으로 밀린 지원 클래스 진단 줄 (kafka-clients 설정 덤프 등에 묻힌다)
