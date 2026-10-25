@@ -418,10 +418,10 @@ class SettleBatchBlackBoxTest {
 - **O1 격리 = 테스트별 스키마(`db_per_test`)**: 1회 실행형은 tid를 전할 파라미터 채널이 없어 공유 DB + `bbtg.tid` 상관 대신 스키마로 격리한다. DB effects(읽기·쓰기)가 있으면 메서드마다 `try (TestSchema schema = TestSchema.create(tid))`(이름 `<test.schema.base>_<tid>`)를 열고 setup SQL을 `schema.db().executeFile("sql/<file_stem>-setup.sql", Map.of(…))`로 **그 스키마**에 적용한다. DB effects가 없는 HTTP 전용 앱이면 스키마를 만들지 않고 `launchPlainMain`의 `schema` 인자에 `null`을 준다. 메서드 안에서 `drop()`/`close()`를 빠뜨리지 않는다(try-with-resources).
 - **O2 실행**: `BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, "<file_stem>", schema, Map.of(), Duration.ofMinutes(5));`. 두 번째 인자는 batch-map `file_stem`(진입점 구분), `Map.of()`는 DB 아닌 `overrides[]` 키를 테스트가 정하는 값(기본 비어 있음 — DB URL·자격·WireMock base URL은 런처가 테스트 스키마·`/t/<tid>/`로 넣는다). 타임아웃은 **리터럴** `Duration.ofX(N)`이고 10분을 넘기지 않는다(check-test-code BB3이 `launch`와 함께 `launchPlainMain`도 검사한다). `--spring.*`·`-D` 인자를 테스트가 만들지 않는다.
 - **O3 판정**: 종료 코드 `assertEquals(<exit_code>, r.exitCode())` + 업무 테이블 단언(`schema.db().count(…)` 결과 — 행 수·값) + WireMock 요청 수. `BATCH_` 메타 테이블·`BatchMeta`·`findExecutionByParam`을 쓰지 않는다(SUT에 없다). 종료 코드는 batch-map `exit_code.mapping`(`"0": "success"`, `"<n>": "System.exit(<n>)"`, `"1": "uncaught exception"`)이 정한다. 종료 코드만 단언하면 BB2 위반이다.
-- **O4 HTTP effects**: WireMock 스텁을 `/t/${TID}/…`로 등록하고 `WireMockStubs.verifyCount(<n>, "/t/" + tid + "/<경로>")`로 요청 수를 단언한다(HTTP 전용 앱은 이것이 BB2 근거다). `finally`에서 `WireMockStubs.remove(stubId)`.
+- **O4 HTTP effects**: WireMock 스텁을 `/t/${TID}/…`로 등록하고 `assertEquals(<n>, WireMockStubs.count("<method>", "/t/" + tid + "/<경로>"))`로 요청 수를 단언한다(`<method>`는 effects의 HTTP 메서드 — `POST`·`PUT` 등. HTTP 전용 앱은 이것이 BB2 근거다). `WireMockStubs.verifyCount(<n>, path)`와 인자 하나짜리 `count(path)`는 **GET 요청만** 센다 — GET 효과에만 쓴다. `finally`에서 `WireMockStubs.remove(stubId)`.
 - **O5 락**: 클래스에 `@ResourceLock(value = "batch:global", mode = READ)`. 테스트별 스키마와 `url_prefix` 격리라 테이블 락·`batch:global` READ_WRITE는 요구되지 않는다(BB4).
 - **O6 기본 스키마 불변**: 실행 전후 `Db.count(…)`(기본 스키마) 행 수가 같음을 단언하고 메시지에 `override not effective`를 넣는다(F2-5 진단과 같은 취지).
-- **O7 실패 케이스**: `oneShotFailure_`는 표식 행 setup → 비0 종료 코드(`expected.exit_code`) → 대상 테이블 행 수가 setup 그대로(`expected.target_unchanged`) → 외부 호출 0(`verifyCount(0, …)` 대신 `WireMockStubs.count`로 0 단언). 오류 기록 테이블(`expected.error_table`)이 있으면 그 행도 확인한다. 이 케이스는 효과를 기다리지 않는다(`await_effect` 없음). 실패 쪽 테스트는 green이 정상이다.
+- **O7 실패 케이스**: `oneShotFailure_`는 표식 행 setup → 비0 종료 코드(`expected.exit_code`) → 대상 테이블 행 수가 setup 그대로(`expected.target_unchanged`) → 외부 호출 0(`verifyCount(0, …)` 대신 `assertEquals(0, WireMockStubs.count("<method>", …))`로 0 단언). 오류 기록 테이블(`expected.error_table`)이 있으면 그 행도 확인한다. 이 케이스는 효과를 기다리지 않는다(`await_effect` 없음). 실패 쪽 테스트는 green이 정상이다.
 - **O8 SQL 플레이스홀더**: F2-7과 같다(`${KEY}`는 `?` 바인딩).
 
 ### 4c 지원 클래스
@@ -455,7 +455,7 @@ class ExportMainExportBatchBlackBoxTest {
             BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, ENTRY, schema, Map.of(), Duration.ofMinutes(5));
             assertEquals(0, r.exitCode(), "exit_code.mapping: 0 = success");
             assertEquals(2, schema.db().count("SELECT COUNT(*) FROM export_result"), "내보낸 행 수");
-            WireMockStubs.verifyCount(1, "/t/" + tid + "/partner/notify");                       // HTTP effects
+            assertEquals(1, WireMockStubs.count("POST", "/t/" + tid + "/partner/notify"), "외부 호출 1");   // HTTP effects (POST — verifyCount 는 GET 전용)
         } finally {
             WireMockStubs.remove(stubId);
         }

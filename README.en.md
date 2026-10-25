@@ -73,7 +73,7 @@ bbtg/
     ├── server-coverage/            # JaCoCo coverage measurement
     ├── assess-coverage/         # coverage judgment + uncovered analysis + TAUTOLOGY warning
     ├── assess-mutation/         # mutation sufficiency gate (complements coverage)
-    ├── troubleshoot-failures/         # test failure diagnosis (16 diagnostic categories)
+    ├── troubleshoot-failures/         # test failure diagnosis (29 diagnostic categories)
     ├── triage-ci-failures/    # CI test failure analysis (Jira + GitHub integration, requires skills/.env)
     ├── k6-perf-test/          # generates K6 load test scripts for AWS DLT
     ├── locust-perf-test/      # generates Locust load test scripts for AWS DLT
@@ -117,7 +117,7 @@ In a Claude Code session, register the bbtg directory as a local marketplace and
 /plugin install bbtg@bbtg
 ```
 
-The current plugin version is **1.7.0** (`.claude-plugin/plugin.json`). Plugin developers: after updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
+The current plugin version is **1.8.0** (`.claude-plugin/plugin.json`). Plugin developers: after updating the source, you must bump the `version` in `.claude-plugin/plugin.json` and run update from `/plugin` for the installed copy to change. It does not update under the same version.
 
 Installing automatically registers 29 skills (the 6 orchestration skills `generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests`, `generate-listener-tests` and `generate-dbjob-tests` + 20 analysis/execution/operations skills including `run-dbjob-tests` + 3 load testing skills) and
 the slash commands (`/bbtg:create`, `/bbtg:run`).
@@ -367,7 +367,7 @@ When running tests, BBTG performs the following loop:
 | `server-coverage` | Attaches a JaCoCo agent to the app server via Docker Compose to measure server-side coverage |
 | `assess-coverage` | Parses the JaCoCo report (XML/HTML) to judge per-class coverage (PASS/FAIL) + analyze uncovered lines. States the scope of the output (whether methods are filtered), reports INSTRUCTION/BRANCH side by side, and attaches a TAUTOLOGY warning to methods with zero branches, where 100% coverage carries no information |
 | `assess-mutation` | A sufficiency gate that reversibly injects high-risk defects (mutants) into the production code and verifies that the tests actually fail. Puts authentication/cryptography classes on the mandatory target list via `targets`, and records unexecuted mutants, uncovered operators, and the execution command in the artifact to prevent false PASSes. A complementary stage to the coverage gate ([design](docs/design/mutation-score-gate.md)) |
-| `troubleshoot-failures` | On test failure, analyzes the Maven logs, automatically matches 16 diagnostic categories (15 log regexes: AUTH, DB, WireMock, FK, sequence contention, etc. + 1 source configuration check: JUnit parallelism not enabled), and suggests a direction for the fix |
+| `troubleshoot-failures` | On test failure, analyzes the Maven logs, automatically matches 29 diagnostic categories (28 log regexes: AUTH, DB, WireMock, FK, sequence contention, form-specific run failures, etc. + 1 source configuration check: JUnit parallelism not enabled), and suggests a direction for the fix |
 
 ### CI/operations skills
 
@@ -465,13 +465,17 @@ target-project/
 | F6c | Boot `@Scheduled` (hardcoded time) | boot | injection | db_per_test | supported | — |
 | F7 | Boot Timer / Executor | boot | override of a configured delay, period or cron; agent immediate run for hardcoded times | db_per_test | supported(4b) | hardcoded `SchedulingConfigurer` registrations, registrations inside lambdas and classes built without debug info are not supported |
 | F8 | Plain Java Timer / Executor | plain | override of configured values (`-D`, env, overlay); agent immediate run for hardcoded times | db_per_test | supported(4b) | Maven and MySQL/MariaDB only (no non-Boot PostgreSQL); registrations inside lambdas are not supported; external URLs hardcoded in code only as `http` on the WireMock port |
-| F9 | Plain Java `main` cron | plain | — | — | planned(4c) | — |
+| F9 | Plain Java `main` cron (cron-utils and cron4j loops, time-comparison loops, one-shot `main`) | plain | override of a configured cron or time (`-D`, env, overlay); agent brings the first fire of a hardcoded cron forward; agent clock shift for a hardcoded time comparison; one process run for one-shot mains | db_per_test | supported(4c) | Maven single module and MySQL/MariaDB only; minute-resolution dialects (unix cron, minute-level times) fire at the next minute boundary, so up to 59 s plus the lead is waited; clock shift only for time reads in app-scope classes and only when the poll interval < the comparison window; cron4j 2.2.5 and cron-utils 9.2.0/9.2.1 only; cron4j `scheduleFile` not supported; a Spring `CronExpression` self-scheduling loop is `form_unknown`; one-shot mains require `--probe-forms` before generation |
 
 Preparation for non-Boot apps (F2): a Maven build (`mvn package`), access to a Maven repository for `copy-dependencies`, `prepare-test-env --resolve-classpath`, and `run-batch-job --probe-forms` before generation. The steps for adding a form are in [`docs/batch-forms.md`](docs/batch-forms.md).
 
+Preparation for F9: `prepare-test-env --resolve-classpath` after `mvn package` (the cron library versions are recorded in `runtime.json` `cron_libs`); build the batch-map with the selector `inspect-batch --cron-main <main FQN>#<job method>@<k>` (k = registration order inside the same `main`, from 0). Resident entries (cron-utils, cron4j, time-comparison loops) run with `run-scheduled-job`; one-shot mains run with `run-batch-job` after `run-batch-job --probe-forms`. Run `run-scheduled-job --build-agent` when there is a hardcoded cron, a clock shift or a cohabiting cron to neutralize. `--fire-lead` (default 30 s) is the base value of the clock-shift lead.
+
 Preparation for F3, F5, F7 and F8: `prepare-test-env` after `mvn package`, and `run-scheduled-job --build-agent` when a job runs at a hardcoded time or a cohabiting job must be neutralized by the agent. A non-Boot resident app is considered started when a readiness signal appears (in this order: user log marker, agent registration log, listening port, Quartz trigger row, startup log literal). An entry point with no signal is not generated (reason `readiness_unknown:`); set a marker with `inspect-batch --readiness-marker <entry>=<log text>` to generate it (`--readiness-timeout` and `--fire-lead` set the readiness limit and the fire lead time).
 
-> **The agent path is gray-box.** For Timer, Executor, `TaskScheduler` and Quartz RAM jobs at hardcoded times, the bbtg Java agent (`-javaagent`) is attached to the SUT JVM to bring the first run forward; cohabiting jobs have their registration ignored (suppress) or their Quartz job paused. The agent does not change the SUT sources, build files or configuration files, but it intercepts registration calls inside the SUT JVM, so the result of a run with the agent attached is not a pure black-box result. The configured-value override and Quartz JDBC nudge paths run without the agent (except for entry points that need the agent to neutralize a cohabiting job, including the Boot `@Scheduled` injection path).
+> **The agent path is gray-box.** For Timer, Executor, `TaskScheduler` and Quartz RAM jobs at hardcoded times, the bbtg Java agent (`-javaagent`) is attached to the SUT JVM to bring the first run forward; cohabiting jobs have their registration ignored (suppress) or their Quartz job paused. The agent does not change the SUT sources, build files or configuration files, but it intercepts registration calls inside the SUT JVM, so the result of a run with the agent attached is not a pure black-box result. The configured-value override and Quartz JDBC nudge paths run without the agent (except for entry points that need the agent to neutralize a cohabiting job, including the Boot `@Scheduled` injection path). For F9 the agent also intercepts cron4j `Scheduler` and cron-utils `ExecutionTime` calls: it brings the first fire of the target cron forward (`cron4j_fire`, `cronutils_fire`) or ignores the registration of cohabiting crons in the same `main` (`cron4j_suppress`, `cronutils_suppress`). For loops that compare the time themselves, it replaces time reads inside app-scope (`clock.scope`) classes — `System.currentTimeMillis()`, `Instant.now()`, `LocalTime.now()` and so on — with offset values (clock shift) so the loop reaches its comparison time. The shift exists only inside the SUT process and is reverted when the container ends; time columns the app writes also carry the shifted time.
+
+> **Known limitation (secret passing):** the batch, scheduled, listener and DB-job runners (`run-batch-job`, `run-scheduled-job`, `run-listener-tests`, `run-dbjob-tests`) pass the test DB passwords through environment variables (`BBTG_DB_PASSWORD`, `BBTG_DB_ADMIN_PASSWORD`, `MYSQL_PWD`), not argv. Support classes generated before 4c (`TestSchema` and others) have no env fallback and the runners reject them with exit 3, so regenerate them. The phase-1 HTTP API pipeline (`run-tests`) still passes `-Dtest.db.password` on the Maven/Gradle argv (generated HTTP tests read it with `System.getProperty`). Moving that path to env is a separate task that changes the template fallback and the precheck together.
 
 ---
 
@@ -594,6 +598,8 @@ Out-of-range versions and the Boot 4 starter are detected statically only and re
 - Multi-node contention, heartbeat recovery and priority ordering are not verified. See the limitations section of `skills/generate-dbjob-tests/SKILL.md` and the design document for the full list.
 - `examples/dbjob/README.md` and the SKILL.md files are written in Korean.
 
+> **Change (1.8.0):** batch execution forms expansion 4c — plain Java `main` cron (F9: cron-utils and cron4j loops, loops that compare the time themselves, one-shot `main`) is supported. Adds the `inspect-batch --cron-main` selector, the agent cron actions (`cron4j_fire`, `cron4j_suppress`, `cronutils_fire`, `cronutils_suppress`) and clock shift, `BatchLauncher.launchPlainMain` for one-shot mains (per-test schema), and env-based DB password passing in the runners. Support classes generated before 4c must be regenerated. The skill count stays at 29.
+
 > **Change (1.7.0):** batch execution forms expansion 4b — Spring Quartz without Boot (F3), plain Java Quartz (F5), Boot Timer/Executor (F7) and plain Java Timer/Executor (F8) are supported. Adds the bbtg Java agent that runs hardcoded-time jobs immediately and neutralizes cohabiting jobs (`run-scheduled-job --build-agent`), readiness detection for non-Boot resident apps (`inspect-batch --readiness-marker`, `--readiness-timeout`, `--fire-lead`), and the JDBC nudge for non-Boot Quartz. The skill count stays at 29.
 
 > **Change (1.6.0):** batch execution forms expansion 4a — every entry point records `runtime`, `form` and `lifecycle`; Spring Batch without Boot (F2: `--probe-forms`, sandbox network, `-D`/overlay injection); infinite loop at startup (F6a: `--resident`, observe then stop). The skill count stays at 29.
@@ -606,7 +612,7 @@ Design document: [`docs/superpowers/specs/2026-10-19-dbjob-blackbox-support-desi
 
 ## Skill verification tests
 
-The `tests/` folder contains automated verification tests for the bbtg skills. Skills are verified against 15 fixture projects (see the table below), and check-test-code is verified with a separate fixture.
+The `tests/` folder contains automated verification tests for the bbtg skills. Skills are verified against 16 fixture projects (see the table below), and check-test-code is verified with a separate fixture.
 
 ```bash
 # 전체 테스트 실행
@@ -675,6 +681,7 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | springboot-executor | Spring Boot + Timer, Executor, `TaskScheduler` F7 | JDBC | Maven |
 | java-executor | Plain Java Timer / Executor F8 | JDBC | Maven |
 | forms-mixed | Spring Boot with cohabiting F6c, F7 and F6a jobs | JDBC | Maven |
+| java-cron-main | Plain Java `main` cron F9, 7 sub-apps (cron-utils, cron4j, hand-rolled, hand-rolled-config, one-shot, cron-expression, cron-unsupported) | JDBC | Maven |
 | forms-static | 22 static negative apps | — | — |
 | validate-fixtures | — | — | — |
 
@@ -691,13 +698,13 @@ If the runner force-kills on timeout, it sweeps leftover containers scoped to th
 | derive-test-data | Verifies table/column extraction in the JSON output (MyBatis/JPA modes) |
 | check-test-code | Verifies correct test → PASS, violating test → FAIL + the specific violation items |
 
-On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (134 cases) and skill selftests (21 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
+On every push/PR to main, [GitHub Actions CI](.github/workflows/ci.yml) runs the verification above automatically — the fixture tests (161 cases) and skill selftests (21 suites) on a Python 3.12/3.13 matrix, and in a separate job the Python 3.9 syntax gate (py_compile) and the selftests on the regex fallback path without tree-sitter. The same commands can be run locally.
 
 ---
 
 ## Sample artifacts
 
-The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline (the version current when this sample was generated; now 1.7.0) against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
+The `examples/` folder contains the artifacts from actually running the bbtg v1.1.0 pipeline (the version current when this sample was generated; now 1.8.0) against the `tests/springboot-mybatis` sample project (Spring Boot 3.2.5, MyBatis, MySQL, Maven). The targets are two `OrderController` endpoints — `POST /order/create` (external payment API integration, auth interceptor) and `GET /order/detail` — generated on 2026-08-28.
 
 ```
 examples/

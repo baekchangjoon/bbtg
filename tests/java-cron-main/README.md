@@ -8,7 +8,7 @@ F9(순수 Java `main` 크론) 판정을 검증하는 fixture. 하위 앱 7개, �
 
 | 앱 | main | 엔트리 | trigger.kind | injection.mode | readiness.kind | lifecycle | 비고 |
 |---|---|---|---|---|---|---|---|
-| `cron-utils` | `com.example.cu.ReportMain` | `#report@0` | `cronutils.externalized` | agent | agent_marker | resident | 설정 크론 `report.cron`이지만 동거 `*_suppress` 때문에 agent |
+| `cron-utils` | `com.example.cu.ReportMain` | `#report@0` | `cronutils.externalized` | agent | log_literal | resident | 설정 크론 `report.cron`이지만 동거 `*_suppress` 때문에 agent. 대상 발화 사이트가 없어(suppress 전용) 준비 신호는 agent_marker가 아니다(T2-b) |
 | | | `#audit@1` | `cronutils.hardcoded` | agent | agent_marker | resident | 매분 동거. 대상으로도 행이 나오며 동거 settle·report를 기록 |
 | | | `#settle@2` | `cronutils.hardcoded` | agent | agent_marker | resident | `0 2 * * *`, 예외가 `main`으로 전파(exit 1) |
 | `cron4j` | `com.example.c4j.Cron4jMain` | `#execute@0` | `cron4j.hardcoded` | agent | agent_marker | resident | `ArchiveTask` `0 3 * * *` |
@@ -16,7 +16,7 @@ F9(순수 Java `main` 크론) 판정을 검증하는 fixture. 하위 앱 7개, �
 | | | `#run@2` | `cron4j.hardcoded` | agent | agent_marker | resident | 매분 동거 람다 |
 | `hand-rolled` | `com.example.hr.HrMain` | `#close@0` | `clock.hardcoded` | agent(clock) | | resident | `LocalTime.of(2,0)` equals, 분 단위, `loop_sleep_ms=1000`, 예외 전파 |
 | `hand-rolled-config` | `com.example.hrc.HrcMain` | `#close@0` | `clock.externalized` | overlay_file (`close.time`) | | resident | 예외는 잡힘 -> 실패 케이스 없음 + notes |
-| `one-shot` | `com.example.os.ExportMain` | `#export@0` | oneshot | | | terminating | 격리 `db_per_test`, 표식 시 exit 2 |
+| `one-shot` | `com.example.os.ExportMain` | `#export@0` | oneshot | | | terminating | 격리 `db_per_test`, 표식 시 exit 2, 파트너 HTTP 응답 ≥ 300이면 exit 3(`exit_code.mapping` `"3": "System.exit(3)"`) |
 | `cron-expression` | `com.example.ce.CeMain` | 1행 | runtime spring, form unknown | | | | `form_unknown: spring CronExpression self-scheduling loop` |
 | `cron-unsupported` | `FileCronMain`, `VendorClockMain` | 2행 | `trigger_unavailable:` | | | | `cron4j scheduleFile`, `clock read outside app scope (com.vendor.timeutil.WallClock)` |
 

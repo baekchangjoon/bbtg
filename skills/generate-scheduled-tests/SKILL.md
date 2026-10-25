@@ -643,6 +643,7 @@ JVM이 agent 부착 때 찍는 CDS 공유 경고 한 줄은 무해하며 진단 
 - **C8 동거 작업 사후 단언**: 4b Q9와 같다. 케이스 `expected.coexisting_effect_zero`의 작업마다 `startResident` 블록을 닫은 뒤 그 작업의 효과 테이블이 setup 그대로임을 단언하고 메시지에 `무력화`를 넣는다. 같은 `main`의 동거 크론 등록은 agent가 억제한다(`neutralized_by: agent`).
 - **C9 기본 스키마 불변**: 기동 전후 `Db.count(…)`(기본 스키마) 행 수가 같음을 단언하고 메시지에 `override not effective`를 넣는다(F6a R5, 4b Q13).
 - **C10 SB2**: 모든 테스트 메서드에 `schema.db().count(…)` 결과를 인자로 쓰는 단언이 하나 이상 있어야 한다(4b Q5).
+- **C11 표식 setup은 실패 쪽만**: 표식(marker) 행이 든 `sql/<file_stem>-setup.sql`은 `failureStops_`·`failureContinues_`에만 적용한다. 성공 케이스(`cronProperty_`·`cronAgent_`·`clockProperty_`·`clockShift_`)와 대조군(`failureControl_`)에 적용하면 실패 경로로 가서 효과 행이 0이 된다. 발췌의 `Duration.ofSeconds(N)`은 fixture batch-map의 `observe.window_s` 실제 값이다 — 생성할 때는 대상 엔트리의 `observe.window_s`(`<observe.window_s>`)를 쓴다.
 
 ### 4c 실패·대조군 규칙 (REQ-536d)
 
@@ -679,10 +680,10 @@ class ReportMainReportScheduledBlackBoxTest {
         String tid = BatchLauncher.nextTid();
         long baseSchemaBefore = Db.count("SELECT COUNT(*) FROM report_attempt");
         try (TestSchema schema = TestSchema.create(tid)) {
-            schema.db().executeFile("sql/report-main-report-setup.sql", Map.of("TID", tid));
+            // report@0 은 표식 테이블이 없다 — plan 에 setup SQL 이 있을 때만 schema.db().executeFile("sql/<file_stem>-setup.sql", …)
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET,
                     List.of("--report.cron=${FIRE_CRON_UNIX}"))) {                               // = expected.override_args, placeholder 그대로
-                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(120));   // = observe.window_s (넘기면 IllegalArgumentException)
+                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(100));   // = observe.window_s(report@0 = 100, 넘기면 IllegalArgumentException)
                 assertTrue(seen - sut.baseline() >= 1, "report_attempt 증가분");
                 sut.assertFiredWithin(sut.fireAt().toEpochMilli() - 1_000, sut.fireAt().toEpochMilli() + 30_000);
             }
@@ -699,10 +700,9 @@ class ReportMainReportScheduledBlackBoxTest {
     @Test
     void cronAgent_settle() throws Exception {                                                    // trigger.kind = cronutils.hardcoded: 테스트는 agent 를 모른다
         String tid = BatchLauncher.nextTid();
-        try (TestSchema schema = TestSchema.create(tid)) {
-            schema.db().executeFile("sql/report-main-settle-setup.sql", Map.of("TID", tid));
+        try (TestSchema schema = TestSchema.create(tid)) {                                       // 성공 케이스: 표식 setup 없음(표식 setup 은 failure* 쪽만)
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "report-main-settle", schema, TARGET, List.of())) {
-                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));   // = observe.window_s
+                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));   // = observe.window_s(settle@2 = 30)
                 assertTrue(seen - sut.baseline() >= 1, "settle_attempt 증가분 (첫 발화만 당김)");
             }
             assertTrue(schema.db().count("SELECT COUNT(*) FROM settle_result") >= 1, "효과 행 (SB2 DB 단언)");
@@ -714,10 +714,9 @@ class ReportMainReportScheduledBlackBoxTest {
     @Test
     void clockShift_close() throws Exception {                                                    // trigger.kind = clock.hardcoded: 시계 이동은 런처 몫
         String tid = BatchLauncher.nextTid();
-        try (TestSchema schema = TestSchema.create(tid)) {
-            schema.db().executeFile("sql/hr-main-close-setup.sql", Map.of("TID", tid));
+        try (TestSchema schema = TestSchema.create(tid)) {                                       // 성공 케이스: 표식 setup 없음(표식 setup 은 failure* 쪽만)
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "hr-main-close", schema, TARGET, List.of())) {
-                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(120));   // = observe.window_s
+                long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(40));   // = observe.window_s(hr close = 40)
                 assertTrue(seen - sut.baseline() >= 1, "hr_attempt 증가분");
             }
             assertTrue(schema.db().count("SELECT COUNT(*) FROM hr_close") >= 1, "행 수만 단언한다 — 시각 컬럼을 실제 시각과 비교하지 않는다");
@@ -735,7 +734,7 @@ class ReportMainReportScheduledBlackBoxTest {
         try (TestSchema schema = TestSchema.create(tid)) {
             schema.db().executeFile("sql/report-main-settle-setup.sql", Map.of("TID", tid));    // settle_marker 표식 행 포함
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "report-main-settle", schema, TARGET, ARGS)) {
-                sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));   // = observe.window_s
+                sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));   // = observe.window_s(settle@2 = 30)
                 long attempts = schema.db().count("SELECT COUNT(*) FROM settle_attempt");
                 Thread.sleep(6_000);                                                              // expected.quiet_s = 3 × 2초
                 assertEquals(attempts, schema.db().count("SELECT COUNT(*) FROM settle_attempt"), "추가 시도 0 (예외로 루프 중단)");
@@ -750,7 +749,7 @@ class ReportMainReportScheduledBlackBoxTest {
         String tid = BatchLauncher.nextTid();
         try (TestSchema schema = TestSchema.create(tid)) {                                       // 표식 행 없음
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "report-main-settle", schema, TARGET, ARGS)) {
-                long seen = sut.awaitEffect(TARGET, 2, Duration.ofSeconds(30));   // = observe.window_s
+                long seen = sut.awaitEffect(TARGET, 2, Duration.ofSeconds(30));   // = observe.window_s(settle@2 = 30)
                 assertTrue(seen - sut.baseline() >= 2, "대조군: 표식 없으면 계속 실행");
             }
             assertTrue(schema.db().count("SELECT COUNT(*) FROM settle_attempt") >= 2, "시도 기록 행 (SB2 DB 단언)");

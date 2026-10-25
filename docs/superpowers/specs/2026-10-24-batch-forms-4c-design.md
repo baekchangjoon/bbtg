@@ -75,7 +75,7 @@
   "job":   { "class": "...", "method": "...", "site": {"class": "...", "method": "...", "line": 31},
              "exception_handling": "caught|propagates|unknown" },
   "trigger": { "kind": "<§6.1>", "overrides": [...] },
-  "agent": { "sites": [...], "quartz": [], "clock": {"scope": [...], "target": "02:00", "zone": "UTC", "lead_ms": 3000} | null },
+  "agent": { "sites": [...], "quartz": [], "clock": {"scope": [...], "target": "02:00", "zone": "UTC", "lead_ms": 30000} | null },
   "exit_code": { "mapping": {...} } }
 ```
 - `cron`은 `cron-utils`·`cron4j`만, `clock`은 `hand_rolled`만, `exit_code`는 `one_shot`만 가진다.
@@ -152,7 +152,7 @@ site.1.period_ms=2000
 clock.scope=com.example.hr
 clock.target=02:00
 clock.zone=UTC
-clock.lead_ms=3000
+clock.lead_ms=30000
 ```
 - 인덱스는 v1과 같이 1부터(`[1-9][0-9]{0,5}`).
 - 중복 사이트 규칙: 4b 액션(`fire`·`suppress`)과 cron4j 액션은 (class, method, line)이 같으면 `duplicate site`(4b §18 E-9 그대로). `cronutils_fire`·`cronutils_suppress`는 (class, method, line, expr)가 키다 — 공용 헬퍼가 서로 다른 식 둘을 기다리면 구분 가능하므로 허용하고, 식까지 같은 경우만 `trigger_unavailable: cron-utils site ambiguous`. `AgentConfig.parse`와 `agent_plan.reasons`가 같은 키 규칙을 쓰며, selftest가 공용 헬퍼 + 식 2개 사례를 고정한다.
@@ -248,7 +248,7 @@ clock.lead_ms=3000
 ### 8.1 경로
 - prepare-test-env: `batch` 서비스(4a plain 렌더러, 샌드박스 내부 네트워크 유지). 게이트는 탐지 결과(§3.1).
 - generate-batch-tests: `*BatchBlackBoxTest`. 템플릿 `TestSchema.java`·`SchemaDb.java`를 generate-scheduled-tests에서 공통 위치(`skills/common_lib/java_templates/`)로 옮기고 두 생성기가 거기서 복사한다(E2E-F11 템플릿 동등성 검사 대상 갱신).
-- `BatchLauncher`에 `launchPlainMain(String tid, TestSchema schema, Map<String,String> overrides, Duration timeout)` 추가: 스키마 JDBC URL·WireMock `/t/<tid>/`를 역할 재정의로 넣고 컨테이너를 1회 실행, 시한(최대 10분, 기존 `launch`와 같은 상한) 초과 시 강제 종료 + `markLeak` 경로, 실행 기록(run record) 4a 형식. 반환 `Result{exitCode, stdoutTail, stderrTail}`.
+- `BatchLauncher`에 `launchPlainMain(String tid, String entryStem, TestSchema schema, Map<String,String> overrides, Duration timeout)` 추가(§18 R-5 — `entryStem` = batch-map `file_stem`): 스키마 JDBC URL·WireMock `/t/<tid>/`를 역할 재정의로 넣고 컨테이너를 1회 실행, 시한(최대 10분, 기존 `launch`와 같은 상한) 초과 시 강제 종료 + `markLeak` 경로, 실행 기록(run record) 4a 형식. 반환 `Result{exitCode, stdoutTail, stderrTail}`.
 - check-test-code BB3(시한 상한)을 `launchPlainMain`에도 적용한다.
 - run-batch-job: 술어 `is_terminating_nonboot`로 수집. `TestSchema`용 `test.schema.*` 속성(관리자 자격은 env, 4b 규칙)·스키마 레지스트리 기록·종료 후 스키마 누수 검사를 run-scheduled-job과 같은 방식으로 전달·수행한다(공통 함수로 추출).
 
@@ -419,6 +419,62 @@ G = GPT(`kiro gpt-5.6-sol`), Z = Gemini(`agy gemini-4-argon-high`), F = Claude(`
 | R2-I10 동점 패턴 표현 | 수용 | §1.4·§3.5 |
 | R2-I11 zone 정규식 | 수용 | §5.3 |
 | Z 리뷰의 `§4.4`·`cronMainFailure_` 인용 | 기각 | 문서에 없는 절·이름을 인용한 부분(내용 중 저장소 근거가 있는 지적은 위 행으로 반영) |
+
+## 18. 구현 단계 정오표 (Task 18 문서 동기화, 2026-10-25)
+
+계획 판정(R-1~R-11)과 구현 중 원장(`.superpowers/sdd/2026-10-24-batch-forms-4c/progress.md` Ruling)·리뷰 수정으로 정해지거나 바뀐 규칙이다. 본문은 §3.2·§5.3 예시의 `lead_ms`(3000 → 30000)와 §8.1 `launchPlainMain` 서명만 고쳤고, 나머지는 이 표가 본문보다 우선한다. REQ-ID 변경은 없다.
+
+| # | 위치 | 변경 |
+|---|---|---|
+| R-1 | §5.3 | 설정 파일은 v2 키(`*_fire`·`*_suppress` cron 액션, `site.N.expr`, `clock.*`)가 하나라도 있을 때만 `version=2`, 없으면 4b와 바이트 단위로 같은 `version=1`. v2 키 순서 `version` → `site.<n>.{id,class,method,line,action,expr,period_ms}`(`expr`은 cron 액션 사이트만) → `quartz.<n>.*` → `clock.{scope,target,zone,lead_ms}`. `AgentConfig.parse`는 1·2 모두 읽는다 |
+| R-2 | §5.4 | cron-utils 9.2.0을 `mvn dependency:get`으로 확보해 실측했다 — 지원 목록은 spec 그대로 cron4j 2.2.5·cron-utils 9.2.0/9.2.1(제외 없음) |
+| R-3 | §5.1 | `cronutils_fire` 첫 `timeToNextExecution`/`nextExecution` 반환 지연은 설정 키 없이 상수 `CRONUTILS_FIRE_LEAD_MS = 2000`(Python·Java 원문 대조 selftest) |
+| R-4 | §5.3·§7.3 | `clock.lead_ms` 기준값 = `readiness.fire_lead_s × 1000`(기본 30000, `--fire-lead`), 탐지기가 `lead_eff = max(기준값, loop_sleep_ms + 1000)`(+자정 보정)을 기록. launcher의 "ready too close"(`READY_MARGIN_S = 5`) 검사가 `fireAt = fire_real_ms`에도 걸리므로 3초 lead는 쓸 수 없다 |
+| R-5 | §8.1 | `launchPlainMain(tid, entryStem, schema, overrides, timeout)` — 1회 실행형이 둘 이상인 앱을 구분하려고 `entryStem`(batch-map `file_stem`) 추가, DB effects가 없으면 `schema = null`, 반환은 기존 `BatchLauncher.Result(exitCode, stdout, stderr, elapsed)`(tail) |
+| R-6 | §9 | cron4j·cron-utils 실패 케이스(`*_fire` + `period_ms=2000`)는 `*.hardcoded` 엔트리에만. externalized 엔트리는 1회 발화라 실패 케이스 없이 `notes`에 `failure continuation not observable for externalized <scheduler> entry (fires once)` |
+| R-7 | §9 | `propagates`는 (1) `main` 도달 범위에 데몬 아닌 스레드 시작(`new Thread` + `setDaemon(true)` 없음, `Executors.*`, 데몬 아닌 cron4j `Scheduler`, Quartz)이 없고 (2) 작업 호출 체인이 Thread·Runnable·람다·executor 경계를 넘지 않을 때만. 아니면 `exception_handling = "unknown"`(실패 케이스 없음 + `notes`) |
+| R-8 | §10 | D8 시계 동거 판정 대상 = 같은 `clock.scope` 접두 안 다른 `hand_rolled` 루프 + `*_suppress`로 무력화되지 않은 cron-utils 루프 |
+| R-9 | §12.1 | "앱 범위 밖 유틸 jar"는 `cron-unsupported` 같은 소스 트리의 범위 밖 패키지 `com.vendor.timeutil.WallClock`로 재현. 탐지 규칙은 소스 없는 jar 클래스(비 JDK `<X>.now()/current*()`)에도 같은 사유를 낸다 |
+| R-10 | §12.3 | `BatchLauncher.launchPlainMain` Java 검사는 `skills/run-batch-job/selftest.py`(스위트 수 21 유지) |
+| R-11 | §12.2 | E2E-F11은 `examples/forms/f9`의 다섯 앱(`cron-utils`·`cron4j`·`hand-rolled`·`hand-rolled-config`·`one-shot`) 모두를 검사(spec 요구의 상위 집합) |
+| F-I3 | §12.2 | E2E-F9를 앱별 케이스 `f9-cu`·`f9-c4j`·`f9-hr`·`f9-hrc`·`f9-os`·`f9-static`로 나누고 `--fire-lead 10`으로 실행한다. `CASE_BUDGET`은 앱별 `f9-*` 키(PF-5), forms `--all` 1800초 단언은 유지 |
+| PF-1 | §3.2 | 엔트리 순번 k = 같은 `main` 안 등록 순서: cron-utils `ReportMain`은 `report@0`·`audit@1`·`settle@2` |
+| PF-2 | §5.3 | `site.N.id`는 자기 값 정규식 `ID_RE = [A-Za-z0-9._$#:,@-]{1,200}`(cronutils 사이트 id의 `@<8-hex sha1(정규화 expr)>` 판별자 허용), 다른 키는 `VALUE_RE`, `site.N.expr`은 `EXPR_RE` |
+| R4-a | §6.3 | 일·요일 동시 제한: cron4j = AND, unix = vixie OR(cron4j 2.2.5·cron-utils 9.2.1 실측). 본문의 "둘 다 OR"는 틀렸다. 실제 라이브러리를 오라클로 한 parity selftest가 고정 |
+| R4-b | §6.3 | unix·cron4j 요일 step·범위의 시작은 0(SUN). 제한 필드 판정은 `*`·`?`로 시작하면 비제한(`*/2`도 비제한) |
+| T1-a | §4.3 | 사유 우선순위: `clock read outside app scope`를 `clock poll interval ≥ comparison window`보다 먼저 판정 |
+| T1-b | §4.1 | 라이브러리 사이트 해석의 "main이 직접 부르는 메서드"에는 `main` 안 람다·Runnable 본문에서 부르는 같은 클래스 메서드도 포함. 4b `in_lambda` agent 사이트 규칙은 등록·ttn 호출 자체가 람다 안일 때만 |
+| T2-b | §5.2 | externalized cron 라이브러리 대상의 agent 계획이 suppress 전용이면 `fires_target`이 거짓이라 readiness는 `agent_marker`가 아니다(예: `ReportMain#report@0` = `log_literal`) |
+| T2-c | §9 | R-6 유지 — externalized 엔트리는 plan `notes` 사유 존재로 검증(조용한 누락 방지) |
+| T5-b | §7.3 | OFFSET 목표 T = `now + lead` 이후(같으면 포함) 첫 목표 시각(같으면 offset 0), `target_iso`는 UTC Instant(`…Z`). DST 존은 parity 표 밖 |
+| T5-c | §5.3 | 공백만이거나 앞뒤 공백이 있는 `expr` 거부, 금지 접두를 덮는 scope 접두 거부, clock zone이 없으면 UTC, cronutils 사이트 id는 항상 `cronutils_site_id`로 만든다 |
+| T6-a | §3.2 | 작업 라벨: cron-utils 루프 메서드에서 `Loop` 접미 제거, `main` 안 인라인 작업 = main 클래스 단순명에서 `Main`/`App` 제거, hand_rolled 인라인 헬퍼는 `insert` |
+| T6-b | §10 | F9 동거(및 D8 시계 충돌)는 앱 전체가 아니라 같은 `main`(JVM) 범위 — 다른 `main`은 다른 프로세스 |
+| T6-c | §11 | `observe.target`은 4b 첫 INSERT 규칙. 케이스별 결과 테이블은 plan-tests가 고른다 |
+| T6-d | §4.3·§13 | 1회 실행형의 리터럴 아닌 `System.exit(<식>)` → `config_source_dynamic: one_shot exit code not statically resolvable` |
+| T6-e | §4.3·§7.3 | `compare == window`이고 창 폭 ≤ `loop_sleep_ms`이거나 창 폭을 모르면 `clock poll interval ≥ comparison window` 사유 |
+| T6-f | §3.3 | `--isolation`은 `cron_main`에서 무시하고 경고 `isolation <x> ignored for cron_main` |
+| T8-a | §5.4 | 버전 게이트는 엔트리 자기 스케줄러가 아니라 agent 계획에 cron 라이브러리 사이트(대상 fire든 동거 suppress든)가 있는 모든 엔트리에 적용 — 런타임 변환 오류보다 정적 fail closed |
+| T9-a | §12.3 | CI job `timeout-minutes` 30 → 75, selftest 단계 50분(스위트별 시한 합 2880초) |
+| T9-b | §5.3 | `AgentConfig`는 `clock.*` 네 키를 모두 요구, 직렬화기가 zone `UTC`를 채운다 |
+| T9-c | §5.3 | `bbtg.agent.test.` 접두 `-D` 키는 Python 재정의 경로·`ScheduledLauncher` `JAVA_TOOL_OPTIONS`·`BatchLauncher.jvmPropsOf` 모두 거부 |
+| T9-d | §5.1 | cron4j 대기열의 "작업별 CAS로 정확히 1회"는 "대기열 비우기(poll)가 1회를 보장하고 CAS는 방어용"으로 정정. cron-utils 식 동일성은 직접 호출 프레임 기준이며 `CompositeExecutionTime`은 범위 밖. 시험용 이음새 `CronControl.testDrainEmptyHook`(selftest 전용) |
+| T10-a | §5.5·§7.1 | 시계 전용 설정(사이트 없음)에서도 ready 줄은 `clock=yes`. 시험용 `-Dbbtg.agent.test.clock-trace`·`clock-fail=<클래스>`(T9-c 접두 거부 대상, `run-scheduled-job` SKILL에 기록) |
+| T11-a | §5.5·§10 | `agent suppress not applied: <site id>` 즉시 실패는 cron4j·cronutils suppress 사이트(모든 엔트리)와 4b `suppress` 사이트(`cron_main` 엔트리만)에 적용 — 4b 동작(준비 뒤 등록하는 동거) 불변 |
+| T12-a·c·e | §8.1 | 비밀값은 argv에 두지 않는다: 스키마 누수 검사 `mysql` 호출은 `MYSQL_PWD` env, 관리자 비밀번호 `BBTG_DB_ADMIN_PASSWORD`, 앱 DB 비밀번호 `BBTG_DB_PASSWORD` — 4c 범위 밖이던 2차·3a·3b 실행기(`run-scheduled-job`·`run-listener-tests`·`run-dbjob-tests`)와 `startup_probe`까지 같은 규칙으로 옮겼다. 1차 HTTP 파이프라인(`coverage_tools.run_tests`의 `-Dtest.db.password`)은 기존 생성 테스트 호환 때문에 별도 이행 과제로 남는다(README 한계) |
+| T12-b | §8.1 | `BatchLauncher`가 `TestSchema`·`SchemaDb`를 참조하므로 생성기는 F2 프로젝트에도 두 파일을 함께 복사한다 |
+| T12-d | §8.1 | 실행기는 생성된 `TestSchema`의 env 폴백 존재를 사전 검사하고, 없으면(4c 이전 사본) exit 3 + 재생성 안내 |
+| T13-a | §3.1 | 미지원(`generation: unsupported`) F9 행도 서비스는 만든다(4b F5·F8과 같음) |
+| T14-a | §3.3 | derive-test-data `cron` 선택자에 dependency-map이 없으면 엔트리 자기 테이블로 임시 맵을 만든다(`dependency_map_fallback` 표시) |
+| T14-b | §11 | `oneShotFailure_` 기대 종료 코드 = 0이 아닌 가장 작은 `System.exit` 리터럴(없으면 1), 외부 호출 0. 실패 케이스 생략 notes는 처음 해당한 사유 하나 |
+| T14-c | §11 | `oneShotFailure_`는 `min_effects 0`, `await_effect` 없음(`target_unchanged`가 판정) |
+| T15-a | §8.2 | check-test-code BB4 락 면제(`db_per_test`·none)는 HTTP effects가 있으면 `external_isolation`이 `url_prefix`일 때만 |
+| T17-a | §8.2·§12.2 | `awaitEffect`는 컨테이너 종료 뒤 효과를 한 번 더 세고, 그때 이미 `min`에 이르렀으면 성공(종료 직전 기록과 경쟁). "먼저 끝나면 즉시 실패"는 그 재계수에서도 미달일 때만 |
+| T17-b | §7.6 | 종료 뒤 재계수로 잡힌 첫 효과 시각의 지연(≤ 500ms)은 보정하지 않는다(하한 허용 1초 안) |
+| T17-c | §8.2 | `WireMockStubs.verifyCount`·인자 하나 `count(path)`는 GET만 센다. 비 GET 효과(1회 실행형 파트너 POST 등)는 `assertEquals(<n>, WireMockStubs.count("<method>", "/t/" + tid + "/<경로>"))`(generate-batch-tests SKILL O4). check-test-code BB2는 `count("<method>", path)`의 둘째 인자를 경로로 본다(Task 18). 비 GET `verifyCount` 정적 검사·C2/C4 정적 검사는 백로그 |
+| T18-a | §8.4·§13 | `run-batch-job` 사전 검사·프로브의 재실행 안내는 `cron_main` 엔트리에 `inspect-batch --cron-main <선택자>`(F2는 `--job` 그대로), `BatchLauncher.plainPlan` 오류 안내도 `--cron-main` |
+| T18-c | 4a F2(§8.1 실행기 공통) | 최종 회귀에서 E2E-F2 `happyPath_archiveJob`·`happyPath_strictExport`가 간헐 실패(10회 중 약 3회): 동시에 뜬 F2 컨테이너들의 Spring Batch `createJobInstance`(기본 `isolationLevelForCreate = SERIALIZABLE`)가 MySQL `BATCH_JOB_INSTANCE`의 gap lock(빈 테이블이면 supremum)에서 교착하고(InnoDB `LATEST DETECTED DEADLOCK`로 확인), 진 쪽은 메타 없이 exit 1. SUT는 NOP 로거라 출력에 흔적이 없다. 수정: `BatchLauncher.launch`가 비 Boot 실행(`test.batch.forms=required`, `bbtg.tid` 인자 있음)마다 공정 잠금(메타 게이트)을 잡고 컨테이너를 띄운 뒤, 그 실행의 `BATCH_JOB_EXECUTION_PARAMS` `bbtg.tid` 행이 보이거나·프로세스가 끝나거나·60초가 지나면 놓는다(조회 오류는 바로 놓음 — fail open). 생성 트랜잭션만 직렬화되고 Job 본문은 병렬 그대로다. `-Dtest.batch.meta-gate=on|off`로 강제할 수 있다. F1(Boot)·1회 실행형(`launchPlainMain`)은 대상 아님 |
+| T18-b | §14 | generate-scheduled-tests 4c 발췌: 성공·대조군 케이스에 표식 setup을 넣지 않는다(C11), 창 리터럴은 실제 `observe.window_s`(report 100·settle 30·hr 40) |
 
 ## 부록 A. 스파이크 결과 요약(2026-10-24)
 - Q1 시계 이동: 14개 변형 중 13개가 1.6~2.7초 안에 02:00 작업 발사(범위 밖 1개는 의도대로 미발사). 필수: `ignore(none())`(합성 메서드), ASM(`new Date()`·메서드 참조). `nanoTime`·`sleep`·H2 시각 불변. 오버헤드 고정 ≈ +320ms, 클래스당 ≈ 4.8ms. 스파이크 샘플은 짧은 sleep·첫 발사 후 종료라 폴링 간격·반복 발화는 검증하지 않았다(§7.3·§9가 그 규칙).

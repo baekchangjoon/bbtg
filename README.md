@@ -71,7 +71,7 @@ bbtg/
     ├── server-coverage/            # JaCoCo 커버리지 측정
     ├── assess-coverage/         # 커버리지 판정 + 미커버 분석 + TAUTOLOGY 경고
     ├── assess-mutation/         # 뮤테이션 충분성 게이트 (커버리지 보완)
-    ├── troubleshoot-failures/         # 테스트 실패 진단 (16개 진단 카테고리)
+    ├── troubleshoot-failures/         # 테스트 실패 진단 (29개 진단 카테고리)
     ├── triage-ci-failures/    # CI 테스트 실패 분석 (Jira + GitHub 연동, skills/.env 필요)
     ├── k6-perf-test/          # AWS DLT 용 K6 부하 테스트 스크립트 생성
     ├── locust-perf-test/      # AWS DLT 용 Locust 부하 테스트 스크립트 생성
@@ -115,7 +115,7 @@ Claude Code 세션에서 bbtg 디렉토리를 로컬 마켓플레이스로 등�
 /plugin install bbtg@bbtg
 ```
 
-현재 플러그인 버전은 **1.7.0** 입니다(`.claude-plugin/plugin.json`). 플러그인 개발자는 소스를 갱신한 뒤 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
+현재 플러그인 버전은 **1.8.0** 입니다(`.claude-plugin/plugin.json`). 플러그인 개발자는 소스를 갱신한 뒤 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
 
 설치하면 스킬 29개(`generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests`, `generate-listener-tests`, `generate-dbjob-tests` 오케스트레이션 6종 + `run-dbjob-tests` 를 포함한 분석·실행·운영 20종 + 부하 테스트 3종)와
 슬래시 커맨드(`/bbtg:create`, `/bbtg:run`)가 자동 등록됩니다.
@@ -363,7 +363,7 @@ OpenTelemetry Java Agent 는 `target/otel-agent/opentelemetry-javaagent.jar` 에
 | `server-coverage` | Docker Compose로 앱 서버에 JaCoCo agent를 붙여 서버 사이드 커버리지 측정 |
 | `assess-coverage` | JaCoCo 리포트(XML/HTML)를 파싱하여 클래스별 커버리지 판정(PASS/FAIL) + 미커버 라인 분석. 산출 범위(메서드 필터 여부)를 명시하고 INSTRUCTION/BRANCH를 병기하며, 분기가 0개라 커버리지 100% 가 아무 정보도 주지 않는 메서드에는 TAUTOLOGY 경고를 붙임 |
 | `assess-mutation` | 프로덕션 코드에 고위험 결함(뮤턴트)을 가역적으로 주입해 테스트가 실제로 실패하는지 검증하는 충분성 게이트. `targets` 로 인증·암호 클래스를 필수 대상에 넣고, 미실행 뮤턴트·미커버 연산자·실행 커맨드를 산출물에 남겨 거짓 PASS를 막는다. 커버리지 게이트의 보완 단계 ([설계](docs/design/mutation-score-gate.md)) |
-| `troubleshoot-failures` | 테스트 실패 시 Maven 로그를 분석하여 16개 진단 카테고리(로그 정규식 15개: AUTH, DB, WireMock, FK, 시퀀스 경쟁 등 + 소스 구성 검사 1개: JUnit 병렬 미활성)를 자동 매칭하고 수정 방향을 제시 |
+| `troubleshoot-failures` | 테스트 실패 시 Maven 로그를 분석하여 29개 진단 카테고리(로그 정규식 28개: AUTH, DB, WireMock, FK, 시퀀스 경쟁, 형태별 실행 실패 등 + 소스 구성 검사 1개: JUnit 병렬 미활성)를 자동 매칭하고 수정 방향을 제시 |
 
 ### CI/운영 스킬
 
@@ -461,13 +461,17 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 | F6c | Boot `@Scheduled`(하드코딩 시각) | boot | 주입 | db_per_test | supported | — |
 | F7 | Boot Timer·Executor | boot | 설정값 지연·주기·크론 재정의, 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | 하드코딩 `SchedulingConfigurer` 등록·람다 안 등록·디버그 정보 없이 빌드된 클래스 미지원 |
 | F8 | 순수 Java Timer·Executor | plain | 설정값 재정의(`-D`·env·overlay), 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | Maven·MySQL/MariaDB만(비 Boot PostgreSQL 미지원), 람다 안 등록 미지원, 코드에 박힌 외부 URL은 WireMock 포트의 `http`만 |
-| F9 | 순수 Java `main` 크론 | plain | — | — | planned(4c) | — |
+| F9 | 순수 Java `main` 크론(cron-utils·cron4j 루프, 시각 비교 루프, 1회 실행형 `main`) | plain | 설정값 크론·시각 재정의(`-D`·env·overlay), 하드코딩 크론은 agent 첫 발화 당김, 하드코딩 시각 비교는 agent 시계 이동, 1회 실행형은 프로세스 1회 실행 | db_per_test | supported(4c) | Maven 단일 모듈·MySQL/MariaDB만, 분 단위 방언(unix 크론·분 단위 시각)은 발화가 다음 분 경계로 밀려 최대 59초 + lead 대기, 시계 이동은 앱 범위 클래스의 시각 읽기만·폴링 간격 < 비교 창일 때만, cron4j 2.2.5·cron-utils 9.2.0/9.2.1만, cron4j `scheduleFile` 미지원, Spring `CronExpression` 자체 루프는 `form_unknown`, 1회 실행형은 생성 전 `--probe-forms` 필수 |
 
 비 Boot 앱(F2) 사전 준비: Maven 빌드(`mvn package`), `copy-dependencies`를 위한 Maven 저장소 접근, `prepare-test-env --resolve-classpath`, 생성 전 `run-batch-job --probe-forms`. 형태를 더하는 절차는 [`docs/batch-forms.md`](docs/batch-forms.md).
 
+F9 사전 준비: `mvn package` 뒤 `prepare-test-env --resolve-classpath`(cron 라이브러리 버전이 `runtime.json` `cron_libs`에 기록됨), batch-map은 선택자 `inspect-batch --cron-main <main FQN>#<작업 메서드>@<k>`(k = 같은 `main` 안 등록 순서, 0부터)로 만든다. 상주형(cron-utils·cron4j·시각 비교 루프)은 `run-scheduled-job`으로, 1회 실행형은 `run-batch-job --probe-forms` 뒤 `run-batch-job`으로 실행한다. 하드코딩 크론·시계 이동·동거 크론 무력화가 있으면 `run-scheduled-job --build-agent`. 시계 이동의 lead는 `--fire-lead`(기본 30초)가 기준값이다.
+
 F3·F5·F7·F8 사전 준비: `mvn package` 뒤 `prepare-test-env`, 하드코딩 시각 작업이나 agent로 무력화할 동거 작업이 있으면 `run-scheduled-job --build-agent`. 비 Boot 상주 앱은 준비 신호(사용자 로그 마커, agent 등록 로그, 리스닝 포트, Quartz 트리거 행, 기동 로그 리터럴 순)로 기동 완료를 판정합니다. 신호를 찾지 못한 진입점은 `readiness_unknown:` 사유로 생성하지 않으며, `inspect-batch --readiness-marker <진입점>=<로그 문자열>`로 마커를 지정하면 생성합니다(`--readiness-timeout`·`--fire-lead`로 준비 시한과 발화 여유도 지정).
 
-> **agent 경로는 그레이박스입니다.** 하드코딩 시각의 Timer·Executor·`TaskScheduler`·Quartz RAM 작업은 bbtg Java agent(`-javaagent`)를 SUT JVM에 연결해 첫 실행을 앞당기고, 동거 작업은 등록을 무시하게(suppress) 하거나 Quartz Job을 일시 정지합니다. agent는 SUT 소스·빌드 파일·설정 파일을 바꾸지 않지만 SUT JVM 안에서 등록 호출을 가로채므로, agent를 붙인 실행의 결과는 순수한 블랙박스 결과가 아닙니다. 설정값 재정의와 Quartz JDBC nudge 경로에는 agent를 붙이지 않습니다(동거 작업 무력화에 agent가 필요한 진입점은 예외 — Boot `@Scheduled` 주입 경로 포함).
+> **agent 경로는 그레이박스입니다.** 하드코딩 시각의 Timer·Executor·`TaskScheduler`·Quartz RAM 작업은 bbtg Java agent(`-javaagent`)를 SUT JVM에 연결해 첫 실행을 앞당기고, 동거 작업은 등록을 무시하게(suppress) 하거나 Quartz Job을 일시 정지합니다. agent는 SUT 소스·빌드 파일·설정 파일을 바꾸지 않지만 SUT JVM 안에서 등록 호출을 가로채므로, agent를 붙인 실행의 결과는 순수한 블랙박스 결과가 아닙니다. 설정값 재정의와 Quartz JDBC nudge 경로에는 agent를 붙이지 않습니다(동거 작업 무력화에 agent가 필요한 진입점은 예외 — Boot `@Scheduled` 주입 경로 포함). F9에서는 agent가 cron4j `Scheduler`·cron-utils `ExecutionTime` 호출도 가로챕니다: 대상 크론의 첫 발화를 당기거나(`cron4j_fire`·`cronutils_fire`) 같은 `main`의 동거 크론 등록을 무시합니다(`cron4j_suppress`·`cronutils_suppress`). 시각을 직접 비교하는 루프는 앱 범위(`clock.scope`) 클래스 안의 `System.currentTimeMillis()`·`Instant.now()`·`LocalTime.now()` 등 시각 읽기를 오프셋을 더한 값으로 바꿔(시계 이동) 비교 시각에 닿게 합니다. 이동은 SUT 프로세스 안에만 있고 컨테이너 종료로 원복되며, 앱이 기록하는 시각 컬럼도 이동된 값입니다.
+
+> **알려진 제약 (비밀값 전달):** 배치·스케줄·리스너·DB 잡 실행기(`run-batch-job`·`run-scheduled-job`·`run-listener-tests`·`run-dbjob-tests`)는 테스트 DB 비밀번호를 argv가 아니라 환경 변수(`BBTG_DB_PASSWORD`·`BBTG_DB_ADMIN_PASSWORD`·`MYSQL_PWD`)로 넘깁니다. 4c 이전에 생성한 지원 클래스(`TestSchema` 등)는 env 폴백이 없어 실행기가 exit 3으로 거부하므로 다시 생성하십시오. 1차 HTTP API 파이프라인(`run-tests`)은 아직 `-Dtest.db.password`를 Maven/Gradle argv로 넘깁니다(생성된 HTTP 테스트가 `System.getProperty`로 읽음). 이 경로의 env 이행은 템플릿 폴백과 사전 검사를 함께 바꾸는 별도 작업으로 남아 있습니다.
 
 ---
 
@@ -587,6 +591,8 @@ JobRunr·db-scheduler 는 다음 실행 시각과 완료 상태를 DB 테이블�
 - 주차할 수 없는 동거 잡은 막지 못합니다. 대상 테이블과 겹치면 공유 상관 모드를 쓰지 않습니다. 테스트 시각이 우연히 하드코딩된 발화 시각과 겹치면 런타임 가드가 즉시 실패시키므로 다른 시각에 재실행합니다.
 - 멀티 노드 경쟁, heartbeat 회수, 우선순위 순서는 검증하지 않습니다. 전체 목록은 `skills/generate-dbjob-tests/SKILL.md` 의 한계 절과 설계 문서를 참고하십시오.
 
+> **변경 사항 (1.8.0):** 배치 실행 형태 확장 4c — 순수 Java `main` 크론(F9: cron-utils·cron4j 루프, 시각을 직접 비교하는 루프, 1회 실행형 `main`) 지원. 선택자 `inspect-batch --cron-main`, agent의 cron 액션(`cron4j_fire`·`cron4j_suppress`·`cronutils_fire`·`cronutils_suppress`)과 시계 이동, 1회 실행형 `BatchLauncher.launchPlainMain`(테스트별 스키마), 실행기의 DB 비밀번호 env 전달 추가. 4c 이전에 생성한 지원 클래스는 다시 생성해야 합니다. 스킬 수는 그대로 29개.
+
 > **변경 사항 (1.7.0):** 배치 실행 형태 확장 4b — Boot 없는 Spring Quartz(F3), 순수 Java Quartz(F5), Boot Timer·Executor(F7), 순수 Java Timer·Executor(F8) 지원. 하드코딩 시각 작업을 즉시 실행하고 동거 작업을 무력화하는 bbtg Java agent(`run-scheduled-job --build-agent`), 비 Boot 상주 앱 준비 판정(`inspect-batch --readiness-marker`·`--readiness-timeout`·`--fire-lead`), 비 Boot Quartz JDBC nudge 추가. 스킬 수는 그대로 29개.
 
 > **변경 사항 (1.6.0):** 배치 실행 형태 확장 4a — 모든 진입점에 `runtime`·`form`·`lifecycle` 기록, Boot 없는 Spring Batch(F2: `--probe-forms`·샌드박스 네트워크·`-D`/overlay 주입), 시작 시 무한루프(F6a: `--resident`, 관측 후 정지). 스킬 수는 그대로 29개.
@@ -599,7 +605,7 @@ JobRunr·db-scheduler 는 다음 실행 시각과 완료 상태를 DB 테이블�
 
 ## 스킬 검증 테스트
 
-`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 15개 fixture 프로젝트(아래 표)에 대해 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
+`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 16개 fixture 프로젝트(아래 표)에 대해 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
 
 ```bash
 # 전체 테스트 실행
@@ -670,6 +676,7 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | springboot-executor | Spring Boot + Timer·Executor·`TaskScheduler` F7 | JDBC | Maven |
 | java-executor | 순수 Java Timer·Executor F8 | JDBC | Maven |
 | forms-mixed | Spring Boot, F6c·F7·F6a 동거 작업 혼합 | JDBC | Maven |
+| java-cron-main | 순수 Java `main` 크론 F9, 하위 앱 7개(cron-utils, cron4j, hand-rolled, hand-rolled-config, one-shot, cron-expression, cron-unsupported) | JDBC | Maven |
 | forms-static | 정적 음성 앱 22개 | — | — |
 | validate-fixtures | — | — | — |
 
@@ -686,13 +693,13 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | derive-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
 | check-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
 
-main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(134케이스)와 스킬 selftest(21스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
+main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(161케이스)와 스킬 selftest(21스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
 
 ---
 
 ## 샘플 산출물
 
-`examples/` 폴더에 bbtg v1.1.0(이 샘플을 생성한 당시 버전. 현재는 1.7.0) 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
+`examples/` 폴더에 bbtg v1.1.0(이 샘플을 생성한 당시 버전. 현재는 1.8.0) 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
 
 ```
 examples/

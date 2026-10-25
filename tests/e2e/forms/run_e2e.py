@@ -66,8 +66,8 @@ JAVA_HOME_CANDIDATE = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/cor
 BUDGET = 1800                                                 # REQ-596a: --all(4a + 4b 케이스) 상한
 CASE_BUDGET = {"f1": 20, "f2": 110, "f6": 210, "f11": 20, "f12": 10,    # 참고값(INFO) — 2026-10-23 Task 21 최종 --all(RUN_ID t21for1946, 638초) 실측
                "f3": 250, "f5": 50, "f7": 140, "f8": 120, "f10": 80,    # f1 12·f2 68·f3 161·f5 31·f6 139·f7 92·f8 75·f10 48·f11 9·f12 2초의 1.5배(10초 올림)
-               # 4c(PF-5): 앱별 f9-* 키. 4c plan Task 2 예상 소요(cu 300·c4j 280·hr 160·hrc 140·os 100·static 10초)의 1.5배(10초 올림) — Task 18 이 실측 × 1.5 로 갱신
-               "f9-cu": 450, "f9-c4j": 420, "f9-hr": 240, "f9-hrc": 210, "f9-os": 150, "f9-static": 20}
+               # 4c(PF-5): 앱별 f9-* 키 = Task 18 최종 --all 실측(RUN_ID t18fa1·t18fa2 중 큰 값: cu 137·c4j 120·hr 111·hrc 67·os 30·static 0초)의 1.5배(10초 올림, 하한 10)
+               "f9-cu": 210, "f9-c4j": 180, "f9-hr": 170, "f9-hrc": 110, "f9-os": 50, "f9-static": 10}
 # ↑ 케이스별 참고 상한 — 강제하지 않는다(3b 와 같음, 결과는 INFO 줄). 강제는 BUDGET(REQ-596, --all 합계) 하나뿐.
 #   값은 Task 17 Step 5b 에서 첫 green --all 실측의 약 1.5배로 정했다. 부분 단계 시한은 케이스 상한이 아니라
 #   남은 전체 예산(BUDGET - 경과, 하한 SH_MIN_TIMEOUT)으로 자른다 (Task 17 fix round 1).
