@@ -83,9 +83,48 @@ final class BatchLauncher {
         return cmd;
     }
 
+    /** 메타 기록 판정 — 이음새(selftest 가 바꾼다). 기본은 BATCH_JOB_EXECUTION_PARAMS 에 bbtg.tid 행이 있는지. */
+    interface MetaProbe { boolean recorded(String tid) throws Exception; }
+    static volatile MetaProbe metaProbe = BatchLauncher::metaRecorded;
+    /** F2 동시 실행의 JobRepository 생성 직렬화 (Task 18). Spring Batch 기본 isolationLevelForCreate = SERIALIZABLE 이라 MySQL 에서
+     *  동시 createJobInstance 가 BATCH_JOB_INSTANCE 의 gap lock(빈 테이블이면 supremum)에서 교착하고, 진 쪽 컨테이너는 메타 없이 exit 1 로 끝난다.
+     *  게이트는 컨테이너 시작부터 그 실행의 메타 행이 보이거나(생성 트랜잭션 커밋) 프로세스가 끝날 때까지만 잡는다 — Job 본문은 병렬 그대로. */
+    private static final java.util.concurrent.locks.ReentrantLock META_GATE = new java.util.concurrent.locks.ReentrantLock(true);
+    static final long META_GATE_MAX_MS = 60_000;
+    static final long META_POLL_MS = 100;
+
+    /** 게이트 사용 여부: -Dtest.batch.meta-gate=on|off, 없으면 run-batch-job 비 Boot 표식(test.batch.forms=required)일 때만. bbtg.tid 인자가 있는 실행만. */
+    static boolean metaGateOn(String tid, List<String> appArgs) {
+        String v = System.getProperty("test.batch.meta-gate");
+        boolean on = v == null ? "required".equals(System.getProperty("test.batch.forms")) : "on".equals(v);
+        return on && appArgs.contains("bbtg.tid=" + tid);
+    }
+
+    /** BATCH_JOB_EXECUTION_PARAMS 에 이 실행의 bbtg.tid 행이 있는가 (5.x·6.x 같은 컬럼 — BatchMeta 와 같다). */
+    static boolean metaRecorded(String tid) throws java.sql.SQLException {
+        try (java.sql.Connection c = BatchMeta.connect();
+             java.sql.PreparedStatement ps = c.prepareStatement(
+                     "SELECT COUNT(*) FROM BATCH_JOB_EXECUTION_PARAMS WHERE PARAMETER_NAME = 'bbtg.tid' AND PARAMETER_VALUE = ?")) {
+            ps.setString(1, tid);
+            try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() && rs.getLong(1) > 0; }
+        }
+    }
+
+    /** 게이트를 놓을 때인가: 메타가 보이거나, 조회가 실패하면(fail open — 게이트는 교착 회피용이지 판정이 아니다) true. */
+    private static boolean metaVisible(String tid) {
+        try {
+            return metaProbe.recorded(tid);
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
     static Result launch(String tid, List<String> appArgs, Duration timeout) throws IOException, InterruptedException {
         List<String> cmd = buildCommand(tid, appArgs);
-        Exec x = exec(tid, cmd, buildEnv(tid), timeout);
+        java.util.Map<String, String> env = buildEnv(tid);                       // 게이트를 잡기 전에 — 여기서 실패해도 게이트가 남지 않는다
+        java.util.concurrent.locks.ReentrantLock gate = metaGateOn(tid, appArgs) ? META_GATE : null;
+        if (gate != null) gate.lockInterruptibly();
+        Exec x = exec(tid, cmd, env, timeout, gate);
         if (!x.exited()) {
             AssertionError timeoutError = new AssertionError("batch timeout after " + timeout + ": " + redact(String.valueOf(appArgs))
                     + " (container " + containerName(tid) + (x.rmProblem() == null ? " removed)" : " rm failed)"));
@@ -109,16 +148,42 @@ final class BatchLauncher {
 
     /** launch·launchPlainMain 공통: 시한 안에 끝나기를 기다리고, 타임아웃이든 InterruptedException 이든 어떤 경로에서도 정리한다. */
     private static Exec exec(String tid, List<String> cmd, java.util.Map<String, String> env, Duration timeout) throws IOException, InterruptedException {
+        return exec(tid, cmd, env, timeout, null);
+    }
+
+    /** gate != null 이면 호출자가 잡은 메타 게이트를 메타가 보이거나·프로세스가 끝나거나·META_GATE_MAX_MS 가 지나면 놓는다(어떤 경로에서도 놓는다). */
+    private static Exec exec(String tid, List<String> cmd, java.util.Map<String, String> env, Duration timeout,
+                             java.util.concurrent.locks.ReentrantLock gate) throws IOException, InterruptedException {
         Instant started = Instant.now();
-        ProcessBuilder pb = new ProcessBuilder(cmd);
-        pb.environment().putAll(env);
-        Process p = pb.start();
-        TailDrain out = TailDrain.start(p.getInputStream());
-        TailDrain err = TailDrain.start(p.getErrorStream());
         boolean exited = false;
         String rmProblem = null;
+        Process p;
+        TailDrain out;
+        TailDrain err;
         try {
-            exited = p.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.environment().putAll(env);
+            p = pb.start();
+            out = TailDrain.start(p.getInputStream());
+            err = TailDrain.start(p.getErrorStream());
+        } catch (IOException | RuntimeException e) {
+            if (gate != null && gate.isHeldByCurrentThread()) gate.unlock();
+            throw e;
+        }
+        long deadline = System.nanoTime() + timeout.toNanos();
+        try {
+            if (gate != null) {
+                try {
+                    long gateEnd = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(META_GATE_MAX_MS);
+                    while (!(exited = p.waitFor(META_POLL_MS, TimeUnit.MILLISECONDS))
+                            && System.nanoTime() < Math.min(gateEnd, deadline) && !metaVisible(tid)) {
+                        // 메타 생성 트랜잭션이 커밋될 때까지 다른 F2 실행의 시작을 막는다
+                    }
+                } finally {
+                    gate.unlock();
+                }
+            }
+            if (!exited) exited = p.waitFor(Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         } finally {
             if (!exited) {
                 p.destroyForcibly();                          // 호스트의 docker compose 클라이언트만 죽는다
@@ -569,11 +634,11 @@ final class BatchLauncher {
     static PlainPlan plainPlan(String tid, String entryStem, String containerJdbcUrl, java.util.Map<String, String> overrides) throws IOException {
         if (entryStem == null || !ENTRY_STEM.matcher(entryStem).matches()) throw new IllegalArgumentException("entryStem 형식 오류(batch-map file_stem): " + entryStem);
         java.util.Map<String, Object> entry = jsonFile(java.nio.file.Paths.get(System.getProperty("test.batch.batch-map-dir", ".bbtg/artifacts/batch-map"), entryStem + ".json"),
-                "batch-map", "inspect-batch --job 을 다시 실행하세요");
+                "batch-map", "inspect-batch --cron-main <main FQN>#<method>@<k> 를 다시 실행하세요");
         java.util.Map<String, Object> runtime = jsonFile(java.nio.file.Paths.get(System.getProperty("test.batch.runtime-json", ".bbtg/artifacts/test-env/runtime.json")),
                 "runtime.json", "prepare-test-env 를 다시 실행하세요");
         String main = Json.str(Json.map(Json.map(entry.get("launch")).get("runtime_main")).get("main"));
-        if (main == null) throw new IllegalStateException("batch-map " + entryStem + " has no launch.runtime_main.main — inspect-batch --job 을 다시 실행하세요");
+        if (main == null) throw new IllegalStateException("batch-map " + entryStem + " has no launch.runtime_main.main — inspect-batch --cron-main <main FQN>#<method>@<k> 를 다시 실행하세요");
         boolean dbEffects = !Json.list(Json.map(entry.get("effects")).get("tables")).isEmpty();
         if (dbEffects && containerJdbcUrl == null)
             throw new IllegalStateException("batch-map " + entryStem + " has DB effects but schema is null — TestSchema.create(tid) 로 만든 스키마를 넘기세요");

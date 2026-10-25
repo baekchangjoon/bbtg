@@ -610,7 +610,7 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str, ops
         return EXIT_PRECHECK
     targets = eligible(probe_targets(project_dir))
     if not targets:
-        print("❌ 프로브할 비 Boot 진입점이 없습니다 — inspect-batch --job <name> 으로 batch-map 을 먼저 만드세요")
+        print("❌ 프로브할 비 Boot 진입점이 없습니다 — inspect-batch --job <name>(F9 1회 실행형은 --cron-main <선택자>) 으로 batch-map 을 먼저 만드세요")
         return EXIT_PRECHECK
     jar_digest = artifact_sha256(project_dir)                 # 프로브하는 jar 의 내용 다이제스트(coverage_tools.jar_content_digest, E-15) — 이미지 빌드 전에 고정
     if not jar_digest:
@@ -659,7 +659,7 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str, ops
                                                                                   r["external_checked"], r["tid_requests"],
                                                                                   (", schema writes=%s" % r["writes"]) if "writes" in r else "",
                                                                                   (" — %s" % r["reason"]) if r.get("reason") else ""))
-    print("  결과: %s — inspect-batch --job <이름> 을 다시 실행하면 verified=false 진입점이 override_unverified: 로 바뀐다" % out)
+    print("  결과: %s — inspect-batch --job <이름>(F9 1회 실행형은 --cron-main <선택자>) 을 다시 실행하면 verified=false 진입점이 override_unverified: 로 바뀐다" % out)
     if res["leaks"]:
         print("❌ 프로브 자원 정리 누수: %s" % res["leaks"])
     return exit_code_for(res["entries"], res["leaks"])

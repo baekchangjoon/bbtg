@@ -304,6 +304,43 @@ else:
     _rec = json.loads((_runs / "T1.json").read_text(encoding="utf-8")) if (_runs / "T1.json").exists() else {}
     check("REQ-031: BatchLauncher 실행 기록 JSON 키", set(_rec), {"tid", "args", "exit_code", "started_at", "ended_at", "stdout_tail", "exec_bytes", "container", "state", "forced", "leak"})
     check("REQ-031: Java 기록을 summarize_runs 가 집계", rbj.summarize_runs(_runs)["runs"] if _rec else -1, 1)
+    # Task 18: F2 동시 launch 의 JobRepository 생성 직렬화(메타 생성 게이트) — MySQL SERIALIZABLE createJobInstance 가
+    # 빈 BATCH_JOB_INSTANCE 의 supremum gap lock 에서 교착해 한쪽 컨테이너가 메타 없이 exit 1 로 끝났다(E2E-F2 간헐 실패 재현).
+    subprocess.run([JAVAC, "-cp", str(_cls), "-d", str(_cls), str(SUPPORT / "MetaGateProbe.java")], check=True)
+
+    def _gate_run(gate, mode="meta", extra=()):
+        d = Path(tempfile.mkdtemp())
+        argv = json.dumps([sys.executable, str(SUPPORT / "meta_gate_app.py"), str(d), mode])
+        props = ["-Dtest.run.id=RG", "-Dtest.batch.launch-argv=" + argv, "-Dtest.batch.run-dir=" + str(d / "runs")]
+        props += [] if gate is None else ["-Dtest.batch.meta-gate=" + gate]
+        r = subprocess.run([JAVA] + props + ["-cp", str(_cls), "MetaGateProbe", str(d)] + list(extra), capture_output=True, text=True, timeout=120)
+        evs = [l.split() for l in (d / "events.log").read_text().splitlines()] if (d / "events.log").exists() else []
+        start = {t: float(x) for k, t, x in evs if k == "S"}
+        release = {}
+        for k, t, x in evs:
+            if k in ("M", "E") and t not in release:
+                release[t] = float(x)
+        order = sorted(start, key=start.get)
+        end = {t: float(x) for k, t, x in evs if k == "E"}
+        overlaps = sum(1 for a, b in zip(order, order[1:]) if start[b] < release.get(a, 0.0))
+        bodies = sum(1 for a, b in zip(order, order[1:]) if start[b] < end.get(a, 0.0))      # 다음 시작이 앞 실행의 끝보다 이르다 = Job 본문 병렬 유지
+        exits = (r.stdout.strip().split("EXITS=")[-1] if "EXITS=" in r.stdout else r.stdout + r.stderr)
+        return overlaps, exits, len(start), bodies
+
+    _on = _gate_run("on")
+    check("REQ-530a(T18): 메타 게이트 on — 동시 F2 launch 3개의 시작이 앞 실행의 메타 기록 뒤로 직렬화된다(겹침 0, 모두 exit 0)",
+          _on[:3], (0, "0,0,0", 3))
+    check("REQ-530a(T18): 메타 게이트는 메타가 보이면 바로 놓는다 — Job 본문은 병렬 그대로(다음 시작이 앞 실행 끝보다 이르다)",
+          _on[3] >= 1, True)
+    _off = _gate_run("off")
+    check("REQ-530a(T18): 메타 게이트 off — 같은 가짜 앱이 겹쳐 시작한다(위 단언이 공허하지 않음, green before and after)",
+          (_off[0] >= 1, _off[1], _off[2]), (True, "0,0,0", 3))
+    check("REQ-530a(T18): 메타 없이 끝난 실행(validator 거부 등)은 종료 시 게이트를 놓는다 — 교착 없이 모두 exit 1",
+          _gate_run("on", "nometa")[:3], (0, "1,1,1", 3))
+    _fp = _gate_run("on", extra=("fail-probe",))
+    check("REQ-530a(T18): 메타 조회 오류 → 게이트를 바로 놓는다(fail open — 시작이 겹친다, 결과 그대로)", (_fp[0] >= 1, _fp[1], _fp[2]), (True, "0,0,0", 3))
+    check("REQ-530a(T18): 게이트 기본값 — test.batch.forms=required 일 때만 켜진다(F1 Boot·HTTP 경로 불변)",
+          [x for x in (TEMPLATES / "BatchLauncher.java").read_text(encoding="utf-8").splitlines() if "static boolean metaGateOn(" in x or 'System.getProperty("test.batch.meta-gate"' in x] != [], True)
     # REQ-028: 타임아웃 → 가짜 docker 로 rm -f 호출 검증
     subprocess.run([JAVAC, "-d", str(_cls), str(SUPPORT / "SlowMain.java")], check=True)
     slow_argv = json.dumps([JAVA, "-cp", str(_cls), "SlowMain"])
@@ -680,6 +717,26 @@ _smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "s
 (_fp / "target/app.jar").write_bytes(b"jar-v2")
 check("REQ-525d: 프로브 뒤 jar 재빌드(sha256 불일치) → 실행 거부 (S-I5)", any("sha256 불일치" in e for e in _pre()), True)
 check("REQ-526c: Boot 프로젝트(runtime.json·비 Boot batch-map 없음) → 검사 없음", rbj.forms_precheck(Path(tempfile.mkdtemp()), Path("c.yml"), "gradle"), [])
+
+# Task 18(T17 구현자 우려 2): cron_main(F9 1회 실행형) batch-map 의 재실행 안내는 inspect-batch --cron-main <선택자>
+(_fp / "target/app.jar").write_bytes(b"jar-v1")
+_cmp = _fp / ".bbtg/artifacts/batch-map/export-main-export.json"
+_cmp.write_text(json.dumps({"kind": "cron_main", "name": "com.example.os.ExportMain#export@0", "runtime": "plain", "lifecycle": "terminating",
+                            "probe": {"required": True, "verified": None}}), encoding="utf-8")
+_cme = [e for e in _pre() if "ExportMain#export@0" in e]
+check("REQ-534d: cron_main batch-map 미검증 → 재실행 안내가 inspect-batch --cron-main <선택자> (--job 아님)",
+      (len(_cme) >= 1, all("inspect-batch --cron-main com.example.os.ExportMain#export@0" in e for e in _cme), any("inspect-batch --job" in e for e in _cme)),
+      (True, True, False))
+_smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": None}}), encoding="utf-8")
+check("REQ-534d: F2 batch-map 미검증 안내는 inspect-batch --job <이름> 그대로 (green before and after)",
+      any("inspect-batch --job settle" in e for e in _pre()), True)
+_cmp.unlink()
+_bl_src = (_SKILL.parent / "generate-batch-tests/templates/BatchLauncher.java").read_text(encoding="utf-8")
+_pp = _bl_src[_bl_src.index("static PlainPlan plainPlan("):]
+_pp = _pp[:_pp.index("\n    }\n")]
+check("REQ-534d: BatchLauncher.plainPlan(F9 1회 실행형 전용) 오류 안내는 inspect-batch --cron-main (--job 아님)",
+      ("inspect-batch --cron-main" in _pp, "inspect-batch --job" in _pp), (True, False))
+_smp.write_text(json.dumps({"kind": "batch_job", "name": "settle", "runtime": "spring", "probe": {"required": True, "verified": True}}), encoding="utf-8")
 
 # ─── 4a: run-batch-job forms sys props·누수 (REQ-521a, 523, 524a, 595a) ───
 _fp = Path(tempfile.mkdtemp())

@@ -166,13 +166,13 @@ def probe_stale(project_dir: Path) -> str:
     except (OSError, ValueError):
         data = None
     if isinstance(data, dict) and data.get("jar_sha256") != artifact_sha256(project_dir):
-        return "forms-probe.json 이 지금 jar 와 다른 빌드의 결과입니다(sha256 불일치) — run-batch-job --probe-forms 와 inspect-batch --job 을 다시 실행하세요"
+        return "forms-probe.json 이 지금 jar 와 다른 빌드의 결과입니다(sha256 불일치) — run-batch-job --probe-forms 와 inspect-batch --job(F9 cron_main 은 --cron-main) 을 다시 실행하세요"
     strategy = load_runtime(project_dir).get("strategy")       # 폴백(copy_dependencies)으로 verified 된 결과를 뒤에 재판정된 runnable_jar 와 섞지 않는다 (Task 12 리뷰 §B)
     entries = data.get("entries") if isinstance(data, dict) else None
     bad = sorted(n for n, e in (entries.items() if isinstance(entries, dict) else []) if isinstance(e, dict) and strategy
                  and e.get("classpath_strategy") and e["classpath_strategy"] != strategy)
     if bad:
-        return ("forms-probe.json 의 classpath 전략이 지금 runtime.json strategy=%s 와 다릅니다(%s) — run-batch-job --probe-forms 와 inspect-batch --job 을 다시 실행하세요"
+        return ("forms-probe.json 의 classpath 전략이 지금 runtime.json strategy=%s 와 다릅니다(%s) — run-batch-job --probe-forms 와 inspect-batch --job(F9 cron_main 은 --cron-main) 을 다시 실행하세요"
                 % (strategy, ", ".join(bad)))
     return ""
 
@@ -193,6 +193,13 @@ def sandbox_yaml_errors(text: str, service: str = "batch") -> list:
     return errs
 
 
+def inspect_rerun_hint(m: dict) -> str:
+    """batch-map 재생성 명령 안내 — cron_main(F9) 엔트리는 `--cron-main <main FQN>#<method>@<k>` 선택자로 만든다(Task 18)."""
+    if m.get("kind") == "cron_main":
+        return "inspect-batch --cron-main %s" % m.get("name")
+    return "inspect-batch --job %s" % m.get("name")
+
+
 def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd=("docker",), service: str = "batch", profile: str = "batch",
                    map_filter=None) -> list:
     """비 Boot 실행 사전 검사 (G-I1·G-I2·S-I5) → 오류 목록(비면 통과). Boot 프로젝트면 [] (docker 호출 없음).
@@ -203,9 +210,9 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
     errs = list(runtime.get("unsupported") or [])
     have = {e.split(":")[0] for e in errs}
     errs += [r for r in forms.scope_reasons(build, runtime.get("db_type") or "mysql") if r.split(":")[0] not in have]   # 문구 정본은 forms (#15)
-    errs += ["%s: probe.verified != true — run-batch-job --probe-forms 뒤 inspect-batch --job %s 를 다시 실행하세요" % (m.get("name"), m.get("name"))
+    errs += ["%s: probe.verified != true — run-batch-job --probe-forms 뒤 %s 를 다시 실행하세요" % (m.get("name"), inspect_rerun_hint(m))
              for m in maps if (m.get("probe") or {}).get("required") and (m.get("probe") or {}).get("verified") is not True]
-    errs += ["batch-map 파일을 읽을 수 없습니다: %s — inspect-batch --job 을 다시 실행하세요" % n for n in corrupt_maps(project_dir)]
+    errs += ["batch-map 파일을 읽을 수 없습니다: %s — inspect-batch --job(F9 cron_main 은 --cron-main) 을 다시 실행하세요" % n for n in corrupt_maps(project_dir)]
     if any((m.get("probe") or {}).get("required") for m in maps):
         pf = project_dir / PROBE_JSON
         try:
@@ -216,8 +223,8 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
             errs.append("forms-probe.json 이 없거나 깨졌습니다(probe.required 인 batch-map 이 있음) — run-batch-job --probe-forms 를 먼저 실행하세요")
         else:                                                 # batch-map 의 verified 만 믿지 않는다 — 프로브가 뒤에 미검증으로 바꿨을 수 있다 (F-2)
             entries = pdata.get("entries") if isinstance(pdata.get("entries"), dict) else {}
-            errs += ["%s: forms-probe.json entries[%s].verified != true — run-batch-job --probe-forms 결과를 확인하고 inspect-batch --job %s 를 다시 실행하세요"
-                     % (m.get("name"), m.get("name"), m.get("name"))
+            errs += ["%s: forms-probe.json entries[%s].verified != true — run-batch-job --probe-forms 결과를 확인하고 %s 를 다시 실행하세요"
+                     % (m.get("name"), m.get("name"), inspect_rerun_hint(m))
                      for m in maps if (m.get("probe") or {}).get("required") and (entries.get(m.get("name")) or {}).get("verified") is not True]
     stale = probe_stale(project_dir)
     if stale:

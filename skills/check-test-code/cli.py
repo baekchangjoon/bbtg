@@ -1041,7 +1041,8 @@ def _plain_wiremock_evidence(m) -> bool:
             if len(args) >= 2 and args[0] != "0" and path_ok(args[1]):
                 return True
             continue
-        if not args or not path_ok(args[0]):
+        path_arg = args[1] if len(args) >= 2 and args[0].strip().startswith('"') and not args[0].strip().startswith('"/') else (args[0] if args else "")
+        if not path_ok(path_arg):                       # count("<method>", path) — 경로는 둘째 인자 (verifyCount 는 GET 전용, T17-c)
             continue
         if any(o < c.start() < e for o, e in assert_spans):          # assert 인자 안의 직접 조회
             return True

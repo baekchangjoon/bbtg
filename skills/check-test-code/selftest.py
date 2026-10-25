@@ -1879,6 +1879,15 @@ check("REQ-534d: BB2 count 변수가 유효 경로여도 assert 에 안 쓰이�
       _bb2_plain("", 'long n = WireMockStubs.count("/t/" + tid + "/x");' + _EXIT_A), True)
 check("REQ-534d: BB2 count 가 launch 이전이면 위반",
       _bb2_plain('long n = WireMockStubs.count("/t/" + tid + "/x");', "org.junit.jupiter.api.Assertions.assertEquals(1L, n);"), True)
+# Task 18(T17-c): verifyCount 는 GET 전용 — 비 GET 효과는 count("<method>", path) 를 assert 인자로 쓴다. method 인자가 있으면 경로는 둘째 인자.
+check("REQ-534d: BB2 count(\"POST\", /t/ 경로)를 assert 인자로 직접 쓰면 통과",
+      _bb2_plain("", 'org.junit.jupiter.api.Assertions.assertEquals(1, WireMockStubs.count("POST", "/t/" + tid + "/x"));'), False)
+check("REQ-534d: BB2 count(\"POST\", /t/ 경로) 변수를 assert 인자로 쓰면 통과",
+      _bb2_plain("", 'int n = WireMockStubs.count("POST", "/t/" + tid + "/x"); org.junit.jupiter.api.Assertions.assertEquals(1, n);'), False)
+check("REQ-534d: BB2 count(\"POST\", 무관한 경로) → 위반 (green before and after)",
+      _bb2_plain("", 'org.junit.jupiter.api.Assertions.assertEquals(1, WireMockStubs.count("POST", "/unrelated"));'), True)
+check("REQ-534d: BB2 count(\"/t/\" 경로가 첫 인자, 둘째 인자 무관) → 첫 인자를 경로로 본다 (green before and after)",
+      _bb2_plain("", 'org.junit.jupiter.api.Assertions.assertEquals(1, WireMockStubs.count("/t/" + tid + "/x"));'), False)
 _MIXED = _OK.replace("class T {", 'class T { @Test void oneShot_y() throws Exception { BatchLauncher.launchPlainMain("T2", "e", null, Map.of(), Duration.ofMinutes(1)); } ', 1)
 _MIXED = "\n".join(l for l in _MIXED.splitlines() if "ResourceLock" not in l).replace("import java.util.List;", "import java.util.List; import java.util.Map;")
 check("REQ-534d: launch + launchPlainMain 혼용 클래스(db_per_test, 락 없음) → BB4",
