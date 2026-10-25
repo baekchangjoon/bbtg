@@ -100,9 +100,11 @@ final class BatchLauncher {
         return on && appArgs.contains("bbtg.tid=" + tid);
     }
 
-    /** BATCH_JOB_EXECUTION_PARAMS 에 이 실행의 bbtg.tid 행이 있는가 (5.x·6.x 같은 컬럼 — BatchMeta 와 같다). */
+    /** BATCH_JOB_EXECUTION_PARAMS 에 이 실행의 bbtg.tid 행이 있는가 (5.x·6.x 같은 컬럼 — BatchMeta 조회와 같다). */
     static boolean metaRecorded(String tid) throws java.sql.SQLException {
-        try (java.sql.Connection c = BatchMeta.connect();
+        // BatchMeta·Db 에 기대지 않는다 — 2차·3a·3b 생성기는 BatchLauncher 를 BatchMeta 없이 복사한다 (연결 속성은 BatchMeta.connect 와 같다)
+        try (java.sql.Connection c = java.sql.DriverManager.getConnection(System.getProperty("test.db.url"), System.getProperty("test.db.user"),
+                     System.getProperty("test.db.password", System.getenv("BBTG_DB_PASSWORD")));
              java.sql.PreparedStatement ps = c.prepareStatement(
                      "SELECT COUNT(*) FROM BATCH_JOB_EXECUTION_PARAMS WHERE PARAMETER_NAME = 'bbtg.tid' AND PARAMETER_VALUE = ?")) {
             ps.setString(1, tid);
