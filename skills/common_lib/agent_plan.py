@@ -48,6 +48,7 @@ CRON_LIB_VERSIONS = {"cron4j": ("2.2.5",), "cron-utils": ("9.2.0", "9.2.1")}
 CRON_LIB_COORDS = {"cron4j": ("it.sauronsoftware.cron4j", "cron4j"), "cron-utils": ("com.cronutils", "cron-utils")}
 CRONUTILS_FIRE_LEAD_MS = 2000                          # R-3: cronutils_fire 첫 ttn/nextExecution 반환 지연 (Java 상수 대조는 Task 9)
 CLOCK_BASE_LEAD_MS = 30000                             # R-4: readiness.DEFAULT_FIRE_LEAD_S × 1000 (selftest 가 같음을 단언)
+READY_MARGIN_MS = 5000                                 # ScheduledLauncher.READY_MARGIN_S × 1000 (selftest 원문 대조) — 준비와 fireAt 사이 최소 여유
 _LIB_PREFIX = {"cron-utils": "cronutils", "cron4j": "cron4j"}       # scheduler → 사이트 id·액션 접두
 _NO_LINES_RE = re.compile(r"-g:none|<debug>\s*false\s*</debug>")
 _MIDNIGHT_REASON = "trigger_unavailable: clock target too close to midnight for poll interval"
@@ -138,16 +139,19 @@ def clock_lead_ms(base_lead_ms: int, loop_sleep_ms: int, target: str, compare: s
     """spec §7.3 lead_eff → (lead_ms, None) 또는 (None, trigger_unavailable 사유).
 
     lead_eff = max(base, loop_sleep_ms + 1000). compare ∈ {window, after}(LocalTime 비교)이면 T − lead_eff 가 전날로 넘어가지 않게
-    lead_eff = min(lead_eff, ms_since_midnight(T) − 1000)이고, 그 값이 loop_sleep_ms + 1000 보다 작으면 자정 경계 사유."""
+    lead_eff = min(lead_eff, ms_since_midnight(T) − 1000)이고, 그 값이 loop_sleep_ms + 1000 보다 작거나 보정으로 줄어 READY_MARGIN_MS + 2000 보다
+    작으면 자정 경계 사유."""
     for name, value in (("base_lead_ms", base_lead_ms), ("loop_sleep_ms", loop_sleep_ms)):
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError("%s must be a non-negative integer (got %r)" % (name, value))
     floor = loop_sleep_ms + 1000
     lead = max(base_lead_ms, floor)
     if compare in ("window", "after"):
-        lead = min(lead, ms_since_midnight(target) - 1000)
-        if lead < floor:
+        clamped = min(lead, ms_since_midnight(target) - 1000)
+        # 자정 보정으로 줄면 launcher 의 "ready too close"(준비 + READY_MARGIN 이 fireAt 뒤)를 --fire-lead 로 피할 수 없다 → 같은 자정 사유로 미리 (final review #6)
+        if clamped < floor or (clamped < lead and clamped < READY_MARGIN_MS + 2000):
             return None, _MIDNIGHT_REASON
+        lead = clamped
     return lead, None
 
 

@@ -4409,6 +4409,39 @@ check("REQ-537a: second hand_rolled loop in scope → coexisting_conflict: clock
       (_f9names(_r), _has(_e, "coexisting_conflict: clock shift would move cohabitant com.example.f9.Main#other@0"), _e["cohabitants_uncontrolled"]),
       (["com.example.f9.Main#other@0", "com.example.f9.Main#work@1"], True, ["com.example.f9.Main#other@0"]))
 
+check("REQ-537a(final #1): clock.scope 경계 = agent ClockInstaller 와 같다 (같은 이름·prefix + '.'·prefix + '$', 형제 패키지 제외)",
+      [detect_cron_main._in_clock_scope(n, p) for n, p in (("com.acme.job.HrMain", "com.acme.job"), ("com.acme.job.sub.X", "com.acme.job"),
+                                                            ("com.acme.jobs2.Other", "com.acme.job"), ("com.acme.job", "com.acme.job"),
+                                                            ("com.acme.job.HrMain$1", "com.acme.job.HrMain"), ("com.acme.job.HrMainX", "com.acme.job.HrMain"))],
+      [True, True, False, True, True, False])
+
+# final #7: 존은 루프의 비교식·now(zone) 에 쓰인 것만 — 루프 밖 로깅용 ZoneId.of 는 무시
+_zcu = []
+for _pre, _now in (('        System.out.println(ZonedDateTime.now(ZoneId.of("Asia/Seoul")));\n', "ZonedDateTime.now()"),
+                   ("", 'ZonedDateTime.now(ZoneId.of("Asia/Seoul"))'),
+                   ('        ZoneId kst = ZoneId.of("Asia/Seoul");\n', "ZonedDateTime.now(kst)")):
+    _r = _f9app(_jmain(_CU_IMPORTS + "import java.time.ZoneId;\n", _pre + """        CronParser parser = new CronParser(CronDefinitionBuilder.instanceDefinitionFor(CronType.UNIX));
+        ExecutionTime et = ExecutionTime.forCron(parser.parse("0 2 * * *"));
+        System.out.println("cu app started ok");
+        while (true) {
+            Duration d = et.timeToNextExecution(%s).orElseThrow();
+            Thread.sleep(d.toMillis());
+            work();
+        }""" % _now, _WORK))
+    _zcu.append((_f9a(_r, "com.example.f9.Main#work@0").get("cron") or {}).get("zone"))
+_zhr = []
+for _pre, _cmp in (('        System.out.println(LocalTime.now(ZoneId.of("Asia/Seoul")));\n', "LocalTime.now()"),
+                   ("", 'LocalTime.now(ZoneId.of("Asia/Seoul"))'),
+                   ('        ZoneId kst = ZoneId.of("Asia/Seoul");\n', "LocalTime.now(kst)")):
+    _r = _hr_app("""            if (%s.truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(2, 0))) {
+                work();
+            }
+            Thread.sleep(1000);""" % _cmp, body_pre=_pre)
+    _zhr.append((_f9a(_r, "com.example.f9.Main#work@0").get("clock") or {}).get("zone"))
+check("REQ-516a(final #7): cron-utils 존 = 루프 now(zone)(리터럴·지역 변수)만 — 루프 밖 로깅용 ZoneId.of 는 무시",
+      _zcu, ["UTC", "Asia/Seoul", "Asia/Seoul"])
+check("REQ-516c(final #7): hand_rolled 존 = 비교식의 now(zone)(리터럴·지역 변수)만 — 루프 밖 ZoneId.of 는 무시", _zhr, ["UTC", "Asia/Seoul", "Asia/Seoul"])
+
 # REQ-536d: exception_handling
 _EH_LOOP = """            if (LocalTime.now().truncatedTo(ChronoUnit.MINUTES).equals(LocalTime.of(2, 0))) {
                 %s
@@ -4503,6 +4536,11 @@ check("REQ-516b: lambda/method-ref job → start_method class of registrar + run
 # REQ-542a: cron 라이브러리 동거 agent + 자체 루프 동거 겹침
 _c4j6 = _copy_fx(_JCM / "cron4j")
 _arc6 = _f9a(_c4j6, "com.example.c4j.Cron4jMain#execute@0")
+_set6 = _f9a(_cu6, "com.example.cu.ReportMain#settle@2")
+check("REQ-542a(final #3): F9 cron 라이브러리 동거는 방언·존을 싣는다 (launcher 가드가 필드 수로 추정하지 않게)",
+      ({c["name"].rsplit("#", 1)[1]: (c.get("cron_dialect"), c.get("zone")) for c in _set6["cohabitants"] if c.get("expr")},
+       {c["name"].rsplit("#", 1)[1]: (c.get("cron_dialect"), c.get("zone")) for c in _arc6["cohabitants"] if c.get("expr")}),
+      ({"report@0": ("unix", "UTC"), "audit@1": ("unix", "UTC")}, {"run@1": ("cron4j", "UTC"), "run@2": ("cron4j", "UTC")}))
 _r = _f9app(_jmain(_C4J_IMPORTS + _T_IMPORTS, """        Scheduler s = new Scheduler();
         s.schedule("0 3 * * *", new ArcTask());
         s.start();

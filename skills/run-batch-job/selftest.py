@@ -308,11 +308,11 @@ else:
     # 빈 BATCH_JOB_INSTANCE 의 supremum gap lock 에서 교착해 한쪽 컨테이너가 메타 없이 exit 1 로 끝났다(E2E-F2 간헐 실패 재현).
     subprocess.run([JAVAC, "-cp", str(_cls), "-d", str(_cls), str(SUPPORT / "MetaGateProbe.java")], check=True)
 
-    def _gate_run(gate, mode="meta", extra=()):
+    def _gate_run(gate, mode="meta", extra=(), props_extra=(), raw=False):
         d = Path(tempfile.mkdtemp())
         argv = json.dumps([sys.executable, str(SUPPORT / "meta_gate_app.py"), str(d), mode])
-        props = ["-Dtest.run.id=RG", "-Dtest.batch.launch-argv=" + argv, "-Dtest.batch.run-dir=" + str(d / "runs")]
-        props += [] if gate is None else ["-Dtest.batch.meta-gate=" + gate]
+        props = ["-Dtest.run.id=RG", "-Dtest.batch.launch-argv=" + argv, "-Dtest.batch.run-dir=" + str(d / "runs"), "-Dtest.batch.docker-bin=" + _fake]
+        props += ([] if gate is None else ["-Dtest.batch.meta-gate=" + gate]) + list(props_extra)
         r = subprocess.run([JAVA] + props + ["-cp", str(_cls), "MetaGateProbe", str(d)] + list(extra), capture_output=True, text=True, timeout=120)
         evs = [l.split() for l in (d / "events.log").read_text().splitlines()] if (d / "events.log").exists() else []
         start = {t: float(x) for k, t, x in evs if k == "S"}
@@ -325,6 +325,8 @@ else:
         overlaps = sum(1 for a, b in zip(order, order[1:]) if start[b] < release.get(a, 0.0))
         bodies = sum(1 for a, b in zip(order, order[1:]) if start[b] < end.get(a, 0.0))      # 다음 시작이 앞 실행의 끝보다 이르다 = Job 본문 병렬 유지
         exits = (r.stdout.strip().split("EXITS=")[-1] if "EXITS=" in r.stdout else r.stdout + r.stderr)
+        if raw:
+            return r, start
         return overlaps, exits, len(start), bodies
 
     _on = _gate_run("on")
@@ -339,8 +341,27 @@ else:
           _gate_run("on", "nometa")[:3], (0, "1,1,1", 3))
     _fp = _gate_run("on", extra=("fail-probe",))
     check("REQ-530a(T18): 메타 조회 오류 → 게이트를 바로 놓는다(fail open — 시작이 겹친다, 결과 그대로)", (_fp[0] >= 1, _fp[1], _fp[2]), (True, "0,0,0", 3))
-    check("REQ-530a(T18): 게이트 기본값 — test.batch.forms=required 일 때만 켜진다(F1 Boot·HTTP 경로 불변)",
-          [x for x in (TEMPLATES / "BatchLauncher.java").read_text(encoding="utf-8").splitlines() if "static boolean metaGateOn(" in x or 'System.getProperty("test.batch.meta-gate"' in x] != [], True)
+    _fpw = _gate_run("on", extra=("fail-probe",), raw=True)[0]
+    check("REQ-530a(final #2): 메타 조회 오류 → JVM 당 WARN 1줄 '[bbtg] batch meta gate disabled: <reason>' (launch 3번이어도 1줄)",
+          [l.startswith("[bbtg] batch meta gate disabled: ") and "probe down" in l for l in _fpw.stderr.splitlines() if "meta gate disabled" in l], [True])
+    _fms = _gate_run(None, props_extra=("-Dtest.batch.forms=required", "-Dtest.batch.jvm-props={}"))
+    _fnone = _gate_run(None)
+    check("REQ-530a(T18 #4): 게이트 기본값 — test.batch.forms=required 면 직렬화(겹침 0), 표식이 없으면(F1 Boot·HTTP 경로) 겹친다",
+          ((_fms[0], _fms[1]), (_fnone[0] >= 1, _fnone[1])), ((0, "0,0,0"), (True, "0,0,0")))
+    _mr = _gate_run("on", extra=("missing",), raw=True)[0]
+    _mo = _mr.stdout.strip().split("MISSING=")[-1]
+    check("REQ-530a(T18 #1): 실행 파일이 없어 시작에 실패한 launch 는 게이트를 놓는다 — 다른 스레드의 다음 launch 가 막히지 않는다",
+          (_mo.split(";SECOND=")[0].startswith("IOException:"), _mo.split(";SECOND=")[-1]), (True, "exit:0"))
+    _hr, _hs = _gate_run("on", "hangfirst", extra=("hangfirst",), raw=True)
+    _ho = _hr.stdout.strip().split("GATE_TIMEOUT=")[-1]
+    _gap = (_hs.get("TG1", 0) - _hs.get("TG0", 0)) if "TG0" in _hs and "TG1" in _hs else -1
+    check("REQ-530a(T18 #1): 메타를 쓰지 않는 실행의 시한(< 60초)이 지나면 게이트를 놓는다 — 다음 launch 는 그 시한 뒤 바로 시작",
+          (_ho.split(";SECOND=")[0].startswith("AssertionError:batch timeout"), _ho.split(";SECOND=")[-1], 1.5 <= _gap <= 6.0),
+          (True, "exit:0", True))
+    _br = _gate_run("on", "hangfirst", extra=("bounded",), raw=True)[0]
+    _bo = _br.stdout.strip().split("BOUNDED=")[-1]
+    check("REQ-530a(T18 #2): 게이트 대기는 launch 시한으로 묶인다 — 시한 안에 못 잡으면 분명한 문구로 실패",
+          (_bo.startswith("AssertionError:batch meta gate wait timed out after PT1S"), "TG1" in _bo or "tid" in _bo), (True, True))
     # REQ-028: 타임아웃 → 가짜 docker 로 rm -f 호출 검증
     subprocess.run([JAVAC, "-d", str(_cls), str(SUPPORT / "SlowMain.java")], check=True)
     slow_argv = json.dumps([JAVA, "-cp", str(_cls), "SlowMain"])

@@ -1407,8 +1407,23 @@ if _JDK17:
     _tr = {l.rsplit("class=", 1)[1] for l in _lines(_quiet, "BBTG_AGENT clock test transformed class=")}
     _pf = {l.rsplit("class=", 1)[1] for l in _lines(_quiet, "BBTG_AGENT clock test prefiltered class=")}
     check("REQ-537a: constant-pool prefilter skips classes without time constants (transformed set excludes them)",
-          ("ClockScenario" in _tr, "ClockScenarioNoTime" in _tr, "ClockScenarioNoTime" in _pf, "ClockScenario" in _pf, "RealHelper" in (_tr | _pf)),
+          ("ClockScenario" in _tr, "ClockScenario$NoTime" in _tr, "ClockScenario$NoTime" in _pf, "ClockScenario" in _pf, "RealHelper" in (_tr | _pf)),
           (True, False, True, False, False))
+    check("REQ-537a(final #1): scope 경계 — 이름만 접두가 같은 형제 클래스(ClockScenarioSibling)는 변환·사전 필터 대상이 아니고 실제 시각을 본다",
+          ("ClockScenarioSibling" in (_tr | _pf), isinstance(_quiet["results"].get("sibling_minus_real_ms"), int) and abs(_quiet["results"]["sibling_minus_real_ms"]) < 5000),
+          (False, True))
+    # final #1: 패키지 형제 — scope=com.acme.job 은 com.acme.job.*(중첩 포함)만, com.acme.jobs2.* 는 그대로
+    _scope_cls = _atmp("rsj-clockscope-")
+    _scope_c = subprocess.run([JAVAC, "-encoding", "UTF-8", "-g", "-d", str(_scope_cls)] + [str(x) for x in sorted((SUPPORT / "clockscope").rglob("*.java"))],
+                              capture_output=True, text=True) if _ok_build else None
+    _far = (_dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=2)).strftime("%H:%M:%S")
+    _scope_run = _run_clock(_scope_cls, "com.acme.job.JobMain", [], _clock_cfg(_far, scope="com.acme.job")) \
+        if _scope_c is not None and _scope_c.returncode == 0 else dict(_NOCLK)
+    _sr = _scope_run["results"]
+    check("REQ-537a(final #1): scope=com.acme.job → com.acme.job.JobMain·JobMain$Inner 이동, 형제 패키지 com.acme.jobs2.Sibling 은 실제 시각",
+          (_scope_run["rc"], _sr.get("job_minus_real_ms", 0) > 3_600_000, _sr.get("inner_minus_real_ms", 0) > 3_600_000,
+           isinstance(_sr.get("sibling_minus_real_ms"), int) and abs(_sr["sibling_minus_real_ms"]) < 5000),
+          (0, True, True, True))
 
     # first_read 호출자 — JDK 프레임 건너뜀(fix #5), 8스레드 동시 첫 읽기 1회(fix #6)
     _opt = _run_clock(_clk_cls, "ClockScenario", ["optref"], _clock_cfg(_clock_target())) if _clk_ok else dict(_NOCLK)

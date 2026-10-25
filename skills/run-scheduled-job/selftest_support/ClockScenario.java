@@ -3,7 +3,7 @@
 // 스파이크 ClockApp 14변형(범위 안 13 + 범위 밖 1)을 인자로 받는다: <variant> <target HH:mm:ss>.
 //   범위 안: lt ltz ldt instant zdt millis calendar date clock-stored methodref dateref inner nested
 //   범위 밖: realhelper — 시각을 범위 밖 클래스(RealHelper)에서 읽으므로 이동되지 않아 TIMEOUT 이어야 한다.
-// 그 밖 모드: now(이동량·존·로케일 보존 관측), quiet(범위 안 시각 읽기 없음 + 사전 필터 대상 ClockScenarioNoTime 적재),
+// 그 밖 모드: now(이동량·존·로케일 보존 관측), quiet(범위 안 시각 읽기 없음 + 사전 필터 대상 ClockScenario$NoTime 적재 + 접두만 같은 형제 ClockScenarioSibling 적재),
 //   optref(JDK 가 메서드 참조를 호출 — first_read 호출자는 첫 앱 프레임), threads8(8스레드 동시 첫 읽기 — first_read 1회).
 // 출력: stdout 에 `RESULT <key>=<value>` 한 줄씩. 모든 변형은 10초 안에 끝난다(발화 대기 상한 8초).
 import java.time.Clock;
@@ -38,6 +38,16 @@ public class ClockScenario {
         static final Clock STORED = Clock.systemDefaultZone();
         static final Supplier<LocalTime> REF = LocalTime::now;
         static final Supplier<Date> DATE_REF = Date::new;
+    }
+
+    /** 범위 안(ClockScenario 의 중첩 클래스 — `$` 경계)이지만 상수 풀에 시각 관련 UTF8 이 없다 → 사전 필터가 ByteBuddy 에 넘기지 않는다. */
+    static final class NoTime {
+        private NoTime() {
+        }
+
+        static int compute(int value) {
+            return value * 2;
+        }
     }
 
     static final class Nested {
@@ -194,20 +204,21 @@ public class ClockScenario {
 
     /** 범위 안 시각 읽기 없음 — 범위 안이지만 시각 상수가 없는 클래스(사전 필터 대상)와 범위 밖 헬퍼만 부른다. */
     static void quiet() throws InterruptedException {
-        result("notime", ClockScenarioNoTime.compute(21));
+        result("notime", NoTime.compute(21));
+        result("sibling_minus_real_ms", ClockScenarioSibling.millis() - RealHelper.millis());   // 이름만 접두가 같은 형제 — 범위 밖(final review #1)
         long r0 = RealHelper.millis();
         Thread.sleep(100);
         result("slept_real_ms", RealHelper.millis() - r0);
     }
 }
 
-/** 범위 안(이름이 ClockScenario 로 시작)이지만 상수 풀에 시각 관련 UTF8 이 없다 → 사전 필터가 ByteBuddy 에 넘기지 않는다. */
-final class ClockScenarioNoTime {
-    private ClockScenarioNoTime() {
+/** 이름은 "ClockScenario" 로 시작하지만 scope=ClockScenario 의 클래스·중첩 클래스가 아니다 → 변환·사전 필터 대상이 아니어야 한다(final review #1). */
+final class ClockScenarioSibling {
+    private ClockScenarioSibling() {
     }
 
-    static int compute(int value) {
-        return value * 2;
+    static long millis() {
+        return System.currentTimeMillis();
     }
 }
 

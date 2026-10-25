@@ -117,16 +117,29 @@ final class BatchLauncher {
         try {
             return metaProbe.recorded(tid);
         } catch (Exception e) {
+            if (META_GATE_WARNED.compareAndSet(false, true)) {          // 조용한 보호 소실을 남긴다 — JVM 당 1회 (final review #2)
+                System.err.println("[bbtg] batch meta gate disabled: " + e);
+            }
             return true;
         }
     }
+    private static final java.util.concurrent.atomic.AtomicBoolean META_GATE_WARNED = new java.util.concurrent.atomic.AtomicBoolean();
 
     static Result launch(String tid, List<String> appArgs, Duration timeout) throws IOException, InterruptedException {
         List<String> cmd = buildCommand(tid, appArgs);
         java.util.Map<String, String> env = buildEnv(tid);                       // 게이트를 잡기 전에 — 여기서 실패해도 게이트가 남지 않는다
         java.util.concurrent.locks.ReentrantLock gate = metaGateOn(tid, appArgs) ? META_GATE : null;
-        if (gate != null) gate.lockInterruptibly();
-        Exec x = exec(tid, cmd, env, timeout, gate);
+        Duration runTimeout = timeout;
+        if (gate != null) {                                                       // 대기도 launch 시한 안 — 무한 대기 금지 (Task 18 리뷰 #2)
+            long waitStart = System.nanoTime();
+            if (!gate.tryLock(timeout.toNanos(), TimeUnit.NANOSECONDS)) {
+                throw new AssertionError("batch meta gate wait timed out after " + timeout + " (tid=" + tid
+                        + ") — 같은 JVM 의 다른 F2 실행이 JobRepository 생성 게이트를 쥐고 있다. 그 실행의 메타가 기록되지 않거나 끝나지 않는지 확인하세요");
+            }
+            runTimeout = timeout.minusNanos(System.nanoTime() - waitStart);
+            if (runTimeout.isNegative() || runTimeout.isZero()) runTimeout = Duration.ofMillis(1);
+        }
+        Exec x = exec(tid, cmd, env, runTimeout, gate);
         if (!x.exited()) {
             AssertionError timeoutError = new AssertionError("batch timeout after " + timeout + ": " + redact(String.valueOf(appArgs))
                     + " (container " + containerName(tid) + (x.rmProblem() == null ? " removed)" : " rm failed)"));

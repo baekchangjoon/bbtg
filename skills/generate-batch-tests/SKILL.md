@@ -426,6 +426,8 @@ class SettleBatchBlackBoxTest {
 
 ### 4c 지원 클래스
 
+`BatchLauncher.launch`는 비 Boot(F2) 실행의 JobRepository 생성 구간을 JVM 안 잠금(메타 게이트)으로 직렬화한다(MySQL SERIALIZABLE `createJobInstance` 교착 회피, `run-batch-job` SKILL 참고). 잠금은 테스트 JVM 안에서만 유효하므로 surefire `forkCount`를 1보다 크게 두거나 같은 DB로 실행기를 동시에 돌리면 보호되지 않는다. 생성 테스트는 이 게이트를 직접 다루지 않는다.
+
 `BatchLauncher`는 `TestSchema`를 참조하므로 1회 실행형이 없는 프로젝트도 컴파일에 필요하다. 템플릿 위치:
 
 | 출처 | 파일 |

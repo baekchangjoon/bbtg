@@ -2911,7 +2911,13 @@ check("REQ-537a: clock_lead_ms max/min rules incl. too close to midnight",
        _ap.clock_lead_ms(30000, 1000, "00:00:01", "after"), _ap.clock_lead_ms(30000, 1000, "00:00:20", "window"),
        _ap.clock_lead_ms(30000, 1000, "00:00:03", "after"), _ap.clock_lead_ms(30000, 1000, "00:00:01", "equals"),
        _ap.clock_lead_ms(30000, 1000, "02:00", "after")],
-      [(30000, None), (6000, None), (None, _T5_MIDNIGHT), (19000, None), (2000, None), (30000, None), (30000, None)])
+      [(30000, None), (6000, None), (None, _T5_MIDNIGHT), (19000, None), (None, _T5_MIDNIGHT), (30000, None), (30000, None)])
+check("REQ-537a(final #6): 자정 보정으로 줄어든 lead_eff 가 READY_MARGIN 하한(5000 + 2000ms)보다 작으면 같은 자정 사유로 미리 미지원 — --fire-lead 로 못 고치는 'ready too close' 방지",
+      [_ap.clock_lead_ms(30000, 1000, "00:00:07", "after"), _ap.clock_lead_ms(30000, 1000, "00:00:08", "window"), _ap.clock_lead_ms(3000, 1000, "02:00", "after")],
+      [(None, _T5_MIDNIGHT), (7000, None), (3000, None)])
+_sl_src = (_REPO / "skills/generate-scheduled-tests/templates/ScheduledLauncher.java").read_text(encoding="utf-8")
+check("REQ-537a(final #6): agent_plan.READY_MARGIN_MS == ScheduledLauncher.READY_MARGIN_S × 1000",
+      ("static final long READY_MARGIN_S = %d;" % (_ap.READY_MARGIN_MS // 1000)) in _sl_src, True)
 _t5_mid = dict(_T5_HR, clock=dict(_T5_HR["clock"], target="00:00:01", compare="after"))
 check("REQ-537a: plan records lead_eff; too close to midnight → lead_ms None + trigger_unavailable reason",
       (_ap.plan(_t5_mid, [])["clock"]["lead_ms"], _t5_reasons(_t5_mid)),

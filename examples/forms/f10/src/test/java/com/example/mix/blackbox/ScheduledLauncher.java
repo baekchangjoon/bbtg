@@ -1046,8 +1046,8 @@ final class ScheduledLauncher implements AutoCloseable {
         }
     }
 
-    /** 4c S-I6: 동거 무력화 사이트(role cohabitant 의 cron4j_suppress·cronutils_suppress, cron_main 엔트리는 4b suppress 도)가 준비 + READY_MARGIN_S 까지
-     *  `BBTG_AGENT applied site=<id> action=` 줄을 내야 한다. 아니면 정지 후 AssertionError("agent suppress not applied: <site id>") — 무력화되지 않은 동거가 원래 주기로
+    /** 4c S-I6: 동거 무력화 사이트(role cohabitant 의 cron4j_suppress·cronutils_suppress, cron_main 엔트리는 4b suppress 도)가 준비 뒤 시한까지
+     *  `BBTG_AGENT applied site=<id> action=` 줄을 내야 한다(시한 = 준비 + max(READY_MARGIN_S, observe.window_s)). 아니면 정지 후 AssertionError("agent suppress not applied: <site id>") — 무력화되지 않은 동거가 원래 주기로
      *  돌아 대상 관측을 오염시키지 않게. --bbtg.agent.fire 로 fire 가 된 사이트는 대상이 아니다. 4b 엔트리의 suppress 는 4b 동작 그대로(검사 없음). */
     void awaitSuppressApplied(Map<String, Object> entry, Map<String, Object> agent, java.util.Set<String> fireSites) throws Exception {
         boolean cronMain = "cron_main".equals(entry.get("kind"));
@@ -1059,7 +1059,9 @@ final class ScheduledLauncher implements AutoCloseable {
             if ("cron4j_suppress".equals(action) || "cronutils_suppress".equals(action) || (cronMain && "suppress".equals(action))) pending.add(id);
         }
         if (pending.isEmpty()) return;
-        Instant deadline = readyAt.plusSeconds(READY_MARGIN_S);
+        Object win = MiniJson.map(entry.get("observe")).get("window_s");          // final review #5: 준비 뒤 늦게 루프에 들어가는 동거(첫 ttn 호출이 늦음)를 거짓 실패시키지 않게
+        long waitS = Math.max(READY_MARGIN_S, win instanceof Number ? ((Number) win).longValue() : 0L);
+        Instant deadline = readyAt.plusSeconds(waitS);
         while (true) {
             java.util.Set<String> seen = java.util.concurrent.ConcurrentHashMap.newKeySet();
             List<String> snapshot = List.copyOf(pending);                                         // 읽기 스레드가 볼 고정 목록
@@ -1072,7 +1074,7 @@ final class ScheduledLauncher implements AutoCloseable {
             failIfExited();
             if (!Instant.now().isBefore(deadline)) {
                 stop();
-                throw new AssertionError("agent suppress not applied: " + pending.get(0));
+                throw new AssertionError("agent suppress not applied: " + pending.get(0));   // 문구는 spec §13 정본 그대로 (동거 루프가 아직 첫 ttn 을 부르지 않았을 수도 있다)
             }
             Thread.sleep(500);
         }

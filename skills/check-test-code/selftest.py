@@ -1888,6 +1888,8 @@ check("REQ-534d: BB2 count(\"POST\", 무관한 경로) → 위반 (green before 
       _bb2_plain("", 'org.junit.jupiter.api.Assertions.assertEquals(1, WireMockStubs.count("POST", "/unrelated"));'), True)
 check("REQ-534d: BB2 count(\"/t/\" 경로가 첫 인자, 둘째 인자 무관) → 첫 인자를 경로로 본다 (green before and after)",
       _bb2_plain("", 'org.junit.jupiter.api.Assertions.assertEquals(1, WireMockStubs.count("/t/" + tid + "/x"));'), False)
+check("REQ-534d(T18 #5): BB2 인자 2개이고 첫 인자가 \"/…\" 경로 리터럴이면 첫 인자를 경로로 본다(둘째 인자 \"POST\" 는 경로 아님)",
+      _bb2_plain("", 'org.junit.jupiter.api.Assertions.assertEquals(1, WireMockStubs.count("/t/" + tid + "/x", "POST"));'), False)
 _MIXED = _OK.replace("class T {", 'class T { @Test void oneShot_y() throws Exception { BatchLauncher.launchPlainMain("T2", "e", null, Map.of(), Duration.ofMinutes(1)); } ', 1)
 _MIXED = "\n".join(l for l in _MIXED.splitlines() if "ResourceLock" not in l).replace("import java.util.List;", "import java.util.List; import java.util.Map;")
 check("REQ-534d: launch + launchPlainMain 혼용 클래스(db_per_test, 락 없음) → BB4",

@@ -139,8 +139,8 @@ final class ClockInstaller {
             }
         };
         ElementMatcher.Junction<TypeDescription> scope = none();
-        for (String prefix : clock.scope) {
-            scope = scope.or(nameStartsWith(prefix));
+        for (String prefix : clock.scope) {                // 경계: 같은 이름 · prefix + "." · prefix + "$" (탐지기 D8 과 같다 — final review #1)
+            scope = scope.or(named(prefix)).or(nameStartsWith(prefix + ".")).or(nameStartsWith(prefix + "$"));
         }
         ClassFileTransformer raw = new AgentBuilder.Default(new ByteBuddy().ignore(none()))
                 .disableClassFormatChanges()
@@ -494,12 +494,17 @@ final class ClockInstaller {
             this.trace = trace;
         }
 
+        /** internal name(`a/b/C$D`) 이 internal 접두의 클래스 자신·하위 패키지·중첩 클래스인가 — `com/acme/job` 은 `com/acme/jobs2/X` 를 덮지 않는다. */
+        static boolean inScopeName(String internalName, String prefix) {
+            return internalName.equals(prefix) || internalName.startsWith(prefix + "/") || internalName.startsWith(prefix + "$");
+        }
+
         boolean inScope(String internalName) {
             if (internalName == null) {
                 return false;
             }
             for (String prefix : internalScope) {
-                if (internalName.startsWith(prefix)) {
+                if (inScopeName(internalName, prefix)) {
                     return true;
                 }
             }

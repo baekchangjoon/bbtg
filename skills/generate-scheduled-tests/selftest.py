@@ -1632,6 +1632,14 @@ def _t11_start(base_props):
                                          "via": "agent", "neutralized_by": "agent"}]},
         "f9-cu-unix": {"cohabitants": [{"name": "com.example.cu.ReportMain#audit@1", "form": "F9", "scheduler": "cron-utils", "expr": "*/5 * * * *", "controllable": True}]},
         "f9-cu-far": {"cohabitants": [{"name": "com.example.cu.ReportMain#audit@1", "form": "F9", "scheduler": "cron-utils", "expr": "0 3 * * *", "controllable": True}]},
+        # final #3: cron-utils CRON4J 정의 동거(일·요일 AND) — 2026-10-17(토) 17일·월요일: unix OR 면 발화, cron4j AND 면 비발화
+        "f9-cu-c4jdef": {"cohabitants": [{"name": "com.example.cu.ReportMain#audit@1", "form": "F9", "scheduler": "cron-utils", "expr": "* * 17 * 1", "controllable": True,
+                                          "cron_dialect": "cron4j", "zone": "UTC"}]},
+        "f9-cu-nodialect": {"cohabitants": [{"name": "com.example.cu.ReportMain#audit@1", "form": "F9", "scheduler": "cron-utils", "expr": "* * 17 * 1", "controllable": True}]},
+        # final #3: 존 — 09:00Z = 18:00 KST: Asia/Seoul 이면 창 안 발화, 존 없으면(UTC 09시) 비발화
+        "f9-cu-seoul": {"cohabitants": [{"name": "com.example.cu.ReportMain#audit@1", "form": "F9", "scheduler": "cron-utils", "expr": "* 18 * * *", "controllable": True,
+                                         "cron_dialect": "unix", "zone": "Asia/Seoul"}]},
+        "f9-cu-nozone": {"cohabitants": [{"name": "com.example.cu.ReportMain#audit@1", "form": "F9", "scheduler": "cron-utils", "expr": "* 18 * * *", "controllable": True}]},
         "f9-unc": {"cohabitants": [{"name": "com.example.c4j.CronMain#run@2", "form": "F9", "scheduler": "cron4j", "expr": "* * * * *", "controllable": False}],
                    "cohabitants_uncontrolled": ["com.example.c4j.CronMain#run@2"]},
     }
@@ -1643,7 +1651,8 @@ def _t11_start(base_props):
     # ── suppress 미적용 fail fast (S-I6, REQ-542a) ──
     cu_ready = ready("agent_marker", "BBTG_AGENT applied site=cronutils:ReportMain#settleLoop:31@4e0d0d57 action=cronutils_fire")
     bm_sup = bm("sup", scheduler="cron-utils", trigger={"kind": "cronutils.hardcoded", "overrides": []}, injection={"mode": "agent"},
-                agent=dict(_T11_CU_AGENT, sites=_T11_CU_AGENT["sites"] + [dict(_T11_C4J_SUP)]), readiness=cu_ready)
+                agent=dict(_T11_CU_AGENT, sites=_T11_CU_AGENT["sites"] + [dict(_T11_C4J_SUP)]), readiness=cu_ready,
+                observe={"window_s": 5})           # final #5: suppress 대기 시한 = 준비 + max(5, observe.window_s) — 5초로 둬서 기존 시한 단언을 유지
     applied = lambda sid, action: "BBTG_AGENT applied site=%s action=%s" % (sid, action)  # noqa: E731
     a_target = applied("cronutils:ReportMain#settleLoop:31@4e0d0d57", "cronutils_fire")
     a_report = applied("cronutils:ReportMain#reportLoop:22@dd41b12a", "cronutils_suppress")
@@ -1651,11 +1660,16 @@ def _t11_start(base_props):
     a_c4j = applied("cron4j:CronMain#main:19", "cron4j_suppress")
     sc("T9", "sup-missing", "start", bm_sup, conf={"FAKE_DOCKER_LOGS": "\n".join(["x", a_target, a_report, a_c4j])})
     sc("T9", "sup-all", "start", bm_sup, conf={"FAKE_DOCKER_LOGS": "\n".join(["x", a_target, a_report, a_audit, a_c4j])})
+    bm_sup_win = bm("sup-win", scheduler="cron-utils", trigger={"kind": "cronutils.hardcoded", "overrides": []}, injection={"mode": "agent"},
+                    agent=dict(_T11_CU_AGENT, sites=_T11_CU_AGENT["sites"] + [dict(_T11_C4J_SUP)]), readiness=cu_ready,
+                    observe=dict(base.get("observe") or {}, window_s=9))
+    sc("T9", "sup-missing-win", "start", bm_sup_win,
+       conf={"FAKE_DOCKER_LOGS": "\n".join(["x", a_target, a_report, a_c4j])})
     # cron_main 엔트리의 4b suppress 동거(같은 main 의 executor 등록)도 같은 규칙 / 4b 엔트리(executor_task)는 4b 동작 그대로(검사 없음)
     ex_sup = {"id": "executor:Poll#start:42", "class": "com.example.Poll", "method": "start", "line": 42, "action": "suppress", "role": "cohabitant", "of": "x"}
     bm_sup4b = bm("sup-4bsite", scheduler="cron4j", trigger={"kind": "cron4j.hardcoded", "overrides": []}, injection={"mode": "agent"},
                   agent={"sites": [dict(_T11_C4J_AGENT["sites"][0]), ex_sup], "quartz": [], "clock": None},
-                  readiness=ready("agent_marker", applied("cron4j:CronMain#main:18", "cron4j_fire")))
+                  readiness=ready("agent_marker", applied("cron4j:CronMain#main:18", "cron4j_fire")), observe={"window_s": 5})
     sc("T9", "sup-4bsite", "start", bm_sup4b, conf={"FAKE_DOCKER_LOGS": "x\n" + applied("cron4j:CronMain#main:18", "cron4j_fire")})
     bm_4b = bm("sup-4bentry", kind="executor_task", scheduler=None, trigger={"kind": "executor.hardcoded", "overrides": []}, injection={"mode": "agent"},
                agent={"sites": [dict(ex_sup, role="target", action="fire"), dict(ex_sup, id="timer:Audit#init:31", line=31)], "quartz": []},
@@ -1837,6 +1851,9 @@ def _t11_finish(st):
     # ── 가드 (REQ-542a) ──
     g = {n: (res("g-" + n)[0].get("guard") or "")[:5] for n in ("neut", "ctrl", "unix", "c4j-far", "c4j-near", "f9-c4j", "f9-c4j-neut", "f9-cu-unix", "f9-cu-far", "f9-unc")}
     check("REQ-542a: guard skips cohabitants neutralized_by agent", (g["neut"], g["ctrl"], g["f9-c4j-neut"], g["f9-unc"]), ("OK", "FAIL ", "OK", "OK"))
+    g3 = {n: (res("g-" + n)[0].get("guard") or "")[:5] for n in ("f9-cu-c4jdef", "f9-cu-nodialect", "f9-cu-seoul", "f9-cu-nozone")}
+    check("REQ-542a(final #3): F9 동거 가드는 cohabitants[].cron_dialect·zone 을 쓴다 (cron4j AND·Asia/Seoul; 없으면 필드 수·UTC)",
+          (g3["f9-cu-c4jdef"], g3["f9-cu-nodialect"], g3["f9-cu-seoul"], g3["f9-cu-nozone"]), ("OK", "FAIL ", "FAIL ", "OK"))
     check("REQ-542a: guard evaluates unix/cron4j cohabitant crons (5 fields)",
           (g["unix"], g["c4j-far"], g["c4j-near"], g["f9-c4j"], g["f9-cu-unix"], g["f9-cu-far"],
            "com.example.c4j.CronMain#run@2" in (res("g-f9-c4j")[0].get("guard") or "")),
@@ -1850,6 +1867,9 @@ def _t11_finish(st):
     check("REQ-542a: cohabitant suppress site without applied line by readiness → 'agent suppress not applied: <site id>'",
           (rv.get("error"), "stop -t 10 bbtg-R1-T9" in lines, rv.get("readyAt"), 4500 <= (num(rv, "elapsed_ms") or 0) < 12000),
           ("AssertionError: agent suppress not applied: cronutils:ReportMain#auditLoop:40@e98da815", True, None, True))
+    rv, _l = res("sup-missing-win")
+    check("REQ-542a(final #5): suppress applied 대기 시한 = 준비 + max(READY_MARGIN_S, observe.window_s) — 준비 뒤 늦게 루프에 들어가는 동거를 거짓 실패시키지 않는다",
+          (rv.get("error"), 8500 <= (num(rv, "elapsed_ms") or 0) < 16000), ("AssertionError: agent suppress not applied: cronutils:ReportMain#auditLoop:40@e98da815", True))
     rv, lines = res("sup-all")
     check("REQ-542a: all suppress sites applied → passes", (rv.get("error"), rv.get("readyAt") not in (None, "null"), rv.get("cfgAfter")), (None, True, "false"))
     check("REQ-542a: cron_main entry with a 4b suppress cohabitant → same rule; 4b entry (executor_task) unchanged (no suppress check)",

@@ -131,7 +131,7 @@ Maven·MySQL/MariaDB 범위, batch-map `probe.verified == true`와 `forms-probe.
 
 선택한 테스트 클래스(`--test-classes`, 패턴 포함. 비면 `src/test/java`의 파일)가 `generation: unsupported`인 batch-map의 테스트(`<Name>BatchBlackBoxTest`)이면 그 사유와 함께 exit 3이다(override 없이 원래 설정으로 돌지 않게).
 
-비 Boot(F2) 테스트는 동시에 실행되므로, `BatchLauncher`는 실행마다 메타 게이트를 잡고 컨테이너를 띄운 뒤 그 실행의 `BATCH_JOB_EXECUTION_PARAMS` `bbtg.tid` 행이 보이거나 프로세스가 끝나면(최대 60초, 조회 오류면 바로) 놓는다. Spring Batch의 `SERIALIZABLE` JobRepository 생성 트랜잭션이 MySQL에서 동시에 돌면 `BATCH_JOB_INSTANCE` gap lock 교착으로 한쪽이 메타 없이 exit 1로 끝나기 때문이다. 생성 구간만 직렬화되고 Job 본문은 병렬 그대로다(`-Dtest.batch.meta-gate=on|off`로 강제 가능).
+비 Boot(F2) 테스트는 동시에 실행되므로, `BatchLauncher`는 실행마다 메타 게이트를 잡고 컨테이너를 띄운 뒤 그 실행의 `BATCH_JOB_EXECUTION_PARAMS` `bbtg.tid` 행이 보이거나 프로세스가 끝나면(최대 60초, 조회 오류면 바로) 놓는다. Spring Batch의 `SERIALIZABLE` JobRepository 생성 트랜잭션이 MySQL에서 동시에 돌면 `BATCH_JOB_INSTANCE` gap lock 교착으로 한쪽이 메타 없이 exit 1로 끝나기 때문이다. 생성 구간만 직렬화되고 Job 본문은 병렬 그대로다(`-Dtest.batch.meta-gate=on|off`로 강제 가능). 게이트 대기도 각 launch 시한 안에 들어가며, 시한 안에 못 잡으면 `batch meta gate wait timed out after …`로 실패한다. 메타 조회가 실패하면(DB 자격 없음·메타 테이블 없음 등) 게이트를 바로 놓고 JVM 당 한 번 `[bbtg] batch meta gate disabled: <사유>`를 stderr에 남긴다. **게이트는 테스트 JVM 안의 잠금이다** — surefire `forkCount > 1`이나 같은 DB를 쓰는 run-batch-job 두 개가 동시에 돌면 서로를 막지 못한다.
 
 `--launch`도 비 Boot 프로젝트면 같은 사전 검사를 거친다(실패 시 exit 3, 배치 실행 없음). 통과하면 테스트 경로와 같은 주입(`JAVA_TOOL_OPTIONS` env, overlay `docker/bbtg-overlay/T<RUN_ID>LNCH0001/` 마운트 — 끝나면 지움)으로 1회 실행한다. Boot 프로젝트의 `--launch`는 그대로다.
 

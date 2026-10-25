@@ -609,7 +609,7 @@ def main():
     # 앱 사용자(-Dtest.db.user): TestSchema 가 스키마별 GRANT 대상으로 쓴다 — 미지정이면 compose scheduled 의 SPRING_DATASOURCE_USERNAME/PASSWORD
     sched_env = _service_env(cfg, "scheduled")
     # 비 Boot compose 에는 SPRING_DATASOURCE_* 가 없다 — 사용자·URL·비밀번호는 runtime.json container_db. 비밀번호 폴백은 argv(-Dtest.db.password)가
-    # 아니라 env BBTG_SCHED_DB_PASSWORD 로만 넘긴다 (spec §8.1: 비밀은 env 로만). --db-password 를 명시하면 2차와 같이 -Dtest.db.password 다
+    # 아니라 env BBTG_SCHED_DB_PASSWORD 로만 넘긴다 (spec §8.1: 비밀은 env 로만). --db-password 를 명시해도 argv 가 아니라 env BBTG_DB_PASSWORD 로만 간다(T12-e)
     nb_db = (rbj.load_runtime(project_dir).get("container_db") or {}) if nonboot else {}
     db_user = a.db_user or _literal(sched_env.get("SPRING_DATASOURCE_USERNAME")) or _literal(nb_db.get("user"))
     db_password = a.db_password or _literal(sched_env.get("SPRING_DATASOURCE_PASSWORD"))

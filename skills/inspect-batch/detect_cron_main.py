@@ -567,9 +567,24 @@ def _cronutils_sites(ctx: _Ctx, k: _K) -> list:
                     s["expr_text"] = p.group(2).strip()
                     if s["dialect"] is None:
                         s["problems"].append("trigger_unavailable: cron-utils cron definition not statically resolvable (CronType at %s:%d)" % (k.name, s["line"]))
-            s["zone"] = _zone_of(body[loop[1]:loop[2]] + " " + body)
+            s["zone"] = _loop_zone(body[loop[1]:loop[2]], body)
             out.append(s)
     return out
+
+
+_NOW_ZONE_VAR = re.compile(r"\bnow\s*\(\s*([A-Za-z_]\w*)\s*\)")
+
+
+def _loop_zone(loop_src: str, body: str) -> str:
+    """루프의 비교식·now(zone) 에 쓰인 존만 (final review #7): 루프 안 리터럴 → 루프 안 now(<변수>) 의 그 메서드 안 대입 리터럴 → UTC.
+    루프 밖 로깅용 ZoneId.of 는 보지 않는다."""
+    if _ZONE.search(loop_src or ""):
+        return _zone_of(loop_src)
+    for v in _NOW_ZONE_VAR.finditer(_ds._mask(loop_src or "")):
+        a = re.search(r"\b%s\s*=(?!=)\s*([^;]*);" % re.escape(v.group(1)), body or "")
+        if a and _ZONE.search(a.group(1)):
+            return _zone_of(a.group(1))
+    return "UTC"
 
 
 def _zone_of(text: str) -> str:
@@ -848,7 +863,7 @@ def _hand_rolled_sites(ctx: _Ctx, mk: _K, mmem: dict) -> list:
                      "job_k": wc[0] if wc else mk, "job_m": wc[1]["name"] if wc else mem["name"],
                      "label": wc[1]["name"] if wc else (mem["name"] if mem["name"] != "main" else _strip_suffix(mk.name)),
                      "target": target, "compare": _compare(cm), "granularity": _granularity(target, cond_src + " " + loop_src),
-                     "zone": _zone_of(loop_src), "loop_sleep_ms": _sleep_ms(ctx, mk, mem, loop_masked, loop_src, lo),
+                     "zone": _loop_zone(loop_src, body), "loop_sleep_ms": _sleep_ms(ctx, mk, mem, loop_masked, loop_src, lo),
                      "ext_reads": ext, "jdk_read": bool(_TIME_READ.search(loop_masked)), "window_ms": _window_ms(cond_src)}
                 out.append(s)
                 break
@@ -1027,7 +1042,8 @@ def _f9_cohabitant(ctx: _Ctx, o: dict) -> dict:
          "effects": _dr._effects_json(f["eff"], f["urls"]), "blocked_by": None, "site": _site_json(o), "trigger_kind": f["tkind"],
          "_unknown": f["eff"]["db_calls"] and not f["eff"]["order"] and not f["urls"], "_overrides": [], "_args": []}
     if o["scheduler"] in ("cron-utils", "cron4j") and not o.get("in_lambda") and not f["problems"] and isinstance(f["expr"], str) and f["expr"].strip():
-        c.update(controllable=True, via="agent", neutralized_by="agent", expr=f["expr"])
+        c.update(controllable=True, via="agent", neutralized_by="agent", expr=f["expr"],
+                 cron_dialect=o.get("dialect"), zone=o.get("zone") or "UTC")   # 가드가 무력화 해제 시에도 방언·존으로 계산 (final review #3)
     return c
 
 
@@ -1079,12 +1095,17 @@ def _exit_mapping(s: dict) -> dict:
     return dict(sorted(mapping.items(), key=lambda kv: int(kv[0])))
 
 
+def _in_clock_scope(fqn: str, prefix: str) -> bool:
+    """clock.scope 경계 — agent ClockInstaller 와 같다: 같은 이름 · prefix + "." · prefix + "$" (final review #1)."""
+    return fqn == prefix or fqn.startswith(prefix + ".") or fqn.startswith(prefix + "$")
+
+
 def _clock_reasons(ctx: _Ctx, s: dict, f: dict) -> list:
     """시각 읽기 범위(§4.3, F-I6) → 폴링 간격(§7.3) 순 (Ruling T1-a)."""
     out = []
     scope = f["scope"]
     for fqn, xk, meth in s.get("ext_reads") or []:
-        in_scope = any(fqn.startswith(p + ".") for p in scope)
+        in_scope = any(_in_clock_scope(fqn, p) for p in scope)
         xm = xk.method(meth) if xk is not None else None
         if xk is None or not in_scope or xm is None or not _TIME_READ.search(_ds._mask(xm["body"])):
             out.append("trigger_unavailable: clock read outside app scope (%s)" % fqn)
@@ -1172,6 +1193,8 @@ def _build(ctx: _Ctx, s: dict, isolation=None) -> dict:
                 c.update(controllable=False, via="none")
                 c.pop("neutralized_by", None)
                 c.pop("expr", None)
+                c.pop("cron_dialect", None)
+                c.pop("zone", None)
                 coh.append(c)
         ex = ctx.executor_ctx()
         if ex is not None:
@@ -1266,7 +1289,7 @@ def _build(ctx: _Ctx, s: dict, isolation=None) -> dict:
                 reasons.append("coexisting_conflict: %s may write the same effect (%s)" % (c["name"], target.get("table") or target.get("url_property")))
     if tkind == "clock.hardcoded":                       # D8 (R-8): 시계 이동이 같은 범위의 시각 기반 동거를 함께 움직인다
         for c in coh:
-            in_scope = any(str((c.get("site") or {}).get("class") or "").startswith(p + ".") for p in f["scope"])
+            in_scope = any(_in_clock_scope(str((c.get("site") or {}).get("class") or ""), p) for p in f["scope"])
             timed = c.get("scheduler") == "hand_rolled" or (c.get("scheduler") == "cron-utils" and c.get("via") != "agent")
             if c.get("form") == "F9" and timed and in_scope:
                 reasons.append("coexisting_conflict: clock shift would move cohabitant %s" % c["name"])
