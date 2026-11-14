@@ -1960,7 +1960,7 @@ _JL_ROWS = [
     (11, ".stripLeading()", 'String t = s.stripLeading();'),
     (11, ".stripTrailing()", 'String t = s.stripTrailing();'),
     (11, ".repeat(", 'String t = s.repeat(3);'),
-    (11, ".lines()", 'Object t = s.lines();'),
+    (11, ".lines()", 'String s = "a"; Object t = s.lines();'),
     (11, "Files.readString", 'String t = Files.readString(p);'),
     (11, "Files.writeString", 'Files.writeString(p, "x");'),
     (11, "Path.of(", 'Object p = Path.of("a");'),
@@ -2093,6 +2093,59 @@ with tempfile.TemporaryDirectory() as _d:
            ["[JL] 테스트 파일이 test_source_root(batch/bbtg-test/java) 밖입니다"], []))
     _c4 = _jl_sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--java-file", str(_jf), "--runtime-json", str(Path(_d, "nope.json"))], capture_output=True, text=True).returncode
     check("REQ-601c: unreadable --runtime-json → exit 2", _c4, 2)
+
+# ---- Task 12 fix round 1 ----
+_FR = lambda c, label=None, rel=8: (_jl_has(_JL_HEAD % c, label, rel) if label else _jl(_JL_HEAD % c, rel))
+check("REQ-601c(fix1): .lines() negative on BufferedReader.lines() (both forms) and unknown receivers; positive on string literal and String variable",
+      (_FR('Object o = new BufferedReader(r).lines();'), _FR('long n = reader.lines().count();'),
+       _FR('BufferedReader br = null; Object o = br.lines();'), _FR('Object o = getText().lines();'),
+       _FR('Object o = "a\\nb".lines();', ".lines()"), _FR('String s = "x"; Object o = s.lines();', ".lines()"),
+       _FR('CharSequence cs = "x"; Object o = cs . lines();', ".lines()"), _FR('String s = "x"; Object o = r.lines();', ".lines()")),
+      ([], [], [], [], True, True, True, False))
+check("REQ-601c(fix2): .repeat( excluded for StringUtils/Strings; .transferTo( excluded for MultipartFile/Path/File receivers, kept for InputStream/unknown",
+      (_FR('String t = StringUtils.repeat("a", 2);'), _FR('String t = Strings.repeat("a", 2);'),
+       _FR('MultipartFile f = null; f.transferTo(dest);'), _FR('Path src = null; src.transferTo(dest);'), _FR('File f = null; f.transferTo(dest);'),
+       _FR('InputStream in = null; in.transferTo(out);', ".transferTo("), _FR('upload.transferTo(out);', ".transferTo("),
+       _FR('MultipartFile f = null; InputStream in = null; in.transferTo(out);', ".transferTo(")),
+      ([], [], [], [], [], True, True, True))
+check("REQ-601c(fix3): Collectors toList with whitespace/newline before the dot is not flagged; stream.toList() still flagged",
+      (_FR('Object l = xs.stream().collect(Collectors\n            .toList());'), _FR('Object l = xs.stream().collect(Collectors . toList());'),
+       _FR('Object l = xs.stream()\n  .toList();', ".toList()")), ([], [], True))
+check("REQ-601c(fix4): Charset overload regex stays within one call's arguments",
+      (_FR('String a = URLEncoder.encode(x, "UTF-8") + g(y, StandardCharsets.UTF_8);'),
+       _FR('String a = URLDecoder.decode(x, "UTF-8"); h(z, StandardCharsets.UTF_8);'),
+       _FR('PrintStream p = new PrintStream(out, true, "UTF-8"); k(StandardCharsets.UTF_8);'),
+       _FR('String a = URLEncoder.encode(f(x, y), StandardCharsets.UTF_8);', "URLEncoder.encode(…, Charset)"),
+       _FR('PrintStream p = new PrintStream(new File("a"), StandardCharsets.UTF_8);', "PrintStream(…, Charset)")),
+      ([], [], [], True, True))
+
+_FR_RT = _jl_file(_JL_HEAD % 'List<String> a = List.of("x");')
+with tempfile.TemporaryDirectory() as _d:
+    def _rt_cli(data, *extra):
+        rt = Path(_d, "rt.json"); rt.write_text(_jl_json.dumps(data), encoding="utf-8")
+        proc = _jl_sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--java-file", _FR_RT, "--runtime-json", str(rt), *extra], capture_output=True, text=True)
+        out = _jl_json.loads(proc.stdout[:proc.stdout.rfind("}") + 1])
+        return [v for v in out["violations"] if v.startswith("[JL]")], [w for w in out["warnings"] if w.startswith("[JL]")]
+    _row = lambda path, rel: {"path": path, "name": path, "source_roots": ["src"], "resource_roots": [], "test_source_root": "bbtg-test/java",
+                              "test_resource_root": "x", "output_dir": "bin", "java_release": rel, "packaging": "jar"}
+    _v_dot = _rt_cli({"module": None, "modules": [_row("a", 17), _row(".", 8)]})[0]
+    _v_single = _rt_cli({"module": None, "modules": [_row("only", 8)]})[0]
+    _v_multi = _rt_cli({"module": None, "modules": [_row("a", 8), _row("b", 8)]})[0]
+    check("REQ-601c(fix6): --runtime-json module None selects path \".\" (or the single module), never a None-keyed row",
+          (_v_dot, _v_single, _v_multi),
+          (["[JL] 4행: List.of( 는 Java 9+ API — 대상 java_release=8 (docs/java-level-compat.md)", "[JL] 테스트 파일이 test_source_root(bbtg-test/java) 밖입니다"],
+           ["[JL] 4행: List.of( 는 Java 9+ API — 대상 java_release=8 (docs/java-level-compat.md)", "[JL] 테스트 파일이 test_source_root(only/bbtg-test/java) 밖입니다"], []))
+    _dfa = Path(_d, "Dockerfile.arg"); _dfa.write_text("ARG BASE=eclipse-temurin:8-jre\nFROM ${BASE}\n", encoding="utf-8")
+    _dfb = Path(_d, "Dockerfile.argbad"); _dfb.write_text("ARG BASE=eclipse-temurin:17-jre\nFROM $BASE AS x\n", encoding="utf-8")
+    _dfu = Path(_d, "Dockerfile.unres"); _dfu.write_text("ARG BASE\nFROM ${BASE}\n", encoding="utf-8")
+    _rtd = {"runtime_image": "eclipse-temurin:8-jre", "java_release": 17}
+    check("REQ-601c(fix7): Dockerfile FROM ${VAR} resolves from ARG default; unresolved → WARN (not ERROR); --dockerfile without runtime_image → WARN skipped",
+          (_rt_cli(_rtd, "--dockerfile", str(_dfa)), _rt_cli(_rtd, "--dockerfile", str(_dfb)), _rt_cli(_rtd, "--dockerfile", str(_dfu)),
+           _rt_cli({"java_release": 17}, "--dockerfile", str(_dfa))),
+          (([], []), (["[JL] Dockerfile FROM eclipse-temurin:17-jre != runtime_image eclipse-temurin:8-jre"], []),
+           ([], ["[JL] Dockerfile FROM ${BASE} 를 해석할 수 없어 runtime_image 비교를 건너뜁니다 (unresolved)"]),
+           ([], ["[JL] --dockerfile 은 runtime_image 없이는 비교할 수 없어 건너뜁니다 (runtime_image skipped)"])))
+
 
 import common_lib.java_level as _jl_mod
 check("REQ-601c: every table row of the selftest exists in FORBIDDEN_BY_RELEASE (labels, min release) and nothing else",

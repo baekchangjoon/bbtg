@@ -83,18 +83,24 @@ def javac_common_flags(tool_major: int, release: int) -> list:
 # 마스킹된(주석·문자열 내용 제거) 코드에 적용한다. regex 가 None 인 행은 scan_forbidden 의 특수 분기가 처리한다.
 # 수신자 제외(P-2): 점 호출 행(`_dot_call` 이 만든 regex — `(?#dot)` 표지)은 점 바로 앞 토큰이 지원 헬퍼 `J8`·`J8Http` 이면(사이 공백 허용)
 # 건너뛴다(`J8.repeat(` 는 정적 헬퍼 호출). 접두 붙은 `xJ8.` 는 헬퍼가 아니므로 `\b` 로 구분해 그대로 잡는다.
-_HELPER_RECEIVER_RX = re.compile(r"\bJ8(?:Http)?\s*$")
+# commons-lang `StringUtils.repeat`·Guava `Strings.repeat` 도 같은 정적 호출이라 제외한다.
+_HELPER_RECEIVER_RX = re.compile(r"\b(?:J8(?:Http)?|StringUtils|Strings)\s*$")
+# 행별 추가 제외: 점 앞 토큰이 이것이면 그 행이 가리키는 JDK 메서드가 아니다(Collectors.toList() 는 Stream.toList() 가 아님).
+_NOT_AFTER = {".toList()": re.compile(r"\bCollectors\s*$")}
+# 수신자 타입 판정(같은 파일의 선언 이름 스캔 — 근사): .transferTo( 는 MultipartFile·Path·File 류 수신자를 제외하고(InputStream·미상은 유지),
+# .lines() 는 String/CharSequence 로 확인된 수신자만 잡는다(BufferedReader.lines() 는 Java 8 API — 미상이면 잡지 않는다).
+_NOT_RECEIVER_TYPES = {".transferTo(": ("MultipartFile", "Path", "File", "Part", "Resource")}
+_ONLY_RECEIVER_TYPES = {".lines()": ("String", "CharSequence")}
 _NOT_HELPER = ""
-_CHARSET_ARG = r"(?:StandardCharsets\s*\.\s*\w+|Charset\s*\.\s*(?:forName|defaultCharset)\s*\([^()]*\))\s*\)"
+_CHARSET_LAST_ARG_RX = re.compile(r"^\s*(?:StandardCharsets\s*\.\s*\w+|Charset\s*\.\s*(?:forName|defaultCharset)\s*\([^()]*\))\s*$")
 
 
 _DOT_MARK = "(?#dot)"
 
 
-def _dot_call(name: str, empty_args: bool = False, not_after: str = "") -> "re.Pattern":
-    """`.name(` 점 호출 regex. not_after 는 점 바로 앞에 오면 안 되는 토큰(예: Collectors.toList() 는 Stream.toList() 가 아니다)."""
-    guard = r"(?<!\b%s)" % not_after if not_after else ""
-    return re.compile(_DOT_MARK + guard + r"\.\s*" + name + (r"\s*\(\s*\)" if empty_args else r"\s*\("))
+def _dot_call(name: str, empty_args: bool = False) -> "re.Pattern":
+    """`.name(` 점 호출 regex (수신자 판정은 scan_forbidden 의 사후 필터)."""
+    return re.compile(_DOT_MARK + r"\.\s*" + name + (r"\s*\(\s*\)" if empty_args else r"\s*\("))
 
 
 _SPECIAL_OPTIONAL = "Optional.isEmpty"
@@ -121,9 +127,9 @@ FORBIDDEN_BY_RELEASE = (   # (min_release, label, compiled regex | None)
     (10, "Set.copyOf(", re.compile(r"\bSet\s*\.\s*copyOf\s*\(")),
     (10, "Map.copyOf(", re.compile(r"\bMap\s*\.\s*copyOf\s*\(")),
     # 10 보강: Charset 을 받는 오버로드(문자열 이름 오버로드는 Java 8 에도 있다). 인자가 변수면 타입을 알 수 없어 잡지 못한다(근사).
-    (10, "PrintStream(…, Charset)", re.compile(r"\bnew\s+PrintStream\s*\([^;]*?,\s*" + _CHARSET_ARG)),
-    (10, "URLDecoder.decode(…, Charset)", re.compile(r"\bURLDecoder\s*\.\s*decode\s*\([^;]*?,\s*" + _CHARSET_ARG)),
-    (10, "URLEncoder.encode(…, Charset)", re.compile(r"\bURLEncoder\s*\.\s*encode\s*\([^;]*?,\s*" + _CHARSET_ARG)),
+    (10, "PrintStream(…, Charset)", None),                              # 특수 분기 — 한 호출의 인자 목록 안에서만 판정
+    (10, "URLDecoder.decode(…, Charset)", None),
+    (10, "URLEncoder.encode(…, Charset)", None),
     (11, "java.net.http.", re.compile(r"\bjava\.net\.http\.")),
     (11, ".isBlank()", _dot_call("isBlank", True)),
     (11, ".strip()", _dot_call("strip", True)),
@@ -139,7 +145,7 @@ FORBIDDEN_BY_RELEASE = (   # (min_release, label, compiled regex | None)
     (15, "text block", re.compile(r'"""')),
     (16, "record", re.compile(r"\brecord\s+[A-Z]\w*\s*[<(]")),
     (16, "instanceof pattern", re.compile(r"\binstanceof\s+[A-Z][\w.<>]*\s+[a-z]\w*\b")),
-    (16, ".toList()", _dot_call("toList", True, not_after="Collectors")),
+    (16, ".toList()", _dot_call("toList", True)),
 )
 
 _OPTIONAL_DECL_RX = (re.compile(r"\bOptional\s*<[^;=(){}]*>\s+(\w+)\s*[=;]"),
@@ -171,6 +177,75 @@ def _anonymous_diamonds(masked_code: str) -> list:
     return hits
 
 
+_CHARSET_CALLS = {"PrintStream(…, Charset)": re.compile(r"\bnew\s+PrintStream\s*\("),
+                  "URLDecoder.decode(…, Charset)": re.compile(r"\bURLDecoder\s*\.\s*decode\s*\("),
+                  "URLEncoder.encode(…, Charset)": re.compile(r"\bURLEncoder\s*\.\s*encode\s*\(")}
+
+
+def _call_arguments(masked_code: str, open_index: int):
+    """open_index 의 `(` 와 짝인 `)` 까지의 최상위 쉼표 인자 목록(마스킹 텍스트). 못 닫으면 None."""
+    depth, start, args = 0, open_index + 1, []
+    for index in range(open_index, len(masked_code)):
+        char = masked_code[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth == 0:
+                args.append(masked_code[start:index])
+                return args
+        elif char == "," and depth == 1:
+            args.append(masked_code[start:index])
+            start = index + 1
+    return None
+
+
+def _charset_overload_hits(masked_code: str, label: str) -> list:
+    hits = []
+    for m in _CHARSET_CALLS[label].finditer(masked_code):
+        args = _call_arguments(masked_code, m.end() - 1)
+        if args is not None and len(args) >= 2 and _CHARSET_LAST_ARG_RX.match(args[-1]):
+            hits.append(m.start())
+    return hits
+
+
+def _declared_names(masked_code: str, types) -> set:
+    rx = re.compile(r"\b(?:" + "|".join(types) + r")(?:\s*<[^;=(){}]*>)?\s+(\w+)\s*[=;,):]")
+    return {m.group(1) for m in rx.finditer(masked_code)}
+
+
+def _receiver(masked_code: str, dot_pos: int):
+    """점 바로 앞 수신자: ("literal", None) | ("name", 식별자) | ("unknown", None)."""
+    before = masked_code[max(0, dot_pos - 80):dot_pos].rstrip()
+    if before.endswith('"'):
+        return "literal", None
+    m = re.search(r"([A-Za-z_]\w*)$", before)
+    return ("name", m.group(1)) if m else ("unknown", None)
+
+
+def _receiver_allows(masked_code: str, pos: int, label: str, cache: dict) -> bool:
+    """점 호출 후보를 보고해도 되는가 — 헬퍼·Collectors·타입이 다른 수신자는 제외."""
+    before = masked_code[max(0, pos - 60):pos]
+    if _HELPER_RECEIVER_RX.search(before):
+        return False
+    extra = _NOT_AFTER.get(label)
+    if extra is not None and extra.search(before):
+        return False
+    kind, name = _receiver(masked_code, pos)
+    if label in _NOT_RECEIVER_TYPES and kind == "name":
+        names = cache.setdefault(("not", label), _declared_names(masked_code, _NOT_RECEIVER_TYPES[label]))
+        if name in names:
+            return False
+    if label in _ONLY_RECEIVER_TYPES:
+        if kind == "literal":
+            return True
+        if kind != "name":
+            return False
+        names = cache.setdefault(("only", label), _declared_names(masked_code, _ONLY_RECEIVER_TYPES[label]))
+        return name in names
+    return True
+
+
 def _line_of(masked_code: str, position: int) -> int:
     return masked_code.count("\n", 0, position) + 1
 
@@ -187,13 +262,15 @@ def _special_hits(masked_code: str, label: str) -> list:
             call = re.compile(r"(?<![\w.])(?:" + alternation + r")\s*\.\s*isEmpty\s*\(\s*\)")
             hits.extend(m.start() for m in call.finditer(masked_code))
         hits.extend(m.start() for m in _OPTIONAL_CHAIN_RX.finditer(masked_code))
+    elif label in _CHARSET_CALLS:
+        hits = _charset_overload_hits(masked_code, label)
     elif label == _SPECIAL_DIAMOND:
         hits = _anonymous_diamonds(masked_code)
     elif label == _SPECIAL_APPENDER:
         builders = {m.group(1) for m in _STRINGBUILDER_DECL_RX.finditer(masked_code)}
         for m in _APPENDER_CALL_RX.finditer(masked_code):
             arg = m.group(1)
-            if (arg.startswith("new") or arg in builders) and not _HELPER_RECEIVER_RX.search(masked_code[max(0, m.start() - 24):m.start()]):
+            if (arg.startswith("new") or arg in builders) and not _HELPER_RECEIVER_RX.search(masked_code[max(0, m.start() - 60):m.start()]):
                 hits.append(m.start())
     return hits
 
@@ -201,6 +278,7 @@ def _special_hits(masked_code: str, label: str) -> list:
 def scan_forbidden(masked_code: str, java_release: int) -> list:
     """[(line_no, label, min_release)] — min_release > java_release 인 행만, (행, 표 순서) 정렬. 입력은 마스킹된 코드."""
     found = []
+    cache: dict = {}
     for min_release, label, regex in FORBIDDEN_BY_RELEASE:
         if min_release <= java_release:
             continue
@@ -211,7 +289,7 @@ def scan_forbidden(masked_code: str, java_release: int) -> list:
         else:
             positions = [m.start() for m in regex.finditer(masked_code)]
             if regex.pattern.startswith(_DOT_MARK):
-                positions = [pos for pos in positions if not _HELPER_RECEIVER_RX.search(masked_code[max(0, pos - 24):pos])]
+                positions = [pos for pos in positions if _receiver_allows(masked_code, pos, label, cache)]
         found.extend((_line_of(masked_code, pos), label, min_release) for pos in positions)
     order = {label: index for index, (_, label, _) in enumerate(FORBIDDEN_BY_RELEASE)}
     return sorted(set(found), key=lambda row: (row[0], order[row[1]]))

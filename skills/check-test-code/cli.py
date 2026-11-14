@@ -125,40 +125,50 @@ def strip_java_comments(source: str) -> str:
 
 
 def _java_level_violations(java_path, java_code, java_release, runtime_image, test_source_root, dockerfile):
-    """4d §10.3 — [JL] 수준별 정적 검사. 입력이 하나도 없으면 호출되지 않는다(기존 동작 불변)."""
+    """4d §10.3 — [JL] 수준별 정적 검사. 입력이 하나도 없으면 호출되지 않는다(기존 동작 불변). (violations, warnings) 반환."""
     sys.path.insert(0, str(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     from common_lib import java_level
 
-    found = []
+    found, warned = [], []
     if java_release is not None:
         for line_no, label, minimum in java_level.scan_forbidden(_mask_java(java_code), java_release):
             found.append("[JL] %d행: %s 는 Java %d+ API — 대상 java_release=%d (docs/java-level-compat.md)"
                          % (line_no, label, minimum, java_release))
-    if dockerfile and runtime_image:
+    if dockerfile and not runtime_image:
+        warned.append("[JL] --dockerfile 은 runtime_image 없이는 비교할 수 없어 건너뜁니다 (runtime_image skipped)")
+    elif dockerfile and runtime_image:
         base = _dockerfile_final_base(dockerfile)
         if base is None:
             found.append("[JL] Dockerfile 에서 FROM 을 읽을 수 없습니다: %s" % dockerfile)
+        elif re.search(r"\$", base):
+            warned.append("[JL] Dockerfile FROM %s 를 해석할 수 없어 runtime_image 비교를 건너뜁니다 (unresolved)" % base)
         elif base != runtime_image:
             found.append("[JL] Dockerfile FROM %s != runtime_image %s" % (base, runtime_image))
     if test_source_root and not _under_test_root(java_path, test_source_root):
         found.append("[JL] 테스트 파일이 test_source_root(%s) 밖입니다" % test_source_root)
-    return found
+    return found, warned
 
 
 def _dockerfile_final_base(dockerfile):
-    """마지막 `FROM` 단계(런타임 이미지)의 이미지 토큰. `--platform=…` 옵션·주석은 건너뛴다. 못 읽으면 None."""
+    """마지막 `FROM` 단계(런타임 이미지)의 이미지 토큰. `--platform=…` 옵션·주석은 건너뛰고, `${VAR}`·`$VAR` 는 앞선
+    `ARG VAR=default` 로 치환한다(기본값이 없으면 `$` 가 남아 호출부가 unresolved 경고로 처리). 못 읽으면 None."""
     try:
         with open(dockerfile, encoding="utf-8") as handle:
             lines = handle.read().splitlines()
     except OSError:
         return None
-    base = None
+    base, defaults = None, {}
     for line in lines:
         tokens = line.split("#", 1)[0].split()
-        if len(tokens) >= 2 and tokens[0].upper() == "FROM":
+        if not tokens:
+            continue
+        if tokens[0].upper() == "ARG" and len(tokens) >= 2 and "=" in tokens[1]:
+            name, _, value = tokens[1].partition("=")
+            defaults[name] = value.strip("'\"")
+        elif tokens[0].upper() == "FROM" and len(tokens) >= 2:
             rest = [token for token in tokens[1:] if not token.startswith("--")]
             if rest:
-                base = rest[0]
+                base = re.sub(r"\$\{(\w+)\}|\$(\w+)", lambda m: defaults.get(m.group(1) or m.group(2), m.group(0)), rest[0])
     return base
 
 
@@ -249,8 +259,10 @@ def validate_java_file(java_path, internal_pattern=None, profile="http", batch_m
         violations.extend(bb_violations)
         warnings.extend(bb_warnings)
 
-    if java_release is not None or test_source_root or (dockerfile and runtime_image):
-        violations.extend(_java_level_violations(java_path, java_code, java_release, runtime_image, test_source_root, dockerfile))
+    if java_release is not None or test_source_root or dockerfile:
+        level_violations, level_warnings = _java_level_violations(java_path, java_code, java_release, runtime_image, test_source_root, dockerfile)
+        violations.extend(level_violations)
+        warnings.extend(level_warnings)
 
     return len(violations) == 0, violations, warnings
 
@@ -2202,10 +2214,12 @@ def main():
             sys.exit(2)
         runtime_image = runtime_data.get("runtime_image")
         module_row = None
-        for row in runtime_data.get("modules") or []:
-            if isinstance(row, dict) and runtime_data.get("module") in (row.get("path"), row.get("name")):
-                module_row = row
-                break
+        rows = [row for row in runtime_data.get("modules") or [] if isinstance(row, dict)]
+        wanted_module = runtime_data.get("module")
+        if wanted_module is not None:
+            module_row = next((row for row in rows if wanted_module in (row.get("path"), row.get("name"))), None)
+        else:                                   # module 미지정: 경로 "." 행, 없으면 모듈이 하나뿐일 때 그것 (None 으로 행을 찾지 않는다)
+            module_row = next((row for row in rows if row.get("path") in (".", "")), rows[0] if len(rows) == 1 else None)
         if java_release is None:
             from_runtime = runtime_data.get("java_release")
             if from_runtime is None and module_row:
