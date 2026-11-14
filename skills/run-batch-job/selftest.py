@@ -266,20 +266,116 @@ check("REQ-051: H7 --launch 출력 마스킹", ("hunter2" in _lp.stdout, "passwo
 # REQ-025: exec 0개 → 실패 반환
 check("REQ-025: exec 0개", rbj.merge_exec([], _rd / "out.exec", Path("/nonexistent.jar")), 0)
 
+# ─── 4d Task 8: 지원 클래스 Java 8 — javac --release 8 (REQ-601a), J8·J8Http 동작 JDK 17·8 (REQ-601b) ───
+import struct as _struct
+from common_lib import java_level as _jl
+_J8_DEFAULT_HOME = Path.home() / "Library/Java/JavaVirtualMachines/corretto-1.8.0_382/Contents/Home"   # 계획 Global Constraints J8 (temurin-8 은 x86_64)
+_JDK8_HOME = os.environ.get("BBTG_JDK8_HOME") or (str(_J8_DEFAULT_HOME) if (_J8_DEFAULT_HOME / "bin" / "java").exists() else "")
+_J8_PKG = "bbtg.selftest"
+_J8_FAMILY = ((TEMPLATES, ("BatchLauncher", "BatchMeta", "Db")), (COMMON_TEMPLATES, ("TestSchema", "SchemaDb", "J8", "J8Http")))
+_J8_CP = [p for p in (Path.home() / ".m2/repository/org/junit/jupiter/junit-jupiter-api/5.10.2/junit-jupiter-api-5.10.2.jar",
+                      Path.home() / ".m2/repository/com/mysql/mysql-connector-j/8.3.0/mysql-connector-j-8.3.0.jar") if p.exists()]
+
+
+def _class_majors(root):
+    out = {}
+    for f in sorted(Path(root).rglob("*.class")):
+        with open(f, "rb") as fh:
+            out[f.relative_to(root).as_posix()] = _struct.unpack(">I", fh.read(8)[4:])[0]
+    return out
+
+
+def _j8_javac(files, dest, cp=()):
+    dest.mkdir(parents=True, exist_ok=True)
+    cmd = [JAVAC, "--release", "8", "-encoding", "UTF-8"] + _jl.javac_common_flags(_javac_major(JAVAC), 8) \
+        + (["-cp", os.pathsep.join(str(p) for p in cp)] if cp else []) + ["-d", str(dest)] + [str(f) for f in files]
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+
+
+if _JAVA_SKIP_REASON:
+    skip("REQ-601a/601b (javac --release 8, J8Probe)", _JAVA_SKIP_REASON)
+else:
+    _j8src = Path(tempfile.mkdtemp(prefix="rbj-j8-src-"))
+    _j8files = []
+    for _d, _names in _J8_FAMILY:
+        for _n in _names:
+            _f = _j8src / (_n + ".java")
+            _t = (_d / (_n + ".java")).read_text(encoding="utf-8") if (_d / (_n + ".java")).exists() else "/* missing template %s */\n" % _n
+            _f.write_text(_t.replace("${PACKAGE}", _J8_PKG), encoding="utf-8")
+            _j8files.append(_f)
+    _j8cls = Path(tempfile.mkdtemp(prefix="rbj-j8-cls-"))
+    _j8c = _j8_javac(_j8files, _j8cls, _J8_CP)
+    _j8maj = _class_majors(_j8cls)
+    check("REQ-601a: javac --release 8 compiles common java_templates + batch templates + J8/J8Http (0 errors)",
+          (_j8c.returncode, [l for l in (_j8c.stderr or "").splitlines() if ": error:" in l][:20],
+           sorted({k.split("$")[0].split("/")[-1].replace(".class", "") for k in _j8maj}), sorted(set(_j8maj.values()))),
+          (0, [], sorted(n for _, ns in _J8_FAMILY for n in ns), [52]))
+    # J8Probe — 같은 바이트코드(--release 8)를 JDK 17 java 와 BBTG_JDK8_HOME/bin/java 로
+    _j8pc = _j8_javac([_j8src / "J8.java", _j8src / "J8Http.java", SUPPORT / "J8Probe.java"], _j8cls / "probe")
+    _J8_EXPECTED = [
+        "listOf(1,2)=[1, 2]", "listOf(1,2).add=UnsupportedOperationException", "listOf(null)=NullPointerException", "listOf().size=0",
+        'mapOf(a,1,b,2)="{a=1, b=2}"', "mapOf.put=UnsupportedOperationException", "mapOf(odd)=IllegalArgumentException",
+        "mapOf(dup)=IllegalArgumentException", "mapOf(nullValue)=NullPointerException",
+        "setOf(x).contains=true", "setOf(dup)=IllegalArgumentException", "setOf.add=UnsupportedOperationException",
+        'isBlank("")=true', 'isBlank(" \\t")=true', 'isBlank(" a ")=false', "isBlank(\\u2003)=true", "isBlank(null)=NullPointerException",
+        'strip(" a ")="a"', 'strip(\\u2003a\\u2003)="a"', 'strip(\\u00a0a)="\\u00a0a"', 'stripLeading("  a ")="a "', 'stripTrailing("  a ")="  a"',
+        'strip("   ")=""', 'repeat("ab",3)="ababab"', 'repeat("ab",0)=""', 'repeat("x",-1)=IllegalArgumentException',
+        'lines("a\\nb\\r\\nc")=[a, b, c]', 'lines("a\\n\\nb\\n")="[a, , b]"', 'lines("a\\rb\\r")=[a, b]', 'lines("")=[]',
+        'readString(utf8)="h\\u00e9llo\\u000a\\ud83d\\ude00"', "readString(malformed)=MalformedInputException",
+        'writeString+read="[120, -61, -87, 10]"', "writeString(loneSurrogate)=UnmappableCharacterException",
+        'readAllBytes(3)="[1, 2, 3]"', "readAllBytes(100000).length=100000", 'transferTo(5)="5:hello"',
+        "copyOf([a,b])=[a, b]", "copyOf.add=UnsupportedOperationException", "copyOf(null elem)=NullPointerException", "listOf.equals(ArrayList)=true",
+    ]
+    _J8_HTTP_EXPECTED = [
+        'GET utf8="200 h\\u00e9llo \\ud55c"', 'GET latin="200 caf\\u00e9"', 'GET nocharset="200 {"k":"\\u00e9"}"',
+        'POST echo="201 POST|application/json|null|{"v":"\\u00e9"}"', 'DELETE echo="201 DELETE|null|null|"',
+        'SEND PUT echo="201 PUT|text/plain|x1|b\\u00e9"', 'GET redirect="302 moved location=[/utf8]"',
+        'GET fail="500 boom \\u00e9"', 'GET missing="404 "', 'headers ci="[text/plain; charset=UTF-8],[text/plain; charset=UTF-8],nullKey=false"',
+        "headers immutable=UnsupportedOperationException", "GET slow timeout=SocketTimeoutException", "timeout within 2500ms=true",
+    ]
+
+    def _probe(java, mode):
+        if _j8pc.returncode != 0:
+            return ["<compile failed> " + (_j8pc.stderr or "")[-400:]]
+        r = subprocess.run([java, "-cp", str(_j8cls / "probe"), "bbtg.selftest.J8Probe", mode], capture_output=True, text=True, timeout=120)
+        return r.stdout.splitlines() + ([] if r.returncode == 0 else ["<exit %d> %s" % (r.returncode, r.stderr[-400:])])
+
+    _b17, _bref, _h17 = _probe(JAVA, "behavior"), _probe(JAVA, "behavior-ref"), _probe(JAVA, "http")
+    _j8java = str(Path(_JDK8_HOME) / "bin" / "java") if _JDK8_HOME else ""
+    _j8ok = bool(_j8java) and subprocess.run([_j8java, "-version"], capture_output=True, text=True).returncode == 0
+    if not _j8ok:
+        skip("REQ-601b (JDK 8 run)", "SKIP: BBTG_JDK8_HOME — JDK 8 java 없음/실행 불가 (%s)" % (_JDK8_HOME or "unset"))
+        _b8, _h8 = _b17, _h17
+    else:
+        _b8, _h8 = _probe(_j8java, "behavior"), _probe(_j8java, "http")
+    check("REQ-601b: J8Probe behavior on JDK 17 and JDK 8",
+          (_b17 == _J8_EXPECTED, _bref == _J8_EXPECTED, _b8 == _b17, [l for l in _b17 if l not in _J8_EXPECTED], [l for l in _bref if l not in _J8_EXPECTED],
+           [l for l in _b8 if l not in _J8_EXPECTED]),
+          (True, True, True, [], [], []))
+    check("REQ-601b: J8Http GET/POST/DELETE against local HttpServer — status, body (UTF-8 and ISO-8859-1 charset), timeout → SocketTimeoutException, "
+          "302 not followed (status 302), 500 body from error stream",
+          (_h17 == _J8_HTTP_EXPECTED, _h8 == _h17, [l for l in _h17 if l not in _J8_HTTP_EXPECTED], [l for l in _h8 if l not in _J8_HTTP_EXPECTED]),
+          (True, True, [], []))
+    if _j8ok:
+        print("  J8Probe JDK 8 (%s): behavior %d lines, http %d lines" % (_JDK8_HOME, len(_b8), len(_h8)))
+
 if _JAVA_SKIP_REASON:
     skip("REQ-052/028/026/046/047/039", _JAVA_SKIP_REASON)
 else:
     _cls = Path(tempfile.mkdtemp())
     for t in ("BatchLauncher.java", "BatchMeta.java"):
         (_cls / t).write_text((TEMPLATES / t).read_text(encoding="utf-8").replace("package ${PACKAGE};", ""), encoding="utf-8")
-    for t in ("TestSchema.java", "SchemaDb.java"):                       # 4c: launchPlainMain 이 TestSchema 를 받는다 (common_lib/java_templates)
-        (_cls / t).write_text((COMMON_TEMPLATES / t).read_text(encoding="utf-8").replace("package ${PACKAGE};", ""), encoding="utf-8")
-    r = subprocess.run([JAVAC, "-d", str(_cls)] + [str(_cls / t) for t in ("BatchLauncher.java", "BatchMeta.java", "TestSchema.java", "SchemaDb.java")],
-                       capture_output=True, text=True)
+    for t in ("TestSchema.java", "SchemaDb.java", "J8.java", "J8Http.java"):   # 4c: launchPlainMain 이 TestSchema 를 받는다; 4d: J8·J8Http (common_lib/java_templates)
+        (_cls / t).write_text((COMMON_TEMPLATES / t).read_text(encoding="utf-8").replace("package ${PACKAGE};", ""), encoding="utf-8") if (COMMON_TEMPLATES / t).exists() else None
+    # 4d Task 8 (REQ-601b): 기존 Java 블록 전체를 --release 8 로 컴파일한 템플릿으로 돌린다 (green before and after — 4c 까지는 기본 release)
+    r = _j8_javac([_cls / t for t in ("BatchLauncher.java", "BatchMeta.java", "TestSchema.java", "SchemaDb.java", "J8.java", "J8Http.java")], _cls)
     check("REQ-052: 템플릿 컴파일", r.returncode, 0)
     if r.returncode != 0:
-        print("  ❌ 템플릿 컴파일 실패 — 이후 Java 케이스를 중단합니다\n%s" % r.stderr)
+        print("  ❌ 템플릿 컴파일 실패 — 이후 Java 케이스를 중단합니다\n%s" % r.stderr[-3000:])
+        for _name, _passed, _actual, _expected in _results:
+            if not _passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (_name, _actual, _expected))
         sys.exit(1)
+    _legacy_java_start = len(_results)
     argv = json.dumps(["docker", "compose", "-f", "/tmp/my dir/docker-compose.yml", "-p", "p1", "run", "--rm"])
     r = subprocess.run([JAVA, "-Dtest.run.id=R1", "-Dtest.batch.launch-argv=" + argv, "-Dtest.batch.jacoco-opts=-javaagent:/j.jar=destfile=/o/batch-${TID}.exec",
                         "-cp", str(_cls), "BatchLauncher", "--dry-run", "T9", "--spring.batch.job.name=j", "k=v"], capture_output=True, text=True)
@@ -620,7 +716,7 @@ else:
     from common_lib import config_sources as _cs
     _bl_src = (TEMPLATES / "BatchLauncher.java").read_text(encoding="utf-8")
     _bjp = re.search(r"ENV_KEY_DENY_PREFIXES\s*=\s*\{([^}]*)\}", _bl_src)
-    _bjn = re.search(r"ENV_KEY_DENY_NAMES\s*=\s*java\.util\.Set\.of\(([^)]*)\)", _bl_src)
+    _bjn = re.search(r"ENV_KEY_DENY_NAMES\s*=\s*(?:java\.util\.Set\.of|J8\.setOf)\(([^)]*)\)", _bl_src)   # 4d: Java 8 변환 뒤 J8.setOf
     check("REQ-534d: BatchLauncher ENV_KEY_DENY_* and AGENT_TEST_PREFIX == Python config_sources",
           (re.findall(r'"([^"]+)"', _bjp.group(1)) if _bjp else None, sorted(re.findall(r'"([^"]+)"', _bjn.group(1))) if _bjn else None,
            re.findall(r'AGENT_TEST_PREFIX = "([^"]+)"', _bl_src)),
@@ -694,6 +790,9 @@ else:
         check("REQ-534d: launchPlainMain overlay = config_sources.overlay_content (schema container URL, container_db user/password, /t/<tid>) and removed after the run",
               (_ocu, "OVERLAY_EXISTS=true" in _oout, _want_ov.rstrip("\n") in _oout, (_osd / "ov" / _otid).exists()),
               ("jdbc:h2:mem:cont;SCHEMA=app_" + _otid, True, True, False))
+
+    check("REQ-601b: existing BatchLauncher/BatchMeta Java checks still pass",
+          (sorted({v for k, v in _class_majors(_cls).items() if k.split("$")[0].replace(".class", "") in ("BatchLauncher", "BatchMeta", "TestSchema", "SchemaDb", "J8", "J8Http")}), [x[0] for x in _results[_legacy_java_start:] if not x[1]]), ([52], []))
 
 # ─── 4a forms_precheck (G-I1·G-I2·S-I5) — Java 불필요(모듈 수준, #12). 가짜 docker 의 FAKE_COMPOSE_JSON 으로 compose 모델을 준다 ───
 import hashlib as _hl
@@ -2109,6 +2208,37 @@ check("REQ-523a(T12-d): stale_support_classes — env 폴백 없는 TestSchema·
       ([x.split(" (")[0] for x in _st12], [x.split(": no ")[-1].rstrip(")") for x in _st12]),
       (["Db.java predates 4c env-only secrets — regenerate tests or re-copy support classes",
         "TestSchema.java predates 4c env-only secrets — regenerate tests or re-copy support classes"], ["BBTG_DB_PASSWORD", "BBTG_DB_ADMIN_PASSWORD, BBTG_DB_PASSWORD"]))
+# ─── 4d Task 8 (R-7): 지원 클래스 버전 표식 "// bbtg-support-version: 4d" (2행) — 표식 없는 사본은 stale ───
+_SV_LINE = "// bbtg-support-version: 4d"
+_sv = Path(tempfile.mkdtemp())
+for _sub in ("p", "q", "r"):
+    (_sv / "src/test/java" / _sub).mkdir(parents=True)
+for _d, _n in ((COMMON_TEMPLATES, "TestSchema"), (TEMPLATES, "Db"), (TEMPLATES, "BatchMeta"), (COMMON_TEMPLATES, "J8")):   # 4c 형식 사본(표식만 없음)
+    _src = (_d / (_n + ".java")).read_text(encoding="utf-8") if (_d / (_n + ".java")).exists() else "package ${PACKAGE};\n/** bbtg J8 (4c 이전에는 없음) */ final class J8 {}\n"
+    _txt = "\n".join(l for l in _src.split("\n") if l.strip() != _SV_LINE).replace("package ${PACKAGE};", "package p;", 1)
+    (_sv / "src/test/java/p" / (_n + ".java")).write_text(_txt, encoding="utf-8")
+for _d, _n in ((TEMPLATES, "BatchLauncher"), (COMMON_TEMPLATES, "SchemaDb"), (COMMON_TEMPLATES, "J8Http"), (COMMON_TEMPLATES, "TestSchema")):   # 현재 템플릿 사본
+    if (_d / (_n + ".java")).exists():
+        (_sv / "src/test/java/q" / (_n + ".java")).write_text((_d / (_n + ".java")).read_text(encoding="utf-8").replace("package ${PACKAGE};", "package q;", 1), encoding="utf-8")
+(_sv / "src/test/java/r/Db.java").write_text("package r;\nclass Db { /* 프로젝트 고유 Db (B0.5 재사용) — 표식 없음 */ }\n", encoding="utf-8")
+_stv = _rr.stale_support_classes(_sv)
+_V4D = "%s predates 4d Java 8 support classes — regenerate tests or re-copy support classes (%s: no bbtg-support-version: 4d)"
+check("REQ-601b: stale_support_classes flags copies without \"bbtg-support-version: 4d\" (TestSchema/Db/BatchMeta/J8) and passes current templates",
+      (_stv, getattr(_rr, "SUPPORT_VERSION", None), getattr(_rr, "SUPPORT_VERSION_LINE", None), getattr(_rr, "SUPPORT_MARKER_SCAN_LINES", None),
+       len(getattr(_rr, "SUPPORT_CLASS_NAMES", ()))),
+      ([_V4D % (n, "src/test/java/p/%s" % n) for n in ("BatchMeta.java", "Db.java", "J8.java", "TestSchema.java")], "4d", _SV_LINE, 5, 28))
+# SKILL.md "첫 줄 package ${PACKAGE}; 만 치환" 절차 흉내 — 치환 뒤에도 2행 표식이 남아 stale 이 아니다 (R-7)
+_cs4 = Path(tempfile.mkdtemp())
+(_cs4 / "src/test/java/com/x").mkdir(parents=True)
+_line2 = {}
+for _d, _n in [(TEMPLATES, n) for n in ("BatchLauncher", "BatchMeta", "Db")] + [(COMMON_TEMPLATES, n) for n in ("TestSchema", "SchemaDb", "J8", "J8Http")]:
+    _ls = (_d / (_n + ".java")).read_text(encoding="utf-8").split("\n") if (_d / (_n + ".java")).exists() else ["", ""]
+    _ls[0] = "package com.x;" if _ls[0] == "package ${PACKAGE};" else _ls[0] + " <line 1 is not package ${PACKAGE};>"
+    (_cs4 / "src/test/java/com/x" / (_n + ".java")).write_text("\n".join(_ls), encoding="utf-8")
+    _line2[_n] = _ls[1] if _ls[0] == "package com.x;" else "<line 1 not substituted>"
+check("REQ-601b: copy-and-substitute keeps marker — batch family: replace line 1 \"package ${PACKAGE};\" → \"package com.x;\" for every template of this family "
+      "+ J8/J8Http, then line 2 == SUPPORT_VERSION_LINE and stale_support_classes(copy_dir) == []",
+      (sorted(n for n, l in _line2.items() if l != getattr(_rr, "SUPPORT_VERSION_LINE", _SV_LINE)), _rr.stale_support_classes(_cs4)), ([], []))
 _sp13 = _mk_proj()
 (_sp13 / "src/test/java/p").mkdir(parents=True)
 (_sp13 / "src/test/java/p/TestSchema.java").write_text(_OLD_TS, encoding="utf-8")

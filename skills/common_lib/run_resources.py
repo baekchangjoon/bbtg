@@ -160,21 +160,55 @@ SUPPORT_SECRET_FALLBACKS = {
 STALE_SUPPORT_MSG = "%s predates 4c env-only secrets — regenerate tests or re-copy support classes (%s: no %s)"
 
 
-def stale_support_classes(project_dir) -> list:
-    """src/test/java 아래 지원 클래스 사본 중 env 비밀 폴백이 없는 것 → 사전 검사 오류 문구 목록 (Ruling T12-d, 비면 통과)."""
-    root = Path(project_dir) / "src" / "test" / "java"
+# 4d Ruling R-7: 지원 클래스 템플릿(26개 + J8·J8Http)은 1행 package 선언 그대로, 2행에 버전 표식을 둔다 — 표식이 없는 사본은 4d Java 8 변환 이전 것이다.
+SUPPORT_VERSION = "4d"
+SUPPORT_VERSION_LINE = "// bbtg-support-version: %s" % SUPPORT_VERSION
+SUPPORT_MARKER_SCAN_LINES = 5                      # 앞 5행 안에서 찾는다 (generate-* SKILL.md 의 "첫 줄만 치환" 뒤에도 2행에 남는다)
+SUPPORT_CLASS_NAMES = (
+    # generate-batch-tests/templates
+    "BatchLauncher.java", "BatchMeta.java", "Db.java",
+    # common_lib/java_templates
+    "TestSchema.java", "SchemaDb.java",
+    # generate-scheduled-tests/templates (+ override io.bbtg.override)
+    "ScheduledLauncher.java", "InvokeLauncher.java", "QuartzMeta.java", "MiniJson.java", "CronEval.java", "WireMockStubs.java",
+    "BbtgOverrideConfig.java", "NoopTaskScheduler.java", "InvokeRunner.java", "QuartzTriggerRunner.java",
+    # generate-listener-tests/templates (+ override)
+    "ListenerLauncher.java", "ListenerEnv.java", "KafkaProbe.java", "RabbitProbe.java", "ListenerIsolationConfig.java",
+    # generate-dbjob-tests/templates (+ override)
+    "DbJobAdapter.java", "DbJobEnv.java", "DbScheduler16Adapter.java", "JavaSerial.java", "JobRunr9Adapter.java", "DbJobInvokeRunner.java",
+    # 4d 공용 헬퍼
+    "J8.java", "J8Http.java",
+)
+# 프로젝트 고유 클래스를 재사용할 수 있는 이름(generate-batch-tests B0.5 — 기존 Db·WireMockStubs 재사용). 이 이름은 bbtg 사본("bbtg" 언급이 있는 파일)일 때만
+# 표식을 요구한다 — 프로젝트가 직접 쓴 Db 를 stale 로 막지 않는다. 나머지 이름은 bbtg 만 만든다.
+PROJECT_REUSABLE_SUPPORT = ("Db.java", "WireMockStubs.java")
+STALE_SUPPORT_VERSION_MSG = "%s predates 4d Java 8 support classes — regenerate tests or re-copy support classes (%s: no bbtg-support-version: 4d)"
+
+
+def _has_support_marker(text: str) -> bool:
+    return any(line.strip() == SUPPORT_VERSION_LINE for line in text.splitlines()[:SUPPORT_MARKER_SCAN_LINES])
+
+
+def stale_support_classes(project_dir, test_root=None) -> list:
+    """<test_root>(None 이면 src/test/java) 아래 지원 클래스 사본의 사전 검사 오류 문구 목록 (비면 통과).
+    (1) env 비밀 폴백이 없는 사본 (4c Ruling T12-d), (2) SUPPORT_CLASS_NAMES 사본의 앞 5행에 SUPPORT_VERSION_LINE 이 없음 (4d Ruling R-7·P-15)."""
+    root = Path(project_dir) / (test_root if test_root is not None else "src/test/java")
     out = []
     for f in (sorted(root.rglob("*.java")) if root.is_dir() else []):
         rules = SUPPORT_SECRET_FALLBACKS.get(f.name)
-        if not rules:
+        versioned = f.name in SUPPORT_CLASS_NAMES
+        if not rules and not versioned:
             continue
         try:
             text = f.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        missing = [env for prop, env in rules if prop in text and 'getenv("%s")' % env not in text]   # 주석이 아니라 실제 getenv 호출이 있어야 한다
+        rel = f.relative_to(Path(project_dir))
+        missing = [env for prop, env in (rules or ()) if prop in text and 'getenv("%s")' % env not in text]   # 주석이 아니라 실제 getenv 호출이 있어야 한다
         if missing:
-            out.append(STALE_SUPPORT_MSG % (f.name, f.relative_to(Path(project_dir)), ", ".join(missing)))
+            out.append(STALE_SUPPORT_MSG % (f.name, rel, ", ".join(missing)))
+        if versioned and not _has_support_marker(text) and (f.name not in PROJECT_REUSABLE_SUPPORT or "bbtg" in text.lower()):
+            out.append(STALE_SUPPORT_VERSION_MSG % (f.name, rel))
     return out
 
 

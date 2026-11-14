@@ -9,7 +9,9 @@ import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
+import java.nio.charset.MalformedInputException;
 import java.nio.charset.StandardCharsets;
+import java.nio.charset.UnmappableCharacterException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -148,15 +150,19 @@ final class J8 {
                 .decode(ByteBuffer.wrap(Files.readAllBytes(p))).toString();
     }
 
-    /** Files.writeString(p, s) 대응 (UTF-8, CREATE·TRUNCATE_EXISTING·WRITE) — 짝 없는 서로게이트면 CharacterCodingException. */
+    /** Files.writeString(p, s) 대응 (UTF-8, CREATE·TRUNCATE_EXISTING·WRITE) — 짝 없는 서로게이트면 UnmappableCharacterException. */
     static void writeString(Path p, String s) throws IOException {
         writeString(p, s, StandardCharsets.UTF_8);
     }
 
     /** Files.writeString(p, s, cs) 대응 — 인코딩할 수 없는 문자면 CharacterCodingException(치환하지 않는다). */
     static void writeString(Path p, String s, Charset cs) throws IOException {
-        ByteBuffer bb = cs.newEncoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-                .encode(CharBuffer.wrap(s));
+        ByteBuffer bb;
+        try {
+            bb = cs.newEncoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT).encode(CharBuffer.wrap(s));
+        } catch (MalformedInputException loneSurrogate) {        // JDK Files.writeString 은 짝 없는 서로게이트를 UnmappableCharacterException 으로 낸다
+            throw new UnmappableCharacterException(loneSurrogate.getInputLength());
+        }
         byte[] bytes = new byte[bb.remaining()];
         bb.get(bytes);
         Files.write(p, bytes);

@@ -29,7 +29,7 @@ _BM = SUPPORT / "fake_batch_map"
 PKG = "p"
 # 같은 패키지로 복사되는 지원 클래스 (plan 부록 A.1) — WireMockStubs 는 junit 의존이라 기본 컴파일에서 빼고 REQ-369d(fixture classpath)에서 넣는다
 SUPPORT_CLASSES = (("generate-batch-tests", "BatchLauncher"), ("generate-batch-tests", "Db"),
-                   ("common_lib", "SchemaDb"), ("common_lib", "TestSchema"),
+                   ("common_lib", "SchemaDb"), ("common_lib", "TestSchema"), ("common_lib", "J8"),   # 4d: BatchLauncher 가 J8 헬퍼를 쓴다
                    ("generate-scheduled-tests", "MiniJson"), ("generate-scheduled-tests", "CronEval"),
                    ("generate-scheduled-tests", "InvokeLauncher"))
 DBJOB_CLASSES = ("DbJobEnv", "DbJobAdapter", "JobRunr9Adapter", "DbScheduler16Adapter", "JavaSerial")
