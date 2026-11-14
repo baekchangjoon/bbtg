@@ -10,6 +10,7 @@ BOOT_REQUIRES_MAVEN_OR_GRADLE = "build_unsupported: boot app requires maven or g
 GRADLE_NOT_FOUND = "build_unsupported: gradle not found"
 GRADLE_JAR_AMBIGUOUS = "build_unsupported: gradle jar ambiguous"
 MAVEN_PROPERTY_UNRESOLVED = "build_unsupported: maven property unresolved: %s"
+MAVEN_POM_UNREADABLE = "build_unsupported: maven pom unreadable: %s"     # Task 4 fix round 1 판정 — spec 정오표는 Task 24
 GRADLE_SOURCESETS_DYNAMIC = "build_unsupported: gradle sourceSets dynamic"
 ANT_PROPERTY_UNRESOLVED = "build_unsupported: ant property unresolved: %s"
 ANT_TARGET_AMBIGUOUS = "build_unsupported: ant target ambiguous (candidates: %s; use --ant-target)"
@@ -30,6 +31,7 @@ BUILD_UNSUPPORTED_MESSAGES = (
     GRADLE_NOT_FOUND,
     GRADLE_JAR_AMBIGUOUS,
     MAVEN_PROPERTY_UNRESOLVED,
+    MAVEN_POM_UNREADABLE,
     GRADLE_SOURCESETS_DYNAMIC,
     ANT_PROPERTY_UNRESOLVED,
     ANT_TARGET_AMBIGUOUS,

@@ -22,7 +22,8 @@ BBTG_TEST_ROOT = "bbtg-test/java"            # Ant·Eclipse (§5.4)
 BBTG_TEST_RESOURCES = "bbtg-test/resources"
 
 PACKAGINGS = ("jar", "war", "pom", "unknown")
-NO_BUILD_FILE = "build_unsupported: no build file"     # build_adapters.reasons.NO_BUILD_FILE 와 같은 문구 (이 모듈은 common_lib 을 import 하지 않는다)
+NO_BUILD_FILE = "build_unsupported: no build file"
+POM_UNREADABLE = "build_unsupported: maven pom unreadable: %s"   # build_adapters.reasons.MAVEN_POM_UNREADABLE 와 같은 문구     # build_adapters.reasons.NO_BUILD_FILE 와 같은 문구 (이 모듈은 common_lib 을 import 하지 않는다)
 MAVEN_PROFILE_DEPTH = 4
 
 
@@ -171,7 +172,7 @@ def _read_pom(pom_file: Path, root: Path):
     try:
         element = ET.parse(str(pom_file)).getroot()
     except (ET.ParseError, OSError) as exc:
-        raise LayoutError("build_unsupported: maven pom unreadable: %s (%s)" % (_rel_to(pom_file, root), exc))
+        raise LayoutError(POM_UNREADABLE % _rel_to(pom_file, root)) from exc      # 닫힌 목록 문구 그대로 (원인은 __cause__)
     for node in element.iter():
         if isinstance(node.tag, str):
             node.tag = _NS_PREFIX.sub("", node.tag)
@@ -302,6 +303,8 @@ def _maven_module(root: Path, path: str, warnings: list) -> Module:
     module_dir = root if path == "." else root / path
     chain = _pom_chain(root, module_dir, warnings)
     if not chain:
+        if path != "." and warnings is not None:
+            warnings.append("maven_module_missing: " + path)        # 원인(어느 모듈인지)을 경고로 남긴다
         raise LayoutError(NO_BUILD_FILE)
     props = _properties(chain)
     own = chain[0].el
@@ -790,3 +793,13 @@ def java_release_of(root: Path, module: Module, build: str) -> Optional[int]:
     if build == "gradle":
         return _gradle_release(root, module_dir, module.path in (".", ""))
     return module.java_release
+
+
+# ───────────────────────── 공개 별칭 (build_adapters 가 쓰는 파서 헬퍼) ─────────────────────────
+pom_chain = _pom_chain
+pom_properties = _properties
+resolve_property = _resolve
+xml_text = _text
+gradle_file = _gradle_file
+read_text = _read_text
+strip_comments = _strip_comments

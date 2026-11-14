@@ -73,7 +73,10 @@ class MavenAdapter(BuildAdapter):
     def java_release(self, root, module, opts):
         if opts is not None and opts.java_release:
             return int(opts.java_release)
-        return sl.java_release_of(Path(root), module, "maven")
+        try:
+            return sl.java_release_of(Path(root), module, "maven")
+        except sl.LayoutError as exc:
+            raise as_unsupported(exc) from exc
 
     # ── argv ──
     @staticmethod
@@ -86,7 +89,7 @@ class MavenAdapter(BuildAdapter):
 
     @staticmethod
     def _profiles(opts, extra: str = "") -> list:
-        names = list((opts.maven_profiles if opts else ()) or ())
+        names: list = list((opts.maven_profiles if opts else ()) or ())
         if extra and extra not in names:
             names.append(extra)
         return ["-P%s" % p for p in names]
@@ -110,23 +113,26 @@ class MavenAdapter(BuildAdapter):
 
     # ── classpath ──
     def _predict_jar(self, root: Path, module) -> Optional[str]:
-        """<module>/target/<finalName | artifactId-version>.jar (해석 불가면 None)."""
-        chain = sl._pom_chain(root, module.root(root), None)
+        """<module>/target/<finalName | artifactId-version>.jar (버전·이름 해석 불가면 None). 깨진 pom 은 BuildUnsupported."""
+        try:
+            chain = sl.pom_chain(root, module.root(root), None)
+        except sl.LayoutError as exc:
+            raise as_unsupported(exc) from exc
         if not chain:
             return None
-        props = sl._properties(chain)
+        props = sl.pom_properties(chain)
         own = chain[0].el
         try:
-            final = sl._text(own, "build/finalName")
+            final = sl.xml_text(own, "build/finalName")
             if final:
-                name = sl._resolve(final, props)
+                name = sl.resolve_property(final, props)
             else:
-                artifact = sl._text(own, "artifactId")
-                version = sl._text(own, "version") or sl._text(own, "parent/version")
+                artifact = sl.xml_text(own, "artifactId")
+                version = sl.xml_text(own, "version") or sl.xml_text(own, "parent/version")
                 if not artifact or not version:
                     return None
                 props.setdefault("project.version", version)
-                name = "%s-%s" % (sl._resolve(artifact, props), sl._resolve(version, props))
+                name = "%s-%s" % (sl.resolve_property(artifact, props), sl.resolve_property(version, props))
         except sl.LayoutError:
             return None
         return module_prefix(module) + "target/%s.jar" % name
@@ -194,12 +200,15 @@ class MavenAdapter(BuildAdapter):
     # ── 의존 증거 (§6.2a) ──
     def dependencies(self, root, module):
         root = Path(root)
-        chain = sl._pom_chain(root, module.root(root), None)
+        try:
+            chain = sl.pom_chain(root, module.root(root), None)
+        except sl.LayoutError as exc:
+            raise as_unsupported(exc) from exc
         if not chain:
             return {}
-        props = sl._properties(chain)
+        props = sl.pom_properties(chain)
         own = chain[0].el
-        own_version = sl._text(own, "version") or sl._text(own, "parent/version")
+        own_version = sl.xml_text(own, "version") or sl.xml_text(own, "parent/version")
         if own_version:
             props.setdefault("project.version", own_version)
 
@@ -207,31 +216,31 @@ class MavenAdapter(BuildAdapter):
             if not text:
                 return ""
             try:
-                return sl._resolve(text, props).strip()
+                return sl.resolve_property(text, props).strip()
             except sl.LayoutError:
                 return ""
 
         managed, boms = {}, {}
         for pom in reversed(chain):                       # 자식 선언이 부모를 덮는다
             for dep in pom.el.findall("dependencyManagement/dependencies/dependency"):
-                artifact = val(sl._text(dep, "artifactId"))
+                artifact = val(sl.xml_text(dep, "artifactId"))
                 if not artifact:
                     continue
-                managed[artifact] = val(sl._text(dep, "version"))
-                if sl._text(dep, "scope") == "import":      # BOM import 는 선언 자체가 증거 (spring-framework-bom 등)
+                managed[artifact] = val(sl.xml_text(dep, "version"))
+                if sl.xml_text(dep, "scope") == "import":      # BOM import 는 선언 자체가 증거 (spring-framework-bom 등)
                     boms[artifact] = managed[artifact]
         out = {}
         parent = own.find("parent")
-        if parent is not None and sl._text(parent, "artifactId"):
-            out[val(sl._text(parent, "artifactId"))] = val(sl._text(parent, "version"))
+        if parent is not None and sl.xml_text(parent, "artifactId"):
+            out[val(sl.xml_text(parent, "artifactId"))] = val(sl.xml_text(parent, "version"))
         out.update(boms)
         for pom in reversed(chain):
             for section in ("dependencies/dependency", "build/plugins/plugin"):
                 for dep in pom.el.findall(section):
-                    artifact = val(sl._text(dep, "artifactId"))
+                    artifact = val(sl.xml_text(dep, "artifactId"))
                     if not artifact:
                         continue
-                    version = val(sl._text(dep, "version")) or managed.get(artifact, "")
+                    version = val(sl.xml_text(dep, "version")) or managed.get(artifact, "")
                     if version or artifact not in out:
                         out[artifact] = version
         return {k: v for k, v in out.items() if k and not re.search(r"\$\{", k)}

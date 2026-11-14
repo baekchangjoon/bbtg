@@ -58,7 +58,10 @@ class GradleAdapter(BuildAdapter):
     def java_release(self, root, module, opts):
         if opts is not None and opts.java_release:
             return int(opts.java_release)
-        return sl.java_release_of(Path(root), module, "gradle")
+        try:
+            return sl.java_release_of(Path(root), module, "gradle")
+        except sl.LayoutError as exc:
+            raise as_unsupported(exc) from exc
 
     def package(self, root, module, packaging, opts):
         if packaging not in ("boot_fat_jar", "plain_jar"):
@@ -101,9 +104,9 @@ class GradleAdapter(BuildAdapter):
         root = Path(root)
         texts = []
         for directory in ([root] if module.path in (".", "") else [root, module.root(root)]):
-            build_file = sl._gradle_file(directory, "build")
+            build_file = sl.gradle_file(directory, "build")
             if build_file is not None:
-                texts.append(sl._strip_comments(sl._read_text(build_file)))
+                texts.append(sl.strip_comments(sl.read_text(build_file)))
         if not texts:
             return {}
         variables = _gradle_properties(root)
@@ -123,7 +126,7 @@ def _gradle_properties(root: Path) -> dict:
     props = {}
     path = root / "gradle.properties"
     if path.is_file():
-        for line in sl._read_text(path).splitlines():
+        for line in sl.read_text(path).splitlines():
             match = re.match(r"\s*([\w.\-]+)\s*[=:]\s*(\S.*?)\s*$", line)
             if match and not line.lstrip().startswith(("#", "!")):
                 props[match.group(1)] = match.group(2)
