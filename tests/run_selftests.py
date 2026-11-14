@@ -25,7 +25,9 @@ DEFAULT_TIMEOUT = 120
 # 스위트별 시한(초) — 실측 × 1.5 이상, 최소 300 (4c Task 9). 실측(JDK17, 단독): generate-scheduled-tests 102초,
 # run-scheduled-job 51초(4c cron agent JVM 시나리오 포함). 나머지는 DEFAULT_TIMEOUT. CI selftest 단계 시한
 # (.github/workflows/ci.yml)은 이 표의 합(= 19 × 120 + 300 + 300 = 2880초)보다 커야 한다.
-SUITE_TIMEOUTS = {"run-scheduled-job": 300, "generate-scheduled-tests": 300}
+SUITE_TIMEOUTS = {"run-scheduled-job": 300, "generate-scheduled-tests": 300,
+                  # 4d R-3: 새 selftest_parts(build_adapters·source_layout·java_level·junit_runner)와 템플릿 Java 8 컴파일 검사가 소유 스위트에 붙는다
+                  "common_lib": 300, "run-batch-job": 300, "generate-listener-tests": 300, "generate-dbjob-tests": 300}
 
 
 def _sweep_selftest_docker():

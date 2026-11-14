@@ -7,6 +7,7 @@ Docker + JDK17 + Maven 이 있는 로컬에서 실행한다. CI 는 정적 경�
 from __future__ import annotations
 
 import argparse
+from collections import namedtuple
 import json
 import os
 import re
@@ -24,6 +25,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests"))
 import expected_counts as COUNTS  # noqa: E402  — 수치 단일 출처 (4b Task 21)
+import expected_red as RED  # noqa: E402  — 기대 red 매니페스트 (4d R-19)
+import variant_profile as VP  # noqa: E402  — 4d variants 프로필 (--fixture)
 SKILLS = REPO / "skills"
 FIXTURE = REPO / "tests" / "springboot-scheduled"
 EXAMPLES = REPO / "examples" / "scheduled"
@@ -37,7 +40,62 @@ WIREMOCK = "http://localhost:9091"
 RESULTS = []
 
 
+# ── 4d --fixture <tests/variants/X> (spec §12.4, R-15·R-16) ──
+# fixture·고정 산출물·DB·패키지·기대 어댑터 id·Dockerfile FROM(runtime_image)·Java 수준·잡 실행 접두를 Variant 에서 읽는다.
+# 기본 Variant 의 값은 위 상수 그대로라 플래그가 없으면 명령·단언이 바뀌지 않는다(self-check 가 고정).
+PKG = "com.example.settle"
+PKG_PATH = PKG.replace(".", "/")
+
+
+# namedtuple: 다른 하네스가 importlib(spec_from_file_location)로 이 모듈을 읽어도 동작한다 (dataclass 는 sys.modules 등록을 요구한다)
+_VARIANT_DEFAULTS = (("name", "springboot-scheduled"), ("fixture", FIXTURE), ("examples", EXAMPLES), ("db_url", DB_URL), ("db_user", DB_USER),
+                     ("db_pass", DB_PASS), ("db_name", "settledb"), ("base_package", PKG), ("adapter", "boot3"),
+                     ("runtime_image", "eclipse-temurin:17-jre"), ("java_release", 17), ("job_launch_prefix", "spring.batch.job.name="),
+                     ("profile", None))                       # profile = variant_profile.Variant (--fixture 일 때만)
+Variant = namedtuple("Variant", [k for k, _ in _VARIANT_DEFAULTS], defaults=[v for _, v in _VARIANT_DEFAULTS])
+DEFAULT_VARIANT = Variant()
+V = DEFAULT_VARIANT
+
+
+def load_variant(path=None) -> Variant:
+    """tests/variants/<name> → Variant. path None → 기본(지금 상수). variant.json 에 없는 값(DB 등)은 기본값을 쓴다."""
+    if path is None:
+        return DEFAULT_VARIANT
+    v = VP.load_variant(path)
+    db = v.expect.get("db") or [DB_URL, DB_USER, DB_PASS, DEFAULT_VARIANT.db_name]
+    return Variant(name=v.name, fixture=v.dir, examples=v.frozen if v.frozen is not None else REPO / "examples" / "variants" / v.name,
+                   db_url=db[0], db_user=db[1], db_pass=db[2], db_name=db[3], base_package=v.base_package or PKG,
+                   adapter=v.adapter, runtime_image=v.runtime_image, java_release=v.java_release,
+                   job_launch_prefix=v.expect.get("job_launch_prefix") or DEFAULT_VARIANT.job_launch_prefix, profile=v)
+
+
+def apply_variant(var: Variant) -> None:
+    """모듈 상수를 Variant 값으로 바꾼다 (main 이 --fixture 일 때만 부른다)."""
+    global V, FIXTURE, EXAMPLES, DB_URL, DB_USER, DB_PASS, PKG, PKG_PATH
+    V, FIXTURE, EXAMPLES = var, var.fixture, var.examples
+    DB_URL, DB_USER, DB_PASS = var.db_url, var.db_user, var.db_pass
+    PKG = var.base_package
+    PKG_PATH = PKG.replace(".", "/")
+
+
+WORKSPACE_LINE_RX = re.compile(r"^workspace: (\S+)$", re.M)   # variants 하네스 run_child_harness 가 파싱한다 (P-22)
+
+
+def workspace_line(ws) -> str:
+    return "workspace: %s" % Path(ws).resolve()
+
+
+def selected_cases(all_flag, case_args):
+    """실행할 케이스 id 목록 — Variant 와 무관하다(R-16: 기준·변형 실행의 케이스 id 집합이 같다)."""
+    return list(CASES) if all_flag or not case_args else list(case_args)
+
+
+def docs_mode(var: Variant) -> str:
+    return "SKIP (docs checked by baseline run)" if var.profile is not None else "check"
+
+
 def log(req_ids, case, msg, status):
+    status = RED.xfail_status("%s: %s" % (case, msg), status)       # 4d R-19: tests/expected_red.py 라벨 → XFAIL / unexpected pass
     line = "%s: %s %s ... %s" % (",".join(req_ids), case, msg, status)
     print(line, flush=True)
     RESULTS.append({"reqs": req_ids, "case": case, "msg": msg, "status": status})
@@ -56,7 +114,11 @@ def prepare_workspace() -> Path:
     ws = Path(tempfile.gettempdir()) / ("bbtg-e2e-s-" + RUN_ID)
     if ws.exists():
         shutil.rmtree(ws)
-    shutil.copytree(FIXTURE, ws, ignore=shutil.ignore_patterns("target", ".bbtg"))
+    if V.profile is None:
+        shutil.copytree(FIXTURE, ws, ignore=shutil.ignore_patterns("target", ".bbtg"))
+    else:                                                   # 4d --fixture: base 복사 + drop + fixture 덮기 (R-4·R-5) — 고정 산출물은 아래 루프
+        VP.materialize(V.profile, ws, frozen=False)
+        VP.fill_lib(ws, V.profile)
     for sub in ("docker", "src/test", ".bbtg", "lock-mode"):
         src = EXAMPLES / sub
         if src.exists():
@@ -76,7 +138,7 @@ def prepare_workspace() -> Path:
 def run_scheduled_job(ws, test_classes, extra=()):
     cmd = [sys.executable, str(SKILLS / "run-scheduled-job" / "cli.py"),
            "--project-dir", ".", "--docker-compose", "docker/docker-compose.yml", "--project-name", COMPOSE_PROJECT,
-           "--test-classes", test_classes, "--base-package", "com.example.settle",
+           "--test-classes", test_classes, "--base-package", PKG,
            "--db-url", DB_URL, "--db-user", DB_USER, "--db-password", DB_PASS,
            "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS, "--wiremock-url", WIREMOCK,
            "--run-id", RUN_ID] + list(extra)
@@ -139,7 +201,7 @@ def mysql(ws, sql, user=ADMIN_USER, password=ADMIN_PASS, db=""):
     return p
 
 def leaked_schemas(ws):
-    p = mysql(ws, "SHOW DATABASES LIKE 'settledb\\_T%s%%'" % RUN_ID)
+    p = mysql(ws, "SHOW DATABASES LIKE '%s\\_T%s%%'" % (V.db_name, RUN_ID))
     return p.stdout.split()
 
 def registry_residual(ws):
@@ -156,7 +218,7 @@ def kebab(pascal):
 # ---------------------------------------------------------------- cases
 
 def case_s1(ws):   # REQ-118, 119, 126, 156a
-    bb = "src/test/java/com/example/settle/blackbox/"
+    bb = "src/test/java/" + PKG_PATH + "/blackbox/"
     expected = [bb + c + ".java" for c in ("SettleSchedulerSettleDailyScheduledBlackBoxTest", "CleanupSchedulerPurgeExpiredScheduledBlackBoxTest",
                 "RateRefresherRefreshScheduledBlackBoxTest", "ReportMailerSendAsyncScheduledBlackBoxTest", "SettleNightlyQuartzBlackBoxTest",
                 "HealthPingQuartzBlackBoxTest", "BatchLauncher", "BatchMeta", "Db", "SchemaDb", "TestSchema", "ScheduledLauncher", "InvokeLauncher", "QuartzMeta", "MiniJson", "CronEval", "WireMockStubs")] + [
@@ -178,12 +240,12 @@ def case_s1(ws):   # REQ-118, 119, 126, 156a
         p = sh([sys.executable, str(SKILLS / "check-test-code/cli.py"), "--profile", "scheduled",
                 "--batch-map", str(ws / ".bbtg/artifacts/batch-map" / (kebab(cls) + ".json")),
                 "--java-file", str(ws / (bb + cls + "ScheduledBlackBoxTest.java")), "--wiremock-dir", str(ws / "src/test/resources/wiremock"),
-                "--sql-dir", str(ws / "src/test/resources/sql"), "--internal-package", "com.example.settle"], ws)
+                "--sql-dir", str(ws / "src/test/resources/sql"), "--internal-package", PKG], ws)
         if p.returncode != 0:
             return log(["REQ-156"], "E2E-S1", "check-test-code --profile scheduled " + cls, "FAIL\n" + p.stdout[-1500:])
     for cls, stem in (("SettleNightly", "settle-nightly"), ("HealthPing", "health-ping")):
         p = sh([sys.executable, str(SKILLS / "check-test-code/cli.py"), "--profile", "scheduled", "--batch-map", str(ws / ".bbtg/artifacts/batch-map" / (stem + ".json")),
-                "--java-file", str(ws / (bb + cls + "QuartzBlackBoxTest.java")), "--internal-package", "com.example.settle"], ws)
+                "--java-file", str(ws / (bb + cls + "QuartzBlackBoxTest.java")), "--internal-package", PKG], ws)
         if p.returncode != 0:
             return log(["REQ-156"], "E2E-S1", "check-test-code " + cls, "FAIL\n" + p.stdout[-1500:])
     log(["REQ-156"], "E2E-S1", "frozen artifacts pass scheduled profile; no absolute paths", "PASS" if not absolute else "FAIL abs=%s" % absolute)
@@ -268,7 +330,7 @@ def case_s8(ws):   # REQ-115d, 132c
 
 def case_s9(ws):   # REQ-133c, 132c
     cmd = [sys.executable, str(SKILLS / "run-scheduled-job/cli.py"), "--project-dir", ".", "--docker-compose", "docker/docker-compose.yml", "--project-name", COMPOSE_PROJECT,
-           "--test-classes", "SettleSchedulerSettleDailyScheduledBlackBoxTest,CleanupSchedulerPurgeExpiredScheduledBlackBoxTest", "--base-package", "com.example.settle",
+           "--test-classes", "SettleSchedulerSettleDailyScheduledBlackBoxTest,CleanupSchedulerPurgeExpiredScheduledBlackBoxTest", "--base-package", PKG,
            "--db-url", DB_URL, "--db-user", DB_USER, "--db-password", DB_PASS, "--db-admin-user", ADMIN_USER, "--db-admin-password", ADMIN_PASS, "--wiremock-url", WIREMOCK, "--run-id", RUN_ID, "--no-coverage", "--skip-package"]
     logf = ws / ".e2e-s9.log"                            # PIPE 는 Maven 출력이 가득 차면 자식을 막는다 — 파일로 받는다
     with open(logf, "w") as fh:
@@ -331,7 +393,7 @@ def case_s13(ws):   # REQ-114, 120, 125, 158, 162e
         log(["REQ-158", "REQ-114", "REQ-120", "REQ-125"], "E2E-S13", "co-resident refresh(5s) does not touch RATE_CACHE; REPORT untouched in property path", "PASS" if ok else "FAIL rc=%s" % p.returncode)
         soon = (datetime.now(timezone.utc) + timedelta(seconds=20))
         cron = "%d %d %d %d %d *" % (soon.second, soon.minute, soon.hour, soon.day, soon.month)
-        q = run_scheduled_job(ws, cls + "#happyPath_settleDaily_property", extra=["--no-coverage", "--extra-sys-prop", "test.scheduled.coexisting-crons=com.example.settle.schedule.CleanupScheduler#purgeExpired=" + cron])
+        q = run_scheduled_job(ws, cls + "#happyPath_settleDaily_property", extra=["--no-coverage", "--extra-sys-prop", "test.scheduled.coexisting-crons=" + PKG + ".schedule.CleanupScheduler#purgeExpired=" + cron])
         log(["REQ-162"], "E2E-S13", "runtime guard: coexisting cron inside window -> '관측 창 안에 발화'", "PASS" if q.returncode != 0 and "관측 창 안에 발화" in surefire_failure_text(ws, cls, "happyPath_settleDaily_property") and not leaked_containers() else "FAIL rc=%s" % q.returncode)
     finally:
         compose.write_text(backup)
@@ -384,6 +446,31 @@ def regression_commands(skip_unit):
     return cmds
 
 
+def self_check_variant():
+    """4d --fixture (R-16): 기본 Variant 의 모든 필드 = 지금 상수, tests/variants/springboot2-scheduled Variant 는 variant.json 값을 쓰되
+    케이스 id 집합(--all)·docs 라벨은 기본과 같다. workspace 줄 형식(P-22)."""
+    d = DEFAULT_VARIANT
+    want_default = {"name": "springboot-scheduled", "fixture": REPO / "tests" / "springboot-scheduled", "examples": REPO / "examples/scheduled", "db_url": "jdbc:mysql://localhost:13307/settledb?connectionTimeZone=UTC",
+                    "db_user": "settle_user", "db_pass": "settle_pass", "db_name": "settledb", "base_package": "com.example.settle", "adapter": "boot3",
+                    "runtime_image": "eclipse-temurin:17-jre", "java_release": 17, "job_launch_prefix": "spring.batch.job.name=", "profile": None}
+    got_default = {k: getattr(d, k) for k in want_default}
+    v = load_variant(REPO / "tests" / "variants" / "springboot2-scheduled")
+    want_v = {"fixture": REPO / "tests" / "variants" / "springboot2-scheduled", "examples": REPO / "examples" / "variants" / "springboot2-scheduled", "adapter": "boot2",
+              "runtime_image": "eclipse-temurin:8-jre", "java_release": 8, "job_launch_prefix": "spring.batch.job.name=", "base_package": "com.example.settle",
+              "db_url": d.db_url}
+    got_v = {k: getattr(v, k) for k in want_v}
+    ws_line = workspace_line(Path(tempfile.gettempdir()) / "bbtg-e2e-x")
+    m = WORKSPACE_LINE_RX.search("noise\n" + ws_line + "\nworkspace: /x RUN_ID: y\n")
+    return [
+        ("4d: 기본 Variant 필드 = 지금 상수", got_default, want_default),
+        ("4d: load_variant(None) is 기본", load_variant(None) is DEFAULT_VARIANT and V is DEFAULT_VARIANT, True),
+        ("4d: springboot2-scheduled Variant 값 = variant.json", got_v, want_v),
+        ("4d: 케이스 id 집합 기본 == 변형 (--all)", selected_cases(True, []), list(CASES)),
+        ("4d: docs_check 기본 check / --fixture SKIP", (docs_mode(d), docs_mode(v)), ("check", "SKIP (docs checked by baseline run)")),
+        ("4d: workspace 줄 = 독립 한 줄 ^workspace: (\\S+)$", (m.group(1) if m else None), str((Path(tempfile.gettempdir()) / "bbtg-e2e-x").resolve())),
+    ]
+
+
 def self_check():
     """--self-check: --skip-unit 경로가 run_tests·run_selftests 를 부르지 않고 compileall 은 유지하는지 (Docker 불필요)."""
     skip, full = regression_commands(True), regression_commands(False)
@@ -394,7 +481,7 @@ def self_check():
         ("skip-unit: run_tests 미호출", "run_tests.py" in flat_skip, False),
         ("skip-unit: run_selftests 미호출", "run_selftests.py" in flat_skip, False),
         ("기본: run_tests·run_selftests·compileall 3개", len(full), 3),
-    ]
+    ] + self_check_variant()
     bad = [c for c in checks if c[1] != c[2]]
     for n, a, e in checks:
         print("self-check: %s ... %s" % (n, "PASS" if a == e else "FAIL actual=%r expected=%r" % (a, e)))
@@ -416,6 +503,8 @@ def case_s12(ws):
 
 
 def case_docs(ws):
+    if docs_mode(V) != "check":                             # R-15: --fixture 실행은 docs 를 기준 실행에 맡긴다
+        return log(["REQ-151", "REQ-171"], "docs_check", "README/plugin.json/ci.yml updated", docs_mode(V))
     ko, en = _read("README.md"), _read("README.en.md")
     try:
         plugin = json.loads(_read(".claude-plugin/plugin.json"))
@@ -460,11 +549,14 @@ def main():
     ap.add_argument("--keep", action="store_true", help="스크래치 저장소 보존")
     ap.add_argument("--skip-unit", action="store_true", help="E2E-S12 의 run_tests·run_selftests 재실행을 건너뜀(compileall 만)")
     ap.add_argument("--self-check", action="store_true", help="--skip-unit 명령 조립 순수 검사만 실행 (Docker 불필요)")
+    ap.add_argument("--fixture", default=None, help="4d: tests/variants/<name> — fixture·고정 산출물·패키지·기대값을 variant.json 에서 읽는다")
     a = ap.parse_args()
     if a.self_check:
         sys.exit(self_check())
+    if a.fixture:
+        apply_variant(load_variant(a.fixture))
     SKIP_UNIT = a.skip_unit
-    cases = list(CASES) if a.all or not a.case else a.case
+    cases = selected_cases(a.all, a.case)
     unknown = [c for c in cases if c not in CASES]
     if unknown:
         print("알 수 없는 케이스: %s" % unknown, file=sys.stderr)
@@ -480,10 +572,11 @@ def main():
             if not EXAMPLES.exists():
                 for c in cases:
                     if c not in NO_WORKSPACE:
-                        log(["REQ-156"], c, "frozen artifacts examples/scheduled/ missing", "FAIL")
+                        log(["REQ-156"], c, "frozen artifacts %s/ missing" % EXAMPLES.relative_to(REPO).as_posix(), "FAIL")
                 cases = [c for c in cases if c in NO_WORKSPACE]
             else:
                 ws = prepare_workspace()
+                print(workspace_line(ws), flush=True)           # 4d P-22: 독립된 한 줄 (variants 하네스가 --keep 자식의 작업공간을 찾는다)
                 print("workspace:", ws, "RUN_ID:", RUN_ID)
         for c in cases:
             try:
@@ -520,7 +613,7 @@ def main():
         out = REPO / ".bbtg" / "artifacts" / "e2e"
         out.mkdir(parents=True, exist_ok=True)
         (out / ("scheduled-%s.json" % time.strftime("%Y%m%d-%H%M%S"))).write_text(json.dumps(RESULTS, ensure_ascii=False, indent=2))
-    sys.exit(1 if any(not r["status"].startswith("PASS") for r in RESULTS) else 0)
+    sys.exit(1 if any(not RED.ok_status(r["status"]) for r in RESULTS) else 0)
 
 
 if __name__ == "__main__":

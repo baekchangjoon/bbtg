@@ -30,6 +30,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests"))
 import expected_counts as COUNTS  # noqa: E402  — 수치 단일 출처 (4b Task 21)
+import expected_red as RED  # noqa: E402  — 기대 red 매니페스트 (4d R-19)
 SKILLS = REPO / "skills"
 FIXTURE = REPO / "tests" / "springboot-listener"
 STATIC_FIXTURE = REPO / "tests" / "validate-fixtures" / "listener-static"
@@ -81,6 +82,7 @@ def timing(label, seconds):
 
 
 def log(req_ids, case, msg, status):
+    status = RED.xfail_status("%s: %s" % (case, msg), status)       # 4d R-19: tests/expected_red.py 라벨 → XFAIL / unexpected pass
     line = "%s: %s %s ... %s" % (",".join(req_ids), case, msg, status)
     print(line, flush=True)
     RESULTS.append({"reqs": req_ids, "case": case, "msg": msg, "status": status})
@@ -1079,7 +1081,7 @@ def main():
         out = REPO / ".bbtg" / "artifacts" / "e2e"
         out.mkdir(parents=True, exist_ok=True)
         (out / ("listener-%s.json" % time.strftime("%Y%m%d-%H%M%S"))).write_text(json.dumps(RESULTS, ensure_ascii=False, indent=2))
-    sys.exit(1 if any(not r["status"].startswith("PASS") for r in RESULTS) else 0)
+    sys.exit(1 if any(not RED.ok_status(r["status"]) for r in RESULTS) else 0)
 
 
 if __name__ == "__main__":

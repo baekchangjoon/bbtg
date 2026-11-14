@@ -2441,6 +2441,268 @@ FIXTURES["java-cron-main"] = {
 }
 
 
+# ─── 4d: tests/variants (10) 정적 케이스 + expected_java_release (Task 2 — 기능 전 red, tests/expected_red.py 의 XFAIL) ───
+# variant 케이스는 원본이 아니라 스크래치(materialize: base 복사 + drop + fixture 덮기 + lib.txt → lib/)에서 돈다 (REQ-535).
+# 명령 앞에 `env` 로 variant 의 jdk.build/jdk.tool(JAVA_HOME·PATH·BBTG_BUILD_JAVA_HOME·BBTG_TOOL_JAVA_HOME)을 둔다 — 호스트 기본 java 와 무관.
+import expected_java_release as EJR   # noqa: E402
+import expected_red as RED            # noqa: E402
+import variant_profile as VP          # noqa: E402
+
+_V_TMP = []
+atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in _V_TMP])
+
+
+def _v_tmp(prefix):
+    d = Path(tempfile.mkdtemp(prefix=prefix))
+    _V_TMP.append(d)
+    return d
+
+
+_V = {v.name: v for v in VP.all_variants()}
+_V_SRC_ROOT = {"legacy-ant": "src", "legacy-eclipse": "src", "multimodule": "batch-app/src/java", "multimodule-gradle": "batch-app/src/java"}
+_V_NAMES = {   # --list 에 반드시 있어야 할 엔트리 이름 (기준 fixture 와 같은 잡·같은 기대값)
+    "springboot2-batch": {"settlementJob", "fullScanJob", "strictJob", "legacyJob", "PurgeRunner"},
+    "springboot2-scheduled": {"com.example.settle.schedule.CleanupScheduler#purgeExpired", "com.example.settle.schedule.RateRefresher#refresh",
+                              "com.example.settle.schedule.ReportMailer#sendAsync", "com.example.settle.schedule.SettleScheduler#settleDaily",
+                              "settle.nightly", "health.ping"},
+    "spring5-batch-plain": {"archiveJob", "fixedMain", "legacyExport", "settle", "strictExport"},
+    "spring5-quartz-plain": {"purgeScheduler/purge.purgeJob", "schedA/report.dailyReport", "schedB/report.dailyReport",
+                             "settleScheduler/settle.settleJob", "archiveSched/archive.archiveJob"},
+    "gradle-batch-plain": {"archiveJob", "fixedMain", "legacyExport", "settle", "strictExport"},
+    "gradle-java-executor": {"com.example.jx.Main#main@%d" % k for k in range(1, 8)} | {"com.example.jx.IgnoreMain#main@1"},
+    "legacy-eclipse": {"exportJob"},
+}
+_V_BLOCKING = ("build_unsupported:", "java_level_unknown:", "java_level_unsupported:", "runtime_unknown:")
+
+
+def _venv(v):
+    return ["env"] + ["%s=%s" % kv for kv in VP.jdk_env(v).items()]
+
+
+def _v_list_rows(output):
+    data = _extract_json(output)
+    return None if not data else (data.get("entry_points") or [])
+
+
+def _chk_v_inspect(name):     # REQ-586a·d, 585a, 587a, 589a·b, 597a, 598a, 603b — runtime·adapter·form·module (단일 모듈 "." — Task 15)
+    v = _V[name]
+
+    def chk(output, fixture):
+        rows = _v_list_rows(output)
+        if rows is None:
+            return ["failed to parse JSON output"]
+        if not rows:
+            return ["no entry_points"]
+        errs = []
+        module_adapters = v.expect.get("module_adapters") or {}
+        module_runtimes = v.expect.get("module_runtimes") or {}
+        for e in rows:
+            mod = e.get("module")
+            adapter = (e.get("runtime_evidence") or {}).get("adapter") if isinstance(e.get("runtime_evidence"), dict) else None
+            want_rt = module_runtimes.get(mod) if v.runtime is None else v.runtime
+            want_ad = module_adapters.get(mod) if v.adapter is None else v.adapter
+            if v.runtime is not None and mod != ".":
+                errs.append("%s module=%r (want '.')" % (e.get("name"), mod))
+            if e.get("runtime") != want_rt or adapter != want_ad:
+                errs.append("%s runtime/adapter=%s/%s (want %s/%s)" % (e.get("name"), e.get("runtime"), adapter, want_rt, want_ad))
+            blk = [r for r in e.get("generation_reasons") or [] if str(r).startswith(_V_BLOCKING)]
+            if blk:
+                errs.append("%s blocked: %s" % (e.get("name"), blk[:2]))
+        forms = sorted({str(e.get("form")) for e in rows})
+        if forms != sorted(v.forms):
+            errs.append("forms=%s (want %s)" % (forms, sorted(v.forms)))
+        names = {e.get("name") for e in rows}
+        miss = sorted(_V_NAMES.get(name, set()) - names)
+        if miss:
+            errs.append("missing entries %s" % miss)
+        if v.expect.get("entries"):
+            mods = {e.get("module") for e in rows}
+            want_mods = set(v.expect["entries"])
+            if mods != want_mods:
+                errs.append("modules=%s (want %s; no 'common', no aggregate)" % (sorted(map(str, mods)), sorted(want_mods)))
+            got = {(e.get("module"), e.get("name")) for e in rows}
+            miss = sorted((m, n) for m, ns in v.expect["entries"].items() for n in ns if (m, n) not in got)
+            if miss:
+                errs.append("missing module entries %s" % miss)
+        warn = [w for w in (_extract_json(output) or {}).get("warnings") or [] if "JobBuilderFactory" in str(w)]
+        if warn:
+            errs.append("JobBuilderFactory warning still present (REQ-603b): %s" % warn[:1])
+        return errs
+    return chk
+
+
+def _chk_v_eclipse_var(output, fixture):     # REQ-598c
+    rows = _v_list_rows(output)
+    if rows is None:
+        return ["failed to parse JSON output"]
+    reasons = sorted({str(r) for e in rows for r in e.get("generation_reasons") or []})
+    return [] if rows and "build_unsupported: eclipse classpath variable MYLIB" in reasons else ["reasons=%s" % reasons[:5]]
+
+
+def _v_var_cmd(skills_dir, project_dir, fixture):
+    d = _v_tmp("bbtg-v-var-") / "legacy-eclipse"
+    shutil.copytree(project_dir, d, ignore=shutil.ignore_patterns(".bbtg", "target"))
+    cp = d / ".classpath"
+    cp.write_text(cp.read_text(encoding="utf-8").replace('\t<classpathentry kind="output" path="bin"/>',
+                                                          '\t<classpathentry kind="var" path="MYLIB/extra.jar"/>\n\t<classpathentry kind="output" path="bin"/>'), encoding="utf-8")
+    return _venv(_V["legacy-eclipse"]) + _ib(skills_dir, "--path", str(d), "--list", "--no-save")
+
+
+def _v_lib_dir(v):
+    return v.expect.get("lib_dir") or {"gradle": "build/bbtg-lib", "ant": ".bbtg/build/lib", "eclipse": ".bbtg/build/lib"}.get(v.build, "target/bbtg-lib")
+
+
+def _chk_v_env(name, module=None):     # REQ-600a, 587a, 597a, 598a, 589a·b, 604b — runtime 섹션 신규 필드 (R-18) / Boot project 2종
+    v = _V[name]
+
+    def chk(output, fixture):
+        data = _extract_json(output)
+        if not data:
+            return ["failed to parse JSON output"]
+        if v.runtime == "boot":
+            proj = data.get("project") or {}
+            got = (proj.get("java_release"), proj.get("runtime_image"))
+            return [] if got == (v.java_release, v.runtime_image) else ["project java_release/runtime_image=%s (want %s)" % (got, (v.java_release, v.runtime_image))]
+        rt = data.get("runtime")
+        if not isinstance(rt, dict):
+            return ["no runtime section"]
+        want = {"build": v.build, "java_release": v.java_release, "runtime_image": v.runtime_image}
+        if module is None:
+            want.update({"adapter": v.adapter, "runtime": v.runtime, "module": "."})
+            if v.build == "eclipse":
+                want.update({"strategy": "classes_dir", "app_artifact": ".bbtg/build/classes", "lib_dir": ".bbtg/build/lib"})
+            else:
+                want.update({"strategy": "copy_dependencies", "lib_dir": _v_lib_dir(v)})
+        else:
+            want.update({"module": module, "adapter": v.expect["module_adapters"][module], "runtime": v.expect["module_runtimes"][module]})
+        errs = ["%s=%r (want %r)" % (k, rt.get(k), w) for k, w in want.items() if rt.get(k) != w]
+        paths = [m.get("path") for m in rt.get("modules") or [] if isinstance(m, dict)]
+        want_paths = v.expect.get("modules") or ["."]
+        if sorted(map(str, paths)) != sorted(want_paths):
+            errs.append("modules[*].path=%s (want %s)" % (paths, want_paths))
+        if rt.get("unsupported"):
+            errs.append("unsupported=%s" % rt.get("unsupported"))
+        return errs
+    return chk
+
+
+def _chk_v_no_module(output, fixture):     # REQ-604a: 후보 모듈 2개 이상 + --module 없음 → exit 2 + 후보 목록
+    return [] if "multiple modules contain batch entry points: batch-app, cron-app" in output else ["stderr lacks candidate list: %s" % output.strip()[-300:]]
+
+
+def _v_pte(*extra):
+    return lambda s, p, f: _venv(_V[f["variant"]]) + _SP(s, "prepare-test-env") + ["--path", str(p)] + list(extra)
+
+
+def _v_layout_cmd(tool_name):     # REQ-589c (Task 22): multimodule batch-app 의 src/java 엔트리를 --layout 으로 찾는다
+    def cmd(skills_dir, project_dir, fixture):
+        v = _V[fixture["variant"]]
+        layout = str(project_dir / ".bbtg/artifacts/test-env/runtime.json")
+        bm = str(project_dir / ".bbtg/artifacts/batch-map/settleJob.json")
+        pre = [_ib(skills_dir, "--path", str(project_dir), "--job", "settleJob", "--module", "batch-app")]
+        if tool_name == "derive-test-data":
+            pre.append(_SP(skills_dir, "dependency-map") + ["--entry-kind", "batch", "--batch-map", bm])
+            main = _SP(skills_dir, "derive-test-data") + ["--entry", "batch settleJob", "--project-root", str(project_dir), "--layout", layout]
+        else:
+            main = _SP(skills_dir, "plan-tests") + ["--entry-kind", "batch", "--batch-map", bm, "--layout", layout]
+        env = " ".join(shlex.quote(x) for x in _venv(v))
+        script = "; ".join("%s %s >/dev/null 2>&1" % (env, " ".join(shlex.quote(str(a)) for a in c)) for c in pre)
+        return ["bash", "-c", script + "; " + env + " " + " ".join(shlex.quote(str(a)) for a in main)]
+    return cmd
+
+
+def _chk_v_layout(output, fixture):
+    data = _extract_json(output)
+    if not data:
+        return ["failed to parse JSON output"]
+    return [] if ("SettleMain" in output or "settleJob" in output) else ["no SettleMain/settleJob in output"]
+
+
+def _v_scan_cmd(skills_dir, project_dir, fixture):     # REQ-589c (Task 22): legacy-eclipse 의 테스트 루트 bbtg-test/java 를 --layout 으로
+    return _venv(_V["legacy-eclipse"]) + _SP(skills_dir, "scan-test-assets") + [
+        "--path", str(project_dir), "--layout", str(project_dir / ".bbtg/artifacts/test-env/runtime.json"), "--entry", "batch exportJob", "--no-save"]
+
+
+def _chk_v_scan(output, fixture):
+    data = _extract_json(output)
+    if not data:
+        return ["failed to parse JSON output"]
+    return [] if "bbtg-test/java" in output else ["test root bbtg-test/java (layout test_source_root) not used"]
+
+
+# expected_java_release(<key>) — runtime 섹션이 있으면 runtime.java_release·runtime_image(None → runtime.unsupported 에 java_level_unknown:),
+# 없으면(Boot·배치 없는 앱) java_level.parse_release(project.java_version)·runtime_image (Task 5).
+def _jr_cmd(key):
+    def cmd(skills_dir, project_dir, fixture):
+        src = project_dir if key.startswith("variants/") else (TESTS / key)
+        d = _v_tmp("bbtg-jr-") / Path(key).name
+        shutil.copytree(src, d, ignore=shutil.ignore_patterns("target", ".bbtg"))
+        extra = ["--module", "batch-app"] if key in ("variants/multimodule", "variants/multimodule-gradle") else []
+        pre = _venv(_V[key.split("/", 1)[1]]) if key.startswith("variants/") else []
+        return pre + _SP(skills_dir, "prepare-test-env") + ["--path", str(d)] + extra
+    return cmd
+
+
+def _chk_jr(key):
+    exp = EJR.EXPECTED[key]
+
+    def chk(output, fixture):
+        data = _extract_json(output)
+        if not data:
+            return ["failed to parse JSON output"]
+        rt = data.get("runtime")
+        if isinstance(rt, dict):
+            if exp is None:
+                return [] if any(str(r).startswith("java_level_unknown:") for r in rt.get("unsupported") or []) else \
+                    ["runtime.unsupported lacks java_level_unknown: (%s)" % rt.get("unsupported")]
+            got = (rt.get("java_release"), rt.get("runtime_image"))
+            return [] if got == exp else ["runtime java_release/runtime_image=%s (want %s)" % (got, exp)]
+        try:
+            sys.path.insert(0, str(TESTS.parent / "skills"))
+            from common_lib import java_level      # Task 5
+        except ImportError as exc:
+            return ["common_lib.java_level unavailable (%s)" % exc]
+        jv = (data.get("project") or {}).get("java_version")
+        rel = java_level.parse_release(jv)
+        if exp is None:
+            return [] if rel is None else ["parse_release(%r)=%r (want None — no Java level declared)" % (jv, rel)]
+        return [] if (rel, java_level.runtime_image(rel) if rel else None) == exp else ["parse_release(%r)=%r (want %s)" % (jv, rel, exp)]
+    return chk
+
+
+def _jr_case(key):
+    return {"id": "expected_java_release(%s)" % key, "cmd": _jr_cmd(key), "check": _chk_jr(key)}
+
+
+for _name, _v in sorted(_V.items()):
+    _pre = [{"id": "inspect-batch(variants/%s)" % _name, "cmd": (lambda n: lambda s, p, f: _venv(_V[n]) + _ib(s, "--path", str(p), "--list", "--no-save"))(_name),
+             "check": _chk_v_inspect(_name)}]
+    if _name == "legacy-eclipse":
+        _pre.append({"id": "inspect-batch(variants/legacy-eclipse var)", "cmd": _v_var_cmd, "check": _chk_v_eclipse_var})
+    if _v.expect.get("module_adapters"):
+        _pre += [{"id": "prepare-test-env(variants/%s)" % _name, "cmd": _v_pte(), "check": _chk_v_no_module, "expect_exit_code": 2},
+                 {"id": "prepare-test-env(variants/%s --module cron-app)" % _name, "cmd": _v_pte("--module", "cron-app"), "check": _chk_v_env(_name, "cron-app")},
+                 {"id": "prepare-test-env(variants/%s --module batch-app)" % _name, "cmd": _v_pte("--module", "batch-app"), "check": _chk_v_env(_name, "batch-app")}]
+    else:
+        _pre.append({"id": "prepare-test-env(variants/%s)" % _name, "cmd": _v_pte(), "check": _chk_v_env(_name)})
+    if _name == "multimodule":
+        _pre += [{"id": "plan-tests(variants/multimodule)", "cmd": _v_layout_cmd("plan-tests"), "check": _chk_v_layout},
+                 {"id": "derive-test-data(variants/multimodule)", "cmd": _v_layout_cmd("derive-test-data"), "check": _chk_v_layout}]
+    if _name == "legacy-eclipse":
+        _pre.append({"id": "scan-test-assets(variants/legacy-eclipse)", "cmd": _v_scan_cmd, "check": _chk_v_scan})
+    FIXTURES["variants/" + _name] = {
+        "build_system": _v.build, "framework": "4d variant %s/%s Java %s" % (_v.runtime or "multi", _v.adapter or "per-module", _v.java_release),
+        "orm": "-", "src_root": _V_SRC_ROOT.get(_name, "src/main/java"), "base_package": _v.base_package, "skills": [],
+        "pre_cases": _pre, "extra_cases": [_jr_case("variants/" + _name)], "variant": _name, "materialize": True,
+    }
+
+for _key in EJR.EXPECTED:
+    if _key.startswith("variants/"):
+        continue
+    _owner_fixture = _key.split("/", 1)[0]
+    FIXTURES[_owner_fixture].setdefault("extra_cases", []).append(_jr_case(_key))
+
+
 # ─────────────────────────────────────────────
 # 테스트 러너
 # ─────────────────────────────────────────────
@@ -2532,6 +2794,7 @@ def main():
     total = 0
     passed = 0
     failed = 0
+    xfailed = []          # 4d R-19: tests/expected_red.py 에 든 실패 케이스 — total·passed·failed 어디에도 세지 않는다
     results = []
 
     print("=" * 70)
@@ -2544,6 +2807,10 @@ def main():
         if not project_dir.exists():
             print(f"\n⚠️  fixture 디렉토리 없음: {project_dir}")
             continue
+        if fixture.get("materialize"):        # 4d variants: 원본 대신 스크래치 (base 복사 + drop + fixture 덮기 + lib.txt → lib/)
+            vv = _V[fixture["variant"]]
+            project_dir = VP.materialize(vv, _v_tmp("bbtg-variant-") / vv.name, frozen=False)
+            VP.fill_lib(project_dir, vv)
 
         print(f"\n📁 {fixture_name} ({fixture['framework']} + {fixture['orm']} + {fixture['build_system']})")
         print("-" * 60)
@@ -2565,14 +2832,25 @@ def main():
                         expect_exit_code=case.get("expect_exit_code"),
                     )
                     continue
-                total += 1
                 ok, errors = run_skill_test(
                     case["id"], case["cmd"], case["check"],
                     skills_dir, project_dir, fixture,
                     expect_exit_nonzero=case.get("expect_exit_nonzero", False),
                     expect_exit_code=case.get("expect_exit_code"),
                 )
-                if ok:
+                if RED.is_expected_red(case["id"]) and not ok:      # 기대 red (R-19) — 집계 밖
+                    xfailed.append(case["id"])
+                    print(f"  ⚠️ XFAIL {case['id']} (owner Task {RED.owner(case['id'])})")
+                    for err in errors[:2]:
+                        print(f"     {err}")
+                    results.append({"fixture": fixture_name, "skill": case["id"], "passed": None, "errors": errors})
+                    continue
+                total += 1
+                if RED.is_expected_red(case["id"]):                 # 기대 red 인데 통과 — 매니페스트에서 지워야 한다
+                    ok, errors = False, ["unexpected pass — remove from tests/expected_red.py"]
+                    failed += 1
+                    print(f"  ❌ {case['id']}: unexpected pass — remove from tests/expected_red.py")
+                elif ok:
                     passed += 1
                     print(f"  ✅ {case['id']}")
                 else:
@@ -2713,7 +2991,11 @@ def main():
 
     # 요약
     print("\n" + "=" * 70)
-    print(f"  Results: {passed}/{total} passed, {failed} failed")
+    print(f"  Results: {passed}/{total} passed, {len(xfailed)} xfail")
+    if failed:
+        print(f"  ❌ {failed} failed")
+    if xfailed:
+        print("  " + RED.xfail_summary(xfailed))
     print("=" * 70)
 
     # 마크다운 출력 (GitHub Actions Job Summary)
@@ -2721,13 +3003,13 @@ def main():
         md_lines = [
             "## BBTG Skill Verification Tests",
             "",
-            f"**{passed}/{total}** passed, **{failed}** failed",
+            f"**{passed}/{total}** passed, **{len(xfailed)}** xfail, **{failed}** failed",
             "",
             "| Fixture | Skill | Result |",
             "|---------|-------|--------|",
         ]
         for r in results:
-            status = "✅" if r["passed"] else "❌"
+            status = "⚠️ XFAIL" if r["passed"] is None else ("✅" if r["passed"] else "❌")
             err_text = f" — {r['errors'][0]}" if r["errors"] else ""
             md_lines.append(f"| {r['fixture']} | {r['skill']} | {status}{err_text} |")
 

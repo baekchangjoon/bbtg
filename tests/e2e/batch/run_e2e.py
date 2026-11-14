@@ -7,6 +7,7 @@ Docker + JDK17 + Maven 이 있는 로컬에서 실행한다. CI 는 정적 경�
 from __future__ import annotations
 
 import argparse
+from collections import namedtuple
 import json
 import os
 import re
@@ -23,6 +24,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests"))
 import expected_counts as COUNTS  # noqa: E402  — 수치 단일 출처 (4b Task 21)
+import expected_red as RED  # noqa: E402  — 기대 red 매니페스트 (4d R-19)
+import variant_profile as VP  # noqa: E402  — 4d variants 프로필 (--fixture)
 SKILLS = REPO / "skills"
 FIXTURE = REPO / "tests" / "springboot-batch"
 EXAMPLES = REPO / "examples" / "batch"
@@ -34,7 +37,62 @@ WIREMOCK = "http://localhost:9091"
 RESULTS = []
 
 
+# ── 4d --fixture <tests/variants/X> (spec §12.4, R-15·R-16) ──
+# fixture·고정 산출물·DB·패키지·기대 어댑터 id·Dockerfile FROM(runtime_image)·Java 수준·잡 실행 접두를 Variant 에서 읽는다.
+# 기본 Variant 의 값은 위 상수 그대로라 플래그가 없으면 명령·단언이 바뀌지 않는다(self-check 가 고정).
+PKG = "com.example.settle"
+PKG_PATH = PKG.replace(".", "/")
+
+
+# namedtuple: 다른 하네스가 importlib(spec_from_file_location)로 이 모듈을 읽어도 동작한다 (dataclass 는 sys.modules 등록을 요구한다)
+_VARIANT_DEFAULTS = (("name", "springboot-batch"), ("fixture", FIXTURE), ("examples", EXAMPLES), ("db_url", DB_URL), ("db_user", DB_USER),
+                     ("db_pass", DB_PASS), ("db_name", "settledb"), ("base_package", PKG), ("adapter", "boot3"),
+                     ("runtime_image", "eclipse-temurin:17-jre"), ("java_release", 17), ("job_launch_prefix", "spring.batch.job.name="),
+                     ("profile", None))                       # profile = variant_profile.Variant (--fixture 일 때만)
+Variant = namedtuple("Variant", [k for k, _ in _VARIANT_DEFAULTS], defaults=[v for _, v in _VARIANT_DEFAULTS])
+DEFAULT_VARIANT = Variant()
+V = DEFAULT_VARIANT
+
+
+def load_variant(path=None) -> Variant:
+    """tests/variants/<name> → Variant. path None → 기본(지금 상수). variant.json 에 없는 값(DB 등)은 기본값을 쓴다."""
+    if path is None:
+        return DEFAULT_VARIANT
+    v = VP.load_variant(path)
+    db = v.expect.get("db") or [DB_URL, DB_USER, DB_PASS, DEFAULT_VARIANT.db_name]
+    return Variant(name=v.name, fixture=v.dir, examples=v.frozen if v.frozen is not None else REPO / "examples" / "variants" / v.name,
+                   db_url=db[0], db_user=db[1], db_pass=db[2], db_name=db[3], base_package=v.base_package or PKG,
+                   adapter=v.adapter, runtime_image=v.runtime_image, java_release=v.java_release,
+                   job_launch_prefix=v.expect.get("job_launch_prefix") or DEFAULT_VARIANT.job_launch_prefix, profile=v)
+
+
+def apply_variant(var: Variant) -> None:
+    """모듈 상수를 Variant 값으로 바꾼다 (main 이 --fixture 일 때만 부른다)."""
+    global V, FIXTURE, EXAMPLES, DB_URL, DB_USER, DB_PASS, PKG, PKG_PATH
+    V, FIXTURE, EXAMPLES = var, var.fixture, var.examples
+    DB_URL, DB_USER, DB_PASS = var.db_url, var.db_user, var.db_pass
+    PKG = var.base_package
+    PKG_PATH = PKG.replace(".", "/")
+
+
+WORKSPACE_LINE_RX = re.compile(r"^workspace: (\S+)$", re.M)   # variants 하네스 run_child_harness 가 파싱한다 (P-22)
+
+
+def workspace_line(ws) -> str:
+    return "workspace: %s" % Path(ws).resolve()
+
+
+def selected_cases(all_flag, case_args):
+    """실행할 케이스 id 목록 — Variant 와 무관하다(R-16: 기준·변형 실행의 케이스 id 집합이 같다)."""
+    return list(CASES) if all_flag or not case_args else list(case_args)
+
+
+def docs_mode(var: Variant) -> str:
+    return "SKIP (docs checked by baseline run)" if var.profile is not None else "check"
+
+
 def log(req_ids, case, msg, status):
+    status = RED.xfail_status("%s: %s" % (case, msg), status)       # 4d R-19: tests/expected_red.py 라벨 → XFAIL / unexpected pass
     line = "%s: %s %s ... %s" % (",".join(req_ids), case, msg, status)
     print(line, flush=True)
     RESULTS.append({"reqs": req_ids, "case": case, "msg": msg, "status": status})
@@ -53,7 +111,11 @@ def prepare_workspace() -> Path:
     ws = Path(tempfile.gettempdir()) / ("bbtg-e2e-" + RUN_ID)
     if ws.exists():
         shutil.rmtree(ws)
-    shutil.copytree(FIXTURE, ws, ignore=shutil.ignore_patterns("target", ".bbtg"))
+    if V.profile is None:
+        shutil.copytree(FIXTURE, ws, ignore=shutil.ignore_patterns("target", ".bbtg"))
+    else:                                                   # 4d --fixture: base 복사 + drop + fixture 덮기 (R-4·R-5) — 고정 산출물은 아래 루프
+        VP.materialize(V.profile, ws, frozen=False)
+        VP.fill_lib(ws, V.profile)
     for sub in ("docker", "src/test", ".bbtg"):
         src = EXAMPLES / sub
         if src.exists():
@@ -73,7 +135,7 @@ def prepare_workspace() -> Path:
 def run_batch_job(ws, test_classes, extra=()):
     cmd = [sys.executable, str(SKILLS / "run-batch-job" / "cli.py"),
            "--project-dir", ".", "--docker-compose", "docker/docker-compose.yml", "--project-name", COMPOSE_PROJECT,
-           "--test-classes", test_classes, "--base-package", "com.example.settle",
+           "--test-classes", test_classes, "--base-package", PKG,
            "--db-url", DB_URL, "--db-user", DB_USER, "--db-password", DB_PASS, "--wiremock-url", WIREMOCK,
            "--run-id", RUN_ID] + list(extra)
     return sh(cmd, ws, timeout=3600)
@@ -106,7 +168,7 @@ def _ts(s):
 
 
 def job_intervals(runs, job):
-    return [(_ts(r["started_at"]), _ts(r["ended_at"])) for r in runs if ("spring.batch.job.name=" + job) in " ".join(r["args"])]
+    return [(_ts(r["started_at"]), _ts(r["ended_at"])) for r in runs if (V.job_launch_prefix + job) in " ".join(r["args"])]
 
 
 def intervals_overlap(runs, job_a, job_b):
@@ -127,7 +189,7 @@ def surefire_counts(out):
 
 def case_b1(ws):
     reqs = ["REQ-018", "REQ-019"]
-    bb = "src/test/java/com/example/settle/blackbox/"
+    bb = "src/test/java/" + PKG_PATH + "/blackbox/"
     expected = [bb + "SettlementJobBatchBlackBoxTest.java", bb + "FullScanJobBatchBlackBoxTest.java",
                 bb + "StrictJobBatchBlackBoxTest.java", bb + "LegacyJobBatchBlackBoxTest.java",
                 bb + "PurgeRunnerRunBlackBoxTest.java", bb + "BatchLauncher.java", bb + "BatchMeta.java",
@@ -146,12 +208,12 @@ def case_b1(ws):
                 "--batch-map", str(ws / ".bbtg/artifacts/batch-map" / (bm + ".json")),
                 "--java-file", str(ws / (bb + cls + "BatchBlackBoxTest.java")),
                 "--wiremock-dir", str(ws / "src/test/resources/wiremock"), "--sql-dir", str(ws / "src/test/resources/sql"),
-                "--internal-package", "com.example.settle"], ws)
+                "--internal-package", PKG], ws)
         if p.returncode != 0:
             return log(reqs, "E2E-B1", "check-test-code --profile batch " + cls, "FAIL\n" + p.stdout[-1500:])
     p = sh([sys.executable, str(SKILLS / "check-test-code" / "cli.py"), "--profile", "batch",
             "--batch-map", str(ws / ".bbtg/artifacts/batch-map/PurgeRunner.json"),
-            "--java-file", str(ws / (bb + "PurgeRunnerRunBlackBoxTest.java")), "--internal-package", "com.example.settle"], ws)
+            "--java-file", str(ws / (bb + "PurgeRunnerRunBlackBoxTest.java")), "--internal-package", PKG], ws)
     log(reqs, "E2E-B1", "frozen artifacts exist and pass batch profile", "PASS" if p.returncode == 0 else "FAIL\n" + p.stdout[-1500:])
 
 
@@ -212,12 +274,12 @@ def case_b5(ws):
 
 def case_b6(ws):
     test_cmd = ("%s %s --project-dir . --docker-compose docker/docker-compose.yml --project-name %s "
-                "--test-classes SettlementJobBatchBlackBoxTest --no-coverage --base-package com.example.settle "
+                "--test-classes SettlementJobBatchBlackBoxTest --no-coverage --base-package %s "
                 "--db-url %s --db-user %s --db-password %s --wiremock-url %s --run-id %s"
-                % (sys.executable, SKILLS / "run-batch-job" / "cli.py", COMPOSE_PROJECT, DB_URL, DB_USER, DB_PASS, WIREMOCK, RUN_ID))
+                % (sys.executable, SKILLS / "run-batch-job" / "cli.py", COMPOSE_PROJECT, PKG, DB_URL, DB_USER, DB_PASS, WIREMOCK, RUN_ID))
     t0 = time.time()
     p = sh([sys.executable, str(SKILLS / "assess-mutation" / "cli.py"), "run",
-            "--file", "src/main/java/com/example/settle/batch/SettlementProcessor.java", "--method", "process", "--max-mutants", "8",
+            "--file", "src/main/java/" + PKG_PATH + "/batch/SettlementProcessor.java", "--method", "process", "--max-mutants", "8",
             "--build-cmd", "mvn -q -DskipTests package",
             "--restart-cmd", "docker compose -f docker/docker-compose.yml -p %s build batch" % COMPOSE_PROJECT,
             "--test-cmd", test_cmd, "--work-dir", "."], ws, timeout=3600)
@@ -247,6 +309,31 @@ def regression_commands(skip_unit):
     return cmds
 
 
+def self_check_variant():
+    """4d --fixture (R-16): 기본 Variant 의 모든 필드 = 지금 상수, tests/variants/springboot2-batch Variant 는 variant.json 값을 쓰되
+    케이스 id 집합(--all)·docs 라벨은 기본과 같다. workspace 줄 형식(P-22)."""
+    d = DEFAULT_VARIANT
+    want_default = {"name": "springboot-batch", "fixture": REPO / "tests" / "springboot-batch", "examples": REPO / "examples/batch", "db_url": "jdbc:mysql://localhost:13307/settledb",
+                    "db_user": "settle_user", "db_pass": "settle_pass", "db_name": "settledb", "base_package": "com.example.settle", "adapter": "boot3",
+                    "runtime_image": "eclipse-temurin:17-jre", "java_release": 17, "job_launch_prefix": "spring.batch.job.name=", "profile": None}
+    got_default = {k: getattr(d, k) for k in want_default}
+    v = load_variant(REPO / "tests" / "variants" / "springboot2-batch")
+    want_v = {"fixture": REPO / "tests" / "variants" / "springboot2-batch", "examples": REPO / "examples" / "variants" / "springboot2-batch", "adapter": "boot2",
+              "runtime_image": "eclipse-temurin:8-jre", "java_release": 8, "job_launch_prefix": "--spring.batch.job.names=", "base_package": "com.example.settle",
+              "db_url": d.db_url}
+    got_v = {k: getattr(v, k) for k in want_v}
+    ws_line = workspace_line(Path(tempfile.gettempdir()) / "bbtg-e2e-x")
+    m = WORKSPACE_LINE_RX.search("noise\n" + ws_line + "\nworkspace: /x RUN_ID: y\n")
+    return [
+        ("4d: 기본 Variant 필드 = 지금 상수", got_default, want_default),
+        ("4d: load_variant(None) is 기본", load_variant(None) is DEFAULT_VARIANT and V is DEFAULT_VARIANT, True),
+        ("4d: springboot2-batch Variant 값 = variant.json", got_v, want_v),
+        ("4d: 케이스 id 집합 기본 == 변형 (--all)", selected_cases(True, []), list(CASES)),
+        ("4d: docs_check 기본 check / --fixture SKIP", (docs_mode(d), docs_mode(v)), ("check", "SKIP (docs checked by baseline run)")),
+        ("4d: workspace 줄 = 독립 한 줄 ^workspace: (\\S+)$", (m.group(1) if m else None), str((Path(tempfile.gettempdir()) / "bbtg-e2e-x").resolve())),
+    ]
+
+
 def self_check():
     """--self-check: --skip-unit 경로가 run_tests·run_selftests 를 부르지 않고 compileall 은 유지하는지 (Docker 불필요)."""
     skip, full = regression_commands(True), regression_commands(False)
@@ -257,7 +344,7 @@ def self_check():
         ("skip-unit: run_tests 미호출", "run_tests.py" in flat_skip, False),
         ("skip-unit: run_selftests 미호출", "run_selftests.py" in flat_skip, False),
         ("기본: run_tests·run_selftests·compileall 3개", len(full), 3),
-    ]
+    ] + self_check_variant()
     bad = [c for c in checks if c[1] != c[2]]
     for n, a, e in checks:
         print("self-check: %s ... %s" % (n, "PASS" if a == e else "FAIL actual=%r expected=%r" % (a, e)))
@@ -289,7 +376,7 @@ def case_b9(ws):
 
 def case_b10(ws):
     cmd = [sys.executable, str(SKILLS / "run-batch-job" / "cli.py"), "--project-dir", ".", "--docker-compose", "docker/docker-compose.yml",
-           "--project-name", COMPOSE_PROJECT, "--test-classes", "SettlementJobBatchBlackBoxTest", "--base-package", "com.example.settle",
+           "--project-name", COMPOSE_PROJECT, "--test-classes", "SettlementJobBatchBlackBoxTest", "--base-package", PKG,
            "--db-url", DB_URL, "--db-user", DB_USER, "--db-password", DB_PASS, "--wiremock-url", WIREMOCK, "--run-id", RUN_ID, "--no-coverage"]
     proc = subprocess.Popen(cmd, cwd=str(ws), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     deadline = time.time() + 300                       # 첫 배치 컨테이너가 실제로 뜰 때까지 대기 (고정 sleep 은 빠른 실행에서 종료 후 SIGINT 가 된다)
@@ -316,7 +403,7 @@ def case_b10(ws):
 
 
 def case_b11(ws):
-    src = (ws / "src/test/java/com/example/settle/blackbox/StrictJobBatchBlackBoxTest.java").read_text()
+    src = (ws / ("src/test/java/" + PKG_PATH + "/blackbox/StrictJobBatchBlackBoxTest.java")).read_text()
     ok_src = "bbtg.tid" not in src and 'findExecutionByParam("strictJob", "asOfDate"' in src
     p = run_batch_job(ws, "StrictJobBatchBlackBoxTest", extra=["--no-coverage"])
     log(["REQ-033"], "E2E-B11", "strictJob: no bbtg.tid, identity=asOfDate, green", "PASS" if ok_src and p.returncode == 0 else "FAIL src_ok=%s rc=%s" % (ok_src, p.returncode))
@@ -325,7 +412,7 @@ def case_b11(ws):
 def case_b12(ws):
     bm = json.loads((ws / ".bbtg/artifacts/batch-map/legacyJob.json").read_text())
     ps = bm.get("parallel_safety", {})
-    src = (ws / "src/test/java/com/example/settle/blackbox/LegacyJobBatchBlackBoxTest.java").read_text()
+    src = (ws / ("src/test/java/" + PKG_PATH + "/blackbox/LegacyJobBatchBlackBoxTest.java")).read_text()
     ok = (ps.get("override") or {}).get("verdict") == "shared_scan" and "mode = ResourceAccessMode.READ_WRITE" in src and '"table:ORDERS"' in src
     p = run_batch_job(ws, "LegacyJobBatchBlackBoxTest", extra=["--no-coverage"])
     log(["REQ-006", "REQ-034"], "E2E-B12", "legacyJob override recorded, READ_WRITE lock, green", "PASS" if ok and p.returncode == 0 else "FAIL ok=%s rc=%s" % (ok, p.returncode))
@@ -363,6 +450,8 @@ def case_b14(ws):
 
 
 def case_docs(ws):
+    if docs_mode(V) != "check":                             # R-15: --fixture 실행은 docs 를 기준 실행에 맡긴다
+        return log(["REQ-040", "REQ-024"], "docs_check", "README/plugin.json/ci.yml updated", docs_mode(V))
     ko = (REPO / "README.md").read_text()
     en = (REPO / "README.en.md").read_text()
     plugin = json.loads((REPO / ".claude-plugin/plugin.json").read_text())
@@ -398,11 +487,14 @@ def main():
     ap.add_argument("--keep", action="store_true", help="스크래치 저장소 보존")
     ap.add_argument("--skip-unit", action="store_true", help="E2E-B8 의 run_tests·run_selftests 재실행을 건너뜀(compileall 만)")
     ap.add_argument("--self-check", action="store_true", help="--skip-unit 명령 조립 순수 검사만 실행 (Docker 불필요)")
+    ap.add_argument("--fixture", default=None, help="4d: tests/variants/<name> — fixture·고정 산출물·패키지·기대값을 variant.json 에서 읽는다")
     a = ap.parse_args()
     if a.self_check:
         sys.exit(self_check())
+    if a.fixture:
+        apply_variant(load_variant(a.fixture))
     SKIP_UNIT = a.skip_unit
-    cases = list(CASES) if a.all or not a.case else a.case
+    cases = selected_cases(a.all, a.case)
     if any(c not in NO_WORKSPACE for c in cases) and not docker_available():
         print("❌ Docker 를 사용할 수 없습니다 (docker info 실패) — Docker 가 필요한 케이스를 실행할 수 없습니다: %s"
               % [c for c in cases if c not in NO_WORKSPACE], file=sys.stderr)
@@ -413,10 +505,11 @@ def main():
             if not EXAMPLES.exists():
                 for c in cases:
                     if c not in NO_WORKSPACE:
-                        log(["REQ-018"], c, "frozen artifacts examples/batch/ missing", "FAIL")
+                        log(["REQ-018"], c, "frozen artifacts %s/ missing" % EXAMPLES.relative_to(REPO).as_posix(), "FAIL")
                 cases = [c for c in cases if c in NO_WORKSPACE]
             else:
                 ws = prepare_workspace()
+                print(workspace_line(ws), flush=True)           # 4d P-22: 독립된 한 줄 (variants 하네스가 --keep 자식의 작업공간을 찾는다)
                 print("workspace:", ws, "RUN_ID:", RUN_ID)
         for c in cases:
             try:
@@ -441,7 +534,7 @@ def main():
         out = REPO / ".bbtg" / "artifacts" / "e2e"
         out.mkdir(parents=True, exist_ok=True)
         (out / ("batch-%s.json" % time.strftime("%Y%m%d-%H%M%S"))).write_text(json.dumps(RESULTS, ensure_ascii=False, indent=2))
-    sys.exit(1 if any(not r["status"].startswith("PASS") for r in RESULTS) else 0)
+    sys.exit(1 if any(not RED.ok_status(r["status"]) for r in RESULTS) else 0)
 
 
 if __name__ == "__main__":

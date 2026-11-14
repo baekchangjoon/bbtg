@@ -1,0 +1,112 @@
+# -*- coding: utf-8 -*-
+"""기대 red 매니페스트 (4d Ruling R-19, 계획 부록 B) — 아직 기능이 없어 실패가 정상인 하네스 케이스와 E2E 라벨의 정본.
+
+`EXPECTED_RED = {case_id_or_label: owner_task}`.
+- `tests/run_tests.py`: 실패한 케이스 id 가 여기 있으면 `⚠️ XFAIL <id> (owner Task n)` 로 찍고 total 에서 뺀다.
+  여기 있는 id 가 통과하면 `❌ <id>: unexpected pass — remove from tests/expected_red.py` 로 실패한다.
+- 다섯 E2E 하네스·variants 하네스의 `log()`: 라벨 `"<case>: <msg>"` 가 여기 있으면 FAIL 을 `XFAIL` 로 바꾼다(통과하면 unexpected pass 실패).
+  variants 하네스는 케이스 id(`E2E-V1` …) 자체도 키로 쓴다 — 그 케이스의 단언 줄 중 하나라도 실패하면 케이스가 XFAIL 이다.
+- 소유 task 는 자기 항목을 지운 뒤 green 을 보인다. Task 23 끝에 run_tests 항목 0, Task 24 끝에 `EXPECTED_RED == {}`.
+- 소유 번호는 "그 케이스가 초록이 되는 데 필요한 마지막 task"다(부록 B 의 여러 소유자 중 가장 늦은 것). 더 이른 task 가 초록으로
+  만들면 unexpected pass 실패가 그 task 에서 항목 삭제를 강제한다.
+- 개수 의존 라벨(HARNESS_RATIO "161/161")은 run_tests 통과 수가 바뀌는 Task 23 이 지운다(P-19: Task 3~22 는 기존 하네스를 `--case` 로만 돌린다).
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import expected_counts as _C  # noqa: E402
+import expected_java_release as _J  # noqa: E402
+
+# ── run_tests: variants/<name> 정적 케이스 (Task 2 등록) ──
+_INSPECT_OWNER = {   # 단일 모듈은 엔트리 `module == "."`(Task 15)까지 본다; multimodule 18, Ant 19, Eclipse 20
+    "springboot2-batch": 15, "springboot2-scheduled": 15, "spring5-batch-plain": 15, "spring5-quartz-plain": 15,
+    "gradle-batch-plain": 15, "gradle-java-executor": 15, "multimodule": 18, "multimodule-gradle": 18,
+    "legacy-ant": 19, "legacy-eclipse": 20,
+}
+_PREPARE_OWNER = {   # runtime/project 신규 필드(Task 14), Gradle 비 Boot classpath(17), 멀티 모듈(18), Ant(19), Eclipse(20)
+    "springboot2-batch": 14, "springboot2-scheduled": 14, "spring5-batch-plain": 14, "spring5-quartz-plain": 14,
+    "gradle-batch-plain": 17, "gradle-java-executor": 17, "legacy-ant": 19, "legacy-eclipse": 20,
+}
+RUN_TESTS_RED = {
+    **{"inspect-batch(variants/%s)" % n: o for n, o in _INSPECT_OWNER.items()},
+    "inspect-batch(variants/legacy-eclipse var)": 20,
+    **{"prepare-test-env(variants/%s)" % n: o for n, o in _PREPARE_OWNER.items()},
+    **{"prepare-test-env(variants/%s)" % m: 18 for m in ("multimodule", "multimodule-gradle")},
+    **{"prepare-test-env(variants/%s --module %s)" % (m, mod): 18 for m in ("multimodule", "multimodule-gradle") for mod in ("batch-app", "cron-app")},
+    "plan-tests(variants/multimodule)": 22,
+    "derive-test-data(variants/multimodule)": 22,
+    "scan-test-assets(variants/legacy-eclipse)": 22,
+}
+
+# ── run_tests: expected_java_release(<key>) — Boot·배치 없는 앱(runtime 섹션 없음)은 Task 5(java_level.parse_release(project.java_version)),
+#    비 Boot runtime 섹션은 Task 14(runtime.java_release·runtime_image / java_level_unknown:, multimodule 은 --module batch-app), Ant 19, Eclipse 20 ──
+_JR_PROJECT_PATH = {   # 2026-11-14 실측: prepare-test-env 출력에 runtime 섹션이 없는 키 (Boot 앱 + 배치 없는 앱)
+    "springboot-batch", "springboot-scheduled", "springboot-listener", "springboot-dbjob", "springboot-resident", "springboot-executor",
+    "forms-mixed", "springboot-jpa", "spring-mybatis",
+    "forms-static/overlap-loops", "forms-static/plain-java", "forms-static/postconstruct-inline", "forms-static/read-only-loop",
+    "forms-static/ready-ready-unordered", "forms-static/runner-inline", "forms-static/runtime-conflict",
+    "java-cron-main/cron-expression", "variants/springboot2-batch", "variants/springboot2-scheduled",
+}
+_JR_SPECIAL = {"variants/legacy-ant": 19, "variants/legacy-eclipse": 20}   # multimodule(--module batch-app)은 비 Boot runtime 섹션 → 14
+
+
+def _jr_owner(key: str) -> int:
+    if key in _JR_SPECIAL:
+        return _JR_SPECIAL[key]
+    return 5 if key in _JR_PROJECT_PATH else 14
+
+
+JAVA_RELEASE_RED = {"expected_java_release(%s)" % k: _jr_owner(k) for k in _J.EXPECTED}
+
+# ── E2E: variants 하네스 케이스 id (케이스 단위) ──
+VARIANTS_RED = {**{"E2E-V%d" % i: 23 for i in (1, 2, 3, 4, 5, 6, 8)}, "E2E-V7": 20, "E2E-V-ALL": 23, "E2E-V-DOCS": 24,
+                # P-23: variants --self-check 의 상태 검사 — Task 23 이 run_tests·V1~V8 항목을 지우면 참이 된다
+                "SELF: REQ-605a: EXPECTED_RED keys ⊆ {Task 24 owned}": 23}
+
+# ── E2E: 기존 다섯 하네스의 라벨 "<case>: <msg>" (log() 의 case·msg 그대로) ──
+E2E_LABEL_RED = {
+    # HARNESS_RATIO 의존 (`grep -n HARNESS_RATIO tests/e2e/*/run_e2e.py`, forms 는 expected_counts 를 직접 읽는 F13)
+    "E2E-B8: run_tests %s, selftests %s, compileall" % (_C.HARNESS_RATIO, _C.SELFTEST_RATIO): 23,
+    "E2E-S12: run_tests %s, selftests %s, compileall" % (_C.HARNESS_RATIO, _C.SELFTEST_RATIO): 23,
+    "E2E-L16: run_tests %s" % _C.HARNESS_RATIO: 23,
+    "E2E-D17: run_tests %s" % _C.HARNESS_RATIO: 23,
+    "E2E-F13: run_tests %s (tests/expected_counts.py)" % _C.HARNESS_RATIO: 23,
+    # forms E2E-F12 — FIXTURES 에 variants 10 키가 늘어 README fixture 표가 어긋남 / 수치·버전 갱신은 Task 24
+    "E2E-F12: README KO/EN fixture table = run_tests FIXTURES (REQ-570b)": 24,
+    "E2E-F12: version/counts consistent (README, plugin.json, CI, 4 E2E docs_check)": 24,
+}
+
+EXPECTED_RED: dict = {**RUN_TESTS_RED, **JAVA_RELEASE_RED, **VARIANTS_RED, **E2E_LABEL_RED}
+
+
+def is_expected_red(case_id: str) -> bool:
+    return case_id in EXPECTED_RED
+
+
+def owner(case_id: str):
+    return EXPECTED_RED.get(case_id)
+
+
+def xfail_summary(ids) -> str:
+    """XFAIL 로 처리된 id 목록 → 한 줄 요약 (`x xfail: id(owner Task n), …`)."""
+    ids = list(ids)
+    return "%d xfail%s" % (len(ids), (": " + ", ".join("%s (owner Task %s)" % (i, EXPECTED_RED.get(i, "?")) for i in ids)) if ids else "")
+
+
+def xfail_status(label: str, status: str):
+    """E2E 하네스 log() 용: 라벨이 매니페스트에 있으면 FAIL → `XFAIL (owner Task n) …`, PASS → unexpected pass 실패. 아니면 그대로."""
+    if label not in EXPECTED_RED:
+        return status
+    if status.startswith("PASS"):
+        return "FAIL unexpected pass — remove from tests/expected_red.py (%s)" % label
+    if status.startswith("FAIL"):
+        return "XFAIL (owner Task %s) %s" % (EXPECTED_RED[label], status[4:].strip())
+    return status
+
+
+def ok_status(status: str) -> bool:
+    """하네스 종료 코드 판정: PASS·INFO·XFAIL·SKIP 은 실패가 아니다."""
+    return status.startswith(("PASS", "INFO", "XFAIL", "SKIP"))

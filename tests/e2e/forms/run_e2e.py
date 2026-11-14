@@ -27,6 +27,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO / "tests"))
+import expected_red as RED  # noqa: E402  — 기대 red 매니페스트 (4d R-19)
+import variant_profile as VP  # noqa: E402  — 4d variants 프로필 (--fixture-map)
 SKILLS = REPO / "skills"
 PLAIN = REPO / "tests" / "spring-batch-plain"
 RESIDENT = REPO / "tests" / "springboot-resident"
@@ -63,6 +66,16 @@ WIREMOCK = "http://localhost:9091"
 PLAIN_DB = ("jdbc:mysql://localhost:13307/plaindb?connectionTimeZone=UTC", "plain_user", "plain_pass", "plaindb")
 RES_DB = ("jdbc:mysql://localhost:13307/residentdb?connectionTimeZone=UTC", "resident_user", "resident_pass", "residentdb")
 JAVA_HOME_CANDIDATE = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"
+# 4d --fixture-map F2=<dir>,F3=<dir>,F8=<dir> (spec §12.4, R-15·R-16): 키는 늘리지 않고 f2·f3·f8 작업공간의 값만 variant 로 덮는다.
+# 덮는 값: KIND_SRC·ALL_WS(fixture, 고정 산출물), BASE_PKG, F2_DB, EXPECT_RT(runtime_image·adapter·java_release·build·lib_dir), TEST_CLASSES.
+# 플래그가 없으면 아래 기본값 = 지금 상수(Java 17 시대) 그대로라 명령·단언이 바뀌지 않는다.
+FIXTURE_MAP_KINDS = ("f2", "f3", "f8")
+VARIANT: dict = {}                                            # kind → variant_profile.Variant (--fixture-map 이 있을 때만)
+EXPECT_RT = {"f2": {"runtime_image": "eclipse-temurin:17-jre", "adapter": "spring6", "java_release": 17, "build": "maven", "lib_dir": "target/bbtg-lib"},
+             "f3": {"runtime_image": "eclipse-temurin:17-jre", "adapter": "spring6", "java_release": 17, "build": "maven", "lib_dir": "target/bbtg-lib"},
+             "f8": {"runtime_image": "eclipse-temurin:17-jre", "adapter": "plain_java17", "java_release": 17, "build": "maven", "lib_dir": "target/bbtg-lib"}}
+F2_DB = {"f2": PLAIN_DB}                                      # case_f2·run_batch_job(kind="f2") 의 앱 DB (variant expect.db 가 있으면 덮는다)
+TEST_CLASSES = {"f2": "target/test-classes", "f3": "target/test-classes", "f8": "target/test-classes"}   # BatchLauncher dry-run classpath (Gradle: build/classes/java/test)
 BUDGET = 1800                                                 # REQ-596a: --all(4a + 4b 케이스) 상한
 CASE_BUDGET = {"f1": 20, "f2": 110, "f6": 210, "f11": 20, "f12": 10,    # 참고값(INFO) — 2026-10-23 Task 21 최종 --all(RUN_ID t21for1946, 638초) 실측
                "f3": 250, "f5": 50, "f7": 140, "f8": 120, "f10": 80,    # f1 12·f2 68·f3 161·f5 31·f6 139·f7 92·f8 75·f10 48·f11 9·f12 2초의 1.5배(10초 올림)
@@ -294,6 +307,7 @@ DOCKER_USED = {"on": False}
 
 
 def log(req_ids, case, msg, status):
+    status = RED.xfail_status("%s: %s" % (case, msg), status)       # 4d R-19: tests/expected_red.py 라벨 → XFAIL / unexpected pass
     line = "%s: %s %s ... %s" % (",".join(req_ids), case, msg, status)
     print(line, flush=True)
     RESULTS.append({"reqs": req_ids, "case": case, "msg": msg, "status": status})
@@ -313,6 +327,8 @@ def sh(cmd, cwd, timeout=1800, env=None, input_text=None, budgeted=True):
 
 
 def java_env():
+    if CURRENT["case"] in VARIANT:                         # 4d --fixture-map: 그 작업공간 variant 의 jdk.build/jdk.tool (J8·J11·J17·J21)
+        return VP.jdk_env(VARIANT[CURRENT["case"]])
     home = os.environ.get("BBTG_E2E_JAVA_HOME") or (JAVA_HOME_CANDIDATE if Path(JAVA_HOME_CANDIDATE).exists() else "")
     return {"JAVA_HOME": home, "PATH": home + "/bin:" + os.environ.get("PATH", "")} if home else {}
 
@@ -356,13 +372,19 @@ def prepare_workspace(kind: str) -> Path:
 def _prepare_workspace(kind: str) -> Path:
     """fixture + 고정 산출물 → 스크래치 git 저장소 (clean). kind ∈ ALL_WS (f2·f6·f3·f5·f7·f8·f10 + 4c f9-cu·f9-c4j·f9-hr·f9-hrc·f9-os)."""
     fixture, example = ALL_WS[kind]
+    variant = VARIANT.get(kind)                           # 4d --fixture-map
     if not fixture.is_dir():
         raise RuntimeError("fixture missing: %s" % fixture.relative_to(REPO))
     ws = Path(tempfile.gettempdir()) / ("bbtg-e2e-%s-%s" % (kind, RUN_ID))
     if ws.exists():
         shutil.rmtree(ws)
-    shutil.copytree(fixture, ws, ignore=shutil.ignore_patterns("target", ".bbtg"))
-    for sub in ("docker", "src/test", ".bbtg"):
+    if variant is None:
+        shutil.copytree(fixture, ws, ignore=shutil.ignore_patterns("target", ".bbtg"))
+    else:                                                 # base 복사 + drop + fixture 덮기 (R-4·R-5) — 고정 산출물은 아래 루프가 덮는다
+        VP.materialize(variant, ws, frozen=False)
+        VP.fill_lib(ws, variant)
+    subs = ("docker", "src/test", ".bbtg") + ((variant.test_source_root.split("/")[0],) if variant is not None and not variant.test_source_root.startswith("src/test") else ())
+    for sub in subs:
         if (example / sub).exists():
             shutil.copytree(example / sub, ws / sub, dirs_exist_ok=True)
     (ws / ".gitignore").write_text("target/\ndocker/jacoco-*\ndocker/bbtg-overlay/\ndocker/bbtg-agent/\ndocker/bbtg-agent-cfg/\n.bbtg/artifacts/\n", encoding="utf-8")
@@ -371,10 +393,71 @@ def _prepare_workspace(kind: str) -> Path:
         r = sh(g + args, ws)
         if r.returncode != 0:
             raise RuntimeError("git %s: %s" % (args[0], r.stderr[-400:]))
-    r = sh(["mvn", "-q", "-B", "-DskipTests", "package"], ws, timeout=1200, env=java_env())
-    if r.returncode != 0:
-        raise RuntimeError("mvn package: %s" % (r.stdout + r.stderr)[-1500:])
+    argv = _build_argv(variant, ws)
+    if argv is not None:                                  # ant·eclipse: 사전 패키징 생략 (prepare-test-env --resolve-classpath 가 Ant 대상·javac 를 맡는다)
+        r = sh(argv, ws, timeout=1200, env=VP.java_env_for(variant.jdk_build) if variant is not None else java_env())
+        if r.returncode != 0:
+            raise RuntimeError("%s package: %s" % (argv[0], (r.stdout + r.stderr)[-1500:]))
     return ws
+
+
+def gradle_cmd(ws=None) -> str:
+    """Gradle 래퍼가 있으면 ./gradlew, 없으면 PATH 의 gradle (R-1: 호스트 Gradle 9.5.1, 래퍼 없는 fixture)."""
+    return "./gradlew" if ws is not None and (Path(ws) / "gradlew").exists() else "gradle"
+
+
+def _build_argv(variant, ws=None):
+    """작업공간 사전 패키징 argv (4d --fixture-map). None variant·maven → 지금 명령 그대로, gradle → [gradle, -q, jar|bootJar],
+    ant·eclipse → None(생략)."""
+    if variant is None or variant.build == "maven":
+        return ["mvn", "-q", "-B", "-DskipTests", "package"]
+    if variant.build == "gradle":
+        return [gradle_cmd(ws), "-q", "bootJar" if variant.runtime == "boot" else "jar"]
+    if variant.build in ("ant", "eclipse"):
+        return None
+    raise ValueError("unknown build %r" % variant.build)
+
+
+def parse_fixture_map(text: str) -> dict:
+    """"F2=tests/variants/a,F3=tests/variants/b" → {"f2": Path, "f3": Path}. f2·f3·f8 밖의 키나 형식 오류는 ValueError."""
+    out = {}
+    for part in [x for x in (text or "").split(",") if x.strip()]:
+        key, sep, val = part.partition("=")
+        kind = key.strip().lower()
+        if not sep or not val.strip():
+            raise ValueError("--fixture-map entry %r (want F2=<dir>)" % part)
+        if kind not in FIXTURE_MAP_KINDS:
+            raise ValueError("--fixture-map key %s not allowed (only %s)" % (key.strip(), ", ".join(k.upper() for k in FIXTURE_MAP_KINDS)))
+        p = Path(val.strip())
+        out[kind] = p if p.is_absolute() else (REPO / p)
+    return out
+
+
+def fixture_map_tables(mapping: dict) -> dict:
+    """mapping {kind: variant dir} → 덮은 표들의 사본 (순수). 키 집합은 그대로 두고 f2·f3·f8 의 값만 바꾼다."""
+    t = {"KIND_SRC": dict(KIND_SRC), "ALL_WS": dict(ALL_WS), "BASE_PKG": dict(BASE_PKG), "F2_DB": dict(F2_DB),
+         "EXPECT_RT": {k: dict(v) for k, v in EXPECT_RT.items()}, "TEST_CLASSES": dict(TEST_CLASSES), "VARIANT": dict(VARIANT)}
+    for kind, path in mapping.items():
+        if kind not in FIXTURE_MAP_KINDS:
+            raise ValueError("--fixture-map key %s not allowed" % kind)
+        v = VP.load_variant(path)
+        src = (v.dir, v.frozen if v.frozen is not None else REPO / "examples" / "variants" / v.name)
+        t["KIND_SRC"][kind] = src
+        t["ALL_WS"][kind] = src
+        t["BASE_PKG"][kind] = v.base_package or BASE_PKG[kind]
+        lib_dir = v.expect.get("lib_dir") or {"gradle": "build/bbtg-lib", "ant": ".bbtg/build/lib", "eclipse": ".bbtg/build/lib"}.get(v.build, "target/bbtg-lib")
+        t["EXPECT_RT"][kind] = {"runtime_image": v.runtime_image, "adapter": v.adapter, "java_release": v.java_release, "build": v.build, "lib_dir": lib_dir}
+        t["TEST_CLASSES"][kind] = "build/classes/java/test" if v.build == "gradle" else "target/test-classes"
+        if kind == "f2" and v.expect.get("db"):
+            t["F2_DB"]["f2"] = tuple(v.expect["db"])
+        t["VARIANT"][kind] = v
+    return t
+
+
+def apply_fixture_map(mapping: dict) -> None:
+    """fixture_map_tables 결과로 모듈 표를 제자리에서 덮는다 (dict 객체 정체성 유지 — 다른 표가 같은 객체를 참조한다)."""
+    for name, table in fixture_map_tables(mapping).items():
+        globals()[name].update(table)
 
 
 def compose(ws, kind, *args, timeout=900, input_text=None, env=None):
@@ -778,7 +861,7 @@ def case_f1_4c():
 
 def run_batch_job(ws, classes, extra=(), timeout=1800, kind="f2"):
     """kind 의 compose 프로젝트·기본 패키지·앱 DB 로 run-batch-job 실행 (4c f9-os 는 고정 compose 의 DB — compose_db)."""
-    db = PLAIN_DB if kind == "f2" else compose_db(ws)
+    db = F2_DB["f2"] if kind == "f2" else compose_db(ws)
     cmd = [sys.executable, SKILLS / "run-batch-job" / "cli.py", "--project-dir", ".", "--docker-compose", COMPOSE_FILE,
            "--project-name", PROJECT[kind], "--base-package", BASE_PKG[kind], "--db-url", db[0], "--db-user", db[1],
            "--db-password", db[2], "--wiremock-url", WIREMOCK, "--run-id", RUN_ID, "--skip-package"]
@@ -794,7 +877,7 @@ def case_f2(ws):
     env_out = extract_json(p.stdout)
     frozen_compose = (ws / COMPOSE_FILE).read_text(encoding="utf-8") if (ws / COMPOSE_FILE).exists() else ""
     frozen_docker = (ws / "docker/Dockerfile").read_text(encoding="utf-8") if (ws / "docker/Dockerfile").exists() else ""
-    errs = [] if (p.returncode, rt.get("runtime"), rt.get("strategy"), (ws / "target/bbtg-lib").is_dir()) == (0, "spring", "copy_dependencies", True) else \
+    errs = [] if (p.returncode, rt.get("runtime"), rt.get("strategy"), (ws / EXPECT_RT["f2"]["lib_dir"]).is_dir()) == (0, "spring", "copy_dependencies", True) else \
         ["rc=%s runtime.json=%s" % (p.returncode, rt)]
     if dig(env_out, "recipes", "compose_batch_plain") != frozen_compose or dig(env_out, "recipes", "dockerfile_batch_plain") != frozen_docker:
         errs.append("recipe != frozen docker files")
@@ -840,7 +923,7 @@ def case_f2(ws):
     log(["REQ-551b"], "E2E-F2", "run records keep 1~3b format + forced/leak", verdict(rec_errs))
     blob = "\n".join(f.read_text(encoding="utf-8") for f in run_dir.glob("*.json")) + r.stdout + r.stderr if run_dir.is_dir() else r.stdout
     pw_evidence = [] if records and r.stdout.strip() else ["no evidence the run executed (records=%d stdout_len=%d)" % (len(records), len(r.stdout.strip()))]
-    log(["REQ-523a"], "E2E-F2", "test DB password never in plain text (run records + runner output)", verdict(pw_evidence + ([] if PLAIN_DB[2] not in blob else ["plain_pass leaked"])))
+    log(["REQ-523a"], "E2E-F2", "test DB password never in plain text (run records + runner output)", verdict(pw_evidence + ([] if F2_DB["f2"][2] not in blob else ["plain_pass leaked"])))
     execs = list((ws / "docker/jacoco-output").glob("batch-T%s*.exec" % RUN_ID))
     log(["REQ-523b"], "E2E-F2", "JaCoCo exec created alongside -D props", verdict([] if execs else ["no exec"]))
     ov_evidence = [] if (ws / "docker" / "bbtg-overlay").is_dir() else ["overlay root never created — no evidence overlay was used"]
@@ -852,7 +935,7 @@ def case_f2(ws):
     # JVM 옵션 위치(REQ-523a): BatchLauncher 가 실제로 조립한 명령을 본다 — run-batch-job.forms_sys_props 가 만든 sys props 그대로 dry-run
     fprops, fenv, ferrs = load_rbj().forms_sys_props(ws, ws / "docker", RUN_ID, [])     # 비밀이 든 값은 env 로 (spec §18 E-20)
     dtid = "T%sDRY1" % RUN_ID
-    dry = sh([java_bin()] + fprops + ["-Dtest.run.id=" + RUN_ID, "-cp", ws / "target" / "test-classes", "com.example.plain.blackbox.BatchLauncher",
+    dry = sh([java_bin()] + fprops + ["-Dtest.run.id=" + RUN_ID, "-cp", ws / TEST_CLASSES["f2"], "com.example.plain.blackbox.BatchLauncher",
               "--dry-run", dtid, PL + "SettleMain", "settle", "bbtg.tid=" + dtid], ws, timeout=120, env=fenv)
     toks = [t for t in dry.stdout.split("\n") if t]
     jto = next((t for t in toks if t.startswith("ENV JAVA_TOOL_OPTIONS=")), "")     # dry-run: env 줄(마스킹) 먼저, 그다음 argv 토큰
@@ -860,7 +943,7 @@ def case_f2(ws):
     after = argv[argv.index("batch") + 1:] if "batch" in argv else []
     ok_cmd = (not ferrs and "-Dbatch.db.url=jdbc:mysql://db:3306/" in jto and after == [PL + "SettleMain", "settle", "bbtg.tid=" + dtid]
               and not any("-D" in x for x in argv) and "-e" in argv and argv[argv.index("-e") + 1] == "JAVA_TOOL_OPTIONS"
-              and PLAIN_DB[2] not in dry.stdout + " ".join(str(x) for x in fprops))
+              and F2_DB["f2"][2] not in dry.stdout + " ".join(str(x) for x in fprops))
     log(["REQ-523a"], "E2E-F2", "BatchLauncher-built command: -D only in JAVA_TOOL_OPTIONS env (argv has -e JAVA_TOOL_OPTIONS name only, no DB password), app args = main + job + bbtg.tid",
         verdict([] if ok_cmd else ["errs=%s jto_has_db=%s after=%s rc=%s %s" % (ferrs, "-Dbatch.db.url=" in jto, after, dry.returncode, dry.stderr[-300:])]))
     net = subprocess.run(["docker", "network", "inspect", "-f", "{{.Internal}}", PROJECT["f2"] + "_bbtg-sandbox"], capture_output=True, text=True, timeout=60)
@@ -878,6 +961,11 @@ def case_f2(ws):
         verdict([] if net.stdout.strip() == "true" and egress in (1, 124) and control == 0 else ["internal=%s egress_rc=%s control_rc=%s" % (net.stdout.strip(), egress, control)]))
     log(["REQ-535a"], "E2E-F2", "fixture source untouched", verdict(source_unchanged(ws)))
     # F2b: -Pshaded → runnable_jar
+    if EXPECT_RT["f2"]["build"] != "maven":                # 4d --fixture-map: -Pshaded 는 Maven pom 프로필 — 같은 라벨을 SKIP 으로 남긴다 (라벨 집합 불변, R-16)
+        why = "SKIP (maven -Pshaded profile only; build=%s)" % EXPECT_RT["f2"]["build"]
+        log(["REQ-525d"], "E2E-F2", "after rebuild, run-batch-job refuses stale forms-probe (exit 3, sha256 mismatch)", why)
+        log(["REQ-526a"], "E2E-F2", "F2b -Pshaded → runnable_jar, settle green", why)
+        return
     b = sh(["mvn", "-q", "-B", "-Pshaded", "-DskipTests", "package"], ws, timeout=1200, env=java_env())
     p2 = sh([sys.executable, SKILLS / "prepare-test-env" / "cli.py", "--path", ".", "--resolve-classpath"], ws, timeout=900, env=java_env())
     rt2 = json.loads((ws / ".bbtg/artifacts/test-env/runtime.json").read_text(encoding="utf-8"))
@@ -2687,8 +2775,57 @@ def self_check():
         (aws / "docker" / "bbtg-agent-cfg" / n).write_text("", encoding="utf-8")
     log(["SELF"], "SELF", "agent_cfg_residue filter (T<RUN_ID>* only)", verdict([] if agent_cfg_residue(aws) == ["T%sA.properties" % RUN_ID] else [agent_cfg_residue(aws)]))
     self_check_4c()
+    self_check_fixture_map()
     cleanup_tmp()
+    n_ok = sum(r["status"].startswith("PASS") for r in RESULTS)
+    print("self-check: %d/%d passed" % (n_ok, len(RESULTS)), flush=True)
     return 1 if any(not r["status"].startswith("PASS") for r in RESULTS) else 0
+
+
+def self_check_fixture_map():
+    """4d --fixture-map (R-16): 매핑을 적용해도 작업공간·케이스 키 집합이 그대로이고 값만 바뀐다; 플래그 없는 기본값 = 지금 상수; _build_argv 네 빌드."""
+    errs = []
+    defaults = {"f2": ("spring6", PLAIN), "f3": ("spring6", SQP), "f8": ("plain_java17", JX)}
+    for k, (adapter, fixture) in defaults.items():
+        if EXPECT_RT[k] != {"runtime_image": "eclipse-temurin:17-jre", "adapter": adapter, "java_release": 17, "build": "maven", "lib_dir": "target/bbtg-lib"}:
+            errs.append("default EXPECT_RT[%s]=%s" % (k, EXPECT_RT[k]))
+        if KIND_SRC[k][0] != fixture or TEST_CLASSES[k] != "target/test-classes":
+            errs.append("default KIND_SRC/TEST_CLASSES[%s]" % k)
+    errs += [] if F2_DB["f2"] is PLAIN_DB and not VARIANT and "BBTG_BUILD_JAVA_HOME" not in java_env() else ["default F2_DB/VARIANT/java_env"]
+    errs += [] if _build_argv(None) == ["mvn", "-q", "-B", "-DskipTests", "package"] else ["_build_argv(None)=%s" % _build_argv(None)]
+    mk = lambda build, runtime="spring": VP.Variant(name="x", dir=REPO, build=build, runtime=runtime)
+    gws = Path(mk_tmp())
+    (gws / "gradlew").write_text("", encoding="utf-8")
+    argvs = {"maven": _build_argv(mk("maven")), "gradle": _build_argv(mk("gradle")), "gradle-boot": _build_argv(mk("gradle", "boot")),
+             "gradle-wrapper": _build_argv(mk("gradle"), gws), "ant": _build_argv(mk("ant", "plain")), "eclipse": _build_argv(mk("eclipse"))}
+    want = {"maven": ["mvn", "-q", "-B", "-DskipTests", "package"], "gradle": ["gradle", "-q", "jar"], "gradle-boot": ["gradle", "-q", "bootJar"],
+            "gradle-wrapper": ["./gradlew", "-q", "jar"], "ant": None, "eclipse": None}
+    errs += ["_build_argv[%s]=%s (want %s)" % (k, argvs[k], want[k]) for k in want if argvs[k] != want[k]]
+    mapping = parse_fixture_map("F2=tests/variants/spring5-batch-plain,F3=tests/variants/spring5-quartz-plain,F8=tests/variants/gradle-java-executor")
+    tb = fixture_map_tables(mapping)
+    errs += [] if set(tb["ALL_WS"]) == set(ALL_WS) == set(PROJECT) == set(NEEDS_WS) and set(tb["KIND_SRC"]) == set(KIND_SRC) and set(tb["BASE_PKG"]) == set(BASE_PKG) \
+        else ["key sets changed by --fixture-map"]
+    errs += [] if ORDER == ["f1", "f2", "f3", "f5", "f6", "f7", "f8", "f9-cu", "f9-c4j", "f9-hr", "f9-hrc", "f9-os", "f9-static", "f10", "f11", "f12"] \
+        and sorted(CASE_IDS) == sorted(set(CASE_IDS)) and set(STEPS) >= set(ORDER) else ["ORDER/CASE_IDS"]
+    vdir = REPO / "tests" / "variants"
+    got = {"f2.fixture": tb["KIND_SRC"]["f2"][0], "f2.frozen": tb["ALL_WS"]["f2"][1], "f2.adapter": tb["EXPECT_RT"]["f2"]["adapter"],
+           "f3.java": tb["EXPECT_RT"]["f3"]["java_release"], "f8.image": tb["EXPECT_RT"]["f8"]["runtime_image"], "f8.lib": tb["EXPECT_RT"]["f8"]["lib_dir"],
+           "f8.test_classes": tb["TEST_CLASSES"]["f8"], "f8.pkg": tb["BASE_PKG"]["f8"], "f6": tb["ALL_WS"]["f6"], "variants": sorted(tb["VARIANT"])}
+    exp = {"f2.fixture": vdir / "spring5-batch-plain", "f2.frozen": REPO / "examples" / "variants" / "spring5-batch-plain", "f2.adapter": "spring5",
+           "f3.java": 11, "f8.image": "eclipse-temurin:21-jre", "f8.lib": "build/bbtg-lib", "f8.test_classes": "build/classes/java/test",
+           "f8.pkg": "com.example.jx", "f6": ALL_WS["f6"], "variants": ["f2", "f3", "f8"]}
+    errs += ["%s=%s (want %s)" % (k, got[k], exp[k]) for k in exp if got[k] != exp[k]]
+    errs += [] if KIND_SRC["f2"][0] == PLAIN and not VARIANT else ["fixture_map_tables mutated module tables"]
+    bad = []
+    for text in ("F6=tests/variants/multimodule", "F2", "F9=x", "F2="):
+        try:
+            parse_fixture_map(text)
+            bad.append(text)
+        except ValueError:
+            pass
+    errs += ["parse_fixture_map accepted %s" % bad] if bad else []
+    log(["SELF"], "SELF", "--fixture-map: defaults = current constants, keys unchanged (ALL_WS/PROJECT/NEEDS_WS/ORDER/CASE_IDS), values from variant.json, "
+        "only F2/F3/F8 keys, _build_argv maven/gradle/bootJar/wrapper/ant/eclipse", verdict(errs))
 
 
 STEPS = {"f1": case_f1, "f2": case_f2, "f3": case_f3, "f5": case_f5, "f6": case_f6, "f7": case_f7, "f8": case_f8, "f10": case_f10,
@@ -2743,9 +2880,15 @@ def main():
     ap.add_argument("--regression", action="store_true")
     ap.add_argument("--keep", action="store_true")
     ap.add_argument("--self-check", action="store_true")
+    ap.add_argument("--fixture-map", default=None, help="4d: F2=<variant dir>,F3=<dir>,F8=<dir> — f2·f3·f8 작업공간 값만 덮는다 (spec §12.4)")
     a = ap.parse_args()
     if a.self_check:
         sys.exit(self_check())
+    if a.fixture_map:
+        try:
+            apply_fixture_map(parse_fixture_map(a.fixture_map))
+        except ValueError as exc:
+            ap.error(str(exc))
     ids = list(a.case) + (ALL_CASES if a.all else []) + (["E2E-F13"] if a.regression else [])
     if not ids:
         ap.error("--all, --regression, --case, --self-check 중 하나가 필요합니다")
@@ -2775,6 +2918,8 @@ def main():
                         STEPS[s](workspaces[s])
                     finally:
                         down(workspaces[s], s)                    # 다음 케이스가 같은 호스트 포트를 쓴다
+                elif s == "f12" and VARIANT:                       # R-15: docs 는 기준 실행이 검증한다
+                    log(["REQ-570a"], "E2E-F12", "docs checks", "SKIP (docs checked by baseline run)")
                 else:
                     STEPS[s]()
             except Exception as exc:  # noqa: BLE001
@@ -2790,7 +2935,7 @@ def main():
         out = REPO / ".bbtg" / "artifacts" / "e2e"
         out.mkdir(parents=True, exist_ok=True)
         (out / ("forms-%s.json" % time.strftime("%Y%m%d-%H%M%S"))).write_text(json.dumps(RESULTS, ensure_ascii=False, indent=2), encoding="utf-8")
-    sys.exit(1 if any(not r["status"].startswith(("PASS", "INFO")) for r in RESULTS) else 0)
+    sys.exit(1 if any(not RED.ok_status(r["status"]) for r in RESULTS) else 0)
 
 
 if __name__ == "__main__":
