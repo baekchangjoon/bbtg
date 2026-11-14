@@ -699,7 +699,7 @@ check("REQ-232a·233d: parse_group_describe + group_ready + lagging_partitions",
       (_gd["state"], _gd["members"], _rr.group_ready(_gd, ["t"], "latest"), _rr.lagging_partitions(_gd)), ("Stable", 1, (True, ""), [("t", 0, 5)]))
 import inspect as _inspect  # noqa: E402
 check("REQ-234a: build_override(extra_sources=()) — 2차 호출 시그니처 호환", list(_inspect.signature(_rr.build_override).parameters),
-      ["project_dir", "build", "release", "javac", "extra_sources"])
+      ["project_dir", "build", "release", "javac", "extra_sources", "tool_major"])   # 4d: 앞 5개는 기존 호출 호환, tool_major 는 끝에 추가
 
 # REQ-314c·403a: db_job 진입점 + 기존 kind 골든 불변
 from common_lib.entry_point import load_batch_map, dbjob_file_stem  # noqa: E402
@@ -1678,7 +1678,10 @@ from common_lib import forms as _forms, config_sources as _cfg  # noqa: E402
 
 check("REQ-503b: 4차 사유 접두 닫힌 집합", _forms.REASON_PREFIXES_FORMS,
       ("runtime_unknown:", "form_unknown:", "config_source_dynamic:", "override_unverified:", "trigger_unavailable:", "jdbc_url_hardcoded:",
-       "quartz_sched_ambiguous:", "readiness_unknown:", "build_unsupported:", "dialect_unsupported:", "external_url_hardcoded:"))
+       "quartz_sched_ambiguous:", "readiness_unknown:", "build_unsupported:", "dialect_unsupported:", "external_url_hardcoded:",
+       "java_level_unknown:", "java_level_unsupported:"))
+check("REQ-503: forms.REASON_PREFIXES_FORMS contains java_level_unknown:/java_level_unsupported: and no overlap with dbjob prefixes",
+      ({"java_level_unknown:", "java_level_unsupported:"} <= set(_forms.REASON_PREFIXES_FORMS), set(_forms.REASON_PREFIXES_FORMS) & set(_forms.dbjob_prefixes())), (True, set()))
 check("REQ-503b: 4차 집합과 3b 집합은 서로소, coexisting_conflict: 는 3b 것",
       (set(_forms.REASON_PREFIXES_FORMS) & set(_forms.dbjob_prefixes()), "coexisting_conflict:" in _forms.dbjob_prefixes()), (set(), True))
 
@@ -3204,6 +3207,10 @@ _sp_layout.run(check, _skips, (JAVAC, JAVA))
 # 4d Task 4: build_adapters (계약·레지스트리 D10·Maven/Gradle 어댑터·닫힌 사유 목록)
 from common_lib.selftest_parts import build_adapters as _sp_build  # noqa: E402
 _sp_build.run(check, _skips, (JAVAC, JAVA))
+
+# 4d Task 5: java_level / toolchain (Java 수준·LTS 이미지·빌드/도구 JDK 분리)
+from common_lib.selftest_parts import java_level as _sp_level  # noqa: E402
+_sp_level.run(check, _skips, (JAVAC, JAVA))
 
 
 def main():

@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from common_lib import java_level
+
 MAVEN_DEFAULTS = dict(source_roots=("src/main/java",), resource_roots=("src/main/resources",),
                       test_source_root="src/test/java", test_resource_root="src/test/resources",
                       output_dir="target/classes")
@@ -71,21 +73,6 @@ class Layout:
 
 
 # ───────────────────────── 공통 헬퍼 ─────────────────────────
-
-def _parse_release(value) -> Optional[int]:
-    """"1.8"→8, "11"→11, "VERSION_1_8"→8, "JavaVersion.VERSION_17"→17. 해석 불가면 None. (Task 5 가 java_level.parse_release 로 바꾼다)"""
-    if value is None:
-        return None
-    text = str(value).strip().strip("'\"")
-    match = re.fullmatch(r"(?:JavaVersion\.)?VERSION_(\d+(?:_\d+)*)", text)
-    if match:
-        text = match.group(1).replace("_", ".")
-    match = re.fullmatch(r"1\.(\d+)(?:\.\d+)*", text)
-    if match:
-        return int(match.group(1))
-    match = re.fullmatch(r"(\d+)(?:\.\d+)*", text)
-    return int(match.group(1)) if match else None
-
 
 def _norm_rel(text: str) -> str:
     """모듈 루트 기준 상대 경로 정규화 (`./a//b/` → `a/b`)."""
@@ -345,7 +332,7 @@ def _maven_release(chain: list, props: dict) -> Optional[int]:
         if not raw:
             continue
         try:
-            value = _parse_release(_resolve(raw, props))
+            value = java_level.parse_release(_resolve(raw, props))
         except LayoutError:
             continue
         if value is not None:
@@ -703,7 +690,7 @@ def _gradle_release_in(text: str) -> Optional[int]:
             raw = next((g for g in match.groups() if g), None)
             if match.group(1):
                 raw = "VERSION_" + match.group(1)
-            value = _parse_release(raw)
+            value = java_level.parse_release(raw)
             if value is not None:
                 return value
     return None

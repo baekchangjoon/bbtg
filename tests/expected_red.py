@@ -43,7 +43,8 @@ RUN_TESTS_RED = {
 
 # ── run_tests: expected_java_release(<key>) — Boot·배치 없는 앱(runtime 섹션 없음)은 Task 5(java_level.parse_release(project.java_version)),
 #    비 Boot runtime 섹션은 Task 14(runtime.java_release·runtime_image / java_level_unknown:, multimodule 은 --module batch-app), Ant 19, Eclipse 20 ──
-_JR_PROJECT_PATH = {   # 2026-11-14 실측: prepare-test-env 출력에 runtime 섹션이 없는 키 (Boot 앱 + 배치 없는 앱)
+# Task 5 완료(2026-11-15): runtime 섹션이 없는 키(_JR_PROJECT_PATH — Boot 앱 + 배치 없는 앱)는 java_level.parse_release 로 green → 매니페스트에서 제외.
+_JR_PROJECT_PATH = {
     "springboot-batch", "springboot-scheduled", "springboot-listener", "springboot-dbjob", "springboot-resident", "springboot-executor",
     "forms-mixed", "springboot-jpa", "spring-mybatis",
     "forms-static/overlap-loops", "forms-static/plain-java", "forms-static/postconstruct-inline", "forms-static/read-only-loop",
@@ -56,10 +57,10 @@ _JR_SPECIAL = {"variants/legacy-ant": 19, "variants/legacy-eclipse": 20}   # mul
 def _jr_owner(key: str) -> int:
     if key in _JR_SPECIAL:
         return _JR_SPECIAL[key]
-    return 5 if key in _JR_PROJECT_PATH else 14
+    return 14
 
 
-JAVA_RELEASE_RED = {"expected_java_release(%s)" % k: _jr_owner(k) for k in _J.EXPECTED}
+JAVA_RELEASE_RED = {"expected_java_release(%s)" % k: _jr_owner(k) for k in _J.EXPECTED if k not in _JR_PROJECT_PATH}
 
 # ── E2E: variants 하네스 케이스 id (케이스 단위) ──
 VARIANTS_RED = {**{"E2E-V%d" % i: 23 for i in (1, 2, 3, 4, 5, 6, 8)}, "E2E-V7": 20, "E2E-V-ALL": 23, "E2E-V-DOCS": 24,

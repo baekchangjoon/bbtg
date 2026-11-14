@@ -14,12 +14,15 @@ import os, re, shutil, subprocess, tempfile, time, zipfile
 from pathlib import Path
 from .coverage_tools import package_command, redact_text, merge_exec
 from .build_meta import detect_gradle_java_version
+from . import java_level
 from .startup_probe import manifest_is_boot_loader, find_app_jar, append_registry
 from .secret_argv import SecretArgv, run_env, with_args  # noqa: F401 — 재노출 (Ruling T12-a)
 
 OVERRIDE_SOURCES = ("BbtgOverrideConfig.java", "NoopTaskScheduler.java", "InvokeRunner.java", "QuartzTriggerRunner.java")
 OVERRIDE_TEMPLATES = Path(__file__).resolve().parent.parent / "generate-scheduled-tests" / "templates" / "override" / "io" / "bbtg" / "override"
-MIN_RELEASE = 17                                  # Spring Framework 6 / Boot 3 전제 (부록 A.1 지원 범위). 3a --build-override 도 2차 소스를 함께 묶으므로 같은 하한
+MIN_TOOL_JAVAC = java_level.MIN_TOOL_JAVAC                # 도구(javac) 하한 17 — bbtg 가 쓰는 JDK (4d 에서 대상 release 하한과 분리)
+MIN_TARGET_RELEASE = java_level.MIN_TARGET_RELEASE        # SUT 대상 Java 하한 8 (Boot 2·Spring 5 지원)
+MIN_RELEASE = MIN_TOOL_JAVAC                              # 호환 별칭 — 새 코드 사용 금지 (MIN_TOOL_JAVAC / MIN_TARGET_RELEASE 를 쓴다)
 _SCHEMA_NAME_RX = re.compile(r"^[A-Za-z0-9_$]+$")
 _CONNECT_ERR_RX = re.compile(r"ERROR 200[23]|Can't connect|Lost connection|is not running|No such service|service \"?db\"? is not running", re.I)
 
@@ -57,7 +60,8 @@ def _version_number(text: str):
 
 
 def detect_java_release(project_dir: Path, build: str) -> int:
-    """SUT 대상 Java 버전(pom `java.version`/`maven.compiler.release|target`, Gradle toolchain/release/sourceCompatibility). 못 찾으면 17."""
+    """SUT 대상 Java 버전(pom `java.version`/`maven.compiler.release|target`, Gradle toolchain/release/sourceCompatibility). 못 찾으면 17.
+    시그니처는 HTTP 파이프라인 호환을 위해 유지한다 — 배치 파이프라인은 source_layout 값을 쓴다."""
     if build == "gradle":
         for name in ("build.gradle", "build.gradle.kts"):
             f = project_dir / name
@@ -75,7 +79,7 @@ def detect_java_release(project_dir: Path, build: str) -> int:
     return MIN_RELEASE
 
 
-def build_override(project_dir: Path, build: str, release: int, javac: str = "javac", extra_sources=()) -> Path:
+def build_override(project_dir: Path, build: str, release: int, javac: str = "javac", extra_sources=(), tool_major=None) -> Path:
     """템플릿 override 소스 → docker/bbtg-override/override.jar (REQ-118). jar 를 풀어 BOOT-INF/lib/*.jar + BOOT-INF/classes 를 classpath 로 쓴다.
     Quartz(`quartz-<버전>.jar`)가 BOOT-INF/lib 에 없으면 QuartzTriggerRunner 는 소스 복사·컴파일에서 뺀다.
     extra_sources: 같은 패키지(io.bbtg.override)에 함께 넣을 추가 소스 경로(3a run-listener-tests 의 ListenerIsolationConfig.java)."""
@@ -88,7 +92,7 @@ def build_override(project_dir: Path, build: str, release: int, javac: str = "ja
         raise OverrideBuildError("%s 는 Boot 로더 레이아웃이 아님(%s) — 주입 경로 불가, 프로퍼티 경로만 생성하세요" % (jar.name, why))
     work = Path(tempfile.mkdtemp(prefix="bbtg-override-"))
     try:
-        return _build_override_in(project_dir, jar, work, release, javac, [Path(s) for s in extra_sources])
+        return _build_override_in(project_dir, jar, work, release, javac, [Path(s) for s in extra_sources], tool_major)
     except zipfile.BadZipFile as exc:
         raise OverrideBuildError("%s 를 jar(zip)로 읽을 수 없습니다 (%s) — 다시 패키징하세요" % (jar.name, exc))
     except subprocess.TimeoutExpired:
@@ -99,7 +103,7 @@ def build_override(project_dir: Path, build: str, release: int, javac: str = "ja
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _build_override_in(project_dir: Path, jar: Path, work: Path, release: int, javac: str, extra_sources=()) -> Path:
+def _build_override_in(project_dir: Path, jar: Path, work: Path, release: int, javac: str, extra_sources=(), tool_major=None) -> Path:
     """build_override 본체 — 예외 변환·임시 디렉터리 정리는 호출자가 맡는다."""
     with zipfile.ZipFile(jar) as z:
         members = [n for n in z.namelist() if n.startswith("BOOT-INF/")]
@@ -123,7 +127,10 @@ def _build_override_in(project_dir: Path, jar: Path, work: Path, release: int, j
     classes.mkdir()
     argfile = work / "javac.args"                                              # classpath 가 길어 @argfile 로 넘긴다
     argfile.write_text("\n".join(['"%s"' % a.replace("\\", "\\\\") for a in ["-cp", os.pathsep.join(cp)]]) + "\n", encoding="utf-8")
-    cmd = [javac, "--release", str(release), "-encoding", "UTF-8", "@" + str(argfile), "-d", str(classes)] + sources
+    if tool_major is None:
+        tool_major = javac_major(javac)
+    cmd = [javac, "--release", str(release), "-encoding", "UTF-8"] + java_level.javac_common_flags(tool_major, release) \
+        + ["@" + str(argfile), "-d", str(classes)] + sources
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if p.returncode != 0:
         raise OverrideBuildError("override 컴파일 실패 (javac --release %d):\n%s" % (release, (p.stderr or p.stdout)[-2000:]))

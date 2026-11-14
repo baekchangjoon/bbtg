@@ -29,7 +29,7 @@ from common_lib.coverage_tools import (  # noqa: E402
 from common_lib.startup_probe import recommended_allowance, manifest_is_boot_loader, find_app_jar, append_registry, ProbeError  # noqa: E402
 from common_lib.run_resources import (  # noqa: E402
     schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command, drop_registered_schemas, schema_precheck,
-    build_override, detect_java_release, find_javac, javac_major, merge_run_exec, OverrideBuildError, MIN_RELEASE, _SCHEMA_NAME_RX, _mysql,
+    build_override, detect_java_release, find_javac, javac_major, merge_run_exec, OverrideBuildError, MIN_TOOL_JAVAC, MIN_TARGET_RELEASE, _SCHEMA_NAME_RX, _mysql,
     stale_support_classes, read_resources, filter_run_names, broker_cleanup_plan, parse_group_describe, group_ready, lagging_partitions, kafka_cli, rabbitmqctl)
 from common_lib.shared_sut import (  # noqa: E402  — 3a selftest 가 rlt.<이름> 으로 접근하는 지점 유지 (3b spec §6.10)
     EXIT_INTERRUPTED, LOG_TAIL, READY_GATE_MSG, DIAG_PREFIX, option_key, merge_sut_args, rewrite_db, parse_db_url, compose_config,
@@ -313,16 +313,16 @@ def run_build_override(a, project_dir: Path) -> None:
         _fail("빌드 산출물 jar 없음(target/*.jar 또는 build/libs/*.jar) — 먼저 패키징하세요: %s" % " ".join(package_command(build)))
     javac = find_javac(a.javac)
     major = javac_major(javac) if javac else 0
-    if major < MIN_RELEASE:
+    if major < MIN_TOOL_JAVAC:
         _fail("호스트 JDK %d+ 의 javac 가 필요합니다 (현재 %s) — JAVA_HOME 을 JDK 17+ 로 지정하거나 --javac 로 경로를 주세요"
-              % (MIN_RELEASE, ("javac %d" % major) if major else "javac 없음"))
+              % (MIN_TOOL_JAVAC, ("javac %d" % major) if major else "javac 없음"))
     release = a.java_release or detect_java_release(project_dir, build)
-    if release < MIN_RELEASE:
-        _fail("SUT 대상 Java %d < %d — 오버라이드 소스는 Spring Framework 6/Boot 3(JDK 17+) 전제입니다" % (release, MIN_RELEASE))
+    if release < MIN_TARGET_RELEASE:
+        _fail("SUT 대상 Java %d < %d — 지원 범위 밖" % (release, MIN_TARGET_RELEASE))
     if release > major:
         _fail("--release %d 이 호스트 javac %d 보다 높습니다 — 더 새 JDK 를 지정하세요" % (release, major))
     try:
-        out = build_override(project_dir, build, release, javac, extra_sources=LISTENER_OVERRIDE_SOURCES)
+        out = build_override(project_dir, build, release, javac, extra_sources=LISTENER_OVERRIDE_SOURCES, tool_major=major)
     except OverrideBuildError as exc:
         _fail(str(exc))
     with zipfile.ZipFile(out) as z:

@@ -618,8 +618,9 @@ def _import_graph(ctx):
             top += ["%s: %s" % (name, m) for m in mods if "runtime_adapters" in m]
     check("REQ-599b: build_adapters modules do not import runtime_adapters at module top (P-6 b)", top, [])
     first = ["common_lib.runtime_adapters.base", "common_lib.build_adapters.registry"]
-    if (_COMMON / "toolchain.py").is_file():
-        first.append("common_lib.toolchain")
+    for extra in ("java_level", "toolchain"):
+        if (_COMMON / (extra + ".py")).is_file():
+            first.append("common_lib." + extra)
     results = []
     for order in (first, [first[1], first[0]] + first[2:]):
         code = "import sys; sys.path.insert(0, %r)\n" % str(_SKILLS) + "".join("import %s\n" % m for m in order) + \

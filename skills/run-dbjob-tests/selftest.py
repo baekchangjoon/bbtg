@@ -1218,6 +1218,47 @@ for _name in [x for x in os.environ.get("RDT_DUMP", "").split(",") if x]:
     _d = _probe(_name[len("probe:"):]) if _name.startswith("probe:") else _run_scenario(_name)
     print("===== %s (rc=%s)\n%s" % (_name, _d.rc, _d.out))
 shutil.rmtree(_TMP, ignore_errors=True)
+
+# ---------------------------------------------------------------- REQ-600b: --build-override 사전 검사 분리 (4d Task 5)
+def _bo_precheck_5(module, fail_name, javac_major_value, release):
+    """run_build_override 를 가짜 build_override 로 실행 → (build_override 도달 여부, 출력). javac·jar 탐지는 monkeypatch."""
+    import contextlib as _cl, io as _io, types as _ty
+    reached = []
+
+    class _Reached(Exception):
+        pass
+
+    def _fake_build(*args, **kwargs):
+        reached.append((args, kwargs))
+        raise _Reached()
+
+    names = ("find_app_jar", "find_javac", "javac_major", "detect_build_system", "build_override")
+    saved = {name: getattr(module, name) for name in names}
+    module.find_app_jar = lambda project: Path("app.jar")
+    module.find_javac = lambda explicit="": "/fake/javac"
+    module.javac_major = lambda javac: javac_major_value
+    module.detect_build_system = lambda project: "maven"
+    module.build_override = _fake_build
+    out = _io.StringIO()
+    try:
+        with _cl.redirect_stdout(out):
+            module.run_build_override(_ty.SimpleNamespace(javac="", java_release=release), Path(tempfile.mkdtemp()))
+    except (_Reached, SystemExit):
+        pass
+    finally:
+        for name, value in saved.items():
+            setattr(module, name, value)
+    return bool(reached), out.getvalue(), (reached[0][1].get("tool_major") if reached else None)
+
+
+_bo_ok5 = _bo_precheck_5(rdt, "fail", 17, 8)
+_bo_old5 = _bo_precheck_5(rdt, "fail", 11, 17)
+_bo_r7 = _bo_precheck_5(rdt, "fail", 17, 7)
+check("REQ-600b: --build-override precheck accepts release 8 with javac 17 (reaches build_override), rejects javac 11, rejects release 7",
+      (_bo_ok5[0], _bo_ok5[2], _bo_old5[0], "17" in _bo_old5[1] and "javac 11" in _bo_old5[1], _bo_r7[0], "SUT 대상 Java 7 < 8" in _bo_r7[1]),
+      (True, 17, False, True, False, True))
+check("REQ-600b: rdt MIN_TOOL_JAVAC/MIN_TARGET_RELEASE split (17 / 8)", (rdt.MIN_TOOL_JAVAC, rdt.MIN_TARGET_RELEASE), (17, 8))
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed:

@@ -196,7 +196,8 @@ def signal(code: str, key: str):
 
 REASON_PREFIXES_FORMS = ("runtime_unknown:", "form_unknown:", "config_source_dynamic:", "override_unverified:",
                          "trigger_unavailable:", "jdbc_url_hardcoded:", "quartz_sched_ambiguous:", "readiness_unknown:",
-                         "build_unsupported:", "dialect_unsupported:", "external_url_hardcoded:")   # 마지막 3개: 4a 범위(Maven·MySQL/MariaDB·base URL 프로퍼티)
+                         "build_unsupported:", "dialect_unsupported:", "external_url_hardcoded:",   # 4a 범위(Maven·MySQL/MariaDB·base URL 프로퍼티)
+                         "java_level_unknown:", "java_level_unsupported:")   # 4d: Java 수준 판정 불가·범위 밖
 _DBJOB_JUDGE = Path(__file__).resolve().parent.parent / "inspect-batch" / "dbjob_judge.py"
 
 
