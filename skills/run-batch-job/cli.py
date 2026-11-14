@@ -17,7 +17,7 @@ from common_lib.coverage_tools import (  # noqa: E402
     normalize_project_name, valid_run_id, parallelism_props, tag_props, package_command, prepare_run_dir, run_exec_files,
     tail_lines, kill_process_group, drain_after_kill, run_test_process, build_batch_sys_props, leak_check,
     install_signal_cleanup, write_run_record, summarize_runs, merge_exec, run_step, validate_jvm_props, register_secrets, secret_literals, SECRET_KEY_RX)
-from common_lib import config_sources, forms  # noqa: E402
+from common_lib import config_sources, forms, source_layout  # noqa: E402
 from common_lib.entry_point import EntryPoint  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, artifact_sha256  # noqa: E402
 from common_lib.shared_sut import compose_config, literal, parse_db_url, service_env  # noqa: E402
@@ -149,11 +149,12 @@ def jvm_props_for(maps: list, values: dict, extra: dict) -> dict:
     return props
 
 
-def overlay_files_for(maps: list, values: dict, project_dir: Path) -> dict:
-    """overlay_file overrides → {classpath 파일: 내용} (spec §9.2) — 규칙은 config_sources.overlay_files 하나(프로브와 공용, #9). 먼저 나온 진입점이 이긴다."""
+def overlay_files_for(maps: list, values: dict, project_dir: Path, resource_roots=None) -> dict:
+    """overlay_file overrides → {classpath 파일: 내용} (spec §9.2) — 규칙은 config_sources.overlay_files 하나(프로브와 공용, #9). 먼저 나온 진입점이 이긴다.
+    resource_roots: 원본을 찾을 리소스 루트(프로젝트 루트 기준, 4d M-I3 — runtime.json modules 에서) — None 이면 src/main/resources."""
     files = {}
     for m in maps:
-        for rel, content in config_sources.overlay_files(m.get("overrides"), values, project_dir).items():
+        for rel, content in config_sources.overlay_files(m.get("overrides"), values, project_dir, resource_roots).items():
             files.setdefault(rel, content)
     return files
 
@@ -274,7 +275,7 @@ def forms_config(project_dir: Path, cdir: Path, run_id: str, jvm_prop_args: list
     if secret_values:
         out["env"][ENV_SECRET_VALUES] = json.dumps(sorted(secret_values), ensure_ascii=False, separators=(",", ":"))
     try:
-        files = overlay_files_for(f2, values, project_dir) if not errs else {}
+        files = overlay_files_for(f2, values, project_dir, source_layout.runtime_resource_roots(runtime, project_dir)) if not errs else {}
     except ValueError as exc:                                 # override_unverified: 원본 리소스 없음 → 사전 검사 실패(exit 3) — 일부 키만 든 overlay 로 원본을 가리지 않는다
         errs.append(str(exc))
         files = {}

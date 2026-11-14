@@ -22,13 +22,15 @@ import expected_java_release as _J  # noqa: E402
 
 # ── run_tests: variants/<name> 정적 케이스 (Task 2 등록) ──
 _INSPECT_OWNER = {   # 단일 모듈은 엔트리 `module == "."`(Task 15)까지 본다; multimodule 18, Ant 19, Eclipse 20
-    "springboot2-batch": 15, "springboot2-scheduled": 15, "spring5-batch-plain": 15, "spring5-quartz-plain": 15,
-    "gradle-batch-plain": 15, "gradle-java-executor": 15, "multimodule": 18, "multimodule-gradle": 18,
-    "legacy-ant": 19, "legacy-eclipse": 20,
+    # Task 15 완료(2026-11-15): owner-15 6종 + multimodule(Maven, 모듈 단위 탐지) + legacy-ant(임시 "src" 레이아웃 폴백 — Task 19 가 실제 모델로 바꾼 뒤에도 green 유지) green → 제외.
+    # 남은 multimodule-gradle 은 source_layout._gradle_packaging 이 batch-app 을 pom 으로 빼는 결함(Task 14 carry → 18).
+    "multimodule-gradle": 18, "legacy-eclipse": 20,
 }
 _PREPARE_OWNER = {   # Gradle 비 Boot classpath(17), 멀티 모듈 Gradle(18), Ant(19), Eclipse(20)
     # Task 14 완료(2026-11-15): springboot2-batch·springboot2-scheduled·spring5-batch-plain·spring5-quartz-plain green → 제외
-    "gradle-batch-plain": 17, "gradle-java-executor": 17, "legacy-ant": 19, "legacy-eclipse": 20,
+    # Task 15(2026-11-15): forms.SUPPORTED_BUILDS 에 gradle 이 들어가 정적 예측(build/bbtg-lib·build/libs/<name>.jar)이 green → gradle-* 2종 제외
+    # (실제 classpath 확정 — init script bbtgCopyRuntimeLibs — 은 Task 17 selftest 가 본다)
+    "legacy-ant": 19, "legacy-eclipse": 20,
 }
 RUN_TESTS_RED = {
     **{"inspect-batch(variants/%s)" % n: o for n, o in _INSPECT_OWNER.items()},
@@ -36,9 +38,9 @@ RUN_TESTS_RED = {
     **{"prepare-test-env(variants/%s)" % n: o for n, o in _PREPARE_OWNER.items()},
     # Task 14(--module·R-11)이 Maven multimodule 세 케이스를 green 으로 만들었다 → Gradle 판(비 Boot Gradle classpath·범위 — 18)만 남는다
     "prepare-test-env(variants/multimodule-gradle)": 18,
-    **{"prepare-test-env(variants/multimodule-gradle --module %s)" % mod: 18 for mod in ("batch-app", "cron-app")},
+    # Task 15: --module batch-app/cron-app 두 케이스는 gradle 이 지원 집합이 되어 green → 제외 (모듈 없는 판정만 _gradle_packaging 결함으로 18)
     "plan-tests(variants/multimodule)": 22,
-    "derive-test-data(variants/multimodule)": 22,
+    # Task 15: derive-test-data(variants/multimodule) 는 inspect --module 이 batch-map 을 만들면서 green(체크가 출력의 "settleJob" 만 본다) → 제외 — Task 22 가 --layout 단언을 보강할 것
     "scan-test-assets(variants/legacy-eclipse)": 22,
 }
 

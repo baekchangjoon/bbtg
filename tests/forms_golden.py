@@ -160,8 +160,11 @@ def strip_entry(d: dict, fixture: str = "") -> dict:
     return out
 
 
+LIST_FIELDS_4D = ("build", "modules")   # 4d Task 15: --list 최상위 빌드 판정·모듈 목록 (plan Task 15 Interfaces — 기존 키는 그대로 비교)
+
+
 def strip_inspect(snap: dict, fixture: str = "") -> dict:
-    lst = dict(snap["list"])
+    lst = {k: v for k, v in snap["list"].items() if k not in LIST_FIELDS_4D}
     lst["entry_points"] = [strip_entry(r, fixture) for r in lst["entry_points"]]
     return {"list": lst, "entries": {k: strip_entry(v, fixture) for k, v in snap["entries"].items()}}
 

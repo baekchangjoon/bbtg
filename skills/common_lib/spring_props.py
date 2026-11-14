@@ -288,9 +288,22 @@ class PropSource:
         return "".join(out), first_source[0], []
 
 
-def resolve(root, profiles=None, cli_props=None) -> PropSource:
-    """프로젝트 루트의 src/main/resources 설정 → PropSource."""
-    res = Path(root) / "src" / "main" / "resources"
+def _res_dir(root, resource_roots) -> Path:
+    """설정 파일을 읽을 리소스 루트 — resource_roots(프로젝트 루트 기준 상대 또는 절대) 중 application.* 가 처음 있는 것(없으면 첫 루트).
+    None 이면 src/main/resources (지금 동작)."""
+    base = Path(root)
+    if not resource_roots:
+        return base / "src" / "main" / "resources"
+    dirs = [base / r for r in resource_roots]
+    for d in dirs:
+        if any((d / n).exists() for n in ("application.yaml", "application.yml", "application.properties")):
+            return d
+    return dirs[0]
+
+
+def resolve(root, profiles=None, cli_props=None, resource_roots=None) -> PropSource:
+    """프로젝트 루트의 src/main/resources 설정 → PropSource. resource_roots 가 있으면 그 루트들(4d §5.6)."""
+    res = _res_dir(root, resource_roots)
     profiles = list(profiles or [])
     base: dict = {}
     by_profile = {p: {} for p in profiles}

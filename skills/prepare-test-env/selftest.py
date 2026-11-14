@@ -759,8 +759,9 @@ _gdet = pte.TestEnvDetector(_REPO / "tests" / "spring-batch-plain")
 _gdet.build_system = "gradle"
 _gsec = _gdet.detect_runtime({"type": "mysql"})
 # 4d: build_system 을 바깥에서 gradle 로 바꾼 사본은 load()(레이아웃)를 거치지 않아 Java 수준을 판정할 수 없다 → java_level_unknown: 도 붙는다(fail closed, §6.1)
-check("REQ-526a: Gradle 비 Boot → unsupported build_unsupported:, classpath 판정 없음 (G-I1)",
-      ([u.split(":")[0] for u in _gsec.get("unsupported", [])], "strategy" in _gsec), (["build_unsupported", "java_level_unknown"], False))
+# 4d Task 15: Gradle 은 지원 집합(forms.SUPPORTED_BUILDS) — build_unsupported: 는 더 붙지 않고 java_level_unknown: 만 막는다
+check("REQ-526a: Gradle 비 Boot (레이아웃 없는 사본) → java_level_unknown: 만, classpath 판정 없음 (G-I1 갱신)",
+      ([u.split(":")[0] for u in _gsec.get("unsupported", [])], "strategy" in _gsec), (["java_level_unknown"], False))
 _psec = pte.TestEnvDetector(_REPO / "tests" / "spring-batch-plain").detect_runtime({"type": "postgresql"})
 check("REQ-526a: PostgreSQL 비 Boot → unsupported dialect_unsupported: (G-I2)",
       ([u.split(":")[0] for u in _psec.get("unsupported", [])], _psec.get("db_type")), (["dialect_unsupported"], "postgresql"))

@@ -28,7 +28,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from common_lib import config_sources, forms  # noqa: E402
+from common_lib import config_sources, forms, source_layout  # noqa: E402
 from common_lib.coverage_tools import (  # noqa: E402
     EXIT_LEAK, EXIT_OK, EXIT_PRECHECK, EXIT_TESTS, SECRET_KEY_RX, redact_text, register_secrets, validate_jvm_props)
 from common_lib.runtime_adapters import registry  # noqa: E402
@@ -186,10 +186,23 @@ def set_batch_entrypoint(text: str, entrypoint: list):
     return text[:m.start(1)] + block + text[m.end(1):]
 
 
+def _runtime(project_dir: Path) -> dict:
+    try:
+        data = json.loads((Path(project_dir) / RUNTIME_JSON).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _resource_roots(project_dir: Path):
+    """overlay 원본 리소스 루트 — runtime.json modules[*].resource_roots(모듈 접두, 4d M-I3·R-18). modules 가 없으면 None(src/main/resources)."""
+    return source_layout.runtime_resource_roots(_runtime(project_dir), Path(project_dir))
+
+
 def _overlay_files(entry: dict, values: dict, project_dir: Path) -> dict:
     """진입점 하나 — 규칙은 config_sources.overlay_files (run-batch-job 과 공용, #9). 원본 없음은 사전 조건 실패."""
     try:
-        return config_sources.overlay_files(entry.get("overrides"), values, project_dir)
+        return config_sources.overlay_files(entry.get("overrides"), values, project_dir, _resource_roots(project_dir))
     except ValueError as exc:
         raise ProbeAbort(str(exc))
 
@@ -341,10 +354,11 @@ def _stale_one(ops, f: Path, cdir: Path, run_id: str, out: dict) -> None:
 
 
 def _fallback_files_present(overrides, project_dir: Path) -> bool:
-    """overlay 폴백의 원본 파일이 모두 src/main/resources 에 있는가 — 없으면 일부 키만 든 overlay 가 원본을 가리므로 폴백하지 않는다."""
+    """overlay 폴백의 원본 파일이 모두 리소스 루트(runtime.json modules, 없으면 src/main/resources)에 있는가 — 없으면 일부 키만 든 overlay 가 원본을 가리므로 폴백하지 않는다."""
     files = {(o.get("source") or {}).get("file") for o in overrides or [] if o.get("via") == "overlay_file" and (o.get("source") or {}).get("file")}
+    roots = _resource_roots(project_dir) or config_sources.DEFAULT_RESOURCE_ROOTS
     try:                                                              # 밖을 가리키는 출처(`classpath:../…`)는 폴백하지 않는다 (경로 이탈)
-        return all(config_sources.contained_path(project_dir / "src/main/resources", rel).is_file() for rel in files)
+        return all(any(config_sources.contained_path(project_dir / base, rel).is_file() for base in roots) for rel in files)
     except ValueError:
         return False
 
@@ -575,12 +589,17 @@ def _default_rebuild(project_dir: Path, ops, artifact_file: str, cdir: Path, com
     """runnable_jar 판정이 틀렸을 때(클래스 로딩 오류) copy-dependencies 로 바꾼다: runtime.json · Dockerfile · compose batch 엔트리포인트를 함께 갱신하고 이미지를 다시 빌드한다.
     엔트리포인트를 그대로 두면 /app/lib 가 classpath 에 없어 재시도와 이후 테스트 실행이 같은 오류로 끝난다."""
     def rebuild() -> dict:
-        project = scan_project(project_dir)
         rt = json.loads((project_dir / RUNTIME_JSON).read_text(encoding="utf-8"))
+        layout = source_layout.from_runtime_json(rt, project_dir)          # 4d: runtime.json modules → 대상 모듈 스캔 (없으면 src/main/*)
+        try:
+            module = layout.module(source_layout._norm_rel(str(rt.get("module") or "."))) if layout is not None else None
+        except KeyError:
+            module = None
+        project = scan_project(project_dir, layout, module) if module is not None else scan_project(project_dir)
         cls = registry.by_id(rt.get("adapter")) or registry.by_runtime(rt.get("runtime") or "spring")
         adapter = cls()
         try:
-            cp = adapter.classpath_strategy(project, project_dir / (rt.get("jar") or ("target/" + artifact_file)), force="copy_dependencies")
+            cp = adapter.classpath_strategy(project, project_dir / (rt.get("jar") or rt.get("app_artifact") or ("target/" + artifact_file)), force="copy_dependencies")
         except ClasspathError as exc:
             raise ProbeAbort("copy-dependencies 폴백 실패:\n%s" % exc)
         rt.update(cp.to_json())

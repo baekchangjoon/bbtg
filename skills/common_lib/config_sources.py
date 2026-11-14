@@ -84,14 +84,32 @@ def _location(item: str, kind: str, origin: str, file_source, dynamic: list) -> 
         dynamic.append({"origin": origin, "reason": "config_source_dynamic: file system config %s" % item[len("file:"):]})
 
 
-def scan(project, sysenv: bool = True) -> dict:
+def _resource_roots(project, resource_roots) -> tuple:
+    """scan 의 리소스 루트(절대): 인자(프로젝트 루트 기준 상대 또는 절대) → Project.resource_dirs() → src/main/resources (4d §5.6)."""
+    root = Path(project.root)
+    if resource_roots is not None:
+        return tuple(root / r for r in resource_roots)
+    dirs = getattr(project, "resource_dirs", None)
+    return tuple(dirs()) if callable(dirs) else (root / "src" / "main" / "resources",)
+
+
+def _first_existing(roots, rel: str) -> Path:
+    for base in roots:
+        if (base / rel).is_file():
+            return base / rel
+    return roots[0] / rel
+
+
+def scan(project, sysenv: bool = True, resource_roots=None) -> dict:
     """sysenv=False: System.getenv 를 출처로 보지 않는다(4a 판정 그대로). F2 처럼 실행기가 env 주입을 하지 않는 소비자가 쓴다 —
-    출처로 보면 getenv 의 DB URL·base URL 이 재정의 가능으로 보여 조용히 버려진다(fail-open)."""
-    res = Path(project.root) / "src" / "main" / "resources"
+    출처로 보면 getenv 의 DB URL·base URL 이 재정의 가능으로 보여 조용히 버려진다(fail-open).
+    resource_roots: classpath 파일 출처를 찾을 리소스 루트(None 이면 project 의 루트 — 레이아웃 없이 만든 Project 는 src/main/resources).
+    `source.file` 은 루트 상대 경로 그대로다."""
+    roots = _resource_roots(project, resource_roots)
     sources, dynamic, hardcoded, http = [], [], [], []
 
     def file_source(rel, kind, origin):
-        sources.append({"kind": kind, "file": rel, "origin": origin, "values": _read_properties(res / rel)})
+        sources.append({"kind": kind, "file": rel, "origin": origin, "values": _read_properties(_first_existing(roots, rel))})
 
     for fqn, text in sorted(project.classes.items()):
         origin = str(project.files[fqn])
@@ -436,22 +454,33 @@ def write_overlay(d, files: dict, transform=None) -> Path:
     return root
 
 
-def overlay_files(overrides, values: dict, project_dir) -> dict:
+DEFAULT_RESOURCE_ROOTS = ("src/main/resources",)
+
+
+def overlay_files(overrides, values: dict, project_dir, resource_roots=None) -> dict:
     """진입점 하나의 overlay_file overrides → {classpath 파일: 내용}. run-batch-job 실행기와 --probe-forms 가 함께 쓰는 규칙의 정본 (사전 점검 #9).
-    원본(classpath 리소스)이 없으면 일부 키만 든 overlay 가 원본을 가리게 되므로 override_unverified: 로 거부한다. 원본은 ISO-8859-1 로 읽는다."""
+    원본(classpath 리소스)이 없으면 일부 키만 든 overlay 가 원본을 가리게 되므로 override_unverified: 로 거부한다. 원본은 ISO-8859-1 로 읽는다.
+    resource_roots: 원본을 차례로 찾을 리소스 루트(프로젝트 루트 기준 상대, 4d M-I3) — None 이면 src/main/resources(문구 바이트 불변)."""
     by_file = {}
     for o in overrides or []:
         rel = (o.get("source") or {}).get("file")
         if o.get("via") == "overlay_file" and rel and values.get(o.get("role")):
             by_file.setdefault(rel, {})[o["key"]] = values[o["role"]]
+    roots = tuple(resource_roots) if resource_roots else DEFAULT_RESOURCE_ROOTS
+    label = ", ".join(roots)
     files = {}
     for rel, kv in by_file.items():
-        try:
-            src = contained_path(Path(project_dir) / "src/main/resources", rel)
-        except ValueError as exc:
-            raise ValueError("override_unverified: overlay source %s is outside src/main/resources (%s)" % (rel, exc))
-        if not src.is_file():
-            raise ValueError("override_unverified: original %s not found under src/main/resources (cannot build a full overlay)" % rel)
+        src = None
+        for base in roots:
+            try:
+                cand = contained_path(Path(project_dir) / base, rel)
+            except ValueError as exc:
+                raise ValueError("override_unverified: overlay source %s is outside %s (%s)" % (rel, base, exc))
+            if cand.is_file():
+                src = cand
+                break
+        if src is None:
+            raise ValueError("override_unverified: original %s not found under %s (cannot build a full overlay)" % (rel, label))
         files[rel] = overlay_content(src.read_bytes().decode("iso-8859-1"), kv)
     return files
 

@@ -355,11 +355,11 @@ def _universe(src_root) -> list:
     return out
 
 
-def _context(src_root, parser, root, sched, props, build, profiles, forced_adapters, isolation):
+def _context(src_root, parser, root, sched, props, build, profiles, forced_adapters, isolation, project=None):
     LAST_WARNINGS.clear()
     return {"classes": None, "universe": None, "parser": parser, "src_root": Path(src_root), "root": Path(root), "sched": sched, "props": props,
             "build": build or "", "profiles": list(profiles or []), "startup": load_startup(root), "boot_major": boot_major(build),
-            "forced": dict(forced_adapters or {}), "forced_isolation": isolation}
+            "forced": dict(forced_adapters or {}), "forced_isolation": isolation, "project": project}
 
 
 def _has_candidates(src_root) -> bool:
@@ -460,9 +460,9 @@ def _row(entry: dict) -> dict:
             "isolation.mode": (entry.get("isolation") or {}).get("mode"), "generation": entry["generation"]}
 
 
-def scan_dbjobs(src_root, parser, root, sched, props, build, profiles) -> list:
+def scan_dbjobs(src_root, parser, root, sched, props, build, profiles, project=None) -> list:
     """`--list` 행: kind, name, lib, adapter, trigger.kind, trigger.path, isolation.mode, generation. 경고는 LAST_WARNINGS."""
-    ctx = _context(src_root, parser, root, sched, props, build, profiles, None, None)
+    ctx = _context(src_root, parser, root, sched, props, build, profiles, None, None, project)
     entries = _entries(ctx)
     by_text = {}
     for entry in entries:
@@ -473,9 +473,9 @@ def scan_dbjobs(src_root, parser, root, sched, props, build, profiles) -> list:
     return [_row(e) for e in entries]
 
 
-def analyze_dbjob(name, src_root, parser, build, root, sched, props, profiles, isolation=None, forced_adapters=None) -> dict:
+def analyze_dbjob(name, src_root, parser, build, root, sched, props, profiles, isolation=None, forced_adapters=None, project=None) -> dict:
     """`--dbjob <lib>:<id>` batch-map. 없는 id 는 JobNotFound(exit 1)."""
-    ctx = _context(src_root, parser, root, sched, props, build, profiles, forced_adapters, isolation)
+    ctx = _context(src_root, parser, root, sched, props, build, profiles, forced_adapters, isolation, project)
     ctx["target_name"] = name
     entries = _entries(ctx)
     entry = next((e for e in entries if e["name"] == name), None)

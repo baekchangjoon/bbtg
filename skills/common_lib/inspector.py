@@ -148,13 +148,17 @@ class MockTypeAnalyzer:
         r'^Object$',
     }
 
-    def __init__(self, src_root: Path):
+    def __init__(self, src_root: Path, layout=None):
         """
         Initialize analyzer.
 
         Args:
             src_root: Root directory for source code lookup
+            layout: source_layout.Layout (4d §5.6) — src_root 가 None 일 때만 첫 대상 모듈의 첫 소스 루트를 쓴다. None 이면 지금 동작.
         """
+        if src_root is None and layout is not None and layout.targets():
+            module = layout.targets()[0]
+            src_root = module.root(layout.root) / module.source_roots[0] if module.source_roots else None
         self.src_root = src_root
         self._cache: dict[str, list[MockableType]] = {}
         self._kind_cache: dict[str, Optional[str]] = {}

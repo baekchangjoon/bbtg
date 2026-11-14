@@ -122,6 +122,20 @@ def from_runtime_json(data: dict, root: Path) -> Optional[Layout]:
     return Layout(build=str(data.get("build") or "maven"), root=Path(root), modules=modules, warnings=())
 
 
+def runtime_resource_roots(data: dict, root: Path) -> Optional[tuple]:
+    """runtime.json → overlay 원본을 찾을 리소스 루트(프로젝트 루트 기준 상대, 모듈 접두 포함 — 모듈 "." 이면 접두 없음) (4d M-I3).
+    `modules` 가 없거나 `module` 이 그 안에 없으면 None(호출자 기본값 src/main/resources). runtime.json 에 새 키를 더하지 않는다(R-18)."""
+    layout = from_runtime_json(data, root)
+    if layout is None:
+        return None
+    try:
+        module = layout.module(_norm_rel(str((data or {}).get("module") or ".")))
+    except KeyError:
+        return None
+    prefix = "" if module.path in (".", "") else module.path.rstrip("/") + "/"
+    return tuple(prefix + r for r in module.resource_roots)
+
+
 def gradle_task_path(module: Module, task: str) -> str:
     """R-21: 루트 → `task`, 그 밖 → `<name>:<task>` (name 은 선행 콜론 포함)."""
     return task if module.path in (".", "") else module.name + ":" + task

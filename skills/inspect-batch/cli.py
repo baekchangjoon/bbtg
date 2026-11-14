@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """inspect-batch CLI (spec §4.1) — Spring Batch Job / Runner + @Scheduled / Quartz + 메시지 리스너 진입점."""
 from __future__ import annotations
-import argparse, importlib.util, json, sys
+import argparse, importlib.util, json, re, sys
 from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent))
@@ -13,6 +13,9 @@ from common_lib import config_sources  # noqa: E402
 from common_lib import readiness  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON as _PROBE_REL, RUNTIME_JSON, artifact_sha256, scan_project  # noqa: E402
+from common_lib import build_cli, source_layout  # noqa: E402
+from common_lib.build_adapters import registry as build_registry  # noqa: E402
+from common_lib.build_adapters.base import BuildUnsupported  # noqa: E402
 
 PROBE_JSON = Path(_PROBE_REL)                                  # 경로 상수 정본은 runtime_adapters.base (#15)
 
@@ -48,11 +51,108 @@ def _runtime_info(root: Path) -> dict:
     return runtime_registry.classify(scan_project(root))
 
 
-def _scan_resident_safe(src_root: Path, parser, root: Path, build: str, batch_jobs) -> dict:
+LAYOUT_FALLBACK = 'layout_fallback: %s adapter layout not implemented — using "%s" as source and resource root'   # prepare-test-env 와 같은 문구 (Ant·Eclipse 모델 전, Task 19·20)
+QUALIFIED_WARNING = "entry_name_qualified: %s in %s"                    # spec §5.5
+
+
+class _Scope:
+    """모듈 하나의 탐지 재료 (4d §5.6). `.bbtg/artifacts/*` 읽기·쓰기는 프로젝트 루트 고정(M-I8) — 모듈 루트는 소스·리소스·빌드 파일 스캔에만 쓴다.
+    module 이 None 이면 레이아웃 없이(빌드 파일 없음·레이아웃 판정 실패) 지금처럼 <root>/src/main/* 를 본다 — project 도 None 으로 넘겨 탐지기 기본 경로(바이트 불변)."""
+
+    def __init__(self, root: Path, module, project, rt: dict, build: str, props, src_roots: list):
+        self.root, self.module, self.project, self.rt, self.build, self.props, self.src_roots = root, module, project, rt, build, props, src_roots
+
+    @property
+    def path(self) -> str:
+        return self.module.path if self.module is not None else "."
+
+    @property
+    def proj(self):
+        """탐지기에 넘길 Project (레이아웃이 없으면 None — 탐지기가 scan_project(root) 하던 지금 동작)."""
+        return self.project if self.module is not None else None
+
+
+def _kw(project, name: str = "project", opts=None) -> dict:
+    """탐지기 키워드 인자 — 레이아웃이 없으면(project None) 아무것도 넘기지 않는다: 4c 까지와 같은 호출(바이트 불변·기존 대역 함수 호환)."""
+    if project is None:
+        return {}
+    out = {name: project}
+    if opts is not None:
+        out["opts"] = opts
+    return out
+
+
+def _layout(root: Path, a, opts, bres: dict) -> tuple:
+    """→ (layout|None, 대상 모듈 [Module|None], 빌드 경고, 레이아웃 사유|None). R-12: runtime.json `modules`(--layout) → 빌드 어댑터 layout.
+    Ant·Eclipse 어댑터 layout 이 아직 없으면(Task 19·20) prepare-test-env 와 같은 임시 단일 모듈 "src" + 빌드 경고.
+    --module 은 그 모듈만(없는 모듈이면 exit 2). 레이아웃을 판정하지 못하면(BuildUnsupported) 지금의 src/main 으로 탐지하고 모든 진입점에 그 사유를 단다(fail closed)."""
+    warnings, reason = list(bres.get("warnings") or []), None
+    try:
+        layout = build_cli.layout_from_args(root, a)
+    except ValueError as exc:
+        print("ERROR: %s" % exc, file=sys.stderr)
+        sys.exit(2)
+    from_runtime = layout is not None                  # layout_from_args 가 --module·runtime.json module 로 이미 좁혔다
+    cls = bres.get("adapter")
+    if layout is None and cls is not None:
+        try:
+            layout = cls().layout(root, opts)
+        except (BuildUnsupported, source_layout.LayoutError) as exc:
+            reason = str(exc)
+        except NotImplementedError:
+            base = source_layout.default_layout(root, cls.id)
+            layout = source_layout.single_module(cls.id, root, base.modules[0].name, resource_roots=base.modules[0].source_roots)
+            warnings.append(LAYOUT_FALLBACK % (cls.id, ", ".join(base.modules[0].source_roots)))
+    if layout is None:
+        return None, [None], warnings, reason
+    targets = list(layout.targets())
+    if opts.module and not from_runtime:
+        path = source_layout._norm_rel(str(opts.module))
+        try:
+            targets = [layout.module(path)]
+        except KeyError:
+            print("ERROR: --module %s is not a module of this %s build (modules: %s)" % (opts.module, layout.build, ", ".join(m.path for m in layout.modules)),
+                  file=sys.stderr)
+            sys.exit(2)
+    return layout, (targets or [None]), warnings, reason
+
+
+def _scope(root: Path, module, layout, bres: dict, opts, a, cli_props) -> _Scope:
+    """모듈 하나의 Project·런타임 분류·설정·빌드 텍스트. module None → 지금 동작(scan_project(root), src/main/resources)."""
+    if module is None:
+        project = scan_project(root, boot_major=opts.boot_major)
+        mroot, res_roots = root, None
+    else:
+        deps = {}
+        cls = bres.get("adapter")
+        if cls is not None:
+            try:
+                deps = cls().dependencies(root, module)
+            except (BuildUnsupported, NotImplementedError, source_layout.LayoutError):
+                deps = {}
+        project = scan_project(root, layout, module, dependencies=deps, boot_major=opts.boot_major)
+        mroot, res_roots = module.root(root), list(project.resource_roots)
+    rt = runtime_registry.classify(project)
+    props = spring_props.resolve(root, a.spring_profile, cli_props, resource_roots=res_roots)
+    build = "".join(p.read_text(encoding="utf-8", errors="replace") for p in (mroot / "pom.xml", mroot / "build.gradle", mroot / "build.gradle.kts") if p.exists())
+    return _Scope(root, module, project, rt, build, props, list(project.source_dirs()))
+
+
+def _scope_reasons(entry: dict, sc: _Scope, build_id, layout_reason) -> None:
+    """§4.5: Boot 런타임인데 빌드가 Ant·Eclipse 면 build_unsupported: boot app requires maven or gradle (<build>) — F1·F6 포함 모든 Boot 진입점.
+    레이아웃 사유(예: maven property unresolved)는 모든 진입점에 (fail closed)."""
+    if sc.rt.get("runtime") == "boot":
+        for reason in forms.scope_reasons(build_id, None, runtime="boot"):
+            forms.add_reason(entry, reason)
+    if layout_reason:
+        forms.add_reason(entry, layout_reason)
+
+
+def _scan_resident_safe(src_root: Path, parser, root: Path, build: str, batch_jobs, project=None) -> dict:
     """detect_resident.scan_resident — 예외가 나면 경고(detect_resident.LAST_WARNINGS)를 남기고 상주 루프 없음으로 본다.
     Boot 앱의 1·2단계 inspect(--list·--job·--runner·--scheduled·--quartz)가 F6a 탐지기 결함으로 traceback 이 되지 않게 한다 (최종 리뷰 후속 F10)."""
     try:
-        return detect_resident.scan_resident(src_root, parser, root, build, batch_jobs=batch_jobs)
+        return detect_resident.scan_resident(src_root, parser, root, build, batch_jobs=batch_jobs, **_kw(project))
     except Exception as exc:                                     # noqa: BLE001 — 탐지기 결함은 경고로 드러내고 기존 진입점 판정은 그대로 둔다
         msg = "resident-loop detection failed (%s: %s) — treated as no resident loops; F6a/inline-loop blocking not evaluated" % (type(exc).__name__, exc)
         detect_resident.LAST_WARNINGS.append(msg)
@@ -60,11 +160,11 @@ def _scan_resident_safe(src_root: Path, parser, root: Path, build: str, batch_jo
         return {"rows": [], "blocked": {}, "runner_fqns": set()}
 
 
-def _nonboot_quartz_rows_safe(root: Path, src_root: Path, parser, runtime, build: str) -> list:
+def _nonboot_quartz_rows_safe(root: Path, src_root: Path, parser, runtime, build: str, project=None) -> list:
     """detect_quartz_plain.rows — 예외가 나면 경고(detect_quartz_plain.LAST_WARNINGS + stderr)를 남기고 비 Boot Quartz 행 없음으로 본다.
     F3·F5 탐지기 결함이 --list 전체(다른 형태 진입점 포함)를 traceback 으로 끝내지 않게 한다 (_scan_resident_safe 와 같은 원칙, task-8 #10)."""
     try:
-        return detect_quartz_plain.rows(root, src_root, parser, runtime, build)
+        return detect_quartz_plain.rows(root, src_root, parser, runtime, build, **_kw(project, 'proj'))
     except Exception as exc:                                     # noqa: BLE001 — 탐지기 결함은 경고로 드러내고 다른 진입점 판정은 그대로 둔다
         msg = "non-Boot quartz detection failed (%s: %s) — no F3/F5 quartz rows listed; inspect them with --quartz after fixing" % (type(exc).__name__, exc)
         detect_quartz_plain.LAST_WARNINGS.append(msg)
@@ -72,11 +172,11 @@ def _nonboot_quartz_rows_safe(root: Path, src_root: Path, parser, runtime, build
         return []
 
 
-def _cron_main_rows_safe(root: Path, src_root: Path, parser, runtime, build: str) -> list:
+def _cron_main_rows_safe(root: Path, src_root: Path, parser, runtime, build: str, project=None, opts=None) -> list:
     """detect_cron_main.list_rows — 예외가 나면 경고(detect_cron_main.LAST_WARNINGS + stderr)를 남기고 F9 행 없음으로 본다
     (_nonboot_quartz_rows_safe 와 같은 원칙 — F9 탐지기 결함이 다른 형태 진입점의 --list 를 깨지 않게)."""
     try:
-        return detect_cron_main.list_rows(root, src_root, parser, runtime, build)
+        return detect_cron_main.list_rows(root, src_root, parser, runtime, build, **_kw(project, opts=opts))
     except Exception as exc:                                     # noqa: BLE001 — 탐지기 결함은 경고로 드러내고 다른 진입점 판정은 그대로 둔다
         msg = "main cron detection failed (%s: %s) — no F9 cron_main rows listed; inspect them with --cron-main after fixing" % (type(exc).__name__, exc)
         detect_cron_main.LAST_WARNINGS.append(msg)
@@ -84,11 +184,11 @@ def _cron_main_rows_safe(root: Path, src_root: Path, parser, runtime, build: str
         return []
 
 
-def _spring_cron_rows_safe(root: Path) -> list:
+def _spring_cron_rows_safe(root: Path, project=None) -> list:
     """detect_cron_main.spring_rows — 예외가 나면 경고(detect_cron_main.LAST_WARNINGS + stderr)를 남기고 행 없음으로 본다
     (_cron_main_rows_safe 와 같은 원칙 — CronExpression 인식기 결함이 spring 앱의 --list 전체를 깨지 않게)."""
     try:
-        return detect_cron_main.spring_rows(scan_project(root))
+        return detect_cron_main.spring_rows(project if project is not None else scan_project(root))
     except Exception as exc:                                     # noqa: BLE001 — 탐지기 결함은 경고로 드러내고 다른 진입점 판정은 그대로 둔다
         msg = "spring CronExpression detection failed (%s: %s) — no cron_main rows listed" % (type(exc).__name__, exc)
         detect_cron_main.LAST_WARNINGS.append(msg)
@@ -242,6 +342,7 @@ def main(argv=None):
     ap.add_argument("--fire-lead", action="append", default=[], metavar="SEL=SEC", help="재정의 크론 발화 선행 시간 5~300초 (반복 가능)")
     ap.add_argument("--output", default=".bbtg/artifacts/batch-map")
     ap.add_argument("--no-save", action="store_true")
+    build_cli.add_build_args(ap)                                         # 4d §10.1: --build·--module·--layout … (모듈은 소스 스캔 범위, 산출물은 <root>/.bbtg)
     a = ap.parse_args(argv)
     if a.listener_isolation and not a.listener:
         ap.error("--listener-isolation 은 --listener 와 함께만 쓸 수 있습니다")
@@ -269,98 +370,195 @@ def main(argv=None):
         txn.rollback()
 
 
+def _warnings_now() -> list:
+    """탐지기 LAST_WARNINGS 를 지금 순서대로 모은다 (각 탐지기는 호출 시작에 자기 목록을 비운다)."""
+    return (list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS) + list(detect_dbjob.LAST_WARNINGS)
+            + list(detect_plain_batch.LAST_WARNINGS) + list(detect_resident.LAST_WARNINGS) + list(detect_quartz_plain.LAST_WARNINGS)
+            + list(detect_executor.LAST_WARNINGS) + list(detect_cron_main.LAST_WARNINGS))
+
+
+def _list_one(a, sc: _Scope, src_root: Path, parser, opts) -> list:
+    """소스 루트 하나의 --list 탐지 (4c 까지의 _run --list 본문 — 루트·런타임·빌드·설정은 sc 에서)."""
+    root, rt, build, props, proj = sc.root, sc.rt, sc.build, sc.props, sc.proj
+    eps = detect.scan_entry_points(src_root, parser) + detect_sched.scan_scheduled(src_root, parser, root, **_kw(proj))
+    eps += detect_listener.scan_listeners(src_root, parser, root, detect_sched, props, **_kw(proj))
+    eps += detect_dbjob.scan_dbjobs(src_root, parser, root, detect_sched, props, build, a.spring_profile, **_kw(proj))
+    if rt.get("runtime") == "spring":          # F2: JavaConfig Job 행을 F2 판정 행으로 바꾸고 XML Job 행을 더한다 (Boot 출력은 그대로)
+        rows = [detect_plain_batch.list_row(detect_plain_batch.analyze_plain_job(e["name"], src_root, parser, build, root, rt, **_kw(proj, opts=opts)))
+                if e["kind"] == "batch_job" else e for e in eps]
+        rows += [detect_plain_batch.list_row(detect_plain_batch.analyze_plain_job(x["name"], src_root, parser, build, root, rt, **_kw(proj, opts=opts)))
+                 for x in detect_plain_batch.xml_rows(proj if proj is not None else scan_project(root))]
+        eps = rows
+    if _nonboot_quartz(rt):                     # F3·F5: 비 Boot Quartz 행은 스케줄러별 탐지기로 (Boot F4 행은 그대로 detect_sched)
+        eps = [e for e in eps if e["kind"] != "quartz_job"] + _nonboot_quartz_rows_safe(root, src_root, parser, rt["runtime"], build, proj)
+    if rt.get("runtime") == "boot":            # F6a: 루프 Runner 는 resident_loop 행으로 바꾸고, inline 루프가 막는 진입점에 사유를 단다
+        res = _scan_resident_safe(src_root, parser, root, build, [e["name"] for e in eps if e["kind"] == "batch_job"], proj)
+        eps = [e for e in eps if not (e["kind"] == "runner" and e.get("fqn") in res["runner_fqns"])] + res["rows"]
+        detect_resident.apply_blocking(eps, res["blocked"])
+    exec_rows = detect_executor.rows(root, src_root, parser, rt.get("runtime"), build, **_kw(proj, 'proj'))   # F7·F8 (spring 런타임이면 form_unknown: 행)
+    if exec_rows:
+        if rt.get("runtime") == "boot":        # @Scheduled 행에 F7 동거 판정을 싣는다 (F7 사이트가 있는 앱만 — REQ-594)
+            detect_executor.annotate_scheduled_rows(eps, root, src_root, parser, build, **_kw(proj, 'proj'))
+        eps += exec_rows
+    if _f9(rt):                                 # F9: plain main 크론(cron-utils·cron4j·hand_rolled·one_shot) 행
+        eps += _cron_main_rows_safe(root, src_root, parser, rt.get("runtime"), build, proj, opts)
+    if rt.get("runtime") == "spring":           # REQ-502c: CronExpression 자체 스케줄링 루프 → form unknown 행 (rc 0, 생성 불가)
+        eps += _spring_cron_rows_safe(root, proj)
+    return eps
+
+
+def _list(a, root: Path, scopes: list, parser, opts, probe, txn, out_dir: Path, build_id, build_warnings, layout, layout_reason) -> None:
+    eps, warnings, runs = [], [], 0
+    for sc in scopes:
+        scope_eps = []
+        for src_root in sc.src_roots:           # 소스 루트가 여럿이면 루트마다 탐지해 합친다 (모듈 전체 스캔 탐지기의 같은 행은 한 번만)
+            found = _list_one(a, sc, src_root, parser, opts)
+            warnings += _warnings_now()
+            runs += 1
+            seen = {(e.get("kind"), e.get("name")) for e in scope_eps}
+            scope_eps += [e for e in found if (e.get("kind"), e.get("name")) not in seen]
+        for e in scope_eps:
+            _finish(e, sc.rt, probe)
+            e["module"] = sc.path               # spec §5.5 — 단일 모듈은 "." (골든 정규화)
+            _scope_reasons(e, sc, build_id, layout_reason)
+        eps += scope_eps
+    if runs > 1:
+        warnings = list(dict.fromkeys(warnings))
+    owners = {}
+    for e in eps:
+        owners.setdefault((e.get("kind"), e.get("name")), []).append(e["module"])
+    for (kind, name), mods in owners.items():   # spec §5.5: 같은 FQN·같은 kind 가 서로 다른 두 모듈에 → "<module>:<name>" + 경고 (한 모듈 안의 같은 이름 행은 그대로)
+        mods = list(dict.fromkeys(mods))
+        if len(mods) > 1:
+            warnings.append(QUALIFIED_WARNING % (name, ", ".join(mods)))
+            for e in eps:
+                if e.get("kind") == kind and e.get("name") == name:
+                    e["name"] = "%s:%s" % (e["module"], name)
+    kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in forms.LIST_BASE_KINDS}   # kind 만으로 충분: 개수 요약일 뿐 라우팅이 아니다
+    listeners = sum(1 for e in eps if e["kind"] == "message_listener")
+    if listeners:                                   # 1·2차 앱의 kinds 집계는 그대로 둔다 (REQ-215a)
+        kinds["message_listener"] = listeners
+    dbjobs = sum(1 for e in eps if e["kind"] == "db_job")
+    if dbjobs:                                      # 1·2·3a차 앱에는 db_job 키가 없다 (REQ-314b)
+        kinds["db_job"] = dbjobs
+    for extra_kind in forms.ALL_KINDS:               # 기본 4종 밖의 형태 kind(resident_loop … cron_main)는 개수가 있을 때만 — 기존 fixture 의 kinds 는 그대로 (REQ-594). 개수 요약이라 kind 만으로 충분
+        if extra_kind not in forms.LIST_BASE_KINDS:
+            extra_count = sum(1 for e in eps if e["kind"] == extra_kind)
+            if extra_count:
+                kinds[extra_kind] = extra_count
+    result = {"entry_points": eps, "kinds": kinds, "warnings": warnings,
+              "build": {"id": build_id, "warnings": build_warnings},                                     # 4d: 빌드 판정 (기존 키는 불변)
+              "modules": [m.path for m in layout.modules] if layout is not None else ["."]}
+    txn.confirm([e.get("name") for e in eps])
+    print(_list_json(result))
+    if not eps:
+        rt = scopes[0].rt
+        print("배치 진입점 없음 (runtime=%s): %s 아래에 JobBuilder / JobBuilderFactory Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈, 메시지 리스너, JobRunr @Recurring / db-scheduler Tasks 가 없습니다"
+              % (rt.get("runtime") or "unknown", ", ".join(str(r) for sc in scopes for r in sc.src_roots)), file=sys.stderr)
+        sys.exit(2)
+    if not a.no_save:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "index.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+_SELECTORS = ("resident", "dbjob", "listener", "executor", "cron_main", "quartz", "scheduled", "job", "runner")
+
+
+def _analyze(a, sc: _Scope, parser, forced_adapters: dict, opts) -> dict:
+    """진입점 하나 분석 (4c 까지의 _run 단일 진입점 분기 — 루트·런타임·빌드·설정은 sc 에서)."""
+    root, rt, build, props, proj = sc.root, sc.rt, sc.build, sc.props, sc.proj
+    src_root = sc.src_roots[0]                  # 첫 소스 루트 (탐지기 시그니처 유지)
+    if a.resident:
+        return detect_resident.analyze_resident(a.resident, src_root, parser, build, root, isolation=a.isolation, **_kw(proj))
+    if a.dbjob:
+        return detect_dbjob.analyze_dbjob(a.dbjob, src_root, parser, build, root, detect_sched, props, a.spring_profile,
+                                          isolation=a.dbjob_isolation, forced_adapters=forced_adapters, **_kw(proj))
+    if a.listener:
+        return detect_listener.analyze_listener(a.listener, src_root, parser, build, root, detect_sched, props, isolation=a.listener_isolation, **_kw(proj))
+    if a.executor:
+        return detect_executor.analyze(a.executor, root, src_root, parser, rt.get("runtime"), build, root, isolation=a.isolation, **_kw(proj, 'proj'))
+    if a.cron_main:
+        return detect_cron_main.analyze(a.cron_main, root, src_root, parser, rt.get("runtime"), build, isolation=a.isolation, **_kw(proj, opts=opts))
+    if a.quartz and _nonboot_quartz(rt):
+        return detect_quartz_plain.analyze(a.quartz, root, src_root, parser, rt["runtime"], build, **_kw(proj, 'proj'))
+    if a.scheduled or a.quartz:
+        fn = detect_sched.analyze_scheduled if a.scheduled else detect_sched.analyze_quartz
+        job = fn(a.scheduled or a.quartz, src_root, parser, build, root, prefer_property=a.prefer_property, isolation=a.isolation, **_kw(proj))
+        if a.scheduled and rt.get("runtime") == "boot":                  # F7 동거 작업 → agent suppress (spec §9.1, REQ-542a)
+            detect_executor.augment_scheduled(job, root, src_root, parser, build, **_kw(proj, 'proj'))
+        return job
+    if a.job and rt.get("runtime") == "spring":
+        return detect_plain_batch.analyze_plain_job(a.job, src_root, parser, build, root, rt, **_kw(proj, opts=opts))
+    return detect.analyze_job(a.job, src_root, parser, build) if a.job else detect.analyze_runner(a.runner, src_root, parser)
+
+
+def _qualified(a, layout):
+    """선택자 `<module>:<name>`(모듈 경로가 레이아웃에 있을 때만) → (모듈 경로, 접두를 뗀 args). 아니면 (None, a)."""
+    if layout is None:
+        return None, a
+    for field in _SELECTORS:
+        value = getattr(a, field, None)
+        if value:
+            head, sep, rest = value.partition(":")
+            paths = {m.path for m in layout.modules if m.path not in (".", "")}
+            if sep and rest and head in paths:
+                b = argparse.Namespace(**vars(a))
+                setattr(b, field, rest)
+                return head, b
+            return None, a
+    return None, a
+
+
 def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
-    rt, probe = _runtime_info(root), _load_probe(root)
-    props = spring_props.resolve(root, a.spring_profile, cli_props)
-    src_root = root / "src" / "main" / "java"
+    probe = _load_probe(root)                   # .bbtg/artifacts/* 는 프로젝트 루트 고정 (M-I8)
+    opts = build_cli.build_options(a)
+    bres = build_registry.classify(root, opts.build, opts)
+    build_id = bres.get("build")
+    layout, targets, build_warnings, layout_reason = _layout(root, a, opts, bres)
     parser = JavaParser()
-    build = "".join(p.read_text(encoding="utf-8", errors="replace") for p in (root / "pom.xml", root / "build.gradle", root / "build.gradle.kts") if p.exists())
     out_dir = root / a.output
     if a.list:
-        eps = detect.scan_entry_points(src_root, parser) + detect_sched.scan_scheduled(src_root, parser, root)
-        eps += detect_listener.scan_listeners(src_root, parser, root, detect_sched, props)
-        eps += detect_dbjob.scan_dbjobs(src_root, parser, root, detect_sched, props, build, a.spring_profile)
-        if rt.get("runtime") == "spring":          # F2: JavaConfig Job 행을 F2 판정 행으로 바꾸고 XML Job 행을 더한다 (Boot 출력은 그대로)
-            rows = [detect_plain_batch.list_row(detect_plain_batch.analyze_plain_job(e["name"], src_root, parser, build, root, rt))
-                    if e["kind"] == "batch_job" else e for e in eps]
-            rows += [detect_plain_batch.list_row(detect_plain_batch.analyze_plain_job(x["name"], src_root, parser, build, root, rt))
-                     for x in detect_plain_batch.xml_rows(scan_project(root))]
-            eps = rows
-        if _nonboot_quartz(rt):                     # F3·F5: 비 Boot Quartz 행은 스케줄러별 탐지기로 (Boot F4 행은 그대로 detect_sched)
-            eps = [e for e in eps if e["kind"] != "quartz_job"] + _nonboot_quartz_rows_safe(root, src_root, parser, rt["runtime"], build)
-        if rt.get("runtime") == "boot":            # F6a: 루프 Runner 는 resident_loop 행으로 바꾸고, inline 루프가 막는 진입점에 사유를 단다
-            res = _scan_resident_safe(src_root, parser, root, build, [e["name"] for e in eps if e["kind"] == "batch_job"])
-            eps = [e for e in eps if not (e["kind"] == "runner" and e.get("fqn") in res["runner_fqns"])] + res["rows"]
-            detect_resident.apply_blocking(eps, res["blocked"])
-        exec_rows = detect_executor.rows(root, src_root, parser, rt.get("runtime"), build)   # F7·F8 (spring 런타임이면 form_unknown: 행)
-        if exec_rows:
-            if rt.get("runtime") == "boot":        # @Scheduled 행에 F7 동거 판정을 싣는다 (F7 사이트가 있는 앱만 — REQ-594)
-                detect_executor.annotate_scheduled_rows(eps, root, src_root, parser, build)
-            eps += exec_rows
-        if _f9(rt):                                 # F9: plain main 크론(cron-utils·cron4j·hand_rolled·one_shot) 행
-            eps += _cron_main_rows_safe(root, src_root, parser, rt.get("runtime"), build)
-        if rt.get("runtime") == "spring":           # REQ-502c: CronExpression 자체 스케줄링 루프 → form unknown 행 (rc 0, 생성 불가)
-            eps += _spring_cron_rows_safe(root)
-        eps = [_finish(e, rt, probe) for e in eps]
-        kinds = {k: sum(1 for e in eps if e["kind"] == k) for k in forms.LIST_BASE_KINDS}   # kind 만으로 충분: 개수 요약일 뿐 라우팅이 아니다
-        listeners = sum(1 for e in eps if e["kind"] == "message_listener")
-        if listeners:                                   # 1·2차 앱의 kinds 집계는 그대로 둔다 (REQ-215a)
-            kinds["message_listener"] = listeners
-        dbjobs = sum(1 for e in eps if e["kind"] == "db_job")
-        if dbjobs:                                      # 1·2·3a차 앱에는 db_job 키가 없다 (REQ-314b)
-            kinds["db_job"] = dbjobs
-        for extra_kind in forms.ALL_KINDS:               # 기본 4종 밖의 형태 kind(resident_loop … cron_main)는 개수가 있을 때만 — 기존 fixture 의 kinds 는 그대로 (REQ-594). 개수 요약이라 kind 만으로 충분
-            if extra_kind not in forms.LIST_BASE_KINDS:
-                extra_count = sum(1 for e in eps if e["kind"] == extra_kind)
-                if extra_count:
-                    kinds[extra_kind] = extra_count
-        result = {"entry_points": eps, "kinds": kinds,
-                  "warnings": list(detect.LAST_WARNINGS) + list(detect_sched.LAST_WARNINGS) + list(detect_listener.LAST_WARNINGS) + list(detect_dbjob.LAST_WARNINGS)
-                  + list(detect_plain_batch.LAST_WARNINGS) + list(detect_resident.LAST_WARNINGS) + list(detect_quartz_plain.LAST_WARNINGS)
-                  + list(detect_executor.LAST_WARNINGS) + list(detect_cron_main.LAST_WARNINGS)}
-        txn.confirm([e.get("name") for e in eps])
-        print(_list_json(result))
-        if not eps:
-            print("배치 진입점 없음 (runtime=%s): %s 아래에 JobBuilder / JobBuilderFactory Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈, 메시지 리스너, JobRunr @Recurring / db-scheduler Tasks 가 없습니다"
-                  % (rt.get("runtime") or "unknown", src_root), file=sys.stderr)
-            sys.exit(2)
-        if not a.no_save:
-            out_dir.mkdir(parents=True, exist_ok=True)
-            (out_dir / "index.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        scopes = [_scope(root, m, layout, bres, opts, a, cli_props) for m in targets]
+        _list(a, root, scopes, parser, opts, probe, txn, out_dir, build_id, build_warnings, layout, layout_reason)
         return
+    qual, a2 = _qualified(a, layout)
+    if qual is not None:
+        targets = [m for m in targets if m is not None and m.path == qual] or [layout.module(qual)]
+    scopes = [_scope(root, m, layout, bres, opts, a, cli_props) for m in targets]
     try:
-        if a.resident:
-            job = detect_resident.analyze_resident(a.resident, src_root, parser, build, root, isolation=a.isolation)
-        elif a.dbjob:
-            job = detect_dbjob.analyze_dbjob(a.dbjob, src_root, parser, build, root, detect_sched, props, a.spring_profile,
-                                             isolation=a.dbjob_isolation, forced_adapters=forced_adapters)
-        elif a.listener:
-            job = detect_listener.analyze_listener(a.listener, src_root, parser, build, root, detect_sched, props, isolation=a.listener_isolation)
-        elif a.executor:
-            job = detect_executor.analyze(a.executor, root, src_root, parser, rt.get("runtime"), build, root, isolation=a.isolation)
-        elif a.cron_main:
-            job = detect_cron_main.analyze(a.cron_main, root, src_root, parser, rt.get("runtime"), build, isolation=a.isolation)
-        elif a.quartz and _nonboot_quartz(rt):
-            job = detect_quartz_plain.analyze(a.quartz, root, src_root, parser, rt["runtime"], build)
-        elif a.scheduled or a.quartz:
-            fn = detect_sched.analyze_scheduled if a.scheduled else detect_sched.analyze_quartz
-            job = fn(a.scheduled or a.quartz, src_root, parser, build, root, prefer_property=a.prefer_property, isolation=a.isolation)
-            if a.scheduled and rt.get("runtime") == "boot":                  # F7 동거 작업 → agent suppress (spec §9.1, REQ-542a)
-                detect_executor.augment_scheduled(job, root, src_root, parser, build)
-        elif a.job and rt.get("runtime") == "spring":
-            job = detect_plain_batch.analyze_plain_job(a.job, src_root, parser, build, root, rt)
-        else:
-            job = detect.analyze_job(a.job, src_root, parser, build) if a.job else detect.analyze_runner(a.runner, src_root, parser)
+        if len(scopes) == 1:
+            sc, job = scopes[0], _analyze(a2, scopes[0], parser, forced_adapters, opts)
+        else:                                   # 모듈 전체에서 찾는다 (--module 이 있으면 그 모듈만 — _layout 이 좁혔다)
+            found, missing = [], None
+            for cand in scopes:
+                try:
+                    found.append((cand, _analyze(a2, cand, parser, forced_adapters, opts)))
+                except detect.JobNotFound as exc:
+                    missing = missing or exc
+            if not found:
+                raise missing
+            if len(found) > 1:
+                print("ERROR: entry point found in several modules (%s) — select one as <module>:<name> or use --module"
+                      % ", ".join(c.path for c, _j in found), file=sys.stderr)
+                sys.exit(1)
+            sc, job = found[0]
     except (listener_judge.IsolationRejected,) + _dbjob_rejected() as exc:   # REQ-210f·REQ-319a·b: 받아들일 수 없는 격리 강제값
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(2)
     except detect.JobNotFound as exc:            # IndexError 등 LookupError 하위 버그는 삼키지 않고 traceback 으로 드러낸다
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(1)
+    rt, build, src_root = sc.rt, sc.build, sc.src_roots[0]
     _finish(job, rt, probe)
+    job["module"] = sc.path
+    _scope_reasons(job, sc, build_id, layout_reason)
+    if qual is not None:                        # spec §5.5: 모듈 접두 이름 — batch-map 파일도 모듈별로 (같은 file_stem 덮어쓰기 방지)
+        job["name"] = "%s:%s" % (qual, job.get("name"))
+        if job.get("file_stem"):
+            job["file_stem"] = "%s-%s" % (re.sub(r"[^A-Za-z0-9]+", "-", qual).strip("-").lower(), job["file_stem"])
     if rt.get("runtime") == "boot" and job.get("kind") in forms.LIST_BASE_KINDS:   # 단일 진입점 분석 대상 4종(resident_loop 는 --job/--runner 등 단일 경로로 나오지 않는다). Boot 전용 F6a 차단 검사라 kind 만으로 충분(cron_main 은 plain)
         jobs = [job["name"]] if job.get("kind") == "batch_job" else []
-        res = _scan_resident_safe(src_root, parser, root, build, jobs)
+        res = _scan_resident_safe(src_root, parser, root, build, jobs, sc.proj)
         detect_resident.apply_blocking([job], res["blocked"])
         runner_fqn = (job.get("runner") or {}).get("class")
         if job.get("kind") == "runner" and runner_fqn in res["runner_fqns"]:     # 루프 Runner 는 F1r 로 분석하지 않는다 (fail closed — --list 는 resident_loop 행)
@@ -384,7 +582,6 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / (job["file_stem"] + ".json")).write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
         (out_dir / (job["file_stem"] + ".md")).write_text(render.to_markdown(job), encoding="utf-8")
-
 
 if __name__ == "__main__":
     main()

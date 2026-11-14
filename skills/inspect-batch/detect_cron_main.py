@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib import agent_plan, config_sources, cron_eval, entry_point, forms, readiness  # noqa: E402
-from common_lib.coverage_tools import detect_build_system  # noqa: E402
+from common_lib.build_adapters import registry as build_registry  # noqa: E402
 from common_lib.runtime_adapters import registry  # noqa: E402
 from common_lib.runtime_adapters.base import RUNTIME_JSON, AmbiguousMain, MainInfo, scan_project  # noqa: E402
 
@@ -188,11 +188,12 @@ def _subst(body: str, params: list, args: list) -> str:
 class _Ctx:
     """앱 한 개의 F9 사이트 수집·판정 재료 (파서 없음). parser·build 는 analyze 의 F8·F5 동거 판정(detect_executor)에만 쓴다."""
 
-    def __init__(self, project, root=None, parser=None, build: str = ""):
+    def __init__(self, project, root=None, parser=None, build: str = "", opts=None):
         self.project = project
         self.root = Path(root or project.root)
-        self.src_root = self.root / "src" / "main" / "java"
-        self.parser, self.build = parser, build or ""
+        roots = getattr(project, "source_roots", ())                 # 4d §5.6: 레이아웃으로 스캔한 Project 면 첫 소스 루트, 아니면 src/main/java
+        self.src_root = Path(roots[0]) if roots else self.root / "src" / "main" / "java"
+        self.parser, self.build, self.opts = parser, build or "", opts
         self.classes = [_K(project, fqn) for fqn in sorted(project.classes)]
         self.by_fqn = {k.fqn: k for k in self.classes}
         self.adapter = registry.by_runtime("plain")()
@@ -231,7 +232,7 @@ class _Ctx:
     def executor_ctx(self):
         """F8·F5 동거 판정용 detect_executor 컨텍스트 (parser 가 있을 때만, 한 번)."""
         if self._exec is None and self.parser is not None:
-            self._exec = _de._Ctx(self.root, self.src_root, self.parser, "plain", self.build)
+            self._exec = _de._Ctx(self.root, self.src_root, self.parser, "plain", self.build, proj=self.project)
         return self._exec
 
     # ── 도달 범위 (effects·스레드 판정) ──
@@ -1128,7 +1129,7 @@ def _cron_lib_version(ctx: _Ctx, sched: str) -> str:
     measured = data.get("cron_libs") if isinstance(data, dict) else None
     if isinstance(measured, dict) and isinstance(measured.get(sched), str):
         return measured[sched]
-    return agent_plan.declared_cron_lib_versions(agent_plan._build_text(ctx.root)).get(sched, "unknown")
+    return agent_plan.declared_cron_lib_versions(agent_plan._build_text(getattr(ctx.project, "module_root", None) or ctx.root)).get(sched, "unknown")
 
 
 def _build(ctx: _Ctx, s: dict, isolation=None) -> dict:
@@ -1307,7 +1308,7 @@ def _build(ctx: _Ctx, s: dict, isolation=None) -> dict:
         if o.get("role") == "db_url":
             m = re.match(r"jdbc:(\w+):", (config_sources.resolve(ctx.index, o["key"], ctx.all_origins) or {}).get("value") or "")
             dialect = m.group(1) if m else None
-    reasons += forms.scope_reasons(detect_build_system(ctx.root), dialect, form="F9")
+    reasons += forms.scope_reasons(build_registry.classify(ctx.root, getattr(ctx.opts, "build", None), ctx.opts)["build"], dialect, form="F9")   # 4d P-8
     for r in reasons:
         forms.add_reason(entry, r)
     if entry["generation_reasons"]:
@@ -1391,17 +1392,17 @@ def list_row(entry: dict) -> dict:
     return {k: row[k] for k in _LIST_KEYS if k in row}
 
 
-def list_rows(root, src_root, parser, runtime, build) -> list:
-    """`--list` 행 — 사이트마다 분석한 결과의 list_row (생성 판정 포함)."""
+def list_rows(root, src_root, parser, runtime, build, project=None, opts=None) -> list:
+    """`--list` 행 — 사이트마다 분석한 결과의 list_row (생성 판정 포함). project 가 None 이면 scan_project(root)(src/main/*)."""
     LAST_WARNINGS.clear()
-    ctx = _Ctx(scan_project(root), root, parser, build)
+    ctx = _Ctx(project if project is not None else scan_project(root), root, parser, build, opts)
     return [list_row(_build(ctx, s)) for s in ctx.sites]
 
 
-def analyze(name, root, src_root, parser, runtime, build, isolation=None) -> dict:
+def analyze(name, root, src_root, parser, runtime, build, isolation=None, project=None, opts=None) -> dict:
     """`--cron-main "<main FQN>#<method>@<k>"` 진입점 batch-map. 없으면 detect.JobNotFound (cli 가 exit 1)."""
     LAST_WARNINGS.clear()
-    ctx = _Ctx(scan_project(root), root, parser, build)
+    ctx = _Ctx(project if project is not None else scan_project(root), root, parser, build, opts)
     s = next((x for x in ctx.sites if x["name"] == name), None)
     if s is None:
         raise _detect.JobNotFound("cron main entry not found: %s (known: %s)" % (name, ", ".join(x["name"] for x in ctx.sites) or "-"))

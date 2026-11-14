@@ -94,6 +94,7 @@ public class NonBootProbe {
         String sc = a[0];
         if ("serialize".equals(sc)) { serialize(a); return; }
         if ("overlay".equals(sc)) { overlay(a); return; }
+        if ("writeov".equals(sc)) { writeov(a); return; }
         if (sc.startsWith("qm")) { quartzMeta(sc); return; }
         if ("fire".equals(sc)) { fire(a); return; }
         if ("signal".equals(sc)) { signal(a); return; }
@@ -198,6 +199,19 @@ public class NonBootProbe {
         Map<String, String> kv = new java.util.LinkedHashMap<>();
         for (Map.Entry<String, Object> e : MiniJson.map(c.get("kv")).entrySet()) kv.put(e.getKey(), MiniJson.str(e.getValue()));
         r("out", ScheduledLauncher.overlayContent(MiniJson.str(c.get("src")), kv));
+        r("end", "ok");
+    }
+
+    /** writeov <tid> <file> — 4d Task 15: ScheduledLauncher.writeOverlays 가 원본을 bbtg.resource.roots(없으면 src/main/resources)에서 찾는지. */
+    static void writeov(String[] a) throws Exception {
+        Map<String, Map<String, String>> byFile = new java.util.LinkedHashMap<>();
+        byFile.put(a[2], J8.<String, String>mapOf("app.job.cron", "0 0 1 * * ?"));
+        try {
+            Path dir = ScheduledLauncher.writeOverlays(a[1], byFile);
+            r("written", J8.readString(dir.resolve(a[2])));
+        } catch (RuntimeException e) {
+            r("error", first(e));
+        }
         r("end", "ok");
     }
 

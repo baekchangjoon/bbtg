@@ -26,21 +26,32 @@ class MapperSqlInfo:
     raw_sql: str = ""
 
 
+_LEGACY_MARKERS = ("build" + ".xml", "." + "classpath")      # Ant·Eclipse 프로젝트 표식 (4d M-I6)
+
+
 def find_src_root(file_path: Path) -> Path:
-    """Auto-detect src/main/java root."""
+    """Auto-detect source root: `src/main/java` 조상 → `src/java` 조상 → 형제에 Ant·Eclipse 표식이 있는 `src` 조상 → 파일의 디렉터리."""
     for parent in file_path.parents:
         if parent.name == "java" and parent.parent.name == "main":
+            return parent
+    for parent in file_path.parents:
+        if parent.name == "java" and parent.parent.name == "src":
+            return parent
+    for parent in file_path.parents:
+        if parent.name == "src" and any((parent.parent / m).exists() for m in _LEGACY_MARKERS):
             return parent
     return file_path.parent
 
 
 def find_mapper_root(src_root: Path) -> Path:
-    """Auto-detect MyBatis mapper XML root."""
-    # Try src/main/resources/mapper
-    resources = src_root.parent / "resources" / "mapper"
-    if resources.exists():
-        return resources
-    return src_root.parent / "resources"
+    """Auto-detect MyBatis mapper XML root — 후보 중 존재하는 첫 디렉터리(기존 두 후보가 먼저, 4d M-I6).
+    아무것도 없으면 지금처럼 `src_root.parent/resources`."""
+    base = src_root.parent
+    for cand in (base / "resources" / "mapper", base / "resources", base / "res" / "mapper", base / "res",
+                 src_root / "mapper", base / "conf", src_root):
+        if cand.is_dir():
+            return cand
+    return base / "resources"
 
 
 def fqn_to_file(fqn: str, src_root: Path) -> Path | None:

@@ -580,14 +580,14 @@ def _overlaps(target: dict, coh: dict) -> bool:
     return target.get("url_property") in coh["effects"]["url_properties"]
 
 
-def _build(me, loops, classes, src_root, build, root, isolation, blocked, exec_cohabs=()) -> dict:
+def _build(me, loops, classes, src_root, build, root, isolation, blocked, exec_cohabs=(), project=None) -> dict:
     cls, m = me["cls"], me["method"]
     warnings = []
     texts = _scope_texts(me["scope"], cls, classes, src_root)
     eff, urls = _effects(texts, src_root), _url_props(texts)
     target, others = _target(eff, urls, _url_call(texts))
     period = _period(me["loop_body"], cls)
-    props = _ds._load_props(root)
+    props = _ds._load_props(root, project)
     quartz_jobs = _ds._quartz_jobs(classes, src_root)
     injection = _ds._injection(root, build, warnings)
     sched_entries, sched_internals = _ds._coexisting_scheduled(classes, None)
@@ -634,7 +634,7 @@ def list_row(job: dict) -> dict:
     return {k: job[k] for k in _LIST_KEYS if k in job}
 
 
-def _exec_cohabs(src_root, root, build: str, classes) -> list:
+def _exec_cohabs(src_root, root, build: str, classes, project=None) -> list:
     """같은 앱의 F7 등록 사이트를 F6a 동거 작업으로 (사이트가 없으면 빈 목록 — 4a 산출은 그대로, REQ-594)."""
     mod = sys.modules.get("ib_detect_executor")
     if mod is None:
@@ -642,24 +642,24 @@ def _exec_cohabs(src_root, root, build: str, classes) -> list:
         mod = importlib.util.module_from_spec(spec)
         sys.modules["ib_detect_executor"] = mod
         spec.loader.exec_module(mod)
-    return mod.f6a_cohabitants(root, src_root, classes, build)
+    return mod.f6a_cohabitants(root, src_root, classes, build, proj=project)
 
 
-def analyze_resident(name: str, src_root: Path, parser, build: str, root, isolation=None) -> dict:
+def analyze_resident(name: str, src_root: Path, parser, build: str, root, isolation=None, project=None) -> dict:
     LAST_WARNINGS.clear()
     classes = _ds._index(src_root, parser)
     loops = _loops(classes)
     me = next((l for l in loops if l["name"] == name or l["name"].endswith("." + name)), None)
     if me is None:
         raise _detect.JobNotFound("Resident loop not found: %s" % name)
-    return _build(me, loops, classes, src_root, build, Path(root), isolation, blocking(loops, classes), _exec_cohabs(src_root, root, build, classes))
+    return _build(me, loops, classes, src_root, build, Path(root), isolation, blocking(loops, classes), _exec_cohabs(src_root, root, build, classes, project), project)
 
 
-def scan_resident(src_root: Path, parser, root, build: str, batch_jobs=()) -> dict:
+def scan_resident(src_root: Path, parser, root, build: str, batch_jobs=(), project=None) -> dict:
     LAST_WARNINGS.clear()
     classes = _ds._index(src_root, parser)
     loops = _loops(classes)
     blocked = blocking(loops, classes, batch_jobs)
-    exec_cohabs = _exec_cohabs(src_root, root, build, classes) if loops else []
-    rows = [list_row(_build(l, loops, classes, src_root, build, Path(root), None, blocked, exec_cohabs)) for l in loops]
+    exec_cohabs = _exec_cohabs(src_root, root, build, classes, project) if loops else []
+    rows = [list_row(_build(l, loops, classes, src_root, build, Path(root), None, blocked, exec_cohabs, project)) for l in loops]
     return {"rows": rows, "blocked": blocked, "runner_fqns": {l["cls"].fqn for l in loops if l["hook"] == "runner"}}

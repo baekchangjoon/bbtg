@@ -132,7 +132,7 @@ def _ddl_files(project_root: Path, compose_dir: Path, ddl_files, ddl_strategy: s
 def probe_startup(project_root, compose_file, parallelism: int = 1, inject_service: str = "scheduled-inject",
                   timeout: int = 180, docker_cmd: str = "docker", service: str = "scheduled",
                   output_path=None, run_id=None, registry_path=None, shedlock_target=None, shedlock_lock_name=None,
-                  ddl_files=None, ddl_strategy: str = "files") -> dict:
+                  ddl_files=None, ddl_strategy: str = "files", module=None, artifact_dir=None) -> dict:
     """compose 파일로 ①②③④ 를 실측해 7필드 dict 를 돌려준다 (output_path 가 있으면 JSON 으로도 쓴다).
 
     반환: injection_ok, startup_seconds, recommended_allowance_seconds, loader_path, launcher_class, grant_ok,
@@ -165,7 +165,7 @@ def probe_startup(project_root, compose_file, parallelism: int = 1, inject_servi
             Path(output_path).write_text(json.dumps(data, ensure_ascii=False) + "\n", encoding="utf-8")
         return data
 
-    jar = find_app_jar(project_root)
+    jar = find_app_jar(project_root, module=module, artifact_dir=artifact_dir)     # 4d: 둘 다 None 이면 4c 와 같다 (R-F5)
     if jar is None:
         raise ProbeError("빌드 산출물 jar 없음(target/ 또는 build/libs/) — 먼저 패키징하세요(예: mvn -q -DskipTests package)")
     inject, not_boot_reason = manifest_is_boot_loader(jar)          # 비-Boot 면 주입 불가 — ②③ 만 실측한다

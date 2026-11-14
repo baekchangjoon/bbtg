@@ -544,12 +544,13 @@ def _texts(ctx, starts) -> list:
 # ─── 앱 컨텍스트 ───
 
 class _Ctx:
-    def __init__(self, root, src_root, parser, runtime: str, build: str, classes=None):
+    def __init__(self, root, src_root, parser, runtime: str, build: str, classes=None, proj=None):
         self.root, self.src_root, self.runtime, self.build = Path(root), Path(src_root), runtime, build or ""
         self.parser = parser
         self.classes = classes if classes is not None else _ds._index(self.src_root, parser)
         self.by_fqn = {c.fqn: c for c in self.classes}
-        self.project = scan_project(self.root)
+        self.project = proj if proj is not None else scan_project(self.root)     # 4d §5.6: 레이아웃으로 스캔한 Project(None 이면 src/main/*)
+        self.proj = proj
         self.index = config_sources.scan(self.project)
         self.all_origins = config_sources.all_origins(self.index) | {str(f) for f in self.project.files.values()}
         self.adapter = (registry.by_runtime(runtime) or registry.by_runtime("plain"))()
@@ -587,7 +588,7 @@ class _Ctx:
         if self._quartz is None:
             self._quartz = []
             if self.parser is not None and any(forms.signal("F5", "factory") in c.src for c in self.classes):
-                app = _dqp._App(self.root, self.src_root, self.parser, "plain", self.build)
+                app = _dqp._App(self.root, self.src_root, self.parser, "plain", self.build, self.proj)
                 guard_s = readiness.DEFAULT_TIMEOUT_S + WINDOW_S
                 for job in app.jobs:
                     try:
@@ -865,7 +866,7 @@ def _build(ctx, s, isolation=None) -> dict:
     if ctx.boot:
         db_ovs = [{"key": "spring.datasource.url", "source": {"kind": "boot_property"}, "via": "cli_arg", "role": "db_url"}]
         base_ovs = [{"key": u, "source": {"kind": "boot_property"}, "via": "cli_arg", "role": "base_url"} for u in urls]
-        props = _ds._load_props(ctx.root)
+        props = _ds._load_props(ctx.root, project=ctx.proj)
         quartz_present = bool(_ds._quartz_jobs(ctx.classes, ctx.src_root)) or "quartz" in ctx.build.lower()
         iso = _ds._isolation(ctx.root, ctx.classes, props, ctx.build, cls, None, quartz_present, isolation, warnings)
     else:
@@ -907,7 +908,7 @@ def _build(ctx, s, isolation=None) -> dict:
     if lock_key:
         entry["lock_key"] = lock_key
     if ctx.boot:
-        entry["coexisting"] = _ds._coexisting_scheduled(ctx.classes, None)[0] + _ds._coexisting_quartz(_ds._quartz_jobs(ctx.classes, ctx.src_root), _ds._load_props(ctx.root), None)[0]
+        entry["coexisting"] = _ds._coexisting_scheduled(ctx.classes, None)[0] + _ds._coexisting_quartz(_ds._quartz_jobs(ctx.classes, ctx.src_root), _ds._load_props(ctx.root, project=ctx.proj), None)[0]
     else:
         entry["launch"] = {"runtime_main": main.to_json() if main is not None else None}
     # ── agent 계획 (spec §4.4) — 등록기 작업은 앱 프레임 없이 등록되므로 대상 fire 를 계획하지 않는다 ──
@@ -961,34 +962,34 @@ def list_row(task: dict) -> dict:
     return {k: row[k] for k in _LIST_KEYS if k in row}
 
 
-def scan(project, src_root, parser, runtime: str) -> list:
-    """사이트별 요약(분석 전) — [{kind, name, trigger_kind, source_file, site_line}]."""
+def scan(project, src_root, parser, runtime: str, proj=None) -> list:
+    """사이트별 요약(분석 전) — [{kind, name, trigger_kind, source_file, site_line}]. proj: 레이아웃으로 스캔한 Project(None 이면 scan_project)."""
     LAST_WARNINGS.clear()
-    ctx = _Ctx(project, src_root, parser, runtime, "")
+    ctx = _Ctx(project, src_root, parser, runtime, "", proj=proj)
     return [{"kind": "executor_task", "name": s["name"], "trigger_kind": _trigger_kind(ctx, s), "source_file": str(s["cls"].path), "site_line": s["line"]}
             for s in ctx.sites]
 
 
-def rows(project, src_root, parser, runtime: str, build: str) -> list:
+def rows(project, src_root, parser, runtime: str, build: str, proj=None) -> list:
     """`--list` 행 재료 — 사이트마다 분석한 결과의 list_row (생성 판정 포함)."""
     LAST_WARNINGS.clear()
-    ctx = _Ctx(project, src_root, parser, runtime, build)
+    ctx = _Ctx(project, src_root, parser, runtime, build, proj=proj)
     return [list_row(_build(ctx, s)) for s in ctx.sites]
 
 
-def analyze(name: str, project, src_root, parser, runtime: str, build: str, root=None, isolation=None) -> dict:
+def analyze(name: str, project, src_root, parser, runtime: str, build: str, root=None, isolation=None, proj=None) -> dict:
     """`--executor "<FQN>#<method>@<k>"` 진입점 batch-map. 없으면 detect.JobNotFound (cli 가 exit 1)."""
     LAST_WARNINGS.clear()
-    ctx = _Ctx(root or project, src_root, parser, runtime, build)
+    ctx = _Ctx(root or project, src_root, parser, runtime, build, proj=proj)
     s = next((x for x in ctx.sites if x["name"] == name), None)
     if s is None:
         raise _detect.JobNotFound("Executor task not found: %s (known: %s)" % (name, ", ".join(x["name"] for x in ctx.sites) or "-"))
     return _build(ctx, s, isolation)
 
 
-def f6a_cohabitants(root, src_root, classes, build: str = "") -> list:
+def f6a_cohabitants(root, src_root, classes, build: str = "", proj=None) -> list:
     """F6a(4a 상주 루프) 대상의 F7 동거 작업 — 4a 루프 테스트는 agent 를 쓰지 않으므로 통제 불가(via none)로 둔다(효과 겹침 판정만)."""
-    ctx = _Ctx(root, src_root, None, "boot", build, classes=classes)
+    ctx = _Ctx(root, src_root, None, "boot", build, classes=classes, proj=proj)
     out = []
     for s in ctx.all_sites:
         c = _cohabitant(ctx, s)
@@ -1034,9 +1035,9 @@ def _scheduled_verdict(ctx, name: str, used=()) -> tuple:
     return coh, reasons
 
 
-def augment_scheduled(job: dict, root, src_root, parser, build: str) -> dict:
+def augment_scheduled(job: dict, root, src_root, parser, build: str, proj=None) -> dict:
     """Boot @Scheduled 대상(F6b·F6c) batch-map 에 F7 동거 작업(agent suppress)을 더한다 (spec §9.1, REQ-542a). F7 사이트가 없으면 그대로."""
-    ctx = _Ctx(root, src_root, parser, "boot", build)
+    ctx = _Ctx(root, src_root, parser, "boot", build, proj=proj)
     if not ctx.all_sites:
         return job
     used = {a[2:].split("=", 1)[0] for a in (job.get("trigger") or {}).get("overrides") or [] if a.startswith("--")}
@@ -1054,12 +1055,12 @@ def augment_scheduled(job: dict, root, src_root, parser, build: str) -> dict:
     return job
 
 
-def annotate_scheduled_rows(rows_: list, root, src_root, parser, build: str) -> None:
+def annotate_scheduled_rows(rows_: list, root, src_root, parser, build: str, proj=None) -> None:
     """`--list` 의 @Scheduled 행에 F7 동거 판정을 싣는다(F7 사이트가 있을 때만 — 그 밖의 앱 행은 그대로, REQ-594)."""
     targets = [r for r in rows_ if r.get("kind") == "scheduled_method"]
     if not targets:
         return
-    ctx = _Ctx(root, src_root, parser, "boot", build)
+    ctx = _Ctx(root, src_root, parser, "boot", build, proj=proj)
     if not ctx.all_sites:
         return
     for r in targets:

@@ -117,7 +117,7 @@ def run_resources_checks(check):
     check("REQ-600b: run_resources MIN_TOOL_JAVAC=17, MIN_TARGET_RELEASE=8, MIN_RELEASE alias == MIN_TOOL_JAVAC",
           (rr.MIN_TOOL_JAVAC, rr.MIN_TARGET_RELEASE, rr.MIN_RELEASE), (17, 8, 17))
     check("REQ-600b: build_override(..., tool_major=None) signature",
-          list(inspect.signature(rr.build_override).parameters), ["project_dir", "build", "release", "javac", "extra_sources", "tool_major"])
+          list(inspect.signature(rr.build_override).parameters)[:6], ["project_dir", "build", "release", "javac", "extra_sources", "tool_major"])   # Task 15 가 module·artifact_dir 를 뒤에 더한다
 
 
 _REPO = _COMMON.parent.parent

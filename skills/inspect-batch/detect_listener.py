@@ -774,13 +774,13 @@ def _judge_module():
     return mod
 
 
-def _context(src_root: Path, parser, root, sched, props, build: str = "") -> dict:
+def _context(src_root: Path, parser, root, sched, props, build: str = "", project=None) -> dict:
     classes = sched._index(src_root, parser)
     _CONST_SOURCES.clear()
     _CONST_SOURCES.update({c.name: c.src for c in classes})
     beans = _beans(classes, sched)
     return {"classes": classes, "beans": beans, "sched": sched, "props": props, "src_root": src_root, "root": Path(root),
-            "decls": _rabbit_decls(beans, props), "build": build}
+            "decls": _rabbit_decls(beans, props), "build": build, "project": project}
 
 
 def _judged(ctx: dict, forced=None, only=None) -> list:
@@ -809,11 +809,11 @@ def _row(entry: dict) -> dict:
 
 # ─── 공개 API ──────────────────────────────────────────────────────────────────
 
-def scan_listeners(src_root: Path, parser, root, sched, props) -> list:
+def scan_listeners(src_root: Path, parser, root, sched, props, project=None) -> list:
     """`--list` 행: 메시지 리스너 진입점 (kind, name, broker, destination, isolation.mode, completion.mode, runtime_verified, generation).
     리스너별 경고는 LAST_WARNINGS 에 `<Class#method>: <경고>` 로 모은다."""
     LAST_WARNINGS.clear()
-    ctx = _context(src_root, parser, root, sched, props)
+    ctx = _context(src_root, parser, root, sched, props, project=project)
     rows, by_text = [], {}
     for _it, entry in _judged(ctx):
         rows.append(_row(entry))
@@ -829,10 +829,10 @@ def scan_listeners(src_root: Path, parser, root, sched, props) -> list:
     return rows
 
 
-def analyze_listener(name: str, src_root: Path, parser, build: str, root, sched, props, isolation=None) -> dict:
+def analyze_listener(name: str, src_root: Path, parser, build: str, root, sched, props, isolation=None, project=None) -> dict:
     """`--listener <FQN#method>` batch-map (spec §4.1). 강제 격리값을 받아들일 수 없으면 listener_judge.IsolationRejected."""
     fqn, _hash, method_name = name.partition("#")
-    ctx = _context(src_root, parser, root, sched, props, build)
+    ctx = _context(src_root, parser, root, sched, props, build, project)
     items = _collect(ctx["classes"], sched)
     item = next((it for it in items if (it[0].fqn == fqn or it[0].name == fqn) and it[1]["name"] == method_name), None)
     if item is None:

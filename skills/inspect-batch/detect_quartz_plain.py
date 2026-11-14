@@ -23,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib import agent_plan, config_sources, cron_eval, entry_point, forms, quartz_props, readiness  # noqa: E402
 from common_lib.runtime_adapters import registry  # noqa: E402
-from common_lib.runtime_adapters.base import AmbiguousMain, scan_project  # noqa: E402
+from common_lib.runtime_adapters.base import AmbiguousMain, ResourceRoots, scan_project  # noqa: E402
 from common_lib.runtime_adapters.spring import resident_closure  # noqa: E402
 
 LAST_WARNINGS: list = []
@@ -263,7 +263,7 @@ class _Beans:
                 self.method_bean[(cls.fqn, m["name"])] = name
                 self.by_name.setdefault(name, {"name": name, "kind": _bean_kind(cls, m), "cls": cls, "m": m, "xml": None,
                                                "setters": _java_setters(cls, m), "source_file": str(cls.path), "order": len(self.by_name)})
-        res = Path(app.root) / "src" / "main" / "resources"
+        res = app.res
         pkg = _F3["quartz_pkg"] + "."
         for rel, text in sorted(app.project.xml.items()):
             for attrs, body in _XML_BEAN_EL.findall(text):
@@ -675,10 +675,11 @@ def _f5_job(app, sched, cls, m, detail, trig_text, values, post_start) -> dict:
 # ─── 앱 컨텍스트 ───
 
 class _App:
-    def __init__(self, root, src_root, parser, runtime: str, build: str):
+    def __init__(self, root, src_root, parser, runtime: str, build: str, proj=None):
         self.root, self.src_root, self.runtime, self.build = Path(root), Path(src_root), runtime, build or ""
-        self.res = self.root / "src" / "main" / "resources"
-        self.project = scan_project(self.root)
+        self.project = proj if proj is not None else scan_project(self.root)
+        # 리소스 루트: 레이아웃으로 스캔한 Project 는 그 루트들(`res / rel` = rel 이 처음 있는 루트, 4d §5.6), 아니면 src/main/resources (바이트 불변)
+        self.res = ResourceRoots(self.project.resource_roots) if proj is not None and getattr(proj, "resource_roots", ()) else self.root / "src" / "main" / "resources"
         self.classes = _ds._index(self.src_root, parser)
         self.by_fqn = {c.fqn: c for c in self.classes}
         self.adapter = (registry.by_runtime(runtime) or registry.by_runtime("plain"))()
@@ -1159,25 +1160,25 @@ def list_row(job: dict) -> dict:
     return {k: row[k] for k in _LIST_KEYS if k in row}
 
 
-def scan(project, src_root, parser, runtime: str) -> list:
-    """스케줄러별 Job 목록(분석 전 요약) — [{kind, name, trigger_kind, source_file, sched_name}]."""
+def scan(project, src_root, parser, runtime: str, proj=None) -> list:
+    """스케줄러별 Job 목록(분석 전 요약) — [{kind, name, trigger_kind, source_file, sched_name}]. proj: 레이아웃으로 스캔한 Project(None 이면 scan_project)."""
     LAST_WARNINGS.clear()
-    app = _App(project, src_root, parser, runtime, "")
+    app = _App(project, src_root, parser, runtime, "", proj)
     return [{"kind": "quartz_job", "name": j["entry_name"], "trigger_kind": "quartz.jdbc" if j["sched"]["merged"]["job_store"] == "jdbc" else "quartz.ram",
              "source_file": j["source_file"], "sched_name": j["sched"]["sched_name"]} for j in app.jobs]
 
 
-def rows(project, src_root, parser, runtime: str, build: str) -> list:
+def rows(project, src_root, parser, runtime: str, build: str, proj=None) -> list:
     """`--list` 행 재료 — 진입점마다 분석한 결과의 list_row (생성 판정 포함)."""
     LAST_WARNINGS.clear()
-    app = _App(project, src_root, parser, runtime, build)
+    app = _App(project, src_root, parser, runtime, build, proj)
     return [list_row(_build(app, j)) for j in app.jobs]
 
 
-def analyze(name: str, project, src_root, parser, runtime: str, build: str) -> dict:
+def analyze(name: str, project, src_root, parser, runtime: str, build: str, proj=None) -> dict:
     """`--quartz "<SCHED_NAME>/<group>.<name>"` 진입점 batch-map. 없으면 detect.JobNotFound (cli 가 exit 1)."""
     LAST_WARNINGS.clear()
-    app = _App(project, src_root, parser, runtime, build)
+    app = _App(project, src_root, parser, runtime, build, proj)
     job = next((j for j in app.jobs if j["entry_name"] == name), None)
     if job is None:
         raise _detect.JobNotFound("Quartz job not found: %s (known: %s)" % (name, ", ".join(sorted(j["entry_name"] for j in app.jobs)) or "-"))

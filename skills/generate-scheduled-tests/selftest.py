@@ -394,6 +394,32 @@ def dry_run(bm, allowance, extra=(), now="2026-10-17T09:00:00Z", props=()):
     return r.stdout.splitlines(), r
 
 
+def _t15_resource_roots():
+    """4d Task 15 (REQ-589c, P-12): ScheduledLauncher.writeOverlays 원본 루트 = -Dbbtg.resource.roots (J8.resourceRoots), 없으면 src/main/resources."""
+    w = _WORK / "t15"
+    proj = w / "proj"
+    (proj / "batch-app/src/res").mkdir(parents=True, exist_ok=True)
+    (proj / "src/main/resources").mkdir(parents=True, exist_ok=True)
+    (proj / "batch-app/src/res/batch.properties").write_text("# b\napp.job.cron=0 0 3 * * ?\nkeep=1\n", encoding="iso-8859-1")
+    (proj / "src/main/resources/app.properties").write_text("# a\napp.job.cron=0 0 3 * * ?\n", encoding="iso-8859-1")
+    base = ["-Dtest.scheduled.overlay-dir=" + str(w / "ov"), "-Dtest.scheduled.project-dir=" + str(proj)]
+
+    def run(tid, name, roots=None):
+        props = base + (["-Dbbtg.resource.roots=" + roots] if roots is not None else [])
+        return rvals(java([PKG + ".NonBootProbe", "writeov", tid, name], props=props).stdout)
+    ok = run("T1", "batch.properties", os.pathsep.join(["x/res", "batch-app/src/res"]))
+    unset = run("T2", "batch.properties")
+    wrong = run("T3", "batch.properties", "x/res")
+    check("REQ-589c: ScheduledLauncher.writeOverlays finds the original via -Dbbtg.resource.roots=batch-app/src/res, falls back to src/main/resources when unset",
+          (ok.get("written"), ok.get("error"), unset.get("error"), wrong.get("error")),
+          ("# b|app.job.cron=0 0 1 * * ?|keep=1|", None,
+           "IllegalStateException: override_unverified: original batch.properties not found under src/main/resources (cannot build a full overlay)",
+           "IllegalStateException: override_unverified: original batch.properties not found under x/res (cannot build a full overlay)"))
+    dflt = run("T4", "app.properties")
+    check("REQ-589c: ScheduledLauncher.writeOverlays without bbtg.resource.roots reads src/main/resources (green before and after)",
+          (dflt.get("written"), dflt.get("error")), ("# a|app.job.cron=0 0 1 * * ?|", None))
+
+
 def run_checks():
     # ---------- 4d Task 9: 의존 폐포 두 벌 컴파일 + NoopTaskScheduler 이중 호환 ----------
     _closure_checks()
@@ -412,6 +438,7 @@ def run_checks():
         print("  ❌ 컴파일 실패 — 이후 Java 케이스를 중단합니다\n" + r.stderr)
         return
     check("REQ-118: QuartzTriggerRunner.class 생성", (_WORK / "classes" / "io" / "bbtg" / "override" / "QuartzTriggerRunner.class").exists(), True)
+    _t15_resource_roots()
 
     # ---------- REQ-112 / 114 / 117e / 162: ScheduledLauncher --dry-run ----------
     overrides = ["--spring.batch.job.enabled=false", "--app.settle.cron=${FIRE_CRON}", "--app.report.cron=-", "--app.rate.delay=PT24H",

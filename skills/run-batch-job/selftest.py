@@ -711,6 +711,23 @@ else:
     check("REQ-595a: launchPlainMain leak path calls markLeak",
           ("rm failed" in _ptk.stderr, (_krec.get("state"), _krec.get("forced"), _krec.get("leak")), rbj.record_leaks(_osd / "runs")),
           (True, ("TIMEOUT", True, True), ["T6"]))
+    # ─── 4d Task 15: writePlainOverlay 원본 루트 — -Dbbtg.resource.roots (J8.resourceRoots, P-12) ───
+    (_osd / "batch-app/src/res").mkdir(parents=True, exist_ok=True)
+    (_osd / "batch-app/src/res/batch.properties").write_text("# b\npartner.base-url=http://partner.example:8080\n", encoding="utf-8")
+    _rr_ov = lambda f: [{"key": "partner.base-url", "source": {"kind": "classpath_file", "file": f}, "via": "overlay_file", "role": "base_url"}]
+    (_osd / "bm/ovroot-main-x.json").write_text(json.dumps(dict(_ping_entry, file_stem="ovroot-main-x", overrides=_rr_ov("batch.properties"))), encoding="utf-8")
+    (_osd / "bm/ovdef-main-x.json").write_text(json.dumps(dict(_ping_entry, file_stem="ovdef-main-x", overrides=_rr_ov("app.properties"))), encoding="utf-8")
+    _rr_ok = _osj(["--plain-launch", "T21", "ovroot-main-x", "1"], dict(_slow_os, **{"bbtg.resource.roots": os.pathsep.join(["x/res", "batch-app/src/res"])}))
+    _rr_unset = _osj(["--plain-launch", "T22", "ovroot-main-x", "1"], _slow_os)
+    _rr_wrong = _osj(["--plain-launch", "T23", "ovroot-main-x", "1"], dict(_slow_os, **{"bbtg.resource.roots": "x/res"}))
+    check("REQ-589c: BatchLauncher.writePlainOverlay finds the original via -Dbbtg.resource.roots=batch-app/src/res, falls back to src/main/resources when unset",
+          ("override_unverified" in _rr_ok.stderr, "one-shot timeout" in _rr_ok.stderr,
+           "override_unverified: original batch.properties not found under src/main/resources (cannot build a full overlay)" in _rr_unset.stderr,
+           "override_unverified: original batch.properties not found under x/res (cannot build a full overlay)" in _rr_wrong.stderr),
+          (False, True, True, True))
+    _rr_def = _osj(["--plain-launch", "T24", "ovdef-main-x", "1"], _slow_os)
+    check("REQ-589c: BatchLauncher.writePlainOverlay without bbtg.resource.roots reads src/main/resources (green before and after)",
+          ("override_unverified" in _rr_def.stderr, "one-shot timeout" in _rr_def.stderr), (False, True))
     _jb = subprocess.run([JAVA, '-Dtest.batch.jvm-props={"BBTG.Agent.Test.fail-cron":"1"}', "-cp", str(_cls), "BatchLauncher", "--dry-run", "T9"],
                          capture_output=True, text=True, timeout=60)
     _jok = subprocess.run([JAVA, '-Dtest.batch.jvm-props={"bbtg.agent.period":"1"}', "-cp", str(_cls), "BatchLauncher", "--dry-run", "T9"],
@@ -841,7 +858,7 @@ check("REQ-526d: YAML 원문 검사 — internal 없으면 거부", [e.split(":"
 check("REQ-526d: batch 가 default 네트워크에도 붙거나 샌드박스가 internal 이 아니면 거부 (S-I5)",
       (len(_pre({"services": {"batch": {"networks": {"default": None, "bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {"internal": True}}})),
        len(_pre({"services": {"batch": {"networks": {"bbtg-sandbox": None}}}, "networks": {"bbtg-sandbox": {}}}))), (1, 1))
-check("REQ-503a: Gradle 빌드 → build_unsupported: (G-I1)", [e.split(":")[0] for e in _pre(build="gradle")], ["build_unsupported"])
+check("REQ-503a: Gradle 빌드 → build_unsupported 없음 (4d Task 15: 지원 집합 Maven·Gradle·Ant·Eclipse — G-I1 갱신)", [e.split(":")[0] for e in _pre(build="gradle")], [])
 _rtp.write_text(json.dumps({"runtime": "spring", "jar": "target/app.jar", "db_type": "postgresql"}), encoding="utf-8")
 check("REQ-503a: 방언 밖 → dialect_unsupported: (G-I2)", [e.split(":")[0] for e in _pre()], ["dialect_unsupported"])
 _rtp.write_text(json.dumps({"runtime": "spring", "jar": "target/app.jar", "db_type": "mysql"}), encoding="utf-8")
@@ -2262,6 +2279,44 @@ _aseen = json.loads(_ajson.read_text(encoding="utf-8")) if _ajson.exists() else 
 check("REQ-523a(T12-e): 앱 DB 비밀번호(--db-password)는 테스트 JVM argv(-Dtest.db.password)에 없고 env BBTG_DB_PASSWORD 로만",
       ([a for a in _aseen["argv"] if "appPW77x" in a or a.startswith("-Dtest.db.password")], _aseen["pw"], "-Dtest.db.user=plain_user" in _aseen["argv"]),
       ([], "appPW77x", True))
+
+# ─── 4d Task 15: overlay 리소스 루트 — runtime.json modules[*].resource_roots (REQ-589c, M-I3·R-18) ───
+from common_lib import source_layout as _sl15  # noqa: E402
+_p15 = Path(tempfile.mkdtemp(prefix="rbj-t15-"))
+(_p15 / "batch-app/src/res").mkdir(parents=True)
+(_p15 / "batch-app/src/res/batch.properties").write_text("# b\nbatch.db.url=jdbc:mysql://localhost/x\nkeep=1\n", encoding="utf-8")
+_m15 = _sl15.single_module("maven", _p15, "batch-app").modules[0]
+_rt15 = {"runtime": "spring", "module": "batch-app", "modules": [_sl15.single_module("maven", _p15, "root").modules[0].to_json(),
+                                                                 dict(_m15.to_json(), path="batch-app", source_roots=["src/java"], resource_roots=["src/res"])]}
+_ov15 = [{"key": "batch.db.url", "source": {"kind": "property_source", "file": "batch.properties"}, "via": "overlay_file", "role": "db_url"}]
+_vals15 = {"db_url": "jdbc:mysql://db:3306/t_T1"}
+
+
+def _e15(call):
+    try:
+        return call()
+    except Exception as exc:  # noqa: BLE001
+        return "%s: %s" % (type(exc).__name__, str(exc)[:160])
+
+
+_roots15 = _e15(lambda: _sl15.runtime_resource_roots(_rt15, _p15))
+_before15 = (_e15(lambda: rbj.overlay_files_for([{"overrides": _ov15}], _vals15, _p15)), _e15(lambda: pf._overlay_files({"overrides": _ov15}, _vals15, _p15)),
+             _e15(lambda: pf._fallback_files_present(_ov15, _p15)))
+(_p15 / ".bbtg/artifacts/test-env").mkdir(parents=True)
+(_p15 / ".bbtg/artifacts/test-env/runtime.json").write_text(json.dumps(_rt15), encoding="utf-8")
+_want15 = {"batch.properties": "# b\nbatch.db.url=jdbc\\:mysql\\://db\\:3306/t_T1\nkeep=1\n"}   # overlay_content 는 값의 ':' 를 이스케이프한다
+check("REQ-589c: overlay_files_for / probe _overlay_files / _fallback_files_present use resource roots from runtime.json modules (src/res) and default to src/main/resources without them",
+      (_roots15, _e15(lambda: rbj.overlay_files_for([{"overrides": _ov15}], _vals15, _p15, resource_roots=_roots15)),
+       _e15(lambda: pf._overlay_files({"overrides": _ov15}, _vals15, _p15)), _e15(lambda: pf._fallback_files_present(_ov15, _p15)),
+       _before15[0].startswith("ValueError: override_unverified: original batch.properties not found under src/main/resources") if isinstance(_before15[0], str) else _before15[0],
+       _before15[2]),
+      (("batch-app/src/res",), _want15, _want15, True, True, False))
+_d15 = Path(tempfile.mkdtemp(prefix="rbj-t15d-"))
+(_d15 / "src/main/resources").mkdir(parents=True)
+(_d15 / "src/main/resources/batch.properties").write_text("# b\nbatch.db.url=jdbc:mysql://localhost/x\nkeep=1\n", encoding="utf-8")
+check("REQ-589c: overlay_files_for / probe _overlay_files / _fallback_files_present default to src/main/resources without runtime.json modules (green before and after)",
+      (rbj.overlay_files_for([{"overrides": _ov15}], _vals15, _d15), pf._overlay_files({"overrides": _ov15}, _vals15, _d15), pf._fallback_files_present(_ov15, _d15)),
+      (_want15, _want15, True))
 
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:

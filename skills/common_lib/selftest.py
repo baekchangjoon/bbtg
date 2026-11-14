@@ -718,7 +718,7 @@ check("REQ-232a·233d: parse_group_describe + group_ready + lagging_partitions",
       (_gd["state"], _gd["members"], _rr.group_ready(_gd, ["t"], "latest"), _rr.lagging_partitions(_gd)), ("Stable", 1, (True, ""), [("t", 0, 5)]))
 import inspect as _inspect  # noqa: E402
 check("REQ-234a: build_override(extra_sources=()) — 2차 호출 시그니처 호환", list(_inspect.signature(_rr.build_override).parameters),
-      ["project_dir", "build", "release", "javac", "extra_sources", "tool_major"])   # 4d: 앞 5개는 기존 호출 호환, tool_major 는 끝에 추가
+      ["project_dir", "build", "release", "javac", "extra_sources", "tool_major", "module", "artifact_dir"])   # 4d: 앞 5개는 기존 호출 호환, tool_major·module·artifact_dir(Task 15) 는 끝에 추가
 
 # REQ-314c·403a: db_job 진입점 + 기존 kind 골든 불변
 from common_lib.entry_point import load_batch_map, dbjob_file_stem  # noqa: E402
@@ -1722,7 +1722,7 @@ _forms.add_reason(_e, "form_unknown: x")
 _forms.add_reason(_e, "form_unknown: x")
 check("REQ-503a: add_reason → generation unsupported, 중복 없음", (_e["generation"], _e["generation_reasons"]), ("unsupported", ["form_unknown: x"]))
 check("REQ-503a: 범위 사유 문구 정본 — Maven·MySQL/MariaDB 밖만 (#15)",
-      (_forms.scope_reasons("maven", "mysql"), [r.split(":")[0] for r in _forms.scope_reasons("gradle", "postgresql")], _forms.SUPPORTED_DIALECTS),
+      (_forms.scope_reasons("maven", "mysql"), [r.split(":")[0] for r in _forms.scope_reasons("sbt", "postgresql")], _forms.SUPPORTED_DIALECTS),   # 4d Task 15: gradle 은 지원 집합 — 가짜 id
       ([], ["build_unsupported", "dialect_unsupported"], ("mysql", "mariadb")))
 _BOOT = {"runtime": "boot", "adapter": "boot3", "score": 10, "reasons": ["r"], "reason": None}
 _SPR = dict(_BOOT, runtime="spring", adapter="spring6")
@@ -3288,20 +3288,20 @@ _gac_app = _tmp_app({"src/main/java/s/SchedCfg.java": _SFB_CFG,
                                                      '  new AnnotatedBeanDefinitionReader(ctx).register(SchedCfg.class); ctx.refresh(); Thread.currentThread().join(); } }\n'})
 check("REQ-580b: resident_main — GenericApplicationContext main → style annotation_context (spec §3.5)",
       _rm("spring6", _gac_app, {"config_class": "s.SchedCfg"}), {"main": "s.GenMain", "style": "annotation_context", "args_format": ""})
-check("REQ-503: scope_reasons default F2 text unchanged",
-      _f4c.scope_reasons("gradle", "postgresql"),
-      ["build_unsupported: gradle build (4a F2 supports Maven only)", "dialect_unsupported: postgresql (4a F2 probe supports MySQL/MariaDB only)"])
+check("REQ-503: scope_reasons default F2 text unchanged",   # 4d Task 15: gradle 은 지원 집합 — 문구 분기는 미지원 id(가짜 sbt)로만 난다
+      _f4c.scope_reasons("sbt", "postgresql"),
+      ["build_unsupported: sbt build (4a F2 supports Maven only)", "dialect_unsupported: postgresql (4a F2 probe supports MySQL/MariaDB only)"])
 
 
 def _scope_f9():
     try:
-        return _f4c.scope_reasons("gradle", "postgresql", form="F9")
+        return _f4c.scope_reasons("sbt", "postgresql", form="F9")
     except TypeError as exc:
         return repr(exc)
 
 
 check("REQ-503: scope_reasons form=F9 text", _scope_f9(),
-      ["build_unsupported: gradle build (F9 supports Maven only)", "dialect_unsupported: postgresql (F9 supports MySQL/MariaDB only)"])
+      ["build_unsupported: sbt build (F9 supports Maven only)", "dialect_unsupported: postgresql (F9 supports MySQL/MariaDB only)"])
 from common_lib.runtime_adapters import lint as _lint4c  # noqa: E402
 check("REQ-580b: lint targets include runtime_adapters/patterns.py",
       ("skills/common_lib/runtime_adapters/patterns.py" in _lint4c.RUNTIME_TARGETS, "skills/common_lib/runtime_adapters/patterns.py" in _lint4c.FORMS_TARGETS),
@@ -3461,6 +3461,10 @@ _sp_level.run(check, _skips, (JAVAC, JAVA))
 # 4d Task 13: test_compat / db_drivers (테스트 의존 버전 단일 출처)
 from common_lib.selftest_parts import test_compat as _sp_compat  # noqa: E402
 _sp_compat.run(check, _skips, (JAVAC, JAVA))
+
+# 4d Task 15: 레이아웃 소비자 (config_sources·spring_props·inspector·sql_tables·run_resources·forms §4.5)
+from common_lib.selftest_parts import layout_consumers as _sp_consumers  # noqa: E402
+_sp_consumers.run(check, _skips, (JAVAC, JAVA))
 
 
 def main():

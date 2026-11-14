@@ -85,6 +85,21 @@ class Project:
     dependencies: dict = field(default_factory=dict)   # artifactId -> version (빌드 어댑터 dependencies(), §6.2a) — 버전 불명이면 ""
     jar_names: tuple = ()                              # Ant·Eclipse classpath jar 파일 이름 (spring_major 증거)
     boot_major_flag: Optional[int] = None              # 사용자 --boot-major (versions.boot_major 의 user_flag)
+    source_roots: tuple = ()                           # 절대 경로 (4d §5.6) — scan_project 가 채운다. 비면 src/main/java
+    resource_roots: tuple = ()                         # 절대 경로 — 비면 src/main/resources
+    module_root: Optional[Path] = None                 # 모듈 루트(빌드 파일 위치) — 레이아웃 없이 스캔하면 root
+
+    def source_dirs(self) -> tuple:
+        """스캔한 소스 루트(절대). 직접 만든 Project(루트 미지정)는 지금의 src/main/java."""
+        return tuple(self.source_roots) or (Path(self.root) / "src" / "main" / "java",)
+
+    def resource_dirs(self) -> tuple:
+        """스캔한 리소스 루트(절대). 루트 미지정이면 지금의 src/main/resources."""
+        return tuple(self.resource_roots) or (Path(self.root) / "src" / "main" / "resources",)
+
+    def resource_path(self, rel: str) -> Path:
+        """classpath 상대 경로 → 처음으로 그 파일이 있는 리소스 루트의 경로(없으면 첫 루트 기준)."""
+        return ResourceRoots(self.resource_dirs()) / rel
 
     def resolve(self, simple: str, context_fqn: str) -> Optional[str]:
         """단순명(또는 FQN) → 이 프로젝트의 FQN (context 파일 import → 같은 패키지 순). 없으면 None."""
@@ -97,6 +112,26 @@ class Project:
         pkg = context_fqn.rsplit(".", 1)[0] if "." in context_fqn else ""
         cand = ("%s.%s" % (pkg, simple)) if pkg else simple
         return cand if cand in self.classes else None
+
+
+class ResourceRoots:
+    """여러 리소스 루트를 한 디렉터리처럼 쓴다 — `roots / rel` 은 rel 이 처음 있는 루트의 경로(없으면 첫 루트 기준) (4d §5.6).
+    루트가 하나(src/main/resources)면 지금의 `res / rel` 과 같다."""
+
+    def __init__(self, roots):
+        self.roots = tuple(Path(r) for r in roots)
+
+    def __truediv__(self, rel):
+        for root in self.roots:
+            if (root / rel).exists():
+                return root / rel
+        return self.roots[0] / rel
+
+    def is_dir(self) -> bool:
+        return any(root.is_dir() for root in self.roots)
+
+    def __str__(self) -> str:
+        return ", ".join(str(r) for r in self.roots)
 
 
 def match_brace(text: str, open_idx: int) -> int:
@@ -155,6 +190,7 @@ def scan_project(root, layout=None, module=None, dependencies=None, jar_names=()
         src_roots, res_roots = [root / "src" / "main" / "java"], [root / "src" / "main" / "resources"]
     else:
         src_roots, res_roots = [base / r for r in module.source_roots], [base / r for r in module.resource_roots]
+    proj.source_roots, proj.resource_roots, proj.module_root = tuple(src_roots), tuple(res_roots), base
     for src in src_roots:
         for f in (sorted(src.rglob("*.java")) if src.is_dir() else []):
             text = mask_java(_read(f), strings=False)

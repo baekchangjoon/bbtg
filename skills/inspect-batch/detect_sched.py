@@ -347,10 +347,22 @@ def _classify(attrs: dict, cls: "_Cls"):
 
 # ─── 속성 파일 ────────────────────────────────────────────────────────────────
 
-def _load_props(root: Path) -> dict:
-    """application.yml / .yaml / .properties 를 점(.) 구분 평탄 키로 읽는다 (PyYAML 없이 들여쓰기 기반 최소 파서)."""
+def _props_dir(root: Path, project=None) -> Path:
+    """application.* 를 읽을 리소스 루트 — 레이아웃으로 스캔한 Project 면 그 루트 중 application.* 가 처음 있는 것(없으면 첫 루트), 아니면 src/main/resources."""
+    roots = tuple(getattr(project, "resource_roots", ()) or ()) if project is not None else ()
+    if not roots:
+        return Path(root) / "src" / "main" / "resources"
+    for d in roots:
+        if any((Path(d) / n).exists() for n in ("application.yml", "application.yaml", "application.properties")):
+            return Path(d)
+    return Path(roots[0])
+
+
+def _load_props(root: Path, project=None) -> dict:
+    """application.yml / .yaml / .properties 를 점(.) 구분 평탄 키로 읽는다 (PyYAML 없이 들여쓰기 기반 최소 파서).
+    project: 레이아웃으로 스캔한 Project(4d §5.6) — None 이면 <root>/src/main/resources (바이트 불변)."""
     props: dict = {}
-    res = root / "src" / "main" / "resources"
+    res = _props_dir(root, project)
     for name in ("application.yml", "application.yaml"):
         path = res / name
         if not path.exists():
@@ -944,12 +956,12 @@ def _dedupe(items: list) -> list:
 
 # ─── 공개 API ──────────────────────────────────────────────────────────────────
 
-def scan_scheduled(src_root: Path, parser, root=None) -> list:
-    """`--list` 행: @Scheduled 메서드와 Quartz JobDetail 빈."""
+def scan_scheduled(src_root: Path, parser, root=None, project=None) -> list:
+    """`--list` 행: @Scheduled 메서드와 Quartz JobDetail 빈. project: 레이아웃으로 스캔한 Project(None 이면 src/main/resources)."""
     LAST_WARNINGS.clear()
     root = Path(root) if root else _root_of(src_root)
     classes = _index(src_root, parser)
-    props = _load_props(root)
+    props = _load_props(root, project)
     rows, found_scheduled = [], False
     for cls in classes:
         for m in cls.methods:
@@ -975,7 +987,7 @@ def _common_warnings(classes: list, src_root: Path, parser) -> list:
     return out
 
 
-def analyze_scheduled(name: str, src_root: Path, parser, build_text: str, root, prefer_property: bool = False, isolation=None) -> dict:
+def analyze_scheduled(name: str, src_root: Path, parser, build_text: str, root, prefer_property: bool = False, isolation=None, project=None) -> dict:
     root = Path(root)
     fqn, _hash, method_name = name.partition("#")
     classes = _index(src_root, parser)
@@ -985,7 +997,7 @@ def analyze_scheduled(name: str, src_root: Path, parser, build_text: str, root, 
     if not attr_sets:
         raise _detect.JobNotFound("Scheduled method not found: %s" % name)
     full_name = "%s#%s" % (cls.fqn, method["name"])
-    props = _load_props(root)
+    props = _load_props(root, project)
     warnings = _common_warnings(classes, src_root, parser)
     triggers = [_classify(a, cls) for a in attr_sets]
     pub, internal = triggers[0]
@@ -1079,14 +1091,14 @@ def analyze_scheduled(name: str, src_root: Path, parser, build_text: str, root, 
             "warnings": _dedupe(warnings)}
 
 
-def analyze_quartz(job_key: str, src_root: Path, parser, build_text: str, root, prefer_property: bool = False, isolation=None) -> dict:
+def analyze_quartz(job_key: str, src_root: Path, parser, build_text: str, root, prefer_property: bool = False, isolation=None, project=None) -> dict:
     root = Path(root)
     classes = _index(src_root, parser)
     jobs = _quartz_jobs(classes, src_root)
     job = next((j for j in jobs if j["key"] == job_key), None)
     if job is None:
         raise _detect.JobNotFound("Quartz job not found: %s" % job_key)
-    props = _load_props(root)
+    props = _load_props(root, project)
     warnings = _common_warnings(classes, src_root, parser)
     kind = _quartz_kind(props)
     trig = job["trigger"]

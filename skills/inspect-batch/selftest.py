@@ -2424,7 +2424,8 @@ check("REQ-525d: 프로브 뒤 jar 가 바뀌면(sha256 불일치) verified=fals
 _gr = _copy_fx(_FX_PLAIN)
 (_gr / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
 _rc, _gj, _e = _ib("--path", str(_gr), "--job", "settle", "--no-save")
-check("REQ-503a: Gradle 빌드 F2 → build_unsupported: (G-I1)", [r.split(":")[0] for r in _gj.get("generation_reasons", []) if r.startswith("build_")], ["build_unsupported"])
+check("REQ-503a: Gradle 빌드 F2 → build_unsupported 없음 (4d Task 15: 지원 집합 Maven·Gradle·Ant·Eclipse — G-I1 갱신)",
+      [r.split(":")[0] for r in _gj.get("generation_reasons", []) if r.startswith("build_")], [])
 _pd = _copy_fx(_FX_PLAIN)
 _bp = _pd / "src/main/resources/batch.properties"
 _bp.write_text(_bp.read_text(encoding="utf-8").replace("jdbc:mysql://localhost:3306/plaindb?connectionTimeZone=UTC", "jdbc:postgresql://localhost:5432/plaindb"), encoding="utf-8")
@@ -4804,6 +4805,160 @@ _c4j8_pom.write_text(_c4j8_pom.read_text(encoding="utf-8").replace("<version>2.2
 _c4j8_rows = [e for e in detect_cron_main.list_rows(_c4j8, _c4j8 / "src" / "main" / "java", PARSER, "plain", _c4j8_pom.read_text(encoding="utf-8")) if e.get("trigger_kind") == "cron4j.hardcoded"]
 check("REQ-516f: hardcoded cron4j 2.2.4 → trigger_unavailable: cron library version 2.2.4 not supported",
       [(_V8 % "2.2.4") in r["generation_reasons"] for r in _c4j8_rows] or None, [True] * len(_c4j8_rows) if _c4j8_rows else "no hardcoded cron4j row")
+
+
+
+def _err15(call):
+    try:
+        return call()
+    except Exception as exc:  # noqa: BLE001
+        return "%s: %s" % (type(exc).__name__, exc)
+
+
+
+# ─── 4d Task 15: 레이아웃 소비자 — module 필드·§4.5 사유·모듈 전체 탐지 (REQ-589a·c, 599a, 594a) ───
+detect_plain_batch_15 = _load("detect_plain_batch")
+from common_lib import source_layout as _sl15  # noqa: E402
+from common_lib.runtime_adapters.base import scan_project as _scan15  # noqa: E402
+_BOOT_APP15 = ("package x;\nimport org.springframework.boot.SpringApplication;\nimport org.springframework.boot.autoconfigure.SpringBootApplication;\n"
+               "import org.springframework.scheduling.annotation.EnableScheduling;\n@SpringBootApplication\n@EnableScheduling\n"
+               "public class App { public static void main(String[] a) { SpringApplication.run(App.class, a); } }\n")
+_BOOT_JOB15 = ("package x;\nimport org.springframework.scheduling.annotation.Scheduled;\nimport org.springframework.stereotype.Component;\n"
+               "@Component\npublic class Job {\n  @Scheduled(cron = \"0 0 3 * * *\")\n  public void run() { }\n}\n")
+_BOOT_POM15 = ("<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>%s</artifactId><version>1</version><packaging>jar</packaging>"
+               "<dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter</artifactId><version>3.2.5</version></dependency>"
+               "</dependencies>%s</project>")
+
+
+def _app15(files: dict, name="app") -> Path:
+    root = Path(tempfile.mkdtemp(prefix="ib-t15-")) / name
+    for rel, body in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(body, encoding="utf-8")
+    return root
+
+
+def _list15(root, *extra):
+    rc, data, err = _ib("--path", str(root), "--list", "--no-save", *extra)
+    return rc, data, err
+
+
+_mm15 = _copy_fx(_REPO / "tests" / "variants" / "multimodule")
+_rc15, _d15, _e15 = _list15(_mm15)
+_rows15 = _d15.get("entry_points") or []
+check("REQ-589a: --list over synthetic multimodule → entries carry module batch-app/cron-app; common emits none; aggregate none",
+      (_rc15, sorted({str(e.get("module")) for e in _rows15}), sorted((e.get("module"), e.get("name")) for e in _rows15 if e.get("name") in ("settleJob", "com.example.mm.cron.Cron4jMain#execute@0")),
+       {e.get("module"): (e.get("runtime"), (e.get("runtime_evidence") or {}).get("adapter")) for e in _rows15}, _d15.get("modules"), (_d15.get("build") or {}).get("id")),
+      (0, ["batch-app", "cron-app"], [("batch-app", "settleJob"), ("cron-app", "com.example.mm.cron.Cron4jMain#execute@0")],
+       {"batch-app": ("spring", "spring5"), "cron-app": ("plain", "plain_java17")}, [".", "common", "batch-app", "cron-app"], "maven"))
+_rc15m, _d15m, _e15m = _list15(_mm15, "--module", "cron-app")
+check("REQ-589a: --list --module cron-app scans only that module",
+      (_rc15m, sorted({str(e.get("module")) for e in _d15m.get("entry_points") or []})), (0, ["cron-app"]))
+
+_mvn15 = _app15({"pom.xml": _BOOT_POM15 % ("app", "<build><sourceDirectory>src/java</sourceDirectory><resources><resource><directory>src/res</directory></resource></resources></build>"),
+                 "src/java/x/App.java": _BOOT_APP15, "src/java/x/Job.java": _BOOT_JOB15, "src/res/application.properties": "app.x=1\n"})
+_gr15 = _app15({"settings.gradle": "rootProject.name = 'gapp'\n",
+                "build.gradle": "plugins {\n  id 'java'\n  id 'org.springframework.boot' version '3.2.5'\n}\nsourceSets {\n  main {\n    java { srcDirs = ['src/java'] }\n    resources { srcDirs = ['src/res'] }\n  }\n}\n",
+                "src/java/x/App.java": _BOOT_APP15, "src/java/x/Job.java": _BOOT_JOB15})
+_found15 = []
+for _r15 in (_mvn15, _gr15):
+    _rc, _d, _e = _list15(_r15)
+    _found15.append((_rc, sorted((e.get("module"), e.get("name"), e.get("runtime")) for e in _d.get("entry_points") or [] if e.get("kind") == "scheduled_method")))
+check("REQ-589c: entries found under <sourceDirectory>src/java (maven) and srcDirs (gradle)",
+      _found15, [(0, [(".", "x.Job#run", "boot")])] * 2)
+
+_dup15 = _app15({"pom.xml": "<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>root</artifactId><version>1</version><packaging>pom</packaging>"
+                            "<modules><module>a</module><module>b</module></modules></project>",
+                 "a/pom.xml": _BOOT_POM15 % ("a", ""), "b/pom.xml": _BOOT_POM15 % ("b", ""),
+                 "a/src/main/java/x/App.java": _BOOT_APP15, "a/src/main/java/x/Job.java": _BOOT_JOB15,
+                 "b/src/main/java/x/App.java": _BOOT_APP15, "b/src/main/java/x/Job.java": _BOOT_JOB15})
+_rc, _d, _e = _list15(_dup15)
+check("REQ-589a: duplicate FQN in two modules → \"<module>:<name>\" + warning entry_name_qualified",
+      (_rc, sorted((e.get("module"), e.get("name")) for e in _d.get("entry_points") or [] if e.get("kind") == "scheduled_method"),
+       [w for w in _d.get("warnings") or [] if str(w).startswith("entry_name_qualified:")]),
+      (0, [("a", "a:x.Job#run"), ("b", "b:x.Job#run")], ["entry_name_qualified: x.Job#run in a, b"]))
+_rc, _dq, _e = _ib("--path", str(_dup15), "--scheduled", "b:x.Job#run", "--no-save")
+check("REQ-589a: qualified selector b:x.Job#run analyses module b only", (_rc, _dq.get("module"), _dq.get("name")), (0, "b", "b:x.Job#run"))
+
+_ant15 = _app15({"build.xml": "<project name=\"legacy\" default=\"jar\"><target name=\"jar\"/></project>\n",
+                 "src/x/App.java": _BOOT_APP15, "src/x/Job.java": _BOOT_JOB15})
+_rc, _d, _e = _list15(_ant15)
+_arow = next((e for e in _d.get("entry_points") or [] if e.get("name") == "x.Job#run"), {})
+check("REQ-599a: boot runtime + ant build → generation unsupported with \"build_unsupported: boot app requires maven or gradle (ant)\"",
+      (_rc, _arow.get("runtime"), _arow.get("generation"), "build_unsupported: boot app requires maven or gradle (ant)" in (_arow.get("generation_reasons") or []),
+       (_d.get("build") or {}).get("id")),
+      (0, "boot", "unsupported", True, "ant"))
+_rc, _ds, _e = _ib("--path", str(_ant15), "--scheduled", "x.Job#run", "--no-save")
+check("REQ-599a: boot + ant → single-entry analysis carries the same reason (F6 entry, spec §4.5)",
+      (_rc, _ds.get("generation"), "build_unsupported: boot app requires maven or gradle (ant)" in (_ds.get("generation_reasons") or [])), (0, "unsupported", True))
+
+_jq15 = _copy_fx(_REPO / "tests" / "java-quartz")
+_rc, _d, _e = _list15(_jq15)
+_gold15 = _json.loads((_REPO / "tests/golden/forms-baseline/java-quartz/inspect.json").read_text(encoding="utf-8"))["list"]
+
+
+def _norm15(obj, root):
+    text = _json.dumps(obj, ensure_ascii=False, sort_keys=True)
+    for needle, token in ((str(root.resolve()), "<ROOT>"), (str(root), "<ROOT>"), (str(Path.home()), "<HOME>")):
+        text = text.replace(needle, token)
+    return _json.loads(text)
+
+
+_cur15 = _norm15({"entry_points": [{k: v for k, v in r.items() if not (k == "module" and v == ".")} for r in _d.get("entry_points") or []],
+                  "kinds": _d.get("kinds"), "warnings": _d.get("warnings")}, _jq15)
+check("REQ-594a: single-module fixtures --list unchanged except module \".\" (green before and after)",
+      (_rc, sorted({str(r.get("module")) for r in _d.get("entry_points") or []} - {"None", "."}), _cur15 == _gold15), (0, [], True))
+
+
+def _relocate15(src, java_to, res_to):
+    d = _copy_fx(src)
+    (d / java_to).parent.mkdir(parents=True, exist_ok=True)
+    _shutil.move(str(d / "src/main/java"), str(d / java_to))
+    if (d / "src/main/resources").is_dir():
+        (d / res_to).parent.mkdir(parents=True, exist_ok=True)
+        _shutil.move(str(d / "src/main/resources"), str(d / res_to))
+    lay = _sl15.single_module("maven", d, d.name, source_roots=(java_to,), resource_roots=(res_to,))
+    return d, d / java_to, _scan15(d, lay, lay.modules[0])
+
+
+def _names15(rows):
+    return sorted(r.get("name") for r in rows)
+
+
+_det15, _none15 = [], []
+for _java, _res in (("src/java", "src/res"), ("src", "conf")):
+    _sbp, _sbp_src, _sbp_p = _relocate15(_REPO / "tests/spring-batch-plain", _java, _res)
+    _x = detect_plain_batch_15.xml_rows(_sbp_p)
+    _cu, _cu_src, _cu_p = _relocate15(_JCM / "cron-utils", _java, _res)
+    _jqr, _jq_src, _jq_p = _relocate15(_REPO / "tests/java-quartz", _java, _res)
+    _jx, _jx_src, _jx_p = _relocate15(_REPO / "tests/java-executor", _java, _res)
+    _ss, _ss_src, _ss_p = _relocate15(_REPO / "tests/springboot-scheduled", _java, _res)
+    _det15.append((
+        [(r["name"], Path(r["source_file"]).parent.parent == _sbp / _res) for r in _x],
+        _err15(lambda: _names15(detect_cron_main.list_rows(_cu, _cu_src, PARSER, "plain", "", project=_cu_p))),
+        _err15(lambda: _names15(detect_quartz_plain.rows(_jqr, _jq_src, PARSER, "plain", "", proj=_jq_p))),
+        _err15(lambda: _names15(detect_executor.rows(_jx, _jx_src, PARSER, "plain", "", proj=_jx_p))),
+        _err15(lambda: sorted(detect_sched._load_props(_ss, project=_ss_p).items()))))
+_det_ref15 = (_names15(detect_cron_main.list_rows(_JCM / "cron-utils", _JCM / "cron-utils/src/main/java", PARSER, "plain", "")),
+              _names15(detect_quartz_plain.rows(_REPO / "tests/java-quartz", _REPO / "tests/java-quartz/src/main/java", PARSER, "plain", "")),
+              _names15(detect_executor.rows(_REPO / "tests/java-executor", _REPO / "tests/java-executor/src/main/java", PARSER, "plain", "")),
+              sorted(detect_sched._load_props(_REPO / "tests/springboot-scheduled").items()))
+_xml_ref15 = [(r["name"], Path(r["source_file"]).parent.parent == _REPO / "tests/spring-batch-plain/src/main/resources")
+              for r in detect_plain_batch_15.xml_rows(_scan15(_REPO / "tests/spring-batch-plain"))]
+check("REQ-589c: detect_plain_batch.xml_rows / detect_cron_main / detect_quartz_plain / detect_executor / detect_sched find jobs, props and XML under src/java + src/res (project.source_roots/resource_roots) and under src + conf (legacy-ant shape); project=None keeps src/main/*",
+      _det15, [(_xml_ref15,) + _det_ref15] * 2)
+check("REQ-589c: project=None keeps src/main/* (detect_plain_batch / detect_cron_main / detect_quartz_plain / detect_executor / detect_sched non-empty) (green before and after)",
+      (bool(_xml_ref15), all(bool(x) for x in _det_ref15), [n for n, _ in _xml_ref15], all(ok for _, ok in _xml_ref15)), (True, True, ["archiveJob"], True))
+
+_m8 = _copy_fx(_REPO / "tests" / "variants" / "multimodule")
+(_m8 / ".bbtg/artifacts/test-env").mkdir(parents=True, exist_ok=True)
+(_m8 / ".bbtg/artifacts/test-env/runtime.json").write_text(_json.dumps({"runtime": "spring", "strategy": "copy_dependencies",
+                                                                         "jar": "batch-app/target/batch-app-1.0.0-SNAPSHOT.jar", "lib_dir": "batch-app/target/bbtg-lib"}), encoding="utf-8")
+_rc, _dj8, _e8 = _ib("--path", str(_m8), "--module", "batch-app", "--job", "settleJob")
+check("REQ-589a: inspect-batch --path <root> --module batch-app reads <root>/.bbtg/artifacts/test-env/runtime.json and writes batch-map under <root>/.bbtg (not <root>/batch-app/.bbtg)",
+      (_rc, _dj8.get("module"), (_dj8.get("classpath") or {}).get("strategy"), (_m8 / ".bbtg/artifacts/batch-map" / ((_dj8.get("file_stem") or "?") + ".json")).is_file(),
+       (_m8 / "batch-app/.bbtg").exists()),
+      (0, "batch-app", "copy_dependencies", True, False))
 
 
 ok = sum(1 for r in _results if r[1])

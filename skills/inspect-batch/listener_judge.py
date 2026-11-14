@@ -587,7 +587,7 @@ def isolation(entry: dict, ctx: dict, corr: dict, competing: list, warnings: lis
     iso = {"mode": mode, "forced": forced, "pending_choice": pending, "reason": reason, "supported_modes": supported,
            "run_schema": run_schema, "db": scheme}
     try:
-        base = ctx["sched"]._isolation(ctx["root"], ctx["classes"], ctx["sched"]._load_props(ctx["root"]), ctx.get("build") or "",
+        base = ctx["sched"]._isolation(ctx["root"], ctx["classes"], ctx["sched"]._load_props(ctx["root"], ctx.get("project")), ctx.get("build") or "",
                                        ctx["cls"], None, False, None, [])
         iso.update({"schema_template": base.get("schema_template"), "ddl_strategy": base.get("ddl_strategy"), "ddl": base.get("ddl") or []})
     except Exception as exc:                          # noqa: BLE001 — 스키마 메타는 보조 정보

@@ -233,16 +233,22 @@ def add_reason(entry: dict, reason: str) -> dict:
 
 
 SUPPORTED_DIALECTS = ("mysql", "mariadb")             # 4a F2 프로브·실행 범위 (spec E-7)
-SUPPORTED_BUILDS = ("maven",)
+SUPPORTED_BUILDS = ("maven", "gradle", "ant", "eclipse")   # 4d: 빌드 어댑터 4종 (registry.ADAPTERS id 와 같다)
+BOOT_BUILDS = ("maven", "gradle")                            # Boot 앱을 패키징할 수 있는 빌드 (spec §4.5)
 
 
-def scope_reasons(build, dialect, form: str = "F2") -> list:
+def scope_reasons(build, dialect, form: str = "F2", runtime=None) -> list:
     """범위 밖 사유 — 문구의 정본(inspect-batch·prepare-test-env·run-batch-job·--probe-forms 공용, #15). None 이면 그 축은 보지 않는다.
-    form="F2"(기본)는 4a 문구 그대로(바이트 불변), 그 밖 form(4c F9 1회 실행형 등)은 form 코드를 넣은 문구 (REQ-503)."""
+    form="F2"(기본)는 4a 문구 그대로(바이트 불변), 그 밖 form(4c F9 1회 실행형 등)은 form 코드를 넣은 문구 (REQ-503).
+    4d: 지원 집합은 Maven·Gradle·Ant·Eclipse — "Maven only" 문구는 그 밖의 id 에서만 난다. runtime == "boot" 이고 빌드가 Ant·Eclipse 면
+    `build_unsupported: boot app requires maven or gradle (<build>)` (spec §4.5, 문구 정본 build_adapters.reasons)."""
     out = []
     if build is not None and build not in SUPPORTED_BUILDS:
         out.append("build_unsupported: %s build (4a F2 supports Maven only)" % build if form == "F2"
                    else "build_unsupported: %s build (%s supports Maven only)" % (build, form))
+    elif runtime == "boot" and build is not None and build not in BOOT_BUILDS:
+        from common_lib.build_adapters import reasons as _build_reasons      # 지연 import — forms 는 module top 에서 build_adapters 를 부르지 않는다
+        out.append(_build_reasons.reason(_build_reasons.BOOT_REQUIRES_MAVEN_OR_GRADLE, build))
     if dialect is not None and dialect not in SUPPORTED_DIALECTS:
         out.append("dialect_unsupported: %s (4a F2 probe supports MySQL/MariaDB only)" % dialect if form == "F2"
                    else "dialect_unsupported: %s (%s supports MySQL/MariaDB only)" % (dialect, form))

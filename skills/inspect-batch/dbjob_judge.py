@@ -169,10 +169,14 @@ def correlation(entry: dict, ctx: dict, adapter, c: Capabilities, warnings: list
 
 # ─── 격리 가능(iso_ok) ─────────────────────────────────────────────────────────
 
-def _migrations(root: Path) -> list:
-    res = Path(root) / "src" / "main" / "resources"
+def _migrations(root: Path, project=None) -> list:
+    """리소스 루트의 *.sql — project(레이아웃으로 스캔, 4d §5.6)가 있으면 그 리소스 루트들, 아니면 <root>/src/main/resources."""
+    roots = tuple(getattr(project, "resource_roots", ()) or ()) if project is not None else ()
     out = []
-    for f in sorted(res.rglob("*.sql")) if res.is_dir() else []:
+    files = []
+    for res in [Path(r) for r in roots] or [Path(root) / "src" / "main" / "resources"]:
+        files += sorted(res.rglob("*.sql")) if res.is_dir() else []
+    for f in files:
         try:
             out.append(f.read_text(encoding="utf-8", errors="replace"))
         except OSError:
@@ -184,7 +188,7 @@ def iso_base(entry: dict, ctx: dict, adapter, warnings: list) -> dict:
     """스키마 격리 가능 여부(2차 `_isolation` 조건 + MySQL/MariaDB + 어댑터 DDL 판정 + 스케줄러 primary DataSource)."""
     sched, props = ctx["sched"], ctx["props"]
     url = props.get("spring.datasource.url")[0] or ""
-    flat = dict(sched._load_props(ctx["root"]))
+    flat = dict(sched._load_props(ctx["root"], ctx.get("project")))
     if url:
         flat["spring.datasource.url"] = url
     tmp = []
@@ -207,7 +211,7 @@ def iso_base(entry: dict, ctx: dict, adapter, warnings: list) -> dict:
                 reasons.append("%s.%s() 재정의(%s) — 스케줄러가 별도 DataSource 사용" % (customizer, ds_method, cls.fqn))
                 break
     if scheme in ("mysql", "mariadb"):
-        strategy = adapter.ddl(scheme, props, _migrations(ctx["root"])).get("strategy")
+        strategy = adapter.ddl(scheme, props, _migrations(ctx["root"], ctx.get("project"))).get("strategy")
         if strategy == "unknown":
             reasons.append("%s 테이블 DDL 전략을 판정할 수 없음" % entry["lib"])
     return {"iso_ok": not reasons, "iso_reason": "; ".join(reasons) or None, "run_schema": scheme in ("mysql", "mariadb"), "db": scheme,

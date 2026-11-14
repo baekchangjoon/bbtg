@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib import config_sources, forms  # noqa: E402
-from common_lib.coverage_tools import detect_build_system  # noqa: E402
+from common_lib.build_adapters import registry as build_registry  # noqa: E402
 from common_lib.entry_point import EntryPoint  # noqa: E402
 from common_lib.runtime_adapters import registry  # noqa: E402
 from common_lib.runtime_adapters.base import AmbiguousMain, match_brace, scan_project  # noqa: E402
@@ -58,9 +58,20 @@ def xml_jobs(project) -> dict:
     return out
 
 
+def _resource_file(project, rel: str) -> Path:
+    """classpath 상대 XML → 파일 경로. 레이아웃으로 스캔한 Project 는 그 리소스 루트들, 아니면 src/main/resources (4d §5.6)."""
+    finder = getattr(project, "resource_path", None)
+    return finder(rel) if callable(finder) else Path(project.root) / "src" / "main" / "resources" / rel
+
+
+def build_id(root, opts=None):
+    """빌드 id (4d P-8: detect_build_system 대신 build_adapters.registry.classify) — 빌드 파일이 없으면 None(범위 축을 보지 않는다)."""
+    return build_registry.classify(Path(root), getattr(opts, "build", None), opts)["build"]
+
+
 def xml_rows(project) -> list:
-    res = Path(project.root) / "src" / "main" / "resources"
-    return [{"kind": "batch_job", "name": jid, "xml": info["xml"], "source_file": str(res / info["xml"])} for jid, info in sorted(xml_jobs(project).items())]
+    return [{"kind": "batch_job", "name": jid, "xml": info["xml"], "source_file": str(_resource_file(project, info["xml"]))}
+            for jid, info in sorted(xml_jobs(project).items())]
 
 
 def _loop_body(body: str, close: int) -> str:
@@ -156,7 +167,7 @@ def _analyze_xml_job(name: str, info: dict, project, src_root: Path) -> dict:
         axis(pname, "", "%s SpEL" % info["xml"])
     if not steps:
         issues.append("Job %s 에서 Step 을 하나도 해석하지 못함" % name)
-    ep = EntryPoint(kind="batch_job", name=name, source_file=str(Path(project.root) / "src" / "main" / "resources" / info["xml"]))
+    ep = EntryPoint(kind="batch_job", name=name, source_file=str(_resource_file(project, info["xml"])))
     job = {"kind": "batch_job", "name": name, "bean_method": None, "source_file": ep.source_file, "file_stem": ep.file_stem(), "pascal_name": ep.pascal_name(),
            "spring_batch_version": _detect._batch_version(project.build_text),
            "launch": {"property": None, "parameters_contract": {"validator": None, "required": [], "optional": [], "rejects_unknown": False}, "identity_param": None},
@@ -197,10 +208,11 @@ def list_row(job: dict) -> dict:
     return row
 
 
-def analyze_plain_job(name: str, src_root: Path, parser, build: str, root, rt: dict) -> dict:
-    """F2 진입점 batch-map (spec §6.1·§6.2). 없는 Job 이면 detect.JobNotFound (cli 가 exit 1)."""
+def analyze_plain_job(name: str, src_root: Path, parser, build: str, root, rt: dict, project=None, opts=None) -> dict:
+    """F2 진입점 batch-map (spec §6.1·§6.2). 없는 Job 이면 detect.JobNotFound (cli 가 exit 1).
+    project: 레이아웃으로 스캔한 Project(모듈 소스·리소스 루트, 4d §5.6) — None 이면 scan_project(root)(src/main/*). opts: BuildOptions(--build)."""
     LAST_WARNINGS.clear()
-    project = scan_project(root)
+    project = project if project is not None else scan_project(root)
     adapter = (registry.by_runtime(rt.get("runtime") or "spring") or registry.by_runtime("spring"))()
     xmls = xml_jobs(project)
     if name in xmls:
@@ -221,7 +233,7 @@ def analyze_plain_job(name: str, src_root: Path, parser, build: str, root, rt: d
     job["probe"] = {"required": True, "verified": None}
     job["exit_code"] = {"generator": "none", "note": "main 의 종료 코드 매핑을 정적으로 확인하지 못함 — 비0 exit 를 기대하지 않는다"}
     job["classpath"] = _classpath(root)
-    for reason in forms.scope_reasons(detect_build_system(Path(root)), None):   # G-I1: 4a 의 classpath 수집·패키징은 Maven 전용 (문구 정본 forms, #15)
+    for reason in forms.scope_reasons(build_id(root, opts), None):   # G-I1: 지원 빌드 밖이면 사유 (4d: Maven·Gradle·Ant·Eclipse — 문구 정본 forms, #15)
         forms.add_reason(job, reason)
     try:
         main = adapter.entry_main(project, entry)
