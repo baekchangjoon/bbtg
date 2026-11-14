@@ -166,6 +166,34 @@ def _run(check, skips, sl, tmp):
           (_err(lambda: sl.gradle_layout(dynss)), _err(lambda: sl.gradle_layout(dyn2))),
           (("LayoutError: build_unsupported: gradle sourceSets dynamic",) * 2))
 
+    forms = ['plugins { id "java" }\nsourceSets["main"].java.srcDirs("gen")\n',
+             'plugins { id "java" }\nsourceSets.named("main") { java.srcDir("gen") }\n',
+             'plugins { id "java" }\nsourceSets.main { java.srcDir("gen") }\n',
+             'plugins { id "java" }\nsourceSets { getByName("main") { java.srcDir("gen") } }\n']
+    form_errors = []
+    for body in forms:
+        form_dir = tmp()
+        _write(form_dir, "build.gradle.kts", body)
+        form_errors.append(_err(lambda: sl.gradle_layout(form_dir)))
+    custom = tmp()
+    _write(custom, "build.gradle", "plugins { id 'java' }\nsourceSets { integrationTest { java { srcDir 'it/java' } } }\n")
+    check("REQ-589c: unrecognized main/test sourceSets forms fail closed; custom sets leave main untouched",
+          (form_errors, sl.gradle_layout(custom).module(".").source_roots),
+          ([ "LayoutError: build_unsupported: gradle sourceSets dynamic"] * 4, ("src/main/java",)))
+
+    inh = tmp()
+    _write(inh, "settings.gradle", "include 'sub', 'own'\n")
+    _write(inh, "build.gradle", "allprojects { sourceSets { main { java { srcDir 'gen/all' } } } }\n"
+                                "subprojects { sourceSets { main { resources { srcDir 'res/sub' } } } }\n")
+    _write(inh, "sub/build.gradle", "plugins { id 'java' }\n")
+    _write(inh, "own/build.gradle", "plugins { id 'java' }\nsourceSets { main { java { srcDirs = ['own/java'] } } }\n")
+    inh_layout = sl.gradle_layout(inh)
+    check("REQ-589c: root allprojects{}/subprojects{} sourceSets are inherited by child modules (own declaration overrides); allprojects also applies to the root module",
+          (inh_layout.module("sub").source_roots, inh_layout.module("sub").resource_roots, inh_layout.module("own").source_roots,
+           inh_layout.module(".").source_roots, inh_layout.module(".").resource_roots),
+          (("src/main/java", "gen/all"), ("src/main/resources", "res/sub"), ("own/java",),
+           ("src/main/java", "gen/all"), ("src/main/resources",)))
+
     # ── REQ-600a: java_release_of ──
     def maven_release(body, parent_body=None):
         base = tmp()

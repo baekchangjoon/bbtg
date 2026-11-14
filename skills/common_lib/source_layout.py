@@ -549,8 +549,22 @@ def _statements(text: str, prefix_regex: str):
     return found
 
 
+_UNRECOGNIZED_SOURCESETS = re.compile(
+    r"""sourceSets\s*\[|sourceSets\s*\.\s*(?:named|getByName|findByName|maybeCreate|getAt|all|configureEach|matching|whenObjectAdded)\b"""
+    r"""|sourceSets\s*\.\s*(?:main|test)\s*[{(]|sourceSets\s*\.\s*(?:main|test)\s*\.\s*(?:java|resources)\s*[{(]"""
+    r"""|\b(?:getByName|named|findByName|maybeCreate|getAt)\s*\(\s*['"](?:main|test)['"]\s*\)"""
+    r"""|\bwith\s*\(\s*sourceSets""")
+
+
 def _source_dirs(text: str, which: str, kind: str, default: tuple) -> tuple:
-    """sourceSets 선언을 반영한 (which=main|test, kind=java|resources) 디렉터리 튜플."""
+    """sourceSets 선언을 반영한 (which=main|test, kind=java|resources) 디렉터리 튜플.
+
+    `text` 는 모듈 자신의 build 파일 텍스트이며, 루트의 `allprojects{}`(루트 모듈 포함)·`subprojects{}`(하위 모듈만) 블록이
+    앞에 붙어 있을 수 있다(`_gradle_module`). 리터럴 파서가 읽지 못하는 main/test 접근 형태(`sourceSets["main"]`,
+    `named("main")`, `getByName`, `sourceSets.main {}` 등)는 기본값으로 조용히 넘기지 않고 fail closed 한다(§5.3).
+    """
+    if _UNRECOGNIZED_SOURCESETS.search(text):
+        raise LayoutError("build_unsupported: gradle sourceSets dynamic")
     statements = []
     for set_block in _blocks(text, "sourceSets"):
         for body in _blocks(set_block, which):
@@ -712,8 +726,13 @@ def _gradle_release(root: Path, module_dir: Path, is_root: bool) -> Optional[int
 def _gradle_module(root: Path, path: str, name: str) -> Module:
     module_dir = root if path == "." else root / path
     is_root = path == "."
-    text = _own_gradle_text(root, module_dir, is_root)
-    plain = _remove_blocks(_remove_blocks(text, "allprojects"), "subprojects")
+    own_text = _own_gradle_text(root, module_dir, is_root)
+    plain = _remove_blocks(_remove_blocks(own_text, "allprojects"), "subprojects")
+    text = own_text
+    if not is_root:                     # 루트의 allprojects{}·subprojects{} 의 sourceSets 를 하위 모듈이 상속(자체 선언이 뒤에 와서 덮는다)
+        root_file = _gradle_file(root, "build")
+        root_text = _read_text(root_file) if root_file else ""
+        text = "\n".join(_blocks(root_text, "allprojects") + _blocks(root_text, "subprojects") + [own_text])
     defaults = GRADLE_DEFAULTS
     source_roots = _source_dirs(text, "main", "java", defaults["source_roots"])
     resource_roots = _source_dirs(text, "main", "resources", defaults["resource_roots"])
