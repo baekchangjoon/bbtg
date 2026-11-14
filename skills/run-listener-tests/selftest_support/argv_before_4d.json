@@ -1,0 +1,603 @@
+{
+ "_source": "Task 16 Step 0 capture (P-13) — pre-4d executors, .superpowers/sdd/2026-11-14-batch-forms-4d/capture-executor-argv.py at BASE 5ed05d8; paths normalised to <P>",
+ "_compose_config": {
+  "name": "docker",
+  "networks": {
+   "default": {
+    "name": "docker_default"
+   }
+  },
+  "services": {
+   "db": {
+    "command": [
+     "--character-set-server=utf8mb4",
+     "--collation-server=utf8mb4_0900_ai_ci",
+     "--max-connections=300",
+     "--default-time-zone=+00:00"
+    ],
+    "environment": {
+     "MYSQL_DATABASE": "orderdb",
+     "MYSQL_PASSWORD": "order_pass",
+     "MYSQL_ROOT_PASSWORD": "root_pass",
+     "MYSQL_USER": "order_user"
+    },
+    "healthcheck": {
+     "interval": "3s",
+     "retries": 60,
+     "test": [
+      "CMD",
+      "mysqladmin",
+      "ping",
+      "-h",
+      "127.0.0.1",
+      "-uorder_user",
+      "-porder_pass"
+     ],
+     "timeout": "3s"
+    },
+    "image": "mysql:8",
+    "networks": {
+     "default": null
+    },
+    "ports": [
+     {
+      "mode": "ingress",
+      "protocol": "tcp",
+      "published": "13307",
+      "target": 3306
+     }
+    ],
+    "volumes": [
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "read_only": true,
+      "source": "<P>/docker/init-db",
+      "target": "/docker-entrypoint-initdb.d",
+      "type": "bind"
+     }
+    ]
+   },
+   "kafka": {
+    "environment": {
+     "KAFKA_ADVERTISED_LISTENERS": "INTERNAL://kafka:9092,EXTERNAL://localhost:19092",
+     "KAFKA_AUTO_CREATE_TOPICS_ENABLE": "true",
+     "KAFKA_CONTROLLER_LISTENER_NAMES": "CONTROLLER",
+     "KAFKA_CONTROLLER_QUORUM_VOTERS": "1@kafka:9093",
+     "KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS": 0,
+     "KAFKA_INTER_BROKER_LISTENER_NAME": "INTERNAL",
+     "KAFKA_LISTENERS": "INTERNAL://:9092,EXTERNAL://:19092,CONTROLLER://:9093",
+     "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP": "INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT",
+     "KAFKA_NODE_ID": 1,
+     "KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR": 1,
+     "KAFKA_PROCESS_ROLES": "broker,controller",
+     "KAFKA_TRANSACTION_STATE_LOG_MIN_ISR": 1,
+     "KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR": 1
+    },
+    "healthcheck": {
+     "interval": "5s",
+     "retries": 24,
+     "test": [
+      "CMD-SHELL",
+      "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"
+     ]
+    },
+    "image": "apache/kafka:3.8.0",
+    "networks": {
+     "default": null
+    },
+    "ports": [
+     {
+      "mode": "ingress",
+      "protocol": "tcp",
+      "published": "19092",
+      "target": 19092
+     }
+    ]
+   },
+   "listener": {
+    "build": {
+     "context": "<P>",
+     "dockerfile": "docker/Dockerfile"
+    },
+    "depends_on": {
+     "db": {
+      "condition": "service_healthy",
+      "required": true
+     },
+     "kafka": {
+      "condition": "service_healthy",
+      "required": true
+     },
+     "rabbitmq": {
+      "condition": "service_healthy",
+      "required": true
+     }
+    },
+    "entrypoint": [
+     "java",
+     "-jar",
+     "/app/app.jar"
+    ],
+    "environment": {
+     "APP_PARTNER_BASE_URL": "http://wiremock:8080",
+     "JAVA_TOOL_OPTIONS": "${JAVA_TOOL_OPTIONS:-}",
+     "SPRING_DATASOURCE_PASSWORD": "order_pass",
+     "SPRING_DATASOURCE_URL": "jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC",
+     "SPRING_DATASOURCE_USERNAME": "order_user",
+     "SPRING_KAFKA_BOOTSTRAP_SERVERS": "kafka:9092",
+     "SPRING_RABBITMQ_HOST": "rabbitmq",
+     "SPRING_RABBITMQ_PORT": "5672",
+     "TZ": "UTC"
+    },
+    "networks": {
+     "default": null
+    },
+    "profiles": [
+     "listener"
+    ],
+    "restart": "no",
+    "volumes": [
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-agent",
+      "target": "/jacoco",
+      "type": "bind"
+     },
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-output",
+      "target": "/jacoco-output",
+      "type": "bind"
+     }
+    ]
+   },
+   "listener-isolated": {
+    "build": {
+     "context": "<P>",
+     "dockerfile": "docker/Dockerfile"
+    },
+    "depends_on": {
+     "db": {
+      "condition": "service_healthy",
+      "required": true
+     },
+     "kafka": {
+      "condition": "service_healthy",
+      "required": true
+     },
+     "rabbitmq": {
+      "condition": "service_healthy",
+      "required": true
+     }
+    },
+    "entrypoint": [
+     "java",
+     "-cp",
+     "/app/app.jar",
+     "-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+     "org.springframework.boot.loader.launch.PropertiesLauncher"
+    ],
+    "environment": {
+     "APP_PARTNER_BASE_URL": "http://wiremock:8080",
+     "JAVA_TOOL_OPTIONS": "${JAVA_TOOL_OPTIONS:-}",
+     "SPRING_DATASOURCE_PASSWORD": "order_pass",
+     "SPRING_DATASOURCE_URL": "jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC",
+     "SPRING_DATASOURCE_USERNAME": "order_user",
+     "SPRING_KAFKA_BOOTSTRAP_SERVERS": "kafka:9092",
+     "SPRING_RABBITMQ_HOST": "rabbitmq",
+     "SPRING_RABBITMQ_PORT": "5672",
+     "TZ": "UTC"
+    },
+    "networks": {
+     "default": null
+    },
+    "profiles": [
+     "listener"
+    ],
+    "restart": "no",
+    "volumes": [
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-agent",
+      "target": "/jacoco",
+      "type": "bind"
+     },
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-output",
+      "target": "/jacoco-output",
+      "type": "bind"
+     },
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "read_only": true,
+      "source": "<P>/docker/bbtg-override",
+      "target": "/bbtg",
+      "type": "bind"
+     }
+    ]
+   },
+   "rabbitmq": {
+    "environment": {
+     "RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS": "-rabbit collect_statistics_interval 500"
+    },
+    "healthcheck": {
+     "interval": "5s",
+     "retries": 24,
+     "test": [
+      "CMD",
+      "rabbitmq-diagnostics",
+      "-q",
+      "ping"
+     ]
+    },
+    "image": "rabbitmq:3.13-management",
+    "networks": {
+     "default": null
+    },
+    "ports": [
+     {
+      "mode": "ingress",
+      "protocol": "tcp",
+      "published": "5673",
+      "target": 5672
+     },
+     {
+      "mode": "ingress",
+      "protocol": "tcp",
+      "published": "15673",
+      "target": 15672
+     }
+    ]
+   },
+   "scheduled": {
+    "build": {
+     "context": "<P>",
+     "dockerfile": "docker/Dockerfile"
+    },
+    "depends_on": {
+     "db": {
+      "condition": "service_healthy",
+      "required": true
+     },
+     "kafka": {
+      "condition": "service_healthy",
+      "required": true
+     },
+     "rabbitmq": {
+      "condition": "service_healthy",
+      "required": true
+     }
+    },
+    "entrypoint": [
+     "java",
+     "-jar",
+     "/app/app.jar"
+    ],
+    "environment": {
+     "JAVA_TOOL_OPTIONS": "${JAVA_TOOL_OPTIONS:-}",
+     "SPRING_DATASOURCE_PASSWORD": "order_pass",
+     "SPRING_DATASOURCE_URL": "jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC",
+     "SPRING_DATASOURCE_USERNAME": "order_user",
+     "SPRING_KAFKA_BOOTSTRAP_SERVERS": "kafka:9092",
+     "SPRING_RABBITMQ_HOST": "rabbitmq",
+     "SPRING_RABBITMQ_PORT": "5672",
+     "TZ": "UTC"
+    },
+    "networks": {
+     "default": null
+    },
+    "profiles": [
+     "scheduled"
+    ],
+    "restart": "no",
+    "volumes": [
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-agent",
+      "target": "/jacoco",
+      "type": "bind"
+     },
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-output",
+      "target": "/jacoco-output",
+      "type": "bind"
+     }
+    ]
+   },
+   "scheduled-inject": {
+    "build": {
+     "context": "<P>",
+     "dockerfile": "docker/Dockerfile"
+    },
+    "depends_on": {
+     "db": {
+      "condition": "service_healthy",
+      "required": true
+     },
+     "kafka": {
+      "condition": "service_healthy",
+      "required": true
+     },
+     "rabbitmq": {
+      "condition": "service_healthy",
+      "required": true
+     }
+    },
+    "entrypoint": [
+     "java",
+     "-cp",
+     "/app/app.jar",
+     "-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+     "org.springframework.boot.loader.launch.PropertiesLauncher"
+    ],
+    "environment": {
+     "JAVA_TOOL_OPTIONS": "${JAVA_TOOL_OPTIONS:-}",
+     "SPRING_DATASOURCE_PASSWORD": "order_pass",
+     "SPRING_DATASOURCE_URL": "jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC",
+     "SPRING_DATASOURCE_USERNAME": "order_user",
+     "SPRING_KAFKA_BOOTSTRAP_SERVERS": "kafka:9092",
+     "SPRING_RABBITMQ_HOST": "rabbitmq",
+     "SPRING_RABBITMQ_PORT": "5672",
+     "TZ": "UTC"
+    },
+    "networks": {
+     "default": null
+    },
+    "profiles": [
+     "scheduled"
+    ],
+    "restart": "no",
+    "volumes": [
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-agent",
+      "target": "/jacoco",
+      "type": "bind"
+     },
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-output",
+      "target": "/jacoco-output",
+      "type": "bind"
+     },
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "read_only": true,
+      "source": "<P>/docker/bbtg-override",
+      "target": "/bbtg",
+      "type": "bind"
+     }
+    ]
+   },
+   "wiremock": {
+    "image": "wiremock/wiremock:3.5.4",
+    "networks": {
+     "default": null
+    },
+    "ports": [
+     {
+      "mode": "ingress",
+      "protocol": "tcp",
+      "published": "9091",
+      "target": 8080
+     }
+    ]
+   }
+  }
+ },
+ "boot": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "package_expr",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "test",
+     "-pl",
+     ".",
+     "-Dtest=InventoryListenerOnStockListenerBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/orderdb_TR16shr?connectionTimeZone=UTC",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-Dtest.listener.batch-map-dir=<P>/.bbtg/artifacts/batch-map",
+     "-Dtest.listener.shared.db-url=jdbc:mysql://localhost:13307/orderdb_TR16shr?connectionTimeZone=UTC",
+     "-Dtest.listener.shared.container=bbtg-R16-listener",
+     "-Dtest.listener.resources=<P>/.bbtg/artifacts/batch-runs/R16/resources.txt",
+     "-Dtest.listener.startup-allowance=20",
+     "-Dtest.kafka.bootstrap=localhost:19092",
+     "-Dtest.broker.url=amqp://guest:guest@localhost:5673",
+     "-Dtest.rabbit.mgmt-url=http://localhost:15673",
+     "-Dtest.rabbit.stats-interval-ms=500",
+     "-Dtest.db.admin.url=jdbc:mysql://localhost:13307/orderdb",
+     "-Dtest.db.admin.user=root",
+     "-Dtest.schema.base=orderdb",
+     "-Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql",
+     "-Dtest.schema.ddl-strategy=files",
+     "-Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt",
+     "-Dtest.schema.container-url=jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC",
+     "-Dtest.schema.dialect=mysql",
+     "-Dtest.schema.grant=true",
+     "-Dtest.scheduled.launcher-class=",
+     "-Dtest.rabbit.ctl-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"exec\", \"-T\", \"rabbitmq\", \"rabbitmqctl\"]",
+     "-DexcludedGroups=diagnostic"
+    ]
+   }
+  ]
+ },
+ "test_task": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "package_expr",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "verify",
+     "-pl",
+     ".",
+     "-Pbb",
+     "-Dtest=InventoryListenerOnStockListenerBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/orderdb_TR16shr?connectionTimeZone=UTC",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-Dtest.listener.batch-map-dir=<P>/.bbtg/artifacts/batch-map",
+     "-Dtest.listener.shared.db-url=jdbc:mysql://localhost:13307/orderdb_TR16shr?connectionTimeZone=UTC",
+     "-Dtest.listener.shared.container=bbtg-R16-listener",
+     "-Dtest.listener.resources=<P>/.bbtg/artifacts/batch-runs/R16/resources.txt",
+     "-Dtest.listener.startup-allowance=20",
+     "-Dtest.kafka.bootstrap=localhost:19092",
+     "-Dtest.broker.url=amqp://guest:guest@localhost:5673",
+     "-Dtest.rabbit.mgmt-url=http://localhost:15673",
+     "-Dtest.rabbit.stats-interval-ms=500",
+     "-Dtest.db.admin.url=jdbc:mysql://localhost:13307/orderdb",
+     "-Dtest.db.admin.user=root",
+     "-Dtest.schema.base=orderdb",
+     "-Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql",
+     "-Dtest.schema.ddl-strategy=files",
+     "-Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt",
+     "-Dtest.schema.container-url=jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC",
+     "-Dtest.schema.dialect=mysql",
+     "-Dtest.schema.grant=true",
+     "-Dtest.scheduled.launcher-class=",
+     "-Dtest.rabbit.ctl-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"exec\", \"-T\", \"rabbitmq\", \"rabbitmqctl\"]",
+     "-DexcludedGroups=diagnostic"
+    ]
+   }
+  ]
+ },
+ "test_cmd": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "package_expr",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "bash",
+     "-c",
+     "echo InventoryListenerOnStockListenerBlackBoxTest -Dtest.server.url= '-Dtest.db.url=jdbc:mysql://localhost:13307/orderdb_TR16shr?connectionTimeZone=UTC' -Dtest.db.user=u -Dtest.wiremock.url=http://localhost:9091 -Djunit.jupiter.execution.parallel.config.fixed.parallelism=2 -Dtest.run.id=R16 -Dtest.batch.launcher=docker '-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]' -Dtest.batch.jacoco-opts= -Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16 -Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output -Dtest.listener.batch-map-dir=<P>/.bbtg/artifacts/batch-map '-Dtest.listener.shared.db-url=jdbc:mysql://localhost:13307/orderdb_TR16shr?connectionTimeZone=UTC' -Dtest.listener.shared.container=bbtg-R16-listener -Dtest.listener.resources=<P>/.bbtg/artifacts/batch-runs/R16/resources.txt -Dtest.listener.startup-allowance=20 -Dtest.kafka.bootstrap=localhost:19092 -Dtest.broker.url=amqp://guest:guest@localhost:5673 -Dtest.rabbit.mgmt-url=http://localhost:15673 -Dtest.rabbit.stats-interval-ms=500 -Dtest.db.admin.url=jdbc:mysql://localhost:13307/orderdb -Dtest.db.admin.user=root -Dtest.schema.base=orderdb -Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql -Dtest.schema.ddl-strategy=files -Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt '-Dtest.schema.container-url=jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC' -Dtest.schema.dialect=mysql -Dtest.schema.grant=true -Dtest.scheduled.launcher-class= '-Dtest.rabbit.ctl-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"exec\", \"-T\", \"rabbitmq\", \"rabbitmqctl\"]' -DexcludedGroups=diagnostic"
+    ]
+   }
+  ]
+ },
+ "include_tags": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "package_expr",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "test",
+     "-pl",
+     ".",
+     "-Dtest=InventoryListenerOnStockListenerBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/orderdb_TR16shr?connectionTimeZone=UTC",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-Dtest.listener.batch-map-dir=<P>/.bbtg/artifacts/batch-map",
+     "-Dtest.listener.shared.db-url=jdbc:mysql://localhost:13307/orderdb_TR16shr?connectionTimeZone=UTC",
+     "-Dtest.listener.shared.container=bbtg-R16-listener",
+     "-Dtest.listener.resources=<P>/.bbtg/artifacts/batch-runs/R16/resources.txt",
+     "-Dtest.listener.startup-allowance=20",
+     "-Dtest.kafka.bootstrap=localhost:19092",
+     "-Dtest.broker.url=amqp://guest:guest@localhost:5673",
+     "-Dtest.rabbit.mgmt-url=http://localhost:15673",
+     "-Dtest.rabbit.stats-interval-ms=500",
+     "-Dtest.db.admin.url=jdbc:mysql://localhost:13307/orderdb",
+     "-Dtest.db.admin.user=root",
+     "-Dtest.schema.base=orderdb",
+     "-Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql",
+     "-Dtest.schema.ddl-strategy=files",
+     "-Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt",
+     "-Dtest.schema.container-url=jdbc:mysql://db:3306/orderdb?connectionTimeZone=UTC",
+     "-Dtest.schema.dialect=mysql",
+     "-Dtest.schema.grant=true",
+     "-Dtest.scheduled.launcher-class=",
+     "-Dtest.rabbit.ctl-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"exec\", \"-T\", \"rabbitmq\", \"rabbitmqctl\"]",
+     "-Dgroups=slow"
+    ]
+   }
+  ]
+ }
+}

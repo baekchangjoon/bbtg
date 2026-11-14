@@ -52,7 +52,7 @@ class AmbiguousMain(Exception):
 
 
 class ClasspathError(Exception):
-    """copy-dependencies 실패 — prepare-test-env 는 exit 2 + 출력 마지막 30줄 (spec §11)."""
+    """비 Boot 런타임 의존 복사(빌드 어댑터의 복사 단계) 실패 — prepare-test-env 는 exit 2 + 출력 마지막 30줄 (spec §11)."""
 
 
 @dataclass
@@ -170,7 +170,7 @@ def _read(path: Path) -> str:
 
 
 def build_text(root: Path, build: Optional[str] = None) -> str:
-    """pom·gradle 텍스트(주석 제거) 연결. Ant·Eclipse 는 build.xml·.classpath 텍스트도 이어 붙인다(§6.2a)."""
+    """pom·gradle 텍스트(주석 제거) 연결. Ant·Eclipse 는 빌드 정의 파일(build_adapters.base.ANT_ECLIPSE_TEXT_FILES) 텍스트도 이어 붙인다(§6.2a)."""
     names = ["pom.xml", "build.gradle", "build.gradle.kts"]
     if build in ("ant", "eclipse"):
         from common_lib.build_adapters.base import ANT_ECLIPSE_TEXT_FILES      # 지연 import — build_adapters 는 module top 에서 이 모듈을 import 하지 않는다(P-6)
@@ -303,9 +303,29 @@ def runnable(checks: dict) -> bool:
                 and checks.get("main_class") and checks.get("xml_namespaces") in (None, True) and checks.get("jdeps") == "ok")
 
 
+def _maven_module(project: Project):
+    """resolve_nonboot_classpath 의 빌드 모듈 — project.module_root(4d scan_project) 가 루트와 다르면 그 상대 경로, 아니면 루트 모듈 "."."""
+    from common_lib.source_layout import Module
+    path = "."
+    mroot = getattr(project, "module_root", None)
+    if mroot is not None:
+        try:
+            path = Path(mroot).resolve().relative_to(Path(project.root).resolve()).as_posix() or "."
+        except ValueError:
+            path = "."
+    return Module(path, Path(mroot or project.root).name, ("src/main/java",), ("src/main/resources",), "src/test/java", "src/test/resources",
+                  "target/classes", None, "jar")
+
+
 def resolve_nonboot_classpath(project: Project, jar, resolve=True, force=None, runner=default_runner, jdeps="auto") -> Classpath:
-    """비 Boot classpath 전략 (spec §7.1). resolve=False 는 빌드 전 정적 예측(copy_dependencies, resolved=false).
-    force="copy_dependencies" 는 프로브가 NoClassDefFoundError 를 본 뒤의 폴백(runtime_fallback=true)."""
+    """비 Boot classpath 전략 (spec §7.1, 4d §3.2 R-F5). resolve=False 는 빌드 전 정적 예측(copy_dependencies, resolved=false).
+    force="copy_dependencies" 는 프로브가 NoClassDefFoundError 를 본 뒤의 폴백(runtime_fallback=true).
+    jar_checks·runnable 판정·force 폴백은 여기 남고, 복사 단계·lib_dir 은 빌드 어댑터(MavenAdapter.copy_runtime_libs / runtime_classpath)에 위임한다.
+    어댑터의 BuildFailed 는 이 함수의 계약대로 ClasspathError(출력 꼬리)로 바꾼다."""
+    from common_lib.build_adapters.base import BuildFailed, BuildOptions          # 지연 import (P-6)
+    from common_lib.build_adapters.maven import MavenAdapter
+    adapter, module = MavenAdapter(), _maven_module(project)
+    root = Path(project.root)
     jar = Path(jar) if jar else None
     rel = None
     if jar is not None:
@@ -314,19 +334,27 @@ def resolve_nonboot_classpath(project: Project, jar, resolve=True, force=None, r
         except ValueError:
             rel = str(jar)
     if not resolve:
+        try:
+            lib_static = adapter.runtime_classpath(root, module, BuildOptions(), False).lib_dir
+        except Exception:                                                    # noqa: BLE001 — 깨진 pom 은 정적 예측을 막지 않는다(경로 규칙은 같다)
+            from common_lib.build_adapters.base import module_prefix
+            from common_lib.build_adapters.maven import LIB_DIR
+            lib_static = module_prefix(module) + LIB_DIR
         checks = jar_checks(project, None)
         checks.update({"resolved": False, "jar": jar.name if jar else None})
-        return Classpath("copy_dependencies", rel, "target/bbtg-lib", "/app/app.jar:/app/lib/*", checks)
+        return Classpath("copy_dependencies", rel, lib_static, "/app/app.jar:/app/lib/*", checks)
     checks = jar_checks(project, jar, runner, jdeps) if force is None else {"forced": force}
     checks["resolved"] = True
     if force is None and runnable(checks):
         return Classpath("runnable_jar", rel, None, "/app/app.jar", checks)
-    rc, out = runner(COPY_DEPS, project.root, 900)
-    if rc != 0:
-        raise ClasspathError("\n".join(out.splitlines()[-30:]))
+    try:
+        lib_dir = adapter.copy_runtime_libs(root, module, BuildOptions(), runner)
+    except BuildFailed as exc:
+        text = str(exc)
+        raise ClasspathError(text.split("\n", 1)[1] if text.startswith("build_failed:") and "\n" in text else text)
     if force is not None:
         checks["runtime_fallback"] = True
-    return Classpath("copy_dependencies", rel, "target/bbtg-lib", "/app/app.jar:/app/lib/*", checks)
+    return Classpath("copy_dependencies", rel, lib_dir, "/app/app.jar:/app/lib/*", checks)
 
 
 class RuntimeAdapter(abc.ABC):
@@ -383,7 +411,8 @@ class NonBootAdapter(RuntimeAdapter):
     """spring·plain 공통: `java -cp /bbtg-overlay:<classpath>` 엔트리포인트, -D·overlay 주입, §7.1 classpath 전략."""
 
     def package_command(self, build):
-        return ["./gradlew", "-q", "jar"] if build == "gradle" else ["mvn", "-q", "-DskipTests", "package"]
+        from common_lib.build_adapters import registry as build_registry          # 지연 import (P-6) — 명령 리터럴의 정본은 빌드 어댑터 (R-20)
+        return (build_registry.by_id(build) or build_registry.by_id("maven"))().legacy_argv("plain_jar")
 
     def packaging(self):
         return "plain_jar"

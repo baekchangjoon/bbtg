@@ -54,7 +54,7 @@ class AntAdapter(BuildAdapter):
     def test_step(self, root, module, test_classes, invocation, sys_props, env, opts):
         raise NotImplementedError(_TODO)
 
-    def test_reports_dir(self, root, module, run_id):
+    def test_reports_dir(self, root, module, run_id, task=None):
         raise NotImplementedError(_TODO)
 
     def class_output_dirs(self, root, module):

@@ -2318,6 +2318,47 @@ check("REQ-589c: overlay_files_for / probe _overlay_files / _fallback_files_pres
       (rbj.overlay_files_for([{"overrides": _ov15}], _vals15, _d15), pf._overlay_files({"overrides": _ov15}, _vals15, _d15), pf._fallback_files_present(_ov15, _d15)),
       (_want15, _want15, True))
 
+
+# 4d Task 16 carry (Task 14): copy-dependencies 폴백 재빌드의 Dockerfile COPY 원본 — runtime.json app_artifact 가 artifact_file(실제 jar 이름)보다 우선한다.
+# 분류자 jar(x-1.0-all.jar = shade 산출물, x-1.0.jar = 원본) 에서 폴백(copy_dependencies)은 원본 jar + lib 이 맞다(shade jar + lib 은 클래스 중복) —
+# render_dockerfile 의 R-22 단일 규칙(app_artifact 우선)을 그대로 쓴다. main_from_cli 는 artifact_file 로 jar 의 파일 이름만 넘긴다(target/target/… 방지).
+class _NBA16(_NBA):
+    def classpath_strategy(self, project, jar, **kw):
+        from common_lib.runtime_adapters.base import Classpath
+        rel = "target/" + Path(jar).name
+        return Classpath("copy_dependencies", rel, "target/bbtg-lib", "/app/app.jar:/app/lib/*", {"forced": kw.get("force"), "runtime_fallback": True})
+
+
+_orig_by_id16 = pf.registry.by_id
+pf.registry.by_id = lambda _id: _NBA16
+try:
+    _rb16 = _rebuild_proj()
+    _rt16 = json.loads((_rb16 / ".bbtg/artifacts/test-env/runtime.json").read_text(encoding="utf-8"))
+    _rt16.update({"jar": "target/x-1.0-all.jar", "app_artifact": "target/x-1.0.jar"})
+    (_rb16 / ".bbtg/artifacts/test-env/runtime.json").write_text(json.dumps(_rt16), encoding="utf-8")
+    pf._default_rebuild(_rb16, _FakeOps(), "x-1.0-all.jar", _rb16 / "docker", _rb16 / "docker/docker-compose.yml")()
+    _rb16b = _rebuild_proj()
+    _rt16b = json.loads((_rb16b / ".bbtg/artifacts/test-env/runtime.json").read_text(encoding="utf-8"))
+    _rt16b.pop("jar")
+    (_rb16b / ".bbtg/artifacts/test-env/runtime.json").write_text(json.dumps(_rt16b), encoding="utf-8")
+    pf._default_rebuild(_rb16b, _FakeOps(), "x.jar", _rb16b / "docker", _rb16b / "docker/docker-compose.yml")()
+    _pf_src16 = (_SKILL / "probe_forms.py").read_text(encoding="utf-8")
+    check("Carry T14: probe_forms copy-dependencies rebuild — app_artifact wins over the classifier jar name (x-1.0-all.jar); artifact_file is a bare jar name",
+          ((_rb16 / "docker/Dockerfile").read_text(encoding="utf-8"), (_rb16b / "docker/Dockerfile").read_text(encoding="utf-8").splitlines()[1],
+           "_default_rebuild(project_dir, ops, Path(runtime.get(\"jar\") or \"\").name" in _pf_src16),
+          ("FROM eclipse-temurin:17-jre\nCOPY target/x-1.0.jar /app/app.jar\nCOPY target/bbtg-lib /app/lib\n", "COPY target/x.jar /app/app.jar", True))
+finally:
+    pf.registry.by_id = _orig_by_id16
+
+# 4d Task 16: 실행기 빌드 어댑터 이행 (REQ-599a·c·d, 604b, 589c, 600a — 공통 정의 common_lib/selftest_parts/executors.py)
+from common_lib.selftest_parts import executors as _sp_exec  # noqa: E402
+try:
+    _sp_exec.run(check, _skips, "run-batch-job")
+    _sp_exec.run_repackage_digest(check, "run-batch-job")
+except Exception:  # noqa: BLE001 — 미구현·회귀를 실패 한 줄로 남긴다 (traceback 꼬리)
+    import traceback as _tb16
+    check("Task 16 executor selftest part runs without exception (run-batch-job)", _tb16.format_exc()[-1200:], None)
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))

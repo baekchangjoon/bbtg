@@ -35,6 +35,7 @@ EXPECTED_MESSAGES = (
     "build_unsupported: eclipse user library %s",
     "build_unsupported: eclipse container %s",
     "build_unsupported: tool JDK %d < required %d (use --tool-java-home)",
+    "build_unsupported: tool JDK javac not found (use --tool-java-home)",   # Task 16 carry T5
     "build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)",
     "build_unsupported: %s build does not support --test-task/--test-cmd (ant/eclipse test task option)",
     "build_unsupported: gradle runtime classpath not implemented yet",      # interim — removed by Task 17

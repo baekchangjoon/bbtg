@@ -20,8 +20,9 @@ import argparse, json, os, re, secrets, shutil, signal, subprocess, sys, tempfil
 from collections import OrderedDict
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common_lib import build_cli, executor_build  # noqa: E402
 from common_lib.coverage_tools import (  # noqa: E402
-    detect_build_system, load_test_assets_scan, resolve_test_invocation, find_jacoco_jar, find_jacoco_common_version, compose_dir,
+    load_test_assets_scan, resolve_test_invocation, find_jacoco_jar, find_jacoco_common_version, jacoco_precheck, compose_dir,
     build_sys_props, build_test_command, parse_test_counts, redact_sys_props, redact_text, precheck_compose, EXIT_OK, EXIT_TESTS,
     EXIT_PRECHECK, normalize_project_name, valid_run_id, parallelism_props, tag_props, package_command, prepare_run_dir, run_exec_files,
     build_batch_sys_props, run_step)
@@ -516,12 +517,12 @@ def parse_args(argv=None):
     ap.add_argument("--wiremock-url", default=""); ap.add_argument("--batch-parallelism", type=int, default=None); ap.add_argument("--run-id", default="")
     ap.add_argument("--no-coverage", action="store_true"); ap.add_argument("--include-tags", default="")
     ap.add_argument("--build-override", action="store_true", help="pre-step: 2차 오버라이드 + 등록 어댑터의 주입 러너(inject_runner) → docker/bbtg-override/override.jar")
-    ap.add_argument("--javac", default=""); ap.add_argument("--java-release", type=int, default=None)
+    ap.add_argument("--javac", default="")                              # --java-release 는 build_cli 공통 인자 (--build-override 의 javac --release)
     ap.add_argument("--probe-startup", action="store_true", help="pre-step: 별도 compose 프로젝트 실측 → .bbtg/artifacts/test-env/dbjob-startup.json")
     ap.add_argument("--adapter", action="append", default=[], metavar="LIB=ID", help="--probe-startup 강제 어댑터 (등록되지 않은 id 면 exit 2)")
     ap.add_argument("--ready-timeout", type=int, default=120, help="공유 SUT 준비 게이트 시한(초, 기본 120)")
     ap.add_argument("--ready-poll-seconds", type=float, default=1.0, help="준비 게이트 조회 간격(초, 기본 1)")
-    ap.add_argument("--skip-package", action="store_true", help="compose build 전 mvn package/gradle bootJar 를 생략")
+    ap.add_argument("--skip-package", action="store_true", help="compose build 전 패키징 단계(빌드 어댑터)를 생략")
     ap.add_argument("--test-timeout", type=int, default=1800)
     ap.add_argument("--no-shared", action="store_true", help="공유 SUT 를 띄우지 않음 (공유 모드 테스트 클래스가 있으면 exit 3)")
     ap.add_argument("--keep-infra", action="store_true", help="실행기가 띄운 기반 서비스(db·wiremock)도 종료 시 남긴다")
@@ -531,6 +532,7 @@ def parse_args(argv=None):
     ap.add_argument("--batch-map-dir", default=BATCH_MAP_DIR, help="batch-map 디렉터리 (기본 .bbtg/artifacts/batch-map)")
     ap.add_argument("--test-env", default="", help="prepare-test-env 산출물 경로 (기본: .bbtg/artifacts/test-env/*.json 중 dbjob 섹션이 있는 것)")
     ap.add_argument("--dry-run", action="store_true", help="precheck 후 공유 SUT 명령·게이트 SQL·테스트 명령·sys props 를 (비밀값 마스킹해) 출력하고 종료")
+    build_cli.add_build_args(ap)                                       # 4d §10.1 공통 인자
     return ap.parse_args(argv)
 
 
@@ -663,8 +665,18 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
         host_url, attached = pg_url_with_tz(a.db_url)
         if attached:
             print("⚠️  --db-url 에 세션 TimeZone 파라미터가 없어 %s 를 붙입니다 (spec §3.2 — 컨테이너·테스트 JVM 시계 기준 UTC)" % PG_TZ_PARAM)
-    build = detect_build_system(project_dir)
-    server_dir = project_dir / (a.server_dir or ("build/server" if build == "gradle" else "target/server"))
+    try:                                                                # 4d §10.1: classify → layout → module → 도구 JDK (사유면 EXIT_PRECHECK)
+        ctx = executor_build.resolve(project_dir, build_cli.build_options(a), None, run_id, packaging_planned=not a.skip_package)
+        if not a.no_coverage and jacoco_precheck(ctx.java_release):
+            raise executor_build.BuildPrecheck(jacoco_precheck(ctx.java_release))     # R-14 (사유가 아닌 안내 문구)
+        if not a.skip_package:
+            ctx.package_step()
+    except executor_build.BuildPrecheck as exc:
+        fail(str(exc))
+    for w in ctx.warnings:
+        print("⚠️  %s" % w)
+    build = ctx.build
+    server_dir = ctx.server_dir(a.server_dir)
     jacoco_opts, cli_jar = "", None
     if not a.no_coverage:
         ver = find_jacoco_common_version(); agent = find_jacoco_jar("org.jacoco.agent", ver); cli_jar = find_jacoco_jar("org.jacoco.cli", ver)
@@ -707,8 +719,12 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
         + dbjob_sys_props(project_dir / a.batch_map_dir, shared_host_url, shared_name if needs_shared else "", allowance, launcher_class) \
         + schema_sys_props(host_url, a.db_admin_user, admin_password, schema_base or "", ddl_files, ddl_strategy, st.registry,
                            container_base_url, dialect if mysqlish else "mysql", launcher_class) \
-        + extras + tag_props(a.include_tags, build)
-    cmd = build_test_command(project_dir, invocation, a.test_classes, props)
+        + extras + tag_props(a.include_tags, build) + ctx.resource_props()   # 4d Task 15: -Dbbtg.resource.roots
+    try:
+        step = ctx.test_step(a.test_classes, invocation, props, {})
+    except executor_build.BuildPrecheck as exc:
+        fail(str(exc))
+    cmd = step.argv
     if a.dry_run:
         print("  [dry-run] 대상 batch-map %d개 (공유 %d, 테스트별 %d, 주입 %d), run 스키마=%s"
               % (len(selected), len(shared), len(isolated), len(inject), dbj_schema or "없음"))
@@ -719,7 +735,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
                 for key, sql in sqls.items():
                     for one in (sql if isinstance(sql, list) else [sql]):
                         print("    [%s] %s: %s" % (lib, key, one))
-        print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
+        print("  테스트 실행: %s" % (" ".join(redact_sys_props(cmd)) if cmd is not None else step.label))
         for p in redact_sys_props(props):
             print("    %s" % p)
         return EXIT_OK
@@ -761,9 +777,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
 
     # ---- 패키징·이미지 빌드 ----
     if not a.skip_package:
-        pk = package_command(build)
-        print("  패키징: %s" % " ".join(pk))
-        run_step(pk, project_dir, "패키징", env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
+        executor_build.package_or_exit(ctx)                              # adapter.package(runtime 패키징 의도), 실패 exit 2
     run_step(base + ["build", SERVICE] + ([INJECT_SERVICE] if inject else []), project_dir, "%s 이미지 빌드" % SERVICE)
 
     # ---- 공유 SUT + 준비 게이트 (spec §3.2) ----
@@ -782,16 +796,16 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
                                              encoding="utf-8")
 
     # ---- 테스트 ----
-    print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
+    print("  테스트 실행: %s" % (" ".join(redact_sys_props(cmd)) if cmd is not None else step.label))
     # 테스트 stdout 을 실시간으로 흘린다(비밀값 마스킹) — 긴 실행의 진행과 진단 마커(BBTG_E2E_MARK 등)를 종료 전에 볼 수 있다(REQ-351c)
-    rc, out, err, timed_out = run_tests_interruptible(cmd, project_dir, a.test_timeout, st, env=admin_env(admin_password, db_password),   # 관리자 비밀번호는 env 로만 (T12-c)
-                                                      echo=lambda line: print(redact_text(line), end="" if line.endswith("\n") else "\n", flush=True))
+    rc, out, err, timed_out = (executor_build.run_test(step, None)[:4] if cmd is None else run_tests_interruptible(cmd, project_dir, a.test_timeout, st, env=admin_env(admin_password, db_password),   # 관리자 비밀번호는 env 로만 (T12-c)
+                                                      echo=lambda line: print(redact_text(line), end="" if line.endswith("\n") else "\n", flush=True)))
     print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:
         st.timed_out = True
         print("❌ 테스트 타임아웃 (%ds) — 프로세스 그룹 종료, 중단 경로 정리(컨테이너·레지스트리 스키마)" % a.test_timeout)
         return EXIT_TESTS
-    ran, failures, errors, _skipped = parse_test_counts(out + err, project_dir, invocation)
+    ran, failures, errors, _skipped = ctx.test_counts(out + err, invocation)
     result = EXIT_OK
     if ran is None:
         print("❌ 테스트 결과를 파싱할 수 없습니다 (surefire 요약/Gradle XML 없음) — 실행 로그를 확인하세요"); result = EXIT_TESTS
@@ -802,7 +816,8 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
     if not a.no_coverage and result == EXIT_OK:
         report_shared_exit(st)
         stop_shared(st, drop_schema=True)                                # dumponexit → exec 를 머지하려면 먼저 내린다
-        result = merge_coverage(st, out_dir, server_dir, cli_jar, a.base_package, include_previous=bool(a.server_dir))
+        result = merge_coverage(st, out_dir, server_dir, cli_jar, a.base_package, include_previous=bool(a.server_dir),
+                                   module=ctx.module, adapter=ctx.adapter)
     return result
 
 
@@ -912,12 +927,21 @@ def invoke_rx(lib: str):
     return re.compile(r"BBTG_INVOKE target=%s:\S* result=(OK|ERROR)\b(.*)" % re.escape(lib))
 
 
+def _build_ctx(a, project_dir: Path):
+    """pre-step 용 빌드 컨텍스트 (4d §10.1 — 도구 JDK 검사는 pre-step 의 javac 검사가 맡는다). 사유면 EXIT_PRECHECK."""
+    try:
+        return executor_build.resolve(project_dir, build_cli.build_options(a), packaging_planned=False, check_tool=False)
+    except executor_build.BuildPrecheck as exc:
+        fail(str(exc))
+
+
 def run_build_override(a, project_dir: Path) -> None:
     """2차 오버라이드 4종 + 등록 어댑터의 주입 러너(inject_runner) + 3a ListenerIsolationConfig → docker/bbtg-override/override.jar (REQ-349).
     주입 러너는 스케줄러·Jackson 을 리플렉션으로만 쓰므로 classpath 에 없어도 컴파일된다. javac 실패는 로그 마지막 40줄 + exit 3."""
-    build = detect_build_system(project_dir)
-    if find_app_jar(project_dir) is None:
-        fail("빌드 산출물 jar 없음(target/*.jar 또는 build/libs/*.jar) — 먼저 패키징하세요: %s" % " ".join(package_command(build)))
+    ctx = _build_ctx(a, project_dir)
+    build = ctx.build
+    if ctx.find_jar() is None:
+        fail("빌드 산출물 jar 없음(%s) — 먼저 패키징하세요: %s" % (ctx.artifact_hint(), ctx.package_text()))
     javac = find_javac(a.javac)
     major = javac_major(javac) if javac else 0
     if major < MIN_TOOL_JAVAC:
@@ -929,7 +953,8 @@ def run_build_override(a, project_dir: Path) -> None:
     if release > major:
         fail("--release %d 이 호스트 javac %d 보다 높습니다 — 더 새 JDK 를 지정하세요" % (release, major))
     try:
-        out = build_override(project_dir, build, release, javac, extra_sources=dbjob_override_sources(), tool_major=major)
+        out = build_override(project_dir, build, release, javac, extra_sources=dbjob_override_sources(), tool_major=major, module=ctx.module,
+                             artifact_dir=ctx.artifact_dir(), artifact_hint=ctx.artifact_hint(), package_hint=ctx.package_text())
     except OverrideBuildError as exc:
         fail("\n".join(str(exc).splitlines()[-BUILD_LOG_LINES:]))
     with zipfile.ZipFile(out) as z:
@@ -994,9 +1019,10 @@ class _ProbeRun:
     # ---- 실측 ①~⑤
     def measure(self) -> None:
         a, r = self.a, self.result
-        jar = find_app_jar(self.project_dir)
+        bctx = _build_ctx(self.a, self.project_dir)
+        jar = bctx.find_jar()
         if jar is None:
-            raise _StepError("jar", "빌드 산출물 jar 없음(target/*.jar 또는 build/libs/*.jar) — 먼저 패키징하세요: %s" % " ".join(package_command(detect_build_system(self.project_dir))))
+            raise _StepError("jar", "빌드 산출물 jar 없음(%s) — 먼저 패키징하세요: %s" % (bctx.artifact_hint(), bctx.package_text()))
         boot, not_boot = manifest_is_boot_loader(jar)
         r["injection_loader_ok"] = bool(boot)
         if not boot:

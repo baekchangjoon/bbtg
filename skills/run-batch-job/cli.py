@@ -10,14 +10,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib.coverage_tools import (  # noqa: E402
-    detect_build_system, load_test_assets_scan, resolve_test_invocation, find_jacoco_jar, find_jacoco_common_version,
+    load_test_assets_scan, resolve_test_invocation, find_jacoco_jar, find_jacoco_common_version, jacoco_precheck,
     compose_cmd, compose_dir, build_sys_props, build_test_command, parse_test_counts, generate_report, print_summary, redact_sys_props,
     redact_text, precheck_compose,
     EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK, _ACTIVE, DRAIN_TIMEOUT, RUN_ID_RE,
-    normalize_project_name, valid_run_id, parallelism_props, tag_props, package_command, prepare_run_dir, run_exec_files,
+    normalize_project_name, valid_run_id, parallelism_props, tag_props, package_command, prepare_run_dir, run_exec_files,  # package_command·build_test_command: 호환 재노출 (실행은 빌드 어댑터)
     tail_lines, kill_process_group, drain_after_kill, run_test_process, build_batch_sys_props, leak_check,
     install_signal_cleanup, write_run_record, summarize_runs, merge_exec, run_step, validate_jvm_props, register_secrets, secret_literals, SECRET_KEY_RX)
-from common_lib import config_sources, forms, source_layout  # noqa: E402
+from common_lib import build_cli, config_sources, executor_build, forms, source_layout  # noqa: E402
 from common_lib.entry_point import EntryPoint  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, artifact_sha256  # noqa: E402
 from common_lib.shared_sut import compose_config, literal, parse_db_url, service_env  # noqa: E402
@@ -423,12 +423,14 @@ def main():
     ap.add_argument("--no-coverage", action="store_true"); ap.add_argument("--include-tags", default="")
     ap.add_argument("--launch", action="store_true", help="배치 1회 실행: --launch -- <args>"); ap.add_argument("--server-dir", default=""); ap.add_argument("--test-timeout", type=int, default=1800)
     ap.add_argument("--jvm-prop", action="append", default=[], metavar="KEY=VALUE", help="비 Boot 실행에 -DKEY=VALUE 를 JAVA_TOOL_OPTIONS 로 추가 (허용 문자 검사)")
-    ap.add_argument("--skip-package", action="store_true", help="compose build 전 mvn package/gradle bootJar 를 생략 (jar 가 이미 최신일 때)")
+    ap.add_argument("--skip-package", action="store_true", help="compose build 전 패키징 단계(빌드 어댑터)를 생략 (jar 가 이미 최신일 때)")
     ap.add_argument("--probe-forms", action="store_true", help="pre-step: 비 Boot(F2) 진입점 설정 주입 실효 프로브 → .bbtg/artifacts/test-env/forms-probe.json (exit 0/1/3/4/130)")
     ap.add_argument("--db-admin-user", default="root", help="--probe-forms 프로브 스키마·계정, 1회 실행형 F9 테스트 스키마 생성용 관리자 (기본 root)")
     ap.add_argument("--db-admin-password", default="", help="관리자 비밀번호 (기본 compose db 의 MYSQL_ROOT_PASSWORD) — 테스트 JVM 에는 env 로만 넘긴다")
+    build_cli.add_build_args(ap)                                       # 4d §10.1: --build·--module·--java-release·--tool-java-home …
     ap.add_argument("launch_args", nargs="*")
     a = ap.parse_args()
+    opts = build_cli.build_options(a)
     project_dir = Path(a.project_dir).resolve()
     if a.run_id and not valid_run_id(a.run_id):
         print("❌ --run-id 는 영숫자 1~10자여야 합니다 (받은 값: %r). tid = T<runId><nonce 4><seq 4> 이고 생성 테스트가 "
@@ -461,7 +463,7 @@ def main():
         lenv, extra = {}, []
         if is_nonboot(project_dir):                                    # 비 Boot(F2): 테스트 경로와 같은 사전 검사·주입 — 원래 설정(원래 DB·외부 URL)으로 뜨지 않게 (F-1)
             lcfg = forms_config(project_dir, cdir, run_id, a.jvm_prop)
-            lerrs = forms_precheck(project_dir, compose_path, detect_build_system(project_dir)) + lcfg["errors"]
+            lerrs = forms_precheck(project_dir, compose_path, executor_build.build_id(project_dir, opts)) + lcfg["errors"]
             if lerrs:
                 for e in lerrs:
                     print("❌ %s" % e)
@@ -492,8 +494,23 @@ def main():
             print("❌ 배치 실행 타임아웃 (%ds) — 프로세스 그룹 종료·컨테이너 정리 후 실패" % a.test_timeout)
             sys.exit(EXIT_TESTS)
         sys.exit(rc)
-    build = detect_build_system(project_dir)
-    server_dir = project_dir / (a.server_dir or ("build/server" if build == "gradle" else "target/server")); server_dir.mkdir(parents=True, exist_ok=True)
+    try:                                                                # 4d §10.1: classify → layout → module → 도구 JDK (사유면 EXIT_PRECHECK)
+        ctx = executor_build.resolve(project_dir, opts, load_runtime(project_dir), run_id, packaging_planned=not a.skip_package)
+    except executor_build.BuildPrecheck as exc:
+        print("❌ %s" % exc); sys.exit(EXIT_PRECHECK)
+    for w in ctx.warnings:
+        print("⚠️  %s" % w)
+    build = ctx.build
+    if not a.no_coverage:
+        jmsg = jacoco_precheck(ctx.java_release)                         # R-14: JaCoCo < 0.8.11 × Java 21+
+        if jmsg:
+            print("❌ %s" % jmsg); sys.exit(EXIT_PRECHECK)
+    if not a.skip_package:
+        try:
+            ctx.package_step()                                          # 패키징 사유(gradle 없음·Boot×Ant 등)는 비용 큰 단계 전에
+        except executor_build.BuildPrecheck as exc:
+            print("❌ %s" % exc); sys.exit(EXIT_PRECHECK)
+    server_dir = ctx.server_dir(a.server_dir); server_dir.mkdir(parents=True, exist_ok=True)
     jacoco_opts = ""
     if not a.no_coverage:
         ver = find_jacoco_common_version(); agent = find_jacoco_jar("org.jacoco.agent", ver); cli = find_jacoco_jar("org.jacoco.cli", ver)
@@ -529,6 +546,7 @@ def main():
             print("❌ %s" % redact_text(e))
         sys.exit(EXIT_PRECHECK)
     props += fprops + [p for p in ocfg["props"] if p not in fprops]
+    props += ctx.resource_props()                                       # 4d Task 15: -Dbbtg.resource.roots (모듈 "." 은 src/main/resources)
     fenv = {**fenv, **ocfg["env"], **secret_env(a.db_password)}   # 앱 DB 비밀번호는 -D 대신 env BBTG_DB_PASSWORD 로만 (T12-e)
     oschema = ocfg["schema"]
     if oschema:                                                   # 시그널 경로: 컨테이너·overlay 정리 뒤 레지스트리 스키마 DROP (run-scheduled-job 과 같은 순서)
@@ -536,17 +554,19 @@ def main():
         late_cleanup.append(_drop)
     run_step(base + ["up", "-d"], project_dir, "인프라 기동(compose up)")                         # 인프라 (profiles 밖의 batch 는 뜨지 않음)
     if not a.skip_package:                                                                       # Dockerfile 이 COPY 할 jar 를 먼저 만든다 (E2E 스크래치에는 target/ 이 없다)
-        pk = package_command(build, load_runtime(project_dir).get("runtime") or "boot")
-        print("  패키징: %s" % " ".join(pk))
-        run_step(pk, project_dir, "패키징", env={**os.environ, "MAVEN_OPTS": os.environ.get("MAVEN_OPTS", "")})
+        executor_build.package_or_exit(ctx)                              # adapter.package(runtime 패키징 의도) + 비 Boot runtime.json 갱신, 실패 exit 2
     stale = probe_stale(project_dir)                                                             # 실제로 돌 jar(패키징 뒤)가 프로브한 jar 인지 compose build 전에 다시 확인 (#2, S-I5)
     if stale:
         print("❌ %s" % stale)
         sys.exit(EXIT_PRECHECK)
     run_step(base + ["build", "batch"], project_dir, "batch 이미지 빌드")
-    cmd = build_test_command(project_dir, invocation, a.test_classes, props)
-    print("  테스트 실행: %s" % " ".join(redact_sys_props(cmd)))
-    rc, out, err, timed_out, leaked_on_timeout = run_test_process(cmd, project_dir, a.test_timeout, run_id, env=fenv or None)   # 비밀이 든 값은 env 로 (E-20)
+    try:
+        step = ctx.test_step(a.test_classes, invocation, props, fenv)
+    except executor_build.BuildPrecheck as exc:
+        print("❌ %s" % exc); sys.exit(EXIT_PRECHECK)
+    print("  테스트 실행: %s" % (" ".join(redact_sys_props(step.argv)) if step.argv is not None else step.label))
+    rc, out, err, timed_out, leaked_on_timeout = executor_build.run_test(          # 비밀이 든 값은 env 로 (E-20)
+        step, lambda argv: run_test_process(argv, project_dir, a.test_timeout, run_id, env=fenv or None))
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:
         print("❌ 테스트 타임아웃 (%ds) — 프로세스 그룹 종료, bbtg.run=%s 컨테이너 %d개 정리" % (a.test_timeout, run_id, len(leaked_on_timeout)))
@@ -557,7 +577,7 @@ def main():
             dropped = _drop()
             print("⚠️  레지스트리 테스트 스키마 %d개 DROP (실패 %s)" % (len(dropped["dropped"]), dropped["failed"] + dropped["rejected"]))
         sys.exit(EXIT_TESTS)
-    ran, failures, errors, skipped = parse_test_counts(out + err, project_dir, invocation)   # 4-튜플 (coverage_tools 계약)
+    ran, failures, errors, skipped = ctx.test_counts(out + err, invocation)   # 4-튜플 (coverage_tools 계약, 4d 모듈 인지)
     summary = summarize_runs(run_dir) if any(run_dir.glob("*.json")) else {"runs": 0}
     print("  배치 실행 %d회, summary=%s" % (summary.get("runs", 0), json.dumps(summary)))
     exit_code = EXIT_OK
@@ -572,7 +592,7 @@ def main():
         if merged == 0:
             print("❌ 배치 미실행 — 머지할 exec 가 없습니다 (테스트가 BatchLauncher 를 거치지 않았거나 JAVA_TOOL_OPTIONS 주입 실패)"); exit_code = EXIT_TESTS
         else:
-            summary_cov = generate_report(project_dir, server_dir, cli, a.base_package)
+            summary_cov = ctx.report(server_dir, cli, a.base_package)
             if summary_cov:
                 print_summary(summary_cov, a.base_package)
             else:

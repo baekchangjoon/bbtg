@@ -429,7 +429,7 @@ def stop_shared(st: SharedState, drop_schema: bool) -> None:
             print("⚠️  run 스키마 %s DROP 실패: %s" % (st.shared["schema"], redact_text((p.stderr or "").strip()[-200:])), file=sys.stderr)
 
 
-def merge_coverage(st: SharedState, out_dir: Path, server_dir: Path, cli_jar, base_package: str, include_previous: bool) -> int:
+def merge_coverage(st: SharedState, out_dir: Path, server_dir: Path, cli_jar, base_package: str, include_previous: bool, module=None, adapter=None) -> int:
     """이 run 의 exec(공유 SUT·폴백 인스턴스) → server-coverage.exec 머지 → 리포트. Returns: EXIT_OK / EXIT_TESTS.
     공유 SUT 는 호출 전에 내려 둔다 (dumponexit)."""
     dest = server_dir / "server-coverage.exec"
@@ -443,7 +443,7 @@ def merge_coverage(st: SharedState, out_dir: Path, server_dir: Path, cli_jar, ba
         print("❌ %s — 커버리지 게이트를 통과로 보지 않습니다" % merge_msg)
         return EXIT_TESTS
     print("  %s" % merge_msg)
-    summary_cov = generate_report(st.cwd, server_dir, cli_jar, base_package)
+    summary_cov = generate_report(st.cwd, server_dir, cli_jar, base_package, module, adapter)   # 4d: 모듈 인지 (None 이면 지금 경로)
     if not summary_cov:
         print("❌ 커버리지 리포트 생성 실패 — 커버리지 게이트를 통과로 보지 않습니다")
         return EXIT_TESTS

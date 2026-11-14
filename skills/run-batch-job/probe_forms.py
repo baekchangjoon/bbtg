@@ -582,11 +582,11 @@ def _replace_all(writes: list) -> None:
                 tmp.unlink()
             except OSError:
                 pass
-        raise ProbeAbort("copy-dependencies 폴백 파일 쓰기 실패: %s" % exc)
+        raise ProbeAbort("런타임 의존 복사(copy_dependencies) 폴백 파일 쓰기 실패: %s" % exc)
 
 
 def _default_rebuild(project_dir: Path, ops, artifact_file: str, cdir: Path, compose_path: Path):
-    """runnable_jar 판정이 틀렸을 때(클래스 로딩 오류) copy-dependencies 로 바꾼다: runtime.json · Dockerfile · compose batch 엔트리포인트를 함께 갱신하고 이미지를 다시 빌드한다.
+    """runnable_jar 판정이 틀렸을 때(클래스 로딩 오류) copy_dependencies 전략으로 바꾼다: runtime.json · Dockerfile · compose batch 엔트리포인트를 함께 갱신하고 이미지를 다시 빌드한다.
     엔트리포인트를 그대로 두면 /app/lib 가 classpath 에 없어 재시도와 이후 테스트 실행이 같은 오류로 끝난다."""
     def rebuild() -> dict:
         rt = json.loads((project_dir / RUNTIME_JSON).read_text(encoding="utf-8"))
@@ -601,12 +601,12 @@ def _default_rebuild(project_dir: Path, ops, artifact_file: str, cdir: Path, com
         try:
             cp = adapter.classpath_strategy(project, project_dir / (rt.get("jar") or rt.get("app_artifact") or ("target/" + artifact_file)), force="copy_dependencies")
         except ClasspathError as exc:
-            raise ProbeAbort("copy-dependencies 폴백 실패:\n%s" % exc)
+            raise ProbeAbort("런타임 의존 복사(copy_dependencies) 폴백 실패:\n%s" % exc)
         rt.update(cp.to_json())
         rt["entrypoint"] = adapter.compose_entrypoint(cp)
         compose_text = set_batch_entrypoint(compose_path.read_text(encoding="utf-8") if compose_path.is_file() else "", rt["entrypoint"])
         if compose_text is None:
-            raise ProbeAbort("compose 파일 %s 에서 batch 서비스 entrypoint 줄을 찾지 못해 copy-dependencies 폴백을 적용할 수 없습니다" % compose_path)
+            raise ProbeAbort("compose 파일 %s 에서 batch 서비스 entrypoint 줄을 찾지 못해 copy_dependencies 폴백을 적용할 수 없습니다" % compose_path)
         _replace_all([(project_dir / RUNTIME_JSON, json.dumps(rt, indent=2, ensure_ascii=False)),
                       (cdir / "Dockerfile", _render_plain().render_dockerfile(rt, Path(rt.get("jar") or artifact_file).name)),
                       (compose_path, compose_text)])
@@ -664,7 +664,7 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str, ops
         return EXIT_PRECHECK
     jar_digest = artifact_sha256(project_dir)                 # 프로브하는 jar 의 내용 다이제스트(coverage_tools.jar_content_digest, E-15) — 이미지 빌드 전에 고정
     if not jar_digest:
-        print("❌ runtime.json 의 jar(%s)가 없습니다 — mvn package 뒤 다시 실행하세요" % runtime.get("jar"))
+        print("❌ runtime.json 의 jar(%s)가 없습니다 — 패키징 뒤 다시 실행하세요" % runtime.get("jar"))
         return EXIT_PRECHECK
     compose_path = project_dir / a.docker_compose
     cfg = shared_sut.compose_config(compose_path, profiles=("batch",))
@@ -685,7 +685,7 @@ def main_from_cli(a, project_dir: Path, base: list, cdir: Path, run_id: str, ops
     ops = (ops_factory or Ops)(base, project_dir, a.db_admin_user, admin_password, a.wiremock_url or "http://localhost:9091",
                                db_type=runtime.get("db_type") or "mysql")
     try:
-        res = run_probe(ops, project_dir, targets, runtime, run_id, _default_rebuild(project_dir, ops, runtime.get("jar") or "", cdir, compose_path), cdir=cdir)
+        res = run_probe(ops, project_dir, targets, runtime, run_id, _default_rebuild(project_dir, ops, Path(runtime.get("jar") or "").name, cdir, compose_path), cdir=cdir)
     except ProbeAbort as exc:
         print("❌ %s" % redact_text(str(exc)))
         leaks = getattr(exc, "probe_leaks", [])

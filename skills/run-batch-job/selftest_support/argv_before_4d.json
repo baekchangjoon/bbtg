@@ -1,0 +1,230 @@
+{
+ "_source": "Task 16 Step 0 capture (P-13) — pre-4d executors, .superpowers/sdd/2026-11-14-batch-forms-4d/capture-executor-argv.py at BASE 5ed05d8; paths normalised to <P>",
+ "boot": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "run_step",
+    "label": "패키징",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "test",
+     "-pl",
+     ".",
+     "-Dtest=SettlementJobBatchBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-DexcludedGroups=diagnostic"
+    ],
+    "env_keys": [
+     "BBTG_DB_PASSWORD"
+    ]
+   }
+  ]
+ },
+ "nonboot": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "run_step",
+    "label": "패키징",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "test",
+     "-pl",
+     ".",
+     "-Dtest=PlainJobBatchBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-DexcludedGroups=diagnostic"
+    ],
+    "env_keys": [
+     "BBTG_DB_PASSWORD"
+    ]
+   }
+  ]
+ },
+ "test_task": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "run_step",
+    "label": "패키징",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "verify",
+     "-pl",
+     ".",
+     "-Pbb",
+     "-Dtest=SettlementJobBatchBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-DexcludedGroups=diagnostic"
+    ],
+    "env_keys": [
+     "BBTG_DB_PASSWORD"
+    ]
+   }
+  ]
+ },
+ "test_cmd": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "run_step",
+    "label": "패키징",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "bash",
+     "-c",
+     "echo SettlementJobBatchBlackBoxTest -Dtest.server.url= -Dtest.db.url=jdbc:mysql://localhost:13307/settledb -Dtest.db.user=u -Dtest.wiremock.url=http://localhost:9091 -Djunit.jupiter.execution.parallel.config.fixed.parallelism=2 -Dtest.run.id=R16 -Dtest.batch.launcher=docker '-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]' -Dtest.batch.jacoco-opts= -Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16 -Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output -DexcludedGroups=diagnostic"
+    ],
+    "env_keys": [
+     "BBTG_DB_PASSWORD"
+    ]
+   }
+  ]
+ },
+ "include_tags": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "run_step",
+    "label": "패키징",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "test",
+     "-pl",
+     ".",
+     "-Dtest=SettlementJobBatchBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-Dgroups=slow"
+    ],
+    "env_keys": [
+     "BBTG_DB_PASSWORD"
+    ]
+   }
+  ]
+ },
+ "empty": {
+  "exit": 1,
+  "calls": [
+   {
+    "kind": "run_step",
+    "label": "패키징",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "test",
+     "-pl",
+     ".",
+     "-Dtest=SettlementJobBatchBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-DexcludedGroups=diagnostic"
+    ],
+    "env_keys": [
+     "BBTG_DB_PASSWORD"
+    ]
+   }
+  ]
+ }
+}

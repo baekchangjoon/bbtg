@@ -42,7 +42,7 @@ from common_lib.coverage_tools import jar_content_digest  # noqa: E402
 from common_lib.startup_probe import find_app_jar  # noqa: E402
 from common_lib import build_cli, java_level as _java_level, source_layout as _sl  # noqa: E402
 from common_lib.build_adapters import registry as build_registry  # noqa: E402
-from common_lib.build_adapters.base import BuildOptions, BuildUnsupported, module_prefix  # noqa: E402
+from common_lib.build_adapters.base import BuildFailed, BuildOptions, BuildUnsupported, module_prefix  # noqa: E402
 import importlib.util as _ilu  # noqa: E402
 _rp_spec = _ilu.spec_from_file_location("pte_render_plain", Path(__file__).resolve().parent / "render_plain.py")
 render_plain = _ilu.module_from_spec(_rp_spec)
@@ -991,10 +991,12 @@ class TestEnvDetector:
         return None
 
     def _maven_cmd(self) -> str:
-        return "./mvnw" if (self.root / "mvnw").is_file() else "mvn"
+        from common_lib.build_adapters import maven as _maven_adapter      # 4d 빌드 lint: 명령 이름의 정본은 빌드 어댑터
+        return _maven_adapter.wrapper_or_cli(self.root)
 
     def _gradle_cmd(self) -> str:
-        return "./gradlew" if (self.root / "gradlew").is_file() else "gradle"
+        from common_lib.build_adapters import gradle as _gradle_adapter
+        return _gradle_adapter.wrapper_or_cli(self.root)
 
     def _resolve(self, val: str) -> str:
         if not val:
@@ -1491,7 +1493,7 @@ class TestEnvDetector:
 
     def detect_runtime(self, db: dict):
         """비 Boot 앱의 runtime 섹션 (spec §7.1·§7.3, 4b §6.2). 게이트 밖(Boot·미정·형태 신호 없음)이면 None (REQ-526c).
-        resolve_classpath=False 는 빌드 전 정적 예측, True 는 실제 jar 판정 + copy-dependencies (실패 시 ClasspathError)."""
+        resolve_classpath=False 는 빌드 전 정적 예측, True 는 실제 jar 판정 + 빌드 어댑터의 런타임 의존 복사 (실패 시 ClasspathError)."""
         project, rt, runtime = self.nonboot()
         if runtime is None:
             return None
@@ -2086,7 +2088,7 @@ if __name__ == "__main__":
     parser.add_argument("--kafka-host-port", type=int, default=DEFAULT_KAFKA_HOST_PORT, help="Kafka EXTERNAL 호스트 포트 (기본 19092)")
     parser.add_argument("--rabbit-host-port", type=int, default=DEFAULT_RABBIT_HOST_PORT, help="RabbitMQ AMQP 호스트 포트 (기본 5673)")
     parser.add_argument("--rabbit-mgmt-host-port", type=int, default=DEFAULT_RABBIT_MGMT_HOST_PORT, help="RabbitMQ management 호스트 포트 (기본 15673)")
-    parser.add_argument("--resolve-classpath", action="store_true", help="비 Boot 앱: 빌드된 jar 로 실행 jar 판정 + copy-dependencies 폴백 (먼저 mvn package)")
+    parser.add_argument("--resolve-classpath", action="store_true", help="비 Boot 앱: 빌드된 jar 로 실행 jar 판정 + 런타임 의존 복사 폴백 (먼저 빌드 도구로 패키징)")
     build_cli.add_build_args(parser)                 # 4d §10.1 공통 인자 (--build·--module·--java-release·--boot-major … ·--layout)
     args = parser.parse_args()
 
@@ -2104,7 +2106,7 @@ if __name__ == "__main__":
                                build_opts=build_cli.build_options(args), layout=_layout)
     try:
         result = detector.analyze()
-    except (ClasspathError, render_plain.SandboxError, ModuleSelectionError) as exc:          # copy-dependencies 실패·샌드박스 렌더링 불가 → 비 Boot 서비스를 만들지 않는다 (spec §7.3·§11)
+    except (ClasspathError, BuildFailed, render_plain.SandboxError, ModuleSelectionError) as exc:          # copy-dependencies 실패·샌드박스 렌더링 불가 → 비 Boot 서비스를 만들지 않는다 (spec §7.3·§11)
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(2)
     print(json.dumps(result, indent=2, ensure_ascii=False))

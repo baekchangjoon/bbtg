@@ -25,6 +25,15 @@ SECTION_TARGETS = ("skills/generate-batch-tests/SKILL.md", "skills/generate-sche
 RUNTIME_TOKENS = ("bootJar", "BOOT-INF", "PropertiesLauncher", "JarLauncher", "spring-boot-maven-plugin")
 RUNTIME_PREFIXES = ("javax.", "jakarta.")
 BEGIN, END = "<!-- forms:begin -->", "<!-- forms:end -->"
+# 빌드 lint (4d spec §3.2, Task 16): 빌드 도구 리터럴은 build_adapters/ 밖(배치 파이프라인 .py)에 없어야 한다.
+# P-5: RUNTIME_TARGETS ∪ FORMS_TARGETS 중 .py 만 + 명시 목록 — SKILL.md(.md)는 보지 않는다(사용자 안내의 mvn·<module>/target 은 정당).
+# skills/common_lib/junit_runner.py 는 Task 21 이 만든 뒤 목록에 더한다(없는 대상은 missing_targets 에 잡힌다).
+BUILD_TOKENS = ("mvn", "mvnw", "gradlew", "dependency:copy-dependencies", "dependency:build-classpath", "copy-dependencies", "build.xml", ".classpath",
+                "ANT_HOME", "--init-script")
+BUILD_TARGETS = sorted(set([t for t in RUNTIME_TARGETS + FORMS_TARGETS if t.endswith(".py")] + [
+    "skills/run-batch-job/cli.py", "skills/run-scheduled-job/cli.py", "skills/run-listener-tests/cli.py", "skills/run-dbjob-tests/cli.py",
+    "skills/prepare-test-env/cli.py", "skills/common_lib/runtime_adapters/base.py", "skills/common_lib/startup_probe.py",
+    "skills/common_lib/run_resources.py", "skills/common_lib/source_layout.py", "skills/common_lib/toolchain.py", "skills/common_lib/build_cli.py"]))
 
 
 def _target_text(repo, rel) -> Optional[str]:
@@ -50,7 +59,7 @@ def _target_text(repo, rel) -> Optional[str]:
 
 
 def missing_targets(repo) -> list:
-    return [rel for rel in dict.fromkeys(RUNTIME_TARGETS + FORMS_TARGETS) if _target_text(repo, rel) is None]
+    return [rel for rel in dict.fromkeys(RUNTIME_TARGETS + FORMS_TARGETS + BUILD_TARGETS) if _target_text(repo, rel) is None]
 
 
 def _hits(repo, targets, tokens, prefixes=()) -> list:
@@ -88,3 +97,26 @@ def forms_tokens() -> list:
 
 def scan_forms(repo) -> list:
     return _hits(repo, FORMS_TARGETS, forms_tokens())
+
+
+def _build_regex(token: str) -> str:
+    """`.classpath` 는 파일 이름 리터럴로 본다 — 뒤만 식별자 경계(`.classpath_strategy` 속성 접근은 제외), 나머지는 forms.token_regex."""
+    if token == ".classpath":
+        return r"\.classpath(?![A-Za-z0-9_])"
+    from common_lib.forms import token_regex
+    return token_regex(token)
+
+
+def scan_build(repo) -> list:
+    """BUILD_TARGETS(주석 마스킹 뒤) 의 BUILD_TOKENS 히트 [(rel, line, token)] — 비어야 한다 (REQ-599b)."""
+    patterns = [(t, re.compile(_build_regex(t))) for t in BUILD_TOKENS]
+    out = []
+    for rel in BUILD_TARGETS:
+        text = _target_text(repo, rel)
+        if text is None:
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            for token, rx in patterns:
+                if rx.search(line):
+                    out.append((rel, n, token))
+    return out

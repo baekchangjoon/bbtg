@@ -79,14 +79,16 @@ def detect_java_release(project_dir: Path, build: str) -> int:
     return MIN_RELEASE
 
 
-def build_override(project_dir: Path, build: str, release: int, javac: str = "javac", extra_sources=(), tool_major=None, module=None, artifact_dir=None) -> Path:
+def build_override(project_dir: Path, build: str, release: int, javac: str = "javac", extra_sources=(), tool_major=None, module=None, artifact_dir=None,
+                   artifact_hint=None, package_hint=None) -> Path:
     """템플릿 override 소스 → docker/bbtg-override/override.jar (REQ-118). jar 를 풀어 BOOT-INF/lib/*.jar + BOOT-INF/classes 를 classpath 로 쓴다.
     Quartz(`quartz-<버전>.jar`)가 BOOT-INF/lib 에 없으면 QuartzTriggerRunner 는 소스 복사·컴파일에서 뺀다.
     extra_sources: 같은 패키지(io.bbtg.override)에 함께 넣을 추가 소스 경로(3a run-listener-tests 의 ListenerIsolationConfig.java)."""
     project_dir = Path(project_dir)
     jar = find_app_jar(project_dir, module=module, artifact_dir=artifact_dir)     # 4d: 둘 다 None 이면 4c 와 같다 (R-F5)
     if jar is None:
-        raise OverrideBuildError("빌드 산출물 jar 없음(target/*.jar 또는 build/libs/*.jar) — 먼저 패키징하세요 (%s)" % " ".join(package_command(build)))
+        raise OverrideBuildError("빌드 산출물 jar 없음(%s) — 먼저 패키징하세요 (%s)" % (artifact_hint or "target/*.jar 또는 build/libs/*.jar",
+                                                                              package_hint or " ".join(package_command(build))))   # 4d: 실행기는 어댑터 경로·argv 를 넘긴다
     ok, why = manifest_is_boot_loader(jar)
     if not ok:
         raise OverrideBuildError("%s 는 Boot 로더 레이아웃이 아님(%s) — 주입 경로 불가, 프로퍼티 경로만 생성하세요" % (jar.name, why))

@@ -1,0 +1,370 @@
+{
+ "_source": "Task 16 Step 0 capture (P-13) — pre-4d executors, .superpowers/sdd/2026-11-14-batch-forms-4d/capture-executor-argv.py at BASE 5ed05d8; paths normalised to <P>",
+ "_compose_config": {
+  "name": "docker",
+  "networks": {
+   "default": {
+    "name": "docker_default"
+   }
+  },
+  "services": {
+   "db": {
+    "command": [
+     "--character-set-server=utf8mb4",
+     "--collation-server=utf8mb4_0900_ai_ci",
+     "--max-connections=300",
+     "--default-time-zone=+00:00"
+    ],
+    "environment": {
+     "MYSQL_DATABASE": "dbjobdb",
+     "MYSQL_PASSWORD": "dbjob_pass",
+     "MYSQL_ROOT_PASSWORD": "root_pass",
+     "MYSQL_USER": "dbjob_user"
+    },
+    "healthcheck": {
+     "interval": "3s",
+     "retries": 60,
+     "test": [
+      "CMD",
+      "mysqladmin",
+      "ping",
+      "-h",
+      "127.0.0.1",
+      "-udbjob_user",
+      "-pdbjob_pass"
+     ],
+     "timeout": "3s"
+    },
+    "image": "mysql:8",
+    "networks": {
+     "default": null
+    },
+    "ports": [
+     {
+      "mode": "ingress",
+      "protocol": "tcp",
+      "published": "13307",
+      "target": 3306
+     }
+    ],
+    "volumes": [
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "read_only": true,
+      "source": "<P>/docker/init-db",
+      "target": "/docker-entrypoint-initdb.d",
+      "type": "bind"
+     }
+    ]
+   },
+   "dbjob": {
+    "build": {
+     "context": "<P>",
+     "dockerfile": "docker/Dockerfile"
+    },
+    "depends_on": {
+     "db": {
+      "condition": "service_healthy",
+      "required": true
+     }
+    },
+    "entrypoint": [
+     "java",
+     "-jar",
+     "/app/app.jar"
+    ],
+    "environment": {
+     "APP_PARTNER_BASE_URL": "http://wiremock:8080",
+     "JAVA_TOOL_OPTIONS": "${JAVA_TOOL_OPTIONS:-}",
+     "SPRING_DATASOURCE_PASSWORD": "dbjob_pass",
+     "SPRING_DATASOURCE_URL": "jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC",
+     "SPRING_DATASOURCE_USERNAME": "dbjob_user",
+     "TZ": "UTC"
+    },
+    "networks": {
+     "default": null
+    },
+    "profiles": [
+     "dbjob"
+    ],
+    "volumes": [
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-agent",
+      "target": "/jacoco",
+      "type": "bind"
+     },
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-output",
+      "target": "/jacoco-output",
+      "type": "bind"
+     }
+    ]
+   },
+   "dbjob-isolated": {
+    "build": {
+     "context": "<P>",
+     "dockerfile": "docker/Dockerfile"
+    },
+    "depends_on": {
+     "db": {
+      "condition": "service_healthy",
+      "required": true
+     }
+    },
+    "entrypoint": [
+     "java",
+     "-cp",
+     "/app/app.jar",
+     "-Dloader.path=/bbtg,BOOT-INF/classes,BOOT-INF/lib",
+     "org.springframework.boot.loader.launch.PropertiesLauncher"
+    ],
+    "environment": {
+     "APP_PARTNER_BASE_URL": "http://wiremock:8080",
+     "JAVA_TOOL_OPTIONS": "${JAVA_TOOL_OPTIONS:-}",
+     "SPRING_DATASOURCE_PASSWORD": "dbjob_pass",
+     "SPRING_DATASOURCE_URL": "jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC",
+     "SPRING_DATASOURCE_USERNAME": "dbjob_user",
+     "TZ": "UTC"
+    },
+    "networks": {
+     "default": null
+    },
+    "profiles": [
+     "dbjob"
+    ],
+    "restart": "no",
+    "volumes": [
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-agent",
+      "target": "/jacoco",
+      "type": "bind"
+     },
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "source": "<P>/docker/jacoco-output",
+      "target": "/jacoco-output",
+      "type": "bind"
+     },
+     {
+      "bind": {
+       "create_host_path": true
+      },
+      "read_only": true,
+      "source": "<P>/docker/bbtg-override",
+      "target": "/bbtg",
+      "type": "bind"
+     }
+    ]
+   },
+   "wiremock": {
+    "image": "wiremock/wiremock:3.5.4",
+    "networks": {
+     "default": null
+    },
+    "ports": [
+     {
+      "mode": "ingress",
+      "protocol": "tcp",
+      "published": "9091",
+      "target": 8080
+     }
+    ]
+   }
+  }
+ },
+ "boot": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "package_expr",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "test",
+     "-pl",
+     ".",
+     "-Dtest=DbschedulerSendMailJsonDbJobBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/dbjobdb_TR16dbj?connectionTimeZone=UTC",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-Dtest.dbjob.batch-map-dir=<P>/.bbtg/artifacts/batch-map",
+     "-Dtest.dbjob.shared.db-url=jdbc:mysql://localhost:13307/dbjobdb_TR16dbj?connectionTimeZone=UTC",
+     "-Dtest.dbjob.shared.container=bbtg-R16-dbjob",
+     "-Dtest.dbjob.service=dbjob",
+     "-Dtest.dbjob.inject-service=dbjob-isolated",
+     "-Dtest.dbjob.startup-allowance=10",
+     "-Dtest.dbjob.launcher-class=org.springframework.boot.loader.launch.PropertiesLauncher",
+     "-Dtest.db.admin.url=jdbc:mysql://localhost:13307/dbjobdb",
+     "-Dtest.db.admin.user=root",
+     "-Dtest.schema.base=dbjobdb",
+     "-Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql,<P>/docker/init-db/04-dbscheduler-mysql.sql",
+     "-Dtest.schema.ddl-strategy=files",
+     "-Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt",
+     "-Dtest.schema.container-url=jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC",
+     "-Dtest.schema.dialect=mysql",
+     "-Dtest.schema.grant=true",
+     "-Dtest.scheduled.launcher-class=org.springframework.boot.loader.launch.PropertiesLauncher",
+     "-DexcludedGroups=diagnostic"
+    ]
+   }
+  ]
+ },
+ "test_task": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "package_expr",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "verify",
+     "-pl",
+     ".",
+     "-Pbb",
+     "-Dtest=DbschedulerSendMailJsonDbJobBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/dbjobdb_TR16dbj?connectionTimeZone=UTC",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-Dtest.dbjob.batch-map-dir=<P>/.bbtg/artifacts/batch-map",
+     "-Dtest.dbjob.shared.db-url=jdbc:mysql://localhost:13307/dbjobdb_TR16dbj?connectionTimeZone=UTC",
+     "-Dtest.dbjob.shared.container=bbtg-R16-dbjob",
+     "-Dtest.dbjob.service=dbjob",
+     "-Dtest.dbjob.inject-service=dbjob-isolated",
+     "-Dtest.dbjob.startup-allowance=10",
+     "-Dtest.dbjob.launcher-class=org.springframework.boot.loader.launch.PropertiesLauncher",
+     "-Dtest.db.admin.url=jdbc:mysql://localhost:13307/dbjobdb",
+     "-Dtest.db.admin.user=root",
+     "-Dtest.schema.base=dbjobdb",
+     "-Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql,<P>/docker/init-db/04-dbscheduler-mysql.sql",
+     "-Dtest.schema.ddl-strategy=files",
+     "-Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt",
+     "-Dtest.schema.container-url=jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC",
+     "-Dtest.schema.dialect=mysql",
+     "-Dtest.schema.grant=true",
+     "-Dtest.scheduled.launcher-class=org.springframework.boot.loader.launch.PropertiesLauncher",
+     "-DexcludedGroups=diagnostic"
+    ]
+   }
+  ]
+ },
+ "test_cmd": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "package_expr",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "bash",
+     "-c",
+     "echo DbschedulerSendMailJsonDbJobBlackBoxTest -Dtest.server.url= '-Dtest.db.url=jdbc:mysql://localhost:13307/dbjobdb_TR16dbj?connectionTimeZone=UTC' -Dtest.db.user=u -Dtest.wiremock.url=http://localhost:9091 -Djunit.jupiter.execution.parallel.config.fixed.parallelism=2 -Dtest.run.id=R16 -Dtest.batch.launcher=docker '-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]' -Dtest.batch.jacoco-opts= -Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16 -Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output -Dtest.dbjob.batch-map-dir=<P>/.bbtg/artifacts/batch-map '-Dtest.dbjob.shared.db-url=jdbc:mysql://localhost:13307/dbjobdb_TR16dbj?connectionTimeZone=UTC' -Dtest.dbjob.shared.container=bbtg-R16-dbjob -Dtest.dbjob.service=dbjob -Dtest.dbjob.inject-service=dbjob-isolated -Dtest.dbjob.startup-allowance=10 -Dtest.dbjob.launcher-class=org.springframework.boot.loader.launch.PropertiesLauncher -Dtest.db.admin.url=jdbc:mysql://localhost:13307/dbjobdb -Dtest.db.admin.user=root -Dtest.schema.base=dbjobdb -Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql,<P>/docker/init-db/04-dbscheduler-mysql.sql -Dtest.schema.ddl-strategy=files -Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt '-Dtest.schema.container-url=jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC' -Dtest.schema.dialect=mysql -Dtest.schema.grant=true -Dtest.scheduled.launcher-class=org.springframework.boot.loader.launch.PropertiesLauncher -DexcludedGroups=diagnostic"
+    ]
+   }
+  ]
+ },
+ "include_tags": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "package_expr",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "test",
+     "-pl",
+     ".",
+     "-Dtest=DbschedulerSendMailJsonDbJobBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/dbjobdb_TR16dbj?connectionTimeZone=UTC",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-Dtest.dbjob.batch-map-dir=<P>/.bbtg/artifacts/batch-map",
+     "-Dtest.dbjob.shared.db-url=jdbc:mysql://localhost:13307/dbjobdb_TR16dbj?connectionTimeZone=UTC",
+     "-Dtest.dbjob.shared.container=bbtg-R16-dbjob",
+     "-Dtest.dbjob.service=dbjob",
+     "-Dtest.dbjob.inject-service=dbjob-isolated",
+     "-Dtest.dbjob.startup-allowance=10",
+     "-Dtest.dbjob.launcher-class=org.springframework.boot.loader.launch.PropertiesLauncher",
+     "-Dtest.db.admin.url=jdbc:mysql://localhost:13307/dbjobdb",
+     "-Dtest.db.admin.user=root",
+     "-Dtest.schema.base=dbjobdb",
+     "-Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql,<P>/docker/init-db/04-dbscheduler-mysql.sql",
+     "-Dtest.schema.ddl-strategy=files",
+     "-Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt",
+     "-Dtest.schema.container-url=jdbc:mysql://db:3306/dbjobdb?connectionTimeZone=UTC",
+     "-Dtest.schema.dialect=mysql",
+     "-Dtest.schema.grant=true",
+     "-Dtest.scheduled.launcher-class=org.springframework.boot.loader.launch.PropertiesLauncher",
+     "-Dgroups=slow"
+    ]
+   }
+  ]
+ }
+}

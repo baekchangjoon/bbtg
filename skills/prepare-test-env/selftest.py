@@ -836,8 +836,8 @@ check("REQ-526b: runtime.json jar_digest = jar_content_digest(jar), 분석 결�
       (_jcd13(_stale_root / "target" / "app.jar"), True, False))
 pte.save_runtime({"runtime": {"runtime": "spring", "jar": "target/missing.jar"}}, _stale_root)
 check("REQ-526b: jar 가 없으면 runtime.json 에 jar_digest 를 쓰지 않는다", "jar_digest" in _js.loads(_stale_path.read_text(encoding="utf-8")), False)
-check("REQ-526a: __main__ 은 SandboxError·ClasspathError(·4d ModuleSelectionError) 만 잡는다 (소스 확인)",
-      ("except (ClasspathError, render_plain.SandboxError, ModuleSelectionError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8"), "except (ClasspathError, ValueError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8")), (True, False))
+check("REQ-526a: __main__ 은 SandboxError·ClasspathError(·4d BuildFailed·ModuleSelectionError) 만 잡는다 (소스 확인)",
+      ("except (ClasspathError, BuildFailed, render_plain.SandboxError, ModuleSelectionError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8"), "except (ClasspathError, ValueError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8")), (True, False))
 
 
 # ─── 4b Task 11: 비 Boot scheduled 서비스·Quartz DDL·WireMock 별칭·게이트 일반화 (spec §6.2·§6.3·§13 후속 7·8) ───

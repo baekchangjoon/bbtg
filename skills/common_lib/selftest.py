@@ -718,7 +718,7 @@ check("REQ-232a·233d: parse_group_describe + group_ready + lagging_partitions",
       (_gd["state"], _gd["members"], _rr.group_ready(_gd, ["t"], "latest"), _rr.lagging_partitions(_gd)), ("Stable", 1, (True, ""), [("t", 0, 5)]))
 import inspect as _inspect  # noqa: E402
 check("REQ-234a: build_override(extra_sources=()) — 2차 호출 시그니처 호환", list(_inspect.signature(_rr.build_override).parameters),
-      ["project_dir", "build", "release", "javac", "extra_sources", "tool_major", "module", "artifact_dir"])   # 4d: 앞 5개는 기존 호출 호환, tool_major·module·artifact_dir(Task 15) 는 끝에 추가
+      ["project_dir", "build", "release", "javac", "extra_sources", "tool_major", "module", "artifact_dir", "artifact_hint", "package_hint"])   # 4d Task 16: artifact_hint·package_hint(어댑터 경로·argv 안내) 끝에 추가. 앞 5개는 기존 호출 호환, tool_major·module·artifact_dir(Task 15) 는 끝에 추가
 
 # REQ-314c·403a: db_job 진입점 + 기존 kind 골든 불변
 from common_lib.entry_point import load_batch_map, dbjob_file_stem  # noqa: E402
@@ -3466,6 +3466,10 @@ _sp_compat.run(check, _skips, (JAVAC, JAVA))
 from common_lib.selftest_parts import layout_consumers as _sp_consumers  # noqa: E402
 _sp_consumers.run(check, _skips, (JAVAC, JAVA))
 
+
+# 4d Task 16: 실행기 빌드 어댑터 이행 (빌드 lint·모듈 인지 결과 파싱/커버리지·JaCoCo 사전 검사·carry T4/T5/T14·P-8)
+from common_lib.selftest_parts import build_wiring as _sp_wiring  # noqa: E402
+_sp_wiring.run(check, _skips, (JAVAC, JAVA))
 
 def main():
     failed = [r for r in _results if not r[1]]

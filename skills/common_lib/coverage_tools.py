@@ -340,6 +340,27 @@ def find_jacoco_common_version() -> str:
     return max(common, key=version_key)
 
 
+
+JACOCO_JAVA21_MIN = "0.8.11"      # JaCoCo 가 Java 21 class 파일(major 65)을 계측하는 첫 버전 (4d R-14, REQ-600a)
+
+
+def _version_tuple(text) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", str(text or ""))[:3])
+
+
+def jacoco_precheck(java_release) -> "str | None":
+    """JaCoCo(agent·cli 공통 최고 버전) < 0.8.11 이고 대상 java_release ≥ 21 이면 안내 문구(실행기가 ❌ + EXIT_PRECHECK), 아니면 None.
+    build_unsupported: 사유가 아니다 — 판정을 막지 않고 실행만 막는다. 버전을 모르면 None(JAR 부재는 기존 find_jacoco_jar 검사가 잡는다)."""
+    if not java_release or int(java_release) < 21:
+        return None
+    version = find_jacoco_common_version()
+    if not version or not _version_tuple(version):
+        return None
+    if _version_tuple(version) < _version_tuple(JACOCO_JAVA21_MIN):
+        return ("JaCoCo %s 는 Java %d class 파일을 계측하지 못합니다 — %s 이상의 org.jacoco.agent·org.jacoco.cli 를 ~/.m2 에 받으세요"
+                " (예: mvn dependency:get -Dartifact=org.jacoco:org.jacoco.cli:0.8.12:jar:nodeps) 또는 --no-coverage" % (version, int(java_release), JACOCO_JAVA21_MIN))
+    return None
+
 def _strip_jacoco_agent(opts: str) -> str:
     """기존 JVM 옵션 문자열에서 jacoco -javaagent 항목만 제거 (중복 로드 방지).
 
@@ -711,11 +732,21 @@ def run_tests(project_dir: Path, test_classes: str, server_url: str,
     return result.returncode == 0 and failures == 0 and errors == 0
 
 
-def parse_test_counts(output: str, project_dir: Path, invocation: dict) -> tuple:
+def parse_test_counts(output: str, project_dir: Path, invocation: dict, module=None, adapter=None) -> tuple:
     """실행 로그 + 리포트 XML에서 (total, failures, errors, skipped) 파싱.
 
     파싱 자체가 불가능하면 (None, 0, 0, 0)을 돌려준다 — 0건과 '알 수 없음'은 다르다.
+    4d (spec §3.1, Task 16): module·adapter 가 둘 다 None 이면 지금 동작 그대로. 어댑터가 ant·eclipse 면 adapter.test_reports_dir 의
+    정규화 TEST-*.xml 만 본다(형식이 Gradle XML 과 같다). Gradle 이거나 모듈이 "." 이 아니면 `<module>/target/surefire-reports`·
+    `<module>/build/test-results/<task>` 도 본다. run_id 는 invocation["run_id"].
     """
+    inv = invocation or {}
+    task = inv.get("task") or "test"
+    adapter_id = getattr(adapter, "id", None)
+    if adapter is not None and adapter_id in ("ant", "eclipse"):
+        reports = Path(adapter.test_reports_dir(project_dir, module, inv.get("run_id"), task))
+        return _parse_gradle_test_results(reports) if reports.exists() else (None, 0, 0, 0)
+
     # Maven surefire 요약: "Tests run: N, Failures: N, Errors: N, Skipped: N"
     matches = list(re.finditer(
         r"Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)", output))
@@ -728,11 +759,16 @@ def parse_test_counts(output: str, project_dir: Path, invocation: dict) -> tuple
     if re.search(r"No tests to run|Tests are skipped|No tests were executed|No tests matching pattern", output):
         return 0, 0, 0, 0
 
+    module_dirs = []
+    if adapter is not None and module is not None and (adapter_id == "gradle" or module.path not in (".", "")):
+        module_dirs = [Path(adapter.test_reports_dir(project_dir, module, inv.get("run_id"), task))]
+        if adapter_id == "gradle" and task != "test":
+            module_dirs.append(Path(adapter.test_reports_dir(project_dir, module, inv.get("run_id"), "test")))
+
     # Gradle: test-results XML (디렉토리는 태스크 이름을 따른다)
-    if (invocation or {}).get("system") == "gradle" or (invocation or {}).get("mode") == "raw":
-        task = (invocation or {}).get("task") or "test"
-        for candidate in (gradle_test_results_dir(project_dir, task),
-                          gradle_test_results_dir(project_dir, "test")):
+    if inv.get("system") == "gradle" or inv.get("mode") == "raw":
+        candidates = list(dict.fromkeys(module_dirs + [gradle_test_results_dir(project_dir, task), gradle_test_results_dir(project_dir, "test")]))
+        for candidate in candidates:
             if candidate.exists():
                 counts = _parse_gradle_test_results(candidate)
                 if counts[0] is not None:
@@ -741,6 +777,12 @@ def parse_test_counts(output: str, project_dir: Path, invocation: dict) -> tuple
         if re.search(r"NO-SOURCE|no tests found|No tests found for given includes", output,
                      re.IGNORECASE):
             return 0, 0, 0, 0
+    elif module_dirs:                                   # Maven 멀티 모듈: <module>/target/surefire-reports
+        for candidate in module_dirs:
+            if candidate.exists():
+                counts = _parse_gradle_test_results(candidate)
+                if counts[0] is not None:
+                    return counts
 
     return None, 0, 0, 0
 
@@ -771,20 +813,26 @@ def _parse_gradle_test_results(test_results_dir: Path, returncode: int = 0) -> t
 
 
 def generate_report(project_dir: Path, server_dir: Path,
-                    jacoco_cli: Path, base_package: str) -> dict:
-    """JaCoCo HTML/XML 리포트 생성 (원본 클래스만 사용, CGLIB 프록시 제외)"""
+                    jacoco_cli: Path, base_package: str, module=None, adapter=None) -> dict:
+    """JaCoCo HTML/XML 리포트 생성 (원본 클래스만 사용, CGLIB 프록시 제외)
+
+    4d (Task 16): module·adapter 가 None 이면 지금 경로. 있으면 adapter.class_output_dirs·coverage_report_dir·module.source_roots
+    (모듈 "." Maven·Gradle 은 지금과 같은 경로 — R-1)."""
     exec_file = server_dir / "server-coverage.exec"
-    source_dir = project_dir / "src" / "main" / "java"
-
-    build = detect_build_system(project_dir)
-
-    # 빌드 시스템별 경로
-    if build == "gradle":
-        classes_dir = project_dir / "build" / "classes" / "java" / "main"
-        report_dir = project_dir / "build" / "reports" / "server-coverage"
+    if module is not None and adapter is not None:
+        classes_dirs = [Path(d) for d in adapter.class_output_dirs(project_dir, module)]
+        report_dir = Path(adapter.coverage_report_dir(project_dir, module))
+        source_dirs = [module.root(project_dir) / r for r in module.source_roots]
     else:
-        classes_dir = project_dir / "target" / "classes"
-        report_dir = project_dir / "target" / "site" / "server-coverage"
+        build = detect_build_system(project_dir)
+        # 빌드 시스템별 경로
+        if build == "gradle":
+            classes_dirs = [project_dir / "build" / "classes" / "java" / "main"]
+            report_dir = project_dir / "build" / "reports" / "server-coverage"
+        else:
+            classes_dirs = [project_dir / "target" / "classes"]
+            report_dir = project_dir / "target" / "site" / "server-coverage"
+        source_dirs = [project_dir / "src" / "main" / "java"]
 
     if not exec_file.exists():
         print(f"  ❌ exec 파일 없음: {exec_file}")
@@ -793,24 +841,26 @@ def generate_report(project_dir: Path, server_dir: Path,
     # classfiles: 원본 클래스만 사용
     # CGLIB 프록시는 classes_dir에 없으므로 자연스럽게 제외됨
     pkg_path = base_package.replace(".", "/")
-    classes_pkg = classes_dir / pkg_path
-
-    if classes_pkg.exists():
-        classfiles_arg = str(classes_pkg)
-    elif classes_dir.exists():
-        print(f"  ⚠️  패키지 디렉토리 없음, {classes_dir.name} 전체 사용")
-        classfiles_arg = str(classes_dir)
-    else:
-        print(f"  ❌ 클래스 디렉토리 없음: {classes_dir}")
+    classfiles = []
+    for classes_dir in classes_dirs:
+        classes_pkg = classes_dir / pkg_path
+        if classes_pkg.exists():
+            classfiles.append(str(classes_pkg))
+        elif classes_dir.exists():
+            print(f"  ⚠️  패키지 디렉토리 없음, {classes_dir.name} 전체 사용")
+            classfiles.append(str(classes_dir))
+    if not classfiles:
+        print(f"  ❌ 클래스 디렉토리 없음: {', '.join(str(d) for d in classes_dirs)}")
         return None
 
     report_dir.mkdir(parents=True, exist_ok=True)
 
-    cmd = [
-        "java", "-jar", str(jacoco_cli),
-        "report", str(exec_file),
-        "--classfiles", classfiles_arg,
-        "--sourcefiles", str(source_dir),
+    cmd = ["java", "-jar", str(jacoco_cli), "report", str(exec_file)]
+    for classfiles_arg in classfiles:
+        cmd += ["--classfiles", classfiles_arg]
+    for source_dir in source_dirs:
+        cmd += ["--sourcefiles", str(source_dir)]
+    cmd += [
         "--html", str(report_dir),
         "--xml", str(report_dir / "server-coverage.xml"),
         "--name", "Server Coverage",

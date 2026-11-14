@@ -140,8 +140,8 @@ class BuildAdapter(abc.ABC):
         """resolve_test_invocation 계약 + 대상 클래스 → 테스트 실행 단계. 비밀은 env 로만."""
 
     @abc.abstractmethod
-    def test_reports_dir(self, root: Path, module: Module, run_id: str) -> Path:
-        """테스트 결과 XML 디렉터리."""
+    def test_reports_dir(self, root: Path, module: Module, run_id: str, task: Optional[str] = None) -> Path:
+        """테스트 결과 XML 디렉터리. task = 테스트 태스크 이름(Gradle --test-task 사용자 태스크의 build/test-results/<task>, 나머지는 무시)."""
 
     @abc.abstractmethod
     def class_output_dirs(self, root: Path, module: Module) -> list:

@@ -65,7 +65,7 @@ def _resource_file(project, rel: str) -> Path:
 
 
 def build_id(root, opts=None):
-    """빌드 id (4d P-8: detect_build_system 대신 build_adapters.registry.classify) — 빌드 파일이 없으면 None(범위 축을 보지 않는다)."""
+    """빌드 id (4d P-8: build_adapters.registry.classify — HTTP 파이프라인의 빌드 판정 함수는 쓰지 않는다) — 빌드 파일이 없으면 None(범위 축을 보지 않는다)."""
     return build_registry.classify(Path(root), getattr(opts, "build", None), opts)["build"]
 
 

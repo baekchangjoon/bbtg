@@ -1,0 +1,282 @@
+# -*- coding: utf-8 -*-
+"""네 실행기(run-batch-job·run-scheduled-job·run-listener-tests·run-dbjob-tests)의 공통 빌드 흐름 (4d spec §10.1, Task 16).
+
+  classify → (사유면 ❌ + EXIT_PRECHECK) → adapter.layout → module(--module | runtime.json module | ".") → opts.run_id·dialect
+  → java_release(어댑터 값, --java-release 우선) → 도구 JDK 사전 검사 → package(runtime_adapter.packaging()) → test_step → 결과 파싱·리포트(모듈 인지)
+
+빌드 도구 명령은 여기 없다 — 빌드 어댑터(build_adapters/)가 만든다(빌드 lint, spec §3.2). 실패 매핑:
+  · build_unsupported:/interim 사유·레이아웃 오류·도구 JDK 부족 → BuildPrecheck(문구) → 실행기가 `❌ <문구>` + EXIT_PRECHECK(3)
+  · 패키징·classpath 실행 실패(BuildFailed·ClasspathError) → EXIT_BUILD(2) (package_or_exit)
+selftest 훅: TRACE(list 면 ("package"|"test"|"server_dir"|"opts", 값) 기록), CLASSPATH_RUNNER(재패키징 뒤 runtime_classpath(resolve=True) 의 runner).
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from common_lib import forms, source_layout
+from common_lib.build_adapters import reasons, registry
+from common_lib.build_adapters.base import BuildFailed, BuildOptions, BuildStep, BuildUnsupported, run_build_step
+from common_lib.java_level import MIN_TOOL_JAVAC, resolve_release
+from common_lib.toolchain import build_jdk, jdk_env, tool_jdk, tool_jdk_reason
+
+EXIT_BUILD = 2                                 # 패키징·classpath 실행 실패 (prepare-test-env 의 ClasspathError exit 2 와 같은 값)
+RUNTIME_JSON = Path(".bbtg") / "artifacts" / "test-env" / "runtime.json"
+PACKAGE_LABEL = "패키징"
+TRACE: Optional[list] = None
+CLASSPATH_RUNNER = None
+
+
+class BuildPrecheck(Exception):
+    """str(exc) = 사용자에게 보일 문구 (build_unsupported:·interim 사유·--module 오류·도구 JDK 사유)."""
+
+
+def _trace(kind, value):
+    if TRACE is not None:
+        TRACE.append((kind, value))
+
+
+def _interim(adapter_cls) -> str:
+    """interim — removed by Task 17 / 19 / 20: 어댑터가 아직 NotImplementedError 인 계약 메서드 → 닫힌 문구."""
+    if adapter_cls.id == "gradle":
+        return reasons.reason(reasons.INTERIM_GRADLE_CLASSPATH)
+    return reasons.reason(reasons.INTERIM_BUILD_NOT_IMPLEMENTED, adapter_cls.id)
+
+
+def build_id(root, opts: Optional[BuildOptions] = None) -> Optional[str]:
+    """forms_precheck 등 범위 축 판정용 빌드 id (4d P-8: classify(project_dir, opts.build, opts)["build"]) — 빌드 파일이 없으면 None."""
+    opts = opts or BuildOptions()
+    return registry.classify(Path(root), opts.build, opts)["build"]
+
+
+def resource_root_props(module) -> list:
+    """`-Dbbtg.resource.roots=<모듈 접두 포함 리소스 루트, os.pathsep 연결>` (Task 15 J8.resourceRoots). 모듈 "." 은 접두 없이(런처 폴백과 같은 문자열)."""
+    def rel(root):
+        return root if module.path in (".", "") else module.path.rstrip("/") + "/" + root
+    return ["-Dbbtg.resource.roots=" + os.pathsep.join(rel(r) for r in module.resource_roots)]
+
+
+def load_runtime(root) -> dict:
+    path = Path(root) / RUNTIME_JSON
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+@dataclass
+class BuildContext:
+    root: Path
+    build: str
+    adapter_cls: type
+    adapter: object
+    layout: object
+    module: object
+    opts: BuildOptions
+    runtime: dict
+    java_release: Optional[int]
+    warnings: list = field(default_factory=list)
+    _package: Optional[BuildStep] = None
+
+    # ── 런타임 ──
+    def runtime_adapter(self):
+        from common_lib.runtime_adapters import registry as runtime_registry
+        rt = self.runtime or {}
+        cls = (runtime_registry.by_id(rt.get("adapter")) if rt.get("adapter") else None) or runtime_registry.by_runtime(rt.get("runtime") or "boot") \
+            or runtime_registry.by_runtime("boot")
+        return cls()
+
+    def packaging(self) -> str:
+        return self.runtime_adapter().packaging()
+
+    def nonboot(self) -> bool:
+        return forms.is_nonboot(self.runtime or {})
+
+    # ── 패키징 ──
+    def package_step(self) -> BuildStep:
+        """adapter.package(root, module, runtime_adapter.packaging(), opts) + 빌드 JDK env. 사유(gradle 없음·Boot×Ant 등)는 BuildPrecheck."""
+        if self._package is None:
+            try:
+                step = self.adapter.package(self.root, self.module, self.packaging(), self.opts)
+            except BuildUnsupported as exc:
+                raise BuildPrecheck(str(exc))
+            except NotImplementedError:
+                raise BuildPrecheck(_interim(self.adapter_cls))
+            env = jdk_env(build_jdk(self.opts.build_java_home))
+            env["MAVEN_OPTS"] = os.environ.get("MAVEN_OPTS", "")
+            step.env = {**env, **(step.env or {})}
+            step.label = PACKAGE_LABEL
+            self._package = step
+            _trace("package", list(step.argv) if step.argv is not None else "<call>")
+        return self._package
+
+    def package_text(self) -> str:
+        """오류 안내용 패키징 명령 문자열 (만들 수 없으면 사유 문구)."""
+        try:
+            step = self.package_step()
+        except BuildPrecheck as exc:
+            return str(exc)
+        return " ".join(str(a) for a in step.argv) if step.argv is not None else "bbtg internal build (%s)" % self.build
+
+    def run_package(self) -> None:
+        """패키징 실행 + 비 Boot 면 runtime.json jar_digest·lib_dir 갱신 (M-I5). 실패는 BuildFailed·ClasspathError 가 그대로 올라간다."""
+        step = self.package_step()
+        print("  패키징: %s" % self.package_text())
+        run_build_step(step)
+        refresh_runtime_json(self)
+
+    # ── 산출물 ──
+    def classpath(self):
+        try:
+            return self.adapter.runtime_classpath(self.root, self.module, self.opts, False)
+        except (BuildUnsupported, NotImplementedError, OSError):
+            return None
+
+    def artifact_dir(self) -> Optional[str]:
+        cp = self.classpath()
+        if cp is None or not cp.app_artifact or cp.strategy == "classes_dir":
+            return None
+        return Path(cp.app_artifact).parent.as_posix()
+
+    def find_jar(self):
+        """앱 jar (classes_dir 전략은 jar 가 없다 → None 이 아니라 검사 생략을 호출자가 정한다)."""
+        from common_lib.startup_probe import find_app_jar
+        return find_app_jar(self.root, module=self.module, artifact_dir=self.artifact_dir())
+
+    def uses_jar(self) -> bool:
+        cp = self.classpath()
+        return cp is None or cp.strategy != "classes_dir"
+
+    def artifact_hint(self) -> str:
+        """오류 문구의 산출물 경로 — adapter.runtime_classpath(resolve=False).app_artifact (모르면 <모듈>/target 또는 build/libs 의 *.jar)."""
+        cp = self.classpath()
+        if cp is not None and cp.app_artifact:
+            return cp.app_artifact
+        prefix = "" if self.module.path in (".", "") else self.module.path.rstrip("/") + "/"
+        return "%starget/*.jar 또는 %sbuild/libs/*.jar" % (prefix, prefix)
+
+    # ── 테스트 ──
+    def resource_props(self) -> list:
+        return resource_root_props(self.module)
+
+    def test_step(self, test_classes: str, invocation: dict, props: list, env: dict) -> BuildStep:
+        _trace("opts", {"run_id": self.opts.run_id, "dialect": self.opts.dialect})
+        try:
+            step = self.adapter.test_step(self.root, self.module, test_classes, invocation, list(props), dict(env or {}), self.opts)
+        except BuildUnsupported as exc:
+            raise BuildPrecheck(str(exc))
+        except NotImplementedError:
+            raise BuildPrecheck(_interim(self.adapter_cls))
+        _trace("test", list(step.argv) if step.argv is not None else "<call>")
+        return step
+
+    def server_dir(self, override: str = "") -> Path:
+        """기본 = <모듈 루트>/(build/server | target/server | .bbtg/build/server) (gradle | maven | ant·eclipse)."""
+        if override:
+            path = self.root / override
+        else:
+            sub = {"gradle": "build/server", "maven": "target/server"}.get(self.build, ".bbtg/build/server")
+            path = self.module.root(self.root) / sub
+        _trace("server_dir", str(path))
+        return path
+
+    def test_counts(self, output: str, invocation: dict) -> tuple:
+        from common_lib.coverage_tools import parse_test_counts
+        inv = dict(invocation or {})
+        inv.setdefault("run_id", self.opts.run_id)
+        return parse_test_counts(output, self.root, inv, self.module, self.adapter)
+
+    def report(self, server_dir: Path, jacoco_cli, base_package: str):
+        from common_lib.coverage_tools import generate_report
+        return generate_report(self.root, server_dir, jacoco_cli, base_package, self.module, self.adapter)
+
+
+def resolve(root, opts: Optional[BuildOptions] = None, runtime: Optional[dict] = None, run_id: Optional[str] = None,
+            packaging_planned: bool = True, check_tool: bool = True) -> BuildContext:
+    """spec §10.1 공통 흐름의 앞부분. 사유가 있으면 BuildPrecheck."""
+    root = Path(root)
+    opts = opts or BuildOptions()
+    runtime = dict(runtime if runtime is not None else load_runtime(root))
+    bres = registry.classify(root, opts.build, opts)
+    if bres["reason"]:
+        raise BuildPrecheck(bres["reason"])
+    cls = bres["adapter"]
+    adapter = cls()
+    try:
+        layout = adapter.layout(root, opts)
+    except BuildUnsupported as exc:
+        raise BuildPrecheck(str(exc))
+    except NotImplementedError:
+        raise BuildPrecheck(_interim(cls))
+    wanted = source_layout._norm_rel(str(opts.module or runtime.get("module") or "."))
+    try:
+        module = layout.module(wanted)
+    except KeyError:
+        raise BuildPrecheck("--module %s is not in the layout (modules: %s)" % (wanted, ", ".join(m.path for m in layout.modules)))
+    if forms.is_nonboot(runtime):
+        interim = registry.interim_reason(cls, root, module, opts, resolve=packaging_planned)   # interim — removed by Task 17 / 19 / 20
+        if interim:
+            raise BuildPrecheck(interim)
+    opts.run_id = run_id
+    opts.dialect = runtime.get("db_type") or "mysql"                     # P-7: runtime.json 키는 db_type
+    try:
+        detected = adapter.java_release(root, module, opts)
+    except BuildUnsupported as exc:
+        raise BuildPrecheck(str(exc))
+    except NotImplementedError:
+        raise BuildPrecheck(_interim(cls))
+    java_release = resolve_release(detected, opts.java_release)[0]
+    if check_tool:
+        reason = tool_jdk_reason(tool_jdk(opts.tool_java_home), java_release or MIN_TOOL_JAVAC)
+        if reason:
+            raise BuildPrecheck(reason)
+    return BuildContext(root, cls.id, cls, adapter, layout, module, opts, runtime, java_release, list(bres["warnings"]) + list(layout.warnings))
+
+
+def refresh_runtime_json(ctx: BuildContext, runner=None) -> Optional[dict]:
+    """비 Boot 재패키징 직후 adapter.runtime_classpath(resolve=True) 를 다시 돌려 runtime.json 의 jar_digest·lib_dir 을 갱신한다
+    (prepare-test-env --resolve-classpath 와 같은 함수 — M-I5: 그대로 두면 run-scheduled-job 사전 검사가 stale jar 로 막는다). Boot·runtime.json 없음이면 None."""
+    path = ctx.root / RUNTIME_JSON
+    data = load_runtime(ctx.root)
+    if not data or not forms.is_nonboot(data) or data.get("unsupported"):
+        return None
+    try:
+        cp = ctx.adapter.runtime_classpath(ctx.root, ctx.module, ctx.opts, True, runner or CLASSPATH_RUNNER)
+    except NotImplementedError:
+        raise BuildPrecheck(_interim(ctx.adapter_cls))
+    from common_lib.coverage_tools import jar_content_digest
+    jar = data.get("jar") or cp.app_artifact
+    digest = jar_content_digest(ctx.root / jar) if jar else None
+    if digest:
+        data["jar_digest"] = digest
+    if cp.lib_dir and data.get("strategy") in ("copy_dependencies", "classes_dir"):
+        data["lib_dir"] = cp.lib_dir
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    ctx.runtime = data
+    return data
+
+
+def package_or_exit(ctx) -> None:
+    """실행기 경계: 패키징(+ classpath 갱신) 실패 BuildFailed·ClasspathError → `❌ <전문>` + EXIT_BUILD(2), 사유 → EXIT_PRECHECK."""
+    from common_lib.coverage_tools import EXIT_PRECHECK, redact_text
+    from common_lib.runtime_adapters.base import ClasspathError
+    try:
+        ctx.run_package()
+    except (ClasspathError, BuildFailed) as exc:
+        print("❌ %s" % redact_text(str(exc)))
+        sys.exit(EXIT_BUILD)
+    except BuildPrecheck as exc:
+        print("❌ %s" % redact_text(str(exc)))
+        sys.exit(EXIT_PRECHECK)
+
+
+def run_test(step: BuildStep, run_argv):
+    """argv 단계 → run_argv(argv) (= 실행기의 run_test_process 래퍼, 5-튜플 그대로), call 단계 → (rc, "", "", False, [])."""
+    if step.argv is None and step.call is not None:
+        rc = step.call()
+        return (rc if isinstance(rc, int) else 0), "", "", False, []
+    return run_argv(step.argv)

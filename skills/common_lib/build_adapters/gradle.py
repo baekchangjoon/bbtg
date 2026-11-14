@@ -20,6 +20,11 @@ LIB_DIR = "build/bbtg-lib"
 _CONFIGS = ("implementation", "api", "runtimeOnly", "compileOnly")
 
 
+def wrapper_or_cli(root) -> str:
+    """사용자 안내용 실행 명령 이름 (래퍼 파일이 있으면 래퍼, 없으면 gradle) — 탐지 실패를 사유로 바꾸지 않는다(gradle_cmd 와 다름)."""
+    return "./gradlew" if (Path(root) / "gradlew").is_file() else "gradle"
+
+
 def gradle_cmd(root, which=shutil.which) -> str:
     """`./gradlew`(래퍼가 있으면) → PATH `gradle` → BuildUnsupported(gradle not found)."""
     if (Path(root) / "gradlew").exists():
@@ -89,9 +94,8 @@ class GradleAdapter(BuildAdapter):
             argv += list(sys_props)
         return BuildStep(argv=argv, cwd=root, env=dict(env or {}), label="gradle test")
 
-    def test_reports_dir(self, root, module, run_id):
-        # 계약 인자에 태스크가 없어 기본 `test` — 사용자 태스크(--test-task gradle:X)의 경로는 호출자가 invocation 으로 정한다
-        return module.root(Path(root)) / "build" / "test-results" / "test"
+    def test_reports_dir(self, root, module, run_id, task=None):
+        return module.root(Path(root)) / "build" / "test-results" / (task or "test")     # 사용자 태스크(--test-task gradle:X) → build/test-results/X
 
     def class_output_dirs(self, root, module):
         return [module.root(Path(root)) / "build" / "classes" / "java" / "main"]

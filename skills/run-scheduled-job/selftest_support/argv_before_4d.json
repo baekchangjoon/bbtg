@@ -1,0 +1,279 @@
+{
+ "_source": "Task 16 Step 0 capture (P-13) — pre-4d executors, .superpowers/sdd/2026-11-14-batch-forms-4d/capture-executor-argv.py at BASE 5ed05d8; paths normalised to <P>",
+ "boot": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "run_step",
+    "label": "패키징",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "test",
+     "-pl",
+     ".",
+     "-Dtest=SettleDailyScheduledBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-Dtest.db.admin.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.admin.user=root",
+     "-Dtest.scheduled.service=scheduled",
+     "-Dtest.scheduled.inject-service=scheduled-inject",
+     "-Dtest.scheduled.launcher-class=",
+     "-Dtest.scheduled.startup-allowance=15",
+     "-Dtest.scheduled.max-await-seconds=600",
+     "-Dtest.scheduled.batch-map-dir=<P>/.bbtg/artifacts/batch-map",
+     "-Dtest.scheduled.quartz-on-classpath=true",
+     "-Dtest.schema.base=settledb",
+     "-Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql,<P>/docker/init-db/02-shedlock.sql,<P>/docker/init-db/03-quartz-mysql.sql",
+     "-Dtest.schema.ddl-strategy=files",
+     "-Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt",
+     "-Dtest.schema.container-url=jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC",
+     "-Dtest.schema.dialect=mysql",
+     "-Dtest.schema.grant=true",
+     "-DexcludedGroups=diagnostic",
+     "-Dtest.scheduled.agent-dir=<P>/docker/bbtg-agent",
+     "-Dtest.scheduled.agent-cfg-dir=<P>/docker/bbtg-agent-cfg",
+     "-Dtest.scheduled.overlay-dir=<P>/docker/bbtg-overlay",
+     "-Dtest.scheduled.runtime-json=<P>/.bbtg/artifacts/test-env/runtime.json",
+     "-Dtest.scheduled.project-dir=<P>"
+    ],
+    "env_keys": [
+     "BBTG_DB_ADMIN_PASSWORD",
+     "BBTG_DB_PASSWORD"
+    ]
+   }
+  ]
+ },
+ "test_task": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "run_step",
+    "label": "패키징",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "verify",
+     "-pl",
+     ".",
+     "-Pbb",
+     "-Dtest=SettleDailyScheduledBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-Dtest.db.admin.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.admin.user=root",
+     "-Dtest.scheduled.service=scheduled",
+     "-Dtest.scheduled.inject-service=scheduled-inject",
+     "-Dtest.scheduled.launcher-class=",
+     "-Dtest.scheduled.startup-allowance=15",
+     "-Dtest.scheduled.max-await-seconds=600",
+     "-Dtest.scheduled.batch-map-dir=<P>/.bbtg/artifacts/batch-map",
+     "-Dtest.scheduled.quartz-on-classpath=true",
+     "-Dtest.schema.base=settledb",
+     "-Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql,<P>/docker/init-db/02-shedlock.sql,<P>/docker/init-db/03-quartz-mysql.sql",
+     "-Dtest.schema.ddl-strategy=files",
+     "-Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt",
+     "-Dtest.schema.container-url=jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC",
+     "-Dtest.schema.dialect=mysql",
+     "-Dtest.schema.grant=true",
+     "-DexcludedGroups=diagnostic",
+     "-Dtest.scheduled.agent-dir=<P>/docker/bbtg-agent",
+     "-Dtest.scheduled.agent-cfg-dir=<P>/docker/bbtg-agent-cfg",
+     "-Dtest.scheduled.overlay-dir=<P>/docker/bbtg-overlay",
+     "-Dtest.scheduled.runtime-json=<P>/.bbtg/artifacts/test-env/runtime.json",
+     "-Dtest.scheduled.project-dir=<P>"
+    ],
+    "env_keys": [
+     "BBTG_DB_ADMIN_PASSWORD",
+     "BBTG_DB_PASSWORD"
+    ]
+   }
+  ]
+ },
+ "test_cmd": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "run_step",
+    "label": "패키징",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "bash",
+     "-c",
+     "echo SettleDailyScheduledBlackBoxTest -Dtest.server.url= -Dtest.db.url=jdbc:mysql://localhost:13307/settledb -Dtest.db.user=u -Dtest.wiremock.url=http://localhost:9091 -Djunit.jupiter.execution.parallel.config.fixed.parallelism=2 -Dtest.run.id=R16 -Dtest.batch.launcher=docker '-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]' -Dtest.batch.jacoco-opts= -Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16 -Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output -Dtest.db.admin.url=jdbc:mysql://localhost:13307/settledb -Dtest.db.admin.user=root -Dtest.scheduled.service=scheduled -Dtest.scheduled.inject-service=scheduled-inject -Dtest.scheduled.launcher-class= -Dtest.scheduled.startup-allowance=15 -Dtest.scheduled.max-await-seconds=600 -Dtest.scheduled.batch-map-dir=<P>/.bbtg/artifacts/batch-map -Dtest.scheduled.quartz-on-classpath=true -Dtest.schema.base=settledb -Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql,<P>/docker/init-db/02-shedlock.sql,<P>/docker/init-db/03-quartz-mysql.sql -Dtest.schema.ddl-strategy=files -Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt '-Dtest.schema.container-url=jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC' -Dtest.schema.dialect=mysql -Dtest.schema.grant=true -DexcludedGroups=diagnostic -Dtest.scheduled.agent-dir=<P>/docker/bbtg-agent -Dtest.scheduled.agent-cfg-dir=<P>/docker/bbtg-agent-cfg -Dtest.scheduled.overlay-dir=<P>/docker/bbtg-overlay -Dtest.scheduled.runtime-json=<P>/.bbtg/artifacts/test-env/runtime.json -Dtest.scheduled.project-dir=<P>"
+    ],
+    "env_keys": [
+     "BBTG_DB_ADMIN_PASSWORD",
+     "BBTG_DB_PASSWORD"
+    ]
+   }
+  ]
+ },
+ "include_tags": {
+  "exit": 0,
+  "calls": [
+   {
+    "kind": "run_step",
+    "label": "패키징",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "test",
+     "-pl",
+     ".",
+     "-Dtest=SettleDailyScheduledBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-Dtest.db.admin.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.admin.user=root",
+     "-Dtest.scheduled.service=scheduled",
+     "-Dtest.scheduled.inject-service=scheduled-inject",
+     "-Dtest.scheduled.launcher-class=",
+     "-Dtest.scheduled.startup-allowance=15",
+     "-Dtest.scheduled.max-await-seconds=600",
+     "-Dtest.scheduled.batch-map-dir=<P>/.bbtg/artifacts/batch-map",
+     "-Dtest.scheduled.quartz-on-classpath=true",
+     "-Dtest.schema.base=settledb",
+     "-Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql,<P>/docker/init-db/02-shedlock.sql,<P>/docker/init-db/03-quartz-mysql.sql",
+     "-Dtest.schema.ddl-strategy=files",
+     "-Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt",
+     "-Dtest.schema.container-url=jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC",
+     "-Dtest.schema.dialect=mysql",
+     "-Dtest.schema.grant=true",
+     "-Dgroups=slow",
+     "-Dtest.scheduled.agent-dir=<P>/docker/bbtg-agent",
+     "-Dtest.scheduled.agent-cfg-dir=<P>/docker/bbtg-agent-cfg",
+     "-Dtest.scheduled.overlay-dir=<P>/docker/bbtg-overlay",
+     "-Dtest.scheduled.runtime-json=<P>/.bbtg/artifacts/test-env/runtime.json",
+     "-Dtest.scheduled.project-dir=<P>"
+    ],
+    "env_keys": [
+     "BBTG_DB_ADMIN_PASSWORD",
+     "BBTG_DB_PASSWORD"
+    ]
+   }
+  ]
+ },
+ "empty": {
+  "exit": 1,
+  "calls": [
+   {
+    "kind": "run_step",
+    "label": "패키징",
+    "argv": [
+     "mvn",
+     "-q",
+     "-DskipTests",
+     "package"
+    ]
+   },
+   {
+    "kind": "test",
+    "argv": [
+     "mvn",
+     "test",
+     "-pl",
+     ".",
+     "-Dtest=SettleDailyScheduledBlackBoxTest",
+     "-Dtest.server.url=",
+     "-Dtest.db.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.user=u",
+     "-Dtest.wiremock.url=http://localhost:9091",
+     "-Djunit.jupiter.execution.parallel.config.fixed.parallelism=2",
+     "-Dtest.run.id=R16",
+     "-Dtest.batch.launcher=docker",
+     "-Dtest.batch.launch-argv=[\"docker\", \"compose\", \"-f\", \"docker/docker-compose.yml\", \"-p\", \"p16\", \"run\", \"--rm\"]",
+     "-Dtest.batch.jacoco-opts=",
+     "-Dtest.batch.run-dir=<P>/.bbtg/artifacts/batch-runs/R16",
+     "-Dtest.batch.jacoco-output-dir=<P>/docker/jacoco-output",
+     "-Dtest.db.admin.url=jdbc:mysql://localhost:13307/settledb",
+     "-Dtest.db.admin.user=root",
+     "-Dtest.scheduled.service=scheduled",
+     "-Dtest.scheduled.inject-service=scheduled-inject",
+     "-Dtest.scheduled.launcher-class=",
+     "-Dtest.scheduled.startup-allowance=15",
+     "-Dtest.scheduled.max-await-seconds=600",
+     "-Dtest.scheduled.batch-map-dir=<P>/.bbtg/artifacts/batch-map",
+     "-Dtest.scheduled.quartz-on-classpath=true",
+     "-Dtest.schema.base=settledb",
+     "-Dtest.schema.ddl=<P>/docker/init-db/00-init-schema.sql,<P>/docker/init-db/02-shedlock.sql,<P>/docker/init-db/03-quartz-mysql.sql",
+     "-Dtest.schema.ddl-strategy=files",
+     "-Dtest.schema.registry=<P>/.bbtg/artifacts/batch-runs/R16/schemas.txt",
+     "-Dtest.schema.container-url=jdbc:mysql://db:3306/settledb?connectionTimeZone=UTC",
+     "-Dtest.schema.dialect=mysql",
+     "-Dtest.schema.grant=true",
+     "-DexcludedGroups=diagnostic",
+     "-Dtest.scheduled.agent-dir=<P>/docker/bbtg-agent",
+     "-Dtest.scheduled.agent-cfg-dir=<P>/docker/bbtg-agent-cfg",
+     "-Dtest.scheduled.overlay-dir=<P>/docker/bbtg-overlay",
+     "-Dtest.scheduled.runtime-json=<P>/.bbtg/artifacts/test-env/runtime.json",
+     "-Dtest.scheduled.project-dir=<P>"
+    ],
+    "env_keys": [
+     "BBTG_DB_ADMIN_PASSWORD",
+     "BBTG_DB_PASSWORD"
+    ]
+   }
+  ]
+ }
+}

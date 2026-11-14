@@ -812,12 +812,12 @@ def _bo_precheck_5(module, fail_name, javac_major_value, release):
         reached.append((args, kwargs))
         raise _Reached()
 
-    names = ("find_app_jar", "find_javac", "javac_major", "detect_build_system", "build_override")
+    names = ("find_javac", "javac_major", "_build_ctx", "build_override")   # 4d Task 16: 빌드 판정·jar 탐색은 executor_build 컨텍스트(_build_ctx)
     saved = {name: getattr(module, name) for name in names}
-    module.find_app_jar = lambda project: Path("app.jar")
     module.find_javac = lambda explicit="": "/fake/javac"
     module.javac_major = lambda javac: javac_major_value
-    module.detect_build_system = lambda project: "maven"
+    module._build_ctx = lambda *a, **k: _ty.SimpleNamespace(build="maven", module=None, find_jar=lambda: Path("app.jar"), artifact_dir=lambda: None,
+                                                           artifact_hint=lambda: "target/app.jar", package_text=lambda: "mvn -q -DskipTests package")
     module.build_override = _fake_build
     out = _io.StringIO()
     try:
@@ -850,6 +850,14 @@ _UNV = "unverified_runtime: boot2 (listener pipeline verified on Boot 3 only)"
 check("REQ-586c: boot2 → warnings contains unverified_runtime: boot2 (listener pipeline verified on Boot 3 only), not blocked",
       (rlt.runtime_warnings(_boot_app6("2.7.18")), rlt.runtime_warnings(_boot_app6("3.2.5")), rlt.runtime_warnings(_boot_app6(None)), rlt.runtime_warnings(Path(tempfile.mkdtemp()))),
       ([_UNV], [], [], []))
+
+# 4d Task 16: 실행기 빌드 어댑터 이행 (REQ-599a·c·d, 604b, 589c, 600a — 공통 정의 common_lib/selftest_parts/executors.py)
+from common_lib.selftest_parts import executors as _sp_exec  # noqa: E402
+try:
+    _sp_exec.run(check, _skips, "run-listener-tests")
+except Exception:  # noqa: BLE001 — 미구현·회귀를 실패 한 줄로 남긴다 (traceback 꼬리)
+    import traceback as _tb16
+    check("Task 16 executor selftest part runs without exception (run-listener-tests)", _tb16.format_exc()[-1200:], None)
 
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:

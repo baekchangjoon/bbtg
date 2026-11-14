@@ -79,6 +79,8 @@ def java(jdk: Jdk) -> str:
 
 
 def tool_jdk_reason(tool: Jdk, java_release: int) -> Optional[str]:
+    if tool.major == 0:                                   # 도구 홈에 javac 가 없다 — "tool JDK 0 < required" 대신 별도 사유 (Task 16 carry T5)
+        return reasons.reason(reasons.TOOL_JDK_JAVAC_NOT_FOUND)
     need = max(MIN_TOOL_JAVAC, java_release)
     if tool.major < need:
         return reasons.reason(reasons.TOOL_JDK_TOO_OLD, tool.major, need)

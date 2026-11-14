@@ -21,6 +21,11 @@ LEGACY_PACKAGE = ["mvn", "-q", "-DskipTests", "package"]          # R-20: covera
 LIB_DIR = "target/bbtg-lib"
 
 
+def wrapper_or_cli(root) -> str:
+    """사용자 안내용 실행 명령 이름 (래퍼 파일이 있으면 래퍼, 없으면 PATH 의 mvn) — prepare-test-env start_cmd 등."""
+    return "./mvnw" if (Path(root) / "mvnw").is_file() else "mvn"
+
+
 def _default_runner(cmd, cwd, timeout=900):
     from common_lib.runtime_adapters.base import default_runner     # 지연 import (P-6)
     return default_runner(cmd, cwd, timeout)
@@ -165,10 +170,17 @@ class MavenAdapter(BuildAdapter):
         checks["resolved"] = True
         if rt.runnable(checks):
             return ClasspathResult("runnable_jar", jar_rel, None, (), checks)
-        rc, out = runner(self.copy_deps_argv(root, module, opts), root, 900)
+        return ClasspathResult("copy_dependencies", jar_rel, self.copy_runtime_libs(root, module, opts, runner), (), checks)
+
+    def copy_runtime_libs(self, root, module, opts, runner=None) -> str:
+        """비 Boot 2단계의 복사 단계만 (copy_deps_argv 를 루트에서 실행) → lib_dir(R-22). 실패는 BuildFailed.
+        runtime_adapters.base.resolve_nonboot_classpath 의 프로브 폴백(force=copy_dependencies)이 jar 판정 없이 이 단계만 부른다(R-F5)."""
+        from common_lib.runtime_adapters import base as rt               # 지연 import (P-6)
+        root = Path(root)
+        rc, out = (runner or rt.default_runner)(self.copy_deps_argv(root, module, opts), root, 900)
         if rc != 0:
             raise BuildFailed("build_failed: maven copy-dependencies\n" + "\n".join(str(out).splitlines()[-30:]))
-        return ClasspathResult("copy_dependencies", jar_rel, lib, (), checks)
+        return module_prefix(module) + LIB_DIR
 
     # ── 테스트 ──
     def test_step(self, root, module, test_classes, invocation, sys_props, env, opts):
@@ -188,7 +200,7 @@ class MavenAdapter(BuildAdapter):
                     + ["-Dtest=%s" % test_classes, "-Dsurefire.failIfNoSpecifiedTests=false"] + list(sys_props))
         return BuildStep(argv=argv, cwd=root, env=dict(env or {}), label="maven test")
 
-    def test_reports_dir(self, root, module, run_id):
+    def test_reports_dir(self, root, module, run_id, task=None):
         return module.root(Path(root)) / "target" / "surefire-reports"
 
     def class_output_dirs(self, root, module):
