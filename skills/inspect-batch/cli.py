@@ -130,7 +130,7 @@ def _scope(root: Path, module, layout, bres: dict, opts, a, cli_props) -> _Scope
                 deps = cls().dependencies(root, module)
             except (BuildUnsupported, NotImplementedError, source_layout.LayoutError):
                 deps = {}
-        project = scan_project(root, layout, module, dependencies=deps, boot_major=opts.boot_major)
+        project = scan_project(root, layout, module, dependencies=deps, jar_names=(), boot_major=opts.boot_major)   # jar_names: Ant·Eclipse classpath jar 이름 — Task 19·20 의 어댑터가 채운다(지금은 없음)
         mroot, res_roots = module.root(root), list(project.resource_roots)
     rt = runtime_registry.classify(project)
     props = spring_props.resolve(root, a.spring_profile, cli_props, resource_roots=res_roots)
@@ -138,12 +138,15 @@ def _scope(root: Path, module, layout, bres: dict, opts, a, cli_props) -> _Scope
     return _Scope(root, module, project, rt, build, props, list(project.source_dirs()))
 
 
-def _scope_reasons(entry: dict, sc: _Scope, build_id, layout_reason) -> None:
+def _scope_reasons(entry: dict, sc: _Scope, build_id, layout_reason, interim=None) -> None:
     """§4.5: Boot 런타임인데 빌드가 Ant·Eclipse 면 build_unsupported: boot app requires maven or gradle (<build>) — F1·F6 포함 모든 Boot 진입점.
+    비 Boot 런타임은 interim(build_registry.interim_reason — Ant·Eclipse 어댑터 미구현, interim — removed by Task 19 / 20).
     레이아웃 사유(예: maven property unresolved)는 모든 진입점에 (fail closed)."""
     if sc.rt.get("runtime") == "boot":
         for reason in forms.scope_reasons(build_id, None, runtime="boot"):
             forms.add_reason(entry, reason)
+    elif interim and entry.get("form") != "ext":
+        forms.add_reason(entry, interim)
     if layout_reason:
         forms.add_reason(entry, layout_reason)
 
@@ -407,9 +410,10 @@ def _list_one(a, sc: _Scope, src_root: Path, parser, opts) -> list:
     return eps
 
 
-def _list(a, root: Path, scopes: list, parser, opts, probe, txn, out_dir: Path, build_id, build_warnings, layout, layout_reason) -> None:
+def _list(a, root: Path, scopes: list, parser, opts, probe, txn, out_dir: Path, build_id, build_warnings, layout, layout_reason, adapter_cls=None) -> None:
     eps, warnings, runs = [], [], 0
     for sc in scopes:
+        interim = build_registry.interim_reason(adapter_cls, root, sc.module, opts)   # interim — removed by Task 19 / 20
         scope_eps = []
         for src_root in sc.src_roots:           # 소스 루트가 여럿이면 루트마다 탐지해 합친다 (모듈 전체 스캔 탐지기의 같은 행은 한 번만)
             found = _list_one(a, sc, src_root, parser, opts)
@@ -420,7 +424,7 @@ def _list(a, root: Path, scopes: list, parser, opts, probe, txn, out_dir: Path, 
         for e in scope_eps:
             _finish(e, sc.rt, probe)
             e["module"] = sc.path               # spec §5.5 — 단일 모듈은 "." (골든 정규화)
-            _scope_reasons(e, sc, build_id, layout_reason)
+            _scope_reasons(e, sc, build_id, layout_reason, interim)
         eps += scope_eps
     if runs > 1:
         warnings = list(dict.fromkeys(warnings))
@@ -464,10 +468,23 @@ def _list(a, root: Path, scopes: list, parser, opts, probe, txn, out_dir: Path, 
 _SELECTORS = ("resident", "dbjob", "listener", "executor", "cron_main", "quartz", "scheduled", "job", "runner")
 
 
-def _analyze(a, sc: _Scope, parser, forced_adapters: dict, opts) -> dict:
-    """진입점 하나 분석 (4c 까지의 _run 단일 진입점 분기 — 루트·런타임·빌드·설정은 sc 에서)."""
+def _analyze_scope(a, sc: _Scope, parser, forced_adapters: dict, opts) -> tuple:
+    """모듈 하나에서 진입점 찾기 → (job, 찾은 소스 루트). 소스 루트가 여럿이면 루트마다 시도한다(--list 가 루트마다 탐지하듯) —
+    모든 루트에서 없으면 첫 JobNotFound. 루트가 하나면 4c 와 같은 호출."""
+    if len(sc.src_roots) == 1:
+        return _analyze(a, sc, sc.src_roots[0], parser, forced_adapters, opts), sc.src_roots[0]
+    missing = None
+    for src_root in sc.src_roots:
+        try:
+            return _analyze(a, sc, src_root, parser, forced_adapters, opts), src_root
+        except detect.JobNotFound as exc:
+            missing = missing or exc
+    raise missing
+
+
+def _analyze(a, sc: _Scope, src_root: Path, parser, forced_adapters: dict, opts) -> dict:
+    """진입점 하나 분석 (4c 까지의 _run 단일 진입점 분기 — 루트·런타임·빌드·설정은 sc 에서, 소스 루트는 인자)."""
     root, rt, build, props, proj = sc.root, sc.rt, sc.build, sc.props, sc.proj
-    src_root = sc.src_roots[0]                  # 첫 소스 루트 (탐지기 시그니처 유지)
     if a.resident:
         return detect_resident.analyze_resident(a.resident, src_root, parser, build, root, isolation=a.isolation, **_kw(proj))
     if a.dbjob:
@@ -519,7 +536,7 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
     out_dir = root / a.output
     if a.list:
         scopes = [_scope(root, m, layout, bres, opts, a, cli_props) for m in targets]
-        _list(a, root, scopes, parser, opts, probe, txn, out_dir, build_id, build_warnings, layout, layout_reason)
+        _list(a, root, scopes, parser, opts, probe, txn, out_dir, build_id, build_warnings, layout, layout_reason, bres.get("adapter"))
         return
     qual, a2 = _qualified(a, layout)
     if qual is not None:
@@ -527,31 +544,32 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
     scopes = [_scope(root, m, layout, bres, opts, a, cli_props) for m in targets]
     try:
         if len(scopes) == 1:
-            sc, job = scopes[0], _analyze(a2, scopes[0], parser, forced_adapters, opts)
+            sc = scopes[0]
+            job, src_root = _analyze_scope(a2, sc, parser, forced_adapters, opts)
         else:                                   # 모듈 전체에서 찾는다 (--module 이 있으면 그 모듈만 — _layout 이 좁혔다)
             found, missing = [], None
             for cand in scopes:
                 try:
-                    found.append((cand, _analyze(a2, cand, parser, forced_adapters, opts)))
+                    found.append((cand,) + _analyze_scope(a2, cand, parser, forced_adapters, opts))
                 except detect.JobNotFound as exc:
                     missing = missing or exc
             if not found:
                 raise missing
             if len(found) > 1:
                 print("ERROR: entry point found in several modules (%s) — select one as <module>:<name> or use --module"
-                      % ", ".join(c.path for c, _j in found), file=sys.stderr)
+                      % ", ".join(c.path for c, _j, _s in found), file=sys.stderr)
                 sys.exit(1)
-            sc, job = found[0]
+            sc, job, src_root = found[0]
     except (listener_judge.IsolationRejected,) + _dbjob_rejected() as exc:   # REQ-210f·REQ-319a·b: 받아들일 수 없는 격리 강제값
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(2)
     except detect.JobNotFound as exc:            # IndexError 등 LookupError 하위 버그는 삼키지 않고 traceback 으로 드러낸다
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(1)
-    rt, build, src_root = sc.rt, sc.build, sc.src_roots[0]
+    rt, build = sc.rt, sc.build
     _finish(job, rt, probe)
     job["module"] = sc.path
-    _scope_reasons(job, sc, build_id, layout_reason)
+    _scope_reasons(job, sc, build_id, layout_reason, build_registry.interim_reason(bres.get("adapter"), root, sc.module, opts))
     if qual is not None:                        # spec §5.5: 모듈 접두 이름 — batch-map 파일도 모듈별로 (같은 file_stem 덮어쓰기 방지)
         job["name"] = "%s:%s" % (qual, job.get("name"))
         if job.get("file_stem"):

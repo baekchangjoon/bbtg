@@ -762,6 +762,33 @@ _gsec = _gdet.detect_runtime({"type": "mysql"})
 # 4d Task 15: Gradle 은 지원 집합(forms.SUPPORTED_BUILDS) — build_unsupported: 는 더 붙지 않고 java_level_unknown: 만 막는다
 check("REQ-526a: Gradle 비 Boot (레이아웃 없는 사본) → java_level_unknown: 만, classpath 판정 없음 (G-I1 갱신)",
       ([u.split(":")[0] for u in _gsec.get("unsupported", [])], "strategy" in _gsec), (["java_level_unknown"], False))
+# ─── 4d Task 15 fix round 1: Gradle 비 Boot --resolve-classpath·Ant/Eclipse 임시 사유 (Task 17·19·20 전 fail closed) ───
+import shutil as _sh15f
+from common_lib.build_adapters.base import BuildOptions  # noqa: E402
+_g15 = Path(tempfile.mkdtemp(prefix="pte-t15f-")) / "gapp"
+_sh15f.copytree(_REPO / "tests" / "spring-batch-plain", _g15, ignore=_sh15f.ignore_patterns("target", ".bbtg", "pom.xml"))
+for _n in ("build.gradle", "settings.gradle"):
+    _sh15f.copy(_REPO / "tests/variants/gradle-batch-plain" / _n, _g15 / _n)
+_calls15 = []
+
+
+def _fake15(cmd, cwd, timeout=900):
+    _calls15.append(list(cmd))
+    return 0, ""
+
+
+_gd15 = pte.TestEnvDetector(_g15, resolve_classpath=True)
+_gd15.cp_runner = _fake15
+_gr15 = _gd15.analyze().get("runtime") or {}
+_gs15 = pte.TestEnvDetector(_g15).analyze().get("runtime") or {}
+check("REQ-587a: gradle non-Boot --resolve-classpath → build_unsupported: gradle runtime classpath not implemented yet, no mvn invoked; static prediction unaffected",
+      (_gr15.get("unsupported"), _calls15, _gs15.get("unsupported"), _gs15.get("lib_dir")),
+      (["build_unsupported: gradle runtime classpath not implemented yet"], [], None, "build/bbtg-lib"))
+_la15 = Path(tempfile.mkdtemp(prefix="pte-t15a-")) / "legacy-ant"
+_sh15f.copytree(_REPO / "tests" / "variants" / "legacy-ant", _la15)
+_lr15 = pte.TestEnvDetector(_la15, build_opts=BuildOptions(java_release=8)).analyze().get("runtime") or {}
+check("REQ-599a: legacy-ant with --java-release 8 → runtime unsupported with build_unsupported: ant build not implemented yet (no recipe/classpath)",
+      ("build_unsupported: ant build not implemented yet" in (_lr15.get("unsupported") or []), "strategy" in _lr15), (True, False))
 _psec = pte.TestEnvDetector(_REPO / "tests" / "spring-batch-plain").detect_runtime({"type": "postgresql"})
 check("REQ-526a: PostgreSQL 비 Boot → unsupported dialect_unsupported: (G-I2)",
       ([u.split(":")[0] for u in _psec.get("unsupported", [])], _psec.get("db_type")), (["dialect_unsupported"], "postgresql"))

@@ -1519,6 +1519,10 @@ class TestEnvDetector:
             unsupported.append(forms.check_reason(self.layout_error))
         if level["reason"]:
             unsupported.append(forms.check_reason(level["reason"]))      # java_level_unknown:/java_level_unsupported: (§6.1, fail closed)
+        interim = build_registry.interim_reason((self.build_info or {}).get("adapter"), self.root, self.module, self.opts,
+                                                resolve=self.resolve_classpath)   # interim — removed by Task 17 / 19 / 20 (Gradle resolve·Ant·Eclipse 비 Boot classpath 미구현)
+        if interim:
+            unsupported.append(forms.check_reason(interim))
         if unsupported:
             section["unsupported"] = unsupported           # 레시피·classpath 판정(mvn 실행)을 하지 않는다
             return section

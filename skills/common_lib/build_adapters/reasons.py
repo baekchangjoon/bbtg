@@ -24,6 +24,9 @@ ECLIPSE_CONTAINER = "build_unsupported: eclipse container %s"
 TOOL_JDK_TOO_OLD = "build_unsupported: tool JDK %d < required %d (use --tool-java-home)"
 TEST_LIBS_UNAVAILABLE = "build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)"   # P-3: 자리표시자 없음
 TEST_TASK_OPTION_UNSUPPORTED = "build_unsupported: %s build does not support --test-task/--test-cmd (ant/eclipse test task option)"
+# interim — removed by Task 17 / 19 / 20: 어댑터가 아직 NotImplementedError 인 경로를 fail closed 로 막는다 (registry.interim_reason 이 매핑)
+INTERIM_GRADLE_CLASSPATH = "build_unsupported: gradle runtime classpath not implemented yet"      # interim — removed by Task 17
+INTERIM_BUILD_NOT_IMPLEMENTED = "build_unsupported: %s build not implemented yet"                  # interim — removed by Task 19 / 20
 
 BUILD_UNSUPPORTED_MESSAGES = (
     NO_BUILD_FILE,
@@ -45,6 +48,8 @@ BUILD_UNSUPPORTED_MESSAGES = (
     TOOL_JDK_TOO_OLD,
     TEST_LIBS_UNAVAILABLE,
     TEST_TASK_OPTION_UNSUPPORTED,
+    INTERIM_GRADLE_CLASSPATH,
+    INTERIM_BUILD_NOT_IMPLEMENTED,
 )
 
 WARNINGS = ("build_ambiguous", "gradle_settings_dynamic", "maven_parent_outside_repo", "boot_version_unknown",

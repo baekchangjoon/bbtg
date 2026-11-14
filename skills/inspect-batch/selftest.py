@@ -4961,6 +4961,35 @@ check("REQ-589a: inspect-batch --path <root> --module batch-app reads <root>/.bb
       (0, "batch-app", "copy_dependencies", True, False))
 
 
+
+# ─── 4d Task 15 fix round 1: 둘째 소스 루트의 진입점 단일 분석, Ant 임시 사유 ───
+_g2 = _copy_fx(_REPO / "tests" / "spring-batch-plain")
+(_g2 / "pom.xml").unlink()
+for _n in ("build.gradle", "settings.gradle"):
+    _shutil.copy(_REPO / "tests/variants/gradle-batch-plain" / _n, _g2 / _n)
+with open(_g2 / "build.gradle", "a", encoding="utf-8") as _fh:
+    _fh.write("\nsourceSets {\n  main {\n    java { srcDirs = ['src/main/java', 'src/extra/java'] }\n  }\n}\n")
+(_g2 / "src/extra/java/com/example/plain/config").mkdir(parents=True)
+_shutil.move(str(_g2 / "src/main/java/com/example/plain/config/LegacyJobConfig.java"), str(_g2 / "src/extra/java/com/example/plain/config/LegacyJobConfig.java"))
+_rcl, _dl, _el = _ib("--path", str(_g2), "--list", "--no-save")
+_rcj, _dj2, _ej2 = _ib("--path", str(_g2), "--job", "legacyExport", "--no-save")
+_bs2 = _app15({"settings.gradle": "rootProject.name = 'g2'\n",
+               "build.gradle": "plugins {\n  id 'java'\n  id 'org.springframework.boot' version '3.2.5'\n}\nsourceSets {\n  main {\n    java { srcDirs = ['src/main/java', 'src/extra/java'] }\n  }\n}\n",
+               "src/main/java/x/App.java": _BOOT_APP15, "src/extra/java/x/Job.java": _BOOT_JOB15})
+_rcs, _ds2, _es2 = _ib("--path", str(_bs2), "--scheduled", "x.Job#run", "--no-save")
+check("REQ-589c: entry listed from a second srcDir is analysable — --job legacyExport (gradle srcDirs src/main/java + src/extra/java) and --scheduled x.Job#run",
+      (_rcl, "legacyExport" in {e.get("name") for e in _dl.get("entry_points") or []}, _rcj, _dj2.get("name"), _ej2.strip()[:80],
+       _rcs, _ds2.get("name"), _ds2.get("module")),
+      (0, True, 0, "legacyExport", "", 0, "x.Job#run", "."))
+
+_la = _copy_fx(_REPO / "tests" / "variants" / "legacy-ant")
+_rca, _da, _ea = _ib("--path", str(_la), "--list", "--no-save")
+check("REQ-599a: inspect --list on legacy-ant → generation unsupported with build_unsupported: ant build not implemented yet (interim until Task 19)",
+      (_rca, bool(_da.get("entry_points")), sorted({e.get("generation") for e in _da.get("entry_points") or []}),
+       all("build_unsupported: ant build not implemented yet" in (e.get("generation_reasons") or []) for e in _da.get("entry_points") or [])),
+      (0, True, ["unsupported"], True))
+
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:

@@ -37,6 +37,8 @@ EXPECTED_MESSAGES = (
     "build_unsupported: tool JDK %d < required %d (use --tool-java-home)",
     "build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)",
     "build_unsupported: %s build does not support --test-task/--test-cmd (ant/eclipse test task option)",
+    "build_unsupported: gradle runtime classpath not implemented yet",      # interim — removed by Task 17
+    "build_unsupported: %s build not implemented yet",                     # interim — removed by Task 19 / 20
 )
 EXPECTED_WARNINGS = ("build_ambiguous", "gradle_settings_dynamic", "maven_parent_outside_repo", "boot_version_unknown",
                      "entry_name_qualified", "unverified_runtime")

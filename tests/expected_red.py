@@ -25,6 +25,8 @@ _INSPECT_OWNER = {   # 단일 모듈은 엔트리 `module == "."`(Task 15)까지
     # Task 15 완료(2026-11-15): owner-15 6종 + multimodule(Maven, 모듈 단위 탐지) + legacy-ant(임시 "src" 레이아웃 폴백 — Task 19 가 실제 모델로 바꾼 뒤에도 green 유지) green → 제외.
     # 남은 multimodule-gradle 은 source_layout._gradle_packaging 이 batch-app 을 pom 으로 빼는 결함(Task 14 carry → 18).
     "multimodule-gradle": 18, "legacy-eclipse": 20,
+    # Task 15 fix round 1: Ant 임시 사유(build_unsupported: ant build not implemented yet)가 생성 판정을 막는다 — 처음 green 은 잘못된 이유(폴백)였다 → 19
+    "legacy-ant": 19,
 }
 _PREPARE_OWNER = {   # Gradle 비 Boot classpath(17), 멀티 모듈 Gradle(18), Ant(19), Eclipse(20)
     # Task 14 완료(2026-11-15): springboot2-batch·springboot2-scheduled·spring5-batch-plain·spring5-quartz-plain green → 제외

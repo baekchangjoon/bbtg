@@ -95,6 +95,9 @@ def run(check, skips, jdk):
     check("REQ-589c: find_mapper_root probes res/mapper, res, src_root/mapper, conf; existing resources/mapper first",
           [sql_tables.find_mapper_root(x) for x in (b / "src/java", c / "src/java", d / "src", e / "src", f / "src")],
           [b / "src/res/mapper", c / "src/res", d / "src/mapper", e / "conf", f / "src"])
+    mv = _write(m / "mv", {"src/main/java/x/A.java": ""})
+    check("REQ-589c: find_mapper_root — Maven project without src/main/resources falls back to src_root (src/main/java) (M-I6 final candidate)",
+          sql_tables.find_mapper_root(mv / "src/main/java"), mv / "src/main/java")
     h = _write(tmp / "srcroot" / "h", {"src/java/com/x/A.java": ""})
     i = _write(tmp / "srcroot" / "i", {"src/com/x/A.java": "", "build.xml": "<project/>"})
     k = _write(tmp / "srcroot" / "k", {"src/com/x/A.java": "", ".classpath": "<classpath/>"})
@@ -116,6 +119,17 @@ def run(check, skips, jdk):
           [sorted(p for p in ("module", "artifact_dir") if p in inspect.signature(fn).parameters)
            for fn in (run_resources.build_override, startup_probe.probe_startup)],
           [["artifact_dir", "module"], ["artifact_dir", "module"]])
+
+    # ── 임시 사유 (fix round 1): 어댑터 NotImplementedError → 문구, 구현된 경로는 None ──
+    from common_lib.build_adapters import registry as _breg
+    from common_lib.build_adapters.base import BuildOptions as _BO
+    ir = getattr(_breg, "interim_reason", None)
+    calls = []
+    check("REQ-599a: build_adapters.registry.interim_reason — gradle resolve / ant / eclipse not implemented → reason; maven and gradle static → None",
+          [_err(lambda b=b, r=r: ir(_breg.by_id(b), proj, None, _BO(), resolve=r)) if ir else "missing"
+           for b, r in (("gradle", True), ("gradle", False), ("ant", False), ("eclipse", True), ("maven", True))],
+          ["build_unsupported: gradle runtime classpath not implemented yet", None, "build_unsupported: ant build not implemented yet",
+           "build_unsupported: eclipse build not implemented yet", None])
 
     # ── forms.scope_reasons (§4.5) ──
     check("REQ-599a: scope_reasons — maven/gradle/ant/eclipse supported; boot + ant/eclipse → build_unsupported: boot app requires maven or gradle (<build>); unknown id keeps 4a text",
