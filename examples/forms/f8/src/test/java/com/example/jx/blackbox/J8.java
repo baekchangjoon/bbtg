@@ -187,4 +187,40 @@ final class J8 {
         }
         return total;
     }
+
+    /** overlay 원본을 찾을 리소스 루트 (4d §5.6, 실행기가 -Dbbtg.resource.roots 로 넘긴다) — File.pathSeparator 구분, 프로젝트 루트 기준 상대.
+     *  프로퍼티가 없거나 비면 [projectRoot/src/main/resources]. 결과는 절대·정규화 경로의 불변 목록. */
+    static List<Path> resourceRoots(Path projectRoot) {
+        Path base = projectRoot.toAbsolutePath().normalize();
+        String raw = System.getProperty("bbtg.resource.roots");
+        List<Path> out = new ArrayList<>();
+        if (raw != null) {
+            for (String item : raw.split(java.util.regex.Pattern.quote(java.io.File.pathSeparator))) {
+                String rel = item.trim();
+                if (!rel.isEmpty()) out.add(base.resolve(rel).normalize());
+            }
+        }
+        if (out.isEmpty()) out.add(base.resolve("src/main/resources").normalize());
+        return Collections.unmodifiableList(out);
+    }
+
+    /** rel(classpath 상대)이 처음으로 일반 파일로 있는 루트의 경로 — 루트 밖을 가리키면 그 루트는 건너뛴다. 없으면 null. */
+    static Path findResource(List<Path> roots, String rel) {
+        for (Path root : roots) {
+            Path cand = root.resolve(rel).normalize();
+            if (cand.startsWith(root) && Files.isRegularFile(cand)) return cand;
+        }
+        return null;
+    }
+
+    /** 오류 문구용 루트 목록 — 프로젝트 루트 기준 상대 경로를 ", " 로 잇는다 (기본값이면 "src/main/resources"). */
+    static String rootsLabel(Path projectRoot, List<Path> roots) {
+        Path base = projectRoot.toAbsolutePath().normalize();
+        StringBuilder sb = new StringBuilder();
+        for (Path root : roots) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append((root.startsWith(base) ? base.relativize(root) : root).toString().replace('\\', '/'));
+        }
+        return sb.toString();
+    }
 }

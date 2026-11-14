@@ -833,16 +833,18 @@ final class BatchLauncher {
         return Json.parse(J8.readString(p));
     }
 
-    /** <overlay-dir>/<tid>/<file> 에 원본(<test.batch.project-dir>/src/main/resources/<file>, ISO-8859-1) 기반 overlay 를 쓴다. 원본이 없으면 IllegalStateException
+    /** <overlay-dir>/<tid>/<file> 에 원본(<test.batch.project-dir>/<리소스 루트>/<file>, ISO-8859-1) 기반 overlay 를 쓴다. 리소스 루트는 J8.resourceRoots
+     *  (-Dbbtg.resource.roots, 없으면 src/main/resources — 4d §5.6). 원본이 없으면 IllegalStateException
      *  (일부 키만 든 overlay 가 원본을 가리지 않게 — 4a override_unverified 와 같은 이유). 규칙은 config_sources.overlay_content 와 같다. */
     static java.nio.file.Path writePlainOverlay(String tid, java.util.Map<String, java.util.Map<String, String>> byFile) throws IOException {
         java.nio.file.Path dir = overlayDir(tid);
         if (dir == null) throw new IllegalStateException("test.batch.overlay-dir 미설정 — run-batch-job 으로 실행하세요");
-        java.nio.file.Path res = java.nio.file.Paths.get(System.getProperty("test.batch.project-dir", ".")).toAbsolutePath().normalize().resolve("src/main/resources");
+        java.nio.file.Path base = java.nio.file.Paths.get(System.getProperty("test.batch.project-dir", ".")).toAbsolutePath().normalize();
+        List<java.nio.file.Path> roots = J8.resourceRoots(base);
         for (java.util.Map.Entry<String, java.util.Map<String, String>> e : byFile.entrySet()) {
-            java.nio.file.Path src = res.resolve(e.getKey()).normalize();
-            if (!src.startsWith(res) || !java.nio.file.Files.isRegularFile(src))
-                throw new IllegalStateException("override_unverified: original " + e.getKey() + " not found under src/main/resources (cannot build a full overlay)");
+            java.nio.file.Path src = J8.findResource(roots, e.getKey());
+            if (src == null)
+                throw new IllegalStateException("override_unverified: original " + e.getKey() + " not found under " + J8.rootsLabel(base, roots) + " (cannot build a full overlay)");
             java.nio.file.Path out = dir.resolve(e.getKey()).normalize();
             if (!out.startsWith(dir)) throw new IllegalArgumentException("overlay 경로가 디렉터리 밖: " + e.getKey());
             java.nio.file.Files.createDirectories(out.getParent());

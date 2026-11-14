@@ -1232,15 +1232,17 @@ final class ScheduledLauncher implements AutoCloseable {
 
     // ── overlay (spec §8.1 overlay_file — 4a overlay_content 규칙의 Java 이식) ──
 
-    /** <overlay-dir>/<tid>/<file> 에 원본(<project-dir>/src/main/resources/<file>, ISO-8859-1) 기반 overlay 를 쓴다. 원본이 없으면 IllegalStateException
+    /** <overlay-dir>/<tid>/<file> 에 원본(<project-dir>/<리소스 루트>/<file>, ISO-8859-1) 기반 overlay 를 쓴다. 리소스 루트는 J8.resourceRoots
+     *  (-Dbbtg.resource.roots, 없으면 src/main/resources — 4d §5.6). 원본이 없으면 IllegalStateException
      *  (일부 키만 든 overlay 가 원본을 가리지 않게 — 4a override_unverified 와 같은 이유). */
     static Path writeOverlays(String tid, Map<String, Map<String, String>> byFile) throws IOException {
         Path dir = requiredDir("test.scheduled.overlay-dir").resolve(tid);
-        Path res = Paths.get(System.getProperty("test.scheduled.project-dir", ".")).toAbsolutePath().resolve("src/main/resources");
+        Path base = Paths.get(System.getProperty("test.scheduled.project-dir", ".")).toAbsolutePath().normalize();
+        List<Path> roots = J8.resourceRoots(base);
         for (Map.Entry<String, Map<String, String>> e : byFile.entrySet()) {
-            Path src = res.resolve(e.getKey()).normalize();
-            if (!src.startsWith(res) || !Files.isRegularFile(src))
-                throw new IllegalStateException("override_unverified: original " + e.getKey() + " not found under src/main/resources (cannot build a full overlay)");
+            Path src = J8.findResource(roots, e.getKey());
+            if (src == null)
+                throw new IllegalStateException("override_unverified: original " + e.getKey() + " not found under " + J8.rootsLabel(base, roots) + " (cannot build a full overlay)");
             Path out = dir.resolve(e.getKey()).normalize();
             if (!out.startsWith(dir)) throw new IllegalArgumentException("overlay 경로가 디렉터리 밖: " + e.getKey());
             Files.createDirectories(out.getParent());
