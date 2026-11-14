@@ -1,4 +1,6 @@
 package com.example.sq.blackbox;
+// bbtg-support-version: 4d
+// bbtg support class — copied by generate-scheduled-tests
 
 import java.util.*;
 

@@ -1,11 +1,15 @@
 package com.example.sq.blackbox;
+// bbtg-support-version: 4d
 
 import java.io.IOException;
 import java.nio.channels.FileChannel;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileLock;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -84,9 +88,9 @@ final class TestSchema implements AutoCloseable {
     static void applyDdl(Connection admin, String name) throws SQLException, IOException {
         String strategy = System.getProperty("test.schema.ddl-strategy", "files");
         for (String f : System.getProperty("test.schema.ddl", "").split(",")) {
-            if (f.isBlank()) continue;
+            if (isBlank(f)) continue;
             if ("app_migration".equals(strategy) && !isInfraDdl(f)) { trace("DDL skipped (app_migration) " + f); continue; }   // 앱 마이그레이션이 업무 테이블을 만든다 (REQ-130d)
-            String script = Files.readString(Path.of(f.trim()), StandardCharsets.UTF_8);
+            String script = readUtf8(Paths.get(f.trim()));
             try (Statement st = admin.createStatement()) {
                 st.execute(useSql(name));
                 for (String sql : SchemaDb.splitSqlStatements(script)) st.execute(sql);
@@ -95,10 +99,26 @@ final class TestSchema implements AutoCloseable {
         }
     }
 
+    /** String.isBlank 와 같은 판정(Character.isWhitespace 코드 포인트) — Java 8, 자립형이라 J8 에 기대지 않는다(SchemaDb·TestSchema 만으로 컴파일). */
+    private static boolean isBlank(String s) {
+        for (int i = 0; i < s.length(); ) {
+            int cp = s.codePointAt(i);
+            if (!Character.isWhitespace(cp)) return false;
+            i += Character.charCount(cp);
+        }
+        return true;
+    }
+
+    /** Files.readString(p, UTF_8) 와 같다 — 잘못된 UTF-8 이면 MalformedInputException (치환하지 않는다). */
+    private static String readUtf8(Path p) throws IOException {
+        return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(Files.readAllBytes(p))).toString();
+    }
+
     /** 앱 마이그레이션이 만들지 않는 인프라 DDL(ShedLock·QRTZ_*·Spring Batch 메타·db-scheduler)인가 — 파일 이름만 본다(상위 디렉터리 이름 무관,
      *  Python startup_probe.is_infra_ddl 과 같은 규칙). */
     static boolean isInfraDdl(String file) {
-        String n = Path.of(file.trim()).getFileName().toString();
+        String n = Paths.get(file.trim()).getFileName().toString();
         return n.contains("shedlock") || n.contains("quartz") || n.contains("spring-batch") || n.contains("dbscheduler");
     }
 
@@ -147,7 +167,7 @@ final class TestSchema implements AutoCloseable {
         String path = System.getProperty("test.schema.registry", "");
         if (path.isEmpty()) return;
         REG_LOCK.lock();
-        try (FileChannel ch = FileChannel.open(Path.of(path), StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
+        try (FileChannel ch = FileChannel.open(Paths.get(path), StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)) {
             try (FileLock lock = ch.lock()) { ch.write(StandardCharsets.UTF_8.encode(line + "\n")); }
         } finally { REG_LOCK.unlock(); }
     }

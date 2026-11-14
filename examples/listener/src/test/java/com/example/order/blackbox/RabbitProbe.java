@@ -1,4 +1,5 @@
 package com.example.order.blackbox;
+// bbtg-support-version: 4d
 
 import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.Channel;
@@ -10,9 +11,6 @@ import com.rabbitmq.client.ReturnListener;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -35,10 +33,72 @@ import java.util.function.Predicate;
  *  vhost 마다 연결 1개를 지연 생성한다(open 은 route 기본 vhost "/" 를 즉시 연다). */
 final class RabbitProbe implements AutoCloseable {
     static final String TID_HEADER = "bbtg-tid";
-    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
-    record Route(String vhost, String exchange, String exchangeType, String routingKey, String queue, Map<String, Object> bindingArguments) {}
-    record Msg(String body, Map<String, String> headers) {}
+    static final class Route {
+        private final String vhost;
+        private final String exchange;
+        private final String exchangeType;
+        private final String routingKey;
+        private final String queue;
+        private final Map<String, Object> bindingArguments;
+
+        Route(String vhost, String exchange, String exchangeType, String routingKey, String queue, Map<String, Object> bindingArguments) {
+            this.vhost = vhost;
+            this.exchange = exchange;
+            this.exchangeType = exchangeType;
+            this.routingKey = routingKey;
+            this.queue = queue;
+            this.bindingArguments = bindingArguments;
+        }
+
+        String vhost() { return vhost; }
+        String exchange() { return exchange; }
+        String exchangeType() { return exchangeType; }
+        String routingKey() { return routingKey; }
+        String queue() { return queue; }
+        Map<String, Object> bindingArguments() { return bindingArguments; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Route)) return false;
+            Route other = (Route) o;
+            return java.util.Objects.equals(vhost, other.vhost)
+                && java.util.Objects.equals(exchange, other.exchange)
+                && java.util.Objects.equals(exchangeType, other.exchangeType)
+                && java.util.Objects.equals(routingKey, other.routingKey)
+                && java.util.Objects.equals(queue, other.queue)
+                && java.util.Objects.equals(bindingArguments, other.bindingArguments);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(vhost, exchange, exchangeType, routingKey, queue, bindingArguments); }
+
+        @Override public String toString() { return "Route[vhost=" + vhost + ", exchange=" + exchange + ", exchangeType=" + exchangeType + ", routingKey=" + routingKey + ", queue=" + queue + ", bindingArguments=" + bindingArguments + "]"; }
+    }
+
+    static final class Msg {
+        private final String body;
+        private final Map<String, String> headers;
+
+        Msg(String body, Map<String, String> headers) {
+            this.body = body;
+            this.headers = headers;
+        }
+
+        String body() { return body; }
+        Map<String, String> headers() { return headers; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Msg)) return false;
+            Msg other = (Msg) o;
+            return java.util.Objects.equals(body, other.body)
+                && java.util.Objects.equals(headers, other.headers);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(body, headers); }
+
+        @Override public String toString() { return "Msg[body=" + body + ", headers=" + headers + "]"; }
+    }
 
     /** `rabbit.routes.<which>` → Route. which ∈ input|dlq|reply. batch-map 에 그 route 가 없으면 AssertionError. */
     static Route route(String entryStem, String which) throws IOException {
@@ -195,13 +255,13 @@ final class RabbitProbe implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw new AssertionError("완료 장벽 인터럽트: queue=" + queue, e);
         }
-        throw new AssertionError(timeoutMessage(queue, consumers, unacked) + " ready=" + ready + " timeout=" + timeout.toSeconds() + "s");
+        throw new AssertionError(timeoutMessage(queue, consumers, unacked) + " ready=" + ready + " timeout=" + timeout.getSeconds() + "s");
     }
 
     /** sys prop test.rabbit.ctl-argv(JSON 배열, 예: ["docker","compose","-f",…,"-p",…,"exec","-T","rabbitmq","rabbitmqctl"]). 없으면 null. */
     static List<String> ctlArgv() {
         String v = System.getProperty("test.rabbit.ctl-argv", "");
-        if (v.isBlank()) return null;
+        if (J8.isBlank(v)) return null;
         List<String> a = BatchLauncher.parseJsonArray(v);
         return a.isEmpty() ? null : a;
     }
@@ -219,7 +279,7 @@ final class RabbitProbe implements AutoCloseable {
     /** rabbitmqctl list_queues -q -p <vhost> name messages_ready messages_unacknowledged consumers — 큐 프로세스에서 직접 읽는다(통계 지연 없음). */
     static long[] ctlQueueState(List<String> argv, String vhost, String queue) throws IOException, InterruptedException {
         List<String> cmd = new ArrayList<>(argv);
-        cmd.addAll(List.of("list_queues", "-q", "-p", vhost == null || vhost.isEmpty() ? "/" : vhost, "name", "messages_ready", "messages_unacknowledged", "consumers"));
+        cmd.addAll(J8.listOf("list_queues", "-q", "-p", vhost == null || vhost.isEmpty() ? "/" : vhost, "name", "messages_ready", "messages_unacknowledged", "consumers"));
         Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
         BatchLauncher.TailDrain out = BatchLauncher.TailDrain.start(p.getInputStream());
         if (!p.waitFor(30, TimeUnit.SECONDS)) {
@@ -244,15 +304,21 @@ final class RabbitProbe implements AutoCloseable {
     static String managementGet(String path) throws IOException, InterruptedException {
         String user = "guest:guest";
         String info = URI.create(ListenerEnv.rabbitUri()).getRawUserInfo();
-        if (info != null && !info.isEmpty()) user = java.net.URLDecoder.decode(info, StandardCharsets.UTF_8);
-        HttpRequest req = HttpRequest.newBuilder(URI.create(ListenerEnv.rabbitMgmtUri() + path)).timeout(Duration.ofSeconds(10))
-                .header("Authorization", "Basic " + Base64.getEncoder().encodeToString(user.getBytes(StandardCharsets.UTF_8))).GET().build();
-        HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        if (res.statusCode() != 200) throw new IOException("management " + path + " → HTTP " + res.statusCode());
-        return res.body();
+        if (info != null && !info.isEmpty()) user = java.net.URLDecoder.decode(info, "UTF-8");
+        Map<String, String> auth = new LinkedHashMap<>();
+        auth.put("Authorization", "Basic " + Base64.getEncoder().encodeToString(user.getBytes(StandardCharsets.UTF_8)));
+        J8Http.Response res = J8Http.send("GET", URI.create(ListenerEnv.rabbitMgmtUri() + path).toString(), auth, null, Duration.ofSeconds(10));
+        if (res.status != 200) throw new IOException("management " + path + " → HTTP " + res.status);
+        return res.body;
     }
 
-    static String enc(String s) { return URLEncoder.encode(s == null || s.isEmpty() ? "/" : s, StandardCharsets.UTF_8).replace("+", "%20"); }
+    static String enc(String s) {
+        try {
+            return URLEncoder.encode(s == null || s.isEmpty() ? "/" : s, "UTF-8").replace("+", "%20");
+        } catch (java.io.UnsupportedEncodingException e) {
+            throw new IllegalStateException(e);                                    // UTF-8 은 항상 지원된다
+        }
+    }
 
     // ------------------------------------------------------------------ 관측 (REQ-224)
 
@@ -261,7 +327,7 @@ final class RabbitProbe implements AutoCloseable {
     static Map<String, Object> bindingFor(Route r) {
         if (r.exchange() == null || r.exchange().isEmpty())
             throw new IllegalStateException("기본 exchange 출력 관측 미지원: queue=" + r.queue() + " — 이번 릴리스는 기본 exchange 로 큐에 직접 보내는 출력을 관측하지 않는다");
-        Map<String, Object> args = new LinkedHashMap<>(r.bindingArguments() == null ? Map.of() : r.bindingArguments());
+        Map<String, Object> args = new LinkedHashMap<>(r.bindingArguments() == null ? J8.<String, Object>mapOf() : r.bindingArguments());
         String type = r.exchangeType() == null ? "" : r.exchangeType();
         String key = r.routingKey() == null ? "" : r.routingKey();
         if ("headers".equals(type)) {
@@ -400,7 +466,7 @@ final class RabbitProbe implements AutoCloseable {
         } else if (a.length >= 6 && "--dry-run-subscribe".equals(a[0])) {
             RabbitProbe probe = new RabbitProbe(a[1]);                            // 연결 없음 — 검사가 채널보다 먼저여야 통과한다
             try {
-                probe.subscribe(new Route("/", a[2], a[3], a[4], a[5], Map.of()));
+                probe.subscribe(new Route("/", a[2], a[3], a[4], a[5], J8.<String, Object>mapOf()));
                 System.out.println("subscribe=OK");
             } catch (RuntimeException | AssertionError e) {
                 System.out.println("subscribe=" + e.getClass().getSimpleName() + ": " + e.getMessage());

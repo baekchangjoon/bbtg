@@ -1,4 +1,5 @@
 package com.example.order.blackbox;
+// bbtg-support-version: 4d
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -15,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.ConsumerGroupDescription;
@@ -40,8 +42,67 @@ final class KafkaProbe implements AutoCloseable {
     static final String TID_HEADER = "bbtg-tid";
     static final String TYPE_HEADER = "__TypeId__";
 
-    record Sent(String topic, int partition, long offset) {}
-    record Rec(String key, String value, Map<String, String> headers, long offset) {}
+    static final class Sent {
+        private final String topic;
+        private final int partition;
+        private final long offset;
+
+        Sent(String topic, int partition, long offset) {
+            this.topic = topic;
+            this.partition = partition;
+            this.offset = offset;
+        }
+
+        String topic() { return topic; }
+        int partition() { return partition; }
+        long offset() { return offset; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Sent)) return false;
+            Sent other = (Sent) o;
+            return java.util.Objects.equals(topic, other.topic)
+                && partition == other.partition
+                && offset == other.offset;
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(topic, partition, offset); }
+
+        @Override public String toString() { return "Sent[topic=" + topic + ", partition=" + partition + ", offset=" + offset + "]"; }
+    }
+
+    static final class Rec {
+        private final String key;
+        private final String value;
+        private final Map<String, String> headers;
+        private final long offset;
+
+        Rec(String key, String value, Map<String, String> headers, long offset) {
+            this.key = key;
+            this.value = value;
+            this.headers = headers;
+            this.offset = offset;
+        }
+
+        String key() { return key; }
+        String value() { return value; }
+        Map<String, String> headers() { return headers; }
+        long offset() { return offset; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Rec)) return false;
+            Rec other = (Rec) o;
+            return java.util.Objects.equals(key, other.key)
+                && java.util.Objects.equals(value, other.value)
+                && java.util.Objects.equals(headers, other.headers)
+                && offset == other.offset;
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(key, value, headers, offset); }
+
+        @Override public String toString() { return "Rec[key=" + key + ", value=" + value + ", headers=" + headers + ", offset=" + offset + "]"; }
+    }
 
     private final String tid;
     private final KafkaProducer<String, String> producer;
@@ -133,7 +194,7 @@ final class KafkaProbe implements AutoCloseable {
             if (committedReached(committed, sent.offset())) return;
             Thread.sleep(200);
         }
-        ConsumerGroupDescription d = admin.describeConsumerGroups(List.of(group)).all().get(5, TimeUnit.SECONDS).get(group);
+        ConsumerGroupDescription d = admin.describeConsumerGroups(J8.listOf(group)).all().get(5, TimeUnit.SECONDS).get(group);
         throw new AssertionError(timeoutMessage(sent, committed, group, String.valueOf(d.state()), d.members().size(),
                 ListenerEnv.sharedContainerState()));               // REQ-220b: 공유 SUT 컨테이너 State 포함
     }
@@ -160,7 +221,7 @@ final class KafkaProbe implements AutoCloseable {
     /** 토픽이 없으면 만든다 (DLT·회신 토픽은 첫 발행 때 생긴다). 이미 있으면 무시. */
     private void ensureTopic(String topic) {
         try {
-            admin.createTopics(List.of(new NewTopic(topic, Optional.empty(), Optional.empty()))).all().get(10, TimeUnit.SECONDS);
+            admin.createTopics(J8.listOf(new NewTopic(topic, Optional.<Integer>empty(), Optional.<Short>empty()))).all().get(10, TimeUnit.SECONDS);
         } catch (ExecutionException e) {
             if (!(e.getCause() instanceof TopicExistsException)) throw new AssertionError("구독 토픽 생성 실패: " + topic + " — " + e.getCause(), e);
         } catch (TimeoutException e) {
@@ -195,7 +256,7 @@ final class KafkaProbe implements AutoCloseable {
         while (true) {
             List<PartitionInfo> infos = c.partitionsFor(topic, Duration.ofSeconds(10));
             if (infos != null && !infos.isEmpty())
-                return infos.stream().map(p -> new TopicPartition(topic, p.partition())).toList();
+                return infos.stream().map(p -> new TopicPartition(topic, p.partition())).collect(Collectors.toList());
             if (System.nanoTime() > deadline) throw new AssertionError("토픽 파티션 정보 없음 (10초): " + topic);
             try {
                 Thread.sleep(200);

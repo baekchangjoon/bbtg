@@ -1,8 +1,10 @@
 package com.example.cu.blackbox;
+// bbtg-support-version: 4d
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -10,26 +12,135 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 /** 주입 경로: scheduled-inject 서비스로 SUT 를 1회 띄워 bbtg 오버라이드가 대상을 호출하고 종료하게 한다
  *  (bbtg generate-scheduled-tests 템플릿, spec §2.3). BatchLauncher 의 static 헬퍼를 조립한다 (final 이라 상속 불가). 내부 클래스 import 없음. */
 final class InvokeLauncher {
-    record Invoke(boolean ok, String exceptionFqn, String message, long durationMs, boolean async, long drainedMs) {
+    /** BBTG_INVOKE 결과 (4d: record → final class, Java 8 — 접근자 이름·record 형식 equals/hashCode/toString 유지). */
+    static final class Invoke {
+        private final boolean ok;
+        private final String exceptionFqn;
+        private final String message;
+        private final long durationMs;
+        private final boolean async;
+        private final long drainedMs;
+
+        Invoke(boolean ok, String exceptionFqn, String message, long durationMs, boolean async, long drainedMs) {
+            this.ok = ok; this.exceptionFqn = exceptionFqn; this.message = message; this.durationMs = durationMs; this.async = async; this.drainedMs = drainedMs;
+        }
+
+        boolean ok() { return ok; }
+        String exceptionFqn() { return exceptionFqn; }
+        String message() { return message; }
+        long durationMs() { return durationMs; }
+        boolean async() { return async; }
+        long drainedMs() { return drainedMs; }
         boolean error() { return !ok; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Invoke)) return false;
+            Invoke x = (Invoke) o;
+            return ok == x.ok && durationMs == x.durationMs && async == x.async && drainedMs == x.drainedMs
+                    && Objects.equals(exceptionFqn, x.exceptionFqn) && Objects.equals(message, x.message);
+        }
+        @Override public int hashCode() { return Objects.hash(ok, exceptionFqn, message, durationMs, async, drainedMs); }
+        @Override public String toString() {
+            return "Invoke[ok=" + ok + ", exceptionFqn=" + exceptionFqn + ", message=" + message + ", durationMs=" + durationMs + ", async=" + async
+                    + ", drainedMs=" + drainedMs + "]";
+        }
     }
 
-    record Result(int exitCode, String stdout, String stderr, Duration elapsed, Invoke invoke) {}
+    /** 주입 실행 결과 (4d: record → final class). */
+    static final class Result {
+        private final int exitCode;
+        private final String stdout;
+        private final String stderr;
+        private final Duration elapsed;
+        private final Invoke invoke;
 
-    /** bbtg agent 부착 — cfg(이 tid 의 설정 파일, 실행 뒤 삭제), mounts(서비스 이름 앞 -v 들), javaOpt(-javaagent:…). */
-    record AgentAttach(Path cfg, List<String> mounts, String javaOpt) {}
+        Result(int exitCode, String stdout, String stderr, Duration elapsed, Invoke invoke) {
+            this.exitCode = exitCode; this.stdout = stdout; this.stderr = stderr; this.elapsed = elapsed; this.invoke = invoke;
+        }
+
+        int exitCode() { return exitCode; }
+        String stdout() { return stdout; }
+        String stderr() { return stderr; }
+        Duration elapsed() { return elapsed; }
+        Invoke invoke() { return invoke; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Result)) return false;
+            Result x = (Result) o;
+            return exitCode == x.exitCode && Objects.equals(stdout, x.stdout) && Objects.equals(stderr, x.stderr) && Objects.equals(elapsed, x.elapsed)
+                    && Objects.equals(invoke, x.invoke);
+        }
+        @Override public int hashCode() { return Objects.hash(exitCode, stdout, stderr, elapsed, invoke); }
+        @Override public String toString() {
+            return "Result[exitCode=" + exitCode + ", stdout=" + stdout + ", stderr=" + stderr + ", elapsed=" + elapsed + ", invoke=" + invoke + "]";
+        }
+    }
+
+    /** bbtg agent 부착 — cfg(이 tid 의 설정 파일, 실행 뒤 삭제), mounts(서비스 이름 앞 -v 들), javaOpt(-javaagent:…). (4d: record → final class) */
+    static final class AgentAttach {
+        private final Path cfg;
+        private final List<String> mounts;
+        private final String javaOpt;
+
+        AgentAttach(Path cfg, List<String> mounts, String javaOpt) { this.cfg = cfg; this.mounts = mounts; this.javaOpt = javaOpt; }
+
+        Path cfg() { return cfg; }
+        List<String> mounts() { return mounts; }
+        String javaOpt() { return javaOpt; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof AgentAttach)) return false;
+            AgentAttach x = (AgentAttach) o;
+            return Objects.equals(cfg, x.cfg) && Objects.equals(mounts, x.mounts) && Objects.equals(javaOpt, x.javaOpt);
+        }
+        @Override public int hashCode() { return Objects.hash(cfg, mounts, javaOpt); }
+        @Override public String toString() { return "AgentAttach[cfg=" + cfg + ", mounts=" + mounts + ", javaOpt=" + javaOpt + "]"; }
+    }
 
     private InvokeLauncher() {}
 
     /** 주입 호출 명세 — 서비스·소스·공통 인자·대상 인자·파싱 접두. 2차(scheduledSpec)와 3b(dbjob-isolated) 가 같은 조립/실행 경로를 쓴다.
      *  argv 순서: [launch-argv… --name… 서비스] sources commonArgs targetArgs extra-args extraArgs.
      *  parsePrefix: 결과 라인 "BBTG_INVOKE target=" 뒤에 요구하는 접두 (null = 첫 BBTG_INVOKE 라인). */
-    record Spec(String service, String sources, List<String> targetArgs, List<String> commonArgs, String parsePrefix) {}
+    static final class Spec {
+        private final String service;
+        private final String sources;
+        private final List<String> targetArgs;
+        private final List<String> commonArgs;
+        private final String parsePrefix;
+
+        Spec(String service, String sources, List<String> targetArgs, List<String> commonArgs, String parsePrefix) {
+            this.service = service; this.sources = sources; this.targetArgs = targetArgs; this.commonArgs = commonArgs; this.parsePrefix = parsePrefix;
+        }
+
+        String service() { return service; }
+        String sources() { return sources; }
+        List<String> targetArgs() { return targetArgs; }
+        List<String> commonArgs() { return commonArgs; }
+        String parsePrefix() { return parsePrefix; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Spec)) return false;
+            Spec x = (Spec) o;
+            return Objects.equals(service, x.service) && Objects.equals(sources, x.sources) && Objects.equals(targetArgs, x.targetArgs)
+                    && Objects.equals(commonArgs, x.commonArgs) && Objects.equals(parsePrefix, x.parsePrefix);
+        }
+        @Override public int hashCode() { return Objects.hash(service, sources, targetArgs, commonArgs, parsePrefix); }
+        @Override public String toString() {
+            return "Spec[service=" + service + ", sources=" + sources + ", targetArgs=" + targetArgs + ", commonArgs=" + commonArgs + ", parsePrefix=" + parsePrefix + "]";
+        }
+    }
 
     /** 2차 명세. target = "FQN#method" 또는 "quartz:<group>.<name>". 값은 기존 buildCommand 가 넣던 것 그대로다. */
     static Spec scheduledSpec(String target) {
@@ -59,7 +170,7 @@ final class InvokeLauncher {
         List<String> cmd = new ArrayList<>(BatchLauncher.parseJsonArray(System.getProperty("test.batch.launch-argv",
                 "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\",\"--rm\"]")));
         String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
-        cmd.addAll(List.of("--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
+        cmd.addAll(J8.listOf("--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
                 "-e", "JAVA_TOOL_OPTIONS=" + (agent == null ? jacoco : (jacoco + " " + agent.javaOpt()).trim())));
         if (agent != null) cmd.addAll(agent.mounts());
         cmd.add(spec.service());
@@ -67,7 +178,7 @@ final class InvokeLauncher {
         cmd.addAll(spec.commonArgs());
         cmd.addAll(spec.targetArgs());
         String extra = System.getProperty("test.scheduled.extra-args", "");                            // 3a REQ-253c: 실행기가 넘기는 공통 인자(리스너 자동 기동 차단)
-        if (!extra.isBlank()) for (String x : extra.split(",")) if (!x.isBlank()) cmd.add(x.trim());
+        if (!J8.isBlank(extra)) for (String x : extra.split(",")) if (!J8.isBlank(x)) cmd.add(x.trim());
         cmd.addAll(extraArgs);
         return cmd;
     }
@@ -142,7 +253,7 @@ final class InvokeLauncher {
      *  (agent 가 필요한 F6c 대상을 조용히 agent 없이 띄우지 않는다), 같은 대상 진입점이 둘 이상. */
     static Map<String, Object> scheduledEntry(String target) throws IOException {
         String configured = System.getProperty("test.scheduled.batch-map-dir");
-        Path dir = Path.of(configured != null ? configured : ".bbtg/artifacts/batch-map");
+        Path dir = Paths.get(configured != null ? configured : ".bbtg/artifacts/batch-map");
         if (target.startsWith("quartz:")) return null;
         if (!Files.isDirectory(dir)) {
             if (configured != null) throw new IllegalStateException("test.scheduled.batch-map-dir 디렉터리가 없다: " + dir + " (inspect-batch 산출 경로 확인)");
@@ -150,14 +261,14 @@ final class InvokeLauncher {
         }
         List<Path> files;
         try (java.util.stream.Stream<Path> s = Files.list(dir)) {
-            files = s.filter(f -> f.getFileName().toString().endsWith(".json") && !"index.json".equals(f.getFileName().toString())).sorted().toList();
+            files = s.filter(f -> f.getFileName().toString().endsWith(".json") && !"index.json".equals(f.getFileName().toString())).sorted().collect(Collectors.toList());
         }
         Map<String, Object> found = null;
         Path foundFile = null;
         for (Path f : files) {
             Map<String, Object> e;
             try {
-                e = MiniJson.parse(Files.readString(f));
+                e = MiniJson.parse(J8.readString(f));
             } catch (RuntimeException unreadable) {                                    // 대상 진입점일 수 있다 — 건너뛰면 agent 없이 띄우는 fail-open
                 throw new IllegalStateException("batch-map 파일을 파싱할 수 없다: " + f + " (" + unreadable.getMessage() + ")", unreadable);
             }
@@ -174,12 +285,14 @@ final class InvokeLauncher {
     static AgentAttach attachAgent(String tid, Map<String, Object> entry) throws IOException {
         Object[] r;
         try {
-            java.lang.reflect.Method m = Class.forName(InvokeLauncher.class.getPackageName() + ".ScheduledLauncher")
+            String self = InvokeLauncher.class.getName();                                    // Class.getPackageName 대응 (Java 8) — 기본 패키지면 ""
+            String pkg = self.lastIndexOf('.') < 0 ? "" : self.substring(0, self.lastIndexOf('.'));
+            java.lang.reflect.Method m = Class.forName(pkg + ".ScheduledLauncher")
                     .getDeclaredMethod("invokeAgent", String.class, Map.class);
             r = (Object[]) m.invoke(null, tid, entry);
         } catch (java.lang.reflect.InvocationTargetException e) {
-            if (e.getCause() instanceof IOException io) throw io;
-            if (e.getCause() instanceof RuntimeException re) throw re;
+            if (e.getCause() instanceof IOException) throw (IOException) e.getCause();
+            if (e.getCause() instanceof RuntimeException) throw (RuntimeException) e.getCause();
             throw new IllegalStateException(e.getCause());
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("injection.mode=agent 진입점인데 ScheduledLauncher 지원 클래스가 없다 (generate-scheduled-tests 템플릿 복사 확인): " + e);
@@ -248,7 +361,7 @@ final class InvokeLauncher {
             if (last == expected) return;
             Thread.sleep(500);
         }
-        throw new AssertionError("비동기 미완료: " + countSql + " = " + last + " (기대 " + expected + ", timeout=" + timeout.toSeconds()
+        throw new AssertionError("비동기 미완료: " + countSql + " = " + last + " (기대 " + expected + ", timeout=" + timeout.getSeconds()
                 + "s) — @Async 실행기가 Spring 풀이 아니면 호출기가 드레인하지 못한다 (inspect-batch 경고 확인)");
     }
 
@@ -283,7 +396,7 @@ final class InvokeLauncher {
      *  | --parse-invoke <prefix|-> (stdin → "ok=<bool> exception=<값|null>", 접두 일치 줄 없으면 stderr 메시지 + exit 1) */
     public static void main(String[] a) throws Exception {
         if (a.length == 2 && "--parse-invoke".equals(a[0])) {
-            String in = new String(System.in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            String in = new String(J8.readAllBytes(System.in), java.nio.charset.StandardCharsets.UTF_8);
             String prefix = "-".equals(a[1]) ? null : a[1];
             Invoke inv = parseInvoke(in, prefix);
             if (inv == null) {

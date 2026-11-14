@@ -1,4 +1,5 @@
 package com.example.order.blackbox;
+// bbtg-support-version: 4d
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -8,6 +9,7 @@ import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
@@ -39,9 +41,68 @@ final class ListenerLauncher implements AutoCloseable {
     static final long GROUP_DELETE_INTERVAL_MS = 500;
 
     /** 순수 계획 — batch-map + tid + extraArgs 로 정해지는 모든 값. sharedNames 는 tid 범위가 아닌(지우면 안 되는) 원래·하드코딩 목적지. */
-    record Plan(String tid, String broker, String original, String destination, String originalGroup, String group, String vhost,
-                Map<String, Object> queueArguments, List<String> reservations, List<String> appArgs, List<String> sharedNames) {
+    static final class Plan {
+        private final String tid;
+        private final String broker;
+        private final String original;
+        private final String destination;
+        private final String originalGroup;
+        private final String group;
+        private final String vhost;
+        private final Map<String, Object> queueArguments;
+        private final List<String> reservations;
+        private final List<String> appArgs;
+        private final List<String> sharedNames;
+
+        Plan(String tid, String broker, String original, String destination, String originalGroup, String group,
+             String vhost, Map<String, Object> queueArguments, List<String> reservations, List<String> appArgs, List<String> sharedNames) {
+            this.tid = tid;
+            this.broker = broker;
+            this.original = original;
+            this.destination = destination;
+            this.originalGroup = originalGroup;
+            this.group = group;
+            this.vhost = vhost;
+            this.queueArguments = queueArguments;
+            this.reservations = reservations;
+            this.appArgs = appArgs;
+            this.sharedNames = sharedNames;
+        }
+
+        String tid() { return tid; }
+        String broker() { return broker; }
+        String original() { return original; }
+        String destination() { return destination; }
+        String originalGroup() { return originalGroup; }
+        String group() { return group; }
+        String vhost() { return vhost; }
+        Map<String, Object> queueArguments() { return queueArguments; }
+        List<String> reservations() { return reservations; }
+        List<String> appArgs() { return appArgs; }
+        List<String> sharedNames() { return sharedNames; }
+
         boolean kafka() { return "kafka".equals(broker); }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Plan)) return false;
+            Plan other = (Plan) o;
+            return java.util.Objects.equals(tid, other.tid)
+                && java.util.Objects.equals(broker, other.broker)
+                && java.util.Objects.equals(original, other.original)
+                && java.util.Objects.equals(destination, other.destination)
+                && java.util.Objects.equals(originalGroup, other.originalGroup)
+                && java.util.Objects.equals(group, other.group)
+                && java.util.Objects.equals(vhost, other.vhost)
+                && java.util.Objects.equals(queueArguments, other.queueArguments)
+                && java.util.Objects.equals(reservations, other.reservations)
+                && java.util.Objects.equals(appArgs, other.appArgs)
+                && java.util.Objects.equals(sharedNames, other.sharedNames);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(tid, broker, original, destination, originalGroup, group, vhost, queueArguments, reservations, appArgs, sharedNames); }
+
+        @Override public String toString() { return "Plan[tid=" + tid + ", broker=" + broker + ", original=" + original + ", destination=" + destination + ", originalGroup=" + originalGroup + ", group=" + group + ", vhost=" + vhost + ", queueArguments=" + queueArguments + ", reservations=" + reservations + ", appArgs=" + appArgs + ", sharedNames=" + sharedNames + "]"; }
     }
 
     /** 부수효과 경계 — 실제 실행(RealOps)과 selftest dry-run(DryOps)이 같은 순서 코드를 탄다. */
@@ -120,7 +181,7 @@ final class ListenerLauncher implements AutoCloseable {
         if (replyDest != null) shared.add(replyDest);
         Map<String, Object> container = MiniJson.map(entry.get("container"));
         String target = container.get("id") != null ? MiniJson.str(container.get("id")) : MiniJson.str(entry.get("name"));
-        List<String> args = new ArrayList<>(List.of(SOURCES, "--bbtg.invoke.target=none", "--bbtg.invoke.exit=false",
+        List<String> args = new ArrayList<>(J8.listOf(SOURCES, "--bbtg.invoke.target=none", "--bbtg.invoke.exit=false",
                 "--bbtg.listener.target=" + target, "--bbtg.listener.group-suffix=." + tid, "--" + property + "=" + destination));
         for (Object o : MiniJson.list(entry.get("shared_overrides"))) args.add(MiniJson.str(o));   // 동거 작업 무력화 (2차 §2.2)
         if ("kafka".equals(broker)) args.add("--spring.kafka.consumer.auto-offset-reset=earliest");
@@ -129,7 +190,7 @@ final class ListenerLauncher implements AutoCloseable {
             if (key != null) args.removeIf(a -> key.equals(optionKey(a)));
             args.add(e);
         }
-        return new Plan(tid, broker, original, destination, originalGroup, group, vhost, queueArgs, List.copyOf(reservations), List.copyOf(args), List.copyOf(shared));
+        return new Plan(tid, broker, original, destination, originalGroup, group, vhost, queueArgs, J8.copyOf(reservations), J8.copyOf(args), J8.copyOf(shared));
     }
 
     /** "--key=value" → "--key=" (옵션 키). 그 밖의 형식은 null. */
@@ -150,7 +211,7 @@ final class ListenerLauncher implements AutoCloseable {
     /** 리터럴 allowance 와 run-listener-tests 의 실측 기반 sys prop(test.listener.startup-allowance) 중 큰 값. */
     static Duration effectiveAllowance(Duration literal) {
         long sys = Long.parseLong(System.getProperty("test.listener.startup-allowance", "0"));
-        return sys > literal.toSeconds() ? Duration.ofSeconds(sys) : literal;
+        return sys > literal.getSeconds() ? Duration.ofSeconds(sys) : literal;
     }
 
     static List<String> dockerCommand(String tid, List<String> appArgs) {
@@ -158,7 +219,7 @@ final class ListenerLauncher implements AutoCloseable {
                 "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\"]")));
         cmd.remove("--rm");                                                                    // 장기 실행: close 가 stop/rm
         String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
-        cmd.addAll(List.of("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
+        cmd.addAll(J8.listOf("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
                 "-e", "JAVA_TOOL_OPTIONS=" + jacoco, SERVICE));
         cmd.addAll(appArgs);
         return cmd;
@@ -224,9 +285,9 @@ final class ListenerLauncher implements AutoCloseable {
                 long left = deadline - System.nanoTime();
                 Object o = left <= 0 ? null : lines.poll(left, TimeUnit.NANOSECONDS);
                 long elapsed = (System.nanoTime() - t0) / 1_000_000_000L;
-                if (o == null) throw new AssertionError("폴백 인스턴스 미준비: allowance=" + allowance.toSeconds() + "s 실측>" + elapsed + "s — "
+                if (o == null) throw new AssertionError("폴백 인스턴스 미준비: allowance=" + allowance.getSeconds() + "s 실측>" + elapsed + "s — "
                         + READY + " 줄 없음 (기동 지연이면 allowance 를 늘리거나 run-listener-tests 의 실측 allowance 사용)");
-                if (o == eof) throw new AssertionError("폴백 인스턴스 미준비: allowance=" + allowance.toSeconds() + "s 실측=" + elapsed
+                if (o == eof) throw new AssertionError("폴백 인스턴스 미준비: allowance=" + allowance.getSeconds() + "s 실측=" + elapsed
                         + "s — 로그가 " + READY + " 전에 끝남 (컨테이너 종료 — docker logs 확인)");
                 String line = (String) o;
                 int i = line.indexOf(READY);
@@ -323,7 +384,7 @@ final class ListenerLauncher implements AutoCloseable {
     static void registry(String line) throws IOException {
         String path = System.getProperty("test.listener.resources", "");
         if (path.isEmpty()) return;
-        registry(Path.of(path), line);
+        registry(Paths.get(path), line);
     }
 
     /** JVM 전역 락 + FileChannel.lock (포크된 JVM 간) — 줄 단위라 찢어지지 않는다. selftest 가 경로를 직접 준다. */
@@ -420,7 +481,7 @@ final class ListenerLauncher implements AutoCloseable {
 
         void create(String topic) throws IOException, InterruptedException {
             try {
-                admin.createTopics(List.of(new org.apache.kafka.clients.admin.NewTopic(topic, 1, (short) 1))).all().get(30, TimeUnit.SECONDS);
+                admin.createTopics(J8.listOf(new org.apache.kafka.clients.admin.NewTopic(topic, 1, (short) 1))).all().get(30, TimeUnit.SECONDS);
             } catch (ExecutionException e) {
                 if (!(e.getCause() instanceof org.apache.kafka.common.errors.TopicExistsException)) throw new IOException("토픽 생성 실패: " + topic, e.getCause());
             } catch (TimeoutException e) {
@@ -438,7 +499,7 @@ final class ListenerLauncher implements AutoCloseable {
 
         void delete(String topic) throws IOException, InterruptedException {
             try {
-                admin.deleteTopics(List.of(topic)).all().get(30, TimeUnit.SECONDS);
+                admin.deleteTopics(J8.listOf(topic)).all().get(30, TimeUnit.SECONDS);
             } catch (ExecutionException e) {
                 if (!(e.getCause() instanceof org.apache.kafka.common.errors.UnknownTopicOrPartitionException)) throw new IOException("토픽 삭제 실패: " + topic, e.getCause());
             } catch (TimeoutException e) {
@@ -460,7 +521,7 @@ final class ListenerLauncher implements AutoCloseable {
         boolean deleteGroup(String group) throws InterruptedException {
             for (int i = 0; i < GROUP_DELETE_ATTEMPTS; i++) {
                 try {
-                    admin.deleteConsumerGroups(List.of(group)).all().get(10, TimeUnit.SECONDS);
+                    admin.deleteConsumerGroups(J8.listOf(group)).all().get(10, TimeUnit.SECONDS);
                     return true;
                 } catch (ExecutionException e) {
                     if (e.getCause() instanceof org.apache.kafka.common.errors.GroupIdNotFoundException) return true;
@@ -533,7 +594,7 @@ final class ListenerLauncher implements AutoCloseable {
         }
 
         @Override public void run(List<String> cmd, String name) { for (String t : cmd) System.out.println("cmd " + t); }
-        @Override public void awaitReady(String name, Duration allowance) { System.out.println("await-ready " + name + " allowance=" + allowance.toSeconds() + "s"); }
+        @Override public void awaitReady(String name, Duration allowance) { System.out.println("await-ready " + name + " allowance=" + allowance.getSeconds() + "s"); }
         @Override public void record(Plan p, String state, Instant started, String tail) { System.out.println("record " + state); }
         @Override public void dockerStop(String name) { System.out.println("docker stop -t 10 " + name); }
         @Override public String dockerRm(String name) { System.out.println("docker rm -f " + name); return null; }
@@ -541,7 +602,7 @@ final class ListenerLauncher implements AutoCloseable {
         @Override public Collection<String> listDestinations(Plan p) {
             List<String> names = new ArrayList<>(p.sharedNames());
             for (String r : p.reservations()) if (!r.startsWith("+kafka-group:")) names.add(r.substring(r.indexOf(':') + 1));
-            for (String extra : System.getProperty("bbtg.dry-run.destinations", "").split(",")) if (!extra.isBlank()) names.add(extra.trim());
+            for (String extra : System.getProperty("bbtg.dry-run.destinations", "").split(",")) if (!J8.isBlank(extra)) names.add(extra.trim());
             return names;
         }
 
@@ -551,7 +612,7 @@ final class ListenerLauncher implements AutoCloseable {
         @Override public Collection<String> listGroups(Plan p) {
             List<String> names = new ArrayList<>();
             names.add(p.group());
-            for (String extra : System.getProperty("bbtg.dry-run.groups", "").split(",")) if (!extra.isBlank()) names.add(extra.trim());
+            for (String extra : System.getProperty("bbtg.dry-run.groups", "").split(",")) if (!J8.isBlank(extra)) names.add(extra.trim());
             return names;
         }
 
@@ -566,10 +627,10 @@ final class ListenerLauncher implements AutoCloseable {
     /** selftest: --dry-run <tid> <batch-map.json> <allowanceSec> <extraArgs…> — 계획·기동 순서·close 2회(두 번째는 0줄)를 출력한다. */
     public static void main(String[] a) throws Exception {
         if (a.length >= 4 && "--dry-run".equals(a[0])) {
-            Map<String, Object> entry = MiniJson.parse(Files.readString(Path.of(a[2]), StandardCharsets.UTF_8));
+            Map<String, Object> entry = MiniJson.parse(J8.readString(Paths.get(a[2]), StandardCharsets.UTF_8));
             Duration allowance = effectiveAllowance(Duration.ofSeconds(Long.parseLong(a[3])));
             List<String> extra = Arrays.asList(a).subList(4, a.length);
-            System.out.println("allowance=" + allowance.toSeconds());
+            System.out.println("allowance=" + allowance.getSeconds());
             Plan p;
             try {
                 p = plan(a[1], entry, extra);

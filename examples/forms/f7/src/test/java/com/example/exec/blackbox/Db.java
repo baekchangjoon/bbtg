@@ -1,5 +1,7 @@
 package com.example.exec.blackbox;
+// bbtg-support-version: 4d
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
@@ -43,8 +45,19 @@ final class Db {
             if (in == null) {
                 throw new IllegalArgumentException("classpath 리소스 없음: " + path);
             }
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            return new String(readAll(in), StandardCharsets.UTF_8);
         }
+    }
+
+    /** InputStream 전체 (Java 8 — InputStream.readAllBytes 대응; 다른 지원 클래스에 기대지 않는다). */
+    private static byte[] readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) >= 0) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
     }
 
     /** SQL 스크립트 실행. `${KEY}` 플레이스홀더는 문자열 치환이 아니라 PreparedStatement 파라미터로 바인딩한다. */
@@ -53,7 +66,7 @@ final class Db {
             for (String statement : splitSqlStatements(script)) {
                 List<String> values = new ArrayList<>();
                 Matcher m = PLACEHOLDER.matcher(statement);
-                StringBuilder sql = new StringBuilder();
+                StringBuffer sql = new StringBuffer();             // Java 8 Matcher.appendReplacement 는 StringBuffer 만 받는다
                 while (m.find()) {
                     String key = m.group(1);
                     if (!params.containsKey(key)) {

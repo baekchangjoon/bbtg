@@ -108,7 +108,8 @@ MAIL_JSON_TESTS = ("success_dbschedulerSendMail", "externalDependencyError_dbsch
                    "dataVariant_dbschedulerSendMail_nullField", "dataVariant_dbschedulerSendMail_maxLength")
 JSON_PROFILE_SUFFIX = "Json"
 SUPPORT_CLASSES = ("DbJobEnv", "DbJobAdapter", "JobRunr9Adapter", "DbScheduler16Adapter", "JavaSerial", "BatchLauncher", "Db",
-                   "SchemaDb", "TestSchema", "MiniJson", "WireMockStubs", "CronEval", "InvokeLauncher")
+                   "SchemaDb", "TestSchema", "MiniJson", "WireMockStubs", "CronEval", "InvokeLauncher",
+                   "J8", "J8Http")                    # 4d Task 10: Java 8 지원 클래스가 J8·J8Http 헬퍼를 쓴다 (E2E-D1 컴파일 목록)
 DIAGNOSTICS = ("HeartbeatFirstRunDiagnosticTest", "GuardDiagnosticTest", "LeakSchemaDiagnosticTest", "SigintMarkerDiagnosticTest")
 RUNNER_MISSING = "skills/run-dbjob-tests/cli.py 없음 (실행기는 이후 task 에서 구현 — red 가 정상)"
 

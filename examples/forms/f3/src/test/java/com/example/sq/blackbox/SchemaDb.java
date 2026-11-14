@@ -1,5 +1,7 @@
 package com.example.sq.blackbox;
+// bbtg-support-version: 4d
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
@@ -60,7 +62,7 @@ final class SchemaDb {
             for (String statement : splitSqlStatements(script)) {
                 List<String> values = new ArrayList<>();
                 Matcher m = PLACEHOLDER.matcher(statement);
-                StringBuilder sql = new StringBuilder();
+                StringBuffer sql = new StringBuffer();             // Java 8 Matcher.appendReplacement 는 StringBuffer 만 받는다
                 while (m.find()) {
                     String key = m.group(1);
                     if (!params.containsKey(key)) {
@@ -134,8 +136,19 @@ final class SchemaDb {
             if (in == null) {
                 throw new IllegalArgumentException("classpath 리소스 없음: " + path);
             }
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            return new String(readAll(in), StandardCharsets.UTF_8);
         }
+    }
+
+    /** InputStream 전체 (Java 8 — InputStream.readAllBytes 대응; 다른 지원 클래스에 기대지 않는다). */
+    private static byte[] readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) >= 0) {
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
     }
 
     /** 따옴표·주석 인지 분할 — 문자열 리터럴 안의 세미콜론에서 문장을 끊지 않는다 (1차 Db.splitSqlStatements 와 같은 규칙). */

@@ -1,4 +1,5 @@
 package com.example.hr.blackbox;
+// bbtg-support-version: 4d
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -14,11 +15,38 @@ import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
-/** 배치를 별도 컨테이너로 1회 실행한다 (bbtg generate-batch-tests 템플릿, Docker 전략). 내부 클래스 import 없음. */
+/** 배치를 별도 컨테이너로 1회 실행한다 (bbtg generate-batch-tests 템플릿, Docker 전략). 내부 클래스 import 없음.
+ *  Java 8 소스 수준(4d) — JDK 9+ API 는 같은 패키지의 J8 헬퍼로 부른다(J8.java 를 함께 복사). */
 final class BatchLauncher {
     static final int TAIL_LINES = 200;
 
-    record Result(int exitCode, String stdout, String stderr, Duration elapsed) {}
+    /** 실행 결과 (Java 8 — record 대신 불변 클래스; 접근자 이름·equals·hashCode·toString 형식은 record 와 같다). */
+    static final class Result {
+        private final int exitCode;
+        private final String stdout, stderr;
+        private final Duration elapsed;
+
+        Result(int exitCode, String stdout, String stderr, Duration elapsed) {
+            this.exitCode = exitCode; this.stdout = stdout; this.stderr = stderr; this.elapsed = elapsed;
+        }
+
+        int exitCode() { return exitCode; }
+        String stdout() { return stdout; }
+        String stderr() { return stderr; }
+        Duration elapsed() { return elapsed; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Result)) return false;
+            Result x = (Result) o;
+            return exitCode == x.exitCode && java.util.Objects.equals(stdout, x.stdout) && java.util.Objects.equals(stderr, x.stderr)
+                    && java.util.Objects.equals(elapsed, x.elapsed);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(exitCode, stdout, stderr, elapsed); }
+
+        @Override public String toString() { return "Result[exitCode=" + exitCode + ", stdout=" + stdout + ", stderr=" + stderr + ", elapsed=" + elapsed + "]"; }
+    }
 
     private BatchLauncher() {}
 
@@ -67,7 +95,7 @@ final class BatchLauncher {
     /** 자식 프로세스 env — JAVA_TOOL_OPTIONS 값은 argv 가 아니라 여기로 (compose 는 -e JAVA_TOOL_OPTIONS 이름만 받는다). */
     static java.util.Map<String, String> buildEnv(String tid) {
         String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
-        return java.util.Map.of("JAVA_TOOL_OPTIONS", (jacoco + jvmProps(tid)).trim());      // -D 는 JVM 옵션 자리 — 앱 인자에 넣지 않는다 (REQ-523a)
+        return J8.mapOf("JAVA_TOOL_OPTIONS", (jacoco + jvmProps(tid)).trim());      // -D 는 JVM 옵션 자리 — 앱 인자에 넣지 않는다 (REQ-523a)
     }
 
     /** 명령 조립 (순수 함수). argv 는 JSON 배열 문자열 — 공백 포함 경로 안전. JAVA_TOOL_OPTIONS 는 이름만(값은 buildEnv). */
@@ -75,9 +103,9 @@ final class BatchLauncher {
         List<String> cmd = new ArrayList<>(parseJsonArray(System.getProperty("test.batch.launch-argv",
                 "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\",\"--rm\"]")));
         buildEnv(tid);                                                            // 허용 문자 검사(fail closed)는 명령 조립 시점에 한다
-        cmd.addAll(List.of("--name", containerName(tid), "--label", "bbtg.run=" + runId(), "-e", "JAVA_TOOL_OPTIONS"));
+        cmd.addAll(J8.listOf("--name", containerName(tid), "--label", "bbtg.run=" + runId(), "-e", "JAVA_TOOL_OPTIONS"));
         java.nio.file.Path ov = overlayDir(tid);
-        if (ov != null && java.nio.file.Files.isDirectory(ov)) cmd.addAll(List.of("-v", ov + ":/bbtg-overlay:ro"));
+        if (ov != null && java.nio.file.Files.isDirectory(ov)) cmd.addAll(J8.listOf("-v", ov + ":/bbtg-overlay:ro"));
         cmd.add("batch");
         cmd.addAll(appArgs);
         return cmd;
@@ -100,16 +128,32 @@ final class BatchLauncher {
         return on && appArgs.contains("bbtg.tid=" + tid);
     }
 
-    /** BATCH_JOB_EXECUTION_PARAMS 에 이 실행의 bbtg.tid 행이 있는가 (5.x·6.x 같은 컬럼 — BatchMeta 조회와 같다). */
+    /** BATCH_JOB_EXECUTION_PARAMS 에 이 실행의 bbtg.tid 행이 있는가 (방언은 BatchMeta.dialect 와 같은 규칙 — 5.x·6.x PARAMETER_NAME/PARAMETER_VALUE, 4.x KEY_NAME/STRING_VAL). */
     static boolean metaRecorded(String tid) throws java.sql.SQLException {
         // BatchMeta·Db 에 기대지 않는다 — 2차·3a·3b 생성기는 BatchLauncher 를 BatchMeta 없이 복사한다 (연결 속성은 BatchMeta.connect 와 같다)
         try (java.sql.Connection c = java.sql.DriverManager.getConnection(System.getProperty("test.db.url"), System.getProperty("test.db.user"),
                      System.getProperty("test.db.password", System.getenv("BBTG_DB_PASSWORD")));
-             java.sql.PreparedStatement ps = c.prepareStatement(
-                     "SELECT COUNT(*) FROM BATCH_JOB_EXECUTION_PARAMS WHERE PARAMETER_NAME = 'bbtg.tid' AND PARAMETER_VALUE = ?")) {
+             java.sql.PreparedStatement ps = c.prepareStatement(metaRecordedSql(c))) {
             ps.setString(1, tid);
             try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() && rs.getLong(1) > 0; }
         }
+    }
+
+    /** 방언별 조회 SQL — BatchMeta 에 기대지 않는 같은 판정(컬럼 이름 대문자 정규화). 컬럼이 없으면 테이블 부재 — 5.x 조회로 SQLException 을 내 게이트가 fail open 한다. */
+    static String metaRecordedSql(java.sql.Connection c) throws java.sql.SQLException {
+        java.util.Set<String> cols = new java.util.HashSet<>();
+        for (String t : new String[] {"BATCH_JOB_EXECUTION_PARAMS", "batch_job_execution_params"}) {
+            try (java.sql.ResultSet rs = c.getMetaData().getColumns(null, null, t, null)) {
+                while (rs.next()) cols.add(rs.getString("COLUMN_NAME").toUpperCase());
+            }
+        }
+        if (cols.contains("KEY_NAME") && !cols.contains("PARAMETER_NAME")) {
+            return "SELECT COUNT(*) FROM BATCH_JOB_EXECUTION_PARAMS WHERE KEY_NAME = 'bbtg.tid' AND STRING_VAL = ?";
+        }
+        if (!cols.isEmpty() && !cols.contains("PARAMETER_NAME")) {
+            throw new java.sql.SQLException("batch meta schema unrecognized: " + cols);
+        }
+        return "SELECT COUNT(*) FROM BATCH_JOB_EXECUTION_PARAMS WHERE PARAMETER_NAME = 'bbtg.tid' AND PARAMETER_VALUE = ?";
     }
 
     /** 게이트를 놓을 때인가: 메타가 보이거나, 조회가 실패하면(fail open — 게이트는 교착 회피용이지 판정이 아니다) true. */
@@ -159,7 +203,25 @@ final class BatchLauncher {
     }
 
     /** 프로세스 1회 실행 결과. exited=false 면 이미 destroyForcibly + 이름으로 docker rm 을 했다(rmProblem = 정리 실패 사유, 성공이면 null). */
-    private record Exec(boolean exited, int exitCode, String stdout, String stderr, Instant started, Instant ended, String rmProblem) {}
+    private static final class Exec {
+        private final boolean exited;
+        private final int exitCode;
+        private final String stdout, stderr, rmProblem;
+        private final Instant started, ended;
+
+        Exec(boolean exited, int exitCode, String stdout, String stderr, Instant started, Instant ended, String rmProblem) {
+            this.exited = exited; this.exitCode = exitCode; this.stdout = stdout; this.stderr = stderr; this.started = started; this.ended = ended;
+            this.rmProblem = rmProblem;
+        }
+
+        boolean exited() { return exited; }
+        int exitCode() { return exitCode; }
+        String stdout() { return stdout; }
+        String stderr() { return stderr; }
+        Instant started() { return started; }
+        Instant ended() { return ended; }
+        String rmProblem() { return rmProblem; }
+    }
 
     /** launch·launchPlainMain 공통: 시한 안에 끝나기를 기다리고, 타임아웃이든 InterruptedException 이든 어떤 경로에서도 정리한다. */
     private static Exec exec(String tid, List<String> cmd, java.util.Map<String, String> env, Duration timeout) throws IOException, InterruptedException {
@@ -216,8 +278,28 @@ final class BatchLauncher {
     static final String AGENT_TEST_PREFIX = "bbtg.agent.test.";
 
     /** 마지막 실행 기록 — removeOverlay 실패 시 같은 기록을 leak:true 로 다시 쓴다 (spec §11). schema·schemaTables 는 1회 실행형(4c)만. */
-    private record Rec(List<String> args, int exitCode, Instant started, Instant ended, String tail, String state, boolean forced,
-                       String schema, List<String> schemaTables) {}
+    private static final class Rec {
+        private final List<String> args, schemaTables;
+        private final int exitCode;
+        private final Instant started, ended;
+        private final String tail, state, schema;
+        private final boolean forced;
+
+        Rec(List<String> args, int exitCode, Instant started, Instant ended, String tail, String state, boolean forced, String schema, List<String> schemaTables) {
+            this.args = args; this.exitCode = exitCode; this.started = started; this.ended = ended; this.tail = tail; this.state = state; this.forced = forced;
+            this.schema = schema; this.schemaTables = schemaTables;
+        }
+
+        List<String> args() { return args; }
+        int exitCode() { return exitCode; }
+        Instant started() { return started; }
+        Instant ended() { return ended; }
+        String tail() { return tail; }
+        String state() { return state; }
+        boolean forced() { return forced; }
+        String schema() { return schema; }
+        List<String> schemaTables() { return schemaTables; }
+    }
     private static final java.util.concurrent.ConcurrentHashMap<String, Rec> LAST = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** JSON 객체(문자열 값만) → 삽입 순서 Map. 엄격하다: 최상위가 {…} 가 아니거나, 구분자(: ,)가 틀리거나, 값이 문자열이 아니면 IllegalArgumentException (fail closed, 오파싱 금지). */
@@ -287,7 +369,7 @@ final class BatchLauncher {
 
     /** test.batch.jvm-props → " -Dk=v…" (${TID} 치환 후 허용 문자 검사 — 밖이면 IllegalArgumentException, fail closed, spec §9.2). */
     static String jvmProps(String tid) {
-        return jvmPropsOf(parseJsonObject(requiredSetting("test.batch.jvm-props", "{}")), tid, java.util.Set.of());
+        return jvmPropsOf(parseJsonObject(requiredSetting("test.batch.jvm-props", "{}")), tid, J8.<String>setOf());
     }
 
     /** {키: 값} → " -Dk=v…" — jvmProps 와 같은 허용 문자 검사·문구. extraSecretKeys 의 값은 거부 메시지에서 가린다 (4b ScheduledLauncher 비 Boot 주입이 함께 쓴다). */
@@ -320,7 +402,7 @@ final class BatchLauncher {
         java.nio.file.Path target = dir.resolve(file).normalize();
         if (!target.startsWith(dir)) throw new IllegalArgumentException("overlay 경로가 디렉터리 밖: " + file);
         java.nio.file.Files.createDirectories(target.getParent());
-        java.nio.file.Files.writeString(target, content.replace("${TID}", tid), StandardCharsets.UTF_8);
+        J8.writeString(target, content.replace("${TID}", tid));
         return target;
     }
 
@@ -329,7 +411,7 @@ final class BatchLauncher {
         java.nio.file.Path dir = overlayDir(tid);
         if (dir == null || !java.nio.file.Files.exists(dir)) return true;
         try (java.util.stream.Stream<java.nio.file.Path> walk = java.nio.file.Files.walk(dir)) {
-            for (java.nio.file.Path p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) java.nio.file.Files.delete(p);
+            for (java.nio.file.Path p : walk.sorted(java.util.Comparator.reverseOrder()).collect(java.util.stream.Collectors.toList())) java.nio.file.Files.delete(p);
             return true;
         } catch (IOException | RuntimeException e) {
             System.err.println("WARN overlay 삭제 실패 " + dir + ": " + e);
@@ -355,7 +437,7 @@ final class BatchLauncher {
         java.nio.file.Path d = java.nio.file.Paths.get(dir);
         java.nio.file.Files.createDirectories(d);
         java.nio.file.Path tmp = d.resolve(tid + ".leak.tmp");
-        java.nio.file.Files.writeString(tmp, "{\"tid\":" + jsonStr(tid) + ",\"leak\":true}", StandardCharsets.UTF_8);
+        J8.writeString(tmp, "{\"tid\":" + jsonStr(tid) + ",\"leak\":true}");
         java.nio.file.Files.move(tmp, d.resolve(tid + ".leak"), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 
@@ -388,8 +470,8 @@ final class BatchLauncher {
     /** schema != null(1회 실행형 4c)이면 "schema"·"schema_tables"(스키마 DROP 전에 본 테이블 목록, 조회 실패면 null)를 덧붙인다 — 그 밖 기록은 4a 형식 그대로. */
     static void writeRunRecord(String tid, List<String> appArgs, int exitCode, Instant started, Instant ended, String stdoutTail, String state,
                                boolean forced, boolean leak, String schema, List<String> schemaTables) throws IOException {
-        LAST.put(tid, new Rec(List.copyOf(appArgs), exitCode, started, ended, stdoutTail, state, forced, schema,
-                schemaTables == null ? null : List.copyOf(schemaTables)));
+        LAST.put(tid, new Rec(J8.copyOf(appArgs), exitCode, started, ended, stdoutTail, state, forced, schema,
+                schemaTables == null ? null : J8.copyOf(schemaTables)));
         String dir = System.getProperty("test.batch.run-dir", "");
         if (dir.isEmpty()) return;                            // run-batch-job 밖(IDE 단독 실행)에서는 기록하지 않는다
         java.nio.file.Path d = java.nio.file.Paths.get(dir);
@@ -421,7 +503,7 @@ final class BatchLauncher {
         }
         sb.append('}');
         java.nio.file.Path tmp = d.resolve(tid + ".json.tmp");
-        java.nio.file.Files.writeString(tmp, sb.toString(), StandardCharsets.UTF_8);
+        J8.writeString(tmp, sb.toString());
         java.nio.file.Files.move(tmp, d.resolve(tid + ".json"), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 
@@ -535,12 +617,12 @@ final class BatchLauncher {
     /** 호스트 docker CLI 환경에 들어가는 env override 키 금지 목록 — Python config_sources.ENV_KEY_DENY_* 와 같아야 한다(selftest 가 대조). */
     static final String[] ENV_KEY_DENY_PREFIXES = {"DOCKER_", "COMPOSE_", "LD_", "DYLD_", "BUILDKIT_", "PYTHON", "NODE_", "JAVA_", "JDK_", "_JAVA_", "BBTG_",
             "GO", "XDG_", "GIT_", "SSH_", "CONTAINERS_", "MALLOC_", "AWS_", "GOOGLE_", "AZURE_", "RES_"};
-    static final java.util.Set<String> ENV_KEY_DENY_NAMES = java.util.Set.of("PATH", "HOME", "USER", "SHELL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "PS4", "PROMPT_COMMAND",
+    static final java.util.Set<String> ENV_KEY_DENY_NAMES = J8.setOf("PATH", "HOME", "USER", "SHELL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "PS4", "PROMPT_COMMAND",
             "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TZ",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "KUBECONFIG",
             "SSH_AUTH_SOCK", "CONTAINER_HOST", "DOCKER_CONFIG", "GLIBC_TUNABLES",
             "LOCALDOMAIN", "HOSTALIASES", "PERL5OPT", "RUBYOPT", "ZDOTDIR");
-    private static final java.util.Set<String> DB_ROLES = java.util.Set.of("db_url", "db_user", "db_password");
+    private static final java.util.Set<String> DB_ROLES = J8.setOf("db_url", "db_user", "db_password");
 
     /** env override 키 허용 여부 — 문자 집합 [A-Z_][A-Z0-9_]* + 금지 이름·접두(대소문자 무시). Python config_sources.is_env_key_allowed 와 같은 규칙. */
     static boolean envKeyAllowed(String key) {
@@ -550,7 +632,32 @@ final class BatchLauncher {
     }
 
     /** 1회 실행 계획(docker 호출 없음): 명령, 자식 env(JAVA_TOOL_OPTIONS·env override 값), overlay(파일 → {키: 값}), 실행 기록 인자([main]). */
-    record PlainPlan(List<String> command, java.util.Map<String, String> env, java.util.Map<String, java.util.Map<String, String>> overlay, List<String> recordArgs) {}
+    static final class PlainPlan {
+        private final List<String> command, recordArgs;
+        private final java.util.Map<String, String> env;
+        private final java.util.Map<String, java.util.Map<String, String>> overlay;
+
+        PlainPlan(List<String> command, java.util.Map<String, String> env, java.util.Map<String, java.util.Map<String, String>> overlay, List<String> recordArgs) {
+            this.command = command; this.env = env; this.overlay = overlay; this.recordArgs = recordArgs;
+        }
+
+        List<String> command() { return command; }
+        java.util.Map<String, String> env() { return env; }
+        java.util.Map<String, java.util.Map<String, String>> overlay() { return overlay; }
+        List<String> recordArgs() { return recordArgs; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof PlainPlan)) return false;
+            PlainPlan x = (PlainPlan) o;
+            return java.util.Objects.equals(command, x.command) && java.util.Objects.equals(env, x.env) && java.util.Objects.equals(overlay, x.overlay)
+                    && java.util.Objects.equals(recordArgs, x.recordArgs);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(command, env, overlay, recordArgs); }
+
+        @Override public String toString() { return "PlainPlan[command=" + command + ", env=" + env + ", overlay=" + overlay + ", recordArgs=" + recordArgs + "]"; }
+    }
 
     /** 스키마 테이블 목록 조회 seam — launchPlainMain 은 TestSchema 관리자 접속으로 information_schema 를 본다. */
     interface TableLister { List<String> list(String schema) throws Exception; }
@@ -573,7 +680,7 @@ final class BatchLauncher {
     static Result launchPlain(String tid, String entryStem, String schemaName, String containerJdbcUrl, java.util.Map<String, String> overrides, Duration timeout,
                               TableLister lister) throws IOException, InterruptedException {
         checkPlainTimeout(timeout);
-        PlainPlan plan = plainPlan(tid, entryStem, containerJdbcUrl, overrides == null ? java.util.Map.of() : overrides);
+        PlainPlan plan = plainPlan(tid, entryStem, containerJdbcUrl, overrides == null ? J8.<String, String>mapOf() : overrides);
         boolean overlayWritten = false;
         try {
             if (!plan.overlay().isEmpty()) {
@@ -703,16 +810,16 @@ final class BatchLauncher {
         env.put("JAVA_TOOL_OPTIONS", (jacoco + jvmPropsOf(jvm, tid, secretKeys)).trim());         // -D 는 JVM 옵션 자리 — 앱 인자에 넣지 않는다 (REQ-523a)
         List<String> cmd = new ArrayList<>(parseJsonArray(System.getProperty("test.batch.launch-argv",
                 "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\",\"--rm\"]")));
-        cmd.addAll(List.of("--name", containerName(tid), "--label", "bbtg.run=" + runId()));
-        for (String k : env.keySet()) cmd.addAll(List.of("-e", k));                              // 값은 자식 env 로만 (4a E-20)
+        cmd.addAll(J8.listOf("--name", containerName(tid), "--label", "bbtg.run=" + runId()));
+        for (String k : env.keySet()) cmd.addAll(J8.listOf("-e", k));                              // 값은 자식 env 로만 (4a E-20)
         if (!overlay.isEmpty()) {
             java.nio.file.Path ov = overlayDir(tid);
             if (ov == null) throw new IllegalStateException("test.batch.overlay-dir 미설정 — run-batch-job 으로 실행하세요 (overlay_file override 가 있다)");
-            cmd.addAll(List.of("-v", ov + ":/bbtg-overlay:ro"));
+            cmd.addAll(J8.listOf("-v", ov + ":/bbtg-overlay:ro"));
         }
         cmd.add("batch");
         cmd.add(main);
-        return new PlainPlan(List.copyOf(cmd), java.util.Collections.unmodifiableMap(env), overlay, List.of(main));
+        return new PlainPlan(J8.copyOf(cmd), java.util.Collections.unmodifiableMap(env), overlay, J8.listOf(main));
     }
 
     private static String requiredDb(java.util.Map<String, Object> cdb, String field) {
@@ -723,7 +830,7 @@ final class BatchLauncher {
 
     private static java.util.Map<String, Object> jsonFile(java.nio.file.Path p, String what, String hint) throws IOException {
         if (!java.nio.file.Files.isRegularFile(p)) throw new IllegalStateException(what + " 없음: " + p + " — " + hint);
-        return Json.parse(java.nio.file.Files.readString(p, StandardCharsets.UTF_8));
+        return Json.parse(J8.readString(p));
     }
 
     /** <overlay-dir>/<tid>/<file> 에 원본(<test.batch.project-dir>/src/main/resources/<file>, ISO-8859-1) 기반 overlay 를 쓴다. 원본이 없으면 IllegalStateException
@@ -740,7 +847,7 @@ final class BatchLauncher {
             if (!out.startsWith(dir)) throw new IllegalArgumentException("overlay 경로가 디렉터리 밖: " + e.getKey());
             java.nio.file.Files.createDirectories(out.getParent());
             String original = new String(java.nio.file.Files.readAllBytes(src), StandardCharsets.ISO_8859_1);
-            java.nio.file.Files.writeString(out, overlayContent(original, e.getValue()), StandardCharsets.ISO_8859_1);
+            J8.writeString(out, overlayContent(original, e.getValue()), StandardCharsets.ISO_8859_1);
         }
         return dir;
     }
@@ -757,7 +864,7 @@ final class BatchLauncher {
         int i = 0;
         while (i < count) {
             String line = lines[i];
-            String stripped = line.stripLeading();
+            String stripped = J8.stripLeading(line);
             java.util.regex.Matcher m = stripped.startsWith("#") || stripped.startsWith("!") ? null : LINE_KEY.matcher(line);
             boolean replaced = m != null && m.lookingAt() && kv.containsKey(m.group(1));
             if (replaced) {
@@ -938,7 +1045,7 @@ final class BatchLauncher {
         }
         if (args.length >= 4 && "--plain-launch".equals(args[0])) {         // <tid> <entryStem> <timeoutSec> [k=v…] — schema 없음(HTTP 전용 진입점)
             long tablesSleep = Long.getLong("bbtg.selftest.tables-sleep-ms", -1L);              // selftest: 응답하지 않는 DB 흉내(스키마 이름 S_<tid>)
-            TableLister slow = tablesSleep < 0 ? null : s -> { Thread.sleep(tablesSleep); return List.of("SLOW"); };
+            TableLister slow = tablesSleep < 0 ? null : s -> { Thread.sleep(tablesSleep); return J8.listOf("SLOW"); };
             Result r = launchPlain(args[1], args[2], slow == null ? null : "S_" + args[1], null, kvArgs(args, 4), Duration.ofSeconds(Long.parseLong(args[3])), slow);
             System.out.println("EXIT=" + r.exitCode());
             return;

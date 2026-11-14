@@ -1,4 +1,6 @@
 package com.example.os.blackbox;
+// bbtg-support-version: 4d
+// bbtg support class — copied by generate-scheduled-tests
 
 import java.time.*;
 import java.util.*;
@@ -9,9 +11,9 @@ import java.util.*;
  *  Python common_lib/cron_eval.py 와 같은 알고리즘 — 두 구현은 skills/common_lib/cron_parity_cases.txt 표로 교차 검증된다. */
 final class CronEval {
     static final class Unsupported extends IllegalArgumentException { Unsupported(String m) { super(m); } }
-    private static final Map<String, Integer> DOW = Map.of("SUN", 0, "MON", 1, "TUE", 2, "WED", 3, "THU", 4, "FRI", 5, "SAT", 6);
-    private static final Map<String, Integer> QDOW = Map.of("SUN", 1, "MON", 2, "TUE", 3, "WED", 4, "THU", 5, "FRI", 6, "SAT", 7);   // Quartz 1=SUN..7=SAT
-    private static final List<String> MON = List.of("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC");
+    private static final Map<String, Integer> DOW = J8.mapOf("SUN", 0, "MON", 1, "TUE", 2, "WED", 3, "THU", 4, "FRI", 5, "SAT", 6);
+    private static final Map<String, Integer> QDOW = J8.mapOf("SUN", 1, "MON", 2, "TUE", 3, "WED", 4, "THU", 5, "FRI", 6, "SAT", 7);   // Quartz 1=SUN..7=SAT
+    private static final List<String> MON = J8.listOf("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC");
     private static final int[][] RANGES = {{0, 59}, {0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}};
 
     private CronEval() {}
@@ -33,10 +35,10 @@ final class CronEval {
         String[] f = cron.trim().split("\\s+");
         boolean quartz = "quartz".equals(dialect);
         Set<Integer> years = null;
-        if (quartz && f.length == 7) { years = expand(f[6], 1970, 2099, Map.of(), null); f = Arrays.copyOf(f, 6); }
+        if (quartz && f.length == 7) { years = expand(f[6], 1970, 2099, J8.<String, Integer>mapOf(), null); f = Arrays.copyOf(f, 6); }
         if (f.length != 6) throw new Unsupported("6필드 cron 이 아님: " + cron);
         List<Set<Integer>> sets = new ArrayList<>();
-        for (int k = 0; k < 5; k++) sets.add(expand(f[k], RANGES[k][0], RANGES[k][1], k == 4 ? monthNames() : Map.of(), null));
+        for (int k = 0; k < 5; k++) sets.add(expand(f[k], RANGES[k][0], RANGES[k][1], k == 4 ? monthNames() : J8.<String, Integer>mapOf(), null));
         sets.add(quartz ? expand(f[5], 1, 7, QDOW, "quartz") : expand(f[5], 0, 7, DOW, unix ? "unix" : "spring"));   // 요일: 결과는 항상 0=SUN..6=SAT
         ZonedDateTime t = now.atZone(zone).plusSeconds(1).withNano(0), end = t.plusDays(366);
         while (t.isBefore(end)) {

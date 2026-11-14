@@ -1,8 +1,10 @@
 package com.example.sq.blackbox;
+// bbtg-support-version: 4d
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -12,7 +14,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -38,31 +42,56 @@ final class ScheduledLauncher implements AutoCloseable {
     private String bootAgentSignal, nudgeNote, entryStem;
     private boolean agentApplied, filesCleaned, bootAgent, bootAgentErrorsChecked;
     /** 기동 인자 중 schedule 역할 주기 키 재정의(periodShrink — trigger.period_override·loop.period.source.key) (원장 2026-10-23). 없으면 빈 목록. */
-    private List<String> periodOverride = List.of();
+    private List<String> periodOverride = J8.<String>listOf();
     private Map<String, Object> entryMap;
     private long nudgeGuardS;
 
     /** 상주형(F6a) 관측 대상 — batch-map observe.target 을 옮긴다 (spec §6.3·§8.2). */
-    record Effect(String kind, String table, String predicate, String method, String pathSuffix) {
+    /*  4d: record → final class (Java 8) — 접근자 이름·생성 시 검사·record 형식 equals/hashCode/toString 유지. */
+    static final class Effect {
         private static final Pattern TABLE_ID = Pattern.compile("^[A-Za-z_][A-Za-z0-9_$.]*$");
+        private final String kind;
+        private final String table;
+        private final String predicate;
+        private final String method;
+        private final String pathSuffix;
 
         /** db_write 는 표 식별자·predicate 형식을 생성 시점에 검사한다 — 잘못된 batch-map 이 다른 문장으로 번지지 않게 (fail closed). */
-        Effect {
+        Effect(String kind, String table, String predicate, String method, String pathSuffix) {
             if ("db_write".equals(kind)) {
                 if (table == null || !TABLE_ID.matcher(table).matches())
                     throw new IllegalArgumentException("Effect db_write 표 식별자 형식 오류: '" + table + "' (허용 ^[A-Za-z_][A-Za-z0-9_$.]*$)");
                 if (predicate != null && (predicate.contains(";") || predicate.contains("--") || predicate.contains("/*")))
                     throw new IllegalArgumentException("Effect db_write predicate 에 ';'·'--'·'/*' 는 허용하지 않는다: '" + predicate + "'");
             }
+            this.kind = kind; this.table = table; this.predicate = predicate; this.method = method; this.pathSuffix = pathSuffix;
+        }
+
+        String kind() { return kind; }
+        String table() { return table; }
+        String predicate() { return predicate; }
+        String method() { return method; }
+        String pathSuffix() { return pathSuffix; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Effect)) return false;
+            Effect x = (Effect) o;
+            return Objects.equals(kind, x.kind) && Objects.equals(table, x.table) && Objects.equals(predicate, x.predicate) && Objects.equals(method, x.method)
+                    && Objects.equals(pathSuffix, x.pathSuffix);
+        }
+        @Override public int hashCode() { return Objects.hash(kind, table, predicate, method, pathSuffix); }
+        @Override public String toString() {
+            return "Effect[kind=" + kind + ", table=" + table + ", predicate=" + predicate + ", method=" + method + ", pathSuffix=" + pathSuffix + "]";
         }
 
         static Effect dbWrite(String table, String predicate) { return new Effect("db_write", table, predicate, null, null); }
         static Effect wiremock(String method, String pathSuffix) { return new Effect("wiremock", null, null, method, pathSuffix); }
-        String countSql() { return "SELECT COUNT(*) FROM " + table + (predicate == null || predicate.isBlank() ? "" : " WHERE " + predicate); }
+        String countSql() { return "SELECT COUNT(*) FROM " + table + (predicate == null || J8.isBlank(predicate) ? "" : " WHERE " + predicate); }
 
         /** WireMock urlPathPattern: /t/<tid>/ 접두, path_suffix 가 있으면 접미까지 (리터럴은 정규식 이스케이프, {var} → [^/]+) — spec §18 E-17. */
         String urlPathPattern(String tid) {
-            if (pathSuffix == null || pathSuffix.isBlank()) return "/t/" + tid + "/.*";
+            if (pathSuffix == null || J8.isBlank(pathSuffix)) return "/t/" + tid + "/.*";
             StringBuilder rx = new StringBuilder("/t/").append(tid).append("(/.*)?");
             Matcher v = Pattern.compile("\\{[^/{}]+\\}").matcher(pathSuffix);
             int at = 0;
@@ -91,8 +120,8 @@ final class ScheduledLauncher implements AutoCloseable {
 
     /** batch-map 진입점 파일(<batch-map-dir>/<entryStem>.json). */
     static Map<String, Object> entry(String entryStem) throws IOException {
-        Path p = Path.of(System.getProperty("test.scheduled.batch-map-dir", ".bbtg/artifacts/batch-map"), entryStem + ".json");
-        return MiniJson.parse(Files.readString(p));
+        Path p = Paths.get(System.getProperty("test.scheduled.batch-map-dir", ".bbtg/artifacts/batch-map"), entryStem + ".json");
+        return MiniJson.parse(J8.readString(p));
     }
 
     /** 현재 시각 — BBTG_NOW(ISO-8601) 가 있으면 그 값 (selftest·재현용). */
@@ -131,13 +160,13 @@ final class ScheduledLauncher implements AutoCloseable {
         for (Object o : MiniJson.list(entry.get("cohabitants"))) {                                 // 4c F9: 무력화되지 않은 cron 라이브러리 동거의 식
             Map<String, Object> c = MiniJson.map(o);
             String expr = MiniJson.str(c.get("expr"));
-            if (expr == null || expr.isBlank() || neutralized.contains(MiniJson.str(c.get("name")))) continue;
+            if (expr == null || J8.isBlank(expr) || neutralized.contains(MiniJson.str(c.get("name")))) continue;
             String dialect = c.get("cron_dialect") != null ? MiniJson.str(c.get("cron_dialect"))
                     : "cron4j".equals(c.get("scheduler")) ? "cron4j" : dialectOfFields(expr.trim().split("\\s+").length);
             out.add(new String[]{MiniJson.str(c.get("name")), expr.trim(), c.get("zone") == null ? "UTC" : MiniJson.str(c.get("zone")), dialect});
         }
         for (String item : System.getProperty("test.scheduled.coexisting-crons", "").split(";")) {
-            if (item.isBlank()) continue;
+            if (J8.isBlank(item)) continue;
             String[] parsed = parseCoexistingItem(item.trim());
             if (parsed != null) out.add(parsed);
         }
@@ -217,9 +246,9 @@ final class ScheduledLauncher implements AutoCloseable {
                     + ") — 동거 작업이 테스트 스키마를 건드릴 수 있다. 이 인자를 빼거나 batch-map 값을 그대로 쓴다");
         }
         String extra = sysExtra ? System.getProperty("test.scheduled.extra-args", "") : "";            // 3a REQ-253c: 실행기가 넘기는 공통 인자(리스너 자동 기동 차단)
-        if (!extra.isBlank()) for (String x : extra.split(",")) if (!x.isBlank()) out.add(x.trim());
+        if (!J8.isBlank(extra)) for (String x : extra.split(",")) if (!J8.isBlank(x)) out.add(x.trim());
         for (String e : extraArgs) if (!dropExtra.contains(e)) out.add(e);
-        String initial = "PT" + allowance.toSeconds() + "S";
+        String initial = "PT" + allowance.getSeconds() + "S";
         for (int i = 0; i < out.size(); i++)
             out.set(i, out.get(i).replace("${FIRE_CRON}", oneShotCron(fireAt, zone)).replace("${FIRE_CRON_QUARTZ}", oneShotQuartzCron(fireAt, zone)).replace("${FIRE_INITIAL_DELAY}", initial)
                     .replace("${FIRE_CRON_UNIX}", oneShotUnixCron(fireAt, zone)).replace("${FIRE_TIME}", fireTime(fireAt, zone, granularity)));   // 4c spec §6.3
@@ -261,7 +290,7 @@ final class ScheduledLauncher implements AutoCloseable {
     /** 리터럴 allowance 와 run-scheduled-job 의 실측 기반 sys prop 중 큰 값 (REQ-117e). */
     static Duration effectiveAllowance(Duration literal) {
         long sys = Long.parseLong(System.getProperty("test.scheduled.startup-allowance", "0"));
-        return sys > literal.toSeconds() ? Duration.ofSeconds(sys) : literal;
+        return sys > literal.getSeconds() ? Duration.ofSeconds(sys) : literal;
     }
 
     static List<String> dockerCommand(String tid, List<String> appArgs) {
@@ -269,7 +298,7 @@ final class ScheduledLauncher implements AutoCloseable {
     }
 
     static List<String> dockerCommand(String tid, List<String> appArgs, String service) {
-        return dockerCommand(tid, appArgs, service, null, List.of());
+        return dockerCommand(tid, appArgs, service, null, J8.<String>listOf());
     }
 
     /** Boot 명령. agentOpt != null(Boot F7 agent)이면 JAVA_TOOL_OPTIONS = <jacoco> <agentOpt>, mounts 는 서비스 이름 앞에 둔다.
@@ -277,7 +306,7 @@ final class ScheduledLauncher implements AutoCloseable {
     static List<String> dockerCommand(String tid, List<String> appArgs, String service, String agentOpt, List<String> mounts) {
         List<String> cmd = baseRunArgv();
         String jacoco = jacocoOpts(tid);
-        cmd.addAll(List.of("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
+        cmd.addAll(J8.listOf("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
                 "-e", "JAVA_TOOL_OPTIONS=" + (agentOpt == null ? jacoco : (jacoco + " " + agentOpt).trim())));
         cmd.addAll(mounts);
         cmd.add(service);
@@ -307,7 +336,7 @@ final class ScheduledLauncher implements AutoCloseable {
     private static ScheduledLauncher start(String tid, Map<String, Object> entry, List<String> extraArgs, Duration allowance) throws IOException, InterruptedException {
         long maxAwait = Long.parseLong(System.getProperty("test.scheduled.max-await-seconds", "600"));
         Instant now = now();
-        guardCoexisting(entry, now, allowance.toSeconds() + maxAwait + 30);                    // 실패 시 docker 호출 0회
+        guardCoexisting(entry, now, allowance.getSeconds() + maxAwait + 30);                    // 실패 시 docker 호출 0회
         Instant fireAt = now.plus(allowance);
         List<String> appArgs = buildArgs(entry, extraArgs, fireAt, allowance);
         return launch(tid, appArgs, fireAt, allowance, System.getProperty("test.scheduled.service", "scheduled"));
@@ -315,7 +344,7 @@ final class ScheduledLauncher implements AutoCloseable {
 
     /** 컨테이너 기동 + STARTED 기록 (기록 실패 시 정리 후 전파) — start·startResident 공용. 상주형은 fireAt == null. */
     private static ScheduledLauncher launch(String tid, List<String> appArgs, Instant fireAt, Duration allowance, String service) throws IOException, InterruptedException {
-        return launchCmd(tid, dockerCommand(tid, appArgs, service), Map.of(), appArgs, fireAt, allowance);
+        return launchCmd(tid, dockerCommand(tid, appArgs, service), J8.<String, String>mapOf(), appArgs, fireAt, allowance);
     }
 
     /** cmd 를 env(자식 프로세스 env — 비 Boot 는 JAVA_TOOL_OPTIONS·env override 값이 여기로만 간다)로 실행한다. recordArgs 는 실행 기록용 인자. */
@@ -374,7 +403,7 @@ final class ScheduledLauncher implements AutoCloseable {
         Duration allowance = effectiveAllowance(Duration.ofSeconds(10));
         Instant now = now();
         long window = residentWindow(entry);
-        guardCoexisting(entry, now, allowance.toSeconds() + window + 30);                       // 실패 시 docker 호출 0회
+        guardCoexisting(entry, now, allowance.getSeconds() + window + 30);                       // 실패 시 docker 호출 0회
         long base = countEffect(db, target, tid);
         List<String> extra = new ArrayList<>(tokens.rest());
         extra.add("--spring.datasource.url=" + containerJdbcUrl);
@@ -387,7 +416,7 @@ final class ScheduledLauncher implements AutoCloseable {
         } else {                                                                                 // Boot F7·forms-mixed: agent 부착 (REQ-533b)
             Path cfg = writeAgentConfig(tid, agent, tokens);
             try {
-                l = launchCmd(tid, dockerCommand(tid, appArgs, service, AGENT_OPT, agentMounts(cfg)), Map.of(), appArgs, null, allowance);
+                l = launchCmd(tid, dockerCommand(tid, appArgs, service, AGENT_OPT, agentMounts(cfg)), J8.<String, String>mapOf(), appArgs, null, allowance);
             } catch (Throwable t) {
                 deleteQuietly(cfg, tid);
                 throw t;
@@ -439,18 +468,18 @@ final class ScheduledLauncher implements AutoCloseable {
     private static final Pattern AGENT_EXPR = Pattern.compile("[0-9A-Za-z*/,?#\\- ]{1,120}");
     private static final Pattern CLOCK_TARGET = Pattern.compile("([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?");
     private static final Pattern CLOCK_ZONE = Pattern.compile("[A-Za-z0-9_+\\-]+(/[A-Za-z0-9_+\\-]+)*");
-    static final List<String> AGENT_ACTIONS = List.of("fire", "suppress", "cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress");
-    static final List<String> FIRE_ACTIONS = List.of("fire", "cron4j_fire", "cronutils_fire");
-    static final List<String> CRON_ACTIONS = List.of("cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress");
+    static final List<String> AGENT_ACTIONS = J8.listOf("fire", "suppress", "cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress");
+    static final List<String> FIRE_ACTIONS = J8.listOf("fire", "cron4j_fire", "cronutils_fire");
+    static final List<String> CRON_ACTIONS = J8.listOf("cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress");
     /** clock.scope 금지 접두 (Python agent_plan.SCOPE_FORBIDDEN). */
-    static final List<String> SCOPE_FORBIDDEN = List.of("java.", "javax.", "jdk.", "sun.", "io.bbtg.", "com.cronutils.", "it.sauronsoftware.");
+    static final List<String> SCOPE_FORBIDDEN = J8.listOf("java.", "javax.", "jdk.", "sun.", "io.bbtg.", "com.cronutils.", "it.sauronsoftware.");
     static final String CLOCK_SHIFT_SIGNAL = "BBTG_AGENT clock action=shift", CLOCK_FIRST_READ_SIGNAL = "BBTG_AGENT clock first_read";
     private static final Pattern FIRE_REAL_MS = Pattern.compile("\\bfire_real_ms=(\\d+)\\b");
     private static final Pattern ENV_KEY = Pattern.compile("[A-Z_][A-Z0-9_]*");
     /** 호스트 docker CLI 의 환경에 들어가는 env override 키 금지 목록 (보안: DOCKER_HOST·PATH·LD_* 등으로 호스트 docker 를 탈취하지 못하게). Python config_sources.ENV_KEY_DENY_* 와 동일해야 한다(selftest 가 대조). */
     static final String[] ENV_KEY_DENY_PREFIXES = {"DOCKER_", "COMPOSE_", "LD_", "DYLD_", "BUILDKIT_", "PYTHON", "NODE_", "JAVA_", "JDK_", "_JAVA_", "BBTG_",
             "GO", "XDG_", "GIT_", "SSH_", "CONTAINERS_", "MALLOC_", "AWS_", "GOOGLE_", "AZURE_", "RES_"};
-    static final java.util.Set<String> ENV_KEY_DENY_NAMES = java.util.Set.of("PATH", "HOME", "USER", "SHELL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "PS4", "PROMPT_COMMAND",
+    static final java.util.Set<String> ENV_KEY_DENY_NAMES = J8.setOf("PATH", "HOME", "USER", "SHELL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "PS4", "PROMPT_COMMAND",
             "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "CLASSPATH", "TZ",
             "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "KUBECONFIG",
             "SSH_AUTH_SOCK", "CONTAINER_HOST", "DOCKER_CONFIG", "GLIBC_TUNABLES",
@@ -463,7 +492,7 @@ final class ScheduledLauncher implements AutoCloseable {
         String up = key.toUpperCase(java.util.Locale.ROOT);
         return !ENV_KEY_DENY_NAMES.contains(up) && java.util.Arrays.stream(ENV_KEY_DENY_PREFIXES).noneMatch(up::startsWith);
     }
-    private static final java.util.Set<String> DB_ROLES = java.util.Set.of("db_url", "db_user", "db_password");
+    private static final java.util.Set<String> DB_ROLES = J8.setOf("db_url", "db_user", "db_password");
     private static final java.util.Set<String> SECRETS = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     static boolean isNonBoot(Map<String, Object> entry) {
@@ -480,7 +509,26 @@ final class ScheduledLauncher implements AutoCloseable {
     String nudgeNote() { return nudgeNote; }
 
     /** 런처 전용 토큰(--bbtg.agent.period-ms·--bbtg.agent.fire)과 나머지 인자. */
-    record AgentTokens(Long periodMs, java.util.Set<String> fireSites, List<String> rest) {}
+    static final class AgentTokens {                                                           // 4d: record → final class (Java 8)
+        private final Long periodMs;
+        private final java.util.Set<String> fireSites;
+        private final List<String> rest;
+
+        AgentTokens(Long periodMs, java.util.Set<String> fireSites, List<String> rest) { this.periodMs = periodMs; this.fireSites = fireSites; this.rest = rest; }
+
+        Long periodMs() { return periodMs; }
+        java.util.Set<String> fireSites() { return fireSites; }
+        List<String> rest() { return rest; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof AgentTokens)) return false;
+            AgentTokens x = (AgentTokens) o;
+            return Objects.equals(periodMs, x.periodMs) && Objects.equals(fireSites, x.fireSites) && Objects.equals(rest, x.rest);
+        }
+        @Override public int hashCode() { return Objects.hash(periodMs, fireSites, rest); }
+        @Override public String toString() { return "AgentTokens[periodMs=" + periodMs + ", fireSites=" + fireSites + ", rest=" + rest + "]"; }
+    }
 
     /** extraArgs 에서 런처 전용 토큰을 걷어낸다 (plan Task 7 주기 축소 채널). agent 가 없는 진입점·허용 문자 밖·없는 siteId·양의 정수가 아닌 주기는 IllegalArgumentException. */
     static AgentTokens agentTokens(List<String> extraArgs, Map<String, Object> agent) {
@@ -541,7 +589,7 @@ final class ScheduledLauncher implements AutoCloseable {
             if (!(line instanceof Long) || (Long) line <= 0) throw new IllegalArgumentException("site." + n + ".line must be a positive integer (got " + line + ")");
             boolean cron = CRON_ACTIONS.contains(action);
             if (!cron && site.containsKey("expr")) throw new IllegalArgumentException("site." + n + ".expr is only for cron actions (action " + action + ")");
-            List<String[]> fields = new ArrayList<>(List.of(new String[]{"id", id}, new String[]{"class", MiniJson.str(site.get("class"))},
+            List<String[]> fields = new ArrayList<>(J8.<String[]>listOf(new String[]{"id", id}, new String[]{"class", MiniJson.str(site.get("class"))},
                     new String[]{"method", MiniJson.str(site.get("method"))}, new String[]{"line", String.valueOf(line)}, new String[]{"action", action}));
             if (cron) fields.add(new String[]{"expr", site.get("expr") instanceof String ? (String) site.get("expr") : null});
             fields.add(new String[]{"period_ms", periodMs != null && FIRE_ACTIONS.contains(action) ? String.valueOf(periodMs) : ""});
@@ -567,7 +615,7 @@ final class ScheduledLauncher implements AutoCloseable {
     /** clock.{scope,target,zone,lead_ms} 4줄 (Python agent_plan._clock_lines) — 넷 다 있어야 하고, scope 는 금지 접두 밖의 비지 않은 패키지 접두 목록(쉼표로 잇는다). */
     private static String clockLines(Map<String, Object> clock) {
         List<String> missing = new ArrayList<>();
-        for (String f : List.of("scope", "target", "zone", "lead_ms")) if (clock.get(f) == null) missing.add(f);
+        for (String f : J8.listOf("scope", "target", "zone", "lead_ms")) if (clock.get(f) == null) missing.add(f);
         if (!missing.isEmpty()) throw new IllegalArgumentException("clock block needs all of scope, target, zone, lead_ms (missing " + String.join(", ", missing) + ")");
         List<String> bad = new ArrayList<>(), scope = new ArrayList<>();
         if (!(clock.get("scope") instanceof List) || MiniJson.list(clock.get("scope")).isEmpty()) bad.add(String.valueOf(clock.get("scope")));
@@ -597,7 +645,7 @@ final class ScheduledLauncher implements AutoCloseable {
         Pattern p = site && key.endsWith(".id") ? AGENT_ID : site && key.endsWith(".expr") ? AGENT_EXPR
                 : "clock.target".equals(key) ? CLOCK_TARGET : "clock.zone".equals(key) ? CLOCK_ZONE : AGENT_VALUE;
         if (p == AGENT_VALUE && !AGENT_VALUE.matcher(value).matches()) throw new IllegalArgumentException("agent config value outside [A-Za-z0-9._$#:,-]*: " + key + "=" + value);
-        if (!p.matcher(value).matches() || (p == AGENT_EXPR && !value.equals(value.strip())))
+        if (!p.matcher(value).matches() || (p == AGENT_EXPR && !value.equals(J8.strip(value))))
             throw new IllegalArgumentException("agent config value outside " + p.pattern() + (p == AGENT_EXPR ? " without leading/trailing whitespace" : "") + ": " + key + "=" + value);
         return key + "=" + value + "\n";
     }
@@ -637,7 +685,7 @@ final class ScheduledLauncher implements AutoCloseable {
     private static Path requiredDir(String prop) {
         String v = System.getProperty(prop, "");
         if (v.isEmpty()) throw new IllegalStateException(prop + " 미설정 — run-scheduled-job 으로 실행하세요");
-        return Path.of(v).toAbsolutePath();
+        return Paths.get(v).toAbsolutePath();
     }
 
     /** <agent-cfg-dir>/<tid>.properties 에 쓴다 (jar 디렉터리와 분리 — --build-agent 의 원자 교체가 실행 중 설정을 건드리지 않게, spec §4.3). */
@@ -647,7 +695,7 @@ final class ScheduledLauncher implements AutoCloseable {
         Path dir = requiredDir("test.scheduled.agent-cfg-dir");
         Files.createDirectories(dir);
         Path cfg = dir.resolve(tid + ".properties");
-        Files.writeString(cfg, text, java.nio.charset.StandardCharsets.US_ASCII);
+        J8.writeString(cfg, text, java.nio.charset.StandardCharsets.US_ASCII);
         return cfg;
     }
 
@@ -655,7 +703,7 @@ final class ScheduledLauncher implements AutoCloseable {
      *  런처 전용 토큰은 주입 경로에 없다(빈 토큰). 마운트 준비가 실패하면 쓴 설정을 지우고 전파한다. InvokeLauncher 가 이름으로 부른다(지우지 말 것). */
     static Object[] invokeAgent(String tid, Map<String, Object> entry) throws IOException {
         Map<String, Object> agent = MiniJson.map(entry.get("agent"));
-        Path cfg = writeAgentConfig(tid, agent, agentTokens(List.of(), agent));
+        Path cfg = writeAgentConfig(tid, agent, agentTokens(J8.<String>listOf(), agent));
         try {
             return new Object[]{cfg, agentMounts(cfg), AGENT_OPT};
         } catch (RuntimeException e) {
@@ -666,7 +714,7 @@ final class ScheduledLauncher implements AutoCloseable {
 
     /** jar 디렉터리와 이 테스트의 설정 파일 하나만 읽기 전용으로 붙인다 (spec §6.2). */
     static List<String> agentMounts(Path cfg) {
-        return List.of("-v", requiredDir("test.scheduled.agent-dir") + ":/bbtg-agent:ro", "-v", cfg + ":/bbtg-agent-cfg.properties:ro");
+        return J8.listOf("-v", requiredDir("test.scheduled.agent-dir") + ":/bbtg-agent:ro", "-v", cfg + ":/bbtg-agent-cfg.properties:ro");
     }
 
     /** 비밀 마스킹 — env BBTG_SCHED_SECRET_VALUES·runtime.json container_db.password(4자 이상, secret_literals 규칙) 리터럴 → *** 후 BatchLauncher.redact. */
@@ -684,9 +732,9 @@ final class ScheduledLauncher implements AutoCloseable {
     }
 
     static Map<String, Object> runtimeJson() throws IOException {
-        Path p = Path.of(System.getProperty("test.scheduled.runtime-json", ".bbtg/artifacts/test-env/runtime.json"));
+        Path p = Paths.get(System.getProperty("test.scheduled.runtime-json", ".bbtg/artifacts/test-env/runtime.json"));
         if (!Files.isRegularFile(p)) throw new IllegalStateException("runtime.json 없음: " + p + " — prepare-test-env 를 다시 실행하세요");
-        return MiniJson.parse(Files.readString(p));
+        return MiniJson.parse(J8.readString(p));
     }
 
     private static long readinessLong(Map<String, Object> readiness, String key, long def) {
@@ -708,7 +756,7 @@ final class ScheduledLauncher implements AutoCloseable {
         Map<String, Object> trig = MiniJson.map(entry.get("trigger"));
         Object svc = trig.get("service");
         String service = svc == null ? System.getProperty("test.scheduled.service", "scheduled") : MiniJson.str(svc);
-        List<Object> services = runtime.containsKey("services") ? MiniJson.list(runtime.get("services")) : List.of("batch");
+        List<Object> services = runtime.containsKey("services") ? MiniJson.list(runtime.get("services")) : J8.<Object>listOf("batch");
         if (!services.contains(service))
             throw new IllegalStateException("compose 에 " + service + " 서비스 없음 (runtime.json services=" + services + ") — prepare-test-env 를 다시 실행하세요");
         Map<String, Object> readiness = MiniJson.map(entry.get("readiness"));
@@ -795,10 +843,10 @@ final class ScheduledLauncher implements AutoCloseable {
             if (!overlay.isEmpty()) ovDir = writeOverlays(tid, overlay);
             if (agent != null) cfg = writeAgentConfig(tid, agent, tokens);
             List<String> cmd = baseRunArgv();
-            cmd.addAll(List.of("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC", "-e", "JAVA_TOOL_OPTIONS"));
-            for (String k : envValues.keySet()) cmd.addAll(List.of("-e", k));                    // 값은 자식 env 로만 (4a E-20)
+            cmd.addAll(J8.listOf("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC", "-e", "JAVA_TOOL_OPTIONS"));
+            for (String k : envValues.keySet()) cmd.addAll(J8.listOf("-e", k));                    // 값은 자식 env 로만 (4a E-20)
             if (cfg != null) cmd.addAll(agentMounts(cfg));
-            if (ovDir != null) cmd.addAll(List.of("-v", ovDir + ":/bbtg-overlay:ro"));
+            if (ovDir != null) cmd.addAll(J8.listOf("-v", ovDir + ":/bbtg-overlay:ro"));
             cmd.add(service);
             cmd.add(main);
             Map<String, String> env = new java.util.HashMap<>(envValues);
@@ -818,7 +866,7 @@ final class ScheduledLauncher implements AutoCloseable {
         l.observeWindow = window;
         l.baseline = base;
         l.periodOverride = periodOverrideArgs(entry, extraArgs);
-        if (!clock.isEmpty()) l.clockScope = String.join(",", MiniJson.list(clock.get("scope")).stream().map(MiniJson::str).toList());
+        if (!clock.isEmpty()) l.clockScope = String.join(",", MiniJson.list(clock.get("scope")).stream().map(MiniJson::str).collect(Collectors.toList()));
         try {
             l.awaitReady(kind, readiness.get("value"), timeoutS, agent == null ? null : agentSignal(agent));
             l.failOnAgentError();                                                                // 준비 뒤: 무력화(suppress·pause) 실패도 fail closed (final review #1)
@@ -873,15 +921,16 @@ final class ScheduledLauncher implements AutoCloseable {
         return "wiremock".equals(t.kind()) ? wiremockCount(t.method() == null ? "ANY" : t.method(), t.urlPathPattern(tid)) : db.count(t.countSql());
     }
 
+    /** WireMock 조회 연결·읽기 타임아웃 (4d: J8Http 는 타임아웃이 필수 — HttpClient 기본값(무제한) 대신 WireMockStubs 와 같은 30초). */
+    private static final Duration WIREMOCK_TIMEOUT = Duration.ofSeconds(30);
+
     /** WireMock /__admin/requests/count (urlPathPattern) — 생성 테스트의 WireMockStubs 에 기대지 않는 자체 구현. */
     static long wiremockCount(String method, String urlPathPattern) throws IOException, InterruptedException {
         String body = "{\"method\":\"" + jsonEscape(method) + "\",\"urlPathPattern\":\"" + jsonEscape(urlPathPattern) + "\"}";
-        java.net.http.HttpResponse<String> r = java.net.http.HttpClient.newHttpClient().send(
-                java.net.http.HttpRequest.newBuilder(java.net.URI.create(System.getProperty("test.wiremock.url", "http://localhost:9091") + "/__admin/requests/count"))
-                        .header("Content-Type", "application/json").POST(java.net.http.HttpRequest.BodyPublishers.ofString(body)).build(),
-                java.net.http.HttpResponse.BodyHandlers.ofString());
-        Matcher m = Pattern.compile("\"count\"\\s*:\\s*(\\d+)").matcher(r.body());
-        if (r.statusCode() != 200 || !m.find()) throw new AssertionError("WireMock 요청 수 조회 실패 status=" + r.statusCode());
+        J8Http.Response r = J8Http.post(System.getProperty("test.wiremock.url", "http://localhost:9091") + "/__admin/requests/count", "application/json", body,
+                WIREMOCK_TIMEOUT);                                                                // 4d: java.net.http → J8Http (HttpURLConnection, Java 8)
+        Matcher m = Pattern.compile("\"count\"\\s*:\\s*(\\d+)").matcher(r.body);
+        if (r.status != 200 || !m.find()) throw new AssertionError("WireMock 요청 수 조회 실패 status=" + r.status);
         return Long.parseLong(m.group(1));
     }
 
@@ -900,8 +949,8 @@ final class ScheduledLauncher implements AutoCloseable {
 
     /** 500ms 마다 컨테이너 상태 → 효과 수. 기준값 + n 이상이면 반환, 컨테이너가 먼저 끝나면 즉시 실패, 시한(allowance + window) 초과도 실패 (spec §8.2). */
     long awaitEffect(Effect target, long minEffects, Duration window) throws Exception {
-        if (window.toSeconds() > observeWindow)                                                  // 동거 cron 가드 창(allowance + observe.window_s + 30)이 관측을 덮도록
-            throw new IllegalArgumentException("awaitEffect window " + window.toSeconds() + "s > batch-map observe.window_s " + observeWindow + "s — 가드 창 밖 관측은 허용하지 않는다");
+        if (window.getSeconds() > observeWindow)                                                  // 동거 cron 가드 창(allowance + observe.window_s + 30)이 관측을 덮도록
+            throw new IllegalArgumentException("awaitEffect window " + window.getSeconds() + "s > batch-map observe.window_s " + observeWindow + "s — 가드 창 밖 관측은 허용하지 않는다");
         Instant deadline = Instant.now().plus(allowance).plus(window);
         long seen = baseline;
         while (Instant.now().isBefore(deadline)) {
@@ -930,9 +979,9 @@ final class ScheduledLauncher implements AutoCloseable {
         }
         if (noAppRead) throw new AssertionError("clock shift not effective: no app-scope time read (scope=" + clockScope + ")");
         if (observed >= 1 && observed < minEffects && minEffects >= 2 && !periodOverride.isEmpty())        // 원장 2026-10-23: 주기 재정의를 줬는데 일부만 — 재정의가 무시된 것 (느린 앱 오분류를 막으려 이 조건에서만)
-            throw new AssertionError("override not effective: only " + observed + " of " + minEffects + " effects within " + window.toSeconds() + "s (allowance "
-                    + allowance.toSeconds() + "s) — period override not applied? (" + String.join(" ", periodOverride) + ")");
-        throw new AssertionError("resident effect not observed within " + window.toSeconds() + "s (allowance " + allowance.toSeconds() + "s): observed=" + observed);
+            throw new AssertionError("override not effective: only " + observed + " of " + minEffects + " effects within " + window.getSeconds() + "s (allowance "
+                    + allowance.getSeconds() + "s) — period override not applied? (" + String.join(" ", periodOverride) + ")");
+        throw new AssertionError("resident effect not observed within " + window.getSeconds() + "s (allowance " + allowance.getSeconds() + "s): observed=" + observed);
     }
 
     /** agent 오류 신호 줄인가 — 설정·변환·사이트 처리 실패({@code BBTG_AGENT error=}) 또는 Quartz fire/pause 실패({@code BBTG_AGENT quartz … result=error:}) (spec §11.3). */
@@ -1064,7 +1113,7 @@ final class ScheduledLauncher implements AutoCloseable {
         Instant deadline = readyAt.plusSeconds(waitS);
         while (true) {
             java.util.Set<String> seen = java.util.concurrent.ConcurrentHashMap.newKeySet();
-            List<String> snapshot = List.copyOf(pending);                                         // 읽기 스레드가 볼 고정 목록
+            List<String> snapshot = J8.copyOf(pending);                                         // 읽기 스레드가 볼 고정 목록
             logsFirstLine(line -> {                                                               // 한 번 훑으며 모든 대기 사이트의 applied 줄을 모은다 (false = 끝까지 읽기)
                 for (String id : snapshot) if (line.contains("BBTG_AGENT applied site=" + id + " action=")) seen.add(id);
                 return false;
@@ -1187,7 +1236,7 @@ final class ScheduledLauncher implements AutoCloseable {
      *  (일부 키만 든 overlay 가 원본을 가리지 않게 — 4a override_unverified 와 같은 이유). */
     static Path writeOverlays(String tid, Map<String, Map<String, String>> byFile) throws IOException {
         Path dir = requiredDir("test.scheduled.overlay-dir").resolve(tid);
-        Path res = Path.of(System.getProperty("test.scheduled.project-dir", ".")).toAbsolutePath().resolve("src/main/resources");
+        Path res = Paths.get(System.getProperty("test.scheduled.project-dir", ".")).toAbsolutePath().resolve("src/main/resources");
         for (Map.Entry<String, Map<String, String>> e : byFile.entrySet()) {
             Path src = res.resolve(e.getKey()).normalize();
             if (!src.startsWith(res) || !Files.isRegularFile(src))
@@ -1196,7 +1245,7 @@ final class ScheduledLauncher implements AutoCloseable {
             if (!out.startsWith(dir)) throw new IllegalArgumentException("overlay 경로가 디렉터리 밖: " + e.getKey());
             Files.createDirectories(out.getParent());
             String original = new String(Files.readAllBytes(src), java.nio.charset.StandardCharsets.ISO_8859_1);
-            Files.writeString(out, overlayContent(original, e.getValue()), java.nio.charset.StandardCharsets.ISO_8859_1);
+            J8.writeString(out, overlayContent(original, e.getValue()), java.nio.charset.StandardCharsets.ISO_8859_1);
         }
         return dir;
     }
@@ -1213,7 +1262,7 @@ final class ScheduledLauncher implements AutoCloseable {
         int i = 0;
         while (i < count) {
             String line = lines[i];
-            String stripped = line.stripLeading();
+            String stripped = J8.stripLeading(line);
             Matcher m = stripped.startsWith("#") || stripped.startsWith("!") ? null : LINE_KEY.matcher(line);
             boolean replaced = m != null && m.lookingAt() && kv.containsKey(m.group(1));
             if (replaced) {
@@ -1280,7 +1329,7 @@ final class ScheduledLauncher implements AutoCloseable {
     private static boolean removeTree(Path dir, String tid) {
         if (dir == null || !Files.exists(dir)) return true;
         try (java.util.stream.Stream<Path> walk = Files.walk(dir)) {
-            for (Path p : walk.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p);
+            for (Path p : walk.sorted(java.util.Comparator.reverseOrder()).collect(Collectors.toList())) Files.delete(p);
             return true;
         } catch (IOException | RuntimeException e) {
             System.err.println("WARN overlay 삭제 실패 " + dir + ": " + e);
@@ -1347,7 +1396,7 @@ final class ScheduledLauncher implements AutoCloseable {
         }
         String startedLine = startedSeconds();
         stop();
-        throw new AssertionError("스케줄 미발화: fireAt=" + (fireAt == null ? "n/a(resident)" : fireAt) + " allowance=" + allowance.toSeconds() + "s timeout=" + timeout.toSeconds() + "s"
+        throw new AssertionError("스케줄 미발화: fireAt=" + (fireAt == null ? "n/a(resident)" : fireAt) + " allowance=" + allowance.getSeconds() + "s timeout=" + timeout.getSeconds() + "s"
                 + (startedLine == null ? " (기동 로그 없음 — 컨테이너 로그 확인)"
                         : " — 실측 기동 " + startedLine + "s > allowance 이면 allowance 를 ≥ " + (long) Math.ceil(Double.parseDouble(startedLine) * 2) + "s 로")
                 + " — 또는 주입 경로를 사용");
@@ -1439,13 +1488,13 @@ final class ScheduledLauncher implements AutoCloseable {
     /** selftest: --dry-run <tid> <batch-map.json> <allowanceSec> <extraArgs…> — allowance·가드 결과·docker 명령(한 줄에 토큰 하나). */
     public static void main(String[] a) throws Exception {
         if (a.length >= 4 && "--dry-run".equals(a[0])) {
-            Map<String, Object> entry = MiniJson.parse(Files.readString(Path.of(a[2])));
+            Map<String, Object> entry = MiniJson.parse(J8.readString(Paths.get(a[2])));
             Duration allowance = effectiveAllowance(Duration.ofSeconds(Long.parseLong(a[3])));
             Instant now = now();
             long maxAwait = Long.parseLong(System.getProperty("test.scheduled.max-await-seconds", "600"));
-            System.out.println("allowance=" + allowance.toSeconds());
+            System.out.println("allowance=" + allowance.getSeconds());
             try {
-                guardCoexisting(entry, now, allowance.toSeconds() + maxAwait + 30);
+                guardCoexisting(entry, now, allowance.getSeconds() + maxAwait + 30);
                 System.out.println("guard=OK");
             } catch (AssertionError e) {
                 System.out.println("guard=FAIL " + e.getMessage());

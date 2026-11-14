@@ -1,4 +1,5 @@
 package com.example.dbjob.blackbox;
+// bbtg-support-version: 4d
 
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
@@ -9,6 +10,7 @@ import java.io.Serializable;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -26,6 +28,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * DB 저장 잡 블랙박스 테스트 지원(bbtg generate-dbjob-tests 템플릿, spec §2·§3.3·§6.3).
@@ -48,12 +52,87 @@ final class DbJobEnv {
     private DbJobEnv() {}
 
     /** 트리거 핸들. tid·started 는 run record(G2) 용 — 공유 SUT 경로는 tid = 인스턴스 접두(nudge 는 새 tid). */
-    record Handle(String stem, String kind, Object rowKey, Map<String, Object> baseline, Instant parkEpoch,
-                  Map<String, Map<String, Object>> nonTargetSnapshot, String instance, String tid, Instant started) {}
+    static final class Handle {
+        private final String stem;
+        private final String kind;
+        private final Object rowKey;
+        private final Map<String, Object> baseline;
+        private final Instant parkEpoch;
+        private final Map<String, Map<String, Object>> nonTargetSnapshot;
+        private final String instance;
+        private final String tid;
+        private final Instant started;
 
-    record Completion(DbJobAdapter.Completion state, Map<String, Object> row) {
+        Handle(String stem, String kind, Object rowKey, Map<String, Object> baseline, Instant parkEpoch,
+               Map<String, Map<String, Object>> nonTargetSnapshot, String instance, String tid, Instant started) {
+            this.stem = stem;
+            this.kind = kind;
+            this.rowKey = rowKey;
+            this.baseline = baseline;
+            this.parkEpoch = parkEpoch;
+            this.nonTargetSnapshot = nonTargetSnapshot;
+            this.instance = instance;
+            this.tid = tid;
+            this.started = started;
+        }
+
+        String stem() { return stem; }
+        String kind() { return kind; }
+        Object rowKey() { return rowKey; }
+        Map<String, Object> baseline() { return baseline; }
+        Instant parkEpoch() { return parkEpoch; }
+        Map<String, Map<String, Object>> nonTargetSnapshot() { return nonTargetSnapshot; }
+        String instance() { return instance; }
+        String tid() { return tid; }
+        Instant started() { return started; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Handle)) return false;
+            Handle other = (Handle) o;
+            return java.util.Objects.equals(stem, other.stem)
+                && java.util.Objects.equals(kind, other.kind)
+                && java.util.Objects.equals(rowKey, other.rowKey)
+                && java.util.Objects.equals(baseline, other.baseline)
+                && java.util.Objects.equals(parkEpoch, other.parkEpoch)
+                && java.util.Objects.equals(nonTargetSnapshot, other.nonTargetSnapshot)
+                && java.util.Objects.equals(instance, other.instance)
+                && java.util.Objects.equals(tid, other.tid)
+                && java.util.Objects.equals(started, other.started);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(stem, kind, rowKey, baseline, parkEpoch, nonTargetSnapshot, instance, tid, started); }
+
+        @Override public String toString() { return "Handle[stem=" + stem + ", kind=" + kind + ", rowKey=" + rowKey + ", baseline=" + baseline + ", parkEpoch=" + parkEpoch + ", nonTargetSnapshot=" + nonTargetSnapshot + ", instance=" + instance + ", tid=" + tid + ", started=" + started + "]"; }
+    }
+
+    static final class Completion {
+        private final DbJobAdapter.Completion state;
+        private final Map<String, Object> row;
+
+        Completion(DbJobAdapter.Completion state, Map<String, Object> row) {
+            this.state = state;
+            this.row = row;
+        }
+
+        DbJobAdapter.Completion state() { return state; }
+        Map<String, Object> row() { return row; }
+
         boolean succeeded() { return state == DbJobAdapter.Completion.DONE_OK; }
         boolean failed() { return state == DbJobAdapter.Completion.DONE_ERR; }
+    
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Completion)) return false;
+            Completion other = (Completion) o;
+            return java.util.Objects.equals(state, other.state)
+                && java.util.Objects.equals(row, other.row);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(state, row); }
+
+        @Override public String toString() { return "Completion[state=" + state + ", row=" + row + "]"; }
     }
 
     // ------------------------------------------------------------------ 부수효과 경계
@@ -78,9 +157,41 @@ final class DbJobEnv {
 
     interface Sleeper { void sleep(long ms) throws InterruptedException; }
 
-    record Rt(LongSupplier clock, Sleeper sleeper, Ops ops, Consumer<String> trace) {
+    static final class Rt {
+        private final LongSupplier clock;
+        private final Sleeper sleeper;
+        private final Ops ops;
+        private final Consumer<String> trace;
+
+        Rt(LongSupplier clock, Sleeper sleeper, Ops ops, Consumer<String> trace) {
+            this.clock = clock;
+            this.sleeper = sleeper;
+            this.ops = ops;
+            this.trace = trace;
+        }
+
+        LongSupplier clock() { return clock; }
+        Sleeper sleeper() { return sleeper; }
+        Ops ops() { return ops; }
+        Consumer<String> trace() { return trace; }
+
         Instant now() { return Instant.ofEpochMilli(clock.getAsLong()); }
         void sleep(long ms) throws InterruptedException { sleeper.sleep(ms); }
+    
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Rt)) return false;
+            Rt other = (Rt) o;
+            return java.util.Objects.equals(clock, other.clock)
+                && java.util.Objects.equals(sleeper, other.sleeper)
+                && java.util.Objects.equals(ops, other.ops)
+                && java.util.Objects.equals(trace, other.trace);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(clock, sleeper, ops, trace); }
+
+        @Override public String toString() { return "Rt[clock=" + clock + ", sleeper=" + sleeper + ", ops=" + ops + ", trace=" + trace + "]"; }
     }
 
     static final Rt REAL = new Rt(System::currentTimeMillis, Thread::sleep, new DockerOps(), line -> { });
@@ -92,14 +203,14 @@ final class DbJobEnv {
 
     // ------------------------------------------------------------------ batch-map·어댑터
 
-    static Path batchMapDir() { return Path.of(System.getProperty("test.dbjob.batch-map-dir", ".bbtg/artifacts/batch-map")); }
+    static Path batchMapDir() { return Paths.get(System.getProperty("test.dbjob.batch-map-dir", ".bbtg/artifacts/batch-map")); }
 
     static Map<String, Object> entry(String stem) { return load(batchMapDir().resolve(stem + ".json")); }
 
     static Map<String, Object> load(Path file) {
         return ENTRIES.computeIfAbsent(file.toAbsolutePath().normalize().toString(), k -> {
             try {
-                return MiniJson.parse(Files.readString(file, StandardCharsets.UTF_8));
+                return MiniJson.parse(J8.readString(file, StandardCharsets.UTF_8));
             } catch (IOException e) {
                 throw new AssertionError("batch-map 없음: " + file + " — inspect-batch --dbjob 을 먼저 실행", e);
             }
@@ -110,13 +221,14 @@ final class DbJobEnv {
 
     /** 같은 패키지의 어댑터 클래스를 이름으로 얻는다(spec §4.2). */
     static DbJobAdapter newAdapter(String simpleName) {
-        if (simpleName == null || simpleName.isBlank()) throw new AssertionError("어댑터 클래스 없음: batch-map 에 adapter_java_class 가 없다");
-        String pkg = DbJobEnv.class.getPackageName();
+        if (simpleName == null || J8.isBlank(simpleName)) throw new AssertionError("어댑터 클래스 없음: batch-map 에 adapter_java_class 가 없다");
+        String cls = DbJobEnv.class.getName();                                     // Class.getPackageName 은 Java 9 — 같은 값(기본 패키지면 "")
+        String pkg = cls.lastIndexOf('.') < 0 ? "" : cls.substring(0, cls.lastIndexOf('.'));
         String fqn = pkg.isEmpty() ? simpleName : pkg + "." + simpleName;
         try {
             Object o = Class.forName(fqn).getDeclaredConstructor().newInstance();
-            if (!(o instanceof DbJobAdapter a)) throw new AssertionError("어댑터 클래스 없음: " + fqn + " 은 DbJobAdapter 가 아님");
-            return a;
+            if (!(o instanceof DbJobAdapter)) throw new AssertionError("어댑터 클래스 없음: " + fqn + " 은 DbJobAdapter 가 아님");
+            return (DbJobAdapter) o;
         } catch (ClassNotFoundException e) {
             throw new AssertionError("어댑터 클래스 없음: " + fqn + " — 생성기가 batch-map adapter_java_class 에 해당하는 어댑터를 복사했는지 확인", e);
         } catch (ReflectiveOperationException e) {
@@ -125,13 +237,77 @@ final class DbJobEnv {
     }
 
     /** 주차 단위 — 한 라이브러리의 어댑터·meta·keep(주차하지 않을 대상 이름)·준비 판정에 기대하는 recurring 이름. */
-    record Unit(DbJobAdapter adapter, DbJobAdapter.Meta meta, List<String> keep, List<String> expected) {
+    static final class Unit {
+        private final DbJobAdapter adapter;
+        private final DbJobAdapter.Meta meta;
+        private final List<String> keep;
+        private final List<String> expected;
+
+        Unit(DbJobAdapter adapter, DbJobAdapter.Meta meta, List<String> keep, List<String> expected) {
+            this.adapter = adapter;
+            this.meta = meta;
+            this.keep = keep;
+            this.expected = expected;
+        }
+
+        DbJobAdapter adapter() { return adapter; }
+        DbJobAdapter.Meta meta() { return meta; }
+        List<String> keep() { return keep; }
+        List<String> expected() { return expected; }
+
         Map<String, DbJobAdapter.Sql> sql() { return adapter.sqlTemplates(meta, keep); }
         String label() { return adapter.getClass().getSimpleName(); }
+    
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Unit)) return false;
+            Unit other = (Unit) o;
+            return java.util.Objects.equals(adapter, other.adapter)
+                && java.util.Objects.equals(meta, other.meta)
+                && java.util.Objects.equals(keep, other.keep)
+                && java.util.Objects.equals(expected, other.expected);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(adapter, meta, keep, expected); }
+
+        @Override public String toString() { return "Unit[adapter=" + adapter + ", meta=" + meta + ", keep=" + keep + ", expected=" + expected + "]"; }
     }
 
-    record Ctx(String stem, Map<String, Object> entry, String lib, String id, String kind, DbJobAdapter.Capabilities cap, String effective,
-               List<Unit> units, List<String> warnings) {
+    static final class Ctx {
+        private final String stem;
+        private final Map<String, Object> entry;
+        private final String lib;
+        private final String id;
+        private final String kind;
+        private final DbJobAdapter.Capabilities cap;
+        private final String effective;
+        private final List<Unit> units;
+        private final List<String> warnings;
+
+        Ctx(String stem, Map<String, Object> entry, String lib, String id, String kind,
+            DbJobAdapter.Capabilities cap, String effective, List<Unit> units, List<String> warnings) {
+            this.stem = stem;
+            this.entry = entry;
+            this.lib = lib;
+            this.id = id;
+            this.kind = kind;
+            this.cap = cap;
+            this.effective = effective;
+            this.units = units;
+            this.warnings = warnings;
+        }
+
+        String stem() { return stem; }
+        Map<String, Object> entry() { return entry; }
+        String lib() { return lib; }
+        String id() { return id; }
+        String kind() { return kind; }
+        DbJobAdapter.Capabilities cap() { return cap; }
+        String effective() { return effective; }
+        List<Unit> units() { return units; }
+        List<String> warnings() { return warnings; }
+
         Unit target() { return units.get(0); }
         DbJobAdapter adapter() { return target().adapter(); }
         DbJobAdapter.Meta meta() { return target().meta(); }
@@ -140,6 +316,26 @@ final class DbJobEnv {
         int pollSeconds() { int p = 0; for (Unit u : units) p = Math.max(p, u.meta().pollSeconds()); return p; }
         Map<String, String> hints() { return adapter().hints(); }
         String label() { return lib + ":" + id; }
+    
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Ctx)) return false;
+            Ctx other = (Ctx) o;
+            return java.util.Objects.equals(stem, other.stem)
+                && java.util.Objects.equals(entry, other.entry)
+                && java.util.Objects.equals(lib, other.lib)
+                && java.util.Objects.equals(id, other.id)
+                && java.util.Objects.equals(kind, other.kind)
+                && java.util.Objects.equals(cap, other.cap)
+                && java.util.Objects.equals(effective, other.effective)
+                && java.util.Objects.equals(units, other.units)
+                && java.util.Objects.equals(warnings, other.warnings);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(stem, entry, lib, id, kind, cap, effective, units, warnings); }
+
+        @Override public String toString() { return "Ctx[stem=" + stem + ", entry=" + entry + ", lib=" + lib + ", id=" + id + ", kind=" + kind + ", cap=" + cap + ", effective=" + effective + ", units=" + units + ", warnings=" + warnings + "]"; }
     }
 
     static Ctx context(String stem) { return context(stem, entry(stem), batchMapDir()); }
@@ -163,9 +359,9 @@ final class DbJobEnv {
         boolean recurring = "recurring".equals(cap.schedule());
         List<Map<String, Object>> active = activeCoexisting(MiniJson.list(e.get("coexisting")));
         List<Unit> units = new ArrayList<>();
-        List<String> expected = new ArrayList<>(recurring ? List.of(id) : List.of());
+        List<String> expected = new ArrayList<>(recurring ? J8.listOf(id) : J8.<String>listOf());
         expected.addAll(ids(active, lib, true));
-        units.add(new Unit(a, meta, recurring ? List.of(id) : List.of(), expected));
+        units.add(new Unit(a, meta, recurring ? J8.listOf(id) : J8.<String>listOf(), expected));
         List<String> warnings = new ArrayList<>();
         Set<String> others = new TreeSet<>();
         for (Map<String, Object> c : active) {
@@ -179,9 +375,9 @@ final class DbJobEnv {
                 continue;
             }
             units.add(new Unit(newAdapter(MiniJson.str(sibling.get("adapter_java_class"))), DbJobAdapter.metaFrom(MiniJson.map(sibling.get("meta"))),
-                    List.of(), ids(active, l, true)));
+                    J8.<String>listOf(), ids(active, l, true)));
         }
-        return new Ctx(stem, e, lib, id, kind, cap, effective, List.copyOf(units), List.copyOf(warnings));
+        return new Ctx(stem, e, lib, id, kind, cap, effective, J8.copyOf(units), J8.copyOf(warnings));
     }
 
     /** 동거 잡 중 프로퍼티로 비활성화되지 않았고 서버가 켜진 recurring. */
@@ -208,8 +404,8 @@ final class DbJobEnv {
     }
 
     private static Map<String, Object> sibling(Path dir, String lib) {
-        try (var files = Files.list(dir)) {
-            for (Path f : files.filter(p -> p.getFileName().toString().endsWith(".json")).sorted().toList()) {
+        try (Stream<Path> files = Files.list(dir)) {
+            for (Path f : files.filter(p -> p.getFileName().toString().endsWith(".json")).sorted().collect(Collectors.toList())) {
                 Map<String, Object> m;
                 try {
                     m = load(f);
@@ -227,7 +423,7 @@ final class DbJobEnv {
     /** 리터럴 allowance 와 실행기 실측 sys prop(test.dbjob.startup-allowance, 초) 중 큰 값. */
     static Duration effectiveAllowance(Duration literal) {
         long sys = Long.parseLong(System.getProperty("test.dbjob.startup-allowance", "0"));
-        return sys > literal.toSeconds() ? Duration.ofSeconds(sys) : literal;
+        return sys > literal.getSeconds() ? Duration.ofSeconds(sys) : literal;
     }
 
     /** 기동~주차 완료 시한 = allowance + 2 × poll + 10초(spec §2.1·§3.3). */
@@ -259,7 +455,7 @@ final class DbJobEnv {
 
     /** REQ-397: 완료 시한 초과 메시지. */
     static String timeoutMessage(String lib, String id, Duration t, Map<String, Object> lastRow, String state) {
-        return "잡 미완료: " + lib + ":" + id + " 시한=" + t.toSeconds() + "s 마지막 행=" + rowText(lastRow) + " 컨테이너=" + state;
+        return "잡 미완료: " + lib + ":" + id + " 시한=" + t.getSeconds() + "s 마지막 행=" + rowText(lastRow) + " 컨테이너=" + state;
     }
 
     /** REQ-402: one-time 이 시한까지 실행 중 표시를 유지할 때. 표시 이름은 어댑터 hints 값이다. */
@@ -291,7 +487,7 @@ final class DbJobEnv {
     /** spec §2.5 대상 원래 예정 시각 가드: original ≤ now + window 이면 메시지(당기면 원래 시각에 관측 중 다시 발화), 아니면 null. */
     static String guardOriginal(Instant original, Instant now, Duration window) {
         if (original == null || original.isAfter(now.plus(window))) return null;
-        return "대상의 원래 예정 시각 " + original + " 이 관측 창(" + window.toSeconds() + "s) 안 — 환경적 — 다른 시각에 재실행";
+        return "대상의 원래 예정 시각 " + original + " 이 관측 창(" + window.getSeconds() + "s) 안 — 환경적 — 다른 시각에 재실행";
     }
 
     /** spec §2.5 대상 하드코딩 cron 가드(nudge 직전): 다음 발화가 관측 창 안이면 메시지. 외부화 스케줄은 대상 오버라이드가 막으므로 보지 않는다. */
@@ -309,7 +505,7 @@ final class DbJobEnv {
                 return "대상 " + c.id() + " 발화 시각 계산 불가(" + cron + ") — 환경적 — 다른 시각에 재실행";
             }
             if (next != null && !next.isAfter(limit)) {
-                return "대상 " + c.id() + " 다음 발화 " + next + " 이 관측 창(" + OBS_WINDOW.toSeconds() + "s) 안 — 환경적 — 다른 시각에 재실행";
+                return "대상 " + c.id() + " 다음 발화 " + next + " 이 관측 창(" + OBS_WINDOW.getSeconds() + "s) 안 — 환경적 — 다른 시각에 재실행";
             }
         }
         return null;
@@ -369,7 +565,7 @@ final class DbJobEnv {
         return "잡 완료 대기 시한 초과: 서명 '" + signature + "' 상태=[" + sb + "] — 서버 미기동 가능성(" + hints.get("server_flag") + ")";
     }
 
-    private static long number(Object v) { return v instanceof Number n ? n.longValue() : Long.parseLong(String.valueOf(v).trim()); }
+    private static long number(Object v) { return v instanceof Number ? ((Number) v).longValue() : Long.parseLong(String.valueOf(v).trim()); }
 
     private static Object first(Map<String, Object> row) { return row.isEmpty() ? null : row.values().iterator().next(); }
 
@@ -384,7 +580,7 @@ final class DbJobEnv {
         StringBuilder sb = new StringBuilder();
         for (Map.Entry<String, Object> e : row.entrySet()) {
             Object v = e.getValue();
-            sb.append(sb.length() == 0 ? "" : ", ").append(e.getKey()).append('=').append(v instanceof byte[] b ? "<" + b.length + " bytes>" : v);
+            sb.append(sb.length() == 0 ? "" : ", ").append(e.getKey()).append('=').append(v instanceof byte[] ? "<" + ((byte[]) v).length + " bytes>" : v);
         }
         return sb.toString();
     }
@@ -435,7 +631,8 @@ final class DbJobEnv {
 
     static Object bindValue(DbJobAdapter.Param p, Map<String, Object> binds) {
         Object v = p.value();
-        if (v instanceof String s && s.startsWith("$")) {
+        if (v instanceof String && ((String) v).startsWith("$")) {
+            String s = (String) v;
             if (!binds.containsKey(s)) throw new IllegalArgumentException("SQL 바인딩 값 없음: " + s);
             return binds.get(s);
         }
@@ -519,7 +716,7 @@ final class DbJobEnv {
 
         @Override public String state(String name) {
             String s = exec(30, BatchLauncher.dockerBinary(), "inspect", "-f", "{{.State.Status}}/{{.State.ExitCode}}", name);
-            return s == null || s.isBlank() || s.contains("No such") ? "missing/-1" : s.trim();
+            return s == null || J8.isBlank(s) || s.contains("No such") ? "missing/-1" : s.trim();
         }
 
         @Override public void stop(String name) throws IOException {
@@ -584,7 +781,7 @@ final class DbJobEnv {
         Unit u = c.target();
         Map<String, Object> row = null;
         Object rowKey = null;
-        Map<String, Object> baseline = Map.of();
+        Map<String, Object> baseline = J8.<String, Object>mapOf();
         List<String> steps = new ArrayList<>(c.steps());
         if (forceNudge) steps.replaceAll(s -> "startup_wait".equals(s) ? "nudge" : s);   // serialized 공유 SUT 는 항상 nudge(spec §2.2)
         for (String step : steps) {
@@ -683,7 +880,7 @@ final class DbJobEnv {
         Map<String, Object> last = null;
         while (true) {
             List<Map<String, Object>> rows = q(st, u, "completionProbe", binds(c, h.rowKey(), h.instance(), null, h.parkEpoch()));
-            last = rows.isEmpty() ? Map.of() : rows.get(0);
+            last = rows.isEmpty() ? J8.<String, Object>mapOf() : rows.get(0);
             DbJobAdapter.Completion state = c.adapter().interpret(c.kind(), last, h.baseline());
             if (state == DbJobAdapter.Completion.DONE_OK || state == DbJobAdapter.Completion.DONE_ERR) {
                 for (String step : c.steps()) {
@@ -741,7 +938,7 @@ final class DbJobEnv {
         while (true) {
             String state = rt.ops().state(container);
             if (!state.startsWith("running")) {
-                throw new AssertionError("인스턴스 미준비: 미충족=container(" + state + ") allowance=" + allowance.toSeconds() + "s — 컨테이너 종료(docker logs 확인)");
+                throw new AssertionError("인스턴스 미준비: 미충족=container(" + state + ") allowance=" + allowance.getSeconds() + "s — 컨테이너 종료(docker logs 확인)");
             }
             List<String> unmet = new ArrayList<>();
             for (Unit u : c.units()) {
@@ -768,7 +965,7 @@ final class DbJobEnv {
             if (unmet.isEmpty()) break;
             if (rt.now().isAfter(deadline)) {
                 boolean rows = unmet.stream().anyMatch(x -> x.startsWith("recurring:"));
-                throw new DeadlineError("인스턴스 미준비: 미충족=" + String.join(",", unmet) + " allowance=" + allowance.toSeconds() + "s"
+                throw new DeadlineError("인스턴스 미준비: 미충족=" + String.join(",", unmet) + " allowance=" + allowance.getSeconds() + "s"
                         + (rows ? " — 서버 미기동(" + c.hints().get("server_flag") + ") 또는 마스터 미선출 가능" : ""));
             }
             rt.sleep(READY_POLL_MS);
@@ -817,7 +1014,7 @@ final class DbJobEnv {
             parkUntilConverged(park, count, rt.clock(), deadline.toEpochMilli(), sleep);
         } catch (AssertionError e) {
             if (e.getCause() instanceof InterruptedException) throw e;
-            DeadlineError d = new DeadlineError(e.getMessage() + " allowance=" + allowance.toSeconds() + "s");
+            DeadlineError d = new DeadlineError(e.getMessage() + " allowance=" + allowance.getSeconds() + "s");
             for (Throwable t : parkErrors.subList(Math.max(0, parkErrors.size() - 3), parkErrors.size())) d.addSuppressed(t);
             throw d;
         }
@@ -830,7 +1027,7 @@ final class DbJobEnv {
                 "[\"docker\",\"compose\",\"-f\",\"docker/docker-compose.yml\",\"run\",\"--rm\"]")));
         cmd.remove("--rm");                                                    // 장기 실행: close 가 stop/rm 한다
         String jacoco = System.getProperty("test.batch.jacoco-opts", "").replace("${TID}", tid);
-        cmd.addAll(List.of("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
+        cmd.addAll(J8.listOf("-d", "--name", BatchLauncher.containerName(tid), "--label", "bbtg.run=" + BatchLauncher.runId(), "-e", "TZ=UTC",
                 "-e", "JAVA_TOOL_OPTIONS=" + jacoco, System.getProperty("test.dbjob.service", "dbjob")));
         List<String> app = new ArrayList<>();
         app.add("--spring.datasource.url=" + containerJdbcUrl);
@@ -905,7 +1102,7 @@ final class DbJobEnv {
         private final Instant started;
         private final Duration allowance;
         private Instant parkEpoch;
-        private Map<String, Map<String, Object>> snapshot = Map.of();
+        private Map<String, Map<String, Object>> snapshot = J8.<String, Map<String, Object>>mapOf();
         private boolean timedOut, closed;
         private int seq;
 
@@ -993,7 +1190,7 @@ final class DbJobEnv {
 
     static SchemaDb sharedDb() {
         String url = System.getProperty("test.dbjob.shared.db-url");
-        if (url == null || url.isBlank()) throw new AssertionError("test.dbjob.shared.db-url 없음 — run-dbjob-tests 로 실행(공유 SUT 모드)");
+        if (url == null || J8.isBlank(url)) throw new AssertionError("test.dbjob.shared.db-url 없음 — run-dbjob-tests 로 실행(공유 SUT 모드)");
         return new SchemaDb(url, System.getProperty("test.db.user"), System.getProperty("test.db.password", System.getenv("BBTG_DB_PASSWORD")));
     }
 
@@ -1005,8 +1202,8 @@ final class DbJobEnv {
         if (c.recurring()) throw new AssertionError("insertOneTime 은 one-time 진입점 전용: " + c.label());
         Instant started = rt.now();
         String tid = tidOf(instance);
-        Handle h = runTrigger(rt, st, c, tid, instance, data, null, Map.of(), effectiveAllowance(Duration.ZERO), false, started);
-        record(rt, tid, recordArgs(c.stem(), List.of("insertOneTime", instance)), -1, started, started, "", "STARTED");
+        Handle h = runTrigger(rt, st, c, tid, instance, data, null, J8.<String, Map<String, Object>>mapOf(), effectiveAllowance(Duration.ZERO), false, started);
+        record(rt, tid, recordArgs(c.stem(), J8.listOf("insertOneTime", instance)), -1, started, started, "", "STARTED");
         return h;
     }
 
@@ -1018,8 +1215,8 @@ final class DbJobEnv {
         if (!c.recurring()) throw new AssertionError("nudge 는 recurring 진입점 전용: " + c.label());
         Instant started = rt.now();
         String tid = BatchLauncher.nextTid();
-        Handle h = runTrigger(rt, st, c, tid, c.meta().instanceRecurring(), null, null, Map.of(), effectiveAllowance(Duration.ZERO), true, started);
-        record(rt, tid, recordArgs(c.stem(), List.of("nudge")), -1, started, started, "", "STARTED");
+        Handle h = runTrigger(rt, st, c, tid, c.meta().instanceRecurring(), null, null, J8.<String, Map<String, Object>>mapOf(), effectiveAllowance(Duration.ZERO), true, started);
+        record(rt, tid, recordArgs(c.stem(), J8.listOf("nudge")), -1, started, started, "", "STARTED");
         return h;
     }
 
@@ -1028,7 +1225,7 @@ final class DbJobEnv {
     }
 
     static Completion sharedAwait(Rt rt, Store st, Ctx c, Handle h, Duration timeout) throws Exception {
-        List<String> args = recordArgs(c.stem(), h.instance() == null || c.recurring() ? List.of("nudge") : List.of("insertOneTime", h.instance()));
+        List<String> args = recordArgs(c.stem(), h.instance() == null || c.recurring() ? J8.listOf("nudge") : J8.listOf("insertOneTime", h.instance()));
         try {
             Completion done = awaitDone(rt, st, c, h, timeout, System.getProperty("test.dbjob.shared.container"));
             record(rt, h.tid(), args, -1, h.started(), rt.now(), "", "STOPPED");
@@ -1061,7 +1258,7 @@ final class DbJobEnv {
 
     static InvokeLauncher.Result invoke(String tid, String stem, TestSchema s, String dataJson, Duration timeout) throws Exception {
         InvokeLauncher.Spec spec = invokeSpec(context(stem), tid, s.containerJdbcUrl(), dataJson, timeout, REAL.now());
-        return InvokeLauncher.launch(tid, spec, List.of(), timeout);
+        return InvokeLauncher.launch(tid, spec, J8.<String>listOf(), timeout);
     }
 
     /** 주입 명세: 동거 가드(기동 전, C-I11) → dbjob-isolated 서비스, sources = BbtgOverrideConfig + 어댑터 hints inject_runner, block-only, 결과 접두 "<lib>:". */
@@ -1074,11 +1271,11 @@ final class DbJobEnv {
         List<String> common = new ArrayList<>();
         common.add("--spring.datasource.url=" + containerJdbcUrl);
         for (Object o : MiniJson.list(MiniJson.map(c.entry().get("trigger")).get("overrides"))) common.add(MiniJson.str(o));
-        List<String> target = List.of("--bbtg.invoke.mode=block-only", "--bbtg.dbjob.task=" + c.id(), "--bbtg.dbjob.instance=" + tid + "-1",
+        List<String> target = J8.listOf("--bbtg.invoke.mode=block-only", "--bbtg.dbjob.task=" + c.id(), "--bbtg.dbjob.instance=" + tid + "-1",
                 "--bbtg.dbjob.data-b64=" + Base64.getEncoder().encodeToString(json(dataJson)), "--bbtg.dbjob.timeout-ms=" + runnerMs,
                 "--bbtg.dbjob.far-future=" + c.meta().farFuture());
         String runner = c.hints().get("inject_runner");
-        if (runner == null || runner.isBlank()) throw new AssertionError("주입 러너 미지정: 어댑터 " + c.adapter().id() + " hints 에 inject_runner 없음");
+        if (runner == null || J8.isBlank(runner)) throw new AssertionError("주입 러너 미지정: 어댑터 " + c.adapter().id() + " hints 에 inject_runner 없음");
         String sources = OVERRIDE_PKG + "BbtgOverrideConfig," + OVERRIDE_PKG + runner;
         return new InvokeLauncher.Spec(System.getProperty("test.dbjob.inject-service", "dbjob-isolated"), sources, target, common, c.lib() + ":");
     }
@@ -1113,8 +1310,8 @@ final class DbJobEnv {
      *  | --data <bm> <json> <text> | --data-enc <encoding> <json> <text> | --dump-template <adapter> <key> [--bm f] [--keep a,b]
      *  | --drain <adapter> <rows> | --drain-timeout <adapter> <sig> <rows> | --simulate <bm> <scenario>. 실패는 stderr + exit 1. */
     public static void main(String[] a) throws Exception {
-        PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), true, StandardCharsets.UTF_8);
-        PrintStream err = new PrintStream(new FileOutputStream(FileDescriptor.err), true, StandardCharsets.UTF_8);
+        PrintStream out = new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8");
+        PrintStream err = new PrintStream(new FileOutputStream(FileDescriptor.err), true, "UTF-8");
         try {
             int rc = dispatch(a, out, err);
             out.flush();
@@ -1132,7 +1329,7 @@ final class DbJobEnv {
         String mode = a.length == 0 ? "" : a[0];
         switch (mode) {
             case "--dry-run": {
-                Path bm = Path.of(a[1]);
+                Path bm = Paths.get(a[1]);
                 Ctx c = context(stemOf(bm), load(bm), bm.toAbsolutePath().getParent());
                 Duration allowance = effectiveAllowance(Duration.ofSeconds(a.length > 2 ? Long.parseLong(a[2]) : 0));
                 out.println("adapter=" + c.adapter().getClass().getSimpleName());
@@ -1142,7 +1339,7 @@ final class DbJobEnv {
                 for (String s : c.steps()) out.println("trigger_step=" + s);
                 out.println("post_step=await_completion");
                 out.println("post_step=non_target_activity");
-                out.println("ready_deadline_s=" + readyWindow(c, allowance).toSeconds());
+                out.println("ready_deadline_s=" + readyWindow(c, allowance).getSeconds());
                 for (int i = 0; i < c.units().size(); i++) {
                     Unit u = c.units().get(i);
                     String prefix = i == 0 ? "sql." : "unit" + i + ".sql.";
@@ -1153,20 +1350,20 @@ final class DbJobEnv {
                 return 0;
             }
             case "--dry-run-start": {
-                Path bm = Path.of(a[1]);
+                Path bm = Paths.get(a[1]);
                 Ctx c = context(stemOf(bm), load(bm), bm.toAbsolutePath().getParent());
                 for (String t : startCommand(a[2], c, a[3], Arrays.asList(a).subList(4, a.length))) out.println(t);
                 return 0;
             }
             case "--dry-run-invoke": {
-                Path bm = Path.of(a[1]);
+                Path bm = Paths.get(a[1]);
                 Ctx c = context(stemOf(bm), load(bm), bm.toAbsolutePath().getParent());
                 String tid = "T0000000000010001";
                 String template = MiniJson.str(MiniJson.map(c.entry().get("isolation")).get("schema_template"));
                 String url = "jdbc:mysql://db:3306/" + (template == null ? tid : template.replace("${TID}", tid));
                 Instant now = a.length > 2 ? Instant.parse(a[2]) : Instant.parse("2026-01-01T12:00:00Z");
                 InvokeLauncher.Spec spec = invokeSpec(c, tid, url, "{\"mailId\":\"m1\"}", Duration.ofSeconds(90), now);
-                for (String t : InvokeLauncher.buildCommand(tid, spec, List.of())) out.println(t);
+                for (String t : InvokeLauncher.buildCommand(tid, spec, J8.<String>listOf())) out.println(t);
                 return 0;
             }
             case "--park-seq":
@@ -1194,7 +1391,7 @@ final class DbJobEnv {
                 return 0;
             }
             case "--guard": {
-                Path bm = Path.of(a[2]);
+                Path bm = Paths.get(a[2]);
                 Ctx c = context(stemOf(bm), load(bm), bm.toAbsolutePath().getParent());
                 Duration allowance = effectiveAllowance(Duration.ofSeconds(a.length > 3 ? Long.parseLong(a[3]) : 0));
                 String g = guardViolation(rawCoexisting(c), Instant.parse(a[1]), readyWindow(c, allowance));
@@ -1215,22 +1412,23 @@ final class DbJobEnv {
                 String tid = "T0000000000099001";
                 Instant t0 = Instant.now();
                 for (String ev : Arrays.asList(a).subList(1, a.length)) {
-                    String state = switch (ev) {
-                        case "start" -> "STARTED";
-                        case "stop" -> "STOPPED";
-                        case "exited" -> "EXITED";
-                        case "timeout" -> "TIMEOUT";
-                        default -> throw new IllegalArgumentException("알 수 없는 사건: " + ev);
-                    };
-                    record(REAL, tid, List.of("dbjob:seq"), -1, t0, Instant.now(), "", state);
-                    out.println(MiniJson.str(MiniJson.parse(Files.readString(runDir().resolve(tid + ".json"))).get("state")));
+                    String state;
+                    switch (ev) {
+                        case "start": state = "STARTED"; break;
+                        case "stop": state = "STOPPED"; break;
+                        case "exited": state = "EXITED"; break;
+                        case "timeout": state = "TIMEOUT"; break;
+                        default: throw new IllegalArgumentException("알 수 없는 사건: " + ev);
+                    }
+                    record(REAL, tid, J8.listOf("dbjob:seq"), -1, t0, Instant.now(), "", state);
+                    out.println(MiniJson.str(MiniJson.parse(J8.readString(runDir().resolve(tid + ".json"))).get("state")));
                 }
                 return 0;
             }
             case "--record-files": {
                 Instant t0 = Instant.now();
-                for (String s : List.of("STARTED", "STOPPED", "STARTED", "STOPPED")) record(REAL, a[1], List.of("dbjob:files"), -1, t0, Instant.now(), "", s);
-                try (var files = Files.list(runDir())) {
+                for (String s : J8.listOf("STARTED", "STOPPED", "STARTED", "STOPPED")) record(REAL, a[1], J8.listOf("dbjob:files"), -1, t0, Instant.now(), "", s);
+                try (Stream<Path> files = Files.list(runDir())) {
                     out.println(files.filter(p -> p.getFileName().toString().startsWith(a[1])).count());
                 }
                 return 0;
@@ -1250,13 +1448,13 @@ final class DbJobEnv {
                     row.put("name", a[1]);
                     rows.add(row);
                 }
-                String v = nonTargetCheck(rows, Map.of(), "x", "name");
+                String v = nonTargetCheck(rows, J8.<String, Map<String, Object>>mapOf(), "x", "name");
                 if (v != null) throw new AssertionError(v);
                 out.println("nta=ok");
                 return 0;
             }
             case "--nta-shared-handle":                                        // 공유 경로 핸들(주차 epoch 없음)
-                assertNoNonTargetActivity(null, new Handle(a[1], null, null, Map.of(), null, Map.of(), a[1] + "-1", a[1], Instant.now()));
+                assertNoNonTargetActivity(null, new Handle(a[1], null, null, J8.<String, Object>mapOf(), null, J8.<String, Map<String, Object>>mapOf(), a[1] + "-1", a[1], Instant.now()));
                 return 0;
             case "--nta-snapshot": {
                 String v = nonTargetCheck(rowsOf(a[2]), snapshotOf(rowsOf(a[1]), "x"), "x", a.length > 3 ? a[3] : null);
@@ -1274,12 +1472,12 @@ final class DbJobEnv {
                 JavaSerial.of(new Custom());
                 return 0;
             case "--javaserial-custom-element":
-                JavaSerial.of(new ArrayList<>(List.of(new Custom())));
+                JavaSerial.of(new ArrayList<>(J8.listOf(new Custom())));
                 return 0;
             case "--data-enc":
             case "--data": {
                 byte[] d = "--data".equals(a[0])
-                        ? dataFor(MiniJson.str(MiniJson.map(load(Path.of(a[1])).get("data")).get("encoding")), a[2], a[3])
+                        ? dataFor(MiniJson.str(MiniJson.map(load(Paths.get(a[1])).get("data")).get("encoding")), a[2], a[3])
                         : dataFor(a[1], a[2], a[3]);
                 if (d == null) {
                     out.println("null");
@@ -1303,9 +1501,9 @@ final class DbJobEnv {
             case "--dump-template": {
                 DbJobAdapter ad = newAdapter(a[1]);
                 DbJobAdapter.Meta meta = symbolicMeta();
-                List<String> keep = List.of();
+                List<String> keep = J8.listOf();
                 for (int i = 3; i + 1 < a.length; i += 2) {
-                    if ("--bm".equals(a[i])) meta = DbJobAdapter.metaFrom(MiniJson.map(load(Path.of(a[i + 1])).get("meta")));
+                    if ("--bm".equals(a[i])) meta = DbJobAdapter.metaFrom(MiniJson.map(load(Paths.get(a[i + 1])).get("meta")));
                     if ("--keep".equals(a[i])) keep = Arrays.asList(a[i + 1].split(","));
                 }
                 DbJobAdapter.Sql s = ad.sqlTemplates(meta, keep).get(a[2]);
@@ -1319,7 +1517,7 @@ final class DbJobEnv {
             case "--drain-timeout":
                 throw new AssertionError(drainTimeoutMessage(newAdapter(a[1]).hints(), a[2], rowsOf(a[3])));
             case "--simulate":
-                return simulate(Path.of(a[1]), MiniJson.parse(Files.readString(Path.of(a[2]), StandardCharsets.UTF_8)), out, err);
+                return simulate(Paths.get(a[1]), MiniJson.parse(J8.readString(Paths.get(a[2]), StandardCharsets.UTF_8)), out, err);
             default:
                 err.println("사용법: DbJobEnv --dry-run <batch-map.json> | … (main 주석 참고)");
                 return 2;
@@ -1331,7 +1529,7 @@ final class DbJobEnv {
         return n.endsWith(".json") ? n.substring(0, n.length() - 5) : n;
     }
 
-    private static Path runDir() { return Path.of(System.getProperty("test.batch.run-dir", ".")); }
+    private static Path runDir() { return Paths.get(System.getProperty("test.batch.run-dir", ".")); }
 
     private static String firstKind(DbJobAdapter ad) { return ad.triggerKinds().get(0); }
 
@@ -1344,10 +1542,10 @@ final class DbJobEnv {
     /** 테이블·상태 자리를 기호로 둔 meta(--dump-template 기본). 시각 리터럴은 전역 기본값(far_past 2000, far_future 2099).
      *  instance_recurring 기호는 checkTables 토큰 규칙(^[A-Za-z0-9_]+$)을 지키는 INSTANCE_RECURRING 이다. */
     private static DbJobAdapter.Meta symbolicMeta() {
-        Map<String, String> tables = new HashMap<>() {
+        Map<String, String> tables = new HashMap<String, String>() {
             @Override public String get(Object k) { return "t_" + k; }
         };
-        Map<String, String> states = new HashMap<>() {
+        Map<String, String> states = new HashMap<String, String>() {
             @Override public String get(Object k) { return "{states." + k + "}"; }
         };
         return new DbJobAdapter.Meta(tables, states, "INSTANCE_RECURRING", "TIMESTAMP '2000-01-01 00:00:00'", "TIMESTAMP '2099-01-01 00:00:00'",
@@ -1384,7 +1582,7 @@ final class DbJobEnv {
         Throwable failure = null;
         try {
             if ("instance".equals(mode)) {
-                Instance inst = start(rt, st, c, tid, "jdbc:mysql://db:3306/sim_" + tid, List.of(), Duration.ofSeconds(number(scn.getOrDefault("allowance_s", 40L))));
+                Instance inst = start(rt, st, c, tid, "jdbc:mysql://db:3306/sim_" + tid, J8.<String>listOf(), Duration.ofSeconds(number(scn.getOrDefault("allowance_s", 40L))));
                 try {
                     Handle h = inst.trigger(data);
                     result = "result=" + inst.awaitCompletion(h, timeout).state();
