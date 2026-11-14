@@ -553,9 +553,114 @@ def iso_rabbit_checks(r, label, only_by_method=False):
     check("REQ-228b: Rabbit 리스너 id 매칭(ra)", sorted((c.get("queues"), c.get("auto")) for c in cs), [("q1", "true"), ("q2", "false")])
 
 
+# ─── 4d Task 10: listener 템플릿 + override Java 8 (REQ-601a), 2행 표식 (REQ-601b) ───
+import struct as _struct  # noqa: E402
+sys.path.insert(0, str(_ROOT / "skills"))
+from common_lib import java_level as _jl  # noqa: E402
+from common_lib import run_resources as _rr  # noqa: E402
+from common_lib.selftest_support.closures import BOOT3_CLOSURE, m2_paths  # noqa: E402
+
+CHECK_601A = "REQ-601a: listener templates (+override) javac --release 8 (0 errors, class major 52)"
+CHECK_601B = "REQ-601b: copy-and-substitute keeps marker — listener family"
+
+
+def _class_majors(root):
+    out = {}
+    for f in sorted(Path(root).rglob("*.class")):
+        with open(f, "rb") as fh:
+            out[f.relative_to(root).as_posix()] = _struct.unpack(">I", fh.read(8)[4:])[0]
+    return out
+
+
+def _closure_cp(m2=None):
+    """Task 0 boot3 폐포 → ~/.m2 jar classpath. 없는 jar 가 있으면 (None, 사유) — FAIL 이 아니라 SKIP (Task 9 fix 1 규칙)."""
+    jars = m2_paths(BOOT3_CLOSURE) if m2 is None else m2_paths(BOOT3_CLOSURE, Path(m2))
+    missing = [j.name for j in jars if not j.exists()]
+    if missing:
+        return None, "SKIP: run Task 0 fetch-deps.sh (boot3 폐포 jar 없음: %s)" % ", ".join(missing[:5])
+    return os.pathsep.join(str(j) for j in jars), ""
+
+
+def closure_checks(m2=None, check_fn=None, skip_fn=None, tag=""):
+    """부록 A.1 매니페스트 전부(1·2차 + J8·J8Http + listener 4종) + ListenerIsolationConfig 를 boot3 폐포(kafka-clients·amqp-client·
+    spring-context 포함)만으로 javac --release 8 (+ java_level.javac_common_flags) 컴파일 → 오류 0, 모든 class major 52."""
+    check_fn = check_fn or check
+    skip_fn = skip_fn or skip
+    cp, why = _closure_cp(m2)
+    if cp is None:
+        skip_fn(CHECK_601A, why)
+        return
+    src = _WORK / ("closure-src" + tag)
+    dest = _WORK / ("closure-classes" + tag)
+    src.mkdir(parents=True, exist_ok=True)
+    dest.mkdir(parents=True, exist_ok=True)
+    files = []
+    for skill, n in MANIFEST:
+        text = _read(_ROOT / "skills" / skill / ("java_templates" if skill == "common_lib" else "templates") / (n + ".java"))
+        (src / (n + ".java")).write_text(text.replace("${PACKAGE}", PKG), encoding="utf-8")
+        files.append(src / (n + ".java"))
+    files.append(OVERRIDE)
+    cmd = [JAVAC, "--release", "8", "-encoding", "UTF-8"] + _jl.javac_common_flags(_javac_major(JAVAC), 8) + ["-cp", cp, "-d", str(dest)]
+    r = subprocess.run(cmd + [str(f) for f in files], capture_output=True, text=True, timeout=300)
+    majors = _class_majors(dest)
+    tops = sorted({k.split("$")[0].split("/")[-1].replace(".class", "") for k in majors})
+    errors = [l for l in (r.stderr or "").splitlines() if ": error:" in l][:20]
+    check_fn(CHECK_601A, (r.returncode, errors, tops, sorted(set(majors.values()))),
+             (0, [], sorted([n for _s, n in MANIFEST] + ["ListenerIsolationConfig"]), [52]))
+    if not tag:
+        print("  boot3 closure: %d class files, majors=%s" % (len(majors), sorted(set(majors.values()))))
+
+
+def closure_skip_selftest():
+    """selftest-of-selftest: 폐포 jar 가 없으면 REQ-601a 는 FAIL 이 아니라 SKIP (사유 = Task 0 fetch-deps 안내)."""
+    empty = Path(tempfile.mkdtemp(prefix="bbtg-glt-empty-m2-"))
+    try:
+        res, sk = [], []
+        closure_checks(m2=empty, check_fn=lambda n, a, e: res.append((n, a == e)), skip_fn=lambda n, w: sk.append((n, w)), tag="-empty")
+        check("REQ-601a: missing boot3 closure jars → listener Java 8 compile check SKIP (not FAIL)",
+              (res, [n for n, _ in sk], all(w.startswith("SKIP: run Task 0 fetch-deps.sh") for _n, w in sk)), ([], [CHECK_601A], True))
+    finally:
+        shutil.rmtree(empty, ignore_errors=True)
+
+
+def marker_checks():
+    """REQ-601b (R-7): SKILL.md 절차대로 1행 package ${PACKAGE}; 만 치환해 복사한 listener 가족 사본(+ J8·J8Http, override 는 1행 고정) —
+    2행이 SUPPORT_VERSION_LINE, 모든 사본에 "bbtg" 문구(표식 줄 밖), stale_support_classes == []. Java 불필요."""
+    proj = Path(tempfile.mkdtemp(prefix="bbtg-glt-marker-"))
+    try:
+        pkg_dir = proj / "src/test/java/com/x"
+        ovr_dir = proj / "src/test/java/io/bbtg/override"
+        pkg_dir.mkdir(parents=True)
+        ovr_dir.mkdir(parents=True)
+        common = _ROOT / "skills/common_lib/java_templates"
+        fam = [(TEMPLATES / (n + ".java"), "package ${PACKAGE};", "package com.x;", pkg_dir) for n in NEW_TEMPLATES]
+        fam += [(common / (n + ".java"), "package ${PACKAGE};", "package com.x;", pkg_dir) for n in ("J8", "J8Http")]
+        fam += [(OVERRIDE, "package io.bbtg.override;", "package io.bbtg.override;", ovr_dir)]
+        line2, bad_line1, bbtg_less = {}, [], []
+        for f, line1, sub, out_dir in fam:
+            ls = _read(f).split("\n")
+            if ls[0] != line1:
+                bad_line1.append(f.stem)
+            ls[0] = sub
+            (out_dir / f.name).write_text("\n".join(ls), encoding="utf-8")
+            line2[f.stem] = ls[1] if len(ls) > 1 else ""
+            if "bbtg" not in "\n".join(l for l in ls if l.strip() != _rr.SUPPORT_VERSION_LINE).lower():
+                bbtg_less.append(f.stem)
+        check(CHECK_601B, (bad_line1, sorted(n for n, l in line2.items() if l != _rr.SUPPORT_VERSION_LINE), sorted(bbtg_less), _rr.stale_support_classes(proj)),
+              ([], [], [], []))
+    finally:
+        shutil.rmtree(proj, ignore_errors=True)
+
+
 def main():
     try:
         static_checks()
+        marker_checks()
+        if JAVAC and JAVA and _javac_major(JAVAC) >= 17:
+            closure_checks()
+            closure_skip_selftest()
+        else:
+            skip(CHECK_601A, "JDK 17+ javac 없음 (JAVA_HOME 을 JDK 17+ 로 지정)")
         why = ""
         if not (JAVAC and JAVA):
             why = "JDK 없음"

@@ -1,9 +1,11 @@
 package ${PACKAGE};
+// bbtg-support-version: 4d
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.List;
 import java.util.Map;
 import java.time.Duration;
@@ -16,8 +18,8 @@ final class ListenerEnv {
 
     /** batch-map 진입점 파일(<test.listener.batch-map-dir>/<entryStem>.json). */
     static Map<String, Object> entry(String entryStem) throws IOException {
-        Path p = Path.of(System.getProperty("test.listener.batch-map-dir", ".bbtg/artifacts/batch-map"), entryStem + ".json");
-        return MiniJson.parse(Files.readString(p, StandardCharsets.UTF_8));
+        Path p = Paths.get(System.getProperty("test.listener.batch-map-dir", ".bbtg/artifacts/batch-map"), entryStem + ".json");
+        return MiniJson.parse(J8.readString(p, StandardCharsets.UTF_8));
     }
 
     /** Kafka consumer group (`group.id`). Rabbit 진입점이면 null. */
@@ -67,9 +69,9 @@ final class ListenerEnv {
      *  run-dir(test.batch.run-dir)이 없으면(IDE 단독 실행) 기록하지 않는다. E2E-L8(serialized 비중첩)·L9(max_concurrency)의 근거. */
     static void recordProbeRun(String tid, Instant opened) {
         String dir = System.getProperty("test.batch.run-dir", "");
-        if (dir.isEmpty() || Files.exists(Path.of(dir, tid + ".json"))) return;
+        if (dir.isEmpty() || Files.exists(Paths.get(dir, tid + ".json"))) return;
         try {
-            BatchLauncher.writeRunRecord(tid, List.of(), 0, opened, Instant.now(), "", "PROBE");
+            BatchLauncher.writeRunRecord(tid, J8.<String>listOf(), 0, opened, Instant.now(), "", "PROBE");
         } catch (IOException e) {
             throw new AssertionError("run record 기록 실패: " + tid + " — " + e, e);
         }
