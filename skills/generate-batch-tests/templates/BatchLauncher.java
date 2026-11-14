@@ -100,16 +100,32 @@ final class BatchLauncher {
         return on && appArgs.contains("bbtg.tid=" + tid);
     }
 
-    /** BATCH_JOB_EXECUTION_PARAMS 에 이 실행의 bbtg.tid 행이 있는가 (5.x·6.x 같은 컬럼 — BatchMeta 조회와 같다). */
+    /** BATCH_JOB_EXECUTION_PARAMS 에 이 실행의 bbtg.tid 행이 있는가 (방언은 BatchMeta.dialect 와 같은 규칙 — 5.x·6.x PARAMETER_NAME/PARAMETER_VALUE, 4.x KEY_NAME/STRING_VAL). */
     static boolean metaRecorded(String tid) throws java.sql.SQLException {
         // BatchMeta·Db 에 기대지 않는다 — 2차·3a·3b 생성기는 BatchLauncher 를 BatchMeta 없이 복사한다 (연결 속성은 BatchMeta.connect 와 같다)
         try (java.sql.Connection c = java.sql.DriverManager.getConnection(System.getProperty("test.db.url"), System.getProperty("test.db.user"),
                      System.getProperty("test.db.password", System.getenv("BBTG_DB_PASSWORD")));
-             java.sql.PreparedStatement ps = c.prepareStatement(
-                     "SELECT COUNT(*) FROM BATCH_JOB_EXECUTION_PARAMS WHERE PARAMETER_NAME = 'bbtg.tid' AND PARAMETER_VALUE = ?")) {
+             java.sql.PreparedStatement ps = c.prepareStatement(metaRecordedSql(c))) {
             ps.setString(1, tid);
             try (java.sql.ResultSet rs = ps.executeQuery()) { return rs.next() && rs.getLong(1) > 0; }
         }
+    }
+
+    /** 방언별 조회 SQL — BatchMeta 에 기대지 않는 같은 판정(컬럼 이름 대문자 정규화). 컬럼이 없으면 테이블 부재 — 5.x 조회로 SQLException 을 내 게이트가 fail open 한다. */
+    static String metaRecordedSql(java.sql.Connection c) throws java.sql.SQLException {
+        java.util.Set<String> cols = new java.util.HashSet<>();
+        for (String t : new String[] {"BATCH_JOB_EXECUTION_PARAMS", "batch_job_execution_params"}) {
+            try (java.sql.ResultSet rs = c.getMetaData().getColumns(null, null, t, null)) {
+                while (rs.next()) cols.add(rs.getString("COLUMN_NAME").toUpperCase());
+            }
+        }
+        if (cols.contains("KEY_NAME") && !cols.contains("PARAMETER_NAME")) {
+            return "SELECT COUNT(*) FROM BATCH_JOB_EXECUTION_PARAMS WHERE KEY_NAME = 'bbtg.tid' AND STRING_VAL = ?";
+        }
+        if (!cols.isEmpty() && !cols.contains("PARAMETER_NAME")) {
+            throw new java.sql.SQLException("batch meta schema unrecognized: " + cols);
+        }
+        return "SELECT COUNT(*) FROM BATCH_JOB_EXECUTION_PARAMS WHERE PARAMETER_NAME = 'bbtg.tid' AND PARAMETER_VALUE = ?";
     }
 
     /** 게이트를 놓을 때인가: 메타가 보이거나, 조회가 실패하면(fail open — 게이트는 교착 회피용이지 판정이 아니다) true. */

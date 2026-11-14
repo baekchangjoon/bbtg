@@ -878,9 +878,9 @@ def _batch_job_entries(classes: list) -> list:
     out = []
     for cls in classes:
         for m in cls.methods:
-            jb = _detect._JOB_BUILDER.search(m["body"])
-            if jb and _find_annot(m["annotations"], "Bean"):
-                out.append({"kind": "batch_job", "name": jb.group(1), "trigger": "batch.job", "cron": None, "zone": None, "cron_dialect": None})
+            job_name = _detect.job_name_of(m["body"], cls.src)
+            if job_name and _find_annot(m["annotations"], "Bean"):
+                out.append({"kind": "batch_job", "name": job_name, "trigger": "batch.job", "cron": None, "zone": None, "cron_dialect": None})
     return out
 
 

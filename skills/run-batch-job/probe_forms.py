@@ -71,7 +71,38 @@ def teardown_sql(schema: str, user: str) -> list:
     return ["DROP DATABASE IF EXISTS `%s`" % schema, "DROP USER IF EXISTS '%s'@'%%'" % user]
 
 
-def params_sql(schema: str, tid: str) -> str:
+class ProbeError(ProbeAbort):
+    """프로브 판정 입력(메타 스키마 등)을 해석하지 못함 — ProbeAbort 의 하위 형이라 기존 처리(exit 3)를 그대로 탄다."""
+
+
+def dialect_sql(schema: str) -> str:
+    """프로브 스키마의 BATCH_JOB_EXECUTION_PARAMS 컬럼 목록 (MySQL 은 테이블 이름 대소문자가 환경마다 달라 UPPER 로 맞춘다)."""
+    return ("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '%s' AND UPPER(TABLE_NAME) = 'BATCH_JOB_EXECUTION_PARAMS'" % schema)
+
+
+def meta_dialect(column_names) -> str:
+    """컬럼 이름(대소문자 무관)으로 Spring Batch 메타 방언을 정한다: PARAMETER_NAME → batch5, KEY_NAME → batch4, 둘 다 없으면 ProbeError."""
+    cols = {str(c).strip().upper() for c in column_names}
+    if "PARAMETER_NAME" in cols:
+        return "batch5"
+    if "KEY_NAME" in cols:
+        return "batch4"
+    raise ProbeError("batch meta schema unrecognized: %s" % sorted(cols))
+
+
+def probe_meta_dialect(ops, schema: str) -> str:
+    """프로브 스키마에서 방언을 조회한다. 컬럼이 하나도 없으면(메타 테이블 부재) batch5 로 두어 상관 조회가 실패 → 미검증으로 이어진다(기존 동작)."""
+    rc, out = ops.mysql(dialect_sql(schema))
+    if rc != 0:
+        raise ProbeAbort("메타 스키마 방언 조회 실패: %s" % redact_text((out or "")[-300:]))
+    cols = [l.strip() for l in (out or "").splitlines() if l.strip() and not l.startswith("mysql:") and l.strip().upper() != "COLUMN_NAME"]
+    return meta_dialect(cols) if cols else "batch5"
+
+
+def params_sql(schema: str, tid: str, dialect: str = "batch5") -> str:
+    if dialect == "batch4":
+        return ("SELECT COUNT(*) FROM `%s`.BATCH_JOB_EXECUTION_PARAMS WHERE KEY_NAME = 'bbtg.tid' AND STRING_VAL = '%s' "
+                "AND IDENTIFYING = 'Y'" % (schema, tid))
     return ("SELECT COUNT(*) FROM `%s`.BATCH_JOB_EXECUTION_PARAMS WHERE PARAMETER_NAME = 'bbtg.tid' AND PARAMETER_VALUE = '%s' "
             "AND IDENTIFYING = 'Y'" % (schema, tid))
 
@@ -357,7 +388,7 @@ def _probe_one(ops, project_dir: Path, entry: dict, values: dict, tid: str, run_
     if one_shot:                                                       # 1회 실행형: 프로브 스키마 쓰기 행 수 (쓰기 effects 가 없으면 조회하지 않는다)
         q_rc, q_out = ops.mysql(writes_sql(schema, tables)) if tables else (0, "0")
     else:
-        q_rc, q_out = ops.mysql(params_sql(schema, tid))
+        q_rc, q_out = ops.mysql(params_sql(schema, tid, probe_meta_dialect(ops, schema)))
     has_base = any(o.get("role") == "base_url" for o in entry.get("overrides") or [])
     try:
         tid_requests = ops.wiremock_count("/t/%s/" % tid) if has_base else 0

@@ -82,7 +82,41 @@ SCHEMA_INIT_KEY = "spring.batch.jdbc.initialize-schema"          # Boot 3 (sprin
 SCHEMA_INIT_KEY_BOOT2 = "spring.batch.initialize-schema"         # Boot 2 (R-F11)
 
 
-def compute_schema_init(configured, db_type, boot_major=None) -> dict:
+BATCH_SCHEMA_PREFIX = "org/springframework/batch/core/"
+
+
+def schema_resource_for(db_type, jar_entries, warnings=None) -> str:
+    """DB_MATRIX 의 메타 스키마 리소스 이름. spring-batch-core jar 안(org/springframework/batch/core/<name>)에 없고 db_type 이 mariadb 이면
+    Batch 4.3 처럼 schema-mariadb.sql 이 없는 jar 이므로 schema-mysql.sql 로 대체하고 경고를 warnings 에 더한다(spec §7.3)."""
+    name = DB_MATRIX[db_type]["schema"]
+    if db_type == "mariadb" and (BATCH_SCHEMA_PREFIX + name) not in set(jar_entries or ()):
+        fallback = DB_MATRIX["mysql"]["schema"]
+        if warnings is not None:
+            warnings.append("schema_resource_fallback: %s → %s (Batch 4.3)" % (name, fallback))
+        return fallback
+    return name
+
+
+def batch_core_jar_entries(build_content: str, boot_major=None):
+    """~/.m2 의 spring-batch-core jar 항목 이름 목록 (빌드 파일의 명시 버전, 없고 Boot 2 면 캐시의 최신 4.x). jar 를 못 찾으면 None."""
+    base = Path.home() / ".m2/repository/org/springframework/batch/spring-batch-core"
+    m = re.search(r"spring-batch-core</artifactId>\s*<version>([^<$]+)", build_content or "") or re.search(r"spring-batch-core:([\d.]+)", build_content or "")
+    versions = [m.group(1)] if m else []
+    if not versions and boot_major == 2 and base.is_dir():
+        versions = sorted((d.name for d in base.iterdir() if d.name.startswith("4.")),
+                          key=lambda v: [int(x) if x.isdigit() else 0 for x in re.split(r"[.\-]", v)], reverse=True)
+    for ver in versions:
+        jar = base / ver / ("spring-batch-core-%s.jar" % ver)
+        if jar.is_file():
+            try:
+                with zipfile.ZipFile(jar) as zf:
+                    return zf.namelist()
+            except (OSError, zipfile.BadZipFile):
+                return None
+    return None
+
+
+def compute_schema_init(configured, db_type, boot_major=None, jar_entries=None, warnings=None) -> dict:
     """spring.batch.jdbc.initialize-schema 와 DB 종류로 메타 스키마 provisioning 필요 여부를 계산한다 (spec §4.7 표).
 
     configured 는 값(문자열·None) 또는 {키: 값} 매핑이다. 매핑이고 jdbc 키가 없으며 boot_major == 2 이면 Boot 2 키
@@ -95,7 +129,8 @@ def compute_schema_init(configured, db_type, boot_major=None) -> dict:
         return {"configured": configured, "effective": effective, "db_type": db_type,
                 "provision_required": None, "schema_resource": None}
     return {"configured": configured, "effective": effective, "db_type": db_type,
-            "provision_required": effective != "always", "schema_resource": entry["schema"]}
+            "provision_required": effective != "always",
+            "schema_resource": entry["schema"] if jar_entries is None else schema_resource_for(db_type, jar_entries, warnings)}
 
 
 def _parse_flat_properties(text: str) -> dict:
@@ -1143,8 +1178,10 @@ class TestEnvDetector:
         if not has_dep and not entry_points:
             return {"present": False}
         db_type = db.get("type")
+        boot_major = _versions.boot_major(self.build_content)[0]
+        jar_entries = batch_core_jar_entries(self.build_content, boot_major) if db_type == "mariadb" else None     # jar 를 못 찾으면 기존 이름 유지
         schema_init = compute_schema_init({k: self._config_get(k) for k in (SCHEMA_INIT_KEY, SCHEMA_INIT_KEY_BOOT2)}, db_type,
-                                          _versions.boot_major(self.build_content)[0])
+                                          boot_major, jar_entries, warnings)
         matrix = DB_MATRIX.get(db_type or "")
         if matrix is None:
             warnings.append("배치 메타 스키마 자동 처리 비지원 DB: %s — docker/init-db 와 compose 는 사용자가 채운다" % db_type)

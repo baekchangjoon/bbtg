@@ -124,7 +124,7 @@ stdout 은 JSON 이다. `--list` 는 `{"entry_points":[{kind,name,source_file[,f
 
 ## 한계
 
-- Spring Batch 4.x(`JobBuilderFactory`)는 미지원이며 경고만 출력한다.
+- Spring Batch 4.x(`JobBuilderFactory`·`StepBuilderFactory`)는 5.x `new JobBuilder(…)` 와 같이 탐지한다(식별자가 Factory 타입일 때만 — `map.get("k")` 는 Job 이 아니다).
 - Spring Batch 6.x 는 정적 탐지만 한다 (API 차이로 누락될 수 있음).
 - MyBatis mapper XML 은 `dependency-map` 과 동일하게 `src/main/resources/mapper/` (없으면 `src/main/resources/` 전체)만 탐색한다. 그 외 위치는 `--mapper-root` 옵션이 없어 미지원.
 - `.chunk(policy, tx)` 형태의 CompletionPolicy 는 tasklet 으로 분류한다.

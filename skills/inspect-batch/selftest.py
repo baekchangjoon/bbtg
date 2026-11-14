@@ -254,8 +254,38 @@ import org.springframework.context.annotation.Bean;
 public class Old { @Bean public Job j(JobBuilderFactory f) { return f.get("oldJob").start(null).build(); } }
 '''
 eps4 = detect.scan_entry_points(_src_root({"a/Old.java": OLD}), PARSER)
-check("REQ-010: 4.x JobBuilderFactory 경고", any("4.x" in w for w in detect.LAST_WARNINGS), True)
-check("REQ-010: 0건", eps4, [])
+check("REQ-603b: no \"JobBuilderFactory … 미지원\" warning", detect.LAST_WARNINGS, [])
+check("REQ-010: 4.x JobBuilderFactory 가 이제 Job 으로 탐지 (구 경고·0건 대체)", [(e["kind"], e["name"]) for e in eps4], [("batch_job", "oldJob")])
+
+FIELD_INJ = '''package a;
+import org.springframework.batch.core.Job;
+import org.springframework.batch.core.Step;
+import org.springframework.batch.core.configuration.annotation.JobBuilderFactory;
+import org.springframework.batch.core.configuration.annotation.StepBuilderFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import java.util.Map;
+@Configuration
+public class DailyConfig {
+    @Autowired private JobBuilderFactory jobBuilderFactory;
+    @Autowired private StepBuilderFactory stepBuilderFactory;
+    private final Map<String, String> map = null;
+    @Bean public Job dailyJob() { return jobBuilderFactory.get("dailyJob").start(step1()).build(); }
+    @Bean public Step step1() { return stepBuilderFactory.get("step1").tasklet((c, ch) -> null).build(); }
+    @Bean public String notAJob() { return map.get("k"); }
+}
+'''
+CTOR_INJ = FIELD_INJ.replace("@Autowired private JobBuilderFactory jobBuilderFactory;", "private final JobBuilderFactory jobBuilderFactory;").replace(
+    "@Autowired private StepBuilderFactory stepBuilderFactory;", "private final StepBuilderFactory stepBuilderFactory;\n    @Autowired public DailyConfig(JobBuilderFactory jobBuilderFactory, StepBuilderFactory stepBuilderFactory) { this.jobBuilderFactory = jobBuilderFactory; this.stepBuilderFactory = stepBuilderFactory; }")
+for _label, _src in (("field", FIELD_INJ), ("ctor", CTOR_INJ)):
+    _root = _src_root({"a/DailyConfig.java": _src})
+    _eps = detect.scan_entry_points(_root, PARSER)
+    _an = detect.analyze_job("dailyJob", _root, PARSER, "")
+    check("REQ-603b: JobBuilderFactory.get(\"dailyJob\") and StepBuilderFactory.get(\"step1\") extracted like new JobBuilder (%s injection)" % _label,
+          ([(e["name"], e["bean_method"]) for e in _eps], [st["name"] for st in _an["steps"]], detect.LAST_WARNINGS), ([("dailyJob", "dailyJob")], ["step1"], []))
+check("REQ-603b: non-factory ident.get(\"x\") is not a job", (detect.job_name_of('return map.get("k");', "class A { Map<String,String> map; }"), detect.step_name_of('return map.get("k");', "class A { Map<String,String> map; }")), (None, None))
+check("REQ-603b: new JobBuilder form unchanged (green before and after)", detect.job_name_of('return new JobBuilder("j5", repo).build();', ""), "j5")
 
 # fix round 1
 REAL_FEC = {"external_calls": [{"type": "RateClient", "pattern": "di_component", "wiremock_applicable": True, "url_source": "property",

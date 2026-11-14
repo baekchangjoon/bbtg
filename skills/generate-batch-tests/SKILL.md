@@ -99,7 +99,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --runner com.
 python3 "$CLAUDE_PLUGIN_ROOT"/skills/inspect-batch/cli.py --path . --job settlementJob --parallel-override partitioned:partnerId
 ```
 
-`inspect-batch` 가 Job 을 0건 탐지하면: 4.x `JobBuilderFactory` 는 "미지원(4.x)"으로 사용자에게 알리고, 아니면 Runner 탐지로 폴백하며, 그래도 없으면 명시적으로 중단한다.
+`inspect-batch` 가 Job 을 0건 탐지하면: Runner 탐지로 폴백하며, 그래도 없으면 명시적으로 중단한다.
 
 ## B0.5: 기존 테스트 자산 스캔 (생략 금지)
 
@@ -313,7 +313,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-batch-job/cli.py \
 
 ## 한계 (이번 릴리스)
 
-- Spring Batch 6.x 는 정적 탐지만 지원한다 (`BatchMeta` 의 6.x 컬럼 분기는 합성 스키마로만 검증). 4.x `JobBuilderFactory` 는 미지원.
+- Spring Batch 6.x 는 정적 탐지만 지원한다 (`BatchMeta` 의 6.x 컬럼 분기는 합성 스키마로만 검증). 4.x(`JobBuilderFactory`·`StepBuilderFactory`)는 탐지하며, `BatchMeta`·`BatchLauncher` 가 메타 스키마 방언(`PARAMETER_NAME` → 5.x/6.x, `KEY_NAME` → 4.x)을 연결마다 런타임에 판정한다.
 - 실행기는 Docker 런처만 지원한다. 로컬 `java -jar` 런처, 단일 exec(`append=true`) 모드, 메타 이력 정리는 후속 릴리스다.
 - DB 는 MySQL/MariaDB/PostgreSQL 만 1차 지원한다 (H2/Oracle 은 `batch.supported=false`).
 - `parallel_safety` 는 정적 판정이다. 거짓 `partitioned` 가 가장 위험하므로 의심스러우면 `shared_scan` 으로 내린다.

@@ -206,6 +206,17 @@ check("REQ-586c: compute_schema_init reads spring.batch.initialize-schema when b
 check("REQ-586c: Boot 2 legacy key — configured keeps the raw value", pte.compute_schema_init({_OLD: "never"}, "postgresql", boot_major=2)["configured"], "never")
 check("REQ-009: oracle 비지원", pte.compute_schema_init("always", "oracle")["schema_resource"], None)
 
+_B5 = ["org/springframework/batch/core/schema-mysql.sql", "org/springframework/batch/core/schema-mariadb.sql", "org/springframework/batch/core/schema-postgresql.sql"]
+_B4 = ["org/springframework/batch/core/schema-mysql.sql", "org/springframework/batch/core/schema-postgresql.sql"]
+_w4, _w5, _wm = [], [], []
+check('REQ-603a: schema_resource_for("mariadb", batch4 jar entries) == "schema-mysql.sql" + warning; batch5 entries → schema-mariadb.sql; mysql unchanged',
+      (pte.schema_resource_for("mariadb", _B4, _w4), _w4, pte.schema_resource_for("mariadb", _B5, _w5), _w5, pte.schema_resource_for("mysql", _B4, _wm), pte.schema_resource_for("mysql", _B5), _wm),
+      ("schema-mysql.sql", ["schema_resource_fallback: schema-mariadb.sql → schema-mysql.sql (Batch 4.3)"], "schema-mariadb.sql", [], "schema-mysql.sql", "schema-mysql.sql", []))
+_wc = []
+check("REQ-603a: compute_schema_init with batch4 jar entries picks schema-mysql.sql for mariadb; without jar entries keeps the matrix name (green before and after)",
+      (pte.compute_schema_init(None, "mariadb", 2, _B4, _wc)["schema_resource"], _wc, pte.compute_schema_init(None, "mariadb")["schema_resource"]),
+      ("schema-mysql.sql", ["schema_resource_fallback: schema-mariadb.sql → schema-mysql.sql (Batch 4.3)"], "schema-mariadb.sql"))
+
 # REQ-017: batch 섹션 — 임시 프로젝트
 _bp = Path(tempfile.mkdtemp())
 (_bp / "pom.xml").write_text("<project><artifactId>x</artifactId><dependencies><dependency><artifactId>spring-boot-starter-batch</artifactId></dependency>"

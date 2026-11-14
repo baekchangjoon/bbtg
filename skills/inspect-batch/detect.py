@@ -21,8 +21,10 @@ class JobNotFound(Exception):
 
 
 _JOB_BUILDER = re.compile(r'new\s+JobBuilder\s*\(\s*"([^"]+)"')
-_OLD_FACTORY = re.compile(r'\bJobBuilderFactory\b')
 _STEP_BUILDER = re.compile(r'new\s+StepBuilder\s*\(\s*"([^"]+)"')
+# Spring Batch 4.x: `jobBuilderFactory.get("x")` / `stepBuilderFactory.get("x")` — 두 번째 분기는 그 식별자가 Factory 타입일 때만 인정한다(map.get("k") 배제)
+_JOB_BUILDER_ANY = re.compile(r'(?:new\s+JobBuilder\s*\(\s*"([^"]+)"|\b(\w+)\s*\.\s*get\s*\(\s*"([^"]+)"\s*\))')
+_STEP_BUILDER_ANY = re.compile(r'(?:new\s+StepBuilder\s*\(\s*"([^"]+)"|\b(\w+)\s*\.\s*get\s*\(\s*"([^"]+)"\s*\))')
 _CHUNK = re.compile(r'(?:\.|>)\s*chunk\s*\(\s*(\d+)')      # `.<I,O>chunk(100, tx)` 는 `>chunk(` 로 나타난다. `.chunk(policy, tx)` 는 미지원(tasklet 로 분류, 경고)
 _RUNNER_IMPL = re.compile(r'implements\s+[^{]*?\b(?:[\w.]+\.)?(ApplicationRunner|CommandLineRunner)\b')   # FQN·제네릭 섞인 선언도 잡는다 (parser.implements 는 단순명만 보존)
 _VALIDATOR = re.compile(r'new\s+DefaultJobParametersValidator\s*\(\s*new\s+String\s*\[\]\s*\{([^}]*)\}\s*,\s*new\s+String\s*\[\]\s*\{([^}]*)\}')
@@ -97,22 +99,46 @@ def scan_entry_points(src_root: Path, parser: JavaParser) -> list:
     found = []
     for f, jc in _all_classes(src_root, parser):
         src = _source(f, jc)
-        if _OLD_FACTORY.search(src):
-            LAST_WARNINGS.append("%s: JobBuilderFactory(Spring Batch 4.x) 는 미지원(4.x) — JobBuilder(5.x) 로 마이그레이션 필요" % f.name)
         for m in jc.methods:
-            jb = _JOB_BUILDER.search(m.body or "")
-            if jb and any("Bean" in a for a in m.annotations):
-                found.append({"kind": "batch_job", "name": jb.group(1), "bean_method": m.name, "source_file": str(f)})
+            job_name = job_name_of(m.body or "", src)
+            if job_name and any("Bean" in a for a in m.annotations):
+                found.append({"kind": "batch_job", "name": job_name, "bean_method": m.name, "source_file": str(f)})
         if set(jc.implements or []) & {"ApplicationRunner", "CommandLineRunner"} or _RUNNER_IMPL.search(src):
             found.append({"kind": "runner", "name": jc.name, "fqn": _fqn(jc), "source_file": str(f)})
     return found
 
 
+def _factory_idents(class_src: str, factory_type: str) -> set:
+    """클래스 소스에서 `<factory_type> <ident>` 로 선언된 필드·파라미터·지역 변수 식별자 (생성자 주입·@Autowired·Lombok final 필드 모두 같은 꼴)."""
+    return set(re.findall(r'\b%s\s+(\w+)' % factory_type, class_src or ""))
+
+
+def _builder_name(rx, factory_type: str, method_body: str, class_src: str):
+    idents = None
+    for m in rx.finditer(method_body or ""):
+        if m.group(1):
+            return m.group(1)
+        if idents is None:
+            idents = _factory_idents(class_src, factory_type)
+        if m.group(2) in idents:
+            return m.group(3)
+    return None
+
+
+def job_name_of(method_body: str, class_src: str):
+    """`new JobBuilder("x", …)` 또는 `JobBuilderFactory.get("x")` 의 Job 이름 (없으면 None)."""
+    return _builder_name(_JOB_BUILDER_ANY, "JobBuilderFactory", method_body, class_src)
+
+
+def step_name_of(method_body: str, class_src: str):
+    """`new StepBuilder("x", …)` 또는 `StepBuilderFactory.get("x")` 의 Step 이름 (없으면 None)."""
+    return _builder_name(_STEP_BUILDER_ANY, "StepBuilderFactory", method_body, class_src)
+
+
 def _find_job(job_name: str, src_root: Path, parser: JavaParser):
     for f, jc in _all_classes(src_root, parser):
         for m in jc.methods:
-            jb = _JOB_BUILDER.search(m.body or "")
-            if jb and jb.group(1) == job_name:
+            if job_name_of(m.body or "", _source(f, jc)) == job_name:
                 return f, jc, m
     return None, None, None
 
@@ -351,10 +377,10 @@ def analyze_job(job_name: str, src_root: Path, parser: JavaParser, build_content
         if "FlowBuilder" in sb or re.search(r'\bFlow\b', sm.return_type or ""):
             issues.append("Flow Bean %s — 하위 Step 의 테이블 접근을 정적으로 판정하지 않음" % sname)
             continue
-        sb_m = _STEP_BUILDER.search(sb)
+        step_label = step_name_of(sb, source)
         chunk_m = _CHUNK.search(sb)
         is_chunk = bool(chunk_m or _CHUNK_ANY.search(sb))
-        step = {"name": sb_m.group(1) if sb_m else sname, "type": "chunk" if is_chunk else "tasklet",
+        step = {"name": step_label or sname, "type": "chunk" if is_chunk else "tasklet",
                 "chunk_size": int(chunk_m.group(1)) if chunk_m else None}
         if is_chunk and not chunk_m:
             warnings.append("Step %s: chunk 크기를 정적으로 읽을 수 없음 (상수/변수) — chunk_size=null" % step["name"])

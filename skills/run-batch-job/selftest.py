@@ -653,6 +653,14 @@ else:
         check("REQ-047: 6.x 합성 스키마 1건 식별", "V6:OK" in r.stdout, True)
         check("REQ-039: 0건 → 메타 미기록 (polling 후)", "NONE:메타 미기록" in r.stdout, True)
         check("REQ-047: 메타 스키마 부재 → 메타 미기록", "EMPTY:메타 미기록" in r.stdout, True)
+        # 4d Task 7: 메타 스키마 방언 런타임 판정 (BATCH5 / BATCH4 / 인식 불가)
+        subprocess.run([JAVAC, "-cp", "%s:%s" % (_cls, h2), "-d", str(_cls), str(SUPPORT / "DialectProbe.java")], check=True)
+        _dp = subprocess.run([JAVA, "-cp", "%s:%s" % (_cls, h2), "DialectProbe"], capture_output=True, text=True, timeout=120)
+        _dpl = {l.split(":", 1)[0]: l.split(":", 1)[1] for l in _dp.stdout.splitlines() if ":" in l}
+        check("REQ-603a: BatchMeta.dialect — PARAMETER_NAME → BATCH5, KEY_NAME → BATCH4, neither → AssertionError \"batch meta schema unrecognized\"",
+              (_dpl.get("D5"), _dpl.get("D4"), (_dpl.get("DN") or "").startswith("ERR:batch meta schema unrecognized: ")), ("BATCH5", "BATCH4", True))
+        check("REQ-603a: BATCH4 query uses KEY_NAME/STRING_VAL and finds the tid row",
+              (_dpl.get("Q4"), _dpl.get("L4"), _dpl.get("LR4")), ("OK", "true", "true/false"))
         # 4c Task 12: launchPlainMain + 실제 TestSchema(H2) — run record schema·schema_tables(DROP 전), exit 2, overlay 내용 parity·삭제, 관리자 비밀번호 env 폴백
         subprocess.run([JAVAC, "-cp", str(_cls), "-d", str(_cls), str(SUPPORT / "OneShotProbe.java"), str(SUPPORT / "ExitMain.java")], check=True)
         # 4c T12-c·e (재리뷰 1 #1): 비밀번호 있는 H2 를 먼저 만든 뒤 env 만으로 접속 — env 없으면 인증 실패 (TestSchema·Db·BatchMeta 폴백)
@@ -1013,6 +1021,8 @@ class _FakeOps:
             return 1, "ERROR 1045 (28000): Access denied"
         if self.drop_fail and sql.startswith("DROP DATABASE"):
             return 1, "ERROR 2013: Lost connection"
+        if sql.startswith("SELECT COLUMN_NAME FROM information_schema.COLUMNS"):
+            return 0, "mysql: [Warning] Using a password\nCOLUMN_NAME\nJOB_EXECUTION_ID\nPARAMETER_NAME\nPARAMETER_VALUE\n"
         if "BATCH_JOB_EXECUTION_PARAMS" in sql:
             return 0, "mysql: [Warning] Using a password\n%d\n" % self.params
         return 0, ""
@@ -1241,6 +1251,19 @@ check("REQ-595a(#3): rm_label 은 rm -f 뒤 같은 라벨을 다시 조회해 �
       (_left, [a for a, _e, _i in _rps.rec]),
       (["id2"], [["docker", "ps", "-aq", "--filter", "label=bbtg.probe=s1"], ["docker", "rm", "-f", "id1", "id2"], ["docker", "ps", "-aq", "--filter", "label=bbtg.probe=s1"]]))
 
+check("REQ-603a: probe meta_dialect 3-way on fake mysql output; dialect_sql uses UPPER(TABLE_NAME)",
+      (pf.meta_dialect(["JOB_EXECUTION_ID", "PARAMETER_NAME", "PARAMETER_VALUE"]), pf.meta_dialect("job_execution_id\nkey_name\nstring_val\n".split()),
+       pf.meta_dialect(["COLUMN_NAME", "KEY_NAME"]), "UPPER(TABLE_NAME) = 'BATCH_JOB_EXECUTION_PARAMS'" in pf.dialect_sql("s1") and "TABLE_SCHEMA = 's1'" in pf.dialect_sql("s1")),
+      ("batch5", "batch4", "batch4", True))
+try:
+    pf.meta_dialect(["COLUMN_NAME", "FOO"])
+    _md_err = None
+except pf.ProbeError as _e:
+    _md_err = str(_e)
+check("REQ-603a: probe meta_dialect — neither column → ProbeError 'batch meta schema unrecognized'", (_md_err or "").startswith("batch meta schema unrecognized: "), True)
+check("REQ-603a: params_sql batch4 text",
+      (pf.params_sql("s", "PROBE-x-1", "batch4"), pf.params_sql("s", "PROBE-x-1", "batch5") == pf.params_sql("s", "PROBE-x-1")),
+      ("SELECT COUNT(*) FROM `s`.BATCH_JOB_EXECUTION_PARAMS WHERE KEY_NAME = 'bbtg.tid' AND STRING_VAL = 'PROBE-x-1' AND IDENTIFYING = 'Y'", True))
 check("REQ-525a(#4a): 상관 조회 SQL — bbtg.tid 이름·tid 값·IDENTIFYING='Y' 를 모두 조건으로 건다",
       all(s in pf.params_sql("s", "PROBE-x-1") for s in ("PARAMETER_NAME = 'bbtg.tid'", "PARAMETER_VALUE = 'PROBE-x-1'", "IDENTIFYING = 'Y'")), True)
 _rgo = _FakeOps(reg_dir=_pp / pf.REGISTRY_DIR)
@@ -1614,7 +1637,7 @@ class _OverlayOnlyOps(_FakeOps):
         return super().compose(*args, input_text=input_text, timeout=timeout, env=env)
 
     def mysql(self, sql, db="", input_text=None, user=None, password=None):
-        if "BATCH_JOB_EXECUTION_PARAMS" in sql:
+        if "BATCH_JOB_EXECUTION_PARAMS" in sql and not sql.startswith("SELECT COLUMN_NAME FROM information_schema"):
             self.calls.append(("mysql", sql, db, bool(input_text), user))
             return 0, "%d\n" % (1 if self.last_overlay else 0)
         return super().mysql(sql, db=db, input_text=input_text, user=user, password=password)

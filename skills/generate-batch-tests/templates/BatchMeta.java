@@ -72,15 +72,29 @@ final class BatchMeta {
         return "42S02".equals(state) || "42S04".equals(state) || "42P01".equals(state);
     }
 
-    /** 5.x 와 6.x 의 BATCH_JOB_EXECUTION_PARAMS 컬럼 구성을 동일(PARAMETER_NAME/PARAMETER_VALUE)로 취급한다.
-     *  6.x 에서 컬럼이 달라지면 여기서 columns() 로 분기를 추가한다 (현재는 poll 마다 DatabaseMetaData 왕복 없음). */
+    /** 메타 스키마 방언 — Spring Batch 5.x/6.x(PARAMETER_NAME·PARAMETER_VALUE) 와 4.x(KEY_NAME·STRING_VAL). 연결마다 1회 판정한다. */
+    enum Dialect { BATCH5, BATCH4 }
+
+    /** BATCH_JOB_EXECUTION_PARAMS 컬럼으로 방언을 정한다 (컬럼 이름은 대문자로 정규화 — PostgreSQL 소문자도 맞는다). 둘 다 없으면 AssertionError. */
+    static Dialect dialect(Connection c) throws SQLException {
+        return dialectOf(columns(c, "BATCH_JOB_EXECUTION_PARAMS"));
+    }
+
+    static Dialect dialectOf(Set<String> cols) {
+        if (cols.contains("PARAMETER_NAME")) return Dialect.BATCH5;
+        if (cols.contains("KEY_NAME")) return Dialect.BATCH4;
+        throw new AssertionError("batch meta schema unrecognized: " + cols);
+    }
+
     static String paramsLookupSql(Connection c) throws SQLException {
+        Set<String> cols = columns(c, "BATCH_JOB_EXECUTION_PARAMS");
+        // 컬럼이 하나도 없으면 테이블 자체가 없다 — 5.x 조회를 그대로 실행해 isMissingTable 진단("메타 스키마 부재")으로 이어 간다
+        Dialect dialect = cols.isEmpty() ? Dialect.BATCH5 : dialectOf(cols);
         String join = "SELECT P.JOB_EXECUTION_ID FROM BATCH_JOB_EXECUTION_PARAMS P"
                 + " JOIN BATCH_JOB_EXECUTION E ON E.JOB_EXECUTION_ID = P.JOB_EXECUTION_ID"
                 + " JOIN BATCH_JOB_INSTANCE I ON I.JOB_INSTANCE_ID = E.JOB_INSTANCE_ID"
-                + " WHERE I.JOB_NAME = ? AND P.PARAMETER_NAME = ? AND ";
-        // 5.x 와 6.x(컬럼 호환 가정, 합성 스키마로 selftest 고정)는 PARAMETER_VALUE. 6.x 에서 컬럼명이 바뀌면 columns(c, ...) 로 분기를 추가한다.
-        return join + "P.PARAMETER_VALUE = ?";
+                + " WHERE I.JOB_NAME = ? AND ";
+        return join + (dialect == Dialect.BATCH4 ? "P.KEY_NAME = ? AND P.STRING_VAL = ?" : "P.PARAMETER_NAME = ? AND P.PARAMETER_VALUE = ?");
     }
 
     static Set<String> columns(Connection c, String table) throws SQLException {

@@ -321,7 +321,7 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
         txn.confirm([e.get("name") for e in eps])
         print(_list_json(result))
         if not eps:
-            print("배치 진입점 없음 (runtime=%s): %s 아래에 JobBuilder(5.x) Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈, 메시지 리스너, JobRunr @Recurring / db-scheduler Tasks 가 없습니다"
+            print("배치 진입점 없음 (runtime=%s): %s 아래에 JobBuilder / JobBuilderFactory Bean, CommandLineRunner/ApplicationRunner 구현, @Scheduled 메서드, Quartz JobDetail 빈, 메시지 리스너, JobRunr @Recurring / db-scheduler Tasks 가 없습니다"
                   % (rt.get("runtime") or "unknown", src_root), file=sys.stderr)
             sys.exit(2)
         if not a.no_save:
