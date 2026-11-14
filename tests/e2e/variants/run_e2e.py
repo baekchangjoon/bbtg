@@ -307,9 +307,21 @@ def relog_child(reqs, case, rc, lines, label):
         verdict([] if rc == 0 and lines and not bad else ["rc=%s lines=%d fails=%d" % (rc, len(lines), len(bad))]))
 
 
+def _norm_ws(path) -> Path:
+    """작업공간 경로 정규화 — 부모만 resolve(/var → /private/var 중복 제거), 마지막 구성요소는 그대로 둬 symlink 를 따라가지 않는다."""
+    p = Path(os.path.abspath(str(path)))
+    return p.parent.resolve() / p.name
+
+
+def _safe_to_remove(path: Path) -> bool:
+    """삭제 전 가드 — symlink 가 아니고 시스템 임시 디렉터리 바로 아래의 bbtg-e2e* 디렉터리일 때만 지운다."""
+    tmp = Path(tempfile.gettempdir()).resolve()
+    return (not path.is_symlink()) and path.parent == tmp and path.name.startswith("bbtg-e2e")
+
+
 def register_child_ws(path: Path) -> Path:
     """자식이 --keep 으로 남길 작업공간을 등록한다 — 케이스가 중단돼도 main 의 바깥 finally(drop_all_child_ws)가 지운다."""
-    path = Path(path).resolve()                                # 자식의 workspace 줄은 resolve 된 경로(/private/var/…) — 같은 형태로 중복 제거
+    path = _norm_ws(path)                                      # 부모 디렉터리만 resolve — 최종 구성요소의 symlink 는 따라가지 않는다
     if path not in CHILD_WS:
         CHILD_WS.append(path)
     return path
@@ -320,10 +332,11 @@ def drop_child_ws(*paths):
     for p in paths:
         if p is None:
             continue
-        if not KEEP["on"]:
-            shutil.rmtree(p, ignore_errors=True)
-        if Path(p).resolve() in CHILD_WS:
-            CHILD_WS.remove(Path(p).resolve())
+        q = _norm_ws(p)
+        if not KEEP["on"] and _safe_to_remove(q):
+            shutil.rmtree(q, ignore_errors=True)
+        if q in CHILD_WS:
+            CHILD_WS.remove(q)
 
 
 def drop_all_child_ws():
@@ -968,6 +981,25 @@ def self_check() -> int:
     dedup = (a1 == a2, CHILD_WS.count(a1))
     CHILD_WS[:] = saved_ws
     checks.append(("child_ws pre-registration dedupes with the parsed workspace path", dedup, (True, 1)))
+    # 삭제 가드: symlink·임시 디렉터리 밖·bbtg-e2e 접두가 아닌 경로는 지우지 않는다
+    victim = Path(tempfile.mkdtemp(prefix="bbtg-guard-victim-"))
+    (victim / "keep.txt").write_text("x", encoding="utf-8")
+    link = Path(tempfile.gettempdir()) / ("bbtg-e2e-guard-" + RUN_ID)
+    try:
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(victim, target_is_directory=True)
+        saved_keep = KEEP["on"]
+        KEEP["on"] = False
+        drop_child_ws(link)
+        KEEP["on"] = saved_keep
+        guard = ((victim / "keep.txt").is_file(), _safe_to_remove(_norm_ws(link)), _safe_to_remove(Path("/etc")),
+                 _safe_to_remove(_norm_ws(Path(tempfile.gettempdir()) / ("bbtg-e2e-" + RUN_ID))))
+    finally:
+        if link.is_symlink():
+            link.unlink()
+        shutil.rmtree(victim, ignore_errors=True)
+    checks.append(("drop_child_ws never follows a symlinked workspace; removes only <tmp>/bbtg-e2e* dirs", guard, (True, False, False, True)))
     # readme_cells 파서·verified_cells
     sample = "## 지원 빌드·버전\n| 빌드 | 런타임 | Java | 상태 |\n|---|---|---|---|\n| Maven | Boot 2 | 8 | 지원 |\n| Gradle | Boot 2 | 8 | 지원(미검증) |\n"
     checks.append(("readme_cells parser", readme_cells(sample, "지원 빌드·버전", "지원"), ({("maven", "boot2", 8): "지원", ("gradle", "boot2", 8): "지원(미검증)"}, [])))
