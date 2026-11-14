@@ -67,7 +67,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 | `readiness_unknown:` | 기동 준비 신호를 정할 수 없고 사용자 설정도 없음 | REQ-520c |
 | `build_unsupported:` | 빌드 도구를 판정할 수 없거나, 판정한 빌드에서 산출물·classpath·대상을 정적으로 확정할 수 없음(4a~4c: 비 Boot는 Maven만. 4d: Maven·Gradle·Ant·Eclipse, 문구는 4d spec §3~§4) | REQ-503a, REQ-526, REQ-597~599 |
 | `java_level_unknown:` | 대상 모듈의 Java 수준을 정적으로 판정할 수 없고 `--java-release`도 없음(4d) | REQ-600b |
-| `java_level_unsupported:` | 판정한 Java 수준이 8 미만이거나 25 초과(4d) | REQ-600b |
+| `java_level_unsupported:` | 판정한 Java 수준이 8 미만이거나 21 초과(4d) | REQ-600b |
 | `dialect_unsupported:` | 비 Boot 앱의 DB 방언이 해당 단계의 주입 실효 프로브 지원 밖(4a: MySQL/MariaDB만) | REQ-503a, REQ-525 |
 | `external_url_hardcoded:` | F2 진입점의 외부 URL이 코드 리터럴이고 재정의할 base URL 프로퍼티가 없어 WireMock 접두로 돌릴 수 없음 | REQ-541a |
 
@@ -451,6 +451,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) Given Boot 2.7 + Batch 4.3 + Java 8 F1 fixture(`tests/variants/springboot2-batch`, `springboot-batch`와 같은 잡·기대값), When `tests/e2e/batch/run_e2e.py --all --fixture tests/variants/springboot2-batch`를 실행하면(E2E-V1), Then batch `--all`과 같은 단언 집합이 모두 통과한다. 잡 실행 인자는 `--spring.batch.job.names=<name>`이다.
+  - (d) Given Boot 2·3과 Spring 5·6 버전 관문, Then Boot 2.7 pom → `boot2`만(동점 없음), Boot 3 → `boot3`, 버전 불명 → `boot3` + `boot_version_unknown`(Spring 5/6/불명 → `spring5`/`spring6`/`runtime_unknown: spring version`)이고, override 템플릿이 Spring 5.3·6.1 양쪽에서 컴파일·no-op 동작한다(selftest).
   - (b) Given Boot 2.7 + Java 8 `@Scheduled` fixture(`tests/variants/springboot2-scheduled`, `springboot-scheduled` 이식), When `tests/e2e/scheduled/run_e2e.py --all --fixture tests/variants/springboot2-scheduled`를 실행하면(E2E-V8), Then scheduled `--all`과 같은 단언 집합이 모두 통과한다.
   - (c) Given Boot 2 앱, When `run-listener-tests`를 실행하면, Then `warnings`에 `unverified_runtime: boot2`가 남고, `run-dbjob-tests`는 지금처럼 `runtime_boot_majors` 사유로 막는다(selftest).
 - 검증 레벨: E2E + selftest
@@ -477,7 +478,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 수용기준:
   - (a) Given Maven 멀티 모듈 프로젝트(`tests/variants/multimodule`, `<modules>` = common·batch-app·cron-app), When `inspect-batch --list`를 실행하면, Then batch-app의 F2와 cron-app의 F9 엔트리가 각자 `module`(`batch-app`·`cron-app`)과 함께 나오고, 집계 모듈과 엔트리 없는 `common`은 엔트리를 내지 않으며, `prepare-test-env --module <m>` → 실행으로 두 모듈의 테스트가 각각 green이다(E2E-V4).
   - (b) Given 같은 구조의 Gradle 멀티 모듈(`tests/variants/multimodule-gradle`, `settings.gradle` include), Then (a)와 같은 엔트리·green이 나온다(E2E-V4).
-  - (c) Given 비표준 소스 루트(Maven `<sourceDirectory>src/java</sourceDirectory>`, Eclipse `.classpath` `src`), When 탐지·실행하면, Then 그 루트의 엔트리가 탐지되고 테스트가 green이다(E2E-V4·V6). 기존 단일 모듈 fixture는 모두 `modules == [{path: "."…}]`로 판정된다(하네스).
+  - (c) Given 비표준 소스 루트(Maven `<sourceDirectory>src/java</sourceDirectory>`, Eclipse `.classpath` `src`), When 탐지·계획(`plan-tests`·`derive-test-data`·`scan-test-assets`에 `--layout`)·실행하면, Then 그 루트의 엔트리가 탐지·계획되고 테스트가 green이며 JaCoCo 리포트가 모듈 클래스 디렉터리로 만들어진다(E2E-V4·V6). `--layout`이 없으면 이 도구들의 동작은 4c와 같다(하네스). 기존 단일 모듈 fixture는 모두 `modules == [{path: "."…}]`로 판정된다(하네스).
 - 검증 레벨: E2E + 하네스
 
 ### REQ-597 — Ant 빌드 지원
@@ -504,7 +505,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 수용기준:
   - (a) Given 판정 우선순위(`--build` → Gradle → Maven → Ant → Eclipse), Then selftest가 표의 각 조합을 검증하고, pom과 gradle이 함께 있으면 경고 `build_ambiguous`와 함께 gradle, 빌드 파일이 없으면 `build_unsupported: no build file`이다(E2E-V7).
   - (b) Given 빌드 lint, Then 빌드 도구 리터럴(4d spec §3.2 목록)이 `common_lib/build_adapters/` 밖의 배치 파이프라인 파일에 없고, 가짜 빌드 어댑터를 레지스트리에 추가하면 실행기 코드를 고치지 않고 선택된다(selftest).
-  - (c) Given 기존 Maven 단일 모듈 Boot·비 Boot fixture, When 새 빌드 어댑터로 패키징·테스트 명령을 만들면, Then argv가 4c와 바이트 단위로 같다(selftest). HTTP 파이프라인의 `coverage_tools.detect_build_system`·`build_test_command` 동작은 바뀌지 않는다(하네스).
+  - (c) Given 기존 Maven 단일 모듈 Boot·비 Boot fixture, When 새 빌드 어댑터로 패키징·테스트 명령을 만들면(`--test-task`·`--test-cmd`·프로필·태그·빈 테스트 감지 포함), Then argv와 동작이 4c와 바이트 단위로 같다(selftest). HTTP 파이프라인의 `coverage_tools.detect_build_system`·`build_test_command` 동작은 바뀌지 않는다(하네스).
   - (d) Given 모든 BuildStep, Then DB 비밀번호가 argv에 없고 env로만 전달된다(selftest).
 - 검증 레벨: selftest + 하네스 + E2E
 
@@ -512,8 +513,8 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 단계: 4d
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Given 빌드별 Java 수준 증거(4d spec §6.1 표), Then 모듈 단위로 판정되고(`"1.8"`→8), runtime.json에 `java_release`와 `runtime_image = eclipse-temurin:<lts>-jre`(lts ∈ 8/11/17/21/25)가 기록된다. 기존 fixture는 모두 17·`eclipse-temurin:17-jre`(golden 불변)다.
-  - (b) Given 증거가 없는 모듈, Then `java_level_unknown: <module>`이고 `--java-release N`이면 그 값과 근거 `user_flag`로 supported다. 8 미만·25 초과는 `java_level_unsupported:`다(E2E-V7·selftest).
+  - (a) Given 빌드별 Java 수준 증거(4d spec §6.1 표), Then 모듈 단위로 판정되고(`"1.8"`→8), runtime.json에 `java_release`와 `runtime_image = eclipse-temurin:<lts>-jre`(lts ∈ 8/11/17/21)가 기록된다. golden 대상 fixture 11종과 `springboot-jpa`는 17·`eclipse-temurin:17-jre`(렌더 Docker 파일 golden 불변), `spring-mybatis`는 11이다. Java 21 fixture(`gradle-java-executor`)는 `eclipse-temurin:21-jre`에서 green이다(E2E-V3).
+  - (b) Given 증거가 없는 모듈, Then `java_level_unknown: <module>`이고 `--java-release N`이면 그 값과 근거 `user_flag`로 supported다. 8 미만·21 초과는 `java_level_unsupported:`다. 도구 JDK 메이저가 `max(17, java_release)` 미만이면 `build_unsupported: tool JDK …`이고, "빌드 JDK 8 + 도구 JDK 17" 조합에서 Boot 2 Java 8이 override 빌드까지 도달한다(E2E-V7·selftest).
   - (c) Given bbtg agent 빌드, Then 모든 class 파일 major version이 52(Java 8)이고, override 소스는 SUT `java_release`로 컴파일된다(selftest + E2E-V5).
 - 검증 레벨: selftest + E2E
 
@@ -530,8 +531,8 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 단계: 4d
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Given Ant·Eclipse 모듈, When 실행기(run-*)가 테스트를 돌리면, Then `bbtg-test/java`를 `javac --release N`으로 컴파일하고 JUnit Platform Console Standalone으로 실행하며, 결과가 클래스별 `TEST-<FQN>.xml`(surefire 파서 호환)로 정규화된다(E2E-V5·V6 + selftest).
-  - (b) Given 테스트 의존 좌표 목록, Then SKILL의 Maven·Gradle 안내 의존 목록과 같고(selftest), 호스트 `mvn`이 없고 `--test-lib-dir`도 없으면 `build_unsupported: test libraries unavailable …`이다.
+  - (a) Given Ant·Eclipse 모듈, When 실행기(run-*)가 테스트를 돌리면, Then `bbtg-test/java`를 `javac --release N`으로 컴파일하고 JUnit Platform Console Standalone으로 실행하며, 결과가 클래스별 `TEST-<FQN>.xml`(surefire 파서 호환)로 정규화된다. 실행 classpath는 선언 순서를 보존한 명시적 `-cp`다(E2E-V5·V6 + selftest: 순서·동명 jar·클래스 디렉터리).
+  - (b) Given 테스트 의존 좌표 목록, Then 단일 출처 `common_lib/test_compat.py`(inspect-stack도 사용, `"1.8"`→8 행)에서 오고(selftest), 캐시는 잠금·검증·완료 표식으로 동시 실행에 안전하며(selftest: 두 프로세스 동시·손상 캐시 복구), 호스트 `mvn`이 없고 `--test-lib-dir`도 없으면 `build_unsupported: test libraries unavailable …`이다.
   - (c) Given 실패 테스트와 컴파일 실패, Then 종료 코드가 각각 1과 2(`build_failed:`)다(selftest).
 - 검증 레벨: E2E + selftest
 
@@ -539,7 +540,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 단계: 4d
 - 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Given `BATCH_JOB_EXECUTION_PARAMS` 컬럼, When `BatchMeta`·`BatchLauncher`·`probe_forms`가 실행 기록을 조회하면, Then `PARAMETER_NAME`이면 Batch 5 쿼리, `KEY_NAME`이면 Batch 4 쿼리(`KEY_NAME`·`STRING_VAL`), 둘 다 없으면 `batch meta schema unrecognized` 단언 실패다(selftest 3분기 각각, E2E-V1·V6에서 Batch 4 green).
+  - (a) Given `BATCH_JOB_EXECUTION_PARAMS` 컬럼(Java 쪽은 JDBC `DatabaseMetaData`로 읽어 MySQL·MariaDB·PostgreSQL 모두, `probe_forms`는 MySQL·MariaDB), When `BatchMeta`·`BatchLauncher`·`probe_forms`가 실행 기록을 조회하면, Then `PARAMETER_NAME`이면 Batch 5 쿼리, `KEY_NAME`이면 Batch 4 쿼리(`KEY_NAME`·`STRING_VAL`), 둘 다 없으면 `batch meta schema unrecognized` 단언 실패다(selftest 3분기 각각, E2E-V1·V6에서 Batch 4 green).
   - (b) Given Batch 4 `JobBuilderFactory.get("<name>")`·`StepBuilderFactory.get("<name>")` 잡, When `inspect-batch`가 탐지하면, Then Batch 5 `new JobBuilder("<name>", repo)`와 같은 엔트리가 나오고 "JobBuilderFactory 미지원" 경고가 없다(selftest + E2E-V1).
 - 검증 레벨: selftest + E2E
 
@@ -548,7 +549,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 유형: Functional / 우선순위: Must
 - 수용기준:
   - (a) Given 배치 엔트리가 둘 이상의 모듈에 있는 프로젝트, When `prepare-test-env`를 `--module` 없이 실행하면, Then 후보 모듈 목록을 담은 오류로 멈춘다(E2E-V4).
-  - (b) Given `--module <path>`, Then runtime.json `module`·Docker build context·생성 테스트 위치(`test_source_root`)·패키징 argv(Maven `-pl <M> -am`, Gradle `:<M>:`)가 그 모듈을 가리킨다(selftest + E2E-V4).
+  - (b) Given `--module <path>`, Then runtime.json `module`·Dockerfile COPY 원본 접두(context·Dockerfile 위치는 불변)·생성 테스트 위치(`test_source_root`)·패키징 argv(Maven `-pl <M> -am`, Gradle `:<M>:`)가 그 모듈을 가리킨다(selftest + E2E-V4).
 - 검증 레벨: E2E + selftest
 
 ### REQ-605 — variants 시간 예산
@@ -610,7 +611,7 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 단계: 4a
 - 유형: Non-functional / 우선순위: Must
 - 수용기준:
-  - (a) Given 기존 fixture(`springboot-batch`·`springboot-scheduled`·`springboot-listener`·`springboot-dbjob`), Then 4차 전후 batch-map에서 이 명세가 추가한 필드(`runtime`, `runtime_evidence`, `form`, `lifecycle`, `effects`, `readiness`, `overrides[].via`, `observe`, `cohabitants_uncontrolled`)를 빼면 나머지가 같다.
+  - (a) Given 기존 fixture(`springboot-batch`·`springboot-scheduled`·`springboot-listener`·`springboot-dbjob`), Then 4차 전후 batch-map에서 이 명세가 추가한 필드(`runtime`, `runtime_evidence`, `form`, `lifecycle`, `effects`, `readiness`, `overrides[].via`, `observe`, `cohabitants_uncontrolled`, 4d: `module` — prepare-test-env runtime 객체는 `build_evidence`·`modules`·`module`·`java_release`·`runtime_image`)를 빼면 나머지가 같다.
   - (b) Given 같은 비교, Then `trigger.kind`·격리 모드·`generation`·사유 값이 하나도 바뀌지 않았음을 별도로 단언한다.
 - 검증 레벨: 하네스(골든 비교)
 
