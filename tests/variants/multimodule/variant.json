@@ -1,0 +1,46 @@
+{
+  "name": "multimodule",
+  "base": null,
+  "drop": [],
+  "build": "maven",
+  "java_release": 11,
+  "runtime_image": "eclipse-temurin:11-jre",
+  "runtime": null,
+  "adapter": null,
+  "forms": [
+    "F2",
+    "F9"
+  ],
+  "base_package": "com.example.mm",
+  "test_source_root": "src/test/java",
+  "frozen": "examples/variants/multimodule",
+  "lib": null,
+  "jdk": {
+    "build": "J17",
+    "tool": "J17"
+  },
+  "expect": {
+    "modules": [
+      ".",
+      "common",
+      "batch-app",
+      "cron-app"
+    ],
+    "entries": {
+      "batch-app": [
+        "settleJob"
+      ],
+      "cron-app": [
+        "com.example.mm.cron.Cron4jMain#execute@0"
+      ]
+    },
+    "module_adapters": {
+      "batch-app": "spring6",
+      "cron-app": "plain_java17"
+    },
+    "module_runtimes": {
+      "batch-app": "spring",
+      "cron-app": "plain"
+    }
+  }
+}

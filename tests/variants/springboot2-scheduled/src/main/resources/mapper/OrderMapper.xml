@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.example.settle.mapper.OrderMapper">
+    <select id="findPending" resultType="com.example.settle.model.Order">
+        SELECT O.order_id AS orderId, O.partner_id AS partnerId, O.amount_usd AS amountUsd, O.status AS status
+        FROM ORDERS O WHERE O.status = 'PENDING'
+    </select>
+</mapper>

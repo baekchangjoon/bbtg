@@ -1,0 +1,26 @@
+{
+  "name": "springboot2-batch",
+  "base": null,
+  "drop": [],
+  "build": "maven",
+  "java_release": 8,
+  "runtime_image": "eclipse-temurin:8-jre",
+  "runtime": "boot",
+  "adapter": "boot2",
+  "forms": [
+    "F1",
+    "F1r"
+  ],
+  "base_package": "com.example.settle",
+  "test_source_root": "src/test/java",
+  "frozen": "examples/variants/springboot2-batch",
+  "lib": null,
+  "jdk": {
+    "build": "J17",
+    "tool": "J17"
+  },
+  "expect": {
+    "job_launch_prefix": "--spring.batch.job.names=",
+    "java_release_source": "java.version=1.8"
+  }
+}

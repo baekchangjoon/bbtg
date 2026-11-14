@@ -1,0 +1,12 @@
+dependencies {
+    implementation project(':common')
+    implementation 'com.mysql:mysql-connector-j:8.0.33'
+    implementation 'org.slf4j:slf4j-simple:1.7.36'
+    implementation 'it.sauronsoftware.cron4j:cron4j:2.2.5'
+}
+
+jar {
+    manifest {
+        attributes 'Main-Class': 'com.example.mm.cron.Cron4jMain'
+    }
+}

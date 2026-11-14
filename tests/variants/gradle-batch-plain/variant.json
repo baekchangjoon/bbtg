@@ -1,0 +1,26 @@
+{
+  "name": "gradle-batch-plain",
+  "base": "tests/spring-batch-plain",
+  "drop": [
+    "pom.xml"
+  ],
+  "build": "gradle",
+  "java_release": 17,
+  "runtime_image": "eclipse-temurin:17-jre",
+  "runtime": "spring",
+  "adapter": "spring6",
+  "forms": [
+    "F2"
+  ],
+  "base_package": "com.example.plain",
+  "test_source_root": "src/test/java",
+  "frozen": "examples/variants/gradle-batch-plain",
+  "lib": null,
+  "jdk": {
+    "build": "J17",
+    "tool": "J17"
+  },
+  "expect": {
+    "lib_dir": "build/bbtg-lib"
+  }
+}

@@ -1,0 +1,71 @@
+package com.example.settle.batch;
+
+import javax.sql.DataSource;
+import org.springframework.batch.core.Job;
+import org.springframework.batch.core.Step;
+import org.springframework.batch.core.configuration.annotation.StepScope;
+import org.springframework.batch.core.job.DefaultJobParametersValidator;
+import org.springframework.batch.core.configuration.annotation.JobBuilderFactory;
+import org.springframework.batch.core.configuration.annotation.StepBuilderFactory;
+import org.springframework.batch.item.database.BeanPropertyItemSqlParameterSourceProvider;
+import org.springframework.batch.item.database.JdbcBatchItemWriter;
+import org.springframework.batch.item.database.JdbcCursorItemReader;
+import org.springframework.batch.item.database.builder.JdbcBatchItemWriterBuilder;
+import org.springframework.batch.item.database.builder.JdbcCursorItemReaderBuilder;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.BeanPropertyRowMapper;
+import com.example.settle.model.Order;
+import com.example.settle.model.Settlement;
+
+@Configuration
+public class SettlementJobConfig {
+
+    @Bean
+    public Job settlementJob(JobBuilderFactory jobs, Step settleStep) {
+        DefaultJobParametersValidator validator = new DefaultJobParametersValidator(
+                new String[] {"partnerId"}, new String[] {"bbtg.tid"});
+        return jobs.get("settlementJob")
+                .validator(validator)
+                .start(settleStep)
+                .build();
+    }
+
+    @Bean
+    public Step settleStep(StepBuilderFactory steps,
+                           JdbcCursorItemReader<Order> paidOrderReader, SettlementProcessor settlementProcessor,
+                           JdbcBatchItemWriter<Settlement> settlementWriter) {
+        return steps.get("settleStep")
+                .<Order, Settlement>chunk(100)
+                .reader(paidOrderReader)
+                .processor(settlementProcessor)
+                .writer(settlementWriter)
+                .faultTolerant()
+                .skip(RateUnavailableException.class)
+                .skipLimit(10)
+                .build();
+    }
+
+    @Bean
+    @StepScope
+    public JdbcCursorItemReader<Order> paidOrderReader(DataSource dataSource,
+                                                      @Value("#{jobParameters['partnerId']}") String partnerId) {
+        return new JdbcCursorItemReaderBuilder<Order>()
+                .name("paidOrderReader")
+                .dataSource(dataSource)
+                .sql("SELECT ORDER_ID, PARTNER_ID, AMOUNT, CURRENCY, STATUS FROM ORDERS WHERE PARTNER_ID = ? AND STATUS = 'PAID' ORDER BY ORDER_ID")
+                .preparedStatementSetter(ps -> ps.setString(1, partnerId))
+                .rowMapper(new BeanPropertyRowMapper<>(Order.class))
+                .build();
+    }
+
+    @Bean
+    public JdbcBatchItemWriter<Settlement> settlementWriter(DataSource dataSource) {
+        return new JdbcBatchItemWriterBuilder<Settlement>()
+                .dataSource(dataSource)
+                .sql("INSERT INTO SETTLEMENT (ORDER_ID, PARTNER_ID, AMOUNT_KRW, FEE_KRW, RATE) VALUES (:orderId, :partnerId, :amountKrw, :feeKrw, :rate)")
+                .itemSqlParameterSourceProvider(new BeanPropertyItemSqlParameterSourceProvider<>())
+                .build();
+    }
+}

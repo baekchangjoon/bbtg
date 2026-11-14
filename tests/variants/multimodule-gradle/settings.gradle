@@ -1,0 +1,2 @@
+rootProject.name = 'mm-parent'
+include 'common', 'batch-app', 'cron-app'

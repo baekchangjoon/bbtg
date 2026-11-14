@@ -1,0 +1,5 @@
+*/target/
+*/build/
+*/lib/*.jar
+*/bin/
+*/.bbtg/

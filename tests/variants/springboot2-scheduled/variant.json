@@ -1,0 +1,24 @@
+{
+  "name": "springboot2-scheduled",
+  "base": null,
+  "drop": [],
+  "build": "maven",
+  "java_release": 8,
+  "runtime_image": "eclipse-temurin:8-jre",
+  "runtime": "boot",
+  "adapter": "boot2",
+  "forms": [
+    "F6b",
+    "F6c",
+    "F4"
+  ],
+  "base_package": "com.example.settle",
+  "test_source_root": "src/test/java",
+  "frozen": "examples/variants/springboot2-scheduled",
+  "lib": null,
+  "jdk": {
+    "build": "J17",
+    "tool": "J17"
+  },
+  "expect": {}
+}

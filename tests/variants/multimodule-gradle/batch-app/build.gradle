@@ -1,0 +1,19 @@
+sourceSets {
+    main {
+        java {
+            srcDirs = ['src/java']
+        }
+        resources {
+            srcDirs = ['src/res']
+        }
+    }
+}
+
+dependencies {
+    implementation project(':common')
+    implementation 'org.springframework:spring-context:6.1.14'
+    implementation 'org.springframework:spring-jdbc:6.1.14'
+    implementation 'org.springframework.batch:spring-batch-core:5.1.1'
+    implementation 'com.zaxxer:HikariCP:5.1.0'
+    implementation 'com.mysql:mysql-connector-j:8.0.33'
+}

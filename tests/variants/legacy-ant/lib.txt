@@ -1,0 +1,6 @@
+com.mysql:mysql-connector-j:8.0.33
+it.sauronsoftware.cron4j:cron4j:2.2.5
+org.slf4j:slf4j-api:1.7.36
+org.slf4j:slf4j-simple:1.7.36
+junit:junit:4.13.2
+org.hamcrest:hamcrest-core:1.3

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<beans xmlns="http://www.springframework.org/schema/beans"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://www.springframework.org/schema/beans http://www.springframework.org/schema/beans/spring-beans.xsd">
+
+    <bean id="archiveJobDetail" class="org.springframework.scheduling.quartz.JobDetailFactoryBean">
+        <property name="jobClass" value="com.example.sq.ArchiveJob"/>
+        <property name="group" value="archive"/>
+        <property name="name" value="archiveJob"/>
+        <property name="durability" value="true"/>
+    </bean>
+
+    <bean id="archiveTrigger" class="org.springframework.scheduling.quartz.CronTriggerFactoryBean">
+        <property name="jobDetail" ref="archiveJobDetail"/>
+        <property name="group" value="archive"/>
+        <property name="name" value="archiveTrigger"/>
+        <property name="cronExpression" value="0 0 2 * * ?"/>
+    </bean>
+
+    <bean id="archiveSchedulerBean" class="org.springframework.scheduling.quartz.SchedulerFactoryBean">
+        <property name="schedulerName" value="archiveSched"/>
+        <property name="dataSource" ref="dataSource"/>
+        <property name="configLocation" value="classpath:quartz-archive.properties"/>
+        <property name="jobFactory" ref="springJobFactory"/>
+        <property name="overwriteExistingJobs" value="true"/>
+        <property name="jobDetails" ref="archiveJobDetail"/>
+        <property name="triggers" ref="archiveTrigger"/>
+    </bean>
+</beans>

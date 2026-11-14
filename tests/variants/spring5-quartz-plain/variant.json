@@ -1,0 +1,22 @@
+{
+  "name": "spring5-quartz-plain",
+  "base": null,
+  "drop": [],
+  "build": "maven",
+  "java_release": 11,
+  "runtime_image": "eclipse-temurin:11-jre",
+  "runtime": "spring",
+  "adapter": "spring5",
+  "forms": [
+    "F3"
+  ],
+  "base_package": "com.example.sq",
+  "test_source_root": "src/test/java",
+  "frozen": "examples/variants/spring5-quartz-plain",
+  "lib": null,
+  "jdk": {
+    "build": "J17",
+    "tool": "J17"
+  },
+  "expect": {}
+}

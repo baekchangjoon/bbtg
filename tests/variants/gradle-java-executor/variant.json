@@ -1,0 +1,24 @@
+{
+  "name": "gradle-java-executor",
+  "base": "tests/java-executor",
+  "drop": [
+    "pom.xml"
+  ],
+  "build": "gradle",
+  "java_release": 21,
+  "runtime_image": "eclipse-temurin:21-jre",
+  "runtime": "plain",
+  "adapter": "plain_java17",
+  "forms": [
+    "F8"
+  ],
+  "base_package": "com.example.jx",
+  "test_source_root": "src/test/java",
+  "frozen": "examples/variants/gradle-java-executor",
+  "lib": null,
+  "jdk": {
+    "build": "J21",
+    "tool": "J21"
+  },
+  "expect": {}
+}

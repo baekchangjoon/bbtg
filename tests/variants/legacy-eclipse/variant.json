@@ -1,0 +1,23 @@
+{
+  "name": "legacy-eclipse",
+  "base": null,
+  "drop": [],
+  "build": "eclipse",
+  "java_release": 8,
+  "runtime_image": "eclipse-temurin:8-jre",
+  "runtime": "spring",
+  "adapter": "spring5",
+  "forms": [
+    "F2",
+    "F9"
+  ],
+  "base_package": "com.example.eclipse",
+  "test_source_root": "bbtg-test/java",
+  "frozen": "examples/variants/legacy-eclipse",
+  "lib": "lib.txt",
+  "jdk": {
+    "build": "J8",
+    "tool": "J17"
+  },
+  "expect": {}
+}

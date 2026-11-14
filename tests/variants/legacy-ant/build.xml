@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project name="legacy-ant" default="jar" basedir=".">
+    <property file="build.properties"/>
+
+    <path id="cp">
+        <fileset dir="${lib.dir}" includes="*.jar"/>
+    </path>
+
+    <target name="clean">
+        <delete dir="${build.dir}"/>
+    </target>
+
+    <target name="compile">
+        <mkdir dir="${build.dir}/classes"/>
+        <javac srcdir="${src.dir}" destdir="${build.dir}/classes" release="8" classpathref="cp" includeantruntime="false"/>
+        <copy todir="${build.dir}/classes">
+            <fileset dir="${src.dir}" excludes="**/*.java"/>
+        </copy>
+    </target>
+
+    <target name="jar" depends="compile">
+        <jar destfile="${build.dir}/legacy-ant.jar" basedir="${build.dir}/classes"/>
+    </target>
+</project>

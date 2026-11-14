@@ -1,0 +1,23 @@
+{
+  "name": "legacy-ant",
+  "base": null,
+  "drop": [],
+  "build": "ant",
+  "java_release": 8,
+  "runtime_image": "eclipse-temurin:8-jre",
+  "runtime": "plain",
+  "adapter": "plain_java17",
+  "forms": [
+    "F8",
+    "F9"
+  ],
+  "base_package": "com.example.legacy",
+  "test_source_root": "bbtg-test/java",
+  "frozen": "examples/variants/legacy-ant",
+  "lib": "lib.txt",
+  "jdk": {
+    "build": "J8",
+    "tool": "J17"
+  },
+  "expect": {}
+}
