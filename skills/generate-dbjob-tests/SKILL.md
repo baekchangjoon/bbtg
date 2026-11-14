@@ -193,7 +193,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind dbjob \
 | 위치 | 파일 | 규칙 |
 |---|---|---|
 | `skills/generate-batch-tests/templates/` | `BatchLauncher.java`, `Db.java` | 항상 |
-| `skills/common_lib/java_templates/` | `SchemaDb.java`, `TestSchema.java` | 항상 |
+| `skills/common_lib/java_templates/` | `SchemaDb.java`, `TestSchema.java`, `J8.java`, `J8Http.java` | 항상 — 지원 클래스는 Java 8 소스이고 JDK 9+ API 를 같은 패키지의 헬퍼로 부르므로 `J8.java`·`J8Http.java` 를 **항상** 함께 복사한다(4d, 2행 `// bbtg-support-version: 4d` 표식은 지우지 않는다) |
 | `skills/generate-scheduled-tests/templates/` | `MiniJson.java`, `WireMockStubs.java`, `CronEval.java`, `InvokeLauncher.java` | 항상 |
 | `skills/generate-dbjob-tests/templates/` | `DbJobEnv.java`, `DbJobAdapter.java`, `JavaSerial.java` | 항상 |
 | `skills/generate-dbjob-tests/templates/` | 어댑터 `.java` | **진입점들의 `adapter_java_class`에 해당하는 어댑터만 복사한다.** 대상 진입점들의 batch-map에서 `adapter_java_class` 값을 모아 중복을 없애고, 이름이 같은 `<값>.java` 파일만 복사한다. 쓰지 않는 어댑터를 복사하지 않는다 |

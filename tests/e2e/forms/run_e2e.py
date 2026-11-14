@@ -34,6 +34,7 @@ import expected_counts as _COUNTS  # noqa: E402  — RED_LABELS 렌더용 (F13 �
 LABEL_F12_COUNTS = "version/counts consistent (README, plugin.json, CI, 4 E2E docs_check)"
 LABEL_F12_FIXTURES = "README KO/EN fixture table = run_tests FIXTURES (REQ-570b)"
 LABEL_F13_RUN_TESTS = "run_tests %s (tests/expected_counts.py)"
+LABEL_F11_DRIFT = "%s support classes = current templates (package line only differs)"   # %s = examples/forms/<key>
 # 4d R-19: 이 하네스가 남기는 라벨 중 tests/expected_red.py 가 키로 쓸 수 있는 것 (렌더된 "<case>: <msg>" 그대로 — variants --self-check 가 정확히 대조)
 RED_LABELS = {"E2E-F12: " + LABEL_F12_COUNTS, "E2E-F12: " + LABEL_F12_FIXTURES, "E2E-F13: " + LABEL_F13_RUN_TESTS % _COUNTS.HARNESS_RATIO}
 SKILLS = REPO / "skills"
@@ -2109,7 +2110,7 @@ def case_f11(_ws=None):
             errs.append("%s methods=%s plan=%s" % (java.stem, sorted(_test_methods(java)), sorted(ids)))
     log(["REQ-571a", "REQ-552a", "REQ-552b", "REQ-550b"], "E2E-F11", "frozen examples pass check-test-code + match plan", verdict(errs))
     for key, example in (("f2", EX_F2), ("f6a", EX_F6A)):           # 4a 예제도 현재 템플릿 사본이어야 한다 (Task 19: 4b 런처 변경 뒤 재복사)
-        log(["REQ-571a"], "E2E-F11", "examples/forms/%s support classes = current templates (package line only differs)" % key, verdict(support_drift(example)))
+        log(["REQ-571a"], "E2E-F11", LABEL_F11_DRIFT % ("examples/forms/" + key), verdict(support_drift(example)))
     neg = []
     for profile, bm, java, tag in (("scheduled", bm6 / "heartbeat-runner-run.json", REPO / "tests/validate-fixtures/resident-invalid/BadResidentScheduledBlackBoxTest.java", "[R-F1]"),
                                    ("batch", REPO / "tests/validate-fixtures/forms-batch-invalid/batch-map.json", REPO / "tests/validate-fixtures/forms-batch-invalid/BadOverlayBatchBlackBoxTest.java", "[R-F2]")):
@@ -2139,6 +2140,9 @@ SUPPORT_TEMPLATE_DIRS = (SKILLS / "generate-batch-tests" / "templates", SKILLS /
                          SKILLS / "common_lib" / "java_templates")    # 4c: TestSchema·SchemaDb 공통 위치(spec §8.1, Task 12 가 옮김)
 # 4c E2E-F11 (R-11: spec 은 cron-utils·one-shot 둘을 요구 — E2E-F9 실행에 다섯 앱 고정 예제가 모두 필요하므로 다섯 모두 검사)
 F11_4C = {F9_KEY[a]: (EX_F9 / a, JCM / a, a) for a in F9_APPS}         # 키 → (고정 예제, fixture, F4C_EXPECT 키)
+# 4d Task 8: 지원 클래스 템플릿이 Java 8 로 바뀌어 고정 예제 사본이 drift — 예제 재복사(Task 10)까지 기대 red (렌더 라벨, log() 와 같은 상수)
+F11_DRIFT_EXAMPLES = ["examples/forms/" + k for k in ("f2", "f6a")] + ["examples/forms/" + k for k in F11_4B] + ["examples/forms/f9/%s" % a for a in F9_APPS]
+RED_LABELS |= {"E2E-F11: " + LABEL_F11_DRIFT % rel for rel in F11_DRIFT_EXAMPLES}
 
 
 def support_drift(example: Path, template_dirs=SUPPORT_TEMPLATE_DIRS) -> list:
@@ -2166,7 +2170,7 @@ def case_f11_4b():
         if not example.is_dir() or not fixture.is_dir():
             log(["REQ-571a"], "E2E-F11", "examples/forms/%s exists" % key, "FAIL missing %s" % ([str(x.relative_to(REPO)) for x in (example, fixture) if not x.is_dir()]))
             continue
-        log(["REQ-571a"], "E2E-F11", "examples/forms/%s support classes = current templates (package line only differs)" % key, verdict(support_drift(example)))
+        log(["REQ-571a"], "E2E-F11", LABEL_F11_DRIFT % ("examples/forms/" + key), verdict(support_drift(example)))
         tmp = Path(mk_tmp("bbtg-e2e-f11-")) / fixture.name
         shutil.copytree(fixture, tmp, ignore=shutil.ignore_patterns("target", ".bbtg"))
         if key in F11_STARTUP_PROBE:                        # Boot 주입 경로(F6c) 계획은 기동 프로브 결과가 있어야 나온다 — E2E-F10 이 실제 프로브로 같은 값을 얻는다
@@ -2215,7 +2219,7 @@ def case_f11_4c():
         if not example.is_dir() or not fixture.is_dir():
             log(["REQ-571a"], "E2E-F11", "%s exists" % rel, "FAIL missing %s" % ([str(x.relative_to(REPO)) for x in (example, fixture) if not x.is_dir()]))
             continue
-        log(["REQ-571a"], "E2E-F11", "%s support classes = current templates (package line only differs)" % rel, verdict(support_drift(example)))
+        log(["REQ-571a"], "E2E-F11", LABEL_F11_DRIFT % rel, verdict(support_drift(example)))
         tmp = Path(mk_tmp("bbtg-e2e-f11-")) / fixture.name
         shutil.copytree(fixture, tmp, ignore=shutil.ignore_patterns("target", ".bbtg"))
         errs, maps = check_4c_app(tmp, F4C_EXPECT[app], save=True, fire_lead=True)

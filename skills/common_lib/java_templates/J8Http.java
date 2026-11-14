@@ -23,6 +23,9 @@ import java.util.TreeMap;
 final class J8Http {
     private J8Http() {}
 
+    private static final java.util.Set<String> SUPPORTED_METHODS =
+            new java.util.HashSet<>(java.util.Arrays.asList("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "TRACE"));
+
     static final class Response {
         final int status;
         final String body;
@@ -51,8 +54,15 @@ final class J8Http {
         return send("DELETE", url, Collections.<String, String>emptyMap(), null, timeout);
     }
 
-    /** body == null 이면 요청 본문 없음. headers 는 요청 헤더(null 이면 없음). */
+    /** body == null 이면 요청 본문 없음. headers 는 요청 헤더(null 이면 없음).
+     *  HttpURLConnection 의 한계를 조용히 다른 요청으로 바꾸지 않도록 미리 거부한다(IllegalArgumentException): 본문 있는 GET(HttpURLConnection 은
+     *  POST 로 바꿔 보낸다), 본문 있는 DELETE(JDK 8 은 ProtocolException), PATCH 등 HttpURLConnection 이 모르는 메서드
+     *  (GET·POST·PUT·DELETE·HEAD·OPTIONS·TRACE 만). 현재 지원 클래스는 GET·POST·DELETE 만 쓴다. */
     static Response send(String method, String url, Map<String, String> headers, byte[] body, Duration timeout) throws IOException {
+        if (!SUPPORTED_METHODS.contains(method))
+            throw new IllegalArgumentException("J8Http: HTTP method not supported by HttpURLConnection: " + method);
+        if (body != null && ("GET".equals(method) || "DELETE".equals(method) || "HEAD".equals(method)))
+            throw new IllegalArgumentException("J8Http: " + method + " with a request body is not supported (HttpURLConnection would change or reject it)");
         int millis = (int) Math.min(Integer.MAX_VALUE, Math.max(1L, timeout.toMillis()));   // 0 은 무한 대기라 쓰지 않는다
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         try {

@@ -31,7 +31,7 @@ description: "Generate black-box tests for @Scheduled methods, Quartz jobs and s
    | 출처 | 파일 |
    |---|---|
    | `skills/generate-batch-tests/templates/` | `BatchLauncher.java`, `BatchMeta.java`, `Db.java` |
-   | `skills/common_lib/java_templates/` | `SchemaDb.java`, `TestSchema.java` |
+   | `skills/common_lib/java_templates/` | `SchemaDb.java`, `TestSchema.java`, `J8.java`, `J8Http.java` — 지원 클래스는 Java 8 소스이고 JDK 9+ API 를 같은 패키지의 헬퍼로 부르므로 `J8.java`·`J8Http.java` 를 **항상** 함께 복사한다(4d, 2행 `// bbtg-support-version: 4d` 표식은 지우지 않는다) |
    | `skills/generate-scheduled-tests/templates/` | `InvokeLauncher.java`, `QuartzMeta.java`, `MiniJson.java`, `CronEval.java` |
    | `skills/generate-scheduled-tests/templates/` (WireMock 이 필요할 때만) | `WireMockStubs.java` |
 

@@ -160,7 +160,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind listener \
 | 항상 복사 (브로커 클라이언트 jar 불필요) | 파일 |
 |---|---|
 | `skills/generate-batch-tests/templates/` | `BatchLauncher.java`, `Db.java` |
-| `skills/common_lib/java_templates/` | `SchemaDb.java`, `TestSchema.java` |
+| `skills/common_lib/java_templates/` | `SchemaDb.java`, `TestSchema.java`, `J8.java`, `J8Http.java` — 지원 클래스는 Java 8 소스이고 JDK 9+ API 를 같은 패키지의 헬퍼로 부르므로 `J8.java`·`J8Http.java` 를 **항상** 함께 복사한다(4d, 2행 `// bbtg-support-version: 4d` 표식은 지우지 않는다) |
 | `skills/generate-scheduled-tests/templates/` | `MiniJson.java`, `WireMockStubs.java` |
 | `skills/generate-listener-tests/templates/` | `ListenerEnv.java` (Kafka/Rabbit 클래스를 참조하지 않는다. Rabbit `Route` 는 `RabbitProbe.route(…)` 가 맡는다) |
 

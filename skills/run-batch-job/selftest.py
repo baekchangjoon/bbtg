@@ -329,7 +329,9 @@ else:
     _J8_HTTP_EXPECTED = [
         'GET utf8="200 h\\u00e9llo \\ud55c"', 'GET latin="200 caf\\u00e9"', 'GET nocharset="200 {"k":"\\u00e9"}"',
         'POST echo="201 POST|application/json|null|{"v":"\\u00e9"}"', 'DELETE echo="201 DELETE|null|null|"',
-        'SEND PUT echo="201 PUT|text/plain|x1|b\\u00e9"', 'GET redirect="302 moved location=[/utf8]"',
+        'SEND PUT echo="201 PUT|text/plain|x1|b\\u00e9"', 
+        "SEND GET+body=IllegalArgumentException", "SEND DELETE+body=IllegalArgumentException", "SEND PATCH=IllegalArgumentException",
+        'GET redirect="302 moved location=[/utf8]"',
         'GET fail="500 boom \\u00e9"', 'GET missing="404 "', 'headers ci="[text/plain; charset=UTF-8],[text/plain; charset=UTF-8],nullKey=false"',
         "headers immutable=UnsupportedOperationException", "GET slow timeout=SocketTimeoutException", "timeout within 2500ms=true",
     ]
@@ -356,6 +358,10 @@ else:
           "302 not followed (status 302), 500 body from error stream",
           (_h17 == _J8_HTTP_EXPECTED, _h8 == _h17, [l for l in _h17 if l not in _J8_HTTP_EXPECTED], [l for l in _h8 if l not in _J8_HTTP_EXPECTED]),
           (True, True, [], []))
+    check("REQ-601b: J8Http.send refuses GET/DELETE with a body and PATCH (IllegalArgumentException) on JDK 17 and JDK 8",
+          ([l for l in _h17 if l.startswith("SEND ") and "+body" in l or l.startswith("SEND PATCH")],
+           [l for l in _h8 if l.startswith("SEND ") and "+body" in l or l.startswith("SEND PATCH")]),
+          (["SEND GET+body=IllegalArgumentException", "SEND DELETE+body=IllegalArgumentException", "SEND PATCH=IllegalArgumentException"],) * 2)
     if _j8ok:
         print("  J8Probe JDK 8 (%s): behavior %d lines, http %d lines" % (_JDK8_HOME, len(_b8), len(_h8)))
 

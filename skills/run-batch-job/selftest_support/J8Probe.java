@@ -233,6 +233,9 @@ public final class J8Probe {
             h.put("X-Test", "x1");
             h.put("Content-Type", "text/plain");
             out.add("SEND PUT echo=" + show(() -> brief(J8Http.send("PUT", base + "/echo", h, "b\u00e9".getBytes(StandardCharsets.UTF_8), t))));
+            out.add("SEND GET+body=" + show(() -> brief(J8Http.send("GET", base + "/echo", null, new byte[] {1}, t))));
+            out.add("SEND DELETE+body=" + show(() -> brief(J8Http.send("DELETE", base + "/echo", null, new byte[] {1}, t))));
+            out.add("SEND PATCH=" + show(() -> brief(J8Http.send("PATCH", base + "/echo", null, null, t))));
             out.add("GET redirect=" + show(() -> brief(J8Http.get(base + "/redirect", t)) + " location=" + J8Http.get(base + "/redirect", t).headers.get("location")));
             out.add("GET fail=" + show(() -> brief(J8Http.get(base + "/fail", t))));
             out.add("GET missing=" + show(() -> brief(J8Http.get(base + "/missing", t))));

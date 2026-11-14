@@ -78,6 +78,9 @@ E2E_LABEL_RED = {
     # forms E2E-F12 — FIXTURES 에 variants 10 키가 늘어 README fixture 표가 어긋남 / 수치·버전 갱신은 Task 24
     "E2E-F12: README KO/EN fixture table = run_tests FIXTURES (REQ-570b)": 24,
     "E2E-F12: version/counts consistent (README, plugin.json, CI, 4 E2E docs_check)": 24,
+    # forms E2E-F11 — Task 8 이 지원 클래스 템플릿을 Java 8 로 바꿔(2행 표식·J8) 고정 예제 사본이 drift; 예제 재복사는 Task 10 (Ruling)
+    **{"E2E-F11: examples/forms/%s support classes = current templates (package line only differs)" % k: 10
+       for k in ("f2", "f6a", "f3", "f5", "f7", "f8", "f10", "f9/cron-utils", "f9/cron4j", "f9/hand-rolled", "f9/hand-rolled-config", "f9/one-shot")},
 }
 
 EXPECTED_RED: dict = {**RUN_TESTS_RED, **JAVA_RELEASE_RED, **VARIANTS_RED, **E2E_LABEL_RED}
