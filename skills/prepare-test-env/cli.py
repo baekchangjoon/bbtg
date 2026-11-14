@@ -867,6 +867,7 @@ class TestEnvDetector:
     # ── 4d: 레이아웃·대상 모듈·Java 수준 (spec §5·§6.1·§9.1, R-11) ──
     def _resolve_layout(self):
         self.layout, self.module, self.layout_error, self._bcp_cache = None, None, None, None
+        self.module_warnings = []
         layout = self._explicit_layout
         cls = (self.build_info or {}).get("adapter")
         if layout is None and cls is not None:
@@ -877,6 +878,8 @@ class TestEnvDetector:
             except NotImplementedError:                      # Ant(Task 19)·Eclipse(Task 20) 모델 전 — 기본 루트 src 의 단일 모듈(비 Java 파일도 src 에 둔다, §4.4)
                 base = _sl.default_layout(self.root, cls.id)
                 layout = _sl.single_module(cls.id, self.root, base.modules[0].name, resource_roots=base.modules[0].source_roots)
+                self.module_warnings.append('layout_fallback: %s adapter layout not implemented — using "%s" as source and resource root'
+                                            % (cls.id, ", ".join(base.modules[0].source_roots)))
         self.layout = layout
         if layout is not None:
             self.module = self._select_module(layout)
@@ -904,7 +907,11 @@ class TestEnvDetector:
         cands = candidate_modules(layout)
         if len(cands) > 1:
             raise ModuleSelectionError("multiple modules contain batch entry points: %s — use --module <path>" % ", ".join(cands))
-        return layout.module(cands[0]) if cands else None
+        if cands:
+            return layout.module(cands[0])
+        self.module_warnings.append('layout_fallback: no module contains batch entry points (modules: %s) — using root "." with src/main'
+                                    % ", ".join(m.path for m in targets))
+        return None
 
     def _submodule(self) -> bool:
         return self.module is not None and self.module.path not in (".", "")

@@ -23,7 +23,7 @@ DEFAULT_IMAGE = "eclipse-temurin:17-jre"                # runtime_image 가 없�
 def render_dockerfile(runtime: dict, artifact_file: str) -> str:
     """비 Boot Dockerfile (4d spec §9.2, R-22). COPY 원본은 runtime.json 값을 그대로 쓴다 — 모듈 접두는 이미 값에 들어 있다.
     `FROM runtime_image` · 앱 산출물(`app_artifact`, 없으면 `target/<artifact_file>`; strategy classes_dir 이면 `/app/classes/`) ·
-    `lib_dir` → `/app/lib`. 모듈 "." Maven 은 4a~4c 와 바이트 동일하다."""
+    `lib_dir` → `/app/lib`. 모듈 "." Maven 은 4a~4c 와 바이트 동일하다. runtime["app_artifact"] 가 있으면 artifact_file 인자보다 우선한다."""
     lines = ["FROM %s" % (runtime.get("runtime_image") or DEFAULT_IMAGE)]
     artifact = runtime.get("app_artifact") or "target/%s" % artifact_file
     if runtime.get("strategy") == "classes_dir":

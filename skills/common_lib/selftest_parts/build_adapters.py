@@ -681,6 +681,15 @@ def _build_cli(ctx):
           ([m.path for m in auto.modules] if auto else None, auto.modules[0].source_roots if auto else None,
            [m.path for m in explicit.modules] if explicit else None),
           (["batch-app"], ("src/java",), [".", "batch-app"]))
+    norm = build_cli.layout_from_args(root, parser.parse_args(["--layout", str(other), "--module", "./batch-app/"]))
+    check("REQ-589c: layout_from_args normalises --module (./batch-app/ → batch-app)", [m.path for m in norm.modules] if norm else None, ["batch-app"])
+    try:
+        build_cli.layout_from_args(root, parser.parse_args(["--layout", str(other), "--module", "nope"]))
+        missing = "no error"
+    except ValueError as exc:
+        missing = str(exc)
+    check("REQ-589c: layout_from_args unknown --module → ValueError listing module paths", missing,
+          "--module nope is not in the layout (modules: ., batch-app)")
 
 
 _SECTIONS = [

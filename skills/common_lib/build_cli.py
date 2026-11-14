@@ -89,7 +89,7 @@ def build_options(args) -> BuildOptions:
 
 def layout_from_args(root, args) -> Optional[source_layout.Layout]:
     """R-12: `--layout` 이 있으면 그 파일, 없으면 `<root>/.bbtg/artifacts/test-env/runtime.json`(있을 때만)의 `modules` → Layout.
-    파일의 `module`(또는 `--module`)이 있으면 그 모듈만 남긴다. `modules` 가 없으면 None(호출자 기본값 — 지금 동작).
+    파일의 `module`(또는 `--module`, 경로 정규화)이 있으면 그 모듈만 남기고, 레이아웃에 없으면 ValueError(모듈 경로 목록). `modules` 가 없으면 None(호출자 기본값 — 지금 동작).
     `--layout` 으로 준 파일이 없거나 JSON 이 아니면 ValueError(명시 입력은 조용히 무시하지 않는다)."""
     root = Path(root)
     explicit = getattr(args, "layout", None)
@@ -109,9 +109,10 @@ def layout_from_args(root, args) -> Optional[source_layout.Layout]:
         return None
     wanted = getattr(args, "module", None) or data.get("module")
     if wanted:
+        path = source_layout._norm_rel(str(wanted))           # `./batch-app/` → `batch-app`
         try:
-            chosen = layout.module(str(wanted))
+            chosen = layout.module(path)
         except KeyError:
-            return layout
+            raise ValueError("--module %s is not in the layout (modules: %s)" % (wanted, ", ".join(m.path for m in layout.modules)))
         return source_layout.Layout(build=layout.build, root=layout.root, modules=(chosen,), warnings=layout.warnings)
     return layout

@@ -1439,6 +1439,43 @@ check("REQ-599a: --build ant on a pom project → build ant (user_flag)",
       ("ant", "ant", "user_flag"))
 
 
+# ─── 4d Task 14 fix round 1: 레이아웃 폴백 경고 (build_evidence.warnings) ───
+def _fallback_ecl14():
+    d = pte.TestEnvDetector(_copy14(_TESTS14 / "variants" / "legacy-eclipse"))
+    d.load()
+    return [w for w in d.build_evidence()["warnings"] if w.startswith("layout_fallback:")]
+
+
+check("REQ-589c: ant/eclipse adapter layout not implemented → build_evidence.warnings has layout_fallback: (src as source and resource root)",
+      _guard14(_fallback_ecl14),
+      ['layout_fallback: eclipse adapter layout not implemented — using "src" as source and resource root'])
+_nc14 = Path(tempfile.mkdtemp(prefix="pte14-nc-")) / "nc"
+for _m14 in ("a", "b"):
+    (_nc14 / _m14 / "src/main/java/g").mkdir(parents=True)
+    (_nc14 / _m14 / "pom.xml").write_text(
+        '<?xml version="1.0"?><project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId>'
+        '<artifactId>%s</artifactId><version>1</version><properties><java.version>17</java.version></properties></project>\n' % _m14, encoding="utf-8")
+    (_nc14 / _m14 / "src/main/java/g" / ("C%s.java" % _m14)).write_text("package g;\npublic class C%s { }\n" % _m14, encoding="utf-8")
+(_nc14 / "pom.xml").write_text(
+    '<?xml version="1.0"?><project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId>'
+    '<artifactId>nc</artifactId><version>1</version><packaging>pom</packaging><modules><module>a</module><module>b</module></modules></project>\n',
+    encoding="utf-8")
+
+
+def _fallback_nc14():
+    d = pte.TestEnvDetector(_nc14)
+    d.load()
+    return (d.module, [w for w in d.build_evidence()["warnings"] if w.startswith("layout_fallback:")])
+
+
+check("REQ-604a: maven multimodule with no batch candidates → root src/main (module \".\") + layout_fallback: warning",
+      _guard14(_fallback_nc14),
+      (None, ['layout_fallback: no module contains batch entry points (modules: a, b) — using root "." with src/main']))
+check("REQ-589c: single-module maven layout has no layout_fallback: warning",
+      _guard14(lambda: [w for w in (lambda d: (d.load(), d.build_evidence())[1])(pte.TestEnvDetector(_copy14(_TESTS14 / "spring-batch-plain")))["warnings"]
+                        if w.startswith("layout_fallback:")]), [])
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
