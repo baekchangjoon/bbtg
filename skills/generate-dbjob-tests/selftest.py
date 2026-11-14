@@ -665,11 +665,108 @@ def _valid_compile():
                                                                                      c.stderr[-1500:] if c.returncode else ""), (3, 0, ""))
 
 
+# ─── 4d Task 10: dbjob 템플릿 + override Java 8 (REQ-601a), 2행 표식 (REQ-601b) ───
+import struct as _struct  # noqa: E402
+sys.path.insert(0, str(_REPO / "skills"))
+from common_lib import java_level as _jl  # noqa: E402
+from common_lib import run_resources as _rr  # noqa: E402
+from common_lib.selftest_support.closures import BOOT3_CLOSURE, m2_paths  # noqa: E402
+
+CHECK_601A = "REQ-601a: dbjob templates (+override) javac --release 8 (0 errors, class major 52)"
+CHECK_601B = "REQ-601b: copy-and-substitute keeps marker — dbjob family"
+_DBJOB_RUNNER = TEMPLATES / "override/io/bbtg/override/DbJobInvokeRunner.java"
+
+
+def _class_majors(root):
+    out = {}
+    for f in sorted(Path(root).rglob("*.class")):
+        with open(f, "rb") as fh:
+            out[f.relative_to(root).as_posix()] = _struct.unpack(">I", fh.read(8)[4:])[0]
+    return out
+
+
+def _closure_cp(m2=None):
+    """Task 0 boot3 폐포 → ~/.m2 jar classpath (DbJobInvokeRunner 가 org.springframework.boot.* 를 import). 없는 jar → (None, 사유) = SKIP."""
+    jars = m2_paths(BOOT3_CLOSURE) if m2 is None else m2_paths(BOOT3_CLOSURE, Path(m2))
+    missing = [j.name for j in jars if not j.exists()]
+    if missing:
+        return None, "SKIP: run Task 0 fetch-deps.sh (boot3 폐포 jar 없음: %s)" % ", ".join(missing[:5])
+    return os.pathsep.join(str(j) for j in jars), ""
+
+
+def closure_checks(m2=None, check_fn=None, skip_fn=None, tag=""):
+    """dbjob 가족 지원 클래스 전부(1·2차 + J8 + WireMockStubs·J8Http + dbjob 5종) + DbJobInvokeRunner 를 boot3 폐포만으로
+    javac --release 8 (+ java_level.javac_common_flags) 컴파일 → 오류 0, 모든 class major 52. 러너는 리플렉션 전용이라 db-scheduler·jobrunr 스텁이 필요 없다."""
+    check_fn = check_fn or check
+    skip_fn = skip_fn or skip
+    cp, why = _closure_cp(m2)
+    if cp is None:
+        skip_fn(CHECK_601A, why)
+        return
+    files = _sources(_WORK / ("closure-src" + tag), PKG, with_wiremock=True, with_fake=False) + [str(_DBJOB_RUNNER)]
+    dest = _WORK / ("closure-classes" + tag)
+    dest.mkdir(parents=True, exist_ok=True)
+    cmd = [JAVAC, "--release", "8", "-encoding", "UTF-8"] + _jl.javac_common_flags(_javac_major(JAVAC), 8) + ["-cp", cp, "-d", str(dest)]
+    r = subprocess.run(cmd + files, capture_output=True, text=True, timeout=300)
+    majors = _class_majors(dest)
+    tops = sorted({k.split("$")[0].split("/")[-1].replace(".class", "") for k in majors})
+    errors = [l for l in (r.stderr or "").splitlines() if ": error:" in l][:20]
+    want = sorted([n for _d, n in SUPPORT_CLASSES] + ["WireMockStubs", "J8Http"] + list(DBJOB_CLASSES) + ["DbJobInvokeRunner"])
+    check_fn(CHECK_601A, (r.returncode, errors, tops, sorted(set(majors.values()))), (0, [], want, [52]))
+    if not tag:
+        print("  boot3 closure: %d class files, majors=%s" % (len(majors), sorted(set(majors.values()))))
+
+
+def closure_skip_selftest():
+    """selftest-of-selftest: 폐포 jar 가 없으면 REQ-601a 는 FAIL 이 아니라 SKIP."""
+    empty = Path(tempfile.mkdtemp(prefix="bbtg-gdt-empty-m2-"))
+    try:
+        res, sk = [], []
+        closure_checks(m2=empty, check_fn=lambda n, a, e: res.append((n, a == e)), skip_fn=lambda n, w: sk.append((n, w)), tag="-empty")
+        check("REQ-601a: missing boot3 closure jars → dbjob Java 8 compile check SKIP (not FAIL)",
+              (res, [n for n, _ in sk], all(w.startswith("SKIP: run Task 0 fetch-deps.sh") for _n, w in sk)), ([], [CHECK_601A], True))
+    finally:
+        shutil.rmtree(empty, ignore_errors=True)
+
+
+def marker_checks():
+    """REQ-601b (R-7): SKILL.md 절차대로 1행 package ${PACKAGE}; 만 치환해 복사한 dbjob 가족 사본(+ J8·J8Http, override 는 1행 고정) —
+    2행이 SUPPORT_VERSION_LINE, 모든 사본에 "bbtg" 문구(표식 줄 밖), stale_support_classes == []. Java 불필요."""
+    proj = Path(tempfile.mkdtemp(prefix="bbtg-gdt-marker-"))
+    try:
+        pkg_dir = proj / "src/test/java/com/x"
+        ovr_dir = proj / "src/test/java/io/bbtg/override"
+        pkg_dir.mkdir(parents=True)
+        ovr_dir.mkdir(parents=True)
+        common = _REPO / "skills/common_lib/java_templates"
+        fam = [(TEMPLATES / (n + ".java"), "package ${PACKAGE};", "package com.x;", pkg_dir) for n in DBJOB_CLASSES]
+        fam += [(common / (n + ".java"), "package ${PACKAGE};", "package com.x;", pkg_dir) for n in ("J8", "J8Http")]
+        fam += [(_DBJOB_RUNNER, "package io.bbtg.override;", "package io.bbtg.override;", ovr_dir)]
+        line2, bad_line1, bbtg_less = {}, [], []
+        for f, line1, sub, out_dir in fam:
+            ls = f.read_text(encoding="utf-8").split("\n")
+            if ls[0] != line1:
+                bad_line1.append(f.stem)
+            ls[0] = sub
+            (out_dir / f.name).write_text("\n".join(ls), encoding="utf-8")
+            line2[f.stem] = ls[1] if len(ls) > 1 else ""
+            if "bbtg" not in "\n".join(l for l in ls if l.strip() != _rr.SUPPORT_VERSION_LINE).lower():
+                bbtg_less.append(f.stem)
+        check(CHECK_601B, (bad_line1, sorted(n for n, l in line2.items() if l != _rr.SUPPORT_VERSION_LINE), sorted(bbtg_less), _rr.stale_support_classes(proj)),
+              ([], [], [], []))
+    finally:
+        shutil.rmtree(proj, ignore_errors=True)
+
+
 def main():
     try:
+        marker_checks()
         if not _JDK17:
             skip("generate-dbjob-tests JVM 케이스 전체", "JDK 17+ 없음 (JAVA_HOME 을 JDK 17 로 지정)")
+            skip(CHECK_601A, "JDK 17+ 없음 (JAVA_HOME 을 JDK 17 로 지정)")
         else:
+            closure_checks()
+            closure_skip_selftest()
             jvm_checks()
             runner_checks()
     finally:

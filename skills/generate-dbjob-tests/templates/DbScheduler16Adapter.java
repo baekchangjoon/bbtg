@@ -1,11 +1,12 @@
 package ${PACKAGE};
+// bbtg-support-version: 4d
 
 import java.time.Instant;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** db-scheduler 16.x 어댑터(Python dbscheduler_v16 와 SQL·능력 parity). 테이블·SQL·스케줄 문법은 여기에만 둔다. */
+/** db-scheduler 16.x 어댑터(Python dbscheduler_v16 와 SQL·능력 parity). 테이블·SQL·스케줄 문법은 여기에만 둔다 (bbtg 지원 클래스 — generate-dbjob-tests 가 복사). */
 public final class DbScheduler16Adapter implements DbJobAdapter {
     private static final String RECURRING = "dbscheduler.recurring";
     private static final String ONETIME = "dbscheduler.onetime";
@@ -17,8 +18,8 @@ public final class DbScheduler16Adapter implements DbJobAdapter {
     public static void main(String[] args) throws Exception { DbJobAdapter.dumpMain(new DbScheduler16Adapter(), args); }
 
     @Override public String id() { return "dbscheduler_v16"; }
-    @Override public List<String> triggerKinds() { return List.of(RECURRING, ONETIME); }
-    @Override public List<String> requiredTables(Meta m) { return List.of(m.tables().get("tasks")); }
+    @Override public List<String> triggerKinds() { return J8.listOf(RECURRING, ONETIME); }
+    @Override public List<String> requiredTables(Meta m) { return J8.listOf(m.tables().get("tasks")); }
 
     @Override public Map<String, Sql> sqlTemplates(Meta m, List<String> keep) {
         DbJobAdapter.checkTables(m);
@@ -37,19 +38,19 @@ public final class DbScheduler16Adapter implements DbJobAdapter {
         }
         String recurringKey = " WHERE task_name = ? AND task_instance = '" + recurring + "'";
         Map<String, Sql> sql = new TreeMap<>();
-        sql.put("targetRow", new Sql("SELECT picked, last_success, last_failure, consecutive_failures FROM " + tasks + recurringKey, List.of(name)));
-        sql.put("nudge", new Sql("UPDATE " + tasks + " SET execution_time = " + m.farPast() + recurringKey + " AND picked = FALSE", List.of(name)));
+        sql.put("targetRow", new Sql("SELECT picked, last_success, last_failure, consecutive_failures FROM " + tasks + recurringKey, J8.<Param>listOf(name)));
+        sql.put("nudge", new Sql("UPDATE " + tasks + " SET execution_time = " + m.farPast() + recurringKey + " AND picked = FALSE", J8.<Param>listOf(name)));
         sql.put("insertOneTime", new Sql("INSERT INTO " + tasks + " (" + cols + ") VALUES (" + vals + ")",
-                List.of(name, instance, new Param("bytes", "$data"))));
+                J8.<Param>listOf(name, instance, new Param("bytes", "$data"))));
         sql.put("park", new Sql("UPDATE " + tasks + " SET execution_time = " + m.farFuture() + " WHERE task_instance = '" + recurring + "'" + ni
                 + " AND picked = FALSE", niParams));
         sql.put("unparkedCount", new Sql("SELECT COUNT(*) FROM " + tasks + " WHERE task_instance = '" + recurring + "'" + ni
                 + " AND execution_time <> " + m.farFuture(), niParams));
-        sql.put("parkTarget", new Sql("UPDATE " + tasks + " SET execution_time = " + m.farFuture() + recurringKey + " AND picked = FALSE", List.of(name)));
+        sql.put("parkTarget", new Sql("UPDATE " + tasks + " SET execution_time = " + m.farFuture() + recurringKey + " AND picked = FALSE", J8.<Param>listOf(name)));
         sql.put("completionProbe", new Sql("SELECT picked, last_success, last_failure, consecutive_failures, execution_time FROM " + tasks
-                + " WHERE task_name = ? AND task_instance = ?", List.of(name, instance)));
-        sql.put("cleanupOneTime", new Sql("DELETE FROM " + tasks + " WHERE task_name = ? AND task_instance = ? AND picked = FALSE", List.of(name, instance)));
-        sql.put("recurringRows", new Sql("SELECT task_name FROM " + tasks + " WHERE task_instance = '" + recurring + "'", List.of()));
+                + " WHERE task_name = ? AND task_instance = ?", J8.<Param>listOf(name, instance)));
+        sql.put("cleanupOneTime", new Sql("DELETE FROM " + tasks + " WHERE task_name = ? AND task_instance = ? AND picked = FALSE", J8.<Param>listOf(name, instance)));
+        sql.put("recurringRows", new Sql("SELECT task_name FROM " + tasks + " WHERE task_instance = '" + recurring + "'", J8.<Param>listOf()));
         sql.put("nonTargetActivity", new Sql("SELECT task_name, last_success, last_failure FROM " + tasks + " WHERE task_instance = '" + recurring + "'" + ni,
                 niParams));
         return sql;
@@ -79,7 +80,7 @@ public final class DbScheduler16Adapter implements DbJobAdapter {
 
     @Override public Capabilities capabilities(String kind) {
         if (RECURRING.equals(kind)) {
-            return new Capabilities("recurring", true, false, Map.of(), List.of("nudge", "repark_after"), "row", null, true);
+            return new Capabilities("recurring", true, false, J8.<String, Boolean>mapOf(), J8.listOf("nudge", "repark_after"), "row", null, true);
         }
         if (ONETIME.equals(kind)) {
             Map<String, Boolean> writable = new TreeMap<>();
@@ -87,7 +88,7 @@ public final class DbScheduler16Adapter implements DbJobAdapter {
             writable.put("json", true);
             writable.put("java_builtin", true);
             writable.put("java_custom", false);
-            return new Capabilities("onetime", true, true, writable, List.of("insert"), "none", null, true);
+            return new Capabilities("onetime", true, true, writable, J8.listOf("insert"), "none", null, true);
         }
         throw new IllegalArgumentException("어댑터 dbscheduler_v16 는 trigger.kind '" + kind + "' 를 지원하지 않음 (지원: " + RECURRING + ", " + ONETIME + ")");
     }
@@ -131,7 +132,7 @@ public final class DbScheduler16Adapter implements DbJobAdapter {
 
     @Override public Map<String, String> hints() {
         // stuck_column/stuck_state: one-time 이 시한까지 실행 중 표시를 유지할 때의 진단(DbJobEnv REQ-402 — 컬럼 이름은 어댑터만 안다)
-        return Map.of("server_flag", "db-scheduler.enabled", "row_state", "picked=0", "lib_label", "db-scheduler",
+        return J8.mapOf("server_flag", "db-scheduler.enabled", "row_state", "picked=0", "lib_label", "db-scheduler",
                 "stuck_column", "picked", "stuck_state", "picked=1", "inject_runner", "DbJobInvokeRunner");   // Python inject_runner 와 같은 값
     }
 }

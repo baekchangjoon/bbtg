@@ -1,4 +1,5 @@
 package io.bbtg.override;
+// bbtg-support-version: 4d
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -199,7 +200,7 @@ public class DbJobInvokeRunner implements ApplicationListener<ApplicationReadyEv
         long deadline = System.currentTimeMillis() + timeoutMs;
         while (true) {
             Optional<?> row = (Optional<?>) call(getOne, scheduler, key);
-            if (row.isEmpty()) return Result.ok(jsonKind);
+            if (!row.isPresent()) return Result.ok(jsonKind);                     // Optional.isEmpty 는 Java 11
             int failures = ((Number) call(row.get().getClass().getMethod("getConsecutiveFailures"), row.get())).intValue();
             if (failures >= 1) return Result.error("TaskFailed", "Task '" + task + "' 실행 실패 consecutiveFailures=" + failures, jsonKind);
             if (System.currentTimeMillis() >= deadline) return Result.error("InvokeTimeout", timeoutMs + "ms 안에 Task '" + task + "' 가 끝나지 않음", jsonKind);

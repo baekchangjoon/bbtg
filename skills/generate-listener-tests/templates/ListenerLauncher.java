@@ -54,7 +54,8 @@ final class ListenerLauncher implements AutoCloseable {
         private final List<String> appArgs;
         private final List<String> sharedNames;
 
-        Plan(String tid, String broker, String original, String destination, String originalGroup, String group, String vhost, Map<String, Object> queueArguments, List<String> reservations, List<String> appArgs, List<String> sharedNames) {
+        Plan(String tid, String broker, String original, String destination, String originalGroup, String group,
+             String vhost, Map<String, Object> queueArguments, List<String> reservations, List<String> appArgs, List<String> sharedNames) {
             this.tid = tid;
             this.broker = broker;
             this.original = original;

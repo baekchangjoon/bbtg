@@ -1,4 +1,5 @@
 package ${PACKAGE};
+// bbtg-support-version: 4d
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -32,10 +33,10 @@ final class JavaSerial {
         if (!name.startsWith("java.")) {
             throw new IllegalArgumentException("JavaSerial 은 JDK 타입만: " + name + " — SUT 고유 데이터 클래스는 주입 경로(trigger.path=inject)로 생성");
         }
-        if (value instanceof Collection<?> items) {
-            for (Object item : items) requireJdk(item);
-        } else if (value instanceof Map<?, ?> map) {
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
+        if (value instanceof Collection<?>) {
+            for (Object item : (Collection<?>) value) requireJdk(item);
+        } else if (value instanceof Map<?, ?>) {
+            for (Map.Entry<?, ?> entry : ((Map<?, ?>) value).entrySet()) {
                 requireJdk(entry.getKey());
                 requireJdk(entry.getValue());
             }
