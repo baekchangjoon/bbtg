@@ -1,4 +1,5 @@
 package ${PACKAGE};
+// bbtg-support-version: 4d
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
@@ -9,6 +10,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /** Spring Batch 메타테이블에서 자기 실행을 식별·조회한다 (bbtg 템플릿). identity_param 이 권위 있는 식별자, 시각 조건 없음. */
@@ -16,13 +18,84 @@ final class BatchMeta {
     static final long POLL_TIMEOUT_MS = 10_000;
     static final long POLL_INTERVAL_MS = 500;
 
-    record Step(String name, long readCount, long writeCount, long filterCount, long readSkipCount, long processSkipCount,
-                long writeSkipCount, long commitCount, long rollbackCount, String status) {}
+    /** 스텝 실행 한 건 (Java 8 — record 대신 불변 클래스; 접근자 이름·equals·hashCode·toString 형식은 record 와 같다). */
+    static final class Step {
+        private final String name;
+        private final long readCount, writeCount, filterCount, readSkipCount, processSkipCount, writeSkipCount, commitCount, rollbackCount;
+        private final String status;
 
-    record Execution(long jobExecutionId, String status, String exitCode, String exitMessage, List<Step> steps) {
+        Step(String name, long readCount, long writeCount, long filterCount, long readSkipCount, long processSkipCount,
+             long writeSkipCount, long commitCount, long rollbackCount, String status) {
+            this.name = name; this.readCount = readCount; this.writeCount = writeCount; this.filterCount = filterCount;
+            this.readSkipCount = readSkipCount; this.processSkipCount = processSkipCount; this.writeSkipCount = writeSkipCount;
+            this.commitCount = commitCount; this.rollbackCount = rollbackCount; this.status = status;
+        }
+
+        String name() { return name; }
+        long readCount() { return readCount; }
+        long writeCount() { return writeCount; }
+        long filterCount() { return filterCount; }
+        long readSkipCount() { return readSkipCount; }
+        long processSkipCount() { return processSkipCount; }
+        long writeSkipCount() { return writeSkipCount; }
+        long commitCount() { return commitCount; }
+        long rollbackCount() { return rollbackCount; }
+        String status() { return status; }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Step)) return false;
+            Step x = (Step) o;
+            return Objects.equals(name, x.name) && readCount == x.readCount && writeCount == x.writeCount && filterCount == x.filterCount
+                    && readSkipCount == x.readSkipCount && processSkipCount == x.processSkipCount && writeSkipCount == x.writeSkipCount
+                    && commitCount == x.commitCount && rollbackCount == x.rollbackCount && Objects.equals(status, x.status);
+        }
+
+        @Override public int hashCode() {
+            return Objects.hash(name, readCount, writeCount, filterCount, readSkipCount, processSkipCount, writeSkipCount, commitCount, rollbackCount, status);
+        }
+
+        @Override public String toString() {
+            return "Step[name=" + name + ", readCount=" + readCount + ", writeCount=" + writeCount + ", filterCount=" + filterCount
+                    + ", readSkipCount=" + readSkipCount + ", processSkipCount=" + processSkipCount + ", writeSkipCount=" + writeSkipCount
+                    + ", commitCount=" + commitCount + ", rollbackCount=" + rollbackCount + ", status=" + status + "]";
+        }
+    }
+
+    /** 잡 실행 한 건 (Java 8 — record 대신 불변 클래스, record 와 같은 접근자·equals·hashCode·toString). */
+    static final class Execution {
+        private final long jobExecutionId;
+        private final String status, exitCode, exitMessage;
+        private final List<Step> steps;
+
+        Execution(long jobExecutionId, String status, String exitCode, String exitMessage, List<Step> steps) {
+            this.jobExecutionId = jobExecutionId; this.status = status; this.exitCode = exitCode; this.exitMessage = exitMessage; this.steps = steps;
+        }
+
+        long jobExecutionId() { return jobExecutionId; }
+        String status() { return status; }
+        String exitCode() { return exitCode; }
+        String exitMessage() { return exitMessage; }
+        List<Step> steps() { return steps; }
+
         Step step(String name) {
             return steps.stream().filter(s -> s.name().equals(name)).findFirst()
                     .orElseThrow(() -> new AssertionError("step not found: " + name + " in " + steps));
+        }
+
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Execution)) return false;
+            Execution x = (Execution) o;
+            return jobExecutionId == x.jobExecutionId && Objects.equals(status, x.status) && Objects.equals(exitCode, x.exitCode)
+                    && Objects.equals(exitMessage, x.exitMessage) && Objects.equals(steps, x.steps);
+        }
+
+        @Override public int hashCode() { return Objects.hash(jobExecutionId, status, exitCode, exitMessage, steps); }
+
+        @Override public String toString() {
+            return "Execution[jobExecutionId=" + jobExecutionId + ", status=" + status + ", exitCode=" + exitCode + ", exitMessage=" + exitMessage
+                    + ", steps=" + steps + "]";
         }
     }
 
