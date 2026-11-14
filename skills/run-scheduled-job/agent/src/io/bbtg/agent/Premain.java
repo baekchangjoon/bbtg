@@ -57,16 +57,27 @@ public final class Premain {
 
     /**
      * 격리 로더. Java 9+: {@code new URLClassLoader("bbtg-agent", urls, ClassLoader.getPlatformClassLoader())}(옛 동작 그대로 — 스택
-     * 트레이스의 {@code bbtg-agent//} 표시 포함). Java 8: 그 API 가 없으므로 {@code new URLClassLoader(urls, ext)} — ext = 시스템 로더의
-     * 부모(확장 로더). 앱 classpath 를 보지 않는다는 격리 성질은 같다.
+     * 트레이스의 {@code bbtg-agent//} 표시 포함). Java 8: 그 API 가 없으므로 {@code new URLClassLoader(urls, ext)} — ext = 시스템 로더에서
+     * {@code getParent()}를 따라 올라간 마지막 non-null 로더(부트스트랩의 자식 = 확장 로더). {@code -Djava.system.class.loader=<사용자 로더>}
+     * 면 시스템 로더의 직접 부모가 AppClassLoader 라, 한 단계만 올라가면 앱 classpath(앱의 ByteBuddy 등)가 부모 우선으로 보인다.
+     * 앱 classpath 를 보지 않는다는 격리 성질은 9+ 와 같다.
      */
     static URLClassLoader isolatedLoader(URL[] urls) throws ReflectiveOperationException {
         ClassLoader parent;
         try {
             parent = (ClassLoader) ClassLoader.class.getMethod("getPlatformClassLoader").invoke(null);
         } catch (NoSuchMethodException java8) {
-            return new URLClassLoader(urls, ClassLoader.getSystemClassLoader().getParent());
+            return new URLClassLoader(urls, extensionLoader());
         }
         return URLClassLoader.class.getConstructor(String.class, URL[].class, ClassLoader.class).newInstance("bbtg-agent", urls, parent);
+    }
+
+    /** 시스템 로더 사슬의 맨 위 non-null 로더(Java 8 확장 로더). 사슬이 비면 null(부트스트랩). */
+    static ClassLoader extensionLoader() {
+        ClassLoader loader = ClassLoader.getSystemClassLoader();
+        while (loader != null && loader.getParent() != null) {
+            loader = loader.getParent();
+        }
+        return loader;
     }
 }

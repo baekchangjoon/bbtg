@@ -1,8 +1,11 @@
 package io.bbtg.agent.impl;
 
 import static net.bytebuddy.matcher.ElementMatchers.any;
+import static net.bytebuddy.matcher.ElementMatchers.is;
+import static net.bytebuddy.matcher.ElementMatchers.isBootstrapClassLoader;
 import static net.bytebuddy.matcher.ElementMatchers.isDeclaredBy;
 import static net.bytebuddy.matcher.ElementMatchers.isStatic;
+import static net.bytebuddy.matcher.ElementMatchers.isSynthetic;
 import static net.bytebuddy.matcher.ElementMatchers.nameStartsWith;
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static net.bytebuddy.matcher.ElementMatchers.none;
@@ -146,7 +149,16 @@ final class ClockInstaller {
         for (String prefix : clock.scope) {                // 경계: 같은 이름 · prefix + "." · prefix + "$" (탐지기 D8 과 같다 — final review #1)
             scope = scope.or(named(prefix)).or(nameStartsWith(prefix + ".")).or(nameStartsWith(prefix + "$"));
         }
+        // 무시 규칙은 ByteBuddy 기본값과 같되, "확장 로더"를 getSystemClassLoader().getParent() 대신 사슬 맨 위 로더로 본다(4d fix #1):
+        // -Djava.system.class.loader=<사용자 로더> 면 기본값이 AppClassLoader 를 확장 로더로 오인해 앱 클래스를 통째로 무시한다.
+        ClassLoader top = ClassLoader.getSystemClassLoader();
+        while (top != null && top.getParent() != null) {
+            top = top.getParent();
+        }
+        ElementMatcher.Junction<ClassLoader> platformLoaders = top == null ? isBootstrapClassLoader() : isBootstrapClassLoader().or(is(top));
         ClassFileTransformer raw = new AgentBuilder.Default(new ByteBuddy().ignore(none()))
+                .ignore(any(), platformLoaders)
+                .or(isSynthetic().or(nameStartsWith("net.bytebuddy.")).or(nameStartsWith("sun.reflect.")).or(nameStartsWith("jdk.internal.reflect.")))
                 .disableClassFormatChanges()
                 .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
                 .with(AgentBuilder.InitializationStrategy.NoOp.INSTANCE)

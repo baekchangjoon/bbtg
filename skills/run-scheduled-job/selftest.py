@@ -1546,13 +1546,14 @@ if _JDK17 and agent_build is not None and "built" in _b1:
                                            "clock": {"scope": ["AgentJ8Probe"], "target": _p11target, "zone": "UTC", "lead_ms": 2000}}),
                             encoding="utf-8")
 
-    def _j8probe(java):
+    def _j8probe(java, jvm_args=(), extra_cp=()):
         if _p11c.returncode != 0:
             return {"rc": "compile", "stderr": _p11c.stderr[-600:], "results": {}}
         env = {k: v for k, v in os.environ.items() if k != "JAVA_TOOL_OPTIONS"}
         try:
-            p = subprocess.run([java, "-Duser.timezone=UTC", "-javaagent:%s=%s" % (_aout / "bbtg-agent.jar", _p11cfg_path),
-                                "-cp", str(_p11cls), "AgentJ8Probe"], capture_output=True, text=True, env=env, timeout=60)
+            p = subprocess.run([java, "-Duser.timezone=UTC"] + list(jvm_args) + ["-javaagent:%s=%s" % (_aout / "bbtg-agent.jar", _p11cfg_path),
+                                "-cp", os.pathsep.join([str(_p11cls)] + [str(x) for x in extra_cp]), "AgentJ8Probe"],
+                               capture_output=True, text=True, env=env, timeout=60)
         except subprocess.TimeoutExpired:
             return {"rc": "timeout", "stderr": "", "results": {}}
         res = {}
@@ -1587,6 +1588,18 @@ if _JDK17 and agent_build is not None and "built" in _b1:
     else:
         _r8j = _j8probe(_j8java11)
         check("REQ-588b: agent premain loads on JDK 8 JVM", (_j8view(_r8j), _r8j["results"].get("java")), (_p11expect, "1.8"))
+        # fix round 1: -Djava.system.class.loader=<사용자 로더> 면 getSystemClassLoader().getParent() 는 AppClassLoader 다.
+        # 앱 classpath 에 가짜 net.bytebuddy.ByteBuddy 를 두고, 격리 로더가 그것을 보지 않음(확장 로더 부모)을 단언한다.
+        _sl11 = _atmp("rsj-j8sysloader-") / "classes"
+        _sl11.mkdir()
+        _sl11src = SUPPORT / "j8loader"
+        _sl11c = subprocess.run([JAVAC, "--release", "8", "-Xlint:-options", "-encoding", "UTF-8", "-d", str(_sl11),
+                                 str(_sl11src / "J8SysLoader.java"), str(_sl11src / "net" / "bytebuddy" / "ByteBuddy.java")],
+                                capture_output=True, text=True)
+        _r8s = _j8probe(_j8java11, jvm_args=["-Djava.system.class.loader=J8SysLoader"], extra_cp=[_sl11]) \
+            if _sl11c.returncode == 0 else {"rc": "compile", "stderr": _sl11c.stderr[-600:], "results": {}}
+        check("REQ-588b(fix #1): JDK 8 + custom java.system.class.loader — agent loads, isolated loader does not see app classpath (no shadow ByteBuddy)",
+              (_j8view(_r8s), [l for l in _r8s["stderr"].splitlines() if l.startswith("BBTG_SHADOW")]), (_p11expect, []))
 
 if not os.environ.get("BBTG_KEEP_TMP"):
     shutil.rmtree(_AGENT_TMP, ignore_errors=True)
