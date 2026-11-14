@@ -12,9 +12,9 @@
     <artifactId>batch-app</artifactId>
     <packaging>jar</packaging>
     <properties>
-        <spring.version>6.1.14</spring.version>
-        <spring-batch.version>5.1.1</spring-batch.version>
-        <micrometer.version>1.12.11</micrometer.version>
+        <spring.version>5.3.39</spring.version>
+        <spring-batch.version>4.3.10</spring-batch.version>
+        <micrometer.version>1.9.17</micrometer.version>
         <hikaricp.version>5.1.0</hikaricp.version>
         <mysql.driver.version>8.0.33</mysql.driver.version>
     </properties>
@@ -28,8 +28,6 @@
             <dependency><groupId>org.springframework</groupId><artifactId>spring-context</artifactId><version>${spring.version}</version></dependency>
             <dependency><groupId>org.springframework</groupId><artifactId>spring-tx</artifactId><version>${spring.version}</version></dependency>
             <dependency><groupId>org.springframework</groupId><artifactId>spring-jdbc</artifactId><version>${spring.version}</version></dependency>
-            <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-observation</artifactId><version>${micrometer.version}</version></dependency>
-            <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-commons</artifactId><version>${micrometer.version}</version></dependency>
             <dependency><groupId>io.micrometer</groupId><artifactId>micrometer-core</artifactId><version>${micrometer.version}</version></dependency>
         </dependencies>
     </dependencyManagement>

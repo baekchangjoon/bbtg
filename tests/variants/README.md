@@ -15,7 +15,7 @@ forms-4d 하네스(Task 2·23)가 스크래치 사본으로 복사해 빌드·�
 | spring5-quartz-plain | Maven | 11 | spring / spring5 | F3 | sqdb | `tests/spring-quartz-plain` 의 Spring 5.3.39 + Quartz 2.3.2 이식 |
 | gradle-batch-plain | Gradle | 17 | spring / spring6 | F2 | plaindb | base `tests/spring-batch-plain`, `pom.xml` 제외. 의존 jar 는 `build/bbtg-lib` 로 복사 |
 | gradle-java-executor | Gradle | 21 | plain / plain_java17 | F8 | app | base `tests/java-executor`, 빌드·도구 JDK 모두 J21 |
-| multimodule | Maven 집계 | 11 | batch-app: spring / spring6, cron-app: plain / plain_java17 | F2, F9 | mmdb | Java 수준은 부모 pom 만 선언(상속 검증). `batch-app` 은 `src/java`·`src/res` 소스 루트 |
+| multimodule | Maven 집계 | 11 | batch-app: spring / spring5, cron-app: plain / plain_java17 | F2, F9 | mmdb | Java 수준은 부모 pom 만 선언(상속 검증). `batch-app` 은 `src/java`·`src/res` 소스 루트 |
 | multimodule-gradle | Gradle | 11 | 위와 같음 | F2, F9 | mmdb | `multimodule` 소스 공유, `settings.gradle` + 모듈별 `build.gradle` |
 | legacy-ant | Ant | 8 | plain / plain_java17 | F8(Timer), F9(cron4j) | legacydb | `lib.txt`(g:a:v)로 `lib/` 를 채운다. 빌드 JDK 8, 도구 JDK 17. 테스트 전용 jar(junit·hamcrest) 제외 검증용 항목 포함 |
 | legacy-eclipse | Eclipse | 8 | spring / spring5 | F2(XML Job `exportJob`), F9(one_shot) | eclipsedb | `.classpath` 의 `lib` 항목 순서 = `lib.txt` 순서(15줄). `Messages.java` 는 MS949 인코딩 |

@@ -5,21 +5,18 @@ import javax.sql.DataSource;
 import org.springframework.batch.core.Job;
 import org.springframework.batch.core.Step;
 import org.springframework.batch.core.configuration.annotation.EnableBatchProcessing;
-import org.springframework.batch.core.job.builder.JobBuilder;
-import org.springframework.batch.core.repository.JobRepository;
-import org.springframework.batch.core.step.builder.StepBuilder;
+import org.springframework.batch.core.configuration.annotation.JobBuilderFactory;
+import org.springframework.batch.core.configuration.annotation.StepBuilderFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.PropertySource;
 import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.support.JdbcTransactionManager;
-import org.springframework.transaction.PlatformTransactionManager;
 
 @Configuration
 @PropertySource("classpath:batch.properties")
-@EnableBatchProcessing(dataSourceRef = "dataSource", transactionManagerRef = "transactionManager")
+@EnableBatchProcessing
 public class BatchConfig {
     @Bean
     public static PropertySourcesPlaceholderConfigurer placeholders() {
@@ -38,11 +35,6 @@ public class BatchConfig {
     }
 
     @Bean
-    public PlatformTransactionManager transactionManager(DataSource dataSource) {
-        return new JdbcTransactionManager(dataSource);
-    }
-
-    @Bean
     public JdbcTemplate jdbcTemplate(DataSource dataSource) {
         return new JdbcTemplate(dataSource);
     }
@@ -53,12 +45,12 @@ public class BatchConfig {
     }
 
     @Bean
-    public Step settleStep(JobRepository jobRepository, PlatformTransactionManager transactionManager, SettleTasklet settleTasklet) {
-        return new StepBuilder("settleStep", jobRepository).tasklet(settleTasklet, transactionManager).build();
+    public Step settleStep(StepBuilderFactory steps, SettleTasklet settleTasklet) {
+        return steps.get("settleStep").tasklet(settleTasklet).build();
     }
 
     @Bean(name = "settleJob")
-    public Job settleJob(JobRepository jobRepository, Step settleStep) {
-        return new JobBuilder("settleJob", jobRepository).start(settleStep).build();
+    public Job settleJob(JobBuilderFactory jobs, Step settleStep) {
+        return jobs.get("settleJob").start(settleStep).build();
     }
 }

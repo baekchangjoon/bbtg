@@ -35,7 +35,7 @@
       ]
     },
     "module_adapters": {
-      "batch-app": "spring6",
+      "batch-app": "spring5",
       "cron-app": "plain_java17"
     },
     "module_runtimes": {
