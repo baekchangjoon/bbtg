@@ -82,6 +82,8 @@ version에 미해석 `${...}` 프로퍼티가 남으면 `artifact_file`은 `null
 | mysql | `mysql:8` | `org/springframework/batch/core/schema-mysql.sql` | `READ_COMMITTED` (REPEATABLE READ 갭락 회피) |
 | mariadb | `mariadb:11` | `schema-mariadb.sql` | `READ_COMMITTED` |
 | postgresql | `postgres:16` | `schema-postgresql.sql` | 기본값 유지 (이미 READ COMMITTED) |
+
+Spring Batch 4.x(Boot 2 · 비 Boot Spring 5 · 빌드 파일의 명시 batch 4.x)에는 `schema-mariadb.sql` 이 없으므로 mariadb 는 `schema-mysql.sql` 로 대체하고 `schema_resource_fallback: schema-mariadb.sql → schema-mysql.sql (Batch 4.3)` 경고를 낸다. 판정은 빌드 파일의 버전 증거만 쓰며 로컬 `~/.m2` 내용에는 의존하지 않는다(증거가 없으면 `schema-mariadb.sql` 유지).
 | h2 / oracle / 기타 | - | - | **비지원**: `supported=false` + 경고. 메타 스키마·compose 는 사용자가 채운다 |
 
 ### 메타 스키마 provisioning

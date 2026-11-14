@@ -113,13 +113,19 @@ def _factory_idents(class_src: str, factory_type: str) -> set:
     return set(re.findall(r'\b%s\s+(\w+)' % factory_type, class_src or ""))
 
 
+_IDENT_CACHE: dict = {}
+
+
 def _builder_name(rx, factory_type: str, method_body: str, class_src: str):
     idents = None
     for m in rx.finditer(method_body or ""):
         if m.group(1):
             return m.group(1)
         if idents is None:
-            idents = _factory_idents(class_src, factory_type)
+            key = (factory_type, hash(class_src))          # 클래스당 1회 — 메서드마다 소스 전체를 다시 훑지 않는다
+            idents = _IDENT_CACHE.get(key)
+            if idents is None:
+                idents = _IDENT_CACHE[key] = _factory_idents(class_src, factory_type)
         if m.group(2) in idents:
             return m.group(3)
     return None

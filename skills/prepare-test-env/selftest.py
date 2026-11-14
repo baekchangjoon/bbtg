@@ -217,6 +217,36 @@ check("REQ-603a: compute_schema_init with batch4 jar entries picks schema-mysql.
       (pte.compute_schema_init(None, "mariadb", 2, _B4, _wc)["schema_resource"], _wc, pte.compute_schema_init(None, "mariadb")["schema_resource"]),
       ("schema-mysql.sql", ["schema_resource_fallback: schema-mariadb.sql → schema-mysql.sql (Batch 4.3)"], "schema-mariadb.sql"))
 
+def _mariadb_batch(parent_xml, extra_deps=""):
+    root = Path(tempfile.mkdtemp())
+    (root / "pom.xml").write_text("<project>%s<artifactId>m</artifactId><dependencies><dependency><artifactId>spring-batch-core</artifactId></dependency>"
+                                  "<dependency><artifactId>mariadb-java-client</artifactId></dependency>%s</dependencies></project>" % (parent_xml, extra_deps), encoding="utf-8")
+    (root / "src/main/resources").mkdir(parents=True)
+    (root / "src/main/resources/application.yml").write_text("spring:\n  datasource:\n    url: jdbc:mariadb://localhost:3306/d\n", encoding="utf-8")
+    (root / "src/main/java/a").mkdir(parents=True)
+    (root / "src/main/java/a/R.java").write_text("package a; public class R implements org.springframework.boot.CommandLineRunner { public void run(String... a) {} }", encoding="utf-8")
+    return pte.TestEnvDetector(root).analyze()["batch"]
+_FB = "schema_resource_fallback: schema-mariadb.sql → schema-mysql.sql (Batch 4.3)"
+_bb2 = _mariadb_batch("<parent><artifactId>spring-boot-starter-parent</artifactId><version>2.7.18</version></parent>")
+_bb3 = _mariadb_batch("<parent><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent>")
+_bs5 = _mariadb_batch("", "<dependency><artifactId>spring-context</artifactId><version>5.3.39</version></dependency>")
+_bs6 = _mariadb_batch("", "<dependency><artifactId>spring-context</artifactId><version>6.1.6</version></dependency>")
+_bex4 = _mariadb_batch("<parent><artifactId>spring-boot-starter-parent</artifactId><version>3.2.5</version></parent>").get("schema_init", {}).get("schema_resource")
+check("REQ-603a: Boot 2 + mariadb with no jar evidence → schema-mysql.sql + schema_resource_fallback warning",
+      (_bb2["schema_init"]["schema_resource"], _FB in _bb2["warnings"]), ("schema-mysql.sql", True))
+check("REQ-603a: Boot 3 + mariadb → schema-mariadb.sql, no fallback warning",
+      (_bb3["schema_init"]["schema_resource"], _FB in _bb3["warnings"]), ("schema-mariadb.sql", False))
+check("REQ-603a: Spring 5 non-Boot + mariadb without explicit batch version → schema-mysql.sql + warning",
+      (_bs5["schema_init"]["schema_resource"], _FB in _bs5["warnings"]), ("schema-mysql.sql", True))
+check("REQ-603a: Spring 6 non-Boot + mariadb → schema-mariadb.sql",
+      (_bs6["schema_init"]["schema_resource"], _FB in _bs6["warnings"]), ("schema-mariadb.sql", False))
+check("REQ-603a: batch_major_of — explicit batch version beats Boot; Boot 2 → 4; Boot 3 → 5; Spring 5 → 4; no evidence → None",
+      (pte.batch_major_of("<artifactId>spring-batch-core</artifactId><version>4.3.10</version>", 3, None), pte.batch_major_of("", 2, None),
+       pte.batch_major_of("", 3, None), pte.batch_major_of("", None, 5), pte.batch_major_of("", None, 6), pte.batch_major_of("", None, None),
+       pte.batch_major_of("spring-batch-core:5.1.1", 2, None)),
+      (4, 4, 5, 4, 5, None, 5))
+check("REQ-603a: mysql + Boot 2 unchanged (green before and after)", (_mariadb_batch.__name__, pte.compute_schema_init(None, "mysql", 2)["schema_resource"]), ("_mariadb_batch", "schema-mysql.sql"))
+
 # REQ-017: batch 섹션 — 임시 프로젝트
 _bp = Path(tempfile.mkdtemp())
 (_bp / "pom.xml").write_text("<project><artifactId>x</artifactId><dependencies><dependency><artifactId>spring-boot-starter-batch</artifactId></dependency>"
