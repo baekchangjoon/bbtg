@@ -2812,7 +2812,7 @@ def main():
             try:
                 project_dir = VP.materialize(vv, _v_tmp("bbtg-variant-") / vv.name, frozen=False)
                 VP.fill_lib(project_dir, vv)
-            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:   # mvn 부재(FileNotFoundError)·dependency:copy 실패 — 스위트를 멈추지 않는다
+            except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError) as exc:   # mvn 부재·dependency:copy 실패·lib.txt/variant.json 형식 — 스위트를 멈추지 않는다
                 reason = "variant scratch setup failed (materialize/fill_lib): %s: %s" % (type(exc).__name__, exc)
                 print(f"\n📁 {fixture_name} ({fixture['framework']} + {fixture['orm']} + {fixture['build_system']})")
                 print("-" * 60)

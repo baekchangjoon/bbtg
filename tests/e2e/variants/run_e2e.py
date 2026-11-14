@@ -309,6 +309,7 @@ def relog_child(reqs, case, rc, lines, label):
 
 def register_child_ws(path: Path) -> Path:
     """자식이 --keep 으로 남길 작업공간을 등록한다 — 케이스가 중단돼도 main 의 바깥 finally(drop_all_child_ws)가 지운다."""
+    path = Path(path).resolve()                                # 자식의 workspace 줄은 resolve 된 경로(/private/var/…) — 같은 형태로 중복 제거
     if path not in CHILD_WS:
         CHILD_WS.append(path)
     return path
@@ -321,12 +322,22 @@ def drop_child_ws(*paths):
             continue
         if not KEEP["on"]:
             shutil.rmtree(p, ignore_errors=True)
-        if p in CHILD_WS:
-            CHILD_WS.remove(p)
+        if Path(p).resolve() in CHILD_WS:
+            CHILD_WS.remove(Path(p).resolve())
 
 
 def drop_all_child_ws():
     drop_child_ws(*list(CHILD_WS))
+
+
+# 자식 하네스 작업공간 경로 규칙 — prepare_workspace 의 `Path(tempfile.gettempdir()) / (<접두> + RUN_ID)` 와 같다
+# (부모가 넘기는 BBTG_E2E_RUN_ID = RUN_ID). --self-check 가 자식 소스에 같은 식이 있는지 대조한다.
+CHILD_WS_PREFIX = {"batch": "bbtg-e2e-", "scheduled": "bbtg-e2e-s-"}
+
+
+def child_ws(kind) -> Path:
+    """batch·scheduled 자식 작업공간의 예측 경로 — 자식을 띄우기 **전에** 등록해 Ctrl-C·SIGTERM 에도 바깥 finally 가 지운다."""
+    return register_child_ws(Path(tempfile.gettempdir()) / (CHILD_WS_PREFIX[kind] + RUN_ID))
 
 
 def forms_ws(kind) -> Path:
@@ -393,6 +404,7 @@ def case_v1():
     reqs = ["REQ-586a", "REQ-588a", "REQ-603a", "REQ-603b"]
     v = VP.load_variant(VARIANTS_DIR / "springboot2-batch")
     log(reqs, "E2E-V1", "runtime image %s available" % v.runtime_image, verdict(ensure_image(v.runtime_image)))
+    pre = child_ws("batch")                                   # 실행 전 등록 (중단돼도 정리)
     rc, lines, ws = run_child_harness([sys.executable, REPO / "tests/e2e/batch/run_e2e.py", "--all", "--keep", "--fixture", "tests/variants/springboot2-batch"],
                                       {**j17_env()})
     try:
@@ -405,7 +417,7 @@ def case_v1():
         frm = df.read_text(encoding="utf-8").splitlines()[0].strip() if df.is_file() and df.read_text(encoding="utf-8").strip() else ""
         log(["REQ-588a"], "E2E-V1", "Dockerfile FROM eclipse-temurin:8-jre", verdict([] if frm == "FROM eclipse-temurin:8-jre" else ["FROM=%r" % frm]))
     finally:
-        drop_child_ws(ws)
+        drop_child_ws(ws, pre)
 
 
 def case_v8():
@@ -413,6 +425,7 @@ def case_v8():
     reqs = ["REQ-586b", "REQ-588a"]
     v = VP.load_variant(VARIANTS_DIR / "springboot2-scheduled")
     log(reqs, "E2E-V8", "runtime image %s available" % v.runtime_image, verdict(ensure_image(v.runtime_image)))
+    pre = [child_ws("scheduled"), child_ws("batch")]          # 실행 전 등록 — scheduled S10 은 batch 작업공간(bbtg-e2e-<RUN_ID>)도 만든다
     rc, lines, ws = run_child_harness([sys.executable, REPO / "tests/e2e/scheduled/run_e2e.py", "--all", "--keep", "--fixture", "tests/variants/springboot2-scheduled"],
                                       {**j17_env()})
     try:
@@ -423,7 +436,7 @@ def case_v8():
         frm = df.read_text(encoding="utf-8").splitlines()[0].strip() if df.is_file() and df.read_text(encoding="utf-8").strip() else ""
         log(["REQ-588a"], "E2E-V8", "Dockerfile FROM eclipse-temurin:8-jre", verdict([] if frm == "FROM eclipse-temurin:8-jre" else ["FROM=%r" % frm]))
     finally:
-        drop_child_ws(ws)
+        drop_child_ws(ws, *pre)
 
 
 def _forms_child(case, reqs, cases, mapping) -> tuple:
@@ -942,9 +955,19 @@ def self_check() -> int:
     saved = DOCKER_USED["on"]
     rc, lines, ws = run_child_harness([sys.executable, fake, "--all"], {})
     DOCKER_USED["on"] = saved
-    checks.append(("run_child_harness: rc, result lines, workspace from '^workspace: (\\S+)$'", (rc, len(lines), str(ws)), (0, 2, "/tmp/bbtg-e2e-zz")))
+    CHILD_WS[:] = [d for d in CHILD_WS if d != ws]            # 가짜 자식 경로는 정리 대상에서 뺀다
+    checks.append(("run_child_harness: rc, result lines, workspace from '^workspace: (\\S+)$' (resolved, registered)",
+                   (rc, len(lines), str(ws)), (0, 2, str(Path("/tmp/bbtg-e2e-zz").resolve()))))
     argv_line = sh([sys.executable, fake, "--all"], REPO).stdout.splitlines()[0]
     checks.append(("run_child_harness appends --keep when missing", "--keep" not in argv_line, True))
+    rules = {k: ('Path(tempfile.gettempdir()) / ("%s" + RUN_ID)' % pfx) in (REPO / "tests/e2e" / k / "run_e2e.py").read_text(encoding="utf-8")
+             for k, pfx in CHILD_WS_PREFIX.items()}
+    checks.append(("CHILD_WS_PREFIX == child prepare_workspace rule (batch bbtg-e2e-, scheduled bbtg-e2e-s-)", rules, {"batch": True, "scheduled": True}))
+    saved_ws = list(CHILD_WS)
+    a1, a2 = child_ws("batch"), register_child_ws((Path(tempfile.gettempdir()) / ("bbtg-e2e-" + RUN_ID)).resolve())
+    dedup = (a1 == a2, CHILD_WS.count(a1))
+    CHILD_WS[:] = saved_ws
+    checks.append(("child_ws pre-registration dedupes with the parsed workspace path", dedup, (True, 1)))
     # readme_cells 파서·verified_cells
     sample = "## 지원 빌드·버전\n| 빌드 | 런타임 | Java | 상태 |\n|---|---|---|---|\n| Maven | Boot 2 | 8 | 지원 |\n| Gradle | Boot 2 | 8 | 지원(미검증) |\n"
     checks.append(("readme_cells parser", readme_cells(sample, "지원 빌드·버전", "지원"), ({("maven", "boot2", 8): "지원", ("gradle", "boot2", 8): "지원(미검증)"}, [])))
