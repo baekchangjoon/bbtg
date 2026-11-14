@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import re
 import shutil
@@ -48,6 +49,13 @@ ALLOWED_4B_DIFFS: dict = {
     ("spring-batch-plain", "strictExport"): ["entries.--job strictExport.overrides[*].via", "entries.--job strictExport.probe.verified",
                                              "list.entry_points[3].overrides[*].via", "list.entry_points[3].probe.verified"],
 }
+# 4d (R-18): prepare-test-env 의 허용 추가 키 — 정본은 skills/prepare-test-env/cli.py 의 RUNTIME_FIELDS_4D·PROJECT_FIELDS_4D(여기 리터럴 금지)
+sys.path.insert(0, str(SKILLS))
+_pte_spec = importlib.util.spec_from_file_location("pte_cli_golden", SKILLS / "prepare-test-env" / "cli.py")
+_pte_cli = importlib.util.module_from_spec(_pte_spec)
+_pte_spec.loader.exec_module(_pte_cli)
+EXCLUDED_RUNTIME_4D = _pte_cli.RUNTIME_FIELDS_4D
+EXCLUDED_PROJECT_4D = _pte_cli.PROJECT_FIELDS_4D
 # REQ-594b: 판정 필드는 따로 단언한다 (점 경로)
 VERDICT_PATHS = ("trigger.kind", "trigger.mode", "trigger.unsupported_reason", "isolation.mode", "parallel_safety.verdict",
                  "external_isolation.mode", "generation", "generation_reasons")
@@ -110,6 +118,15 @@ def snapshot_inspect(name: str) -> dict:
         shutil.rmtree(root.parent, ignore_errors=True)
 
 
+def strip_env(data: dict) -> dict:
+    """4d 허용 추가(runtime 7종·project 2종)만 뺀다 — 기존 키는 그대로 비교한다 (R-18)."""
+    out = dict(data)
+    for key, fields in (("runtime", EXCLUDED_RUNTIME_4D), ("project", EXCLUDED_PROJECT_4D)):
+        if isinstance(out.get(key), dict):
+            out[key] = {k: v for k, v in out[key].items() if k not in fields}
+    return out
+
+
 def snapshot_env(name: str) -> dict:
     root = _copy(name)
     try:
@@ -132,7 +149,7 @@ def _exclusions(fixture: str):
 
 def strip_entry(d: dict, fixture: str = "") -> dict:
     top, nested = _exclusions(fixture)
-    out = {k: v for k, v in d.items() if k not in top}
+    out = {k: v for k, v in d.items() if k not in top and not (k == "module" and v == ".")}     # 4d §5.5: 단일 모듈 module "." 는 정규화
     for parent, child in nested:
         if isinstance(out.get(parent), dict):
             head, _, rest = child.partition(".")
@@ -276,7 +293,7 @@ def compare(mode: str) -> int:
                 if found:
                     errs.append("REQ-594a %s: %s" % (name, found[:6]))
         else:
-            now = snapshot_env(name)
+            now, base = strip_env(snapshot_env(name)), strip_env(base)
             if now != base:
                 found = unexpected(name, diff(base, now, limit=10 ** 6))
                 if found:

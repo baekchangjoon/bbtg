@@ -500,6 +500,8 @@ for _gname, _gexp in sorted(_golden.items()):
     _groot = _d_copy(_D_REPO / "tests" / _gname)
     _gres = _djs.loads(_djs.dumps(pte.TestEnvDetector(_groot).analyze(), ensure_ascii=False).replace(_djs.dumps(str(_groot))[1:-1], "<ROOT>"))
     _gres.pop("analysis_meta", None)
+    for _k4d in pte.PROJECT_FIELDS_4D:          # 4d R-18 허용 추가(project.java_release·runtime_image) — 나머지는 골든과 같아야 한다
+        _gres.get("project", {}).pop(_k4d, None)
     check("REQ-403d: %s 산출물이 골든과 같다(recipes·서비스 블록 포함)" % _gname,
           _djs.dumps(_gres, sort_keys=True, ensure_ascii=False), _djs.dumps(_gexp, sort_keys=True, ensure_ascii=False))
     check("REQ-403d: %s 에 dbjob 키 없음" % _gname, "dbjob" in _gres, False)
@@ -756,8 +758,9 @@ check("REQ-526c: Boot fixture 출력에 runtime 키 없음", "runtime" in pte.Te
 _gdet = pte.TestEnvDetector(_REPO / "tests" / "spring-batch-plain")
 _gdet.build_system = "gradle"
 _gsec = _gdet.detect_runtime({"type": "mysql"})
+# 4d: build_system 을 바깥에서 gradle 로 바꾼 사본은 load()(레이아웃)를 거치지 않아 Java 수준을 판정할 수 없다 → java_level_unknown: 도 붙는다(fail closed, §6.1)
 check("REQ-526a: Gradle 비 Boot → unsupported build_unsupported:, classpath 판정 없음 (G-I1)",
-      ([u.split(":")[0] for u in _gsec.get("unsupported", [])], "strategy" in _gsec), (["build_unsupported"], False))
+      ([u.split(":")[0] for u in _gsec.get("unsupported", [])], "strategy" in _gsec), (["build_unsupported", "java_level_unknown"], False))
 _psec = pte.TestEnvDetector(_REPO / "tests" / "spring-batch-plain").detect_runtime({"type": "postgresql"})
 check("REQ-526a: PostgreSQL 비 Boot → unsupported dialect_unsupported: (G-I2)",
       ([u.split(":")[0] for u in _psec.get("unsupported", [])], _psec.get("db_type")), (["dialect_unsupported"], "postgresql"))
@@ -805,8 +808,8 @@ check("REQ-526b: runtime.json jar_digest = jar_content_digest(jar), 분석 결�
       (_jcd13(_stale_root / "target" / "app.jar"), True, False))
 pte.save_runtime({"runtime": {"runtime": "spring", "jar": "target/missing.jar"}}, _stale_root)
 check("REQ-526b: jar 가 없으면 runtime.json 에 jar_digest 를 쓰지 않는다", "jar_digest" in _js.loads(_stale_path.read_text(encoding="utf-8")), False)
-check("REQ-526a: __main__ 은 SandboxError·ClasspathError 만 잡는다 (소스 확인)",
-      ("except (ClasspathError, render_plain.SandboxError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8"), "except (ClasspathError, ValueError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8")), (True, False))
+check("REQ-526a: __main__ 은 SandboxError·ClasspathError(·4d ModuleSelectionError) 만 잡는다 (소스 확인)",
+      ("except (ClasspathError, render_plain.SandboxError, ModuleSelectionError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8"), "except (ClasspathError, ValueError)" in (_SKILL_DIR / "cli.py").read_text(encoding="utf-8")), (True, False))
 
 
 # ─── 4b Task 11: 비 Boot scheduled 서비스·Quartz DDL·WireMock 별칭·게이트 일반화 (spec §6.2·§6.3·§13 후속 7·8) ───
@@ -1200,6 +1203,240 @@ for _res13 in ("hand-rolled", "one-shot"):
 _mix_out13 = _env13(_mix13)
 check("REQ-534d: combined resident hand-rolled + one-shot app → services [batch, scheduled], both recipes",
       _svc13(_mix_out13), (["batch", "scheduled"], ["compose_batch_plain", "compose_scheduled_plain"]))
+
+
+# ─── 4d Task 14: runtime.json 4d 필드·--module·render_plain 이미지/접두/명시 -cp (REQ-600a·b, 604a·b, 602a, 599a, 589c, 526) ───
+import json as _json14  # noqa: E402
+import re as _re14  # noqa: E402
+import shutil as _shutil14  # noqa: E402
+import subprocess as _sp14  # noqa: E402
+_REPO14 = _SKILL_DIR.parent.parent
+_TESTS14 = _REPO14 / "tests"
+sys.path.insert(0, str(_SKILL_DIR.parent))
+from common_lib.build_adapters.base import BuildOptions as _BO14, ClasspathResult as _CPR14  # noqa: E402
+
+
+def _copy14(src, name=None):
+    d = Path(tempfile.mkdtemp(prefix="pte14-")) / (name or Path(src).name)
+    _shutil14.copytree(src, d, ignore=_shutil14.ignore_patterns("target", ".bbtg", "build"))
+    return d
+
+
+def _guard14(fn):
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001 — red 단계에서도 개별 실패로 보인다
+        return "EXC %s: %s" % (type(exc).__name__, exc)
+
+
+def _analyze14(root, **kw):
+    return pte.TestEnvDetector(root, **kw).analyze()
+
+
+_sbp14 = _copy14(_TESTS14 / "spring-batch-plain")
+_sbp_out14 = _guard14(lambda: _analyze14(_sbp14))
+
+
+def _rt_fields14(out):
+    rt = out.get("runtime") or {}
+    return (rt.get("java_release"), rt.get("java_release_source"), rt.get("runtime_image"), [m.get("path") for m in rt.get("modules") or []],
+            rt.get("module"), (rt.get("build_evidence") or {}).get("adapter"), rt.get("build"))
+
+
+check("REQ-600a: runtime section has java_release/runtime_image/modules/module/build_evidence for spring-batch-plain copy (17, eclipse-temurin:17-jre, [{path:\".\"}], \".\")",
+      _guard14(lambda: _rt_fields14(_sbp_out14)), (17, "build", "eclipse-temurin:17-jre", ["."], ".", "maven", "maven"))
+check("REQ-600a: --java-release 11 overrides the build value (java_release_source user_flag, eclipse-temurin:11-jre)",
+      _guard14(lambda: _rt_fields14(_analyze14(_copy14(_TESTS14 / "spring-batch-plain"), build_opts=_BO14(java_release=11)))[:3]),
+      (11, "user_flag", "eclipse-temurin:11-jre"))
+check("REQ-600a: runtime.app_artifact == target/<artifact_file> for module \".\"; jar key semantics unchanged (None before build)",
+      _guard14(lambda: ((_sbp_out14["runtime"]).get("app_artifact"), _sbp_out14["runtime"].get("jar"), _sbp_out14["runtime"].get("lib_dir"))),
+      ("target/plain-batch-1.0.0-SNAPSHOT.jar", None, "target/bbtg-lib"))
+check("REQ-600a: RUNTIME_FIELDS_4D / PROJECT_FIELDS_4D canonical constants (R-18)",
+      (getattr(pte, "RUNTIME_FIELDS_4D", None), getattr(pte, "PROJECT_FIELDS_4D", None)),
+      (("build_evidence", "modules", "module", "java_release", "java_release_source", "runtime_image", "app_artifact"), ("java_release", "runtime_image")))
+
+
+def _proj14(name):
+    out = _analyze14(_copy14(_TESTS14 / name))
+    return (out["project"].get("java_release"), out["project"].get("runtime_image"), out["project"].get("java_version"), "runtime" in out)
+
+
+check("REQ-600a: project.java_release 17 for springboot-batch copy; spring-mybatis 11 (java_version string kept, no runtime section)",
+      _guard14(lambda: (_proj14("springboot-batch"), _proj14("spring-mybatis"))),
+      ((17, "eclipse-temurin:17-jre", "17", False), (11, "eclipse-temurin:11-jre", "11", False)))
+
+# REQ-526 (green before and after): 모듈 "." 의 렌더 Dockerfile 은 고정 산출물과 바이트 동일
+check("REQ-526: render_dockerfile for module \".\" byte-equal to frozen examples/forms/f2/docker/Dockerfile",
+      _guard14(lambda: _sbp_out14["recipes"]["dockerfile_batch_plain"]), (_REPO14 / "examples/forms/f2/docker/Dockerfile").read_text(encoding="utf-8"))
+
+# REQ-604a·b: 합성 멀티 모듈 — batch-app(spring-batch-plain 사본) + cron-app(one-shot 사본) + common(main 없음), 집계 루트
+_mm14 = Path(tempfile.mkdtemp(prefix="pte14-mm-")) / "mm"
+_mm14.mkdir()
+(_mm14 / "pom.xml").write_text(
+    '<?xml version="1.0"?><project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId>'
+    '<artifactId>mm</artifactId><version>1.0</version><packaging>pom</packaging>'
+    '<modules><module>common</module><module>batch-app</module><module>cron-app</module></modules></project>\n', encoding="utf-8")
+_shutil14.copytree(_TESTS14 / "spring-batch-plain", _mm14 / "batch-app", ignore=_shutil14.ignore_patterns("target", ".bbtg"))
+_shutil14.copytree(_TESTS14 / "java-cron-main" / "one-shot", _mm14 / "cron-app", ignore=_shutil14.ignore_patterns("target", ".bbtg"))
+for _m14, _aid14 in (("batch-app", "plain-batch"), ("cron-app", "cronmain-one-shot")):
+    _pom14 = _mm14 / _m14 / "pom.xml"
+    _pom14.write_text(_pom14.read_text(encoding="utf-8").replace("<artifactId>%s</artifactId>" % _aid14, "<artifactId>%s</artifactId>" % _m14, 1)
+                      .replace("<version>1.0.0-SNAPSHOT</version>", "<version>1.0</version>", 1), encoding="utf-8")
+(_mm14 / "common" / "src/main/java/g").mkdir(parents=True)
+(_mm14 / "common" / "pom.xml").write_text(
+    '<?xml version="1.0"?><project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId>'
+    '<artifactId>common</artifactId><version>1.0</version><properties><java.version>17</java.version></properties></project>\n', encoding="utf-8")
+(_mm14 / "common" / "src/main/java/g/Money.java").write_text("package g;\npublic class Money { }\n", encoding="utf-8")
+
+
+def _candidates14():
+    from common_lib.build_adapters import registry
+    layout = registry.by_id("maven")().layout(_mm14, _BO14())
+    return pte.candidate_modules(layout)
+
+
+check("REQ-604a: candidate_modules on synthetic multimodule → [\"batch-app\",\"cron-app\"] (common·aggregate excluded)",
+      _guard14(_candidates14), ["batch-app", "cron-app"])
+
+
+def _cli14(root, *extra):
+    proc = _sp14.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--path", str(root)] + list(extra), capture_output=True, text=True, timeout=300)
+    return proc
+
+
+def _no_module14():
+    proc = _cli14(_mm14)
+    return (proc.returncode, "ERROR: multiple modules contain batch entry points: batch-app, cron-app — use --module <path>" in proc.stderr)
+
+
+check("REQ-604a: no --module → exit 2 message lists them", _guard14(_no_module14), (2, True))
+
+
+def _with_module14():
+    proc = _cli14(_mm14, "--module", "batch-app")
+    data = _json14.JSONDecoder().raw_decode(proc.stdout.lstrip())[0]
+    rt = data["runtime"]
+    dockerfile = data["recipes"]["dockerfile_batch_plain"]
+    compose = data["recipes"]["compose_batch_plain"]
+    copy = [ln for ln in dockerfile.splitlines() if ln.endswith("/app/app.jar")]
+    return (proc.returncode, rt.get("module"), rt.get("app_artifact"), copy, dockerfile.count("batch-app/batch-app/"),
+            "build: { context: .., dockerfile: docker/Dockerfile }" in compose, rt.get("lib_dir"), data["project"].get("artifact_dir"),
+            [m["path"] for m in rt.get("modules") or []])
+
+
+check("REQ-604b: --module batch-app → runtime.module == \"batch-app\", runtime.app_artifact == \"batch-app/target/batch-app-1.0.jar\", "
+      "Dockerfile line == \"COPY batch-app/target/batch-app-1.0.jar /app/app.jar\" (exactly one \"batch-app/\" prefix), context/dockerfile lines unchanged",
+      _guard14(_with_module14),
+      (0, "batch-app", "batch-app/target/batch-app-1.0.jar", ["COPY batch-app/target/batch-app-1.0.jar /app/app.jar"], 0, True,
+       "batch-app/target/bbtg-lib", "batch-app/target", [".", "common", "batch-app", "cron-app"]))
+
+
+def _outside14():
+    proc = _cli14(_mm14, "--module", "common")
+    return (proc.returncode, "WARNING: --module common is not a batch entry-point module (candidates: batch-app, cron-app)" in proc.stderr)
+
+
+check("REQ-604a: --module outside the candidates → warning, proceeds (user choice wins)", _guard14(_outside14), (0, True))
+
+# REQ-604b: render_dockerfile 의 COPY 원본은 runtime.json 값 그대로 (R-22) — 합성 runtime dict 3종
+_rd14 = pte.render_plain.render_dockerfile
+check("REQ-604b: render_dockerfile exact COPY sources — maven module \".\", gradle batch-app, eclipse classes_dir",
+      _guard14(lambda: [
+          _rd14({"strategy": "copy_dependencies", "app_artifact": "target/app.jar", "lib_dir": "target/bbtg-lib", "runtime_image": "eclipse-temurin:17-jre"}, "app.jar"),
+          _rd14({"strategy": "copy_dependencies", "app_artifact": "batch-app/build/libs/batch-app.jar", "lib_dir": "batch-app/build/bbtg-lib",
+                 "runtime_image": "eclipse-temurin:11-jre"}, "batch-app.jar"),
+          _rd14({"strategy": "classes_dir", "app_artifact": ".bbtg/build/classes", "lib_dir": ".bbtg/build/lib", "runtime_image": "eclipse-temurin:8-jre"}, None)]),
+      ["FROM eclipse-temurin:17-jre\nCOPY target/app.jar /app/app.jar\nCOPY target/bbtg-lib /app/lib\n",
+       "FROM eclipse-temurin:11-jre\nCOPY batch-app/build/libs/batch-app.jar /app/app.jar\nCOPY batch-app/build/bbtg-lib /app/lib\n",
+       "FROM eclipse-temurin:8-jre\nCOPY .bbtg/build/classes/ /app/classes/\nCOPY .bbtg/build/lib /app/lib\n"])
+check("REQ-526: render_dockerfile without runtime_image/app_artifact keeps the 4a lines (eclipse-temurin:17-jre, target/<artifact>)",
+      _guard14(lambda: _rd14({"strategy": "runnable_jar", "lib_dir": None}, "a-1.jar")), "FROM eclipse-temurin:17-jre\nCOPY target/a-1.jar /app/app.jar\n")
+
+# REQ-604b: Gradle projectDir 재지정 모듈의 앱 산출물 예측 (R-21 이름 + 모듈 접두)
+_gr14 = Path(tempfile.mkdtemp(prefix="pte14-gr-")) / "gr"
+(_gr14 / "custom/dir").mkdir(parents=True)
+(_gr14 / "settings.gradle").write_text("rootProject.name = 'gr'\ninclude ':x'\nproject(':x').projectDir = file('custom/dir')\n", encoding="utf-8")
+(_gr14 / "build.gradle").write_text("plugins { id 'java' }\n", encoding="utf-8")
+(_gr14 / "custom/dir/build.gradle").write_text("plugins { id 'java' }\njava { sourceCompatibility = JavaVersion.VERSION_11 }\n", encoding="utf-8")
+
+
+def _gradle_redirect14():
+    d = pte.TestEnvDetector(_gr14, build_opts=_BO14(module="custom/dir"))
+    d.load()
+    return (d.module.path, d.predicted_app_artifact(), d.detect_artifact_dir())
+
+
+check("REQ-604b: gradle projectDir-redirected module → app_artifact \"custom/dir/build/libs/x.jar\"",
+      _guard14(_gradle_redirect14), ("custom/dir", "custom/dir/build/libs/x.jar", "custom/dir/build/libs"))
+
+# REQ-589c: Eclipse 꼴(src/jobs.xml, src/main 없음) — 하드코딩 src/main 을 쓰지 않고 레이아웃 루트로 판정
+_ecl14 = _copy14(_TESTS14 / "variants" / "legacy-eclipse")
+
+
+def _eclipse14():
+    # EclipseAdapter.dependencies(.classpath jar 이름 → artifactId·version)는 Task 20 이 채운다 — 여기서는 그 계약 값만 주입해
+    # prepare-test-env 가 레이아웃 루트(src)·어댑터 의존 증거를 scan_project 로 넘기는지(하드코딩 src/main 제거)를 본다.
+    from common_lib.build_adapters.eclipse import EclipseAdapter
+    saved = EclipseAdapter.dependencies
+    EclipseAdapter.dependencies = lambda self, root, module: {"spring-context": "5.3.39", "spring-batch-core": "4.3.10"}
+    try:
+        out = _analyze14(_ecl14)
+    finally:
+        EclipseAdapter.dependencies = saved
+    rt = out.get("runtime") or {}
+    return (rt.get("build"), rt.get("runtime"), rt.get("module"), out["framework"]["core"] != "spring-boot")
+
+
+check("REQ-589c: prepare-test-env on legacy-eclipse-shaped tree (src/jobs.xml, no src/main) detects runtime spring (not Boot)",
+      _guard14(_eclipse14), ("eclipse", "spring", ".", True))
+
+# REQ-602a: Ant·Eclipse 명시 -cp (§4.6), Maven·Gradle 은 기존 compose_entrypoint 와 같다
+check("REQ-602a: render_entrypoint ant entries explicit -cp order; maven/gradle == /bbtg-overlay:/app/app.jar:/app/lib/*",
+      _guard14(lambda: (pte.render_plain.render_entrypoint({"build": "ant", "strategy": "copy_dependencies"}, ("app.jar", "lib/000-a.jar", "lib/001-a.jar")),
+                        pte.render_plain.render_entrypoint({"build": "maven", "strategy": "copy_dependencies", "runtime_path": "/app/app.jar:/app/lib/*"}),
+                        pte.render_plain.render_entrypoint({"build": "gradle", "strategy": "copy_dependencies"}))),
+      (["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/000-a.jar:/app/lib/001-a.jar"],
+       ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"], ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]))
+
+
+def _compose_ep14():
+    from common_lib.runtime_adapters import registry as rreg
+    from common_lib.runtime_adapters.base import Classpath
+    adapter = rreg.by_id("spring5")()
+    rcp = Classpath("copy_dependencies", None, "target/bbtg-lib", "/app/app.jar:/app/lib/*", {})
+    ecl = _CPR14("classes_dir", ".bbtg/build/classes", ".bbtg/build/lib", ("classes", "lib/000-spring-context-5.3.39.jar", "lib/001-x.jar"))
+    mvn = _CPR14("copy_dependencies", "target/a.jar", "target/bbtg-lib", ())
+    section = {"build": "eclipse", "strategy": "classes_dir"}
+    return (pte.compose_entrypoint_for(adapter, rcp, section, ecl), pte.compose_entrypoint_for(adapter, rcp, {"build": "maven"}, mvn),
+            pte.compose_entrypoint_for(adapter, rcp, {"build": "maven"}, None) == adapter.compose_entrypoint(rcp))
+
+
+check("REQ-602a: compose entrypoint for eclipse runtime == [\"java\",\"-cp\",\"/bbtg-overlay:/app/classes:/app/lib/000-…\"]; maven unchanged (compose_entrypoint)",
+      _guard14(_compose_ep14),
+      (["java", "-cp", "/bbtg-overlay:/app/classes:/app/lib/000-spring-context-5.3.39.jar:/app/lib/001-x.jar"],
+       ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"], True))
+
+# REQ-600b: Java 수준을 판정할 수 없으면 java_level_unknown: <module> + 레시피 없음 (fail closed)
+_nolevel14 = _copy14(_TESTS14 / "spring-batch-plain")
+_np14 = _nolevel14 / "pom.xml"
+_np14.write_text(_re14.sub(r"\s*<(java\.version|maven\.compiler\.release)>[^<]*</\1>", "", _np14.read_text(encoding="utf-8")), encoding="utf-8")
+
+
+def _nolevel_out14():
+    out = _analyze14(_nolevel14)
+    rt = out["runtime"]
+    return ("java_level_unknown: ." in (rt.get("unsupported") or []), rt.get("java_release"), rt.get("runtime_image"),
+            sorted(k for k in (out.get("recipes") or {}) if k.endswith("_plain")))
+
+
+check("REQ-600b: unsupported java level → runtime.unsupported contains java_level_unknown: . and no recipe",
+      _guard14(_nolevel_out14), (True, None, None, []))
+
+# REQ-599a: --build 사용자 지정 우선 (classify override)
+check("REQ-599a: --build ant on a pom project → build ant (user_flag)",
+      _guard14(lambda: (lambda rt: (rt.get("build"), (rt.get("build_evidence") or {}).get("adapter"), ((rt.get("build_evidence") or {}).get("reasons") or [None])[0]))(
+          _analyze14(_copy14(_TESTS14 / "spring-batch-plain"), build_opts=_BO14(build="ant"))["runtime"])),
+      ("ant", "ant", "user_flag"))
 
 
 def main():

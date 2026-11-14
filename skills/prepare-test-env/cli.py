@@ -37,13 +37,46 @@ from common_lib.build_meta import (
 from common_lib import agent_plan, config_sources, forms, quartz_props  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
 from common_lib.runtime_adapters import versions as _versions  # noqa: E402
-from common_lib.runtime_adapters.base import RUNTIME_JSON, ClasspathError, scan_project  # noqa: E402
+from common_lib.runtime_adapters.base import RUNTIME_JSON, ClasspathError, build_text, scan_project  # noqa: E402
 from common_lib.coverage_tools import jar_content_digest  # noqa: E402
 from common_lib.startup_probe import find_app_jar  # noqa: E402
+from common_lib import build_cli, java_level as _java_level, source_layout as _sl  # noqa: E402
+from common_lib.build_adapters import registry as build_registry  # noqa: E402
+from common_lib.build_adapters.base import BuildOptions, BuildUnsupported, module_prefix  # noqa: E402
 import importlib.util as _ilu  # noqa: E402
 _rp_spec = _ilu.spec_from_file_location("pte_render_plain", Path(__file__).resolve().parent / "render_plain.py")
 render_plain = _ilu.module_from_spec(_rp_spec)
 _rp_spec.loader.exec_module(render_plain)
+
+
+# 4d (R-18): prepare-test-env 출력에 더하는 키의 정본 — tests/forms_golden.py 가 이 두 튜플을 import 해 허용 목록으로 쓴다(그 밖의 변화는 실패).
+RUNTIME_FIELDS_4D = ("build_evidence", "modules", "module", "java_release", "java_release_source", "runtime_image", "app_artifact")
+PROJECT_FIELDS_4D = ("java_release", "runtime_image")
+
+
+class ModuleSelectionError(Exception):
+    """--module 판정 실패(R-11) — 실행 오류. main 이 `ERROR: <msg>` + exit 2 로 낸다."""
+
+
+def candidate_modules(layout) -> list:
+    """R-11: 배치 진입점 후보 모듈 — 소스 루트에 main 이 있거나 F2 XML Job 이 있는 모듈(집계 pom 모듈 제외, 선언 순서)."""
+    tags = "|".join(re.escape(t) for t in forms.signal("F2", "xml_job_tags"))
+    xml_job = re.compile(r"<(?:%s)(?![\w:-])[^>]*\bid\s*=" % tags)
+    out = []
+    for module in layout.targets():
+        project = scan_project(layout.root, layout, module)
+        if project.mains or any(xml_job.search(text) for text in project.xml.values()):
+            out.append(module.path)
+    return out
+
+
+def compose_entrypoint_for(runtime_adapter, cp, section: dict, build_cp=None) -> list:
+    """P-10: 빌드 어댑터 classpath 에 순서 보존 항목(Ant·Eclipse entries)이 있으면 render_plain.render_entrypoint 의 명시 -cp,
+    없으면 런타임 어댑터의 compose_entrypoint(cp) (Maven·Gradle — 바이트 불변)."""
+    entries = tuple(getattr(build_cp, "entries", ()) or ())
+    if entries:
+        return render_plain.render_entrypoint(section, entries)
+    return runtime_adapter.compose_entrypoint(cp)
 
 
 def container_url(url: str) -> str:
@@ -628,9 +661,16 @@ def _build_text(root: Path) -> str:
                    for n in ("pom.xml", "build.gradle", "build.gradle.kts") if (Path(root) / n).is_file())
 
 
-def _configured_paths(root: Path, raw: str, warnings: list, label: str) -> list:
-    """`classpath:`·`filesystem:`·접두 없음(classpath) 위치 목록 -> 프로젝트 안의 존재하는 경로. 못 읽으면 경고."""
+def _default_roots(root: Path, roots, default: str) -> list:
+    """모듈 레이아웃의 루트(절대 또는 root 기준 상대). None 이면 지금의 `src/main/<default>` 하나 (바이트 불변)."""
+    return [Path(root) / r for r in roots] if roots is not None else [Path(root) / "src" / "main" / default]
+
+
+def _configured_paths(root: Path, raw: str, warnings: list, label: str, resource_roots=None) -> list:
+    """`classpath:`·`filesystem:`·접두 없음(classpath) 위치 목록 -> 프로젝트 안의 존재하는 경로. 못 읽으면 경고.
+    classpath 위치는 리소스 루트들(기본 src/main/resources)에서 처음 존재하는 것."""
     root = Path(root).resolve()
+    res_roots = [r.resolve() for r in _default_roots(root, resource_roots, "resources")] or [root / "src" / "main" / "resources"]
     out = []
     for loc in [x.strip() for x in raw.split(",") if x.strip()]:
         if "${" in loc or "*" in loc:
@@ -638,7 +678,10 @@ def _configured_paths(root: Path, raw: str, warnings: list, label: str) -> list:
             continue
         kind, _sep, rest = loc.partition(":") if loc.split(":")[0] in ("classpath", "filesystem") else ("classpath", "", loc)
         rest = rest.lstrip("/") if kind == "classpath" else rest
-        path = (root / "src" / "main" / "resources" / rest) if kind == "classpath" else (root / rest)
+        if kind == "classpath":
+            path = next((r / rest for r in res_roots if (r / rest).exists()), res_roots[0] / rest)
+        else:
+            path = root / rest
         path = path.resolve()
         if root not in path.parents and path != root or not path.exists():
             warnings.append("%s 위치 %r 를 프로젝트 안에서 읽지 못함" % (label, loc))
@@ -647,11 +690,11 @@ def _configured_paths(root: Path, raw: str, warnings: list, label: str) -> list:
     return out
 
 
-def migration_scan(root: Path, props=None):
+def migration_scan(root: Path, props=None, resource_roots=None, source_roots=None):
     """앱 마이그레이션 파일 **내용 문자열** 목록(preflight #25) + 경고.
 
     기본 위치 Flyway `db/migration/**/*.sql`, Liquibase `db/changelog/**` 에 더해 `spring.flyway.locations`·`spring.liquibase.change-log`
-    (spring_props 해석)가 가리키는 프로젝트 내 위치를 읽는다. 위치를 못 읽거나 Java 기반 Flyway 마이그레이션이 있으면
+    (spring_props 해석)가 가리키는 프로젝트 내 위치를 읽는다. resource_roots·source_roots 는 모듈 레이아웃 루트(None 이면 src/main/*). 위치를 못 읽거나 Java 기반 Flyway 마이그레이션이 있으면
     04-db-scheduler DDL 이 앱이 만든 테이블과 중복될 수 있다는 경고를 낸다(자동 override 플래그는 없다 — SKILL.md 참조).
     Liquibase xml/yaml/json 의 createTable 은 어댑터가 읽는 `CREATE TABLE <이름>` 줄로 덧붙인다."""
     root = Path(root)
@@ -670,9 +713,10 @@ def migration_scan(root: Path, props=None):
             files.append(path)
 
     for rel, suffixes in _MIGRATION_DIRS:
-        base = root / "src" / "main" / "resources" / rel
-        if base.is_dir():
-            add(base, suffixes)
+        for res in _default_roots(root, resource_roots, "resources"):
+            base = res / rel
+            if base.is_dir():
+                add(base, suffixes)
     custom = ((flyway, "spring.flyway.locations", "Flyway", (".sql",)),
               (liquibase, "spring.liquibase.change-log", "Liquibase", _MIGRATION_DIRS[1][1]))
     for present, key, label, suffixes in custom:
@@ -683,15 +727,15 @@ def migration_scan(root: Path, props=None):
             warnings.append("%s 설정 %s 를 해석하지 못함" % (label, key))
         if not raw:
             continue
-        paths = _configured_paths(root, raw, warnings, label)
+        paths = _configured_paths(root, raw, warnings, label, resource_roots)
         for path in paths:
             add(path.parent if path.is_file() and label == "Liquibase" else path, suffixes)
             if path.is_file():
                 add(path, suffixes)
     if flyway:
-        java = root / "src" / "main" / "java"
-        if java.is_dir() and any(re.search(r"\b(?:BaseJavaMigration|JavaMigration)\b", f.read_text(encoding="utf-8", errors="replace"))
-                                 for f in java.rglob("*.java")):
+        java_roots = [d for d in _default_roots(root, source_roots, "java") if d.is_dir()]
+        if any(re.search(r"\b(?:BaseJavaMigration|JavaMigration)\b", f.read_text(encoding="utf-8", errors="replace"))
+               for java in java_roots for f in java.rglob("*.java")):
             warnings.append("Java 기반 Flyway 마이그레이션이 있음 - 코드가 만드는 테이블은 읽지 못한다")
     if warnings:
         warnings.append("04-dbscheduler DDL 이 앱이 만든 테이블과 중복될 수 있음 - 앱이 테이블을 만들면 init-db 에서 04-*.sql 을 제거하세요(자동 override 플래그 없음)")
@@ -708,12 +752,12 @@ def migration_texts(root: Path) -> list:
     return migration_scan(root)[0]
 
 
-def _dbjob_ddl_results(root: Path, db_type: str, adapter_ids: list) -> list:
+def _dbjob_ddl_results(root: Path, db_type: str, adapter_ids: list, resource_roots=None, source_roots=None) -> list:
     """[(adapter_cls, lib, ddl 결과)] — 어댑터 ddl(dialect, props, migrations)을 실제 프로젝트 설정으로 평가한다."""
     from common_lib import spring_props
     from common_lib.dbjob_adapters import registry
     props = spring_props.resolve(root)
-    migrations, scan_warnings = migration_scan(root, props)
+    migrations, scan_warnings = migration_scan(root, props, resource_roots, source_roots)
     out = []
     for adapter_id in adapter_ids:
         cls = registry.by_id(adapter_id)
@@ -726,12 +770,12 @@ def dbjob_ddl_file_name(lib: str, db_type: str) -> str:
     return "04-%s-%s.sql" % (lib, db_type)
 
 
-def write_dbjob_ddl(env: dict, root: Path, out_dir: Path) -> dict:
+def write_dbjob_ddl(env: dict, root: Path, out_dir: Path, resource_roots=None, source_roots=None) -> dict:
     """어댑터 ddl().strategy == files 인 라이브러리의 렌더 결과를 `04-<lib>-<db>.sql` 로 쓴다(app_migration·library_auto 는 쓰지 않는다)."""
     written, warnings = [], []
     dbjob = env.get("dbjob") or {}
     db_type = (env.get("database") or {}).get("type") or "mysql"
-    results, scan_warnings = _dbjob_ddl_results(Path(root), db_type, [x["adapter"] for x in dbjob.get("libs", [])])
+    results, scan_warnings = _dbjob_ddl_results(Path(root), db_type, [x["adapter"] for x in dbjob.get("libs", [])], resource_roots, source_roots)
     warnings.extend(scan_warnings)
     for _cls, lib, result in results:
         if result["strategy"] == "files" and result["rendered"]:
@@ -748,9 +792,17 @@ def write_dbjob_ddl(env: dict, root: Path, out_dir: Path) -> dict:
 class TestEnvDetector:
     def __init__(self, project_root: Path, kafka_host_port: int = DEFAULT_KAFKA_HOST_PORT,
                  rabbit_host_port: int = DEFAULT_RABBIT_HOST_PORT, rabbit_mgmt_host_port: int = DEFAULT_RABBIT_MGMT_HOST_PORT,
-                 resolve_classpath: bool = False):
+                 resolve_classpath: bool = False, build_opts: BuildOptions = None, layout=None):
         self.root = project_root
         self.resolve_classpath = resolve_classpath
+        self.opts = build_opts if build_opts is not None else BuildOptions()
+        self._explicit_layout = layout          # --layout (build_cli.layout_from_args) — 없으면 빌드 어댑터의 정적 레이아웃
+        self.build_info = None                  # build_adapters.registry.classify 결과
+        self.layout = None
+        self.module = None                      # 이번 실행 대상 Module (R-11) — None 이면 지금의 src/main/* (레이아웃 판정 불가)
+        self.layout_error = None                # build_unsupported: … (레이아웃·빌드 판정 실패)
+        self.module_warnings = []
+        self._bcp_cache = None
         self.cp_runner = None
         self.host_ports = {"kafka": kafka_host_port, "rabbit": rabbit_host_port, "rabbit_mgmt": rabbit_mgmt_host_port}
         self.build_system = "unknown"
@@ -769,20 +821,24 @@ class TestEnvDetector:
             return ""
 
     def load(self):
-        """Load build files and properties."""
+        """Load build files and properties. 빌드 판정은 build_adapters.registry.classify(4d §3.1 — Maven·Gradle 은 같은 값), 이어서
+        레이아웃·대상 모듈(R-11). 후보 모듈이 둘 이상이고 --module 이 없으면 ModuleSelectionError."""
+        self.build_info = build_registry.classify(self.root, self.opts.build, self.opts)
+        self.build_system = self.build_info["build"] or "unknown"
+        self.build_content, self.pom_content, self.variables = "", "", {}
         pom = self.root / "pom.xml"
-        if pom.exists():
-            self.build_system = "maven"
+        if self.build_system == "maven":
             raw = self._read_safe(pom)
             self.build_content = re.sub(r"<!--.*?-->", "", raw, flags=re.DOTALL)
             # pom without parent block (for project-level detection)
             self.pom_content = re.sub(r"<parent>.*?</parent>", "", self.build_content, flags=re.DOTALL)
-        elif (self.root / "build.gradle").exists() or (self.root / "build.gradle.kts").exists():
-            self.build_system = "gradle"
+        elif self.build_system == "gradle":
             for name in ["build.gradle", "build.gradle.kts"]:
                 f = self.root / name
                 if f.exists():
                     self.build_content += self._read_safe(f) + "\n"
+        elif self.build_system in ("ant", "eclipse"):
+            self.build_content = build_text(self.root, self.build_system)      # 빌드 정의 + classpath jar 이름 (§6.2a)
 
         # Extract Maven properties
         if self.build_system == "maven":
@@ -802,9 +858,124 @@ class TestEnvDetector:
             app_files.append(pf)
         # 기본 프로파일(application.yml 등)을 프로파일별 파일보다 우선 병합
         app_files.sort(key=lambda p: (0 if p.stem == "application" else 1, str(p)))
+        self.props_flat = {}
         for pf in app_files:
             for k, v in _parse_spring_config_file(pf).items():
                 self.props_flat.setdefault(k, v)
+        self._resolve_layout()
+
+    # ── 4d: 레이아웃·대상 모듈·Java 수준 (spec §5·§6.1·§9.1, R-11) ──
+    def _resolve_layout(self):
+        self.layout, self.module, self.layout_error, self._bcp_cache = None, None, None, None
+        layout = self._explicit_layout
+        cls = (self.build_info or {}).get("adapter")
+        if layout is None and cls is not None:
+            try:
+                layout = cls().layout(self.root, self.opts)
+            except BuildUnsupported as exc:                  # fail closed: runtime.unsupported 에 사유 (레시피 없음)
+                self.layout_error = str(exc)
+            except NotImplementedError:                      # Ant(Task 19)·Eclipse(Task 20) 모델 전 — 기본 루트 src 의 단일 모듈(비 Java 파일도 src 에 둔다, §4.4)
+                base = _sl.default_layout(self.root, cls.id)
+                layout = _sl.single_module(cls.id, self.root, base.modules[0].name, resource_roots=base.modules[0].source_roots)
+        self.layout = layout
+        if layout is not None:
+            self.module = self._select_module(layout)
+
+    def _select_module(self, layout):
+        """R-11: --module 이 있으면 그 모듈(후보 밖이면 경고 후 진행), 없으면 대상 모듈이 하나면 그것, 후보가 하나면 그것, 둘 이상이면 오류."""
+        targets = layout.targets()
+        wanted = self.opts.module
+        if wanted:
+            path = _sl._norm_rel(str(wanted))
+            try:
+                module = layout.module(path)
+            except KeyError:
+                raise ModuleSelectionError("--module %s is not a module of this %s build (modules: %s)"
+                                           % (wanted, layout.build, ", ".join(m.path for m in layout.modules)))
+            if len(targets) > 1:
+                cands = candidate_modules(layout)
+                if module.path not in cands:
+                    msg = "--module %s is not a batch entry-point module (candidates: %s)" % (module.path, ", ".join(cands) or "none")
+                    print("WARNING: %s" % msg, file=sys.stderr)
+                    self.module_warnings.append(msg)
+            return module
+        if len(targets) <= 1:
+            return targets[0] if targets else None
+        cands = candidate_modules(layout)
+        if len(cands) > 1:
+            raise ModuleSelectionError("multiple modules contain batch entry points: %s — use --module <path>" % ", ".join(cands))
+        return layout.module(cands[0]) if cands else None
+
+    def _submodule(self) -> bool:
+        return self.module is not None and self.module.path not in (".", "")
+
+    def source_dirs(self) -> list:
+        """대상 모듈의 소스 루트(절대). 모듈 판정이 없으면 지금의 src/main/java."""
+        if self.module is None:
+            return [self.root / "src" / "main" / "java"]
+        base = self.module.root(self.root)
+        return [base / r for r in self.module.source_roots]
+
+    def resource_dirs(self) -> list:
+        if self.module is None:
+            return [self.root / "src" / "main" / "resources"]
+        base = self.module.root(self.root)
+        return [base / r for r in self.module.resource_roots]
+
+    def migration_roots(self) -> tuple:
+        """(resource_roots, source_roots) for migration_scan — 모듈 판정이 없으면 (None, None) = 지금의 src/main/*."""
+        return (None, None) if self.module is None else (self.resource_dirs(), self.source_dirs())
+
+    def _module_dependencies(self) -> dict:
+        cls = (self.build_info or {}).get("adapter")
+        if cls is None or self.module is None:
+            return {}
+        try:
+            return cls().dependencies(self.root, self.module)
+        except (BuildUnsupported, NotImplementedError):
+            return {}
+
+    def build_classpath(self):
+        """빌드 어댑터의 정적 classpath 예측(runtime_classpath(resolve=False)) — 앱 산출물·lib 경로(프로젝트 루트 기준, 모듈 접두 포함, R-22)."""
+        if self._bcp_cache is None:
+            result = False
+            cls = (self.build_info or {}).get("adapter")
+            if cls is not None and self.module is not None:
+                try:
+                    result = cls().runtime_classpath(self.root, self.module, self.opts, False)
+                except (BuildUnsupported, NotImplementedError):
+                    result = False
+            self._bcp_cache = result
+        return self._bcp_cache or None
+
+    def java_level(self) -> dict:
+        """§6.1: {"java_release", "java_release_source", "runtime_image", "reason"} — 사용자 --java-release 우선, 모듈 선언값, 판정 불가면
+        reason = java_level_unknown: <module> (레시피 없음). 레이아웃이 없으면 project.java_version 문자열을 정규화한다."""
+        module = self.module
+        if module is None and self.layout is not None:
+            module = next((m for m in self.layout.modules if m.path in (".", "")), None)
+        detected = module.java_release if module is not None else _java_level.parse_release(self.detect_java_version())
+        release, source = _java_level.resolve_release(detected, self.opts.java_release)
+        reason = _java_level.level_reason(release, module.path if module is not None else ".")
+        return {"java_release": release, "java_release_source": source,
+                "runtime_image": _java_level.runtime_image(release) if reason is None else None, "reason": reason}
+
+    def build_evidence(self) -> dict:
+        info = self.build_info or {}
+        adapter = info.get("build")
+        warnings = list(info.get("warnings") or []) + list(getattr(self.layout, "warnings", ()) or ()) + list(self.module_warnings)
+        return {"adapter": adapter, "reasons": list((info.get("evidence") or {}).get(adapter, [])) if adapter else [], "warnings": warnings}
+
+    def predicted_app_artifact(self):
+        """앱 산출물 경로(프로젝트 루트 기준, 모듈 접두 포함 — R-22). Maven·Gradle 은 `<artifact_dir>/<artifact_file>`(모듈 "." 이면
+        지금의 `target/<artifact_file>` 와 같다), classes_dir(Eclipse)·Ant 는 빌드 어댑터 예측값."""
+        bcp = self.build_classpath()
+        if (bcp is not None and bcp.strategy == "classes_dir") or self.build_system not in ("maven", "gradle"):
+            return bcp.app_artifact if bcp is not None else None
+        artifact_file = self.detect_artifact_file()
+        if not artifact_file:
+            return bcp.app_artifact if bcp is not None else None
+        return "%s/%s" % (self.detect_artifact_dir(), artifact_file)
 
     def _config_get(self, *keys) -> str:
         for k in keys:
@@ -906,7 +1077,13 @@ class TestEnvDetector:
         - Maven: <finalName> 명시 → {finalName}.{packaging},
           미지정 → Maven 기본 규칙 ${artifactId}-${version}.{packaging}
         - Gradle: {rootProject.name|디렉토리명}-{version}.jar (version 미지정 시 {name}.jar)
+        - 4d 하위 모듈(--module): Maven 은 빌드 어댑터 예측(finalName | artifactId-version, 부모 버전 상속), Gradle 은 R-21 `<name 끝>.jar`
         """
+        if self._submodule():
+            if self.build_system == "gradle":
+                return self.module.name.rsplit(":", 1)[-1] + ".jar"
+            bcp = self.build_classpath()
+            return Path(bcp.app_artifact).name if bcp is not None and bcp.app_artifact else None
         packaging = self.detect_packaging()
         version = self.detect_version()
         if version and "${" in version:
@@ -927,8 +1104,9 @@ class TestEnvDetector:
         return f"{base}.{packaging}"
 
     def detect_artifact_dir(self) -> str:
-        """빌드 산출물이 생성되는 디렉토리 (Maven: target/, Gradle: build/libs/)."""
-        return "build/libs" if self.build_system == "gradle" else "target"
+        """빌드 산출물이 생성되는 디렉토리 (Maven: target/, Gradle: build/libs/) — 하위 모듈이면 모듈 접두 포함(프로젝트 루트 기준, R-22)."""
+        base = "build/libs" if self.build_system == "gradle" else "target"
+        return (module_prefix(self.module) + base) if self._submodule() else base
 
     def detect_framework(self) -> dict:
         core = "unknown"
@@ -1160,22 +1338,23 @@ class TestEnvDetector:
     def detect_batch(self, db: dict) -> dict:
         has_dep = (self._has("spring-boot-starter-batch") or self._has("spring-batch-core")
                    or self._has("spring-cloud-starter-task"))
-        src_root = self.root / "src" / "main" / "java"
+        src_roots = [d for d in self.source_dirs() if d.is_dir()]
         entry_points, warnings = [], []
         detect_path = Path(__file__).resolve().parent.parent / "inspect-batch" / "detect.py"
-        if src_root.is_dir() and detect_path.exists():
+        if src_roots and detect_path.exists():
             import importlib.util
             from common_lib.source_parser import JavaParser
             spec = importlib.util.spec_from_file_location("ib_detect", detect_path)
             mod = importlib.util.module_from_spec(spec)
             sys.modules.setdefault("ib_detect", mod)
             spec.loader.exec_module(mod)
-            entry_points = mod.scan_entry_points(src_root, JavaParser())
-            warnings.extend(mod.LAST_WARNINGS)
+            for src_root in src_roots:
+                entry_points += mod.scan_entry_points(src_root, JavaParser())
+                warnings.extend(mod.LAST_WARNINGS)
         if not has_dep and not entry_points:
             return {"present": False}
         db_type = db.get("type")
-        boot_major = _versions.boot_major(self.build_content)[0]
+        boot_major = self.opts.boot_major or _versions.boot_major(self.build_content)[0]
         batch_major = batch_major_of(self.build_content, boot_major, _versions.spring_major(self.build_content) if boot_major is None else None)
         schema_init = compute_schema_init({k: self._config_get(k) for k in (SCHEMA_INIT_KEY, SCHEMA_INIT_KEY_BOOT2)}, db_type,
                                           boot_major, None, warnings, batch_major)
@@ -1218,12 +1397,15 @@ class TestEnvDetector:
         if self._nonboot_cache is None:
             if self.build_system == "unknown":            # __init__ 기본값 — load() 전에 직접 불려도 실제 빌드 판정을 쓴다. 바깥에서 정한 값은 유지
                 self.load()
-            project = scan_project(self.root)
+            if self.module is None:
+                project = scan_project(self.root, boot_major=self.opts.boot_major)
+            else:
+                project = scan_project(self.root, self.layout, self.module, dependencies=self._module_dependencies(), boot_major=self.opts.boot_major)
             rt = runtime_registry.classify(project)
             ok = False
             self._cron_rows = []
             if rt["runtime"] in forms.NONBOOT_RUNTIMES:
-                ok = forms.nonboot_signals_present(self.root, rt["runtime"])
+                ok = forms.nonboot_signals_present(self.root, rt["runtime"], source_roots=self.source_dirs(), resource_roots=self.resource_dirs())
                 try:
                     mod = self._load_cron_main()
                     self._cron_rows = mod.rows(project) if mod is not None else []
@@ -1242,7 +1424,7 @@ class TestEnvDetector:
         runtime = self.nonboot()[2]                  # 먼저 불러 _cron_rows 를 채운다(멱등)
         if runtime is None:
             return False
-        return (forms.nonboot_signals_present(self.root, runtime, lifecycle="resident")
+        return (forms.nonboot_signals_present(self.root, runtime, lifecycle="resident", source_roots=self.source_dirs(), resource_roots=self.resource_dirs())
                 or any(r["lifecycle"] == "resident" for r in self._cron_rows))
 
     def nonboot_one_shot(self) -> bool:
@@ -1255,9 +1437,9 @@ class TestEnvDetector:
         - spring: 스케줄러 팩토리 빈(F3 factory_beans[0])에 dataSource 를 넘기면(Java `.setDataSource(`·XML dataSource property) jdbc
           (Spring putIfAbsent — 원장 판정 2026-10-22). 그 경우 configLocation 꼴 파일의 명시 tablePrefix 를 쓴다.
         코드에서 Properties 를 직접 만드는 설정은 보지 않는다(inspect-batch 탐지기가 진입점별로 판정한다)."""
-        res = self.root / "src" / "main" / "resources"
+        res_dirs = [d for d in self.resource_dirs() if d.is_dir()]
         cfgs = []
-        for path in (sorted(res.rglob("*.properties")) if res.is_dir() else []):
+        for path in sorted({p for res in res_dirs for p in res.rglob("*.properties")}):
             props = config_sources.read_properties(path)
             if not any(k.startswith("org.quartz.") for k in props):
                 continue
@@ -1277,7 +1459,7 @@ class TestEnvDetector:
                 for var in set(typed.findall(body)):
                     if re.search(r"(?<![\w.])%s\s*\.\s*setDataSource\s*\(" % re.escape(var), body):
                         spring_ds = True
-            for path in (sorted(res.rglob("*.xml")) if res.is_dir() else []):
+            for path in sorted({p for res in res_dirs for p in res.rglob("*.xml")}):
                 text = re.sub(r"<!--.*?-->", " ", self._read_safe(path), flags=re.S)
                 if factory.search(text) and re.search(r"<property\s+name\s*=\s*\"dataSource\"", text):
                     spring_ds = True
@@ -1289,13 +1471,13 @@ class TestEnvDetector:
                 "clustered": any(c["clustered"] for c in jdbc),
                 "datasource": next((c["datasource"] for c in jdbc if c["datasource"]), None)}
 
-    def _classpath_jars(self, cp) -> list:
+    def _classpath_jars(self, jar, lib_dir) -> list:
         """해석한 classpath 의 jar 파일들 — runnable/shaded 의 `jar` 와 copy_dependencies 의 `lib_dir/*.jar` (없으면 빈 목록)."""
         jars = []
-        if cp.jar:
-            jars.append(self.root / cp.jar)
-        if cp.lib_dir:
-            lib = self.root / cp.lib_dir
+        if jar:
+            jars.append(self.root / jar)
+        if lib_dir:
+            lib = self.root / lib_dir
             if lib.is_dir():
                 jars += sorted(lib.glob("*.jar"))
         return [j for j in jars if j.is_file()]
@@ -1318,25 +1500,42 @@ class TestEnvDetector:
         m = re.match(r"jdbc:(\w+):", url)
         dialect = db.get("type") or (m.group(1) if m else "mysql")
         section = {"runtime": rt["runtime"], "adapter": rt["adapter"], "build": self.build_system, "db_type": dialect}
+        level = self.java_level()
+        section.update({"build_evidence": self.build_evidence(), "modules": [m.to_json() for m in (self.layout.modules if self.layout else ())],
+                        "module": self.module.path if self.module is not None else ".", "java_release": level["java_release"],
+                        "java_release_source": level["java_release_source"], "runtime_image": level["runtime_image"]})
         unsupported = forms.scope_reasons(self.build_system, dialect)   # G-I1·G-I2 — 범위·문구 정본은 forms
         if url and not is_standard_jdbc_url(url):
             unsupported.append(forms.check_reason("dialect_unsupported: non-standard JDBC URL %s (supported form: jdbc:<db>://host[:port]/<db>)"
                                                   % _redact_jdbc(url)))
+        if self.layout_error:
+            unsupported.append(forms.check_reason(self.layout_error))
+        if level["reason"]:
+            unsupported.append(forms.check_reason(level["reason"]))      # java_level_unknown:/java_level_unsupported: (§6.1, fail closed)
         if unsupported:
             section["unsupported"] = unsupported           # 레시피·classpath 판정(mvn 실행)을 하지 않는다
             return section
         kw = {"resolve": self.resolve_classpath}
         if self.cp_runner is not None:
             kw["runner"] = self.cp_runner
-        cp = adapter.classpath_strategy(project, find_app_jar(self.root), **kw)
+        bcp = self.build_classpath()
+        if self.module is None:
+            jar = find_app_jar(self.root)
+        else:
+            hint = Path(bcp.app_artifact).parent.as_posix() if bcp is not None and bcp.app_artifact and bcp.strategy != "classes_dir" else None
+            jar = find_app_jar(self.root, module=self.module, artifact_dir=hint)
+        cp = adapter.classpath_strategy(project, jar, **kw)
         section.update(cp.to_json())
-        cron_libs = agent_plan.cron_lib_versions(self._classpath_jars(cp))   # 4c spec §5.4 — 게이트는 탐지 결과가 아니라 jar 존재 (F-I7)
+        if cp.strategy == "copy_dependencies" and bcp is not None and bcp.lib_dir:
+            section["lib_dir"] = bcp.lib_dir                 # R-22: 모듈 접두 포함(모듈 "." Maven 은 target/bbtg-lib 그대로)
+        section["app_artifact"] = self.predicted_app_artifact()
+        cron_libs = agent_plan.cron_lib_versions(self._classpath_jars(section.get("jar"), section.get("lib_dir")))   # 4c spec §5.4 — 게이트는 탐지 결과가 아니라 jar 존재 (F-I7)
         if cron_libs:
             section["cron_libs"] = cron_libs
         section.update({"container_db": {"url": container_url(url),
                                          "user": db.get("username") or roles.get("db_user") or qds.get("user") or DEFAULT_DB_USER,
                                          "password": db.get("password") or roles.get("db_password") or qds.get("password") or DEFAULT_DB_PASSWORD},
-                        "wiremock_url": "http://wiremock:8080", "entrypoint": adapter.compose_entrypoint(cp)})
+                        "wiremock_url": "http://wiremock:8080", "entrypoint": compose_entrypoint_for(adapter, cp, section, bcp)})
         return section
 
     # -----------------------------------------------------------------------
@@ -1361,10 +1560,17 @@ class TestEnvDetector:
         return mods[0], mods[1]
 
     def _java_sources(self) -> dict:
-        src_root = self.root / "src" / "main" / "java"
-        if not src_root.is_dir():
-            return {}
-        return {str(p.relative_to(self.root)): self._read_safe(p) for p in sorted(src_root.rglob("*.java"))}
+        out = {}
+        for src_root in self.source_dirs():
+            if not src_root.is_dir():
+                continue
+            for p in sorted(src_root.rglob("*.java")):
+                try:
+                    key = str(p.relative_to(self.root))
+                except ValueError:
+                    key = str(p)
+                out.setdefault(key, self._read_safe(p))
+        return out
 
     def detect_quartz(self, sources: dict) -> dict:
         present = self._has("spring-boot-starter-quartz") or self._has("org.quartz-scheduler")
@@ -1508,7 +1714,7 @@ class TestEnvDetector:
             return ({"present": True, "libs": [], "ddl": {"strategy": "unknown", "file": None, "files": [], "per_lib": {}},
                      "datasource_separate": False, "compose_services": [], "launcher_class": None, "warnings": warnings},
                     {"services": {}, "recipes": {}, "extra_ddl_files": []})
-        results, scan_warnings = _dbjob_ddl_results(self.root, db_type, [c.id for c in chosen])
+        results, scan_warnings = _dbjob_ddl_results(self.root, db_type, [c.id for c in chosen], *self.migration_roots())
         warnings.extend(scan_warnings)
         per_lib = {lib: res["strategy"] for _c, lib, res in results}
         files = [dbjob_ddl_file_name(lib, db_type or "mysql") for _c, lib, res in results if res["strategy"] == "files" and res["rendered"]]
@@ -1550,12 +1756,13 @@ class TestEnvDetector:
         """스케줄 관련 섹션 묶음. 스케줄 신호가 전혀 없으면 None (1차 산출물을 바꾸지 않는다)."""
         sources = self._java_sources()
         classes, rows, warnings = [], [], []
-        src_root = self.root / "src" / "main" / "java"
         _detect_mod, ds_mod = self._load_inspect_modules()
-        if ds_mod is not None and src_root.is_dir():
+        for src_root in (d for d in self.source_dirs() if d.is_dir()):
+            if ds_mod is None:
+                break
             from common_lib.source_parser import JavaParser
-            rows = ds_mod.scan_scheduled(src_root, JavaParser(), root=self.root)
-            classes = ds_mod._index(src_root, JavaParser())
+            rows += ds_mod.scan_scheduled(src_root, JavaParser(), root=self.root)
+            classes += ds_mod._index(src_root, JavaParser())
         enabled = any("@EnableScheduling" in s for s in sources.values())
         quartz = self.detect_quartz(sources)
         shedlock = self.detect_shedlock(ds_mod, classes)
@@ -1659,6 +1866,8 @@ class TestEnvDetector:
                 "version": self.detect_version() or "unknown",
                 "artifact_file": self.detect_artifact_file(),
                 "artifact_dir": self.detect_artifact_dir(),
+                # 4d (R-18·R-F10): java_version 문자열은 HTTP 소비자 호환으로 두고 정수 정규화·런타임 이미지를 더한다
+                **{k: v for k, v in self.java_level().items() if k in PROJECT_FIELDS_4D},
             },
             "framework": self.detect_framework(),
             "server": server,
@@ -1817,11 +2026,11 @@ class TestEnvDetector:
 
     def _detect_base_package(self) -> str:
         """src/main/java 하위의 최상위 패키지 경로 탐지."""
-        java_root = self.root / "src" / "main" / "java"
-        if not java_root.is_dir():
+        java_roots = [d for d in self.source_dirs() if d.is_dir()]
+        if not java_roots:
             return None
         # Find first .java file and extract package
-        for jf in java_root.rglob("*.java"):
+        for jf in (f for java_root in java_roots for f in java_root.rglob("*.java")):
             content = self._read_safe(jf)
             m = re.search(r"^package\s+([\w.]+);", content, re.MULTILINE)
             if m:
@@ -1867,6 +2076,7 @@ if __name__ == "__main__":
     parser.add_argument("--rabbit-host-port", type=int, default=DEFAULT_RABBIT_HOST_PORT, help="RabbitMQ AMQP 호스트 포트 (기본 5673)")
     parser.add_argument("--rabbit-mgmt-host-port", type=int, default=DEFAULT_RABBIT_MGMT_HOST_PORT, help="RabbitMQ management 호스트 포트 (기본 15673)")
     parser.add_argument("--resolve-classpath", action="store_true", help="비 Boot 앱: 빌드된 jar 로 실행 jar 판정 + copy-dependencies 폴백 (먼저 mvn package)")
+    build_cli.add_build_args(parser)                 # 4d §10.1 공통 인자 (--build·--module·--java-release·--boot-major … ·--layout)
     args = parser.parse_args()
 
     root = Path(args.path).resolve()
@@ -1874,10 +2084,16 @@ if __name__ == "__main__":
         print(json.dumps({"error": f"Invalid path: {args.path}"}))
         sys.exit(1)
 
-    detector = TestEnvDetector(root, args.kafka_host_port, args.rabbit_host_port, args.rabbit_mgmt_host_port, resolve_classpath=args.resolve_classpath)
+    try:
+        _layout = build_cli.layout_from_args(root, args) if args.layout else None     # prepare-test-env 는 자기 산출 runtime.json 을 자동으로 읽지 않는다
+    except ValueError as exc:
+        print("ERROR: %s" % exc, file=sys.stderr)
+        sys.exit(2)
+    detector = TestEnvDetector(root, args.kafka_host_port, args.rabbit_host_port, args.rabbit_mgmt_host_port, resolve_classpath=args.resolve_classpath,
+                               build_opts=build_cli.build_options(args), layout=_layout)
     try:
         result = detector.analyze()
-    except (ClasspathError, render_plain.SandboxError) as exc:          # copy-dependencies 실패·샌드박스 렌더링 불가 → 비 Boot 서비스를 만들지 않는다 (spec §7.3·§11)
+    except (ClasspathError, render_plain.SandboxError, ModuleSelectionError) as exc:          # copy-dependencies 실패·샌드박스 렌더링 불가 → 비 Boot 서비스를 만들지 않는다 (spec §7.3·§11)
         print("ERROR: %s" % exc, file=sys.stderr)
         sys.exit(2)
     print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -1903,7 +2119,7 @@ if __name__ == "__main__":
             for warning in ddl["warnings"]:
                 print("[ddl warning] %s" % warning, file=sys.stderr)
         if "dbjob" in result:
-            ddl = write_dbjob_ddl(result, root, Path(args.write_ddl))
+            ddl = write_dbjob_ddl(result, root, Path(args.write_ddl), *detector.migration_roots())
             for path in ddl["written"]:
                 print("[ddl written] %s" % path)
             for warning in ddl["warnings"]:

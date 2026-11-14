@@ -166,15 +166,18 @@ def signal_patterns(runtime: str, lifecycle=None) -> list:
     return [re.compile(p) for p in sorted(pats)]
 
 
-def nonboot_signals_present(project: Path, runtime: str, lifecycle=None) -> bool:
-    """그 runtime(·lifecycle)을 가진 형태의 신호가 src/main/**(java·xml·properties)에 하나라도 있는가.
+def nonboot_signals_present(project: Path, runtime: str, lifecycle=None, source_roots=("src/main/java",),
+                            resource_roots=("src/main/resources",)) -> bool:
+    """그 runtime(·lifecycle)을 가진 형태의 신호가 소스·리소스 루트(java·xml·properties)에 하나라도 있는가.
+    루트는 project 기준 상대 또는 절대(4d: 모듈 레이아웃의 루트 — 기본값은 지금의 src/main/{java,resources}).
     부분 문자열이 아니라 식별자 경계·메서드 호출로 맞추고, Java 주석은 가린다("scheduler" 주석·필드 이름은 신호가 아니다)."""
     patterns = signal_patterns(runtime, lifecycle)
-    root = Path(project) / "src" / "main"
-    if not patterns or not root.is_dir():
+    roots = [d for d in dict.fromkeys(Path(project) / r for r in tuple(source_roots) + tuple(resource_roots)) if d.is_dir()]
+    if not patterns or not roots:
         return False
     from common_lib.dbjob_adapters.base import mask_java          # 지연 import — forms 는 import 시점 의존을 늘리지 않는다
-    for path in sorted(root.rglob("*")):
+    files = sorted({p for d in roots for p in d.rglob("*")})
+    for path in files:
         if path.suffix not in (".java", ".xml", ".properties") or not path.is_file():
             continue
         try:

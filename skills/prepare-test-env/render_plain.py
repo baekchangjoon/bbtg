@@ -17,11 +17,33 @@ class SandboxError(ValueError):
     """샌드박스 네트워크를 붙일 수 없을 때 — 호출자가 이것만 골라 잡는다(무관한 ValueError 는 그대로 전파)."""
 
 
+DEFAULT_IMAGE = "eclipse-temurin:17-jre"                # runtime_image 가 없을 때(4a~4c runtime.json) — 지금과 같은 줄
+
+
 def render_dockerfile(runtime: dict, artifact_file: str) -> str:
-    lines = ["FROM eclipse-temurin:17-jre", "COPY target/%s /app/app.jar" % artifact_file]
-    if runtime.get("strategy") == "copy_dependencies":
-        lines.append("COPY target/bbtg-lib /app/lib")
+    """비 Boot Dockerfile (4d spec §9.2, R-22). COPY 원본은 runtime.json 값을 그대로 쓴다 — 모듈 접두는 이미 값에 들어 있다.
+    `FROM runtime_image` · 앱 산출물(`app_artifact`, 없으면 `target/<artifact_file>`; strategy classes_dir 이면 `/app/classes/`) ·
+    `lib_dir` → `/app/lib`. 모듈 "." Maven 은 4a~4c 와 바이트 동일하다."""
+    lines = ["FROM %s" % (runtime.get("runtime_image") or DEFAULT_IMAGE)]
+    artifact = runtime.get("app_artifact") or "target/%s" % artifact_file
+    if runtime.get("strategy") == "classes_dir":
+        lines.append("COPY %s/ /app/classes/" % artifact.rstrip("/"))
+    else:
+        lines.append("COPY %s /app/app.jar" % artifact)
+    lib_dir = None
+    if runtime.get("strategy") in ("copy_dependencies", "classes_dir"):
+        lib_dir = runtime.get("lib_dir") or ("target/bbtg-lib" if runtime.get("strategy") == "copy_dependencies" else None)   # lib_dir 없는 4a 입력 호환
+    if lib_dir:
+        lines.append("COPY %s /app/lib" % lib_dir)
     return "\n".join(lines) + "\n"
+
+
+def render_entrypoint(runtime: dict, entries=()) -> list:
+    """compose entrypoint (spec §9.2·§4.6). entries(Ant·Eclipse 순서 보존 항목 — `classes`|`app.jar` 뒤 `lib/000-a.jar` …)가 있으면
+    와일드카드 없는 명시 `-cp`, 없으면 Maven·Gradle 의 `/app/app.jar:/app/lib/*`(runtime_path 가 있으면 그 값 — 어댑터 compose_entrypoint 와 같다)."""
+    if entries:
+        return ["java", "-cp", "/bbtg-overlay:" + ":".join("/app/" + str(e) for e in entries)]
+    return ["java", "-cp", "/bbtg-overlay:" + (runtime.get("runtime_path") or "/app/app.jar:/app/lib/*")]
 
 
 def _yaml_list(items) -> str:

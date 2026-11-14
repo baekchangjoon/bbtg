@@ -65,10 +65,20 @@ def manifest_is_boot_loader(jar_path) -> tuple:
     return True, "ok"
 
 
-def find_app_jar(project_root):
-    """target/(Maven) 또는 build/libs/(Gradle) 의 실행 가능 jar 중 가장 최근에 수정된 1개(-plain·-sources·-javadoc·original-*(shade 원본) 제외). 없으면 None."""
-    for sub in ("target", "build/libs"):
-        jars = [j for j in (Path(project_root) / sub).glob("*.jar")
+def find_app_jar(project_root, module=None, artifact_dir=None):
+    """실행 가능 jar 중 가장 최근에 수정된 1개(-plain·-sources·-javadoc·original-*(shade 원본) 제외). 없으면 None.
+
+    module·artifact_dir 둘 다 None 이면 `target/`(Maven) → `build/libs/`(Gradle) (4c 와 바이트 불변).
+    artifact_dir(프로젝트 루트 기준 상대 또는 절대 — 빌드 어댑터의 산출물 디렉터리)이 있으면 그 디렉터리만,
+    아니면 module(source_layout.Module)의 `<module root>/target`·`<module root>/build/libs` 만 본다(루트 target/ 은 보지 않는다 — 4d R-F5)."""
+    root = Path(project_root)
+    if artifact_dir is not None:
+        dirs = [Path(artifact_dir) if Path(artifact_dir).is_absolute() else root / artifact_dir]
+    else:
+        base = module.root(root) if module is not None else root
+        dirs = [base / "target", base / "build" / "libs"]
+    for directory in dirs:
+        jars = [j for j in directory.glob("*.jar")
                 if not j.name.endswith(("-plain.jar", "-sources.jar", "-javadoc.jar")) and not j.name.startswith("original-")]
         if jars:
             return max(jars, key=lambda j: (j.stat().st_mtime, j.name))

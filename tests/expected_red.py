@@ -26,16 +26,17 @@ _INSPECT_OWNER = {   # 단일 모듈은 엔트리 `module == "."`(Task 15)까지
     "gradle-batch-plain": 15, "gradle-java-executor": 15, "multimodule": 18, "multimodule-gradle": 18,
     "legacy-ant": 19, "legacy-eclipse": 20,
 }
-_PREPARE_OWNER = {   # runtime/project 신규 필드(Task 14), Gradle 비 Boot classpath(17), 멀티 모듈(18), Ant(19), Eclipse(20)
-    "springboot2-batch": 14, "springboot2-scheduled": 14, "spring5-batch-plain": 14, "spring5-quartz-plain": 14,
+_PREPARE_OWNER = {   # Gradle 비 Boot classpath(17), 멀티 모듈 Gradle(18), Ant(19), Eclipse(20)
+    # Task 14 완료(2026-11-15): springboot2-batch·springboot2-scheduled·spring5-batch-plain·spring5-quartz-plain green → 제외
     "gradle-batch-plain": 17, "gradle-java-executor": 17, "legacy-ant": 19, "legacy-eclipse": 20,
 }
 RUN_TESTS_RED = {
     **{"inspect-batch(variants/%s)" % n: o for n, o in _INSPECT_OWNER.items()},
     "inspect-batch(variants/legacy-eclipse var)": 20,
     **{"prepare-test-env(variants/%s)" % n: o for n, o in _PREPARE_OWNER.items()},
-    **{"prepare-test-env(variants/%s)" % m: 18 for m in ("multimodule", "multimodule-gradle")},
-    **{"prepare-test-env(variants/%s --module %s)" % (m, mod): 18 for m in ("multimodule", "multimodule-gradle") for mod in ("batch-app", "cron-app")},
+    # Task 14(--module·R-11)이 Maven multimodule 세 케이스를 green 으로 만들었다 → Gradle 판(비 Boot Gradle classpath·범위 — 18)만 남는다
+    "prepare-test-env(variants/multimodule-gradle)": 18,
+    **{"prepare-test-env(variants/multimodule-gradle --module %s)" % mod: 18 for mod in ("batch-app", "cron-app")},
     "plan-tests(variants/multimodule)": 22,
     "derive-test-data(variants/multimodule)": 22,
     "scan-test-assets(variants/legacy-eclipse)": 22,
@@ -51,16 +52,10 @@ _JR_PROJECT_PATH = {
     "forms-static/ready-ready-unordered", "forms-static/runner-inline", "forms-static/runtime-conflict",
     "java-cron-main/cron-expression", "variants/springboot2-batch", "variants/springboot2-scheduled",
 }
-_JR_SPECIAL = {"variants/legacy-ant": 19, "variants/legacy-eclipse": 20}   # multimodule(--module batch-app)은 비 Boot runtime 섹션 → 14
-
-
-def _jr_owner(key: str) -> int:
-    if key in _JR_SPECIAL:
-        return _JR_SPECIAL[key]
-    return 14
-
-
-JAVA_RELEASE_RED = {"expected_java_release(%s)" % k: _jr_owner(k) for k in _J.EXPECTED if k not in _JR_PROJECT_PATH}
+_JR_SPECIAL = {"variants/legacy-ant": 19, "variants/legacy-eclipse": 20}
+# Task 14 완료(2026-11-15): 비 Boot runtime 섹션 키(runtime.java_release·runtime_image / java_level_unknown:, multimodule --module batch-app 포함)는
+# 모두 green → Ant(19)·Eclipse(20)만 남는다.
+JAVA_RELEASE_RED = {"expected_java_release(%s)" % k: _JR_SPECIAL[k] for k in _J.EXPECTED if k not in _JR_PROJECT_PATH and k in _JR_SPECIAL}
 
 # ── E2E: variants 하네스 케이스 id (케이스 단위) ──
 VARIANTS_RED = {**{"E2E-V%d" % i: 23 for i in (1, 2, 3, 4, 5, 6, 8)}, "E2E-V7": 20, "E2E-V-ALL": 23, "E2E-V-DOCS": 24,

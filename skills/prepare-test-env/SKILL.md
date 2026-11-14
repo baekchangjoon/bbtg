@@ -261,6 +261,14 @@ Spring Boot가 아닌 Spring Batch 앱(F2)은 빌드한 뒤 `python3 "$CLAUDE_PL
 - **4a 범위 밖**: Gradle 빌드(`build_unsupported:`)나 MySQL/MariaDB 밖 방언(`dialect_unsupported:`)이면 비 Boot 레시피를 만들지 않고 `runtime.unsupported`에 사유를 남기며 exit 2다. `run-batch-job`·`--probe-forms`는 이를 사전 검사에서 exit 3으로 거부한다.
 - 다음 단계는 `run-batch-job --probe-forms`다.
 
+### 빌드·Java 수준·모듈 (4d)
+
+- **공통 인자**: `--build {maven,gradle,ant,eclipse}`·`--module <path>`·`--java-release N`·`--boot-major {2,3}`·`--maven-profile`·Ant·Eclipse 플래그·`--layout`은 실행기와 같은 정의(`common_lib/build_cli.py`)다. 빌드 판정은 `build_adapters.registry.classify`(Maven·Gradle 값은 이전과 같다).
+- **`--module`**: 멀티 모듈에서 배치 진입점(main 또는 XML Job)이 있는 모듈이 둘 이상이고 `--module`이 없으면 `ERROR: multiple modules contain batch entry points: a, b — use --module <path>`로 exit 2다. 후보가 하나면 그 모듈을 쓰고, 후보 밖 모듈을 지정하면 경고만 남기고 진행한다. 소스·리소스 루트는 그 모듈의 레이아웃(`<sourceDirectory>`·Gradle `sourceSets` 등)에서 읽는다.
+- **runtime 섹션 추가 필드**: `build_evidence`·`modules`·`module`·`java_release`(정수)·`java_release_source`(`build`|`user_flag`)·`runtime_image`(`eclipse-temurin:<8|11|17|21>-jre`)·`app_artifact`(프로젝트 루트 기준, 모듈 접두 포함 — 예 `batch-app/target/batch-app-1.0.jar`). 기존 `jar`·`strategy`·`lib_dir` 값의 의미는 같다(`lib_dir`은 모듈 접두 포함). Java 수준을 판정할 수 없으면 `runtime.unsupported`에 `java_level_unknown: <module>`이 들어가고 레시피를 만들지 않는다.
+- **project 추가 필드**: `java_release`·`runtime_image`(Boot 앱 포함). `java_version` 문자열은 그대로다.
+- **Dockerfile**: `FROM <runtime_image>`, `COPY <app_artifact> /app/app.jar`(classes 디렉터리면 `/app/classes/`), `COPY <lib_dir> /app/lib`. 단일 모듈 Maven(Java 17)은 이전과 바이트 단위로 같다.
+
 ### 비 Boot 상주형 (4b — Quartz F3·F5, Timer·Executor F8)
 
 - **`scheduled` 서비스**: 상주형 신호가 있으면 `recipes.compose_scheduled_plain`에 `scheduled` 서비스(`profiles: [scheduled]`, `bbtg-sandbox`만, 엔트리포인트는 `batch`와 같은 `java -cp /bbtg-overlay:…`)를 만든다. `scheduled-inject`는 만들지 않는다. 종료형(F2)과 같이 있으면 한 compose에 `batch`·`scheduled`를 모두 넣고 `compose_batch_plain`·`compose_scheduled_plain`이 같은 내용이다. agent jar·설정·overlay는 실행기가 `docker compose run -v`로 붙인다.

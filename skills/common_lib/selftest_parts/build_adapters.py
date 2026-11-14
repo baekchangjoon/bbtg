@@ -618,7 +618,7 @@ def _import_graph(ctx):
             top += ["%s: %s" % (name, m) for m in mods if "runtime_adapters" in m]
     check("REQ-599b: build_adapters modules do not import runtime_adapters at module top (P-6 b)", top, [])
     first = ["common_lib.runtime_adapters.base", "common_lib.build_adapters.registry"]
-    for extra in ("java_level", "toolchain"):
+    for extra in ("java_level", "toolchain", "build_cli"):
         if (_COMMON / (extra + ".py")).is_file():
             first.append("common_lib." + extra)
     results = []
@@ -629,6 +629,58 @@ def _import_graph(ctx):
         results.append((proc.returncode, proc.stdout.strip(), proc.stderr.strip()[-300:]))
     check("REQ-599b: clean-process imports succeed in both orders (runtime_adapters.base first / build_adapters.registry first) (P-6 e)",
           results, [(0, "dependency:copy-dependencies", "")] * 2)
+
+
+def _build_cli(ctx):
+    """Task 14: 공통 인자 모듈 — 플래그 집합 = spec §10.1(실행기 고유 --skip-package 제외), K=V 반복 → dict·쌍, R-12 --layout."""
+    import argparse
+    import json
+    check, tmp = ctx["check"], ctx["tmp"]
+    from common_lib import build_cli
+    from common_lib.build_adapters.base import FLAG_TO_FIELD, BuildOptions
+    parser = argparse.ArgumentParser()
+    build_cli.add_build_args(parser)
+    flags = sorted(o for a in parser._actions for o in a.option_strings if o.startswith("--") and o != "--help")
+    check("REQ-599a: add_build_args flag names == spec §10.1 list (FLAG_TO_FIELD keys + --layout)", flags, sorted(list(FLAG_TO_FIELD) + ["--layout"]))
+    args = parser.parse_args(["--build", "ant", "--maven-profile", "a", "--maven-profile", "b", "--ant-property", "x=1", "--ant-property", "y=a=b",
+                              "--eclipse-var", "LIB=/opt/lib", "--eclipse-userlib", "SPRING=/opt/spring", "--eclipse-userlib", "X=/x",
+                              "--java-release", "8", "--boot-major", "2", "--module", "batch-app", "--test-root", "bbtg-test/java"])
+    opts = build_cli.build_options(args)
+    check("REQ-599a: build_options maps repeated K=V into dicts (eclipse) / ordered pairs (ant), profiles tuple, ints",
+          (isinstance(opts, BuildOptions), opts.build, opts.maven_profiles, opts.ant_properties, opts.eclipse_vars, opts.eclipse_userlibs,
+           opts.java_release, opts.boot_major, opts.module, opts.test_root, opts.run_id, opts.dialect),
+          (True, "ant", ("a", "b"), (("x", "1"), ("y", "a=b")), {"LIB": "/opt/lib"}, {"SPRING": "/opt/spring", "X": "/x"}, 8, 2, "batch-app",
+           "bbtg-test/java", None, "mysql"))
+    check("REQ-599a: build_options on empty args == BuildOptions() defaults",
+          build_cli.build_options(parser.parse_args([])), BuildOptions())
+    bad = []
+    for argv in (["--ant-property", "novalue"], ["--boot-major", "4"], ["--build", "sbt"], ["--java-release", "x"]):
+        try:
+            argparse_err = argparse.ArgumentParser()
+            build_cli.add_build_args(argparse_err)
+            argparse_err.error = lambda msg: (_ for _ in ()).throw(ValueError(msg))
+            argparse_err.parse_args(argv)
+            bad.append(argv)
+        except ValueError:
+            pass
+    check("REQ-599a: invalid K=V / --boot-major / --build / --java-release rejected by argparse", bad, [])
+    # R-12: --layout 없음 → <root>/.bbtg/artifacts/test-env/runtime.json 의 modules (module 이 있으면 그 모듈만), 없으면 None
+    root = tmp()
+    check("REQ-589c: layout_from_args → None without --layout and without runtime.json", build_cli.layout_from_args(root, parser.parse_args([])), None)
+    mod = {"path": "batch-app", "name": "batch-app", "source_roots": ["src/java"], "resource_roots": ["src/res"], "test_source_root": "src/test/java",
+           "test_resource_root": "src/test/resources", "output_dir": "target/classes", "java_release": 11, "packaging": "jar"}
+    agg = dict(mod, path=".", name="parent", source_roots=["src/main/java"], resource_roots=["src/main/resources"], packaging="pom")
+    rt = root / ".bbtg" / "artifacts" / "test-env" / "runtime.json"
+    rt.parent.mkdir(parents=True)
+    rt.write_text(json.dumps({"build": "maven", "modules": [agg, mod], "module": "batch-app"}), encoding="utf-8")
+    auto = build_cli.layout_from_args(root, parser.parse_args([]))
+    other = root / "other.json"
+    other.write_text(json.dumps({"build": "maven", "modules": [agg, mod]}), encoding="utf-8")
+    explicit = build_cli.layout_from_args(root, parser.parse_args(["--layout", str(other)]))
+    check("REQ-589c: layout_from_args auto-reads runtime.json modules restricted to its module; explicit --layout keeps all modules",
+          ([m.path for m in auto.modules] if auto else None, auto.modules[0].source_roots if auto else None,
+           [m.path for m in explicit.modules] if explicit else None),
+          (["batch-app"], ("src/java",), [".", "batch-app"]))
 
 
 _SECTIONS = [
@@ -651,4 +703,5 @@ _SECTIONS = [
     ("REQ-599c: maven.copy_artifacts", _copy_artifacts),
     ("REQ-599c: classify == detect_build_system for fixtures", _fixture_parity),
     ("REQ-599b: import graph (P-6)", _import_graph),
+    ("REQ-599a: build_cli", _build_cli),
 ]

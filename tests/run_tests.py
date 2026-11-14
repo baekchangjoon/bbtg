@@ -2680,7 +2680,7 @@ for _name, _v in sorted(_V.items()):
     if _name == "legacy-eclipse":
         _pre.append({"id": "inspect-batch(variants/legacy-eclipse var)", "cmd": _v_var_cmd, "check": _chk_v_eclipse_var})
     if _v.expect.get("module_adapters"):
-        _pre += [{"id": "prepare-test-env(variants/%s)" % _name, "cmd": _v_pte(), "check": _chk_v_no_module, "expect_exit_code": 2},
+        _pre += [{"id": "prepare-test-env(variants/%s)" % _name, "cmd": _v_pte(), "check": _chk_v_no_module, "expect_exit_nonzero": True, "expect_exit_code": 2},
                  {"id": "prepare-test-env(variants/%s --module cron-app)" % _name, "cmd": _v_pte("--module", "cron-app"), "check": _chk_v_env(_name, "cron-app")},
                  {"id": "prepare-test-env(variants/%s --module batch-app)" % _name, "cmd": _v_pte("--module", "batch-app"), "check": _chk_v_env(_name, "batch-app")}]
     else:

@@ -538,6 +538,25 @@ with tempfile.TemporaryDirectory() as _jd:
         (Path(_jd) / "target" / _jn).write_bytes(b"x")
         _fos.utime(Path(_jd) / "target" / _jn, (_ftime.time() - _age, _ftime.time() - _age))
     check("REQ-126: find_app_jar 는 가장 최근 수정 jar (-sources/-plain 제외)", _probe_mod.find_app_jar(Path(_jd)).name, "a-new.jar")
+    # 4d Task 14 (REQ-589c): find_app_jar(project_root, module=None, artifact_dir=None) — 기본 분기는 위 REQ-126 과 같다 (green before and after)
+    from common_lib.source_layout import Module as _M14
+    _bm14 = _M14(path="batch-app", name="batch-app", source_roots=("src/main/java",), resource_roots=("src/main/resources",),
+                 test_source_root="src/test/java", test_resource_root="src/test/resources", output_dir="target/classes",
+                 java_release=11, packaging="jar")
+    _mod_jar14 = Path(_jd) / "batch-app" / "target" / "batch-app-1.0.jar"
+    _mod_jar14.parent.mkdir(parents=True)
+    _mod_jar14.write_bytes(b"x")
+    _fos.utime(_mod_jar14, (_ftime.time() - 1000, _ftime.time() - 1000))     # 루트 target/a-new.jar 보다 오래됐어도 모듈 것만 본다
+    (Path(_jd) / "x" / "build" / "libs").mkdir(parents=True)
+    (Path(_jd) / "x" / "build" / "libs" / "x.jar").write_bytes(b"x")
+    try:
+        _fj14 = (_probe_mod.find_app_jar(Path(_jd), module=_bm14), _probe_mod.find_app_jar(Path(_jd), artifact_dir="x/build/libs"),
+                 _probe_mod.find_app_jar(Path(_jd)))
+        _fj14 = tuple(p.relative_to(Path(_jd)).as_posix() if p is not None else None for p in _fj14)
+    except TypeError as _exc14:
+        _fj14 = "EXC %s" % _exc14
+    check("REQ-589c: find_app_jar(root, module=batch-app) ignores root/target; find_app_jar(root, artifact_dir=\"x/build/libs\") searches only there; find_app_jar(root) unchanged",
+          _fj14, ("batch-app/target/batch-app-1.0.jar", "x/build/libs/x.jar", "target/a-new.jar"))
 
 
 with tempfile.TemporaryDirectory() as _pd:
@@ -2055,6 +2074,21 @@ check("REQ-580b: is_nonboot", [_f4b.is_nonboot({"runtime": r}) for r in ("boot",
 check("REQ-580b: TERMINATING_NONBOOT_KINDS", _f4b.TERMINATING_NONBOOT_KINDS, ("batch_job",))
 check("REQ-580b: nonboot_signals_present(spring-batch-plain, spring)", _f4b.nonboot_signals_present(_FX_PLAIN, "spring"), True)
 check("REQ-580b: nonboot_signals_present(springboot-resident, spring)", _f4b.nonboot_signals_present(_FX_RES, "spring"), False)
+# 4d Task 14 (REQ-589c): 소스·리소스 루트 인자 — 기본 인자는 위와 같다 (green before and after)
+with tempfile.TemporaryDirectory() as _sig14d:
+    _sig14 = Path(_sig14d)
+    (_sig14 / "src" / "res").mkdir(parents=True)
+    (_sig14 / "src" / "java").mkdir(parents=True)
+    (_sig14 / "src" / "res" / "jobs.xml").write_text('<beans xmlns:batch="http://www.springframework.org/schema/batch"><batch:job id="j"/></beans>\n',
+                                                     encoding="utf-8")
+    try:
+        _sig14r = (_f4b.nonboot_signals_present(_sig14, "spring", source_roots=("src/java",), resource_roots=("src/res",)),
+                   _f4b.nonboot_signals_present(_sig14, "spring"),
+                   _f4b.nonboot_signals_present(_FX_PLAIN, "spring", source_roots=("src/main/java",), resource_roots=("src/main/resources",)))
+    except TypeError as _exc14:
+        _sig14r = "EXC %s" % _exc14
+check("REQ-589c: nonboot_signals_present(root, \"spring\", source_roots=(\"src/java\",), resource_roots=(\"src/res\",)) finds XML job under src/res; default args unchanged on tests/spring-batch-plain",
+      _sig14r, (True, False, True))
 from common_lib.runtime_adapters import lint as _lint4b
 check("REQ-580b: lint FORMS_TARGETS covers troubleshoot/plan-tests/prepare-test-env cli",
       all(t in _lint4b.FORMS_TARGETS for t in ("skills/troubleshoot-failures/cli.py", "skills/plan-tests/cli.py", "skills/prepare-test-env/cli.py")), True)
