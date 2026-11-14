@@ -179,9 +179,17 @@ SUPPORT_CLASS_NAMES = (
     # 4d 공용 헬퍼
     "J8.java", "J8Http.java",
 )
-# 표식 요구는 bbtg 사본에만 한다(4d Task 10, M-1 완성 — SUPPORT_CLASS_NAMES 전부에 같은 규칙): 표식 줄을 뺀 본문에 "bbtg" 문구(대소문자 무시)가
-# 없는 파일은 프로젝트가 직접 쓴 같은 이름의 클래스(예: generate-batch-tests B0.5 가 재사용하는 고유 Db·WireMockStubs, 고유 CronEval·MiniJson)로 보고
-# stale 로 막지 않는다. 현재 템플릿은 모두 표식 줄 밖에 "bbtg" 문구가 있다(common_lib selftest 가 고정).
+# 4d Task 10 fix 1: 프로젝트가 같은 이름으로 직접 쓸 법한 일반 이름(generate-batch-tests B0.5 가 재사용하는 고유 Db·WireMockStubs 등)만 내용으로 가른다 —
+# 표식 줄을 뺀 본문에 "bbtg" 문구(대소문자 무시)가 있거나 옛 bbtg 템플릿 지문이 있으면 bbtg 사본(표식 필요), 둘 다 없으면 프로젝트 고유 클래스(검사 안 함).
+# 그 밖의 SUPPORT_CLASS_NAMES(BatchLauncher·QuartzMeta·DbJobAdapter·J8·override 등)는 bbtg 전용 이름이라 내용과 무관하게 항상 표식을 요구한다
+# (4c 이하 QuartzMeta·DbJobAdapter·JobRunr9Adapter·DbScheduler16Adapter 사본에는 "bbtg" 문구가 없었다).
+GENERIC_SUPPORT_NAMES = ("Db.java", "WireMockStubs.java", "MiniJson.java", "CronEval.java", "TestSchema.java", "SchemaDb.java", "JavaSerial.java")
+# 옛 템플릿 중 "bbtg" 문구가 없던 버전의 지문 — git log --all 로 모든 역사적 버전에 있음을 확인했다(MiniJson eb43a04, CronEval eb43a04·0748960·cd984cb·1c06349).
+# Db·WireMockStubs·TestSchema·SchemaDb·JavaSerial 은 모든 역사적 버전에 "bbtg" 문구가 있어 지문이 필요 없다.
+OLD_BBTG_FINGERPRINTS = {
+    "MiniJson.java": ("의존성 없는 최소 JSON 파서",),
+    "CronEval.java": ("static final class Unsupported extends IllegalArgumentException",),
+}
 STALE_SUPPORT_VERSION_MSG = "%s predates 4d Java 8 support classes — regenerate tests or re-copy support classes (%s: no bbtg-support-version: 4d)"
 
 
@@ -189,9 +197,12 @@ def _has_support_marker(text: str) -> bool:
     return any(line.strip() == SUPPORT_VERSION_LINE for line in text.splitlines()[:SUPPORT_MARKER_SCAN_LINES])
 
 
-def _is_bbtg_copy(text: str) -> bool:
-    """표식 줄을 뺀 본문에 "bbtg" 문구가 있으면 bbtg 가 복사한 지원 클래스 사본이다(없으면 프로젝트 고유 클래스)."""
-    return "bbtg" in "\n".join(line for line in text.splitlines() if line.strip() != SUPPORT_VERSION_LINE).lower()
+def _is_bbtg_copy(name: str, text: str) -> bool:
+    """bbtg 가 복사한 지원 클래스 사본인가. 일반 이름(GENERIC_SUPPORT_NAMES)은 표식 줄 밖 "bbtg" 문구 또는 옛 템플릿 지문이 있을 때만, 그 밖 이름은 항상."""
+    if name not in GENERIC_SUPPORT_NAMES:
+        return True
+    body = "\n".join(line for line in text.splitlines() if line.strip() != SUPPORT_VERSION_LINE)
+    return "bbtg" in body.lower() or any(fp in body for fp in OLD_BBTG_FINGERPRINTS.get(name, ()))
 
 
 def stale_support_classes(project_dir, test_root=None) -> list:
@@ -212,7 +223,7 @@ def stale_support_classes(project_dir, test_root=None) -> list:
         missing = [env for prop, env in (rules or ()) if prop in text and 'getenv("%s")' % env not in text]   # 주석이 아니라 실제 getenv 호출이 있어야 한다
         if missing:
             out.append(STALE_SUPPORT_MSG % (f.name, rel, ", ".join(missing)))
-        if versioned and not _has_support_marker(text) and _is_bbtg_copy(text):
+        if versioned and not _has_support_marker(text) and _is_bbtg_copy(f.name, text):
             out.append(STALE_SUPPORT_VERSION_MSG % (f.name, rel))
     return out
 

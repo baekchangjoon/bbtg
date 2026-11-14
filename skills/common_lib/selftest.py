@@ -3382,6 +3382,36 @@ finally:
     _shutil.rmtree(_t10, ignore_errors=True)
 
 
+# 4d Task 10 fix 1: 4c(83d12c4, plugin 1.8.0) 템플릿 사본 — "bbtg" 문구가 없던 6종의 앞 12행 발췌(작성 시점 git show 로 고정). 일반 이름(MiniJson·CronEval)은
+# 옛 템플릿 지문으로, bbtg 전용 이름(QuartzMeta·DbJobAdapter·DbScheduler16Adapter·JobRunr9Adapter)은 이름만으로 stale 이어야 한다.
+_T10F_4C_HEADS = {
+    'QuartzMeta.java': "package ${PACKAGE};\n\nimport java.sql.SQLException;\nimport java.time.Duration;\nimport java.time.Instant;\nimport java.util.List;\n\n/** Quartz JDBC JobStore 관측·트리거 조정 (spec §2.4). 단언 근거는 업무 DB — FIRED_TRIGGERS 는 보조. */\nfinal class QuartzMeta {\n    private QuartzMeta() {}\n\n    static String[] key(String triggerKey) { int d = triggerKey.indexOf('.'); return new String[]{triggerKey.substring(0, d), triggerKey.substring(d + 1)}; }\n",
+    'MiniJson.java': 'package ${PACKAGE};\n\nimport java.util.*;\n\n/** 의존성 없는 최소 JSON 파서 — 객체/배열/문자열/숫자/불리언/null. batch-map 읽기 전용. */\nfinal class MiniJson {\n    private final String s; private int i;\n    private MiniJson(String s) { this.s = s; }\n    static Map<String, Object> parse(String json) { MiniJson p = new MiniJson(json); Object v = p.value(); if (!(v instanceof Map)) throw new IllegalArgumentException("JSON 객체가 아님"); return map(v); }\n    @SuppressWarnings("unchecked") static Map<String, Object> map(Object o) { return o instanceof Map ? (Map<String, Object>) o : Collections.emptyMap(); }\n    @SuppressWarnings("unchecked") static List<Object> list(Object o) { return o instanceof List ? (List<Object>) o : Collections.emptyList(); }\n    static String str(Object o) { return o == null ? null : String.valueOf(o); }\n',
+    'CronEval.java': 'package ${PACKAGE};\n\nimport java.time.*;\nimport java.util.*;\n\n/** Spring 6필드(초 분 시 일 월 요일) / Quartz 6~7필드(마지막 연도 선택, 요일 1=SUN) / unix·cron4j 5필드(분 시 일 월 요일, 초 0 접두) cron 의 다음 발화 시각. 미지원 문법(L W # 등) → Unsupported.\n *  unix·cron4j: 요일 0·7 = SUN(별표·별표 step 은 0 부터), `?`·cron4j `|` 다중 패턴 미지원. 일·요일이 둘 다 제한(`*` 로 시작하지 않음)이면 unix 는 vixie cron 의미론(OR, cron-utils UNIX 와 같음),\n *  cron4j(SchedulingPattern.match)·spring·quartz 는 AND.\n *  Python common_lib/cron_eval.py 와 같은 알고리즘 — 두 구현은 skills/common_lib/cron_parity_cases.txt 표로 교차 검증된다. */\nfinal class CronEval {\n    static final class Unsupported extends IllegalArgumentException { Unsupported(String m) { super(m); } }\n    private static final Map<String, Integer> DOW = Map.of("SUN", 0, "MON", 1, "TUE", 2, "WED", 3, "THU", 4, "FRI", 5, "SAT", 6);\n',
+    'DbJobAdapter.java': 'package ${PACKAGE};\n\nimport java.time.Instant;\nimport java.util.*;\nimport java.util.regex.Pattern;\n\n/**\n * DB 잡 라이브러리 버전 어댑터 계약(Java 쪽). 버전·라이브러리 고유 사실(테이블·상태 값·SQL·프로퍼티 키)은\n * 구현체(어댑터)에만 두고, 호출자(DbJobEnv 등)는 이 계약만 쓴다. Python 어댑터와 {@link #canonicalLines} 로 parity 를 검사한다.\n */\ninterface DbJobAdapter {\n    record Meta(Map<String, String> tables, Map<String, String> states, String instanceRecurring,\n',
+    'DbScheduler16Adapter.java': 'package ${PACKAGE};\n\nimport java.time.Instant;\nimport java.util.*;\nimport java.util.regex.Matcher;\nimport java.util.regex.Pattern;\n\n/** db-scheduler 16.x 어댑터(Python dbscheduler_v16 와 SQL·능력 parity). 테이블·SQL·스케줄 문법은 여기에만 둔다. */\npublic final class DbScheduler16Adapter implements DbJobAdapter {\n    private static final String RECURRING = "dbscheduler.recurring";\n    private static final String ONETIME = "dbscheduler.onetime";\n    private static final Pattern FIXED = Pattern.compile("^FIXED_DELAY\\\\|(\\\\d+)s$");\n',
+    'JobRunr9Adapter.java': 'package ${PACKAGE};\n\nimport java.sql.Timestamp;\nimport java.time.Instant;\nimport java.time.LocalDateTime;\nimport java.time.ZoneOffset;\nimport java.util.*;\n\n/** JobRunr 9.x 어댑터(Python jobrunr_v9 와 SQL·능력 parity). 테이블·상태 값·SQL 은 여기에만 둔다. */\npublic final class JobRunr9Adapter implements DbJobAdapter {\n    private static final String KIND = "jobrunr.recurring";\n    private static final String FIRST_FAILURE_MARKER = "FailedState";\n',
+}
+_t10f = Path(_tf.mkdtemp(prefix="bbtg-cl-stale10f-"))
+try:
+    (_t10f / "src/test/java/old4c").mkdir(parents=True)
+    (_t10f / "src/test/java/own").mkdir(parents=True)
+    for _n10f, _h10f in _T10F_4C_HEADS.items():
+        (_t10f / "src/test/java/old4c" / _n10f).write_text(_h10f.replace("package ${PACKAGE};", "package old4c;", 1), encoding="utf-8")
+    for _n10f in ("CronEval.java", "MiniJson.java", "JavaSerial.java", "SchemaDb.java"):   # 프로젝트 고유 일반 이름 — 검사 안 함
+        (_t10f / "src/test/java/own" / _n10f).write_text("package own;\nclass %s { /* 프로젝트 고유 */ }\n" % _n10f[:-5], encoding="utf-8")
+    (_t10f / "src/test/java/own/QuartzMeta.java").write_text("package own;\nclass QuartzMeta {}\n", encoding="utf-8")   # bbtg 전용 이름 — 내용 무관 stale
+    check("REQ-601b: 4c (83d12c4) copies of QuartzMeta/MiniJson/CronEval/DbJobAdapter/DbScheduler16Adapter/JobRunr9Adapter (no \"bbtg\" text) are stale; "
+          "project-own generic names (CronEval/MiniJson/JavaSerial/SchemaDb) pass; bbtg-specific name QuartzMeta is stale regardless of content",
+          sorted(x.split(" (")[1].split(":")[0] for x in _rr10.stale_support_classes(_t10f)),
+          sorted(["src/test/java/old4c/" + n for n in _T10F_4C_HEADS] + ["src/test/java/own/QuartzMeta.java"]))
+    check("REQ-601b: GENERIC_SUPPORT_NAMES = Db/WireMockStubs/MiniJson/CronEval/TestSchema/SchemaDb/JavaSerial (⊆ SUPPORT_CLASS_NAMES)",
+          (sorted(getattr(_rr10, "GENERIC_SUPPORT_NAMES", ())), set(getattr(_rr10, "GENERIC_SUPPORT_NAMES", ())) <= set(_rr10.SUPPORT_CLASS_NAMES)),
+          (sorted(["Db.java", "WireMockStubs.java", "MiniJson.java", "CronEval.java", "TestSchema.java", "SchemaDb.java", "JavaSerial.java"]), True))
+finally:
+    _shutil.rmtree(_t10f, ignore_errors=True)
+
+
 # 4d Task 3: source_layout (Module/Layout, Maven·Gradle 정적 해석)
 from common_lib.selftest_parts import source_layout as _sp_layout  # noqa: E402
 _sp_layout.run(check, _skips, (JAVAC, JAVA))
