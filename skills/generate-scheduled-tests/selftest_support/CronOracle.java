@@ -3,6 +3,7 @@ package bbtg.selftest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -31,8 +32,8 @@ public final class CronOracle {
 
     public static void main(String[] a) throws Exception {
         int k = 0, fk = 0;
-        for (String line : Files.readAllLines(Path.of(a[0]), StandardCharsets.UTF_8)) {
-            if (line.isBlank() || line.startsWith("#")) continue;
+        for (String line : Files.readAllLines(Paths.get(a[0]), StandardCharsets.UTF_8)) {
+            if (J8.isBlank(line) || line.startsWith("#")) continue;
             String[] f = line.split("\\|");
             if ("FIRE".equals(f[0])) { fire(f, fk++); continue; }
             f[0] = f[0].replace("{PIPE}", "|");

@@ -3,6 +3,7 @@ package bbtg.selftest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -58,9 +59,9 @@ public class SchemaProbe {
                     }
                 });
                 worker.start();
-                Path reg = Path.of(System.getProperty("test.schema.registry"));
+                Path reg = Paths.get(System.getProperty("test.schema.registry"));
                 long deadline = System.currentTimeMillis() + 20_000;
-                while (System.currentTimeMillis() < deadline && !(Files.exists(reg) && !Files.readString(reg).isBlank())) Thread.sleep(20);
+                while (System.currentTimeMillis() < deadline && !(Files.exists(reg) && !J8.isBlank(J8.readString(reg)))) Thread.sleep(20);
                 worker.interrupt();
                 worker.join(20_000);
                 return;
@@ -76,14 +77,14 @@ public class SchemaProbe {
                 r("hostUrl", TestSchema.rewriteDb("jdbc:mysql://localhost:13307/settledb?useSSL=false", "settledb_T1"));
                 r("containerUrl", TestSchema.rewriteDb("jdbc:mysql://db:3306/settledb", "settledb_T1"));
                 r("keepTz", TestSchema.rewriteDb("jdbc:mariadb://db:3306/settledb?timezone=UTC", "settledb_T1"));
-                String n = TestSchema.schemaName("x".repeat(55), "Tabcdefghij12340001");
+                String n = TestSchema.schemaName(J8.repeat("x", 55), "Tabcdefghij12340001");
                 r("nameLen", n.length());
-                r("namePrefix40", n.startsWith("x".repeat(40) + "_T"));
+                r("namePrefix40", n.startsWith(J8.repeat("x", 40) + "_T"));
                 r("name", n);
                 return;
             }
             case "--suite": {
-                suite(Path.of(a[1]));
+                suite(Paths.get(a[1]));
                 return;
             }
             default:
@@ -93,9 +94,9 @@ public class SchemaProbe {
 
     static void suite(Path work) throws Exception {
         Path biz = work.resolve("01-schema.sql"), shed = work.resolve("02-shedlock.sql"), broken = work.resolve("09-broken.sql");
-        Files.writeString(biz, "CREATE TABLE ORDERS (ID INT PRIMARY KEY, NOTE VARCHAR(20));\nINSERT INTO ORDERS VALUES (1, 'a;b');\n", StandardCharsets.UTF_8);
-        Files.writeString(shed, "CREATE TABLE shedlock (name VARCHAR(64) PRIMARY KEY, lock_until TIMESTAMP(3), locked_at TIMESTAMP(3), locked_by VARCHAR(255));\n", StandardCharsets.UTF_8);
-        Files.writeString(broken, "CREATE TABLE OK1 (ID INT);\nCREATE TABLEX BROKEN;\n", StandardCharsets.UTF_8);
+        J8.writeString(biz, "CREATE TABLE ORDERS (ID INT PRIMARY KEY, NOTE VARCHAR(20));\nINSERT INTO ORDERS VALUES (1, 'a;b');\n", StandardCharsets.UTF_8);
+        J8.writeString(shed, "CREATE TABLE shedlock (name VARCHAR(64) PRIMARY KEY, lock_until TIMESTAMP(3), locked_at TIMESTAMP(3), locked_by VARCHAR(255));\n", StandardCharsets.UTF_8);
+        J8.writeString(broken, "CREATE TABLE OK1 (ID INT);\nCREATE TABLEX BROKEN;\n", StandardCharsets.UTF_8);
 
         // (b)(e) 정상 생성: 순서 로그 + DDL 적용 + URL
         System.setProperty("test.schema.registry", work.resolve("reg-b.txt").toString());
@@ -136,8 +137,8 @@ public class SchemaProbe {
         // (h) 인프라 DDL 판정은 파일 이름만 — 상위 디렉터리 quartz-settle 의 업무 DDL 은 건너뛰고, Spring Batch 메타 DDL 은 적용 (최종 리뷰 #6·#7)
         Path qdir = Files.createDirectories(work.resolve("quartz-settle"));
         Path qbiz = qdir.resolve("00-init-schema.sql"), qbatch = qdir.resolve("01-spring-batch-schema.sql");
-        Files.writeString(qbiz, "CREATE TABLE INVOICE (ID INT PRIMARY KEY);\n", StandardCharsets.UTF_8);
-        Files.writeString(qbatch, "CREATE TABLE BATCH_JOB_INSTANCE (JOB_INSTANCE_ID BIGINT PRIMARY KEY);\n", StandardCharsets.UTF_8);
+        J8.writeString(qbiz, "CREATE TABLE INVOICE (ID INT PRIMARY KEY);\n", StandardCharsets.UTF_8);
+        J8.writeString(qbatch, "CREATE TABLE BATCH_JOB_INSTANCE (JOB_INSTANCE_ID BIGINT PRIMARY KEY);\n", StandardCharsets.UTF_8);
         System.setProperty("test.schema.registry", work.resolve("reg-h.txt").toString());
         System.setProperty("test.schema.ddl", qbiz + "," + qbatch + "," + shed);
         System.out.println("--- h");

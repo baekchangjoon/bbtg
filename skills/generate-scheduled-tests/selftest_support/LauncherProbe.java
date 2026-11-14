@@ -3,6 +3,7 @@ package bbtg.selftest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.time.Instant;
@@ -17,12 +18,12 @@ public class LauncherProbe {
 
     static void marker(String m) throws Exception {
         String log = System.getenv("FAKE_DOCKER_LOG");
-        if (log != null) Files.writeString(Path.of(log), "## " + m + "\n", StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        if (log != null) Files.write(Paths.get(log), ("## " + m + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 
     /** a[0] = batch-map 파일 — 그 디렉터리를 test.scheduled.batch-map-dir 로, 파일명(확장자 제외)을 entryStem 으로 쓴다. */
     public static void main(String[] a) throws Exception {
-        Path bmFile = Path.of(a[0]);
+        Path bmFile = Paths.get(a[0]);
         System.setProperty("test.scheduled.batch-map-dir", bmFile.getParent().toString());
         String stem = bmFile.getFileName().toString().replaceFirst("\\.json$", "");
         SchemaDb db = new SchemaDb("jdbc:h2:mem:launch;DB_CLOSE_DELAY=-1", "sa", "");
@@ -30,7 +31,7 @@ public class LauncherProbe {
 
         // REQ-116: start → awaitDb(즉시 충족) → stop → stop(두 번째는 docker 0회)
         marker("cycle");
-        ScheduledLauncher l = ScheduledLauncher.start("T1", stem, List.of("--x=1"), Duration.ofSeconds(5));
+        ScheduledLauncher l = ScheduledLauncher.start("T1", stem, J8.listOf("--x=1"), Duration.ofSeconds(5));
         r("116.container", l.containerName());
         r("116.awaitLog", l.awaitLog(Pattern.compile("Started \\S+ in [0-9.]+ seconds"), Duration.ofSeconds(3)));
         l.awaitDb(db, "SELECT COUNT(*) FROM EV", 0, Duration.ofSeconds(5));
@@ -40,7 +41,7 @@ public class LauncherProbe {
         marker("end-cycle");
 
         // REQ-115a: 2초 뒤 카운트 변화 → awaitDb 통과
-        ScheduledLauncher l2 = ScheduledLauncher.start("T2", stem, List.of(), Duration.ofSeconds(5));
+        ScheduledLauncher l2 = ScheduledLauncher.start("T2", stem, J8.listOf(), Duration.ofSeconds(5));
         Thread writer = new Thread(() -> {
             try { Thread.sleep(2_000); db.execute("INSERT INTO EV VALUES (1)"); } catch (Exception e) { throw new RuntimeException(e); }
         });
@@ -52,7 +53,7 @@ public class LauncherProbe {
 
         // REQ-115b·c: 타임아웃 → stop 후 미발화 진단
         marker("timeout");
-        ScheduledLauncher l3 = ScheduledLauncher.start("T3", stem, List.of(), Duration.ofSeconds(5));
+        ScheduledLauncher l3 = ScheduledLauncher.start("T3", stem, J8.listOf(), Duration.ofSeconds(5));
         try {
             l3.awaitDb(db, "SELECT COUNT(*) FROM EV", 99, Duration.ofSeconds(1));
             r("115b.message", "none");
@@ -82,12 +83,12 @@ public class LauncherProbe {
 
         // Fix round 1: 컨테이너 기동 뒤 run record 기록 실패 → stop + rm 후 예외
         String runDir = System.getProperty("test.batch.run-dir");
-        Path notADir = Path.of(runDir).resolveSibling("run-dir-is-a-file");
-        Files.writeString(notADir, "x");
+        Path notADir = Paths.get(runDir).resolveSibling("run-dir-is-a-file");
+        J8.writeString(notADir, "x");
         System.setProperty("test.batch.run-dir", notADir.toString());
         marker("record-fail");
         try {
-            ScheduledLauncher.start("T7", stem, List.of(), Duration.ofSeconds(5));
+            ScheduledLauncher.start("T7", stem, J8.listOf(), Duration.ofSeconds(5));
             r("recordFail", "none");
         } catch (java.io.IOException e) {
             r("recordFail", "IOException");
@@ -132,8 +133,8 @@ public class LauncherProbe {
 
         // REQ-162f: CronEval ↔ cron_eval 교차 — 공유 표 skills/common_lib/cron_parity_cases.txt (줄: cron|dialect|nowIso|zone|expected, '#' 주석)
         int k = 0;
-        for (String line : Files.readAllLines(Path.of(a[1]), StandardCharsets.UTF_8)) {
-            if (line.isBlank() || line.startsWith("#") || line.startsWith("FIRE|")) continue;     // FIRE 행은 아래에서 따로
+        for (String line : Files.readAllLines(Paths.get(a[1]), StandardCharsets.UTF_8)) {
+            if (J8.isBlank(line) || line.startsWith("#") || line.startsWith("FIRE|")) continue;     // FIRE 행은 아래에서 따로
             String[] f = line.split("\\|");
             f[0] = f[0].replace("{PIPE}", "|");                                                    // 크론 칸의 '|' 는 {PIPE} (cron4j 다중 패턴)
             String out;
@@ -148,7 +149,7 @@ public class LauncherProbe {
 
         // REQ-534a: 분 경계 1회 발화값 — FIRE|nowIso|lead_s|unit|zone|… → "<fireAtIso>|<cron>|<time>"
         int fk = 0;
-        for (String line : Files.readAllLines(Path.of(a[1]), StandardCharsets.UTF_8)) {
+        for (String line : Files.readAllLines(Paths.get(a[1]), StandardCharsets.UTF_8)) {
             if (!line.startsWith("FIRE|")) continue;
             String[] f = line.split("\\|");
             Instant fireAt = Instant.parse(f[1]).plusSeconds(Long.parseLong(f[2]));

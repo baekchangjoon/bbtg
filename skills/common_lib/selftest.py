@@ -2269,7 +2269,7 @@ check("SEC (fix wave F1): adapter.override_via is called only from config_source
       sorted("%s:%d" % (n, t.count(".override_via(")) for n, t in _ov_src.items() if ".override_via(" in t), ["config_sources.py:1"])
 _sl_src = (_REPO / "skills/generate-scheduled-tests/templates/ScheduledLauncher.java").read_text(encoding="utf-8")
 _jp = re.search(r"ENV_KEY_DENY_PREFIXES\s*=\s*\{([^}]*)\}", _sl_src)
-_jn = re.search(r"ENV_KEY_DENY_NAMES\s*=\s*java\.util\.Set\.of\(([^)]*)\)", _sl_src)
+_jn = re.search(r"ENV_KEY_DENY_NAMES\s*=\s*(?:java\.util\.Set\.of|J8\.setOf)\(([^)]*)\)", _sl_src)   # 4d: J8.setOf (Java 8)
 check("SEC parity: Java ENV_KEY_DENY_* == Python config_sources",
       (re.findall(r'"([^"]+)"', _jp.group(1)) if _jp else None, sorted(re.findall(r'"([^"]+)"', _jn.group(1))) if _jn else None),
       (list(_cfg.ENV_KEY_DENY_PREFIXES), sorted(_cfg.ENV_KEY_DENY_NAMES)))

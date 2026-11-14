@@ -33,6 +33,7 @@ PKG = "bbtg.selftest"
 # 부록 A.1 정본 매니페스트 순서 (스킬 디렉터리, 클래스)
 MANIFEST = (("generate-batch-tests", "BatchLauncher"), ("generate-batch-tests", "Db"),
             ("common_lib", "SchemaDb"), ("common_lib", "TestSchema"), ("common_lib", "J8"),   # 4d: BatchLauncher 가 J8 헬퍼를 쓴다
+            ("common_lib", "J8Http"),   # 4d Task 9: WireMockStubs 가 J8Http 로 보낸다
             ("generate-scheduled-tests", "MiniJson"), ("generate-scheduled-tests", "WireMockStubs"),
             ("generate-listener-tests", "ListenerEnv"), ("generate-listener-tests", "KafkaProbe"),
             ("generate-listener-tests", "RabbitProbe"), ("generate-listener-tests", "ListenerLauncher"))

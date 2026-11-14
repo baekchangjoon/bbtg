@@ -3,6 +3,7 @@ package bbtg.selftest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
@@ -18,8 +19,8 @@ public final class LibOracle {
         int k = 0;
         com.cronutils.parser.CronParser unixParser = new com.cronutils.parser.CronParser(
                 com.cronutils.model.definition.CronDefinitionBuilder.instanceDefinitionFor(com.cronutils.model.CronType.UNIX));
-        for (String line : Files.readAllLines(Path.of(a[0]), StandardCharsets.UTF_8)) {
-            if (line.isBlank() || line.startsWith("#") || line.startsWith("FIRE|")) continue;
+        for (String line : Files.readAllLines(Paths.get(a[0]), StandardCharsets.UTF_8)) {
+            if (J8.isBlank(line) || line.startsWith("#") || line.startsWith("FIRE|")) continue;
             String[] f = line.split("\\|");
             String cron = f[0].replace("{PIPE}", "|");
             Instant now = Instant.parse(f[2]);

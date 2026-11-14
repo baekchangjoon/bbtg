@@ -75,6 +75,7 @@ def _sources(dest: Path, pkg: str, with_wiremock=False, with_fake=True):
     pairs = [(_REPO / "skills" / d / ("java_templates" if d == "common_lib" else "templates") / (n + ".java")) for d, n in SUPPORT_CLASSES]
     if with_wiremock:
         pairs.append(_REPO / "skills/generate-scheduled-tests/templates/WireMockStubs.java")
+        pairs.append(_REPO / "skills/common_lib/java_templates/J8Http.java")                 # 4d Task 9: WireMockStubs 가 J8Http 로 보낸다
     pairs += [TEMPLATES / (n + ".java") for n in DBJOB_CLASSES]
     if with_fake:
         pairs.append(SUPPORT / "FakeAdapter.java")
@@ -660,7 +661,7 @@ def _valid_compile():
     out.mkdir(parents=True, exist_ok=True)
     c = subprocess.run([JAVAC, "--release", "17", "-encoding", "UTF-8", "-cp", cpf.read_text(encoding="utf-8").strip(), "-d", str(out)] + files,
                        capture_output=True, text=True, timeout=300)
-    check("REQ-369d: dbjob-valid 3종 + 지원 클래스·어댑터 fixture classpath 컴파일", (len(files) - len(SUPPORT_CLASSES) - 1 - len(DBJOB_CLASSES), c.returncode,
+    check("REQ-369d: dbjob-valid 3종 + 지원 클래스·어댑터 fixture classpath 컴파일", (len(files) - len(SUPPORT_CLASSES) - 2 - len(DBJOB_CLASSES), c.returncode,   # 2 = WireMockStubs + J8Http (4d)
                                                                                      c.stderr[-1500:] if c.returncode else ""), (3, 0, ""))
 
 

@@ -23,6 +23,9 @@ _SKILL = Path(__file__).resolve().parent
 _ROOT = _SKILL.parent.parent
 sys.path.insert(0, str(_SKILL.parent))
 from common_lib.cron_eval import PARITY_CASES, evaluate_case, fire_cases, parity_cases  # noqa: E402
+from common_lib import java_level as _jl  # noqa: E402
+from common_lib import run_resources as _rr  # noqa: E402
+from common_lib.selftest_support.closures import BOOT2_CLOSURE, BOOT3_CLOSURE, m2_paths  # noqa: E402
 
 _results, _skips = [], []
 _T11_PROCS = []          # 4c Task 11 백그라운드 NonBootProbe — 중간 실패로 _t11_finish 를 못 지나도 main 이 정리한다
@@ -59,7 +62,7 @@ OVERRIDE = TEMPLATES / "override" / "io" / "bbtg" / "override"
 SUPPORT = _SKILL / "selftest_support"
 FIXTURE = _ROOT / "tests" / "springboot-scheduled"
 SUPPORT_CLASSES = ("BatchLauncher", "BatchMeta", "Db")                       # 1차 generate-batch-tests/templates
-COMMON_CLASSES = ("SchemaDb", "TestSchema", "J8")                             # common_lib/java_templates (4d: BatchLauncher 가 J8 헬퍼를 쓴다)
+COMMON_CLASSES = ("SchemaDb", "TestSchema", "J8", "J8Http")                   # common_lib/java_templates (4d: J8·J8Http 헬퍼 — BatchLauncher·ScheduledLauncher·InvokeLauncher)
 SCHEDULED_CLASSES = ("ScheduledLauncher", "InvokeLauncher", "QuartzMeta", "MiniJson", "CronEval")
 OVERRIDE_SOURCES = ("BbtgOverrideConfig", "NoopTaskScheduler", "InvokeRunner", "QuartzTriggerRunner")
 PKG = "bbtg.selftest"
@@ -124,7 +127,7 @@ _JAVA_SKIP_REASON = ""
 if not (JAVAC and JAVA):
     _JAVA_SKIP_REASON = "JDK 없음"
 elif _javac_major(JAVAC) < 17:
-    _JAVA_SKIP_REASON = "javac %d < 17 (템플릿은 record/Files.readString 사용; JAVA_HOME 을 JDK 17+ 로 지정)" % _javac_major(JAVAC)
+    _JAVA_SKIP_REASON = "javac %d < 17 — 도구 JDK 17 필요(`--release 8` 컴파일은 JDK 17에서; JAVA_HOME 을 JDK 17+ 로 지정)" % _javac_major(JAVAC)
 
 _WORK = Path(tempfile.mkdtemp(prefix="bbtg-gst-selftest-"))
 FAKE = str(SUPPORT / "FakeDocker.sh")
@@ -182,8 +185,16 @@ def _no_quartz(cp):
     return os.pathsep.join(x for x in cp.split(os.pathsep) if not re.search(r"(^|[/\\])quartz-\d[\w.\-]*\.jar$", x))
 
 
+def _javac8(cp, dest, files, timeout=300):
+    """javac --release 8 (4d REQ-601a) — 공통 플래그는 java_level.javac_common_flags (도구 21+ → -proc:full, release<11 → -Xlint:-options)."""
+    cmd = [JAVAC, "--release", "8", "-encoding", "UTF-8"] + _jl.javac_common_flags(_javac_major(JAVAC), 8)
+    if cp:
+        cmd += ["-cp", cp]
+    return subprocess.run(cmd + ["-d", str(dest)] + [str(f) for f in files], capture_output=True, text=True, timeout=timeout)
+
+
 def compile_all(dest: Path, include_quartz=True):
-    """지원 클래스 10종(${PACKAGE}→bbtg.selftest) + override 소스 + selftest_support 를 javac --release 17 로 컴파일한다.
+    """지원 클래스 10종(${PACKAGE}→bbtg.selftest) + override 소스 + selftest_support 를 javac --release 8 로 컴파일한다 (4d: 4c 까지는 --release 17).
     include_quartz=False: Quartz jar 를 classpath 에서 빼고 QuartzTriggerRunner·QuartzProbe 를 제외 (Quartz 없는 SUT 재현)."""
     src = dest.parent / (dest.name + "-src")
     src.mkdir(parents=True, exist_ok=True)
@@ -202,7 +213,138 @@ def compile_all(dest: Path, include_quartz=True):
     cp = CP.replace(str(_WORK / "classes"), str(dest))
     if not include_quartz:
         cp = _no_quartz(cp)
-    return subprocess.run([JAVAC, "--release", "17", "-encoding", "UTF-8", "-cp", cp, "-d", str(dest)] + files, capture_output=True, text=True, timeout=300)
+    return _javac8(cp, dest, files)
+
+
+# ─── 4d Task 9: scheduled 템플릿 + override Java 8 (REQ-601a), Spring 5·6 이중 호환 (REQ-586d), 2행 표식 (REQ-601b) ───
+import struct as _struct
+_J8_DEFAULT_HOME = Path.home() / "Library/Java/JavaVirtualMachines/corretto-1.8.0_382/Contents/Home"   # 계획 Global Constraints J8
+_JDK8_HOME = os.environ.get("BBTG_JDK8_HOME") or (str(_J8_DEFAULT_HOME) if (_J8_DEFAULT_HOME / "bin" / "java").exists() else "")
+CLOSURES = {"boot2": BOOT2_CLOSURE, "boot3": BOOT3_CLOSURE}
+NOOP_METHODS = ("schedule(Runnable,Trigger)", "schedule(Runnable,Instant)", "scheduleAtFixedRate(Runnable,Instant,Duration)",
+                "scheduleAtFixedRate(Runnable,Duration)", "scheduleWithFixedDelay(Runnable,Instant,Duration)", "scheduleWithFixedDelay(Runnable,Duration)",
+                "schedule(Runnable,Date)", "scheduleAtFixedRate(Runnable,Date,long)", "scheduleAtFixedRate(Runnable,long)",
+                "scheduleWithFixedDelay(Runnable,Date,long)", "scheduleWithFixedDelay(Runnable,long)")
+
+
+def _class_majors(root):
+    out = {}
+    for f in sorted(Path(root).rglob("*.class")):
+        with open(f, "rb") as fh:
+            out[f.relative_to(root).as_posix()] = _struct.unpack(">I", fh.read(8)[4:])[0]
+    return out
+
+
+def _closure_cp(closure):
+    """Task 0 폐포 → ~/.m2 jar classpath. 없는 jar 가 있으면 (None, 사유)."""
+    jars = m2_paths(CLOSURES[closure])
+    missing = [j.name for j in jars if not j.exists()]
+    if missing:
+        return None, "SKIP: run Task 0 fetch-deps.sh (%s 폐포 jar 없음: %s)" % (closure, ", ".join(missing[:5]))
+    return os.pathsep.join(str(j) for j in jars), ""
+
+
+def _compile_templates(release, closure):
+    """scheduled 가족 지원 클래스 전부(1차 BatchLauncher·BatchMeta·Db + 공통 SchemaDb·TestSchema·J8·J8Http + scheduled 6종 — WireMockStubs 포함)와
+    override 4종을 Task 0 의존 폐포(boot2 | boot3) 만으로 javac --release <release> 컴파일한다.
+    반환 (CompletedProcess|None, class major dict, 출력 디렉터리, skip 사유)."""
+    cp, why = _closure_cp(closure)
+    if cp is None:
+        return None, {}, None, why
+    src = _WORK / ("closure-%s-src" % closure)
+    dest = _WORK / ("closure-%s-classes" % closure)
+    src.mkdir(parents=True, exist_ok=True)
+    dest.mkdir(parents=True, exist_ok=True)
+    files = []
+    for d, names in ((BATCH_TEMPLATES, SUPPORT_CLASSES), (COMMON_TEMPLATES, COMMON_CLASSES), (TEMPLATES, SCHEDULED_CLASSES + ("WireMockStubs",))):
+        for n in names:
+            (src / (n + ".java")).write_text((d / (n + ".java")).read_text(encoding="utf-8").replace("${PACKAGE}", PKG), encoding="utf-8")
+            files.append(src / (n + ".java"))
+    files += [OVERRIDE / (n + ".java") for n in OVERRIDE_SOURCES]
+    cmd = [JAVAC, "--release", str(release), "-encoding", "UTF-8"] + _jl.javac_common_flags(_javac_major(JAVAC), release) + ["-cp", cp, "-d", str(dest)]
+    r = subprocess.run(cmd + [str(f) for f in files], capture_output=True, text=True, timeout=300)
+    return r, _class_majors(dest), dest, ""
+
+
+def _errors(r):
+    return [l for l in (r.stderr or "").splitlines() if ": error:" in l][:20]
+
+
+def _top_classes(majors):
+    return sorted({k.split("$")[0].split("/")[-1].replace(".class", "") for k in majors})
+
+
+def _closure_checks():
+    """REQ-601a (boot3 폐포) · REQ-586d (boot2 폐포) 컴파일 + NoopTaskScheduler no-op 양쪽 classpath."""
+    want = sorted(SUPPORT_CLASSES + COMMON_CLASSES + SCHEDULED_CLASSES + ("WireMockStubs",) + OVERRIDE_SOURCES)
+    out = {}
+    for closure in ("boot3", "boot2"):
+        r, majors, dest, why = _compile_templates(8, closure)
+        name = ("REQ-601a: scheduled templates + override javac --release 8 on boot3 closure (0 errors, all class major 52)" if closure == "boot3" else
+                "REQ-586d: override templates compile on boot2 closure (Boot 2.7.18 + Spring 5.3.39 + Batch 4.3.10)")
+        if r is None:
+            skip(name, why)
+            continue
+        check(name, (r.returncode, _errors(r), _top_classes(majors), sorted(set(majors.values()))), (0, [], want, [52]))
+        out[closure] = (r.returncode, dest)
+        print("  %s closure: %d class files, majors=%s" % (closure, len(majors), sorted(set(majors.values()))))
+    # NoopTaskScheduler — 같은 프로브 소스를 각 폐포로 --release 8 컴파일하고 JDK 17 (boot2 는 JDK 8 도) 로 실행
+    results = {}
+    for closure in ("boot2", "boot3"):
+        if closure not in out or out[closure][0] != 0:
+            results[closure] = ["<templates did not compile on %s>" % closure]
+            continue
+        cp, _ = _closure_cp(closure)
+        pdest = _WORK / ("noop-probe-%s" % closure)
+        pdest.mkdir(parents=True, exist_ok=True)
+        pc = _javac8(os.pathsep.join([str(out[closure][1]), cp]), pdest, [SUPPORT / "NoopSchedulerProbe.java"])
+        if pc.returncode != 0:
+            results[closure] = ["<probe compile failed> " + " | ".join(_errors(pc))]
+            continue
+        runs = [("jdk17", JAVA)]
+        if closure == "boot2" and _JDK8_HOME and (Path(_JDK8_HOME) / "bin" / "java").exists():
+            runs.append(("jdk8", str(Path(_JDK8_HOME) / "bin" / "java")))
+        for label, jbin in runs:
+            pr = subprocess.run([jbin, "-cp", os.pathsep.join([str(pdest), str(out[closure][1]), cp]), PKG + ".NoopSchedulerProbe"],
+                                capture_output=True, text=True, timeout=120)
+            results["%s/%s" % (closure, label)] = pr.stdout.splitlines() + ([] if pr.returncode == 0 else ["<exit %d> %s" % (pr.returncode, pr.stderr[-400:])])
+    expected = ["%s=Never cancelled=true done=false" % m for m in NOOP_METHODS] + ["declared=11", "ran=false"]
+    got = {k: [l for l in v if not l.startswith("spring=")] for k, v in results.items()}
+    springs = {k: [l for l in v if l.startswith("spring=")] for k, v in results.items()}
+    check("REQ-586d: NoopTaskScheduler no-op on Spring 5 and Spring 6 (10 methods → Never, task not run)",
+          ({k: got[k] == expected for k in sorted(got)}, springs.get("boot2/jdk17"), springs.get("boot3/jdk17"),
+           {k: [l for l in got[k] if l not in expected] for k in sorted(got)}),
+          ({k: True for k in sorted(got)} if got else {"<none>": True}, ["spring=5.3.39"], ["spring=6.1.14"], {k: [] for k in sorted(got)}))
+    if "boot2/jdk8" in results:
+        print("  NoopSchedulerProbe JDK 8 (%s): %d lines" % (_JDK8_HOME, len(results["boot2/jdk8"])))
+
+
+def _marker_checks():
+    """REQ-601b (R-7): SKILL.md 절차대로 1행 package ${PACKAGE}; 만 치환해 복사한 scheduled 가족 사본(+ override io.bbtg.override 는 1행 고정) —
+    2행이 SUPPORT_VERSION_LINE 이고 stale_support_classes 가 비어야 한다. Java 불필요."""
+    proj = Path(tempfile.mkdtemp(prefix="bbtg-gst-marker-"))
+    try:
+        pkg_dir = proj / "src/test/java/com/x"
+        ovr_dir = proj / "src/test/java/io/bbtg/override"
+        pkg_dir.mkdir(parents=True)
+        ovr_dir.mkdir(parents=True)
+        line2, bad_line1 = {}, []
+        fam = [(TEMPLATES, n, "package ${PACKAGE};", "package com.x;", pkg_dir) for n in SCHEDULED_CLASSES + ("WireMockStubs",)]
+        fam += [(COMMON_TEMPLATES, n, "package ${PACKAGE};", "package com.x;", pkg_dir) for n in ("J8", "J8Http")]
+        fam += [(OVERRIDE, n, "package io.bbtg.override;", "package io.bbtg.override;", ovr_dir) for n in OVERRIDE_SOURCES]
+        for d, n, line1, sub, out_dir in fam:
+            ls = (d / (n + ".java")).read_text(encoding="utf-8").split("\n")
+            if ls[0] != line1:
+                bad_line1.append(n)
+            ls[0] = sub
+            (out_dir / (n + ".java")).write_text("\n".join(ls), encoding="utf-8")
+            line2[n] = ls[1] if len(ls) > 1 else ""
+        bbtg_less = sorted(n for d, n, _a, _b, _c in fam if "bbtg" not in (d / (n + ".java")).read_text(encoding="utf-8").lower())
+        check("REQ-601b: copy-and-substitute keeps marker — scheduled family (incl. override package io.bbtg.override)",
+              (bad_line1, sorted(n for n, l in line2.items() if l != _rr.SUPPORT_VERSION_LINE), bbtg_less, _rr.stale_support_classes(proj)),
+              ([], [], [], []))
+    finally:
+        shutil.rmtree(proj, ignore_errors=True)
 
 
 def write_json(name, obj):
@@ -218,6 +360,8 @@ def dry_run(bm, allowance, extra=(), now="2026-10-17T09:00:00Z", props=()):
 
 
 def run_checks():
+    # ---------- 4d Task 9: 의존 폐포 두 벌 컴파일 + NoopTaskScheduler 이중 호환 ----------
+    _closure_checks()
     # ---------- 컴파일 ----------
     t0 = time.time()
     firsts = {n: (d / (n + ".java")).read_text(encoding="utf-8").split("\n", 1)[0]
@@ -227,7 +371,7 @@ def run_checks():
     check("부록 A.1: override 4종 고정 패키지 io.bbtg.override", [(OVERRIDE / (n + ".java")).read_text(encoding="utf-8").split("\n", 1)[0] for n in OVERRIDE_SOURCES],
           ["package io.bbtg.override;"] * 4)
     r = compile_all(_WORK / "classes")
-    check("REQ-118: 템플릿 10종 + override 4종 + selftest_support javac --release 17 컴파일", (r.returncode, r.stderr[-1500:] if r.returncode else ""), (0, ""))
+    check("REQ-118: 템플릿 10종 + override 4종 + selftest_support javac --release 17 컴파일 (4d: --release 8)", (r.returncode, r.stderr[-1500:] if r.returncode else ""), (0, ""))
     if r.returncode != 0:
         print("  ❌ 컴파일 실패 — 이후 Java 케이스를 중단합니다\n" + r.stderr)
         return
@@ -476,7 +620,7 @@ def run_checks():
         for n in names:
             (nosl_src / (n + ".java")).write_text((d / (n + ".java")).read_text(encoding="utf-8").replace("${PACKAGE}", PKG), encoding="utf-8")
             nosl_files.append(str(nosl_src / (n + ".java")))
-    nc = subprocess.run([JAVAC, "--release", "17", "-encoding", "UTF-8", "-d", str(nosl_cls)] + nosl_files, capture_output=True, text=True, timeout=120)
+    nc = _javac8("", nosl_cls, nosl_files, timeout=120)
     check("REQ-542a(Task 21 Minor #2): InvokeLauncher compiles without ScheduledLauncher (3b dbjob copies)", (nc.returncode, nc.stderr[-600:]), (0, ""))
     (inv_maps / "y-m-dup.json").unlink()
     e14 = dict(os.environ, OUT_ARGV=str(inv / "T14.argv"), OUT_CFG=str(inv / "T14.cfg"), TGT="com.x.Y#m")
@@ -609,8 +753,7 @@ def run_checks():
         lib_cp = os.pathsep.join([CP, libs])
         lib_dest = _WORK / "libclasses"
         lib_dest.mkdir(exist_ok=True)
-        lc = subprocess.run([JAVAC, "--release", "17", "-encoding", "UTF-8", "-cp", lib_cp + os.pathsep + str(_WORK / "classes"), "-d", str(lib_dest), str(SUPPORT / "LibOracle.java")],
-                            capture_output=True, text=True, timeout=300)
+        lc = _javac8(lib_cp + os.pathsep + str(_WORK / "classes"), lib_dest, [SUPPORT / "LibOracle.java"])
         check("LibOracle 컴파일", (lc.returncode, lc.stderr[-800:]), (0, ""))
         lo = subprocess.run([JAVA, "-Dfile.encoding=UTF-8", "-cp", os.pathsep.join([str(lib_dest), lib_cp]), PKG + ".LibOracle", str(PARITY_CASES)], capture_output=True, text=True, timeout=300)
         lv = rvals(lo.stdout)
@@ -763,8 +906,7 @@ def run_checks():
     solo.mkdir(exist_ok=True)
     for n in ("SchemaDb", "TestSchema"):
         (solo / (n + ".java")).write_text((COMMON_TEMPLATES / (n + ".java")).read_text(encoding="utf-8").replace("${PACKAGE}", PKG), encoding="utf-8")
-    sc = subprocess.run([JAVAC, "--release", "17", "-encoding", "UTF-8", "-d", str(_WORK / "solo-classes"), str(solo / "SchemaDb.java"), str(solo / "TestSchema.java")],
-                        capture_output=True, text=True, timeout=120)
+    sc = _javac8("", _WORK / "solo-classes", [solo / "SchemaDb.java", solo / "TestSchema.java"], timeout=120)
     check("Final#11: SchemaDb·TestSchema 만으로 컴파일 (Db 의존 없음)", (sc.returncode, sc.stderr[-600:]), (0, ""))
 
     # ---------- REQ-130 / 131 / 136: TestSchema ----------
@@ -1891,6 +2033,7 @@ def _t11_finish(st):
 
 def main():
     try:
+        _marker_checks()
         if _JAVA_SKIP_REASON:
             skip("REQ-112~136, 162, 166 (JVM)", _JAVA_SKIP_REASON)
         else:

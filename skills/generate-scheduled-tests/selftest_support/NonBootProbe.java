@@ -2,6 +2,7 @@ package bbtg.selftest;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -32,7 +33,7 @@ public class NonBootProbe {
                 Thread.sleep(ms);
                 db.execute(sql);
                 String flag = System.getProperty("probe.exitFlag");                       // 4c Task 17: 효과 직후 SUT 종료 흉내 (FakeDocker FAKE_DOCKER_EXIT_FLAG)
-                if (flag != null) Files.writeString(Path.of(flag), "exited");
+                if (flag != null) J8.writeString(Paths.get(flag), "exited");
             } catch (Exception e) {
                 throw new RuntimeException(e);
             }
@@ -41,21 +42,21 @@ public class NonBootProbe {
         t.start();
     }
 
-    static String fileOrNone(Path p) throws Exception { return p != null && Files.isRegularFile(p) ? Files.readString(p) : "none"; }
+    static String fileOrNone(Path p) throws Exception { return p != null && Files.isRegularFile(p) ? J8.readString(p) : "none"; }
 
     static String tid() { return System.getProperty("probe.tid", "T1"); }
 
     /** conf 안의 ${NOW_MS+<n>} → 지금(epoch ms) + n — 가짜 agent 로그의 fire_real_ms 를 시나리오 시작 시각 기준으로 만든다 (4c Task 11). */
     static String nowTokens(String conf) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\$\\{NOW_MS\\+(\\d+)\\}").matcher(conf);
-        StringBuilder sb = new StringBuilder();
+        StringBuffer sb = new StringBuffer();                                     // Matcher.appendReplacement(StringBuilder) 는 Java 9+ (4d: --release 8)
         long now = System.currentTimeMillis();
         while (m.find()) m.appendReplacement(sb, String.valueOf(now + Long.parseLong(m.group(1))));
         return m.appendTail(sb).toString();
     }
 
     public static void main(String[] a) throws Exception {
-        if ("batch".equals(a[0])) { batch(Path.of(a[1])); return; }
+        if ("batch".equals(a[0])) { batch(Paths.get(a[1])); return; }
         scenario(a);
     }
 
@@ -65,7 +66,7 @@ public class NonBootProbe {
     static void batch(Path plan) throws Exception {
         String confPath = System.getenv("FAKE_DOCKER_CONF");
         java.util.Set<String> prev = new java.util.HashSet<>();
-        for (Object o : MiniJson.list(MiniJson.parse("{\"p\":" + Files.readString(plan) + "}").get("p"))) {
+        for (Object o : MiniJson.list(MiniJson.parse("{\"p\":" + J8.readString(plan) + "}").get("p"))) {
             Map<String, Object> item = MiniJson.map(o);
             for (String k : prev) System.clearProperty(k);
             prev.clear();
@@ -73,8 +74,8 @@ public class NonBootProbe {
                 System.setProperty(e.getKey(), MiniJson.str(e.getValue()));
                 prev.add(e.getKey());
             }
-            if (confPath != null) Files.writeString(Path.of(confPath), nowTokens(MiniJson.str(item.getOrDefault("conf", ""))));
-            Path rec = Path.of(System.getProperty("test.batch.run-dir", "."), tid() + ".json");
+            if (confPath != null) J8.writeString(Paths.get(confPath), nowTokens(MiniJson.str(item.getOrDefault("conf", ""))));
+            Path rec = Paths.get(System.getProperty("test.batch.run-dir", "."), tid() + ".json");
             Files.deleteIfExists(rec);
             System.out.println("=== " + MiniJson.str(item.get("id")));
             List<String> args = new java.util.ArrayList<>();
@@ -84,7 +85,7 @@ public class NonBootProbe {
             } catch (Throwable t) {
                 r("probeError", first(t));
             }
-            r("record", Files.exists(rec) ? Files.readString(rec) : "{}");
+            r("record", Files.exists(rec) ? J8.readString(rec) : "{}");
         }
         System.out.println("=== END");
     }
@@ -98,7 +99,7 @@ public class NonBootProbe {
         if ("signal".equals(sc)) { signal(a); return; }
         if ("guard".equals(sc)) { guard(a); return; }
         if ("coexparse".equals(sc)) { coexparse(a); return; }
-        Path bm = Path.of(a[1]);
+        Path bm = Paths.get(a[1]);
         System.setProperty("test.scheduled.batch-map-dir", bm.getParent().toString());
         String stem = bm.getFileName().toString().replaceFirst("\\.json$", "");
         List<String> extra = Arrays.asList(a).subList(2, a.length);
@@ -112,8 +113,8 @@ public class NonBootProbe {
         ScheduledLauncher.Effect target = ScheduledLauncher.Effect.dbWrite("heartbeat", null);
         String cfgDir = System.getProperty("test.scheduled.agent-cfg-dir", "");
         String ovBase = System.getProperty("test.scheduled.overlay-dir", "");
-        Path cfg = cfgDir.isEmpty() ? null : Path.of(cfgDir, tid() + ".properties");
-        Path ov = ovBase.isEmpty() ? null : Path.of(ovBase, tid(), "app.properties");
+        Path cfg = cfgDir.isEmpty() ? null : Paths.get(cfgDir, tid() + ".properties");
+        Path ov = ovBase.isEmpty() ? null : Paths.get(ovBase, tid(), "app.properties");
         Instant t0 = Instant.now();
         r("t0", t0.toEpochMilli());
         ScheduledLauncher sut = null;
@@ -193,7 +194,7 @@ public class NonBootProbe {
 
     /** overlay <case.json> — {"src": 원본, "kv": {키: 값}} → ScheduledLauncher.overlayContent 결과 (Python config_sources.overlay_content 대조). */
     static void overlay(String[] a) throws Exception {
-        Map<String, Object> c = MiniJson.parse(Files.readString(Path.of(a[1])));
+        Map<String, Object> c = MiniJson.parse(J8.readString(Paths.get(a[1])));
         Map<String, String> kv = new java.util.LinkedHashMap<>();
         for (Map.Entry<String, Object> e : MiniJson.map(c.get("kv")).entrySet()) kv.put(e.getKey(), MiniJson.str(e.getValue()));
         r("out", ScheduledLauncher.overlayContent(MiniJson.str(c.get("src")), kv));
@@ -202,7 +203,7 @@ public class NonBootProbe {
 
     /** agent.json 의 batch-map agent 를 직렬화 — serialize <agent.json> <periodMs|-> [fireSite…]. */
     static void serialize(String[] a) throws Exception {
-        Map<String, Object> agent = MiniJson.parse(Files.readString(Path.of(a[1])));
+        Map<String, Object> agent = MiniJson.parse(J8.readString(Paths.get(a[1])));
         Long period = "-".equals(a[2]) ? null : Long.parseLong(a[2]);
         try {
             r("ser", ScheduledLauncher.serializeAgent(agent, period, new LinkedHashSet<>(Arrays.asList(a).subList(3, a.length))));
@@ -215,7 +216,7 @@ public class NonBootProbe {
     /** fire <batch-map.json> <now ISO> <leadS> — 4c: ScheduledLauncher.fireAtFor(정적, 리플렉션) + buildArgs 치환 결과 (fireAt·args).
      *  리플렉션: 구현 전(red)에도 이 probe 가 컴파일되어 기존 검사가 그대로 돈다. */
     static void fire(String[] a) throws Exception {
-        Map<String, Object> entry = MiniJson.parse(Files.readString(Path.of(a[1])));
+        Map<String, Object> entry = MiniJson.parse(J8.readString(Paths.get(a[1])));
         Instant now = Instant.parse(a[2]);
         long lead = Long.parseLong(a[3]);
         List<String> all = new java.util.ArrayList<>();
@@ -230,7 +231,7 @@ public class NonBootProbe {
                 throw e.getCause() instanceof Exception ? (Exception) e.getCause() : new RuntimeException(e.getCause());
             }
             r("fireAt", fireAt == null ? "null" : fireAt.toString());
-            r("args", String.join(" ; ", ScheduledLauncher.buildArgs(entry, List.of(), fireAt == null ? now : fireAt, Duration.ZERO, false)));
+            r("args", String.join(" ; ", ScheduledLauncher.buildArgs(entry, J8.listOf(), fireAt == null ? now : fireAt, Duration.ZERO, false)));
         } catch (NoSuchMethodException e) {
             r("fireAt", "NoSuchMethod fireAtFor");
         } catch (Exception e) {
@@ -241,14 +242,14 @@ public class NonBootProbe {
 
     /** signal <agent.json> — ScheduledLauncher.agentSignal (Python readiness.agent_signal 대조). */
     static void signal(String[] a) throws Exception {
-        r("sig", ScheduledLauncher.agentSignal(MiniJson.parse(Files.readString(Path.of(a[1])))));
+        r("sig", ScheduledLauncher.agentSignal(MiniJson.parse(J8.readString(Paths.get(a[1])))));
         r("end", "ok");
     }
 
     /** guard <batch-map.json> <now ISO> <windowS> — ScheduledLauncher.guardCoexisting 결과 (OK | FAIL <메시지 첫 줄>). */
     static void guard(String[] a) throws Exception {
         try {
-            ScheduledLauncher.guardCoexisting(MiniJson.parse(Files.readString(Path.of(a[1]))), Instant.parse(a[2]), Long.parseLong(a[3]));
+            ScheduledLauncher.guardCoexisting(MiniJson.parse(J8.readString(Paths.get(a[1]))), Instant.parse(a[2]), Long.parseLong(a[3]));
             r("guard", "OK");
         } catch (AssertionError e) {
             r("guard", "FAIL " + e.getMessage().split("\n")[0]);

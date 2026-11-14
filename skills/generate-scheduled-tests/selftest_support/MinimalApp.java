@@ -65,7 +65,7 @@ public class MinimalApp {
         app.addListeners(new ApplicationListener<ApplicationStartedEvent>() {
             @Override public void onApplicationEvent(ApplicationStartedEvent e) { startedAt = System.currentTimeMillis(); }
         });
-        List<String> a = new ArrayList<>(List.of("--spring.main.sources=io.bbtg.override.BbtgOverrideConfig", "--spring.main.web-application-type=none",
+        List<String> a = new ArrayList<>(J8.listOf("--spring.main.sources=io.bbtg.override.BbtgOverrideConfig", "--spring.main.web-application-type=none",
                 "--logging.level.root=WARN", "--spring.application.name=" + name, "--spring.datasource.generate-unique-name=true"));
         a.addAll(Arrays.asList(args));
         return app.run(a.toArray(new String[0]));
@@ -103,7 +103,7 @@ public class MinimalApp {
     /** exit=true 로 호출하고 EXIT_HOOK 이 캡처한 코드를 기록한다. */
     static void invoke(String name, String target, List<Class<?>> extra, String... more) {
         header(name);
-        List<String> a = new ArrayList<>(List.of("--bbtg.invoke.target=" + target, "--bbtg.invoke.exit=true"));
+        List<String> a = new ArrayList<>(J8.listOf("--bbtg.invoke.target=" + target, "--bbtg.invoke.exit=true"));
         a.addAll(Arrays.asList(more));
         ConfigurableApplicationContext ctx;
         try {
@@ -122,7 +122,7 @@ public class MinimalApp {
         if (args.length >= 1 && "args".equals(args[0])) {                // 임의 --인자로 최소 컨텍스트 1회 기동 (REQ-339: mode 별 stdout)
             BbtgOverrideConfig.EXIT_HOOK = EXIT::set;
             header("args");
-            ConfigurableApplicationContext ctx = boot("args", List.of(), Arrays.copyOfRange(args, 1, args.length));
+            ConfigurableApplicationContext ctx = boot("args", J8.listOf(), Arrays.copyOfRange(args, 1, args.length));
             Thread.sleep(500);
             closeQuietly(ctx);
             return;
@@ -133,7 +133,7 @@ public class MinimalApp {
 
         if (all || want.contains("noop")) {                             // REQ-120a, REQ-166c
             header("noop");
-            ConfigurableApplicationContext ctx = boot("noop", List.of(), "--bbtg.invoke.target=none", "--bbtg.invoke.exit=false");
+            ConfigurableApplicationContext ctx = boot("noop", J8.listOf(), "--bbtg.invoke.target=none", "--bbtg.invoke.exit=false");
             Thread.sleep(3_000);
             r("ticks", ScheduledTarget.TICKS.get());
             r("active", ctx.isActive());
@@ -142,7 +142,7 @@ public class MinimalApp {
         }
         if (all || want.contains("ownScheduler")) {                     // REQ-120b
             header("ownScheduler");
-            ConfigurableApplicationContext ctx = boot("ownScheduler", List.of(OwnSchedulerConfig.class), "--bbtg.invoke.target=none", "--bbtg.invoke.exit=false");
+            ConfigurableApplicationContext ctx = boot("ownScheduler", J8.listOf(OwnSchedulerConfig.class), "--bbtg.invoke.target=none", "--bbtg.invoke.exit=false");
             Thread.sleep(1_500);
             r("schedulers", ctx.getBeansOfType(TaskScheduler.class).size());
             r("ownSchedulerBean", ctx.containsBean("ownTaskScheduler"));
@@ -151,106 +151,106 @@ public class MinimalApp {
         }
         if (all || want.contains("ownConfigurer")) {                    // REQ-120c: 스캔된 SUT SchedulingConfigurer 가 자기 스케줄러를 설정
             header("ownConfigurer");
-            ConfigurableApplicationContext ctx = boot("ownConfigurer", List.of(ScanApp.class), "--bbtg.invoke.target=none", "--bbtg.invoke.exit=false");
+            ConfigurableApplicationContext ctx = boot("ownConfigurer", J8.listOf(ScanApp.class), "--bbtg.invoke.target=none", "--bbtg.invoke.exit=false");
             Thread.sleep(1_500);
             r("configurerCalls", bbtg.selftest.scan.OwnConfigurer.CALLS.get());
             r("ticks", ScheduledTarget.TICKS.get());
             closeQuietly(ctx);
         }
         if (all || want.contains("tick")) {                             // REQ-121b, REQ-122a, REQ-166a
-            invoke("tick", "bbtg.selftest.ScheduledTarget#tick", List.of());
+            invoke("tick", "bbtg.selftest.ScheduledTarget#tick", J8.listOf());
             r("ticks", ScheduledTarget.TICKS.get());
         }
         if (all || want.contains("tx")) {                               // REQ-121a
-            invoke("tx", "bbtg.selftest.TxTarget#run", List.of());
+            invoke("tx", "bbtg.selftest.TxTarget#run", J8.listOf());
             r("runs", TxTarget.RUNS.get());
             r("txRuns", TxTarget.TX_RUNS.get());
         }
         if (all || want.contains("jdkProxy")) {                         // REQ-121c
-            invoke("jdkProxy", "bbtg.selftest.GreeterImpl#greet", List.of());
+            invoke("jdkProxy", "bbtg.selftest.GreeterImpl#greet", J8.listOf());
             r("greets", GreeterImpl.GREETS.get());
             r("advice", GreeterConfig.ADVICE.get());
         }
         if (all || want.contains("delay")) {                            // REQ-121d
-            invoke("delay", "bbtg.selftest.ScheduledTarget#work", List.of(), "--bbtg.invoke.delay-ms=500");
+            invoke("delay", "bbtg.selftest.ScheduledTarget#work", J8.listOf(), "--bbtg.invoke.delay-ms=500");
             r("work", ScheduledTarget.WORK.get());
             r("delayMs", ScheduledTarget.workAt - startedAt);
         }
         if (all || want.contains("noBean")) {                           // REQ-121e, REQ-166b
-            invoke("noBean", "bbtg.selftest.NotABean#run", List.of());
+            invoke("noBean", "bbtg.selftest.NotABean#run", J8.listOf());
         }
         if (all || want.contains("noClass")) {                          // 오타 FQN — ClassNotFoundException 그대로
-            invoke("noClass", "bbtg.selftest.NoSuchClass#run", List.of());
+            invoke("noClass", "bbtg.selftest.NoSuchClass#run", J8.listOf());
         }
         if (all || want.contains("cglibHidden")) {                      // REQ-121 보강 (CGLIB 비공개)
-            invoke("cglibHidden", "bbtg.selftest.TxTarget#hidden", List.of());
+            invoke("cglibHidden", "bbtg.selftest.TxTarget#hidden", J8.listOf());
             r("hiddenRuns", TxTarget.HIDDEN_RUNS.get());
             r("hiddenTx", TxTarget.HIDDEN_TX.get());
         }
         if (all || want.contains("jdkHidden")) {                        // REQ-121g
-            invoke("jdkHidden", "bbtg.selftest.GreeterImpl#secret", List.of());
+            invoke("jdkHidden", "bbtg.selftest.GreeterImpl#secret", J8.listOf());
             r("secrets", GreeterImpl.SECRETS.get());
         }
         if (all || want.contains("boom")) {                             // REQ-122b
-            invoke("boom", "bbtg.selftest.ScheduledTarget#boom", List.of());
+            invoke("boom", "bbtg.selftest.ScheduledTarget#boom", J8.listOf());
         }
         if (all || want.contains("async")) {                            // REQ-123a, REQ-122c
-            invoke("async", "bbtg.selftest.AsyncTarget#send", List.of());
+            invoke("async", "bbtg.selftest.AsyncTarget#send", J8.listOf());
             r("inserted", AsyncTarget.INSERTED.get());
         }
         if (all || want.contains("asyncTimeout")) {                     // REQ-123b
-            invoke("asyncTimeout", "bbtg.selftest.AsyncTarget#slow", List.of(), "--bbtg.invoke.timeout-ms=1000");
+            invoke("asyncTimeout", "bbtg.selftest.AsyncTarget#slow", J8.listOf(), "--bbtg.invoke.timeout-ms=1000");
         }
         if (all || want.contains("asyncChain")) {                       // REQ-123c
-            invoke("asyncChain", "bbtg.selftest.AsyncTarget#chain", List.of());
+            invoke("asyncChain", "bbtg.selftest.AsyncTarget#chain", J8.listOf());
             r("chained", AsyncTarget.CHAINED.get());
         }
         if (all || want.contains("asyncFuture")) {                      // REQ-123d
-            invoke("asyncFuture", "bbtg.selftest.AsyncTarget#future", List.of());
+            invoke("asyncFuture", "bbtg.selftest.AsyncTarget#future", J8.listOf());
             r("futures", AsyncTarget.FUTURES.get());
         }
         if (all || want.contains("sideEffects")) {                      // Fix round 1 Critical: @Lazy·prototype·@RequestScope 미생성
-            invoke("sideEffects", "bbtg.selftest.ScheduledTarget#work", List.of(SideEffectBeans.class));
+            invoke("sideEffects", "bbtg.selftest.ScheduledTarget#work", J8.listOf(SideEffectBeans.class));
             r("work", ScheduledTarget.WORK.get());
             r("lazy", SideEffectBeans.LAZY.get());
             r("proto", SideEffectBeans.PROTO.get());
             r("request", SideEffectBeans.REQ.get());
         }
         if (all || want.contains("dupNoPrimary")) {                     // 같은 타입 2개·primary 없음 → NoUniqueBeanDefinitionException
-            invoke("dupNoPrimary", "bbtg.selftest.DupTarget#hit", List.of(DupBeans.class));
+            invoke("dupNoPrimary", "bbtg.selftest.DupTarget#hit", J8.listOf(DupBeans.class));
             r("hits", DupTarget.HITS);
         }
         if (all || want.contains("dupPrimary")) {                       // primary 우선
-            invoke("dupPrimary", "bbtg.selftest.DupTarget#hit", List.of(DupPrimaryBeans.class));
+            invoke("dupPrimary", "bbtg.selftest.DupTarget#hit", J8.listOf(DupPrimaryBeans.class));
             r("hits", DupTarget.HITS);
         }
         if (all || want.contains("asyncIface")) {                       // JDK 프록시 @Async → 원본 메서드 기준 판정 + 드레인
-            invoke("asyncIface", "bbtg.selftest.AsyncIfaceImpl#send", List.of(AsyncIfaceConfig.class));
+            invoke("asyncIface", "bbtg.selftest.AsyncIfaceImpl#send", J8.listOf(AsyncIfaceConfig.class));
             r("done", AsyncIfaceImpl.DONE.get());
         }
         if (all || want.contains("asyncFutureFail")) {                  // ExecutionException → 원인 FQN
-            invoke("asyncFutureFail", "bbtg.selftest.AsyncTarget#futureFail", List.of());
+            invoke("asyncFutureFail", "bbtg.selftest.AsyncTarget#futureFail", J8.listOf());
         }
         if (all || want.contains("periodic")) {                         // 주기 작업 상주 스케줄러 → 드레인 무시
-            invoke("periodic", "bbtg.selftest.AsyncTarget#send", List.of(PeriodicConfig.class), "--bbtg.invoke.timeout-ms=5000");
+            invoke("periodic", "bbtg.selftest.AsyncTarget#send", J8.listOf(PeriodicConfig.class), "--bbtg.invoke.timeout-ms=5000");
             r("inserted", AsyncTarget.INSERTED.get());
         }
         if (all || want.contains("budget")) {                           // Future.get(600ms) + 드레인(700ms) > timeout 1000 → AsyncDrainTimeout
-            invoke("budget", "bbtg.selftest.AsyncTarget#futureThenTail", List.of(), "--bbtg.invoke.timeout-ms=1000");
+            invoke("budget", "bbtg.selftest.AsyncTarget#futureThenTail", J8.listOf(), "--bbtg.invoke.timeout-ms=1000");
         }
         if (all || want.contains("noTarget")) {                         // target·quartz 모두 비었고 exit=true → InvalidTarget 코드 1
             header("noTarget");
-            ConfigurableApplicationContext ctx = boot("noTarget", List.of(), "--bbtg.invoke.exit=true");
+            ConfigurableApplicationContext ctx = boot("noTarget", J8.listOf(), "--bbtg.invoke.exit=true");
             r("exit", EXIT.get());
             closeQuietly(ctx);
         }
         if (all || want.contains("badTimeout")) {                       // 숫자 아닌 timeout → InvalidTimeout 코드 1 (기동 실패 아님)
-            invoke("badTimeout", "bbtg.selftest.ScheduledTarget#work", List.of(), "--bbtg.invoke.timeout-ms=abc");
+            invoke("badTimeout", "bbtg.selftest.ScheduledTarget#work", J8.listOf(), "--bbtg.invoke.timeout-ms=abc");
             r("work", ScheduledTarget.WORK.get());
         }
         if (want.contains("quartzMissing")) {                           // 부록 B.7: QuartzTriggerRunner 없는 override → QuartzNotOnClasspath
             header("quartzMissing");
-            ConfigurableApplicationContext ctx = boot("quartzMissing", List.of(), "--bbtg.quartz.trigger=grp.job", "--bbtg.invoke.exit=true");
+            ConfigurableApplicationContext ctx = boot("quartzMissing", J8.listOf(), "--bbtg.quartz.trigger=grp.job", "--bbtg.invoke.exit=true");
             r("exit", EXIT.get());
             closeQuietly(ctx);
         }

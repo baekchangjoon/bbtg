@@ -6,6 +6,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -22,8 +23,8 @@ public class ResidentProbe {
     /** 가짜 docker 로그에 stop 호출이 이미 있는가 — close() 가 대신 정지하기 전에 런처가 스스로 정지했는지 본다. */
     static boolean stopLogged() throws IOException {
         String log = System.getenv("FAKE_DOCKER_LOG");
-        if (log == null || !Files.exists(Path.of(log))) return false;
-        return Files.readAllLines(Path.of(log)).stream().anyMatch(l -> l.startsWith("stop -t 10 "));
+        if (log == null || !Files.exists(Paths.get(log))) return false;
+        return Files.readAllLines(Paths.get(log)).stream().anyMatch(l -> l.startsWith("stop -t 10 "));
     }
 
     static String err(Supplier<Object> f) {
@@ -37,15 +38,15 @@ public class ResidentProbe {
     public static void main(String[] a) throws Exception {
         if ("wiremock".equals(a[0])) { wiremock(); return; }
         if ("effects".equals(a[0])) { effects(); return; }
-        Path bm = Path.of(a[1]);
+        Path bm = Paths.get(a[1]);
         System.setProperty("test.scheduled.batch-map-dir", bm.getParent().toString());
         String stem = bm.getFileName().toString().replaceFirst("\\.json$", "");
         SchemaDb db = new SchemaDb("jdbc:h2:mem:res" + a[0] + System.nanoTime() + ";DB_CLOSE_DELAY=-1", "sa", "");
         db.execute("CREATE TABLE heartbeat (id INT)");
         db.execute("INSERT INTO heartbeat VALUES (1)");                         // 기동 전 1행 → 기준값 1
         ScheduledLauncher.Effect target = ScheduledLauncher.Effect.dbWrite("heartbeat", null);
-        List<String> extra = "dupurl".equals(a[0]) ? List.of("--x=1", "--spring.datasource.url=jdbc:h2:mem:other")
-                : "partial".equals(a[0]) || "partialzero".equals(a[0]) ? List.of("--x=1", "--app.period.ms=500") : List.of("--x=1");
+        List<String> extra = "dupurl".equals(a[0]) ? J8.listOf("--x=1", "--spring.datasource.url=jdbc:h2:mem:other")
+                : "partial".equals(a[0]) || "partialzero".equals(a[0]) ? J8.listOf("--x=1", "--app.period.ms=500") : J8.listOf("--x=1");
         Instant t0 = Instant.now();
         try (ScheduledLauncher sut = ScheduledLauncher.startResident("T1", stem, db, "jdbc:h2:mem:x", target, extra)) {
             r("baseline", sut.baseline());
@@ -111,11 +112,11 @@ public class ResidentProbe {
 
     /** 가짜 WireMock: 기록된 요청 목록에 대해 /__admin/requests/count 의 method·urlPathPattern(전체 일치)을 평가한다. */
     static void wiremock() throws Exception {
-        List<String[]> recorded = List.of(new String[]{"POST", "/t/T1/notify"}, new String[]{"GET", "/t/T1/health"},
+        List<String[]> recorded = J8.listOf(new String[]{"POST", "/t/T1/notify"}, new String[]{"GET", "/t/T1/health"},
                 new String[]{"POST", "/t/T1/api/orders/42/notify"}, new String[]{"POST", "/t/T2/notify"}, new String[]{"POST", "/t/T1/aXb"});
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/__admin/requests/count", ex -> {
-            String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            String body = new String(J8.readAllBytes(ex.getRequestBody()), StandardCharsets.UTF_8);
             String method = jsonField(body, "method"), pattern = jsonField(body, "urlPathPattern");
             long n = recorded.stream().filter(q -> ("ANY".equals(method) || q[0].equals(method)) && Pattern.compile(pattern).matcher(q[1]).matches()).count();
             byte[] out = ("{\"count\":" + n + "}").getBytes(StandardCharsets.UTF_8);
