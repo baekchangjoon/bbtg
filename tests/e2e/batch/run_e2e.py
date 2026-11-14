@@ -35,6 +35,9 @@ DB_URL = "jdbc:mysql://localhost:13307/settledb"
 DB_USER, DB_PASS = "settle_user", "settle_pass"
 WIREMOCK = "http://localhost:9091"
 RESULTS = []
+LABEL_B8 = "run_tests %s, selftests %s, compileall" % (COUNTS.HARNESS_RATIO, COUNTS.SELFTEST_RATIO)
+# 4d R-19: 이 하네스가 남기는 라벨 중 tests/expected_red.py 가 키로 쓸 수 있는 것 (렌더된 "<case>: <msg>" 그대로 — variants --self-check 가 정확히 대조)
+RED_LABELS = {"E2E-B8: " + LABEL_B8}
 
 
 # ── 4d --fixture <tests/variants/X> (spec §12.4, R-15·R-16) ──
@@ -361,7 +364,7 @@ def case_b8(ws):
     p1, p2, p3 = procs
     ok = (p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and COUNTS.HARNESS_RATIO in p1.stdout
           and COUNTS.SELFTEST_RATIO in p2.stdout)
-    log(["REQ-037"], "E2E-B8", "run_tests %s, selftests %s, compileall" % (COUNTS.HARNESS_RATIO, COUNTS.SELFTEST_RATIO),
+    log(["REQ-037"], "E2E-B8", LABEL_B8,
         "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
 
 

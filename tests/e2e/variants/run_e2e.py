@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -64,6 +65,7 @@ WORKSPACE_RX = re.compile(r"^workspace: (\S+)$")              # P-22: batch·sch
 RESULTS = []
 CASE_STATE: dict = {}                                           # case → {"lines": n, "xfail": n}
 TMP_DIRS: list = []
+CHILD_WS: list = []                                             # 자식 하네스가 --keep 으로 남긴 작업공간 (main 바깥 finally 가 정리)
 DOCKER_USED = {"on": False}
 KEEP = {"on": False}
 
@@ -206,7 +208,10 @@ _COMPOSE_DB_RX = {k: re.compile(r"%s:\s*\"?([^\"\s,}]+)" % k) for k in ("MYSQL_D
 def compose_db(compose_file: Path) -> tuple:
     """고정 compose(db 서비스 environment) → (호스트 JDBC URL, user, password, db) — forms 하네스 compose_db 와 같은 규칙."""
     text = compose_file.read_text(encoding="utf-8") if compose_file.exists() else ""
-    got = {k: (rx.search(text).group(1) if rx.search(text) else "") for k, rx in _COMPOSE_DB_RX.items()}
+    got = {}
+    for k, rx in _COMPOSE_DB_RX.items():
+        m = rx.search(text)
+        got[k] = m.group(1) if m else ""
     db = got["MYSQL_DATABASE"]
     return ("jdbc:mysql://localhost:13307/%s?connectionTimeZone=UTC" % db, got["MYSQL_USER"], got["MYSQL_PASSWORD"], db)
 
@@ -274,41 +279,59 @@ def jdk_env(variant) -> dict:
 
 def run_child_harness(argv, env) -> tuple:
     """자식 하네스를 **항상 --keep 으로** 실행한다(자식은 --keep 이 없으면 finally 에서 작업공간을 지운다).
-    반환 (rc, 결과 줄 목록, workspace: Optional[Path]) — workspace 는 stdout 의 독립된 `workspace: <path>` 줄(P-22)."""
+    반환 (rc, 결과 튜플 목록 (reqs, case, msg, status, rest), workspace: Optional[Path]) — workspace 는 stdout 의 독립된
+    `workspace: <path>` 줄(P-22). 파싱한 작업공간은 CHILD_WS 에 등록해 main 의 바깥 finally 도 지운다(Ctrl-C·SIGTERM)."""
     argv = [str(a) for a in argv]
     if "--keep" not in argv:
         argv.append("--keep")
     DOCKER_USED["on"] = True
     p = sh(argv, REPO, timeout=CHILD_TIMEOUT, env={**env, "BBTG_E2E_RUN_ID": RUN_ID})
-    lines = [ln for ln in (p.stdout or "").splitlines() if RESULT_RX.match(ln)]
-    ws = None
+    rows, ws = [], None
     for ln in (p.stdout or "").splitlines():
-        m = WORKSPACE_RX.match(ln)
+        m = RESULT_RX.match(ln)
         if m:
-            ws = Path(m.group(1))
-    return p.returncode, lines, ws
+            rows.append(m.groups())
+            continue
+        w = WORKSPACE_RX.match(ln)
+        if w:
+            ws = register_child_ws(Path(w.group(1)))
+    return p.returncode, rows, ws
 
 
 def relog_child(reqs, case, rc, lines, label):
     """자식의 결과 줄을 그대로 다시 로그한다(케이스 id 아래). 자식 FAIL 이 하나라도 있으면 FAIL 이 남는다."""
-    for ln in lines:
-        m = RESULT_RX.match(ln)
-        log(reqs, case, "child %s: %s %s" % (label, m.group(2), m.group(3)), m.group(4) + m.group(5))
-    bad = [ln for ln in lines if RESULT_RX.match(ln).group(4) == "FAIL"]
+    for _reqs, ccase, cmsg, cstatus, crest in lines:
+        log(reqs, case, "child %s: %s %s" % (label, ccase, cmsg), cstatus + crest)
+    bad = [row for row in lines if row[3] == "FAIL"]
     log(reqs, case, "child %s exit 0, %d result lines, no FAIL" % (label, len(lines)),
         verdict([] if rc == 0 and lines and not bad else ["rc=%s lines=%d fails=%d" % (rc, len(lines), len(bad))]))
+
+
+def register_child_ws(path: Path) -> Path:
+    """자식이 --keep 으로 남길 작업공간을 등록한다 — 케이스가 중단돼도 main 의 바깥 finally(drop_all_child_ws)가 지운다."""
+    if path not in CHILD_WS:
+        CHILD_WS.append(path)
+    return path
 
 
 def drop_child_ws(*paths):
     """자식이 --keep 으로 남긴 작업공간을 지운다(variants 실행에 --keep 이 있으면 남긴다)."""
     for p in paths:
-        if p is not None and not KEEP["on"]:
+        if p is None:
+            continue
+        if not KEEP["on"]:
             shutil.rmtree(p, ignore_errors=True)
+        if p in CHILD_WS:
+            CHILD_WS.remove(p)
+
+
+def drop_all_child_ws():
+    drop_child_ws(*list(CHILD_WS))
 
 
 def forms_ws(kind) -> Path:
-    """forms 하네스 작업공간 경로 규칙 (tests/e2e/forms/run_e2e.py prepare_workspace)."""
-    return Path(tempfile.gettempdir()) / ("bbtg-e2e-%s-%s" % (kind, RUN_ID))
+    """forms 하네스 작업공간 경로 규칙 (tests/e2e/forms/run_e2e.py prepare_workspace) — 등록해서 돌려준다."""
+    return register_child_ws(Path(tempfile.gettempdir()) / ("bbtg-e2e-%s-%s" % (kind, RUN_ID)))
 
 
 def j17_env() -> dict:
@@ -348,11 +371,11 @@ def remove_leaks(leaks):
             subprocess.run(["docker", kind, "rm", ident], capture_output=True)
 
 
-def common_checks(case):
+def common_checks(case, removed=()):
     log(["REQ-535"], "common", "%s: fixture originals unchanged (git status --porcelain tests/variants)" % case, verdict(fixture_changes()))
     if not DOCKER_USED["on"]:
-        log(["REQ-595"], "common", "%s: RUN_ID %s leftovers 0 (static case — docker not started; scratch dirs removed)" % (case, RUN_ID),
-            verdict([str(d) for d in TMP_DIRS if d.exists()] if not KEEP["on"] else []))
+        log(["REQ-595"], "common", "%s: RUN_ID %s leftovers 0 (static case — docker not started; %d scratch dirs removed)" % (case, RUN_ID, len(removed)),
+            verdict([str(d) for d in removed if Path(d).exists()] if not KEEP["on"] else []))
         return
     try:
         leaks = run_leaks()
@@ -404,6 +427,8 @@ def case_v8():
 
 
 def _forms_child(case, reqs, cases, mapping) -> tuple:
+    for k in mapping:
+        forms_ws(k.lower())                                    # 실행 중 중단돼도 바깥 finally 가 지우도록 먼저 등록
     fmap = ",".join("%s=tests/variants/%s" % (k, n) for k, n in mapping.items())
     argv = [sys.executable, REPO / "tests/e2e/forms/run_e2e.py"] + sum((["--case", c] for c in cases), []) + ["--keep", "--fixture-map", fmap]
     rc, lines, _ws = run_child_harness(argv, {**j17_env()})
@@ -872,7 +897,16 @@ def self_check() -> int:
     rt_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rt_mod)
     rt_ids = {c["id"] for fx in rt_mod.FIXTURES.values() for key in ("pre_cases", "extra_cases") for c in fx.get(key, [])}
-    harness_src = {n: (REPO / "tests/e2e" / n / "run_e2e.py").read_text(encoding="utf-8") for n in ("batch", "scheduled", "listener", "dbjob", "forms")}
+    harness_labels, load_errs = set(), []
+    for hname in ("batch", "scheduled", "listener", "dbjob", "forms"):   # 각 하네스의 모듈 수준 RED_LABELS (렌더된 라벨, log() 가 같은 상수를 쓴다)
+        try:
+            hspec = importlib.util.spec_from_file_location("bbtg_%s_e2e_selfcheck" % hname, REPO / "tests/e2e" / hname / "run_e2e.py")
+            hmod = importlib.util.module_from_spec(hspec)
+            hspec.loader.exec_module(hmod)
+            harness_labels |= set(getattr(hmod, "RED_LABELS", set()))
+        except Exception as exc:  # noqa: BLE001
+            load_errs.append("%s: %s" % (hname, exc))
+    checks.append(("five harness modules load and expose RED_LABELS", load_errs, []))
     unknown = []
     for key in RED.EXPECTED_RED:
         if key in rt_ids or key in CASES or key == "E2E-V-ALL":
@@ -880,8 +914,7 @@ def self_check() -> int:
         case, sep, msg = key.partition(": ")
         if case == "SELF" and msg in SELF_LABELS:
             continue
-        stem = re.split(r"\d+/\d+|%s", msg)[0][:14]
-        if sep and any('"%s"' % case in src and stem in src for src in harness_src.values()):
+        if sep and key in harness_labels:                       # 정확히 렌더된 라벨만 (부분 문자열 대조 아님)
             continue
         unknown.append(key)
     checks.append(("EXPECTED_RED keys all exist (run_tests ids, variants cases, harness labels; %d keys)" % len(RED.EXPECTED_RED), unknown, []))
@@ -957,6 +990,7 @@ def main():
     if unknown:
         print("알 수 없는 케이스: %s" % unknown, file=sys.stderr)
         sys.exit(2)
+    signal.signal(signal.SIGTERM, lambda s, f: sys.exit(143))   # SIGTERM → SystemExit → finally 정리
     print("RUN_ID: %s" % RUN_ID, flush=True)
     start, times = time.time(), {}
     try:
@@ -968,13 +1002,15 @@ def main():
             except Exception as exc:  # noqa: BLE001
                 log(CASE_REQS[cid], cid, "exception", "FAIL %s: %s" % (type(exc).__name__, exc))
             finally:
+                removed = list(TMP_DIRS)                       # cleanup_tmp 가 TMP_DIRS 를 비우므로 먼저 떠 둔다
                 cleanup_tmp()
-                common_checks(cid)
+                common_checks(cid, removed)
                 finish_case(cid)
             times[cid] = time.time() - t0
             log(["REQ-605a"], "timing", "%s elapsed %.0fs" % (cid, times[cid]), "INFO")
     finally:
         cleanup_tmp()
+        drop_all_child_ws()                                    # Ctrl-C·SIGTERM 으로 케이스가 끊겨도 자식 작업공간을 남기지 않는다 (--keep 이면 남김)
         if a.all:
             total = time.time() - start
             log(CASE_REQS["E2E-V-ALL"], "E2E-V-ALL", "total %.0fs (limit %ds): %s" % (total, BUDGET, ", ".join("%s %.0f" % (k, v) for k, v in times.items())),

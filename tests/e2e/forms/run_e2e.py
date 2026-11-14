@@ -30,6 +30,12 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests"))
 import expected_red as RED  # noqa: E402  — 기대 red 매니페스트 (4d R-19)
 import variant_profile as VP  # noqa: E402  — 4d variants 프로필 (--fixture-map)
+import expected_counts as _COUNTS  # noqa: E402  — RED_LABELS 렌더용 (F13 은 실행 시 expected_counts() 를 다시 읽는다)
+LABEL_F12_COUNTS = "version/counts consistent (README, plugin.json, CI, 4 E2E docs_check)"
+LABEL_F12_FIXTURES = "README KO/EN fixture table = run_tests FIXTURES (REQ-570b)"
+LABEL_F13_RUN_TESTS = "run_tests %s (tests/expected_counts.py)"
+# 4d R-19: 이 하네스가 남기는 라벨 중 tests/expected_red.py 가 키로 쓸 수 있는 것 (렌더된 "<case>: <msg>" 그대로 — variants --self-check 가 정확히 대조)
+RED_LABELS = {"E2E-F12: " + LABEL_F12_COUNTS, "E2E-F12: " + LABEL_F12_FIXTURES, "E2E-F13: " + LABEL_F13_RUN_TESTS % _COUNTS.HARNESS_RATIO}
 SKILLS = REPO / "skills"
 PLAIN = REPO / "tests" / "spring-batch-plain"
 RESIDENT = REPO / "tests" / "springboot-resident"
@@ -2349,8 +2355,8 @@ def case_f12(_ws=None):
         t = read("tests/e2e/%s/run_e2e.py" % e2e)
         nums += ["%s E2E still expects %s" % (e2e, old) for old in ('"1.5.0"', '"1.6.0"', '"1.7.0"', "70/70", "70케이스", "90/90", "90케이스",
                                                                     "134/134", "134케이스") if old in t]
-    log(["REQ-570b"], "E2E-F12", "version/counts consistent (README, plugin.json, CI, 4 E2E docs_check)", verdict(nums))
-    log(["REQ-570b"], "E2E-F12", "README KO/EN fixture table = run_tests FIXTURES (REQ-570b)", verdict(fixture_table_errs(ko, en)))
+    log(["REQ-570b"], "E2E-F12", LABEL_F12_COUNTS, verdict(nums))
+    log(["REQ-570b"], "E2E-F12", LABEL_F12_FIXTURES, verdict(fixture_table_errs(ko, en)))
     guide = read("docs/batch-forms.md")
     need = ["형태 레지스트리", "런타임 어댑터", "탐지기", "컨테이너화", "생성 패턴", "실행기", "fixture", "E2E", "python3 tests/run_tests.py",
             "python3 tests/run_selftests.py --skill common_lib", "python3 tests/e2e/forms/run_e2e.py --all"]
@@ -2384,7 +2390,7 @@ def case_f13():
     hc, ss_ = counts.get("HARNESS_CASES"), counts.get("SELFTEST_SUITES")
     miss = [] if isinstance(hc, int) and isinstance(ss_, int) else ["tests/expected_counts.py missing or non-int HARNESS_CASES/SELFTEST_SUITES (Task 21): %s" % counts]
     want1 = "%d/%d" % (hc, hc) if isinstance(hc, int) else None
-    log(["REQ-594a"], "E2E-F13", "run_tests %s (tests/expected_counts.py)" % want1,
+    log(["REQ-594a"], "E2E-F13", LABEL_F13_RUN_TESTS % want1,
         verdict(miss + ([] if p1.returncode == 0 and want1 and want1 in p1.stdout else [p1.stdout[-600:]])))
     p2 = sh([sys.executable, REPO / "tests" / "run_selftests.py"], REPO, timeout=3600, env=java_env())
     want2 = "%d/%d" % (ss_, ss_) if isinstance(ss_, int) else None

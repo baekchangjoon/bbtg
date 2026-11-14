@@ -2809,8 +2809,22 @@ def main():
             continue
         if fixture.get("materialize"):        # 4d variants: 원본 대신 스크래치 (base 복사 + drop + fixture 덮기 + lib.txt → lib/)
             vv = _V[fixture["variant"]]
-            project_dir = VP.materialize(vv, _v_tmp("bbtg-variant-") / vv.name, frozen=False)
-            VP.fill_lib(project_dir, vv)
+            try:
+                project_dir = VP.materialize(vv, _v_tmp("bbtg-variant-") / vv.name, frozen=False)
+                VP.fill_lib(project_dir, vv)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:   # mvn 부재(FileNotFoundError)·dependency:copy 실패 — 스위트를 멈추지 않는다
+                reason = "variant scratch setup failed (materialize/fill_lib): %s: %s" % (type(exc).__name__, exc)
+                print(f"\n📁 {fixture_name} ({fixture['framework']} + {fixture['orm']} + {fixture['build_system']})")
+                print("-" * 60)
+                for case in fixture.get("pre_cases", []) + fixture.get("extra_cases", []):   # SKIP 이 아니라 실패로 센다 (XFAIL 도 아님)
+                    if args.skill and not case["id"].startswith(args.skill):
+                        continue
+                    total += 1
+                    failed += 1
+                    print(f"  ❌ {case['id']}")
+                    print(f"     {reason}")
+                    results.append({"fixture": fixture_name, "skill": case["id"], "passed": False, "errors": [reason]})
+                continue
 
         print(f"\n📁 {fixture_name} ({fixture['framework']} + {fixture['orm']} + {fixture['build_system']})")
         print("-" * 60)

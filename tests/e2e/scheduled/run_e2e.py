@@ -38,6 +38,9 @@ DB_USER, DB_PASS = "settle_user", "settle_pass"
 ADMIN_USER, ADMIN_PASS = "root", "root_pass"
 WIREMOCK = "http://localhost:9091"
 RESULTS = []
+LABEL_S12 = "run_tests %s, selftests %s, compileall" % (COUNTS.HARNESS_RATIO, COUNTS.SELFTEST_RATIO)
+# 4d R-19: 이 하네스가 남기는 라벨 중 tests/expected_red.py 가 키로 쓸 수 있는 것 (렌더된 "<case>: <msg>" 그대로 — variants --self-check 가 정확히 대조)
+RED_LABELS = {"E2E-S12: " + LABEL_S12}
 
 
 # ── 4d --fixture <tests/variants/X> (spec §12.4, R-15·R-16) ──
@@ -498,7 +501,7 @@ def case_s12(ws):
     p1, p2, p3 = procs
     ok = (p1.returncode == 0 and p2.returncode == 0 and p3.returncode == 0 and COUNTS.HARNESS_RATIO in p1.stdout
           and COUNTS.SELFTEST_RATIO in p2.stdout)
-    log(["REQ-148", "REQ-152"], "E2E-S12", "run_tests %s, selftests %s, compileall" % (COUNTS.HARNESS_RATIO, COUNTS.SELFTEST_RATIO),
+    log(["REQ-148", "REQ-152"], "E2E-S12", LABEL_S12,
         "PASS" if ok else "FAIL\n" + p1.stdout[-800:] + p2.stdout[-800:])
 
 

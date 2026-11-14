@@ -31,6 +31,9 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests"))
 import expected_counts as COUNTS  # noqa: E402  — 수치 단일 출처 (4b Task 21)
 import expected_red as RED  # noqa: E402  — 기대 red 매니페스트 (4d R-19)
+LABEL_L16_RUN_TESTS = "run_tests " + COUNTS.HARNESS_RATIO
+# 4d R-19: 이 하네스가 남기는 라벨 중 tests/expected_red.py 가 키로 쓸 수 있는 것 (렌더된 "<case>: <msg>" 그대로 — variants --self-check 가 정확히 대조)
+RED_LABELS = {"E2E-L16: " + LABEL_L16_RUN_TESTS}
 SKILLS = REPO / "skills"
 FIXTURE = REPO / "tests" / "springboot-listener"
 STATIC_FIXTURE = REPO / "tests" / "validate-fixtures" / "listener-static"
@@ -932,7 +935,7 @@ def case_l16(ws):   # REQ-238b, 257e, 267
     t0 = time.time()
     p1, p2, p3 = NON_DOCKER.result()                      # --all 시작 때 백그라운드로 돌린 비-Docker 회귀 (단독 실행이면 여기서 시작)
     timing("E2E-L16 sub: wait for non-docker background", time.time() - t0)
-    log(["REQ-267a"], "E2E-L16", "run_tests " + COUNTS.HARNESS_RATIO,
+    log(["REQ-267a"], "E2E-L16", LABEL_L16_RUN_TESTS,
         "PASS" if p1.returncode == 0 and COUNTS.HARNESS_RATIO in p1.stdout else "FAIL\n" + p1.stdout[-600:])
     log(["REQ-267b"], "E2E-L16", "run_selftests " + COUNTS.SELFTEST_RATIO,
         "PASS" if p2.returncode == 0 and COUNTS.SELFTEST_RATIO in p2.stdout else "FAIL\n" + p2.stdout[-600:])

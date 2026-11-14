@@ -33,6 +33,9 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO / "tests"))
 import expected_counts as COUNTS  # noqa: E402  — 수치 단일 출처 (4b Task 21)
 import expected_red as RED  # noqa: E402  — 기대 red 매니페스트 (4d R-19)
+LABEL_D17_RUN_TESTS = "run_tests " + COUNTS.HARNESS_RATIO
+# 4d R-19: 이 하네스가 남기는 라벨 중 tests/expected_red.py 가 키로 쓸 수 있는 것 (렌더된 "<case>: <msg>" 그대로 — variants --self-check 가 정확히 대조)
+RED_LABELS = {"E2E-D17: " + LABEL_D17_RUN_TESTS}
 SKILLS = REPO / "skills"
 FIXTURE = REPO / "tests" / "springboot-dbjob"
 STATIC_FIXTURE = REPO / "tests" / "validate-fixtures" / "dbjob-static"
@@ -1234,7 +1237,7 @@ def _d17_steps():
         cache["jdk17"] = bool(re.search(r'version "17\.', first))
         return cache["jdk17"], first
 
-    @step(["REQ-381a"], "run_tests " + COUNTS.HARNESS_RATIO)
+    @step(["REQ-381a"], LABEL_D17_RUN_TESTS)
     def _run_tests():
         p = sh([sys.executable, str(REPO / "tests" / "run_tests.py")], REPO, timeout=1800)
         return p.returncode == 0 and COUNTS.HARNESS_RATIO in p.stdout, p.stdout[-600:]
