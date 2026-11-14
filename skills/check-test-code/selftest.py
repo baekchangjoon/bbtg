@@ -1903,6 +1903,206 @@ check("REQ-534d: isolation none + HTTP effects 없음(externals 없음) → 면�
       [x for x in _bb(_PM_HEAD % ("", _D3, _ASSERT_SCHEMA), dict(_BM_NONE, external_isolation={"mode": "none"}))[0] if x.startswith("[BB4]")], [])
 
 
+# -*- coding: utf-8 -*-
+# ---------------------------------------------------------------------------
+# 4d Task 12 (REQ-601c): java-level 금지 토큰·Dockerfile FROM·test_source_root 검사
+# ---------------------------------------------------------------------------
+sys.path.insert(0, str(_SKILL_DIR.parent))
+import json as _jl_json
+import subprocess as _jl_sp
+
+_JL_HEAD = "import java.util.*;\nclass T {\n    void m() throws Exception {\n        %s\n    }\n}\n"
+
+
+def _jl_file(code, name="T.java", sub=None):
+    d = tempfile.mkdtemp(prefix="jl_")
+    base = Path(d) if sub is None else Path(d, *sub)
+    base.mkdir(parents=True, exist_ok=True)
+    path = base / name
+    path.write_text(code, encoding="utf-8")
+    return str(path)
+
+
+def _jl(code, release=None, **kw):
+    ok, violations, warnings = ctc.validate_java_file(_jl_file(code), java_release=release, **kw)
+    return [v for v in violations if v.startswith("[JL]")]
+
+
+def _jl_has(code, label, release):
+    return any(("] " in v and (" %s 는 " % label) in v) for v in _jl(code, release))
+
+
+# (min_release, label, positive snippet 본문 한 줄)
+_JL_ROWS = [
+    (9, "List.of(", 'List<String> a = List.of("x");'),
+    (9, "Set.of(", 'Set<String> a = Set.of("x");'),
+    (9, "Map.of(", 'Map<String, String> a = Map.of("k", "v");'),
+    (9, "Map.entry(", 'Object e = Map.entry("k", 1);'),
+    (9, ".readAllBytes()", 'byte[] b = in.readAllBytes();'),
+    (9, ".transferTo(", 'in.transferTo(out);'),
+    (9, "Duration.toSeconds()", 'long s = Duration.ofMinutes(1).toSeconds();'),
+    (9, "Matcher.appendReplacement/appendTail(StringBuilder)",
+     'StringBuilder sb = new StringBuilder(); Matcher m = P.matcher("a"); while (m.find()) { m.appendReplacement(sb, "x"); }'),
+    (9, "Class.getPackageName()", 'String p = Foo.class.getPackageName();'),
+    (9, "try-with-resources on existing variable", 'try (conn) { conn.hashCode(); }'),
+    (9, "anonymous class diamond", 'Comparator<String> c = new Comparator<>() { public int compare(String a, String b) { return 0; } };'),
+    (10, "var", 'var x = 1;'),
+    (10, "orElseThrow()", 'String s = opt.orElseThrow();'),
+    (10, "List.copyOf(", 'List<String> a = List.copyOf(xs);'),
+    (10, "Set.copyOf(", 'Set<String> a = Set.copyOf(xs);'),
+    (10, "Map.copyOf(", 'Map<String, String> a = Map.copyOf(xs);'),
+    (10, "PrintStream(…, Charset)", 'PrintStream ps = new PrintStream(out, true, StandardCharsets.UTF_8);'),
+    (10, "URLDecoder.decode(…, Charset)", 'String d = URLDecoder.decode(s, StandardCharsets.UTF_8);'),
+    (10, "URLEncoder.encode(…, Charset)", 'String d = URLEncoder.encode(s, StandardCharsets.UTF_8);'),
+    (11, "java.net.http.", 'java.net.http.HttpClient c = null;'),
+    (11, ".isBlank()", 'boolean b = s.isBlank();'),
+    (11, ".strip()", 'String t = s.strip();'),
+    (11, ".stripLeading()", 'String t = s.stripLeading();'),
+    (11, ".stripTrailing()", 'String t = s.stripTrailing();'),
+    (11, ".repeat(", 'String t = s.repeat(3);'),
+    (11, ".lines()", 'Object t = s.lines();'),
+    (11, "Files.readString", 'String t = Files.readString(p);'),
+    (11, "Files.writeString", 'Files.writeString(p, "x");'),
+    (11, "Path.of(", 'Object p = Path.of("a");'),
+    (11, "Optional.isEmpty", 'Optional<String> o = Optional.empty(); boolean b = o.isEmpty();'),
+    (14, "switch arrow", 'switch (x) { case 1 -> y(); default -> z(); }'),
+    (15, "text block", 'String t = """\n            hi\n            """;'),
+    (16, "record", 'record P(int a) {}'),
+    (16, "instanceof pattern", 'if (o instanceof String str) { str.length(); }'),
+    (16, ".toList()", 'Object l = stream.toList();'),
+]
+
+for _min, _label, _snip in _JL_ROWS:
+    _code = _JL_HEAD % _snip
+    check("REQ-601c: %s positive (release 8)" % _label, _jl_has(_code, _label, 8), True)
+    check("REQ-601c: %s allowed at release %d" % (_label, _min), _jl_has(_code, _label, _min), False)
+    _flat = _snip.replace("\n", " ")
+    _in_comment = _JL_HEAD % ("// " + _flat) + ""
+    _in_block = _JL_HEAD % ("/* " + _flat + " */")
+    _in_string = _JL_HEAD % ('String s = "%s";' % _flat.replace('"', '\\"'))
+    check("REQ-601c: %s negative in comment/string" % _label,
+          (_jl(_in_comment, 8), _jl(_in_block, 8), _jl(_in_string, 8)), ([], [], []))
+
+check("REQ-601c: message format (line number, label, min release, java_release)",
+      _jl(_JL_HEAD % 'List<String> a = List.of("x");', 8),
+      ["[JL] 4행: List.of( 는 Java 9+ API — 대상 java_release=8 (docs/java-level-compat.md)"])
+check("REQ-601c: release 8 flags and release 17 passes a mixed file; .toList() allowed at 17, flagged at 11",
+      (len(_jl(_JL_HEAD % 'var a = List.of(1); String t = "x".repeat(2);', 8)),
+       _jl(_JL_HEAD % 'Object l = stream.toList();', 17), len(_jl(_JL_HEAD % 'Object l = stream.toList();', 11))), (3, [], 1))
+check("REQ-601c: java_release None → no [JL] check at all",
+      _jl(_JL_HEAD % 'var a = List.of(1);', None), [])
+
+_VAR_POS = [
+    "var x = 1;", "final var x = 1;", "for (var e : xs) { e.hashCode(); }", "for (final var e : xs) { e.hashCode(); }",
+    "try (var r = open()) { r.hashCode(); }", "try (final var r = open()) { r.hashCode(); }", "int q = 0; var y = q;",
+]
+check("REQ-601c: var token — positive (local decl at line start, final var, for-each, try-with-resources)",
+      [bool(_jl(_JL_HEAD % s, 8)) for s in _VAR_POS], [True] * len(_VAR_POS))
+check("REQ-601c: var token — line-head `var x =` after a previous line (re.M)",
+      bool(_jl("class T {\n void m() {\n    int a = 0;\n    var x = a;\n }\n}\n", 8)), True)
+_VAR_NEG = ["int variable = 1;", "int varargs = 2;", 'String s = "var x = 1";', "// var x = 1;", "int var = 3;", "String[] vars = null; int n = vars.length;"]
+check("REQ-601c: var token — negative (identifier prefix variable/varargs, string, comment)",
+      [_jl(_JL_HEAD % s, 8) for s in _VAR_NEG], [[]] * len(_VAR_NEG))
+
+_OPT_FIELD = "class T {\n    Optional<String> opt = Optional.empty();\n    boolean f() { return opt.isEmpty(); }\n}\n"
+_OPT_LOCAL = _JL_HEAD % 'Optional<String> o = find(); if (o.isEmpty()) { return; }'
+_OPT_PARAM = "class T {\n    boolean f(Optional<String> p) { return p.isEmpty(); }\n}\n"
+_OPT_PARAM2 = "class T {\n    boolean f(int a, Optional<String> p, int b) { return p . isEmpty ( ); }\n}\n"
+_OPT_CHAIN = _JL_HEAD % 'boolean b = Optional.ofNullable(x).isEmpty();'
+check("REQ-601c: Optional.isEmpty positive on Optional<X> variable (field, local, parameter) and Optional.ofNullable(...).isEmpty() chain",
+      [_jl_has(c, "Optional.isEmpty", 8) for c in (_OPT_FIELD, _OPT_LOCAL, _OPT_PARAM, _OPT_PARAM2, _OPT_CHAIN)], [True] * 5)
+check("REQ-601c: Optional.isEmpty negative on List.isEmpty / map.isEmpty (and allowed at 11)",
+      [_jl_has(c, "Optional.isEmpty", 8) for c in (
+          _JL_HEAD % 'List<String> l = null; boolean b = l.isEmpty();',
+          _JL_HEAD % 'Map<String, String> map = null; boolean b = map.isEmpty() && map.keySet().isEmpty();',
+          _JL_HEAD % 'Optional<String> o = null; List<String> l = null; boolean b = l.isEmpty();')]
+      + [_jl_has(_OPT_LOCAL, "Optional.isEmpty", 11)], [False] * 4)
+
+# P-2: J8 헬퍼 호출은 수신자 제외
+_J8_CALLS = ['J8.repeat("ab", 3)', "J8.transferTo(in, out)", "J8.copyOf(xs)", "J8.isBlank(s)", "J8.lines(s)", "J8.strip(s)",
+             "J8.stripLeading(s)", "J8.stripTrailing(s)", "J8.readAllBytes(in)", "J8Http.lines(s)", "J8 . repeat(s, 1)"]
+check("REQ-601c: J8 receiver excluded — J8.repeat/transferTo/copyOf/isBlank/lines/strip*/readAllBytes and J8Http.* are not flagged",
+      [_jl(_JL_HEAD % ("Object o = %s;" % c), 8) for c in _J8_CALLS], [[]] * len(_J8_CALLS))
+check("REQ-601c: J8 receiver exclusion is exact — xJ8.repeat( and s.repeat( still flagged",
+      [bool(_jl(_JL_HEAD % ("Object o = %s;" % c), 8)) for c in ('xJ8.repeat("a", 1)', 's.repeat(2)', 'MyJ8Http.strip()')], [True, True, True])
+check("REQ-601c: Duration.toSeconds negative — TimeUnit.toSeconds(1) and Matcher.appendReplacement(StringBuffer) not flagged",
+      (_jl(_JL_HEAD % 'long s = TimeUnit.MINUTES.toSeconds(1);', 8),
+       _jl(_JL_HEAD % 'StringBuffer sb = new StringBuffer(); while (m.find()) { m.appendReplacement(sb, "x"); } m.appendTail(sb);', 8)), ([], []))
+check("REQ-601c: Matcher.appendTail(StringBuilder) and appendReplacement(new StringBuilder()) flagged",
+      (_jl_has(_JL_HEAD % 'StringBuilder sb = new StringBuilder(); m.appendTail(sb);', "Matcher.appendReplacement/appendTail(StringBuilder)", 8),
+       _jl_has(_JL_HEAD % 'm.appendReplacement(new StringBuilder(), "x");', "Matcher.appendReplacement/appendTail(StringBuilder)", 8)), (True, True))
+check("REQ-601c: .toList() negative on Collectors.toList(); anonymous diamond negative with nested parens + chained call (`new TreeMap<>(f(a)).entrySet()) {`)",
+      (_jl(_JL_HEAD % 'Object l = xs.stream().collect(Collectors.toList());', 8),
+       _jl(_JL_HEAD % 'Object l = xs.stream().collect(java.util.stream.Collectors.toList());', 8),
+       _jl(_JL_HEAD % 'for (Object e : new TreeMap<>(f(a, b)).entrySet()) { e.hashCode(); }', 8),
+       _jl(_JL_HEAD % 'for (Object c : g(new ArrayList<>(xs))) { c.hashCode(); }', 8),
+       _jl_has(_JL_HEAD % 'Object o = new Foo<>(f(1, 2)) { };', "anonymous class diamond", 8)), ([], [], [], [], True))
+check("REQ-601c: overload negatives — orElseThrow(Supplier), PrintStream(…, \"UTF-8\"), PrintStream(…, X.name()), URLDecoder.decode(s, \"UTF-8\"), try (Foo f = x), new ArrayList<>(xs)",
+      [_jl(_JL_HEAD % c, 8) for c in (
+          'String s = opt.orElseThrow(IllegalStateException::new);', 'PrintStream p = new PrintStream(out, true, "UTF-8");',
+          'PrintStream p = new PrintStream(out, true, StandardCharsets.UTF_8.name());', 'String d = URLDecoder.decode(s, "UTF-8");',
+          'try (Foo f = open()) { f.hashCode(); }', 'List<String> l = new ArrayList<>(xs); Object o = new HashMap<>();')], [[]] * 6)
+
+_DF_OK = "FROM eclipse-temurin:8-jre\nCOPY app.jar /app.jar\n"
+with tempfile.TemporaryDirectory() as _d:
+    _df_ok = Path(_d, "Dockerfile.ok"); _df_ok.write_text("# base\n" + _DF_OK, encoding="utf-8")
+    _df_bad = Path(_d, "Dockerfile.bad"); _df_bad.write_text("FROM eclipse-temurin:17-jre\n", encoding="utf-8")
+    _df_multi = Path(_d, "Dockerfile.multi"); _df_multi.write_text("FROM maven:3 AS build\nRUN x\nFROM --platform=linux/amd64 eclipse-temurin:8-jre AS run\n", encoding="utf-8")
+    _src = _JL_HEAD % "int a = 1;"
+    check("REQ-601c: Dockerfile FROM mismatch → ERROR, match → none (last stage, --platform skipped, comments ignored)",
+          (_jl(_src, runtime_image="eclipse-temurin:8-jre", dockerfile=str(_df_ok)),
+           _jl(_src, runtime_image="eclipse-temurin:8-jre", dockerfile=str(_df_bad)),
+           _jl(_src, runtime_image="eclipse-temurin:8-jre", dockerfile=str(_df_multi)),
+           _jl(_src, dockerfile=str(_df_bad)), _jl(_src, runtime_image="eclipse-temurin:8-jre")),
+          ([], ["[JL] Dockerfile FROM eclipse-temurin:17-jre != runtime_image eclipse-temurin:8-jre"], [], [], []))
+
+with tempfile.TemporaryDirectory() as _d:
+    _inside = Path(_d, "proj", "src", "test", "java", "a", "T.java"); _inside.parent.mkdir(parents=True)
+    _inside.write_text(_JL_HEAD % "int a = 1;", encoding="utf-8")
+    _outside = Path(_d, "proj", "src", "main", "java", "T.java"); _outside.parent.mkdir(parents=True)
+    _outside.write_text(_JL_HEAD % "int a = 1;", encoding="utf-8")
+    _mod_in = Path(_d, "proj", "batch", "bbtg-test", "java", "T.java"); _mod_in.parent.mkdir(parents=True)
+    _mod_in.write_text(_JL_HEAD % "int a = 1;", encoding="utf-8")
+    _vi = lambda p, root: [v for v in ctc.validate_java_file(str(p), test_source_root=root)[1] if v.startswith("[JL]")]
+    check("REQ-601c: test file outside test_source_root → ERROR (relative and absolute root; inside → none)",
+          (_vi(_inside, "src/test/java"), _vi(_outside, "src/test/java"), _vi(_outside, str(Path(_d, "proj", "src", "test", "java"))),
+           _vi(_inside, str(Path(_d, "proj", "src", "test", "java"))), _vi(_mod_in, "batch/bbtg-test/java"), _vi(_mod_in, "src/test/java")),
+          ([], ["[JL] 테스트 파일이 test_source_root(src/test/java) 밖입니다"], ["[JL] 테스트 파일이 test_source_root(%s) 밖입니다" % Path(_d, "proj", "src", "test", "java")],
+           [], [], ["[JL] 테스트 파일이 test_source_root(src/test/java) 밖입니다"]))
+
+    def _cli(*argv):
+        proc = _jl_sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), *argv], capture_output=True, text=True)
+        body = proc.stdout[:proc.stdout.rfind("}") + 1]
+        return proc.returncode, [v for v in _jl_json.loads(body)["violations"] if v.startswith("[JL]")]
+    _rt = Path(_d, "runtime.json")
+    _mods = [{"path": ".", "name": "root", "source_roots": ["src"], "resource_roots": [], "test_source_root": "bbtg-test/java",
+              "test_resource_root": "x", "output_dir": "bin", "java_release": 17, "packaging": "pom"},
+             {"path": "batch", "name": "batch", "source_roots": ["src"], "resource_roots": [], "test_source_root": "bbtg-test/java",
+              "test_resource_root": "x", "output_dir": "bin", "java_release": 8, "packaging": "jar"}]
+    _rt.write_text(_jl_json.dumps({"java_release": 8, "runtime_image": "eclipse-temurin:8-jre", "module": "batch", "modules": _mods}), encoding="utf-8")
+    _jf = Path(_d, "proj", "batch", "bbtg-test", "java", "U.java"); _jf.write_text(_JL_HEAD % 'List<String> a = List.of("x");', encoding="utf-8")
+    _jf_out = Path(_d, "proj", "batch", "src", "test", "java", "U.java"); _jf_out.parent.mkdir(parents=True); _jf_out.write_text(_JL_HEAD % "int a = 1;", encoding="utf-8")
+    _dfm = Path(_d, "Dockerfile"); _dfm.write_text("FROM eclipse-temurin:17-jre\n", encoding="utf-8")
+    _c1 = _cli("--java-file", str(_jf), "--runtime-json", str(_rt), "--dockerfile", str(_dfm))
+    _c2 = _cli("--java-file", str(_jf_out), "--runtime-json", str(_rt))
+    _c3 = _cli("--java-file", str(_jf), "--runtime-json", str(_rt), "--java-release", "17")
+    check("REQ-601c: --runtime-json fills java_release/runtime_image/test_source_root (module-aware); --java-release overrides",
+          (_c1[0], _c1[1], _c2[1], _c3[1]),
+          (1, ["[JL] 4행: List.of( 는 Java 9+ API — 대상 java_release=8 (docs/java-level-compat.md)",
+               "[JL] Dockerfile FROM eclipse-temurin:17-jre != runtime_image eclipse-temurin:8-jre"],
+           ["[JL] 테스트 파일이 test_source_root(batch/bbtg-test/java) 밖입니다"], []))
+    _c4 = _jl_sp.run([sys.executable, str(_SKILL_DIR / "cli.py"), "--java-file", str(_jf), "--runtime-json", str(Path(_d, "nope.json"))], capture_output=True, text=True).returncode
+    check("REQ-601c: unreadable --runtime-json → exit 2", _c4, 2)
+
+import common_lib.java_level as _jl_mod
+check("REQ-601c: every table row of the selftest exists in FORBIDDEN_BY_RELEASE (labels, min release) and nothing else",
+      sorted((row[0], row[1]) for row in _jl_mod.FORBIDDEN_BY_RELEASE), sorted((m, l) for m, l, _ in _JL_ROWS))
+
+check("REQ-601c: no input → check-test-code output unchanged (no [JL] without java_release/runtime_image/test_source_root)",
+      _jl(_JL_HEAD % 'var a = List.of(1); String t = "x".repeat(2);', None, ), [])
+
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

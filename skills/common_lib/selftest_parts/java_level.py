@@ -104,6 +104,7 @@ def run(check, skips, jdk):
           ["common_lib.build_adapters:reasons", "common_lib.java_level:MIN_TOOL_JAVAC,javac_common_flags"])
 
     run_resources_checks(check)
+    template_token_lint(check)
     from common_lib import forms
     check("REQ-503: java_level reasons come from the closed prefix set",
           [r.split(":")[0] + ":" in forms.REASON_PREFIXES_FORMS for r in (jl.level_reason(None, "m"), jl.level_reason(30, "m"))], [True, True])
@@ -117,3 +118,38 @@ def run_resources_checks(check):
           (rr.MIN_TOOL_JAVAC, rr.MIN_TARGET_RELEASE, rr.MIN_RELEASE), (17, 8, 17))
     check("REQ-600b: build_override(..., tool_major=None) signature",
           list(inspect.signature(rr.build_override).parameters), ["project_dir", "build", "release", "javac", "extra_sources", "tool_major"])
+
+
+_REPO = _COMMON.parent.parent
+
+
+def template_files():
+    """지원 클래스 템플릿(skills/*/templates/**·common_lib/java_templates) + agent 소스 — 4d Task 12 lint 대상."""
+    skills = _REPO / "skills"
+    templates = sorted(path for path in skills.glob("*/templates/**/*.java"))
+    helpers = sorted((skills / "common_lib" / "java_templates").glob("*.java"))
+    agent = sorted((skills / "run-scheduled-job" / "agent" / "src").rglob("*.java"))
+    return templates, helpers, agent
+
+
+def template_token_lint(check):
+    """REQ-601a: §10.3 토큰 표를 java_release=8 로 템플릿 원본에 적용해 0건 (회귀 방지)."""
+    from common_lib import java_level as jl
+    from common_lib.dbjob_adapters.base import mask_java
+    templates, helpers, agent = template_files()
+    overrides = [path for path in templates if "override" in path.parts]
+    names = {path.name for path in helpers}
+    findings = []
+    for path in templates + helpers + agent:
+        for line_no, label, minimum in jl.scan_forbidden(mask_java(path.read_text(encoding="utf-8")), 8):
+            findings.append("%s:%d %s (%d+)" % (path.relative_to(_REPO), line_no, label, minimum))
+    total = len(templates) + len(helpers) + len(agent)
+    check("REQ-601a: templates (26 incl. 6 overrides + J8/J8Http + 9 agent sources) have 0 forbidden tokens at java_release=8 "
+          "(37 files = 24 skill templates incl. 6 overrides + 4 common_lib java_templates incl. J8/J8Http + 9 agent sources)",
+          (len(templates), len(overrides), len(helpers), {"J8.java", "J8Http.java"} <= names, len(agent), total, findings),
+          (24, 6, 4, True, 9, 37, []))
+    # 린트 자체의 자기 점검: 금지 토큰이 든 합성 소스는 잡힌다(빈 lint 가 통과로 보이는 일 방지)
+    synthetic = "class X { void m() { var a = List.of(1); } }"
+    check("REQ-601a: lint self-check — scan_forbidden finds var and List.of in a synthetic source at release 8, nothing at 17 for these",
+          ([label for _, label, _ in jl.scan_forbidden(mask_java(synthetic), 8)], jl.scan_forbidden(mask_java(synthetic), 17)),
+          (["List.of(", "var"], []))

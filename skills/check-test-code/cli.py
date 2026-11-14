@@ -124,7 +124,61 @@ def strip_java_comments(source: str) -> str:
     return "".join(out)
 
 
-def validate_java_file(java_path, internal_pattern=None, profile="http", batch_map=None, wiremock_dir=None, base_package=None, sql_dir=None):
+def _java_level_violations(java_path, java_code, java_release, runtime_image, test_source_root, dockerfile):
+    """4d §10.3 — [JL] 수준별 정적 검사. 입력이 하나도 없으면 호출되지 않는다(기존 동작 불변)."""
+    sys.path.insert(0, str(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    from common_lib import java_level
+
+    found = []
+    if java_release is not None:
+        for line_no, label, minimum in java_level.scan_forbidden(_mask_java(java_code), java_release):
+            found.append("[JL] %d행: %s 는 Java %d+ API — 대상 java_release=%d (docs/java-level-compat.md)"
+                         % (line_no, label, minimum, java_release))
+    if dockerfile and runtime_image:
+        base = _dockerfile_final_base(dockerfile)
+        if base is None:
+            found.append("[JL] Dockerfile 에서 FROM 을 읽을 수 없습니다: %s" % dockerfile)
+        elif base != runtime_image:
+            found.append("[JL] Dockerfile FROM %s != runtime_image %s" % (base, runtime_image))
+    if test_source_root and not _under_test_root(java_path, test_source_root):
+        found.append("[JL] 테스트 파일이 test_source_root(%s) 밖입니다" % test_source_root)
+    return found
+
+
+def _dockerfile_final_base(dockerfile):
+    """마지막 `FROM` 단계(런타임 이미지)의 이미지 토큰. `--platform=…` 옵션·주석은 건너뛴다. 못 읽으면 None."""
+    try:
+        with open(dockerfile, encoding="utf-8") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    base = None
+    for line in lines:
+        tokens = line.split("#", 1)[0].split()
+        if len(tokens) >= 2 and tokens[0].upper() == "FROM":
+            rest = [token for token in tokens[1:] if not token.startswith("--")]
+            if rest:
+                base = rest[0]
+    return base
+
+
+def _under_test_root(java_path, test_source_root):
+    """절대 루트는 접두 비교, 상대 루트(모듈 경로 포함)는 java_path 의 연속 경로 구간으로 비교한다."""
+    from pathlib import Path, PurePosixPath
+    actual = Path(java_path).resolve()
+    root = Path(test_source_root)
+    if root.is_absolute():
+        resolved_root = root.resolve()
+        return resolved_root == actual or resolved_root in actual.parents
+    wanted = [part for part in PurePosixPath(str(test_source_root).replace("\\", "/")).parts if part not in (".", "")]
+    parts = list(actual.parent.parts)
+    if not wanted:
+        return True
+    return any(parts[start:start + len(wanted)] == wanted for start in range(len(parts) - len(wanted) + 1))
+
+
+def validate_java_file(java_path, internal_pattern=None, profile="http", batch_map=None, wiremock_dir=None, base_package=None, sql_dir=None,
+                       java_release=None, runtime_image=None, test_source_root=None, dockerfile=None):
     """Java 테스트 파일을 정적 검증합니다.
 
     Returns:
@@ -194,6 +248,9 @@ def validate_java_file(java_path, internal_pattern=None, profile="http", batch_m
             java_code, _mask_java(java_code), _parse_methods(java_code), batch_map, wiremock_dir)
         violations.extend(bb_violations)
         warnings.extend(bb_warnings)
+
+    if java_release is not None or test_source_root or (dockerfile and runtime_image):
+        violations.extend(_java_level_violations(java_path, java_code, java_release, runtime_image, test_source_root, dockerfile))
 
     return len(violations) == 0, violations, warnings
 
@@ -2126,7 +2183,37 @@ def main():
                         help="검증 프로파일 (기본 http). batch 는 BB1~BB7, scheduled 는 SB1~SB7, listener 는 LB1~LB8, dbjob 은 DB1~DB7 규칙을 추가한다 (dbjob 은 --batch-map 필수).")
     parser.add_argument("--batch-map", default=None,
                         help="batch-map JSON (선택). 없으면 BB4/BB5/BB7 은 건너뛴다.")
+    parser.add_argument("--java-release", type=int, default=None,
+                        help="대상 모듈 Java release(8·11·17·21). 주어지면 그보다 높은 문법·API 토큰을 [JL] ERROR 로 보고한다.")
+    parser.add_argument("--runtime-json", default=None,
+                        help="runtime.json — java_release·runtime_image·module·modules(test_source_root)를 읽어 자동 채운다(명시 플래그가 우선).")
+    parser.add_argument("--dockerfile", default=None,
+                        help="Dockerfile 경로. runtime_image 와 함께 주어지면 마지막 FROM 값을 비교한다.")
     args = parser.parse_args()
+    java_release, runtime_image, test_source_root = args.java_release, None, None
+    if args.runtime_json:
+        try:
+            with open(args.runtime_json, encoding="utf-8") as f:
+                runtime_data = json.load(f)
+            if not isinstance(runtime_data, dict):
+                raise ValueError("not an object")
+        except (OSError, ValueError) as exc:
+            print("--runtime-json 을 읽을 수 없습니다 (%s): %s" % (args.runtime_json, exc), file=sys.stderr)
+            sys.exit(2)
+        runtime_image = runtime_data.get("runtime_image")
+        module_row = None
+        for row in runtime_data.get("modules") or []:
+            if isinstance(row, dict) and runtime_data.get("module") in (row.get("path"), row.get("name")):
+                module_row = row
+                break
+        if java_release is None:
+            from_runtime = runtime_data.get("java_release")
+            if from_runtime is None and module_row:
+                from_runtime = module_row.get("java_release")
+            java_release = from_runtime if isinstance(from_runtime, int) and not isinstance(from_runtime, bool) else None
+        if module_row and module_row.get("test_source_root"):
+            module_path = str(module_row.get("path") or ".")
+            test_source_root = str(module_row["test_source_root"]) if module_path in (".", "") else module_path.rstrip("/") + "/" + str(module_row["test_source_root"])
     batch_map = None
     if args.profile == "dbjob":
         # DB5(락)·DB6(금지 테이블 목록)의 판정 근거가 batch-map 이다 — 없거나 읽을 수 없으면 판정하지 않고 exit 2
@@ -2154,7 +2241,9 @@ def main():
     is_valid, java_violations, java_warnings = validate_java_file(
         args.java_file, internal_pattern, profile=args.profile,
         batch_map=batch_map, wiremock_dir=args.wiremock_dir,
-        base_package=args.internal_package, sql_dir=args.sql_dir)
+        base_package=args.internal_package, sql_dir=args.sql_dir,
+        java_release=java_release, runtime_image=runtime_image,
+        test_source_root=test_source_root, dockerfile=args.dockerfile)
     all_warnings.extend(java_warnings)
     if not is_valid:
         all_issues.extend(java_violations)

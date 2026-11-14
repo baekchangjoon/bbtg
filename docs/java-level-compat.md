@@ -62,12 +62,14 @@ params.put("ID", id);
 
 | `java_release` < | 금지 토큰 |
 |---|---|
-| 9 | `List.of(`, `Set.of(`, `Map.of(`, `Map.entry(`, `.readAllBytes()`(InputStream), `.transferTo(` |
-| 10 | `var `(지역 변수 선언 문맥), `orElseThrow()`, `List.copyOf(`, `Set.copyOf(`, `Map.copyOf(` |
+| 9 | `List.of(`, `Set.of(`, `Map.of(`, `Map.entry(`, `.readAllBytes()`(InputStream), `.transferTo(`, `Duration.toSeconds()`(무인자 `.toSeconds()`), `Matcher.appendReplacement`·`appendTail`(인자가 같은 파일에서 `StringBuilder`로 선언된 변수 또는 `new StringBuilder`), `.getPackageName()`, 이미 있는 변수에 대한 `try (resource)`, 익명 클래스 다이아몬드 `new X<>(…) {` |
+| 10 | `var `(지역 변수 선언 문맥), `orElseThrow()`, `List.copyOf(`, `Set.copyOf(`, `Map.copyOf(`, `Charset`을 받는 `new PrintStream(…, StandardCharsets.X)`·`URLDecoder.decode(…, Charset)`·`URLEncoder.encode(…, Charset)` |
 | 11 | `java.net.http.`, `.isBlank()`, `.strip()`, `.stripLeading()`, `.stripTrailing()`, `.repeat(`, `.lines()`, `Files.readString`, `Files.writeString`, `Path.of(`, `Optional.isEmpty` |
 | 14 | `case … ->`(switch 화살표) |
 | 15 | `"""` |
 | 16 | `record `, `instanceof <Type> <ident>`, `.toList()` |
+
+`J8.repeat(`·`J8Http.…`처럼 지원 헬퍼 `J8`·`J8Http`가 받는 정적 호출과 `Collectors.toList()`는 금지 토큰이 아닙니다. 근사 검사 두 가지: `PrintStream`·`URLDecoder`·`URLEncoder`의 `Charset` 오버로드는 마지막 인자가 `StandardCharsets.X` 또는 `Charset.forName(…)`일 때만 잡고(변수는 타입을 몰라 못 잡음), `appendReplacement`는 같은 파일의 `StringBuilder` 변수로 판정합니다. 명령줄에서는 `--java-release N`(또는 `--runtime-json`)·`--dockerfile`로 이 검사를 켭니다.
 
 토큰 검사는 조기 진단입니다. 최종 판정은 실제 컴파일입니다. Maven·Gradle은 SUT 빌드가 대상 수준으로, Ant·Eclipse는 실행기가 `javac --release <java_release>`로 컴파일하며, 실패는 `build_failed:`로 보고됩니다. 이 밖에 Dockerfile `FROM`이 `runtime_image`와 다르거나 테스트 파일이 `test_source_root` 밖에 있어도 ERROR입니다.
 
