@@ -36,11 +36,11 @@ public final class AgentConfig {
     private static final Pattern QUARTZ_KEY = Pattern.compile("quartz\\.([1-9][0-9]{0,5})\\.(sched|fire|pause)");
     private static final Pattern CLOCK_KEY = Pattern.compile("clock\\.(scope|target|zone|lead_ms)");
     /** Python agent_plan.ACTIONS 와 같은 순서·값(selftest 대조). */
-    static final List<String> ACTIONS = List.of("fire", "suppress", "cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress");
-    static final List<String> CRON_ACTIONS = List.of("cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress");
+    static final List<String> ACTIONS = Collections.unmodifiableList(Arrays.asList("fire", "suppress", "cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress"));
+    static final List<String> CRON_ACTIONS = Collections.unmodifiableList(Arrays.asList("cron4j_fire", "cron4j_suppress", "cronutils_fire", "cronutils_suppress"));
     /** Python agent_plan.SCOPE_FORBIDDEN 과 같다 — JDK·agent 자신·cron 라이브러리 클래스는 시계 치환 대상이 아니다. */
-    static final List<String> SCOPE_FORBIDDEN = List.of("java.", "javax.", "jdk.", "sun.", "io.bbtg.", "com.cronutils.", "it.sauronsoftware.");
-    private static final List<String> CLOCK_FIELDS = List.of("scope", "target", "zone", "lead_ms");
+    static final List<String> SCOPE_FORBIDDEN = Collections.unmodifiableList(Arrays.asList("java.", "javax.", "jdk.", "sun.", "io.bbtg.", "com.cronutils.", "it.sauronsoftware."));
+    private static final List<String> CLOCK_FIELDS = Collections.unmodifiableList(Arrays.asList("scope", "target", "zone", "lead_ms"));
 
     /** 등록(또는 ttn 대기) 호출 위치 하나. periodMs 는 없으면 -1, expr 는 cron 액션에만(아니면 null). */
     public static final class Site {
@@ -122,7 +122,7 @@ public final class AgentConfig {
 
     /** 식 원문 공백 정규화(앞뒤 제거 + 연속 공백류 → 공백 하나) — Python agent_plan.normalize_expr 와 같다. */
     static String normalizeExpr(String expr) {
-        String trimmed = expr == null ? "" : expr.strip();
+        String trimmed = expr == null ? "" : expr.trim();
         return trimmed.isEmpty() ? "" : String.join(" ", trimmed.split("\\s+"));
     }
 
@@ -153,7 +153,7 @@ public final class AgentConfig {
                 throw new IllegalArgumentException("agent config key outside [A-Za-z0-9._]+: " + key);
             }
             Pattern pattern = valuePattern(key);
-            if (!pattern.matcher(value).matches() || (pattern == EXPR && !value.equals(value.strip()))) {
+            if (!pattern.matcher(value).matches() || (pattern == EXPR && !value.equals(value.trim()))) {
                 throw new IllegalArgumentException("agent config value outside "
                         + (pattern == VALUE ? "[A-Za-z0-9._$#:,-]*" : pattern.pattern()) + ": " + key);
             }

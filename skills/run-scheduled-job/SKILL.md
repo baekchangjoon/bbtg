@@ -74,7 +74,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/run-scheduled-job/cli.py \
   --project-dir . --docker-compose docker/docker-compose.yml --build-agent
 ```
 
-- 소스 `skills/run-scheduled-job/agent/src/`(Java 17)를 `javac --release 17` 로 boot·main·impl 따로 컴파일해 `<compose 디렉터리>/bbtg-agent/` 에
+- 소스 `skills/run-scheduled-job/agent/src/`(Java 8 문법)를 JDK 17+ javac 의 `--release 8` 로 boot·main·impl 따로 컴파일해(class major 52 — Java 8~21 SUT JVM 에 붙는다) `<compose 디렉터리>/bbtg-agent/` 에
   `bbtg-agent.jar`(premain)·`bbtg-agent-boot.jar`·`bbtg-agent-impl.jar`·`lib/byte-buddy-1.14.19.jar`·`build.json` 을 씁니다. 파일 단위로 원자 교체하고
   `build.json` 을 마지막에 바꾸며, 같은 디렉터리의 `.build.lock` 으로 동시 빌드를 막습니다.
 - ByteBuddy jar 는 `~/.m2/repository/net/bytebuddy/byte-buddy/1.14.19/` 에서 찾고, 없으면 `mvn -q dependency:copy`(네트워크 필요)로 받습니다.

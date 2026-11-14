@@ -37,6 +37,14 @@ description: "Generate black-box tests for @Scheduled methods, Quartz jobs and s
 
    `templates/override/` 의 4종(`BbtgOverrideConfig`, `NoopTaskScheduler`, `InvokeRunner`, `QuartzTriggerRunner`, 패키지 `io.bbtg.override`)은 테스트에 복사하지 않는다. Pre-Step 의 `--build-override` 가 컴파일해 `docker/bbtg-override/override.jar` 로 만든다. `WireMockStubs` 는 기존 클래스가 있으면 재사용하고, 없고 WireMock 이 필요하면 위 표의 템플릿을 복사한다(지원 클래스는 10종 + WireMockStubs).
 
+## 대상 모듈 `java_release`에 맞는 문법
+
+생성 테스트와 복사하는 지원 클래스는 **대상 모듈의 Java 수준으로 컴파일**돼야 한다. 코드를 쓰기 전에 `.bbtg/artifacts/test-env/runtime.json`의 `java_release`(멀티 모듈이면 대상 모듈 `modules[*].java_release`, Boot 출력은 `project.java_release`)를 읽는다. 자세한 대응표·`check-test-code` 금지 토큰 표·지원 클래스 복사·테스트 위치·테스트 의존 선언은 공용 문서 [`docs/java-level-compat.md`](../../docs/java-level-compat.md)를 따른다. 요약:
+
+- `java_release` ≤ 16 이면 `record`·`var`·텍스트 블록·switch 화살표·`List.of`/`Map.of`·`isBlank`/`strip`·`java.net.http` 등을 쓰지 않는다. 이 문서의 예시는 Java 8 문법(`J8.listOf`·`J8.mapOf`, `String.format`)으로 쓰여 있다. `J8.java`·`J8Http.java`는 지원 클래스와 항상 함께 복사한다.
+- 테스트 파일은 `runtime.json.modules[*].test_source_root` 아래에 둔다(Maven·Gradle `<module>/src/test/java`, Ant·Eclipse `bbtg-test/java`).
+- Dockerfile `FROM`은 `runtime_image`(예: Java 8 → `eclipse-temurin:8-jre`), jar 경로는 `<module>/target/*.jar`(Gradle `<module>/build/libs/*.jar`)다. 테스트 의존은 Maven·Gradle이면 사용자가 빌드 파일에 선언하도록 안내하고, Ant·Eclipse면 실행기가 준비하므로 선언하지 않는다.
+
 ## Pre-Step: 테스트 환경 구성 (프로젝트당 1회, 1차 배치와 함께 쓰면 한 번만)
 
 1. DDL·환경 산출물:
@@ -53,10 +61,11 @@ description: "Generate black-box tests for @Scheduled methods, Quartz jobs and s
    (예제: `examples/scheduled/docker/docker-compose.yml`, 같은 서비스에 주석과 `wiremock` 의존이 더 붙어 있다.) 이 파일은 `scheduled`(SUT 원래 entrypoint, 장기 실행)와 `scheduled-inject`(`PropertiesLauncher` + `/bbtg` 볼륨, 단발) 두 서비스, `profiles: [scheduled]`, `TZ: UTC`, `JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}` 치환(런처가 JaCoCo agent 를 `-e` 로 주입하므로 `run-scheduled-job` precheck 가 이 치환을 요구한다). `db.command` 에 `--default-time-zone=+00:00` 을 추가한다 (앱·테스트 시계 기준 통일).
 2. `docker/Dockerfile` 은 1차와 같다 (fat JAR 전제). 예제 파일 `examples/scheduled/docker/Dockerfile` 을 복사하고 jar 이름만 맞춘다:
    ```dockerfile
-   FROM eclipse-temurin:17-jre
-   COPY target/settle-scheduled-1.0.0-SNAPSHOT.jar /app/app.jar
+   FROM <runtime.json runtime_image>
+   COPY <module>/target/settle-scheduled-1.0.0-SNAPSHOT.jar /app/app.jar
    ENTRYPOINT ["java", "-jar", "/app/app.jar"]
    ```
+   `FROM` 은 대상 모듈의 `runtime_image`(Boot 는 `prepare-test-env` 산출물 `project.runtime_image`, 비 Boot 는 `runtime.json` `runtime_image` — Java 17 이면 `eclipse-temurin:17-jre`, Java 8 이면 `eclipse-temurin:8-jre`)를 그대로 쓴다(`check-test-code` 가 다르면 ERROR). jar 경로는 `<module>/target/*.jar`(Gradle `<module>/build/libs/*.jar`), 단일 모듈(`module == "."`)이면 `target/*.jar` 다.
 3. `src/test/resources/junit-platform.properties` 가 없을 때만 1차와 같은 병렬 설정으로 만든다.
 4. 빌드·오버라이드·프로브 (이 문서의 명령 속 `bbtg-gen-sched`(compose 프로젝트 이름), `settle_user/settle_pass`(앱 계정), `root/root_pass`(admin 계정), 포트 `13307`·`9091`, `settledb` 는 예제 `examples/scheduled` 의 리터럴이다. 프로젝트에 맞게 바꾼다):
    ```bash
@@ -176,11 +185,11 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind scheduled \
 3. **주입 경로**:
    ```java
    InvokeLauncher.Result r = InvokeLauncher.launch(tid, "<FQN#method>",       // Quartz 는 "quartz:<group.name>"
-           List.of("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
+           J8.listOf("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
    assertTrue(r.invoke().ok(), r.stderr());
    ```
    이어서 `s.db()` 로 DB 를 단언한다. `invoke()` 필드: `ok()`, `error()`, `exceptionFqn()`, `message()`, `durationMs()`, `async()`.
-4. **프로퍼티 경로**: setup → `ScheduledLauncher.start(tid, "<file_stem>", List.of("--spring.datasource.url=" + s.containerJdbcUrl(), <batch-map trigger.overrides[] 의 각 항목>), Duration.ofSeconds(<recommended_allowance_seconds>))` 를 try-with-resources 로 연다 → `app.awaitDb(s.db(), "<count sql>", n, Duration.ofSeconds(<정수>))`. `awaitDb` 타임아웃 = `60 + trigger.extra_await_seconds` 를 **미리 계산한 정수 리터럴**로 쓴다. 프로퍼티 인자는 batch-map `trigger.overrides[]` 를 **그대로** 쓴다(예: `--app.settle.cron=${FIRE_CRON}`; 속성명을 지어내지 않는다). 런처는 batch-map 의 `overrides[]` 를 먼저 붙이고 테스트 인자를 뒤에 붙인다. Spring 은 중복 옵션을 `a,b` 로 합쳐 cron·Duration 이 깨지므로 같은 키(`--key=`)는 하나만 남긴다: 값이 같으면 중복 제거(목록을 테스트에 다시 적어도 안전), override 값이 `${FIRE_…}` 를 담은 대상 자신의 트리거 키면 테스트 값이 이기고, 그 밖의 키(동거 무력화 인자 `--spring.batch.job.enabled=false`·`--spring.quartz.auto-startup=false`·`PT24H`·`-`·2099 cron)를 다른 값으로 주면 컨테이너를 띄우지 않고 `AssertionError("동거 무력화 인자 <key> 를 테스트가 덮어씀 …")` 로 실패한다. 시각은 테스트가 계산하지 않는다 — 런처가 `fireAt = now + allowance` 로 `${FIRE_CRON}`(Spring 6필드), `${FIRE_CRON_QUARTZ}`(Quartz 7필드, 연도 고정), `${FIRE_INITIAL_DELAY}` 를 치환한다. `startExact` 는 진단용이며 생성 코드에 쓰지 않는다.
+4. **프로퍼티 경로**: setup → `ScheduledLauncher.start(tid, "<file_stem>", J8.listOf("--spring.datasource.url=" + s.containerJdbcUrl(), <batch-map trigger.overrides[] 의 각 항목>), Duration.ofSeconds(<recommended_allowance_seconds>))` 를 try-with-resources 로 연다 → `app.awaitDb(s.db(), "<count sql>", n, Duration.ofSeconds(<정수>))`. `awaitDb` 타임아웃 = `60 + trigger.extra_await_seconds` 를 **미리 계산한 정수 리터럴**로 쓴다. 프로퍼티 인자는 batch-map `trigger.overrides[]` 를 **그대로** 쓴다(예: `--app.settle.cron=${FIRE_CRON}`; 속성명을 지어내지 않는다). 런처는 batch-map 의 `overrides[]` 를 먼저 붙이고 테스트 인자를 뒤에 붙인다. Spring 은 중복 옵션을 `a,b` 로 합쳐 cron·Duration 이 깨지므로 같은 키(`--key=`)는 하나만 남긴다: 값이 같으면 중복 제거(목록을 테스트에 다시 적어도 안전), override 값이 `${FIRE_…}` 를 담은 대상 자신의 트리거 키면 테스트 값이 이기고, 그 밖의 키(동거 무력화 인자 `--spring.batch.job.enabled=false`·`--spring.quartz.auto-startup=false`·`PT24H`·`-`·2099 cron)를 다른 값으로 주면 컨테이너를 띄우지 않고 `AssertionError("동거 무력화 인자 <key> 를 테스트가 덮어씀 …")` 로 실패한다. 시각은 테스트가 계산하지 않는다 — 런처가 `fireAt = now + allowance` 로 `${FIRE_CRON}`(Spring 6필드), `${FIRE_CRON_QUARTZ}`(Quartz 7필드, 연도 고정), `${FIRE_INITIAL_DELAY}` 를 치환한다. `startExact` 는 진단용이며 생성 코드에 쓰지 않는다.
    exactly-once(예: `COUNT(DISTINCT processed_at)`) 단언은 첫 `awaitDb` 가 기대 건수에 도달한 뒤 **주기 1회분을 더 기다린 후** 측정한다: 두 번째 `awaitDb`(같은 count 쿼리, 같은 기대 건수, `Duration.ofSeconds(<주기 초 리터럴>)`)로 값이 유지되는지 보거나 `Thread.sleep(<주기 ms 리터럴>)`(상한은 주기)을 둔 뒤 건수가 변하지 않았음을 단언한다. 모든 시간은 리터럴이다.
 5. **fixedDelay/fixedRate 외부화 결정표** (`delay` 는 런처 오버라이드가 `PT1H` 로 덮어 재발화를 막는다 — `trigger.overrides[]` 가 이미 담고 있으므로 그대로 쓴다):
 
@@ -198,7 +207,7 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/plan-tests/cli.py --entry-kind scheduled \
 9. **Quartz**: 대상 문자열은 `quartz:<group.name>`, 프로퍼티 경로 인자는 `${FIRE_CRON_QUARTZ}`. `quartzJdbcNudge_*` 는 `ScheduledLauncher.start(...)`(필요 시 `--spring.quartz.properties.org.quartz.scheduler.idleWaitTime=1000`) → `QuartzMeta.awaitTriggerRow(s.db(), prefix, "<quartz.trigger_key>", Duration.ofSeconds(<N>))` → `QuartzMeta.nudgeTrigger(s.db(), prefix, "<quartz.trigger_key>")` → `awaitDb` 순서다. QuartzMeta 는 **트리거 키**(batch-map `quartz.trigger_key`, 예: `settle.nightlyTrigger`)를 받는다 — 주입 대상 문자열 `quartz:<group.name>` 의 **Job 키**(`settle.nightly`)와 다르다(Job 키를 넣으면 "행 없음"). `prefix` 는 batch-map 의 `quartz.table_prefix`. cron 이 외부화된 Job 은 런처가 `${FIRE_CRON_QUARTZ}` 1회 발화를 자동으로 붙이므로, nudge 테스트는 그 키를 먼 미래로 덮어 nudge 로만 발화하게 한다: `--app.quartz.cron=0 0 0 1 1 ? 2099`(대상 자신의 `${FIRE_…}` 키라 규칙 4 의 "테스트 값이 이긴다" 에 해당) + allowance 리터럴은 `recommended_allowance_seconds` 그대로. 하드코딩 cron Job 은 덮을 필요가 없다. `quartzJdbcNudge_*` 메서드는 best-effort 이므로 `@Tag("nudge")` 와 `@Tag("diagnostic")` 를 함께 단다: `run-scheduled-job` 의 기본 실행은 `-DexcludedGroups=diagnostic` 이라 제외되고, `--include-tags nudge` 를 주면 `-Dgroups=nudge` 로 그것만 실행한다(Maven 전용, `--help` 로 확인한 `--include-tags`).
    `triggerStateRestored_<job>`: 주입 경로, `String before = String.join(",", s.db().strings("SELECT CONCAT(TRIGGER_NAME,':',TRIGGER_STATE) FROM " + prefix + "TRIGGERS ORDER BY TRIGGER_NAME"))` 를 `InvokeLauncher.launch(tid, "quartz:<group.name>", …)` 앞에서 찍고, 호출 뒤 같은 쿼리 결과가 `before` 와 같음을 단언한다(호출기가 일시정지한 트리거를 복원했는지).
 10. **errorPath**: WireMock 스텁은 `/t/${TID}/` 프리픽스로 등록하고 실행 인자에 `--<key>=http://wiremock:8080/t/<tid>` 를 넘긴다 (1차와 같은 규칙). 주입 경로는 `invoke().error()` + `exceptionFqn()` 단언, 프로퍼티 경로는 DB 불변 단언(타임아웃 기반이라 한계를 `note` 로 남긴다).
-11. SQL 은 `s.db().executeFile("sql/{file_stem}-setup.sql", Map.of("TID", tid))` 로 적용한다.
+11. SQL 은 `s.db().executeFile("sql/{file_stem}-setup.sql", J8.mapOf("TID", tid))` 로 적용한다.
 12. `noInterference_<method>`: batch-map `coexisting[]` 에 **외부화된** 작업(다른 `@Scheduled`/Quartz, Batch Job)이 있으면 반드시 만든다. 주입 경로로 호출한 뒤 그 작업들이 쓰는 테이블(예: `RATE_CACHE`, `REPORT`)이 0행 그대로임을 `s.db().count(...)` 로 단언한다. `coexisting[]` 이 비었으면 만들지 않는다.
 13. **lock 모드**(`isolation.mode == lock`): `TestSchema` 없이 1차 static `Db`(sys prop `test.db.url` 계열)로 DB 에 접근하고 앱에는 compose 기본 URL(`test.schema.container-url` 은 쓰지 않음)을 쓴다. 클래스 헤더에 접근 테이블마다 `@ResourceLock("table:<T>", READ_WRITE)` 를 `batch:global` READ 와 함께 단다. 고정 산출물 `examples/scheduled/lock-mode/` 를 참고한다.
 
@@ -226,10 +235,10 @@ class SettleSchedulerSettleDailyScheduledBlackBoxTest {
     void happyPath_settleDaily_invoke() throws Exception {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {
-            s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", Map.of("TID", tid));
+            s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", J8.mapOf("TID", tid));
             InvokeLauncher.Result r = InvokeLauncher.launch(tid,
                     "com.example.settle.schedule.SettleScheduler#settleDaily",
-                    List.of("--spring.datasource.url=" + s.containerJdbcUrl()),
+                    J8.listOf("--spring.datasource.url=" + s.containerJdbcUrl()),
                     Duration.ofMinutes(2));
             assertTrue(r.invoke().ok(), r.stderr());
             assertEquals(3, s.db().count("SELECT COUNT(*) FROM SETTLEMENT WHERE status = 'DONE'"));
@@ -241,9 +250,9 @@ class SettleSchedulerSettleDailyScheduledBlackBoxTest {
     void happyPath_settleDaily_property() throws Exception {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {
-            s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", Map.of("TID", tid));   // setup 은 start 이전 (SB5)
+            s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", J8.mapOf("TID", tid));   // setup 은 start 이전 (SB5)
             try (ScheduledLauncher app = ScheduledLauncher.start(tid, "settle-scheduler-settle-daily",
-                    List.of("--spring.datasource.url=" + s.containerJdbcUrl(),
+                    J8.listOf("--spring.datasource.url=" + s.containerJdbcUrl(),
                             "--app.settle.cron=${FIRE_CRON}"),                                          // 런처가 fireAt 으로 치환
                     Duration.ofSeconds(20))) {                                                          // = recommended_allowance_seconds
                 app.awaitDb(s.db(), "SELECT COUNT(*) FROM SETTLEMENT WHERE status = 'DONE'", 3, Duration.ofSeconds(60));
@@ -257,10 +266,10 @@ class SettleSchedulerSettleDailyScheduledBlackBoxTest {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {
             s.db().execute("INSERT INTO shedlock(name, lock_until, locked_at, locked_by) VALUES ('settleDaily', UTC_TIMESTAMP(3) + INTERVAL 10 MINUTE, UTC_TIMESTAMP(3), 'other-node')");
-            s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", Map.of("TID", tid));
+            s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", J8.mapOf("TID", tid));
             String lockedAtBefore = s.db().string("SELECT locked_at FROM shedlock WHERE name = 'settleDaily'");
             InvokeLauncher.Result r = InvokeLauncher.launch(tid, "com.example.settle.schedule.SettleScheduler#settleDaily",
-                    List.of("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
+                    J8.listOf("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
             assertTrue(r.invoke().ok());
             assertEquals(lockedAtBefore, s.db().string("SELECT locked_at FROM shedlock WHERE name = 'settleDaily'"));
             assertEquals(3, s.db().count("SELECT COUNT(*) FROM ORDERS WHERE status = 'PENDING'"));
@@ -272,7 +281,7 @@ class SettleSchedulerSettleDailyScheduledBlackBoxTest {
         String tid = BatchLauncher.nextTid();
         try (TestSchema s = TestSchema.create(tid)) {                                       // 대상 0행: setup 없음
             InvokeLauncher.Result r = InvokeLauncher.launch(tid, "com.example.settle.schedule.SettleScheduler#settleDaily",
-                    List.of("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
+                    J8.listOf("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
             assertTrue(r.invoke().ok(), r.stderr());                                        // 변경 0, OK
             assertEquals(0, s.db().count("SELECT COUNT(*) FROM SETTLEMENT"));
         }
@@ -292,10 +301,10 @@ class SettleSchedulerSettleDailyScheduledBlackBoxTest {
 ```java
 try (TestSchema s = TestSchema.create(tid);
      KafkaProbe kafka = KafkaProbe.open(tid)) {
-    s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", Map.of("TID", tid));
+    s.db().executeFile("sql/settle-scheduler-settle-daily-setup.sql", J8.mapOf("TID", tid));
     try (KafkaProbe.Subscription out = kafka.subscribe("settle.completed")) {          // 호출 전에 구독
         InvokeLauncher.Result r = InvokeLauncher.launch(tid, "com.example.settle.schedule.SettleScheduler#settleDaily",
-                List.of("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
+                J8.listOf("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofMinutes(2));
         assertTrue(r.invoke().ok(), r.stderr());
         KafkaProbe.Rec rec = out.awaitRecord(x -> x.value().contains(tid), Duration.ofSeconds(30));
         assertTrue(rec.value().contains("\"status\":\"DONE\""));
@@ -427,9 +436,9 @@ class HeartbeatRunnerRunScheduledBlackBoxTest {
         String tid = BatchLauncher.nextTid();
         long baseSchemaBefore = Db.count("SELECT COUNT(*) FROM heartbeat");
         try (TestSchema schema = TestSchema.create(tid)) {
-            schema.db().executeFile("sql/heartbeat-runner-run-setup.sql", Map.of("TID", tid));
+            schema.db().executeFile("sql/heartbeat-runner-run-setup.sql", J8.mapOf("TID", tid));
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET,
-                    List.of("--partner.base-url=http://wiremock:8080/t/" + tid))) {
+                    J8.listOf("--partner.base-url=http://wiremock:8080/t/" + tid))) {
                 long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(60));
                 assertTrue(seen - sut.baseline() >= 1, "heartbeat 증가분");
                 assertTrue(schema.db().count("SELECT COUNT(*) FROM heartbeat WHERE node_name = 'node-1'") >= 1, "효과 행 내용");
@@ -516,9 +525,9 @@ class SettleSettleJobSettleSchedulerScheduledBlackBoxTest {
         String tid = BatchLauncher.nextTid();
         long baseSchemaBefore = Db.count("SELECT COUNT(*) FROM settle_result");
         try (TestSchema schema = TestSchema.create(tid)) {
-            schema.db().executeFile("sql/settle-settle-job-settle-scheduler-setup.sql", Map.of("TID", tid));
+            schema.db().executeFile("sql/settle-settle-job-settle-scheduler-setup.sql", J8.mapOf("TID", tid));
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET,
-                    List.of("--quartz.settle.cron=${FIRE_CRON_QUARTZ}"))) {                           // = expected.override_args
+                    J8.listOf("--quartz.settle.cron=${FIRE_CRON_QUARTZ}"))) {                           // = expected.override_args
                 long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));
                 assertTrue(seen - sut.baseline() >= 1, "settle_result 증가분");
                 sut.assertFiredWithin(sut.fireAt().toEpochMilli() - 1_000, sut.fireAt().toEpochMilli() + 30_000);
@@ -548,7 +557,7 @@ class MainMain4ScheduledBlackBoxTest {
             try {
                 int before = WireMockStubs.count("POST", "/cleanup");
                 try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "main-main-4", schema, TARGET,
-                        List.of("--tick.initial.ms=2147483647", "--SYNC_INITIAL_MS=2147483647", "--export.initial.ms=2147483647"))) {   // = expected.override_args
+                        J8.listOf("--tick.initial.ms=2147483647", "--SYNC_INITIAL_MS=2147483647", "--export.initial.ms=2147483647"))) {   // = expected.override_args
                     long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));
                     assertTrue(seen - sut.baseline() >= 1, "cleanup_log 증가분");
                 }
@@ -563,14 +572,14 @@ class MainMain4ScheduledBlackBoxTest {
 ```
 
 ```java
-    private static final List<String> ARGS = List.of("--tick.initial.ms=2147483647", "--SYNC_INITIAL_MS=2147483647",
+    private static final List<String> ARGS = J8.listOf("--tick.initial.ms=2147483647", "--SYNC_INITIAL_MS=2147483647",
             "--export.initial.ms=2147483647", "--bbtg.agent.period-ms=2000");                       // = expected.override_args (두 케이스 동일)
 
     @Test
     void failureStops_runFailTask() throws Exception {
         String tid = BatchLauncher.nextTid();
         try (TestSchema schema = TestSchema.create(tid)) {
-            schema.db().executeFile("sql/main-main-5-setup.sql", Map.of("TID", tid));                 // fail_marker 표식 행 포함
+            schema.db().executeFile("sql/main-main-5-setup.sql", J8.mapOf("TID", tid));                 // fail_marker 표식 행 포함
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "main-main-5", schema, TARGET, ARGS)) {
                 sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));
                 long attempts = schema.db().count("SELECT COUNT(*) FROM fail_attempt");
@@ -682,7 +691,7 @@ class ReportMainReportScheduledBlackBoxTest {
         try (TestSchema schema = TestSchema.create(tid)) {
             // report@0 은 표식 테이블이 없다 — plan 에 setup SQL 이 있을 때만 schema.db().executeFile("sql/<file_stem>-setup.sql", …)
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, ENTRY, schema, TARGET,
-                    List.of("--report.cron=${FIRE_CRON_UNIX}"))) {                               // = expected.override_args, placeholder 그대로
+                    J8.listOf("--report.cron=${FIRE_CRON_UNIX}"))) {                               // = expected.override_args, placeholder 그대로
                 long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(100));   // = observe.window_s(report@0 = 100, 넘기면 IllegalArgumentException)
                 assertTrue(seen - sut.baseline() >= 1, "report_attempt 증가분");
                 sut.assertFiredWithin(sut.fireAt().toEpochMilli() - 1_000, sut.fireAt().toEpochMilli() + 30_000);
@@ -701,7 +710,7 @@ class ReportMainReportScheduledBlackBoxTest {
     void cronAgent_settle() throws Exception {                                                    // trigger.kind = cronutils.hardcoded: 테스트는 agent 를 모른다
         String tid = BatchLauncher.nextTid();
         try (TestSchema schema = TestSchema.create(tid)) {                                       // 성공 케이스: 표식 setup 없음(표식 setup 은 failure* 쪽만)
-            try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "report-main-settle", schema, TARGET, List.of())) {
+            try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "report-main-settle", schema, TARGET, J8.listOf())) {
                 long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));   // = observe.window_s(settle@2 = 30)
                 assertTrue(seen - sut.baseline() >= 1, "settle_attempt 증가분 (첫 발화만 당김)");
             }
@@ -715,7 +724,7 @@ class ReportMainReportScheduledBlackBoxTest {
     void clockShift_close() throws Exception {                                                    // trigger.kind = clock.hardcoded: 시계 이동은 런처 몫
         String tid = BatchLauncher.nextTid();
         try (TestSchema schema = TestSchema.create(tid)) {                                       // 성공 케이스: 표식 setup 없음(표식 setup 은 failure* 쪽만)
-            try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "hr-main-close", schema, TARGET, List.of())) {
+            try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "hr-main-close", schema, TARGET, J8.listOf())) {
                 long seen = sut.awaitEffect(TARGET, 1, Duration.ofSeconds(40));   // = observe.window_s(hr close = 40)
                 assertTrue(seen - sut.baseline() >= 1, "hr_attempt 증가분");
             }
@@ -726,13 +735,13 @@ class ReportMainReportScheduledBlackBoxTest {
 
 ```java
     // 클래스 ReportMainSettleScheduledBlackBoxTest (file_stem report-main-settle), TARGET = Effect.dbWrite("settle_attempt", null)
-    private static final List<String> ARGS = List.of("--bbtg.agent.period-ms=2000");           // = expected.override_args (failure* 두 케이스 동일)
+    private static final List<String> ARGS = J8.listOf("--bbtg.agent.period-ms=2000");           // = expected.override_args (failure* 두 케이스 동일)
 
     @Test
     void failureStops_settle() throws Exception {                                                // cron-utils propagates
         String tid = BatchLauncher.nextTid();
         try (TestSchema schema = TestSchema.create(tid)) {
-            schema.db().executeFile("sql/report-main-settle-setup.sql", Map.of("TID", tid));    // settle_marker 표식 행 포함
+            schema.db().executeFile("sql/report-main-settle-setup.sql", J8.mapOf("TID", tid));    // settle_marker 표식 행 포함
             try (ScheduledLauncher sut = ScheduledLauncher.startResident(tid, "report-main-settle", schema, TARGET, ARGS)) {
                 sut.awaitEffect(TARGET, 1, Duration.ofSeconds(30));   // = observe.window_s(settle@2 = 30)
                 long attempts = schema.db().count("SELECT COUNT(*) FROM settle_attempt");

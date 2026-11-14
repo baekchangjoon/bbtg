@@ -10,6 +10,8 @@ import java.util.jar.JarFile;
 /**
  * bbtg agent 진입점(spec §4.2). 의존성이 없다: 부트스트랩에 {@code bbtg-agent-boot.jar}(Hook)를 덧붙인 뒤, 부모가 플랫폼 로더인
  * 격리 {@link URLClassLoader}([impl, byte-buddy])로 {@code io.bbtg.agent.impl.Installer}를 리플렉션 호출한다.
+ * <p>4d(Java 8 SUT, spec §8.1): {@code --release 8} 로 컴파일된다. 플랫폼 로더·이름 있는 로더 생성자(9+)는 리플렉션으로 찾고, Java 8 이면
+ * 확장 로더({@code getSystemClassLoader().getParent()} — 9+ 플랫폼 로더의 전신)와 이름 없는 생성자를 쓴다.
  * 실패하면 {@code BBTG_AGENT error=<사유>}를 찍고 예외를 던져 JVM 기동을 실패시킨다(fail closed).
  */
 public final class Premain {
@@ -27,7 +29,7 @@ public final class Premain {
             try (JarFile self = new JarFile(agentJar)) {
                 implPath = self.getManifest() == null ? null : self.getManifest().getMainAttributes().getValue(IMPL_CLASS_PATH);
             }
-            if (implPath == null || implPath.isBlank()) {
+            if (implPath == null || implPath.trim().isEmpty()) {
                 throw new IllegalStateException("manifest " + IMPL_CLASS_PATH + " missing in " + agentJar);
             }
             inst.appendToBootstrapClassLoaderSearch(new JarFile(new File(dir, "bbtg-agent-boot.jar")));
@@ -40,7 +42,7 @@ public final class Premain {
                 }
                 urls[i] = entry.toURI().toURL();
             }
-            URLClassLoader isolated = new URLClassLoader("bbtg-agent", urls, ClassLoader.getPlatformClassLoader());
+            URLClassLoader isolated = isolatedLoader(urls);
             isolated.loadClass("io.bbtg.agent.impl.Installer")
                     .getMethod("install", Instrumentation.class, String.class)
                     .invoke(null, inst, args);
@@ -51,5 +53,20 @@ public final class Premain {
             System.err.flush();
             throw new IllegalStateException("bbtg agent failed: " + message, cause);
         }
+    }
+
+    /**
+     * 격리 로더. Java 9+: {@code new URLClassLoader("bbtg-agent", urls, ClassLoader.getPlatformClassLoader())}(옛 동작 그대로 — 스택
+     * 트레이스의 {@code bbtg-agent//} 표시 포함). Java 8: 그 API 가 없으므로 {@code new URLClassLoader(urls, ext)} — ext = 시스템 로더의
+     * 부모(확장 로더). 앱 classpath 를 보지 않는다는 격리 성질은 같다.
+     */
+    static URLClassLoader isolatedLoader(URL[] urls) throws ReflectiveOperationException {
+        ClassLoader parent;
+        try {
+            parent = (ClassLoader) ClassLoader.class.getMethod("getPlatformClassLoader").invoke(null);
+        } catch (NoSuchMethodException java8) {
+            return new URLClassLoader(urls, ClassLoader.getSystemClassLoader().getParent());
+        }
+        return URLClassLoader.class.getConstructor(String.class, URL[].class, ClassLoader.class).newInstance("bbtg-agent", urls, parent);
     }
 }

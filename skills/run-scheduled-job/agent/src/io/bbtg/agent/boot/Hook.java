@@ -42,17 +42,24 @@ public final class Hook {
 
     /**
      * 첫 치환 호출 1회만 호출자 클래스를 신호로 남긴다. 이후 호출은 volatile 읽기 하나. 호출자 = Hook·JDK({@code java.}·{@code javax.}·
-     * {@code jdk.}·{@code sun.}) 밖 첫 프레임 — 메서드 참조를 JDK 가 부를 때(예: {@code Optional.orElseGet(LocalTime::now)}, 람다 프록시
-     * 프레임은 StackWalker 기본값이 숨긴다)에도 앱 클래스를 찍는다.
+     * {@code jdk.}·{@code sun.}) 밖 첫 프레임 — 메서드 참조를 JDK 가 부를 때(예: {@code Optional.orElseGet(LocalTime::now)})에도 앱 클래스를 찍는다.
+     * <p>4d(Java 8): {@code StackWalker}(9+) 대신 {@link Thread#getStackTrace()}. 람다 프록시 프레임({@code $$Lambda$})은 StackWalker 기본값처럼
+     * 숨겨진 프레임이라 보통 나오지 않지만, {@code -XX:+ShowHiddenFrames} 등으로 나와도 건너뛴다(옛 동작과 같게). 클래스 이름 비교는
+     * {@code Class} 참조 대신 이름으로 한다(Hook 은 부트스트랩 로더 하나뿐이라 같다).
      */
     private static void read() {
         if (firstReadDone || !FIRST_READ.compareAndSet(false, true)) {
             return;
         }
         firstReadDone = true;
-        String caller = java.lang.StackWalker.getInstance(java.lang.StackWalker.Option.RETAIN_CLASS_REFERENCE)
-                .walk(frames -> frames.map(java.lang.StackWalker.StackFrame::getDeclaringClass).filter(c -> c != Hook.class && !jdk(c.getName()))
-                        .findFirst().map(Class::getName).orElse("?"));
+        String caller = "?";
+        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+            String name = frame.getClassName();
+            if (!name.equals(Hook.class.getName()) && !jdk(name) && !name.contains("$$Lambda")) {
+                caller = name;
+                break;
+            }
+        }
         System.err.println("BBTG_AGENT clock first_read class=" + caller);
         System.err.flush();
     }

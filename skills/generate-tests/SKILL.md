@@ -741,38 +741,12 @@ Using context from Steps 0-3, generate the black-box integration test.
 
 **⚠️ Java 언어 레벨 호환 (CRITICAL — 템플릿을 그대로 복사하지 말 것)**:
 
-아래 코드 템플릿은 **Java 11+** 문법을 쓴다. `inspect-stack` / `prepare-test-env` 산출물의
-`project.java_version`(또는 `java_version`)을 **먼저 확인**하고, 그보다 높은 API를 쓰면
-테스트 소스가 컴파일되지 않는다. 실제로 `java_version: 1.8`인 프로젝트에 아래 템플릿을 그대로
-제시해 컴파일이 깨진 사례가 있다.
+아래 코드 템플릿은 **Java 11+** 문법을 쓴다. 대응표·Java 8 대체 헬퍼(`readAll(InputStream)`)·`check-test-code` 금지 토큰 표는 공용 문서
+[`docs/java-level-compat.md`](../../docs/java-level-compat.md)로 옮겼다. 요약:
 
-| 템플릿에서 쓰는 API | 최소 버전 | Java 8 대체 |
-|---------------------|-----------|-------------|
-| `InputStream.readAllBytes()` | 9 | 아래 `readAll(InputStream)` 헬퍼 (또는 `commons-io` `IOUtils.toString`) |
-| `Map.of(...)`, `List.of(...)`, `Set.of(...)` | 9 | `Collections.singletonMap` / `new HashMap<>()` + `put` / `Arrays.asList` |
-| `var` (지역 변수 타입 추론) | 10 | 명시적 타입 선언 |
-| `String.isBlank()`, `String.strip()`, `String.repeat(n)` | 11 | `trim().isEmpty()`, `trim()`, 루프/`StringUtils.repeat` |
-| `HttpClient` (java.net.http) | 11 | RestAssured만 사용 (템플릿 기본값) |
-| 텍스트 블록 `"""..."""` | 15 | 문자열 연결 |
-| `record` | 16 | 일반 클래스 |
-
-Java 8 대체 헬퍼 (템플릿의 `is.readAllBytes()` 자리에 넣는다):
-
-```java
-private static String readAll(InputStream is) throws IOException {
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    byte[] buf = new byte[8192];
-    int n;
-    while ((n = is.read(buf)) != -1) {
-        out.write(buf, 0, n);
-    }
-    return new String(out.toByteArray(), StandardCharsets.UTF_8);
-}
-
-// Map.of("ID", id) 대신
-Map<String, String> params = new HashMap<>();
-params.put("ID", id);
-```
+1. 테스트를 쓰기 전에 대상 수준(`runtime.json` `java_release`, Boot 출력 `project.java_release` — 기존 `project.java_version`도 같은 값)을 **먼저 확인**한다. 실제로 `java_version: 1.8` 프로젝트에 템플릿을 그대로 제시해 컴파일이 깨진 사례가 있다.
+2. 그보다 높은 API(`readAllBytes()`·`List.of`/`Map.of` 9, `var` 10, `isBlank`/`strip`/`repeat`·`HttpClient` 11, 텍스트 블록 15, `record` 16)는 공용 문서 대응표의 Java 8 대체로 바꾼다.
+3. `check-test-code`가 같은 표를 대상 `java_release`로 강제하고(ERROR), 최종 판정은 실제 컴파일이다.
 
 **⚠️ 테스트 플랜 산출물 대조 (CRITICAL)**:
 

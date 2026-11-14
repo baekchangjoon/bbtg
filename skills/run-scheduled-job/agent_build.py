@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """bbtg Java agent 빌드 (spec §4.5) — `run-scheduled-job --build-agent` 가 부른다.
 
-소스 `agent/src/`(Java 17)를 `javac --release 17` 로 boot → main → impl 순서로 따로 컴파일하고, Python zipfile 로 jar 3개를 만든다.
+소스 `agent/src/`(Java 8 문법·API)를 JDK 17+ javac 의 `--release 8` 로 boot → main → impl 순서로 따로 컴파일하고, Python zipfile 로 jar 3개를
+만든다(4d spec §8.1 — agent 는 SUT JVM 에 붙으므로 Java 8 SUT 에서도 적재돼야 한다; class major 52). javac 공통 플래그는
+`java_level.javac_common_flags(tool_major, 8)`을 거친다(R-F3·R-F13).
 출력 `<out_dir>/{bbtg-agent.jar, bbtg-agent-boot.jar, bbtg-agent-impl.jar, lib/byte-buddy-<v>.jar, build.json}`.
 - 교체: 출력 디렉터리는 그대로 두고 각 파일을 같은 디렉터리의 임시 파일로 쓴 뒤 파일 단위 os.replace. build.json 을 마지막에 바꾼다
   (다이제스트가 맞으면 나머지 파일이 완성됐다는 표시).
@@ -24,11 +26,13 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib.run_resources import find_javac, javac_major  # noqa: E402,F401 — find_javac 는 cli 가 재노출해 쓴다
+from common_lib.java_level import javac_common_flags  # noqa: E402
 
 AGENT_BYTE_BUDDY = "1.14.19"
 AGENT_SRC = Path(__file__).resolve().parent / "agent" / "src"
-MIN_JAVAC = 17
-BUILD_FORMAT = "bbtg-agent-build/1"           # jar 레이아웃·매니페스트를 바꾸면 올린다(다이제스트에 들어간다)
+MIN_JAVAC = 17                                # 도구 javac 하한(빌드 도구 JDK) — 산출 바이트코드 수준은 AGENT_RELEASE
+AGENT_RELEASE = 8                             # 4d: agent 바이트코드 수준(--release 8, class major 52)
+BUILD_FORMAT = "bbtg-agent-build/2"           # jar 레이아웃·매니페스트·컴파일 수준을 바꾸면 올린다(다이제스트에 들어간다; /2 = --release 8)
 BB_JAR_NAME = "byte-buddy-%s.jar" % AGENT_BYTE_BUDDY
 OUTPUT_FILES = ("bbtg-agent.jar", "bbtg-agent-boot.jar", "bbtg-agent-impl.jar", "lib/" + BB_JAR_NAME, "build.json")
 _ZIP_TIME = (1980, 1, 1, 0, 0, 0)             # 결정적 jar (같은 입력 → 같은 바이트)
@@ -112,11 +116,14 @@ def check_built(out_dir: Path) -> Optional[str]:
     return None
 
 
-def _javac(javac: str, out: Path, sources: list, classpath: str = "") -> None:
+def _javac(javac: str, out: Path, sources: list, classpath: str = "", tool_major: Optional[int] = None) -> None:
+    """`[javac, --release 8, -encoding UTF-8] + javac_common_flags(major, 8) + [-implicit:none, -sourcepath <빈 디렉터리>, -cp …, -d out]`.
+    tool_major 를 안 주면 `javac -version` 으로 잰다(build_agent 는 이미 잰 값을 넘긴다)."""
     empty = out.parent / "empty-sourcepath"
     empty.mkdir(exist_ok=True)
-    cmd = [javac, "--release", "17", "-encoding", "UTF-8", "-implicit:none", "-sourcepath", str(empty),
-           "-cp", classpath or str(empty), "-d", str(out)] + [str(s) for s in sources]
+    major = javac_major(javac) if tool_major is None else tool_major
+    cmd = [javac, "--release", str(AGENT_RELEASE), "-encoding", "UTF-8"] + javac_common_flags(major, AGENT_RELEASE) \
+        + ["-implicit:none", "-sourcepath", str(empty), "-cp", classpath or str(empty), "-d", str(out)] + [str(s) for s in sources]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -166,12 +173,12 @@ def build_agent(out_dir: Path, javac: str, m2: Path = Path.home() / ".m2") -> di
     with open(out_dir / ".build.lock", "a+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
-            return _build_locked(out_dir, javac, m2)
+            return _build_locked(out_dir, javac, m2, major)
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
-def _build_locked(out_dir: Path, javac: str, m2: Path) -> dict:
+def _build_locked(out_dir: Path, javac: str, m2: Path, major: int) -> dict:
     work = Path(tempfile.mkdtemp(prefix="bbtg-agent-build-"))
     try:
         bb_jar = find_byte_buddy(m2, download_dir=work / "m2")
@@ -183,9 +190,9 @@ def _build_locked(out_dir: Path, javac: str, m2: Path) -> dict:
         for d in (boot, main, impl):
             d.mkdir()
         pkg = AGENT_SRC / "io" / "bbtg" / "agent"
-        _javac(javac, boot, sorted((pkg / "boot").glob("*.java")))
-        _javac(javac, main, sorted(pkg.glob("*.java")))
-        _javac(javac, impl, sorted((pkg / "impl").glob("*.java")), classpath=os.pathsep.join([str(boot), str(bb_jar)]))
+        _javac(javac, boot, sorted((pkg / "boot").glob("*.java")), tool_major=major)
+        _javac(javac, main, sorted(pkg.glob("*.java")), tool_major=major)
+        _javac(javac, impl, sorted((pkg / "impl").glob("*.java")), classpath=os.pathsep.join([str(boot), str(bb_jar)]), tool_major=major)
         _replace_into(out_dir, "lib/" + BB_JAR_NAME, lambda t: shutil.copyfile(bb_jar, t))
         _replace_into(out_dir, "bbtg-agent-boot.jar", lambda t: _write_jar(t, boot, _manifest({})))
         _replace_into(out_dir, "bbtg-agent-impl.jar", lambda t: _write_jar(t, impl, _manifest({})))

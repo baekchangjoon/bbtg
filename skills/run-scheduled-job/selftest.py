@@ -1036,7 +1036,9 @@ def _java_patterns(rel):
 
 
 def _java_string_list(rel, name):
-    m = _re.search(r"List<String> %s = List\.of\(([^)]*)\)" % name, (_SKILL / rel).read_text(encoding="utf-8"))
+    # 4d Task 11: agent 소스는 Java 8 — `Collections.unmodifiableList(Arrays.asList(...))` (옛 `List.of(...)` 도 읽는다)
+    m = _re.search(r"List<String> %s = (?:List\.of|Collections\.unmodifiableList\(Arrays\.asList)\(([^)]*)\)" % name,
+                   (_SKILL / rel).read_text(encoding="utf-8"))
     return tuple(_re.findall(r'"([^"]*)"', m.group(1))) if m else None
 
 
@@ -1472,6 +1474,119 @@ if _JDK17:
            _lines(_mix, "BBTG_AGENT ready "), _lines(_mix, "BBTG_AGENT clock first_read"),
            _mix_cfg.startswith("version=2\n"), "clock.scope=CronScenario\n" in _mix_cfg),
           (0, 2000, 2000, 2, True, ["BBTG_AGENT ready version=2 sites=2 clock=yes"], ["BBTG_AGENT clock first_read class=CronScenario"], True, True))
+
+# ─── 4d Task 11: agent --release 8 (REQ-600c) · JDK 8 JVM premain (REQ-588b) ───
+# 기존 AgentScenario·CronScenario·ClockScenario 검사(위)는 그대로 둔다 — agent 소스 Java 8 변환 전후 모두 green (green before and after)
+import struct as _struct11  # noqa: E402
+import datetime as _dt11  # noqa: E402
+_J8_DEFAULT_HOME11 = Path.home() / "Library/Java/JavaVirtualMachines/corretto-1.8.0_382/Contents/Home"   # 계획 Global Constraints J8
+_JDK8_HOME11 = os.environ.get("BBTG_JDK8_HOME") or (str(_J8_DEFAULT_HOME11) if (_J8_DEFAULT_HOME11 / "bin" / "java").exists() else "")
+_AGENT_JARS11 = ("bbtg-agent.jar", "bbtg-agent-boot.jar", "bbtg-agent-impl.jar")
+
+
+def _jar_majors11(jar):
+    """jar 안 모든 .class 의 {entry: major} (zip 순회)."""
+    majors = {}
+    with zipfile.ZipFile(jar) as z:
+        for name in z.namelist():
+            if name.endswith(".class"):
+                head = z.read(name)[:8]
+                majors[name] = _struct11.unpack(">H", head[6:8])[0] if head[:4] == b"\xca\xfe\xba\xbe" else -1
+    return majors
+
+
+def _fake_javac11(major):
+    """`-version` 이면 `javac <major>.0.1`, 아니면 argv 를 한 줄에 하나씩 기록하는 가짜 javac."""
+    d = _atmp("rsj-fakejavac11-")
+    rec = d / "argv.txt"
+    script = d / "javac"
+    script.write_text("#!/bin/sh\nif [ \"$1\" = \"-version\" ]; then echo 'javac %d.0.1' >&2; exit 0; fi\n"
+                      "for a in \"$@\"; do printf '%%s\\n' \"$a\" >> '%s'; done\nexit 0\n" % (major, rec), encoding="utf-8")
+    script.chmod(0o755)
+    return str(script), rec
+
+
+if agent_build is not None:
+    _argv11 = {}
+    for _m11 in (17, 21):
+        _fj11, _rec11 = _fake_javac11(_m11)
+        _out11 = _atmp("rsj-javac11-out-") / "classes"
+        _out11.mkdir()
+        try:
+            agent_build._javac(_fj11, _out11, [Path("/src/A.java")], classpath="CP")
+            _argv11[_m11] = _rec11.read_text(encoding="utf-8").splitlines() if _rec11.is_file() else []
+        except Exception as _exc11:            # noqa: BLE001 — 검사 값으로 남긴다
+            _argv11[_m11] = ["<error> %s" % _exc11]
+        _empty11 = str(_out11.parent / "empty-sourcepath")
+        _argv11[_m11] = (_argv11[_m11], ["--release", "8", "-encoding", "UTF-8"]
+                         + (["-proc:full"] if _m11 >= 21 else []) + ["-Xlint:-options", "-implicit:none", "-sourcepath", _empty11,
+                                                                        "-cp", "CP", "-d", str(_out11), "/src/A.java"])
+    check("REQ-600c: agent_build javac argv has --release 8 and common flags",
+          ({m: a for m, (a, _) in _argv11.items()}, agent_build.BUILD_FORMAT, agent_build.MIN_JAVAC),
+          ({m: e for m, (_, e) in _argv11.items()}, "bbtg-agent-build/2", 17))
+
+if _JDK17 and agent_build is not None and "built" in _b1:
+    _maj11 = {}
+    for _jn11 in _AGENT_JARS11:
+        _jp11 = _aout / _jn11
+        _maj11[_jn11] = sorted(set(_jar_majors11(_jp11).values())) if _jp11.is_file() else ["missing"]
+    check("REQ-600c: agent jars — every .class major version == 52", _maj11, {j: [52] for j in _AGENT_JARS11})
+
+    # JDK 8 premain: STPE fire 사이트(스택 프레임 일치) + 시계 치환(first_read 호출자) — 같은 바이트코드를 JDK 17 java 로도 돌린다
+    _p11src = SUPPORT / "AgentJ8Probe.java"
+    _p11cls = _atmp("rsj-j8probe-") / "classes"
+    _p11cls.mkdir()
+    _p11c = subprocess.run([JAVAC, "--release", "8", "-Xlint:-options", "-encoding", "UTF-8", "-g", "-d", str(_p11cls), str(_p11src)],
+                           capture_output=True, text=True)
+    _p11line = next((n for n, t in enumerate(_p11src.read_text(encoding="utf-8").splitlines(), 1) if "// SITE:fire" in t and ".schedule(" in t.split("//", 1)[0]), 0)
+    _p11site = {"class": "AgentJ8Probe", "method": "main", "line": _p11line}
+    _p11cfg_path = _atmp("rsj-j8probe-cfg-") / "agent.properties"
+    _p11target = (_dt11.datetime.now(_dt11.timezone.utc) + _dt11.timedelta(minutes=2)).strftime("%H:%M:%S")
+    _p11cfg_path.write_text(_ap.serialize({"sites": [dict(_p11site, id=_ap.site_id("executor", _p11site), action="fire")], "quartz": [],
+                                           "clock": {"scope": ["AgentJ8Probe"], "target": _p11target, "zone": "UTC", "lead_ms": 2000}}),
+                            encoding="utf-8")
+
+    def _j8probe(java):
+        if _p11c.returncode != 0:
+            return {"rc": "compile", "stderr": _p11c.stderr[-600:], "results": {}}
+        env = {k: v for k, v in os.environ.items() if k != "JAVA_TOOL_OPTIONS"}
+        try:
+            p = subprocess.run([java, "-Duser.timezone=UTC", "-javaagent:%s=%s" % (_aout / "bbtg-agent.jar", _p11cfg_path),
+                                "-cp", str(_p11cls), "AgentJ8Probe"], capture_output=True, text=True, env=env, timeout=60)
+        except subprocess.TimeoutExpired:
+            return {"rc": "timeout", "stderr": "", "results": {}}
+        res = {}
+        for ln in p.stdout.splitlines():
+            if ln.startswith("RESULT ") and "=" in ln:
+                k, v = ln[len("RESULT "):].split("=", 1)
+                res[k] = v
+        if p.returncode != 0:
+            print("  (AgentJ8Probe %s rc=%s stderr tail)\n%s" % (java, p.returncode, "\n".join(p.stderr.splitlines()[-15:])))
+        return {"rc": p.returncode, "stderr": p.stderr, "results": res}
+
+    def _j8view(run):
+        lines = run["stderr"].splitlines()
+        return (run["rc"], run["results"].get("fired"),
+                [l for l in lines if l.startswith("BBTG_AGENT ready ")],
+                [l for l in lines if l.startswith("BBTG_AGENT applied ")],
+                [l for l in lines if l.startswith("BBTG_AGENT clock first_read")],
+                len([l for l in lines if l.startswith("BBTG_AGENT clock action=shift ")]),
+                [l for l in lines if l.startswith("BBTG_AGENT error=")])
+
+    _p11expect = (0, "true", ["BBTG_AGENT ready version=2 sites=1 clock=yes"],
+                  ["BBTG_AGENT applied site=%s action=fire" % _ap.site_id("executor", _p11site)],
+                  ["BBTG_AGENT clock first_read class=AgentJ8Probe"], 1, [])
+    _r17j = _j8probe(JAVA)
+    check("REQ-588b: agent probe (--release 8 bytecode) on tool JDK (JAVA_HOME, 17+) JVM — ready, STPE fire site, clock first_read (green before and after)",
+          (_j8view(_r17j), _r17j["results"].get("java")), (_p11expect, str(rsj.javac_major(JAVAC))))
+    _j8java11 = str(Path(_JDK8_HOME11) / "bin" / "java") if _JDK8_HOME11 else ""
+    _j8ok11 = bool(_j8java11) and Path(_j8java11).exists() and \
+        subprocess.run([_j8java11, "-version"], capture_output=True, text=True).returncode == 0
+    if not _j8ok11:
+        skip("REQ-588b: agent premain loads on JDK 8 JVM", "SKIP: BBTG_JDK8_HOME — JDK 8 java 없음/실행 불가 (%s)" % (_JDK8_HOME11 or "unset"))
+    else:
+        _r8j = _j8probe(_j8java11)
+        check("REQ-588b: agent premain loads on JDK 8 JVM", (_j8view(_r8j), _r8j["results"].get("java")), (_p11expect, "1.8"))
 
 if not os.environ.get("BBTG_KEEP_TMP"):
     shutil.rmtree(_AGENT_TMP, ignore_errors=True)

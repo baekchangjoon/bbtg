@@ -58,7 +58,6 @@ final class CronControl implements Function<Object[], Object> {
     /** cron-utils 사이트: frameKey → 사이트 목록(같은 줄 공용 헬퍼의 식 여러 개). */
     private final Map<String, List<AgentConfig.Site>> cuByFrame = new HashMap<>();
     private final Map<String, AtomicInteger> applied = new ConcurrentHashMap<>();
-    private final StackWalker walker = StackWalker.getInstance();
     private final ThreadLocal<Boolean> busy = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
     /** Scheduler → 대기열 상태(약한 키 — Scheduler 는 equals 를 재정의하지 않는다). */
@@ -161,23 +160,62 @@ final class CronControl implements Function<Object[], Object> {
         Log.signal("applied site=" + site.id + " action=" + site.action + (count >= 2 ? " count=" + count : ""));
     }
 
+    /**
+     * 현재 스레드 스택(4d Java 8: StackWalker 대신 {@link Thread#getStackTrace()}). StackWalker 기본값과 같은 프레임 열이 되도록
+     * ① 맨 위 {@code java.lang.Thread.getStackTrace} 프레임을 떼고(StackWalker 는 호출 프레임부터 시작) ② 리플렉션 프레임
+     * ({@code Method.invoke}·{@code Constructor.newInstance}·{@code sun.reflect.*}·{@code jdk.internal.reflect.*} — StackWalker 는
+     * SHOW_REFLECT_FRAMES 없이 숨긴다)을 뺀다. 숨겨진 프레임(람다 프록시·LambdaForm)은 두 API 모두 기본값으로 숨긴다.
+     */
+    private static List<StackTraceElement> frames() {
+        StackTraceElement[] all = Thread.currentThread().getStackTrace();
+        List<StackTraceElement> out = new ArrayList<>(all.length);
+        for (int i = 0; i < all.length; i++) {
+            StackTraceElement f = all[i];
+            if (i == 0 && "java.lang.Thread".equals(f.getClassName()) && "getStackTrace".equals(f.getMethodName())) {
+                continue;
+            }
+            if (!reflectFrame(f)) {
+                out.add(f);
+            }
+        }
+        return out;
+    }
+
+    static boolean reflectFrame(StackTraceElement f) {
+        String c = f.getClassName();
+        return c.startsWith("sun.reflect.") || c.startsWith("jdk.internal.reflect.")
+                || ("java.lang.reflect.Method".equals(c) && "invoke".equals(f.getMethodName()))
+                || ("java.lang.reflect.Constructor".equals(c) && "newInstance".equals(f.getMethodName()));
+    }
+
+    private static String key(StackTraceElement f) {
+        return f.getClassName() + "#" + f.getMethodName() + ":" + f.getLineNumber();
+    }
+
     /** 첫 프레임 중 agent·주어진 라이브러리 밖인 것의 "class#method:line". */
     private String firstOutside(String libPrefix) {
-        return walker.walk(frames -> frames
-                .filter(f -> !f.getClassName().startsWith(AGENT) && !f.getClassName().startsWith(libPrefix))
-                .findFirst()
-                .map(f -> f.getClassName() + "#" + f.getMethodName() + ":" + f.getLineNumber())
-                .orElse(""));
+        for (StackTraceElement f : frames()) {
+            if (!f.getClassName().startsWith(AGENT) && !f.getClassName().startsWith(libPrefix)) {
+                return key(f);
+            }
+        }
+        return "";
     }
 
     /** advice 가 붙은 메서드의 직접 호출자 프레임(agent 프레임을 뺀 뒤 둘째). */
     private String directCaller() {
-        return walker.walk(frames -> frames
-                .filter(f -> !f.getClassName().startsWith(AGENT))
-                .skip(1)
-                .findFirst()
-                .map(f -> f.getClassName() + "#" + f.getMethodName() + ":" + f.getLineNumber())
-                .orElse(""));
+        boolean skipped = false;
+        for (StackTraceElement f : frames()) {
+            if (f.getClassName().startsWith(AGENT)) {
+                continue;
+            }
+            if (!skipped) {
+                skipped = true;
+                continue;
+            }
+            return key(f);
+        }
+        return "";
     }
 
     // ───────────────────────── cron4j ─────────────────────────

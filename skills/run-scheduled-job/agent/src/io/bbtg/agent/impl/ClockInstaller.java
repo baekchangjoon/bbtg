@@ -12,7 +12,10 @@ import io.bbtg.agent.boot.Hook;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.IllegalClassFormatException;
 import java.lang.instrument.Instrumentation;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.security.ProtectionDomain;
 import java.time.Clock;
@@ -26,6 +29,7 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashMap;
@@ -69,7 +73,7 @@ import net.bytebuddy.utility.OpenedClassReader;
 final class ClockInstaller {
     static final String HOOK = "io/bbtg/agent/boot/Hook";
     /** 사전 필터 UTF8 상수(spec §7.1) — 하나라도 있어야 변환 대상이다. */
-    static final List<String> TIME_CONSTANTS = List.of("java/time/", "currentTimeMillis", "java/util/Date", "java/util/Calendar");
+    static final List<String> TIME_CONSTANTS = Collections.unmodifiableList(Arrays.asList("java/time/", "currentTimeMillis", "java/util/Date", "java/util/Calendar"));
     /** selftest 전용: 켜면 변환·사전 필터 제외 클래스를 {@code BBTG_AGENT clock test …} 줄로 남긴다. JVM {@code -D}로만 켜진다. */
     static final String TRACE_PROPERTY = "bbtg.agent.test.clock-trace";
     /** selftest 전용: 이 이름의 범위 안 타입 변환을 일부러 실패시킨다(설치 중 → fail closed, 설치 뒤 → error=transform 신호 검증). */
@@ -153,7 +157,7 @@ final class ClockInstaller {
                 .assureReadEdgeTo(inst, Hook.class)
                 .makeRaw();
         Prefilter prefilter = new Prefilter(raw, clock.scope, trace);
-        inst.addTransformer(prefilter, true);
+        inst.addTransformer(prefilter.forInstrumentation(), true);
         List<Class<?>> loaded = new ArrayList<>();
         for (Class<?> type : inst.getAllLoadedClasses()) {
             if (prefilter.inScope(type.getName().replace('.', '/')) && inst.isModifiableClass(type)) {
@@ -530,10 +534,56 @@ final class ClockInstaller {
             return pass(className, bytes) ? delegate.transform(loader, className, classBeingRedefined, domain, bytes) : null;
         }
 
-        @Override
-        public byte[] transform(Module module, ClassLoader loader, String className, Class<?> classBeingRedefined, ProtectionDomain domain,
-                                byte[] bytes) throws IllegalClassFormatException {
-            return pass(className, bytes) ? delegate.transform(module, loader, className, classBeingRedefined, domain, bytes) : null;
+        /**
+         * Instrumentation 에 등록할 변환기. Java 8: this(5인자 transform 만 있다). Java 9+: JVM 은 6인자
+         * {@code transform(Module, ClassLoader, String, Class, ProtectionDomain, byte[])}를 부르므로, 옛 동작(6인자 재정의 → 사전 필터 뒤
+         * delegate 의 6인자 호출 — ByteBuddy 가 모듈 정보를 받는다)과 같도록 {@code Module} 타입을 소스에 쓰지 않고(--release 8)
+         * {@link Proxy}로 두 오버로드를 모두 받는다: 6인자는 {@link #pass} 뒤 같은 {@link Method}를 delegate 에 호출하고, 5인자는 this 로 보낸다.
+         * (인터페이스 기본 6인자 메서드가 5인자로 넘기게 두면 delegate 가 모듈 없는 경로로 바뀐다 — 그래서 프록시.)
+         */
+        ClassFileTransformer forInstrumentation() {
+            if (!moduleAwareJvm()) {
+                return this;
+            }
+            final Prefilter self = this;
+            InvocationHandler handler = new InvocationHandler() {
+                @Override
+                public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+                    if (method.getDeclaringClass() == Object.class) {
+                        switch (method.getName()) {
+                            case "equals":
+                                return proxy == args[0];
+                            case "hashCode":
+                                return System.identityHashCode(proxy);
+                            default:
+                                return "bbtg-clock-prefilter";
+                        }
+                    }
+                    Object target = self;
+                    if ("transform".equals(method.getName()) && args != null && args.length == 6) {
+                        if (!self.pass((String) args[2], (byte[]) args[5])) {
+                            return null;
+                        }
+                        target = self.delegate;
+                    }
+                    try {
+                        return method.invoke(target, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                }
+            };
+            return (ClassFileTransformer) Proxy.newProxyInstance(Prefilter.class.getClassLoader(), new Class<?>[]{ClassFileTransformer.class}, handler);
+        }
+
+        /** 6인자 {@code transform(Module, …)} 오버로드가 있는 JVM(9+)인가. */
+        static boolean moduleAwareJvm() {
+            for (Method m : ClassFileTransformer.class.getMethods()) {
+                if ("transform".equals(m.getName()) && m.getParameterTypes().length == 6) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }

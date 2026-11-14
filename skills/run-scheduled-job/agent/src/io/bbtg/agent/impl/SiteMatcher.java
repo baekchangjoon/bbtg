@@ -3,7 +3,6 @@ package io.bbtg.agent.impl;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
@@ -21,7 +20,6 @@ final class SiteMatcher implements Function<long[], long[]> {
 
     private final Map<String, AgentConfig.Site> byFrame = new HashMap<>();
     private final Map<String, AtomicInteger> applied = new HashMap<>();
-    private final StackWalker walker = StackWalker.getInstance();
     /** 처리기 안(로그 출력 등)에서 다시 등록이 일어나도 재작성·재귀하지 않는다 — 사이트 프레임은 스택에 남아 있다. */
     private final ThreadLocal<Boolean> busy = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
@@ -45,14 +43,16 @@ final class SiteMatcher implements Function<long[], long[]> {
             if (byFrame.isEmpty() || (args[0] == KIND_STPE && args[3] < 0)) {     // unit null 은 STPE 가 NPE 로 거절하게 둔다
                 return null;
             }
-            Optional<AgentConfig.Site> match = walker.walk(frames -> frames
-                    .map(frame -> byFrame.get(frame.getClassName() + "#" + frame.getMethodName() + ":" + frame.getLineNumber()))
-                    .filter(site -> site != null)
-                    .findFirst());
-            if (match.isEmpty()) {
+            AgentConfig.Site site = null;                    // 4d(Java 8): StackWalker 대신 Thread.getStackTrace() — 위에서부터 첫 일치 프레임
+            for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+                site = byFrame.get(frame.getClassName() + "#" + frame.getMethodName() + ":" + frame.getLineNumber());
+                if (site != null) {
+                    break;
+                }
+            }
+            if (site == null) {
                 return null;
             }
-            AgentConfig.Site site = match.get();
             long[] rewritten = args[0] == KIND_STPE ? rewriteExecutor(site, args) : rewriteTimer(site, args);
             int count = applied.get(site.id).incrementAndGet();
             String action = site.fire ? "fire" : "suppress";

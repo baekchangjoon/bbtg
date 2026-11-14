@@ -47,7 +47,7 @@ public final class Installer {
     }
 
     public static void install(Instrumentation inst, String args) throws IOException, ClassNotFoundException {
-        if (args == null || args.isBlank()) {
+        if (args == null || args.trim().isEmpty()) {
             throw new IllegalArgumentException("agent config path missing (-javaagent:bbtg-agent.jar=<config.properties>)");
         }
         Properties props = new Properties();

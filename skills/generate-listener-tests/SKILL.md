@@ -29,6 +29,14 @@ description: "Generate black-box tests for @KafkaListener and @RabbitListener me
 8. **지원 클래스는 직접 작성하지 않는다.** L4 의 복사 규칙(항상 / 브로커·모드별 조건부)을 따른다.
 9. **빌드 파일을 자동으로 수정하지 않는다.** L4 의 의존 검사만 하고, 없으면 안내 후 멈춘다.
 
+## 대상 모듈 `java_release`에 맞는 문법
+
+생성 테스트와 복사하는 지원 클래스는 **대상 모듈의 Java 수준으로 컴파일**돼야 한다. 코드를 쓰기 전에 `.bbtg/artifacts/test-env/runtime.json`의 `java_release`(멀티 모듈이면 대상 모듈 `modules[*].java_release`, Boot 출력은 `project.java_release`)를 읽는다. 자세한 대응표·`check-test-code` 금지 토큰 표·지원 클래스 복사·테스트 위치·테스트 의존 선언은 공용 문서 [`docs/java-level-compat.md`](../../docs/java-level-compat.md)를 따른다. 요약:
+
+- `java_release` ≤ 16 이면 `record`·`var`·텍스트 블록·switch 화살표·`List.of`/`Map.of`·`isBlank`/`strip`·`java.net.http` 등을 쓰지 않는다. 이 문서의 예시는 Java 8 문법(`J8.listOf`·`J8.mapOf`, `String.format`)으로 쓰여 있다. `J8.java`·`J8Http.java`는 지원 클래스와 항상 함께 복사한다.
+- 테스트 파일은 `runtime.json.modules[*].test_source_root` 아래에 둔다(Maven·Gradle `<module>/src/test/java`, Ant·Eclipse `bbtg-test/java`).
+- Dockerfile `FROM`은 `runtime_image`(예: Java 8 → `eclipse-temurin:8-jre`), jar 경로는 `<module>/target/*.jar`(Gradle `<module>/build/libs/*.jar`)다. 테스트 의존은 Maven·Gradle이면 사용자가 빌드 파일에 선언하도록 안내하고, Ant·Eclipse면 실행기가 준비하므로 선언하지 않는다.
+
 ## Pre-Step: 테스트 환경 구성 (프로젝트당 1회, 1·2차와 함께 쓰면 한 번만)
 
 1. 브로커 서비스와 리스너 서비스를 포함한 compose 를 꺼낸다:
@@ -200,7 +208,7 @@ testImplementation 'com.rabbitmq:amqp-client'
 
 1. 클래스에 `@Tag`(저장소 규약 우선), `@Execution(CONCURRENT)`, `@ResourceLock(value = "batch:global", mode = ResourceAccessMode.READ)` 를 달고 격리 모드별 목적지 락(L0 표)을 단다 (LB7).
 2. 메서드마다 `String tid = BatchLauncher.nextTid();`. `isolated_instance` 는 `TestSchema.create(tid)` 와 `ListenerLauncher.startIsolated(` 를 같은 try-with-resources 에 둔다.
-3. **페이로드는 리터럴 텍스트 블록**에 `.formatted(tid)` 로 tid 를 넣는다. `serialization.format` 이 `string` 이면 문자열 그대로, `bytes` 면 UTF-8. `serialization.type_header` 가 있으면 `send(…, headers, typeHeader)` 5-인자 오버로드를 쓴다.
+3. **페이로드는 리터럴 문자열**에 `String.format("…%s…", tid)` 로 tid 를 넣는다(대상 `java_release` ≥ 15 이면 텍스트 블록 + `.formatted(tid)` 도 된다). `serialization.format` 이 `string` 이면 문자열 그대로, `bytes` 면 UTF-8. `serialization.type_header` 가 있으면 `send(…, headers, typeHeader)` 5-인자 오버로드를 쓴다.
 4. **DLT/회신 구독은 발행 전에** `subscribe` 한다 (구독이 늦으면 메시지를 놓친다). Kafka 는 `kafka.subscribe("orders.DLT")`, Rabbit 은 `rabbit.subscribe(RabbitProbe.route(STEM, "dlq"|"reply"))`. 기본 exchange 로 나가는 Rabbit 출력은 `observe: unsupported` 라 관측 케이스를 생성하지 않는다.
 5. 타임아웃·allowance 는 정수 리터럴. `startIsolated` 의 allowance 는 `recommended_allowance_seconds`.
 6. 부정 단언 앞에는 awaitProcessed 를 둔다 (`terminal_topic` 은 `awaitRecord`/`ListenerEnv.awaitDb` 로 종단 관측, `poll_only` 는 `awaitDb` 긍정 단언만).
@@ -222,9 +230,8 @@ class OrderEventListenerOnOrderCreatedListenerBlackBoxTest {
     void happyPath_onOrderCreated() throws Exception {
         String tid = BatchLauncher.nextTid();
         try (KafkaProbe kafka = KafkaProbe.open(tid)) {
-            String body = """
-                {"orderId":"%s-1","amount":1200.00}""".formatted(tid);
-            KafkaProbe.Sent sent = kafka.send(ListenerEnv.destination(STEM), tid + "-1", body, Map.of());
+            String body = String.format("{\"orderId\":\"%s-1\",\"amount\":1200.00}", tid);
+            KafkaProbe.Sent sent = kafka.send(ListenerEnv.destination(STEM), tid + "-1", body, J8.mapOf());
             kafka.awaitProcessed(sent, ListenerEnv.group(STEM), Duration.ofSeconds(30));
             assertEquals(1, ListenerEnv.sharedDb().count(
                     "SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ? AND amount = 1200.00", tid + "-1"));
@@ -237,8 +244,7 @@ class OrderEventListenerOnOrderCreatedListenerBlackBoxTest {
         try (KafkaProbe kafka = KafkaProbe.open(tid);
              KafkaProbe.Subscription dlt = kafka.subscribe("orders.DLT")) {                    // 발행 전에 구독
             KafkaProbe.Sent sent = kafka.send(ListenerEnv.destination(STEM), tid + "-1",
-                    """
-                    {"orderId":"%s-1","amount":-5}""".formatted(tid), Map.of());
+                    String.format("{\"orderId\":\"%s-1\",\"amount\":-5}", tid), J8.mapOf());
             kafka.awaitProcessed(sent, ListenerEnv.group(STEM), Duration.ofSeconds(30));      // LB5: 부정 단언 전 장벽
             assertEquals(0, ListenerEnv.sharedDb().count("SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1"));
             KafkaProbe.Rec dead = dlt.awaitRecord(r -> tid.equals(r.headers().get("bbtg-tid")), Duration.ofSeconds(30));
@@ -253,8 +259,7 @@ class OrderEventListenerOnOrderCreatedListenerBlackBoxTest {
 ```java
 try (RabbitProbe rabbit = RabbitProbe.open(tid)) {
     RabbitProbe.Route in = RabbitProbe.route(STEM, "input");
-    rabbit.publish(in, """
-        {"sku":"%s-1","qty":3}""".formatted(tid), Map.of());
+    rabbit.publish(in, String.format("{\"sku\":\"%s-1\",\"qty\":3}", tid), J8.mapOf());
     rabbit.awaitProcessed(in.queue(), Duration.ofSeconds(30));
     assertEquals(3, ListenerEnv.sharedDb().count("SELECT qty FROM INVENTORY WHERE sku = ?", tid + "-1"));
 }
@@ -266,8 +271,7 @@ try (RabbitProbe rabbit = RabbitProbe.open(tid)) {
 // terminal_topic (@RetryableTopic): 재시도가 끝나 DLT 에 도착한 뒤에야 부정 단언 (awaitProcessed 만으로는 LB5 위반)
 try (KafkaProbe kafka = KafkaProbe.open(tid);
      KafkaProbe.Subscription dlt = kafka.subscribe("orders-dlt")) {                              // 발행 전에 구독
-    kafka.send(ListenerEnv.destination(STEM), tid + "-1", """
-            {"orderId":"%s-1","amount":-5}""".formatted(tid), Map.of());
+    kafka.send(ListenerEnv.destination(STEM), tid + "-1", String.format("{\"orderId\":\"%s-1\",\"amount\":-5}", tid), J8.mapOf());
     KafkaProbe.Rec dead = dlt.awaitRecord(r -> tid.equals(r.headers().get("bbtg-tid")), Duration.ofSeconds(60));
     assertTrue(dead.value().contains(tid + "-1"));
     assertEquals(0, ListenerEnv.sharedDb().count("SELECT COUNT(*) FROM ORDER_LEDGER WHERE order_id = ?", tid + "-1"));
@@ -283,7 +287,7 @@ DLT 레코드 값의 형식은 SUT 의 DLT 발행 템플릿이 정한다. 예: `
 
 ```java
 long before = ListenerEnv.sharedDb().count("SELECT COALESCE(SUM(view_count),0) FROM PAGE_STATS");
-KafkaProbe.Sent sent = kafka.send(ListenerEnv.destination(STEM), tid, "{\"day\":\"2026-10-18\"}", Map.of());
+KafkaProbe.Sent sent = kafka.send(ListenerEnv.destination(STEM), tid, "{\"day\":\"2026-10-18\"}", J8.mapOf());
 kafka.awaitProcessed(sent, ListenerEnv.group(STEM), Duration.ofSeconds(30));
 long after = ListenerEnv.sharedDb().count("SELECT COALESCE(SUM(view_count),0) FROM PAGE_STATS");
 assertEquals(1, after - before);
@@ -295,9 +299,9 @@ assertEquals(1, after - before);
 String tid = BatchLauncher.nextTid();
 try (TestSchema s = TestSchema.create(tid);
      ListenerLauncher app = ListenerLauncher.startIsolated(tid, STEM,
-             List.of("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofSeconds(40));   // = recommended_allowance_seconds
+             J8.listOf("--spring.datasource.url=" + s.containerJdbcUrl()), Duration.ofSeconds(40));   // = recommended_allowance_seconds
      KafkaProbe kafka = KafkaProbe.open(tid)) {
-    KafkaProbe.Sent sent = kafka.send(app.destination(), tid, "{\"day\":\"2026-10-18\"}", Map.of());
+    KafkaProbe.Sent sent = kafka.send(app.destination(), tid, "{\"day\":\"2026-10-18\"}", J8.mapOf());
     kafka.awaitProcessed(sent, app.group(), Duration.ofSeconds(30));
     assertEquals(1, s.db().count("SELECT view_count FROM PAGE_STATS WHERE day = '2026-10-18'"));
 }

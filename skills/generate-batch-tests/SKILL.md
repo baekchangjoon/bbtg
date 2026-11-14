@@ -28,6 +28,14 @@ description: Use when the user asks to generate black-box tests for a Spring Bat
 4. **타임아웃 필수.** `BatchLauncher.launch(tid, args, Duration)` 의 `Duration` 은 호출 안에 리터럴로 명시하고 10분을 넘기지 않는다.
 5. 로그 문구(`stdout().contains("…Exception")`) 단언은 피한다. 같은 identifying 파라미터 재실행(`JobInstanceAlreadyCompleteException`)은 Spring Batch 계약이므로 테스트하지 않는다.
 
+## 대상 모듈 `java_release`에 맞는 문법
+
+생성 테스트와 복사하는 지원 클래스는 **대상 모듈의 Java 수준으로 컴파일**돼야 한다. 코드를 쓰기 전에 `.bbtg/artifacts/test-env/runtime.json`의 `java_release`(멀티 모듈이면 대상 모듈 `modules[*].java_release`, Boot 출력은 `project.java_release`)를 읽는다. 자세한 대응표·`check-test-code` 금지 토큰 표·지원 클래스 복사·테스트 위치·테스트 의존 선언은 공용 문서 [`docs/java-level-compat.md`](../../docs/java-level-compat.md)를 따른다. 요약:
+
+- `java_release` ≤ 16 이면 `record`·`var`·텍스트 블록·switch 화살표·`List.of`/`Map.of`·`isBlank`/`strip`·`java.net.http` 등을 쓰지 않는다. 이 문서의 예시는 Java 8 문법(`J8.listOf`·`J8.mapOf`, `String.format`)으로 쓰여 있다. `J8.java`·`J8Http.java`는 지원 클래스와 항상 함께 복사한다.
+- 테스트 파일은 `runtime.json.modules[*].test_source_root` 아래에 둔다(Maven·Gradle `<module>/src/test/java`, Ant·Eclipse `bbtg-test/java`).
+- Dockerfile `FROM`은 `runtime_image`(예: Java 8 → `eclipse-temurin:8-jre`), jar 경로는 `<module>/target/*.jar`(Gradle `<module>/build/libs/*.jar`)다. 테스트 의존은 Maven·Gradle이면 사용자가 빌드 파일에 선언하도록 안내하고, Ant·Eclipse면 실행기가 준비하므로 선언하지 않는다.
+
 ## Pre-Step: 테스트 환경 구성 (프로젝트당 1회)
 
 산출물 `.bbtg/artifacts/test-env/{name}.json`이 이미 있으면 재사용한다. 없으면 실행한다.
@@ -41,9 +49,10 @@ python3 "$CLAUDE_PLUGIN_ROOT"/skills/prepare-test-env/cli.py --path .
 1. `batch.supported == false`(H2/Oracle 등)면 경고를 사용자에게 알리고, 메타 스키마·compose 는 사용자가 채우도록 안내한 뒤 생성은 계속한다.
 2. `docker/Dockerfile` (배치용):
    ```dockerfile
-   FROM eclipse-temurin:17-jre
-   COPY target/*.jar /app/app.jar
+   FROM <runtime.json runtime_image>
+   COPY <module>/target/*.jar /app/app.jar
    ```
+   `FROM` 은 대상 모듈의 `runtime_image`(Boot 는 `prepare-test-env` 산출물 `project.runtime_image`, 비 Boot 는 `runtime.json` `runtime_image` — Java 17 이면 `eclipse-temurin:17-jre`, Java 8 이면 `eclipse-temurin:8-jre`)를 그대로 쓴다(`check-test-code` 가 다르면 ERROR). jar 경로는 `<module>/target/*.jar`(Gradle `<module>/build/libs/*.jar`), 단일 모듈(`module == "."`)이면 `target/*.jar` 다.
    Maven 은 fat JAR 가 전제다 (`spring-boot-maven-plugin` 없으면 `spring-boot:repackage`, Gradle 은 `bootJar`).
 3. `docker/docker-compose.yml` 에 `batch` 서비스를 추가한다 (DB 접속 env 는 `prepare-test-env` 산출물의 `db.url`(컨테이너 내부 호스트명)로 치환):
    ```yaml
@@ -240,10 +249,10 @@ class SettlementJobBatchBlackBoxTest {
     void happyPath_paidOrders_settled() throws Exception {
         String tid = BatchLauncher.nextTid();
         String partnerId = "P" + tid;
-        Db.execute(load("sql/settlement-job-setup.sql"), Map.of("PARTNER_ID", partnerId, "TID", tid));
+        Db.execute(load("sql/settlement-job-setup.sql"), J8.mapOf("PARTNER_ID", partnerId, "TID", tid));
         String stubId = WireMockStubs.register(load("wiremock/settlement-job-rate-success.json").replace("${TID}", tid));
         try {
-            BatchLauncher.Result r = BatchLauncher.launch(tid, List.of(
+            BatchLauncher.Result r = BatchLauncher.launch(tid, J8.listOf(
                 "--spring.batch.job.name=settlementJob", "partnerId=" + partnerId, "bbtg.tid=" + tid,
                 "--settlement.rate-url=http://wiremock:8080/t/" + tid), Duration.ofMinutes(3));
 
@@ -256,7 +265,7 @@ class SettlementJobBatchBlackBoxTest {
             WireMockStubs.verifyCount(3, "/t/" + tid + "/rates/USD");                                      // O4
         } finally {
             WireMockStubs.remove(stubId);
-            Db.execute(load("sql/settlement-job-teardown.sql"), Map.of("PARTNER_ID", partnerId));
+            Db.execute(load("sql/settlement-job-teardown.sql"), J8.mapOf("PARTNER_ID", partnerId));
         }
     }
 }
@@ -362,10 +371,10 @@ class SettleBatchBlackBoxTest {
     void happyPath_settle_completes() throws Exception {
         String tid = BatchLauncher.nextTid();
         String batchKey = "B" + tid;
-        Db.execute(Db.resource("sql/settle-setup.sql"), Map.of("BATCH_KEY", batchKey));
+        Db.execute(Db.resource("sql/settle-setup.sql"), J8.mapOf("BATCH_KEY", batchKey));
         String stubId = WireMockStubs.register(Db.resource("wiremock/settle-partner-notify-ok.json").replace("${TID}", tid));
         try {
-            BatchLauncher.Result r = BatchLauncher.launch(tid, List.of("com.example.plain.SettleMain", "settle", "batchKey=" + batchKey, "bbtg.tid=" + tid),
+            BatchLauncher.Result r = BatchLauncher.launch(tid, J8.listOf("com.example.plain.SettleMain", "settle", "batchKey=" + batchKey, "bbtg.tid=" + tid),
                     Duration.ofMinutes(3));
             BatchMeta.Execution exec = findOrDiagnose("settle", tid, r);
             assertEquals("COMPLETED", exec.status());
@@ -373,7 +382,7 @@ class SettleBatchBlackBoxTest {
             assertEquals(2, Db.count("SELECT COUNT(*) FROM settle_result WHERE batch_key = ?", batchKey));
         } finally {
             WireMockStubs.remove(stubId);
-            Db.execute(Db.resource("sql/settle-teardown.sql"), Map.of("BATCH_KEY", batchKey));
+            Db.execute(Db.resource("sql/settle-teardown.sql"), J8.mapOf("BATCH_KEY", batchKey));
         }
     }
 
@@ -415,8 +424,8 @@ class SettleBatchBlackBoxTest {
 
 ### 4c 생성 규칙 (B0~B6 규칙, F2 규칙에 더한다)
 
-- **O1 격리 = 테스트별 스키마(`db_per_test`)**: 1회 실행형은 tid를 전할 파라미터 채널이 없어 공유 DB + `bbtg.tid` 상관 대신 스키마로 격리한다. DB effects(읽기·쓰기)가 있으면 메서드마다 `try (TestSchema schema = TestSchema.create(tid))`(이름 `<test.schema.base>_<tid>`)를 열고 setup SQL을 `schema.db().executeFile("sql/<file_stem>-setup.sql", Map.of(…))`로 **그 스키마**에 적용한다. DB effects가 없는 HTTP 전용 앱이면 스키마를 만들지 않고 `launchPlainMain`의 `schema` 인자에 `null`을 준다. 메서드 안에서 `drop()`/`close()`를 빠뜨리지 않는다(try-with-resources).
-- **O2 실행**: `BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, "<file_stem>", schema, Map.of(), Duration.ofMinutes(5));`. 두 번째 인자는 batch-map `file_stem`(진입점 구분), `Map.of()`는 DB 아닌 `overrides[]` 키를 테스트가 정하는 값(기본 비어 있음 — DB URL·자격·WireMock base URL은 런처가 테스트 스키마·`/t/<tid>/`로 넣는다). 타임아웃은 **리터럴** `Duration.ofX(N)`이고 10분을 넘기지 않는다(check-test-code BB3이 `launch`와 함께 `launchPlainMain`도 검사한다). `--spring.*`·`-D` 인자를 테스트가 만들지 않는다.
+- **O1 격리 = 테스트별 스키마(`db_per_test`)**: 1회 실행형은 tid를 전할 파라미터 채널이 없어 공유 DB + `bbtg.tid` 상관 대신 스키마로 격리한다. DB effects(읽기·쓰기)가 있으면 메서드마다 `try (TestSchema schema = TestSchema.create(tid))`(이름 `<test.schema.base>_<tid>`)를 열고 setup SQL을 `schema.db().executeFile("sql/<file_stem>-setup.sql", J8.mapOf(…))`로 **그 스키마**에 적용한다. DB effects가 없는 HTTP 전용 앱이면 스키마를 만들지 않고 `launchPlainMain`의 `schema` 인자에 `null`을 준다. 메서드 안에서 `drop()`/`close()`를 빠뜨리지 않는다(try-with-resources).
+- **O2 실행**: `BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, "<file_stem>", schema, J8.mapOf(), Duration.ofMinutes(5));`. 두 번째 인자는 batch-map `file_stem`(진입점 구분), `J8.mapOf()`는 DB 아닌 `overrides[]` 키를 테스트가 정하는 값(기본 비어 있음 — DB URL·자격·WireMock base URL은 런처가 테스트 스키마·`/t/<tid>/`로 넣는다). 타임아웃은 **리터럴** `Duration.ofX(N)`이고 10분을 넘기지 않는다(check-test-code BB3이 `launch`와 함께 `launchPlainMain`도 검사한다). `--spring.*`·`-D` 인자를 테스트가 만들지 않는다.
 - **O3 판정**: 종료 코드 `assertEquals(<exit_code>, r.exitCode())` + 업무 테이블 단언(`schema.db().count(…)` 결과 — 행 수·값) + WireMock 요청 수. `BATCH_` 메타 테이블·`BatchMeta`·`findExecutionByParam`을 쓰지 않는다(SUT에 없다). 종료 코드는 batch-map `exit_code.mapping`(`"0": "success"`, `"<n>": "System.exit(<n>)"`, `"1": "uncaught exception"`)이 정한다. 종료 코드만 단언하면 BB2 위반이다.
 - **O4 HTTP effects**: WireMock 스텁을 `/t/${TID}/…`로 등록하고 `assertEquals(<n>, WireMockStubs.count("<method>", "/t/" + tid + "/<경로>"))`로 요청 수를 단언한다(`<method>`는 effects의 HTTP 메서드 — `POST`·`PUT` 등. HTTP 전용 앱은 이것이 BB2 근거다). `WireMockStubs.verifyCount(<n>, path)`와 인자 하나짜리 `count(path)`는 **GET 요청만** 센다 — GET 효과에만 쓴다. `finally`에서 `WireMockStubs.remove(stubId)`.
 - **O5 락**: 클래스에 `@ResourceLock(value = "batch:global", mode = READ)`. 테스트별 스키마와 `url_prefix` 격리라 테이블 락·`batch:global` READ_WRITE는 요구되지 않는다(BB4).
@@ -453,8 +462,8 @@ class ExportMainExportBatchBlackBoxTest {
         long baseSchemaBefore = Db.count("SELECT COUNT(*) FROM export_result");
         String stubId = WireMockStubs.register(Db.resource("wiremock/export-partner-ok.json").replace("${TID}", tid));
         try (TestSchema schema = TestSchema.create(tid)) {
-            schema.db().executeFile("sql/export-main-export-setup.sql", Map.of("TID", tid));
-            BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, ENTRY, schema, Map.of(), Duration.ofMinutes(5));
+            schema.db().executeFile("sql/export-main-export-setup.sql", J8.mapOf("TID", tid));
+            BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, ENTRY, schema, J8.mapOf(), Duration.ofMinutes(5));
             assertEquals(0, r.exitCode(), "exit_code.mapping: 0 = success");
             assertEquals(2, schema.db().count("SELECT COUNT(*) FROM export_result"), "내보낸 행 수");
             assertEquals(1, WireMockStubs.count("POST", "/t/" + tid + "/partner/notify"), "외부 호출 1");   // HTTP effects (POST — verifyCount 는 GET 전용)
@@ -468,10 +477,10 @@ class ExportMainExportBatchBlackBoxTest {
     void oneShotFailure_export() throws Exception {
         String tid = BatchLauncher.nextTid();
         try (TestSchema schema = TestSchema.create(tid)) {
-            schema.db().executeFile("sql/export-main-export-setup.sql", Map.of("TID", tid));
+            schema.db().executeFile("sql/export-main-export-setup.sql", J8.mapOf("TID", tid));
             schema.db().execute("INSERT INTO export_marker (id) VALUES (1)");                  // expected.marker_table 표식
             long before = schema.db().count("SELECT COUNT(*) FROM export_result");
-            BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, ENTRY, schema, Map.of(), Duration.ofMinutes(5));
+            BatchLauncher.Result r = BatchLauncher.launchPlainMain(tid, ENTRY, schema, J8.mapOf(), Duration.ofMinutes(5));
             assertEquals(2, r.exitCode(), "exit_code: System.exit(2)");
             assertEquals(before, schema.db().count("SELECT COUNT(*) FROM export_result"), "대상 불변(롤백)");
             assertEquals(0, WireMockStubs.count("POST", "/t/" + tid + "/partner/notify"), "외부 호출 0");
