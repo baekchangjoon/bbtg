@@ -333,7 +333,7 @@ class StackDetector:
         try:
             matrix = _test_compat.row(_java_level.parse_release(java_version))
         except _java_level.JavaLevelError:
-            matrix = _test_compat.ROWS[17]  # 8 미만: 기존 동작 유지(경고 없는 폴백은 이 함수의 계약)
+            matrix = _test_compat.ROWS[8]  # 8 미만: 기존 동작(int < 17 은 jre8 행) 유지; row() 자체는 raise
         return {
             "junit": matrix["junit"],
             "rest_assured": matrix["rest_assured"],

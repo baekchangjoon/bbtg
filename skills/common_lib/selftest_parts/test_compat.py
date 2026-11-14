@@ -79,3 +79,7 @@ def run(check, skips, jdk):
            db_drivers.coordinate("mysql"), detector._resolve_test_env_compat("1.8")["wiremock"],
            detector._resolve_test_env_compat("17")["wiremock"], detector._resolve_test_env_compat("abc")["wiremock"]),
           (True, True, "com.mysql:mysql-connector-j:8.3.0", jre8, std, std))
+    check('REQ-602b: _resolve_test_env_compat("7") and ("1.7") (below MIN release) fall back to the jre8 row (old inspect-stack: every int < 17 -> jre8); unparseable still 17 row',
+          (detector._resolve_test_env_compat("7")["wiremock"], detector._resolve_test_env_compat("1.7")["wiremock"],
+           detector._resolve_test_env_compat("6")["wiremock"], detector._resolve_test_env_compat(None)["wiremock"]),
+          (jre8, jre8, jre8, std))
