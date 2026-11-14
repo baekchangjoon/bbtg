@@ -216,7 +216,7 @@ class BuildAdapter:
 
 ### 4.5 Boot 앱과 Ant·Eclipse
 
-런타임이 `boot`(Boot 2·3)인데 빌드가 Ant·Eclipse면 `build_unsupported: boot app requires maven or gradle (<build>)`이다. 이 사유는 `forms.scope_reasons`와 1차 batch(F1)·scheduled(F6) 진입점에서 같은 문구로 낸다.
+런타임이 `boot`(Boot 2·3)인데 빌드가 Ant·Eclipse면 `build_unsupported: boot app requires maven or gradle (<build>)`이다. 이 사유는 패키징 단계가 아니라 **판정 단계(`inspect-batch --list`)**에서 엔트리의 `generation: unsupported`로 나온다. 이 사유는 `forms.scope_reasons`와 1차 batch(F1)·scheduled(F6) 진입점에서 같은 문구로 낸다.
 
 ## 5. 소스 레이아웃(`skills/common_lib/source_layout.py`)
 
@@ -372,7 +372,7 @@ class Layout:
   | 둘 다 없음 | — | `AssertionError("batch meta schema unrecognized: <columns>")` |
 
   `probe_forms.py`의 SQL은 `lower_case_table_names` 차이 때문에 `UPPER(TABLE_NAME)`으로 비교한다. selftest는 Java 쪽 3분기를 가짜 `DatabaseMetaData`로(PostgreSQL 소문자 컬럼 포함), probe 쪽 3분기를 가짜 mysql 출력으로 확인한다(R-5).
-- 메타 스키마 프로비저닝(`prepare-test-env`의 `01-spring-batch-schema.sql`)은 **SUT classpath의 `spring-batch-core` jar 안 `org/springframework/batch/core/schema-mysql.sql`을 꺼내 쓴다.** 그래서 4와 5가 자동으로 맞는다. 지금도 이 방식인지 확인하고, 아니면 바꾼다. 어느 쪽인지는 구현 첫 단계에서 확인하고 정오표에 기록한다.
+- 메타 스키마 프로비저닝: 확인 결과(2026-11-14) `prepare-test-env`의 `DB_MATRIX`는 `schema_resource`로 리소스 이름(`schema-mysql.sql`·`schema-mariadb.sql`·`schema-postgresql.sql`)만 정하고, 내용은 SUT classpath의 `spring-batch-core` jar(`org/springframework/batch/core/`)에서 꺼낸다. 그래서 4·5 스키마는 자동으로 맞는다. 단, Batch 4.3 jar에는 `schema-mariadb.sql`이 없으므로 MariaDB + Batch 4면 `schema-mysql.sql`로 대체한다(jar 안 리소스 존재 여부로 판정, selftest).
 
 - **스키마 초기화 프로퍼티:** `prepare-test-env`의 `compute_schema_init`은 `spring.batch.jdbc.initialize-schema`를 읽고, 없고 Boot 메이저가 2이면 `spring.batch.initialize-schema`를 읽는다(R-F11).
 
@@ -645,4 +645,16 @@ LLM이 쓰는 Boot Dockerfile의 `FROM`은 `runtime_image`이고, jar 경로는 
 | R-F13 (Fable I13) | JDK 21+ `--release 8` obsolete 경고 | 수용(`-Xlint:-options`) | §4.4 |
 | R-F15 (Fable I15) | 1만 줄은 과대(실측 7.9k) | 수용 | §1.1, §15 |
 
-거부한 지적: 없음.
+Gemini 슬롯: `agy gemini-4-argon-high`·`gemini-3.8-flash-high`가 10분 제한으로 실패해 래퍼 체인이 `kiro glm-5`(4번째 벤더)로 넘어갔다. 판정 `approved_with_conditions`.
+
+| id | 지적 | 판정 | 근거·반영 |
+|---|---|---|---|
+| G-1 (I1) | detect.py에 JobBuilderFactory 미지원 경고가 남아 있어 §7.2와 불일치 | 거부 | 설계 문서는 바꿀 대상을 적는다. §7.2가 그 경고 제거를 명시한다(selftest·SKILL 문구 포함은 plan에서 열거). |
+| G-2~G-8 (I2~I8) | build_adapters·source_layout·junit_runner·ant/eclipse_model·tests/variants·variants 하네스·Boot2/Spring5 어댑터가 저장소에 없음 | 거부 | 모두 4d가 새로 만드는 것이며 본문이 "신규"로 표시한다. |
+| G-9 (I9) | plugin.json은 1.8.0 | 거부 | 1.9.0은 4d 완료 시 올리는 값(§13). |
+| G-10 (I10) | LTS 집합 {…,25} 불일치 | 이미 반영 | R-12로 {8,11,17,21}. |
+| G-11 (I11) | 스키마 리소스 방식 확인 결과 미기재 | 수용 | §7.3에 확인 결과와 MariaDB+Batch 4 대체 규칙 기재 |
+| G-12 (I12) | Boot+Ant/Eclipse를 판정 단계에서 막아야 | 수용 | §4.5 |
+| G-13 (I13) | 테스트 의존 버전 출처 | 이미 반영 | R-F8(`test_compat.py`). |
+
+거부한 지적: G-1~G-9(근거는 위 표).
