@@ -1,6 +1,6 @@
 # 배치 실행 형태 9종 확장 지원 요구사항명세 (4차)
 
-> 출처: 사용자가 정의한 배치 유형 9종(2026-10-20)과 현행 지원 범위 조사 결과(§0). design spec: 4a = `docs/superpowers/specs/2026-10-20-batch-forms-4a-design.md`, 4b = `docs/superpowers/specs/2026-10-22-batch-forms-4b-design.md`, 4c = `docs/superpowers/specs/2026-10-24-batch-forms-4c-design.md`. 이 명세는 4차 전체의 계약이며, 단계별 spec의 결정은 역전파로 반영한다(문서 끝 "요구사항 역전파 (4a spec, 2026-10-20)"·"요구사항 역전파 (4c spec, 2026-10-24)" 절 — 4a 계획 리뷰 반영 포함. 부록 D는 이 명세 자체의 3-벤더 리뷰 기록).
+> 출처: 사용자가 정의한 배치 유형 9종(2026-10-20)과 현행 지원 범위 조사 결과(§0). design spec: 4a = `docs/superpowers/specs/2026-10-20-batch-forms-4a-design.md`, 4b = `docs/superpowers/specs/2026-10-22-batch-forms-4b-design.md`, 4c = `docs/superpowers/specs/2026-10-24-batch-forms-4c-design.md`, 4d = `docs/superpowers/specs/2026-11-14-batch-forms-4d-design.md`. 이 명세는 4차 전체의 계약이며, 단계별 spec의 결정은 역전파로 반영한다(문서 끝 "요구사항 역전파 (4a spec, 2026-10-20)"·"요구사항 역전파 (4c spec, 2026-10-24)"·"요구사항 역전파 (4d spec, 2026-11-14)" 절 — 4a 계획 리뷰 반영 포함. 부록 D는 이 명세 자체의 3-벤더 리뷰 기록).
 > 완료 정의(DoD): 커버리지 대상 요구사항의 **모든 수용기준 항목(a, b, c…)**이 각각 1개 이상의 통과 수용 테스트를 가진다. 대상에는 1·2·3a·3b 회귀(REQ-590~594)와 누수 0(REQ-595)이 포함된다. SKIP은 green으로 세지 않는다.
 > 번호 규칙: 1차 REQ-001~053, 2차 REQ-101~171, 3a REQ-201~274, 3b REQ-301~405와 겹치지 않도록 4차는 **REQ-501부터** 부여한다.
 > 테스트명 규칙: selftest `check(...)` 이름은 `REQ-5xx[a-z]: <설명>`, E2E는 `E2E-F<n>` 단언 라벨에 REQ-ID를 넣는다. 생성된 Java 테스트에는 REQ-ID를 붙이지 않는다(1~3b와 같은 규칙).
@@ -45,7 +45,7 @@
 ## 1. 범위와 전제
 
 - **목표:** F1~F9 모두에 대해, SUT 소스를 고치지 않고 bbtg 파이프라인(탐지 → 판정 → 컨테이너화 → 테스트 생성 → 실행 → 결과 판정)으로 블랙박스 테스트를 만들고 돌릴 수 있게 한다.
-- **기준 버전(가정, 3b와 같은 원칙):** Java 17, Spring Framework 6.x, Spring Boot 3.x, Spring Batch 5.x, Quartz 2.3.x 이상, MySQL 8, Maven 단일 모듈. 다른 버전과 빌드(Java 11·Spring 5, Boot 2·Batch 4, Gradle, 멀티 모듈)는 **어댑터 구조로 나중에 추가**할 수 있어야 하며(REQ-581), 실제 지원은 Could로 미룬다(REQ-585~589).
+- **기준 버전(가정, 3b와 같은 원칙):** Java 17, Spring Framework 6.x, Spring Boot 3.x, Spring Batch 5.x, Quartz 2.3.x 이상, MySQL 8, Maven 단일 모듈. 다른 버전과 빌드(Java 11·Spring 5, Boot 2·Batch 4, Gradle, 멀티 모듈)는 **어댑터 구조로 나중에 추가**할 수 있어야 하며(REQ-581), 4a~4c에서는 Could로 미뤘다(REQ-585~589). **4d(2026-11-14)에서 범위를 넓힌다:** Java 8·11·17·21, Spring 5.3/Boot 2.7/Batch 4.3과 Spring 6/Boot 3/Batch 5, 빌드 Maven·Gradle·Ant·Eclipse(빌드 도구 없음), Maven·Gradle 멀티 모듈과 비표준 소스 루트(REQ-585~589 Must 승격, REQ-588 Won't→Must, REQ-597~606 신설). 1차 HTTP 파이프라인의 빌드·버전 범위는 바꾸지 않는다(4d spec §1.3).
 - **이미 지원하는 형태(F1·F4·F6b·F6c):** 새 기능 대상이 아니며 회귀로 보호한다(REQ-590~594). 런타임 분류(REQ-501)와 새 필드는 이 형태들에도 붙지만 기존 판정 필드는 바뀌지 않는다(REQ-594).
 - **블랙박스 원칙 유지:** 판정은 효과로만 한다.
 - **안전 원칙:** 격리를 보장할 수 없으면 약한 격리로 바꿔 진행하지 않고 `generation: unsupported`로 막는다(fail closed). 2차 REQ-108(하드코딩 동거 작업이 관측 창 안에 발화할 수 있으면 미지원)과 같은 원칙이다.
@@ -65,7 +65,9 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 | `coexisting_conflict:` | 무력화할 수 없는 동거 작업이 대상의 효과(테이블·엔드포인트·완료 신호)와 겹침. **3b 집합 재사용(같은 의미)** — 4차 신규 집합(`REASON_PREFIXES_FORMS`)의 구성원이 아님 | REQ-542b |
 | `quartz_sched_ambiguous:` | Quartz JDBC 대상 트리거를 `SCHED_NAME`까지 포함해 한 행으로 특정할 수 없음 | REQ-531b |
 | `readiness_unknown:` | 기동 준비 신호를 정할 수 없고 사용자 설정도 없음 | REQ-520c |
-| `build_unsupported:` | 비 Boot 앱의 빌드가 해당 단계의 지원 빌드 도구가 아님(4a: Maven만 — REQ-587 Gradle은 연기) | REQ-503a, REQ-526 |
+| `build_unsupported:` | 빌드 도구를 판정할 수 없거나, 판정한 빌드에서 산출물·classpath·대상을 정적으로 확정할 수 없음(4a~4c: 비 Boot는 Maven만. 4d: Maven·Gradle·Ant·Eclipse, 문구는 4d spec §3~§4) | REQ-503a, REQ-526, REQ-597~599 |
+| `java_level_unknown:` | 대상 모듈의 Java 수준을 정적으로 판정할 수 없고 `--java-release`도 없음(4d) | REQ-600b |
+| `java_level_unsupported:` | 판정한 Java 수준이 8 미만이거나 25 초과(4d) | REQ-600b |
 | `dialect_unsupported:` | 비 Boot 앱의 DB 방언이 해당 단계의 주입 실효 프로브 지원 밖(4a: MySQL/MariaDB만) | REQ-503a, REQ-525 |
 | `external_url_hardcoded:` | F2 진입점의 외부 URL이 코드 리터럴이고 재정의할 base URL 프로퍼티가 없어 WireMock 접두로 돌릴 수 없음 | REQ-541a |
 
@@ -438,36 +440,129 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 - 검증 레벨: selftest
 
 ### REQ-585 — Java 11 / Spring 5 지원
-- 단계: —
-- 유형: Functional / 우선순위: Could
+- 단계: 4d
+- 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Given Java 11 + Spring 5 F2·F3 fixture, Then E2E-F2·F3와 같은 단언이 통과한다.
+  - (a) Given Java 11 + Spring 5.3 비 Boot F2(`tests/variants/spring5-batch-plain`, Batch 4.3)·F3(`tests/variants/spring5-quartz-plain`, Quartz 2.3) fixture, When forms 하네스의 `case_f2`·`case_f3`를 그 fixture로 실행하면(E2E-V2), Then E2E-F2·F3와 같은 단언이 모두 통과하고 runtime.json의 `java_release=11`, `runtime_image=eclipse-temurin:11-jre`, 런타임 어댑터 id `spring5`가 기록된다.
 - 검증 레벨: E2E
 
 ### REQ-586 — Boot 2 / Batch 4 지원
-- 단계: —
-- 유형: Functional / 우선순위: Could
+- 단계: 4d
+- 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Given Boot 2.7 + Batch 4 F1 fixture, Then `tests/e2e/batch/run_e2e.py --all`과 같은 단언 집합이 그 fixture에서 통과한다.
-- 검증 레벨: E2E
+  - (a) Given Boot 2.7 + Batch 4.3 + Java 8 F1 fixture(`tests/variants/springboot2-batch`, `springboot-batch`와 같은 잡·기대값), When `tests/e2e/batch/run_e2e.py --all --fixture tests/variants/springboot2-batch`를 실행하면(E2E-V1), Then batch `--all`과 같은 단언 집합이 모두 통과한다. 잡 실행 인자는 `--spring.batch.job.names=<name>`이다.
+  - (b) Given Boot 2.7 + Java 8 `@Scheduled` fixture(`tests/variants/springboot2-scheduled`, `springboot-scheduled` 이식), When `tests/e2e/scheduled/run_e2e.py --all --fixture tests/variants/springboot2-scheduled`를 실행하면(E2E-V8), Then scheduled `--all`과 같은 단언 집합이 모두 통과한다.
+  - (c) Given Boot 2 앱, When `run-listener-tests`를 실행하면, Then `warnings`에 `unverified_runtime: boot2`가 남고, `run-dbjob-tests`는 지금처럼 `runtime_boot_majors` 사유로 막는다(selftest).
+- 검증 레벨: E2E + selftest
 
 ### REQ-587 — Gradle 빌드 지원
-- 단계: —
-- 유형: Functional / 우선순위: Could
+- 단계: 4d
+- 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Given Gradle로 빌드하는 F2·F8 fixture, Then classpath 수집·기동이 Maven fixture와 같은 결과를 낸다.
-- 검증 레벨: E2E
+  - (a) Given Gradle로 빌드하는 비 Boot F2(`tests/variants/gradle-batch-plain`)·F8(`tests/variants/gradle-java-executor`) fixture(Maven 기준 fixture와 같은 소스), When forms 하네스의 `case_f2`·`case_f8`을 그 fixture로 실행하면(E2E-V3), Then E2E-F2·F8과 같은 단언이 통과하고, runtime.json이 `build=gradle`·`strategy=copy_dependencies`이며, `build/bbtg-lib`의 jar 이름 집합이 Maven 기준 fixture의 `target/bbtg-lib`와 같다.
+  - (b) Given Gradle 프로젝트, When classpath를 수집하면, Then SUT 빌드 파일을 고치지 않고 bbtg init script(`--init-script`)로 `bbtgCopyRuntimeLibs`를 실행한다(selftest: argv 고정 + 빌드 파일 해시 불변).
+- 검증 레벨: E2E + selftest
 
 ### REQ-588 — Java 8 지원
-- 단계: —
-- 유형: Functional / 우선순위: Won't
-- 설명: 이번 범위에서 다루지 않는다. 생성 헬퍼가 `record`(Java 16+)를 쓰는 현행 제약을 유지한다.
+- 단계: 4d
+- 유형: Functional / 우선순위: Must(4c까지 Won't — 4d에서 사용자 지시로 범위 편입, 2026-11-14)
+- 수용기준:
+  - (a) Given Java 8 fixture(`springboot2-batch`·`springboot2-scheduled`·`legacy-ant`·`legacy-eclipse`), When 각 E2E(V1·V8·V5·V6)를 실행하면, Then 생성 테스트와 지원 클래스가 SUT의 Java 8 수준(Maven `release 8`, bbtg 실행기 `--release 8`)으로 컴파일되고 모두 green이며, SUT 컨테이너는 `eclipse-temurin:8-jre`에서 돈다.
+  - (b) Given Java 8 JVM에서 도는 F9 cron4j 앱(`legacy-ant`), When agent fire 경로로 실행하면(E2E-V5), Then `BBTG_AGENT ready … clock=yes` 신호가 나오고 테스트가 green이다.
+- 검증 레벨: E2E
 
 ### REQ-589 — 멀티 모듈·비표준 소스 루트
-- 단계: —
-- 유형: Functional / 우선순위: Could
+- 단계: 4d
+- 유형: Functional / 우선순위: Must
 - 수용기준:
-  - (a) Given Maven 멀티 모듈 프로젝트(`<modules>`), Then 각 모듈의 `src/main/java`를 탐지하고 엔트리포인트에 모듈 경로를 기록한다.
+  - (a) Given Maven 멀티 모듈 프로젝트(`tests/variants/multimodule`, `<modules>` = common·batch-app·cron-app), When `inspect-batch --list`를 실행하면, Then batch-app의 F2와 cron-app의 F9 엔트리가 각자 `module`(`batch-app`·`cron-app`)과 함께 나오고, 집계 모듈과 엔트리 없는 `common`은 엔트리를 내지 않으며, `prepare-test-env --module <m>` → 실행으로 두 모듈의 테스트가 각각 green이다(E2E-V4).
+  - (b) Given 같은 구조의 Gradle 멀티 모듈(`tests/variants/multimodule-gradle`, `settings.gradle` include), Then (a)와 같은 엔트리·green이 나온다(E2E-V4).
+  - (c) Given 비표준 소스 루트(Maven `<sourceDirectory>src/java</sourceDirectory>`, Eclipse `.classpath` `src`), When 탐지·실행하면, Then 그 루트의 엔트리가 탐지되고 테스트가 green이다(E2E-V4·V6). 기존 단일 모듈 fixture는 모두 `modules == [{path: "."…}]`로 판정된다(하네스).
+- 검증 레벨: E2E + 하네스
+
+### REQ-597 — Ant 빌드 지원
+- 단계: 4d
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given Ant `build.xml` + `lib/*.jar` + `.classpath`가 함께 있는 plain Java 8 fixture(`tests/variants/legacy-ant`, F8 Timer·F9 cron4j), When 파이프라인 전체를 실행하면(E2E-V5), Then build=ant로 판정되고(`.classpath` 공존에도 Ant 우선), bbtg가 호스트 Ant로 `<jar>`에 닿는 대상을 실행하며, 생성 테스트가 `bbtg-test/java`에서 green이다.
+  - (b) Given `build.xml` 정적 해석, Then 속성 불변 규칙·`<import>`·`depends` 폐포·대상 선택 5분기·빌드 후 fileset glob·미해석 속성 사유를 selftest가 각각 검증한다.
+  - (c) Given 대상이 모호하거나 Ant 실행 파일이 없음, Then 각각 `build_unsupported: ant target ambiguous (candidates: …; use --ant-target)`·`build_unsupported: ant not found …`이다(E2E-V7·selftest).
+- 검증 레벨: E2E + selftest
+
+### REQ-598 — Eclipse 프로젝트(빌드 도구 없음) 지원
+- 단계: 4d
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given `.classpath`(`src` 루트, `lib/*.jar`, `JavaSE-1.8`)와 `.settings` 인코딩(MS949 파일 1개 포함)만 있는 Spring 5 비 Boot fixture(`tests/variants/legacy-eclipse`, F2·F9 one_shot), When 파이프라인 전체를 실행하면(E2E-V6), Then build=eclipse로 판정되고, bbtg가 `<module>/.bbtg/build/classes`로 컴파일하며(IDE `output` 디렉터리 불변), 테스트가 green이다.
+  - (b) Given `.classpath` 항목 종류별 처리(4d spec §4.4 표 11행), Then selftest가 각 행을 검증한다.
+  - (c) Given `var` 항목이 있는 변형, When `--eclipse-var` 없이 판정하면, Then `build_unsupported: eclipse classpath variable <NAME>`이고, 매핑을 주면 green이다(E2E-V6).
+- 검증 레벨: E2E + selftest
+
+### REQ-599 — 빌드 판정·빌드 어댑터·lint
+- 단계: 4d
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given 판정 우선순위(`--build` → Gradle → Maven → Ant → Eclipse), Then selftest가 표의 각 조합을 검증하고, pom과 gradle이 함께 있으면 경고 `build_ambiguous`와 함께 gradle, 빌드 파일이 없으면 `build_unsupported: no build file`이다(E2E-V7).
+  - (b) Given 빌드 lint, Then 빌드 도구 리터럴(4d spec §3.2 목록)이 `common_lib/build_adapters/` 밖의 배치 파이프라인 파일에 없고, 가짜 빌드 어댑터를 레지스트리에 추가하면 실행기 코드를 고치지 않고 선택된다(selftest).
+  - (c) Given 기존 Maven 단일 모듈 Boot·비 Boot fixture, When 새 빌드 어댑터로 패키징·테스트 명령을 만들면, Then argv가 4c와 바이트 단위로 같다(selftest). HTTP 파이프라인의 `coverage_tools.detect_build_system`·`build_test_command` 동작은 바뀌지 않는다(하네스).
+  - (d) Given 모든 BuildStep, Then DB 비밀번호가 argv에 없고 env로만 전달된다(selftest).
+- 검증 레벨: selftest + 하네스 + E2E
+
+### REQ-600 — Java 수준 판정·런타임 이미지·agent/override release
+- 단계: 4d
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given 빌드별 Java 수준 증거(4d spec §6.1 표), Then 모듈 단위로 판정되고(`"1.8"`→8), runtime.json에 `java_release`와 `runtime_image = eclipse-temurin:<lts>-jre`(lts ∈ 8/11/17/21/25)가 기록된다. 기존 fixture는 모두 17·`eclipse-temurin:17-jre`(golden 불변)다.
+  - (b) Given 증거가 없는 모듈, Then `java_level_unknown: <module>`이고 `--java-release N`이면 그 값과 근거 `user_flag`로 supported다. 8 미만·25 초과는 `java_level_unsupported:`다(E2E-V7·selftest).
+  - (c) Given bbtg agent 빌드, Then 모든 class 파일 major version이 52(Java 8)이고, override 소스는 SUT `java_release`로 컴파일된다(selftest + E2E-V5).
+- 검증 레벨: selftest + E2E
+
+### REQ-601 — 지원 클래스 Java 8 호환과 수준별 정적 검사
+- 단계: 4d
+- 유형: Non-functional / 우선순위: Must
+- 수용기준:
+  - (a) Given SUT 테스트 소스로 복사되는 지원 클래스 전부와 override 템플릿·agent 소스, When `javac --release 8`로 컴파일하면(override는 Spring 5·6 양쪽), Then 오류가 0이다(selftest). 템플릿 원본에 4d spec §10.3 금지 토큰(`java_release=8`)이 0건이다(lint).
+  - (b) Given 변환된 지원 클래스, Then 기존 지원 클래스 동작 selftest가 모두 통과하고 JDK 8 런타임에서도 통과한다(JDK 8이 없으면 SKIP을 명시, SKIP은 green으로 세지 않으므로 4d 최종 회귀는 JDK 8 있는 환경에서 실행). 지원 클래스 버전 표식이 올라가 옛 복사본은 stale(exit 3)로 판정된다.
+  - (c) Given 대상 모듈 `java_release`, When `check-test-code`가 생성 테스트를 검사하면, Then 수준별 금지 토큰(4d spec §10.3 표, 주석·문자열 제외)마다 ERROR를 내고, Dockerfile `FROM`이 `runtime_image`와 다르거나 테스트 파일이 `test_source_root` 밖이면 ERROR를 낸다(selftest 표 행마다 양성·음성).
+- 검증 레벨: selftest
+
+### REQ-602 — Ant·Eclipse 테스트 실행기
+- 단계: 4d
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given Ant·Eclipse 모듈, When 실행기(run-*)가 테스트를 돌리면, Then `bbtg-test/java`를 `javac --release N`으로 컴파일하고 JUnit Platform Console Standalone으로 실행하며, 결과가 클래스별 `TEST-<FQN>.xml`(surefire 파서 호환)로 정규화된다(E2E-V5·V6 + selftest).
+  - (b) Given 테스트 의존 좌표 목록, Then SKILL의 Maven·Gradle 안내 의존 목록과 같고(selftest), 호스트 `mvn`이 없고 `--test-lib-dir`도 없으면 `build_unsupported: test libraries unavailable …`이다.
+  - (c) Given 실패 테스트와 컴파일 실패, Then 종료 코드가 각각 1과 2(`build_failed:`)다(selftest).
+- 검증 레벨: E2E + selftest
+
+### REQ-603 — Batch 4 메타 스키마 방언
+- 단계: 4d
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given `BATCH_JOB_EXECUTION_PARAMS` 컬럼, When `BatchMeta`·`BatchLauncher`·`probe_forms`가 실행 기록을 조회하면, Then `PARAMETER_NAME`이면 Batch 5 쿼리, `KEY_NAME`이면 Batch 4 쿼리(`KEY_NAME`·`STRING_VAL`), 둘 다 없으면 `batch meta schema unrecognized` 단언 실패다(selftest 3분기 각각, E2E-V1·V6에서 Batch 4 green).
+  - (b) Given Batch 4 `JobBuilderFactory.get("<name>")`·`StepBuilderFactory.get("<name>")` 잡, When `inspect-batch`가 탐지하면, Then Batch 5 `new JobBuilder("<name>", repo)`와 같은 엔트리가 나오고 "JobBuilderFactory 미지원" 경고가 없다(selftest + E2E-V1).
+- 검증 레벨: selftest + E2E
+
+### REQ-604 — 실행 대상 모듈 선택
+- 단계: 4d
+- 유형: Functional / 우선순위: Must
+- 수용기준:
+  - (a) Given 배치 엔트리가 둘 이상의 모듈에 있는 프로젝트, When `prepare-test-env`를 `--module` 없이 실행하면, Then 후보 모듈 목록을 담은 오류로 멈춘다(E2E-V4).
+  - (b) Given `--module <path>`, Then runtime.json `module`·Docker build context·생성 테스트 위치(`test_source_root`)·패키징 argv(Maven `-pl <M> -am`, Gradle `:<M>:`)가 그 모듈을 가리킨다(selftest + E2E-V4).
+- 검증 레벨: E2E + selftest
+
+### REQ-605 — variants 시간 예산
+- 단계: 4d
+- 유형: Non-functional / 우선순위: Should
+- 수용기준:
+  - (a) Given `tests/e2e/variants/run_e2e.py --all`(E2E-V1~V8), Then 총 소요가 5400초 이하다. 근거: V1(batch `--all` 실측 1266초)·V8(scheduled 실측 1246초) + 나머지 6케이스.
+- 검증 레벨: E2E
+
+### REQ-606 — README 지원 빌드·버전 표
+- 단계: 4d
+- 유형: Non-functional / 우선순위: Must
+- 수용기준:
+  - (a) Given README KO/EN, Then "지원 빌드·버전" 표(빌드 4종 × 런타임 3종 × Java 수준의 지원·미지원 셀과 이유)가 있고 두 표의 셀이 같다(하네스 docs 대조). 한계 절에 Ant 호스트 요구, Eclipse 매핑 플래그, Boot+Ant·Eclipse 미지원, HTTP 파이프라인 범위가 적혀 있다.
 - 검증 레벨: 하네스
 
 ### H. 문서·회귀·비기능
@@ -573,11 +668,21 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 | REQ-553 | 실패 분류 일관성 | 4a: selftest `REQ-553a: …`(troubleshoot-failures 4규칙, generate-scheduled-tests "SUT exited before effect" 즉시 실패); E2E-F2 "archiveJob failure scenario …"; E2E-F6 `ResidentExitDiagnosticTest` | E2E | 4a | 🟢 green (4a) |
 | REQ-580 | 형태 레지스트리·lint | 4a: selftest `REQ-580b: 레지스트리 12형태(4c F9 포함) + 신호 정본`·`REQ-580b: 형태 lint …`(common_lib); E2E-F12 "docs/batch-forms.md steps + commands"·"runtime/forms lint 0 hits + no missing targets" / 4c: selftest `REQ-505a: F9 registered Form(cron_main, per_entry, scheduled, (plain,))`(common_lib); E2E-F12 "docs/batch-forms.md steps + commands"·"runtime/forms lint 0 hits + no missing targets" | selftest·E2E | 4a / 4c(F9 등록) | 🟢 green (4a·4c) |
 | REQ-581 | 런타임·버전 어댑터 | 4a: selftest `REQ-581a·REQ-580b: 실제 저장소 — lint 대상 누락 없음 …`·런타임 어댑터 selftest(`REQ-581a`·`581b`); E2E-F12 "runtime/forms lint 0 hits + no missing targets" | selftest | 4a | 🟢 green (4a) |
-| REQ-585 | Java 11 / Spring 5 | — | E2E | — | 🔵 deferred (Could) |
-| REQ-586 | Boot 2 / Batch 4 | — | E2E | — | 🔵 deferred (Could) |
-| REQ-587 | Gradle | — | E2E | — | 🔵 deferred (Could) |
-| REQ-588 | Java 8 | — | — | — | 🔵 out-of-scope (Won't) |
-| REQ-589 | 멀티 모듈 | — | 하네스 | — | 🔵 deferred (Could) |
+| REQ-585 | Java 11 / Spring 5 | 4d: E2E-V2 "spring5 F2/F3 …" | E2E | 4d | 🔴 planned |
+| REQ-586 | Boot 2 / Batch 4 | 4d: E2E-V1(a) batch --all on springboot2-batch; E2E-V8(b) scheduled --all on springboot2-scheduled; selftest `REQ-586c: …` | E2E·selftest | 4d | 🔴 planned |
+| REQ-587 | Gradle | 4d: E2E-V3(a); selftest `REQ-587b: …` | E2E·selftest | 4d | 🔴 planned |
+| REQ-588 | Java 8 | 4d: E2E-V1·V8·V5·V6(a); E2E-V5(b) agent on Java 8 | E2E | 4d | 🔴 planned |
+| REQ-589 | 멀티 모듈·비표준 소스 루트 | 4d: E2E-V4(a·b·c), E2E-V6(c); 하네스 source_layout | E2E·하네스 | 4d | 🔴 planned |
+| REQ-597 | Ant 빌드 | 4d: E2E-V5(a); selftest `REQ-597b: …`; E2E-V7·selftest `REQ-597c: …` | E2E·selftest | 4d | 🔴 planned |
+| REQ-598 | Eclipse 프로젝트 | 4d: E2E-V6(a·c); selftest `REQ-598b: …` | E2E·selftest | 4d | 🔴 planned |
+| REQ-599 | 빌드 판정·어댑터·lint | 4d: selftest `REQ-599a`~`599d: …`; 하네스(HTTP 불변); E2E-V7 | selftest·하네스·E2E | 4d | 🔴 planned |
+| REQ-600 | Java 수준·런타임 이미지·release | 4d: selftest `REQ-600a`~`600c: …`; E2E-V5·V7 | selftest·E2E | 4d | 🔴 planned |
+| REQ-601 | 지원 클래스 Java 8 호환·수준 검사 | 4d: selftest `REQ-601a`~`601c: …`(lint·javac --release 8·check-test-code) | selftest | 4d | 🔴 planned |
+| REQ-602 | Ant·Eclipse 테스트 실행기 | 4d: E2E-V5·V6(a); selftest `REQ-602a`~`602c: …` | E2E·selftest | 4d | 🔴 planned |
+| REQ-603 | Batch 4 메타 방언 | 4d: selftest `REQ-603a`·`603b: …`; E2E-V1·V6 | selftest·E2E | 4d | 🔴 planned |
+| REQ-604 | 실행 대상 모듈 선택 | 4d: E2E-V4(a·b); selftest `REQ-604b: …` | E2E·selftest | 4d | 🔴 planned |
+| REQ-605 | variants 시간 예산 | 4d: E2E-V-ALL "total … (limit 5400s)" | E2E | 4d | 🔴 planned |
+| REQ-606 | README 지원 빌드·버전 표 | 4d: 하네스 docs 대조 | 하네스 | 4d | 🔴 planned |
 | REQ-570 | README 지원 표 | 4a: E2E-F12 "README KO/EN supported-forms table cells match"·"version/counts consistent …" / 4b: E2E-F12 "README KO/EN rows F3/F5/F7/F8 = supported"·"version/counts consistent (README, plugin.json, CI, 4 E2E docs_check)"(plugin 1.7.0, `tests/expected_counts.py`); E2E-F13 "run_tests 134/134 (tests/expected_counts.py)"·"run_selftests 21/21 (tests/expected_counts.py)" / 4c: E2E-F12 "README KO/EN rows F3/F5/F7/F8/F9 = supported"·"version/counts consistent (README, plugin.json, CI, 4 E2E docs_check)"(plugin 1.8.0, `HARNESS_CASES = 161`)·"README KO/EN fixture table = run_tests FIXTURES (REQ-570b)"; E2E-F13 "run_tests 161/161 (tests/expected_counts.py)"·"run_selftests 21/21 (tests/expected_counts.py)" | E2E | 4a / 4b(수치·F3·F5·F7·F8 행) / 4c(F9 행·수치·fixture 표) | 🟢 green (4a·4b·4c) |
 | REQ-571 | 형태별 예제 | 4a(F2·F6a): E2E-F11 "frozen examples pass check-test-code + match plan" / 4b(F3·F5·F7·F8, + f10): E2E-F11 "examples/forms/f3 pass check-test-code + match plan"·(f5·f7·f8·f10 같은 라벨)·"examples/forms/<f2·f6a·f3·f5·f7·f8·f10> support classes = current templates (package line only differs)" / 4c(F9) / 4c(F9): E2E-F11 "examples/forms/f9/<app> pass check-test-code + match plan"·"examples/forms/f9/<app> support classes = current templates (package line only differs)"(cron-utils·cron4j·hand-rolled·hand-rolled-config·one-shot, R-11); E2E-F9-<CU·C4J·HR·HRC·OS> "examples/forms/f9/<app> present" | E2E | 4a(F2·F6a) / 4b(F3·F5·F7·F8) / 4c(F9) | 🟢 green (4a·4b·4c) |
 | REQ-590 | 1차 회귀 | 4a: `tests/e2e/batch/run_e2e.py --all`(4a 최종 회귀), E2E-F13 "batch docs_check" / 4b: `tests/e2e/batch/run_e2e.py --all` RUN_ID 46cd43 1212초 17/17 PASS; E2E-F13 "batch docs_check (quick subset)"·"compileall" / 4c: `batch --all` RUN_ID t18bt2 1266초 17/17 PASS; E2E-F13 "batch docs_check (quick subset)"·"compileall" | E2E | 4a / 4b 재확인 / 4c 재확인 | 🟢 green (4a·4b·4c) |
@@ -588,7 +693,11 @@ REQ-503이 쓰는 사유 접두다. 기존 1~3b 접두와 이름이 겹치지 �
 | REQ-595 | 누수 0 | 4a: E2E teardown "leak check (RUN_ID …)"; E2E-F2 "probe schema/account removed + cleanup registry empty …"; E2E-F6 "no RUN_ID container left …"; selftest `REQ-595a: …` / 4b: E2E-F3 "no RUN_ID container, no docker/bbtg-agent-cfg/T<RUN_ID>*, no docker/bbtg-overlay/T<RUN_ID>*; run records STOPPED"; E2E-F5·F7·F8·F10 "no RUN_ID container, agent cfg or overlay left"; forms `--all` teardown "leak check (RUN_ID ['t21for1946'] …)"; Task 21 최종 회귀 RUN_ID 전부 컨테이너·프로브 라벨·compose 프로젝트·agent cfg·overlay 0 / 4c: E2E-F9-<CU·C4J·HR·HRC·OS> "no RUN_ID container, probe label, compose project, agent cfg, overlay or test schema left"; forms `--all` teardown "leak check (RUN_ID ['t18fy1'] …)"; Task 18 최종 회귀 RUN_ID 전부 컨테이너·프로브 라벨·compose 프로젝트·agent cfg·overlay 0 | E2E | 4a / 4b 재확인 / 4c 재확인 | 🟢 green (4a·4b·4c) |
 | REQ-596 | 시간 예산 | 4a: E2E-ALL "total … (limit 1800s)" / 4b: E2E-ALL "total 638s (limit 1800s): f1 12, f2 68, f3 161, f5 31, f6 139, f7 92, f8 75, f10 48, f11 9, f12 2"(RUN_ID t21for1946) / 4c: E2E-ALL "total 1128s (limit 1800s): f1 17, f2 71, f3 164, f5 34, f6 141, f7 93, f8 83, f9-cu 135, f9-c4j 120, f9-hr 111, f9-hrc 63, f9-os 30, f9-static 0, f10 49, f11 12, f12 2"(RUN_ID t18fy1) | E2E | 4a / 4b 재확인 / 4c 재확인 | 🟢 green (4a·4b·4c) |
 
-Coverage: 45/45 green (100%) — target 100% (대상: Must 42 + 미연기 Should 3[REQ-537, REQ-571, REQ-596]) — Could 4 deferred(🔵: REQ-585·586·587·589), Won't 1(REQ-588). 4c 몫이던 8개(REQ-516·534·537, REQ-502(c)·505(`cron_main`)·536(d)·552(b 시계 이동)·571(F9))가 모두 green이다.
+Coverage: 45/60 green (75%) — target 100% (대상: Must 56 + 미연기 Should 4[REQ-537, REQ-571, REQ-596, REQ-605]) — 4d(2026-11-14)에서 REQ-585~589를 Must로 승격(REQ-588 Won't→Must)하고 REQ-597~606을 신설해 분모가 45→60이 됐다. 제외 항목 없음. 4d 대상 15개는 🔴 planned.
+
+Coverage(4d): 0/15 green (0%) — 4d 대상 = REQ-585~589, 597~606(Must 14 + Should 1[REQ-605]). 4d 완료 시 4a~4c 회귀(REQ-590~595)를 다시 확인해 매트릭스 해당 행에 4d 재확인 근거를 더한다.
+
+(4c 완료 시점 기록) Coverage: 45/45 green (100%) — target 100% (대상: Must 42 + 미연기 Should 3[REQ-537, REQ-571, REQ-596]) — Could 4 deferred(🔵: REQ-585·586·587·589), Won't 1(REQ-588). 4c 몫이던 8개(REQ-516·534·537, REQ-502(c)·505(`cron_main`)·536(d)·552(b 시계 이동)·571(F9))가 모두 green이다.
 
 Coverage(4c): 18/18 green (100%) — 4c 대상 = "단계"에 4c가 들어간 Must/미연기 Should REQ 18개(REQ-502(c), 505(`cron_main`), 516, 534, 536(d), 537, 540((a) 1회 실행형), 552(b 시계 이동), 570, 571, 580, 590~596). 분할 REQ는 단계 = 4c인 수용기준 항목만 4c 분모에 넣는다. 각 green 칸의 테스트 이름은 아래 실행에서 통과한 이름과 대조했다(selftest 이름은 소스의 `check(` 이름, 하네스는 `run_tests.py` 케이스 id, E2E는 로그 라벨). 근거(2026-10-25, JDK17, Task 18 최종 회귀, HEAD `08a9b7d` + Task 18 문서 변경, 엄격 직렬): `run_tests.py` 161/161(37s, 4c 하네스 27케이스 전부 PASS) · `run_selftests.py` 21/21(541s, SKIP은 기존 3건뿐 — run-dbjob-tests·run-listener-tests·run-scheduled-job 각 1; common_lib 743·inspect-batch 832·generate-scheduled-tests 288·plan-tests 248·run-batch-job 305·run-scheduled-job 202·check-test-code 383) · `compileall` 0 · lint `[]`×3 · golden `--compare inspect`·`env` OK · forms `--all` RUN_ID t18fy1 1129s 189 PASS / 0 FAIL(E2E-ALL 1128s ≤ 1800s — 그룹 분할 불필요) · forms `--regression`(F13) t18rg2 578s 8/8 · batch `--all` t18bt2 1266s 17/17 · scheduled `--all` t18sc2 1246s 21/21 · listener `--all` t18ls2 1767s 77/77(≤ 2700s) · dbjob `--all` t18dj2 1339s 59/59. 누수: Task 18 세션 RUN_ID 48개(최종 회귀·F2 재현 루프·F13 하위 docs_check 포함) 전부 `label=bbtg.run`·`label=bbtg.probe.run` 컨테이너 0, 이름에 RUN_ID가 든 컨테이너·네트워크·볼륨 0, `docker/bbtg-agent-cfg`·`docker/bbtg-overlay` 잔여 0, `label=bbtg.probe` 0, 각 E2E teardown 누수 점검 PASS(테스트 스키마 포함).
 
@@ -770,3 +879,15 @@ S = Claude Sonnet, G = GPT(`kiro gpt-5.6-terra`), M = Gemini(`agy gemini-3.8-fla
 - **REQ-537**: (a)를 "시각 읽기가 앱 범위 클래스 안이고 폴링 간격 < 비교 창일 때"로 한정, (b)를 프로세스 종료 원복 + E2E 독립 관측으로 구체화, (c) 추가 — 이동 미적용은 `clock shift not effective`로 구분.
 - **REQ-536** (d): spec §9 표로 구체화. 예외를 잡는 `hand_rolled` 루프는 실패 케이스 없이 `notes`에 사유를 남긴다.
 - **REQ-540** (a): 1회 실행형 F9 예외(`db_per_test`, spec §8.3). **REQ-552** (b): 시계 이동 설정도 launcher 소유(R-F4 확장). **REQ-570** (b): 4c 수치(plugin 1.8.0)와 README fixture 표 = `FIXTURES` 단언.
+
+## 요구사항 역전파 (4d spec, 2026-11-14)
+
+출처: `docs/superpowers/specs/2026-11-14-batch-forms-4d-design.md`. 사용자 지시(2026-11-14): "남아있는 요구사항 마저 구현"하고 REQ-588(Java 8)도 넣는다. 현장 프로젝트는 Maven·Gradle·Ant·Eclipse, Spring Boot와 순수 Java가 섞여 있다. 테스트 위치는 사용자 결정에 따라 "프로젝트 안 + Java 8 문법"이다(spec D1).
+
+| 변경 | 내용 |
+|---|---|
+| 승격 | REQ-585·586·587·589: Could → Must, 단계 4d. REQ-588: Won't → Must. 수용기준을 E2E-V1~V8 기준으로 구체화했다. |
+| 확장 | REQ-586 (b) Boot 2 `@Scheduled`, (c) listener·dbjob의 Boot 2 처리. REQ-589 (b) Gradle 멀티 모듈, (c) 비표준 소스 루트. |
+| 신설 | REQ-597 Ant, REQ-598 Eclipse, REQ-599 빌드 판정·어댑터·lint, REQ-600 Java 수준·이미지·release, REQ-601 지원 클래스 Java 8 호환·수준 검사, REQ-602 Ant·Eclipse 테스트 실행기, REQ-603 Batch 4 메타 방언, REQ-604 모듈 선택, REQ-605 variants 시간 예산(Should), REQ-606 README 지원 빌드·버전 표. |
+| 사유 접두 | `java_level_unknown:`·`java_level_unsupported:` 신설, `build_unsupported:` 의미 확장. |
+| E2E | 새 하네스 `tests/e2e/variants/run_e2e.py`(E2E-V1~V8). forms `--all` 예산(REQ-596)과 분리. |
