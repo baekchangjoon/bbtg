@@ -76,65 +76,11 @@ def _parse_spring_config_file(path: Path) -> dict:
         return _parse_flat_properties(text)
     return _parse_nested_yaml(text)
 
-# ── 호환성 매트릭스 (from girihan, testcontainers 제외) ──────
-COMPAT_MATRIX = {
-    "17+": {
-        "junit": "5.10.2",
-        "rest_assured": "5.4.0",
-        "wiremock": {
-            "group": "org.wiremock",
-            "artifact": "wiremock-standalone",
-            "version": "3.5.4",
-        },
-        "logback": "1.2.13",
-        "surefire": "3.2.5",
-    },
-    "11": {
-        "junit": "5.10.2",
-        "rest_assured": "5.4.0",
-        "wiremock": {
-            "group": "com.github.tomakehurst",
-            "artifact": "wiremock-jre8-standalone",
-            "version": "2.35.2",
-        },
-        "logback": "1.2.13",
-        "surefire": "3.2.5",
-    },
-}
-
-# ── DB 드라이버 기본값 (from girihan) ────────────────────────
-DB_DRIVER_DEFAULTS = {
-    "mysql": {
-        "group": "com.mysql",
-        "artifact": "mysql-connector-j",
-        "version": "8.3.0",
-        "driver_class": "com.mysql.cj.jdbc.Driver",
-    },
-    "mariadb": {
-        "group": "org.mariadb.jdbc",
-        "artifact": "mariadb-java-client",
-        "version": "3.3.3",
-        "driver_class": "org.mariadb.jdbc.Driver",
-    },
-    "postgresql": {
-        "group": "org.postgresql",
-        "artifact": "postgresql",
-        "version": "42.7.3",
-        "driver_class": "org.postgresql.Driver",
-    },
-    "oracle": {
-        "group": "com.oracle.database.jdbc",
-        "artifact": "ojdbc11",
-        "version": "23.3.0.23.09",
-        "driver_class": "oracle.jdbc.OracleDriver",
-    },
-    "h2": {
-        "group": "com.h2database",
-        "artifact": "h2",
-        "version": "2.2.224",
-        "driver_class": "org.h2.Driver",
-    },
-}
+# 호환성 매트릭스·DB 드라이버 기본값은 common_lib 단일 출처에서 재노출한다 (4d Task 13)
+from common_lib.test_compat import COMPAT_MATRIX  # noqa: E402,F401
+from common_lib.db_drivers import DB_DRIVER_DEFAULTS  # noqa: E402,F401
+from common_lib import java_level as _java_level  # noqa: E402
+from common_lib import test_compat as _test_compat  # noqa: E402
 
 
 class StackDetector:
@@ -385,10 +331,9 @@ class StackDetector:
     def _resolve_test_env_compat(self, java_version: str) -> dict:
         """Resolve test environment compatibility matrix based on Java version (from girihan)."""
         try:
-            v = int(java_version)
-        except (ValueError, TypeError):
-            v = 17
-        matrix = COMPAT_MATRIX["17+"] if v >= 17 else COMPAT_MATRIX["11"]
+            matrix = _test_compat.row(_java_level.parse_release(java_version))
+        except _java_level.JavaLevelError:
+            matrix = _test_compat.ROWS[17]  # 8 미만: 기존 동작 유지(경고 없는 폴백은 이 함수의 계약)
         return {
             "junit": matrix["junit"],
             "rest_assured": matrix["rest_assured"],

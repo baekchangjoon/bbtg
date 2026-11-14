@@ -3424,6 +3424,10 @@ _sp_build.run(check, _skips, (JAVAC, JAVA))
 from common_lib.selftest_parts import java_level as _sp_level  # noqa: E402
 _sp_level.run(check, _skips, (JAVAC, JAVA))
 
+# 4d Task 13: test_compat / db_drivers (테스트 의존 버전 단일 출처)
+from common_lib.selftest_parts import test_compat as _sp_compat  # noqa: E402
+_sp_compat.run(check, _skips, (JAVAC, JAVA))
+
 
 def main():
     failed = [r for r in _results if not r[1]]
