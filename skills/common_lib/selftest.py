@@ -3197,6 +3197,11 @@ check("REQ-516f: corrupt / unsupported-compression jar does not crash; file-name
 check("REQ-516f: CRON_LIB_COORDS keys equal CRON_LIB_VERSIONS keys", sorted(_ap8.CRON_LIB_COORDS), sorted(_ap8.CRON_LIB_VERSIONS))
 
 
+# 4d Task 3: source_layout (Module/Layout, Maven·Gradle 정적 해석)
+from common_lib.selftest_parts import source_layout as _sp_layout  # noqa: E402
+_sp_layout.run(check, _skips, (JAVAC, JAVA))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:
