@@ -235,20 +235,20 @@ def _class_majors(root):
     return out
 
 
-def _closure_cp(closure):
-    """Task 0 폐포 → ~/.m2 jar classpath. 없는 jar 가 있으면 (None, 사유)."""
-    jars = m2_paths(CLOSURES[closure])
+def _closure_cp(closure, m2=None):
+    """Task 0 폐포 → ~/.m2 jar classpath. 없는 jar 가 있으면 (None, 사유). m2: 저장소 경로 바꿔치기(selftest-of-selftest 용, None = ~/.m2)."""
+    jars = m2_paths(CLOSURES[closure]) if m2 is None else m2_paths(CLOSURES[closure], Path(m2))
     missing = [j.name for j in jars if not j.exists()]
     if missing:
         return None, "SKIP: run Task 0 fetch-deps.sh (%s 폐포 jar 없음: %s)" % (closure, ", ".join(missing[:5]))
     return os.pathsep.join(str(j) for j in jars), ""
 
 
-def _compile_templates(release, closure):
+def _compile_templates(release, closure, m2=None):
     """scheduled 가족 지원 클래스 전부(1차 BatchLauncher·BatchMeta·Db + 공통 SchemaDb·TestSchema·J8·J8Http + scheduled 6종 — WireMockStubs 포함)와
     override 4종을 Task 0 의존 폐포(boot2 | boot3) 만으로 javac --release <release> 컴파일한다.
     반환 (CompletedProcess|None, class major dict, 출력 디렉터리, skip 사유)."""
-    cp, why = _closure_cp(closure)
+    cp, why = _closure_cp(closure, m2)
     if cp is None:
         return None, {}, None, why
     src = _WORK / ("closure-%s-src" % closure)
@@ -274,49 +274,84 @@ def _top_classes(majors):
     return sorted({k.split("$")[0].split("/")[-1].replace(".class", "") for k in majors})
 
 
-def _closure_checks():
-    """REQ-601a (boot3 폐포) · REQ-586d (boot2 폐포) 컴파일 + NoopTaskScheduler no-op 양쪽 classpath."""
+NOOP_CHECK = "REQ-586d: NoopTaskScheduler no-op on Spring 5 and Spring 6 (10 methods → Never, task not run)"
+NOOP_JDK8 = "REQ-586d: NoopTaskScheduler no-op on Spring 5 (JDK 8 run)"
+
+
+def _closure_checks(m2=None, check_fn=None, skip_fn=None, tag=""):
+    """REQ-601a (boot3 폐포) · REQ-586d (boot2 폐포) 컴파일 + NoopTaskScheduler no-op 양쪽 classpath.
+    m2: {closure: 저장소 경로} 바꿔치기(없는 jar → SKIP 경로 검사용). check_fn/skip_fn: 결과 기록 대상(기본 전역 check/skip).
+    폐포 jar 가 없으면 그 폐포는 SKIP(사유 보존) — Noop 검사는 남은 폐포만 단언하고, 둘 다 SKIP 이면 Noop 도 SKIP. 실제 컴파일 실패는 FAIL."""
+    check_fn = check_fn or check
+    skip_fn = skip_fn or skip
+    m2 = m2 or {}
     want = sorted(SUPPORT_CLASSES + COMMON_CLASSES + SCHEDULED_CLASSES + ("WireMockStubs",) + OVERRIDE_SOURCES)
-    out = {}
+    out, skipped = {}, {}
     for closure in ("boot3", "boot2"):
-        r, majors, dest, why = _compile_templates(8, closure)
+        r, majors, dest, why = _compile_templates(8, closure, m2.get(closure))
         name = ("REQ-601a: scheduled templates + override javac --release 8 on boot3 closure (0 errors, all class major 52)" if closure == "boot3" else
                 "REQ-586d: override templates compile on boot2 closure (Boot 2.7.18 + Spring 5.3.39 + Batch 4.3.10)")
         if r is None:
-            skip(name, why)
+            skip_fn(name, why)
+            skipped[closure] = why
             continue
-        check(name, (r.returncode, _errors(r), _top_classes(majors), sorted(set(majors.values()))), (0, [], want, [52]))
+        check_fn(name, (r.returncode, _errors(r), _top_classes(majors), sorted(set(majors.values()))), (0, [], want, [52]))
         out[closure] = (r.returncode, dest)
-        print("  %s closure: %d class files, majors=%s" % (closure, len(majors), sorted(set(majors.values()))))
+        if not tag:
+            print("  %s closure: %d class files, majors=%s" % (closure, len(majors), sorted(set(majors.values()))))
     # NoopTaskScheduler — 같은 프로브 소스를 각 폐포로 --release 8 컴파일하고 JDK 17 (boot2 는 JDK 8 도) 로 실행
+    present = [c for c in ("boot2", "boot3") if c not in skipped]
+    if not present:
+        skip_fn(NOOP_CHECK, "; ".join(skipped[c] for c in ("boot2", "boot3")))
+        return
     results = {}
-    for closure in ("boot2", "boot3"):
-        if closure not in out or out[closure][0] != 0:
-            results[closure] = ["<templates did not compile on %s>" % closure]
+    for closure in present:
+        if out[closure][0] != 0:
+            results[closure] = ["<templates did not compile on %s>" % closure]          # 진짜 컴파일 실패 → FAIL
             continue
-        cp, _ = _closure_cp(closure)
-        pdest = _WORK / ("noop-probe-%s" % closure)
+        cp, _ = _closure_cp(closure, m2.get(closure))
+        pdest = _WORK / ("noop-probe-%s%s" % (closure, tag))
         pdest.mkdir(parents=True, exist_ok=True)
         pc = _javac8(os.pathsep.join([str(out[closure][1]), cp]), pdest, [SUPPORT / "NoopSchedulerProbe.java"])
         if pc.returncode != 0:
             results[closure] = ["<probe compile failed> " + " | ".join(_errors(pc))]
             continue
         runs = [("jdk17", JAVA)]
-        if closure == "boot2" and _JDK8_HOME and (Path(_JDK8_HOME) / "bin" / "java").exists():
-            runs.append(("jdk8", str(Path(_JDK8_HOME) / "bin" / "java")))
+        if closure == "boot2":
+            if _JDK8_HOME and (Path(_JDK8_HOME) / "bin" / "java").exists():
+                runs.append(("jdk8", str(Path(_JDK8_HOME) / "bin" / "java")))
+            else:
+                skip_fn(NOOP_JDK8, "SKIP: BBTG_JDK8_HOME — JDK 8 java 없음 (%s)" % (_JDK8_HOME or "unset"))
         for label, jbin in runs:
             pr = subprocess.run([jbin, "-cp", os.pathsep.join([str(pdest), str(out[closure][1]), cp]), PKG + ".NoopSchedulerProbe"],
                                 capture_output=True, text=True, timeout=120)
             results["%s/%s" % (closure, label)] = pr.stdout.splitlines() + ([] if pr.returncode == 0 else ["<exit %d> %s" % (pr.returncode, pr.stderr[-400:])])
     expected = ["%s=Never cancelled=true done=false" % m for m in NOOP_METHODS] + ["declared=11", "ran=false"]
+    want_spring = {"boot2": ["spring=5.3.39"], "boot3": ["spring=6.1.14"]}
     got = {k: [l for l in v if not l.startswith("spring=")] for k, v in results.items()}
-    springs = {k: [l for l in v if l.startswith("spring=")] for k, v in results.items()}
-    check("REQ-586d: NoopTaskScheduler no-op on Spring 5 and Spring 6 (10 methods → Never, task not run)",
-          ({k: got[k] == expected for k in sorted(got)}, springs.get("boot2/jdk17"), springs.get("boot3/jdk17"),
-           {k: [l for l in got[k] if l not in expected] for k in sorted(got)}),
-          ({k: True for k in sorted(got)} if got else {"<none>": True}, ["spring=5.3.39"], ["spring=6.1.14"], {k: [] for k in sorted(got)}))
-    if "boot2/jdk8" in results:
+    springs = {c: [l for l in results.get(c + "/jdk17", []) if l.startswith("spring=")] for c in present}
+    check_fn(NOOP_CHECK + (" [skipped: %s]" % ",".join(sorted(skipped)) if skipped else ""),
+             ({k: got[k] == expected for k in sorted(got)}, springs, {k: [l for l in got[k] if l not in expected] for k in sorted(got)}),
+             ({k: True for k in sorted(got)}, {c: want_spring[c] for c in present}, {k: [] for k in sorted(got)}))
+    if "boot2/jdk8" in results and not tag:
         print("  NoopSchedulerProbe JDK 8 (%s): %d lines" % (_JDK8_HOME, len(results["boot2/jdk8"])))
+
+
+def _closure_skip_selftest():
+    """selftest-of-selftest: 폐포 jar 가 없으면 Noop 검사는 FAIL 이 아니라 SKIP (둘 다 없음 → SKIP, 하나만 없음 → 남은 폐포만 단언해 통과)."""
+    empty = Path(tempfile.mkdtemp(prefix="bbtg-gst-empty-m2-"))
+    try:
+        cases = {}
+        for label, m2 in (("both", {"boot2": empty, "boot3": empty}), ("boot2-only-missing", {"boot2": empty})):
+            res, sk = [], []
+            _closure_checks(m2=m2, check_fn=lambda n, a, e, res=res: res.append((n, a == e)), skip_fn=lambda n, w, sk=sk: sk.append((n, w)), tag="-" + label)
+            cases[label] = (sorted(n.split(" [")[0] for n, ok in res if not ok),
+                            NOOP_CHECK in [n for n, _ in sk], all(w.startswith("SKIP: run Task 0 fetch-deps.sh") for n, w in sk if n != NOOP_JDK8),
+                            [n.split(" [")[0] for n, ok in res if ok and n.startswith(NOOP_CHECK)])
+        check("REQ-586d: missing closure jars → closure compile and NoopTaskScheduler checks SKIP (not FAIL); one closure missing → other closure still asserted",
+              cases, {"both": ([], True, True, []), "boot2-only-missing": ([], False, True, [NOOP_CHECK])})
+    finally:
+        shutil.rmtree(empty, ignore_errors=True)
 
 
 def _marker_checks():
@@ -362,6 +397,7 @@ def dry_run(bm, allowance, extra=(), now="2026-10-17T09:00:00Z", props=()):
 def run_checks():
     # ---------- 4d Task 9: 의존 폐포 두 벌 컴파일 + NoopTaskScheduler 이중 호환 ----------
     _closure_checks()
+    _closure_skip_selftest()
     # ---------- 컴파일 ----------
     t0 = time.time()
     firsts = {n: (d / (n + ".java")).read_text(encoding="utf-8").split("\n", 1)[0]
