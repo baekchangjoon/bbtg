@@ -2140,9 +2140,6 @@ SUPPORT_TEMPLATE_DIRS = (SKILLS / "generate-batch-tests" / "templates", SKILLS /
                          SKILLS / "common_lib" / "java_templates")    # 4c: TestSchema·SchemaDb 공통 위치(spec §8.1, Task 12 가 옮김)
 # 4c E2E-F11 (R-11: spec 은 cron-utils·one-shot 둘을 요구 — E2E-F9 실행에 다섯 앱 고정 예제가 모두 필요하므로 다섯 모두 검사)
 F11_4C = {F9_KEY[a]: (EX_F9 / a, JCM / a, a) for a in F9_APPS}         # 키 → (고정 예제, fixture, F4C_EXPECT 키)
-# 4d Task 8: 지원 클래스 템플릿이 Java 8 로 바뀌어 고정 예제 사본이 drift — 예제 재복사(Task 10)까지 기대 red (렌더 라벨, log() 와 같은 상수)
-F11_DRIFT_EXAMPLES = ["examples/forms/" + k for k in ("f2", "f6a")] + ["examples/forms/" + k for k in F11_4B] + ["examples/forms/f9/%s" % a for a in F9_APPS]
-RED_LABELS |= {"E2E-F11: " + LABEL_F11_DRIFT % rel for rel in F11_DRIFT_EXAMPLES}
 
 
 def support_drift(example: Path, template_dirs=SUPPORT_TEMPLATE_DIRS) -> list:
