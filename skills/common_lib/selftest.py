@@ -3201,6 +3201,10 @@ check("REQ-516f: CRON_LIB_COORDS keys equal CRON_LIB_VERSIONS keys", sorted(_ap8
 from common_lib.selftest_parts import source_layout as _sp_layout  # noqa: E402
 _sp_layout.run(check, _skips, (JAVAC, JAVA))
 
+# 4d Task 4: build_adapters (계약·레지스트리 D10·Maven/Gradle 어댑터·닫힌 사유 목록)
+from common_lib.selftest_parts import build_adapters as _sp_build  # noqa: E402
+_sp_build.run(check, _skips, (JAVAC, JAVA))
+
 
 def main():
     failed = [r for r in _results if not r[1]]

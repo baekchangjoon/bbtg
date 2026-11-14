@@ -22,6 +22,7 @@ BBTG_TEST_ROOT = "bbtg-test/java"            # Ant·Eclipse (§5.4)
 BBTG_TEST_RESOURCES = "bbtg-test/resources"
 
 PACKAGINGS = ("jar", "war", "pom", "unknown")
+NO_BUILD_FILE = "build_unsupported: no build file"     # build_adapters.reasons.NO_BUILD_FILE 와 같은 문구 (이 모듈은 common_lib 을 import 하지 않는다)
 MAVEN_PROFILE_DEPTH = 4
 
 
@@ -301,7 +302,7 @@ def _maven_module(root: Path, path: str, warnings: list) -> Module:
     module_dir = root if path == "." else root / path
     chain = _pom_chain(root, module_dir, warnings)
     if not chain:
-        raise LayoutError("build_unsupported: maven pom.xml not found: " + (path if path != "." else "<root>"))
+        raise LayoutError(NO_BUILD_FILE)
     props = _properties(chain)
     own = chain[0].el
 
@@ -352,7 +353,7 @@ def _maven_release(chain: list, props: dict) -> Optional[int]:
 def maven_layout(root: Path, profiles=(), max_depth: int = 4) -> Layout:
     root = Path(root)
     if not (root / "pom.xml").is_file():
-        raise LayoutError("build_unsupported: maven pom.xml not found: <root>")
+        raise LayoutError(NO_BUILD_FILE)
     warnings = []
     modules = []
     visited = set()
@@ -748,7 +749,7 @@ def _gradle_module(root: Path, path: str, name: str) -> Module:
 def gradle_layout(root: Path) -> Layout:
     root = Path(root)
     if _gradle_file(root, "settings") is None and _gradle_file(root, "build") is None:
-        raise LayoutError("build_unsupported: gradle build file not found: <root>")
+        raise LayoutError(NO_BUILD_FILE)
     settings = _parse_settings(root)
     warnings = []
     root_name = settings.name or root.resolve().name

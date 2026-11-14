@@ -981,10 +981,15 @@ def tag_props(include_tags: str, build: str = "maven") -> list:
 
 
 def package_command(build: str, runtime: str = "boot") -> list:
-    """compose build 전에 Dockerfile 이 COPY 할 jar 를 만드는 명령 — 런타임 어댑터의 package_command (기본 boot: 현행 그대로)."""
+    """compose build 전에 Dockerfile 이 COPY 할 jar 를 만드는 명령 — 호환 함수 (4d R-20).
+
+    런타임 어댑터의 패키징 의도(packaging()) → 빌드 어댑터의 고정 argv(legacy_argv). 파일 시스템을 보지 않으므로 래퍼 유무와 무관하게
+    4c 와 바이트 동일하다. 실행기는 Task 16 부터 adapter.package(root, module, packaging, opts) 를 쓴다."""
     from common_lib.runtime_adapters import registry          # 지연 import: coverage_tools 는 여러 실행기가 먼저 불러온다
+    from common_lib.build_adapters import registry as build_registry
     cls = registry.by_runtime(runtime) or registry.by_runtime("boot")
-    return cls().package_command(build)
+    build_cls = build_registry.by_id(build) or build_registry.by_id("maven")    # 4c: gradle 이 아니면 maven
+    return build_cls().legacy_argv(cls().packaging())
 
 
 def prepare_run_dir(run_dir: Path, launch_mode: bool) -> Path:

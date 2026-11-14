@@ -1,0 +1,628 @@
+# -*- coding: utf-8 -*-
+"""build_adapters selftest (4d Task 4, REQ-599a·b·c·d, REQ-587b, REQ-604b, REQ-597c·598c 탐지)."""
+from __future__ import annotations
+
+import ast
+import dataclasses
+import inspect
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_COMMON = _HERE.parent
+_SKILLS = _COMMON.parent
+_REPO = _SKILLS.parent
+
+EXPECTED_MESSAGES = (
+    "build_unsupported: no build file",
+    "build_unsupported: boot app requires maven or gradle (%s)",
+    "build_unsupported: gradle not found",
+    "build_unsupported: gradle jar ambiguous",
+    "build_unsupported: maven property unresolved: %s",
+    "build_unsupported: gradle sourceSets dynamic",
+    "build_unsupported: ant property unresolved: %s",
+    "build_unsupported: ant target ambiguous (candidates: %s; use --ant-target)",
+    "build_unsupported: ant not found (install Apache Ant 1.10+ or set ANT_HOME)",
+    "build_unsupported: eclipse project managed by m2e/buildship but build file missing",
+    "build_unsupported: eclipse project reference %s (use --eclipse-workspace)",
+    "build_unsupported: eclipse lib missing: %s",
+    "build_unsupported: eclipse classpath variable %s",
+    "build_unsupported: eclipse user library %s",
+    "build_unsupported: eclipse container %s",
+    "build_unsupported: tool JDK %d < required %d (use --tool-java-home)",
+    "build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)",
+    "build_unsupported: %s build does not support --test-task/--test-cmd (ant/eclipse test task option)",
+)
+EXPECTED_WARNINGS = ("build_ambiguous", "gradle_settings_dynamic", "maven_parent_outside_repo", "boot_version_unknown",
+                     "entry_name_qualified", "unverified_runtime")
+JAVA_NATURE_PROJECT = ('<?xml version="1.0"?><projectDescription><name>x</name><natures>'
+                       '<nature>org.eclipse.jdt.core.javanature</nature></natures></projectDescription>')
+
+
+def _pom(artifact="app", body="", parent="", packaging=None):
+    pack = "<packaging>%s</packaging>" % packaging if packaging else ""
+    return ('<?xml version="1.0"?><project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
+            "%s<groupId>g</groupId><artifactId>%s</artifactId><version>1</version>%s%s</project>" % (parent, artifact, pack, body))
+
+
+def _write(base, rel, text=""):
+    target = Path(base) / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    return target
+
+
+def _err(call):
+    try:
+        call()
+    except Exception as exc:  # noqa: BLE001
+        return "%s: %s" % (type(exc).__name__, exc)
+    return None
+
+
+def run(check, skips, jdk):
+    tmp_dirs = []
+
+    def tmp(files=None):
+        directory = Path(tempfile.mkdtemp(prefix="cl-build-"))
+        tmp_dirs.append(directory)
+        for rel, text in (files or {}).items():
+            _write(directory, rel, text)
+        return directory
+
+    def guard(name, fn):
+        try:
+            fn()
+        except Exception as exc:  # noqa: BLE001 — 한 묶음의 예외가 다른 묶음 검사를 막지 않게 (red 단계에서도 개별 실패로 보인다)
+            check(name, "EXC %s: %s" % (type(exc).__name__, exc), "no exception")
+
+    ctx = {"check": check, "skips": skips, "tmp": tmp}
+    try:
+        for name, fn in _SECTIONS:
+            guard(name, lambda fn=fn: fn(ctx))
+    finally:
+        for directory in tmp_dirs:
+            shutil.rmtree(directory, ignore_errors=True)
+
+
+# ───────────────────────── 묶음 ─────────────────────────
+
+def _classify_table(ctx):
+    from common_lib.build_adapters import registry
+    from common_lib.build_adapters.base import BuildOptions
+    check, tmp = ctx["check"], ctx["tmp"]
+    eclipse = {".classpath": "<classpath/>", ".project": JAVA_NATURE_PROJECT}
+    rows = [
+        ("{pom}", {"pom.xml": _pom()}, None, None, ("maven", [], None)),
+        ("{build.gradle}", {"build.gradle": ""}, None, None, ("gradle", [], None)),
+        ("{pom, build.gradle}", {"pom.xml": _pom(), "build.gradle": ""}, None, None,
+         ("gradle", ["build_ambiguous: gradle and maven build files both present (gradle chosen)"], None)),
+        ("{build.xml}", {"build.xml": "<project/>"}, None, None, ("ant", [], None)),
+        ("{build.xml, .classpath+.project}", dict(eclipse, **{"build.xml": "<project/>"}), None, None, ("ant", [], None)),
+        ("{.classpath+.project}", eclipse, None, None, ("eclipse", [], None)),
+        ("{}", {}, None, None, (None, [], "build_unsupported: no build file")),
+        ("override=ant + {pom}", {"pom.xml": _pom()}, "ant", None, ("ant", [], None)),
+        ("{subdir/custom.xml} + --ant-file", {"subdir/custom.xml": "<project/>"}, None, BuildOptions(ant_file="subdir/custom.xml"),
+         ("ant", [], None)),
+        ("{subdir/custom.xml} without opts", {"subdir/custom.xml": "<project/>"}, None, None, (None, [], "build_unsupported: no build file")),
+    ]
+    for label, files, override, opts, expected in rows:
+        got = registry.classify(tmp(files), override, opts)
+        check("REQ-599a: classify priority table %s" % label, (got["build"], got["warnings"], got["reason"]), expected)
+    got = registry.classify(tmp({"pom.xml": _pom()}), "ant")
+    check("REQ-599a: classify override → evidence user_flag", "user_flag" in got["evidence"].get("ant", []), True)
+    got = registry.classify(tmp({"subdir/custom.xml": "<project/>"}), None, BuildOptions(ant_file="subdir/custom.xml"))
+    check("REQ-599a: classify --ant-file → evidence ant_file (R-24)", got["evidence"].get("ant"), ["ant_file: subdir/custom.xml"])
+    absolute = tmp({"subdir/custom.xml": "<project/>"})
+    got = registry.classify(absolute, None, BuildOptions(ant_file=str(absolute / "subdir/custom.xml")))
+    check("REQ-599a: classify --ant-file absolute path → ant", got["build"], "ant")
+    check("REQ-599a: classify adapter class matches build id", registry.classify(tmp({"pom.xml": _pom()}))["adapter"].id, "maven")
+    check("REQ-599a: classify unknown override → ValueError", (_err(lambda: registry.classify(tmp(), "nope")) or "").startswith("ValueError"), True)
+
+
+def _eclipse_m2e(ctx):
+    from common_lib.build_adapters.eclipse import EclipseAdapter
+    from common_lib.build_adapters import registry
+    from common_lib.build_adapters.base import BuildOptions
+    check, tmp = ctx["check"], ctx["tmp"]
+    root = tmp({".classpath": '<classpath><classpathentry kind="con" path="org.eclipse.m2e.MAVEN2_CLASSPATH_CONTAINER"/></classpath>',
+                ".project": JAVA_NATURE_PROJECT})
+    check("REQ-599a: eclipse m2e container without pom → detect eclipse", registry.classify(root)["build"], "eclipse")
+    check("REQ-599a: eclipse m2e container without pom → build_unsupported: eclipse project managed by m2e/buildship but build file missing",
+          _err(lambda: EclipseAdapter().layout(root, BuildOptions())),
+          "BuildUnsupported: build_unsupported: eclipse project managed by m2e/buildship but build file missing")
+    root = tmp({".classpath": '<classpath><classpathentry kind="con" path="org.eclipse.buildship.core.gradleclasspathcontainer"/></classpath>',
+                ".project": JAVA_NATURE_PROJECT})
+    check("REQ-599a: eclipse buildship container without build.gradle → same reason",
+          _err(lambda: EclipseAdapter().layout(root, BuildOptions())),
+          "BuildUnsupported: build_unsupported: eclipse project managed by m2e/buildship but build file missing")
+    check("REQ-599a: .classpath without java nature → not eclipse",
+          registry.classify(tmp({".classpath": "<classpath/>", ".project": "<projectDescription/>"}))["build"], None)
+    for cls_id in ("ant", "eclipse"):
+        cls = registry.by_id(cls_id)
+        check("REQ-597c/598c: %s boot_fat_jar → boot app requires maven or gradle (%s)" % (cls_id, cls_id),
+              _err(lambda cls=cls: cls().package(tmp(), None, "boot_fat_jar", BuildOptions())),
+              "BuildUnsupported: build_unsupported: boot app requires maven or gradle (%s)" % cls_id)
+
+
+def _fake_adapter(ctx):
+    from common_lib.build_adapters import registry
+    from common_lib.build_adapters.base import evidence
+    from common_lib.build_adapters.maven import MavenAdapter
+    check, tmp = ctx["check"], ctx["tmp"]
+
+    class FakeBuild(MavenAdapter):
+        id = "fake_build"
+
+        def detect(self, root, opts=None):
+            return evidence(10, ["bbtg-fake.build"]) if (Path(root) / "bbtg-fake.build").is_file() else None
+
+    root = tmp({"bbtg-fake.build": ""})
+    registry.register(FakeBuild)
+    try:
+        got = registry.classify(root)["build"]
+    finally:
+        registry.unregister("fake_build")
+    check("REQ-599b: fake build adapter registered → classify picks it without changing executor code",
+          (got, registry.by_id("fake_build")), ("fake_build", None))
+    check("REQ-599b: register duplicate id → ValueError",
+          (_err(lambda: registry.register(type("Dup", (MavenAdapter,), {"id": "maven"}))) or "").startswith("ValueError"), True)
+
+
+def _contract(ctx):
+    from common_lib.build_adapters import registry
+    from common_lib.build_adapters.base import CONTRACT_METHODS, BuildAdapter
+    check = ctx["check"]
+    declared = {name for name, value in vars(BuildAdapter).items() if callable(value) and not name.startswith("_")} | {"id"}
+    expected = {"detect", "legacy_argv", "layout", "java_release", "package", "runtime_classpath", "test_step", "test_reports_dir",
+                "class_output_dirs", "coverage_report_dir", "dependencies", "id"}
+    check("REQ-599b: BuildAdapter contract = 12 names", (declared == expected, set(CONTRACT_METHODS) | {"id"} == expected, len(expected)),
+          (True, True, 12))
+    check("REQ-599b: ADAPTERS order (D10)", [c.id for c in registry.ADAPTERS], ["gradle", "maven", "ant", "eclipse"])
+    for cls in registry.ADAPTERS:
+        mismatched = []
+        for name in CONTRACT_METHODS:
+            want = tuple(inspect.signature(getattr(BuildAdapter, name)).parameters)
+            have = tuple(inspect.signature(getattr(cls, name)).parameters) if hasattr(cls, name) else None
+            if have != want:
+                mismatched.append((name, have))
+        check("REQ-599b: every BuildAdapter contract method present on all ADAPTERS with identical parameter names (%s)" % cls.id,
+              (bool(cls.id), sorted(getattr(cls, "__abstractmethods__", ())), mismatched), (True, [], []))
+
+
+def _options(ctx):
+    from common_lib.build_adapters.base import FLAG_TO_FIELD, BuildOptions
+    check = ctx["check"]
+    fields = {f.name for f in dataclasses.fields(BuildOptions)}
+    check("REQ-599c: BuildOptions field names == spec §10.1 flag snake_case + run_id/dialect",
+          set(FLAG_TO_FIELD.values()) | {"run_id", "dialect"}, fields)
+    check("REQ-599c: FLAG_TO_FIELD canonical map (P-4)", FLAG_TO_FIELD, {
+        "--build": "build", "--module": "module", "--maven-profile": "maven_profiles", "--ant-file": "ant_file", "--ant-target": "ant_target",
+        "--ant-property": "ant_properties", "--eclipse-workspace": "eclipse_workspace", "--eclipse-var": "eclipse_vars",
+        "--eclipse-userlib": "eclipse_userlibs", "--test-root": "test_root", "--test-lib-dir": "test_lib_dir", "--java-release": "java_release",
+        "--boot-major": "boot_major", "--build-java-home": "build_java_home", "--tool-java-home": "tool_java_home"})
+    opts = BuildOptions()
+    check("REQ-599c: BuildOptions defaults (dialect \"mysql\", run_id None)",
+          (opts.dialect, opts.run_id, opts.maven_profiles, opts.eclipse_vars, opts.build), ("mysql", None, (), {}, None))
+
+
+def _invocations(root, test_task_system):
+    from common_lib.coverage_tools import resolve_test_invocation
+    scan = {"conventions": {"blackbox": {"task_id": "%s:blackboxTest" % test_task_system}}}
+    return [("task default", resolve_test_invocation(root, "X,Y")),
+            ("--test-task", resolve_test_invocation(root, "X,Y", test_task="maven:verify@it" if test_task_system == "maven" else "gradle:integrationTest")),
+            ("--test-cmd raw", resolve_test_invocation(root, "X,Y", test_cmd="mvn x {tests}")),
+            ("scan blackbox", resolve_test_invocation(root, "X,Y", scan=scan))]
+
+
+def _maven_single(ctx):
+    from common_lib import coverage_tools as ct
+    from common_lib.build_adapters.base import BuildOptions
+    from common_lib.build_adapters.maven import MavenAdapter
+    check, tmp = ctx["check"], ctx["tmp"]
+    root = tmp({"pom.xml": _pom()})
+    adapter = MavenAdapter()
+    module = adapter.layout(root, BuildOptions()).module(".")
+    check("REQ-599c: maven module \".\" package boot_fat_jar argv byte-equal to 4c",
+          adapter.package(root, module, "boot_fat_jar", BuildOptions()).argv, ["mvn", "-q", "-DskipTests", "package"])
+    check("REQ-599c: maven module \".\" package plain_jar argv byte-equal to 4c (R-2)",
+          adapter.package(root, module, "plain_jar", BuildOptions()).argv, ["mvn", "-q", "-DskipTests", "package"])
+    for wrapper in (False, True):
+        if wrapper:
+            _write(root, "mvnw", "#!/bin/sh\n")
+        for label, inv in _invocations(root, "maven"):
+            step = adapter.test_step(root, module, "X,Y", inv, ["-Da=b"], {}, BuildOptions())
+            check("REQ-599c: maven module \".\" test argv byte-equal to 4c (%s%s)" % (label, ", mvnw" if wrapper else ""),
+                  (step.argv, step.cwd), (ct.build_test_command(root, inv, "X,Y", ["-Da=b"]), root))
+    check("REQ-599c: maven module \".\" package stays mvn even with mvnw (4c package_command)",
+          adapter.package(root, module, "boot_fat_jar", BuildOptions()).argv[0], "mvn")
+    check("REQ-599c: maven copy_deps_argv module \".\" == COPY_DEPS (R-2)",
+          adapter.copy_deps_argv(root, module, BuildOptions()),
+          ["mvn", "-q", "dependency:copy-dependencies", "-DincludeScope=runtime", "-DoutputDirectory=target/bbtg-lib"])
+    from common_lib.runtime_adapters import base as rt_base
+    from common_lib.build_adapters import maven as maven_mod
+    check("REQ-599c: runtime_adapters.base.COPY_DEPS re-exports build_adapters.maven.COPY_DEPS", rt_base.COPY_DEPS is maven_mod.COPY_DEPS, True)
+    # 호환 함수 (green before and after, R-20: 파일 시스템을 보지 않는다)
+    before = os.getcwd()
+    os.chdir(str(tmp()))
+    try:
+        got = (ct.package_command("maven", "boot"), ct.package_command("maven", "spring"),
+               ct.package_command("gradle", "boot"), ct.package_command("gradle", "plain"))
+    finally:
+        os.chdir(before)
+    check("REQ-599c: coverage_tools.package_command compat argv byte-equal to 4c (cwd without gradlew)", got,
+          (["mvn", "-q", "-DskipTests", "package"], ["mvn", "-q", "-DskipTests", "package"],
+           ["./gradlew", "-q", "bootJar"], ["./gradlew", "-q", "jar"]))
+    check("REQ-599c: package_command default runtime (boot) unchanged",
+          (ct.package_command("maven"), ct.package_command("gradle")), (["mvn", "-q", "-DskipTests", "package"], ["./gradlew", "-q", "bootJar"]))
+    from common_lib.runtime_adapters import registry as rt_registry
+    check("REQ-599c: runtime adapter packaging() intent",
+          {c.id: c().packaging() for c in rt_registry.ADAPTERS}, {"boot3": "boot_fat_jar", "spring6": "plain_jar", "plain_java17": "plain_jar"})
+
+
+def _gradle_root(tmp, wrapper, files=None):
+    base = {"build.gradle": "plugins { id 'java' }\n", "gradle/wrapper/gradle-wrapper.properties":
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.5-bin.zip\n"}
+    if wrapper:
+        base["gradlew"] = "#!/bin/sh\n"
+    base.update(files or {})
+    return tmp(base)
+
+
+def _gradle_single(ctx):
+    from common_lib import coverage_tools as ct
+    from common_lib.build_adapters.base import BuildOptions, BuildUnsupported
+    from common_lib.build_adapters.gradle import GradleAdapter, gradle_cmd
+    check, tmp = ctx["check"], ctx["tmp"]
+    adapter = GradleAdapter()
+    bare = _gradle_root(tmp, wrapper=False)
+    module = adapter.layout(bare, BuildOptions()).module(".")
+    expected = "gradle" if shutil.which("gradle") else "BuildUnsupported"
+    got = _err(lambda: adapter.package(bare, module, "boot_fat_jar", BuildOptions()))
+    argv0 = adapter.package(bare, module, "boot_fat_jar", BuildOptions()).argv[0] if got is None else got.split(":")[0]
+    check("REQ-599c: GradleAdapter.package in a root without gradlew → PATH gradle", argv0, expected)
+    check("REQ-599c: gradle_cmd without wrapper and PATH gradle → build_unsupported: gradle not found",
+          _err(lambda: gradle_cmd(bare, which=lambda name: None)), "BuildUnsupported: build_unsupported: gradle not found")
+    check("REQ-599c: BuildUnsupported type", issubclass(BuildUnsupported, Exception), True)
+    wrapped = _gradle_root(tmp, wrapper=True)
+    module = adapter.layout(wrapped, BuildOptions()).module(".")
+    check("REQ-599c: GradleAdapter.package with gradlew → ./gradlew (module \".\" byte-equal to 4c)",
+          (adapter.package(wrapped, module, "boot_fat_jar", BuildOptions()).argv, adapter.package(wrapped, module, "plain_jar", BuildOptions()).argv),
+          (["./gradlew", "-q", "bootJar"], ["./gradlew", "-q", "jar"]))
+    check("REQ-599c: GradleAdapter.legacy_argv fixed literals (R-20)",
+          (adapter.legacy_argv("boot_fat_jar"), adapter.legacy_argv("plain_jar")), (["./gradlew", "-q", "bootJar"], ["./gradlew", "-q", "jar"]))
+    for root, tag in ((wrapped, "wrapper"), (_gradle_root(tmp, wrapper=False), "no wrapper")):
+        for label, inv in _invocations(root, "gradle"):
+            step = adapter.test_step(root, module, "X,Y", inv, ["-Da=b"], {}, BuildOptions())
+            check("REQ-599c: gradle module \".\" test argv byte-equal to 4c (%s, %s)" % (tag, label),
+                  step.argv, ct.build_test_command(root, inv, "X,Y", ["-Da=b"]))
+    inv = _invocations(wrapped, "gradle")[0][1]
+    check("REQ-599c: gradle module \".\" test argv shape (wrapper, --rerun flag, --tests)",
+          adapter.test_step(wrapped, module, "X,Y", inv, ["-Da=b"], {}, BuildOptions()).argv,
+          ["./gradlew", "test", "--rerun", "--tests", "X", "--tests", "Y", "-Da=b"])
+
+
+def _multi_maven(tmp):
+    return tmp({"pom.xml": _pom("parent", "<modules><module>batch-app</module><module>common</module></modules>", packaging="pom"),
+                "batch-app/pom.xml": _pom("batch-app", parent="<parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version></parent>"),
+                "common/pom.xml": _pom("common", parent="<parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version></parent>")})
+
+
+def _multi(ctx):
+    from common_lib.coverage_tools import resolve_test_invocation
+    from common_lib.build_adapters.base import BuildOptions
+    from common_lib.build_adapters.gradle import GradleAdapter
+    from common_lib.build_adapters.maven import MavenAdapter
+    check, tmp = ctx["check"], ctx["tmp"]
+    root = _multi_maven(tmp)
+    maven = MavenAdapter()
+    module = maven.layout(root, BuildOptions()).module("batch-app")
+    inv = resolve_test_invocation(root, "X,Y")
+    check("REQ-604b: maven multi-module package argv -pl batch-app -am",
+          maven.package(root, module, "boot_fat_jar", BuildOptions()).argv, ["mvn", "-q", "-DskipTests", "-pl", "batch-app", "-am", "package"])
+    check("REQ-604b: maven multi-module test argv -pl batch-app -am, -Dsurefire.failIfNoSpecifiedTests=false",
+          maven.test_step(root, module, "X,Y", inv, ["-Da=b"], {}, BuildOptions()).argv,
+          ["mvn", "-pl", "batch-app", "-am", "test", "-Dtest=X,Y", "-Dsurefire.failIfNoSpecifiedTests=false", "-Da=b"])
+    check("REQ-604b: maven multi-module copy-dependencies argv -pl batch-app -am",
+          maven.copy_deps_argv(root, module, BuildOptions()),
+          ["mvn", "-q", "dependency:copy-dependencies", "-pl", "batch-app", "-am", "-DincludeScope=runtime", "-DoutputDirectory=target/bbtg-lib"])
+    calls = []
+
+    def runner(cmd, cwd, timeout=900):
+        calls.append((list(cmd), Path(cwd)))
+        return 0, ""
+    cp = maven.runtime_classpath(root, module, BuildOptions(), True, runner=runner)
+    check("REQ-604b: maven runtime_classpath(resolve=True) runs copy-dependencies with -pl from the root (runner injected)",
+          (cp.strategy, cp.lib_dir, [c for c in calls if "dependency:copy-dependencies" in c[0]][-1:]),
+          ("copy_dependencies", "batch-app/target/bbtg-lib", [(maven.copy_deps_argv(root, module, BuildOptions()), root)]))
+    _write(root, "mvnw", "#!/bin/sh\n")
+    check("REQ-604b: maven multi-module uses ./mvnw when present",
+          (maven.package(root, module, "boot_fat_jar", BuildOptions()).argv[0], maven.test_step(root, module, "X,Y", inv, [], {}, BuildOptions()).argv[0]),
+          ("./mvnw", "./mvnw"))
+    groot = _gradle_root(tmp, wrapper=True, files={"settings.gradle": "rootProject.name = 'multi'\ninclude 'batch-app'\n",
+                                                   "batch-app/build.gradle": "plugins { id 'java' }\n"})
+    gradle = GradleAdapter()
+    gmod = gradle.layout(groot, BuildOptions()).module("batch-app")
+    ginv = resolve_test_invocation(groot, "X,Y")
+    check("REQ-604b: gradle :batch-app:bootJar / :batch-app:jar",
+          (gradle.package(groot, gmod, "boot_fat_jar", BuildOptions()).argv, gradle.package(groot, gmod, "plain_jar", BuildOptions()).argv),
+          (["./gradlew", "-q", ":batch-app:bootJar"], ["./gradlew", "-q", ":batch-app:jar"]))
+    check("REQ-604b: gradle :batch-app:test argv",
+          gradle.test_step(groot, gmod, "X,Y", ginv, ["-Da=b"], {}, BuildOptions()).argv,
+          ["./gradlew", ":batch-app:test", "--rerun", "--tests", "X", "--tests", "Y", "-Da=b"])
+    check("REQ-604b: module paths (reports, classes, coverage) carry the module prefix",
+          ([str(p.relative_to(root)) for p in (maven.test_reports_dir(root, module, "r1"), maven.class_output_dirs(root, module)[0],
+                                               maven.coverage_report_dir(root, module))],
+           [str(p.relative_to(groot)) for p in (gradle.test_reports_dir(groot, gmod, "r1"), gradle.class_output_dirs(groot, gmod)[0],
+                                                gradle.coverage_report_dir(groot, gmod))]),
+          (["batch-app/target/surefire-reports", "batch-app/target/classes", "batch-app/target/site/server-coverage"],
+           ["batch-app/build/test-results/test", "batch-app/build/classes/java/main", "batch-app/build/reports/server-coverage"]))
+
+
+def _profiles(ctx):
+    from common_lib.coverage_tools import resolve_test_invocation
+    from common_lib.build_adapters.base import BuildOptions
+    from common_lib.build_adapters.maven import MavenAdapter
+    check, tmp = ctx["check"], ctx["tmp"]
+    prod = BuildOptions(maven_profiles=("prod",))
+    maven = MavenAdapter()
+    single = tmp({"pom.xml": _pom()})
+    smod = maven.layout(single, prod).module(".")
+    sinv = resolve_test_invocation(single, "X,Y")
+    multi = _multi_maven(tmp)
+    mmod = maven.layout(multi, prod).module("batch-app")
+    minv = resolve_test_invocation(multi, "X,Y")
+    check("REQ-599c: maven profile -Pprod in package/test argv",
+          (maven.package(single, smod, "boot_fat_jar", prod).argv, maven.test_step(single, smod, "X,Y", sinv, ["-Da=b"], {}, prod).argv,
+           maven.package(multi, mmod, "plain_jar", prod).argv, maven.test_step(multi, mmod, "X,Y", minv, [], {}, prod).argv,
+           maven.copy_deps_argv(single, smod, prod)),
+          (["mvn", "-q", "-DskipTests", "-Pprod", "package"], ["mvn", "test", "-pl", ".", "-Pprod", "-Dtest=X,Y", "-Da=b"],
+           ["mvn", "-q", "-DskipTests", "-pl", "batch-app", "-am", "-Pprod", "package"],
+           ["mvn", "-pl", "batch-app", "-am", "test", "-Pprod", "-Dtest=X,Y", "-Dsurefire.failIfNoSpecifiedTests=false"],
+           ["mvn", "-q", "dependency:copy-dependencies", "-Pprod", "-DincludeScope=runtime", "-DoutputDirectory=target/bbtg-lib"]))
+    tinv = resolve_test_invocation(single, "X,Y", test_task="maven:verify@prod")
+    check("REQ-599c: maven profile already selected by --test-task is not duplicated",
+          maven.test_step(single, smod, "X,Y", tinv, [], {}, prod).argv, ["mvn", "verify", "-pl", ".", "-Pprod", "-Dtest=X,Y"])
+
+
+def _secrets(ctx):
+    from common_lib.coverage_tools import build_sys_props, resolve_test_invocation
+    from common_lib.build_adapters.base import BuildOptions
+    from common_lib.build_adapters.gradle import GradleAdapter
+    from common_lib.build_adapters.maven import MavenAdapter
+    check, tmp = ctx["check"], ctx["tmp"]
+    props = build_sys_props("http://h:8080", "jdbc:mysql://h:13307/db", "u", "secret", password_env=True)
+    env = {"BBTG_DB_PASSWORD": "secret"}
+    cases = []
+    single = tmp({"pom.xml": _pom()})
+    multi = _multi_maven(tmp)
+    groot = _gradle_root(tmp, wrapper=True, files={"settings.gradle": "include 'batch-app'\n", "batch-app/build.gradle": ""})
+    for adapter, root, path in ((MavenAdapter(), single, "."), (MavenAdapter(), multi, "batch-app"), (GradleAdapter(), groot, "."),
+                                (GradleAdapter(), groot, "batch-app")):
+        module = adapter.layout(root, BuildOptions()).module(path)
+        step = adapter.test_step(root, module, "X,Y", resolve_test_invocation(root, "X,Y"), props, env, BuildOptions())
+        pkg = adapter.package(root, module, "boot_fat_jar", BuildOptions())
+        cases.append(("secret" in " ".join(step.argv + pkg.argv), step.env.get("BBTG_DB_PASSWORD")))
+    check("REQ-599d: no secret in any BuildStep argv (maven/gradle × single/multi); env carries BBTG_DB_PASSWORD",
+          cases, [(False, "secret")] * 4)
+
+
+def _maven_deps(ctx):
+    from common_lib.build_adapters.base import BuildOptions
+    from common_lib.build_adapters.maven import MavenAdapter
+    check, tmp = ctx["check"], ctx["tmp"]
+    parent = _pom("parent", "<modules><module>app</module></modules>"
+                  "<properties><spring.version>6.1.14</spring.version></properties>"
+                  "<dependencyManagement><dependencies>"
+                  "<dependency><groupId>org.springframework.batch</groupId><artifactId>spring-batch-core</artifactId><version>5.1.1</version></dependency>"
+                  "<dependency><groupId>g</groupId><artifactId>managed-lib</artifactId><version>2.0</version></dependency>"
+                  "<dependency><groupId>g</groupId><artifactId>unused-managed</artifactId><version>9.9</version></dependency>"
+                  "<dependency><groupId>org.springframework</groupId><artifactId>spring-framework-bom</artifactId><version>${spring.version}</version>"
+                  "<type>pom</type><scope>import</scope></dependency>"
+                  "</dependencies></dependencyManagement>", packaging="pom")
+    child = _pom("app", "<dependencies>"
+                 "<dependency><groupId>org.springframework.batch</groupId><artifactId>spring-batch-core</artifactId></dependency>"
+                 "<dependency><groupId>org.springframework</groupId><artifactId>spring-context</artifactId><version>${spring.version}</version></dependency>"
+                 "<dependency><groupId>g</groupId><artifactId>managed-lib</artifactId></dependency>"
+                 "<dependency><groupId>g</groupId><artifactId>ghost</artifactId><version>${x}</version></dependency>"
+                 "</dependencies>",
+                 parent="<parent><groupId>g</groupId><artifactId>parent</artifactId><version>1</version></parent>")
+    root = tmp({"pom.xml": parent, "app/pom.xml": child})
+    adapter = MavenAdapter()
+    module = adapter.layout(root, BuildOptions()).module("app")
+    deps = adapter.dependencies(root, module)
+    check("REQ-599c: maven dependencies() resolves <properties>, parent, dependencyManagement; unresolved → \"\"",
+          {k: deps.get(k) for k in ("spring-batch-core", "spring-context", "managed-lib", "ghost", "parent", "spring-framework-bom", "unused-managed")},
+          {"spring-batch-core": "5.1.1", "spring-context": "6.1.14", "managed-lib": "2.0", "ghost": "", "parent": "1",
+           "spring-framework-bom": "6.1.14", "unused-managed": None})
+    boot = tmp({"pom.xml": _pom("b", "<build><plugins><plugin><groupId>org.springframework.boot</groupId>"
+                                     "<artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>",
+                                parent="<parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId>"
+                                       "<version>2.7.18</version><relativePath/></parent>")})
+    bdeps = adapter.dependencies(boot, adapter.layout(boot, BuildOptions()).module("."))
+    check("REQ-599c: maven dependencies() records external parent and plugins (build_text rule range)",
+          (bdeps.get("spring-boot-starter-parent"), bdeps.get("spring-boot-maven-plugin")), ("2.7.18", ""))
+
+
+def _gradle_deps(ctx):
+    from common_lib.build_adapters.base import BuildOptions
+    from common_lib.build_adapters.gradle import GradleAdapter
+    check, tmp = ctx["check"], ctx["tmp"]
+    build = ("plugins {\n  id 'java'\n  id 'org.springframework.boot' version '2.7.18'\n}\n"
+             "ext { springBatchVersion = '4.3.10' }\n"
+             "dependencies {\n"
+             "  implementation \"org.springframework.batch:spring-batch-core:${springBatchVersion}\"\n"
+             "  implementation \"org.springframework:spring-context:$springVersion\"\n"
+             "  runtimeOnly('com.mysql:mysql-connector-j:8.3.0')\n"
+             "  compileOnly 'org.projectlombok:lombok'\n"
+             "  api group: 'org.quartz-scheduler', name: 'quartz', version: '2.3.2'\n"
+             "  implementation platform('org.springframework.boot:spring-boot-dependencies:2.7.18')\n"
+             "  implementation \"x:y:${undefinedVersion}\"\n"
+             "  // implementation 'commented:out:1.0'\n"
+             "}\n")
+    root = tmp({"build.gradle": build, "gradle.properties": "springVersion=5.3.39\n"})
+    adapter = GradleAdapter()
+    deps = adapter.dependencies(root, adapter.layout(root, BuildOptions()).module("."))
+    check("REQ-587b: gradle dependencies() literals and boot plugin version",
+          {k: deps.get(k) for k in ("spring-boot", "spring-batch-core", "spring-context", "mysql-connector-j", "lombok", "quartz",
+                                    "spring-boot-dependencies", "y", "out")},
+          {"spring-boot": "2.7.18", "spring-batch-core": "4.3.10", "spring-context": "5.3.39", "mysql-connector-j": "8.3.0", "lombok": "",
+           "quartz": "2.3.2", "spring-boot-dependencies": "2.7.18", "y": "", "out": None})
+    kts = tmp({"build.gradle.kts": 'plugins {\n  java\n  id("org.springframework.boot") version "3.2.5"\n}\n'
+                                   'dependencies { implementation("org.springframework.boot:spring-boot-starter-batch") }\n'})
+    kdeps = adapter.dependencies(kts, adapter.layout(kts, BuildOptions()).module("."))
+    check("REQ-587b: gradle kts dependencies() boot plugin version + versionless starter",
+          (kdeps.get("spring-boot"), kdeps.get("spring-boot-starter-batch")), ("3.2.5", ""))
+
+
+def _reasons(ctx):
+    from common_lib.build_adapters import reasons
+    check = ctx["check"]
+    check("REQ-599a: reasons.BUILD_UNSUPPORTED_MESSAGES enumerates spec §3~§4 texts", reasons.BUILD_UNSUPPORTED_MESSAGES, EXPECTED_MESSAGES)
+    check("REQ-599a: reason() rejects unknown template",
+          (_err(lambda: reasons.reason("build_unsupported: made up")) or "").startswith("AssertionError"), True)
+    check("REQ-599a: reason() formats listed templates",
+          (reasons.reason(reasons.BOOT_REQUIRES_MAVEN_OR_GRADLE, "ant"), reasons.reason(reasons.TOOL_JDK_TOO_OLD, 11, 17),
+           reasons.reason(reasons.NO_BUILD_FILE)),
+          ("build_unsupported: boot app requires maven or gradle (ant)", "build_unsupported: tool JDK 11 < required 17 (use --tool-java-home)",
+           "build_unsupported: no build file"))
+    check("REQ-599a: TEST_LIBS_UNAVAILABLE literal (P-3, no placeholder)",
+          (reasons.TEST_LIBS_UNAVAILABLE, reasons.TEST_LIBS_UNAVAILABLE in reasons.BUILD_UNSUPPORTED_MESSAGES, "%" in reasons.TEST_LIBS_UNAVAILABLE),
+          ("build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)", True, False))
+    check("REQ-599a: reasons.WARNINGS", reasons.WARNINGS, EXPECTED_WARNINGS)
+    check("REQ-599a: every message carries the build_unsupported: prefix",
+          [m for m in reasons.BUILD_UNSUPPORTED_MESSAGES if not m.startswith("build_unsupported: ")], [])
+
+
+def _no_build_file_alignment(ctx):
+    from common_lib import source_layout as sl
+    from common_lib.build_adapters.base import BuildOptions
+    from common_lib.build_adapters.gradle import GradleAdapter
+    from common_lib.build_adapters.maven import MavenAdapter
+    check, tmp = ctx["check"], ctx["tmp"]
+    empty = tmp()
+    check("REQ-599a: source_layout / adapter layout without build file → build_unsupported: no build file (closed list)",
+          (_err(lambda: sl.maven_layout(empty)), _err(lambda: sl.gradle_layout(empty)),
+           _err(lambda: MavenAdapter().layout(empty, BuildOptions())), _err(lambda: GradleAdapter().layout(empty, BuildOptions()))),
+          ("LayoutError: build_unsupported: no build file", "LayoutError: build_unsupported: no build file",
+           "BuildUnsupported: build_unsupported: no build file", "BuildUnsupported: build_unsupported: no build file"))
+
+
+def _classpath(ctx):
+    from common_lib.build_adapters.base import BuildOptions, ClasspathResult, app_artifact_path
+    from common_lib.build_adapters.gradle import GradleAdapter
+    from common_lib.build_adapters.maven import MavenAdapter
+    check, tmp = ctx["check"], ctx["tmp"]
+    maven = MavenAdapter()
+    single = tmp({"pom.xml": _pom()})
+    multi = _multi_maven(tmp)
+    scp = maven.runtime_classpath(single, maven.layout(single, BuildOptions()).module("."), BuildOptions(), False)
+    mcp = maven.runtime_classpath(multi, maven.layout(multi, BuildOptions()).module("batch-app"), BuildOptions(), False)
+    check("REQ-599a: runtime_classpath(resolve=False) lib_dir \"target/bbtg-lib\" for module \".\" and \"batch-app/target/bbtg-lib\" for module batch-app",
+          (scp.strategy, scp.lib_dir, mcp.lib_dir, scp.checks.get("resolved")), ("copy_dependencies", "target/bbtg-lib", "batch-app/target/bbtg-lib", False))
+    check("REQ-599a: runtime_classpath(resolve=False) predicts the module-prefixed app jar (R-22)",
+          (scp.app_artifact, mcp.app_artifact), ("target/app-1.jar", "batch-app/target/batch-app-1.jar"))
+    groot = _gradle_root(tmp, wrapper=True, files={"settings.gradle": "include 'batch-app'\n", "batch-app/build.gradle": ""})
+    gradle = GradleAdapter()
+    check("REQ-599a: gradle runtime_classpath(resolve=False) lib_dir build/bbtg-lib with module prefix",
+          (gradle.runtime_classpath(groot, gradle.layout(groot, BuildOptions()).module("."), BuildOptions(), False).lib_dir,
+           gradle.runtime_classpath(groot, gradle.layout(groot, BuildOptions()).module("batch-app"), BuildOptions(), False).lib_dir),
+          ("build/bbtg-lib", "batch-app/build/bbtg-lib"))
+    check("REQ-599a: app_artifact_path joins the root-relative artifact",
+          (app_artifact_path(single, ClasspathResult("copy_dependencies", "target/a.jar", None)), app_artifact_path(single, ClasspathResult("x", None, None))),
+          (single / "target/a.jar", None))
+
+
+def _copy_artifacts(ctx):
+    from common_lib.build_adapters import maven as maven_mod
+    check, tmp = ctx["check"], ctx["tmp"]
+    dest = tmp() / "lib"
+    calls = []
+
+    def runner(cmd, cwd, timeout=900):
+        calls.append(list(cmd))
+        return 0, ""
+    got = maven_mod.copy_artifacts(["org.junit.platform:junit-platform-console-standalone:1.10.2"], dest, runner=runner)
+    check("REQ-599c: maven.copy_artifacts argv per coordinate + returned paths (R-29, runner injected)",
+          (calls, got), ([["mvn", "-q", "dependency:copy", "-Dartifact=org.junit.platform:junit-platform-console-standalone:1.10.2",
+                           "-DoutputDirectory=%s" % dest]], [dest / "junit-platform-console-standalone-1.10.2.jar"]))
+    original = maven_mod.shutil.which
+    maven_mod.shutil.which = lambda name: None
+    try:
+        missing = _err(lambda: maven_mod.copy_artifacts(["a:b:1"], dest))
+    finally:
+        maven_mod.shutil.which = original
+    check("REQ-599c: maven.copy_artifacts without mvn → TEST_LIBS_UNAVAILABLE",
+          missing, "BuildUnsupported: build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)")
+
+
+def _fixture_parity(ctx):
+    from common_lib.build_adapters import registry
+    from common_lib.coverage_tools import detect_build_system
+    check = ctx["check"]
+    markers = ("pom.xml", "build.gradle", "build.gradle.kts", "gradlew", "mvnw")
+    roots = set()
+    for marker in markers:
+        for found in (_REPO / "tests").rglob(marker):
+            rel = found.relative_to(_REPO / "tests").parts
+            if any(p in ("target", "build", ".bbtg", "node_modules") for p in rel[:-1]):
+                continue
+            roots.add(found.parent)
+    mismatched = [(str(r.relative_to(_REPO)), registry.classify(r)["build"], detect_build_system(r)) for r in sorted(roots)
+                  if registry.classify(r)["build"] != detect_build_system(r)]
+    check("REQ-599c: classify(root)[\"build\"] == coverage_tools.detect_build_system(root) for every maven/gradle fixture under tests/",
+          (len(roots) > 40, mismatched), (True, []))
+
+
+def _import_graph(ctx):
+    check = ctx["check"]
+    pkg = _COMMON / "build_adapters"
+    check("REQ-599b: build_adapters/__init__.py is empty (P-6 a)", (pkg / "__init__.py").read_text(encoding="utf-8").strip(), "")
+    reasons_tree = ast.parse((pkg / "reasons.py").read_text(encoding="utf-8"))
+    check("REQ-599b: reasons.py imports nothing from common_lib (P-6 d)",
+          [n.module for n in ast.walk(reasons_tree) if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("common_lib")]
+          + [a.name for n in ast.walk(reasons_tree) if isinstance(n, ast.Import) for a in n.names if a.name.startswith("common_lib")], [])
+    top = []
+    for name in ("base.py", "maven.py", "gradle.py", "ant.py", "eclipse.py", "registry.py"):
+        tree = ast.parse((pkg / name).read_text(encoding="utf-8"))
+        for node in tree.body:
+            mods = [node.module or ""] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names] if isinstance(node, ast.Import) else []
+            top += ["%s: %s" % (name, m) for m in mods if "runtime_adapters" in m]
+    check("REQ-599b: build_adapters modules do not import runtime_adapters at module top (P-6 b)", top, [])
+    first = ["common_lib.runtime_adapters.base", "common_lib.build_adapters.registry"]
+    if (_COMMON / "toolchain.py").is_file():
+        first.append("common_lib.toolchain")
+    results = []
+    for order in (first, [first[1], first[0]] + first[2:]):
+        code = "import sys; sys.path.insert(0, %r)\n" % str(_SKILLS) + "".join("import %s\n" % m for m in order) + \
+               "from common_lib.runtime_adapters.base import COPY_DEPS\nprint(COPY_DEPS[2])\n"
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+        results.append((proc.returncode, proc.stdout.strip(), proc.stderr.strip()[-300:]))
+    check("REQ-599b: clean-process imports succeed in both orders (runtime_adapters.base first / build_adapters.registry first) (P-6 e)",
+          results, [(0, "dependency:copy-dependencies", "")] * 2)
+
+
+_SECTIONS = [
+    ("REQ-599a: classify priority table", _classify_table),
+    ("REQ-599a: eclipse m2e container without pom", _eclipse_m2e),
+    ("REQ-599b: fake build adapter", _fake_adapter),
+    ("REQ-599b: contract", _contract),
+    ("REQ-599c: BuildOptions", _options),
+    ("REQ-599c: maven module \".\" byte-equal", _maven_single),
+    ("REQ-599c: gradle module \".\" byte-equal", _gradle_single),
+    ("REQ-604b: multi-module argv", _multi),
+    ("REQ-599c: maven profile", _profiles),
+    ("REQ-599d: no secret in BuildStep argv", _secrets),
+    ("REQ-599c: maven dependencies()", _maven_deps),
+    ("REQ-587b: gradle dependencies()", _gradle_deps),
+    ("REQ-599a: reasons", _reasons),
+    ("REQ-599a: no build file alignment", _no_build_file_alignment),
+    ("REQ-599a: runtime_classpath(resolve=False)", _classpath),
+    ("REQ-599c: maven.copy_artifacts", _copy_artifacts),
+    ("REQ-599c: classify == detect_build_system for fixtures", _fixture_parity),
+    ("REQ-599b: import graph (P-6)", _import_graph),
+]

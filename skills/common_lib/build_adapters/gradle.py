@@ -1,0 +1,167 @@
+# -*- coding: utf-8 -*-
+"""Gradle 빌드 어댑터 (4d spec §3.3·§3.4, R-1·R-20·R-21).
+
+모듈 "." 의 테스트 argv 는 기존 `coverage_tools.build_test_command` 결과 그대로다. 비 Boot classpath(init script
+`bbtgCopyRuntimeLibs`)는 Task 17 이 붙인다 — 그 전까지 `package(plain_jar)` 는 `[cmd, "-q", <task path>jar]`.
+"""
+from __future__ import annotations
+
+import re
+import shutil
+from pathlib import Path
+
+from common_lib import source_layout as sl
+from common_lib.build_adapters import reasons
+from common_lib.build_adapters.base import (BuildAdapter, BuildStep, BuildUnsupported, ClasspathResult, as_unsupported,
+                                            evidence, module_prefix)
+
+LEGACY = {"boot_fat_jar": ["./gradlew", "-q", "bootJar"], "plain_jar": ["./gradlew", "-q", "jar"]}   # R-20 고정 리터럴 (영구)
+LIB_DIR = "build/bbtg-lib"
+_CONFIGS = ("implementation", "api", "runtimeOnly", "compileOnly")
+
+
+def gradle_cmd(root, which=shutil.which) -> str:
+    """`./gradlew`(래퍼가 있으면) → PATH `gradle` → BuildUnsupported(gradle not found)."""
+    if (Path(root) / "gradlew").exists():
+        return "./gradlew"
+    if which("gradle"):
+        return "gradle"
+    raise BuildUnsupported(reasons.reason(reasons.GRADLE_NOT_FOUND))
+
+
+class GradleAdapter(BuildAdapter):
+    id = "gradle"
+
+    def detect(self, root, opts=None):
+        root = Path(root)
+        score, why = 0, []
+        for name in ("build.gradle", "build.gradle.kts"):
+            if (root / name).is_file():
+                score, why = 10, [name]
+                break
+        if (root / "gradlew").exists():
+            score += 1
+            why.append("gradlew")
+        return evidence(score, why) if score else None
+
+    def legacy_argv(self, packaging):
+        if packaging not in LEGACY:
+            raise ValueError("packaging must be boot_fat_jar|plain_jar: %s" % packaging)
+        return list(LEGACY[packaging])
+
+    def layout(self, root, opts):
+        try:
+            return sl.gradle_layout(Path(root))
+        except sl.LayoutError as exc:
+            raise as_unsupported(exc) from exc
+
+    def java_release(self, root, module, opts):
+        if opts is not None and opts.java_release:
+            return int(opts.java_release)
+        return sl.java_release_of(Path(root), module, "gradle")
+
+    def package(self, root, module, packaging, opts):
+        if packaging not in ("boot_fat_jar", "plain_jar"):
+            raise ValueError("packaging must be boot_fat_jar|plain_jar: %s" % packaging)
+        task = "bootJar" if packaging == "boot_fat_jar" else "jar"
+        return BuildStep(argv=[gradle_cmd(root), "-q", sl.gradle_task_path(module, task)], cwd=Path(root), label="gradle " + task)
+
+    def runtime_classpath(self, root, module, opts, resolve, runner=None):
+        if resolve:
+            raise NotImplementedError("Task 17 (gradle init script bbtgCopyRuntimeLibs)")
+        return ClasspathResult("copy_dependencies", None, module_prefix(module) + LIB_DIR, (), {"resolved": False})
+
+    def test_step(self, root, module, test_classes, invocation, sys_props, env, opts):
+        from common_lib.coverage_tools import build_test_command, gradle_rerun_flag
+        root = Path(root)
+        invocation = invocation or {}
+        if module.path in (".", "") or invocation.get("mode") == "raw":
+            argv = build_test_command(root, invocation, test_classes, list(sys_props))
+        else:
+            task = invocation.get("task") or "test"
+            argv = [gradle_cmd(root), sl.gradle_task_path(module, task), gradle_rerun_flag(root)]
+            for cls in test_classes.split(","):
+                if cls.strip():
+                    argv.extend(["--tests", cls.strip()])
+            argv += list(sys_props)
+        return BuildStep(argv=argv, cwd=root, env=dict(env or {}), label="gradle test")
+
+    def test_reports_dir(self, root, module, run_id):
+        # 계약 인자에 태스크가 없어 기본 `test` — 사용자 태스크(--test-task gradle:X)의 경로는 호출자가 invocation 으로 정한다
+        return module.root(Path(root)) / "build" / "test-results" / "test"
+
+    def class_output_dirs(self, root, module):
+        return [module.root(Path(root)) / "build" / "classes" / "java" / "main"]
+
+    def coverage_report_dir(self, root, module):
+        return module.root(Path(root)) / "build" / "reports" / "server-coverage"
+
+    # ── 의존 증거 (§6.2a) ──
+    def dependencies(self, root, module):
+        root = Path(root)
+        texts = []
+        for directory in ([root] if module.path in (".", "") else [root, module.root(root)]):
+            build_file = sl._gradle_file(directory, "build")
+            if build_file is not None:
+                texts.append(sl._strip_comments(sl._read_text(build_file)))
+        if not texts:
+            return {}
+        variables = _gradle_properties(root)
+        for text in texts:
+            variables.update(_gradle_variables(text))
+        out = {}
+        for text in texts:
+            for group, artifact, version in _declarations(text):
+                out[artifact] = _substitute(version, variables)
+            boot = re.search(r"""id\s*\(?\s*['"]org\.springframework\.boot['"]\s*\)?\s+version\s*\(?\s*['"]([^'"]+)['"]""", text)
+            if boot:
+                out["spring-boot"] = _substitute(boot.group(1), variables)
+        return out
+
+
+def _gradle_properties(root: Path) -> dict:
+    props = {}
+    path = root / "gradle.properties"
+    if path.is_file():
+        for line in sl._read_text(path).splitlines():
+            match = re.match(r"\s*([\w.\-]+)\s*[=:]\s*(\S.*?)\s*$", line)
+            if match and not line.lstrip().startswith(("#", "!")):
+                props[match.group(1)] = match.group(2)
+    return props
+
+
+def _gradle_variables(text: str) -> dict:
+    """`ext { x = '1' }`·`ext.x = '1'`·`def x = '1'`·`val x = "1"`·`ext['x'] = '1'`·`set("x", "1")` 의 리터럴."""
+    out = {}
+    for match in re.finditer(r"""(?:\bext\.|\bdef\s+|\bval\s+|\bvar\s+)?\b([A-Za-z_][\w.]*)\s*=\s*['"]([^'"$]+)['"]""", text):
+        out[match.group(1)] = match.group(2)
+    for match in re.finditer(r"""\bext\s*\[\s*['"]([\w.\-]+)['"]\s*\]\s*=\s*['"]([^'"$]+)['"]""", text):
+        out[match.group(1)] = match.group(2)
+    for match in re.finditer(r"""\bset\s*\(\s*['"]([\w.\-]+)['"]\s*,\s*['"]([^'"$]+)['"]\s*\)""", text):
+        out[match.group(1)] = match.group(2)
+    return out
+
+
+def _declarations(text: str):
+    """(group, artifact, version-literal) — `implementation 'g:a:v'`, `api("g:a:v")`, `platform('g:a:v')` 래퍼, map 표기."""
+    configs = "|".join(_CONFIGS)
+    string_form = re.compile(r"""\b(?:%s)\s*\(?\s*(?:(?:enforcedPlatform|platform)\s*\(\s*)?['"]([^'":\s]+):([^'":\s]+)(?::([^'"\s]*))?['"]""" % configs)
+    for match in string_form.finditer(text):
+        yield match.group(1), match.group(2), match.group(3) or ""
+    map_form = re.compile(r"""\b(?:%s)\s*\(?\s*group\s*:\s*['"]([^'"]+)['"]\s*,\s*name\s*:\s*['"]([^'"]+)['"](?:\s*,\s*version\s*:\s*['"]([^'"]*)['"])?""" % configs)
+    for match in map_form.finditer(text):
+        yield match.group(1), match.group(2), match.group(3) or ""
+
+
+def _substitute(version: str, variables: dict) -> str:
+    """`${x}`·`$x` 를 리터럴 변수로 치환. 하나라도 못 풀면 ""."""
+    unresolved = []
+
+    def repl(match):
+        name = match.group(1) or match.group(2)
+        if name in variables:
+            return variables[name]
+        unresolved.append(name)
+        return ""
+    value = re.sub(r"\$\{([\w.]+)\}|\$([A-Za-z_]\w*)", repl, version or "")
+    return "" if unresolved or "$" in value else value

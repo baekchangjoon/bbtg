@@ -251,9 +251,6 @@ def runnable(checks: dict) -> bool:
                 and checks.get("main_class") and checks.get("xml_namespaces") in (None, True) and checks.get("jdeps") == "ok")
 
 
-COPY_DEPS = ["mvn", "-q", "dependency:copy-dependencies", "-DincludeScope=runtime", "-DoutputDirectory=target/bbtg-lib"]
-
-
 def resolve_nonboot_classpath(project: Project, jar, resolve=True, force=None, runner=default_runner, jdeps="auto") -> Classpath:
     """비 Boot classpath 전략 (spec §7.1). resolve=False 는 빌드 전 정적 예측(copy_dependencies, resolved=false).
     force="copy_dependencies" 는 프로브가 NoClassDefFoundError 를 본 뒤의 폴백(runtime_fallback=true)."""
@@ -294,7 +291,11 @@ class RuntimeAdapter(abc.ABC):
 
     @abc.abstractmethod
     def package_command(self, build: str) -> list:
-        """compose build 전 실행 jar 를 만드는 명령."""
+        """compose build 전 실행 jar 를 만드는 명령 — HTTP 파이프라인·기존 오류 문구 호환용 (4d §3.2). 새 코드는 packaging() + 빌드 어댑터."""
+
+    def packaging(self) -> str:
+        """패키징 의도 (4d §3.2): "boot_fat_jar" | "plain_jar". 명령은 빌드 어댑터가 만든다."""
+        return "boot_fat_jar" if self.runtime == "boot" else "plain_jar"
 
     @abc.abstractmethod
     def classpath_strategy(self, project: Project, jar, **kw) -> Classpath:
@@ -331,6 +332,9 @@ class NonBootAdapter(RuntimeAdapter):
 
     def package_command(self, build):
         return ["./gradlew", "-q", "jar"] if build == "gradle" else ["mvn", "-q", "-DskipTests", "package"]
+
+    def packaging(self):
+        return "plain_jar"
 
     def classpath_strategy(self, project, jar, **kw):
         return resolve_nonboot_classpath(project, jar, **kw)
@@ -371,3 +375,7 @@ def artifact_sha256(root):
         return None
     from common_lib.coverage_tools import jar_content_digest      # 지연 import — 비교 함수의 정본은 하나 (타임스탬프를 무시하는 내용 다이제스트)
     return jar_content_digest(f)
+
+
+# 4d §3.2: COPY_DEPS 정본은 build_adapters.maven — 재노출만 (파일 끝 import: build_adapters 는 module top 에서 이 모듈을 import 하지 않는다, P-6)
+from common_lib.build_adapters.maven import COPY_DEPS  # noqa: E402,F401

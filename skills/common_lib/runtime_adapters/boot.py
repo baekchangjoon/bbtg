@@ -31,6 +31,9 @@ class Boot3Adapter(RuntimeAdapter):
     def package_command(self, build):
         return ["./gradlew", "-q", "bootJar"] if build == "gradle" else ["mvn", "-q", "-DskipTests", "package"]
 
+    def packaging(self):
+        return "boot_fat_jar"
+
     def classpath_strategy(self, project, jar, **kw):
         return Classpath("boot_fat_jar", str(jar) if jar else None, None, "/app/app.jar", {})
 
