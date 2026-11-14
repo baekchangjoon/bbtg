@@ -179,14 +179,19 @@ SUPPORT_CLASS_NAMES = (
     # 4d 공용 헬퍼
     "J8.java", "J8Http.java",
 )
-# 프로젝트 고유 클래스를 재사용할 수 있는 이름(generate-batch-tests B0.5 — 기존 Db·WireMockStubs 재사용). 이 이름은 bbtg 사본("bbtg" 언급이 있는 파일)일 때만
-# 표식을 요구한다 — 프로젝트가 직접 쓴 Db 를 stale 로 막지 않는다. 나머지 이름은 bbtg 만 만든다.
-PROJECT_REUSABLE_SUPPORT = ("Db.java", "WireMockStubs.java")
+# 표식 요구는 bbtg 사본에만 한다(4d Task 10, M-1 완성 — SUPPORT_CLASS_NAMES 전부에 같은 규칙): 표식 줄을 뺀 본문에 "bbtg" 문구(대소문자 무시)가
+# 없는 파일은 프로젝트가 직접 쓴 같은 이름의 클래스(예: generate-batch-tests B0.5 가 재사용하는 고유 Db·WireMockStubs, 고유 CronEval·MiniJson)로 보고
+# stale 로 막지 않는다. 현재 템플릿은 모두 표식 줄 밖에 "bbtg" 문구가 있다(common_lib selftest 가 고정).
 STALE_SUPPORT_VERSION_MSG = "%s predates 4d Java 8 support classes — regenerate tests or re-copy support classes (%s: no bbtg-support-version: 4d)"
 
 
 def _has_support_marker(text: str) -> bool:
     return any(line.strip() == SUPPORT_VERSION_LINE for line in text.splitlines()[:SUPPORT_MARKER_SCAN_LINES])
+
+
+def _is_bbtg_copy(text: str) -> bool:
+    """표식 줄을 뺀 본문에 "bbtg" 문구가 있으면 bbtg 가 복사한 지원 클래스 사본이다(없으면 프로젝트 고유 클래스)."""
+    return "bbtg" in "\n".join(line for line in text.splitlines() if line.strip() != SUPPORT_VERSION_LINE).lower()
 
 
 def stale_support_classes(project_dir, test_root=None) -> list:
@@ -207,7 +212,7 @@ def stale_support_classes(project_dir, test_root=None) -> list:
         missing = [env for prop, env in (rules or ()) if prop in text and 'getenv("%s")' % env not in text]   # 주석이 아니라 실제 getenv 호출이 있어야 한다
         if missing:
             out.append(STALE_SUPPORT_MSG % (f.name, rel, ", ".join(missing)))
-        if versioned and not _has_support_marker(text) and (f.name not in PROJECT_REUSABLE_SUPPORT or "bbtg" in text.lower()):
+        if versioned and not _has_support_marker(text) and _is_bbtg_copy(text):
             out.append(STALE_SUPPORT_VERSION_MSG % (f.name, rel))
     return out
 

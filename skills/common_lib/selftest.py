@@ -1230,7 +1230,7 @@ check("fix2: 제네릭 인자 재귀 판정", [_ds.encoding({"kind": _ot, "data_
 
 
 # ─── Java 어댑터 계약 parity (Task 5, REQ-302) ────────────────────────────────
-_DBJOB_JAVA = ("DbJobAdapter", "JobRunr9Adapter", "DbScheduler16Adapter", "MiniJson")
+_DBJOB_JAVA = ("DbJobAdapter", "JobRunr9Adapter", "DbScheduler16Adapter", "MiniJson", "J8")   # 4d Task 10: 어댑터가 J8 헬퍼를 쓴다
 
 
 def _java_build(d):
@@ -1238,6 +1238,8 @@ def _java_build(d):
     for n in _DBJOB_JAVA + ("DbJobProbe",):
         if n == "MiniJson":
             base_dir = _REPO / "skills/generate-scheduled-tests/templates"
+        elif n == "J8":
+            base_dir = _REPO / "skills/common_lib/java_templates"
         elif n == "DbJobProbe":
             base_dir = _REPO / "skills/common_lib/selftest_support/dbjob_java"
         else:
@@ -3337,6 +3339,47 @@ except Exception as _exc8:  # noqa: BLE001
     _corrupt8 = type(_exc8).__name__
 check("REQ-516f: corrupt / unsupported-compression jar does not crash; file-name fallback applies", _corrupt8, {"cron-utils": "9.2.1"})
 check("REQ-516f: CRON_LIB_COORDS keys equal CRON_LIB_VERSIONS keys", sorted(_ap8.CRON_LIB_COORDS), sorted(_ap8.CRON_LIB_VERSIONS))
+
+
+
+# 4d Task 10 (M-1 완성): stale 표식 면제 규칙 통일 — SUPPORT_CLASS_NAMES 전부에 대해, 표식 줄 밖에 "bbtg" 문구가 없는 사본은 프로젝트 고유 클래스(stale 아님),
+# "bbtg" 문구가 있는데 앞 5행에 표식이 없는 사본은 stale. 전제: 현재 템플릿(26 + J8·J8Http, override 포함)은 모두 표식 줄 밖에 "bbtg" 문구가 있다.
+from common_lib import run_resources as _rr10  # noqa: E402
+_T10_TEMPLATES = sorted(p10 for p10 in (_REPO / "skills").glob("*/templates/**/*.java")) + sorted((_REPO / "skills/common_lib/java_templates").glob("*.java"))
+_T10_TEMPLATES = [p10 for p10 in _T10_TEMPLATES if "selftest" not in p10.parts]
+
+
+def _t10_wo_marker(text):
+    return "\n".join(l for l in text.split("\n") if l.strip() != _rr10.SUPPORT_VERSION_LINE)
+
+
+check("REQ-601b: every support template (26 + J8/J8Http, all families incl. override) names \"bbtg\" outside the marker line, and the set equals SUPPORT_CLASS_NAMES",
+      (sorted(p10.name for p10 in _T10_TEMPLATES if "bbtg" not in _t10_wo_marker(p10.read_text(encoding="utf-8")).lower()),
+       sorted(p10.name for p10 in _T10_TEMPLATES) == sorted(_rr10.SUPPORT_CLASS_NAMES)),
+      ([], True))
+_t10 = Path(_tf.mkdtemp(prefix="bbtg-cl-stale10-"))
+try:
+    for _sub10 in ("own", "old", "cur/com/x", "cur/io/bbtg/override"):
+        (_t10 / "src/test/java" / _sub10).mkdir(parents=True)
+    # (1) 프로젝트 고유 CronEval·MiniJson (bbtg 문구 없음) → stale 아님 (Db·WireMockStubs 와 같은 규칙)
+    (_t10 / "src/test/java/own/CronEval.java").write_text("package own;\n/** 프로젝트가 직접 쓴 cron 평가기 */\nclass CronEval {}\n", encoding="utf-8")
+    (_t10 / "src/test/java/own/MiniJson.java").write_text("package own;\nclass MiniJson { static Object parse(String s) { return s; } }\n", encoding="utf-8")
+    # (2) 옛 bbtg 사본(현재 템플릿에서 표식만 지움) → stale
+    _old10 = {"MiniJson.java": _REPO / "skills/generate-scheduled-tests/templates/MiniJson.java",
+              "DbJobAdapter.java": _REPO / "skills/generate-dbjob-tests/templates/DbJobAdapter.java",
+              "KafkaProbe.java": _REPO / "skills/generate-listener-tests/templates/KafkaProbe.java"}
+    for _n10, _p10 in _old10.items():
+        (_t10 / "src/test/java/old" / _n10).write_text(_t10_wo_marker(_p10.read_text(encoding="utf-8")).replace("package ${PACKAGE};", "package old;", 1), encoding="utf-8")
+    # (3) 현재 템플릿 사본 (1행만 치환) → stale 아님
+    for _p10 in _T10_TEMPLATES:
+        _txt10 = _p10.read_text(encoding="utf-8")
+        _dir10 = "cur/io/bbtg/override" if _txt10.startswith("package io.bbtg.override;") else "cur/com/x"
+        (_t10 / "src/test/java" / _dir10 / _p10.name).write_text(_txt10.replace("package ${PACKAGE};", "package com.x;", 1), encoding="utf-8")
+    _st10 = _rr10.stale_support_classes(_t10)
+    check("REQ-601b: uniform stale rule — project-own CronEval/MiniJson without \"bbtg\" pass, old bbtg copies without marker (MiniJson/DbJobAdapter/KafkaProbe) are stale, current templates pass",
+          _st10, [_rr10.STALE_SUPPORT_VERSION_MSG % (n10, "src/test/java/old/" + n10) for n10 in sorted(_old10)])
+finally:
+    _shutil.rmtree(_t10, ignore_errors=True)
 
 
 # 4d Task 3: source_layout (Module/Layout, Maven·Gradle 정적 해석)
