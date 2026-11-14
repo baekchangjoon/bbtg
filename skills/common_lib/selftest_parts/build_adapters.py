@@ -262,7 +262,7 @@ def _maven_single(ctx):
           (ct.package_command("maven"), ct.package_command("gradle")), (["mvn", "-q", "-DskipTests", "package"], ["./gradlew", "-q", "bootJar"]))
     from common_lib.runtime_adapters import registry as rt_registry
     check("REQ-599c: maven module \".\" package/test argv byte-equal to 4c — runtime adapter packaging() intent",
-          {c.id: c().packaging() for c in rt_registry.ADAPTERS}, {"boot3": "boot_fat_jar", "spring6": "plain_jar", "plain_java17": "plain_jar"})
+          {c.id: c().packaging() for c in rt_registry.ADAPTERS}, {"boot3": "boot_fat_jar", "boot2": "boot_fat_jar", "spring6": "plain_jar", "spring5": "plain_jar", "plain_java17": "plain_jar"})
 
 
 def _gradle_root(tmp, wrapper, files=None):

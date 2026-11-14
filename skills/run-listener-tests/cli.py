@@ -26,6 +26,8 @@ from common_lib.coverage_tools import (  # noqa: E402
     redact_text, precheck_compose, EXIT_OK, EXIT_TESTS, EXIT_PRECHECK, EXIT_LEAK,
     normalize_project_name, valid_run_id, parallelism_props, tag_props, package_command, prepare_run_dir, run_exec_files,
     tail_lines, build_batch_sys_props, leak_check, run_step, kill_process_group, drain_after_kill)
+from common_lib.runtime_adapters import versions  # noqa: E402
+from common_lib.runtime_adapters.base import build_text  # noqa: E402
 from common_lib.startup_probe import recommended_allowance, manifest_is_boot_loader, find_app_jar, append_registry, ProbeError  # noqa: E402
 from common_lib.run_resources import (  # noqa: E402
     schema_prefix, show_databases_sql, filter_run_schemas, read_registry, mysql_command, drop_registered_schemas, schema_precheck,
@@ -138,6 +140,15 @@ def shared_sut_args(maps: list, props) -> tuple:
     """공유 SUT 인자 = 무력화 인자 + 공유 모드 batch-map shared_overrides[] 합집합 + --prop (REQ-231d). 규칙은 shared_sut.merge_sut_args.
     Returns: (args, warnings)"""
     return merge_sut_args(DISABLE_ARGS, shared_maps_of(maps), props)
+
+
+UNVERIFIED_BOOT2 = "unverified_runtime: boot2 (listener pipeline verified on Boot 3 only)"
+
+
+def runtime_warnings(project_dir: Path, boot_major=None) -> list:
+    """Boot 메이저 2 이면 경고(막지 않음, REQ-586c). 리스너 파이프라인은 Boot 3 에서만 검증됐다. 메이저를 정할 수 없으면 경고 없음(Boot 3 가정)."""
+    major = versions.boot_major(build_text(Path(project_dir)), None, boot_major)[0]
+    return [UNVERIFIED_BOOT2] if major == 2 else []
 
 
 def rabbit_ctl_applicable(rabbit_url: str, published):
@@ -725,6 +736,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
     shared_container_url = rewrite_db(container_base_url, shr_schema) if shr_schema else ""
     shared_host_url = (rewrite_db(a.db_url, shr_schema) if shr_schema else a.db_url) if needs_shared else ""
     sargs, swarn = shared_sut_args(maps, a.prop)
+    swarn = list(runtime_warnings(project_dir)) + list(swarn)
     for w in swarn:
         print("⚠️  %s" % w)
     shared_args = (["--spring.datasource.url=" + shared_container_url] if shr_schema else []) + sargs

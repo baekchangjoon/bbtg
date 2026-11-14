@@ -144,22 +144,9 @@ def build_version(build_text, root, artifacts):
 
 
 def boot_major(build_text):
-    """Spring Boot 메이저 버전(int). 부모 pom·gradle 플러그인·BOM 에서 찾고, 못 찾으면 None."""
-    text = _strip_xml_comments(build_text or "")
-    candidates = [
-        re.search(r"spring-boot-starter-parent</artifactId>\s*<version>([^<]+)", text),
-        re.search(r"spring-boot-dependencies</artifactId>\s*<version>([^<]+)", text),
-        re.search(r"""['"]org\.springframework\.boot['"]\)?\s*version\s*['"]([^'"]+)['"]""", text),
-        re.search(r"spring-boot-gradle-plugin:([\w.\-]+)", text),
-    ]
-    for m in candidates:
-        if not m:
-            continue
-        value = _resolve_pom_value(m.group(1), text)
-        major = re.match(r"(\d+)", value or "")
-        if major:
-            return int(major.group(1))
-    return None
+    """Spring Boot 메이저 버전(int). 부모 pom·gradle 플러그인·BOM 에서 찾고, 못 찾으면 None. 정본은 `runtime_adapters.versions.boot_major` (호환 래퍼)."""
+    from common_lib.runtime_adapters import versions
+    return versions.boot_major(_strip_xml_comments(build_text or ""))[0]
 
 
 # ─── dbjob-startup.json ───────────────────────────────────────────────────────

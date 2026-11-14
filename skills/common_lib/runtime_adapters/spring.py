@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from common_lib import forms
+from common_lib.runtime_adapters import versions
 from common_lib.runtime_adapters.base import AmbiguousMain, Evidence, MainInfo, NonBootAdapter, match_brace
 from common_lib.runtime_adapters.patterns import GENERIC_CONTEXT, NONBOOT_CTX_NEW as _CTX_NEW   # 비 Boot 컨텍스트 생성 정본 (spec §3.5)
 
@@ -56,29 +57,52 @@ def context_closure(project, main) -> set:
     return out
 
 
-def _spring6_dep(build: str) -> bool:
-    if "spring-context" not in build and "spring-batch-core" not in build:
-        return False
-    return bool(re.search(r"<spring(?:-framework)?\.version>\s*6\.", build) or re.search(r"spring-context</artifactId>\s*<version>\s*6\.", build))
+LAST_REASON = versions.SPRING_VERSION_REASON   # 비 Boot 컨텍스트 증거가 있는데 Spring5·6 어댑터가 모두 None 일 때 registry 가 reason 으로 낸다
+
+
+def _has(project, artifact: str) -> bool:
+    return artifact in project.dependencies or artifact in project.build_text
+
+
+def _spring_gate(project) -> tuple:
+    """(메이저, 명시 여부). 명시 = 의존·속성·BOM·jar 이름 증거. Boot 관리 버전은 명시 증거가 없을 때만 추정한다 —
+    Boot 3 → Spring 6, Boot 2 → Spring 5 (Boot 부모가 Spring 버전을 정한다)."""
+    major = versions.spring_major(project.build_text, project.dependencies, project.jar_names)
+    if major is not None:
+        return major, True
+    boot, source = versions.boot_major(project.build_text, project.dependencies, project.boot_major_flag)
+    if boot is not None and source != "user_flag":
+        return boot + 3, False
+    return None, False
 
 
 class Spring6Adapter(NonBootAdapter):
     id = "spring6"
     runtime = "spring"
+    major = 6
 
-    def matches(self, project):
+    def _evidence(self, project) -> tuple:
         reasons, score = [], 0
         for m in project.mains:
             c = _CTX_NEW.search(m.body)
             if c:
                 reasons.append("main %s → new %s" % (m.fqn, c.group(1)))
                 score = max(score, 10)
-        if xml_job_ids(project) and "spring-batch-core" in project.build_text:
+        if xml_job_ids(project) and _has(project, "spring-batch-core"):
             reasons.append("XML Job + spring-batch-core (CommandLineJobRunner)")
             score = max(score, 8)
-        if _spring6_dep(project.build_text):
-            reasons.append("spring-context 6.x")
+        return reasons, score
+
+    def matches(self, project):
+        major, explicit = _spring_gate(project)
+        if major is not None and major != self.major:
+            return None
+        reasons, score = self._evidence(project)
+        if major == self.major and explicit and (_has(project, "spring-context") or _has(project, "spring-batch-core")):
+            reasons.append("spring-context %d.x" % self.major)
             score = max(score, 1)
+        if major is None:
+            return None            # 버전 불명 — registry 가 LAST_REASON 을 낸다
         return Evidence(score, tuple(reasons)) if score else None
 
     def entry_main(self, project, entry):
@@ -196,3 +220,10 @@ def resident_closure(project, main) -> tuple:
         todo_cls += sorted(_in_packages(project, [p.strip() for grp in _XML_SCAN.findall(text) for p in grp.split(",")]))
         todo_cls += [c for c in _XML_BEAN_CLASS.findall(text) if c in project.classes]
     return classes, xmls
+
+
+class Spring5Adapter(Spring6Adapter):
+    """Spring Framework 5 — Spring 6 와 같은 증거를 모으되 메이저 5(관문)일 때만 선택된다. 탐지는 javax.annotation 도 forms 가 이미 잡는다."""
+    id = "spring5"
+    runtime = "spring"
+    major = 5

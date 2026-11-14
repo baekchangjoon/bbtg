@@ -20,6 +20,10 @@ if TYPE_CHECKING:  # pragma: no cover — 타입 표기 전용
     from common_lib.runtime_adapters.base import Evidence
 
 
+# Ant·Eclipse 빌드 정의 파일 — 런타임 어댑터 build_text 가 이어 붙인다(§6.2a). 토큰 정본은 이 패키지다(빌드 lint, §3.2).
+ANT_ECLIPSE_TEXT_FILES = ("build.xml", ".classpath")
+
+
 # 공통 인자 플래그 → BuildOptions 필드 (P-4 정본). Task 14 의 build_cli 가 이 표를 import 해 argparse 결과를 BuildOptions 로 바꾼다.
 FLAG_TO_FIELD = {
     "--build": "build", "--module": "module", "--maven-profile": "maven_profiles", "--ant-file": "ant_file",

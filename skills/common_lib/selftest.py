@@ -1728,6 +1728,145 @@ _fr = Path(_tf.mkdtemp())
 check("REQ-580b: 형태 lint — 실행기의 형태 리터럴 검출, 주석은 무시", [(h[1], h[2]) for h in _rlint.scan_forms(_fr)], [(1, "CommandLineJobRunner")])
 check("REQ-581a·REQ-580b: 실제 저장소 — lint 대상 누락 없음, 런타임·형태 리터럴 0건",
       (_rlint.missing_targets(_REPO), _rlint.scan_runtime(_REPO), _rlint.scan_forms(_REPO)), ([], [], []))
+# ─── 4d Task 6: 런타임 어댑터 버전 관문 (REQ-586a·c·d, REQ-581b, REQ-594a) ───
+from common_lib.runtime_adapters import versions as _ver  # noqa: E402
+from common_lib.runtime_adapters.base import Project as _Project  # noqa: E402
+from common_lib import source_layout as _sl6  # noqa: E402
+from common_lib.startup_probe import manifest_is_boot_loader as _is_boot_loader  # noqa: E402
+
+# Step 1(구현 전) 캡처 — .superpowers/sdd/2026-11-14-batch-forms-4d/capture-classify.py: fixture -> (runtime, adapter, reason)
+_CLASSIFY_BEFORE = {
+    'forms-mixed': ('boot', 'boot3', None),
+    'forms-static/executor-https-hardcoded': ('plain', 'plain_java17', None),
+    'forms-static/executor-lambda-register': ('plain', 'plain_java17', None),
+    'forms-static/executor-no-debug': ('plain', 'plain_java17', None),
+    'forms-static/executor-no-signal': ('plain', 'plain_java17', None),
+    'forms-static/executor-spring-runtime': ('spring', 'spring6', None),
+    'forms-static/fs-config': ('spring', 'spring6', None),
+    'forms-static/hardcoded-jdbc': ('spring', 'spring6', None),
+    'forms-static/job-operator': ('spring', 'spring6', None),
+    'forms-static/overlap-loops': ('boot', 'boot3', None),
+    'forms-static/plain-java': ('plain', 'plain_java17', None),
+    'forms-static/postconstruct-inline': ('boot', 'boot3', None),
+    'forms-static/quartz-ambiguous': ('spring', 'spring6', None),
+    'forms-static/quartz-clustered': ('spring', 'spring6', None),
+    'forms-static/quartz-default-file': ('plain', 'plain_java17', None),
+    'forms-static/quartz-dynamic-name': ('spring', 'spring6', None),
+    'forms-static/quartz-local-override': ('spring', 'spring6', None),
+    'forms-static/quartz-prefix': ('spring', 'spring6', None),
+    'forms-static/read-only-loop': ('boot', 'boot3', None),
+    'forms-static/ready-ready-unordered': ('boot', 'boot3', None),
+    'forms-static/remote-config': ('spring', 'spring6', None),
+    'forms-static/runner-inline': ('boot', 'boot3', None),
+    'forms-static/runtime-conflict': (None, None, 'runtime_unknown: tie between boot3, spring6'),
+    'java-cron-main/cron-expression': ('spring', 'spring6', None),
+    'java-cron-main/cron-unsupported': ('plain', 'plain_java17', None),
+    'java-cron-main/cron-utils': ('plain', 'plain_java17', None),
+    'java-cron-main/cron4j': ('plain', 'plain_java17', None),
+    'java-cron-main/hand-rolled': ('plain', 'plain_java17', None),
+    'java-cron-main/hand-rolled-config': ('plain', 'plain_java17', None),
+    'java-cron-main/one-shot': ('plain', 'plain_java17', None),
+    'java-executor': ('plain', 'plain_java17', None),
+    'java-quartz': ('plain', 'plain_java17', None),
+    'spring-batch-plain': ('spring', 'spring6', None),
+    'spring-quartz-plain': ('spring', 'spring6', None),
+    'springboot-batch': ('boot', 'boot3', None),
+    'springboot-dbjob': ('boot', 'boot3', None),
+    'springboot-executor': ('boot', 'boot3', None),
+    'springboot-listener': ('boot', 'boot3', None),
+    'springboot-resident': ('boot', 'boot3', None),
+    'springboot-scheduled': ('boot', 'boot3', None),
+}
+
+
+def _pom6(parent=None, props="", deps="", boot_plugin=True):
+    par = ("<parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId>%s</parent>"
+           % (("<version>%s</version>" % parent) if parent else "")) if parent is not None else ""
+    plug = "<build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>" if boot_plugin and parent is not None else ""
+    return "<project>%s<properties>%s</properties><dependencies>%s</dependencies>%s</project>" % (par, props, deps, plug)
+
+
+_BOOT_APP6 = {"src/main/java/a/App.java": _BOOT_MAIN}
+_CTX_MAIN6 = {"src/main/java/a/Main.java": "package a;\nimport org.springframework.context.annotation.AnnotationConfigApplicationContext;\n"
+              "public class Main { public static void main(String[] args) { new AnnotationConfigApplicationContext(Main.class).close(); } }\n"}
+_b2 = _rt(_tmp_app(dict(_BOOT_APP6, **{"pom.xml": _pom6("2.7.18")})))
+_b3 = _rt(_tmp_app(dict(_BOOT_APP6, **{"pom.xml": _pom6("3.2.5")})))
+_bu = _rt(_tmp_app(dict(_BOOT_APP6, **{"pom.xml": _pom6("")})))
+check("REQ-586d: boot gate — Boot 2.7.18 parent pom → boot2 only (no tie); Boot 3.2.5 → boot3; Boot parent without version → boot3 + warning boot_version_unknown",
+      ((_b2["runtime"], _b2["adapter"], _b2["reason"], [c["adapter"] for c in _b2["candidates"]]),
+       (_b3["runtime"], _b3["adapter"], [c["adapter"] for c in _b3["candidates"]]),
+       (_bu["adapter"], any("boot_version_unknown" in r for r in _bu["reasons"]))),
+      (("boot", "boot2", None, ["boot2"]), ("boot", "boot3", ["boot3"]), ("boot3", True)))
+_s5 = _rt(_tmp_app(dict(_CTX_MAIN6, **{"pom.xml": _pom6(props="<spring.version>5.3.39</spring.version>", deps="<dependency><artifactId>spring-context</artifactId></dependency>")})))
+_s6 = _rt(_tmp_app(dict(_CTX_MAIN6, **{"pom.xml": _pom6(props="<spring.version>6.1.14</spring.version>", deps="<dependency><artifactId>spring-context</artifactId></dependency>")})))
+_sx = _rt(_tmp_app(dict(_CTX_MAIN6, **{"pom.xml": _pom6(deps="<dependency><artifactId>spring-context</artifactId></dependency>")})))
+check("REQ-586d: spring gate — spring.version 5.3.39 → spring5; 6.1.14 → spring6; context main without version evidence → runtime None + reason \"runtime_unknown: spring version\"",
+      ((_s5["runtime"], _s5["adapter"], [c["adapter"] for c in _s5["candidates"]]), (_s6["runtime"], _s6["adapter"], [c["adapter"] for c in _s6["candidates"]]),
+       (_sx["runtime"], _sx["adapter"], _sx["reason"])),
+      (("spring", "spring5", ["spring5"]), ("spring", "spring6", ["spring6"]), (None, None, "runtime_unknown: spring version")))
+_fl_root = _tmp_app(dict(_BOOT_APP6, **{"pom.xml": _pom6("3.2.5")}))
+_fl = _rreg.classify(_scan(_fl_root, boot_major=2))
+check("REQ-586d: --boot-major 2 (boot_major_flag) overrides evidence → boot2, source user_flag",
+      (_fl["adapter"], _ver.boot_major(_pom6("3.2.5"), None, 2), _ver.boot_major(_pom6("3.2.5")), _ver.boot_major("", {"spring-boot-starter-parent": "2.7.18"})),
+      ("boot2", (2, "user_flag"), (3, "parent"), (2, "dependencies")))
+check("REQ-586d: boot_major sources — parent / bom / gradle_plugin / none",
+      (_ver.boot_major("<dependencyManagement><dependency><artifactId>spring-boot-dependencies</artifactId><version>2.7.18</version></dependency></dependencyManagement>"),
+       _ver.boot_major("plugins { id 'org.springframework.boot' version '3.2.5' }"), _ver.boot_major("<project/>"), _ver.BOOT_VERSION_UNKNOWN),
+      ((2, "bom"), (3, "gradle_plugin"), (None, None), "boot_version_unknown"))
+check("REQ-586d: spring_major — dependency / property / bom / jar name / unknown",
+      (_ver.spring_major("", {"spring-context": "5.3.39"}), _ver.spring_major("<spring.version>6.1.14</spring.version>"),
+       _ver.spring_major("<artifactId>spring-framework-bom</artifactId><version>5.3.39</version>"),
+       _ver.spring_major("", None, ("spring-context-5.3.39.jar", "x.jar")), _ver.spring_major("spring-context"), _ver.SPRING_VERSION_REASON),
+      (5, 6, 5, 5, None, "runtime_unknown: spring version"))
+_b2a, _b3a = _rreg.by_id("boot2")(), _rreg.by_id("boot3")()
+check("REQ-586a: Boot2Adapter.job_launch_args == [\"--spring.batch.job.names=settleJob\"]; Boot3 unchanged [\"--spring.batch.job.name=settleJob\"]",
+      (_b2a.job_launch_args({"name": "settleJob"}), _b3a.job_launch_args({"name": "settleJob"})),
+      (["--spring.batch.job.names=settleJob"], ["--spring.batch.job.name=settleJob"]))
+
+
+def _loader_jar(main_class):
+    path = Path(_tf.mkdtemp()) / "app.jar"
+    with _zip.ZipFile(path, "w") as zf:
+        zf.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nMain-Class: %s\nStart-Class: a.App\n" % main_class)
+        zf.writestr("BOOT-INF/classes/a/App.class", b"")
+        zf.writestr("BOOT-INF/lib/x.jar", b"")
+    return path
+
+
+check("REQ-586a: manifest_is_boot_loader accepts Boot 2 loader FQN org.springframework.boot.loader.JarLauncher",
+      [_is_boot_loader(_loader_jar(m))[0] for m in ("org.springframework.boot.loader.JarLauncher", "org.springframework.boot.loader.JarLauncher",
+                                                    "org.springframework.boot.loader.launch.JarLauncher", "org.springframework.boot.loader.PropertiesLauncher",
+                                                    "com.example.Main")],
+      [True, True, True, True, False])
+check("REQ-581b: fake runtime adapter contract still passes with Boot2/Spring5 present",
+      (_rreg.by_id("boot2") is not None, _rreg.by_id("spring5") is not None, _fk_r["adapter"], [c.id for c in _rreg.ADAPTERS][:5]),
+      (True, True, "fake_rt", ["boot3", "boot2", "spring6", "spring5", "plain_java17"]))
+_bp = _rt(_tmp_app({"pom.xml": _pom6("2.7.18"), "src/main/java/a/App.java": _BOOT_MAIN,
+                    "src/main/java/a/Tool.java": "package a;\nimport org.springframework.context.annotation.AnnotationConfigApplicationContext;\n"
+                                                 "public class Tool { public static void main(String[] args) { new AnnotationConfigApplicationContext(App.class).close(); } }\n"}))
+check("REQ-586d: _boot_priority works when the boot candidate is boot2",
+      (_bp["adapter"], _bp["reason"], any("warning: auxiliary non-Boot main a.Tool ignored" in r for r in _bp["reasons"])), ("boot2", None, True))
+_cb_now = {}
+for _k in _CLASSIFY_BEFORE:
+    _r = _rt(_REPO / "tests" / _k)
+    _cb_now[_k] = (_r["runtime"], _r["adapter"], _r["reason"])
+check("REQ-594a: existing fixtures classify unchanged (green before and after)", _cb_now, _CLASSIFY_BEFORE)
+_lay_root = _tmp_app({"src/java/A.java": "package p;\npublic class A { public static void main(String[] a) {} }\n",
+                      "src/main/java/p/B.java": "package p;\npublic class B {}\n"})
+_lay = _sl6.single_module("ant", _lay_root, "x", source_roots=("src/java",))
+_p_lay, _p_def, _p_flag = _scan(_lay_root, _lay, _lay.modules[0]), _scan(_lay_root), _scan(_lay_root, boot_major=2)
+check("REQ-586d: scan_project(layout) reads module source roots; scan_project(root) unchanged; scan_project(root, boot_major=2).boot_major_flag == 2",
+      (sorted(_p_lay.classes), sorted(_p_def.classes), _p_flag.boot_major_flag, _p_def.boot_major_flag, _p_def.dependencies, _p_def.jar_names),
+      (["p.A"], ["p.B"], 2, None, {}, ()))
+_dep_xml = {"job.xml": '<batch:job id="j"></batch:job>'}
+_dp_a = _Project(root=_REPO, build_text="", xml=_dep_xml, dependencies={"spring-context": "6.1.14", "spring-batch-core": "5.1.1"})
+_dp_b = _Project(root=_REPO, build_text="", xml=_dep_xml, dependencies={"spring-context": "6.1.14"})
+_dp_ev = _rreg.by_id("spring6")().matches(_dp_a)
+check("REQ-586a: Project.dependencies feeds F2 XML rule (spring-batch-core in dependencies, not in build_text)",
+      (_dp_ev.score if _dp_ev else None, any(r.startswith("XML Job + spring-batch-core") for r in (_dp_ev.reasons if _dp_ev else ())),
+       any(r.startswith("XML Job") for r in _rreg.by_id("spring6")().matches(_dp_b).reasons)),
+      (8, True, False))
+
 _cfg_app = _tmp_app({
     "src/main/resources/a.properties": "a.db.url=jdbc:mysql://localhost:3306/x\na.db.user=u\na.db.password=p\npartner.base-url=https://p\n",
     "src/main/resources/b.properties": "b.db.url=jdbc:mysql://localhost:3306/y\n",

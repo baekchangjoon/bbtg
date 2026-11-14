@@ -839,6 +839,18 @@ check("REQ-600b: --build-override precheck accepts release 8 with javac 17 (reac
       (True, 17, False, True, False, True))
 check("REQ-600b: rlt MIN_TOOL_JAVAC/MIN_TARGET_RELEASE split (17 / 8)", (rlt.MIN_TOOL_JAVAC, rlt.MIN_TARGET_RELEASE), (17, 8))
 
+def _boot_app6(version):
+    root = Path(tempfile.mkdtemp(prefix="rlt-boot-"))
+    parent = ("<parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId>%s</parent>" % (("<version>%s</version>" % version) if version else ""))
+    (root / "pom.xml").write_text("<project>%s</project>" % parent, encoding="utf-8")
+    return root
+
+
+_UNV = "unverified_runtime: boot2 (listener pipeline verified on Boot 3 only)"
+check("REQ-586c: boot2 → warnings contains unverified_runtime: boot2 (listener pipeline verified on Boot 3 only), not blocked",
+      (rlt.runtime_warnings(_boot_app6("2.7.18")), rlt.runtime_warnings(_boot_app6("3.2.5")), rlt.runtime_warnings(_boot_app6(None)), rlt.runtime_warnings(Path(tempfile.mkdtemp()))),
+      ([_UNV], [], [], []))
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed:

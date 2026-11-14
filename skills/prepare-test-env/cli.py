@@ -36,6 +36,7 @@ from common_lib.build_meta import (
 )
 from common_lib import agent_plan, config_sources, forms, quartz_props  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
+from common_lib.runtime_adapters import versions as _versions  # noqa: E402
 from common_lib.runtime_adapters.base import RUNTIME_JSON, ClasspathError, scan_project  # noqa: E402
 from common_lib.coverage_tools import jar_content_digest  # noqa: E402
 from common_lib.startup_probe import find_app_jar  # noqa: E402
@@ -77,8 +78,17 @@ DB_MATRIX = {
 }
 
 
-def compute_schema_init(configured, db_type) -> dict:
-    """spring.batch.jdbc.initialize-schema 와 DB 종류로 메타 스키마 provisioning 필요 여부를 계산한다 (spec §4.7 표)."""
+SCHEMA_INIT_KEY = "spring.batch.jdbc.initialize-schema"          # Boot 3 (spring.batch.initialize-schema 의 후속)
+SCHEMA_INIT_KEY_BOOT2 = "spring.batch.initialize-schema"         # Boot 2 (R-F11)
+
+
+def compute_schema_init(configured, db_type, boot_major=None) -> dict:
+    """spring.batch.jdbc.initialize-schema 와 DB 종류로 메타 스키마 provisioning 필요 여부를 계산한다 (spec §4.7 표).
+
+    configured 는 값(문자열·None) 또는 {키: 값} 매핑이다. 매핑이고 jdbc 키가 없으며 boot_major == 2 이면 Boot 2 키
+    `spring.batch.initialize-schema` 를 읽는다(REQ-586c)."""
+    if isinstance(configured, dict):
+        configured = configured.get(SCHEMA_INIT_KEY) or (configured.get(SCHEMA_INIT_KEY_BOOT2) if boot_major == 2 else None)
     effective = configured or "embedded"          # Boot 기본값
     entry = DB_MATRIX.get(db_type or "")
     if entry is None:
@@ -1133,7 +1143,8 @@ class TestEnvDetector:
         if not has_dep and not entry_points:
             return {"present": False}
         db_type = db.get("type")
-        schema_init = compute_schema_init(self._config_get("spring.batch.jdbc.initialize-schema"), db_type)
+        schema_init = compute_schema_init({k: self._config_get(k) for k in (SCHEMA_INIT_KEY, SCHEMA_INIT_KEY_BOOT2)}, db_type,
+                                          _versions.boot_major(self.build_content)[0])
         matrix = DB_MATRIX.get(db_type or "")
         if matrix is None:
             warnings.append("배치 메타 스키마 자동 처리 비지원 DB: %s — docker/init-db 와 compose 는 사용자가 채운다" % db_type)

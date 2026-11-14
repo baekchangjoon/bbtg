@@ -196,6 +196,14 @@ check("REQ-009: postgresql 리소스·이미지·격리수준", (pte.DB_MATRIX["
 check("REQ-009: mariadb 이미지·격리수준", (pte.DB_MATRIX["mariadb"]["image"], pte.DB_MATRIX["mariadb"]["isolation"]), ("mariadb:11", "READ_COMMITTED"))
 check("REQ-009: h2 비지원", pte.compute_schema_init(None, "h2"),
       {"configured": None, "effective": "embedded", "db_type": "h2", "provision_required": None, "schema_resource": None})
+_ONB = "spring.batch.jdbc.initialize-schema"
+_OLD = "spring.batch.initialize-schema"
+check("REQ-586c: compute_schema_init reads spring.batch.initialize-schema when boot_major == 2 and jdbc key absent",
+      (pte.compute_schema_init({_OLD: "never"}, "mysql", boot_major=2)["effective"], pte.compute_schema_init({_OLD: "never"}, "mysql", boot_major=3)["effective"],
+       pte.compute_schema_init({_ONB: "always", _OLD: "never"}, "mysql", boot_major=2)["effective"], pte.compute_schema_init("always", "mysql", boot_major=2)["effective"],
+       pte.compute_schema_init(None, "mysql")["effective"]),
+      ("never", "embedded", "always", "always", "embedded"))
+check("REQ-586c: Boot 2 legacy key — configured keeps the raw value", pte.compute_schema_init({_OLD: "never"}, "postgresql", boot_major=2)["configured"], "never")
 check("REQ-009: oracle 비지원", pte.compute_schema_init("always", "oracle")["schema_resource"], None)
 
 # REQ-017: batch 섹션 — 임시 프로젝트

@@ -82,6 +82,9 @@ class Project:
     files: dict = field(default_factory=dict)     # FQN -> 파일 Path
     xml: dict = field(default_factory=dict)       # classpath 상대 경로 -> 주석을 지운 XML
     mains: list = field(default_factory=list)     # [JavaMain]
+    dependencies: dict = field(default_factory=dict)   # artifactId -> version (빌드 어댑터 dependencies(), §6.2a) — 버전 불명이면 ""
+    jar_names: tuple = ()                              # Ant·Eclipse classpath jar 파일 이름 (spring_major 증거)
+    boot_major_flag: Optional[int] = None              # 사용자 --boot-major (versions.boot_major 의 user_flag)
 
     def resolve(self, simple: str, context_fqn: str) -> Optional[str]:
         """단순명(또는 FQN) → 이 프로젝트의 FQN (context 파일 import → 같은 패키지 순). 없으면 None."""
@@ -131,28 +134,41 @@ def _read(path: Path) -> str:
         return ""
 
 
-def build_text(root: Path) -> str:
-    return "".join(re.sub(r"<!--.*?-->", "", _read(root / n), flags=re.S)
-                   for n in ("pom.xml", "build.gradle", "build.gradle.kts") if (root / n).exists())
+def build_text(root: Path, build: Optional[str] = None) -> str:
+    """pom·gradle 텍스트(주석 제거) 연결. Ant·Eclipse 는 build.xml·.classpath 텍스트도 이어 붙인다(§6.2a)."""
+    names = ["pom.xml", "build.gradle", "build.gradle.kts"]
+    if build in ("ant", "eclipse"):
+        from common_lib.build_adapters.base import ANT_ECLIPSE_TEXT_FILES      # 지연 import — build_adapters 는 module top 에서 이 모듈을 import 하지 않는다(P-6)
+        names += list(ANT_ECLIPSE_TEXT_FILES)
+    return "".join(re.sub(r"<!--.*?-->", "", _read(root / n), flags=re.S) for n in names if (root / n).exists())
 
 
-def scan_project(root) -> Project:
+def scan_project(root, layout=None, module=None, dependencies=None, jar_names=(), boot_major=None) -> Project:
+    """프로젝트 소스 스캔. layout 이 None 이면 `src/main/java`·`src/main/resources`(기존 동작, 바이트 불변),
+    있으면 `module.source_roots`·`resource_roots`(모듈 루트 기준)를 훑는다. boot_major 는 사용자 --boot-major."""
     root = Path(root)
-    proj = Project(root=root, build_text=build_text(root))
-    src = root / "src" / "main" / "java"
-    for f in (sorted(src.rglob("*.java")) if src.is_dir() else []):
-        text = mask_java(_read(f), strings=False)
-        pkg, typ = _PKG.search(text), _TYPE.search(text)
-        if not typ:
-            continue
-        fqn = ("%s.%s" % (pkg.group(1), typ.group(1))) if pkg else typ.group(1)
-        proj.classes[fqn], proj.files[fqn] = text, f
-        m = _MAIN.search(text)
-        if m:
-            proj.mains.append(JavaMain(fqn, f, text[m.end():match_brace(text, m.end() - 1)]))
-    res = root / "src" / "main" / "resources"
-    for f in (sorted(res.rglob("*.xml")) if res.is_dir() else []):
-        proj.xml[f.relative_to(res).as_posix()] = re.sub(r"<!--.*?-->", "", _read(f), flags=re.S)
+    build = getattr(layout, "build", None)
+    base = module.root(root) if module is not None else root
+    proj = Project(root=root, build_text=build_text(base, build), dependencies=dict(dependencies or {}), jar_names=tuple(jar_names or ()),
+                   boot_major_flag=boot_major)
+    if module is None:
+        src_roots, res_roots = [root / "src" / "main" / "java"], [root / "src" / "main" / "resources"]
+    else:
+        src_roots, res_roots = [base / r for r in module.source_roots], [base / r for r in module.resource_roots]
+    for src in src_roots:
+        for f in (sorted(src.rglob("*.java")) if src.is_dir() else []):
+            text = mask_java(_read(f), strings=False)
+            pkg, typ = _PKG.search(text), _TYPE.search(text)
+            if not typ:
+                continue
+            fqn = ("%s.%s" % (pkg.group(1), typ.group(1))) if pkg else typ.group(1)
+            proj.classes[fqn], proj.files[fqn] = text, f
+            m = _MAIN.search(text)
+            if m:
+                proj.mains.append(JavaMain(fqn, f, text[m.end():match_brace(text, m.end() - 1)]))
+    for res in res_roots:
+        for f in (sorted(res.rglob("*.xml")) if res.is_dir() else []):
+            proj.xml[f.relative_to(res).as_posix()] = re.sub(r"<!--.*?-->", "", _read(f), flags=re.S)
     return proj
 
 

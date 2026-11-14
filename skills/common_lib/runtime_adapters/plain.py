@@ -11,7 +11,7 @@ def entry_site(entry: dict) -> dict:
     return (entry.get("task") or {}).get("site") or entry.get("site") or (entry.get("quartz") or {}).get("site") or {}
 
 
-class PlainJava17Adapter(NonBootAdapter):
+class PlainJavaAdapter(NonBootAdapter):
     id = "plain_java17"
     runtime = "plain"
 
@@ -42,3 +42,6 @@ class PlainJava17Adapter(NonBootAdapter):
         if len(cands) > 1:
             raise AmbiguousMain([c.main for c in cands])
         return cands[0] if cands else None
+
+
+PlainJava17Adapter = PlainJavaAdapter   # 별칭 유지 (R-13: id "plain_java17" 도 골든·runtime.json 호환을 위해 그대로)

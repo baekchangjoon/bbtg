@@ -1259,6 +1259,12 @@ check("REQ-600b: --build-override precheck accepts release 8 with javac 17 (reac
       (True, 17, False, True, False, True))
 check("REQ-600b: rdt MIN_TOOL_JAVAC/MIN_TARGET_RELEASE split (17 / 8)", (rdt.MIN_TOOL_JAVAC, rdt.MIN_TARGET_RELEASE), (17, 8))
 
+_b2_cls = registry.for_lib("jobrunr")[0]
+_b2_sel = registry.select("jobrunr", _b2_cls.supported[0], 2)
+check("REQ-586c: boot2 still blocked by runtime_boot_majors (green before and after)",
+      (_b2_cls.runtime_boot_majors, any("spring-boot 2" in r for r in _b2_sel["generation_reasons"]), registry.select("jobrunr", _b2_cls.supported[0], 3)["generation_reasons"]),
+      ((3,), True, []))
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed:
