@@ -719,7 +719,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
         errs.append("--extra-sys-prop 는 KEY=VALUE 형식이어야 합니다: %r" % a.extra_sys_prop)
     scan = load_test_assets_scan(project_dir)
     invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
-    errs += invocation["errors"] + stale_support_classes(project_dir)   # 4c T12-d: env 비밀 폴백이 없는 옛 지원 클래스 사본은 실행 전에 막는다
+    errs += invocation["errors"] + stale_support_classes(project_dir, executor_build.module_test_root(project_dir, build_cli.build_options(a)))   # 4c T12-d (4d: 모듈 테스트 루트 — final-fix I-5)
     if errs:
         for e in dict.fromkeys(errs):
             print("❌ %s" % redact_text(e))

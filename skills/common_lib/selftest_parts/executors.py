@@ -452,3 +452,30 @@ def run_repackage_renamed(check, executor, stale_jar_error=None):
               ("target/app-2.jar", True, ""))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run_final_fixes(check, executor):
+    """4d 최종 리뷰 수정 (final-fix I-4·I-5). run-batch-job: 패키징 뒤 probe_stale 재검사는 범위 안 probe.required 맵이 있을 때만.
+    run-listener-tests·run-dbjob-tests: stale_support_classes 에 모듈 테스트 루트를 넘긴다(<root>/src/test/java 가 없을 때 fail-open 방지)."""
+    from common_lib.toolchain import Jdk
+    from common_lib import executor_build
+    before = json.loads((_SKILLS / executor / "selftest_support/argv_before_4d.json").read_text(encoding="utf-8"))
+    cfg = before.get("_compose_config")
+    tmp = Path(tempfile.mkdtemp(prefix="ff-%s-" % executor)).resolve()
+    tool17 = (executor_build, "tool_jdk", lambda *a, **k: Jdk(None, 17))
+    try:
+        if executor == "run-batch-job":
+            boot = boot_scratch(tmp, executor)
+            res = drive(executor, boot, [], FAKE_OK, cfg, [tool17, ("__mod__", "probe_stale", lambda *a, **k: "STALE-PROBE-X")])
+            check("final-fix I-4: run-batch-job post-packaging probe_stale only when an in-scope batch-map has probe.required "
+                  "(Boot / no probe-required maps → a stale forms-probe.json does not block)",
+                  (res["exit"], "STALE-PROBE-X" in res["stdout"]), (0, False))
+        if executor in ("run-listener-tests", "run-dbjob-tests"):
+            mm = boot_scratch(tmp, executor, name=executor + "-mm", fixture="multimodule")
+            seen = []
+            res = drive(executor, mm, ["--module", "batch-app"], FAKE_OK, cfg,
+                        [tool17, ("__mod__", "stale_support_classes", lambda *a, **k: seen.append(_norm([str(x) for x in a], mm)) or [])])
+            check("final-fix I-5: %s stale_support_classes gets the module test root (--module batch-app → <root>/batch-app/src/test/java)" % executor,
+                  (res["exit"], seen), (0, [["<P>", "<P>/batch-app/src/test/java"]]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

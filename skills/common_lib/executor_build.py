@@ -226,6 +226,16 @@ def resolve(root, opts: Optional[BuildOptions] = None, runtime: Optional[dict] =
     return BuildContext(root, cls.id, cls, adapter, layout, module, opts, runtime, java_release, list(bres["warnings"]) + list(layout.warnings))
 
 
+def module_test_root(root, opts: Optional[BuildOptions] = None) -> Optional[Path]:
+    """대상 모듈의 테스트 소스 루트(절대 경로) — run-* 사전 검사(stale 지원 클래스)용 (E-31, final-fix I-5). 빌드 판정 사유가 있으면 None
+    (그 사유는 뒤의 resolve 가 EXIT_PRECHECK 로 낸다) — 호출자는 기존 기본값(<root>/src/test/java)을 쓴다."""
+    try:
+        ctx = resolve(root, opts, None, None, check_tool=False)
+    except BuildPrecheck:
+        return None
+    return ctx.module.root(Path(root)) / ctx.module.test_source_root
+
+
 def compose_for_tests(ctx, compose) -> str:
     """테스트 JVM launch-argv 의 compose 경로 (4d Task 23). 하위 모듈 테스트는 모듈 디렉터리에서 돈다(빌드 도구의 모듈 단위 test 작업 디렉터리) —
     상대 경로면 런처의 `docker compose -f` 가 <module>/docker 를 찾는다. 모듈 "." 은 주어진 값 그대로(4c argv 바이트 동일, REQ-599c)."""

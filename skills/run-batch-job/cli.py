@@ -208,6 +208,11 @@ def inspect_rerun_hint(m: dict) -> str:
     return "inspect-batch --job %s" % m.get("name")
 
 
+def probe_required(maps) -> bool:
+    """이 실행 범위의 batch-map 중 probe.required 가 있는가 — forms-probe.json(프로젝트에 하나) 낡음 검사의 범위 조건 (E-21, final-fix I-4)."""
+    return any((m.get("probe") or {}).get("required") for m in maps)
+
+
 def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd=("docker",), service: str = "batch", profile: str = "batch",
                    map_filter=None) -> list:
     """비 Boot 실행 사전 검사 (G-I1·G-I2·S-I5) → 오류 목록(비면 통과). Boot 프로젝트면 [] (docker 호출 없음).
@@ -236,7 +241,7 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
                      for m in maps if (m.get("probe") or {}).get("required") and (entries.get(m.get("name")) or {}).get("verified") is not True]
     # 프로브 결과(forms-probe.json, 프로젝트에 하나)는 그것을 요구하는 batch-map 이 이 실행 범위에 있을 때만 본다 — 멀티 모듈에서 batch-app 을 프로브한 뒤
     # --module cron-app 으로 바꾸면 해시가 다른 모듈 jar 와 달라 무관한 실행이 막혔다(4d Task 23, E2E-V4). 단일 모듈 F2 실행(probe.required)은 그대로 검사한다.
-    stale = probe_stale(project_dir) if any((m.get("probe") or {}).get("required") for m in maps) else ""
+    stale = probe_stale(project_dir) if probe_required(maps) else ""
     if stale:
         errs.append(stale)
     cfg = compose_config(compose_path, docker_cmd=docker_cmd, profiles=(profile,))   # compose `config` 는 버전에 따라 프로필 서비스를 빼기도 하므로 명시한다(v5.6.0 은 포함 — 실측, #16)
@@ -566,7 +571,7 @@ def main():
     run_step(base + ["up", "-d"], project_dir, "인프라 기동(compose up)")                         # 인프라 (profiles 밖의 batch 는 뜨지 않음)
     if not a.skip_package:                                                                       # Dockerfile 이 COPY 할 jar 를 먼저 만든다 (E2E 스크래치에는 target/ 이 없다)
         executor_build.package_or_exit(ctx)                              # adapter.package(runtime 패키징 의도) + 비 Boot runtime.json 갱신, 실패 exit 2
-    stale = probe_stale(project_dir)                                                             # 실제로 돌 jar(패키징 뒤)가 프로브한 jar 인지 compose build 전에 다시 확인 (#2, S-I5)
+    stale = probe_stale(project_dir) if probe_required(nonboot_maps(project_dir)) else ""        # 실제로 돌 jar(패키징 뒤)가 프로브한 jar 인지 compose build 전에 다시 확인 (#2, S-I5) — forms_precheck 와 같은 범위 조건 (final-fix I-4)
     if stale:
         print("❌ %s" % stale)
         sys.exit(EXIT_PRECHECK)
