@@ -16,3 +16,6 @@ io.micrometer:micrometer-core:1.9.17
 com.fasterxml.jackson.core:jackson-databind:2.11.4
 com.fasterxml.jackson.core:jackson-core:2.11.4
 com.fasterxml.jackson.core:jackson-annotations:2.11.4
+javax.batch:javax.batch-api:1.0
+org.hdrhistogram:HdrHistogram:2.1.12
+org.latencyutils:LatencyUtils:2.0.3

@@ -21,5 +21,8 @@
 	<classpathentry kind="lib" path="lib/jackson-databind-2.11.4.jar"/>
 	<classpathentry kind="lib" path="lib/jackson-core-2.11.4.jar"/>
 	<classpathentry kind="lib" path="lib/jackson-annotations-2.11.4.jar"/>
+	<classpathentry kind="lib" path="lib/javax.batch-api-1.0.jar"/>
+	<classpathentry kind="lib" path="lib/HdrHistogram-2.1.12.jar"/>
+	<classpathentry kind="lib" path="lib/LatencyUtils-2.0.3.jar"/>
 	<classpathentry kind="output" path="bin"/>
 </classpath>
