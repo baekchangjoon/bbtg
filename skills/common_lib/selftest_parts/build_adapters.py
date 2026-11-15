@@ -1201,11 +1201,45 @@ def _ant(ctx):
           (".bbtg/build/test-reports/R1", ["build/classes"], ".bbtg/build/reports/server-coverage", {"cron4j": "", "spring-context": "5.3.39"},
            ("cron4j.jar", "spring-context-5.3.39.jar"), 8, 11))
 
+    calls23 = []
+    ant_home23 = tmp()
+    _fake_ant_dir(ant_home23)
+
+    def with_ant(fn):                                                   # 4d Task 23: resolve=True 가 Ant 를 실행하므로 가짜 ANT_HOME 아래에서 (실제 실행은 runner 주입)
+        def wrapped():
+            restore_env = _ant_env(os.environ.get("PATH", "").split(os.pathsep), ant_home23)
+            try:
+                return fn()
+            finally:
+                restore_env()
+        return wrapped
+
+    @with_ant
     def missing():
         a = adapter()
-        return _err(lambda: a.runtime_classpath(jar_root, a.layout(jar_root, BuildOptions()).module("."), BuildOptions(), True))
+        return _err(lambda: a.runtime_classpath(jar_root, a.layout(jar_root, BuildOptions()).module("."), BuildOptions(), True,
+                                                runner=lambda cmd, cwd, timeout=900: (calls23.append(list(cmd)), (0, ""))[1]))
     check("REQ-597a: ant runtime_classpath(resolve=True) without built artifact → build_failed: ant artifact missing: build/demo.jar",
           _ant_value(missing), "BuildFailed: build_failed: ant artifact missing: build/demo.jar")
+
+    # 4d Task 23 (E2E-V5 재현): prepare-test-env --resolve-classpath 는 실행기 패키징 전에 불린다 — Gradle(bbtgCopyRuntimeLibs)·Eclipse(컴파일)처럼
+    # 산출물이 없으면 Ant 대상을 실행한 뒤 확인한다 (spec D8: bbtg 가 Ant 를 직접 실행). 실행 실패는 build_failed: ant <target>
+    @with_ant
+    def runs_ant():
+        a = adapter()
+        module = a.layout(jar_root, BuildOptions()).module(".")
+        want = a.package(jar_root, module, "plain_jar", BuildOptions()).argv
+
+        def build(cmd, cwd, timeout=900):
+            _write(Path(cwd), "build/demo.jar")
+            return 0, ""
+        cp = a.runtime_classpath(jar_root, module, BuildOptions(), True, runner=build)
+        failed = _err(lambda: a.runtime_classpath(jar_root, module, BuildOptions(), True))      # 산출물이 이제 있으니 다시 돌리지 않는다
+        (jar_root / "build" / "demo.jar").unlink()
+        bad = _err(lambda: a.runtime_classpath(jar_root, module, BuildOptions(), True, runner=lambda cmd, cwd, timeout=900: (1, "BUILD FAILED\nboom")))
+        return calls23[:1] == [want], cp.app_artifact, cp.strategy, failed is None, (bad or "").splitlines()[0] if bad else bad
+    check("REQ-597a: ant runtime_classpath(resolve=True) runs the Ant package step when the artifact is missing (runner), then copies ordered lib; ant failure → build_failed: ant <target>",
+          _ant_value(runs_ant), (True, "build/demo.jar", "copy_dependencies", True, "BuildFailed: build_failed: ant jar"))
 
     def tests_step():
         a = adapter()

@@ -169,7 +169,9 @@ class AntAdapter(BuildAdapter):
 
     def runtime_classpath(self, root, module, opts, resolve, runner=None):
         """spec §4.2·§4.6: 실행 classpath = 컴파일 classpath(테스트 전용 jar 제외) + 산출물. resolve=False 는 지금 디스크 기준 이름 예측(복사 없음),
-        resolve=True 는 산출물 존재 확인(없으면 build_failed: ant artifact missing) 뒤 ordered_lib 복사. Ant 는 이 단계에서 실행하지 않는다(runner 미사용)."""
+        resolve=True 는 산출물이 없으면 먼저 Ant 대상(package)을 실행하고(4d Task 23 — prepare-test-env --resolve-classpath 는 실행기 패키징 전에 불린다,
+        Gradle bbtgCopyRuntimeLibs·Eclipse 컴파일과 같다; spec D8) 산출물 존재 확인(없으면 build_failed: ant artifact missing) 뒤 ordered_lib 복사.
+        runner(argv, cwd, timeout) → (rc, out) 를 주면 그것으로, 없으면 빌드 JDK env 로 직접 실행한다."""
         root = Path(root)
         res = self._resolve(root, self._opts(root, opts))
         app_rel = _rel(root, res.artifact_path)
@@ -179,9 +181,27 @@ class AntAdapter(BuildAdapter):
         if not resolve:
             return ClasspathResult(strategy, app_rel, lib_rel, (head,) + ordered_names(entries), {"resolved": False})
         if not Path(res.artifact_path).exists():
+            self._run_package(root, module, opts, runner)
+        if not Path(res.artifact_path).exists():
             raise BuildFailed("build_failed: ant artifact missing: %s" % app_rel)
         names = ordered_lib(entries, root / lib_rel)
         return ClasspathResult(strategy, app_rel, lib_rel, (head,) + names, {"resolved": True})
+
+    def _run_package(self, root, module, opts, runner=None):
+        """Ant 대상 실행 (ant 없음 → BuildUnsupported, 실패 → build_failed: ant <target> + 출력 꼬리)."""
+        import os
+        import subprocess
+        step = self.package(root, module, "plain_jar", opts)
+        if runner is not None:
+            rc, out = runner(step.argv, root, 900)
+        else:
+            try:
+                proc = subprocess.run(step.argv, cwd=str(root), env={**os.environ, **(step.env or {})}, capture_output=True, text=True, timeout=900)
+                rc, out = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+            except subprocess.TimeoutExpired:
+                rc, out = 124, "timeout 900s"
+        if rc != 0:
+            raise BuildFailed("build_failed: ant %s\n" % step.argv[-1] + "\n".join(str(out).splitlines()[-30:]))
 
     def test_step(self, root, module, test_classes, invocation, sys_props, env, opts):
         inv = dict(invocation or {})
