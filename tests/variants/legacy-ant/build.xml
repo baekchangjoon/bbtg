@@ -12,7 +12,7 @@
 
     <target name="compile">
         <mkdir dir="${build.dir}/classes"/>
-        <javac srcdir="${src.dir}" destdir="${build.dir}/classes" release="8" classpathref="cp" includeantruntime="false"/>
+        <javac srcdir="${src.dir}" destdir="${build.dir}/classes" release="8" debug="true" classpathref="cp" includeantruntime="false"/>
         <copy todir="${build.dir}/classes">
             <fileset dir="${src.dir}" excludes="**/*.java"/>
         </copy>
