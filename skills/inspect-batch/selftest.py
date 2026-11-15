@@ -5146,8 +5146,8 @@ try:
     _r_bu = _cli23m._ant_line_reason("ant", Path("/x"), None)
 finally:
     _ant23m.AntAdapter.line_numbers = _saved23m
-check("REQ-597a(fix M1): _ant_line_reason — unexpected exception → no-lines reason (fail closed); BuildUnsupported → None (layout_reason reports it); non-ant → None",
-      (_r_boom == _cli23m.ANT_NO_LINES, _r_bu, _cli23m._ant_line_reason("maven", Path("/x"), None), _cli23m.ANT_NO_LINES == _LINE23), (True, None, None, True))
+check("REQ-597a(fix M1, final-fix m-2): _ant_line_reason — unexpected exception → no-lines reason + ' (internal: <type>)' (fail closed, prefix kept); BuildUnsupported → None (layout_reason reports it); non-ant → None",
+      (_r_boom == _cli23m.ANT_NO_LINES + " (internal: RuntimeError)", _r_bu, _cli23m._ant_line_reason("maven", Path("/x"), None), _cli23m.ANT_NO_LINES == _LINE23), (True, None, None, True))
 _src23m = (_SKILL / "cli.py").read_text(encoding="utf-8")
 check("REQ-597a(fix M2c): _list computes the ant line-number reason once per scope (not per entry)",
       ("_ant_line_reason(build_id, root, opts))" in _src23m.split("def _list(", 1)[1].split("\ndef ", 1)[0].split("for e in", 1)[-1]), False)

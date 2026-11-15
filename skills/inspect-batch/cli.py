@@ -170,8 +170,8 @@ def _ant_line_reason(build_id, root, opts):
         return None if AntAdapter().line_numbers(root, opts) else ANT_NO_LINES
     except (BuildUnsupported, AntModelError):                    # 빌드 파일 판정 실패 — layout_reason 이 그 사유로 막는다
         return None
-    except Exception:                                            # noqa: BLE001 — 예상 밖 결함은 fail closed (줄 번호를 확인하지 못했다)
-        return ANT_NO_LINES
+    except Exception as exc:                                     # noqa: BLE001 — 예상 밖 결함은 fail closed (줄 번호를 확인하지 못했다)
+        return "%s (internal: %s)" % (ANT_NO_LINES, type(exc).__name__)   # final-fix m-2: 접두(ANT_NO_LINES)는 그대로, 원인 예외 종류만 덧붙인다
 
 
 def _agent_sites(entry: dict) -> bool:
