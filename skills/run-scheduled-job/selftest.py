@@ -1734,6 +1734,13 @@ check("REQ-600b: run-scheduled-job tool_javac = --javac > --tool-java-home/BBTG_
       (_got23b, "agent_build.build_agent(out_dir, tool_javac(a))" in _src23b, "javac = tool_javac(a)" in _src23b),
       ((str(_tj23 / "bin" / "javac"), "/x/javac", str(_tj23 / "bin" / "javac")), True, True))
 
+# 4d Task 23 (E2E-V5 재현): Ant/Eclipse 테스트 단계(junit_runner call)는 test_step 을 만들 때의 env 를 쓴다 — 비밀 env(BBTG_DB_PASSWORD·BBTG_DB_ADMIN_PASSWORD)를
+# test_step 이전에 합쳐야 한다(이전에는 실행 직전에만 합쳐 argv 단계에만 갔고, Ant 테스트의 Db 는 'using password: NO' 로 실패했다)
+_m23c = _src23b.split("def main(", 1)[-1]
+_i_secret, _i_step = _m23c.find("**secret_env(db_password, admin_password)}"), _m23c.find("step = ctx.test_step(a.test_classes, invocation, props, fenv)")
+check("REQ-599d: run-scheduled-job merges secret_env into the test env before ctx.test_step (call steps capture env at creation)",
+      (_i_secret >= 0, _i_step >= 0, 0 <= _i_secret < _i_step), (True, True, True))
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))

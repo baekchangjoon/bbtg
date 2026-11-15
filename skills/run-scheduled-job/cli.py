@@ -704,6 +704,7 @@ def main():
         + broker_sys_props(cfg, extras) + tag_props(a.include_tags, build)
     fprops, fenv = forms_run_config(project_dir, cdir, nonboot, db_password, env_db_password, admin_password)   # 4b: agent·overlay 디렉터리, 비 Boot 표식 + 비밀은 env 로만 (spec §10)
     props += fprops + ctx.resource_props()                              # 4d Task 15: -Dbbtg.resource.roots
+    fenv = {**fenv, **secret_env(db_password, admin_password)}   # 관리자(T12-c)·앱 DB(T12-e) 비밀번호는 env 로만 — test_step 전에 합친다(Ant/Eclipse call 단계는 생성 시 env 를 쓴다, 4d Task 23)
     try:
         step = ctx.test_step(a.test_classes, invocation, props, fenv)
     except executor_build.BuildPrecheck as exc:
@@ -746,7 +747,6 @@ def main():
             _fail(stale)
     run_step(base + ["build"] + services_to_build, project_dir, "%s 이미지 빌드" % "/".join(services_to_build))   # compose 모델에 있는 서비스만 (spec §10)
     print("  테스트 실행: %s" % (" ".join(redact_sys_props(cmd)) if cmd is not None else step.label))
-    fenv = {**fenv, **secret_env(db_password, admin_password)}   # 관리자(T12-c)·앱 DB(T12-e) 비밀번호는 env 로만 — TestSchema·Db 계열 env 폴백
     rc, out, err, timed_out, leaked_on_timeout = executor_build.run_test(                                   # 비밀은 env 로 (E-20)
         step, lambda argv: run_test_process(argv, project_dir, a.test_timeout, run_id, graceful=True, env={**(step.env or {}), **fenv} or None),
         timeout=a.test_timeout, run_id=run_id, graceful=True)          # call 단계(Ant·Eclipse junit_runner)도 --test-timeout
