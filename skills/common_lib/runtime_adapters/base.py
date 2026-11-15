@@ -222,9 +222,26 @@ def base_package(project: Project) -> str:
     return ".".join(common)
 
 
-def default_runner(cmd: list, cwd: Path, timeout: int = 900) -> tuple:
-    p = subprocess.run([str(c) for c in cmd], cwd=str(cwd), capture_output=True, text=True, timeout=timeout)
+def default_runner(cmd: list, cwd: Path, timeout: int = 900, env: Optional[dict] = None) -> tuple:
+    """env 가 있으면 os.environ 위에 덮는다 (빌드 JDK — final-fix I-2). 없으면 상속 그대로."""
+    p = subprocess.run([str(c) for c in cmd], cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
+                       env={**os.environ, **env} if env else None)
     return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+def call_runner(runner, cmd: list, cwd: Path, timeout: int = 900, env: Optional[dict] = None) -> tuple:
+    """runner(cmd, cwd, timeout[, env=]) — env 를 받는 runner(default_runner·selftest CLASSPATH_RUNNER 훅)에만 env 를 넘긴다.
+    3인자 runner(기존 주입 훅)는 그대로 부른다."""
+    if env:
+        import inspect
+        try:
+            params = inspect.signature(runner).parameters
+            accepts = "env" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+        except (TypeError, ValueError):
+            accepts = False
+        if accepts:
+            return runner(cmd, cwd, timeout, env=env)
+    return runner(cmd, cwd, timeout)
 
 
 def find_jdeps() -> Optional[str]:

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from common_lib import forms, source_layout
-from common_lib.build_adapters import registry
+from common_lib.build_adapters import reasons, registry
 from common_lib.build_adapters.base import BuildFailed, BuildOptions, BuildStep, BuildUnsupported, run_build_step
 from common_lib.java_level import MIN_TOOL_JAVAC, resolve_release
 from common_lib.toolchain import TOOL_JDK_BUILDS, build_jdk, jdk_env, tool_jdk, tool_jdk_reason   # TOOL_JDK_BUILDS 정본은 toolchain (Task 20)
@@ -29,6 +29,7 @@ RUNTIME_JSON = Path(".bbtg") / "artifacts" / "test-env" / "runtime.json"
 PACKAGE_LABEL = "패키징"
 TRACE: Optional[list] = None
 CLASSPATH_RUNNER = None
+MODULE_MISMATCH = "--module %s differs from runtime.json module %s — re-run prepare-test-env --module %s"
 
 
 class BuildPrecheck(Exception):
@@ -116,7 +117,8 @@ class BuildContext:
     def run_package(self) -> None:
         """패키징 실행 + 비 Boot 면 runtime.json jar_digest·lib_dir 갱신 (M-I5). 실패는 BuildFailed·ClasspathError 가 그대로 올라간다."""
         step = self.package_step()
-        print("  패키징: %s" % self.package_text())
+        from common_lib.coverage_tools import redact_text                # final-fix m-1: -D 비밀값(ant_properties 등)을 그대로 찍지 않는다
+        print("  패키징: %s" % redact_text(self.package_text()))
         run_build_step(step)
         refresh_runtime_json(self)
 
@@ -156,10 +158,11 @@ class BuildContext:
             step = self.adapter.test_step(self.root, self.module, test_classes, invocation, list(props), dict(env or {}), self.opts)
         except BuildUnsupported as exc:
             raise BuildPrecheck(str(exc))
-        if self.opts.build_java_home:                                    # spec §6.4: 생성 테스트도 빌드 JDK 로 (없으면 env 바이트 동일)
+        if self.opts.build_java_home:                                    # spec §6.4: argv 테스트 단계(Maven·Gradle)는 빌드 JDK 로 (없으면 env 바이트 동일).
+            # Ant·Eclipse call 단계는 이 env 를 JUnit Console 에 쓰지 않는다 — junit_runner 는 도구 JDK + javac --release N (설계, E-11 정정)
             step.env = {**(step.env or {}), **jdk_env(build_jdk(self.opts.build_java_home), base={"PATH": os.environ.get("PATH", "")})}
         _trace("test", list(step.argv) if step.argv is not None else "<call>")
-        _trace("test_java_home", (step.env or {}).get("JAVA_HOME") if self.opts.build_java_home else None)
+        _trace("test_java_home", (step.env or {}).get("JAVA_HOME") if self.opts.build_java_home else None)   # step.env 의 JAVA_HOME (call 단계에서는 Console 의 JDK 가 아니다)
         return step
 
     def server_dir(self, override: str = "") -> Path:
@@ -198,6 +201,9 @@ def resolve(root, opts: Optional[BuildOptions] = None, runtime: Optional[dict] =
         layout = adapter.layout(root, opts)
     except BuildUnsupported as exc:
         raise BuildPrecheck(str(exc))
+    if opts.module and runtime.get("module") and source_layout._norm_rel(str(opts.module)) != source_layout._norm_rel(str(runtime["module"])):
+        raise BuildPrecheck(MODULE_MISMATCH % (source_layout._norm_rel(str(opts.module)), source_layout._norm_rel(str(runtime["module"])),
+                                               source_layout._norm_rel(str(opts.module))))   # final-fix I-1: runtime.json(compose·jar)은 다른 모듈 것
     wanted = source_layout._norm_rel(str(opts.module or runtime.get("module") or "."))
     try:
         module = layout.module(wanted)
@@ -214,6 +220,9 @@ def resolve(root, opts: Optional[BuildOptions] = None, runtime: Optional[dict] =
         reason = tool_jdk_reason(tool_jdk(opts.tool_java_home), java_release or MIN_TOOL_JAVAC)
         if reason:
             raise BuildPrecheck(reason)
+    if cls.id in TOOL_JDK_BUILDS and runtime.get("runtime") == "boot":   # final-fix m-3 (spec §4.5, 도구 JDK 사유 뒤): runtime.json boot × Ant·Eclipse
+        # runtime.json 이 없을 때는 막지 않는다(run-scheduled-job module_test_root 등 정적 조회가 쓴다) — 그때 Boot 패키징은 package_step 이 같은 사유로 막는다
+        raise BuildPrecheck(reasons.reason(reasons.BOOT_REQUIRES_MAVEN_OR_GRADLE, cls.id))
     return BuildContext(root, cls.id, cls, adapter, layout, module, opts, runtime, java_release, list(bres["warnings"]) + list(layout.warnings))
 
 
@@ -274,7 +283,7 @@ def package_or_exit(ctx) -> None:
     except (ClasspathError, BuildFailed) as exc:
         print("❌ %s" % redact_text(str(exc)))
         sys.exit(EXIT_BUILD)
-    except BuildPrecheck as exc:
+    except (BuildPrecheck, BuildUnsupported) as exc:                    # final-fix I-3: 패키징 뒤 사유(gradle jar ambiguous 등)도 사전 검사 실패
         print("❌ %s" % redact_text(str(exc)))
         sys.exit(EXIT_PRECHECK)
 

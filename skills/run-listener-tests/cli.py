@@ -785,7 +785,8 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
                                                      "rabbitmqctl"], ensure_ascii=False)] if use_ctl else []) \
         + extras + tag_props(a.include_tags, build) + ctx.resource_props()   # 4d Task 15: -Dbbtg.resource.roots
     try:
-        step = ctx.test_step(a.test_classes, invocation, props, {})
+        # final-fix m-3: Ant·Eclipse call 단계(junit_runner)는 생성 시 env 를 쓴다 — 관리자·앱 DB 비밀번호를 그때 합친다 (env 로만, T12-c)
+        step = ctx.test_step(a.test_classes, invocation, props, admin_env(admin_password, db_password) if ctx.build in executor_build.TOOL_JDK_BUILDS else {})
     except executor_build.BuildPrecheck as exc:
         _fail(str(exc))
     cmd = step.argv

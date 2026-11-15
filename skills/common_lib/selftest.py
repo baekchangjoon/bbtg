@@ -3481,6 +3481,10 @@ _sp_wiring.run(check, _skips, (JAVAC, JAVA))
 from common_lib.selftest_parts import junit_runner as _sp_junit  # noqa: E402
 _sp_junit.run(check, _skips, (JAVAC, JAVA))
 
+# 4d 최종 리뷰 수정 (final-fix I-1·I-2·I-3·m-1·m-3)
+from common_lib.selftest_parts import final_fixes as _sp_final  # noqa: E402
+_sp_final.run(check, _skips, (JAVAC, JAVA))
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

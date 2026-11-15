@@ -12,7 +12,7 @@ from pathlib import Path
 
 from common_lib import source_layout as sl
 from common_lib.build_adapters import reasons
-from common_lib.build_adapters.base import (BuildAdapter, BuildFailed, BuildStep, BuildUnsupported, ClasspathResult, as_unsupported,
+from common_lib.build_adapters.base import (BuildAdapter, BuildFailed, BuildStep, BuildUnsupported, ClasspathResult, as_unsupported, build_jdk_env,
                                             evidence, module_prefix)
 
 LEGACY = {"boot_fat_jar": ["./gradlew", "-q", "bootJar"], "plain_jar": ["./gradlew", "-q", "jar"]}   # R-20 고정 리터럴 (영구)
@@ -85,9 +85,10 @@ class GradleAdapter(BuildAdapter):
         if packaging not in ("boot_fat_jar", "plain_jar"):
             raise ValueError("packaging must be boot_fat_jar|plain_jar: %s" % packaging)
         if packaging == "boot_fat_jar":
-            return BuildStep(argv=[gradle_cmd(root), "-q", sl.gradle_task_path(module, "bootJar")], cwd=Path(root), label="gradle bootJar")
+            return BuildStep(argv=[gradle_cmd(root), "-q", sl.gradle_task_path(module, "bootJar")], cwd=Path(root),
+                             env=build_jdk_env(opts) or {}, label="gradle bootJar")
         return BuildStep(argv=[gradle_cmd(root), "-q", "--init-script", str(INIT_SCRIPT), sl.gradle_task_path(module, COPY_TASK)],
-                         cwd=Path(root), label="gradle " + COPY_TASK)
+                         cwd=Path(root), env=build_jdk_env(opts) or {}, label="gradle " + COPY_TASK)
 
     @staticmethod
     def _select_jar(root: Path, module) -> str:
@@ -107,7 +108,7 @@ class GradleAdapter(BuildAdapter):
         from common_lib.runtime_adapters import base as rt               # 지연 import (P-6)
         root = Path(root)
         step = self.package(root, module, "plain_jar", opts)           # gradle 없음 → BuildUnsupported (실행 전)
-        rc, out = (runner or rt.default_runner)(step.argv, root, 900)   # 최신이면 UP-TO-DATE — jar + build/bbtg-lib 를 보장한다
+        rc, out = rt.call_runner(runner or rt.default_runner, step.argv, root, 900, step.env or None)   # 최신이면 UP-TO-DATE — jar + build/bbtg-lib 를 보장한다 (빌드 JDK env — I-2)
         if rc != 0:
             raise BuildFailed("build_failed: gradle %s\n" % COPY_TASK + "\n".join(str(out).splitlines()[-30:]))
         jar = self._select_jar(root, module)

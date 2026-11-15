@@ -14,7 +14,7 @@ from typing import Optional
 
 from common_lib import source_layout as sl
 from common_lib.build_adapters import reasons
-from common_lib.build_adapters.base import (BuildAdapter, BuildFailed, BuildOptions, BuildStep, BuildUnsupported,
+from common_lib.build_adapters.base import (BuildAdapter, BuildFailed, BuildOptions, BuildStep, BuildUnsupported, build_jdk_env,
                                             ClasspathResult, as_unsupported, evidence, module_prefix)
 
 COPY_DEPS = ["mvn", "-q", "dependency:copy-dependencies", "-DincludeScope=runtime", "-DoutputDirectory=target/bbtg-lib"]
@@ -114,7 +114,7 @@ class MavenAdapter(BuildAdapter):
         if packaging not in ("boot_fat_jar", "plain_jar"):
             raise ValueError("packaging must be boot_fat_jar|plain_jar: %s" % packaging)
         argv = [self._cmd(root, module), "-q", "-DskipTests"] + self._pl(module) + self._profiles(opts) + ["package"]
-        return BuildStep(argv=argv, cwd=Path(root), label="maven package")
+        return BuildStep(argv=argv, cwd=Path(root), env=build_jdk_env(opts) or {}, label="maven package")
 
     def copy_deps_argv(self, root, module, opts) -> list:
         """R-2: 비 Boot 2단계의 두 번째 — 모듈 "." 이고 프로필이 없으면 COPY_DEPS 바이트 동일(모듈 "." + 프로필은 -P 만 더한다).
@@ -188,7 +188,7 @@ class MavenAdapter(BuildAdapter):
         runtime_adapters.base.resolve_nonboot_classpath 의 프로브 폴백(force=copy_dependencies)이 jar 판정 없이 이 단계만 부른다(R-F5)."""
         from common_lib.runtime_adapters import base as rt               # 지연 import (P-6)
         root = Path(root)
-        rc, out = (runner or rt.default_runner)(self.copy_deps_argv(root, module, opts), root, 900)
+        rc, out = rt.call_runner(runner or rt.default_runner, self.copy_deps_argv(root, module, opts), root, 900, build_jdk_env(opts))   # 빌드 JDK env (I-2)
         if rc != 0:
             raise BuildFailed("build_failed: maven copy-dependencies\n" + "\n".join(str(out).splitlines()[-30:]))
         return module_prefix(module) + LIB_DIR

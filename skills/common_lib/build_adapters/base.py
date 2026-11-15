@@ -104,6 +104,14 @@ def has_legacy_build_marker(directory) -> bool:
     return (base / "build.xml").is_file() or (base / ".classpath").is_file()
 
 
+def build_jdk_env(opts) -> Optional[dict]:
+    """--build-java-home(또는 BBTG_BUILD_JAVA_HOME)가 있으면 그 JDK 의 JAVA_HOME·PATH env (toolchain.jdk_env), 없으면 None(상속 그대로, spec §6.4).
+    Maven·Gradle package()·classpath 재빌드 runner 에 쓴다 (final-fix I-2, Ant 와 같은 규칙). javac 를 띄우지 않는다."""
+    from common_lib import toolchain                                   # 지연 import (toolchain → run_resources)
+    home = getattr(opts, "build_java_home", None) or os.environ.get(toolchain.ENV_BUILD) or None
+    return toolchain.jdk_env(toolchain.Jdk(home, 0)) if home else None
+
+
 def module_prefix(module: Module) -> str:
     """R-22: 프로젝트 루트 기준 상대 경로의 모듈 접두 ("." 이면 "")."""
     return "" if module.path in (".", "") else module.path.rstrip("/") + "/"
