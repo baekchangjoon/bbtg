@@ -202,7 +202,7 @@ def ordered_lib(entries, dest) -> tuple:
     for src, name in zip(uniq, names):
         target = dest / name.split("/", 1)[1]
         if src.is_dir():
-            shutil.copytree(src, target)
+            shutil.copytree(src, target, symlinks=True)        # 심볼릭 링크는 링크로 (자기 참조 루프 재귀 방지)
         else:
             shutil.copy2(src, target)
     (dest / CLASSPATH_LIST).write_text("".join(n + "\n" for n in names), encoding="utf-8")

@@ -28,13 +28,15 @@ _OPTS_BY_ROOT: dict = {}
 
 
 def ant_file_of(root, opts=None):
-    """R-24: `--ant-file`(루트 기준 상대 또는 절대)이 가리키는 파일이 있으면 그것, 아니면 루트 build.xml (없으면 None)."""
+    """R-24: `--ant-file`(루트 기준 상대 또는 절대)이 있으면 그 파일 — 없는 파일이면 BuildUnsupported(ant build file unreadable: <값>),
+    루트 build.xml 로 물러나지 않는다(fix round 1). 옵션이 없으면 루트 build.xml (없으면 None)."""
     root = Path(root)
     if opts is not None and getattr(opts, "ant_file", None):
         candidate = Path(opts.ant_file)
         candidate = candidate if candidate.is_absolute() else root / candidate
         if candidate.is_file():
             return candidate
+        raise BuildUnsupported(reasons.reason(reasons.ANT_BUILD_UNREADABLE, opts.ant_file))
     default = root / "build.xml"
     return default if default.is_file() else None
 
@@ -67,12 +69,12 @@ class AntAdapter(BuildAdapter):
 
     def detect(self, root, opts=None):
         root = Path(root)
-        found = ant_file_of(root, opts)
-        if found is None:
-            return None
-        if opts is not None and getattr(opts, "ant_file", None) and found != root / "build.xml":
-            return evidence(10, ["ant_file: %s" % opts.ant_file])
-        return evidence(10, ["build.xml"])
+        if opts is not None and getattr(opts, "ant_file", None):           # 사용자가 지정한 build 파일 — 없으면 layout 이 사유를 낸다(물러나지 않음)
+            found = Path(opts.ant_file) if Path(opts.ant_file).is_absolute() else root / opts.ant_file
+            if not found.is_file() or found != root / "build.xml":
+                return evidence(10, ["ant_file: %s" % opts.ant_file])
+            return evidence(10, ["build.xml"])
+        return evidence(10, ["build.xml"]) if ant_file_of(root, None) is not None else None
 
     def legacy_argv(self, packaging):
         if packaging not in ("boot_fat_jar", "plain_jar"):

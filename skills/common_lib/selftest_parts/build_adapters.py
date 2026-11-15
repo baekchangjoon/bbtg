@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import dataclasses
 import inspect
+import json
 import os
 import shutil
 import subprocess
@@ -1207,6 +1208,79 @@ def _ant(ctx):
         module = adapter().layout(jar_root, BuildOptions()).module(".")
         return registry.interim_reason(AntAdapter, jar_root, module, BuildOptions())
     check("REQ-599a: interim reason no longer applies to ant layout/classpath (registry.interim_reason → None)", _ant_value(interim), None)
+
+    # ── Fix round 1 ──
+    miss_root = tmp({"build.xml": _ANT_JAR_XML})
+    miss_opts = BuildOptions(ant_file="nosuch/custom.xml")
+    check("REQ-597a: --ant-file set but missing → build_unsupported: ant build file unreadable: <path> (no fallback to root build.xml)",
+          (_err(lambda: adapter().layout(miss_root, miss_opts)), registry.classify(miss_root, None, miss_opts)["build"]),
+          ("BuildUnsupported: build_unsupported: ant build file unreadable: nosuch/custom.xml", "ant"))
+
+    dx_root = tmp({"build.xml": '<project name="p" default="compile">'
+                                '<path id="cp"><fileset dir="lib"/></path>'
+                                '<path id="raw"><fileset dir="lib" defaultexcludes="no" includes="**/.DS_Store"/></path>'
+                                '<target name="compile"><javac srcdir="src" destdir="build/classes" classpathref="cp"/></target></project>',
+                   "lib/a.jar": "", "lib/.DS_Store": "", "lib/._a.jar": "", "lib/b.jar~": "", "lib/#c#": "", "lib/.#d": "", "lib/%e%": "",
+                   "lib/CVS/x.jar": "", "lib/.svn/x.jar": "", "lib/.git/x.jar": "", "lib/.hg/x.jar": "", "lib/.bzr/x.jar": ""})
+
+    def dx():
+        m = am()
+        model = m.parse(dx_root / "build.xml", {})
+        return ([_rel(dx_root, p) for p in m.classpath_entries(model, m.javac_of(model, "compile"), dx_root)],
+                [_rel(dx_root, p) for p in m._fileset(model, model.paths["raw"][0] if isinstance(model.paths["raw"], tuple) else list(model.paths["raw"])[0])])
+    check("REQ-602a: fileset applies Ant default excludes (.DS_Store, ._*, *~, #*#, .#*, %*%, CVS/.svn/.git/.hg/.bzr); defaultexcludes=\"no\" keeps them",
+          _ant_value(dx), (["lib/a.jar"], ["lib/.DS_Store"]))
+
+    def drift():
+        from common_lib import executor_build as eb
+        from common_lib.build_adapters.ant import AntAdapter
+        a = AntAdapter()
+        layout = a.layout(ol_root, BuildOptions())
+        module = layout.module(".")
+        static = a.runtime_classpath(ol_root, module, BuildOptions(), False)
+        rt = {"runtime": "plain", "adapter": "plain_java17", "build": "ant", "strategy": "copy_dependencies", "jar": None,
+              "lib_dir": ".bbtg/build/lib", "entrypoint": ["java", "-cp", "/bbtg-overlay:" + ":".join("/app/" + e for e in static.entries)]}
+        path = ol_root / ".bbtg/artifacts/test-env/runtime.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(rt), encoding="utf-8")
+        ctx = eb.BuildContext(ol_root, "ant", AntAdapter, a, layout, module, BuildOptions(), rt, 8)
+        same = eb.refresh_runtime_json(ctx) is not None
+        _write(ol_root, "lib2/c.jar", "C")                       # 빌드가 classpath 에 jar 를 더 만들었다 (Ivy retrieve 등)
+        changed = _err(lambda: eb.refresh_runtime_json(ctx))
+        (ol_root / "lib2/c.jar").unlink()
+        return same, changed
+    check("REQ-602a: executor refresh_runtime_json — ordered entries equal to the stored compose -cp pass; a drifted ant classpath → precheck 'ant classpath changed after build — re-run prepare-test-env --resolve-classpath'",
+          _ant_value(drift), (True, "BuildPrecheck: ant classpath changed after build — re-run prepare-test-env --resolve-classpath"))
+
+    xxe_root = tmp({"build.xml": '<?xml version="1.0"?>\n<!DOCTYPE project [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]>\n'
+                                 '<project name="p" default="t"><target name="t"/></project>'})
+    xxe_imp = tmp({"build.xml": '<project name="p" default="compile"><import file="x.xml"/>'
+                                '<target name="compile"><javac srcdir="src" destdir="build/classes"/></target></project>',
+                   "x.xml": '<!DOCTYPE project [<!ENTITY a "a">]><project name="x"/>'})
+    check("REQ-597a: <!ENTITY in a DOCTYPE (build file or import) → build_unsupported: ant build file unreadable (billion-laughs guard)",
+          (_err(lambda: adapter().layout(xxe_root, BuildOptions())), _err(lambda: adapter().layout(xxe_imp, BuildOptions()))),
+          ("BuildUnsupported: build_unsupported: ant build file unreadable: build.xml", "BuildUnsupported: build_unsupported: ant build file unreadable: build.xml"))
+
+    tj_root = tmp({"build.xml": '<project name="p" default="all">'
+                                '<target name="compile"><javac srcdir="src" destdir="build/classes"/></target>'
+                                '<target name="all" depends="compile"><jar destfile="build/latest-app.jar"/><jar destfile="build/app-tests.jar"/>'
+                                '<jar destfile="build/attestation.jar"/><jar destfile="build/app-sources.jar"/><jar destfile="build/test_app.jar"/></target></project>'})
+    check("REQ-597b: artifact test-jar filter is anchored (-tests/test_ excluded; latest-app.jar, attestation.jar kept)",
+          _ant_value(lambda: (lambda m: _rel(tj_root, m.artifact(m.parse(tj_root / "build.xml", {}), "all")[1]))(am())), "build/attestation.jar")
+
+    ln_root = tmp({"build.xml": '<project name="p" default="jar"><path id="cp"><pathelement location="loopdir"/></path>'
+                                '<target name="compile"><javac srcdir="src" destdir="build/classes" classpathref="cp"/></target>'
+                                '<target name="jar" depends="compile"><jar destfile="build/app.jar"/></target></project>',
+                   "loopdir/x.txt": "x", "build/app.jar": "PK"})
+    os.symlink(str(ln_root / "loopdir"), str(ln_root / "loopdir" / "self"))
+
+    def loop():
+        a = adapter()
+        cp = a.runtime_classpath(ln_root, a.layout(ln_root, BuildOptions()).module("."), BuildOptions(), True)
+        copied = ln_root / ".bbtg/build/lib/000-loopdir"
+        return cp.entries, (copied / "self").is_symlink(), (copied / "x.txt").read_text()
+    check("REQ-602a: ordered_lib copies directory entries with symlinks preserved (no loop recursion)",
+          _ant_value(loop), (("app.jar", "lib/000-loopdir"), True, "x"))
 
 
 _SECTIONS = [

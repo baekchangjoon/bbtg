@@ -239,6 +239,23 @@ def resolve(root, opts: Optional[BuildOptions] = None, runtime: Optional[dict] =
     return BuildContext(root, cls.id, cls, adapter, layout, module, opts, runtime, java_release, list(bres["warnings"]) + list(layout.warnings))
 
 
+CLASSPATH_CHANGED = "%s classpath changed after build — re-run prepare-test-env --resolve-classpath"
+
+
+def _check_ordered_entries(ctx: BuildContext, data: dict, cp) -> None:
+    """Ant·Eclipse 순서 보존 항목(cp.entries)이 runtime.json(=compose) entrypoint 의 명시 -cp 와 다르면 BuildPrecheck (Task 19 fix round 1).
+    compose 파일·Dockerfile 은 prepare-test-env 만 쓰므로 여기서 다시 쓰지 않는다(판정: 고쳐 쓰기 대신 사전 검사 실패). entries 가 없거나
+    entrypoint 에 -cp 가 없으면(Maven·Gradle·4c 입력) 검사하지 않는다."""
+    entries = tuple(getattr(cp, "entries", ()) or ())
+    argv = data.get("entrypoint") if isinstance(data.get("entrypoint"), list) else []
+    if not entries or "-cp" not in argv or argv.index("-cp") + 1 >= len(argv):
+        return
+    stored = argv[argv.index("-cp") + 1]
+    fresh = "/bbtg-overlay:" + ":".join("/app/" + str(e) for e in entries)     # render_plain.render_entrypoint 와 같은 꼴
+    if stored != fresh:
+        raise BuildPrecheck(CLASSPATH_CHANGED % ctx.build)
+
+
 def refresh_runtime_json(ctx: BuildContext, runner=None) -> Optional[dict]:
     """비 Boot 재패키징 직후 adapter.runtime_classpath(resolve=True) 를 다시 돌려 runtime.json 의 jar_digest·lib_dir 을 갱신한다
     (prepare-test-env --resolve-classpath 와 같은 함수 — M-I5: 그대로 두면 run-scheduled-job 사전 검사가 stale jar 로 막는다). Boot·runtime.json 없음이면 None."""
@@ -250,6 +267,7 @@ def refresh_runtime_json(ctx: BuildContext, runner=None) -> Optional[dict]:
         cp = ctx.adapter.runtime_classpath(ctx.root, ctx.module, ctx.opts, True, runner or CLASSPATH_RUNNER)
     except NotImplementedError:
         raise BuildPrecheck(_interim(ctx.adapter_cls))
+    _check_ordered_entries(ctx, data, cp)
     from common_lib.coverage_tools import jar_content_digest
     jar = cp.app_artifact if cp.app_artifact and cp.strategy != "classes_dir" and (ctx.root / cp.app_artifact).is_file() else data.get("jar")
     digest = jar_content_digest(ctx.root / jar) if jar else None

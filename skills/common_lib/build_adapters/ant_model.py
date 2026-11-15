@@ -2,6 +2,7 @@
 """Ant build.xml 정적 해석 (4d spec §4.2, Task 19). Ant 를 실행하지 않는다.
 
 - 입력: build 파일 + 정적 경로 `<import file>`·`<include file>`(깊이 `max_import_depth` 까지), `<property file|name value|location|environment>`.
+- 속성 값은 쓰일 때 늦게(lazy) 펼친다 — Ant(정의 시점 확장)보다 더 많이 풀릴 수 있다(앞 정의가 뒤 속성을 참조하는 경우).
 - 속성: Ant 불변 규칙 — 먼저 정의된 값이 이긴다. `cli_props`(--ant-property)가 최우선. 대상 안의 `<property>` 는 최상위 정의 뒤
   (낮은 우선순위)로 더한다 — 흔한 `init` 대상 관례(정적 근사, Task 19 판정). `${env.X}` 는 해석하지 않는다(unresolved).
 - 대상 선택·산출물·classpath·리소스 루트·Java 수준은 spec §4.2 표 그대로. 경로 값은 모두 basedir 기준으로 풀린 절대 경로 문자열이다.
@@ -74,9 +75,22 @@ def _strip_ns(element):
     return element
 
 
+_ENTITY_DECL = re.compile(r"<!ENTITY", re.I)
+# Ant 기본 제외 (DirectoryScanner.getDefaultExcludes 중 빌드 산출물과 무관한 VCS·편집기 흔적) — fileset defaultexcludes="no" 면 끈다
+DEFAULT_EXCLUDES = ("**/.DS_Store", "**/._*", "**/*~", "**/#*#", "**/.#*", "**/%*%", "**/CVS/**", "**/.svn/**", "**/.git/**",
+                    "**/.hg/**", "**/.bzr/**")
+
+
 def _read_xml(path: Path):
+    """DOCTYPE 의 <!ENTITY 선언은 파싱 전에 거부한다(billion-laughs — expat 2.2.8 은 확장 한도가 없다) → AntModelError."""
     try:
-        return _strip_ns(ET.parse(str(path)).getroot())
+        text = path.read_bytes().decode("utf-8", errors="replace")
+    except OSError as exc:
+        raise AntModelError(str(path)) from exc
+    if _ENTITY_DECL.search(text):
+        raise AntModelError(str(path))
+    try:
+        return _strip_ns(ET.fromstring(path.read_bytes()))
     except (ET.ParseError, OSError) as exc:
         raise AntModelError(str(path)) from exc
 
@@ -360,12 +374,15 @@ def javac_of(model: AntModel, target: str) -> JavacTask:
     return found[0]
 
 
+_NOT_APP_JAR = re.compile(r"(?:^|[-_.])(?:tests?|sources|javadoc)(?:[-_.]|$)", re.I)   # 이름 토큰 단위 (latest-app·attestation 은 앱 jar)
+
+
 def artifact(model: AntModel, target: str) -> tuple:
-    """("jar", destfile) | ("classes", destdir). <jar> 가 여럿이면 -sources·-javadoc·test 이름을 빼고 폐포의 마지막 것(Task 19 판정)."""
+    """("jar", destfile) | ("classes", destdir). <jar> 가 여럿이면 이름 토큰 test(s)·sources·javadoc 을 빼고 폐포의 마지막 것(Task 19 판정)."""
     jars = [a for _n, t, a, _e in _closure_tasks(model, target) if t == "jar" and (a.get("destfile") or a.get("jarfile"))]
     if jars:
         paths = [_path_attr(model, a.get("destfile") or a.get("jarfile")) for a in jars]
-        main = [p for p in paths if not re.search(r"(-sources|-javadoc|test)[^/]*\.jar$", Path(p).name, re.I)] or paths
+        main = [p for p in paths if not _NOT_APP_JAR.search(Path(p).stem)] or paths
         return "jar", main[-1]
     javac = javac_of(model, target)
     if not javac.destdir:
@@ -415,6 +432,8 @@ def _fileset(model: AntModel, el) -> list:
     base = Path(_path_attr(model, el.attrib["dir"]))
     includes = [_pattern_regex(p) for p in _patterns(model, el, "includes", "include")] or [_pattern_regex("**")]
     excludes = [_pattern_regex(p) for p in _patterns(model, el, "excludes", "exclude")]
+    if el.attrib.get("defaultexcludes", "yes").strip().lower() not in ("no", "false", "off"):
+        excludes += [_pattern_regex(p) for p in DEFAULT_EXCLUDES]
     if not base.is_dir():
         return []
     out = []
