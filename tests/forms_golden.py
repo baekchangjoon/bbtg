@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
+os.environ.setdefault("BBTG_FIXED_NOW", "2026-01-01T12:00:00Z")   # 4d Task 23: 결정적 cron guard 판정 (tests/run_tests.py 와 같은 값)
 REPO = TESTS.parent
 SKILLS = REPO / "skills"
 GOLDEN = TESTS / "golden" / "forms-baseline"

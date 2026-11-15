@@ -22,6 +22,9 @@ import tempfile
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
+# 4d Task 23: inspect-batch 의 cron guard 판정(detect_quartz_plain._now)을 벽시계 대신 고정 시각으로 — 04:00 UTC 전후 골든 흔들림 방지.
+# 12:00Z 는 fixture 의 모든 cron(03:00·03:30·04:00·06:00) guard 창(≈150초) 밖이다. 이미 지정돼 있으면 그 값을 쓴다.
+os.environ.setdefault("BBTG_FIXED_NOW", "2026-01-01T12:00:00Z")
 
 
 # ─────────────────────────────────────────────

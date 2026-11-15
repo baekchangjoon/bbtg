@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -83,8 +84,20 @@ _STATIC_CALL = re.compile(r"\b([A-Z]\w*)\s*\.\s*(\w+)\s*\(")
 _DB_ROLES = ("db_url", "db_user", "db_password")
 
 
+FIXED_NOW_ENV = "BBTG_FIXED_NOW"                     # 4d Task 23: 하네스·골든 실행용 결정적 시계 (ISO-8601, 예: 2026-01-01T12:00:00Z)
+
+
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    """현재 UTC 시각. `BBTG_FIXED_NOW` 가 있으면 그 값(테스트·골든 결정성 — 벽시계가 cron guard 창에 들면 판정이 흔들린다).
+    형식이 틀리면 조용히 벽시계로 돌아가지 않고 ValueError 로 알린다."""
+    raw = os.environ.get(FIXED_NOW_ENV, "").strip()
+    if not raw:
+        return datetime.now(timezone.utc)
+    try:
+        fixed = datetime.fromisoformat(raw[:-1] + "+00:00" if raw.endswith("Z") else raw)
+    except ValueError:
+        raise ValueError("%s=%r is not an ISO-8601 timestamp (e.g. 2026-01-01T12:00:00Z)" % (FIXED_NOW_ENV, raw)) from None
+    return fixed.replace(tzinfo=timezone.utc) if fixed.tzinfo is None else fixed.astimezone(timezone.utc)
 
 
 # ─── Java 식 평가 (ctx = {cls, m, subst: {파라미터: (인자 원문, 호출자 ctx)}}) ───
