@@ -58,8 +58,12 @@ def resident_nonboot(m: dict) -> bool:
 
 
 def nonboot_maps(project_dir: Path, map_filter=None) -> list:
-    """generation 이 unsupported 가 아닌 batch-map 중 map_filter(기본 terminating_nonboot)를 통과하는 것."""
+    """generation 이 unsupported 가 아닌 batch-map 중 map_filter(기본 terminating_nonboot)를 통과하는 것.
+    4d 멀티 모듈(Task 18): runtime.json 에 `module` 이 있으면 그 모듈의 엔트리만 — 이미지가 그 모듈 jar 로 만들어졌다(spec §9.1).
+    `module` 키가 없는 batch-map(4c 산출물)과 `module` 이 없는 runtime.json 은 거르지 않는다."""
     keep = map_filter or terminating_nonboot
+    target = load_runtime(project_dir).get("module")
+    target = source_layout._norm_rel(str(target)) if target else None
     out = []
     d = project_dir / ".bbtg/artifacts/batch-map"
     for f in (sorted(d.glob("*.json")) if d.is_dir() else []):
@@ -70,6 +74,8 @@ def nonboot_maps(project_dir: Path, map_filter=None) -> list:
         except (OSError, ValueError):
             continue
         if isinstance(m, dict) and keep(m) and m.get("generation") != "unsupported":
+            if target is not None and m.get("module") is not None and source_layout._norm_rel(str(m["module"])) != target:
+                continue
             out.append(m)
     return out
 

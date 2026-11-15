@@ -2350,6 +2350,46 @@ try:
 finally:
     pf.registry.by_id = _orig_by_id16
 
+# 4d Task 18: 멀티 모듈 — nonboot_maps 는 runtime.json module 의 엔트리만, probe_stale 은 모듈 jar(runtime.json jar, 모듈 접두) 기준 (REQ-604b)
+_mm18 = Path(tempfile.mkdtemp(prefix="rbj18-")).resolve()
+(_mm18 / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+(_mm18 / ".bbtg/artifacts/test-env").mkdir(parents=True)
+for _n18, _mod18 in (("settleJob", "batch-app"), ("otherJob", "other-app"), ("legacyJob", None)):
+    _m18 = {"kind": "batch_job", "name": _n18, "form": "F2", "runtime": "spring", "generation": "supported"}
+    if _mod18:
+        _m18["module"] = _mod18
+    (_mm18 / ".bbtg/artifacts/batch-map" / (_n18 + ".json")).write_text(json.dumps(_m18), encoding="utf-8")
+_rtj18 = _mm18 / ".bbtg/artifacts/test-env/runtime.json"
+
+
+def _names18():
+    return sorted(m["name"] for m in rbj.nonboot_maps(_mm18, lambda m: True))
+
+
+_rtj18.write_text(json.dumps({"runtime": "spring", "module": "batch-app"}), encoding="utf-8")
+_scoped18 = _names18()
+_rtj18.write_text(json.dumps({"runtime": "spring", "module": "."}), encoding="utf-8")
+_dot18 = _names18()
+_rtj18.write_text(json.dumps({"runtime": "spring"}), encoding="utf-8")
+_none18 = _names18()
+check("REQ-604b: nonboot_maps keeps only entries of runtime.json module (maps without module kept; no runtime module → no filter)",
+      (_scoped18, _dot18, _none18), (["legacyJob", "settleJob"], ["legacyJob"], ["legacyJob", "otherJob", "settleJob"]))
+(_mm18 / "batch-app/target").mkdir(parents=True)
+(_mm18 / "target").mkdir()
+for _jp18, _body18 in (("batch-app/target/batch-app-1.0.jar", "A"), ("target/batch-app-1.0.jar", "ROOT")):
+    with _zf.ZipFile(_mm18 / _jp18, "w") as _z18:
+        _z18.writestr("x.txt", _body18)
+_rtj18.write_text(json.dumps({"runtime": "spring", "module": "batch-app", "jar": "batch-app/target/batch-app-1.0.jar", "strategy": "copy_dependencies"}),
+                  encoding="utf-8")
+(_mm18 / rbj.PROBE_JSON).write_text(json.dumps({"jar_sha256": _jcd(_mm18 / "batch-app/target/batch-app-1.0.jar"), "entries": {}}), encoding="utf-8")
+_fresh18 = rbj.probe_stale(_mm18)
+with _zf.ZipFile(_mm18 / "batch-app/target/batch-app-1.0.jar", "w") as _z18:
+    _z18.writestr("x.txt", "A2")
+_stale18 = rbj.probe_stale(_mm18)
+check("REQ-604b: probe_stale digests the module jar (runtime.json jar batch-app/target/…, root target ignored) — fresh '' then stale after rebuild",
+      (_fresh18, "sha256" in _stale18, rbj.artifact_sha256(_mm18) == _jcd(_mm18 / "batch-app/target/batch-app-1.0.jar")), ("", True, True))
+shutil.rmtree(_mm18, ignore_errors=True)
+
 # 4d Task 16: 실행기 빌드 어댑터 이행 (REQ-599a·c·d, 604b, 589c, 600a — 공통 정의 common_lib/selftest_parts/executors.py)
 from common_lib.selftest_parts import executors as _sp_exec  # noqa: E402
 try:

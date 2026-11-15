@@ -1508,6 +1508,66 @@ check("REQ-589c: single-module maven layout has no layout_fallback: warning",
                         if w.startswith("layout_fallback:")]), [])
 
 
+# ── Task 18: 실제 multimodule·multimodule-gradle 사본 — --module 경로·루트 고정 docker/ (§9.2) + Carry T14 (_gradle_packaging) ──
+from common_lib.selftest_parts import mm_fixture as _mmf18  # noqa: E402
+
+
+def _pte18(root, *extra):
+    proc = _cli14(root, *extra)
+    data = None
+    if proc.returncode == 0:
+        data = _json14.JSONDecoder().raw_decode(proc.stdout.lstrip())[0]
+    return proc, data
+
+
+def _recipe18(data, kind):
+    recipes = data["recipes"]
+    key = next((k for k in recipes if k.startswith(kind)), None)
+    return recipes.get(key) if key else None
+
+
+def _cron18():
+    root = _mmf18.materialize(Path(tempfile.mkdtemp(prefix="pte18-mm-")) / "mm")
+    proc, data = _pte18(root, "--module", "cron-app")
+    proc_b, data_b = _pte18(root, "--module", "batch-app")
+    rt = data["runtime"]
+    dockerfile = _recipe18(data, "dockerfile_")
+    compose, compose_b = _recipe18(data, "compose_"), _recipe18(data_b, "compose_")
+    return (proc.returncode, rt.get("module"), [ln for ln in dockerfile.splitlines() if ln.startswith("COPY ")],
+            [ln.strip() for ln in compose.splitlines() if "context:" in ln], [ln.strip() for ln in compose_b.splitlines() if "context:" in ln],
+            "cron-app/docker" in compose or "cron-app/docker" in dockerfile, rt.get("jar"), (root / "cron-app" / "docker").exists())
+
+
+check("REQ-604b: prepare-test-env --module cron-app on multimodule copy → module cron-app, Dockerfile COPY cron-app/target/…, compose unchanged",
+      _guard14(_cron18),
+      (0, "cron-app", ["COPY cron-app/target/cron-app-1.0.0-SNAPSHOT.jar /app/app.jar", "COPY cron-app/target/bbtg-lib /app/lib"],
+       ["build: { context: .., dockerfile: docker/Dockerfile }"], ["build: { context: .., dockerfile: docker/Dockerfile }"], False, None, False))
+
+
+def _mmg_no_module18():
+    root = _mmf18.materialize(Path(tempfile.mkdtemp(prefix="pte18-mmg-")) / "mmg", gradle=True)
+    proc = _cli14(root)
+    return (proc.returncode, "ERROR: multiple modules contain batch entry points: batch-app, cron-app — use --module <path>" in proc.stderr)
+
+
+check("Carry T14: multimodule-gradle copy, no --module → exit 2 listing batch-app and cron-app (batch-app not dropped as pom)",
+      _guard14(_mmg_no_module18), (2, True))
+
+
+def _mmg_batch18():
+    root = _mmf18.materialize(Path(tempfile.mkdtemp(prefix="pte18-mmg-")) / "mmg", gradle=True)
+    proc, data = _pte18(root, "--module", "batch-app")
+    rt = data["runtime"]
+    copies = [ln for ln in _recipe18(data, "dockerfile_").splitlines() if ln.startswith("COPY ")]
+    return (proc.returncode, rt.get("module"), rt.get("build"), [c.rsplit(" ", 1)[0].startswith("COPY batch-app/build/libs/") for c in copies[:1]],
+            copies[1:], rt.get("lib_dir"), "not a batch entry-point module" in proc.stderr, rt.get("unsupported"))
+
+
+check("Carry T14: multimodule-gradle copy --module batch-app → module batch-app, Dockerfile COPY batch-app/build/libs/…, lib batch-app/build/bbtg-lib, no outside-candidates warning",
+      _guard14(_mmg_batch18),
+      (0, "batch-app", "gradle", [True], ["COPY batch-app/build/bbtg-lib /app/lib"], "batch-app/build/bbtg-lib", False, None))
+
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

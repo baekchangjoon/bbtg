@@ -677,13 +677,24 @@ def _own_gradle_text(root: Path, module_dir: Path, is_root: bool) -> str:
     return _remove_blocks(text, "subprojects") if is_root else text
 
 
-def _gradle_packaging(text_no_projects: str, module_dir: Path) -> str:
-    plugins = set(match.group(1) for match in _PLUGIN.finditer(text_no_projects) if match.group(1))
+def _plugins_in(text: str) -> set:
+    return set(match.group(1) for match in _PLUGIN.finditer(text) if match.group(1))     # kotlin("jvm") 형태는 지금처럼 세지 않는다
+
+
+def _gradle_packaging(text_no_projects: str, module_dir: Path, shared_text: str = "") -> str:
+    """모듈 패키징: 자기 빌드 파일의 플러그인 → 루트 `allprojects{}`(·하위 모듈은 `subprojects{}`)가 적용한 플러그인 → 자기 리터럴
+    `sourceSets { main { java { srcDir(s) … } } }` → `src/main/java` 존재 순으로 Java 모듈(jar)을 판정하고, 아무것도 없으면 집계(pom).
+    (Carry T14 → Task 18: 루트 블록으로만 java 를 적용하고 비표준 소스 루트를 쓰는 모듈 — multimodule-gradle batch-app — 을 pom 으로 빼지 않는다.)"""
+    plugins = _plugins_in(text_no_projects) or _plugins_in(shared_text)
     if "war" in plugins:
         return "war"
     if plugins or (module_dir / "src" / "main" / "java").is_dir():
         return "jar"
-    return "pom"
+    try:
+        own_sources = _source_dirs(text_no_projects, "main", "java", ())
+    except LayoutError:
+        own_sources = ()
+    return "jar" if own_sources else "pom"
 
 
 _REL_VALUE = r"""(?:JavaVersion\.VERSION_(\d+(?:_\d+)*)|JavaVersion\.toVersion\(\s*['"]?([\d.]+)['"]?\s*\)|['"]([\d.]+)['"]|(\d+(?:\.\d+)?))"""
@@ -734,10 +745,11 @@ def _gradle_module(root: Path, path: str, name: str) -> Module:
     own_text = _own_gradle_text(root, module_dir, is_root)
     plain = _remove_blocks(_remove_blocks(own_text, "allprojects"), "subprojects")
     text = own_text
+    root_file = _gradle_file(root, "build")
+    root_text = _read_text(root_file) if root_file else ""
+    shared = _blocks(root_text, "allprojects") + ([] if is_root else _blocks(root_text, "subprojects"))
     if not is_root:                     # 루트의 allprojects{}·subprojects{} 의 sourceSets 를 하위 모듈이 상속(자체 선언이 뒤에 와서 덮는다)
-        root_file = _gradle_file(root, "build")
-        root_text = _read_text(root_file) if root_file else ""
-        text = "\n".join(_blocks(root_text, "allprojects") + _blocks(root_text, "subprojects") + [own_text])
+        text = "\n".join(shared + [own_text])
     defaults = GRADLE_DEFAULTS
     source_roots = _source_dirs(text, "main", "java", defaults["source_roots"])
     resource_roots = _source_dirs(text, "main", "resources", defaults["resource_roots"])
@@ -747,7 +759,7 @@ def _gradle_module(root: Path, path: str, name: str) -> Module:
                   test_source_root=test_sources[0] if test_sources else defaults["test_source_root"],
                   test_resource_root=test_resources[0] if test_resources else defaults["test_resource_root"],
                   output_dir=defaults["output_dir"], java_release=_gradle_release(root, module_dir, is_root),
-                  packaging=_gradle_packaging(plain, module_dir))
+                  packaging=_gradle_packaging(plain, module_dir, "\n".join(shared)))
 
 
 def gradle_layout(root: Path) -> Layout:

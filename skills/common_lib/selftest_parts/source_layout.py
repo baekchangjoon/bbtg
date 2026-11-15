@@ -308,3 +308,26 @@ def _run(check, skips, sl, tmp):
             mismatches.append("%s: %s != %s" % (key, got, want))
     check("REQ-600a: expected_java_release table matches java_release_of for every fixture", (mismatches, sorted(skipped)),
           ([], ["variants/legacy-ant", "variants/legacy-eclipse"]))
+
+    # ── Carry T14 → Task 18: Gradle 모듈 패키징 — 루트 subprojects{}/allprojects{} 의 java 적용·자체 리터럴 sourceSets 도 jar ──
+    from common_lib.selftest_parts import mm_fixture
+    mmg = mm_fixture.materialize(tmp() / "mmg", gradle=True)
+    mlay = sl.gradle_layout(mmg)
+    check("Carry T14: multimodule-gradle copy — batch-app (java via root subprojects{}, own sourceSets srcDirs=['src/java'], no src/main/java) is jar; "
+          "root aggregate stays pom; targets = common, batch-app, cron-app",
+          ({m.path: m.packaging for m in mlay.modules}, tuple(m.path for m in mlay.targets())),
+          ({".": "pom", "common": "jar", "batch-app": "jar", "cron-app": "jar"}, ("common", "batch-app", "cron-app")))
+    pk = tmp()
+    _write(pk, "settings.gradle", "include 'own', 'bare', 'lib'\n")
+    _write(pk, "build.gradle", "allprojects {\n    repositories { mavenCentral() }\n}\n")
+    _write(pk, "own/build.gradle", "sourceSets {\n    main {\n        java { srcDir 'src/java' }\n    }\n}\n")
+    _write(pk, "bare/build.gradle", "")
+    _write(pk, "lib/build.gradle", "")
+    plain = {m.path: m.packaging for m in sl.gradle_layout(pk).modules}
+    sub = tmp()
+    _write(sub, "settings.gradle", "include 'lib'\n")
+    _write(sub, "build.gradle", "allprojects {\n    apply plugin: 'java-library'\n}\n")
+    _write(sub, "lib/build.gradle", "")
+    shared = {m.path: m.packaging for m in sl.gradle_layout(sub).modules}
+    check("Carry T14: own literal sourceSets main srcDir → jar; no plugin/sourceSets/src/main/java → pom; root allprojects{} java-library → jar (root too)",
+          (plain, shared), ({".": "pom", "own": "jar", "bare": "pom", "lib": "pom"}, {".": "jar", "lib": "jar"}))

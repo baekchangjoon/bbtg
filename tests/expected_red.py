@@ -23,8 +23,8 @@ import expected_java_release as _J  # noqa: E402
 # ── run_tests: variants/<name> 정적 케이스 (Task 2 등록) ──
 _INSPECT_OWNER = {   # 단일 모듈은 엔트리 `module == "."`(Task 15)까지 본다; multimodule 18, Ant 19, Eclipse 20
     # Task 15 완료(2026-11-15): owner-15 6종 + multimodule(Maven, 모듈 단위 탐지) + legacy-ant(임시 "src" 레이아웃 폴백 — Task 19 가 실제 모델로 바꾼 뒤에도 green 유지) green → 제외.
-    # 남은 multimodule-gradle 은 source_layout._gradle_packaging 이 batch-app 을 pom 으로 빼는 결함(Task 14 carry → 18).
-    "multimodule-gradle": 18, "legacy-eclipse": 20,
+    # Task 18(2026-11-15): multimodule-gradle — source_layout._gradle_packaging 이 루트 subprojects{} java 적용·자체 리터럴 sourceSets 를 jar 로 보아 green → 제외.
+    "legacy-eclipse": 20,
     # Task 15 fix round 1: Ant 임시 사유(build_unsupported: ant build not implemented yet)가 생성 판정을 막는다 — 처음 green 은 잘못된 이유(폴백)였다 → 19
     "legacy-ant": 19,
 }
@@ -38,9 +38,8 @@ RUN_TESTS_RED = {
     **{"inspect-batch(variants/%s)" % n: o for n, o in _INSPECT_OWNER.items()},
     "inspect-batch(variants/legacy-eclipse var)": 20,
     **{"prepare-test-env(variants/%s)" % n: o for n, o in _PREPARE_OWNER.items()},
-    # Task 14(--module·R-11)이 Maven multimodule 세 케이스를 green 으로 만들었다 → Gradle 판(비 Boot Gradle classpath·범위 — 18)만 남는다
-    "prepare-test-env(variants/multimodule-gradle)": 18,
-    # Task 15: --module batch-app/cron-app 두 케이스는 gradle 이 지원 집합이 되어 green → 제외 (모듈 없는 판정만 _gradle_packaging 결함으로 18)
+    # Task 14(--module·R-11)이 Maven multimodule 세 케이스를, Task 15 가 Gradle --module 두 케이스를, Task 18 이 Gradle 모듈 없는 판정
+    # (_gradle_packaging 결함 수정 → exit 2 + 후보 batch-app, cron-app)을 green 으로 만들었다 → 제외
     "plan-tests(variants/multimodule)": 22,
     # Task 15: derive-test-data(variants/multimodule) 는 inspect --module 이 batch-map 을 만들면서 green(체크가 출력의 "settleJob" 만 본다) → 제외 — Task 22 가 --layout 단언을 보강할 것
     "scan-test-assets(variants/legacy-eclipse)": 22,

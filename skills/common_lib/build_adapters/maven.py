@@ -110,11 +110,15 @@ class MavenAdapter(BuildAdapter):
         return BuildStep(argv=argv, cwd=Path(root), label="maven package")
 
     def copy_deps_argv(self, root, module, opts) -> list:
-        """R-2: 비 Boot 2단계의 두 번째 — 모듈 "." 이고 프로필이 없으면 COPY_DEPS 바이트 동일."""
-        extra = self._pl(module) + self._profiles(opts)
-        if not extra:
-            return list(COPY_DEPS)
-        return [self._cmd(root, module)] + COPY_DEPS[1:3] + extra + COPY_DEPS[3:]
+        """R-2: 비 Boot 2단계의 두 번째 — 모듈 "." 이고 프로필이 없으면 COPY_DEPS 바이트 동일(모듈 "." + 프로필은 -P 만 더한다).
+
+        멀티 모듈은 spec §3.5 대로 같은 reactor 에서 `package` 뒤에 복사한다 — 실측(Task 18, mvn 3.9.9): lifecycle 단계 없는
+        `-pl M -am dependency:copy-dependencies` 단독 실행은 reactor 형제(common)를 풀지 못해 "Could not find artifact" 로 실패한다."""
+        if module.path in (".", ""):
+            extra = self._profiles(opts)
+            return list(COPY_DEPS) if not extra else COPY_DEPS[:3] + extra + COPY_DEPS[3:]
+        return ([self._cmd(root, module), "-q", "-DskipTests"] + self._pl(module) + self._profiles(opts)
+                + ["package", COPY_DEPS[2]] + COPY_DEPS[3:])
 
     # ── classpath ──
     def _predict_jar(self, root: Path, module) -> Optional[str]:

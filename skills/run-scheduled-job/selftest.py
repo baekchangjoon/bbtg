@@ -1661,6 +1661,26 @@ check("REQ-600b: --build-override precheck accepts release 8 with javac 17 (reac
       (True, 17, False, True, False, True))
 check("REQ-600b: rsj MIN_TOOL_JAVAC/MIN_TARGET_RELEASE split (17 / 8)", (rsj.MIN_TOOL_JAVAC, rsj.MIN_TARGET_RELEASE), (17, 8))
 
+# 4d Task 18: --module 은 산출물 탐색 범위만 바꾼다 — compose·Dockerfile·override·agent 는 프로젝트 루트 docker/ (spec §9.2, REQ-604b)
+_T18 = ("REQ-604b: --module batch-app on multimodule copy → --build-override reads batch-app/target jar (root target ignored), "
+        "override.jar and bbtg-agent under project-root docker/ (no batch-app/docker)")
+from common_lib.selftest_parts import mm_fixture as _mmf18  # noqa: E402
+_m18 = _mmf18.materialize(Path(tempfile.mkdtemp(prefix="rsj18-")).resolve() / "mm")
+(_m18 / "docker").mkdir()
+(_m18 / "docker" / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+(_m18 / "compose.json").write_text(json.dumps({"name": "p", "services": _services()}), encoding="utf-8")
+fake_jar.boot_jar(_m18 / "batch-app" / "target" / "batch-app-1.0.0-SNAPSHOT.jar")
+(_m18 / "target").mkdir()
+(_m18 / "target" / "zzz-root-9.jar").write_bytes(b"not a zip")                 # 루트 target 을 보면 "jar(zip)로 읽을 수 없습니다" 로 실패한다
+os.utime(str(_m18 / "target" / "zzz-root-9.jar"), (4102444800, 4102444800))
+_r18 = _cli(_m18, ["--build-override", "--module", "batch-app", "--javac", str(_fakejavac17)])   # 가짜 javac 17(exit 0) — 클래스 없는 override.jar
+_a18 = _cli(_m18, ["--build-agent", "--module", "batch-app", "--javac", JAVAC], timeout=300) if _JDK17 else None   # agent 는 실제 javac 17+ (REQ-533b 와 같은 조건)
+check(_T18, (_r18.returncode, (_m18 / "docker/bbtg-override/override.jar").is_file(), (_m18 / "docker/bbtg-override/src/io/bbtg/override").is_dir(),
+             _a18.returncode if _a18 else None, (_m18 / "docker/bbtg-agent/build.json").is_file() if _a18 else None,
+             (_m18 / "batch-app" / "docker").exists(), "zzz-root-9" in _r18.stdout + _r18.stderr, (_r18.stdout + _r18.stderr)[-400:] if _r18.returncode else ""),
+      (0, True, True, 0 if _JDK17 else None, True if _JDK17 else None, False, False, ""))
+shutil.rmtree(_m18.parent, ignore_errors=True)
+
 # 4d Task 16: 실행기 빌드 어댑터 이행 (REQ-599a·c·d, 604b, 589c, 600a — 공통 정의 common_lib/selftest_parts/executors.py)
 from common_lib.selftest_parts import executors as _sp_exec  # noqa: E402
 try:

@@ -430,7 +430,9 @@ def _multi(ctx):
           ["mvn", "-pl", "batch-app", "-am", "test", "-Dtest=X,Y", "-Dsurefire.failIfNoSpecifiedTests=false", "-Da=b"])
     check("REQ-604b: maven multi-module argv -pl batch-app -am for package and test, -Dsurefire.failIfNoSpecifiedTests=false; gradle :batch-app:bootJar / :batch-app:test — maven copy-dependencies",
           maven.copy_deps_argv(root, module, BuildOptions()),
-          ["mvn", "-q", "dependency:copy-dependencies", "-pl", "batch-app", "-am", "-DincludeScope=runtime", "-DoutputDirectory=target/bbtg-lib"])
+          # Task 18 실측: 패키징 없는 copy-dependencies 단독 reactor 는 형제 common 을 풀지 못한다 → 같은 reactor 에서 package 후 복사 (spec §3.5)
+          ["mvn", "-q", "-DskipTests", "-pl", "batch-app", "-am", "package", "dependency:copy-dependencies", "-DincludeScope=runtime",
+           "-DoutputDirectory=target/bbtg-lib"])
     calls = []
 
     def runner(cmd, cwd, timeout=900):
@@ -818,6 +820,102 @@ def _gradle_empty_lib(ctx):
     check(name, (cp.app_artifact, cp.lib_dir, lib.is_dir(), list(lib.iterdir()) if lib.is_dir() else None), ("build/libs/nodeps-1.0.jar", "build/bbtg-lib", True, []))
 
 
+def _real_runner(tool, env, log):
+    """실제 mvn·gradle 실행 runner — mvn 은 -o(offline), gradle 은 --offline --no-daemon 을 붙인다. log 에 (argv, rc) 를 남긴다."""
+    def runner(cmd, cwd, timeout=900):
+        if Path(str(cmd[0])).name not in ("mvn", "gradle"):          # jar_checks 의 jdeps 등 다른 도구는 그대로
+            proc = subprocess.run(list(cmd), cwd=str(cwd), env=env, capture_output=True, text=True, timeout=600)
+            return proc.returncode, proc.stdout + proc.stderr
+        argv = [tool] + list(cmd[1:]) + (["-o"] if Path(tool).name == "mvn" else ["--offline", "--no-daemon"])
+        proc = subprocess.run(argv, cwd=str(cwd), env=env, capture_output=True, text=True, timeout=600)
+        log.append((list(cmd), proc.returncode))
+        return proc.returncode, proc.stdout + proc.stderr
+    return runner
+
+
+def _multi_real(ctx):
+    """Task 18: 실제 fixture(tests/variants/multimodule·multimodule-gradle 사본)에서 모듈 범위 argv·산출물·실 도구 실행."""
+    from common_lib.coverage_tools import resolve_test_invocation
+    from common_lib.build_adapters.base import BuildOptions
+    from common_lib.build_adapters.gradle import GradleAdapter
+    from common_lib.build_adapters.maven import MavenAdapter
+    from common_lib.selftest_parts import mm_fixture
+    from common_lib.startup_probe import find_app_jar
+    check, tmp, skips = ctx["check"], ctx["tmp"], ctx["skips"]
+    maven = MavenAdapter()
+    mm = mm_fixture.materialize(tmp() / "mm")
+    layout = maven.layout(mm, BuildOptions())
+    bmod, cmod = layout.module("batch-app"), layout.module("cron-app")
+    inv = resolve_test_invocation(mm, "NoSuchTest")
+    tstep = maven.test_step(mm, bmod, "NoSuchTest", inv, ["-Dbbtg.x=1"], {}, BuildOptions())
+    check("REQ-604b: maven multi-module test argv = [mvn, -pl, batch-app, -am, test, -Dtest=…, -Dsurefire.failIfNoSpecifiedTests=false] + props",
+          (tstep.argv, tstep.cwd), (["mvn", "-pl", "batch-app", "-am", "test", "-Dtest=NoSuchTest", "-Dsurefire.failIfNoSpecifiedTests=false", "-Dbbtg.x=1"], mm))
+    # 루트 target/ 에 더 새로운 jar 를 두어도 모듈 범위 탐색은 <module>/target 만 본다
+    _write(mm, "batch-app/target/batch-app-1.0.0-SNAPSHOT.jar", "app")
+    _write(mm, "target/zzz-root-9.jar", "root")
+    os.utime(str(mm / "target/zzz-root-9.jar"), (4102444800, 4102444800))
+    found = find_app_jar(mm, module=bmod)
+    cron_found = find_app_jar(mm, module=cmod)
+    check("REQ-604b: app artifact resolved under <module>/target only (root target ignored)",
+          (str(found.relative_to(mm)) if found else None, cron_found, maven.runtime_classpath(mm, bmod, BuildOptions(), False).app_artifact,
+           maven._find_jar(mm, bmod, None), maven._find_jar(mm, cmod, None)),
+          ("batch-app/target/batch-app-1.0.0-SNAPSHOT.jar", None, "batch-app/target/batch-app-1.0.0-SNAPSHOT.jar",
+           "batch-app/target/batch-app-1.0.0-SNAPSHOT.jar", None))
+    check("REQ-604b: maven multi-module copy-dependencies runs package in the same reactor (-DskipTests -pl batch-app -am package dependency:copy-dependencies)",
+          maven.copy_deps_argv(mm, bmod, BuildOptions()),
+          ["mvn", "-q", "-DskipTests", "-pl", "batch-app", "-am", "package", "dependency:copy-dependencies", "-DincludeScope=runtime",
+           "-DoutputDirectory=target/bbtg-lib"])
+    env = dict(os.environ, JAVA_HOME=_J17, PATH=_J17 + "/bin:" + os.environ.get("PATH", ""))
+    mvn = shutil.which("mvn")
+    names = ("REQ-604b: real mvn -pl batch-app -am test -Dtest=NoSuchTest passes with failIfNoSpecifiedTests=false on tests/variants/multimodule copy",
+             "REQ-604b: real mvn package + runtime_classpath(resolve=True) on multimodule copy → batch-app/target/bbtg-lib has sibling common jar, app_artifact under batch-app/target")
+    if not mvn or not Path(_J17).is_dir():
+        skips.extend(n + " — SKIP: host mvn or J17 missing" for n in names)
+    else:
+        real = mm_fixture.materialize(tmp() / "mm-real")
+        log = []
+        runner = _real_runner(mvn, env, log)
+        rlay = maven.layout(real, BuildOptions())
+        rmod = rlay.module("batch-app")
+        step = maven.test_step(real, rmod, "NoSuchTest", resolve_test_invocation(real, "NoSuchTest"), [], {}, BuildOptions())
+        rc, out = runner(step.argv, real)
+        bare = [a for a in step.argv if a != "-Dsurefire.failIfNoSpecifiedTests=false"]
+        rc_bare, _ = runner(bare, real)
+        check(names[0], (rc, rc_bare != 0, out[-400:] if rc else ""), (0, True, ""))
+        prc, pout = runner(maven.package(real, rmod, "plain_jar", BuildOptions()).argv, real)
+        try:
+            cp = maven.runtime_classpath(real, rmod, BuildOptions(), True, runner=runner)
+            got = (cp.strategy, cp.app_artifact, cp.lib_dir, "common-1.0.0-SNAPSHOT.jar" in [p.name for p in (real / "batch-app/target/bbtg-lib").glob("*.jar")],
+                   (real / "batch-app/target/bbtg-lib/spring-batch-core-4.3.10.jar").is_file())
+        except Exception as exc:  # noqa: BLE001
+            got = ("%s: %s" % (type(exc).__name__, str(exc)[-300:]),)
+        check(names[1], (prc, got), (0, ("copy_dependencies", "batch-app/target/batch-app-1.0.0-SNAPSHOT.jar", "batch-app/target/bbtg-lib", True, True)))
+    # Gradle — :batch-app:bbtgCopyRuntimeLibs(형제 :common jar 복사) + :batch-app:test
+    gname = "REQ-589b: gradle multi-module :batch-app:test and :batch-app:bbtgCopyRuntimeLibs copy sibling common jar"
+    gradle = shutil.which("gradle")
+    if not gradle or not Path(_J17).is_dir():
+        skips.append(gname + " — SKIP: host gradle or J17 missing")
+        return
+    gadapter = GradleAdapter()
+    mmg = mm_fixture.materialize(tmp() / "mmg", gradle=True)
+    before = {n: _sha(mmg / n) for n in ("settings.gradle", "build.gradle", "batch-app/build.gradle", "cron-app/build.gradle")}
+    gmod = gadapter.layout(mmg, BuildOptions()).module("batch-app")
+    glog = []
+    grunner = _real_runner(gradle, env, glog)
+    try:
+        gcp = gadapter.runtime_classpath(mmg, gmod, BuildOptions(), True, runner=grunner)
+        gres = (gcp.app_artifact, gcp.lib_dir)
+    except Exception as exc:  # noqa: BLE001
+        gres = ("%s: %s" % (type(exc).__name__, str(exc)[-300:]),)
+    libs = sorted(p.name for p in (mmg / "batch-app/build/bbtg-lib").glob("*.jar")) if (mmg / "batch-app/build/bbtg-lib").is_dir() else []
+    gstep = gadapter.test_step(mmg, gmod, "NoSuchTest", resolve_test_invocation(mmg, "NoSuchTest"), [], {}, BuildOptions())
+    grc, gout = grunner(gstep.argv, mmg)
+    check(gname, ([c[0][-1] for c in glog[:1]], gres, "common-1.0.0-SNAPSHOT.jar" in libs, "spring-batch-core-4.3.10.jar" in libs, gstep.argv[1], grc,
+                  gout[-400:] if grc else "", {n: _sha(mmg / n) for n in before} == before),
+          ([":batch-app:bbtgCopyRuntimeLibs"], ("batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar", "batch-app/build/bbtg-lib"), True, True,
+           ":batch-app:test", 0, "", True))
+
+
 _SECTIONS = [
     ("REQ-599a: classify priority table", _classify_table),
     ("REQ-599a: eclipse m2e container without pom", _eclipse_m2e),
@@ -829,6 +927,7 @@ _SECTIONS = [
     ("REQ-587b: gradle init script / jar selection", _gradle_init),
     ("REQ-587b: gradle empty lib dir", _gradle_empty_lib),
     ("REQ-604b: multi-module argv", _multi),
+    ("REQ-604b: multi-module real fixture / tools (Task 18)", _multi_real),
     ("REQ-599c: maven profile", _profiles),
     ("REQ-599d: no secret in BuildStep argv", _secrets),
     ("REQ-599c: maven dependencies()", _maven_deps),
