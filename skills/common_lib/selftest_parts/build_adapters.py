@@ -323,8 +323,9 @@ def _gradle_single(ctx):
 def _j17_home() -> str:
     """BBTG_JDK17_HOME → 호스트 기본(BBTG_JVM_DIR) → JAVA_HOME(CI 의 setup-java 17) 중 javac 가 있는 첫 홈 (final-fix C-1). 없으면 기본 경로(→ SKIP)."""
     default = str(Path(os.environ.get("BBTG_JVM_DIR") or (Path.home() / "Library/Java/JavaVirtualMachines")) / "corretto-17.0.18/Contents/Home")
+    from common_lib.toolchain import _make
     for cand in (os.environ.get("BBTG_JDK17_HOME"), default, os.environ.get("JAVA_HOME")):
-        if cand and (Path(cand) / "bin" / "javac").exists():
+        if cand and (Path(cand) / "bin" / "javac").exists() and _make(cand).major >= 17:   # JAVA_HOME 11 → SKIP, not FAIL
             return cand
     return default
 
