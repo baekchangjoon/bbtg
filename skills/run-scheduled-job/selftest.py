@@ -1666,6 +1666,7 @@ from common_lib.selftest_parts import executors as _sp_exec  # noqa: E402
 try:
     _sp_exec.run(check, _skips, "run-scheduled-job")
     _sp_exec.run_repackage_digest(check, "run-scheduled-job", rsj.stale_jar_error)
+    _sp_exec.run_repackage_renamed(check, "run-scheduled-job", rsj.stale_jar_error)
     _sp_exec.run_scheduled_plain_gradle(check)
 except Exception:  # noqa: BLE001 — 미구현·회귀를 실패 한 줄로 남긴다 (traceback 꼬리)
     import traceback as _tb16

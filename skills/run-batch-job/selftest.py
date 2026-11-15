@@ -2355,6 +2355,7 @@ from common_lib.selftest_parts import executors as _sp_exec  # noqa: E402
 try:
     _sp_exec.run(check, _skips, "run-batch-job")
     _sp_exec.run_repackage_digest(check, "run-batch-job")
+    _sp_exec.run_repackage_renamed(check, "run-batch-job")
 except Exception:  # noqa: BLE001 — 미구현·회귀를 실패 한 줄로 남긴다 (traceback 꼬리)
     import traceback as _tb16
     check("Task 16 executor selftest part runs without exception (run-batch-job)", _tb16.format_exc()[-1200:], None)

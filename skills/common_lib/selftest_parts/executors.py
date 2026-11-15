@@ -214,7 +214,8 @@ def run(check, skips, executor):
     before = json.loads((_SKILLS / executor / "selftest_support/argv_before_4d.json").read_text(encoding="utf-8"))
     cfg = before.get("_compose_config")
     tmp = Path(tempfile.mkdtemp(prefix="t16-%s-" % executor)).resolve()
-    tool17 = (executor_build, "tool_jdk", lambda *a, **k: Jdk(None, 17))
+    tool_seen = []
+    tool11 = (executor_build, "tool_jdk", lambda *a, **k: tool_seen.append(1) or Jdk(None, 11))   # fix round 1: Maven 은 도구 JDK 를 보지 않는다 (spec §6.4)
     try:
         boot = boot_scratch(tmp, executor)
         # ── REQ-599c: 이행 전 캡처와 바이트 대조 ──
@@ -224,13 +225,15 @@ def run(check, skips, executor):
         for case in cases:
             ws = plain if case == "nonboot" else boot
             extra = ["--test-classes", "PlainJobBatchBlackBoxTest"] if case == "nonboot" else CASE_EXTRA[case]
-            res = drive(executor, ws, extra, FAKE_EMPTY if case == "empty" else FAKE_OK, cfg, [tool17])
+            res = drive(executor, ws, extra, FAKE_EMPTY if case == "empty" else FAKE_OK, cfg, [tool11])
             results[case] = res
             pk, ts = argv_pairs(executor, res)
             got[case] = (res["exit"], pk, [strip_res(a) for a in ts])
             bpk = [c["argv"] for c in before[case]["calls"] if c["kind"] in ("run_step", "package_expr")]
             bts = [c["argv"] for c in before[case]["calls"] if c["kind"] == "test"]
             want[case] = (before[case]["exit"], bpk, bts)
+        check("Fix1: maven boot with tool JDK 11 → no tool-JDK precheck (tool_jdk never consulted), argv byte-equal to capture (%s)" % executor,
+              (len(tool_seen), [got[c][0] for c in cases]), (0, [want[c][0] for c in cases]))
         check("REQ-599c: executor package/test argv for maven single module byte-equal to pre-4d capture (%s, cases %s)" % (executor, ",".join(cases)),
               got, want)
         # ── REQ-589c: 모듈 "." 리소스 루트 — 접두 없음, 정확히 한 번 ──
@@ -254,7 +257,7 @@ def run(check, skips, executor):
         check("REQ-599d: executor passes BBTG_DB_PASSWORD via env, never in argv (%s)" % executor, (in_argv, env_ok), ([], True))
         # ── REQ-604b: 멀티 모듈 --module batch-app ──
         mm = boot_scratch(tmp, executor, name=executor + "-mm", fixture="multimodule")
-        res = drive(executor, mm, ["--module", "batch-app"], FAKE_OK, cfg, [tool17])
+        res = drive(executor, mm, ["--module", "batch-app"], FAKE_OK, cfg, [tool11])
         pk, ts = argv_pairs(executor, res)
         tsv = ts[0] if ts else []
         check("REQ-604b: --module batch-app → argv -pl batch-app -am, server_dir batch-app/target/server, -Dbbtg.resource.roots=batch-app/src/res (%s)" % executor,
@@ -265,19 +268,41 @@ def run(check, skips, executor):
         # ── REQ-599a: 빌드 사유 → EXIT_PRECHECK + 사유 문구 (빌드 파일 없음 · interim Ant) ──
         nob = boot_scratch(tmp, executor, name=executor + "-nobuild")
         (nob / "pom.xml").unlink()
-        r1 = drive(executor, nob, [], FAKE_OK, cfg, [tool17])
+        r1 = drive(executor, nob, [], FAKE_OK, cfg, [tool11])
         ant = boot_scratch(tmp, executor, name=executor + "-ant")
         (ant / "pom.xml").unlink()
         (ant / "build.xml").write_text('<project name="x" default="jar"><target name="jar"/></project>\n', encoding="utf-8")
-        r2 = drive(executor, ant, [], FAKE_OK, cfg, [tool17])
+        r2 = drive(executor, ant, [], FAKE_OK, cfg, [tool11])
         check("REQ-599a: unsupported build reason → EXIT_PRECHECK with the reason text (%s)" % executor,
               (r1["exit"], "❌ build_unsupported: no build file" in r1["stdout"], argv_pairs(executor, r1),
                r2["exit"], "❌ build_unsupported: ant build not implemented yet" in r2["stdout"], argv_pairs(executor, r2)),
               (3, True, ([], []), 3, True, ([], [])))
-        # ── Carry T5: 도구 JDK javac 없음 → 별도 사유 ──
-        r3 = drive(executor, boot, [], FAKE_OK, cfg, [(executor_build, "tool_jdk", lambda *a, **k: Jdk("/no/such/jdk", 0))])
+        # ── Carry T5 / Fix1: 도구 JDK 검사는 bbtg 가 javac·런처를 직접 쓰는 빌드(ant·eclipse)만 — 가짜 ant 어댑터(Maven 계약 재사용) ──
+        from common_lib.build_adapters import registry as _breg
+        from common_lib.build_adapters.maven import MavenAdapter as _MA
+
+        class _FakeAnt(_MA):
+            id = "ant"
+        fake_cls = (_breg, "classify", lambda root, override=None, opts=None: {"build": "ant", "adapter": _FakeAnt, "evidence": {}, "warnings": [], "reason": None})
+        r3 = drive(executor, boot, [], FAKE_OK, cfg, [fake_cls, (executor_build, "tool_jdk", lambda *a, **k: Jdk("/no/such/jdk", 0))])
+        r3b = drive(executor, boot, [], FAKE_OK, cfg, [fake_cls, tool11])
         check("Carry T5: tool JDK without javac → EXIT_PRECHECK 'build_unsupported: tool JDK javac not found (use --tool-java-home)' (%s)" % executor,
               (r3["exit"], "❌ build_unsupported: tool JDK javac not found (use --tool-java-home)" in r3["stdout"], "< required" in r3["stdout"]), (3, True, False))
+        check("Fix1: ant/eclipse build with tool JDK 11 → EXIT_PRECHECK 'tool JDK 11 < required 17' (%s)" % executor,
+              (r3b["exit"], "❌ build_unsupported: tool JDK 11 < required 17 (use --tool-java-home)" in r3b["stdout"]), (3, True))
+        # ── Fix1 #2: --build-java-home 은 테스트 단계 env 에도 (spec §6.4) ──
+        bjh = tmp / "fake-jdk8"
+        (bjh / "bin").mkdir(parents=True, exist_ok=True)
+        r5 = drive(executor, boot, ["--build-java-home", str(bjh)], FAKE_OK, cfg, [tool11])
+        if executor in FULL:
+            envs = [c["env"] for c in r5["calls"] if c["kind"] == "test"]
+            base_envs = [sorted(c["env"]) for c in results["boot"]["calls"] if c["kind"] == "test"]
+            got5 = ([e.get("JAVA_HOME") for e in envs], [e.get("PATH", "").split(os.pathsep)[0] for e in envs], base_envs)
+            want5 = ([str(bjh)], [str(bjh / "bin")], [[k for k in before["boot"]["calls"][-1]["env_keys"]]])
+        else:
+            got5 = ([v for k, v in r5["trace"] if k == "test_java_home"], [v for k, v in results["boot"]["trace"] if k == "test_java_home"])
+            want5 = ([str(bjh)], [None])
+        check("Fix1: --build-java-home → test step env JAVA_HOME/PATH = build JDK; absent → test env unchanged vs capture (%s)" % executor, got5, want5)
         # ── REQ-600a: JaCoCo < 0.8.11 × Java 21 ──
         r4 = drive(executor, boot, ["--java-release", "21"], FAKE_OK, cfg,
                    [(executor_build, "tool_jdk", lambda *a, **k: Jdk(None, 21)), (coverage_tools, "find_jacoco_common_version", lambda: "0.8.10")], coverage=True)
@@ -290,7 +315,7 @@ def run(check, skips, executor):
             for exc in (BuildFailed("build_failed: maven package\nboom"), ClasspathError("tail")):
                 def _raise(step, _exc=exc):
                     raise _exc
-                codes.append(drive(executor, boot, [], FAKE_OK, cfg, [tool17, (executor_build, "run_build_step", _raise)])["exit"])
+                codes.append(drive(executor, boot, [], FAKE_OK, cfg, [tool11, (executor_build, "run_build_step", _raise)])["exit"])
             check("Carry T4: BuildFailed and ClasspathError → exit 2 at the executor boundary; BuildFailed is not a ClasspathError (%s)" % executor,
                   (codes, issubclass(BuildFailed, ClasspathError)), ([2, 2], False))
     finally:
@@ -382,5 +407,39 @@ def run_scheduled_plain_gradle(check):
               (res["exit"], len(built), bool(built) and built[0][-1].rsplit(":", 1)[-1] in ("jar", "bbtgCopyRuntimeLibs"), any("bootJar" in a for b in built for a in b),
                opts[:1]),
               (0, 1, True, False, [{"run_id": "R16", "dialect": "mariadb"}]))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def run_repackage_renamed(check, executor, stale_jar_error=None):
+    """Fix1 #4: 재패키징으로 산출물 이름이 바뀌면(버전 올림) 새로 해석한 app_artifact 의 다이제스트·jar 로 갱신한다."""
+    from common_lib import executor_build
+    from common_lib.build_adapters.base import BuildOptions
+    from common_lib.coverage_tools import jar_content_digest
+    from common_lib.toolchain import Jdk
+    tmp = Path(tempfile.mkdtemp(prefix="t16-ren-")).resolve()
+    try:
+        (tmp / "pom.xml").write_text("<project><artifactId>app</artifactId><version>2</version></project>\n", encoding="utf-8")
+        _zip(tmp / "target/app-1.jar", {"a/A.class": "old"})
+        rtp = tmp / ".bbtg/artifacts/test-env/runtime.json"
+        rtp.parent.mkdir(parents=True)
+        runtime = {"runtime": "spring", "adapter": "spring", "build": "maven", "db_type": "mysql", "jar": "target/app-1.jar",
+                   "jar_digest": jar_content_digest(tmp / "target/app-1.jar"), "strategy": "copy_dependencies", "lib_dir": "target/bbtg-lib",
+                   "services": ["batch", "scheduled"]}
+        rtp.write_text(json.dumps(runtime), encoding="utf-8")
+        with Patch([(executor_build, "tool_jdk", lambda *a, **k: Jdk(None, 17)),
+                    (executor_build, "run_build_step", lambda step: _zip(tmp / "target/app-2.jar", {"a/A.class": "v2"})),
+                    (executor_build, "CLASSPATH_RUNNER", lambda cmd, cwd, timeout=900: (0, ""))]):
+            try:
+                ctx = executor_build.resolve(tmp, BuildOptions(), runtime, "R16")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    ctx.run_package()
+                after = json.loads(rtp.read_text(encoding="utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                after = {"error": "%s: %s" % (type(exc).__name__, exc)}
+        check("Fix1: after repackage with a renamed artifact (version bump) runtime.json jar/jar_digest follow the freshly resolved app_artifact (%s)" % executor,
+              (after.get("jar"), after.get("jar_digest") == jar_content_digest(tmp / "target/app-2.jar"),
+               stale_jar_error(tmp, after) if stale_jar_error and "error" not in after else ""),
+              ("target/app-2.jar", True, ""))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

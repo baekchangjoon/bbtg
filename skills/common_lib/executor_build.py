@@ -2,7 +2,7 @@
 """네 실행기(run-batch-job·run-scheduled-job·run-listener-tests·run-dbjob-tests)의 공통 빌드 흐름 (4d spec §10.1, Task 16).
 
   classify → (사유면 ❌ + EXIT_PRECHECK) → adapter.layout → module(--module | runtime.json module | ".") → opts.run_id·dialect
-  → java_release(어댑터 값, --java-release 우선) → 도구 JDK 사전 검사 → package(runtime_adapter.packaging()) → test_step → 결과 파싱·리포트(모듈 인지)
+  → java_release(어댑터 값, --java-release 우선) → 도구 JDK 사전 검사(ant·eclipse 만 — bbtg 가 javac·런처를 직접 쓰는 빌드, spec §6.4) → package(runtime_adapter.packaging()) → test_step → 결과 파싱·리포트(모듈 인지)
 
 빌드 도구 명령은 여기 없다 — 빌드 어댑터(build_adapters/)가 만든다(빌드 lint, spec §3.2). 실패 매핑:
   · build_unsupported:/interim 사유·레이아웃 오류·도구 JDK 부족 → BuildPrecheck(문구) → 실행기가 `❌ <문구>` + EXIT_PRECHECK(3)
@@ -27,6 +27,7 @@ from common_lib.toolchain import build_jdk, jdk_env, tool_jdk, tool_jdk_reason
 EXIT_BUILD = 2                                 # 패키징·classpath 실행 실패 (prepare-test-env 의 ClasspathError exit 2 와 같은 값)
 RUNTIME_JSON = Path(".bbtg") / "artifacts" / "test-env" / "runtime.json"
 PACKAGE_LABEL = "패키징"
+TOOL_JDK_BUILDS = ("ant", "eclipse")           # 도구 JDK(javac ≥ 17)가 필요한 빌드 — junit_runner·Console Launcher·Eclipse 내부 컴파일
 TRACE: Optional[list] = None
 CLASSPATH_RUNNER = None
 
@@ -130,14 +131,14 @@ class BuildContext:
         refresh_runtime_json(self)
 
     # ── 산출물 ──
-    def classpath(self):
+    def cp_result(self):
         try:
             return self.adapter.runtime_classpath(self.root, self.module, self.opts, False)
         except (BuildUnsupported, NotImplementedError, OSError):
             return None
 
     def artifact_dir(self) -> Optional[str]:
-        cp = self.classpath()
+        cp = self.cp_result()
         if cp is None or not cp.app_artifact or cp.strategy == "classes_dir":
             return None
         return Path(cp.app_artifact).parent.as_posix()
@@ -148,12 +149,12 @@ class BuildContext:
         return find_app_jar(self.root, module=self.module, artifact_dir=self.artifact_dir())
 
     def uses_jar(self) -> bool:
-        cp = self.classpath()
+        cp = self.cp_result()
         return cp is None or cp.strategy != "classes_dir"
 
     def artifact_hint(self) -> str:
         """오류 문구의 산출물 경로 — adapter.runtime_classpath(resolve=False).app_artifact (모르면 <모듈>/target 또는 build/libs 의 *.jar)."""
-        cp = self.classpath()
+        cp = self.cp_result()
         if cp is not None and cp.app_artifact:
             return cp.app_artifact
         prefix = "" if self.module.path in (".", "") else self.module.path.rstrip("/") + "/"
@@ -171,7 +172,10 @@ class BuildContext:
             raise BuildPrecheck(str(exc))
         except NotImplementedError:
             raise BuildPrecheck(_interim(self.adapter_cls))
+        if self.opts.build_java_home:                                    # spec §6.4: 생성 테스트도 빌드 JDK 로 (없으면 env 바이트 동일)
+            step.env = {**(step.env or {}), **jdk_env(build_jdk(self.opts.build_java_home), base={"PATH": os.environ.get("PATH", "")})}
         _trace("test", list(step.argv) if step.argv is not None else "<call>")
+        _trace("test_java_home", (step.env or {}).get("JAVA_HOME") if self.opts.build_java_home else None)
         return step
 
     def server_dir(self, override: str = "") -> Path:
@@ -230,7 +234,7 @@ def resolve(root, opts: Optional[BuildOptions] = None, runtime: Optional[dict] =
     except NotImplementedError:
         raise BuildPrecheck(_interim(cls))
     java_release = resolve_release(detected, opts.java_release)[0]
-    if check_tool:
+    if check_tool and cls.id in TOOL_JDK_BUILDS:                        # fix round 1 (spec §6.4): Maven·Gradle 은 bbtg 가 javac 를 부르지 않는다
         reason = tool_jdk_reason(tool_jdk(opts.tool_java_home), java_release or MIN_TOOL_JAVAC)
         if reason:
             raise BuildPrecheck(reason)
@@ -249,10 +253,12 @@ def refresh_runtime_json(ctx: BuildContext, runner=None) -> Optional[dict]:
     except NotImplementedError:
         raise BuildPrecheck(_interim(ctx.adapter_cls))
     from common_lib.coverage_tools import jar_content_digest
-    jar = data.get("jar") or cp.app_artifact
+    jar = cp.app_artifact if cp.app_artifact and cp.strategy != "classes_dir" and (ctx.root / cp.app_artifact).is_file() else data.get("jar")
     digest = jar_content_digest(ctx.root / jar) if jar else None
     if digest:
-        data["jar_digest"] = digest
+        data["jar_digest"] = digest                                      # fix round 1: 새로 해석한 산출물(버전 올림 등 이름이 바뀐 jar) 기준
+        if data.get("jar") and data["jar"] != jar:
+            data["jar"] = jar
     if cp.lib_dir and data.get("strategy") in ("copy_dependencies", "classes_dir"):
         data["lib_dir"] = cp.lib_dir
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")

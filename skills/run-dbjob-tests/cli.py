@@ -798,7 +798,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
     # ---- 테스트 ----
     print("  테스트 실행: %s" % (" ".join(redact_sys_props(cmd)) if cmd is not None else step.label))
     # 테스트 stdout 을 실시간으로 흘린다(비밀값 마스킹) — 긴 실행의 진행과 진단 마커(BBTG_E2E_MARK 등)를 종료 전에 볼 수 있다(REQ-351c)
-    rc, out, err, timed_out = (executor_build.run_test(step, None)[:4] if cmd is None else run_tests_interruptible(cmd, project_dir, a.test_timeout, st, env=admin_env(admin_password, db_password),   # 관리자 비밀번호는 env 로만 (T12-c)
+    rc, out, err, timed_out = (executor_build.run_test(step, None)[:4] if cmd is None else run_tests_interruptible(cmd, project_dir, a.test_timeout, st, env={**(step.env or {}), **admin_env(admin_password, db_password)},   # 관리자 비밀번호는 env 로만 (T12-c)
                                                       echo=lambda line: print(redact_text(line), end="" if line.endswith("\n") else "\n", flush=True)))
     print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:

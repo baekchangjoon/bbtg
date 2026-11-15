@@ -33,7 +33,8 @@ BUILD_TOKENS = ("mvn", "mvnw", "gradlew", "dependency:copy-dependencies", "depen
 BUILD_TARGETS = sorted(set([t for t in RUNTIME_TARGETS + FORMS_TARGETS if t.endswith(".py")] + [
     "skills/run-batch-job/cli.py", "skills/run-scheduled-job/cli.py", "skills/run-listener-tests/cli.py", "skills/run-dbjob-tests/cli.py",
     "skills/prepare-test-env/cli.py", "skills/common_lib/runtime_adapters/base.py", "skills/common_lib/startup_probe.py",
-    "skills/common_lib/run_resources.py", "skills/common_lib/source_layout.py", "skills/common_lib/toolchain.py", "skills/common_lib/build_cli.py"]))
+    "skills/common_lib/run_resources.py", "skills/common_lib/source_layout.py", "skills/common_lib/toolchain.py", "skills/common_lib/build_cli.py",
+    "skills/common_lib/executor_build.py"]))
 
 
 def _target_text(repo, rel) -> Optional[str]:
