@@ -10,7 +10,8 @@ variants E2E 하네스(`tests/e2e/variants/run_e2e.py`), batch·scheduled 하네
   원본 fixture 는 읽기만 한다(REQ-535).
 - `fill_lib(ws, variant)`: `lib.txt`(g:a:v) → 스크래치 `ws/lib/<artifactId>-<version>.jar`. `~/.m2` 에 있으면 그 파일을 복사하고,
   없으면 `mvn -q dependency:copy` 로 받는다(하네스 전용 — 제품 코드의 빌드 lint 대상 밖).
-- `jdk_env(variant)`: `jdk.build`·`jdk.tool` → `BBTG_BUILD_JAVA_HOME`·`BBTG_TOOL_JAVA_HOME`·`JAVA_HOME`·`PATH`.
+- `jdk_env(variant)`: `jdk.build`·`jdk.tool` → `BBTG_BUILD_JAVA_HOME`·`BBTG_TOOL_JAVA_HOME`·`JAVA_HOME`·`PATH`. javac 없는 홈은 내보내지 않는다
+  (경고 후 호스트 JAVA_HOME — 정적 케이스·CI). Docker E2E 하네스는 `strict=True` 로 대신 실패한다.
 """
 from __future__ import annotations
 
@@ -32,12 +33,16 @@ R5_KEYS = frozenset({"name", "base", "drop", "build", "java_release", "runtime_i
 BUILDS = ("maven", "gradle", "ant", "eclipse")
 
 # 호스트 JDK 표 (Global Constraints, 2026-11-14 실측 — J8 은 corretto, temurin-8 은 x86_64 라 쓰지 않는다). 환경변수로 덮을 수 있다.
+# 기본값 루트는 `BBTG_JVM_DIR`(없으면 ~/Library/Java/JavaVirtualMachines). 이 루트가 없는 호스트(ubuntu CI 등)에서는
+# `jdk_env`·`java_env_for` 가 javac 없는 홈을 내보내지 않고 호스트 JAVA_HOME/PATH 로 떨어진다 (final-fix C-1).
+JVM_DIR = Path(os.environ.get("BBTG_JVM_DIR") or (Path.home() / "Library" / "Java" / "JavaVirtualMachines"))
 JDK_HOMES = {
-    "J8": os.environ.get("BBTG_JDK8_HOME") or "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-1.8.0_382/Contents/Home",
-    "J11": os.environ.get("BBTG_JDK11_HOME") or "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-11.0.20/Contents/Home",
-    "J17": os.environ.get("BBTG_E2E_JAVA_HOME") or "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home",
-    "J21": os.environ.get("BBTG_JDK21_HOME") or "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/jdk-21.0.11+10/Contents/Home",
+    "J8": os.environ.get("BBTG_JDK8_HOME") or str(JVM_DIR / "corretto-1.8.0_382" / "Contents" / "Home"),
+    "J11": os.environ.get("BBTG_JDK11_HOME") or str(JVM_DIR / "corretto-11.0.20" / "Contents" / "Home"),
+    "J17": os.environ.get("BBTG_E2E_JAVA_HOME") or str(JVM_DIR / "corretto-17.0.18" / "Contents" / "Home"),
+    "J21": os.environ.get("BBTG_JDK21_HOME") or str(JVM_DIR / "jdk-21.0.11+10" / "Contents" / "Home"),
 }
+_WARNED = set()
 COPY_IGNORE = shutil.ignore_patterns("target", "build", ".bbtg", "bin", ".gradle", "variant.json")   # base 가 다른 variant 일 때 그 variant.json 은 가져오지 않는다
 
 
@@ -162,16 +167,46 @@ def jdk_home(key: str) -> str:
     return JDK_HOMES[key]
 
 
-def jdk_env(variant: Variant, base: Optional[dict] = None) -> dict:
-    """빌드 JDK(`jdk.build`) → JAVA_HOME·PATH·BBTG_BUILD_JAVA_HOME, 도구 JDK(`jdk.tool`) → BBTG_TOOL_JAVA_HOME (spec §6.4)."""
-    b, t = jdk_home(variant.jdk_build), jdk_home(variant.jdk_tool)
-    path = (base or os.environ).get("PATH", "")
-    return {"JAVA_HOME": b, "PATH": b + "/bin:" + path, "BBTG_BUILD_JAVA_HOME": b, "BBTG_TOOL_JAVA_HOME": t}
+def jdk_usable(key: str) -> bool:
+    """JDK_HOMES[key] 에 bin/javac 가 있는가."""
+    return (Path(jdk_home(key)) / "bin" / "javac").exists()
 
 
-def java_env_for(key: Optional[str], base: Optional[dict] = None) -> dict:
-    """J8·J11·J17·J21 → {JAVA_HOME, PATH}. key None → {} (호출자 기본값)."""
+def _warn_missing(key: str, role: str, strict: bool = False) -> None:
+    if strict:
+        raise RuntimeError("%s JDK %s home %s has no bin/javac (set BBTG_JDK8_HOME/BBTG_JDK11_HOME/BBTG_E2E_JAVA_HOME/BBTG_JDK21_HOME "
+                           "or BBTG_JVM_DIR)" % (role, key, jdk_home(key)))
+    if key not in _WARNED:
+        _WARNED.add(key)
+        import sys
+        print("WARN variant_profile: %s JDK %s home %s has no bin/javac — not exported, falling back to host JAVA_HOME/PATH (%s)"
+              % (role, key, jdk_home(key), "BBTG_JDK8_HOME/BBTG_JDK11_HOME/BBTG_E2E_JAVA_HOME/BBTG_JDK21_HOME or BBTG_JVM_DIR"),
+              file=sys.stderr)
+
+
+def jdk_env(variant: Variant, base: Optional[dict] = None, strict: bool = False) -> dict:
+    """빌드 JDK(`jdk.build`) → JAVA_HOME·PATH·BBTG_BUILD_JAVA_HOME, 도구 JDK(`jdk.tool`) → BBTG_TOOL_JAVA_HOME (spec §6.4).
+    javac 없는 홈(이 호스트에 그 JDK 가 없음)은 내보내지 않는다 — 호출자는 호스트 JAVA_HOME/PATH 를 쓴다 (경고 1줄, C-1).
+    strict=True(Docker E2E 하네스)면 대신 RuntimeError — 특정 JDK 가 필요한 E2E 가 호스트 JDK 로 조용히 통과하지 않게 한다."""
+    out = {}
+    if jdk_usable(variant.jdk_build):
+        b = jdk_home(variant.jdk_build)
+        out.update({"JAVA_HOME": b, "PATH": b + "/bin:" + (base or os.environ).get("PATH", ""), "BBTG_BUILD_JAVA_HOME": b})
+    else:
+        _warn_missing(variant.jdk_build, "build", strict)
+    if jdk_usable(variant.jdk_tool):
+        out["BBTG_TOOL_JAVA_HOME"] = jdk_home(variant.jdk_tool)
+    else:
+        _warn_missing(variant.jdk_tool, "tool", strict)
+    return out
+
+
+def java_env_for(key: Optional[str], base: Optional[dict] = None, strict: bool = False) -> dict:
+    """J8·J11·J17·J21 → {JAVA_HOME, PATH}. key None 또는 javac 없는 홈 → {} (호출자 기본값, 후자는 경고 1줄)."""
     if not key:
+        return {}
+    if not jdk_usable(key):
+        _warn_missing(key, "java", strict)
         return {}
     h = jdk_home(key)
     return {"JAVA_HOME": h, "PATH": h + "/bin:" + (base or os.environ).get("PATH", "")}

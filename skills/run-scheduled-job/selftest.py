@@ -1479,7 +1479,7 @@ if _JDK17:
 # 기존 AgentScenario·CronScenario·ClockScenario 검사(위)는 그대로 둔다 — agent 소스 Java 8 변환 전후 모두 green (green before and after)
 import struct as _struct11  # noqa: E402
 import datetime as _dt11  # noqa: E402
-_J8_DEFAULT_HOME11 = Path.home() / "Library/Java/JavaVirtualMachines/corretto-1.8.0_382/Contents/Home"   # 계획 Global Constraints J8
+_J8_DEFAULT_HOME11 = (Path(__import__("os").environ.get("BBTG_JVM_DIR") or (Path.home() / "Library/Java/JavaVirtualMachines"))) / "corretto-1.8.0_382/Contents/Home"   # 계획 Global Constraints J8
 _JDK8_HOME11 = os.environ.get("BBTG_JDK8_HOME") or (str(_J8_DEFAULT_HOME11) if (_J8_DEFAULT_HOME11 / "bin" / "java").exists() else "")
 _AGENT_JARS11 = ("bbtg-agent.jar", "bbtg-agent-boot.jar", "bbtg-agent-impl.jar")
 

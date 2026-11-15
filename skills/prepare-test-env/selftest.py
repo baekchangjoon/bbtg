@@ -1661,7 +1661,7 @@ def _ambiguous20():
 
 check("REQ-597c: ant target ambiguous → runtime section still produced from the Ant default source root, unsupported starts with the layout reason (E2E-V7)",
       _guard14(_ambiguous20), ("ant", "build_unsupported: ant target ambiguous (candidates: jar, jar2; use --ant-target)", None))
-_J11_20 = Path(__import__("os").environ.get("BBTG_JDK11_HOME") or (Path.home() / "Library/Java/JavaVirtualMachines/corretto-11.0.20/Contents/Home"))
+_J11_20 = Path(__import__("os").environ.get("BBTG_JDK11_HOME") or ((Path(__import__("os").environ.get("BBTG_JVM_DIR") or (Path.home() / "Library/Java/JavaVirtualMachines"))) / "corretto-11.0.20/Contents/Home"))
 if (_J11_20 / "bin" / "javac").exists():
     def _tool11_20():
         rt = _analyze14(_copy14(_TESTS14 / "variants" / "legacy-ant"), build_opts=_BO14(tool_java_home=str(_J11_20))).get("runtime") or {}

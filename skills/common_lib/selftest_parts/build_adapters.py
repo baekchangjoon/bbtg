@@ -320,7 +320,7 @@ def _gradle_single(ctx):
           ["./gradlew", "test", "--rerun", "--tests", "X", "--tests", "Y", "-Da=b", "--init-script", str(_TEST_INIT), "-Dbbtg.test.forward=a"])
 
 
-_J17 = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"
+_J17 = os.environ.get("BBTG_JDK17_HOME") or str(Path(os.environ.get("BBTG_JVM_DIR") or (Path.home() / "Library/Java/JavaVirtualMachines")) / "corretto-17.0.18/Contents/Home")
 
 
 def _sha(path):
@@ -1362,7 +1362,7 @@ def _ant(ctx):
 
 
 # ───────────────────────── Task 20: Eclipse 어댑터 (REQ-598a·b·c, 600a·b, 589c) ─────────────────────────
-_JAVA_ROOT = Path.home() / "Library" / "Java" / "JavaVirtualMachines"
+_JAVA_ROOT = Path(os.environ.get("BBTG_JVM_DIR") or (Path.home() / "Library" / "Java" / "JavaVirtualMachines"))
 _J11_DEFAULT = _JAVA_ROOT / "corretto-11.0.20" / "Contents" / "Home"
 _J17_DEFAULT = _JAVA_ROOT / "corretto-17.0.18" / "Contents" / "Home"
 _MS949_SUPPORT = _COMMON / "selftest_support" / "eclipse_ms949"

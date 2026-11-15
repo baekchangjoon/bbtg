@@ -269,7 +269,7 @@ check("REQ-025: exec 0개", rbj.merge_exec([], _rd / "out.exec", Path("/nonexist
 # ─── 4d Task 8: 지원 클래스 Java 8 — javac --release 8 (REQ-601a), J8·J8Http 동작 JDK 17·8 (REQ-601b) ───
 import struct as _struct
 from common_lib import java_level as _jl
-_J8_DEFAULT_HOME = Path.home() / "Library/Java/JavaVirtualMachines/corretto-1.8.0_382/Contents/Home"   # 계획 Global Constraints J8 (temurin-8 은 x86_64)
+_J8_DEFAULT_HOME = (Path(__import__("os").environ.get("BBTG_JVM_DIR") or (Path.home() / "Library/Java/JavaVirtualMachines"))) / "corretto-1.8.0_382/Contents/Home"   # 계획 Global Constraints J8 (temurin-8 은 x86_64)
 _JDK8_HOME = os.environ.get("BBTG_JDK8_HOME") or (str(_J8_DEFAULT_HOME) if (_J8_DEFAULT_HOME / "bin" / "java").exists() else "")
 _J8_PKG = "bbtg.selftest"
 _J8_FAMILY = ((TEMPLATES, ("BatchLauncher", "BatchMeta", "Db")), (COMMON_TEMPLATES, ("TestSchema", "SchemaDb", "J8", "J8Http")))

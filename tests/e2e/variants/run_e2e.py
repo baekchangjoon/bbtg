@@ -278,7 +278,7 @@ def materialize(variant_dir, frozen=True) -> Path:
 
 def jdk_env(variant) -> dict:
     """jdk.build/jdk.tool → BBTG_BUILD_JAVA_HOME·BBTG_TOOL_JAVA_HOME·JAVA_HOME·PATH."""
-    return VP.jdk_env(variant)
+    return VP.jdk_env(variant, strict=True)
 
 
 def run_child_harness(argv, env) -> tuple:
@@ -370,7 +370,7 @@ def forms_ws(kind) -> Path:
 
 
 def j17_env() -> dict:
-    return VP.java_env_for("J17")
+    return VP.java_env_for("J17", strict=True)
 
 
 # ---------------------------------------------------------------- 공통 단언 (REQ-535, REQ-595)

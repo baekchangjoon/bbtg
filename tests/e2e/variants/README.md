@@ -4,7 +4,7 @@
 
 ## 전제
 
-- Docker, Maven 3.9, 호스트 `gradle`(9.5.1 실측, 래퍼 없음), JDK 8·11·17·21. JDK 경로 표는 `tests/variant_profile.py`의 `JDK_HOMES`이고 `BBTG_JDK8_HOME`·`BBTG_JDK11_HOME`·`BBTG_E2E_JAVA_HOME`(17)·`BBTG_JDK21_HOME`으로 바꿀 수 있다.
+- Docker, Maven 3.9, 호스트 `gradle`(9.5.1 실측, 래퍼 없음), JDK 8·11·17·21. JDK 경로 표는 `tests/variant_profile.py`의 `JDK_HOMES`이고 `BBTG_JDK8_HOME`·`BBTG_JDK11_HOME`·`BBTG_E2E_JAVA_HOME`(17)·`BBTG_JDK21_HOME`으로 바꿀 수 있다. 기본 경로의 루트(`~/Library/Java/JavaVirtualMachines`)는 `BBTG_JVM_DIR`로 바꾼다. 이 Docker E2E 하네스는 javac 없는 JDK 홈을 만나면 실패한다. `tests/run_tests.py`의 정적 `variants/*` 케이스는 경고 한 줄을 남기고 호스트 `JAVA_HOME`으로 진행한다(CI 러너에는 JDK 17만 있다).
 - Apache Ant는 호스트에 없어도 된다. E2E-V5가 `ensure_ant()`로 1.10.15를 `~/.cache/bbtg/ant/`에 받고 sha512를 대조한다(불일치면 파일을 지우고 실패).
 - 호스트 포트 MySQL 13307, WireMock 9091을 쓴다. 다른 E2E와 동시에 실행하지 않는다(직렬).
 - 같은 RUN_ID가 필요하면 `BBTG_E2E_RUN_ID`를 지정한다. 자식 하네스(batch·scheduled·forms)에도 같은 값이 넘어간다.

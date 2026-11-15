@@ -335,7 +335,7 @@ def sh(cmd, cwd, timeout=1800, env=None, input_text=None, budgeted=True):
 
 def java_env():
     if CURRENT["case"] in VARIANT:                         # 4d --fixture-map: 그 작업공간 variant 의 jdk.build/jdk.tool (J8·J11·J17·J21)
-        return VP.jdk_env(VARIANT[CURRENT["case"]])
+        return VP.jdk_env(VARIANT[CURRENT["case"]], strict=True)
     home = os.environ.get("BBTG_E2E_JAVA_HOME") or (JAVA_HOME_CANDIDATE if Path(JAVA_HOME_CANDIDATE).exists() else "")
     return {"JAVA_HOME": home, "PATH": home + "/bin:" + os.environ.get("PATH", "")} if home else {}
 
@@ -402,7 +402,7 @@ def _prepare_workspace(kind: str) -> Path:
             raise RuntimeError("git %s: %s" % (args[0], r.stderr[-400:]))
     argv = _build_argv(variant, ws)
     if argv is not None:                                  # ant·eclipse: 사전 패키징 생략 (prepare-test-env --resolve-classpath 가 Ant 대상·javac 를 맡는다)
-        r = sh(argv, ws, timeout=1200, env=VP.java_env_for(variant.jdk_build) if variant is not None else java_env())
+        r = sh(argv, ws, timeout=1200, env=VP.java_env_for(variant.jdk_build, strict=True) if variant is not None else java_env())
         if r.returncode != 0:
             raise RuntimeError("%s package: %s" % (argv[0], (r.stdout + r.stderr)[-1500:]))
     return ws

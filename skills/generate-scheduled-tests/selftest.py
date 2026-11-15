@@ -218,7 +218,7 @@ def compile_all(dest: Path, include_quartz=True):
 
 # ─── 4d Task 9: scheduled 템플릿 + override Java 8 (REQ-601a), Spring 5·6 이중 호환 (REQ-586d), 2행 표식 (REQ-601b) ───
 import struct as _struct
-_J8_DEFAULT_HOME = Path.home() / "Library/Java/JavaVirtualMachines/corretto-1.8.0_382/Contents/Home"   # 계획 Global Constraints J8
+_J8_DEFAULT_HOME = (Path(__import__("os").environ.get("BBTG_JVM_DIR") or (Path.home() / "Library/Java/JavaVirtualMachines"))) / "corretto-1.8.0_382/Contents/Home"   # 계획 Global Constraints J8
 _JDK8_HOME = os.environ.get("BBTG_JDK8_HOME") or (str(_J8_DEFAULT_HOME) if (_J8_DEFAULT_HOME / "bin" / "java").exists() else "")
 CLOSURES = {"boot2": BOOT2_CLOSURE, "boot3": BOOT3_CLOSURE}
 NOOP_METHODS = ("schedule(Runnable,Trigger)", "schedule(Runnable,Instant)", "scheduleAtFixedRate(Runnable,Instant,Duration)",

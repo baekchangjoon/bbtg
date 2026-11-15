@@ -39,6 +39,10 @@ jobs:
       - name: Install analysis dependencies (tree-sitter)
         run: pip install -r requirements.txt
       - name: Fixture tests (tests/run_tests.py)
+        # variants 정적 케이스의 J17 = setup-java 의 JDK 17. J8·J11·J21 은 러너에 없으므로 tests/variant_profile.py 가
+        # 경고 후 내보내지 않고 이 JAVA_HOME 으로 떨어진다 (도구 JDK ≥17 조건 충족).
+        env:
+          BBTG_E2E_JAVA_HOME: ${{ env.JAVA_HOME }}
         run: python tests/run_tests.py --output-md fixture-results.md
       - name: Skill selftests (tests/run_selftests.py)
         # 스위트 시한 합(tests/run_selftests.py SUITE_TIMEOUTS: 15 × 120 + 6 × 300 = 3600초 = 60분)보다 크게

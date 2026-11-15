@@ -5038,7 +5038,7 @@ check("REQ-597c: ant layout reason (target ambiguous) → entries under the Ant 
        all("build_unsupported: ant target ambiguous (candidates: jar, jar2; use --ant-target)" in (e.get("generation_reasons") or [])
            for e in _da20.get("entry_points") or [])),
       (0, True, True))
-_j11_20 = Path(__import__('os').environ.get("BBTG_JDK11_HOME") or (Path.home() / "Library/Java/JavaVirtualMachines/corretto-11.0.20/Contents/Home"))
+_j11_20 = Path(__import__('os').environ.get("BBTG_JDK11_HOME") or ((Path(__import__("os").environ.get("BBTG_JVM_DIR") or (Path.home() / "Library/Java/JavaVirtualMachines"))) / "corretto-11.0.20/Contents/Home"))
 if (_j11_20 / "bin" / "javac").exists():
     _rct20, _dt20, _et20 = _ib("--path", str(_copy_fx(_REPO / "tests" / "variants" / "legacy-ant")), "--list", "--no-save", "--tool-java-home", str(_j11_20))
     check("REQ-600b: inspect --list on legacy-ant with --tool-java-home <JDK 11> → every entry carries build_unsupported: tool JDK 11 < required 17 (use --tool-java-home) (E2E-V7)",
