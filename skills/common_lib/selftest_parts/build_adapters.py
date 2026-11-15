@@ -320,7 +320,16 @@ def _gradle_single(ctx):
           ["./gradlew", "test", "--rerun", "--tests", "X", "--tests", "Y", "-Da=b", "--init-script", str(_TEST_INIT), "-Dbbtg.test.forward=a"])
 
 
-_J17 = os.environ.get("BBTG_JDK17_HOME") or str(Path(os.environ.get("BBTG_JVM_DIR") or (Path.home() / "Library/Java/JavaVirtualMachines")) / "corretto-17.0.18/Contents/Home")
+def _j17_home() -> str:
+    """BBTG_JDK17_HOME → 호스트 기본(BBTG_JVM_DIR) → JAVA_HOME(CI 의 setup-java 17) 중 javac 가 있는 첫 홈 (final-fix C-1). 없으면 기본 경로(→ SKIP)."""
+    default = str(Path(os.environ.get("BBTG_JVM_DIR") or (Path.home() / "Library/Java/JavaVirtualMachines")) / "corretto-17.0.18/Contents/Home")
+    for cand in (os.environ.get("BBTG_JDK17_HOME"), default, os.environ.get("JAVA_HOME")):
+        if cand and (Path(cand) / "bin" / "javac").exists():
+            return cand
+    return default
+
+
+_J17 = _j17_home()
 
 
 def _sha(path):
@@ -394,7 +403,7 @@ def _gradle_init(ctx):
     name = "REQ-587b: init script registers bbtgCopyRuntimeLibs on a real gradle 9 project (copies runtime jars incl. sibling :common to build/bbtg-lib), build.gradle/settings.gradle sha256 unchanged"
     gradle = shutil.which("gradle")
     if not gradle or not Path(_J17).is_dir():
-        skips.append(name + " — SKIP: host gradle or J17 missing")
+        skips.append((name, "host gradle or J17 missing"))
         return
     proj = tmp({"settings.gradle": "rootProject.name = 'bbtg-real'\ninclude 'common', 'batch-app'\n",
                 "common/build.gradle": "plugins { id 'java-library' }\ngroup = 'x'\nversion = '1.0'\n",
@@ -833,7 +842,7 @@ def _gradle_empty_lib(ctx):
     name = "REQ-587b: dependency-free module → build/bbtg-lib still exists (empty) after runtime_classpath(resolve=True), real gradle"
     gradle = shutil.which("gradle")
     if not gradle or not Path(_J17).is_dir():
-        skips.append(name + " — SKIP: host gradle or J17 missing")
+        skips.append((name, "host gradle or J17 missing"))
         return
     proj = tmp({"settings.gradle": "rootProject.name = 'nodeps'\n", "build.gradle": "plugins { id 'java' }\nversion = '1.0'\n",
                 "src/main/java/a/A.java": "package a; public class A { }\n"})
@@ -899,7 +908,7 @@ def _multi_real(ctx):
     names = ("REQ-604b: real mvn -pl batch-app -am test -Dtest=NoSuchTest passes with failIfNoSpecifiedTests=false on tests/variants/multimodule copy",
              "REQ-604b: real mvn package + runtime_classpath(resolve=True) on multimodule copy → batch-app/target/bbtg-lib has sibling common jar, app_artifact under batch-app/target")
     if not mvn or not Path(_J17).is_dir():
-        skips.extend(n + " — SKIP: host mvn or J17 missing" for n in names)
+        skips.extend((n, "host mvn or J17 missing") for n in names)
     else:
         real = mm_fixture.materialize(tmp() / "mm-real")
         log = []
@@ -923,7 +932,7 @@ def _multi_real(ctx):
     gname = "REQ-589b: gradle multi-module :batch-app:test and :batch-app:bbtgCopyRuntimeLibs copy sibling common jar"
     gradle = shutil.which("gradle")
     if not gradle or not Path(_J17).is_dir():
-        skips.append(gname + " — SKIP: host gradle or J17 missing")
+        skips.append((gname, "host gradle or J17 missing"))
         return
     gadapter = GradleAdapter()
     mmg = mm_fixture.materialize(tmp() / "mmg", gradle=True)
