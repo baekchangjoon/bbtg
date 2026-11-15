@@ -792,6 +792,32 @@ def _build_cli(ctx):
           "--module nope is not in the layout (modules: ., batch-app)")
 
 
+
+
+def _gradle_empty_lib(ctx):
+    from common_lib.build_adapters.base import BuildOptions
+    from common_lib.build_adapters.gradle import GradleAdapter
+    check, tmp, skips = ctx["check"], ctx["tmp"], ctx["skips"]
+    adapter = GradleAdapter()
+    name = "REQ-587b: dependency-free module → build/bbtg-lib still exists (empty) after runtime_classpath(resolve=True), real gradle"
+    gradle = shutil.which("gradle")
+    if not gradle or not Path(_J17).is_dir():
+        skips.append(name + " — SKIP: host gradle or J17 missing")
+        return
+    proj = tmp({"settings.gradle": "rootProject.name = 'nodeps'\n", "build.gradle": "plugins { id 'java' }\nversion = '1.0'\n",
+                "src/main/java/a/A.java": "package a; public class A { }\n"})
+    module = adapter.layout(proj, BuildOptions()).module(".")
+    env = dict(os.environ, JAVA_HOME=_J17, PATH=_J17 + "/bin:" + os.environ.get("PATH", ""))
+
+    def runner(cmd, cwd, timeout=900):
+        argv = [gradle if cmd[0] == "gradle" else cmd[0]] + list(cmd[1:]) + ["--offline", "--no-daemon"]
+        proc = subprocess.run(argv, cwd=str(cwd), env=env, capture_output=True, text=True, timeout=420)
+        return proc.returncode, proc.stdout + proc.stderr
+    cp = adapter.runtime_classpath(proj, module, BuildOptions(), True, runner=runner)
+    lib = proj / "build" / "bbtg-lib"
+    check(name, (cp.app_artifact, cp.lib_dir, lib.is_dir(), list(lib.iterdir()) if lib.is_dir() else None), ("build/libs/nodeps-1.0.jar", "build/bbtg-lib", True, []))
+
+
 _SECTIONS = [
     ("REQ-599a: classify priority table", _classify_table),
     ("REQ-599a: eclipse m2e container without pom", _eclipse_m2e),
@@ -801,6 +827,7 @@ _SECTIONS = [
     ("REQ-599c: maven module \".\" byte-equal", _maven_single),
     ("REQ-599c: gradle module \".\" byte-equal", _gradle_single),
     ("REQ-587b: gradle init script / jar selection", _gradle_init),
+    ("REQ-587b: gradle empty lib dir", _gradle_empty_lib),
     ("REQ-604b: multi-module argv", _multi),
     ("REQ-599c: maven profile", _profiles),
     ("REQ-599d: no secret in BuildStep argv", _secrets),

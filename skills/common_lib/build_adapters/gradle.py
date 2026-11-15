@@ -100,7 +100,9 @@ class GradleAdapter(BuildAdapter):
         rc, out = (runner or rt.default_runner)(step.argv, root, 900)   # 최신이면 UP-TO-DATE — jar + build/bbtg-lib 를 보장한다
         if rc != 0:
             raise BuildFailed("build_failed: gradle %s\n" % COPY_TASK + "\n".join(str(out).splitlines()[-30:]))
-        return ClasspathResult("copy_dependencies", self._select_jar(root, module), lib, (), {"resolved": True})
+        jar = self._select_jar(root, module)
+        (root / lib).mkdir(parents=True, exist_ok=True)               # 의존이 없으면 Copy 가 NO-SOURCE 로 건너뛰어 디렉터리가 없다 — Docker COPY 대상 보장
+        return ClasspathResult("copy_dependencies", jar, lib, (), {"resolved": True})
 
     def test_step(self, root, module, test_classes, invocation, sys_props, env, opts):
         from common_lib.coverage_tools import build_test_command, gradle_rerun_flag
