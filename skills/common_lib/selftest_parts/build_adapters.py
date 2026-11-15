@@ -1351,7 +1351,7 @@ _MS949_SUPPORT = _COMMON / "selftest_support" / "eclipse_ms949"
 LEGACY_ECLIPSE_JARS = ["spring-context-5.3.39.jar", "spring-beans-5.3.39.jar", "spring-core-5.3.39.jar", "spring-jdbc-5.3.39.jar",
                        "spring-tx-5.3.39.jar", "spring-aop-5.3.39.jar", "spring-expression-5.3.39.jar", "spring-batch-core-4.3.10.jar",
                        "spring-batch-infrastructure-4.3.10.jar", "spring-retry-1.3.4.jar", "mysql-connector-j-8.0.33.jar", "slf4j-api-1.7.36.jar",
-                       "slf4j-simple-1.7.36.jar", "commons-logging-1.2.jar", "micrometer-core-1.9.17.jar"]
+                       "slf4j-simple-1.7.36.jar", "commons-logging-1.2.jar", "micrometer-core-1.9.17.jar", "jackson-databind-2.11.4.jar", "jackson-core-2.11.4.jar", "jackson-annotations-2.11.4.jar", "javax.batch-api-1.0.jar", "HdrHistogram-2.1.12.jar", "LatencyUtils-2.0.3.jar"]   # 4d Task 23: Batch 4.3 런타임 클로저 (fixture lib.txt)
 
 
 def _jdk_home(env_name, default):
@@ -1604,8 +1604,8 @@ def _eclipse(ctx):
         cp = a.runtime_classpath(lroot, module, BuildOptions(), False)
         return (module.source_roots, module.java_release, module.resource_roots, module.output_dir, module.test_source_root, module.name,
                 cp.strategy, cp.app_artifact, cp.lib_dir, cp.entries[0], [e.split("-", 1)[1] for e in cp.entries[1:]],
-                [e.split("-", 1)[0] for e in cp.entries[1:]] == ["lib/%03d" % i for i in range(15)])
-    check("REQ-598a: legacy-eclipse fixture layout == (src,), java_release 8, lib entries == exact ordered basename list of 15 (spring-context-5.3.39.jar, "
+                [e.split("-", 1)[0] for e in cp.entries[1:]] == ["lib/%03d" % i for i in range(len(LEGACY_ECLIPSE_JARS))])
+    check("REQ-598a: legacy-eclipse fixture layout == (src,), java_release 8, lib entries == exact ordered basename list of LEGACY_ECLIPSE_JARS (spring-context-5.3.39.jar, "
           "spring-beans-5.3.39.jar, spring-core-5.3.39.jar, spring-jdbc-5.3.39.jar, spring-tx-5.3.39.jar, spring-aop-5.3.39.jar, spring-expression-5.3.39.jar, "
           "spring-batch-core-4.3.10.jar, spring-batch-infrastructure-4.3.10.jar, spring-retry-1.3.4.jar, mysql-connector-j-8.0.33.jar, slf4j-api-1.7.36.jar, "
           "slf4j-simple-1.7.36.jar, commons-logging-1.2.jar, micrometer-core-1.9.17.jar)",
@@ -1615,7 +1615,7 @@ def _eclipse(ctx):
     check("REQ-598a: legacy-eclipse dependencies() from .classpath jar names (spring-context 5.3.39, spring-batch-core 4.3.10) — replaces the Task 14 stand-in",
           _ant_value(lambda: (lambda deps: (deps.get("spring-context"), deps.get("spring-batch-core"), deps.get("mysql-connector-j"), len(deps)))(
               adapter().dependencies(lroot, adapter().layout(lroot, BuildOptions()).module(".")))),
-          ("5.3.39", "4.3.10", "8.0.33", 15))
+          ("5.3.39", "4.3.10", "8.0.33", len(LEGACY_ECLIPSE_JARS)))
 
     # ── m2e 재확인 · 도구 JDK 11 ──
     m2e = tmp(_ecl_files('<classpathentry kind="con" path="org.eclipse.m2e.MAVEN2_CLASSPATH_CONTAINER"/>'))

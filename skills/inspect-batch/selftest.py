@@ -4998,7 +4998,7 @@ check("REQ-597a: inspect --list on legacy-ant → Ant adapter layout (src, no la
 _ECL_JARS20 = ["spring-context-5.3.39.jar", "spring-beans-5.3.39.jar", "spring-core-5.3.39.jar", "spring-jdbc-5.3.39.jar", "spring-tx-5.3.39.jar",
                "spring-aop-5.3.39.jar", "spring-expression-5.3.39.jar", "spring-batch-core-4.3.10.jar", "spring-batch-infrastructure-4.3.10.jar",
                "spring-retry-1.3.4.jar", "mysql-connector-j-8.0.33.jar", "slf4j-api-1.7.36.jar", "slf4j-simple-1.7.36.jar", "commons-logging-1.2.jar",
-               "micrometer-core-1.9.17.jar"]
+               "micrometer-core-1.9.17.jar", "jackson-databind-2.11.4.jar", "jackson-core-2.11.4.jar", "jackson-annotations-2.11.4.jar", "javax.batch-api-1.0.jar", "HdrHistogram-2.1.12.jar", "LatencyUtils-2.0.3.jar"]   # 4d Task 23: Batch 4.3 런타임 클로저 (fixture lib.txt)
 _le20 = _copy_fx(_REPO / "tests" / "variants" / "legacy-eclipse")
 (_le20 / "lib").mkdir(exist_ok=True)
 for _j20 in _ECL_JARS20:

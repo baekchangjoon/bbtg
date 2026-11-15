@@ -1409,11 +1409,11 @@ check("REQ-604b: gradle projectDir-redirected module → app_artifact \"custom/d
 
 # REQ-589c: Eclipse 꼴(src/jobs.xml, src/main 없음) — 하드코딩 src/main 을 쓰지 않고 레이아웃 루트로 판정
 # Task 20: 의존 증거는 실제 EclipseAdapter.dependencies(.classpath jar 이름) — Task 14 의 대역 주입을 걷어냈다. resolve 가 lib jar 존재를
-# 요구하므로 사본에 빈 jar 15개를 둔다(하네스는 lib.txt 로 실제 jar 를 채운다).
+# 요구하므로 사본에 빈 jar 를 lib.txt 목록대로 둔다(하네스는 lib.txt 로 실제 jar 를 채운다).
 _ECL_JARS14 = ["spring-context-5.3.39.jar", "spring-beans-5.3.39.jar", "spring-core-5.3.39.jar", "spring-jdbc-5.3.39.jar", "spring-tx-5.3.39.jar",
                "spring-aop-5.3.39.jar", "spring-expression-5.3.39.jar", "spring-batch-core-4.3.10.jar", "spring-batch-infrastructure-4.3.10.jar",
                "spring-retry-1.3.4.jar", "mysql-connector-j-8.0.33.jar", "slf4j-api-1.7.36.jar", "slf4j-simple-1.7.36.jar", "commons-logging-1.2.jar",
-               "micrometer-core-1.9.17.jar"]
+               "micrometer-core-1.9.17.jar", "jackson-databind-2.11.4.jar", "jackson-core-2.11.4.jar", "jackson-annotations-2.11.4.jar", "javax.batch-api-1.0.jar", "HdrHistogram-2.1.12.jar", "LatencyUtils-2.0.3.jar"]   # 4d Task 23: Batch 4.3 런타임 클로저 (fixture lib.txt)
 
 
 def _ecl_copy14():
