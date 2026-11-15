@@ -253,9 +253,26 @@ def _load_probe(root: Path) -> dict:
             "strategy": rt.get("strategy") if isinstance(rt, dict) else None}
 
 
+_LAUNCH_PROP_RX = re.compile(r"^--([\w.]+)=")
+
+
+def _apply_launch_property(entry: dict, rt: dict) -> None:
+    """Boot batch_job 의 launch.property 를 선택된 런타임 어댑터의 job_launch_args 에서 정한다 (spec D6·§7: Boot 2 = spring.batch.job.names).
+    detect.py 는 어댑터를 모르고 Boot 3 값(spring.batch.job.name)을 쓴다 — Boot 2.7 에는 그 키가 없어 job.enabled=true 면 모든 Job 이 돈다(4d Task 23)."""
+    launch = entry.get("launch")
+    if entry.get("kind") != "batch_job" or not isinstance(launch, dict) or not launch.get("property") or rt.get("runtime") != "boot":
+        return
+    cls = runtime_registry.by_id(rt.get("adapter"))
+    args = cls().job_launch_args({"name": entry.get("name") or ""}) if cls is not None else []
+    m = _LAUNCH_PROP_RX.match(args[0]) if args else None
+    if m:
+        launch["property"] = m.group(1)
+
+
 def _finish(entry: dict, rt: dict, probe: dict) -> dict:
     """runtime·form·lifecycle 주석(REQ-501·502) + forms-probe 결과 소비(REQ-525d)."""
     forms.annotate(entry, rt)
+    _apply_launch_property(entry, rt)
     result = (probe.get("entries") or {}).get(entry.get("name"))
     if isinstance(entry.get("probe"), dict) and isinstance(result, dict) and probe.get("stale"):
         entry["probe"]["verified"] = False

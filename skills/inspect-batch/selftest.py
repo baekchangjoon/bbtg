@@ -5048,6 +5048,47 @@ if (_j11_20 / "bin" / "javac").exists():
 else:
     print("  SKIP  REQ-600b: inspect tool JDK 11 — JDK 11 없음 (BBTG_JDK11_HOME)")
 
+# ─── 4d Task 23 (carry): 결정적 시계 BBTG_FIXED_NOW — detect_quartz_plain._now/_fires_soon 이 벽시계 대신 고정 시각을 쓴다.
+# 원인: java-quartz heartbeat cron 0 0 4 * * ? 가 04:00 UTC 전후 guard 창(150초)에 들면 cohabitant 통제 불가 → agent none 으로 골든이 흔들렸다.
+import os as _os23
+from datetime import datetime as _dt23, timezone as _tz23
+_saved23 = _os23.environ.get("BBTG_FIXED_NOW")
+_job23 = {"trigger": {"type": "cron", "cron": "0 0 4 * * ?"}}
+try:
+    _os23.environ["BBTG_FIXED_NOW"] = "2026-01-01T03:59:00Z"
+    _near23 = (detect_quartz_plain._now(), detect_quartz_plain._fires_soon(_job23, 150))
+    _os23.environ["BBTG_FIXED_NOW"] = "2026-01-01T12:00:00Z"
+    _far23 = (detect_quartz_plain._now(), detect_quartz_plain._fires_soon(_job23, 150))
+    _os23.environ["BBTG_FIXED_NOW"] = "not-a-time"
+    try:
+        detect_quartz_plain._now()
+        _bad23 = "no error"
+    except ValueError as _exc23:
+        _bad23 = "BBTG_FIXED_NOW" in str(_exc23)
+    _os23.environ.pop("BBTG_FIXED_NOW", None)
+    _wall23 = abs((detect_quartz_plain._now() - _dt23.now(_tz23.utc)).total_seconds()) < 5
+finally:
+    if _saved23 is None:
+        _os23.environ.pop("BBTG_FIXED_NOW", None)
+    else:
+        _os23.environ["BBTG_FIXED_NOW"] = _saved23
+check("REQ-594a: BBTG_FIXED_NOW pins detect_quartz_plain._now (03:59Z → 04:00 cron fires soon; 12:00Z → not), malformed → ValueError naming the env, unset → wall clock",
+      (_near23, _far23, _bad23, _wall23),
+      ((_dt23(2026, 1, 1, 3, 59, tzinfo=_tz23.utc), True), (_dt23(2026, 1, 1, 12, 0, tzinfo=_tz23.utc), False), True, True))
+_rt_src23 = (_REPO / "tests" / "run_tests.py").read_text(encoding="utf-8")
+_fg_src23 = (_REPO / "tests" / "forms_golden.py").read_text(encoding="utf-8")
+check("REQ-594a: tests/run_tests.py and tests/forms_golden.py set BBTG_FIXED_NOW for inspect-batch golden runs",
+      ('os.environ.setdefault("BBTG_FIXED_NOW"' in _rt_src23, 'os.environ.setdefault("BBTG_FIXED_NOW"' in _fg_src23), (True, True))
+
+# ─── 4d Task 23: Boot batch_job launch.property 는 선택된 런타임 어댑터의 job_launch_args 를 따른다 (spec D6·§7 Boot2Adapter) ───
+# Boot 2 는 --spring.batch.job.names (Boot 2.7 에 spring.batch.job.name 키가 없다 — job.enabled=true 면 모든 Job 이 돈다). Boot 3 은 그대로 job.name.
+_lp23 = {}
+for _fx23 in (_REPO / "tests" / "variants" / "springboot2-batch", _REPO / "tests" / "springboot-batch"):
+    _rc23, _d23, _e23 = _ib("--path", str(_copy_fx(_fx23)), "--job", "settlementJob", "--no-save")
+    _lp23[_fx23.name] = (_rc23, (_d23.get("launch") or {}).get("property"), (_d23.get("runtime_evidence") or {}).get("adapter"))
+check("REQ-586a: inspect-batch --job on Boot 2 → launch.property spring.batch.job.names (adapter boot2); Boot 3 keeps spring.batch.job.name (green before and after)",
+      _lp23, {"springboot2-batch": (0, "spring.batch.job.names", "boot2"), "springboot-batch": (0, "spring.batch.job.name", "boot3")})
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:
