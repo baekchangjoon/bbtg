@@ -4,7 +4,7 @@
 수치가 바뀌면 여기와 README KO/EN·`.github/workflows/ci.yml` 주석·`.claude-plugin/plugin.json` 만 고친다.
 """
 
-HARNESS_CASES = 161          # python3 tests/run_tests.py — "Results: 161/161 passed" (4c: 134 + 4c 하네스 27)
+HARNESS_CASES = 241          # python3 tests/run_tests.py — "Results: 241/241 passed, 0 xfail" (4d Task 23 실측: 4c 161 + 4d 하네스 80)
 SELFTEST_SUITES = 21         # python3 tests/run_selftests.py — 21/21
 PLUGIN_VERSION = "1.8.0"     # .claude-plugin/plugin.json version
 SKILLS = 29                  # skills/*/SKILL.md (오케스트레이션 6, 분석·실행·운영 20, 부하 테스트 3)

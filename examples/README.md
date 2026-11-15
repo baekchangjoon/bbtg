@@ -18,6 +18,12 @@
 > `<classpath elided>` 로 치환된다. 잔존 검사는 `python3 tools/sanitize_examples.py --check`
 > (잔존 시 exit 1, CI 게이트 겸용).
 
+## 다른 예제 디렉토리
+
+- `batch/`·`scheduled/`·`listener/`·`dbjob/`·`forms/` — 배치 실행 형태별 고정 산출물 (각 디렉토리의 README).
+- `variants/` — 빌드(Maven·Gradle·Ant·Eclipse)·Java 8/11/17/21·Spring Boot 2/Spring 5·멀티 모듈 fixture 10개의 고정 산출물.
+  `tests/e2e/variants/run_e2e.py`(E2E-V1~V8)가 쓴다. 내용과 기준 산출물 대응은 `variants/README.md`.
+
 ## 디렉토리 구성
 
 | 경로 | 내용 |

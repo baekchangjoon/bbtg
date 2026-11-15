@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPathPattern": "/t/${TID}/rates/USD"
+  },
+  "response": {
+    "status": 200,
+    "fixedDelayMilliseconds": 10000,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": { "rate": 1350.0 }
+  }
+}

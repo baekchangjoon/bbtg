@@ -1,0 +1,39 @@
+# multimodule: prepare-test-env --module batch-app(compose_batch_plain) 과 --module cron-app(compose_scheduled_plain) 레시피를 한 파일로 합쳤다.
+# 서비스마다 모듈 Dockerfile(COPY <module>/build/... 접두) — db·wiremock 은 같다.
+services:
+  db:
+    networks: [default, bbtg-sandbox]
+    image: mysql:8
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--max-connections=300", "--default-time-zone=+00:00"]
+    environment: { MYSQL_ROOT_PASSWORD: root_pass, MYSQL_DATABASE: "mmdb", MYSQL_USER: "mm_user", MYSQL_PASSWORD: "mm_pass" }
+    ports: ["13307:3306"]
+    volumes: ["./init-db:/docker-entrypoint-initdb.d:ro"]
+    healthcheck: { test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-umm_user", "-pmm_pass"], interval: 3s, timeout: 3s, retries: 60 }
+  wiremock:
+    networks: [default, bbtg-sandbox]
+    image: wiremock/wiremock:3.5.4
+    ports: ["9091:8080"]
+  batch:
+    build: { context: .., dockerfile: docker/batch-app.Dockerfile }
+    profiles: [batch]
+    restart: "no"
+    depends_on: { db: { condition: service_healthy }, wiremock: { condition: service_started } }
+    environment:
+      TZ: UTC
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}
+    volumes: ["./jacoco-agent:/jacoco", "./jacoco-output:/jacoco-output"]
+    networks: [bbtg-sandbox]
+    entrypoint: ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]
+  scheduled:
+    build: { context: .., dockerfile: docker/cron-app.Dockerfile }
+    profiles: [scheduled]
+    restart: "no"
+    depends_on: { db: { condition: service_healthy }, wiremock: { condition: service_started } }
+    environment:
+      TZ: UTC
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}
+    volumes: ["./jacoco-agent:/jacoco", "./jacoco-output:/jacoco-output"]
+    networks: [bbtg-sandbox]
+    entrypoint: ["java", "-cp", "/bbtg-overlay:/app/app.jar:/app/lib/*"]
+networks:
+  bbtg-sandbox: { internal: true }

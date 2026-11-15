@@ -1,0 +1,26 @@
+services:
+  db:
+    networks: [default, bbtg-sandbox]
+    image: mysql:8
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--max-connections=300", "--default-time-zone=+00:00"]
+    environment: { MYSQL_ROOT_PASSWORD: root_pass, MYSQL_DATABASE: "eclipsedb", MYSQL_USER: "eclipse_user", MYSQL_PASSWORD: "eclipse_pass" }
+    ports: ["13307:3306"]
+    volumes: ["./init-db:/docker-entrypoint-initdb.d:ro"]
+    healthcheck: { test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ueclipse_user", "-peclipse_pass"], interval: 3s, timeout: 3s, retries: 60 }
+  wiremock:
+    networks: [default, bbtg-sandbox]
+    image: wiremock/wiremock:3.5.4
+    ports: ["9091:8080"]
+  batch:
+    build: { context: .., dockerfile: docker/Dockerfile }
+    profiles: [batch]
+    restart: "no"
+    depends_on: { db: { condition: service_healthy }, wiremock: { condition: service_started } }
+    environment:
+      TZ: UTC
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}
+    volumes: ["./jacoco-agent:/jacoco", "./jacoco-output:/jacoco-output"]
+    networks: [bbtg-sandbox]
+    entrypoint: ["java", "-cp", "/bbtg-overlay:/app/classes:/app/lib/000-spring-context-5.3.39.jar:/app/lib/001-spring-beans-5.3.39.jar:/app/lib/002-spring-core-5.3.39.jar:/app/lib/003-spring-jdbc-5.3.39.jar:/app/lib/004-spring-tx-5.3.39.jar:/app/lib/005-spring-aop-5.3.39.jar:/app/lib/006-spring-expression-5.3.39.jar:/app/lib/007-spring-batch-core-4.3.10.jar:/app/lib/008-spring-batch-infrastructure-4.3.10.jar:/app/lib/009-spring-retry-1.3.4.jar:/app/lib/010-mysql-connector-j-8.0.33.jar:/app/lib/011-slf4j-api-1.7.36.jar:/app/lib/012-slf4j-simple-1.7.36.jar:/app/lib/013-commons-logging-1.2.jar:/app/lib/014-micrometer-core-1.9.17.jar:/app/lib/015-jackson-databind-2.11.4.jar:/app/lib/016-jackson-core-2.11.4.jar:/app/lib/017-jackson-annotations-2.11.4.jar:/app/lib/018-javax.batch-api-1.0.jar:/app/lib/019-HdrHistogram-2.1.12.jar:/app/lib/020-LatencyUtils-2.0.3.jar"]
+networks:
+  bbtg-sandbox: { internal: true }

@@ -271,6 +271,8 @@ class SettlementJobBatchBlackBoxTest {
 }
 ```
 
+Job 이름 인자의 키는 batch-map `launch.property` 를 그대로 쓴다 — Boot 3 은 `--spring.batch.job.name=`, Boot 2 는 `--spring.batch.job.names=` (런타임 어댑터가 정한다; 예: `examples/variants/springboot2-batch`).
+
 메타테이블은 teardown 에서 **지우지 않는다** (실행 이력 자체가 관측 대상이고 식별 파라미터로 격리된다). setup/teardown 은 업무 테이블만 정리한다. 테스트 명명·유의미성은 `generate-tests/SKILL.md` §Step 4 를 따른다.
 
 ## B5: 정적 검증

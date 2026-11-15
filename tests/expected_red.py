@@ -64,18 +64,14 @@ JAVA_RELEASE_RED = {"expected_java_release(%s)" % k: _JR_SPECIAL[k] for k in _J.
 
 # ── E2E: variants 하네스 케이스 id (케이스 단위) ──
 # Task 20(2026-11-15): E2E-V7(정적 음성 판정 6건) green — 도구 JDK 사유·no build file·ant 대상 모호를 inspect-batch/prepare-test-env 판정 단계에서도 낸다 → 제외
-VARIANTS_RED = {**{"E2E-V%d" % i: 23 for i in (1, 2, 3, 4, 5, 6, 8)}, "E2E-V-ALL": 23, "E2E-V-DOCS": 24,
-                # P-23: variants --self-check 의 상태 검사 — Task 23 이 run_tests·V1~V8 항목을 지우면 참이 된다
-                "SELF: REQ-605a: EXPECTED_RED keys ⊆ {Task 24 owned}": 23}
+# Task 23(2026-11-15): 고정 산출물 examples/variants/* 로 케이스가 green 이 되는 대로 제외 — V2(spring5-*), V3(gradle-*), V4(multimodule*), V1(springboot2-batch), V8(springboot2-scheduled), V5(legacy-ant), V6(legacy-eclipse)
+# Task 23: --all 실측 E2E-V-ALL total 3589s ≤ 5400s PASS(RUN_ID t23all3) → 제외. P-23 상태 검사(SELF REQ-605a)는 이제 참이라 제외.
+# 남는 것은 Task 24 소유뿐(E2E-V-DOCS, forms E2E-F12 두 라벨) — variants --self-check 의 REQ-605a 가 고정한다.
+VARIANTS_RED = {"E2E-V-DOCS": 24}
 
 # ── E2E: 기존 다섯 하네스의 라벨 "<case>: <msg>" (log() 의 case·msg 그대로) ──
 E2E_LABEL_RED = {
-    # HARNESS_RATIO 의존 (`grep -n HARNESS_RATIO tests/e2e/*/run_e2e.py`, forms 는 expected_counts 를 직접 읽는 F13)
-    "E2E-B8: run_tests %s, selftests %s, compileall" % (_C.HARNESS_RATIO, _C.SELFTEST_RATIO): 23,
-    "E2E-S12: run_tests %s, selftests %s, compileall" % (_C.HARNESS_RATIO, _C.SELFTEST_RATIO): 23,
-    "E2E-L16: run_tests %s" % _C.HARNESS_RATIO: 23,
-    "E2E-D17: run_tests %s" % _C.HARNESS_RATIO: 23,
-    "E2E-F13: run_tests %s (tests/expected_counts.py)" % _C.HARNESS_RATIO: 23,
+    # Task 23(2026-11-15): HARNESS_RATIO 의존 라벨(E2E-B8·S12·L16·D17·F13 run_tests)은 expected_counts.HARNESS_CASES = 241 실측 갱신으로 green → 제외
     # forms E2E-F12 — FIXTURES 에 variants 10 키가 늘어 README fixture 표가 어긋남 / 수치·버전 갱신은 Task 24
     "E2E-F12: README KO/EN fixture table = run_tests FIXTURES (REQ-570b)": 24,
     "E2E-F12: version/counts consistent (README, plugin.json, CI, 4 E2E docs_check)": 24,

@@ -546,12 +546,17 @@ def source_unchanged(ws) -> list:
     return [ln for ln in r.stdout.splitlines() if ln.strip()]
 
 
+# 테스트 리포트 위치: Maven surefire(target/surefire-reports — Ant·Eclipse 정규화 리포트도 여기, R-10) + Gradle(build/test-results/test).
+# 4d Task 23: --fixture-map 의 Gradle variant(E2E-V3)는 Gradle 위치에 JUnit XML 을 쓴다 — 기본(Maven) 실행에는 build/test-results 가 없어 결과가 같다.
+REPORT_DIRS = (Path("target") / "surefire-reports", Path("build") / "test-results" / "test")
+
+
 def surefire_output(ws, cls) -> str:
     """테스트 클래스(단순명)의 surefire system-out/err + `*-output.txt` — launcher 로그 대조용."""
     parts = []
-    rep_dir = ws / "target" / "surefire-reports"
-    for f in sorted(rep_dir.glob("TEST-*%s.xml" % cls)) + sorted(rep_dir.glob("*%s-output.txt" % cls)):
-        parts.append(f.read_text(encoding="utf-8", errors="replace"))
+    for rep_dir in (ws / d for d in REPORT_DIRS):
+        for f in sorted(rep_dir.glob("TEST-*%s.xml" % cls)) + sorted(rep_dir.glob("*%s-output.txt" % cls)):
+            parts.append(f.read_text(encoding="utf-8", errors="replace"))
     return "\n".join(parts)
 
 
@@ -572,9 +577,9 @@ def diag_messages(ws, cls) -> list:
 
 
 def surefire(ws) -> dict:
-    """target/surefire-reports/TEST-*.xml → {(class 단순명, method): (status, message)} (status: pass|fail|error|skip)."""
+    """REPORT_DIRS 의 TEST-*.xml → {(class 단순명, method): (status, message)} (status: pass|fail|error|skip). Gradle 은 메서드 이름에 "()" 를 붙인다 — 뗀다."""
     out = {}
-    for f in sorted((ws / "target" / "surefire-reports").glob("TEST-*.xml")):
+    for f in [x for d in REPORT_DIRS for x in sorted((ws / d).glob("TEST-*.xml"))]:
         try:
             root = ET.parse(f).getroot()
         except ET.ParseError:
@@ -587,12 +592,14 @@ def surefire(ws) -> dict:
                 if el is not None:
                     status = {"failure": "fail", "error": "error", "skipped": "skip"}[tag]
                     msg = (el.get("message") or "") + "\n" + (el.text or "")
-            out[(cls, tc.get("name"))] = (status, msg)
+            name = tc.get("name") or ""
+            out[(cls, name[:-2] if name.endswith("()") else name)] = (status, msg)
     return out
 
 
 def clear_reports(ws):
-    shutil.rmtree(ws / "target" / "surefire-reports", ignore_errors=True)
+    for d in REPORT_DIRS:
+        shutil.rmtree(ws / d, ignore_errors=True)
 
 
 def overlay_residue(ws) -> list:
@@ -1157,9 +1164,9 @@ def run_blob(ws, r) -> str:
     run_dir = ws / ".bbtg/artifacts/batch-runs" / RUN_ID
     if run_dir.is_dir():
         parts += [f.read_text(encoding="utf-8", errors="replace") for f in sorted(run_dir.glob("*")) if f.is_file()]
-    rep_dir = ws / "target" / "surefire-reports"
-    if rep_dir.is_dir():
-        parts += [f.read_text(encoding="utf-8", errors="replace") for f in sorted(rep_dir.glob("*")) if f.is_file()]
+    for rep_dir in (ws / d for d in REPORT_DIRS):
+        if rep_dir.is_dir():
+            parts += [f.read_text(encoding="utf-8", errors="replace") for f in sorted(rep_dir.glob("*")) if f.is_file()]
     return "\n".join(parts)
 
 
@@ -1323,7 +1330,10 @@ def per_method_errs(res, cls, per_method) -> list:
 
 def run_diag(ws, kind, cls, rx, also=None, per_method=None) -> list:
     clear_reports(ws)
-    rr = run_scheduled_job(ws, cls, ["--include-tags", "diagnostic", "--no-coverage"], kind=kind)
+    # Maven 은 기본 -DexcludedGroups=diagnostic 이라 --include-tags 로 연다. Gradle 은 태그 기본 제외가 없어 --tests 로 고른 진단 클래스가 그대로 돌고,
+    # --include-tags 는 Maven 전용이라 exit 3 으로 거부된다(coverage_tools.tag_props) — 4d --fixture-map Gradle variant(Task 23)는 플래그 없이 부른다.
+    tags = ["--include-tags", "diagnostic"] if (EXPECT_RT.get(kind) or {}).get("build", "maven") == "maven" else []
+    rr = run_scheduled_job(ws, cls, tags + ["--no-coverage"], kind=kind)
     msgs = diag_messages(ws, cls)
     blob = "\n".join(msgs) + run_blob(ws, rr)
     errs = [] if rr.returncode != 0 and any(rx.search(m) for m in msgs) else ["rc=%s msgs=%s" % (rr.returncode, [m[:200] for m in msgs])]
