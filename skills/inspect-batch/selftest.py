@@ -4994,6 +4994,57 @@ check("REQ-597a: inspect --list on legacy-ant → Ant adapter layout (src, no la
       (0, True, ["."], [("plain", "plain_java17")], [], []))
 
 
+# ─── 4d Task 20: Eclipse 어댑터 레이아웃 + 레이아웃 사유의 fail closed 탐지 + 도구 JDK 사유 (REQ-598c·597c·600b, E2E-V7) ───
+_ECL_JARS20 = ["spring-context-5.3.39.jar", "spring-beans-5.3.39.jar", "spring-core-5.3.39.jar", "spring-jdbc-5.3.39.jar", "spring-tx-5.3.39.jar",
+               "spring-aop-5.3.39.jar", "spring-expression-5.3.39.jar", "spring-batch-core-4.3.10.jar", "spring-batch-infrastructure-4.3.10.jar",
+               "spring-retry-1.3.4.jar", "mysql-connector-j-8.0.33.jar", "slf4j-api-1.7.36.jar", "slf4j-simple-1.7.36.jar", "commons-logging-1.2.jar",
+               "micrometer-core-1.9.17.jar"]
+_le20 = _copy_fx(_REPO / "tests" / "variants" / "legacy-eclipse")
+(_le20 / "lib").mkdir(exist_ok=True)
+for _j20 in _ECL_JARS20:
+    (_le20 / "lib" / _j20).write_bytes(b"")
+_rce20, _de20, _ee20 = _ib("--path", str(_le20), "--list", "--no-save")
+check("REQ-598a: inspect --list on legacy-eclipse → Eclipse adapter layout (src, no layout_fallback), spring5, no build_unsupported: reason (Task 20 — interim gone)",
+      (_rce20, "exportJob" in {e.get("name") for e in _de20.get("entry_points") or []},
+       sorted({(e.get("runtime"), (e.get("runtime_evidence") or {}).get("adapter")) for e in _de20.get("entry_points") or []}),
+       [r for e in _de20.get("entry_points") or [] for r in e.get("generation_reasons") or [] if str(r).startswith("build_unsupported:")],
+       [w for w in _de20.get("warnings") or [] if str(w).startswith("layout_fallback:")]),
+      (0, True, [("spring", "spring5")], [], []))
+_cpf20 = _le20 / ".classpath"
+_cpf20.write_text(_cpf20.read_text(encoding="utf-8").replace('\t<classpathentry kind="output" path="bin"/>',
+                                                            '\t<classpathentry kind="var" path="MYLIB/extra.jar"/>\n\t<classpathentry kind="output" path="bin"/>'),
+                  encoding="utf-8")
+_rcv20, _dv20, _ev20 = _ib("--path", str(_le20), "--list", "--no-save")
+_mylib20 = Path(tempfile.mkdtemp(prefix="ib-mylib-"))
+(_mylib20 / "extra.jar").write_bytes(b"")
+_rcw20, _dw20, _ew20 = _ib("--path", str(_le20), "--list", "--no-save", "--eclipse-var", "MYLIB=%s" % _mylib20)
+check("REQ-598c: unresolved .classpath var → entries under the Eclipse source root still listed, every one carries build_unsupported: eclipse classpath variable MYLIB (fail closed); --eclipse-var MYLIB=<dir> → no build_unsupported:",
+      (_rcv20, "exportJob" in {e.get("name") for e in _dv20.get("entry_points") or []},
+       all("build_unsupported: eclipse classpath variable MYLIB" in (e.get("generation_reasons") or []) for e in _dv20.get("entry_points") or []),
+       _rcw20, bool(_dw20.get("entry_points")),
+       [r for e in _dw20.get("entry_points") or [] for r in e.get("generation_reasons") or [] if str(r).startswith("build_unsupported:")]),
+      (0, True, True, 0, True, []))
+_amb20 = _copy_fx(_REPO / "tests" / "variants" / "legacy-ant")
+_bx20 = _amb20 / "build.xml"
+_bx20.write_text(_bx20.read_text(encoding="utf-8").replace(' default="jar"', "").replace(
+    "</project>", '    <target name="jar2" depends="compile">\n        <jar destfile="${build.dir}/legacy-ant-2.jar" basedir="${build.dir}/classes"/>\n    </target>\n</project>'),
+    encoding="utf-8")
+_rca20, _da20, _ea20 = _ib("--path", str(_amb20), "--list", "--no-save")
+check("REQ-597c: ant layout reason (target ambiguous) → entries under the Ant default source root src still listed with build_unsupported: ant target ambiguous (candidates: jar, jar2; use --ant-target) (E2E-V7)",
+      (_rca20, bool(_da20.get("entry_points")),
+       all("build_unsupported: ant target ambiguous (candidates: jar, jar2; use --ant-target)" in (e.get("generation_reasons") or [])
+           for e in _da20.get("entry_points") or [])),
+      (0, True, True))
+_j11_20 = Path(__import__('os').environ.get("BBTG_JDK11_HOME") or (Path.home() / "Library/Java/JavaVirtualMachines/corretto-11.0.20/Contents/Home"))
+if (_j11_20 / "bin" / "javac").exists():
+    _rct20, _dt20, _et20 = _ib("--path", str(_copy_fx(_REPO / "tests" / "variants" / "legacy-ant")), "--list", "--no-save", "--tool-java-home", str(_j11_20))
+    check("REQ-600b: inspect --list on legacy-ant with --tool-java-home <JDK 11> → every entry carries build_unsupported: tool JDK 11 < required 17 (use --tool-java-home) (E2E-V7)",
+          (_rct20, bool(_dt20.get("entry_points")),
+           all("build_unsupported: tool JDK 11 < required 17 (use --tool-java-home)" in (e.get("generation_reasons") or []) for e in _dt20.get("entry_points") or [])),
+          (0, True, True))
+else:
+    print("  SKIP  REQ-600b: inspect tool JDK 11 — JDK 11 없음 (BBTG_JDK11_HOME)")
+
 ok = sum(1 for r in _results if r[1])
 total = len(_results)
 for name, passed, actual, expected in _results:

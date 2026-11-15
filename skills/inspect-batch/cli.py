@@ -13,7 +13,7 @@ from common_lib import config_sources  # noqa: E402
 from common_lib import readiness  # noqa: E402
 from common_lib.runtime_adapters import registry as runtime_registry  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON as _PROBE_REL, RUNTIME_JSON, artifact_sha256, scan_project  # noqa: E402
-from common_lib import build_cli, source_layout  # noqa: E402
+from common_lib import build_cli, source_layout, toolchain  # noqa: E402
 from common_lib.build_adapters import registry as build_registry  # noqa: E402
 from common_lib.build_adapters.base import BuildUnsupported  # noqa: E402
 
@@ -51,7 +51,17 @@ def _runtime_info(root: Path) -> dict:
     return runtime_registry.classify(scan_project(root))
 
 
-LAYOUT_FALLBACK = 'layout_fallback: %s adapter layout not implemented — using "%s" as source and resource root'   # prepare-test-env 와 같은 문구 (Eclipse 모델 전, Task 20)
+DETECTION_LAYOUT_BUILDS = ("ant", "eclipse")      # 레이아웃 사유가 나도 기본 소스 루트(src)에서 진입점을 찾아 사유를 다는 빌드 (Task 20)
+
+
+def detection_layout(root: Path, build_id):
+    """fail closed 탐지용 레이아웃 (Task 20 판정 6): Ant·Eclipse 의 레이아웃 판정이 실패하면(사유 있음) 그 빌드의 기본 소스 루트 `src`
+    (리소스도 src)로 진입점을 찾아 모든 진입점에 사유를 단다 — src/main 만 보면 진입점이 0개라 사유가 어디에도 나오지 않는다.
+    Maven·Gradle 은 None(지금처럼 src/main)."""
+    if build_id not in DETECTION_LAYOUT_BUILDS:
+        return None
+    base = source_layout.default_layout(root, build_id)
+    return source_layout.single_module(build_id, root, base.modules[0].name, resource_roots=base.modules[0].source_roots)
 QUALIFIED_WARNING = "entry_name_qualified: %s in %s"                    # spec §5.5
 
 
@@ -84,7 +94,7 @@ def _kw(project, name: str = "project", opts=None) -> dict:
 
 def _layout(root: Path, a, opts, bres: dict) -> tuple:
     """→ (layout|None, 대상 모듈 [Module|None], 빌드 경고, 레이아웃 사유|None). R-12: runtime.json `modules`(--layout) → 빌드 어댑터 layout.
-    Eclipse 어댑터 layout 이 아직 없으면(Task 20) prepare-test-env 와 같은 임시 단일 모듈 "src" + 빌드 경고(Ant 는 Task 19 의 실제 모델).
+    Ant·Eclipse 레이아웃 판정이 실패하면 사유를 남기고 탐지는 detection_layout(기본 src)으로 한다(Task 20 — 임시 "src" 폴백·layout_fallback 경고 제거).
     --module 은 그 모듈만(없는 모듈이면 exit 2). 레이아웃을 판정하지 못하면(BuildUnsupported) 지금의 src/main 으로 탐지하고 모든 진입점에 그 사유를 단다(fail closed)."""
     warnings, reason = list(bres.get("warnings") or []), None
     try:
@@ -99,12 +109,7 @@ def _layout(root: Path, a, opts, bres: dict) -> tuple:
             layout = cls().layout(root, opts)
         except (BuildUnsupported, source_layout.LayoutError) as exc:
             reason = str(exc)
-        except NotImplementedError:                     # Eclipse(Task 20) 모델 전만 — Ant 는 어댑터 layout(Task 19)
-            if cls.id != "eclipse":
-                raise
-            base = source_layout.default_layout(root, cls.id)
-            layout = source_layout.single_module(cls.id, root, base.modules[0].name, resource_roots=base.modules[0].source_roots)
-            warnings.append(LAYOUT_FALLBACK % (cls.id, ", ".join(base.modules[0].source_roots)))
+            layout = detection_layout(root, cls.id)
     if layout is None:
         return None, [None], warnings, reason
     targets = list(layout.targets())
@@ -145,9 +150,15 @@ def _scope(root: Path, module, layout, bres: dict, opts, a, cli_props) -> _Scope
     return _Scope(root, module, project, rt, build, props, list(project.source_dirs()))
 
 
+def _tool_reason(build_id, module, opts):
+    """Ant·Eclipse: 도구 JDK 가 max(17, java_release) 미만이면 build_unsupported: tool JDK … (spec §6.4 — 실행기와 같은 사유를 판정 단계에서도, E2E-V7)."""
+    release = (opts.java_release if opts is not None and opts.java_release else None) or (module.java_release if module is not None else None)
+    return toolchain.build_tool_reason(build_id, release, getattr(opts, "tool_java_home", None))
+
+
 def _scope_reasons(entry: dict, sc: _Scope, build_id, layout_reason, interim=None) -> None:
     """§4.5: Boot 런타임인데 빌드가 Ant·Eclipse 면 build_unsupported: boot app requires maven or gradle (<build>) — F1·F6 포함 모든 Boot 진입점.
-    비 Boot 런타임은 interim(build_registry.interim_reason — Eclipse 어댑터 미구현, interim — removed by Task 20; Ant 는 Task 19 가 구현해 None).
+    비 Boot 런타임은 interim(build_registry.interim_reason — Task 20 뒤 항상 None, removed by Task 21) 또는 도구 JDK 사유(Ant·Eclipse, Task 20).
     레이아웃 사유(예: maven property unresolved)는 모든 진입점에 (fail closed)."""
     if sc.rt.get("runtime") == "boot":
         for reason in forms.scope_reasons(build_id, None, runtime="boot"):
@@ -420,7 +431,7 @@ def _list_one(a, sc: _Scope, src_root: Path, parser, opts) -> list:
 def _list(a, root: Path, scopes: list, parser, opts, probe, txn, out_dir: Path, build_id, build_warnings, layout, layout_reason, adapter_cls=None) -> None:
     eps, warnings, runs = [], [], 0
     for sc in scopes:
-        interim = build_registry.interim_reason(adapter_cls, root, sc.module, opts)   # interim — removed by Task 20/21 (Ant layout·package·classpath done in Task 19; Ant test_step until Task 21)
+        interim = build_registry.interim_reason(adapter_cls, root, sc.module, opts) or _tool_reason(build_id, sc.module, opts)   # interim — removed by Task 21
         scope_eps = []
         for src_root in sc.src_roots:           # 소스 루트가 여럿이면 루트마다 탐지해 합친다 (모듈 전체 스캔 탐지기의 같은 행은 한 번만)
             found = _list_one(a, sc, src_root, parser, opts)
@@ -576,7 +587,7 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
     rt, build = sc.rt, sc.build
     _finish(job, rt, probe)
     job["module"] = sc.path
-    _scope_reasons(job, sc, build_id, layout_reason, build_registry.interim_reason(bres.get("adapter"), root, sc.module, opts))
+    _scope_reasons(job, sc, build_id, layout_reason, build_registry.interim_reason(bres.get("adapter"), root, sc.module, opts) or _tool_reason(build_id, sc.module, opts))
     if qual is not None:                        # spec §5.5: 모듈 접두 이름 — batch-map 파일도 모듈별로 (같은 file_stem 덮어쓰기 방지)
         job["name"] = "%s:%s" % (qual, job.get("name"))
         if job.get("file_stem"):

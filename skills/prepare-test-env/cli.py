@@ -40,7 +40,7 @@ from common_lib.runtime_adapters import versions as _versions  # noqa: E402
 from common_lib.runtime_adapters.base import RUNTIME_JSON, ClasspathError, build_text, scan_project  # noqa: E402
 from common_lib.coverage_tools import jar_content_digest  # noqa: E402
 from common_lib.startup_probe import find_app_jar  # noqa: E402
-from common_lib import build_cli, java_level as _java_level, source_layout as _sl  # noqa: E402
+from common_lib import build_cli, java_level as _java_level, source_layout as _sl, toolchain as _toolchain  # noqa: E402
 from common_lib.build_adapters import registry as build_registry  # noqa: E402
 from common_lib.build_adapters.base import BuildFailed, BuildOptions, BuildUnsupported, module_prefix  # noqa: E402
 import importlib.util as _ilu  # noqa: E402
@@ -875,13 +875,9 @@ class TestEnvDetector:
                 layout = cls().layout(self.root, self.opts)
             except BuildUnsupported as exc:                  # fail closed: runtime.unsupported 에 사유 (레시피 없음)
                 self.layout_error = str(exc)
-            except NotImplementedError:                      # Eclipse(Task 20) 모델 전 — 기본 루트 src 의 단일 모듈(비 Java 파일도 src 에 둔다, §4.4). Ant 는 어댑터 layout(Task 19)
-                if cls.id != "eclipse":
-                    raise
-                base = _sl.default_layout(self.root, cls.id)
-                layout = _sl.single_module(cls.id, self.root, base.modules[0].name, resource_roots=base.modules[0].source_roots)
-                self.module_warnings.append('layout_fallback: %s adapter layout not implemented — using "%s" as source and resource root'
-                                            % (cls.id, ", ".join(base.modules[0].source_roots)))
+                if cls.id in ("ant", "eclipse"):             # Task 20 판정 6: 기본 소스 루트 src 로 탐지만 해서 사유를 runtime 섹션에 싣는다 (inspect-batch 와 같다)
+                    base = _sl.default_layout(self.root, cls.id)
+                    layout = _sl.single_module(cls.id, self.root, base.modules[0].name, resource_roots=base.modules[0].source_roots)
         self.layout = layout
         if layout is not None:
             self.module = self._select_module(layout)
@@ -1429,6 +1425,7 @@ class TestEnvDetector:
             self._cron_rows = []
             if rt["runtime"] in forms.NONBOOT_RUNTIMES:
                 ok = forms.nonboot_signals_present(self.root, rt["runtime"], source_roots=self.source_dirs(), resource_roots=self.resource_dirs())
+                ok = ok or bool(self._build_reason())    # Task 20 (D10, E2E-V7): 빌드 파일이 없으면 신호와 무관하게 runtime.unsupported 로 사유를 낸다
                 try:
                     mod = self._load_cron_main()
                     self._cron_rows = mod.rows(project) if mod is not None else []
@@ -1440,6 +1437,10 @@ class TestEnvDetector:
                 ok = ok or bool(self._cron_rows)
             self._nonboot_cache = (project, rt, rt["runtime"] if ok else None)
         return self._nonboot_cache
+
+    def _build_reason(self):
+        """build_registry.classify 사유 (빌드 파일 없음 — `build_unsupported: no build file`) 또는 None."""
+        return (self.build_info or {}).get("reason")
 
     def nonboot_resident(self) -> bool:
         """게이트를 통과한 비 Boot 앱에 상주형 형태(F3·F5·F8 신호 또는 F9 상주형 탐지 행)가 있는가 → scheduled 서비스.
@@ -1527,7 +1528,10 @@ class TestEnvDetector:
         section.update({"build_evidence": self.build_evidence(), "modules": [m.to_json() for m in (self.layout.modules if self.layout else ())],
                         "module": self.module.path if self.module is not None else ".", "java_release": level["java_release"],
                         "java_release_source": level["java_release_source"], "runtime_image": level["runtime_image"]})
-        unsupported = forms.scope_reasons(self.build_system, dialect)   # G-I1·G-I2 — 범위·문구 정본은 forms
+        build_reason = self._build_reason()
+        unsupported = forms.scope_reasons(None if build_reason else self.build_system, dialect)   # G-I1·G-I2 — 범위·문구 정본은 forms
+        if build_reason:
+            unsupported.insert(0, forms.check_reason(build_reason))     # no build file (D10) — "unknown build" 문구 대신
         if url and not is_standard_jdbc_url(url):
             unsupported.append(forms.check_reason("dialect_unsupported: non-standard JDBC URL %s (supported form: jdbc:<db>://host[:port]/<db>)"
                                                   % _redact_jdbc(url)))
@@ -1535,8 +1539,11 @@ class TestEnvDetector:
             unsupported.append(forms.check_reason(self.layout_error))
         if level["reason"]:
             unsupported.append(forms.check_reason(level["reason"]))      # java_level_unknown:/java_level_unsupported: (§6.1, fail closed)
+        tool_reason = _toolchain.build_tool_reason(self.build_system, level["java_release"], self.opts.tool_java_home)
+        if tool_reason:
+            unsupported.append(forms.check_reason(tool_reason))          # Ant·Eclipse 도구 JDK < max(17, release) (§6.4, Task 20 — 실행기와 같은 사유)
         interim = build_registry.interim_reason((self.build_info or {}).get("adapter"), self.root, self.module, self.opts,
-                                                resolve=self.resolve_classpath)   # interim — removed by Task 20 (Eclipse 비 Boot classpath 미구현; Ant 는 Task 19 가 구현)
+                                                resolve=self.resolve_classpath)   # interim — removed by Task 21 (Task 20 뒤 모든 어댑터 classpath 구현 → None)
         if interim:
             unsupported.append(forms.check_reason(interim))
         if unsupported:
@@ -1552,8 +1559,8 @@ class TestEnvDetector:
             hint = Path(bcp.app_artifact).parent.as_posix() if bcp is not None and bcp.app_artifact and bcp.strategy != "classes_dir" else None
             jar = find_app_jar(self.root, module=self.module, artifact_dir=hint)
         bcls = (self.build_info or {}).get("adapter")
-        if bcls is not None and bcls.id in ("gradle", "ant") and self.resolve_classpath and self.module is not None:
-            kw.update(build_adapter=bcls(), build_module=self.module, build_opts=self.opts)    # Task 17: Gradle bbtgCopyRuntimeLibs / Task 19: Ant 순서 보존 lib 복사
+        if bcls is not None and bcls.id in ("gradle", "ant", "eclipse") and self.resolve_classpath and self.module is not None:
+            kw.update(build_adapter=bcls(), build_module=self.module, build_opts=self.opts)    # Task 17: Gradle bbtgCopyRuntimeLibs / Task 19·20: Ant·Eclipse 순서 보존 lib 복사(Eclipse 는 클래스 없으면 컴파일)
         try:
             cp = adapter.classpath_strategy(project, jar, **kw)
         except BuildUnsupported as exc:                      # gradle jar ambiguous / gradle not found — 레시피 없이 사유만

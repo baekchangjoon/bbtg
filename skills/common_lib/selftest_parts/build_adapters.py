@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""build_adapters selftest (4d Task 4, REQ-599a·b·c·d, REQ-587b, REQ-604b, REQ-597c·598c 탐지)."""
+"""build_adapters selftest (4d Task 4, REQ-599a·b·c·d, REQ-587b, REQ-604b, REQ-597c·598c 탐지; Task 19 Ant, Task 20 Eclipse REQ-598a·b·c·600a·b)."""
 from __future__ import annotations
 
 import ast
@@ -38,6 +38,7 @@ EXPECTED_MESSAGES = (
     "build_unsupported: eclipse classpath variable %s",
     "build_unsupported: eclipse user library %s",
     "build_unsupported: eclipse container %s",
+    "build_unsupported: eclipse classpath unreadable: %s",                 # Task 20 판정 (ANT_BUILD_UNREADABLE 과 같은 꼴, spec 정오표 Task 24)
     "build_unsupported: tool JDK %d < required %d (use --tool-java-home)",
     "build_unsupported: tool JDK javac not found (use --tool-java-home)",   # Task 16 carry T5
     "build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)",
@@ -1283,6 +1284,341 @@ def _ant(ctx):
           _ant_value(loop), (("app.jar", "lib/000-loopdir"), True, "x"))
 
 
+# ───────────────────────── Task 20: Eclipse 어댑터 (REQ-598a·b·c, 600a·b, 589c) ─────────────────────────
+_JAVA_ROOT = Path.home() / "Library" / "Java" / "JavaVirtualMachines"
+_J11_DEFAULT = _JAVA_ROOT / "corretto-11.0.20" / "Contents" / "Home"
+_J17_DEFAULT = _JAVA_ROOT / "corretto-17.0.18" / "Contents" / "Home"
+_MS949_SUPPORT = _COMMON / "selftest_support" / "eclipse_ms949"
+LEGACY_ECLIPSE_JARS = ["spring-context-5.3.39.jar", "spring-beans-5.3.39.jar", "spring-core-5.3.39.jar", "spring-jdbc-5.3.39.jar",
+                       "spring-tx-5.3.39.jar", "spring-aop-5.3.39.jar", "spring-expression-5.3.39.jar", "spring-batch-core-4.3.10.jar",
+                       "spring-batch-infrastructure-4.3.10.jar", "spring-retry-1.3.4.jar", "mysql-connector-j-8.0.33.jar", "slf4j-api-1.7.36.jar",
+                       "slf4j-simple-1.7.36.jar", "commons-logging-1.2.jar", "micrometer-core-1.9.17.jar"]
+
+
+def _jdk_home(env_name, default):
+    home = Path(os.environ.get(env_name) or default)
+    return home if (home / "bin" / "javac").exists() else None
+
+
+def _empty_zip(path):
+    """javac 가 classpath 에서 읽을 수 있는 빈 jar (0바이트 파일은 zip 이 아니다)."""
+    import zipfile
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    zipfile.ZipFile(str(path), "w").close()
+
+
+def _ecl_files(entries_xml, name="p", extra=None):
+    files = {".project": ('<?xml version="1.0"?><projectDescription><name>%s</name><natures>'
+                          '<nature>org.eclipse.jdt.core.javanature</nature></natures></projectDescription>' % name),
+             ".classpath": '<?xml version="1.0" encoding="UTF-8"?>\n<classpath>\n%s\n</classpath>\n' % entries_xml}
+    files.update(extra or {})
+    return files
+
+
+def _eclipse(ctx):
+    check, tmp, skips = ctx["check"], ctx["tmp"], ctx["skips"]
+    from common_lib.build_adapters import registry
+    from common_lib.build_adapters.base import BuildOptions
+
+    def em():
+        from common_lib.build_adapters import eclipse_model
+        return eclipse_model
+
+    def adapter():
+        from common_lib.build_adapters.eclipse import EclipseAdapter
+        return EclipseAdapter()
+
+    def res(directory, opts=None):
+        m = em()
+        return m.resolve(m.parse(directory), directory, opts or BuildOptions())
+
+    def cp_rel(directory, resolved):
+        return [_rel(directory, p) for p in resolved.classpath]
+
+    j17 = _jdk_home("BBTG_JDK17_HOME", _J17_DEFAULT)
+    j11 = _jdk_home("BBTG_JDK11_HOME", _J11_DEFAULT)
+
+    # ── 표 11행 + test=true + 양성 3건 (REQ-598b) ──
+    d = tmp(_ecl_files('<classpathentry kind="src" path="src" output="bin2" including="**/*.java|*.xml" excluding="skip/"/>',
+                       extra={"src/a/A.java": "class A {}", "src/skip/S.java": "class S {}", "src/b.xml": "<b/>", "src/c.txt": "c"}))
+    check("REQ-598b: .classpath src (relative) → source root with output/including/excluding filters",
+          _ant_value(lambda: (lambda r: (r.source_roots, r.filters, [x[1] for x in em()._walk(d, r, True)], [x[1] for x in em()._walk(d, r, False)]))(res(d))),
+          (("src",), {"src": (("**/*.java", "*.xml"), ("skip/",))}, ["a/A.java"], ["b.xml"]))
+    d = tmp(_ecl_files('<classpathentry kind="src" path="src"/><classpathentry kind="src" path="/Other"/>'))
+    check("REQ-598b: .classpath src (/Other) without --eclipse-workspace → build_unsupported: eclipse project reference /Other (use --eclipse-workspace)",
+          _err(lambda: res(d)), "BuildUnsupported: build_unsupported: eclipse project reference /Other (use --eclipse-workspace)")
+    d = tmp(_ecl_files('<classpathentry kind="lib" path="lib/a.jar"/><classpathentry kind="lib" path="extra-classes"/>',
+                       extra={"lib/a.jar": "", "extra-classes/x/Y.class": "Y"}))
+    check("REQ-598b: .classpath lib (relative) → jar or class folder on classpath, declaration order",
+          _ant_value(lambda: cp_rel(d, res(d))), ["lib/a.jar", "extra-classes"])
+    d = tmp(_ecl_files('<classpathentry kind="lib" path="/Other/lib/x.jar"/>'))
+    check("REQ-598b: .classpath lib (/Other/…) without --eclipse-workspace → build_unsupported: eclipse project reference /Other (use --eclipse-workspace)",
+          _err(lambda: res(d)), "BuildUnsupported: build_unsupported: eclipse project reference /Other (use --eclipse-workspace)")
+    missing_abs = str(tmp() / "nope" / "x.jar")
+    d = tmp(_ecl_files('<classpathentry kind="lib" path="%s"/>' % missing_abs))
+    check("REQ-598b: .classpath lib (absolute, missing) → build_unsupported: eclipse lib missing: <path>",
+          _err(lambda: res(d)), "BuildUnsupported: build_unsupported: eclipse lib missing: %s" % missing_abs)
+    d = tmp(_ecl_files('<classpathentry kind="var" path="MYLIB/extra.jar"/>'))
+    check("REQ-598b: .classpath var without --eclipse-var → build_unsupported: eclipse classpath variable MYLIB",
+          _err(lambda: res(d)), "BuildUnsupported: build_unsupported: eclipse classpath variable MYLIB")
+    d = tmp(_ecl_files('<classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER/org.eclipse.jdt.internal.debug.ui.launcher.StandardVMType/JavaSE-17"/>'))
+    check("REQ-598b: .classpath con JRE_CONTAINER → Java level evidence only (no classpath entry)",
+          _ant_value(lambda: (lambda r: (r.classpath, r.java_release))(res(d))), ((), 17))
+    d = tmp(_ecl_files('<classpathentry kind="con" path="org.eclipse.jdt.USER_LIBRARY/SPRING"/>'))
+    check("REQ-598b: .classpath con USER_LIBRARY without --eclipse-userlib → build_unsupported: eclipse user library SPRING",
+          _err(lambda: res(d)), "BuildUnsupported: build_unsupported: eclipse user library SPRING")
+    d = tmp(_ecl_files('<classpathentry kind="src" path="src"/><classpathentry kind="con" path="org.eclipse.jdt.junit.JUNIT_CONTAINER/5"/>'))
+    check("REQ-598b: .classpath con JUNIT_CONTAINER → ignored", _ant_value(lambda: (lambda r: (r.source_roots, r.classpath))(res(d))), (("src",), ()))
+    d = tmp(_ecl_files('<classpathentry kind="con" path="org.example.SOME_CONTAINER/x"/>'))
+    check("REQ-598b: .classpath con other → build_unsupported: eclipse container <path>",
+          _err(lambda: res(d)), "BuildUnsupported: build_unsupported: eclipse container org.example.SOME_CONTAINER/x")
+    d = tmp(_ecl_files('<classpathentry kind="src" path="src"/><classpathentry kind="output" path="bin"/>'))
+    check("REQ-598b: .classpath output → default output only (bbtg compiles to .bbtg/build/classes, not bin)",
+          _ant_value(lambda: (em().parse(d).default_output, res(d).classpath,
+                              adapter().layout(d, BuildOptions()).module(".").output_dir)), ("bin", (), ".bbtg/build/classes"))
+    d = tmp(_ecl_files('<classpathentry kind="src" path="src"/><classpathentry kind="src" path="test">'
+                       '<attributes><attribute name="test" value="true"/></attributes></classpathentry>'))
+    check("REQ-598b: .classpath src test=true → excluded", _ant_value(lambda: res(d).source_roots), ("src",))
+
+    ws = tmp({"Other/.project": _ecl_files("", name="Other")[".project"],
+              "Other/.classpath": '<classpath><classpathentry kind="src" path="src"/>'
+                                  '<classpathentry kind="lib" path="lib/o.jar" exported="true"/><classpathentry kind="lib" path="lib/private.jar"/>'
+                                  '<classpathentry kind="output" path="bin"/></classpath>',
+              "Other/src/o/O.java": "package o; public class O { public static String v() { return \"o\"; } }\n",
+              "Other/lib/o.jar": "", "Other/lib/private.jar": "", "Other/lib/w.jar": ""})
+    main = tmp(_ecl_files('<classpathentry kind="src" path="src"/><classpathentry kind="src" path="/Other"/>'
+                          '<classpathentry kind="lib" path="/Other/lib/w.jar"/><classpathentry kind="output" path="bin"/>',
+                          extra={"src/m/M.java": "package m; public class M { String x = o.O.v(); }\n"}))
+    ws_opts = BuildOptions(eclipse_workspace=str(ws), tool_java_home=str(j17) if j17 else None, java_release=8)
+
+    def ws_case():
+        for jar in ("o.jar", "private.jar", "w.jar"):
+            _empty_zip(ws / "Other" / "lib" / jar)
+        r = res(main, ws_opts)
+        cp = [_rel(main, p) if str(p).startswith(str(main)) else "WS/" + _rel(ws, p) for p in r.classpath]
+        built = None
+        if j17:
+            a = adapter()
+            step = a.package(main, a.layout(main, ws_opts).module("."), "plain_jar", ws_opts)
+            step.call()
+            built = ((main / ".bbtg/build/classes/m/M.class").is_file(), (main / ".bbtg/build/projects/Other/classes/o/O.class").is_file(),
+                     (ws / "Other/.bbtg").exists(), (ws / "Other/bin").exists())
+        return cp, [p[0] for p in r.projects], built
+    check("REQ-598b: .classpath src (/Other) and lib (/Other/…) with --eclipse-workspace → referenced project compiled first, its output + exported libs on classpath",
+          _ant_value(ws_case),
+          ([".bbtg/build/projects/Other/classes", "WS/Other/lib/o.jar", "WS/Other/lib/w.jar"], ["Other"], (True, True, False, False) if j17 else None))
+    vdir = tmp({"extra.jar": ""})
+    d = tmp(_ecl_files('<classpathentry kind="var" path="MYLIB/extra.jar"/>'))
+    check("REQ-598b: .classpath var with --eclipse-var MYLIB=DIR → DIR/rest",
+          _ant_value(lambda: [str(p) for p in res(d, BuildOptions(eclipse_vars={"MYLIB": str(vdir)})).classpath]), [str(vdir / "extra.jar")])
+    udir = tmp({"b.jar": "", "a.jar": "", "notes.txt": ""})
+    d = tmp(_ecl_files('<classpathentry kind="con" path="org.eclipse.jdt.USER_LIBRARY/SPRING"/>'))
+    check("REQ-598b: .classpath con USER_LIBRARY with --eclipse-userlib SPRING=DIR → DIR/*.jar (sorted)",
+          _ant_value(lambda: [p.name for p in res(d, BuildOptions(eclipse_userlibs={"SPRING": str(udir)})).classpath]), ["a.jar", "b.jar"])
+
+    # ── 인코딩 4단계 (REQ-598a, P-20) ──
+    def enc_case(prefs):
+        directory = tmp({".settings/org.eclipse.core.resources.prefs": "eclipse.preferences.version=1\n" + prefs})
+        return (em().encoding_of_file(directory, "p", "src", "src/A.java"), em().encoding(directory, "p", "src"))
+    check("REQ-598a: encoding priority project > src path > file > UTF-8",
+          _ant_value(lambda: (enc_case("encoding/p=ISO-8859-1\nencoding/src=UTF-16\nencoding//src/A.java=MS949\n"),
+                              enc_case("encoding/src=UTF-16\nencoding//src/A.java=MS949\n"),
+                              enc_case("encoding//src=UTF-16\nencoding//src/A.java=MS949\n"),
+                              enc_case("encoding//src/A.java=MS949\n"), enc_case(""))),
+          (("ISO-8859-1", "ISO-8859-1"), ("UTF-16", "UTF-16"), ("UTF-16", "UTF-16"), ("MS949", "UTF-8"), ("UTF-8", "UTF-8")))
+
+    # ── MS949 실제 바이트 컴파일 (selftest_support 합성 프로젝트, J17) ──
+    def ms949_project():
+        directory = tmp()
+        shutil.copytree(_MS949_SUPPORT, directory / "ms949app")
+        root = directory / "ms949app"
+        for rel, text in _ecl_files('<classpathentry kind="src" path="src"/>'
+                                    '<classpathentry kind="con" path="org.eclipse.jdt.launching.JRE_CONTAINER/org.eclipse.jdt.internal.debug.ui.launcher.StandardVMType/JavaSE-1.8"/>'
+                                    '<classpathentry kind="output" path="bin"/>', name="ms949app",
+                                    extra={"src/ms949/Main.java": "package ms949;\npublic class Main {\n    public static void main(String[] a) {\n"
+                                                                  "        System.out.println(Messages.DONE);\n    }\n}\n",
+                                           "src/app.properties": "k=v\n", "bin/keep.txt": "ide"}).items():
+            _write(root, rel, text)
+        return root
+    done_utf8 = "완료".encode("utf-8")
+    ms949_name = "REQ-598a: compile MS949 source with .settings encoding (real MS949 bytes, javac --release 8 ok)"
+    neg_name = "REQ-598a: compiling the MS949 file as UTF-8 → build_failed: eclipse compile failed"
+    out_name = "REQ-598a: output goes to .bbtg/build/classes, IDE bin/ untouched, resources copied"
+    exe_name = 'REQ-598a: executor call EclipseAdapter().package(root, module, "plain_jar", opts) compiles to .bbtg/build/classes and copies resources; package(..., "classes", ...) → ValueError'
+    if j17 is None:
+        for name in (ms949_name, neg_name, out_name, exe_name):
+            skips.append((name, "JDK 17 없음 (BBTG_JDK17_HOME)"))
+    else:
+        from common_lib import toolchain
+        tool = toolchain.tool_jdk(str(j17), {})
+
+        def ms949_ok():
+            root = ms949_project()
+            m = em()
+            r = m.resolve(m.parse(root), root, BuildOptions())
+            enc, per_file = m.source_encodings(root, "ms949app", r)
+            out = root / ".bbtg/build/classes"
+            m.compile(r, root, out, tool, 8, enc, per_file)
+            data = (out / "ms949/Messages.class").read_bytes()
+            return enc, per_file, data[6:8], done_utf8 in data, (out / "ms949/Main.class").is_file()
+        check(ms949_name, _ant_value(ms949_ok), ("UTF-8", {"src/ms949/Messages.java": "MS949"}, b"\x00\x34", True, True))
+
+        def ms949_bad():
+            root = ms949_project()
+            m = em()
+            r = m.resolve(m.parse(root), root, BuildOptions())
+            msg = _err(lambda: m.compile(r, root, root / ".bbtg/build/classes", tool, 8, "UTF-8", {}))
+            return (msg or "").startswith("BuildFailed: build_failed: eclipse compile failed:\n"), "Messages.java" in (msg or ""), len((msg or "").splitlines()) <= 41
+        check(neg_name, _ant_value(ms949_bad), (True, True, True))
+
+        def output_case():
+            root = ms949_project()
+            before = sorted(p.name for p in (root / "bin").iterdir())
+            a = adapter()
+            opts = BuildOptions(tool_java_home=str(j17))
+            step = a.package(root, a.layout(root, opts).module("."), "plain_jar", opts)
+            step.call()
+            out = root / ".bbtg/build/classes"
+            return (before, sorted(p.name for p in (root / "bin").iterdir()), (root / "bin/keep.txt").read_text(),
+                    (out / "ms949/Messages.class").is_file(), (out / "app.properties").read_text(), (out / "ms949/Messages.java").exists())
+        check(out_name, _ant_value(output_case), (["keep.txt"], ["keep.txt"], "ide", True, "k=v\n", False))
+
+        def executor_case():
+            root = ms949_project()
+            a = adapter()
+            opts = BuildOptions(tool_java_home=str(j17))
+            module = a.layout(root, opts).module(".")
+            step = a.package(root, module, "plain_jar", opts)
+            shape = (step.argv, step.label, callable(step.call), step.cwd == root)
+            step.call()
+            cp = a.runtime_classpath(root, module, opts, True)
+            return (shape, (root / ".bbtg/build/classes/ms949/Main.class").is_file(), (root / ".bbtg/build/classes/app.properties").is_file(),
+                    (cp.strategy, cp.app_artifact, cp.lib_dir, cp.entries),
+                    _err(lambda: a.package(root, module, "classes", opts)).split(":")[0])
+        check(exe_name, _ant_value(executor_case),
+              ((None, "eclipse javac → .bbtg/build/classes", True, True), True, True,
+               ("classes_dir", ".bbtg/build/classes", ".bbtg/build/lib", ("classes",)), "ValueError"))
+
+    # ── Java 수준 (REQ-600a) ──
+    def jr_case():
+        m = em()
+        from common_lib import java_level
+        a = m.java_release(m.EclipseModel("p", (), None, None, {"org.eclipse.jdt.core.compiler.release": "enabled",
+                                                                  "org.eclipse.jdt.core.compiler.compliance": "1.8",
+                                                                  "org.eclipse.jdt.core.compiler.codegen.targetPlatform": "11"}))
+        b = m.java_release(m.EclipseModel("p", (), None, "org.eclipse.jdt.launching.JRE_CONTAINER/org.eclipse.jdt.internal.debug.ui.launcher.StandardVMType/JavaSE-17", {}))
+        c = m.java_release(m.EclipseModel("p", (), None, "org.eclipse.jdt.launching.JRE_CONTAINER/org.eclipse.jdt.internal.debug.ui.launcher.StandardVMType/J2SE-1.5", {}))
+        e = m.java_release(m.EclipseModel("p", (), None, None, {"org.eclipse.jdt.core.compiler.compliance": "1.8",
+                                                                  "org.eclipse.jdt.core.compiler.codegen.targetPlatform": "11"}))
+        none = m.java_release(m.EclipseModel("p", (), None, "org.eclipse.jdt.launching.JRE_CONTAINER", {}))
+        return a, b, c, java_level.level_reason(c, "."), e, none
+    check("REQ-600a: java_release prefs release=enabled compliance 1.8→8; JRE_CONTAINER JavaSE-17 → 17; J2SE-1.5 → 5 → java_level_unsupported",
+          _ant_value(jr_case), (8, 17, 5, "java_level_unsupported: 5 (.)", 11, None))
+
+    # ── legacy-eclipse fixture (사본 + 빈 jar 15개) ──
+    legacy = tmp()
+    shutil.copytree(_REPO / "tests" / "variants" / "legacy-eclipse", legacy / "legacy-eclipse")
+    lroot = legacy / "legacy-eclipse"
+    for jar in LEGACY_ECLIPSE_JARS:
+        _write(lroot, "lib/" + jar)
+
+    def legacy_case():
+        a = adapter()
+        module = a.layout(lroot, BuildOptions()).module(".")
+        cp = a.runtime_classpath(lroot, module, BuildOptions(), False)
+        return (module.source_roots, module.java_release, module.resource_roots, module.output_dir, module.test_source_root, module.name,
+                cp.strategy, cp.app_artifact, cp.lib_dir, cp.entries[0], [e.split("-", 1)[1] for e in cp.entries[1:]],
+                [e.split("-", 1)[0] for e in cp.entries[1:]] == ["lib/%03d" % i for i in range(15)])
+    check("REQ-598a: legacy-eclipse fixture layout == (src,), java_release 8, lib entries == exact ordered basename list of 15 (spring-context-5.3.39.jar, "
+          "spring-beans-5.3.39.jar, spring-core-5.3.39.jar, spring-jdbc-5.3.39.jar, spring-tx-5.3.39.jar, spring-aop-5.3.39.jar, spring-expression-5.3.39.jar, "
+          "spring-batch-core-4.3.10.jar, spring-batch-infrastructure-4.3.10.jar, spring-retry-1.3.4.jar, mysql-connector-j-8.0.33.jar, slf4j-api-1.7.36.jar, "
+          "slf4j-simple-1.7.36.jar, commons-logging-1.2.jar, micrometer-core-1.9.17.jar)",
+          _ant_value(legacy_case),
+          (("src",), 8, ("src",), ".bbtg/build/classes", "bbtg-test/java", "legacy-eclipse", "classes_dir", ".bbtg/build/classes", ".bbtg/build/lib",
+           "classes", LEGACY_ECLIPSE_JARS, True))
+    check("REQ-598a: legacy-eclipse dependencies() from .classpath jar names (spring-context 5.3.39, spring-batch-core 4.3.10) — replaces the Task 14 stand-in",
+          _ant_value(lambda: (lambda deps: (deps.get("spring-context"), deps.get("spring-batch-core"), deps.get("mysql-connector-j"), len(deps)))(
+              adapter().dependencies(lroot, adapter().layout(lroot, BuildOptions()).module(".")))),
+          ("5.3.39", "4.3.10", "8.0.33", 15))
+
+    # ── m2e 재확인 · 도구 JDK 11 ──
+    m2e = tmp(_ecl_files('<classpathentry kind="con" path="org.eclipse.m2e.MAVEN2_CLASSPATH_CONTAINER"/>'))
+    check("REQ-599a: eclipse m2e without pom → reason", _err(lambda: adapter().layout(m2e, BuildOptions())),
+          "BuildUnsupported: build_unsupported: eclipse project managed by m2e/buildship but build file missing")
+    tool_name = "REQ-600b: tool JDK 11 for eclipse compile → build_unsupported: tool JDK 11 < required 17 (use --tool-java-home)"
+    if j11 is None:
+        skips.append((tool_name, "JDK 11 없음 (BBTG_JDK11_HOME)"))
+    else:
+        def tool11():
+            root = tmp(_ecl_files('<classpathentry kind="src" path="src"/>', extra={"src/A.java": "class A {}",
+                                  ".settings/org.eclipse.jdt.core.prefs": "org.eclipse.jdt.core.compiler.codegen.targetPlatform=1.8\n"}))
+            a = adapter()
+            opts = BuildOptions(tool_java_home=str(j11))
+            return _err(lambda: a.package(root, a.layout(root, opts).module("."), "plain_jar", opts)), (root / ".bbtg").exists()
+        check(tool_name, _ant_value(tool11), ("BuildUnsupported: build_unsupported: tool JDK 11 < required 17 (use --tool-java-home)", False))
+
+    # ── 계약 나머지 ──
+    croot = tmp(_ecl_files('<classpathentry kind="src" path="src"/><classpathentry kind="lib" path="lib/spring-context-5.3.39.jar"/>'
+                           '<classpathentry kind="lib" path="lib/cron4j.jar"/><classpathentry kind="lib" path="classes-dir"/>'
+                           '<classpathentry kind="output" path="bin"/>',
+                           extra={"src/A.java": "class A {}", "lib/spring-context-5.3.39.jar": "S", "lib/cron4j.jar": "C", "classes-dir/x/Y.class": "Y",
+                                  ".settings/org.eclipse.jdt.core.prefs": "org.eclipse.jdt.core.compiler.source=11\n"}))
+
+    def rest():
+        a = adapter()
+        module = a.layout(croot, BuildOptions()).module(".")
+        static = a.runtime_classpath(croot, module, BuildOptions(), False)
+        return (_rel(croot, a.test_reports_dir(croot, module, "R1")), [_rel(croot, p) for p in a.class_output_dirs(croot, module)],
+                _rel(croot, a.coverage_report_dir(croot, module)), a.dependencies(croot, module), a.jar_names(croot, module),
+                a.java_release(croot, module, BuildOptions()), a.java_release(croot, module, BuildOptions(java_release=17)),
+                static.entries, static.checks.get("resolved"), a.legacy_argv("plain_jar")[0])
+    check("REQ-598a: eclipse test_reports_dir .bbtg/build/test-reports/<run_id>, class_output_dirs [.bbtg/build/classes], coverage_report_dir, dependencies/jar_names from classpath jar names, java_release",
+          _ant_value(rest),
+          (".bbtg/build/test-reports/R1", [".bbtg/build/classes"], ".bbtg/build/reports/server-coverage", {"cron4j": "", "spring-context": "5.3.39"},
+           ("cron4j.jar", "spring-context-5.3.39.jar"), 11, 17,
+           ("classes", "lib/000-spring-context-5.3.39.jar", "lib/001-cron4j.jar", "lib/002-classes-dir"), False, "javac"))
+    if j17 is not None:
+        def resolved_cp():
+            for jar in ("spring-context-5.3.39.jar", "cron4j.jar"):
+                _empty_zip(croot / "lib" / jar)
+            a = adapter()
+            opts = BuildOptions(tool_java_home=str(j17))
+            module = a.layout(croot, opts).module(".")
+            cp = a.runtime_classpath(croot, module, opts, True)          # 클래스 디렉터리가 없으면 먼저 컴파일한다
+            lib = croot / ".bbtg/build/lib"
+            return (cp.strategy, cp.entries, cp.checks.get("resolved"), (croot / ".bbtg/build/classes/A.class").is_file(),
+                    sorted(p.name for p in lib.iterdir()), (lib / "classpath.txt").read_text().splitlines(), (lib / "002-classes-dir/x/Y.class").read_text())
+        check("REQ-602a: eclipse runtime_classpath(resolve=True) — compiles when .bbtg/build/classes is missing, ordered_lib copy + classpath.txt",
+              _ant_value(resolved_cp),
+              ("classes_dir", ("classes", "lib/000-spring-context-5.3.39.jar", "lib/001-cron4j.jar", "lib/002-classes-dir"), True, True,
+               ["000-spring-context-5.3.39.jar", "001-cron4j.jar", "002-classes-dir", "classpath.txt"],
+               ["lib/000-spring-context-5.3.39.jar", "lib/001-cron4j.jar", "lib/002-classes-dir"], "Y"))
+
+    def tests_step():
+        a = adapter()
+        module = a.layout(croot, BuildOptions()).module(".")
+        task = _err(lambda: a.test_step(croot, module, "x.YTest", {"mode": "task", "source": "--test-task", "task": "t"}, [], {}, BuildOptions()))
+        plain = _err(lambda: a.test_step(croot, module, "x.YTest", {"mode": "task", "source": "fallback"}, [], {}, BuildOptions()))
+        return task, plain
+    check("REQ-598a: eclipse test_step — --test-task → test task option reason; otherwise junit_runner (NotImplementedError until Task 21, P-14)",
+          _ant_value(tests_step),
+          ("BuildUnsupported: build_unsupported: eclipse build does not support --test-task/--test-cmd (ant/eclipse test task option)", "NotImplementedError: Task 21"))
+    xxe = tmp(_ecl_files("", extra={".classpath": '<?xml version="1.0"?>\n<!DOCTYPE classpath [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]>\n'
+                                                  '<classpath><classpathentry kind="src" path="src"/></classpath>'}))
+    bad = tmp(_ecl_files("", extra={".classpath": "<classpath><classpathentry"}))
+    check("REQ-598b: <!ENTITY in .classpath DOCTYPE or broken XML → build_unsupported: eclipse classpath unreadable: .classpath (billion-laughs guard)",
+          (_err(lambda: adapter().layout(xxe, BuildOptions())), _err(lambda: adapter().layout(bad, BuildOptions()))),
+          ("BuildUnsupported: build_unsupported: eclipse classpath unreadable: .classpath",) * 2)
+
+    def interim():
+        from common_lib.build_adapters.eclipse import EclipseAdapter
+        return registry.interim_reason(EclipseAdapter, croot, adapter().layout(croot, BuildOptions()).module("."), BuildOptions())
+    check("REQ-599a: interim reason no longer applies to eclipse layout/classpath (registry.interim_reason → None)", _ant_value(interim), None)
+    from common_lib import executor_build
+    check("Carry T16: executor_build.BuildContext.uses_jar removed (unused — every jar check is on a Boot-only path, Task 20)",
+          hasattr(executor_build.BuildContext, "uses_jar"), False)
+
+
 _SECTIONS = [
     ("REQ-599a: classify priority table", _classify_table),
     ("REQ-599a: eclipse m2e container without pom", _eclipse_m2e),
@@ -1308,4 +1644,5 @@ _SECTIONS = [
     ("REQ-599b: import graph (P-6)", _import_graph),
     ("REQ-599a: build_cli", _build_cli),
     ("REQ-597: ant adapter (Task 19)", _ant),
+    ("REQ-598: eclipse adapter (Task 20)", _eclipse),
 ]

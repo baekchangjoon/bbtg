@@ -22,12 +22,14 @@ ECLIPSE_LIB_MISSING = "build_unsupported: eclipse lib missing: %s"
 ECLIPSE_CLASSPATH_VARIABLE = "build_unsupported: eclipse classpath variable %s"
 ECLIPSE_USER_LIBRARY = "build_unsupported: eclipse user library %s"
 ECLIPSE_CONTAINER = "build_unsupported: eclipse container %s"
+ECLIPSE_CLASSPATH_UNREADABLE = "build_unsupported: eclipse classpath unreadable: %s"   # Task 20 판정(ANT_BUILD_UNREADABLE 과 같은 꼴) — spec 정오표는 Task 24
 TOOL_JDK_TOO_OLD = "build_unsupported: tool JDK %d < required %d (use --tool-java-home)"
 TOOL_JDK_JAVAC_NOT_FOUND = "build_unsupported: tool JDK javac not found (use --tool-java-home)"   # Task 16 (carry T5) — spec 정오표는 Task 24
 TEST_LIBS_UNAVAILABLE = "build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)"   # P-3: 자리표시자 없음
 TEST_TASK_OPTION_UNSUPPORTED = "build_unsupported: %s build does not support --test-task/--test-cmd (ant/eclipse test task option)"
-# interim — removed by Task 20/21 (Ant layout·package·classpath done in Task 19; Ant test_step until Task 21): 어댑터가 아직 NotImplementedError 인 경로를 fail closed 로 막는다 (registry.interim_reason 이 매핑)
-INTERIM_BUILD_NOT_IMPLEMENTED = "build_unsupported: %s build not implemented yet"                  # interim — removed by Task 20/21 (Ant layout·package·classpath done in Task 19; Ant test_step until Task 21)
+# interim — removed by Task 21: Ant(Task 19)·Eclipse(Task 20) 의 layout·package·classpath 는 구현됐다. 남은 경로는 Ant·Eclipse test_step 하나
+# (junit_runner 가 없어 NotImplementedError("Task 21") → executor_build._interim 이 이 문구로 매핑, fail closed).
+INTERIM_BUILD_NOT_IMPLEMENTED = "build_unsupported: %s build not implemented yet"                  # interim — removed by Task 21 (ant/eclipse test_step only)
 
 BUILD_UNSUPPORTED_MESSAGES = (
     NO_BUILD_FILE,
@@ -47,6 +49,7 @@ BUILD_UNSUPPORTED_MESSAGES = (
     ECLIPSE_CLASSPATH_VARIABLE,
     ECLIPSE_USER_LIBRARY,
     ECLIPSE_CONTAINER,
+    ECLIPSE_CLASSPATH_UNREADABLE,
     TOOL_JDK_TOO_OLD,
     TOOL_JDK_JAVAC_NOT_FOUND,
     TEST_LIBS_UNAVAILABLE,

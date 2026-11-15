@@ -19,6 +19,7 @@ from common_lib.java_level import MIN_TOOL_JAVAC, javac_common_flags  # noqa: F4
 
 ENV_BUILD = "BBTG_BUILD_JAVA_HOME"
 ENV_TOOL = "BBTG_TOOL_JAVA_HOME"
+TOOL_JDK_BUILDS = ("ant", "eclipse")           # 도구 JDK(javac ≥ 17)가 필요한 빌드 — junit_runner·Console Launcher·Eclipse 내부 컴파일 (spec §6.4)
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,14 @@ def tool_jdk_reason(tool: Jdk, java_release: int) -> Optional[str]:
     if tool.major < need:
         return reasons.reason(reasons.TOOL_JDK_TOO_OLD, tool.major, need)
     return None
+
+
+def build_tool_reason(build: Optional[str], java_release: Optional[int], flag: Optional[str] = None, env=None) -> Optional[str]:
+    """빌드가 TOOL_JDK_BUILDS 면 tool_jdk_reason(tool_jdk(flag), java_release or MIN_TOOL_JAVAC), 아니면 None.
+    실행기(executor_build)·정적 판정(inspect-batch·prepare-test-env)이 같은 사유를 낸다 (Task 20, E2E-V7)."""
+    if build not in TOOL_JDK_BUILDS:
+        return None
+    return tool_jdk_reason(tool_jdk(flag, env), java_release or MIN_TOOL_JAVAC)
 
 
 def javac_argv(tool: Jdk, release: int, extra: list, encoding: str = "UTF-8") -> list:

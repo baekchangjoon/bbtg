@@ -22,12 +22,11 @@ from common_lib import forms, source_layout
 from common_lib.build_adapters import reasons, registry
 from common_lib.build_adapters.base import BuildFailed, BuildOptions, BuildStep, BuildUnsupported, run_build_step
 from common_lib.java_level import MIN_TOOL_JAVAC, resolve_release
-from common_lib.toolchain import build_jdk, jdk_env, tool_jdk, tool_jdk_reason
+from common_lib.toolchain import TOOL_JDK_BUILDS, build_jdk, jdk_env, tool_jdk, tool_jdk_reason   # TOOL_JDK_BUILDS 정본은 toolchain (Task 20)
 
 EXIT_BUILD = 2                                 # 패키징·classpath 실행 실패 (prepare-test-env 의 ClasspathError exit 2 와 같은 값)
 RUNTIME_JSON = Path(".bbtg") / "artifacts" / "test-env" / "runtime.json"
 PACKAGE_LABEL = "패키징"
-TOOL_JDK_BUILDS = ("ant", "eclipse")           # 도구 JDK(javac ≥ 17)가 필요한 빌드 — junit_runner·Console Launcher·Eclipse 내부 컴파일
 TRACE: Optional[list] = None
 CLASSPATH_RUNNER = None
 
@@ -42,7 +41,7 @@ def _trace(kind, value):
 
 
 def _interim(adapter_cls) -> str:
-    """interim — removed by Task 20/21 (Ant layout·package·classpath done in Task 19; Ant test_step until Task 21): 어댑터가 아직 NotImplementedError 인 계약 메서드 → 닫힌 문구."""
+    """interim — removed by Task 21 (Ant·Eclipse test_step only): 어댑터가 아직 NotImplementedError 인 계약 메서드 → 닫힌 문구."""
     return reasons.reason(reasons.INTERIM_BUILD_NOT_IMPLEMENTED, adapter_cls.id)
 
 
@@ -146,10 +145,6 @@ class BuildContext:
         from common_lib.startup_probe import find_app_jar
         return find_app_jar(self.root, module=self.module, artifact_dir=self.artifact_dir())
 
-    def uses_jar(self) -> bool:
-        cp = self.cp_result()
-        return cp is None or cp.strategy != "classes_dir"
-
     def artifact_hint(self) -> str:
         """오류 문구의 산출물 경로 — adapter.runtime_classpath(resolve=False).app_artifact (모르면 <모듈>/target 또는 build/libs 의 *.jar)."""
         cp = self.cp_result()
@@ -220,7 +215,7 @@ def resolve(root, opts: Optional[BuildOptions] = None, runtime: Optional[dict] =
     except KeyError:
         raise BuildPrecheck("--module %s is not in the layout (modules: %s)" % (wanted, ", ".join(m.path for m in layout.modules)))
     if forms.is_nonboot(runtime):
-        interim = registry.interim_reason(cls, root, module, opts, resolve=packaging_planned)   # interim — removed by Task 20/21 (Ant layout·package·classpath done in Task 19; Ant test_step until Task 21)
+        interim = registry.interim_reason(cls, root, module, opts, resolve=packaging_planned)   # interim — removed by Task 21 (모든 어댑터 classpath 구현 — Task 20 뒤 항상 None)
         if interim:
             raise BuildPrecheck(interim)
     opts.run_id = run_id

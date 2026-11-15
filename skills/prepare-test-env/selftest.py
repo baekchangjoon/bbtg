@@ -1408,25 +1408,36 @@ check("REQ-604b: gradle projectDir-redirected module → app_artifact \"custom/d
       _guard14(_gradle_redirect14), ("custom/dir", "custom/dir/build/libs/x.jar", "custom/dir/build/libs"))
 
 # REQ-589c: Eclipse 꼴(src/jobs.xml, src/main 없음) — 하드코딩 src/main 을 쓰지 않고 레이아웃 루트로 판정
-_ecl14 = _copy14(_TESTS14 / "variants" / "legacy-eclipse")
+# Task 20: 의존 증거는 실제 EclipseAdapter.dependencies(.classpath jar 이름) — Task 14 의 대역 주입을 걷어냈다. resolve 가 lib jar 존재를
+# 요구하므로 사본에 빈 jar 15개를 둔다(하네스는 lib.txt 로 실제 jar 를 채운다).
+_ECL_JARS14 = ["spring-context-5.3.39.jar", "spring-beans-5.3.39.jar", "spring-core-5.3.39.jar", "spring-jdbc-5.3.39.jar", "spring-tx-5.3.39.jar",
+               "spring-aop-5.3.39.jar", "spring-expression-5.3.39.jar", "spring-batch-core-4.3.10.jar", "spring-batch-infrastructure-4.3.10.jar",
+               "spring-retry-1.3.4.jar", "mysql-connector-j-8.0.33.jar", "slf4j-api-1.7.36.jar", "slf4j-simple-1.7.36.jar", "commons-logging-1.2.jar",
+               "micrometer-core-1.9.17.jar"]
+
+
+def _ecl_copy14():
+    d = _copy14(_TESTS14 / "variants" / "legacy-eclipse")
+    (d / "lib").mkdir(exist_ok=True)
+    for name in _ECL_JARS14:
+        (d / "lib" / name).write_bytes(b"")
+    return d
+
+
+_ecl14 = _ecl_copy14()
 
 
 def _eclipse14():
-    # EclipseAdapter.dependencies(.classpath jar 이름 → artifactId·version)는 Task 20 이 채운다 — 여기서는 그 계약 값만 주입해
-    # prepare-test-env 가 레이아웃 루트(src)·어댑터 의존 증거를 scan_project 로 넘기는지(하드코딩 src/main 제거)를 본다.
-    from common_lib.build_adapters.eclipse import EclipseAdapter
-    saved = EclipseAdapter.dependencies
-    EclipseAdapter.dependencies = lambda self, root, module: {"spring-context": "5.3.39", "spring-batch-core": "4.3.10"}
-    try:
-        out = _analyze14(_ecl14)
-    finally:
-        EclipseAdapter.dependencies = saved
+    out = _analyze14(_ecl14)
     rt = out.get("runtime") or {}
-    return (rt.get("build"), rt.get("runtime"), rt.get("module"), out["framework"]["core"] != "spring-boot")
+    return (rt.get("build"), rt.get("runtime"), rt.get("adapter"), rt.get("module"), out["framework"]["core"] != "spring-boot", rt.get("unsupported"),
+            rt.get("strategy"), rt.get("app_artifact"), rt.get("lib_dir"), rt.get("java_release"), rt.get("runtime_image"),
+            (rt.get("entrypoint") or [None, None, ""])[2].split(":")[:4])
 
 
 check("REQ-589c: prepare-test-env on legacy-eclipse-shaped tree (src/jobs.xml, no src/main) detects runtime spring (not Boot)",
-      _guard14(_eclipse14), ("eclipse", "spring", ".", True))
+      _guard14(_eclipse14), ("eclipse", "spring", "spring5", ".", True, None, "classes_dir", ".bbtg/build/classes", ".bbtg/build/lib", 8,
+                             "eclipse-temurin:8-jre", ["/bbtg-overlay", "/app/classes", "/app/lib/000-spring-context-5.3.39.jar", "/app/lib/001-spring-beans-5.3.39.jar"]))
 
 # REQ-602a: Ant·Eclipse 명시 -cp (§4.6), Maven·Gradle 은 기존 compose_entrypoint 와 같다
 check("REQ-602a: render_entrypoint ant entries explicit -cp order; maven/gradle == /bbtg-overlay:/app/app.jar:/app/lib/*",
@@ -1477,16 +1488,16 @@ check("REQ-599a: --build ant on a pom project → build ant (user_flag)",
       ("ant", "ant", "user_flag"))
 
 
-# ─── 4d Task 14 fix round 1: 레이아웃 폴백 경고 (build_evidence.warnings) ───
+# ─── 4d Task 14 fix round 1 → Task 20: Eclipse 임시 "src" 폴백 제거 — EclipseAdapter.layout (layout_fallback 경고 없음) ───
 def _fallback_ecl14():
-    d = pte.TestEnvDetector(_copy14(_TESTS14 / "variants" / "legacy-eclipse"))
+    d = pte.TestEnvDetector(_ecl_copy14())
     d.load()
-    return [w for w in d.build_evidence()["warnings"] if w.startswith("layout_fallback:")]
+    return ([w for w in d.build_evidence()["warnings"] if w.startswith("layout_fallback:")], d.layout_error,
+            d.module.source_roots if d.module is not None else None, d.module.output_dir if d.module is not None else None)
 
 
-check("REQ-589c: ant/eclipse adapter layout not implemented → build_evidence.warnings has layout_fallback: (src as source and resource root)",
-      _guard14(_fallback_ecl14),
-      ['layout_fallback: eclipse adapter layout not implemented — using "src" as source and resource root'])
+check("REQ-598a: eclipse layout from EclipseAdapter.layout (src, output .bbtg/build/classes) — no layout_fallback: warning (Task 20 removed the interim src fallback)",
+      _guard14(_fallback_ecl14), ([], None, ("src",), ".bbtg/build/classes"))
 _nc14 = Path(tempfile.mkdtemp(prefix="pte14-nc-")) / "nc"
 for _m14 in ("a", "b"):
     (_nc14 / _m14 / "src/main/java/g").mkdir(parents=True)
@@ -1573,6 +1584,42 @@ check("Carry T14: multimodule-gradle copy --module batch-app → module batch-ap
       _guard14(_mmg_batch18),
       (0, "batch-app", "gradle", [True], ["COPY batch-app/build/bbtg-lib /app/lib"], "batch-app/build/bbtg-lib", False, None))
 
+
+# ─── 4d Task 20: E2E-V7 음성 판정 — no build file · ant 레이아웃 사유의 fail closed 탐지 · 도구 JDK 사유 (REQ-599a·597c·600b) ───
+def _nobuild20():
+    d = Path(tempfile.mkdtemp(prefix="pte20-nb-")) / "app"
+    (d / "src/main/java").mkdir(parents=True)
+    (d / "src/main/java/A.java").write_text("public class A { public static void main(String[] a) { } }\n", encoding="utf-8")
+    out = _analyze14(d)
+    unsupported = (out.get("runtime") or {}).get("unsupported") or []
+    return unsupported[:1], [r for r in unsupported if "unknown build" in r], "recipes" in out and bool((out.get("recipes") or {}).get("dockerfile_app"))
+
+
+check("REQ-599a: no build file + plain main → runtime.unsupported starts with build_unsupported: no build file (not the 'unknown build' text), no recipe (E2E-V7)",
+      _guard14(_nobuild20), (["build_unsupported: no build file"], [], False))
+
+
+def _ambiguous20():
+    d = _copy14(_TESTS14 / "variants" / "legacy-ant")
+    bx = d / "build.xml"
+    bx.write_text(bx.read_text(encoding="utf-8").replace(' default="jar"', "").replace(
+        "</project>", '    <target name="jar2" depends="compile">\n        <jar destfile="${build.dir}/legacy-ant-2.jar" basedir="${build.dir}/classes"/>\n    </target>\n</project>'),
+        encoding="utf-8")
+    rt = _analyze14(d).get("runtime") or {}
+    return rt.get("build"), (rt.get("unsupported") or [None])[0], rt.get("entrypoint")
+
+
+check("REQ-597c: ant target ambiguous → runtime section still produced from the Ant default source root, unsupported starts with the layout reason (E2E-V7)",
+      _guard14(_ambiguous20), ("ant", "build_unsupported: ant target ambiguous (candidates: jar, jar2; use --ant-target)", None))
+_J11_20 = Path(__import__("os").environ.get("BBTG_JDK11_HOME") or (Path.home() / "Library/Java/JavaVirtualMachines/corretto-11.0.20/Contents/Home"))
+if (_J11_20 / "bin" / "javac").exists():
+    def _tool11_20():
+        rt = _analyze14(_copy14(_TESTS14 / "variants" / "legacy-ant"), build_opts=_BO14(tool_java_home=str(_J11_20))).get("runtime") or {}
+        mrt = _analyze14(_copy14(_TESTS14 / "spring-batch-plain"), build_opts=_BO14(tool_java_home=str(_J11_20))).get("runtime") or {}
+        return rt.get("unsupported"), mrt.get("unsupported")
+
+    check("REQ-600b: legacy-ant with tool JDK 11 → runtime.unsupported == [build_unsupported: tool JDK 11 < required 17 (use --tool-java-home)]; maven unaffected (E2E-V7)",
+          _guard14(_tool11_20), (["build_unsupported: tool JDK 11 < required 17 (use --tool-java-home)"], None))
 
 def main():
     failed = [r for r in _results if not r[1]]
