@@ -474,6 +474,8 @@ final class ScheduledLauncher implements AutoCloseable {
     /** clock.scope 금지 접두 (Python agent_plan.SCOPE_FORBIDDEN). */
     static final List<String> SCOPE_FORBIDDEN = J8.listOf("java.", "javax.", "jdk.", "sun.", "io.bbtg.", "com.cronutils.", "it.sauronsoftware.");
     static final String CLOCK_SHIFT_SIGNAL = "BBTG_AGENT clock action=shift", CLOCK_FIRST_READ_SIGNAL = "BBTG_AGENT clock first_read";
+    /** agent 준비 신호 (Installer: `BBTG_AGENT ready version=… sites=… clock=yes|no`) — 정지 시 run record stdout_tail 에 남긴다 (4d REQ-588b). */
+    static final String AGENT_READY_SIGNAL = "BBTG_AGENT ready";
     private static final Pattern FIRE_REAL_MS = Pattern.compile("\\bfire_real_ms=(\\d+)\\b");
     private static final Pattern ENV_KEY = Pattern.compile("[A-Z_][A-Z0-9_]*");
     /** 호스트 docker CLI 의 환경에 들어가는 env override 키 금지 목록 (보안: DOCKER_HOST·PATH·LD_* 등으로 호스트 docker 를 탈취하지 못하게). Python config_sources.ENV_KEY_DENY_* 와 동일해야 한다(selftest 가 대조). */
@@ -1468,9 +1470,18 @@ final class ScheduledLauncher implements AutoCloseable {
         sd.joinTail();
         String after = containerState();
         forced = wasRunning && (waitExceeded || after.startsWith("running") || after.endsWith(" 137"));   // SIGTERM 유예 초과 → SIGKILL 또는 rm -f 가 죽임 (spec §11)
+        String agentReady = null;
+        if (agentCfg != null) {                                                                  // 4d REQ-588b: 컨테이너를 지우기 전에 agent 준비 신호를 남긴다 (Java 8·21 SUT 의 agent 증거)
+            try {
+                agentReady = logsFirstLine(l -> l.contains(AGENT_READY_SIGNAL));
+            } catch (IOException e) {
+                System.err.println("WARN agent 준비 신호 조회 실패: " + e);
+            }
+        }
         String rm = BatchLauncher.dockerRemove(name);
         if (rm != null) rm = BatchLauncher.dockerRemove(name);                                  // 1회 재시도 — 그래도 남으면 leak
-        BatchLauncher.writeRunRecord(tid, args, 0, started, Instant.now(), BatchLauncher.redact(rm == null ? "" : rm), rm == null ? "STOPPED" : "TIMEOUT", forced, rm != null);   // rm 실패는 기록 — 누수 게이트가 잔존을 다시 확인
+        String tail = (agentReady == null ? "" : agentReady.trim()) + (rm == null ? "" : (agentReady == null ? "" : "\n") + rm);
+        BatchLauncher.writeRunRecord(tid, args, 0, started, Instant.now(), BatchLauncher.redact(tail), rm == null ? "STOPPED" : "TIMEOUT", forced, rm != null);   // rm 실패는 기록 — 누수 게이트가 잔존을 다시 확인
     }
 
     /** 정지(stop) 후 이 테스트의 agent 설정·overlay 를 지운다 — stop 이 실패해도 파일 정리는 한다. 삭제 실패는 leak:true (REQ-522a).

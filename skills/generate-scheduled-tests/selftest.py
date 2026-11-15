@@ -1362,6 +1362,7 @@ def _nonboot_checks(base_props, runs, resident_fn):
     sc("A", "qmsched", "qmsched", "-")
     sc("A", "effect", "effect", bm_nb)
     sc("A", "agent", "start", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent})
+    sc("A", "agent-rdy", "start", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent + "\nBBTG_AGENT ready version=2 sites=7 clock=no"})   # 4d Task 23 (REQ-588b)
     sc("A", "period", "start", bm_agent, ["--bbtg.agent.period-ms=2000"], conf={"FAKE_DOCKER_LOGS": logs_agent})
     sc("A", "fire", "start", bm_agent, ["--bbtg.agent.fire=timer:Audit#init:31"], conf={"FAKE_DOCKER_LOGS": logs_agent})
     for k, t in enumerate(("--bbtg.agent.fire=timer:Nope#x:1", "--bbtg.agent.period-ms=abc", "--bbtg.agent.period-ms=0")):
@@ -1603,6 +1604,12 @@ def _nonboot_checks(base_props, runs, resident_fn):
     toks = jto.split()
     order = [toks.index(t) if t in toks else -1 for t in (_JACOCO.replace("${TID}", "T1"), _AGENT_OPT, "-Ddb.url=jdbc:mysql://db:3306/t_T1")]
     check("REQ-533b: JAVA_TOOL_OPTIONS order jacoco → agent → -D", (order[0] == 0, order[0] < order[1] < order[2]), (True, True))
+    # 4d Task 23 (REQ-588b·600c, E2E-V3·V5 재현): agent 의 준비 신호는 SUT 컨테이너 로그에만 있었다 — 정지 시 run record stdout_tail 에 남긴다
+    _rec_rdy = json.loads(res("agent-rdy")[0].get("record") or "{}")
+    _rec_close = json.loads(res("close")[0].get("record") or "{}")
+    check("REQ-588b: agent run → run record stdout_tail keeps the SUT's 'BBTG_AGENT ready …' line (evidence after the container is removed); non-agent run → none",
+          ((_rec_rdy.get("stdout_tail") or "").splitlines()[:1], _rec_rdy.get("state"), "BBTG_AGENT" in (_rec_close.get("stdout_tail") or ""), _rec_close.get("state")),
+          (["BBTG_AGENT ready version=2 sites=7 clock=no"], "STOPPED", False, "STOPPED"))
     rv, lines = res("period")
     cfg = rv.get("cfg", "").split("|")
     check("REQ-536b: --bbtg.agent.period-ms token → cfg period_ms, not passed to app",
