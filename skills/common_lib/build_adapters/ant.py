@@ -3,7 +3,7 @@
 
 정적 모델은 `ant_model`(build 파일 해석·대상 선택·산출물·classpath). 패키징만 실제 Ant 를 부른다(빌드 JDK env).
 실행 classpath 는 순서 보존 `<module>/.bbtg/build/lib/NNN-…`(base.ordered_lib — Eclipse 와 공용). bbtg 는 Ant 산출물을 다시 컴파일하지 않으므로
-JaCoCo classfiles 는 build 파일의 `<javac destdir>`(R-17). 테스트 실행은 junit_runner(Task 21) — 그 전까지 NotImplementedError(P-14).
+JaCoCo classfiles 는 build 파일의 `<javac destdir>`(R-17). 테스트 실행은 junit_runner(Task 21) — test_step 이 call BuildStep 으로 감싼다(copier=maven.copy_artifacts, R-29).
 """
 from __future__ import annotations
 
@@ -187,16 +187,10 @@ class AntAdapter(BuildAdapter):
         inv = dict(invocation or {})
         if inv.get("mode") == "raw" or inv.get("source") in ("--test-task", "--test-cmd"):
             raise BuildUnsupported(reasons.reason(reasons.TEST_TASK_OPTION_UNSUPPORTED, self.id))
-        try:
-            from common_lib import junit_runner                            # P-14: Task 21 이 만든다
-        except ImportError as exc:                                         # ModuleNotFoundError 포함 — `from pkg import mod` 은 ImportError 로 온다
-            import importlib.util
-            if importlib.util.find_spec("common_lib.junit_runner") is not None:
-                raise                                                      # 모듈은 있는데 그 안의 import 가 깨졌다 — 숨기지 않는다
-            raise NotImplementedError("Task 21") from exc
+        from common_lib import junit_runner                                # P-14: 지연 import (모듈 top 순환 방지)
         from common_lib.build_adapters import maven
         root = Path(root)
-        release = (module.java_release if module is not None else None) or (opts.java_release if opts is not None else None)
+        release = (opts.java_release if opts is not None and opts.java_release else None) or (module.java_release if module is not None else None)   # --java-release 우선 (Eclipse 와 같은 순서)
 
         def call():
             return junit_runner.run(root, module, self, test_classes, inv, list(sys_props or []), dict(env or {}), opts,

@@ -43,8 +43,7 @@ EXPECTED_MESSAGES = (
     "build_unsupported: tool JDK javac not found (use --tool-java-home)",   # Task 16 carry T5
     "build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)",
     "build_unsupported: %s build does not support --test-task/--test-cmd (ant/eclipse test task option)",
-    "build_unsupported: %s build not implemented yet",                     # interim — removed by Task 19 / 20
-)
+)                                                                          # interim "build not implemented yet" — removed by Task 21
 EXPECTED_WARNINGS = ("build_ambiguous", "gradle_settings_dynamic", "maven_parent_outside_repo", "boot_version_unknown",
                      "entry_name_qualified", "unverified_runtime")
 JAVA_NATURE_PROJECT = ('<?xml version="1.0"?><projectDescription><name>x</name><natures>'
@@ -1186,11 +1185,11 @@ def _ant(ctx):
         module = a.layout(jar_root, BuildOptions()).module(".")
         task = _err(lambda: a.test_step(jar_root, module, "x.YTest", {"mode": "task", "source": "--test-task", "task": "t"}, [], {}, BuildOptions()))
         raw = _err(lambda: a.test_step(jar_root, module, "x.YTest", {"mode": "raw", "source": "--test-cmd", "raw_cmd": "x"}, [], {}, BuildOptions()))
-        plain = _err(lambda: a.test_step(jar_root, module, "x.YTest", {"mode": "task", "source": "fallback"}, [], {}, BuildOptions()))
-        return task, raw, plain
+        plain = a.test_step(jar_root, module, "x.YTest", {"mode": "task", "source": "fallback"}, [], {}, BuildOptions())
+        return task, raw, (plain.argv, callable(plain.call), plain.label)
     opt_reason = "BuildUnsupported: build_unsupported: ant build does not support --test-task/--test-cmd (ant/eclipse test task option)"
-    check("REQ-597a: ant test_step — --test-task/--test-cmd → test task option reason; otherwise junit_runner (NotImplementedError until Task 21, P-14)",
-          _ant_value(tests_step), (opt_reason, opt_reason, "NotImplementedError: Task 21"))
+    check("REQ-597a: ant test_step — --test-task/--test-cmd → test task option reason; otherwise junit_runner call step (Task 21)",
+          _ant_value(tests_step), (opt_reason, opt_reason, (None, True, "ant junit")))
 
     bad_root = tmp({"build.xml": "<project name='p'><target"})
     check("REQ-597a: unreadable build.xml → build_unsupported: ant build file unreadable: build.xml; no build file → no build file",
@@ -1204,11 +1203,10 @@ def _ant(ctx):
     check("REQ-602a: ordered lib NNN- prefix keeps the cron library version from the file name (agent_plan.cron_lib_versions)",
           _ant_value(cron_prefixed), {"cron4j": "2.2.5", "cron-utils": "9.2.1"})
 
-    def interim():
-        from common_lib.build_adapters.ant import AntAdapter
-        module = adapter().layout(jar_root, BuildOptions()).module(".")
-        return registry.interim_reason(AntAdapter, jar_root, module, BuildOptions())
-    check("REQ-599a: interim reason no longer applies to ant layout/classpath (registry.interim_reason → None)", _ant_value(interim), None)
+    from common_lib.build_adapters import reasons as _reasons
+    check("REQ-599a: interim reason removed (Task 21) — registry.interim_reason and reasons.INTERIM_BUILD_NOT_IMPLEMENTED gone",
+          (hasattr(registry, "interim_reason"), hasattr(_reasons, "INTERIM_BUILD_NOT_IMPLEMENTED"),
+           any("not implemented yet" in m for m in _reasons.BUILD_UNSUPPORTED_MESSAGES)), (False, False, False))
 
     # ── Fix round 1 ──
     miss_root = tmp({"build.xml": _ANT_JAR_XML})
@@ -1615,11 +1613,11 @@ def _eclipse(ctx):
         a = adapter()
         module = a.layout(croot, BuildOptions()).module(".")
         task = _err(lambda: a.test_step(croot, module, "x.YTest", {"mode": "task", "source": "--test-task", "task": "t"}, [], {}, BuildOptions()))
-        plain = _err(lambda: a.test_step(croot, module, "x.YTest", {"mode": "task", "source": "fallback"}, [], {}, BuildOptions()))
-        return task, plain
-    check("REQ-598a: eclipse test_step — --test-task → test task option reason; otherwise junit_runner (NotImplementedError until Task 21, P-14)",
+        plain = a.test_step(croot, module, "x.YTest", {"mode": "task", "source": "fallback"}, [], {}, BuildOptions())
+        return task, (plain.argv, callable(plain.call), plain.label)
+    check("REQ-598a: eclipse test_step — --test-task → test task option reason; otherwise junit_runner call step (Task 21)",
           _ant_value(tests_step),
-          ("BuildUnsupported: build_unsupported: eclipse build does not support --test-task/--test-cmd (ant/eclipse test task option)", "NotImplementedError: Task 21"))
+          ("BuildUnsupported: build_unsupported: eclipse build does not support --test-task/--test-cmd (ant/eclipse test task option)", (None, True, "eclipse junit")))
     xxe = tmp(_ecl_files("", extra={".classpath": '<?xml version="1.0"?>\n<!DOCTYPE classpath [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]>\n'
                                                   '<classpath><classpathentry kind="src" path="src"/></classpath>'}))
     bad = tmp(_ecl_files("", extra={".classpath": "<classpath><classpathentry"}))
@@ -1627,10 +1625,6 @@ def _eclipse(ctx):
           (_err(lambda: adapter().layout(xxe, BuildOptions())), _err(lambda: adapter().layout(bad, BuildOptions()))),
           ("BuildUnsupported: build_unsupported: eclipse classpath unreadable: .classpath",) * 2)
 
-    def interim():
-        from common_lib.build_adapters.eclipse import EclipseAdapter
-        return registry.interim_reason(EclipseAdapter, croot, adapter().layout(croot, BuildOptions()).module("."), BuildOptions())
-    check("REQ-599a: interim reason no longer applies to eclipse layout/classpath (registry.interim_reason → None)", _ant_value(interim), None)
     from common_lib import executor_build
     check("Carry T16: executor_build.BuildContext.uses_jar removed (unused — every jar check is on a Boot-only path, Task 20)",
           hasattr(executor_build.BuildContext, "uses_jar"), False)

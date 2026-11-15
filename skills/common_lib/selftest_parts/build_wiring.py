@@ -53,7 +53,7 @@ def _lint(check, tmp):
     explicit = ["skills/run-batch-job/cli.py", "skills/run-scheduled-job/cli.py", "skills/run-listener-tests/cli.py", "skills/run-dbjob-tests/cli.py",
                 "skills/prepare-test-env/cli.py", "skills/common_lib/runtime_adapters/base.py", "skills/common_lib/startup_probe.py",
                 "skills/common_lib/run_resources.py", "skills/common_lib/source_layout.py", "skills/common_lib/toolchain.py", "skills/common_lib/build_cli.py",
-                "skills/common_lib/executor_build.py"]   # fix round 1: 실행기 공통 흐름도 빌드 lint 대상
+                "skills/common_lib/executor_build.py", "skills/common_lib/junit_runner.py"]   # fix round 1: 실행기 공통 흐름도 빌드 lint 대상; Task 21: junit_runner
     targets = getattr(lint, "BUILD_TARGETS", [])
     fake = _write(tmp / "lintrepo", {"skills/run-batch-job/cli.py": "x = 1\n"})
     check("REQ-599b: lint.missing_targets includes new BUILD_TARGETS",

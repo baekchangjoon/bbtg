@@ -54,7 +54,7 @@ _skill_md = (_SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
 _doc_cats = set(re.findall(r"^\| *([A-Z][A-Z0-9_]+) *\|", _skill_md, re.MULTILINE))
 check("SKILL.md 표 카테고리 == 코드 카테고리(정규식 규칙 + PARALLEL_NOT_ENABLED)",
       _doc_cats, set(_cats) | {"PARALLEL_NOT_ENABLED"})
-check("SKILL.md 가 선언한 개수(29개) 와 일치", "29개" in _skill_md and len(_doc_cats) == 29, True)
+check("SKILL.md 가 선언한 개수(32개) 와 일치", "32개" in _skill_md and len(_doc_cats) == 32, True)   # 4d Task 21: +BUILD_FAILED·TOOL_JDK_TOO_OLD·BOOT_LOADER_MISMATCH
 check("규칙 테이블: SEQUENCE_LAZY_INIT_RACE 포함", "SEQUENCE_LAZY_INIT_RACE" in _cats, True)
 check("규칙 테이블: SEQUENCE 규칙이 DUPLICATE_KEY 보다 앞",
       _cats.index("SEQUENCE_LAZY_INIT_RACE") < _cats.index("DUPLICATE_KEY"), True)
@@ -289,6 +289,27 @@ check("REQ-553a: SKILL.md 에 4c 범주 3개", all(c in _skill_md for c in ("CLO
 check("REQ-553a: 4c 새 규칙은 기존 문구 분류를 가로채지 않는다 (green before and after)",
       [x["category"] for x in tf.diagnose_by_rules("AssertionError: override not effective: first effect at 12s")][:1], ["OVERRIDE_NOT_EFFECTIVE"])
 
+
+
+# ─── 4d 빌드 실패 분류 (REQ-553, spec §8.2·§15) ───
+_cases4d = [
+    ("❌ build_failed: test compile failed:\nAlphaBlackBoxTest.java:3: error: illegal start of expression", "BUILD_FAILED", "환경"),
+    ("❌ build_failed: ant artifact missing: build/demo.jar", "BUILD_FAILED", "환경"),
+    ("❌ build_unsupported: tool JDK 11 < required 17 (use --tool-java-home)", "TOOL_JDK_TOO_OLD", "환경"),
+    ("❌ build_unsupported: tool JDK javac not found (use --tool-java-home)", "TOOL_JDK_TOO_OLD", "환경"),
+    ("Error: Could not find or load main class org.springframework.boot.loader.launch.JarLauncher", "BOOT_LOADER_MISMATCH", "환경"),
+]
+_got4d = [[(x["category"], x.get("bucket")) for x in tf.diagnose_by_rules(_t)][:1] for _t, _c, _b in _cases4d]
+_boot_hint = tf.diagnose_by_rules("Could not find or load main class org.springframework.boot.loader.JarLauncher")
+_bf_hint = (tf.diagnose_by_rules("build_failed: test compile failed:") or [{"hint": ""}])[0]["hint"]
+check("REQ-553: build_failed: → BUILD_FAILED; tool JDK → TOOL_JDK_TOO_OLD; Boot loader not found → BOOT_LOADER_MISMATCH hint mentions --boot-major 2",
+      (_got4d, [x["category"] for x in _boot_hint][:1], "--boot-major 2" in (_boot_hint[0]["hint"] if _boot_hint else ""),
+       all(k in _bf_hint for k in ("--tool-java-home", "--java-release", "40")),
+       all(c in _skill_md for c in ("BUILD_FAILED", "TOOL_JDK_TOO_OLD", "BOOT_LOADER_MISMATCH"))),
+      ([[(_c, _b)] for _t, _c, _b in _cases4d], ["BOOT_LOADER_MISMATCH"], True, True, True))
+check("REQ-553: 4d 새 규칙은 기존 문구 분류를 가로채지 않는다 (green before and after)",
+      [x["category"] for x in tf.diagnose_by_rules("Connection refused 9090 wiremock")][:1],
+      [x["category"] for x in tf.diagnose_by_rules("Connection refused 9090 wiremock") if x["category"] not in ("BUILD_FAILED", "TOOL_JDK_TOO_OLD", "BOOT_LOADER_MISMATCH")][:1])
 
 
 def main():

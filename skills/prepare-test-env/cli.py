@@ -1542,10 +1542,6 @@ class TestEnvDetector:
         tool_reason = _toolchain.build_tool_reason(self.build_system, level["java_release"], self.opts.tool_java_home)
         if tool_reason:
             unsupported.append(forms.check_reason(tool_reason))          # Ant·Eclipse 도구 JDK < max(17, release) (§6.4, Task 20 — 실행기와 같은 사유)
-        interim = build_registry.interim_reason((self.build_info or {}).get("adapter"), self.root, self.module, self.opts,
-                                                resolve=self.resolve_classpath)   # interim — removed by Task 21 (Task 20 뒤 모든 어댑터 classpath 구현 → None)
-        if interim:
-            unsupported.append(forms.check_reason(interim))
         if unsupported:
             section["unsupported"] = unsupported           # 레시피·classpath 판정(mvn 실행)을 하지 않는다
             return section

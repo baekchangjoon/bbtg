@@ -28,6 +28,33 @@ from common_lib import forms  # noqa: E402
 # 실서버 + JaCoCo + WireMock 환경에 맞게 조정
 # ---------------------------------------------------------------------------
 DIAGNOSTIC_RULES = [
+    # ── 4d 빌드·도구 JDK·Boot 로더 (spec §8.2·§15, REQ-553) — 실행기 사전 검사·junit_runner 가 내는 접두라 다른 규칙보다 먼저 본다 ──
+    {
+        "pattern": r"build_failed:",
+        "category": "BUILD_FAILED",
+        "bucket": "환경",
+        "hint": ("빌드·컴파일 실패(Ant 대상·Eclipse javac·테스트 컴파일). 출력 마지막 40줄을 보고, 도구 JDK(--tool-java-home)·대상 release(--java-release)·"
+                 "classpath 매핑 플래그를 확인하세요:\n"
+                 "1. `build_failed: test compile failed:` — bbtg-test/java 의 생성 테스트가 대상 release 문법(Java 8 이면 var·record·텍스트 블록 금지)을 지키는지, "
+                 "앱 classes·lib 이 classpath 에 있는지\n"
+                 "2. `build_failed: ant artifact missing:` — Ant 대상이 실제로 jar/클래스 디렉터리를 만들었는지(--ant-target)\n"
+                 "3. Eclipse — --eclipse-var·--eclipse-userlib·--eclipse-workspace 매핑과 Eclipse classpath 파일의 lib 경로"),
+    },
+    {
+        "pattern": r"build_unsupported: tool JDK",
+        "category": "TOOL_JDK_TOO_OLD",
+        "bucket": "환경",
+        "hint": ("bbtg 가 쓰는 도구 JDK(javac·Console Launcher)가 17 미만이거나 대상 release 보다 낮거나 javac 가 없습니다. "
+                 "JDK 17+ 홈을 --tool-java-home(또는 BBTG_TOOL_JAVA_HOME)으로 지정하세요. 앱 빌드 JDK(Ant 대상 실행)는 --build-java-home 으로 따로 둡니다."),
+    },
+    {
+        "pattern": r"Could not find or load main class org\.springframework\.boot\.loader",
+        "category": "BOOT_LOADER_MISMATCH",
+        "bucket": "환경",
+        "hint": ("Boot 로더 클래스를 찾지 못했습니다 — Boot 2(org.springframework.boot.loader.JarLauncher)와 Boot 3.2+(…loader.launch.JarLauncher)의 "
+                 "로더 패키지가 다릅니다. Boot 버전을 정적으로 확정하지 못해 Boot 3 로 가정했을 수 있습니다(경고 boot_version_unknown). "
+                 "Boot 버전 지정(--boot-major 2)으로 prepare-test-env 를 다시 돌리세요."),
+    },
     {
         "pattern": r"resident effect not observed within",
         "category": "RESIDENT_EFFECT_NOT_OBSERVED",

@@ -3477,6 +3477,10 @@ _sp_consumers.run(check, _skips, (JAVAC, JAVA))
 from common_lib.selftest_parts import build_wiring as _sp_wiring  # noqa: E402
 _sp_wiring.run(check, _skips, (JAVAC, JAVA))
 
+# 4d Task 21: junit_runner (테스트 의존 캐시·javac --release N·Console Launcher·리포트 정규화·종료 코드)
+from common_lib.selftest_parts import junit_runner as _sp_junit  # noqa: E402
+_sp_junit.run(check, _skips, (JAVAC, JAVA))
+
 def main():
     failed = [r for r in _results if not r[1]]
     for name, ok, actual, expected in _results:

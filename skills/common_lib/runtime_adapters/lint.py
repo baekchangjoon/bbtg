@@ -27,14 +27,14 @@ RUNTIME_PREFIXES = ("javax.", "jakarta.")
 BEGIN, END = "<!-- forms:begin -->", "<!-- forms:end -->"
 # 빌드 lint (4d spec §3.2, Task 16): 빌드 도구 리터럴은 build_adapters/ 밖(배치 파이프라인 .py)에 없어야 한다.
 # P-5: RUNTIME_TARGETS ∪ FORMS_TARGETS 중 .py 만 + 명시 목록 — SKILL.md(.md)는 보지 않는다(사용자 안내의 mvn·<module>/target 은 정당).
-# skills/common_lib/junit_runner.py 는 Task 21 이 만든 뒤 목록에 더한다(없는 대상은 missing_targets 에 잡힌다).
+# skills/common_lib/junit_runner.py (Task 21): 테스트 의존 획득은 build_adapters.maven.copy_artifacts 주입(copier)으로만 — R-29.
 BUILD_TOKENS = ("mvn", "mvnw", "gradlew", "dependency:copy-dependencies", "dependency:build-classpath", "copy-dependencies", "build.xml", ".classpath",
                 "ANT_HOME", "--init-script")
 BUILD_TARGETS = sorted(set([t for t in RUNTIME_TARGETS + FORMS_TARGETS if t.endswith(".py")] + [
     "skills/run-batch-job/cli.py", "skills/run-scheduled-job/cli.py", "skills/run-listener-tests/cli.py", "skills/run-dbjob-tests/cli.py",
     "skills/prepare-test-env/cli.py", "skills/common_lib/runtime_adapters/base.py", "skills/common_lib/startup_probe.py",
     "skills/common_lib/run_resources.py", "skills/common_lib/source_layout.py", "skills/common_lib/toolchain.py", "skills/common_lib/build_cli.py",
-    "skills/common_lib/executor_build.py"]))
+    "skills/common_lib/executor_build.py", "skills/common_lib/junit_runner.py"]))
 
 
 def _target_text(repo, rel) -> Optional[str]:

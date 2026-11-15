@@ -4,7 +4,7 @@
 정적 모델·컴파일은 `eclipse_model`. bbtg 가 직접 도구 JDK javac 로 `<module>/.bbtg/build/classes` 에 컴파일한다(IDE `output`(bin/) 불변).
 실행기·prepare-test-env 가 넘기는 패키징 의도는 `plain_jar` 하나다(R-23 — `classes` 의도는 없다). 실행 classpath 는 순서 보존
 `<module>/.bbtg/build/lib/NNN-…`(base.ordered_lib — Ant 와 공용), 앱 산출물은 클래스 디렉터리(strategy `classes_dir`).
-테스트 실행은 junit_runner(Task 21) — 그 전까지 NotImplementedError(P-14).
+테스트 실행은 junit_runner(Task 21) — test_step 이 call BuildStep 으로 감싼다(copier=maven.copy_artifacts, R-29).
 """
 from __future__ import annotations
 
@@ -166,13 +166,7 @@ class EclipseAdapter(BuildAdapter):
         inv = dict(invocation or {})
         if inv.get("mode") == "raw" or inv.get("source") in ("--test-task", "--test-cmd"):
             raise BuildUnsupported(reasons.reason(reasons.TEST_TASK_OPTION_UNSUPPORTED, self.id))
-        try:
-            from common_lib import junit_runner                            # P-14: Task 21 이 만든다
-        except ImportError as exc:                                         # `from pkg import mod` 은 모듈이 없을 때 ImportError 로 온다
-            import importlib.util
-            if importlib.util.find_spec("common_lib.junit_runner") is not None:
-                raise                                                      # 모듈은 있는데 그 안의 import 가 깨졌다 — 숨기지 않는다
-            raise NotImplementedError("Task 21") from exc
+        from common_lib import junit_runner                                # P-14: 지연 import (모듈 top 순환 방지)
         from common_lib.build_adapters import maven
         root = Path(root)
         release = (opts.java_release if opts is not None and opts.java_release else None) or (module.java_release if module is not None else None)

@@ -27,9 +27,7 @@ TOOL_JDK_TOO_OLD = "build_unsupported: tool JDK %d < required %d (use --tool-jav
 TOOL_JDK_JAVAC_NOT_FOUND = "build_unsupported: tool JDK javac not found (use --tool-java-home)"   # Task 16 (carry T5) — spec 정오표는 Task 24
 TEST_LIBS_UNAVAILABLE = "build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)"   # P-3: 자리표시자 없음
 TEST_TASK_OPTION_UNSUPPORTED = "build_unsupported: %s build does not support --test-task/--test-cmd (ant/eclipse test task option)"
-# interim — removed by Task 21: Ant(Task 19)·Eclipse(Task 20) 의 layout·package·classpath 는 구현됐다. 남은 경로는 Ant·Eclipse test_step 하나
-# (junit_runner 가 없어 NotImplementedError("Task 21") → executor_build._interim 이 이 문구로 매핑, fail closed).
-INTERIM_BUILD_NOT_IMPLEMENTED = "build_unsupported: %s build not implemented yet"                  # interim — removed by Task 21 (ant/eclipse test_step only)
+# (Task 21: 임시 문구 "%s build not implemented yet" 제거 — Ant·Eclipse test_step 이 junit_runner 로 구현돼 모든 어댑터가 모든 계약 메서드를 구현한다.)
 
 BUILD_UNSUPPORTED_MESSAGES = (
     NO_BUILD_FILE,
@@ -54,7 +52,6 @@ BUILD_UNSUPPORTED_MESSAGES = (
     TOOL_JDK_JAVAC_NOT_FOUND,
     TEST_LIBS_UNAVAILABLE,
     TEST_TASK_OPTION_UNSUPPORTED,
-    INTERIM_BUILD_NOT_IMPLEMENTED,
 )
 
 WARNINGS = ("build_ambiguous", "gradle_settings_dynamic", "maven_parent_outside_repo", "boot_version_unknown",

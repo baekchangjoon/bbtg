@@ -120,15 +120,10 @@ def run(check, skips, jdk):
            for fn in (run_resources.build_override, startup_probe.probe_startup)],
           [["artifact_dir", "module"], ["artifact_dir", "module"]])
 
-    # ── 임시 사유 (fix round 1): 어댑터 NotImplementedError → 문구, 구현된 경로는 None ──
+    # ── 임시 사유: Task 21 이 Ant·Eclipse test_step 을 구현해 registry.interim_reason 을 지웠다 ──
     from common_lib.build_adapters import registry as _breg
-    from common_lib.build_adapters.base import BuildOptions as _BO
-    ir = getattr(_breg, "interim_reason", None)
-    calls = []
-    check("REQ-599a: build_adapters.registry.interim_reason — maven, gradle, ant (Task 19) and eclipse (Task 20) classpath implemented → None",
-          [_err(lambda b=b, r=r: ir(_breg.by_id(b), proj, None, _BO(), resolve=r)) if ir else "missing"
-           for b, r in (("gradle", True), ("gradle", False), ("ant", False), ("eclipse", True), ("maven", True))],
-          [None, None, None, None, None])
+    check("REQ-599a: build_adapters.registry.interim_reason removed (Task 21 — every adapter implements every contract method)",
+          hasattr(_breg, "interim_reason"), False)
 
     # ── forms.scope_reasons (§4.5) ──
     check("REQ-599a: scope_reasons — maven/gradle/ant/eclipse supported; boot + ant/eclipse → build_unsupported: boot app requires maven or gradle (<build>); unknown id keeps 4a text",

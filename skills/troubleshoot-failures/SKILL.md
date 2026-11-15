@@ -1,13 +1,13 @@
 ---
 name: troubleshoot-failures
-description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based 진단 힌트를 생성합니다. 29개 진단 카테고리(로그 정규식 28개 + 소스 구성 검사 1개: AUTH, DB, WireMock, FK, 시퀀스 경쟁, 병렬 미활성 등)를 자동 매칭하고, 동일 에러 반복 시 BLOCKED 처리합니다.
+description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based 진단 힌트를 생성합니다. 32개 진단 카테고리(로그 정규식 31개 + 소스 구성 검사 1개: AUTH, DB, WireMock, FK, 시퀀스 경쟁, 병렬 미활성, 빌드 실패 등)를 자동 매칭하고, 동일 에러 반복 시 BLOCKED 처리합니다.
 ---
 
 # troubleshoot-failures
 
 테스트 실패 → 에러 분석 → 수정 방향 제시의 자가 치유(Self-Healing) 루프 핵심 스킬입니다.
 
-## 진단 규칙 (29개 카테고리)
+## 진단 규칙 (32개 카테고리)
 
 로그 정규식 규칙 28개(1~3b 15개 + 4a 형태 4개 + 4b 형태 6개 + 4c 형태 3개)와 소스 구성 검사 1개(`PARALLEL_NOT_ENABLED`)로 구성됩니다. 소스 구성 검사는 로그에 흔적이 남지 않는 무음 실패 유형이라 `--java-file` 로 전달된 테스트 소스와 `junit-platform.properties` 를 직접 읽어 판정합니다.
 
@@ -42,10 +42,13 @@ description: 테스트 실행 실패 시 Maven 로그를 분석하여 rule-based
 | CLOCK_SHIFT_NOT_EFFECTIVE | `clock shift not effective` (4c F9 시계 이동, 분류 `환경`) | `clock.scope` 가 시각을 읽는 앱 클래스를 덮는지, 탐지 `clock read outside app scope` 확인. 리플렉션·`MethodHandle` 로 조회한 시각은 치환하지 않음. `BBTG_AGENT clock action=shift` 줄·agent 마운트 확인 |
 | CLOCK_SHIFT_OUTSIDE_WINDOW | `clock shift fired outside window` (4c, 분류 `시한 초과`) | 폴링 간격(clock.loop_sleep_ms)·`--fire-lead`·관측 창 확인 |
 | MIXED_FIRE_PLACEHOLDER_UNITS | `mixed fire placeholder units` (4c, 분류 `환경`) | 한 엔트리 overrides 에 분·초 단위 발화 placeholder 를 섞지 않음 — 한 단위로 맞춰 inspect 재실행 |
+| BUILD_FAILED | `build_failed:` (4d Ant 대상·Eclipse javac·테스트 컴파일, 분류 `환경`) | 출력 마지막 40줄, 도구 JDK(`--tool-java-home`)·대상 release(`--java-release`)·classpath 매핑 플래그(`--ant-target`·`--eclipse-var`·`--eclipse-userlib`) 확인 |
+| TOOL_JDK_TOO_OLD | `build_unsupported: tool JDK` (4d, 분류 `환경`) | 도구 JDK 17+ 를 `--tool-java-home`(또는 `BBTG_TOOL_JAVA_HOME`)으로 지정 — 앱 빌드 JDK 는 `--build-java-home` |
+| BOOT_LOADER_MISMATCH | `Could not find or load main class org.springframework.boot.loader…` (4d, 분류 `환경`) | Boot 2·3 로더 패키지 차이 — Boot 버전 지정(`--boot-major 2`)으로 prepare-test-env 재실행 |
 
 ### 4a 형태별 실패 분류 (spec §10.4, REQ-553)
 
-`bucket` 키(`SUT 결함`·`환경`·`시한 초과`)는 형태 규칙 13개(위 표의 4a 4개 `RESIDENT_EFFECT_NOT_OBSERVED`·`SUT_EXITED_BEFORE_EFFECT`·`OVERRIDE_NOT_EFFECTIVE`·`F2_LAUNCH_ENVIRONMENT`, 4b 6개 `SUT_STARTUP_FAILED`·`SUT_READINESS_TIMEOUT`·`SUT_READY_TOO_CLOSE`·`AGENT_TARGET_NOT_REGISTERED`·`QUARTZ_NUDGE_UPDATED`·`BBTG_AGENT_ERROR`, 4c 3개 `CLOCK_SHIFT_NOT_EFFECTIVE`·`CLOCK_SHIFT_OUTSIDE_WINDOW`·`MIXED_FIRE_PLACEHOLDER_UNITS`)의 결과에만 붙고, 결과 JSON 의 `diagnostic_buckets`(category → bucket)에 모입니다. 나머지 규칙의 결과 모양은 그대로입니다.
+`bucket` 키(`SUT 결함`·`환경`·`시한 초과`)는 형태·빌드 규칙 16개(위 표의 4a 4개 `RESIDENT_EFFECT_NOT_OBSERVED`·`SUT_EXITED_BEFORE_EFFECT`·`OVERRIDE_NOT_EFFECTIVE`·`F2_LAUNCH_ENVIRONMENT`, 4b 6개 `SUT_STARTUP_FAILED`·`SUT_READINESS_TIMEOUT`·`SUT_READY_TOO_CLOSE`·`AGENT_TARGET_NOT_REGISTERED`·`QUARTZ_NUDGE_UPDATED`·`BBTG_AGENT_ERROR`, 4c 3개 `CLOCK_SHIFT_NOT_EFFECTIVE`·`CLOCK_SHIFT_OUTSIDE_WINDOW`·`MIXED_FIRE_PLACEHOLDER_UNITS`, 4d 3개 `BUILD_FAILED`·`TOOL_JDK_TOO_OLD`·`BOOT_LOADER_MISMATCH`)의 결과에만 붙고, 결과 JSON 의 `diagnostic_buckets`(category → bucket)에 모입니다. 나머지 규칙의 결과 모양은 그대로입니다.
 
 | 상황 | 분류 |
 |---|---|
@@ -72,6 +75,9 @@ exit 1 의 상관 행 유무는 로그만으로는 알 수 없어 정규식 규�
 | `clock shift fired outside window (fireAt=…, observed=…)` | 시한 초과 | `CLOCK_SHIFT_OUTSIDE_WINDOW` |
 | `mixed fire placeholder units …` | 환경 | `MIXED_FIRE_PLACEHOLDER_UNITS` |
 | `override_unverified: one_shot overrides did not take effect`(1회 실행형 프로브) | 환경 | `OVERRIDE_NOT_EFFECTIVE` |
+| `build_failed: test compile failed:` · `build_failed: ant artifact missing: …`(4d Ant·Eclipse) | 환경 | `BUILD_FAILED` |
+| `build_unsupported: tool JDK <n> < required <m>` · `… tool JDK javac not found` | 환경 | `TOOL_JDK_TOO_OLD` |
+| `Could not find or load main class org.springframework.boot.loader.…`(Boot 버전 불명 → Boot 3 가정) | 환경 | `BOOT_LOADER_MISMATCH` |
 | `override not effective: first effect at …` | 환경 | `OVERRIDE_NOT_EFFECTIVE` |
 | `override not effective: only <n> of <m> effects within <w>s …`(주기 재정의를 줬는데 창 안 효과가 일부만 — 앱이 주기 키를 덮어씀) | 환경 | `OVERRIDE_NOT_EFFECTIVE` |
 | 로그의 Quartz `JobExecutionException`·Executor/Timer 작업 예외 + 업무 단언 실패 | SUT 결함 | (규칙 없음 — 에이전트가 이 표로 판정) |

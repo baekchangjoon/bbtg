@@ -158,7 +158,7 @@ def _tool_reason(build_id, module, opts):
 
 def _scope_reasons(entry: dict, sc: _Scope, build_id, layout_reason, interim=None) -> None:
     """§4.5: Boot 런타임인데 빌드가 Ant·Eclipse 면 build_unsupported: boot app requires maven or gradle (<build>) — F1·F6 포함 모든 Boot 진입점.
-    비 Boot 런타임은 interim(build_registry.interim_reason — Task 20 뒤 항상 None, removed by Task 21) 또는 도구 JDK 사유(Ant·Eclipse, Task 20).
+    비 Boot 런타임은 도구 JDK 사유(Ant·Eclipse, Task 20 — 인자 이름 interim 은 호출부 호환; 임시 사유 탐침은 Task 21 이 지웠다).
     레이아웃 사유(예: maven property unresolved)는 모든 진입점에 (fail closed)."""
     if sc.rt.get("runtime") == "boot":
         for reason in forms.scope_reasons(build_id, None, runtime="boot"):
@@ -445,7 +445,7 @@ def _list_one(a, sc: _Scope, src_root: Path, parser, opts) -> list:
 def _list(a, root: Path, scopes: list, parser, opts, probe, txn, out_dir: Path, build_id, build_warnings, layout, layout_reason, adapter_cls=None) -> None:
     eps, warnings, runs = [], [], 0
     for sc in scopes:
-        interim = build_registry.interim_reason(adapter_cls, root, sc.module, opts) or _tool_reason(build_id, sc.module, opts)   # interim — removed by Task 21
+        interim = _tool_reason(build_id, sc.module, opts)   # Ant·Eclipse 도구 JDK 사유 (Task 21: 임시 사유 탐침 제거)
         scope_eps = []
         for src_root in sc.src_roots:           # 소스 루트가 여럿이면 루트마다 탐지해 합친다 (모듈 전체 스캔 탐지기의 같은 행은 한 번만)
             found = _list_one(a, sc, src_root, parser, opts)
@@ -601,7 +601,7 @@ def _run(a, root: Path, forced_adapters: dict, cli_props, txn) -> None:
     rt, build = sc.rt, sc.build
     _finish(job, rt, probe)
     job["module"] = sc.path
-    _scope_reasons(job, sc, build_id, layout_reason, build_registry.interim_reason(bres.get("adapter"), root, sc.module, opts) or _tool_reason(build_id, sc.module, opts))
+    _scope_reasons(job, sc, build_id, layout_reason, _tool_reason(build_id, sc.module, opts))
     if qual is not None:                        # spec §5.5: 모듈 접두 이름 — batch-map 파일도 모듈별로 (같은 file_stem 덮어쓰기 방지)
         job["name"] = "%s:%s" % (qual, job.get("name"))
         if job.get("file_stem"):
