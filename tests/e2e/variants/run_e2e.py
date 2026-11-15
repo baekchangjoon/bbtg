@@ -13,7 +13,9 @@ RUN_ID 잔여 0(REQ-595)을 `common` 줄로 따로 단언한다(이 두 줄은 X
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -80,7 +82,7 @@ def log(req_ids, case, msg, status):
     label = "%s: %s" % (case, msg)
     status = RED.xfail_status(label, status)
     st = CASE_STATE.setdefault(case, {"lines": 0, "xfail": 0})
-    if case in RED.EXPECTED_RED and status.startswith("FAIL"):
+    if case in RED.EXPECTED_RED and status.startswith("FAIL") and "unexpected pass" not in status:   # final-fix m-4: 라벨 unexpected pass 는 그대로 실패
         status = "XFAIL (owner Task %s) %s" % (RED.EXPECTED_RED[case], status[4:].strip())
     st["lines"] += 1
     st["xfail"] += status.startswith("XFAIL")
@@ -375,8 +377,8 @@ def j17_env() -> dict:
 
 # ---------------------------------------------------------------- 공통 단언 (REQ-535, REQ-595)
 
-def fixture_changes() -> list:
-    r = sh(["git", "status", "--porcelain", "--", "tests/variants"], REPO, timeout=60)
+def fixture_changes(repo=None) -> list:
+    r = sh(["git", "status", "--porcelain", "--ignored", "--", "tests/variants"], repo or REPO, timeout=60)   # final-fix I-6: gitignored 쓰기(.bbtg/·build/·target/)도
     return [ln for ln in r.stdout.splitlines() if ln.strip()] if r.returncode == 0 else ["git status rc=%s" % r.returncode]
 
 
@@ -407,7 +409,7 @@ def remove_leaks(leaks):
 
 
 def common_checks(case, removed=()):
-    log(["REQ-535"], "common", "%s: fixture originals unchanged (git status --porcelain tests/variants)" % case, verdict(fixture_changes()))
+    log(["REQ-535"], "common", "%s: fixture originals unchanged (git status --porcelain --ignored tests/variants)" % case, verdict(fixture_changes()))
     if not DOCKER_USED["on"]:
         log(["REQ-595"], "common", "%s: RUN_ID %s leftovers 0 (static case — docker not started; %d scratch dirs removed)" % (case, RUN_ID, len(removed)),
             verdict([str(d) for d in removed if Path(d).exists()] if not KEEP["on"] else []))
@@ -1052,6 +1054,9 @@ def self_check() -> int:
                    {("maven", "boot2", 8), ("ant", "plain_java17", 8), ("eclipse", "spring5", 8), ("gradle", "plain_java17", 21)} | BASELINE_CELLS <= vc, True))
     # R-19 끝 상태(Task 24 완료): 기대 red 매니페스트가 비어 있다 — 새 항목은 새 기능 작업이 red 를 먼저 등록할 때만 생긴다
     checks.append(("R-19: tests/expected_red.py EXPECTED_RED == {} (4d complete)", dict(RED.EXPECTED_RED), {}))
+    checks.append(("final-fix I-6: fixture_changes sees gitignored writes (.bbtg/, build/, target/) under tests/variants", _selfcheck_ignored_writes(), (True, [])))
+    checks.append(("final-fix m-4: a label + case both in EXPECTED_RED that passes stays 'FAIL unexpected pass' (not turned into XFAIL)",
+                   _selfcheck_unexpected_pass(), (True, False)))
     cleanup_tmp()
     bad = 0
     for name, actual, expected in checks:
@@ -1068,6 +1073,39 @@ def self_check() -> int:
     total = len(checks) + 1 - xf                              # XFAIL 은 통과·실패 어디에도 세지 않는다 (R-19)
     print("self-check: %d/%d passed, %d xfail" % (total - bad, total, xf))
     return 0 if not bad else 1
+
+
+def _selfcheck_ignored_writes() -> tuple:
+    """임시 git 저장소(.gitignore: .bbtg/ build/ target/)에 tests/variants/x/.bbtg/a 를 쓴다 → fixture_changes(repo) 가 보고해야 한다. 깨끗한 저장소는 []."""
+    tmp = mk_tmp("bbtg-e2e-v-ign-")
+    sh(["git", "init", "-q"], tmp, timeout=60)
+    (tmp / ".gitignore").write_text(".bbtg/\nbuild/\ntarget/\n", encoding="utf-8")
+    (tmp / "tests/variants/x").mkdir(parents=True)
+    (tmp / "tests/variants/x/variant.json").write_text("{}", encoding="utf-8")
+    sh(["git", "add", "-A"], tmp, timeout=60)
+    sh(["git", "-c", "user.email=s@c", "-c", "user.name=sc", "commit", "-qm", "base"], tmp, timeout=60)
+    clean = fixture_changes(tmp)
+    (tmp / "tests/variants/x/.bbtg").mkdir()
+    (tmp / "tests/variants/x/.bbtg/a").write_text("x", encoding="utf-8")
+    return bool(fixture_changes(tmp)), clean
+
+
+def _selfcheck_unexpected_pass() -> tuple:
+    """EXPECTED_RED 에 케이스 id 와 그 라벨이 함께 있을 때 PASS 줄 → log() 결과가 unexpected pass 실패로 남는가 (XFAIL 로 바뀌면 안 된다)."""
+    case, msg = "E2E-SELFCHECK-M4", "m4 probe"
+    saved = dict(RED.EXPECTED_RED)
+    n = len(RESULTS)
+    try:
+        RED.EXPECTED_RED.update({case: 24, "%s: %s" % (case, msg): 24})
+        with contextlib.redirect_stdout(io.StringIO()):
+            log(["REQ-605a"], case, msg, "PASS")
+        status = RESULTS[-1]["status"] if len(RESULTS) > n else ""
+    finally:
+        RED.EXPECTED_RED.clear()
+        RED.EXPECTED_RED.update(saved)
+        del RESULTS[n:]
+        CASE_STATE.pop(case, None)
+    return "unexpected pass" in status and status.startswith("FAIL"), status.startswith("XFAIL")
 
 
 SELF_605A = "REQ-605a: EXPECTED_RED keys ⊆ {Task 24 owned}"

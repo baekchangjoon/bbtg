@@ -36,7 +36,7 @@ python3 tests/e2e/variants/run_e2e.py --all --keep          # 스크래치·자�
 | E2E-V-DOCS | README KO/EN `## 지원 빌드·버전` / `## Supported builds and versions` 표(열: 빌드 \| 런타임 \| Java \| 상태)의 셀 동일 + `지원` 셀 집합 = `VERIFIED_CELLS`(기존 하네스 조합 + `tests/variants/*/variant.json`, R-26) | 606a |
 | E2E-V-ALL | `--all`일 때만: 전 케이스 green이고 합계 ≤ 5400초 | 605a |
 
-모든 케이스 뒤 `common` 줄 두 개를 남긴다: fixture 원본 불변(`git status --porcelain tests/variants` 비어 있음, REQ-535)과 RUN_ID 잔여 0(label `bbtg.run=<RUN_ID>` 컨테이너, `-<RUN_ID>`로 끝나는 compose 프로젝트의 컨테이너·네트워크·볼륨, REQ-595). 이 두 줄은 XFAIL 대상이 아니다. 잔여가 있으면 이 RUN_ID 것만 지우고 실패로 남긴다.
+모든 케이스 뒤 `common` 줄 두 개를 남긴다: fixture 원본 불변(`git status --porcelain --ignored tests/variants` 비어 있음 — gitignore 대상 쓰기(`.bbtg/`·`build/`·`target/`)도 잡는다, REQ-535)과 RUN_ID 잔여 0(label `bbtg.run=<RUN_ID>` 컨테이너, `-<RUN_ID>`로 끝나는 compose 프로젝트의 컨테이너·네트워크·볼륨, REQ-595). 이 두 줄은 XFAIL 대상이 아니다. 잔여가 있으면 이 RUN_ID 것만 지우고 실패로 남긴다.
 
 ## 자식 하네스 플래그 (spec §12.4)
 
