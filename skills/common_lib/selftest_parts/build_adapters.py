@@ -17,6 +17,8 @@ _COMMON = _HERE.parent
 _SKILLS = _COMMON.parent
 _REPO = _SKILLS.parent
 
+_INIT = (_SKILLS / "common_lib" / "build_adapters" / "gradle" / "bbtg-init.gradle").resolve()
+
 EXPECTED_MESSAGES = (
     "build_unsupported: no build file",
     "build_unsupported: boot app requires maven or gradle (%s)",
@@ -38,7 +40,6 @@ EXPECTED_MESSAGES = (
     "build_unsupported: tool JDK javac not found (use --tool-java-home)",   # Task 16 carry T5
     "build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)",
     "build_unsupported: %s build does not support --test-task/--test-cmd (ant/eclipse test task option)",
-    "build_unsupported: gradle runtime classpath not implemented yet",      # interim — removed by Task 17
     "build_unsupported: %s build not implemented yet",                     # interim — removed by Task 19 / 20
 )
 EXPECTED_WARNINGS = ("build_ambiguous", "gradle_settings_dynamic", "maven_parent_outside_repo", "boot_version_unknown",
@@ -296,7 +297,7 @@ def _gradle_single(ctx):
     module = adapter.layout(wrapped, BuildOptions()).module(".")
     check("REQ-599c: GradleAdapter.package in a root without gradlew → PATH gradle; with gradlew → ./gradlew — with gradlew (module \".\" byte-equal to 4c)",
           (adapter.package(wrapped, module, "boot_fat_jar", BuildOptions()).argv, adapter.package(wrapped, module, "plain_jar", BuildOptions()).argv),
-          (["./gradlew", "-q", "bootJar"], ["./gradlew", "-q", "jar"]))
+          (["./gradlew", "-q", "bootJar"], ["./gradlew", "-q", "--init-script", str(_INIT), "bbtgCopyRuntimeLibs"]))
     check("REQ-599c: GradleAdapter.package in a root without gradlew → PATH gradle; with gradlew → ./gradlew — legacy_argv fixed literals (R-20)",
           (adapter.legacy_argv("boot_fat_jar"), adapter.legacy_argv("plain_jar")), (["./gradlew", "-q", "bootJar"], ["./gradlew", "-q", "jar"]))
     for root, tag in ((wrapped, "wrapper"), (_gradle_root(tmp, wrapper=False), "no wrapper")):
@@ -308,6 +309,102 @@ def _gradle_single(ctx):
     check("REQ-599c: gradle module \".\" test argv byte-equal to 4c (wrapper, --rerun flag, --tests) — argv shape",
           adapter.test_step(wrapped, module, "X,Y", inv, ["-Da=b"], {}, BuildOptions()).argv,
           ["./gradlew", "test", "--rerun", "--tests", "X", "--tests", "Y", "-Da=b"])
+
+
+_J17 = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"
+
+
+def _sha(path):
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _count_after(ran, call):
+    before = len(ran)
+    call()
+    return len(ran) - before
+
+
+def _gradle_init(ctx):
+    from common_lib.build_adapters import reasons
+    from common_lib.build_adapters.base import BuildOptions, BuildUnsupported
+    from common_lib.build_adapters.gradle import GradleAdapter
+    check, tmp, skips = ctx["check"], ctx["tmp"], ctx["skips"]
+    adapter = GradleAdapter()
+    root = _gradle_root(tmp, wrapper=True, files={"settings.gradle": "rootProject.name = 'multi'\ninclude 'batch-app'\n", "batch-app/build.gradle": ""})
+    layout = adapter.layout(root, BuildOptions())
+    check("REQ-587b: gradle plain package argv == [gradle|./gradlew, -q, --init-script, <abs bbtg-init.gradle>, bbtgCopyRuntimeLibs]; module batch-app → :batch-app:bbtgCopyRuntimeLibs",
+          (adapter.package(root, layout.module("."), "plain_jar", BuildOptions()).argv, adapter.package(root, layout.module("batch-app"), "plain_jar", BuildOptions()).argv,
+           _INIT.is_absolute() and _INIT.is_file()),
+          (["./gradlew", "-q", "--init-script", str(_INIT), "bbtgCopyRuntimeLibs"], ["./gradlew", "-q", "--init-script", str(_INIT), ":batch-app:bbtgCopyRuntimeLibs"], True))
+    from common_lib import coverage_tools as ct
+    check("REQ-587b: gradle plain package argv == [gradle|./gradlew, -q, --init-script, <abs bbtg-init.gradle>, bbtgCopyRuntimeLibs]; module batch-app → :batch-app:bbtgCopyRuntimeLibs — legacy literals unchanged (R-20)",
+          (adapter.legacy_argv("plain_jar"), ct.package_command("gradle", "plain")), (["./gradlew", "-q", "jar"], ["./gradlew", "-q", "jar"]))
+
+    # jar 선택
+    libs = _gradle_root(tmp, wrapper=True, files={"settings.gradle": "rootProject.name = 'sel'\n"})
+    module = adapter.layout(libs, BuildOptions()).module(".")
+    ran = []
+
+    def runner(cmd, cwd, timeout=900):
+        ran.append(list(cmd))
+        return 0, ""
+    _write(libs, "build/libs/sel-1.0.jar", "x")
+    _write(libs, "build/libs/sel-1.0-plain.jar", "x")
+    _write(libs, "build/libs/sel-1.0-sources.jar", "x")
+    one = adapter.runtime_classpath(libs, module, BuildOptions(), True, runner=runner)
+    check("REQ-587b: jar selection — one jar ok, two jars → build_unsupported: gradle jar ambiguous, -plain excluded — one jar, -plain/-sources excluded",
+          (one.strategy, one.app_artifact, one.lib_dir, ran[-1:]),
+          ("copy_dependencies", "build/libs/sel-1.0.jar", "build/bbtg-lib", [["./gradlew", "-q", "--init-script", str(_INIT), "bbtgCopyRuntimeLibs"]]))
+    _write(libs, "build/libs/sel-2.0.jar", "x")
+    check("REQ-587b: jar selection — one jar ok, two jars → build_unsupported: gradle jar ambiguous, -plain excluded — two jars",
+          _err(lambda: adapter.runtime_classpath(libs, module, BuildOptions(), True, runner=runner)),
+          "BuildUnsupported: " + reasons.reason(reasons.GRADLE_JAR_AMBIGUOUS))
+    empty = _gradle_root(tmp, wrapper=True, files={"settings.gradle": "rootProject.name = 'e'\ninclude 'batch-app'\n", "batch-app/build.gradle": ""})
+    _write(empty, "batch-app/build/libs/batch-app-plain.jar", "x")
+    emod = adapter.layout(empty, BuildOptions()).module("batch-app")
+    check("REQ-587b: jar selection — one jar ok, two jars → build_unsupported: gradle jar ambiguous, -plain excluded — zero jars → build_failed",
+          _err(lambda: adapter.runtime_classpath(empty, emod, BuildOptions(), True, runner=runner)),
+          "BuildFailed: build_failed: no jar under batch-app/build/libs")
+    check("REQ-587b: jar selection — one jar ok, two jars → build_unsupported: gradle jar ambiguous, -plain excluded — resolve=False runs nothing, lib_dir only",
+          (_count_after(ran, lambda: adapter.runtime_classpath(empty, emod, BuildOptions(), False, runner=runner)), adapter.runtime_classpath(empty, emod, BuildOptions(), False).lib_dir),
+          (0, "batch-app/build/bbtg-lib"))
+
+    # gradle 없음
+    nogradle = _gradle_root(tmp, wrapper=False)
+    nmod = adapter.layout(nogradle, BuildOptions()).module(".")
+    saved = os.environ.get("PATH")
+    os.environ["PATH"] = ""
+    try:
+        got = (_err(lambda: adapter.package(nogradle, nmod, "plain_jar", BuildOptions())), _err(lambda: adapter.runtime_classpath(nogradle, nmod, BuildOptions(), True)))
+    finally:
+        os.environ["PATH"] = saved if saved is not None else ""
+    check("REQ-587b: gradle not found → build_unsupported: gradle not found (PATH empty)", got, ("BuildUnsupported: build_unsupported: gradle not found",) * 2)
+
+    # 실제 gradle
+    name = "REQ-587b: init script registers bbtgCopyRuntimeLibs on a real gradle 9 project (copies runtime jars incl. sibling :common to build/bbtg-lib), build.gradle/settings.gradle sha256 unchanged"
+    gradle = shutil.which("gradle")
+    if not gradle or not Path(_J17).is_dir():
+        skips.append(name + " — SKIP: host gradle or J17 missing")
+        return
+    proj = tmp({"settings.gradle": "rootProject.name = 'bbtg-real'\ninclude 'common', 'batch-app'\n",
+                "common/build.gradle": "plugins { id 'java-library' }\ngroup = 'x'\nversion = '1.0'\n",
+                "common/src/main/java/c/C.java": "package c; public class C { public static int v() { return 1; } }\n",
+                "batch-app/build.gradle": "plugins { id 'java' }\nversion = '2.0'\ndependencies { implementation project(':common') }\n",
+                "batch-app/src/main/java/a/A.java": "package a; public class A { public static int v() { return c.C.v(); } }\n"})
+    before = {n: _sha(proj / n) for n in ("settings.gradle", "batch-app/build.gradle", "common/build.gradle")}
+    amod = adapter.layout(proj, BuildOptions()).module("batch-app")
+    step = adapter.package(proj, amod, "plain_jar", BuildOptions())
+    argv = [gradle if step.argv[0] == "gradle" else step.argv[0]] + step.argv[1:] + ["--offline", "--no-daemon"]
+    env = dict(os.environ, JAVA_HOME=_J17, PATH=_J17 + "/bin:" + os.environ.get("PATH", ""))
+    proc = subprocess.run(argv, cwd=str(proj), env=env, capture_output=True, text=True, timeout=420)
+    names = sorted(p.name for p in (proj / "batch-app/build/bbtg-lib").glob("*.jar")) if (proj / "batch-app/build/bbtg-lib").is_dir() else []
+    cp = None
+    if proc.returncode == 0:
+        cp = adapter.runtime_classpath(proj, amod, BuildOptions(), True, runner=runner)
+    after = {n: _sha(proj / n) for n in before}
+    check(name, (proc.returncode, names, cp.app_artifact if cp else None, cp.lib_dir if cp else None, after == before, (proc.stdout + proc.stderr)[-300:] if proc.returncode else ""),
+          (0, ["common-1.0.jar"], "batch-app/build/libs/batch-app-2.0.jar", "batch-app/build/bbtg-lib", True, ""))
 
 
 def _multi_maven(tmp):
@@ -354,7 +451,7 @@ def _multi(ctx):
     ginv = resolve_test_invocation(groot, "X,Y")
     check("REQ-604b: maven multi-module argv -pl batch-app -am for package and test, -Dsurefire.failIfNoSpecifiedTests=false; gradle :batch-app:bootJar / :batch-app:test — gradle package",
           (gradle.package(groot, gmod, "boot_fat_jar", BuildOptions()).argv, gradle.package(groot, gmod, "plain_jar", BuildOptions()).argv),
-          (["./gradlew", "-q", ":batch-app:bootJar"], ["./gradlew", "-q", ":batch-app:jar"]))
+          (["./gradlew", "-q", ":batch-app:bootJar"], ["./gradlew", "-q", "--init-script", str(_INIT), ":batch-app:bbtgCopyRuntimeLibs"]))
     check("REQ-604b: maven multi-module argv -pl batch-app -am for package and test, -Dsurefire.failIfNoSpecifiedTests=false; gradle :batch-app:bootJar / :batch-app:test — gradle test",
           gradle.test_step(groot, gmod, "X,Y", ginv, ["-Da=b"], {}, BuildOptions()).argv,
           ["./gradlew", ":batch-app:test", "--rerun", "--tests", "X", "--tests", "Y", "-Da=b"])
@@ -703,6 +800,7 @@ _SECTIONS = [
     ("REQ-599c: BuildOptions", _options),
     ("REQ-599c: maven module \".\" byte-equal", _maven_single),
     ("REQ-599c: gradle module \".\" byte-equal", _gradle_single),
+    ("REQ-587b: gradle init script / jar selection", _gradle_init),
     ("REQ-604b: multi-module argv", _multi),
     ("REQ-599c: maven profile", _profiles),
     ("REQ-599d: no secret in BuildStep argv", _secrets),

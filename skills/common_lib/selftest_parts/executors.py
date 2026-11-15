@@ -396,9 +396,18 @@ def run_scheduled_plain_gradle(check):
                       encoding="utf-8")
         built = []
         mod_patches = []
+        cp_calls = []
+
+        def fake_cp(cmd, cwd, timeout=900):
+            cp_calls.append(list(cmd))
+            jar = Path(cwd) / "build/libs/sched.jar"
+            jar.parent.mkdir(parents=True, exist_ok=True)
+            jar.write_bytes(b"PK")
+            return 0, ""
         res = drive("run-scheduled-job", ws, [], FAKE_OK, None,
-                    [(executor_build, "tool_jdk", lambda *a, **k: Jdk(None, 17)), (registry, "interim_reason", lambda *a, **k: None),
-                     (executor_build, "run_build_step", lambda step: built.append(list(step.argv)))] + mod_patches + [
+                    [(executor_build, "tool_jdk", lambda *a, **k: Jdk(None, 17)),
+                     (executor_build, "run_build_step", lambda step: built.append(list(step.argv))),
+                     (executor_build, "CLASSPATH_RUNNER", fake_cp)] + mod_patches + [
                         ("__mod__", "nonboot_precheck", lambda *a, **k: []), ("__mod__", "stale_jar_error", lambda *a, **k: ""),
                         ("__mod__", "forms_run_config", lambda *a, **k: ([], {}))])
         opts = [v for k, v in res["trace"] if k == "opts"]

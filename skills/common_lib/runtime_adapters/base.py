@@ -317,12 +317,25 @@ def _maven_module(project: Project):
                   "target/classes", None, "jar")
 
 
-def resolve_nonboot_classpath(project: Project, jar, resolve=True, force=None, runner=default_runner, jdeps="auto") -> Classpath:
+def resolve_nonboot_classpath(project: Project, jar, resolve=True, force=None, runner=default_runner, jdeps="auto",
+                              build_adapter=None, build_module=None, build_opts=None) -> Classpath:
     """비 Boot classpath 전략 (spec §7.1, 4d §3.2 R-F5). resolve=False 는 빌드 전 정적 예측(copy_dependencies, resolved=false).
     force="copy_dependencies" 는 프로브가 NoClassDefFoundError 를 본 뒤의 폴백(runtime_fallback=true).
     jar_checks·runnable 판정·force 폴백은 여기 남고, 복사 단계·lib_dir 은 빌드 어댑터(MavenAdapter.copy_runtime_libs / runtime_classpath)에 위임한다.
-    어댑터의 BuildFailed 는 이 함수의 계약대로 ClasspathError(출력 꼬리)로 바꾼다."""
+    어댑터의 BuildFailed 는 이 함수의 계약대로 ClasspathError(출력 꼬리)로 바꾼다.
+    build_adapter 가 Maven 이 아니면(Gradle, Task 17) resolve·force 모두 그 어댑터의 runtime_classpath(resolve=True)에 위임한다
+    (jar 판정 jdeps 최적화 없이 copy_dependencies; BuildUnsupported 는 호출자가 사유로 받는다)."""
     from common_lib.build_adapters.base import BuildFailed, BuildOptions          # 지연 import (P-6)
+    if resolve and build_adapter is not None and getattr(build_adapter, "id", "maven") != "maven":
+        try:
+            bcp = build_adapter.runtime_classpath(Path(project.root), build_module or _maven_module(project), build_opts or BuildOptions(), True, runner)
+        except BuildFailed as exc:
+            text = str(exc)
+            raise ClasspathError(text.split("\n", 1)[1] if text.startswith("build_failed:") and "\n" in text else text)
+        checks = {"resolved": True}
+        if force is not None:
+            checks.update({"forced": force, "runtime_fallback": True})
+        return Classpath("copy_dependencies", bcp.app_artifact, bcp.lib_dir, "/app/app.jar:/app/lib/*", checks)
     from common_lib.build_adapters.maven import MavenAdapter
     adapter, module = MavenAdapter(), _maven_module(project)
     root = Path(project.root)

@@ -31,6 +31,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from common_lib import config_sources, forms, source_layout  # noqa: E402
 from common_lib.coverage_tools import (  # noqa: E402
     EXIT_LEAK, EXIT_OK, EXIT_PRECHECK, EXIT_TESTS, SECRET_KEY_RX, redact_text, register_secrets, validate_jvm_props)
+from common_lib.build_adapters import registry as registry_build  # noqa: E402
+from common_lib.build_adapters.base import BuildUnsupported  # noqa: E402
 from common_lib.runtime_adapters import registry  # noqa: E402
 from common_lib.runtime_adapters.base import PROBE_JSON, RUNTIME_JSON, ClasspathError, artifact_sha256, scan_project  # noqa: E402  — 경로 상수 정본 (#15)
 
@@ -598,9 +600,13 @@ def _default_rebuild(project_dir: Path, ops, artifact_file: str, cdir: Path, com
         project = scan_project(project_dir, layout, module) if module is not None else scan_project(project_dir)
         cls = registry.by_id(rt.get("adapter")) or registry.by_runtime(rt.get("runtime") or "spring")
         adapter = cls()
+        extra = {}
+        bcls = registry_build.by_id(rt.get("build")) if rt.get("build") else None
+        if bcls is not None and bcls.id != "maven" and module is not None:
+            extra = {"build_adapter": bcls(), "build_module": module}      # Task 17: Maven 이 아닌 빌드(Gradle)의 폴백은 빌드 어댑터의 복사 단계
         try:
-            cp = adapter.classpath_strategy(project, project_dir / (rt.get("jar") or rt.get("app_artifact") or ("target/" + artifact_file)), force="copy_dependencies")
-        except ClasspathError as exc:
+            cp = adapter.classpath_strategy(project, project_dir / (rt.get("jar") or rt.get("app_artifact") or ("target/" + artifact_file)), force="copy_dependencies", **extra)
+        except (ClasspathError, BuildUnsupported) as exc:
             raise ProbeAbort("런타임 의존 복사(copy_dependencies) 폴백 실패:\n%s" % exc)
         rt.update(cp.to_json())
         rt["entrypoint"] = adapter.compose_entrypoint(cp)

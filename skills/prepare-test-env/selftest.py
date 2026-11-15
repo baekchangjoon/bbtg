@@ -773,7 +773,10 @@ _calls15 = []
 
 
 def _fake15(cmd, cwd, timeout=900):
-    _calls15.append(list(cmd))
+    _calls15.append([str(c) for c in cmd])
+    _jar15 = Path(cwd) / "build" / "libs" / "gapp-1.0.jar"
+    _jar15.parent.mkdir(parents=True, exist_ok=True)
+    _jar15.write_bytes(b"PK")
     return 0, ""
 
 
@@ -781,9 +784,10 @@ _gd15 = pte.TestEnvDetector(_g15, resolve_classpath=True)
 _gd15.cp_runner = _fake15
 _gr15 = _gd15.analyze().get("runtime") or {}
 _gs15 = pte.TestEnvDetector(_g15).analyze().get("runtime") or {}
-check("REQ-587a: gradle non-Boot --resolve-classpath → build_unsupported: gradle runtime classpath not implemented yet, no mvn invoked; static prediction unaffected",
-      (_gr15.get("unsupported"), _calls15, _gs15.get("unsupported"), _gs15.get("lib_dir")),
-      (["build_unsupported: gradle runtime classpath not implemented yet"], [], None, "build/bbtg-lib"))
+_init15 = str((_REPO / "skills/common_lib/build_adapters/gradle/bbtg-init.gradle").resolve())
+check("REQ-587a: gradle non-Boot --resolve-classpath → runs bbtgCopyRuntimeLibs through the runner (no interim reason, no mvn); static prediction unaffected",
+      (_gr15.get("unsupported"), [c[1:] for c in _calls15], _gr15.get("lib_dir"), _gr15.get("jar"), _gs15.get("unsupported"), _gs15.get("lib_dir")),
+      (None, [["-q", "--init-script", _init15, "bbtgCopyRuntimeLibs"]], "build/bbtg-lib", "build/libs/gapp-1.0.jar", None, "build/bbtg-lib"))
 _la15 = Path(tempfile.mkdtemp(prefix="pte-t15a-")) / "legacy-ant"
 _sh15f.copytree(_REPO / "tests" / "variants" / "legacy-ant", _la15)
 _lr15 = pte.TestEnvDetector(_la15, build_opts=BuildOptions(java_release=8)).analyze().get("runtime") or {}

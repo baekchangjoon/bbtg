@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Gradle 빌드 어댑터 (4d spec §3.3·§3.4, R-1·R-20·R-21).
 
-모듈 "." 의 테스트 argv 는 기존 `coverage_tools.build_test_command` 결과 그대로다. 비 Boot classpath(init script
-`bbtgCopyRuntimeLibs`)는 Task 17 이 붙인다 — 그 전까지 `package(plain_jar)` 는 `[cmd, "-q", <task path>jar]`.
+모듈 "." 의 테스트 argv 는 기존 `coverage_tools.build_test_command` 결과 그대로다. 비 Boot classpath 는 init script
+`gradle/bbtg-init.gradle`(`bbtgCopyRuntimeLibs`, jar 에 의존)을 `--init-script` 로 붙여 만든다 — SUT 빌드 파일은 쓰지 않는다(REQ-587b).
 """
 from __future__ import annotations
 
@@ -12,11 +12,14 @@ from pathlib import Path
 
 from common_lib import source_layout as sl
 from common_lib.build_adapters import reasons
-from common_lib.build_adapters.base import (BuildAdapter, BuildStep, BuildUnsupported, ClasspathResult, as_unsupported,
+from common_lib.build_adapters.base import (BuildAdapter, BuildFailed, BuildStep, BuildUnsupported, ClasspathResult, as_unsupported,
                                             evidence, module_prefix)
 
 LEGACY = {"boot_fat_jar": ["./gradlew", "-q", "bootJar"], "plain_jar": ["./gradlew", "-q", "jar"]}   # R-20 고정 리터럴 (영구)
 LIB_DIR = "build/bbtg-lib"
+INIT_SCRIPT = Path(__file__).resolve().parent / "gradle" / "bbtg-init.gradle"
+COPY_TASK = "bbtgCopyRuntimeLibs"
+_NOT_APP_JAR = ("-plain.jar", "-sources.jar", "-javadoc.jar")
 _CONFIGS = ("implementation", "api", "runtimeOnly", "compileOnly")
 
 
@@ -71,13 +74,33 @@ class GradleAdapter(BuildAdapter):
     def package(self, root, module, packaging, opts):
         if packaging not in ("boot_fat_jar", "plain_jar"):
             raise ValueError("packaging must be boot_fat_jar|plain_jar: %s" % packaging)
-        task = "bootJar" if packaging == "boot_fat_jar" else "jar"
-        return BuildStep(argv=[gradle_cmd(root), "-q", sl.gradle_task_path(module, task)], cwd=Path(root), label="gradle " + task)
+        if packaging == "boot_fat_jar":
+            return BuildStep(argv=[gradle_cmd(root), "-q", sl.gradle_task_path(module, "bootJar")], cwd=Path(root), label="gradle bootJar")
+        return BuildStep(argv=[gradle_cmd(root), "-q", "--init-script", str(INIT_SCRIPT), sl.gradle_task_path(module, COPY_TASK)],
+                         cwd=Path(root), label="gradle " + COPY_TASK)
+
+    @staticmethod
+    def _select_jar(root: Path, module) -> str:
+        """`build/libs/*.jar` 에서 -plain·-sources·-javadoc 을 뺀 정확히 하나 (둘 이상 → jar ambiguous, 없음 → build_failed)."""
+        libs = module.root(root) / "build" / "libs"
+        jars = sorted(j.name for j in libs.glob("*.jar") if not j.name.endswith(_NOT_APP_JAR)) if libs.is_dir() else []
+        if len(jars) > 1:
+            raise BuildUnsupported(reasons.reason(reasons.GRADLE_JAR_AMBIGUOUS))
+        if not jars:
+            raise BuildFailed("build_failed: no jar under %sbuild/libs" % module_prefix(module))
+        return module_prefix(module) + "build/libs/" + jars[0]
 
     def runtime_classpath(self, root, module, opts, resolve, runner=None):
-        if resolve:
-            raise NotImplementedError("Task 17 (gradle init script bbtgCopyRuntimeLibs)")
-        return ClasspathResult("copy_dependencies", None, module_prefix(module) + LIB_DIR, (), {"resolved": False})
+        lib = module_prefix(module) + LIB_DIR
+        if not resolve:
+            return ClasspathResult("copy_dependencies", None, lib, (), {"resolved": False})
+        from common_lib.runtime_adapters import base as rt               # 지연 import (P-6)
+        root = Path(root)
+        step = self.package(root, module, "plain_jar", opts)           # gradle 없음 → BuildUnsupported (실행 전)
+        rc, out = (runner or rt.default_runner)(step.argv, root, 900)   # 최신이면 UP-TO-DATE — jar + build/bbtg-lib 를 보장한다
+        if rc != 0:
+            raise BuildFailed("build_failed: gradle %s\n" % COPY_TASK + "\n".join(str(out).splitlines()[-30:]))
+        return ClasspathResult("copy_dependencies", self._select_jar(root, module), lib, (), {"resolved": True})
 
     def test_step(self, root, module, test_classes, invocation, sys_props, env, opts):
         from common_lib.coverage_tools import build_test_command, gradle_rerun_flag

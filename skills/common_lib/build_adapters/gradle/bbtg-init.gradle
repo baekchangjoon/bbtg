@@ -1,0 +1,12 @@
+// bbtg init script (4d spec §3.3, R-1): registers bbtgCopyRuntimeLibs on every Java project without touching the SUT build files.
+// Gradle 7.6+ / 9.x compatible (lazy task API, layout.buildDirectory).
+allprojects { p ->
+    p.plugins.withId('java') {
+        p.tasks.register('bbtgCopyRuntimeLibs', Copy) { t ->
+            t.dependsOn(p.tasks.named('jar'))
+            t.from(p.configurations.named('runtimeClasspath'))
+            t.into(p.layout.buildDirectory.dir('bbtg-lib'))
+            t.duplicatesStrategy = DuplicatesStrategy.INCLUDE
+        }
+    }
+}

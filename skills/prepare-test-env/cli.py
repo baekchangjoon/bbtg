@@ -1522,7 +1522,7 @@ class TestEnvDetector:
         if level["reason"]:
             unsupported.append(forms.check_reason(level["reason"]))      # java_level_unknown:/java_level_unsupported: (§6.1, fail closed)
         interim = build_registry.interim_reason((self.build_info or {}).get("adapter"), self.root, self.module, self.opts,
-                                                resolve=self.resolve_classpath)   # interim — removed by Task 17 / 19 / 20 (Gradle resolve·Ant·Eclipse 비 Boot classpath 미구현)
+                                                resolve=self.resolve_classpath)   # interim — removed by Task 19 / 20 (Ant·Eclipse 비 Boot classpath 미구현)
         if interim:
             unsupported.append(forms.check_reason(interim))
         if unsupported:
@@ -1537,7 +1537,14 @@ class TestEnvDetector:
         else:
             hint = Path(bcp.app_artifact).parent.as_posix() if bcp is not None and bcp.app_artifact and bcp.strategy != "classes_dir" else None
             jar = find_app_jar(self.root, module=self.module, artifact_dir=hint)
-        cp = adapter.classpath_strategy(project, jar, **kw)
+        bcls = (self.build_info or {}).get("adapter")
+        if bcls is not None and bcls.id == "gradle" and self.resolve_classpath and self.module is not None:
+            kw.update(build_adapter=bcls(), build_module=self.module, build_opts=self.opts)    # Task 17: Gradle 은 빌드 어댑터의 bbtgCopyRuntimeLibs
+        try:
+            cp = adapter.classpath_strategy(project, jar, **kw)
+        except BuildUnsupported as exc:                      # gradle jar ambiguous / gradle not found — 레시피 없이 사유만
+            section["unsupported"] = [forms.check_reason(str(exc))]
+            return section
         section.update(cp.to_json())
         if cp.strategy == "copy_dependencies" and bcp is not None and bcp.lib_dir:
             section["lib_dir"] = bcp.lib_dir                 # R-22: 모듈 접두 포함(모듈 "." Maven 은 target/bbtg-lib 그대로)
