@@ -1585,6 +1585,30 @@ check("Carry T14: multimodule-gradle copy --module batch-app → module batch-ap
       (0, "batch-app", "gradle", [True], ["COPY batch-app/build/bbtg-lib /app/lib"], "batch-app/build/bbtg-lib", False, None))
 
 
+
+# ─── 4d Task 23 (E2E-V4 재현): Gradle 하위 모듈 --resolve-classpath → app_artifact·Dockerfile COPY 는 빌드가 만든 실제 jar
+# (R-21 정적 예측 `<name>.jar` 는 루트 subprojects{} 의 version 을 모른다 — multimodule-gradle 은 batch-app-1.0.0-SNAPSHOT.jar)
+def _mmg_resolved23():
+    root = _mmf18.materialize(Path(tempfile.mkdtemp(prefix="pte23-mmg-")) / "mmg", gradle=True)
+
+    def runner(cmd, cwd, timeout=900):
+        jar = Path(cwd) / "batch-app" / "build" / "libs" / "batch-app-1.0.0-SNAPSHOT.jar"
+        jar.parent.mkdir(parents=True, exist_ok=True)
+        jar.write_bytes(b"PK")
+        return 0, ""
+    det = pte.TestEnvDetector(root, resolve_classpath=True, build_opts=BuildOptions(module="batch-app"))
+    det.cp_runner = runner
+    out = det.analyze()
+    rt = out.get("runtime") or {}
+    static = (pte.TestEnvDetector(root, build_opts=BuildOptions(module="batch-app")).analyze().get("runtime") or {}).get("app_artifact")
+    copies = [ln for ln in ((out.get("recipes") or {}).get("dockerfile_batch_plain") or "").splitlines() if ln.startswith("COPY ")]
+    return rt.get("unsupported"), rt.get("app_artifact"), copies[:1], static
+
+
+check("REQ-589b: multimodule-gradle --module batch-app --resolve-classpath → app_artifact + Dockerfile COPY = the built jar batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar (static prediction unchanged)",
+      _guard14(_mmg_resolved23),
+      (None, "batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar", ["COPY batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar /app/app.jar"], "batch-app/build/libs/batch-app.jar"))
+
 # ─── 4d Task 20: E2E-V7 음성 판정 — no build file · ant 레이아웃 사유의 fail closed 탐지 · 도구 JDK 사유 (REQ-599a·597c·600b) ───
 def _nobuild20():
     d = Path(tempfile.mkdtemp(prefix="pte20-nb-")) / "app"
