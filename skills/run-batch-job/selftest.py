@@ -2388,6 +2388,22 @@ with _zf.ZipFile(_mm18 / "batch-app/target/batch-app-1.0.jar", "w") as _z18:
 _stale18 = rbj.probe_stale(_mm18)
 check("REQ-604b: probe_stale digests the module jar (runtime.json jar batch-app/target/…, root target ignored) — fresh '' then stale after rebuild",
       (_fresh18, "sha256" in _stale18, rbj.artifact_sha256(_mm18) == _jcd(_mm18 / "batch-app/target/batch-app-1.0.jar")), ("", True, True))
+# 4d Task 23 (E2E-V4 재현): forms-probe.json 은 프로젝트에 하나 — batch-app 을 프로브한 뒤 --module cron-app 으로 바꾸면 그 해시는 cron-app jar 와 다르다.
+# 프로브 결과를 요구하는 batch-map(probe.required)이 이 실행 범위에 없으면 프로브 해시를 보지 않는다(cron-app F9 상주형은 프로브 대상이 아니다)
+(_mm18 / ".bbtg/artifacts/batch-map" / "settleJob.json").write_text(json.dumps({"kind": "batch_job", "name": "settleJob", "form": "F2", "runtime": "spring",
+    "generation": "supported", "module": "batch-app", "probe": {"required": True, "verified": True}}), encoding="utf-8")
+(_mm18 / ".bbtg/artifacts/batch-map" / "cronA.json").write_text(json.dumps({"kind": "cron_main", "name": "c.M#execute@0", "form": "F9", "runtime": "plain",
+    "lifecycle": "resident", "generation": "supported", "module": "cron-app"}), encoding="utf-8")
+(_mm18 / "cron-app/target").mkdir(parents=True)
+with _zf.ZipFile(_mm18 / "cron-app/target/cron-app-1.0.jar", "w") as _z23:
+    _z23.writestr("y.txt", "C")
+_rtj18.write_text(json.dumps({"runtime": "plain", "module": "cron-app", "jar": "cron-app/target/cron-app-1.0.jar", "strategy": "copy_dependencies"}), encoding="utf-8")
+_pc23 = rbj.forms_precheck(_mm18, _mm18 / "docker/docker-compose.yml", "maven", docker_cmd=("false",), service="scheduled", profile="scheduled",
+                           map_filter=lambda m: m.get("lifecycle") == "resident")
+_rtj18.write_text(json.dumps({"runtime": "spring", "module": "batch-app", "jar": "batch-app/target/batch-app-1.0.jar", "strategy": "copy_dependencies"}), encoding="utf-8")
+_pb23 = rbj.forms_precheck(_mm18, _mm18 / "docker/docker-compose.yml", "maven", docker_cmd=("false",))
+check("REQ-604b: forms_precheck checks forms-probe.json staleness only when a probe.required map is in scope (cron-app after batch-app probe → no sha256 error; batch-app with rebuilt jar → still refused)",
+      (any("sha256" in e for e in _pc23), any("sha256" in e for e in _pb23)), (False, True))
 shutil.rmtree(_mm18, ignore_errors=True)
 
 # 4d Task 16: 실행기 빌드 어댑터 이행 (REQ-599a·c·d, 604b, 589c, 600a — 공통 정의 common_lib/selftest_parts/executors.py)

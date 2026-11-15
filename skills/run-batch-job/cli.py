@@ -234,7 +234,9 @@ def forms_precheck(project_dir: Path, compose_path: Path, build: str, docker_cmd
             errs += ["%s: forms-probe.json entries[%s].verified != true — run-batch-job --probe-forms 결과를 확인하고 %s 를 다시 실행하세요"
                      % (m.get("name"), m.get("name"), inspect_rerun_hint(m))
                      for m in maps if (m.get("probe") or {}).get("required") and (entries.get(m.get("name")) or {}).get("verified") is not True]
-    stale = probe_stale(project_dir)
+    # 프로브 결과(forms-probe.json, 프로젝트에 하나)는 그것을 요구하는 batch-map 이 이 실행 범위에 있을 때만 본다 — 멀티 모듈에서 batch-app 을 프로브한 뒤
+    # --module cron-app 으로 바꾸면 해시가 다른 모듈 jar 와 달라 무관한 실행이 막혔다(4d Task 23, E2E-V4). 단일 모듈 F2 실행(probe.required)은 그대로 검사한다.
+    stale = probe_stale(project_dir) if any((m.get("probe") or {}).get("required") for m in maps) else ""
     if stale:
         errs.append(stale)
     cfg = compose_config(compose_path, docker_cmd=docker_cmd, profiles=(profile,))   # compose `config` 는 버전에 따라 프로필 서비스를 빼기도 하므로 명시한다(v5.6.0 은 포함 — 실측, #16)
