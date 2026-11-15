@@ -9,7 +9,7 @@ license: Apache-2.0
 metadata:
   author: custom
   version: "1.0"
-  compatibility: "Java 17+, Spring Boot 3.x, JobRunr 9.x / db-scheduler 16.x(버전 어댑터), Docker Compose, MySQL/MariaDB(PostgreSQL 은 run 스키마 없이), Maven, Gradle"
+  compatibility: "Java 8-21 SUT (host JDK 17+), Spring Boot 3.x (Boot 2 blocked), JobRunr 9.x / db-scheduler 16.x(버전 어댑터), Docker Compose, MySQL/MariaDB(PostgreSQL 은 run 스키마 없이), Maven/Gradle"
 ---
 
 # run-dbjob-tests

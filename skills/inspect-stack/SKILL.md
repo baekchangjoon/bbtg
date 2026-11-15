@@ -9,7 +9,7 @@ license: Apache-2.0
 metadata:
   author: custom
   version: "2.0"
-  compatibility: "Java, Spring Boot, Spring Framework (legacy), Maven/Gradle"
+  compatibility: "Java 8+, Spring Boot 2.x/3.x, Spring Framework (legacy), Maven/Gradle"
 ---
 
 # Detect Development Stack

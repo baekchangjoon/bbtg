@@ -1,6 +1,6 @@
 # 배치 실행 형태 추가 가이드
 
-bbtg는 배치를 실행 형태(F1~F9)로 나눠 다룬다. 형태마다 다른 사실(탐지 신호, 수명, 런타임, 트리거 수단, 설정 주입 수단)은 **형태 레지스트리**와 **런타임 어댑터** 두 곳에 모여 있다. 이 문서는 새 형태를 추가하려는 개발자를 위한 것이다. 4a(F2·F6a)와 4b(F3 Spring Quartz, F5 순수 Java Quartz, F7 Boot Timer·Executor, F8 순수 Java Timer·Executor)와 4c(F9 순수 Java `main` 크론)가 이 절차로 추가됐고, 4b의 사례는 10~12절, 4c의 사례는 13절에 있다. 지원 형태와 한계 표는 README의 "지원 배치 형태" 절에 있다.
+bbtg는 배치를 실행 형태(F1~F9)로 나눠 다룬다. 형태마다 다른 사실(탐지 신호, 수명, 런타임, 트리거 수단, 설정 주입 수단)은 **형태 레지스트리**와 **런타임 어댑터** 두 곳에 모여 있다. 이 문서는 새 형태를 추가하려는 개발자를 위한 것이다. 4a(F2·F6a)와 4b(F3 Spring Quartz, F5 순수 Java Quartz, F7 Boot Timer·Executor, F8 순수 Java Timer·Executor)와 4c(F9 순수 Java `main` 크론)가 이 절차로 추가됐고, 4b의 사례는 10~12절, 4c의 사례는 13절에 있다. 4d는 형태가 아니라 빌드 도구·Java/Spring 버전·멀티 모듈 축을 넓혔고, 그 축에 새 값을 더할 때 고칠 위치는 14절에 있다. 지원 형태와 한계 표는 README의 "지원 배치 형태" 절, 빌드·버전 조합 표는 "지원 빌드·버전" 절에 있다.
 
 ## 읽기 전에
 
@@ -188,3 +188,36 @@ F9는 순수 Java `main`이 스스로 크론을 도는 앱이다. 한 형태가 
 8. **E2E**: E2E-F9는 앱별로 나뉜 케이스(`f9-cu`·`f9-c4j`·`f9-hr`·`f9-hrc`·`f9-os`·`f9-static`)가 prepare → agent 빌드 → analyze → generate → run 순으로 돌고, 효과 판정(원래 주기가 관측 창보다 긴 작업의 "창 안 정확히 1회" 독립 관측 포함)·시계 원복의 독립 관측(기동 하트비트 행의 시각이 실제 시각 ±5분)·소스 무수정·누수 0을 단언한다. E2E-F1은 앱 7개의 `--list` 판정, E2E-F11은 `examples/forms/f9/`의 check-test-code·plan 일치·지원 클래스 = 현재 템플릿이다.
 
 새 형태가 F9처럼 한 kind 안에서 수명이 갈리면 `PER_ENTRY`를 쓰고, 엔트리 `lifecycle`을 쓰는 곳(라우팅·plan 모드·runner 수집)이 레지스트리 상수가 아니라 술어를 보는지 확인한다.
+
+## 14. 새 빌드 도구·버전을 추가할 때 고칠 위치
+
+4d는 빌드 도구(Maven·Gradle·Ant·Eclipse)와 런타임 버전(Boot 2·3, Spring 5·6)을 형태와 다른 축으로 분리했다. 빌드 축의 사실은 **빌드 어댑터**(`skills/common_lib/build_adapters/`)에, 버전 축의 사실은 **런타임 어댑터의 버전 관문**(`skills/common_lib/runtime_adapters/versions.py`)에 모여 있다. 실행기·prepare-test-env·inspect-batch는 `build_adapters.registry.classify(root, override, opts)`로 빌드를 정하고 어댑터 API(`layout`·`package`·`runtime_classpath`·`test_step`·`test_reports_dir`·`class_output_dirs`·`coverage_report_dir`·`dependencies`)만 부른다. 새 빌드 도구나 버전을 더할 때 고칠 곳은 다음과 같다.
+
+| 순서 | 위치 | 할 일 |
+|---|---|---|
+| 1 | `skills/common_lib/build_adapters/<id>.py` + `registry.ADAPTERS` | `BuildAdapter` 계약 메서드를 모두 구현하고(매개변수 이름까지 같게 — 계약 selftest가 `inspect.signature`로 대조) 판정 우선순위 자리에 등록한다. 빌드 도구 명령·파일 이름 리터럴은 이 디렉터리 안에만 둔다. |
+| 2 | `skills/common_lib/build_adapters/reasons.py` | 새 `build_unsupported:` 문구는 설계 문서에 먼저 적고 `BUILD_UNSUPPORTED_MESSAGES`에 더한다. 사유는 `reason(template, *args)`로만 만든다(목록 밖 템플릿은 `AssertionError`). |
+| 3 | `skills/common_lib/source_layout.py` | 모듈·소스 루트·리소스 루트·테스트 루트 규칙(`Layout`·`Module`). 멀티 모듈이면 모듈 이름과 작업 경로 규칙(Gradle은 `gradle_task_path`)도 여기에 둔다. |
+| 4 | `skills/common_lib/source_layout.py`의 `java_release_of` + `skills/common_lib/java_level.py` | 그 빌드의 Java 수준 증거 행(우선순위 순). 정규화(`parse_release`)·이미지(`lts`·`runtime_image`)·사유(`level_reason`)·javac 공통 플래그(`javac_common_flags`)는 `java_level.py` 하나다. |
+| 5 | `skills/common_lib/runtime_adapters/versions.py` + 런타임 어댑터 | 새 Boot·Spring 메이저면 버전 관문(`boot_major`·Spring 메이저 판정)에 분기를 더하고, 그 버전 전용 어댑터(`Boot2Adapter`·`Spring5Adapter`와 같은 꼴)를 `runtime_adapters/registry.ADAPTERS`에 등록한다. |
+| 6 | `skills/common_lib/runtime_adapters/lint.py` | 새 빌드 도구 리터럴을 `BUILD_TOKENS`에, 새 배치 파이프라인 파일을 `BUILD_TARGETS`에 더한다. `scan_build(repo) == []`이어야 한다. |
+| 7 | `skills/common_lib/forms.py`의 `SUPPORTED_BUILDS` | 비 Boot 형태가 받는 빌드 id 목록(`registry.ADAPTERS` id와 같게). |
+| 8 | `skills/common_lib/test_compat.py`의 `ROWS` | 새 Java 수준이면 테스트 의존 버전 행. Ant·Eclipse 테스트 실행기(`junit_runner.py`)와 inspect-stack이 이 행을 읽는다. |
+| 9 | `tests/variants/<name>/` + `variant.json` | fixture(빌드 파일·소스 또는 `base`·`drop`, jar는 `lib.txt` 좌표만) + 고정 산출물 `examples/variants/<name>/`. `tests/expected_java_release.py`에 기대 Java 수준 행, `tests/run_tests.py FIXTURES`에 `variants/<name>` 키를 더한다. |
+| 10 | `tests/e2e/variants/run_e2e.py` | variants 하네스 케이스(파이프라인 전체를 그 fixture로) + `CASE_REQS`. |
+| 11 | README KO/EN "지원 빌드·버전" 표 | 그 (빌드 × 런타임 × Java) 셀을 E2E가 돌리면 `지원`, 코드 경로만 있으면 `지원(미검증)`. E2E-V-DOCS가 KO/EN 셀 동일과 `지원` 셀 = 하네스 `verified_cells()`(기존 하네스 조합 + `variant.json`)를 단언한다. |
+
+검증 명령:
+
+```bash
+python3 tests/run_tests.py                                   # variants/<name> 정적 케이스 포함
+python3 tests/run_selftests.py --skill common_lib </dev/null # build_adapters·source_layout·java_level·junit_runner parts
+python3 -c "import sys; sys.path.insert(0, 'skills'); from common_lib.runtime_adapters import lint; print(lint.scan_build('.'))"
+python3 tests/e2e/variants/run_e2e.py --self-check
+python3 tests/e2e/variants/run_e2e.py --case E2E-V-DOCS
+python3 tests/e2e/variants/run_e2e.py --case <새 케이스>
+```
+
+- 기존 Maven 단일 모듈 argv와 prepare-test-env 출력은 바뀌면 안 된다(골든 `tests/forms_golden.py --compare inspect`·`--compare env`, runtime 객체에 허용된 추가 필드는 `skills/prepare-test-env/cli.py`의 `RUNTIME_FIELDS_4D`·`PROJECT_FIELDS_4D`).
+- 비밀값은 어떤 `BuildStep.argv`에도 넣지 않고 `env`로만 넘긴다. 모든 BuildStep selftest가 비밀 argv 검사를 한다.
+- 지원 클래스 템플릿(`java_templates`·generate-* 템플릿)은 Java 8 문법이다. 템플릿을 바꾸면 `examples/**`의 사본을 다시 복사하고 지원 클래스 게이트를 돌린다.

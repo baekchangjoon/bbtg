@@ -1,6 +1,8 @@
 ---
 name: generate-batch-tests
 description: Use when the user asks to generate black-box tests for a Spring Batch Job or a CommandLineRunner/ApplicationRunner — e.g. "settlementJob에 대해 블랙박스 테스트 생성해줘", "generate batch black-box tests for SettlementJobConfig". Orchestrates inspect-batch → dependency-map/plan-tests/find-external-calls/derive-test-data → code generation → check-test-code --profile batch → run-batch-job, producing a test class, BatchLauncher/BatchMeta support classes, setup/teardown SQL and WireMock stubs.
+metadata:
+  compatibility: "Spring Batch 4.3/5.x, Spring Boot 2.7/3.x, Spring Framework 5.3/6.x, Java 8+ test syntax, Maven/Gradle/Ant/Eclipse"
 ---
 
 ## 사전 확인 (파이프라인 시작 전 필수)

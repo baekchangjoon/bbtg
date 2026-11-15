@@ -9,7 +9,7 @@ license: Apache-2.0
 metadata:
   author: custom
   version: "1.0"
-  compatibility: "Java, Spring Batch, Docker Compose, Maven, Gradle"
+  compatibility: "Java 8-21 SUT (host JDK 17+), Spring Batch 4.3/5.x, Spring Boot 2.7/3.x, Spring Framework 5.3/6.x, Docker Compose, Maven/Gradle/Ant/Eclipse"
 ---
 
 # run-batch-job

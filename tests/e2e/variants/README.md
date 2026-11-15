@@ -1,6 +1,6 @@
 # 빌드·Java/Spring 버전·멀티 모듈 variants E2E (`tests/e2e/variants/run_e2e.py`)
 
-4d spec §12.2의 E2E-V1~V8, E2E-V-DOCS, E2E-V-ALL 수용 테스트다. 바깥 루프 테스트이므로 기능(계획 Task 3~22)과 고정 산출물(`examples/variants/*`, Task 23)이 생기기 전에는 red가 정상이다. 기대 red는 `tests/expected_red.py`의 `EXPECTED_RED`에 케이스 id로 등록되어 있어 `XFAIL`로 찍히고 종료 코드는 0이다. 등록된 케이스가 통과하면 `unexpected pass`로 실패하므로, 케이스를 초록으로 만든 task가 그 항목을 지운다. 단언은 약화하지 않는다.
+4d spec §12.2의 E2E-V1~V8, E2E-V-DOCS, E2E-V-ALL 수용 테스트다. 4d 완료(plugin 1.9.0) 뒤 모든 케이스가 green이고 `tests/expected_red.py`의 `EXPECTED_RED`는 비어 있다(`--self-check`가 고정). 구현 중에는 바깥 루프 테스트라 기능보다 먼저 쓰였고, 기대 red는 `EXPECTED_RED`에 케이스 id로 등록돼 `XFAIL`(종료 코드 0)로 찍혔다. 등록된 케이스가 통과하면 `unexpected pass`로 실패하므로 새 기능 작업도 같은 방식으로 red를 먼저 등록한다. 단언은 약화하지 않는다.
 
 ## 전제
 
@@ -46,5 +46,5 @@ python3 tests/e2e/variants/run_e2e.py --all --keep          # 스크래치·자�
 ## 공용 모듈
 
 - `tests/variant_profile.py`: `load_variant`·`materialize`·`fill_lib`·`jdk_env` — 이 하네스, batch·scheduled `--fixture`, forms `--fixture-map`, `tests/run_tests.py`의 `variants/<name>` 케이스가 같이 쓴다.
-- `tests/expected_red.py`: 기대 red 매니페스트(R-19). `--self-check`가 모든 키의 실재성과 `REQ-605a: EXPECTED_RED keys ⊆ {Task 24 owned}`(Task 23 완료 전에는 XFAIL)를 본다.
+- `tests/expected_red.py`: 기대 red 매니페스트(R-19). `--self-check`가 모든 키의 실재성, `REQ-605a: EXPECTED_RED keys ⊆ {Task 24 owned}`, `R-19: tests/expected_red.py EXPECTED_RED == {} (4d complete)`를 본다.
 - `tests/expected_java_release.py`: fixture별 기대 Java 수준·런타임 이미지 표(R-10).

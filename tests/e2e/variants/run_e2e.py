@@ -1050,6 +1050,8 @@ def self_check() -> int:
     vc = verified_cells()
     checks.append(("verified_cells ⊇ baseline + (maven,boot2,8),(ant,plain_java17,8),(eclipse,spring5,8),(gradle,plain_java17,21)",
                    {("maven", "boot2", 8), ("ant", "plain_java17", 8), ("eclipse", "spring5", 8), ("gradle", "plain_java17", 21)} | BASELINE_CELLS <= vc, True))
+    # R-19 끝 상태(Task 24 완료): 기대 red 매니페스트가 비어 있다 — 새 항목은 새 기능 작업이 red 를 먼저 등록할 때만 생긴다
+    checks.append(("R-19: tests/expected_red.py EXPECTED_RED == {} (4d complete)", dict(RED.EXPECTED_RED), {}))
     cleanup_tmp()
     bad = 0
     for name, actual, expected in checks:

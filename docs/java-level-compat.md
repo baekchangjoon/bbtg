@@ -95,4 +95,4 @@ params.put("ID", id);
 | 빌드 | 할 일 |
 |---|---|
 | Maven·Gradle | 지금처럼 사용자가 빌드 파일(`pom.xml`·`build.gradle`)에 테스트 의존(JUnit 5, WireMock, DB 드라이버)을 선언하도록 안내합니다. bbtg는 SUT 빌드 파일을 고치지 않습니다. 버전 선택은 `inspect-stack` 안내를 따릅니다(Java 8·11 대상은 `wiremock-jre8-standalone 2.35.2`, 17 이상은 `wiremock-standalone 3.5.4`). |
-| Ant·Eclipse | 선언하지 않습니다. 실행기가 대상 `java_release`와 DB 종류에 맞는 테스트 라이브러리를 직접 준비해 컴파일·실행합니다. |
+| Ant·Eclipse | 선언하지 않습니다. 실행기가 대상 `java_release`와 DB 종류에 맞는 테스트 라이브러리(`common_lib/test_compat.py`의 행)를 호스트 `mvn`으로 `~/.cache/bbtg/test-lib/`에 받아 컴파일·실행합니다. 호스트에 `mvn`이 없으면 `--test-lib-dir <dir>`로 미리 준비한 jar 디렉터리를 지정합니다(없으면 `build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)`). |

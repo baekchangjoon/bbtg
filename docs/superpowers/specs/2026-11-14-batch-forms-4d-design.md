@@ -4,6 +4,7 @@
 - 브랜치: `batch-forms-4d`(기반: `batch-forms-4c` `83d12c4`, plugin 1.8.0)
 - 요구사항명세: `docs/superpowers/requirements/2026-10-20-batch-forms-expansion-requirements.md`(4d 역전파: REQ-585~589 승격, REQ-597~606 신설)
 - 상위 설계: 4a·4b·4c 설계(`docs/superpowers/specs/2026-10-2*-batch-forms-4*-design.md`)
+- 구현 계획: `docs/superpowers/plans/2026-11-14-batch-forms-4d.md`(계획 판정 R-1~R-29). 구현 뒤 정오표: §18(2026-11-15, plugin 1.9.0). 본문은 정오표 내용을 반영해 고쳤고, 고친 자리에는 `(E-n)` 표식을 달았다.
 
 ## 1. 목적과 배경
 
@@ -78,26 +79,42 @@ F1~F9 배치 형태 전반에서 아래 조합을 지원한다. 지원은 "탐�
 ### 3.1 계약
 
 ```python
-class BuildAdapter:
-    id: str                       # "maven" | "gradle" | "ant" | "eclipse"
-    def detect(root: Path) -> Evidence            # score + reasons (런타임 어댑터 Evidence 재사용)
-    def layout(root: Path, opts) -> Layout        # §5
-    def java_release(module: Module, opts) -> int | None   # §6.1
-    def package(module, packaging: str, opts) -> BuildStep   # packaging ∈ {"boot_fat_jar", "plain_jar", "classes"}
-    def runtime_classpath(module, opts) -> ClasspathResult   # (app_artifact: Path, lib_dir: Path, strategy)
-    def test_step(module, test_classes: list[str], sysprops: dict, env: dict, opts) -> BuildStep
-    def test_reports_dir(module, run_id) -> Path
-    def class_output_dirs(module) -> list[Path]      # JaCoCo classfiles, 빌드 뒤
-    def coverage_report_dir(module) -> Path
-    def dependencies(module) -> dict[str, str]        # artifactId → version (런타임 어댑터 증거, §6.2a)
+class BuildAdapter:                # 구현 시그니처(E-1·E-2) — 계약 selftest가 모든 어댑터의 매개변수 이름을 inspect.signature로 대조한다
+    id: str                        # "maven" | "gradle" | "ant" | "eclipse"
+    def detect(root: Path, opts: BuildOptions | None = None) -> Evidence | None   # R-24: --ant-file 등 옵션을 본다
+    def legacy_argv(packaging: str) -> list                                       # R-20: coverage_tools.package_command 호환(고정 argv)
+    def layout(root: Path, opts: BuildOptions) -> Layout                          # §5
+    def java_release(root: Path, module: Module, opts: BuildOptions) -> int | None   # §6.1
+    def package(root: Path, module: Module, packaging: str, opts: BuildOptions) -> BuildStep   # packaging ∈ {"boot_fat_jar", "plain_jar"} (R-23)
+    def runtime_classpath(root: Path, module: Module, opts: BuildOptions, resolve: bool, runner=None) -> ClasspathResult
+    def test_step(root: Path, module: Module, test_classes: str, invocation: dict, sys_props: list, env: dict,
+                  opts: BuildOptions) -> BuildStep
+    def test_reports_dir(root: Path, module: Module, run_id: str, task: str | None = None) -> Path
+    def class_output_dirs(root: Path, module: Module) -> list[Path]   # JaCoCo classfiles, 빌드 뒤
+    def coverage_report_dir(root: Path, module: Module) -> Path
+    def dependencies(root: Path, module: Module) -> dict[str, str]    # artifactId → version (런타임 어댑터 증거, §6.2a)
+
+@dataclass
+class ClasspathResult:             # 경로는 프로젝트 루트 기준 상대, 모듈 접두 포함(R-22)
+    strategy: str                  # boot_fat_jar | runnable_jar | copy_dependencies | classes_dir
+    app_artifact: str | None
+    lib_dir: str | None
+    entries: tuple = ()            # Ant·Eclipse 순서 보존 항목(§4.6), Maven·Gradle은 ()
+    checks: dict
+
+@dataclass
+class BuildOptions:                # 필드 = §10.1 플래그의 snake_case(복수형 maven_profiles·ant_properties·eclipse_vars·eclipse_userlibs) + run_id·dialect (R-28)
+    build, module, maven_profiles, ant_file, ant_target, ant_properties, eclipse_workspace, eclipse_vars, eclipse_userlibs,
+    test_root, test_lib_dir, java_release, boot_major, build_java_home, tool_java_home, run_id: str | None = None, dialect: str = "mysql"
 ```
 
 - `test_step`은 클래스 목록만이 아니라 **기존 `resolve_test_invocation` 계약**(`--test-task`·`--test-cmd`·Maven 프로필·Gradle 작업·포함/제외 태그·빈 테스트 감지·래퍼 선택)을 입력으로 받는다. Maven·Gradle 어댑터는 지금 `build_test_command`가 만드는 argv를 그대로 낸다(모듈 `.`). Ant·Eclipse는 `--test-task`·`--test-cmd`를 지원하지 않고(`build_unsupported: … test task option`), 태그는 Console Launcher `--include-tag`·`--exclude-tag`로 옮긴다. 빈 테스트(실행 0건)는 모든 어댑터에서 지금처럼 실패다(R-8).
 - 결과 파싱(`coverage_tools.parse_test_counts`)과 커버리지 리포트(`generate_report`)는 `Module`과 어댑터를 인자로 받는다. 모듈 `.`의 Maven·Gradle은 지금 경로(`target/classes`·`build/classes/java/main`)를 그대로 쓴다(R-1).
 
+- **Gradle 테스트 단계의 시스템 프로퍼티(E-3):** Gradle은 명령행 `-D`를 Gradle JVM에만 주고 포크된 Test JVM에는 넘기지 않는다. 그래서 `GradleAdapter.test_step`은 argv 끝에 `--init-script <build_adapters/gradle/bbtg-test-init.gradle> -Dbbtg.test.forward=<keys>`를 붙이고, 이 init script가 나열된 키를 Test 작업의 `systemProperty`로 옮긴다(SUT 빌드 파일은 고치지 않음). 비밀값은 여기서도 env로만 간다.
 - `BuildStep`은 `argv`, `cwd`, `env`, `timeout` 묶음이다. 또는 `callable`(bbtg 내부 빌드, Eclipse의 javac 컴파일)일 수 있다. 실행은 기존 `run_step`이 맡는다. **비밀값(DB 비밀번호)은 `env`로만 넘긴다. argv에 넣지 않는다**(4c 규칙). `secret_argv.py` 검사를 모든 BuildStep에 적용한다.
-- `registry.py`는 `ADAPTERS=[GradleAdapter, MavenAdapter, AntAdapter, EclipseAdapter]`이고 `classify(root, override)`를 제공한다(D10). 런타임 어댑터 registry와 같은 모양이다(`register`·`unregister`·`by_id`).
-- 판정 결과는 `.bbtg/artifacts/test-env/runtime.json`에 기록한다. `build`는 이미 있는 필드이고(`prepare-test-env/cli.py:1275`) 값의 출처만 `build_adapters.registry.classify`로 바뀐다(Maven·Gradle은 같은 값). 새 필드는 `build_evidence`·`modules`·`module`·`java_release`(정수)·`runtime_image`다. 기존 `java_version`(문자열)은 HTTP 소비자 호환으로 남기고, `java_release`는 그 정수 정규화다(R-F10).
+- `registry.py`는 `ADAPTERS=[GradleAdapter, MavenAdapter, AntAdapter, EclipseAdapter]`이고 `classify(root, override=None, opts=None)`를 제공한다(D10, R-24). 런타임 어댑터 registry와 같은 모양이다(`register`·`unregister`·`by_id`).
+- 판정 결과는 `.bbtg/artifacts/test-env/runtime.json`에 기록한다. `build`는 이미 있는 필드이고(`prepare-test-env/cli.py:1275`) 값의 출처만 `build_adapters.registry.classify`로 바뀐다(Maven·Gradle은 같은 값). 새 필드는 `build_evidence`·`modules`·`module`·`java_release`(정수)·`java_release_source`·`runtime_image`·`app_artifact` 7종이다(R-18, E-4). 기존 `java_version`(문자열)은 HTTP 소비자 호환으로 남기고, `java_release`는 그 정수 정규화다(R-F10).
 
 ### 3.2 런타임 어댑터와의 경계
 
@@ -114,8 +131,8 @@ class BuildAdapter:
 
 | packaging \ build | maven | gradle | ant | eclipse |
 |---|---|---|---|---|
-| boot_fat_jar | `mvn -q -DskipTests [-pl M -am] package` (기존 Boot 경로) | `./gradlew -q [:M:]bootJar` (기존) | `build_unsupported: boot app requires maven or gradle (ant)` | 같은 사유(eclipse) |
-| plain_jar(비 Boot) | `mvn -q -DskipTests [-pl M -am] package dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=target/bbtg-lib` (기존 COPY_DEPS 통합) | init script `bbtgCopyRuntimeLibs`(§3.4) + `[:M:]jar` | `ant -f <build.xml> <target>`(§4.3) | bbtg 내부 컴파일(§4.4) |
+| boot_fat_jar | `mvn -q -DskipTests [-pl M -am] package` (기존 Boot 경로) | `./gradlew`(래퍼가 있으면) 또는 PATH `gradle` `-q [:M:]bootJar`. 호환 함수 `package_command`는 고정 argv `./gradlew -q bootJar`(R-20) | `build_unsupported: boot app requires maven or gradle (ant)` | 같은 사유(eclipse) |
+| plain_jar(비 Boot) | 모듈 `.`: 두 단계 — `mvn -q -DskipTests package` 뒤 기존 `COPY_DEPS`(`mvn -q dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=target/bbtg-lib`). 멀티 모듈: 한 reactor로 `mvn -q -DskipTests -pl M -am package dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=target/bbtg-lib` (R-2, E-5) | init script `bbtgCopyRuntimeLibs`(§3.4) + `[:M:]jar` | `ant -f <build.xml> <target>`(§4.3) | bbtg 내부 컴파일(§4.4) |
 
 ### 3.4 Gradle 비 Boot classpath
 
@@ -128,7 +145,7 @@ class BuildAdapter:
 ### 3.5 Maven 멀티 모듈
 
 - 모듈이 하나뿐이면 `-pl` 없이 지금과 같은 argv를 쓴다(골든·selftest 불변).
-- 모듈이 둘 이상이면 패키징·classpath는 `mvn -q -DskipTests -pl <M> -am package dependency:copy-dependencies …`이고, 테스트는 `mvn -pl <M> -am test -Dtest=<classes> -Dsurefire.failIfNoSpecifiedTests=false`다. `-am` 때문에 형제 모듈에도 copy-dependencies가 돌지만 결과는 각 모듈의 `target/bbtg-lib`에만 남으므로 무해하다.
+- 모듈이 둘 이상이면 패키징·classpath는 `mvn -q -DskipTests -pl <M> -am package dependency:copy-dependencies …`이고(한 reactor 안에서 `package` 뒤 복사 — `-pl M -am dependency:copy-dependencies` 단독은 형제 모듈 산출물을 찾지 못해 실패한다, 실측 mvn 3.9.9, E-5), 테스트는 `mvn -pl <M> -am test -Dtest=<classes> -Dsurefire.failIfNoSpecifiedTests=false`다. `-am` 때문에 형제 모듈에도 copy-dependencies가 돌지만 결과는 각 모듈의 `target/bbtg-lib`에만 남으므로 무해하다.
 - Maven 프로필(`--maven-profile`)은 레이아웃·패키징·classpath·테스트 argv 모두에 `-P`로 전달한다.
 - `coverage_tools.build_test_command`의 `-pl .` 하드코딩은 HTTP 파이프라인 소유라 바꾸지 않는다. 배치 파이프라인은 빌드 어댑터의 `test_step`을 쓴다.
 
@@ -169,6 +186,8 @@ class BuildAdapter:
   3. `<jar>`에 닿는 대상이 없으면 `<javac>`에 닿는 대상을 찾는다. 하나뿐이면 그것이다.
   4. 여러 개면 `default` 대상이 그중 하나일 때 `default`를 쓴다.
   5. 그래도 정할 수 없으면 `build_unsupported: ant target ambiguous (candidates: …; use --ant-target)`이다.
+- **읽을 수 없는 빌드 파일(E-6):** `build.xml`(또는 `--ant-file`)이 없거나 XML로 읽을 수 없으면(외부 엔티티 선언 포함) `build_unsupported: ant build file unreadable: <path>`다.
+- **줄 번호(E-7):** agent 사이트는 소스 줄로 매칭하므로, agent 경로 엔트리(하드코딩 시각·cron 발화·시계 이동)는 선택한 `<javac>`가 줄 번호를 남길 때만 생성한다. 마지막 `-g` 계열 `<compilerarg>`가 정하고, 없으면 `debug="true"`이고 `debuglevel`이 없거나 `lines`를 포함해야 한다. 아니면 그 엔트리에 `trigger_unavailable: ant <javac> compiles without line numbers (debug off or debuglevel without lines) — bbtg agent sites are matched by source line; set debug="true" on <javac>`를 단다(fail closed).
 - **산출물:** 선택한 대상의 폐포에 든 `<jar destfile>`이 앱 jar다. `<jar>`가 없으면 `<javac destdir>`이 클래스 디렉터리다. `<javac>`가 여러 개면 `srcdir`가 테스트 경로(`test`·`tests`·`src/test`를 포함)인 것을 빼고, 하나가 남아야 한다.
 - **classpath:** 선택한 `<javac>`의 `classpath`·`classpathref`·중첩 `<classpath>`가 참조하는 `<path>`를 해석한다. `<fileset dir includes|excludes>`, `<pathelement location|path>`, `<path refid>`가 대상이다. 해석은 **빌드를 실행한 뒤** 디스크에서 glob으로 한다. 이렇게 하면 Ivy retrieve 결과도 잡힌다.
   - 실행 classpath는 이 컴파일 classpath에 클래스 디렉터리(또는 앱 jar)를 더한 것이다. Ant는 런타임 scope 구분이 없으므로 컴파일 classpath를 실행 classpath로 쓴다.
@@ -182,10 +201,12 @@ class BuildAdapter:
 - argv는 `ant -noinput -buildfile <build.xml> [-D…(--ant-property)] <target>`이다. JDK는 빌드 JDK(§6.4)를 쓴다.
 - 산출물 jar나 클래스 디렉터리가 빌드 뒤에 없으면 `build_failed:`로 실패한다. 이것은 실행 오류다. 판정 사유가 아니다.
 - 실행 classpath는 `<module>/.bbtg/build/lib/`로 복사한다. 비 Boot 경로의 Dockerfile은 이 디렉터리를 `/app/lib`로 COPY한다(§9.2).
+- `runtime_classpath(resolve=True)`는 산출물이 없으면 선택한 대상을 먼저 실행한다(새 체크아웃의 `prepare-test-env --resolve-classpath`, E-8). 빌드 뒤 classpath 순서가 정적 예측과 다르면 실행기 사전 검사 실패다.
+- JaCoCo classfiles는 `<javac destdir>`(legacy-ant: `build/classes`)이다. bbtg는 Ant 산출물을 다시 컴파일하지 않으므로 `.bbtg/build/classes`는 Eclipse 어댑터만 쓴다(R-17).
 
 ### 4.4 Eclipse 정적 해석·컴파일(`build_adapters/eclipse_model.py`)
 
-`.classpath` 항목은 아래처럼 처리한다.
+`.classpath`를 XML로 읽을 수 없으면(선언 인코딩을 존중한 바이트 파싱 실패) `build_unsupported: eclipse classpath unreadable: <path>`다(E-6). 항목은 아래처럼 처리한다.
 
 | kind | 처리 |
 |---|---|
@@ -201,7 +222,7 @@ class BuildAdapter:
 | 그 밖의 `con` | `build_unsupported: eclipse container <path>`다. |
 | `output` | 기본 출력 디렉터리다. bbtg는 이 디렉터리에 쓰지 않는다. 대신 `<module>/.bbtg/build/classes`에 컴파일한다(IDE 산출물 오염 방지). |
 
-- **소스 인코딩:** `.settings/org.eclipse.core.resources.prefs`의 `encoding/<project>`가 있으면 그 값, 없으면 `encoding/<src path>`, 그것도 없으면 UTF-8이다.
+- **소스 인코딩(E-9, P-20 수정):** `.settings/org.eclipse.core.resources.prefs`에서 **가장 구체적인 키가 이긴다**(Eclipse 의미): 파일 `encoding//<file path>` → 중간 폴더 → 소스 루트 `encoding/<src path>`(또는 `encoding//<src path>`) → 프로젝트 `encoding/<project>` → UTF-8. 파일 단위 인코딩이 다른 소스는 그 인코딩으로 따로 컴파일한다(출력 디렉터리를 `-cp`에 포함).
 - **컴파일:** argv는 `javac --release N -encoding E -d <module>/.bbtg/build/classes -cp <libs> @<sources.txt>`이고 도구 JDK로 돈다. 도구 javac 메이저가 21 이상이면 `-proc:full`을 붙인다(JDK 23부터 annotation processing 기본 비활성, JDK-8306819). 17~20은 기본값으로 classpath의 processor(Lombok 등)가 적용된다. `--release` < 11이면 `-Xlint:-options`를 붙여 "source value 8 is obsolete" 경고가 진단을 가리지 않게 한다(이 두 규칙은 bbtg가 내는 모든 javac 호출에 공통, R-F3·R-F13).
   - 컴파일 오류는 `build_failed:`(실행 오류)이고, javac 출력 마지막 40줄을 함께 남긴다.
   - 비 Java 파일(`.properties`, `.xml`, `.sql` 등. `including`·`excluding` 필터 적용)은 출력 디렉터리로 복사한다.
@@ -311,6 +332,7 @@ class Layout:
   - Maven·Gradle은 의존 선언의 `spring-context`·`spring-core` 버전, `spring.version` 속성, `spring-framework-bom` 버전이다.
   - Ant·Eclipse는 classpath jar 파일 이름(`spring-context-5.3.39.jar`)이다.
   - 판정할 수 없으면 `runtime_unknown: spring version`이다(비 Boot는 지금도 버전 증거가 없으면 점수 차이로만 고르므로, 사유를 구체화하는 변경이다).
+  - **Boot 부모에서 추론(E-10):** Spring 버전 선언이 없으면 Boot 부모·BOM의 메이저로 정한다(Boot 3 → 6, Boot 2 → 5). `--boot-major`에서는 추론하지 않고 추가 증거 점수도 주지 않는다 — 명시 Spring 버전이 있으면 그것이 이긴다. 이 규칙으로 `forms-static/runtime-conflict`의 기존 판정(`tie between boot3, spring6`)이 그대로다(REQ-594a).
 - **Batch 메이저:** 탐지에는 필요 없다. `JobBuilderFactory`(4)와 `JobBuilder(name, repo)`(5)를 둘 다 탐지한다(§7.2). 메타 스키마는 런타임에 판정한다(D7).
 
 ### 6.2a 런타임 어댑터에 주는 의존 증거
@@ -328,8 +350,8 @@ class Layout:
 
 ### 6.4 빌드 JDK
 
-- **SUT 빌드 JDK:** Maven·Gradle·Ant BuildStep은 `--build-java-home <dir>` 또는 `BBTG_BUILD_JAVA_HOME`이 있으면 그 JDK로 돈다(`JAVA_HOME`과 `PATH` 앞부분 교체). 없으면 호스트 JDK다. JDK 8이어도 된다.
-- **bbtg 도구 JDK:** agent 빌드·override 컴파일·Eclipse 컴파일·Ant/Eclipse 테스트 컴파일·Console Launcher는 `--tool-java-home` 또는 `BBTG_TOOL_JAVA_HOME`, 없으면 호스트 JDK다. 메이저가 `max(17, java_release)` 미만이면 `build_unsupported: tool JDK <m> < required <n> (use --tool-java-home)`이다. selftest로 "빌드 JDK 8 + 도구 JDK 17" 조합의 argv·환경을 고정한다(R-4).
+- **SUT 빌드 JDK:** Maven·Gradle·Ant BuildStep(패키징·classpath 복사·**테스트 단계**, E-11)은 `--build-java-home <dir>` 또는 `BBTG_BUILD_JAVA_HOME`이 있으면 그 JDK로 돈다(`JAVA_HOME`과 `PATH` 앞부분 교체). 플래그가 없으면 env를 바꾸지 않고 호스트 JDK다. JDK 8이어도 된다.
+- **bbtg 도구 JDK:** agent 빌드·override 컴파일·Eclipse 컴파일·Ant/Eclipse 테스트 컴파일·Console Launcher는 `--tool-java-home` 또는 `BBTG_TOOL_JAVA_HOME`, 없으면 호스트 JDK다. 메이저가 `max(17, java_release)` 미만이면 `build_unsupported: tool JDK <m> < required <n> (use --tool-java-home)`, javac를 찾지 못하면 `build_unsupported: tool JDK javac not found (use --tool-java-home)`이다(E-12). **이 검사는 bbtg가 직접 javac·launcher를 돌리는 곳에만 적용한다(E-13):** Ant·Eclipse 빌드·테스트 컴파일·Console Launcher, 그리고 `--build-agent`·`--build-override` 사전 단계(그 javac는 `--javac` > `--tool-java-home`/`BBTG_TOOL_JAVA_HOME` 순으로 고르고 `JAVA_HOME`(빌드 JDK)을 쓰지 않는다). Maven·Gradle 실행기 경로는 검사하지 않는다. selftest로 "빌드 JDK 8 + 도구 JDK 17" 조합의 argv·환경을 고정한다(R-4).
 - 호스트 JDK 17 이상에서 `--release 8`·`--release 11` 컴파일은 지원된다. 오래된 Maven 플러그인이나 Gradle 7.3 미만 래퍼처럼 JDK 17에서 돌지 않는 빌드는 이 플래그로 해결하도록 문서화한다.
 - Maven·Gradle 프로젝트의 생성 테스트는 SUT 빌드(빌드 JDK)가 컴파일·실행한다. 빌드 JDK가 8이면 surefire도 8에서 돈다. 지원 클래스가 Java 8 API만 쓰므로 문제없다(§8.1).
 
@@ -372,7 +394,7 @@ class Layout:
   | 둘 다 없음 | — | `AssertionError("batch meta schema unrecognized: <columns>")` |
 
   `probe_forms.py`의 SQL은 `lower_case_table_names` 차이 때문에 `UPPER(TABLE_NAME)`으로 비교한다. selftest는 Java 쪽 3분기를 가짜 `DatabaseMetaData`로(PostgreSQL 소문자 컬럼 포함), probe 쪽 3분기를 가짜 mysql 출력으로 확인한다(R-5).
-- 메타 스키마 프로비저닝: 확인 결과(2026-11-14) `prepare-test-env`의 `DB_MATRIX`는 `schema_resource`로 리소스 이름(`schema-mysql.sql`·`schema-mariadb.sql`·`schema-postgresql.sql`)만 정하고, 내용은 SUT classpath의 `spring-batch-core` jar(`org/springframework/batch/core/`)에서 꺼낸다. 그래서 4·5 스키마는 자동으로 맞는다. 단, Batch 4.3 jar에는 `schema-mariadb.sql`이 없으므로 MariaDB + Batch 4면 `schema-mysql.sql`로 대체한다(jar 안 리소스 존재 여부로 판정, selftest).
+- 메타 스키마 프로비저닝: 확인 결과(2026-11-14) `prepare-test-env`의 `DB_MATRIX`는 `schema_resource`로 리소스 이름(`schema-mysql.sql`·`schema-mariadb.sql`·`schema-postgresql.sql`)만 정하고, 내용은 SUT classpath의 `spring-batch-core` jar(`org/springframework/batch/core/`)에서 꺼낸다. 그래서 4·5 스키마는 자동으로 맞는다. 단, Batch 4.3 jar에는 `schema-mariadb.sql`이 없으므로 MariaDB + Batch 4면 `schema-mysql.sql`로 대체하고 경고를 남긴다. 판정은 **버전 증거**로 한다(Boot 메이저 2·명시 Batch 4·Spring 5 → `schema-mysql.sql`, Boot 3·Batch ≥ 5 → `schema-mariadb.sql`). jar 조회는 증거가 없을 때만 보조로 쓴다 — 출력이 `~/.m2` 내용에 따라 달라지지 않게 한다(E-14, selftest).
 
 - **스키마 초기화 프로퍼티:** `prepare-test-env`의 `compute_schema_init`은 `spring.batch.jdbc.initialize-schema`를 읽고, 없고 Boot 메이저가 2이면 `spring.batch.initialize-schema`를 읽는다(R-F11).
 
@@ -405,13 +427,13 @@ class Layout:
 | 텍스트 블록 | 문자열 연결 |
 
 - 이 표는 시작점이다. 구현 첫 단계에서 템플릿 전체(26개 파일, 약 7.9k줄, `record` 27개, `java.net.http` 3개 파일)를 `javac --release 8`로 컴파일해 나온 오류 목록이 실제 변환 목록이다. §10.3 토큰 표도 그 목록으로 보강한다(R-13).
-- 공용 헬퍼 `J8.java`·`J8Http.java`는 `skills/common_lib/java_templates/`에 둔다. 지원 클래스와 함께 같은 패키지(`bbtg.support` 또는 지금 패키지)로 복사된다. 이름 충돌을 피하려고 package-private로 한다.
+- 공용 헬퍼 `J8.java`·`J8Http.java`는 `skills/common_lib/java_templates/`에 둔다. 지원 클래스와 함께 같은 패키지(`bbtg.support` 또는 지금 패키지)로 복사된다. 이름 충돌을 피하려고 package-private로 한다. `J8`은 `BatchLauncher`만 쓰고, `TestSchema`·`SchemaDb`·`Db`·`BatchMeta`는 파일 안 private 헬퍼를 쓴다(단독 컴파일·프로젝트 자체 `Db` 재사용, E-15).
 - **동작 동등성:** 바꾼 뒤에도 기존 selftest(generate-scheduled-tests 288, generate-batch-tests, listener·dbjob 템플릿 selftest)가 모두 통과해야 한다. 지금 batch·scheduled·listener·dbjob·forms E2E도 Java 17 fixture에서 그대로 green이어야 한다.
-- **stale 검사:** 이 변경은 지원 클래스 내용을 바꾼다. `stale_support_classes`의 버전 표식을 올려, 이미 SUT에 복사된 옛 지원 클래스를 정확히 stale로 판정하게 한다(4c의 exit 3 규칙).
+- **stale 검사(R-7, E-16):** 모든 지원 클래스 템플릿은 1행 `package ${PACKAGE};`를 두고 2행에 `// bbtg-support-version: 4d`를 둔다. `stale_support_classes(project_dir, test_root=None)`는 사본의 앞 5행에 표식이 없으면 `STALE_SUPPORT_VERSION_MSG`(`%s predates 4d Java 8 support classes — regenerate tests or re-copy support classes (%s: no bbtg-support-version: 4d)`)로 exit 3이다. 일반 이름 7종(`Db`·`WireMockStubs`·`MiniJson`·`CronEval`·`TestSchema`·`SchemaDb`·`JavaSerial`)은 표식 줄을 뺀 본문에 `bbtg` 글자도 옛 bbtg 지문도 없을 때만 프로젝트 자체 클래스로 보고 면제하며, 그 밖의 bbtg 전용 이름은 항상 표식을 요구한다(2단 규칙).
 
 ### 8.2 Ant·Eclipse 테스트 실행기(`skills/common_lib/junit_runner.py`)
 
-1. **테스트 의존 해석:** 테스트 의존 버전의 단일 출처는 `inspect-stack/cli.py COMPAT_MATRIX`를 옮긴 `common_lib/test_compat.py`다. 정수 release 키(8·11·17·21)로 행을 고르고, `"1.8"`은 8로 파싱한다(지금 `_resolve_test_env_compat`의 `int("1.8")` 실패 → 17 폴백 결함을 고친다). `inspect-stack`도 이 모듈을 읽는다. 실행기는 이 행의 좌표(Console Standalone 1.10.2 + JUnit·mysql-connector-j·mariadb-java-client·WireMock·RestAssured, 지금 매트릭스의 버전 그대로)를 호스트 Maven `dependency:copy`로 `~/.cache/bbtg/test-lib/<sha256(좌표 목록)>/`에 받는다. 캐시는 키별 `fcntl.flock` 잠금, 임시 디렉터리 다운로드, 파일 목록·sha256 검증 뒤 완료 표식(`manifest.json`)을 마지막에 써서 원자적으로 공개한다(agent 빌더와 같은 방식). 표식이 없거나 검증이 틀리면 다시 받는다(R-15, R-F8).
+1. **테스트 의존 해석:** 테스트 의존 버전의 단일 출처는 `inspect-stack/cli.py COMPAT_MATRIX`를 옮긴 `common_lib/test_compat.py`다. 정수 release 키(8·11·17·21)로 행을 고르고, `"1.8"`은 8로 파싱한다(지금 `_resolve_test_env_compat`의 `int("1.8")` 실패 → 17 폴백 결함을 고친다). `inspect-stack`도 이 모듈을 읽는다. 실행기는 이 행의 좌표(Console Standalone 1.10.2 + JUnit Jupiter(api·engine·params)·Platform(commons·engine·launcher)·opentest4j·apiguardian·WireMock(행)·DB 드라이버 — 전이 의존이 필요 없는 것만, RestAssured 없음, R-27, E-17)를 `build_adapters.maven.copy_artifacts`(좌표마다 `mvn -q dependency:copy`)로 `~/.cache/bbtg/test-lib/<sha256(좌표 목록)>/`에 받는다. `junit_runner`는 `copier`를 주입받을 뿐 빌드 도구 토큰을 갖지 않는다(R-29). 캐시는 키별 `fcntl.flock` 잠금, 임시 디렉터리 다운로드, 파일 목록·sha256 검증 뒤 완료 표식(`manifest.json`)을 마지막에 써서 원자적으로 공개한다(agent 빌더와 같은 방식). 표식이 없거나 검증이 틀리면 다시 받는다(R-15, R-F8).
 
    호스트에 `mvn`이 없으면 `--test-lib-dir <dir>`(미리 준비한 jar 디렉터리)를 요구하고, 둘 다 없으면 `build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)`이다.
 2. **테스트 컴파일:** (도구 JDK, §4.4의 `-proc:full`·`-Xlint:-options` 규칙 적용) `javac --release N -encoding UTF-8 -d <module>/.bbtg/build/test-classes -cp <test-lib>:<app classes|jar>:<runtime lib> @tests.txt`이다. 대상은 `bbtg-test/java/**/*.java`다. `bbtg-test/resources`는 출력으로 복사한다.
@@ -441,14 +463,16 @@ class Layout:
   "strategy": "copy_dependencies" | "classes_dir", "app_artifact": "build/legacy.jar", "lib_dir": ".bbtg/build/lib" }
 ```
 
+`jar`는 지금처럼 프로젝트 루트 기준 상대 경로(빌드 전 `None`)이고, 모듈 접두가 붙은 산출물 경로는 `app_artifact`에 둔다. 하위 모듈은 패키징 뒤 `jar`·`jar_digest`를 그 모듈 jar로 기록한다(E-4·E-18). `java_release_source`는 `--java-release`이면 `user_flag`다.
+
 `module`은 이번 실행 대상 모듈이다. 멀티 모듈에서 대상 엔트리가 여러 모듈에 걸치면 `prepare-test-env --module <path>`로 하나를 고른다. 지정이 없고 배치 엔트리가 있는 모듈이 둘 이상이면 오류로 멈춘다. 이것은 실행 오류이고, 메시지는 후보 모듈 목록이다.
 
 ### 9.2 비 Boot Dockerfile(`render_plain.py`)
 
 - **`FROM`:** `runtime_image`.
-- **`COPY`:** 앱 산출물(`app_artifact`가 jar면 `/app/app.jar`, `classes_dir`이면 `/app/classes/`)과 `lib_dir` → `/app/lib`. **Docker build context와 Dockerfile 위치는 지금과 같다**(compose `context: ..` = 프로젝트 루트, `dockerfile: docker/Dockerfile`). 멀티 모듈이면 COPY 원본 경로에 모듈 경로 접두를 붙인다(`COPY batch-app/target/batch-app.jar /app/app.jar`). 모듈 `.`이면 접두가 없어 지금과 바이트 단위로 같다(R-6). selftest는 Gradle `projectDir` 재지정 모듈의 접두와 `docker compose config` 해석 결과를 확인한다.
+- **`COPY`:** 앱 산출물(`app_artifact`가 jar면 `/app/app.jar`, `classes_dir`이면 `/app/classes/`)과 `lib_dir` → `/app/lib`. **Docker build context와 Dockerfile 위치는 지금과 같다**(compose `context: ..` = 프로젝트 루트, `dockerfile: docker/Dockerfile`). 멀티 모듈이면 COPY 원본은 모듈 접두가 이미 든 `app_artifact`·`lib_dir` 값을 그대로 쓴다(`COPY batch-app/target/batch-app-1.0.jar /app/app.jar` — `render_dockerfile`은 접두를 덧붙이지 않는다, R-22). 모듈 `.`이면 접두가 없어 지금과 바이트 단위로 같다(R-6). selftest는 Maven·Gradle(`projectDir` 재지정 포함)·Eclipse의 정확한 COPY 원본 문자열을 고정하고, compose 해석은 E2E-V4가 실제 빌드로 검증한다(selftest는 Docker를 요구하지 않음, E-19).
 - **entrypoint classpath:** Maven·Gradle은 `/bbtg-overlay:/app/app.jar:/app/lib/*`. Ant·Eclipse는 §4.6의 명시적 순서 `-cp`.
-- 기존 fixture(Maven, 17, 단일 모듈)의 렌더 Dockerfile·compose는 바이트 단위로 같아야 한다(golden). `prepare-test-env` JSON 출력에 들어가는 runtime 객체의 **새 필드**(`build_evidence`·`modules`·`module`·`java_release`·`runtime_image`)는 의도된 추가다. golden 비교기는 이 다섯 필드를 허용 목록으로 무시하고 나머지 기존 필드는 그대로 비교한다(R-9).
+- 기존 fixture(Maven, 17, 단일 모듈)의 렌더 Dockerfile·compose는 바이트 단위로 같아야 한다(golden). `prepare-test-env` JSON 출력에 들어가는 **새 필드**는 의도된 추가다: runtime 객체 7종(`build_evidence`·`modules`·`module`·`java_release`·`java_release_source`·`runtime_image`·`app_artifact`)과 Boot 출력 `project` 객체 2종(`java_release`·`runtime_image`, `java_version` 문자열 유지). `inspect-batch --list`의 최상위 `build`·`modules`도 같다. golden 비교기는 이 목록(정본 `prepare-test-env/cli.py`의 `RUNTIME_FIELDS_4D`·`PROJECT_FIELDS_4D`, `tests/forms_golden.py`의 `LIST_FIELDS_4D`)만 무시하고 나머지 기존 필드는 그대로 비교한다(R-9, R-18, E-4·E-20).
 
 ### 9.3 Boot Dockerfile
 
@@ -461,6 +485,9 @@ LLM이 쓰는 Boot Dockerfile의 `FROM`은 `runtime_image`이고, jar 경로는 
 - run-batch-job·run-scheduled-job·run-listener-tests·run-dbjob-tests는 `detect_build_system` → `package_command` → `build_test_command` 대신 `build_adapters.registry.classify` → `adapter.package` → `adapter.test_step`을 쓴다.
 - `--skip-package`·`--module`·`--build`·`--build-java-home`·Ant·Eclipse 플래그(`--ant-target`·`--ant-property`·`--eclipse-workspace`·`--eclipse-var`·`--eclipse-userlib`·`--test-root`·`--test-lib-dir`·`--java-release`·`--boot-major`·`--tool-java-home`·`--maven-profile`·`--ant-file`·`--layout`)를 공통 인자 모듈(`common_lib/build_cli.py`)로 둔다. 네 실행기와 `prepare-test-env`·`inspect-batch`가 같은 정의를 쓴다.
 - 오류 문구의 `target/*.jar` 하드코딩(`run-dbjob-tests/cli.py:999`, `run-listener-tests/cli.py:369`)은 어댑터의 산출물 경로로 바꾼다.
+- 하위 모듈 실행에서 테스트 JVM의 작업 디렉터리는 모듈이므로, 생성 테스트에 넘기는 launch-argv의 compose 파일 경로는 **절대 경로**다(E-21). `forms-probe.json` 낡음 검사는 범위 안에 `probe.required` 맵이 있을 때만 한다(다른 모듈 jar 해시로 막지 않음, E-21).
+- 비밀 env는 Ant·Eclipse `test_step`을 만들기 전에 합친다(E-21).
+- run-* 사전 검사는 대상 모듈의 `test_source_root`(Ant·Eclipse는 `bbtg-test/java`) 아래에서 stale 지원 클래스와 미지원 테스트 클래스를 찾는다(E-31).
 
 ### 10.2 agent
 
@@ -468,6 +495,7 @@ LLM이 쓰는 Boot Dockerfile의 `FROM`은 `runtime_image`이고, jar 경로는 
 - agent 소스의 `List.of`·`isBlank`·`strip`을 Java 8 API로 바꾼다.
 - ByteBuddy 1.14.19는 Java 8을 지원하므로 그대로 쓴다.
 - selftest로 agent jar의 모든 class 파일 major version이 52(Java 8)임을 검사한다.
+- `ScheduledLauncher`는 SUT의 준비 신호 `BBTG_AGENT ready version= sites= clock=` 줄(고정 형식 앞부분만)을 run record에 남겨, 컨테이너가 지워진 뒤에도 agent 증거를 볼 수 있게 한다. 정지 기록과 "SUT exited before effect" 꼬리는 클래스 `redact()`를 거친다(E-32).
 
 ### 10.3 check-test-code
 
@@ -495,7 +523,9 @@ LLM이 쓰는 Boot Dockerfile의 `FROM`은 `runtime_image`이고, jar 경로는 
 | `java_level_unknown:` | 신규 | 대상 모듈의 Java 수준을 정적으로 판정할 수 없고 `--java-release`도 없음 |
 | `java_level_unsupported:` | 신규 | 판정한 Java 수준이 8 미만이거나 21 초과 |
 | `runtime_unknown:` | 문구 추가 | `spring version`(§6.2) |
+| `trigger_unavailable:` | 문구 추가 | `ant <javac> compiles without line numbers (debug off or debuglevel without lines) — …`(§4.2, E-7) |
 
+- **`build_unsupported:` 문구 전체**(정본 `build_adapters/reasons.py`의 `BUILD_UNSUPPORTED_MESSAGES`, 22개): `no build file`, `boot app requires maven or gradle (%s)`, `gradle not found`, `gradle jar ambiguous`, `maven property unresolved: %s`, `maven pom unreadable: %s`(E-6), `gradle sourceSets dynamic`, `ant property unresolved: %s`, `ant target ambiguous (candidates: %s; use --ant-target)`, `ant not found (install Apache Ant 1.10+ or set ANT_HOME)`, `ant build file unreadable: %s`(E-6), `eclipse project managed by m2e/buildship but build file missing`, `eclipse project reference %s (use --eclipse-workspace)`, `eclipse lib missing: %s`, `eclipse classpath variable %s`, `eclipse user library %s`, `eclipse container %s`, `eclipse classpath unreadable: %s`(E-6), `tool JDK %d < required %d (use --tool-java-home)`, `tool JDK javac not found (use --tool-java-home)`(E-12), `test libraries unavailable (mvn not found; use --test-lib-dir)`, `%s build does not support --test-task/--test-cmd (ant/eclipse test task option)`. 경고는 `build_ambiguous`·`gradle_settings_dynamic`·`maven_parent_outside_repo`·`boot_version_unknown`·`entry_name_qualified`·`unverified_runtime`이다.
 - `forms.REASON_PREFIXES_FORMS`에 두 신규 접두를 더한다. 3b `dbjob_judge.REASON_PREFIXES`와 이름이 겹치지 않음을 기존 selftest가 계속 확인한다.
 - `build_failed:`는 실행 오류 접두다(판정 사유가 아님). `troubleshoot-failures` 규칙에 추가한다.
 
@@ -509,12 +539,13 @@ LLM이 쓰는 Boot Dockerfile의 `FROM`은 `runtime_image`이고, jar 경로는 
 | `springboot2-scheduled` | Maven | 8 | Boot 2.7.18 | F6b·F6c(`springboot-scheduled`의 Boot 2 이식) | REQ-586b, 588 |
 | `spring5-batch-plain` | Maven | 11 | Spring 5.3.39 / Batch 4.3.10 | F2(`spring-batch-plain` 이식) | REQ-585a |
 | `spring5-quartz-plain` | Maven | 11 | Spring 5.3.39 / Quartz 2.3.2 | F3(`spring-quartz-plain` 이식) | REQ-585a |
-| `gradle-batch-plain` | Gradle(래퍼 없음, 호스트 gradle 8) | 17 | Spring 6 / Batch 5 | F2(`spring-batch-plain`과 같은 소스, `build.gradle`만 다름) | REQ-587a |
+| `gradle-batch-plain` | Gradle(래퍼 없음, 호스트 gradle 9.5.1 — R-1) | 17 | Spring 6 / Batch 5 | F2(`spring-batch-plain`과 같은 소스, `build.gradle`만 다름) | REQ-587a |
 | `gradle-java-executor` | Gradle | **21**(toolchain 없이 `sourceCompatibility 21`, 빌드·도구 JDK 21) | plain | F8(`java-executor`와 같은 소스) | REQ-587a, REQ-600(21) |
-| `multimodule` | Maven `<modules>`: `common`(jar, 유틸), `batch-app`(F2, `<sourceDirectory>src/java</sourceDirectory>`), `cron-app`(F9 cron4j), 그리고 Gradle 판 `multimodule-gradle`(같은 모듈, `settings.gradle` include) | 11 | spring·plain | F2, F9 | REQ-589a·b |
+| `multimodule` | Maven `<modules>`: `common`(jar, 유틸), `batch-app`(F2, `<sourceDirectory>src/java</sourceDirectory>`, Spring 5.3.39 + Batch 4.3.10 — Spring 6은 Java 17이 필요해 Java 11 축을 따름, E-22), `cron-app`(F9 cron4j), 그리고 Gradle 판 `multimodule-gradle`(같은 모듈, `settings.gradle` include) | 11 | spring5·plain | F2, F9 | REQ-589a·b |
 | `legacy-ant` | Ant `build.xml`(`release="8"`, `lib/` fileset, `<jar>`), `.classpath`도 함께 둠(Ant 우선 검증) | 8 | plain | F8(Timer), F9(cron4j, agent fire) | REQ-597, 588, 600 |
-| `legacy-eclipse` | Eclipse `.classpath`(`src` 루트, `lib/*.jar`, `JavaSE-1.8`), `.settings` 인코딩 MS949 파일 1개 | 8 | Spring 5 / Batch 4 비 Boot | F2(CommandLineJobRunner), F9(one_shot) | REQ-598, 588, 589(비표준 루트) |
+| `legacy-eclipse` | Eclipse `.classpath`(`src` 루트, `lib/*.jar`, `JavaSE-1.8`), `.settings` 인코딩 MS949 파일 1개 | 8 | Spring 5 / Batch 4 비 Boot | F2(CommandLineJobRunner), F9(one_shot — F9는 `spring` 런타임에서 one_shot만 받는다, E-23) | REQ-598, 588, 589(비표준 루트) |
 
+- fixture 보강(E-24): Gradle fixture의 `junit-platform-launcher:1.10.2` 버전 고정, 멀티 모듈 fixture의 테스트 범위 JUnit 5.10.2(Maven·Gradle은 SUT 빌드로 테스트를 돈다, D1), `legacy-ant`의 `<javac debug="true">`(E-7), `legacy-eclipse`의 Batch 4.3 런타임 폐포(jackson 2.11.4·javax.batch-api 1.0·HdrHistogram 2.1.12·LatencyUtils 2.0.3). 업무 소스(`src/main/**`)는 그대로다.
 - **jar를 저장소에 넣지 않는다.** `legacy-ant`·`legacy-eclipse`는 `lib.txt`(Maven 좌표 목록)만 둔다. 하네스와 selftest가 스크래치 복사본의 `lib/`에 `mvn dependency:copy`로 채운다. 원본 fixture는 바뀌지 않는다(REQ-535).
 - **소스 공유:** 같은 소스를 쓰는 Gradle fixture는 하네스가 기준 fixture의 `src/`를 스크래치에 복사한 뒤 fixture 자신의 빌드 파일을 덮어 만든다(`variant.json` `{"base": "tests/spring-batch-plain", "drop": ["pom.xml"]}`). 이식 fixture(Boot 2·Spring 5·legacy)는 API·namespace 차이 때문에 전체 소스를 둔다.
 
@@ -524,10 +555,10 @@ LLM이 쓰는 Boot Dockerfile의 `FROM`은 `runtime_image`이고, jar 경로는 
 |---|---|---|
 | E2E-V1 | `tests/e2e/batch/run_e2e.py --all --fixture tests/variants/springboot2-batch` 실행. 단언 집합은 batch `--all`과 같다. | 586a, 588 |
 | E2E-V2 | forms `case_f2`·`case_f3`를 `spring5-*` fixture로 실행(`--fixture-map F2=…,F3=…`). | 585a |
-| E2E-V3 | forms `case_f2`·`case_f8`을 Gradle fixture로 실행. F8은 Java 21(`eclipse-temurin:21-jre`, agent 포함)이다. 추가로 runtime.json `build=gradle`·`strategy=copy_dependencies`·`build/bbtg-lib` 존재, classpath jar 이름 집합이 Maven 기준 fixture와 같음을 단언한다(`target/bbtg-lib` vs `build/bbtg-lib`, 버전 동일). | 587a |
-| E2E-V4 | `multimodule`: `inspect-batch --list`가 두 모듈의 엔트리를 `module` 필드와 함께 낸다. `plan-tests`·`derive-test-data`·`scan-test-assets`가 `--layout`으로 `src/java` 엔트리를 찾는다. JaCoCo exec가 생기고 모듈 클래스 디렉터리로 리포트가 만들어진다. `prepare-test-env --module batch-app` → F2 테스트 green, `--module cron-app` → F9 테스트 green. `multimodule-gradle`도 같은 단언을 낸다. 모듈 미지정 시 후보 목록 오류를 낸다. | 589a·b |
-| E2E-V5 | `legacy-ant`: build=ant(`.classpath` 공존), java_release=8, `runtime_image=eclipse-temurin:8-jre`, F8·F9 테스트가 `bbtg-test/java`에 생성·실행돼 green. F9는 agent fire를 쓰며 Java 8 JVM에서 `BBTG_AGENT ready … clock=yes` 신호를 낸다. 테스트 리포트는 surefire 형식 위치에 있다. JaCoCo exec·리포트가 `.bbtg/build/classes` 기준으로 만들어진다. 실행 classpath가 `classpath.txt` 순서의 명시적 `-cp`다. | 597, 588, 600, 601, 602 |
-| E2E-V6 | `legacy-eclipse`: build=eclipse, `.bbtg/build/classes` 컴파일(MS949 소스 포함), F2(Batch 4 메타 방언 판정 포함)·F9 one_shot green. `.classpath`의 `var` 항목을 하나 추가한 변형은 `--eclipse-var` 없이 `build_unsupported: eclipse classpath variable`, 있으면 green이다. | 598, 588, 589c, 603 |
+| E2E-V3 | forms `case_f2`·`case_f8`을 Gradle fixture로 실행. F8은 Java 21(`eclipse-temurin:21-jre`, agent 포함)이다. 추가로 runtime.json `build=gradle`·`strategy=copy_dependencies`·`build/bbtg-lib` 존재, classpath jar의 **artifactId 집합**이 Maven 기준 fixture와 같음을 단언한다(`target/bbtg-lib` vs `build/bbtg-lib`; Gradle 충돌 해소로 버전이 다를 수 있어 버전 차이는 INFO로 보고만 한다, R-25). | 587a |
+| E2E-V4 | `multimodule`: `inspect-batch --list`가 두 모듈의 엔트리를 `module` 필드와 함께 낸다(고정 산출물은 루트 `runtime.json` 대신 모듈별 `runtime-batch-app.json`·`runtime-cron-app.json` — 루트 `runtime.json`이 있으면 R-12 자동 레이아웃이 첫 `--list`를 그 모듈로 좁힌다, E-27). `plan-tests`·`derive-test-data`·`scan-test-assets`가 `--layout`으로 `src/java` 엔트리를 찾는다. JaCoCo exec가 생기고 모듈 클래스 디렉터리로 리포트가 만들어진다. `prepare-test-env --module batch-app` → F2 테스트 green, `--module cron-app` → F9 테스트 green. `multimodule-gradle`도 같은 단언을 낸다. 모듈 미지정 시 후보 목록 오류를 낸다. | 589a·b |
+| E2E-V5 | `legacy-ant`: build=ant(`.classpath` 공존), java_release=8, `runtime_image=eclipse-temurin:8-jre`, F8·F9 테스트가 `bbtg-test/java`에 생성·실행돼 green. F9는 agent fire(`cron4j_fire`)를 쓰며 Java 8 JVM에서 `BBTG_AGENT ready version=… sites=… clock=<batch-map agent.clock이 있으면 yes, 없으면 no>` 신호를 낸다 — cron4j F9는 시계 이동을 쓰지 않으므로 `clock=no`다(E-25). 신호는 run record에 남은 줄로 본다. 테스트 리포트는 surefire 형식 위치에 있다. JaCoCo exec·리포트가 어댑터 `class_output_dirs`(`build/classes`) 기준으로 만들어진다(R-17). 실행 classpath가 `classpath.txt` 순서의 명시적 `-cp`다. | 597, 588, 600, 601, 602 |
+| E2E-V6 | `legacy-eclipse`: build=eclipse, `.bbtg/build/classes` 컴파일(MS949 소스 포함, IDE `bin/` 미생성), F2(Batch 4 메타 방언 판정 포함)·F9 one_shot green, JaCoCo 리포트(classfiles `.bbtg/build/classes`)·`target/surefire-reports/TEST-*.xml`·entrypoint `-cp` = `classpath.txt` 순서(`/app/classes` 선두)·`check-test-code --java-release 8` ERROR 0(F-I7, E-26). `.classpath`의 `var` 항목을 하나 추가한 변형은 `--eclipse-var` 없이 `build_unsupported: eclipse classpath variable`, 있으면 green이다. | 598, 588, 589c, 603 |
 | E2E-V7 | 음성 판정 묶음(정적, Docker 불필요): 도구 JDK < release → `tool JDK` 사유. 빌드 파일 없음 → `build_unsupported: no build file`. Boot + Ant → `boot app requires maven or gradle`. Java 수준 불명 Ant → `java_level_unknown:`, `--java-release 8`이면 supported. Ant 대상 모호 → 후보 목록 사유. pom+gradle 공존 → `build_ambiguous` 경고. | 599, 600 |
 | E2E-V8 | `tests/e2e/scheduled/run_e2e.py --all --fixture tests/variants/springboot2-scheduled`. 단언 집합은 scheduled `--all`과 같다. | 586b, 588 |
 
@@ -548,7 +579,7 @@ LLM이 쓰는 Boot Dockerfile의 `FROM`은 `runtime_image`이고, jar 경로는 
 - **`ant_model` selftest:** 속성 불변성, import, `depends` 폐포, 대상 선택 5분기, fileset glob(빌드 후), 미해석 속성 사유.
 - **`eclipse_model` selftest:** kind별 처리 11행, test 속성 src 제외, 인코딩 우선순위, 매핑 플래그.
 - **`source_layout` 하네스:** Maven 모듈 재귀·profile·build-helper·부모 상속, Gradle include 리터럴·동적 폴백·sourceSets, 기존 fixture 전부 `modules == [{"path": "."…}]`·`java_release == 17`.
-- **템플릿 Java 8 컴파일 selftest:** 26개 지원 클래스, override 템플릿, agent 소스를 `javac --release 8`로 컴파일한다. classpath는 selftest가 `~/.m2`에서 찾는 JUnit 5.10.2, Spring 5.3·6.1, Spring Batch 4.3·5.1, Quartz 2.3, MySQL 드라이버, ByteBuddy다. override 템플릿은 Spring 5와 Spring 6 양쪽에서 컴파일한다. 지원 클래스 동작 selftest는 JDK 8 런타임(`/Library/Java/JavaVirtualMachines/temurin-8.jdk` 또는 `BBTG_JDK8_HOME`)에서도 실행한다. JDK 8이 없으면 SKIP을 명시한다.
+- **템플릿 Java 8 컴파일 selftest:** 26개 지원 클래스, override 템플릿, agent 소스를 `javac --release 8`로 컴파일한다. classpath는 selftest가 `~/.m2`에서 찾는 JUnit 5.10.2, Spring 5.3·6.1, Spring Batch 4.3·5.1, Quartz 2.3, MySQL 드라이버, ByteBuddy다. override 템플릿은 Spring 5와 Spring 6 양쪽에서 컴파일한다. 지원 클래스 동작 selftest는 JDK 8 런타임(기본 `~/Library/Java/JavaVirtualMachines/corretto-1.8.0_382` — `temurin-8.jdk`는 x86_64라 arm64 호스트에서 "bad CPU type", E-28 — 또는 `BBTG_JDK8_HOME`)에서도 실행한다. JDK 8이 없으면 SKIP을 명시한다.
 - **템플릿 토큰 lint:** §10.3의 표를 `java_release=8`로 템플릿 원본에 적용해 0건이어야 한다. 실수로 Java 9+ API가 다시 들어오는 회귀를 막는다.
 - **runtime 어댑터 selftest:** Boot2·Spring5 선택, `job_launch_args`, `_boot_priority`의 Boot 2 처리, REQ-581b 가짜 어댑터 계약이 그대로 통과한다.
 - **Batch 4 탐지 selftest:** `JobBuilderFactory`·`StepBuilderFactory` 추출, 경고 문구 제거 확인.
@@ -558,12 +589,12 @@ LLM이 쓰는 Boot Dockerfile의 `FROM`은 `runtime_image`이고, jar 경로는 
 
 ## 13. 문서·버전
 
-- README KO/EN에 "지원 빌드·버전" 표를 추가한다. 내용은 빌드 4종 × 런타임 3종 × Java 4종의 지원·미지원 셀과 이유다. "한계" 절은 갱신한다(Ant 호스트 요구, Eclipse 매핑 플래그, Boot+Ant·Eclipse 미지원, HTTP 파이프라인은 Maven·Gradle 단일 모듈만).
+- README KO/EN에 "지원 빌드·버전" 표를 추가한다. 행은 (빌드 4종 × 런타임 어댑터 5종(Boot 2·Boot 3·Spring 5·Spring 6·plain Java) × Java 수준)이고 열은 빌드 | 런타임 | Java | 상태 | 근거·비고다(하네스 파서 형식). **셀 규칙(R-26, E-29):** 어떤 E2E가 그 조합을 실제로 돌릴 때만 `지원`(EN `supported`), 코드 경로만 있으면 `지원(미검증)`(EN `supported (unverified)`), 설계상 막힌 조합은 `미지원(<이유>)`이다. E2E-V-DOCS가 KO/EN 셀 동일과 `지원` 셀 집합 = 하네스 `verified_cells()`(기존 하네스 조합 + `variant.json`)를 단언한다. "한계" 절은 갱신한다(Ant 호스트 요구, Eclipse 매핑 플래그, Boot+Ant·Eclipse 미지원, HTTP 파이프라인은 Maven·Gradle 단일 모듈만).
 - `docs/batch-forms.md`(REQ-580)에 "새 빌드 도구·버전을 추가할 때 고칠 위치" 절을 추가한다(빌드 어댑터·레이아웃·lint·fixture·E2E).
 - `docs/java-level-compat.md`(신규, §8.3)를 추가한다.
 - plugin version은 1.9.0이다. 정본은 `plugin.json`이고 `tests/expected_counts.py`의 `PLUGIN_VERSION`·`HARNESS_CASES`(최종 실측)·`SKILLS`와 README를 함께 갱신한다. `marketplace.json`에는 version 필드가 없으므로 추가하지 않는다(R-11).
-- README KO/EN fixture 표에 `tests/variants/*` 9종 행을 추가하고 `run_tests.FIXTURES`에 등록한다(forms E2E-F12가 두 목록의 일치를 단언, R-F9).
-- 각 SKILL.md의 `compatibility:` frontmatter를 갱신한다(예: inspect-batch "Spring Batch 4.3/5.x, Spring Boot 2.7/3.x, Java 8+").
+- README KO/EN fixture 표에 `tests/variants/*` 10종 행을 추가하고 `run_tests.FIXTURES`에 `variants/<name>` 키로 등록한다(forms E2E-F12가 두 목록의 일치를 단언, R-F9; `multimodule-gradle`도 한 행).
+- 각 SKILL.md의 `metadata.compatibility` frontmatter를 갱신한다(예: inspect-batch "Spring Batch 4.3/5.x, Spring Boot 2.7/3.x, Spring Framework 5.3/6.x, Java 8+, Maven/Gradle/Ant/Eclipse"). listener·dbjob 스킬은 Boot 전용이라 빌드가 Maven/Gradle이다.
 
 ## 14. 요구사항 역전파 요약
 
@@ -590,7 +621,7 @@ LLM이 쓰는 Boot Dockerfile의 `FROM`은 `runtime_image`이고, jar 경로는 
   - §1 기준 버전 문단을 갱신한다.
   - 사유 접두 표에 `java_level_unknown:`·`java_level_unsupported:`를 추가하고 `build_unsupported:` 설명을 갱신한다.
   - 추적 매트릭스와 Coverage 줄을 갱신한다.
-  - REQ-594 (a)의 golden 제외 필드에 `module`과 runtime 신규 필드 5종을 추가한다(R-F12).
+  - REQ-594 (a)의 golden 제외 필드에 `module`, runtime 신규 필드 7종, project 신규 필드 2종, `--list` 최상위 `build`·`modules`를 추가한다(R-F12, R-18, E-20).
 
 ## 15. 위험과 완화
 
@@ -658,3 +689,82 @@ Gemini 슬롯: `agy gemini-4-argon-high`·`gemini-3.8-flash-high`가 10분 제�
 | G-13 (I13) | 테스트 의존 버전 출처 | 이미 반영 | R-F8(`test_compat.py`). |
 
 거부한 지적: G-1~G-9(근거는 위 표).
+
+## 18. 정오표(구현 뒤, 2026-11-15)
+
+구현(계획 Task 0~24, BASE `2ed63ca` → plugin 1.9.0) 중 확정된 계획 판정 R-1~R-29와, 실행 중 드러난 차이(E-n)를 옮긴다. 본문의 해당 자리는 이 내용으로 고쳤다. 판정의 원문은 계획 Global Constraints와 SDD 기록(`.superpowers/sdd/2026-11-14-batch-forms-4d/progress.md`)이다.
+
+### 18.1 계획 판정 R-1~R-29
+
+| 판정 | 내용 | 본문 반영 |
+|---|---|---|
+| R-1 | 호스트 Gradle은 9.5.1이다(spec 초안 "gradle 8"). Gradle fixture는 래퍼 없이 PATH `gradle`로 돌고, init script는 Gradle 9에서 제거된 API를 쓰지 않는다. Gradle 9는 프로젝트 수준 `sourceCompatibility = N`을 없앴으므로 fixture는 `java { sourceCompatibility = JavaVersion.VERSION_N }` 블록을 쓰고 `java_release_of`가 블록 안 `sourceCompatibility`·`targetCompatibility`도 읽는다. | §12.1 |
+| R-2 | 모듈 `.`의 Maven 비 Boot 패키징은 두 단계(`mvn -q -DskipTests package` → `COPY_DEPS`)로 둔다(REQ-599c argv 바이트 동일). 멀티 모듈은 두 argv에 `-pl M -am`을 더하되, 실측(Task 18)으로 복사 단계는 `-DskipTests -pl M -am package dependency:copy-dependencies …` 한 reactor다. | §3.3, §3.5 |
+| R-3 | selftest 스위트 수 21 유지. 새 모듈 selftest는 `common_lib/selftest_parts/{build_adapters,source_layout,java_level,junit_runner}.py`. 템플릿 Java 8 컴파일 검사는 소유 스위트에 둔다. `SUITE_TIMEOUTS`에 `common_lib`·`run-batch-job`·`generate-listener-tests`·`generate-dbjob-tests` 300초를 더했다(CI selftest 단계 시한 65분). | §12.3 |
+| R-4 | variants 고정 산출물은 `examples/variants/<fixture>/{docker,<test_source_root>,.bbtg}`. `variant.json`의 `frozen`이 경로다. | §12.1 |
+| R-5 | `variant.json` 스키마(`name`·`base`·`drop`·`build`·`java_release`·`runtime_image`·`runtime`·`adapter`·`forms`·`base_package`·`test_source_root`·`frozen`·`lib`·`jdk`·`docker_images`·`expect`). 멀티 모듈은 최상위 `runtime`·`adapter`가 `null`이고 모듈별 값은 `expect.module_adapters`·`expect.module_runtimes`다. 공용 로더는 `tests/variant_profile.py`. | §12.1 |
+| R-6 | `J8`·`J8Http`는 `package ${PACKAGE};` 플레이스홀더를 쓰는 package-private `final class`이고 지원 클래스와 함께 복사된다. | §8.1 |
+| R-7 | stale 표식은 2행 `// bbtg-support-version: 4d`(1행 `package` 치환 안내와 충돌하지 않게). 앞 5행을 본다. 가족별 "복사 + 1행 치환 뒤 표식 유지" selftest. 일반 이름 7종 면제 2단 규칙. | §8.1 |
+| R-8 | `test_compat.ROWS` 정수 키 8·11·17·21(8·11 → wiremock-jre8-standalone 2.35.2 행, 17·21 → wiremock-standalone 3.5.4 행, 같은 dict 객체). DB 드라이버 좌표 정본은 중립 모듈 `common_lib/db_drivers.py`. inspect-stack은 Java 8 미만을 jre8 행으로 매핑한다(`test_compat.row()`는 여전히 오류). | §8.2 |
+| R-9 | E2E-V1·V8은 호스트 J17로 `mvn`을 돈다(V1 `java.version 1.8` → source/target 8, V8 `maven.compiler.release 8`). "빌드 JDK 8 + 도구 JDK 17" 조합은 selftest와 E2E-V5·V6(`BBTG_BUILD_JAVA_HOME`=J8)이 검증한다. | §6.4 |
+| R-10 | Ant·Eclipse 테스트 리포트 원본은 `<module>/.bbtg/build/test-reports/<RUN_ID>/`, 정규화 `TEST-<FQN>.xml`은 `<module>/target/surefire-reports/`. | §8.2 |
+| R-11 | `prepare-test-env --module` 후보 = `main`이 있거나 F2 XML Job이 있는 모듈(집계 `pom`·`common` 제외). 후보 둘 이상 + `--module` 없음 → `ERROR: multiple modules contain batch entry points: batch-app, cron-app — use --module <path>` + exit 2. | §9.1 |
+| R-12 | 공용 도구는 `--layout`이 없으면 `<root>/.bbtg/artifacts/test-env/runtime.json`의 `modules`를 자동으로 쓴다(`module`이 있으면 그 모듈만). 정의는 `build_cli.add_layout_arg`·`layout_from_args` 한 곳. | §5.6 |
+| R-13 | `PlainJavaAdapter`, `id = "plain_java17"` 유지, `PlainJava17Adapter` 별칭. | §7.1 |
+| R-14 | JaCoCo < 0.8.11이고 대상 `java_release ≥ 21`이면 실행기 사전 검사 `EXIT_PRECHECK`(판정 사유 아님). | §10.1 |
+| R-15 | `--fixture`·`--fixture-map` 실행은 `docs_check`를 `SKIP (docs checked by baseline run)`으로 남긴다. variants 자신의 docs 검사는 E2E-V-DOCS. | §12.4 |
+| R-16 | 각 하네스 `--self-check`가 기준 실행과 변형 실행의 케이스 id·라벨 집합이 같음을 단언한다. | §12.4 |
+| R-17 | Ant JaCoCo classfiles = `AntAdapter.class_output_dirs` = `<javac destdir>`(legacy-ant `build/classes`). `.bbtg/build/classes`는 Eclipse만. | §4.2, §12.2 |
+| R-18 | 골든 허용 추가 = runtime 7종(`build_evidence`·`modules`·`module`·`java_release`·`java_release_source`·`runtime_image`·`app_artifact`) + project 2종(`java_release`·`runtime_image`). 정본 `RUNTIME_FIELDS_4D`·`PROJECT_FIELDS_4D`. | §3.1, §9.2, §14 |
+| R-19 | 기대 red 매니페스트 `tests/expected_red.py`(`EXPECTED_RED`): 든 케이스는 XFAIL(exit 0), 통과하면 "unexpected pass" 실패. Task 24 끝에 `EXPECTED_RED == {}`(variants `--self-check`가 고정). | §12.2 |
+| R-20 | `coverage_tools.package_command(build, runtime)`는 파일 시스템을 보지 않는 고정 argv(`legacy_argv`)다. 실행기는 `adapter.package(...)`를 쓴다. | §3.2, §3.3 |
+| R-21 | Gradle `Module.name`은 루트면 `rootProject.name`, 그 밖은 선행 콜론 포함 project path. 작업 경로는 `source_layout.gradle_task_path(module, task)` 하나로만 만든다. | §5.3 |
+| R-22 | `ClasspathResult`의 경로와 runtime.json `app_artifact`·`lib_dir`는 프로젝트 루트 기준 상대이고 모듈 접두를 포함한다. `render_dockerfile`은 그대로 COPY 원본으로 쓴다. | §3.1, §9.2 |
+| R-23 | 패키징 의도는 `boot_fat_jar`·`plain_jar` 둘뿐이다. `EclipseAdapter.package(..., "plain_jar", opts)`가 컴파일·리소스 복사를 하고 `runtime_classpath`가 `classes_dir`을 돌려준다. | §3.1 |
+| R-24 | `registry.classify(root, override=None, opts=None)`·`BuildAdapter.detect(root, opts=None)`. `--ant-file`이 가리키는 파일이 있으면 루트 `build.xml`이 없어도 Ant다. | §3.1, §4.1 |
+| R-25 | E2E-V3의 jar 집합 비교는 artifactId 기준, 버전 차이는 보고만. | §12.2 |
+| R-26 | README 지원 표 셀 규칙(`지원`·`지원(미검증)`·`미지원(<이유>)`), Gradle × Boot 2 fixture는 두지 않는다(`지원(미검증)`). E2E-V-DOCS가 `지원` 셀 = 검증 셀을 단언. | §13 |
+| R-27 | junit_runner 테스트 의존에 RestAssured 없음(생성 배치·스케줄·리스너·DB 잡 테스트는 RestAssured를 쓰지 않음). `rest_assured`는 inspect-stack 안내용으로 `ROWS`에 남는다. | §8.2 |
+| R-28 | `BuildOptions.run_id`·`dialect`(실행기가 `runtime.json` `db_type`으로 채움, P-7). 계약 selftest가 매개변수 이름을 대조한다. | §3.1 |
+| R-29 | 테스트 의존 획득은 `build_adapters/maven.py`의 `copy_artifacts(coords, dest, runner=None)`. `junit_runner.ensure_test_lib`은 `copier` 주입만 받고 `mvn` 토큰이 없다(`scan_build` 대상). | §8.2 |
+
+### 18.2 구현 중 드러난 차이(E-n)
+
+| id | 내용 | 출처 | 본문 반영 |
+|---|---|---|---|
+| E-1 | `BuildAdapter` 계약 메서드는 모두 `root`를 첫 인자로 받고, `runtime_classpath`는 `resolve`·`runner`, `test_step`은 `test_classes: str`·`invocation: dict`·`sys_props: list`, `test_reports_dir`는 `task`를 받는다. `legacy_argv`가 추가됐다. | Task 4, P-20 | §3.1 |
+| E-2 | `BuildOptions` 필드 = §10.1 플래그 snake_case(목록형은 복수형 `maven_profiles`·`ant_properties`·`eclipse_vars`·`eclipse_userlibs`) + `run_id`·`dialect`. 정본 `build_adapters/base.py`의 `FLAG_TO_FIELD`. | P-4, Task 14 | §3.1 |
+| E-3 | Gradle 테스트 단계는 `--init-script bbtg-test-init.gradle -Dbbtg.test.forward=<keys>`로 `-D`를 포크된 Test JVM에 옮긴다(없으면 생성 테스트가 `test.*` 프로퍼티를 받지 못해 실행 0건 — E2E-V3에서 드러남). | Task 23 P2 | §3.1 |
+| E-4 | runtime.json `jar`는 프로젝트 루트 기준 상대(빌드 전 `None`)로 유지하고 모듈 접두 경로는 `app_artifact`에만 둔다(P-1 전제 정정 — `jar`는 원래 절대 경로가 아니었다). | Task 14 판정 | §3.1, §9.1 |
+| E-5 | 멀티 모듈 Maven 복사 단계 argv(R-2 참조). | Task 18 | §3.3, §3.5 |
+| E-6 | 새 `build_unsupported:` 문구 3개: `maven pom unreadable: %s`(깨진 pom — "no build file"로 접으면 오도), `ant build file unreadable: %s`, `eclipse classpath unreadable: %s`. 구현 중 쓰인 임시 문구는 모두 제거됐다. | Task 4·19·20 | §4.2, §4.4, §11 |
+| E-7 | Ant `<javac>`가 줄 번호를 남기지 않으면(기본 debug off, 또는 `debuglevel`에 `lines` 없음) agent 사이트를 찾지 못하고 준비 시한 초과로 조용히 실패한다 → 판정 단계 사유 `trigger_unavailable: ant <javac> compiles without line numbers (debug off or debuglevel without lines) — bbtg agent sites are matched by source line; set debug="true" on <javac>`(마지막 `-g` 계열 `<compilerarg>` 우선, 예상 밖 예외도 이 사유로 fail closed). | Task 23 P12, fix M1·M2 | §4.2, §11 |
+| E-8 | Ant `runtime_classpath(resolve=True)`는 산출물이 없으면 Ant 대상을 먼저 돈다. 빌드 뒤 classpath가 정적 예측과 다르면 사전 검사 실패. `--ant-file`이 없는 파일이면 E-6 사유(조용한 폴백 없음). | Task 19·23 P9 | §4.3 |
+| E-9 | Eclipse 소스 인코딩은 가장 구체적인 키 우선(파일 → 폴더 → 소스 루트 → 프로젝트 → UTF-8). 초안 §4.4의 "`encoding/<project>` 먼저"는 Eclipse 의미와 반대였다. | Task 20 판정(P-20 수정) | §4.4 |
+| E-10 | Spring 메이저는 명시 버전이 없으면 Boot 부모에서 추론(Boot 3 → 6, Boot 2 → 5), `--boot-major`에서는 추론하지 않음, 추가 점수 없음. | Task 6 판정 | §6.2 |
+| E-11 | `--build-java-home`(또는 `BBTG_BUILD_JAVA_HOME`)의 JDK env는 패키징과 테스트 단계 모두에 적용하고, 플래그가 없으면 env를 바꾸지 않는다. | Task 16 판정 | §6.4 |
+| E-12 | 도구 JDK에 javac가 없으면 `build_unsupported: tool JDK javac not found (use --tool-java-home)`(전에는 "tool JDK 0 < required 17"). | Task 5·16 | §6.4, §11 |
+| E-13 | 도구 JDK(≥ 17) 검사는 bbtg가 직접 javac·launcher를 돌리는 곳(Ant·Eclipse 컴파일·테스트·Console Launcher, `--build-agent`·`--build-override` 사전 단계)에만 적용한다. Maven·Gradle 실행기 경로에 무조건 검사를 두면 회귀다. `run-scheduled-job`의 agent·override javac는 `--javac` > `--tool-java-home`/`BBTG_TOOL_JAVA_HOME` 순이고 `JAVA_HOME`(빌드 JDK 8일 수 있음)을 쓰지 않는다. | Task 16 판정, Task 23 P10 | §6.4 |
+| E-14 | MariaDB + Batch 4 메타 스키마 대체는 버전 증거로 판정한다(jar 조회는 증거 없을 때 보조). | Task 7 판정 | §7.3 |
+| E-15 | `BatchLauncher`는 메타 방언 규칙을 인라인으로 둔다(2차·3a·3b 생성기가 `BatchMeta` 없이 `BatchLauncher`를 복사하므로). `TestSchema`·`SchemaDb`·`Db`·`BatchMeta`는 `J8` 대신 파일 안 private 헬퍼. | Task 7·8 판정 | §8.1 |
+| E-16 | stale 검사 2단 규칙(일반 이름 7종 면제 조건, 그 밖 이름은 항상 표식 요구). 4c 사본 26종이 모두 stale로 판정된다. | Task 10 판정 | §8.1 |
+| E-17 | Java 8 변환 목록은 `javac --release 8` 오류 + `--release 17` 컴파일 + JDK 8 API 검사 + 정규식 스캔의 합집합이다(`record` 파싱 연쇄가 javac 오류를 가림). §10.3 토큰 표에 `Duration.toSeconds`·`Matcher.appendReplacement(StringBuilder)`·`Class.getPackageName`·`PrintStream`/`URLDecoder`/`URLEncoder` `Charset` 오버로드·기존 변수 try-with-resources·익명 클래스 다이아몬드를 더했다. 수신자 타입을 모르면 잡지 않는 쪽(거짓 음성은 `javac --release`가 막음). `J8.*` 정적 헬퍼 호출은 금지 토큰이 아니다(P-2). agent의 `StackWalker`·`transform(Module, …)`·`getPlatformClassLoader`는 Java 8 대체(5인자 transform, 스레드 스택, 리플렉션 플랫폼 로더)로 바꿨고, Java 9+에서는 `Proxy`로 6인자 transform을 받아 ByteBuddy에 위임한다. | Task 0·11·12 판정 | §8.1, §10.2, §10.3 |
+| E-18 | 하위 모듈 `prepare-test-env`는 패키징 뒤 runtime.json `jar`·`jar_digest`를 그 모듈 jar로 기록하고, Gradle 하위 모듈 `--resolve-classpath`의 `app_artifact`는 정적 예측이 아니라 빌드된 jar다. `jar_content_digest`는 디렉터리(Eclipse `classes_dir`)도 계산한다. | Task 23 P4·P5·P13 | §9.1 |
+| E-19 | compose 해석(`docker compose config`)은 selftest가 아니라 E2E-V4가 검증한다. | P-20 | §9.2 |
+| E-20 | `inspect-batch --list` 최상위 `build`·`modules`도 골든 허용 추가다(`tests/forms_golden.py`의 `LIST_FIELDS_4D`). | Task 15 | §9.2, §14 |
+| E-21 | 하위 모듈 실행: launch-argv의 compose 경로는 절대 경로(테스트 JVM 작업 디렉터리가 모듈), `forms-probe.json` 낡음 검사는 범위 안 `probe.required` 맵이 있을 때만, 비밀 env는 Ant·Eclipse `test_step` 생성 전에 합침, cron4j 작업이 바깥 클래스의 static 중첩 클래스여도 `execute` 본문으로 해석, Boot 2 `batch_job`의 `launch.property`는 `spring.batch.job.names`. | Task 23 P1·P6·P7·P8·P11 | §10.1 |
+| E-22 | `multimodule(-gradle)/batch-app`은 Spring 5.3.39 + Batch 4.3.10(`JobBuilderFactory` 형식), 기대 어댑터 `spring5`(Spring 6은 Java 17 필요 — Java 11 축 우선). | Task 1 판정 | §12.1 |
+| E-23 | F9는 `spring`(비 Boot) 런타임에서 `one_shot`만 받는다. Spring 앱의 cron4j·cron-utils 루프는 지원하지 않고, Spring `CronExpression` 자체 루프는 4c처럼 `form_unknown`, 그 `main`의 one_shot 행도 거른다(REQ-502c). | Task 20 판정 | §12.1 |
+| E-24 | fixture 보강(테스트 범위·런타임 폐포만, 업무 소스 불변): Gradle `junit-platform-launcher:1.10.2`, 멀티 모듈 테스트 범위 JUnit, `legacy-ant` `debug="true"`, `legacy-eclipse` Batch 4.3 런타임 폐포. REQ-535는 도구가 실행 중 fixture를 고치는 것을 금지하며 작성자의 fixture 결함 수정은 대상이 아니다. | Task 23 판정 | §12.1 |
+| E-25 | REQ-588b·E2E-V5의 "`clock=yes`"는 "`clock=<batch-map agent.clock 유무>`"로 고친다. 4c 설계상 agent 시계는 F9 `hand_rolled`에만 쓰이고 cron4j F9는 `cron4j_fire` 사이트를 쓰므로 `clock=no`가 정답이다. **알려진 공백:** Java 8 JVM에서 시계 이동 경로(ClockInstaller)를 E2E로 도는 fixture는 없다(Java 17 forms E2E-F9-HR·HRC만). | Task 23 판정 | §12.2 |
+| E-26 | E2E-V6 단언에 JaCoCo·`TEST-*.xml`·`-cp` 순서·check-test-code를 더했다. | F-I7, P-20 | §12.2 |
+| E-27 | 멀티 모듈 고정 산출물은 루트 `runtime.json`을 두지 않고 `runtime-batch-app.json`·`runtime-cron-app.json`·`mm-parent.json`으로 기록한다. | Task 23 Gap2 | §12.2 |
+| E-28 | JDK 8 경로는 `corretto-1.8.0_382`(`temurin-8.jdk`는 x86_64라 arm64 호스트에서 실행 불가). 하네스 `tests/variant_profile.py JDK_HOMES`와 selftest 기본값이 이 경로다. | Task 0 판정 | §12.3 |
+| E-29 | README 지원 표는 하네스 파서 형식(빌드 \| 런타임 \| Java \| 상태 \| 근거·비고, 런타임 = 어댑터 5종)으로 쓴다. 초안의 "빌드 × 런타임 3종 행, Java 열" 형식 대신 `지원` 셀 집합을 기계적으로 대조할 수 있는 형식을 택했다. | Task 2·24 | §13 |
+| E-30 | 결정적 시계 `BBTG_FIXED_NOW`: `detect_quartz_plain._now()`가 읽고 `tests/run_tests.py`·`tests/forms_golden.py`가 `2026-01-01T12:00:00Z`로 설정한다(java-quartz 하트비트 크론이 guard 창에 들면 골든 판정이 흔들리던 4c부터의 불안정). | Task 22·23 | — (하네스) |
+| E-31 | run-* 사전 검사는 모듈의 `test_source_root`(Ant·Eclipse는 `bbtg-test/java`) 아래에서 stale 지원 클래스·미지원 테스트를 찾는다. | Task 23 carry | §10.1 |
+| E-32 | `ScheduledLauncher`는 SUT의 `BBTG_AGENT ready version= sites= clock=` 줄(고정 형식 앞부분만)을 run record에 남기고, 정지 기록과 "SUT exited before effect" 꼬리는 클래스 `redact()`를 거친다(scheduled 비밀 마스킹). | Task 23 P3·P3s | §10.2 |
+
+### 18.3 검증
+
+최종 회귀 수치(run_tests·selftests·골든·lint·다섯 기존 E2E `--all`·forms `--regression`·variants `--all`·누수 게이트)는 요구사항명세 추적 매트릭스의 `Coverage(4d)` 줄과 `tests/e2e/variants/README.md` "실측" 절에 있다.

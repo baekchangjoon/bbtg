@@ -1,7 +1,7 @@
 name: ci
 
 # main 으로의 모든 push/PR 에서 전체 스킬 검증을 실행한다.
-# - tests: tree-sitter 를 설치한 정식 경로 (fixture 161케이스 + 스킬 selftest 21스위트)
+# - tests: tree-sitter 를 설치한 정식 경로 (fixture 241케이스 + 스킬 selftest 21스위트)
 # - compat-py39: Python 3.9 문법 게이트 + tree-sitter 없는 regex 폴백 경로의 selftest
 on:
   push:
@@ -41,8 +41,8 @@ jobs:
       - name: Fixture tests (tests/run_tests.py)
         run: python tests/run_tests.py --output-md fixture-results.md
       - name: Skill selftests (tests/run_selftests.py)
-        # 스위트 시한 합(tests/run_selftests.py SUITE_TIMEOUTS: 19 × 120 + 300 + 300 = 2880초 = 48분)보다 크게
-        timeout-minutes: 50
+        # 스위트 시한 합(tests/run_selftests.py SUITE_TIMEOUTS: 15 × 120 + 6 × 300 = 3600초 = 60분)보다 크게
+        timeout-minutes: 65
         run: python tests/run_selftests.py
       - name: Mutation-gate selftest (Docker path, full)
         if: matrix.python == '3.12'

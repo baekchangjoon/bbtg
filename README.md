@@ -88,8 +88,8 @@ BBTG가 실행되는 환경에 아래 프로그램이 필수적으로 설치되�
 |---------|------|------------|
 | Python 3.9+ | 정적 분석 스킬 실행 (최소 3.9 — CI 가 3.9 문법 게이트를 돌립니다. 3.12/3.13 은 CI 테스트 매트릭스) | [python.org](https://www.python.org/downloads/) |
 | Docker Desktop 또는 Docker Engine + Compose | 테스트 서버/DB/WireMock 환경 구성 | [docker.com](https://www.docker.com/products/docker-desktop/) |
-| Java (JDK) | 테스트 빌드 및 실행. 대상 프로젝트의 Java 버전에 맞춰 설치. **배치·스케줄·리스너·DB 저장 잡 파이프라인은 호스트 JDK 17 필수** | [adoptium.net](https://adoptium.net/) |
-| Gradle 또는 Maven | 프로젝트 빌드 시스템. 의존성 검사는 Maven·Gradle 모두 지원하고, 샘플 fixture 와 E2E 는 Maven 을 씁니다 | 대상 프로젝트에 포함 |
+| Java (JDK) | 테스트 빌드 및 실행. 대상 프로젝트의 Java 버전에 맞춰 설치. **배치·스케줄·리스너·DB 저장 잡 파이프라인은 호스트 JDK 17 이상 필수**(대상 SUT는 Java 8~21. SUT 빌드에 다른 JDK를 쓰려면 `--build-java-home`) | [adoptium.net](https://adoptium.net/) |
+| Gradle 또는 Maven (배치 파이프라인은 Ant·Eclipse 프로젝트도 지원) | 프로젝트 빌드 시스템. 배치 파이프라인의 빌드·버전 범위는 [지원 빌드·버전](#지원-빌드버전) 표를 참고하십시오. Ant 프로젝트는 호스트에 Apache Ant 1.10+(`ant` 또는 `ANT_HOME`)가 필요합니다 | 대상 프로젝트에 포함 |
 | (선택) `skills/.env` | `triage-ci-failures` 전용. `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_TOKEN`, `GITHUB_TOKEN` | 이 스킬은 Jira 이슈에 댓글을 달고 상태를 전이하는 **쓰기** 작업을 수행하므로, 사용하지 않으면 파일을 만들지 않습니다 |
 
 대상 프로젝트에는 생성된 테스트가 사용하는 테스트 의존성 — JUnit 5(Jupiter), RestAssured, 대상 DB 의 JDBC 드라이버, 외부 HTTP 연동을 스텁하는 경우 WireMock(`org.wiremock:wiremock-standalone`) — 이 `pom.xml`/`build.gradle` 에 이미 선언되어 있어야 합니다. OpenTelemetry Java Agent JAR 은 Pre-Step 에서 `target/otel-agent/` 로 내려받습니다(인터넷 접근 필요). BBTG 는 빌드 파일에 의존성을 자동으로 추가하지 않습니다. 없으면 생성된 테스트가 컴파일되지 않으므로 먼저 추가하십시오.
@@ -115,7 +115,7 @@ Claude Code 세션에서 bbtg 디렉토리를 로컬 마켓플레이스로 등�
 /plugin install bbtg@bbtg
 ```
 
-현재 플러그인 버전은 **1.8.0** 입니다(`.claude-plugin/plugin.json`). 플러그인 개발자는 소스를 갱신한 뒤 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
+현재 플러그인 버전은 **1.9.0** 입니다(`.claude-plugin/plugin.json`). 플러그인 개발자는 소스를 갱신한 뒤 `.claude-plugin/plugin.json` 의 `version` 을 올리고 `/plugin` 에서 update 해야 설치본이 바뀝니다. 같은 버전으로는 갱신되지 않습니다.
 
 설치하면 스킬 29개(`generate-tests`, `run-tests`, `generate-batch-tests`, `generate-scheduled-tests`, `generate-listener-tests`, `generate-dbjob-tests` 오케스트레이션 6종 + `run-dbjob-tests` 를 포함한 분석·실행·운영 20종 + 부하 테스트 3종)와
 슬래시 커맨드(`/bbtg:create`, `/bbtg:run`)가 자동 등록됩니다.
@@ -451,19 +451,19 @@ BBTG는 대상 프로젝트 루트에 다음 디렉토리와 파일을 생성합
 
 | 형태 | 내용 | runtime | 트리거 수단 | 격리 모드 | 상태 | 한계 |
 |---|---|---|---|---|---|---|
-| F1 | Spring Boot 기반 Spring Batch | boot | 프로세스 1회 실행 | shared_db+tid | supported | Batch 4.x 미지원 |
-| F2 | Boot 없이 Spring 컨텍스트를 띄우는 Spring Batch | spring | 프로세스 1회 실행(`main`·`CommandLineJobRunner`), 설정은 `-D`·overlay | shared_db+tid | supported(4a) | Maven·MySQL/MariaDB만, `JobOperator` 전용 시작·`tablePrefix`·하드코딩 JDBC URL·코드에 박힌 외부 URL 미지원, 생성 전 `--probe-forms` 필수(재빌드하면 다시) |
-| F3 | Boot 없는 Spring Quartz | spring | 설정값 크론 재정의, JDBC nudge, 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | Maven·MySQL/MariaDB만(비 Boot PostgreSQL 미지원), 클러스터 Quartz·비기본 테이블 접두(`tablePrefix`)·식으로 정한 스케줄러 이름 미지원 |
+| F1 | Spring Boot 기반 Spring Batch | boot | 프로세스 1회 실행 | shared_db+tid | supported | Boot 2.7 + Batch 4.3, Boot 3 + Batch 5.x(6.x는 탐지만) |
+| F2 | Boot 없이 Spring 컨텍스트를 띄우는 Spring Batch | spring | 프로세스 1회 실행(`main`·`CommandLineJobRunner`), 설정은 `-D`·overlay | shared_db+tid | supported(4a) | MySQL/MariaDB만, `JobOperator` 전용 시작·`tablePrefix`·하드코딩 JDBC URL·코드에 박힌 외부 URL 미지원, 생성 전 `--probe-forms` 필수(재빌드하면 다시) |
+| F3 | Boot 없는 Spring Quartz | spring | 설정값 크론 재정의, JDBC nudge, 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | MySQL/MariaDB만(비 Boot PostgreSQL 미지원), 클러스터 Quartz·비기본 테이블 접두(`tablePrefix`)·식으로 정한 스케줄러 이름 미지원 |
 | F4 | Spring Boot Quartz | boot | 주입·프로퍼티·JDBC nudge | db_per_test | supported | — |
-| F5 | 순수 Java Quartz | plain | 설정값 크론 재정의(`-D`·env·overlay), JDBC nudge, 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | Maven·MySQL/MariaDB만(비 Boot PostgreSQL 미지원), 클러스터 Quartz·비기본 테이블 접두 미지원 |
+| F5 | 순수 Java Quartz | plain | 설정값 크론 재정의(`-D`·env·overlay), JDBC nudge, 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | MySQL/MariaDB만(비 Boot PostgreSQL 미지원), 클러스터 Quartz·비기본 테이블 접두 미지원 |
 | F6a | Boot 시작 시 무한루프(Runner·초기화 메서드·Ready 리스너) | boot | 관측 후 정지 | db_per_test | supported(4a) | 루프 탐지는 1단계 호출까지, inline 초기화 루프 미지원, SUT 컨테이너는 샌드박스 밖(2차 `scheduled` 서비스 공유) |
 | F6b | Boot `@Scheduled`(설정 파일 시각) | boot | 프로퍼티·주입 | db_per_test | supported | — |
 | F6c | Boot `@Scheduled`(하드코딩 시각) | boot | 주입 | db_per_test | supported | — |
 | F7 | Boot Timer·Executor | boot | 설정값 지연·주기·크론 재정의, 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | 하드코딩 `SchedulingConfigurer` 등록·람다 안 등록·디버그 정보 없이 빌드된 클래스 미지원 |
-| F8 | 순수 Java Timer·Executor | plain | 설정값 재정의(`-D`·env·overlay), 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | Maven·MySQL/MariaDB만(비 Boot PostgreSQL 미지원), 람다 안 등록 미지원, 코드에 박힌 외부 URL은 WireMock 포트의 `http`만 |
-| F9 | 순수 Java `main` 크론(cron-utils·cron4j 루프, 시각 비교 루프, 1회 실행형 `main`) | plain | 설정값 크론·시각 재정의(`-D`·env·overlay), 하드코딩 크론은 agent 첫 발화 당김, 하드코딩 시각 비교는 agent 시계 이동, 1회 실행형은 프로세스 1회 실행 | db_per_test | supported(4c) | Maven 단일 모듈·MySQL/MariaDB만, 분 단위 방언(unix 크론·분 단위 시각)은 발화가 다음 분 경계로 밀려 최대 59초 + lead 대기, 시계 이동은 앱 범위 클래스의 시각 읽기만·폴링 간격 < 비교 창일 때만, cron4j 2.2.5·cron-utils 9.2.0/9.2.1만, cron4j `scheduleFile` 미지원, Spring `CronExpression` 자체 루프는 `form_unknown`, 1회 실행형은 생성 전 `--probe-forms` 필수 |
+| F8 | 순수 Java Timer·Executor | plain | 설정값 재정의(`-D`·env·overlay), 하드코딩 시각은 agent 즉시 실행 | db_per_test | supported(4b) | MySQL/MariaDB만(비 Boot PostgreSQL 미지원), 람다 안 등록 미지원, 코드에 박힌 외부 URL은 WireMock 포트의 `http`만 |
+| F9 | 순수 Java `main` 크론(cron-utils·cron4j 루프, 시각 비교 루프, 1회 실행형 `main`) | plain | 설정값 크론·시각 재정의(`-D`·env·overlay), 하드코딩 크론은 agent 첫 발화 당김, 하드코딩 시각 비교는 agent 시계 이동, 1회 실행형은 프로세스 1회 실행 | db_per_test | supported(4c) | MySQL/MariaDB만, 분 단위 방언(unix 크론·분 단위 시각)은 발화가 다음 분 경계로 밀려 최대 59초 + lead 대기, 시계 이동은 앱 범위 클래스의 시각 읽기만·폴링 간격 < 비교 창일 때만, cron4j 2.2.5·cron-utils 9.2.0/9.2.1만, cron4j `scheduleFile` 미지원, Spring `CronExpression` 자체 루프는 `form_unknown`, 1회 실행형은 생성 전 `--probe-forms` 필수 |
 
-비 Boot 앱(F2) 사전 준비: Maven 빌드(`mvn package`), `copy-dependencies`를 위한 Maven 저장소 접근, `prepare-test-env --resolve-classpath`, 생성 전 `run-batch-job --probe-forms`. 형태를 더하는 절차는 [`docs/batch-forms.md`](docs/batch-forms.md).
+비 Boot 앱(F2) 사전 준비: SUT 빌드(Maven `mvn package`, Gradle, Ant — Eclipse 프로젝트는 bbtg가 컴파일), 의존 jar 복사를 위한 Maven 저장소 접근, `prepare-test-env --resolve-classpath`, 생성 전 `run-batch-job --probe-forms`. 형태를 더하는 절차는 [`docs/batch-forms.md`](docs/batch-forms.md).
 
 F9 사전 준비: `mvn package` 뒤 `prepare-test-env --resolve-classpath`(cron 라이브러리 버전이 `runtime.json` `cron_libs`에 기록됨), batch-map은 선택자 `inspect-batch --cron-main <main FQN>#<작업 메서드>@<k>`(k = 같은 `main` 안 등록 순서, 0부터)로 만든다. 상주형(cron-utils·cron4j·시각 비교 루프)은 `run-scheduled-job`으로, 1회 실행형은 `run-batch-job --probe-forms` 뒤 `run-batch-job`으로 실행한다. 하드코딩 크론·시계 이동·동거 크론 무력화가 있으면 `run-scheduled-job --build-agent`. 시계 이동의 lead는 `--fire-lead`(기본 30초)가 기준값이다.
 
@@ -472,6 +472,99 @@ F3·F5·F7·F8 사전 준비: `mvn package` 뒤 `prepare-test-env`, 하드코딩
 > **agent 경로는 그레이박스입니다.** 하드코딩 시각의 Timer·Executor·`TaskScheduler`·Quartz RAM 작업은 bbtg Java agent(`-javaagent`)를 SUT JVM에 연결해 첫 실행을 앞당기고, 동거 작업은 등록을 무시하게(suppress) 하거나 Quartz Job을 일시 정지합니다. agent는 SUT 소스·빌드 파일·설정 파일을 바꾸지 않지만 SUT JVM 안에서 등록 호출을 가로채므로, agent를 붙인 실행의 결과는 순수한 블랙박스 결과가 아닙니다. 설정값 재정의와 Quartz JDBC nudge 경로에는 agent를 붙이지 않습니다(동거 작업 무력화에 agent가 필요한 진입점은 예외 — Boot `@Scheduled` 주입 경로 포함). F9에서는 agent가 cron4j `Scheduler`·cron-utils `ExecutionTime` 호출도 가로챕니다: 대상 크론의 첫 발화를 당기거나(`cron4j_fire`·`cronutils_fire`) 같은 `main`의 동거 크론 등록을 무시합니다(`cron4j_suppress`·`cronutils_suppress`). 시각을 직접 비교하는 루프는 앱 범위(`clock.scope`) 클래스 안의 `System.currentTimeMillis()`·`Instant.now()`·`LocalTime.now()` 등 시각 읽기를 오프셋을 더한 값으로 바꿔(시계 이동) 비교 시각에 닿게 합니다. 이동은 SUT 프로세스 안에만 있고 컨테이너 종료로 원복되며, 앱이 기록하는 시각 컬럼도 이동된 값입니다.
 
 > **알려진 제약 (비밀값 전달):** 배치·스케줄·리스너·DB 잡 실행기(`run-batch-job`·`run-scheduled-job`·`run-listener-tests`·`run-dbjob-tests`)는 테스트 DB 비밀번호를 argv가 아니라 환경 변수(`BBTG_DB_PASSWORD`·`BBTG_DB_ADMIN_PASSWORD`·`MYSQL_PWD`)로 넘깁니다. 4c 이전에 생성한 지원 클래스(`TestSchema` 등)는 env 폴백이 없어 실행기가 exit 3으로 거부하므로 다시 생성하십시오. 1차 HTTP API 파이프라인(`run-tests`)은 아직 `-Dtest.db.password`를 Maven/Gradle argv로 넘깁니다(생성된 HTTP 테스트가 `System.getProperty`로 읽음). 이 경로의 env 이행은 템플릿 폴백과 사전 검사를 함께 바꾸는 별도 작업으로 남아 있습니다.
+
+## 지원 빌드·버전
+
+배치·스케줄·리스너·DB 저장 잡 파이프라인(`inspect-batch`·`prepare-test-env`·`run-*`·`generate-*-tests`)이 다루는 빌드 도구·런타임·Java 수준의 조합입니다. 상태 칸의 뜻은 다음과 같습니다.
+
+- `지원`: 그 조합을 실제로 돌리는 E2E가 있습니다(근거 칸에 케이스와 fixture).
+- `지원(미검증)`: 판정·패키징·실행 코드 경로는 있지만 그 조합을 돌리는 E2E가 없습니다.
+- `미지원(<이유>)`: 설계상 막힌 조합입니다. 판정 단계에서 사유를 붙여 생성하지 않습니다.
+
+런타임 칸은 판정되는 런타임 어댑터입니다(Boot 2 = Spring Boot 2.7·Batch 4.3, Boot 3 = Spring Boot 3.x·Batch 5.x, Spring 5 = Boot 없는 Spring 5.3, Spring 6 = Boot 없는 Spring 6.x, plain Java = Spring 없는 순수 Java). Boot 3·Spring 6은 Java 17 이상에서만 돌기 때문에 Java 8·11 행이 없습니다. 1차 HTTP API 파이프라인(`generate-tests`·`run-tests`)의 범위는 이 표와 별개이며 Maven·Gradle 단일 모듈, `src/main/java`만 다룹니다.
+
+| 빌드 | 런타임 | Java | 상태 | 근거·비고 |
+|---|---|---|---|---|
+| Maven | Boot 2 | 8 | 지원 | E2E-V1(`springboot2-batch`, batch E2E 전체), E2E-V8(`springboot2-scheduled`, scheduled E2E 전체) |
+| Maven | Boot 2 | 11 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Maven | Boot 2 | 17 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Maven | Boot 2 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Maven | Boot 3 | 17 | 지원 | batch·scheduled·listener·dbjob E2E(`springboot-*`) |
+| Maven | Boot 3 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Maven | Spring 5 | 8 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Maven | Spring 5 | 11 | 지원 | E2E-V2(`spring5-batch-plain`·`spring5-quartz-plain`), E2E-V4(`multimodule` batch-app) |
+| Maven | Spring 5 | 17 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Maven | Spring 5 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Maven | Spring 6 | 17 | 지원 | forms E2E-F2·F3(`spring-batch-plain`·`spring-quartz-plain`) |
+| Maven | Spring 6 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Maven | plain Java | 8 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Maven | plain Java | 11 | 지원 | E2E-V4(`multimodule` cron-app) |
+| Maven | plain Java | 17 | 지원 | forms E2E-F5·F8·F9(`java-quartz`·`java-executor`·`java-cron-main`) |
+| Maven | plain Java | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | Boot 2 | 8 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | Boot 2 | 11 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | Boot 2 | 17 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | Boot 2 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | Boot 3 | 17 | 지원(미검증) | `springboot-jpa`는 HTTP 파이프라인 fixture라 배치 경로는 E2E 없음 |
+| Gradle | Boot 3 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | Spring 5 | 8 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | Spring 5 | 11 | 지원 | E2E-V4(`multimodule-gradle` batch-app) |
+| Gradle | Spring 5 | 17 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | Spring 5 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | Spring 6 | 17 | 지원 | E2E-V3(`gradle-batch-plain`) |
+| Gradle | Spring 6 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | plain Java | 8 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | plain Java | 11 | 지원 | E2E-V4(`multimodule-gradle` cron-app) |
+| Gradle | plain Java | 17 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Gradle | plain Java | 21 | 지원 | E2E-V3(`gradle-java-executor`, `eclipse-temurin:21-jre`) |
+| Ant | Boot 2 | 8 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Ant | Boot 2 | 11 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Ant | Boot 2 | 17 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Ant | Boot 2 | 21 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Ant | Boot 3 | 17 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Ant | Boot 3 | 21 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Ant | Spring 5 | 8 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Ant | Spring 5 | 11 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Ant | Spring 5 | 17 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Ant | Spring 5 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Ant | Spring 6 | 17 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Ant | Spring 6 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Ant | plain Java | 8 | 지원 | E2E-V5(`legacy-ant`). 호스트에 `ant` 또는 `ANT_HOME` 필요 |
+| Ant | plain Java | 11 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Ant | plain Java | 17 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Ant | plain Java | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Eclipse | Boot 2 | 8 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Eclipse | Boot 2 | 11 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Eclipse | Boot 2 | 17 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Eclipse | Boot 2 | 21 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Eclipse | Boot 3 | 17 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Eclipse | Boot 3 | 21 | 미지원(Boot fat jar는 Maven·Gradle 플러그인으로만) | Boot fat jar는 Maven·Gradle 플러그인으로만 만든다 |
+| Eclipse | Spring 5 | 8 | 지원 | E2E-V6(`legacy-eclipse`, MS949 소스 포함) |
+| Eclipse | Spring 5 | 11 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Eclipse | Spring 5 | 17 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Eclipse | Spring 5 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Eclipse | Spring 6 | 17 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Eclipse | Spring 6 | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Eclipse | plain Java | 8 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Eclipse | plain Java | 11 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Eclipse | plain Java | 17 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+| Eclipse | plain Java | 21 | 지원(미검증) | 코드 경로는 있으나 이 조합을 돌리는 E2E가 없음 |
+
+### 한계 / 알려진 제약 (빌드·버전)
+
+- **빌드 판정 순서:** `--build` → Gradle → Maven → Ant → Eclipse. `pom.xml`과 `build.gradle`이 함께 있으면 Gradle을 쓰고 경고 `build_ambiguous`를 남깁니다. 빌드 파일이 없으면 `build_unsupported: no build file`입니다.
+- **Ant:** 호스트에 Apache Ant 1.10 이상이 있어야 합니다(`ant`가 PATH에 있거나 `ANT_HOME` 지정). bbtg는 Ant를 내려받지 않으며, 없으면 `build_unsupported: ant not found (install Apache Ant 1.10+ or set ANT_HOME)`입니다. 빌드 파일 위치는 `--ant-file`, 대상은 `--ant-target`, 속성은 `--ant-property K=V`로 지정합니다(`--ant-property` 값은 argv에 보이므로 비밀값을 넣지 마십시오). agent 경로(하드코딩 시각·cron 발화)는 `<javac debug="true">`로 줄 번호를 남긴 빌드에서만 생성합니다.
+- **Eclipse:** `.classpath`의 워크스페이스·변수·사용자 라이브러리 항목은 매핑 플래그 3종으로 연결합니다: `--eclipse-workspace <dir>`, `--eclipse-var NAME=<dir>`, `--eclipse-userlib <name>=<dir>`. 매핑이 없으면 해당 `build_unsupported:` 사유로 멈춥니다. bbtg는 `<module>/.bbtg/build/classes`로 컴파일하고 IDE 출력 디렉터리(`bin/`)에는 쓰지 않습니다. 소스 인코딩은 `.settings/org.eclipse.core.resources.prefs`에서 가장 구체적인 키(파일 → 폴더 → 소스 루트 → 프로젝트)를 따릅니다.
+- **Ant·Eclipse 테스트 실행:** 생성 테스트는 `bbtg-test/java`에 둡니다. bbtg가 `javac --release <N>`으로 컴파일하고 JUnit Platform Console Standalone 1.10.2로 실행합니다. 테스트 라이브러리는 호스트 `mvn`으로 `~/.cache/bbtg/test-lib/`에 받으며, `mvn`이 없으면 `--test-lib-dir <dir>`로 미리 준비한 jar 디렉터리를 지정합니다. 이 컴파일·실행에는 JDK 17 이상(도구 JDK, `--tool-java-home` 또는 `BBTG_TOOL_JAVA_HOME`)이 필요합니다. SUT 빌드에 다른 JDK(예: JDK 8)를 쓰려면 `--build-java-home` 또는 `BBTG_BUILD_JAVA_HOME`을 지정합니다(패키징과 테스트 단계 모두에 적용).
+- **Boot + Ant·Eclipse:** `build_unsupported: boot app requires maven or gradle (ant|eclipse)`로 판정 단계에서 막습니다.
+- **Boot·Spring 버전:** Boot 메이저를 판정하지 못하면 Boot 3으로 가정하고 경고 `boot_version_unknown`을 남깁니다. Boot 2 앱이면 `--boot-major 2`를 지정하십시오. Spring 버전 선언이 없는 Boot 앱은 Boot 부모 버전으로 Spring 메이저를 정합니다(Boot 3 → Spring 6, Boot 2 → Spring 5). Boot 없는 앱의 Spring 버전을 판정하지 못하면 `runtime_unknown: spring version`입니다. Boot 2 앱은 listener 실행에서 경고 `unverified_runtime: boot2`를 남기고, dbjob 실행은 막습니다.
+- **Java 수준:** 모듈의 Java 수준을 판정하지 못하면 `java_level_unknown:`입니다(`--java-release N`으로 지정). 8 미만·21 초과는 `java_level_unsupported:`입니다. SUT 컨테이너 이미지는 `eclipse-temurin:<8|11|17|21>-jre`입니다.
+- **Gradle:** Gradle 9.5.1에서 검증했습니다. `settings.gradle`의 include와 `sourceSets`는 리터럴만 읽습니다(동적 include는 경고 `gradle_settings_dynamic`, 동적 `sourceSets`는 `build_unsupported: gradle sourceSets dynamic`). 비 Boot classpath는 bbtg init script가 `build/bbtg-lib`로 복사하며 SUT 빌드 파일은 고치지 않습니다.
+- **멀티 모듈:** 배치 엔트리가 있는 모듈이 둘 이상이면 `prepare-test-env --module <path>`로 하나를 고릅니다(없으면 후보 목록을 출력하고 exit 2).
+- **JaCoCo와 Java 21:** Java 21 클래스를 계측하려면 `~/.m2`에 JaCoCo 0.8.11 이상이 있어야 합니다. 없으면 실행기가 사전 검사에서 멈추며, `--no-coverage`로 커버리지 없이 실행할 수 있습니다.
+- **Java 8 시계 이동:** Java 8 JVM에서 agent의 cron 발화 경로(`legacy-ant`의 cron4j)는 E2E-V5로 검증했지만, 시각 비교 루프의 시계 이동 경로는 Java 8 E2E가 없습니다(Java 17에서만 검증).
+- **지원 클래스:** 4d 지원 클래스는 Java 8 문법이며 2행에 `// bbtg-support-version: 4d` 표식이 있습니다. 표식이 없는 옛 복사본은 실행기가 exit 3으로 거부하므로 테스트를 다시 생성하십시오. 생성 테스트 문법은 [`docs/java-level-compat.md`](docs/java-level-compat.md)를 따릅니다.
+- 빌드 도구나 버전을 더하는 절차는 [`docs/batch-forms.md`](docs/batch-forms.md) §14에 있습니다.
 
 ---
 
@@ -591,6 +684,8 @@ JobRunr·db-scheduler 는 다음 실행 시각과 완료 상태를 DB 테이블�
 - 주차할 수 없는 동거 잡은 막지 못합니다. 대상 테이블과 겹치면 공유 상관 모드를 쓰지 않습니다. 테스트 시각이 우연히 하드코딩된 발화 시각과 겹치면 런타임 가드가 즉시 실패시키므로 다른 시각에 재실행합니다.
 - 멀티 노드 경쟁, heartbeat 회수, 우선순위 순서는 검증하지 않습니다. 전체 목록은 `skills/generate-dbjob-tests/SKILL.md` 의 한계 절과 설계 문서를 참고하십시오.
 
+> **변경 사항 (1.9.0):** 배치 실행 형태 확장 4d — 배치 파이프라인이 Gradle·Ant·Eclipse(빌드 도구 없음) 프로젝트, Java 8·11·21, Spring Boot 2.7·Batch 4.3·Spring 5.3, Maven·Gradle 멀티 모듈과 비표준 소스 루트(`src/java` 등)를 지원합니다. 빌드 어댑터(`common_lib/build_adapters/`), `--module`·`--build`·`--java-release`·`--boot-major`·`--build-java-home`·`--tool-java-home`·Ant·Eclipse 매핑 플래그, 공용 도구의 `--layout` 추가. 지원 클래스가 Java 8 문법으로 바뀌어(표식 `bbtg-support-version: 4d`) 이전에 생성한 지원 클래스는 다시 생성해야 합니다. 범위는 [지원 빌드·버전](#지원-빌드버전) 표. 스킬 수는 그대로 29개.
+
 > **변경 사항 (1.8.0):** 배치 실행 형태 확장 4c — 순수 Java `main` 크론(F9: cron-utils·cron4j 루프, 시각을 직접 비교하는 루프, 1회 실행형 `main`) 지원. 선택자 `inspect-batch --cron-main`, agent의 cron 액션(`cron4j_fire`·`cron4j_suppress`·`cronutils_fire`·`cronutils_suppress`)과 시계 이동, 1회 실행형 `BatchLauncher.launchPlainMain`(테스트별 스키마), 실행기의 DB 비밀번호 env 전달 추가. 4c 이전에 생성한 지원 클래스는 다시 생성해야 합니다. 스킬 수는 그대로 29개.
 
 > **변경 사항 (1.7.0):** 배치 실행 형태 확장 4b — Boot 없는 Spring Quartz(F3), 순수 Java Quartz(F5), Boot Timer·Executor(F7), 순수 Java Timer·Executor(F8) 지원. 하드코딩 시각 작업을 즉시 실행하고 동거 작업을 무력화하는 bbtg Java agent(`run-scheduled-job --build-agent`), 비 Boot 상주 앱 준비 판정(`inspect-batch --readiness-marker`·`--readiness-timeout`·`--fire-lead`), 비 Boot Quartz JDBC nudge 추가. 스킬 수는 그대로 29개.
@@ -605,7 +700,7 @@ JobRunr·db-scheduler 는 다음 실행 시각과 완료 상태를 DB 테이블�
 
 ## 스킬 검증 테스트
 
-`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 16개 fixture 프로젝트(아래 표)에 대해 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
+`tests/` 폴더에 bbtg 스킬의 자동 검증 테스트가 포함되어 있습니다. 26개 fixture 프로젝트(아래 표, `tests/variants/*` 10종 포함)에 대해 스킬을 검증하고, check-test-code는 별도 fixture로 검증합니다.
 
 ```bash
 # 전체 테스트 실행
@@ -678,6 +773,16 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | forms-mixed | Spring Boot, F6c·F7·F6a 동거 작업 혼합 | JDBC | Maven |
 | java-cron-main | 순수 Java `main` 크론 F9, 하위 앱 7개(cron-utils, cron4j, hand-rolled, hand-rolled-config, one-shot, cron-expression, cron-unsupported) | JDBC | Maven |
 | forms-static | 정적 음성 앱 22개 | — | — |
+| variants/springboot2-batch | Spring Boot 2.7 + Spring Batch 4.3, Java 8, F1 | MyBatis | Maven |
+| variants/springboot2-scheduled | Spring Boot 2.7 + @Scheduled, Java 8, F6b·F6c·F4 | MyBatis | Maven |
+| variants/spring5-batch-plain | Spring Framework 5.3 + Spring Batch 4.3, Java 11, 비 Boot F2 | JDBC | Maven |
+| variants/spring5-quartz-plain | Spring Framework 5.3 + Quartz 2.3, Java 11, 비 Boot F3 | JDBC | Maven |
+| variants/gradle-batch-plain | `spring-batch-plain` 소스 + Gradle, Java 17, F2 | JDBC | Gradle |
+| variants/gradle-java-executor | `java-executor` 소스 + Gradle, Java 21, F8 | JDBC | Gradle |
+| variants/multimodule | 멀티 모듈(common·batch-app `src/java` F2·cron-app F9), Java 11 | JDBC | Maven |
+| variants/multimodule-gradle | `multimodule`과 같은 모듈 구성, `settings.gradle` include, Java 11 | JDBC | Gradle |
+| variants/legacy-ant | 순수 Java Timer F8·cron4j F9, `build.xml` + `.classpath`, Java 8 | JDBC | Ant |
+| variants/legacy-eclipse | Spring 5.3 + Batch 4.3 비 Boot F2·F9(1회 실행형), `.classpath` + MS949 소스, Java 8 | JDBC | Eclipse(빌드 도구 없음) |
 | validate-fixtures | — | — | — |
 
 ### 검증 대상 스킬
@@ -693,13 +798,13 @@ python3 skills/assess-mutation/selftest.py --no-docker   # Docker 케이스 생�
 | derive-test-data | JSON 출력에서 테이블/컬럼 추출 검증 (MyBatis/JPA 모드) |
 | check-test-code | 올바른 테스트 → PASS, 위반 테스트 → FAIL + 구체적 위반 항목 검증 |
 
-main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(161케이스)와 스킬 selftest(21스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
+main 으로의 모든 push/PR 에서 [GitHub Actions CI](.github/workflows/ci.yml)가 위 검증을 자동 실행합니다 — Python 3.12/3.13 매트릭스에서 fixture 테스트(241케이스)와 스킬 selftest(21스위트)를, 별도 job 에서 Python 3.9 문법 게이트(py_compile)와 tree-sitter 미설치 정규식 폴백 경로의 selftest 를 돌립니다. 로컬에서도 같은 명령으로 검증할 수 있습니다.
 
 ---
 
 ## 샘플 산출물
 
-`examples/` 폴더에 bbtg v1.1.0(이 샘플을 생성한 당시 버전. 현재는 1.8.0) 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
+`examples/` 폴더에 bbtg v1.1.0(이 샘플을 생성한 당시 버전. 현재는 1.9.0) 파이프라인을 `tests/springboot-mybatis` 샘플 프로젝트(Spring Boot 3.2.5, MyBatis, MySQL, Maven)에 실제로 실행한 산출물이 있습니다. 대상은 `OrderController` 의 두 엔드포인트 `POST /order/create`(외부 결제 API 연동, 인증 인터셉터)와 `GET /order/detail` 이며, 2026-08-28 에 생성했습니다.
 
 ```
 examples/

@@ -1,6 +1,8 @@
 ---
 name: generate-scheduled-tests
 description: "Generate black-box tests for @Scheduled methods, Quartz jobs and start-up resident loops (Runner/init/Ready-listener infinite loops) in Spring Boot apps: detect schedule entry points, trigger them via an injected one-shot invoker or one-shot cron property override, isolate each test in its own DB schema, and verify through business DB state. Use when the target app has @Scheduled/@EnableScheduling/Quartz JobDetail beans and no HTTP controllers or Spring Batch jobs for the requested target."
+metadata:
+  compatibility: "Spring Boot 2.7/3.x, Spring Framework 5.3/6.x, plain Java, Java 8+ test syntax, Maven/Gradle/Ant/Eclipse"
 ---
 
 ## 사전 확인 (파이프라인 시작 전 필수)

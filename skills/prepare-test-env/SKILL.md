@@ -1,6 +1,8 @@
 ---
 name: prepare-test-env
 description: 프로젝트를 정적 분석하여 테스트 환경 구성(빌드 시스템, DB, 서버 기동 방식, WireMock 포트, DDL 위치)을 감지하고 JSON 산출물을 생성합니다. DDL/스토어드 함수 스캔 시 동시성 위험 패턴을 분류하여 리포트합니다.
+metadata:
+  compatibility: "Spring Boot 2.7/3.x, Spring Framework 5.3/6.x, plain Java, Java 8-21, Maven/Gradle/Ant/Eclipse, multi-module, Docker Compose"
 ---
 
 # prepare-test-env

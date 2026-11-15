@@ -66,15 +66,14 @@ JAVA_RELEASE_RED = {"expected_java_release(%s)" % k: _JR_SPECIAL[k] for k in _J.
 # Task 20(2026-11-15): E2E-V7(정적 음성 판정 6건) green — 도구 JDK 사유·no build file·ant 대상 모호를 inspect-batch/prepare-test-env 판정 단계에서도 낸다 → 제외
 # Task 23(2026-11-15): 고정 산출물 examples/variants/* 로 케이스가 green 이 되는 대로 제외 — V2(spring5-*), V3(gradle-*), V4(multimodule*), V1(springboot2-batch), V8(springboot2-scheduled), V5(legacy-ant), V6(legacy-eclipse)
 # Task 23: --all 실측 E2E-V-ALL total 3589s ≤ 5400s PASS(RUN_ID t23all3) → 제외. P-23 상태 검사(SELF REQ-605a)는 이제 참이라 제외.
-# 남는 것은 Task 24 소유뿐(E2E-V-DOCS, forms E2E-F12 두 라벨) — variants --self-check 의 REQ-605a 가 고정한다.
-VARIANTS_RED = {"E2E-V-DOCS": 24}
+# Task 24 뒤 남는 것은 없다 — variants --self-check 의 "R-19: … EXPECTED_RED == {}" 가 고정한다.
+# Task 24(2026-11-15): README KO/EN 지원 빌드·버전 표(R-26 셀 규칙)로 E2E-V-DOCS green → 제외. 이제 비어 있다.
+VARIANTS_RED: dict = {}
 
 # ── E2E: 기존 다섯 하네스의 라벨 "<case>: <msg>" (log() 의 case·msg 그대로) ──
-E2E_LABEL_RED = {
+E2E_LABEL_RED: dict = {
     # Task 23(2026-11-15): HARNESS_RATIO 의존 라벨(E2E-B8·S12·L16·D17·F13 run_tests)은 expected_counts.HARNESS_CASES = 241 실측 갱신으로 green → 제외
-    # forms E2E-F12 — FIXTURES 에 variants 10 키가 늘어 README fixture 표가 어긋남 / 수치·버전 갱신은 Task 24
-    "E2E-F12: README KO/EN fixture table = run_tests FIXTURES (REQ-570b)": 24,
-    "E2E-F12: version/counts consistent (README, plugin.json, CI, 4 E2E docs_check)": 24,
+    # Task 24(2026-11-15): forms E2E-F12 두 라벨(README fixture 표 10행 추가, plugin 1.9.0·수치 갱신) green → 제외. 이제 비어 있다.
 }
 
 EXPECTED_RED: dict = {**RUN_TESTS_RED, **JAVA_RELEASE_RED, **VARIANTS_RED, **E2E_LABEL_RED}

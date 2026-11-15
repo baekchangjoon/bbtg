@@ -9,7 +9,7 @@ license: Apache-2.0
 metadata:
   author: custom
   version: "1.0"
-  compatibility: "Java 17+, Spring Boot 3.x, @Scheduled/Quartz/ShedLock, Docker Compose, MySQL/MariaDB, Maven, Gradle"
+  compatibility: "Java 8-21 SUT (host JDK 17+), Spring Boot 2.7/3.x, Spring Framework 5.3/6.x, plain Java, @Scheduled/Quartz/ShedLock/Timer/Executor/cron, Docker Compose, MySQL/MariaDB, Maven/Gradle/Ant/Eclipse"
 ---
 
 # run-scheduled-job

@@ -9,7 +9,7 @@ license: Apache-2.0
 metadata:
   author: custom
   version: "1.0"
-  compatibility: "Java 17+, Spring Boot 3.x, spring-kafka/spring-rabbit 3.x, Docker Compose, apache/kafka 3.8, rabbitmq 3.13-management, MySQL/MariaDB(PostgreSQL 은 run 스키마 없이), Maven, Gradle"
+  compatibility: "Java 8-21 SUT (host JDK 17+), Spring Boot 3.x (2.7: warning unverified_runtime), spring-kafka/spring-rabbit 3.x, Docker Compose, apache/kafka 3.8, rabbitmq 3.13-management, MySQL/MariaDB(PostgreSQL 은 run 스키마 없이), Maven/Gradle"
 ---
 
 # run-listener-tests

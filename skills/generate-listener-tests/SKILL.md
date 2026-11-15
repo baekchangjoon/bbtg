@@ -1,6 +1,8 @@
 ---
 name: generate-listener-tests
 description: "Generate black-box tests for @KafkaListener and @RabbitListener message consumers in Spring Boot apps: publish to a real broker, wait on a completion barrier (Kafka offset commit / RabbitMQ queue drain), and verify through business DB state, DLT/DLQ and reply messages, with tid-correlated isolation (shared_correlated, isolated_instance, serialized). Use when the target app has @KafkaListener/@RabbitListener entry points and no HTTP controllers, Spring Batch jobs or schedulers for the requested target."
+metadata:
+  compatibility: "Spring Boot 3.x (2.7 unverified), Kafka/RabbitMQ, Java 8+ test syntax, Maven/Gradle"
 ---
 
 ## 사전 확인 (파이프라인 시작 전 필수)

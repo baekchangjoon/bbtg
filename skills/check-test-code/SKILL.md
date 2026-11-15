@@ -1,6 +1,8 @@
 ---
 name: check-test-code
 description: 생성된 블랙박스 테스트 코드(.java)와 관련 리소스(WireMock JSON, SQL)를 정적 검증합니다. 금지 키워드(@MockBean, stubFor 등), 내부 클래스 import, WireMock JSON 유효성, 병렬 활성화 설정을 자동 검사합니다.
+metadata:
+  compatibility: "Java 8-21 (per-release forbidden tokens), JUnit 5, Dockerfile FROM check"
 ---
 
 # check-test-code

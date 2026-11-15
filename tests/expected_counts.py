@@ -6,7 +6,7 @@
 
 HARNESS_CASES = 241          # python3 tests/run_tests.py — "Results: 241/241 passed, 0 xfail" (4d Task 23 실측: 4c 161 + 4d 하네스 80)
 SELFTEST_SUITES = 21         # python3 tests/run_selftests.py — 21/21
-PLUGIN_VERSION = "1.8.0"     # .claude-plugin/plugin.json version
+PLUGIN_VERSION = "1.9.0"     # .claude-plugin/plugin.json version
 SKILLS = 29                  # skills/*/SKILL.md (오케스트레이션 6, 분석·실행·운영 20, 부하 테스트 3)
 # 4c spec §3.4 — E2E-F12 "README KO/EN fixture 표 = run_tests FIXTURES": README 표 행 − README_FIXTURE_EXCLUDES == FIXTURES 키 − FIXTURE_KEY_EXCLUDES
 README_FIXTURE_EXCLUDES = ("inspect-stack", "validate-fixtures")   # 하네스 밖 디렉터리(README 표에만 있음)

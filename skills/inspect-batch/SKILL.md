@@ -8,7 +8,7 @@ license: Apache-2.0
 metadata:
   author: custom
   version: "1.1"
-  compatibility: "Spring Batch 5.x, Spring Boot 3.x, Maven/Gradle"
+  compatibility: "Spring Batch 4.3/5.x, Spring Boot 2.7/3.x, Spring Framework 5.3/6.x, Java 8+, Maven/Gradle/Ant/Eclipse"
 ---
 
 # 배치 진입점 정적 탐지 (inspect-batch)

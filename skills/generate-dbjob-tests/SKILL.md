@@ -1,6 +1,8 @@
 ---
 name: generate-dbjob-tests
 description: "Generate black-box tests for DB-backed distributed schedulers (JobRunr recurring jobs, db-scheduler recurring and one-time tasks) in Spring Boot apps: pull or insert scheduler rows to trigger the job in a real separate process, wait on a row-based completion barrier, and verify through business DB state and WireMock, with per-test instance, tid-correlated shared SUT, or serialized isolation. Use when the target app has JobRunr/db-scheduler entry points that inspect-batch --list reports as db_job. Library-version facts live in version adapters; see the adapter guide section."
+metadata:
+  compatibility: "Spring Boot 3.x, JobRunr 9.x, db-scheduler 16.x, Java 8+ test syntax, Maven/Gradle"
 ---
 
 ## 사전 확인 (파이프라인 시작 전 필수)
