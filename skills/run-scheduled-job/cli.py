@@ -397,12 +397,23 @@ def _build_ctx(a, project_dir: Path, check_tool: bool = False):
         _fail(str(exc))
 
 
+def tool_javac(a) -> str:
+    """bbtg 자신이 부르는 javac (override·agent 빌드) — --javac > 도구 JDK(--tool-java-home·BBTG_TOOL_JAVA_HOME) > JAVA_HOME·PATH (spec §6.4).
+    4d Task 23: Ant/Eclipse 실행은 JAVA_HOME 이 빌드 JDK 8 이라 이전에는 --build-agent 가 'javac 17+ 필요' 로 막혔다(E2E-V5)."""
+    if getattr(a, "javac", ""):
+        return a.javac
+    home = getattr(a, "tool_java_home", None) or os.environ.get("BBTG_TOOL_JAVA_HOME") or ""
+    if home and (Path(home) / "bin" / "javac").exists():
+        return str(Path(home) / "bin" / "javac")
+    return find_javac("")
+
+
 def run_build_override(a, project_dir: Path) -> None:
     ctx = _build_ctx(a, project_dir)
     build = ctx.build
     if ctx.find_jar() is None:
         _fail("빌드 산출물 jar 없음(%s) — 먼저 패키징하세요: %s" % (ctx.artifact_hint(), ctx.package_text()))
-    javac = find_javac(a.javac)
+    javac = tool_javac(a)
     major = javac_major(javac) if javac else 0
     if major < MIN_TOOL_JAVAC:
         _fail("호스트 JDK %d+ 의 javac 가 필요합니다 (현재 %s) — JAVA_HOME 을 JDK 17+ 로 지정하거나 --javac 로 경로를 주세요"
@@ -428,7 +439,7 @@ def run_build_agent(a, project_dir: Path) -> None:
     """--build-agent: <compose dir>/bbtg-agent/ 에 agent jar 빌드(다이제스트가 같으면 건너뜀). 실패는 exit 3."""
     out_dir = compose_dir(a.docker_compose, project_dir) / "bbtg-agent"
     try:
-        res = agent_build.build_agent(out_dir, find_javac(a.javac))
+        res = agent_build.build_agent(out_dir, tool_javac(a))
     except agent_build.AgentBuildError as exc:
         _fail(str(exc))
     print("  ✅ bbtg-agent %s (ByteBuddy %s, digest %s): %s" % ("빌드" if res["built"] else "최신 — 다시 빌드하지 않음",

@@ -1711,6 +1711,29 @@ check("REQ-597a: run-scheduled-job main passes the module test root to nonboot_p
       ("a.test_classes, executor_build.build_id(project_dir, opts), test_root=test_root)" in _src23, "stale_support_classes(project_dir, test_root)" in _src23), (True, True))
 shutil.rmtree(_p23.parent, ignore_errors=True)
 
+# ─── 4d Task 23 (E2E-V5 재현): --build-agent·--build-override 의 javac 는 도구 JDK(--tool-java-home·BBTG_TOOL_JAVA_HOME) — 빌드 JDK 8(JAVA_HOME)이 아니다 (spec §6.4) ───
+import types as _ty23b  # noqa: E402
+_saved23b = {k: os.environ.get(k) for k in ("BBTG_TOOL_JAVA_HOME", "JAVA_HOME")}
+_tj23 = Path(tempfile.mkdtemp(prefix="rsj-t23-tool-"))
+(_tj23 / "bin").mkdir()
+(_tj23 / "bin" / "javac").write_text("#!/bin/sh\n", encoding="utf-8")
+try:
+    os.environ["BBTG_TOOL_JAVA_HOME"] = str(_tj23)
+    os.environ["JAVA_HOME"] = "/nonexistent-build-jdk8"
+    _got23b = (rsj.tool_javac(_ty23b.SimpleNamespace(javac="", tool_java_home=None)), rsj.tool_javac(_ty23b.SimpleNamespace(javac="/x/javac", tool_java_home=None)),
+               rsj.tool_javac(_ty23b.SimpleNamespace(javac="", tool_java_home=str(_tj23))))
+finally:
+    for _k, _v in _saved23b.items():
+        if _v is None:
+            os.environ.pop(_k, None)
+        else:
+            os.environ[_k] = _v
+    shutil.rmtree(_tj23, ignore_errors=True)
+_src23b = (_SKILL / "cli.py").read_text(encoding="utf-8")
+check("REQ-600b: run-scheduled-job tool_javac = --javac > --tool-java-home/BBTG_TOOL_JAVA_HOME javac > JAVA_HOME/PATH; --build-agent and --build-override use it",
+      (_got23b, "agent_build.build_agent(out_dir, tool_javac(a))" in _src23b, "javac = tool_javac(a)" in _src23b),
+      ((str(_tj23 / "bin" / "javac"), "/x/javac", str(_tj23 / "bin" / "javac")), True, True))
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))
