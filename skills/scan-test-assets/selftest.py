@@ -624,6 +624,16 @@ check("REQ-505b", "cron 선택자 형식 오류 → 정확한 문구, batch-map 
       _cbad[0] == '--entry 형식: "cron <main FQN>#<method>@<k>" (예: cron com.example.cu.ReportMain#settle@1)' and "--cron-main" in (_cbad[1] or ""), str(_cbad))
 
 
+def test_layout_4d():
+    """4d Task 22 (REQ-589c): --layout / runtime.json 자동 인식 — 공통 정의 common_lib/selftest_parts/layout_tools.py."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from common_lib.selftest_parts import layout_tools
+
+    def _adapter(name, actual, expected):
+        check("REQ-589c", name, actual == expected, "actual=%r expected=%r" % (actual, expected))
+    layout_tools.run_scan_test_assets(_adapter, Path(__file__).resolve().parent)
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     for fn in tests:

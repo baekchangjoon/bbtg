@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from common_lib import forms  # noqa: E402
+from common_lib import build_cli, forms  # noqa: E402  (4d R-12·P-11: --layout 은 build_cli 하나)
 
 
 # ---------------------------------------------------------------------------
@@ -409,14 +409,30 @@ def strip_java_comments(java_code):
     return _JAVA_COMMENT_RE.sub(" ", java_code or "")
 
 
-def locate_junit_properties(java_file_path):
+def _layout_junit_properties(java_file_path, layout):
+    """레이아웃 모듈의 test_source_root 가 파일을 품으면 그 모듈의 test_resource_root/junit-platform.properties (없으면 None)."""
+    target = Path(java_file_path).resolve()
+    for module in layout.modules:
+        base = module.root(layout.root)
+        test_root = (base / module.test_source_root).resolve()
+        if test_root == target or test_root in target.parents:
+            return str(base / module.test_resource_root / "junit-platform.properties")
+    return None
+
+
+def locate_junit_properties(java_file_path, layout=None):
     """테스트 소스 경로에서 src/test/java 를 찾아 형제 디렉토리의 junit-platform.properties 경로를 반환.
+    레이아웃(4d)이 있으면 모듈의 test_source_root·test_resource_root 를 먼저 쓴다.
 
     src/test/java 를 못 찾으면 None (호출자가 진단을 건너뛰지 않도록 '부재'와 구분하지 않는다 —
     경로를 못 찾아도 활성 증거가 없으므로 미활성으로 본다).
     """
     if not java_file_path:
         return None
+    if layout is not None:
+        found = _layout_junit_properties(java_file_path, layout)
+        if found:
+            return found
     parts = os.path.abspath(java_file_path).split(os.sep)
     for i in range(len(parts) - 2, 0, -1):
         if parts[i - 1:i + 2] == ["src", "test", "java"]:
@@ -425,7 +441,7 @@ def locate_junit_properties(java_file_path):
     return None
 
 
-def diagnose_parallel_config(java_code, java_file_path, properties_path=None):
+def diagnose_parallel_config(java_code, java_file_path, properties_path=None, layout=None):
     """소스 구성 검사: @Execution(CONCURRENT) 를 선언했는데 JUnit 병렬 실행이 활성화되지 않은 경우.
 
     로그에는 아무 에러도 남지 않고 테스트가 직렬로 돌아 격리 결함을 못 잡는 '무음 실패' 유형이라
@@ -433,7 +449,7 @@ def diagnose_parallel_config(java_code, java_file_path, properties_path=None):
     """
     if not java_code or not _EXECUTION_CONCURRENT_RE.search(strip_java_comments(java_code)):
         return []
-    props_path = properties_path or locate_junit_properties(java_file_path)
+    props_path = properties_path or locate_junit_properties(java_file_path, layout)
     props = read_file_safe(props_path) if props_path else ""
     if props and _PARALLEL_ENABLED_RE.search(props):
         return []
@@ -534,6 +550,15 @@ def read_file_safe(path):
         return ""
 
 
+def _project_root_of(java_file):
+    """`.bbtg` 가 있는 가장 가까운 조상 (--java-file 기준), 없으면 현재 디렉터리 — 해시 파일 등 이 도구의 상대 경로 기준과 같다."""
+    if java_file:
+        for parent in Path(java_file).resolve().parents:
+            if (parent / ".bbtg").is_dir():
+                return parent
+    return Path.cwd()
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Diagnose test failures and generate structured diagnostic output"
@@ -553,7 +578,12 @@ def main():
                              "as src/test/resources/junit-platform.properties)")
     parser.add_argument("--save-artifact", default=None,
                         help="Save diagnostic output to file")
+    build_cli.add_layout_arg(parser)
     args = parser.parse_args()
+    try:
+        layout = build_cli.layout_from_args(_project_root_of(args.java_file), args)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # Maven 로그 읽기
     if args.maven_log:
@@ -573,7 +603,7 @@ def main():
 
     # 소스 구성 검사는 로그에 흔적이 없으므로 테스트가 통과한 실행에서도 수행한다
     java_code = read_file_safe(args.java_file)
-    config_diagnostics = diagnose_parallel_config(java_code, args.java_file, args.junit_properties)
+    config_diagnostics = diagnose_parallel_config(java_code, args.java_file, args.junit_properties, layout)
 
     if status == "SUCCESS":
         if config_diagnostics:

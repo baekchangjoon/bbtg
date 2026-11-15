@@ -92,9 +92,9 @@ def _test_class_name(m: dict, suffix: str = "BatchBlackBoxTest") -> str:
     return stem + suffix
 
 
-def unsupported_test_errors(project_dir: Path, test_classes: str, kinds=None, suffix: str = "BatchBlackBoxTest", map_filter=None, pred=None) -> list:
+def unsupported_test_errors(project_dir: Path, test_classes: str, kinds=None, suffix: str = "BatchBlackBoxTest", map_filter=None, pred=None, test_root=None) -> list:
     """선택한 테스트 클래스가 generation: unsupported 인 batch-map(대상 판정 통과, map_filter 통과)의 테스트(<pascal_name><suffix>)이면 오류
-    (최종 리뷰 후속 2, spec §18 E-21, 4b §13 N3). 선택은 --test-classes(쉼표, FQN·패턴·#메서드 허용), 비면 src/test/java 아래 파일 이름.
+    (최종 리뷰 후속 2, spec §18 E-21, 4b §13 N3). 선택은 --test-classes(쉼표, FQN·패턴·#메서드 허용), 비면 src/test/java 아래 파일 이름(4d: test_root 로 모듈의 test_source_root 를 준다).
     대상 판정: pred 가 있으면 pred(m)(엔트리 술어, spec §3.1), 없으면 kind ∈ kinds(기본 ("batch_job",) — 기존 kinds= 호출 그대로).
     기본값(batch_job·BatchBlackBoxTest) = run-batch-job, run-scheduled-job 은 상주형 술어(pred=)·ScheduledBlackBoxTest 로 부른다."""
     if pred is None:
@@ -118,7 +118,8 @@ def unsupported_test_errors(project_dir: Path, test_classes: str, kinds=None, su
     if sels:
         chosen = lambda cls: any(fnmatch.fnmatchcase(cls, sel.rsplit(".", 1)[-1]) or fnmatch.fnmatchcase(cls, sel) for sel in sels)
     else:
-        present = {q.stem for q in (project_dir / "src/test/java").rglob("*%s.java" % suffix)} if (project_dir / "src/test/java").is_dir() else set()
+        search_root = Path(test_root) if test_root is not None else project_dir / "src/test/java"
+        present = {q.stem for q in search_root.rglob("*%s.java" % suffix)} if search_root.is_dir() else set()
         chosen = lambda cls: cls in present
     return ["%s: batch-map %s 이 generation: unsupported 입니다(%s) — 이 테스트는 실행하지 않습니다(override 없이 원래 설정으로 돈다)"
             % (_test_class_name(m, suffix), m["name"], "; ".join(m.get("generation_reasons") or []) or "사유 없음")
@@ -532,7 +533,8 @@ def main():
     scan = load_test_assets_scan(project_dir)
     invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
     invocation["errors"] = list(invocation["errors"]) + unsupported_test_errors(          # 4c: unsupported 1회 실행형 F9 테스트도 막는다 (Task 3 이월)
-        project_dir, a.test_classes, pred=lambda m: m.get("kind") == "batch_job" or one_shot(m)) + stale_support_classes(project_dir)   # T12-d
+        project_dir, a.test_classes, pred=lambda m: m.get("kind") == "batch_job" or one_shot(m),
+        test_root=ctx.module.root(project_dir) / ctx.module.test_source_root) + stale_support_classes(project_dir)   # T12-d
     if invocation["errors"]:
         for e in invocation["errors"]:
             print("❌ %s" % e)

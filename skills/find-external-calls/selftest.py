@@ -395,6 +395,11 @@ public class BillingClient {
           set(_f4_di.get("mock_summary", {}).get("real", []))
           >= {"NotifyService", "KafkaTemplate"}, True)
 
+# ─── 4d Task 22: --layout (REQ-589c) — 합성 runtime.json·합성 소스 (공통 정의 common_lib/selftest_parts/layout_tools.py) ───
+sys.path.insert(0, str(_SKILL_DIR.parent))
+from common_lib.selftest_parts import layout_tools as _lt  # noqa: E402
+_lt.run_find_external_calls(check, fec, _SKILL_DIR)
+
 
 def main():
     failed = [r for r in _results if not r[1]]

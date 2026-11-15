@@ -20,7 +20,8 @@ from pathlib import Path
 from datetime import datetime
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from common_lib import forms  # noqa: E402
+from common_lib import build_cli, forms  # noqa: E402  (4d R-12·P-11: --layout 은 build_cli 하나)
+from common_lib.build_adapters.base import has_legacy_build_marker  # noqa: E402
 
 
 def run_skill(skill_name: str, args: list) -> dict:
@@ -396,11 +397,34 @@ def _find_project_root(start_path: str) -> Path:
     return Path(start_path).resolve().parent
 
 
-def _find_class_file(class_name: str, src_root: Path) -> Path:
-    if not src_root.exists():
-        return None
-    for f in src_root.rglob(f"{class_name}.java"):
-        return f
+_ACTIVE_LAYOUT = None          # main() 이 --layout / runtime.json(R-12)으로 채운다. None 이면 지금 동작(src/main/java 하나).
+_UNSET = object()
+
+
+def _src_roots(project_root, layout=_UNSET) -> list:
+    """프로덕션 소스 루트 목록 — plan-tests 의 모든 소스 루트 탐색이 이 함수 하나를 거친다 (4d).
+    레이아웃이 없으면 [project_root/src/main/java], 있으면 모든 모듈의 source_roots (모듈 루트 기준)."""
+    if layout is _UNSET:
+        layout = _ACTIVE_LAYOUT
+    if layout is None:
+        return [Path(project_root) / "src" / "main" / "java"]
+    return [module.root(layout.root) / relative for module in layout.modules for relative in module.source_roots]
+
+
+def _existing_roots(project_root) -> list:
+    return [root for root in _src_roots(project_root) if root.exists()]
+
+
+def _as_roots(src_root) -> list:
+    return [Path(src_root)] if isinstance(src_root, (str, Path)) else [Path(r) for r in src_root]
+
+
+def _find_class_file(class_name: str, src_root) -> Path:
+    for root in _as_roots(src_root):
+        if not root.exists():
+            continue
+        for f in root.rglob(f"{class_name}.java"):
+            return f
     return None
 
 
@@ -694,7 +718,7 @@ def _method_body(source: str, start: int) -> str:
     return source[start:]
 
 
-def _validation_enforced(src_root: Path, dto_types: set, service_method: str) -> str:
+def _validation_enforced(src_root, dto_types: set, service_method: str) -> str:
     """이 **엔드포인트**에서 DTO 제약이 실제로 강제되는지 판별.
 
     프로젝트 전역에서 `@Valid`를 찾으면, 같은 DTO가 다른 엔드포인트에서만 검증될 때도
@@ -703,13 +727,14 @@ def _validation_enforced(src_root: Path, dto_types: set, service_method: str) ->
 
     Returns: "enforced" | "not_enforced" | "unknown"(핸들러를 찾지 못함)
     """
-    if not src_root.exists():
+    roots = [r for r in _as_roots(src_root) if r.exists()]
+    if not roots:
         return "unknown"
 
     handler_found = False
     method_sig = re.compile(r'\b(\w+)\s*\(([^)]*)\)\s*(?:throws\s+[\w,\s.]+)?\{')
 
-    for ctrl in src_root.rglob("*Controller.java"):
+    for ctrl in (c for root in roots for c in root.rglob("*Controller.java")):
         try:
             src = ctrl.read_text(encoding="utf-8")
         except OSError:
@@ -738,7 +763,7 @@ def collect_bean_validation_cases(file_path: str, method_name: str,
     Returns: (test_cases, warnings)
     """
     project_root = _find_project_root(file_path)
-    src_root = project_root / "src" / "main" / "java"
+    src_root = _src_roots(project_root)
 
     # 1. 후보 DTO 타입 수집 — 메서드 시그니처 + collect-key-params의 dto 변수명
     sig_types = _method_parameter_types(file_path, method_name)
@@ -1139,7 +1164,7 @@ def collect_cross_check_warnings(file_path: str, method_name: str, class_name: s
             })
 
     # --- 2. inspect-auth (run inline) ---
-    src_root = project_root / "src" / "main" / "java"
+    src_root = next(iter(_existing_roots(project_root)), _src_roots(project_root)[0])
     ddl_path = project_root / "db" / "00-init-schema.sql"
 
     # Detect endpoint from source file
@@ -1251,7 +1276,7 @@ def _batch_focal(bm: dict):
     """
     src_root = _src_java_root(bm["source_file"])
     if src_root is None:
-        sys.exit("[plan-tests] batch-map source_file 에서 src/main/java 를 찾을 수 없습니다: %s" % bm["source_file"])
+        sys.exit("[plan-tests] batch-map source_file 에서 소스 루트(src/main/java 또는 --layout 의 source_roots)를 찾을 수 없습니다: %s" % bm["source_file"])
     cands = []
     if bm.get("kind") == "cron_main" and bm.get("lifecycle") == "terminating":     # 4c 1회 실행형 F9: 작업 메서드(start_method)가 포컬
         sm = bm.get("start_method") or {}
@@ -1583,9 +1608,9 @@ def _detect_http_method(file_path: str, method_name: str) -> str:
             break
         project_root = project_root.parent
 
-    controller_dir = project_root / "src" / "main" / "java"
-    if controller_dir.exists():
-        for ctrl_file in controller_dir.rglob("*Controller.java"):
+    controller_dirs = _existing_roots(project_root)
+    if controller_dirs:
+        for ctrl_file in (c for root in controller_dirs for c in root.rglob("*Controller.java")):
             try:
                 ctrl_src = ctrl_file.read_text(encoding="utf-8")
             except Exception:
@@ -1687,9 +1712,9 @@ def _resolve_http_param_names(file_path: str, method_name: str,
     if body:
         candidates.append((params_str, body))
     project_root = _find_project_root(file_path)
-    src_root = project_root / "src" / "main" / "java"
-    if src_root.exists():
-        for ctrl in sorted(src_root.rglob("*Controller.java")):
+    ctrl_roots = _existing_roots(project_root)
+    if ctrl_roots:
+        for ctrl in sorted(c for root in ctrl_roots for c in root.rglob("*Controller.java")):
             try:
                 ctrl_src = ctrl.read_text(encoding="utf-8")
             except OSError:
@@ -2379,14 +2404,47 @@ def _emit_cron_main_plan(bm: dict, args, mode: str) -> None:
         "cross_check_warnings": warnings}, ensure_ascii=False, indent=2))
 
 
-def _src_java_root(source_file: str):
-    """source_file 의 조상에서 src/main/java 를 찾는다. XML Job(F2)은 source_file 이 src/main/resources/… 이므로 형제 java 디렉터리를 쓴다 (S-I1)."""
+def _src_java_root(source_file: str, layout=_UNSET):
+    """source_file 의 소스 루트를 찾는다.
+    레이아웃(4d)이 있으면 그 모듈의 source_roots 중 파일을 품은 것(리소스 루트의 XML 이면 그 모듈의 source_roots[0]).
+    없으면 지금 규칙(src/main/java; XML Job(F2)은 src/main/resources/… 이므로 형제 java 디렉터리 — S-I1) + M-I6 보강:
+    (a) src/java 조상(multimodule batch-app), (b) src 조상이고 그 부모가 Ant·Eclipse 프로젝트 루트 표지를 가질 때(legacy-ant·legacy-eclipse)."""
+    if layout is _UNSET:
+        layout = _ACTIVE_LAYOUT
     p = Path(source_file).resolve()
+    if layout is not None:
+        found = _layout_src_root(p, layout)
+        if found is not None:
+            return found
     for anc in [p] + list(p.parents):
-        if anc.name == "java" and anc.parent.name == "main":
+        parent_name = anc.parent.name
+        if anc.name == "java" and parent_name == "main":
             return anc
-        if anc.name == "main" and anc.parent.name == "src" and (anc / "java").is_dir():
+        if anc.name == "java" and parent_name == "src":                    # (a)
+            return anc
+        if anc.name == "main" and parent_name == "src" and (anc / "java").is_dir():
             return anc / "java"
+        if anc.name != "java" and parent_name == "src" and (anc.parent / "java").is_dir() and anc != p:     # src/res/jobs.xml → 형제 src/java
+            return anc.parent / "java"
+        if anc.name == "src" and has_legacy_build_marker(anc.parent):   # (b) Ant·Eclipse 프로젝트 루트 표지
+            return anc / "java" if p.suffix == ".xml" and (anc / "java").is_dir() else anc
+    return None
+
+
+def _layout_src_root(path: Path, layout):
+    """레이아웃 모듈 중 path 를 품은 소스 루트, 리소스 루트 안이면 그 모듈의 source_roots[0]."""
+    for module in layout.modules:
+        base = module.root(layout.root)
+        for relative in module.source_roots:
+            root = (base / relative).resolve()
+            if root == path or root in path.parents:
+                return root
+    for module in layout.modules:
+        base = module.root(layout.root)
+        for relative in module.resource_roots:
+            root = (base / relative).resolve()
+            if (root == path or root in path.parents) and module.source_roots:
+                return (base / module.source_roots[0]).resolve()
     return None
 
 
@@ -2635,9 +2693,9 @@ def _dbjob_src_root(args_src_root, batch_map_path):
     if batch_map_path:
         parts = Path(batch_map_path).resolve().parents
         if len(parts) >= 4 and parts[0].name == "batch-map" and parts[2].name == ".bbtg":
-            cand = parts[3] / "src" / "main" / "java"
-            if cand.is_dir():
-                return cand
+            for cand in _src_roots(parts[3]):
+                if cand.is_dir():
+                    return cand
     return None
 
 
@@ -2747,6 +2805,17 @@ def _emit_dbjob_plan(bm: dict, args) -> None:
                      ensure_ascii=False, indent=2))
 
 
+def _layout_root(args) -> Path:
+    """레이아웃 기준 프로젝트 루트 — batch-map 위치(<root>/.bbtg/artifacts/batch-map/x.json)가 있으면 그 루트, 없으면 --file 의 프로젝트 루트."""
+    if args.batch_map:
+        parts = Path(args.batch_map).resolve().parents
+        if len(parts) >= 4 and parts[0].name == "batch-map" and parts[2].name == ".bbtg":
+            return parts[3]
+    if args.file:
+        return _find_project_root(args.file)
+    return Path.cwd()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generate required test case mapping from param analysis + test scenarios")
     parser.add_argument("--file", required=False, help="Service Java file path (--entry-kind http)")
@@ -2765,7 +2834,17 @@ def main():
                         help="collect-key-params 원본 JSON 저장 디렉토리 "
                              "(기본: --output의 형제 디렉토리 key-params). "
                              "mutate-red-params --params-json이 이 파일을 참조한다.")
+    build_cli.add_layout_arg(parser)
     args = parser.parse_args()
+
+    global _ACTIVE_LAYOUT
+    try:
+        _ACTIVE_LAYOUT = build_cli.layout_from_args(_layout_root(args), args)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if _ACTIVE_LAYOUT is not None:
+        print("[plan-tests] layout 사용: modules=%s source_roots=%s"
+              % (",".join(m.path for m in _ACTIVE_LAYOUT.modules), ",".join(str(r) for r in _src_roots(_layout_root(args)))), file=sys.stderr)
 
     batch_map = None
     if args.entry_kind == "dbjob":

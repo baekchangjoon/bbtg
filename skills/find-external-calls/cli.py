@@ -285,12 +285,40 @@ def _fqn_to_source_file(fqn: str, src_root: Path) -> Optional[Path]:
     return None
 
 
-def _find_src_root(file_path: Path) -> Optional[Path]:
-    """Find the src/main/java root from a file path."""
+_ACTIVE_LAYOUT = None       # main() 이 --layout / runtime.json 으로 채운다 (4d R-12). None 이면 지금 동작.
+
+
+def _layout_source_root(file_path: Path, layout) -> Optional[Path]:
+    """레이아웃의 모듈 소스 루트 중 file_path 를 품은 것 (여러 루트는 모두 후보)."""
+    target = Path(file_path).resolve()
+    for module in layout.modules:
+        base = module.root(layout.root)
+        for relative in module.source_roots:
+            candidate = (base / relative).resolve()
+            if candidate == target or candidate in target.parents:
+                return candidate
+    return None
+
+
+def _find_src_root(file_path: Path, layout=None) -> Optional[Path]:
+    """Find the src/main/java root from a file path (4d: 레이아웃이 있으면 모듈의 소스 루트)."""
+    layout = layout or _ACTIVE_LAYOUT
+    if layout is not None:
+        found = _layout_source_root(file_path, layout)
+        if found is not None:
+            return found
     for parent in file_path.parents:
         if parent.name == "java" and parent.parent.name == "main":
             return parent
     return None
+
+
+def _project_root_of(file_path: Path) -> Path:
+    """`.bbtg` 가 있는 가장 가까운 조상, 없으면 현재 디렉터리."""
+    for parent in Path(file_path).resolve().parents:
+        if (parent / ".bbtg").is_dir():
+            return parent
+    return Path.cwd()
 
 
 def _deep_inspect_class(fqn: Optional[str], class_name: str, src_root: Optional[Path],
@@ -1606,7 +1634,13 @@ if __name__ == "__main__":
     parser.add_argument("--src-root", required=False, help="Source root directory")
     parser.add_argument("--include-di-analysis", action="store_true",
                         help="Include DI-based dependency analysis (absorbed from analyze-mock-targets)")
+    from common_lib import build_cli      # 4d P-11: --layout 은 build_cli 하나
+    build_cli.add_layout_arg(parser)
     args = parser.parse_args()
+    try:
+        _ACTIVE_LAYOUT = build_cli.layout_from_args(_project_root_of(Path(args.file)), args)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     src_root = Path(args.src_root) if args.src_root else None
     analyze_external_calls(Path(args.file), src_root, method_filter=args.method)

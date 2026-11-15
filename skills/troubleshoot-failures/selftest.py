@@ -311,6 +311,11 @@ check("REQ-553: 4d 새 규칙은 기존 문구 분류를 가로채지 않는다 
       [x["category"] for x in tf.diagnose_by_rules("Connection refused 9090 wiremock")][:1],
       [x["category"] for x in tf.diagnose_by_rules("Connection refused 9090 wiremock") if x["category"] not in ("BUILD_FAILED", "TOOL_JDK_TOO_OLD", "BOOT_LOADER_MISMATCH")][:1])
 
+# ─── 4d Task 22: --layout (REQ-589c) — 합성 runtime.json·합성 소스 (공통 정의 common_lib/selftest_parts/layout_tools.py) ───
+sys.path.insert(0, str(_SKILL_DIR.parent))
+from common_lib.selftest_parts import layout_tools as _lt  # noqa: E402
+_lt.run_troubleshoot_failures(check, _SKILL_DIR)
+
 
 def main():
     failed = [r for r in _results if not r[1]]

@@ -2400,6 +2400,14 @@ except Exception:  # noqa: BLE001 — 미구현·회귀를 실패 한 줄로 남
     import traceback as _tb16
     check("Task 16 executor selftest part runs without exception (run-batch-job)", _tb16.format_exc()[-1200:], None)
 
+# 4d Task 22: 테스트 탐색 --layout (REQ-589c) — 공통 정의 common_lib/selftest_parts/layout_tools.py
+from common_lib.selftest_parts import layout_tools as _lt22  # noqa: E402
+try:
+    _lt22.run_run_batch_job(check, rbj)
+except Exception:  # noqa: BLE001
+    import traceback as _tb22
+    check("Task 22 layout selftest part runs without exception (run-batch-job)", _tb22.format_exc()[-1200:], None)
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))

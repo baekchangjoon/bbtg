@@ -36,12 +36,25 @@ sys.path.insert(0, str(SKILL_DIR.parent))
 from ddl_parser import discover_ddl_paths, load_ddl_files  # noqa: E402
 from common_lib.entry_point import dbjob_file_stem, listener_file_stem, quartz_file_stem, scheduled_file_stem  # noqa: E402  (inspect-batch 와 같은 file_stem 단일 정의)
 from common_lib.entry_point import EXECUTOR_SELECTOR_RE, QUARTZ_SCHED_SELECTOR_RE, find_batch_map  # noqa: E402  (4b 선택자 — 저장 file_stem 조회)
+from common_lib import build_cli  # noqa: E402  (4d R-12·P-11: --layout / runtime.json 인식은 build_cli 하나)
 from common_lib.entry_point import CRON_SELECTOR_ERROR, CRON_SELECTOR_RE  # noqa: E402  (4c 선택자 cron <main FQN>#<method>@<k>)
 
 # Default locations (can be overridden)
 DEFAULT_ARTIFACT_DIR = ".bbtg/artifacts/dependency-map"
 DEFAULT_MAPPER_DIR = "src/main/resources/mapper"
 OUTPUT_ARTIFACT_DIR = ".bbtg/artifacts/test-data"
+
+
+def _layout_dirs(project_root: str, layout) -> tuple:
+    """(매퍼 디렉터리 목록, 소스 루트 목록). 레이아웃이 없으면 지금 기본값 하나씩 — `<resource_root>/mapper`·`<source_root>` 는 모듈 루트 기준."""
+    if layout is None:
+        return [os.path.join(project_root, DEFAULT_MAPPER_DIR)], [os.path.join(project_root, "src", "main", "java")]
+    mappers, sources = [], []
+    for module in layout.modules:
+        base = module.root(layout.root)
+        mappers.extend(str(base / rr / "mapper") for rr in module.resource_roots)
+        sources.extend(str(base / sr) for sr in module.source_roots)
+    return mappers, sources
 
 
 def _save_output_artifact(content: str, project_root: str, name: str, fmt: str = None):
@@ -295,7 +308,7 @@ def ddl_only_table_entries(tables: list, covered: set, ddl_sources: list) -> lis
 
 def run_controller_mode(controller_file: str, project_root: str, extra_args: list, method_filter: str = None,
                         save_artifact: bool = False, ddl_args: list = None, artifact_path: str = None,
-                        extra_output: dict = None):
+                        extra_output: dict = None, layout=None):
     """Auto-discover Mapper XMLs from dependency-map artifact and analyze them.
 
     Steps:
@@ -355,7 +368,7 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
         ddl_fwd_args.extend(["--ddl-path", ddl_path])
 
     # --- MyBatis Mapper XML analysis ---
-    mapper_dir = os.path.join(project_root, DEFAULT_MAPPER_DIR)
+    mapper_dirs, src_roots = _layout_dirs(project_root, layout)
     all_mappers = dep_info["mappers"] + dep_info["interceptor_mappers"]
 
     # Deduplicate by class name
@@ -366,7 +379,11 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
         if cls in seen_classes:
             continue
         seen_classes.add(cls)
-        xml_path = _find_mapper_xml(cls, mapper_dir)
+        xml_path = ""
+        for mapper_dir in mapper_dirs:
+            xml_path = _find_mapper_xml(cls, mapper_dir)
+            if xml_path:
+                break
         if xml_path:
             unique_xmls.append({
                 "class": cls,
@@ -423,7 +440,6 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
 
     # --- JPA Repository → Entity analysis ---
     all_repositories = dep_info["repositories"] + dep_info["interceptor_repositories"]
-    src_root = os.path.join(project_root, "src", "main", "java")
     entity_analyses = []
 
     seen_repos = set()
@@ -433,7 +449,11 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
             continue
         seen_repos.add(cls)
 
-        entity_file = _find_entity_from_repository(cls, src_root)
+        entity_file = ""
+        for src_root in src_roots:
+            entity_file = _find_entity_from_repository(cls, src_root)
+            if entity_file:
+                break
         if entity_file:
             print(f"\n[derive-test-data] Analyzing JPA Entity for {cls} → {entity_file}",
                   file=sys.stderr)
@@ -504,6 +524,8 @@ def run_controller_mode(controller_file: str, project_root: str, extra_args: lis
         },
     }
 
+    if layout is not None:                                   # 4d: 레이아웃을 쓴 경우에만 근거를 남긴다 (없으면 출력 바이트 불변)
+        output["layout"] = {"modules": [m.path for m in layout.modules], "source_roots": src_roots, "mapper_dirs": mapper_dirs}
     if extra_output:
         output.update(extra_output)
     output_json = json.dumps(output, indent=2, ensure_ascii=False)
@@ -798,6 +820,7 @@ def main():
         help="DDL(.sql) 파일 또는 디렉토리 경로 (반복 지정 가능). "
              "미지정 시 project-root의 .bbtg/references/, db/, docker/init-db/에서 자동 탐색.",
     )
+    build_cli.add_layout_arg(parser)
     parser.add_argument(
         "--save-artifact",
         action="store_true",
@@ -811,6 +834,10 @@ def main():
     if args.format:
         extra_args.extend(["--format", args.format])
 
+    try:
+        layout = build_cli.layout_from_args(os.path.abspath(args.project_root), args)
+    except ValueError as exc:
+        parser.error(str(exc))
     entry_extra = None
     cron_fallback = False
     if args.entry:
@@ -839,7 +866,7 @@ def main():
             print("[derive-test-data] " + CRON_FALLBACK_NOTE, file=sys.stderr)
             run_controller_mode(controller_file="", project_root=os.path.abspath(args.project_root),
                                 extra_args=extra_args, save_artifact=args.save_artifact, ddl_args=args.ddl_path,
-                                artifact_path=fallback_path, extra_output=dict(entry_extra or {}, dependency_map_fallback=CRON_FALLBACK_NOTE))
+                                artifact_path=fallback_path, extra_output=dict(entry_extra or {}, dependency_map_fallback=CRON_FALLBACK_NOTE), layout=layout)
         return
 
     # --dependency-map mode (배치 등: 산출물 경로 직접 지정)
@@ -847,7 +874,7 @@ def main():
         dep_map_path = os.path.abspath(args.dependency_map)
         run_controller_mode(controller_file="", project_root=os.path.abspath(args.project_root),
                             extra_args=extra_args, save_artifact=args.save_artifact,
-                            ddl_args=args.ddl_path, artifact_path=dep_map_path, extra_output=entry_extra)
+                            ddl_args=args.ddl_path, artifact_path=dep_map_path, extra_output=entry_extra, layout=layout)
         return
 
     # --controller mode
@@ -859,7 +886,7 @@ def main():
             sys.exit(1)
         project_root = os.path.abspath(args.project_root)
         run_controller_mode(controller_path, project_root, extra_args, method_filter=args.method,
-                            save_artifact=args.save_artifact, ddl_args=args.ddl_path)
+                            save_artifact=args.save_artifact, ddl_args=args.ddl_path, layout=layout)
         return
 
     # Determine the target path and mode

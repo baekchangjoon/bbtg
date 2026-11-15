@@ -2611,23 +2611,59 @@ def _v_layout_cmd(tool_name):     # REQ-589c (Task 22): multimodule batch-app �
     return cmd
 
 
-def _chk_v_layout(output, fixture):
-    data = _extract_json(output)
-    if not data:
-        return ["failed to parse JSON output"]
-    return [] if ("SettleMain" in output or "settleJob" in output) else ["no SettleMain/settleJob in output"]
+def _chk_v_layout(tool_name):
+    """plan-tests: 레이아웃 사용 줄(stderr)에 모듈 소스 루트 batch-app/src/java 가 있어야 한다.
+    derive-test-data: 출력 JSON 의 layout.source_roots·mapper_dirs 가 모듈 루트 기준(batch-app/src/java, batch-app/src/res/mapper)이어야 한다.
+    이름(SettleMain·settleJob)은 args·batch-map 이 그대로 되풀이하므로 증거가 아니다."""
+    def chk(output, fixture):
+        data = _extract_json(output)
+        if not data:
+            return ["failed to parse JSON output"]
+        if tool_name == "plan-tests":
+            return [] if re.search(r"\[plan-tests\] layout 사용: modules=batch-app source_roots=\S*batch-app/src/java\b", output) else \
+                ["no '[plan-tests] layout 사용: … batch-app/src/java' line — --layout was not used"]
+        lay = data.get("layout") or {}
+        roots = [str(x).replace("\\", "/") for x in lay.get("source_roots", [])]
+        maps = [str(x).replace("\\", "/") for x in lay.get("mapper_dirs", [])]
+        errs = []
+        if not any(x.endswith("/batch-app/src/java") for x in roots):
+            errs.append("layout.source_roots=%s (want …/batch-app/src/java)" % roots)
+        if not any(x.endswith("/batch-app/src/res/mapper") for x in maps):
+            errs.append("layout.mapper_dirs=%s (want …/batch-app/src/res/mapper — <resource_root>/mapper)" % maps)
+        return errs
+    return chk
+
+
+_V_SCAN_TEST = "bbtg-test/java/com/example/eclipse/ExportJobBatchBlackBoxTest.java"
 
 
 def _v_scan_cmd(skills_dir, project_dir, fixture):     # REQ-589c (Task 22): legacy-eclipse 의 테스트 루트 bbtg-test/java 를 --layout 으로
-    return _venv(_V["legacy-eclipse"]) + _SP(skills_dir, "scan-test-assets") + [
-        "--path", str(project_dir), "--layout", str(project_dir / ".bbtg/artifacts/test-env/runtime.json"), "--entry", "batch exportJob", "--no-save"]
+    v = _V["legacy-eclipse"]                           # runtime.json 은 inspect-batch(저장) → prepare-test-env 가 쓴다 — 그 다음 --layout 으로 스캔
+    test_file = Path(project_dir) / _V_SCAN_TEST
+    test_file.parent.mkdir(parents=True, exist_ok=True)
+    test_file.write_text("package com.example.eclipse;\nimport org.junit.jupiter.api.Test;\n"
+                         "public class ExportJobBatchBlackBoxTest {\n  @Test void happy() { }\n}\n", encoding="utf-8")
+    env = " ".join(shlex.quote(x) for x in _venv(v))
+    pre = [_ib(skills_dir, "--path", str(project_dir), "--job", "exportJob"), _SP(skills_dir, "prepare-test-env") + ["--path", str(project_dir)]]
+    script = "; ".join("%s %s >/dev/null 2>&1" % (env, " ".join(shlex.quote(str(a)) for a in c)) for c in pre)
+    main = _SP(skills_dir, "scan-test-assets") + ["--path", str(project_dir), "--layout", str(project_dir / ".bbtg/artifacts/test-env/runtime.json"),
+                                                 "--entry", "batch exportJob", "--no-save"]
+    return ["bash", "-c", script + "; " + env + " " + " ".join(shlex.quote(str(a)) for a in main)]
 
 
 def _chk_v_scan(output, fixture):
     data = _extract_json(output)
     if not data:
         return ["failed to parse JSON output"]
-    return [] if "bbtg-test/java" in output else ["test root bbtg-test/java (layout test_source_root) not used"]
+    names = [t.get("name") for t in data.get("test_classes", [])]
+    errs = []
+    if data.get("test_roots") != ["bbtg-test/java"]:
+        errs.append("test_roots=%s (want ['bbtg-test/java'] — the layout test_source_root)" % data.get("test_roots"))
+    if names != ["ExportJobBatchBlackBoxTest"]:
+        errs.append("test_classes=%s (the class under bbtg-test/java was not scanned)" % names)
+    if data.get("base_package") != "com.example.eclipse":
+        errs.append("base_package=%r (want com.example.eclipse — found under the layout source root src, not src/main/java)" % data.get("base_package"))
+    return errs
 
 
 # expected_java_release(<key>) — runtime 섹션이 있으면 runtime.java_release·runtime_image(None → runtime.unsupported 에 java_level_unknown:),
@@ -2686,8 +2722,8 @@ for _name, _v in sorted(_V.items()):
     else:
         _pre.append({"id": "prepare-test-env(variants/%s)" % _name, "cmd": _v_pte(), "check": _chk_v_env(_name)})
     if _name == "multimodule":
-        _pre += [{"id": "plan-tests(variants/multimodule)", "cmd": _v_layout_cmd("plan-tests"), "check": _chk_v_layout},
-                 {"id": "derive-test-data(variants/multimodule)", "cmd": _v_layout_cmd("derive-test-data"), "check": _chk_v_layout}]
+        _pre += [{"id": "plan-tests(variants/multimodule)", "cmd": _v_layout_cmd("plan-tests"), "check": _chk_v_layout("plan-tests")},
+                 {"id": "derive-test-data(variants/multimodule)", "cmd": _v_layout_cmd("derive-test-data"), "check": _chk_v_layout("derive-test-data")}]
     if _name == "legacy-eclipse":
         _pre.append({"id": "scan-test-assets(variants/legacy-eclipse)", "cmd": _v_scan_cmd, "check": _chk_v_scan})
     FIXTURES["variants/" + _name] = {

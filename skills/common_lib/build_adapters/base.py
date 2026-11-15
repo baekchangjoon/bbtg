@@ -97,6 +97,13 @@ def evidence(score: int, reasons) -> "Evidence":
     return Evidence(score, tuple(reasons))
 
 
+def has_legacy_build_marker(directory) -> bool:
+    """Ant 빌드 파일 또는 Eclipse .classpath 가 있는 디렉터리인가 — legacy-ant·legacy-eclipse 프로젝트 루트 표지.
+    (plan-tests `_src_java_root` 의 `src` 조상 판정이 쓴다 — 이 리터럴은 build lint 대상 밖인 여기에만 둔다.)"""
+    base = Path(directory)
+    return (base / "build.xml").is_file() or (base / ".classpath").is_file()
+
+
 def module_prefix(module: Module) -> str:
     """R-22: 프로젝트 루트 기준 상대 경로의 모듈 접두 ("." 이면 "")."""
     return "" if module.path in (".", "") else module.path.rstrip("/") + "/"

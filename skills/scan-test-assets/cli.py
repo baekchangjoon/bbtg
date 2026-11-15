@@ -25,6 +25,7 @@ _plugin_root = Path(__file__).resolve().parent.parent.parent  # bbtg plugin root
 sys.path.append(str(_plugin_root / "skills"))
 
 from common_lib.source_parser import JavaParser, TREE_SITTER_AVAILABLE  # noqa: E402
+from common_lib import build_cli  # noqa: E402  (4d: --layout / runtime.json 은 build_cli 하나)
 from common_lib.entry_point import dbjob_pascal_name  # noqa: E402  (inspect-batch 와 같은 pascal_name 단일 정의)
 from common_lib.entry_point import EXECUTOR_SELECTOR_RE, QUARTZ_SCHED_SELECTOR_RE, find_batch_map  # noqa: E402  (4b — 저장 pascal_name 조회)
 from common_lib.entry_point import CRON_SELECTOR_ERROR, CRON_SELECTOR_RE  # noqa: E402  (4c 선택자 cron <main FQN>#<method>@<k>)
@@ -1045,15 +1046,39 @@ def predict_selection(task: dict, class_name: str, rel_path: str, fqn: str, tags
 # 클래스 수집
 # ---------------------------------------------------------------------------
 
-def find_test_roots(project_root: Path, explicit: list) -> list:
+def find_test_roots(project_root: Path, explicit: list, layout=None) -> list:
     if explicit:
         return [project_root / r for r in explicit if (project_root / r).is_dir()]
-    return [project_root / r for r in DEFAULT_TEST_ROOTS if (project_root / r).is_dir()]
+    if layout is None:
+        return [project_root / r for r in DEFAULT_TEST_ROOTS if (project_root / r).is_dir()]
+    found, seen = [], set()           # 4d: 모듈의 test_source_root 가 먼저, 그다음 모듈 루트 기준 표준 위치
+    for module in layout.modules:
+        base = module.root(layout.root)
+        for relative in [module.test_source_root] + DEFAULT_TEST_ROOTS:
+            candidate = base / relative
+            if candidate.is_dir() and candidate not in seen:
+                seen.add(candidate)
+                found.append(candidate)
+    return found
 
 
-def _main_chain_package(project_root: Path) -> str:
-    """src/main/java 아래에서 단일 체인으로 이어지는 최상위 패키지."""
-    main_root = project_root / "src" / "main" / "java"
+def _main_roots(project_root: Path, layout=None) -> list:
+    """프로덕션 소스 루트 목록 — 레이아웃이 없으면 [src/main/java] 하나 (지금 동작)."""
+    if layout is None:
+        return [project_root / "src" / "main" / "java"]
+    return [module.root(layout.root) / relative for module in layout.modules for relative in module.source_roots]
+
+
+def _main_chain_package(project_root: Path, layout=None) -> str:
+    """소스 루트 아래에서 단일 체인으로 이어지는 최상위 패키지."""
+    for main_root in _main_roots(project_root, layout):
+        chain = _chain_package_under(main_root)
+        if chain:
+            return chain
+    return ""
+
+
+def _chain_package_under(main_root: Path) -> str:
     if not main_root.is_dir():
         return ""
     parts = []
@@ -1069,29 +1094,31 @@ def _main_chain_package(project_root: Path) -> str:
     return ".".join(parts)
 
 
-def detect_base_package(project_root: Path, test_packages: list) -> str:
+def detect_base_package(project_root: Path, test_packages: list, layout=None) -> str:
     """프로덕션 내부 패키지 접두사를 추정한다.
 
     테스트 클래스 패키지들의 최장 공통 접두사를 우선 사용한다(예: petclinic 의
-    org.springframework.samples.petclinic). 그 패키지가 src/main/java 에 실재할 때만
-    채택하고, 아니면 src/main/java 의 단일 체인으로 폴백한다.
+    org.springframework.samples.petclinic). 그 패키지가 소스 루트(기본 src/main/java)에 실재할 때만
+    채택하고, 아니면 소스 루트의 단일 체인으로 폴백한다.
     """
-    main_root = project_root / "src" / "main" / "java"
     packages = [p for p in test_packages if p]
-    if packages and main_root.is_dir():
-        split = [p.split(".") for p in packages]
-        common = []
-        for parts in zip(*split):
-            if len(set(parts)) == 1:
-                common.append(parts[0])
-            else:
-                break
-        while len(common) >= 2:
-            candidate = main_root.joinpath(*common)
-            if candidate.is_dir():
-                return ".".join(common)
-            common.pop()
-    return _main_chain_package(project_root)
+    if packages:
+        for main_root in _main_roots(project_root, layout):
+            if not main_root.is_dir():
+                continue
+            split = [p.split(".") for p in packages]
+            common = []
+            for parts in zip(*split):
+                if len(set(parts)) == 1:
+                    common.append(parts[0])
+                else:
+                    break
+            while len(common) >= 2:
+                candidate = main_root.joinpath(*common)
+                if candidate.is_dir():
+                    return ".".join(common)
+                common.pop()
+    return _main_chain_package(project_root, layout)
 
 
 def _class_visibility(source: str, class_name: str) -> str:
@@ -1874,10 +1901,11 @@ def load_planned_cases(path: Path) -> list:
 def run_scan(args) -> dict:
     project_root = Path(args.path).resolve()
     parser = JavaParser()
-    test_roots = find_test_roots(project_root, args.test_root)
+    layout = getattr(args, "_layout", None)
+    test_roots = find_test_roots(project_root, args.test_root, layout)
     records = collect_classes(test_roots, project_root, parser)
     test_packages = [r["java_class"].package for r in records if "java_class" in r]
-    base_package = detect_base_package(project_root, test_packages)
+    base_package = detect_base_package(project_root, test_packages, layout)
     test_classes, support_classes, endpoint_coverage, warnings = build_asset_model(
         records, project_root, base_package)
     build = parse_build(project_root)
@@ -2005,6 +2033,7 @@ def main():
     ap.add_argument("--output", default=".bbtg/artifacts/test-assets",
                     help="산출물 저장 디렉토리 (기본: .bbtg/artifacts/test-assets)")
     ap.add_argument("--no-save", action="store_true", help="산출물 파일을 저장하지 않는다")
+    build_cli.add_layout_arg(ap)
     args = ap.parse_args()
 
     project_root = Path(args.path)
@@ -2013,6 +2042,7 @@ def main():
         return 2
 
     try:
+        args._layout = build_cli.layout_from_args(project_root.resolve(), args)       # 4d R-12·P-11
         result = run_scan(args)
     except ValueError as exc:                       # --entry 형식 오류·batch-map 없음 — 추적 대신 오류 JSON
         print(json.dumps({"error": str(exc)}, ensure_ascii=False))

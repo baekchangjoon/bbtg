@@ -42,9 +42,9 @@ RUN_TESTS_RED = {
     **{"prepare-test-env(variants/%s)" % n: o for n, o in _PREPARE_OWNER.items()},
     # Task 14(--module·R-11)이 Maven multimodule 세 케이스를, Task 15 가 Gradle --module 두 케이스를, Task 18 이 Gradle 모듈 없는 판정
     # (_gradle_packaging 결함 수정 → exit 2 + 후보 batch-app, cron-app)을 green 으로 만들었다 → 제외
-    "plan-tests(variants/multimodule)": 22,
-    # Task 15: derive-test-data(variants/multimodule) 는 inspect --module 이 batch-map 을 만들면서 green(체크가 출력의 "settleJob" 만 본다) → 제외 — Task 22 가 --layout 단언을 보강할 것
-    "scan-test-assets(variants/legacy-eclipse)": 22,
+    # Task 15: derive-test-data(variants/multimodule) 는 inspect --module 이 batch-map 을 만들면서 green(체크가 출력의 "settleJob" 만 본다) → 제외
+    # Task 22(2026-11-15): plan-tests(variants/multimodule)·scan-test-assets(variants/legacy-eclipse) green → 제외; 두 케이스와 derive-test-data(variants/multimodule) 의 체크를 --layout 사용 증거
+    # (plan-tests stderr 의 layout 줄 / derive layout.source_roots·mapper_dirs / scan test_roots=[bbtg-test/java])로 강화했다 — --layout 지원을 빼면 셋 다 red
 }
 
 # ── run_tests: expected_java_release(<key>) — Boot·배치 없는 앱(runtime 섹션 없음)은 Task 5(java_level.parse_release(project.java_version)),

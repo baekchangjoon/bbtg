@@ -1761,6 +1761,13 @@ check("REQ-534d(T14-c): oneShotFailure_ min_effects 0, no await_effect (target_u
        (_cm_os.get("oneShotFailure_export") or {}).get("target_unchanged")),
       (0, False, "export_result"))
 
+# ─── 4d Task 22: --layout (REQ-589c) — 합성 runtime.json·합성 소스 (공통 정의 common_lib/selftest_parts/layout_tools.py) ───
+sys.path.insert(0, str(_SKILL_DIR.parent))
+from common_lib.selftest_parts import layout_tools as _lt  # noqa: E402
+_lt.run_plan_tests(check, _SKILL_DIR)
+_lt.run_plan_tests_roots(check, pt)
+_lt.run_p11(check)
+
 
 def main():
     failed = [r for r in _results if not r[1]]

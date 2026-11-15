@@ -549,6 +549,11 @@ check("REQ-505b: cron fallback with 0 tables → error with inspect-batch/depend
       (_cen.returncode != 0, "dependency-map" in _cen.stderr and "inspect-batch" in _cen.stderr, "dependency_map_fallback" in _cen.stdout),
       (True, True, False))
 
+# ─── 4d Task 22: --layout (REQ-589c) — 합성 runtime.json·합성 소스 (공통 정의 common_lib/selftest_parts/layout_tools.py) ───
+sys.path.insert(0, str(_SKILL_DIR.parent))
+from common_lib.selftest_parts import layout_tools as _lt  # noqa: E402
+_lt.run_derive_test_data(check, _SKILL_DIR)
+
 
 def main():
     failed = [r for r in _results if not r[1]]
