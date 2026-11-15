@@ -18,6 +18,7 @@ class Form:
     family: str
     runtimes: tuple
     signals: dict = field(default_factory=dict)
+    signal_runtimes: tuple = ()        # 신호(게이트·lint)를 내는 runtime — 비면 runtimes 와 같다 (4d Task 20: F9 신호는 plain 만)
 
 
 _F2_SIGNALS = {
@@ -79,8 +80,11 @@ FORMS = {
     "F7": Form("executor_task", "resident", "scheduled", ("boot",), _EXEC_SIGNALS),
     "F8": Form("executor_task", "resident", "scheduled", ("plain",), _EXEC_SIGNALS),
     # 4c (spec §3.1): plain Java main 크론(cron-utils·cron4j·hand_rolled·one_shot). 상주형·1회 실행형이 엔트리마다 갈린다.
-    "F9": Form("cron_main", PER_ENTRY, "scheduled", ("plain",), _F9_SIGNALS),
+    # 4d Task 20 fix 1(Ruling, spec §12.1 legacy-eclipse "F9(one_shot)"): spring 비 Boot 앱은 one_shot 만 F9 (F9_SPRING_SCHEDULERS).
+    # 크론 라이브러리 신호는 plain 에만 둔다(signal_runtimes) — spring 게이트·골든 불변.
+    "F9": Form("cron_main", PER_ENTRY, "scheduled", ("plain", "spring"), _F9_SIGNALS, ("plain",)),
 }
+F9_SPRING_SCHEDULERS = ("one_shot",)    # spring 런타임에서 F9 로 받는 cron_main scheduler (그 밖은 unknown, 4c REQ-502c 의 spring_cron_expression 포함)
 EXT_KINDS = ("message_listener", "db_job")
 ALL_KINDS = tuple(sorted({f.kind for f in FORMS.values()}))
 # 하위 호환 상수(값 불변, spec §3.1): lifecycle 필터라 per_entry 인 cron_main 은 들어가지 않는다. 라우팅은 is_resident·is_terminating_nonboot 술어로.
@@ -153,7 +157,7 @@ def signal_patterns(runtime: str, lifecycle=None) -> list:
     짧은 소문자 토큰("job")은 신호로 쓰기엔 너무 흔해 뺀다 — 6자 이상이거나 대문자로 시작하는 식별자(Timer)만."""
     pats = set()
     for f in FORMS.values():                 # per_entry form(F9)은 lifecycle 필터를 양쪽(resident·terminating) 모두 통과한다 (spec §3.1)
-        if runtime not in f.runtimes or (lifecycle is not None and f.lifecycle not in (lifecycle, PER_ENTRY)):
+        if runtime not in (f.signal_runtimes or f.runtimes) or (lifecycle is not None and f.lifecycle not in (lifecycle, PER_ENTRY)):
             continue
         for key, v in f.signals.items():
             for x in (v if isinstance(v, (tuple, list)) else [v]):
@@ -265,6 +269,10 @@ def form_of(entry: dict, runtime) -> str:
         tk = entry.get("trigger_kind") or (entry.get("trigger") or {}).get("kind")
         code = {"scheduled.externalized": "F6b", "scheduled.hardcoded": "F6c"}.get(tk)   # trigger 없음·그 밖의 값은 조용히 F6c 로 보내지 않는다
         return code if code and runtime in FORMS[code].runtimes else "unknown"
+    if kind == "cron_main":
+        scheduler = entry.get("scheduler")
+        if scheduler == "spring_cron_expression" or (runtime == "spring" and scheduler not in F9_SPRING_SCHEDULERS):
+            return "unknown"                       # 4c REQ-502c CronExpression 루프 · spring 앱의 cron4j/cron-utils/hand_rolled 는 F9 아님
     return next((c for c, f in FORMS.items() if f.kind == kind and runtime in f.runtimes), "unknown")
 
 

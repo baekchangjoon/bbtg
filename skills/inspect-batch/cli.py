@@ -193,11 +193,24 @@ def _nonboot_quartz_rows_safe(root: Path, src_root: Path, parser, runtime, build
         return []
 
 
+def _uses_spring_cron(row: dict) -> bool:
+    """main 클래스가 Spring CronExpression 을 쓴다 — 크론 의도(4c REQ-502c: 잠자는 루프가 없으면 행 없음)라 spring one_shot F9 로 받지 않는다 (Task 20 fix 1 판정 13)."""
+    try:
+        text = Path(row.get("source_file") or "").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    fqn = forms.F9_UNKNOWN_TOKENS["spring_cron_expression"]
+    return fqn in text or re.search(r"\b%s\b" % re.escape(fqn.rsplit(".", 1)[-1]), text) is not None
+
+
 def _cron_main_rows_safe(root: Path, src_root: Path, parser, runtime, build: str, project=None, opts=None) -> list:
     """detect_cron_main.list_rows — 예외가 나면 경고(detect_cron_main.LAST_WARNINGS + stderr)를 남기고 F9 행 없음으로 본다
     (_nonboot_quartz_rows_safe 와 같은 원칙 — F9 탐지기 결함이 다른 형태 진입점의 --list 를 깨지 않게)."""
     try:
-        return detect_cron_main.list_rows(root, src_root, parser, runtime, build, **_kw(project, opts=opts))
+        rows = detect_cron_main.list_rows(root, src_root, parser, runtime, build, **_kw(project, opts=opts))
+        if runtime == "spring":                       # 4d Task 20 fix 1: spring 비 Boot 앱은 one_shot 만 F9 (크론 루프 행을 새로 내지 않는다)
+            rows = [r for r in rows if r.get("scheduler") in forms.F9_SPRING_SCHEDULERS and not _uses_spring_cron(r)]
+        return rows
     except Exception as exc:                                     # noqa: BLE001 — 탐지기 결함은 경고로 드러내고 다른 진입점 판정은 그대로 둔다
         msg = "main cron detection failed (%s: %s) — no F9 cron_main rows listed; inspect them with --cron-main after fixing" % (type(exc).__name__, exc)
         detect_cron_main.LAST_WARNINGS.append(msg)
@@ -218,8 +231,9 @@ def _spring_cron_rows_safe(root: Path, project=None) -> list:
 
 
 def _f9(rt: dict) -> bool:
-    """그 런타임의 cron_main 형태가 F9(plain main 크론 탐지기 몫)인가 — 형태 레지스트리로 정한다(런타임 리터럴 분기 없음)."""
-    return forms.form_of({"kind": "cron_main"}, rt.get("runtime")) == "F9"
+    """그 런타임의 cron_main 형태가 F9(main 크론 탐지기 몫)인가 — 형태 레지스트리로 정한다(런타임 리터럴 분기 없음).
+    4d Task 20 fix 1: F9 runtimes 에 spring 이 들어갔다(one_shot 만 — 행 필터는 _cron_main_rows_safe)."""
+    return rt.get("runtime") in forms.FORMS["F9"].runtimes
 
 
 def _load_probe(root: Path) -> dict:

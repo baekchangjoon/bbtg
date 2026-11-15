@@ -21,13 +21,11 @@ import expected_counts as _C  # noqa: E402
 import expected_java_release as _J  # noqa: E402
 
 # ── run_tests: variants/<name> 정적 케이스 (Task 2 등록) ──
-_INSPECT_OWNER = {   # 단일 모듈은 엔트리 `module == "."`(Task 15)까지 본다; multimodule 18, Ant 19, Eclipse 20(→ F9 형태 공백으로 23)
+_INSPECT_OWNER = {   # 단일 모듈은 엔트리 `module == "."`(Task 15)까지 본다; multimodule 18, Ant 19, Eclipse 20
     # Task 15 완료(2026-11-15): owner-15 6종 + multimodule(Maven, 모듈 단위 탐지) + legacy-ant(임시 "src" 레이아웃 폴백 — Task 19 가 실제 모델로 바꾼 뒤에도 green 유지) green → 제외.
     # Task 18(2026-11-15): multimodule-gradle — source_layout._gradle_packaging 이 루트 subprojects{} java 적용·자체 리터럴 sourceSets 를 jar 로 보아 green → 제외.
-    # Task 20(2026-11-15): EclipseAdapter.layout(실제 .classpath 모델)·interim 사유 제거로 레이아웃·런타임(spring5)·사유는 green.
-    # 남은 실패는 forms=['F2'] (want ['F2', 'F9']) 하나 — OneShotMain(F9 one_shot)이 spring 런타임 앱에 있는데 형태 레지스트리의 F9 runtimes 가
-    # ("plain",) 이라 탐지되지 않는다. Eclipse 어댑터 밖의 형태 판정 공백(spec §12.1 legacy-eclipse 행 vs forms.FORMS["F9"]) → E2E 녹색화 task 23 으로 재소유.
-    "legacy-eclipse": 23,
+    # Task 20(2026-11-15): EclipseAdapter.layout + interim 제거로 레이아웃·runtime(spring5)·사유 green, fix round 1(Ruling: F9 runtimes 에
+    # spring 추가 — one_shot 만)으로 OneShotMain F9 가 나와 forms [F2, F9] green → legacy-eclipse 제외
     # Task 15 fix round 1: Ant 임시 사유(build_unsupported: ant build not implemented yet)가 생성 판정을 막는다 — 처음 green 은 잘못된 이유(폴백)였다 → 19
     # Task 19(2026-11-15): AntAdapter.layout(실제 build 파일 모델, 폴백 아님) + interim 사유 제거로 legacy-ant green → 제외
 }

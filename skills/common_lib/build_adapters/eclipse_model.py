@@ -3,8 +3,8 @@
 
 - `parse(root)`: `.classpath`(항목 순서 보존) + `.project`(이름) + `.settings/org.eclipse.jdt.core.prefs`.
 - `resolve(model, root, opts)`: spec §4.4 표 11행 — 첫 미해석 항목에서 BuildUnsupported(닫힌 문구, reasons.py).
-- `encoding(...)`/`source_encodings(...)`: `.settings/org.eclipse.core.resources.prefs` 의 4단계 우선순위
-  `encoding/<project>` → `encoding/<src path>` → `encoding//<file>`(파일 단위) → UTF-8 (P-20 — spec §4.4 3단계의 확장, Task 24 역전파).
+- `encoding(...)`/`encoding_of_file(...)`/`source_encodings(...)`: `.settings/org.eclipse.core.resources.prefs` — 가장 구체적인 키 우선
+  `encoding//<file>` → 중간 폴더 → `encoding/<src path>` → `encoding/<project>` → UTF-8 (P-20 수정 Ruling — spec §4.4 3단계의 확장, Task 24 역전파).
 - `compile(...)`: 도구 JDK javac → `<module>/.bbtg/build/classes` (IDE `output`(bin/)에는 쓰지 않는다). `-encoding` 은
   toolchain.javac_argv 의 encoding 인자로 정확히 한 번(P-18). 파일 단위 인코딩이 다른 소스는 그 인코딩으로 따로 컴파일한다(-cp 에 출력 포함).
 - `copy_resources(...)`: 소스 루트의 비 Java 파일(including/excluding 적용)을 출력으로 복사.
@@ -40,7 +40,7 @@ PROJECTS_OUT = ".bbtg/build/projects"          # --eclipse-workspace 참조 프�
 SOURCES_LIST = ".bbtg/build/sources-%d.txt"    # javac @argfile (그룹마다)
 TAIL_LINES = 40
 
-_ENTITY_DECL = re.compile(r"<!ENTITY", re.I)
+_ENTITY_DECL_B = re.compile(rb"<\x00?!\x00?E\x00?N\x00?T\x00?I\x00?T\x00?Y", re.I)   # UTF-16 선언 파일의 NUL 끼운 꼴도
 _PREF_KEY = "org.eclipse.jdt.core.compiler."
 
 
@@ -82,16 +82,17 @@ class Resolved:
 # ───────────────────────── 읽기 ─────────────────────────
 
 def _read_xml(path: Path):
-    """DOCTYPE 의 <!ENTITY 선언은 파싱 전에 거부한다(billion-laughs — expat 2.2.8 은 확장 한도가 없다, Task 19 와 같은 규칙)."""
+    """바이트로 읽어 DOCTYPE 의 <!ENTITY 선언을 파싱 전에 거부하고(billion-laughs — expat 2.2.8 은 확장 한도가 없다, Task 19 와 같은 규칙),
+    바이트를 그대로 파서에 넘긴다(XML 선언의 encoding 을 존중 — fix round 1)."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        data = path.read_bytes()
     except OSError as exc:
         raise EclipseModelError("%s: %s" % (path.name, exc))
-    if _ENTITY_DECL.search(text):
+    if _ENTITY_DECL_B.search(data):
         raise EclipseModelError("%s: <!ENTITY declarations are not accepted" % path.name)
     try:
-        return ET.fromstring(text.encode("utf-8"))
-    except ET.ParseError as exc:
+        return ET.fromstring(data)
+    except (ET.ParseError, LookupError, ValueError) as exc:     # LookupError: 알 수 없는 선언 encoding
         raise EclipseModelError("%s: %s" % (path.name, exc))
 
 
@@ -288,28 +289,33 @@ def _exported(model: EclipseModel, root: Path, opts) -> list:
 
 # ───────────────────────── 인코딩 ─────────────────────────
 
-def file_encodings(root: Path) -> dict:
-    """`encoding//<path>` 키 → {프로젝트 기준 상대 경로: 인코딩} (디렉터리 키 포함)."""
-    prefs = read_prefs(Path(root) / RESOURCES_PREFS)
-    return {k[len("encoding//"):].strip("/"): v for k, v in prefs.items() if k.startswith("encoding//") and v}
+def _src_keys(src: str) -> tuple:
+    return ("encoding//%s" % src, "encoding/%s" % src)
 
 
 def encoding(root: Path, project_name: str, src_path: str) -> str:
-    """소스 루트 수준 인코딩: `encoding/<project>` → `encoding/<src path>`(또는 Eclipse 폴더 키 `encoding//<src path>`) → UTF-8.
-    파일 단위 단계는 `encoding_of_file` (같은 우선순위의 3번째 단계)."""
+    """소스 루트 수준 인코딩 — `encoding//<src>`·`encoding/<src>` → `encoding/<project>` → UTF-8 (파일·하위 폴더 키는 encoding_of_file)."""
     prefs = read_prefs(Path(root) / RESOURCES_PREFS)
-    src = src_path.strip("/")
-    for key in ("encoding/%s" % project_name, "encoding/%s" % src, "encoding//%s" % src):
+    for key in _src_keys(src_path.strip("/")) + ("encoding/%s" % project_name,):
         if prefs.get(key):
             return prefs[key]
     return DEFAULT_ENCODING
 
 
 def encoding_of_file(root: Path, project_name: str, src_path: str, file_rel: str) -> str:
-    """P-20 4단계: project → src path → 파일(`encoding//<file>`) → UTF-8."""
+    """P-20(수정, Ruling): 가장 구체적인 키 우선 — `encoding//<file>` → 가장 깊은 중간 폴더 키(`encoding//src/a/b`, `encoding//src/a`)
+    → `encoding//<src>`·`encoding/<src>` → `encoding/<project>` → UTF-8. Eclipse 의 리소스 인코딩 상속과 같다."""
     prefs = read_prefs(Path(root) / RESOURCES_PREFS)
     src = src_path.strip("/")
-    for key in ("encoding/%s" % project_name, "encoding/%s" % src, "encoding//%s" % src, "encoding//%s" % file_rel.strip("/")):
+    parts = file_rel.strip("/").split("/")
+    keys = ["encoding//%s" % "/".join(parts)]
+    for depth in range(len(parts) - 1, 0, -1):                 # 파일 바로 위 폴더부터 위로 (소스 루트 자신은 아래 단계)
+        folder = "/".join(parts[:depth])
+        if folder == src:
+            break
+        keys.append("encoding//%s" % folder)
+    keys += list(_src_keys(src)) + ["encoding/%s" % project_name]
+    for key in keys:
         if prefs.get(key):
             return prefs[key]
     return DEFAULT_ENCODING

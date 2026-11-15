@@ -1416,16 +1416,33 @@ def _eclipse(ctx):
     check("REQ-598b: .classpath con USER_LIBRARY with --eclipse-userlib SPRING=DIR → DIR/*.jar (sorted)",
           _ant_value(lambda: [p.name for p in res(d, BuildOptions(eclipse_userlibs={"SPRING": str(udir)})).classpath]), ["a.jar", "b.jar"])
 
-    # ── 인코딩 4단계 (REQ-598a, P-20) ──
-    def enc_case(prefs):
+    # ── 인코딩 우선순위 (REQ-598a, P-20 수정: 가장 구체적인 키 우선) ──
+    def enc_case(prefs, file_rel="src/a/b/A.java"):
         directory = tmp({".settings/org.eclipse.core.resources.prefs": "eclipse.preferences.version=1\n" + prefs})
-        return (em().encoding_of_file(directory, "p", "src", "src/A.java"), em().encoding(directory, "p", "src"))
-    check("REQ-598a: encoding priority project > src path > file > UTF-8",
-          _ant_value(lambda: (enc_case("encoding/p=ISO-8859-1\nencoding/src=UTF-16\nencoding//src/A.java=MS949\n"),
-                              enc_case("encoding/src=UTF-16\nencoding//src/A.java=MS949\n"),
-                              enc_case("encoding//src=UTF-16\nencoding//src/A.java=MS949\n"),
-                              enc_case("encoding//src/A.java=MS949\n"), enc_case(""))),
-          (("ISO-8859-1", "ISO-8859-1"), ("UTF-16", "UTF-16"), ("UTF-16", "UTF-16"), ("MS949", "UTF-8"), ("UTF-8", "UTF-8")))
+        return em().encoding_of_file(directory, "p", "src", file_rel)
+    full = "encoding/p=ISO-8859-1\nencoding/src=UTF-16\nencoding//src/a=EUC-KR\nencoding//src/a/b=Shift_JIS\nencoding//src/a/b/A.java=MS949\n"
+    check("REQ-598a: encoding priority file > folder > src path > project > UTF-8",
+          _ant_value(lambda: (enc_case(full),
+                              enc_case("encoding/p=ISO-8859-1\nencoding/src=UTF-16\nencoding//src/a=EUC-KR\nencoding//src/a/b=Shift_JIS\n"),
+                              enc_case("encoding/p=ISO-8859-1\nencoding/src=UTF-16\nencoding//src/a=EUC-KR\n"),
+                              enc_case("encoding/p=ISO-8859-1\nencoding//src=UTF-16\n"),
+                              enc_case("encoding/p=ISO-8859-1\nencoding/src=UTF-16\n"),
+                              enc_case("encoding/p=ISO-8859-1\n"), enc_case(""),
+                              enc_case("encoding/p=UTF-8\nencoding//src/a/b/A.java=MS949\n"),
+                              enc_case("encoding//src/a=EUC-KR\n", "src/a/x/y/Deep.java"),
+                              enc_case("encoding//src/a=EUC-KR\n", "src/ab/Other.java"))),
+          ("MS949", "Shift_JIS", "EUC-KR", "UTF-16", "UTF-16", "ISO-8859-1", "UTF-8", "MS949", "EUC-KR", "UTF-8"))
+
+    def xml_decl():
+        directory = tmp(_ecl_files(""))
+        (directory / ".classpath").write_bytes('<?xml version="1.0" encoding="ISO-8859-1"?>\n<classpath><classpathentry kind="src" path="caf\u00e9"/></classpath>'
+                                               .encode("latin-1"))
+        (directory / ".project").write_bytes('<?xml version="1.0" encoding="ISO-8859-1"?><projectDescription><name>\u00e9t\u00e9</name></projectDescription>'
+                                             .encode("latin-1"))
+        model = em().parse(directory)
+        return model.project_name, [e.path for e in model.entries]
+    check("REQ-598b: .classpath/.project parsed from bytes honouring the XML declaration encoding (ISO-8859-1)",
+          _ant_value(xml_decl), ("\u00e9t\u00e9", ["caf\u00e9"]))
 
     # ── MS949 실제 바이트 컴파일 (selftest_support 합성 프로젝트, J17) ──
     def ms949_project():

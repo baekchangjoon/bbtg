@@ -3190,8 +3190,14 @@ check("REQ-514d: trace 3-arg Environment.getProperty(k, Long.class, d) → boot_
 # ─── 4c Task 3: F9 레지스트리·per_entry·엔트리 술어·동점 패턴 단일화 (REQ-505a·580b·503, spec §3.1·§3.5) ───
 from common_lib import forms as _f4c
 _F9 = _f4c.FORMS.get("F9")
-check("REQ-505a: F9 registered Form(cron_main, per_entry, scheduled, (plain,))",
-      (_F9.kind, _F9.lifecycle, _F9.family, _F9.runtimes) if _F9 else None, ("cron_main", "per_entry", "scheduled", ("plain",)))
+check("REQ-505a: F9 registered Form(cron_main, per_entry, scheduled, (plain, spring)) — 4d Task 20 fix 1: spring 비 Boot 는 one_shot 만 (spec §12.1)",
+      (_F9.kind, _F9.lifecycle, _F9.family, _F9.runtimes) if _F9 else None, ("cron_main", "per_entry", "scheduled", ("plain", "spring")))
+check("REQ-598a: form_of cron_main — spring one_shot → F9; spring_cron_expression row stays unknown (4c REQ-502c); plain unchanged; boot unknown",
+      [_f4c.form_of({"kind": "cron_main", "scheduler": "one_shot"}, "spring"),
+       _f4c.form_of({"kind": "cron_main", "scheduler": "spring_cron_expression"}, "spring"),
+       _f4c.form_of({"kind": "cron_main", "scheduler": "cron4j"}, "plain"),
+       _f4c.form_of({"kind": "cron_main", "scheduler": "one_shot"}, "boot")],
+      ["F9", "unknown", "F9", "unknown"])
 check("REQ-505a: F9 signals = library tokens only; F9_UNKNOWN_TOKENS separate",
       (getattr(_f4c, "_F9_SIGNALS", None), getattr(_f4c, "F9_UNKNOWN_TOKENS", None), getattr(_f4c, "PER_ENTRY", None)),
       ({"cronutils_execution_time": "com.cronutils.model.time.ExecutionTime", "cron4j_scheduler": "it.sauronsoftware.cron4j.Scheduler"},

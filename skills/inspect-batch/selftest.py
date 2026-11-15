@@ -5004,6 +5004,9 @@ _le20 = _copy_fx(_REPO / "tests" / "variants" / "legacy-eclipse")
 for _j20 in _ECL_JARS20:
     (_le20 / "lib" / _j20).write_bytes(b"")
 _rce20, _de20, _ee20 = _ib("--path", str(_le20), "--list", "--no-save")
+check("REQ-598a: legacy-eclipse (spring runtime) lists OneShotMain one_shot as F9 terminating (Task 20 fix 1 — F9 in spring, one_shot only)",
+      sorted((e.get("name"), e.get("form"), e.get("lifecycle"), e.get("scheduler")) for e in _de20.get("entry_points") or [] if e.get("kind") == "cron_main"),
+      [("com.example.eclipse.OneShotMain#oneShot@0", "F9", "terminating", "one_shot")])
 check("REQ-598a: inspect --list on legacy-eclipse → Eclipse adapter layout (src, no layout_fallback), spring5, no build_unsupported: reason (Task 20 — interim gone)",
       (_rce20, "exportJob" in {e.get("name") for e in _de20.get("entry_points") or []},
        sorted({(e.get("runtime"), (e.get("runtime_evidence") or {}).get("adapter")) for e in _de20.get("entry_points") or []}),
