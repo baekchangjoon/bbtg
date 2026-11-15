@@ -48,3 +48,24 @@ python3 tests/e2e/variants/run_e2e.py --all --keep          # 스크래치·자�
 - `tests/variant_profile.py`: `load_variant`·`materialize`·`fill_lib`·`jdk_env` — 이 하네스, batch·scheduled `--fixture`, forms `--fixture-map`, `tests/run_tests.py`의 `variants/<name>` 케이스가 같이 쓴다.
 - `tests/expected_red.py`: 기대 red 매니페스트(R-19). `--self-check`가 모든 키의 실재성, `REQ-605a: EXPECTED_RED keys ⊆ {Task 24 owned}`, `R-19: tests/expected_red.py EXPECTED_RED == {} (4d complete)`를 본다.
 - `tests/expected_java_release.py`: fixture별 기대 Java 수준·런타임 이미지 표(R-10).
+
+## 실측 (4d 최종 회귀, 2026-11-15~16, HEAD `9383446`, J17, 엄격 직렬)
+
+`--all` RUN_ID `t4va2309`: 186 PASS / 0 FAIL / 0 XFAIL / 4 SKIP, `E2E-V-ALL total 3691s (limit 5400s)`.
+
+| 케이스 | 소요(초) | Task 23 참고값(`CASE_BUDGET`, t23all3) |
+|---|---|---|
+| E2E-V1 | 1548 | 1473 |
+| E2E-V8 | 1452 | 1401 |
+| E2E-V2 | 250 | 252 |
+| E2E-V4 | 220 | 254 |
+| E2E-V3 | 164 | 153 |
+| E2E-V6 | 31 | 30 |
+| E2E-V5 | 23 | 23 |
+| E2E-V7 | 3 | 3 |
+| E2E-V-DOCS | 0 | 0 |
+
+- SKIP 4건은 설계상이다: V1·V8 자식 하네스의 `docs_check`(`--fixture` 실행은 기준 실행이 문서를 검사, R-15) 2건, V3의 Gradle F2에서 Maven 전용 F2b(`-Pshaded`) 2건.
+- 누수: 모든 케이스의 `RUN_ID t4va2309 leftovers 0` PASS, 실행 뒤 `docker ps -a --filter label=bbtg.run=t4va2309`·`label=bbtg.probe.run=t4va2309` 0, 이름에 RUN_ID가 든 compose 프로젝트·네트워크·볼륨 0.
+- E2E-S6(scheduled 5회 반복, 이전 `--all`에서 1회 flaky)은 V8 안에서 green(`max_concurrency=6`).
+- 알려진 공백: Java 8 JVM에서 agent 시계 이동 경로를 도는 E2E는 없다(V5 `legacy-ant`는 cron4j F9라 `clock=no`).
