@@ -870,6 +870,11 @@ def run_checks():
           ("stop -t 10 bbtg-R1-T1" in log_o, rec.get("state"), rec.get("forced"), rec.get("leak")), (True, "STOPPED", False, False))
     rc_e, out_e, err_e, log_e = _resident("exited", {"FAKE_DOCKER_INSPECT": "exited 1"})
     rv = rvals(out_e)
+    # 4d Task 23 보안 리뷰: ScheduledLauncher 의 모든 로그 꼬리·run record 는 클래스 redact(비밀 리터럴 → *** 후 BatchLauncher.redact)를 거친다 —
+    # BatchLauncher.redact 직접 호출은 redact() 본문 한 곳뿐 ('SUT exited before effect' 와 정지 기록이 우회하던 결함; 비 Boot 비밀은 startNonBoot 가 싣는다)
+    _sl_src = (_SKILL / "templates" / "ScheduledLauncher.java").read_text(encoding="utf-8")
+    check("REQ-523a: ScheduledLauncher calls BatchLauncher.redact( only inside its own redact() (no bypass of BBTG_SCHED_SECRET_VALUES masking)",
+          (_sl_src.count("BatchLauncher.redact("), "return BatchLauncher.redact(masked);" in _sl_src), (1, True))
     check("REQ-522b: SUT 조기 종료 경로 — close() 전에 awaitEffect 가 스스로 stop (리뷰 #2)", rv.get("stoppedBeforeClose"), "true")
     check("REQ-553a: SUT 가 먼저 죽으면 첫 폴링에서 'SUT exited before effect' (Review Focus 4)",
           (rv.get("error", "").startswith("SUT exited before effect (exit 1)"), int(rv.get("elapsed_ms", "99999")) < 5000), (True, True))
@@ -1363,6 +1368,8 @@ def _nonboot_checks(base_props, runs, resident_fn):
     sc("A", "effect", "effect", bm_nb)
     sc("A", "agent", "start", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent})
     sc("A", "agent-rdy", "start", bm_agent, conf={"FAKE_DOCKER_LOGS": logs_agent + "\nBBTG_AGENT ready version=2 sites=7 clock=no"})   # 4d Task 23 (REQ-588b)
+    sc("A", "agent-rdy-secret", "start", bm_agent,                                                              # 4d Task 23 보안 리뷰: 비밀 리터럴 마스킹 + 고정 형식
+       conf={"FAKE_DOCKER_LOGS": logs_agent + "\nBBTG_AGENT ready version=s3cretpw sites=7 clock=yes trailing=s3cretpw extra"})
     sc("A", "period", "start", bm_agent, ["--bbtg.agent.period-ms=2000"], conf={"FAKE_DOCKER_LOGS": logs_agent})
     sc("A", "fire", "start", bm_agent, ["--bbtg.agent.fire=timer:Audit#init:31"], conf={"FAKE_DOCKER_LOGS": logs_agent})
     for k, t in enumerate(("--bbtg.agent.fire=timer:Nope#x:1", "--bbtg.agent.period-ms=abc", "--bbtg.agent.period-ms=0")):
@@ -1610,6 +1617,9 @@ def _nonboot_checks(base_props, runs, resident_fn):
     check("REQ-588b: agent run → run record stdout_tail keeps the SUT's 'BBTG_AGENT ready …' line (evidence after the container is removed); non-agent run → none",
           ((_rec_rdy.get("stdout_tail") or "").splitlines()[:1], _rec_rdy.get("state"), "BBTG_AGENT" in (_rec_close.get("stdout_tail") or ""), _rec_close.get("state")),
           (["BBTG_AGENT ready version=2 sites=7 clock=no"], "STOPPED", False, "STOPPED"))
+    _rec_sec = json.loads(res("agent-rdy-secret")[0].get("record") or "{}")
+    check("REQ-523a: run record stdout_tail goes through ScheduledLauncher.redact (BBTG_SCHED_SECRET_VALUES literal masked) and keeps only the fixed 'BBTG_AGENT ready version= sites= clock=' prefix",
+          (_rec_sec.get("stdout_tail"), "s3cretpw" in json.dumps(_rec_sec)), ("BBTG_AGENT ready version=*** sites=7 clock=yes", False))
     rv, lines = res("period")
     cfg = rv.get("cfg", "").split("|")
     check("REQ-536b: --bbtg.agent.period-ms token → cfg period_ms, not passed to app",

@@ -476,6 +476,8 @@ final class ScheduledLauncher implements AutoCloseable {
     static final String CLOCK_SHIFT_SIGNAL = "BBTG_AGENT clock action=shift", CLOCK_FIRST_READ_SIGNAL = "BBTG_AGENT clock first_read";
     /** agent 준비 신호 (Installer: `BBTG_AGENT ready version=… sites=… clock=yes|no`) — 정지 시 run record stdout_tail 에 남긴다 (4d REQ-588b). */
     static final String AGENT_READY_SIGNAL = "BBTG_AGENT ready";
+    /** 기록할 준비 신호의 고정 형식 — 그 뒤 꼬리(임의 로그 텍스트)는 남기지 않는다. */
+    private static final Pattern AGENT_READY_FORMAT = Pattern.compile("^BBTG_AGENT ready version=\\S+ sites=\\S+ clock=(?:yes|no)");
     private static final Pattern FIRE_REAL_MS = Pattern.compile("\\bfire_real_ms=(\\d+)\\b");
     private static final Pattern ENV_KEY = Pattern.compile("[A-Z_][A-Z0-9_]*");
     /** 호스트 docker CLI 의 환경에 들어가는 env override 키 금지 목록 (보안: DOCKER_HOST·PATH·LD_* 등으로 호스트 docker 를 탈취하지 못하게). Python config_sources.ENV_KEY_DENY_* 와 동일해야 한다(selftest 가 대조). */
@@ -964,7 +966,7 @@ final class ScheduledLauncher implements AutoCloseable {
                 String code = state.contains(" ") ? state.substring(state.lastIndexOf(' ') + 1) : "?";
                 String tail = logTail(50);
                 stop();
-                throw new AssertionError("SUT exited before effect (exit " + code + "): " + BatchLauncher.redact(tail));
+                throw new AssertionError("SUT exited before effect (exit " + code + "): " + redact(tail));   // 클래스 redact — 비밀 리터럴 먼저 (4d Task 23 보안 리뷰)
             }
             seen = countEffect(effectDb, target, tid);
             if (seen > baseline) recordFirstEffect();
@@ -1473,7 +1475,9 @@ final class ScheduledLauncher implements AutoCloseable {
         String agentReady = null;
         if (agentCfg != null) {                                                                  // 4d REQ-588b: 컨테이너를 지우기 전에 agent 준비 신호를 남긴다 (Java 8·21 SUT 의 agent 증거)
             try {
-                agentReady = logsFirstLine(l -> l.contains(AGENT_READY_SIGNAL));
+                String line = logsFirstLine(l -> l.contains(AGENT_READY_SIGNAL));
+                Matcher m = line == null ? null : AGENT_READY_FORMAT.matcher(line.substring(line.indexOf(AGENT_READY_SIGNAL)));
+                agentReady = m != null && m.find() ? m.group() : null;
             } catch (IOException e) {
                 System.err.println("WARN agent 준비 신호 조회 실패: " + e);
             }
@@ -1481,7 +1485,7 @@ final class ScheduledLauncher implements AutoCloseable {
         String rm = BatchLauncher.dockerRemove(name);
         if (rm != null) rm = BatchLauncher.dockerRemove(name);                                  // 1회 재시도 — 그래도 남으면 leak
         String tail = (agentReady == null ? "" : agentReady.trim()) + (rm == null ? "" : (agentReady == null ? "" : "\n") + rm);
-        BatchLauncher.writeRunRecord(tid, args, 0, started, Instant.now(), BatchLauncher.redact(tail), rm == null ? "STOPPED" : "TIMEOUT", forced, rm != null);   // rm 실패는 기록 — 누수 게이트가 잔존을 다시 확인
+        BatchLauncher.writeRunRecord(tid, args, 0, started, Instant.now(), redact(tail), rm == null ? "STOPPED" : "TIMEOUT", forced, rm != null);   // rm 실패는 기록 — 누수 게이트가 잔존을 다시 확인
     }
 
     /** 정지(stop) 후 이 테스트의 agent 설정·overlay 를 지운다 — stop 이 실패해도 파일 정리는 한다. 삭제 실패는 leak:true (REQ-522a).
