@@ -18,6 +18,8 @@ from common_lib.build_adapters.base import (BuildAdapter, BuildFailed, BuildStep
 LEGACY = {"boot_fat_jar": ["./gradlew", "-q", "bootJar"], "plain_jar": ["./gradlew", "-q", "jar"]}   # R-20 고정 리터럴 (영구)
 LIB_DIR = "build/bbtg-lib"
 INIT_SCRIPT = Path(__file__).resolve().parent / "gradle" / "bbtg-init.gradle"
+TEST_INIT_SCRIPT = Path(__file__).resolve().parent / "gradle" / "bbtg-test-init.gradle"   # 4d Task 23: -D → 테스트 JVM 전달
+FORWARD_PROP = "bbtg.test.forward"
 COPY_TASK = "bbtgCopyRuntimeLibs"
 _NOT_APP_JAR = ("-plain.jar", "-sources.jar", "-javadoc.jar")
 _CONFIGS = ("implementation", "api", "runtimeOnly", "compileOnly")
@@ -35,6 +37,14 @@ def gradle_cmd(root, which=shutil.which) -> str:
     if which("gradle"):
         return "gradle"
     raise BuildUnsupported(reasons.reason(reasons.GRADLE_NOT_FOUND))
+
+
+def forward_argv(sys_props) -> list:
+    """`gradle -Dk=v` 는 Gradle JVM 의 프로퍼티다 — 생성 테스트(포크된 Test JVM)가 읽도록 init script 로 같은 키를 옮긴다 (4d Task 23,
+    E2E-V3 에서 드러남: 이전에는 test.run.id 등이 테스트 JVM 에 없었다). argv 꼬리 = --init-script <bbtg-test-init.gradle> -Dbbtg.test.forward=<keys>.
+    값은 이미 -D 로 넘어가므로 키 이름만 싣는다(비밀값은 애초에 -D 가 아니라 env 로만 간다)."""
+    keys = [str(x)[2:].split("=", 1)[0] for x in sys_props if str(x).startswith("-D")]
+    return ["--init-script", str(TEST_INIT_SCRIPT), "-D%s=%s" % (FORWARD_PROP, ",".join(keys))]
 
 
 class GradleAdapter(BuildAdapter):
@@ -117,6 +127,8 @@ class GradleAdapter(BuildAdapter):
                 if cls.strip():
                     argv.extend(["--tests", cls.strip()])
             argv += list(sys_props)
+        if invocation.get("mode") != "raw":
+            argv += forward_argv(sys_props)
         return BuildStep(argv=argv, cwd=root, env=dict(env or {}), label="gradle test")
 
     def test_reports_dir(self, root, module, run_id, task=None):

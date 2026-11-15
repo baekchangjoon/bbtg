@@ -1,0 +1,15 @@
+// bbtg test init script (4d Task 23, spec §3.3): forwards the -D system properties named in -Dbbtg.test.forward=<k1,k2,…>
+// from the Gradle JVM to every forked Test JVM, without touching the SUT build files (REQ-535·REQ-587b).
+// `gradle -Dk=v` sets a property of the Gradle JVM only; the generated black-box tests read test.* / bbtg.* / junit.* in the test JVM.
+// Gradle 7.6+ / 9.x compatible (lazy task API).
+def bbtgForward = (System.getProperty('bbtg.test.forward') ?: '').split(',').findAll { it }
+allprojects { p ->
+    p.tasks.withType(Test).configureEach { t ->
+        bbtgForward.each { k ->
+            def v = System.getProperty(k)
+            if (v != null) {
+                t.systemProperty(k, v)
+            }
+        }
+    }
+}

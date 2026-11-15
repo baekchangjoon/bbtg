@@ -19,6 +19,13 @@ _SKILLS = _COMMON.parent
 _REPO = _SKILLS.parent
 
 _INIT = (_SKILLS / "common_lib" / "build_adapters" / "gradle" / "bbtg-init.gradle").resolve()
+_TEST_INIT = (_SKILLS / "common_lib" / "build_adapters" / "gradle" / "bbtg-test-init.gradle").resolve()
+
+
+def _gradle_test_suffix(props):
+    """4d Task 23: Gradle 테스트 argv 꼬리 — -D 는 Gradle JVM 의 프로퍼티라 init script 가 테스트 JVM 으로 옮긴다(SUT 빌드 파일 무수정)."""
+    keys = [x[2:].split("=", 1)[0] for x in props if x.startswith("-D")]
+    return ["--init-script", str(_TEST_INIT), "-Dbbtg.test.forward=" + ",".join(keys)]
 
 EXPECTED_MESSAGES = (
     "build_unsupported: no build file",
@@ -305,12 +312,12 @@ def _gradle_single(ctx):
     for root, tag in ((wrapped, "wrapper"), (_gradle_root(tmp, wrapper=False), "no wrapper")):
         for label, inv in _invocations(root, "gradle"):
             step = adapter.test_step(root, module, "X,Y", inv, ["-Da=b"], {}, BuildOptions())
-            check("REQ-599c: gradle module \".\" test argv byte-equal to 4c (wrapper, --rerun flag, --tests) — %s, %s" % (tag, label),
-                  step.argv, ct.build_test_command(root, inv, "X,Y", ["-Da=b"]))
+            check("REQ-599c: gradle module \".\" test argv = 4c argv + test-JVM -D forwarding init script (wrapper, --rerun flag, --tests) — %s, %s" % (tag, label),
+                  step.argv, ct.build_test_command(root, inv, "X,Y", ["-Da=b"]) + ([] if inv.get("mode") == "raw" else _gradle_test_suffix(["-Da=b"])))
     inv = _invocations(wrapped, "gradle")[0][1]
-    check("REQ-599c: gradle module \".\" test argv byte-equal to 4c (wrapper, --rerun flag, --tests) — argv shape",
+    check("REQ-599c: gradle module \".\" test argv = 4c argv + test-JVM -D forwarding init script (wrapper, --rerun flag, --tests) — argv shape",
           adapter.test_step(wrapped, module, "X,Y", inv, ["-Da=b"], {}, BuildOptions()).argv,
-          ["./gradlew", "test", "--rerun", "--tests", "X", "--tests", "Y", "-Da=b"])
+          ["./gradlew", "test", "--rerun", "--tests", "X", "--tests", "Y", "-Da=b", "--init-script", str(_TEST_INIT), "-Dbbtg.test.forward=a"])
 
 
 _J17 = "/Users/changjoonbaek/Library/Java/JavaVirtualMachines/corretto-17.0.18/Contents/Home"
@@ -408,6 +415,26 @@ def _gradle_init(ctx):
     check(name, (proc.returncode, names, cp.app_artifact if cp else None, cp.lib_dir if cp else None, after == before, (proc.stdout + proc.stderr)[-300:] if proc.returncode else ""),
           (0, ["common-1.0.jar"], "batch-app/build/libs/batch-app-2.0.jar", "batch-app/build/bbtg-lib", True, ""))
 
+    # 4d Task 23 (E2E-V3 재현): gradle 의 -D 는 Gradle JVM 프로퍼티다 — test_step 의 init script 가 테스트 JVM 으로 옮겨야 생성 테스트가 test.* 를 읽는다
+    fname = "REQ-587a: gradle test_step forwards -D sys props (incl. JSON/space values) to the forked test JVM via init script — real gradle 9, SUT build files unchanged"
+    fproj = tmp({"settings.gradle": "rootProject.name = 'bbtg-fwd'\n",
+                 "build.gradle": ("plugins { id 'java' }\nrepositories { mavenLocal() }\n"
+                                  "dependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'\n"
+                                  "  testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.2' }\n"
+                                  "test { useJUnitPlatform() }\n"),
+                 "src/test/java/f/FwdTest.java": ("package f;\nimport org.junit.jupiter.api.Test;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n"
+                                                  "class FwdTest { @Test void sees() { assertEquals(\"rid1\", System.getProperty(\"test.run.id\"));\n"
+                                                  "  assertEquals(\"[\\\"docker\\\", \\\"run\\\"]\", System.getProperty(\"test.batch.launch-argv\")); } }\n")})
+    fbefore = {n: _sha(fproj / n) for n in ("settings.gradle", "build.gradle")}
+    fmod = adapter.layout(fproj, BuildOptions()).module(".")
+    from common_lib.coverage_tools import resolve_test_invocation as _rti
+    fstep = adapter.test_step(fproj, fmod, "FwdTest", _rti(fproj, "FwdTest"), ["-Dtest.run.id=rid1", '-Dtest.batch.launch-argv=["docker", "run"]'], {}, BuildOptions())
+    fargv = [gradle if fstep.argv[0] == "gradle" else fstep.argv[0]] + fstep.argv[1:] + ["--offline", "--no-daemon"]
+    fproc = subprocess.run(fargv, cwd=str(fproj), env=env, capture_output=True, text=True, timeout=420)
+    fxml = sorted((fproj / "build/test-results/test").glob("TEST-*.xml")) if (fproj / "build/test-results/test").is_dir() else []
+    check(fname, (fproc.returncode, len(fxml), {n: _sha(fproj / n) for n in fbefore} == fbefore, (fproc.stdout + fproc.stderr)[-500:] if fproc.returncode else ""),
+          (0, 1, True, ""))
+
 
 def _multi_maven(tmp):
     return tmp({"pom.xml": _pom("parent", "<modules><module>batch-app</module><module>common</module></modules>", packaging="pom"),
@@ -458,7 +485,7 @@ def _multi(ctx):
           (["./gradlew", "-q", ":batch-app:bootJar"], ["./gradlew", "-q", "--init-script", str(_INIT), ":batch-app:bbtgCopyRuntimeLibs"]))
     check("REQ-604b: maven multi-module argv -pl batch-app -am for package and test, -Dsurefire.failIfNoSpecifiedTests=false; gradle :batch-app:bootJar / :batch-app:test — gradle test",
           gradle.test_step(groot, gmod, "X,Y", ginv, ["-Da=b"], {}, BuildOptions()).argv,
-          ["./gradlew", ":batch-app:test", "--rerun", "--tests", "X", "--tests", "Y", "-Da=b"])
+          ["./gradlew", ":batch-app:test", "--rerun", "--tests", "X", "--tests", "Y", "-Da=b", "--init-script", str(_TEST_INIT), "-Dbbtg.test.forward=a"])
     check("REQ-604b: maven multi-module argv -pl batch-app -am for package and test, -Dsurefire.failIfNoSpecifiedTests=false; gradle :batch-app:bootJar / :batch-app:test — module paths carry the module prefix",
           ([str(p.relative_to(root)) for p in (maven.test_reports_dir(root, module, "r1"), maven.class_output_dirs(root, module)[0],
                                                maven.coverage_report_dir(root, module))],
