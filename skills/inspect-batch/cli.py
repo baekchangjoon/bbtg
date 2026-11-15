@@ -156,19 +156,22 @@ def _tool_reason(build_id, module, opts):
     return toolchain.build_tool_reason(build_id, release, getattr(opts, "tool_java_home", None))
 
 
-ANT_NO_LINES = ("trigger_unavailable: ant <javac> compiles without line numbers (debug off) — bbtg agent sites are matched by source line; "
-                "set debug=\"true\" on <javac>")
+ANT_NO_LINES = ("trigger_unavailable: ant <javac> compiles without line numbers (debug off or debuglevel without lines) — bbtg agent sites are matched by "
+                "source line; set debug=\"true\" on <javac>")
 
 
 def _ant_line_reason(build_id, root, opts):
     """4d Task 23: Ant <javac> debug 꺼짐(기본) → agent 경로 엔트리에 붙일 사유, 아니면 None. 판정 실패(레이아웃 사유)는 그 사유가 따로 막는다."""
     if build_id != "ant":
         return None
+    from common_lib.build_adapters.ant import AntAdapter
+    from common_lib.build_adapters.ant_model import AntModelError
     try:
-        from common_lib.build_adapters.ant import AntAdapter
         return None if AntAdapter().line_numbers(root, opts) else ANT_NO_LINES
-    except Exception:                                            # noqa: BLE001 — 빌드 파일 해석 실패는 layout_reason 이 이미 낸다
+    except (BuildUnsupported, AntModelError):                    # 빌드 파일 판정 실패 — layout_reason 이 그 사유로 막는다
         return None
+    except Exception:                                            # noqa: BLE001 — 예상 밖 결함은 fail closed (줄 번호를 확인하지 못했다)
+        return ANT_NO_LINES
 
 
 def _agent_sites(entry: dict) -> bool:
@@ -487,6 +490,7 @@ def _list(a, root: Path, scopes: list, parser, opts, probe, txn, out_dir: Path, 
     eps, warnings, runs = [], [], 0
     for sc in scopes:
         interim = _tool_reason(build_id, sc.module, opts)   # Ant·Eclipse 도구 JDK 사유 (Task 21: 임시 사유 탐침 제거)
+        line_reason = _ant_line_reason(build_id, root, opts)   # 4d Task 23 fix M2c: 범위당 한 번 (build.xml 을 엔트리마다 다시 해석하지 않는다)
         scope_eps = []
         for src_root in sc.src_roots:           # 소스 루트가 여럿이면 루트마다 탐지해 합친다 (모듈 전체 스캔 탐지기의 같은 행은 한 번만)
             found = _list_one(a, sc, src_root, parser, opts)
@@ -497,7 +501,7 @@ def _list(a, root: Path, scopes: list, parser, opts, probe, txn, out_dir: Path, 
         for e in scope_eps:
             _finish(e, sc.rt, probe)
             e["module"] = sc.path               # spec §5.5 — 단일 모듈은 "." (골든 정규화)
-            _scope_reasons(e, sc, build_id, layout_reason, interim, _ant_line_reason(build_id, root, opts))
+            _scope_reasons(e, sc, build_id, layout_reason, interim, line_reason)
         eps += scope_eps
     if runs > 1:
         warnings = list(dict.fromkeys(warnings))

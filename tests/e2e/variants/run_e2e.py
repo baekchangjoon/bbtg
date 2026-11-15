@@ -44,6 +44,8 @@ EXAMPLES_DIR = REPO / "examples" / "variants"
 WIREMOCK = "http://localhost:9091"
 ADMIN_USER, ADMIN_PASS = "root", "root_pass"
 BUDGET = 5400                                                   # REQ-605a: --all 합계 상한 (V1 ≈1266s + V8 ≈1246s 포함)
+# 케이스별 참고값(INFO, 강제 아님 — 강제는 BUDGET 하나, forms 하네스 CASE_BUDGET 과 같은 성격). Task 23 실측 --all RUN_ID t23all3(합계 3589s).
+CASE_BUDGET = {"E2E-V1": 1473, "E2E-V8": 1401, "E2E-V4": 254, "E2E-V2": 252, "E2E-V3": 153, "E2E-V6": 30, "E2E-V5": 23, "E2E-V7": 3, "E2E-V-DOCS": 0}
 CHILD_TIMEOUT = 3600
 
 # Apache Ant (spec D11·§15 — 하네스만 받는다. 제품 코드는 Ant 를 받지 않는다). sha512 = Task 0 baseline.md 실측.
@@ -669,7 +671,7 @@ def _recipe_dockerfile(out: dict) -> str:
 
 
 def case_v5():
-    """E2E-V5: legacy-ant — build=ant(.classpath 공존), release 8, classpath.txt 순서 -cp, agent clock=yes on Java 8, JaCoCo(class_output_dirs)."""
+    """E2E-V5: legacy-ant — build=ant(.classpath 공존), release 8, classpath.txt 순서 -cp, agent ready(clock = batch-map agent.clock 유무) on Java 8, JaCoCo(class_output_dirs)."""
     reqs = ["REQ-597a", "REQ-588a", "REQ-588b", "REQ-600c", "REQ-602a"]
     v = VP.load_variant(VARIANTS_DIR / "legacy-ant")
     log(reqs, "E2E-V5", "runtime image %s available" % v.runtime_image, verdict(ensure_image(v.runtime_image)))
@@ -715,7 +717,8 @@ def case_v5():
         rx = re.compile(r"BBTG_AGENT ready version=\S+ sites=\S+ clock=%s\b" % want_clock)
         rdy = [h for h in text_hits([ws / "target/surefire-reports", ws / ".bbtg/build/test-reports", ws / ".bbtg/artifacts/batch-runs"], "BBTG_AGENT ready")
                if rx.search(Path(h).read_text(encoding="utf-8", errors="replace"))]
-        log(["REQ-588b", "REQ-600c"], "E2E-V5", "SUT log 'BBTG_AGENT ready … clock=yes' on Java 8 JVM", verdict([] if rdy else ["no 'BBTG_AGENT ready … clock=%s'" % want_clock]))
+        log(["REQ-588b", "REQ-600c"], "E2E-V5", "SUT log 'BBTG_AGENT ready … clock=<yes if batch-map agent.clock else no>' on Java 8 JVM (want clock=%s)" % want_clock,
+            verdict([] if rdy else ["no 'BBTG_AGENT ready … clock=%s'" % want_clock]))
         execs = list((ws / "docker/jacoco-output").glob("*.exec")) if (ws / "docker/jacoco-output").is_dir() else []
         rep = ws / ".bbtg/build/reports/server-coverage/index.html"
         log(["REQ-597a"], "E2E-V5", "JaCoCo exec + report over adapter class_output_dirs (build/classes, R-17) at .bbtg/build/reports/server-coverage",
@@ -1103,7 +1106,7 @@ def main():
                 common_checks(cid, removed)
                 finish_case(cid)
             times[cid] = time.time() - t0
-            log(["REQ-605a"], "timing", "%s elapsed %.0fs" % (cid, times[cid]), "INFO")
+            log(["REQ-605a"], "timing", "%s elapsed %.0fs (reference %ss, t23all3)" % (cid, times[cid], CASE_BUDGET.get(cid, "?")), "INFO")
     finally:
         cleanup_tmp()
         drop_all_child_ws()                                    # Ctrl-C·SIGTERM 으로 케이스가 끊겨도 자식 작업공간을 남기지 않는다 (--keep 이면 남김)

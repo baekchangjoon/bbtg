@@ -19,7 +19,7 @@ python3 tests/e2e/variants/run_e2e.py --all                 # V1~V8 + V-DOCS, �
 python3 tests/e2e/variants/run_e2e.py --all --keep          # 스크래치·자식 작업공간을 지우지 않음
 ```
 
-결과는 `.bbtg/artifacts/e2e/variants-<ts>.json`에 남는다.
+결과는 `.bbtg/artifacts/e2e/variants-<ts>.json`에, 자식 하네스 전체 출력은 `child-<하네스>-<RUN_ID>-<시각>.log`에 남는다. 케이스별 참고 소요는 `CASE_BUDGET`(INFO, 강제는 합계 5400초)이다.
 
 ## 케이스와 REQ
 
@@ -29,7 +29,7 @@ python3 tests/e2e/variants/run_e2e.py --all --keep          # 스크래치·자�
 | E2E-V2 | forms `--case E2E-F2 --case E2E-F3 --fixture-map F2=spring5-batch-plain,F3=spring5-quartz-plain` + runtime.json `java_release 11`·`eclipse-temurin:11-jre`·`spring5` | 585a |
 | E2E-V3 | forms `--case E2E-F2 --case E2E-F8 --fixture-map F2=gradle-batch-plain,F8=gradle-java-executor` + `build gradle`·`copy_dependencies`·`build/bbtg-lib`, artifactId 집합 = Maven 기준(`tests/spring-batch-plain`의 `target/bbtg-lib`, 버전 차이는 INFO로만 — R-25), F8 `eclipse-temurin:21-jre`·`BBTG_AGENT ready`·`build/reports/server-coverage` | 587a, 600a |
 | E2E-V4 | `multimodule`·`multimodule-gradle`: `--list` 엔트리 `module`(batch-app·cron-app, common 없음), `--module` 없는 prepare-test-env exit 2 + 후보 목록, `--module batch-app` → plan-tests·derive-test-data·scan-test-assets `--layout`, F2 green + JaCoCo exec + 모듈 리포트, `--module cron-app` → `--build-agent` + F9 green | 589a·b·c, 604a·b |
-| E2E-V5 | `legacy-ant`: `ensure_ant()`, build ant(`.classpath` 공존)·release 8·`eclipse-temurin:8-jre`·`.bbtg/build/lib`·`classpath.txt`(`000-` 시작, junit·hamcrest 없음) 순서의 명시적 `-cp`, F8·F9(`bbtg-test/java`) green, `BBTG_AGENT ready … clock=yes`(Java 8 JVM), `target/surefire-reports/TEST-*.xml`, JaCoCo(어댑터 `class_output_dirs` = `build/classes`, R-17) | 597a, 588a·b, 600c, 602a |
+| E2E-V5 | `legacy-ant`: `ensure_ant()`, build ant(`.classpath` 공존)·release 8·`eclipse-temurin:8-jre`·`.bbtg/build/lib`·`classpath.txt`(`000-` 시작, junit·hamcrest 없음) 순서의 명시적 `-cp`, F8·F9(`bbtg-test/java`) green, `BBTG_AGENT ready … clock=<batch-map agent.clock 이 있으면 yes, 없으면 no>`(Java 8 JVM, run record), `target/surefire-reports/TEST-*.xml`, JaCoCo(어댑터 `class_output_dirs` = `build/classes`, R-17) | 597a, 588a·b, 600c, 602a |
 | E2E-V6 | `legacy-eclipse`: build eclipse·`classes_dir`·`.bbtg/build/classes`(MS949 `Messages.class`), `bin/` 미생성, Dockerfile COPY 두 줄, `-cp` 순서, `--probe-forms` → F2(Batch 4 메타 방언)·F9 one_shot green, JaCoCo, `check-test-code --java-release 8` ERROR 0, `var` 변형(`build_unsupported: eclipse classpath variable MYLIB` / `--eclipse-var` → supported) | 598a·c, 588a, 589c, 603a, 602a, 601c |
 | E2E-V7 | 정적 음성 판정 6건: 도구 JDK 11 < 17, 빌드 파일 없음, Boot + Ant, `<javac release>` 없음 → `java_level_unknown: .`(+ `--java-release 8` → `user_flag`), `<jar>` 대상 둘, pom + build.gradle → `build_ambiguous` | 597c, 599a, 600b |
 | E2E-V8 | `tests/e2e/scheduled/run_e2e.py --all --keep --fixture tests/variants/springboot2-scheduled`(V1과 같은 방식) | 586b, 588a |

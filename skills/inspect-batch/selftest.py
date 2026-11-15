@@ -5099,7 +5099,8 @@ check("REQ-597a: legacy-ant CronMain cron4j tasks declared as nested static clas
 
 # ─── 4d Task 23 (E2E-V5 재현): bbtg agent 는 사이트를 호출 프레임의 소스 줄로 찾는다 — Ant <javac> 기본(debug 꺼짐)은 줄 번호가 없어
 # agent 가 조용히 아무것도 하지 않고 readiness 시한 초과로 끝났다. 판정 단계에서 agent 경로 엔트리를 사유로 막는다(fail closed, spec §1.4)
-_LINE23 = "trigger_unavailable: ant <javac> compiles without line numbers (debug off) — bbtg agent sites are matched by source line; set debug=\"true\" on <javac>"
+_LINE23 = ("trigger_unavailable: ant <javac> compiles without line numbers (debug off or debuglevel without lines) — bbtg agent sites are matched by "
+           "source line; set debug=\"true\" on <javac>")
 _dbg23 = {}
 for _mode23 in ("off", "on"):
     _ad23 = _copy_fx(_REPO / "tests" / "variants" / "legacy-ant")
@@ -5112,6 +5113,44 @@ for _mode23 in ("off", "on"):
 check("REQ-597a: ant <javac> without debug=\"true\" → agent-path entries (TimerMain Timer, CronMain cron4j) carry the line-number reason; debug=\"true\" → none",
       _dbg23, {"off": {"com.example.legacy.TimerMain#main@1": True, "com.example.legacy.CronMain#execute@0": True, "com.example.legacy.CronMain#execute@1": True},
                "on": {"com.example.legacy.TimerMain#main@1": False, "com.example.legacy.CronMain#execute@0": False, "com.example.legacy.CronMain#execute@1": False}})
+
+# ─── 4d Task 23 fix round 1 (M1·M2): 줄 번호 판정의 debuglevel·compilerarg -g, 그리고 예상 밖 예외는 fail closed ───
+def _lines23(edit):
+    d = _copy_fx(_REPO / "tests" / "variants" / "legacy-ant")
+    bx = d / "build.xml"
+    bx.write_text(edit(bx.read_text(encoding="utf-8")), encoding="utf-8")
+    return sorted({_LINE23 in (e.get("generation_reasons") or []) for e in _rows(d).values()})
+_JAVAC23 = '<javac srcdir="${src.dir}" destdir="${build.dir}/classes" release="8" debug="true" classpathref="cp" includeantruntime="false"/>'
+check("REQ-597a(fix M2): debug=\"true\" debuglevel=\"source\" → no-lines reason; debuglevel=\"lines,source\" → none; debug off + <compilerarg value=\"-g\"/> → none; "
+      "<compilerarg value=\"-g:source,lines\"/> → none; <compilerarg value=\"-g:none\"/> with debug=\"true\" → reason",
+      [_lines23(lambda s: s.replace(' debug="true"', ' debug="true" debuglevel="source"')),
+       _lines23(lambda s: s.replace(' debug="true"', ' debug="true" debuglevel="lines,source"')),
+       _lines23(lambda s: s.replace(_JAVAC23, _JAVAC23.replace(' debug="true"', "").replace("/>", '><compilerarg value="-g"/></javac>'))),
+       _lines23(lambda s: s.replace(_JAVAC23, _JAVAC23.replace(' debug="true"', "").replace("/>", '><compilerarg value="-g:source,lines"/></javac>'))),
+       _lines23(lambda s: s.replace(_JAVAC23, _JAVAC23.replace("/>", '><compilerarg value="-g:none"/></javac>')))],
+      [[True], [False], [False], [False], [True]])
+_spec23m = importlib.util.spec_from_file_location("ib_cli_m1", _SKILL / "cli.py")
+_cli23m = importlib.util.module_from_spec(_spec23m)
+_spec23m.loader.exec_module(_cli23m)
+from common_lib.build_adapters import ant as _ant23m  # noqa: E402
+from common_lib.build_adapters.base import BuildUnsupported as _BU23m  # noqa: E402
+_saved23m = _ant23m.AntAdapter.line_numbers
+try:
+    def _boom23(self, root, opts):
+        raise RuntimeError("unexpected")
+    _ant23m.AntAdapter.line_numbers = _boom23
+    _r_boom = _cli23m._ant_line_reason("ant", Path("/x"), None)
+    def _bu23(self, root, opts):
+        raise _BU23m("build_unsupported: ant build file unreadable: build.xml")
+    _ant23m.AntAdapter.line_numbers = _bu23
+    _r_bu = _cli23m._ant_line_reason("ant", Path("/x"), None)
+finally:
+    _ant23m.AntAdapter.line_numbers = _saved23m
+check("REQ-597a(fix M1): _ant_line_reason — unexpected exception → no-lines reason (fail closed); BuildUnsupported → None (layout_reason reports it); non-ant → None",
+      (_r_boom == _cli23m.ANT_NO_LINES, _r_bu, _cli23m._ant_line_reason("maven", Path("/x"), None), _cli23m.ANT_NO_LINES == _LINE23), (True, None, None, True))
+_src23m = (_SKILL / "cli.py").read_text(encoding="utf-8")
+check("REQ-597a(fix M2c): _list computes the ant line-number reason once per scope (not per entry)",
+      ("_ant_line_reason(build_id, root, opts))" in _src23m.split("def _list(", 1)[1].split("\ndef ", 1)[0].split("for e in", 1)[-1]), False)
 
 ok = sum(1 for r in _results if r[1])
 total = len(_results)

@@ -1241,6 +1241,24 @@ def _ant(ctx):
     check("REQ-597a: ant runtime_classpath(resolve=True) runs the Ant package step when the artifact is missing (runner), then copies ordered lib; ant failure → build_failed: ant <target>",
           _ant_value(runs_ant), (True, "build/demo.jar", "copy_dependencies", True, "BuildFailed: build_failed: ant jar"))
 
+    # fix round 1 (M3): opts=None 으로 불려도 layout 이 캐시한 옵션(--ant-target)으로 Ant 를 돌린다
+    @with_ant
+    def cached_target():
+        a = adapter()
+        root2 = tmp({"build.xml": _ANT_JAR_XML.replace("</project>", '  <target name="jar2" depends="compile"><jar destfile="${build.dir}/demo2.jar" basedir="${build.dir}/classes"/></target>\n</project>')})
+        opts2 = BuildOptions(ant_target="jar2")
+        module = a.layout(root2, opts2).module(".")
+        seen = []
+
+        def build(cmd, cwd, timeout=900):
+            seen.append(list(cmd))
+            _write(Path(cwd), "build/demo2.jar")
+            return 0, ""
+        cp = a.runtime_classpath(root2, module, None, True, runner=build)
+        return [c[-1] for c in seen], cp.app_artifact
+    check("REQ-597a(fix M3): ant runtime_classpath(opts=None) after layout(--ant-target jar2) runs target jar2 (cached options) and resolves build/demo2.jar",
+          _ant_value(cached_target), (["jar2"], "build/demo2.jar"))
+
     def tests_step():
         a = adapter()
         module = a.layout(jar_root, BuildOptions()).module(".")

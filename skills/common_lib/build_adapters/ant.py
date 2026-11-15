@@ -64,6 +64,33 @@ class _Resolved:
         self.kind, self.artifact_path = kind, artifact_path
 
 
+def _g_has_lines(arg: str):
+    """javac -g 계열 인자 → 줄 번호 여부(True/False), -g 계열이 아니면 None. `-g` 전체, `-g:none` 없음, `-g:a,b` 목록에 lines."""
+    if arg == "-g":
+        return True
+    if arg.startswith("-g:"):
+        return "lines" in [x.strip() for x in arg[3:].split(",")]
+    return None
+
+
+def javac_has_lines(javac) -> bool:
+    """<javac> 가 줄 번호를 남기는가 (4d Task 23). 중첩 <compilerarg> 의 -g 계열이 있으면 마지막 것이 정한다(javac 뒤 인자가 이긴다).
+    아니면 debug="true|on|yes" 이고 debuglevel 이 없거나 lines 를 포함할 때. Ant 기본(debug off)은 -g:none."""
+    if javac is None:
+        return False
+    decided = None
+    for arg in getattr(javac, "compiler_args", ()) or ():
+        got = _g_has_lines(str(arg).strip())
+        if got is not None:
+            decided = got
+    if decided is not None:
+        return decided
+    if str(javac.debug or "").strip().lower() not in ("true", "on", "yes"):
+        return False
+    level = getattr(javac, "debuglevel", None)
+    return level is None or "lines" in [x.strip() for x in str(level).split(",")]
+
+
 class AntAdapter(BuildAdapter):
     id = "ant"
 
@@ -119,7 +146,7 @@ class AntAdapter(BuildAdapter):
     def line_numbers(self, root, opts) -> bool:
         """대상 <javac> 가 줄 번호를 남기는가 (debug="true|on|yes"). Ant 기본은 off(-g:none) — bbtg agent 는 호출 프레임의 소스 줄로 사이트를 찾는다 (4d Task 23)."""
         res = self._resolve(Path(root), self._opts(Path(root), opts))
-        return bool(res.javac is not None and str(res.javac.debug or "").strip().lower() in ("true", "on", "yes"))
+        return javac_has_lines(res.javac)
 
     def layout(self, root, opts):
         root = Path(root)
@@ -196,7 +223,7 @@ class AntAdapter(BuildAdapter):
         """Ant 대상 실행 (ant 없음 → BuildUnsupported, 실패 → build_failed: ant <target> + 출력 꼬리)."""
         import os
         import subprocess
-        step = self.package(root, module, "plain_jar", opts)
+        step = self.package(root, module, "plain_jar", self._opts(root, opts))   # fix M3: opts=None 이면 layout 이 캐시한 옵션(대상·JDK)
         if runner is not None:
             rc, out = runner(step.argv, root, 900)
         else:

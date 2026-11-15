@@ -48,6 +48,8 @@ class JavacTask:
     items: tuple = field(default=(), repr=False, compare=False)       # (("pathstr", s) | ("ref", id) | ("el", Element)) 선언 순서
     owner: str = ""
     debug: Optional[str] = None                      # <javac debug> (기본 off — 줄 번호 없음; agent 사이트 매칭에 필요, 4d Task 23)
+    debuglevel: Optional[str] = None                 # <javac debuglevel> ("lines,vars,source" 부분집합 — 없으면 -g 전체)
+    compiler_args: tuple = ()                        # 중첩 <compilerarg value|line> 토큰 (선언 순서)
 
 
 @dataclass
@@ -320,7 +322,7 @@ def _javac_from(model: AntModel, owner: str, attrs: dict, el) -> JavacTask:
     srcdirs = []
     if attrs.get("srcdir"):
         srcdirs += [_path_attr(model, s) for s in _PATH_SPLIT.split(_expand_strict(model, attrs["srcdir"])) if s.strip()]
-    items, refs, inline = [], [], []
+    items, refs, inline, cargs = [], [], [], []
     if attrs.get("classpath"):
         items.append(("pathstr", attrs["classpath"]))
         inline.append(attrs["classpath"])
@@ -339,6 +341,11 @@ def _javac_from(model: AntModel, owner: str, attrs: dict, el) -> JavacTask:
                 for pe in child.iter("pathelement"):
                     if pe.attrib.get("location"):
                         srcdirs.append(_path_attr(model, pe.attrib["location"]))
+            elif child.tag == "compilerarg":
+                if child.attrib.get("value"):
+                    cargs.append(_expand_strict(model, child.attrib["value"]))
+                elif child.attrib.get("line"):
+                    cargs += _expand_strict(model, child.attrib["line"]).split()
             elif child.tag == "classpath":
                 if child.attrib.get("refid"):
                     items.append(("ref", child.attrib["refid"]))
@@ -351,7 +358,7 @@ def _javac_from(model: AntModel, owner: str, attrs: dict, el) -> JavacTask:
     def opt(key):
         return _expand_strict(model, attrs[key]) if attrs.get(key) else None
     return JavacTask(tuple(dict.fromkeys(srcdirs)), destdir, tuple(refs), tuple(inline), opt("release"), opt("target"), opt("source"),
-                     tuple(items), owner, opt("debug"))
+                     tuple(items), owner, opt("debug"), opt("debuglevel"), tuple(cargs))
 
 
 def _javacs(model: AntModel, target: str) -> list:
