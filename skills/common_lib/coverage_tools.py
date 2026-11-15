@@ -974,11 +974,21 @@ def validate_jvm_props(props: dict, sample_tid: str, secret_keys=()) -> list:
 
 def jar_content_digest(path):
     """jar 의 내용 다이제스트 — zip 중앙 디렉터리의 (엔트리 이름, CRC32, 비압축 크기) 정렬 목록의 sha256. 엔트리 타임스탬프는 보지 않는다(Maven jar 는 바이트 재현이 안 된다).
-    META-INF/maven/**/pom.properties 는 빌드 시각 주석이 들어갈 수 있어 뺀다. 디렉터리 엔트리도 뺀다. zip 이 아니면 파일 바이트의 sha256, 파일이 없으면 None.
+    META-INF/maven/**/pom.properties 는 빌드 시각 주석이 들어갈 수 있어 뺀다. 디렉터리 엔트리도 뺀다. zip 이 아니면 파일 바이트의 sha256, 디렉터리면 그 아래 파일들의 같은 행 목록(4d), 없으면 None.
     forms-probe.json 의 `jar_sha256` 필드(이름은 유지)에 이 값을 기록하고, run-batch-job·inspect-batch 가 같은 함수로 비교한다(S-I5)."""
     import hashlib
     import zipfile
+    import zlib
     p = Path(path)
+    if p.is_dir():                             # 4d Task 23: Eclipse classes_dir 산출물(.bbtg/build/classes) — jar 와 같은 행 형식 (상대 경로, CRC32, 크기)
+        rows = []
+        for f in sorted(x for x in p.rglob("*") if x.is_file()):
+            try:
+                data = f.read_bytes()
+            except OSError:
+                return None
+            rows.append((f.relative_to(p).as_posix(), zlib.crc32(data) & 0xFFFFFFFF, len(data)))
+        return hashlib.sha256("".join("%s\t%d\t%d\n" % r for r in rows).encode("utf-8")).hexdigest()
     if not p.is_file():
         return None
     try:

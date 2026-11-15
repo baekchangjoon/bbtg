@@ -2442,6 +2442,25 @@ _srcs23 = [(_SKILL / "cli.py").read_text(encoding="utf-8"), (_SKILL.parent / "ru
 check("REQ-604b: run-batch-job and run-scheduled-job pass compose_for_tests(ctx, a.docker_compose) to build_batch_sys_props",
       ["build_batch_sys_props(run_id, executor_build.compose_for_tests(ctx, a.docker_compose)," in s for s in _srcs23], [True, True])
 
+# 4d Task 23 (E2E-V6 재현): Eclipse classes_dir — runtime.json jar 가 디렉터리(.bbtg/build/classes)라 프로브 다이제스트가 None 이었고
+# --probe-forms 가 'jar(.bbtg/build/classes) 없음' 으로 막혔다. 디렉터리는 (상대 경로, CRC32, 크기) 정렬 목록의 sha256 (jar 와 같은 행 형식)
+from common_lib.coverage_tools import jar_content_digest as _jcd23  # noqa: E402
+_cd23 = Path(tempfile.mkdtemp(prefix="rbj23-cls-")) / "classes"
+(_cd23 / "a").mkdir(parents=True)
+(_cd23 / "a" / "A.class").write_bytes(b"A1")
+(_cd23 / "jobs.xml").write_text("<x/>", encoding="utf-8")
+_d1 = _jcd23(_cd23)
+os.utime(_cd23 / "a" / "A.class", (1, 1))
+_d2 = _jcd23(_cd23)
+(_cd23 / "a" / "A.class").write_bytes(b"A2")
+_d3 = _jcd23(_cd23)
+_rt23 = _cd23.parent / ".bbtg/artifacts/test-env"
+_rt23.mkdir(parents=True)
+(_rt23 / "runtime.json").write_text(json.dumps({"runtime": "spring", "jar": "classes", "strategy": "classes_dir"}), encoding="utf-8")
+check("REQ-598a: jar_content_digest(directory) — content digest (timestamps ignored, changes on class change); artifact_sha256 works for classes_dir runtime.json",
+      (bool(_d1) and len(_d1) == 64, _d1 == _d2, _d1 != _d3, rbj.artifact_sha256(_cd23.parent) == _d3), (True, True, True, True))
+shutil.rmtree(_cd23.parent, ignore_errors=True)
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))
