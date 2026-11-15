@@ -271,9 +271,19 @@ def package_or_exit(ctx) -> None:
         sys.exit(EXIT_PRECHECK)
 
 
-def run_test(step: BuildStep, run_argv):
-    """argv 단계 → run_argv(argv) (= 실행기의 run_test_process 래퍼, 5-튜플 그대로), call 단계 → (rc, "", "", False, [])."""
+def run_test(step: BuildStep, run_argv, timeout=None, run_id=None, graceful: bool = False):
+    """argv 단계 → run_argv(argv) (= 실행기의 run_test_process 래퍼, 5-튜플 그대로), call 단계 → step.call(timeout=timeout) → (rc, "", "", False, []).
+    call 단계가 시간 제한을 넘기면(junit_runner.TestTimeout — 프로세스 그룹은 이미 종료) (1, 출력, "", True, leak_check(run_id)) —
+    실행기의 기존 timed_out 분기(overlay·스키마 정리)가 그대로 돈다. run_id 가 없으면 누수 정리는 호출자 몫([])."""
     if step.argv is None and step.call is not None:
-        rc = step.call()
+        from common_lib.junit_runner import TestTimeout
+        try:
+            rc = step.call(timeout=timeout)
+        except TestTimeout as exc:
+            leaked = []
+            if run_id:
+                from common_lib.coverage_tools import leak_check
+                leaked = leak_check(run_id, graceful=graceful)
+            return 1, exc.output, "", True, leaked
         return (rc if isinstance(rc, int) else 0), "", "", False, []
     return run_argv(step.argv)

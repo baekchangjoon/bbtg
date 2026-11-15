@@ -528,7 +528,7 @@ _left = _lc("R6", docker_cmd=(FAKE,), graceful=True)
 check("REQ-522b: 시그널·시한 초과 정리 — 라벨 범위 stop -t 10 뒤 rm -f", (_left, Path(os.environ["FAKE_DOCKER_LOG"]).read_text().splitlines()),
       (["c1", "c2"], ["ps -aq --filter label=bbtg.run=R6", "stop -t 10 c1 c2", "rm -f c1 c2"]))
 os.environ["FAKE_DOCKER_PS"] = ""
-check("REQ-522b: run-scheduled-job 의 정리 호출 5곳이 graceful=True", (Path(__file__).resolve().parent / "cli.py").read_text(encoding="utf-8").count("graceful=True"), 5)
+check("REQ-522b: run-scheduled-job 의 정리 호출 6곳이 graceful=True (4d Task 21 fix round 1: call 단계 시한 초과 정리 executor_build.run_test 포함)", (Path(__file__).resolve().parent / "cli.py").read_text(encoding="utf-8").count("graceful=True"), 6)
 
 # ─── 4b Task 13: 비 Boot 상주형 실행 — 사전 검사·조건부 빌드·sys props·누수 (REQ-520a, 524b, 526a, 526d, 503a, 552b, 595a) ───
 _NB_YML = ('services:\n  db:\n    image: mysql:8.0\n    networks: [default, bbtg-sandbox]\n  wiremock:\n    image: wiremock/wiremock:3.5.4\n'

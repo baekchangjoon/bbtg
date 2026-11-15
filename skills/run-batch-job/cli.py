@@ -572,7 +572,8 @@ def main():
         print("❌ %s" % exc); sys.exit(EXIT_PRECHECK)
     print("  테스트 실행: %s" % (" ".join(redact_sys_props(step.argv)) if step.argv is not None else step.label))
     rc, out, err, timed_out, leaked_on_timeout = executor_build.run_test(          # 비밀이 든 값은 env 로 (E-20)
-        step, lambda argv: run_test_process(argv, project_dir, a.test_timeout, run_id, env={**(step.env or {}), **fenv} or None))
+        step, lambda argv: run_test_process(argv, project_dir, a.test_timeout, run_id, env={**(step.env or {}), **fenv} or None),
+        timeout=a.test_timeout, run_id=run_id)                          # call 단계(Ant·Eclipse junit_runner)도 --test-timeout
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:
         print("❌ 테스트 타임아웃 (%ds) — 프로세스 그룹 종료, bbtg.run=%s 컨테이너 %d개 정리" % (a.test_timeout, run_id, len(leaked_on_timeout)))

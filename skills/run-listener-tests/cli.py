@@ -877,7 +877,7 @@ def run_main(a, project_dir: Path, run_id: str, st: State) -> int:
 
     # ---- 테스트 ----
     print("  테스트 실행: %s" % (" ".join(redact_sys_props(cmd)) if cmd is not None else step.label))
-    rc, out, err, timed_out = (executor_build.run_test(step, None)[:4] if cmd is None else run_tests_interruptible(cmd, project_dir, a.test_timeout, st, env={**(step.env or {}), **admin_env(admin_password, db_password)}))   # 관리자 비밀번호는 env 로만 (T12-c)
+    rc, out, err, timed_out = (executor_build.run_test(step, None, timeout=a.test_timeout, run_id=run_id)[:4] if cmd is None else run_tests_interruptible(cmd, project_dir, a.test_timeout, st, env={**(step.env or {}), **admin_env(admin_password, db_password)}))   # 관리자 비밀번호는 env 로만 (T12-c)
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
     diag = diagnostic_lines(out[:-6000] if len(out) > 6000 else "")
     if diag:                                                         # tail 밖으로 밀린 지원 클래스 진단 줄 (kafka-clients 설정 덤프 등에 묻힌다)

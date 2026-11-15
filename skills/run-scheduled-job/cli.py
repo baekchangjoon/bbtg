@@ -726,7 +726,8 @@ def main():
     print("  테스트 실행: %s" % (" ".join(redact_sys_props(cmd)) if cmd is not None else step.label))
     fenv = {**fenv, **secret_env(db_password, admin_password)}   # 관리자(T12-c)·앱 DB(T12-e) 비밀번호는 env 로만 — TestSchema·Db 계열 env 폴백
     rc, out, err, timed_out, leaked_on_timeout = executor_build.run_test(                                   # 비밀은 env 로 (E-20)
-        step, lambda argv: run_test_process(argv, project_dir, a.test_timeout, run_id, graceful=True, env={**(step.env or {}), **fenv} or None))
+        step, lambda argv: run_test_process(argv, project_dir, a.test_timeout, run_id, graceful=True, env={**(step.env or {}), **fenv} or None),
+        timeout=a.test_timeout, run_id=run_id, graceful=True)          # call 단계(Ant·Eclipse junit_runner)도 --test-timeout
     print(redact_text(out[-6000:])); print(redact_text(err[-2000:]), file=sys.stderr)
     if timed_out:
         sweep_forms_leftovers(cdir, run_id)

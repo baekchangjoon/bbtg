@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Optional
 
@@ -31,6 +32,9 @@ def _default_runner(cmd, cwd, timeout=900):
     return default_runner(cmd, cwd, timeout)
 
 
+COPY_TIMEOUT = 900                     # 좌표 하나의 dependency:copy 시한(초)
+
+
 def copy_artifacts(coords: list, dest: Path, runner=None) -> list:
     """R-29: 좌표(g:a:v)마다 `mvn dependency:copy` 로 dest 에 받는다. mvn 부재면 BuildUnsupported(TEST_LIBS_UNAVAILABLE).
     반환 = 받은 파일 경로 목록. runner(cmd, cwd, timeout) -> (rc, output) 주입 가능(selftest 의 가짜 mvn)."""
@@ -45,7 +49,10 @@ def copy_artifacts(coords: list, dest: Path, runner=None) -> list:
         parts = str(coord).split(":")
         if len(parts) < 3:
             raise ValueError("maven coordinate needs g:a:v — %s" % coord)
-        rc, text = runner(["mvn", "-q", "dependency:copy", "-Dartifact=%s" % coord, "-DoutputDirectory=%s" % dest], dest, 900)
+        try:
+            rc, text = runner(["mvn", "-q", "dependency:copy", "-Dartifact=%s" % coord, "-DoutputDirectory=%s" % dest], dest, COPY_TIMEOUT)
+        except subprocess.TimeoutExpired as exc:
+            raise BuildFailed("build_failed: mvn dependency:copy %s timed out after %ds" % (coord, COPY_TIMEOUT)) from exc
         if rc != 0:
             raise BuildFailed("build_failed: mvn dependency:copy %s\n%s" % (coord, "\n".join(str(text).splitlines()[-30:])))
         out.append(dest / ("%s-%s.jar" % (parts[1], parts[2])))

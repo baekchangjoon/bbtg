@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import json
 import multiprocessing
 import os
 import shutil
@@ -206,6 +207,9 @@ def run(check, skips, jdk):
                 ["mvn", "-q", "dependency:copy", "-Dartifact=org.x:y:2.0", "-DoutputDirectory=%s" % dest]],
                [dest / "a-1.jar", dest / "y-2.0.jar"], unavailable))
 
+        # ── Fix round 1 ──
+        _fix_round_1(check, jr, base, maven_mod, unavailable)
+
         # ── 빌드 lint ──
         rel = "skills/common_lib/junit_runner.py"
         check("REQ-599b: junit_runner.py has 0 BUILD_TOKENS hits (lint.scan_build on that file)",
@@ -356,3 +360,135 @@ def _exit_codes(check, jr, base: Path, home: str, module):
           (console[1].get("BBTG_DB_PASSWORD"), "s3cr3t-pw" in joined, "-DexcludedGroups=diagnostic" in console[0],
            console[0][-2:]),
           ("s3cr3t-pw", False, False, ["--exclude-tag", "diagnostic"]))
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _fix_round_1(check, jr, base: Path, maven_mod, unavailable):
+    """Task 21 fix round 1: 테스트 타임아웃(call 단계), manifest 형식, 예외 경로, 임시 디렉터리. 부분마다 예외를 실패 한 줄로."""
+    import traceback
+    for part in (_fr1_timeout, _fr1_manifest, _fr1_exceptions, _fr1_tmpdir):
+        try:
+            part(check, jr, base, maven_mod, unavailable)
+        except Exception:  # noqa: BLE001
+            check("Task 21 fix round 1 part %s runs without exception" % part.__name__, traceback.format_exc()[-600:], None)
+
+
+def _fr1_timeout(check, jr, base, maven_mod, unavailable):
+    import sys
+    from common_lib import executor_build
+    from common_lib.build_adapters.base import BuildOptions, BuildStep
+    from common_lib import source_layout as sl
+
+    # 1. 잠자는 가짜 Console → TestTimeout, 프로세스 그룹 종료
+    marker = base / "sleeper.pid"
+    sleeper = [sys.executable, "-c", "import os,time; open(%r,'w').write(str(os.getpid())); print('started', flush=True); time.sleep(60)" % str(marker)]
+    started = time.time()
+    err = None
+    try:
+        jr._run_console(sleeper, base, dict(os.environ), timeout=2)
+    except jr.TestTimeout as exc:
+        err = exc
+    elapsed = time.time() - started
+    pid = int(marker.read_text()) if marker.exists() else -1
+    check("REQ-602c: junit_runner._run_console timeout → TestTimeout carrying output, process group killed (sleeping fake Console)",
+          (type(err).__name__, "started" in (err.output if err else ""), pid > 0 and not _pid_alive(pid), elapsed < 20),
+          ("TestTimeout", True, True, True))
+
+    seen = {}
+
+    def hung_call(timeout=None):
+        seen["timeout"] = timeout
+        raise jr.TestTimeout("partial output\n")
+    step = BuildStep(argv=None, cwd=base, call=hung_call, label="ant junit")
+    got = executor_build.run_test(step, None, timeout=7, run_id=None)
+    ok_step = BuildStep(argv=None, cwd=base, call=lambda timeout=None: 0, label="x")
+    check("REQ-602c: executor_build.run_test passes timeout into step.call and maps TestTimeout → timed_out True (existing timeout branches run)",
+          (seen.get("timeout"), got[1], got[3], got[4], executor_build.run_test(ok_step, None, timeout=5, run_id=None)),
+          (7, "partial output\n", True, [], (0, "", "", False, [])))
+
+    from common_lib.build_adapters.ant import AntAdapter
+    from common_lib.build_adapters.eclipse import EclipseAdapter
+    module = sl.Module(".", "demo", ("src",), (), sl.BBTG_TEST_ROOT, sl.BBTG_TEST_RESOURCES, "bin", 8, "jar")
+    captured = []
+    original = jr.run
+    jr.run = lambda *args, **kw: captured.append(kw.get("timeout")) or 0
+    try:
+        for cls in (AntAdapter, EclipseAdapter):
+            cls().test_step(base, module, "x.YTest", {"mode": "task", "source": "fallback"}, [], {}, BuildOptions()).call(timeout=42)
+    finally:
+        jr.run = original
+    check("REQ-602c: ant/eclipse test_step call(timeout) forwards timeout to junit_runner.run", captured, [42, 42])
+
+
+
+def _fr1_manifest(check, jr, base, maven_mod, unavailable):
+    # 2. manifest 가 dict 가 아니면 무효 → 다시 받기
+    counter = base / "counter-fr1.txt"
+    copier = _fake_copier(counter)
+    cache = base / "cache-fr1"
+    target = jr.ensure_test_lib(11, "mysql", copier=copier, cache=cache)
+    (target / jr.MANIFEST).write_text("[1, 2]", encoding="utf-8")
+    again = _err(lambda: jr.ensure_test_lib(11, "mysql", copier=copier, cache=cache))
+    check("REQ-602b: manifest that is not a JSON object → invalid cache → re-download (no AttributeError)",
+          (again, _calls(counter), json.loads((target / jr.MANIFEST).read_text(encoding="utf-8")).get("coordinates") is not None),
+          (None, 2, True))
+
+
+
+def _fr1_exceptions(check, jr, base, maven_mod, unavailable):
+    import subprocess
+    copier = _fake_copier(base / "counter-fr1e.txt")
+    # 3. 예외 경로
+    blocker = base / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")
+    check("REQ-602b: cache directory not creatable (OSError) → build_unsupported: test libraries unavailable (… use --test-lib-dir)",
+          _err(lambda: jr.ensure_test_lib(17, "mysql", copier=copier, cache=blocker / "cache")), unavailable)
+
+    def slow_runner(cmd, cwd, timeout=900):
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    check("REQ-602b: maven.copy_artifacts per-coordinate timeout → BuildFailed build_failed: (no traceback)",
+          _err(lambda: maven_mod.copy_artifacts(["g:a:1"], base / "slow-dest", runner=slow_runner)),
+          "BuildFailed: build_failed: mvn dependency:copy g:a:1 timed out after 900s")
+
+    trunc = base / "trunc-rep"
+    trunc.mkdir()
+    (trunc / jr.JUPITER_REPORT).write_text('<?xml version="1.0"?>\n<testsuite name="JUnit Jupiter" tests="1"><testcase name="a()" classname="p.A"', encoding="utf-8")
+    report_err = _err(lambda: jr.normalize_reports(trunc, base / "trunc-sure"))
+    check("REQ-602a: truncated Console report → BuildFailed build_failed: test report unreadable: <path> (no ParseError traceback)",
+          (report_err or "").split(" (")[0], "BuildFailed: build_failed: test report unreadable: %s" % (trunc / jr.JUPITER_REPORT))
+
+
+
+def _fr1_tmpdir(check, jr, base, maven_mod, unavailable):
+    copier = _fake_copier(base / "counter-fr1t.txt")
+    # 4. 임시 디렉터리: mkdtemp(prefix=".tmp-"), 잠금 아래 1시간 넘은 .tmp-* 정리
+    cache4 = base / "cache-tmp"
+    cache4.mkdir()
+    old, fresh = cache4 / ".tmp-stale", cache4 / ".tmp-recent"
+    old.mkdir()
+    fresh.mkdir()
+    two_hours = time.time() - 7200
+    os.utime(str(old), (two_hours, two_hours))
+    made = []
+    real_mkdtemp = jr.tempfile.mkdtemp
+
+    def spy(*args, **kw):
+        path = real_mkdtemp(*args, **kw)
+        made.append((kw.get("prefix"), Path(kw.get("dir")) == cache4, Path(path).parent == cache4))
+        return path
+    jr.tempfile.mkdtemp = spy
+    try:
+        jr.ensure_test_lib(21, "mariadb", copier=copier, cache=cache4)
+    finally:
+        jr.tempfile.mkdtemp = real_mkdtemp
+    check("REQ-602b: download dir = tempfile.mkdtemp(prefix=\".tmp-\", dir=cache); stale .tmp-* (> 1h) removed under the lock, recent kept",
+          (made, old.exists(), fresh.exists()), ([(".tmp-", True, True)], False, True))

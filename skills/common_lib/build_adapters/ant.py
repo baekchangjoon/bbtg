@@ -192,9 +192,9 @@ class AntAdapter(BuildAdapter):
         root = Path(root)
         release = (opts.java_release if opts is not None and opts.java_release else None) or (module.java_release if module is not None else None)   # --java-release 우선 (Eclipse 와 같은 순서)
 
-        def call():
+        def call(timeout=None):                                            # timeout = 실행기 --test-timeout (executor_build.run_test)
             return junit_runner.run(root, module, self, test_classes, inv, list(sys_props or []), dict(env or {}), opts,
-                                    java_release=release, copier=maven.copy_artifacts)
+                                    java_release=release, copier=maven.copy_artifacts, timeout=timeout)
         return BuildStep(argv=None, cwd=root, env=dict(env or {}), call=call, label="ant junit")
 
     def test_reports_dir(self, root, module, run_id, task=None):

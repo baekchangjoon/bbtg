@@ -17,6 +17,8 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Optional
@@ -33,7 +35,17 @@ CONSOLE_PREFIX = "junit-platform-console-standalone-"
 JUPITER_REPORT = "TEST-junit-jupiter.xml"
 DEFAULT_INCLUDES = ("Test*", "*Test", "*Tests", "*TestCase")   # 선택이 비었을 때 — surefire 기본 includes 와 같은 단순 이름 패턴
 OUTPUT_TAIL = 60
+STALE_TMP_SECONDS = 3600                       # 잠금 아래 지우는 죽은 다운로드 임시 디렉터리(.tmp-*)의 나이
 TRACE: Optional[list] = None                   # selftest 훅: list 면 ("javac"|"console", argv, env) 기록
+
+
+class TestTimeout(Exception):
+    """Console 실행이 시간 제한을 넘었다 — 프로세스 그룹은 이미 종료됐다. output = 회수한 출력."""
+
+    def __init__(self, output: str = "", timeout=None):
+        super().__init__("test timeout (%ss)" % timeout)
+        self.output = output or ""
+        self.timeout = timeout
 
 
 def _trace(kind, argv, env=None):
@@ -64,7 +76,9 @@ def _valid(target: Path, coords: list) -> bool:
         data = json.loads(manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(data, dict):                            # 손상된 manifest(목록·숫자 등) = 미완성 캐시
+        return False
+    files = data.get("files")
     if data.get("coordinates") != sorted(coords) or not isinstance(files, dict) or not files:
         return False
     for name, sha in files.items():
@@ -76,6 +90,17 @@ def _valid(target: Path, coords: list) -> bool:
 
 def _unavailable() -> BuildUnsupported:
     return BuildUnsupported(reasons.reason(reasons.TEST_LIBS_UNAVAILABLE))
+
+
+def _sweep_stale_tmp(cache: Path) -> None:
+    """잠금 아래: STALE_TMP_SECONDS 보다 오래된 .tmp-* (죽은 프로세스의 다운로드 잔재)를 지운다. 최근 것은 다른 키의 진행 중 다운로드일 수 있어 둔다."""
+    limit = time.time() - STALE_TMP_SECONDS
+    for path in cache.glob(".tmp-*"):
+        try:
+            if path.is_dir() and path.stat().st_mtime < limit:
+                shutil.rmtree(str(path), ignore_errors=True)
+        except OSError:
+            continue
 
 
 def ensure_test_lib(java_release: int, dialect: str, explicit_dir=None, copier=None, cache=TEST_LIB_CACHE) -> Path:
@@ -96,16 +121,21 @@ def ensure_test_lib(java_release: int, dialect: str, explicit_dir=None, copier=N
     target = cache / key
     if _valid(target, coords):
         return target
-    cache.mkdir(parents=True, exist_ok=True)
-    with open(str(cache / (key + ".lock")), "a+") as lock:
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        lock = open(str(cache / (key + ".lock")), "a+")
+    except OSError as exc:                                    # 캐시를 만들 수 없다(권한·파일 충돌) — --test-lib-dir 로 우회
+        raise _unavailable() from exc
+    with lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
             if _valid(target, coords):                        # 다른 프로세스가 잠금을 쥔 동안 받아 두었다
                 return target
-            tmp = cache / (".tmp-%d" % os.getpid())
-            if tmp.exists():
-                shutil.rmtree(str(tmp))
-            tmp.mkdir(parents=True)
+            _sweep_stale_tmp(cache)
+            try:
+                tmp = Path(tempfile.mkdtemp(prefix=".tmp-", dir=str(cache)))
+            except OSError as exc:
+                raise _unavailable() from exc
             try:
                 copier(list(coords), tmp)
                 files = {p.name: _sha256(p) for p in sorted(tmp.glob("*.jar"))}
@@ -230,14 +260,20 @@ def select_classes(test_classes: str, available: list) -> list:
     return out
 
 
-def _run_console(argv: list, cwd: Path, env: dict) -> tuple:
-    """Console 프로세스 실행 (새 세션 — 실행기 시그널 정리가 프로세스 그룹째 죽일 수 있게 coverage_tools._ACTIVE 에 등록)."""
+def _run_console(argv: list, cwd: Path, env: dict, timeout=None) -> tuple:
+    """Console 프로세스 실행 (새 세션 — 실행기 시그널 정리가 프로세스 그룹째 죽일 수 있게 coverage_tools._ACTIVE 에 등록).
+    timeout(초) 초과 → 프로세스 그룹 kill + 유계 출력 회수 뒤 TestTimeout(출력) (run_test_process 와 같은 순서)."""
     from common_lib import coverage_tools
     proc = subprocess.Popen(argv, cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             start_new_session=True)
     coverage_tools._ACTIVE["proc"] = proc
     try:
-        out, _ = proc.communicate()
+        try:
+            out, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            coverage_tools.kill_process_group(proc)
+            out, err = coverage_tools.drain_after_kill(proc)
+            raise TestTimeout((out or "") + (err or ""), timeout)
     finally:
         coverage_tools._ACTIVE["proc"] = None
     return proc.returncode, out or ""
@@ -245,11 +281,14 @@ def _run_console(argv: list, cwd: Path, env: dict) -> tuple:
 
 # ───────────────────────── 4. 리포트 정규화 ─────────────────────────
 def _parse_xml(path: Path):
-    """DOCTYPE·ENTITY 가 든 XML 은 읽지 않는다(Console 리포트에는 없다 — billion-laughs 방지)."""
-    data = Path(path).read_bytes()
-    if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
-        raise ValueError("DOCTYPE in report: %s" % path)
-    return ET.fromstring(data)
+    """DOCTYPE·ENTITY 가 든 XML 은 읽지 않는다(Console 리포트에는 없다 — billion-laughs 방지). 잘린·깨진 리포트 → BuildFailed."""
+    try:
+        data = Path(path).read_bytes()
+        if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+            raise ValueError("DOCTYPE in report")
+        return ET.fromstring(data)
+    except (OSError, ValueError, ET.ParseError) as exc:      # ParseError 는 SyntaxError 하위
+        raise BuildFailed("build_failed: test report unreadable: %s (%s)" % (path, exc)) from exc
 
 
 def normalize_reports(reports_dir: Path, surefire_dir: Path) -> list:
@@ -329,18 +368,19 @@ def _resolve_dir(root: Path, value) -> Optional[Path]:
 
 
 def run(root: Path, module, adapter, test_classes: str, invocation: dict, sys_props: list, env: dict, opts, java_release: int,
-        copier=None) -> int:
-    """Ant·Eclipse test_step 의 call 본문. 0 = 통과, 1 = 테스트 실패·실행 0건, 2 = build_failed:/build_unsupported:."""
+        copier=None, timeout=None) -> int:
+    """Ant·Eclipse test_step 의 call 본문. 0 = 통과, 1 = 테스트 실패·실행 0건, 2 = build_failed:/build_unsupported:.
+    timeout(초, 실행기 --test-timeout) 초과 → TestTimeout 이 그대로 올라간다(executor_build.run_test 가 timed_out 으로 바꾼다)."""
     from common_lib.coverage_tools import redact_text
     root = Path(root)
     try:
-        return _run(root, module, adapter, test_classes, sys_props, env, opts, java_release, copier)
+        return _run(root, module, adapter, test_classes, sys_props, env, opts, java_release, copier, timeout)
     except (BuildFailed, BuildUnsupported) as exc:
         print("❌ %s" % redact_text(str(exc)))
         return 2
 
 
-def _run(root, module, adapter, test_classes, sys_props, env, opts, java_release, copier) -> int:
+def _run(root, module, adapter, test_classes, sys_props, env, opts, java_release, copier, timeout=None) -> int:
     from common_lib.coverage_tools import redact_text
     from common_lib.java_level import level_reason
     from common_lib.toolchain import tool_jdk, tool_jdk_reason
@@ -382,7 +422,7 @@ def _run(root, module, adapter, test_classes, sys_props, env, opts, java_release
     argv = console_argv(console, tool, run_cp, selected, reports_dir, props, include_tags=include, exclude_tags=exclude)
     run_env = {**os.environ, **(env or {})}                    # 비밀값(BBTG_DB_PASSWORD 등)은 env 로만 — argv 에 없다
     _trace("console", argv, run_env)
-    rc, output = _run_console(argv, module_root, run_env)
+    rc, output = _run_console(argv, module_root, run_env, timeout=timeout)
     print(redact_text(_tail(output, OUTPUT_TAIL)))
     normalize_reports(reports_dir, module_root / SUREFIRE_DIR)
     counts = _counts(reports_dir)
