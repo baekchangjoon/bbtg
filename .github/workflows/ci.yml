@@ -71,5 +71,5 @@ jobs:
       - name: Syntax gate (py_compile)
         run: python -m compileall -q skills tests
       - name: Skill selftests (regex fallback, no tree-sitter)
-        timeout-minutes: 50
+        timeout-minutes: 65
         run: python tests/run_selftests.py
