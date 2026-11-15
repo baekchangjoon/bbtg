@@ -1,0 +1,99 @@
+{
+  "runtime": "spring",
+  "adapter": "spring5",
+  "build": "gradle",
+  "db_type": "mysql",
+  "build_evidence": {
+    "adapter": "gradle",
+    "reasons": [
+      "build.gradle"
+    ],
+    "warnings": []
+  },
+  "modules": [
+    {
+      "path": ".",
+      "name": "mm-parent",
+      "source_roots": [
+        "src/main/java"
+      ],
+      "resource_roots": [
+        "src/main/resources"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "build/classes/java/main",
+      "java_release": null,
+      "packaging": "pom"
+    },
+    {
+      "path": "common",
+      "name": ":common",
+      "source_roots": [
+        "src/main/java"
+      ],
+      "resource_roots": [
+        "src/main/resources"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "build/classes/java/main",
+      "java_release": 11,
+      "packaging": "jar"
+    },
+    {
+      "path": "batch-app",
+      "name": ":batch-app",
+      "source_roots": [
+        "src/java"
+      ],
+      "resource_roots": [
+        "src/res"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "build/classes/java/main",
+      "java_release": 11,
+      "packaging": "jar"
+    },
+    {
+      "path": "cron-app",
+      "name": ":cron-app",
+      "source_roots": [
+        "src/main/java"
+      ],
+      "resource_roots": [
+        "src/main/resources"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "build/classes/java/main",
+      "java_release": 11,
+      "packaging": "jar"
+    }
+  ],
+  "module": "batch-app",
+  "java_release": 11,
+  "java_release_source": "build",
+  "runtime_image": "eclipse-temurin:11-jre",
+  "strategy": "copy_dependencies",
+  "jar": "batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar",
+  "lib_dir": "batch-app/build/bbtg-lib",
+  "runtime_path": "/app/app.jar:/app/lib/*",
+  "checks": {
+    "resolved": true
+  },
+  "app_artifact": "batch-app/build/libs/batch-app-1.0.0-SNAPSHOT.jar",
+  "container_db": {
+    "url": "jdbc:mysql://db:3306/mmdb?connectionTimeZone=UTC",
+    "user": "mm_user",
+    "password": "mm_pass"
+  },
+  "wiremock_url": "http://wiremock:8080",
+  "entrypoint": [
+    "java",
+    "-cp",
+    "/bbtg-overlay:/app/app.jar:/app/lib/*"
+  ],
+  "jar_digest": "3cc19cf518f1ca2d5e5863b377813f0c1a8666a2ee399f2d0c25da7f57e05e78"
+}

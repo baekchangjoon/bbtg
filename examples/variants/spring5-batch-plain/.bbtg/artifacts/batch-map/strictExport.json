@@ -1,0 +1,156 @@
+{
+  "kind": "batch_job",
+  "name": "strictExport",
+  "bean_method": "strictExportJob",
+  "source_file": "/private${TMPDIR}",
+  "file_stem": "strictExport",
+  "pascal_name": "StrictExport",
+  "spring_batch_version": "${spring-batch.version}",
+  "launch": {
+    "property": null,
+    "parameters_contract": {
+      "validator": null,
+      "required": [],
+      "optional": [],
+      "rejects_unknown": false
+    },
+    "identity_param": {
+      "name": "bbtg.tid",
+      "injected": true,
+      "java_type": "String"
+    },
+    "job_parameters": [
+      "batchKey"
+    ],
+    "runtime_main": {
+      "main": "com.example.plain.StrictMain",
+      "style": "annotation_context",
+      "args_format": "k=v...",
+      "job_arg": "strictExport"
+    }
+  },
+  "steps": [
+    {
+      "name": "strictStep",
+      "type": "tasklet",
+      "chunk_size": null,
+      "tasklet": {
+        "class": "com.example.plain.tasklet.StrictTasklet",
+        "start_method": "execute",
+        "bean_method": "strictTasklet",
+        "source": "{\n        return new StrictTasklet(new JdbcTemplate(dataSource));\n    }",
+        "bean_signature": "DataSource dataSource",
+        "source_tables": [
+          "STRICT_EXPORT"
+        ]
+      },
+      "fault_tolerance": {
+        "skip": [],
+        "skip_limit": null,
+        "retry": []
+      }
+    }
+  ],
+  "parallel_hint": false,
+  "input_axes": [
+    {
+      "axis": "job_parameter",
+      "name": "batchKey",
+      "java_type": "",
+      "evidence": "StrictTasklet.java getJobParameters().get"
+    }
+  ],
+  "parallel_safety": {
+    "verdict": "unknown",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "STRICT_EXPORT",
+        "access": "read_write"
+      }
+    ],
+    "reasons": [
+      "Step strictStep: 사용자 Tasklet com.example.plain.tasklet.StrictTasklet — 테이블 접근을 정적으로 판정하지 않음"
+    ],
+    "override": null
+  },
+  "external_isolation": {
+    "mode": "pending",
+    "url_properties": [],
+    "source": null
+  },
+  "exit_code": {
+    "generator": "System.exit",
+    "mapping": {
+      "COMPLETED": 0,
+      "otherwise": 1
+    },
+    "note": "main 의 System.exit(status == COMPLETED ? 0 : 1)"
+  },
+  "warnings": [],
+  "generation": "supported",
+  "generation_reasons": [],
+  "probe": {
+    "required": true,
+    "verified": true
+  },
+  "classpath": {
+    "strategy": "runnable_jar",
+    "jar": "target/plain-batch-spring5-1.0.0-SNAPSHOT.jar",
+    "lib_dir": null,
+    "checks": {
+      "packager": "shade",
+      "jar": "plain-batch-spring5-1.0.0-SNAPSHOT.jar",
+      "main_class": "com.example.plain.SettleMain",
+      "xml_namespaces": true,
+      "jdeps": "ok",
+      "packager_profile": "shaded",
+      "resolved": true
+    }
+  },
+  "overrides": [
+    {
+      "key": "strict.db.password",
+      "source": {
+        "kind": "property_source",
+        "file": "strict.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_password"
+    },
+    {
+      "key": "strict.db.url",
+      "source": {
+        "kind": "property_source",
+        "file": "strict.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_url"
+    },
+    {
+      "key": "strict.db.user",
+      "source": {
+        "kind": "property_source",
+        "file": "strict.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_user"
+    }
+  ],
+  "runtime": "spring",
+  "runtime_evidence": {
+    "adapter": "spring5",
+    "score": 10,
+    "reasons": [
+      "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+      "XML Job + spring-batch-core (CommandLineJobRunner)",
+      "spring-context 5.x"
+    ]
+  },
+  "form": "F2",
+  "lifecycle": "terminating",
+  "module": "."
+}

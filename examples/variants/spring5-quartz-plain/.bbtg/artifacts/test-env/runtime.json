@@ -1,0 +1,63 @@
+{
+  "runtime": "spring",
+  "adapter": "spring5",
+  "build": "maven",
+  "db_type": "mysql",
+  "build_evidence": {
+    "adapter": "maven",
+    "reasons": [
+      "pom.xml"
+    ],
+    "warnings": []
+  },
+  "modules": [
+    {
+      "path": ".",
+      "name": "sq-quartz-spring5",
+      "source_roots": [
+        "src/main/java"
+      ],
+      "resource_roots": [
+        "src/main/resources"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "target/classes",
+      "java_release": 11,
+      "packaging": "jar"
+    }
+  ],
+  "module": ".",
+  "java_release": 11,
+  "java_release_source": "build",
+  "runtime_image": "eclipse-temurin:11-jre",
+  "strategy": "copy_dependencies",
+  "jar": "target/sq-quartz-spring5-1.0.0-SNAPSHOT.jar",
+  "lib_dir": "target/bbtg-lib",
+  "runtime_path": "/app/app.jar:/app/lib/*",
+  "checks": {
+    "packager": null,
+    "jar": "sq-quartz-spring5-1.0.0-SNAPSHOT.jar",
+    "main_class": "com.example.sq.QuartzApp",
+    "xml_namespaces": null,
+    "jdeps": "not_found",
+    "resolved": true
+  },
+  "app_artifact": "target/sq-quartz-spring5-1.0.0-SNAPSHOT.jar",
+  "container_db": {
+    "url": "jdbc:mysql://db:3306/sqdb?connectionTimeZone=UTC",
+    "user": "sq_user",
+    "password": "sq_pass"
+  },
+  "wiremock_url": "http://wiremock:8080",
+  "entrypoint": [
+    "java",
+    "-cp",
+    "/bbtg-overlay:/app/app.jar:/app/lib/*"
+  ],
+  "services": [
+    "scheduled"
+  ],
+  "wiremock_aliases": [],
+  "jar_digest": "e09989560d6ad1a516672f79aa93e2ba46941410ef95ee3cee87011cefdfab65"
+}

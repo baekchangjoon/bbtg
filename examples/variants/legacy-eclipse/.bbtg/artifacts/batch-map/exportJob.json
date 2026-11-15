@@ -1,0 +1,128 @@
+{
+  "kind": "batch_job",
+  "name": "exportJob",
+  "bean_method": null,
+  "source_file": "/private${TMPDIR}",
+  "file_stem": "exportJob",
+  "pascal_name": "ExportJob",
+  "spring_batch_version": "unknown",
+  "launch": {
+    "property": null,
+    "parameters_contract": {
+      "validator": null,
+      "required": [],
+      "optional": [],
+      "rejects_unknown": false
+    },
+    "identity_param": {
+      "name": "bbtg.tid",
+      "injected": true,
+      "java_type": "String"
+    },
+    "job_parameters": [],
+    "runtime_main": {
+      "main": "org.springframework.batch.core.launch.support.CommandLineJobRunner",
+      "style": "command_line_job_runner",
+      "args_format": "<xml> <jobId> k=v...",
+      "job_arg": "exportJob",
+      "xml": "jobs.xml"
+    }
+  },
+  "steps": [
+    {
+      "name": "exportStep",
+      "type": "tasklet",
+      "chunk_size": null,
+      "tasklet": {
+        "class": "com.example.eclipse.BatchMain$ExportTasklet",
+        "start_method": "execute",
+        "bean_method": null,
+        "source": "",
+        "source_tables": []
+      }
+    }
+  ],
+  "parallel_hint": false,
+  "input_axes": [],
+  "parallel_safety": {
+    "verdict": "unknown",
+    "partition_keys": [],
+    "tables": [],
+    "reasons": [
+      "Step exportStep: 사용자 Tasklet com.example.eclipse.BatchMain$ExportTasklet — 테이블 접근을 정적으로 판정하지 않음"
+    ],
+    "override": null
+  },
+  "external_isolation": {
+    "mode": "pending",
+    "url_properties": [],
+    "source": null
+  },
+  "exit_code": {
+    "generator": "CommandLineJobRunner",
+    "mapping": {
+      "COMPLETED": 0,
+      "FAILED": 1,
+      "JOB_NOT_PROVIDED": 2,
+      "NO_SUCH_JOB": 2,
+      "default": 1
+    },
+    "note": "SimpleJvmExitCodeMapper (spring-batch-core 5.1) — exit 1 이 FAILED 인지 기동 실패인지는 상관 행 유무로 가른다. JOB_NOT_PROVIDED·NO_SUCH_JOB 의 2 는 매퍼 문서값이며 실측(5.1)에서 없는 Job 이름은 exit 1 이다 — exit 2 를 단언하지 않는다"
+  },
+  "warnings": [],
+  "generation": "supported",
+  "generation_reasons": [],
+  "probe": {
+    "required": true,
+    "verified": true
+  },
+  "classpath": {
+    "strategy": "classes_dir",
+    "jar": ".bbtg/build/classes",
+    "lib_dir": ".bbtg/build/lib",
+    "checks": {
+      "resolved": true
+    }
+  },
+  "overrides": [
+    {
+      "key": "db.password",
+      "source": {
+        "kind": "placeholder",
+        "file": "app.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_password"
+    },
+    {
+      "key": "db.url",
+      "source": {
+        "kind": "placeholder",
+        "file": "app.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_url"
+    },
+    {
+      "key": "db.user",
+      "source": {
+        "kind": "placeholder",
+        "file": "app.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_user"
+    }
+  ],
+  "runtime": "spring",
+  "runtime_evidence": {
+    "adapter": "spring5",
+    "score": 8,
+    "reasons": [
+      "XML Job + spring-batch-core (CommandLineJobRunner)",
+      "spring-context 5.x"
+    ]
+  },
+  "form": "F2",
+  "lifecycle": "terminating",
+  "module": "."
+}

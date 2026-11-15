@@ -1,0 +1,111 @@
+{
+  "runtime": "plain",
+  "adapter": "plain_java17",
+  "build": "maven",
+  "db_type": "mysql",
+  "build_evidence": {
+    "adapter": "maven",
+    "reasons": [
+      "pom.xml"
+    ],
+    "warnings": []
+  },
+  "modules": [
+    {
+      "path": ".",
+      "name": "mm-parent",
+      "source_roots": [
+        "src/main/java"
+      ],
+      "resource_roots": [
+        "src/main/resources"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "target/classes",
+      "java_release": 11,
+      "packaging": "pom"
+    },
+    {
+      "path": "common",
+      "name": "common",
+      "source_roots": [
+        "src/main/java"
+      ],
+      "resource_roots": [
+        "src/main/resources"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "target/classes",
+      "java_release": 11,
+      "packaging": "jar"
+    },
+    {
+      "path": "batch-app",
+      "name": "batch-app",
+      "source_roots": [
+        "src/java"
+      ],
+      "resource_roots": [
+        "src/res"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "target/classes",
+      "java_release": 11,
+      "packaging": "jar"
+    },
+    {
+      "path": "cron-app",
+      "name": "cron-app",
+      "source_roots": [
+        "src/main/java"
+      ],
+      "resource_roots": [
+        "src/main/resources"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "target/classes",
+      "java_release": 11,
+      "packaging": "jar"
+    }
+  ],
+  "module": "cron-app",
+  "java_release": 11,
+  "java_release_source": "build",
+  "runtime_image": "eclipse-temurin:11-jre",
+  "strategy": "copy_dependencies",
+  "jar": "cron-app/target/cron-app-1.0.0-SNAPSHOT.jar",
+  "lib_dir": "cron-app/target/bbtg-lib",
+  "runtime_path": "/app/app.jar:/app/lib/*",
+  "checks": {
+    "packager": null,
+    "jar": "cron-app-1.0.0-SNAPSHOT.jar",
+    "main_class": "com.example.mm.cron.Cron4jMain",
+    "xml_namespaces": null,
+    "jdeps": "not_found",
+    "resolved": true
+  },
+  "app_artifact": "cron-app/target/cron-app-1.0.0-SNAPSHOT.jar",
+  "cron_libs": {
+    "cron4j": "2.2.5"
+  },
+  "container_db": {
+    "url": "jdbc:mysql://db:3306/mmdb",
+    "user": "mm_user",
+    "password": "mm_pass"
+  },
+  "wiremock_url": "http://wiremock:8080",
+  "entrypoint": [
+    "java",
+    "-cp",
+    "/bbtg-overlay:/app/app.jar:/app/lib/*"
+  ],
+  "services": [
+    "scheduled"
+  ],
+  "wiremock_aliases": [],
+  "jar_digest": "860e4835e9ff55cfc28374a4e9b3c86b4274270608e4acb6eaf446b4a6a3a091"
+}

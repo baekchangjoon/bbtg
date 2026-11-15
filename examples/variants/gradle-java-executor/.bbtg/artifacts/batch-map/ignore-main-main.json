@@ -1,0 +1,208 @@
+{
+  "kind": "executor_task",
+  "name": "com.example.jx.IgnoreMain#main@1",
+  "source_file": "/private${TMPDIR}",
+  "file_stem": "ignore-main-main",
+  "pascal_name": "IgnoreMainMain",
+  "task": {
+    "api": "executor",
+    "call": "scheduleAtFixedRate",
+    "site": {
+      "class": "com.example.jx.IgnoreMain",
+      "method": "main",
+      "line": 17,
+      "ordinal": 1
+    },
+    "runnable": {
+      "class": "com.example.jx.IgnoreMain",
+      "method": "tick"
+    },
+    "mode": "fixed_rate",
+    "initial_delay": {
+      "source": {
+        "kind": "sysprop",
+        "default": 600000
+      },
+      "key": "tick.initial.ms",
+      "default_ms": 600000,
+      "format": "ms",
+      "unit_ms": 1
+    },
+    "unit": "MILLISECONDS",
+    "period": {
+      "source": {
+        "kind": "sysprop",
+        "default": 600000
+      },
+      "key": "tick.period.ms",
+      "default_ms": 600000,
+      "format": "ms",
+      "unit_ms": 1
+    }
+  },
+  "site": {
+    "class": "com.example.jx.IgnoreMain",
+    "method": "main",
+    "line": 17,
+    "ordinal": 1
+  },
+  "trigger": {
+    "kind": "executor.externalized",
+    "api": "executor",
+    "mode": "fixed_rate",
+    "paths": [
+      "property"
+    ],
+    "property_path": "supported",
+    "prefer": "property",
+    "unsupported_reason": null,
+    "alternatives": [],
+    "extra_await_seconds": 0,
+    "overrides": [
+      "--tick.initial.ms=0"
+    ],
+    "period_override": "--tick.period.ms=${PERIOD_MS}"
+  },
+  "start_method": {
+    "class": "com.example.jx.IgnoreMain",
+    "method": "tick",
+    "signature": "void tick()",
+    "async": false,
+    "transactional": false
+  },
+  "overrides": [
+    {
+      "key": "db.url",
+      "source": {
+        "kind": "sysprop",
+        "default": "jdbc:mysql://localhost:3306/app"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_url"
+    },
+    {
+      "key": "db.user",
+      "source": {
+        "kind": "sysprop",
+        "default": "app"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_user"
+    },
+    {
+      "key": "db.password",
+      "source": {
+        "kind": "sysprop",
+        "default": "app"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_password"
+    },
+    {
+      "key": "tick.initial.ms",
+      "source": {
+        "kind": "sysprop",
+        "default": 600000
+      },
+      "via": "jvm_sysprop",
+      "role": "schedule",
+      "format": "ms"
+    },
+    {
+      "key": "tick.period.ms",
+      "source": {
+        "kind": "sysprop",
+        "default": 600000
+      },
+      "via": "jvm_sysprop",
+      "role": "schedule",
+      "format": "ms"
+    }
+  ],
+  "effects": {
+    "tables": [
+      {
+        "name": "tick_log",
+        "access": "insert"
+      }
+    ],
+    "url_properties": []
+  },
+  "observe": {
+    "target": {
+      "kind": "db_write",
+      "table": "tick_log",
+      "access": "insert",
+      "predicate": null
+    },
+    "others": [],
+    "window_s": 30,
+    "min_effects": 1
+  },
+  "cohabitants": [],
+  "cohabitants_uncontrolled": [],
+  "injection": {
+    "mode": "none"
+  },
+  "isolation": {
+    "mode": "db_per_test",
+    "supported": true,
+    "reason": null,
+    "components": {
+      "business": {
+        "url_key": "db.url",
+        "user_key": "db.user",
+        "password_key": "db.password",
+        "via": "jvm_sysprop"
+      }
+    }
+  },
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "TICK_LOG",
+        "access": "insert"
+      }
+    ],
+    "reasons": [
+      "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "override": null
+  },
+  "input_axes": [],
+  "external_isolation": {
+    "mode": "none",
+    "url_properties": [],
+    "source": "detect_executor"
+  },
+  "generation": "supported",
+  "generation_reasons": [],
+  "warnings": [],
+  "launch": {
+    "runtime_main": {
+      "main": "com.example.jx.IgnoreMain",
+      "style": "plain",
+      "args_format": ""
+    }
+  },
+  "readiness": {
+    "kind": "log_literal",
+    "value": "executor app started",
+    "source": "main",
+    "timeout_s": 120,
+    "fire_lead_s": 30
+  },
+  "runtime": "plain",
+  "runtime_evidence": {
+    "adapter": "plain_java17",
+    "score": 10,
+    "reasons": [
+      "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+    ]
+  },
+  "form": "F8",
+  "lifecycle": "resident",
+  "module": "."
+}

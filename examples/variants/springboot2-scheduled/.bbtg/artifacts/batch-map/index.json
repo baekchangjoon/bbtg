@@ -1,0 +1,138 @@
+{
+  "entry_points": [
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.CleanupScheduler#purgeExpired",
+      "trigger_kind": "scheduled.hardcoded",
+      "source_file": "${WORK_DIR}/springboot2-scheduled/src/main/java/com/example/settle/schedule/CleanupScheduler.java",
+      "runtime": "boot",
+      "runtime_evidence": {
+        "adapter": "boot2",
+        "score": 10,
+        "reasons": [
+          "main com.example.settle.SettleApplication → SpringApplication.run",
+          "@SpringBootApplication",
+          "spring-boot-maven-plugin",
+          "Boot 2.x parent/BOM"
+        ]
+      },
+      "form": "F6c",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.RateRefresher#refresh",
+      "trigger_kind": "scheduled.externalized",
+      "source_file": "${WORK_DIR}/springboot2-scheduled/src/main/java/com/example/settle/schedule/RateRefresher.java",
+      "runtime": "boot",
+      "runtime_evidence": {
+        "adapter": "boot2",
+        "score": 10,
+        "reasons": [
+          "main com.example.settle.SettleApplication → SpringApplication.run",
+          "@SpringBootApplication",
+          "spring-boot-maven-plugin",
+          "Boot 2.x parent/BOM"
+        ]
+      },
+      "form": "F6b",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.ReportMailer#sendAsync",
+      "trigger_kind": "scheduled.externalized",
+      "source_file": "${WORK_DIR}/springboot2-scheduled/src/main/java/com/example/settle/schedule/ReportMailer.java",
+      "runtime": "boot",
+      "runtime_evidence": {
+        "adapter": "boot2",
+        "score": 10,
+        "reasons": [
+          "main com.example.settle.SettleApplication → SpringApplication.run",
+          "@SpringBootApplication",
+          "spring-boot-maven-plugin",
+          "Boot 2.x parent/BOM"
+        ]
+      },
+      "form": "F6b",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "scheduled_method",
+      "name": "com.example.settle.schedule.SettleScheduler#settleDaily",
+      "trigger_kind": "scheduled.externalized",
+      "source_file": "${WORK_DIR}/springboot2-scheduled/src/main/java/com/example/settle/schedule/SettleScheduler.java",
+      "runtime": "boot",
+      "runtime_evidence": {
+        "adapter": "boot2",
+        "score": 10,
+        "reasons": [
+          "main com.example.settle.SettleApplication → SpringApplication.run",
+          "@SpringBootApplication",
+          "spring-boot-maven-plugin",
+          "Boot 2.x parent/BOM"
+        ]
+      },
+      "form": "F6b",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "quartz_job",
+      "name": "settle.nightly",
+      "trigger_kind": "quartz.jdbc",
+      "source_file": "${WORK_DIR}/springboot2-scheduled/src/main/java/com/example/settle/quartz/QuartzConfig.java",
+      "runtime": "boot",
+      "runtime_evidence": {
+        "adapter": "boot2",
+        "score": 10,
+        "reasons": [
+          "main com.example.settle.SettleApplication → SpringApplication.run",
+          "@SpringBootApplication",
+          "spring-boot-maven-plugin",
+          "Boot 2.x parent/BOM"
+        ]
+      },
+      "form": "F4",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "quartz_job",
+      "name": "health.ping",
+      "trigger_kind": "quartz.jdbc",
+      "source_file": "${WORK_DIR}/springboot2-scheduled/src/main/java/com/example/settle/quartz/QuartzConfig.java",
+      "runtime": "boot",
+      "runtime_evidence": {
+        "adapter": "boot2",
+        "score": 10,
+        "reasons": [
+          "main com.example.settle.SettleApplication → SpringApplication.run",
+          "@SpringBootApplication",
+          "spring-boot-maven-plugin",
+          "Boot 2.x parent/BOM"
+        ]
+      },
+      "form": "F4",
+      "lifecycle": "resident",
+      "module": "."
+    }
+  ],
+  "kinds": {
+    "batch_job": 0,
+    "runner": 0,
+    "scheduled_method": 4,
+    "quartz_job": 2
+  },
+  "warnings": [],
+  "build": {
+    "id": "maven",
+    "warnings": []
+  },
+  "modules": [
+    "."
+  ]
+}

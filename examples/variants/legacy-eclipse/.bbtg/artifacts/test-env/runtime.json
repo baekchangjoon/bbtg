@@ -1,0 +1,55 @@
+{
+  "runtime": "spring",
+  "adapter": "spring5",
+  "build": "eclipse",
+  "db_type": "mysql",
+  "build_evidence": {
+    "adapter": "eclipse",
+    "reasons": [
+      ".classpath",
+      ".project org.eclipse.jdt.core.javanature"
+    ],
+    "warnings": []
+  },
+  "modules": [
+    {
+      "path": ".",
+      "name": "legacy-eclipse",
+      "source_roots": [
+        "src"
+      ],
+      "resource_roots": [
+        "src"
+      ],
+      "test_source_root": "bbtg-test/java",
+      "test_resource_root": "bbtg-test/resources",
+      "output_dir": ".bbtg/build/classes",
+      "java_release": 8,
+      "packaging": "jar"
+    }
+  ],
+  "module": ".",
+  "java_release": 8,
+  "java_release_source": "build",
+  "runtime_image": "eclipse-temurin:8-jre",
+  "strategy": "classes_dir",
+  "jar": ".bbtg/build/classes",
+  "lib_dir": ".bbtg/build/lib",
+  "runtime_path": "/app/app.jar:/app/lib/*",
+  "checks": {
+    "resolved": true
+  },
+  "app_artifact": ".bbtg/build/classes",
+  "container_db": {
+    "url": "jdbc:mysql://db:3306/eclipsedb?connectionTimeZone=UTC",
+    "user": "eclipse_user",
+    "password": "eclipse_pass"
+  },
+  "wiremock_url": "http://wiremock:8080",
+  "entrypoint": [
+    "java",
+    "-cp",
+    "/bbtg-overlay:/app/classes:/app/lib/000-spring-context-5.3.39.jar:/app/lib/001-spring-beans-5.3.39.jar:/app/lib/002-spring-core-5.3.39.jar:/app/lib/003-spring-jdbc-5.3.39.jar:/app/lib/004-spring-tx-5.3.39.jar:/app/lib/005-spring-aop-5.3.39.jar:/app/lib/006-spring-expression-5.3.39.jar:/app/lib/007-spring-batch-core-4.3.10.jar:/app/lib/008-spring-batch-infrastructure-4.3.10.jar:/app/lib/009-spring-retry-1.3.4.jar:/app/lib/010-mysql-connector-j-8.0.33.jar:/app/lib/011-slf4j-api-1.7.36.jar:/app/lib/012-slf4j-simple-1.7.36.jar:/app/lib/013-commons-logging-1.2.jar:/app/lib/014-micrometer-core-1.9.17.jar:/app/lib/015-jackson-databind-2.11.4.jar:/app/lib/016-jackson-core-2.11.4.jar:/app/lib/017-jackson-annotations-2.11.4.jar:/app/lib/018-javax.batch-api-1.0.jar:/app/lib/019-HdrHistogram-2.1.12.jar:/app/lib/020-LatencyUtils-2.0.3.jar"
+  ],
+  "jar_digest": "21c2d98eee5da5e794b4dcf0001d1d09e587f5243e100a777b9cdeb95376bc2a"
+}

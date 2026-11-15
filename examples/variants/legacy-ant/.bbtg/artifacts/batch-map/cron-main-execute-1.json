@@ -1,0 +1,212 @@
+{
+  "kind": "cron_main",
+  "name": "com.example.legacy.CronMain#execute@1",
+  "source_file": "${WORK_DIR}/legacy-ant/src/com/example/legacy/CronMain.java",
+  "file_stem": "cron-main-execute-1",
+  "pascal_name": "CronMainExecute1",
+  "scheduler": "cron4j",
+  "lifecycle": "resident",
+  "cron": {
+    "dialect": "cron4j",
+    "expr": "* * * * *",
+    "zone": "UTC",
+    "source": {
+      "kind": "literal"
+    }
+  },
+  "job": {
+    "class": "com.example.legacy.CronMain",
+    "method": "execute",
+    "site": {
+      "class": "com.example.legacy.CronMain",
+      "method": "main",
+      "line": 19
+    },
+    "exception_handling": "caught"
+  },
+  "trigger": {
+    "kind": "cron4j.hardcoded",
+    "overrides": [],
+    "paths": [
+      "agent"
+    ],
+    "prefer": "agent",
+    "unsupported_reason": null,
+    "alternatives": [],
+    "extra_await_seconds": 0
+  },
+  "start_method": {
+    "class": "com.example.legacy.CronMain",
+    "method": "execute",
+    "signature": "void execute()",
+    "async": false,
+    "transactional": false
+  },
+  "launch": {
+    "runtime_main": {
+      "main": "com.example.legacy.CronMain",
+      "style": "plain",
+      "args_format": ""
+    }
+  },
+  "overrides": [
+    {
+      "key": "db.url",
+      "source": {
+        "kind": "classpath_file",
+        "file": "app.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_url"
+    },
+    {
+      "key": "db.user",
+      "source": {
+        "kind": "classpath_file",
+        "file": "app.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_user"
+    },
+    {
+      "key": "db.password",
+      "source": {
+        "kind": "classpath_file",
+        "file": "app.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_password"
+    }
+  ],
+  "effects": {
+    "tables": [
+      {
+        "name": "legacy_audit_log",
+        "access": "insert"
+      }
+    ],
+    "url_properties": []
+  },
+  "observe": {
+    "target": {
+      "kind": "db_write",
+      "table": "legacy_audit_log",
+      "access": "insert",
+      "predicate": null
+    },
+    "others": [],
+    "window_s": 30,
+    "min_effects": 1
+  },
+  "cohabitants": [
+    {
+      "name": "com.example.legacy.CronMain#execute@0",
+      "form": "F9",
+      "scheduler": "cron4j",
+      "controllable": true,
+      "via": "agent",
+      "effects": {
+        "tables": [
+          {
+            "name": "legacy_nightly_log",
+            "access": "insert"
+          }
+        ],
+        "url_properties": []
+      },
+      "blocked_by": null,
+      "site": {
+        "class": "com.example.legacy.CronMain",
+        "method": "main",
+        "line": 18
+      },
+      "trigger_kind": "cron4j.hardcoded",
+      "neutralized_by": "agent",
+      "expr": "0 3 * * *",
+      "cron_dialect": "cron4j",
+      "zone": "UTC"
+    }
+  ],
+  "cohabitants_uncontrolled": [],
+  "injection": {
+    "mode": "agent"
+  },
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "LEGACY_AUDIT_LOG",
+        "access": "insert"
+      }
+    ],
+    "reasons": [
+      "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "override": null
+  },
+  "input_axes": [],
+  "external_isolation": {
+    "mode": "none",
+    "url_properties": [],
+    "source": "detect_cron_main"
+  },
+  "generation": "supported",
+  "generation_reasons": [],
+  "warnings": [],
+  "isolation": {
+    "mode": "db_per_test",
+    "supported": true,
+    "reason": null,
+    "components": {
+      "business": {
+        "url_key": "db.url",
+        "user_key": "db.user",
+        "password_key": "db.password",
+        "via": "overlay_file"
+      }
+    }
+  },
+  "readiness": {
+    "kind": "agent_marker",
+    "value": "BBTG_AGENT applied site=cron4j:CronMain#main:19 action=cron4j_fire",
+    "source": "agent",
+    "timeout_s": 120,
+    "fire_lead_s": 30
+  },
+  "agent": {
+    "sites": [
+      {
+        "id": "cron4j:CronMain#main:18",
+        "class": "com.example.legacy.CronMain",
+        "method": "main",
+        "line": 18,
+        "action": "cron4j_suppress",
+        "role": "cohabitant",
+        "of": "com.example.legacy.CronMain#execute@0",
+        "expr": "0 3 * * *"
+      },
+      {
+        "id": "cron4j:CronMain#main:19",
+        "class": "com.example.legacy.CronMain",
+        "method": "main",
+        "line": 19,
+        "action": "cron4j_fire",
+        "role": "target",
+        "expr": "* * * * *"
+      }
+    ],
+    "quartz": [],
+    "clock": null
+  },
+  "runtime": "plain",
+  "runtime_evidence": {
+    "adapter": "plain_java17",
+    "score": 10,
+    "reasons": [
+      "main com.example.legacy.CronMain, Spring 의존성 없음"
+    ]
+  },
+  "form": "F9",
+  "module": "."
+}

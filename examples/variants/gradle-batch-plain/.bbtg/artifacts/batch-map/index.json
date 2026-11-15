@@ -1,0 +1,354 @@
+{
+  "entry_points": [
+    {
+      "kind": "batch_job",
+      "name": "fixedMain",
+      "bean_method": "fixedMainJob",
+      "source_file": "/private${TMPDIR}",
+      "launch": {
+        "runtime_main": {
+          "main": "com.example.plain.FixedMain",
+          "style": "annotation_context",
+          "args_format": "k=v...",
+          "job_arg": "fixedMain"
+        }
+      },
+      "overrides": [
+        {
+          "key": "batch.db.password",
+          "source": {
+            "kind": "property_source",
+            "file": "batch.properties"
+          },
+          "via": "jvm_sysprop",
+          "role": "db_password"
+        },
+        {
+          "key": "batch.db.url",
+          "source": {
+            "kind": "property_source",
+            "file": "batch.properties"
+          },
+          "via": "jvm_sysprop",
+          "role": "db_url"
+        },
+        {
+          "key": "batch.db.user",
+          "source": {
+            "kind": "property_source",
+            "file": "batch.properties"
+          },
+          "via": "jvm_sysprop",
+          "role": "db_user"
+        }
+      ],
+      "probe": {
+        "required": true,
+        "verified": null
+      },
+      "generation": "unsupported",
+      "generation_reasons": [
+        "trigger_unavailable: main does not forward key=value args to JobParameters (com.example.plain.FixedMain)"
+      ],
+      "runtime": "spring",
+      "runtime_evidence": {
+        "adapter": "spring6",
+        "score": 10,
+        "reasons": [
+          "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+          "XML Job + spring-batch-core (CommandLineJobRunner)",
+          "spring-context 6.x"
+        ]
+      },
+      "form": "F2",
+      "lifecycle": "terminating",
+      "module": "."
+    },
+    {
+      "kind": "batch_job",
+      "name": "legacyExport",
+      "bean_method": "legacyExportJob",
+      "source_file": "/private${TMPDIR}",
+      "launch": {
+        "runtime_main": {
+          "main": "com.example.plain.LegacyMain",
+          "style": "annotation_context",
+          "args_format": "k=v...",
+          "job_arg": "legacyExport"
+        }
+      },
+      "overrides": [
+        {
+          "key": "legacy.db.password",
+          "source": {
+            "kind": "classpath_file",
+            "file": "legacy-db.properties"
+          },
+          "via": "overlay_file",
+          "role": "db_password"
+        },
+        {
+          "key": "legacy.db.url",
+          "source": {
+            "kind": "classpath_file",
+            "file": "legacy-db.properties"
+          },
+          "via": "overlay_file",
+          "role": "db_url"
+        },
+        {
+          "key": "legacy.db.user",
+          "source": {
+            "kind": "classpath_file",
+            "file": "legacy-db.properties"
+          },
+          "via": "overlay_file",
+          "role": "db_user"
+        }
+      ],
+      "probe": {
+        "required": true,
+        "verified": true
+      },
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "spring",
+      "runtime_evidence": {
+        "adapter": "spring6",
+        "score": 10,
+        "reasons": [
+          "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+          "XML Job + spring-batch-core (CommandLineJobRunner)",
+          "spring-context 6.x"
+        ]
+      },
+      "form": "F2",
+      "lifecycle": "terminating",
+      "module": "."
+    },
+    {
+      "kind": "batch_job",
+      "name": "settle",
+      "bean_method": "settleJob",
+      "source_file": "/private${TMPDIR}",
+      "launch": {
+        "runtime_main": {
+          "main": "com.example.plain.SettleMain",
+          "style": "annotation_context",
+          "args_format": "<jobName> k=v...",
+          "job_arg": "settle"
+        }
+      },
+      "overrides": [
+        {
+          "key": "batch.db.password",
+          "source": {
+            "kind": "property_source",
+            "file": "batch.properties"
+          },
+          "via": "jvm_sysprop",
+          "role": "db_password"
+        },
+        {
+          "key": "batch.db.url",
+          "source": {
+            "kind": "property_source",
+            "file": "batch.properties"
+          },
+          "via": "jvm_sysprop",
+          "role": "db_url"
+        },
+        {
+          "key": "batch.db.user",
+          "source": {
+            "kind": "property_source",
+            "file": "batch.properties"
+          },
+          "via": "jvm_sysprop",
+          "role": "db_user"
+        },
+        {
+          "key": "partner.base-url",
+          "source": {
+            "kind": "property_source",
+            "file": "batch.properties"
+          },
+          "via": "jvm_sysprop",
+          "role": "base_url"
+        }
+      ],
+      "probe": {
+        "required": true,
+        "verified": true
+      },
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "spring",
+      "runtime_evidence": {
+        "adapter": "spring6",
+        "score": 10,
+        "reasons": [
+          "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+          "XML Job + spring-batch-core (CommandLineJobRunner)",
+          "spring-context 6.x"
+        ]
+      },
+      "form": "F2",
+      "lifecycle": "terminating",
+      "module": "."
+    },
+    {
+      "kind": "batch_job",
+      "name": "strictExport",
+      "bean_method": "strictExportJob",
+      "source_file": "/private${TMPDIR}",
+      "launch": {
+        "runtime_main": {
+          "main": "com.example.plain.StrictMain",
+          "style": "annotation_context",
+          "args_format": "k=v...",
+          "job_arg": "strictExport"
+        }
+      },
+      "overrides": [
+        {
+          "key": "strict.db.password",
+          "source": {
+            "kind": "property_source",
+            "file": "strict.properties"
+          },
+          "via": "overlay_file",
+          "role": "db_password"
+        },
+        {
+          "key": "strict.db.url",
+          "source": {
+            "kind": "property_source",
+            "file": "strict.properties"
+          },
+          "via": "overlay_file",
+          "role": "db_url"
+        },
+        {
+          "key": "strict.db.user",
+          "source": {
+            "kind": "property_source",
+            "file": "strict.properties"
+          },
+          "via": "overlay_file",
+          "role": "db_user"
+        }
+      ],
+      "probe": {
+        "required": true,
+        "verified": true
+      },
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "spring",
+      "runtime_evidence": {
+        "adapter": "spring6",
+        "score": 10,
+        "reasons": [
+          "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+          "XML Job + spring-batch-core (CommandLineJobRunner)",
+          "spring-context 6.x"
+        ]
+      },
+      "form": "F2",
+      "lifecycle": "terminating",
+      "module": "."
+    },
+    {
+      "kind": "batch_job",
+      "name": "archiveJob",
+      "source_file": "/private${TMPDIR}",
+      "launch": {
+        "runtime_main": {
+          "main": "org.springframework.batch.core.launch.support.CommandLineJobRunner",
+          "style": "command_line_job_runner",
+          "args_format": "<xml> <jobId> k=v...",
+          "job_arg": "archiveJob",
+          "xml": "jobs/archive-job.xml"
+        }
+      },
+      "overrides": [
+        {
+          "key": "batch.db.password",
+          "source": {
+            "kind": "placeholder",
+            "file": "batch.properties"
+          },
+          "via": "jvm_sysprop",
+          "role": "db_password"
+        },
+        {
+          "key": "batch.db.url",
+          "source": {
+            "kind": "placeholder",
+            "file": "batch.properties"
+          },
+          "via": "jvm_sysprop",
+          "role": "db_url"
+        },
+        {
+          "key": "batch.db.user",
+          "source": {
+            "kind": "placeholder",
+            "file": "batch.properties"
+          },
+          "via": "jvm_sysprop",
+          "role": "db_user"
+        }
+      ],
+      "probe": {
+        "required": true,
+        "verified": true
+      },
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "spring",
+      "runtime_evidence": {
+        "adapter": "spring6",
+        "score": 10,
+        "reasons": [
+          "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+          "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+          "XML Job + spring-batch-core (CommandLineJobRunner)",
+          "spring-context 6.x"
+        ]
+      },
+      "form": "F2",
+      "lifecycle": "terminating",
+      "module": "."
+    }
+  ],
+  "kinds": {
+    "batch_job": 5,
+    "runner": 0,
+    "scheduled_method": 0,
+    "quartz_job": 0
+  },
+  "warnings": [],
+  "build": {
+    "id": "gradle",
+    "warnings": []
+  },
+  "modules": [
+    "."
+  ]
+}

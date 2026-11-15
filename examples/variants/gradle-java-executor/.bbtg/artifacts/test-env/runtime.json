@@ -1,0 +1,60 @@
+{
+  "runtime": "plain",
+  "adapter": "plain_java17",
+  "build": "gradle",
+  "db_type": "mysql",
+  "build_evidence": {
+    "adapter": "gradle",
+    "reasons": [
+      "build.gradle"
+    ],
+    "warnings": []
+  },
+  "modules": [
+    {
+      "path": ".",
+      "name": "jx-executor",
+      "source_roots": [
+        "src/main/java"
+      ],
+      "resource_roots": [
+        "src/main/resources"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "build/classes/java/main",
+      "java_release": 21,
+      "packaging": "jar"
+    }
+  ],
+  "module": ".",
+  "java_release": 21,
+  "java_release_source": "build",
+  "runtime_image": "eclipse-temurin:21-jre",
+  "strategy": "copy_dependencies",
+  "jar": "build/libs/jx-executor-1.0.0-SNAPSHOT.jar",
+  "lib_dir": "build/bbtg-lib",
+  "runtime_path": "/app/app.jar:/app/lib/*",
+  "checks": {
+    "resolved": true
+  },
+  "app_artifact": "build/libs/jx-executor-1.0.0-SNAPSHOT.jar",
+  "container_db": {
+    "url": "jdbc:mysql://db:3306/app",
+    "user": "app",
+    "password": "app"
+  },
+  "wiremock_url": "http://wiremock:8080",
+  "entrypoint": [
+    "java",
+    "-cp",
+    "/bbtg-overlay:/app/app.jar:/app/lib/*"
+  ],
+  "services": [
+    "scheduled"
+  ],
+  "wiremock_aliases": [
+    "legacy-partner"
+  ],
+  "jar_digest": "c01eab10a192206ca67a346e12cb711d931d49b14c194ba5ab564355e0d21b21"
+}

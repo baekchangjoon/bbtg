@@ -1,0 +1,230 @@
+{
+  "project": {
+    "name": "mm-parent",
+    "build_system": "gradle",
+    "java_version": "11",
+    "packaging": "jar",
+    "final_name": "mm-parent",
+    "version": "1.0.0-SNAPSHOT",
+    "artifact_file": "cron-app.jar",
+    "artifact_dir": "cron-app/build/libs",
+    "java_release": 11,
+    "runtime_image": "eclipse-temurin:11-jre"
+  },
+  "framework": {
+    "core": "unknown"
+  },
+  "server": {
+    "start_cmd": null,
+    "type": null,
+    "port": 8080,
+    "url": "http://localhost:8080"
+  },
+  "context_path": null,
+  "database": {
+    "type": null,
+    "url": null,
+    "username": null,
+    "password": null,
+    "driver_class_name": null,
+    "ddl_files": [
+      "docker/init-db/00-init-schema.sql",
+      "docker/init-db/01-spring-batch-schema.sql"
+    ]
+  },
+  "brokers": [],
+  "batch": {
+    "present": false
+  },
+  "scheduling": {
+    "enabled": false,
+    "entry_points": 0
+  },
+  "quartz": {
+    "present": false
+  },
+  "shedlock": {
+    "present": false
+  },
+  "datasources": [],
+  "isolation": {
+    "db_per_test": {
+      "supported": false,
+      "reason": "unknown db_per_test 미지원 — lock 모드",
+      "create_sql": "CREATE DATABASE `{name}`",
+      "grant_sql": "GRANT ALL ON `{name}`.* TO '{user}'@'%'",
+      "ddl_strategy": "files",
+      "ddl_files": [
+        "docker/init-db/00-init-schema.sql"
+      ]
+    }
+  },
+  "scheduled": {
+    "service": "scheduled",
+    "inject_service": null,
+    "launcher_class": null,
+    "boot_version": "unknown",
+    "loader_path": null,
+    "compose_services": [
+      "scheduled"
+    ],
+    "warnings": []
+  },
+  "wiremock_ports": [],
+  "existing_infra": {
+    "docker_compose": "docker/docker-compose.yml",
+    "dockerfile": null,
+    "init_db_dir": "docker/init-db"
+  },
+  "jacoco": {
+    "base_package": "com.example.mm.cron",
+    "includes": "com.example.mm.cron.*",
+    "exec_path": "jacoco-output/jacoco.exec",
+    "agent_mount": "/jacoco/jacocoagent.jar",
+    "output_mount": "/jacoco-output",
+    "env_var": "JAVA_TOOL_OPTIONS",
+    "note": "docker-compose에서 app 서비스에 JAVA_TOOL_OPTIONS로 agent 주입, volume으로 exec 파일 추출"
+  },
+  "otel": {
+    "purpose": "병렬 테스트 시 WireMock stub을 W3C baggage(tid)로 격리하기 위한 OTEL Java Agent",
+    "agent_version": "2.12.0",
+    "agent_source": "https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/download/v2.12.0/opentelemetry-javaagent.jar",
+    "agent_target_path": "target/otel-agent/opentelemetry-javaagent.jar",
+    "container_path": "/app/opentelemetry-javaagent.jar",
+    "javaagent_option": "-javaagent:/app/opentelemetry-javaagent.jar",
+    "env": {
+      "OTEL_TRACES_EXPORTER": "none",
+      "OTEL_METRICS_EXPORTER": "none",
+      "OTEL_LOGS_EXPORTER": "none",
+      "OTEL_PROPAGATORS": "tracecontext,baggage"
+    },
+    "note": "Dockerfile에서 COPY로 이미지에 포함하고, docker-compose app 서비스 JAVA_TOOL_OPTIONS에 -javaagent로 주입한다. exporter는 none(테스트 전용), baggage propagator로 tid를 외부 연동 호출에 전파한다(generate-tests.md Step 3-C 참조)."
+  },
+  "docker_compose": {
+    "files_to_generate": [
+      "docker/Dockerfile",
+      "docker/docker-compose.yml",
+      "docker/docker-compose.coverage.yml",
+      "docker/init-db/"
+    ],
+    "services": [
+      "app",
+      "mariadb",
+      "wiremock",
+      "scheduled"
+    ],
+    "note": "모든 서비스를 docker-compose로 관리. app은 Dockerfile로 빌드한다. app 서비스에는 OTEL Java Agent(-javaagent) + OTEL_* env를 포함하고, coverage override(docker-compose.coverage.yml)에서는 OTEL + JaCoCo 이중 agent를 주입한다. 비 Boot 상주형 진입점이 있으므로 recipes.compose_scheduled_plain 의 scheduled 서비스(profiles: [scheduled], bbtg-sandbox 만, restart no)를 반영한다. scheduled-inject 는 없다."
+  },
+  "analysis_meta": {
+    "timestamp": "2026-11-15T05:35:15Z"
+  },
+  "runtime": {
+    "runtime": "plain",
+    "adapter": "plain_java17",
+    "build": "gradle",
+    "db_type": "mysql",
+    "build_evidence": {
+      "adapter": "gradle",
+      "reasons": [
+        "build.gradle"
+      ],
+      "warnings": []
+    },
+    "modules": [
+      {
+        "path": ".",
+        "name": "mm-parent",
+        "source_roots": [
+          "src/main/java"
+        ],
+        "resource_roots": [
+          "src/main/resources"
+        ],
+        "test_source_root": "src/test/java",
+        "test_resource_root": "src/test/resources",
+        "output_dir": "build/classes/java/main",
+        "java_release": null,
+        "packaging": "pom"
+      },
+      {
+        "path": "common",
+        "name": ":common",
+        "source_roots": [
+          "src/main/java"
+        ],
+        "resource_roots": [
+          "src/main/resources"
+        ],
+        "test_source_root": "src/test/java",
+        "test_resource_root": "src/test/resources",
+        "output_dir": "build/classes/java/main",
+        "java_release": 11,
+        "packaging": "jar"
+      },
+      {
+        "path": "batch-app",
+        "name": ":batch-app",
+        "source_roots": [
+          "src/java"
+        ],
+        "resource_roots": [
+          "src/res"
+        ],
+        "test_source_root": "src/test/java",
+        "test_resource_root": "src/test/resources",
+        "output_dir": "build/classes/java/main",
+        "java_release": 11,
+        "packaging": "jar"
+      },
+      {
+        "path": "cron-app",
+        "name": ":cron-app",
+        "source_roots": [
+          "src/main/java"
+        ],
+        "resource_roots": [
+          "src/main/resources"
+        ],
+        "test_source_root": "src/test/java",
+        "test_resource_root": "src/test/resources",
+        "output_dir": "build/classes/java/main",
+        "java_release": 11,
+        "packaging": "jar"
+      }
+    ],
+    "module": "cron-app",
+    "java_release": 11,
+    "java_release_source": "build",
+    "runtime_image": "eclipse-temurin:11-jre",
+    "strategy": "copy_dependencies",
+    "jar": "cron-app/build/libs/cron-app-1.0.0-SNAPSHOT.jar",
+    "lib_dir": "cron-app/build/bbtg-lib",
+    "runtime_path": "/app/app.jar:/app/lib/*",
+    "checks": {
+      "resolved": true
+    },
+    "app_artifact": "cron-app/build/libs/cron-app-1.0.0-SNAPSHOT.jar",
+    "cron_libs": {
+      "cron4j": "2.2.5"
+    },
+    "container_db": {
+      "url": "jdbc:mysql://db:3306/mmdb",
+      "user": "mm_user",
+      "password": "mm_pass"
+    },
+    "wiremock_url": "http://wiremock:8080",
+    "entrypoint": [
+      "java",
+      "-cp",
+      "/bbtg-overlay:/app/app.jar:/app/lib/*"
+    ],
+    "services": [
+      "scheduled"
+    ],
+    "wiremock_aliases": []
+  },
+  "recipes": {
+    "compose_scheduled_plain": "services:\n  db:\n    networks: [default, bbtg-sandbox]\n    image: mysql:8\n    command: [\"--character-set-server=utf8mb4\", \"--collation-server=utf8mb4_0900_ai_ci\", \"--max-connections=300\", \"--default-time-zone=+00:00\"]\n    environment: { MYSQL_ROOT_PASSWORD: root_pass, MYSQL_DATABASE: \"mmdb\", MYSQL_USER: \"mm_user\", MYSQL_PASSWORD: \"mm_pass\" }\n    ports: [\"13307:3306\"]\n    volumes: [\"./init-db:/docker-entrypoint-initdb.d:ro\"]\n    healthcheck: { test: [\"CMD\", \"mysqladmin\", \"ping\", \"-h\", \"127.0.0.1\", \"-umm_user\", \"-pmm_pass\"], interval: 3s, timeout: 3s, retries: 60 }\n  wiremock:\n    networks: [default, bbtg-sandbox]\n    image: wiremock/wiremock:3.5.4\n    ports: [\"9091:8080\"]\n  scheduled:\n    build: { context: .., dockerfile: docker/Dockerfile }\n    profiles: [scheduled]\n    restart: \"no\"\n    depends_on: { db: { condition: service_healthy }, wiremock: { condition: service_started } }\n    environment:\n      TZ: UTC\n      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}\n    volumes: [\"./jacoco-agent:/jacoco\", \"./jacoco-output:/jacoco-output\"]\n    networks: [bbtg-sandbox]\n    entrypoint: [\"java\", \"-cp\", \"/bbtg-overlay:/app/app.jar:/app/lib/*\"]\nnetworks:\n  bbtg-sandbox: { internal: true }\n",
+    "dockerfile_scheduled_plain": "FROM eclipse-temurin:11-jre\nCOPY cron-app/build/libs/cron-app-1.0.0-SNAPSHOT.jar /app/app.jar\nCOPY cron-app/build/bbtg-lib /app/lib\n"
+  }
+}

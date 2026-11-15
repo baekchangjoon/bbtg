@@ -1,0 +1,61 @@
+{
+  "runtime": "plain",
+  "adapter": "plain_java17",
+  "build": "ant",
+  "db_type": "mysql",
+  "build_evidence": {
+    "adapter": "ant",
+    "reasons": [
+      "build.xml"
+    ],
+    "warnings": []
+  },
+  "modules": [
+    {
+      "path": ".",
+      "name": "legacy-ant",
+      "source_roots": [
+        "src"
+      ],
+      "resource_roots": [
+        "src"
+      ],
+      "test_source_root": "bbtg-test/java",
+      "test_resource_root": "bbtg-test/resources",
+      "output_dir": "build/classes",
+      "java_release": 8,
+      "packaging": "jar"
+    }
+  ],
+  "module": ".",
+  "java_release": 8,
+  "java_release_source": "build",
+  "runtime_image": "eclipse-temurin:8-jre",
+  "strategy": "copy_dependencies",
+  "jar": "build/legacy-ant.jar",
+  "lib_dir": ".bbtg/build/lib",
+  "runtime_path": "/app/app.jar:/app/lib/*",
+  "checks": {
+    "resolved": true
+  },
+  "app_artifact": "build/legacy-ant.jar",
+  "cron_libs": {
+    "cron4j": "2.2.5"
+  },
+  "container_db": {
+    "url": "jdbc:mysql://db:3306/legacydb",
+    "user": "legacy_user",
+    "password": "legacy_pass"
+  },
+  "wiremock_url": "http://wiremock:8080",
+  "entrypoint": [
+    "java",
+    "-cp",
+    "/bbtg-overlay:/app/app.jar:/app/lib/000-cron4j-2.2.5.jar:/app/lib/001-mysql-connector-j-8.0.33.jar:/app/lib/002-slf4j-api-1.7.36.jar:/app/lib/003-slf4j-simple-1.7.36.jar"
+  ],
+  "services": [
+    "scheduled"
+  ],
+  "wiremock_aliases": [],
+  "jar_digest": "79ec90a607c2af9dd46455b7adb048b985be0d7810b07214184d39edb9ef8e05"
+}

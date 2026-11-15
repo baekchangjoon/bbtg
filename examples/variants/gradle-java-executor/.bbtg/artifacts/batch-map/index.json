@@ -1,0 +1,259 @@
+{
+  "entry_points": [
+    {
+      "kind": "executor_task",
+      "name": "com.example.jx.IgnoreMain#main@1",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "ignore-main-main",
+      "trigger_kind": "executor.externalized",
+      "site_line": 17,
+      "task": {
+        "site": {
+          "class": "com.example.jx.IgnoreMain",
+          "method": "main",
+          "line": 17,
+          "ordinal": 1
+        }
+      },
+      "cohabitants_uncontrolled": [],
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "plain",
+      "runtime_evidence": {
+        "adapter": "plain_java17",
+        "score": 10,
+        "reasons": [
+          "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+        ]
+      },
+      "form": "F8",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "executor_task",
+      "name": "com.example.jx.Main#main@1",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "main-main-1",
+      "trigger_kind": "executor.externalized",
+      "site_line": 27,
+      "task": {
+        "site": {
+          "class": "com.example.jx.Main",
+          "method": "main",
+          "line": 27,
+          "ordinal": 1
+        }
+      },
+      "cohabitants_uncontrolled": [],
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "plain",
+      "runtime_evidence": {
+        "adapter": "plain_java17",
+        "score": 10,
+        "reasons": [
+          "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+        ]
+      },
+      "form": "F8",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "executor_task",
+      "name": "com.example.jx.Main#main@2",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "main-main-2",
+      "trigger_kind": "executor.externalized",
+      "site_line": 30,
+      "task": {
+        "site": {
+          "class": "com.example.jx.Main",
+          "method": "main",
+          "line": 30,
+          "ordinal": 2
+        }
+      },
+      "cohabitants_uncontrolled": [],
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "plain",
+      "runtime_evidence": {
+        "adapter": "plain_java17",
+        "score": 10,
+        "reasons": [
+          "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+        ]
+      },
+      "form": "F8",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "executor_task",
+      "name": "com.example.jx.Main#main@3",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "main-main-3",
+      "trigger_kind": "executor.externalized",
+      "site_line": 38,
+      "task": {
+        "site": {
+          "class": "com.example.jx.Main",
+          "method": "main",
+          "line": 38,
+          "ordinal": 3
+        }
+      },
+      "cohabitants_uncontrolled": [],
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "plain",
+      "runtime_evidence": {
+        "adapter": "plain_java17",
+        "score": 10,
+        "reasons": [
+          "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+        ]
+      },
+      "form": "F8",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "executor_task",
+      "name": "com.example.jx.Main#main@4",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "main-main-4",
+      "trigger_kind": "timer.hardcoded",
+      "site_line": 39,
+      "task": {
+        "site": {
+          "class": "com.example.jx.Main",
+          "method": "main",
+          "line": 39,
+          "ordinal": 4
+        }
+      },
+      "cohabitants_uncontrolled": [],
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "plain",
+      "runtime_evidence": {
+        "adapter": "plain_java17",
+        "score": 10,
+        "reasons": [
+          "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+        ]
+      },
+      "form": "F8",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "executor_task",
+      "name": "com.example.jx.Main#main@5",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "main-main-5",
+      "trigger_kind": "executor.hardcoded",
+      "site_line": 41,
+      "task": {
+        "site": {
+          "class": "com.example.jx.Main",
+          "method": "main",
+          "line": 41,
+          "ordinal": 5
+        }
+      },
+      "cohabitants_uncontrolled": [],
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "plain",
+      "runtime_evidence": {
+        "adapter": "plain_java17",
+        "score": 10,
+        "reasons": [
+          "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+        ]
+      },
+      "form": "F8",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "executor_task",
+      "name": "com.example.jx.Main#main@6",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "main-main-6",
+      "trigger_kind": "timer.hardcoded",
+      "site_line": 43,
+      "task": {
+        "site": {
+          "class": "com.example.jx.Main",
+          "method": "main",
+          "line": 43,
+          "ordinal": 6
+        }
+      },
+      "cohabitants_uncontrolled": [],
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "plain",
+      "runtime_evidence": {
+        "adapter": "plain_java17",
+        "score": 10,
+        "reasons": [
+          "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+        ]
+      },
+      "form": "F8",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "executor_task",
+      "name": "com.example.jx.Main#main@7",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "main-main-7",
+      "trigger_kind": "timer.hardcoded",
+      "site_line": 44,
+      "task": {
+        "site": {
+          "class": "com.example.jx.Main",
+          "method": "main",
+          "line": 44,
+          "ordinal": 7
+        }
+      },
+      "cohabitants_uncontrolled": [],
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "plain",
+      "runtime_evidence": {
+        "adapter": "plain_java17",
+        "score": 10,
+        "reasons": [
+          "main com.example.jx.IgnoreMain, Spring 의존성 없음"
+        ]
+      },
+      "form": "F8",
+      "lifecycle": "resident",
+      "module": "."
+    }
+  ],
+  "kinds": {
+    "batch_job": 0,
+    "runner": 0,
+    "scheduled_method": 0,
+    "quartz_job": 0,
+    "executor_task": 8
+  },
+  "warnings": [],
+  "build": {
+    "id": "gradle",
+    "warnings": []
+  },
+  "modules": [
+    "."
+  ]
+}

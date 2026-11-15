@@ -1,0 +1,159 @@
+{
+  "kind": "batch_job",
+  "name": "archiveJob",
+  "bean_method": null,
+  "source_file": "/private${TMPDIR}",
+  "file_stem": "archiveJob",
+  "pascal_name": "ArchiveJob",
+  "spring_batch_version": "${spring-batch.version}",
+  "launch": {
+    "property": null,
+    "parameters_contract": {
+      "validator": null,
+      "required": [],
+      "optional": [],
+      "rejects_unknown": false
+    },
+    "identity_param": {
+      "name": "bbtg.tid",
+      "injected": true,
+      "java_type": "String"
+    },
+    "job_parameters": [
+      "batchKey"
+    ],
+    "runtime_main": {
+      "main": "org.springframework.batch.core.launch.support.CommandLineJobRunner",
+      "style": "command_line_job_runner",
+      "args_format": "<xml> <jobId> k=v...",
+      "job_arg": "archiveJob",
+      "xml": "jobs/archive-job.xml"
+    }
+  },
+  "steps": [
+    {
+      "name": "archiveStep",
+      "type": "tasklet",
+      "chunk_size": null,
+      "tasklet": {
+        "class": "com.example.plain.tasklet.ArchiveTasklet",
+        "start_method": "execute",
+        "bean_method": null,
+        "source": "",
+        "source_tables": [
+          "ARCHIVE_SOURCE",
+          "ARCHIVE_TARGET"
+        ]
+      }
+    }
+  ],
+  "parallel_hint": false,
+  "input_axes": [
+    {
+      "axis": "job_parameter",
+      "name": "batchKey",
+      "java_type": "",
+      "evidence": "com.example.plain.tasklet.ArchiveTasklet getJobParameters().get"
+    }
+  ],
+  "parallel_safety": {
+    "verdict": "unknown",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "ARCHIVE_SOURCE",
+        "access": "read_write"
+      },
+      {
+        "name": "ARCHIVE_TARGET",
+        "access": "read_write"
+      }
+    ],
+    "reasons": [
+      "Step archiveStep: 사용자 Tasklet com.example.plain.tasklet.ArchiveTasklet — 테이블 접근을 정적으로 판정하지 않음"
+    ],
+    "override": null
+  },
+  "external_isolation": {
+    "mode": "pending",
+    "url_properties": [],
+    "source": null
+  },
+  "exit_code": {
+    "generator": "CommandLineJobRunner",
+    "mapping": {
+      "COMPLETED": 0,
+      "FAILED": 1,
+      "JOB_NOT_PROVIDED": 2,
+      "NO_SUCH_JOB": 2,
+      "default": 1
+    },
+    "note": "SimpleJvmExitCodeMapper (spring-batch-core 5.1) — exit 1 이 FAILED 인지 기동 실패인지는 상관 행 유무로 가른다. JOB_NOT_PROVIDED·NO_SUCH_JOB 의 2 는 매퍼 문서값이며 실측(5.1)에서 없는 Job 이름은 exit 1 이다 — exit 2 를 단언하지 않는다"
+  },
+  "warnings": [],
+  "generation": "supported",
+  "generation_reasons": [],
+  "probe": {
+    "required": true,
+    "verified": true
+  },
+  "classpath": {
+    "strategy": "runnable_jar",
+    "jar": "target/plain-batch-spring5-1.0.0-SNAPSHOT.jar",
+    "lib_dir": null,
+    "checks": {
+      "packager": "shade",
+      "jar": "plain-batch-spring5-1.0.0-SNAPSHOT.jar",
+      "main_class": "com.example.plain.SettleMain",
+      "xml_namespaces": true,
+      "jdeps": "ok",
+      "packager_profile": "shaded",
+      "resolved": true
+    }
+  },
+  "overrides": [
+    {
+      "key": "batch.db.password",
+      "source": {
+        "kind": "placeholder",
+        "file": "batch.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_password"
+    },
+    {
+      "key": "batch.db.url",
+      "source": {
+        "kind": "placeholder",
+        "file": "batch.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_url"
+    },
+    {
+      "key": "batch.db.user",
+      "source": {
+        "kind": "placeholder",
+        "file": "batch.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_user"
+    }
+  ],
+  "runtime": "spring",
+  "runtime_evidence": {
+    "adapter": "spring5",
+    "score": 10,
+    "reasons": [
+      "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+      "XML Job + spring-batch-core (CommandLineJobRunner)",
+      "spring-context 5.x"
+    ]
+  },
+  "form": "F2",
+  "lifecycle": "terminating",
+  "module": "."
+}

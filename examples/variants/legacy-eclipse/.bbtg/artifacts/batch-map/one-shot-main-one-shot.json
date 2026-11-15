@@ -1,0 +1,186 @@
+{
+  "kind": "cron_main",
+  "name": "com.example.eclipse.OneShotMain#oneShot@0",
+  "source_file": "/private${TMPDIR}",
+  "file_stem": "one-shot-main-one-shot",
+  "pascal_name": "OneShotMainOneShot",
+  "scheduler": "one_shot",
+  "lifecycle": "terminating",
+  "job": {
+    "class": "com.example.eclipse.OneShotMain",
+    "method": "main",
+    "site": {
+      "class": "com.example.eclipse.OneShotMain",
+      "method": "main",
+      "line": 17
+    },
+    "exception_handling": "propagates"
+  },
+  "trigger": {
+    "kind": "oneshot",
+    "overrides": [],
+    "paths": [
+      "oneshot"
+    ],
+    "prefer": "oneshot",
+    "unsupported_reason": null,
+    "alternatives": [],
+    "extra_await_seconds": 0
+  },
+  "start_method": {
+    "class": "com.example.eclipse.OneShotMain",
+    "method": "main",
+    "signature": "void main()",
+    "async": false,
+    "transactional": false
+  },
+  "launch": {
+    "runtime_main": {
+      "main": "com.example.eclipse.OneShotMain",
+      "style": "plain",
+      "args_format": ""
+    }
+  },
+  "overrides": [
+    {
+      "key": "db.url",
+      "source": {
+        "kind": "classpath_file",
+        "file": "app.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_url"
+    },
+    {
+      "key": "db.user",
+      "source": {
+        "kind": "classpath_file",
+        "file": "app.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_user"
+    },
+    {
+      "key": "db.password",
+      "source": {
+        "kind": "classpath_file",
+        "file": "app.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_password"
+    },
+    {
+      "key": "partner.base-url",
+      "source": {
+        "kind": "classpath_file",
+        "file": "app.properties"
+      },
+      "via": "overlay_file",
+      "role": "base_url"
+    }
+  ],
+  "effects": {
+    "tables": [
+      {
+        "name": "oneshot_input",
+        "access": "read"
+      },
+      {
+        "name": "oneshot_result",
+        "access": "insert"
+      },
+      {
+        "name": "oneshot_marker",
+        "access": "read"
+      }
+    ],
+    "url_properties": [
+      "partner.base-url"
+    ]
+  },
+  "observe": {
+    "target": {
+      "kind": "db_write",
+      "table": "oneshot_result",
+      "access": "insert",
+      "predicate": null
+    },
+    "others": [],
+    "window_s": 30,
+    "min_effects": 1
+  },
+  "cohabitants": [],
+  "cohabitants_uncontrolled": [],
+  "injection": {
+    "mode": "none"
+  },
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "ONESHOT_INPUT",
+        "access": "read"
+      },
+      {
+        "name": "ONESHOT_RESULT",
+        "access": "insert"
+      },
+      {
+        "name": "ONESHOT_MARKER",
+        "access": "read"
+      }
+    ],
+    "reasons": [
+      "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "override": null
+  },
+  "input_axes": [],
+  "external_isolation": {
+    "mode": "url_prefix",
+    "url_properties": [
+      "partner.base-url"
+    ],
+    "source": "detect_cron_main"
+  },
+  "generation": "supported",
+  "generation_reasons": [],
+  "warnings": [],
+  "exit_code": {
+    "mapping": {
+      "0": "success",
+      "1": "uncaught exception",
+      "2": "System.exit(2)",
+      "3": "System.exit(3)"
+    }
+  },
+  "isolation": {
+    "mode": "db_per_test",
+    "supported": true,
+    "reason": null,
+    "components": {
+      "business": {
+        "url_key": "db.url",
+        "user_key": "db.user",
+        "password_key": "db.password",
+        "via": "overlay_file"
+      }
+    }
+  },
+  "probe": {
+    "required": true,
+    "verified": true
+  },
+  "runtime": "spring",
+  "runtime_evidence": {
+    "adapter": "spring5",
+    "score": 8,
+    "reasons": [
+      "XML Job + spring-batch-core (CommandLineJobRunner)",
+      "spring-context 5.x"
+    ]
+  },
+  "form": "F9",
+  "module": "."
+}

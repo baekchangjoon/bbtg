@@ -1,0 +1,128 @@
+{
+  "entry_points": [
+    {
+      "kind": "quartz_job",
+      "name": "purgeScheduler/purge.purgeJob",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "purge-purge-job-purge-scheduler",
+      "trigger_kind": "quartz.ram",
+      "sched_name": "purgeScheduler",
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "spring",
+      "runtime_evidence": {
+        "adapter": "spring5",
+        "score": 10,
+        "reasons": [
+          "main com.example.sq.QuartzApp → new AnnotationConfigApplicationContext",
+          "spring-context 5.x"
+        ]
+      },
+      "form": "F3",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "quartz_job",
+      "name": "schedA/report.dailyReport",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "report-daily-report-sched-a",
+      "trigger_kind": "quartz.jdbc",
+      "sched_name": "schedA",
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "spring",
+      "runtime_evidence": {
+        "adapter": "spring5",
+        "score": 10,
+        "reasons": [
+          "main com.example.sq.QuartzApp → new AnnotationConfigApplicationContext",
+          "spring-context 5.x"
+        ]
+      },
+      "form": "F3",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "quartz_job",
+      "name": "schedB/report.dailyReport",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "report-daily-report-sched-b",
+      "trigger_kind": "quartz.jdbc",
+      "sched_name": "schedB",
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "spring",
+      "runtime_evidence": {
+        "adapter": "spring5",
+        "score": 10,
+        "reasons": [
+          "main com.example.sq.QuartzApp → new AnnotationConfigApplicationContext",
+          "spring-context 5.x"
+        ]
+      },
+      "form": "F3",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "quartz_job",
+      "name": "settleScheduler/settle.settleJob",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "settle-settle-job-settle-scheduler",
+      "trigger_kind": "quartz.ram",
+      "sched_name": "settleScheduler",
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "spring",
+      "runtime_evidence": {
+        "adapter": "spring5",
+        "score": 10,
+        "reasons": [
+          "main com.example.sq.QuartzApp → new AnnotationConfigApplicationContext",
+          "spring-context 5.x"
+        ]
+      },
+      "form": "F3",
+      "lifecycle": "resident",
+      "module": "."
+    },
+    {
+      "kind": "quartz_job",
+      "name": "archiveSched/archive.archiveJob",
+      "source_file": "/private${TMPDIR}",
+      "file_stem": "archive-archive-job-archive-sched",
+      "trigger_kind": "quartz.jdbc",
+      "sched_name": "archiveSched",
+      "generation": "supported",
+      "generation_reasons": [],
+      "runtime": "spring",
+      "runtime_evidence": {
+        "adapter": "spring5",
+        "score": 10,
+        "reasons": [
+          "main com.example.sq.QuartzApp → new AnnotationConfigApplicationContext",
+          "spring-context 5.x"
+        ]
+      },
+      "form": "F3",
+      "lifecycle": "resident",
+      "module": "."
+    }
+  ],
+  "kinds": {
+    "batch_job": 0,
+    "runner": 0,
+    "scheduled_method": 0,
+    "quartz_job": 5
+  },
+  "warnings": [],
+  "build": {
+    "id": "maven",
+    "warnings": []
+  },
+  "modules": [
+    "."
+  ]
+}

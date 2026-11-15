@@ -1,0 +1,172 @@
+{
+  "kind": "batch_job",
+  "name": "settle",
+  "bean_method": "settleJob",
+  "source_file": "/private${TMPDIR}",
+  "file_stem": "settle",
+  "pascal_name": "Settle",
+  "spring_batch_version": "${spring-batch.version}",
+  "launch": {
+    "property": null,
+    "parameters_contract": {
+      "validator": null,
+      "required": [],
+      "optional": [],
+      "rejects_unknown": false
+    },
+    "identity_param": {
+      "name": "bbtg.tid",
+      "injected": true,
+      "java_type": "String"
+    },
+    "job_parameters": [
+      "batchKey"
+    ],
+    "runtime_main": {
+      "main": "com.example.plain.SettleMain",
+      "style": "annotation_context",
+      "args_format": "<jobName> k=v...",
+      "job_arg": "settle"
+    }
+  },
+  "steps": [
+    {
+      "name": "settleStep",
+      "type": "tasklet",
+      "chunk_size": null,
+      "tasklet": {
+        "class": "com.example.plain.tasklet.SettleTasklet",
+        "start_method": "execute",
+        "bean_method": "settleTasklet",
+        "source": "{\n        return new SettleTasklet(jdbcTemplate, partnerClient);\n    }",
+        "bean_signature": "JdbcTemplate jdbcTemplate PartnerClient partnerClient",
+        "source_tables": [
+          "SETTLE_SOURCE",
+          "SETTLE_RESULT"
+        ]
+      },
+      "fault_tolerance": {
+        "skip": [],
+        "skip_limit": null,
+        "retry": []
+      }
+    }
+  ],
+  "parallel_hint": false,
+  "input_axes": [
+    {
+      "axis": "job_parameter",
+      "name": "batchKey",
+      "java_type": "",
+      "evidence": "SettleTasklet.java getJobParameters().get"
+    }
+  ],
+  "parallel_safety": {
+    "verdict": "unknown",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "SETTLE_RESULT",
+        "access": "read_write"
+      },
+      {
+        "name": "SETTLE_SOURCE",
+        "access": "read_write"
+      }
+    ],
+    "reasons": [
+      "Step settleStep: 사용자 Tasklet com.example.plain.tasklet.SettleTasklet — 테이블 접근을 정적으로 판정하지 않음"
+    ],
+    "override": null
+  },
+  "external_isolation": {
+    "mode": "url_prefix",
+    "url_properties": [
+      "partner.base-url"
+    ],
+    "source": "config_sources"
+  },
+  "exit_code": {
+    "generator": "System.exit",
+    "mapping": {
+      "COMPLETED": 0,
+      "otherwise": 1
+    },
+    "note": "main 의 System.exit(status == COMPLETED ? 0 : 1)"
+  },
+  "warnings": [],
+  "generation": "supported",
+  "generation_reasons": [],
+  "probe": {
+    "required": true,
+    "verified": true
+  },
+  "classpath": {
+    "strategy": "runnable_jar",
+    "jar": "target/plain-batch-spring5-1.0.0-SNAPSHOT.jar",
+    "lib_dir": null,
+    "checks": {
+      "packager": "shade",
+      "jar": "plain-batch-spring5-1.0.0-SNAPSHOT.jar",
+      "main_class": "com.example.plain.SettleMain",
+      "xml_namespaces": true,
+      "jdeps": "ok",
+      "packager_profile": "shaded",
+      "resolved": true
+    }
+  },
+  "overrides": [
+    {
+      "key": "batch.db.password",
+      "source": {
+        "kind": "property_source",
+        "file": "batch.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_password"
+    },
+    {
+      "key": "batch.db.url",
+      "source": {
+        "kind": "property_source",
+        "file": "batch.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_url"
+    },
+    {
+      "key": "batch.db.user",
+      "source": {
+        "kind": "property_source",
+        "file": "batch.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_user"
+    },
+    {
+      "key": "partner.base-url",
+      "source": {
+        "kind": "property_source",
+        "file": "batch.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "base_url"
+    }
+  ],
+  "runtime": "spring",
+  "runtime_evidence": {
+    "adapter": "spring5",
+    "score": 10,
+    "reasons": [
+      "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+      "XML Job + spring-batch-core (CommandLineJobRunner)",
+      "spring-context 5.x"
+    ]
+  },
+  "form": "F2",
+  "lifecycle": "terminating",
+  "module": "."
+}

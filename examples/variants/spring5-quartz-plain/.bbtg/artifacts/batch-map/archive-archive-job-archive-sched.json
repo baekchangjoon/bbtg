@@ -1,0 +1,317 @@
+{
+  "kind": "quartz_job",
+  "name": "archiveSched/archive.archiveJob",
+  "source_file": "/private${TMPDIR}",
+  "file_stem": "archive-archive-job-archive-sched",
+  "pascal_name": "ArchiveArchiveJobArchiveSched",
+  "trigger": {
+    "kind": "quartz.jdbc",
+    "attribute": "cron",
+    "value": "0 0 2 * * ?",
+    "property": null,
+    "default": null,
+    "zone": null,
+    "zone_property": null,
+    "prefer": "property",
+    "paths": [
+      "jdbc_nudge"
+    ],
+    "property_path": "unsupported",
+    "unsupported_reason": null,
+    "alternatives": [],
+    "extra_await_seconds": 0,
+    "overrides": [
+      "--quartz.settle.cron=0 0 0 1 1 ? 2099"
+    ]
+  },
+  "start_method": {
+    "class": "com.example.sq.ArchiveJob",
+    "method": "execute",
+    "signature": "void execute(JobExecutionContext context)",
+    "async": false,
+    "transactional": false
+  },
+  "quartz": {
+    "sched_name": "archiveSched",
+    "sched_name_source": "scheduler_name",
+    "job_key": "archive.archiveJob",
+    "job_class": "com.example.sq.ArchiveJob",
+    "job_class_kind": "Job",
+    "trigger_key": "archive.archiveTrigger",
+    "trigger_type": "cron",
+    "cron": "0 0 2 * * ?",
+    "cron_property": null,
+    "start_delay": null,
+    "job_store_type": "jdbc",
+    "table_prefix": "QRTZ_",
+    "clustered": false,
+    "datasource": "dataSource",
+    "config_file": "quartz-archive.properties",
+    "idle_wait_ms": 1000,
+    "overlay": {
+      "file": "quartz-archive.properties",
+      "props": {
+        "org.quartz.scheduler.idleWaitTime": "1000"
+      }
+    },
+    "registered_after_start": false,
+    "scheduler_bean": "archiveSchedulerBean"
+  },
+  "launch": {
+    "runtime_main": {
+      "main": "com.example.sq.QuartzApp",
+      "style": "annotation_context",
+      "args_format": ""
+    }
+  },
+  "overrides": [
+    {
+      "key": "db.password",
+      "source": {
+        "kind": "property_source",
+        "file": "quartz-app.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_password"
+    },
+    {
+      "key": "db.url",
+      "source": {
+        "kind": "property_source",
+        "file": "quartz-app.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_url"
+    },
+    {
+      "key": "db.user",
+      "source": {
+        "kind": "property_source",
+        "file": "quartz-app.properties"
+      },
+      "via": "jvm_sysprop",
+      "role": "db_user"
+    },
+    {
+      "key": "quartz.settle.cron",
+      "source": {
+        "kind": "property_source",
+        "file": "quartz-app.properties"
+      },
+      "via": "overlay_file",
+      "role": "cohabitant_schedule",
+      "via_reason": "cron_value"
+    }
+  ],
+  "isolation": {
+    "mode": "db_per_test",
+    "supported": true,
+    "reason": null,
+    "components": {
+      "business": {
+        "url_key": "db.url",
+        "user_key": "db.user",
+        "password_key": "db.password",
+        "via": "jvm_sysprop",
+        "bean": "dataSource"
+      }
+    }
+  },
+  "effects": {
+    "tables": [
+      {
+        "name": "archive_log",
+        "access": "insert"
+      }
+    ],
+    "url_properties": []
+  },
+  "observe": {
+    "target": {
+      "kind": "db_write",
+      "table": "archive_log",
+      "access": "insert",
+      "predicate": null
+    },
+    "others": [],
+    "window_s": 30,
+    "min_effects": 1
+  },
+  "cohabitants": [
+    {
+      "name": "purgeScheduler/purge.purgeJob",
+      "form": "F3",
+      "controllable": true,
+      "via": "agent",
+      "effects": {
+        "tables": [
+          {
+            "name": "purge_log",
+            "access": "insert"
+          }
+        ],
+        "url_properties": []
+      },
+      "blocked_by": null,
+      "quartz": {
+        "sched_name": "purgeScheduler",
+        "job_key": "purge.purgeJob",
+        "job_store_type": "ram",
+        "table_prefix": "QRTZ_"
+      }
+    },
+    {
+      "name": "schedA/report.dailyReport",
+      "form": "F3",
+      "controllable": true,
+      "via": "agent",
+      "effects": {
+        "tables": [
+          {
+            "name": "report_a",
+            "access": "insert"
+          }
+        ],
+        "url_properties": []
+      },
+      "blocked_by": null,
+      "quartz": {
+        "sched_name": "schedA",
+        "job_key": "report.dailyReport",
+        "job_store_type": "jdbc",
+        "table_prefix": "QRTZ_"
+      }
+    },
+    {
+      "name": "schedB/report.dailyReport",
+      "form": "F3",
+      "controllable": true,
+      "via": "agent",
+      "effects": {
+        "tables": [
+          {
+            "name": "report_b",
+            "access": "insert"
+          }
+        ],
+        "url_properties": []
+      },
+      "blocked_by": null,
+      "quartz": {
+        "sched_name": "schedB",
+        "job_key": "report.dailyReport",
+        "job_store_type": "jdbc",
+        "table_prefix": "QRTZ_"
+      }
+    },
+    {
+      "name": "settleScheduler/settle.settleJob",
+      "form": "F3",
+      "controllable": true,
+      "via": "override",
+      "effects": {
+        "tables": [
+          {
+            "name": "settle_input",
+            "access": "read"
+          },
+          {
+            "name": "settle_result",
+            "access": "insert"
+          },
+          {
+            "name": "settle_error",
+            "access": "insert"
+          }
+        ],
+        "url_properties": [
+          "partner.base-url"
+        ]
+      },
+      "blocked_by": null,
+      "quartz": {
+        "sched_name": "settleScheduler",
+        "job_key": "settle.settleJob",
+        "job_store_type": "ram",
+        "table_prefix": "QRTZ_"
+      }
+    }
+  ],
+  "cohabitants_uncontrolled": [],
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "ARCHIVE_LOG",
+        "access": "insert"
+      }
+    ],
+    "reasons": [
+      "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "override": null
+  },
+  "input_axes": [],
+  "external_isolation": {
+    "mode": "none",
+    "url_properties": [],
+    "source": "detect_quartz_plain"
+  },
+  "generation": "supported",
+  "generation_reasons": [],
+  "warnings": [],
+  "injection": {
+    "mode": "agent"
+  },
+  "agent": {
+    "sites": [],
+    "quartz": [
+      {
+        "sched": "purgeScheduler",
+        "fire": [],
+        "pause": [
+          "purge.purgeJob"
+        ]
+      },
+      {
+        "sched": "schedA",
+        "fire": [],
+        "pause": [
+          "report.dailyReport"
+        ]
+      },
+      {
+        "sched": "schedB",
+        "fire": [],
+        "pause": [
+          "report.dailyReport"
+        ]
+      }
+    ]
+  },
+  "readiness": {
+    "kind": "db_write",
+    "value": {
+      "sched": "archiveSched",
+      "group": "archive",
+      "name": "archiveTrigger",
+      "prefix": "QRTZ_"
+    },
+    "source": "quartz_jdbc",
+    "timeout_s": 120,
+    "fire_lead_s": 30
+  },
+  "runtime": "spring",
+  "runtime_evidence": {
+    "adapter": "spring5",
+    "score": 10,
+    "reasons": [
+      "main com.example.sq.QuartzApp → new AnnotationConfigApplicationContext",
+      "spring-context 5.x"
+    ]
+  },
+  "form": "F3",
+  "lifecycle": "resident",
+  "module": "."
+}

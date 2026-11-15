@@ -1,0 +1,155 @@
+{
+  "kind": "batch_job",
+  "name": "legacyExport",
+  "bean_method": "legacyExportJob",
+  "source_file": "/private${TMPDIR}",
+  "file_stem": "legacyExport",
+  "pascal_name": "LegacyExport",
+  "spring_batch_version": "5.1.1",
+  "launch": {
+    "property": null,
+    "parameters_contract": {
+      "validator": null,
+      "required": [],
+      "optional": [],
+      "rejects_unknown": false
+    },
+    "identity_param": {
+      "name": "bbtg.tid",
+      "injected": true,
+      "java_type": "String"
+    },
+    "job_parameters": [
+      "batchKey"
+    ],
+    "runtime_main": {
+      "main": "com.example.plain.LegacyMain",
+      "style": "annotation_context",
+      "args_format": "k=v...",
+      "job_arg": "legacyExport"
+    }
+  },
+  "steps": [
+    {
+      "name": "legacyStep",
+      "type": "tasklet",
+      "chunk_size": null,
+      "tasklet": {
+        "class": "com.example.plain.tasklet.LegacyTasklet",
+        "start_method": "execute",
+        "bean_method": "legacyTasklet",
+        "source": "{\n        return new LegacyTasklet(new JdbcTemplate(dataSource));\n    }",
+        "bean_signature": "DataSource dataSource",
+        "source_tables": [
+          "LEGACY_SOURCE",
+          "LEGACY_EXPORT"
+        ]
+      },
+      "fault_tolerance": {
+        "skip": [],
+        "skip_limit": null,
+        "retry": []
+      }
+    }
+  ],
+  "parallel_hint": false,
+  "input_axes": [
+    {
+      "axis": "job_parameter",
+      "name": "batchKey",
+      "java_type": "",
+      "evidence": "LegacyTasklet.java getJobParameters().get"
+    }
+  ],
+  "parallel_safety": {
+    "verdict": "unknown",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "LEGACY_EXPORT",
+        "access": "read_write"
+      },
+      {
+        "name": "LEGACY_SOURCE",
+        "access": "read_write"
+      }
+    ],
+    "reasons": [
+      "Step legacyStep: 사용자 Tasklet com.example.plain.tasklet.LegacyTasklet — 테이블 접근을 정적으로 판정하지 않음"
+    ],
+    "override": null
+  },
+  "external_isolation": {
+    "mode": "pending",
+    "url_properties": [],
+    "source": null
+  },
+  "exit_code": {
+    "generator": "System.exit",
+    "mapping": {
+      "COMPLETED": 0,
+      "otherwise": 1
+    },
+    "note": "main 의 System.exit(status == COMPLETED ? 0 : 1)"
+  },
+  "warnings": [],
+  "generation": "supported",
+  "generation_reasons": [],
+  "probe": {
+    "required": true,
+    "verified": true
+  },
+  "classpath": {
+    "strategy": "copy_dependencies",
+    "jar": "build/libs/spring-batch-plain-1.0.0-SNAPSHOT.jar",
+    "lib_dir": "build/bbtg-lib",
+    "checks": {
+      "resolved": true
+    }
+  },
+  "overrides": [
+    {
+      "key": "legacy.db.password",
+      "source": {
+        "kind": "classpath_file",
+        "file": "legacy-db.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_password"
+    },
+    {
+      "key": "legacy.db.url",
+      "source": {
+        "kind": "classpath_file",
+        "file": "legacy-db.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_url"
+    },
+    {
+      "key": "legacy.db.user",
+      "source": {
+        "kind": "classpath_file",
+        "file": "legacy-db.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_user"
+    }
+  ],
+  "runtime": "spring",
+  "runtime_evidence": {
+    "adapter": "spring6",
+    "score": 10,
+    "reasons": [
+      "main com.example.plain.FixedMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.LegacyMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.SettleMain → new AnnotationConfigApplicationContext",
+      "main com.example.plain.StrictMain → new AnnotationConfigApplicationContext",
+      "XML Job + spring-batch-core (CommandLineJobRunner)",
+      "spring-context 6.x"
+    ]
+  },
+  "form": "F2",
+  "lifecycle": "terminating",
+  "module": "."
+}

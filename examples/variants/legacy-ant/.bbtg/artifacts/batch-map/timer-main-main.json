@@ -1,0 +1,187 @@
+{
+  "kind": "executor_task",
+  "name": "com.example.legacy.TimerMain#main@1",
+  "source_file": "${WORK_DIR}/legacy-ant/src/com/example/legacy/TimerMain.java",
+  "file_stem": "timer-main-main",
+  "pascal_name": "TimerMainMain",
+  "task": {
+    "api": "timer",
+    "call": "scheduleAtFixedRate",
+    "site": {
+      "class": "com.example.legacy.TimerMain",
+      "method": "main",
+      "line": 17,
+      "ordinal": 1
+    },
+    "runnable": {
+      "class": "com.example.legacy.TimerMain$ExportTask",
+      "method": "run"
+    },
+    "mode": "fixed_rate",
+    "initial_delay": {
+      "literal_ms": 1800000,
+      "format": "ms"
+    },
+    "unit": "MILLISECONDS",
+    "period": {
+      "literal_ms": 1800000,
+      "format": "ms"
+    }
+  },
+  "site": {
+    "class": "com.example.legacy.TimerMain",
+    "method": "main",
+    "line": 17,
+    "ordinal": 1
+  },
+  "trigger": {
+    "kind": "timer.hardcoded",
+    "api": "timer",
+    "mode": "fixed_rate",
+    "paths": [
+      "agent"
+    ],
+    "property_path": "unsupported",
+    "prefer": "agent",
+    "unsupported_reason": null,
+    "alternatives": [],
+    "extra_await_seconds": 0,
+    "overrides": [],
+    "period_override": null
+  },
+  "start_method": {
+    "class": "com.example.legacy.TimerMain$ExportTask",
+    "method": "run",
+    "signature": "void run()",
+    "async": false,
+    "transactional": false
+  },
+  "overrides": [
+    {
+      "key": "db.url",
+      "source": {
+        "kind": "classpath_file",
+        "file": "app.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_url"
+    },
+    {
+      "key": "db.user",
+      "source": {
+        "kind": "classpath_file",
+        "file": "app.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_user"
+    },
+    {
+      "key": "db.password",
+      "source": {
+        "kind": "classpath_file",
+        "file": "app.properties"
+      },
+      "via": "overlay_file",
+      "role": "db_password"
+    }
+  ],
+  "effects": {
+    "tables": [
+      {
+        "name": "legacy_timer_log",
+        "access": "insert"
+      }
+    ],
+    "url_properties": []
+  },
+  "observe": {
+    "target": {
+      "kind": "db_write",
+      "table": "legacy_timer_log",
+      "access": "insert",
+      "predicate": null
+    },
+    "others": [],
+    "window_s": 30,
+    "min_effects": 1
+  },
+  "cohabitants": [],
+  "cohabitants_uncontrolled": [],
+  "injection": {
+    "mode": "agent"
+  },
+  "isolation": {
+    "mode": "db_per_test",
+    "supported": true,
+    "reason": null,
+    "components": {
+      "business": {
+        "url_key": "db.url",
+        "user_key": "db.user",
+        "password_key": "db.password",
+        "via": "overlay_file"
+      }
+    }
+  },
+  "parallel_safety": {
+    "verdict": "shared_scan",
+    "partition_keys": [],
+    "tables": [
+      {
+        "name": "LEGACY_TIMER_LOG",
+        "access": "insert"
+      }
+    ],
+    "reasons": [
+      "JobParameters 없음 — 데이터 범위를 한정할 수 없어 shared_scan"
+    ],
+    "override": null
+  },
+  "input_axes": [],
+  "external_isolation": {
+    "mode": "none",
+    "url_properties": [],
+    "source": "detect_executor"
+  },
+  "generation": "supported",
+  "generation_reasons": [],
+  "warnings": [],
+  "launch": {
+    "runtime_main": {
+      "main": "com.example.legacy.TimerMain",
+      "style": "plain",
+      "args_format": ""
+    }
+  },
+  "agent": {
+    "sites": [
+      {
+        "id": "timer:TimerMain#main:17",
+        "class": "com.example.legacy.TimerMain",
+        "method": "main",
+        "line": 17,
+        "action": "fire",
+        "role": "target"
+      }
+    ],
+    "quartz": []
+  },
+  "readiness": {
+    "kind": "agent_marker",
+    "value": "BBTG_AGENT applied site=timer:TimerMain#main:17 action=fire",
+    "source": "agent",
+    "timeout_s": 120,
+    "fire_lead_s": 30
+  },
+  "runtime": "plain",
+  "runtime_evidence": {
+    "adapter": "plain_java17",
+    "score": 10,
+    "reasons": [
+      "main com.example.legacy.CronMain, Spring 의존성 없음"
+    ]
+  },
+  "form": "F8",
+  "lifecycle": "resident",
+  "module": "."
+}

@@ -1,0 +1,17 @@
+{
+  "class": "CleanupScheduler",
+  "package": "com.example.settle.schedule",
+  "files_analyzed": [
+    {
+      "class": "CleanupScheduler",
+      "file": "src/main/java/com/example/settle/schedule/CleanupScheduler.java",
+      "depth": 0,
+      "external_calls_found": 0
+    }
+  ],
+  "max_depth_traversed": 0,
+  "external_calls": [],
+  "event_publishes": [],
+  "event_listeners": [],
+  "method_filter": "purgeExpired"
+}

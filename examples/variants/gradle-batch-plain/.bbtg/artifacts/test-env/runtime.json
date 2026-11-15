@@ -1,0 +1,54 @@
+{
+  "runtime": "spring",
+  "adapter": "spring6",
+  "build": "gradle",
+  "db_type": "mysql",
+  "build_evidence": {
+    "adapter": "gradle",
+    "reasons": [
+      "build.gradle"
+    ],
+    "warnings": []
+  },
+  "modules": [
+    {
+      "path": ".",
+      "name": "spring-batch-plain",
+      "source_roots": [
+        "src/main/java"
+      ],
+      "resource_roots": [
+        "src/main/resources"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "build/classes/java/main",
+      "java_release": 17,
+      "packaging": "jar"
+    }
+  ],
+  "module": ".",
+  "java_release": 17,
+  "java_release_source": "build",
+  "runtime_image": "eclipse-temurin:17-jre",
+  "strategy": "copy_dependencies",
+  "jar": "build/libs/spring-batch-plain-1.0.0-SNAPSHOT.jar",
+  "lib_dir": "build/bbtg-lib",
+  "runtime_path": "/app/app.jar:/app/lib/*",
+  "checks": {
+    "resolved": true
+  },
+  "app_artifact": "build/libs/spring-batch-plain-1.0.0-SNAPSHOT.jar",
+  "container_db": {
+    "url": "jdbc:mysql://db:3306/plaindb?connectionTimeZone=UTC",
+    "user": "plain_user",
+    "password": "plain_pass"
+  },
+  "wiremock_url": "http://wiremock:8080",
+  "entrypoint": [
+    "java",
+    "-cp",
+    "/bbtg-overlay:/app/app.jar:/app/lib/*"
+  ],
+  "jar_digest": "e8150a7487d172972b53d700ad14136b8144147bee8ba4ed32c83eb473165268"
+}

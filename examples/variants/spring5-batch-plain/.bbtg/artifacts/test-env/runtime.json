@@ -1,0 +1,60 @@
+{
+  "runtime": "spring",
+  "adapter": "spring5",
+  "build": "maven",
+  "db_type": "mysql",
+  "build_evidence": {
+    "adapter": "maven",
+    "reasons": [
+      "pom.xml"
+    ],
+    "warnings": []
+  },
+  "modules": [
+    {
+      "path": ".",
+      "name": "plain-batch-spring5",
+      "source_roots": [
+        "src/main/java"
+      ],
+      "resource_roots": [
+        "src/main/resources"
+      ],
+      "test_source_root": "src/test/java",
+      "test_resource_root": "src/test/resources",
+      "output_dir": "target/classes",
+      "java_release": 11,
+      "packaging": "jar"
+    }
+  ],
+  "module": ".",
+  "java_release": 11,
+  "java_release_source": "build",
+  "runtime_image": "eclipse-temurin:11-jre",
+  "strategy": "runnable_jar",
+  "jar": "target/plain-batch-spring5-1.0.0-SNAPSHOT.jar",
+  "lib_dir": null,
+  "runtime_path": "/app/app.jar",
+  "checks": {
+    "packager": "shade",
+    "jar": "plain-batch-spring5-1.0.0-SNAPSHOT.jar",
+    "main_class": "com.example.plain.SettleMain",
+    "xml_namespaces": true,
+    "jdeps": "ok",
+    "packager_profile": "shaded",
+    "resolved": true
+  },
+  "app_artifact": "target/plain-batch-spring5-1.0.0-SNAPSHOT.jar",
+  "container_db": {
+    "url": "jdbc:mysql://db:3306/plaindb?connectionTimeZone=UTC",
+    "user": "plain_user",
+    "password": "plain_pass"
+  },
+  "wiremock_url": "http://wiremock:8080",
+  "entrypoint": [
+    "java",
+    "-cp",
+    "/bbtg-overlay:/app/app.jar"
+  ],
+  "jar_digest": "3ad33bf8c4937ad1bf9900b7ea81514619c7620448596a847c533c81db6cfbed"
+}
