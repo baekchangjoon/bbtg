@@ -8,7 +8,7 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 _COMMON = _HERE.parent
-_JAVA_ROOT = Path.home() / "Library" / "Java" / "JavaVirtualMachines"
+_JAVA_ROOT = Path(os.environ.get("BBTG_JVM_DIR") or (Path.home() / "Library" / "Java" / "JavaVirtualMachines"))
 _J8_DEFAULT = _JAVA_ROOT / "corretto-1.8.0_382" / "Contents" / "Home"
 _J17_DEFAULT = _JAVA_ROOT / "corretto-17.0.18" / "Contents" / "Home"
 

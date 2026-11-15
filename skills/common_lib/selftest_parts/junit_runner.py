@@ -19,7 +19,7 @@ _COMMON = _HERE.parent
 _SKILLS = _COMMON.parent
 _REPO = _SKILLS.parent
 _M2 = Path.home() / ".m2" / "repository"
-_JAVA_ROOT = Path.home() / "Library" / "Java" / "JavaVirtualMachines"
+_JAVA_ROOT = Path(os.environ.get("BBTG_JVM_DIR") or (Path.home() / "Library" / "Java" / "JavaVirtualMachines"))
 _J17_DEFAULT = _JAVA_ROOT / "corretto-17.0.18" / "Contents" / "Home"
 CONSOLE_JAR = _M2 / "org/junit/platform/junit-platform-console-standalone/1.10.2/junit-platform-console-standalone-1.10.2.jar"
 
@@ -69,9 +69,12 @@ def _mp_worker(cache, counter, barrier, result_file):
 
 
 def _java_home():
+    """도구 JDK 후보(JAVA_HOME → J17 기본) 중 javac 메이저 ≥ 17 인 첫 홈. 없으면 None → SKIP (호스트 JAVA_HOME 이 11 이면 FAIL 이 아니라 J17 기본/SKIP)."""
+    from common_lib.run_resources import javac_major
     home = os.environ.get("JAVA_HOME", "")
     for cand in (home, str(_J17_DEFAULT)):
-        if cand and (Path(cand) / "bin" / "javac").exists():
+        javac = Path(cand) / "bin" / "javac" if cand else None
+        if javac is not None and javac.exists() and (javac_major(str(javac)) or 0) >= 17:
             return cand
     return None
 
