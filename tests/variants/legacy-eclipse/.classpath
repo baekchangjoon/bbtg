@@ -18,5 +18,8 @@
 	<classpathentry kind="lib" path="lib/slf4j-simple-1.7.36.jar"/>
 	<classpathentry kind="lib" path="lib/commons-logging-1.2.jar"/>
 	<classpathentry kind="lib" path="lib/micrometer-core-1.9.17.jar"/>
+	<classpathentry kind="lib" path="lib/jackson-databind-2.11.4.jar"/>
+	<classpathentry kind="lib" path="lib/jackson-core-2.11.4.jar"/>
+	<classpathentry kind="lib" path="lib/jackson-annotations-2.11.4.jar"/>
 	<classpathentry kind="output" path="bin"/>
 </classpath>
