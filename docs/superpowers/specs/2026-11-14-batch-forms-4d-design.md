@@ -4,7 +4,7 @@
 - 브랜치: `batch-forms-4d`(기반: `batch-forms-4c` `83d12c4`, plugin 1.8.0)
 - 요구사항명세: `docs/superpowers/requirements/2026-10-20-batch-forms-expansion-requirements.md`(4d 역전파: REQ-585~589 승격, REQ-597~606 신설)
 - 상위 설계: 4a·4b·4c 설계(`docs/superpowers/specs/2026-10-2*-batch-forms-4*-design.md`)
-- 구현 계획: `docs/superpowers/plans/2026-11-14-batch-forms-4d.md`(계획 판정 R-1~R-29). 구현 뒤 정오표: §18(2026-11-15, plugin 1.9.0). 본문은 정오표 내용을 반영해 고쳤고, 고친 자리에는 `(E-n)` 표식을 달았다.
+- 구현 계획: `docs/superpowers/plans/2026-11-14-batch-forms-4d.md`(계획 판정 R-1~R-29). 구현 뒤 정오표: §18(2026-11-15, plugin 1.9.0; 최종 리뷰 수정 §18.4 2026-11-16). 본문은 정오표 내용을 반영해 고쳤고, 고친 자리에는 `(E-n)` 표식을 달았다.
 
 ## 1. 목적과 배경
 
@@ -187,7 +187,7 @@ class BuildOptions:                # 필드 = §10.1 플래그의 snake_case(복
   4. 여러 개면 `default` 대상이 그중 하나일 때 `default`를 쓴다.
   5. 그래도 정할 수 없으면 `build_unsupported: ant target ambiguous (candidates: …; use --ant-target)`이다.
 - **읽을 수 없는 빌드 파일(E-6):** `build.xml`(또는 `--ant-file`)이 없거나 XML로 읽을 수 없으면(외부 엔티티 선언 포함) `build_unsupported: ant build file unreadable: <path>`다.
-- **줄 번호(E-7):** agent 사이트는 소스 줄로 매칭하므로, agent 경로 엔트리(하드코딩 시각·cron 발화·시계 이동)는 선택한 `<javac>`가 줄 번호를 남길 때만 생성한다. 마지막 `-g` 계열 `<compilerarg>`가 정하고, 없으면 `debug="true"`이고 `debuglevel`이 없거나 `lines`를 포함해야 한다. 아니면 그 엔트리에 `trigger_unavailable: ant <javac> compiles without line numbers (debug off or debuglevel without lines) — bbtg agent sites are matched by source line; set debug="true" on <javac>`를 단다(fail closed).
+- **줄 번호(E-7):** agent 사이트는 소스 줄로 매칭하므로, agent 경로 엔트리(하드코딩 시각·cron 발화·시계 이동)는 선택한 `<javac>`가 줄 번호를 남길 때만 생성한다. 마지막 `-g` 계열 `<compilerarg>`가 정하고, 없으면 `debug="true"`이고 `debuglevel`이 없거나 `lines`를 포함해야 한다. 아니면 그 엔트리에 `trigger_unavailable: ant <javac> compiles without line numbers (debug off or debuglevel without lines) — bbtg agent sites are matched by source line; set debug="true" on <javac>`를 단다(fail closed). 판정 중 예상 밖 예외면 같은 문구 끝에 ` (internal: <예외 종류>)`를 붙인다(E-38).
 - **산출물:** 선택한 대상의 폐포에 든 `<jar destfile>`이 앱 jar다. `<jar>`가 없으면 `<javac destdir>`이 클래스 디렉터리다. `<javac>`가 여러 개면 `srcdir`가 테스트 경로(`test`·`tests`·`src/test`를 포함)인 것을 빼고, 하나가 남아야 한다.
 - **classpath:** 선택한 `<javac>`의 `classpath`·`classpathref`·중첩 `<classpath>`가 참조하는 `<path>`를 해석한다. `<fileset dir includes|excludes>`, `<pathelement location|path>`, `<path refid>`가 대상이다. 해석은 **빌드를 실행한 뒤** 디스크에서 glob으로 한다. 이렇게 하면 Ivy retrieve 결과도 잡힌다.
   - 실행 classpath는 이 컴파일 classpath에 클래스 디렉터리(또는 앱 jar)를 더한 것이다. Ant는 런타임 scope 구분이 없으므로 컴파일 classpath를 실행 classpath로 쓴다.
@@ -237,7 +237,7 @@ class BuildOptions:                # 필드 = §10.1 플래그의 snake_case(복
 
 ### 4.5 Boot 앱과 Ant·Eclipse
 
-런타임이 `boot`(Boot 2·3)인데 빌드가 Ant·Eclipse면 `build_unsupported: boot app requires maven or gradle (<build>)`이다. 이 사유는 패키징 단계가 아니라 **판정 단계(`inspect-batch --list`)**에서 엔트리의 `generation: unsupported`로 나온다. 이 사유는 `forms.scope_reasons`와 1차 batch(F1)·scheduled(F6) 진입점에서 같은 문구로 낸다.
+런타임이 `boot`(Boot 2·3)인데 빌드가 Ant·Eclipse면 `build_unsupported: boot app requires maven or gradle (<build>)`이다. 이 사유는 패키징 단계가 아니라 **판정 단계(`inspect-batch --list`)**에서 엔트리의 `generation: unsupported`로 나온다. 실행기는 runtime.json `runtime`이 `boot`이면 `executor_build.resolve`에서 같은 문구로 EXIT_PRECHECK를 낸다(E-36). 이 사유는 `forms.scope_reasons`와 1차 batch(F1)·scheduled(F6) 진입점에서 같은 문구로 낸다.
 
 ## 5. 소스 레이아웃(`skills/common_lib/source_layout.py`)
 
@@ -350,7 +350,7 @@ class Layout:
 
 ### 6.4 빌드 JDK
 
-- **SUT 빌드 JDK:** Maven·Gradle·Ant BuildStep(패키징·classpath 복사·**테스트 단계**, E-11)은 `--build-java-home <dir>` 또는 `BBTG_BUILD_JAVA_HOME`이 있으면 그 JDK로 돈다(`JAVA_HOME`과 `PATH` 앞부분 교체). 플래그가 없으면 env를 바꾸지 않고 호스트 JDK다. JDK 8이어도 된다.
+- **SUT 빌드 JDK:** Maven·Gradle BuildStep(패키징·classpath 복사·재빌드 runner·**테스트 단계**, E-11·E-35)과 Ant 대상 실행은 `--build-java-home <dir>` 또는 `BBTG_BUILD_JAVA_HOME`이 있으면 그 JDK로 돈다(`JAVA_HOME`과 `PATH` 앞부분 교체). 플래그가 없으면 env를 바꾸지 않고 호스트 JDK다. JDK 8이어도 된다. Ant·Eclipse 테스트 단계(테스트 컴파일·Console Launcher)와 Eclipse 컴파일은 빌드 JDK를 쓰지 않고 도구 JDK가 `--release N`으로 처리한다(E-11 정정, E-37).
 - **bbtg 도구 JDK:** agent 빌드·override 컴파일·Eclipse 컴파일·Ant/Eclipse 테스트 컴파일·Console Launcher는 `--tool-java-home` 또는 `BBTG_TOOL_JAVA_HOME`, 없으면 호스트 JDK다. 메이저가 `max(17, java_release)` 미만이면 `build_unsupported: tool JDK <m> < required <n> (use --tool-java-home)`, javac를 찾지 못하면 `build_unsupported: tool JDK javac not found (use --tool-java-home)`이다(E-12). **이 검사는 bbtg가 직접 javac·launcher를 돌리는 곳에만 적용한다(E-13):** Ant·Eclipse 빌드·테스트 컴파일·Console Launcher, 그리고 `--build-agent`·`--build-override` 사전 단계(그 javac는 `--javac` > `--tool-java-home`/`BBTG_TOOL_JAVA_HOME` 순으로 고르고 `JAVA_HOME`(빌드 JDK)을 쓰지 않는다). Maven·Gradle 실행기 경로는 검사하지 않는다. selftest로 "빌드 JDK 8 + 도구 JDK 17" 조합의 argv·환경을 고정한다(R-4).
 - 호스트 JDK 17 이상에서 `--release 8`·`--release 11` 컴파일은 지원된다. 오래된 Maven 플러그인이나 Gradle 7.3 미만 래퍼처럼 JDK 17에서 돌지 않는 빌드는 이 플래그로 해결하도록 문서화한다.
 - Maven·Gradle 프로젝트의 생성 테스트는 SUT 빌드(빌드 JDK)가 컴파일·실행한다. 빌드 JDK가 8이면 surefire도 8에서 돈다. 지원 클래스가 Java 8 API만 쓰므로 문제없다(§8.1).
@@ -485,9 +485,10 @@ LLM이 쓰는 Boot Dockerfile의 `FROM`은 `runtime_image`이고, jar 경로는 
 - run-batch-job·run-scheduled-job·run-listener-tests·run-dbjob-tests는 `detect_build_system` → `package_command` → `build_test_command` 대신 `build_adapters.registry.classify` → `adapter.package` → `adapter.test_step`을 쓴다.
 - `--skip-package`·`--module`·`--build`·`--build-java-home`·Ant·Eclipse 플래그(`--ant-target`·`--ant-property`·`--eclipse-workspace`·`--eclipse-var`·`--eclipse-userlib`·`--test-root`·`--test-lib-dir`·`--java-release`·`--boot-major`·`--tool-java-home`·`--maven-profile`·`--ant-file`·`--layout`)를 공통 인자 모듈(`common_lib/build_cli.py`)로 둔다. 네 실행기와 `prepare-test-env`·`inspect-batch`가 같은 정의를 쓴다.
 - 오류 문구의 `target/*.jar` 하드코딩(`run-dbjob-tests/cli.py:999`, `run-listener-tests/cli.py:369`)은 어댑터의 산출물 경로로 바꾼다.
-- 하위 모듈 실행에서 테스트 JVM의 작업 디렉터리는 모듈이므로, 생성 테스트에 넘기는 launch-argv의 compose 파일 경로는 **절대 경로**다(E-21). `forms-probe.json` 낡음 검사는 범위 안에 `probe.required` 맵이 있을 때만 한다(다른 모듈 jar 해시로 막지 않음, E-21).
+- 하위 모듈 실행에서 테스트 JVM의 작업 디렉터리는 모듈이므로, 생성 테스트에 넘기는 launch-argv의 compose 파일 경로는 **절대 경로**다(E-21). `forms-probe.json` 낡음 검사는 범위 안에 `probe.required` 맵이 있을 때만 한다(다른 모듈 jar 해시로 막지 않음, E-21; 패키징 뒤 재검사도 같은 조건, E-39).
 - 비밀 env는 Ant·Eclipse `test_step`을 만들기 전에 합친다(E-21).
 - run-* 사전 검사는 대상 모듈의 `test_source_root`(Ant·Eclipse는 `bbtg-test/java`) 아래에서 stale 지원 클래스와 미지원 테스트 클래스를 찾는다(E-31).
+- `--module X`가 runtime.json `module Y`와 다르면 `--module X differs from runtime.json module Y — re-run prepare-test-env --module X`로 EXIT_PRECHECK다(E-34). 패키징 뒤 `BuildUnsupported`(예: `gradle jar ambiguous`)도 EXIT_PRECHECK다(E-35).
 
 ### 10.2 agent
 
@@ -738,11 +739,11 @@ Gemini 슬롯: `agy gemini-4-argon-high`·`gemini-3.8-flash-high`가 10분 제�
 | E-4 | runtime.json `jar`는 프로젝트 루트 기준 상대(빌드 전 `None`)로 유지하고 모듈 접두 경로는 `app_artifact`에만 둔다(P-1 전제 정정 — `jar`는 원래 절대 경로가 아니었다). | Task 14 판정 | §3.1, §9.1 |
 | E-5 | 멀티 모듈 Maven 복사 단계 argv(R-2 참조). | Task 18 | §3.3, §3.5 |
 | E-6 | 새 `build_unsupported:` 문구 3개: `maven pom unreadable: %s`(깨진 pom — "no build file"로 접으면 오도), `ant build file unreadable: %s`, `eclipse classpath unreadable: %s`. 구현 중 쓰인 임시 문구는 모두 제거됐다. | Task 4·19·20 | §4.2, §4.4, §11 |
-| E-7 | Ant `<javac>`가 줄 번호를 남기지 않으면(기본 debug off, 또는 `debuglevel`에 `lines` 없음) agent 사이트를 찾지 못하고 준비 시한 초과로 조용히 실패한다 → 판정 단계 사유 `trigger_unavailable: ant <javac> compiles without line numbers (debug off or debuglevel without lines) — bbtg agent sites are matched by source line; set debug="true" on <javac>`(마지막 `-g` 계열 `<compilerarg>` 우선, 예상 밖 예외도 이 사유로 fail closed). | Task 23 P12, fix M1·M2 | §4.2, §11 |
+| E-7 | Ant `<javac>`가 줄 번호를 남기지 않으면(기본 debug off, 또는 `debuglevel`에 `lines` 없음) agent 사이트를 찾지 못하고 준비 시한 초과로 조용히 실패한다 → 판정 단계 사유 `trigger_unavailable: ant <javac> compiles without line numbers (debug off or debuglevel without lines) — bbtg agent sites are matched by source line; set debug="true" on <javac>`(마지막 `-g` 계열 `<compilerarg>` 우선, 예상 밖 예외도 이 사유로 fail closed하며 그때는 끝에 ` (internal: <예외 종류>)`를 붙인다 — E-38). | Task 23 P12, fix M1·M2 | §4.2, §11 |
 | E-8 | Ant `runtime_classpath(resolve=True)`는 산출물이 없으면 Ant 대상을 먼저 돈다. 빌드 뒤 classpath가 정적 예측과 다르면 사전 검사 실패. `--ant-file`이 없는 파일이면 E-6 사유(조용한 폴백 없음). | Task 19·23 P9 | §4.3 |
 | E-9 | Eclipse 소스 인코딩은 가장 구체적인 키 우선(파일 → 폴더 → 소스 루트 → 프로젝트 → UTF-8). 초안 §4.4의 "`encoding/<project>` 먼저"는 Eclipse 의미와 반대였다. | Task 20 판정(P-20 수정) | §4.4 |
 | E-10 | Spring 메이저는 명시 버전이 없으면 Boot 부모에서 추론(Boot 3 → 6, Boot 2 → 5), `--boot-major`에서는 추론하지 않음, 추가 점수 없음. | Task 6 판정 | §6.2 |
-| E-11 | `--build-java-home`(또는 `BBTG_BUILD_JAVA_HOME`)의 JDK env는 패키징과 테스트 단계 모두에 적용하고, 플래그가 없으면 env를 바꾸지 않는다. | Task 16 판정 | §6.4 |
+| E-11 | `--build-java-home`(또는 `BBTG_BUILD_JAVA_HOME`)의 JDK env는 패키징과 테스트 단계 모두에 적용하고, 플래그가 없으면 env를 바꾸지 않는다. **정정(E-37):** 테스트 단계 적용은 Maven·Gradle argv 단계에만 해당한다. Ant·Eclipse call 단계(junit_runner)는 도구 JDK로 테스트를 컴파일(`--release N`)하고 Console을 돌린다(설계). | Task 16 판정 | §6.4 |
 | E-12 | 도구 JDK에 javac가 없으면 `build_unsupported: tool JDK javac not found (use --tool-java-home)`(전에는 "tool JDK 0 < required 17"). | Task 5·16 | §6.4, §11 |
 | E-13 | 도구 JDK(≥ 17) 검사는 bbtg가 직접 javac·launcher를 돌리는 곳(Ant·Eclipse 컴파일·테스트·Console Launcher, `--build-agent`·`--build-override` 사전 단계)에만 적용한다. Maven·Gradle 실행기 경로에 무조건 검사를 두면 회귀다. `run-scheduled-job`의 agent·override javac는 `--javac` > `--tool-java-home`/`BBTG_TOOL_JAVA_HOME` 순이고 `JAVA_HOME`(빌드 JDK 8일 수 있음)을 쓰지 않는다. | Task 16 판정, Task 23 P10 | §6.4 |
 | E-14 | MariaDB + Batch 4 메타 스키마 대체는 버전 증거로 판정한다(jar 조회는 증거 없을 때 보조). | Task 7 판정 | §7.3 |
@@ -759,7 +760,7 @@ Gemini 슬롯: `agy gemini-4-argon-high`·`gemini-3.8-flash-high`가 10분 제�
 | E-25 | REQ-588b·E2E-V5의 "`clock=yes`"는 "`clock=<batch-map agent.clock 유무>`"로 고친다. 4c 설계상 agent 시계는 F9 `hand_rolled`에만 쓰이고 cron4j F9는 `cron4j_fire` 사이트를 쓰므로 `clock=no`가 정답이다. **알려진 공백:** Java 8 JVM에서 시계 이동 경로(ClockInstaller)를 E2E로 도는 fixture는 없다(Java 17 forms E2E-F9-HR·HRC만). | Task 23 판정 | §12.2 |
 | E-26 | E2E-V6 단언에 JaCoCo·`TEST-*.xml`·`-cp` 순서·check-test-code를 더했다. | F-I7, P-20 | §12.2 |
 | E-27 | 멀티 모듈 고정 산출물은 루트 `runtime.json`을 두지 않고 `runtime-batch-app.json`·`runtime-cron-app.json`·`mm-parent.json`으로 기록한다. | Task 23 Gap2 | §12.2 |
-| E-28 | JDK 8 경로는 `corretto-1.8.0_382`(`temurin-8.jdk`는 x86_64라 arm64 호스트에서 실행 불가). 하네스 `tests/variant_profile.py JDK_HOMES`와 selftest 기본값이 이 경로다. | Task 0 판정 | §12.3 |
+| E-28 | JDK 8 경로는 `corretto-1.8.0_382`(`temurin-8.jdk`는 x86_64라 arm64 호스트에서 실행 불가). 하네스 `tests/variant_profile.py JDK_HOMES`와 selftest 기본값이 이 경로다. 기본 경로의 루트는 `BBTG_JVM_DIR`로 바꿀 수 있다(E-33). | Task 0 판정 | §12.3 |
 | E-29 | README 지원 표는 하네스 파서 형식(빌드 \| 런타임 \| Java \| 상태 \| 근거·비고, 런타임 = 어댑터 5종)으로 쓴다. 초안의 "빌드 × 런타임 3종 행, Java 열" 형식 대신 `지원` 셀 집합을 기계적으로 대조할 수 있는 형식을 택했다. | Task 2·24 | §13 |
 | E-30 | 결정적 시계 `BBTG_FIXED_NOW`: `detect_quartz_plain._now()`가 읽고 `tests/run_tests.py`·`tests/forms_golden.py`가 `2026-01-01T12:00:00Z`로 설정한다(java-quartz 하트비트 크론이 guard 창에 들면 골든 판정이 흔들리던 4c부터의 불안정). | Task 22·23 | — (하네스) |
 | E-31 | run-* 사전 검사는 모듈의 `test_source_root`(Ant·Eclipse는 `bbtg-test/java`) 아래에서 stale 지원 클래스·미지원 테스트를 찾는다. | Task 23 carry | §10.1 |
@@ -768,3 +769,17 @@ Gemini 슬롯: `agy gemini-4-argon-high`·`gemini-3.8-flash-high`가 10분 제�
 ### 18.3 검증
 
 최종 회귀 수치(run_tests·selftests·골든·lint·다섯 기존 E2E `--all`·forms `--regression`·variants `--all`·누수 게이트)는 요구사항명세 추적 매트릭스의 `Coverage(4d)` 줄과 `tests/e2e/variants/README.md` "실측" 절에 있다.
+
+### 18.4 최종 리뷰 수정(2026-11-16)
+
+브랜치 전체 최종 리뷰(BASE `7044b03`)에서 나온 항목을 고친 결과다. 기록은 `.superpowers/sdd/2026-11-14-batch-forms-4d/final-fix-report.md`에 있다.
+
+| id | 내용 | 출처 | 본문 반영 |
+|---|---|---|---|
+| E-33 | `tests/variant_profile.py`의 `jdk_env`·`java_env_for`는 `bin/javac`가 없는 JDK 홈을 내보내지 않고 경고 한 줄을 남긴 뒤 호스트 `JAVA_HOME`/`PATH`로 진행한다. CI 러너(JDK 17만 있음)에서 `tests/run_tests.py`의 정적 `variants/legacy-ant`·`legacy-eclipse` 케이스가 `tool JDK javac not found`로 실패하던 문제다. Docker E2E 하네스(variants·forms)는 `strict=True`로 대신 실패한다(특정 JDK가 필요한 E2E가 호스트 JDK로 조용히 통과하지 않게). 기본 경로 루트는 `BBTG_JVM_DIR`(없으면 `~/Library/Java/JavaVirtualMachines`)이고, CI는 fixture 단계에 `BBTG_E2E_JAVA_HOME=$JAVA_HOME`을 준다. selftest의 도구 JDK 실행 검사는 javac 메이저 17 이상인 홈만 쓰고 없으면 SKIP한다. | final-fix C-1 | §12.3 |
+| E-34 | 실행기에 준 `--module X`가 runtime.json `module Y`와 다르면 `--module X differs from runtime.json module Y — re-run prepare-test-env --module X`로 EXIT_PRECHECK다(runtime.json의 compose·jar는 다른 모듈 것이다). 판정 사유(`build_unsupported:` 닫힌 목록)가 아니라 사전 검사 문구다. | final-fix I-1 | §10.1 |
+| E-35 | Maven·Gradle `package()`와 `runtime_classpath(resolve=True)` 재빌드 runner(Gradle `bbtgCopyRuntimeLibs`, Maven `copy-dependencies`)도 빌드 JDK env를 받는다(`build_adapters.base.build_jdk_env`, `runtime_adapters.base.call_runner`). 패키징 뒤 사유(`gradle jar ambiguous` 등 `BuildUnsupported`)는 `package_or_exit`가 `❌ <사유>` + EXIT_PRECHECK로 낸다. `패키징:` 안내 줄은 비밀값을 가린다. | final-fix I-2·I-3·m-1 | §6.4, §10.1 |
+| E-36 | runtime.json `runtime: boot` × Ant·Eclipse는 `executor_build.resolve`에서 `build_unsupported: boot app requires maven or gradle (<build>)`로 막는다(도구 JDK 사유 뒤). runtime.json이 없으면 막지 않는다(정적 조회용, Boot 패키징은 `package_step`이 같은 사유로 막는다). `run-listener-tests`·`run-dbjob-tests`는 Ant·Eclipse call 단계 생성 시 관리자·앱 DB 비밀번호 env를 합친다. | final-fix m-3 | §4.5 |
+| E-37 | E-11 정정: `--build-java-home`은 Ant·Eclipse JUnit Console 호출에 닿지 않는다. junit_runner는 설계상 도구 JDK를 쓰고 테스트 컴파일은 `--release N`이다. | final-fix m-6 | §6.4 |
+| E-38 | Ant 줄 번호 판정 중 예상 밖 예외의 fail-closed 사유는 `trigger_unavailable: ant <javac> compiles without line numbers (debug off or debuglevel without lines) — bbtg agent sites are matched by source line; set debug="true" on <javac> (internal: <예외 종류>)`다(접두 그대로, 예: `(internal: KeyError)`). | final-fix m-2 | §4.2 |
+| E-39 | `run-batch-job` 패키징 뒤 `forms-probe.json` 낡음 재검사도 범위 안 `probe.required` batch-map이 있을 때만 한다(E-21과 같은 조건). `run-listener-tests`·`run-dbjob-tests`의 stale 지원 클래스 검사는 모듈 테스트 루트를 쓴다(E-31). variants E2E의 fixture 원본 불변 검사는 `git status --porcelain --ignored`로 gitignore 대상 쓰기도 잡고, 라벨 단위 unexpected pass는 케이스 단위 XFAIL로 바뀌지 않는다. | final-fix I-4·I-5·I-6·m-4 | §10.1, §12.2 |
