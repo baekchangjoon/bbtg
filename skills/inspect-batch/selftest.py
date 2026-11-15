@@ -4880,7 +4880,9 @@ check("REQ-589a: duplicate FQN in two modules → \"<module>:<name>\" + warning 
 _rc, _dq, _e = _ib("--path", str(_dup15), "--scheduled", "b:x.Job#run", "--no-save")
 check("REQ-589a: qualified selector b:x.Job#run analyses module b only", (_rc, _dq.get("module"), _dq.get("name")), (0, "b", "b:x.Job#run"))
 
-_ant15 = _app15({"build.xml": "<project name=\"legacy\" default=\"jar\"><target name=\"jar\"/></project>\n",
+# Task 19: Ant 어댑터가 실제 build 파일 모델로 소스 루트를 정하므로(임시 "src" 폴백 제거) <javac srcdir="src">·<jar> 가 있는 build 파일을 쓴다
+_ant15 = _app15({"build.xml": "<project name=\"legacy\" default=\"jar\"><target name=\"compile\"><javac srcdir=\"src\" destdir=\"build/classes\"/></target>"
+                              "<target name=\"jar\" depends=\"compile\"><jar destfile=\"build/legacy.jar\"/></target></project>\n",
                  "src/x/App.java": _BOOT_APP15, "src/x/Job.java": _BOOT_JOB15})
 _rc, _d, _e = _list15(_ant15)
 _arow = next((e for e in _d.get("entry_points") or [] if e.get("name") == "x.Job#run"), {})
@@ -4984,10 +4986,12 @@ check("REQ-589c: entry listed from a second srcDir is analysable — --job legac
 
 _la = _copy_fx(_REPO / "tests" / "variants" / "legacy-ant")
 _rca, _da, _ea = _ib("--path", str(_la), "--list", "--no-save")
-check("REQ-599a: inspect --list on legacy-ant → generation unsupported with build_unsupported: ant build not implemented yet (interim until Task 19)",
-      (_rca, bool(_da.get("entry_points")), sorted({e.get("generation") for e in _da.get("entry_points") or []}),
-       all("build_unsupported: ant build not implemented yet" in (e.get("generation_reasons") or []) for e in _da.get("entry_points") or [])),
-      (0, True, ["unsupported"], True))
+check("REQ-597a: inspect --list on legacy-ant → Ant adapter layout (src, no layout_fallback), plain_java17, no build_unsupported: reason (Task 19 — interim gone)",
+      (_rca, bool(_da.get("entry_points")), sorted({e.get("module") for e in _da.get("entry_points") or []}),
+       sorted({(e.get("runtime"), (e.get("runtime_evidence") or {}).get("adapter")) for e in _da.get("entry_points") or []}),
+       [r for e in _da.get("entry_points") or [] for r in e.get("generation_reasons") or [] if str(r).startswith("build_unsupported:")],
+       [w for w in _da.get("warnings") or [] if str(w).startswith("layout_fallback:")]),
+      (0, True, ["."], [("plain", "plain_java17")], [], []))
 
 
 ok = sum(1 for r in _results if r[1])

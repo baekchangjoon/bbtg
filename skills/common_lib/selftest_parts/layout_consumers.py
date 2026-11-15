@@ -125,11 +125,10 @@ def run(check, skips, jdk):
     from common_lib.build_adapters.base import BuildOptions as _BO
     ir = getattr(_breg, "interim_reason", None)
     calls = []
-    check("REQ-599a: build_adapters.registry.interim_reason — ant / eclipse not implemented → reason; maven and gradle (static and resolve) → None",
+    check("REQ-599a: build_adapters.registry.interim_reason — eclipse not implemented → reason; maven, gradle and ant (Task 19) → None",
           [_err(lambda b=b, r=r: ir(_breg.by_id(b), proj, None, _BO(), resolve=r)) if ir else "missing"
            for b, r in (("gradle", True), ("gradle", False), ("ant", False), ("eclipse", True), ("maven", True))],
-          [None, None, "build_unsupported: ant build not implemented yet",
-           "build_unsupported: eclipse build not implemented yet", None])
+          [None, None, None, "build_unsupported: eclipse build not implemented yet", None])
 
     # ── forms.scope_reasons (§4.5) ──
     check("REQ-599a: scope_reasons — maven/gradle/ant/eclipse supported; boot + ant/eclipse → build_unsupported: boot app requires maven or gradle (<build>); unknown id keeps 4a text",

@@ -323,7 +323,7 @@ def resolve_nonboot_classpath(project: Project, jar, resolve=True, force=None, r
     force="copy_dependencies" 는 프로브가 NoClassDefFoundError 를 본 뒤의 폴백(runtime_fallback=true).
     jar_checks·runnable 판정·force 폴백은 여기 남고, 복사 단계·lib_dir 은 빌드 어댑터(MavenAdapter.copy_runtime_libs / runtime_classpath)에 위임한다.
     어댑터의 BuildFailed 는 이 함수의 계약대로 ClasspathError(출력 꼬리)로 바꾼다.
-    build_adapter 가 Maven 이 아니면(Gradle, Task 17) resolve·force 모두 그 어댑터의 runtime_classpath(resolve=True)에 위임한다
+    build_adapter 가 Maven 이 아니면(Gradle Task 17·Ant Task 19) resolve·force 모두 그 어댑터의 runtime_classpath(resolve=True)에 위임한다
     (jar 판정 jdeps 최적화 없이 copy_dependencies; BuildUnsupported 는 호출자가 사유로 받는다)."""
     from common_lib.build_adapters.base import BuildFailed, BuildOptions          # 지연 import (P-6)
     if resolve and build_adapter is not None and getattr(build_adapter, "id", "maven") != "maven":
@@ -335,7 +335,8 @@ def resolve_nonboot_classpath(project: Project, jar, resolve=True, force=None, r
         checks = {"resolved": True}
         if force is not None:
             checks.update({"forced": force, "runtime_fallback": True})
-        return Classpath("copy_dependencies", bcp.app_artifact, bcp.lib_dir, "/app/app.jar:/app/lib/*", checks)
+        strategy = bcp.strategy if bcp.strategy in ("copy_dependencies", "classes_dir") else "copy_dependencies"   # Ant 클래스 디렉터리 산출물 (Task 19)
+        return Classpath(strategy, bcp.app_artifact, bcp.lib_dir, "/app/app.jar:/app/lib/*", checks)
     from common_lib.build_adapters.maven import MavenAdapter
     adapter, module = MavenAdapter(), _maven_module(project)
     root = Path(project.root)

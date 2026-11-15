@@ -791,8 +791,14 @@ check("REQ-587a: gradle non-Boot --resolve-classpath → runs bbtgCopyRuntimeLib
 _la15 = Path(tempfile.mkdtemp(prefix="pte-t15a-")) / "legacy-ant"
 _sh15f.copytree(_REPO / "tests" / "variants" / "legacy-ant", _la15)
 _lr15 = pte.TestEnvDetector(_la15, build_opts=BuildOptions(java_release=8)).analyze().get("runtime") or {}
-check("REQ-599a: legacy-ant with --java-release 8 → runtime unsupported with build_unsupported: ant build not implemented yet (no recipe/classpath)",
-      ("build_unsupported: ant build not implemented yet" in (_lr15.get("unsupported") or []), "strategy" in _lr15), (True, False))
+_lr19 = pte.TestEnvDetector(_la15).analyze().get("runtime") or {}
+check("REQ-597a: legacy-ant (Task 19 Ant adapter) → static copy_dependencies, lib .bbtg/build/lib, app build/legacy-ant.jar, explicit -cp entrypoint, java 8 (layout / --java-release 8 user_flag), no unsupported",
+      (_lr15.get("unsupported"), _lr15.get("strategy"), _lr15.get("lib_dir"), _lr15.get("app_artifact"), _lr15.get("entrypoint"),
+       _lr15.get("java_release"), _lr15.get("java_release_source"), _lr19.get("unsupported"), _lr19.get("java_release"), _lr19.get("java_release_source"),
+       _lr19.get("runtime_image"), [m.get("source_roots") for m in _lr19.get("modules") or []],
+       [w for w in (_lr19.get("build_evidence") or {}).get("warnings") or [] if w.startswith("layout_fallback:")]),
+      (None, "copy_dependencies", ".bbtg/build/lib", "build/legacy-ant.jar", ["java", "-cp", "/bbtg-overlay:/app/app.jar"],
+       8, "user_flag", None, 8, _lr19.get("java_release_source"), "eclipse-temurin:8-jre", [["src"]], []))
 _psec = pte.TestEnvDetector(_REPO / "tests" / "spring-batch-plain").detect_runtime({"type": "postgresql"})
 check("REQ-526a: PostgreSQL 비 Boot → unsupported dialect_unsupported: (G-I2)",
       ([u.split(":")[0] for u in _psec.get("unsupported", [])], _psec.get("db_type")), (["dialect_unsupported"], "postgresql"))

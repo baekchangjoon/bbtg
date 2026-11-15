@@ -265,7 +265,7 @@ def run(check, skips, executor):
                [v for k, v in res["trace"] if k == "server_dir"]),
               (0, [["mvn", "-q", "-DskipTests", "-pl", "batch-app", "-am", "package"]], ["mvn", "-pl", "batch-app", "-am", "test"], True, 1,
                ["<P>/batch-app/target/server"]))
-        # ── REQ-599a: 빌드 사유 → EXIT_PRECHECK + 사유 문구 (빌드 파일 없음 · interim Ant) ──
+        # ── REQ-599a: 빌드 사유 → EXIT_PRECHECK + 사유 문구 (빌드 파일 없음 · Ant 대상 판정 불가 — <javac>·<jar> 없는 build 파일, Task 19) ──
         nob = boot_scratch(tmp, executor, name=executor + "-nobuild")
         (nob / "pom.xml").unlink()
         r1 = drive(executor, nob, [], FAKE_OK, cfg, [tool11])
@@ -275,7 +275,7 @@ def run(check, skips, executor):
         r2 = drive(executor, ant, [], FAKE_OK, cfg, [tool11])
         check("REQ-599a: unsupported build reason → EXIT_PRECHECK with the reason text (%s)" % executor,
               (r1["exit"], "❌ build_unsupported: no build file" in r1["stdout"], argv_pairs(executor, r1),
-               r2["exit"], "❌ build_unsupported: ant build not implemented yet" in r2["stdout"], argv_pairs(executor, r2)),
+               r2["exit"], "❌ build_unsupported: ant target ambiguous (candidates: none; use --ant-target)" in r2["stdout"], argv_pairs(executor, r2)),
               (3, True, ([], []), 3, True, ([], [])))
         # ── Carry T5 / Fix1: 도구 JDK 검사는 bbtg 가 javac·런처를 직접 쓰는 빌드(ant·eclipse)만 — 가짜 ant 어댑터(Maven 계약 재사용) ──
         from common_lib.build_adapters import registry as _breg

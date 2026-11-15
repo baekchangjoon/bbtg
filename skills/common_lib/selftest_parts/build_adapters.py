@@ -30,6 +30,7 @@ EXPECTED_MESSAGES = (
     "build_unsupported: ant property unresolved: %s",
     "build_unsupported: ant target ambiguous (candidates: %s; use --ant-target)",
     "build_unsupported: ant not found (install Apache Ant 1.10+ or set ANT_HOME)",
+    "build_unsupported: ant build file unreadable: %s",                    # Task 19 판정 (spec 정오표 Task 24)
     "build_unsupported: eclipse project managed by m2e/buildship but build file missing",
     "build_unsupported: eclipse project reference %s (use --eclipse-workspace)",
     "build_unsupported: eclipse lib missing: %s",
@@ -916,6 +917,298 @@ def _multi_real(ctx):
            ":batch-app:test", 0, "", True))
 
 
+# ───────────────────────── Ant (Task 19, spec §4.2·§4.3·§4.6) ─────────────────────────
+
+_ANT_JAR_XML = ('<project name="demo" default="jar" basedir=".">\n'
+                '  <property name="build.dir" value="build"/>\n'
+                '  <path id="cp"><fileset dir="lib" includes="*.jar"/></path>\n'
+                '  <target name="clean"><delete dir="${build.dir}"/></target>\n'
+                '  <target name="compile"><javac srcdir="src" destdir="${build.dir}/classes" release="8" classpathref="cp"/></target>\n'
+                '  <target name="jar" depends="compile"><jar destfile="${build.dir}/demo.jar" basedir="${build.dir}/classes"/></target>\n'
+                '</project>\n')
+
+
+def _ant_value(fn):
+    """실행 결과 또는 예외 문자열 — red 단계에서 import 실패도 개별 검사 실패로 보이게."""
+    try:
+        return fn()
+    except Exception as exc:  # noqa: BLE001
+        return "EXC %s: %s" % (type(exc).__name__, exc)
+
+
+def _ant_env(path_dirs, ant_home=None):
+    """os.environ 의 PATH·ANT_HOME 을 잠시 바꾼다 (복원 함수 반환)."""
+    saved = {k: os.environ.get(k) for k in ("PATH", "ANT_HOME")}
+    os.environ["PATH"] = os.pathsep.join(str(d) for d in path_dirs)
+    if ant_home is None:
+        os.environ.pop("ANT_HOME", None)
+    else:
+        os.environ["ANT_HOME"] = str(ant_home)
+
+    def restore():
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    return restore
+
+
+def _fake_ant_dir(base):
+    bindir = Path(base) / "bin"
+    bindir.mkdir(parents=True, exist_ok=True)
+    script = bindir / "ant"
+    script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    script.chmod(0o755)
+    return bindir
+
+
+def _rel(root, path):
+    try:
+        return Path(path).resolve().relative_to(Path(root).resolve()).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _ant(ctx):
+    check, tmp = ctx["check"], ctx["tmp"]
+    from common_lib.build_adapters import registry
+    from common_lib.build_adapters.base import BuildOptions
+
+    def am():
+        from common_lib.build_adapters import ant_model
+        return ant_model
+
+    def adapter():
+        from common_lib.build_adapters.ant import AntAdapter
+        return AntAdapter()
+
+    # 1. 속성 불변 규칙
+    root = tmp({"build.xml": '<project name="p" default="t">\n'
+                             '  <property name="a" value="first"/>\n  <property name="a" value="second"/>\n'
+                             '  <property file="p.properties"/>\n  <property name="c" value="xml"/>\n'
+                             '  <target name="init"><property name="b" value="init"/><property name="d" value="init"/></target>\n'
+                             '  <target name="t" depends="init"/>\n</project>\n',
+                "p.properties": "# comment\na=file\nb = file\n"})
+    check("REQ-597b: property immutability (first definition wins, -D highest)",
+          _ant_value(lambda: (lambda m: tuple(m.properties.get(k) for k in "abcd"))(am().parse(root / "build.xml", {"c": "cli"}))),
+          ("first", "file", "cli", "init"))
+
+    # 2. <import file> 깊이
+    root = tmp({"build.xml": '<project name="p"><import file="a.xml"/><target name="t0"/></project>',
+                "a.xml": '<project name="a"><import file="sub/b.xml"/><target name="t1"/></project>',
+                "sub/b.xml": '<project name="b"><include file="c.xml"/><target name="t2"/></project>',
+                "sub/c.xml": '<project name="c"><import file="d.xml"/><target name="t3"/></project>',
+                "sub/d.xml": '<project name="d"><target name="t4"/></project>'})
+    check("REQ-597b: <import file> depth 3 merges targets; depth 4 ignored",
+          _ant_value(lambda: (lambda m: (sorted(m.targets), len(m.imports)))(am().parse(root / "build.xml", {}))),
+          (["t0", "t1", "t2", "t3"], 3))
+
+    # 3. depends 폐포
+    root = tmp({"build.xml": '<project name="p"><target name="a" depends="b, c"/><target name="b" depends="d"/>'
+                             '<target name="c" depends="d"/><target name="d"/></project>'})
+    check("REQ-597b: depends closure order", _ant_value(lambda: am().closure(am().parse(root / "build.xml", {}), "a")), ["d", "b", "c", "a"])
+
+    # 4. select_target 5분기
+    def sel(xml, explicit=None):
+        directory = tmp({"build.xml": xml})
+        return _ant_value(lambda: am().select_target(am().parse(directory / "build.xml", {}), explicit))
+    compile_t = '<target name="compile"><javac srcdir="src" destdir="build/classes"/></target>'
+    several = ('<target name="jar2" depends="compile"><jar destfile="b.jar"/></target>'
+               '<target name="jar1" depends="compile"><jar destfile="a.jar"/></target>')
+    check("REQ-597b: select_target 5-way — explicit; single jar target; no jar → single javac target; several → default if among them; otherwise ambiguous reason with sorted candidates",
+          (sel('<project name="p">%s<target name="x"/></project>' % compile_t, "x"),
+           sel('<project name="p"><target name="clean"/>%s<target name="jar" depends="compile"><jar destfile="a.jar"/></target></project>' % compile_t),
+           sel('<project name="p"><target name="clean"/>%s</project>' % compile_t),
+           sel('<project name="p" default="jar2">%s%s</project>' % (compile_t, several)),
+           sel('<project name="p" default="clean"><target name="clean"/>%s%s</project>' % (compile_t, several))),
+          ("x", "jar", "compile", "jar2",
+           "EXC BuildUnsupported: build_unsupported: ant target ambiguous (candidates: jar1, jar2; use --ant-target)"))
+
+    # 5. 산출물
+    jar_root = tmp({"build.xml": _ANT_JAR_XML})
+    cls_root = tmp({"build.xml": '<project name="p" default="all">'
+                                 '<target name="compile"><javac srcdir="src" destdir="build/classes"/></target>'
+                                 '<target name="compile-tests" depends="compile"><javac srcdir="test" destdir="build/test-classes"/></target>'
+                                 '<target name="all" depends="compile, compile-tests"/></project>'})
+
+    def art(directory, target):
+        m = am()
+        model = m.parse(directory / "build.xml", {})
+        kind, path = m.artifact(model, target)
+        return kind, _rel(directory, path), _rel(directory, m.javac_of(model, target).destdir)
+    check("REQ-597b: artifact jar destfile / classes destdir; test javac excluded",
+          (_ant_value(lambda: art(jar_root, "jar")), _ant_value(lambda: art(cls_root, "all"))),
+          (("jar", "build/demo.jar", "build/classes"), ("classes", "build/classes", "build/classes")))
+
+    # 6. classpath_entries
+    cp_root = tmp({"build.xml": '<project name="p" default="compile">'
+                                '<path id="base"><fileset dir="lib" includes="*.jar" excludes="skip*.jar"/></path>'
+                                '<path id="cp"><pathelement location="extra/x.jar"/><path refid="base"/><pathelement location="lib/a.jar"/></path>'
+                                '<target name="compile"><javac srcdir="src" destdir="build/classes" classpath="extra/y.jar" classpathref="cp">'
+                                '<classpath><pathelement path="extra/z.jar"/></classpath></javac></target></project>',
+                   "lib/a.jar": "", "lib/b.jar": "", "lib/skip-1.jar": "", "lib/sub/c.jar": "", "extra/x.jar": "", "extra/y.jar": "",
+                   "extra/z.jar": ""})
+
+    def cpe():
+        m = am()
+        model = m.parse(cp_root / "build.xml", {})
+        return [_rel(cp_root, p) for p in m.classpath_entries(model, m.javac_of(model, "compile"), cp_root)]
+    check("REQ-597b: classpath_entries glob after build (fileset includes/excludes, pathelement, refid), declaration order, duplicate once",
+          _ant_value(cpe), ["extra/y.jar", "extra/x.jar", "lib/a.jar", "lib/b.jar", "extra/z.jar"])
+
+    # 7. ${env.X} 미해석
+    env_root = tmp({"build.xml": '<project name="p" default="jar"><property environment="env"/>'
+                                 '<target name="compile"><javac srcdir="src" destdir="build/classes"/></target>'
+                                 '<target name="jar" depends="compile"><jar destfile="${env.X}/app.jar"/></target></project>'})
+    check("REQ-597b: unresolved ${env.X} in destfile → build_unsupported: ant property unresolved: env.X",
+          _err(lambda: adapter().layout(env_root, BuildOptions())), "BuildUnsupported: build_unsupported: ant property unresolved: env.X")
+
+    # 8. Java 수준
+    def rel_of(release=None, target=None, source=None, props=None):
+        m = am()
+        return m.java_release(m.JavacTask((), "", (), (), release, target, source), props or {})
+    check("REQ-600a: java_release release>target>source>ant.build.javac.target (\"1.8\"→8)",
+          _ant_value(lambda: (rel_of("11", "1.8", "1.7"), rel_of(None, "1.8", "11"), rel_of(None, None, "1.7"),
+                              rel_of(props={"ant.build.javac.target": "1.8", "ant.build.javac.source": "11"}),
+                              rel_of(props={"ant.build.javac.source": "1.8"}), rel_of())),
+          (11, 8, 7, 8, 8, None))
+
+    # 9·10. ant 실행 파일 · package argv
+    empty_dir = tmp()
+    restore = _ant_env([empty_dir])
+    try:
+        got9 = (_err(lambda: adapter().package(jar_root, adapter().layout(jar_root, BuildOptions()).module("."), "plain_jar", BuildOptions())),
+                _err(lambda: adapter().ant_executable({"PATH": str(empty_dir)})))
+    finally:
+        restore()
+    want9 = "BuildUnsupported: build_unsupported: ant not found (install Apache Ant 1.10+ or set ANT_HOME)"
+    check("REQ-597c: ant not found → build_unsupported: ant not found (install Apache Ant 1.10+ or set ANT_HOME)", got9, (want9, want9))
+
+    fake_bin = _fake_ant_dir(tmp())
+    fake_jdk = tmp()
+    (fake_jdk / "bin").mkdir()
+    ant_home = tmp()
+    _fake_ant_dir(ant_home)
+
+    def pkg(directory, opts, path_dirs, home=None):
+        restore_env = _ant_env(path_dirs, home)
+        try:
+            a = adapter()
+            step = a.package(directory, a.layout(directory, opts).module("."), "plain_jar", opts)
+            return step.argv, step.cwd == directory, (step.env or {}).get("JAVA_HOME"), (step.env or {}).get("PATH", "").split(os.pathsep)[0]
+        finally:
+            restore_env()
+    opts10 = BuildOptions(ant_properties=(("k", "v"),), build_java_home=str(fake_jdk))
+    check("REQ-597a: package argv [ant, -noinput, -buildfile, build.xml, -Dk=v, jar] with build JDK env",
+          (_ant_value(lambda: pkg(jar_root, opts10, [fake_bin])),
+           _ant_value(lambda: pkg(jar_root, BuildOptions(ant_target="compile"), [empty_dir], ant_home)[0])),
+          ((["ant", "-noinput", "-buildfile", "build.xml", "-Dk=v", "jar"], True, str(fake_jdk), str(fake_jdk / "bin")),
+           [str(ant_home / "bin" / "ant"), "-noinput", "-buildfile", "build.xml", "compile"]))
+
+    # 11. 순서 보존 lib
+    ol_root = tmp({"build.xml": '<project name="p" default="jar">'
+                                '<path id="cp"><pathelement location="lib/a.jar"/><fileset dir="lib2" includes="*.jar"/>'
+                                '<pathelement location="extra-classes"/><pathelement location="other/a.jar"/>'
+                                '<pathelement location="lib/a.jar"/></path>'
+                                '<target name="compile"><javac srcdir="src" destdir="build/classes" classpathref="cp"/></target>'
+                                '<target name="jar" depends="compile"><jar destfile="build/app.jar"/></target></project>',
+                   "lib/a.jar": "A1", "lib2/b.jar": "B", "lib2/junit-4.13.2.jar": "", "lib2/hamcrest-core-1.3.jar": "",
+                   "lib2/mockito-core-4.jar": "", "extra-classes/x/Y.class": "Y", "other/a.jar": "A2", "build/app.jar": "PK"})
+
+    def ordered():
+        a = adapter()
+        module = a.layout(ol_root, BuildOptions()).module(".")
+        static = a.runtime_classpath(ol_root, module, BuildOptions(), False)
+        cp = a.runtime_classpath(ol_root, module, BuildOptions(), True)
+        lib = ol_root / ".bbtg/build/lib"
+        return (cp.strategy, cp.app_artifact, cp.lib_dir, cp.entries, static.entries == cp.entries, static.checks.get("resolved"),
+                sorted(p.name for p in lib.iterdir()), (lib / "000-a.jar").read_text(), (lib / "003-a.jar").read_text(),
+                (lib / "002-extra-classes/x/Y.class").read_text(), (lib / "classpath.txt").read_text().splitlines())
+    names = ["lib/000-a.jar", "lib/001-b.jar", "lib/002-extra-classes", "lib/003-a.jar"]
+    check("REQ-602a: ordered_lib — order preserved, same basename twice → 000-a.jar/003-a.jar, classes dir copied whole, classpath.txt lines, junit/hamcrest excluded",
+          _ant_value(ordered),
+          ("copy_dependencies", "build/app.jar", ".bbtg/build/lib", tuple(["app.jar"] + names), True, False,
+           ["000-a.jar", "001-b.jar", "002-extra-classes", "003-a.jar", "classpath.txt"], "A1", "A2", "Y", names))
+
+    # 12. ant + .classpath 공존
+    check("REQ-599a: ant + .classpath coexist → ant",
+          registry.classify(tmp({"build.xml": _ANT_JAR_XML, ".classpath": "<classpath/>", ".project": JAVA_NATURE_PROJECT}))["build"], "ant")
+
+    # 13. --ant-file (R-24)
+    af_root = tmp({"subdir/custom.xml": '<project name="c" default="jar">'
+                                        '<target name="compile"><javac srcdir="src2" destdir="out"/></target>'
+                                        '<target name="jar" depends="compile"><jar destfile="out.jar"/></target></project>'})
+    af_opts = BuildOptions(ant_file="subdir/custom.xml")
+
+    def antfile():
+        a = adapter()
+        module = a.layout(af_root, af_opts).module(".")
+        return registry.classify(af_root, None, af_opts)["build"], module.source_roots, module.output_dir, pkg(af_root, af_opts, [fake_bin])[0]
+    check("REQ-597a: --ant-file subdir/custom.xml with no root build.xml → classify ant, layout source_roots from that file, package argv -buildfile subdir/custom.xml",
+          _ant_value(antfile), ("ant", ("subdir/src2",), "subdir/out", ["ant", "-noinput", "-buildfile", "subdir/custom.xml", "jar"]))
+
+    # 14. legacy-ant fixture (읽기만 — 사본)
+    legacy = tmp()
+    shutil.copytree(_REPO / "tests" / "variants" / "legacy-ant", legacy / "legacy-ant")
+
+    def legacy_layout():
+        module = adapter().layout(legacy / "legacy-ant", BuildOptions()).module(".")
+        return (module.source_roots, module.test_source_root, module.java_release, module.output_dir, module.resource_roots,
+                module.test_resource_root, module.packaging, module.name)
+    check("REQ-597a: legacy-ant fixture layout == (src,), test_source_root bbtg-test/java, java_release 8",
+          _ant_value(legacy_layout), (("src",), "bbtg-test/java", 8, "build/classes", ("src",), "bbtg-test/resources", "jar", "legacy-ant"))
+
+    # ── 계약 나머지 ──
+    def rest():
+        a = adapter()
+        module = a.layout(jar_root, BuildOptions()).module(".")
+        _write(jar_root, "lib/spring-context-5.3.39.jar")
+        _write(jar_root, "lib/cron4j.jar")
+        return (_rel(jar_root, a.test_reports_dir(jar_root, module, "R1")), [_rel(jar_root, p) for p in a.class_output_dirs(jar_root, module)],
+                _rel(jar_root, a.coverage_report_dir(jar_root, module)), a.dependencies(jar_root, module),
+                a.jar_names(jar_root, module), a.java_release(jar_root, module, BuildOptions()), a.java_release(jar_root, module, BuildOptions(java_release=11)))
+    check("REQ-597a: ant test_reports_dir .bbtg/build/test-reports/<run_id>, class_output_dirs [<javac destdir>] (R-17), coverage_report_dir, dependencies from classpath jar names",
+          _ant_value(rest),
+          (".bbtg/build/test-reports/R1", ["build/classes"], ".bbtg/build/reports/server-coverage", {"cron4j": "", "spring-context": "5.3.39"},
+           ("cron4j.jar", "spring-context-5.3.39.jar"), 8, 11))
+
+    def missing():
+        a = adapter()
+        return _err(lambda: a.runtime_classpath(jar_root, a.layout(jar_root, BuildOptions()).module("."), BuildOptions(), True))
+    check("REQ-597a: ant runtime_classpath(resolve=True) without built artifact → build_failed: ant artifact missing: build/demo.jar",
+          _ant_value(missing), "BuildFailed: build_failed: ant artifact missing: build/demo.jar")
+
+    def tests_step():
+        a = adapter()
+        module = a.layout(jar_root, BuildOptions()).module(".")
+        task = _err(lambda: a.test_step(jar_root, module, "x.YTest", {"mode": "task", "source": "--test-task", "task": "t"}, [], {}, BuildOptions()))
+        raw = _err(lambda: a.test_step(jar_root, module, "x.YTest", {"mode": "raw", "source": "--test-cmd", "raw_cmd": "x"}, [], {}, BuildOptions()))
+        plain = _err(lambda: a.test_step(jar_root, module, "x.YTest", {"mode": "task", "source": "fallback"}, [], {}, BuildOptions()))
+        return task, raw, plain
+    opt_reason = "BuildUnsupported: build_unsupported: ant build does not support --test-task/--test-cmd (ant/eclipse test task option)"
+    check("REQ-597a: ant test_step — --test-task/--test-cmd → test task option reason; otherwise junit_runner (NotImplementedError until Task 21, P-14)",
+          _ant_value(tests_step), (opt_reason, opt_reason, "NotImplementedError: Task 21"))
+
+    bad_root = tmp({"build.xml": "<project name='p'><target"})
+    check("REQ-597a: unreadable build.xml → build_unsupported: ant build file unreadable: build.xml; no build file → no build file",
+          (_err(lambda: adapter().layout(bad_root, BuildOptions())), _err(lambda: adapter().layout(tmp(), BuildOptions()))),
+          ("BuildUnsupported: build_unsupported: ant build file unreadable: build.xml", "BuildUnsupported: build_unsupported: no build file"))
+
+    def cron_prefixed():
+        from common_lib import agent_plan
+        d = tmp({"lib/000-cron4j-2.2.5.jar": "", "lib/001-cron-utils-9.2.1.jar": ""})
+        return agent_plan.cron_lib_versions([d / "lib/000-cron4j-2.2.5.jar", d / "lib/001-cron-utils-9.2.1.jar"])
+    check("REQ-602a: ordered lib NNN- prefix keeps the cron library version from the file name (agent_plan.cron_lib_versions)",
+          _ant_value(cron_prefixed), {"cron4j": "2.2.5", "cron-utils": "9.2.1"})
+
+    def interim():
+        from common_lib.build_adapters.ant import AntAdapter
+        module = adapter().layout(jar_root, BuildOptions()).module(".")
+        return registry.interim_reason(AntAdapter, jar_root, module, BuildOptions())
+    check("REQ-599a: interim reason no longer applies to ant layout/classpath (registry.interim_reason → None)", _ant_value(interim), None)
+
+
 _SECTIONS = [
     ("REQ-599a: classify priority table", _classify_table),
     ("REQ-599a: eclipse m2e container without pom", _eclipse_m2e),
@@ -940,4 +1233,5 @@ _SECTIONS = [
     ("REQ-599c: classify == detect_build_system for fixtures", _fixture_parity),
     ("REQ-599b: import graph (P-6)", _import_graph),
     ("REQ-599a: build_cli", _build_cli),
+    ("REQ-597: ant adapter (Task 19)", _ant),
 ]

@@ -51,7 +51,7 @@ def _runtime_info(root: Path) -> dict:
     return runtime_registry.classify(scan_project(root))
 
 
-LAYOUT_FALLBACK = 'layout_fallback: %s adapter layout not implemented — using "%s" as source and resource root'   # prepare-test-env 와 같은 문구 (Ant·Eclipse 모델 전, Task 19·20)
+LAYOUT_FALLBACK = 'layout_fallback: %s adapter layout not implemented — using "%s" as source and resource root'   # prepare-test-env 와 같은 문구 (Eclipse 모델 전, Task 20)
 QUALIFIED_WARNING = "entry_name_qualified: %s in %s"                    # spec §5.5
 
 
@@ -84,7 +84,7 @@ def _kw(project, name: str = "project", opts=None) -> dict:
 
 def _layout(root: Path, a, opts, bres: dict) -> tuple:
     """→ (layout|None, 대상 모듈 [Module|None], 빌드 경고, 레이아웃 사유|None). R-12: runtime.json `modules`(--layout) → 빌드 어댑터 layout.
-    Ant·Eclipse 어댑터 layout 이 아직 없으면(Task 19·20) prepare-test-env 와 같은 임시 단일 모듈 "src" + 빌드 경고.
+    Eclipse 어댑터 layout 이 아직 없으면(Task 20) prepare-test-env 와 같은 임시 단일 모듈 "src" + 빌드 경고(Ant 는 Task 19 의 실제 모델).
     --module 은 그 모듈만(없는 모듈이면 exit 2). 레이아웃을 판정하지 못하면(BuildUnsupported) 지금의 src/main 으로 탐지하고 모든 진입점에 그 사유를 단다(fail closed)."""
     warnings, reason = list(bres.get("warnings") or []), None
     try:
@@ -99,7 +99,9 @@ def _layout(root: Path, a, opts, bres: dict) -> tuple:
             layout = cls().layout(root, opts)
         except (BuildUnsupported, source_layout.LayoutError) as exc:
             reason = str(exc)
-        except NotImplementedError:
+        except NotImplementedError:                     # Eclipse(Task 20) 모델 전만 — Ant 는 어댑터 layout(Task 19)
+            if cls.id != "eclipse":
+                raise
             base = source_layout.default_layout(root, cls.id)
             layout = source_layout.single_module(cls.id, root, base.modules[0].name, resource_roots=base.modules[0].source_roots)
             warnings.append(LAYOUT_FALLBACK % (cls.id, ", ".join(base.modules[0].source_roots)))
@@ -123,14 +125,19 @@ def _scope(root: Path, module, layout, bres: dict, opts, a, cli_props) -> _Scope
         project = scan_project(root, boot_major=opts.boot_major)
         mroot, res_roots = root, None
     else:
-        deps = {}
+        deps, jars = {}, ()
         cls = bres.get("adapter")
         if cls is not None:
             try:
                 deps = cls().dependencies(root, module)
             except (BuildUnsupported, NotImplementedError, source_layout.LayoutError):
                 deps = {}
-        project = scan_project(root, layout, module, dependencies=deps, jar_names=(), boot_major=opts.boot_major)   # jar_names: Ant·Eclipse classpath jar 이름 — Task 19·20 의 어댑터가 채운다(지금은 없음)
+            if getattr(cls, "jar_names", None) is not None:      # Ant(Task 19)·Eclipse(Task 20): 정적 classpath jar 이름 (spring_major 증거, spec §6.2)
+                try:
+                    jars = tuple(cls().jar_names(root, module))
+                except (BuildUnsupported, NotImplementedError, source_layout.LayoutError):
+                    jars = ()
+        project = scan_project(root, layout, module, dependencies=deps, jar_names=jars, boot_major=opts.boot_major)
         mroot, res_roots = module.root(root), list(project.resource_roots)
     rt = runtime_registry.classify(project)
     props = spring_props.resolve(root, a.spring_profile, cli_props, resource_roots=res_roots)
@@ -140,7 +147,7 @@ def _scope(root: Path, module, layout, bres: dict, opts, a, cli_props) -> _Scope
 
 def _scope_reasons(entry: dict, sc: _Scope, build_id, layout_reason, interim=None) -> None:
     """§4.5: Boot 런타임인데 빌드가 Ant·Eclipse 면 build_unsupported: boot app requires maven or gradle (<build>) — F1·F6 포함 모든 Boot 진입점.
-    비 Boot 런타임은 interim(build_registry.interim_reason — Ant·Eclipse 어댑터 미구현, interim — removed by Task 19 / 20).
+    비 Boot 런타임은 interim(build_registry.interim_reason — Eclipse 어댑터 미구현, interim — removed by Task 20; Ant 는 Task 19 가 구현해 None).
     레이아웃 사유(예: maven property unresolved)는 모든 진입점에 (fail closed)."""
     if sc.rt.get("runtime") == "boot":
         for reason in forms.scope_reasons(build_id, None, runtime="boot"):
@@ -413,7 +420,7 @@ def _list_one(a, sc: _Scope, src_root: Path, parser, opts) -> list:
 def _list(a, root: Path, scopes: list, parser, opts, probe, txn, out_dir: Path, build_id, build_warnings, layout, layout_reason, adapter_cls=None) -> None:
     eps, warnings, runs = [], [], 0
     for sc in scopes:
-        interim = build_registry.interim_reason(adapter_cls, root, sc.module, opts)   # interim — removed by Task 19 / 20
+        interim = build_registry.interim_reason(adapter_cls, root, sc.module, opts)   # interim — removed by Task 20/21 (Ant layout·package·classpath done in Task 19; Ant test_step until Task 21)
         scope_eps = []
         for src_root in sc.src_roots:           # 소스 루트가 여럿이면 루트마다 탐지해 합친다 (모듈 전체 스캔 탐지기의 같은 행은 한 번만)
             found = _list_one(a, sc, src_root, parser, opts)

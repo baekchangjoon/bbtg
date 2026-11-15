@@ -15,6 +15,7 @@ GRADLE_SOURCESETS_DYNAMIC = "build_unsupported: gradle sourceSets dynamic"
 ANT_PROPERTY_UNRESOLVED = "build_unsupported: ant property unresolved: %s"
 ANT_TARGET_AMBIGUOUS = "build_unsupported: ant target ambiguous (candidates: %s; use --ant-target)"
 ANT_NOT_FOUND = "build_unsupported: ant not found (install Apache Ant 1.10+ or set ANT_HOME)"
+ANT_BUILD_UNREADABLE = "build_unsupported: ant build file unreadable: %s"   # Task 19 판정(MAVEN_POM_UNREADABLE 과 같은 꼴) — spec 정오표는 Task 24
 ECLIPSE_MANAGED_BUILD_MISSING = "build_unsupported: eclipse project managed by m2e/buildship but build file missing"
 ECLIPSE_PROJECT_REFERENCE = "build_unsupported: eclipse project reference %s (use --eclipse-workspace)"
 ECLIPSE_LIB_MISSING = "build_unsupported: eclipse lib missing: %s"
@@ -25,8 +26,8 @@ TOOL_JDK_TOO_OLD = "build_unsupported: tool JDK %d < required %d (use --tool-jav
 TOOL_JDK_JAVAC_NOT_FOUND = "build_unsupported: tool JDK javac not found (use --tool-java-home)"   # Task 16 (carry T5) — spec 정오표는 Task 24
 TEST_LIBS_UNAVAILABLE = "build_unsupported: test libraries unavailable (mvn not found; use --test-lib-dir)"   # P-3: 자리표시자 없음
 TEST_TASK_OPTION_UNSUPPORTED = "build_unsupported: %s build does not support --test-task/--test-cmd (ant/eclipse test task option)"
-# interim — removed by Task 19 / 20: 어댑터가 아직 NotImplementedError 인 경로를 fail closed 로 막는다 (registry.interim_reason 이 매핑)
-INTERIM_BUILD_NOT_IMPLEMENTED = "build_unsupported: %s build not implemented yet"                  # interim — removed by Task 19 / 20
+# interim — removed by Task 20/21 (Ant layout·package·classpath done in Task 19; Ant test_step until Task 21): 어댑터가 아직 NotImplementedError 인 경로를 fail closed 로 막는다 (registry.interim_reason 이 매핑)
+INTERIM_BUILD_NOT_IMPLEMENTED = "build_unsupported: %s build not implemented yet"                  # interim — removed by Task 20/21 (Ant layout·package·classpath done in Task 19; Ant test_step until Task 21)
 
 BUILD_UNSUPPORTED_MESSAGES = (
     NO_BUILD_FILE,
@@ -39,6 +40,7 @@ BUILD_UNSUPPORTED_MESSAGES = (
     ANT_PROPERTY_UNRESOLVED,
     ANT_TARGET_AMBIGUOUS,
     ANT_NOT_FOUND,
+    ANT_BUILD_UNREADABLE,
     ECLIPSE_MANAGED_BUILD_MISSING,
     ECLIPSE_PROJECT_REFERENCE,
     ECLIPSE_LIB_MISSING,

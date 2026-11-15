@@ -1,13 +1,30 @@
 # -*- coding: utf-8 -*-
-"""Ant 빌드 어댑터 — Task 4 는 탐지만 (spec §4.1~§4.3, R-24). 나머지 계약은 Task 19 가 채운다."""
+"""Ant 빌드 어댑터 (4d spec §4.1~§4.3·§4.6, R-17·R-24, Task 19).
+
+정적 모델은 `ant_model`(build 파일 해석·대상 선택·산출물·classpath). 패키징만 실제 Ant 를 부른다(빌드 JDK env).
+실행 classpath 는 순서 보존 `<module>/.bbtg/build/lib/NNN-…`(base.ordered_lib — Eclipse 와 공용). bbtg 는 Ant 산출물을 다시 컴파일하지 않으므로
+JaCoCo classfiles 는 build 파일의 `<javac destdir>`(R-17). 테스트 실행은 junit_runner(Task 21) — 그 전까지 NotImplementedError(P-14).
+"""
 from __future__ import annotations
 
+import os
+import re
+import shutil
 from pathlib import Path
 
-from common_lib.build_adapters import reasons
-from common_lib.build_adapters.base import BuildAdapter, BuildUnsupported, evidence
+from common_lib import source_layout as sl
+from common_lib.build_adapters import ant_model, reasons
+from common_lib.build_adapters.base import (BuildAdapter, BuildFailed, BuildStep, BuildUnsupported, ClasspathResult, evidence,
+                                            module_prefix, ordered_lib, ordered_names)
 
-_TODO = "Task 19"
+LIB_DIR = ".bbtg/build/lib"
+TEST_REPORTS_DIR = ".bbtg/build/test-reports"
+COVERAGE_DIR = ".bbtg/build/reports/server-coverage"
+LEGACY = ["ant", "-noinput", "-buildfile", "build.xml"]          # R-20 호환 고정 argv (안내 문구용 — 대상 이름은 정적 모델이 정한다)
+_JAR_VERSION = re.compile(r"^(?P<a>.+?)-(?P<v>\d[\w.\-]*)\.jar$")
+
+# dependencies(root, module) 계약에는 opts 가 없다 — 같은 프로세스에서 layout(root, opts) 가 본 옵션(--ant-file·--ant-property·--ant-target)을 루트별로 기억한다.
+_OPTS_BY_ROOT: dict = {}
 
 
 def ant_file_of(root, opts=None):
@@ -20,6 +37,29 @@ def ant_file_of(root, opts=None):
             return candidate
     default = root / "build.xml"
     return default if default.is_file() else None
+
+
+def _rel(root: Path, path) -> str:
+    """프로젝트 루트 기준 posix 상대 경로 (밖이면 절대 경로 그대로)."""
+    try:
+        return Path(os.path.normpath(str(path))).relative_to(Path(os.path.normpath(str(root.resolve())))).as_posix() or "."
+    except ValueError:
+        try:
+            return Path(path).resolve().relative_to(root.resolve()).as_posix() or "."
+        except ValueError:
+            return str(path)
+
+
+def _cli_props(opts) -> dict:
+    return {str(k): str(v) for k, v in ((opts.ant_properties if opts is not None else ()) or ())}
+
+
+class _Resolved:
+    """정적 해석 한 벌: 모델·선택 대상·<javac>·산출물."""
+
+    def __init__(self, root: Path, build_file: Path, model, target: str, javac, kind: str, artifact_path: str):
+        self.root, self.build_file, self.model, self.target, self.javac = root, build_file, model, target, javac
+        self.kind, self.artifact_path = kind, artifact_path
 
 
 class AntAdapter(BuildAdapter):
@@ -35,33 +75,159 @@ class AntAdapter(BuildAdapter):
         return evidence(10, ["build.xml"])
 
     def legacy_argv(self, packaging):
-        raise NotImplementedError(_TODO)
+        if packaging not in ("boot_fat_jar", "plain_jar"):
+            raise ValueError("packaging must be boot_fat_jar|plain_jar: %s" % packaging)
+        return list(LEGACY)
+
+    # ── 정적 해석 ──
+    @staticmethod
+    def _opts(root: Path, opts):
+        if opts is not None:
+            return opts
+        return _OPTS_BY_ROOT.get(str(Path(root).resolve()))
+
+    def _build_file(self, root, opts) -> Path:
+        found = ant_file_of(root, opts)
+        if found is None:
+            raise BuildUnsupported(reasons.reason(reasons.NO_BUILD_FILE))
+        return found
+
+    def _resolve(self, root, opts) -> _Resolved:
+        root = Path(root)
+        build_file = self._build_file(root, opts)
+        try:
+            model = ant_model.parse(build_file, _cli_props(opts))
+        except ant_model.AntModelError as exc:
+            raise BuildUnsupported(reasons.reason(reasons.ANT_BUILD_UNREADABLE, _rel(root, build_file))) from exc
+        target = ant_model.select_target(model, getattr(opts, "ant_target", None) if opts is not None else None)
+        kind, path = ant_model.artifact(model, target)
+        javac = ant_model.javac_of(model, target)
+        return _Resolved(root, build_file, model, target, javac, kind, path)
+
+    def _entries(self, res: _Resolved) -> list:
+        """실행 classpath (선언 순서) — 테스트 전용 jar(TEST_ONLY_JAR_PREFIXES) 제외."""
+        out = []
+        for path in ant_model.classpath_entries(res.model, res.javac, res.root):
+            name = path.name.lower()
+            if path.is_file() and name.endswith(".jar") and name.startswith(ant_model.TEST_ONLY_JAR_PREFIXES):
+                continue
+            out.append(path)
+        return out
 
     def layout(self, root, opts):
-        raise NotImplementedError(_TODO)
+        root = Path(root)
+        _OPTS_BY_ROOT[str(root.resolve())] = opts
+        res = self._resolve(root, opts)
+        self._entries(res)                                    # classpath 의 미해석 ${…} → BuildUnsupported (spec §4.2)
+        sources = tuple(_rel(root, s) for s in res.javac.srcdirs)
+        resources = tuple(_rel(root, r) for r in ant_model.resource_roots(res.model, res.target, res.javac.destdir))
+        return sl.single_module("ant", root, res.model.project_name or root.resolve().name,
+                                source_roots=sources,
+                                resource_roots=resources or sources,      # spec §4.2: <copy> 가 없으면 소스 루트의 비 Java 파일 (Task 19 판정)
+                                test_source_root=(getattr(opts, "test_root", None) or sl.BBTG_TEST_ROOT),
+                                test_resource_root=sl.BBTG_TEST_RESOURCES,
+                                output_dir=_rel(root, res.javac.destdir) if res.javac.destdir else "",
+                                java_release=ant_model.java_release(res.javac, res.model.properties),
+                                packaging="jar" if res.kind == "jar" else "unknown")
 
     def java_release(self, root, module, opts):
-        raise NotImplementedError(_TODO)
+        if opts is not None and opts.java_release:
+            return int(opts.java_release)
+        if module is not None and module.java_release is not None:
+            return module.java_release
+        res = self._resolve(Path(root), self._opts(root, opts))
+        return ant_model.java_release(res.javac, res.model.properties)
+
+    # ── 실행 ──
+    @staticmethod
+    def ant_executable(env=None) -> str:
+        """spec §4.3: PATH 의 ant → $ANT_HOME/bin/ant → BuildUnsupported(ant not found …)."""
+        env = os.environ if env is None else env
+        if shutil.which("ant", path=env.get("PATH", "")):
+            return "ant"
+        home = env.get("ANT_HOME")
+        if home:
+            candidate = Path(home) / "bin" / "ant"
+            if candidate.is_file() and os.access(str(candidate), os.X_OK):
+                return str(candidate)
+        raise BuildUnsupported(reasons.reason(reasons.ANT_NOT_FOUND))
 
     def package(self, root, module, packaging, opts):
         if packaging == "boot_fat_jar":
             raise BuildUnsupported(reasons.reason(reasons.BOOT_REQUIRES_MAVEN_OR_GRADLE, self.id))
-        raise NotImplementedError(_TODO)
+        if packaging != "plain_jar":
+            raise ValueError("packaging must be boot_fat_jar|plain_jar: %s" % packaging)
+        from common_lib.toolchain import build_jdk, jdk_env               # 지연 import (toolchain → run_resources)
+        root = Path(root)
+        res = self._resolve(root, opts)
+        ant = self.ant_executable()
+        props = ["-D%s=%s" % (k, v) for k, v in ((opts.ant_properties if opts is not None else ()) or ())]
+        argv = [ant, "-noinput", "-buildfile", _rel(root, res.build_file)] + props + [res.target]
+        return BuildStep(argv=argv, cwd=root, env=jdk_env(build_jdk(getattr(opts, "build_java_home", None))), label="ant " + res.target)
 
     def runtime_classpath(self, root, module, opts, resolve, runner=None):
-        raise NotImplementedError(_TODO)
+        """spec §4.2·§4.6: 실행 classpath = 컴파일 classpath(테스트 전용 jar 제외) + 산출물. resolve=False 는 지금 디스크 기준 이름 예측(복사 없음),
+        resolve=True 는 산출물 존재 확인(없으면 build_failed: ant artifact missing) 뒤 ordered_lib 복사. Ant 는 이 단계에서 실행하지 않는다(runner 미사용)."""
+        root = Path(root)
+        res = self._resolve(root, self._opts(root, opts))
+        app_rel = _rel(root, res.artifact_path)
+        strategy, head = ("copy_dependencies", "app.jar") if res.kind == "jar" else ("classes_dir", "classes")
+        lib_rel = module_prefix(module) + LIB_DIR if module is not None else LIB_DIR
+        entries = self._entries(res)
+        if not resolve:
+            return ClasspathResult(strategy, app_rel, lib_rel, (head,) + ordered_names(entries), {"resolved": False})
+        if not Path(res.artifact_path).exists():
+            raise BuildFailed("build_failed: ant artifact missing: %s" % app_rel)
+        names = ordered_lib(entries, root / lib_rel)
+        return ClasspathResult(strategy, app_rel, lib_rel, (head,) + names, {"resolved": True})
 
     def test_step(self, root, module, test_classes, invocation, sys_props, env, opts):
-        raise NotImplementedError(_TODO)
+        inv = dict(invocation or {})
+        if inv.get("mode") == "raw" or inv.get("source") in ("--test-task", "--test-cmd"):
+            raise BuildUnsupported(reasons.reason(reasons.TEST_TASK_OPTION_UNSUPPORTED, self.id))
+        try:
+            from common_lib import junit_runner                            # P-14: Task 21 이 만든다
+        except ImportError as exc:                                         # ModuleNotFoundError 포함 — `from pkg import mod` 은 ImportError 로 온다
+            import importlib.util
+            if importlib.util.find_spec("common_lib.junit_runner") is not None:
+                raise                                                      # 모듈은 있는데 그 안의 import 가 깨졌다 — 숨기지 않는다
+            raise NotImplementedError("Task 21") from exc
+        from common_lib.build_adapters import maven
+        root = Path(root)
+        release = (module.java_release if module is not None else None) or (opts.java_release if opts is not None else None)
+
+        def call():
+            return junit_runner.run(root, module, self, test_classes, inv, list(sys_props or []), dict(env or {}), opts,
+                                    java_release=release, copier=maven.copy_artifacts)
+        return BuildStep(argv=None, cwd=root, env=dict(env or {}), call=call, label="ant junit")
 
     def test_reports_dir(self, root, module, run_id, task=None):
-        raise NotImplementedError(_TODO)
+        return module.root(Path(root)) / TEST_REPORTS_DIR / str(run_id)
 
     def class_output_dirs(self, root, module):
-        raise NotImplementedError(_TODO)
+        """R-17: build 파일의 <javac destdir> (bbtg 는 Ant 를 다시 컴파일하지 않는다)."""
+        return [Path(root) / module.output_dir] if module.output_dir else []
 
     def coverage_report_dir(self, root, module):
-        raise NotImplementedError(_TODO)
+        return module.root(Path(root)) / COVERAGE_DIR
+
+    # ── 의존 증거 (§6.2a) ──
+    def jar_names(self, root, module) -> tuple:
+        """정적 classpath(지금 디스크 glob)의 jar 파일 이름 — 런타임 어댑터 spring_major 증거(Project.jar_names). 해석 불가면 ()."""
+        try:
+            res = self._resolve(Path(root), self._opts(root, None))
+            paths = ant_model.classpath_entries(res.model, res.javac, res.root)
+        except BuildUnsupported:
+            return ()
+        return tuple(sorted({p.name for p in paths if p.is_file() and p.name.endswith(".jar")}))
 
     def dependencies(self, root, module):
-        raise NotImplementedError(_TODO)
+        """classpath jar 이름 `<artifactId>-<version>.jar` → {artifactId: version} (버전 없으면 "")."""
+        out = {}
+        for name in self.jar_names(root, module):
+            match = _JAR_VERSION.match(name)
+            if match:
+                out.setdefault(match.group("a"), match.group("v"))
+            else:
+                out.setdefault(name[:-4], "")
+        return out

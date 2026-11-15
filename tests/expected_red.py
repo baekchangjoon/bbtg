@@ -26,13 +26,14 @@ _INSPECT_OWNER = {   # 단일 모듈은 엔트리 `module == "."`(Task 15)까지
     # Task 18(2026-11-15): multimodule-gradle — source_layout._gradle_packaging 이 루트 subprojects{} java 적용·자체 리터럴 sourceSets 를 jar 로 보아 green → 제외.
     "legacy-eclipse": 20,
     # Task 15 fix round 1: Ant 임시 사유(build_unsupported: ant build not implemented yet)가 생성 판정을 막는다 — 처음 green 은 잘못된 이유(폴백)였다 → 19
-    "legacy-ant": 19,
+    # Task 19(2026-11-15): AntAdapter.layout(실제 build 파일 모델, 폴백 아님) + interim 사유 제거로 legacy-ant green → 제외
 }
 _PREPARE_OWNER = {   # Gradle 비 Boot classpath(17), 멀티 모듈 Gradle(18), Ant(19), Eclipse(20)
     # Task 14 완료(2026-11-15): springboot2-batch·springboot2-scheduled·spring5-batch-plain·spring5-quartz-plain green → 제외
     # Task 15(2026-11-15): forms.SUPPORTED_BUILDS 에 gradle 이 들어가 정적 예측(build/bbtg-lib·build/libs/<name>.jar)이 green → gradle-* 2종 제외
     # (실제 classpath 확정 — init script bbtgCopyRuntimeLibs — 은 Task 17 selftest 가 본다)
-    "legacy-ant": 19, "legacy-eclipse": 20,
+    # Task 19(2026-11-15): Ant 정적 classpath 예측(.bbtg/build/lib, build/legacy-ant.jar)·java_release 8 green → legacy-ant 제외
+    "legacy-eclipse": 20,
 }
 RUN_TESTS_RED = {
     **{"inspect-batch(variants/%s)" % n: o for n, o in _INSPECT_OWNER.items()},
@@ -55,9 +56,9 @@ _JR_PROJECT_PATH = {
     "forms-static/ready-ready-unordered", "forms-static/runner-inline", "forms-static/runtime-conflict",
     "java-cron-main/cron-expression", "variants/springboot2-batch", "variants/springboot2-scheduled",
 }
-_JR_SPECIAL = {"variants/legacy-ant": 19, "variants/legacy-eclipse": 20}
+_JR_SPECIAL = {"variants/legacy-eclipse": 20}   # Task 19(2026-11-15): variants/legacy-ant green(<javac release="8">) → 제외
 # Task 14 완료(2026-11-15): 비 Boot runtime 섹션 키(runtime.java_release·runtime_image / java_level_unknown:, multimodule --module batch-app 포함)는
-# 모두 green → Ant(19)·Eclipse(20)만 남는다.
+# 모두 green → Ant(19)·Eclipse(20)만 남는다. Task 19 뒤 Eclipse(20)만.
 JAVA_RELEASE_RED = {"expected_java_release(%s)" % k: _JR_SPECIAL[k] for k in _J.EXPECTED if k not in _JR_PROJECT_PATH and k in _JR_SPECIAL}
 
 # ── E2E: variants 하네스 케이스 id (케이스 단위) ──

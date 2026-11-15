@@ -42,7 +42,7 @@ def _trace(kind, value):
 
 
 def _interim(adapter_cls) -> str:
-    """interim — removed by Task 19 / 20: 어댑터가 아직 NotImplementedError 인 계약 메서드 → 닫힌 문구."""
+    """interim — removed by Task 20/21 (Ant layout·package·classpath done in Task 19; Ant test_step until Task 21): 어댑터가 아직 NotImplementedError 인 계약 메서드 → 닫힌 문구."""
     return reasons.reason(reasons.INTERIM_BUILD_NOT_IMPLEMENTED, adapter_cls.id)
 
 
@@ -220,7 +220,7 @@ def resolve(root, opts: Optional[BuildOptions] = None, runtime: Optional[dict] =
     except KeyError:
         raise BuildPrecheck("--module %s is not in the layout (modules: %s)" % (wanted, ", ".join(m.path for m in layout.modules)))
     if forms.is_nonboot(runtime):
-        interim = registry.interim_reason(cls, root, module, opts, resolve=packaging_planned)   # interim — removed by Task 19 / 20
+        interim = registry.interim_reason(cls, root, module, opts, resolve=packaging_planned)   # interim — removed by Task 20/21 (Ant layout·package·classpath done in Task 19; Ant test_step until Task 21)
         if interim:
             raise BuildPrecheck(interim)
     opts.run_id = run_id

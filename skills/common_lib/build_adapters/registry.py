@@ -73,7 +73,7 @@ def _probe_runner(*_args, **_kwargs):
 
 
 def interim_reason(adapter_cls, root, module, opts=None, resolve: bool = False) -> Optional[str]:
-    """interim — removed by Task 19 / 20. 비 Boot 런타임의 classpath 경로를 어댑터가 아직 구현하지 않았으면(NotImplementedError) 닫힌 문구,
+    """interim — removed by Task 20/21 (Ant layout·package·classpath done in Task 19; Ant test_step until Task 21). 비 Boot 런타임의 classpath 경로를 어댑터가 아직 구현하지 않았으면(NotImplementedError) 닫힌 문구,
     구현됐으면 None. Maven·Gradle 은 항상 None(Gradle 은 Task 17 이 구현). 탐침은 실행하지 않는 가짜 runner 로 부른다:
     NotImplementedError → 사유, 그 밖(가짜 runner 호출·다른 오류) → None(실제 경로가 판단)."""
     if adapter_cls is None or adapter_cls.id in ("maven", "gradle"):

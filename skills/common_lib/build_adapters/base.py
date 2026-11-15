@@ -167,5 +167,47 @@ def run_build_step(step: BuildStep) -> None:
              env=run_env(step.argv, {**os.environ, **(step.env or {})}))
 
 
+CLASSPATH_LIST = "classpath.txt"
+
+
+def ordered_names(entries) -> tuple:
+    """spec §4.6 순서 보존 이름 — 같은 경로는 첫 번째만, 남은 항목의 0부터 3자리 순번: `lib/NNN-<basename>`(jar·파일)
+    또는 `lib/NNN-<dirname>`(디렉터리). 복사하지 않는다(정적 예측과 ordered_lib 가 같은 이름을 쓴다)."""
+    seen, out = set(), []
+    for entry in entries:
+        key = os.path.normpath(str(entry))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append("lib/%03d-%s" % (len(out), Path(key).name))
+    return tuple(out)
+
+
+def ordered_lib(entries, dest) -> tuple:
+    """Ant·Eclipse 공용 (spec §4.6): entries(선언 순서 경로)를 dest(`<module>/.bbtg/build/lib`)에 `NNN-<basename>`(jar) /
+    `NNN-<dirname>/`(디렉터리 통째 복사)로 두고 `classpath.txt`(한 줄에 하나, 반환값과 같은 `lib/NNN-…` 순서)를 쓴다.
+    dest 는 매번 비우고 다시 만든다(이전 실행의 남은 jar 가 classpath 에 섞이지 않게). 반환 = ordered_names(entries)."""
+    import shutil
+    dest = Path(dest)
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    seen, uniq = set(), []
+    for entry in entries:
+        key = os.path.normpath(str(entry))
+        if key not in seen:
+            seen.add(key)
+            uniq.append(Path(key))
+    names = ordered_names(uniq)
+    for src, name in zip(uniq, names):
+        target = dest / name.split("/", 1)[1]
+        if src.is_dir():
+            shutil.copytree(src, target)
+        else:
+            shutil.copy2(src, target)
+    (dest / CLASSPATH_LIST).write_text("".join(n + "\n" for n in names), encoding="utf-8")
+    return names
+
+
 def app_artifact_path(root, cp: ClasspathResult) -> Optional[Path]:
     return Path(root) / cp.app_artifact if cp.app_artifact else None

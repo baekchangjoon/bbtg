@@ -875,7 +875,9 @@ class TestEnvDetector:
                 layout = cls().layout(self.root, self.opts)
             except BuildUnsupported as exc:                  # fail closed: runtime.unsupported 에 사유 (레시피 없음)
                 self.layout_error = str(exc)
-            except NotImplementedError:                      # Ant(Task 19)·Eclipse(Task 20) 모델 전 — 기본 루트 src 의 단일 모듈(비 Java 파일도 src 에 둔다, §4.4)
+            except NotImplementedError:                      # Eclipse(Task 20) 모델 전 — 기본 루트 src 의 단일 모듈(비 Java 파일도 src 에 둔다, §4.4). Ant 는 어댑터 layout(Task 19)
+                if cls.id != "eclipse":
+                    raise
                 base = _sl.default_layout(self.root, cls.id)
                 layout = _sl.single_module(cls.id, self.root, base.modules[0].name, resource_roots=base.modules[0].source_roots)
                 self.module_warnings.append('layout_fallback: %s adapter layout not implemented — using "%s" as source and resource root'
@@ -941,6 +943,17 @@ class TestEnvDetector:
             return cls().dependencies(self.root, self.module)
         except (BuildUnsupported, NotImplementedError):
             return {}
+
+    def _module_jar_names(self) -> tuple:
+        """Ant(·Eclipse) 정적 classpath 의 jar 파일 이름 (spec §6.2 spring_major 증거) — 어댑터에 jar_names 가 없으면 ()."""
+        cls = (self.build_info or {}).get("adapter")
+        names = getattr(cls, "jar_names", None) if cls is not None else None
+        if names is None or self.module is None:
+            return ()
+        try:
+            return tuple(cls().jar_names(self.root, self.module))
+        except (BuildUnsupported, NotImplementedError):
+            return ()
 
     def build_classpath(self):
         """빌드 어댑터의 정적 classpath 예측(runtime_classpath(resolve=False)) — 앱 산출물·lib 경로(프로젝트 루트 기준, 모듈 접두 포함, R-22)."""
@@ -1409,7 +1422,8 @@ class TestEnvDetector:
             if self.module is None:
                 project = scan_project(self.root, boot_major=self.opts.boot_major)
             else:
-                project = scan_project(self.root, self.layout, self.module, dependencies=self._module_dependencies(), boot_major=self.opts.boot_major)
+                project = scan_project(self.root, self.layout, self.module, dependencies=self._module_dependencies(), jar_names=self._module_jar_names(),
+                                       boot_major=self.opts.boot_major)
             rt = runtime_registry.classify(project)
             ok = False
             self._cron_rows = []
@@ -1522,7 +1536,7 @@ class TestEnvDetector:
         if level["reason"]:
             unsupported.append(forms.check_reason(level["reason"]))      # java_level_unknown:/java_level_unsupported: (§6.1, fail closed)
         interim = build_registry.interim_reason((self.build_info or {}).get("adapter"), self.root, self.module, self.opts,
-                                                resolve=self.resolve_classpath)   # interim — removed by Task 19 / 20 (Ant·Eclipse 비 Boot classpath 미구현)
+                                                resolve=self.resolve_classpath)   # interim — removed by Task 20 (Eclipse 비 Boot classpath 미구현; Ant 는 Task 19 가 구현)
         if interim:
             unsupported.append(forms.check_reason(interim))
         if unsupported:
@@ -1538,15 +1552,17 @@ class TestEnvDetector:
             hint = Path(bcp.app_artifact).parent.as_posix() if bcp is not None and bcp.app_artifact and bcp.strategy != "classes_dir" else None
             jar = find_app_jar(self.root, module=self.module, artifact_dir=hint)
         bcls = (self.build_info or {}).get("adapter")
-        if bcls is not None and bcls.id == "gradle" and self.resolve_classpath and self.module is not None:
-            kw.update(build_adapter=bcls(), build_module=self.module, build_opts=self.opts)    # Task 17: Gradle 은 빌드 어댑터의 bbtgCopyRuntimeLibs
+        if bcls is not None and bcls.id in ("gradle", "ant") and self.resolve_classpath and self.module is not None:
+            kw.update(build_adapter=bcls(), build_module=self.module, build_opts=self.opts)    # Task 17: Gradle bbtgCopyRuntimeLibs / Task 19: Ant 순서 보존 lib 복사
         try:
             cp = adapter.classpath_strategy(project, jar, **kw)
         except BuildUnsupported as exc:                      # gradle jar ambiguous / gradle not found — 레시피 없이 사유만
             section["unsupported"] = [forms.check_reason(str(exc))]
             return section
         section.update(cp.to_json())
-        if cp.strategy == "copy_dependencies" and bcp is not None and bcp.lib_dir:
+        if bcp is not None and bcp.strategy == "classes_dir":
+            section["strategy"] = "classes_dir"              # Ant <jar> 없는 대상(클래스 디렉터리 산출물) — 빌드 어댑터 예측이 정본
+        if section.get("strategy") in ("copy_dependencies", "classes_dir") and bcp is not None and bcp.lib_dir:
             section["lib_dir"] = bcp.lib_dir                 # R-22: 모듈 접두 포함(모듈 "." Maven 은 target/bbtg-lib 그대로)
         section["app_artifact"] = self.predicted_app_artifact()
         cron_libs = agent_plan.cron_lib_versions(self._classpath_jars(section.get("jar"), section.get("lib_dir")))   # 4c spec §5.4 — 게이트는 탐지 결과가 아니라 jar 존재 (F-I7)

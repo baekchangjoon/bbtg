@@ -540,7 +540,11 @@ def serialize(agent: dict, period_ms: Optional[int] = None, fire_sites: tuple = 
 _CLASS_PREFIX = {"cron4j": "it/sauronsoftware/cron4j/", "cron-utils": "com/cronutils/"}
 
 
+_ORDERED_PREFIX = re.compile(r"^\d{3}-")               # 4d §4.6 Ant·Eclipse 순서 보존 lib 이름 `NNN-<basename>` (build_adapters.base.ordered_names)
+
+
 def _jar_file_version(lib: str, file_name: str) -> Optional[str]:
+    file_name = _ORDERED_PREFIX.sub("", file_name, count=1)
     m = re.match(r"^%s-(\d[\w.\-]*?)\.jar$" % re.escape(CRON_LIB_COORDS[lib][1]), file_name)
     return m.group(1) if m else None
 
@@ -561,7 +565,7 @@ def cron_lib_versions(jars: list) -> dict:
             ver = _jar_file_version(lib, path.name)
             if ver:
                 note(from_name, lib, ver)
-            if path.name.startswith(CRON_LIB_COORDS[lib][1] + "-"):
+            if _ORDERED_PREFIX.sub("", path.name, count=1).startswith(CRON_LIB_COORDS[lib][1] + "-"):
                 present.add(lib)
         try:
             with zipfile.ZipFile(path) as z:
