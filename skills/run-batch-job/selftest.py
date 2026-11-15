@@ -2408,6 +2408,11 @@ except Exception:  # noqa: BLE001
     import traceback as _tb22
     check("Task 22 layout selftest part runs without exception (run-batch-job)", _tb22.format_exc()[-1200:], None)
 
+# 4d Task 23: 지원 클래스 stale 검사도 모듈 test_source_root 를 본다 (Ant/Eclipse bbtg-test/java, 멀티 모듈 <module>/src/test/java)
+_src23 = (_SKILL / "cli.py").read_text(encoding="utf-8")
+check("REQ-598a: run-batch-job stale_support_classes gets the module test root (bbtg-test/java for Eclipse/Ant)",
+      "stale_support_classes(project_dir, ctx.module.root(project_dir) / ctx.module.test_source_root)" in _src23, True)
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))

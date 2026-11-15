@@ -239,7 +239,17 @@ def stale_jar_error(project: Path, runtime: dict, require_jar: bool = True) -> s
     return ""
 
 
-def nonboot_precheck(project: Path, compose: Path, maps: list, classes: str, build: str = None, docker_cmd=("docker",)) -> list:
+def module_test_root(project: Path, opts=None):
+    """대상 모듈의 테스트 소스 루트(절대 경로) — Maven·Gradle `src/test/java`, Ant·Eclipse `bbtg-test/java`, 멀티 모듈은 `<module>/…`.
+    빌드 판정 사유가 있으면 None(그 사유는 뒤의 executor_build.resolve 가 EXIT_PRECHECK 로 낸다) — 이때 기존 기본값(src/test/java)을 쓴다."""
+    try:
+        ctx = executor_build.resolve(project, opts, rbj.load_runtime(project), None, check_tool=False)
+    except executor_build.BuildPrecheck:
+        return None
+    return ctx.module.root(project) / ctx.module.test_source_root
+
+
+def nonboot_precheck(project: Path, compose: Path, maps: list, classes: str, build: str = None, docker_cmd=("docker",), test_root=None) -> list:
     """비 Boot 상주형 실행 사전 검사 (spec §10) → 오류 목록(비면 통과, 하나라도 있으면 exit 3).
     runtime.json(unsupported 없음·services 에 scheduled), forms-probe 의 jar 다이제스트, scheduled 가 internal bbtg-sandbox 에만(모델 + YAML 원문),
     agent 빌드, 값이 비었거나 모르는 role 의 override, 선택한 테스트 클래스의 unsupported batch-map(pascal_name 대조). scheduled-startup.json·override.jar 는 요구하지 않는다."""
@@ -261,7 +271,7 @@ def nonboot_precheck(project: Path, compose: Path, maps: list, classes: str, bui
     for m in maps:
         if m.get("generation") != "unsupported":
             errs += config_sources.unresolved_overrides(m.get("overrides"), values, m.get("name") or "", appliable=NONBOOT_VIAS)
-    errs += rbj.unsupported_test_errors(project, classes, suffix="ScheduledBlackBoxTest",
+    errs += rbj.unsupported_test_errors(project, classes, suffix="ScheduledBlackBoxTest", test_root=test_root,   # 4d: 모듈 test_source_root (Ant/Eclipse bbtg-test/java)
                                         pred=lambda m: forms.is_resident(m) and forms.is_nonboot(m))      # 엔트리 술어 — F9 상주형 포함 (spec §3.1)
     return list(dict.fromkeys(errs))
 
@@ -572,9 +582,10 @@ def main():
         except ValueError:
             _fail("%s 를 JSON 으로 읽을 수 없습니다 — --probe-startup 을 다시 실행하세요" % STARTUP_JSON)
     errs = precheck_compose(compose_path, service="scheduled", require_profiles=("scheduled",), require_tz=True)
+    test_root = module_test_root(project_dir, opts)               # 4d Task 23: 테스트 클래스 탐색 루트 = 모듈 test_source_root (None → src/test/java)
     need_inject = False
     if nonboot:                                                   # 비 Boot 상주형: scheduled-inject·override.jar·scheduled-startup.json 을 요구하지 않는다 (REQ-520a)
-        errs += nonboot_precheck(project_dir, compose_path, resident_nonboot_maps(project_dir), a.test_classes, executor_build.build_id(project_dir, opts))
+        errs += nonboot_precheck(project_dir, compose_path, resident_nonboot_maps(project_dir), a.test_classes, executor_build.build_id(project_dir, opts), test_root=test_root)
     else:
         # 주입 precheck·override.jar 는 프로브가 주입 가능(injection_ok=true)이라 판정했거나 아직 판정 전(파일 없음)일 때만 요구한다 —
         # 비-Boot(shaded) jar 의 프로퍼티 경로 전용 흐름은 scheduled-inject·override.jar 없이 실행된다
@@ -661,7 +672,7 @@ def main():
         jacoco_opts = "-javaagent:/jacoco/jacocoagent.jar=destfile=/jacoco-output/batch-${TID}.exec,append=false,includes=%s.*" % a.base_package
     scan = load_test_assets_scan(project_dir)
     invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
-    invocation["errors"] = list(invocation["errors"]) + stale_support_classes(project_dir)   # 4c T12-d: env 비밀 폴백 없는 옛 지원 클래스
+    invocation["errors"] = list(invocation["errors"]) + stale_support_classes(project_dir, test_root)   # 4c T12-d: env 비밀 폴백 없는 옛 지원 클래스 (4d: 모듈 테스트 루트)
     if invocation["errors"]:
         for e in invocation["errors"]: print("❌ %s" % e)
         sys.exit(EXIT_PRECHECK)

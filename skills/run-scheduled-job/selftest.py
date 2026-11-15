@@ -1692,6 +1692,25 @@ except Exception:  # noqa: BLE001 — 미구현·회귀를 실패 한 줄로 남
     import traceback as _tb16
     check("Task 16 executor selftest part runs without exception (run-scheduled-job)", _tb16.format_exc()[-1200:], None)
 
+# ─── 4d Task 23 (Task 22 리뷰 Important): 비 Boot 사전 검사가 모듈 test_source_root 를 본다 — Ant/Eclipse 는 bbtg-test/java ───
+from common_lib.build_adapters.base import BuildOptions as _BO23  # noqa: E402
+_p23 = Path(tempfile.mkdtemp(prefix="rsj-t23-")) / "legacy-ant"
+shutil.copytree(_REPO / "tests" / "variants" / "legacy-ant", _p23, ignore=shutil.ignore_patterns("variant.json"))
+(_p23 / ".bbtg/artifacts/batch-map").mkdir(parents=True)
+(_p23 / ".bbtg/artifacts/batch-map/r.json").write_text(json.dumps({"kind": "cron_main", "name": "com.example.legacy.CronMain#r@0", "runtime": "plain",
+    "form": "F9", "lifecycle": "resident", "pascal_name": "MR", "generation": "unsupported", "generation_reasons": ["trigger_unavailable: x"]}), encoding="utf-8")
+(_p23 / "bbtg-test/java/com/example/legacy/blackbox").mkdir(parents=True)
+(_p23 / "bbtg-test/java/com/example/legacy/blackbox/MRScheduledBlackBoxTest.java").write_text("class MRScheduledBlackBoxTest {}\n", encoding="utf-8")
+_tr23 = rsj.module_test_root(_p23, _BO23())
+_np23 = lambda **kw: sorted(e.split(":")[0] for e in rsj.nonboot_precheck(_p23, _p23 / "docker" / "docker-compose.yml", [], "", build="ant", docker_cmd=("false",), **kw)
+                             if e.split(":")[0].endswith("ScheduledBlackBoxTest"))
+check("REQ-597a: run-scheduled-job module_test_root(legacy-ant) = <root>/bbtg-test/java; nonboot_precheck(test_root=…) sees bbtg-test/java tests (without it: missed)",
+      (_tr23 == _p23 / "bbtg-test" / "java", _np23(test_root=_tr23), _np23()), (True, ["MRScheduledBlackBoxTest"], []))
+_src23 = (_SKILL / "cli.py").read_text(encoding="utf-8")
+check("REQ-597a: run-scheduled-job main passes the module test root to nonboot_precheck and stale_support_classes",
+      ("a.test_classes, executor_build.build_id(project_dir, opts), test_root=test_root)" in _src23, "stale_support_classes(project_dir, test_root)" in _src23), (True, True))
+shutil.rmtree(_p23.parent, ignore_errors=True)
+
 ok = sum(1 for r in _results if r[1]); total = len(_results)
 for name, passed, actual, expected in _results:
     if not passed: print("  ❌ %s\n     actual:   %r\n     expected: %r" % (name, actual, expected))

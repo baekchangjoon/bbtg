@@ -534,7 +534,8 @@ def main():
     invocation = resolve_test_invocation(project_dir, a.test_classes, scan, test_task=a.test_task, test_cmd=a.test_cmd)
     invocation["errors"] = list(invocation["errors"]) + unsupported_test_errors(          # 4c: unsupported 1회 실행형 F9 테스트도 막는다 (Task 3 이월)
         project_dir, a.test_classes, pred=lambda m: m.get("kind") == "batch_job" or one_shot(m),
-        test_root=ctx.module.root(project_dir) / ctx.module.test_source_root) + stale_support_classes(project_dir)   # T12-d
+        test_root=ctx.module.root(project_dir) / ctx.module.test_source_root) \
+        + stale_support_classes(project_dir, ctx.module.root(project_dir) / ctx.module.test_source_root)   # T12-d (4d Task 23: 모듈 테스트 루트 — Ant/Eclipse bbtg-test/java)
     if invocation["errors"]:
         for e in invocation["errors"]:
             print("❌ %s" % e)
